@@ -21,7 +21,7 @@ export const ORDER_TYPES = {
     showPaymentMethod: false,
     showStock: true,
     showCustomPrice: true,
-    autoFillPrice: false,
+    autoFillPrice: true,
     paymentStatusLabel: '收款状态',
     confirmText: '确认销售',
     addLabel: '新建销售',
@@ -76,6 +76,15 @@ export const ORDER_TYPES = {
  */
 export function getOrderTerminology(orderType) {
   return ORDER_TYPES[orderType] || ORDER_TYPES.purchase
+}
+
+/**
+ * 自动带价时读取的商品价格字段名
+ * @param {string} orderType - 'sale' | 'purchase'
+ * @returns {string} 'sale_price' | 'purchase_price'
+ */
+export function priceFieldFor(orderType) {
+  return orderType === 'sale' ? 'sale_price' : 'purchase_price'
 }
 
 /**

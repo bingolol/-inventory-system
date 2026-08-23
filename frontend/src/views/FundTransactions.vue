@@ -56,6 +56,11 @@
           <FormField :label="`${mode==='receipt'?'收款':'付款'}类型`" label-width="80px"><el-select v-model="form.entity_type" style="width:100%" @change="form.related_entity_id = null">
             <el-option v-for="opt in entityTypeOptions" :key="opt.value" :label="opt.label" :value="opt.value" />
           </el-select></FormField>
+          <FormField v-if="mode==='receipt'" label="客户（筛选）" label-width="80px">
+            <el-select v-model="customerFilter" filterable clearable style="width:100%" placeholder="选客户后只显示其未结清销售单" @change="onCustomerFilterChange">
+              <el-option v-for="c in customers" :key="c.id" :label="c.name" :value="c.name" />
+            </el-select>
+          </FormField>
           <FormField label="关联单据" label-width="80px" v-if="showRelatedSelect"><el-select v-model="form.related_entity_id" filterable style="width:100%" :placeholder="`选择${relatedLabel}`"><el-option v-for="ref in references" :key="ref.key" :label="ref.label" :value="ref.id" /></el-select></FormField>
           <FormField label="结算方式" label-width="80px"><el-select v-model="form.method" style="width:100%"><el-option label="公司账户" value="company" /><el-option label="个人垫付" value="private_advance" /></el-select></FormField>
           <FormField label="银行账户" label-width="80px"><el-select v-model="form.bank_account_id" clearable style="width:100%" placeholder="选择银行账户（可选）"><el-option v-for="ba in bankAccounts" :key="ba.id" :label="ba.bank_name" :value="ba.id" /></el-select></FormField>
@@ -83,6 +88,7 @@ import paymentsApi from '../api/payments'
 import ordersApi from '../api/orders'
 import expensesApi from '../api/expenses'
 import bankAccountsApi from '../api/bankAccounts'
+import partnersApi from '../api/partners'
 import { formatMoney, formatDate, formatDateTime } from '../utils/format'
 import { useAccountAwareData } from '../composables/useAccountAwareData'
 import { handleError } from '../utils/errorHandler'
@@ -95,6 +101,8 @@ const saleReferences = ref([])
 const purchaseReferences = ref([])
 const expenseReferences = ref([])
 const bankAccounts = ref([])
+const customers = ref([])
+const customerFilter = ref(null)
 const loading = ref(false)
 const dialogVisible = ref(false)
 const form = ref(createEmptyForm())
@@ -165,8 +173,8 @@ const loadItems = async () => {
 const loadReferences = async () => {
   try {
     if (mode.value === 'receipt') {
-      const r = await ordersApi.getSales({ limit: 200, status: 'completed' })
-      saleReferences.value = (r?.items || []).filter(o => o.payment_status === 'unpaid').map(o => ({ id: o.id, key: `sale-${o.id}`, label: `${o.order_no} - ¥${o.total_price}` }))
+      await loadSaleReferences()
+      loadCustomers()
     } else {
       const [poR, expR] = await Promise.all([
         ordersApi.getPurchases({ limit: 200, status: 'completed' }),
@@ -180,13 +188,39 @@ const loadReferences = async () => {
   } catch (e) { ElMessage.warning('关联单据加载失败，部分参考选项不可用') }
 }
 
+// A3 收款找单：选客户后由后端过滤其未结清销售单（避免 200 条截断漏单）
+async function loadSaleReferences(customerName) {
+  const params = customerName
+    ? { limit: 200, status: 'completed', customer_name: customerName, payment_status: 'unpaid' }
+    : { limit: 200, status: 'completed' }
+  const r = await ordersApi.getSales(params)
+  saleReferences.value = (r?.items || []).filter(o => o.payment_status === 'unpaid')
+    .map(o => ({ id: o.id, key: `sale-${o.id}`, label: `${o.order_no} - ¥${o.total_price}` }))
+}
+
+async function onCustomerFilterChange(name) {
+  form.value.related_entity_id = null
+  try {
+    await loadSaleReferences(name || null)
+  } catch (e) { handleError(e, { defaultMsg: '按客户查询销售单失败', feedback: 'silent' }) }
+}
+
+async function loadCustomers() {
+  try {
+    const r = await partnersApi.getCustomers({ page: 1, page_size: 1000 })
+    customers.value = r?.items || r || []
+  } catch (e) { customers.value = [] }
+}
+
 const onModeChange = () => {
   form.value = createEmptyForm()
+  customerFilter.value = null
   loadItems()
 }
 
 const openCreateDialog = () => {
   form.value = createEmptyForm()
+  customerFilter.value = null
   dialogVisible.value = true
   loadReferences()
 }

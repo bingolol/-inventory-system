@@ -24,6 +24,7 @@
           filterable allow-create default-first-option clearable
           :placeholder="'选择或输入' + partnerLabel + '名(可空=散客)'"
           style="width:100%"
+          @change="$emit('partner-change', $event)"
         >
           <el-option v-for="p in partners" :key="p.id" :label="p.name" :value="p.name" />
         </el-select>
@@ -41,6 +42,19 @@
         </el-select>
       </el-form-item>
 
+      <!-- 发票信息（销售创建走发票驱动，必填票号） -->
+      <template v-if="showInvoiceFields">
+        <el-form-item label="发票号码" required>
+          <el-input v-model="form.invoice_no" placeholder="请输入发票号码" />
+        </el-form-item>
+        <el-form-item label="发票类型" required>
+          <el-select v-model="form.invoice_type" style="width:100%">
+            <el-option label="普通发票" value="ordinary" />
+            <el-option label="专用发票" value="special" />
+          </el-select>
+        </el-form-item>
+      </template>
+
       <!-- 开票通过发票模块管理，此处不暴露开关（BR-3：发票与销售单同步创建） -->
       <el-form-item v-if="false" label="是否开票">
         <el-switch v-model="form.has_invoice" />
@@ -53,8 +67,8 @@
         </el-select>
       </el-form-item>
 
-      <!-- 支付状态 -->
-      <el-form-item label="支付状态">
+      <!-- 支付状态（销售创建由发票驱动生成未收款单，不在此选择；编辑时可改） -->
+      <el-form-item v-if="!hidePaymentStatus" label="支付状态">
         <el-select v-model="form.payment_status" style="width:100%">
           <template v-if="!isEdit || useEnumsForPayment">
             <el-option v-for="opt in enumsStore.paymentStatusOptions" :key="opt.value" :label="opt.label" :value="opt.value" />
@@ -110,6 +124,7 @@
 
     <template #footer>
       <el-button @click="$emit('update:visible', false)">取消</el-button>
+      <el-button v-if="!isEdit" type="success" plain @click="$emit('save-and-new')">保存并新增</el-button>
       <el-button type="primary" @click="$emit('save')">{{ isEdit ? '保存修改' : confirmText }}</el-button>
     </template>
   </el-dialog>
@@ -147,6 +162,8 @@ const props = defineProps({
   showStock: { type: Boolean, default: false },
   showCustomPrice: { type: Boolean, default: false },
   useEnumsForPayment: { type: Boolean, default: true },
+  showInvoiceFields: { type: Boolean, default: false },
+  hidePaymentStatus: { type: Boolean, default: false },
   businessType: { type: String, default: 'purchase' },
   itemsTitle: { type: String, default: '' },
   confirmText: { type: String, default: '确认' },
@@ -167,7 +184,7 @@ const term = computed(() => {
   }
 })
 
-defineEmits(['update:visible', 'save', 'clear-feedback'])
+defineEmits(['update:visible', 'save', 'save-and-new', 'partner-change', 'clear-feedback'])
 </script>
 
 <style scoped></style>

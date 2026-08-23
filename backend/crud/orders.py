@@ -91,7 +91,7 @@ def get_purchase_order(db: Session, account_id: int, order_id: int):
 
 # ── 销售单（只读） ──
 
-def list_sale_orders(db: Session, account_id: int, skip: int = 0, limit: int = 100, start_date: str = None, end_date: str = None, status: str = None, order_type: str = None):
+def list_sale_orders(db: Session, account_id: int, skip: int = 0, limit: int = 100, start_date: str = None, end_date: str = None, status: str = None, order_type: str = None, customer_name: str = None, payment_status: str = None):
     q = db.query(models.SaleOrder).filter(models.SaleOrder.account_id == account_id)
     if order_type:
         q = q.filter(models.SaleOrder.order_type == order_type)
@@ -101,6 +101,13 @@ def list_sale_orders(db: Session, account_id: int, skip: int = 0, limit: int = 1
         q = q.filter(models.SaleOrder.sale_date_l1 <= end_date)
     if status:
         q = q.filter(models.SaleOrder.status == status)
+    if customer_name:
+        # 收款找单场景：散客单（customer_id 为空）在按名称过滤时自然排除
+        q = q.join(models.Customer, models.SaleOrder.customer_id == models.Customer.id).filter(
+            models.Customer.name.contains(customer_name)
+        )
+    if payment_status:
+        q = q.filter(models.SaleOrder.payment_status == payment_status)
     total = q.count()
     items = q.order_by(models.SaleOrder.sale_date_l1.desc()).offset(skip).limit(limit).all()
     return total, items

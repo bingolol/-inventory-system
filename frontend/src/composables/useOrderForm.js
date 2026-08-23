@@ -1,6 +1,7 @@
 import { ref, computed } from 'vue'
 import { ElMessage } from 'element-plus'
 import { handleError } from '../utils/errorHandler'
+import { priceFieldFor } from '../constants/terminology'
 
 /**
  * 订单表单 composable
@@ -66,10 +67,10 @@ export function useOrderForm(config) {
       const currentProductId = formRef.value.items[idx].product_id
       if (!currentProductId) return
 
-      // 自动填充单价（采购单取采购价）
+      // 自动填充单价（销售取售价、采购取采购价）
       if (autoFillPrice) {
         const p = products.value.find(x => x.id === currentProductId)
-        if (p) formRef.value.items[idx].unit_price = p.purchase_price
+        if (p) formRef.value.items[idx].unit_price = p[priceFieldFor(orderType)]
       }
 
       // 防重检查

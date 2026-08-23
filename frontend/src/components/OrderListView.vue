@@ -119,10 +119,14 @@
       :show-custom-price="term.showCustomPrice"
       :show-payment-method="term.showPaymentMethod"
       :use-enums-for-payment="term.showPaymentMethod"
+      :show-invoice-fields="orderType==='sale'"
+      :hide-payment-status="orderType==='sale'"
       :business-type="term.businessType"
       :confirm-text="term.confirmText"
       :update-api="(id, data) => api.update(id, data)"
-      @save="handleSave"
+      @save="handleSave()"
+      @save-and-new="handleSave(true)"
+      @partner-change="onPartnerChange"
       @clear-feedback="orderForm.clearFeedback"
     />
     <OrderFormDialog
@@ -155,11 +159,16 @@
 import { ref, computed } from 'vue'
 import { ElMessage } from 'element-plus'
 import partnersApi from '../api/partners'
+import invoicesApi from '../api/invoices'
 import { formatMoney, formatDate, splitOrderNo } from '../utils/format'
 import { resolveImageUrl, handleError } from '../api/index'
+import { buildSaleInvoicePayload } from '../utils/saleInvoice'
+import { keepHeaderClearItems } from '../utils/orderFormReset'
+import { getTaxRate, setTaxRate } from '../utils/taxRateMemory'
 import StatusTag from './StatusTag.vue'
 import OrderFormDialog from './OrderFormDialog.vue'
 import { useOrderPage } from '../composables/useOrderPage'
+import { useAccountStore } from '../stores/account'
 import { getOrderTerminology, buildOrderPayload } from '../constants/terminology'
 
 const props = defineProps({
@@ -193,6 +202,8 @@ const isDeleteBlocked = (row) => {
 }
 
 const term = computed(() => getOrderTerminology(props.orderType))
+const accountStore = useAccountStore()
+const accountName = computed(() => accountStore.currentAccount?.name || '')
 
 const {
   list, loading, keyword, dateRange, statusFilter, pagination,
@@ -242,36 +253,85 @@ async function resolveCustomerId(name) {
   }
 }
 
-async function handleSave() {
+function onPartnerChange(name) {
+  // A4 税率记忆：选定客户后预填其上次使用的税率（仅预填，可覆盖）
+  if (props.orderType !== 'sale' || !name) return
+  const remembered = getTaxRate(accountStore.currentAccountId, name)
+  if (remembered != null) orderForm.form.value.tax_rate = remembered
+}
+
+function _showCreateFeedback(validItems) {
+  const fb = term.value.feedback
+  orderForm.operationFeedback.value = {
+    show: true,
+    type: 'success',
+    message: fb.createSuccess,
+    details: [
+      { label: fb.inventoryLabel, value: fb.inventoryValue || `${validItems.length} 种` },
+      ...(fb.itemCountLabel ? [{ label: fb.itemCountLabel, value: `${validItems.length} 种` }] : []),
+      ...(fb.totalQtyLabel ? [{ label: fb.totalQtyLabel, value: `${validItems.reduce((sum, i) => sum + i.quantity, 0)} 件` }] : [])
+    ]
+  }
+}
+
+async function _createSaleViaInvoice(keepOpen) {
+  const f = orderForm.form.value
+  if (!f.invoice_no?.trim()) { ElMessage.warning('请输入发票号码'); return }
+  if (!f.customer_name?.trim()) { ElMessage.warning('请输入客户/对方名称（发票必填）'); return }
+  if (!Number.isFinite(Number(f.tax_rate))) { ElMessage.warning('请选择税率'); return }
+
+  const validItems = f.items.filter(i => i.product_id && i.quantity > 0)
+  if (validItems.length === 0) { ElMessage.warning('请至少添加一个有效商品'); return }
+
+  const payload = buildSaleInvoicePayload({ form: f, accountName: accountName.value, items: validItems })
+  await invoicesApi.quickCreateInvoice(payload)
+
+  if (f.customer_name?.trim()) {
+    setTaxRate(accountStore.currentAccountId, f.customer_name.trim(), Number(f.tax_rate))
+  }
+
+  _showCreateFeedback(validItems)
+  if (keepOpen) {
+    orderForm.form.value = keepHeaderClearItems(f)
+  } else {
+    ElMessage.success(term.value.feedback.createSuccess)
+    orderForm.dialogVisible.value = false
+  }
+  loadData()
+}
+
+async function _createPurchase(keepOpen) {
   const validItems = orderForm.form.value.items.filter(i => i.product_id && i.quantity > 0)
   if (validItems.length === 0) { ElMessage.warning('请至少添加一个有效商品'); return }
   try {
     const f = orderForm.form.value
     const items = validItems.map(i => ({ product_id: i.product_id, quantity: i.quantity, unit_price: i.unit_price }))
-    const partnerId = props.orderType === 'sale' ? await resolveCustomerId(f[term.value.partnerField]) : f[term.value.partnerField]
-
     await props.api.create(buildOrderPayload({
       orderType: props.orderType,
       form: f,
       items,
-      partnerId
+      partnerId: f[term.value.partnerField]
     }))
 
-    const fb = term.value.feedback
-    orderForm.operationFeedback.value = {
-      show: true,
-      type: 'success',
-      message: fb.createSuccess,
-      details: [
-        { label: fb.inventoryLabel, value: fb.inventoryValue || `${validItems.length} 种` },
-        ...(fb.itemCountLabel ? [{ label: fb.itemCountLabel, value: `${validItems.length} 种` }] : []),
-        ...(fb.totalQtyLabel ? [{ label: fb.totalQtyLabel, value: `${validItems.reduce((sum, i) => sum + i.quantity, 0)} 件` }] : [])
-      ]
+    _showCreateFeedback(validItems)
+    if (keepOpen) {
+      orderForm.form.value = keepHeaderClearItems(f)
+    } else {
+      ElMessage.success(term.value.feedback.createSuccess)
+      orderForm.dialogVisible.value = false
     }
-
-    orderForm.dialogVisible.value = false
     loadData()
   } catch (e) { handleError(e, { defaultMsg: term.value.feedback.createError }) }
+}
+
+async function handleSave(keepOpen = false) {
+  if (props.orderType === 'sale') {
+    try {
+      await _createSaleViaInvoice(keepOpen)
+    } catch (e) { handleError(e, { defaultMsg: term.value.feedback.createError }) }
+    return
+  }
+  await _createPurchase(keepOpen)
 }
 
 async function handleEditSave() {
