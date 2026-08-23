@@ -92,17 +92,7 @@ class TestGolden008:
         r = c.post("/api/customers", json={"name": "税金客户"}, headers=H)
         assert r.status_code == 200; s["cus_id"] = _get_id(r, "customer")
 
-        # Step 1: 采购10件
-        r = c.post("/api/purchases", json={
-            "supplier_id": s["sup_id"],
-            "items": [{"product_id": s["pid"], "quantity": QTY_BUY,
-                       "unit_price": 100, "tax_rate": float(VAT_RATE)}],
-            "business_date": "2026-01-05",
-        }, headers=H)
-        assert r.status_code == 200, r.text
-        s["po"] = r.json().get("entity", r.json()).get("entity_id")
-
-        # Step 2: 录进项发票并认证
+        # Step 1+2: 进项发票驱动采购10件并认证（发票驱动路径，替代已停用的 POST /api/purchases）
         purchase_amount = Decimal(QTY_BUY) * UNIT_COST
         purchase_tax = (purchase_amount * VAT_RATE).quantize(Decimal("0.01"))
         purchase_total = purchase_amount + purchase_tax
@@ -112,13 +102,14 @@ class TestGolden008:
             "amount_with_tax": float(purchase_total), "tax_rate": float(VAT_RATE),
             "tax_amount": float(purchase_tax),
             "counterparty_name": "税金供应商", "issue_date": "2026-01-05",
-            "related_order_id": s["po"], "related_order_type": "purchase_order",
-            "purchase_order_action": "link_existing",
+            "purchase_order_action": "auto_create",
             "items": [{"product_id": s["pid"], "quantity": QTY_BUY,
                        "unit_price": 100, "tax_rate": float(VAT_RATE)}],
         }, headers=H)
         assert r.status_code in (200, 201), f"进项发票创建失败: {r.text}"
-        s["inv_in"] = _get_id(r, "invoice")
+        # X-Operator: user 走网关直通（裸 OperationResult）；ai/golden_test 走包装格式
+        inv_in_data = r.json().get("entity", r.json())["data"]
+        s["inv_in"] = inv_in_data["id"]; s["po"] = inv_in_data["related_order_id"]
 
         r = c.post(f"/api/invoices/{s['inv_in']}/certify",
                    json={"certification_date": "2026-01-05"}, headers=H)
@@ -132,17 +123,7 @@ class TestGolden008:
         }, headers=H)
         assert r.status_code == 200
 
-        # Step 4: 销售8件
-        r = c.post("/api/sales", json={
-            "customer_id": s["cus_id"],
-            "items": [{"product_id": s["pid"], "quantity": QTY_SELL,
-                       "unit_price": 500, "tax_rate": float(VAT_RATE)}],
-            "business_date": "2026-01-10", "deduct_inventory": True, "has_invoice": True,
-        }, headers=H)
-        assert r.status_code == 200, r.text
-        s["so"] = r.json().get("entity", r.json()).get("entity_id")
-
-        # Step 5: 录销项发票
+        # Step 4+5: 销项发票驱动销售8件（发票驱动路径，替代已停用的 POST /api/sales）
         sale_amount = Decimal(QTY_SELL) * UNIT_PRICE
         sale_tax = (sale_amount * VAT_RATE).quantize(Decimal("0.01"))
         sale_total = sale_amount + sale_tax
@@ -152,12 +133,12 @@ class TestGolden008:
             "amount_with_tax": float(sale_total), "tax_rate": float(VAT_RATE),
             "tax_amount": float(sale_tax),
             "counterparty_name": "税金客户", "issue_date": "2026-01-10",
-            "related_order_id": s["so"], "related_order_type": "sale_order",
-            "sale_order_action": "link_existing",
+            "sale_order_action": "auto_create",
             "items": [{"product_id": s["pid"], "quantity": QTY_SELL,
                        "unit_price": 500, "tax_rate": float(VAT_RATE)}],
         }, headers=H)
         assert r.status_code in (200, 201), f"销项发票创建失败: {r.text}"
+        s["so"] = r.json().get("entity", r.json())["data"]["related_order_id"]
 
         # Step 6: 销售收款
         r = c.post("/api/receipts", json={

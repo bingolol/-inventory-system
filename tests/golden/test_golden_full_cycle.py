@@ -104,43 +104,43 @@ class TestFullCycle:
         assert r.status_code == 200
         s["customer_id"] = _get_id(r, "customer")
 
-        # ═══ Step 1: 采购10件 §1.3 ═══
-        r = c.post("/api/purchases", json={
-            "supplier_id": s["supplier_id"],
-            "items": [{"product_id": s["product_id"], "quantity": int(QTY),
-                       "unit_price": float(UC), "tax_rate": float(VAT_RATE)}],
-            "business_date": "2026-01-05",
-        }, headers=HEADERS)
-        assert r.status_code == 200, r.text
-        s["purchase_id"] = r.json().get("entity", r.json()).get("entity_id")
-
-        # ═══ Step 2: 录进项发票 AS-02 ═══
+        # ═══ Step 1+2: 进项发票驱动采购10件 §1.3 AS-02（发票驱动路径，替代已停用的 POST /api/purchases）═══
         purchase_amount = (QTY * UC).quantize(Decimal("0.01"))
         purchase_tax = (purchase_amount * VAT_RATE).quantize(Decimal("0.01"))
         purchase_total = purchase_amount + purchase_tax
         r = c.post("/api/invoices/quick", json={
             "invoice_no": "INV-FC-IN", "direction": "in", "invoice_type": "special",
             "seller_name": "供应商A", "buyer_name": "本公司",
-            "amount_without_tax": float(purchase_amount), "tax_rate": float(VAT_RATE),
-            "tax_amount": float(purchase_tax), "amount_with_tax": float(purchase_total),
+            "amount_with_tax": float(purchase_total), "tax_rate": float(VAT_RATE),
+            "tax_amount": float(purchase_tax),
             "counterparty_name": "供应商A", "issue_date": "2026-01-05",
-            "related_order_id": s["purchase_id"], "related_order_type": "purchase_order",
-            "certification_status": "certified", "purchase_order_action": "link_existing",
+            "purchase_order_action": "auto_create",
             "items": [{"product_id": s["product_id"], "quantity": int(QTY),
                        "unit_price": float(UC), "tax_rate": float(VAT_RATE)}],
         }, headers=HEADERS)
         assert r.status_code in (200, 201), f"Invoice fail: {r.text}"
+        inv_in = r.json().get("entity", r.json())["data"]
+        s["inv_in"] = inv_in["id"]; s["purchase_id"] = inv_in["related_order_id"]
+        r = c.post(f"/api/invoices/{s['inv_in']}/certify",
+                   json={"certification_date": "2026-01-05"}, headers=HEADERS)
+        assert r.status_code == 200, f"Certify fail: {r.text}"
 
-        # ═══ Step 3: 销售3件 §5.1 §7.1 ═══
-        r = c.post("/api/sales", json={
-            "customer_id": s["customer_id"],
-            "has_invoice": True,
+        # ═══ Step 3: 销项发票驱动销售3件 §5.1 §7.1（发票驱动路径，替代已停用的 POST /api/sales）═══
+        sale_amount = (SQTY * UP).quantize(Decimal("0.01"))
+        sale_tax = (sale_amount * VAT_RATE).quantize(Decimal("0.01"))
+        sale_total = sale_amount + sale_tax
+        r = c.post("/api/invoices/quick", json={
+            "invoice_no": "INV-FC-OUT", "direction": "out", "invoice_type": "special",
+            "seller_name": "本公司", "buyer_name": "客户A",
+            "amount_with_tax": float(sale_total), "tax_rate": float(VAT_RATE),
+            "tax_amount": float(sale_tax),
+            "counterparty_name": "客户A", "issue_date": "2026-01-10",
+            "sale_order_action": "auto_create",
             "items": [{"product_id": s["product_id"], "quantity": int(SQTY),
                        "unit_price": float(UP), "tax_rate": float(VAT_RATE)}],
-            "business_date": "2026-01-10", "deduct_inventory": True,
         }, headers=HEADERS)
-        assert r.status_code == 200, r.text
-        s["sale_id"] = r.json().get("entity", r.json()).get("entity_id")
+        assert r.status_code in (200, 201), f"Sale invoice fail: {r.text}"
+        s["sale_id"] = r.json().get("entity", r.json())["data"]["related_order_id"]
 
         # ═══ Step 4: 销售退货1件 §5.1 §7.1 ═══
         r = c.post(f"/api/sales/{s['sale_id']}/return", json={

@@ -72,29 +72,26 @@ class TestGolden002:
         r = c.post("/api/customers", json={"name":"C"}, headers=H)
         s["c"] = r.json().get("entity",r.json()).get("entity_id")
 
-        # 1. 采购入库
-        r = c.post("/api/purchases", json={
-            "supplier_id":s["s"],
-            "items":[{"product_id":s["p"],"quantity":int(QTY),"unit_price":100,"tax_rate":float(VAT_RATE)}],
-            "business_date":"2026-01-05",
-        }, headers=H); assert r.status_code == 200, r.text
-        s["po"] = r.json().get("entity",r.json()).get("entity_id")
-
-        # 2. 录进项发票
+        # 1. 进项发票驱动采购入库（发票驱动路径，替代已停用的 POST /api/purchases）
         AMT = QTY * UC
         TAXAMT = (AMT * VAT_RATE).quantize(Decimal("0.01"))
         TOT = AMT + TAXAMT
         r = c.post("/api/invoices/quick", json={
             "invoice_no":"INV-R02-IN","direction":"in","invoice_type":"special",
             "seller_name":"S","buyer_name":"本公司",
-            "amount_without_tax":float(AMT),"tax_rate":float(VAT_RATE),"tax_amount":float(TAXAMT),
-            "amount_with_tax":float(TOT),"counterparty_name":"S",
-            "issue_date":"2026-01-05","related_order_id":s["po"],
-            "related_order_type":"purchase_order","certification_status":"certified",
-            "purchase_order_action":"link_existing",
+            "amount_with_tax":float(TOT),"tax_rate":float(VAT_RATE),"tax_amount":float(TAXAMT),
+            "counterparty_name":"S",
+            "issue_date":"2026-01-05","purchase_order_action":"auto_create",
             "items":[{"product_id":s["p"],"quantity":int(QTY),"unit_price":100,"tax_rate":float(VAT_RATE)}],
         }, headers=H)
         assert r.status_code in (200,201), f"Invoice fail: {r.text}"
+        inv_in = r.json()["entity"]["data"]
+        s["inv_in"] = inv_in["id"]; s["po"] = inv_in["related_order_id"]
+
+        # 2. 认证进项发票（一般纳税人抵扣进项税）
+        r = c.post(f"/api/invoices/{s['inv_in']}/certify",
+                   json={"certification_date":"2026-01-05"}, headers=H)
+        assert r.status_code == 200, f"Certify fail: {r.text}"
 
         # 3. 采购退货
         r = c.post(f"/api/purchases/{s['po']}/return", json={
@@ -114,18 +111,22 @@ class TestGolden002:
             "payment_date":"2026-01-07","bank_account_id":s["bk"],
         }, headers=H); assert r.status_code == 200
 
-        # 5. 销售出库
-        r = c.post("/api/sales", json={
-            "customer_id":s["c"],
-            "items":[{"product_id":s["p"],"quantity":int(SQTY),"unit_price":200,"tax_rate":float(VAT_RATE)}],
-            "business_date":"2026-01-10","deduct_inventory":True,"has_invoice":True,
-        }, headers=H); assert r.status_code == 200, r.text
-        s["so"] = r.json().get("entity",r.json()).get("entity_id")
-
-        # 6. 收款
+        # 5. 销项发票驱动销售出库（发票驱动路径，替代已停用的 POST /api/sales）
         REV = SQTY * UP
         OTAX = (REV * VAT_RATE).quantize(Decimal("0.01"))
         AR = REV + OTAX
+        r = c.post("/api/invoices/quick", json={
+            "invoice_no":"INV-R02-OUT","direction":"out","invoice_type":"special",
+            "seller_name":"本公司","buyer_name":"C",
+            "amount_with_tax":float(AR),"tax_rate":float(VAT_RATE),"tax_amount":float(OTAX),
+            "counterparty_name":"C",
+            "issue_date":"2026-01-10","sale_order_action":"auto_create",
+            "items":[{"product_id":s["p"],"quantity":int(SQTY),"unit_price":200,"tax_rate":float(VAT_RATE)}],
+        }, headers=H)
+        assert r.status_code in (200,201), f"Sale invoice fail: {r.text}"
+        s["so"] = r.json()["entity"]["data"]["related_order_id"]
+
+        # 6. 收款
         r = c.post("/api/receipts", json={
             "receipt_type":"sale","related_entity_type":"sale_order",
             "related_entity_id":s["so"],"amount":float(AR),

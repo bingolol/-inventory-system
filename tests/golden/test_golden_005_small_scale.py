@@ -100,15 +100,18 @@ class TestSmallScaleTrade:
         assert r.status_code == 200
         s["customer_id"] = _get_id(r, "customer")
 
-        # ═══ Step 1: 采购10件 §1.3 ═══
-        r = c.post("/api/purchases", json={
-            "supplier_id": s["supplier_id"],
+        # ═══ Step 1: 进项发票驱动采购10件 §1.3（发票驱动路径，替代已停用的 POST /api/purchases）═══
+        r = c.post("/api/invoices/quick", json={
+            "invoice_no": "INV-G05-IN", "direction": "in", "invoice_type": "ordinary",
+            "seller_name": "供应商A", "buyer_name": "本公司",
+            "amount_with_tax": float(QTY * UC), "tax_rate": 0, "tax_amount": 0,
+            "counterparty_name": "供应商A", "issue_date": "2026-01-05",
+            "purchase_order_action": "auto_create",
             "items": [{"product_id": s["product_id"], "quantity": int(QTY),
                        "unit_price": float(UC), "tax_rate": 0}],
-            "business_date": "2026-01-05",
         }, headers=HEADERS)
-        assert r.status_code == 200, r.text
-        s["purchase_id"] = r.json().get("entity", r.json()).get("entity_id")
+        assert r.status_code in (200, 201), r.text
+        s["purchase_id"] = r.json()["entity"]["data"]["related_order_id"]
 
         # 付款
         r = c.post("/api/payments", json={
@@ -118,16 +121,18 @@ class TestSmallScaleTrade:
         }, headers=HEADERS)
         assert r.status_code == 200
 
-        # ═══ Step 2: 销售5件 §5.1 §7.1 ═══
-        r = c.post("/api/sales", json={
-            "customer_id": s["customer_id"],
+        # ═══ Step 2: 销项发票驱动销售5件 §5.1 §7.1（发票驱动路径，替代已停用的 POST /api/sales）═══
+        r = c.post("/api/invoices/quick", json={
+            "invoice_no": "INV-G05-OUT", "direction": "out", "invoice_type": "ordinary",
+            "seller_name": "本公司", "buyer_name": "客户A",
+            "amount_with_tax": float(SQTY * UP), "tax_rate": 0, "tax_amount": 0,
+            "counterparty_name": "客户A", "issue_date": "2026-01-10",
+            "sale_order_action": "auto_create",
             "items": [{"product_id": s["product_id"], "quantity": int(SQTY),
                        "unit_price": float(UP), "tax_rate": 0}],
-            "business_date": "2026-01-10", "deduct_inventory": True,
-            "has_invoice": True,
         }, headers=HEADERS)
-        assert r.status_code == 200, r.text
-        s["sale_id"] = r.json().get("entity", r.json()).get("entity_id")
+        assert r.status_code in (200, 201), r.text
+        s["sale_id"] = r.json()["entity"]["data"]["related_order_id"]
 
         # 收款
         r = c.post("/api/receipts", json={

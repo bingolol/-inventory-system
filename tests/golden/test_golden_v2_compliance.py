@@ -88,18 +88,26 @@ class TestGolden001v2:
         r = c.post("/api/customers", json={"name": "准则客户"}, headers=H)
         s["cus_id"] = _get_id(r, "customer")
 
-        # 1. 采购入库
+        # 1. 进项发票驱动采购入库（发票驱动路径，替代已停用的 POST /api/purchases）
         purchase_amount = Decimal(QTY_BUY) * UNIT_COST
         purchase_tax = (purchase_amount * VAT_RATE).quantize(Decimal("0.01"))
         purchase_total = purchase_amount + purchase_tax
-        r = c.post("/api/purchases", json={
-            "supplier_id": s["sup_id"],
+        r = c.post("/api/invoices/quick", json={
+            "invoice_no": "INV-V2-IN", "direction": "in", "invoice_type": "special",
+            "seller_name": "准则供应商", "buyer_name": "本公司",
+            "amount_with_tax": float(purchase_total), "tax_rate": float(VAT_RATE),
+            "tax_amount": float(purchase_tax),
+            "counterparty_name": "准则供应商", "issue_date": "2026-01-05",
+            "purchase_order_action": "auto_create",
             "items": [{"product_id": s["pid"], "quantity": QTY_BUY,
                        "unit_price": float(UNIT_COST), "tax_rate": float(VAT_RATE)}],
-            "business_date": "2026-01-05",
         }, headers=H)
-        assert r.status_code == 200, r.text
-        s["po"] = r.json().get("entity", r.json()).get("entity_id")
+        assert r.status_code in (200, 201), f"Invoice fail: {r.text}"
+        inv_in = r.json().get("entity", r.json())["data"]
+        s["inv_in"] = inv_in["id"]; s["po"] = inv_in["related_order_id"]
+        r = c.post(f"/api/invoices/{s['inv_in']}/certify",
+                   json={"certification_date": "2026-01-05"}, headers=H)
+        assert r.status_code == 200, f"Certify fail: {r.text}"
 
         # 2. 采购付款
         r = c.post("/api/payments", json={
@@ -109,18 +117,22 @@ class TestGolden001v2:
         }, headers=H)
         assert r.status_code == 200
 
-        # 3. 销售出库
+        # 3. 销项发票驱动销售出库（发票驱动路径，替代已停用的 POST /api/sales）
         sale_amount = Decimal(QTY_SELL) * UNIT_PRICE
         sale_tax = (sale_amount * VAT_RATE).quantize(Decimal("0.01"))
         sale_total = sale_amount + sale_tax
-        r = c.post("/api/sales", json={
-            "customer_id": s["cus_id"],
+        r = c.post("/api/invoices/quick", json={
+            "invoice_no": "INV-V2-OUT", "direction": "out", "invoice_type": "special",
+            "seller_name": "本公司", "buyer_name": "准则客户",
+            "amount_with_tax": float(sale_total), "tax_rate": float(VAT_RATE),
+            "tax_amount": float(sale_tax),
+            "counterparty_name": "准则客户", "issue_date": "2026-01-10",
+            "sale_order_action": "auto_create",
             "items": [{"product_id": s["pid"], "quantity": QTY_SELL,
                        "unit_price": float(UNIT_PRICE), "tax_rate": float(VAT_RATE)}],
-            "business_date": "2026-01-10", "deduct_inventory": True, "has_invoice": True,
         }, headers=H)
-        assert r.status_code == 200, r.text
-        s["so"] = r.json().get("entity", r.json()).get("entity_id")
+        assert r.status_code in (200, 201), f"Sale invoice fail: {r.text}"
+        s["so"] = r.json().get("entity", r.json())["data"]["related_order_id"]
 
         # 4. 收款
         r = c.post("/api/receipts", json={
