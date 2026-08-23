@@ -21,6 +21,7 @@ from schemas.receipt import ReceiptCreate
 from schemas.finance import FixedAssetCreate
 from crud.finance.fixed_assets import create_fixed_asset
 from uow import unit_of_work
+from utils.price import split_amounts as _split_amounts
 
 Q2 = Decimal("0.01")
 
@@ -104,13 +105,7 @@ def setup_basic_data(db, account_id: int) -> None:
 
 
 # ── 业务创建工具 ──
-
-def _split_amounts(amount_with_tax: Decimal, tax_rate: Decimal):
-    """价税分离：含税金额 → (不含税金额, 税额)"""
-    amount_without_tax = (amount_with_tax / (Decimal("1") + tax_rate)).quantize(Q2, rounding=ROUND_HALF_UP)
-    tax_amount = (amount_with_tax - amount_without_tax).quantize(Q2, rounding=ROUND_HALF_UP)
-    return amount_without_tax, tax_amount
-
+# 价税分离统一走 utils.price.split_amounts（顶部已 import as _split_amounts）
 
 def create_sale_order(db, account_id: int, customer_name: str, sale_date: datetime,
                       items: list, has_invoice: bool = True,

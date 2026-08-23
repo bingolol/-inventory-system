@@ -1,7 +1,7 @@
 """税务申报声明 API — VAT + 附加税申报入口"""
 
-from datetime import datetime, date
-from decimal import Decimal
+import calendar
+from datetime import date
 from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.orm import Session
 
@@ -10,8 +10,12 @@ from account_dep import get_account_id, get_operator
 from uow import unit_of_work
 from commands.base import dispatch
 from commands.tax_declaration_commands import DeclareVAT, DeclareSurcharge
-from crud.base import log_op
-from models_finance import VATDeclaration, SurchargeDeclaration
+from crud.base import log_op, get_account
+from crud.finance import (
+    get_vat_declaration,
+    list_vat_declarations,
+    declarations_by_period,
+)
 from schemas.finance import (
     VATDeclarationCreate, VATDeclarationOut,
     SurchargeDeclarationCreate, SurchargeDeclarationOut,
@@ -31,10 +35,7 @@ def declare_vat(
 ):
     """提交 VAT 申报声明（锁定快照）"""
     if force:
-        existing = db.query(VATDeclaration).filter(
-            VATDeclaration.account_id == account_id,
-            VATDeclaration.period == body.period,
-        ).first()
+        existing = get_vat_declaration(db, account_id, body.period)
         if existing:
             # BR-REV: 删除前冲红 vat_transfer_out 凭证，避免 dangling AccountMove 导致 BS 不平
             from finance_integration import reverse_journal
@@ -79,15 +80,33 @@ def declare_surcharge(
     return {"ok": True, "data": result}
 
 
+def _year_periods(taxpayer_type: str, today: date):
+    """生成本年度可申报属期列表 [(period, start_month, end_month, last_day)]。
+
+    小规模按季（含当前进行中的季度），一般纳税人按月（截至当前月）。
+    """
+    periods = []
+    if taxpayer_type == "small_scale":
+        current_q = (today.month - 1) // 3 + 1
+        for q in range(1, current_q + 1):
+            start_month = (q - 1) * 3 + 1
+            end_month = q * 3
+            last_day = calendar.monthrange(today.year, end_month)[1]
+            periods.append((f"{today.year}-Q{q}", start_month, end_month, last_day))
+    else:
+        for m in range(1, today.month + 1):
+            last_day = calendar.monthrange(today.year, m)[1]
+            periods.append((f"{today.year}-{m:02d}", m, m, last_day))
+    return periods
+
+
 @router.get("/pending-declarations", response_model=list)
 def get_pending_declarations(
     account_id: int = Depends(get_account_id),
     db: Session = Depends(get_db),
 ):
     """查询待申报期间列表（首页待办用）"""
-    import models
-
-    account = db.query(models.Account).filter(models.Account.id == account_id).first()
+    account = get_account(db, account_id)
     if not account:
         return []
 
@@ -95,87 +114,36 @@ def get_pending_declarations(
     if not taxpayer_type:
         raise HTTPException(status_code=400, detail="纳税人类型未配置，请检查账本设置")
     today = date.today()
+
+    periods = _year_periods(taxpayer_type, today)
+    decl_map = declarations_by_period(db, account_id, [p[0] for p in periods])
+
     pending = []
+    for period, start_month, end_month, last_day in periods:
+        deadline_month = end_month + 1
+        deadline_year = today.year
+        if deadline_month > 12:
+            deadline_month -= 12
+            deadline_year += 1
+        deadline = date(deadline_year, deadline_month, 15)
 
-    if taxpayer_type == "small_scale":
-        current_q = (today.month - 1) // 3 + 1
-        for q in range(1, current_q + 1):
-            period = f"{today.year}-Q{q}"
-            start_month = (q - 1) * 3 + 1
-            end_month = q * 3
-            import calendar
-            last_day = calendar.monthrange(today.year, end_month)[1]
-            period_end = date(today.year, end_month, last_day)
-            deadline_month = end_month + 1
-            deadline_year = today.year
-            if deadline_month > 12:
-                deadline_month -= 12
-                deadline_year += 1
-            deadline = date(deadline_year, deadline_month, 15)
+        vat_decl, sur_decl = decl_map[period]
+        status = "pending"
+        if sur_decl:
+            status = "surcharge_declared"
+        elif vat_decl:
+            status = "vat_declared"
 
-            vat_decl = db.query(VATDeclaration).filter(
-                VATDeclaration.account_id == account_id,
-                VATDeclaration.period == period,
-            ).first()
-            sur_decl = db.query(SurchargeDeclaration).filter(
-                SurchargeDeclaration.account_id == account_id,
-                SurchargeDeclaration.period == period,
-            ).first()
-
-            status = "pending"
-            if sur_decl:
-                status = "surcharge_declared"
-            elif vat_decl:
-                status = "vat_declared"
-
-            pending.append({
-                "period": period,
-                "period_start": f"{today.year}-{start_month:02d}-01",
-                "period_end": f"{today.year}-{end_month:02d}-{last_day}",
-                "due_date": deadline.isoformat(),
-                "taxpayer_type": taxpayer_type,
-                "vat_declared": vat_decl is not None,
-                "surcharge_declared": sur_decl is not None,
-                "status": status,
-            })
-    else:
-        for m in range(1, today.month + 1):
-            period = f"{today.year}-{m:02d}"
-            import calendar
-            last_day = calendar.monthrange(today.year, m)[1]
-            period_end = date(today.year, m, last_day)
-            deadline_month = m + 1
-            deadline_year = today.year
-            if deadline_month > 12:
-                deadline_month -= 12
-                deadline_year += 1
-            deadline = date(deadline_year, deadline_month, 15)
-
-            vat_decl = db.query(VATDeclaration).filter(
-                VATDeclaration.account_id == account_id,
-                VATDeclaration.period == period,
-            ).first()
-            sur_decl = db.query(SurchargeDeclaration).filter(
-                SurchargeDeclaration.account_id == account_id,
-                SurchargeDeclaration.period == period,
-            ).first()
-
-            status = "pending"
-            if sur_decl:
-                status = "surcharge_declared"
-            elif vat_decl:
-                status = "vat_declared"
-
-            pending.append({
-                "period": period,
-                "period_start": f"{today.year}-{m:02d}-01",
-                "period_end": f"{today.year}-{m:02d}-{last_day}",
-                "due_date": deadline.isoformat(),
-                "taxpayer_type": taxpayer_type,
-                "vat_declared": vat_decl is not None,
-                "surcharge_declared": sur_decl is not None,
-                "status": status,
-            })
+        pending.append({
+            "period": period,
+            "period_start": f"{today.year}-{start_month:02d}-01",
+            "period_end": f"{today.year}-{end_month:02d}-{last_day}",
+            "due_date": deadline.isoformat(),
+            "taxpayer_type": taxpayer_type,
+            "vat_declared": vat_decl is not None,
+            "surcharge_declared": sur_decl is not None,
+            "status": status,
+        })
 
     return pending
 
@@ -186,15 +154,11 @@ def list_declarations(
     db: Session = Depends(get_db),
 ):
     """列出所有 VAT 声明"""
-    decls = db.query(VATDeclaration).filter(
-        VATDeclaration.account_id == account_id,
-    ).order_by(VATDeclaration.id.desc()).all()
+    decls = list_vat_declarations(db, account_id)
+    decl_map = declarations_by_period(db, account_id, [d.period for d in decls])
     results = []
     for d in decls:
-        sur = db.query(SurchargeDeclaration).filter(
-            SurchargeDeclaration.account_id == account_id,
-            SurchargeDeclaration.period == d.period,
-        ).first()
+        sur = decl_map[d.period][1]
         results.append({
             "id": d.id,
             "period": d.period,

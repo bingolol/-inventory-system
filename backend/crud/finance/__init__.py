@@ -38,6 +38,10 @@ from .tax_declarations import (
     generate_vat_declaration,
     generate_income_tax_prepayment,
     generate_asset_depreciation_detail,
+    get_vat_declaration,
+    get_surcharge_declaration,
+    list_vat_declarations,
+    declarations_by_period,
 )
 from .payments import (
     list_payments,
@@ -77,6 +81,10 @@ __all__ = [
     "generate_vat_declaration",
     "generate_income_tax_prepayment",
     "generate_asset_depreciation_detail",
+    "get_vat_declaration",
+    "get_surcharge_declaration",
+    "list_vat_declarations",
+    "declarations_by_period",
     # 收付款
     "list_payments",
     "get_payment",

@@ -12,6 +12,7 @@ from typing import Any, Optional, List
 import models
 from enums import InvoiceDirection, InvoiceType
 from utils import to_decimal, Q2
+from utils.price import split_amounts, without_tax_from
 from errors import BusinessError, ErrorCode
 
 from commands.base import Command, CommandHandler, register
@@ -601,11 +602,10 @@ class UpdateAssetWithInvoiceHandler(CommandHandler):
                 amount_with_tax = original_value
                 if cmd.tax_amount is not None:
                     tax_amount = to_decimal(cmd.tax_amount)
-                    amount_without_tax = (amount_with_tax - tax_amount).quantize(Q2)
+                    amount_without_tax = without_tax_from(amount_with_tax, tax_amount)
                 elif invoice.tax_rate_l1 and to_decimal(invoice.tax_rate_l1) > 0:
                     tax_rate = to_decimal(invoice.tax_rate_l1)
-                    amount_without_tax = (amount_with_tax / (Decimal("1") + tax_rate)).quantize(Q2)
-                    tax_amount = (amount_with_tax - amount_without_tax).quantize(Q2)
+                    amount_without_tax, tax_amount = split_amounts(amount_with_tax, tax_rate)
                 else:
                     tax_amount = Decimal("0")
                     amount_without_tax = amount_with_tax

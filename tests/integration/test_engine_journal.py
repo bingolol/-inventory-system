@@ -198,6 +198,10 @@ class TestPurchaseOrder:
             "total_with_tax": Decimal("226.00"),
             "total_without_tax": Decimal("200.00"),
             "tax_amount": Decimal("26.00"),
+            # items 为必填（L1 零兜底）：库存商品 200，价税分离由调用方完成
+            "items": [
+                {"total_price": Decimal("200.00"), "track_inventory": True},
+            ],
             "date": date_obj(2026, 6, 16),
         }
         move = engine.post(ledger.id, "purchase_order", source)
@@ -393,3 +397,89 @@ class TestBalanceUpdated:
             LedgerAccountBalance.ledger_account_id == accounts["6001"].id
         ).first()
         assert bal.balance_l4 == Decimal("-100.00")
+
+
+class TestTwoLineRegistry:
+    """声明式两行镜像注册表（TWO_LINE_VOUCHERS）— 逐类型断言科目/方向/附加字段"""
+
+    def _build(self, db, move_type, source):
+        return JournalEngine(db)._build(move_type, source)
+
+    def test_tax_income(self, db):
+        lines, journal, opts = self._build(db, "tax_income", {"amount": "100"})
+        assert [(l["account_code"], l["debit"], l["credit"]) for l in lines] == [
+            ("6801", Decimal("100"), Decimal("0")),
+            ("222105", Decimal("0"), Decimal("100")),
+        ]
+        assert journal == "TAX" and opts == {"balance_check": True}
+
+    def test_tax_income_reversal(self, db):
+        lines, _, _ = self._build(db, "tax_income_reversal", {"amount": "100"})
+        assert lines[0]["account_code"] == "222105"
+        assert lines[1]["account_code"] == "6801"
+
+    def test_vat_transfer_out(self, db):
+        lines, journal, _ = self._build(db, "vat_transfer_out", {"amount": "88"})
+        assert lines[0]["account_code"] == "222106"
+        assert lines[1]["account_code"] == "222107"
+        assert journal == "VAT"
+
+    def test_vat_exemption(self, db):
+        lines, _, _ = self._build(db, "vat_exemption", {"amount": "30"})
+        assert lines[0]["account_code"] == "222103"
+        assert lines[1]["account_code"] == "6301"
+
+    def test_depreciation_default_and_override(self, db):
+        lines, journal, _ = self._build(db, "depreciation", {"amount": "190"})
+        assert lines[1]["account_code"] == "1602"
+        assert journal == "FA"
+        # 无形资产摊销：contra_account_code 覆盖
+        lines, _, _ = self._build(db, "depreciation",
+                                  {"amount": "190", "contra_account_code": "1702"})
+        assert lines[1]["account_code"] == "1702"
+
+    def test_bank_fee_out_and_in_swap(self, db):
+        lines, journal, _ = self._build(db, "bank_fee_entry",
+                                        {"amount": "50", "direction": "out"})
+        assert lines[0]["account_code"] == "6603" and lines[1]["account_code"] == "1002"
+        assert journal == "BNK"
+        # 利息收入：借贷互换
+        lines, _, _ = self._build(db, "bank_fee_entry",
+                                  {"amount": "50", "direction": "in"})
+        assert lines[0]["account_code"] == "1002" and lines[1]["account_code"] == "6603"
+
+    def test_bank_fee_invalid_direction(self, db):
+        with pytest.raises(AccountingError) as exc:
+            self._build(db, "bank_fee_entry", {"amount": "50", "direction": "zz"})
+        assert exc.value.code == "VALIDATION_ERROR"
+
+    def test_personal_advance(self, db):
+        lines, journal, _ = self._build(db, "personal_advance", {
+            "amount": "200", "debit_account_code": "6601",
+            "partner_id": 7, "partner_type": "employee",
+        })
+        assert lines[0]["account_code"] == "6601" and lines[1]["account_code"] == "2241"
+        assert lines[0]["partner_id"] == 7 and lines[0]["partner_type"] == "employee"
+        assert lines[1]["partner_id"] == 7
+        assert journal == "GEN"
+
+    def test_personal_advance_partner_type_default(self, db):
+        lines, _, _ = self._build(db, "personal_advance", {
+            "amount": "200", "debit_account_code": "1405", "partner_id": 9,
+        })
+        assert lines[0]["partner_type"] == "advancer"
+        assert lines[1]["partner_type"] == "advancer"
+
+    def test_personal_advance_repay_bank_vs_cash(self, db):
+        lines, _, _ = self._build(db, "personal_advance_repayment", {
+            "amount": "100", "bank_account_id": 3, "partner_id": 7,
+        })
+        assert lines[0]["account_code"] == "2241" and lines[1]["account_code"] == "1002"
+        assert lines[0]["partner_type"] == "advancer"
+        assert "partner_id" not in lines[1] or lines[1].get("partner_id") is None
+
+        lines, journal, _ = self._build(db, "personal_advance_repayment", {
+            "amount": "100", "partner_id": 7,
+        })
+        assert lines[1]["account_code"] == "1001"
+        assert journal == "BNK"

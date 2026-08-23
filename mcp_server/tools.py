@@ -27,6 +27,7 @@ from decimal import Decimal, ROUND_HALF_UP
 from typing import Any
 
 from errors import BusinessError
+from utils.price import split_amounts as _split_amounts
 
 from . import tool_dispatcher
 from . import account_context
@@ -34,19 +35,6 @@ from . import account_context
 logger = logging.getLogger("mcp_server.tools")
 
 Q2 = Decimal("0.01")
-
-
-# ──────────────────────────────────────────────────────────────
-# 辅助: 价税分离 (与 sim helpers._split_amounts 完全一致)
-# ──────────────────────────────────────────────────────────────
-def _split_amounts(amount_with_tax: Decimal, tax_rate: Decimal):
-    """价税分离: 含税金额 → (不含税金额, 税额)
-
-    与 qiaoyou_sim/helpers.py:_split_amounts 完全一致。
-    """
-    amount_without_tax = (amount_with_tax / (Decimal("1") + tax_rate)).quantize(Q2, rounding=ROUND_HALF_UP)
-    tax_amount = (amount_with_tax - amount_without_tax).quantize(Q2, rounding=ROUND_HALF_UP)
-    return amount_without_tax, tax_amount
 
 
 def _parse_date(d):
@@ -1240,11 +1228,8 @@ def declare_vat(arguments: dict) -> dict:
 
     # 重复申报校验: 同一 period 不能重复申报 VAT
     def _check_existing_vat(db, aid):
-        from models_finance import VATDeclaration
-        existing = db.query(VATDeclaration).filter(
-            VATDeclaration.account_id == aid,
-            VATDeclaration.period == period,
-        ).first()
+        from crud.finance import get_vat_declaration
+        existing = get_vat_declaration(db, aid, period)
         if existing:
             return {
                 "id": existing.id,
@@ -1334,11 +1319,8 @@ def declare_surcharge(arguments: dict) -> dict:
 
     # 重复申报校验: 同一 period 不能重复申报附加税
     def _check_existing_surcharge(db, aid):
-        from models_finance import SurchargeDeclaration
-        existing = db.query(SurchargeDeclaration).filter(
-            SurchargeDeclaration.account_id == aid,
-            SurchargeDeclaration.period == period,
-        ).first()
+        from crud.finance import get_surcharge_declaration
+        existing = get_surcharge_declaration(db, aid, period)
         if existing:
             return {
                 "id": existing.id,
@@ -1362,16 +1344,13 @@ def declare_surcharge(arguments: dict) -> dict:
 
     # 算 suggested_amounts 供用户参考 (不强制使用, 最终以用户输入为准)
     def _calc_suggested(db, aid):
-        from models_finance import VATDeclaration
         from policy.vat_facts import load_vat_facts
         import models
         acc = db.query(models.Account).filter(models.Account.id == aid).first()
         surcharge_halved_l3 = bool(acc.surcharge_halved_l3) if acc else False
         # 查当期 VAT 申报的 vat_payable_l1
-        vat = db.query(VATDeclaration).filter(
-            VATDeclaration.account_id == aid,
-            VATDeclaration.period == period,
-        ).first()
+        from crud.finance import get_vat_declaration
+        vat = get_vat_declaration(db, aid, period)
         if not vat:
             return None
         vat_payable_l1 = Decimal(str(vat.vat_payable_l1 or 0))

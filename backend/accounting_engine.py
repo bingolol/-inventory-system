@@ -1,19 +1,15 @@
 """小企业会计准则统一计算引擎
 
-所有会计计算集中于此模块，确保：
+本模块负责纯会计计算（发票金额校验 / 固定资产折旧 / 无形资产摊销），确保：
 1. 计算规则单一来源
 2. 统一错误处理
 3. 统一验证逻辑
 
-⚠️ DEPRECATION NOTICE:
-calculate_vat / calculate_income_tax 已迁移至 policy.policy_engine。
-本模块保留旧方法作为桥接（委托至新引擎 + deprecation warning）。
-L3 政策常量已迁移至 policy/ 目录，此处仅做向后兼容 re-export。
+增值税 / 企业所得税政策计算在 policy.policy_engine（单一真相源），
+测试见 tests/unit/test_policy_engine.py。
 """
 
-import warnings
 from dataclasses import dataclass
-from datetime import date
 from decimal import Decimal, ROUND_HALF_UP
 from typing import Optional, Dict, Any
 from enum import Enum
@@ -153,34 +149,10 @@ class AmortizationResult:
     net_value: Decimal
 
 
-@dataclass
-class VATResult:
-    """增值税计算结果（附加税已迁移至 SurchargeDeclaration L1 录入）"""
-    total_revenue_l1: Decimal
-    tax_rate: Decimal
-    tax_payable_gross: Decimal
-    tax_reduction: Decimal
-    tax_payable: Decimal
-    reduction_item: str
-    reduction_amount: Decimal
-
-
-@dataclass
-class IncomeTaxResult:
-    """企业所得税计算结果"""
-    profit: Decimal
-    tax_rate: Decimal
-    tax_payable: Decimal
-    reduction_amount: Decimal
-    actual_tax: Decimal
-    reduction_item: str
-
-
 class AccountingEngine:
-    """小企业会计准则计算引擎
+    """小企业会计准则计算引擎（发票校验 / 折旧 / 摊销）
 
-    ⚠️ DEPRECATED: calculate_vat / calculate_income_tax 已迁移至 policy.policy_engine。
-    旧方法保留为桥接，自动委托至新引擎。新代码请直接使用 policy_engine 模块函数。
+    增值税与企业所得税政策计算见 policy.policy_engine。
     """
 
     # ═══════════════════════════════════════════════════════════
@@ -492,84 +464,3 @@ class AccountingEngine:
             net_value=net_value
         )
 
-    # ═══════════════════════════════════════════════════════════
-    # 增值税计算
-    # ═══════════════════════════════════════════════════════════
-
-    def calculate_vat(
-        self,
-        total_revenue_l1: Decimal,
-        taxpayer_type: str,
-        input_tax_l1: Decimal = Decimal('0'),
-        output_tax_l1: Decimal = None,
-        ordinary_revenue: Decimal = Decimal('0'),
-        special_revenue: Decimal = Decimal('0'),
-        carry_forward_l1: Decimal = Decimal('0')
-    ) -> VATResult:
-        """[DEPRECATED] 计算增值税 — 已迁移至 policy.policy_engine.calculate_vat
-
-        旧调用点自动桥接至新引擎。新代码请直接 import policy.calculate_vat。
-        """
-        if taxpayer_type not in ('small_scale', 'general'):
-            raise AccountingError(
-                code=AccountingErrorCode.VAT_TAXPAYER_TYPE_INVALID,
-                message=f"无效的纳税人类型：{taxpayer_type}，有效值：small_scale, general",
-                ai_instruction="STOP_RETRYING. 纳税人类型只能是 small_scale（小规模）或 general（一般）"
-            )
-
-        warnings.warn(
-            "AccountingEngine.calculate_vat is deprecated. Use policy.policy_engine.calculate_vat instead.",
-            DeprecationWarning, stacklevel=2,
-        )
-        from policy.entity_profile import EntityProfile
-        from policy.policy_engine import calculate_vat as _new_calculate_vat
-        from policy.entity_profile import SURCHARGE_HALVED_TYPES
-
-        profile = EntityProfile(
-            vat_type=taxpayer_type,
-            income_type="small_micro" if taxpayer_type == "small_scale" else "general",
-            surcharge_halved_l3=taxpayer_type in SURCHARGE_HALVED_TYPES,
-            effective_date=date.today(),
-        )
-        return _new_calculate_vat(
-            profile=profile,
-            total_revenue_l1=total_revenue_l1,
-            input_tax_l1=input_tax_l1,
-            output_tax_l1=output_tax_l1,
-            ordinary_revenue=ordinary_revenue,
-            special_revenue=special_revenue,
-            carry_forward_l1=carry_forward_l1,
-        )
-
-    # ═══════════════════════════════════════════════════════════
-    # 企业所得税计算
-    # ═══════════════════════════════════════════════════════════
-
-    def calculate_income_tax(
-        self,
-        profit: Decimal,
-        taxpayer_type: str,
-        entity_type: str = "company"
-    ) -> IncomeTaxResult:
-        """[DEPRECATED] 计算企业所得税 — 已迁移至 policy.policy_engine.calculate_income_tax
-
-        旧调用点自动桥接至新引擎。新代码请直接 import policy.calculate_income_tax。
-        """
-        warnings.warn(
-            "AccountingEngine.calculate_income_tax is deprecated.",
-            DeprecationWarning, stacklevel=2,
-        )
-        from policy.entity_profile import EntityProfile
-        from policy.policy_engine import calculate_income_tax as _new_calculate_income_tax
-
-        profile = EntityProfile(
-            vat_type="" if entity_type == "personal" else "general",
-            income_type="personal" if entity_type == "personal"
-                else ("small_micro" if taxpayer_type in ("small_scale", "small_micro") else "general"),
-            surcharge_halved_l3=taxpayer_type in ("small_scale", "small_micro") or entity_type == "personal",
-            effective_date=date.today(),
-        )
-        return _new_calculate_income_tax(
-            profile=profile,
-            profit=profit,
-        )

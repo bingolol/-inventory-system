@@ -31,6 +31,72 @@ TAX_SURCHARGE_EXPENSE_TO_PAYABLE = {
 }
 
 
+# ═══════════════════════════════════════════════════════════
+# 两行借贷镜像凭证 — 声明式注册表（新增凭证类型 = 注册一行）
+# ═══════════════════════════════════════════════════════════
+from dataclasses import dataclass
+from typing import Any, Callable, Optional, Tuple
+
+
+@dataclass(frozen=True)
+class TwoLineVoucher:
+    """两行借贷镜像凭证模板。
+
+    debit/credit: 科目编码，或 source → 科目编码 的解析函数。
+    required:     amount 字段之外的额外必填 source 键。
+    swap_when:    (字段名, 触发互换值, 合法值集合) — source[字段]==触发值时借贷互换，
+                  值不在合法集合内抛 VALIDATION_ERROR。
+    extras:       {行号(0=借/1=贷): {行字段: (source键, 默认值)}} — 行级附加字段（partner 等）。
+    """
+
+    amount: str
+    debit: Any
+    credit: Any
+    journal: str
+    required: Tuple[str, ...] = ()
+    swap_when: Optional[Tuple[str, str, Tuple[str, ...]]] = None
+    extras: Optional[dict] = None
+
+
+def _cash_credit_code(source: dict) -> str:
+    """带银行账户 → 1002 银行存款；否则 1001 库存现金"""
+    return "1002" if source.get("bank_account_id") is not None else "1001"
+
+
+TWO_LINE_VOUCHERS = {
+    # 计提所得税：借 6801 所得税费用，贷 222105 应交所得税
+    EntityType.TAX_INCOME: TwoLineVoucher("amount", "6801", "222105", "TAX"),
+    # 冲回所得税：借贷互换
+    EntityType.TAX_INCOME_REVERSAL: TwoLineVoucher("amount", "222105", "6801", "TAX"),
+    # 转出未交增值税（一般纳税人月结，手册 §12.3）：
+    #   借 222106 转出未交增值税，贷 222107 未交增值税。
+    #   222101/222102 为明细台账月结不清零；BS 应交税费 = (222101贷+222107贷)-(222102借+222106借)
+    EntityType.VAT_TRANSFER_OUT: TwoLineVoucher("amount", "222106", "222107", "VAT"),
+    # 增值税减免结转（财税〔2008〕151号，减免额计入应税收入）：
+    #   借 222103 应交增值税-小规模，贷 6301 营业外收入-税收减免
+    EntityType.VAT_EXEMPTION: TwoLineVoucher("amount", "222103", "6301", "VAT"),
+    # 折旧/摊销：借 6601 管理费用，贷 1602 累计折旧（无形资产 1702 由 contra_account_code 指定）
+    EntityType.DEPRECIATION: TwoLineVoucher(
+        "amount", "6601", lambda s: s.get("contra_account_code", "1602"), "FA"),
+    # 银行手续费/利息：out → 借 6603 财务费用 贷 1002；in → 借贷互换
+    EntityType.BANK_FEE_ENTRY: TwoLineVoucher(
+        "amount", "6603", "1002", "BNK",
+        required=("direction",), swap_when=("direction", "in", ("in", "out"))),
+    # 个人垫付（其他应付款）：借 debit_account_code（费用/存货/资产），贷 2241
+    EntityType.PERSONAL_ADVANCE: TwoLineVoucher(
+        "amount", lambda s: s["debit_account_code"], "2241", "GEN",
+        required=("debit_account_code",),
+        extras={
+            0: {"partner_id": ("partner_id", None), "partner_type": ("partner_type", "advancer")},
+            1: {"partner_id": ("partner_id", None), "partner_type": ("partner_type", "advancer")},
+        }),
+    # 偿还个人垫付：借 2241（挂 partner），贷 1002/1001（按银行账户有无）
+    EntityType.PERSONAL_ADVANCE_REPAYMENT: TwoLineVoucher(
+        "amount", "2241", _cash_credit_code, "BNK",
+        extras={0: {"partner_id": ("partner_id", None), "partner_type": ("partner_type", "advancer")}}),
+}
+
+
 class JournalEngine:
     """凭证模板引擎 - 每种凭证类型对应一个硬编码方法"""
 
@@ -99,13 +165,16 @@ class JournalEngine:
         return move
 
     def _build(self, move_type: str, source: dict):
+        spec = TWO_LINE_VOUCHERS.get(move_type)
+        if spec:
+            return self._build_two_line(spec, source)
+
         builders = {
             EntityType.SALE_ORDER:              self._build_sale_order,
             EntityType.PURCHASE_ORDER:          self._build_purchase_order,
             EntityType.RECEIPT:                 self._build_receipt,
             EntityType.PAYMENT:                 self._build_payment,
             EntityType.EXPENSE:                 self._build_expense,
-            EntityType.DEPRECIATION:            self._build_depreciation,
             EntityType.ASSET_DISPOSAL:          self._build_asset_disposal,
             EntityType.FIXED_ASSET_PURCHASE:    lambda s: self._build_asset_purchase(s, "1601"),
             EntityType.INTANGIBLE_ASSET_PURCHASE: lambda s: self._build_asset_purchase(s, "1701"),
@@ -114,13 +183,6 @@ class JournalEngine:
             EntityType.SALE_RETURN:             self._build_sale_return,
             EntityType.PURCHASE_RETURN:         self._build_purchase_return,
             EntityType.TAX_SURCHARGE:           self._build_tax_surcharge,
-            EntityType.TAX_INCOME:              self._build_tax_income,
-            EntityType.TAX_INCOME_REVERSAL:     self._build_tax_income_reversal,
-            EntityType.VAT_TRANSFER_OUT:        self._build_vat_transfer_out,
-            EntityType.VAT_EXEMPTION:           self._build_vat_exemption,
-            EntityType.BANK_FEE_ENTRY:          self._build_bank_fee_entry,
-            EntityType.PERSONAL_ADVANCE:        self._build_personal_advance,
-            EntityType.PERSONAL_ADVANCE_REPAYMENT: self._build_personal_advance_repay,
             EntityType.PERIOD_CLOSE:            self._build_period_close,
             EntityType.YEAR_CLOSE:              self._build_year_close,
             EntityType.REVERSE_ENTRY:           self._build_reverse_entry,
@@ -131,6 +193,32 @@ class JournalEngine:
                 f"未知凭证类型: {move_type}。支持 "
                 f"sale_order/purchase_order/receipt/payment/expense/depreciation/asset_disposal/asset_purchase/opening_balance/cash_flow")
         return builder(source)
+
+    def _build_two_line(self, spec: TwoLineVoucher, source: dict):
+        """按声明式模板生成两行借贷镜像凭证（单一实现，模板见 TWO_LINE_VOUCHERS）"""
+        self._check_required(source, [spec.amount, *spec.required])
+        amount = Decimal(str(source[spec.amount]))
+
+        dr_code = spec.debit(source) if callable(spec.debit) else spec.debit
+        cr_code = spec.credit(source) if callable(spec.credit) else spec.credit
+
+        if spec.swap_when:
+            field, swap_value, allowed = spec.swap_when
+            value = source.get(field)
+            if value not in allowed:
+                raise AccountingError(AccountingErrorCode.VALIDATION_ERROR,
+                    f"{field} 必须是 {' 或 '.join(repr(v) for v in allowed)}, 收到 '{value}'")
+            if value == swap_value:
+                dr_code, cr_code = cr_code, dr_code
+
+        lines = [
+            {"account_code": dr_code, "debit": amount, "credit": Decimal("0")},
+            {"account_code": cr_code, "debit": Decimal("0"), "credit": amount},
+        ]
+        for idx, line_extras in (spec.extras or {}).items():
+            for line_field, (src_key, default) in line_extras.items():
+                lines[idx][line_field] = source.get(src_key, default)
+        return lines, spec.journal, {"balance_check": True}
 
     def _build_sale_order(self, source):
         self._check_required(source, ["partner_id", "total_with_tax",
@@ -296,20 +384,6 @@ class JournalEngine:
 
         return lines, "GEN", {"balance_check": True}
 
-    def _build_depreciation(self, source):
-        """折旧/摊销凭证：借:6601（管理费用）贷:累计折旧/累计摊销
-
-        source 中可指定 contra_account_code（固定资产 1602 / 无形资产 1702），
-        未指定时默认使用 1602。
-        """
-        self._check_required(source, ["amount"])
-        amount = Decimal(str(source["amount"]))
-        contra_account_code = source.get("contra_account_code", "1602")
-        return [
-            {"account_code": "6601", "debit": amount, "credit": Decimal("0")},
-            {"account_code": contra_account_code, "debit": Decimal("0"), "credit": amount},
-        ], "FA", {"balance_check": True}
-
     def _build_asset_disposal(self, source):
         """处置凭证：借:累计折旧/摊销 借:1002(收款) 贷:资产原值科目 + 损益科目
 
@@ -446,108 +520,6 @@ class JournalEngine:
         if not lines:
             return [], "TAX", {"balance_check": False}
         return lines, "TAX", {"balance_check": True}
-
-    def _build_tax_income(self, source):
-        """计提所得税：借:6801（所得税费用）贷:222105（应交所得税）"""
-        self._check_required(source, ["amount"])
-        amount = Decimal(str(source["amount"]))
-        return [
-            {"account_code": "6801", "debit": amount, "credit": Decimal("0")},
-            {"account_code": "222105", "debit": Decimal("0"), "credit": amount},
-        ], "TAX", {"balance_check": True}
-
-    def _build_tax_income_reversal(self, source):
-        """冲回所得税：借:222105（应交所得税）贷:6801（所得税费用）"""
-        self._check_required(source, ["amount"])
-        amount = Decimal(str(source["amount"]))
-        return [
-            {"account_code": "222105", "debit": amount, "credit": Decimal("0")},
-            {"account_code": "6801", "debit": Decimal("0"), "credit": amount},
-        ], "TAX", {"balance_check": True}
-
-    def _build_vat_transfer_out(self, source):
-        """转出未交增值税（一般纳税人月结）
-
-        《小企业科目勾稽计算手册》§12.3 标准分录：
-          借：应交税费—应交增值税（转出未交增值税）222106
-          贷：应交税费—未交增值税 222107
-
-        说明：
-          - 222101(销项税额) 和 222102(进项税额) 是明细台账，月结后保留原值，
-            用于累计统计和申报对账，不需要结转清零。
-          - 222106(转出未交增值税) 记录本期应转出的未交增值税额（借方余额）。
-          - 222107(未交增值税) 记录实际应向税务机关缴纳的增值税（贷方余额）。
-          - BS 应交税费 = (222101 贷 + 222107 贷) - (222102 借 + 222106 借) = 销项 - 进项 = 应交增值税。
-        """
-        self._check_required(source, ["amount"])
-        amount = Decimal(str(source["amount"]))
-        return [
-            {"account_code": "222106", "debit": amount, "credit": Decimal("0")},
-            {"account_code": "222107", "debit": Decimal("0"), "credit": amount},
-        ], "VAT", {"balance_check": True}
-
-    def _build_vat_exemption(self, source):
-        """增值税减免结转：dr:222103(应交增值税-小规模) cr:6301(营业外收入-税收减免)
-
-        依据：财税〔2008〕151号 — 直接减免的增值税属于财政性资金，
-        需计入当年收入总额缴纳企业所得税。
-        实务分录：借 应交税费-应交增值税 贷 营业外收入-增值税减免
-        """
-        self._check_required(source, ["amount"])
-        amount = Decimal(str(source["amount"]))
-        return [
-            {"account_code": "222103", "debit": amount, "credit": Decimal("0")},
-            {"account_code": "6301", "debit": Decimal("0"), "credit": amount},
-        ], "VAT", {"balance_check": True}
-
-    def _build_bank_fee_entry(self, source):
-        """银行手续费/利息: dr 6603 cr 1002 或 dr 1002 cr 6603"""
-        self._check_required(source, ["amount", "direction"])
-        if source["direction"] not in ("in", "out"):
-            raise AccountingError(AccountingErrorCode.VALIDATION_ERROR,
-                f"direction 必须是 'in' 或 'out', 收到 '{source['direction']}'")
-        amt = Decimal(str(source["amount"]))
-        if source["direction"] == "out":
-            return [
-                {"account_code": "6603", "debit": amt, "credit": Decimal("0")},
-                {"account_code": "1002", "debit": Decimal("0"), "credit": amt},
-            ], "BNK", {"balance_check": True}
-        else:
-            return [
-                {"account_code": "1002", "debit": amt, "credit": Decimal("0")},
-                {"account_code": "6603", "debit": Decimal("0"), "credit": amt},
-            ], "BNK", {"balance_check": True}
-
-    def _build_personal_advance(self, source):
-        """个人垫付（其他应付款）：dr 借方科目(默认6601) cr 2241 其他应付款
-
-        业务场景：老板/员工用个人资金替公司垫付费用，公司形成一笔对个人的负债。
-        借方科目由 debit_account_code 决定用途（费用/存货/资产）。
-        """
-        self._check_required(source, ["amount", "debit_account_code"])
-        amt = Decimal(str(source["amount"]))
-        debit_code = source["debit_account_code"]
-        return [
-            {"account_code": debit_code, "debit": amt, "credit": Decimal("0")},
-            {"account_code": "2241", "debit": Decimal("0"), "credit": amt,
-             "partner_id": source.get("partner_id"), "partner_type": source.get("partner_type", "advancer")},
-        ], "GEN", {"balance_check": True}
-
-    def _build_personal_advance_repay(self, source):
-        """偿还个人垫付：dr 2241 其他应付款 cr 1002 银行存款 / 1001 库存现金
-
-        带银行账户 → 贷 1002（同时由调用方生成 BankTransaction）
-        不带银行账户 → 贷 1001 库存现金
-        """
-        self._check_required(source, ["amount"])
-        amt = Decimal(str(source["amount"]))
-        bank_account_id = source.get("bank_account_id")
-        credit_code = "1002" if bank_account_id is not None else "1001"
-        return [
-            {"account_code": "2241", "debit": amt, "credit": Decimal("0"),
-             "partner_id": source.get("partner_id"), "partner_type": source.get("partner_type", "advancer")},
-            {"account_code": credit_code, "debit": Decimal("0"), "credit": amt},
-        ], "BNK", {"balance_check": True}
 
     def _build_sale_return(self, source):
         """销售退货部分冲红（与原 sale_order 借贷互换，按退货比例生成红字凭证）

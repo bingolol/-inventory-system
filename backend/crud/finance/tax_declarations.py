@@ -14,7 +14,10 @@ from errors import BusinessError, ErrorCode
 from accounting_engine import AccountingEngine
 from policy.entity_profile import build_profile
 from policy.policy_engine import calculate_vat as policy_vat, calculate_income_tax as policy_income_tax
-from models_finance import Ledger, LedgerAccount, AccountMove, AccountMoveLine
+from models_finance import (
+    Ledger, LedgerAccount, AccountMove, AccountMoveLine,
+    VATDeclaration, SurchargeDeclaration,
+)
 from lineage import reads, TIER_L1, TIER_L2, TIER_L3, TIER_L4
 
 _engine = AccountingEngine()
@@ -357,3 +360,54 @@ def generate_asset_depreciation_detail(db: Session, account_id: int, year: int, 
         "total_depreciation": total_depreciation.quantize(Q2),
         "total_accumulated": total_accumulated.quantize(Q2)
     }
+
+
+# ── 声明快照存取（VATDeclaration / SurchargeDeclaration）──
+# 由 routers/tax_declaration.py 下沉。全部为只读查询，强制 account_id 过滤。
+
+def get_vat_declaration(db: Session, account_id: int, period: str):
+    """按账本 + 属期取 VAT 声明快照，无则返回 None"""
+    return db.query(VATDeclaration).filter(
+        VATDeclaration.account_id == account_id,
+        VATDeclaration.period == period,
+    ).first()
+
+
+def get_surcharge_declaration(db: Session, account_id: int, period: str):
+    """按账本 + 属期取附加税声明，无则返回 None"""
+    return db.query(SurchargeDeclaration).filter(
+        SurchargeDeclaration.account_id == account_id,
+        SurchargeDeclaration.period == period,
+    ).first()
+
+
+def list_vat_declarations(db: Session, account_id: int):
+    """按 id 倒序列出账本内全部 VAT 声明"""
+    return db.query(VATDeclaration).filter(
+        VATDeclaration.account_id == account_id,
+    ).order_by(VATDeclaration.id.desc()).all()
+
+
+def declarations_by_period(db: Session, account_id: int, periods: list) -> dict:
+    """批量查询一组属期的声明状态，返回 {period: (vat_decl, sur_decl)}。
+
+    替代循环内逐条 first() 的 N+1 查询（pending-declarations /
+    declarations 列表场景）。属期在账本内唯一，每组取最早一条，
+    与单条查询语义一致。
+    """
+    result = {p: (None, None) for p in periods}
+    if not periods:
+        return result
+    for v in db.query(VATDeclaration).filter(
+        VATDeclaration.account_id == account_id,
+        VATDeclaration.period.in_(periods),
+    ).order_by(VATDeclaration.id).all():
+        if result[v.period][0] is None:
+            result[v.period] = (v, result[v.period][1])
+    for s in db.query(SurchargeDeclaration).filter(
+        SurchargeDeclaration.account_id == account_id,
+        SurchargeDeclaration.period.in_(periods),
+    ).order_by(SurchargeDeclaration.id).all():
+        if result[s.period][1] is None:
+            result[s.period] = (result[s.period][0], s)
+    return result

@@ -1,0 +1,17 @@
+"""检查Phase 5之后数据状态"""
+import sqlite3
+conn = sqlite3.connect(r"C:\Users\Administrator\Desktop\inventory-system\backend\inventory.db")
+c = conn.cursor()
+c.execute("SELECT id, invoice_no, issue_date_l1 FROM invoices WHERE account_id=2 AND invoice_no LIKE '%26512000001644328699%'")
+print(f"联通发票: {c.fetchall()}")
+c.execute("SELECT id, invoice_no, issue_date_l1 FROM invoices WHERE account_id=2 AND issue_date_l1 >= '2026-06-01'")
+print(f"6月发票: {c.fetchall()}")
+c.execute("SELECT id, asset_code, name FROM fixed_assets WHERE account_id=2")
+print(f"固定资产: {c.fetchall()}")
+c.execute("SELECT id, name, source_model FROM account_moves WHERE ledger_id=2 AND source_model='period_close'")
+print(f"月结凭证: {c.fetchall()}")
+c.execute("SELECT id, period FROM vat_declarations WHERE account_id=2")
+print(f"VAT申报: {c.fetchall()}")
+c.execute("SELECT id, period FROM surcharge_declarations WHERE account_id=2")
+print(f"附加税申报: {c.fetchall()}")
+conn.close()

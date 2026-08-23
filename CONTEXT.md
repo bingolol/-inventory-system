@@ -142,8 +142,8 @@ assert len(v1) == 0 and len(v2) == 0
 
 | 场景 | 推荐工具/入口 |
 |------|-------------|
-| **报表不平/日期过滤失效/库存跨期污染** | `bs-diag` → `scripts/bs_diag.py` |
-| **报表读错字段（如读 purchase_price 不读 unit_cost）** | `audit-truth-source` → `scripts/audit_truth_source.py` |
+| **报表不平/日期过滤失效/库存跨期污染** | `bs-diag` skill（`.agents/skills/bs-diag/SKILL.md` 经验手册） |
+| **报表读错字段（如读 purchase_price 不读 unit_cost）** | `audit-truth-source` skill（`.agents/skills/audit-truth-source/SKILL.md`） |
 | **疑难 Bug/性能回退** | `diagnose` → 建 2s 确定性复现环 → 二分/假设-埋点 |
 | **架构深化/模块合并/接口重设计** | `improve-codebase-architecture` → 生成 HTML 报告 → Grilling |
 | **新功能/修 Bug** | `tdd` → 先写 1 个集成测 → 再写最小实现 |
@@ -263,7 +263,7 @@ L1 发票 (Invoice/PurchaseOrder)
 - 显式编排（Command Handler 直接调用库存和收入联动）
 - 领域模型业务规则验证（含 `domain/product_kind.py` 商品类型判定：实体/服务、科目映射）
 - 金额精度（Decimal + round(2)）
-- 价税分离工具（`utils/price.py` — `split`/`combine`/`quantize` 统一计算）
+- 价税分离工具（`utils/price.py` — `split_amounts`/`without_tax_from`/`quantize` 统一计算，全系统唯一实现）
 - 危险操作拦截（readonly_middleware 403 + confirm_middleware 202）
 - 数据库自动迁移（启动时自动检测并 ALTER TABLE 新增列，`database.py::init_db()` 调 `migrations.auto_migrate.run`）
 

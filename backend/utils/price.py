@@ -24,3 +24,16 @@ def without_tax_from(amount_with_tax: Decimal, tax_amount: Decimal) -> Decimal:
     a = _d(amount_with_tax)
     t = _d(tax_amount)
     return (a - t).quantize(Q2, rounding=ROUND_HALF_UP)
+
+
+def split_amounts(amount_with_tax: Decimal, tax_rate: Decimal):
+    """价税分离：含税金额 + 税率 → (不含税金额, 税额)，ROUND_HALF_UP。
+
+    全系统唯一实现（原 mcp_server/tools.py 与 scripts/qiaoyou_sim/helpers.py
+    的 _split_amounts 副本已收敛至此）。
+    """
+    a = _d(amount_with_tax)
+    r = _d(tax_rate)
+    amount_without_tax = (a / (Decimal("1") + r)).quantize(Q2, rounding=ROUND_HALF_UP)
+    tax_amount = (a - amount_without_tax).quantize(Q2, rounding=ROUND_HALF_UP)
+    return amount_without_tax, tax_amount

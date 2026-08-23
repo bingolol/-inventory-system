@@ -1,0 +1,197 @@
+"""policy_engine 单元测试 — 增值税 / 企业所得税政策计算（单一真相源）
+
+由 test_accounting_engine.py 迁移而来（原 AccountingEngine.calculate_vat /
+calculate_income_tax 桥接已删除，测试直接覆盖 policy_engine 真实现）。
+断言语义与原测试保持一致。
+"""
+
+from datetime import date
+from decimal import Decimal
+
+import pytest
+
+from policy.entity_profile import EntityProfile
+from policy.policy_engine import calculate_vat, calculate_income_tax
+from errors import BusinessError
+
+
+def _small_scale_profile() -> EntityProfile:
+    return EntityProfile(
+        vat_type="small_scale", income_type="small_micro",
+        surcharge_halved_l3=True, effective_date=date(2026, 6, 30),
+    )
+
+
+def _general_profile() -> EntityProfile:
+    return EntityProfile(
+        vat_type="general", income_type="general",
+        surcharge_halved_l3=False, effective_date=date(2026, 6, 30),
+    )
+
+
+def _income_profile(income_type: str) -> EntityProfile:
+    return EntityProfile(
+        vat_type="small_scale" if income_type == "small_micro" else "general",
+        income_type=income_type,
+        surcharge_halved_l3=(income_type != "general"),
+        effective_date=date(2026, 6, 30),
+    )
+
+
+# ═══════════════════════════════════════════════════════════
+# 增值税：小规模纳税人
+# ═══════════════════════════════════════════════════════════
+
+@pytest.mark.golden
+def test_calculate_vat_small_scale_basic():
+    """小规模纳税人：不含税销售额100000，征收率3%，减按1%"""
+    result = calculate_vat(
+        profile=_small_scale_profile(),
+        total_revenue_l1=Decimal('100000'),
+    )
+    # 季度≤30万：普票免税，未传 ordinary/special 默认全部为普票 → tax_payable=0
+    assert result.tax_payable == Decimal('0.00')
+    assert result.tax_rate == Decimal('0.03')
+    assert result.reduction_amount > Decimal('0')
+    assert "免征增值税" in result.reduction_item
+
+
+def test_calculate_vat_small_scale_monthly_exemption():
+    """小规模纳税人：季度销售额≤30万，普票免征增值税"""
+    result = calculate_vat(
+        profile=_small_scale_profile(),
+        total_revenue_l1=Decimal('300000'),  # 季度30万
+    )
+    # 季度≤30万：普票免税 → 应纳税额=0
+    assert result.tax_payable == Decimal('0.00')
+    # 附加税已迁移至 SurchargeDeclaration L1 用户录入，引擎不再计算
+
+
+def test_calculate_vat_invalid_type():
+    """无效纳税人类型 → 抛出 BusinessError"""
+    profile = EntityProfile(
+        vat_type="invalid", income_type="small_micro",
+        surcharge_halved_l3=True, effective_date=date(2026, 6, 30),
+    )
+    with pytest.raises(BusinessError):
+        calculate_vat(
+            profile=profile,
+            total_revenue_l1=Decimal('100000'),
+        )
+
+
+# ═══════════════════════════════════════════════════════════
+# 增值税：一般纳税人（销项-进项）
+# ═══════════════════════════════════════════════════════════
+
+@pytest.mark.golden
+def test_calculate_vat_general_taxpayer_basic():
+    """一般纳税人：销项税额 - 进项税额 = 应纳税额"""
+    result = calculate_vat(
+        profile=_general_profile(),
+        total_revenue_l1=Decimal('100000'),  # 不含税销售额
+        input_tax_l1=Decimal('8000'),  # 进项税额
+        output_tax_l1=Decimal('13000'),  # 销项税额（发票明细汇总）
+    )
+    # 销项税额 = 13000
+    # 应纳税额 = 13000 - 8000 = 5000
+    assert result.tax_payable_gross == Decimal('13000.00')
+    assert result.tax_payable == Decimal('5000.00')
+    assert result.tax_rate == Decimal('0.13')
+
+
+@pytest.mark.golden
+def test_calculate_vat_general_taxpayer_zero_input():
+    """一般纳税人：无进项税额"""
+    result = calculate_vat(
+        profile=_general_profile(),
+        total_revenue_l1=Decimal('100000'),
+        input_tax_l1=Decimal('0'),
+        output_tax_l1=Decimal('13000'),
+    )
+    # 销项税额 = 13000
+    # 应纳税额 = 13000 - 0 = 13000
+    assert result.tax_payable_gross == Decimal('13000.00')
+    assert result.tax_payable == Decimal('13000.00')
+
+
+@pytest.mark.golden
+def test_calculate_vat_general_taxpayer_surcharge():
+    """一般纳税人：增值税计算（附加税已由 SurchargeDeclaration L1 录入替代）"""
+    result = calculate_vat(
+        profile=_general_profile(),
+        total_revenue_l1=Decimal('100000'),
+        input_tax_l1=Decimal('8000'),
+        output_tax_l1=Decimal('13000'),
+    )
+    # 应纳税额 = 5000
+    assert result.tax_payable == Decimal('5000.00')
+
+
+@pytest.mark.golden
+def test_calculate_vat_general_taxpayer_carry_forward():
+    """一般纳税人：结转到下期抵扣"""
+    result = calculate_vat(
+        profile=_general_profile(),
+        total_revenue_l1=Decimal('100000'),
+        input_tax_l1=Decimal('15000'),  # 进项 > 销项
+        output_tax_l1=Decimal('13000'),
+    )
+    assert result.tax_payable == Decimal('0.00')  # 留抵，应纳税额=0
+
+
+# ═══════════════════════════════════════════════════════════
+# 企业所得税
+# ═══════════════════════════════════════════════════════════
+
+def test_calculate_income_tax_small_micro_50w():
+    """小型微利企业：利润50万，实际税率5%"""
+    result = calculate_income_tax(
+        profile=_income_profile("small_micro"),
+        profit=Decimal('500000'),
+    )
+    # 应纳税所得额 = 500000
+    # 减按25%计入 = 500000 * 25% = 125000
+    # 按20%税率 = 125000 * 20% = 25000
+    # 实际税负 = 25000 / 500000 = 5%
+    assert result.tax_payable == Decimal('25000.00')
+    assert result.tax_rate == Decimal('0.25')  # 法定税率
+
+
+def test_calculate_income_tax_small_micro_200w():
+    """小型微利企业：利润200万，实际税率5%"""
+    result = calculate_income_tax(
+        profile=_income_profile("small_micro"),
+        profit=Decimal('2000000'),
+    )
+    # 应纳税所得额 = 2000000
+    # 减按25%计入 = 2000000 * 25% = 500000
+    # 按20%税率 = 500000 * 20% = 100000
+    # 实际税负 = 100000 / 2000000 = 5%
+    assert result.tax_payable == Decimal('100000.00')
+
+
+def test_calculate_income_tax_negative_profit():
+    """负利润（亏损）→ 不计提所得税，返回0（不抛异常）
+
+    依据：《小企业会计准则》§5.5 亏损不缴税
+    与 engine_income_tax 的 max(cumulative_profit * rate, 0) 逻辑一致
+    """
+    result = calculate_income_tax(
+        profile=_income_profile("small_micro"),
+        profit=Decimal('-100000'),
+    )
+    assert result.tax_payable == Decimal('0')
+    assert result.actual_tax == Decimal('0')
+    assert "亏损" in result.reduction_item
+
+
+def test_calculate_income_tax_general_25pct():
+    """一般企业：利润50万，税率25%"""
+    result = calculate_income_tax(
+        profile=_income_profile("general"),
+        profit=Decimal('500000'),
+    )
+    # 应纳税额 = 500000 × 25% = 125000
+    assert result.tax_payable == Decimal('125000.00')
+    assert result.tax_rate == Decimal('0.25')
