@@ -11,6 +11,7 @@ test('批量资料逐份显示候选或手动原因，核对后填入并修正�
     { name: '文字发票.pdf', mimeType: 'application/pdf', buffer: pdf },
     { name: '损坏原件.pdf', mimeType: 'application/pdf', buffer: Buffer.from('%PDF-broken') },
     { name: '扫描原件.png', mimeType: 'image/png', buffer: Buffer.from('fictional image') },
+    { name: '不支持.txt', mimeType: 'text/plain', buffer: Buffer.from('fictional unsupported') },
   ])
   const rows = page.getByTestId('intake-table').locator('.el-table__body-wrapper .el-table__row')
   const extracted = rows.filter({ hasText: '文字发票.pdf' }).first()
@@ -18,6 +19,7 @@ test('批量资料逐份显示候选或手动原因，核对后填入并修正�
   await expect(rows.filter({ hasText: '损坏原件.pdf' }).first()).toContainText('需手动填写')
   await expect(rows.filter({ hasText: '扫描原件.png' }).first()).toContainText('需手动填写')
   await expect(page.getByTestId('upload-results')).toContainText('损坏原件.pdf')
+  await expect(page.getByTestId('upload-results')).toContainText('不支持.txt：未上传')
   await extracted.getByRole('button', { name: '补全' }).click()
   const dialog = page.getByRole('dialog', { name: '补全票面信息' })
   await expect(dialog).toContainText('99990000000000000041')

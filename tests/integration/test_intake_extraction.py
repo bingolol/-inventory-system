@@ -132,3 +132,19 @@ class TestLocalExtraction:
         assert data['extraction']['status'] in ('manual', 'partial')
         assert data['extraction']['warnings']
         assert client.get(f"/api/intakes/{data['id']}/file", headers=headers()).content == pdf
+
+    def test_all_repeated_amount_labels_participate_in_conflict_check(self, client):
+        result = upload(client, make_pdf(SAMPLE_LINES + ['税额合计：19.00 税额合计：99.00']))['extraction']
+        assert result['status'] == 'partial'
+        assert 'tax_amount' not in result['fields']
+        assert 'tax_rate' not in result['fields']
+        assert any('税额' in warning and '不同候选' in warning for warning in result['warnings'])
+
+    def test_both_parties_on_same_line_are_kept_separate(self, client):
+        result = upload(client, make_pdf([
+            '购买方名称：虚构甲公司 销售方名称：虚构乙公司',
+            '购买方名称：虚构冲突公司',
+        ]))['extraction']
+        assert result['fields']['seller_name']['value'] == '虚构乙公司'
+        assert 'buyer_name' not in result['fields']
+        assert any('购买方名称' in text and '不同候选' in text for text in result['warnings'])

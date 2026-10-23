@@ -285,11 +285,6 @@ async function uploadFile(request) {
     data.append('file', request.file)
     const result = await intakeApi.uploadIntake(data)
     item.message = (result.duplicate ? '已有资料，' : '已保存原件，') + extractionText(result.extraction)
-    if (result.duplicate) {
-      ElMessage.warning('该文件已登记过，已显示原有收件')
-    } else {
-      ElMessage.success('资料已登记，请补全票面信息后再入账')
-    }
     page.value = 1
     await loadIntakes()
     request.onSuccess?.(result)

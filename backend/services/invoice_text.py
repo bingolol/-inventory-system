@@ -81,24 +81,22 @@ def extract_invoice_text(filename):
                     result['warnings'].append('开票日期无法验证，请按原件填写。')
             if '增值税专用发票' in line:
                 offer('invoice_type', 'special', *source)
-            elif '普通发票' in line:
+            if '普通发票' in line:
                 offer('invoice_type', 'ordinary', *source)
 
-            if '购买方' in line or '购方' in line:
-                party = 'buyer'
-            elif '销售方' in line or '销方' in line:
-                party = 'seller'
-            if party:
-                name = re.search(r'(?:名\s*称)\s*[:：]\s*(.+?)(?=\s{2,}|纳税人识别号|统一社会信用代码|$)', line)
-                if name:
-                    offer(party + '_name', name[1].strip(), *source)
-                tax_id = re.search(r'(?:纳税人识别号|统一社会信用代码)\s*[:：]?\s*([A-Z0-9]{15,20})', line)
-                if tax_id:
-                    offer(party + '_tax_id', tax_id[1], *source)
+            for section in re.split(r'(?=(?:购买方|购方|销售方|销方)(?:信息|名称|纳税人识别号|统一社会信用代码|税号|[:：]|$))', line):
+                if re.match(r'^(?:购买方|购方)', section):
+                    party = 'buyer'
+                elif re.match(r'^(?:销售方|销方)', section):
+                    party = 'seller'
+                if party:
+                    for name in re.finditer(r'名\s*称\s*[:：]\s*(.+?)(?=\s{2,}|名\s*称\s*[:：]|纳税人识别号|统一社会信用代码|$)', section):
+                        offer(party + '_name', name[1].strip(), *source)
+                    for tax_id in re.finditer(r'(?:纳税人识别号|统一社会信用代码)\s*[:：]?\s*([A-Z0-9]{15,20})(?![A-Z0-9])', section):
+                        offer(party + '_tax_id', tax_id[1], *source)
 
             if '价税合计' in line or '（小写）' in line or '(小写)' in line:
-                amount = re.search(r'(?:小写[）)]?\s*[:：]?\s*|价税合计\s*[:：]\s*)[¥￥]?\s*(' + MONEY + ')', line)
-                if amount:
+                for amount in re.finditer(r'(?:小写[）)]?\s*[:：]?\s*|价税合计\s*[:：]\s*)[¥￥]?\s*(' + MONEY + ')', line):
                     offer('amount_with_tax', _money(amount[1]), *source)
             elif re.match(r'^合\s*计\s*[:：]?\s*[¥￥]', line):
                 amounts = re.findall(r'[¥￥]\s*(' + MONEY + ')', line)
@@ -106,8 +104,7 @@ def extract_invoice_text(filename):
                     offer('amount_without_tax', _money(amounts[0]), *source)
                     offer('tax_amount', _money(amounts[1]), *source)
             for label, field in (('不含税合计', 'amount_without_tax'), ('税额合计', 'tax_amount')):
-                match = re.search(label + r'\s*[:：]?\s*[¥￥]?\s*(' + MONEY + ')', line)
-                if match:
+                for match in re.finditer(label + r'\s*[:：]?\s*[¥￥]?\s*(' + MONEY + ')', line):
                     offer(field, _money(match[1]), *source)
 
             # 明细从右侧固定价税列识别；无法拆分的行仅保留原文，不猜列。
