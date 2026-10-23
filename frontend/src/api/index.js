@@ -41,16 +41,24 @@ function _addPendingRequest(resolve, reject) {
 
 api.interceptors.request.use(async config => {
   const accountStore = useAccountStore()
-  const requestAccountId = accountStore.currentAccountId
+  config._boundAccountId ??= accountStore.currentAccountId
+  const requestAccountId = config._boundAccountId
   let identity
   try {
     const health = await axios.get(`${baseURL}/health`, { timeout: 3000 })
     identity = verifyConnection(health.data)
     accountStore.connectionError = ''
   } catch (error) {
-    accountStore.connectionError = error.message || '连接核对失败，请检查启动的项目。'
-    throw error
+    const failure = axios.isAxiosError(error)
+      ? new Error('无法读取服务身份，已停止请求。请检查服务是否启动。原始信息：' + error.message)
+      : error
+    accountStore.connectionError = failure.message || '连接核对失败，请检查启动的项目。'
+    throw failure
   }
+  if (config._boundInstanceId && config._boundInstanceId !== identity.instance_id) {
+    throw new Error('原请求所属实例已切换，本次请求已取消，请在正确实例重新操作。')
+  }
+  config._boundInstanceId = identity.instance_id
   accountStore.bindInstance(identity.instance_id)
   config.headers['X-Instance-ID'] = identity.instance_id
   if (config._skipAuth) {

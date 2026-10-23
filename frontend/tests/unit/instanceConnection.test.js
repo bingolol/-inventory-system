@@ -3,6 +3,7 @@ import { createPinia, setActivePinia } from 'pinia'
 import axios from 'axios'
 import api from '../../src/api/index'
 import { useAccountStore } from '../../src/stores/account'
+import { useAuthStore } from '../../src/stores/auth'
 
 const identity = { protocol_version: 1, instance_id: 'a'.repeat(64), workspace_id: 'b'.repeat(64) }
 let requests
@@ -21,6 +22,49 @@ beforeEach(() => {
 })
 
 describe('软件连接与账本选择', () => {
+  it('服务不可达时用中文说明连接失败，阻止业务请求', async () => {
+    axios.defaults.adapter = async () => { throw new axios.AxiosError('Network Error') }
+    await expect(api.get('/accounts')).rejects.toThrow('无法读取服务身份')
+    expect(useAccountStore().connectionError).toContain('请检查服务是否启动')
+  })
+
+  it('登录续期及排队重试期间切换账本，两份原表单都必须取消', async () => {
+    await api.get('/accounts')
+    const store = useAccountStore()
+    store.setAccounts([{ id: 11 }, { id: 22 }])
+    store.setCurrentAccount(11)
+    useAuthStore().refreshToken = 'test-only-refresh'
+    let release
+    let signalRefresh
+    const blocked = new Promise(resolve => { release = resolve })
+    const refreshing = new Promise(resolve => { signalRefresh = resolve })
+    const attempts = new Map()
+    const accepted = []
+    api.defaults.adapter = async config => {
+      if (config.url === '/auth/refresh') {
+        signalRefresh()
+        await blocked
+        return { status: 200, config, headers: {}, data: { access_token: 'test-only-new-token', expires_in: 7200 } }
+      }
+      const attempt = attempts.get(config.data) || 0
+      attempts.set(config.data, attempt + 1)
+      if (!attempt) throw new axios.AxiosError('测试登录过期', 'ERR_BAD_REQUEST', config, null, { status: 401, config, data: {} })
+      accepted.push(config)
+      return { status: 200, config, headers: {}, data: {} }
+    }
+    const results = Promise.allSettled([
+      api.post('/products', { name: '甲表单一' }),
+      api.post('/products', { name: '甲表单二' }),
+    ])
+    await refreshing
+    store.setCurrentAccount(22)
+    release()
+    const outcomes = await results
+    expect(outcomes.map(result => result.status)).toEqual(['rejected', 'rejected'])
+    for (const result of outcomes) expect(result.reason.response.data.error.code).toBe('ACCOUNT_CHANGED')
+    expect(accepted).toHaveLength(0)
+  })
+
   it('甲账本发起保存后切到乙账本，延迟核对返回也不能把甲的内容写到乙', async () => {
     await api.get('/accounts')
     const store = useAccountStore()
