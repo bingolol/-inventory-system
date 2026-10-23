@@ -43,6 +43,8 @@ def _compute_status(amount: Decimal, paid: Decimal) -> str:
 @dataclass
 class CreatePersonalAdvance(Command):
     data: Optional[PersonalAdvanceCreate] = None
+    settled_entity_type: Optional[str] = None
+    settled_entity_id: Optional[int] = None
 
 
 @register(CreatePersonalAdvance)
@@ -55,6 +57,11 @@ class CreatePersonalAdvanceHandler(CommandHandler):
 
         account_id = cmd.account_id
         data = cmd.data
+        debit_partner_id, debit_partner_type = None, 'advancer'
+        if data.debit_account_code == '2202':
+            from crud.business_settlement import payable_partner
+            debit_partner_id, debit_partner_type = payable_partner(db, account_id,
+                cmd.settled_entity_type, cmd.settled_entity_id)
         advance_no = generate_advance_no(db, account_id)
 
         advance = models.PersonalAdvance(
@@ -64,6 +71,8 @@ class CreatePersonalAdvanceHandler(CommandHandler):
             amount_l1=_d(data.amount).quantize(Q2),
             advance_date_l1=datetime.combine(data.advance_date, datetime.min.time()),
             debit_account_code=data.debit_account_code,
+            settled_entity_type=cmd.settled_entity_type,
+            settled_entity_id=cmd.settled_entity_id,
             description=data.description,
             image_url=data.image_url or "",
             repayment_status=PersonalAdvanceStatus.UNPAID,
@@ -79,6 +88,8 @@ class CreatePersonalAdvanceHandler(CommandHandler):
             "date": data.advance_date.isoformat(),
             "partner_id": None,
             "partner_type": "advancer",
+            'debit_partner_id': debit_partner_id,
+            'debit_partner_type': debit_partner_type,
             "source_model": "personal_advance",
             "source_id": advance.id,
         })

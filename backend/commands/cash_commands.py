@@ -339,12 +339,16 @@ class CreatePaymentHandler(CommandHandler):
         else:
             debit_code = "2202"
 
+        partner_id = data.related_entity_id
+        if debit_code == '2202' and data.related_entity_type in ('purchase_order', 'expense', 'fixed_asset'):
+            from crud.business_settlement import payable_partner
+            partner_id, _ = payable_partner(db, account_id, data.related_entity_type, data.related_entity_id)
         post_journal(db, account_id, "payment", {
             "amount": to_decimal(data.amount),
             "withholding_tax_amount": to_decimal(data.withholding_tax_amount),
             "date": data.payment_date.strftime("%Y-%m-%d"),
             "debit_account_code": debit_code,
-            "partner_id": data.related_entity_id,
+            "partner_id": partner_id,
             "partner_type": "supplier",
             "bank_account_id": data.bank_account_id,
             # BR-REV: 补 source_model/source_id，使 reverse_journal("payment", payment.id) 能定位原凭证
@@ -448,6 +452,7 @@ class CreateReceiptHandler(CommandHandler):
             )
             receipt.bank_transaction_id = bank_transaction.id
 
+        sale_order = None
         if data.related_entity_type == "sale_order":
             sale_order = db.query(SaleOrder).filter(
                 SaleOrder.id == data.related_entity_id,
@@ -459,7 +464,7 @@ class CreateReceiptHandler(CommandHandler):
         post_journal(db, account_id, "receipt", {
             "amount": to_decimal(data.amount),
             "date": data.receipt_date.strftime("%Y-%m-%d"),
-            "partner_id": data.related_entity_id,
+            "partner_id": sale_order.customer_id if sale_order else None,
             "bank_account_id": data.bank_account_id,
             # BR-REV: 补 source_model/source_id，使 reverse_journal("receipt", receipt.id) 能定位原凭证
             "source_model": "receipt",

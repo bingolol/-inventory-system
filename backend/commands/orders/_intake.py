@@ -215,6 +215,9 @@ class OrderIntake:
                 ai_instruction="STOP_RETRYING. OrderIntake 拒绝无 auto_generated_from 的直接调用。",
             )
         self._validate_items(items)
+        from crud.inventory_classification import require_inventory_classification
+        require_inventory_classification(db, account_id, [item['product_id'] for item in items],
+            type_kwargs.get('inventory_account_code') or '1405')
         date_value = self._parse_date(business_date)
         if order_no is None:
             order_no = gen_order_no(db, self.adapter.order_prefix, date_value)

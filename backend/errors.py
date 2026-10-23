@@ -39,6 +39,19 @@ class ErrorCode(str, Enum):
     INTAKE_UNSUPPORTED_FORMAT = 'INTAKE_UNSUPPORTED_FORMAT'
     INTAKE_FACTS_STALE = 'INTAKE_FACTS_STALE'
     INTAKE_PREVIEW_STALE = 'INTAKE_PREVIEW_STALE'
+    INTAKE_FACTS_INCOMPLETE = 'INTAKE_FACTS_INCOMPLETE'
+    INTAKE_FACE_INCOMPLETE = 'INTAKE_FACE_INCOMPLETE'
+    INTAKE_DELIVERY_PENDING = 'INTAKE_DELIVERY_PENDING'
+    INTAKE_PURPOSE_INVALID = 'INTAKE_PURPOSE_INVALID'
+    INTAKE_AMOUNT_CONFLICT = 'INTAKE_AMOUNT_CONFLICT'
+    INTAKE_PARTNER_INVALID = 'INTAKE_PARTNER_INVALID'
+    INTAKE_PRODUCT_INVALID = 'INTAKE_PRODUCT_INVALID'
+    INTAKE_VAT_INVALID = 'INTAKE_VAT_INVALID'
+    INTAKE_SETTLEMENT_INVALID = 'INTAKE_SETTLEMENT_INVALID'
+    INTAKE_PARAMETERS_INVALID = 'INTAKE_PARAMETERS_INVALID'
+    INTAKE_CONFIRMATION_REQUIRED = 'INTAKE_CONFIRMATION_REQUIRED'
+    INTAKE_CLASSIFICATION_CONFLICT = 'INTAKE_CLASSIFICATION_CONFLICT'
+    SOURCE_PAYABLE_NOT_FOUND = 'SOURCE_PAYABLE_NOT_FOUND'
     INTAKE_BUSINESS_LOCKED = 'INTAKE_BUSINESS_LOCKED'
 
     # 财务 (4xxx)
@@ -160,6 +173,19 @@ ERROR_REGISTRY: dict[ErrorCode, tuple[int, ActionType, str, str]] = {
         409, ActionType.USER_INPUT, '资料收件{intake_id}的事实已更新，请重新读取并核对，不能覆盖较新版本。',
         'STOP_RETRYING. 重新读取当前事实版本，保留已确认内容，再询问真正缺失的信息。'
     ),
+    ErrorCode.INTAKE_FACTS_INCOMPLETE: (422, ActionType.USER_INPUT, '业务事实尚未补全：{fields}', 'STOP_RETRYING. 只询问返回的缺失事实，不得补零或猜测。'),
+    ErrorCode.INTAKE_FACE_INCOMPLETE: (422, ActionType.USER_INPUT, '请先保存并核对完整票面草稿', 'STOP_RETRYING. 先核对原件并补全票面草稿。'),
+    ErrorCode.INTAKE_DELIVERY_PENDING: (422, ActionType.USER_INPUT, '交付或服务尚未完成，请保留草稿，实际完成后再确认入账', 'STOP_RETRYING. 尚未交付不等于已实现业务。'),
+    ErrorCode.INTAKE_PURPOSE_INVALID: (422, ActionType.USER_INPUT, '业务类型、用途或发票方向不匹配，请核对后保存', 'STOP_RETRYING. 采购选材料或转售，销售选商品或服务，自用设备选固定资产。'),
+    ErrorCode.INTAKE_AMOUNT_CONFLICT: (422, ActionType.USER_INPUT, '业务金额、税额或明细合计不一致，请核对原件和已确认金额', 'STOP_RETRYING. 不自动拆算或分摊金额差异。'),
+    ErrorCode.INTAKE_PARTNER_INVALID: (422, ActionType.USER_SELECT, '交易方不属于当前账本或与票面交易方不一致，请核对选择', 'STOP_RETRYING. 读取当前账本真实交易方，不要猜测编号。'),
+    ErrorCode.INTAKE_PRODUCT_INVALID: (422, ActionType.USER_SELECT, '请选择当前账本的产品；库存产品用于材料或商品，不管理库存的产品用于服务', 'STOP_RETRYING. 核对产品归属及库存管理设置。'),
+    ErrorCode.INTAKE_VAT_INVALID: (422, ActionType.USER_INPUT, '纳税人类型、发票类型或抵扣事实不支持本次处理，请核对实际情况', 'STOP_RETRYING. 不将取得专票视为已抵扣。'),
+    ErrorCode.INTAKE_SETTLEMENT_INVALID: (422, ActionType.USER_INPUT, '收付款事实需要核对：{reason}', 'STOP_RETRYING. 保留已确认事实，核对收付款日期、金额及归属后重新预演。'),
+    ErrorCode.INTAKE_PARAMETERS_INVALID: (422, ActionType.USER_INPUT, '业务确认参数不完整或格式有误，请按工具字段补充，不要猜测未知事实', 'STOP_RETRYING. 重新读取工具参数说明和事实版本。'),
+    ErrorCode.INTAKE_CONFIRMATION_REQUIRED: (422, ActionType.USER_INPUT, '此资料已进入业务事实确认，请先预演并核对，再从业务确认入口执行入账', 'STOP_RETRYING. 使用本资料当前预演标识，不得绕过确认。'),
+    ErrorCode.INTAKE_CLASSIFICATION_CONFLICT: (422, ActionType.USER_INPUT, '产品已有其他存货分类的采购记录，请先核对或重分类，不能混作材料与转售商品', 'STOP_RETRYING. 保留草稿，禁止冲减错误存货科目。'),
+    ErrorCode.SOURCE_PAYABLE_NOT_FOUND: (422, ActionType.USER_INPUT, '找不到当前账本原业务的应付凭证，不能清偿应付款，请核对原业务编号', 'STOP_RETRYING. 核对原业务及凭证，不得创建无来源的应付冲抵。'),
     ErrorCode.INTAKE_PREVIEW_STALE: (
         409, ActionType.USER_INPUT, '预演已失效或尚未完成，请重新预演并核对后执行',
         'STOP_RETRYING. 重新读取事实并预演，核对新的预演后再使用返回的确认标识执行。'

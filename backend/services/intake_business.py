@@ -5,7 +5,7 @@ from datetime import datetime
 from decimal import Decimal
 from sqlalchemy import func
 import models
-from models_finance import AccountMove, Ledger, LedgerAccount
+from models_finance import AccountMove, AccountPeriod, Ledger, LedgerAccount
 from commands.base import dispatch
 from commands.orders import CreateInvoice, CreateInvoiceWithFixedAsset
 from commands.personal_advance_commands import CreatePersonalAdvance
@@ -20,58 +20,56 @@ from errors import BusinessError, ErrorCode
 from utils import Q2
 
 
-def invalid(message):
-    raise BusinessError(code=ErrorCode.VALIDATION_ERROR, message=message)
-
-
 def validate_business(db, account_id, intake, facts):
     missing = missing_fact_fields(facts)
     if missing:
-        invalid('业务事实尚未补全：' + '、'.join(FACT_LABELS[key] for key in missing))
+        raise BusinessError(code=ErrorCode.INTAKE_FACTS_INCOMPLETE, data={'fields': '、'.join(FACT_LABELS[key] for key in missing), 'missing_fields': missing})
     has_invoice = facts.get('business_kind') != 'expense' or facts.get('has_invoice')
     if has_invoice and missing_posting_fields(intake):
-        invalid('请先保存并核对完整票面草稿')
+        raise BusinessError(code=ErrorCode.INTAKE_FACE_INCOMPLETE)
     f = BusinessFacts.model_validate(facts)
     if not f.delivery_completed:
-        invalid('交付或服务尚未完成，请保留草稿，实际完成后再确认入账')
+        raise BusinessError(code=ErrorCode.INTAKE_DELIVERY_PENDING)
     if f.business_kind == 'purchase' and (intake.direction != 'in' or f.purpose not in ('materials', 'resale')):
-        invalid('采购须使用进项发票，并明确选择维修材料或转售商品')
+        raise BusinessError(code=ErrorCode.INTAKE_PURPOSE_INVALID)
     if f.business_kind == 'sale' and (intake.direction != 'out' or f.purpose not in ('resale', 'service')):
-        invalid('销售须使用销项发票，并明确选择转售商品或服务')
+        raise BusinessError(code=ErrorCode.INTAKE_PURPOSE_INVALID)
     if f.business_kind == 'fixed_asset' and (intake.direction != 'in' or f.purpose != 'self_use'):
-        invalid('固定资产须使用进项发票并确认自用用途')
+        raise BusinessError(code=ErrorCode.INTAKE_PURPOSE_INVALID)
     if has_invoice and (f.amount_with_tax != intake.amount_with_tax or f.tax_amount != intake.tax_amount):
-        invalid('确认的业务金额与票面金额不一致，请先核对；不自动分摊差异')
+        raise BusinessError(code=ErrorCode.INTAKE_AMOUNT_CONFLICT)
     if f.tax_amount >= f.amount_with_tax:
-        invalid('税额须小于价税合计')
+        raise BusinessError(code=ErrorCode.INTAKE_AMOUNT_CONFLICT)
     if f.business_kind in ('purchase', 'sale') and sum((it.unit_price * it.quantity).quantize(Q2) for it in f.items) != f.amount_with_tax - f.tax_amount:
-        invalid('明细不含税金额合计与确认金额不一致')
+        raise BusinessError(code=ErrorCode.INTAKE_AMOUNT_CONFLICT)
     if f.business_kind != 'expense':
         partner_model = models.Customer if f.business_kind == 'sale' else models.Supplier
         partner = db.query(partner_model).filter_by(id=f.partner_id, account_id=account_id).first()
         if not partner or partner.name != intake.counterparty_name:
-            invalid('交易方不属于当前账本或与票面交易方不一致，请核对选择')
-    elif (f.purpose != 'expense' or f.input_tax_deducted or
+            raise BusinessError(code=ErrorCode.INTAKE_PARTNER_INVALID)
+    elif (f.purpose != 'expense' or (has_invoice and f.input_tax_deducted) or
           f.expense_category in ('工资', '税金及附加', '所得税') or
           (has_invoice and intake.direction != 'in') or (not has_invoice and f.tax_amount != 0)):
-        invalid('费用用途、进项抵扣或税额需核对；工资、缴税及费用进项抵扣请走对应专用业务')
+        raise BusinessError(code=ErrorCode.INTAKE_PURPOSE_INVALID)
     for item in (f.items or []) if f.business_kind in ('purchase', 'sale') else []:
         product = db.query(models.Product).filter_by(id=item.product_id, account_id=account_id).first()
         if not product or product.track_inventory_l3 != (f.purpose != 'service'):
-            invalid('请选择当前账本的产品，库存产品用于材料或商品，不管理库存的产品用于服务')
+            raise BusinessError(code=ErrorCode.INTAKE_PRODUCT_INVALID)
     account = db.get(models.Account, account_id)
     if f.business_kind in ('purchase', 'fixed_asset') and f.input_tax_deducted and (account.taxpayer_type_l3 != 'general' or intake.invoice_type != 'special'):
-        invalid('当前纳税人类型或发票类型不支持已抵扣进项处理，请核对实际情况')
+        raise BusinessError(code=ErrorCode.INTAKE_VAT_INVALID)
+    if f.business_kind in ('purchase', 'fixed_asset') and f.input_tax_deducted and f.input_tax_deduction_date < intake.issue_date.date():
+        raise BusinessError(code=ErrorCode.INTAKE_VAT_INVALID)
     if f.settlement != 'unpaid':
         if f.business_kind == 'sale' and f.settlement == 'personal':
-            invalid('个人收取销售款涉及其他应收往来，请保留事实并单独核对，不能作为个人垫付款')
+            raise BusinessError(code=ErrorCode.INTAKE_SETTLEMENT_INVALID, data={'reason': '个人收取销售款涉及其他应收往来，不能作为个人垫付款，请走对应专用业务'})
         if f.settlement_date < f.actual_date:
-            invalid('付款早于交付，涉及预付款，请保留事实并单独核对预付业务')
+            raise BusinessError(code=ErrorCode.INTAKE_SETTLEMENT_INVALID, data={'reason': '付款早于交付，涉及预付款，请保留事实并单独核对预付业务'})
         if f.settlement_amount > f.amount_with_tax:
-            invalid('本次收付款不能超过该笔业务金额')
+            raise BusinessError(code=ErrorCode.INTAKE_SETTLEMENT_INVALID, data={'reason': '本次收付款不能超过该笔业务金额'})
         if f.settlement == 'company' and not db.query(models.BankAccount).filter_by(
                 id=f.bank_account_id, account_id=account_id).first():
-            invalid('请明确选择当前账本的公司银行账户')
+            raise BusinessError(code=ErrorCode.INTAKE_SETTLEMENT_INVALID, data={'reason': '请明确选择当前账本的公司银行账户'})
     return f
 
 
@@ -85,14 +83,24 @@ def fingerprint(db, account_id, intake, row):
         query = query.filter(model.id == account_id) if model == models.Account else query.filter(model.account_id == account_id)
         data['dependencies'][model.__tablename__] = [
             {c.name: getattr(obj, c.name) for c in model.__table__.columns} for obj in query.order_by(model.id)]
-    data['last_move'] = db.query(func.max(AccountMove.id)).scalar()
+    data['last_move'] = last_move_id(db, account_id)
+    account = db.get(models.Account, account_id)
+    data['periods'] = [{c.name: getattr(period, c.name) for c in AccountPeriod.__table__.columns}
+        for period in db.query(AccountPeriod).join(Ledger).filter(Ledger.code == account.code).order_by(AccountPeriod.id)]
     return hashlib.sha256(json.dumps(data, default=str, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
 
 
-def voucher_summary(db, account_id, after_id=0, include_ids=False):
+def account_moves(db, account_id):
     account = db.get(models.Account, account_id)
-    moves = db.query(AccountMove).join(Ledger, Ledger.id == AccountMove.ledger_id).filter(
-        Ledger.code == account.code, AccountMove.id > after_id).order_by(AccountMove.id).all()
+    return db.query(AccountMove).join(Ledger, Ledger.id == AccountMove.ledger_id).filter(Ledger.code == account.code)
+
+
+def last_move_id(db, account_id):
+    return account_moves(db, account_id).with_entities(func.max(AccountMove.id)).scalar() or 0
+
+
+def voucher_summary(db, account_id, after_id=0, include_ids=False):
+    moves = account_moves(db, account_id).filter(AccountMove.id > after_id).order_by(AccountMove.id).all()
     result = []
     for move in moves:
         entry = {'date': move.date_l1.isoformat(), 'source_model': move.source_model,
@@ -107,7 +115,7 @@ def voucher_summary(db, account_id, after_id=0, include_ids=False):
 
 def run_business(db, account_id, operator, intake, facts, *, preview=False):
     f = validate_business(db, account_id, intake, facts)
-    before_move = db.query(func.max(AccountMove.id)).scalar() or 0
+    before_move = last_move_id(db, account_id)
     common_invoice = dict(account_id=account_id, operator=operator,
         invoice_no=intake.invoice_no, direction=intake.direction, invoice_type=intake.invoice_type,
         tax_rate=intake.tax_rate,
@@ -143,6 +151,7 @@ def run_business(db, account_id, operator, intake, facts, *, preview=False):
     refs = {'invoice_id': invoice.id if invoice else None, 'business_type': kind, 'business_id': order.id}
     if f.settlement == 'personal':
         result = dispatch(CreatePersonalAdvance(account_id=account_id, operator=operator,
+            settled_entity_type=kind, settled_entity_id=order.id,
             data=PersonalAdvanceCreate(advancer_name=f.advancer_name, amount=f.settlement_amount,
                 advance_date=f.settlement_date, debit_account_code='2202',
                 description=f'资料收件#{intake.id}：代付供应商采购款')), db)

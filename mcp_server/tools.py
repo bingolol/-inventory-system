@@ -260,8 +260,7 @@ def _business_command(arguments, command, schema=None):
         try:
             payload = schema.model_validate(payload).model_dump(mode='json', exclude_unset=True)
         except ValidationError:
-            raise BusinessError(code=ErrorCode.VALIDATION_ERROR,
-                message='业务确认参数不完整或格式有误，请按工具字段补充；不要猜测未知事实')
+            raise BusinessError(code=ErrorCode.INTAKE_PARAMETERS_INVALID)
     row = tool_dispatcher.execute_command(command, intake_id=_intake_id(arguments), **payload)
     return BusinessOut.model_validate(row).model_dump(mode='json')
 

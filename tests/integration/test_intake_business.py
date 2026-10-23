@@ -148,6 +148,7 @@ class TestFailedBusiness:
 class TestCompanySale:
     def test_service_delivered_in_october_uses_confirmed_date_and_company_receipt(self, client):
         intake_id, product_id = complete_purchase(client, '跨期服务.pdf')
+        api_create_customer(client, headers(), name='虚构无关客户')
         customer_id, customer = api_create_customer(client, headers(), name='虚构维修客户')
         bank = client.post('/api/bank-accounts', json={'bank_name': '虚构银行', 'account_number': 'fictional-01'}, headers=headers())
         assert bank.status_code == 200, bank.text
@@ -179,6 +180,9 @@ class TestCompanySale:
                    for v in data['result']['vouchers'] for l in v['lines']]
         assert ('2026-10-03', '6001', '0.00', '100.00') in entries
         assert ('2026-10-05', '1002', '113.00', '0.00') in entries
+        detail = client.get(f'/api/finance/receivable/partner/{customer_id}?partner_type=customer&as_of_date=2026-10-31', headers=headers())
+        assert detail.status_code == 200, detail.text
+        assert float(detail.json()['balance']) == 0
 
 
 class TestConfirmedFixedAsset:
@@ -274,6 +278,7 @@ class TestAssistantBusinessFacts:
 
 class TestCompanyPurchase:
     def test_company_partial_payment_does_not_create_personal_advance_or_repeat_cost(self, client):
+        api_create_supplier(client, headers(), name='虚构无关供应商')
         intake_id, _ = complete_purchase(client, '公司采购.pdf')
         bank = client.post('/api/bank-accounts', json={'bank_name': '虚构银行', 'account_number': 'fictional-buy'}, headers=headers())
         assert bank.status_code == 200, bank.text
@@ -298,6 +303,26 @@ class TestCompanyPurchase:
         assert float(next(row for row in bank_rows if row['id'] == bank_id)['balance']) == 470
         purchases = client.get('/api/purchases', headers=headers()).json()['items']
         assert purchases[0]['payment_status'] == 'partial'
+        detail = client.get('/api/finance/receivable/partner/2?partner_type=supplier&as_of_date=2026-10-31', headers=headers())
+        assert detail.status_code == 200, detail.text
+        assert float(detail.json()['balance']) == -83
+
+
+class TestSupplierClearing:
+    def test_personal_advance_clears_the_original_supplier_detail_not_only_total(self, client):
+        intake_id, _ = complete_purchase(client, '供应商往来.pdf')
+        base = f'/api/intakes/{intake_id}/business'
+        facts = client.get(base, headers=headers()).json()['facts']
+        preview = client.post(base + '/preview', headers=headers()).json()
+        result = client.post(base + '/execute', json={'preview_token': preview['preview_token']}, headers=headers()).json()
+        assert result['status'] == 'executed', result
+        balance = client.get(f"/api/finance/receivable/partner/{facts['partner_id']}?partner_type=supplier&as_of_date=2026-10-31", headers=headers())
+        assert balance.status_code == 200, balance.text
+        assert float(balance.json()['balance']) == 0
+        advance = client.get(f"/api/personal-advances/{result['result']['personal_advance_id']}", headers=headers())
+        assert advance.status_code == 200, advance.text
+        assert advance.json()['settled_entity_type'] == 'purchase_order'
+        assert advance.json()['settled_entity_id'] == result['result']['business_id']
 
 
 class TestConcurrentConfirmation:
@@ -314,3 +339,99 @@ class TestConcurrentConfirmation:
         assert all(response.status_code in (200, 409) for response in responses), [r.text for r in responses]
         assert len(client.get('/api/invoices', headers=headers()).json()['items']) == 1
         assert len(client.get('/api/purchases', headers=headers()).json()['items']) == 1
+
+    def test_first_confirmation_from_two_clients_does_not_overwrite_or_crash(self, client):
+        from concurrent.futures import ThreadPoolExecutor
+        intake_id = create_intake(client, '首次共同确认.pdf')
+        base = f'/api/intakes/{intake_id}/business'
+        request_headers = headers()
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            responses = list(pool.map(lambda name: client.patch(base + '/facts',
+                json={'expected_revision': 0, 'changes': {'advancer_name': name}}, headers=request_headers), ['虚构甲', '虚构乙']))
+        assert sorted(response.status_code for response in responses) == [200, 409], [r.text for r in responses]
+        shared = client.get(base, headers=headers()).json()
+        assert shared['revision'] == 1
+        assert len(shared['history']) == 1
+
+
+class TestMaterialClassification:
+    def test_materials_cannot_be_sold_as_goods_without_reclassification(self, client):
+        intake_id, product_id = complete_purchase(client, '维修材料库存.pdf')
+        base = f'/api/intakes/{intake_id}/business'
+        preview = client.post(base + '/preview', headers=headers()).json()
+        posted = client.post(base + '/execute', json={'preview_token': preview['preview_token']}, headers=headers()).json()
+        assert posted['status'] == 'executed', posted
+        customer_id, _ = api_create_customer(client, headers(), name='虚构材料销售客户')
+        sale_id = create_intake(client, '材料错误转售.pdf')
+        draft = client.patch(f'/api/intakes/{sale_id}', json={
+            'invoice_no': 'FICTIONAL-MATERIAL-SALE', 'direction': 'out', 'invoice_type': 'ordinary',
+            'counterparty_name': '虚构材料销售客户', 'issue_date': '2026-10-04', 'tax_rate': '0.13',
+            'amount_with_tax': '113.00', 'tax_amount': '13.00',
+        }, headers=headers())
+        assert draft.status_code == 200, draft.text
+        sale_base = f'/api/intakes/{sale_id}/business'
+        saved = client.patch(sale_base + '/facts', json={'expected_revision': 0, 'changes': {
+            'business_kind': 'sale', 'purpose': 'resale', 'actual_date': '2026-10-04', 'delivery_completed': True,
+            'partner_id': customer_id, 'amount_with_tax': '113.00', 'tax_amount': '13.00', 'settlement': 'unpaid',
+            'items': [{'product_id': product_id, 'quantity': 1, 'unit_price': '100.00', 'tax_rate': '0.13'}],
+        }}, headers=headers())
+        assert saved.status_code == 200, saved.text
+        blocked = client.post(sale_base + '/preview', headers=headers()).json()
+        assert blocked['status'] == 'failed', blocked
+        assert blocked['last_error']['code'] == 'INTAKE_CLASSIFICATION_CONFLICT'
+        assert len(client.get('/api/invoices', headers=headers()).json()['items']) == 1
+
+
+class TestPreviewAccountScope:
+    def test_another_accounts_voucher_does_not_invalidate_current_preview(self, client):
+        intake_id, _ = complete_purchase(client, '预演账本归属.pdf')
+        base = f'/api/intakes/{intake_id}/business'
+        preview = client.post(base + '/preview', headers=headers()).json()
+        other = client.post('/api/accounts', json={'name': '虚构无关账本', 'code': 'fictional-unrelated', 'type': 'company'}, headers=headers())
+        assert other.status_code == 200, other.text
+        other_headers = make_headers(operator='user', account_id=other.json()['id'])
+        opening = client.post('/api/opening-balances', json={'date': '2026-01-01', 'cash_balance': '500.00', 'paid_in_capital': '500.00'}, headers=other_headers)
+        assert opening.status_code == 200, opening.text
+        executed = client.post(base + '/execute', json={'preview_token': preview['preview_token']}, headers=headers())
+        assert executed.status_code == 200, executed.text
+        assert executed.json()['status'] == 'executed', executed.text
+
+
+class TestPurchaseRounding:
+    def test_unclaimed_tax_rounding_is_identical_in_inventory_and_voucher(self, client):
+        intake_id, first_id = complete_purchase(client, '成本尾差.pdf')
+        second_id, _ = api_create_product(client, headers(), name='虚构备件乙')
+        third_id, _ = api_create_product(client, headers(), name='虚构备件丙')
+        edited = client.patch(f'/api/intakes/{intake_id}', json={'amount_with_tax': '0.17', 'tax_amount': '0.02'}, headers=headers())
+        assert edited.status_code == 200, edited.text
+        base = f'/api/intakes/{intake_id}/business'
+        saved = client.patch(base + '/facts', json={'expected_revision': 1, 'changes': {
+            'amount_with_tax': '0.17', 'tax_amount': '0.02', 'settlement': 'unpaid',
+            'items': [{'product_id': pid, 'quantity': 1, 'unit_price': '0.05', 'tax_rate': '0.13'} for pid in (first_id, second_id, third_id)],
+        }}, headers=headers())
+        assert saved.status_code == 200, saved.text
+        preview = client.post(base + '/preview', headers=headers()).json()
+        assert preview['status'] == 'previewed', preview.get('last_error')
+        assert [line['value'] for line in preview['preview']['inventory_changes']] == ['0.06', '0.06', '0.05']
+        assert preview['preview']['vouchers'][0]['lines'][0]['debit'] == '0.17'
+
+
+class TestConfirmedInputTax:
+    def test_deducted_input_tax_requires_explicit_date_and_does_not_enter_inventory_cost(self, client):
+        configured = client.put(f'/api/accounts/{get_account_id()}', json={'name': '虚构一般纳税人', 'taxpayer_type': 'general'}, headers=headers())
+        assert configured.status_code == 200, configured.text
+        intake_id, _ = complete_purchase(client, '已确认抵扣.pdf')
+        base = f'/api/intakes/{intake_id}/business'
+        saved = client.patch(base + '/facts', json={'expected_revision': 1, 'changes': {
+            'input_tax_deducted': True, 'settlement': 'unpaid', 'actual_date': '2026-10-02',
+        }}, headers=headers()).json()
+        assert 'input_tax_deduction_date' in saved['missing_fields']
+        saved = client.patch(base + '/facts', json={'expected_revision': 2, 'changes': {
+            'input_tax_deduction_date': '2026-10-03',
+        }}, headers=headers())
+        assert saved.status_code == 200, saved.text
+        preview = client.post(base + '/preview', headers=headers()).json()
+        assert preview['status'] == 'previewed', preview.get('last_error')
+        assert preview['preview']['inventory_changes'][0]['value'] == '100.00'
+        assert any(line['account_code'] == '222102' and line['debit'] == '13.00'
+                   for v in preview['preview']['vouchers'] for line in v['lines'])

@@ -36,6 +36,8 @@ class PersonalAdvanceOut(BaseModel):
     amount: Decimal = Field(validation_alias="amount_l1")
     advance_date: datetime = Field(validation_alias="advance_date_l1")
     debit_account_code: str
+    settled_entity_type: Optional[str] = None
+    settled_entity_id: Optional[int] = None
     description: str
     image_url: str = ""
     repayment_status: str

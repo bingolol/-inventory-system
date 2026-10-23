@@ -27,7 +27,7 @@ class BusinessItem(BaseModel):
 
 
 class BusinessFacts(BaseModel):
-    model_config = ConfigDict(extra='forbid')
+    model_config = ConfigDict(extra='forbid', str_strip_whitespace=True)
     business_kind: Optional[Literal['purchase', 'sale', 'fixed_asset', 'expense']] = None
     purpose: Optional[Literal['materials', 'resale', 'self_use', 'service', 'expense']] = None
     actual_date: Optional[date] = None
@@ -66,7 +66,8 @@ def missing_fact_fields(facts):
         required += ['has_invoice', 'expense_category', 'functional_category']
         if facts.get('has_invoice'):
             required += ['input_tax_deducted']
-    if facts.get('input_tax_deducted'):
+    if facts.get('input_tax_deducted') and (facts.get('business_kind') in ('purchase', 'fixed_asset') or
+                                           (facts.get('business_kind') == 'expense' and facts.get('has_invoice'))):
         required += ['input_tax_deduction_date']
     if facts.get('settlement') in ('company', 'personal'):
         required += ['settlement_date', 'settlement_amount']

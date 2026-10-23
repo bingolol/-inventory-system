@@ -74,14 +74,17 @@ def handle_purchase_order_created_inventory(
 ):
     """采购单创建：库存入库"""
     eng = InventoryEngine(db)
-    for item in order.items:
+    from utils.price import allocate_amount
+    ordered_items = sorted(order.items, key=lambda item: item.id)
+    costs = (allocate_amount([item.total_price_l1 for item in ordered_items], order.total_price_l1)
+             if order.input_tax_deducted_l1 is False else None)
+    for index, item in enumerate(ordered_items):
         product = get_product(db, account_id, item.product_id)
         if product and product.track_inventory_l3:
             unit_cost = item.unit_price_l1
             if order.input_tax_deducted_l1 is False:
                 # 未抵扣进项进入存货成本；与采购凭证用同一已确认金额分摊。
-                net = order.total_price_l1 - order.tax_amount_l1
-                unit_cost = (item.total_price_l1 / net * order.total_price_l1) / item.quantity_l1
+                unit_cost = costs[index] / item.quantity_l1
             eng.inbound(
                 account_id=account_id,
                 product_id=item.product_id,

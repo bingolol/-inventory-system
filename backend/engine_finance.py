@@ -103,7 +103,11 @@ class FinanceEngine:
         total_without_tax = (total_with_tax - tax_amount).quantize(Q2)
 
         items = []
-        for item in order.items:
+        from utils.price import allocate_amount
+        ordered_items = sorted(order.items, key=lambda item: item.id)
+        gross_costs = (allocate_amount([item.total_price_l1 for item in ordered_items], total_with_tax)
+                       if order.input_tax_deducted_l1 is False else None)
+        for index, item in enumerate(ordered_items):
             product = self.db.query(models.Product).filter(
                 models.Product.id == item.product_id,
                 models.Product.account_id == self.account_id,
@@ -115,6 +119,8 @@ class FinanceEngine:
                 )
             track_inv = product.track_inventory_l3
             total_with_tax_per_item = (item.total_price_l1 / total_without_tax * total_with_tax).quantize(Q2) if total_without_tax and total_without_tax != 0 else Decimal("0")
+            if gross_costs is not None:
+                total_with_tax_per_item = gross_costs[index]
             items.append({
                 "product_id": item.product_id,
                 "total_price": item.total_price_l1,

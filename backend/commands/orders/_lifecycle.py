@@ -79,6 +79,8 @@ class OrderLifecycle:
     @writes("PurchaseOrder.total_price_l1", tier=TIER_L1, source="external")
     @writes("PurchaseOrder.tax_amount_l1", tier=TIER_L1, source="external")
     @writes("PurchaseOrder.purchase_date_l1", tier=TIER_L1, source="external")
+    @writes('PurchaseOrder.input_tax_deducted_l1', tier=TIER_L1, source='external')
+    @writes('PurchaseOrder.inventory_account_code_l3', tier=TIER_L3, source='policy')
     @writes("PurchaseItem.quantity_l1", tier=TIER_L1, source="external")
     @writes("PurchaseItem.unit_price_l1", tier=TIER_L1, source="external")
     @writes("PurchaseItem.tax_rate_l1", tier=TIER_L1, source="external")

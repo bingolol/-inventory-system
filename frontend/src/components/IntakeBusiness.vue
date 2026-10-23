@@ -7,7 +7,7 @@
       <p role="status" aria-live="polite"><strong>{{ statusText }}</strong>（确认版本 {{ record.revision }}）</p>
       <p v-if="record.missing_fields.length">待确认：{{ record.missing_fields.map(key => record.field_labels[key]).join('、') }}</p>
       <p v-if="record.last_error" role="alert" class="business-error">未完成：{{ record.last_error.message }}。修正事实后请重新预演。</p>
-      <el-form label-position="top" :disabled="Boolean(busy) || locked" class="business-form">
+      <el-form label-position="top" :disabled="loading || Boolean(busy) || locked" class="business-form">
         <template v-for="field in fields" :key="field.key">
           <fieldset v-if="field.key === 'items'" class="business-items">
             <legend>产品明细（不含税单价）</legend>
@@ -33,12 +33,13 @@
         </template>
       </el-form>
       <div class="business-actions">
-        <el-button :disabled="locked || Boolean(busy)" :loading="busy === 'save'" @click="save">保存确认事实</el-button>
-        <el-button :disabled="locked || Boolean(busy) || dirty || record.missing_fields.length > 0" :loading="busy === 'preview'" @click="preview">查看入账预演</el-button>
+        <el-button :disabled="loading || Boolean(busy)" @click="load">重新读取</el-button>
+        <el-button :disabled="loading || locked || Boolean(busy)" :loading="busy === 'save'" @click="save">保存确认事实</el-button>
+        <el-button :disabled="loading || locked || Boolean(busy) || dirty || record.missing_fields.length > 0" :loading="busy === 'preview'" @click="preview">查看入账预演</el-button>
         <span v-if="dirty">表单有修改，请先保存。</span>
       </div>
       <section v-if="record.preview || record.result" aria-label="入账影响" class="business-impact">
-        <h3>{{ record.status === 'executed' ? '实际入账结果' : '入账预演' }}</h3>
+        <h3>{{ record.status === 'executed' ? '实际入账结果' : record.status === 'previewed' ? '入账预演' : '上次预演（已失效）' }}</h3>
         <p v-if="record.status !== 'executed'">预演不会生成正式记录。请核对实际日期、科目和金额后再执行。</p>
         <p>业务日期：{{ impact.business_date }}；票面日期：{{ impact.invoice_date || '无发票' }}</p>
         <div v-for="(voucher, index) in impact.vouchers" :key="index" class="business-voucher">
@@ -118,9 +119,13 @@ function changes() {
   return Object.fromEntries(fields.value.map(({ key }) => [key, form[key] === '' || form[key] == null ? null : form[key]]))
 }
 const dirty = computed(() => JSON.stringify(changes()) !== initial.value)
-const canExecute = computed(() => active && !locked.value && !busy.value && !dirty.value && record.value?.status === 'previewed' && Boolean(record.value.preview_token))
+const canExecute = computed(() => active && !loading.value && !loadError.value && !locked.value && !busy.value && !dirty.value && record.value?.status === 'previewed' && Boolean(record.value.preview_token))
 const impact = computed(() => record.value?.result || record.value?.preview)
-const statusText = computed(() => ({ draft: '已保存事实，尚未入账', previewed: '预演已就绪，尚未入账', failed: '处理失败，尚未入账', executed: '已执行入账' }[record.value?.status] || '待确认'))
+const statusText = computed(() => {
+  if (props.intake.status === 'linked') return '已关联已有发票，请核对原业务记录'
+  if (!record.value?.revision) return props.intake.status === 'posted' ? '已有入账记录，请核对关联发票' : '尚未确认业务事实'
+  return { draft: '已保存事实，尚未入账', previewed: '预演已就绪，尚未入账', failed: '处理失败，尚未入账', executed: '已执行入账' }[record.value.status]
+})
 const accountNames = { '1002': '银行存款', '1122': '应收账款', '1403': '原材料', '1405': '库存商品', '1601': '固定资产', '2202': '应付账款', '2241': '其他应付款', '222101': '增值税销项税额', '222102': '增值税进项税额', '222103': '应交增值税', '6001': '主营业务收入', '6401': '主营业务成本', '6601': '管理费用', '6602': '销售费用', '6603': '财务费用' }
 function accountName(code) { return `${accountNames[code] || '其他科目'}（${code}）` }
 function productName(id) { return products.value.find(item => item.id === id)?.name || `产品 #${id}` }

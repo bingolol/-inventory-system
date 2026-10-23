@@ -390,6 +390,13 @@ class CreateInvoiceWithFixedAssetHandler(CommandHandler):
 
         issue_date = datetime.strptime(cmd.issue_date, "%Y-%m-%d").date()
         start_date = datetime.strptime(cmd.start_date, "%Y-%m-%d").date()
+        certification = {}
+        if cmd.confirmed_business is not None:
+            deducted = cmd.confirmed_business['input_tax_deducted']
+            certification = {
+                'certification_status_l3': ('certified' if deducted else 'pending') if cmd.invoice_type == InvoiceType.SPECIAL else 'n_a',
+                'certification_date_l3': datetime.fromisoformat(cmd.confirmed_business['input_tax_deduction_date']) if deducted else None,
+            }
 
         db_invoice = models.Invoice(
             account_id=cmd.account_id,
@@ -407,10 +414,7 @@ class CreateInvoiceWithFixedAssetHandler(CommandHandler):
             notes=cmd.notes,
             related_order_type="fixed_asset",
             pdf_path=cmd.pdf_path,
-            certification_status_l3=(('certified' if cmd.confirmed_business['input_tax_deducted'] else 'pending')
-                                     if cmd.confirmed_business else 'n_a'),
-            certification_date_l3=(datetime.fromisoformat(cmd.confirmed_business['input_tax_deduction_date']).date()
-                if cmd.confirmed_business and cmd.confirmed_business.get('input_tax_deducted') else None),
+            **certification,
             related_original_invoice_id=cmd.related_original_invoice_id,
         )
         db.add(db_invoice)

@@ -176,6 +176,7 @@ const debitAccountOptions = [
   { value: '1701', label: '1701 无形资产' },
 ]
 const debitAccountLabel = (code) => {
+  if (code === '2202') return '代付原业务应付款'
   const o = debitAccountOptions.find(o => o.value === code)
   return o ? o.label.split(' ')[1] : code
 }
