@@ -23,6 +23,7 @@ test('批量资料逐份显示候选或手动原因，核对后填入并修正�
   await extracted.getByRole('button', { name: '补全' }).click()
   const dialog = page.getByRole('dialog', { name: '补全票面信息' })
   await expect(dialog).toContainText('99990000000000000041')
+  await expect(dialog).toContainText('虚构测试销方有限公司')
   await expect(dialog).toContainText('多种税率')
   await expect(dialog).toContainText('第1页')
   await page.screenshot({ path: `${runtime.output_dir}/candidate-review.png`, fullPage: true, animations: 'disabled' })
