@@ -89,8 +89,8 @@ def _system_overview(ctx: dict, arguments: dict) -> dict:
 纳税人类型: {taxpayer} (增值税: {vat_type})
 
 ## 选工具速查表（先对号入座，再填参数）
-- 录销售 → create_sale_order_with_invoice(customer_name, sale_date, items)
-- 录采购 → create_purchase_order_with_invoice(supplier_name, purchase_date, items, [payment_method])
+- 录销售 → create_sale_order_with_invoice(customer_name, sale_date, issue_date, invoice_no, amount_with_tax, tax_amount, items)
+- 录采购 → create_purchase_order_with_invoice(supplier_name, purchase_date, issue_date, invoice_no, amount_with_tax, tax_amount, items, [payment_method])
 - 录收款 → create_receipt(receipt_type, amount, receipt_date, related_entity_type, related_entity_id, [bank_account_id])
 - 录付款 → create_payment(payment_type, amount, payment_date, related_entity_type, related_entity_id, [bank_account_id, withholding_tax_amount])
 - 录费用 → create_expense(category, amount, expense_date, [payment_method, functional_category, description])
@@ -106,12 +106,14 @@ def _system_overview(ctx: dict, arguments: dict) -> dict:
 
 ## 工具分类 (共 33 个)
 
-## ⚠️ 价税分离规则 (录发票前必读)
-- **用户给的都是含税金额**。你在 item.unit_price 里填含税单价即可。
-- Server 自动做价税分离: 不含税金额 = 含税金额 / (1 + 税率), 税额 = 含税金额 - 不含税金额。
-- 发票的 amount_without_tax / tax_amount / amount_with_tax 三个字段由 server 自动计算, **你无需也不应手动传**。
-- 后端 schema 的 unit_price 是不含税的（server 内部转换）, 你不用管。
-- **举例**: 用户说"单价 100 元, 税率 13%", 你传 unit_price=100, tax_rate=0.13。Server 自动算: 不含税=88.50, 税额=11.50, 含税=100.00。
+## ⚠️ 真实票面规则 (录发票前必读)
+- 票号、开票日期、价税合计、税额都是票面事实，必须原样传入，**不得编造或推导**。
+- **禁止**自动生成 `INV-OUT-*` / `INV-IN-*` 票号；用户未提供真实票号时先询问。
+- **禁止**把销售/采购业务日期当作开票日期；`sale_date`/`purchase_date` 与 `issue_date` 分开填写。
+- **禁止**用明细第一行税率拆算整张发票；`tax_amount` 直接取票面税额，混合税率按行填写 `tax_rate`。
+- 明细 `unit_price` 是**不含税单价**；明细不含税合计须等于 `amount_with_tax - tax_amount`（0.01 舍入差以内）。
+- 票面信息不全时先问用户，不要用 0、今天或估算值补齐。
+- 同一真实票号重复提交时，系统会关联已有发票并返回 `already_posted=true`，不会重复入账。
 
 ### 读操作 (无副作用, 可随时调)
 - list_products / list_customers / list_suppliers / list_bank_accounts: 查主数据
@@ -121,8 +123,8 @@ def _system_overview(ctx: dict, arguments: dict) -> dict:
 - get_balance_sheet / get_income_statement: 查报表 (默认带 trace 追溯链)
 
 ### 写操作 - 录业务 (会生成凭证, 不可逆)
-- create_sale_order_with_invoice: 销售单+销项发票 (借:应收账款 贷:收入+销项税)
-- create_purchase_order_with_invoice: 采购单+进项发票 (借:库存+进项税 贷:应付账款)
+- create_sale_order_with_invoice: 销售单+销项发票 (先登记收件草稿, 确认后入账; 借:应收账款 贷:收入+销项税)
+- create_purchase_order_with_invoice: 采购单+进项发票 (先登记收件草稿, 确认后入账; 借:库存+进项税 贷:应付账款)
 - create_receipt: 客户收款 (借:银行存款 贷:应收账款)
 - create_payment: 付款给供应商 (借:应付账款 贷:银行存款)
 - create_expense: 费用录入 (借:管理费用 贷:应付/其他应付)
@@ -285,12 +287,13 @@ def _guide_purchase(ctx: dict, arguments: dict) -> dict:
 
 当前账本: {ctx.get('account_name', '未知')} (增值税类型: {vat_type})
 
-采购流程 (发票驱动):
+采购流程 (真实发票驱动):
 1. **确认供应商和商品** — 用 list_suppliers / list_products 工具查可用供应商和商品
-2. **创建采购单 + 进项发票** — 调用 create_purchase_order_with_invoice 工具
-   - 调用路径: CreateInvoice(direction='in', purchase_order_action='auto_create')
-   - 发票是进项税真相源 (BR-1, BR-27), 先开发票自动生成采购单
-3. **价税分离** — agent 只需传含税金额 + 税率, server 自动算不含税金额和税额
+2. **确认票面事实** — 真实票号、开票日期、价税合计、税额、逐行税率；缺失时先问用户，不得编造
+3. **创建采购单 + 进项发票** — 调用 create_purchase_order_with_invoice 工具
+   - 先登记 InvoiceIntake 草稿, 再派发 PostInvoiceIntake 正式入账并自动生成采购单
+   - 发票是进项税真相源 (BR-1, BR-27), 系统不重新生成票号或推导税额
+   - 明细 unit_price 为不含税单价, 逐行 tax_rate 必填, 不含税合计须与票面一致
    - 小规模纳税人: 税率 0.01 (减按 1%), 进项税不可抵扣, 含税全额入库存成本
    - 一般纳税人: 税率 0.13/0.09/0.06, 进项税可抵扣
 
@@ -486,7 +489,7 @@ PROMPT_TEMPLATES = [
     {
         "name": "guide_purchase",
         "description": (
-            "采购 + 进项发票引导: 查供应商→创建采购单+进项发票→价税分离。"
+            "采购 + 进项发票引导: 查供应商→确认票面事实→登记收件草稿并正式入账。"
             "注入当前主体画像, 引导用户完成发票驱动的采购流程。"
         ),
         "arguments": [

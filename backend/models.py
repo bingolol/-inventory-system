@@ -466,6 +466,42 @@ class InvoiceItem(Base):
     )
 
 
+# 资料收件：上传原件与正式发票之间的草稿记录（任务03）
+class InvoiceIntake(Base):
+    __tablename__ = "invoice_intakes"
+
+    id = Column(Integer, primary_key=True, index=True)
+    account_id = Column(Integer, ForeignKey("accounts.id"), nullable=False, index=True, comment="所属账本")
+    source = Column(String(20), nullable=False, default="upload", comment="来源: upload/assistant/manual")
+    status = Column(String(20), nullable=False, default="pending", index=True, comment="状态: pending/linked/posted")
+    file_path = Column(String(500), nullable=True, comment="原件路径")
+    original_filename = Column(String(255), nullable=True, comment="原始文件名")
+    file_sha256 = Column(String(64), nullable=True, index=True, comment="原件指纹")
+    invoice_no = Column(String(50), nullable=True, comment="票面发票号码（草稿，可为空）")
+    direction = Column(String(10), nullable=True, comment="票面方向: in/out（草稿）")
+    invoice_type = Column(String(20), nullable=True, comment="票面类型: ordinary/special（草稿）")
+    counterparty_name = Column(String(200), nullable=True, comment="票面对手方名称（草稿）")
+    seller_name = Column(String(200), nullable=True, comment="票面销方名称（草稿）")
+    buyer_name = Column(String(200), nullable=True, comment="票面买方名称（草稿）")
+    issue_date = Column(DateTime, nullable=True, comment="票面开票日期（草稿）")
+    business_date = Column(DateTime, nullable=True, comment="销售/采购业务日期（草稿，与开票日期分开）")
+    tax_rate = Column(Numeric(12, 2), nullable=True, comment="票面税率（草稿）")
+    amount_without_tax = Column(Numeric(12, 2), nullable=True, comment="不含税金额（草稿）")
+    tax_amount = Column(Numeric(12, 2), nullable=True, comment="票面税额（草稿）")
+    amount_with_tax = Column(Numeric(12, 2), nullable=True, comment="价税合计（草稿）")
+    notes = Column(Text, default="", comment="备注")
+    invoice_id = Column(Integer, ForeignKey("invoices.id"), nullable=True, comment="入账后关联的正式发票")
+    created_at = Column(DateTime, default=datetime.now)
+    updated_at = Column(DateTime, default=datetime.now, onupdate=datetime.now)
+
+    __table_args__ = (
+        UniqueConstraint('account_id', 'invoice_no', name='uix_account_intake_invoice_no'),
+        UniqueConstraint('account_id', 'file_sha256', name='uix_account_intake_file_sha256'),
+        CheckConstraint("status IN ('pending','linked','posted')", name='ck_intake_status'),
+        CheckConstraint("source IN ('upload','assistant','manual')", name='ck_intake_source'),
+    )
+
+
 
 # 费用表（企业所得税用：无票支出记录）
 class Expense(Base):

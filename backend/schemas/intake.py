@@ -1,0 +1,80 @@
+"""资料收件 Schema：上传原件后的票面草稿与状态输出"""
+
+from datetime import datetime
+from decimal import Decimal
+from typing import List, Optional
+
+from pydantic import BaseModel, Field, computed_field
+
+# 正式入账前必须齐备的票面字段（与任务03方案一致）
+REQUIRED_POSTING_FIELDS = (
+    "invoice_no",
+    "direction",
+    "invoice_type",
+    "counterparty_name",
+    "issue_date",
+    "tax_rate",
+    "amount_with_tax",
+    "tax_amount",
+)
+
+
+class IntakeDraftUpdate(BaseModel):
+    """补全/修正票面草稿；未提供的字段保持不变"""
+
+    invoice_no: Optional[str] = Field(None, max_length=50)
+    direction: Optional[str] = Field(None, pattern="^(in|out)$")
+    invoice_type: Optional[str] = Field(None, pattern="^(ordinary|special)$")
+    counterparty_name: Optional[str] = Field(None, max_length=200)
+    seller_name: Optional[str] = Field(None, max_length=200)
+    buyer_name: Optional[str] = Field(None, max_length=200)
+    issue_date: Optional[datetime] = None
+    business_date: Optional[datetime] = None
+    tax_rate: Optional[Decimal] = Field(None, ge=0, le=1, max_digits=12, decimal_places=2)
+    amount_with_tax: Optional[Decimal] = Field(None, max_digits=12, decimal_places=2)
+    tax_amount: Optional[Decimal] = Field(None, max_digits=12, decimal_places=2)
+    notes: Optional[str] = None
+
+
+class IntakeOut(BaseModel):
+    """收件记录输出；missing_fields 由当前草稿即时计算"""
+
+    id: int
+    account_id: int
+    source: str
+    status: str
+    invoice_no: Optional[str] = None
+    direction: Optional[str] = None
+    invoice_type: Optional[str] = None
+    counterparty_name: Optional[str] = None
+    seller_name: Optional[str] = None
+    buyer_name: Optional[str] = None
+    issue_date: Optional[datetime] = None
+    business_date: Optional[datetime] = None
+    tax_rate: Optional[Decimal] = None
+    amount_without_tax: Optional[Decimal] = None
+    tax_amount: Optional[Decimal] = None
+    amount_with_tax: Optional[Decimal] = None
+    notes: str = ""
+    invoice_id: Optional[int] = None
+    file_path: Optional[str] = None
+    original_filename: Optional[str] = None
+    duplicate: bool = False
+    created_at: datetime
+    updated_at: Optional[datetime] = None
+
+    model_config = {"from_attributes": True}
+
+    @computed_field
+    @property
+    def missing_fields(self) -> List[str]:
+        """尚未补全、且入账前必须齐备的字段名"""
+        return [
+            name for name in REQUIRED_POSTING_FIELDS
+            if getattr(self, name, None) in (None, "")
+        ]
+
+
+class IntakeList(BaseModel):
+    total: int
+    items: List[IntakeOut]

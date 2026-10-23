@@ -75,6 +75,20 @@ class InvoiceStatus:
     NOT_NEEDED = "不需开"
 
 
+class IntakeStatus:
+    """资料收件状态：草稿、已关联既有发票、已入账"""
+    PENDING = "pending"
+    LINKED = "linked"
+    POSTED = "posted"
+
+
+class IntakeSource:
+    """资料收件来源"""
+    UPLOAD = "upload"
+    ASSISTANT = "assistant"
+    MANUAL = "manual"
+
+
 class FlowCategory:
     OPERATING = "operating"
     INVESTING = "investing"

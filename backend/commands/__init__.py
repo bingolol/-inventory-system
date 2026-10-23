@@ -14,6 +14,7 @@ from . import cash_commands  # noqa: F401
 from . import personal_advance_commands  # noqa: F401
 from . import bank_commands  # noqa: F401
 from . import fixed_asset_commands  # noqa: F401
+from . import intake_commands  # noqa: F401
 
 # 从子模块导出具体命令类
 from .product_commands import (
@@ -88,6 +89,11 @@ from .orders import (
     ReverseInvoice,
     UpdateAssetWithInvoice,
 )
+from .intake_commands import (
+    CreateInvoiceIntake,
+    UpdateInvoiceIntake,
+    PostInvoiceIntake,
+)
 
 __all__ = [
     "Command",
@@ -157,4 +163,8 @@ __all__ = [
     "CreateInvoiceWithFixedAsset",
     "ReverseInvoice",
     "UpdateAssetWithInvoice",
+    # Intake commands
+    "CreateInvoiceIntake",
+    "UpdateInvoiceIntake",
+    "PostInvoiceIntake",
 ]

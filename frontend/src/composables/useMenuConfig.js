@@ -12,6 +12,7 @@ export const companyMenuItems = [
     children: [
       { index: '/sales-customers', icon: 'Sell', label: '销售开单' },
       { index: '/supply-chain', icon: 'Box', label: '采购入库' },
+      { index: '/intake', icon: 'FolderChecked', label: '资料收件箱' },
       { index: '/invoices', icon: 'DocumentChecked', label: '发票录入' },
       { index: '/funds/transactions', icon: 'Money', label: '资金流水' },
     ]

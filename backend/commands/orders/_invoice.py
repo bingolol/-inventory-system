@@ -57,6 +57,7 @@ class CreateInvoice(Command):
     seller_name: str = ""
     buyer_name: str = ""
     issue_date: Any = None
+    business_date: Any = None
     pdf_path: Optional[str] = None
     image_url: Optional[str] = None
     certification_status: str = "n_a"
@@ -157,7 +158,8 @@ class CreateInvoiceHandler(CommandHandler):
                 db_invoice.related_order_id = cmd.related_order_id
             elif cmd.sale_order_action == "auto_create":
                 sale_order = _invoice_orders._auto_generate_sale_order(
-                    db, cmd.account_id, cmd.operator, db_invoice, cmd.items
+                    db, cmd.account_id, cmd.operator, db_invoice, cmd.items,
+                    business_date=cmd.business_date,
                 )
                 db_invoice.related_order_type = "sale_order"
                 db_invoice.related_order_id = sale_order.id
@@ -175,6 +177,7 @@ class CreateInvoiceHandler(CommandHandler):
                 purchase_order = _invoice_orders._auto_generate_purchase_order(
                     db, cmd.account_id, cmd.operator, db_invoice, cmd.items,
                     payment_method=cmd.payment_method,
+                    business_date=cmd.business_date,
                 )
                 db_invoice.related_order_type = "purchase_order"
                 db_invoice.related_order_id = purchase_order.id

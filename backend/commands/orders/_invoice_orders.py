@@ -13,8 +13,12 @@ from ._lifecycle import OrderLifecycle
 
 
 def _auto_generate_sale_order(db: Any, account_id: int, operator: str,
-                              invoice: models.Invoice, items: List[dict]) -> models.SaleOrder:
-    """根据销项发票自动生成销售单。"""
+                              invoice: models.Invoice, items: List[dict],
+                              business_date: Any = None) -> models.SaleOrder:
+    """根据销项发票自动生成销售单。
+
+    business_date 为确认后的实际销售日期；未提供时沿用开票日期（既有行为）。
+    """
     customer = db.query(models.Customer).filter(
         models.Customer.account_id == account_id,
         models.Customer.name == invoice.counterparty_name,
@@ -30,7 +34,7 @@ def _auto_generate_sale_order(db: Any, account_id: int, operator: str,
     order_items = [SaleItemCreate(**it).to_orm_kwargs() for it in items]
     return OrderLifecycle.create_sale_order(
         db=db, account_id=account_id, operator=operator,
-        items=order_items, sale_date=invoice.issue_date_l1,
+        items=order_items, sale_date=business_date or invoice.issue_date_l1,
         customer_id=customer_id,
         tax_amount=invoice.tax_amount_l1,
         has_invoice=True,
@@ -41,10 +45,12 @@ def _auto_generate_sale_order(db: Any, account_id: int, operator: str,
 
 def _auto_generate_purchase_order(db: Any, account_id: int, operator: str,
                                   invoice: models.Invoice, items: List[dict],
-                                  payment_method: str = "company") -> models.PurchaseOrder:
+                                  payment_method: str = "company",
+                                  business_date: Any = None) -> models.PurchaseOrder:
     """根据进项发票自动生成采购单。
 
     payment_method: company（公司采购，贷 2202）或 private_advance（个人垫付，贷 2241）。
+    business_date 为确认后的实际采购日期；未提供时沿用开票日期（既有行为）。
     """
     supplier_id = None
     supplier = db.query(models.Supplier).filter(
@@ -56,7 +62,7 @@ def _auto_generate_purchase_order(db: Any, account_id: int, operator: str,
     order_items = [PurchaseItemCreate(**it).to_orm_kwargs() for it in items]
     return OrderLifecycle.create_purchase_order(
         db=db, account_id=account_id, operator=operator,
-        items=order_items, purchase_date=invoice.issue_date_l1,
+        items=order_items, purchase_date=business_date or invoice.issue_date_l1,
         supplier_id=supplier_id,
         tax_amount=invoice.tax_amount_l1,
         payment_method=payment_method,

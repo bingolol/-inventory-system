@@ -1,0 +1,394 @@
+"""资料收件命令：上传后草稿、补全、查重与正式入账
+
+写入入口只有这三个命令，HTTP 路由和助手工具共用。
+正式开票仍由既有 CreateInvoice 完成，本模块不复制开票/凭证逻辑。
+"""
+
+from dataclasses import dataclass, field
+from datetime import date, datetime
+from typing import Any, List, Optional
+
+import models
+from commands.base import Command, CommandHandler, register
+from crud.base import log_op
+from enums import IntakeSource, IntakeStatus
+from errors import BusinessError, ErrorCode
+from schemas.intake import REQUIRED_POSTING_FIELDS
+from utils import Q2, to_decimal
+from utils.price import without_tax_from
+
+# 入账前必须齐备的票面字段（唯一定义在 schemas/intake.py）
+_TEXT_FIELDS = (
+    "invoice_no",
+    "direction",
+    "invoice_type",
+    "counterparty_name",
+    "seller_name",
+    "buyer_name",
+)
+_DECIMAL_FIELDS = ("tax_rate", "amount_with_tax", "tax_amount")
+_VALID_DIRECTIONS = ("in", "out")
+_VALID_INVOICE_TYPES = ("ordinary", "special")
+
+
+def _clean_text(value: Any) -> Optional[str]:
+    """空字符串视为未填写，避免把空值当已确认事实"""
+    if value is None:
+        return None
+    if isinstance(value, str):
+        value = value.strip()
+        return value or None
+    return str(value)
+
+
+def _parse_issue_date(value: Any) -> Optional[datetime]:
+    """开票日期只接受明确传入的日期，不用今天补齐"""
+    if value is None or value == "":
+        return None
+    if isinstance(value, datetime):
+        return value
+    if isinstance(value, date):
+        return datetime.combine(value, datetime.min.time())
+    if isinstance(value, str):
+        try:
+            return datetime.strptime(value, "%Y-%m-%d")
+        except ValueError:
+            raise BusinessError(code=ErrorCode.INVOICE_INVALID_DATE, data={"date": value})
+    raise BusinessError(code=ErrorCode.INVOICE_INVALID_DATE, data={"date": value})
+
+
+def _load_intake(db: Any, account_id: int, intake_id: int) -> models.InvoiceIntake:
+    intake = db.query(models.InvoiceIntake).filter(
+        models.InvoiceIntake.id == intake_id,
+        models.InvoiceIntake.account_id == account_id,
+    ).first()
+    if not intake:
+        raise BusinessError(code=ErrorCode.INTAKE_NOT_FOUND, data={"intake_id": intake_id})
+    return intake
+
+
+def _sync_amount_without_tax(intake: models.InvoiceIntake) -> None:
+    """价税合计与税额均为外部输入；两者齐备才派生不含税金额"""
+    if intake.amount_with_tax is None or intake.tax_amount is None:
+        intake.amount_without_tax = None
+        return
+    amount_without_tax = without_tax_from(to_decimal(intake.amount_with_tax), to_decimal(intake.tax_amount)).quantize(Q2)
+    if amount_without_tax < 0:
+        raise BusinessError(
+            code=ErrorCode.VALIDATION_ERROR,
+            message="税额不能大于价税合计",
+            data={"amount_with_tax": str(intake.amount_with_tax), "tax_amount": str(intake.tax_amount)},
+        )
+    intake.amount_without_tax = amount_without_tax
+
+
+def _field_conflicts(intake: models.InvoiceIntake, invoice: models.Invoice) -> List[str]:
+    """比较草稿已填字段与既有发票；未填字段不参与比较"""
+    conflicts: List[str] = []
+    if intake.direction and intake.direction != invoice.direction:
+        conflicts.append("direction")
+    if intake.invoice_type and intake.invoice_type != invoice.invoice_type:
+        conflicts.append("invoice_type")
+    if intake.counterparty_name and intake.counterparty_name != invoice.counterparty_name:
+        conflicts.append("counterparty_name")
+    if intake.issue_date and invoice.issue_date_l1:
+        if intake.issue_date.date() != invoice.issue_date_l1.date():
+            conflicts.append("issue_date")
+    if intake.amount_with_tax is not None and to_decimal(intake.amount_with_tax) != to_decimal(invoice.amount_with_tax_l1):
+        conflicts.append("amount_with_tax")
+    if intake.tax_amount is not None and to_decimal(intake.tax_amount) != to_decimal(invoice.tax_amount_l1):
+        conflicts.append("tax_amount")
+    return conflicts
+
+
+def _changes_conflict_with_intake(existing: models.InvoiceIntake, changes: dict) -> List[str]:
+    """同一票号再次登记时，比较本次传入字段与已有收件"""
+    conflicts: List[str] = []
+    for name in ("direction", "invoice_type", "counterparty_name"):
+        if name in changes and _clean_text(changes[name]) != getattr(existing, name):
+            conflicts.append(name)
+    if "issue_date" in changes:
+        incoming = _parse_issue_date(changes["issue_date"])
+        if incoming and existing.issue_date and incoming.date() != existing.issue_date.date():
+            conflicts.append("issue_date")
+    for name in ("amount_with_tax", "tax_amount", "tax_rate"):
+        if name in changes and changes[name] not in (None, ""):
+            if getattr(existing, name) is None or to_decimal(changes[name]) != to_decimal(getattr(existing, name)):
+                conflicts.append(name)
+    return conflicts
+
+
+def _resolve_invoice_no(db: Any, account_id: int, intake: models.InvoiceIntake) -> None:
+    """票号命中正式发票则关联；字段不一致或命中其他收件则拒绝覆盖"""
+    invoice_no = _clean_text(intake.invoice_no)
+    intake.invoice_no = invoice_no
+
+    if invoice_no is None:
+        intake.status = IntakeStatus.PENDING
+        intake.invoice_id = None
+        return
+
+    # 避免查询触发 autoflush，把尚未核对的新票号先写进唯一约束
+    with db.no_autoflush:
+        existing_invoice = db.query(models.Invoice).filter(
+            models.Invoice.account_id == account_id,
+            models.Invoice.invoice_no == invoice_no,
+        ).first()
+        if existing_invoice:
+            conflicts = _field_conflicts(intake, existing_invoice)
+            if conflicts:
+                raise BusinessError(
+                    code=ErrorCode.INVOICE_DUPLICATE_NUMBER,
+                    message="票号已存在，但票面字段不一致: " + "、".join(conflicts),
+                    data={
+                        "invoice_number": invoice_no,
+                        "existing_invoice_id": existing_invoice.id,
+                        "conflicts": conflicts,
+                    },
+                )
+            intake.status = IntakeStatus.LINKED
+            intake.invoice_id = existing_invoice.id
+            return
+
+        other = db.query(models.InvoiceIntake).filter(
+            models.InvoiceIntake.account_id == account_id,
+            models.InvoiceIntake.invoice_no == invoice_no,
+            models.InvoiceIntake.id != intake.id,
+        ).first()
+        if other:
+            raise BusinessError(
+                code=ErrorCode.INVOICE_DUPLICATE_NUMBER,
+                message=f"票号 {invoice_no} 已存在于收件箱（收件ID={other.id}），请核对后再处理",
+                data={"invoice_number": invoice_no, "existing_intake_id": other.id},
+            )
+
+    intake.status = IntakeStatus.PENDING
+    intake.invoice_id = None
+
+
+def _apply_changes(intake: models.InvoiceIntake, changes: dict) -> None:
+    """按提供的字段更新草稿；未提供的字段保持不变"""
+    for name in _TEXT_FIELDS:
+        if name in changes:
+            setattr(intake, name, _clean_text(changes[name]))
+    if "notes" in changes:
+        intake.notes = changes["notes"] or ""
+    if "issue_date" in changes:
+        intake.issue_date = _parse_issue_date(changes["issue_date"])
+    if "business_date" in changes:
+        intake.business_date = _parse_issue_date(changes["business_date"])
+    for name in _DECIMAL_FIELDS:
+        if name in changes:
+            value = changes[name]
+            setattr(intake, name, None if value in (None, "") else to_decimal(value))
+
+    if intake.direction not in (None, *_VALID_DIRECTIONS):
+        raise BusinessError(
+            code=ErrorCode.VALIDATION_ERROR,
+            message=f"发票方向只能为 in 或 out，收到: {intake.direction}",
+        )
+    if intake.invoice_type not in (None, *_VALID_INVOICE_TYPES):
+        raise BusinessError(
+            code=ErrorCode.VALIDATION_ERROR,
+            message=f"发票类型只能为 ordinary 或 special，收到: {intake.invoice_type}",
+        )
+
+
+def missing_posting_fields(intake: models.InvoiceIntake) -> List[str]:
+    """返回尚未补齐的必填票面字段名"""
+    return [name for name in REQUIRED_POSTING_FIELDS if getattr(intake, name, None) in (None, "")]
+
+
+# ═══════════════════════════════════════════════════════════
+# 1. CreateInvoiceIntake — 登记资料收件草稿
+# ═══════════════════════════════════════════════════════════
+
+@dataclass
+class CreateInvoiceIntake(Command):
+    source: str = IntakeSource.MANUAL
+    file_path: Optional[str] = None
+    original_filename: Optional[str] = None
+    file_sha256: Optional[str] = None
+    changes: dict = field(default_factory=dict)
+
+
+@register(CreateInvoiceIntake)
+class CreateInvoiceIntakeHandler(CommandHandler):
+    def handle(self, cmd: CreateInvoiceIntake, db: Any) -> models.InvoiceIntake:
+        if cmd.source not in (IntakeSource.UPLOAD, IntakeSource.ASSISTANT, IntakeSource.MANUAL):
+            raise BusinessError(
+                code=ErrorCode.VALIDATION_ERROR,
+                message=f"未知收件来源: {cmd.source}",
+            )
+
+        # 同一票号再次登记：数据一致则复用已有收件，字段冲突则明确报错
+        incoming_no = _clean_text(cmd.changes.get("invoice_no"))
+        if incoming_no:
+            existing_intake = db.query(models.InvoiceIntake).filter(
+                models.InvoiceIntake.account_id == cmd.account_id,
+                models.InvoiceIntake.invoice_no == incoming_no,
+            ).first()
+            if existing_intake:
+                conflicts = _changes_conflict_with_intake(existing_intake, cmd.changes)
+                if conflicts:
+                    raise BusinessError(
+                        code=ErrorCode.INVOICE_DUPLICATE_NUMBER,
+                        message="票号已存在于收件箱，但字段不一致: " + "、".join(conflicts),
+                        data={
+                            "invoice_number": incoming_no,
+                            "existing_intake_id": existing_intake.id,
+                            "conflicts": conflicts,
+                        },
+                    )
+                return existing_intake
+
+        intake = models.InvoiceIntake(
+            account_id=cmd.account_id,
+            source=cmd.source,
+            status=IntakeStatus.PENDING,
+            file_path=cmd.file_path,
+            original_filename=cmd.original_filename,
+            file_sha256=cmd.file_sha256,
+        )
+        db.add(intake)
+        db.flush()
+
+        _apply_changes(intake, cmd.changes)
+        _sync_amount_without_tax(intake)
+        _resolve_invoice_no(db, cmd.account_id, intake)
+        db.flush()
+
+        log_op(
+            db, cmd.account_id, "create", "invoice_intake", intake.id,
+            f"登记资料收件: {intake.original_filename or intake.invoice_no or intake.id}",
+            operator=cmd.operator,
+        )
+        return intake
+
+
+# ═══════════════════════════════════════════════════════════
+# 2. UpdateInvoiceIntake — 补全/修正票面草稿
+# ═══════════════════════════════════════════════════════════
+
+@dataclass
+class UpdateInvoiceIntake(Command):
+    intake_id: int = 0
+    changes: dict = field(default_factory=dict)
+
+
+@register(UpdateInvoiceIntake)
+class UpdateInvoiceIntakeHandler(CommandHandler):
+    def handle(self, cmd: UpdateInvoiceIntake, db: Any) -> models.InvoiceIntake:
+        intake = _load_intake(db, cmd.account_id, cmd.intake_id)
+        if intake.status != IntakeStatus.PENDING:
+            raise BusinessError(
+                code=ErrorCode.VALIDATION_ERROR,
+                message="该资料已关联或已入账，不能继续修改票面草稿",
+                data={"intake_id": intake.id, "status": intake.status},
+            )
+
+        _apply_changes(intake, cmd.changes)
+        _sync_amount_without_tax(intake)
+        if "invoice_no" in cmd.changes:
+            _resolve_invoice_no(db, cmd.account_id, intake)
+        db.flush()
+
+        log_op(
+            db, cmd.account_id, "update", "invoice_intake", intake.id,
+            f"补全资料收件: {intake.invoice_no or intake.id}",
+            operator=cmd.operator,
+        )
+        return intake
+
+
+# ═══════════════════════════════════════════════════════════
+# 3. PostInvoiceIntake — 确认后正式入账
+# ═══════════════════════════════════════════════════════════
+
+@dataclass
+class PostInvoiceIntake(Command):
+    intake_id: int = 0
+    items: List[dict] = field(default_factory=list)
+    sale_order_action: Optional[str] = None
+    purchase_order_action: Optional[str] = None
+    payment_method: str = "company"
+
+
+@register(PostInvoiceIntake)
+class PostInvoiceIntakeHandler(CommandHandler):
+    def handle(self, cmd: PostInvoiceIntake, db: Any) -> dict:
+        from commands.base import dispatch
+        from commands.orders import CreateInvoice
+
+        intake = _load_intake(db, cmd.account_id, cmd.intake_id)
+
+        # 已入账/已关联：幂等返回现有发票，不重复创建
+        if intake.status in (IntakeStatus.POSTED, IntakeStatus.LINKED) and intake.invoice_id:
+            invoice = db.query(models.Invoice).filter(
+                models.Invoice.id == intake.invoice_id,
+                models.Invoice.account_id == cmd.account_id,
+            ).first()
+            if invoice:
+                return {"intake": intake, "invoice": invoice, "already_posted": True}
+
+        # 入账前再次核对票号，避免并发下重复创建
+        if intake.invoice_no:
+            existing_invoice = db.query(models.Invoice).filter(
+                models.Invoice.account_id == cmd.account_id,
+                models.Invoice.invoice_no == intake.invoice_no,
+            ).first()
+            if existing_invoice:
+                intake.status = IntakeStatus.LINKED
+                intake.invoice_id = existing_invoice.id
+                db.flush()
+                log_op(
+                    db, cmd.account_id, "link", "invoice_intake", intake.id,
+                    f"资料收件关联既有发票: {existing_invoice.invoice_no}",
+                    operator=cmd.operator,
+                )
+                return {"intake": intake, "invoice": existing_invoice, "already_posted": True}
+
+        missing = missing_posting_fields(intake)
+        if missing:
+            raise BusinessError(
+                code=ErrorCode.VALIDATION_ERROR,
+                message="资料尚未补齐，不能入账: " + "、".join(missing),
+                data={"missing_fields": missing, "intake_id": intake.id},
+            )
+
+        invoice = dispatch(
+            CreateInvoice(
+                account_id=cmd.account_id,
+                operator=cmd.operator,
+                invoice_no=intake.invoice_no,
+                direction=intake.direction,
+                invoice_type=intake.invoice_type,
+                tax_rate=intake.tax_rate,
+                amount_without_tax=intake.amount_without_tax,
+                tax_amount=intake.tax_amount,
+                amount_with_tax=intake.amount_with_tax,
+                counterparty_name=intake.counterparty_name,
+                seller_name=intake.seller_name or "",
+                buyer_name=intake.buyer_name or "",
+                issue_date=intake.issue_date,
+                business_date=intake.business_date,
+                pdf_path=intake.file_path,
+                notes=intake.notes or "",
+                items=cmd.items,
+                sale_order_action=cmd.sale_order_action,
+                purchase_order_action=cmd.purchase_order_action,
+                payment_method=cmd.payment_method,
+            ),
+            db,
+        )
+
+        intake.status = IntakeStatus.POSTED
+        intake.invoice_id = invoice.id
+        db.flush()
+
+        log_op(
+            db, cmd.account_id, "post", "invoice_intake", intake.id,
+            f"资料收件正式入账: {invoice.invoice_no}",
+            operator=cmd.operator,
+        )
+        return {"intake": intake, "invoice": invoice, "already_posted": False}

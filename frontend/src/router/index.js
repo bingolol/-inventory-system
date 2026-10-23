@@ -15,6 +15,7 @@ const routes = [
   { path: '/sales-customers', name: 'SalesCustomers', component: () => import('../views/SalesCustomers.vue'), meta: { title: '销售管理', desc: '创建和管理销售订单' } },
   { path: '/supply-chain', name: 'SupplyChain', component: () => import('../views/SupplyChain.vue'), meta: { title: '供应链管理', desc: '采购 · 库存 · 供应商 · 商品' } },
   { path: '/invoices', name: 'Invoices', component: () => import('../views/Invoices.vue'), meta: { title: '发票管理', desc: '销项/进项发票录入和查询' } },
+  { path: '/intake', name: 'IntakeInbox', component: () => import('../views/IntakeInbox.vue'), meta: { title: '资料收件箱', desc: '上传原件 · 补全票面 · 确认入账' } },
   { path: '/funds/transactions', name: 'FundTransactions', component: () => import('../views/FundTransactions.vue'), meta: { title: '资金流水', desc: '收款 · 付款统一管理' } },
   { path: '/receipts', redirect: '/funds/transactions' },
   { path: '/payments', redirect: '/funds/transactions' },

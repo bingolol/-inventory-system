@@ -33,6 +33,7 @@ class ErrorCode(str, Enum):
     INVOICE_NOT_FOUND = "INVOICE_NOT_FOUND"
     INVOICE_DUPLICATE_NUMBER = "INVOICE_DUPLICATE_NUMBER"
     INVOICE_INVALID_DATE = "INVOICE_INVALID_DATE"
+    INTAKE_NOT_FOUND = "INTAKE_NOT_FOUND"
 
     # 财务 (4xxx)
     BALANCE_ALREADY_EXISTS = "BALANCE_ALREADY_EXISTS"
@@ -128,6 +129,11 @@ ERROR_REGISTRY: dict[ErrorCode, tuple[int, ActionType, str, str]] = {
         422, ActionType.USER_INPUT,
         "日期格式无效: {date}，应为 YYYY-MM-DD",
         "STOP_RETRYING. 日期格式错误，请向用户确认正确的日期（格式：YYYY-MM-DD）。"
+    ),
+    ErrorCode.INTAKE_NOT_FOUND: (
+        404, ActionType.NONE,
+        "资料收件不存在: ID={intake_id}",
+        "STOP_RETRYING. 资料收件记录不存在，请检查收件ID是否正确。"
     ),
 
     # 财务

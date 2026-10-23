@@ -1,0 +1,218 @@
+"""验证助手发票工具使用真实票面数据，不再生成模拟票号。"""
+
+import subprocess
+import sys
+import unittest
+from pathlib import Path
+
+from test_support.runtime import OwnedTestWorkspace
+
+
+SETUP = """
+from fastapi.testclient import TestClient
+from main import app
+import database
+database.set_maintenance_mode(True)
+database.Base.metadata.create_all(database.get_engine())
+database.set_maintenance_mode(False)
+client = TestClient(app)
+identity = client.get('/api/health').json()['identity']
+headers = {'X-Instance-ID': identity['instance_id'], 'X-Operator': 'user'}
+created = client.post('/api/accounts', json={'name': 'tool-contract', 'code': 'tool-contract', 'type': 'company'}, headers=headers)
+assert created.status_code == 200, created.text
+from mcp_server import tools
+accounts = tools.get_connection_context({})['accounts']
+tools.set_current_account({'account_id': accounts[0]['id'], 'instance_id': identity['instance_id']})
+tools.setup_basic_data({
+    'products': [
+        {'name': '服务样例', 'sku': 'SERV-01', 'track_inventory': False},
+        {'name': '服务样例二', 'sku': 'SERV-02', 'track_inventory': False},
+    ],
+    'customers': ['客户甲'],
+    'suppliers': ['供应商甲'],
+})
+product_ids = [item['id'] for item in tools.list_products({})['products']]
+product_id = product_ids[0]
+"""
+
+
+def _sale_args(**overrides):
+    base = {
+        "customer_name": "客户甲",
+        "sale_date": "2026-09-30",
+        "issue_date": "2026-10-08",
+        "invoice_no": "REAL-0001",
+        "invoice_type": "ordinary",
+        "amount_with_tax": "1010.00",
+        "tax_amount": "10.00",
+        "items": [{
+            "product_id": None,
+            "quantity": 1,
+            "unit_price": "1000.00",
+            "tax_rate": "0.01",
+        }],
+    }
+    base.update(overrides)
+    return base
+
+
+class InvoiceToolContractTests(unittest.TestCase):
+    def run_scenario(self, scenario):
+        with OwnedTestWorkspace() as runtime:
+            root = Path(__file__).resolve().parents[2]
+            result = subprocess.run(
+                [sys.executable, "-c", SETUP + scenario], cwd=root,
+                env={**runtime.environment(),
+                     "PYTHONPATH": str(root / "backend"), "PYTHONIOENCODING": "utf-8",
+                     "MCP_ACCOUNT_ID": "", "MCP_INSTANCE_ID": ""},
+                capture_output=True, text=True, encoding="utf-8",
+            )
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_missing_invoice_number_is_rejected(self):
+        """助手必须传入真实票号，不能由系统生成"""
+        self.run_scenario("""
+args = {
+    'customer_name': '客户甲', 'sale_date': '2026-09-30', 'issue_date': '2026-10-08',
+    'amount_with_tax': '1010.00', 'tax_amount': '10.00',
+    'items': [{'product_id': product_id, 'quantity': 1, 'unit_price': '1000.00', 'tax_rate': '0.01'}],
+}
+try:
+    tools.create_sale_order_with_invoice(args)
+except Exception as error:
+    assert 'invoice_no' in str(error), str(error)
+else:
+    raise AssertionError('缺少真实票号仍被接受')
+""")
+
+    def test_face_values_and_business_date_are_preserved(self):
+        """票号、开票日期、税额保持票面值；业务日期不作为开票日期"""
+        self.run_scenario("""
+result = tools.create_sale_order_with_invoice({
+    'customer_name': '客户甲', 'sale_date': '2026-09-30', 'issue_date': '2026-10-08',
+    'invoice_no': 'REAL-0001', 'invoice_type': 'ordinary',
+    'amount_with_tax': '1010.00', 'tax_amount': '10.00',
+    'items': [{'product_id': product_id, 'quantity': 1, 'unit_price': '1000.00', 'tax_rate': '0.01'}],
+})
+assert result['ok'] is True, result
+assert result['invoice_id'], result
+assert result['already_posted'] is False, result
+
+import models, database
+db = database.SessionLocal()
+invoice = db.query(models.Invoice).filter(models.Invoice.invoice_no == 'REAL-0001').first()
+assert invoice is not None
+assert invoice.issue_date_l1.strftime('%Y-%m-%d') == '2026-10-08'
+assert str(invoice.tax_amount_l1) == '10.00'
+assert str(invoice.amount_without_tax_l1) == '1000.00'
+intake = db.query(models.InvoiceIntake).filter(models.InvoiceIntake.invoice_id == invoice.id).first()
+assert intake is not None and intake.status == 'posted'
+order = db.query(models.SaleOrder).filter(models.SaleOrder.id == invoice.related_order_id).first()
+assert order is not None
+assert order.sale_date_l1.strftime('%Y-%m-%d') == '2026-09-30', order.sale_date_l1
+db.close()
+""")
+
+    def test_same_real_invoice_number_is_not_posted_twice(self):
+        """同一真实票号重复提交只关联已有业务"""
+        self.run_scenario("""
+args = {
+    'customer_name': '客户甲', 'sale_date': '2026-09-30', 'issue_date': '2026-10-08',
+    'invoice_no': 'REAL-0002', 'invoice_type': 'ordinary',
+    'amount_with_tax': '1010.00', 'tax_amount': '10.00',
+    'items': [{'product_id': product_id, 'quantity': 1, 'unit_price': '1000.00', 'tax_rate': '0.01'}],
+}
+first = tools.create_sale_order_with_invoice(args)
+second = tools.create_sale_order_with_invoice(args)
+assert second['already_posted'] is True, second
+assert second['invoice_id'] == first['invoice_id']
+
+import models, database
+db = database.SessionLocal()
+assert db.query(models.Invoice).filter(models.Invoice.invoice_no == 'REAL-0002').count() == 1
+db.close()
+""")
+
+    def test_mixed_tax_rates_keep_face_tax_amount(self):
+        """混合税率按行保留，整张税额使用票面输入"""
+        self.run_scenario("""
+result = tools.create_sale_order_with_invoice({
+    'customer_name': '客户甲', 'sale_date': '2026-09-30', 'issue_date': '2026-10-09',
+    'invoice_no': 'REAL-0003', 'invoice_type': 'special',
+    'amount_with_tax': '1070.00', 'tax_amount': '70.00',
+    'items': [
+        {'product_id': product_ids[0], 'quantity': 1, 'unit_price': '500.00', 'tax_rate': '0.13'},
+        {'product_id': product_ids[1], 'quantity': 1, 'unit_price': '500.00', 'tax_rate': '0.01'},
+    ],
+})
+assert result['ok'] is True, result
+
+import models, database
+db = database.SessionLocal()
+invoice = db.query(models.Invoice).filter(models.Invoice.invoice_no == 'REAL-0003').first()
+assert str(invoice.tax_amount_l1) == '70.00'
+rates = sorted(str(item.tax_rate_l1) for item in invoice.items)
+assert rates == ['0.01', '0.13'], rates
+db.close()
+""")
+
+    def test_item_total_must_match_face_amount(self):
+        """明细不含税合计与票面不一致时拒绝，避免静默改数"""
+        self.run_scenario("""
+try:
+    tools.create_sale_order_with_invoice({
+        'customer_name': '客户甲', 'sale_date': '2026-09-30', 'issue_date': '2026-10-08',
+        'invoice_no': 'REAL-0004', 'invoice_type': 'ordinary',
+        'amount_with_tax': '1010.00', 'tax_amount': '10.00',
+        'items': [{'product_id': product_id, 'quantity': 1, 'unit_price': '900.00', 'tax_rate': '0.01'}],
+    })
+except Exception as error:
+    assert '不一致' in str(error), str(error)
+else:
+    raise AssertionError('明细与票面不一致仍被接受')
+""")
+
+    def test_dry_run_does_not_write(self):
+        """dry_run 只预演，不产生发票或收件"""
+        self.run_scenario("""
+result = tools.create_sale_order_with_invoice({
+    'customer_name': '客户甲', 'sale_date': '2026-09-30', 'issue_date': '2026-10-08',
+    'invoice_no': 'REAL-0005', 'invoice_type': 'ordinary',
+    'amount_with_tax': '1010.00', 'tax_amount': '10.00',
+    'items': [{'product_id': product_id, 'quantity': 1, 'unit_price': '1000.00', 'tax_rate': '0.01'}],
+    'dry_run': True,
+})
+assert result.get('dry_run') is True, result
+
+import models, database
+db = database.SessionLocal()
+assert db.query(models.Invoice).filter(models.Invoice.invoice_no == 'REAL-0005').count() == 0
+assert db.query(models.InvoiceIntake).filter(models.InvoiceIntake.invoice_no == 'REAL-0005').count() == 0
+db.close()
+""")
+
+    def test_purchase_tool_preserves_business_and_issue_dates(self):
+        """采购工具同样保留真实票面与独立业务日期"""
+        self.run_scenario("""
+result = tools.create_purchase_order_with_invoice({
+    'supplier_name': '供应商甲', 'purchase_date': '2026-09-29', 'issue_date': '2026-10-07',
+    'invoice_no': 'REAL-IN-0001', 'invoice_type': 'ordinary',
+    'amount_with_tax': '505.00', 'tax_amount': '5.00',
+    'items': [{'product_id': product_id, 'quantity': 1, 'unit_price': '500.00', 'tax_rate': '0.01'}],
+    'payment_method': 'company',
+})
+assert result['ok'] is True, result
+assert result['purchase_order_id'], result
+
+import models, database
+db = database.SessionLocal()
+invoice = db.query(models.Invoice).filter(models.Invoice.invoice_no == 'REAL-IN-0001').first()
+assert invoice.issue_date_l1.strftime('%Y-%m-%d') == '2026-10-07'
+order = db.query(models.PurchaseOrder).filter(models.PurchaseOrder.id == invoice.related_order_id).first()
+assert order.purchase_date_l1.strftime('%Y-%m-%d') == '2026-09-29', order.purchase_date_l1
+db.close()
+""")
+
+
+if __name__ == "__main__":
+    unittest.main()

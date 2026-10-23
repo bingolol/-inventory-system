@@ -1,0 +1,183 @@
+"""资料收件路由：上传原件、补全票面草稿、确认入账
+
+上传只生成收件草稿，不直接创建正式发票；入账统一由 PostInvoiceIntake 派发创建发票命令。
+"""
+
+import hashlib
+import os
+import uuid
+from typing import Optional
+
+from fastapi import APIRouter, Depends, File, Query, UploadFile
+from fastapi.responses import FileResponse
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import Session
+
+from account_dep import get_account_id, get_operator
+from commands.base import dispatch
+from commands.intake_commands import (
+    CreateInvoiceIntake,
+    PostInvoiceIntake,
+    UpdateInvoiceIntake,
+)
+import crud.intake as intake_crud
+from database import get_db
+from enums import IntakeSource
+from errors import BusinessError, ErrorCode
+from models import InvoiceIntake
+from schemas.intake import IntakeDraftUpdate, IntakeList, IntakeOut
+from uow import unit_of_work
+from workspace import get_pdfs_dir
+
+router = APIRouter()
+
+PDF_DIR = get_pdfs_dir()
+os.makedirs(PDF_DIR, exist_ok=True)
+
+
+def _intake_out(intake: InvoiceIntake, duplicate: bool = False) -> IntakeOut:
+    """ORM → 输出模型，并附上文件是否重复的提示"""
+    out = IntakeOut.model_validate(intake)
+    out.duplicate = duplicate
+    return out
+
+
+@router.post("/upload", response_model=IntakeOut)
+async def upload_intake(
+    file: UploadFile = File(...),
+    db: Session = Depends(get_db),
+    account_id: int = Depends(get_account_id),
+    operator: str = Depends(get_operator),
+):
+    """上传PDF原件，生成待补全的收件草稿；同一文件重传返回已有记录"""
+    if not file.filename.lower().endswith(".pdf"):
+        raise BusinessError(code=ErrorCode.VALIDATION_ERROR, message="只支持PDF文件")
+
+    content = await file.read()
+    digest = hashlib.sha256(content).hexdigest()
+
+    existing = intake_crud.find_by_file_sha(db, account_id, digest)
+    if existing:
+        return _intake_out(existing, duplicate=True)
+
+    safe_name = os.path.basename(file.filename)
+    stored_name = f"intake_{account_id}_{uuid.uuid4().hex}.pdf"
+    file_path = os.path.join(PDF_DIR, stored_name)
+    with open(file_path, "wb") as buffer:
+        buffer.write(content)
+
+    try:
+        with unit_of_work(db):
+            intake = dispatch(
+                CreateInvoiceIntake(
+                    account_id=account_id,
+                    operator=operator,
+                    source=IntakeSource.UPLOAD,
+                    file_path=file_path,
+                    original_filename=safe_name,
+                    file_sha256=digest,
+                ),
+                db,
+            )
+    except IntegrityError:
+        # 并发上传同一文件时由唯一约束兜底，返回已存在记录
+        db.rollback()
+        if os.path.exists(file_path):
+            os.remove(file_path)
+        existing = intake_crud.find_by_file_sha(db, account_id, digest)
+        if existing:
+            return _intake_out(existing, duplicate=True)
+        raise
+    except Exception:
+        if os.path.exists(file_path):
+            os.remove(file_path)
+        raise
+
+    return _intake_out(intake)
+
+
+@router.get("", response_model=IntakeList)
+def list_intakes(
+    status: Optional[str] = Query(None),
+    keyword: Optional[str] = Query(None),
+    skip: int = Query(0, ge=0),
+    limit: int = Query(20, ge=1, le=200),
+    db: Session = Depends(get_db),
+    account_id: int = Depends(get_account_id),
+):
+    """按账本列出收件记录，可按状态和关键字筛选"""
+    total, items = intake_crud.list_intakes(db, account_id, status, keyword, skip, limit)
+    return IntakeList(total=total, items=[_intake_out(item) for item in items])
+
+
+@router.get("/{intake_id}", response_model=IntakeOut)
+def get_intake(
+    intake_id: int,
+    db: Session = Depends(get_db),
+    account_id: int = Depends(get_account_id),
+):
+    """查看单份收件及其缺失项"""
+    intake = intake_crud.get_intake(db, account_id, intake_id)
+    if not intake:
+        raise BusinessError(code=ErrorCode.INTAKE_NOT_FOUND, data={"intake_id": intake_id})
+    return _intake_out(intake)
+
+
+@router.patch("/{intake_id}", response_model=IntakeOut)
+def update_intake(
+    intake_id: int,
+    data: IntakeDraftUpdate,
+    db: Session = Depends(get_db),
+    account_id: int = Depends(get_account_id),
+    operator: str = Depends(get_operator),
+):
+    """补全或修正票面草稿，仅待补全状态可修改"""
+    changes = data.model_dump(exclude_unset=True)
+    with unit_of_work(db):
+        intake = dispatch(
+            UpdateInvoiceIntake(
+                account_id=account_id,
+                operator=operator,
+                intake_id=intake_id,
+                changes=changes,
+            ),
+            db,
+        )
+    db.refresh(intake)
+    return _intake_out(intake)
+
+
+@router.post("/{intake_id}/post", response_model=IntakeOut)
+def post_intake(
+    intake_id: int,
+    db: Session = Depends(get_db),
+    account_id: int = Depends(get_account_id),
+    operator: str = Depends(get_operator),
+):
+    """校验必填项后正式入账；重复调用幂等返回，不生成第二张发票"""
+    with unit_of_work(db):
+        result = dispatch(
+            PostInvoiceIntake(
+                account_id=account_id,
+                operator=operator,
+                intake_id=intake_id,
+            ),
+            db,
+        )
+    intake = result["intake"]
+    db.refresh(intake)
+    return _intake_out(intake)
+
+
+@router.get("/{intake_id}/file")
+def get_intake_file(
+    intake_id: int,
+    db: Session = Depends(get_db),
+    account_id: int = Depends(get_account_id),
+):
+    """返回收件原件，供入账前核对"""
+    intake = intake_crud.get_intake(db, account_id, intake_id)
+    if not intake or not intake.file_path or not os.path.exists(intake.file_path):
+        raise BusinessError(code=ErrorCode.INTAKE_NOT_FOUND, data={"intake_id": intake_id})
+    return FileResponse(intake.file_path, media_type="application/pdf",
+                        filename=intake.original_filename or os.path.basename(intake.file_path))
