@@ -42,7 +42,7 @@ function confirmSwitch() {
   authStore.clearSession()
   accountStore.setCurrentAccount('')
   accountStore.bindInstance('')
-  window.location.assign('/login')
+  window.location.assign('/')
 }
 onMounted(loadIdentity)
 </script>

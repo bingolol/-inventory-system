@@ -29,6 +29,7 @@ import signal
 from backend.instance_identity import (
     InstanceMismatchError, get_runtime_identity, probe_backend,
 )
+from backend import workspace
 
 # ── 全局后端进程引用（供 atexit / 信号处理兜底清理）──
 _backend_proc = None
@@ -43,6 +44,7 @@ ICON_PATH = os.path.join(BASE_DIR, "app_icon.ico")
 PORT = 8000
 HEALTH_URL = f"http://127.0.0.1:{PORT}/api/health"
 INSTANCE_IDENTITY = get_runtime_identity()
+WORKSPACE_ROOT = os.path.abspath(workspace.get_workspace_root())
 LOG_FILE = os.path.join(BACKEND_DIR, "launcher.log")        # 启动器自身日志
 BACKEND_OUT_FILE = os.path.join(BACKEND_DIR, "backend_stdout.log")  # 后端 stdout/stderr（进度监控读取此文件）
 
@@ -298,6 +300,7 @@ def _start_backend():
     # 生产环境 watchfiles 不停扫描会导致卡顿/无限重载）
     env["SKIP_HARD_CONSTRAINTS"] = "1"
     env["PYTHONUNBUFFERED"] = "1"
+    env["INVENTORY_WORKSPACE"] = WORKSPACE_ROOT
 
     # stdout/stderr 写入独立文件（不与 launcher.log 混用，避免 Windows 文件锁冲突）
     # 用二进制模式打开——子进程输出是 GBK 字节流，启动器写入用 UTF-8 编码的字节
@@ -481,6 +484,8 @@ def main():
     _log(f"BASE_DIR={BASE_DIR}")
     _log(f"PYTHON_EXE={PYTHON_EXE}")
     _log(f"BACKEND_DIR={BACKEND_DIR}")
+    _log(f"WORKSPACE_ROOT={WORKSPACE_ROOT}")
+    _log(f"INSTANCE_ID={INSTANCE_IDENTITY['instance_id']}")
 
     # ── 0. 全局唯一实例检查（必须在任何窗口创建之前）──
     if _acquire_single_instance_lock() is None:

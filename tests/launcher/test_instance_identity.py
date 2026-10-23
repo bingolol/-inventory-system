@@ -16,6 +16,17 @@ from backend.instance_identity import (
 
 
 class InstanceIdentityTests(unittest.TestCase):
+    def test_service_for_another_workspace_or_project_is_refused(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            expected = build_identity(root / "project-a", root / "workspace-a")
+            for project, workspace in [("project-a", "workspace-b"), ("project-b", "workspace-a")]:
+                with self.subTest(project=project, workspace=workspace):
+                    payload = json.dumps({"status": "ok", "identity": build_identity(root / project, root / workspace)}).encode()
+                    with self.assertRaises(InstanceMismatchError):
+                        probe_backend(expected, "http://localhost:18001/api/health",
+                                      opener=lambda url, timeout: BytesIO(payload))
+
     def test_runtime_identity_uses_selected_workspace_without_creating_it(self):
         with tempfile.TemporaryDirectory() as directory:
             workspace = Path(directory) / "selected"
@@ -50,7 +61,8 @@ class InstanceIdentityTests(unittest.TestCase):
                 root / "project", root / "workspace",
             )}
 
-            require_matching_identity(expected, response)
+            self.assertTrue(probe_backend(expected, "http://localhost:18001/api/health",
+                                         opener=lambda url, timeout: BytesIO(json.dumps(response).encode())))
 
     def test_healthy_service_without_identity_cannot_be_reused(self):
         with tempfile.TemporaryDirectory() as directory:

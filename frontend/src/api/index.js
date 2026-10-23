@@ -41,6 +41,7 @@ function _addPendingRequest(resolve, reject) {
 
 api.interceptors.request.use(async config => {
   const accountStore = useAccountStore()
+  const requestAccountId = accountStore.currentAccountId
   let identity
   try {
     const health = await axios.get(`${baseURL}/health`, { timeout: 3000 })
@@ -64,7 +65,12 @@ api.interceptors.request.use(async config => {
   const isPublic = config.url?.startsWith('/auth/') || PUBLIC_ENDPOINTS.includes(`${method} ${config.url}`)
 
   if (!isPublic) {
-    const accountId = accountStore.currentAccountId
+    if (accountStore.currentAccountId !== requestAccountId) {
+      return Promise.reject({ response: { data: { error: {
+        code: 'ACCOUNT_CHANGED', message: '核对连接期间账本已切换，本次请求已取消，请核对表单所属账本后重新操作。', action: 'none'
+      } } } })
+    }
+    const accountId = requestAccountId
 
     if (!accountId) {
       console.warn('[API] 无有效账本ID，跳过请求:', config.url)

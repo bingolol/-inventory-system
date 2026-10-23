@@ -64,7 +64,11 @@ try {
     throw new Error('界面测试出现未授权的业务写请求')
   }
   await page.screenshot({ path: join(output, 'mismatched-instance.png'), fullPage: true })
-  console.log(JSON.stringify({ ok: true, output, checks: ['登录入口可用', '不自动选账本', '明确选择乙账本', '界面显示连接身份', '服务错配明确报错', '无业务写请求'] }))
+  await page.getByRole('button', { name: '切换连接', exact: true }).click()
+  await page.getByRole('button', { name: '重新连接并登录' }).click()
+  await expect(page.getByPlaceholder('用户名')).toBeVisible()
+  await expect(page.getByRole('region', { name: '连接信息' })).toContainText('cccccccccccc')
+  console.log(JSON.stringify({ ok: true, output, checks: ['登录入口可用', '不自动选账本', '明确选择乙账本', '界面显示连接身份', '服务错配明确报错', '无业务写请求', '显式切换后重新登录'] }))
 } finally {
   if (browser) await browser.close()
   processHandle.kill()

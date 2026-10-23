@@ -14,6 +14,7 @@ import threading
 from database import SessionLocal
 import models
 from instance_identity import get_runtime_identity, InstanceMismatchError
+from errors import BusinessError, ErrorCode
 
 
 _lock = threading.Lock()
@@ -58,7 +59,11 @@ def set_current_account_id(account_id: int, instance_id: str) -> None:
     if instance_id != context["identity"]["instance_id"]:
         raise InstanceMismatchError("助手目标实例不匹配，请先读取连接信息并核对软件显示的实例。")
     if type(account_id) is not int or not any(item["id"] == account_id for item in context["accounts"]):
-        raise ValueError("目标账本不存在，请从连接信息中明确选择账本。")
+        raise BusinessError(
+            code=ErrorCode.ORDER_NOT_FOUND,
+            message="目标账本不存在，请从连接信息中明确选择账本。",
+            data={"account_id": account_id, "available_accounts": context["accounts"]},
+        )
     with _lock:
         _current_account_id = account_id
 

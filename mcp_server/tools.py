@@ -26,7 +26,7 @@ from datetime import datetime, date
 from decimal import Decimal, ROUND_HALF_UP
 from typing import Any
 
-from errors import BusinessError
+from errors import BusinessError, ErrorCode
 from utils.price import split_amounts as _split_amounts
 
 from . import tool_dispatcher
@@ -225,7 +225,7 @@ def set_current_account(arguments: dict) -> dict:
     """设置当前账本上下文。"""
     account_id = arguments.get("account_id")
     if not account_id or not isinstance(account_id, int):
-        raise BusinessError(code=None, message="参数 account_id 必填且为整数")
+        raise BusinessError(code=ErrorCode.VALIDATION_ERROR, message="参数 account_id 必填且为整数")
 
     account_context.set_current_account_id(account_id, arguments.get("instance_id"))
     return {"ok": True, "current_account_id": account_id, **account_context.get_connection_context()}

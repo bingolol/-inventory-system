@@ -21,6 +21,29 @@ beforeEach(() => {
 })
 
 describe('软件连接与账本选择', () => {
+  it('甲账本发起保存后切到乙账本，延迟核对返回也不能把甲的内容写到乙', async () => {
+    await api.get('/accounts')
+    const store = useAccountStore()
+    store.setAccounts([{ id: 11 }, { id: 22 }])
+    store.setCurrentAccount(11)
+    let release
+    let signalStarted
+    const blocked = new Promise(resolve => { release = resolve })
+    const started = new Promise(resolve => { signalStarted = resolve })
+    axios.defaults.adapter = async config => {
+      signalStarted()
+      await blocked
+      return { status: 200, config, headers: {}, data: { status: 'ok', identity } }
+    }
+    const saving = api.post('/products', { name: '甲账本商品' })
+    await started
+    store.setCurrentAccount(22)
+    release()
+
+    await expect(saving).rejects.toMatchObject({ response: { data: { error: { code: 'ACCOUNT_CHANGED' } } } })
+    expect(requests.filter(request => request.method === 'post')).toHaveLength(0)
+  })
+
   it('相同身份的字段返回顺序变化，不应误报切换实例', async () => {
     await api.get('/accounts')
     useAccountStore().setAccounts([{ id: 11 }])
