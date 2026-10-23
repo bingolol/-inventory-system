@@ -217,7 +217,7 @@ def _safe_serialize(obj: Any, _depth: int = 0) -> Any:
 def _intake_id(arguments):
     value = arguments.get('intake_id')
     if not isinstance(value, int) or isinstance(value, bool) or value <= 0:
-        raise BusinessError(code=ErrorCode.VALIDATION_ERROR, message='请提供有效的资料收件编号。')
+        raise BusinessError(code=ErrorCode.INTAKE_INVALID_REFERENCE, data={'intake_id': value})
     return value
 
 

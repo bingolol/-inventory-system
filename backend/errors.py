@@ -34,6 +34,9 @@ class ErrorCode(str, Enum):
     INVOICE_DUPLICATE_NUMBER = "INVOICE_DUPLICATE_NUMBER"
     INVOICE_INVALID_DATE = "INVOICE_INVALID_DATE"
     INTAKE_NOT_FOUND = "INTAKE_NOT_FOUND"
+    INTAKE_ORIGINAL_REQUIRED = 'INTAKE_ORIGINAL_REQUIRED'
+    INTAKE_INVALID_REFERENCE = 'INTAKE_INVALID_REFERENCE'
+    INTAKE_UNSUPPORTED_FORMAT = 'INTAKE_UNSUPPORTED_FORMAT'
 
     # 财务 (4xxx)
     BALANCE_ALREADY_EXISTS = "BALANCE_ALREADY_EXISTS"
@@ -134,6 +137,21 @@ ERROR_REGISTRY: dict[ErrorCode, tuple[int, ActionType, str, str]] = {
         404, ActionType.NONE,
         "资料收件不存在: ID={intake_id}",
         "STOP_RETRYING. 资料收件记录不存在，请检查收件ID是否正确。"
+    ),
+    ErrorCode.INTAKE_ORIGINAL_REQUIRED: (
+        422, ActionType.USER_INPUT,
+        '资料收件{intake_id}没有原件，请上传原件或手动填写。',
+        'STOP_RETRYING. 此收件没有可提取原件，应补充原件或手动填写，不得编造票面内容。'
+    ),
+    ErrorCode.INTAKE_INVALID_REFERENCE: (
+        422, ActionType.USER_INPUT,
+        '资料收件编号无效，请提供有效的正整数编号。',
+        'STOP_RETRYING. 请从资料收件箱取得正确编号，不要猜测其他收件。'
+    ),
+    ErrorCode.INTAKE_UNSUPPORTED_FORMAT: (
+        422, ActionType.USER_INPUT,
+        '此文件格式暂不支持，请上传PDF或PNG、JPG、WEBP图片原件。',
+        'STOP_RETRYING. 请提供支持格式的原件，不要只改扩展名。'
     ),
 
     # 财务

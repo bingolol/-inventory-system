@@ -6,11 +6,24 @@ import re
 
 from pypdf import PdfReader
 
-MONEY = r'[+-]?\d[\d,]*(?:\.\d{1,2})?'
+MONEY = r'[+-]?\d[\d,]*(?:\.\d+)?'
+FIELD_LABELS = {
+    'invoice_no': '发票号码', 'issue_date': '开票日期', 'invoice_type': '发票类型',
+    'buyer_name': '购买方名称', 'seller_name': '销售方名称',
+    'buyer_tax_id': '购买方税号', 'seller_tax_id': '销售方税号',
+    'amount_without_tax': '不含税金额', 'tax_amount': '税额', 'amount_with_tax': '价税合计',
+    'tax_rate': '税率',
+}
 
 
 def _money(text):
-    return format(Decimal(text.replace(',', '')).quantize(Decimal('0.01')), 'f')
+    try:
+        amount = Decimal(text.replace(',', ''))
+        if len(amount.as_tuple().digits) > 12 or amount != amount.quantize(Decimal('0.01')):
+            return None
+        return format(amount.quantize(Decimal('0.01')), 'f')
+    except (InvalidOperation, ValueError):
+        return None
 
 
 def extract_invoice_text(filename):
@@ -45,8 +58,12 @@ def extract_invoice_text(filename):
     candidates = {}
 
     def offer(name, value, page, text):
+        if value is None:
+            result['warnings'].append('票面数值无法识别，请核对原件。')
+            return
         candidates.setdefault(name, []).append({'value': value, 'page': page, 'text': text})
 
+    unparsed_details = 0
     for page in result['pages']:
         party = None
         for raw in page['text'].splitlines():
@@ -54,11 +71,10 @@ def extract_invoice_text(filename):
             if not line:
                 continue
             source = (page['page'], raw)
-            number = re.search(r'发票(?:号码|号)\s*[:：]?\s*(\d{8,20})(?!\d)', line)
-            if number:
-                offer('invoice_no', number[1], *source)
-            issued = re.search(r'开票日期\s*[:：]?\s*(\d{4})[年/-](\d{1,2})[月/-](\d{1,2})', line)
-            if issued:
+            numbers = re.findall(r'发票(?:号码|号)\s*[:：]?\s*(\d{8,20})(?!\d)', line)
+            for number in numbers:
+                offer('invoice_no', number, *source)
+            for issued in re.finditer(r'开票日期\s*[:：]?\s*(\d{4})[年/-](\d{1,2})[月/-](\d{1,2})', line):
                 try:
                     offer('issue_date', date(*map(int, issued.groups())).isoformat(), *source)
                 except ValueError:
@@ -96,29 +112,38 @@ def extract_invoice_text(filename):
 
             # 明细从右侧固定价税列识别；无法拆分的行仅保留原文，不猜列。
             tokens = raw.split()
-            if line.startswith('*') and len(tokens) >= 7:
-                try:
-                    rate = tokens[-2]
-                    if rate.endswith('%'):
-                        row = {
-                            'name': ' '.join(tokens[:-7]) or tokens[0],
-                            'specification': tokens[-7], 'unit': tokens[-6],
-                            'quantity': str(Decimal(tokens[-5])), 'unit_price': str(Decimal(tokens[-4].replace(',', ''))),
-                            'amount_without_tax': _money(tokens[-3]),
-                            'tax_rate': str(Decimal(rate[:-1]) / 100), 'tax_amount': _money(tokens[-1]),
-                            'page': source[0], 'text': raw,
-                        }
-                        result['items'].append(row)
-                except (InvalidOperation, ValueError):
-                    result['warnings'].append('部分明细列未能拆分，请核对原件。')
+            if line.startswith('*'):
+                if len(tokens) < 7:
+                    unparsed_details += 1
+                else:
+                    try:
+                        rate = tokens[-2]
+                        if rate.endswith('%'):
+                            row = {
+                                'name': ' '.join(tokens[:-7]) or tokens[0],
+                                'specification': tokens[-7], 'unit': tokens[-6],
+                                'quantity': str(Decimal(tokens[-5])), 'unit_price': str(Decimal(tokens[-4].replace(',', ''))),
+                                'amount_without_tax': _money(tokens[-3]),
+                                'tax_rate': str(Decimal(rate[:-1]) / 100), 'tax_amount': _money(tokens[-1]),
+                                'page': source[0], 'text': raw,
+                            }
+                            if None in (row['amount_without_tax'], row['tax_amount']):
+                                unparsed_details += 1
+                            else:
+                                result['items'].append(row)
+                        else:
+                            unparsed_details += 1
+                    except (InvalidOperation, ValueError):
+                        unparsed_details += 1
 
     for name, values in candidates.items():
         if len({entry['value'] for entry in values}) == 1:
             result['fields'][name] = values[0]
         else:
-            result['warnings'].append(f'字段{name}存在多个不同候选，未自动选择，请核对原件。')
+            label = FIELD_LABELS.get(name, name)
+            result['warnings'].append(f'字段{label}存在多个不同候选，未自动选择，请核对原件。')
     rates = {item['tax_rate'] for item in result['items']}
-    if len(rates) == 1:
+    if len(rates) == 1 and not unparsed_details:
         first = result['items'][0]
         offer_value = {'value': first['tax_rate'], 'page': first['page'], 'text': first['text']}
         result['fields']['tax_rate'] = offer_value
@@ -144,4 +169,9 @@ def extract_invoice_text(filename):
                 result['status'] = 'partial'
                 result['warnings'].append('已提取的明细与票面合计不一致，可能有遗漏行，请核对原件。')
                 break
+    if unparsed_details:
+        result['status'] = 'partial'
+        result['warnings'].append('部分明细列未能拆分，不能用单一税率代替整票，请核对原件。')
+    if result['status'] != 'extracted':
+        result['fields'].pop('tax_rate', None)
     return result

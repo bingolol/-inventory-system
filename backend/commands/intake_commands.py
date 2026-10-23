@@ -210,7 +210,7 @@ class ExtractInvoiceIntakeHandler(CommandHandler):
         from services.invoice_text import extract_invoice_text
         intake = _load_intake(db, cmd.account_id, cmd.intake_id)
         if not intake.file_path:
-            raise BusinessError(code=ErrorCode.VALIDATION_ERROR, message='此资料没有原件，请手动填写。')
+            raise BusinessError(code=ErrorCode.INTAKE_ORIGINAL_REQUIRED, data={'intake_id': intake.id})
         result = extract_invoice_text(intake.file_path)
         if intake.extraction is None:
             intake.extraction = models.InvoiceIntakeExtraction(result=result)

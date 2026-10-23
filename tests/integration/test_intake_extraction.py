@@ -112,3 +112,23 @@ class TestLocalExtraction:
             assert response.status_code == 404, response.text
         finally:
             tools.set_current_account({'account_id': get_account_id(), 'instance_id': identity['instance_id']})
+
+    def test_incomplete_second_rate_line_never_becomes_single_rate_candidate(self, client):
+        lines = [line.replace('*维修服务*检测服务 B2 次 1 100.00 100.00 6% 6.00', '*维修服务*检测服务 100.00 6% 6.00') for line in SAMPLE_LINES]
+        result = upload(client, make_pdf(lines))['extraction']
+        assert result['status'] == 'partial'
+        assert 'tax_rate' not in result['fields']
+        assert any('明细' in warning for warning in result['warnings'])
+
+    def test_two_different_invoice_numbers_on_one_line_are_not_chosen(self, client):
+        lines = [line.replace('发票号码：99990000000000000041', '发票号码：99990000000000000041 发票号码：99990000000000000049') for line in SAMPLE_LINES]
+        result = upload(client, make_pdf(lines))['extraction']
+        assert 'invoice_no' not in result['fields']
+        assert any('发票号码' in warning and '不同候选' in warning for warning in result['warnings'])
+
+    def test_unusable_numeric_text_does_not_rollback_saved_original(self, client):
+        pdf = make_pdf(['价税合计：¥' + '9' * 40 + '.00'])
+        data = upload(client, pdf)
+        assert data['extraction']['status'] in ('manual', 'partial')
+        assert data['extraction']['warnings']
+        assert client.get(f"/api/intakes/{data['id']}/file", headers=headers()).content == pdf

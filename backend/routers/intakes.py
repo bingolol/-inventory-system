@@ -54,7 +54,7 @@ async def upload_intake(
     """上传PDF或图片原件，逐份保存候选和人工补录入口。"""
     suffix = os.path.splitext(file.filename or '')[1].lower()
     if suffix not in ('.pdf', '.png', '.jpg', '.jpeg', '.webp'):
-        raise BusinessError(code=ErrorCode.VALIDATION_ERROR, message="支持PDF及PNG、JPG、WEBP图片原件")
+        raise BusinessError(code=ErrorCode.INTAKE_UNSUPPORTED_FORMAT, data={'filename': file.filename})
 
     content = await file.read()
     digest = hashlib.sha256(content).hexdigest()

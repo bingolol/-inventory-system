@@ -23,7 +23,7 @@ test('批量资料逐份显示候选或手动原因，核对后填入并修正�
   await expect(dialog).toContainText('99990000000000000041')
   await expect(dialog).toContainText('多种税率')
   await expect(dialog).toContainText('第1页')
-  await page.screenshot({ path: `${runtime.output_dir}/candidate-review.png`, fullPage: true })
+  await page.screenshot({ path: `${runtime.output_dir}/candidate-review.png`, fullPage: true, animations: 'disabled' })
   const number = dialog.locator('.el-form-item', { hasText: '发票号码' }).locator('input')
   await expect(number).toHaveValue('')
   await dialog.getByRole('button', { name: '填入空白字段' }).click()
