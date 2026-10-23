@@ -275,6 +275,17 @@ class TestAssistantBusinessFacts:
         names = {tool['name'] for tool in tools.TOOL_TEMPLATES}
         assert {'get_intake_business', 'save_intake_business_facts', 'preview_intake_business', 'execute_intake_business'} <= names
 
+    def test_assistant_preview_cannot_override_account_or_audit_operator(self, client):
+        import pytest
+        from mcp_server import tools
+        from errors import BusinessError
+        intake_id, _ = complete_purchase(client, '助手参数约束.pdf')
+        identity = tools.get_connection_context({})['identity']
+        tools.set_current_account({'account_id': get_account_id(), 'instance_id': identity['instance_id']})
+        with pytest.raises(BusinessError) as failure:
+            tools.TOOL_HANDLERS['preview_intake_business']({'intake_id': intake_id, 'operator': 'user'})
+        assert failure.value.code.value == 'INTAKE_PARAMETERS_INVALID'
+
 
 class TestCompanyPurchase:
     def test_company_partial_payment_does_not_create_personal_advance_or_repeat_cost(self, client):
@@ -435,3 +446,34 @@ class TestConfirmedInputTax:
         assert preview['preview']['inventory_changes'][0]['value'] == '100.00'
         assert any(line['account_code'] == '222102' and line['debit'] == '13.00'
                    for v in preview['preview']['vouchers'] for line in v['lines'])
+
+
+class TestBusinessOwnership:
+    def test_software_and_assistant_cannot_read_or_change_another_accounts_facts(self, client):
+        import pytest
+        from errors import BusinessError
+        from mcp_server import tools
+        intake_id, _ = complete_purchase(client, '事实账本边界.pdf')
+        other = client.post('/api/accounts', json={'name': '虚构另一个账本', 'code': 'fictional-business-other', 'type': 'company'}, headers=headers())
+        assert other.status_code == 200, other.text
+        other_id = other.json()['id']
+        other_headers = make_headers(operator='user', account_id=other_id)
+        base = f'/api/intakes/{intake_id}/business'
+        for method, path, body in [
+            ('GET', base, None), ('PATCH', base + '/facts', {'expected_revision': 0, 'changes': {}}),
+            ('POST', base + '/preview', None), ('POST', base + '/execute', {'preview_token': 'other'}),
+        ]:
+            response = client.request(method, path, json=body, headers=other_headers)
+            assert response.status_code == 404, response.text
+        identity = tools.get_connection_context({})['identity']
+        tools.set_current_account({'account_id': other_id, 'instance_id': identity['instance_id']})
+        try:
+            for name, extra in [
+                ('get_intake_business', {}), ('save_intake_business_facts', {'expected_revision': 0, 'changes': {}}),
+                ('preview_intake_business', {}), ('execute_intake_business', {'preview_token': 'other'}),
+            ]:
+                with pytest.raises(BusinessError) as failure:
+                    tools.TOOL_HANDLERS[name]({'intake_id': intake_id, **extra})
+                assert failure.value.code.value == 'INTAKE_NOT_FOUND'
+        finally:
+            tools.set_current_account({'account_id': get_account_id(), 'instance_id': identity['instance_id']})

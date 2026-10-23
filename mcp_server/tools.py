@@ -256,6 +256,8 @@ def _business_command(arguments, command, schema=None):
     from schemas.intake_business import BusinessOut
     from pydantic import ValidationError
     payload = {key: value for key, value in arguments.items() if key != 'intake_id'}
+    if schema is None and payload:
+        raise BusinessError(code=ErrorCode.INTAKE_PARAMETERS_INVALID)
     if schema:
         try:
             payload = schema.model_validate(payload).model_dump(mode='json', exclude_unset=True)
