@@ -21,13 +21,15 @@ def db():
     token = _request_write_perm.set(True)
     s = SessionLocal()
     try:
+        from tests.factories import ensure_default_account
+        ensure_default_account(s, account_id=1)
         yield s
     finally:
         s.close()
         _request_write_perm.reset(token)
 
 
-# 使用已存在的默认账号（account_id=1）
+# 此账本由上面的临时数据库夹具显式建立。
 ACCOUNT_ID = 1
 OPERATOR = "test"
 
