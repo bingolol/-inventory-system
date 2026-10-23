@@ -120,3 +120,18 @@ nul
 backend/tests/
 # WorkBuddy workspace data (memory, sessions, skills)
 .workbuddy/
+
+# Repository hygiene: duplicated copies, backups and generated reports
+*_(1)*
+*.bak
+*.bak.*
+*.zip
+*.pre_numeric_backup
+*.db-*
+*.db.*
+playwright-report*/
+test-results/
+.hypothesis/
+.rollback_backup/
+.tax-guide-backup/
+.scratch/
