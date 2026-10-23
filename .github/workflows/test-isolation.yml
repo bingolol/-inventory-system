@@ -41,6 +41,6 @@ jobs:
         working-directory: frontend
         run: npm test -- tests/unit/instanceConnection.test.js
       - name: 验证本机发票提取及人工核对入口
-        run: python -m pytest tests/integration/test_intake_extraction.py tests/integration/test_intake_inbox.py -q --maxfail=1
+        run: python -m pytest tests/integration/test_intake_extraction.py tests/integration/test_intake_inbox.py tests/integration/test_intake_business.py -q --maxfail=1
       - name: 验证批量资料提取网页流程
-        run: python scripts/run_isolated_browser_tests.py intake-extraction.spec.js intake.spec.js
+        run: python scripts/run_isolated_browser_tests.py intake-extraction.spec.js intake.spec.js intake-business.spec.js

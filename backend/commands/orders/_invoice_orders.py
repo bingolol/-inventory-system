@@ -14,7 +14,7 @@ from ._lifecycle import OrderLifecycle
 
 def _auto_generate_sale_order(db: Any, account_id: int, operator: str,
                               invoice: models.Invoice, items: List[dict],
-                              business_date: Any = None) -> models.SaleOrder:
+                              business_date: Any = None, confirmed_business=None) -> models.SaleOrder:
     """根据销项发票自动生成销售单。
 
     business_date 为确认后的实际销售日期；未提供时沿用开票日期（既有行为）。
@@ -31,12 +31,14 @@ def _auto_generate_sale_order(db: Any, account_id: int, operator: str,
         db.add(customer)
         db.flush()
     customer_id = customer.id if customer else None
+    if confirmed_business is not None:
+        customer_id = confirmed_business['partner_id']
     order_items = [SaleItemCreate(**it).to_orm_kwargs() for it in items]
     return OrderLifecycle.create_sale_order(
         db=db, account_id=account_id, operator=operator,
         items=order_items, sale_date=business_date or invoice.issue_date_l1,
         customer_id=customer_id,
-        tax_amount=invoice.tax_amount_l1,
+        tax_amount=confirmed_business['tax_amount'] if confirmed_business else invoice.tax_amount_l1,
         has_invoice=True,
         notes=f"由发票 {invoice.invoice_no} 自动生成",
         auto_generated_from=invoice.invoice_no,
@@ -46,7 +48,7 @@ def _auto_generate_sale_order(db: Any, account_id: int, operator: str,
 def _auto_generate_purchase_order(db: Any, account_id: int, operator: str,
                                   invoice: models.Invoice, items: List[dict],
                                   payment_method: str = "company",
-                                  business_date: Any = None) -> models.PurchaseOrder:
+                                  business_date: Any = None, confirmed_business=None) -> models.PurchaseOrder:
     """根据进项发票自动生成采购单。
 
     payment_method: company（公司采购，贷 2202）或 private_advance（个人垫付，贷 2241）。
@@ -59,12 +61,17 @@ def _auto_generate_purchase_order(db: Any, account_id: int, operator: str,
     ).first()
     if supplier:
         supplier_id = supplier.id
+    if confirmed_business is not None:
+        supplier_id = confirmed_business['partner_id']
     order_items = [PurchaseItemCreate(**it).to_orm_kwargs() for it in items]
     return OrderLifecycle.create_purchase_order(
         db=db, account_id=account_id, operator=operator,
         items=order_items, purchase_date=business_date or invoice.issue_date_l1,
         supplier_id=supplier_id,
-        tax_amount=invoice.tax_amount_l1,
+        tax_amount=confirmed_business['tax_amount'] if confirmed_business else invoice.tax_amount_l1,
+        inventory_account_code=(('1403' if confirmed_business['purpose'] == 'materials' else '1405')
+                                if confirmed_business else None),
+        input_tax_deducted=confirmed_business['input_tax_deducted'] if confirmed_business else None,
         payment_method=payment_method,
         notes=f"由发票 {invoice.invoice_no} 自动生成",
         auto_generated_from=invoice.invoice_no,

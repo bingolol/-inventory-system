@@ -37,6 +37,9 @@ class ErrorCode(str, Enum):
     INTAKE_ORIGINAL_REQUIRED = 'INTAKE_ORIGINAL_REQUIRED'
     INTAKE_INVALID_REFERENCE = 'INTAKE_INVALID_REFERENCE'
     INTAKE_UNSUPPORTED_FORMAT = 'INTAKE_UNSUPPORTED_FORMAT'
+    INTAKE_FACTS_STALE = 'INTAKE_FACTS_STALE'
+    INTAKE_PREVIEW_STALE = 'INTAKE_PREVIEW_STALE'
+    INTAKE_BUSINESS_LOCKED = 'INTAKE_BUSINESS_LOCKED'
 
     # 财务 (4xxx)
     BALANCE_ALREADY_EXISTS = "BALANCE_ALREADY_EXISTS"
@@ -152,6 +155,18 @@ ERROR_REGISTRY: dict[ErrorCode, tuple[int, ActionType, str, str]] = {
         422, ActionType.USER_INPUT,
         '此文件格式暂不支持，请上传PDF或PNG、JPG、WEBP图片原件。',
         'STOP_RETRYING. 请提供支持格式的原件，不要只改扩展名。'
+    ),
+    ErrorCode.INTAKE_FACTS_STALE: (
+        409, ActionType.USER_INPUT, '资料收件{intake_id}的事实已更新，请重新读取并核对，不能覆盖较新版本。',
+        'STOP_RETRYING. 重新读取当前事实版本，保留已确认内容，再询问真正缺失的信息。'
+    ),
+    ErrorCode.INTAKE_PREVIEW_STALE: (
+        409, ActionType.USER_INPUT, '预演已失效或尚未完成，请重新预演并核对后执行',
+        'STOP_RETRYING. 重新读取事实并预演，核对新的预演后再使用返回的确认标识执行。'
+    ),
+    ErrorCode.INTAKE_BUSINESS_LOCKED: (
+        422, ActionType.USER_INPUT, '资料收件{intake_id}已关联或入账，请使用正式更正流程。',
+        'STOP_RETRYING. 不得覆盖或重复创建正式记录，应先读取现有业务及凭证。'
     ),
 
     # 财务

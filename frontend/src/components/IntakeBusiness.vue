@@ -1,0 +1,200 @@
+<template>
+  <section v-loading="loading" aria-label="业务确认" class="business-confirmation">
+    <p>保存事实不会入账。请独立确认实际交付、用途和收付款；软件与助手共用这些内容。</p>
+    <p>当前资料：{{ intake.original_filename || intake.invoice_no || `#${intake.id}` }}</p>
+    <div v-if="loadError" role="alert"><p>{{ loadError }}</p><el-button @click="load">重新读取</el-button></div>
+    <template v-else-if="record">
+      <p role="status" aria-live="polite"><strong>{{ statusText }}</strong>（确认版本 {{ record.revision }}）</p>
+      <p v-if="record.missing_fields.length">待确认：{{ record.missing_fields.map(key => record.field_labels[key]).join('、') }}</p>
+      <p v-if="record.last_error" role="alert" class="business-error">未完成：{{ record.last_error.message }}。修正事实后请重新预演。</p>
+      <el-form label-position="top" :disabled="Boolean(busy) || locked" class="business-form">
+        <template v-for="field in fields" :key="field.key">
+          <fieldset v-if="field.key === 'items'" class="business-items">
+            <legend>产品明细（不含税单价）</legend>
+            <div v-for="(item, index) in form.items" :key="index" class="business-item">
+              <el-form-item :label="`产品${index + 1}`" :for="`business-product-${index}`">
+                <el-select :id="`business-product-${index}`" v-model="item.product_id" filterable placeholder="请选择产品">
+                  <el-option v-for="p in products" :key="p.id" :label="p.name" :value="p.id" />
+                </el-select>
+              </el-form-item>
+              <el-form-item label="数量" :for="`business-quantity-${index}`"><el-input :id="`business-quantity-${index}`" v-model="item.quantity" inputmode="numeric" /></el-form-item>
+              <el-form-item label="不含税单价" :for="`business-price-${index}`"><el-input :id="`business-price-${index}`" v-model="item.unit_price" inputmode="decimal" /></el-form-item>
+              <el-form-item label="税率" :for="`business-tax-${index}`"><el-input :id="`business-tax-${index}`" v-model="item.tax_rate" placeholder="例如0.13表示13%" inputmode="decimal" /></el-form-item>
+              <el-button :aria-label="`移除产品${index + 1}`" @click="form.items.splice(index, 1)">移除</el-button>
+            </div>
+            <el-button @click="form.items.push({ product_id: null, quantity: '', unit_price: '', tax_rate: '' })">添加产品明细</el-button>
+          </fieldset>
+          <el-form-item v-else :label="record.field_labels[field.key]" :for="`business-${field.key}`">
+            <el-select v-if="field.options" :id="`business-${field.key}`" v-model="form[field.key]" clearable filterable placeholder="尚未确认">
+              <el-option v-for="opt in field.options" :key="String(opt.value)" :label="opt.label" :value="opt.value" />
+            </el-select>
+            <el-input v-else :id="`business-${field.key}`" v-model="form[field.key]" :type="field.type || 'text'" :placeholder="field.placeholder || '按实际情况确认'" />
+          </el-form-item>
+        </template>
+      </el-form>
+      <div class="business-actions">
+        <el-button :disabled="locked || Boolean(busy)" :loading="busy === 'save'" @click="save">保存确认事实</el-button>
+        <el-button :disabled="locked || Boolean(busy) || dirty || record.missing_fields.length > 0" :loading="busy === 'preview'" @click="preview">查看入账预演</el-button>
+        <span v-if="dirty">表单有修改，请先保存。</span>
+      </div>
+      <section v-if="record.preview || record.result" aria-label="入账影响" class="business-impact">
+        <h3>{{ record.status === 'executed' ? '实际入账结果' : '入账预演' }}</h3>
+        <p v-if="record.status !== 'executed'">预演不会生成正式记录。请核对实际日期、科目和金额后再执行。</p>
+        <p>业务日期：{{ impact.business_date }}；票面日期：{{ impact.invoice_date || '无发票' }}</p>
+        <div v-for="(voucher, index) in impact.vouchers" :key="index" class="business-voucher">
+          <p>{{ voucher.date }} <span v-if="voucher.id">凭证编号 #{{ voucher.id }}（{{ voucher.name }}）</span><span v-else>拟生成凭证 {{ index + 1 }}</span></p>
+          <table><thead><tr><th>科目</th><th>借方（元）</th><th>贷方（元）</th></tr></thead>
+            <tbody><tr v-for="(line, lineIndex) in voucher.lines" :key="lineIndex"><td>{{ accountName(line.account_code) }}</td><td>{{ line.debit }}</td><td>{{ line.credit }}</td></tr></tbody>
+          </table>
+        </div>
+        <p v-for="item in impact.inventory_changes" :key="item.product_id">{{ productName(item.product_id) }}：库存变动 {{ item.quantity }}，金额 {{ item.value }} 元</p>
+        <p v-if="record.result">{{ businessNames[record.result.business_type] }} #{{ record.result.business_id }}<span v-if="record.result.invoice_id">；发票 #{{ record.result.invoice_id }}</span><span v-if="record.result.personal_advance_id">；个人垫付单 #{{ record.result.personal_advance_id }}</span></p>
+      </section>
+      <el-button type="primary" :disabled="!canExecute" :loading="busy === 'execute'" @click="execute">确认执行入账</el-button>
+    </template>
+  </section>
+</template>
+
+<script setup>
+import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
+import { ElMessage, ElMessageBox } from 'element-plus'
+import intakeApi from '../api/intake'
+import partnerApi from '../api/partners'
+import productApi from '../api/products'
+import bankApi from '../api/bankAccounts'
+import { useAccountStore } from '../stores/account'
+import { useEnumsStore } from '../stores/enums'
+import { handleError } from '../api/index'
+
+const props = defineProps({ intake: { type: Object, required: true } })
+const emit = defineEmits(['changed'])
+const accountStore = useAccountStore()
+const enums = useEnumsStore()
+const record = ref(null), form = reactive({ items: [] })
+const loading = ref(true), busy = ref(''), loadError = ref(''), initial = ref('')
+const products = ref([]), suppliers = ref([]), customers = ref([]), banks = ref([])
+let active = true
+onBeforeUnmount(() => { active = false })
+const options = (entries) => entries.map(([value, label]) => ({ value, label }))
+const businessNames = { purchase_order: '采购记录', sale_order: '销售记录', fixed_asset: '固定资产记录', expense: '费用记录' }
+const purposeOptions = computed(() => ({
+  purchase: options([['materials', '用于以后维修的材料'], ['resale', '用于转售的商品']]),
+  sale: options([['resale', '销售商品'], ['service', '维修等服务']]),
+  fixed_asset: options([['self_use', '公司自用固定资产']]), expense: options([['expense', '已经发生的费用']]),
+}[form.business_kind] || []))
+const fields = computed(() => {
+  const result = [
+    { key: 'business_kind', options: options([['purchase', '购入材料或商品'], ['sale', '销售商品或服务'], ['fixed_asset', '购入自用设备'], ['expense', '费用支出']]) },
+    { key: 'purpose', options: purposeOptions.value }, { key: 'actual_date', type: 'date' },
+    { key: 'delivery_completed', options: options([[true, '已完成'], [false, '尚未完成']]) },
+    { key: 'amount_with_tax' }, { key: 'tax_amount' },
+  ]
+  if (form.business_kind && form.business_kind !== 'expense') result.push({ key: 'partner_id', options:
+    (form.business_kind === 'sale' ? customers.value : suppliers.value).map(item => ({ value: item.id, label: item.name })) })
+  if (['purchase', 'sale'].includes(form.business_kind)) result.push({ key: 'items' })
+  if (form.business_kind === 'expense') result.push(
+    { key: 'has_invoice', options: options([[true, '已取得发票'], [false, '未取得发票']]) },
+    { key: 'expense_category', options: enums.expenseCategoryOptions.filter(item => !['工资', '税金及附加', '所得税'].includes(item.value)) },
+    { key: 'functional_category', options: options([['管理费用', '管理费用'], ['销售费用', '销售费用'], ['财务费用', '财务费用']]) },
+  )
+  if (['purchase', 'fixed_asset'].includes(form.business_kind) || (form.business_kind === 'expense' && form.has_invoice === true)) {
+    result.push({ key: 'input_tax_deducted', options: options([[false, '尚未抵扣'], [true, '已实际抵扣']]) })
+    if (form.input_tax_deducted === true) result.push({ key: 'input_tax_deduction_date', type: 'date' })
+  }
+  if (form.business_kind === 'fixed_asset') result.push({ key: 'asset_code' }, { key: 'asset_name' },
+    { key: 'asset_start_date', type: 'date' }, { key: 'useful_life' }, { key: 'salvage_rate', placeholder: '例如0.05表示5%' })
+  result.push({ key: 'settlement', options: options([['unpaid', '尚未收付款'], ['company', '公司账户收付款'], ['personal', '个人垫付']]) })
+  if (['company', 'personal'].includes(form.settlement)) {
+    result.push({ key: 'settlement_date', type: 'date' }, { key: 'settlement_amount' })
+    result.push(form.settlement === 'company'
+      ? { key: 'bank_account_id', options: banks.value.map(item => ({ value: item.id, label: `${item.bank_name} ${item.account_number}` })) }
+      : { key: 'advancer_name' })
+  }
+  result.push({ key: 'description' })
+  return result
+})
+const locked = computed(() => props.intake.status !== 'pending' || record.value?.status === 'executed')
+function changes() {
+  return Object.fromEntries(fields.value.map(({ key }) => [key, form[key] === '' || form[key] == null ? null : form[key]]))
+}
+const dirty = computed(() => JSON.stringify(changes()) !== initial.value)
+const canExecute = computed(() => active && !locked.value && !busy.value && !dirty.value && record.value?.status === 'previewed' && Boolean(record.value.preview_token))
+const impact = computed(() => record.value?.result || record.value?.preview)
+const statusText = computed(() => ({ draft: '已保存事实，尚未入账', previewed: '预演已就绪，尚未入账', failed: '处理失败，尚未入账', executed: '已执行入账' }[record.value?.status] || '待确认'))
+const accountNames = { '1002': '银行存款', '1122': '应收账款', '1403': '原材料', '1405': '库存商品', '1601': '固定资产', '2202': '应付账款', '2241': '其他应付款', '222101': '增值税销项税额', '222102': '增值税进项税额', '222103': '应交增值税', '6001': '主营业务收入', '6401': '主营业务成本', '6601': '管理费用', '6602': '销售费用', '6603': '财务费用' }
+function accountName(code) { return `${accountNames[code] || '其他科目'}（${code}）` }
+function productName(id) { return products.value.find(item => item.id === id)?.name || `产品 #${id}` }
+function apply(data) {
+  record.value = data
+  for (const key of Object.keys(form)) delete form[key]
+  Object.assign(form, structuredClone(data.facts), { items: structuredClone(data.facts.items || []) })
+  initial.value = JSON.stringify(changes())
+}
+async function allRecords(fetcher) {
+  const result = []
+  for (let skip = 0; ; skip += 100) {
+    const response = await fetcher({ skip, limit: 100 })
+    if (Array.isArray(response)) return response
+    const items = response.items || []
+    result.push(...items)
+    if (result.length >= response.total || !items.length) return result
+  }
+}
+async function load() {
+  loading.value = true
+  loadError.value = ''
+  try {
+    const [data, ps, ss, cs, bs] = await Promise.all([intakeApi.getBusiness(props.intake.id),
+      allRecords(productApi.getProducts), allRecords(partnerApi.getSuppliers), allRecords(partnerApi.getCustomers), bankApi.getBankAccounts()])
+    if (!active) return
+    products.value = ps; suppliers.value = ss; customers.value = cs; banks.value = bs.items || bs
+    apply(data)
+  } catch (error) {
+    loadError.value = '读取确认事实或基础资料失败，请重新读取后继续。'
+    handleError(error, { defaultMsg: loadError.value })
+  } finally { loading.value = false }
+}
+async function perform(action, request) {
+  busy.value = action
+  try {
+    const data = await request()
+    if (!active) return
+    apply(data)
+    emit('changed')
+    if (data.status === 'failed') ElMessage.error(data.last_error?.message || '未完成，请核对原因')
+  } catch (error) { handleError(error, { defaultMsg: '操作未完成，请重新读取并核对后再继续' }) }
+  finally { busy.value = '' }
+}
+function save() { return perform('save', () => intakeApi.saveBusinessFacts(props.intake.id, { expected_revision: record.value.revision, changes: changes() })) }
+function preview() { return perform('preview', () => intakeApi.previewBusiness(props.intake.id)) }
+async function execute() {
+  if (!canExecute.value) return
+  const accountId = accountStore.currentAccountId
+  const token = record.value.preview_token
+  try {
+    await ElMessageBox.confirm('确认以上实际日期、库存、往来款和凭证金额，执行当前预演入账？', '执行当前预演', {
+      confirmButtonText: '确认入账', cancelButtonText: '返回核对', type: 'warning',
+    })
+  } catch { return }
+  if (!active || accountStore.currentAccountId !== accountId || !canExecute.value || record.value.preview_token !== token) return
+  await perform('execute', () => intakeApi.executeBusiness(props.intake.id, token))
+}
+onMounted(load)
+</script>
+
+<style scoped>
+.business-confirmation { color: var(--el-text-color-primary); line-height: 1.6; }
+.business-form { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 20px; }
+.business-form :deep(.el-select) { width: 100%; }
+.business-items { grid-column: 1 / -1; min-width: 0; margin: 0 0 20px; padding: 12px; border: 1px solid var(--el-border-color); }
+.business-item { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; }
+.business-item .el-form-item { flex: 1 1 110px; }
+.business-actions { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; margin: 16px 0; }
+.business-actions .el-button + .el-button { margin-left: 0; }
+.business-impact { margin: 24px 0; overflow-x: auto; }
+.business-voucher table { border-collapse: collapse; width: 100%; margin-bottom: 20px; }
+.business-voucher th, .business-voucher td { padding: 8px; text-align: right; border-bottom: 1px solid var(--el-border-color); }
+.business-voucher th:first-child, .business-voucher td:first-child { text-align: left; }
+.business-error { color: var(--el-text-color-primary); border-left: 3px solid var(--el-color-danger); padding-left: 12px; }
+@media (max-width: 700px) { .business-form { grid-template-columns: 1fr; } }
+</style>

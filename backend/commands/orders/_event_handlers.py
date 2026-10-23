@@ -77,11 +77,16 @@ def handle_purchase_order_created_inventory(
     for item in order.items:
         product = get_product(db, account_id, item.product_id)
         if product and product.track_inventory_l3:
+            unit_cost = item.unit_price_l1
+            if order.input_tax_deducted_l1 is False:
+                # 未抵扣进项进入存货成本；与采购凭证用同一已确认金额分摊。
+                net = order.total_price_l1 - order.tax_amount_l1
+                unit_cost = (item.total_price_l1 / net * order.total_price_l1) / item.quantity_l1
             eng.inbound(
                 account_id=account_id,
                 product_id=item.product_id,
                 quantity=item.quantity_l1,
-                unit_price=item.unit_price_l1,
+                unit_price=unit_cost,
                 source_type="purchase_order",
                 source_id=order.id,
                 tax_rate=item.tax_rate_l1,

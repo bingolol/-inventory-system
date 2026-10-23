@@ -3,11 +3,13 @@ import { loadIsolatedRuntime, assertTestHealth } from '../support/isolated-runti
 
 const runtime = loadIsolatedRuntime()
 
-test('上传原件生成收件草稿，补全票面后确认入账', async ({ page }) => {
+test('上传原件、补全票面并与助手共享事实后预演入账', async ({ page }) => {
   const health = await page.request.get(`${runtime.backend_url}/api/health`)
   assertTestHealth(runtime, await health.json())
 
   await page.goto('/intake')
+  await page.locator('.side-acct .el-select').click()
+  await page.getByRole('option', { name: '隔离测试公司', exact: true }).click()
   await expect(page.getByTestId('page-title')).toHaveText('资料收件箱')
 
   const invoiceNo = `INTAKE-${runtime.run_id.slice(0, 8)}`
@@ -48,11 +50,6 @@ test('上传原件生成收件草稿，补全票面后确认入账', async ({ pa
   await expect(dialog).toBeHidden()
   await expect(row).toContainText('已齐备')
 
-  await row.getByRole('button', { name: '确认入账' }).click()
-  await page.locator('.el-message-box__btns').getByRole('button', { name: '确认入账' }).click()
-  await expect(row).toContainText('已入账')
-  await expect(row).toContainText(`#`)
-
   const token = await page.evaluate(() => localStorage.getItem('auth_access_token'))
   const headers = {
     'X-Instance-ID': runtime.identity.instance_id,
@@ -60,6 +57,34 @@ test('上传原件生成收件草稿，补全票面后确认入账', async ({ pa
     'X-Operator': 'user',
     Authorization: `Bearer ${token}`,
   }
+  // 既有助手通过共用受控接口保存独立确认事实；网页读取后预演、明确执行。
+  const create = async (path, data) => {
+    const response = await page.request.post(`${runtime.backend_url}/api/${path}`, { headers, data })
+    expect(response.ok(), await response.text()).toBe(true)
+    const body = await response.json()
+    return body.entity_id || body.id
+  }
+  const supplierId = await create('suppliers', { name: '虚构隔离供应商' })
+  const productId = await create('products', { name: '虚构隔离转售商品', sku: `UI-${runtime.run_id}` })
+  const intakeRows = await (await page.request.get(`${runtime.backend_url}/api/intakes`, { headers })).json()
+  const intakeId = intakeRows.items.find(item => item.invoice_no === invoiceNo).id
+  const facts = await page.request.patch(`${runtime.backend_url}/api/intakes/${intakeId}/business/facts`, {
+    headers, data: { expected_revision: 0, changes: {
+      business_kind: 'purchase', purpose: 'resale', actual_date: '2026-09-29', delivery_completed: true,
+      partner_id: supplierId, amount_with_tax: '1010.00', tax_amount: '10.00', input_tax_deducted: false,
+      items: [{ product_id: productId, quantity: 1, unit_price: '1000.00', tax_rate: '0.01' }], settlement: 'unpaid',
+    } },
+  })
+  expect(facts.ok(), await facts.text()).toBe(true)
+  await row.getByRole('button', { name: '业务确认' }).click()
+  const business = page.getByRole('dialog', { name: '确认业务与入账' })
+  await expect(business.getByLabel('实际交付或服务日期', { exact: true })).toHaveValue('2026-09-29')
+  await business.getByRole('button', { name: '查看入账预演', exact: true }).click()
+  await expect(business).toContainText('预演已就绪，尚未入账')
+  await business.getByRole('button', { name: '确认执行入账', exact: true }).click()
+  await page.getByRole('dialog', { name: '执行当前预演' }).getByRole('button', { name: '确认入账', exact: true }).click()
+  await expect(business).toContainText('已执行入账')
+  await expect(business).toContainText('采购记录')
   const invoices = await page.request.get(`${runtime.backend_url}/api/invoices?page=1&page_size=100`, { headers })
   expect(invoices.ok(), await invoices.text()).toBe(true)
   const payload = await invoices.json()

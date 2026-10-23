@@ -87,6 +87,8 @@ class FinanceEngine:
             ).first()
         if purchase_invoice and purchase_invoice.invoice_type == InvoiceType.ORDINARY:
             config["enable_vat_deduction"] = False
+        if order.input_tax_deducted_l1 is not None:
+            config['enable_vat_deduction'] = config['enable_vat_deduction'] and order.input_tax_deducted_l1
 
         enable_vat = config["enable_vat_deduction"]
 
@@ -131,6 +133,7 @@ class FinanceEngine:
             "date": order.purchase_date_l1,
             "account_config": config,
             "payment_method": getattr(order, "payment_method", "company"),
+            "inventory_account_code": order.inventory_account_code_l3 or '1405',
         }
         return post_journal(self.db, self.account_id, EntityType.PURCHASE_ORDER, source, force=force)
 

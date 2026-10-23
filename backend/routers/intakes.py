@@ -30,6 +30,9 @@ from models import InvoiceIntake
 from schemas.intake import IntakeDraftUpdate, IntakeList, IntakeOut
 from uow import unit_of_work
 from workspace import get_pdfs_dir
+from commands.intake_business_commands import SaveIntakeBusinessFacts, PreviewIntakeBusiness, ExecuteIntakeBusiness
+from crud.intake_business import read_business
+from schemas.intake_business import SaveFactsInput, BusinessOut, ExecuteBusinessInput
 
 router = APIRouter()
 
@@ -196,3 +199,35 @@ def get_intake_file(
         raise BusinessError(code=ErrorCode.INTAKE_NOT_FOUND, data={"intake_id": intake_id})
     return FileResponse(intake.file_path, media_type=mimetypes.guess_type(intake.file_path)[0] or 'application/octet-stream',
                         filename=intake.original_filename or os.path.basename(intake.file_path))
+
+
+@router.get('/{intake_id}/business', response_model=BusinessOut)
+def get_intake_business(intake_id: int, db: Session = Depends(get_db), account_id: int = Depends(get_account_id)):
+    return read_business(db, account_id, intake_id)
+
+
+@router.patch('/{intake_id}/business/facts', response_model=BusinessOut)
+def save_intake_business_facts(intake_id: int, data: SaveFactsInput, db: Session = Depends(get_db),
+                               account_id: int = Depends(get_account_id), operator: str = Depends(get_operator)):
+    with unit_of_work(db):
+        row = dispatch(SaveIntakeBusinessFacts(account_id=account_id, operator=operator,
+            intake_id=intake_id, expected_revision=data.expected_revision,
+            changes=data.changes.model_dump(mode='json', exclude_unset=True)), db)
+    return BusinessOut.model_validate(row)
+
+
+@router.post('/{intake_id}/business/preview', response_model=BusinessOut)
+def preview_intake_business(intake_id: int, db: Session = Depends(get_db),
+                            account_id: int = Depends(get_account_id), operator: str = Depends(get_operator)):
+    with unit_of_work(db):
+        row = dispatch(PreviewIntakeBusiness(account_id=account_id, operator=operator, intake_id=intake_id), db)
+    return BusinessOut.model_validate(row)
+
+
+@router.post('/{intake_id}/business/execute', response_model=BusinessOut)
+def execute_intake_business(intake_id: int, data: ExecuteBusinessInput, db: Session = Depends(get_db),
+                            account_id: int = Depends(get_account_id), operator: str = Depends(get_operator)):
+    with unit_of_work(db):
+        row = dispatch(ExecuteIntakeBusiness(account_id=account_id, operator=operator,
+            intake_id=intake_id, preview_token=data.preview_token), db)
+    return BusinessOut.model_validate(row)

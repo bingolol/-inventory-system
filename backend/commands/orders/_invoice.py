@@ -72,6 +72,7 @@ class CreateInvoice(Command):
     purchase_order_action: Optional[str] = None
     # 进项发票自动生成采购单的付款方式：company（公司采购，贷 2202）或 private_advance（个人垫付，贷 2241）
     payment_method: str = "company"
+    confirmed_business: Optional[dict] = None
 
 
 @register(CreateInvoice)
@@ -160,6 +161,7 @@ class CreateInvoiceHandler(CommandHandler):
                 sale_order = _invoice_orders._auto_generate_sale_order(
                     db, cmd.account_id, cmd.operator, db_invoice, cmd.items,
                     business_date=cmd.business_date,
+                    confirmed_business=cmd.confirmed_business,
                 )
                 db_invoice.related_order_type = "sale_order"
                 db_invoice.related_order_id = sale_order.id
@@ -178,6 +180,7 @@ class CreateInvoiceHandler(CommandHandler):
                     db, cmd.account_id, cmd.operator, db_invoice, cmd.items,
                     payment_method=cmd.payment_method,
                     business_date=cmd.business_date,
+                    confirmed_business=cmd.confirmed_business,
                 )
                 db_invoice.related_order_type = "purchase_order"
                 db_invoice.related_order_id = purchase_order.id
@@ -356,6 +359,8 @@ class CreateInvoiceWithFixedAsset(Command):
     start_date: str = ""
     accumulated_depreciation: Any = None
     asset_status: str = "在用"
+    confirmed_business: Optional[dict] = None
+    pdf_path: Optional[str] = None
 
 
 @register(CreateInvoiceWithFixedAsset)
@@ -371,6 +376,8 @@ class CreateInvoiceWithFixedAssetHandler(CommandHandler):
     @writes("Invoice.amount_with_tax_l1", tier=TIER_L1, source="external")
     @writes("Invoice.issue_date_l1", tier=TIER_L1, source="external")
     def handle(self, cmd: CreateInvoiceWithFixedAsset, db: Any) -> Any:
+        if db.query(models.Invoice).filter_by(account_id=cmd.account_id, invoice_no=cmd.invoice_no).first():
+            raise BusinessError(code=ErrorCode.INVOICE_DUPLICATE_NUMBER, data={'invoice_number': cmd.invoice_no})
         # BR-27: tax_amount 为外部输入（发票上的实际税额），系统不推导
         amount_with_tax = to_decimal(cmd.amount_with_tax)
         tax_amount = to_decimal(cmd.tax_amount)
@@ -399,6 +406,11 @@ class CreateInvoiceWithFixedAssetHandler(CommandHandler):
             issue_date_l1=issue_date,
             notes=cmd.notes,
             related_order_type="fixed_asset",
+            pdf_path=cmd.pdf_path,
+            certification_status_l3=(('certified' if cmd.confirmed_business['input_tax_deducted'] else 'pending')
+                                     if cmd.confirmed_business else 'n_a'),
+            certification_date_l3=(datetime.fromisoformat(cmd.confirmed_business['input_tax_deduction_date']).date()
+                if cmd.confirmed_business and cmd.confirmed_business.get('input_tax_deducted') else None),
             related_original_invoice_id=cmd.related_original_invoice_id,
         )
         db.add(db_invoice)
@@ -421,8 +433,14 @@ class CreateInvoiceWithFixedAssetHandler(CommandHandler):
         fe = FinanceEngine(db, cmd.account_id)
         acct_conf = fe._account_config()
         enable_vat_deduction = acct_conf["enable_vat_deduction"] and cmd.invoice_type == InvoiceType.SPECIAL
+        if cmd.confirmed_business is not None:
+            enable_vat_deduction = enable_vat_deduction and cmd.confirmed_business['input_tax_deducted']
         acct_conf["enable_vat_deduction"] = enable_vat_deduction
         asset_original_value = amount_with_tax if not enable_vat_deduction else amount_without_tax
+        if cmd.confirmed_business is not None:
+            business_amount = to_decimal(cmd.confirmed_business['amount_with_tax'])
+            business_tax = to_decimal(cmd.confirmed_business['tax_amount'])
+            asset_original_value = business_amount - business_tax if enable_vat_deduction else business_amount
 
         db_asset = models.FixedAsset(
             account_id=cmd.account_id,
@@ -456,11 +474,11 @@ class CreateInvoiceWithFixedAssetHandler(CommandHandler):
 
         post_journal(db, cmd.account_id, "fixed_asset_purchase", {
             "original_value": asset_original_value,
-            "tax_amount": tax_amount if enable_vat_deduction else Decimal("0"),
-            "amount_with_tax": amount_with_tax,
+            "tax_amount": (to_decimal(cmd.confirmed_business['tax_amount']) if cmd.confirmed_business else tax_amount) if enable_vat_deduction else Decimal("0"),
+            "amount_with_tax": to_decimal(cmd.confirmed_business['amount_with_tax']) if cmd.confirmed_business else amount_with_tax,
             "asset_id": db_asset.id,
             "partner_id": supplier_id,
-            "date": _date_iso(issue_date),
+            "date": cmd.confirmed_business['actual_date'] if cmd.confirmed_business else _date_iso(issue_date),
             "source_model": "fixed_asset_purchase",
             "source_id": db_asset.id,
             "account_config": acct_conf,

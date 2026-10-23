@@ -136,6 +136,8 @@ class PurchaseIntakeAdapter(OrderIntakeAdapter):
     def build_order_kwargs(self, *, partner_id, date_value, notes, image_url, **kwargs):
         return {
             "supplier_id": partner_id,
+            "inventory_account_code_l3": kwargs.get('inventory_account_code'),
+            "input_tax_deducted_l1": kwargs.get('input_tax_deducted'),
             "order_type": OrderType.RETAIL,
             "payment_method": kwargs.get("payment_method", PaymentMethod.COMPANY),
             "status": self.initial_status,

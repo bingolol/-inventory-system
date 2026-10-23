@@ -15,6 +15,7 @@ from . import personal_advance_commands  # noqa: F401
 from . import bank_commands  # noqa: F401
 from . import fixed_asset_commands  # noqa: F401
 from . import intake_commands  # noqa: F401
+from .intake_business_commands import SaveIntakeBusinessFacts, PreviewIntakeBusiness, ExecuteIntakeBusiness
 
 # 从子模块导出具体命令类
 from .product_commands import (
@@ -169,4 +170,5 @@ __all__ = [
     "CreateInvoiceIntake",
     "UpdateInvoiceIntake",
     "PostInvoiceIntake",
+    "SaveIntakeBusinessFacts", "PreviewIntakeBusiness", "ExecuteIntakeBusiness",
 ]

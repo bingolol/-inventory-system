@@ -254,7 +254,7 @@ def _register_default_rules():
         move_type=ET.PURCHASE_ORDER, name="采购订单",
         patterns=[
             AccountPattern(
-                must_have_debit=["1405"],  # 库存商品
+                must_have_debit=["1403", "1405"],  # 原材料或库存商品
                 must_have_credit=["2202", "2241"],  # 应付账款 或 其他应付款（个人垫付）
                 condition="采购入库",
             ),
@@ -498,6 +498,10 @@ def _register_default_rules():
     register_journal_rule(JournalRule(
         move_type=ET.PERSONAL_ADVANCE, name="个人垫付",
         patterns=[
+            AccountPattern(
+                must_have_debit=['2202'], must_have_credit=['2241'],
+                condition='个人代付已确认应付账款',
+            ),
             AccountPattern(
                 must_have_debit=["6601", "6602", "6603", "6403"],  # 费用类
                 must_have_credit=["2241"],  # 其他应付款

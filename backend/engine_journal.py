@@ -302,7 +302,7 @@ class JournalEngine:
 
         lines = []
         if inventory_cost > 0:
-            lines.append({"account_code": "1405", "debit": inventory_cost, "credit": Decimal("0")})
+            lines.append({"account_code": source.get('inventory_account_code', '1405'), "debit": inventory_cost, "credit": Decimal("0")})
         if service_cost > 0:
             lines.append({"account_code": "6601", "debit": service_cost, "credit": Decimal("0")})
         if enable_vat_deduction and tax_amount > 0:

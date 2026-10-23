@@ -354,6 +354,11 @@ class PostInvoiceIntakeHandler(CommandHandler):
             if invoice:
                 return {"intake": intake, "invoice": invoice, "already_posted": True}
 
+        # 已进入事实确认流程的资料必须使用对应预演标识执行；旧接口不能绕过。
+        if db.query(models.IntakeBusiness).filter_by(intake_id=intake.id).first():
+            raise BusinessError(code=ErrorCode.VALIDATION_ERROR,
+                message='此资料已进入业务事实确认，请先预演并核对，再从业务确认入口执行入账')
+
         # 入账前再次核对票号，避免并发下重复创建
         if intake.invoice_no:
             existing_invoice = db.query(models.Invoice).filter(

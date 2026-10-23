@@ -78,12 +78,7 @@
           <template #default="{ row }">
             <el-button link :disabled="!row.file_path" @click="previewFile(row)">原件</el-button>
             <el-button link :disabled="row.status !== 'pending'" @click="openDraft(row)">补全</el-button>
-            <el-button
-              link
-              type="primary"
-              :disabled="row.status !== 'pending' || row.missing_fields.length > 0"
-              @click="postRow(row)"
-            >确认入账</el-button>
+            <el-button link type="primary" @click="businessRow = row">业务确认</el-button>
           </template>
         </el-table-column>
       </el-table>
@@ -160,15 +155,19 @@
     <el-dialog v-model="previewVisible" title="原件预览" width="820px">
       <iframe v-if="previewUrl" :src="previewUrl" width="100%" height="520px" frameborder="0" />
     </el-dialog>
+    <el-drawer :model-value="Boolean(businessRow)" title="确认业务与入账" size="min(920px, 96vw)" @close="businessRow = null">
+      <IntakeBusiness v-if="businessRow" :key="businessRow.id" :intake="businessRow" @changed="loadIntakes" />
+    </el-drawer>
   </div>
 </template>
 
 <script setup>
 import { computed, reactive, ref } from 'vue'
-import { ElMessage, ElMessageBox } from 'element-plus'
+import { ElMessage } from 'element-plus'
 import PageHeader from '../components/PageHeader.vue'
 import FilterBar from '../components/FilterBar.vue'
 import IntakeExtraction from '../components/IntakeExtraction.vue'
+import IntakeBusiness from '../components/IntakeBusiness.vue'
 import intakeApi from '../api/intake'
 import { handleError } from '../api/index'
 import { useEnumsStore } from '../stores/enums'
@@ -198,6 +197,7 @@ const extracting = ref(false)
 
 const previewVisible = ref(false)
 const previewUrl = ref('')
+const businessRow = ref(null)
 
 const MISSING_LABELS = {
   invoice_no: '票号',
@@ -245,6 +245,7 @@ async function loadIntakes() {
 }
 
 useAccountAwareData(() => {
+  businessRow.value = null
   draftVisible.value = false
   draftRowId.value = null
   draftExtraction.value = null
@@ -364,32 +365,13 @@ async function saveDraft() {
     } else if (result.missing_fields.length) {
       ElMessage.success('已保存，仍有缺失项：' + result.missing_fields.map(fieldText).join('、'))
     } else {
-      ElMessage.success('票面信息已齐备，可以确认入账')
+      ElMessage.success('票面信息已齐备，请继续确认业务事实并预演')
     }
     await loadIntakes()
   } catch (error) {
     handleError(error, { defaultMsg: '保存票面信息失败' })
   } finally {
     saving.value = false
-  }
-}
-
-async function postRow(row) {
-  try {
-    await ElMessageBox.confirm(
-      `确认将票号 ${row.invoice_no}、价税合计 ${moneyText(row.amount_with_tax)} 的资料正式入账？`,
-      '确认入账',
-      { confirmButtonText: '确认入账', cancelButtonText: '再核对一下', type: 'warning' },
-    )
-  } catch (cancelled) {
-    return
-  }
-  try {
-    const result = await intakeApi.postIntake(row.id)
-    ElMessage.success(result.invoice_id ? `已入账，发票 #${result.invoice_id}` : '已入账')
-    await loadIntakes()
-  } catch (error) {
-    handleError(error, { defaultMsg: '正式入账失败' })
   }
 }
 

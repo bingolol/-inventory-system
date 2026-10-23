@@ -34,6 +34,7 @@ CHART_OF_ACCOUNTS = [
     ("1122", "应收账款", "asset_receivable"),
     ("1123", "预付账款", "asset_prepaid"),
     ("1221", "其他应收款", "asset"),
+    ("1403", "原材料", "asset"),
     ("1405", "库存商品", "asset"),
     ("1601", "固定资产", "asset"),
     ("1602", "累计折旧", "asset_contra"),

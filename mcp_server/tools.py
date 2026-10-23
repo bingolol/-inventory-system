@@ -244,6 +244,45 @@ def extract_invoice_intake(arguments: dict) -> dict:
     return IntakeOut.model_validate(intake).model_dump(mode='json')
 
 
+def get_intake_business(arguments: dict) -> dict:
+    """读取共享确认事实、真正缺失项、预演和实际执行结果。"""
+    from crud.intake_business import read_business
+    intake_id = _intake_id(arguments)
+    return tool_dispatcher.run_readonly(lambda db, account_id:
+        read_business(db, account_id, intake_id).model_dump(mode='json'))
+
+
+def _business_command(arguments, command, schema=None):
+    from schemas.intake_business import BusinessOut
+    from pydantic import ValidationError
+    payload = {key: value for key, value in arguments.items() if key != 'intake_id'}
+    if schema:
+        try:
+            payload = schema.model_validate(payload).model_dump(mode='json', exclude_unset=True)
+        except ValidationError:
+            raise BusinessError(code=ErrorCode.VALIDATION_ERROR,
+                message='业务确认参数不完整或格式有误，请按工具字段补充；不要猜测未知事实')
+    row = tool_dispatcher.execute_command(command, intake_id=_intake_id(arguments), **payload)
+    return BusinessOut.model_validate(row).model_dump(mode='json')
+
+
+def save_intake_business_facts(arguments: dict) -> dict:
+    from commands.intake_business_commands import SaveIntakeBusinessFacts
+    from schemas.intake_business import SaveFactsInput
+    return _business_command(arguments, SaveIntakeBusinessFacts, SaveFactsInput)
+
+
+def preview_intake_business(arguments: dict) -> dict:
+    from commands.intake_business_commands import PreviewIntakeBusiness
+    return _business_command(arguments, PreviewIntakeBusiness)
+
+
+def execute_intake_business(arguments: dict) -> dict:
+    from commands.intake_business_commands import ExecuteIntakeBusiness
+    from schemas.intake_business import ExecuteBusinessInput
+    return _business_command(arguments, ExecuteIntakeBusiness, ExecuteBusinessInput)
+
+
 def get_connection_context(arguments: dict) -> dict:
     """无需预选账本即可读取与软件一致的实例身份及可选账本。"""
     return account_context.get_connection_context()
@@ -3519,8 +3558,32 @@ TOOL_TEMPLATES = [
     },
 ]
 
+def _business_tool_schema(schema=None):
+    result = schema.model_json_schema() if schema else {'type': 'object', 'properties': {}, 'required': []}
+    result['properties']['intake_id'] = {'type': 'integer', 'minimum': 1, 'description': '资料收件编号'}
+    result.setdefault('required', []).append('intake_id')
+    result['additionalProperties'] = False
+    return result
+
+
+from schemas.intake_business import SaveFactsInput, ExecuteBusinessInput
+TOOL_TEMPLATES += [
+    {'name': 'get_intake_business', 'description': '读取当前账本资料的已确认事实、版本和真正缺失项。只询问缺失信息；草稿和预演均不是已入账。',
+     'inputSchema': _business_tool_schema()},
+    {'name': 'save_intake_business_facts', 'description': '保存用户明确确认的实际日期、用途、收付款、垫付人等事实。须携带读取到的版本；未知字段不填、票面不得推断为交付或付款。只保存，不入账。',
+     'inputSchema': _business_tool_schema(SaveFactsInput)},
+    {'name': 'preview_intake_business', 'description': '使用已保存事实预演同一受控业务，展示日期、库存、往来和凭证。回滚预演业务，不产生正式记录。失败原因需要处理后重新预演。',
+     'inputSchema': _business_tool_schema()},
+    {'name': 'execute_intake_business', 'description': '仅在用户明确确认当前预演后执行入账，必须使用该预演标识。检查status为executed及真实业务/凭证编号后才可报告成功。failed表示失败，不能重试旧标识或谎报完成。',
+     'inputSchema': _business_tool_schema(ExecuteBusinessInput)},
+]
+
 # Tool 名 → 实现函数映射
 TOOL_HANDLERS = {
+    'get_intake_business': get_intake_business,
+    'save_intake_business_facts': save_intake_business_facts,
+    'preview_intake_business': preview_intake_business,
+    'execute_intake_business': execute_intake_business,
     'get_invoice_intake': get_invoice_intake,
     'extract_invoice_intake': extract_invoice_intake,
     "get_connection_context": get_connection_context,

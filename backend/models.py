@@ -240,6 +240,8 @@ class PurchaseOrder(Base):
     account_id = Column(Integer, ForeignKey("accounts.id"), nullable=False, index=True, comment="所属账本")
     order_no = Column(String(30), index=True, comment="采购单号")
     supplier_id = Column(Integer, ForeignKey("suppliers.id"), comment="供应商ID")
+    inventory_account_code_l3 = Column(String(10), nullable=True, info={"tier": "L3", "source": "policy"}, comment="确认用途后的存货科目；旧单为空沿用库存商品")
+    input_tax_deducted_l1 = Column(Boolean, nullable=True, info={"tier": "L1", "source": "external"}, comment="用户确认的实际进项抵扣状态；旧单为空")
     order_type = Column(String(20), nullable=False, default=OrderType.RETAIL, comment="单据类型: retail/purchase_labor")
     total_price_l1 = Column(Numeric(12, 2), default=Decimal('0'), comment="[L1-外部] 订单总额（价税合计）", info={"tier":"L1","source":"external"})
     tax_amount_l1 = Column(Numeric(12, 2), default=Decimal('0'), comment="[L1-外部] 增值税额", info={"tier":"L1","source":"external"})
@@ -502,6 +504,23 @@ class InvoiceIntake(Base):
         CheckConstraint("source IN ('upload','assistant','manual')", name='ck_intake_source'),
     )
 
+
+
+class IntakeBusiness(Base):
+    """确认事实、预演和执行引用；草稿不等于业务已经落地。"""
+    __tablename__ = 'intake_businesses'
+    id = Column(Integer, primary_key=True)
+    intake_id = Column(Integer, ForeignKey('invoice_intakes.id'), nullable=False, unique=True)
+    revision = Column(Integer, nullable=False, default=0)
+    facts = Column(JSON, nullable=False, default=dict)
+    history = Column(JSON, nullable=False, default=list)
+    status = Column(String(20), nullable=False, default='draft')
+    preview_token = Column(String(64), nullable=True)
+    preview_fingerprint = Column(String(64), nullable=True)
+    preview = Column(JSON, nullable=True)
+    result = Column(JSON, nullable=True)
+    last_error = Column(JSON, nullable=True)
+    updated_at = Column(DateTime, default=datetime.now, onupdate=datetime.now)
 
 
 class InvoiceIntakeExtraction(Base):

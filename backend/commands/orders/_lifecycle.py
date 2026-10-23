@@ -97,6 +97,8 @@ class OrderLifecycle:
         payment_method: str = "company",
         order_no: str = None,
         auto_generated_from: str = None,
+        inventory_account_code: str = None,
+        input_tax_deducted: bool = None,
     ) -> models.PurchaseOrder:
         """创建采购单并触发库存入库、采购凭证生成事件。"""
         return OrderLifecycle._purchase_intake.create_order(
@@ -106,6 +108,7 @@ class OrderLifecycle:
             notes=notes, image_url=image_url,
             payment_method=payment_method, order_no=order_no,
             auto_generated_from=auto_generated_from,
+            inventory_account_code=inventory_account_code, input_tax_deducted=input_tax_deducted,
         )
 
     # ═══════════════════════════════════════════════════════════
