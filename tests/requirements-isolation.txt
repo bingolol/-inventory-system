@@ -1,6 +1,5 @@
 -r ../backend/requirements.txt
 pytest
-# 应用导入财务报表模块时需要；隔离检查不读取本机税务模板。
 xlrd
 xlwt
 xlutils
