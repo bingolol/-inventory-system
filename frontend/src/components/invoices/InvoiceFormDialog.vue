@@ -47,11 +47,10 @@
       <el-form-item label="PDF上传">
         <el-upload
           class="upload-demo"
-          :action="uploadUrl"
+          :http-request="uploadPdf"
           :on-success="handleUploadSuccess"
           :on-error="handleUploadError"
           :before-upload="beforeUpload"
-          :headers="uploadHeaders"
         >
           <el-button type="primary">点击上传</el-button>
           <template #tip>
@@ -79,11 +78,10 @@
 import { ref, computed, watch, onMounted } from 'vue'
 import { ElMessage } from 'element-plus'
 import invoicesApi from '../../api/invoices'
-import { baseURL } from '../../api/index'
+import api from '../../api/index'
 import { calculateInvoiceAmounts } from '../../utils/invoiceCalc'
 import ImageUpload from '../ImageUpload.vue'
 import { useEnumsStore } from '../../stores/enums'
-import { useAccountStore } from '../../stores/account'
 import { TAX_RATE_OPTIONS } from '../../constants/taxRates'
 
 const props = defineProps({
@@ -94,14 +92,15 @@ const props = defineProps({
 const emit = defineEmits(['update:modelValue', 'submit'])
 
 const enumsStore = useEnumsStore()
-const accountStore = useAccountStore()
 
 const isEdit = computed(() => !!props.invoice)
 const recordId = computed(() => props.invoice?.id || 0)
-const accountId = computed(() => accountStore.currentAccount?.id ?? '')
-
-const uploadUrl = computed(() => `${baseURL}/invoices/upload`)
-const uploadHeaders = computed(() => ({ 'X-Account-ID': String(accountId.value) }))
+async function uploadPdf(request) {
+  const data = new FormData()
+  data.append('file', request.file)
+  const response = await api.post('/invoices/upload', data)
+  return response
+}
 
 const amountInputType = ref('价税合计')
 

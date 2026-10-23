@@ -24,9 +24,11 @@ import time
 import socket
 import threading
 import subprocess
-import urllib.request
 import atexit
 import signal
+from backend.instance_identity import (
+    InstanceMismatchError, get_runtime_identity, probe_backend,
+)
 
 # ── 全局后端进程引用（供 atexit / 信号处理兜底清理）──
 _backend_proc = None
@@ -40,6 +42,7 @@ BACKEND_DIR = os.path.join(BASE_DIR, "backend")
 ICON_PATH = os.path.join(BASE_DIR, "app_icon.ico")
 PORT = 8000
 HEALTH_URL = f"http://127.0.0.1:{PORT}/api/health"
+INSTANCE_IDENTITY = get_runtime_identity()
 LOG_FILE = os.path.join(BACKEND_DIR, "launcher.log")        # 启动器自身日志
 BACKEND_OUT_FILE = os.path.join(BACKEND_DIR, "backend_stdout.log")  # 后端 stdout/stderr（进度监控读取此文件）
 
@@ -88,7 +91,7 @@ def _acquire_single_instance_lock():
     ERROR_ALREADY_EXISTS = 183
     kernel32 = ctypes.windll.kernel32
 
-    mutex_name = "Global\\进销存管理系统_桌面客户端_SingleInstance"
+    mutex_name = "Global\\进销存管理系统_" + INSTANCE_IDENTITY["instance_id"]
     handle = kernel32.CreateMutexW(None, False, mutex_name)
     if kernel32.GetLastError() == ERROR_ALREADY_EXISTS:
         kernel32.CloseHandle(handle)
@@ -251,35 +254,7 @@ def _is_port_listening(port):
 
 
 def _check_health():
-    try:
-        with urllib.request.urlopen(HEALTH_URL, timeout=2) as r:
-            return r.status == 200
-    except Exception:
-        return False
-
-
-def _kill_port(port):
-    """杀掉占用指定端口的进程"""
-    try:
-        result = subprocess.run(
-            ["netstat", "-ano"], capture_output=True, text=True,
-            creationflags=subprocess.CREATE_NO_WINDOW,
-        )
-        for line in result.stdout.splitlines():
-            if f":{port} " in line and "LISTENING" in line:
-                parts = line.strip().split()
-                if len(parts) >= 5:
-                    pid = parts[-1]
-                    try:
-                        subprocess.run(
-                            ["taskkill", "/F", "/T", "/PID", pid],
-                            capture_output=True,
-                            creationflags=subprocess.CREATE_NO_WINDOW,
-                        )
-                    except Exception:
-                        pass
-    except Exception:
-        pass
+    return probe_backend(INSTANCE_IDENTITY, HEALTH_URL)
 
 
 def _terminate_process_tree(pid):
@@ -418,7 +393,11 @@ def _wait_backend(splash, proc, timeout=45):
             pass
 
         # ── 健康检查 ──
-        if _check_health():
+        try:
+            ready = _check_health()
+        except InstanceMismatchError as error:
+            return ("error", str(error))
+        if ready:
             _log("后端健康检查通过")
             splash.update_progress(100, "就绪")
             return ("ok", None)
@@ -450,7 +429,7 @@ def _open_webview_window(port):
     """打开 pywebview 原生桌面窗口"""
     import webview
 
-    url = f"http://127.0.0.1:{port}"
+    url = f"http://127.0.0.1:{port}/?instance_id={INSTANCE_IDENTITY['instance_id']}"
 
     window = webview.create_window(
         title="进销存管理系统",
@@ -516,7 +495,12 @@ def main():
         pass  # Windows 对 SIGTERM 支持有限
 
     # ── 1. 如果后端已经在运行，直接打开窗口（不接管生命周期）──
-    if _check_health():
+    try:
+        ready = _check_health()
+    except InstanceMismatchError as error:
+        _show_error("实例不匹配，已停止启动", str(error))
+        return
+    if ready:
         _log("后端已在运行，直接打开窗口")
         try:
             _open_webview_window(PORT)
@@ -531,11 +515,11 @@ def main():
 
     # ── 3. 后台线程执行启动序列 ──
     def _startup_thread():
-        # 清理旧端口占用
+        # 端口上的进程不属于本次启动，不能代替用户关闭。
         if _is_port_listening(PORT):
-            splash.update_status("正在清理环境...", COLOR_TEXT_DIM)
-            _kill_port(PORT)
-            time.sleep(2)
+            startup_result[0] = ("error", "服务端口已被占用，无法核实身份。请检查已有程序或选择正确的工作区。")
+            splash.close()
+            return
 
         # 启动后端
         splash.update_status("正在启动后端服务...", COLOR_SUCCESS)
@@ -559,11 +543,8 @@ def main():
             time.sleep(0.8)
             startup_result[0] = ("ok", None)
             splash.close()
-        elif result == "crash":
-            startup_result[0] = ("crash", error_detail)
-            splash.close()
         else:
-            startup_result[0] = ("timeout", error_detail)
+            startup_result[0] = (result, error_detail)
             splash.close()
 
     thread = threading.Thread(target=_startup_thread, daemon=True)
@@ -577,8 +558,13 @@ def main():
 
     # ── 4. 根据启动结果决定下一步 ──
     result = startup_result[0]
+    try:
+        ready = bool(result and result[0] == "ok" and _check_health())
+    except InstanceMismatchError as error:
+        ready = False
+        result = ("error", str(error))
 
-    if result and result[0] == "ok" and _check_health():
+    if ready:
         # 后端就绪 — 将进程引用提升到全局，窗口关闭后清理
         _backend_proc = backend_proc[0]
         _log("前端窗口即将打开，后端生命周期已绑定")

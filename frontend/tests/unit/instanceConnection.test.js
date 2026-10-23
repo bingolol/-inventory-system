@@ -1,0 +1,69 @@
+import { beforeEach, describe, expect, it } from 'vitest'
+import { createPinia, setActivePinia } from 'pinia'
+import axios from 'axios'
+import api from '../../src/api/index'
+import { useAccountStore } from '../../src/stores/account'
+
+const identity = { protocol_version: 1, instance_id: 'a'.repeat(64), workspace_id: 'b'.repeat(64) }
+let requests
+
+beforeEach(() => {
+  localStorage.clear()
+  setActivePinia(createPinia())
+  requests = []
+  const transport = async config => {
+    requests.push(config)
+    return { status: 200, data: config.url.endsWith('/health')
+      ? { status: 'ok', identity } : {}, config, headers: {} }
+  }
+  axios.defaults.adapter = transport
+  api.defaults.adapter = transport
+})
+
+describe('软件连接与账本选择', () => {
+  it('相同身份的字段返回顺序变化，不应误报切换实例', async () => {
+    await api.get('/accounts')
+    useAccountStore().setAccounts([{ id: 11 }])
+    useAccountStore().setCurrentAccount(11)
+    axios.defaults.adapter = async config => ({ status: 200, config, headers: {}, data: {
+      status: 'ok', identity: { workspace_id: identity.workspace_id,
+        instance_id: identity.instance_id, protocol_version: 1 },
+    } })
+    await expect(api.post('/products', { name: '测试商品' })).resolves.toEqual({})
+  })
+
+  it('连接切换到另一份服务时，原来选择的账本不能继续写入', async () => {
+    await api.get('/accounts')
+    useAccountStore().setAccounts([{ id: 11 }])
+    useAccountStore().setCurrentAccount(11)
+    axios.defaults.adapter = async config => ({ status: 200, config, headers: {},
+      data: { status: 'ok', identity: { ...identity, instance_id: 'c'.repeat(64) } } })
+
+    await expect(api.post('/products', { name: '测试商品' })).rejects.toThrow('实例不同')
+    expect(requests.filter(request => request.method === 'post')).toHaveLength(0)
+  })
+
+  it('尚未选择账本时仍可完成登录前的认证请求', async () => {
+    await expect(api.post('/auth/login', { username: '测试用户', password: '仅用于测试' })).resolves.toEqual({})
+    expect(requests.find(request => request.url === '/auth/login')).toBeTruthy()
+  })
+
+  it('核实服务并明确选择账本后，写请求携带实例和账本身份', async () => {
+    await api.get('/accounts')
+    useAccountStore().setAccounts([{ id: 11 }, { id: 22 }])
+    useAccountStore().setCurrentAccount(22)
+
+    await api.post('/products', { name: '测试商品' })
+
+    const write = requests.find(request => request.method === 'post')
+    expect(write.headers['X-Account-ID']).toBe('22')
+    expect(write.headers['X-Instance-ID']).toBe(identity.instance_id)
+  })
+
+  it('存在两个账本但尚未选择时，不能替用户选择第一个写入', async () => {
+    useAccountStore().setAccounts([{ id: 11 }, { id: 22 }])
+
+    await expect(api.post('/products', { name: '测试商品' })).rejects.toBeTruthy()
+    expect(requests.filter(request => request.method === 'post')).toHaveLength(0)
+  })
+})

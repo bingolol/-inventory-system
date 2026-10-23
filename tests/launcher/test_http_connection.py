@@ -1,0 +1,37 @@
+"""在独立子进程和临时工作区调用真实HTTP入口，不运行应用启动迁移。"""
+
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+
+
+class HttpConnectionTests(unittest.TestCase):
+    def test_wrong_instance_cannot_reach_business_write(self):
+        with tempfile.TemporaryDirectory() as directory:
+            result = subprocess.run(
+                [sys.executable, "-c", """
+from fastapi.testclient import TestClient
+from main import app
+client = TestClient(app)
+identity = client.get('/api/health').json()['identity']
+response = client.post('/api/products', json={}, headers={
+    'X-Instance-ID': 'other-instance', 'X-Account-ID': '11', 'X-Operator': 'user',
+})
+assert response.status_code == 409, response.text
+assert response.json()['error']['code'] == 'INSTANCE_MISMATCH'
+assert identity['protocol_version'] == 1
+"""],
+                cwd=Path(__file__).resolve().parents[2],
+                env={**os.environ, "INVENTORY_WORKSPACE": directory,
+                     "PYTHONPATH": str(Path(__file__).resolve().parents[2] / "backend"),
+                     "PYTHONIOENCODING": "utf-8"},
+                capture_output=True, text=True, encoding="utf-8",
+            )
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+
+if __name__ == "__main__":
+    unittest.main()

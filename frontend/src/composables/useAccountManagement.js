@@ -91,11 +91,7 @@ export function useAccountManagement({ accounts, accountStore, onAccountsChanged
         await accountsApi.deleteAccount(acc.id)
         ElMessage.success('账本已删除')
         await onAccountsChanged()
-        if (accounts.value.length > 0) {
-          accountStore.setCurrentAccount(accounts.value[0].id)
-        } else {
-          accountStore.setCurrentAccount('')
-        }
+        accountStore.setCurrentAccount('')
       } catch (e) {
         handleError(e, { defaultMsg: '删除失败' })
       }

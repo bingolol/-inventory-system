@@ -216,26 +216,19 @@ def _safe_serialize(obj: Any, _depth: int = 0) -> Any:
 # ══════════════════════════════════════════════════════════════
 # 1. 上下文: set_current_account
 # ══════════════════════════════════════════════════════════════
+def get_connection_context(arguments: dict) -> dict:
+    """无需预选账本即可读取与软件一致的实例身份及可选账本。"""
+    return account_context.get_connection_context()
+
+
 def set_current_account(arguments: dict) -> dict:
     """设置当前账本上下文。"""
     account_id = arguments.get("account_id")
     if not account_id or not isinstance(account_id, int):
         raise BusinessError(code=None, message="参数 account_id 必填且为整数")
 
-    def _verify(db, _aid):
-        accounts = account_context.list_all_accounts(db)
-        if not any(a["id"] == account_id for a in accounts):
-            raise BusinessError(
-                code=None,
-                message=f"账本 ID={account_id} 不存在",
-                data={"available_accounts": accounts},
-            )
-        return accounts
-
-    accounts = tool_dispatcher.run_readonly(_verify)
-    account_context.set_current_account_id(account_id)
-    target = next((a for a in accounts if a["id"] == account_id), None)
-    return {"ok": True, "current_account_id": account_id, "current_account": target}
+    account_context.set_current_account_id(account_id, arguments.get("instance_id"))
+    return {"ok": True, "current_account_id": account_id, **account_context.get_connection_context()}
 
 
 # ══════════════════════════════════════════════════════════════
@@ -2731,17 +2724,22 @@ def list_sale_orders(arguments: dict) -> dict:
 TOOL_TEMPLATES = [
     # ── 1. 上下文 ──
     {
+        "name": "get_connection_context",
+        "description": "先读取本进程实例身份和可选账本，与软件显示的实例核对后再选择账本。不会自动选第一个账本。",
+        "inputSchema": {"type": "object", "properties": {}},
+    },
+    {
         "name": "set_current_account",
         "description": (
-            "设置当前操作的账本上下文。MCP server 启动时已自动选默认账本, "
-            "切换账本时调用此工具。"
+            "核对实例后明确选择当前账本。首次操作或切换账本时调用；先用 get_connection_context 读取并核对实例身份。"
         ),
         "inputSchema": {
             "type": "object",
             "properties": {
                 "account_id": {"type": "integer", "description": "目标账本 ID"},
+                "instance_id": {"type": "string", "description": "与软件核对过的完整实例标识"},
             },
-            "required": ["account_id"],
+            "required": ["account_id", "instance_id"],
         },
     },
     # ── 2. 基础数据 ──
@@ -3443,6 +3441,7 @@ TOOL_TEMPLATES = [
 
 # Tool 名 → 实现函数映射
 TOOL_HANDLERS = {
+    "get_connection_context": get_connection_context,
     "set_current_account": set_current_account,
     "setup_basic_data": setup_basic_data,
     "list_products": list_products,

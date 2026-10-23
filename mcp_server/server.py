@@ -55,10 +55,10 @@ def _init_database():
 
 # 初始化账本上下文
 def _init_context():
-    """初始化账本上下文 (启动时取默认账本)。"""
+    """初始化显式配置的绑定；未配置时等待助手选择。"""
     try:
         aid = account_context.init_default_account()
-        logger.info(f"MCP server 默认账本: account_id={aid}")
+        logger.info(f"MCP server 账本选择: account_id={aid}（0表示尚未选择）")
     except Exception as e:
         logger.warning(f"初始化默认账本失败: {e}")
 

@@ -2,6 +2,7 @@ import axios from 'axios'
 import { useAccountStore } from '../stores/account'
 import { useAuthStore } from '../stores/auth'
 import { handleError } from '../utils/errorHandler'
+import { verifyConnection } from './instanceConnection'
 
 const API_BASE_URL = import.meta.env.VITE_API_BASE_URL || ''
 const baseURL = import.meta.env.VITE_API_BASE_URL
@@ -38,7 +39,19 @@ function _addPendingRequest(resolve, reject) {
   _pendingRequests.push({ resolve, reject })
 }
 
-api.interceptors.request.use(config => {
+api.interceptors.request.use(async config => {
+  const accountStore = useAccountStore()
+  let identity
+  try {
+    const health = await axios.get(`${baseURL}/health`, { timeout: 3000 })
+    identity = verifyConnection(health.data)
+    accountStore.connectionError = ''
+  } catch (error) {
+    accountStore.connectionError = error.message || '连接核对失败，请检查启动的项目。'
+    throw error
+  }
+  accountStore.bindInstance(identity.instance_id)
+  config.headers['X-Instance-ID'] = identity.instance_id
   if (config._skipAuth) {
     delete config.headers['Authorization']
     delete config.headers['X-Account-ID']
@@ -47,27 +60,15 @@ api.interceptors.request.use(config => {
   }
 
   const method = config.method?.toUpperCase() || 'GET'
-  const PUBLIC_ENDPOINTS = ['GET /accounts', 'POST /accounts', 'GET /auth/has-users']
-  const isPublic = PUBLIC_ENDPOINTS.includes(`${method} ${config.url}`)
-
-  const accountStore = useAccountStore()
+  const PUBLIC_ENDPOINTS = ['GET /accounts', 'POST /accounts', 'GET /health']
+  const isPublic = config.url?.startsWith('/auth/') || PUBLIC_ENDPOINTS.includes(`${method} ${config.url}`)
 
   if (!isPublic) {
-    let accountId = accountStore.currentAccountId
-      || (accountStore.accounts.length > 0 && String(accountStore.accounts[0].id))
-      || ''
-
-    if (!accountId) {
-      const authStore = useAuthStore()
-      if (authStore.accountId) {
-        accountId = String(authStore.accountId)
-        accountStore.setCurrentAccount(accountId)
-      }
-    }
+    const accountId = accountStore.currentAccountId
 
     if (!accountId) {
       console.warn('[API] 无有效账本ID，跳过请求:', config.url)
-      return Promise.reject({ response: { data: { error: { code: 'NO_ACCOUNT', message: '请先创建账本', action: 'none' } } } })
+      return Promise.reject({ response: { data: { error: { code: 'NO_ACCOUNT', message: '请先选择账本', action: 'none' } } } })
     }
 
     config.headers['X-Account-ID'] = accountId

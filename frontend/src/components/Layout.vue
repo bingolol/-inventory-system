@@ -9,7 +9,7 @@
         <div class="side-type" v-else-if="currentAccount?.type === 'company'">小规模纳税人</div>
       </div>
       <div class="side-acct">
-        <el-select v-model="currentAccountId" size="small" class="acct-sl" @change="onAccountChange">
+        <el-select v-model="currentAccountId" size="small" class="acct-sl" placeholder="请选择账本" @change="onAccountChange">
           <el-option v-for="acc in accounts" :key="acc.id" :label="acc.name" :value="acc.id" />
         </el-select>
         <div class="side-acct-acts">
@@ -31,6 +31,7 @@
           </a>
         </template>
       </nav>
+      <ConnectionStatus />
     </aside>
     <el-container class="app-main">
       <el-header class="app-bar">
@@ -55,7 +56,11 @@
           <span class="app-bar-date">{{ currentDate }}</span>
         </div>
       </el-header>
-      <el-main class="app-body"><router-view /></el-main>
+      <el-main class="app-body">
+        <router-view v-if="route.path === '/login' || (selectedAccountExists && !accountStore.connectionError)" :key="currentAccountId" />
+        <el-alert v-else-if="accountStore.connectionError" :title="accountStore.connectionError" type="error" :closable="false" show-icon />
+        <el-empty v-else description="请在左侧明确选择要操作的账本，选择后再开始处理业务。" />
+      </el-main>
     </el-container>
   </el-container>
 
@@ -111,6 +116,7 @@ import { useAuthStore } from '../stores/auth'
 import { companyMenuItems, personalMenuItems } from '../composables/useMenuConfig'
 import { useAccountManagement } from '../composables/useAccountManagement'
 import ConfirmDialog from './ConfirmDialog.vue'
+import ConnectionStatus from './ConnectionStatus.vue'
 import { ArrowDown } from '@element-plus/icons-vue'
 import { ElMessage } from 'element-plus'
 import api from '../api/index'
@@ -183,10 +189,11 @@ const currentDate = ref('')
 const accounts = ref([])
 
 const currentAccountId = computed({
-  get: () => Number(accountStore.currentAccountId) || 0,
+  get: () => Number(accountStore.currentAccountId) || undefined,
   set: (val) => accountStore.setCurrentAccount(val)
 })
 const currentAccount = computed(() => accountStore.currentAccount)
+const selectedAccountExists = computed(() => accountStore.accounts.some(account => String(account.id) === accountStore.currentAccountId))
 const menuItems = computed(() => currentAccount.value?.type === 'company' ? companyMenuItems : personalMenuItems)
 
 const updateDate = () => { currentDate.value = new Date().toLocaleDateString('zh-CN', { year: 'numeric', month: '2-digit', day: '2-digit', weekday: 'short' }) }
@@ -195,7 +202,7 @@ const loadAccounts = async () => {
   try {
     accounts.value = await accountsApi.getAccounts()
     accountStore.setAccounts(accounts.value)
-    if (!accountStore.currentAccountId && accounts.value.length > 0) accountStore.setCurrentAccount(accounts.value[0].id)
+    if (!accounts.value.some(account => String(account.id) === accountStore.currentAccountId)) accountStore.setCurrentAccount('')
   } catch (e) { ElMessage.error('加载账本列表失败，请刷新页面重试') }
 }
 

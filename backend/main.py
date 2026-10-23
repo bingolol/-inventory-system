@@ -15,6 +15,7 @@ from sqlalchemy.orm import Session
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 
 import workspace
+from instance_identity import get_runtime_identity
 from database import get_db, init_db
 import models, schemas, crud
 from image_utils import UPLOAD_DIR, BUSINESS_TYPES, ALLOWED_TYPES, MAX_SIZE, generate_filename, save_image_file, delete_old_image
@@ -82,6 +83,7 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(title="进销存管理系统", version="1.0.0", lifespan=lifespan)
+app.state.instance_identity = get_runtime_identity()
 
 # CORS：开发环境允许 localhost，生产环境限制来源
 # 用正则匹配 localhost 开发端口（5173-5179/4173/8000），避免 Vite 端口漂移后 CORS 拦截
@@ -110,6 +112,8 @@ app.add_middleware(ConfirmMiddleware)              # 最内层
 app.add_middleware(ReadonlyMiddleware)             # 只读拦截：阻止 DELETE 历史数据
 app.add_middleware(WritePermissionMiddleware)      # 中间层
 app.add_middleware(AIGatewayMiddleware)            # 最外层
+from middleware.instance_binding import InstanceBindingMiddleware
+app.add_middleware(InstanceBindingMiddleware, identity=app.state.instance_identity)
 
 # ── 422 校验错误处理器：枚举值写错时返回字段名+非法值+合法值列表 ──
 # 字段名 → ALL_ENUMS key 的映射，ENUM_MAP 从 ALL_ENUMS 动态生成，避免重复定义
@@ -486,7 +490,7 @@ def delete_account(account_id: int, db: Session = Depends(get_db)):
 
 @app.get("/api/health")
 def health_check():
-    return {"status": "ok"}
+    return {"status": "ok", "identity": app.state.instance_identity}
 
 
 @app.get("/api/enums")

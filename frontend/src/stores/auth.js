@@ -111,6 +111,10 @@ export const useAuthStore = defineStore('auth', {
       } catch {
         // ignore logout errors
       }
+      this.clearSession()
+    },
+
+    clearSession() {
       this.accessToken = ''
       this.refreshToken = ''
       this.username = ''
