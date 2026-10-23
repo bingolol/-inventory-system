@@ -87,7 +87,7 @@ TWO_LINE_VOUCHERS = {
         "amount", lambda s: s["debit_account_code"], "2241", "GEN",
         required=("debit_account_code",),
         extras={
-            0: {"partner_id": ("debit_partner_id", None), "partner_type": ("debit_partner_type", "advancer")},
+            0: {"partner_id": ("partner_id", None), "partner_type": ("partner_type", "advancer")},
             1: {"partner_id": ("partner_id", None), "partner_type": ("partner_type", "advancer")},
         }),
     # 偿还个人垫付：借 2241（挂 partner），贷 1002/1001（按银行账户有无）
@@ -167,7 +167,11 @@ class JournalEngine:
     def _build(self, move_type: str, source: dict):
         spec = TWO_LINE_VOUCHERS.get(move_type)
         if spec:
-            return self._build_two_line(spec, source)
+            lines, journal, checks = self._build_two_line(spec, source)
+            if move_type == EntityType.PERSONAL_ADVANCE and 'debit_partner_id' in source:
+                # 代付原业务时，借方冲原供应商；贷方仍挂垫付人。旧模板保持原含义。
+                lines[0].update(partner_id=source['debit_partner_id'], partner_type=source['debit_partner_type'])
+            return lines, journal, checks
 
         builders = {
             EntityType.SALE_ORDER:              self._build_sale_order,
