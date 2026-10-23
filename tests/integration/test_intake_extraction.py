@@ -1,0 +1,114 @@
+"""从隔离上传/读取入口验证文字提取，不查询数据库内部。"""
+from tests.fixtures.invoice_text_pdf import make_pdf, SAMPLE_LINES
+from helpers import make_headers, get_account_id
+import pytest
+
+
+def headers():
+    return make_headers(operator='user', account_id=get_account_id())
+
+
+def upload(client, content, name='虚构发票.pdf'):
+    response = client.post('/api/intakes/upload', files={'file': (name, content, 'application/pdf')}, headers=headers())
+    assert response.status_code == 200, response.text
+    return response.json()
+
+
+class TestLocalExtraction:
+    def test_upload_keeps_candidates_separate_and_preserves_mixed_rates(self, client):
+        pdf = make_pdf()
+        data = upload(client, pdf)
+        assert data['status'] == 'pending'
+        assert data['invoice_id'] is None
+        assert data['invoice_no'] is None
+        extraction = data['extraction']
+        assert extraction['status'] == 'extracted'
+        fields = extraction['fields']
+        assert fields['invoice_no']['value'] == '99990000000000000041'
+        assert fields['issue_date']['value'] == '2026-09-28'
+        assert fields['seller_name']['value'] == '虚构测试销方有限公司'
+        assert fields['buyer_name']['value'] == '虚构测试买方有限公司'
+        assert fields['tax_amount']['value'] == '19.00'
+        assert fields['amount_with_tax']['value'] == '219.00'
+        assert fields['amount_without_tax']['value'] == '200.00'
+        assert fields['invoice_no']['page'] == 1
+        assert '99990000000000000041' in fields['invoice_no']['text']
+        assert 'tax_rate' not in fields
+        assert [item['tax_rate'] for item in extraction['items']] == ['0.13', '0.06']
+        assert [item['tax_amount'] for item in extraction['items']] == ['13.00', '6.00']
+        assert client.get(f"/api/intakes/{data['id']}/file", headers=headers()).content == pdf
+        saved = client.get(f"/api/intakes/{data['id']}", headers=headers()).json()
+        assert saved['extraction'] == extraction
+
+    def test_failed_pdf_scan_and_image_remain_available_for_manual_entry(self, client):
+        cases = [('损坏.pdf', b'%PDF-broken'), ('扫描.pdf', make_pdf([])), ('图片.png', b'\x89PNG\r\n\x1a\nfictional')]
+        for name, content in cases:
+            data = upload(client, content, name)
+            assert data['extraction']['status'] == 'manual'
+            assert data['extraction']['warnings']
+            assert data['extraction']['fields'] == {}
+            assert data['issue_date'] is None
+            assert data['tax_amount'] is None
+            assert data['invoice_id'] is None
+            assert client.get(f"/api/intakes/{data['id']}/file", headers=headers()).content == content
+            edited = client.patch(f"/api/intakes/{data['id']}", json={'invoice_no': 'MANUAL-' + str(data['id'])}, headers=headers())
+            assert edited.status_code == 200, edited.text
+        assert len(client.get('/api/intakes', headers=headers()).json()['items']) >= 4
+
+    def test_amount_conflict_is_shown_without_inventing_corrected_values(self, client):
+        lines = [line.replace('¥219.00', '¥999.00') for line in SAMPLE_LINES]
+        data = upload(client, make_pdf(lines))
+        result = data['extraction']
+        assert result['status'] == 'partial'
+        assert result['fields']['amount_with_tax']['value'] == '999.00'
+        assert any('不一致' in warning for warning in result['warnings'])
+        assert data['amount_with_tax'] is None
+
+    def test_assistant_reads_same_candidates_and_reextract_keeps_user_correction(self, client):
+        from mcp_server import tools
+        data = upload(client, make_pdf(SAMPLE_LINES + ['备注：助手核对样例']))
+        identity = tools.get_connection_context({})['identity']
+        tools.set_current_account({'account_id': get_account_id(), 'instance_id': identity['instance_id']})
+        arguments = {'intake_id': data['id']}
+        shared = tools.get_invoice_intake(arguments)
+        assert shared['extraction'] == data['extraction']
+        edited = client.patch(f"/api/intakes/{data['id']}", json={'tax_amount': '18.00'}, headers=headers())
+        assert edited.status_code == 200, edited.text
+        refreshed = tools.extract_invoice_intake(arguments)
+        assert refreshed['tax_amount'] == '18.00'
+        assert refreshed['extraction']['fields']['tax_amount']['value'] == '19.00'
+        assert refreshed['invoice_id'] is None
+        names = {tool['name'] for tool in tools.TOOL_TEMPLATES}
+        assert {'get_invoice_intake', 'extract_invoice_intake'} <= names
+
+    def test_unknown_and_conflicting_fields_are_not_filled_with_defaults(self, client):
+        data = upload(client, make_pdf([
+            '发票号码：99990000000000000042', '发票号码：99990000000000000043',
+            '价税合计：¥0.00', '税额合计：¥0.00',
+        ]))
+        result = data['extraction']
+        assert result['status'] == 'partial'
+        assert 'invoice_no' not in result['fields']
+        assert 'issue_date' not in result['fields']
+        assert result['fields']['tax_amount']['value'] == '0.00'
+        assert data['tax_amount'] is None
+        assert any('不同候选' in text for text in result['warnings'])
+
+    def test_other_account_cannot_read_or_reextract_the_source(self, client):
+        from mcp_server import tools
+        from errors import BusinessError
+        data = upload(client, make_pdf(['备注：仅当前账本可读']))
+        other = client.post('/api/accounts', json={'name': '虚构另一账本', 'code': 'extraction-other', 'type': 'company'}, headers=headers())
+        assert other.status_code == 200, other.text
+        other_id = other.json()['id']
+        identity = tools.get_connection_context({})['identity']
+        tools.set_current_account({'account_id': other_id, 'instance_id': identity['instance_id']})
+        try:
+            for name in ('get_invoice_intake', 'extract_invoice_intake'):
+                with pytest.raises(BusinessError) as failure:
+                    tools.TOOL_HANDLERS[name]({'intake_id': data['id']})
+                assert failure.value.code.value == 'INTAKE_NOT_FOUND'
+            response = client.post(f"/api/intakes/{data['id']}/extract", headers=make_headers(operator='user', account_id=other_id))
+            assert response.status_code == 404, response.text
+        finally:
+            tools.set_current_account({'account_id': get_account_id(), 'instance_id': identity['instance_id']})

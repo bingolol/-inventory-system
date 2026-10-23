@@ -493,6 +493,7 @@ class InvoiceIntake(Base):
     invoice_id = Column(Integer, ForeignKey("invoices.id"), nullable=True, comment="入账后关联的正式发票")
     created_at = Column(DateTime, default=datetime.now)
     updated_at = Column(DateTime, default=datetime.now, onupdate=datetime.now)
+    extraction = relationship('InvoiceIntakeExtraction', uselist=False, cascade='all, delete-orphan')
 
     __table_args__ = (
         UniqueConstraint('account_id', 'invoice_no', name='uix_account_intake_invoice_no'),
@@ -501,6 +502,15 @@ class InvoiceIntake(Base):
         CheckConstraint("source IN ('upload','assistant','manual')", name='ck_intake_source'),
     )
 
+
+
+class InvoiceIntakeExtraction(Base):
+    """候选提取与人工草稿独立保存，不改变正式发票。"""
+    __tablename__ = 'invoice_intake_extractions'
+    id = Column(Integer, primary_key=True)
+    intake_id = Column(Integer, ForeignKey('invoice_intakes.id'), nullable=False, unique=True)
+    result = Column(JSON, nullable=False)
+    updated_at = Column(DateTime, default=datetime.now, onupdate=datetime.now)
 
 
 # 费用表（企业所得税用：无票支出记录）

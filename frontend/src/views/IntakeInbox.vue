@@ -8,7 +8,8 @@
               :http-request="uploadFile"
               :before-upload="beforeUpload"
               :show-file-list="false"
-              accept=".pdf,application/pdf"
+              multiple
+              accept=".pdf,.png,.jpg,.jpeg,.webp"
             >
               <el-button type="primary" :loading="uploading">上传资料</el-button>
             </el-upload>
@@ -31,7 +32,11 @@
         </el-form>
       </FilterBar>
 
-      <el-table :data="list" v-loading="loading" empty-text="还没有收件资料，先上传PDF原件">
+      <details v-if="uploadResults.length" open data-testid="upload-results" aria-live="polite" class="upload-results">
+        <summary>本次上传结果（逐份处理）</summary>
+        <ul><li v-for="item in uploadResults" :key="item.uid">{{ item.name }}：{{ item.message }}</li></ul>
+      </details>
+      <el-table data-testid="intake-table" :data="list" v-loading="loading" empty-text="还没有收件资料，可多选上传PDF或图片原件">
         <el-table-column label="原件" min-width="150">
           <template #default="{ row }">{{ row.original_filename || '—' }}</template>
         </el-table-column>
@@ -54,6 +59,9 @@
           <template #default="{ row }">
             <el-tag :type="statusType(row.status)">{{ statusText(row.status) }}</el-tag>
           </template>
+        </el-table-column>
+        <el-table-column label="本机提取" min-width="140">
+          <template #default="{ row }">{{ extractionText(row.extraction) }}</template>
         </el-table-column>
         <el-table-column label="缺失项" min-width="200">
           <template #default="{ row }">
@@ -93,7 +101,9 @@
       </div>
     </el-card>
 
-    <el-dialog v-model="draftVisible" title="补全票面信息" width="640px">
+    <el-dialog v-model="draftVisible" title="补全票面信息" width="min(900px, calc(100vw - 32px))">
+      <IntakeExtraction v-if="draftExtraction" :result="draftExtraction" @apply="applyCandidates" />
+      <el-button v-if="draftHasFile" :loading="extracting" class="reextract" @click="reextract">重新提取候选</el-button>
       <el-form :model="draftForm" label-width="100px">
         <el-form-item label="发票号码" required>
           <el-input v-model="draftForm.invoice_no" placeholder="按票面填写真实票号" />
@@ -154,10 +164,11 @@
 </template>
 
 <script setup>
-import { reactive, ref } from 'vue'
+import { computed, reactive, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import PageHeader from '../components/PageHeader.vue'
 import FilterBar from '../components/FilterBar.vue'
+import IntakeExtraction from '../components/IntakeExtraction.vue'
 import intakeApi from '../api/intake'
 import { handleError } from '../api/index'
 import { useEnumsStore } from '../stores/enums'
@@ -169,7 +180,9 @@ enumsStore.fetchEnums()
 
 const list = ref([])
 const loading = ref(false)
-const uploading = ref(false)
+const uploadingCount = ref(0)
+const uploading = computed(() => uploadingCount.value > 0)
+const uploadResults = ref([])
 const saving = ref(false)
 const total = ref(0)
 const page = ref(1)
@@ -179,6 +192,9 @@ const filters = reactive({ status: '', keyword: '' })
 const draftVisible = ref(false)
 const draftRowId = ref(null)
 const draftForm = reactive({})
+const draftExtraction = ref(null)
+const draftHasFile = ref(false)
+const extracting = ref(false)
 
 const previewVisible = ref(false)
 const previewUrl = ref('')
@@ -198,6 +214,9 @@ const STATUS_TEXT = { pending: '待补全', linked: '已关联', posted: '已入
 const STATUS_TYPE = { pending: 'warning', linked: 'info', posted: 'success' }
 
 function statusText(value) { return STATUS_TEXT[value] || value || '—' }
+function extractionText(result) {
+  return result ? ({ extracted: '候选待核对', partial: '部分候选待核对', manual: '需手动填写' }[result.status] || '需核对') : '尚未提取'
+}
 function statusType(value) { return STATUS_TYPE[value] || 'info' }
 function fieldText(field) { return MISSING_LABELS[field] || field }
 function moneyText(value) { return value === null || value === undefined ? '—' : Number(value).toFixed(2) }
@@ -225,7 +244,17 @@ async function loadIntakes() {
   }
 }
 
-useAccountAwareData(loadIntakes)
+useAccountAwareData(() => {
+  draftVisible.value = false
+  draftRowId.value = null
+  draftExtraction.value = null
+  previewVisible.value = false
+  if (previewUrl.value) URL.revokeObjectURL(previewUrl.value)
+  previewUrl.value = ''
+  uploadResults.value = []
+  list.value = []
+  loadIntakes()
+})
 
 function search() {
   page.value = 1
@@ -239,19 +268,23 @@ function resetFilters() {
 }
 
 function beforeUpload(file) {
-  const isPdf = file.type === 'application/pdf' || file.name.toLowerCase().endsWith('.pdf')
-  if (!isPdf) {
-    ElMessage.warning('只支持上传PDF原件')
+  const supported = /\.(pdf|png|jpe?g|webp)$/i.test(file.name)
+  if (!supported) {
+    uploadResults.value.push({ uid: file.uid, name: file.name, message: '未上传：支持PDF或图片原件' })
+    ElMessage.warning('支持PDF及PNG、JPG、WEBP图片原件')
   }
-  return isPdf
+  return supported
 }
 
 async function uploadFile(request) {
-  uploading.value = true
+  uploadingCount.value += 1
+  const item = reactive({ uid: request.file.uid, name: request.file.name, message: '正在处理' })
+  uploadResults.value.push(item)
   try {
     const data = new FormData()
     data.append('file', request.file)
     const result = await intakeApi.uploadIntake(data)
+    item.message = (result.duplicate ? '已有资料，' : '已保存原件，') + extractionText(result.extraction)
     if (result.duplicate) {
       ElMessage.warning('该文件已登记过，已显示原有收件')
     } else {
@@ -261,15 +294,18 @@ async function uploadFile(request) {
     await loadIntakes()
     request.onSuccess?.(result)
   } catch (error) {
+    item.message = '上传失败，其他资料继续处理；可单独重试此文件'
     handleError(error, { defaultMsg: '上传原件失败' })
     request.onError?.(error)
   } finally {
-    uploading.value = false
+    uploadingCount.value -= 1
   }
 }
 
 function openDraft(row) {
   draftRowId.value = row.id
+  draftExtraction.value = row.extraction
+  draftHasFile.value = Boolean(row.file_path)
   Object.assign(draftForm, {
     invoice_no: row.invoice_no || '',
     direction: row.direction || '',
@@ -284,6 +320,27 @@ function openDraft(row) {
     notes: row.notes || '',
   })
   draftVisible.value = true
+}
+
+function applyCandidates(fields) {
+  for (const [field, candidate] of Object.entries(fields)) {
+    if (Object.hasOwn(draftForm, field) && (draftForm[field] === '' || draftForm[field] == null)) {
+      draftForm[field] = field === 'tax_rate' ? Number(candidate.value) : candidate.value
+    }
+  }
+  ElMessage.info('已填入空白字段，请核对、补齐方向和对方等信息后保存')
+}
+
+async function reextract() {
+  extracting.value = true
+  try {
+    const result = await intakeApi.extractIntake(draftRowId.value)
+    draftExtraction.value = result.extraction
+    ElMessage.info('候选已更新，表单中已填写的内容保持不变')
+    await loadIntakes()
+  } catch (error) {
+    handleError(error, { defaultMsg: '重新提取失败，仍可手动填写' })
+  } finally { extracting.value = false }
 }
 
 function optionalNumber(value) {
@@ -358,4 +415,7 @@ async function previewFile(row) {
 .missing { color: var(--el-color-warning); }
 .complete { color: var(--el-color-success); }
 .pagination-bar { display: flex; justify-content: flex-end; margin-top: 16px; }
+.upload-results { margin-bottom: 16px; line-height: 1.6; color: var(--el-text-color-primary); }
+.upload-results summary { cursor: pointer; }
+.reextract { margin-bottom: 16px; }
 </style>

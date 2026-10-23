@@ -4,7 +4,7 @@ from datetime import datetime
 from decimal import Decimal
 from typing import List, Optional
 
-from pydantic import BaseModel, Field, computed_field
+from pydantic import AliasPath, BaseModel, Field, computed_field
 
 # 正式入账前必须齐备的票面字段（与任务03方案一致）
 REQUIRED_POSTING_FIELDS = (
@@ -60,6 +60,7 @@ class IntakeOut(BaseModel):
     file_path: Optional[str] = None
     original_filename: Optional[str] = None
     duplicate: bool = False
+    extraction: Optional[dict] = Field(None, validation_alias=AliasPath('extraction', 'result'))
     created_at: datetime
     updated_at: Optional[datetime] = None
 

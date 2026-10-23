@@ -214,6 +214,36 @@ def _safe_serialize(obj: Any, _depth: int = 0) -> Any:
 # ══════════════════════════════════════════════════════════════
 # 1. 上下文: set_current_account
 # ══════════════════════════════════════════════════════════════
+def _intake_id(arguments):
+    value = arguments.get('intake_id')
+    if not isinstance(value, int) or isinstance(value, bool) or value <= 0:
+        raise BusinessError(code=ErrorCode.VALIDATION_ERROR, message='请提供有效的资料收件编号。')
+    return value
+
+
+def get_invoice_intake(arguments: dict) -> dict:
+    """读取当前账本的原件来源、候选及用户草稿，不产生确认或入账。"""
+    from crud.intake import get_intake
+    from schemas.intake import IntakeOut
+    intake_id = _intake_id(arguments)
+
+    def read(db, account_id):
+        intake = get_intake(db, account_id, intake_id)
+        if intake is None:
+            raise BusinessError(code=ErrorCode.INTAKE_NOT_FOUND, data={'intake_id': intake_id})
+        return IntakeOut.model_validate(intake).model_dump(mode='json')
+
+    return tool_dispatcher.run_readonly(read)
+
+
+def extract_invoice_intake(arguments: dict) -> dict:
+    """共用本机提取命令，只更新候选，不改变人工草稿或执行入账。"""
+    from commands.intake_commands import ExtractInvoiceIntake
+    from schemas.intake import IntakeOut
+    intake = tool_dispatcher.execute_command(ExtractInvoiceIntake, intake_id=_intake_id(arguments))
+    return IntakeOut.model_validate(intake).model_dump(mode='json')
+
+
 def get_connection_context(arguments: dict) -> dict:
     """无需预选账本即可读取与软件一致的实例身份及可选账本。"""
     return account_context.get_connection_context()
@@ -2752,6 +2782,16 @@ def list_sale_orders(arguments: dict) -> dict:
 # Tool 清单 (供 server.py 注册)
 # ══════════════════════════════════════════════════════════════
 TOOL_TEMPLATES = [
+    {
+        'name': 'get_invoice_intake',
+        'description': '读取资料收件草稿、本机提取候选、明细、来源页与失败原因。候选不是用户确认，不表示已入账。',
+        'inputSchema': {'type': 'object', 'properties': {'intake_id': {'type': 'integer', 'minimum': 1}}, 'required': ['intake_id']},
+    },
+    {
+        'name': 'extract_invoice_intake',
+        'description': '在本机重新提取已上传原件，仅保存候选，不覆盖人工草稿，不调用外部识别、不入账。扫描件保留手动补录。',
+        'inputSchema': {'type': 'object', 'properties': {'intake_id': {'type': 'integer', 'minimum': 1}}, 'required': ['intake_id']},
+    },
     # ── 1. 上下文 ──
     {
         "name": "get_connection_context",
@@ -3481,6 +3521,8 @@ TOOL_TEMPLATES = [
 
 # Tool 名 → 实现函数映射
 TOOL_HANDLERS = {
+    'get_invoice_intake': get_invoice_intake,
+    'extract_invoice_intake': extract_invoice_intake,
     "get_connection_context": get_connection_context,
     "set_current_account": set_current_account,
     "setup_basic_data": setup_basic_data,

@@ -1,6 +1,6 @@
 """资料收件命令：上传后草稿、补全、查重与正式入账
 
-写入入口只有这三个命令，HTTP 路由和助手工具共用。
+登记、修正、提取与入账命令由HTTP路由和助手工具共用。
 正式开票仍由既有 CreateInvoice 完成，本模块不复制开票/凭证逻辑。
 """
 
@@ -197,6 +197,29 @@ def _apply_changes(intake: models.InvoiceIntake, changes: dict) -> None:
 def missing_posting_fields(intake: models.InvoiceIntake) -> List[str]:
     """返回尚未补齐的必填票面字段名"""
     return [name for name in REQUIRED_POSTING_FIELDS if getattr(intake, name, None) in (None, "")]
+
+
+@dataclass
+class ExtractInvoiceIntake(Command):
+    intake_id: int = 0
+
+
+@register(ExtractInvoiceIntake)
+class ExtractInvoiceIntakeHandler(CommandHandler):
+    def handle(self, cmd: ExtractInvoiceIntake, db: Any) -> models.InvoiceIntake:
+        from services.invoice_text import extract_invoice_text
+        intake = _load_intake(db, cmd.account_id, cmd.intake_id)
+        if not intake.file_path:
+            raise BusinessError(code=ErrorCode.VALIDATION_ERROR, message='此资料没有原件，请手动填写。')
+        result = extract_invoice_text(intake.file_path)
+        if intake.extraction is None:
+            intake.extraction = models.InvoiceIntakeExtraction(result=result)
+        else:
+            intake.extraction.result = result
+        db.flush()
+        log_op(db, cmd.account_id, 'extract', 'invoice_intake', intake.id,
+               '本机提取资料候选：' + result['status'], operator=cmd.operator)
+        return intake
 
 
 # ═══════════════════════════════════════════════════════════

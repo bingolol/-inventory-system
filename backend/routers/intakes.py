@@ -5,6 +5,7 @@
 
 import hashlib
 import os
+import mimetypes
 import uuid
 from typing import Optional
 
@@ -17,6 +18,7 @@ from account_dep import get_account_id, get_operator
 from commands.base import dispatch
 from commands.intake_commands import (
     CreateInvoiceIntake,
+    ExtractInvoiceIntake,
     PostInvoiceIntake,
     UpdateInvoiceIntake,
 )
@@ -49,9 +51,10 @@ async def upload_intake(
     account_id: int = Depends(get_account_id),
     operator: str = Depends(get_operator),
 ):
-    """上传PDF原件，生成待补全的收件草稿；同一文件重传返回已有记录"""
-    if not file.filename.lower().endswith(".pdf"):
-        raise BusinessError(code=ErrorCode.VALIDATION_ERROR, message="只支持PDF文件")
+    """上传PDF或图片原件，逐份保存候选和人工补录入口。"""
+    suffix = os.path.splitext(file.filename or '')[1].lower()
+    if suffix not in ('.pdf', '.png', '.jpg', '.jpeg', '.webp'):
+        raise BusinessError(code=ErrorCode.VALIDATION_ERROR, message="支持PDF及PNG、JPG、WEBP图片原件")
 
     content = await file.read()
     digest = hashlib.sha256(content).hexdigest()
@@ -61,7 +64,7 @@ async def upload_intake(
         return _intake_out(existing, duplicate=True)
 
     safe_name = os.path.basename(file.filename)
-    stored_name = f"intake_{account_id}_{uuid.uuid4().hex}.pdf"
+    stored_name = f"intake_{account_id}_{uuid.uuid4().hex}{suffix}"
     file_path = os.path.join(PDF_DIR, stored_name)
     with open(file_path, "wb") as buffer:
         buffer.write(content)
@@ -79,6 +82,7 @@ async def upload_intake(
                 ),
                 db,
             )
+            dispatch(ExtractInvoiceIntake(account_id=account_id, operator=operator, intake_id=intake.id), db)
     except IntegrityError:
         # 并发上传同一文件时由唯一约束兜底，返回已存在记录
         db.rollback()
@@ -169,6 +173,17 @@ def post_intake(
     return _intake_out(intake)
 
 
+@router.post('/{intake_id}/extract', response_model=IntakeOut)
+def extract_intake(
+    intake_id: int, db: Session = Depends(get_db),
+    account_id: int = Depends(get_account_id), operator: str = Depends(get_operator),
+):
+    """重新提取仅更新候选，不覆盖用户已保存的草稿。"""
+    with unit_of_work(db):
+        intake = dispatch(ExtractInvoiceIntake(account_id=account_id, operator=operator, intake_id=intake_id), db)
+    return _intake_out(intake)
+
+
 @router.get("/{intake_id}/file")
 def get_intake_file(
     intake_id: int,
@@ -179,5 +194,5 @@ def get_intake_file(
     intake = intake_crud.get_intake(db, account_id, intake_id)
     if not intake or not intake.file_path or not os.path.exists(intake.file_path):
         raise BusinessError(code=ErrorCode.INTAKE_NOT_FOUND, data={"intake_id": intake_id})
-    return FileResponse(intake.file_path, media_type="application/pdf",
+    return FileResponse(intake.file_path, media_type=mimetypes.guess_type(intake.file_path)[0] or 'application/octet-stream',
                         filename=intake.original_filename or os.path.basename(intake.file_path))

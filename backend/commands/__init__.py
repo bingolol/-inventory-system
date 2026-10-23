@@ -90,6 +90,7 @@ from .orders import (
     UpdateAssetWithInvoice,
 )
 from .intake_commands import (
+    ExtractInvoiceIntake,
     CreateInvoiceIntake,
     UpdateInvoiceIntake,
     PostInvoiceIntake,
@@ -164,6 +165,7 @@ __all__ = [
     "ReverseInvoice",
     "UpdateAssetWithInvoice",
     # Intake commands
+    "ExtractInvoiceIntake",
     "CreateInvoiceIntake",
     "UpdateInvoiceIntake",
     "PostInvoiceIntake",

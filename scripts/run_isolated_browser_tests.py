@@ -74,6 +74,7 @@ def main():
     success = False
     try:
         environment = runtime.environment()
+        environment['INVENTORY_TEST_PYTHON'] = sys.executable
         backend_port = reserve_port()
         frontend_port = reserve_port()
         while frontend_port == backend_port:
