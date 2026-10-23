@@ -92,6 +92,8 @@
 
 <script setup>
 import { ref, onMounted } from 'vue'
+import { useRoute } from 'vue-router'
+import { validGuidePeriod } from '../utils/taxGuideContext'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { Plus } from '@element-plus/icons-vue'
 import invoicesApi from '../api/invoices'
@@ -107,12 +109,14 @@ import InvoiceList from '../components/invoices/InvoiceList.vue'
 import InvoiceFormDialog from '../components/invoices/InvoiceFormDialog.vue'
 
 const enumsStore = useEnumsStore()
+const route = useRoute()
+const fromGuide = validGuidePeriod(route.query.guidePeriod)
 
 const defaultFilters = {
-  direction: '',
+  direction: fromGuide && route.query.direction === 'in' ? 'in' : '',
   invoice_type: '',
-  year: '',
-  quarter: '',
+  year: fromGuide ? Number(route.query.guidePeriod.slice(0, 4)) : '',
+  quarter: fromGuide ? String(Math.ceil(Number(route.query.guidePeriod.slice(5)) / 3)) : '',
   certification_status: ''
 }
 

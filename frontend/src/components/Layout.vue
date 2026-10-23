@@ -57,6 +57,7 @@
         </div>
       </el-header>
       <el-main class="app-body">
+        <TaxGuideReturn />
         <router-view v-if="route.path === '/login' || (selectedAccountExists && !accountStore.connectionError)" :key="currentAccountId" />
         <el-alert v-else-if="accountStore.connectionError" :title="accountStore.connectionError" type="error" :closable="false" show-icon />
         <el-empty v-else description="请在左侧明确选择要操作的账本，选择后再开始处理业务。" />
@@ -116,6 +117,7 @@ import { useAuthStore } from '../stores/auth'
 import { companyMenuItems, personalMenuItems } from '../composables/useMenuConfig'
 import { useAccountManagement } from '../composables/useAccountManagement'
 import ConfirmDialog from './ConfirmDialog.vue'
+import TaxGuideReturn from './TaxGuideReturn.vue'
 import ConnectionStatus from './ConnectionStatus.vue'
 import { ArrowDown } from '@element-plus/icons-vue'
 import { ElMessage } from 'element-plus'

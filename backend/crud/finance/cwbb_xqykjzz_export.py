@@ -12,6 +12,7 @@ import xlwt
 from xlutils.copy import copy
 
 from utils import _d, Q2
+from errors import BusinessError, ErrorCode
 from .cwbb_xqykjzz import generate_cwbb_xqykjzz
 
 
@@ -74,6 +75,12 @@ def export_cwbb_xqykjzz(db, account_id: int, report_type: str, date: str, accoun
     data = generate_cwbb_xqykjzz(db, account_id, report_type, date, account)
 
     template_path = _template_path(report_type)
+    if not os.path.isfile(template_path):
+        raise BusinessError(
+            code=ErrorCode.VALIDATION_ERROR,
+            message=f"财务报表导出模板缺失: {template_path}，请将税务局模板文件放置到该目录后重试",
+            data={"template_dir": TEMPLATE_DIR, "report_type": report_type},
+        )
     rb = xlrd.open_workbook(template_path, formatting_info=False)
     wb = copy(rb)
 

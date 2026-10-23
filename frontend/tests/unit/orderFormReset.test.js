@@ -19,10 +19,11 @@ describe('keepHeaderClearItems', () => {
     ],
   }
 
-  it('明细行重置为一行空白行', () => {
-    const next = keepHeaderClearItems(filled)
+  it('明细行重置为一行空白行，发票号码清空（连续录单防重号）', () => {
+    const next = keepHeaderClearItems({ ...filled, invoice_no: 'INV-OUT-001' })
     expect(next.items).toEqual([{ product_id: null, quantity: 1, unit_price: 0 }])
     expect(next.total_price).toBeNull()
+    expect(next.invoice_no).toBe('')
   })
 
   it('保留表头字段（客户/日期/税率/发票类型）', () => {

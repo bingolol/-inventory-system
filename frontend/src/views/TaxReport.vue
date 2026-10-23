@@ -46,7 +46,8 @@
 </template>
 
 <script setup>
-import { ref } from 'vue'
+import { ref, watch } from 'vue'
+import { useRoute } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import invoicesApi from '../api/invoices'
 import VATReportSection from '../components/VATReportSection.vue'
@@ -57,7 +58,9 @@ import FormField from '../components/FormField.vue'
 import { handleError } from '../utils/errorHandler'
 import { currentMonth } from '../utils/date'
 
-const activeTab = ref('vat')
+const route = useRoute()
+const activeTab = ref(route.query.report === 'income-tax' ? 'income-tax' : 'vat')
+watch(() => route.query.report, value => { activeTab.value = value === 'income-tax' ? 'income-tax' : 'vat' })
 const taxCheckDialogVisible = ref(false)
 const taxChecking = ref(false)
 const taxCheckForm = ref({

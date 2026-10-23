@@ -14,10 +14,11 @@ export function useOrderPage(config) {
   const orderList = useOrderList({ api: { getList: api.getList }, exportType })
   const { list, loading, keyword, dateRange, statusFilter, pagination, loadData, exportData, getSummaries } = orderList
 
-  const orderForm = useOrderForm({ orderType, api, onSuccess: loadData, autoFillPrice })
-
   const products = ref([])
   const partners = ref([])
+
+  // 传入共享 products ref：表单自动带价与下拉选项必须同源
+  const orderForm = useOrderForm({ orderType, api, onSuccess: loadData, autoFillPrice, products })
 
   async function loadOptions(getPartnersFn) {
     try {

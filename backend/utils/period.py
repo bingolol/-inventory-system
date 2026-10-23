@@ -1,13 +1,29 @@
 """期间工具：解析 period 字符串 和 生成幂等哈希"""
 
+import re
 from calendar import monthrange
 from datetime import date, datetime
 from typing import Tuple
 
+from errors import BusinessError, ErrorCode
+
+_PERIOD_PATTERN = re.compile(r"^\d{4}-(0[1-9]|1[0-2])$")
+
+
+def _validate_period(period: str) -> Tuple[int, int]:
+    """校验 "YYYY-MM" 格式，返回 (year, month)；非法输入抛 VALIDATION_ERROR"""
+    if not isinstance(period, str) or not _PERIOD_PATTERN.match(period):
+        raise BusinessError(
+            code=ErrorCode.VALIDATION_ERROR,
+            message="period 必须为 YYYY-MM 格式（如 2026-06）",
+            data={"period": period},
+        )
+    return int(period[:4]), int(period[-2:])
+
 
 def parse_period(period: str) -> Tuple[datetime, datetime]:
     """解析 "YYYY-MM" → (月初 00:00:00, 月末 23:59:59)"""
-    year, month = int(period[:4]), int(period[5:7])
+    year, month = _validate_period(period)
     _, last_day = monthrange(year, month)
     start_dt = datetime(year, month, 1, 0, 0, 0)
     end_dt = datetime(year, month, last_day, 23, 59, 59)
@@ -16,14 +32,14 @@ def parse_period(period: str) -> Tuple[datetime, datetime]:
 
 def period_end_date(period: str) -> date:
     """YYYY-MM → 该月最后一天"""
-    year, month = map(int, period.split("-"))
+    year, month = _validate_period(period)
     last_day = monthrange(year, month)[1]
     return date(year, month, last_day)
 
 
 def period_bounds(period: str) -> Tuple[date, date]:
     """YYYY-MM → (该月第一天, 该月最后一天)"""
-    year, month = map(int, period.split("-"))
+    year, month = _validate_period(period)
     last_day = monthrange(year, month)[1]
     return date(year, month, 1), date(year, month, last_day)
 

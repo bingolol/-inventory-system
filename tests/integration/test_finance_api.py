@@ -175,6 +175,29 @@ class TestPartnerReceivable:
         for bucket in ("0-30", "31-60", "61-90", "90+"):
             assert bucket in data["aging"]
 
+    def test_explicit_as_of_date(self, client):
+        """显式传 as_of_date 仍可用（前端 AgingReport 总是传）"""
+        pid = ensure_test_product(1)
+        cid = _get_cid(client, "PR3")
+        _create_sale(client, pid, cid)
+
+        resp = client.get(f"/api/finance/receivable/partner/{cid}",
+                          params={"partner_type": "customer", "as_of_date": "2026-06-30"},
+                          headers=HEADERS)
+        assert resp.status_code == 200
+        data = resp.json()
+        assert float(data["balance"]) != 0
+        for bucket in ("0-30", "31-60", "61-90", "90+"):
+            assert bucket in data["aging"]
+
+    def test_bad_as_of_date_rejected(self, client):
+        """非法日期格式返回 422 而非 500"""
+        cid = _get_cid(client, "PR4")
+        resp = client.get(f"/api/finance/receivable/partner/{cid}",
+                          params={"partner_type": "customer", "as_of_date": "2026-6-30"},
+                          headers=HEADERS)
+        assert resp.status_code == 422
+
     def test_supplier_balance_and_aging(self, client):
         pid = ensure_test_product(1)
         sid = _get_sid(client, "SP1")

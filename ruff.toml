@@ -1,0 +1,21 @@
+# Ruff 配置 - 仅启用"运行时崩溃级"规则
+# 目的：捕获 undefined name (F821) 等 NameError 隐患，避免运行时崩溃
+# 不启用风格类规则（E501 行长度等），避免噪音干扰
+
+target-version = "py310"
+line-length = 120
+
+[lint]
+# F821: undefined name（如 import 缺失导致 NameError）
+# F811: redefined-while-unused（重复定义遮蔽）
+# E9:  SyntaxError（语法错误，唯一能让整个脚本静默死亡的元凶）
+select = ["F821", "F811", "E9"]
+
+[lint.per-file-ignores]
+# 测试目录允许部分宽松
+"tests/**" = ["F811"]
+# 第三方/生成代码豁免
+"backend/sqlite-tools/**" = ["E9", "F821", "F811"]
+"frontend/**" = ["E9", "F821", "F811"]
+".agents/**" = ["E9", "F821", "F811"]
+".opencode/**" = ["E9", "F821", "F811"]

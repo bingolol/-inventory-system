@@ -55,7 +55,7 @@
         <el-table-column prop="value" label="金额" min-width="200" align="right">
           <template #default="scope">
             <span :class="['vat-amount', { 'vat-amount-total': scope.row.isTotal }]">
-              {{ typeof scope.row.value === 'number' ? formatMoney(scope.row.value) : scope.row.value }}
+              {{ scope.row.isHeader ? scope.row.value : formatMoney(scope.row.value) }}
             </span>
           </template>
         </el-table-column>
@@ -87,8 +87,9 @@
 </template>
 
 <script setup>
-import { ref, computed } from 'vue'
-import { useRouter } from 'vue-router'
+import { ref, computed, watch } from 'vue'
+import { useRouter, useRoute } from 'vue-router'
+import { validGuidePeriod } from '../utils/taxGuideContext'
 import invoicesApi from '../api/invoices'
 import { formatMoney } from '../utils/format'
 import { useAccountAwareData } from '../composables/useAccountAwareData'
@@ -96,10 +97,12 @@ import { handleError } from '../utils/errorHandler'
 import { currentYear, currentQuarter, generateYears, currentMonth } from '../utils/date'
 
 const router = useRouter()
+const route = useRoute()
+const guidePeriod = validGuidePeriod(route.query.guidePeriod) ? route.query.guidePeriod : null
 
-const reportType = ref('quarterly')
+const reportType = ref(guidePeriod ? 'monthly' : 'quarterly')
 const queryForm = ref({ year: currentYear(), quarter: currentQuarter() })
-const monthlyForm = ref({ year: currentYear(), month: Number(currentMonth().split('-')[1]) })
+const monthlyForm = ref({ year: guidePeriod ? Number(guidePeriod.slice(0, 4)) : currentYear(), month: Number((guidePeriod || currentMonth()).split('-')[1]) })
 const years = ref([])
 const taxReport = ref(null)
 const loading = ref(false)
@@ -116,14 +119,14 @@ const tableData = computed(() => {
       { item: '一、计税依据', value: '', isHeader: true },
       { item: '应征增值税不含税销售额', value: r.output_total, indent: true },
       { item: '二、税款计算', value: '', isHeader: true },
-      { item: '销项税额', value: r.output_tax, indent: true },
-      { item: '进项税额', value: r.input_tax, indent: true },
+      { item: '销项税额', value: r.output_tax_l1, indent: true },
+      { item: '进项税额', value: r.input_tax_l1, indent: true },
       { item: '应纳税额合计', value: r.tax_payable, isTotal: true },
     ]
   }
   return [
-    { item: '销项税额', value: r.output_tax },
-    { item: '进项税额', value: r.input_tax },
+    { item: '销项税额', value: r.output_tax_l1 },
+    { item: '进项税额', value: r.input_tax_l1 },
     { item: '应纳税额合计', value: r.tax_payable, isTotal: true },
   ]
 })
@@ -167,6 +170,12 @@ const fetchData = () => {
 }
 
 buildYears()
+watch(() => route.query.guidePeriod, value => {
+  if (!validGuidePeriod(value)) return
+  monthlyForm.value = { year: Number(value.slice(0, 4)), month: Number(value.slice(5)) }
+  reportType.value = 'monthly'
+  fetchData()
+})
 useAccountAwareData(fetchData)
 </script>
 

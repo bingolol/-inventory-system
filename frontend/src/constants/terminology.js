@@ -131,11 +131,14 @@ export const FIELD_LABELS = {
  */
 export function buildOrderPayload({ orderType, form, items, partnerId, includeDate = true }) {
   const t = getOrderTerminology(orderType)
+  // BR-29：行级 tax_rate 必填且无默认值。表单只有订单级税率选择，
+  // 操作者所选税率原样落进每一行（不推导、不改写）。
+  const itemsWithTax = (items || []).map(i => ({ ...i, tax_rate: i.tax_rate ?? form.tax_rate }))
   const base = {
     has_invoice: form.has_invoice,
     payment_status: form.payment_status,
     notes: form.notes,
-    items,
+    items: itemsWithTax,
   }
 
   if (orderType === 'sale') {

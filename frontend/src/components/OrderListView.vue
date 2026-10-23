@@ -119,7 +119,7 @@
       :show-custom-price="term.showCustomPrice"
       :show-payment-method="term.showPaymentMethod"
       :use-enums-for-payment="term.showPaymentMethod"
-      :show-invoice-fields="orderType==='sale'"
+      :show-invoice-fields="true"
       :hide-payment-status="orderType==='sale'"
       :business-type="term.businessType"
       :confirm-text="term.confirmText"
@@ -162,7 +162,7 @@ import partnersApi from '../api/partners'
 import invoicesApi from '../api/invoices'
 import { formatMoney, formatDate, splitOrderNo } from '../utils/format'
 import { resolveImageUrl, handleError } from '../api/index'
-import { buildSaleInvoicePayload } from '../utils/saleInvoice'
+import { buildSaleInvoicePayload, buildPurchaseInvoicePayload } from '../utils/saleInvoice'
 import { keepHeaderClearItems } from '../utils/orderFormReset'
 import { getTaxRate, setTaxRate } from '../utils/taxRateMemory'
 import StatusTag from './StatusTag.vue'
@@ -187,7 +187,7 @@ const props = defineProps({
   deleteConfirmText: { type: String, default: '确定删除？' },
   showKeywordSearch: { type: Boolean, default: false },
   defaultForm: { type: Object, default: () => ({}) },
-  autoFillPrice: { type: Boolean, default: false },
+  autoFillPrice: { type: Boolean, default: null },
   onCancel: { type: Function, default: null },
   onReturn: { type: Function, default: null },
   onCustomAction: { type: Function, default: null },
@@ -213,7 +213,8 @@ const {
   orderType: props.orderType,
   api: props.api,
   exportType: props.orderType === 'sale' ? 'sales' : 'purchases',
-  autoFillPrice: props.autoFillPrice
+  // 未显式传 prop 时回落到 terminology 配置（sale/purchase 均默认带价）
+  autoFillPrice: props.autoFillPrice ?? term.value.autoFillPrice
 })
 
 async function loadPartnerOptions() {
@@ -301,17 +302,24 @@ async function _createSaleViaInvoice(keepOpen) {
 }
 
 async function _createPurchase(keepOpen) {
-  const validItems = orderForm.form.value.items.filter(i => i.product_id && i.quantity > 0)
+  const f = orderForm.form.value
+  if (!f.invoice_no?.trim()) { ElMessage.warning('请输入发票号码'); return }
+  const supplier = partners.value.find(s => s.id === Number(f.supplier_id))
+  if (!supplier?.name) { ElMessage.warning('请选择供应商'); return }
+  if (!Number.isFinite(Number(f.tax_rate))) { ElMessage.warning('请选择税率'); return }
+
+  const validItems = f.items.filter(i => i.product_id && i.quantity > 0)
   if (validItems.length === 0) { ElMessage.warning('请至少添加一个有效商品'); return }
+
   try {
-    const f = orderForm.form.value
-    const items = validItems.map(i => ({ product_id: i.product_id, quantity: i.quantity, unit_price: i.unit_price }))
-    await props.api.create(buildOrderPayload({
-      orderType: props.orderType,
+    // 采购与销售同走发票驱动（POST /api/purchases 已停用）
+    const payload = buildPurchaseInvoicePayload({
       form: f,
-      items,
-      partnerId: f[term.value.partnerField]
-    }))
+      accountName: accountName.value,
+      supplierName: supplier.name,
+      items: validItems,
+    })
+    await invoicesApi.quickCreateInvoice(payload)
 
     _showCreateFeedback(validItems)
     if (keepOpen) {

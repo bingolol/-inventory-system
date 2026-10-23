@@ -130,9 +130,11 @@ const handleSave = async () => {
   saving.value = true
   try {
     await declareSurcharge(f.period, {
-      urban_construction_tax: f.urban_construction_tax,
-      education_surcharge: f.education_surcharge,
-      local_education_surcharge: f.local_education_surcharge,
+      // 后端 schema 字段带 _l1 后缀（schemas/finance.py SurchargeDeclarationCreate），
+      // 历史上曾用无后缀键名导致金额被静默丢弃存 0（E2E 重演发现）
+      urban_construction_tax_l1: f.urban_construction_tax,
+      education_surcharge_l1: f.education_surcharge,
+      local_education_surcharge_l1: f.local_education_surcharge,
       notes: f.notes,
     })
     ElMessage.success('附加税录入成功')

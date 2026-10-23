@@ -14,7 +14,7 @@ export default defineConfig({
     strictPort: true,
     proxy: {
       '/api': {
-        target: isolatedRuntime?.backend_url || 'http://localhost:8000',
+        target: isolatedRuntime?.backend_url || process.env.E2E_BACKEND_URL || 'http://localhost:8000',
         changeOrigin: true
       }
     }

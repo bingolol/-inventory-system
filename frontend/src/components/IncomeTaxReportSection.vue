@@ -21,7 +21,7 @@
         </div>
         <div class="it-hero-main">
           <div class="it-hero-number">
-            <span class="it-hero-label">应纳企业所得税</span>
+            <span class="it-hero-label">系统估算企业所得税</span>
             <span class="it-hero-value">{{ formatMoney(r.tax_amount) }}</span>
           </div>
           <div class="it-hero-rate">
@@ -36,7 +36,7 @@
           <div class="it-step-line"></div>
           <div class="it-step-body">
             <span class="it-step-label">营业收入</span>
-            <span class="it-step-value">+ {{ formatMoney(r.total_revenue) }}</span>
+            <span class="it-step-value">+ {{ formatMoney(r.total_revenue_l1) }}</span>
           </div>
         </div>
         <div class="it-step it-step-negative">
@@ -56,27 +56,27 @@
         <div class="it-step it-step-negative">
           <div class="it-step-line"></div>
           <div class="it-step-body">
-            <span class="it-step-label">减：可税前扣除费用</span>
+            <span class="it-step-label">减：账面费用（扣除条件待核实）</span>
             <span class="it-step-value">- {{ formatMoney(r.operating_expenses) }}</span>
           </div>
         </div>
         <div class="it-step it-step-final">
           <div class="it-step-line"></div>
           <div class="it-step-body">
-            <span class="it-step-label">应纳税所得额</span>
+            <span class="it-step-label">简化估算所得额</span>
             <span class="it-step-value">{{ formatMoney(r.taxable_income) }}</span>
           </div>
         </div>
         <div class="it-step it-step-result">
           <div class="it-step-line"></div>
           <div class="it-step-body">
-            <span class="it-step-label">应纳企业所得税</span>
+            <span class="it-step-label">系统估算企业所得税</span>
             <span class="it-step-value">{{ formatMoney(r.tax_amount) }}</span>
           </div>
         </div>
       </div>
 
-      <div class="it-note">按会计准则口径计算 · 数据来自总账利润表</div>
+      <div class="it-note">本页为所选季度的账面简化估算，未做纳税调整，不能直接作为累计预缴申报数。累计数据请在办税引导或利润表核对。</div>
     </div>
 
     <el-empty v-else-if="!loading" description="选择年份和季度后点击查询" />
@@ -84,14 +84,18 @@
 </template>
 
 <script setup>
-import { ref } from 'vue'
+import { ref, watch } from 'vue'
+import { useRoute } from 'vue-router'
+import { validGuidePeriod } from '../utils/taxGuideContext'
 import invoicesApi from '../api/invoices'
 import { formatMoney } from '../utils/format'
 import { useAccountAwareData } from '../composables/useAccountAwareData'
 import { handleError } from '../utils/errorHandler'
 import { currentYear, currentQuarter, generateYears } from '../utils/date'
 
-const queryForm = ref({ year: currentYear(), quarter: currentQuarter() })
+const route = useRoute()
+const guidePeriod = validGuidePeriod(route.query.guidePeriod) ? route.query.guidePeriod : null
+const queryForm = ref({ year: guidePeriod ? Number(guidePeriod.slice(0, 4)) : currentYear(), quarter: guidePeriod ? Math.ceil(Number(guidePeriod.slice(5)) / 3) : currentQuarter() })
 const years = ref([])
 const r = ref(null)
 const loading = ref(false)
@@ -108,6 +112,11 @@ const getReport = async () => {
 }
 
 genYears()
+watch(() => route.query.guidePeriod, value => {
+  if (!validGuidePeriod(value)) return
+  queryForm.value = { year: Number(value.slice(0, 4)), quarter: Math.ceil(Number(value.slice(5)) / 3) }
+  getReport()
+})
 useAccountAwareData(getReport)
 </script>
 

@@ -13,10 +13,12 @@ import { priceFieldFor } from '../constants/terminology'
  * @param {string} config.orderType - 'sale' | 'purchase'
  * @param {Object} config.api - 订单API对象 { create, update, delete, getList }
  * @param {Function} config.onSuccess - 操作成功后的回调（如刷新列表）
- * @param {boolean} [config.autoFillPrice=false] - 选择商品时是否自动填充单价（采购=true，销售=false）
+ * @param {boolean} [config.autoFillPrice=false] - 选择商品时是否自动填充单价（采购=进价，销售=售价）
+ * @param {import('vue').Ref<Array>} [config.products] - 外部共享的商品列表 ref；
+ *   不传时自建空列表（此时自动带价将静默失效——下拉与带价必须同源）
  */
 export function useOrderForm(config) {
-  const { orderType, api, onSuccess, autoFillPrice = false } = config
+  const { orderType, api, onSuccess, autoFillPrice = false, products: sharedProducts } = config
 
   // ── 操作反馈 ──
   const operationFeedback = ref({
@@ -37,7 +39,8 @@ export function useOrderForm(config) {
     id: null,
     items: [{ product_id: null, quantity: 1, unit_price: 0 }]
   })
-  const products = ref([])
+  // 与 useOrderPage 共享同一份商品列表；自建空 ref 曾导致自动带价永远 find 不到商品
+  const products = sharedProducts ?? ref([])
 
   const orderTotal = computed(() =>
     form.value.items.reduce((sum, item) => sum + (item.quantity * item.unit_price), 0)
@@ -67,10 +70,10 @@ export function useOrderForm(config) {
       const currentProductId = formRef.value.items[idx].product_id
       if (!currentProductId) return
 
-      // 自动填充单价（销售取售价、采购取采购价）
+      // 自动填充单价（销售取售价、采购取采购价）；API 返回 Decimal 字符串，Number 化后再入模
       if (autoFillPrice) {
         const p = products.value.find(x => x.id === currentProductId)
-        if (p) formRef.value.items[idx].unit_price = p[priceFieldFor(orderType)]
+        if (p) formRef.value.items[idx].unit_price = Number(p[priceFieldFor(orderType)]) || 0
       }
 
       // 防重检查

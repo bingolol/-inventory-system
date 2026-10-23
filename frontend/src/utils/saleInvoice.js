@@ -1,9 +1,12 @@
 /**
  * 销售单 → 销项发票 payload 构造（POST /api/invoices/quick）
  *
- * 表单中用户输入的是含税零售价；后端 InvoiceItemCreate.unit_price 为不含税单价。
- * 价税分离在此执行且仅此一次（BR-27：边界侧 split 一次，之后不再推导）。
- * 行金额口径与后端 _invoice.py 一致：line_total = quantity × unit_price 后按两位小数聚合。
+ * 口径（全链路不含税，与后端 SaleItemCreate/InvoiceItemCreate 一致）：
+ * - 表单行单价 = 不含税单价（Product.sale_price_l3 即不含税售价，自动带出即用）
+ * - 行税额 = round2(quantity × unit_price × tax_rate)
+ * - amount_without_tax = Σ round2(行金额)
+ * - tax_amount = Σ 行税额（边界侧一次算定，之后不再推导，BR-27）
+ * - amount_with_tax = amount_without_tax + tax_amount
  */
 
 const round = (v, dp) => {
@@ -12,37 +15,45 @@ const round = (v, dp) => {
 }
 
 const round2 = (v) => round(v, 2)
-const round6 = (v) => round(v, 6)
 
-export function buildSaleInvoicePayload({ form, accountName, items }) {
+function buildAmounts(form, items) {
   const defaultRate = Number(form.tax_rate)
   const hasDefaultRate = Number.isFinite(defaultRate)
 
-  let amountWithTax = 0
   let amountWithoutTax = 0
-  const invoiceItems = items.map((it) => {
+  let taxAmount = 0
+  const invoiceItems = (items || []).map((it) => {
     const rate = it.tax_rate != null && it.tax_rate !== '' ? Number(it.tax_rate) : (hasDefaultRate ? defaultRate : 0)
-    const exclPrice = rate > 0 ? round6(it.unit_price / (1 + rate)) : round6(it.unit_price)
-    amountWithTax += round2(it.quantity * it.unit_price)
-    amountWithoutTax += round2(it.quantity * exclPrice)
+    const lineAmount = round2(it.quantity * it.unit_price)
+    const lineTax = round2(lineAmount * rate)
+    amountWithoutTax += lineAmount
+    taxAmount += lineTax
     return {
       product_id: it.product_id,
       quantity: it.quantity,
-      unit_price: exclPrice,
+      unit_price: round2(it.unit_price),
       tax_rate: rate,
     }
   })
 
-  amountWithTax = round2(amountWithTax)
-  amountWithoutTax = round2(amountWithoutTax)
+  return {
+    hasDefaultRate,
+    defaultRate: hasDefaultRate ? defaultRate : 0,
+    amountWithoutTax: round2(amountWithoutTax),
+    taxAmount: round2(taxAmount),
+    invoiceItems,
+  }
+}
 
+export function buildSaleInvoicePayload({ form, accountName, items }) {
+  const { hasDefaultRate, defaultRate, amountWithoutTax, taxAmount, invoiceItems } = buildAmounts(form, items)
   return {
     invoice_no: form.invoice_no,
     direction: 'out',
     invoice_type: form.invoice_type || 'ordinary',
-    amount_with_tax: amountWithTax,
+    amount_with_tax: round2(amountWithoutTax + taxAmount),
     amount_without_tax: amountWithoutTax,
-    tax_amount: round2(amountWithTax - amountWithoutTax),
+    tax_amount: taxAmount,
     tax_rate: hasDefaultRate ? defaultRate : 0,
     counterparty_name: form.customer_name,
     seller_name: accountName || '',
@@ -50,6 +61,27 @@ export function buildSaleInvoicePayload({ form, accountName, items }) {
     issue_date: form.business_date,
     items: invoiceItems,
     sale_order_action: 'auto_create',
+    notes: form.notes || '',
+  }
+}
+
+export function buildPurchaseInvoicePayload({ form, accountName, supplierName, items }) {
+  const { defaultRate, amountWithoutTax, taxAmount, invoiceItems } = buildAmounts(form, items)
+  return {
+    invoice_no: form.invoice_no,
+    direction: 'in',
+    invoice_type: form.invoice_type || 'ordinary',
+    amount_with_tax: round2(amountWithoutTax + taxAmount),
+    amount_without_tax: amountWithoutTax,
+    tax_amount: taxAmount,
+    tax_rate: defaultRate,
+    counterparty_name: supplierName || '',
+    seller_name: supplierName || '',
+    buyer_name: accountName || '',
+    issue_date: form.business_date,
+    items: invoiceItems,
+    purchase_order_action: 'auto_create',
+    payment_method: form.payment_method || 'company',
     notes: form.notes || '',
   }
 }
