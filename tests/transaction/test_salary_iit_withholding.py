@@ -226,7 +226,7 @@ def bootstrap_db(db):
 
 @pytest.fixture(scope="module")
 def client(db):
-    from fastapi.testclient import TestClient
+    from test_support.http_client import IsolatedTestClient as TestClient
     from main import app
     from database import get_db
     app.dependency_overrides[get_db] = lambda: db

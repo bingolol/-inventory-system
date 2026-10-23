@@ -30,7 +30,8 @@ class InstanceIdentityTests(unittest.TestCase):
     def test_runtime_identity_uses_selected_workspace_without_creating_it(self):
         with tempfile.TemporaryDirectory() as directory:
             workspace = Path(directory) / "selected"
-            environment = {**os.environ, "INVENTORY_WORKSPACE": str(workspace)}
+            environment = {**os.environ, "INVENTORY_WORKSPACE": str(workspace),
+                           "INVENTORY_TEST_MODE": "0", "INVENTORY_TEST_RUN_ID": ""}
             result = subprocess.run(
                 [sys.executable, "-c", "import json; from backend.instance_identity import get_runtime_identity; print(json.dumps(get_runtime_identity()))"],
                 cwd=Path(__file__).resolve().parents[2], env=environment,

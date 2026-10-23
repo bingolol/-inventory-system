@@ -6,11 +6,12 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from test_support.runtime import OwnedTestWorkspace
 
 
 class HttpConnectionTests(unittest.TestCase):
     def test_wrong_instance_cannot_reach_business_write(self):
-        with tempfile.TemporaryDirectory() as directory:
+        with OwnedTestWorkspace() as runtime:
             result = subprocess.run(
                 [sys.executable, "-c", """
 from fastapi.testclient import TestClient
@@ -25,7 +26,7 @@ assert response.json()['error']['code'] == 'INSTANCE_MISMATCH'
 assert identity['protocol_version'] == 1
 """],
                 cwd=Path(__file__).resolve().parents[2],
-                env={**os.environ, "INVENTORY_WORKSPACE": directory,
+                env={**runtime.environment(),
                      "PYTHONPATH": str(Path(__file__).resolve().parents[2] / "backend"),
                      "PYTHONIOENCODING": "utf-8"},
                 capture_output=True, text=True, encoding="utf-8",

@@ -6,6 +6,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from test_support.runtime import OwnedTestWorkspace
 
 
 SETUP = """
@@ -27,11 +28,11 @@ from mcp_server import account_context, tools
 
 class AgentConnectionTests(unittest.TestCase):
     def run_scenario(self, scenario):
-        with tempfile.TemporaryDirectory() as directory:
+        with OwnedTestWorkspace() as runtime:
             root = Path(__file__).resolve().parents[2]
             result = subprocess.run(
                 [sys.executable, "-c", SETUP + scenario], cwd=root,
-                env={**os.environ, "INVENTORY_WORKSPACE": directory,
+                env={**runtime.environment(),
                      "PYTHONPATH": str(root / "backend"), "PYTHONIOENCODING": "utf-8",
                      "MCP_ACCOUNT_ID": "", "MCP_INSTANCE_ID": ""},
                 capture_output=True, text=True, encoding="utf-8",

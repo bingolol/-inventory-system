@@ -44,7 +44,7 @@ atexit.register(_cleanup_temp_db)
 
 # ═══ fixtures ═══
 import pytest
-from fastapi.testclient import TestClient
+from test_support.http_client import IsolatedTestClient as TestClient
 from main import app
 from factories import ensure_default_account
 

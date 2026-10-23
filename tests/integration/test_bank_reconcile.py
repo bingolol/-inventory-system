@@ -135,7 +135,7 @@ class TestBankAPI:
         app.dependency_overrides[get_db] = _o
         async def _fake_aid(): return 1
         app.dependency_overrides[get_account_id] = _fake_aid
-        from fastapi.testclient import TestClient
+        from test_support.http_client import IsolatedTestClient as TestClient
         self.client = TestClient(app)
         self.TS = TS
 

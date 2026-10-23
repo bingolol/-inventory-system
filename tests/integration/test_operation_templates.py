@@ -11,25 +11,23 @@ import time
 
 import pytest
 import requests
-
-
-def _backend_ready(url: str = "http://127.0.0.1:8000/api/health", timeout: float = 30.0) -> bool:
-    deadline = time.time() + timeout
-    while time.time() < deadline:
-        try:
-            r = requests.get(url, timeout=2)
-            if r.status_code == 200:
-                return True
-        except Exception:
-            pass
-        time.sleep(0.5)
-    return False
+import json
+from pathlib import Path
+from backend.instance_identity import require_matching_identity
 
 
 @pytest.mark.integration
-@pytest.mark.skipif(not _backend_ready(), reason="后端服务未启动，跳过模板集成测试")
+@pytest.mark.skipif(not os.environ.get('INVENTORY_E2E_MANIFEST'), reason="模板回放需要自建服务的隔离运行清单")
 def test_operation_templates():
     """端到端跑通 20 个业务模板。"""
+    manifest = json.loads(Path(os.environ['INVENTORY_E2E_MANIFEST']).read_text(encoding='utf-8'))
+    marker = json.loads((Path(manifest['workspace']) / '.inventory-test-workspace.json').read_text(encoding='utf-8'))
+    assert marker == {'run_id': manifest['run_id'], 'root': str(Path(manifest['workspace']).resolve())}
+    response = requests.get(manifest['backend_url'] + '/api/health', timeout=3)
+    response.raise_for_status()
+    health = response.json()
+    require_matching_identity(manifest['identity'], health)
+    assert health.get('test_run_id') == manifest['run_id'], '服务不属于本次测试'
     script = os.path.join(
         os.path.dirname(__file__), "..", "..", "docs", "操作模板", "verify_all_templates.py"
     )
@@ -37,6 +35,8 @@ def test_operation_templates():
 
     env = os.environ.copy()
     env["PYTHONIOENCODING"] = "utf-8"
+    env['INVENTORY_API_BASE'] = manifest['backend_url']
+    env['INVENTORY_INSTANCE_ID'] = manifest['identity']['instance_id']
 
     result = subprocess.run(
         [sys.executable, script],

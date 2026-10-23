@@ -1,15 +1,20 @@
 import { defineConfig } from 'vite'
 import vue from '@vitejs/plugin-vue'
+import { loadIsolatedRuntime } from './tests/support/isolated-runtime.js'
+import path from 'node:path'
+
+const isolatedRuntime = loadIsolatedRuntime({ required: false })
 
 export default defineConfig({
   plugins: [vue()],
+  cacheDir: isolatedRuntime ? path.join(isolatedRuntime.workspace, 'vite-cache') : undefined,
   server: {
     host: '0.0.0.0',
     port: 5173,
     strictPort: true,
     proxy: {
       '/api': {
-        target: 'http://localhost:8000',
+        target: isolatedRuntime?.backend_url || 'http://localhost:8000',
         changeOrigin: true
       }
     }

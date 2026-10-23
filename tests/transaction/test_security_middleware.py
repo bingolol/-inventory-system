@@ -1,7 +1,7 @@
 """双保险安全方案 - 中间件集成测试"""
 
 import pytest
-from fastapi.testclient import TestClient
+from test_support.http_client import IsolatedTestClient as TestClient
 from database import set_maintenance_mode
 
 

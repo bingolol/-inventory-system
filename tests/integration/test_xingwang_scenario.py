@@ -9,7 +9,7 @@ from urllib.parse import quote
 from decimal import Decimal
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', '..', 'backend'))
 
-from fastapi.testclient import TestClient
+from test_support.http_client import IsolatedTestClient as TestClient
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 

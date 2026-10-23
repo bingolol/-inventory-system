@@ -1,0 +1,140 @@
+"""自建测试工作区和独占服务，再运行浏览器测试；不复用业务服务。"""
+
+import argparse
+import json
+import os
+from pathlib import Path
+import secrets
+import socket
+import subprocess
+import sys
+import time
+from urllib.error import URLError
+from urllib.request import Request, build_opener, ProxyHandler
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+from test_support.runtime import OwnedTestWorkspace
+from backend.instance_identity import build_identity, require_matching_identity
+
+
+def reserve_port():
+    with socket.socket() as connection:
+        connection.bind(('127.0.0.1', 0))
+        return connection.getsockname()[1]
+
+
+def request_json(url, *, data=None, headers=None):
+    payload = json.dumps(data).encode() if data is not None else None
+    request = Request(url, data=payload, headers={"Content-Type": "application/json", **(headers or {})})
+    with build_opener(ProxyHandler({})).open(request, timeout=5) as response:
+        return json.load(response)
+
+
+def wait_for_identity(process, endpoint, manifest, log):
+    deadline = time.monotonic() + 45
+    while time.monotonic() < deadline:
+        if process.poll() is not None:
+            raise RuntimeError('测试服务启动失败，进程已退出。原始日志：\n' + log.read_text(encoding='utf-8', errors='replace')[-4000:])
+        try:
+            payload = request_json(endpoint + '/api/health')
+        except (URLError, TimeoutError, ConnectionError):
+            time.sleep(0.2)
+            continue
+        require_matching_identity(manifest['identity'], payload)
+        if payload.get('test_run_id') != manifest['run_id']:
+            raise RuntimeError('服务不是本次自建测试实例，拒绝登录和写入。')
+        return
+    raise RuntimeError('等待独立测试服务超时，未执行登录或业务写入。')
+
+
+def start_child(arguments, cwd, environment, log):
+    with log.open('wb') as output:
+        return subprocess.Popen(arguments, cwd=cwd, env=environment, stdout=output, stderr=output,
+                                creationflags=subprocess.CREATE_NO_WINDOW if os.name == 'nt' else 0)
+
+
+def stop_child(process):
+    if process.poll() is None:
+        if os.name == 'nt':
+            subprocess.run(['taskkill', '/F', '/T', '/PID', str(process.pid)], capture_output=True)
+        else:
+            process.terminate()
+        process.wait(timeout=15)
+
+
+def main():
+    parser = argparse.ArgumentParser(description='自建隔离环境的浏览器测试入口')
+    parser.add_argument('--keep', action='store_true', help='保留临时日志及测试结果')
+    parser.add_argument('tests', nargs='*', help='浏览器测试文件或测试工具参数')
+    options, extra = parser.parse_known_args()
+    runtime = OwnedTestWorkspace()
+    print('独立测试工作区：' + str(runtime.root), flush=True)
+    processes = []
+    success = False
+    try:
+        environment = runtime.environment()
+        backend_port = reserve_port()
+        frontend_port = reserve_port()
+        while frontend_port == backend_port:
+            frontend_port = reserve_port()
+        manifest = {
+            'version': 1, 'run_id': runtime.run_id, 'workspace': str(runtime.root),
+            'identity': build_identity(ROOT, runtime.root),
+            'backend_url': f'http://127.0.0.1:{backend_port}',
+            'frontend_url': f'http://127.0.0.1:{frontend_port}',
+            'auth_state': str(runtime.root / 'auth' / 'state.json'),
+            'output_dir': str(runtime.root / 'playwright-results'),
+            'username': 'test-' + runtime.run_id[:12], 'password': secrets.token_urlsafe(24),
+        }
+        manifest_file = runtime.root / 'browser-runtime.json'
+        manifest_file.write_text(json.dumps(manifest), encoding='utf-8')
+        environment['INVENTORY_E2E_MANIFEST'] = str(manifest_file)
+        environment['E2E_BACKEND_URL'] = manifest['backend_url']
+        backend_log = runtime.root / 'backend-process.log'
+        backend = start_child([sys.executable, '-m', 'uvicorn', 'main:app', '--host', '127.0.0.1', '--port', str(backend_port)], ROOT / 'backend', environment, backend_log)
+        processes.append(backend)
+        wait_for_identity(backend, manifest['backend_url'], manifest, backend_log)
+        headers = {'X-Instance-ID': manifest['identity']['instance_id'], 'X-Operator': 'user'}
+        for kind in ('company', 'personal'):
+            account = request_json(manifest['backend_url'] + '/api/accounts', data={
+                'name': '隔离测试' + ('公司' if kind == 'company' else '个人'),
+                'type': kind, 'code': kind + '-' + runtime.run_id,
+            }, headers=headers)
+            manifest['account_id' if kind == 'company' else 'personal_account_id'] = account['id']
+        request_json(manifest['backend_url'] + '/api/auth/register', data={
+            'username': manifest['username'], 'password': manifest['password'],
+        }, headers=headers)
+        manifest_file.write_text(json.dumps(manifest), encoding='utf-8')
+        agent = subprocess.run([sys.executable, '-c', '''
+import json, os
+from mcp_server import tools
+manifest = json.load(open(os.environ['INVENTORY_E2E_MANIFEST'], encoding='utf-8'))
+assert tools.get_connection_context({})['identity'] == manifest['identity']
+tools.set_current_account({'account_id': manifest['account_id'], 'instance_id': manifest['identity']['instance_id']})
+tools.setup_basic_data({'products': [{'name': '助手隔离样例', 'sku': 'ISOLATION-AGENT', 'unit': '个'}]})
+assert any(product['sku'] == 'ISOLATION-AGENT' for product in tools.list_products({})['products'])
+'''], cwd=ROOT, env={**environment, 'PYTHONPATH': str(ROOT / 'backend')}, capture_output=True, text=True, encoding='utf-8')
+        (runtime.root / 'agent-process.log').write_text(agent.stdout + agent.stderr, encoding='utf-8')
+        if agent.returncode:
+            raise RuntimeError('独立助手测试失败，请查看临时工作区的助手日志。')
+        frontend_log = runtime.root / 'frontend-process.log'
+        frontend = start_child(['node', 'node_modules/vite/bin/vite.js', '--host', '127.0.0.1', '--port', str(frontend_port), '--strictPort'], ROOT / 'frontend', environment, frontend_log)
+        processes.append(frontend)
+        wait_for_identity(frontend, manifest['frontend_url'], manifest, frontend_log)
+        result = subprocess.run(['node', 'node_modules/@playwright/test/cli.js', 'test', *options.tests, *extra], cwd=ROOT / 'frontend', env=environment)
+        success = result.returncode == 0
+        return result.returncode
+    finally:
+        for process in reversed(processes):
+            stop_child(process)
+        if success and not options.keep:
+            runtime.close()
+        else:
+            print('临时测试资料保留于：' + str(runtime.root), flush=True)
+
+
+if __name__ == '__main__':
+    sys.stdout.reconfigure(encoding='utf-8')
+    sys.stderr.reconfigure(encoding='utf-8')
+    raise SystemExit(main())

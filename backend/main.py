@@ -490,7 +490,8 @@ def delete_account(account_id: int, db: Session = Depends(get_db)):
 
 @app.get("/api/health")
 def health_check():
-    return {"status": "ok", "identity": app.state.instance_identity}
+    return {"status": "ok", "identity": app.state.instance_identity,
+            "test_run_id": workspace.get_test_run_id()}
 
 
 @app.get("/api/enums")

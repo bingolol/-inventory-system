@@ -1,4 +1,6 @@
 import { test, expect } from '@playwright/test';
+import { loadIsolatedRuntime } from '../support/isolated-runtime.js';
+const runtime = loadIsolatedRuntime();
 
 const getAuth = async (page) => page.evaluate(() => ({
   token: localStorage.getItem('auth_access_token'),
@@ -7,20 +9,21 @@ const getAuth = async (page) => page.evaluate(() => ({
 
 const apiHeaders = (auth) => ({
   'Authorization': `Bearer ${auth.token}`,
-  'X-Account-ID': auth.accountId || '1',
+  'X-Account-ID': String(runtime.personal_account_id),
+  'X-Instance-ID': runtime.identity.instance_id,
   'X-Operator': 'user',
   'Content-Type': 'application/json'
 });
 
 const cleanupPersonalTransactions = async (page) => {
   const auth = await getAuth(page);
-  const listRes = await page.request.get('http://localhost:8000/api/personal?page=1&page_size=1000', {
+  const listRes = await page.request.get(`${runtime.backend_url}/api/personal?page=1&page_size=1000`, {
     headers: apiHeaders(auth)
   });
   if (!listRes.ok()) return;
   const listData = await listRes.json();
   for (const item of listData.items || []) {
-    await page.request.delete(`http://localhost:8000/api/personal/${item.id}`, {
+    await page.request.delete(`${runtime.backend_url}/api/personal/${item.id}`, {
       headers: apiHeaders(auth)
     });
   }
@@ -28,7 +31,7 @@ const cleanupPersonalTransactions = async (page) => {
 
 const createPersonalTransaction = async (page, data) => {
   const auth = await getAuth(page);
-  const res = await page.request.post('http://localhost:8000/api/personal', {
+  const res = await page.request.post(`${runtime.backend_url}/api/personal`, {
     headers: apiHeaders(auth),
     data
   });

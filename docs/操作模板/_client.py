@@ -18,6 +18,8 @@ def set_account(account_id):
 
 def _headers(operator=None):
     h = {"Content-Type": "application/json"}
+    if os.environ.get('INVENTORY_INSTANCE_ID'):
+        h['X-Instance-ID'] = os.environ['INVENTORY_INSTANCE_ID']
     if _ACCOUNT_ID:
         h["X-Account-Id"] = str(_ACCOUNT_ID)
     if operator:

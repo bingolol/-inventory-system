@@ -13,7 +13,7 @@
 
 import time
 import pytest
-from fastapi.testclient import TestClient
+from test_support.http_client import IsolatedTestClient as TestClient
 
 # 初始化数据库和工作区
 import workspace

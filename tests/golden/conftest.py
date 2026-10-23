@@ -17,7 +17,7 @@ if _GOLDEN not in sys.path:
     sys.path.insert(0, _GOLDEN)
 
 import pytest
-from fastapi.testclient import TestClient
+from test_support.http_client import IsolatedTestClient as TestClient
 from main import app
 from database import get_db, Base, init_db
 import database

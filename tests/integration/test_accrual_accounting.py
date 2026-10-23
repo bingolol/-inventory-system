@@ -10,7 +10,7 @@ import os
 import pytest
 from decimal import Decimal
 
-from fastapi.testclient import TestClient
+from test_support.http_client import IsolatedTestClient as TestClient
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 import tempfile

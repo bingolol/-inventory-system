@@ -13,6 +13,8 @@
 import os
 import sys
 import logging
+import json
+from pathlib import Path
 
 logger = logging.getLogger("inventory")
 
@@ -30,6 +32,8 @@ def get_workspace_root() -> str:
     """
     # 1. 环境变量覆盖
     env_ws = os.environ.get('INVENTORY_WORKSPACE')
+    if os.environ.get('INVENTORY_TEST_MODE') == '1' or os.environ.get('INVENTORY_TEST_RUN_ID'):
+        _validate_test_workspace(env_ws)
     if env_ws:
         return env_ws
 
@@ -40,6 +44,29 @@ def get_workspace_root() -> str:
 
     # 开发模式：backend/ 目录（向后兼容，数据文件原来就在 backend/ 下）
     return os.path.dirname(os.path.abspath(__file__))
+
+
+def _validate_test_workspace(root):
+    """测试进程必须同时具备显式工作区、运行标识和匹配的所有权标记。"""
+    run_id = os.environ.get('INVENTORY_TEST_RUN_ID')
+    if os.environ.get('INVENTORY_TEST_MODE') != '1' or not root or not run_id:
+        raise RuntimeError('测试工作区配置不完整，拒绝加载业务数据库。')
+    try:
+        location = Path(root).resolve()
+        marker = json.loads((location / '.inventory-test-workspace.json').read_text(encoding='utf-8'))
+        valid = marker == {'run_id': run_id, 'root': str(location)}
+    except (OSError, ValueError, TypeError):
+        valid = False
+    if not valid:
+        raise RuntimeError('测试工作区标记缺失或不匹配，拒绝加载业务数据库。')
+
+
+def get_test_run_id():
+    """仅在已核验的测试模式下返回本次运行标识。"""
+    if os.environ.get('INVENTORY_TEST_MODE') == '1':
+        _validate_test_workspace(os.environ.get('INVENTORY_WORKSPACE'))
+        return os.environ['INVENTORY_TEST_RUN_ID']
+    return None
 
 
 def get_internal_dir() -> str:
@@ -79,7 +106,7 @@ def get_backup_dir() -> str:
     开发模式：项目根目录/hot_backup（向后兼容）
     打包模式：工作区根目录/hot_backup
     """
-    if is_frozen():
+    if os.environ.get('INVENTORY_WORKSPACE') or is_frozen():
         return os.path.join(get_workspace_root(), 'hot_backup')
     # 开发模式：项目根目录/hot_backup
     return os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'hot_backup')
