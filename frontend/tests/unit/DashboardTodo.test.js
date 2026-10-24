@@ -13,7 +13,7 @@ function render() {
   const store = useAccountStore(pinia)
   store.setAccounts([{ id: 1, name: '虚构甲' }, { id: 2, name: '虚构乙' }])
   store.setCurrentAccount(1)
-  return { store, wrapper: mount(DashboardTodo, { global: { plugins: [pinia], stubs: { 'el-button': { template: '<button><slot /></button>' } } } }) }
+  return { store, wrapper: mount(DashboardTodo, { global: { plugins: [pinia], directives: { loading: () => {} }, stubs: { 'el-button': { template: '<button><slot /></button>' } } } }) }
 }
 
 it('查询失败明确显示，重试成功才显示无待办', async () => {
@@ -39,5 +39,21 @@ it('切换账本不显示旧账本迟到的待办', async () => {
   await flushPromises()
   expect(wrapper.text()).not.toContain('旧账本不得出现')
   expect(wrapper.text()).toContain('暂无未完成待办')
+  wrapper.unmount()
+})
+
+it('切换事项时清空前一事项原因及期限确认', async () => {
+  getBusinessTodos.mockResolvedValue({ items: ['甲', '乙'].map(key => ({ key, title: key, status: 'pending_confirmation',
+    source: {}, taxpayer_identity: { type: 'unverified' }, deadline: { status: 'unverified' } })), active_count: 2 })
+  const { wrapper } = render()
+  await flushPromises()
+  await wrapper.findAll('button').find(b => b.text() === '处理决定').trigger('click')
+  await wrapper.get('input[aria-label="待办决定原因"]').setValue('甲的原因')
+  await wrapper.get('input[aria-label="期限原始依据"]').setValue('甲的凭证')
+  await wrapper.get('input[type="checkbox"]').setValue(true)
+  await wrapper.findAll('button').filter(b => b.text() === '处理决定')[1].trigger('click')
+  expect(wrapper.get('input[aria-label="待办决定原因"]').element.value).toBe('')
+  expect(wrapper.get('input[aria-label="期限原始依据"]').element.value).toBe('')
+  expect(wrapper.get('input[type="checkbox"]').element.checked).toBe(false)
   wrapper.unmount()
 })

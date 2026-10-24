@@ -20,11 +20,14 @@
         <p>期限：{{ item.deadline.status === 'confirmed' ? item.deadline.due_on : '待核实' }}<span v-if="item.deadline.overdue">（已超过已确认期限，请核对办理情况）</span>；{{ item.deadline.source }}</p>
         <details><summary>查看来源及处理记录</summary><p>{{ sourceSummary(item.source) }}</p>
           <p v-for="(row, index) in item.source.rows || item.source.differences || []" :key="index">{{ row.name }} · 行次 {{ row.line_no }}：原值 {{ row.external_amount ?? row.saved_amount ?? '未知' }}；当前 {{ row.current_amount ?? '未知' }}；差额 {{ row.current_difference ?? row.difference ?? '待核实' }}</p>
+          <p v-for="row in item.source.assets || []" :key="`${row.quarter}-${row.column}`">第{{ row.quarter }}季度资产：外部 {{ row.external_amount }} 元，账内 {{ row.saved_amount ?? '未知' }} 元；差额 {{ row.difference ?? '待核实' }} 元；{{ row.source }}</p>
+          <p v-for="row in item.source.taxes || []" :key="row.key">{{ row.label }}：外部 {{ row.external_amount ?? '未知' }} 元；差额 {{ row.difference ?? '待核实' }} 元；{{ row.basis }}</p>
+          <p v-if="item.source.missing_quarters?.length">缺少季度：{{ item.source.missing_quarters.join('、') }}</p>
           <p v-for="entry in item.decision_history" :key="entry.revision">记录 {{ entry.revision }}：{{ actionLabels[entry.action] }} · {{ entry.reason }} · {{ entry.created_at }}</p>
         </details>
         <div class="todo-actions">
           <el-button @click="$router.push(item.route)">去核对</el-button>
-          <el-button :disabled="saving" @click="editing = editing === item.key ? null : item.key">处理决定</el-button>
+          <el-button :disabled="saving" @click="editDecision(item)">处理决定</el-button>
         </div>
         <form v-if="editing === item.key" @submit.prevent class="todo-form">
           <label>决定原因<input v-model="reason" aria-label="待办决定原因" required maxlength="2000" /></label>
@@ -32,6 +35,9 @@
           <details><summary>登记已核对的期限依据</summary>
             <label>凭证截止日期<input type="date" v-model="dueOn" aria-label="凭证截止日期" /></label>
             <label>原始凭证与位置<input v-model="deadlineSource" aria-label="期限原始依据" maxlength="2000" /></label>
+            <label>凭证属期起<input type="date" v-model="deadlineStart" aria-label="期限依据属期起" /></label>
+            <label>凭证属期止<input type="date" v-model="deadlineEnd" aria-label="期限依据属期止" /></label>
+            <label>凭证适用身份<select v-model="deadlineTaxpayer" aria-label="期限依据适用身份"><option value="unverified">待核实</option><option value="small_scale">小规模纳税人</option><option value="general">一般纳税人</option></select></label>
             <label><input type="checkbox" v-model="deadlineConfirmed" />已核对该事项、税种、属期和身份适用的凭证期限</label>
             <el-button :loading="saving" :disabled="!dueOn || !deadlineSource.trim() || !reason.trim() || !deadlineConfirmed" @click="decide(item, 'set_deadline')">保存期限依据</el-button>
           </details>
@@ -51,6 +57,7 @@ import { today } from '../utils/date'
 const store = useAccountStore()
 const asOf = ref(today()), items = ref([]), activeCount = ref(0), loading = ref(false), saving = ref(false), error = ref('')
 const editing = ref(null), reason = ref(''), dueOn = ref(''), deadlineSource = ref(''), deadlineConfirmed = ref(false)
+const deadlineStart = ref(''), deadlineEnd = ref(''), deadlineTaxpayer = ref('unverified')
 const statusLabels = { pending_confirmation: '待确认', pending_execution: '待执行', executing: '执行中', execution_failed: '执行失败', deferred: '暂缓处理' }
 const actionLabels = { defer: '暂缓处理', resume: '恢复处理', set_deadline: '登记期限依据' }
 const taxLabels = { none: '业务事项', vat: '增值税相关事项', income_tax: '企业所得税' }
@@ -62,10 +69,16 @@ function sourceSummary(source) {
     source.description, source.evidence_id && `资料编号：${source.evidence_id}`].filter(Boolean).join('；') || '请从“去核对”查看原始业务及资料'
 }
 let sequence = 0
+function editDecision(item) {
+  editing.value = editing.value === item.key ? null : item.key
+  reason.value = ''; dueOn.value = ''; deadlineSource.value = ''; deadlineConfirmed.value = false
+  deadlineStart.value = item.period_start || ''; deadlineEnd.value = item.period_end || ''; deadlineTaxpayer.value = item.taxpayer_identity.type
+}
 async function load() {
   const current = ++sequence
   items.value = []; activeCount.value = 0; error.value = ''; editing.value = null
   reason.value = ''; dueOn.value = ''; deadlineSource.value = ''; deadlineConfirmed.value = false
+  deadlineStart.value = ''; deadlineEnd.value = ''; deadlineTaxpayer.value = 'unverified'
   if (!store.currentAccountId) { loading.value = false; error.value = '请先选择账本'; return }
   loading.value = true
   try {
@@ -85,8 +98,8 @@ async function decide(item, action) {
   const data = { key: item.key, as_of: asOf.value, expected_fingerprint: item.fingerprint,
     expected_revision: item.decision_revision, action, reason: reason.value }
   if (action === 'set_deadline') data.deadline = { due_on: dueOn.value, source: deadlineSource.value,
-    confirmed: deadlineConfirmed.value, tax_kind: item.tax_kind, period_start: item.period_start,
-    period_end: item.period_end, taxpayer_type: item.taxpayer_identity.type }
+    confirmed: deadlineConfirmed.value, tax_kind: item.tax_kind, period_start: deadlineStart.value,
+    period_end: deadlineEnd.value, taxpayer_type: deadlineTaxpayer.value }
   try {
     await saveTodoDecision(data)
     if (account === store.currentAccountId && current === sequence) await load()

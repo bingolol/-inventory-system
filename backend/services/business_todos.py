@@ -109,7 +109,7 @@ def _invoices(db, account_id, as_of):
         tasks.append(_task(f'certification:{row.id}', 'pending_certification', f'发票 {row.invoice_no} · 勾选待核实',
             '本地未登记已勾选；不证明税务平台未勾选，也不推定本期可抵扣', '/invoices',
             {'invoice_id': row.id, 'tax_amount': str(row.tax_amount_l1), 'local_status': row.certification_status_l3,
-             'deduction_period': None}, day, day, 'vat'))
+             'issue_date': day.isoformat(), 'deduction_period': None}, None, None, 'vat'))
     return tasks
 
 
@@ -128,6 +128,19 @@ def _reports(db, account_id, as_of):
             if differences:
                 add(f"history:{comparison['evidence_id']}", 'historical_difference', '历史报送差异',
                     '逐行核对历史与当前口径，不以当期费用凑平', {'evidence_id': comparison['evidence_id'], 'rows': differences})
+        for comparison in detail['metric_comparisons']:
+            from services.report_metrics import metric_comparison
+            from services.report_versions import current_report
+            original = next(item for item in detail['evidence'] if item['id'] == comparison['evidence_id'])
+            current = current_report(db, account_id, version.report_type, version.reference_date)
+            live = metric_comparison(current, current, original['review'], detail['confirmed_income_tax_paid'])
+            assets = [row for row in live['assets']['rows'] if row['difference'] is None or Decimal(row['difference']) != 0]
+            taxes = [row for row in live['taxes'] if row['external_amount'] is not None and row['status'] != 'matched']
+            missing = live['assets']['missing_quarters'] if live['assets']['rows'] else []
+            if assets or taxes or missing:
+                add(f"metrics:{comparison['evidence_id']}", 'historical_difference', '季度资产或所得税口径待核对',
+                    '核对各季度首末资产、费用、预缴及实缴的独立来源；缺依据不能按零处理',
+                    {'evidence_id': comparison['evidence_id'], 'assets': assets, 'taxes': taxes, 'missing_quarters': missing})
         has_export = any(item['kind'] == 'export_file' for item in detail['evidence'])
         for scope, field in (('financial_report', 'submission_status'), ('income_tax', 'income_tax_submission_status')):
             state = detail[field]
@@ -152,7 +165,7 @@ def _reports(db, account_id, as_of):
     return tasks
 
 
-def _identity(db, account_id, period_end):
+def taxpayer_identity(db, account_id, period_end):
     if period_end in ('None', None):
         return {'type': 'unverified', 'source': '缺少所属期，历史身份待核实'}
     history = db.query(models.TaxpayerTypeHistory).filter(models.TaxpayerTypeHistory.account_id == account_id,
@@ -181,10 +194,13 @@ def list_business_todos(db, account_id, as_of):
             intent = [row for row in same if row.payload['action'] in ('defer', 'resume')]
             task['decision'] = task['decision_history'][-1] if history else None
             task['status'] = 'deferred' if intent and intent[-1].payload['action'] == 'defer' else task['base_status']
-            task['taxpayer_identity'] = _identity(db, account_id, task['period_end'])
+            task['taxpayer_identity'] = taxpayer_identity(db, account_id, task['period_end'])
             deadlines = [row.payload['deadline'] for row in same if row.payload.get('deadline')]
             deadline = deadlines[-1] if deadlines else None
-            verified = deadline is not None and deadline['taxpayer_type'] == task['taxpayer_identity']['type']
+            if deadline and task['period_end'] is None:
+                task['period_start'], task['period_end'] = deadline['period_start'], deadline['period_end']
+                task['taxpayer_identity'] = taxpayer_identity(db, account_id, deadline['period_end'])
+            verified = deadline is not None and deadline['taxpayer_type'] == task['taxpayer_identity']['type'] and deadline['taxpayer_type'] == taxpayer_identity(db, account_id, deadline['period_start'])['type']
             task['deadline'] = {'status': 'confirmed' if verified else 'unverified', 'due_on': deadline['due_on'] if verified else None,
                 'source': deadline['source'] if deadline else '期限来源待核实',
                 'overdue': as_of > date.fromisoformat(deadline['due_on']) if verified else None}

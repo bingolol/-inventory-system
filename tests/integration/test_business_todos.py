@@ -243,3 +243,70 @@ def test_database_failure_returns_explicit_failure_not_empty_todos(client):
         assert {'code', 'message', 'action', 'action_data', 'data', 'ai_instruction'} == set(error)
     finally:
         app.dependency_overrides[get_db] = previous
+
+
+def test_asset_and_tax_metric_differences_also_generate_history_todos(client):
+    from test_report_versions import create_version
+    from test_report_evidence import upload, review_body
+    version = create_version(client)
+    evidence, _ = upload(client, version)
+    response = client.post('/api/report-versions/evidence/review', json=review_body(version, evidence,
+        asset_quarters=[{'quarter': 1, 'opening_amount': '10', 'closing_amount': '20', 'unit': '元', 'source': '虚构季度资产栏'}],
+        tax_metrics={'accrual_cumulative': '21', 'unit': '元', 'source': '虚构所得税计提栏'}), headers=headers())
+    assert response.status_code == 200, response.text
+    task = next(row for row in listing(client)['items'] if row['kind'] == 'historical_difference')
+    assert task['source']['taxes'][0]['external_amount'] == '21.00'
+    assert task['source']['missing_quarters'] == [2, 3]
+
+
+def test_quarter_asset_todo_disappears_when_current_books_match_external(client):
+    from test_report_versions import create_version
+    from test_report_evidence import upload, review_body
+    assert client.post('/api/bank-accounts', json={'bank_name': '虚构银行', 'account_number': 'FICTIONAL-METRIC-FIX'}, headers=headers()).status_code == 200
+    assert client.post('/api/opening-balances', json={'date': '2026-01-01', 'bank_balance': '100', 'paid_in_capital': '100'}, headers=headers()).status_code == 200
+    version = create_version(client)
+    evidence, _ = upload(client, version)
+    reviewed = client.post('/api/report-versions/evidence/review', headers=headers(), json=review_body(version, evidence,
+        asset_quarters=[{'quarter': q, 'opening_amount': '100' if q == 1 else '120', 'closing_amount': '120',
+                         'unit': '元', 'source': '虚构完整季度原件'} for q in (1, 2, 3)]))
+    assert reviewed.status_code == 200, reviewed.text
+    assert any(row['key'].endswith('metrics:1') for row in listing(client)['items'])
+    assert client.post('/api/bank/entry', json={'entry_type': 'interest_income', 'amount': '20',
+        'transaction_date': '2026-03-21'}, headers=headers()).status_code == 200
+    assert not any(row['key'].endswith('metrics:1') for row in listing(client)['items'])
+    # 旧版本仍过期；消除已补正差异不应覆盖旧报送。
+    assert any(row['key'].endswith(':stale') for row in listing(client)['items'])
+
+
+def test_certification_period_is_unknown_until_explicit_evidence_confirmed(client):
+    from mcp_server import tools
+    identity = tools.get_connection_context({})['identity']
+    tools.set_current_account({'account_id': get_account_id(), 'instance_id': identity['instance_id']})
+    tools.TOOL_HANDLERS['switch_taxpayer_type']({'taxpayer_type': 'small_scale', 'effective_period': '2026-01'})
+    tools.TOOL_HANDLERS['switch_taxpayer_type']({'taxpayer_type': 'general', 'effective_period': '2026-10'})
+    invoice = client.post('/api/invoices', json={'invoice_no': 'FICTIONAL-JULY-OCT', 'direction': 'in',
+        'invoice_type': 'special', 'counterparty_name': '虚构供应商', 'issue_date': '2026-07-10',
+        'tax_rate': '0.13', 'amount_with_tax': '113', 'amount_without_tax': '100', 'tax_amount': '13'}, headers=headers())
+    assert invoice.status_code == 200, invoice.text
+    task = next(row for row in listing(client)['items'] if row['kind'] == 'pending_certification')
+    assert task['period_start'] is None
+    assert task['taxpayer_identity']['type'] == 'unverified'
+    decision = client.post('/api/business-todos/decision', json={'key': task['key'], 'as_of': '2026-10-24',
+        'expected_fingerprint': task['fingerprint'], 'expected_revision': 0, 'action': 'set_deadline',
+        'reason': '用户确认原件所列10月办理属期', 'deadline': {'due_on': '2026-11-18',
+        'source': '虚构平台10月用途确认通知第1页', 'confirmed': True, 'tax_kind': 'vat',
+        'period_start': '2026-10-01', 'period_end': '2026-10-31', 'taxpayer_type': 'general'}}, headers=headers())
+    assert decision.status_code == 200, decision.text
+    after = next(row for row in listing(client)['items'] if row['key'] == task['key'])
+    assert after['period_start'] == '2026-10-01'
+    assert after['taxpayer_identity']['type'] == 'general'
+    assert after['deadline']['due_on'] == '2026-11-18'
+    corrected = client.post('/api/business-todos/decision', json={'key': task['key'], 'as_of': '2026-10-24',
+        'expected_fingerprint': task['fingerprint'], 'expected_revision': 1, 'action': 'set_deadline',
+        'reason': '按新原件更正到11月属期', 'deadline': {'due_on': '2026-12-18',
+        'source': '虚构平台11月用途确认更正通知', 'confirmed': True, 'tax_kind': 'vat',
+        'period_start': '2026-11-01', 'period_end': '2026-11-30', 'taxpayer_type': 'general'}}, headers=headers())
+    assert corrected.status_code == 200, corrected.text
+    after = next(row for row in listing(client)['items'] if row['key'] == task['key'])
+    assert after['period_start'] == '2026-11-01'
+    assert len(after['decision_history']) == 2
