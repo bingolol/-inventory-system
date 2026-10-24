@@ -37,6 +37,7 @@ test('税务核对区分未知和0，逐项显示真实差异、口径和期间'
   await expect(rows.filter({ hasText: '进项税额' })).toContainText('未填写')
   await expect(dialog).toContainText('2026-07-01 至 2026-09-30')
   await expect(dialog).toContainText('不是累计所得税')
+  await dialog.getByTestId('tax-check-results').scrollIntoViewIfNeeded()
   await page.screenshot({ path: `${runtime.output_dir}/tax-check-details.png`, fullPage: true, animations: 'disabled' })
   for (const name of ['销售额', '销项税额', '进项税额', '未交增值税余额', '所得税费用', '附加税计税依据', '税金及附加', '利润总额']) {
     await dialog.getByLabel(name, { exact: true }).fill('0')
