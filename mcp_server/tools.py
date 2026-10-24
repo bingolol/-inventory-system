@@ -284,6 +284,16 @@ def execute_intake_business(arguments: dict) -> dict:
     return _business_command(arguments, ExecuteIntakeBusiness, ExecuteBusinessInput)
 
 
+def check_tax(arguments: dict) -> dict:
+    """只读核对当前账本；与网页共用参数、来源、缺失项和差额。"""
+    from engine_tax_check import TaxCheckEngine
+    from schemas.tax_check import TaxCheckResponse, parse_tax_check_input
+    params = parse_tax_check_input(arguments)
+    return tool_dispatcher.run_readonly(lambda db, account_id:
+        TaxCheckResponse.model_validate(TaxCheckEngine(db, account_id).execute(params.period,
+            params.model_dump(exclude={'period'}, exclude_none=True))).model_dump(mode='json'))
+
+
 def get_connection_context(arguments: dict) -> dict:
     """无需预选账本即可读取与软件一致的实例身份及可选账本。"""
     return account_context.get_connection_context()
@@ -3568,7 +3578,10 @@ def _business_tool_schema(schema=None):
 
 
 from schemas.intake_business import SaveFactsInput, ExecuteBusinessInput
+from schemas.tax_check import TaxCheckInput
 TOOL_TEMPLATES += [
+    {'name': 'check_tax', 'description': '只读核对税务金额，返回八项系统金额、外部金额、差额、缺失原因和各自来源期间。未知外部金额不填，确认无金额才填0。按每项期间核对，所得税费用不是累计所得税、预缴或应补税额。匹配不证明申报或缴款成功。',
+     'inputSchema': TaxCheckInput.model_json_schema()},
     {'name': 'get_intake_business', 'description': '读取当前账本资料的已确认事实、版本和真正缺失项。只询问缺失信息；草稿和预演均不是已入账。',
      'inputSchema': _business_tool_schema()},
     {'name': 'save_intake_business_facts', 'description': '保存用户明确确认的实际日期、用途、收付款、垫付人等事实。须携带读取到的版本；未知字段不填、票面不得推断为交付或付款。只保存，不入账。',
@@ -3581,6 +3594,7 @@ TOOL_TEMPLATES += [
 
 # Tool 名 → 实现函数映射
 TOOL_HANDLERS = {
+    'check_tax': check_tax,
     'get_intake_business': get_intake_business,
     'save_intake_business_facts': save_intake_business_facts,
     'preview_intake_business': preview_intake_business,
