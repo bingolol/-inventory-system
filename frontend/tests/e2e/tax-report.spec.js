@@ -3,9 +3,8 @@ import { test, expect } from '@playwright/test';
 test.describe('税务报表', () => {
   test.beforeEach(async ({ page }) => {
     await page.goto('/period-end-tax');
-    await page.waitForTimeout(800);
-    // 等待外层"税务报表"标签页激活
-    await expect(page.locator('.el-tabs__item.is-active').first()).toContainText('税务报表');
+    // 等待外层"税务报表"标签页激活；启动链含每请求 health 预检，负载重的机器需更长余量
+    await expect(page.locator('.el-tabs__item.is-active').first()).toContainText('税务报表', { timeout: 15000 });
   });
 
   const taxReportCard = (page) => page.locator('.el-tab-pane:visible');

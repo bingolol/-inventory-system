@@ -36,7 +36,8 @@ api.interceptors.request.use(async config => {
   const requestAccountId = config._boundAccountId
   let identity
   try {
-    const health = await axios.get(`${baseURL}/health`, { timeout: 3000 })
+    // 每个请求前的身份预检；本地慢盘/高负载机器上 3 秒不够会导致级联失败，放宽到 8 秒
+    const health = await axios.get(`${baseURL}/health`, { timeout: 8000 })
     identity = verifyConnection(health.data)
     accountStore.connectionError = ''
   } catch (error) {
