@@ -44,7 +44,9 @@ class AgentConnectionTests(unittest.TestCase):
 account_context.init_default_account()
 try:
     tools.list_products({})
-except RuntimeError as error:
+except Exception as error:
+    from errors import BusinessError
+    assert isinstance(error, BusinessError)
     assert '账本' in str(error)
 else:
     raise AssertionError('助手未选择账本也执行了业务查询')
@@ -70,8 +72,9 @@ first, second = context['accounts']
 tools.set_current_account({'account_id': second['id'], 'instance_id': identity['instance_id']})
 try:
     tools.set_current_account({'account_id': first['id'], 'instance_id': 'wrong-instance'})
-except RuntimeError:
-    pass
+except Exception as error:
+    from errors import BusinessError
+    assert isinstance(error, BusinessError)
 else:
     raise AssertionError('错误实例被接受')
 assert tools.get_connection_context({})['current_account']['id'] == second['id']
@@ -92,6 +95,29 @@ except BusinessError as error:
     assert len(error.data['available_accounts']) == 2
 else:
     raise AssertionError('不存在的账本未被拒绝')
+""")
+
+    def test_unselected_account_and_wrong_instance_use_complete_tool_error_protocol(self):
+        self.run_scenario("""
+import asyncio, json
+from mcp_server.server import call_tool
+account_context.init_default_account()
+for name, arguments, code in [
+    ('list_products', {}, 'ACCOUNT_SELECTION_REQUIRED'),
+    ('set_current_account', {'account_id': 1, 'instance_id': 'wrong-instance'}, 'INSTANCE_MISMATCH'),
+]:
+    result = asyncio.run(call_tool(name, arguments))
+    assert result.isError, result
+    error = json.loads(result.content[0].text)['error']
+    assert isinstance(error, dict), error
+    assert error['code'] == code, error
+    assert set(error) == {'code', 'message', 'action', 'action_data', 'data', 'ai_instruction'}, error
+tools.set_current_account({'account_id': 1, 'instance_id': identity['instance_id']})
+result = asyncio.run(call_tool('declare_surcharge', {'period': '2026-Q3'}))
+assert result.isError
+error = json.loads(result.content[0].text)['error']
+assert error['code'] == 'VALIDATION_ERROR', error
+assert set(error) == {'code', 'message', 'action', 'action_data', 'data', 'ai_instruction'}, error
 """)
 
 

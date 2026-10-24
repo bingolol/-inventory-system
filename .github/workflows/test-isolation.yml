@@ -45,6 +45,6 @@ jobs:
       - name: 验证审查修正的库存真相源及缺失税额
         run: python -m pytest tests/unit/test_inventory_classification_truth.py tests/unit/test_asset_tax_input.py -q --maxfail=1
       - name: 验证旧资产显式税额及冲红金额
-        run: python -m pytest tests/integration/test_review_asset_tax.py -q --maxfail=1
+        run: python -m pytest tests/integration/test_review_asset_tax.py tests/integration/test_review_01_08.py -q --maxfail=1
       - name: 验证批量资料提取网页流程
         run: python scripts/run_isolated_browser_tests.py intake-extraction.spec.js intake.spec.js intake-business.spec.js tax-check.spec.js report-template.spec.js report-versions.spec.js report-evidence.spec.js

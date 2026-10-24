@@ -646,6 +646,13 @@ class UpdateAssetWithInvoiceHandler(CommandHandler):
                 fe = FinanceEngine(db, cmd.account_id)
                 acct_conf = fe._account_config()
                 enable_vat_deduction = acct_conf["enable_vat_deduction"] and invoice.invoice_type == InvoiceType.SPECIAL
+                confirmed = db.query(models.IntakeBusiness).join(
+                    models.InvoiceIntake, models.InvoiceIntake.id == models.IntakeBusiness.intake_id
+                ).filter(models.InvoiceIntake.account_id == cmd.account_id,
+                         models.InvoiceIntake.invoice_id == invoice.id,
+                         models.IntakeBusiness.status == 'executed').first()
+                if confirmed is not None and confirmed.facts.get('input_tax_deducted') is not None:
+                    enable_vat_deduction = enable_vat_deduction and confirmed.facts['input_tax_deducted']
                 acct_conf["enable_vat_deduction"] = enable_vat_deduction
                 new_asset_value = amount_with_tax if not enable_vat_deduction else amount_without_tax
                 asset.original_value_l1 = new_asset_value
@@ -665,7 +672,7 @@ class UpdateAssetWithInvoiceHandler(CommandHandler):
                         "amount_with_tax": amount_with_tax,
                         "asset_id": asset.id,
                         "partner_id": supplier_id,
-                        "date": _date_iso(invoice.issue_date_l1),
+                        "date": _date_iso(confirmed.facts['actual_date'] if confirmed else invoice.issue_date_l1),
                         "source_model": "fixed_asset_purchase",
                         "source_id": asset.id,
                         "account_config": acct_conf,

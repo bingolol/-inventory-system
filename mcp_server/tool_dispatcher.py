@@ -17,7 +17,7 @@ from typing import Any
 
 from database import SessionLocal, _request_write_perm
 from commands.base import dispatch
-from errors import BusinessError
+from errors import BusinessError, ErrorCode
 
 
 def execute_command(cmd_cls, **kwargs) -> Any:
@@ -74,9 +74,12 @@ def run_readonly(fn, *args, **kwargs) -> Any:
 
 def format_business_error(err: BusinessError) -> dict:
     """将 BusinessError 格式化为 MCP error 返回结构。"""
+    code = err.code or ErrorCode.VALIDATION_ERROR
     return {
-        "code": err.code.value if hasattr(err.code, "value") else str(err.code),
-        "message": getattr(err, "message", str(err)),
-        "data": getattr(err, "data", None),
-        "ai_instruction": getattr(err, "ai_instruction", None),
+        'code': code.value if hasattr(code, 'value') else str(code),
+        'message': err.message,
+        'action': err.action.value,
+        'action_data': err.action_data,
+        'data': err.data,
+        'ai_instruction': err.ai_instruction,
     }

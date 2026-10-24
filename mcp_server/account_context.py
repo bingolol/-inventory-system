@@ -13,7 +13,7 @@ import threading
 
 from database import SessionLocal
 import models
-from instance_identity import get_runtime_identity, InstanceMismatchError
+from instance_identity import get_runtime_identity
 from errors import BusinessError, ErrorCode
 
 
@@ -44,7 +44,7 @@ def get_current_account_id() -> int:
 def get_connection_context() -> dict:
     """发现身份及可选账本，尚未选账本时也可调用。"""
     if get_runtime_identity() != _process_identity:
-        raise InstanceMismatchError("助手进程的工作区已改变，请重启助手连接后重新选择账本。")
+        raise BusinessError(code=ErrorCode.INSTANCE_MISMATCH)
     with SessionLocal() as db:
         accounts = list_all_accounts(db)
     current = get_current_account_id()
@@ -57,7 +57,7 @@ def set_current_account_id(account_id: int, instance_id: str) -> None:
     global _current_account_id
     context = get_connection_context()
     if instance_id != context["identity"]["instance_id"]:
-        raise InstanceMismatchError("助手目标实例不匹配，请先读取连接信息并核对软件显示的实例。")
+        raise BusinessError(code=ErrorCode.INSTANCE_MISMATCH)
     if type(account_id) is not int or not any(item["id"] == account_id for item in context["accounts"]):
         raise BusinessError(
             code=ErrorCode.ACCOUNT_NOT_FOUND,
@@ -72,10 +72,8 @@ def require_account_id() -> int:
     context = get_connection_context()
     aid = context["current_account"]["id"] if context["current_account"] else 0
     if not aid:
-        raise RuntimeError(
-            "未设置当前账本。请先调用 set_current_account 工具选择账本, "
-            "并提供经核对的 instance_id。"
-        )
+        raise BusinessError(code=ErrorCode.ACCOUNT_SELECTION_REQUIRED,
+            data={'available_accounts': context['accounts']})
     return aid
 
 

@@ -37,6 +37,7 @@ class ErrorCode(str, Enum):
     INVOICE_FACE_INVALID = 'INVOICE_FACE_INVALID'
     INTAKE_NOT_FOUND = "INTAKE_NOT_FOUND"
     INTAKE_ORIGINAL_REQUIRED = 'INTAKE_ORIGINAL_REQUIRED'
+    INTAKE_FACE_CONFLICT = 'INTAKE_FACE_CONFLICT'
     INTAKE_INVALID_REFERENCE = 'INTAKE_INVALID_REFERENCE'
     INTAKE_UNSUPPORTED_FORMAT = 'INTAKE_UNSUPPORTED_FORMAT'
     INTAKE_FACTS_STALE = 'INTAKE_FACTS_STALE'
@@ -83,6 +84,7 @@ class ErrorCode(str, Enum):
     # 账本 (5.5xxx)
     ACCOUNT_HAS_BUSINESS_DATA = "ACCOUNT_HAS_BUSINESS_DATA"
     ACCOUNT_NOT_FOUND = 'ACCOUNT_NOT_FOUND'
+    ACCOUNT_SELECTION_REQUIRED = 'ACCOUNT_SELECTION_REQUIRED'
     INSTANCE_MISMATCH = 'INSTANCE_MISMATCH'
 
     # 合作伙伴 (6xxx)
@@ -132,6 +134,10 @@ ERROR_REGISTRY: dict[ErrorCode, tuple[int, ActionType, str, str]] = {
     ErrorCode.INSTANCE_MISMATCH: (
         409, ActionType.USER_SELECT, '实例身份缺失或与目标不一致，请核对连接后重试。',
         'STOP_RETRYING. 请重新读取连接信息，核对实例及账本；用户确认前不得继续写入。'
+    ),
+    ErrorCode.ACCOUNT_SELECTION_REQUIRED: (
+        409, ActionType.USER_SELECT, '尚未选择账本，请先核对实例并明确选择账本。',
+        'STOP_RETRYING. 读取连接信息并由用户选择账本，不默认使用第一本账。'
     ),
     # 库存
     ErrorCode.INVENTORY_INSUFFICIENT: (
@@ -187,6 +193,10 @@ ERROR_REGISTRY: dict[ErrorCode, tuple[int, ActionType, str, str]] = {
         404, ActionType.NONE,
         "资料收件不存在: ID={intake_id}",
         "STOP_RETRYING. 资料收件记录不存在，请检查收件ID是否正确。"
+    ),
+    ErrorCode.INTAKE_FACE_CONFLICT: (
+        409, ActionType.USER_INPUT, '票号{invoice_number}已有记录，以下票面字段不一致：{fields}。请核对原件后更正。',
+        'STOP_RETRYING. 保留原件及已登记数据，逐项向用户核对冲突字段，不直接覆盖或重复入账。'
     ),
     ErrorCode.INTAKE_ORIGINAL_REQUIRED: (
         422, ActionType.USER_INPUT,

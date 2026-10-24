@@ -29,6 +29,17 @@ _TEXT_FIELDS = (
 _DECIMAL_FIELDS = ("tax_rate", "amount_with_tax", "tax_amount")
 _VALID_DIRECTIONS = ("in", "out")
 _VALID_INVOICE_TYPES = ("ordinary", "special")
+_FACE_LABELS = {'direction': '进销方向', 'invoice_type': '发票类型', 'counterparty_name': '交易对方',
+                'seller_name': '销方名称', 'buyer_name': '买方名称', 'issue_date': '开票日期',
+                'amount_with_tax': '价税合计', 'tax_amount': '票面税额', 'tax_rate': '票面税率'}
+
+
+def _face_conflict(invoice_no: str, conflicts: List[str], **references) -> BusinessError:
+    """中文说明冲突，同时保留机器可定位字段及来源引用。"""
+    return BusinessError(code=ErrorCode.INTAKE_FACE_CONFLICT,
+        data={'invoice_number': invoice_no, 'conflicts': conflicts,
+              'fields': '、'.join(_FACE_LABELS[name] for name in conflicts), **references},
+        action_data={'fields': conflicts})
 
 
 def _clean_text(value: Any) -> Optional[str]:
@@ -88,6 +99,9 @@ def _field_conflicts(intake: models.InvoiceIntake, invoice: models.Invoice) -> L
         conflicts.append("invoice_type")
     if intake.counterparty_name and intake.counterparty_name != invoice.counterparty_name:
         conflicts.append("counterparty_name")
+    for name in ('seller_name', 'buyer_name'):
+        if getattr(intake, name) and getattr(invoice, name) and getattr(intake, name) != getattr(invoice, name):
+            conflicts.append(name)
     if intake.issue_date and invoice.issue_date_l1:
         if intake.issue_date.date() != invoice.issue_date_l1.date():
             conflicts.append("issue_date")
@@ -95,6 +109,8 @@ def _field_conflicts(intake: models.InvoiceIntake, invoice: models.Invoice) -> L
         conflicts.append("amount_with_tax")
     if intake.tax_amount is not None and to_decimal(intake.tax_amount) != to_decimal(invoice.tax_amount_l1):
         conflicts.append("tax_amount")
+    if intake.tax_rate is not None and to_decimal(intake.tax_rate) != to_decimal(invoice.tax_rate_l1):
+        conflicts.append('tax_rate')
     return conflicts
 
 
@@ -103,6 +119,9 @@ def _changes_conflict_with_intake(existing: models.InvoiceIntake, changes: dict)
     conflicts: List[str] = []
     for name in ("direction", "invoice_type", "counterparty_name"):
         if name in changes and _clean_text(changes[name]) != getattr(existing, name):
+            conflicts.append(name)
+    for name in ('seller_name', 'buyer_name'):
+        if changes.get(name) and getattr(existing, name) and _clean_text(changes[name]) != getattr(existing, name):
             conflicts.append(name)
     if "issue_date" in changes:
         incoming = _parse_issue_date(changes["issue_date"])
@@ -134,15 +153,7 @@ def _resolve_invoice_no(db: Any, account_id: int, intake: models.InvoiceIntake) 
         if existing_invoice:
             conflicts = _field_conflicts(intake, existing_invoice)
             if conflicts:
-                raise BusinessError(
-                    code=ErrorCode.INVOICE_DUPLICATE_NUMBER,
-                    message="票号已存在，但票面字段不一致: " + "、".join(conflicts),
-                    data={
-                        "invoice_number": invoice_no,
-                        "existing_invoice_id": existing_invoice.id,
-                        "conflicts": conflicts,
-                    },
-                )
+                raise _face_conflict(invoice_no, conflicts, existing_invoice_id=existing_invoice.id)
             intake.status = IntakeStatus.LINKED
             intake.invoice_id = existing_invoice.id
             return
@@ -155,7 +166,6 @@ def _resolve_invoice_no(db: Any, account_id: int, intake: models.InvoiceIntake) 
         if other:
             raise BusinessError(
                 code=ErrorCode.INVOICE_DUPLICATE_NUMBER,
-                message=f"票号 {invoice_no} 已存在于收件箱（收件ID={other.id}），请核对后再处理",
                 data={"invoice_number": invoice_no, "existing_intake_id": other.id},
             )
 
@@ -242,15 +252,7 @@ class CreateInvoiceIntakeHandler(CommandHandler):
             if existing_intake:
                 conflicts = _changes_conflict_with_intake(existing_intake, cmd.changes)
                 if conflicts:
-                    raise BusinessError(
-                        code=ErrorCode.INVOICE_DUPLICATE_NUMBER,
-                        message="票号已存在于收件箱，但字段不一致: " + "、".join(conflicts),
-                        data={
-                            "invoice_number": incoming_no,
-                            "existing_intake_id": existing_intake.id,
-                            "conflicts": conflicts,
-                        },
-                    )
+                    raise _face_conflict(incoming_no, conflicts, existing_intake_id=existing_intake.id)
                 return existing_intake
 
         intake = models.InvoiceIntake(
@@ -352,6 +354,8 @@ class PostInvoiceIntakeHandler(CommandHandler):
                 models.Invoice.invoice_no == intake.invoice_no,
             ).first()
             if existing_invoice:
+                # 票号相同不代表票面一致；正式发票可能在草稿保存后由其他入口创建。
+                _resolve_invoice_no(db, cmd.account_id, intake)
                 intake.status = IntakeStatus.LINKED
                 intake.invoice_id = existing_invoice.id
                 db.flush()

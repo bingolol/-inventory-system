@@ -1,4 +1,4 @@
-import { chromium, request } from '@playwright/test'
+import { request } from '@playwright/test'
 import fs from 'node:fs'
 import path from 'node:path'
 import { loadIsolatedRuntime, assertTestHealth } from '../support/isolated-runtime.js'
@@ -6,7 +6,6 @@ import { loadIsolatedRuntime, assertTestHealth } from '../support/isolated-runti
 export default async function globalSetup() {
   const runtime = loadIsolatedRuntime()
   const api = await request.newContext()
-  let browser
   try {
     // 先证明后端和前端代理均属于本次测试，再允许首次登录写入。
     for (const endpoint of [runtime.backend_url, runtime.frontend_url]) {
@@ -20,24 +19,21 @@ export default async function globalSetup() {
     })
     if (!login.ok()) throw new Error(`测试用户登录失败：${login.status()} ${await login.text()}`)
     const data = await login.json()
-    browser = await chromium.launch()
-    const context = await browser.newContext()
-    const page = await context.newPage()
-    await page.goto(`${runtime.frontend_url}/login`)
-    await page.evaluate(({ data, runtime }) => {
-      localStorage.setItem('auth_access_token', data.access_token)
-      localStorage.setItem('auth_refresh_token', data.refresh_token)
-      localStorage.setItem('auth_username', data.username)
-      localStorage.setItem('auth_account_id', String(data.account_id))
-      localStorage.setItem('auth_expires_at', String(Date.now() + data.expires_in * 1000))
-      localStorage.setItem('inventory_connection_identity', JSON.stringify(runtime.identity))
-      localStorage.setItem('currentAccountInstanceId', runtime.identity.instance_id)
-      localStorage.setItem('currentAccountId', String(runtime.account_id))
-    }, { data, runtime: { ...runtime, password: undefined } })
+    // 直接生成隔离浏览器存储，不运行登录页，避免其异步初始化清空预选测试账本。
+    const storage = {
+      auth_access_token: data.access_token, auth_refresh_token: data.refresh_token,
+      auth_username: data.username, auth_account_id: String(data.account_id),
+      auth_expires_at: String(Date.now() + data.expires_in * 1000),
+      inventory_connection_identity: JSON.stringify(runtime.identity),
+      currentAccountInstanceId: runtime.identity.instance_id,
+      currentAccountId: String(runtime.account_id),
+    }
     fs.mkdirSync(path.dirname(runtime.auth_state), { recursive: true })
-    await context.storageState({ path: runtime.auth_state })
+    fs.writeFileSync(runtime.auth_state, JSON.stringify({ cookies: [], origins: [{
+      origin: new URL(runtime.frontend_url).origin,
+      localStorage: Object.entries(storage).map(([name, value]) => ({ name, value })),
+    }] }))
   } finally {
     await api.dispose()
-    if (browser) await browser.close()
   }
 }

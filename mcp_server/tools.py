@@ -1524,6 +1524,7 @@ def declare_surcharge(arguments: dict) -> dict:
 
     # 算 suggested_amounts 供用户参考 (不强制使用, 最终以用户输入为准)
     def _calc_suggested(db, aid):
+        from models_finance import VATDeclaration
         from policy.vat_facts import load_vat_facts
         import models
         acc = db.query(models.Account).filter(models.Account.id == aid).first()
