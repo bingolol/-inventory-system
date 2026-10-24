@@ -82,8 +82,41 @@ def main():
     parser = argparse.ArgumentParser(description='自建隔离环境的浏览器测试入口')
     parser.add_argument('--keep', action='store_true', help='保留临时日志及测试结果')
     parser.add_argument('--fail-fast', action='store_true', help='模块失败后停止后续模块（默认继续跑完拿全貌）')
+    parser.add_argument('--parallel', type=int, default=1, help='模块级并行度：每个模块独立隔离环境并发执行（仅无参数全量模式生效）')
     parser.add_argument('tests', nargs='*', help='spec 名或模块名（如 税务）；不传则按模块顺序跑全量')
     options, extra = parser.parse_known_args()
+
+    # 模块级并行：把每个模块作为独立子进程（各自全套隔离环境）并发执行，
+    # 从根上绕开"共享单一后端导致 workers>1 假失败"的限制；输出带 [模块名] 前缀实时流式。
+    if not options.tests and options.parallel and options.parallel > 1:
+        import concurrent.futures
+
+        def run_module(module_name):
+            prefix = f'[{module_name}] '
+            proc = subprocess.Popen(
+                [sys.executable, str(Path(__file__).resolve()), module_name],
+                stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                text=True, encoding='utf-8', errors='replace',
+            )
+            for line in proc.stdout:
+                print(prefix + line, end='', flush=True)
+            return module_name, proc.wait()
+
+        print(f'==== 模块级并行 ×{options.parallel}，共 {len(E2E_MODULES)} 个模块，各自独立隔离环境 ====', flush=True)
+        parallel_start = time.monotonic()
+        failed_modules = []
+        with concurrent.futures.ThreadPoolExecutor(max_workers=options.parallel) as pool:
+            for module_name, code in pool.map(run_module, [name for name, _ in E2E_MODULES]):
+                status = '通过' if code == 0 else f'失败（退出码 {code}）'
+                print(f'◀ 模块 {module_name}: {status}', flush=True)
+                if code != 0:
+                    failed_modules.append(module_name)
+        total = (time.monotonic() - parallel_start) / 60
+        if failed_modules:
+            print(f'\n==== 完成（{total:.1f} 分钟）：{len(failed_modules)} 个模块失败：{"、".join(failed_modules)} ====', flush=True)
+            return 1
+        print(f'\n==== 全部模块通过（{total:.1f} 分钟） ====', flush=True)
+        return 0
     runtime = OwnedTestWorkspace()
     print('独立测试工作区：' + str(runtime.root), flush=True)
     processes = []

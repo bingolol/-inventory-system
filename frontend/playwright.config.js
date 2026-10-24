@@ -7,8 +7,13 @@ const runtime = loadIsolatedRuntime();
 export default defineConfig({
   testDir: './tests/e2e',
   testIgnore: ['**/*_(1).*', '**/debug-*.spec.js', '**/qiaoyou-*.spec.js'],
-  timeout: 60000,
+  // 用例级 30s（默认 60s）：正常用例 1~4s，30s 余量 7 倍；
+  // 失败用例原每个白烧 60s，是高负载时段拖慢全量的主因之一
+  timeout: 30000,
   retries: 0,
+  // 断言全局超时 10s（默认 5s）：高负载机器启动链慢，5s 余量不足曾致级联失败；
+  // 断言即刻通过不空等，快机器无代价
+  expect: { timeout: 10000 },
   // 必须串行：2026-10-24 实测 workers>1 时多 worker 共享同一隔离后端，
   // 账本守卫状态互踩导致大面积假失败（263/306 红）。并行化需先做
   // per-worker 独立后端或 spec 数据分域改造，见 docs/测试规范.md。
