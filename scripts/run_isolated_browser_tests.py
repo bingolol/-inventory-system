@@ -17,6 +17,19 @@ sys.path.insert(0, str(ROOT))
 from test_support.runtime import OwnedTestWorkspace
 from backend.instance_identity import build_identity, require_matching_identity
 
+# e2e 模块划分：按业务域分组、按依赖顺序执行。
+# 逐模块调用 playwright（同一套隔离服务只启动一次），每个模块结束立刻打印结果，
+# 中断只损失未跑模块；传入模块名（如 `python run_isolated_browser_tests.py 税务`）可单独跑一个模块。
+E2E_MODULES = [
+    ('基础数据', ['products', 'inventory', 'suppliers', 'customers']),
+    ('业务单据', ['purchases', 'sales', 'invoices']),
+    ('资金费用', ['expenses', 'cashflow']),
+    ('收件流程', ['intake', 'intake-extraction', 'intake-business']),
+    ('账簿报表', ['reports', 'financial-reports', 'report-template', 'reconciliations', 'logs']),
+    ('税务', ['tax-report', 'tax-check']),
+    ('系统巡检', ['dashboard', 'personal', 'backup', 'isolation', 'accountingGuide', 'consoleErrors']),
+]
+
 
 def reserve_port():
     with socket.socket() as connection:
@@ -66,7 +79,8 @@ def stop_child(process):
 def main():
     parser = argparse.ArgumentParser(description='自建隔离环境的浏览器测试入口')
     parser.add_argument('--keep', action='store_true', help='保留临时日志及测试结果')
-    parser.add_argument('tests', nargs='*', help='浏览器测试文件或测试工具参数')
+    parser.add_argument('--fail-fast', action='store_true', help='模块失败后停止后续模块（默认继续跑完拿全貌）')
+    parser.add_argument('tests', nargs='*', help='spec 名或模块名（如 税务）；不传则按模块顺序跑全量')
     options, extra = parser.parse_known_args()
     runtime = OwnedTestWorkspace()
     print('独立测试工作区：' + str(runtime.root), flush=True)
@@ -128,9 +142,46 @@ assert any(product['sku'] == 'ISOLATION-AGENT' for product in tools.list_product
         frontend = start_child(['node', 'node_modules/vite/bin/vite.js', 'preview', '--host', '127.0.0.1', '--port', str(frontend_port), '--strictPort', '--outDir', dist_dir], ROOT / 'frontend', environment, frontend_log)
         processes.append(frontend)
         wait_for_identity(frontend, manifest['frontend_url'], manifest, frontend_log)
-        result = subprocess.run(['node', 'node_modules/@playwright/test/cli.js', 'test', *options.tests, *extra], cwd=ROOT / 'frontend', env=environment)
-        success = result.returncode == 0
-        return result.returncode
+        # 参数解析：模块名展开为该模块 spec；多个 spec 直传；无参数按模块顺序全量
+        module_map = dict(E2E_MODULES)
+        if options.tests and len(options.tests) == 1 and options.tests[0] in module_map:
+            plan = [(options.tests[0], module_map[options.tests[0]])]
+        elif options.tests:
+            plan = [('指定用例', list(options.tests))]
+        else:
+            plan = E2E_MODULES
+
+        def run_specs(specs):
+            return subprocess.run(['node', 'node_modules/@playwright/test/cli.js', 'test', *specs, *extra], cwd=ROOT / 'frontend', env=environment).returncode
+
+        if len(plan) == 1 and plan[0][0] == '指定用例':
+            code = run_specs(plan[0][1])
+            success = code == 0
+            return code
+
+        failed_modules = []
+        started = time.monotonic()
+        for idx, (name, specs) in enumerate(plan, 1):
+            print(f'\n▶ 模块 {idx}/{len(plan)} {name}（{", ".join(specs)}）', flush=True)
+            module_start = time.monotonic()
+            code = run_specs(specs)
+            elapsed = (time.monotonic() - module_start) / 60
+            if code == 0:
+                print(f'◀ 模块 {idx}/{len(plan)} {name}: 通过，用时 {elapsed:.1f} 分钟', flush=True)
+            else:
+                failed_modules.append(name)
+                print(f'◀ 模块 {idx}/{len(plan)} {name}: 失败（退出码 {code}），用时 {elapsed:.1f} 分钟', flush=True)
+                if options.fail_fast:
+                    print('fail-fast：停止后续模块', flush=True)
+                    break
+        total = (time.monotonic() - started) / 60
+        if failed_modules:
+            print(f'\n==== 完成（{total:.1f} 分钟）：{len(failed_modules)} 个模块失败：{"、".join(failed_modules)} ====', flush=True)
+            success = False
+            return 1
+        print(f'\n==== 全部模块通过（{total:.1f} 分钟） ====', flush=True)
+        success = True
+        return 0
     finally:
         for process in reversed(processes):
             stop_child(process)
