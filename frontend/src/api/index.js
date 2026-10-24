@@ -30,15 +30,51 @@ function _onRefreshFailed(err) {
 function _addPendingRequest(resolve, reject) {
   _pendingRequests.push({ resolve, reject })
 }
+
+// 身份预检缓存：同一实例短 TTL 内复用校验结果，把每请求的 health 双倍往返收敛为一次。
+// 安全语义不变：首次请求强校验、每请求仍带 X-Instance-ID、后端 InstanceBindingMiddleware
+// 对过期身份的写入返回 409 INSTANCE_MISMATCH 兜底（命中即失效缓存，下一请求重新强校验）。
+const IDENTITY_TTL_MS = 3000
+const _identityCache = { identity: null, at: 0, inflight: null }
+
+function _invalidateIdentityCache() {
+  _identityCache.identity = null
+  _identityCache.at = 0
+}
+
+async function _loadIdentity() {
+  if (_identityCache.identity && Date.now() - _identityCache.at < IDENTITY_TTL_MS) {
+    return _identityCache.identity
+  }
+  if (!_identityCache.inflight) {
+    _identityCache.inflight = (async () => {
+      try {
+        const health = await axios.get(`${baseURL}/health`, { timeout: 8000 })
+        const identity = verifyConnection(health.data)
+        _identityCache.identity = identity
+        _identityCache.at = Date.now()
+        return identity
+      } finally {
+        _identityCache.inflight = null
+      }
+    })()
+  }
+  return _identityCache.inflight
+}
+
+// 仅供单测重置模块级缓存
+export function _resetIdentityCacheForTests() {
+  _invalidateIdentityCache()
+  _identityCache.inflight = null
+}
+
 api.interceptors.request.use(async config => {
   const accountStore = useAccountStore()
   config._boundAccountId ??= accountStore.currentAccountId
   const requestAccountId = config._boundAccountId
   let identity
   try {
-    // 每个请求前的身份预检；本地慢盘/高负载机器上 3 秒不够会导致级联失败，放宽到 8 秒
-    const health = await axios.get(`${baseURL}/health`, { timeout: 8000 })
-    identity = verifyConnection(health.data)
+    identity = await _loadIdentity()
     accountStore.connectionError = ''
   } catch (error) {
     const failure = axios.isAxiosError(error)
@@ -147,7 +183,12 @@ api.interceptors.response.use(
     const errData = err.response?.data
     if (errData?.error) {
       console.error(`[API Error] ${errData.error.code}: ${errData.error.message}`, errData.error)
+      if (errData.error.code === 'INSTANCE_MISMATCH') {
+        // 后端身份兜底命中：缓存已过期，立即失效以便下一请求重新强校验
+        _invalidateIdentityCache()
+      }
       if (errData.error.code === 'ACCOUNT_NOT_FOUND') {
+        _invalidateIdentityCache()
         localStorage.removeItem('currentAccountId')
         const store = useAccountStore()
         store.currentAccountId = ''
