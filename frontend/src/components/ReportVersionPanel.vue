@@ -3,7 +3,7 @@
     <div class="fg">
       <div class="fg-title">保存本次口径</div>
       <p class="report-versions-help">保存当前账本、所选期间及来源快照。保存版本不代表导出、报送或缴款；数据变化后旧版本保留并标记过期。</p>
-      <p class="report-versions-help">版本对照用于查看差异；模板导出使用当前所选期间的查询结果。出现变化提示后，请先重新查询核对。</p>
+      <p class="report-versions-help">上方模板导出使用当前查询结果；固定版本文件请在下方对应版本中导出。出现变化提示后，请先重新查询核对。</p>
       <FormField label="口径说明" label-width="90px">
         <el-input v-model="basisNote" type="textarea" :rows="2" maxlength="2000" show-word-limit
           aria-label="本次报表口径说明" placeholder="填写本次明确采用的核算依据；不要编造费用处理历史差异" />
@@ -24,7 +24,7 @@
       <div class="fg-title">版本{{ detail.id }} · {{ detail.period_start }} 至 {{ detail.period_end }}</div>
       <p><strong>{{ detail.stale ? '已过期：当前账面或来源已变化，旧快照仍保留。' : '当前账面与保存快照一致。' }}</strong></p>
       <p>原口径：{{ detail.basis_note }}</p>
-      <p class="report-versions-help">{{ detail.stale && !detail.differences.length ? '金额相同，但报表来源或表头有变化，请核对后另存新版本。' : '' }}尚无外部报送或缴款证明。</p>
+      <p v-if="detail.stale && !detail.differences.length" class="report-versions-help">金额相同，但报表来源或表头有变化，请核对后另存新版本。</p>
       <el-table v-if="detail.differences.length" :data="detail.differences" border size="small">
         <el-table-column prop="name" label="差异项目" min-width="130" />
         <el-table-column label="所属列" min-width="110"><template #default="{ row }">{{ columnLabel(row.column) }}</template></el-table-column>
@@ -32,6 +32,7 @@
         <el-table-column prop="current_amount" label="当前账面金额" min-width="110" align="right"><template #default="{ row }"><span class="money">{{ row.current_amount ?? '待确认' }}</span></template></el-table-column>
         <el-table-column prop="difference" label="当前减原版本" min-width="110" align="right"><template #default="{ row }"><span class="money">{{ row.difference ?? '待确认' }}</span></template></el-table-column>
       </el-table>
+      <ReportEvidencePanel :key="detail.id" :version="detail" @changed="refreshDetail" />
     </div>
   </div>
 </template>
@@ -40,6 +41,7 @@
 import { ref, watch, onBeforeUnmount } from 'vue'
 import { ElMessage } from 'element-plus'
 import FormField from './FormField.vue'
+import ReportEvidencePanel from './ReportEvidencePanel.vue'
 import { listReportVersions, getReportVersion, saveReportVersion } from '../api/reportVersions'
 import { useAccountAwareData } from '../composables/useAccountAwareData'
 import { handleError } from '../utils/errorHandler'
@@ -99,6 +101,16 @@ async function readSelected() {
     if (version === epoch) detail.value = result
   } catch (e) {
     if (version === epoch) error.value = handleError(e, { defaultMsg: '读取固定版本失败' }).message
+  }
+}
+async function refreshDetail() {
+  const version = epoch
+  const id = selectedId.value
+  try {
+    const result = await getReportVersion(id)
+    if (version === epoch && id === selectedId.value) detail.value = result
+  } catch (e) {
+    if (version === epoch) error.value = handleError(e, { defaultMsg: '资料已保存，刷新版本失败，请重新读取' }).message
   }
 }
 watch(() => [props.reportType, props.date, props.fingerprint], load)

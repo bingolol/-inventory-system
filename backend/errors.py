@@ -65,6 +65,10 @@ class ErrorCode(str, Enum):
     REPORT_VERSION_NOT_FOUND = 'REPORT_VERSION_NOT_FOUND'
     REPORT_VERSION_INPUT_INVALID = 'REPORT_VERSION_INPUT_INVALID'
     REPORT_VERSION_STALE = 'REPORT_VERSION_STALE'
+    REPORT_EVIDENCE_INVALID = 'REPORT_EVIDENCE_INVALID'
+    REPORT_EVIDENCE_NOT_FOUND = 'REPORT_EVIDENCE_NOT_FOUND'
+    REPORT_EVIDENCE_STALE = 'REPORT_EVIDENCE_STALE'
+    REPORT_EVIDENCE_CONFLICT = 'REPORT_EVIDENCE_CONFLICT'
     REPORT_SELECTION_INVALID = 'REPORT_SELECTION_INVALID'
     REPORT_TEMPLATE_INVALID = 'REPORT_TEMPLATE_INVALID'
     REPORT_PREVIEW_STALE = 'REPORT_PREVIEW_STALE'
@@ -218,6 +222,10 @@ ERROR_REGISTRY: dict[ErrorCode, tuple[int, ActionType, str, str]] = {
     ErrorCode.REPORT_VERSION_NOT_FOUND: (404, ActionType.USER_INPUT, '当前账本没有此报表版本', 'STOP_RETRYING. 核对当前账本和版本编号，不能跨账本读取。'),
     ErrorCode.REPORT_VERSION_INPUT_INVALID: (422, ActionType.USER_INPUT, '报表版本参数有误，请填写明确期间、非空口径说明或有效版本编号，不添加未定义字段', 'STOP_RETRYING. 核对工具字段，不猜口径或覆盖当前账本。'),
     ErrorCode.REPORT_VERSION_STALE: (409, ActionType.USER_INPUT, '查看后报表已变化，本次未保存版本。请重新查询并核对金额及口径后保存', 'STOP_RETRYING. 重新读取报表并与用户核对，不能直接替换旧指纹重试。'),
+    ErrorCode.REPORT_EVIDENCE_INVALID: (422, ActionType.USER_INPUT, '报表资料需要核对：{reason}', 'STOP_RETRYING. 核对原件、主体、所属期和单位，不从文件名或候选推定结果。'),
+    ErrorCode.REPORT_EVIDENCE_NOT_FOUND: (404, ActionType.USER_INPUT, '当前账本及版本没有此资料', 'STOP_RETRYING. 核对资料所属版本，禁止跨账本引用。'),
+    ErrorCode.REPORT_EVIDENCE_STALE: (409, ActionType.USER_INPUT, '资料核对版本已经变化，请重读后核对再保存', 'STOP_RETRYING. 不覆盖其他人的核对，不直接替换版本号重试。'),
+    ErrorCode.REPORT_EVIDENCE_CONFLICT: (409, ActionType.USER_INPUT, '资料或凭证发生并发冲突，请刷新后核对；同一凭证应更正原资料，避免重复登记', 'STOP_RETRYING. 重新读取原件和核对记录，不直接覆盖或重复提交。'),
     ErrorCode.REPORT_SELECTION_INVALID: (422, ActionType.USER_INPUT, '报表类型请选择月报、季报或年报，日期请填有效的YYYY-MM-DD；请勿添加未定义参数', 'STOP_RETRYING. 核对report_type及date，不替换当前账本。'),
     ErrorCode.REPORT_TEMPLATE_INVALID: (422, ActionType.USER_INPUT, '税务模板无法使用：{reason}', 'STOP_RETRYING. 请核对模板表名、行次、列标题、单位和独立表头。'),
     ErrorCode.REPORT_PREVIEW_STALE: (409, ActionType.USER_INPUT, '报表或模板已经变化，请重新预检后导出', 'STOP_RETRYING. 重新读取报表并预检，不沿用旧指纹。'),

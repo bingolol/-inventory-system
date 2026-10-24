@@ -48,10 +48,11 @@ def version_detail(db: Session, account_id: int, version_id: int) -> dict:
     version = load_version(db, account_id, version_id)
     current = current_report(db, account_id, version.report_type, version.reference_date)
     fingerprint = report_fingerprint(current)
+    from services.report_evidence import evidence_summary
     return {'id': version.id, 'account_id': account_id, 'report_type': version.report_type,
         'date': version.reference_date, 'period_start': version.period_start, 'period_end': version.period_end,
         'basis_note': version.basis_note, 'snapshot': version.snapshot,
         'snapshot_sha256': version.snapshot_sha256, 'current_sha256': fingerprint,
         'stale': fingerprint != version.snapshot_sha256,
         'differences': report_differences(version.snapshot, current),
-        'created_at': version.created_at.isoformat(), 'external_status': 'no_evidence'}
+        'created_at': version.created_at.isoformat(), **evidence_summary(db, account_id, version_id, current)}

@@ -1,0 +1,107 @@
+<template>
+  <section data-testid="report-evidence" class="report-evidence">
+    <h4>本版本的外部资料与结果</h4>
+    <p data-testid="financial-submission-state">财务报表报送：<span class="status-badge info">{{ statusText[version.submission_status] }}</span></p>
+    <p>企业所得税报送：<span class="status-badge info">{{ statusText[version.income_tax_submission_status] }}</span></p>
+    <p data-testid="payment-state">缴款凭证：<span class="status-badge info">{{ statusText[version.payment_status] }}</span></p>
+    <p>{{ version.payment_note }}</p>
+    <p v-if="!version.evidence.length">尚无外部报送或缴款证明。请选择原件，或记录你已完成的报送事项。</p>
+    <p v-if="version.confirmed_income_tax_paid !== null">本版本已核对所得税缴款合计：<span class="money">{{ version.confirmed_income_tax_paid }}</span> 元。</p>
+    <p v-if="error" role="alert" class="report-evidence-error">{{ error }}</p>
+    <div class="report-evidence-controls">
+      <label>资料类型<select v-model="kind" aria-label="资料类型" :disabled="busy"><option value="historical_report">历史报表</option><option value="submission_receipt">报送回执</option><option value="payment_receipt">缴款凭证</option></select></label>
+      <label>选择外部原件<input type="file" accept=".pdf,.xls" aria-label="选择外部原件" :disabled="busy" @change="file = $event.target.files[0] || null"></label>
+      <el-button :disabled="!file || busy" :loading="busy" @click="upload">保存原件</el-button>
+    </div>
+    <p>本机读取文字PDF或.xls（最大8MB）；扫描件可下载原件后手动核对。上传和导出均不代表报送或缴款成功。</p>
+    <el-table v-if="version.evidence.length" :data="version.evidence" border size="small">
+      <el-table-column prop="filename" label="原件／保存文件" min-width="200" />
+      <el-table-column label="类型／核对" min-width="180"><template #default="{ row }">{{ kindNames[row.kind] }} · {{ row.revision ? `已核对${row.revision}版` : row.kind === 'user_declaration' ? '仅用户声明' : row.kind === 'export_file' ? '文件已回读' : '待核对' }}</template></el-table-column>
+      <el-table-column label="操作" width="190"><template #default="{ row }"><el-button link :disabled="busy" @click="download(row)">下载原件</el-button><el-button v-if="reviewable(row)" link type="primary" :disabled="busy" @click="selectedId = row.id">{{ row.revision ? '查看／更正' : '核对' }}</el-button></template></el-table-column>
+    </el-table>
+    <ReportEvidenceReview v-if="selected" :key="`${selected.id}:${selected.revision}`" :evidence="selected" :version="version" :busy="busy" @review="review" @invalid="error = $event" />
+    <ReportEvidenceComparisons :version="version" />
+    <details class="report-evidence-declaration">
+      <summary>记录用户报送声明（尚无成功回执）</summary>
+      <form @submit.prevent="declare">
+        <FormField label="报送事项"><select v-model="declaration.submission_kind" aria-label="声明报送事项" :disabled="busy" required><option value="financial_report">财务报表</option><option value="income_tax">企业所得税</option></select></FormField>
+        <FormField label="实际报送日期"><input v-model="declaration.submitted_on" type="date" aria-label="声明报送日期" :disabled="busy" required></FormField>
+        <FormField label="声明说明"><el-input v-model="declaration.note" type="textarea" aria-label="声明说明" :disabled="busy" required maxlength="2000" /></FormField>
+        <el-button native-type="submit" :disabled="busy" :loading="busy">记录报送声明</el-button>
+      </form>
+    </details>
+    <div class="report-evidence-export">
+      <h4>导出本固定版本</h4>
+      <p>先选择税务.xls模板并预检，文件回读核对后保存到本版本。{{ version.stale ? '本版本已过期，请核对变化后另存新版本再导出。' : '导出不等于报送成功。' }}</p>
+      <label>固定版本导出模板<input type="file" accept=".xls" aria-label="固定版本导出模板" :disabled="busy || version.stale" @change="chooseTemplate"></label>
+      <el-button :disabled="busy || !template || version.stale" @click="previewExport">固定版本模板预检</el-button>
+      <p v-if="preview">{{ preview.ready ? '模板已识别，可以导出。' : '预检尚未通过，暂不能导出。' }}</p>
+      <ul v-if="preview?.report?.precheck?.issues?.length"><li v-for="(issue, index) in preview.report.precheck.issues" :key="index">{{ issue.message || issue.reason || issue }}</li></ul>
+      <el-button :disabled="busy || !preview?.ready || version.stale" @click="exportSaved">导出并保存版本文件</el-button>
+    </div>
+  </section>
+</template>
+<script setup>
+import { ref, reactive, computed, onBeforeUnmount } from 'vue'
+import { ElMessage } from 'element-plus'
+import FormField from './FormField.vue'
+import ReportEvidenceReview from './ReportEvidenceReview.vue'
+import ReportEvidenceComparisons from './ReportEvidenceComparisons.vue'
+import { attachReportEvidence, reviewReportEvidence, declareReportSubmission, downloadReportEvidence, previewVersionExport, exportVersion } from '../api/reportVersions'
+import { downloadBlob } from '../api/export'
+import { handleError } from '../utils/errorHandler'
+const props = defineProps({ version: { type: Object, required: true } })
+const emit = defineEmits(['changed'])
+const busy = ref(false), error = ref(''), kind = ref('historical_report'), file = ref(null), selectedId = ref(null)
+const template = ref(null), preview = ref(null)
+const declaration = reactive({ submission_kind: 'financial_report', submitted_on: '', note: '' })
+const selected = computed(() => props.version.evidence.find(row => row.id === selectedId.value))
+let alive = true
+onBeforeUnmount(() => { alive = false })
+const statusText = { no_evidence: '暂无凭证', documents_only: '仅有资料待核对', user_declared: '用户声明已报送，待回执核实', receipt_confirmed: '成功回执已核对', receipt_failed: '失败回执已核对', receipt_conflict: '同日回执结果冲突，须核对实际报送次序', payment_proof_confirmed: '已有缴款证明，须核对是否缴清', payment_failed: '缴款失败凭证已核对' }
+const kindNames = { historical_report: '历史报表', submission_receipt: '报送回执', payment_receipt: '缴款凭证', user_declaration: '用户报送声明', export_file: '导出文件' }
+const reviewable = row => ['historical_report', 'submission_receipt', 'payment_receipt'].includes(row.kind)
+async function run(action) {
+  if (busy.value) return
+  busy.value = true; error.value = ''
+  try { await action() } catch (e) {
+    if (alive) error.value = handleError(e, { defaultMsg: '资料处理失败，请核对输入后重试' }).message
+  } finally { if (alive) busy.value = false }
+}
+const upload = () => run(async () => {
+  const result = await attachReportEvidence(props.version.id, kind.value, file.value)
+  if (alive) { selectedId.value = result.id; emit('changed'); ElMessage.success('原件已保存，外部结果仍需核对') }
+})
+const review = data => run(async () => {
+  await reviewReportEvidence(data)
+  if (alive) { emit('changed'); ElMessage.success('已追加核对记录，保留旧记录') }
+})
+const declare = () => run(async () => {
+  await declareReportSubmission({ version_id: props.version.id, ...declaration })
+  if (alive) { emit('changed'); ElMessage.success('已记录用户声明，尚无成功回执证明') }
+})
+const download = row => run(async () => {
+  const result = await downloadReportEvidence(props.version.id, row.id)
+  if (alive) downloadBlob(result.data, row.filename, '', result.headers['content-disposition'])
+})
+function chooseTemplate(event) { template.value = event.target.files[0] || null; preview.value = null }
+const previewExport = () => run(async () => {
+  const result = await previewVersionExport(props.version.id, template.value)
+  if (alive) preview.value = result
+})
+const exportSaved = () => run(async () => {
+  const result = await exportVersion(props.version.id, template.value, preview.value.fingerprint)
+  if (alive) { downloadBlob(result.data, `财务报表_版本${props.version.id}.xls`, '', result.headers['content-disposition']); emit('changed'); ElMessage.success('文件已回读并关联本版本，尚未报送') }
+})
+</script>
+<style scoped>
+.report-evidence { margin-top: 20px; border-top: 1px solid var(--border-color); padding-top: 12px; min-width: 0; }
+.report-evidence p { color: var(--text-regular); line-height: 1.6; }
+.report-evidence-controls { display: flex; flex-wrap: wrap; gap: 12px; align-items: end; margin: 12px 0; }
+.report-evidence-controls label { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.report-evidence input, .report-evidence select { max-width: 100%; padding: 7px; color: var(--text-primary); background: var(--bg-card, white); font: inherit; border: 1px solid var(--border-color, #c0c4cc); border-radius: 4px; }
+.report-evidence .report-evidence-error { color: var(--danger); }
+.report-evidence-declaration { margin: 16px 0; }
+.report-evidence summary { cursor: pointer; padding: 8px 0; }
+.report-evidence-export { margin-top: 16px; }
+</style>

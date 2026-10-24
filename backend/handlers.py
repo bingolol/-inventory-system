@@ -56,5 +56,11 @@ def _log_report_version(version, **kwargs):
     """报表版本只在统一事件处理器中记录一次操作日志。"""
     _emit_log(None, 'create', 'report_version', '保存报表版本及明确口径', entity_id=version.id, **kwargs)
 
+
+@on('report_evidence.changed', priority=100)
+def _log_report_evidence(**kwargs):
+    """资料登记及核对使用独立日志，不冒充账务完成。"""
+    _emit_log(None, 'create', 'report_evidence', '登记报表资料', **kwargs)
+
 # 注册订单业务事件处理器（库存/财务联动）
 from commands.orders import _event_handlers  # noqa: E402,F401

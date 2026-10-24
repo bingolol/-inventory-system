@@ -392,5 +392,7 @@ def generate_cwbb_xqykjzz(
         "cash_flow_statement": cash_flow_statement,
         'precheck': {'ready': not issues, 'issues': issues},
     }
+    from services.report_metrics import asset_quarter_metrics
+    report['asset_quarters'] = asset_quarter_metrics(db, account_id, end_date)
     report['prepared_fingerprint'] = report_fingerprint(report)
     return report
