@@ -1,9 +1,9 @@
 """利润表 (会小企02表)"""
 
-from datetime import datetime, date
+from datetime import datetime
 from decimal import Decimal
-from sqlalchemy.orm import Session
-from sqlalchemy import func as sqlfunc, or_
+from sqlalchemy.orm import Session, aliased
+from sqlalchemy import func as sqlfunc, or_, case
 
 import models
 from utils import _d, Q2, end_of_day
@@ -29,6 +29,75 @@ _NON_OP_EXPENSE_CODES = ["6701", "6711"]
 _CLOSE_SOURCE_MODELS = {"period_close", "year_close"}
 
 
+def _confirmed_expense_details(db: Session, account_id: int, ledger: Ledger,
+                               start_dt: datetime, end_dt: datetime) -> dict:
+    """按费用单明确类别细分；只有总科目或未知类别时保留待确认来源。"""
+    totals = dict.fromkeys(['goods_repair', 'advertising', 'startup', 'entertainment', 'research'], Decimal('0'))
+    unknown = {'6601': [], '6602': []}
+    if ledger is None:
+        return {'amounts': totals, 'unknown': unknown}
+    categories = {'商品维修费': ('6602', 'goods_repair'), '广告费': ('6602', 'advertising'),
+        '业务宣传费': ('6602', 'advertising'), '广告费和业务宣传费': ('6602', 'advertising'),
+        '开办费': ('6601', 'startup'), '业务招待费': ('6601', 'entertainment'),
+        '研究费用': ('6601', 'research'), '研发费': ('6601', 'research')}
+    other_categories = {'房租', '水电', '工资', '材料', '办公用品', '运费'}
+    origin = aliased(AccountMove)
+    rows = db.query(LedgerAccount.code, AccountMoveLine.debit_l2, AccountMoveLine.credit_l2,
+        origin.source_model, models.Expense.category, AccountMove.id).join(
+        AccountMove, AccountMoveLine.move_id == AccountMove.id).join(
+        LedgerAccount, AccountMoveLine.ledger_account_id == LedgerAccount.id).join(
+        origin, origin.id == case((AccountMove.is_reversal == True, AccountMove.reversed_entry_id), else_=AccountMove.id)).outerjoin(
+        models.Expense, (origin.source_model == 'expense') & (models.Expense.id == origin.source_id)
+        & (models.Expense.account_id == account_id)).filter(
+        AccountMove.ledger_id == ledger.id, origin.ledger_id == ledger.id, LedgerAccount.ledger_id == ledger.id,
+        LedgerAccount.code.in_(['6601', '6602']), AccountMove.date_l1 >= start_dt.date(),
+        AccountMove.date_l1 <= end_dt.date(),
+        or_(AccountMove.source_model == None, ~AccountMove.source_model.in_(_CLOSE_SOURCE_MODELS)),
+    ).all()
+    for code, debit, credit, source_model, category, move_id in rows:
+        amount = _d(debit) - _d(credit)
+        if not amount:
+            continue
+        detail = categories.get(category)
+        if detail and detail[0] == code:
+            totals[detail[1]] += amount
+        elif (source_model == 'expense' and category in other_categories) or source_model in {
+            'fixed_asset_depreciation', 'intangible_asset_amortization'}:
+            continue
+        else:
+            unknown[code].append({'move_id': move_id, 'amount': str(amount)})
+    return {'amounts': totals, 'unknown': unknown}
+
+
+def _bank_financial_details(db, account_id, ledger, start_dt, end_dt):
+    """按已确认银行业务识别利息及手续费，不从描述或商品名称猜分类。"""
+    if ledger is None:
+        return {'interest_net_expense': Decimal('0'), 'classified_financial_net': Decimal('0'), 'source_move_ids': []}
+    origin = aliased(AccountMove)
+    rows = db.query(AccountMoveLine.debit_l2, AccountMoveLine.credit_l2,
+        models.BankTransaction.transaction_type, AccountMove.id).join(
+        AccountMove, AccountMoveLine.move_id == AccountMove.id).join(
+        LedgerAccount, AccountMoveLine.ledger_account_id == LedgerAccount.id).join(
+        origin, origin.id == case((AccountMove.is_reversal == True, AccountMove.reversed_entry_id), else_=AccountMove.id)).join(
+        models.BankTransaction, models.BankTransaction.id == origin.source_id).filter(
+        AccountMove.ledger_id == ledger.id, origin.ledger_id == ledger.id,
+        LedgerAccount.ledger_id == ledger.id, LedgerAccount.code == '6603',
+        origin.source_model == 'bank_entry', models.BankTransaction.account_id == account_id,
+        AccountMove.date_l1 >= start_dt.date(), AccountMove.date_l1 <= end_dt.date(),
+    ).all()
+    interest = Decimal('0')
+    classified = Decimal('0')
+    ids = set()
+    for debit, credit, direction, move_id in rows:
+        net = _d(debit) - _d(credit)
+        classified += net
+        if direction == 'inflow':
+            interest += net
+        ids.add(move_id)
+    return {'interest_net_expense': interest.quantize(Q2),
+            'classified_financial_net': classified.quantize(Q2), 'source_move_ids': sorted(ids)}
+
+
 def _ledger_independent_profit(db: Session, ledger: Ledger, start_dt: datetime, end_dt: datetime) -> Decimal:
     """独立总账直查损益类科目净额（不经过 LedgerSnapshot 缓存）。
 
@@ -40,8 +109,8 @@ def _ledger_independent_profit(db: Session, ledger: Ledger, start_dt: datetime, 
 
     def _net(codes: list[str], debit_positive: bool) -> Decimal:
         # AccountMove.date_l1 是 Date 类型，用 date 对象比较避免 SQLite 字符串比较歧义
-        start_d = start_dt.date() if hasattr(start_dt, 'date') and not isinstance(start_dt, date) else start_dt
-        end_d = end_dt.date() if hasattr(end_dt, 'date') and not isinstance(end_dt, date) else end_dt
+        start_d = start_dt.date() if isinstance(start_dt, datetime) else start_dt
+        end_d = end_dt.date() if isinstance(end_dt, datetime) else end_dt
         rows = db.query(
             LedgerAccount.code,
             sqlfunc.sum(AccountMoveLine.debit_l2),
@@ -101,6 +170,8 @@ def generate_income_statement(db: Session, account_id: int, start_date: str, end
     selling_expenses = (_sell_d - _sell_c).quantize(Q2)
     fin_d, fin_c = sn.pnl_dc("6603", start_dt, end_dt)
     financial_expenses = (fin_d - fin_c).quantize(Q2)
+    financial_details = _bank_financial_details(db, account_id, sn._ledger, start_dt, end_dt)
+    expense_details = _confirmed_expense_details(db, account_id, sn.ledger, start_dt, end_dt)
     depr_d, depr_c = sn.pnl_dc("1602", start_dt, end_dt)
     depreciation_expense = depr_c.quantize(Q2)
     total_operating_expenses = (selling_expenses + administrative_expenses + financial_expenses).quantize(Q2)
@@ -186,6 +257,10 @@ def generate_income_statement(db: Session, account_id: int, start_date: str, end
         "selling_expenses": selling_expenses.quantize(Q2),
         "administrative_expenses": administrative_expenses.quantize(Q2),
         "financial_expenses": financial_expenses.quantize(Q2),
+        'interest_net_expense': financial_details['interest_net_expense'],
+        'financial_unclassified': (financial_expenses - financial_details['classified_financial_net']).quantize(Q2),
+        'financial_detail_move_ids': financial_details['source_move_ids'],
+        'expense_details': expense_details,
         "tax_surcharges": tax_surcharges.quantize(Q2),
         **{k: v.quantize(Q2) for k, v in surcharge_details.items()},
         "total_operating_expenses": total_operating_expenses.quantize(Q2),

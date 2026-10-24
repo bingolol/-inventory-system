@@ -8,7 +8,7 @@ export const getExportUrl = (type, format = 'excel', params = {}) => {
 /**
  * 通用导出下载（blob → 文件）
  */
-const downloadBlob = (blob, fallbackName, format, disposition) => {
+export const downloadBlob = (blob, fallbackName, format, disposition) => {
   let filename = fallbackName
   if (disposition) {
     const match = disposition.match(/filename\*=UTF-8''(.+)/i)
@@ -52,13 +52,26 @@ export const exportProductsBatch = async (productIds, format = 'excel') => {
   return true
 }
 
-export const exportCWBBXQYKJZZ = async (reportType, date) => {
-  const res = await api.get('/export/cwbb-xqykjzz', {
-    params: { report_type: reportType, date },
-    responseType: 'blob'
-  })
-  downloadBlob(res.data, `财务报表_${reportType}_${date}.xls`, 'excel', res.headers['content-disposition'])
-  return true
+const reportForm = (reportType, date, template, fingerprint) => {
+  const form = new FormData()
+  form.append('report_type', reportType)
+  form.append('date', date)
+  form.append('template', template)
+  if (fingerprint) form.append('expected_fingerprint', fingerprint)
+  return form
 }
 
-export default { getExportUrl, exportFile, exportProductsBatch, exportCWBBXQYKJZZ }
+export const previewCWBBTemplate = (reportType, date, template) => api.post('/export/cwbb-xqykjzz/preview', reportForm(reportType, date, template))
+
+export const exportCWBBXQYKJZZ = async (reportType, date, template, fingerprint) => {
+  try {
+    return await api.post('/export/cwbb-xqykjzz', reportForm(reportType, date, template, fingerprint), { responseType: 'blob' })
+  } catch (error) {
+    if (error.response?.data instanceof Blob) {
+      try { error.response.data = JSON.parse(await error.response.data.text()) } catch { /* 保留统一错误处理器的默认提示 */ }
+    }
+    throw error
+  }
+}
+
+export default { getExportUrl, exportFile, exportProductsBatch, exportCWBBXQYKJZZ, previewCWBBTemplate }

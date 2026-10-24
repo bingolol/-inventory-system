@@ -10,10 +10,12 @@ from utils import _d, Q2, end_of_day
 from lineage import reads, TIER_L1, TIER_L2, TIER_L4
 
 from ._snapshot import LedgerSnapshot
-from .opening_balances import get_latest_opening_balance
+from reports.engine import ReportEngine
+from reports.definitions.balance_sheet import BALANCE_SHEET
 from .cash_flow_classifier import (
     classify_bank_transaction,
     classify_cash_flow_transaction,
+    classify_confirmed_cash_flow,
     CF_LINE_MAP,
 )
 
@@ -44,23 +46,39 @@ def generate_cash_flow_statement(db: Session, account_id: int, start_date: str, 
 
     sn = LedgerSnapshot(db, account_id, period_start=start_dt, period_end=end_dt)
 
-    opening_balance = get_latest_opening_balance(db, account_id, start_date)
-    beginning_cash_balance = (_d(opening_balance.cash_balance_l1) + _d(opening_balance.bank_balance_l1)) if opening_balance else Decimal('0')
+    # 期初滚入期间开始前的业务；开始当天正式期初凭证仍属于期初余额。
+    engine = ReportEngine()
+    beginning = LedgerSnapshot(db, account_id, bs_cutoff=start_dt, opening_at=start_dt)
+    ending = LedgerSnapshot(db, account_id, bs_cutoff=end_dt)
+    beginning_cash_balance = _d(engine.execute(BALANCE_SHEET, beginning)['monetary_funds'])
+    independent_ending_cash = _d(engine.execute(BALANCE_SHEET, ending)['monetary_funds'])
 
     # 初始化 CF01~CF19 明细金额（收为正，付为负）
     cf_items = {code: Decimal("0") for code in CF_LINE_MAP.keys()}
+    classification_issues = []
+    sources = {code: [] for code in CF_LINE_MAP}
 
     # 手动录入的现金流水
     for tx in sn.cash_flow_transactions():
-        code = classify_cash_flow_transaction(tx)
+        code = classify_confirmed_cash_flow(sn, tx)
+        if code is None:
+            classification_issues.append({'source_type': 'cash_flow', 'source_id': tx.id, 'amount': str(tx.amount_l2)})
+            code = classify_cash_flow_transaction(tx)
         sign = Decimal("1") if tx.type == "inflow" else Decimal("-1")
         cf_items[code] += sign * _d(tx.amount_l2)
+        sources[code].append({'source_type': 'cash_flow', 'source_id': tx.id})
 
     # 从银行流水表读取数据
     for tx in sn.bank_transactions():
-        code = classify_bank_transaction(db, tx)
+        code = classify_bank_transaction(db, tx, confirmed_only=True)
+        if code is None and sn.source_account_codes('bank_entry', tx.id) == {'1002', '6603'}:
+            code = 'CF02' if tx.transaction_type == 'inflow' else 'CF06'
+        if code is None:
+            classification_issues.append({'source_type': 'bank_transaction', 'source_id': tx.id, 'amount': str(tx.amount_l2)})
+            code = classify_bank_transaction(db, tx)
         sign = Decimal("1") if tx.transaction_type == "inflow" else Decimal("-1")
         cf_items[code] += sign * _d(tx.amount_l2)
+        sources[code].append({'source_type': 'bank_transaction', 'source_id': tx.id})
 
     # 按大类汇总
     operating_inflows = cf_items.get("CF01", Decimal("0")) + cf_items.get("CF02", Decimal("0"))
@@ -104,5 +122,8 @@ def generate_cash_flow_statement(db: Session, account_id: int, start_date: str, 
         "net_cash_flow": net_cash_flow.quantize(Q2),
         "beginning_cash_balance": beginning_cash_balance.quantize(Q2),
         "ending_cash_balance": ending_cash_balance.quantize(Q2),
+        'cash_balance_diff': (ending_cash_balance - independent_ending_cash).quantize(Q2),
+        'classification_issues': classification_issues,
+        'detail_sources': sources,
         "cf_details": cf_details,
     }

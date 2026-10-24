@@ -1,5 +1,2 @@
 -r ../backend/requirements.txt
 pytest
-xlrd
-xlwt
-xlutils

@@ -1,0 +1,267 @@
+"""通过公开报表入口验证期间与分类明细。"""
+from helpers import make_headers, get_account_id
+from factories import api_create_product, api_create_supplier
+import pytest
+
+
+def headers():
+    return make_headers(operator='user', account_id=get_account_id())
+
+
+def test_month_first_day_expense_is_included_in_quarter_and_year_to_date(client):
+    for day, amount in [('2026-06-01', '40.00'), ('2026-07-01', '123.45')]:
+        response = client.post('/api/expenses', json={'category': '房租', 'amount': amount,
+            'expense_date': day, 'payment_method': 'company', 'payment_status': 'unpaid'}, headers=headers())
+        assert response.status_code == 200, response.text
+    response = client.get('/api/financial-reports/cwbb-xqykjzz',
+        params={'report_type': 'quarterly', 'date': '2026-09-30'}, headers=headers())
+    assert response.status_code == 200, response.text
+    report = response.json()
+    assert report['period_start'] == '2026-07-01'
+    assert report['period_end'] == '2026-09-30'
+    expense = next(row for row in report['income_statement'] if row['line_no'] == 14)
+    assert expense['period_amount'] == 123.45
+    assert expense['cumulative_amount'] == 163.45
+    profit = next(row for row in report['income_statement'] if row['line_no'] == 30)
+    assert profit['period_amount'] == -123.45
+    assert profit['cumulative_amount'] == -163.45
+
+
+def purchase_stock(client, name, purpose, amount):
+    product_id, _ = api_create_product(client, headers(), name=name)
+    supplier_id, _ = api_create_supplier(client, headers(), name=name + '供应商')
+    uploaded = client.post('/api/intakes/upload', files={'file': (name + '.pdf', b'%PDF-' + name.encode(), 'application/pdf')}, headers=headers())
+    assert uploaded.status_code == 200, uploaded.text
+    intake_id = uploaded.json()['id']
+    draft = client.patch(f'/api/intakes/{intake_id}', json={'invoice_no': name, 'direction': 'in', 'invoice_type': 'ordinary',
+        'counterparty_name': name + '供应商', 'issue_date': '2026-10-02', 'tax_rate': '0',
+        'amount_with_tax': amount, 'tax_amount': '0'}, headers=headers())
+    assert draft.status_code == 200, draft.text
+    base = f'/api/intakes/{intake_id}/business'
+    facts = client.patch(base + '/facts', json={'expected_revision': 0, 'changes': {
+        'business_kind': 'purchase', 'purpose': purpose, 'actual_date': '2026-09-28',
+        'delivery_completed': True, 'partner_id': supplier_id, 'amount_with_tax': amount, 'tax_amount': '0',
+        'input_tax_deducted': False, 'items': [{'product_id': product_id, 'quantity': 1, 'unit_price': amount, 'tax_rate': '0'}],
+        'settlement': 'unpaid'}}, headers=headers())
+    assert facts.status_code == 200, facts.text
+    preview = client.post(base + '/preview', headers=headers()).json()
+    assert preview['status'] == 'previewed', preview
+    result = client.post(base + '/execute', json={'preview_token': preview['preview_token']}, headers=headers())
+    assert result.status_code == 200, result.text
+    assert result.json()['status'] == 'executed', result.text
+
+
+def test_confirmed_inventory_classes_and_bank_interest_are_not_fixed_zero(client):
+    purchase_stock(client, '虚构维修材料', 'materials', '50.25')
+    purchase_stock(client, '虚构转售设备', 'resale', '120.75')
+    bank = client.post('/api/bank-accounts', json={'bank_name': '虚构银行', 'account_number': 'REPORT-DETAIL'}, headers=headers())
+    assert bank.status_code == 200, bank.text
+    for day, kind, amount in [('2026-04-21', 'interest_income', '1.00'), ('2026-09-21', 'interest_income', '4.34'), ('2026-09-21', 'bank_fee', '2.11')]:
+        entry = client.post('/api/bank/entry', json={'entry_type': kind, 'amount': amount, 'transaction_date': day}, headers=headers())
+        assert entry.status_code == 200, entry.text
+    response = client.get('/api/financial-reports/cwbb-xqykjzz', params={'report_type': 'quarterly', 'date': '2026-09-30'}, headers=headers())
+    assert response.status_code == 200, response.text
+    data = response.json()
+    assets = {row['line_no']: row for row in data['balance_sheet']}
+    assert assets[9]['end_amount'] == 171.00
+    assert assets[10]['end_amount'] == 50.25
+    assert assets[12]['end_amount'] == 120.75
+    assert assets[10]['end_sources']
+    assert assets[12]['end_sources']
+    assert assets[30]['end_amount'] == 174.23
+    assert assets[51]['end_amount'] == 3.23
+    assert assets[1]['start_amount'] == 0
+    assert data['precheck']['ready'] is True, data['precheck']
+    income = {row['line_no']: row for row in data['income_statement']}
+    assert income[18]['period_amount'] == -2.23
+    assert income[19]['period_amount'] == -4.34
+    assert income[19]['cumulative_amount'] == -5.34
+    assert income[19]['period_move_ids']
+
+
+def test_report_without_accounting_ledger_has_missing_values_not_zero(client):
+    account = client.post('/api/accounts', json={'name': '虚构待初始化公司', 'code': 'REPORT-NO-LEDGER'}, headers=headers())
+    assert account.status_code == 200, account.text
+    response = client.get('/api/financial-reports/cwbb-xqykjzz',
+        params={'report_type': 'quarterly', 'date': '2026-09-30'},
+        headers=make_headers(operator='user', account_id=account.json()['id']))
+    assert response.status_code == 200, response.text
+    data = response.json()
+    assert data['precheck']['ready'] is False
+    assert any(issue['code'] == 'ledger_missing' for issue in data['precheck']['issues'])
+    assert data['balance_sheet'][0]['end_amount'] is None
+    assert data['income_statement'][0]['period_amount'] is None
+
+
+def test_opening_inventory_without_breakdown_is_pending_instead_of_guessed_goods(client):
+    opening = client.post('/api/opening-balances', json={'date': '2026-01-01',
+        'inventory_value': '113.00', 'paid_in_capital': '113.00'}, headers=headers())
+    assert opening.status_code == 200, opening.text
+    response = client.get('/api/financial-reports/cwbb-xqykjzz',
+        params={'report_type': 'quarterly', 'date': '2026-09-30'}, headers=headers())
+    assert response.status_code == 200, response.text
+    data = response.json()
+    assets = {row['line_no']: row for row in data['balance_sheet']}
+    assert assets[9]['start_amount'] == 113.00
+    assert assets[9]['end_amount'] == 113.00
+    assert assets[12]['end_amount'] is None
+    assert assets[12]['end_status'] == 'pending'
+    assert data['precheck']['ready'] is False
+    assert any(issue['code'] == 'inventory_classification_missing' for issue in data['precheck']['issues'])
+
+
+def test_year_opening_includes_opening_journal_but_not_first_day_business_or_duplicate_retained_profit(client):
+    opening = client.post('/api/opening-balances', json={'date': '2026-01-01',
+        'bank_balance': '100.00', 'retained_earnings': '100.00'}, headers=headers())
+    assert opening.status_code == 200, opening.text
+    expense = client.post('/api/expenses', json={'category': '房租', 'amount': '12.34',
+        'expense_date': '2026-01-01', 'payment_method': 'company', 'payment_status': 'unpaid'}, headers=headers())
+    assert expense.status_code == 200, expense.text
+    report = client.get('/api/financial-reports/cwbb-xqykjzz',
+        params={'report_type': 'monthly', 'date': '2026-01-31'}, headers=headers())
+    assert report.status_code == 200, report.text
+    data = report.json()
+    assets = {row['line_no']: row for row in data['balance_sheet']}
+    assert assets[1]['start_amount'] == 100
+    assert assets[33]['start_amount'] == 0
+    assert assets[51]['start_amount'] == 100
+    assert assets[51]['end_amount'] == 87.66
+    assert data['precheck']['ready'] is True, data['precheck']
+
+
+def test_assistant_reads_same_report_and_pending_issues_as_software(client):
+    from mcp_server import tools
+    identity = tools.get_connection_context({})['identity']
+    tools.set_current_account({'account_id': get_account_id(), 'instance_id': identity['instance_id']})
+    args = {'report_type': 'quarterly', 'date': '2026-09-30'}
+    result = tools.TOOL_HANDLERS['get_financial_report'](args)
+    response = client.get('/api/financial-reports/cwbb-xqykjzz', params=args, headers=headers())
+    assert response.status_code == 200, response.text
+    assert result == response.json()
+
+
+def test_formal_borrowings_advances_and_reserves_are_not_overwritten_by_zero(client):
+    for code, amount in [('2001', '100.01'), ('2203', '20.02'), ('4001', '30.03'), ('4101', '40.04')]:
+        result = client.post('/api/cash-flows/transactions', json={'type': 'inflow', 'amount': amount,
+            'flow_category': 'financing', 'transaction_date': '2026-07-10', 'counter_account_code': code}, headers=headers())
+        assert result.status_code == 200, result.text
+    report = client.get('/api/financial-reports/cwbb-xqykjzz',
+        params={'report_type': 'quarterly', 'date': '2026-09-30'}, headers=headers()).json()
+    rows = {row['line_no']: row for row in report['balance_sheet']}
+    for line, amount in [(31, 100.01), (34, 20.02), (49, 30.03), (50, 40.04)]:
+        assert rows[line]['end_amount'] == amount
+        assert rows[line]['start_amount'] == 0
+    assert rows[30]['end_amount'] == rows[53]['end_amount'] == 190.10
+    cash = {row['line_no']: row for row in report['cash_flow_statement']}
+    assert cash[14]['period_amount'] == 100.01
+    assert cash[15]['period_amount'] == 70.07
+    assert cash[1]['period_amount'] == 20.02
+
+
+def test_unclassified_financial_expense_shows_pending_interest_instead_of_zero(client):
+    result = client.post('/api/cash-flows/transactions', json={'type': 'outflow', 'amount': '12.34',
+        'flow_category': 'operating', 'transaction_date': '2026-07-10', 'counter_account_code': '6603'}, headers=headers())
+    assert result.status_code == 200, result.text
+    response = client.get('/api/financial-reports/cwbb-xqykjzz',
+        params={'report_type': 'quarterly', 'date': '2026-09-30'}, headers=headers())
+    assert response.status_code == 200, response.text
+    report = response.json()
+    interest = next(row for row in report['income_statement'] if row['line_no'] == 19)
+    assert interest['period_amount'] is None
+    assert report['precheck']['ready'] is False
+    assert any(issue['code'] == 'financial_classification_missing' for issue in report['precheck']['issues'])
+
+
+@pytest.mark.parametrize('day', ['0001-01-01', '9999-12-31', '2026-02-30', '1790726400'])
+def test_invalid_or_unrepresentable_report_period_is_a_structured_input_error(client, day):
+    response = client.get('/api/financial-reports/cwbb-xqykjzz',
+        params={'report_type': 'quarterly', 'date': day}, headers=headers())
+    assert response.status_code == 422, response.text[:100]
+    assert response.json()['error']['code'] == 'REPORT_SELECTION_INVALID'
+
+
+def test_cash_flow_period_opening_rolls_forward_pre_period_activity(client):
+    bank = client.post('/api/bank-accounts', json={'bank_name': '虚构银行', 'account_number': 'CF-OPENING'}, headers=headers())
+    assert bank.status_code == 200, bank.text
+    assert client.post('/api/opening-balances', json={'date': '2026-01-01', 'bank_balance': '100.00',
+        'paid_in_capital': '100.00'}, headers=headers()).status_code == 200
+    assert client.post('/api/bank/entry', json={'entry_type': 'interest_income', 'amount': '50.00',
+        'transaction_date': '2026-06-21'}, headers=headers()).status_code == 200
+    report = client.get('/api/financial-reports/cwbb-xqykjzz', params={'report_type': 'quarterly',
+        'date': '2026-09-30'}, headers=headers()).json()
+    cash = {row['line_no']: row for row in report['cash_flow_statement']}
+    assert cash[21]['period_amount'] == cash[22]['period_amount'] == 150.00
+    assert cash[21]['cumulative_amount'] == 100.00
+    assert cash[22]['cumulative_amount'] == 150.00
+
+
+def test_company_fixed_asset_payment_is_investing_cash_flow(client):
+    from tests.integration.test_intake_business import complete_purchase
+    intake_id, _ = complete_purchase(client, '虚构公司设备.pdf')
+    bank = client.post('/api/bank-accounts', json={'bank_name': '虚构银行', 'account_number': 'ASSET-REPORT'}, headers=headers())
+    assert bank.status_code == 200, bank.text
+    assert client.post('/api/opening-balances', json={'date': '2026-01-01', 'bank_balance': '200.00',
+        'paid_in_capital': '200.00'}, headers=headers()).status_code == 200
+    base = f'/api/intakes/{intake_id}/business'
+    facts = client.patch(base + '/facts', json={'expected_revision': 1, 'changes': {
+        'business_kind': 'fixed_asset', 'purpose': 'self_use', 'asset_code': 'CF-ASSET', 'asset_name': '虚构设备',
+        'asset_start_date': '2026-10-01', 'useful_life': 36, 'salvage_rate': '0.05', 'settlement': 'company',
+        'bank_account_id': bank.json()['id']}}, headers=headers())
+    assert facts.status_code == 200, facts.text
+    preview = client.post(base + '/preview', headers=headers()).json()
+    assert preview['status'] == 'previewed', preview
+    result = client.post(base + '/execute', json={'preview_token': preview['preview_token']}, headers=headers())
+    assert result.status_code == 200, result.text
+    report = client.get('/api/financial-reports/cwbb-xqykjzz', params={'report_type': 'quarterly',
+        'date': '2026-09-30'}, headers=headers()).json()
+    cash = {row['line_no']: row for row in report['cash_flow_statement']}
+    assert cash[3]['period_amount'] == 0
+    assert cash[12]['period_amount'] == 113.00
+
+
+def test_non_operating_expense_without_detail_is_pending_not_fixed_zero(client):
+    result = client.post('/api/personal-advances', json={'advancer_name': '虚构垫付人', 'amount': '3.98',
+        'advance_date': '2026-07-10', 'debit_account_code': '6711', 'description': '尚缺正式明细分类'}, headers=headers())
+    assert result.status_code == 200, result.text
+    report = client.get('/api/financial-reports/cwbb-xqykjzz', params={'report_type': 'quarterly',
+        'date': '2026-09-30'}, headers=headers()).json()
+    rows = {row['line_no']: row for row in report['income_statement']}
+    assert rows[24]['period_amount'] == 3.98
+    assert rows[29]['period_amount'] is None
+    assert report['precheck']['ready'] is False
+
+
+def test_cash_refunds_keep_negative_sign_in_payment_and_receipt_rows(client):
+    for direction, code, amount in [('inflow', '1403', '20.00'), ('outflow', '6001', '5.00')]:
+        result = client.post('/api/cash-flows/transactions', json={'type': direction, 'amount': amount,
+            'flow_category': 'operating', 'transaction_date': '2026-07-10', 'counter_account_code': code}, headers=headers())
+        assert result.status_code == 200, result.text
+    report = client.get('/api/financial-reports/cwbb-xqykjzz', params={'report_type': 'quarterly',
+        'date': '2026-09-30'}, headers=headers()).json()
+    rows = {row['line_no']: row for row in report['cash_flow_statement']}
+    assert rows[1]['period_amount'] == -5.00
+    assert rows[3]['period_amount'] == -20.00
+    assert rows[7]['period_amount'] == rows[20]['period_amount'] == 15.00
+
+
+def test_explicit_expense_category_preserves_advertising_detail(client):
+    result = client.post('/api/expenses', json={'category': '广告费', 'functional_category': '销售费用', 'amount': '33.21',
+        'expense_date': '2026-07-10', 'payment_method': 'company', 'payment_status': 'unpaid'}, headers=headers())
+    assert result.status_code == 200, result.text
+    report = client.get('/api/financial-reports/cwbb-xqykjzz', params={'report_type': 'quarterly',
+        'date': '2026-09-30'}, headers=headers()).json()
+    rows = {row['line_no']: row for row in report['income_statement']}
+    assert rows[11]['period_amount'] == rows[13]['period_amount'] == 33.21
+    assert rows[12]['period_amount'] == 0
+
+
+def test_unclassified_administrative_advance_does_not_claim_detail_is_zero(client):
+    result = client.post('/api/personal-advances', json={'advancer_name': '虚构垫付人', 'amount': '50.00',
+        'advance_date': '2026-07-10', 'debit_account_code': '6601'}, headers=headers())
+    assert result.status_code == 200, result.text
+    report = client.get('/api/financial-reports/cwbb-xqykjzz', params={'report_type': 'quarterly',
+        'date': '2026-09-30'}, headers=headers()).json()
+    rows = {row['line_no']: row for row in report['income_statement']}
+    assert rows[14]['period_amount'] == 50.00
+    assert rows[16]['period_amount'] is None
+    assert report['precheck']['ready'] is False

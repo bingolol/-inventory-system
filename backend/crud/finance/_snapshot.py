@@ -66,6 +66,22 @@ class TraceItem:
 
 class LedgerSnapshot:
 
+    @property
+    def cutoff(self) -> datetime:
+        """本快照的资产负债截止日期。"""
+        return self._bs_cutoff
+
+    def as_of_filters(self, column) -> list:
+        """为旧业务来源生成相同的截止条件，年初排除当天日常业务。"""
+        if self._opening_at is not None:
+            return [column < self._opening_at]
+        return [column <= self._bs_cutoff] if self._bs_cutoff is not None else []
+
+    def source_account_codes(self, source_model: str, source_id: int) -> set[str]:
+        """返回当前账簿快照内原业务的正式科目，不从摘要推定分类。"""
+        return {code for code, rows in self._trace_rows_by_code.items()
+                if any(row.source_model == source_model and row.source_id == source_id for row in rows)}
+
     def __init__(
         self,
         db: Session,
@@ -73,12 +89,14 @@ class LedgerSnapshot:
         bs_cutoff: datetime = None,
         period_start: datetime = None,
         period_end: datetime = None,
+        opening_at: datetime = None,
     ):
         self._db = db
         self._account_id = account_id
         self._bs_cutoff = bs_cutoff
         self._period_start = period_start
         self._period_end = period_end
+        self._opening_at = opening_at
 
         acct = db.query(models.Account).filter(models.Account.id == account_id).first()
         if not acct:
@@ -141,6 +159,9 @@ class LedgerSnapshot:
         ).all()
 
         for code, sm, date_raw, debit_raw, credit_raw, aml_id, move_id, move_name, source_id in rows:
+            # 年初余额包含当日正式期初凭证，排除当日及之后的日常业务。
+            if self._opening_at and self._date_ge(date_raw, self._opening_at) and sm != 'opening_balance':
+                continue
             d = _d(debit_raw)
             c = _d(credit_raw)
             sm_norm = (sm or "").strip()
@@ -388,7 +409,8 @@ class LedgerSnapshot:
         if cutoff is not None:
             for m in moves:
                 biz_date = m.move_date_l1
-                if biz_date is not None and self._date_le(biz_date, cutoff):
+                if (biz_date is not None and self._date_le(biz_date, cutoff)
+                        and (self._opening_at is None or not self._date_ge(biz_date, self._opening_at))):
                     result.append(m)
         else:
             result = list(moves)

@@ -355,29 +355,8 @@ class ReportEngine:
         return output_tax_l1 - input_tax_l1, invoice_ids
 
     def _resolve_stock_moves(self, snapshot) -> tuple:
-        """库存流水聚合：按产品汇总，正库存余额 * 加权平均成本"""
-        from utils import _d as ud
-
-        moves = snapshot.stock_moves()
-        inv_agg = {}
-        move_ids = []
-        for m in moves:
-            pid = m.product_id
-            if pid not in inv_agg:
-                inv_agg[pid] = {"qty": Decimal("0"), "value": Decimal("0")}
-            qty = ud(m.quantity_l1)
-            cost = ud(m.total_cost_l2)
-            vd = abs(cost) * (Decimal("1") if qty > 0 else Decimal("-1"))
-            inv_agg[pid]["qty"] += qty
-            inv_agg[pid]["value"] += vd
-            move_ids.append(m.id)
-
-        value = Decimal("0")
-        for agg in inv_agg.values():
-            if agg["qty"] > 0:
-                value += agg["value"]
-
-        return value, move_ids
+        from reports.inventory import stock_value
+        return stock_value(snapshot)
 
     def _resolve_bank_txns(self, snapshot) -> tuple:
         txns = snapshot.bank_transactions()

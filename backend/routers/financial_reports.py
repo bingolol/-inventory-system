@@ -108,9 +108,7 @@ def get_cwbb_xqykjzz(
     db: Session = Depends(get_db)
 ):
     """小企业会计准则财务报表（会小企01/02/03表）模板数据聚合接口"""
-    if report_type not in ("monthly", "quarterly", "annual"):
-        from errors import BusinessError, ErrorCode
-        raise BusinessError(code=ErrorCode.VALIDATION_ERROR, message="report_type 必须是 monthly / quarterly / annual")
-
+    from schemas.financial_report import parse_report_selection
+    selection = parse_report_selection({'report_type': report_type, 'date': date})
     account = db.query(models.Account).filter(models.Account.id == account_id).first()
-    return crud.generate_cwbb_xqykjzz(db, account_id, report_type, date, account)
+    return crud.generate_cwbb_xqykjzz(db, account_id, selection.report_type, selection.date.isoformat(), account)

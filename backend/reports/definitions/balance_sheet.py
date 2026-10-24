@@ -2,10 +2,11 @@
 from reports.dsl import (
     Field, Part, Bucket, Check,
     LEDGER_BALANCE, LEDGER_CREDIT, LEDGER_PERIOD, LEDGER_COMPOSITE,
-    SUM_FIELDS, DualSource, STOCK_MOVES, OPENING, ESCAPE_HATCH,
+    SUM_FIELDS, DualSource, OPENING, ESCAPE_HATCH,
     INVOICE_TAX_NET,
     PositivePart, NegativePart, OpeningFallback, SubaccountFallback, Negate,
 )
+from reports.inventory import inventory_value
 
 
 # ── ESCAPE_HATCH: ending_cash 三级回退 ──
@@ -30,9 +31,11 @@ def _resolve_ending_cash(snapshot):
     ob_cash = _d(opening.cash_balance_l1) if opening else Decimal("0")
     total_payments = _d(db.query(sqlfunc.sum(models_mod.Payment.amount_l1)).filter(
         models_mod.Payment.account_id == aid,
+        *snapshot.as_of_filters(models_mod.Payment.payment_date_l1),
     ).scalar())
     total_receipts = _d(db.query(sqlfunc.sum(models_mod.Receipt.amount_l1)).filter(
         models_mod.Receipt.account_id == aid,
+        *snapshot.as_of_filters(models_mod.Receipt.receipt_date_l1),
     ).scalar())
     return ob_cash - total_payments + total_receipts, []
 
@@ -60,7 +63,8 @@ def _resolve_ending_bank(snapshot):
                     else_=-m.BankTransaction.amount_l2
                 )
             )
-        ).filter(m.BankTransaction.account_id == aid).scalar()
+        ).filter(m.BankTransaction.account_id == aid,
+                 *snapshot.as_of_filters(m.BankTransaction.transaction_date_l1)).scalar()
         bank_balance = ob_bank + _d(tx_net) if tx_net else ob_bank
         return bank_balance, []
 
@@ -104,9 +108,14 @@ BALANCE_SHEET = [
     ),
 
     Field("inventory", "存货",
-        source=STOCK_MOVES(),
+        source=ESCAPE_HATCH(inventory_value),
         transform=OpeningFallback("inventory_value_l1"),
     ),
+    # 存货其中项只展示分类，不重复加入资产合计。
+    Field("raw_materials", "原材料", source=LEDGER_BALANCE(["1403"])),
+    Field("work_in_progress", "在产品", source=LEDGER_BALANCE(["1402"])),
+    Field("inventory_goods", "库存商品", source=LEDGER_BALANCE(["1405"])),
+    Field("turnover_materials", "周转材料", source=LEDGER_BALANCE(["1411"])),
 
     Field("prepaid_tax", "预付税款",
         source=SUM_FIELDS(["_vat_net"]),
@@ -168,6 +177,8 @@ BALANCE_SHEET = [
     ),
 
     # ── 流动负债 ──
+    Field("short_term_borrowings", "短期借款", source=LEDGER_CREDIT(["2001"])),
+    Field("advance_receipts", "预收账款", source=LEDGER_CREDIT(["2203"])),
     # 内部字段：2202 贷方余额（正常应付），借方余额已重分类到 prepayments
     Field("_ap_credit_part", "应付账款贷方部分",
         source=LEDGER_CREDIT(["2202"]),
@@ -227,7 +238,7 @@ BALANCE_SHEET = [
 
     Field("total_current_liabilities", "流动负债合计",
         source=SUM_FIELDS(["accounts_payable", "salaries_payable",
-                           "tax_payable", "other_payable"]),
+                           "tax_payable", "other_payable", "short_term_borrowings", "advance_receipts"]),
     ),
 
     # ── 非流动负债 ──
@@ -244,6 +255,8 @@ BALANCE_SHEET = [
     ),
 
     # ── 所有者权益 ──
+    Field("capital_reserve", "资本公积", source=LEDGER_CREDIT(["4001"])),
+    Field("surplus_reserve", "盈余公积", source=LEDGER_CREDIT(["4101"])),
     Field("paid_in_capital", "实收资本",
         source=LEDGER_CREDIT(["3001"]),
     ),
@@ -292,7 +305,7 @@ BALANCE_SHEET = [
 
     Field("total_equity", "所有者权益合计",
         source=SUM_FIELDS(["paid_in_capital", "retained_earnings",
-                           "period_profit"]),
+                           "period_profit", "capital_reserve", "surplus_reserve"]),
     ),
 
     Field("total_liabilities_and_equity", "负债和所有者权益总计",

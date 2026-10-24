@@ -61,6 +61,12 @@ class ErrorCode(str, Enum):
     BALANCE_SHEET_UNBALANCED = "BALANCE_SHEET_UNBALANCED"
     INCOME_STATEMENT_INVALID = "INCOME_STATEMENT_INVALID"
     TAX_CHECK_PARAMETERS_INVALID = 'TAX_CHECK_PARAMETERS_INVALID'
+    REPORT_TEMPLATE_REQUIRED = 'REPORT_TEMPLATE_REQUIRED'
+    REPORT_SELECTION_INVALID = 'REPORT_SELECTION_INVALID'
+    REPORT_TEMPLATE_INVALID = 'REPORT_TEMPLATE_INVALID'
+    REPORT_PREVIEW_STALE = 'REPORT_PREVIEW_STALE'
+    REPORT_NOT_READY = 'REPORT_NOT_READY'
+    REPORT_EXPORT_VERIFICATION_FAILED = 'REPORT_EXPORT_VERIFICATION_FAILED'
     CASH_FLOW_STATEMENT_INVALID = "CASH_FLOW_STATEMENT_INVALID"
 
     # 商品 (5xxx)
@@ -205,6 +211,12 @@ ERROR_REGISTRY: dict[ErrorCode, tuple[int, ActionType, str, str]] = {
     ErrorCode.INTAKE_SETTLEMENT_INVALID: (422, ActionType.USER_INPUT, '收付款事实需要核对：{reason}', 'STOP_RETRYING. 保留已确认事实，核对收付款日期、金额及归属后重新预演。'),
     ErrorCode.INTAKE_PARAMETERS_INVALID: (422, ActionType.USER_INPUT, '业务确认参数不完整或格式有误，请按工具字段补充，不要猜测未知事实', 'STOP_RETRYING. 重新读取工具参数说明和事实版本。'),
     ErrorCode.TAX_CHECK_PARAMETERS_INVALID: (422, ActionType.USER_INPUT, '税务核对参数有误：月份请填有效的YYYY-MM，金额最多两位小数且不超过14位整数；未知金额不填，确认无金额填0，请勿添加未定义字段', 'STOP_RETRYING. 核对字段、月份与金额，不能用0猜测未知金额。'),
+    ErrorCode.REPORT_TEMPLATE_REQUIRED: (422, ActionType.USER_INPUT, '请在软件中选择税务局.xls模板并先做模板预检，不再从固定桌面目录取模板', 'STOP_RETRYING. 请选择模板并先预检。'),
+    ErrorCode.REPORT_SELECTION_INVALID: (422, ActionType.USER_INPUT, '报表类型请选择月报、季报或年报，日期请填有效的YYYY-MM-DD；请勿添加未定义参数', 'STOP_RETRYING. 核对report_type及date，不替换当前账本。'),
+    ErrorCode.REPORT_TEMPLATE_INVALID: (422, ActionType.USER_INPUT, '税务模板无法使用：{reason}', 'STOP_RETRYING. 请核对模板表名、行次、列标题、单位和独立表头。'),
+    ErrorCode.REPORT_PREVIEW_STALE: (409, ActionType.USER_INPUT, '报表或模板已经变化，请重新预检后导出', 'STOP_RETRYING. 重新读取报表并预检，不沿用旧指纹。'),
+    ErrorCode.REPORT_NOT_READY: (422, ActionType.USER_INPUT, '报表仍有待确认分类或不平衡问题，请先处理预检明细', 'STOP_RETRYING. 核对issues中的正式业务依据，不改费用凑平。'),
+    ErrorCode.REPORT_EXPORT_VERIFICATION_FAILED: (500, ActionType.CONTACT_ADMIN, '导出文件回读校验未通过，本次未交付文件，请核对模板或联系维护者', 'STOP_RETRYING. 保留模板和预检结果排查，不声称导出成功。'),
     ErrorCode.INTAKE_CONFIRMATION_REQUIRED: (422, ActionType.USER_INPUT, '此资料已进入业务事实确认，请先预演并核对，再从业务确认入口执行入账', 'STOP_RETRYING. 使用本资料当前预演标识，不得绕过确认。'),
     ErrorCode.INTAKE_CLASSIFICATION_CONFLICT: (422, ActionType.USER_INPUT, '产品已有其他存货分类的采购记录，请先核对或重分类，不能混作材料与转售商品', 'STOP_RETRYING. 保留草稿，禁止冲减错误存货科目。'),
     ErrorCode.SOURCE_PAYABLE_NOT_FOUND: (422, ActionType.USER_INPUT, '找不到当前账本原业务的应付凭证，不能清偿应付款，请核对原业务编号', 'STOP_RETRYING. 核对原业务及凭证，不得创建无来源的应付冲抵。'),

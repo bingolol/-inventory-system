@@ -18,7 +18,6 @@ from .cash_flow import (
     generate_cash_flow_statement,
 )
 from .cwbb_xqykjzz import generate_cwbb_xqykjzz
-from .cwbb_xqykjzz_export import export_cwbb_xqykjzz
 from .fixed_assets import (
     create_fixed_asset,
     get_fixed_asset,
@@ -45,8 +44,10 @@ from .tax_declarations import (
 )
 from .payments import (
     list_payments,
+    count_payments,
     get_payment,
     list_receipts,
+    count_receipts,
     get_receipt,
 )
 
@@ -63,7 +64,6 @@ __all__ = [
     "generate_cash_flow_statement",
     "list_cash_flow_transactions",
     "generate_cwbb_xqykjzz",
-    "export_cwbb_xqykjzz",
     # 固定资产
     "create_fixed_asset",
     "get_fixed_asset",
@@ -87,7 +87,9 @@ __all__ = [
     "declarations_by_period",
     # 收付款
     "list_payments",
+    "count_payments",
     "get_payment",
     "list_receipts",
+    "count_receipts",
     "get_receipt",
 ]

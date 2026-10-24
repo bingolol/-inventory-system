@@ -284,6 +284,19 @@ def execute_intake_business(arguments: dict) -> dict:
     return _business_command(arguments, ExecuteIntakeBusiness, ExecuteBusinessInput)
 
 
+def get_financial_report(arguments: dict) -> dict:
+    """读取与软件一致的分类报表及缺失项，不执行导出、报送或缴款。"""
+    import models
+    from crud.finance import generate_cwbb_xqykjzz
+    from schemas.financial_report import parse_report_selection
+    selection = parse_report_selection(arguments)
+
+    def read(db, account_id):
+        account = db.query(models.Account).filter(models.Account.id == account_id).first()
+        return generate_cwbb_xqykjzz(db, account_id, selection.report_type, selection.date.isoformat(), account)
+    return tool_dispatcher.run_readonly(read)
+
+
 def check_tax(arguments: dict) -> dict:
     """只读核对当前账本；与网页共用参数、来源、缺失项和差额。"""
     from engine_tax_check import TaxCheckEngine
@@ -3575,7 +3588,10 @@ def _business_tool_schema(schema=None):
 
 from schemas.intake_business import SaveFactsInput, ExecuteBusinessInput
 from schemas.tax_check import TaxCheckInput
+from schemas.financial_report import FinancialReportSelection
 TOOL_TEMPLATES += [
+    {'name': 'get_financial_report', 'description': '只读获取当前账本小企业准则报表，包括本期、累计、年初、期末及正式分类明细。precheck列出缺分类、不平衡及缺账簿，未知值为null，不能当0。导出、报送及缴款分别判断，不改费用凑平。',
+     'inputSchema': FinancialReportSelection.model_json_schema()},
     {'name': 'check_tax', 'description': '只读核对税务金额，返回八项系统金额、外部金额、差额、缺失原因和各自来源期间。展示及金额运算使用book_exact、declared_exact、diff_exact精确十进制文本；旧数值字段仅兼容。未知外部金额不填，确认无金额才填0。按每项期间核对，所得税费用不是累计所得税、预缴或应补税额。匹配不证明申报或缴款成功。',
      'inputSchema': TaxCheckInput.model_json_schema()},
     {'name': 'get_intake_business', 'description': '读取当前账本资料的已确认事实、版本和真正缺失项。只询问缺失信息；草稿和预演均不是已入账。',
@@ -3590,6 +3606,7 @@ TOOL_TEMPLATES += [
 
 # Tool 名 → 实现函数映射
 TOOL_HANDLERS = {
+    'get_financial_report': get_financial_report,
     'check_tax': check_tax,
     'get_intake_business': get_intake_business,
     'save_intake_business_facts': save_intake_business_facts,

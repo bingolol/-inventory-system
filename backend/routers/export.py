@@ -1,7 +1,8 @@
 import io
 import csv
 from urllib.parse import quote
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, Query, UploadFile, File, Form
+from typing import Literal
 from fastapi.responses import StreamingResponse
 from errors import BusinessError, ErrorCode, ActionType
 from sqlalchemy.orm import Session
@@ -256,12 +257,32 @@ def export_cwbb_xqykjzz(
     if report_type not in ("monthly", "quarterly", "annual"):
         raise BusinessError(code=ErrorCode.VALIDATION_ERROR, message="report_type 必须是 monthly / quarterly / annual")
 
+    raise BusinessError(code=ErrorCode.REPORT_TEMPLATE_REQUIRED)
+
+
+@router.post('/cwbb-xqykjzz/preview')
+async def preview_selected_template(
+    template: UploadFile = File(...), report_type: Literal['monthly', 'quarterly', 'annual'] = Form(...),
+    date: str = Form(...), account_id: int = Depends(get_account_id), db: Session = Depends(get_db),
+):
+    from services.report_template import preview_template
+    content = await template.read(5 * 1024 * 1024 + 1)
     account = db.query(models.Account).filter(models.Account.id == account_id).first()
-    xls_bytes = crud.export_cwbb_xqykjzz(db, account_id, report_type, date, account)
-    filename = f"财务报表_{report_type}_{date}"
-    encoded = quote(f"{filename}.xls", safe='')
-    return StreamingResponse(
-        io.BytesIO(xls_bytes),
-        media_type="application/vnd.ms-excel",
-        headers={"Content-Disposition": f"attachment; filename*=UTF-8''{encoded}"}
-    )
+    report = crud.generate_cwbb_xqykjzz(db, account_id, report_type, date, account)
+    return preview_template(content, template.filename, report)
+
+
+@router.post('/cwbb-xqykjzz')
+async def export_selected_template(
+    template: UploadFile = File(...), report_type: Literal['monthly', 'quarterly', 'annual'] = Form(...),
+    date: str = Form(...), expected_fingerprint: str = Form(...),
+    account_id: int = Depends(get_account_id), db: Session = Depends(get_db),
+):
+    from services.report_template import export_template
+    content = await template.read(5 * 1024 * 1024 + 1)
+    account = db.query(models.Account).filter(models.Account.id == account_id).first()
+    report = crud.generate_cwbb_xqykjzz(db, account_id, report_type, date, account)
+    result = export_template(content, template.filename, report, expected_fingerprint)
+    filename = quote(f'财务报表_{report_type}_{date}.xls', safe='')
+    return StreamingResponse(io.BytesIO(result), media_type='application/vnd.ms-excel',
+        headers={'Content-Disposition': f"attachment; filename*=UTF-8''{filename}"})

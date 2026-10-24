@@ -56,16 +56,16 @@
           <tr>
             <th class="tt-col-item">项目</th>
             <th class="tt-col-line">行次</th>
-            <th class="tt-col-amt">本期金额</th>
-            <th class="tt-col-amt">本年累计金额</th>
+            <th class="tt-col-amt">{{ data?.report_type === 'annual' ? '本年累计金额' : '本期金额' }}</th>
+            <th class="tt-col-amt">{{ data?.report_type === 'annual' ? '上年金额' : '本年累计金额' }}</th>
           </tr>
         </thead>
         <tbody>
           <tr v-for="item in items" :key="item.line_no" :class="singleRowClass(item)">
             <td :class="['tt-left', indentClass(item.name)]">{{ item.name }}</td>
             <td class="tt-center">{{ item.line_no }}</td>
-            <td class="tt-right">{{ fmt(item.period_amount) }}</td>
-            <td class="tt-right">{{ fmt(item.cumulative_amount) }}</td>
+            <td class="tt-right">{{ fmt(data?.report_type === 'annual' ? item.cumulative_amount : item.period_amount) }}</td>
+            <td class="tt-right">{{ fmt(data?.report_type === 'annual' ? item.prior_amount : item.cumulative_amount) }}</td>
           </tr>
         </tbody>
       </table>
@@ -124,7 +124,8 @@ function wrap(item) {
 }
 
 function fmt(v) {
-  if (v === '' || v === null || v === undefined) return ''
+  if (v === null) return '待确认'
+  if (v === '' || v === undefined) return ''
   const n = Number(v)
   if (Number.isNaN(n)) return v
   return formatMoney(n)

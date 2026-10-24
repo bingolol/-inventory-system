@@ -40,7 +40,7 @@ def _is_reversal_tx(tx):
     return getattr(tx, "is_reversed", False) or "冲红" in desc or "reverse" in desc
 
 
-def classify_bank_transaction(db: Session, tx) -> str:
+def classify_bank_transaction(db: Session, tx, *, confirmed_only: bool = False) -> str | None:
     """根据 BankTransaction 的关联实体和描述返回 CF 项目代码"""
     # 若已手工指定，直接复用
     if tx.cash_flow_item_code_l2:
@@ -59,6 +59,8 @@ def classify_bank_transaction(db: Session, tx) -> str:
             models.Payment.account_id == tx.account_id,
         ).first()
         if payment:
+            if payment.related_entity_type in ('fixed_asset', 'intangible_asset'):
+                return 'CF12'
             ptype = payment.payment_type
             if ptype == "purchase":
                 return "CF03"
@@ -86,6 +88,9 @@ def classify_bank_transaction(db: Session, tx) -> str:
     if related_type in ("personal_advance", "personal_advance_repayment"):
         # 个人垫付/还款属于经营活动其他
         return "CF02" if is_inflow else "CF06"
+
+    if confirmed_only:
+        return None
 
     category = tx.flow_category_l2
     if category == FlowCategory.INVESTING:
@@ -139,3 +144,23 @@ def classify_cash_flow_transaction(tx) -> str:
         if "采购" in desc or "货款" in desc:
             return "CF03"
         return "CF06"
+
+
+def classify_confirmed_cash_flow(snapshot, tx) -> str | None:
+    """按手工现金流水已入账的对方科目分类，缺细分时不按摘要猜测。"""
+    if tx.cash_flow_item_code_l2:
+        return tx.cash_flow_item_code_l2
+    codes = snapshot.source_account_codes('cash_flow', tx.id) - {'1001', '1002'}
+    mapping = {
+        'inflow': {'6001': 'CF01', '6051': 'CF01', '1122': 'CF01', '2203': 'CF01',
+                   '2001': 'CF14', '2501': 'CF14', '3001': 'CF15', '4001': 'CF15', '4101': 'CF15',
+                   '1601': 'CF10', '1701': 'CF10', '1403': 'CF03', '1405': 'CF03', '2202': 'CF03'},
+        'outflow': {'1403': 'CF03', '1405': 'CF03', '2202': 'CF03', '2211': 'CF04',
+                    '6601': 'CF06', '6602': 'CF06', '6701': 'CF06', '6711': 'CF06',
+                    '1601': 'CF12', '1701': 'CF12', '2001': 'CF16', '2501': 'CF16',
+                    '6001': 'CF01', '6051': 'CF01', '1122': 'CF01', '2203': 'CF01'},
+    }[tx.type]
+    matches = {mapping[code] for code in codes if code in mapping}
+    if tx.type == 'outflow' and any(code.startswith('2221') for code in codes):
+        matches.add('CF05')
+    return matches.pop() if len(matches) == 1 else None

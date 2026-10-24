@@ -1,0 +1,150 @@
+"""通过上传、预检和下载入口核对用户选择的税务模板，不读取真实本地资料。"""
+from io import BytesIO
+import xlrd
+import pytest
+from xlutils.copy import copy
+
+from helpers import make_headers, get_account_id
+from tests.fixtures.report_xls_template import build_template
+
+
+def headers():
+    return make_headers(operator='user', account_id=get_account_id())
+
+
+def test_selected_template_preview_and_export_preserve_columns_negative_amounts_and_styles(client):
+    expense = client.post('/api/expenses', json={'category': '房租', 'amount': '123.45',
+        'expense_date': '2026-07-01', 'payment_method': 'company', 'payment_status': 'unpaid'}, headers=headers())
+    assert expense.status_code == 200, expense.text
+    template = build_template()
+    form = {'report_type': 'quarterly', 'date': '2026-09-30'}
+    preview = client.post('/api/export/cwbb-xqykjzz/preview', data=form,
+        files={'template': ('自选月季报.xls', template, 'application/vnd.ms-excel')}, headers=headers())
+    assert preview.status_code == 200, preview.text
+    data = preview.json()
+    assert data['ready'] is True, data
+    assert data['fingerprint']
+    assert data['template']['filename'] == '自选月季报.xls'
+    assert data['report']['period_start'] == '2026-07-01'
+    exported = client.post('/api/export/cwbb-xqykjzz', data={**form, 'expected_fingerprint': data['fingerprint']},
+        files={'template': ('自选月季报.xls', template, 'application/vnd.ms-excel')}, headers=headers())
+    assert exported.status_code == 200, exported.text
+    workbook = xlrd.open_workbook(file_contents=exported.content, formatting_info=True)
+    income = workbook.sheet_by_name('利润表')
+    assert income.cell_value(8 + 14 - 1, 4) == 123.45
+    assert income.cell_value(8 + 30 - 1, 4) == -123.45
+    assert income.cell_value(8 + 30 - 1, 6) == -123.45
+    assert income.cell_value(8 + 30 - 1, 2) == 30
+    assert income.cell_value(3, 2) == '2026-07-01'
+    assert income.cell_value(4, 2) == '2026-09-30'
+    xf = workbook.xf_list[income.cell_xf_index(8 + 30 - 1, 4)]
+    assert workbook.format_map[xf.format_key].format_str == '#,##0.00;[Red]-#,##0.00'
+
+
+def test_preview_fingerprint_cannot_be_reused_in_identical_other_account(client):
+    opening_data = {'date': '2026-01-01', 'bank_balance': '1.00', 'paid_in_capital': '1.00'}
+    assert client.post('/api/opening-balances', json=opening_data, headers=headers()).status_code == 200
+    template = build_template()
+    form = {'report_type': 'quarterly', 'date': '2026-09-30'}
+    preview = client.post('/api/export/cwbb-xqykjzz/preview', data=form,
+        files={'template': ('模板.xls', template)}, headers=headers())
+    assert preview.status_code == 200, preview.text
+    other = client.post('/api/accounts', json={'name': preview.json()['report']['taxpayer_name'], 'code': 'REPORT-PREVIEW-OTHER'}, headers=headers())
+    assert other.status_code == 200, other.text
+    other_headers = make_headers(operator='user', account_id=other.json()['id'])
+    assert client.post('/api/opening-balances', json=opening_data, headers=other_headers).status_code == 200
+    exported = client.post('/api/export/cwbb-xqykjzz', data={**form, 'expected_fingerprint': preview.json()['fingerprint']},
+        files={'template': ('模板.xls', template)}, headers=other_headers)
+    assert exported.status_code == 409, exported.text[:100]
+    assert exported.json()['error']['code'] == 'REPORT_PREVIEW_STALE'
+
+
+def replace_cell(content, sheet_name, row, col, value):
+    book = xlrd.open_workbook(file_contents=content, formatting_info=True)
+    workbook = copy(book)
+    workbook.get_sheet(book.sheet_names().index(sheet_name)).write(row, col, value)
+    output = BytesIO()
+    workbook.save(output)
+    return output.getvalue()
+
+
+@pytest.mark.parametrize('sheet_name,row,col,value', [
+    ('资产负债表', 0, 8, '金额单位：千元'),
+    ('利润表', 6, 4, '上年金额'),
+    ('利润表', 9, 2, 1),
+    ('利润表', 4, 0, '未知日期表头'),
+])
+def test_ambiguous_or_wrong_unit_template_is_rejected_with_reason(client, sheet_name, row, col, value):
+    template = replace_cell(build_template(), sheet_name, row, col, value)
+    response = client.post('/api/export/cwbb-xqykjzz/preview', data={'report_type': 'quarterly', 'date': '2026-09-30'},
+        files={'template': ('不匹配模板.xls', template)}, headers=headers())
+    assert response.status_code == 422, response.text[:100]
+    assert response.json()['error']['code'] == 'REPORT_TEMPLATE_INVALID'
+    assert response.json()['error']['data']['reason']
+
+
+def test_annual_columns_use_current_and_prior_year_values(client):
+    for day, amount in [('2025-06-12', '70.00'), ('2026-07-12', '123.45')]:
+        expense = client.post('/api/expenses', json={'category': '房租', 'amount': amount,
+            'expense_date': day, 'payment_method': 'company', 'payment_status': 'unpaid'}, headers=headers())
+        assert expense.status_code == 200, expense.text
+    template = build_template(annual=True)
+    form = {'report_type': 'annual', 'date': '2026-12-31'}
+    preview = client.post('/api/export/cwbb-xqykjzz/preview', data=form, files={'template': ('年报.xls', template)}, headers=headers())
+    assert preview.status_code == 200, preview.text
+    response = client.post('/api/export/cwbb-xqykjzz', data={**form, 'expected_fingerprint': preview.json()['fingerprint']},
+        files={'template': ('年报.xls', template)}, headers=headers())
+    assert response.status_code == 200, response.text[:100]
+    sheet = xlrd.open_workbook(file_contents=response.content).sheet_by_name('利润表')
+    assert sheet.cell_value(8 + 30 - 1, 4) == -123.45
+    assert sheet.cell_value(8 + 30 - 1, 6) == -70.00
+
+
+@pytest.mark.parametrize('changed', ['report', 'template', 'period'])
+def test_report_template_or_period_change_requires_new_preview(client, changed):
+    template = build_template()
+    form = {'report_type': 'quarterly', 'date': '2026-09-30'}
+    preview = client.post('/api/export/cwbb-xqykjzz/preview', data=form, files={'template': ('模板.xls', template)}, headers=headers())
+    assert preview.status_code == 200, preview.text
+    if changed == 'report':
+        expense = client.post('/api/expenses', json={'category': '房租', 'amount': '12.34',
+            'expense_date': '2026-09-12', 'payment_method': 'company', 'payment_status': 'unpaid'}, headers=headers())
+        assert expense.status_code == 200, expense.text
+    elif changed == 'template':
+        template = replace_cell(template, '资产负债表', 0, 0, '资产负债表（已修订）')
+    else:
+        form['date'] = '2026-06-30'
+    response = client.post('/api/export/cwbb-xqykjzz', data={**form, 'expected_fingerprint': preview.json()['fingerprint']},
+        files={'template': ('模板.xls', template)}, headers=headers())
+    assert response.status_code == 409, response.text[:100]
+    assert response.json()['error']['code'] == 'REPORT_PREVIEW_STALE'
+
+
+def test_pending_classification_cannot_be_exported_as_zero(client):
+    opening = client.post('/api/opening-balances', json={'date': '2026-01-01', 'inventory_value': '113.00', 'paid_in_capital': '113.00'}, headers=headers())
+    assert opening.status_code == 200, opening.text
+    template = build_template()
+    form = {'report_type': 'quarterly', 'date': '2026-09-30'}
+    preview = client.post('/api/export/cwbb-xqykjzz/preview', data=form, files={'template': ('模板.xls', template)}, headers=headers())
+    assert preview.status_code == 200, preview.text
+    assert preview.json()['ready'] is False
+    response = client.post('/api/export/cwbb-xqykjzz', data={**form, 'expected_fingerprint': preview.json()['fingerprint']},
+        files={'template': ('模板.xls', template)}, headers=headers())
+    assert response.status_code == 422, response.text[:100]
+    assert response.json()['error']['code'] == 'REPORT_NOT_READY'
+
+
+@pytest.mark.parametrize('report_type', ['monthly', 'quarterly', 'annual'])
+def test_no_template_prompts_user_to_select_instead_of_using_fixed_directory(client, report_type):
+    response = client.get('/api/export/cwbb-xqykjzz', params={'report_type': report_type, 'date': '2026-09-30'}, headers=headers())
+    assert response.status_code == 422, response.text
+    assert response.json()['error']['code'] == 'REPORT_TEMPLATE_REQUIRED'
+    assert '选择' in response.json()['error']['message']
+
+
+@pytest.mark.parametrize('day', ['0001-01-01', '9999-12-31', '2026-02-30', '1790726400'])
+def test_template_preview_uses_same_calendar_validation_as_report_and_assistant(client, day):
+    response = client.post('/api/export/cwbb-xqykjzz/preview', data={'report_type': 'quarterly', 'date': day},
+        files={'template': ('模板.xls', build_template())}, headers=headers())
+    assert response.status_code == 422, response.text[:100]
+    assert response.json()['error']['code'] == 'REPORT_SELECTION_INVALID'
