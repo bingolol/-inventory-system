@@ -3,42 +3,33 @@ import { useAccountStore } from '../stores/account'
 import { useAuthStore } from '../stores/auth'
 import { handleError } from '../utils/errorHandler'
 import { verifyConnection } from './instanceConnection'
-
 const API_BASE_URL = import.meta.env.VITE_API_BASE_URL || ''
 const baseURL = import.meta.env.VITE_API_BASE_URL
   ? `${import.meta.env.VITE_API_BASE_URL}/api`
   : '/api'
-
 const api = axios.create({
   baseURL,
   timeout: 10000
 })
-
-export { API_BASE_URL, baseURL, handleError }
-
+export { baseURL, handleError }
 export const resolveImageUrl = (url) => {
   if (!url) return ''
   if (url.startsWith('http')) return url
   return `${API_BASE_URL}${url}`
 }
-
 let _isRefreshing = false
 let _pendingRequests = []
-
 function _onRefreshed(token) {
   _pendingRequests.forEach(({ resolve }) => resolve(token))
   _pendingRequests = []
 }
-
 function _onRefreshFailed(err) {
   _pendingRequests.forEach(({ reject }) => reject(err))
   _pendingRequests = []
 }
-
 function _addPendingRequest(resolve, reject) {
   _pendingRequests.push({ resolve, reject })
 }
-
 api.interceptors.request.use(async config => {
   const accountStore = useAccountStore()
   config._boundAccountId ??= accountStore.currentAccountId
@@ -67,11 +58,9 @@ api.interceptors.request.use(async config => {
     delete config.headers['X-Operator']
     return config
   }
-
   const method = config.method?.toUpperCase() || 'GET'
   const PUBLIC_ENDPOINTS = ['GET /accounts', 'POST /accounts', 'GET /health']
   const isPublic = config.url?.startsWith('/auth/') || PUBLIC_ENDPOINTS.includes(`${method} ${config.url}`)
-
   if (!isPublic) {
     if (accountStore.currentAccountId !== requestAccountId) {
       return Promise.reject({ response: { data: { error: {
@@ -79,25 +68,21 @@ api.interceptors.request.use(async config => {
       } } } })
     }
     const accountId = requestAccountId
-
     if (!accountId) {
       console.warn('[API] 无有效账本ID，跳过请求:', config.url)
       return Promise.reject({ response: { data: { error: { code: 'NO_ACCOUNT', message: '请先选择账本', action: 'none' } } } })
     }
-
     config.headers['X-Account-ID'] = accountId
     if (config.method !== 'get' && config.method !== 'head') {
       config.headers['X-Operator'] = 'user'
     }
   }
-
   const token = localStorage.getItem('auth_access_token')
   if (token) {
     config.headers['Authorization'] = `Bearer ${token}`
   }
   return config
 })
-
 api.interceptors.response.use(
   res => {
     if (res.status === 202 && res.data?._pending_confirm === undefined && res.data?.confirm_token) {
@@ -114,7 +99,6 @@ api.interceptors.response.use(
   },
   async err => {
     const originalRequest = err.config
-
     // 401 自动刷新 token（跳过认证相关请求自身）
     if (err.response?.status === 401
       && !originalRequest._retry
@@ -131,30 +115,24 @@ api.interceptors.response.use(
           }, () => reject(err))
         })
       }
-
       originalRequest._retry = true
       _isRefreshing = true
-
       const authStore = useAuthStore()
       const refreshToken = authStore.refreshToken
-
       if (!refreshToken) {
         _isRefreshing = false
         authStore.logout()
         window.location.href = '/login'
         return Promise.reject(err)
       }
-
       try {
         const data = await api.post('/auth/refresh', { refresh_token: refreshToken }, { _skipAuth: true })
         const newToken = data.access_token
         authStore.accessToken = newToken
         authStore.expiresAt = Date.now() + (data.expires_in || 7200) * 1000
         authStore._persist()
-
         _onRefreshed(newToken)
         _isRefreshing = false
-
         originalRequest.headers['Authorization'] = `Bearer ${newToken}`
         return api(originalRequest)
       } catch (refreshErr) {
@@ -165,7 +143,6 @@ api.interceptors.response.use(
         return Promise.reject(refreshErr)
       }
     }
-
     const errData = err.response?.data
     if (errData?.error) {
       console.error(`[API Error] ${errData.error.code}: ${errData.error.message}`, errData.error)
@@ -180,5 +157,4 @@ api.interceptors.response.use(
     return Promise.reject(err)
   }
 )
-
 export default api

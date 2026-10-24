@@ -1,5 +1,5 @@
 from decimal import Decimal
-from datetime import datetime, date
+from datetime import datetime
 from typing import Optional, Type, Any
 from sqlalchemy.orm import Session
 from sqlalchemy import ColumnElement
@@ -25,16 +25,6 @@ _d = to_decimal  # 历史别名，新代码请用 to_decimal
 def end_of_day(dt: datetime) -> datetime:
     """返回当日 23:59:59，用于截止时间查询"""
     return dt.replace(hour=23, minute=59, second=59, microsecond=0)
-
-
-def get_quarter_date_range(year: int, quarter: int) -> tuple:
-    """返回季度起止日期（半开区间 [start, end)）"""
-    start = datetime(year, (quarter - 1) * 3 + 1, 1)
-    if quarter == 4:
-        end = datetime(year + 1, 1, 1)
-    else:
-        end = datetime(year, quarter * 3 + 1, 1)
-    return start, end
 
 
 # ── 实体查询 ──
@@ -86,36 +76,11 @@ def get_or_404(db: Session, model: Type, id: int, account_id: int,
 # ── 日期操作 ──
 
 DATE_FMT = "%Y-%m-%d"
-DATETIME_END_FMT = "%Y-%m-%d %H:%M:%S"
 
 
 def parse_date(s: str) -> datetime:
     """解析 'YYYY-MM-DD' → datetime"""
     return datetime.strptime(s, DATE_FMT)
-
-
-def parse_date_end(s: str) -> datetime:
-    """解析 'YYYY-MM-DD' → 当日 23:59:59 用于范围查询"""
-    return datetime.strptime(s + " 23:59:59", DATETIME_END_FMT)
-
-
-def fmt_date(d: Optional[date]) -> Optional[str]:
-    """date/datetime → ISO date 字符串，None 返回 None"""
-    if d is None:
-        return None
-    if isinstance(d, datetime):
-        return d.date().isoformat()
-    return d.isoformat()
-
-
-def fmt_datetime(dt: Optional[datetime]) -> Optional[str]:
-    """datetime → ISO 字符串，None 返回 None"""
-    return dt.isoformat() if dt else None
-
-
-def parse_date_to_date(s: str) -> date:
-    """解析 'YYYY-MM-DD' → date 对象"""
-    return datetime.strptime(s, DATE_FMT).date()
 
 
 
