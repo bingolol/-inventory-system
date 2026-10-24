@@ -40,7 +40,7 @@ jobs:
       - name: 验证网页连接与请求目标
         working-directory: frontend
         run: npm test -- tests/unit/instanceConnection.test.js
-      - name: 验证本机发票提取及人工核对入口
-        run: python -m pytest tests/integration/test_intake_extraction.py tests/integration/test_intake_inbox.py tests/integration/test_intake_business.py -q --maxfail=1
+      - name: 验证提取、业务确认及既有凭证模板兼容
+        run: python -m pytest tests/integration/test_intake_extraction.py tests/integration/test_intake_inbox.py tests/integration/test_intake_business.py tests/integration/test_engine_journal.py -q --maxfail=1
       - name: 验证批量资料提取网页流程
         run: python scripts/run_isolated_browser_tests.py intake-extraction.spec.js intake.spec.js intake-business.spec.js
