@@ -154,7 +154,6 @@ const handleTaxCheck = async () => {
 <style scoped>
 .tax-report-container { padding: 0; }
 .check-group-fields { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 0 16px; }
-.tax-check-form :deep(.fg) { border-left-width: 1px; }
 .tax-check-form :deep(.el-date-editor) { width: 100%; }
 .check-help { color: var(--el-text-color-regular); line-height: 1.6; margin: 0 0 12px; }
 .check-summary { font-weight: 600; }
