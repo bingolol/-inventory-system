@@ -430,7 +430,7 @@ def test_update_invoice_amount_syncs_asset(client):
     asset_id = cr_data["fixed_asset"]["id"]
 
     update_resp = client.put(f"/api/fixed-assets/{asset_id}/with-invoice", json={
-        "original_value": 22600
+        "original_value": 22600, "tax_amount": 2600
     }, headers={"X-Account-ID": "1"})
     assert update_resp.status_code == 200
 
@@ -546,7 +546,7 @@ def test_update_asset_syncs_invoice_amount(client):
     asset_id = cr_data["fixed_asset"]["id"]
 
     update_resp = client.put(f"/api/fixed-assets/{asset_id}/with-invoice", json={
-        "original_value": 22600
+        "original_value": 22600, "tax_amount": 2600
     }, headers={"X-Account-ID": "1"})
     assert update_resp.status_code == 200
 

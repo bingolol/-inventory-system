@@ -11,7 +11,8 @@ from crud.intake_business import get_business, require_intake
 from errors import BusinessError, ErrorCode
 from models import IntakeBusiness
 from schemas.intake_business import BusinessFacts
-from services.intake_business import fingerprint, run_business
+from services.intake_business import fingerprint
+from commands.intake_business_execution import run_business
 
 
 @dataclass

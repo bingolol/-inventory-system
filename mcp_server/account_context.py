@@ -60,8 +60,7 @@ def set_current_account_id(account_id: int, instance_id: str) -> None:
         raise InstanceMismatchError("助手目标实例不匹配，请先读取连接信息并核对软件显示的实例。")
     if type(account_id) is not int or not any(item["id"] == account_id for item in context["accounts"]):
         raise BusinessError(
-            code=ErrorCode.ORDER_NOT_FOUND,
-            message="目标账本不存在，请从连接信息中明确选择账本。",
+            code=ErrorCode.ACCOUNT_NOT_FOUND,
             data={"account_id": account_id, "available_accounts": context["accounts"]},
         )
     with _lock:

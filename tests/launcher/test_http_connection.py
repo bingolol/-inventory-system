@@ -23,6 +23,10 @@ response = client.post('/api/products', json={}, headers={
 })
 assert response.status_code == 409, response.text
 assert response.json()['error']['code'] == 'INSTANCE_MISMATCH'
+error = response.json()['error']
+assert set(error) == {'code', 'message', 'action', 'action_data', 'data', 'ai_instruction'}
+assert error['action'] == 'user_select'
+assert error['ai_instruction']
 assert identity['protocol_version'] == 1
 """],
                 cwd=Path(__file__).resolve().parents[2],

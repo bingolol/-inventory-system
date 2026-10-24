@@ -12,7 +12,7 @@ import models
 from commands.base import Command, CommandHandler, register
 from crud.base import log_op
 from enums import IntakeSource, IntakeStatus
-from errors import BusinessError, ErrorCode
+from errors import BusinessError, ErrorCode, invoice_input_error
 from schemas.intake import REQUIRED_POSTING_FIELDS
 from utils import Q2, to_decimal
 from utils.price import without_tax_from
@@ -74,11 +74,8 @@ def _sync_amount_without_tax(intake: models.InvoiceIntake) -> None:
         return
     amount_without_tax = without_tax_from(to_decimal(intake.amount_with_tax), to_decimal(intake.tax_amount)).quantize(Q2)
     if amount_without_tax < 0:
-        raise BusinessError(
-            code=ErrorCode.VALIDATION_ERROR,
-            message="税额不能大于价税合计",
-            data={"amount_with_tax": str(intake.amount_with_tax), "tax_amount": str(intake.tax_amount)},
-        )
+        raise invoice_input_error('tax_amount', '税额不能大于价税合计',
+                                  amount_with_tax=str(intake.amount_with_tax), tax_amount=str(intake.tax_amount))
     intake.amount_without_tax = amount_without_tax
 
 
@@ -183,15 +180,9 @@ def _apply_changes(intake: models.InvoiceIntake, changes: dict) -> None:
             setattr(intake, name, None if value in (None, "") else to_decimal(value))
 
     if intake.direction not in (None, *_VALID_DIRECTIONS):
-        raise BusinessError(
-            code=ErrorCode.VALIDATION_ERROR,
-            message=f"发票方向只能为 in 或 out，收到: {intake.direction}",
-        )
+        raise invoice_input_error('direction', '请选择进项或销项', value=intake.direction)
     if intake.invoice_type not in (None, *_VALID_INVOICE_TYPES):
-        raise BusinessError(
-            code=ErrorCode.VALIDATION_ERROR,
-            message=f"发票类型只能为 ordinary 或 special，收到: {intake.invoice_type}",
-        )
+        raise invoice_input_error('invoice_type', '请选择普通发票或专用发票', value=intake.invoice_type)
 
 
 def missing_posting_fields(intake: models.InvoiceIntake) -> List[str]:
@@ -239,10 +230,7 @@ class CreateInvoiceIntake(Command):
 class CreateInvoiceIntakeHandler(CommandHandler):
     def handle(self, cmd: CreateInvoiceIntake, db: Any) -> models.InvoiceIntake:
         if cmd.source not in (IntakeSource.UPLOAD, IntakeSource.ASSISTANT, IntakeSource.MANUAL):
-            raise BusinessError(
-                code=ErrorCode.VALIDATION_ERROR,
-                message=f"未知收件来源: {cmd.source}",
-            )
+            raise invoice_input_error('source', '未知收件来源', value=cmd.source)
 
         # 同一票号再次登记：数据一致则复用已有收件，字段冲突则明确报错
         incoming_no = _clean_text(cmd.changes.get("invoice_no"))
@@ -305,8 +293,7 @@ class UpdateInvoiceIntakeHandler(CommandHandler):
         intake = _load_intake(db, cmd.account_id, cmd.intake_id)
         if intake.status != IntakeStatus.PENDING:
             raise BusinessError(
-                code=ErrorCode.VALIDATION_ERROR,
-                message="该资料已关联或已入账，不能继续修改票面草稿",
+                code=ErrorCode.INTAKE_BUSINESS_LOCKED,
                 data={"intake_id": intake.id, "status": intake.status},
             )
 
@@ -378,9 +365,9 @@ class PostInvoiceIntakeHandler(CommandHandler):
         missing = missing_posting_fields(intake)
         if missing:
             raise BusinessError(
-                code=ErrorCode.VALIDATION_ERROR,
-                message="资料尚未补齐，不能入账: " + "、".join(missing),
+                code=ErrorCode.INTAKE_FACE_INCOMPLETE,
                 data={"missing_fields": missing, "intake_id": intake.id},
+                action_data={'fields': missing},
             )
 
         invoice = dispatch(

@@ -24,7 +24,7 @@ from datetime import datetime, date
 from decimal import Decimal, ROUND_HALF_UP
 from typing import Any
 
-from errors import BusinessError, ErrorCode
+from errors import BusinessError, ErrorCode, invoice_input_error
 from utils.price import without_tax_from
 
 from . import tool_dispatcher
@@ -451,38 +451,39 @@ def _invoice_face_data(arguments: dict) -> dict:
     """校验真实票面数据，禁止自动生成票号或推导税额 (BR-27, 任务03)"""
     invoice_no = str(arguments.get("invoice_no") or "").strip()
     if not invoice_no:
-        raise BusinessError(code=ErrorCode.VALIDATION_ERROR, message="invoice_no 必填（真实票面票号，系统不自动生成）")
+        raise invoice_input_error("invoice_no", "请填写真实票面票号，系统不自动生成")
     invoice_type = arguments.get("invoice_type")
     if invoice_type not in ("ordinary", "special"):
-        raise BusinessError(code=ErrorCode.VALIDATION_ERROR, message="invoice_type 必填（ordinary 或 special，按票面填写）")
+        raise invoice_input_error("invoice_type", "请按票面选择普通发票或专用发票")
     issue_date_str = arguments.get("issue_date")
     if not issue_date_str:
-        raise BusinessError(code=ErrorCode.VALIDATION_ERROR, message="issue_date 必填（真实开票日期，与业务日期分开）")
+        raise invoice_input_error("issue_date", "请填写真实开票日期，与业务日期分开")
     if arguments.get("amount_with_tax") is None:
-        raise BusinessError(code=ErrorCode.VALIDATION_ERROR, message="amount_with_tax 必填（票面价税合计）")
+        raise invoice_input_error("amount_with_tax", "请填写票面价税合计")
     if arguments.get("tax_amount") is None:
-        raise BusinessError(code=ErrorCode.VALIDATION_ERROR, message="tax_amount 必填（票面税额，系统不推导）")
+        raise invoice_input_error("tax_amount", "请填写票面税额，系统不推导")
 
     issues = arguments.get("items") or []
     if not issues:
-        raise BusinessError(code=ErrorCode.VALIDATION_ERROR, message="items 不能为空")
+        raise invoice_input_error("items", "请填写票面明细")
 
     issue_date = _parse_date(issue_date_str)
     amount_with_tax = Decimal(str(arguments["amount_with_tax"])).quantize(Q2, rounding=ROUND_HALF_UP)
     tax_amount = Decimal(str(arguments["tax_amount"])).quantize(Q2, rounding=ROUND_HALF_UP)
     amount_without_tax = without_tax_from(amount_with_tax, tax_amount).quantize(Q2)
     if amount_without_tax < 0:
-        raise BusinessError(code=ErrorCode.VALIDATION_ERROR, message="税额不能大于价税合计")
+        raise invoice_input_error("tax_amount", "税额不能大于价税合计")
 
     invoice_items = []
     line_total = Decimal("0")
     for index, item in enumerate(issues):
         if item.get("product_id") is None:
-            raise BusinessError(code=ErrorCode.VALIDATION_ERROR, message=f"items[{index}].product_id 必填")
-        if item.get("quantity") is None or item.get("unit_price") is None:
-            raise BusinessError(code=ErrorCode.VALIDATION_ERROR, message=f"items[{index}] 需要 quantity 和 unit_price")
+            raise invoice_input_error(f"items[{index}].product_id", "请指定明细产品", item_index=index)
+        for field, label in (('quantity', '数量'), ('unit_price', '不含税单价')):
+            if item.get(field) is None:
+                raise invoice_input_error(f'items[{index}].{field}', f'请填写明细{label}', item_index=index)
         if item.get("tax_rate") is None:
-            raise BusinessError(code=ErrorCode.VALIDATION_ERROR, message=f"items[{index}].tax_rate 必填（逐行票面税率）")
+            raise invoice_input_error(f"items[{index}].tax_rate", "请填写该行票面税率", item_index=index)
         line_total += (Decimal(str(item["quantity"])) * Decimal(str(item["unit_price"]))).quantize(Q2)
         invoice_items.append({
             "product_id": item["product_id"],
@@ -491,13 +492,8 @@ def _invoice_face_data(arguments: dict) -> dict:
             "tax_rate": str(item["tax_rate"]),
         })
     if abs(line_total - amount_without_tax) > Decimal("0.01"):
-        raise BusinessError(
-            code=ErrorCode.VALIDATION_ERROR,
-            message=(
-                f"明细不含税合计 {line_total} 与票面不含税金额 {amount_without_tax} 不一致；"
-                "请按票面填写 amount_with_tax、tax_amount，并按不含税单价填写明细"
-            ),
-        )
+        raise invoice_input_error('items', '明细不含税合计与票面不含税金额不一致，请按票面核对',
+                                  line_total=str(line_total), amount_without_tax=str(amount_without_tax))
 
     return {
         "invoice_no": invoice_no,

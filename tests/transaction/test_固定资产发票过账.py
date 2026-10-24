@@ -249,7 +249,7 @@ class Test更新资产原值_同步总账:
 
         # 更新原值为 22600
         r = client.put(f"/api/fixed-assets/{asset_id}/with-invoice",
-                       json={"original_value": 22600}, headers=HEADERS)
+                       json={"original_value": 22600, "tax_amount": 2600}, headers=HEADERS)
         assert r.status_code == 200, r.text
 
         after_1601 = _ledger_balance(db, 1, "1601")
@@ -271,12 +271,12 @@ class Test更新资产原值_同步总账:
 
         # 第一次更新：5000 → 10000
         r1 = client.put(f"/api/fixed-assets/{asset_id}/with-invoice",
-                        json={"original_value": 10000}, headers=HEADERS)
+                        json={"original_value": 10000, "tax_amount": 1150.44}, headers=HEADERS)
         assert r1.status_code == 200, r1.text
 
         # 第二次更新：10000 → 15000
         r2 = client.put(f"/api/fixed-assets/{asset_id}/with-invoice",
-                        json={"original_value": 15000}, headers=HEADERS)
+                        json={"original_value": 15000, "tax_amount": 1725.66}, headers=HEADERS)
         assert r2.status_code == 200, r2.text
 
         # 最终：资产卡片原值 = 15000，且 BS 1601 增量累计 = 15000 - 5000 = 10000

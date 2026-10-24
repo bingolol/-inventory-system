@@ -88,7 +88,7 @@ from errors import BusinessError, ErrorCode
 try:
     tools.set_current_account({'account_id': 999999, 'instance_id': identity['instance_id']})
 except BusinessError as error:
-    assert error.code == ErrorCode.ORDER_NOT_FOUND
+    assert error.code.value == "ACCOUNT_NOT_FOUND"
     assert len(error.data['available_accounts']) == 2
 else:
     raise AssertionError('不存在的账本未被拒绝')

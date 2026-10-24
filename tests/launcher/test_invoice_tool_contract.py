@@ -80,7 +80,8 @@ args = {
 try:
     tools.create_sale_order_with_invoice(args)
 except Exception as error:
-    assert 'invoice_no' in str(error), str(error)
+    assert error.data['field'] == 'invoice_no'
+    assert error.action_data['fields'] == ['invoice_no']
 else:
     raise AssertionError('缺少真实票号仍被接受')
 """)

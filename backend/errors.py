@@ -33,6 +33,8 @@ class ErrorCode(str, Enum):
     INVOICE_NOT_FOUND = "INVOICE_NOT_FOUND"
     INVOICE_DUPLICATE_NUMBER = "INVOICE_DUPLICATE_NUMBER"
     INVOICE_INVALID_DATE = "INVOICE_INVALID_DATE"
+    INVOICE_TAX_REQUIRED = 'INVOICE_TAX_REQUIRED'
+    INVOICE_FACE_INVALID = 'INVOICE_FACE_INVALID'
     INTAKE_NOT_FOUND = "INTAKE_NOT_FOUND"
     INTAKE_ORIGINAL_REQUIRED = 'INTAKE_ORIGINAL_REQUIRED'
     INTAKE_INVALID_REFERENCE = 'INTAKE_INVALID_REFERENCE'
@@ -67,6 +69,8 @@ class ErrorCode(str, Enum):
 
     # 账本 (5.5xxx)
     ACCOUNT_HAS_BUSINESS_DATA = "ACCOUNT_HAS_BUSINESS_DATA"
+    ACCOUNT_NOT_FOUND = 'ACCOUNT_NOT_FOUND'
+    INSTANCE_MISMATCH = 'INSTANCE_MISMATCH'
 
     # 合作伙伴 (6xxx)
     SUPPLIER_HAS_ORDERS = "SUPPLIER_HAS_ORDERS"
@@ -100,6 +104,22 @@ class ErrorCode(str, Enum):
 
 # ErrorCode → (HTTP status, default action, 中文消息模板, AI指令)
 ERROR_REGISTRY: dict[ErrorCode, tuple[int, ActionType, str, str]] = {
+    ErrorCode.INVOICE_FACE_INVALID: (
+        422, ActionType.USER_INPUT, '票面字段校验失败：{details}',
+        'STOP_RETRYING. 请按字段定位核对原件并补充，不能编造票号、日期、金额或税率。'
+    ),
+    ErrorCode.INVOICE_TAX_REQUIRED: (
+        422, ActionType.USER_INPUT, '更新关联发票金额必须明确提供票面税额；零税额也需明确填写。',
+        'STOP_RETRYING. 请向用户核对票面税额，不按税率推算，不以零补齐未知税额。'
+    ),
+    ErrorCode.ACCOUNT_NOT_FOUND: (
+        404, ActionType.USER_SELECT, '目标账本不存在，请从连接信息中明确选择账本。',
+        'STOP_RETRYING. 请读取连接信息，请用户核对实例并选择现有账本，不要创建订单或自动切换账本。'
+    ),
+    ErrorCode.INSTANCE_MISMATCH: (
+        409, ActionType.USER_SELECT, '实例身份缺失或与目标不一致，请核对连接后重试。',
+        'STOP_RETRYING. 请重新读取连接信息，核对实例及账本；用户确认前不得继续写入。'
+    ),
     # 库存
     ErrorCode.INVENTORY_INSUFFICIENT: (
         409, ActionType.USER_CONFIRM,
@@ -394,3 +414,10 @@ class BusinessError(Exception):
                 "ai_instruction": self.ai_instruction,
             }
         }
+
+
+def invoice_input_error(field: str, details: str, **context: Any) -> BusinessError:
+    """统一票面校验错误，供软件及助手定位需要补充的字段。"""
+    return BusinessError(code=ErrorCode.INVOICE_FACE_INVALID,
+                         data={'field': field, 'details': details, **context},
+                         action_data={'fields': [field]})

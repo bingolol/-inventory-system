@@ -2,6 +2,7 @@
 
 from starlette.datastructures import Headers
 from starlette.responses import JSONResponse
+from errors import BusinessError, ErrorCode
 
 
 class InstanceBindingMiddleware:
@@ -14,11 +15,8 @@ class InstanceBindingMiddleware:
             supplied = Headers(scope=scope).get("x-instance-id")
             writing = scope["method"] not in {"GET", "HEAD", "OPTIONS"}
             if (writing or supplied) and supplied != self.identity["instance_id"]:
-                response = JSONResponse(status_code=409, content={"error": {
-                    "code": "INSTANCE_MISMATCH",
-                    "message": "实例身份缺失或与目标不一致，请核对连接后重试。",
-                    "action": "check_connection",
-                }})
+                error = BusinessError(code=ErrorCode.INSTANCE_MISMATCH)
+                response = JSONResponse(status_code=409, content=error.to_dict())
                 await response(scope, receive, send)
                 return
         await self.app(scope, receive, send)

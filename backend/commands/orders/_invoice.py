@@ -12,7 +12,7 @@ from typing import Any, Optional, List
 import models
 from enums import InvoiceDirection, InvoiceType
 from utils import to_decimal, Q2
-from utils.price import split_amounts, without_tax_from
+from utils.price import without_tax_from
 from errors import BusinessError, ErrorCode
 
 from commands.base import Command, CommandHandler, register
@@ -617,23 +617,22 @@ class UpdateAssetWithInvoiceHandler(CommandHandler):
             models.Invoice.account_id == cmd.account_id,
         ).first()
 
+        if cmd.original_value is not None and invoice and cmd.tax_amount is None:
+            raise BusinessError(code=ErrorCode.INVOICE_TAX_REQUIRED,
+                                data={'field': 'tax_amount', 'asset_id': asset.id, 'invoice_id': invoice.id},
+                                action_data={'fields': ['tax_amount']})
+
         if cmd.original_value is not None:
             original_value = to_decimal(cmd.original_value)
-            old_value = to_decimal(asset.original_value_l1)
-            asset.original_value_l1 = original_value
+            if not invoice:
+                asset.original_value_l1 = original_value
             if invoice:
-                # BR-27: tax_amount 为外部输入。更新原值时优先使用传入的 tax_amount，
-                # 若未传则按发票税率从含税金额反算税额（价税分离）。
+                # 税额必须显式输入；旧复合接口仍按明确输入同步票面并冲红重记。
                 amount_with_tax = original_value
-                if cmd.tax_amount is not None:
-                    tax_amount = to_decimal(cmd.tax_amount)
-                    amount_without_tax = without_tax_from(amount_with_tax, tax_amount)
-                elif invoice.tax_rate_l1 and to_decimal(invoice.tax_rate_l1) > 0:
-                    tax_rate = to_decimal(invoice.tax_rate_l1)
-                    amount_without_tax, tax_amount = split_amounts(amount_with_tax, tax_rate)
-                else:
-                    tax_amount = Decimal("0")
-                    amount_without_tax = amount_with_tax
+                tax_amount = to_decimal(cmd.tax_amount)
+                amount_without_tax = without_tax_from(amount_with_tax, tax_amount)
+                old_tax_amount = to_decimal(invoice.tax_amount_l1)
+                old_amount_with_tax = to_decimal(invoice.amount_with_tax_l1)
                 _engine.validate_invoice_amounts(
                     amount_without_tax=amount_without_tax,
                     tax_amount=tax_amount,
@@ -642,17 +641,16 @@ class UpdateAssetWithInvoiceHandler(CommandHandler):
                 invoice.amount_without_tax_l1 = amount_without_tax
                 invoice.tax_amount_l1 = tax_amount
                 invoice.amount_with_tax_l1 = amount_with_tax
-                if original_value != old_value:
-                    from finance_integration import reverse_journal, post_journal
-                    from engine_finance import FinanceEngine
-                    fe = FinanceEngine(db, cmd.account_id)
-                    acct_conf = fe._account_config()
-                    enable_vat_deduction = acct_conf["enable_vat_deduction"] and invoice.invoice_type == InvoiceType.SPECIAL
-                    acct_conf["enable_vat_deduction"] = enable_vat_deduction
-                    new_asset_value = amount_with_tax if not enable_vat_deduction else amount_without_tax
+                from finance_integration import reverse_journal, post_journal
+                from engine_finance import FinanceEngine
+                fe = FinanceEngine(db, cmd.account_id)
+                acct_conf = fe._account_config()
+                enable_vat_deduction = acct_conf["enable_vat_deduction"] and invoice.invoice_type == InvoiceType.SPECIAL
+                acct_conf["enable_vat_deduction"] = enable_vat_deduction
+                new_asset_value = amount_with_tax if not enable_vat_deduction else amount_without_tax
+                asset.original_value_l1 = new_asset_value
+                if amount_with_tax != old_amount_with_tax or tax_amount != old_tax_amount:
                     reverse_journal(db, cmd.account_id, "fixed_asset_purchase", asset.id, force=True)
-                    if asset.original_value_l1 != new_asset_value:
-                        asset.original_value_l1 = new_asset_value
                     supplier_id = None
                     if invoice.counterparty_name:
                         supplier = db.query(models.Supplier).filter(
