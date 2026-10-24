@@ -144,7 +144,6 @@ test.describe('发票管理', () => {
 
       const optionCount = await selectFirstFilterOption(page, '方向');
       await page.locator('button:has-text("查询")').click();
-      await page.waitForTimeout(1500);
 
       await page.locator('button:has-text("重置")').click();
       await page.waitForTimeout(1500);
@@ -204,7 +203,6 @@ test.describe('发票管理', () => {
       await expect(dialog).toBeVisible();
 
       await page.locator('.el-overlay').first().click({ position: { x: 10, y: 10 } });
-      await page.waitForTimeout(500);
       await expect(dialog).not.toBeVisible();
     });
   });

@@ -189,7 +189,6 @@ test.describe('个人收支', () => {
       }
 
       await page.keyboard.press('Escape');
-      await page.waitForTimeout(300);
 
       await page.locator('button:has-text("查询")').click();
       await page.waitForTimeout(1000);
@@ -208,7 +207,6 @@ test.describe('个人收支', () => {
 
       // 使用 .last() 避免 strict mode 冲突
       await page.locator('.el-select-dropdown:visible').last().locator('li').filter({ hasText: '支出' }).click();
-      await page.waitForTimeout(500);
 
       await page.locator('button:has-text("查询")').click();
       await page.waitForTimeout(1000);
@@ -300,7 +298,6 @@ test.describe('个人收支', () => {
       const dialog = page.locator('.el-dialog');
       await dialog.locator('.el-input-number input').fill('88.88');
       await dialog.locator('.el-select').click();
-      await page.waitForTimeout(300);
       await page.locator('.el-select-dropdown:visible').last().locator('li').first().click();
       await dialog.locator('.el-textarea textarea').fill(`新增测试-${timestamp}`);
 
@@ -308,7 +305,6 @@ test.describe('个人收支', () => {
       await expect(page.locator('.el-message--success')).toBeVisible({ timeout: 5000 });
       await expect(dialog).not.toBeVisible();
 
-      await page.waitForTimeout(800);
       await expect(page.locator('.el-table__row').first()).toContainText(`新增测试-${timestamp}`);
     });
   });
@@ -344,7 +340,6 @@ test.describe('个人收支', () => {
       await expect(page.locator('.el-message--success')).toBeVisible({ timeout: 5000 });
       await expect(dialog).not.toBeVisible();
 
-      await page.waitForTimeout(800);
       await expect(page.locator('.el-table__row').first()).toContainText(`编辑后-${timestamp}`);
     });
   });
@@ -374,7 +369,6 @@ test.describe('个人收支', () => {
       const dialog = page.locator('.el-dialog');
       await dialog.locator('.el-input-number input').fill('66.66');
       await dialog.locator('.el-select').click();
-      await page.waitForTimeout(300);
       await page.locator('.el-select-dropdown:visible').last().locator('li').first().click();
       await dialog.locator('.el-textarea textarea').fill(`待删除-${timestamp}`);
       await dialog.locator('.el-dialog__footer button:has-text("保存")').click();
@@ -388,7 +382,6 @@ test.describe('个人收支', () => {
       await page.locator('.el-popconfirm button:has-text("确定")').click();
       await expect(page.locator('.el-message--success')).toBeVisible({ timeout: 5000 });
 
-      await page.waitForTimeout(800);
       await expect(page.locator('.el-table__body')).not.toContainText(`待删除-${timestamp}`);
     });
   });
@@ -410,7 +403,6 @@ test.describe('个人收支', () => {
 
       const incomeRadio = categoryChart.locator('.el-radio-button:has-text("收入")');
       await incomeRadio.click();
-      await page.waitForTimeout(500);
 
       await expect(incomeRadio).toHaveClass(/is-active/);
     });
@@ -420,7 +412,6 @@ test.describe('个人收支', () => {
 
       const expenseRadio = monthlyChart.locator('.el-radio-button:has-text("支出")');
       await expenseRadio.click();
-      await page.waitForTimeout(500);
 
       await expect(expenseRadio).toHaveClass(/is-active/);
     });

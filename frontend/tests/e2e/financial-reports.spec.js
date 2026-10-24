@@ -37,7 +37,6 @@ test.describe('财务报表', () => {
   test.describe('资产负债表', () => {
     test('切换到资产负债表标签页', async ({ page }) => {
       await mainTabByText(page, '资产负债表').click();
-      await page.waitForTimeout(500);
       await expect(activeMainTab(page)).toContainText('资产负债表');
       await page.waitForTimeout(1000);
     });
@@ -55,7 +54,6 @@ test.describe('财务报表', () => {
   test.describe('期初余额', () => {
     test('切换到期初余额标签页', async ({ page }) => {
       await mainTabByText(page, '期初余额').click();
-      await page.waitForTimeout(500);
       await expect(activeMainTab(page)).toContainText('期初余额');
       await page.waitForTimeout(1000);
     });
@@ -65,7 +63,6 @@ test.describe('财务报表', () => {
   test.describe('小企业会计准则报表', () => {
     test('切换到小企业会计准则报表标签页', async ({ page }) => {
       await mainTabByText(page, '小企业会计准则报表').click();
-      await page.waitForTimeout(500);
       await expect(activeMainTab(page)).toContainText('小企业会计准则报表');
       await page.waitForTimeout(1000);
     });
@@ -75,15 +72,12 @@ test.describe('财务报表', () => {
   test.describe('标签页切换', () => {
     test('在不同标签页之间切换', async ({ page }) => {
       await mainTabByText(page, '资产负债表').click();
-      await page.waitForTimeout(500);
       await expect(activeMainTab(page)).toContainText('资产负债表');
 
       await mainTabByText(page, '期初余额').click();
-      await page.waitForTimeout(500);
       await expect(activeMainTab(page)).toContainText('期初余额');
 
       await mainTabByText(page, '利润表').click();
-      await page.waitForTimeout(500);
       await expect(activeMainTab(page)).toContainText('利润表');
     });
   });

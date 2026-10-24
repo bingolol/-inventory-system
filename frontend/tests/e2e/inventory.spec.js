@@ -146,7 +146,6 @@ test.describe('库存管理', () => {
 
         // 重新导航页面来清除所有筛选状态
         await page.goto('/inventory-goods?tab=inventory');
-        await page.waitForTimeout(800);
         await page.locator('.el-tab-pane:visible .el-table').first().waitFor({ state: 'visible', timeout: 10000 });
 
         const restoredCount = await page.locator('.el-tab-pane:visible .el-table__row').count();
@@ -181,7 +180,6 @@ test.describe('库存管理', () => {
     test('切换页码加载不同数据', async ({ page }) => {
       const pagination = inventoryPane(page).locator('.el-pagination');
       await pagination.locator('.el-select').click();
-      await page.waitForTimeout(500);
       await page.locator('.el-select-dropdown:visible').last().locator('li').filter({ hasText: /^10\s*条\/页/ }).click();
       await page.waitForTimeout(1500);
 

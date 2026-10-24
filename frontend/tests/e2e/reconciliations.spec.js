@@ -3,7 +3,6 @@ import { test, expect } from '@playwright/test';
 test.describe('往来管理', () => {
   test.beforeEach(async ({ page }) => {
     await page.goto('/finance/receivable/aging');
-    await page.waitForTimeout(800);
     await expect(page.locator('.el-tabs__item.is-active')).toContainText('对账汇总');
   });
 
@@ -124,7 +123,6 @@ test.describe('往来管理', () => {
         const rows = await pane(page).locator('.el-table__row').count();
         if (rows > 0) {
           await pane(page).locator('.el-table__row').first().locator('button:has-text("明细")').click();
-          await page.waitForTimeout(1500);
 
           await expect(page.locator('.el-drawer')).toBeVisible();
         }
@@ -142,7 +140,6 @@ test.describe('往来管理', () => {
         const rows = await pane(page).locator('.el-table__row').count();
         if (rows > 0) {
           await pane(page).locator('.el-table__row').first().locator('button:has-text("明细")').click();
-          await page.waitForTimeout(1500);
 
           await expect(page.locator('.el-drawer')).toBeVisible();
           await expect(page.locator('.el-drawer th:has-text("日期")')).toBeVisible();

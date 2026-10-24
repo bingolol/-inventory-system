@@ -80,7 +80,6 @@ test.describe('销售记录', () => {
       // 先切换到10条/页确保有多页数据
       const pagination = salesPane(page).locator('.el-pagination');
       await pagination.locator('.el-select').click();
-      await page.waitForTimeout(500);
       await page.locator('.el-select-dropdown:visible').last().locator('li').filter({ hasText: /^10条\/页$/ }).click();
       await page.waitForTimeout(1500);
 
@@ -181,7 +180,6 @@ test.describe('销售记录', () => {
   test.describe('日期范围筛选', () => {
     test('日期范围选择器可正常打开', async ({ page }) => {
       await salesPane(page).locator('.filter-bar .el-date-editor input').first().click();
-      await page.waitForTimeout(500);
 
       await expect(page.locator('.el-date-table').first()).toBeVisible();
     });
@@ -215,7 +213,6 @@ test.describe('销售记录', () => {
   test.describe('导出功能', () => {
     test('导出下拉菜单可正常打开', async ({ page }) => {
       await salesPane(page).locator('button:has-text("导出")').click();
-      await page.waitForTimeout(500);
 
       await expect(page.locator('.el-dropdown-menu:visible')).toBeVisible();
       await expect(page.locator('.el-dropdown-menu__item:has-text("Excel")').first()).toBeVisible();

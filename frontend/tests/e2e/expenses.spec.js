@@ -66,7 +66,6 @@ test.describe('费用管理', () => {
 
       if (optionCount > 0) {
         await options.first().click();
-        await page.waitForTimeout(500);
 
         await page.locator('[data-testid="filter-search"]').first().click();
         await page.waitForTimeout(1000);

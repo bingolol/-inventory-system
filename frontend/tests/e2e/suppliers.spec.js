@@ -49,7 +49,6 @@ test.describe('供应商管理', () => {
       // 先切换到10条/页确保有多页数据
       const pagination = page.locator('.el-tab-pane:visible .el-pagination');
       await pagination.locator('.el-select').click();
-      await page.waitForTimeout(300);
       await page.locator('.el-select-dropdown:visible').last().locator('li').filter({ hasText: /^10条\/页$/ }).click();
       await page.waitForTimeout(1500);
 
@@ -70,7 +69,6 @@ test.describe('供应商管理', () => {
 
       const pagination = page.locator('.el-tab-pane:visible .el-pagination');
       await pagination.locator('.el-select').click();
-      await page.waitForTimeout(300);
 
       await page.locator('.el-select-dropdown:visible').last().locator('li').filter({ hasText: /^10条\/页$/ }).click();
       await page.waitForTimeout(1000);
@@ -242,7 +240,6 @@ test.describe('供应商管理', () => {
       // 保存后重新搜索编辑后的供应商，再验证第一行包含编辑名称
       await searchInput.fill('Playwright编辑供应商');
       await searchInput.press('Enter');
-      await page.waitForTimeout(1000);
 
       await expect(firstRow(page)).toContainText('Playwright编辑供应商');
     });

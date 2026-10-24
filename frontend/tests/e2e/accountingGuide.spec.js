@@ -53,7 +53,6 @@ test.describe('会计规则指引', () => {
     await page.waitForTimeout(300);
     const options = page.locator('.el-select-dropdown__list:visible li');
     await options.first().click();
-    await page.waitForTimeout(1500);
 
     await expect(page.locator('.ag-info-bar')).toBeVisible();
   });
@@ -61,7 +60,6 @@ test.describe('会计规则指引', () => {
   test('左侧导航点击可滚动到模块', async ({ page }) => {
     const nav = page.locator('.ag-nav-item').nth(3);
     await nav.click();
-    await page.waitForTimeout(800);
     await expect(nav).toHaveClass(/active/);
   });
 });

@@ -103,7 +103,6 @@ test.describe('操作日志', () => {
 
       // 使用 .last() 避免 strict mode
       await page.locator('.el-select-dropdown:visible').last().locator('li:has-text("商品")').click();
-      await page.waitForTimeout(500);
 
       await page.locator('button:has-text("查询")').click();
       await page.waitForTimeout(1000);
@@ -120,7 +119,6 @@ test.describe('操作日志', () => {
 
       // 使用 .last() 避免 strict mode
       await page.locator('.el-select-dropdown:visible').last().locator('li:has-text("创建")').click();
-      await page.waitForTimeout(500);
 
       await page.locator('button:has-text("查询")').click();
       await page.waitForTimeout(1000);
@@ -134,17 +132,13 @@ test.describe('操作日志', () => {
 
       const entitySelect = page.locator('.filter-bar .el-select').first();
       await entitySelect.click();
-      await page.waitForTimeout(500);
       await page.locator('.el-select-dropdown:visible').last().locator('li:has-text("商品")').click();
-      await page.waitForTimeout(500);
       await page.locator('button:has-text("查询")').click();
       await page.waitForTimeout(1000);
 
       const entitySelectClear = page.locator('.filter-bar .el-select').first();
       await entitySelectClear.click();
-      await page.waitForTimeout(500);
       await page.locator('.el-select-dropdown:visible').last().locator('li').first().click();
-      await page.waitForTimeout(500);
       await page.locator('button:has-text("查询")').click();
       await page.waitForTimeout(1000);
 

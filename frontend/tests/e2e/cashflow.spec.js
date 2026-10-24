@@ -78,7 +78,6 @@ test.describe('现金流量表', () => {
 
       const queryBtn = page.locator('button:has-text("查询")').first();
       await queryBtn.click();
-      await page.waitForTimeout(2000);
 
       await expect(page.locator('.box').filter({ hasText: '现金流水' }).first()).toBeVisible();
     });

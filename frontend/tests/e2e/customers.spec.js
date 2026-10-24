@@ -8,7 +8,6 @@ test.describe('客户管理', () => {
     await page.waitForTimeout(500);
     // 切换到客户标签页
     await page.locator('.el-tabs__item:has-text("客户")').click();
-    await page.waitForTimeout(500);
     await expect(page.locator('.el-tabs__item.is-active')).toContainText('客户');
     await page.locator('.el-tab-pane:visible .el-table').first().waitFor({ state: 'visible', timeout: 10000 });
   });
@@ -51,7 +50,6 @@ test.describe('客户管理', () => {
     test('切换页码加载不同数据', async ({ page }) => {
       const pagination = customerPane(page).locator('.el-pagination');
       await pagination.locator('.el-select').click();
-      await page.waitForTimeout(300);
       await page.locator('.el-select-dropdown:visible').last().locator('li').filter({ hasText: /^10\s*条\/页/ }).click();
       await page.waitForTimeout(WAIT_MS);
 
@@ -72,7 +70,6 @@ test.describe('客户管理', () => {
 
       const pagination = customerPane(page).locator('.el-pagination');
       await pagination.locator('.el-select').click();
-      await page.waitForTimeout(300);
 
       await page.locator('.el-select-dropdown:visible').last().locator('li').filter({ hasText: /^10\s*条\/页/ }).click();
       await page.waitForTimeout(WAIT_MS);

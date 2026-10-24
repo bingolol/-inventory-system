@@ -41,7 +41,6 @@ test.describe('税务报表', () => {
       await expect(vatSection.locator('.filter-bar .el-select').nth(1)).toBeVisible();
       const quarterSelect = vatSection.locator('.filter-bar .el-select').nth(1);
       await quarterSelect.click();
-      await page.waitForTimeout(300);
       await expect(page.locator('.el-select-dropdown:visible').last().locator('li:has-text("季度")').first()).toBeVisible();
       await page.keyboard.press('Escape');
     });
@@ -214,11 +213,9 @@ test.describe('税务报表', () => {
   test.describe('标签页切换', () => {
     test('在不同标签页之间切换', async ({ page }) => {
       await page.locator('.el-tabs__item:has-text("企业所得税")').first().click();
-      await page.waitForTimeout(500);
       await expect(page.locator('.el-tabs__item.is-active').filter({ hasText: '企业所得税' }).first()).toContainText('企业所得税');
 
       await page.locator('.el-tabs__item:has-text("增值税报表")').first().click();
-      await page.waitForTimeout(500);
       await expect(page.locator('.el-tabs__item.is-active').filter({ hasText: '增值税报表' }).first()).toContainText('增值税报表');
     });
 
@@ -231,7 +228,6 @@ test.describe('税务报表', () => {
 
       // 切换到企业所得税再切回来
       await page.locator('.el-tabs__item:has-text("企业所得税")').first().click();
-      await page.waitForTimeout(500);
 
       await page.locator('.el-tabs__item:has-text("增值税报表")').first().click();
       await page.waitForTimeout(500);

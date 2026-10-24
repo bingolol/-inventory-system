@@ -147,7 +147,7 @@ api.interceptors.response.use(
     const errData = err.response?.data
     if (errData?.error) {
       console.error(`[API Error] ${errData.error.code}: ${errData.error.message}`, errData.error)
-      if (errData.error.code === 'ORDER_NOT_FOUND' && errData.error.message?.includes('账本不存在')) {
+      if (errData.error.code === 'ACCOUNT_NOT_FOUND') {
         localStorage.removeItem('currentAccountId')
         const store = useAccountStore()
         store.currentAccountId = ''

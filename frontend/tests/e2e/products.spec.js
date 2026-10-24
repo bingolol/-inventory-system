@@ -47,7 +47,6 @@ test.describe('商品管理', () => {
     test('切换页码加载不同数据', async ({ page }) => {
       const pagination = productsPane(page).locator('.el-pagination');
       await pagination.locator('.el-select').click();
-      await page.waitForTimeout(300);
       await page.locator('.el-select-dropdown:visible').last().locator('li').filter({ hasText: /^10\s*条\/页/ }).click();
       await page.waitForTimeout(1500);
 
@@ -68,7 +67,6 @@ test.describe('商品管理', () => {
 
       const pagination = productsPane(page).locator('.el-pagination');
       await pagination.locator('.el-select').click();
-      await page.waitForTimeout(300);
 
       await page.locator('.el-select-dropdown:visible').last().locator('li').filter({ hasText: /^10\s*条\/页/ }).click();
       await page.waitForTimeout(1000);
@@ -282,7 +280,6 @@ test.describe('商品管理', () => {
 
       await expect(page.locator('.el-message--success')).toBeVisible({ timeout: 5000 });
 
-      await page.waitForTimeout(1000);
       await expect(firstRow(page)).toContainText('Playwright编辑测试');
     });
   });
