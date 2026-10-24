@@ -58,6 +58,7 @@ class ErrorCode(str, Enum):
     BALANCE_ALREADY_EXISTS = "BALANCE_ALREADY_EXISTS"
     BALANCE_SHEET_UNBALANCED = "BALANCE_SHEET_UNBALANCED"
     INCOME_STATEMENT_INVALID = "INCOME_STATEMENT_INVALID"
+    TAX_CHECK_PARAMETERS_INVALID = 'TAX_CHECK_PARAMETERS_INVALID'
     CASH_FLOW_STATEMENT_INVALID = "CASH_FLOW_STATEMENT_INVALID"
 
     # 商品 (5xxx)
@@ -183,6 +184,7 @@ ERROR_REGISTRY: dict[ErrorCode, tuple[int, ActionType, str, str]] = {
     ErrorCode.INTAKE_VAT_INVALID: (422, ActionType.USER_INPUT, '纳税人类型、发票类型或抵扣事实不支持本次处理，请核对实际情况', 'STOP_RETRYING. 不将取得专票视为已抵扣。'),
     ErrorCode.INTAKE_SETTLEMENT_INVALID: (422, ActionType.USER_INPUT, '收付款事实需要核对：{reason}', 'STOP_RETRYING. 保留已确认事实，核对收付款日期、金额及归属后重新预演。'),
     ErrorCode.INTAKE_PARAMETERS_INVALID: (422, ActionType.USER_INPUT, '业务确认参数不完整或格式有误，请按工具字段补充，不要猜测未知事实', 'STOP_RETRYING. 重新读取工具参数说明和事实版本。'),
+    ErrorCode.TAX_CHECK_PARAMETERS_INVALID: (422, ActionType.USER_INPUT, '税务核对参数有误：月份请填有效的YYYY-MM，金额最多两位小数且不超过14位整数；未知金额不填，确认无金额填0，请勿添加未定义字段', 'STOP_RETRYING. 核对字段、月份与金额，不能用0猜测未知金额。'),
     ErrorCode.INTAKE_CONFIRMATION_REQUIRED: (422, ActionType.USER_INPUT, '此资料已进入业务事实确认，请先预演并核对，再从业务确认入口执行入账', 'STOP_RETRYING. 使用本资料当前预演标识，不得绕过确认。'),
     ErrorCode.INTAKE_CLASSIFICATION_CONFLICT: (422, ActionType.USER_INPUT, '产品已有其他存货分类的采购记录，请先核对或重分类，不能混作材料与转售商品', 'STOP_RETRYING. 保留草稿，禁止冲减错误存货科目。'),
     ErrorCode.SOURCE_PAYABLE_NOT_FOUND: (422, ActionType.USER_INPUT, '找不到当前账本原业务的应付凭证，不能清偿应付款，请核对原业务编号', 'STOP_RETRYING. 核对原业务及凭证，不得创建无来源的应付冲抵。'),

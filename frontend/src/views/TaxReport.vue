@@ -20,25 +20,37 @@
       </el-tabs>
     </el-card>
 
-    <el-dialog v-model="taxCheckDialogVisible" title="税务核对" width="500px">
-      <el-form :model="taxCheckForm" label-width="0">
-        <FormGroup title="核对参数" color="primary">
-          <FormField label="期间" label-width="90px"><el-date-picker v-model="taxCheckForm.period" type="month" value-format="YYYY-MM" style="width:100%;" /></FormField>
-          <FormField label="营业收入" label-width="90px"><el-input-number v-model="taxCheckForm.sales" :precision="2" style="width:100%;" controls-position="right" /></FormField>
-          <FormField label="销项税" label-width="90px"><el-input-number v-model="taxCheckForm.output_vat" :precision="2" style="width:100%;" controls-position="right" /></FormField>
-          <FormField label="进项税" label-width="90px"><el-input-number v-model="taxCheckForm.input_vat" :precision="2" style="width:100%;" controls-position="right" /></FormField>
-          <FormField label="未交增值税" label-width="90px"><el-input-number v-model="taxCheckForm.unpaid_vat" :precision="2" style="width:100%;" controls-position="right" /></FormField>
-          <FormField label="所得税" label-width="90px"><el-input-number v-model="taxCheckForm.income_tax" :precision="2" style="width:100%;" controls-position="right" /></FormField>
-          <FormField label="附加税" label-width="90px"><el-input-number v-model="taxCheckForm.surcharge" :precision="2" style="width:100%;" controls-position="right" /></FormField>
-          <FormField label="利润总额" label-width="90px"><el-input-number v-model="taxCheckForm.gross_profit" :precision="2" style="width:100%;" controls-position="right" /></FormField>
-        </FormGroup>
+    <el-dialog v-model="taxCheckDialogVisible" title="税务核对" width="960px" class="tax-check-dialog">
+      <p class="check-help">填写外部报表中相同口径的金额（元）。未知留空，确认无金额时填0。可先留空核对，查看各项来源和期间后再补充。</p>
+      <p class="check-help">发票汇总按纳税人类型取当月或当季；账面费用、利润取所选月份。所得税费用不是累计所得税、已预缴税额或本期应补税额。</p>
+      <el-form :model="taxCheckForm" label-position="top" class="tax-check-form" @submit.prevent="handleTaxCheck">
+        <el-form-item label="期间">
+          <el-date-picker v-model="taxCheckForm.period" type="month" value-format="YYYY-MM" placeholder="选择核对月份" />
+        </el-form-item>
+        <el-form-item v-for="field in amountFields" :key="field.key" :label="field.label">
+          <el-input v-model="taxCheckForm[field.key]" inputmode="decimal" placeholder="未知留空" clearable />
+        </el-form-item>
       </el-form>
-      <div v-if="taxCheckResult" style="margin:12px 0;">
-        <FormGroup :title="taxCheckResult.all_passed ? '全部通过 ✅' : '存在差异 ❌'" :color="taxCheckResult.all_passed ? 'success' : 'danger'">
-          <div v-for="(detail, key) in taxCheckResult.details" :key="key" style="font-size:12px;">
-            <span :style="{ color: detail.pass ? 'var(--success)' : 'var(--danger)' }">{{ key }}: 期望={{ detail.expected }} 实际={{ detail.actual }} {{ detail.pass ? '✅' : '❌' }}</span>
-          </div>
-        </FormGroup>
+      <p v-if="taxCheckError" class="check-error" role="alert">{{ taxCheckError }}</p>
+      <div v-if="taxCheckResult" data-testid="tax-check-results" aria-live="polite">
+        <p class="check-summary">{{ taxCheckResult.all_passed ? '所列金额全部匹配' : '核对未全部通过：请查看不匹配或缺失项' }}</p>
+        <p class="check-help">差额＝外部金额－系统金额。匹配仅说明所列口径金额一致，不代表申报或缴款已经完成。</p>
+        <div class="check-table-scroll" tabindex="0" role="region" aria-label="税务核对明细，可横向滚动">
+          <table class="check-table">
+            <caption>核对明细（单位：元）</caption>
+            <thead><tr><th scope="col">项目及期间</th><th scope="col">系统金额</th><th scope="col">外部金额</th><th scope="col">差额</th><th scope="col">状态</th><th scope="col">原因与取数口径</th></tr></thead>
+            <tbody>
+              <tr v-for="detail in taxCheckResult.checks" :key="detail.key">
+                <th scope="row">{{ detail.name }}<small>{{ detail.period_start }} 至 {{ detail.period_end }}</small></th>
+                <td class="amount">{{ formatAmount(detail.book) }}</td>
+                <td class="amount">{{ formatAmount(detail.declared) }}</td>
+                <td class="amount">{{ formatAmount(detail.diff) }}</td>
+                <td><el-tag :type="statusTypes[detail.status]">{{ statusLabels[detail.status] }}</el-tag></td>
+                <td>{{ detail.reason }}<small>{{ detail.basis }}</small></td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
       </div>
       <template #footer><el-button @click="taxCheckDialogVisible=false">关闭</el-button><el-button type="primary" @click="handleTaxCheck" :loading="taxChecking">核对</el-button></template>
     </el-dialog>
@@ -46,15 +58,14 @@
 </template>
 
 <script setup>
-import { ref, watch } from 'vue'
+import { onBeforeUnmount, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import invoicesApi from '../api/invoices'
 import VATReportSection from '../components/VATReportSection.vue'
 import IncomeTaxReportSection from '../components/IncomeTaxReportSection.vue'
 import AccountingTip from '../components/AccountingTip.vue'
-import FormGroup from '../components/FormGroup.vue'
-import FormField from '../components/FormField.vue'
+import { useAccountStore } from '../stores/account'
 import { handleError } from '../utils/errorHandler'
 import { currentMonth } from '../utils/date'
 
@@ -63,37 +74,96 @@ const activeTab = ref(route.query.report === 'income-tax' ? 'income-tax' : 'vat'
 watch(() => route.query.report, value => { activeTab.value = value === 'income-tax' ? 'income-tax' : 'vat' })
 const taxCheckDialogVisible = ref(false)
 const taxChecking = ref(false)
-const taxCheckForm = ref({
-  period: currentMonth(),
-  sales: 0, output_vat: 0, input_vat: 0, unpaid_vat: 0,
-  income_tax: 0, surcharge: 0, vat_payable: 0, gross_profit: 0
-})
+const amountFields = [
+  { key: 'sales', label: '销售额' }, { key: 'output_vat', label: '销项税额' },
+  { key: 'input_vat', label: '进项税额' }, { key: 'unpaid_vat', label: '未交增值税余额' },
+  { key: 'income_tax', label: '所得税费用' }, { key: 'vat_payable_l1', label: '附加税计税依据' },
+  { key: 'surcharge', label: '税金及附加' }, { key: 'gross_profit', label: '利润总额' },
+]
+const emptyForm = () => ({ period: currentMonth(), ...Object.fromEntries(amountFields.map(field => [field.key, ''])) })
+const taxCheckForm = ref(emptyForm())
 const taxCheckResult = ref(null)
+const taxCheckError = ref('')
+const statusLabels = { ok: '匹配', mismatch: '不匹配', no_data: '数据缺失' }
+const statusTypes = { ok: 'success', mismatch: 'danger', no_data: 'warning' }
+const formatAmount = value => value == null ? '—' : Number(value).toFixed(2)
+const accountStore = useAccountStore()
+let requestVersion = 0
+const invalidateCheck = () => {
+  requestVersion++
+  taxCheckResult.value = null
+  taxCheckError.value = ''
+  taxChecking.value = false
+}
+watch(taxCheckForm, invalidateCheck, { deep: true, flush: 'sync' })
+watch(() => [accountStore.currentAccountId, accountStore.instanceId], () => {
+  invalidateCheck()
+  taxCheckForm.value = emptyForm()
+  taxCheckDialogVisible.value = false
+}, { flush: 'sync' })
+watch(taxCheckDialogVisible, visible => { if (!visible) invalidateCheck() }, { flush: 'sync' })
+onBeforeUnmount(invalidateCheck)
 
 const handleTabChange = (tab) => {
   activeTab.value = tab
 }
 
 const showTaxCheckDialog = () => {
-  taxCheckResult.value = null
+  invalidateCheck()
   taxCheckDialogVisible.value = true
 }
 
 const handleTaxCheck = async () => {
+  if (taxChecking.value) return
+  invalidateCheck()
+  if (!taxCheckForm.value.period) {
+    taxCheckError.value = '请先选择核对月份。'
+    return
+  }
+  const version = requestVersion
+  const params = Object.fromEntries(Object.entries(taxCheckForm.value)
+    .filter(([, value]) => value != null && String(value).trim() !== '')
+    .map(([key, value]) => [key, String(value).trim()]))
   taxChecking.value = true
   try {
-    const r = await invoicesApi.taxCheck(taxCheckForm.value)
+    const r = await invoicesApi.taxCheck(params)
+    if (version !== requestVersion) return
     taxCheckResult.value = r
     if (r.all_passed) {
-      ElMessage.success('税务核对全部通过')
+      ElMessage.success('所列金额全部匹配')
     } else {
-      ElMessage.warning('税务核对存在差异，请检查明细')
+      ElMessage.warning('存在不匹配或缺失项，请查看核对明细')
     }
-  } catch (e) { handleError(e, { defaultMsg: '税务核对失败' }) }
-  finally { taxChecking.value = false }
+  } catch (e) {
+    if (version !== requestVersion) return
+    taxCheckError.value = '本次核对失败，尚未得到有效结果。请检查月份、金额及连接后重新核对。'
+    handleError(e, { defaultMsg: '税务核对失败' })
+  } finally { if (version === requestVersion) taxChecking.value = false }
 }
 </script>
 
 <style scoped>
 .tax-report-container { padding: 0; }
+.tax-check-form { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 0 16px; }
+.tax-check-form :deep(.el-date-editor) { width: 100%; }
+.check-help { color: var(--el-text-color-regular); line-height: 1.6; margin: 0 0 12px; }
+.check-summary { font-weight: 600; }
+.check-error { color: var(--el-color-danger-dark-2); }
+.check-table-scroll { overflow-x: auto; }
+.check-table { width: 100%; min-width: 800px; border-collapse: collapse; font-size: 13px; }
+.check-table caption { text-align: left; margin-bottom: 8px; }
+.check-table th, .check-table td { padding: 10px 8px; border-bottom: 1px solid var(--el-border-color); text-align: left; vertical-align: top; }
+.check-table thead { background: var(--el-fill-color-light); }
+.check-table thead th:nth-child(n+2):nth-child(-n+4) { min-width: 72px; white-space: nowrap; }
+.check-table th[scope=row] { font-weight: 500; min-width: 160px; }
+.check-table small { display: block; margin-top: 4px; line-height: 1.5; font-size: 12px; color: var(--el-text-color-regular); }
+.check-table .amount { text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
+@media (max-width: 700px) { .tax-check-form { grid-template-columns: 1fr; } }
+</style>
+
+<style>
+.tax-check-dialog { max-width: calc(100vw - 32px); }
+.tax-check-dialog.el-dialog { display: flex; flex-direction: column; max-height: calc(100dvh - 48px); margin: 24px auto; }
+.tax-check-dialog .el-dialog__body { overflow-y: auto; min-height: 0; }
+.tax-check-dialog .el-input__inner::placeholder { color: var(--el-text-color-regular); }
 </style>

@@ -13,7 +13,7 @@
 
 import logging
 from decimal import Decimal
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Dict, List, Optional
 
 from sqlalchemy.orm import Session
@@ -61,6 +61,7 @@ class TaxCheckEngine:
 
     def execute(self, period: str, declared: Optional[Dict] = None) -> Dict:
         declared = declared or {}
+        self.warnings = []
         start_dt, end_dt = parse_period(period)
         checks = []
 
@@ -73,48 +74,56 @@ class TaxCheckEngine:
 
         # ── 1. 销售额: 申报 vs 销项发票不含税金额合计 ──
         # 发票真相源：红字发票金额为负，汇总时自动抵消（等效于扣减退货冲红）
-        checks.append(self._ck("销售额", declared.get("sales"),
-                               agg["output_total"].quantize(Q2)))
+        invoice_end = inv_end_exclusive - timedelta(days=1)
+        checks.append(self._ck("sales", "销售额", declared.get("sales"),
+                               agg["output_total"], inv_start, invoice_end,
+                               "销项发票不含税金额合计；不等同于所有已交付业务的营业收入"))
 
         # ── 2. 销项税额: 申报 vs 销项发票税额合计 ──
-        checks.append(self._ck("销项税额", declared.get("output_vat"),
-                               agg["output_tax_l1"].quantize(Q2)))
+        checks.append(self._ck("output_vat", "销项税额", declared.get("output_vat"),
+                               agg["output_tax_l1"], inv_start, invoice_end, "销项发票票面税额合计"))
 
         # ── 3. 进项税额: 申报 vs 进项发票税额合计（仅一般纳税人已认证专票）──
-        checks.append(self._ck("进项税额", declared.get("input_vat"),
-                               agg["input_tax_l1"].quantize(Q2)))
+        checks.append(self._ck("input_vat", "进项税额", declared.get("input_vat"),
+                               agg["input_tax_l1"], inv_start, invoice_end,
+                               "现有发票汇总口径：本属期开具、已认证的专票；仅一般纳税人计入，不代表跨期开票的全部可抵扣额"))
 
         # ── 4. 未交增值税: 申报"应补税额" vs 222107 贷方余额 ──
         # 资产负债表科目，月结不结转，总账余额是正确数据源
         b4 = sn.crd("222107")
-        checks.append(self._ck("未交增值税", declared.get("unpaid_vat"),
-                               b4.quantize(Q2)))
+        checks.append(self._ck("unpaid_vat", "未交增值税", declared.get("unpaid_vat"),
+                               b4, start_dt, end_dt,
+                               "截至月末222107贷方余额；是累计余额，不直接等同于本期应补税额", needs_ledger=True))
 
         # ── 5. 所得税: 申报 vs 6801 借方发生额（排除月结结转）──
         # pnl_dc 排除 period_close/year_close，避免结转分录抵消实际计提额
         b5, b5c = sn.pnl_dc("6801", start_dt, end_dt)
-        checks.append(self._ck("所得税费用", declared.get("income_tax"),
-                               (b5 - b5c).quantize(Q2)))
+        checks.append(self._ck("income_tax", "所得税费用", declared.get("income_tax"),
+                               b5 - b5c, start_dt, end_dt,
+                               "本月6801净借方发生额，排除损益结转；不是累计所得税、已预缴税额或本期应补税额", needs_ledger=True))
 
         # ── 6. 附加税: 申报计税依据 vs 222106借方, 申报附加税 vs 6403借方 ──
         # 222106 是资产负债表科目（转出未交增值税），月结不结转，用 per_dc
         b6a, _ = sn.per_dc("222106", start_dt, end_dt)
         # 6403 是损益类科目，月结会结转，用 pnl_dc 排除结转分录
         b6b, b6c = sn.pnl_dc("6403", start_dt, end_dt)
-        checks.append(self._ck("附加税-计税依据(转出未交增值税)",
+        checks.append(self._ck("vat_payable_l1", "附加税-计税依据(转出未交增值税)",
                                declared.get("vat_payable_l1"),
-                               b6a.quantize(Q2)))
-        checks.append(self._ck("附加税-金额(税金及附加)",
+                               b6a, start_dt, end_dt,
+                               "本月222106借方发生额；按现有转出未交增值税口径核对", needs_ledger=True))
+        checks.append(self._ck("surcharge", "附加税-金额(税金及附加)",
                                declared.get("surcharge"),
-                               (b6b - b6c).quantize(Q2)))
+                               b6b - b6c, start_dt, end_dt,
+                               "本月6403净借方发生额，排除损益结转；包括该科目记录的税金及附加", needs_ledger=True))
 
         # ── 损益核对: 申报"利润总额" vs 利润表 ──
         from crud.finance import generate_income_statement
         ist = generate_income_statement(self.db, self.account_id,
                                         start_dt.strftime("%Y-%m-%d"),
                                         end_dt.strftime("%Y-%m-%d"))
-        checks.append(self._ck("利润总额", declared.get("gross_profit"),
-                               ist["gross_profit_total"]))
+        checks.append(self._ck("gross_profit", "利润总额", declared.get("gross_profit"),
+                               ist["gross_profit_total"], start_dt, end_dt,
+                               "本月利润表利润总额，不是本年累计金额", needs_ledger=True))
 
         return {
             "period": period,
@@ -125,23 +134,28 @@ class TaxCheckEngine:
             "warnings": self.warnings,
         }
 
-    def _ck(self, name: str, declared, book: Decimal) -> dict:
-        if declared is None:
-            self.warnings.append(f"缺失申报数据: {name}")
-            return {
-                "name": name, "declared": None,
-                "book": float(book.quantize(Q2)), "diff": None,
-                "passed": False, "status": "no_data",
-            }
-        diff = round(float(Decimal(str(declared))) - float(book), 2)
-        passed = abs(diff) <= 0.01
+    def _ck(self, key: str, name: str, declared, book: Decimal,
+            start: datetime, end: datetime, basis: str, needs_ledger=False) -> dict:
+        book_value = None if needs_ledger and not self.ledger else _d(book).quantize(Q2)
+        declared_value = None if declared is None else Decimal(str(declared)).quantize(Q2)
+        diff = None if book_value is None or declared_value is None else declared_value - book_value
+        passed = diff is not None and abs(diff) <= Q2
+        if book_value is None:
+            reason = "缺少会计账簿，不能把未知账面金额当作0；请先完成账簿初始化"
+        elif declared_value is None:
+            reason = "缺失申报数据：未填写外部金额；确认金额后填写，确认无金额时填0"
+        elif passed:
+            reason = "所列口径金额一致（差额不超过0.01元）"
+        else:
+            reason = "外部金额与所列系统口径存在差异，请按来源和期间逐项核实"
         if not passed:
-            self.warnings.append(f"{name}: 申报{declared} vs 账面{float(book)} 差异{diff}")
+            self.warnings.append(f"{name}：{reason}" + (f"，差额{diff}元" if diff is not None else ""))
         return {
-            "name": name,
-            "declared": float(Decimal(str(declared))),
-            "book": float(book.quantize(Q2)),
-            "diff": diff,
-            "passed": passed,
-            "status": "ok" if passed else "mismatch",
+            "key": key, "name": name, "basis": basis,
+            "period_start": start.strftime("%Y-%m-%d"), "period_end": end.strftime("%Y-%m-%d"),
+            "declared": None if declared_value is None else float(declared_value),
+            "book": None if book_value is None else float(book_value),
+            "diff": None if diff is None else float(diff), "passed": passed,
+            "status": "no_data" if diff is None else ("ok" if passed else "mismatch"),
+            "reason": reason,
         }
