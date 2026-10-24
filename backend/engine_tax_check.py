@@ -153,6 +153,10 @@ class TaxCheckEngine:
         return {
             "key": key, "name": name, "basis": basis,
             "period_start": start.strftime("%Y-%m-%d"), "period_end": end.strftime("%Y-%m-%d"),
+            # 旧数值字段保留兼容；展示和助手计算使用精确十进制文本，避免大金额丢分。
+            "book_exact": None if book_value is None else str(book_value),
+            "declared_exact": None if declared_value is None else str(declared_value),
+            "diff_exact": None if diff is None else str(diff),
             "declared": None if declared_value is None else float(declared_value),
             "book": None if book_value is None else float(book_value),
             "diff": None if diff is None else float(diff), "passed": passed,

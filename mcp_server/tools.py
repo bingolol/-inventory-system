@@ -3580,7 +3580,7 @@ def _business_tool_schema(schema=None):
 from schemas.intake_business import SaveFactsInput, ExecuteBusinessInput
 from schemas.tax_check import TaxCheckInput
 TOOL_TEMPLATES += [
-    {'name': 'check_tax', 'description': '只读核对税务金额，返回八项系统金额、外部金额、差额、缺失原因和各自来源期间。未知外部金额不填，确认无金额才填0。按每项期间核对，所得税费用不是累计所得税、预缴或应补税额。匹配不证明申报或缴款成功。',
+    {'name': 'check_tax', 'description': '只读核对税务金额，返回八项系统金额、外部金额、差额、缺失原因和各自来源期间。展示及金额运算使用book_exact、declared_exact、diff_exact精确十进制文本；旧数值字段仅兼容。未知外部金额不填，确认无金额才填0。按每项期间核对，所得税费用不是累计所得税、预缴或应补税额。匹配不证明申报或缴款成功。',
      'inputSchema': TaxCheckInput.model_json_schema()},
     {'name': 'get_intake_business', 'description': '读取当前账本资料的已确认事实、版本和真正缺失项。只询问缺失信息；草稿和预演均不是已入账。',
      'inputSchema': _business_tool_schema()},

@@ -34,9 +34,12 @@ def parse_tax_check_input(arguments: dict) -> TaxCheckInput:
 class TaxCheckItem(BaseModel):
     key: str
     name: str
-    book: float | None
-    declared: float | None
-    diff: float | None
+    book: float | None = Field(description='旧数值兼容字段；精确金额请使用book_exact')
+    declared: float | None = Field(description='旧数值兼容字段；精确金额请使用declared_exact')
+    diff: float | None = Field(description='旧数值兼容字段；精确金额请使用diff_exact')
+    book_exact: str | None = Field(description='精确系统金额，展示及金额运算以此文本为准')
+    declared_exact: str | None = Field(description='精确外部金额，展示及金额运算以此文本为准')
+    diff_exact: str | None = Field(description='精确差额，外部金额减系统金额')
     passed: bool
     status: Literal['ok', 'mismatch', 'no_data']
     reason: str

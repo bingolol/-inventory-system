@@ -27,9 +27,13 @@
         <el-form-item label="期间">
           <el-date-picker v-model="taxCheckForm.period" type="month" value-format="YYYY-MM" placeholder="选择核对月份" />
         </el-form-item>
-        <el-form-item v-for="field in amountFields" :key="field.key" :label="field.label">
-          <el-input v-model="taxCheckForm[field.key]" inputmode="decimal" placeholder="未知留空" clearable />
-        </el-form-item>
+        <FormGroup v-for="group in amountGroups" :key="group.title" :title="group.title" :color="group.color">
+          <div class="check-group-fields">
+            <el-form-item v-for="field in group.fields" :key="field.key" :label="field.label">
+              <el-input v-model="taxCheckForm[field.key]" inputmode="decimal" placeholder="未知留空" clearable />
+            </el-form-item>
+          </div>
+        </FormGroup>
       </el-form>
       <p v-if="taxCheckError" class="check-error" role="alert">{{ taxCheckError }}</p>
       <div v-if="taxCheckResult" data-testid="tax-check-results" aria-live="polite">
@@ -42,10 +46,10 @@
             <tbody>
               <tr v-for="detail in taxCheckResult.checks" :key="detail.key">
                 <th scope="row">{{ detail.name }}<small>{{ detail.period_start }} 至 {{ detail.period_end }}</small></th>
-                <td class="amount">{{ formatAmount(detail.book) }}</td>
-                <td class="amount">{{ formatAmount(detail.declared) }}</td>
-                <td class="amount">{{ formatAmount(detail.diff) }}</td>
-                <td><el-tag :type="statusTypes[detail.status]">{{ statusLabels[detail.status] }}</el-tag></td>
+                <td class="amount">{{ formatAmount(detail.book_exact) }}</td>
+                <td class="amount">{{ formatAmount(detail.declared_exact) }}</td>
+                <td class="amount">{{ formatAmount(detail.diff_exact) }}</td>
+                <td><span class="status-badge" :class="statusTypes[detail.status]">{{ statusLabels[detail.status] }}</span></td>
                 <td>{{ detail.reason }}<small>{{ detail.basis }}</small></td>
               </tr>
             </tbody>
@@ -65,6 +69,7 @@ import invoicesApi from '../api/invoices'
 import VATReportSection from '../components/VATReportSection.vue'
 import IncomeTaxReportSection from '../components/IncomeTaxReportSection.vue'
 import AccountingTip from '../components/AccountingTip.vue'
+import FormGroup from '../components/FormGroup.vue'
 import { useAccountStore } from '../stores/account'
 import { handleError } from '../utils/errorHandler'
 import { currentMonth } from '../utils/date'
@@ -80,13 +85,17 @@ const amountFields = [
   { key: 'income_tax', label: '所得税费用' }, { key: 'vat_payable_l1', label: '附加税计税依据' },
   { key: 'surcharge', label: '税金及附加' }, { key: 'gross_profit', label: '利润总额' },
 ]
+const amountGroups = [
+  { title: '发票金额', color: 'primary', fields: amountFields.slice(0, 3) },
+  { title: '账面余额与本月损益', color: 'success', fields: amountFields.slice(3) },
+]
 const emptyForm = () => ({ period: currentMonth(), ...Object.fromEntries(amountFields.map(field => [field.key, ''])) })
 const taxCheckForm = ref(emptyForm())
 const taxCheckResult = ref(null)
 const taxCheckError = ref('')
 const statusLabels = { ok: '匹配', mismatch: '不匹配', no_data: '数据缺失' }
 const statusTypes = { ok: 'success', mismatch: 'danger', no_data: 'warning' }
-const formatAmount = value => value == null ? '—' : Number(value).toFixed(2)
+const formatAmount = value => value == null ? '—' : value
 const accountStore = useAccountStore()
 let requestVersion = 0
 const invalidateCheck = () => {
@@ -144,7 +153,8 @@ const handleTaxCheck = async () => {
 
 <style scoped>
 .tax-report-container { padding: 0; }
-.tax-check-form { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 0 16px; }
+.check-group-fields { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 0 16px; }
+.tax-check-form :deep(.fg) { border-left-width: 1px; }
 .tax-check-form :deep(.el-date-editor) { width: 100%; }
 .check-help { color: var(--el-text-color-regular); line-height: 1.6; margin: 0 0 12px; }
 .check-summary { font-weight: 600; }
@@ -158,12 +168,9 @@ const handleTaxCheck = async () => {
 .check-table th[scope=row] { font-weight: 500; min-width: 160px; }
 .check-table small { display: block; margin-top: 4px; line-height: 1.5; font-size: 12px; color: var(--el-text-color-regular); }
 .check-table .amount { text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
-@media (max-width: 700px) { .tax-check-form { grid-template-columns: 1fr; } }
-</style>
-
-<style>
-.tax-check-dialog { max-width: calc(100vw - 32px); }
-.tax-check-dialog.el-dialog { display: flex; flex-direction: column; max-height: calc(100dvh - 48px); margin: 24px auto; }
-.tax-check-dialog .el-dialog__body { overflow-y: auto; min-height: 0; }
-.tax-check-dialog .el-input__inner::placeholder { color: var(--el-text-color-regular); }
+@media (max-width: 700px) { .check-group-fields { grid-template-columns: 1fr; } }
+:global(.tax-check-dialog) { max-width: calc(100vw - 32px); }
+:global(.tax-check-dialog.el-dialog) { display: flex; flex-direction: column; max-height: calc(100dvh - 48px); margin: 24px auto; }
+:global(.tax-check-dialog .el-dialog__body) { overflow-y: auto; min-height: 0; }
+:global(.tax-check-dialog .el-input__inner::placeholder) { color: var(--el-text-color-regular); }
 </style>

@@ -101,3 +101,12 @@ def test_nonzero_book_profit_month_scope_and_readonly_query(client):
     assert row['status'] == 'mismatch'
     assert client.get('/api/tax/check', params=params, headers=headers()).json() == response.json()
     assert client.get('/api/finance/journal/moves', headers=headers()).json() == before
+
+
+def test_largest_supported_external_amount_keeps_every_cent(client):
+    response = client.get('/api/tax/check', params={'period': '2026-09', 'sales': '99999999999999.99'}, headers=headers())
+    assert response.status_code == 200, response.text
+    row = next(row for row in response.json()['checks'] if row['key'] == 'sales')
+    assert row['book_exact'] == '0.00'
+    assert row['declared_exact'] == '99999999999999.99'
+    assert row['diff_exact'] == '99999999999999.99'
