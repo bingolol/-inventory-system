@@ -52,25 +52,12 @@ def _intakes(db, account_id, as_of):
 
 
 def _depreciation(db, account_id, as_of):
-    tasks = []
-    for asset in db.query(models.FixedAsset).filter_by(account_id=account_id, status='在用'):
-        entries = db.query(models.FixedAssetDepreciation).filter_by(account_id=account_id, asset_id=asset.id).all()
-        recorded = {row.period for row in entries}
-        total = sum((row.amount_l2 for row in entries), Decimal('0'))
-        if total >= asset.original_value_l1 * (1 - asset.salvage_rate_l3):
-            continue
-        month = date(asset.start_date_l1.year + (asset.start_date_l1.month == 12), asset.start_date_l1.month % 12 + 1, 1)
-        missing = []
-        while month < as_of.replace(day=1) or (month == as_of.replace(day=1) and as_of.day == calendar.monthrange(as_of.year, as_of.month)[1]):
-            if month.strftime('%Y-%m') not in recorded:
-                missing.append(month.strftime('%Y-%m'))
-            month = date(month.year + (month.month == 12), month.month % 12 + 1, 1)
-        if missing:
-            tasks.append(_task(f'depreciation:{asset.id}', 'missing_depreciation', f'{asset.name} · 折旧待核对',
-                '缺少折旧流水：' + '、'.join(missing) + '；请在资产页审阅后计提，不自动重复入账', '/fixed-assets',
-                {'asset_id': asset.id, 'periods': missing, 'recorded_amount': str(total.quantize(Q2))}, missing[0] + '-01',
-                f'{missing[-1]}-{calendar.monthrange(int(missing[-1][:4]), int(missing[-1][5:]))[1]}', status='pending_execution'))
-    return tasks
+    from services.business_readiness import missing_depreciation
+    return [_task(f"depreciation:{row['asset_id']}", 'missing_depreciation', row['asset_name'] + ' · 折旧待核对',
+        '缺少折旧流水：' + '、'.join(row['periods']) + '；请在资产页审阅后计提，不自动重复入账', '/fixed-assets', row,
+        row['periods'][0] + '-01',
+        f"{row['periods'][-1]}-{calendar.monthrange(int(row['periods'][-1][:4]), int(row['periods'][-1][5:]))[1]}",
+        status='pending_execution') for row in missing_depreciation(db, account_id, as_of)]
 
 
 def _settlements(db, account_id, as_of):

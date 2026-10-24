@@ -379,6 +379,9 @@ def generate_cwbb_xqykjzz(
             for column in ('period', 'cumulative', 'prior'):
                 item[column + '_amount'] = None
 
+    from services.business_readiness import business_precheck
+    issues.extend(business_precheck(db, account_id, datetime.strptime(end_date, "%Y-%m-%d").date()))
+
     report = {
         'account_id': account_id,
         "report_type": report_type,
