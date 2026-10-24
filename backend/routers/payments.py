@@ -11,7 +11,7 @@ from account_dep import get_account_id, get_operator
 from dependencies import Pagination
 from errors import BusinessError, ErrorCode
 from uow import unit_of_work
-from crud.finance import list_payments, get_payment
+from crud.finance import list_payments, count_payments, get_payment
 from commands.base import dispatch
 from commands.cash_commands import CreatePayment, ReversePayment
 
@@ -26,7 +26,7 @@ def get_payments(
 ):
     """获取付款记录列表"""
     items = list_payments(db, account_id, skip=pag.skip, limit=pag.limit)
-    total = len(items)
+    total = count_payments(db, account_id)
     return PaginatedResponse(total=total, items=[PaymentOut.model_validate(p) for p in items])
 
 

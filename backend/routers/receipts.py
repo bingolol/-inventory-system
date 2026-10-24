@@ -11,7 +11,7 @@ from account_dep import get_account_id, get_operator
 from dependencies import Pagination
 from errors import BusinessError, ErrorCode
 from uow import unit_of_work
-from crud.finance import list_receipts, get_receipt
+from crud.finance import list_receipts, count_receipts, get_receipt
 from commands.base import dispatch
 from commands.cash_commands import CreateReceipt, ReverseReceipt
 
@@ -26,7 +26,7 @@ def get_receipts(
 ):
     """获取收款记录列表"""
     items = list_receipts(db, account_id, skip=pag.skip, limit=pag.limit)
-    total = len(items)
+    total = count_receipts(db, account_id)
     return PaginatedResponse(total=total, items=[ReceiptOut.model_validate(r) for r in items])
 
 
