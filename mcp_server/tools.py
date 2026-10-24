@@ -284,6 +284,22 @@ def execute_intake_business(arguments: dict) -> dict:
     return _business_command(arguments, ExecuteIntakeBusiness, ExecuteBusinessInput)
 
 
+def save_report_version(arguments: dict) -> dict:
+    """保存用户明确口径的本地报表快照，不表示已报送。"""
+    from commands.report_version_commands import SaveReportVersion
+    from schemas.report_version import ReportVersionCreate, parse_version_input
+    data = parse_version_input(ReportVersionCreate, arguments)
+    return tool_dispatcher.execute_command(SaveReportVersion, data=data)
+
+
+def get_report_version(arguments: dict) -> dict:
+    """读取固定版本及当前账本差异，不覆盖历史快照。"""
+    from schemas.report_version import ReportVersionRef, parse_version_input
+    from services.report_versions import version_detail
+    data = parse_version_input(ReportVersionRef, arguments)
+    return tool_dispatcher.run_readonly(version_detail, version_id=data.version_id)
+
+
 def get_financial_report(arguments: dict) -> dict:
     """读取与软件一致的分类报表及缺失项，不执行导出、报送或缴款。"""
     import models
@@ -3589,7 +3605,12 @@ def _business_tool_schema(schema=None):
 from schemas.intake_business import SaveFactsInput, ExecuteBusinessInput
 from schemas.tax_check import TaxCheckInput
 from schemas.financial_report import FinancialReportSelection
+from schemas.report_version import ReportVersionCreate, ReportVersionRef
 TOOL_TEMPLATES += [
+    {'name': 'save_report_version', 'description': '保存当前账本明确期间和口径的固定报表快照。先用get_financial_report读取并与用户核对，将prepared_fingerprint填入expected_fingerprint；过期后不得直接换指纹重试。必须由用户明确口径basis_note；保存不代表已导出、已报送或已缴款。原版本保留，不为历史差异修改账务。',
+     'inputSchema': ReportVersionCreate.model_json_schema()},
+    {'name': 'get_report_version', 'description': '只读查看固定报表版本及与当前账本的具体行次金额差异；stale表示数据或来源已变化。旧快照不覆盖，未知金额不是0，外部证据状态单独判断。',
+     'inputSchema': ReportVersionRef.model_json_schema()},
     {'name': 'get_financial_report', 'description': '只读获取当前账本小企业准则报表，包括本期、累计、年初、期末及正式分类明细。precheck列出缺分类、不平衡及缺账簿，未知值为null，不能当0。导出、报送及缴款分别判断，不改费用凑平。',
      'inputSchema': FinancialReportSelection.model_json_schema()},
     {'name': 'check_tax', 'description': '只读核对税务金额，返回八项系统金额、外部金额、差额、缺失原因和各自来源期间。展示及金额运算使用book_exact、declared_exact、diff_exact精确十进制文本；旧数值字段仅兼容。未知外部金额不填，确认无金额才填0。按每项期间核对，所得税费用不是累计所得税、预缴或应补税额。匹配不证明申报或缴款成功。',
@@ -3606,6 +3627,8 @@ TOOL_TEMPLATES += [
 
 # Tool 名 → 实现函数映射
 TOOL_HANDLERS = {
+    'save_report_version': save_report_version,
+    'get_report_version': get_report_version,
     'get_financial_report': get_financial_report,
     'check_tax': check_tax,
     'get_intake_business': get_intake_business,

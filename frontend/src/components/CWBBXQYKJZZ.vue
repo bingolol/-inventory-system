@@ -33,6 +33,7 @@
       <ul><li v-for="issue in data.precheck.issues" :key="issue.code + issue.item">{{ issue.message }}</li></ul>
     </div>
     <p v-if="data && !data.taxpayer_id" class="cwbb-help">纳税人识别号尚未填写，报送前需补充并核对表头；当前导出不会猜填。</p>
+    <ReportVersionPanel :report-type="reportType" :date="reportDate || ''" :fingerprint="data?.prepared_fingerprint || ''" />
 
     <div v-if="data" class="cwbb-body">
       <div v-if="viewMode === 'table'" class="cwbb-header">
@@ -107,6 +108,7 @@ import { formatMoney } from '../utils/format'
 import { handleError } from '../utils/errorHandler'
 import { useAccountAwareData } from '../composables/useAccountAwareData'
 import TaxTemplatePreview from './TaxTemplatePreview.vue'
+import ReportVersionPanel from './ReportVersionPanel.vue'
 import { today } from '../utils/date'
 
 const props = defineProps({ date: { type: String, default: () => today() } })

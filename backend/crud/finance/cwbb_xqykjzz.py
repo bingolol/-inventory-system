@@ -16,6 +16,7 @@ from ._snapshot import LedgerSnapshot
 from .income_statement import generate_income_statement
 from .cash_flow import generate_cash_flow_statement
 from schemas.financial_report import parse_report_selection
+from services.report_identity import report_fingerprint
 
 
 ReportType = Literal["monthly", "quarterly", "annual"]
@@ -378,7 +379,7 @@ def generate_cwbb_xqykjzz(
             for column in ('period', 'cumulative', 'prior'):
                 item[column + '_amount'] = None
 
-    return {
+    report = {
         'account_id': account_id,
         "report_type": report_type,
         "taxpayer_id": (account.taxpayer_id_l1 or "") if account else "",
@@ -391,3 +392,5 @@ def generate_cwbb_xqykjzz(
         "cash_flow_statement": cash_flow_statement,
         'precheck': {'ready': not issues, 'issues': issues},
     }
+    report['prepared_fingerprint'] = report_fingerprint(report)
+    return report

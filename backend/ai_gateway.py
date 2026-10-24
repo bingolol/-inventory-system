@@ -99,6 +99,7 @@ AI_CAPABILITIES: list[Capability] = [
     Capability("POST",   "/api/personal-advances/{id}/reverse", "红冲垫付单（须先红冲所有偿还记录）"),
     Capability("POST",   "/api/personal-advances/{id}/repayments/{repayment_id}/reverse", "红冲单笔偿还记录"),
     Capability("POST",   "/api/opening-balances",    "创建期初余额"),
+    Capability('POST', '/api/report-versions', '保存报表版本（仅保存快照，不报送）'),
     Capability("POST",   "/api/cash-flows/transactions", "创建现金流水"),
     Capability("POST",   "/api/fixed-assets",        "创建固定资产（独立入账）"),
     Capability("PUT",    "/api/fixed-assets/{id}",   "更新固定资产"),

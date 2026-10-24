@@ -62,6 +62,9 @@ class ErrorCode(str, Enum):
     INCOME_STATEMENT_INVALID = "INCOME_STATEMENT_INVALID"
     TAX_CHECK_PARAMETERS_INVALID = 'TAX_CHECK_PARAMETERS_INVALID'
     REPORT_TEMPLATE_REQUIRED = 'REPORT_TEMPLATE_REQUIRED'
+    REPORT_VERSION_NOT_FOUND = 'REPORT_VERSION_NOT_FOUND'
+    REPORT_VERSION_INPUT_INVALID = 'REPORT_VERSION_INPUT_INVALID'
+    REPORT_VERSION_STALE = 'REPORT_VERSION_STALE'
     REPORT_SELECTION_INVALID = 'REPORT_SELECTION_INVALID'
     REPORT_TEMPLATE_INVALID = 'REPORT_TEMPLATE_INVALID'
     REPORT_PREVIEW_STALE = 'REPORT_PREVIEW_STALE'
@@ -212,6 +215,9 @@ ERROR_REGISTRY: dict[ErrorCode, tuple[int, ActionType, str, str]] = {
     ErrorCode.INTAKE_PARAMETERS_INVALID: (422, ActionType.USER_INPUT, '业务确认参数不完整或格式有误，请按工具字段补充，不要猜测未知事实', 'STOP_RETRYING. 重新读取工具参数说明和事实版本。'),
     ErrorCode.TAX_CHECK_PARAMETERS_INVALID: (422, ActionType.USER_INPUT, '税务核对参数有误：月份请填有效的YYYY-MM，金额最多两位小数且不超过14位整数；未知金额不填，确认无金额填0，请勿添加未定义字段', 'STOP_RETRYING. 核对字段、月份与金额，不能用0猜测未知金额。'),
     ErrorCode.REPORT_TEMPLATE_REQUIRED: (422, ActionType.USER_INPUT, '请在软件中选择税务局.xls模板并先做模板预检，不再从固定桌面目录取模板', 'STOP_RETRYING. 请选择模板并先预检。'),
+    ErrorCode.REPORT_VERSION_NOT_FOUND: (404, ActionType.USER_INPUT, '当前账本没有此报表版本', 'STOP_RETRYING. 核对当前账本和版本编号，不能跨账本读取。'),
+    ErrorCode.REPORT_VERSION_INPUT_INVALID: (422, ActionType.USER_INPUT, '报表版本参数有误，请填写明确期间、非空口径说明或有效版本编号，不添加未定义字段', 'STOP_RETRYING. 核对工具字段，不猜口径或覆盖当前账本。'),
+    ErrorCode.REPORT_VERSION_STALE: (409, ActionType.USER_INPUT, '查看后报表已变化，本次未保存版本。请重新查询并核对金额及口径后保存', 'STOP_RETRYING. 重新读取报表并与用户核对，不能直接替换旧指纹重试。'),
     ErrorCode.REPORT_SELECTION_INVALID: (422, ActionType.USER_INPUT, '报表类型请选择月报、季报或年报，日期请填有效的YYYY-MM-DD；请勿添加未定义参数', 'STOP_RETRYING. 核对report_type及date，不替换当前账本。'),
     ErrorCode.REPORT_TEMPLATE_INVALID: (422, ActionType.USER_INPUT, '税务模板无法使用：{reason}', 'STOP_RETRYING. 请核对模板表名、行次、列标题、单位和独立表头。'),
     ErrorCode.REPORT_PREVIEW_STALE: (409, ActionType.USER_INPUT, '报表或模板已经变化，请重新预检后导出', 'STOP_RETRYING. 重新读取报表并预检，不沿用旧指纹。'),

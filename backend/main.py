@@ -252,6 +252,8 @@ app.include_router(personal_advances.router, prefix="/api/personal-advances", ta
 app.include_router(opening_balances.router, prefix="/api/opening-balances", tags=["期初余额"])
 app.include_router(financial_reports.router, prefix="/api/financial-reports", tags=["财务报表"])
 app.include_router(cash_flows.router, prefix="/api/cash-flows", tags=["现金流量"])
+from routers import report_versions
+app.include_router(report_versions.router, prefix='/api/report-versions', tags=['报表版本'])
 app.include_router(backup.router, prefix="/api/backup", tags=["热备份"])
 app.include_router(reconciliations.router, prefix="/api/reconciliations", tags=["对账管理"])
 app.include_router(confirm.router, prefix="/api/confirm", tags=["操作确认"])

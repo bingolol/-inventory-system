@@ -4,6 +4,7 @@ from decimal import Decimal
 from datetime import datetime
 from database import Base
 from enums import OrderStatus, PaymentStatus, PaymentMethod, CertificationStatus, InvoiceStatus, FlowCategory, OrderType
+from models_reporting import ReportVersion  # 注册独立报表记录，建表随现有初始化流程
 
 
 # 用户表：支持登录认证
