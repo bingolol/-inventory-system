@@ -20,14 +20,16 @@ from backend.instance_identity import build_identity, require_matching_identity
 # e2e 模块划分：按业务域分组、按依赖顺序执行。
 # 逐模块调用 playwright（同一套隔离服务只启动一次），每个模块结束立刻打印结果，
 # 中断只损失未跑模块；传入模块名（如 `python run_isolated_browser_tests.py 税务`）可单独跑一个模块。
+# 过滤词按绝对路径正则匹配：必须带 .spec 后缀，否则会撞仓库根目录名 inventory-system
+# （'inventory' 一词匹配所有文件路径，实测退化为跑全量）；'intake' 是有意的宽匹配（三个收件 spec）。
 E2E_MODULES = [
-    ('基础数据', ['products', 'inventory', 'suppliers', 'customers']),
-    ('业务单据', ['purchases', 'sales', 'invoices']),
-    ('资金费用', ['expenses', 'cashflow']),
-    ('收件流程', ['intake', 'intake-extraction', 'intake-business']),
-    ('账簿报表', ['reports', 'financial-reports', 'report-template', 'reconciliations', 'logs']),
-    ('税务', ['tax-report', 'tax-check']),
-    ('系统巡检', ['dashboard', 'personal', 'backup', 'isolation', 'accountingGuide', 'consoleErrors']),
+    ('基础数据', ['products.spec', 'inventory.spec', 'suppliers.spec', 'customers.spec']),
+    ('业务单据', ['purchases.spec', 'sales.spec', 'invoices.spec']),
+    ('资金费用', ['expenses.spec', 'cashflow.spec']),
+    ('收件流程', ['intake']),
+    ('账簿报表', ['reports.spec', 'report-template.spec', 'reconciliations.spec', 'logs.spec']),
+    ('税务', ['tax-report.spec', 'tax-check.spec']),
+    ('系统巡检', ['dashboard.spec', 'personal.spec', 'backup.spec', 'isolation.spec', 'accountingGuide.spec', 'consoleErrors.spec']),
 ]
 
 
@@ -152,6 +154,7 @@ assert any(product['sku'] == 'ISOLATION-AGENT' for product in tools.list_product
             plan = E2E_MODULES
 
         def run_specs(specs):
+            # 多位置参数为 OR 过滤（税务模块实测可用）；过滤词必须在 E2E_MODULES 中带 .spec 后缀防撞根目录名
             return subprocess.run(['node', 'node_modules/@playwright/test/cli.js', 'test', *specs, *extra], cwd=ROOT / 'frontend', env=environment).returncode
 
         if len(plan) == 1 and plan[0][0] == '指定用例':
