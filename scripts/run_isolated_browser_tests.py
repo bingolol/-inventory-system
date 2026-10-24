@@ -120,7 +120,12 @@ assert any(product['sku'] == 'ISOLATION-AGENT' for product in tools.list_product
         if agent.returncode:
             raise RuntimeError('独立助手测试失败，请查看临时工作区的助手日志。')
         frontend_log = runtime.root / 'frontend-process.log'
-        frontend = start_child(['node', 'node_modules/vite/bin/vite.js', '--host', '127.0.0.1', '--port', str(frontend_port), '--strictPort'], ROOT / 'frontend', environment, frontend_log)
+        # 预构建 + preview：比 dev 服务器省去每个页面的按需编译，页面加载显著提速
+        dist_dir = str(runtime.root / 'frontend-dist')
+        build = subprocess.run(['node', 'node_modules/vite/bin/vite.js', 'build', '--outDir', dist_dir, '--emptyOutDir'], cwd=ROOT / 'frontend', env=environment)
+        if build.returncode:
+            raise RuntimeError('前端预构建失败（详见上方 vite build 输出），未执行浏览器测试。')
+        frontend = start_child(['node', 'node_modules/vite/bin/vite.js', 'preview', '--host', '127.0.0.1', '--port', str(frontend_port), '--strictPort', '--outDir', dist_dir], ROOT / 'frontend', environment, frontend_log)
         processes.append(frontend)
         wait_for_identity(frontend, manifest['frontend_url'], manifest, frontend_log)
         result = subprocess.run(['node', 'node_modules/@playwright/test/cli.js', 'test', *options.tests, *extra], cwd=ROOT / 'frontend', env=environment)
