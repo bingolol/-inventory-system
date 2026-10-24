@@ -1,7 +1,7 @@
-import { ref } from 'vue'
+import { ref, computed } from 'vue'
 import { ElMessage } from 'element-plus'
 import productsApi from '../api/products'
-import { useOrderList } from './useOrderList'
+import { useList } from './useList'
 import { useOrderForm } from './useOrderForm'
 import { useAccountAwareData } from './useAccountAwareData'
 import { useEnumsStore } from '../stores/enums'
@@ -11,8 +11,40 @@ export function useOrderPage(config) {
 
   const enumsStore = useEnumsStore()
 
-  const orderList = useOrderList({ api: { getList: api.getList }, exportType })
-  const { list, loading, keyword, dateRange, statusFilter, pagination, loadData, exportData, getSummaries } = orderList
+  const {
+    list, loading, filters, pagination,
+    loadData, search, reset, exportData, getSummaries
+  } = useList({
+    api: { getList: api.getList },
+    method: 'getList',
+    exportType,
+    summaryColumn: 'total_price',
+    defaultFilters: { keyword: '', dateRange: null, status: '' },
+    buildParams: (f) => {
+      const params = {}
+      if (f.keyword) params.keyword = f.keyword
+      if (f.dateRange) {
+        params.start_date = f.dateRange[0]
+        params.end_date = f.dateRange[1]
+      }
+      if (f.status) params.status = f.status
+      return params
+    }
+  })
+
+  // 模板沿用 keyword / dateRange / statusFilter 三个独立绑定，底层统一挂在 filters 上
+  const keyword = computed({
+    get: () => filters.value.keyword,
+    set: (v) => { filters.value.keyword = v }
+  })
+  const dateRange = computed({
+    get: () => filters.value.dateRange,
+    set: (v) => { filters.value.dateRange = v }
+  })
+  const statusFilter = computed({
+    get: () => filters.value.status,
+    set: (v) => { filters.value.status = v }
+  })
 
   const products = ref([])
   const partners = ref([])
@@ -35,8 +67,8 @@ export function useOrderPage(config) {
   enumsStore.fetchEnums()
 
   return {
-    list, loading, keyword, dateRange, statusFilter, pagination,
-    loadData, exportData, getSummaries,
+    list, loading, keyword, dateRange, statusFilter, filters, pagination,
+    loadData, search, resetFilters: reset, exportData, getSummaries,
     orderForm, enumsStore, products, partners, loadOptions
   }
 }

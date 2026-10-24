@@ -18,16 +18,15 @@
           </div>
         </div>
       </template>
-      <div class="filter-bar">
-        <el-input v-if="showKeywordSearch" v-model="keyword" placeholder="搜索单号/供应商/项目" clearable style="width:220px" @clear="loadData" @keyup.enter="loadData">
+      <FilterBar @search="search" @reset="resetFilters">
+        <el-input v-if="showKeywordSearch" v-model="keyword" placeholder="搜索单号/供应商/项目" clearable style="width:220px" @clear="search" @keyup.enter="search">
           <template #prefix><el-icon><Search /></el-icon></template>
         </el-input>
-        <el-date-picker v-model="dateRange" type="daterange" range-separator="至" start-placeholder="开始日期" end-placeholder="结束日期" value-format="YYYY-MM-DD" @change="loadData" />
-        <el-select v-model="statusFilter" placeholder="状态筛选" clearable style="width:120px" @change="loadData">
+        <el-date-picker v-model="dateRange" type="daterange" range-separator="至" start-placeholder="开始日期" end-placeholder="结束日期" value-format="YYYY-MM-DD" @change="search" />
+        <el-select v-model="statusFilter" placeholder="状态筛选" clearable style="width:120px" @change="search">
           <el-option v-for="opt in enumsStore.orderStatusOptions" :key="opt.value" :label="opt.label" :value="opt.value" />
         </el-select>
-        <el-button v-if="showKeywordSearch" type="primary" @click="loadData"><el-icon><Search /></el-icon> 查询</el-button>
-      </div>
+      </FilterBar>
       <el-table :data="list" stripe style="width:100%" v-loading="loading" show-summary :summary-method="getSummaries">
         <template #empty>
           <el-empty :description="'暂无' + emptyLabel" />
@@ -167,6 +166,7 @@ import { keepHeaderClearItems } from '../utils/orderFormReset'
 import { getTaxRate, setTaxRate } from '../utils/taxRateMemory'
 import StatusTag from './StatusTag.vue'
 import OrderFormDialog from './OrderFormDialog.vue'
+import FilterBar from './FilterBar.vue'
 import { useOrderPage } from '../composables/useOrderPage'
 import { useAccountStore } from '../stores/account'
 import { getOrderTerminology, buildOrderPayload } from '../constants/terminology'
@@ -207,7 +207,7 @@ const accountName = computed(() => accountStore.currentAccount?.name || '')
 
 const {
   list, loading, keyword, dateRange, statusFilter, pagination,
-  loadData, exportData, getSummaries,
+  loadData, search, resetFilters, exportData, getSummaries,
   orderForm, enumsStore, products, partners, loadOptions
 } = useOrderPage({
   orderType: props.orderType,
@@ -249,7 +249,7 @@ async function resolveCustomerId(name) {
     partners.value.push(created)
     return created.id
   } catch (e) {
-    ElMessage.error('创建客户失败，请检查网络后重试')
+    handleError(e, { defaultMsg: '创建客户失败，请检查网络后重试' })
     return null
   }
 }

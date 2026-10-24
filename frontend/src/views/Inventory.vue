@@ -107,6 +107,7 @@ import exportApi from '../api/export'
 import { formatMoney } from '../utils/format'
 import { handleError } from '../api/index'
 import { useAccountAwareData } from '../composables/useAccountAwareData'
+import { useCategories } from '../composables/useCategories'
 import { useList } from '../composables/useList'
 import PageHeader from '../components/PageHeader.vue'
 import StatusTag from '../components/StatusTag.vue'
@@ -128,7 +129,7 @@ const { list, loading, filters, pagination, loadData, reset } = useList({
 
 const resetFilters = () => reset()
 
-const categories = ref([])
+const { categories, loadCategories } = useCategories()
 const adjustVisible = ref(false)
 const adjustForm = ref({ product_id: null, product_name: '', current_quantity: 0, quantity: 0, reason: '' })
 
@@ -150,10 +151,6 @@ const handleAdjust = async () => {
     adjustVisible.value = false
     loadData()
   } catch (e) { handleError(e, { defaultMsg: '调整失败，请检查输入数量是否正确' }) }
-}
-
-const loadCategories = async () => {
-  try { categories.value = await productsApi.getCategories() } catch (e) { console.error('[Inventory] 加载分类失败', e) }
 }
 
 const exportData = async (format) => {

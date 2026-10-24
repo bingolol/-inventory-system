@@ -4,8 +4,8 @@
       <template #header>
         <span class="page-title">操作日志</span>
       </template>
-      <div class="filter-bar">
-        <el-select v-model="filters.entity_type" placeholder="实体类型" clearable style="width:140px" @change="loadData">
+      <FilterBar @search="search" @reset="reset">
+        <el-select v-model="filters.entity_type" placeholder="实体类型" clearable style="width:140px" @change="search">
           <el-option label="商品" value="product" />
           <el-option label="供应商" value="supplier" />
           <el-option label="客户" value="customer" />
@@ -13,15 +13,14 @@
           <el-option label="销售单" value="sale_order" />
           <el-option label="库存" value="inventory" />
         </el-select>
-        <el-select v-model="filters.operation" placeholder="操作类型" clearable style="width:120px" @change="loadData">
+        <el-select v-model="filters.operation" placeholder="操作类型" clearable style="width:120px" @change="search">
           <el-option label="创建" value="create" />
           <el-option label="更新" value="update" />
           <el-option label="删除" value="delete" />
           <el-option label="盘点" value="adjust" />
         </el-select>
-        <el-date-picker v-model="filters.date_range" type="daterange" range-separator="至" start-placeholder="开始日期" end-placeholder="结束日期" value-format="YYYY-MM-DD" @change="loadData" />
-        <el-button type="primary" @click="loadData">查询</el-button>
-      </div>
+        <el-date-picker v-model="filters.date_range" type="daterange" range-separator="至" start-placeholder="开始日期" end-placeholder="结束日期" value-format="YYYY-MM-DD" @change="search" />
+      </FilterBar>
       <el-table :data="list" stripe style="width:100%" v-loading="loading">
         <template #empty>
           <el-empty description="暂无操作日志" />
@@ -60,8 +59,9 @@ import { useAccountAwareData } from '../composables/useAccountAwareData'
 import { useList } from '../composables/useList.js'
 import { formatDateTime } from '../utils/format'
 import { handleError } from '../api/index'
+import FilterBar from '../components/FilterBar.vue'
 
-const { list, loading, filters, pagination, loadData } = useList({
+const { list, loading, filters, pagination, loadData, search, reset } = useList({
   api: commonApi,
   method: 'getLogs',
   defaultFilters: { entity_type: '', operation: '', date_range: null },

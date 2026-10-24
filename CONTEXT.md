@@ -305,7 +305,6 @@ inventory-system/
 │   │   ├── invoice_linkage.py
 │   │   ├── finance.py
 │   │   ├── personal.py
-│   │   ├── inventory_ops.py   # 已废弃
 │   │   ├── reports.py
 │   │   └── logs.py
 │   ├── domain/         # 领域模型
@@ -367,7 +366,7 @@ inventory-system/
 │   ├── src/
 │   │   ├── views/      # 页面视图（36+ 文件，含 Dashboard、SupplyChain、FinancialOverview 等）
 │   │   ├── components/ # 组件（24 个，含 Layout、OrderFormDialog、BalanceSheet 等）
-│   │   ├── composables/# 组合式逻辑（8 个）
+│   │   ├── composables/# 组合式逻辑（useList 列表统一入口含导出/合计、useCrudDialog 弹窗统一骨架、usePagination、useAccountAwareData 等）
 │   │   ├── stores/     # Pinia 状态（account / auth / enums）
 │   │   └── api/        # API 请求（22 个文件）
 │   └── ...

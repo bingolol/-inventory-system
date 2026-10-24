@@ -85,13 +85,13 @@
 
       <div class="pagination-bar">
         <el-pagination
-          v-model:current-page="page"
-          v-model:page-size="pageSize"
-          :total="total"
+          v-model:current-page="pagination.page.value"
+          v-model:page-size="pagination.pageSize.value"
+          :total="pagination.total.value"
           :page-sizes="[10, 20, 50, 100]"
           layout="total, sizes, prev, pager, next"
-          @current-change="loadIntakes"
-          @size-change="loadIntakes"
+          @current-change="pagination.onCurrentChange"
+          @size-change="pagination.onSizeChange"
         />
       </div>
     </el-card>
@@ -172,6 +172,7 @@ import intakeApi from '../api/intake'
 import { handleError } from '../api/index'
 import { useEnumsStore } from '../stores/enums'
 import { useAccountAwareData } from '../composables/useAccountAwareData'
+import { usePagination } from '../composables/usePagination'
 import { TAX_RATE_OPTIONS } from '../constants/taxRates'
 
 const enumsStore = useEnumsStore()
@@ -183,9 +184,6 @@ const uploadingCount = ref(0)
 const uploading = computed(() => uploadingCount.value > 0)
 const uploadResults = ref([])
 const saving = ref(false)
-const total = ref(0)
-const page = ref(1)
-const pageSize = ref(20)
 const filters = reactive({ status: '', keyword: '' })
 
 const draftVisible = ref(false)
@@ -232,17 +230,20 @@ async function loadIntakes() {
     const data = await intakeApi.listIntakes({
       status: filters.status || undefined,
       keyword: filters.keyword || undefined,
-      skip: (page.value - 1) * pageSize.value,
-      limit: pageSize.value,
+      page: pagination.page.value,
+      page_size: pagination.pageSize.value,
     })
     list.value = data.items || []
-    total.value = data.total || 0
+    pagination.setTotal(data.total || 0)
   } catch (error) {
     handleError(error, { defaultMsg: '加载资料收件失败' })
   } finally {
     loading.value = false
   }
 }
+
+// 分页状态统一走 usePagination：翻页/改页大小后自动重新加载，onSizeChange 会先重置页码
+const pagination = usePagination({ defaultPageSize: 20, onPageChange: loadIntakes })
 
 useAccountAwareData(() => {
   businessRow.value = null
@@ -258,7 +259,7 @@ useAccountAwareData(() => {
 })
 
 function search() {
-  page.value = 1
+  pagination.resetPage()
   loadIntakes()
 }
 
@@ -286,7 +287,7 @@ async function uploadFile(request) {
     data.append('file', request.file)
     const result = await intakeApi.uploadIntake(data)
     item.message = (result.duplicate ? '已有资料，' : '已保存原件，') + extractionText(result.extraction)
-    page.value = 1
+    pagination.resetPage()
     await loadIntakes()
     request.onSuccess?.(result)
   } catch (error) {

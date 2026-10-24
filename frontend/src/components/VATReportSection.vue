@@ -10,7 +10,7 @@
       </el-radio-group>
     </div>
 
-    <div v-if="reportType === 'quarterly'" class="filter-bar">
+    <FilterBar v-if="reportType === 'quarterly'" @search="getTaxReport" @reset="resetFilters">
       <el-select v-model="queryForm.year" placeholder="年份" style="width:120px">
         <el-option v-for="year in years" :key="year" :label="year" :value="year" />
       </el-select>
@@ -20,17 +20,15 @@
         <el-option label="第三季度" value="3" />
         <el-option label="第四季度" value="4" />
       </el-select>
-      <el-button type="primary" @click="getTaxReport">查询</el-button>
-    </div>
-    <div v-else class="filter-bar">
+    </FilterBar>
+    <FilterBar v-else @search="getMonthlyTaxReport" @reset="resetFilters">
       <el-select v-model="monthlyForm.year" placeholder="年份" style="width:120px">
         <el-option v-for="year in years" :key="year" :label="year" :value="year" />
       </el-select>
       <el-select v-model="monthlyForm.month" placeholder="月份" style="width:120px">
         <el-option v-for="m in 12" :key="m" :label="m + '月'" :value="m" />
       </el-select>
-      <el-button type="primary" @click="getMonthlyTaxReport">查询</el-button>
-    </div>
+    </FilterBar>
 
     <div v-if="taxReport" class="vat-report">
       <div class="vat-report-title">
@@ -95,6 +93,7 @@ import { formatMoney } from '../utils/format'
 import { useAccountAwareData } from '../composables/useAccountAwareData'
 import { handleError } from '../utils/errorHandler'
 import { currentYear, currentQuarter, generateYears, currentMonth } from '../utils/date'
+import FilterBar from './FilterBar.vue'
 
 const router = useRouter()
 const route = useRoute()
@@ -167,6 +166,12 @@ const onReportTypeChange = () => {
 
 const fetchData = () => {
   if (reportType.value === 'quarterly') getTaxReport(); else getMonthlyTaxReport()
+}
+
+const resetFilters = () => {
+  queryForm.value = { year: currentYear(), quarter: currentQuarter() }
+  monthlyForm.value = { year: currentYear(), month: Number(currentMonth().split('-')[1]) }
+  fetchData()
 }
 
 buildYears()

@@ -4,12 +4,11 @@
       <div class="bh"><span class="bt">现金流量表</span>
         <el-button size="small" type="primary" @click="showCreateDialog">新增流水</el-button>
       </div>
-      <div style="display:flex;gap:8px;flex-wrap:wrap;">
+      <FilterBar @search="load" @reset="resetDates">
         <el-date-picker v-model="q.startDate" type="date" placeholder="开始日期" value-format="YYYY-MM-DD" style="width:150px;" />
         <span style="color:var(--text-placeholder);line-height:32px;">至</span>
         <el-date-picker v-model="q.endDate" type="date" placeholder="结束日期" value-format="YYYY-MM-DD" style="width:150px;" />
-        <el-button size="small" type="primary" @click="load">查询</el-button>
-      </div>
+      </FilterBar>
     </div>
 
     <div v-if="d" class="row" style="margin-bottom:16px;">
@@ -52,16 +51,16 @@
     </div>
 
     <el-dialog v-model="dialogVisible" title="新增现金流水" width="500px">
-      <el-form :model="cfForm" label-width="0">
+      <el-form :model="cfForm" :rules="cfRules" ref="cfFormRef" label-width="0">
         <FormGroup title="流水信息" color="primary">
-          <FormField label="日期" label-width="70px"><el-date-picker v-model="cfForm.transaction_date" type="date" value-format="YYYY-MM-DD" style="width:100%;" /></FormField>
+          <FormField label="日期" label-width="70px" prop="transaction_date"><el-date-picker v-model="cfForm.transaction_date" type="date" value-format="YYYY-MM-DD" style="width:100%;" /></FormField>
           <FormField label="类型" label-width="70px"><el-select v-model="cfForm.type" style="width:100%"><el-option label="流入" value="inflow" /><el-option label="流出" value="outflow" /></el-select></FormField>
-          <FormField label="金额" label-width="70px"><el-input-number v-model="cfForm.amount" :precision="2" :min="0" style="width:100%;" controls-position="right" /></FormField>
+          <FormField label="金额" label-width="70px" prop="amount"><el-input-number v-model="cfForm.amount" :precision="2" :min="0" style="width:100%;" controls-position="right" /></FormField>
           <FormField label="分类" label-width="70px"><el-select v-model="cfForm.flow_category" style="width:100%"><el-option v-for="opt in enumsStore.flowCategoryOptions" :key="opt.value" :label="opt.label" :value="opt.value" /></el-select></FormField>
           <FormField label="描述" label-width="70px"><el-input v-model="cfForm.description" /></FormField>
         </FormGroup>
       </el-form>
-      <template #footer><el-button @click="dialogVisible=false">取消</el-button><el-button type="primary" @click="saveCashFlow">保存</el-button></template>
+      <template #footer><el-button @click="dialogVisible=false">取消</el-button><el-button type="primary" :loading="cfSubmitting" @click="saveCashFlow">保存</el-button></template>
     </el-dialog>
   </div>
 </template>
@@ -72,11 +71,13 @@ import { ElMessage } from 'element-plus'
 import financeApi from '../api/finance'
 import { formatMoney, formatDate } from '../utils/format'
 import { useAccountAwareData } from '../composables/useAccountAwareData'
+import { useCrudDialog } from '../composables/useCrudDialog'
 import { handleError } from '../utils/errorHandler'
 import { useEnumsStore } from '../stores/enums'
 import { yearStart, today } from '../utils/date'
 import FormGroup from '../components/FormGroup.vue'
 import FormField from '../components/FormField.vue'
+import FilterBar from '../components/FilterBar.vue'
 
 const enumsStore = useEnumsStore()
 
@@ -84,8 +85,6 @@ const q = reactive({ startDate: yearStart(), endDate: today() })
 const d = ref(null)
 const tx = ref([])
 const loading = ref(false)
-const dialogVisible = ref(false)
-const cfForm = ref({ transaction_date: '', type: 'inflow', amount: 0, flow_category: 'operating', description: '' })
 
 const sections = computed(() => {
   const s = d.value
@@ -95,6 +94,28 @@ const sections = computed(() => {
     { title:'投资', color:'var(--success)', data:s.investing_activities },
     { title:'筹资', color:'var(--warning)', data:s.financing_activities },
   ]
+})
+
+const {
+  dialogVisible,
+  form: cfForm,
+  formRef: cfFormRef,
+  submitting: cfSubmitting,
+  rules: cfRules,
+  openCreate: showCreateDialog,
+  save: saveCashFlow
+} = useCrudDialog({
+  api: { create: financeApi.createCashFlowTransaction },
+  createEmptyForm: () => ({ transaction_date: today(), type: 'inflow', amount: 0, flow_category: 'operating', description: '' }),
+  rules: {
+    transaction_date: [{ required: true, message: '请选择日期', trigger: 'change' }],
+    amount: [
+      { required: true, message: '请输入金额', trigger: 'blur' },
+      { validator: (r, v, cb) => (Number(v) > 0 ? cb() : cb(new Error('金额必须大于 0'))), trigger: 'blur' }
+    ]
+  },
+  createText: '流水已创建',
+  onSuccess: () => load()
 })
 
 const load = async () => {
@@ -111,18 +132,10 @@ const load = async () => {
   finally { loading.value = false }
 }
 
-const showCreateDialog = () => {
-  cfForm.value = { transaction_date: today(), type: 'inflow', amount: 0, flow_category: 'operating', description: '' }
-  dialogVisible.value = true
-}
-
-const saveCashFlow = async () => {
-  try {
-    await financeApi.createCashFlowTransaction(cfForm.value)
-    ElMessage.success('流水已创建')
-    dialogVisible.value = false
-    load()
-  } catch (e) { handleError(e, { defaultMsg: '创建流水失败' }) }
+const resetDates = () => {
+  q.startDate = yearStart()
+  q.endDate = today()
+  load()
 }
 
 const handleReverse = async (row) => {
@@ -130,7 +143,7 @@ const handleReverse = async (row) => {
     await financeApi.reverseCashFlowTransaction(row.id)
     ElMessage.success('流水已冲红')
     load()
-  } catch (e) { handleError(e, { defaultMsg: '冲红失败' }) }
+  } catch (e) { handleError(e, { defaultMsg:'冲红失败' }) }
 }
 
 useAccountAwareData(load)

@@ -6,6 +6,7 @@
         <span class="stat-mini-value" :class="item.valueClass" :style="valueStyle(item)">
           <slot :name="`value-${index}`" :item="item">{{ item.value }}</slot>
         </span>
+        <span v-if="item.subtitle" class="stat-mini-sub">{{ item.subtitle }}</span>
       </div>
     </div>
   </div>
@@ -26,3 +27,13 @@ function valueStyle(item) {
   return {}
 }
 </script>
+
+<style scoped>
+/* 布局自包含：不依赖调用方或 global.css 提供 .row/.c4 */
+.row { display: flex; gap: 12px; }
+.c4 { flex: 1; min-width: 0; }
+.stat-mini-sub {
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+</style>

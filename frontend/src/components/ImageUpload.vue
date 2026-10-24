@@ -33,6 +33,7 @@ import { ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import uploadApi from '../api/upload'
 import { resolveImageUrl } from '../api/index'
+import { handleError } from '../utils/errorHandler'
 
 const props = defineProps({
   modelValue: { type: String, default: '' },
@@ -83,7 +84,7 @@ const handleUpload = async ({ file }) => {
 
     ElMessage.success('上传成功')
   } catch (e) {
-    ElMessage.error('上传失败')
+    handleError(e, { defaultMsg: '上传失败' })
   } finally {
     uploading.value = false
   }

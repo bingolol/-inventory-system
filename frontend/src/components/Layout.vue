@@ -122,6 +122,7 @@ import ConnectionStatus from './ConnectionStatus.vue'
 import { ArrowDown } from '@element-plus/icons-vue'
 import { ElMessage } from 'element-plus'
 import api from '../api/index'
+import { handleError } from '../utils/errorHandler'
 
 const accountStore = useAccountStore()
 const authStore = useAuthStore()
@@ -156,7 +157,7 @@ async function handleChangePassword() {
     authStore.logout()
     router.push('/login')
   } catch (e) {
-    ElMessage.error(e.response?.data?.detail || '修改密码失败')
+    handleError(e, { defaultMsg: '修改密码失败' })
   } finally {
     pwdLoading.value = false
   }
@@ -205,7 +206,7 @@ const loadAccounts = async () => {
     accounts.value = await accountsApi.getAccounts()
     accountStore.setAccounts(accounts.value)
     if (!accounts.value.some(account => String(account.id) === accountStore.currentAccountId)) accountStore.setCurrentAccount('')
-  } catch (e) { ElMessage.error('加载账本列表失败，请刷新页面重试') }
+  } catch (e) { handleError(e, { defaultMsg: '加载账本列表失败，请刷新页面重试' }) }
 }
 
 const handleMenuSelect = (index) => { if (index !== route.path) router.push(index) }

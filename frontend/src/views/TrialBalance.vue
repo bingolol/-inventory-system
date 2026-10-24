@@ -6,10 +6,9 @@
           <span class="page-title">试算平衡表</span>
         </div>
       </template>
-      <div class="filter-bar">
+      <FilterBar @search="loadData" @reset="resetFilters">
         <el-date-picker v-model="queryDate" type="date" placeholder="选择截止日期" value-format="YYYY-MM-DD" @change="loadData" />
-        <el-button type="primary" @click="loadData" :disabled="!queryDate">查询</el-button>
-      </div>
+      </FilterBar>
 
       <div v-if="dataLoaded" class="tb-bar" :class="balanced ? 'tb-ok' : 'tb-err'">
         <div class="tb-bar-left">
@@ -44,15 +43,16 @@
 
 <script setup>
 import { ref } from 'vue'
-import dayjs from 'dayjs'
 import { getTrialBalance } from '../api/finance'
 import { formatMoney } from '../utils/format'
 import { handleError } from '../api/index'
 import { useAccountAwareData } from '../composables/useAccountAwareData'
+import { today } from '../utils/date'
+import FilterBar from '../components/FilterBar.vue'
 
 const loading = ref(false)
 const dataLoaded = ref(false)
-const queryDate = ref(dayjs().format('YYYY-MM-DD'))
+const queryDate = ref(today())
 const rows = ref([])
 const totalDebit = ref(0)
 const totalCredit = ref(0)
@@ -69,6 +69,11 @@ const loadData = async () => {
   } catch (e) {
     handleError(e, { defaultMsg: '加载试算平衡表失败，请检查所选日期是否有凭证数据' })
   } finally { loading.value = false }
+}
+
+const resetFilters = () => {
+  queryDate.value = today()
+  loadData()
 }
 
 const summaryMethod = ({ columns }) => columns.map((col, idx) => {

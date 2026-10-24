@@ -15,11 +15,10 @@
 
       <el-tabs v-model="activeTab">
         <el-tab-pane label="对账汇总" name="summary">
-          <div class="filter-bar" style="margin-bottom:16px;">
+          <FilterBar @search="loadReconciliations" @reset="resetRcFilter">
             <el-date-picker v-model="rcFilter.start_date" type="date" value-format="YYYY-MM-DD" placeholder="开始日期" />
             <el-date-picker v-model="rcFilter.end_date" type="date" value-format="YYYY-MM-DD" placeholder="结束日期" />
-            <el-button type="primary" @click="loadReconciliations" :loading="rcLoading">查询对账</el-button>
-          </div>
+          </FilterBar>
 
           <div v-if="rcResult.summary" class="rc-stats">
             <div class="rc-stat"><span class="rc-stat-label">对方数量</span><span class="rc-stat-value">{{ rcResult.summary.partner_count }}</span></div>
@@ -59,13 +58,12 @@
         </el-tab-pane>
 
         <el-tab-pane label="账龄分析" name="aging">
-          <div class="filter-bar">
+          <FilterBar @search="loadAging" @reset="resetAging">
             <el-select v-model="partnerId" placeholder="选择往来单位" filterable :disabled="!partners.length" style="width:240px;">
               <el-option v-for="p in partners" :key="p.id" :label="p.name" :value="p.id" />
             </el-select>
             <el-date-picker v-model="asOfDate" type="date" placeholder="截止日期" value-format="YYYY-MM-DD" />
-            <el-button type="primary" @click="loadAging" :disabled="!partnerId">查询</el-button>
-          </div>
+          </FilterBar>
 
           <div v-loading="agLoading">
             <template v-if="agResult">
@@ -108,19 +106,21 @@
 
 <script setup>
 import { ref, computed } from 'vue'
-import dayjs from 'dayjs'
 import { getPartnerReceivable } from '../api/finance'
 import { getCustomers, getSuppliers } from '../api/partners'
 import { getReconciliations, getReconciliationDetail } from '../api/common'
 import { formatMoney } from '../utils/format'
+import { today, getMonthRange } from '../utils/date'
 import { useAccountAwareData } from '../composables/useAccountAwareData'
 import { handleError } from '../utils/errorHandler'
+import FilterBar from '../components/FilterBar.vue'
 
 const activeTab = ref('summary')
 const partnerType = ref('customer')
 
 // ── 对账汇总 ──
-const rcFilter = ref({ start_date: dayjs().startOf('month').format('YYYY-MM-DD'), end_date: dayjs().format('YYYY-MM-DD') })
+const defaultRcFilter = () => ({ start_date: getMonthRange().start, end_date: today() })
+const rcFilter = ref(defaultRcFilter())
 const rcResult = ref({})
 const rcLoading = ref(false)
 const drawerVisible = ref(false)
@@ -147,9 +147,19 @@ const showDetail = async (row) => {
 // ── 账龄分析 ──
 const partners = ref([])
 const partnerId = ref(null)
-const asOfDate = ref(dayjs().format('YYYY-MM-DD'))
+const asOfDate = ref(today())
 const agResult = ref(null)
 const agLoading = ref(false)
+
+function resetRcFilter() {
+  rcFilter.value = defaultRcFilter()
+  loadReconciliations()
+}
+
+function resetAging() {
+  asOfDate.value = today()
+  agResult.value = null
+}
 
 const agingRows = computed(() => {
   if (!agResult.value || !agResult.value.aging) return []

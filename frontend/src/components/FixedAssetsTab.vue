@@ -18,13 +18,13 @@
           </div>
         </div>
       </template>
-      <div class="filter-bar">
+      <FilterBar @search="loadData" @reset="resetFilters">
         <el-select v-model="statusFilter" placeholder="状态筛选" clearable style="width:120px" @change="loadData">
           <el-option label="在用" value="在用" />
           <el-option label="停用" value="停用" />
           <el-option label="报废" value="报废" />
         </el-select>
-      </div>
+      </FilterBar>
       <el-table :data="list" stripe style="width:100%" v-loading="loading">
         <template #empty>
           <el-empty description="暂无固定资产" />
@@ -114,6 +114,7 @@ import { Plus } from '@element-plus/icons-vue'
 import fixedAssetsApi from '../api/fixedAssets'
 import { formatMoney } from '../utils/format'
 import AccountingTip from './AccountingTip.vue'
+import FilterBar from './FilterBar.vue'
 import { useAccountAwareData } from '../composables/useAccountAwareData'
 import { handleError } from '../api/index'
 import { today, currentMonth } from '../utils/date'
@@ -154,6 +155,11 @@ async function loadData() {
   } finally {
     loading.value = false
   }
+}
+
+function resetFilters() {
+  statusFilter.value = ''
+  loadData()
 }
 
 function showCreate() {

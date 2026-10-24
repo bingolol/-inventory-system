@@ -8,14 +8,13 @@
         </div>
       </template>
 
-      <div class="filter-bar">
+      <FilterBar @search="search" @reset="reset">
         <el-date-picker v-model="filters.date_from" type="date" placeholder="开始日期" value-format="YYYY-MM-DD" @change="search" style="width:150px;" />
         <el-date-picker v-model="filters.date_to" type="date" placeholder="结束日期" value-format="YYYY-MM-DD" @change="search" style="width:150px;" />
         <el-select v-model="filters.move_type" placeholder="凭证类型" clearable style="width:140px;" @change="search">
           <el-option v-for="opt in typeOptions" :key="opt.value" :label="opt.label" :value="opt.value" />
         </el-select>
-        <el-button type="primary" @click="search">查询</el-button>
-      </div>
+      </FilterBar>
 
       <el-table :data="list" stripe v-loading="loading" @row-click="openDetail" class="jm-table">
         <template #empty><el-empty description="暂无凭证数据" /></template>
@@ -77,8 +76,9 @@ import { formatMoney, formatDate, formatDateTime } from '../utils/format'
 import { handleError } from '../api/index'
 import { useAccountAwareData } from '../composables/useAccountAwareData'
 import { useList } from '../composables/useList.js'
+import FilterBar from '../components/FilterBar.vue'
 
-const { list, loading, filters, pagination, loadData, search } = useList({
+const { list, loading, filters, pagination, loadData, search, reset } = useList({
   api: { getList: getJournalMoves },
   defaultFilters: { date_from: '', date_to: '', move_type: '' },
   buildParams: (f) => {

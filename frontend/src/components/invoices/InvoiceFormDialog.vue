@@ -80,6 +80,7 @@ import { ElMessage } from 'element-plus'
 import invoicesApi from '../../api/invoices'
 import api from '../../api/index'
 import { calculateInvoiceAmounts } from '../../utils/invoiceCalc'
+import { handleError } from '../../utils/errorHandler'
 import ImageUpload from '../ImageUpload.vue'
 import { useEnumsStore } from '../../stores/enums'
 import { TAX_RATE_OPTIONS } from '../../constants/taxRates'
@@ -193,8 +194,8 @@ function handleUploadSuccess(response) {
   invoiceForm.value.pdf_path = response.pdf_path
 }
 
-function handleUploadError() {
-  ElMessage.error('上传失败，请重试')
+function handleUploadError(err) {
+  handleError(err, { defaultMsg: '上传失败，请重试' })
 }
 
 function beforeUpload(file) {

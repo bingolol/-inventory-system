@@ -1,31 +1,8 @@
 <template>
   <div>
-    <el-row :gutter="16" style="margin-bottom: 16px;">
-      <el-col :span="8">
-        <el-card shadow="never">
-          <div style="text-align:center;">
-            <div style="font-size:28px;font-weight:700;color:var(--success);">¥{{ summary.month_income?.toLocaleString() || '0.00' }}</div>
-            <div style="color:var(--text-secondary);margin-top:4px;">本月收入</div>
-          </div>
-        </el-card>
-      </el-col>
-      <el-col :span="8">
-        <el-card shadow="never">
-          <div style="text-align:center;">
-            <div style="font-size:28px;font-weight:700;color:var(--danger);">¥{{ summary.month_expense?.toLocaleString() || '0.00' }}</div>
-            <div style="color:var(--text-secondary);margin-top:4px;">本月支出</div>
-          </div>
-        </el-card>
-      </el-col>
-      <el-col :span="8">
-        <el-card shadow="never">
-          <div style="text-align:center;">
-            <div style="font-size:28px;font-weight:700;color:var(--primary);">¥{{ summary.month_balance?.toLocaleString() || '0.00' }}</div>
-            <div style="color:var(--text-secondary);margin-top:4px;">本月结余</div>
-          </div>
-        </el-card>
-      </el-col>
-    </el-row>
+    <div style="margin-bottom:16px;">
+      <StatCards :items="statItems" />
+    </div>
 
     <el-row :gutter="16" style="margin-bottom: 16px;">
       <el-col :span="12">
@@ -63,7 +40,7 @@
       <template #header>
         <div style="display:flex;justify-content:space-between;align-items:center;">
           <span style="font-weight:600;">流水记录</span>
-          <el-button type="primary" size="small" @click="showDialog()"><el-icon><Plus /></el-icon> 记一笔</el-button>
+          <el-button type="primary" size="small" @click="openCreate"><el-icon><Plus /></el-icon> 记一笔</el-button>
         </div>
       </template>
       <div style="margin-bottom:12px;display:flex;gap:12px;flex-wrap:wrap;">
@@ -79,7 +56,7 @@
       </div>
       <el-table :data="list" stripe style="width:100%">
         <el-table-column prop="date" label="日期" min-width="120">
-          <template #default="{ row }">{{ row.date?.slice(0, 10) }}</template>
+          <template #default="{ row }">{{ formatDate(row.date) }}</template>
         </el-table-column>
         <el-table-column prop="type" label="类型" min-width="90">
           <template #default="{ row }">
@@ -105,7 +82,7 @@
         </el-table-column>
         <el-table-column label="操作" width="120" fixed="right">
           <template #default="{ row }">
-            <el-button size="small" link type="primary" @click="showDialog(row)">编辑</el-button>
+            <el-button size="small" link type="primary" @click="openEdit(row)">编辑</el-button>
             <el-popconfirm title="确定删除?" @confirm="handleDelete(row.id)">
               <template #reference><el-button size="small" link type="danger">删除</el-button></template>
             </el-popconfirm>
@@ -119,39 +96,39 @@
           <span class="c-danger" style="font-weight:600;">支出 ¥{{ formatMoney(filterSummary.sum_expense) }}</span>
           <span class="c-primary" style="font-weight:600;">结余 ¥{{ formatMoney(filterSummary.sum_balance) }}</span>
         </div>
-        <el-pagination v-model:current-page="page" v-model:page-size="pageSize" :total="total" :page-sizes="[10,20,50,100]" layout="total, sizes, prev, pager, next" @current-change="loadData" @size-change="loadData" />
+        <el-pagination v-model:current-page="pagination.page.value" v-model:page-size="pagination.pageSize.value" :total="pagination.total.value" :page-sizes="[10,20,50,100]" layout="total, sizes, prev, pager, next" @current-change="pagination.onCurrentChange" @size-change="pagination.onSizeChange" />
       </div>
     </el-card>
 
     <el-dialog v-model="dialogVisible" :title="editingId ? '编辑记录' : '记一笔'" width="460px" destroy-on-close>
-      <el-form :model="form" label-width="80px" style="padding-right:20px;">
-        <el-form-item label="类型" required>
+      <el-form :model="form" :rules="rules" ref="formRef" label-width="0" style="padding-right:20px;">
+        <FormField label="类型" label-width="80px" prop="type">
           <el-radio-group v-model="form.type">
             <el-radio-button value="income">收入</el-radio-button>
             <el-radio-button value="expense">支出</el-radio-button>
           </el-radio-group>
-        </el-form-item>
-        <el-form-item label="金额" required>
+        </FormField>
+        <FormField label="金额" label-width="80px" prop="amount">
           <el-input-number v-model="form.amount" :min="0.01" :precision="2" style="width:100%" />
-        </el-form-item>
-        <el-form-item label="分类">
+        </FormField>
+        <FormField label="分类" label-width="80px" prop="category">
           <el-select v-model="form.category" placeholder="请选择分类" clearable>
             <el-option v-for="cat in categoryOptions" :key="cat" :label="cat" :value="cat" />
           </el-select>
-        </el-form-item>
-        <el-form-item label="日期" required>
+        </FormField>
+        <FormField label="日期" label-width="80px" prop="date">
           <el-date-picker v-model="form.date" type="date" value-format="YYYY-MM-DD" style="width:100%" />
-        </el-form-item>
-        <el-form-item label="备注">
+        </FormField>
+        <FormField label="备注" label-width="80px">
           <el-input v-model="form.description" type="textarea" :rows="2" />
-        </el-form-item>
-        <el-form-item label="附件图片">
+        </FormField>
+        <FormField label="附件图片" label-width="80px">
           <ImageUpload v-model="form.image_url" business-type="personal" :record-id="editingId || 0" :update-api="personalApi.updatePersonalTransaction" />
-        </el-form-item>
+        </FormField>
       </el-form>
       <template #footer>
         <el-button @click="dialogVisible = false">取消</el-button>
-        <el-button type="primary" @click="handleSave">保存</el-button>
+        <el-button type="primary" :loading="submitting" @click="save">保存</el-button>
       </template>
     </el-dialog>
   </div>
@@ -166,11 +143,15 @@ import { BarChart } from 'echarts/charts'
 import { GridComponent, TooltipComponent, LegendComponent } from 'echarts/components'
 import { CanvasRenderer } from 'echarts/renderers'
 import personalApi from '../api/personal'
-import { formatMoney } from '../utils/format'
+import { formatMoney, formatDate } from '../utils/format'
 import { resolveImageUrl, handleError } from '../api/index'
 import ImageUpload from '../components/ImageUpload.vue'
+import FormField from '../components/FormField.vue'
+import StatCards from '../components/StatCards.vue'
 import { useEnumsStore } from '../stores/enums'
 import { useAccountAwareData } from '../composables/useAccountAwareData'
+import { usePagination } from '../composables/usePagination'
+import { useCrudDialog } from '../composables/useCrudDialog'
 import { today } from '../utils/date'
 
 use([BarChart, GridComponent, TooltipComponent, LegendComponent, CanvasRenderer])
@@ -178,22 +159,26 @@ use([BarChart, GridComponent, TooltipComponent, LegendComponent, CanvasRenderer]
 const enumsStore = useEnumsStore()
 
 const list = ref([])
-const total = ref(0)
-const page = ref(1)
-const pageSize = ref(20)
 const summary = ref({})
 const typeFilter = ref('')
 const categoryFilter = ref('')
 const filterSummary = ref({ sum_income: 0, sum_expense: 0, sum_balance: 0 })
 const dateRange = ref(null)
-const dialogVisible = ref(false)
-const editingId = ref(null)
+
+// 分页（onSizeChange 已内置重置页码为 1）
+const pagination = usePagination({ defaultPageSize: 20, onPageChange: () => loadData() })
 
 // 图表相关
 const categoryChartType = ref('expense')
 const categorySummaryData = ref([])
 const monthlyChartType = ref('all')
 const monthlySummaryData = ref([])
+
+const statItems = computed(() => [
+  { label: '本月收入', value: `¥${formatMoney(summary.value.month_income)}`, color: 'success' },
+  { label: '本月支出', value: `¥${formatMoney(summary.value.month_expense)}`, color: 'danger' },
+  { label: '本月结余', value: `¥${formatMoney(summary.value.month_balance)}`, color: 'primary' }
+])
 
 const categoryChartOption = computed(() => {
   const data = categorySummaryData.value
@@ -206,7 +191,7 @@ const categoryChartOption = computed(() => {
       type: 'bar',
       data: data.map(d => d.total),
       itemStyle: { color: categoryChartType.value === 'income' ? '#8ca06f' : '#ef4444', borderRadius: [0, 4, 4, 0] },
-      label: { show: true, position: 'right', formatter: params => '¥' + params.value.toLocaleString() }
+      label: { show: true, position: 'right', formatter: params => '¥' + formatMoney(params.value) }
     }]
   }
 })
@@ -222,23 +207,14 @@ const monthlyChartOption = computed(() => {
       type: 'bar',
       data: data.map(d => d.total),
       itemStyle: { color: monthlyChartType.value === 'income' ? '#8ca06f' : monthlyChartType.value === 'expense' ? '#ef4444' : '#9c87f5', borderRadius: [4, 4, 0, 0] },
-      label: { show: true, position: 'top', formatter: params => '¥' + params.value.toLocaleString() }
+      label: { show: true, position: 'top', formatter: params => '¥' + formatMoney(params.value) }
     }]
   }
 })
-const form = ref({ type: 'expense', amount: 0, category: '', date: '', description: '', image_url: '' })
 
 // 分类选项（从 enumsStore 获取，根据收入/支出动态切换）
 const expenseCategories = computed(() => enumsStore.getValues('personal_expense_categories'))
 const incomeCategories = computed(() => enumsStore.getValues('personal_income_categories'))
-const categoryOptions = computed(() => form.value.type === 'income' ? incomeCategories.value : expenseCategories.value)
-
-// 筛选栏分类选项：根据类型筛选动态切换，未选类型时显示全部
-const filterCategoryOptions = computed(() => {
-  if (typeFilter.value === 'income') return incomeCategories.value
-  if (typeFilter.value === 'expense') return expenseCategories.value
-  return [...incomeCategories.value, ...expenseCategories.value]
-})
 
 // 类型筛选变更时清空分类筛选并重新加载
 const onTypeChange = () => {
@@ -248,12 +224,12 @@ const onTypeChange = () => {
 
 const loadData = async () => {
   try {
-    const params = { page: page.value, page_size: pageSize.value }
+    const params = { page: pagination.page.value, page_size: pagination.pageSize.value }
     if (typeFilter.value) params.type = typeFilter.value
     if (categoryFilter.value) params.category = categoryFilter.value
     if (dateRange.value) { params.start_date = dateRange.value[0]; params.end_date = dateRange.value[1] }
     const res = await personalApi.getPersonalTransactions(params)
-    total.value = res.total
+    pagination.total.value = res.total
     list.value = res.items
     filterSummary.value = { sum_income: res.sum_income || 0, sum_expense: res.sum_expense || 0, sum_balance: res.sum_balance || 0 }
   } catch (e) { handleError(e, { defaultMsg: '加载个人流水失败，请检查网络连接' }) }
@@ -281,42 +257,50 @@ const loadMonthlySummary = async () => {
   } catch (e) { handleError(e, { feedback: 'silent' }) }
 }
 
-const showDialog = (row) => {
-  if (row) {
-    editingId.value = row.id
-    form.value = {
-      type: row.type,
-      amount: Number(row.amount) || 0,
-      category: row.category || '',
-      date: row.date?.slice(0, 10) || '',
-      description: row.description || '',
-      image_url: row.image_url || ''
-    }
-  } else {
-    editingId.value = null
-    form.value = { type: 'expense', amount: 0, category: '', date: today(), description: '', image_url: '' }
-  }
-  dialogVisible.value = true
-}
+const {
+  dialogVisible,
+  editingId,
+  form,
+  formRef,
+  submitting,
+  rules,
+  openCreate,
+  openEdit,
+  save
+} = useCrudDialog({
+  api: { create: personalApi.createPersonalTransaction, update: personalApi.updatePersonalTransaction },
+  createEmptyForm: () => ({ type: 'expense', amount: 0, category: '', date: today(), description: '', image_url: '' }),
+  rules: {
+    type: [{ required: true, message: '请选择类型', trigger: 'change' }],
+    amount: [
+      { required: true, message: '请输入金额', trigger: 'blur' },
+      { validator: (rule, value, callback) => { if (value === null || value === undefined || Number(value) <= 0) callback(new Error('金额必须大于0')); else callback() }, trigger: 'blur' }
+    ],
+    category: [{ required: true, message: '请选择分类', trigger: 'change' }],
+    date: [{ required: true, message: '请选择日期', trigger: 'change' }]
+  },
+  mapEdit: (row) => ({
+    type: row.type,
+    amount: Number(row.amount) || 0,
+    category: row.category || '',
+    date: row.date ? formatDate(row.date) : '',
+    description: row.description || '',
+    image_url: row.image_url || ''
+  }),
+  createText: '记录成功',
+  editText: '更新成功',
+  onSuccess: () => { loadData(); loadSummary(); loadCategorySummary(); loadMonthlySummary() }
+})
 
-const handleSave = async () => {
-  if (!form.value.amount || form.value.amount <= 0) { ElMessage.warning('金额必须大于0'); return }
-  if (!form.value.date) { ElMessage.warning('请选择日期'); return }
-  try {
-    if (editingId.value) {
-      await personalApi.updatePersonalTransaction(editingId.value, form.value)
-      ElMessage.success('更新成功')
-    } else {
-      await personalApi.createPersonalTransaction(form.value)
-      ElMessage.success('记录成功')
-    }
-    dialogVisible.value = false
-    loadData()
-    loadSummary()
-    loadCategorySummary()
-    loadMonthlySummary()
-  } catch (e) { handleError(e, { defaultMsg: '保存失败，请检查输入数据是否正确' }) }
-}
+// 表单分类选项：根据收入/支出动态切换
+const categoryOptions = computed(() => form.value.type === 'income' ? incomeCategories.value : expenseCategories.value)
+
+// 筛选栏分类选项：根据类型筛选动态切换，未选类型时显示全部
+const filterCategoryOptions = computed(() => {
+  if (typeFilter.value === 'income') return incomeCategories.value
+  if (typeFilter.value === 'expense') return expenseCategories.value
+  return [...incomeCategories.value, ...expenseCategories.value]
+})
 
 const handleDelete = async (id) => {
   try {

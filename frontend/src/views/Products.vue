@@ -106,6 +106,7 @@ import exportApi from '../api/export'
 import { formatMoney } from '../utils/format'
 import { handleError } from '../api/index'
 import { useAccountAwareData } from '../composables/useAccountAwareData'
+import { useCategories } from '../composables/useCategories'
 import { useList } from '../composables/useList'
 import PageHeader from '../components/PageHeader.vue'
 import FilterBar from '../components/FilterBar.vue'
@@ -127,7 +128,7 @@ const { list, loading, filters, pagination, loadData, reset } = useList({
 
 const resetFilters = () => reset()
 
-const categories = ref([])
+const { categories, loadCategories } = useCategories()
 const dialogVisible = ref(false)
 const editingId = ref(null)
 const selectedRows = ref([])
@@ -136,10 +137,6 @@ const form = ref({ name: '', sku: '', category: '', unit: '个', purchase_price:
 const formRules = {
   name: [{ required: true, message: '请输入商品名称', trigger: 'blur' }],
   sku: [{ required: true, message: '请输入商品编码', trigger: 'blur' }]
-}
-
-const loadCategories = async () => {
-  try { categories.value = await productsApi.getCategories() } catch (e) { console.error('[Products] 加载分类失败', e) }
 }
 
 const showDialog = (row) => {

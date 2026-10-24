@@ -64,30 +64,30 @@
       </el-table>
     </el-card>
 
-    <el-dialog v-model="dialogVisible" :title="dialogType==='create'?'新增费用':'编辑费用'" width="500px">
-      <el-form :model="expenseForm" label-width="0">
+    <el-dialog v-model="dialogVisible" :title="currentExpenseId?'编辑费用':'新增费用'" width="500px">
+      <el-form :model="expenseForm" :rules="expenseRules" ref="expenseFormRef" label-width="0">
         <FormGroup title="费用信息" color="primary">
-          <FormField label="日期"><el-date-picker v-model="expenseForm.expense_date" type="date" value-format="YYYY-MM-DD" style="width:100%;" /></FormField>
-          <FormField label="类别"><el-input v-model="expenseForm.category" placeholder="如 办公用品" /></FormField>
+          <FormField label="日期" prop="expense_date"><el-date-picker v-model="expenseForm.expense_date" type="date" value-format="YYYY-MM-DD" style="width:100%;" /></FormField>
+          <FormField label="类别" prop="category"><el-input v-model="expenseForm.category" placeholder="如 办公用品" /></FormField>
           <FormField label="功能分类"><el-select v-model="expenseForm.functional_category" style="width:100%"><el-option label="管理费用" value="管理费用" /><el-option label="销售费用" value="销售费用" /><el-option label="财务费用" value="财务费用" /><el-option label="税金及附加" value="税金及附加" /></el-select></FormField>
-          <FormField label="金额"><el-input v-model.number="expenseForm.amount" /></FormField>
+          <FormField label="金额" prop="amount"><el-input v-model.number="expenseForm.amount" /></FormField>
           <FormField label="描述"><el-input v-model="expenseForm.description" type="textarea" :rows="2" /></FormField>
         </FormGroup>
       </el-form>
-      <template #footer><el-button @click="dialogVisible=false">取消</el-button><el-button type="primary" @click="saveExpense">{{ dialogType==='create'?'保存':'更新' }}</el-button></template>
+      <template #footer><el-button @click="dialogVisible=false">取消</el-button><el-button type="primary" :loading="expenseSubmitting" @click="saveExpense">{{ currentExpenseId?'更新':'保存' }}</el-button></template>
     </el-dialog>
 
     <el-dialog v-model="paymentDialogVisible" title="费用付款" width="460px">
-      <el-form :model="paymentForm" label-width="0" v-if="paymentTarget">
+      <el-form :model="paymentForm" :rules="paymentRules" ref="paymentFormRef" label-width="0" v-if="paymentTarget">
         <FormGroup :title="`费用 ${paymentTarget.category}, 金额 ¥${formatMoney(paymentTarget.amount)}`" color="danger">
-          <FormField label="付款金额"><el-input v-model.number="paymentForm.amount" /></FormField>
-          <FormField label="付款日期"><el-date-picker v-model="paymentForm.payment_date" type="date" value-format="YYYY-MM-DDTHH:mm:ss" style="width:100%;" /></FormField>
+          <FormField label="付款金额" prop="amount"><el-input v-model.number="paymentForm.amount" /></FormField>
+          <FormField label="付款日期" prop="payment_date"><el-date-picker v-model="paymentForm.payment_date" type="date" value-format="YYYY-MM-DDTHH:mm:ss" style="width:100%;" /></FormField>
           <FormField label="方式"><el-select v-model="paymentForm.payment_method" style="width:100%"><el-option label="公司账户" value="company" /><el-option label="个人垫付" value="private_advance" /></el-select></FormField>
           <FormField label="银行账户"><el-select v-model="paymentForm.bank_account_id" clearable style="width:100%" placeholder="选填"><el-option v-for="ba in bankAccounts" :key="ba.id" :label="ba.bank_name" :value="ba.id" /></el-select></FormField>
           <FormField label="描述"><el-input v-model="paymentForm.description" /></FormField>
         </FormGroup>
       </el-form>
-      <template #footer><el-button @click="paymentDialogVisible=false">取消</el-button><el-button type="danger" @click="confirmPayment">确认付款</el-button></template>
+      <template #footer><el-button @click="paymentDialogVisible=false">取消</el-button><el-button type="danger" :loading="paymentSubmitting" @click="confirmPayment">确认付款</el-button></template>
     </el-dialog>
   </div>
 </template>
@@ -98,11 +98,13 @@ import { ElMessage } from 'element-plus'
 import { Plus } from '@element-plus/icons-vue'
 import expensesApi from '../api/expenses'
 import paymentsApi from '../api/payments'
-import bankAccountsApi from '../api/bankAccounts'
 import { formatMoney, formatDate } from '../utils/format'
 import { useAccountAwareData } from '../composables/useAccountAwareData'
+import { useCrudDialog } from '../composables/useCrudDialog'
+import { useBankAccounts } from '../composables/useBankAccounts'
+import { useMonthTotal } from '../composables/useMonthTotal'
 import { handleError } from '../utils/errorHandler'
-import { generateYears, isSameMonth, nowLocal } from '../utils/date'
+import { generateYears, nowLocal } from '../utils/date'
 import StatCards from '../components/StatCards.vue'
 import PageHeader from '../components/PageHeader.vue'
 import FilterBar from '../components/FilterBar.vue'
@@ -114,23 +116,26 @@ import ActionColumn from '../components/ActionColumn.vue'
 const expenses = ref([])
 const loading = ref(false)
 const years = ref([])
-const dialogVisible = ref(false)
 const filterForm = ref({ year: '' })
-const dialogType = ref('create')
-const currentExpenseId = ref(null)
-const expenseForm = ref({ category:'', functional_category:'管理费用', amount:0, expense_date:'', description:'' })
 
-const bankAccounts = ref([])
+const { bankAccounts, loadBankAccounts } = useBankAccounts()
 const paymentDialogVisible = ref(false)
 const paymentTarget = ref(null)
 const paymentForm = ref({ amount: 0, payment_date: '', payment_method: 'company', bank_account_id: null, description: '' })
+const paymentFormRef = ref(null)
+const paymentSubmitting = ref(false)
+const paymentRules = {
+  amount: [
+    { required: true, message: '请输入付款金额', trigger: 'blur' },
+    { validator: (r, v, cb) => (Number(v) > 0 ? cb() : cb(new Error('付款金额必须大于 0'))), trigger: 'blur' }
+  ],
+  payment_date: [{ required: true, message: '请选择付款日期', trigger: 'change' }]
+}
 
 years.value = generateYears(-2, 0)
 
 const totalAmount = computed(() => expenses.value.reduce((s,e) => s+(Number(e.amount)||0), 0))
-const monthTotal = computed(() => {
-  return expenses.value.filter(e => isSameMonth(e.expense_date)).reduce((s,e) => s+(Number(e.amount)||0), 0)
-})
+const monthTotal = useMonthTotal(expenses, 'expense_date')
 
 const getExpenses = async () => {
   loading.value = true
@@ -145,17 +150,32 @@ const getExpenses = async () => {
 
 const resetFilter = () => { filterForm.value = { year: '' }; getExpenses() }
 
-const openCreateDialog = () => { dialogType.value='create'; currentExpenseId.value=null; expenseForm.value={category:'',functional_category:'管理费用',amount:0,expense_date:'',description:''}; dialogVisible.value=true }
-
-const editExpense = (e) => { dialogType.value='edit'; currentExpenseId.value=e.id; expenseForm.value={category:e.category,functional_category:e.functional_category||'管理费用',amount:e.amount,expense_date:e.expense_date,description:e.description||''}; dialogVisible.value=true }
-
-const saveExpense = async () => {
-  try {
-    if (dialogType.value === 'create') { await expensesApi.createExpense(expenseForm.value); ElMessage.success('创建成功') }
-    else { await expensesApi.updateExpense(currentExpenseId.value, expenseForm.value); ElMessage.success('更新成功') }
-    dialogVisible.value=false; getExpenses()
-  } catch (e) { handleError(e, { defaultMsg:'保存失败' }) }
-}
+const {
+  dialogVisible,
+  editingId: currentExpenseId,
+  form: expenseForm,
+  formRef: expenseFormRef,
+  submitting: expenseSubmitting,
+  rules: expenseRules,
+  openCreate: openCreateDialog,
+  openEdit: editExpense,
+  save: saveExpense
+} = useCrudDialog({
+  api: { create: expensesApi.createExpense, update: expensesApi.updateExpense },
+  createEmptyForm: () => ({ category:'', functional_category:'管理费用', amount:0, expense_date:'', description:'' }),
+  rules: {
+    expense_date: [{ required: true, message: '请选择日期', trigger: 'change' }],
+    category: [{ required: true, message: '请输入类别', trigger: 'blur' }],
+    amount: [
+      { required: true, message: '请输入金额', trigger: 'blur' },
+      { validator: (r, v, cb) => (Number(v) > 0 ? cb() : cb(new Error('金额必须大于 0'))), trigger: 'blur' }
+    ]
+  },
+  mapEdit: (e) => ({ category:e.category, functional_category:e.functional_category||'管理费用', amount:e.amount, expense_date:e.expense_date, description:e.description||'' }),
+  createText: '创建成功',
+  editText: '更新成功',
+  onSuccess: () => getExpenses()
+})
 
 const handleReverse = async (row) => {
   try { await expensesApi.reverseExpense(row.id); ElMessage.success('费用已冲红'); getExpenses() }
@@ -171,11 +191,18 @@ const openPaymentDialog = async (row) => {
     bank_account_id: null,
     description: `费用 ${row.category} 付款`
   }
-  try { const r = await bankAccountsApi.getBankAccounts(); bankAccounts.value = r?.items || [] } catch (e) { bankAccounts.value = []; ElMessage.warning('银行账户列表加载失败') }
+  await loadBankAccounts()
+  paymentFormRef.value?.clearValidate?.()
   paymentDialogVisible.value = true
 }
 
 const confirmPayment = async () => {
+  if (paymentSubmitting.value) return
+  if (paymentFormRef.value) {
+    const valid = await paymentFormRef.value.validate().then(() => true).catch(() => false)
+    if (!valid) return
+  }
+  paymentSubmitting.value = true
   try {
     await paymentsApi.createPayment({
       payment_type: 'expense', related_entity_type: 'expense',
@@ -186,6 +213,7 @@ const confirmPayment = async () => {
     paymentDialogVisible.value = false
     getExpenses()
   } catch (e) { handleError(e, { defaultMsg: '付款失败' }) }
+  finally { paymentSubmitting.value = false }
 }
 
 useAccountAwareData(getExpenses)

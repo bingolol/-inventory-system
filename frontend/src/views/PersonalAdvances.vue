@@ -16,7 +16,7 @@
           </template>
         </PageHeader>
       </template>
-      <div class="filter-bar" style="margin-bottom:12px;">
+      <FilterBar @search="loadList" @reset="resetFilter">
         <el-input v-model="filterForm.advancer_name" placeholder="垫付人姓名" clearable style="width:160px;" />
         <el-select v-model="filterForm.status" placeholder="状态" clearable style="width:120px;">
           <el-option label="未偿还" value="unpaid" />
@@ -25,9 +25,7 @@
         </el-select>
         <el-date-picker v-model="filterForm.start_date" type="date" value-format="YYYY-MM-DD" placeholder="开始日期" style="width:150px;" />
         <el-date-picker v-model="filterForm.end_date" type="date" value-format="YYYY-MM-DD" placeholder="结束日期" style="width:150px;" />
-        <el-button type="primary" @click="loadList">查询</el-button>
-        <el-button @click="resetFilter">重置</el-button>
-      </div>
+      </FilterBar>
       <el-table :data="advances" stripe style="width:100%" v-loading="loading">
         <template #empty>
           <el-empty description="暂无垫付记录" />
@@ -79,11 +77,11 @@
 
     <!-- 创建垫付对话框 -->
     <el-dialog v-model="createDialogVisible" title="新增个人垫付" width="540px">
-      <el-form :model="createForm" label-width="0">
+      <el-form :model="createForm" :rules="createDialogRules" ref="createFormRef" label-width="0">
         <FormGroup title="垫付信息" color="primary">
-          <FormField label="垫付人" label-width="90px"><el-input v-model="createForm.advancer_name" placeholder="如 老板张三" /></FormField>
-          <FormField label="金额" label-width="90px"><el-input v-model.number="createForm.amount" type="number" /></FormField>
-          <FormField label="垫付日期" label-width="90px"><el-date-picker v-model="createForm.advance_date" type="date" value-format="YYYY-MM-DD" style="width:100%;" /></FormField>
+          <FormField label="垫付人" label-width="90px" prop="advancer_name"><el-input v-model="createForm.advancer_name" placeholder="如 老板张三" /></FormField>
+          <FormField label="金额" label-width="90px" prop="amount"><el-input v-model.number="createForm.amount" type="number" /></FormField>
+          <FormField label="垫付日期" label-width="90px" prop="advance_date"><el-date-picker v-model="createForm.advance_date" type="date" value-format="YYYY-MM-DD" style="width:100%;" /></FormField>
           <FormField label="用途（借方科目）" label-width="90px">
             <el-select v-model="createForm.debit_account_code" style="width:100%;">
               <el-option v-for="o in debitAccountOptions" :key="o.value" :label="o.label" :value="o.value" />
@@ -94,18 +92,18 @@
       </el-form>
       <template #footer>
         <el-button @click="createDialogVisible=false">取消</el-button>
-        <el-button type="primary" @click="saveCreate">保存</el-button>
+        <el-button type="primary" :loading="createSubmitting" @click="saveCreate">保存</el-button>
       </template>
     </el-dialog>
 
     <!-- 偿还对话框 -->
     <el-dialog v-model="repayDialogVisible" :title="`偿还垫付单 ${repayTarget?.advance_no || ''}`" width="500px">
-      <el-form :model="repayForm" label-width="0">
+      <el-form :model="repayForm" :rules="repayRules" ref="repayFormRef" label-width="0">
         <FormGroup title="偿还信息" color="success">
           <div class="info-line">垫付人: <b>{{ repayTarget?.advancer_name }}</b></div>
           <div class="info-line">总额: {{ formatMoney(repayTarget?.amount) }}　已还: {{ formatMoney(repayTarget?.paid_amount) }}　未还: <span style="color:var(--danger);">{{ formatMoney(repayTarget?.remaining_amount) }}</span></div>
-          <FormField label="偿还金额" label-width="90px"><el-input v-model.number="repayForm.amount" type="number" /></FormField>
-          <FormField label="偿还日期" label-width="90px"><el-date-picker v-model="repayForm.repayment_date" type="date" value-format="YYYY-MM-DD" style="width:100%;" /></FormField>
+          <FormField label="偿还金额" label-width="90px" prop="amount"><el-input v-model.number="repayForm.amount" type="number" /></FormField>
+          <FormField label="偿还日期" label-width="90px" prop="repayment_date"><el-date-picker v-model="repayForm.repayment_date" type="date" value-format="YYYY-MM-DD" style="width:100%;" /></FormField>
           <FormField label="支付方式" label-width="90px">
             <el-select v-model="repayForm.bank_account_id" placeholder="选择银行账户（留空=现金）" clearable style="width:100%;">
               <el-option v-for="b in bankAccounts" :key="b.id" :label="`${b.bank_name} (${formatMoney(b.balance)})`" :value="b.id" />
@@ -116,7 +114,7 @@
       </el-form>
       <template #footer>
         <el-button @click="repayDialogVisible=false">取消</el-button>
-        <el-button type="primary" @click="saveRepay">确认偿还</el-button>
+        <el-button type="primary" :loading="repaySubmitting" @click="saveRepay">确认偿还</el-button>
       </template>
     </el-dialog>
 
@@ -155,10 +153,12 @@ import PageHeader from '../components/PageHeader.vue'
 import FormGroup from '../components/FormGroup.vue'
 import FormField from '../components/FormField.vue'
 import ActionColumn from '../components/ActionColumn.vue'
+import FilterBar from '../components/FilterBar.vue'
 import advancesApi from '../api/personalAdvances'
-import bankAccountsApi from '../api/bankAccounts'
 import { formatMoney, formatDate } from '../utils/format'
 import { useAccountAwareData } from '../composables/useAccountAwareData'
+import { useBankAccounts } from '../composables/useBankAccounts'
+import { useCrudDialog } from '../composables/useCrudDialog'
 import { handleError } from '../utils/errorHandler'
 import { today } from '../utils/date'
 
@@ -183,15 +183,45 @@ const debitAccountLabel = (code) => {
 const statusLabel = (s) => ({ unpaid: '未偿还', partial: '部分偿还', paid: '已还清' }[s] || s)
 const statusTagType = (s) => ({ unpaid: 'danger', partial: 'warning', paid: 'success' }[s] || 'info')
 
-// 创建垫付
-const createDialogVisible = ref(false)
-const createForm = ref({ advancer_name: '', amount: 0, advance_date: '', debit_account_code: '6601', description: '' })
+// 创建垫付（useCrudDialog 统一骨架，校验镜像原手写预检）
+const {
+  dialogVisible: createDialogVisible,
+  form: createForm,
+  formRef: createFormRef,
+  submitting: createSubmitting,
+  rules: createDialogRules,
+  openCreate: openCreateDialog,
+  save: saveCreate
+} = useCrudDialog({
+  api: { create: advancesApi.createPersonalAdvance },
+  createEmptyForm: () => ({ advancer_name: '', amount: 0, advance_date: today(), debit_account_code: '6601', description: '' }),
+  rules: {
+    advancer_name: [{ required: true, message: '请填写垫付人', trigger: 'blur' }],
+    amount: [
+      { required: true, message: '请输入金额', trigger: 'blur' },
+      { validator: (r, v, cb) => (Number(v) > 0 ? cb() : cb(new Error('金额必须大于 0'))), trigger: 'blur' }
+    ],
+    advance_date: [{ required: true, message: '请选择垫付日期', trigger: 'change' }]
+  },
+  createText: '垫付单已创建',
+  onSuccess: () => loadList()
+})
 
-// 偿还
+// 偿还（非标准 CRUD 形状：独立 repay API，保持手写骨架但校验走 rules）
 const repayDialogVisible = ref(false)
 const repayTarget = ref(null)
 const repayForm = ref({ amount: 0, repayment_date: '', bank_account_id: null, description: '' })
-const bankAccounts = ref([])
+const repayFormRef = ref(null)
+const repaySubmitting = ref(false)
+const { bankAccounts, loadBankAccounts } = useBankAccounts()
+const repayRules = {
+  amount: [
+    { required: true, message: '请输入偿还金额', trigger: 'blur' },
+    { validator: (r, v, cb) => (Number(v) > 0 ? cb() : cb(new Error('偿还金额必须大于 0'))), trigger: 'blur' },
+    { validator: (r, v, cb) => (Number(v) <= Number(repayTarget.value?.remaining_amount) ? cb() : cb(new Error(`偿还金额超过未还余额 ${repayTarget.value?.remaining_amount}`))), trigger: 'blur' }
+  ],
+  repayment_date: [{ required: true, message: '请选择偿还日期', trigger: 'change' }]
+}
 
 // 偿还记录抽屉
 const repaymentsDrawerVisible = ref(false)
@@ -221,29 +251,6 @@ const loadTotals = async () => {
 
 const resetFilter = () => { filterForm.value = { advancer_name: '', status: '', start_date: '', end_date: '' }; loadList() }
 
-const openCreateDialog = () => {
-  createForm.value = {
-    advancer_name: '',
-    amount: 0,
-    advance_date: today(),
-    debit_account_code: '6601',
-    description: '',
-  }
-  createDialogVisible.value = true
-}
-
-const saveCreate = async () => {
-  if (!createForm.value.advancer_name?.trim()) { ElMessage.warning('请填写垫付人'); return }
-  if (!createForm.value.amount || createForm.value.amount <= 0) { ElMessage.warning('金额必须大于 0'); return }
-  if (!createForm.value.advance_date) { ElMessage.warning('请选择垫付日期'); return }
-  try {
-    await advancesApi.createPersonalAdvance(createForm.value)
-    ElMessage.success('垫付单已创建')
-    createDialogVisible.value = false
-    loadList()
-  } catch (e) { handleError(e, { defaultMsg: '创建失败' }) }
-}
-
 const openRepayDialog = async (row) => {
   repayTarget.value = row
   repayForm.value = {
@@ -252,28 +259,23 @@ const openRepayDialog = async (row) => {
     bank_account_id: null,
     description: '',
   }
-  // 加载银行账户列表
-  try {
-    const r = await bankAccountsApi.getBankAccounts()
-    bankAccounts.value = r?.items || r || []
-  } catch (e) { bankAccounts.value = [] }
+  await loadBankAccounts()
   repayDialogVisible.value = true
 }
 
 const saveRepay = async () => {
   if (!repayTarget.value) { ElMessage.warning('请先选择垫付单'); return }
-  if (!repayForm.value.amount || repayForm.value.amount <= 0) { ElMessage.warning('偿还金额必须大于 0'); return }
-  if (!repayForm.value.repayment_date) { ElMessage.warning('请选择偿还日期'); return }
-  if (repayForm.value.amount > repayTarget.value.remaining_amount) {
-    ElMessage.warning(`偿还金额超过未还余额 ${repayTarget.value.remaining_amount}`)
-    return
-  }
+  const valid = await repayFormRef.value.validate().then(() => true).catch(() => false)
+  if (!valid) return
+  if (repaySubmitting.value) return
+  repaySubmitting.value = true
   try {
     await advancesApi.repayPersonalAdvance(repayTarget.value.id, repayForm.value)
     ElMessage.success('偿还成功')
     repayDialogVisible.value = false
     loadList()
   } catch (e) { handleError(e, { defaultMsg: '偿还失败' }) }
+  finally { repaySubmitting.value = false }
 }
 
 const viewRepayments = async (row) => {

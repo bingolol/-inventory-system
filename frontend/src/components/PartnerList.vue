@@ -4,15 +4,14 @@
       <template #header>
         <div class="card-header">
           <span class="page-title">{{ title }}</span>
-          <el-button type="primary" @click="showDialog(null)"><el-icon><Plus /></el-icon> {{ addLabel }}</el-button>
+          <el-button type="primary" @click="openCreate"><el-icon><Plus /></el-icon> {{ addLabel }}</el-button>
         </div>
       </template>
-      <div class="filter-bar">
-        <el-input v-model="search" :placeholder="searchPlaceholder" clearable style="width:220px" @clear="loadData" @keyup.enter="loadData">
+      <FilterBar @search="onSearch" @reset="onReset">
+        <el-input v-model="keyword" :placeholder="searchPlaceholder" clearable style="width:220px" @clear="onSearch" @keyup.enter="onSearch">
           <template #prefix><el-icon><Search /></el-icon></template>
         </el-input>
-        <el-button type="primary" @click="loadData">查询</el-button>
-      </div>
+      </FilterBar>
       <el-table :data="list" stripe style="width:100%">
         <el-table-column prop="name" :label="nameLabel" min-width="140" />
         <el-table-column prop="contact" label="联系人" min-width="120" />
@@ -21,7 +20,7 @@
         <el-table-column prop="notes" label="备注" min-width="120" />
         <el-table-column label="操作" width="140" fixed="right">
           <template #default="{ row }">
-            <el-button size="small" link type="primary" @click="showDialog(row)">编辑</el-button>
+            <el-button size="small" link type="primary" @click="openEdit(row)">编辑</el-button>
             <el-popconfirm title="确定删除?" @confirm="handleDelete(row.id)">
               <template #reference><el-button size="small" link type="danger">删除</el-button></template>
             </el-popconfirm>
@@ -29,26 +28,23 @@
         </el-table-column>
       </el-table>
       <div class="pagination-bar">
-        <el-pagination v-model:current-page="page" v-model:page-size="pageSize" :total="total" :page-sizes="[10,20,50,100]" layout="total, sizes, prev, pager, next" @current-change="loadData" @size-change="loadData" />
+        <el-pagination v-model:current-page="pagination.page.value" v-model:page-size="pagination.pageSize.value" :total="pagination.total.value" :page-sizes="[10,20,50,100]" layout="total, sizes, prev, pager, next" @current-change="pagination.onCurrentChange" @size-change="pagination.onSizeChange" />
       </div>
     </el-card>
 
     <el-dialog v-model="dialogVisible" :title="editingId ? editTitle : addTitle" width="500px" destroy-on-close>
-      <el-form :model="form" label-width="0">
-        <div class="pl-group" style="border-left-color:var(--primary);">
-          <div class="pl-group-header"><span class="pl-group-tag" style="background:var(--primary-light);color:var(--primary);">联系信息</span></div>
-          <div class="pl-group-body">
-            <div class="pl-field"><span class="pl-label" style="min-width:70px;">名称</span><el-input v-model="form.name" /></div>
-            <div class="pl-field"><span class="pl-label" style="min-width:70px;">联系人</span><el-input v-model="form.contact" /></div>
-            <div class="pl-field"><span class="pl-label" style="min-width:70px;">电话</span><el-input v-model="form.phone" /></div>
-            <div class="pl-field"><span class="pl-label" style="min-width:70px;">地址</span><el-input v-model="form.address" /></div>
-            <div class="pl-field"><span class="pl-label" style="min-width:70px;">备注</span><el-input v-model="form.notes" type="textarea" :rows="2" /></div>
-          </div>
-        </div>
+      <el-form :model="form" :rules="rules" ref="formRef" label-width="0">
+        <FormGroup title="联系信息" color="primary">
+          <FormField label="名称" label-width="70px" prop="name"><el-input v-model="form.name" /></FormField>
+          <FormField label="联系人" label-width="70px"><el-input v-model="form.contact" /></FormField>
+          <FormField label="电话" label-width="70px"><el-input v-model="form.phone" /></FormField>
+          <FormField label="地址" label-width="70px"><el-input v-model="form.address" /></FormField>
+          <FormField label="备注" label-width="70px"><el-input v-model="form.notes" type="textarea" :rows="2" /></FormField>
+        </FormGroup>
       </el-form>
       <template #footer>
         <el-button @click="dialogVisible = false">取消</el-button>
-        <el-button type="primary" @click="handleSave">保存</el-button>
+        <el-button type="primary" :loading="submitting" @click="save">保存</el-button>
       </template>
     </el-dialog>
   </div>
@@ -59,7 +55,12 @@ import { ref } from 'vue'
 import { ElMessage } from 'element-plus'
 import { Plus, Search } from '@element-plus/icons-vue'
 import { useAccountAwareData } from '../composables/useAccountAwareData'
+import { usePagination } from '../composables/usePagination'
+import { useCrudDialog } from '../composables/useCrudDialog'
 import { handleError } from '../api/index'
+import FilterBar from './FilterBar.vue'
+import FormGroup from './FormGroup.vue'
+import FormField from './FormField.vue'
 
 const props = defineProps({
   title: { type: String, required: true },
@@ -72,43 +73,49 @@ const props = defineProps({
 })
 
 const list = ref([])
-const total = ref(0)
-const page = ref(1)
-const pageSize = ref(20)
-const search = ref('')
-const dialogVisible = ref(false)
-const editingId = ref(null)
-const defaultForm = () => ({ name: '', contact: '', phone: '', address: '', notes: '' })
-const form = ref(defaultForm())
+const keyword = ref('')
 
-const loadData = async () => {
+const pagination = usePagination({ defaultPageSize: 20, onPageChange: loadData })
+
+const {
+  dialogVisible,
+  editingId,
+  form,
+  formRef,
+  submitting,
+  rules,
+  openCreate,
+  openEdit,
+  save
+} = useCrudDialog({
+  api: {
+    create: (data) => props.api.create(data),
+    update: (id, data) => props.api.update(id, data)
+  },
+  createEmptyForm: () => ({ name: '', contact: '', phone: '', address: '', notes: '' }),
+  rules: { name: [{ required: true, message: '请输入名称', trigger: 'blur' }] },
+  onSuccess: () => loadData()
+})
+
+async function loadData() {
   try {
-    const params = { page: page.value, page_size: pageSize.value }
-    if (search.value) params.search = search.value
+    const params = { page: pagination.page.value, page_size: pagination.pageSize.value }
+    if (keyword.value) params.search = keyword.value
     const res = await props.api.getList(params)
-    total.value = res.total
+    pagination.total.value = res.total
     list.value = res.items
   } catch (e) { handleError(e, { defaultMsg: '加载伙伴列表失败，请检查网络连接' }) }
 }
 
-const showDialog = (row) => {
-  editingId.value = row ? row.id : null
-  form.value = row ? { ...row } : defaultForm()
-  dialogVisible.value = true
+function onSearch() {
+  pagination.resetPage()
+  loadData()
 }
 
-const handleSave = async () => {
-  try {
-    if (editingId.value) {
-      await props.api.update(editingId.value, form.value)
-      ElMessage.success('更新成功')
-    } else {
-      await props.api.create(form.value)
-      ElMessage.success('创建成功')
-    }
-    dialogVisible.value = false
-    loadData()
-  } catch (e) { handleError(e, { defaultMsg: '保存失败，请检查输入数据是否正确' }) }
+function onReset() {
+  keyword.value = ''
+  pagination.resetPage()
+  loadData()
 }
 
 const handleDelete = async (id) => {
@@ -121,12 +128,3 @@ const handleDelete = async (id) => {
 
 useAccountAwareData(loadData)
 </script>
-
-<style scoped>
-.pl-group { background: var(--bg-elevated); border: 1px solid var(--border-lighter); border-left: 4px solid; border-radius: 12px; overflow: hidden; }
-.pl-group-header { padding: 12px 16px 4px; }
-.pl-group-tag { display: inline-block; padding: 2px 12px; border-radius: 9999px; font-size: 12px; font-weight: 600; letter-spacing: 0.5px; }
-.pl-group-body { padding: 4px 16px 12px; display: flex; flex-direction: column; gap: 10px; }
-.pl-field { display: flex; align-items: center; gap: 12px; }
-.pl-label { font-size: 13px; color: var(--text-regular); flex-shrink: 0; }
-</style>

@@ -1,6 +1,6 @@
 <template>
   <div v-loading="loading">
-    <div class="filter-bar">
+    <FilterBar @search="getReport" @reset="resetFilters">
       <el-select v-model="queryForm.year" placeholder="年份" style="width:120px">
         <el-option v-for="year in years" :key="year" :label="year" :value="year" />
       </el-select>
@@ -10,8 +10,7 @@
         <el-option label="第三季度" :value="3" />
         <el-option label="第四季度" :value="4" />
       </el-select>
-      <el-button type="primary" @click="getReport">查询</el-button>
-    </div>
+    </FilterBar>
 
     <div v-if="r" class="it-page">
       <div class="it-hero">
@@ -92,6 +91,7 @@ import { formatMoney } from '../utils/format'
 import { useAccountAwareData } from '../composables/useAccountAwareData'
 import { handleError } from '../utils/errorHandler'
 import { currentYear, currentQuarter, generateYears } from '../utils/date'
+import FilterBar from './FilterBar.vue'
 
 const route = useRoute()
 const guidePeriod = validGuidePeriod(route.query.guidePeriod) ? route.query.guidePeriod : null
@@ -102,6 +102,11 @@ const loading = ref(false)
 
 const genYears = () => {
   years.value = generateYears(-3, 0)
+}
+
+const resetFilters = () => {
+  queryForm.value = { year: currentYear(), quarter: currentQuarter() }
+  getReport()
 }
 
 const getReport = async () => {

@@ -9,10 +9,8 @@
       <el-button size="small" @click="showManageAccounts=true">管理账户</el-button>
     </div>
 
-    <div v-if="currentAccount" class="row" style="margin-bottom:16px;">
-      <div class="c4"><div class="c"><div class="cl">{{ currentAccount.bank_name }}</div><div class="cv">{{ formatMoney(currentAccount.balance) }}</div><div class="cs">当前余额</div></div></div>
-      <div class="c4"><div class="c"><div class="cl">本期收入</div><div class="cv c-success">{{ formatMoney(periodInflow) }}</div><div class="cs">期间内收款合计</div></div></div>
-      <div class="c4"><div class="c"><div class="cl">本期支出</div><div class="cv c-danger">{{ formatMoney(periodOutflow) }}</div><div class="cs">期间内付款合计</div></div></div>
+    <div v-if="currentAccount" style="margin-bottom:16px;">
+      <StatCards :items="statItems" />
     </div>
 
     <div style="display:flex;gap:8px;margin-bottom:12px;">
@@ -55,13 +53,13 @@
     <el-dialog v-model="accountDialogVisible" :title="editingAccountId?'编辑银行账户':'新增银行账户'" width="460px">
       <el-form :model="accountForm" :rules="accountRules" ref="accountFormRef" label-width="0">
         <FormGroup title="账户信息" color="primary">
-          <FormField label="银行名称" label-width="70px"><el-input v-model="accountForm.bank_name" /></FormField>
-          <FormField label="账号" label-width="70px"><el-input v-model="accountForm.account_number" /></FormField>
+          <FormField label="银行名称" label-width="70px" prop="bank_name"><el-input v-model="accountForm.bank_name" /></FormField>
+          <FormField label="账号" label-width="70px" prop="account_number"><el-input v-model="accountForm.account_number" /></FormField>
           <FormField label="余额" label-width="70px"><el-input-number v-model="accountForm.balance" :precision="2" :min="0" style="width:100%;" controls-position="right" /></FormField>
           <FormField label="描述" label-width="70px"><el-input v-model="accountForm.description" /></FormField>
         </FormGroup>
       </el-form>
-      <template #footer><el-button @click="accountDialogVisible=false">取消</el-button><el-button type="primary" @click="saveAccount">{{ editingAccountId?'保存':'创建' }}</el-button></template>
+      <template #footer><el-button @click="accountDialogVisible=false">取消</el-button><el-button type="primary" :loading="accountSubmitting" @click="saveAccount">{{ editingAccountId?'保存':'创建' }}</el-button></template>
     </el-dialog>
   </div>
 </template>
@@ -73,29 +71,54 @@ import bankAccountsApi from '../api/bankAccounts'
 import bankTxApi from '../api/bankTransactions'
 import { formatMoney, formatDate } from '../utils/format'
 import { useAccountAwareData } from '../composables/useAccountAwareData'
+import { useCrudDialog } from '../composables/useCrudDialog'
 import { handleError } from '../utils/errorHandler'
 import FormGroup from '../components/FormGroup.vue'
 import FormField from '../components/FormField.vue'
 import ActionColumn from '../components/ActionColumn.vue'
+import StatCards from '../components/StatCards.vue'
 
 const loading = ref(false)
 const accounts = ref([])
 const transactions = ref([])
 const currentAccountId = ref(null)
 const showManageAccounts = ref(false)
-const accountDialogVisible = ref(false)
-const editingAccountId = ref(null)
-const accountFormRef = ref(null)
-const accountForm = ref({ bank_name:'', account_number:'', balance:0, description:'' })
-const accountRules = { bank_name:[{required:true,message:'请输入银行名称',trigger:'blur'}], account_number:[{required:true,message:'请输入账号',trigger:'blur'}] }
 
 const currentAccount = computed(() => accounts.value.find(a => a.id === currentAccountId.value))
 const periodInflow = computed(() => transactions.value.filter(t => t.transaction_type==='inflow').reduce((s,t) => s+Number(t.amount||0),0))
 const periodOutflow = computed(() => transactions.value.filter(t => t.transaction_type==='outflow').reduce((s,t) => s+Number(t.amount||0),0))
+const statItems = computed(() => currentAccount.value ? [
+  { label: currentAccount.value.bank_name, value: formatMoney(currentAccount.value.balance), subtitle: '当前余额' },
+  { label: '本期收入', value: formatMoney(periodInflow.value), color: 'success', subtitle: '期间内收款合计' },
+  { label: '本期支出', value: formatMoney(periodOutflow.value), color: 'danger', subtitle: '期间内付款合计' }
+] : [])
 const maskAccount = (num) => {
   const s = String(num ?? '')
   return s.length > 4 ? '****' + s.slice(-4) : s
 }
+
+const {
+  dialogVisible: accountDialogVisible,
+  editingId: editingAccountId,
+  form: accountForm,
+  formRef: accountFormRef,
+  submitting: accountSubmitting,
+  rules: accountRules,
+  openCreate: openCreateAccount,
+  openEdit: editAccount,
+  save: saveAccount
+} = useCrudDialog({
+  api: { create: bankAccountsApi.createBankAccount, update: bankAccountsApi.updateBankAccount },
+  createEmptyForm: () => ({ bank_name: '', account_number: '', balance: 0, description: '' }),
+  rules: {
+    bank_name: [{ required: true, message: '请输入银行名称', trigger: 'blur' }],
+    account_number: [{ required: true, message: '请输入账号', trigger: 'blur' }]
+  },
+  mapEdit: (acc) => ({ bank_name: acc.bank_name, account_number: acc.account_number, balance: acc.balance, description: acc.description || '' }),
+  createText: '创建成功',
+  editText: '更新成功',
+  onSuccess: () => loadAccounts()
+})
 
 const loadAccounts = async () => {
   try { const r = await bankAccountsApi.getBankAccounts(); accounts.value = r.items||[]; if (!currentAccountId.value && accounts.value.length) currentAccountId.value = accounts.value[0].id }
@@ -110,19 +133,6 @@ const loadTransactions = async () => {
 }
 const onAccountChange = () => { loadTransactions() }
 
-const openCreateAccount = () => { editingAccountId.value=null; accountForm.value={bank_name:'',account_number:'',balance:0,description:''}; accountDialogVisible.value=true }
-const editAccount = (acc) => { editingAccountId.value=acc.id; accountForm.value={bank_name:acc.bank_name,account_number:acc.account_number,balance:acc.balance,description:acc.description||''}; accountDialogVisible.value=true }
-
-const saveAccount = async () => {
-  if (!accountFormRef.value) return
-  const valid = await accountFormRef.value.validate().catch(()=>false)
-  if (!valid) return
-  try {
-    if (editingAccountId.value) { await bankAccountsApi.updateBankAccount(editingAccountId.value, accountForm.value); ElMessage.success('更新成功') }
-    else { await bankAccountsApi.createBankAccount(accountForm.value); ElMessage.success('创建成功') }
-    accountDialogVisible.value=false; loadAccounts()
-  } catch (e) { handleError(e, { defaultMsg:'保存失败' }) }
-}
 const deleteAccount = async (id) => {
   try { await bankAccountsApi.deleteBankAccount(id); ElMessage.success('已删除'); loadAccounts() }
   catch (e) { handleError(e, { defaultMsg:'删除失败' }) }
@@ -137,13 +147,6 @@ useAccountAwareData(async () => { await loadAccounts(); if (currentAccountId.val
 </script>
 
 <style scoped>
-.row { display:flex; gap:12px; margin-bottom:16px; }
-.c4 { flex:1; }
-.c { background:var(--bg-card); border:1px solid var(--border-lighter); border-radius:10px; padding:14px 16px; }
-.cl { font-size:12px; color:var(--text-regular); font-weight:500; margin-bottom:4px; }
-.cv { font-size:24px; font-weight:700; letter-spacing:-0.5px; margin-bottom:2px; }
-.cs { font-size:12px; color:var(--text-secondary); }
-
 .box { background:var(--bg-card); border:1px solid var(--border-lighter); border-radius:10px; padding:16px; }
 .bh { display:flex; justify-content:space-between; align-items:center; margin-bottom:10px; }
 .bt { font-size:13px; font-weight:600; color:var(--text-primary); }
@@ -156,7 +159,4 @@ useAccountAwareData(async () => { await loadAccounts(); if (currentAccountId.val
 .bg { display:inline-block; padding:1px 8px; border-radius:4px; font-size:11px; font-weight:500; }
 .bs { background:var(--success-light); color:var(--success); }
 .bd { background:var(--danger-light); color:var(--danger); }
-
-.c-success { color:var(--success); }
-.c-danger { color:var(--danger); }
 </style>
