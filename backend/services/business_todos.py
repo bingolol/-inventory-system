@@ -1,0 +1,197 @@
+"""从业务真相源只读生成待办；查询失败不能返回空清单。"""
+import calendar
+import hashlib
+import json
+import logging
+from datetime import date
+from decimal import Decimal
+
+import models
+from models_todos import TodoDecision
+from models_reporting import ReportVersion
+from models_finance import AccountMove, AccountMoveLine, Ledger, LedgerAccount
+from models_bank import BankStatement, BankStatementLine, BankReconciliation, ReconciliationItem
+from schemas.intake_business import missing_fact_fields, FACT_LABELS
+from commands.intake_commands import missing_posting_fields
+from services.report_versions import version_detail
+from errors import BusinessError, ErrorCode
+from utils import Q2
+
+
+def _task(key, kind, title, reason, route, source, period_start, period_end, tax_kind='none', status='pending_confirmation'):
+    data = dict(key=key, kind=kind, title=title, reason=reason, route=route, source=source,
+        period_start=str(period_start) if period_start is not None else None,
+        period_end=str(period_end) if period_end is not None else None, tax_kind=tax_kind, base_status=status)
+    data['fingerprint'] = hashlib.sha256(json.dumps(data, sort_keys=True, ensure_ascii=False, default=str).encode()).hexdigest()
+    return data
+
+
+def _intakes(db, account_id, as_of):
+    rows = db.query(models.InvoiceIntake, models.IntakeBusiness).outerjoin(models.IntakeBusiness,
+        models.IntakeBusiness.intake_id == models.InvoiceIntake.id).filter(models.InvoiceIntake.account_id == account_id).all()
+    tasks = []
+    for intake, business in rows:
+        if (business and business.status == 'executed') or intake.status in ('posted', 'linked'):
+            continue
+        facts = business.facts if business else {}
+        missing = missing_fact_fields(facts)
+        face = missing_posting_fields(intake) if facts.get('business_kind') != 'expense' or facts.get('has_invoice') else []
+        kind = 'missing_facts' if missing or face or facts.get('delivery_completed') is False else 'unposted'
+        status = 'execution_failed' if business and business.status == 'failed' else (
+            'executing' if business and business.status == 'executing' else
+            'pending_confirmation' if kind == 'missing_facts' else 'pending_execution')
+        reason = ('缺少：' + '、'.join([FACT_LABELS.get(key, key) for key in missing]) if missing else
+            '票面尚待补齐' if face else '交付尚未完成，请核对实际日期' if facts.get('delivery_completed') is False else '事实已确认，尚未执行入账')
+        source = {'intake_id': intake.id, 'filename': intake.original_filename, 'facts': facts,
+            'revision': business.revision if business else 0, 'missing_fields': missing, 'missing_face': face,
+            'last_error': business.last_error if business else None}
+        actual = facts.get('actual_date')
+        tasks.append(_task(f'intake:{intake.id}', kind, f'资料 #{intake.id} · {intake.original_filename}', reason,
+            '/intake', source, actual, actual, status=status))
+    return tasks
+
+
+def _depreciation(db, account_id, as_of):
+    tasks = []
+    for asset in db.query(models.FixedAsset).filter_by(account_id=account_id, status='在用'):
+        entries = db.query(models.FixedAssetDepreciation).filter_by(account_id=account_id, asset_id=asset.id).all()
+        recorded = {row.period for row in entries}
+        total = sum((row.amount_l2 for row in entries), Decimal('0'))
+        if total >= asset.original_value_l1 * (1 - asset.salvage_rate_l3):
+            continue
+        month = date(asset.start_date_l1.year + (asset.start_date_l1.month == 12), asset.start_date_l1.month % 12 + 1, 1)
+        missing = []
+        while month < as_of.replace(day=1) or (month == as_of.replace(day=1) and as_of.day == calendar.monthrange(as_of.year, as_of.month)[1]):
+            if month.strftime('%Y-%m') not in recorded:
+                missing.append(month.strftime('%Y-%m'))
+            month = date(month.year + (month.month == 12), month.month % 12 + 1, 1)
+        if missing:
+            tasks.append(_task(f'depreciation:{asset.id}', 'missing_depreciation', f'{asset.name} · 折旧待核对',
+                '缺少折旧流水：' + '、'.join(missing) + '；请在资产页审阅后计提，不自动重复入账', '/fixed-assets',
+                {'asset_id': asset.id, 'periods': missing, 'recorded_amount': str(total.quantize(Q2))}, missing[0] + '-01',
+                f'{missing[-1]}-{calendar.monthrange(int(missing[-1][:4]), int(missing[-1][5:]))[1]}', status='pending_execution'))
+    return tasks
+
+
+def _settlements(db, account_id, as_of):
+    tasks = []
+    for line, move in db.query(AccountMoveLine, AccountMove).join(AccountMove,
+            AccountMoveLine.move_id == AccountMove.id).join(Ledger, AccountMove.ledger_id == Ledger.id).join(
+            models.Account, models.Account.code == Ledger.code).join(LedgerAccount,
+            AccountMoveLine.ledger_account_id == LedgerAccount.id).filter(models.Account.id == account_id,
+            AccountMove.state == 'posted', AccountMove.source_model.in_(('payment', 'receipt')),
+            AccountMove.date_l1 <= as_of, AccountMoveLine.reconciled == False,
+            AccountMoveLine.amount_residual_l2 > 0, LedgerAccount.code.in_(('1122', '2202', '1221', '2241'))):
+        tasks.append(_task(f'settlement:{line.id}', 'unreconciled', f'收付款凭证 {move.name} · 未核销',
+            '正式往来分录仍有未核销余额，请核对原业务，不能重复收付', '/funds/transactions',
+            {'move_id': move.id, 'line_id': line.id, 'entity_type': move.source_model, 'entity_id': move.source_id,
+             'amount': str(line.amount_residual_l2)}, move.date_l1, move.date_l1))
+    for row, statement in db.query(BankStatementLine, BankStatement).join(BankStatement).filter(BankStatement.account_id == account_id):
+        if not row.matched_tx_ids and row.transaction_date_l1 <= as_of:
+            tasks.append(_task(f'bank-line:{row.id}', 'unreconciled', f'银行原始流水 #{row.id} · 待核对',
+                '原始对账单尚未匹配账内流水', '/bank-reconcile', {'statement_id': statement.id, 'line_id': row.id,
+                    'amount': str(row.amount_l1), 'description': row.description}, row.transaction_date_l1, row.transaction_date_l1))
+    for row, rec in db.query(ReconciliationItem, BankReconciliation).join(BankReconciliation).filter(
+            BankReconciliation.account_id == account_id, ReconciliationItem.resolved == False):
+        if rec.period <= as_of.strftime('%Y-%m'):
+            tasks.append(_task(f'bank-difference:{row.id}', 'unreconciled', f'银行对账差异 #{row.id}',
+                '对账差异尚未解决，需核对来源与处理依据', '/bank-reconcile', {'amount': str(row.amount_l2),
+                    'type': row.item_type, 'notes': row.notes}, rec.period + '-01', rec.period + '-01'))
+    return tasks
+
+
+def _invoices(db, account_id, as_of):
+    tasks = []
+    for row in db.query(models.Invoice).filter_by(account_id=account_id, direction='in', invoice_type='special', is_reversed=False, is_normal_invoice=True):
+        if row.issue_date_l1.date() > as_of or row.certification_status_l3 == 'certified' or row.tax_amount_l1 <= 0:
+            continue
+        day = row.issue_date_l1.date()
+        tasks.append(_task(f'certification:{row.id}', 'pending_certification', f'发票 {row.invoice_no} · 勾选待核实',
+            '本地未登记已勾选；不证明税务平台未勾选，也不推定本期可抵扣', '/invoices',
+            {'invoice_id': row.id, 'tax_amount': str(row.tax_amount_l1), 'local_status': row.certification_status_l3,
+             'deduction_period': None}, day, day, 'vat'))
+    return tasks
+
+
+def _reports(db, account_id, as_of):
+    tasks = []
+    for version in db.query(ReportVersion).filter(ReportVersion.account_id == account_id, ReportVersion.period_end <= as_of.isoformat()):
+        detail = version_detail(db, account_id, version.id)
+        def add(suffix, kind, title, reason, source, tax_kind='none', status='pending_confirmation'):
+            tasks.append(_task(f'report:{version.id}:{suffix}', kind, f'版本 #{version.id} · {title}', reason,
+                '/financial-reports', source, version.period_start, version.period_end, tax_kind, status))
+        if detail['stale']:
+            add('stale', 'historical_difference', '账本与快照已变化', '保留历史版本，请核对具体差异和新报表口径',
+                {'differences': detail['differences'], 'current_sha256': detail['current_sha256']})
+        for comparison in detail['history_comparisons']:
+            differences = [row for row in comparison['rows'] if row['current_difference'] is None or Decimal(row['current_difference']) != 0]
+            if differences:
+                add(f"history:{comparison['evidence_id']}", 'historical_difference', '历史报送差异',
+                    '逐行核对历史与当前口径，不以当期费用凑平', {'evidence_id': comparison['evidence_id'], 'rows': differences})
+        has_export = any(item['kind'] == 'export_file' for item in detail['evidence'])
+        for scope, field in (('financial_report', 'submission_status'), ('income_tax', 'income_tax_submission_status')):
+            state = detail[field]
+            if state != 'receipt_confirmed' and (state != 'no_evidence' or (scope == 'financial_report' and has_export)):
+                add('receipt:' + scope, 'missing_receipt', '成功回执待核对', '本地文件或声明不能证明外部已成功受理',
+                    {'submission_kind': scope, 'state': state}, 'income_tax' if scope == 'income_tax' else 'none',
+                    'execution_failed' if state == 'receipt_failed' else 'pending_confirmation')
+        # 同版本可能有多个历史核对，采用最新已核对资料，不累加重复应补数。
+        reviewed = [item for item in detail['evidence'] if item['kind'] == 'historical_report' and item['review'] and item['review'].get('tax_metrics')]
+        if reviewed:
+            latest = max(reviewed, key=lambda item: item['review_id'])
+            tax = latest['review']['tax_metrics']
+            due = tax.get('due_current')
+            if due is not None:
+                due = Decimal(due) * (10000 if tax['unit'] == '万元' else 1)
+                paid = Decimal(detail['confirmed_income_tax_paid'] or '0')
+                if due > paid:
+                    add('payment:income_tax', 'pending_payment', '所得税缴款待核对',
+                        '已核对外部应补金额尚缺足额缴款证明；不自动冲减账面税款，也不认定税务机关未收款',
+                        {'evidence_id': latest['id'], 'due': str(due.quantize(Q2)), 'confirmed_paid': str(paid.quantize(Q2)),
+                         'remaining_proof': str((due-paid).quantize(Q2)), 'source': tax['source']}, 'income_tax', 'pending_execution')
+    return tasks
+
+
+def _identity(db, account_id, period_end):
+    if period_end in ('None', None):
+        return {'type': 'unverified', 'source': '缺少所属期，历史身份待核实'}
+    history = db.query(models.TaxpayerTypeHistory).filter(models.TaxpayerTypeHistory.account_id == account_id,
+        models.TaxpayerTypeHistory.effective_period <= period_end[:7], models.TaxpayerTypeHistory.effective_period != '').order_by(
+        models.TaxpayerTypeHistory.effective_period.desc()).first()
+    return {'type': history.taxpayer_type_l3, 'source': '身份历史 ' + history.effective_period} if history else {
+        'type': 'unverified', 'source': '缺少覆盖所属期的身份历史，不用当前身份推断历史征期'}
+
+
+def list_business_todos(db, account_id, as_of):
+    """任何来源失败时整体明确失败，避免把部分清单冒充全部完成。"""
+    try:
+        tasks = [task for reader in (_intakes, _depreciation, _settlements, _invoices, _reports)
+                 for task in reader(db, account_id, as_of)]
+        decisions = db.query(TodoDecision).filter_by(account_id=account_id).order_by(TodoDecision.id).all()
+        by_key = {}
+        for row in decisions:
+            by_key.setdefault(row.task_key, []).append(row)
+        for task in tasks:
+            history = by_key.get(task['key'], [])
+            latest = history[-1] if history else None
+            task['decision_revision'] = latest.revision if latest else 0
+            task['decision_history'] = [{'revision': row.revision, 'fingerprint': row.fingerprint,
+                **row.payload, 'operator': row.operator, 'created_at': row.created_at.isoformat()} for row in history]
+            same = [row for row in history if row.fingerprint == task['fingerprint']]
+            intent = [row for row in same if row.payload['action'] in ('defer', 'resume')]
+            task['decision'] = task['decision_history'][-1] if history else None
+            task['status'] = 'deferred' if intent and intent[-1].payload['action'] == 'defer' else task['base_status']
+            task['taxpayer_identity'] = _identity(db, account_id, task['period_end'])
+            deadlines = [row.payload['deadline'] for row in same if row.payload.get('deadline')]
+            deadline = deadlines[-1] if deadlines else None
+            verified = deadline is not None and deadline['taxpayer_type'] == task['taxpayer_identity']['type']
+            task['deadline'] = {'status': 'confirmed' if verified else 'unverified', 'due_on': deadline['due_on'] if verified else None,
+                'source': deadline['source'] if deadline else '期限来源待核实',
+                'overdue': as_of > date.fromisoformat(deadline['due_on']) if verified else None}
+        return {'as_of': as_of.isoformat(), 'items': tasks, 'active_count': sum(task['status'] != 'deferred' for task in tasks),
+            'note': '仅反映本地已登记业务与证据；未登记不代表外部未办理，完成事项自动消除。'}
+    except BusinessError:
+        raise
+    except Exception:
+        logging.getLogger('inventory').exception('待办来源查询失败')
+        raise BusinessError(code=ErrorCode.TODO_QUERY_FAILED)

@@ -100,6 +100,7 @@ AI_CAPABILITIES: list[Capability] = [
     Capability("POST",   "/api/personal-advances/{id}/repayments/{repayment_id}/reverse", "红冲单笔偿还记录"),
     Capability("POST",   "/api/opening-balances",    "创建期初余额"),
     Capability('POST', '/api/report-versions', '保存报表版本（仅保存快照，不报送）'),
+    Capability('POST', '/api/business-todos/decision', '记录用户待办决定及已核对期限，不改变余额'),
     Capability('POST', '/api/report-versions/{version_id}/evidence', '登记固定版本原件，不表示外部成功'),
     Capability('POST', '/api/report-versions/evidence/review', '追加原件人工核对，保留旧记录'),
     Capability('POST', '/api/report-versions/declaration', '记录用户报送声明，不替代回执'),

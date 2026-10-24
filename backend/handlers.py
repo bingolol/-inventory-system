@@ -57,6 +57,12 @@ def _log_report_version(version, **kwargs):
     _emit_log(None, 'create', 'report_version', '保存报表版本及明确口径', entity_id=version.id, **kwargs)
 
 
+@on('todo.decided', priority=100)
+def _log_todo_decision(**kwargs):
+    """待办决定记录独立日志，不冒充账务核销。"""
+    _emit_log(None, 'create', 'todo_decision', '保存待办处理决定', **kwargs)
+
+
 @on('report_evidence.changed', priority=100)
 def _log_report_evidence(**kwargs):
     """资料登记及核对使用独立日志，不冒充账务完成。"""

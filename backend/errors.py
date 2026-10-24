@@ -20,6 +20,10 @@ class ActionType(str, Enum):
 class ErrorCode(str, Enum):
     """业务错误码，按领域分组"""
     # 库存 (1xxx)
+    TODO_INPUT_INVALID = 'TODO_INPUT_INVALID'
+    TODO_STALE = 'TODO_STALE'
+    TODO_NOT_FOUND = 'TODO_NOT_FOUND'
+    TODO_QUERY_FAILED = 'TODO_QUERY_FAILED'
     INVENTORY_INSUFFICIENT = "INVENTORY_INSUFFICIENT"
     INVENTORY_NEGATIVE_AMOUNT = "INVENTORY_NEGATIVE_AMOUNT"
 
@@ -119,6 +123,10 @@ class ErrorCode(str, Enum):
 
 # ErrorCode → (HTTP status, default action, 中文消息模板, AI指令)
 ERROR_REGISTRY: dict[ErrorCode, tuple[int, ActionType, str, str]] = {
+    ErrorCode.TODO_INPUT_INVALID: (422, ActionType.USER_INPUT, '待办输入或期限依据不完整，请核对事项、税种、属期及历史身份', 'STOP_RETRYING. 补齐明确依据，不猜截止日，不修改账务余额。'),
+    ErrorCode.TODO_STALE: (409, ActionType.USER_INPUT, '待办事实或处理决定已变化，请刷新后重新核对', 'STOP_RETRYING. 重新读取事项，不替换指纹自动重试。'),
+    ErrorCode.TODO_NOT_FOUND: (404, ActionType.USER_INPUT, '当前账本没有此项未完成待办，请刷新业务状态', 'STOP_RETRYING. 不跨账本引用，不人为恢复已完成业务。'),
+    ErrorCode.TODO_QUERY_FAILED: (503, ActionType.RETRY, '待办查询失败，无法判断是否存在未完成事项，请重试', '查询失败不是无待办；保留未知状态，不能宣称全部完成。'),
     ErrorCode.INVOICE_FACE_INVALID: (
         422, ActionType.USER_INPUT, '票面字段校验失败：{details}',
         'STOP_RETRYING. 请按字段定位核对原件并补充，不能编造票号、日期、金额或税率。'

@@ -1,0 +1,245 @@
+"""公开接口验证待办随业务变化，测试全局引导先建立隔离工作区。"""
+from helpers import make_headers, get_account_id
+from test_intake_business import create_intake, complete_purchase
+
+
+def headers(account_id=None):
+    return make_headers(operator='user', account_id=account_id or get_account_id())
+
+
+def listing(client, **params):
+    response = client.get('/api/business-todos', params={'as_of': '2026-10-24', **params}, headers=headers())
+    assert response.status_code == 200, response.text
+    return response.json()
+
+
+def test_facts_execution_and_deferral_follow_actual_business_without_posting(client):
+    intake_id = create_intake(client, '待办缺事实.pdf')
+    task = next(row for row in listing(client)['items'] if row['key'] == f'intake:{intake_id}')
+    assert task['kind'] == 'missing_facts'
+    assert task['status'] == 'pending_confirmation'
+    assert task['deadline']['status'] == 'unverified'
+    assert task['deadline']['overdue'] is None
+    before = client.get('/api/finance/journal/moves', headers=headers()).json()
+    saved = client.post('/api/business-todos/decision', json={'key': task['key'], 'as_of': '2026-10-24',
+        'expected_fingerprint': task['fingerprint'], 'expected_revision': 0,
+        'action': 'defer', 'reason': '虚构资料待供应商补充'}, headers=headers())
+    assert saved.status_code == 200, saved.text
+    fresh = next(row for row in listing(client)['items'] if row['key'] == task['key'])
+    assert fresh['status'] == 'deferred'
+    assert fresh['decision']['reason'] == '虚构资料待供应商补充'
+    assert fresh['decision']['revision'] == 1
+    assert client.get('/api/finance/journal/moves', headers=headers()).json() == before
+    other_id, _ = complete_purchase(client, '待办可入账.pdf')
+    task = next(row for row in listing(client)['items'] if row['key'] == f'intake:{other_id}')
+    assert task['kind'] == 'unposted'
+    assert task['status'] == 'pending_execution'
+    base = f'/api/intakes/{other_id}/business'
+    preview = client.post(base + '/preview', headers=headers()).json()
+    done = client.post(base + '/execute', json={'preview_token': preview['preview_token']}, headers=headers()).json()
+    assert done['status'] == 'executed', done
+    assert not any(row['key'] == task['key'] for row in listing(client)['items'])
+
+
+def test_depreciation_detects_missing_periods_and_clears_after_formal_posting(client):
+    asset = client.post('/api/fixed-assets', json={'asset_code': 'FICTIONAL-TODO-ASSET', 'name': '虚构折旧设备',
+        'original_value': '1200', 'salvage_rate': '0', 'useful_life': 12, 'start_date': '2026-06-01',
+        'payment_method': 'private_advance', 'tax_rate': '0'}, headers=headers())
+    assert asset.status_code == 200, asset.text
+    task = next(row for row in listing(client, as_of='2026-09-30')['items'] if row['kind'] == 'missing_depreciation')
+    assert task['source']['periods'] == ['2026-07', '2026-08', '2026-09']
+    for period in task['source']['periods']:
+        response = client.post(f"/api/fixed-assets/{asset.json()['id']}/depreciate", params={'period': period}, headers=headers())
+        assert response.status_code == 200, response.text
+        assert response.json()['amount'] == '100.00'
+    assert not any(row['kind'] == 'missing_depreciation' for row in listing(client, as_of='2026-09-30')['items'])
+
+
+def test_history_receipts_and_payment_proof_drive_separate_todos(client):
+    from test_report_versions import create_version
+    from test_report_evidence import upload, review_body
+    version = create_version(client)
+    evidence, _ = upload(client, version)
+    review = review_body(version, evidence, values=[{'statement': 'income_statement', 'line_no': 1,
+        'column': 'cumulative_amount', 'amount': '123.45', 'unit': '元', 'source': '虚构历史收入栏'}],
+        tax_metrics={'accrual_cumulative': '20', 'prepaid_cumulative': '10', 'due_current': '30',
+        'paid_current': '0', 'unit': '元', 'source': '虚构所得税原件应补栏'})
+    assert client.post('/api/report-versions/evidence/review', json=review, headers=headers()).status_code == 200
+    tasks = listing(client)['items']
+    assert {'historical_difference', 'missing_receipt', 'pending_payment'} <= {row['kind'] for row in tasks}
+    payment = next(row for row in tasks if row['kind'] == 'pending_payment')
+    assert payment['source']['remaining_proof'] == '30.00'
+    proof, _ = upload(client, version, kind='payment_receipt', filename='虚构缴款.pdf')
+    paid = client.post('/api/report-versions/evidence/review', json=review_body(version, proof,
+        receipt_no='FICTIONAL-TODO-PAY', occurred_on='2026-10-24', outcome='success', tax_kind='income_tax',
+        amount='30', amount_unit='元'), headers=headers())
+    assert paid.status_code == 200, paid.text
+    assert not any(row['kind'] == 'pending_payment' for row in listing(client)['items'])
+    assert any(row['kind'] == 'missing_receipt' for row in listing(client)['items'])
+    receipt, _ = upload(client, version, kind='submission_receipt', filename='虚构回执.pdf')
+    assert client.post('/api/report-versions/evidence/review', json=review_body(version, receipt,
+        receipt_no='FICTIONAL-TODO-RECEIPT', occurred_on='2026-10-23', outcome='success',
+        submission_kind='financial_report'), headers=headers()).status_code == 200
+    assert not any(row['kind'] == 'missing_receipt' for row in listing(client)['items'])
+
+
+def test_pending_certification_deferred_state_changes_and_stale_decisions_are_rejected(client):
+    intake_id, _ = complete_purchase(client, '虚构未勾选.pdf')
+    base = f'/api/intakes/{intake_id}/business'
+    preview = client.post(base + '/preview', headers=headers()).json()
+    done = client.post(base + '/execute', json={'preview_token': preview['preview_token']}, headers=headers()).json()
+    assert done['status'] == 'executed'
+    task = next(row for row in listing(client)['items'] if row['kind'] == 'pending_certification')
+    data = {'key': task['key'], 'as_of': '2026-10-24', 'expected_fingerprint': task['fingerprint'],
+        'expected_revision': 0, 'action': 'defer', 'reason': '用户决定稍后核对，非税款核销'}
+    assert client.post('/api/business-todos/decision', json=data, headers=headers()).status_code == 200
+    assert client.post('/api/business-todos/decision', json=data, headers=headers()).status_code == 409
+    assert next(row for row in listing(client)['items'] if row['key'] == task['key'])['status'] == 'deferred'
+    data.update(expected_revision=1, action='resume', reason='用户决定现在核对')
+    assert client.post('/api/business-todos/decision', json=data, headers=headers()).status_code == 200
+    assert next(row for row in listing(client)['items'] if row['key'] == task['key'])['status'] == 'pending_confirmation'
+
+
+def test_deadlines_require_exact_tax_period_and_historical_identity(client):
+    from test_report_versions import create_version
+    from test_report_evidence import upload, review_body
+    version = create_version(client)
+    evidence, _ = upload(client, version)
+    assert client.post('/api/report-versions/evidence/review', headers=headers(), json=review_body(version, evidence,
+        tax_metrics={'accrual_cumulative': '0', 'prepaid_cumulative': '0', 'due_current': '30', 'paid_current': None,
+                     'unit': '元', 'source': '虚构缴款通知应补栏'})).status_code == 200
+    task = next(row for row in listing(client)['items'] if row['kind'] == 'pending_payment')
+    assert task['period_start'] == '2026-07-01'
+    assert task['period_end'] == '2026-09-30'
+    assert task['deadline']['overdue'] is None
+    data = {'key': task['key'], 'as_of': '2026-10-24', 'expected_fingerprint': task['fingerprint'],
+        'expected_revision': 0, 'action': 'set_deadline', 'reason': '核对虚构缴款通知', 'deadline': {
+        'due_on': '2026-10-26', 'source': '虚构缴款通知第1页；用户明确确认', 'confirmed': True,
+        'tax_kind': 'income_tax', 'period_start': '2026-07-01', 'period_end': '2026-09-30',
+        'taxpayer_type': task['taxpayer_identity']['type']}}
+    if task['taxpayer_identity']['type'] == 'unverified':
+        assert client.post('/api/business-todos/decision', json=data, headers=headers()).status_code == 422
+    else:
+        assert client.post('/api/business-todos/decision', json=data, headers=headers()).status_code == 200
+        after = next(row for row in listing(client, as_of='2026-10-27')['items'] if row['key'] == task['key'])
+        assert after['deadline']['due_on'] == '2026-10-26'
+        assert after['deadline']['overdue'] is True
+        data['expected_revision'] = 1
+    data['deadline']['tax_kind'] = 'vat'
+    assert client.post('/api/business-todos/decision', json=data, headers=headers()).status_code == 422
+
+
+def test_assistant_shares_todos_and_rejects_account_override(client):
+    import pytest
+    from errors import BusinessError
+    from mcp_server import tools
+    create_intake(client, '助手待办.pdf')
+    identity = tools.get_connection_context({})['identity']
+    tools.set_current_account({'account_id': get_account_id(), 'instance_id': identity['instance_id']})
+    result = tools.TOOL_HANDLERS['get_business_todos']({'as_of': '2026-10-24'})
+    assert result == listing(client)
+    task = result['items'][0]
+    saved = tools.TOOL_HANDLERS['save_todo_decision']({'key': task['key'], 'as_of': '2026-10-24',
+        'expected_fingerprint': task['fingerprint'], 'expected_revision': 0, 'action': 'defer', 'reason': '虚构用户决定暂缓'})
+    assert saved == listing(client)
+    with pytest.raises(BusinessError) as failure:
+        tools.TOOL_HANDLERS['get_business_todos']({'as_of': '2026-10-24', 'account_id': 9999})
+    assert failure.value.code.value == 'TODO_INPUT_INVALID'
+    other = client.post('/api/accounts', json={'name': '虚构待办隔离公司', 'code': 'FICTIONAL-TODO-OTHER'}, headers=headers()).json()['id']
+    assert client.get('/api/business-todos', params={'as_of': '2026-10-24'}, headers=headers(other)).json()['items'] == []
+    attempt = client.post('/api/business-todos/decision', json={'key': task['key'], 'as_of': '2026-10-24',
+        'expected_fingerprint': task['fingerprint'], 'expected_revision': 0, 'action': 'defer', 'reason': '不得跨账本'}, headers=headers(other))
+    assert attempt.status_code == 404
+
+
+def test_export_without_receipt_still_requires_receipt(client):
+    from test_report_versions import create_version
+    from tests.fixtures.report_xls_template import build_template
+    version = create_version(client)
+    path = f"/api/report-versions/{version['id']}/export"
+    template = {'template': ('虚构模板.xls', build_template())}
+    preview = client.post(path + '/preview', files=template, headers=headers()).json()
+    result = client.post(path, files=template, data={'expected_fingerprint': preview['fingerprint']}, headers=headers())
+    assert result.status_code == 200, result.text
+    assert any(row['kind'] == 'missing_receipt' for row in listing(client)['items'])
+
+
+def test_changed_facts_reactivate_deferred_task_and_keep_decision_history(client):
+    intake_id = create_intake(client, '虚构事实变化.pdf')
+    task = listing(client)['items'][0]
+    saved = client.post('/api/business-todos/decision', json={'key': task['key'], 'as_of': '2026-10-24',
+        'expected_fingerprint': task['fingerprint'], 'expected_revision': 0, 'action': 'defer', 'reason': '等待资料'}, headers=headers())
+    assert saved.status_code == 200, saved.text
+    assert client.patch(f'/api/intakes/{intake_id}/business/facts', json={'expected_revision': 0,
+        'changes': {'purpose': 'materials'}}, headers=headers()).status_code == 200
+    changed = listing(client)['items'][0]
+    assert changed['fingerprint'] != task['fingerprint']
+    assert changed['status'] == 'pending_confirmation'
+    assert changed['decision_history'][0]['reason'] == '等待资料'
+
+
+def test_historical_identity_is_resolved_by_period_not_current_type(client):
+    from mcp_server import tools
+    from test_report_versions import create_version
+    from test_report_evidence import upload, review_body
+    identity = tools.get_connection_context({})['identity']
+    tools.set_current_account({'account_id': get_account_id(), 'instance_id': identity['instance_id']})
+    assert tools.TOOL_HANDLERS['switch_taxpayer_type']({'taxpayer_type': 'small_scale', 'effective_period': '2026-01'})['ok']
+    assert tools.TOOL_HANDLERS['switch_taxpayer_type']({'taxpayer_type': 'general', 'effective_period': '2026-10'})['ok']
+    version = create_version(client)
+    evidence, _ = upload(client, version)
+    reviewed = client.post('/api/report-versions/evidence/review', headers=headers(), json=review_body(version, evidence,
+        tax_metrics={'due_current': '30', 'unit': '元', 'source': '虚构第三季度缴款通知'}))
+    assert reviewed.status_code == 200, reviewed.text
+    task = next(row for row in listing(client)['items'] if row['kind'] == 'pending_payment')
+    assert task['taxpayer_identity']['type'] == 'small_scale'
+    data = {'key': task['key'], 'as_of': '2026-10-24', 'expected_fingerprint': task['fingerprint'],
+        'expected_revision': 0, 'action': 'set_deadline', 'reason': '用户核对原件', 'deadline': {
+        'due_on': '2026-10-26', 'source': '虚构第三季度缴款通知第1页', 'confirmed': True,
+        'tax_kind': 'income_tax', 'period_start': '2026-07-01', 'period_end': '2026-09-30', 'taxpayer_type': 'small_scale'}}
+    assert client.post('/api/business-todos/decision', json=data, headers=headers()).status_code == 200
+    task = next(row for row in listing(client, as_of='2026-10-27')['items'] if row['kind'] == 'pending_payment')
+    assert task['deadline']['overdue'] is True
+    assert task['deadline']['source'] == '虚构第三季度缴款通知第1页'
+
+
+def test_unmatched_bank_statement_is_specific_unreconciled_todo(client):
+    bank = client.post('/api/bank-accounts', json={'bank_name': '虚构银行', 'account_number': 'FICTIONAL-TODO-BANK'}, headers=headers())
+    assert bank.status_code == 200, bank.text
+    statement = client.post('/api/bank/statement', json={'period_start': '2026-09-01', 'period_end': '2026-09-30',
+        'opening_balance': 0, 'closing_balance': 4.34,
+        'lines': [{'transaction_date': '2026-09-21', 'amount': 4.34, 'description': '虚构未核销利息'}]}, headers=headers())
+    assert statement.status_code == 200, statement.text
+    task = next(row for row in listing(client)['items'] if row['kind'] == 'unreconciled')
+    assert task['source']['amount'] == '4.34'
+    assert task['route'] == '/bank-reconcile'
+
+
+def test_two_decisions_cannot_silently_overwrite_each_other(client):
+    from concurrent.futures import ThreadPoolExecutor
+    create_intake(client, '虚构并发待办.pdf')
+    task = listing(client)['items'][0]
+    data = {'key': task['key'], 'as_of': '2026-10-24', 'expected_fingerprint': task['fingerprint'],
+        'expected_revision': 0, 'action': 'defer', 'reason': '明确暂缓'}
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        results = list(pool.map(lambda _: client.post('/api/business-todos/decision', json=data, headers=headers()), range(2)))
+    assert sorted(response.status_code for response in results) == [200, 409], [r.text for r in results]
+
+
+def test_database_failure_returns_explicit_failure_not_empty_todos(client):
+    from main import app
+    from database import get_db
+    previous = app.dependency_overrides[get_db]
+    class UnavailableDatabase:
+        def query(self, *args):
+            raise ConnectionError('虚构数据库不可用')
+    app.dependency_overrides[get_db] = lambda: UnavailableDatabase()
+    try:
+        response = client.get('/api/business-todos?as_of=2026-10-24', headers=headers())
+        assert response.status_code == 503, response.text
+        error = response.json()['error']
+        assert error['code'] == 'TODO_QUERY_FAILED'
+        assert error['action'] == 'retry'
+        assert {'code', 'message', 'action', 'action_data', 'data', 'ai_instruction'} == set(error)
+    finally:
+        app.dependency_overrides[get_db] = previous
