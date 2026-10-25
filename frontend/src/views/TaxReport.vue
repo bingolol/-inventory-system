@@ -55,6 +55,22 @@
             </tbody>
           </table>
         </div>
+        <div v-if="taxCheckResult.invoice_lines?.length" class="check-table-scroll" tabindex="0" role="region" aria-label="发票明细，可横向滚动">
+          <table class="check-table">
+            <caption>发票明细（单位：元；销项全部、进项仅已认证专票，与汇总口径一致）</caption>
+            <thead><tr><th scope="col">方向</th><th scope="col">发票号码</th><th scope="col">开票日期</th><th scope="col">类型</th><th scope="col">不含税金额</th><th scope="col">税额</th></tr></thead>
+            <tbody>
+              <tr v-for="line in taxCheckResult.invoice_lines" :key="line.direction + line.invoice_no + line.issue_date">
+                <th scope="row">{{ line.direction === 'out' ? '销项' : '进项' }}</th>
+                <td>{{ line.invoice_no || '—' }}</td>
+                <td>{{ line.issue_date }}</td>
+                <td>{{ line.invoice_type === 'special' ? '专票' : '普票' }}</td>
+                <td class="amount">{{ formatAmount(line.amount_without_tax_exact) }}</td>
+                <td class="amount">{{ formatAmount(line.tax_amount_exact) }}</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
       </div>
       <template #footer><el-button @click="taxCheckDialogVisible=false">关闭</el-button><el-button type="primary" @click="handleTaxCheck" :loading="taxChecking">核对</el-button></template>
     </el-dialog>
@@ -117,9 +133,22 @@ const handleTabChange = (tab) => {
   activeTab.value = tab
 }
 
-const showTaxCheckDialog = () => {
+const showTaxCheckDialog = async () => {
   invalidateCheck()
   taxCheckDialogVisible.value = true
+  // 预填账面值作建议：可修改，清空表示未知；只填空栏，不覆盖手填值
+  if (!taxCheckForm.value.period) return
+  const version = requestVersion
+  try {
+    const result = await invoicesApi.taxCheck({ period: taxCheckForm.value.period })
+    if (version !== requestVersion) return
+    for (const detail of result.checks || []) {
+      if (detail.book_exact != null && !String(taxCheckForm.value[detail.key] ?? '').trim()) {
+        taxCheckForm.value[detail.key] = detail.book_exact
+      }
+    }
+    ElMessage.info('金额栏已预填系统账面值作为建议，请对照外部申报表修改；清空表示未知。')
+  } catch { /* 预填失败不阻塞手动填写 */ }
 }
 
 const handleTaxCheck = async () => {

@@ -48,10 +48,21 @@ class TaxCheckItem(BaseModel):
     period_end: str
 
 
+class TaxCheckInvoiceLine(BaseModel):
+    """核对属期内的发票明细：销项全部、进项仅已认证专票，与汇总口径一致。"""
+    direction: Literal['out', 'in']
+    invoice_no: str | None
+    issue_date: str
+    invoice_type: str
+    amount_without_tax_exact: str
+    tax_amount_exact: str
+
+
 class TaxCheckResponse(BaseModel):
     period: str
     period_start: str
     period_end: str
     checks: list[TaxCheckItem]
+    invoice_lines: list[TaxCheckInvoiceLine] = []
     all_passed: bool
     warnings: list[str]

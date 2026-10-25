@@ -125,11 +125,37 @@ class TaxCheckEngine:
                                ist["gross_profit_total"], start_dt, end_dt,
                                "本月利润表利润总额，不是本年累计金额", needs_ledger=True))
 
+        invoice_lines = []
+        for inv in agg["out_invoices"]:
+            invoice_lines.append({
+                "direction": "out",
+                "invoice_no": inv.invoice_no,
+                "issue_date": inv.issue_date_l1.strftime("%Y-%m-%d"),
+                "invoice_type": getattr(inv.invoice_type, "value", str(inv.invoice_type)),
+                "amount_without_tax_exact": str(_d(inv.amount_without_tax_l1).quantize(Q2)),
+                "tax_amount_exact": str(_d(inv.tax_amount_l1).quantize(Q2)),
+            })
+        # 进项明细只列计入抵扣的：一般纳税人且已认证的专用发票，与汇总口径一致
+        for inv in agg["in_invoices"]:
+            if getattr(inv.invoice_type, "value", str(inv.invoice_type)) != "special":
+                continue
+            if getattr(inv.certification_status_l3, "value", str(inv.certification_status_l3)) != "certified":
+                continue
+            invoice_lines.append({
+                "direction": "in",
+                "invoice_no": inv.invoice_no,
+                "issue_date": inv.issue_date_l1.strftime("%Y-%m-%d"),
+                "invoice_type": "special",
+                "amount_without_tax_exact": str(_d(inv.amount_without_tax_l1).quantize(Q2)),
+                "tax_amount_exact": str(_d(inv.tax_amount_l1).quantize(Q2)),
+            })
+
         return {
             "period": period,
             "period_start": start_dt.strftime("%Y-%m-%d"),
             "period_end": end_dt.strftime("%Y-%m-%d"),
             "checks": checks,
+            "invoice_lines": invoice_lines,
             "all_passed": all(c["passed"] for c in checks),
             "warnings": self.warnings,
         }
