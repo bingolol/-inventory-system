@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest'
 import { companyMenu, personalMenu, flattenMenuEntries } from '../../src/composables/useMenuConfig'
+import * as ElementPlusIcons from '@element-plus/icons-vue'
 
 // 菜单配置是侧栏与路由表的唯一来源，这里只测配置这份"外部契约"：
 // 路径、标题、图标、视图是否完整且互相一致，不测渲染与路由行为。
@@ -50,6 +51,15 @@ describe('菜单单一配置', () => {
   it('文案已统一：不存在页内标题覆盖字段', () => {
     for (const entry of [...companyEntries, ...personalEntries]) {
       expect(entry.routeTitle, `${entry.path} 仍保留 routeTitle 覆盖，文案应以菜单名为唯一来源`).toBeUndefined()
+    }
+  })
+
+  it('菜单项与分组的图标名都是 Element Plus 图标库的真实图标', () => {
+    for (const entry of [...companyEntries, ...personalEntries]) {
+      expect(ElementPlusIcons[entry.icon], `${entry.path} 的图标 ${entry.icon} 不存在于图标库`).toBeTruthy()
+    }
+    for (const group of companyMenu.filter(item => item.children)) {
+      expect(ElementPlusIcons[group.icon], `分组「${group.title}」的图标 ${group.icon} 不存在于图标库`).toBeTruthy()
     }
   })
 })

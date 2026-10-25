@@ -2,13 +2,13 @@
   <el-container class="app-shell">
     <aside class="side">
       <div class="side-hd">
-        <div class="side-nm">进销存</div>
-        <div class="side-nm-sub" v-if="currentAccount?.name">{{ currentAccount.name }}</div>
-        <div class="side-sub" v-else>v2.0</div>
-        <div class="side-type" v-if="currentAccount?.taxpayer_type === 'general'">一般纳税人</div>
-        <div class="side-type" v-else-if="currentAccount?.type === 'company'">小规模纳税人</div>
+        <div class="side-nm">{{ collapsed ? '进' : '进销存' }}</div>
+        <div class="side-nm-sub" v-if="!collapsed && currentAccount?.name">{{ currentAccount.name }}</div>
+        <div class="side-sub" v-else-if="!collapsed">v2.0</div>
+        <div class="side-type" v-if="!collapsed && currentAccount?.taxpayer_type === 'general'">一般纳税人</div>
+        <div class="side-type" v-else-if="!collapsed && currentAccount?.type === 'company'">小规模纳税人</div>
       </div>
-      <div class="side-acct">
+      <div class="side-acct" v-if="!collapsed">
         <el-select v-model="currentAccountId" size="small" class="acct-sl" placeholder="请选择账本" @change="onAccountChange">
           <el-option v-for="acc in accounts" :key="acc.id" :label="acc.name" :value="acc.id" />
         </el-select>
@@ -18,20 +18,24 @@
           <span class="sa-btn" title="删除" @click="openDeleteConfirm">−</span>
         </div>
       </div>
-      <nav class="side-nav">
+      <nav class="side-nav" :class="{ collapsed }">
         <template v-for="item in menuItems" :key="item.title">
           <div class="sg" v-if="item.children">
-            <div class="sgt">{{ item.title }}</div>
-            <a class="si" v-for="ch in item.children" :key="ch.path" :class="{ active: currentRoute === ch.path }" @click="handleMenuSelect(ch.path)">
-              <span class="si-ic">{{ iconMap[ch.icon] || '◻' }}</span><span>{{ ch.title }}</span>
+            <div class="sgt" v-if="!collapsed"><el-icon class="sgt-ic"><component :is="iconComp(item.icon)" /></el-icon>{{ item.title }}</div>
+            <div class="sg-sep" v-else></div>
+            <a class="si" v-for="ch in item.children" :key="ch.path" :class="{ active: isActive(ch.path) }" :title="collapsed ? ch.title : null" @click="handleMenuSelect(ch.path)">
+              <span class="si-ic"><el-icon><component :is="iconComp(ch.icon)" /></el-icon></span><span class="si-txt">{{ ch.title }}</span>
             </a>
           </div>
-          <a v-else class="si" :class="{ active: currentRoute === item.path }" @click="handleMenuSelect(item.path)">
-            <span class="si-ic">{{ iconMap[item.icon] || '◉' }}</span><span>{{ item.title }}</span>
+          <a v-else class="si" :class="{ active: isActive(item.path) }" :title="collapsed ? item.title : null" @click="handleMenuSelect(item.path)">
+            <span class="si-ic"><el-icon><component :is="iconComp(item.icon)" /></el-icon></span><span class="si-txt">{{ item.title }}</span>
           </a>
         </template>
       </nav>
       <ConnectionStatus />
+      <button class="side-toggle" type="button" :title="collapsed ? '展开菜单' : '折叠菜单'" @click="toggleCollapsed">
+        <el-icon><component :is="collapsed ? Expand : Fold" /></el-icon>
+      </button>
     </aside>
     <el-container class="app-main">
       <el-header class="app-bar">
@@ -119,7 +123,8 @@ import { useAccountManagement } from '../composables/useAccountManagement'
 import ConfirmDialog from './ConfirmDialog.vue'
 import TaxGuideReturn from './TaxGuideReturn.vue'
 import ConnectionStatus from './ConnectionStatus.vue'
-import { ArrowDown } from '@element-plus/icons-vue'
+import { ArrowDown, Fold, Expand } from '@element-plus/icons-vue'
+import * as ElementPlusIcons from '@element-plus/icons-vue'
 import { ElMessage } from 'element-plus'
 import api from '../api/index'
 import { handleError } from '../utils/errorHandler'
@@ -176,16 +181,21 @@ function handleUserCommand(cmd) {
   }
 }
 
-const currentRoute = computed(() => route.path)
 const currentTitle = computed(() => route.meta.title ?? '仪表盘')
 const currentDesc = computed(() => route.meta.desc ?? '')
 
-const iconMap = {
-  DataAnalysis: '◉', Sell: '◉', Box: '◻', DataBoard: '◉', Wallet: '◻',
-  TrendCharts: '◉', Ticket: '◻', Files: '◻', Document: '◻', DocumentChecked: '◻',
-  DataLine: '◻', Goods: '◻', OfficeBuilding: '◻', User: '◻', ShoppingCart: '◻',
-  FolderChecked: '◻'
+const iconComp = (name) => ElementPlusIcons[name]
+
+// ── 侧栏折叠：状态记忆在本机 ──
+const COLLAPSE_KEY = 'sidebar-collapsed'
+const collapsed = ref(localStorage.getItem(COLLAPSE_KEY) === '1')
+const toggleCollapsed = () => {
+  collapsed.value = !collapsed.value
+  localStorage.setItem(COLLAPSE_KEY, collapsed.value ? '1' : '0')
 }
+
+// 高亮前缀匹配：进入某入口的子页面时该入口保持点亮；根路径（仪表盘）只精确点亮
+const isActive = (path) => path === '/' ? route.path === '/' : route.path === path || route.path.startsWith(`${path}/`)
 
 const currentDate = ref('')
 const accounts = ref([])
@@ -232,6 +242,7 @@ onUnmounted(() => { clearInterval(dateTimer) })
   width: 200px; flex-shrink: 0;
   background: var(--sidebar-bg); border-right: 1px solid var(--sidebar-border);
   display: flex; flex-direction: column; overflow-y: auto;
+  transition: width 0.2s ease;
 }
 .side-hd { padding: 20px 16px 14px; border-bottom: 1px solid var(--sidebar-border); }
 .side-nm { font-size: 16px; font-weight: 800; color: var(--sidebar-primary); font-family: var(--font-display); letter-spacing: 0.5px; }
@@ -244,11 +255,24 @@ onUnmounted(() => { clearInterval(dateTimer) })
 .sa-btn:hover { background:var(--sidebar-accent); color:var(--sidebar-primary); border-color:var(--sidebar-border); }
 .acct-sl { width: 100%; }
 .side-nav { padding: 4px 6px; flex: 1; overflow-y: auto; }
-.sgt { font-size: 10px; font-weight: 600; color: var(--sidebar-foreground); opacity: 0.5; padding: 10px 10px 3px; letter-spacing: 1px; text-transform: uppercase; }
+.sgt { font-size: 10px; font-weight: 600; color: var(--sidebar-foreground); opacity: 0.5; padding: 10px 10px 3px; letter-spacing: 1px; text-transform: uppercase; display: flex; align-items: center; gap: 4px; }
+.sgt-ic { font-size: 12px; }
 .si { display: flex; align-items: center; gap: 8px; padding: 6px 10px; border-radius: 8px; font-size: 13px; color: var(--sidebar-foreground); cursor: pointer; text-decoration: none; margin: 1px 0; border-left: 3px solid transparent; }
 .si:hover { background: var(--sidebar-accent); color: var(--sidebar-primary); }
 .si.active { background: var(--sidebar-accent); color: var(--sidebar-primary); font-weight: 700; border-left-color: var(--sidebar-primary); }
-.si-ic { font-size: 14px; width: 18px; text-align: center; }
+.si-ic { font-size: 15px; width: 18px; display: inline-flex; align-items: center; justify-content: center; }
+.side-toggle { margin: 8px 10px; display: flex; align-items: center; justify-content: center; padding: 5px 0; border: 1px solid var(--sidebar-border); border-radius: 8px; background: transparent; color: var(--sidebar-foreground); cursor: pointer; }
+.side-toggle:hover { background: var(--sidebar-accent); color: var(--sidebar-primary); }
+
+/* 折叠态：只留图标竖条，悬停看 tooltip */
+.side.collapsed { width: 56px; }
+.side.collapsed .side-hd { padding: 16px 0 10px; text-align: center; }
+.side.collapsed .side-acct { display: none; }
+.side.collapsed .side-nav { padding: 4px 4px; }
+.side.collapsed .si { justify-content: center; padding: 8px 0; }
+.side.collapsed .si-txt { display: none; }
+.side.collapsed .sgt { display: none; }
+.side.collapsed .sg { border-top: 1px dashed var(--sidebar-border); margin-top: 4px; padding-top: 4px; }
 
 /* Header — 暖白顶栏 + 品牌色底边 */
 .app-bar {
