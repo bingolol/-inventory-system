@@ -39,11 +39,17 @@ describe('菜单单一配置', () => {
     for (const group of groups) expect(group.children.length).toBeGreaterThan(0)
   })
 
-  it('带 routeTitle 覆盖的入口只允许出现在历史文案不一致处', () => {
-    // 文案统一（T2）后该清单应为空，届时删除本用例与 routeTitle 字段
-    const allowed = new Set(['/sales-customers', '/supply-chain', '/invoices', '/expense-outlay', '/personal'])
+  it('分组顺序与首项符合定案的信息架构', () => {
+    // bigboss 2026-10-25 定案：业务处理 → 报表与税务 → 财务核算 → 基础数据 → 系统管理
+    const groupTitles = companyMenu.filter(item => item.children).map(g => g.title)
+    expect(groupTitles).toEqual(['业务处理', '报表与税务', '财务核算', '基础数据', '系统管理'])
+    const firstGroup = companyMenu.find(item => item.children)
+    expect(firstGroup.children[0]).toMatchObject({ path: '/intake', title: '资料收件箱' })
+  })
+
+  it('文案已统一：不存在页内标题覆盖字段', () => {
     for (const entry of [...companyEntries, ...personalEntries]) {
-      if (entry.routeTitle) expect(allowed.has(entry.path), `${entry.path} 出现未登记的 routeTitle`).toBe(true)
+      expect(entry.routeTitle, `${entry.path} 仍保留 routeTitle 覆盖，文案应以菜单名为唯一来源`).toBeUndefined()
     }
   })
 })
