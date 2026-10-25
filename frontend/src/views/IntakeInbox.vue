@@ -57,7 +57,7 @@
         </el-table-column>
         <el-table-column label="状态" width="100">
           <template #default="{ row }">
-            <el-tag :type="statusType(row.status)">{{ statusText(row.status) }}</el-tag>
+            <span :class="['status-badge', statusType(row.status)]">{{ statusText(row.status) }}</span>
           </template>
         </el-table-column>
         <el-table-column label="本机提取" min-width="140">
@@ -78,6 +78,7 @@
           <template #default="{ row }">
             <el-button link :disabled="!row.file_path" @click="previewFile(row)">原件</el-button>
             <el-button link :disabled="row.status !== 'pending'" @click="openDraft(row)">补全</el-button>
+            <el-button link type="danger" :disabled="row.status !== 'pending'" @click="removeIntake(row)">删除</el-button>
             <el-button link type="primary" @click="businessRow = row">业务确认</el-button>
           </template>
         </el-table-column>
@@ -163,13 +164,14 @@
 
 <script setup>
 import { computed, reactive, ref } from 'vue'
-import { ElMessage } from 'element-plus'
+import { ElMessage, ElMessageBox } from 'element-plus'
 import PageHeader from '../components/PageHeader.vue'
 import FilterBar from '../components/FilterBar.vue'
 import IntakeExtraction from '../components/IntakeExtraction.vue'
 import IntakeBusiness from '../components/IntakeBusiness.vue'
 import intakeApi from '../api/intake'
 import { handleError } from '../api/index'
+import { formatDate, formatMoney } from '../utils/format'
 import { useEnumsStore } from '../stores/enums'
 import { useAccountAwareData } from '../composables/useAccountAwareData'
 import { usePagination } from '../composables/usePagination'
@@ -217,14 +219,18 @@ function extractionText(result) {
 }
 function statusType(value) { return STATUS_TYPE[value] || 'info' }
 function fieldText(field) { return MISSING_LABELS[field] || field }
-function moneyText(value) { return value === null || value === undefined ? '—' : Number(value).toFixed(2) }
-function dateText(value) { return value ? String(value).slice(0, 10) : '—' }
+function moneyText(value) { return value === null || value === undefined || value === '' ? '—' : formatMoney(value) }
+function dateText(value) { return value ? formatDate(value) : '—' }
 function directionText(value) {
   const option = enumsStore.invoiceDirectionOptions.find(item => item.value === value)
   return option ? option.label : (value === 'in' ? '进项' : value === 'out' ? '销项' : '—')
 }
 
+// 并发上传/快速筛选时响应可能乱序返回，用序号丢弃过期响应，避免旧结果覆盖新结果
+let listEpoch = 0
+
 async function loadIntakes() {
+  const current = ++listEpoch
   loading.value = true
   try {
     const data = await intakeApi.listIntakes({
@@ -233,12 +239,13 @@ async function loadIntakes() {
       page: pagination.page.value,
       page_size: pagination.pageSize.value,
     })
+    if (current !== listEpoch) return
     list.value = data.items || []
     pagination.setTotal(data.total || 0)
   } catch (error) {
-    handleError(error, { defaultMsg: '加载资料收件失败' })
+    if (current === listEpoch) handleError(error, { defaultMsg: '加载资料收件失败' })
   } finally {
-    loading.value = false
+    if (current === listEpoch) loading.value = false
   }
 }
 
@@ -319,6 +326,25 @@ function openDraft(row) {
   draftVisible.value = true
 }
 
+async function removeIntake(row) {
+  try {
+    await ElMessageBox.confirm(
+      '将删除这份未入账资料及其原件、提取候选和已保存的业务事实草稿，已入账或已关联的资料不能删除。确定删除？',
+      '删除资料收件',
+      { confirmButtonText: '删除', cancelButtonText: '取消', type: 'warning' },
+    )
+  } catch {
+    return
+  }
+  try {
+    await intakeApi.deleteIntake(row.id)
+    ElMessage.success('已删除未入账资料')
+    await loadIntakes()
+  } catch (error) {
+    handleError(error, { defaultMsg: '删除失败，已入账或已关联的资料不能删除' })
+  }
+}
+
 function applyCandidates(fields) {
   for (const [field, candidate] of Object.entries(fields)) {
     if (Object.hasOwn(draftForm, field) && (draftForm[field] === '' || draftForm[field] == null)) {
@@ -378,7 +404,10 @@ async function saveDraft() {
 
 async function previewFile(row) {
   try {
-    const blob = await intakeApi.fetchIntakeFile(row.id)
+    const response = await intakeApi.fetchIntakeFile(row.id)
+    // 响应拦截器对 blob 请求返回完整 axios 响应，取 data 里的 Blob 再建对象地址
+    const blob = response?.data instanceof Blob ? response.data : response
+    if (!(blob instanceof Blob)) throw new Error('原件响应格式不正确')
     if (previewUrl.value) URL.revokeObjectURL(previewUrl.value)
     previewUrl.value = URL.createObjectURL(blob)
     previewVisible.value = true

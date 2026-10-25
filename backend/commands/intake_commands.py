@@ -13,7 +13,7 @@ from commands.base import Command, CommandHandler, register
 from crud.base import log_op
 from enums import IntakeSource, IntakeStatus
 from errors import BusinessError, ErrorCode, invoice_input_error
-from schemas.intake import REQUIRED_POSTING_FIELDS
+from schemas.intake import REQUIRED_POSTING_FIELDS, missing_posting_fields
 from utils import Q2, to_decimal
 from utils.price import without_tax_from
 
@@ -29,6 +29,7 @@ _TEXT_FIELDS = (
 _DECIMAL_FIELDS = ("tax_rate", "amount_with_tax", "tax_amount")
 _VALID_DIRECTIONS = ("in", "out")
 _VALID_INVOICE_TYPES = ("ordinary", "special")
+
 _FACE_LABELS = {'direction': '进销方向', 'invoice_type': '发票类型', 'counterparty_name': '交易对方',
                 'seller_name': '销方名称', 'buyer_name': '买方名称', 'issue_date': '开票日期',
                 'amount_with_tax': '价税合计', 'tax_amount': '票面税额', 'tax_rate': '票面税率'}
@@ -194,10 +195,6 @@ def _apply_changes(intake: models.InvoiceIntake, changes: dict) -> None:
     if intake.invoice_type not in (None, *_VALID_INVOICE_TYPES):
         raise invoice_input_error('invoice_type', '请选择普通发票或专用发票', value=intake.invoice_type)
 
-
-def missing_posting_fields(intake: models.InvoiceIntake) -> List[str]:
-    """返回尚未补齐的必填票面字段名"""
-    return [name for name in REQUIRED_POSTING_FIELDS if getattr(intake, name, None) in (None, "")]
 
 
 @dataclass
@@ -410,3 +407,32 @@ class PostInvoiceIntakeHandler(CommandHandler):
             operator=cmd.operator,
         )
         return {"intake": intake, "invoice": invoice, "already_posted": False}
+
+
+# ═══════════════════════════════════════════════════════════
+# 4. DeleteInvoiceIntake — 删除未入账资料收件
+# ═══════════════════════════════════════════════════════════
+
+@dataclass
+class DeleteInvoiceIntake(Command):
+    intake_id: int = 0
+
+
+@register(DeleteInvoiceIntake)
+class DeleteInvoiceIntakeHandler(CommandHandler):
+    def handle(self, cmd: DeleteInvoiceIntake, db: Any) -> dict:
+        """仅待补全（未关联、未入账）的收件可删除；草稿事实一并清除，审计日志保留。"""
+        intake = _load_intake(db, cmd.account_id, cmd.intake_id)
+        if intake.status != IntakeStatus.PENDING:
+            raise BusinessError(
+                code=ErrorCode.INTAKE_BUSINESS_LOCKED,
+                data={"intake_id": intake.id, "status": intake.status},
+            )
+        file_path = intake.file_path
+        removed_facts = db.query(models.IntakeBusiness).filter_by(intake_id=intake.id).delete()
+        db.delete(intake)
+        db.flush()
+        log_op(db, cmd.account_id, 'delete', 'invoice_intake', cmd.intake_id,
+               f'删除未入账资料收件: {intake.invoice_no or cmd.intake_id}（含事实草稿{removed_facts}条）',
+               operator=cmd.operator)
+        return {'intake_id': cmd.intake_id, 'removed_facts': removed_facts, 'file_path': file_path}

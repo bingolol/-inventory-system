@@ -18,6 +18,7 @@ from account_dep import get_account_id, get_operator
 from commands.base import dispatch
 from commands.intake_commands import (
     CreateInvoiceIntake,
+    DeleteInvoiceIntake,
     ExtractInvoiceIntake,
     PostInvoiceIntake,
     UpdateInvoiceIntake,
@@ -185,6 +186,29 @@ def extract_intake(
     with unit_of_work(db):
         intake = dispatch(ExtractInvoiceIntake(account_id=account_id, operator=operator, intake_id=intake_id), db)
     return _intake_out(intake)
+
+
+@router.delete('/{intake_id}')
+def delete_intake(
+    intake_id: int, db: Session = Depends(get_db),
+    account_id: int = Depends(get_account_id), operator: str = Depends(get_operator),
+):
+    """删除未入账的资料收件草稿；原件文件仅在确认位于本账本收件目录内时移除。"""
+    with unit_of_work(db):
+        result = dispatch(
+            DeleteInvoiceIntake(account_id=account_id, operator=operator, intake_id=intake_id),
+            db,
+        )
+    file_path = result.pop('file_path', None)
+    file_removed = False
+    if file_path:
+        directory = os.path.abspath(PDF_DIR)
+        candidate = os.path.abspath(file_path)
+        if candidate.startswith(directory + os.sep) and os.path.exists(candidate):
+            os.remove(candidate)
+            file_removed = True
+    return {'intake_id': result['intake_id'], 'removed_facts': result['removed_facts'],
+            'original_file_removed': file_removed}
 
 
 @router.get("/{intake_id}/file")

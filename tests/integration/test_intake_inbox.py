@@ -264,3 +264,36 @@ class TestIntakePosting:
         response = client.get(f"/api/intakes/{intake_id}/file", headers=_headers())
         assert response.status_code == 200
         assert response.content == PDF_B
+
+
+class TestDeleteIntake:
+    """删除功能：仅未入账草稿可删，事实草稿与原件文件一并清除，审计日志保留"""
+
+    def test_delete_pending_intake_removes_facts_draft_and_original_file(self, client):
+        data = _upload(client).json()
+        intake_id = data["id"]
+        file_path = data["file_path"]
+        assert file_path and os.path.exists(file_path)
+        saved = client.patch(f"/api/intakes/{intake_id}/business/facts", headers=_headers(),
+            json={"expected_revision": 0, "changes": {"business_kind": "sale"}})
+        assert saved.status_code == 200, saved.text
+
+        response = client.delete(f"/api/intakes/{intake_id}", headers=_headers())
+        assert response.status_code == 200, response.text
+        body = response.json()
+        assert body == {"intake_id": intake_id, "removed_facts": 1, "original_file_removed": True}
+        assert not os.path.exists(file_path)
+        assert client.get(f"/api/intakes/{intake_id}", headers=_headers()).status_code == 404
+        biz = client.get(f"/api/intakes/{intake_id}/business", headers=_headers())
+        assert biz.status_code == 404  # 收件行已删除，业务事实随之不存在
+
+    def test_delete_posted_intake_is_refused(self, client):
+        """已入账资料不能删除，走正式冲销更正流程"""
+        intake_id = _upload(client).json()["id"]
+        _patch(client, intake_id, _full_draft("DELETE-0001"))
+        assert _post(client, intake_id).status_code == 200
+
+        response = client.delete(f"/api/intakes/{intake_id}", headers=_headers())
+        assert response.status_code == 422, response.text
+        assert response.json()["error"]["code"] == "INTAKE_BUSINESS_LOCKED"
+        assert client.get(f"/api/intakes/{intake_id}", headers=_headers()).status_code == 200
