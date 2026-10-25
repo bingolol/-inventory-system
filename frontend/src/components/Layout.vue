@@ -19,15 +19,15 @@
         </div>
       </div>
       <nav class="side-nav">
-        <template v-for="item in menuItems" :key="item.index">
+        <template v-for="item in menuItems" :key="item.title">
           <div class="sg" v-if="item.children">
-            <div class="sgt">{{ item.label }}</div>
-            <a class="si" v-for="ch in item.children" :key="ch.index" :class="{ active: currentRoute === ch.index }" @click="handleMenuSelect(ch.index)">
-              <span class="si-ic">{{ iconMap[ch.icon] || '◻' }}</span><span>{{ ch.label }}</span>
+            <div class="sgt">{{ item.title }}</div>
+            <a class="si" v-for="ch in item.children" :key="ch.path" :class="{ active: currentRoute === ch.path }" @click="handleMenuSelect(ch.path)">
+              <span class="si-ic">{{ iconMap[ch.icon] || '◻' }}</span><span>{{ ch.title }}</span>
             </a>
           </div>
-          <a v-else class="si" :class="{ active: currentRoute === item.index }" @click="handleMenuSelect(item.index)">
-            <span class="si-ic">{{ iconMap[item.icon] || '◉' }}</span><span>{{ item.label }}</span>
+          <a v-else class="si" :class="{ active: currentRoute === item.path }" @click="handleMenuSelect(item.path)">
+            <span class="si-ic">{{ iconMap[item.icon] || '◉' }}</span><span>{{ item.title }}</span>
           </a>
         </template>
       </nav>
@@ -114,7 +114,7 @@ import accountsApi from '../api/accounts'
 import productsApi from '../api/products'
 import { useAccountStore } from '../stores/account'
 import { useAuthStore } from '../stores/auth'
-import { companyMenuItems, personalMenuItems } from '../composables/useMenuConfig'
+import { companyMenu, personalMenu } from '../composables/useMenuConfig'
 import { useAccountManagement } from '../composables/useAccountManagement'
 import ConfirmDialog from './ConfirmDialog.vue'
 import TaxGuideReturn from './TaxGuideReturn.vue'
@@ -187,7 +187,6 @@ const iconMap = {
   FolderChecked: '◻'
 }
 
-const alertCount = ref(0)
 const currentDate = ref('')
 const accounts = ref([])
 
@@ -197,7 +196,7 @@ const currentAccountId = computed({
 })
 const currentAccount = computed(() => accountStore.currentAccount)
 const selectedAccountExists = computed(() => accountStore.accounts.some(account => String(account.id) === accountStore.currentAccountId))
-const menuItems = computed(() => currentAccount.value?.type === 'company' ? companyMenuItems : personalMenuItems)
+const menuItems = computed(() => currentAccount.value?.type === 'company' ? companyMenu : personalMenu)
 
 const updateDate = () => { currentDate.value = new Date().toLocaleDateString('zh-CN', { year: 'numeric', month: '2-digit', day: '2-digit', weekday: 'short' }) }
 
