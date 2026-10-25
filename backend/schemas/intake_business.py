@@ -22,8 +22,9 @@ class BusinessItem(BaseModel):
     model_config = ConfigDict(extra='forbid')
     product_id: int = Field(gt=0)
     quantity: int = Field(gt=0)
-    unit_price: Decimal = Field(gt=0, max_digits=12, decimal_places=6)
-    tax_rate: Decimal = Field(ge=0, le=1, max_digits=5, decimal_places=2)
+    unit_price: Decimal = Field(gt=0, max_digits=12, decimal_places=6,
+        description='含税单价。行含税金额 = quantity × unit_price，各行含税合计须等于价税合计。')
+    tax_rate: Decimal = Field(ge=0, le=1, max_digits=5, decimal_places=3)
 
 
 class BusinessFacts(BaseModel):

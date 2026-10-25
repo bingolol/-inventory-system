@@ -30,7 +30,8 @@ def validate_business(db, account_id, intake, facts):
         raise BusinessError(code=ErrorCode.INTAKE_AMOUNT_CONFLICT)
     if f.tax_amount >= f.amount_with_tax:
         raise BusinessError(code=ErrorCode.INTAKE_AMOUNT_CONFLICT)
-    if f.business_kind in ('purchase', 'sale') and sum((it.unit_price * it.quantity).quantize(Q2) for it in f.items) != f.amount_with_tax - f.tax_amount:
+    # 明细单价为含税口径：各行含税合计必须等于价税合计，与票面习惯一致
+    if f.business_kind in ('purchase', 'sale') and sum((it.unit_price * it.quantity).quantize(Q2) for it in f.items) != f.amount_with_tax:
         raise BusinessError(code=ErrorCode.INTAKE_AMOUNT_CONFLICT)
     if f.business_kind != 'expense':
         partner_model = models.Customer if f.business_kind == 'sale' else models.Supplier

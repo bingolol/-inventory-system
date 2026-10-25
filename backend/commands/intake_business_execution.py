@@ -14,6 +14,7 @@ from schemas.receipt import ReceiptCreate
 from schemas.personal_advance import PersonalAdvanceCreate
 from services.intake_business import validate_business, last_move_id, voucher_summary
 from utils import Q2
+from decimal import Decimal
 
 def run_business(db: Session, account_id: int, operator: str, intake: models.InvoiceIntake,
                  facts: dict, *, preview: bool = False) -> dict:
@@ -43,9 +44,31 @@ def run_business(db: Session, account_id: int, operator: str, intake: models.Inv
             useful_life=f.useful_life, salvage_rate=f.salvage_rate), db)
         invoice, order, kind = created['invoice'], created['asset'], 'fixed_asset'
     else:
+        # 明细单价为含税口径；订单与发票明细仍按不含税存储，此处做行级价税分离。
+        # 各行分离的舍入尾差按"未舍入值-舍入值"余数法逐分归行（与下游分摊
+        # allocate_amount 同一策略），保证行不含税合计恰好等于价税合计减税额。
+        line_rows = []
+        for it in f.items:
+            line_gross = (it.unit_price * it.quantity).quantize(Q2)
+            exact_net = line_gross / (Decimal('1') + it.tax_rate)
+            line_rows.append([it, line_gross, exact_net.quantize(Q2), exact_net])
+        target_net = (f.amount_with_tax - f.tax_amount).quantize(Q2)
+        diff = (target_net - sum(row[2] for row in line_rows)).quantize(Q2)
+        steps = int(diff / Q2)
+        if steps:
+            ranked = sorted(range(len(line_rows)),
+                            key=lambda index: line_rows[index][3] - line_rows[index][2],
+                            reverse=steps > 0)
+            for index in ranked[:abs(steps)]:
+                line_rows[index][2] = (line_rows[index][2] + (Q2 if steps > 0 else -Q2)).quantize(Q2)
+        items = []
+        for it, _line_gross, line_net, _exact in line_rows:
+            unit_net = (line_net / it.quantity).quantize(Decimal('0.000001'))
+            items.append({'product_id': it.product_id, 'quantity': it.quantity,
+                          'unit_price': str(unit_net), 'tax_rate': str(it.tax_rate)})
         invoice = dispatch(CreateInvoice(**common_invoice,
         amount_without_tax=intake.amount_without_tax, issue_date=intake.issue_date.date(),
-        business_date=f.actual_date, items=[it.model_dump() for it in f.items],
+        business_date=f.actual_date, items=items,
         purchase_order_action='auto_create' if f.business_kind == 'purchase' else None,
         sale_order_action='auto_create' if f.business_kind == 'sale' else None, confirmed_business=facts,
         certification_status=('certified' if f.input_tax_deducted else 'pending') if f.business_kind == 'purchase' and intake.invoice_type == 'special' else 'n_a',

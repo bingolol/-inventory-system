@@ -152,8 +152,9 @@ import models, database
 db = database.SessionLocal()
 invoice = db.query(models.Invoice).filter(models.Invoice.invoice_no == 'REAL-0003').first()
 assert str(invoice.tax_amount_l1) == '70.00'
-rates = sorted(str(item.tax_rate_l1) for item in invoice.items)
-assert rates == ['0.01', '0.13'], rates
+# 税率列精度为三位小数（支持 1.5% 征收率），读回可能带尾零，按数值而非字符串比较
+rates = sorted(item.tax_rate_l1 for item in invoice.items)
+assert [str(rate.normalize()) for rate in rates] == ['0.01', '0.13'], rates
 db.close()
 """)
 

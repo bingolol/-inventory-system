@@ -23,7 +23,7 @@ class PurchaseItemCreate(BaseModel):
     quantity: int = Field(..., gt=0)
     unit_price: Decimal = Field(..., ge=0, max_digits=12, decimal_places=6,
         description="不含税单价。行金额 = quantity × unit_price，税额另计。")
-    tax_rate: Decimal = Field(..., ge=0, le=1, max_digits=12, decimal_places=2)
+    tax_rate: Decimal = Field(..., ge=0, le=1, max_digits=12, decimal_places=3)
 
     def to_orm_kwargs(self) -> dict:
         return _item_to_orm_mapper.map(self.model_dump())
@@ -100,7 +100,7 @@ class SaleItemCreate(BaseModel):
     quantity: int = Field(..., gt=0)
     unit_price: Decimal = Field(..., ge=0, max_digits=12, decimal_places=6,
         description="不含税单价。行金额 = quantity × unit_price，税额另计。")
-    tax_rate: Decimal = Field(..., ge=0, le=1, max_digits=12, decimal_places=2)
+    tax_rate: Decimal = Field(..., ge=0, le=1, max_digits=12, decimal_places=3)
 
     def to_orm_kwargs(self) -> dict:
         return _item_to_orm_mapper.map(self.model_dump())

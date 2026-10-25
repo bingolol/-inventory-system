@@ -26,7 +26,7 @@ def complete_purchase(client, name='采购预演.pdf'):
     facts = {'business_kind': 'purchase', 'purpose': 'materials', 'actual_date': '2026-09-28',
         'delivery_completed': True, 'partner_id': supplier_id, 'amount_with_tax': '113.00',
         'tax_amount': '13.00', 'input_tax_deducted': False,
-        'items': [{'product_id': product_id, 'quantity': 2, 'unit_price': '50.00', 'tax_rate': '0.13'}],
+        'items': [{'product_id': product_id, 'quantity': 2, 'unit_price': '56.50', 'tax_rate': '0.13'}],
         'settlement': 'personal', 'settlement_date': '2026-09-29', 'settlement_amount': '113.00',
         'advancer_name': '虚构垫付人'}
     response = client.patch(f'/api/intakes/{intake_id}/business/facts',
@@ -384,7 +384,7 @@ class TestMaterialClassification:
         saved = client.patch(sale_base + '/facts', json={'expected_revision': 0, 'changes': {
             'business_kind': 'sale', 'purpose': 'resale', 'actual_date': '2026-10-04', 'delivery_completed': True,
             'partner_id': customer_id, 'amount_with_tax': '113.00', 'tax_amount': '13.00', 'settlement': 'unpaid',
-            'items': [{'product_id': product_id, 'quantity': 1, 'unit_price': '100.00', 'tax_rate': '0.13'}],
+            'items': [{'product_id': product_id, 'quantity': 1, 'unit_price': '113.00', 'tax_rate': '0.13'}],
         }}, headers=headers())
         assert saved.status_code == 200, saved.text
         blocked = client.post(sale_base + '/preview', headers=headers()).json()
@@ -418,7 +418,7 @@ class TestPurchaseRounding:
         base = f'/api/intakes/{intake_id}/business'
         saved = client.patch(base + '/facts', json={'expected_revision': 1, 'changes': {
             'amount_with_tax': '0.17', 'tax_amount': '0.02', 'settlement': 'unpaid',
-            'items': [{'product_id': pid, 'quantity': 1, 'unit_price': '0.05', 'tax_rate': '0.13'} for pid in (first_id, second_id, third_id)],
+            'items': [{'product_id': pid, 'quantity': 1, 'unit_price': price, 'tax_rate': '0.13'} for pid, price in ((first_id, '0.06'), (second_id, '0.06'), (third_id, '0.05'))],
         }}, headers=headers())
         assert saved.status_code == 200, saved.text
         preview = client.post(base + '/preview', headers=headers()).json()

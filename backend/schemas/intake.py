@@ -7,8 +7,7 @@ from typing import List, Optional
 from pydantic import AliasPath, BaseModel, Field, computed_field
 
 # 正式入账前必须齐备的票面字段（与任务03方案一致）
-REQUIRED_POSTING_FIELDS = (
-    "invoice_no",
+REQUIRED_POSTING_FIELDS = ("invoice_no",
     "direction",
     "invoice_type",
     "counterparty_name",
@@ -17,6 +16,11 @@ REQUIRED_POSTING_FIELDS = (
     "amount_with_tax",
     "tax_amount",
 )
+
+
+def missing_posting_fields(intake) -> List[str]:
+    """返回尚未补齐的必填票面字段名（命令层与输出模型共用同一实现）"""
+    return [name for name in REQUIRED_POSTING_FIELDS if getattr(intake, name, None) in (None, "")]
 
 
 class IntakeDraftUpdate(BaseModel):
@@ -30,7 +34,7 @@ class IntakeDraftUpdate(BaseModel):
     buyer_name: Optional[str] = Field(None, max_length=200)
     issue_date: Optional[datetime] = None
     business_date: Optional[datetime] = None
-    tax_rate: Optional[Decimal] = Field(None, ge=0, le=1, max_digits=12, decimal_places=2)
+    tax_rate: Optional[Decimal] = Field(None, ge=0, le=1, max_digits=12, decimal_places=3)
     amount_with_tax: Optional[Decimal] = Field(None, max_digits=12, decimal_places=2)
     tax_amount: Optional[Decimal] = Field(None, max_digits=12, decimal_places=2)
     notes: Optional[str] = None
@@ -70,10 +74,7 @@ class IntakeOut(BaseModel):
     @property
     def missing_fields(self) -> List[str]:
         """尚未补全、且入账前必须齐备的字段名"""
-        return [
-            name for name in REQUIRED_POSTING_FIELDS
-            if getattr(self, name, None) in (None, "")
-        ]
+        return missing_posting_fields(self)
 
 
 class IntakeList(BaseModel):

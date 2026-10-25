@@ -11,7 +11,7 @@ class InvoiceBase(BaseModel):
     invoice_no: str = Field(..., max_length=50)
     direction: str = Field(..., pattern="^(in|out)$")
     invoice_type: str = Field(..., pattern="^(ordinary|special)$")
-    tax_rate: Decimal = Field(..., ge=0, le=1, max_digits=12, decimal_places=2)
+    tax_rate: Decimal = Field(..., ge=0, le=1, max_digits=12, decimal_places=3)
     amount_without_tax: Decimal = Field(..., max_digits=12, decimal_places=2)
     tax_amount: Decimal = Field(..., max_digits=12, decimal_places=2)
     amount_with_tax: Decimal = Field(..., max_digits=12, decimal_places=2)
@@ -82,7 +82,7 @@ class InvoiceItemCreate(BaseModel):
     quantity: int = Field(..., gt=0)
     unit_price: Decimal = Field(..., ge=0, max_digits=12, decimal_places=6,
         description="不含税单价。发票行金额 = quantity × unit_price（不含税）")
-    tax_rate: Decimal = Field(..., ge=0, le=1, max_digits=12, decimal_places=2,
+    tax_rate: Decimal = Field(..., ge=0, le=1, max_digits=12, decimal_places=3,
         description="行项税率，必填。一般纳税人13%/9%/6%，小规模1%，出口0%")
 
 
@@ -94,7 +94,7 @@ class InvoiceQuickCreate(BaseModel):
         description="价税合计。红字发票为负数。")
     tax_amount: Decimal = Field(..., max_digits=12, decimal_places=2,
         description="税额（外部输入，发票上的实际税额。必须手动填写，系统不推导。0税率发票可填0；红字发票为负数）")
-    tax_rate: Decimal = Field(..., ge=0, le=1, max_digits=12, decimal_places=2)
+    tax_rate: Decimal = Field(..., ge=0, le=1, max_digits=12, decimal_places=3)
     counterparty_name: str = Field(..., max_length=200)
     seller_name: str = Field(..., max_length=200, description="销方名称")
     buyer_name: str = Field(..., max_length=200, description="买方名称")
@@ -126,37 +126,37 @@ class InvoiceQuickCreate(BaseModel):
             # 红冲发票：必须关联原发票，且不参与销售单 action 校验
             if not self.is_normal_invoice:
                 if self.related_original_invoice_id is None:
-                    raise BusinessError(code=ErrorCode.VALIDATION_ERROR, message="红冲发票必须填写 related_original_invoice_id")
+                    raise BusinessError(code=ErrorCode.VALIDATION_ERROR, data={"details": "红冲发票必须填写 related_original_invoice_id"})
                 return self
             if not self.sale_order_action:
-                raise BusinessError(code=ErrorCode.VALIDATION_ERROR, message="销项发票必填 sale_order_action（link_existing 或 auto_create）")
+                raise BusinessError(code=ErrorCode.VALIDATION_ERROR, data={"details": "销项发票必填 sale_order_action（link_existing 或 auto_create）"})
             if self.sale_order_action == "link_existing" and not self.related_order_id:
-                raise BusinessError(code=ErrorCode.VALIDATION_ERROR, message="sale_order_action=link_existing 时必填 related_order_id")
+                raise BusinessError(code=ErrorCode.VALIDATION_ERROR, data={"details": "sale_order_action=link_existing 时必填 related_order_id"})
         elif self.direction == "in":
             # 红冲发票：必须关联原发票，且不参与订单/固定资产 action 校验
             if not self.is_normal_invoice:
                 if self.related_original_invoice_id is None:
-                    raise BusinessError(code=ErrorCode.VALIDATION_ERROR, message="红冲发票必须填写 related_original_invoice_id")
+                    raise BusinessError(code=ErrorCode.VALIDATION_ERROR, data={"details": "红冲发票必须填写 related_original_invoice_id"})
                 return self
             # 固定资产场景 或 已填 related_original_invoice_id 的红字发票：跳过 purchase_order_action 强制校验
             if self.fixed_asset is None and self.related_original_invoice_id is None:
                 if not self.purchase_order_action:
-                    raise BusinessError(code=ErrorCode.VALIDATION_ERROR, message="进项发票必填 purchase_order_action（link_existing 或 auto_create），"
-                                     "或携带 fixed_asset 块走固定资产过账分支，或设置 is_normal_invoice=false 作为红冲发票")
+                    raise BusinessError(code=ErrorCode.VALIDATION_ERROR, data={"details": "进项发票必填 purchase_order_action（link_existing 或 auto_create），"
+                                     "或携带 fixed_asset 块走固定资产过账分支，或设置 is_normal_invoice=false 作为红冲发票"})
                 if self.purchase_order_action == "link_existing" and not self.related_order_id:
-                    raise BusinessError(code=ErrorCode.VALIDATION_ERROR, message="purchase_order_action=link_existing 时必填 related_order_id")
+                    raise BusinessError(code=ErrorCode.VALIDATION_ERROR, data={"details": "purchase_order_action=link_existing 时必填 related_order_id"})
         return self
 
     @model_validator(mode="after")
     def validate_tax_amount(self):
         """BR-27: tax_amount 必须手动输入，系统不推导。tax_rate > 0 时 tax_amount 必须非零。"""
         if self.tax_rate > 0 and self.tax_amount == 0:
-            raise BusinessError(code=ErrorCode.VALIDATION_ERROR, message="tax_rate > 0 时 tax_amount 必须手动填写，系统不再内部推导税额（BR-27）")
+            raise BusinessError(code=ErrorCode.VALIDATION_ERROR, data={"details": "tax_rate > 0 时 tax_amount 必须手动填写，系统不再内部推导税额（BR-27）"})
         # 红字发票：价税合计与税额同为负数，且价税合计绝对值 >= 税额绝对值
         if (self.amount_with_tax >= 0 and self.tax_amount < 0) or (self.amount_with_tax < 0 and self.tax_amount > 0):
-            raise BusinessError(code=ErrorCode.VALIDATION_ERROR, message=f"红字发票的 amount_with_tax ({self.amount_with_tax}) 与 tax_amount ({self.tax_amount}) 必须同为负数")
+            raise BusinessError(code=ErrorCode.VALIDATION_ERROR, data={"details": f"红字发票的 amount_with_tax ({self.amount_with_tax}) 与 tax_amount ({self.tax_amount}) 必须同为负数"})
         if abs(self.amount_with_tax) < abs(self.tax_amount):
-            raise BusinessError(code=ErrorCode.VALIDATION_ERROR, message=f"amount_with_tax 绝对值不能小于 tax_amount 绝对值")
+            raise BusinessError(code=ErrorCode.VALIDATION_ERROR, data={"details": f"amount_with_tax 绝对值不能小于 tax_amount 绝对值"})
         return self
 
 
@@ -171,7 +171,7 @@ class InvoiceWithFixedAssetCreate(BaseModel):
     invoice_no: str = Field(..., max_length=50)
     direction: str = Field(default="in", pattern="^(in|out)$")
     invoice_type: str = Field(default="ordinary", pattern="^(ordinary|special)$")
-    tax_rate: Decimal = Field(..., ge=0, le=1, max_digits=12, decimal_places=2)
+    tax_rate: Decimal = Field(..., ge=0, le=1, max_digits=12, decimal_places=3)
     amount_with_tax: Decimal = Field(..., ge=0, max_digits=12, decimal_places=2)
     counterparty_name: str = Field(..., max_length=200)
     issue_date: str  # YYYY-MM-DD

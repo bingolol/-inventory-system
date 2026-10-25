@@ -91,7 +91,7 @@ def test_full_fictional_invoice_to_report_and_external_results(client, tmp_path)
         {'saved_facts': failure.get('facts'), 'preview': failure, 'todo_status': 'execution_failed'})
     result = execute(purchase, {'business_kind': 'purchase', 'purpose': 'resale', 'actual_date': '2026-09-28',
         'delivery_completed': True, 'partner_id': supplier, 'amount_with_tax': '1130', 'tax_amount': '130',
-        'input_tax_deducted': False, 'items': [{'product_id': goods, 'quantity': 1, 'unit_price': '1000', 'tax_rate': '0.13'}],
+        'input_tax_deducted': False, 'items': [{'product_id': goods, 'quantity': 1, 'unit_price': '1130', 'tax_rate': '0.13'}],
         'settlement': 'personal', 'settlement_date': '2026-09-28', 'settlement_amount': '1130', 'advancer_name': '虚构垫付人'})
     assert result['business_date'] == '2026-09-28' and result['invoice_date'] == '2026-10-02'
     assert row(report(), 'balance_sheet', 12)['end_amount'] == 1130
@@ -102,7 +102,7 @@ def test_full_fictional_invoice_to_report_and_external_results(client, tmp_path)
     mat = intake('99990000000000000102', 'in', '226.00', '26.00', '2026-09-20', '虚构材料票.pdf')
     material_result = execute(mat, {'business_kind': 'purchase', 'purpose': 'materials', 'actual_date': '2026-09-20',
         'delivery_completed': True, 'partner_id': supplier, 'amount_with_tax': '226', 'tax_amount': '26',
-        'input_tax_deducted': False, 'items': [{'product_id': material, 'quantity': 2, 'unit_price': '100', 'tax_rate': '0.13'}],
+        'input_tax_deducted': False, 'items': [{'product_id': material, 'quantity': 2, 'unit_price': '113', 'tax_rate': '0.13'}],
         'settlement': 'personal', 'settlement_date': '2026-09-20', 'settlement_amount': '226', 'advancer_name': '虚构垫付人'})
     assert row(report(), 'balance_sheet', 10)['end_amount'] == 226
     assert row(report(), 'income_statement', 2)['period_amount'] == 0

@@ -6,11 +6,12 @@
     <template v-else-if="record">
       <p role="status" aria-live="polite"><strong>{{ statusText }}</strong>（确认版本 {{ record.revision }}）</p>
       <p v-if="record.missing_fields.length">待确认：{{ record.missing_fields.map(key => record.field_labels[key]).join('、') }}</p>
+      <p v-if="suggestionApplied" class="business-suggestion">已按票面与提取候选预填建议值，请逐项核对、修正后保存确认；实际交付日期与结算方式请自行填写。</p>
       <p v-if="record.last_error" role="alert" class="business-error">未完成：{{ record.last_error.message }}。修正事实后请重新预演。</p>
       <el-form label-position="top" :disabled="loading || Boolean(busy) || locked" class="business-form">
         <template v-for="field in fields" :key="field.key">
           <fieldset v-if="field.key === 'items'" class="business-items">
-            <legend>产品明细（不含税单价）</legend>
+            <legend>产品明细（含税单价）</legend>
             <div v-for="(item, index) in form.items" :key="index" class="business-item">
               <el-form-item :label="`产品${index + 1}`" :for="`business-product-${index}`">
                 <el-select :id="`business-product-${index}`" v-model="item.product_id" filterable placeholder="请选择产品">
@@ -18,7 +19,7 @@
                 </el-select>
               </el-form-item>
               <el-form-item label="数量" :for="`business-quantity-${index}`"><el-input :id="`business-quantity-${index}`" v-model="item.quantity" inputmode="numeric" /></el-form-item>
-              <el-form-item label="不含税单价" :for="`business-price-${index}`"><el-input :id="`business-price-${index}`" v-model="item.unit_price" inputmode="decimal" /></el-form-item>
+              <el-form-item label="含税单价" :for="`business-price-${index}`"><el-input :id="`business-price-${index}`" v-model="item.unit_price" inputmode="decimal" placeholder="与票面一致，如1130表示含税1130元" /></el-form-item>
               <el-form-item label="税率" :for="`business-tax-${index}`"><el-input :id="`business-tax-${index}`" v-model="item.tax_rate" placeholder="例如0.13表示13%" inputmode="decimal" /></el-form-item>
               <el-button :aria-label="`移除产品${index + 1}`" @click="form.items.splice(index, 1)">移除</el-button>
             </div>
@@ -135,6 +136,42 @@ function apply(data) {
   Object.assign(form, structuredClone(data.facts), { items: structuredClone(data.facts.items || []) })
   initial.value = JSON.stringify(changes())
 }
+
+// 票面建议预填：仅填已保存事实中为空的字段，用户核对后保存才生效；
+// 实际交付日期、交付完成、结算方式等需人工确认的事实不预填。
+const suggestionApplied = ref(false)
+
+function applySuggestions() {
+  const intake = props.intake || {}
+  const fill = (key, value) => {
+    if (value === null || value === undefined || value === '') return
+    if (form[key] === null || form[key] === undefined || form[key] === '') {
+      form[key] = value
+      suggestionApplied.value = true
+    }
+  }
+  if (intake.direction === 'out') fill('business_kind', 'sale')
+  else if (intake.direction === 'in') fill('business_kind', 'purchase')
+  fill('amount_with_tax', intake.amount_with_tax === null || intake.amount_with_tax === undefined ? '' : Number(intake.amount_with_tax))
+  fill('tax_amount', intake.tax_amount === null || intake.tax_amount === undefined ? '' : Number(intake.tax_amount))
+  const name = (intake.counterparty_name || '').trim()
+  if (form.business_kind && form.business_kind !== 'expense' && name) {
+    const list = form.business_kind === 'sale' ? customers.value : suppliers.value
+    const hits = list.filter(item => item.name === name)
+    if (hits.length === 1) fill('partner_id', hits[0].id)
+  }
+  const candidates = intake.extraction?.items || []
+  if (['purchase', 'sale'].includes(form.business_kind) && candidates.length && !form.items.length) {
+    form.items = candidates.map(item => {
+      const quantity = Number(item.quantity) || 0
+      const gross = (Number(item.amount_without_tax) || 0) + (Number(item.tax_amount) || 0)
+      return { product_id: null, quantity,
+        unit_price: quantity ? Math.round(gross / quantity * 100) / 100 : '',
+        tax_rate: Number(item.tax_rate) || 0 }
+    })
+    suggestionApplied.value = true
+  }
+}
 async function allRecords(fetcher) {
   const result = []
   for (let skip = 0; ; skip += 100) {
@@ -154,6 +191,7 @@ async function load() {
     if (!active) return
     products.value = ps; suppliers.value = ss; customers.value = cs; banks.value = bs.items || bs
     apply(data)
+    applySuggestions()
   } catch (error) {
     loadError.value = '读取确认事实或基础资料失败，请重新读取后继续。'
     handleError(error, { defaultMsg: loadError.value })
@@ -201,5 +239,6 @@ onMounted(load)
 .business-voucher th, .business-voucher td { padding: 8px; text-align: right; border-bottom: 1px solid var(--el-border-color); }
 .business-voucher th:first-child, .business-voucher td:first-child { text-align: left; }
 .business-error { color: var(--el-text-color-primary); border-left: 3px solid var(--el-color-danger); padding-left: 12px; }
+.business-suggestion { color: var(--el-text-color-secondary); border-left: 3px solid var(--el-color-primary); padding-left: 12px; }
 @media (max-width: 700px) { .business-form { grid-template-columns: 1fr; } }
 </style>
