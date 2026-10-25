@@ -399,7 +399,7 @@ def set_current_account(arguments: dict) -> dict:
     """设置当前账本上下文。"""
     account_id = arguments.get("account_id")
     if not account_id or not isinstance(account_id, int):
-        raise BusinessError(code=ErrorCode.VALIDATION_ERROR, message="参数 account_id 必填且为整数")
+        raise BusinessError(code=ErrorCode.VALIDATION_ERROR, data={"details": "参数 account_id 必填且为整数"})
 
     account_context.set_current_account_id(account_id, arguments.get("instance_id"))
     return {"ok": True, "current_account_id": account_id, **account_context.get_connection_context()}
@@ -623,9 +623,9 @@ def create_sale_order_with_invoice(arguments: dict) -> dict:
     customer_name = arguments.get("customer_name")
     sale_date_str = arguments.get("sale_date")
     if not customer_name:
-        raise BusinessError(code=ErrorCode.VALIDATION_ERROR, message="customer_name 必填")
+        raise BusinessError(code=ErrorCode.VALIDATION_ERROR, data={"details": "customer_name 必填"})
     if not sale_date_str:
-        raise BusinessError(code=ErrorCode.VALIDATION_ERROR, message="sale_date 必填 (YYYY-MM-DD)")
+        raise BusinessError(code=ErrorCode.VALIDATION_ERROR, data={"details": "sale_date 必填（YYYY-MM-DD）"})
 
     face = _invoice_face_data(arguments)
     sale_date = _parse_date(sale_date_str)
@@ -735,7 +735,7 @@ def create_purchase_order_with_invoice(arguments: dict) -> dict:
     purchase_date_str = arguments.get("purchase_date")
 
     if not supplier_name and not supplier_id:
-        raise BusinessError(code=ErrorCode.VALIDATION_ERROR, message="supplier_name 或 supplier_id 必填")
+        raise BusinessError(code=ErrorCode.VALIDATION_ERROR, data={"details": "supplier_name 或 supplier_id 必填"})
     if supplier_id and not supplier_name:
         def _lookup(db, aid):
             import models
@@ -743,9 +743,9 @@ def create_purchase_order_with_invoice(arguments: dict) -> dict:
             return s.name if s else None
         supplier_name = tool_dispatcher.run_readonly(_lookup)
         if not supplier_name:
-            raise BusinessError(code=ErrorCode.VALIDATION_ERROR, message=f"供应商 id={supplier_id} 不存在")
+            raise BusinessError(code=ErrorCode.SUPPLIER_NOT_FOUND, data={"supplier_id": supplier_id})
     if not purchase_date_str:
-        raise BusinessError(code=ErrorCode.VALIDATION_ERROR, message="purchase_date 必填 (YYYY-MM-DD)")
+        raise BusinessError(code=ErrorCode.VALIDATION_ERROR, data={"details": "purchase_date 必填（YYYY-MM-DD）"})
 
     face = _invoice_face_data(arguments)
     purchase_date = _parse_date(purchase_date_str)

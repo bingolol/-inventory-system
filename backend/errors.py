@@ -37,6 +37,7 @@ class ErrorCode(str, Enum):
     INVOICE_NOT_FOUND = "INVOICE_NOT_FOUND"
     INVOICE_DUPLICATE_NUMBER = "INVOICE_DUPLICATE_NUMBER"
     INVOICE_INVALID_DATE = "INVOICE_INVALID_DATE"
+    INVOICE_PDF_NOT_FOUND = "INVOICE_PDF_NOT_FOUND"
     INVOICE_TAX_REQUIRED = 'INVOICE_TAX_REQUIRED'
     INVOICE_FACE_INVALID = 'INVOICE_FACE_INVALID'
     INTAKE_NOT_FOUND = "INTAKE_NOT_FOUND"
@@ -93,6 +94,7 @@ class ErrorCode(str, Enum):
 
     # 合作伙伴 (6xxx)
     SUPPLIER_HAS_ORDERS = "SUPPLIER_HAS_ORDERS"
+    SUPPLIER_NOT_FOUND = "SUPPLIER_NOT_FOUND"
     CUSTOMER_HAS_ORDERS = "CUSTOMER_HAS_ORDERS"
     CUSTOMER_NOT_FOUND = "CUSTOMER_NOT_FOUND"
 
@@ -196,6 +198,11 @@ ERROR_REGISTRY: dict[ErrorCode, tuple[int, ActionType, str, str]] = {
         422, ActionType.USER_INPUT,
         "日期格式无效: {date}，应为 YYYY-MM-DD",
         "STOP_RETRYING. 日期格式错误，请向用户确认正确的日期（格式：YYYY-MM-DD）。"
+    ),
+    ErrorCode.INVOICE_PDF_NOT_FOUND: (
+        404, ActionType.USER_INPUT,
+        "发票PDF文件不存在，请先上传原件后再下载",
+        "STOP_RETRYING. 发票记录存在但PDF原件缺失，请重新上传原件或核对票面信息，不要声称已取得PDF。"
     ),
     ErrorCode.INTAKE_NOT_FOUND: (
         404, ActionType.NONE,
@@ -308,6 +315,11 @@ ERROR_REGISTRY: dict[ErrorCode, tuple[int, ActionType, str, str]] = {
         "该供应商存在 {order_count} 条采购记录，无法删除",
         "STOP_RETRYING. 供应商有采购记录，无法删除。请向用户说明情况，询问是否停用而非删除。"
     ),
+    ErrorCode.SUPPLIER_NOT_FOUND: (
+        404, ActionType.NONE,
+        "供应商不存在: ID={supplier_id}",
+        "STOP_RETRYING. 供应商不存在，请检查供应商ID或名称是否正确。"
+    ),
     ErrorCode.CUSTOMER_HAS_ORDERS: (
         409, ActionType.USER_CONFIRM,
         "该客户存在 {order_count} 条销售记录，无法删除",
@@ -412,13 +424,18 @@ class BusinessError(Exception):
 
     def __init__(
         self,
-        code: ErrorCode,
+        code: ErrorCode | None,
         message: str | None = None,
         action: ActionType | None = None,
         action_data: dict[str, Any] | None = None,
         data: dict[str, Any] | None = None,
         ai_instruction: str | None = None,
     ):
+        # 旧调用点存在 code=None 传参（mcp_server/tools.py 数十处）；
+        # 契约要求 self.code 恒为 ErrorCode，避免 HTTP 路径 to_dict 时
+        # self.code.value 抛 AttributeError，也避免 ERROR_*_MAP 查不到键。
+        if code is None:
+            code = ErrorCode.VALIDATION_ERROR
         self.code = code
         # 如果没传 message，从 registry 的模板生成（需要 data 中有对应字段）
         if message is None:
@@ -465,3 +482,8 @@ def invoice_input_error(field: str, details: str, **context: Any) -> BusinessErr
     return BusinessError(code=ErrorCode.INVOICE_FACE_INVALID,
                          data={'field': field, 'details': details, **context},
                          action_data={'fields': [field]})
+
+
+# 「账本尚无任何银行账户」场景共用消息：此时无具体 bank_account_id 可填模板，
+# 各调用点（银行账户/对账/直录命令）统一引用此处，避免多处硬编码漂移
+NO_BANK_ACCOUNT_MSG = "当前账本还没有银行账户，请先创建银行账户"
