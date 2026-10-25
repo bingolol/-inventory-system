@@ -87,6 +87,8 @@ def test_full_fictional_invoice_to_report_and_external_results(client, tmp_path)
     failure = tools.TOOL_HANDLERS['preview_intake_business']({'intake_id': purchase})
     assert failure['status'] == 'failed' and failure['result'] is None
     assert next(task for task in todos() if task['key'] == f'intake:{purchase}')['status'] == 'execution_failed'
+    record('A03', '保存不完整采购事实并预演', '事实保存为草稿，预演失败明确保留，不能显示已入账',
+        {'saved_facts': failure.get('facts'), 'preview': failure, 'todo_status': 'execution_failed'})
     result = execute(purchase, {'business_kind': 'purchase', 'purpose': 'resale', 'actual_date': '2026-09-28',
         'delivery_completed': True, 'partner_id': supplier, 'amount_with_tax': '1130', 'tax_amount': '130',
         'input_tax_deducted': False, 'items': [{'product_id': goods, 'quantity': 1, 'unit_price': '1000', 'tax_rate': '0.13'}],
@@ -117,11 +119,14 @@ def test_full_fictional_invoice_to_report_and_external_results(client, tmp_path)
     assert Decimal(str(next(a for a in accounts if a['id'] == bank_id)['balance'])) == Decimal('1244.34')
     record('A06', '8月服务9月17日收240，9月21日录入利息4.34', '真实资金与日期落地，公司资金1244.34元', {'sale': sale_result, 'interest': interest, 'bank_balance': '1244.34'})
     count_before = request('GET', '/api/invoices')['total']
+    duplicate_results = []
     for name, pdf, original_id in originals:
         repeated = request('POST', '/api/intakes/upload', files={'file': (name, pdf, 'application/pdf')})
         assert repeated['duplicate'] and repeated['id'] == original_id
+        duplicate_results.append({'filename': name, 'duplicate': repeated['duplicate'], 'linked_intake_id': repeated['id']})
     assert request('GET', '/api/invoices')['total'] == count_before == 3
-    record('A02', '再次上传三份已执行业务的同文件资料', '均关联原收件，正式发票仍3张', {'invoice_count': count_before})
+    record('A02', '再次上传三份已执行业务的同文件资料', '均关联原收件，正式发票仍3张',
+        {'duplicates': duplicate_results, 'invoice_count': count_before})
     task = next(t for t in todos() if t['kind'] == 'pending_certification')
     before = report()
     request('POST', '/api/business-todos/decision', json={'key': task['key'], 'as_of': '2026-10-24',
@@ -150,9 +155,24 @@ def test_full_fictional_invoice_to_report_and_external_results(client, tmp_path)
     suspicious = request('GET', '/api/financial-reports/cwbb-xqykjzz', headers=oh,
         params={'report_type': 'quarterly', 'date': '2026-09-30'})
     assert any(issue['code'] == 'suspicious_source' for issue in suspicious['precheck']['issues']), suspicious['precheck']
+    assert suspicious['precheck']['ready'] is False
+    suspicious_template = build_template()
+    suspicious_form = {'report_type': 'quarterly', 'date': '2026-09-30'}
+    suspicious_preview = client.post('/api/export/cwbb-xqykjzz/preview', headers=oh, data=suspicious_form,
+        files={'template': ('虚构异常来源模板.xls', suspicious_template)})
+    assert suspicious_preview.status_code == 200, suspicious_preview.text
+    assert suspicious_preview.json()['ready'] is False
+    blocked_export = client.post('/api/export/cwbb-xqykjzz', headers=oh,
+        data={**suspicious_form, 'expected_fingerprint': suspicious_preview.json()['fingerprint']},
+        files={'template': ('虚构异常来源模板.xls', suspicious_template)})
+    assert blocked_export.status_code == 422, blocked_export.text
+    assert blocked_export.json()['error']['code'] == 'REPORT_NOT_READY'
     logs = request('GET', '/api/logs', headers=oh)['items']
     assert any('调整测试' in entry['detail'] for entry in logs)
-    record('A09', '独立虚构账本录入标明调整测试的1000元库存', '提示疑似来源并阻止定稿；保留日志与凭证，不自动删除', suspicious['precheck'])
+    record('A09', '独立虚构账本录入标明调整测试的1000元库存', '提示疑似来源、预检不就绪并阻止模板导出；保留日志与凭证',
+        {'precheck': suspicious['precheck'], 'template_preview': suspicious_preview.json(),
+         'blocked_export_status': blocked_export.status_code, 'blocked_export_code': blocked_export.json()['error']['code'],
+         'operation_log_retained': any('调整测试' in entry['detail'] for entry in logs)})
     q2 = intake('99990000000000000104', 'out', '100.00', '0.00', '2026-06-15', '虚构二季度收入.pdf')
     execute(q2, {'business_kind': 'sale', 'purpose': 'service', 'actual_date': '2026-06-15', 'delivery_completed': True,
         'partner_id': customer, 'amount_with_tax': '100', 'tax_amount': '0',
@@ -162,7 +182,9 @@ def test_full_fictional_invoice_to_report_and_external_results(client, tmp_path)
     assert row(current, 'income_statement', 1)['cumulative_amount'] == 340
     saved = request('POST', '/api/report-versions', json={'report_type': 'quarterly', 'date': '2026-09-30',
         'basis_note': '全部虚构业务，第三季度与全年累计分别核对', 'expected_fingerprint': current['prepared_fingerprint']})
-    historical, _ = upload_evidence(client, saved, content=make_pdf(['虚构累计少填第二季度收入100元', '利润表', '营业收入 1 240.00 240.00']))
+    historical_pdf = make_pdf(['虚构累计少填第二季度收入100元', '利润表', '营业收入 1 240.00 240.00'])
+    historical, _ = upload_evidence(client, saved, content=historical_pdf, filename='虚构历史报表原件.pdf')
+    (output / '虚构历史报表原件.pdf').write_bytes(historical_pdf)
     body = review_body(saved, historical, values=[{'statement': 'income_statement', 'line_no': 1, 'column': 'cumulative_amount',
         'amount': '240', 'unit': '元', 'source': '虚构历史累计收入栏'}])
     request('POST', '/api/report-versions/evidence/review', json=body)
@@ -177,7 +199,11 @@ def test_full_fictional_invoice_to_report_and_external_results(client, tmp_path)
     body.update(expected_revision=1, tax_metrics=taxmetrics)
     request('POST', '/api/report-versions/evidence/review', json=body)
     detail = request('GET', f"/api/report-versions/{saved['id']}")
-    assert detail['metric_comparisons'][0]['taxes'][0]['status'] == 'mismatch'
+    taxes = {item['key']: item for item in detail['metric_comparisons'][0]['taxes']}
+    assert taxes['accrual_cumulative']['status'] == 'mismatch'
+    assert taxes['prepaid_cumulative']['status'] == 'missing_basis'
+    assert taxes['due_current']['status'] == 'missing_basis'
+    assert taxes['paid_current']['status'] == 'missing_basis'
     record('A11', '分别输入费用20、预缴10.01、应补30与实际0', '不以应补代费用，未知预缴账内依据保持未知，保留0.01差异', {'taxcheck': taxcheck, 'metrics': detail['metric_comparisons'][0]['taxes']})
     # 模拟错误截图经人工逐格抄录；系统不声称自动识别图片。
     body.update(expected_revision=2, values=[{'statement': 'balance_sheet', 'line_no': 10, 'column': 'end_amount',
@@ -188,14 +214,39 @@ def test_full_fictional_invoice_to_report_and_external_results(client, tmp_path)
     assert differences[0]['difference'] == '-0.60'
     assert differences[1]['column'] == 'start_amount' and Decimal(differences[1]['difference']) != 0
     record('A12', '人工抄录虚构错误截图：原材料少0.60、期末填年初', '逐行列给出差额；更正后重新核对', differences)
-    body.update(expected_revision=3, values=[], tax_metrics=None, asset_quarters=[{'quarter': item['quarter'],
-        'opening_amount': str(Decimal(item['opening_amount']) / 10000), 'closing_amount': str(Decimal(item['closing_amount']) / 10000),
-        'unit': '万元', 'source': f"虚构申报表第{item['quarter']}季度资产栏"} for item in current['asset_quarters']])
+    # 按原件人工更正两格，核对最新差额归零，同时保留之前错误抄录的版本。
+    corrected_values = [
+        {'statement': 'balance_sheet', 'line_no': 10, 'column': 'end_amount', 'amount': '226', 'unit': '元', 'source': '虚构更正版原材料行期末列'},
+        {'statement': 'balance_sheet', 'line_no': 1, 'column': 'start_amount', 'amount': '1000', 'unit': '元', 'source': '虚构更正版年初资金栏'},
+    ]
+    body.update(expected_revision=3, values=corrected_values, tax_metrics=taxmetrics)
+    request('POST', '/api/report-versions/evidence/review', json=body)
+    corrected_detail = request('GET', f"/api/report-versions/{saved['id']}")
+    corrected_rows = corrected_detail['history_comparisons'][0]['rows']
+    assert all(item['current_difference'] == '0.00' for item in corrected_rows)
+    reviewed = corrected_detail['evidence'][0]['reviews']
+    assert [item['revision'] for item in reviewed] == [1, 2, 3, 4]
+    assert reviewed[2]['payload']['values'][0]['amount'] == '225.40'
+    assert reviewed[3]['payload']['values'] == corrected_values
+    record('A12', '保存人工更正版并再次回读历史版本', '最新差额归零，先前错录版本及其0.60差额仍可追溯',
+        {'corrected_rows': corrected_rows, 'review_revisions': [item['revision'] for item in reviewed], 'prior_error': reviewed[2]['payload']['values']})
+    # 依据虚构账簿业务和独立手算值填写，避免用系统返回值充当预期结果。
+    expected_assets = [
+        {'quarter': 1, 'opening_amount': '0.100000', 'closing_amount': '0.100000', 'unit': '万元', 'source': '虚构申报表第一季度资产栏'},
+        {'quarter': 2, 'opening_amount': '0.100000', 'closing_amount': '0.230000', 'unit': '万元', 'source': '虚构申报表第二季度资产栏'},
+        {'quarter': 3, 'opening_amount': '0.230000', 'closing_amount': '0.360034', 'unit': '万元', 'source': '虚构申报表第三季度资产栏'},
+    ]
+    body.update(expected_revision=4, values=[], tax_metrics=taxmetrics, asset_quarters=expected_assets)
     request('POST', '/api/report-versions/evidence/review', json=body)
     metrics = request('GET', f"/api/report-versions/{saved['id']}")['metric_comparisons'][0]
     assert len(metrics['assets']['rows']) == 6 and metrics['assets']['missing_quarters'] == []
     assert all(value['difference'] == '0.00' for value in metrics['assets']['rows'])
-    record('A13', '按万元录入前三季度各自期初期末资产', '6格均核对，不只查最后一格', metrics['assets'])
+    expected_by_cell = {f"Q{q['quarter']}.{column}": str((Decimal(q[amount]) * 10000).quantize(Decimal('0.01')))
+        for q in expected_assets for column, amount in [('opening_amount', 'opening_amount'), ('closing_amount', 'closing_amount')]}
+    actual_by_cell = {f"Q{item['quarter']}.{item['column']}": item['external_amount'] for item in metrics['assets']['rows']}
+    assert actual_by_cell == expected_by_cell
+    record('A13', '用独立手算值按万元录入前三季度各自期初期末资产', '6格与已确认账簿逐格核对，不用系统返回值生成预期',
+        {'expected_cells': expected_by_cell, 'comparison': metrics['assets']})
     template = build_template()
     preview = request('POST', f"/api/report-versions/{saved['id']}/export/preview", files={'template': ('虚构模板.xls', template)})
     assert preview['ready'], preview
@@ -206,22 +257,33 @@ def test_full_fictional_invoice_to_report_and_external_results(client, tmp_path)
     assert book.sheet_by_name('利润表').cell_value(8, 4) == 240
     assert book.sheet_by_name('利润表').cell_value(8, 6) == 340
     (output / 'fictional-report.xls').write_bytes(exported.content)
+    returned_pdf = make_pdf(['虚构用户回传报表PDF', '所属期：2026年第三季度', '本期营业收入：240元', '累计营业收入：340元'])
+    returned_report, _ = upload_evidence(client, saved, content=returned_pdf, filename='虚构回传报表PDF.pdf')
+    (output / '虚构回传报表PDF.pdf').write_bytes(returned_pdf)
     request('POST', '/api/report-versions/declaration', json={'version_id': saved['id'], 'submission_kind': 'financial_report',
         'submitted_on': '2026-10-23', 'note': '虚构用户表示报送，但无回执'})
     assert any(t['kind'] == 'missing_receipt' for t in todos())
     assert request('GET', f"/api/report-versions/{saved['id']}")['submission_status'] == 'user_declared'
-    record('A14', '导出实际xls并回读，保存有报送日期的本地声明', '导出不等于回执；不认定成功或缴款，缺回执待办保留', {'export_sha256': hashlib.sha256(exported.content).hexdigest(), 'status': 'user_declared'})
+    record('A14', '回读实际xls、保存虚构回传报表PDF和有日期的报送声明',
+        '模板导出与回传PDF分开留存；无成功回执时仍显示待办，不认定已缴款',
+        {'export_sha256': hashlib.sha256(exported.content).hexdigest(), 'exported_template_type': 'xls',
+         'returned_pdf_evidence_id': returned_report['id'], 'submission_status': 'user_declared'})
     # 继续回读外部失败、重试成功与实际缴款证明，均不改会计余额。
-    body.update(expected_revision=4, tax_metrics=taxmetrics)
+    body.update(expected_revision=5, tax_metrics=taxmetrics)
     request('POST', '/api/report-versions/evidence/review', json=body)
     assert next(t for t in todos() if t['kind'] == 'pending_payment')['source']['remaining_proof'] == '30.00'
     before_proofs = report()
-    receipt, receipt_pdf = upload_evidence(client, saved, kind='submission_receipt', content=make_pdf(['虚构失败后重试回执原件']), filename='虚构回执原件.pdf')
+    failure_pdf = make_pdf(['虚构首次报送失败回执原件', '状态：失败'])
+    receipt, failure_pdf = upload_evidence(client, saved, kind='submission_receipt', content=failure_pdf, filename='虚构首次失败回执.pdf')
     receipt_review = review_body(saved, receipt, receipt_no='FICTIONAL-ACCEPTANCE-RECEIPT', occurred_on='2026-10-23', outcome='failure', submission_kind='financial_report')
     request('POST', '/api/report-versions/evidence/review', json=receipt_review)
-    assert any(t['kind'] == 'missing_receipt' and t['status'] == 'execution_failed' for t in todos())
-    receipt_review.update(expected_revision=1, occurred_on='2026-10-24', outcome='success', note='已核对虚构重试成功回执')
-    request('POST', '/api/report-versions/evidence/review', json=receipt_review)
+    failed_state = next(t for t in todos() if t['kind'] == 'missing_receipt')
+    assert failed_state['status'] == 'execution_failed'
+    success_pdf = make_pdf(['虚构重试成功回执原件', '状态：成功'])
+    retry_receipt, retry_pdf = upload_evidence(client, saved, kind='submission_receipt', content=success_pdf, filename='虚构重试成功回执.pdf')
+    retry_review = review_body(saved, retry_receipt, receipt_no='FICTIONAL-ACCEPTANCE-RETRY-RECEIPT', occurred_on='2026-10-24',
+        outcome='success', submission_kind='financial_report', note='已核对虚构重试成功回执')
+    request('POST', '/api/report-versions/evidence/review', json=retry_review)
     assert not any(t['kind'] == 'missing_receipt' for t in todos())
     proof, payment_pdf = upload_evidence(client, saved, kind='payment_receipt', content=make_pdf(['虚构实际缴款原件30元']), filename='虚构缴款原件.pdf')
     request('POST', '/api/report-versions/evidence/review', json=review_body(saved, proof,
@@ -231,10 +293,12 @@ def test_full_fictional_invoice_to_report_and_external_results(client, tmp_path)
     final = request('GET', f"/api/report-versions/{saved['id']}")
     assert final['submission_status'] == 'receipt_confirmed'
     assert final['confirmed_income_tax_paid'] == '30.00'
-    (output / '虚构回执原件.pdf').write_bytes(receipt_pdf)
+    (output / '虚构首次失败回执.pdf').write_bytes(failure_pdf)
+    (output / '虚构重试成功回执.pdf').write_bytes(retry_pdf)
     (output / '虚构缴款原件.pdf').write_bytes(payment_pdf)
     (output / 'final-version.json').write_text(json.dumps(final, ensure_ascii=False, indent=2), encoding='utf-8')
-    evidence[-1]['actual'].update(retry_state=final['submission_status'], confirmed_payment='30.00', proof_changed_books=False)
+    evidence[-1]['actual'].update(first_receipt_status=failed_state['status'], retry_receipt_status=final['submission_status'],
+        failure_evidence_id=receipt['id'], retry_evidence_id=retry_receipt['id'], confirmed_payment='30.00', proof_changed_books=False)
     (output / 'acceptance-A01-A14.json').write_text(json.dumps(evidence, ensure_ascii=False, indent=2), encoding='utf-8')
     assert {item['case'] for item in evidence} == {f'A{index:02}' for index in range(1, 15)}
     print('完整案例证据：' + str(output))

@@ -1,0 +1,2726 @@
+{
+  "id": 1,
+  "account_id": 1,
+  "report_type": "quarterly",
+  "date": "2026-09-30",
+  "period_start": "2026-07-01",
+  "period_end": "2026-09-30",
+  "basis_note": "全部虚构业务，第三季度与全年累计分别核对",
+  "snapshot": {
+    "account_id": 1,
+    "report_type": "quarterly",
+    "taxpayer_id": "",
+    "taxpayer_name": "测试账本",
+    "period_start": "2026-07-01",
+    "period_end": "2026-09-30",
+    "periods": {
+      "period_start": "2026-07-01",
+      "period_end": "2026-09-30",
+      "year_start": "2026-01-01",
+      "year_end": "2026-12-31",
+      "prior_year_start": "2025-01-01",
+      "prior_year_end": "2025-12-31"
+    },
+    "balance_sheet": [
+      {
+        "line_no": 1,
+        "name": "货币资金",
+        "end_amount": 1244.34,
+        "start_amount": 1000.0,
+        "end_sources": [
+          {
+            "aml_id": 1,
+            "move_name": "GEN-2026-0001",
+            "move_date": "2026-01-01",
+            "source_model": "opening_balance",
+            "source_id": 1
+          },
+          {
+            "aml_id": 14,
+            "move_name": "BNK-2026-0001",
+            "move_date": "2026-09-17",
+            "source_model": "receipt",
+            "source_id": 1
+          },
+          {
+            "aml_id": 16,
+            "move_name": "BNK-2026-0002",
+            "move_date": "2026-09-21",
+            "source_model": "bank_entry",
+            "source_id": 2
+          }
+        ],
+        "start_sources": [
+          {
+            "aml_id": 1,
+            "move_name": "GEN-2026-0001",
+            "move_date": "2026-01-01",
+            "source_model": "opening_balance",
+            "source_id": 1
+          }
+        ],
+        "source": "正式科目及报表汇总",
+        "end_status": "known",
+        "start_status": "known"
+      },
+      {
+        "line_no": 2,
+        "name": "短期投资",
+        "end_amount": 0.0,
+        "start_amount": 0.0,
+        "end_sources": [],
+        "start_sources": [],
+        "source": "正式科目及报表汇总",
+        "end_status": "known",
+        "start_status": "known"
+      },
+      {
+        "line_no": 3,
+        "name": "应收票据",
+        "end_amount": 0.0,
+        "start_amount": 0.0,
+        "end_sources": [],
+        "start_sources": [],
+        "source": "正式科目及报表汇总",
+        "end_status": "known",
+        "start_status": "known"
+      },
+      {
+        "line_no": 4,
+        "name": "应收账款",
+        "end_amount": 100.0,
+        "start_amount": 0.0,
+        "end_sources": [
+          {
+            "aml_id": 11,
+            "move_name": "SALE-2026-0001",
+            "move_date": "2026-08-20",
+            "source_model": "sale_order",
+            "source_id": 1
+          },
+          {
+            "aml_id": 15,
+            "move_name": "BNK-2026-0001",
+            "move_date": "2026-09-17",
+            "source_model": "receipt",
+            "source_id": 1
+          },
+          {
+            "aml_id": 28,
+            "move_name": "SALE-2026-0002",
+            "move_date": "2026-06-15",
+            "source_model": "sale_order",
+            "source_id": 2
+          }
+        ],
+        "start_sources": [],
+        "source": "正式科目及报表汇总",
+        "end_status": "known",
+        "start_status": "known"
+      },
+      {
+        "line_no": 5,
+        "name": "预付账款",
+        "end_amount": 0.0,
+        "start_amount": 0.0,
+        "end_sources": [
+          {
+            "aml_id": 4,
+            "move_name": "PURCHASE-2026-0001",
+            "move_date": "2026-09-28",
+            "source_model": "purchase_order",
+            "source_id": 1
+          },
+          {
+            "aml_id": 5,
+            "move_name": "GEN-2026-0002",
+            "move_date": "2026-09-28",
+            "source_model": "personal_advance",
+            "source_id": 1
+          },
+          {
+            "aml_id": 8,
+            "move_name": "PURCHASE-2026-0002",
+            "move_date": "2026-09-20",
+            "source_model": "purchase_order",
+            "source_id": 2
+          },
+          {
+            "aml_id": 9,
+            "move_name": "GEN-2026-0003",
+            "move_date": "2026-09-20",
+            "source_model": "personal_advance",
+            "source_id": 2
+          }
+        ],
+        "start_sources": [],
+        "source": "正式科目及报表汇总",
+        "end_status": "known",
+        "start_status": "known"
+      },
+      {
+        "line_no": 6,
+        "name": "应收股利",
+        "end_amount": 0.0,
+        "start_amount": 0.0,
+        "end_sources": [],
+        "start_sources": [],
+        "source": "正式科目及报表汇总",
+        "end_status": "known",
+        "start_status": "known"
+      },
+      {
+        "line_no": 7,
+        "name": "应收利息",
+        "end_amount": 0.0,
+        "start_amount": 0.0,
+        "end_sources": [],
+        "start_sources": [],
+        "source": "正式科目及报表汇总",
+        "end_status": "known",
+        "start_status": "known"
+      },
+      {
+        "line_no": 8,
+        "name": "其他应收款",
+        "end_amount": 0.0,
+        "start_amount": 0.0,
+        "end_sources": [],
+        "start_sources": [],
+        "source": "正式科目及报表汇总",
+        "end_status": "known",
+        "start_status": "known"
+      },
+      {
+        "line_no": 9,
+        "name": "存货",
+        "end_amount": 1356.0,
+        "start_amount": 0.0,
+        "end_sources": [
+          {
+            "aml_id": 3,
+            "move_name": "PURCHASE-2026-0001",
+            "move_date": "2026-09-28",
+            "source_model": "purchase_order",
+            "source_id": 1
+          },
+          {
+            "aml_id": 7,
+            "move_name": "PURCHASE-2026-0002",
+            "move_date": "2026-09-20",
+            "source_model": "purchase_order",
+            "source_id": 2
+          }
+        ],
+        "start_sources": [],
+        "source": "正式科目及报表汇总",
+        "end_status": "known",
+        "start_status": "known"
+      },
+      {
+        "line_no": 10,
+        "name": "其中：原材料",
+        "end_amount": 226.0,
+        "start_amount": 0.0,
+        "end_sources": [
+          {
+            "aml_id": 7,
+            "move_name": "PURCHASE-2026-0002",
+            "move_date": "2026-09-20",
+            "source_model": "purchase_order",
+            "source_id": 2
+          }
+        ],
+        "start_sources": [],
+        "source": "正式库存科目，排除未细分的历史期初",
+        "end_status": "known",
+        "start_status": "known"
+      },
+      {
+        "line_no": 11,
+        "name": "在产品",
+        "end_amount": 0.0,
+        "start_amount": 0.0,
+        "end_sources": [],
+        "start_sources": [],
+        "source": "正式库存科目，排除未细分的历史期初",
+        "end_status": "known",
+        "start_status": "known"
+      },
+      {
+        "line_no": 12,
+        "name": "库存商品",
+        "end_amount": 1130.0,
+        "start_amount": 0.0,
+        "end_sources": [
+          {
+            "aml_id": 3,
+            "move_name": "PURCHASE-2026-0001",
+            "move_date": "2026-09-28",
+            "source_model": "purchase_order",
+            "source_id": 1
+          }
+        ],
+        "start_sources": [],
+        "source": "正式库存科目，排除未细分的历史期初",
+        "end_status": "known",
+        "start_status": "known"
+      },
+      {
+        "line_no": 13,
+        "name": "周转材料",
+        "end_amount": 0.0,
+        "start_amount": 0.0,
+        "end_sources": [],
+        "start_sources": [],
+        "source": "正式库存科目，排除未细分的历史期初",
+        "end_status": "known",
+        "start_status": "known"
+      },
+      {
+        "line_no": 14,
+        "name": "其他流动资产",
+        "end_amount": 0.0,
+        "start_amount": 0.0,
+        "end_sources": [
+          {
+            "aml_id": 13,
+            "move_name": "SALE-2026-0001",
+            "move_date": "2026-08-20",
+            "source_model": "sale_order",
+            "source_id": 1
+          },
+          {
+            "aml_id": 30,
+            "move_name": "SALE-2026-0002",
+            "move_date": "2026-06-15",
+            "source_model": "sale_order",
+            "source_id": 2
+          }
+        ],
+        "start_sources": [],
+        "source": "正式科目及报表汇总",
+        "end_status": "known",
+        "start_status": "known"
+      },
+      {
+        "line_no": 15,
+        "name": "流动资产合计",
+        "end_amount": 2700.34,
+        "start_amount": 1000.0,
+        "end_sources": [
+          {
+            "aml_id": 1,
+            "move_name": "GEN-2026-0001",
+            "move_date": "2026-01-01",
+            "source_model": "opening_balance",
+            "source_id": 1
+          },
+          {
+            "aml_id": 3,
+            "move_name": "PURCHASE-2026-0001",
+            "move_date": "2026-09-28",
+            "source_model": "purchase_order",
+            "source_id": 1
+          },
+          {
+            "aml_id": 4,
+            "move_name": "PURCHASE-2026-0001",
+            "move_date": "2026-09-28",
+            "source_model": "purchase_order",
+            "source_id": 1
+          },
+          {
+            "aml_id": 5,
+            "move_name": "GEN-2026-0002",
+            "move_date": "2026-09-28",
+            "source_model": "personal_advance",
+            "source_id": 1
+          },
+          {
+            "aml_id": 7,
+            "move_name": "PURCHASE-2026-0002",
+            "move_date": "2026-09-20",
+            "source_model": "purchase_order",
+            "source_id": 2
+          },
+          {
+            "aml_id": 8,
+            "move_name": "PURCHASE-2026-0002",
+            "move_date": "2026-09-20",
+            "source_model": "purchase_order",
+            "source_id": 2
+          },
+          {
+            "aml_id": 9,
+            "move_name": "GEN-2026-0003",
+            "move_date": "2026-09-20",
+            "source_model": "personal_advance",
+            "source_id": 2
+          },
+          {
+            "aml_id": 11,
+            "move_name": "SALE-2026-0001",
+            "move_date": "2026-08-20",
+            "source_model": "sale_order",
+            "source_id": 1
+          },
+          {
+            "aml_id": 13,
+            "move_name": "SALE-2026-0001",
+            "move_date": "2026-08-20",
+            "source_model": "sale_order",
+            "source_id": 1
+          },
+          {
+            "aml_id": 14,
+            "move_name": "BNK-2026-0001",
+            "move_date": "2026-09-17",
+            "source_model": "receipt",
+            "source_id": 1
+          },
+          {
+            "aml_id": 15,
+            "move_name": "BNK-2026-0001",
+            "move_date": "2026-09-17",
+            "source_model": "receipt",
+            "source_id": 1
+          },
+          {
+            "aml_id": 16,
+            "move_name": "BNK-2026-0002",
+            "move_date": "2026-09-21",
+            "source_model": "bank_entry",
+            "source_id": 2
+          },
+          {
+            "aml_id": 28,
+            "move_name": "SALE-2026-0002",
+            "move_date": "2026-06-15",
+            "source_model": "sale_order",
+            "source_id": 2
+          },
+          {
+            "aml_id": 30,
+            "move_name": "SALE-2026-0002",
+            "move_date": "2026-06-15",
+            "source_model": "sale_order",
+            "source_id": 2
+          }
+        ],
+        "start_sources": [
+          {
+            "aml_id": 1,
+            "move_name": "GEN-2026-0001",
+            "move_date": "2026-01-01",
+            "source_model": "opening_balance",
+            "source_id": 1
+          }
+        ],
+        "source": "正式科目及报表汇总",
+        "end_status": "known",
+        "start_status": "known"
+      },
+      {
+        "line_no": 16,
+        "name": "长期债券投资",
+        "end_amount": 0.0,
+        "start_amount": 0.0,
+        "end_sources": [],
+        "start_sources": [],
+        "source": "正式科目及报表汇总",
+        "end_status": "known",
+        "start_status": "known"
+      },
+      {
+        "line_no": 17,
+        "name": "长期股权投资",
+        "end_amount": 0.0,
+        "start_amount": 0.0,
+        "end_sources": [],
+        "start_sources": [],
+        "source": "正式科目及报表汇总",
+        "end_status": "known",
+        "start_status": "known"
+      },
+      {
+        "line_no": 18,
+        "name": "固定资产原价",
+        "end_amount": 1200.0,
+        "start_amount": 0.0,
+        "end_sources": [
+          {
+            "aml_id": 18,
+            "move_name": "GEN-2026-0004",
+            "move_date": "2026-06-01",
+            "source_model": "fixed_asset",
+            "source_id": 1
+          }
+        ],
+        "start_sources": [],
+        "source": "正式科目及报表汇总",
+        "end_status": "known",
+        "start_status": "known"
+      },
+      {
+        "line_no": 19,
+        "name": "减：累计折旧",
+        "end_amount": 300.0,
+        "start_amount": 0.0,
+        "end_sources": [
+          {
+            "aml_id": 21,
+            "move_name": "FA-2026-0001",
+            "move_date": "2026-07-31",
+            "source_model": "fixed_asset_depreciation",
+            "source_id": 1
+          },
+          {
+            "aml_id": 23,
+            "move_name": "FA-2026-0002",
+            "move_date": "2026-08-31",
+            "source_model": "fixed_asset_depreciation",
+            "source_id": 2
+          },
+          {
+            "aml_id": 25,
+            "move_name": "FA-2026-0003",
+            "move_date": "2026-09-30",
+            "source_model": "fixed_asset_depreciation",
+            "source_id": 3
+          }
+        ],
+        "start_sources": [],
+        "source": "正式科目及报表汇总",
+        "end_status": "known",
+        "start_status": "known"
+      },
+      {
+        "line_no": 20,
+        "name": "固定资产账面价值",
+        "end_amount": 900.0,
+        "start_amount": 0.0,
+        "end_sources": [
+          {
+            "aml_id": 18,
+            "move_name": "GEN-2026-0004",
+            "move_date": "2026-06-01",
+            "source_model": "fixed_asset",
+            "source_id": 1
+          },
+          {
+            "aml_id": 21,
+            "move_name": "FA-2026-0001",
+            "move_date": "2026-07-31",
+            "source_model": "fixed_asset_depreciation",
+            "source_id": 1
+          },
+          {
+            "aml_id": 23,
+            "move_name": "FA-2026-0002",
+            "move_date": "2026-08-31",
+            "source_model": "fixed_asset_depreciation",
+            "source_id": 2
+          },
+          {
+            "aml_id": 25,
+            "move_name": "FA-2026-0003",
+            "move_date": "2026-09-30",
+            "source_model": "fixed_asset_depreciation",
+            "source_id": 3
+          }
+        ],
+        "start_sources": [],
+        "source": "正式科目及报表汇总",
+        "end_status": "known",
+        "start_status": "known"
+      },
+      {
+        "line_no": 21,
+        "name": "在建工程",
+        "end_amount": 0.0,
+        "start_amount": 0.0,
+        "end_sources": [],
+        "start_sources": [],
+        "source": "正式科目及报表汇总",
+        "end_status": "known",
+        "start_status": "known"
+      },
+      {
+        "line_no": 22,
+        "name": "工程物资",
+        "end_amount": 0.0,
+        "start_amount": 0.0,
+        "end_sources": [],
+        "start_sources": [],
+        "source": "正式科目及报表汇总",
+        "end_status": "known",
+        "start_status": "known"
+      },
+      {
+        "line_no": 23,
+        "name": "固定资产清理",
+        "end_amount": 0.0,
+        "start_amount": 0.0,
+        "end_sources": [],
+        "start_sources": [],
+        "source": "正式科目及报表汇总",
+        "end_status": "known",
+        "start_status": "known"
+      },
+      {
+        "line_no": 24,
+        "name": "生产性生物资产",
+        "end_amount": 0.0,
+        "start_amount": 0.0,
+        "end_sources": [],
+        "start_sources": [],
+        "source": "正式科目及报表汇总",
+        "end_status": "known",
+        "start_status": "known"
+      },
+      {
+        "line_no": 25,
+        "name": "无形资产",
+        "end_amount": 0.0,
+        "start_amount": 0.0,
+        "end_sources": [],
+        "start_sources": [],
+        "source": "正式科目及报表汇总",
+        "end_status": "known",
+        "start_status": "known"
+      },
+      {
+        "line_no": 26,
+        "name": "开发支出",
+        "end_amount": 0.0,
+        "start_amount": 0.0,
+        "end_sources": [],
+        "start_sources": [],
+        "source": "正式科目及报表汇总",
+        "end_status": "known",
+        "start_status": "known"
+      },
+      {
+        "line_no": 27,
+        "name": "长期待摊费用",
+        "end_amount": 0.0,
+        "start_amount": 0.0,
+        "end_sources": [],
+        "start_sources": [],
+        "source": "正式科目及报表汇总",
+        "end_status": "known",
+        "start_status": "known"
+      },
+      {
+        "line_no": 28,
+        "name": "其他非流动资产",
+        "end_amount": 0.0,
+        "start_amount": 0.0,
+        "end_sources": [],
+        "start_sources": [],
+        "source": "正式科目及报表汇总",
+        "end_status": "known",
+        "start_status": "known"
+      },
+      {
+        "line_no": 29,
+        "name": "非流动资产合计",
+        "end_amount": 900.0,
+        "start_amount": 0.0,
+        "end_sources": [
+          {
+            "aml_id": 18,
+            "move_name": "GEN-2026-0004",
+            "move_date": "2026-06-01",
+            "source_model": "fixed_asset",
+            "source_id": 1
+          },
+          {
+            "aml_id": 21,
+            "move_name": "FA-2026-0001",
+            "move_date": "2026-07-31",
+            "source_model": "fixed_asset_depreciation",
+            "source_id": 1
+          },
+          {
+            "aml_id": 23,
+            "move_name": "FA-2026-0002",
+            "move_date": "2026-08-31",
+            "source_model": "fixed_asset_depreciation",
+            "source_id": 2
+          },
+          {
+            "aml_id": 25,
+            "move_name": "FA-2026-0003",
+            "move_date": "2026-09-30",
+            "source_model": "fixed_asset_depreciation",
+            "source_id": 3
+          }
+        ],
+        "start_sources": [],
+        "source": "正式科目及报表汇总",
+        "end_status": "known",
+        "start_status": "known"
+      },
+      {
+        "line_no": 30,
+        "name": "资产合计",
+        "end_amount": 3600.34,
+        "start_amount": 1000.0,
+        "end_sources": [
+          {
+            "aml_id": 1,
+            "move_name": "GEN-2026-0001",
+            "move_date": "2026-01-01",
+            "source_model": "opening_balance",
+            "source_id": 1
+          },
+          {
+            "aml_id": 3,
+            "move_name": "PURCHASE-2026-0001",
+            "move_date": "2026-09-28",
+            "source_model": "purchase_order",
+            "source_id": 1
+          },
+          {
+            "aml_id": 4,
+            "move_name": "PURCHASE-2026-0001",
+            "move_date": "2026-09-28",
+            "source_model": "purchase_order",
+            "source_id": 1
+          },
+          {
+            "aml_id": 5,
+            "move_name": "GEN-2026-0002",
+            "move_date": "2026-09-28",
+            "source_model": "personal_advance",
+            "source_id": 1
+          },
+          {
+            "aml_id": 7,
+            "move_name": "PURCHASE-2026-0002",
+            "move_date": "2026-09-20",
+            "source_model": "purchase_order",
+            "source_id": 2
+          },
+          {
+            "aml_id": 8,
+            "move_name": "PURCHASE-2026-0002",
+            "move_date": "2026-09-20",
+            "source_model": "purchase_order",
+            "source_id": 2
+          },
+          {
+            "aml_id": 9,
+            "move_name": "GEN-2026-0003",
+            "move_date": "2026-09-20",
+            "source_model": "personal_advance",
+            "source_id": 2
+          },
+          {
+            "aml_id": 11,
+            "move_name": "SALE-2026-0001",
+            "move_date": "2026-08-20",
+            "source_model": "sale_order",
+            "source_id": 1
+          },
+          {
+            "aml_id": 13,
+            "move_name": "SALE-2026-0001",
+            "move_date": "2026-08-20",
+            "source_model": "sale_order",
+            "source_id": 1
+          },
+          {
+            "aml_id": 14,
+            "move_name": "BNK-2026-0001",
+            "move_date": "2026-09-17",
+            "source_model": "receipt",
+            "source_id": 1
+          },
+          {
+            "aml_id": 15,
+            "move_name": "BNK-2026-0001",
+            "move_date": "2026-09-17",
+            "source_model": "receipt",
+            "source_id": 1
+          },
+          {
+            "aml_id": 16,
+            "move_name": "BNK-2026-0002",
+            "move_date": "2026-09-21",
+            "source_model": "bank_entry",
+            "source_id": 2
+          },
+          {
+            "aml_id": 18,
+            "move_name": "GEN-2026-0004",
+            "move_date": "2026-06-01",
+            "source_model": "fixed_asset",
+            "source_id": 1
+          },
+          {
+            "aml_id": 21,
+            "move_name": "FA-2026-0001",
+            "move_date": "2026-07-31",
+            "source_model": "fixed_asset_depreciation",
+            "source_id": 1
+          },
+          {
+            "aml_id": 23,
+            "move_name": "FA-2026-0002",
+            "move_date": "2026-08-31",
+            "source_model": "fixed_asset_depreciation",
+            "source_id": 2
+          },
+          {
+            "aml_id": 25,
+            "move_name": "FA-2026-0003",
+            "move_date": "2026-09-30",
+            "source_model": "fixed_asset_depreciation",
+            "source_id": 3
+          },
+          {
+            "aml_id": 28,
+            "move_name": "SALE-2026-0002",
+            "move_date": "2026-06-15",
+            "source_model": "sale_order",
+            "source_id": 2
+          },
+          {
+            "aml_id": 30,
+            "move_name": "SALE-2026-0002",
+            "move_date": "2026-06-15",
+            "source_model": "sale_order",
+            "source_id": 2
+          }
+        ],
+        "start_sources": [
+          {
+            "aml_id": 1,
+            "move_name": "GEN-2026-0001",
+            "move_date": "2026-01-01",
+            "source_model": "opening_balance",
+            "source_id": 1
+          }
+        ],
+        "source": "正式科目及报表汇总",
+        "end_status": "known",
+        "start_status": "known"
+      },
+      {
+        "line_no": 31,
+        "name": "短期借款",
+        "end_amount": 0.0,
+        "start_amount": 0.0,
+        "end_sources": [],
+        "start_sources": [],
+        "source": "正式科目及报表汇总",
+        "end_status": "known",
+        "start_status": "known"
+      },
+      {
+        "line_no": 32,
+        "name": "应付票据",
+        "end_amount": 0.0,
+        "start_amount": 0.0,
+        "end_sources": [],
+        "start_sources": [],
+        "source": "正式科目及报表汇总",
+        "end_status": "known",
+        "start_status": "known"
+      },
+      {
+        "line_no": 33,
+        "name": "应付账款",
+        "end_amount": 0.0,
+        "start_amount": 0.0,
+        "end_sources": [
+          {
+            "aml_id": 4,
+            "move_name": "PURCHASE-2026-0001",
+            "move_date": "2026-09-28",
+            "source_model": "purchase_order",
+            "source_id": 1
+          },
+          {
+            "aml_id": 5,
+            "move_name": "GEN-2026-0002",
+            "move_date": "2026-09-28",
+            "source_model": "personal_advance",
+            "source_id": 1
+          },
+          {
+            "aml_id": 8,
+            "move_name": "PURCHASE-2026-0002",
+            "move_date": "2026-09-20",
+            "source_model": "purchase_order",
+            "source_id": 2
+          },
+          {
+            "aml_id": 9,
+            "move_name": "GEN-2026-0003",
+            "move_date": "2026-09-20",
+            "source_model": "personal_advance",
+            "source_id": 2
+          }
+        ],
+        "start_sources": [],
+        "source": "正式科目及报表汇总",
+        "end_status": "known",
+        "start_status": "known"
+      },
+      {
+        "line_no": 34,
+        "name": "预收账款",
+        "end_amount": 0.0,
+        "start_amount": 0.0,
+        "end_sources": [],
+        "start_sources": [],
+        "source": "正式科目及报表汇总",
+        "end_status": "known",
+        "start_status": "known"
+      },
+      {
+        "line_no": 35,
+        "name": "应付职工薪酬",
+        "end_amount": 0.0,
+        "start_amount": 0.0,
+        "end_sources": [],
+        "start_sources": [],
+        "source": "正式科目及报表汇总",
+        "end_status": "known",
+        "start_status": "known"
+      },
+      {
+        "line_no": 36,
+        "name": "应交税费",
+        "end_amount": 0.0,
+        "start_amount": 0.0,
+        "end_sources": [
+          {
+            "aml_id": 13,
+            "move_name": "SALE-2026-0001",
+            "move_date": "2026-08-20",
+            "source_model": "sale_order",
+            "source_id": 1
+          },
+          {
+            "aml_id": 30,
+            "move_name": "SALE-2026-0002",
+            "move_date": "2026-06-15",
+            "source_model": "sale_order",
+            "source_id": 2
+          }
+        ],
+        "start_sources": [],
+        "source": "正式科目及报表汇总",
+        "end_status": "known",
+        "start_status": "known"
+      },
+      {
+        "line_no": 37,
+        "name": "应付利息",
+        "end_amount": 0.0,
+        "start_amount": 0.0,
+        "end_sources": [],
+        "start_sources": [],
+        "source": "正式科目及报表汇总",
+        "end_status": "known",
+        "start_status": "known"
+      },
+      {
+        "line_no": 38,
+        "name": "应付利润",
+        "end_amount": 0.0,
+        "start_amount": 0.0,
+        "end_sources": [],
+        "start_sources": [],
+        "source": "正式科目及报表汇总",
+        "end_status": "known",
+        "start_status": "known"
+      },
+      {
+        "line_no": 39,
+        "name": "其他应付款",
+        "end_amount": 2556.0,
+        "start_amount": 0.0,
+        "end_sources": [
+          {
+            "aml_id": 6,
+            "move_name": "GEN-2026-0002",
+            "move_date": "2026-09-28",
+            "source_model": "personal_advance",
+            "source_id": 1
+          },
+          {
+            "aml_id": 10,
+            "move_name": "GEN-2026-0003",
+            "move_date": "2026-09-20",
+            "source_model": "personal_advance",
+            "source_id": 2
+          },
+          {
+            "aml_id": 19,
+            "move_name": "GEN-2026-0004",
+            "move_date": "2026-06-01",
+            "source_model": "fixed_asset",
+            "source_id": 1
+          }
+        ],
+        "start_sources": [],
+        "source": "正式科目及报表汇总",
+        "end_status": "known",
+        "start_status": "known"
+      },
+      {
+        "line_no": 40,
+        "name": "其他流动负债",
+        "end_amount": 0.0,
+        "start_amount": 0.0,
+        "end_sources": [],
+        "start_sources": [],
+        "source": "正式科目及报表汇总",
+        "end_status": "known",
+        "start_status": "known"
+      },
+      {
+        "line_no": 41,
+        "name": "流动负债合计",
+        "end_amount": 2556.0,
+        "start_amount": 0.0,
+        "end_sources": [
+          {
+            "aml_id": 4,
+            "move_name": "PURCHASE-2026-0001",
+            "move_date": "2026-09-28",
+            "source_model": "purchase_order",
+            "source_id": 1
+          },
+          {
+            "aml_id": 5,
+            "move_name": "GEN-2026-0002",
+            "move_date": "2026-09-28",
+            "source_model": "personal_advance",
+            "source_id": 1
+          },
+          {
+            "aml_id": 6,
+            "move_name": "GEN-2026-0002",
+            "move_date": "2026-09-28",
+            "source_model": "personal_advance",
+            "source_id": 1
+          },
+          {
+            "aml_id": 8,
+            "move_name": "PURCHASE-2026-0002",
+            "move_date": "2026-09-20",
+            "source_model": "purchase_order",
+            "source_id": 2
+          },
+          {
+            "aml_id": 9,
+            "move_name": "GEN-2026-0003",
+            "move_date": "2026-09-20",
+            "source_model": "personal_advance",
+            "source_id": 2
+          },
+          {
+            "aml_id": 10,
+            "move_name": "GEN-2026-0003",
+            "move_date": "2026-09-20",
+            "source_model": "personal_advance",
+            "source_id": 2
+          },
+          {
+            "aml_id": 13,
+            "move_name": "SALE-2026-0001",
+            "move_date": "2026-08-20",
+            "source_model": "sale_order",
+            "source_id": 1
+          },
+          {
+            "aml_id": 19,
+            "move_name": "GEN-2026-0004",
+            "move_date": "2026-06-01",
+            "source_model": "fixed_asset",
+            "source_id": 1
+          },
+          {
+            "aml_id": 30,
+            "move_name": "SALE-2026-0002",
+            "move_date": "2026-06-15",
+            "source_model": "sale_order",
+            "source_id": 2
+          }
+        ],
+        "start_sources": [],
+        "source": "正式科目及报表汇总",
+        "end_status": "known",
+        "start_status": "known"
+      },
+      {
+        "line_no": 42,
+        "name": "长期借款",
+        "end_amount": 0.0,
+        "start_amount": 0.0,
+        "end_sources": [],
+        "start_sources": [],
+        "source": "正式科目及报表汇总",
+        "end_status": "known",
+        "start_status": "known"
+      },
+      {
+        "line_no": 43,
+        "name": "长期应付款",
+        "end_amount": 0.0,
+        "start_amount": 0.0,
+        "end_sources": [],
+        "start_sources": [],
+        "source": "正式科目及报表汇总",
+        "end_status": "known",
+        "start_status": "known"
+      },
+      {
+        "line_no": 44,
+        "name": "递延收益",
+        "end_amount": 0.0,
+        "start_amount": 0.0,
+        "end_sources": [],
+        "start_sources": [],
+        "source": "正式科目及报表汇总",
+        "end_status": "known",
+        "start_status": "known"
+      },
+      {
+        "line_no": 45,
+        "name": "其他非流动负债",
+        "end_amount": 0.0,
+        "start_amount": 0.0,
+        "end_sources": [],
+        "start_sources": [],
+        "source": "正式科目及报表汇总",
+        "end_status": "known",
+        "start_status": "known"
+      },
+      {
+        "line_no": 46,
+        "name": "非流动负债合计",
+        "end_amount": 0.0,
+        "start_amount": 0.0,
+        "end_sources": [],
+        "start_sources": [],
+        "source": "正式科目及报表汇总",
+        "end_status": "known",
+        "start_status": "known"
+      },
+      {
+        "line_no": 47,
+        "name": "负债合计",
+        "end_amount": 2556.0,
+        "start_amount": 0.0,
+        "end_sources": [
+          {
+            "aml_id": 4,
+            "move_name": "PURCHASE-2026-0001",
+            "move_date": "2026-09-28",
+            "source_model": "purchase_order",
+            "source_id": 1
+          },
+          {
+            "aml_id": 5,
+            "move_name": "GEN-2026-0002",
+            "move_date": "2026-09-28",
+            "source_model": "personal_advance",
+            "source_id": 1
+          },
+          {
+            "aml_id": 6,
+            "move_name": "GEN-2026-0002",
+            "move_date": "2026-09-28",
+            "source_model": "personal_advance",
+            "source_id": 1
+          },
+          {
+            "aml_id": 8,
+            "move_name": "PURCHASE-2026-0002",
+            "move_date": "2026-09-20",
+            "source_model": "purchase_order",
+            "source_id": 2
+          },
+          {
+            "aml_id": 9,
+            "move_name": "GEN-2026-0003",
+            "move_date": "2026-09-20",
+            "source_model": "personal_advance",
+            "source_id": 2
+          },
+          {
+            "aml_id": 10,
+            "move_name": "GEN-2026-0003",
+            "move_date": "2026-09-20",
+            "source_model": "personal_advance",
+            "source_id": 2
+          },
+          {
+            "aml_id": 13,
+            "move_name": "SALE-2026-0001",
+            "move_date": "2026-08-20",
+            "source_model": "sale_order",
+            "source_id": 1
+          },
+          {
+            "aml_id": 19,
+            "move_name": "GEN-2026-0004",
+            "move_date": "2026-06-01",
+            "source_model": "fixed_asset",
+            "source_id": 1
+          },
+          {
+            "aml_id": 30,
+            "move_name": "SALE-2026-0002",
+            "move_date": "2026-06-15",
+            "source_model": "sale_order",
+            "source_id": 2
+          }
+        ],
+        "start_sources": [],
+        "source": "正式科目及报表汇总",
+        "end_status": "known",
+        "start_status": "known"
+      },
+      {
+        "line_no": 48,
+        "name": "实收资本（或股本）",
+        "end_amount": 1000.0,
+        "start_amount": 1000.0,
+        "end_sources": [
+          {
+            "aml_id": 2,
+            "move_name": "GEN-2026-0001",
+            "move_date": "2026-01-01",
+            "source_model": "opening_balance",
+            "source_id": 1
+          }
+        ],
+        "start_sources": [
+          {
+            "aml_id": 2,
+            "move_name": "GEN-2026-0001",
+            "move_date": "2026-01-01",
+            "source_model": "opening_balance",
+            "source_id": 1
+          }
+        ],
+        "source": "正式科目及报表汇总",
+        "end_status": "known",
+        "start_status": "known"
+      },
+      {
+        "line_no": 49,
+        "name": "资本公积",
+        "end_amount": 0.0,
+        "start_amount": 0.0,
+        "end_sources": [],
+        "start_sources": [],
+        "source": "正式科目及报表汇总",
+        "end_status": "known",
+        "start_status": "known"
+      },
+      {
+        "line_no": 50,
+        "name": "盈余公积",
+        "end_amount": 0.0,
+        "start_amount": 0.0,
+        "end_sources": [],
+        "start_sources": [],
+        "source": "正式科目及报表汇总",
+        "end_status": "known",
+        "start_status": "known"
+      },
+      {
+        "line_no": 51,
+        "name": "未分配利润",
+        "end_amount": 44.34,
+        "start_amount": 0.0,
+        "end_sources": [
+          {
+            "aml_id": 12,
+            "move_name": "SALE-2026-0001",
+            "move_date": "2026-08-20",
+            "source_model": "sale_order",
+            "source_id": 1
+          },
+          {
+            "aml_id": 17,
+            "move_name": "BNK-2026-0002",
+            "move_date": "2026-09-21",
+            "source_model": "bank_entry",
+            "source_id": 2
+          },
+          {
+            "aml_id": 20,
+            "move_name": "FA-2026-0001",
+            "move_date": "2026-07-31",
+            "source_model": "fixed_asset_depreciation",
+            "source_id": 1
+          },
+          {
+            "aml_id": 22,
+            "move_name": "FA-2026-0002",
+            "move_date": "2026-08-31",
+            "source_model": "fixed_asset_depreciation",
+            "source_id": 2
+          },
+          {
+            "aml_id": 24,
+            "move_name": "FA-2026-0003",
+            "move_date": "2026-09-30",
+            "source_model": "fixed_asset_depreciation",
+            "source_id": 3
+          },
+          {
+            "aml_id": 29,
+            "move_name": "SALE-2026-0002",
+            "move_date": "2026-06-15",
+            "source_model": "sale_order",
+            "source_id": 2
+          }
+        ],
+        "start_sources": [],
+        "source": "正式科目及报表汇总",
+        "end_status": "known",
+        "start_status": "known"
+      },
+      {
+        "line_no": 52,
+        "name": "所有者权益（或股东权益）合计",
+        "end_amount": 1044.34,
+        "start_amount": 1000.0,
+        "end_sources": [
+          {
+            "aml_id": 2,
+            "move_name": "GEN-2026-0001",
+            "move_date": "2026-01-01",
+            "source_model": "opening_balance",
+            "source_id": 1
+          },
+          {
+            "aml_id": 12,
+            "move_name": "SALE-2026-0001",
+            "move_date": "2026-08-20",
+            "source_model": "sale_order",
+            "source_id": 1
+          },
+          {
+            "aml_id": 17,
+            "move_name": "BNK-2026-0002",
+            "move_date": "2026-09-21",
+            "source_model": "bank_entry",
+            "source_id": 2
+          },
+          {
+            "aml_id": 20,
+            "move_name": "FA-2026-0001",
+            "move_date": "2026-07-31",
+            "source_model": "fixed_asset_depreciation",
+            "source_id": 1
+          },
+          {
+            "aml_id": 22,
+            "move_name": "FA-2026-0002",
+            "move_date": "2026-08-31",
+            "source_model": "fixed_asset_depreciation",
+            "source_id": 2
+          },
+          {
+            "aml_id": 24,
+            "move_name": "FA-2026-0003",
+            "move_date": "2026-09-30",
+            "source_model": "fixed_asset_depreciation",
+            "source_id": 3
+          },
+          {
+            "aml_id": 29,
+            "move_name": "SALE-2026-0002",
+            "move_date": "2026-06-15",
+            "source_model": "sale_order",
+            "source_id": 2
+          }
+        ],
+        "start_sources": [
+          {
+            "aml_id": 2,
+            "move_name": "GEN-2026-0001",
+            "move_date": "2026-01-01",
+            "source_model": "opening_balance",
+            "source_id": 1
+          }
+        ],
+        "source": "正式科目及报表汇总",
+        "end_status": "known",
+        "start_status": "known"
+      },
+      {
+        "line_no": 53,
+        "name": "负债和所有者权益（或股东权益）总计",
+        "end_amount": 3600.34,
+        "start_amount": 1000.0,
+        "end_sources": [
+          {
+            "aml_id": 2,
+            "move_name": "GEN-2026-0001",
+            "move_date": "2026-01-01",
+            "source_model": "opening_balance",
+            "source_id": 1
+          },
+          {
+            "aml_id": 4,
+            "move_name": "PURCHASE-2026-0001",
+            "move_date": "2026-09-28",
+            "source_model": "purchase_order",
+            "source_id": 1
+          },
+          {
+            "aml_id": 5,
+            "move_name": "GEN-2026-0002",
+            "move_date": "2026-09-28",
+            "source_model": "personal_advance",
+            "source_id": 1
+          },
+          {
+            "aml_id": 6,
+            "move_name": "GEN-2026-0002",
+            "move_date": "2026-09-28",
+            "source_model": "personal_advance",
+            "source_id": 1
+          },
+          {
+            "aml_id": 8,
+            "move_name": "PURCHASE-2026-0002",
+            "move_date": "2026-09-20",
+            "source_model": "purchase_order",
+            "source_id": 2
+          },
+          {
+            "aml_id": 9,
+            "move_name": "GEN-2026-0003",
+            "move_date": "2026-09-20",
+            "source_model": "personal_advance",
+            "source_id": 2
+          },
+          {
+            "aml_id": 10,
+            "move_name": "GEN-2026-0003",
+            "move_date": "2026-09-20",
+            "source_model": "personal_advance",
+            "source_id": 2
+          },
+          {
+            "aml_id": 12,
+            "move_name": "SALE-2026-0001",
+            "move_date": "2026-08-20",
+            "source_model": "sale_order",
+            "source_id": 1
+          },
+          {
+            "aml_id": 13,
+            "move_name": "SALE-2026-0001",
+            "move_date": "2026-08-20",
+            "source_model": "sale_order",
+            "source_id": 1
+          },
+          {
+            "aml_id": 17,
+            "move_name": "BNK-2026-0002",
+            "move_date": "2026-09-21",
+            "source_model": "bank_entry",
+            "source_id": 2
+          },
+          {
+            "aml_id": 19,
+            "move_name": "GEN-2026-0004",
+            "move_date": "2026-06-01",
+            "source_model": "fixed_asset",
+            "source_id": 1
+          },
+          {
+            "aml_id": 20,
+            "move_name": "FA-2026-0001",
+            "move_date": "2026-07-31",
+            "source_model": "fixed_asset_depreciation",
+            "source_id": 1
+          },
+          {
+            "aml_id": 22,
+            "move_name": "FA-2026-0002",
+            "move_date": "2026-08-31",
+            "source_model": "fixed_asset_depreciation",
+            "source_id": 2
+          },
+          {
+            "aml_id": 24,
+            "move_name": "FA-2026-0003",
+            "move_date": "2026-09-30",
+            "source_model": "fixed_asset_depreciation",
+            "source_id": 3
+          },
+          {
+            "aml_id": 29,
+            "move_name": "SALE-2026-0002",
+            "move_date": "2026-06-15",
+            "source_model": "sale_order",
+            "source_id": 2
+          },
+          {
+            "aml_id": 30,
+            "move_name": "SALE-2026-0002",
+            "move_date": "2026-06-15",
+            "source_model": "sale_order",
+            "source_id": 2
+          }
+        ],
+        "start_sources": [
+          {
+            "aml_id": 2,
+            "move_name": "GEN-2026-0001",
+            "move_date": "2026-01-01",
+            "source_model": "opening_balance",
+            "source_id": 1
+          }
+        ],
+        "source": "正式科目及报表汇总",
+        "end_status": "known",
+        "start_status": "known"
+      }
+    ],
+    "income_statement": [
+      {
+        "line_no": 1,
+        "name": "一、营业收入",
+        "period_amount": 240.0,
+        "cumulative_amount": 340.0,
+        "prior_amount": 0.0,
+        "source": "正式损益凭证发生额，排除月结年结"
+      },
+      {
+        "line_no": 2,
+        "name": "减：营业成本",
+        "period_amount": 0.0,
+        "cumulative_amount": 0.0,
+        "prior_amount": 0.0,
+        "source": "正式损益凭证发生额，排除月结年结"
+      },
+      {
+        "line_no": 3,
+        "name": "税金及附加",
+        "period_amount": 0.0,
+        "cumulative_amount": 0.0,
+        "prior_amount": 0.0,
+        "source": "正式损益凭证发生额，排除月结年结"
+      },
+      {
+        "line_no": 4,
+        "name": "其中：消费税",
+        "period_amount": 0.0,
+        "cumulative_amount": 0.0,
+        "prior_amount": 0.0,
+        "source": "正式损益凭证发生额，排除月结年结"
+      },
+      {
+        "line_no": 5,
+        "name": "营业税",
+        "period_amount": 0.0,
+        "cumulative_amount": 0.0,
+        "prior_amount": 0.0,
+        "source": "正式损益凭证发生额，排除月结年结"
+      },
+      {
+        "line_no": 6,
+        "name": "城市维护建设税",
+        "period_amount": 0.0,
+        "cumulative_amount": 0.0,
+        "prior_amount": 0.0,
+        "source": "正式损益凭证发生额，排除月结年结"
+      },
+      {
+        "line_no": 7,
+        "name": "资源税",
+        "period_amount": 0.0,
+        "cumulative_amount": 0.0,
+        "prior_amount": 0.0,
+        "source": "正式损益凭证发生额，排除月结年结"
+      },
+      {
+        "line_no": 8,
+        "name": "土地增值税",
+        "period_amount": 0.0,
+        "cumulative_amount": 0.0,
+        "prior_amount": 0.0,
+        "source": "正式损益凭证发生额，排除月结年结"
+      },
+      {
+        "line_no": 9,
+        "name": "城镇土地使用税、房产税、车船税、印花税",
+        "period_amount": 0.0,
+        "cumulative_amount": 0.0,
+        "prior_amount": 0.0,
+        "source": "正式损益凭证发生额，排除月结年结"
+      },
+      {
+        "line_no": 10,
+        "name": "教育费附加、矿产资源补偿费、排污费",
+        "period_amount": 0.0,
+        "cumulative_amount": 0.0,
+        "prior_amount": 0.0,
+        "source": "正式损益凭证发生额，排除月结年结"
+      },
+      {
+        "line_no": 11,
+        "name": "销售费用",
+        "period_amount": 0.0,
+        "cumulative_amount": 0.0,
+        "prior_amount": 0.0,
+        "source": "正式损益凭证发生额，排除月结年结"
+      },
+      {
+        "line_no": 12,
+        "name": "其中：商品维修费",
+        "period_amount": 0.0,
+        "cumulative_amount": 0.0,
+        "prior_amount": 0.0,
+        "source": "正式损益凭证发生额，排除月结年结"
+      },
+      {
+        "line_no": 13,
+        "name": "广告费和业务宣传费",
+        "period_amount": 0.0,
+        "cumulative_amount": 0.0,
+        "prior_amount": 0.0,
+        "source": "正式损益凭证发生额，排除月结年结"
+      },
+      {
+        "line_no": 14,
+        "name": "管理费用",
+        "period_amount": 300.0,
+        "cumulative_amount": 300.0,
+        "prior_amount": 0.0,
+        "source": "正式损益凭证发生额，排除月结年结"
+      },
+      {
+        "line_no": 15,
+        "name": "其中：开办费",
+        "period_amount": 0.0,
+        "cumulative_amount": 0.0,
+        "prior_amount": 0.0,
+        "source": "正式损益凭证发生额，排除月结年结"
+      },
+      {
+        "line_no": 16,
+        "name": "业务招待费",
+        "period_amount": 0.0,
+        "cumulative_amount": 0.0,
+        "prior_amount": 0.0,
+        "source": "正式损益凭证发生额，排除月结年结"
+      },
+      {
+        "line_no": 17,
+        "name": "研究费用",
+        "period_amount": 0.0,
+        "cumulative_amount": 0.0,
+        "prior_amount": 0.0,
+        "source": "正式损益凭证发生额，排除月结年结"
+      },
+      {
+        "line_no": 18,
+        "name": "财务费用",
+        "period_amount": -4.34,
+        "cumulative_amount": -4.34,
+        "prior_amount": 0.0,
+        "source": "正式损益凭证发生额，排除月结年结"
+      },
+      {
+        "line_no": 19,
+        "name": "其中：利息费用（收入以“-”号填列）",
+        "period_amount": -4.34,
+        "cumulative_amount": -4.34,
+        "prior_amount": 0.0,
+        "source": "用户确认的银行业务6603分录，含冲红，收入以负号列示",
+        "period_move_ids": [
+          8
+        ],
+        "cumulative_move_ids": [
+          8
+        ],
+        "prior_move_ids": []
+      },
+      {
+        "line_no": 20,
+        "name": "加：投资收益（损失以“-”号填列）",
+        "period_amount": 0.0,
+        "cumulative_amount": 0.0,
+        "prior_amount": 0.0,
+        "source": "正式损益凭证发生额，排除月结年结"
+      },
+      {
+        "line_no": 21,
+        "name": "二、营业利润（亏损以“-”号填列）",
+        "period_amount": -55.66,
+        "cumulative_amount": 44.34,
+        "prior_amount": 0.0,
+        "source": "正式损益凭证发生额，排除月结年结"
+      },
+      {
+        "line_no": 22,
+        "name": "加：营业外收入",
+        "period_amount": 0.0,
+        "cumulative_amount": 0.0,
+        "prior_amount": 0.0,
+        "source": "正式损益凭证发生额，排除月结年结"
+      },
+      {
+        "line_no": 23,
+        "name": "其中：政府补助",
+        "period_amount": 0.0,
+        "cumulative_amount": 0.0,
+        "prior_amount": 0.0,
+        "source": "正式损益凭证发生额，排除月结年结"
+      },
+      {
+        "line_no": 24,
+        "name": "减：营业外支出",
+        "period_amount": 0.0,
+        "cumulative_amount": 0.0,
+        "prior_amount": 0.0,
+        "source": "正式损益凭证发生额，排除月结年结"
+      },
+      {
+        "line_no": 25,
+        "name": "其中：坏账损失",
+        "period_amount": 0.0,
+        "cumulative_amount": 0.0,
+        "prior_amount": 0.0,
+        "source": "正式损益凭证发生额，排除月结年结"
+      },
+      {
+        "line_no": 26,
+        "name": "无法收回的长期债券投资损失",
+        "period_amount": 0.0,
+        "cumulative_amount": 0.0,
+        "prior_amount": 0.0,
+        "source": "正式损益凭证发生额，排除月结年结"
+      },
+      {
+        "line_no": 27,
+        "name": "无法收回的长期股权投资损失",
+        "period_amount": 0.0,
+        "cumulative_amount": 0.0,
+        "prior_amount": 0.0,
+        "source": "正式损益凭证发生额，排除月结年结"
+      },
+      {
+        "line_no": 28,
+        "name": "自然灾害等不可抗力因素造成的损失",
+        "period_amount": 0.0,
+        "cumulative_amount": 0.0,
+        "prior_amount": 0.0,
+        "source": "正式损益凭证发生额，排除月结年结"
+      },
+      {
+        "line_no": 29,
+        "name": "税收滞纳金",
+        "period_amount": 0.0,
+        "cumulative_amount": 0.0,
+        "prior_amount": 0.0,
+        "source": "正式损益凭证发生额，排除月结年结"
+      },
+      {
+        "line_no": 30,
+        "name": "三、利润总额（亏损总额以“-”号填列）",
+        "period_amount": -55.66,
+        "cumulative_amount": 44.34,
+        "prior_amount": 0.0,
+        "source": "正式损益凭证发生额，排除月结年结"
+      },
+      {
+        "line_no": 31,
+        "name": "减：所得税费用",
+        "period_amount": 0.0,
+        "cumulative_amount": 0.0,
+        "prior_amount": 0.0,
+        "source": "正式损益凭证发生额，排除月结年结"
+      },
+      {
+        "line_no": 32,
+        "name": "四、净利润（净亏损以“-”号填列）",
+        "period_amount": -55.66,
+        "cumulative_amount": 44.34,
+        "prior_amount": 0.0,
+        "source": "正式损益凭证发生额，排除月结年结"
+      }
+    ],
+    "cash_flow_statement": [
+      {
+        "line_no": 1,
+        "name": "销售产成品、商品、提供劳务收到的现金",
+        "period_amount": 240.0,
+        "cumulative_amount": 240.0,
+        "prior_amount": 0.0,
+        "period_sources": [
+          {
+            "source_type": "bank_transaction",
+            "source_id": 1
+          }
+        ],
+        "cumulative_sources": [
+          {
+            "source_type": "bank_transaction",
+            "source_id": 1
+          }
+        ]
+      },
+      {
+        "line_no": 2,
+        "name": "收到其他与经营活动有关的现金",
+        "period_amount": 4.34,
+        "cumulative_amount": 4.34,
+        "prior_amount": 0.0,
+        "period_sources": [
+          {
+            "source_type": "bank_transaction",
+            "source_id": 2
+          }
+        ],
+        "cumulative_sources": [
+          {
+            "source_type": "bank_transaction",
+            "source_id": 2
+          }
+        ]
+      },
+      {
+        "line_no": 3,
+        "name": "购买原材料、商品、接受劳务支付的现金",
+        "period_amount": 0.0,
+        "cumulative_amount": 0.0,
+        "prior_amount": 0.0,
+        "period_sources": [],
+        "cumulative_sources": []
+      },
+      {
+        "line_no": 4,
+        "name": "支付的职工薪酬",
+        "period_amount": 0.0,
+        "cumulative_amount": 0.0,
+        "prior_amount": 0.0,
+        "period_sources": [],
+        "cumulative_sources": []
+      },
+      {
+        "line_no": 5,
+        "name": "支付的税费",
+        "period_amount": 0.0,
+        "cumulative_amount": 0.0,
+        "prior_amount": 0.0,
+        "period_sources": [],
+        "cumulative_sources": []
+      },
+      {
+        "line_no": 6,
+        "name": "支付其他与经营活动有关的现金",
+        "period_amount": 0.0,
+        "cumulative_amount": 0.0,
+        "prior_amount": 0.0,
+        "period_sources": [],
+        "cumulative_sources": []
+      },
+      {
+        "line_no": 7,
+        "name": "经营活动产生的现金流量净额",
+        "period_amount": 244.34,
+        "cumulative_amount": 244.34,
+        "prior_amount": 0.0,
+        "period_sources": [],
+        "cumulative_sources": []
+      },
+      {
+        "line_no": 8,
+        "name": "收回短期投资、长期债券投资和长期股权投资收到的现金",
+        "period_amount": 0.0,
+        "cumulative_amount": 0.0,
+        "prior_amount": 0.0,
+        "period_sources": [],
+        "cumulative_sources": []
+      },
+      {
+        "line_no": 9,
+        "name": "取得投资收益收到的现金",
+        "period_amount": 0.0,
+        "cumulative_amount": 0.0,
+        "prior_amount": 0.0,
+        "period_sources": [],
+        "cumulative_sources": []
+      },
+      {
+        "line_no": 10,
+        "name": "处置固定资产、无形资产和其他非流动资产收回的现金净额",
+        "period_amount": 0.0,
+        "cumulative_amount": 0.0,
+        "prior_amount": 0.0,
+        "period_sources": [],
+        "cumulative_sources": []
+      },
+      {
+        "line_no": 11,
+        "name": "短期投资、长期债券投资和长期股权投资支付的现金",
+        "period_amount": 0.0,
+        "cumulative_amount": 0.0,
+        "prior_amount": 0.0,
+        "period_sources": [],
+        "cumulative_sources": []
+      },
+      {
+        "line_no": 12,
+        "name": "购建固定资产、无形资产和其他非流动资产支付的现金",
+        "period_amount": 0.0,
+        "cumulative_amount": 0.0,
+        "prior_amount": 0.0,
+        "period_sources": [],
+        "cumulative_sources": []
+      },
+      {
+        "line_no": 13,
+        "name": "投资活动产生的现金流量净额",
+        "period_amount": 0.0,
+        "cumulative_amount": 0.0,
+        "prior_amount": 0.0,
+        "period_sources": [],
+        "cumulative_sources": []
+      },
+      {
+        "line_no": 14,
+        "name": "取得借款收到的现金",
+        "period_amount": 0.0,
+        "cumulative_amount": 0.0,
+        "prior_amount": 0.0,
+        "period_sources": [],
+        "cumulative_sources": []
+      },
+      {
+        "line_no": 15,
+        "name": "吸收投资者投资收到的现金",
+        "period_amount": 0.0,
+        "cumulative_amount": 0.0,
+        "prior_amount": 0.0,
+        "period_sources": [],
+        "cumulative_sources": []
+      },
+      {
+        "line_no": 16,
+        "name": "偿还借款本金支付的现金",
+        "period_amount": 0.0,
+        "cumulative_amount": 0.0,
+        "prior_amount": 0.0,
+        "period_sources": [],
+        "cumulative_sources": []
+      },
+      {
+        "line_no": 17,
+        "name": "偿还借款利息支付的现金",
+        "period_amount": 0.0,
+        "cumulative_amount": 0.0,
+        "prior_amount": 0.0,
+        "period_sources": [],
+        "cumulative_sources": []
+      },
+      {
+        "line_no": 18,
+        "name": "分配利润支付的现金",
+        "period_amount": 0.0,
+        "cumulative_amount": 0.0,
+        "prior_amount": 0.0,
+        "period_sources": [],
+        "cumulative_sources": []
+      },
+      {
+        "line_no": 19,
+        "name": "筹资活动产生的现金流量净额",
+        "period_amount": 0.0,
+        "cumulative_amount": 0.0,
+        "prior_amount": 0.0,
+        "period_sources": [],
+        "cumulative_sources": []
+      },
+      {
+        "line_no": 20,
+        "name": "四、现金净增加额",
+        "period_amount": 244.34,
+        "cumulative_amount": 244.34,
+        "prior_amount": 0.0,
+        "period_sources": [],
+        "cumulative_sources": []
+      },
+      {
+        "line_no": 21,
+        "name": "加：期初现金余额",
+        "period_amount": 1000.0,
+        "cumulative_amount": 1000.0,
+        "prior_amount": 0.0,
+        "period_sources": [],
+        "cumulative_sources": []
+      },
+      {
+        "line_no": 22,
+        "name": "五、期末现金余额",
+        "period_amount": 1244.34,
+        "cumulative_amount": 1244.34,
+        "prior_amount": 0.0,
+        "period_sources": [],
+        "cumulative_sources": []
+      }
+    ],
+    "precheck": {
+      "ready": true,
+      "issues": []
+    },
+    "asset_quarters": [
+      {
+        "quarter": 1,
+        "period_start": "2026-01-01",
+        "period_end": "2026-03-31",
+        "opening_amount": "1000.00",
+        "closing_amount": "1000.00",
+        "source": "正式账簿季度首末资产合计；时点缺少已登记期初覆盖依据则保持未知"
+      },
+      {
+        "quarter": 2,
+        "period_start": "2026-04-01",
+        "period_end": "2026-06-30",
+        "opening_amount": "1000.00",
+        "closing_amount": "2300.00",
+        "source": "正式账簿季度首末资产合计；时点缺少已登记期初覆盖依据则保持未知"
+      },
+      {
+        "quarter": 3,
+        "period_start": "2026-07-01",
+        "period_end": "2026-09-30",
+        "opening_amount": "2300.00",
+        "closing_amount": "3600.34",
+        "source": "正式账簿季度首末资产合计；时点缺少已登记期初覆盖依据则保持未知"
+      }
+    ],
+    "prepared_fingerprint": "66e136b0b00eefe4cf141f91899e5b5cd08e4cd16931f02f9dd9e128304274a8"
+  },
+  "snapshot_sha256": "66e136b0b00eefe4cf141f91899e5b5cd08e4cd16931f02f9dd9e128304274a8",
+  "current_sha256": "66e136b0b00eefe4cf141f91899e5b5cd08e4cd16931f02f9dd9e128304274a8",
+  "stale": false,
+  "differences": [],
+  "created_at": "2026-10-25T09:33:04.590930",
+  "evidence": [
+    {
+      "id": 1,
+      "version_id": 1,
+      "kind": "historical_report",
+      "filename": "虚构历史报表原件.pdf",
+      "sha256": "caa15b6528fb4d564b97d75183ced7f6d90419151ff1ecf48aade1ca105b26ec",
+      "size": 985,
+      "revision": 6,
+      "review": {
+        "taxpayer_name": "测试账本",
+        "taxpayer_id": null,
+        "period_start": "2026-07-01",
+        "period_end": "2026-09-30",
+        "note": "已查看原件并逐项核对",
+        "values": [],
+        "asset_quarters": [
+          {
+            "quarter": 1,
+            "opening_amount": "0.100000",
+            "closing_amount": "0.100000",
+            "unit": "万元",
+            "source": "虚构申报表第一季度资产栏"
+          },
+          {
+            "quarter": 2,
+            "opening_amount": "0.100000",
+            "closing_amount": "0.230000",
+            "unit": "万元",
+            "source": "虚构申报表第二季度资产栏"
+          },
+          {
+            "quarter": 3,
+            "opening_amount": "0.230000",
+            "closing_amount": "0.360034",
+            "unit": "万元",
+            "source": "虚构申报表第三季度资产栏"
+          }
+        ],
+        "tax_metrics": {
+          "accrual_cumulative": "20",
+          "prepaid_cumulative": "10.01",
+          "due_current": "30",
+          "paid_current": "0",
+          "unit": "元",
+          "source": "虚构税款原件四个独立栏位"
+        },
+        "receipt_no": null,
+        "occurred_on": null,
+        "outcome": null,
+        "submission_kind": null,
+        "tax_kind": null,
+        "amount": null,
+        "amount_unit": null,
+        "identity_warning": "本地版本未记录税号，当前按人工核对的主体名称关联，税号档案仍待补充。"
+      },
+      "review_id": 6,
+      "reviews": [
+        {
+          "revision": 1,
+          "payload": {
+            "taxpayer_name": "测试账本",
+            "taxpayer_id": null,
+            "period_start": "2026-07-01",
+            "period_end": "2026-09-30",
+            "note": "已查看原件并逐项核对",
+            "values": [
+              {
+                "statement": "income_statement",
+                "line_no": 1,
+                "column": "cumulative_amount",
+                "amount": "240",
+                "unit": "元",
+                "source": "虚构历史累计收入栏"
+              }
+            ],
+            "asset_quarters": [],
+            "tax_metrics": null,
+            "receipt_no": null,
+            "occurred_on": null,
+            "outcome": null,
+            "submission_kind": null,
+            "tax_kind": null,
+            "amount": null,
+            "amount_unit": null,
+            "identity_warning": "本地版本未记录税号，当前按人工核对的主体名称关联，税号档案仍待补充。"
+          },
+          "created_at": "2026-10-25T09:33:04.723989"
+        },
+        {
+          "revision": 2,
+          "payload": {
+            "taxpayer_name": "测试账本",
+            "taxpayer_id": null,
+            "period_start": "2026-07-01",
+            "period_end": "2026-09-30",
+            "note": "已查看原件并逐项核对",
+            "values": [
+              {
+                "statement": "income_statement",
+                "line_no": 1,
+                "column": "cumulative_amount",
+                "amount": "240",
+                "unit": "元",
+                "source": "虚构历史累计收入栏"
+              }
+            ],
+            "asset_quarters": [],
+            "tax_metrics": {
+              "accrual_cumulative": "20",
+              "prepaid_cumulative": "10.01",
+              "due_current": "30",
+              "paid_current": "0",
+              "unit": "元",
+              "source": "虚构税款原件四个独立栏位"
+            },
+            "receipt_no": null,
+            "occurred_on": null,
+            "outcome": null,
+            "submission_kind": null,
+            "tax_kind": null,
+            "amount": null,
+            "amount_unit": null,
+            "identity_warning": "本地版本未记录税号，当前按人工核对的主体名称关联，税号档案仍待补充。"
+          },
+          "created_at": "2026-10-25T09:33:04.882332"
+        },
+        {
+          "revision": 3,
+          "payload": {
+            "taxpayer_name": "测试账本",
+            "taxpayer_id": null,
+            "period_start": "2026-07-01",
+            "period_end": "2026-09-30",
+            "note": "已查看原件并逐项核对",
+            "values": [
+              {
+                "statement": "balance_sheet",
+                "line_no": 10,
+                "column": "end_amount",
+                "amount": "225.40",
+                "unit": "元",
+                "source": "虚构错误截图原材料行期末列"
+              },
+              {
+                "statement": "balance_sheet",
+                "line_no": 1,
+                "column": "start_amount",
+                "amount": "1244.34",
+                "unit": "元",
+                "source": "虚构错误截图把期末填入年初"
+              }
+            ],
+            "asset_quarters": [],
+            "tax_metrics": {
+              "accrual_cumulative": "20",
+              "prepaid_cumulative": "10.01",
+              "due_current": "30",
+              "paid_current": "0",
+              "unit": "元",
+              "source": "虚构税款原件四个独立栏位"
+            },
+            "receipt_no": null,
+            "occurred_on": null,
+            "outcome": null,
+            "submission_kind": null,
+            "tax_kind": null,
+            "amount": null,
+            "amount_unit": null,
+            "identity_warning": "本地版本未记录税号，当前按人工核对的主体名称关联，税号档案仍待补充。"
+          },
+          "created_at": "2026-10-25T09:33:05.003437"
+        },
+        {
+          "revision": 4,
+          "payload": {
+            "taxpayer_name": "测试账本",
+            "taxpayer_id": null,
+            "period_start": "2026-07-01",
+            "period_end": "2026-09-30",
+            "note": "已查看原件并逐项核对",
+            "values": [
+              {
+                "statement": "balance_sheet",
+                "line_no": 10,
+                "column": "end_amount",
+                "amount": "226",
+                "unit": "元",
+                "source": "虚构更正版原材料行期末列"
+              },
+              {
+                "statement": "balance_sheet",
+                "line_no": 1,
+                "column": "start_amount",
+                "amount": "1000",
+                "unit": "元",
+                "source": "虚构更正版年初资金栏"
+              }
+            ],
+            "asset_quarters": [],
+            "tax_metrics": {
+              "accrual_cumulative": "20",
+              "prepaid_cumulative": "10.01",
+              "due_current": "30",
+              "paid_current": "0",
+              "unit": "元",
+              "source": "虚构税款原件四个独立栏位"
+            },
+            "receipt_no": null,
+            "occurred_on": null,
+            "outcome": null,
+            "submission_kind": null,
+            "tax_kind": null,
+            "amount": null,
+            "amount_unit": null,
+            "identity_warning": "本地版本未记录税号，当前按人工核对的主体名称关联，税号档案仍待补充。"
+          },
+          "created_at": "2026-10-25T09:33:05.114008"
+        },
+        {
+          "revision": 5,
+          "payload": {
+            "taxpayer_name": "测试账本",
+            "taxpayer_id": null,
+            "period_start": "2026-07-01",
+            "period_end": "2026-09-30",
+            "note": "已查看原件并逐项核对",
+            "values": [],
+            "asset_quarters": [
+              {
+                "quarter": 1,
+                "opening_amount": "0.100000",
+                "closing_amount": "0.100000",
+                "unit": "万元",
+                "source": "虚构申报表第一季度资产栏"
+              },
+              {
+                "quarter": 2,
+                "opening_amount": "0.100000",
+                "closing_amount": "0.230000",
+                "unit": "万元",
+                "source": "虚构申报表第二季度资产栏"
+              },
+              {
+                "quarter": 3,
+                "opening_amount": "0.230000",
+                "closing_amount": "0.360034",
+                "unit": "万元",
+                "source": "虚构申报表第三季度资产栏"
+              }
+            ],
+            "tax_metrics": {
+              "accrual_cumulative": "20",
+              "prepaid_cumulative": "10.01",
+              "due_current": "30",
+              "paid_current": "0",
+              "unit": "元",
+              "source": "虚构税款原件四个独立栏位"
+            },
+            "receipt_no": null,
+            "occurred_on": null,
+            "outcome": null,
+            "submission_kind": null,
+            "tax_kind": null,
+            "amount": null,
+            "amount_unit": null,
+            "identity_warning": "本地版本未记录税号，当前按人工核对的主体名称关联，税号档案仍待补充。"
+          },
+          "created_at": "2026-10-25T09:33:05.213566"
+        },
+        {
+          "revision": 6,
+          "payload": {
+            "taxpayer_name": "测试账本",
+            "taxpayer_id": null,
+            "period_start": "2026-07-01",
+            "period_end": "2026-09-30",
+            "note": "已查看原件并逐项核对",
+            "values": [],
+            "asset_quarters": [
+              {
+                "quarter": 1,
+                "opening_amount": "0.100000",
+                "closing_amount": "0.100000",
+                "unit": "万元",
+                "source": "虚构申报表第一季度资产栏"
+              },
+              {
+                "quarter": 2,
+                "opening_amount": "0.100000",
+                "closing_amount": "0.230000",
+                "unit": "万元",
+                "source": "虚构申报表第二季度资产栏"
+              },
+              {
+                "quarter": 3,
+                "opening_amount": "0.230000",
+                "closing_amount": "0.360034",
+                "unit": "万元",
+                "source": "虚构申报表第三季度资产栏"
+              }
+            ],
+            "tax_metrics": {
+              "accrual_cumulative": "20",
+              "prepaid_cumulative": "10.01",
+              "due_current": "30",
+              "paid_current": "0",
+              "unit": "元",
+              "source": "虚构税款原件四个独立栏位"
+            },
+            "receipt_no": null,
+            "occurred_on": null,
+            "outcome": null,
+            "submission_kind": null,
+            "tax_kind": null,
+            "amount": null,
+            "amount_unit": null,
+            "identity_warning": "本地版本未记录税号，当前按人工核对的主体名称关联，税号档案仍待补充。"
+          },
+          "created_at": "2026-10-25T09:33:05.881848"
+        }
+      ],
+      "extraction_status": "text_ready",
+      "extracted_text": "虚构累计少填第二季度收入100元\n利润表\n营业收入 1 240.00 240.00",
+      "candidates": [
+        {
+          "statement": "income_statement",
+          "line_no": 1,
+          "name": "营业收入",
+          "unit": null,
+          "values": {
+            "period_amount": "240.00",
+            "cumulative_amount": "240.00"
+          },
+          "source": "第1页第3行"
+        }
+      ],
+      "extraction_note": "仅提取文字和候选，金额、单位、主体、期间及外部结果须人工核对；不识别的表格可补录。"
+    },
+    {
+      "id": 2,
+      "version_id": 1,
+      "kind": "export_file",
+      "filename": "财务报表_版本1_2026-09-30.xls",
+      "sha256": "6b4ea36779652878c0c5e98b08f6eea291d5fced777b3cbd8dcb9a0100a667db",
+      "size": 13824,
+      "revision": 0,
+      "review": null,
+      "review_id": null,
+      "reviews": [],
+      "extraction_status": "verified_export",
+      "extracted_text": "",
+      "candidates": [],
+      "extraction_note": "文件已回读核对，尚未报送。",
+      "snapshot_sha256": "66e136b0b00eefe4cf141f91899e5b5cd08e4cd16931f02f9dd9e128304274a8",
+      "template_sha256": "26d889e63dcbbc79a6e57d3b78c0f63ab1b0cee0d72e479f619acfae486194fd"
+    },
+    {
+      "id": 3,
+      "version_id": 1,
+      "kind": "historical_report",
+      "filename": "虚构回传报表PDF.pdf",
+      "sha256": "a22d9bab2ee3979f01b0ad3d3980510b8f9a4b0b689132d6722a6e29886f234c",
+      "size": 1022,
+      "revision": 0,
+      "review": null,
+      "review_id": null,
+      "reviews": [],
+      "extraction_status": "text_ready",
+      "extracted_text": "虚构用户回传报表PDF\n所属期：2026年第三季度\n本期营业收入：240元\n累计营业收入：340元",
+      "candidates": [],
+      "extraction_note": "仅提取文字和候选，金额、单位、主体、期间及外部结果须人工核对；不识别的表格可补录。"
+    },
+    {
+      "id": 4,
+      "version_id": 1,
+      "kind": "user_declaration",
+      "filename": "用户报送声明.json",
+      "sha256": "652bf7863b094c790dfda3319c90c5eece26414518e2b89d6e7aa36265b81b6e",
+      "size": 130,
+      "revision": 0,
+      "review": null,
+      "review_id": null,
+      "reviews": [],
+      "declaration": {
+        "version_id": 1,
+        "submission_kind": "financial_report",
+        "submitted_on": "2026-10-23",
+        "note": "虚构用户表示报送，但无回执"
+      },
+      "extraction_status": "user_statement",
+      "extracted_text": "虚构用户表示报送，但无回执",
+      "candidates": [],
+      "extraction_note": "仅为用户声明，尚无成功回执证明。"
+    },
+    {
+      "id": 5,
+      "version_id": 1,
+      "kind": "submission_receipt",
+      "filename": "虚构首次失败回执.pdf",
+      "sha256": "826e2f13693adbc9fc157a19f557e916d93e86f2a7d72a2e248b01754a9c10d4",
+      "size": 888,
+      "revision": 1,
+      "review": {
+        "taxpayer_name": "测试账本",
+        "taxpayer_id": null,
+        "period_start": "2026-07-01",
+        "period_end": "2026-09-30",
+        "note": "已查看原件并逐项核对",
+        "values": [],
+        "asset_quarters": [],
+        "tax_metrics": null,
+        "receipt_no": "FICTIONAL-ACCEPTANCE-RECEIPT",
+        "occurred_on": "2026-10-23",
+        "outcome": "failure",
+        "submission_kind": "financial_report",
+        "tax_kind": null,
+        "amount": null,
+        "amount_unit": null,
+        "identity_warning": "本地版本未记录税号，当前按人工核对的主体名称关联，税号档案仍待补充。"
+      },
+      "review_id": 7,
+      "reviews": [
+        {
+          "revision": 1,
+          "payload": {
+            "taxpayer_name": "测试账本",
+            "taxpayer_id": null,
+            "period_start": "2026-07-01",
+            "period_end": "2026-09-30",
+            "note": "已查看原件并逐项核对",
+            "values": [],
+            "asset_quarters": [],
+            "tax_metrics": null,
+            "receipt_no": "FICTIONAL-ACCEPTANCE-RECEIPT",
+            "occurred_on": "2026-10-23",
+            "outcome": "failure",
+            "submission_kind": "financial_report",
+            "tax_kind": null,
+            "amount": null,
+            "amount_unit": null,
+            "identity_warning": "本地版本未记录税号，当前按人工核对的主体名称关联，税号档案仍待补充。"
+          },
+          "created_at": "2026-10-25T09:33:06.198745"
+        }
+      ],
+      "extraction_status": "text_ready",
+      "extracted_text": "虚构首次报送失败回执原件\n状态：失败",
+      "candidates": [],
+      "extraction_note": "仅提取文字和候选，金额、单位、主体、期间及外部结果须人工核对；不识别的表格可补录。"
+    },
+    {
+      "id": 6,
+      "version_id": 1,
+      "kind": "submission_receipt",
+      "filename": "虚构重试成功回执.pdf",
+      "sha256": "0b0edcbb24c09960e134d72c487f0549f0842b02b692c858a13f8475d24793e2",
+      "size": 880,
+      "revision": 1,
+      "review": {
+        "taxpayer_name": "测试账本",
+        "taxpayer_id": null,
+        "period_start": "2026-07-01",
+        "period_end": "2026-09-30",
+        "note": "已核对虚构重试成功回执",
+        "values": [],
+        "asset_quarters": [],
+        "tax_metrics": null,
+        "receipt_no": "FICTIONAL-ACCEPTANCE-RETRY-RECEIPT",
+        "occurred_on": "2026-10-24",
+        "outcome": "success",
+        "submission_kind": "financial_report",
+        "tax_kind": null,
+        "amount": null,
+        "amount_unit": null,
+        "identity_warning": "本地版本未记录税号，当前按人工核对的主体名称关联，税号档案仍待补充。"
+      },
+      "review_id": 8,
+      "reviews": [
+        {
+          "revision": 1,
+          "payload": {
+            "taxpayer_name": "测试账本",
+            "taxpayer_id": null,
+            "period_start": "2026-07-01",
+            "period_end": "2026-09-30",
+            "note": "已核对虚构重试成功回执",
+            "values": [],
+            "asset_quarters": [],
+            "tax_metrics": null,
+            "receipt_no": "FICTIONAL-ACCEPTANCE-RETRY-RECEIPT",
+            "occurred_on": "2026-10-24",
+            "outcome": "success",
+            "submission_kind": "financial_report",
+            "tax_kind": null,
+            "amount": null,
+            "amount_unit": null,
+            "identity_warning": "本地版本未记录税号，当前按人工核对的主体名称关联，税号档案仍待补充。"
+          },
+          "created_at": "2026-10-25T09:33:06.407402"
+        }
+      ],
+      "extraction_status": "text_ready",
+      "extracted_text": "虚构重试成功回执原件\n状态：成功",
+      "candidates": [],
+      "extraction_note": "仅提取文字和候选，金额、单位、主体、期间及外部结果须人工核对；不识别的表格可补录。"
+    },
+    {
+      "id": 7,
+      "version_id": 1,
+      "kind": "payment_receipt",
+      "filename": "虚构缴款原件.pdf",
+      "sha256": "71001707cbb88308ab73aae32295593aced21ab3ca710f597d1c346b54b98e72",
+      "size": 854,
+      "revision": 1,
+      "review": {
+        "taxpayer_name": "测试账本",
+        "taxpayer_id": null,
+        "period_start": "2026-07-01",
+        "period_end": "2026-09-30",
+        "note": "已查看原件并逐项核对",
+        "values": [],
+        "asset_quarters": [],
+        "tax_metrics": null,
+        "receipt_no": "FICTIONAL-ACCEPTANCE-PAYMENT",
+        "occurred_on": "2026-10-24",
+        "outcome": "success",
+        "submission_kind": null,
+        "tax_kind": "income_tax",
+        "amount": "30",
+        "amount_unit": "元",
+        "identity_warning": "本地版本未记录税号，当前按人工核对的主体名称关联，税号档案仍待补充。"
+      },
+      "review_id": 9,
+      "reviews": [
+        {
+          "revision": 1,
+          "payload": {
+            "taxpayer_name": "测试账本",
+            "taxpayer_id": null,
+            "period_start": "2026-07-01",
+            "period_end": "2026-09-30",
+            "note": "已查看原件并逐项核对",
+            "values": [],
+            "asset_quarters": [],
+            "tax_metrics": null,
+            "receipt_no": "FICTIONAL-ACCEPTANCE-PAYMENT",
+            "occurred_on": "2026-10-24",
+            "outcome": "success",
+            "submission_kind": null,
+            "tax_kind": "income_tax",
+            "amount": "30",
+            "amount_unit": "元",
+            "identity_warning": "本地版本未记录税号，当前按人工核对的主体名称关联，税号档案仍待补充。"
+          },
+          "created_at": "2026-10-25T09:33:06.598561"
+        }
+      ],
+      "extraction_status": "text_ready",
+      "extracted_text": "虚构实际缴款原件30元",
+      "candidates": [],
+      "extraction_note": "仅提取文字和候选，金额、单位、主体、期间及外部结果须人工核对；不识别的表格可补录。"
+    }
+  ],
+  "history_comparisons": [
+    {
+      "evidence_id": 1,
+      "revision": 6,
+      "rows": [],
+      "effect": "差异只用于核对原业务和历史口径，不自动改账或编造当期费用。"
+    }
+  ],
+  "metric_comparisons": [
+    {
+      "evidence_id": 1,
+      "revision": 6,
+      "assets": {
+        "rows": [
+          {
+            "quarter": 1,
+            "column": "opening_amount",
+            "external_amount": "1000.00",
+            "saved_amount": "1000.00",
+            "current_amount": "1000.00",
+            "difference": "0.00",
+            "source": "虚构申报表第一季度资产栏",
+            "unit": "万元"
+          },
+          {
+            "quarter": 1,
+            "column": "closing_amount",
+            "external_amount": "1000.00",
+            "saved_amount": "1000.00",
+            "current_amount": "1000.00",
+            "difference": "0.00",
+            "source": "虚构申报表第一季度资产栏",
+            "unit": "万元"
+          },
+          {
+            "quarter": 2,
+            "column": "opening_amount",
+            "external_amount": "1000.00",
+            "saved_amount": "1000.00",
+            "current_amount": "1000.00",
+            "difference": "0.00",
+            "source": "虚构申报表第二季度资产栏",
+            "unit": "万元"
+          },
+          {
+            "quarter": 2,
+            "column": "closing_amount",
+            "external_amount": "2300.00",
+            "saved_amount": "2300.00",
+            "current_amount": "2300.00",
+            "difference": "0.00",
+            "source": "虚构申报表第二季度资产栏",
+            "unit": "万元"
+          },
+          {
+            "quarter": 3,
+            "column": "opening_amount",
+            "external_amount": "2300.00",
+            "saved_amount": "2300.00",
+            "current_amount": "2300.00",
+            "difference": "0.00",
+            "source": "虚构申报表第三季度资产栏",
+            "unit": "万元"
+          },
+          {
+            "quarter": 3,
+            "column": "closing_amount",
+            "external_amount": "3600.34",
+            "saved_amount": "3600.34",
+            "current_amount": "3600.34",
+            "difference": "0.00",
+            "source": "虚构申报表第三季度资产栏",
+            "unit": "万元"
+          }
+        ],
+        "missing_quarters": [],
+        "external_average": "1866.72",
+        "note": "按所列季度首末金额作算术平均，仅用于数据核对；缺季度或版本底稿时不推定优惠资格。"
+      },
+      "taxes": [
+        {
+          "key": "accrual_cumulative",
+          "label": "所得税费用本年累计",
+          "saved_amount": "0.00",
+          "external_amount": "20.00",
+          "evidence_amount": null,
+          "difference": "20.00",
+          "status": "mismatch",
+          "basis": "版本利润表所得税费用累计",
+          "source": "虚构税款原件四个独立栏位"
+        },
+        {
+          "key": "prepaid_cumulative",
+          "label": "所得税本年累计预缴",
+          "saved_amount": null,
+          "external_amount": "10.01",
+          "evidence_amount": null,
+          "difference": null,
+          "status": "missing_basis",
+          "basis": "缺少按税款所属期归集的预缴或应补账务依据；不能用费用或应交税费余额替代",
+          "source": "虚构税款原件四个独立栏位"
+        },
+        {
+          "key": "due_current",
+          "label": "本期应补（退）所得税",
+          "saved_amount": null,
+          "external_amount": "30.00",
+          "evidence_amount": null,
+          "difference": null,
+          "status": "missing_basis",
+          "basis": "缺少按税款所属期归集的预缴或应补账务依据；不能用费用或应交税费余额替代",
+          "source": "虚构税款原件四个独立栏位"
+        },
+        {
+          "key": "paid_current",
+          "label": "本期实际缴款",
+          "saved_amount": null,
+          "external_amount": "0.00",
+          "evidence_amount": "30.00",
+          "difference": "-30.00",
+          "status": "mismatch",
+          "basis": "同版本、同属期、同税种已核对的缴款凭证",
+          "source": "虚构税款原件四个独立栏位"
+        }
+      ]
+    }
+  ],
+  "submission_status": "receipt_confirmed",
+  "income_tax_submission_status": "no_evidence",
+  "payment_status": "payment_proof_confirmed",
+  "confirmed_payments": [
+    {
+      "evidence_id": 7,
+      "tax_kind": "income_tax",
+      "receipt_no": "FICTIONAL-ACCEPTANCE-PAYMENT",
+      "paid_on": "2026-10-24",
+      "amount": "30.00"
+    }
+  ],
+  "confirmed_income_tax_paid": "30.00",
+  "payment_note": "仅列已人工核对的实际缴款凭证，不证明全部缴清，也不自动冲减账面税款。",
+  "external_status": "receipt_confirmed"
+}

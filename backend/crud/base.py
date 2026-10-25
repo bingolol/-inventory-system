@@ -11,7 +11,7 @@ from utils.sequencer import next_advance_no, next_invoice_no
 logger = logging.getLogger("inventory")
 
 
-def log_op(db, account_id, operation, entity_type, entity_id, detail="", operator="user"):
+def log_op(db, account_id, operation, entity_type, entity_id, detail="", operator="user", business_source=None):
     """写入操作日志（只 add+flush，由调用方统一 commit）"""
     log = models.OperationLog(
         account_id=account_id,
@@ -19,7 +19,8 @@ def log_op(db, account_id, operation, entity_type, entity_id, detail="", operato
         entity_type=entity_type,
         entity_id=entity_id,
         detail=detail,
-        operator=operator
+        operator=operator,
+        business_source=business_source,
     )
     db.add(log)
     db.flush()

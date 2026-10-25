@@ -1,0 +1,2023 @@
+[
+  {
+    "case": "A01",
+    "operation": "比较网页与助手身份，并以错误实例标识上传",
+    "expected": "错实例拒绝写入，助手与网页同一实例",
+    "actual": {
+      "wrong_status": 409,
+      "code": "INSTANCE_MISMATCH"
+    },
+    "result": "passed"
+  },
+  {
+    "case": "A03",
+    "operation": "上传10月票但未确认交付，读取三季度报表及事实缺口",
+    "expected": "实际日期待确认，不按开票日期直接归入三季度",
+    "actual": {
+      "missing_fields": [
+        "business_kind",
+        "purpose",
+        "actual_date",
+        "delivery_completed",
+        "amount_with_tax",
+        "tax_amount",
+        "settlement"
+      ],
+      "q3_inventory": 0
+    },
+    "result": "passed"
+  },
+  {
+    "case": "A03",
+    "operation": "保存不完整采购事实并预演",
+    "expected": "事实保存为草稿，预演失败明确保留，不能显示已入账",
+    "actual": {
+      "saved_facts": {
+        "business_kind": "purchase"
+      },
+      "preview": {
+        "intake_id": 1,
+        "revision": 1,
+        "facts": {
+          "business_kind": "purchase"
+        },
+        "history": [
+          {
+            "revision": 1,
+            "operator": "ai",
+            "confirmed_at": "2026-10-25T01:33:01.966507+00:00",
+            "changes": {
+              "business_kind": "purchase"
+            }
+          }
+        ],
+        "status": "failed",
+        "preview_token": null,
+        "preview": null,
+        "result": null,
+        "last_error": {
+          "code": "INTAKE_FACTS_INCOMPLETE",
+          "message": "业务事实尚未补全：用途、实际交付或服务日期、交付或服务是否完成、确认的含税金额、确认的税额、收付款方式、交易方、产品明细、进项税是否已经抵扣",
+          "action": "user_input",
+          "action_data": {},
+          "data": {
+            "fields": "用途、实际交付或服务日期、交付或服务是否完成、确认的含税金额、确认的税额、收付款方式、交易方、产品明细、进项税是否已经抵扣",
+            "missing_fields": [
+              "purpose",
+              "actual_date",
+              "delivery_completed",
+              "amount_with_tax",
+              "tax_amount",
+              "settlement",
+              "partner_id",
+              "items",
+              "input_tax_deducted"
+            ]
+          },
+          "ai_instruction": "STOP_RETRYING. 只询问返回的缺失事实，不得补零或猜测。"
+        },
+        "missing_fields": [
+          "purpose",
+          "actual_date",
+          "delivery_completed",
+          "amount_with_tax",
+          "tax_amount",
+          "settlement",
+          "partner_id",
+          "items",
+          "input_tax_deducted"
+        ],
+        "field_labels": {
+          "business_kind": "业务类型",
+          "purpose": "用途",
+          "actual_date": "实际交付或服务日期",
+          "delivery_completed": "交付或服务是否完成",
+          "partner_id": "交易方",
+          "amount_with_tax": "确认的含税金额",
+          "tax_amount": "确认的税额",
+          "input_tax_deducted": "进项税是否已经抵扣",
+          "input_tax_deduction_date": "实际抵扣日期",
+          "has_invoice": "是否取得发票",
+          "items": "产品明细",
+          "settlement": "收付款方式",
+          "settlement_date": "实际收付款日期",
+          "settlement_amount": "实际收付款金额",
+          "bank_account_id": "公司银行账户",
+          "advancer_name": "垫付人姓名",
+          "asset_code": "资产编号",
+          "asset_name": "资产名称",
+          "asset_start_date": "开始使用日期",
+          "useful_life": "使用年限（月）",
+          "salvage_rate": "预计净残值率",
+          "expense_category": "费用类别",
+          "functional_category": "费用归属",
+          "description": "业务说明"
+        }
+      },
+      "todo_status": "execution_failed"
+    },
+    "result": "passed"
+  },
+  {
+    "case": "A04",
+    "operation": "确认9月取得转售设备、10月交付客户前保留库存、个人垫付",
+    "expected": "库存商品1130元；供应商往来清偿，形成个人往来，不动公司资金",
+    "actual": {
+      "is_preview": false,
+      "business_date": "2026-09-28",
+      "invoice_date": "2026-10-02",
+      "inventory_changes": [
+        {
+          "product_id": 1,
+          "quantity": 1,
+          "value": "1130.00"
+        }
+      ],
+      "vouchers": [
+        {
+          "date": "2026-09-28",
+          "source_model": "purchase_order",
+          "lines": [
+            {
+              "account_code": "1405",
+              "debit": "1130.00",
+              "credit": "0.00"
+            },
+            {
+              "account_code": "2202",
+              "debit": "0.00",
+              "credit": "1130.00"
+            }
+          ],
+          "id": 2,
+          "name": "PURCHASE-2026-0001",
+          "source_id": 1
+        },
+        {
+          "date": "2026-09-28",
+          "source_model": "personal_advance",
+          "lines": [
+            {
+              "account_code": "2202",
+              "debit": "1130.00",
+              "credit": "0.00"
+            },
+            {
+              "account_code": "2241",
+              "debit": "0.00",
+              "credit": "1130.00"
+            }
+          ],
+          "id": 3,
+          "name": "GEN-2026-0002",
+          "source_id": 1
+        }
+      ],
+      "invoice_id": 1,
+      "business_type": "purchase_order",
+      "business_id": 1,
+      "personal_advance_id": 1
+    },
+    "result": "passed"
+  },
+  {
+    "case": "A05",
+    "operation": "确认旧材料保留以后维修，个人垫付",
+    "expected": "原材料226元，未耗用不转成本，保留垫付关联",
+    "actual": {
+      "is_preview": false,
+      "business_date": "2026-09-20",
+      "invoice_date": "2026-09-20",
+      "inventory_changes": [
+        {
+          "product_id": 2,
+          "quantity": 2,
+          "value": "226.00"
+        }
+      ],
+      "vouchers": [
+        {
+          "date": "2026-09-20",
+          "source_model": "purchase_order",
+          "lines": [
+            {
+              "account_code": "1403",
+              "debit": "226.00",
+              "credit": "0.00"
+            },
+            {
+              "account_code": "2202",
+              "debit": "0.00",
+              "credit": "226.00"
+            }
+          ],
+          "id": 4,
+          "name": "PURCHASE-2026-0002",
+          "source_id": 2
+        },
+        {
+          "date": "2026-09-20",
+          "source_model": "personal_advance",
+          "lines": [
+            {
+              "account_code": "2202",
+              "debit": "226.00",
+              "credit": "0.00"
+            },
+            {
+              "account_code": "2241",
+              "debit": "0.00",
+              "credit": "226.00"
+            }
+          ],
+          "id": 5,
+          "name": "GEN-2026-0003",
+          "source_id": 2
+        }
+      ],
+      "invoice_id": 2,
+      "business_type": "purchase_order",
+      "business_id": 2,
+      "personal_advance_id": 2
+    },
+    "result": "passed"
+  },
+  {
+    "case": "A06",
+    "operation": "8月服务9月17日收240，9月21日录入利息4.34",
+    "expected": "真实资金与日期落地，公司资金1244.34元",
+    "actual": {
+      "sale": {
+        "is_preview": false,
+        "business_date": "2026-08-20",
+        "invoice_date": "2026-08-20",
+        "inventory_changes": [],
+        "vouchers": [
+          {
+            "date": "2026-08-20",
+            "source_model": "sale_order",
+            "lines": [
+              {
+                "account_code": "1122",
+                "debit": "240.00",
+                "credit": "0.00"
+              },
+              {
+                "account_code": "6001",
+                "debit": "0.00",
+                "credit": "240.00"
+              },
+              {
+                "account_code": "222103",
+                "debit": "0.00",
+                "credit": "0.00"
+              }
+            ],
+            "id": 6,
+            "name": "SALE-2026-0001",
+            "source_id": 1
+          },
+          {
+            "date": "2026-09-17",
+            "source_model": "receipt",
+            "lines": [
+              {
+                "account_code": "1002",
+                "debit": "240.00",
+                "credit": "0.00"
+              },
+              {
+                "account_code": "1122",
+                "debit": "0.00",
+                "credit": "240.00"
+              }
+            ],
+            "id": 7,
+            "name": "BNK-2026-0001",
+            "source_id": 1
+          }
+        ],
+        "invoice_id": 3,
+        "business_type": "sale_order",
+        "business_id": 1,
+        "receipt_id": 1
+      },
+      "interest": {
+        "success": true,
+        "operation": "create",
+        "entity_type": "bank_entry",
+        "entity_id": 2,
+        "summary": "利息收入录入成功，金额 4.34",
+        "changes": {
+          "cash": {
+            "amount": "+4.34"
+          }
+        },
+        "ai_hint": "利息收入已录入，银行存款余额已更新。",
+        "data": {}
+      },
+      "bank_balance": "1244.34"
+    },
+    "result": "passed"
+  },
+  {
+    "case": "A02",
+    "operation": "再次上传三份已执行业务的同文件资料",
+    "expected": "均关联原收件，正式发票仍3张",
+    "actual": {
+      "duplicates": [
+        {
+          "filename": "虚构设备票.pdf",
+          "duplicate": true,
+          "linked_intake_id": 1
+        },
+        {
+          "filename": "虚构材料票.pdf",
+          "duplicate": true,
+          "linked_intake_id": 2
+        },
+        {
+          "filename": "虚构维修票.pdf",
+          "duplicate": true,
+          "linked_intake_id": 3
+        }
+      ],
+      "invoice_count": 3
+    },
+    "result": "passed"
+  },
+  {
+    "case": "A07",
+    "operation": "未勾选专票暂缓核对",
+    "expected": "未登记抵扣；暂缓持久保存且报表不变",
+    "actual": {
+      "task_key": "certification:1",
+      "status": "deferred"
+    },
+    "result": "passed"
+  },
+  {
+    "case": "A08",
+    "operation": "预检发现7—9月漏折旧，审阅后逐期计提并重复提交9月",
+    "expected": "只计提300，不重复，未漏提醒",
+    "actual": {
+      "missing_periods": [
+        "2026-07",
+        "2026-08",
+        "2026-09"
+      ],
+      "accumulated": 300
+    },
+    "result": "passed"
+  },
+  {
+    "case": "A09",
+    "operation": "独立虚构账本录入标明调整测试的1000元库存",
+    "expected": "提示疑似来源、预检不就绪并阻止模板导出；保留日志与凭证",
+    "actual": {
+      "precheck": {
+        "ready": false,
+        "issues": [
+          {
+            "code": "suspicious_source",
+            "item": "疑似测试库存来源",
+            "amount": "1000.00",
+            "sources": {
+              "log_id": 44,
+              "product_id": 4,
+              "detail": "库存盘点: 0->1（原因: 调整测试，仅隔离验收）",
+              "business_source": {
+                "model": "inventory_adjustment",
+                "status": "posted",
+                "id": 1792891983912,
+                "date": "2026-09-15"
+              }
+            },
+            "message": "库存调整原因含测试且仍有账面净额，请核对原始业务；定稿前保留来源和审计轨迹，不自动删除凭证"
+          }
+        ]
+      },
+      "template_preview": {
+        "ready": false,
+        "report": {
+          "account_id": 2,
+          "report_type": "quarterly",
+          "taxpayer_id": "",
+          "taxpayer_name": "虚构异常来源验收",
+          "period_start": "2026-07-01",
+          "period_end": "2026-09-30",
+          "periods": {
+            "period_start": "2026-07-01",
+            "period_end": "2026-09-30",
+            "year_start": "2026-01-01",
+            "year_end": "2026-12-31",
+            "prior_year_start": "2025-01-01",
+            "prior_year_end": "2025-12-31"
+          },
+          "balance_sheet": [
+            {
+              "line_no": 1,
+              "name": "货币资金",
+              "end_amount": 0.0,
+              "start_amount": 0.0,
+              "end_sources": [],
+              "start_sources": [],
+              "source": "正式科目及报表汇总",
+              "end_status": "known",
+              "start_status": "known"
+            },
+            {
+              "line_no": 2,
+              "name": "短期投资",
+              "end_amount": 0.0,
+              "start_amount": 0.0,
+              "end_sources": [],
+              "start_sources": [],
+              "source": "正式科目及报表汇总",
+              "end_status": "known",
+              "start_status": "known"
+            },
+            {
+              "line_no": 3,
+              "name": "应收票据",
+              "end_amount": 0.0,
+              "start_amount": 0.0,
+              "end_sources": [],
+              "start_sources": [],
+              "source": "正式科目及报表汇总",
+              "end_status": "known",
+              "start_status": "known"
+            },
+            {
+              "line_no": 4,
+              "name": "应收账款",
+              "end_amount": 0.0,
+              "start_amount": 0.0,
+              "end_sources": [],
+              "start_sources": [],
+              "source": "正式科目及报表汇总",
+              "end_status": "known",
+              "start_status": "known"
+            },
+            {
+              "line_no": 5,
+              "name": "预付账款",
+              "end_amount": 0.0,
+              "start_amount": 0.0,
+              "end_sources": [],
+              "start_sources": [],
+              "source": "正式科目及报表汇总",
+              "end_status": "known",
+              "start_status": "known"
+            },
+            {
+              "line_no": 6,
+              "name": "应收股利",
+              "end_amount": 0.0,
+              "start_amount": 0.0,
+              "end_sources": [],
+              "start_sources": [],
+              "source": "正式科目及报表汇总",
+              "end_status": "known",
+              "start_status": "known"
+            },
+            {
+              "line_no": 7,
+              "name": "应收利息",
+              "end_amount": 0.0,
+              "start_amount": 0.0,
+              "end_sources": [],
+              "start_sources": [],
+              "source": "正式科目及报表汇总",
+              "end_status": "known",
+              "start_status": "known"
+            },
+            {
+              "line_no": 8,
+              "name": "其他应收款",
+              "end_amount": 0.0,
+              "start_amount": 0.0,
+              "end_sources": [],
+              "start_sources": [],
+              "source": "正式科目及报表汇总",
+              "end_status": "known",
+              "start_status": "known"
+            },
+            {
+              "line_no": 9,
+              "name": "存货",
+              "end_amount": 1000.0,
+              "start_amount": 0.0,
+              "end_sources": [
+                {
+                  "aml_id": 26,
+                  "move_name": "GEN-2026-0001",
+                  "move_date": "2026-09-15",
+                  "source_model": "inventory_adjustment",
+                  "source_id": 1792891983912
+                }
+              ],
+              "start_sources": [],
+              "source": "正式科目及报表汇总",
+              "end_status": "known",
+              "start_status": "known"
+            },
+            {
+              "line_no": 10,
+              "name": "其中：原材料",
+              "end_amount": 0.0,
+              "start_amount": 0.0,
+              "end_sources": [],
+              "start_sources": [],
+              "source": "正式库存科目，排除未细分的历史期初",
+              "end_status": "known",
+              "start_status": "known"
+            },
+            {
+              "line_no": 11,
+              "name": "在产品",
+              "end_amount": 0.0,
+              "start_amount": 0.0,
+              "end_sources": [],
+              "start_sources": [],
+              "source": "正式库存科目，排除未细分的历史期初",
+              "end_status": "known",
+              "start_status": "known"
+            },
+            {
+              "line_no": 12,
+              "name": "库存商品",
+              "end_amount": 1000.0,
+              "start_amount": 0.0,
+              "end_sources": [
+                {
+                  "aml_id": 26,
+                  "move_name": "GEN-2026-0001",
+                  "move_date": "2026-09-15",
+                  "source_model": "inventory_adjustment",
+                  "source_id": 1792891983912
+                }
+              ],
+              "start_sources": [],
+              "source": "正式库存科目，排除未细分的历史期初",
+              "end_status": "known",
+              "start_status": "known"
+            },
+            {
+              "line_no": 13,
+              "name": "周转材料",
+              "end_amount": 0.0,
+              "start_amount": 0.0,
+              "end_sources": [],
+              "start_sources": [],
+              "source": "正式库存科目，排除未细分的历史期初",
+              "end_status": "known",
+              "start_status": "known"
+            },
+            {
+              "line_no": 14,
+              "name": "其他流动资产",
+              "end_amount": -1000.0,
+              "start_amount": 0.0,
+              "end_sources": [
+                {
+                  "aml_id": 27,
+                  "move_name": "GEN-2026-0001",
+                  "move_date": "2026-09-15",
+                  "source_model": "inventory_adjustment",
+                  "source_id": 1792891983912
+                }
+              ],
+              "start_sources": [],
+              "source": "正式科目及报表汇总",
+              "end_status": "known",
+              "start_status": "known"
+            },
+            {
+              "line_no": 15,
+              "name": "流动资产合计",
+              "end_amount": 0.0,
+              "start_amount": 0.0,
+              "end_sources": [
+                {
+                  "aml_id": 26,
+                  "move_name": "GEN-2026-0001",
+                  "move_date": "2026-09-15",
+                  "source_model": "inventory_adjustment",
+                  "source_id": 1792891983912
+                },
+                {
+                  "aml_id": 27,
+                  "move_name": "GEN-2026-0001",
+                  "move_date": "2026-09-15",
+                  "source_model": "inventory_adjustment",
+                  "source_id": 1792891983912
+                }
+              ],
+              "start_sources": [],
+              "source": "正式科目及报表汇总",
+              "end_status": "known",
+              "start_status": "known"
+            },
+            {
+              "line_no": 16,
+              "name": "长期债券投资",
+              "end_amount": 0.0,
+              "start_amount": 0.0,
+              "end_sources": [],
+              "start_sources": [],
+              "source": "正式科目及报表汇总",
+              "end_status": "known",
+              "start_status": "known"
+            },
+            {
+              "line_no": 17,
+              "name": "长期股权投资",
+              "end_amount": 0.0,
+              "start_amount": 0.0,
+              "end_sources": [],
+              "start_sources": [],
+              "source": "正式科目及报表汇总",
+              "end_status": "known",
+              "start_status": "known"
+            },
+            {
+              "line_no": 18,
+              "name": "固定资产原价",
+              "end_amount": 0.0,
+              "start_amount": 0.0,
+              "end_sources": [],
+              "start_sources": [],
+              "source": "正式科目及报表汇总",
+              "end_status": "known",
+              "start_status": "known"
+            },
+            {
+              "line_no": 19,
+              "name": "减：累计折旧",
+              "end_amount": 0.0,
+              "start_amount": 0.0,
+              "end_sources": [],
+              "start_sources": [],
+              "source": "正式科目及报表汇总",
+              "end_status": "known",
+              "start_status": "known"
+            },
+            {
+              "line_no": 20,
+              "name": "固定资产账面价值",
+              "end_amount": 0.0,
+              "start_amount": 0.0,
+              "end_sources": [],
+              "start_sources": [],
+              "source": "正式科目及报表汇总",
+              "end_status": "known",
+              "start_status": "known"
+            },
+            {
+              "line_no": 21,
+              "name": "在建工程",
+              "end_amount": 0.0,
+              "start_amount": 0.0,
+              "end_sources": [],
+              "start_sources": [],
+              "source": "正式科目及报表汇总",
+              "end_status": "known",
+              "start_status": "known"
+            },
+            {
+              "line_no": 22,
+              "name": "工程物资",
+              "end_amount": 0.0,
+              "start_amount": 0.0,
+              "end_sources": [],
+              "start_sources": [],
+              "source": "正式科目及报表汇总",
+              "end_status": "known",
+              "start_status": "known"
+            },
+            {
+              "line_no": 23,
+              "name": "固定资产清理",
+              "end_amount": 0.0,
+              "start_amount": 0.0,
+              "end_sources": [],
+              "start_sources": [],
+              "source": "正式科目及报表汇总",
+              "end_status": "known",
+              "start_status": "known"
+            },
+            {
+              "line_no": 24,
+              "name": "生产性生物资产",
+              "end_amount": 0.0,
+              "start_amount": 0.0,
+              "end_sources": [],
+              "start_sources": [],
+              "source": "正式科目及报表汇总",
+              "end_status": "known",
+              "start_status": "known"
+            },
+            {
+              "line_no": 25,
+              "name": "无形资产",
+              "end_amount": 0.0,
+              "start_amount": 0.0,
+              "end_sources": [],
+              "start_sources": [],
+              "source": "正式科目及报表汇总",
+              "end_status": "known",
+              "start_status": "known"
+            },
+            {
+              "line_no": 26,
+              "name": "开发支出",
+              "end_amount": 0.0,
+              "start_amount": 0.0,
+              "end_sources": [],
+              "start_sources": [],
+              "source": "正式科目及报表汇总",
+              "end_status": "known",
+              "start_status": "known"
+            },
+            {
+              "line_no": 27,
+              "name": "长期待摊费用",
+              "end_amount": 0.0,
+              "start_amount": 0.0,
+              "end_sources": [],
+              "start_sources": [],
+              "source": "正式科目及报表汇总",
+              "end_status": "known",
+              "start_status": "known"
+            },
+            {
+              "line_no": 28,
+              "name": "其他非流动资产",
+              "end_amount": 0.0,
+              "start_amount": 0.0,
+              "end_sources": [],
+              "start_sources": [],
+              "source": "正式科目及报表汇总",
+              "end_status": "known",
+              "start_status": "known"
+            },
+            {
+              "line_no": 29,
+              "name": "非流动资产合计",
+              "end_amount": 0.0,
+              "start_amount": 0.0,
+              "end_sources": [],
+              "start_sources": [],
+              "source": "正式科目及报表汇总",
+              "end_status": "known",
+              "start_status": "known"
+            },
+            {
+              "line_no": 30,
+              "name": "资产合计",
+              "end_amount": 0.0,
+              "start_amount": 0.0,
+              "end_sources": [
+                {
+                  "aml_id": 26,
+                  "move_name": "GEN-2026-0001",
+                  "move_date": "2026-09-15",
+                  "source_model": "inventory_adjustment",
+                  "source_id": 1792891983912
+                },
+                {
+                  "aml_id": 27,
+                  "move_name": "GEN-2026-0001",
+                  "move_date": "2026-09-15",
+                  "source_model": "inventory_adjustment",
+                  "source_id": 1792891983912
+                }
+              ],
+              "start_sources": [],
+              "source": "正式科目及报表汇总",
+              "end_status": "known",
+              "start_status": "known"
+            },
+            {
+              "line_no": 31,
+              "name": "短期借款",
+              "end_amount": 0.0,
+              "start_amount": 0.0,
+              "end_sources": [],
+              "start_sources": [],
+              "source": "正式科目及报表汇总",
+              "end_status": "known",
+              "start_status": "known"
+            },
+            {
+              "line_no": 32,
+              "name": "应付票据",
+              "end_amount": 0.0,
+              "start_amount": 0.0,
+              "end_sources": [],
+              "start_sources": [],
+              "source": "正式科目及报表汇总",
+              "end_status": "known",
+              "start_status": "known"
+            },
+            {
+              "line_no": 33,
+              "name": "应付账款",
+              "end_amount": 0.0,
+              "start_amount": 0.0,
+              "end_sources": [],
+              "start_sources": [],
+              "source": "正式科目及报表汇总",
+              "end_status": "known",
+              "start_status": "known"
+            },
+            {
+              "line_no": 34,
+              "name": "预收账款",
+              "end_amount": 0.0,
+              "start_amount": 0.0,
+              "end_sources": [],
+              "start_sources": [],
+              "source": "正式科目及报表汇总",
+              "end_status": "known",
+              "start_status": "known"
+            },
+            {
+              "line_no": 35,
+              "name": "应付职工薪酬",
+              "end_amount": 0.0,
+              "start_amount": 0.0,
+              "end_sources": [],
+              "start_sources": [],
+              "source": "正式科目及报表汇总",
+              "end_status": "known",
+              "start_status": "known"
+            },
+            {
+              "line_no": 36,
+              "name": "应交税费",
+              "end_amount": 0.0,
+              "start_amount": 0.0,
+              "end_sources": [],
+              "start_sources": [],
+              "source": "正式科目及报表汇总",
+              "end_status": "known",
+              "start_status": "known"
+            },
+            {
+              "line_no": 37,
+              "name": "应付利息",
+              "end_amount": 0.0,
+              "start_amount": 0.0,
+              "end_sources": [],
+              "start_sources": [],
+              "source": "正式科目及报表汇总",
+              "end_status": "known",
+              "start_status": "known"
+            },
+            {
+              "line_no": 38,
+              "name": "应付利润",
+              "end_amount": 0.0,
+              "start_amount": 0.0,
+              "end_sources": [],
+              "start_sources": [],
+              "source": "正式科目及报表汇总",
+              "end_status": "known",
+              "start_status": "known"
+            },
+            {
+              "line_no": 39,
+              "name": "其他应付款",
+              "end_amount": 0.0,
+              "start_amount": 0.0,
+              "end_sources": [],
+              "start_sources": [],
+              "source": "正式科目及报表汇总",
+              "end_status": "known",
+              "start_status": "known"
+            },
+            {
+              "line_no": 40,
+              "name": "其他流动负债",
+              "end_amount": 0.0,
+              "start_amount": 0.0,
+              "end_sources": [],
+              "start_sources": [],
+              "source": "正式科目及报表汇总",
+              "end_status": "known",
+              "start_status": "known"
+            },
+            {
+              "line_no": 41,
+              "name": "流动负债合计",
+              "end_amount": 0.0,
+              "start_amount": 0.0,
+              "end_sources": [],
+              "start_sources": [],
+              "source": "正式科目及报表汇总",
+              "end_status": "known",
+              "start_status": "known"
+            },
+            {
+              "line_no": 42,
+              "name": "长期借款",
+              "end_amount": 0.0,
+              "start_amount": 0.0,
+              "end_sources": [],
+              "start_sources": [],
+              "source": "正式科目及报表汇总",
+              "end_status": "known",
+              "start_status": "known"
+            },
+            {
+              "line_no": 43,
+              "name": "长期应付款",
+              "end_amount": 0.0,
+              "start_amount": 0.0,
+              "end_sources": [],
+              "start_sources": [],
+              "source": "正式科目及报表汇总",
+              "end_status": "known",
+              "start_status": "known"
+            },
+            {
+              "line_no": 44,
+              "name": "递延收益",
+              "end_amount": 0.0,
+              "start_amount": 0.0,
+              "end_sources": [],
+              "start_sources": [],
+              "source": "正式科目及报表汇总",
+              "end_status": "known",
+              "start_status": "known"
+            },
+            {
+              "line_no": 45,
+              "name": "其他非流动负债",
+              "end_amount": 0.0,
+              "start_amount": 0.0,
+              "end_sources": [],
+              "start_sources": [],
+              "source": "正式科目及报表汇总",
+              "end_status": "known",
+              "start_status": "known"
+            },
+            {
+              "line_no": 46,
+              "name": "非流动负债合计",
+              "end_amount": 0.0,
+              "start_amount": 0.0,
+              "end_sources": [],
+              "start_sources": [],
+              "source": "正式科目及报表汇总",
+              "end_status": "known",
+              "start_status": "known"
+            },
+            {
+              "line_no": 47,
+              "name": "负债合计",
+              "end_amount": 0.0,
+              "start_amount": 0.0,
+              "end_sources": [],
+              "start_sources": [],
+              "source": "正式科目及报表汇总",
+              "end_status": "known",
+              "start_status": "known"
+            },
+            {
+              "line_no": 48,
+              "name": "实收资本（或股本）",
+              "end_amount": 0.0,
+              "start_amount": 0.0,
+              "end_sources": [],
+              "start_sources": [],
+              "source": "正式科目及报表汇总",
+              "end_status": "known",
+              "start_status": "known"
+            },
+            {
+              "line_no": 49,
+              "name": "资本公积",
+              "end_amount": 0.0,
+              "start_amount": 0.0,
+              "end_sources": [],
+              "start_sources": [],
+              "source": "正式科目及报表汇总",
+              "end_status": "known",
+              "start_status": "known"
+            },
+            {
+              "line_no": 50,
+              "name": "盈余公积",
+              "end_amount": 0.0,
+              "start_amount": 0.0,
+              "end_sources": [],
+              "start_sources": [],
+              "source": "正式科目及报表汇总",
+              "end_status": "known",
+              "start_status": "known"
+            },
+            {
+              "line_no": 51,
+              "name": "未分配利润",
+              "end_amount": 0.0,
+              "start_amount": 0.0,
+              "end_sources": [],
+              "start_sources": [],
+              "source": "正式科目及报表汇总",
+              "end_status": "known",
+              "start_status": "known"
+            },
+            {
+              "line_no": 52,
+              "name": "所有者权益（或股东权益）合计",
+              "end_amount": 0.0,
+              "start_amount": 0.0,
+              "end_sources": [],
+              "start_sources": [],
+              "source": "正式科目及报表汇总",
+              "end_status": "known",
+              "start_status": "known"
+            },
+            {
+              "line_no": 53,
+              "name": "负债和所有者权益（或股东权益）总计",
+              "end_amount": 0.0,
+              "start_amount": 0.0,
+              "end_sources": [],
+              "start_sources": [],
+              "source": "正式科目及报表汇总",
+              "end_status": "known",
+              "start_status": "known"
+            }
+          ],
+          "income_statement": [
+            {
+              "line_no": 1,
+              "name": "一、营业收入",
+              "period_amount": 0.0,
+              "cumulative_amount": 0.0,
+              "prior_amount": 0.0,
+              "source": "正式损益凭证发生额，排除月结年结"
+            },
+            {
+              "line_no": 2,
+              "name": "减：营业成本",
+              "period_amount": 0.0,
+              "cumulative_amount": 0.0,
+              "prior_amount": 0.0,
+              "source": "正式损益凭证发生额，排除月结年结"
+            },
+            {
+              "line_no": 3,
+              "name": "税金及附加",
+              "period_amount": 0.0,
+              "cumulative_amount": 0.0,
+              "prior_amount": 0.0,
+              "source": "正式损益凭证发生额，排除月结年结"
+            },
+            {
+              "line_no": 4,
+              "name": "其中：消费税",
+              "period_amount": 0.0,
+              "cumulative_amount": 0.0,
+              "prior_amount": 0.0,
+              "source": "正式损益凭证发生额，排除月结年结"
+            },
+            {
+              "line_no": 5,
+              "name": "营业税",
+              "period_amount": 0.0,
+              "cumulative_amount": 0.0,
+              "prior_amount": 0.0,
+              "source": "正式损益凭证发生额，排除月结年结"
+            },
+            {
+              "line_no": 6,
+              "name": "城市维护建设税",
+              "period_amount": 0.0,
+              "cumulative_amount": 0.0,
+              "prior_amount": 0.0,
+              "source": "正式损益凭证发生额，排除月结年结"
+            },
+            {
+              "line_no": 7,
+              "name": "资源税",
+              "period_amount": 0.0,
+              "cumulative_amount": 0.0,
+              "prior_amount": 0.0,
+              "source": "正式损益凭证发生额，排除月结年结"
+            },
+            {
+              "line_no": 8,
+              "name": "土地增值税",
+              "period_amount": 0.0,
+              "cumulative_amount": 0.0,
+              "prior_amount": 0.0,
+              "source": "正式损益凭证发生额，排除月结年结"
+            },
+            {
+              "line_no": 9,
+              "name": "城镇土地使用税、房产税、车船税、印花税",
+              "period_amount": 0.0,
+              "cumulative_amount": 0.0,
+              "prior_amount": 0.0,
+              "source": "正式损益凭证发生额，排除月结年结"
+            },
+            {
+              "line_no": 10,
+              "name": "教育费附加、矿产资源补偿费、排污费",
+              "period_amount": 0.0,
+              "cumulative_amount": 0.0,
+              "prior_amount": 0.0,
+              "source": "正式损益凭证发生额，排除月结年结"
+            },
+            {
+              "line_no": 11,
+              "name": "销售费用",
+              "period_amount": 0.0,
+              "cumulative_amount": 0.0,
+              "prior_amount": 0.0,
+              "source": "正式损益凭证发生额，排除月结年结"
+            },
+            {
+              "line_no": 12,
+              "name": "其中：商品维修费",
+              "period_amount": 0.0,
+              "cumulative_amount": 0.0,
+              "prior_amount": 0.0,
+              "source": "正式损益凭证发生额，排除月结年结"
+            },
+            {
+              "line_no": 13,
+              "name": "广告费和业务宣传费",
+              "period_amount": 0.0,
+              "cumulative_amount": 0.0,
+              "prior_amount": 0.0,
+              "source": "正式损益凭证发生额，排除月结年结"
+            },
+            {
+              "line_no": 14,
+              "name": "管理费用",
+              "period_amount": 0.0,
+              "cumulative_amount": 0.0,
+              "prior_amount": 0.0,
+              "source": "正式损益凭证发生额，排除月结年结"
+            },
+            {
+              "line_no": 15,
+              "name": "其中：开办费",
+              "period_amount": 0.0,
+              "cumulative_amount": 0.0,
+              "prior_amount": 0.0,
+              "source": "正式损益凭证发生额，排除月结年结"
+            },
+            {
+              "line_no": 16,
+              "name": "业务招待费",
+              "period_amount": 0.0,
+              "cumulative_amount": 0.0,
+              "prior_amount": 0.0,
+              "source": "正式损益凭证发生额，排除月结年结"
+            },
+            {
+              "line_no": 17,
+              "name": "研究费用",
+              "period_amount": 0.0,
+              "cumulative_amount": 0.0,
+              "prior_amount": 0.0,
+              "source": "正式损益凭证发生额，排除月结年结"
+            },
+            {
+              "line_no": 18,
+              "name": "财务费用",
+              "period_amount": 0.0,
+              "cumulative_amount": 0.0,
+              "prior_amount": 0.0,
+              "source": "正式损益凭证发生额，排除月结年结"
+            },
+            {
+              "line_no": 19,
+              "name": "其中：利息费用（收入以“-”号填列）",
+              "period_amount": 0.0,
+              "cumulative_amount": 0.0,
+              "prior_amount": 0.0,
+              "source": "用户确认的银行业务6603分录，含冲红，收入以负号列示",
+              "period_move_ids": [],
+              "cumulative_move_ids": [],
+              "prior_move_ids": []
+            },
+            {
+              "line_no": 20,
+              "name": "加：投资收益（损失以“-”号填列）",
+              "period_amount": 0.0,
+              "cumulative_amount": 0.0,
+              "prior_amount": 0.0,
+              "source": "正式损益凭证发生额，排除月结年结"
+            },
+            {
+              "line_no": 21,
+              "name": "二、营业利润（亏损以“-”号填列）",
+              "period_amount": 0.0,
+              "cumulative_amount": 0.0,
+              "prior_amount": 0.0,
+              "source": "正式损益凭证发生额，排除月结年结"
+            },
+            {
+              "line_no": 22,
+              "name": "加：营业外收入",
+              "period_amount": 0.0,
+              "cumulative_amount": 0.0,
+              "prior_amount": 0.0,
+              "source": "正式损益凭证发生额，排除月结年结"
+            },
+            {
+              "line_no": 23,
+              "name": "其中：政府补助",
+              "period_amount": 0.0,
+              "cumulative_amount": 0.0,
+              "prior_amount": 0.0,
+              "source": "正式损益凭证发生额，排除月结年结"
+            },
+            {
+              "line_no": 24,
+              "name": "减：营业外支出",
+              "period_amount": 0.0,
+              "cumulative_amount": 0.0,
+              "prior_amount": 0.0,
+              "source": "正式损益凭证发生额，排除月结年结"
+            },
+            {
+              "line_no": 25,
+              "name": "其中：坏账损失",
+              "period_amount": 0.0,
+              "cumulative_amount": 0.0,
+              "prior_amount": 0.0,
+              "source": "正式损益凭证发生额，排除月结年结"
+            },
+            {
+              "line_no": 26,
+              "name": "无法收回的长期债券投资损失",
+              "period_amount": 0.0,
+              "cumulative_amount": 0.0,
+              "prior_amount": 0.0,
+              "source": "正式损益凭证发生额，排除月结年结"
+            },
+            {
+              "line_no": 27,
+              "name": "无法收回的长期股权投资损失",
+              "period_amount": 0.0,
+              "cumulative_amount": 0.0,
+              "prior_amount": 0.0,
+              "source": "正式损益凭证发生额，排除月结年结"
+            },
+            {
+              "line_no": 28,
+              "name": "自然灾害等不可抗力因素造成的损失",
+              "period_amount": 0.0,
+              "cumulative_amount": 0.0,
+              "prior_amount": 0.0,
+              "source": "正式损益凭证发生额，排除月结年结"
+            },
+            {
+              "line_no": 29,
+              "name": "税收滞纳金",
+              "period_amount": 0.0,
+              "cumulative_amount": 0.0,
+              "prior_amount": 0.0,
+              "source": "正式损益凭证发生额，排除月结年结"
+            },
+            {
+              "line_no": 30,
+              "name": "三、利润总额（亏损总额以“-”号填列）",
+              "period_amount": 0.0,
+              "cumulative_amount": 0.0,
+              "prior_amount": 0.0,
+              "source": "正式损益凭证发生额，排除月结年结"
+            },
+            {
+              "line_no": 31,
+              "name": "减：所得税费用",
+              "period_amount": 0.0,
+              "cumulative_amount": 0.0,
+              "prior_amount": 0.0,
+              "source": "正式损益凭证发生额，排除月结年结"
+            },
+            {
+              "line_no": 32,
+              "name": "四、净利润（净亏损以“-”号填列）",
+              "period_amount": 0.0,
+              "cumulative_amount": 0.0,
+              "prior_amount": 0.0,
+              "source": "正式损益凭证发生额，排除月结年结"
+            }
+          ],
+          "cash_flow_statement": [
+            {
+              "line_no": 1,
+              "name": "销售产成品、商品、提供劳务收到的现金",
+              "period_amount": 0.0,
+              "cumulative_amount": 0.0,
+              "prior_amount": 0.0,
+              "period_sources": [],
+              "cumulative_sources": []
+            },
+            {
+              "line_no": 2,
+              "name": "收到其他与经营活动有关的现金",
+              "period_amount": 0.0,
+              "cumulative_amount": 0.0,
+              "prior_amount": 0.0,
+              "period_sources": [],
+              "cumulative_sources": []
+            },
+            {
+              "line_no": 3,
+              "name": "购买原材料、商品、接受劳务支付的现金",
+              "period_amount": 0.0,
+              "cumulative_amount": 0.0,
+              "prior_amount": 0.0,
+              "period_sources": [],
+              "cumulative_sources": []
+            },
+            {
+              "line_no": 4,
+              "name": "支付的职工薪酬",
+              "period_amount": 0.0,
+              "cumulative_amount": 0.0,
+              "prior_amount": 0.0,
+              "period_sources": [],
+              "cumulative_sources": []
+            },
+            {
+              "line_no": 5,
+              "name": "支付的税费",
+              "period_amount": 0.0,
+              "cumulative_amount": 0.0,
+              "prior_amount": 0.0,
+              "period_sources": [],
+              "cumulative_sources": []
+            },
+            {
+              "line_no": 6,
+              "name": "支付其他与经营活动有关的现金",
+              "period_amount": 0.0,
+              "cumulative_amount": 0.0,
+              "prior_amount": 0.0,
+              "period_sources": [],
+              "cumulative_sources": []
+            },
+            {
+              "line_no": 7,
+              "name": "经营活动产生的现金流量净额",
+              "period_amount": 0.0,
+              "cumulative_amount": 0.0,
+              "prior_amount": 0.0,
+              "period_sources": [],
+              "cumulative_sources": []
+            },
+            {
+              "line_no": 8,
+              "name": "收回短期投资、长期债券投资和长期股权投资收到的现金",
+              "period_amount": 0.0,
+              "cumulative_amount": 0.0,
+              "prior_amount": 0.0,
+              "period_sources": [],
+              "cumulative_sources": []
+            },
+            {
+              "line_no": 9,
+              "name": "取得投资收益收到的现金",
+              "period_amount": 0.0,
+              "cumulative_amount": 0.0,
+              "prior_amount": 0.0,
+              "period_sources": [],
+              "cumulative_sources": []
+            },
+            {
+              "line_no": 10,
+              "name": "处置固定资产、无形资产和其他非流动资产收回的现金净额",
+              "period_amount": 0.0,
+              "cumulative_amount": 0.0,
+              "prior_amount": 0.0,
+              "period_sources": [],
+              "cumulative_sources": []
+            },
+            {
+              "line_no": 11,
+              "name": "短期投资、长期债券投资和长期股权投资支付的现金",
+              "period_amount": 0.0,
+              "cumulative_amount": 0.0,
+              "prior_amount": 0.0,
+              "period_sources": [],
+              "cumulative_sources": []
+            },
+            {
+              "line_no": 12,
+              "name": "购建固定资产、无形资产和其他非流动资产支付的现金",
+              "period_amount": 0.0,
+              "cumulative_amount": 0.0,
+              "prior_amount": 0.0,
+              "period_sources": [],
+              "cumulative_sources": []
+            },
+            {
+              "line_no": 13,
+              "name": "投资活动产生的现金流量净额",
+              "period_amount": 0.0,
+              "cumulative_amount": 0.0,
+              "prior_amount": 0.0,
+              "period_sources": [],
+              "cumulative_sources": []
+            },
+            {
+              "line_no": 14,
+              "name": "取得借款收到的现金",
+              "period_amount": 0.0,
+              "cumulative_amount": 0.0,
+              "prior_amount": 0.0,
+              "period_sources": [],
+              "cumulative_sources": []
+            },
+            {
+              "line_no": 15,
+              "name": "吸收投资者投资收到的现金",
+              "period_amount": 0.0,
+              "cumulative_amount": 0.0,
+              "prior_amount": 0.0,
+              "period_sources": [],
+              "cumulative_sources": []
+            },
+            {
+              "line_no": 16,
+              "name": "偿还借款本金支付的现金",
+              "period_amount": 0.0,
+              "cumulative_amount": 0.0,
+              "prior_amount": 0.0,
+              "period_sources": [],
+              "cumulative_sources": []
+            },
+            {
+              "line_no": 17,
+              "name": "偿还借款利息支付的现金",
+              "period_amount": 0.0,
+              "cumulative_amount": 0.0,
+              "prior_amount": 0.0,
+              "period_sources": [],
+              "cumulative_sources": []
+            },
+            {
+              "line_no": 18,
+              "name": "分配利润支付的现金",
+              "period_amount": 0.0,
+              "cumulative_amount": 0.0,
+              "prior_amount": 0.0,
+              "period_sources": [],
+              "cumulative_sources": []
+            },
+            {
+              "line_no": 19,
+              "name": "筹资活动产生的现金流量净额",
+              "period_amount": 0.0,
+              "cumulative_amount": 0.0,
+              "prior_amount": 0.0,
+              "period_sources": [],
+              "cumulative_sources": []
+            },
+            {
+              "line_no": 20,
+              "name": "四、现金净增加额",
+              "period_amount": 0.0,
+              "cumulative_amount": 0.0,
+              "prior_amount": 0.0,
+              "period_sources": [],
+              "cumulative_sources": []
+            },
+            {
+              "line_no": 21,
+              "name": "加：期初现金余额",
+              "period_amount": 0.0,
+              "cumulative_amount": 0.0,
+              "prior_amount": 0.0,
+              "period_sources": [],
+              "cumulative_sources": []
+            },
+            {
+              "line_no": 22,
+              "name": "五、期末现金余额",
+              "period_amount": 0.0,
+              "cumulative_amount": 0.0,
+              "prior_amount": 0.0,
+              "period_sources": [],
+              "cumulative_sources": []
+            }
+          ],
+          "precheck": {
+            "ready": false,
+            "issues": [
+              {
+                "code": "suspicious_source",
+                "item": "疑似测试库存来源",
+                "amount": "1000.00",
+                "sources": {
+                  "log_id": 44,
+                  "product_id": 4,
+                  "detail": "库存盘点: 0->1（原因: 调整测试，仅隔离验收）",
+                  "business_source": {
+                    "model": "inventory_adjustment",
+                    "status": "posted",
+                    "id": 1792891983912,
+                    "date": "2026-09-15"
+                  }
+                },
+                "message": "库存调整原因含测试且仍有账面净额，请核对原始业务；定稿前保留来源和审计轨迹，不自动删除凭证"
+              }
+            ]
+          },
+          "asset_quarters": [
+            {
+              "quarter": 1,
+              "period_start": "2026-01-01",
+              "period_end": "2026-03-31",
+              "opening_amount": null,
+              "closing_amount": null,
+              "source": "正式账簿季度首末资产合计；时点缺少已登记期初覆盖依据则保持未知"
+            },
+            {
+              "quarter": 2,
+              "period_start": "2026-04-01",
+              "period_end": "2026-06-30",
+              "opening_amount": null,
+              "closing_amount": null,
+              "source": "正式账簿季度首末资产合计；时点缺少已登记期初覆盖依据则保持未知"
+            },
+            {
+              "quarter": 3,
+              "period_start": "2026-07-01",
+              "period_end": "2026-09-30",
+              "opening_amount": null,
+              "closing_amount": null,
+              "source": "正式账簿季度首末资产合计；时点缺少已登记期初覆盖依据则保持未知"
+            }
+          ],
+          "prepared_fingerprint": "8672713393193b106b1d0eb68ee7edc8395ee4f8df3701f26b745cd81a533496"
+        },
+        "template": {
+          "filename": "虚构异常来源模板.xls",
+          "sha256": "26d889e63dcbbc79a6e57d3b78c0f63ab1b0cee0d72e479f619acfae486194fd",
+          "sheets": [
+            {
+              "sheet": "资产负债表",
+              "line_count": 53,
+              "columns": [
+                "end_amount",
+                "start_amount"
+              ]
+            },
+            {
+              "sheet": "利润表",
+              "line_count": 32,
+              "columns": [
+                "period_amount",
+                "cumulative_amount"
+              ]
+            },
+            {
+              "sheet": "现金流量表",
+              "line_count": 22,
+              "columns": [
+                "period_amount",
+                "cumulative_amount"
+              ]
+            }
+          ]
+        },
+        "fingerprint": "1c22149e1c1643bcb9097477c3efce9ec71f4b219b5e0f911ea8025b66d057d3"
+      },
+      "blocked_export_status": 422,
+      "blocked_export_code": "REPORT_NOT_READY",
+      "operation_log_retained": true
+    },
+    "result": "passed"
+  },
+  {
+    "case": "A10",
+    "operation": "报表累计含第二季度100；回读虚构只填本期240的历史表",
+    "expected": "累计340、本期240，导出前显示漏项100及来源",
+    "actual": {
+      "statement": "income_statement",
+      "line_no": 1,
+      "column": "cumulative_amount",
+      "amount": "240",
+      "unit": "元",
+      "source": "虚构历史累计收入栏",
+      "name": "一、营业收入",
+      "external_amount": "240.00",
+      "saved_amount": "340.00",
+      "current_amount": "340.00",
+      "difference": "-100.00",
+      "current_difference": "-100.00"
+    },
+    "result": "passed"
+  },
+  {
+    "case": "A11",
+    "operation": "分别输入费用20、预缴10.01、应补30与实际0",
+    "expected": "不以应补代费用，未知预缴账内依据保持未知，保留0.01差异",
+    "actual": {
+      "taxcheck": {
+        "period": "2026-09",
+        "period_start": "2026-09-01",
+        "period_end": "2026-09-30",
+        "checks": [
+          {
+            "key": "sales",
+            "name": "销售额",
+            "book": 240.0,
+            "declared": null,
+            "diff": null,
+            "book_exact": "240.00",
+            "declared_exact": null,
+            "diff_exact": null,
+            "passed": false,
+            "status": "no_data",
+            "reason": "缺失申报数据：未填写外部金额；确认金额后填写，确认无金额时填0",
+            "basis": "销项发票不含税金额合计；不等同于所有已交付业务的营业收入",
+            "period_start": "2026-07-01",
+            "period_end": "2026-09-30"
+          },
+          {
+            "key": "output_vat",
+            "name": "销项税额",
+            "book": 0.0,
+            "declared": null,
+            "diff": null,
+            "book_exact": "0.00",
+            "declared_exact": null,
+            "diff_exact": null,
+            "passed": false,
+            "status": "no_data",
+            "reason": "缺失申报数据：未填写外部金额；确认金额后填写，确认无金额时填0",
+            "basis": "销项发票票面税额合计",
+            "period_start": "2026-07-01",
+            "period_end": "2026-09-30"
+          },
+          {
+            "key": "input_vat",
+            "name": "进项税额",
+            "book": 0.0,
+            "declared": null,
+            "diff": null,
+            "book_exact": "0.00",
+            "declared_exact": null,
+            "diff_exact": null,
+            "passed": false,
+            "status": "no_data",
+            "reason": "缺失申报数据：未填写外部金额；确认金额后填写，确认无金额时填0",
+            "basis": "现有发票汇总口径：本属期开具、已认证的专票；仅一般纳税人计入，不代表跨期开票的全部可抵扣额",
+            "period_start": "2026-07-01",
+            "period_end": "2026-09-30"
+          },
+          {
+            "key": "unpaid_vat",
+            "name": "未交增值税",
+            "book": 0.0,
+            "declared": null,
+            "diff": null,
+            "book_exact": "0.00",
+            "declared_exact": null,
+            "diff_exact": null,
+            "passed": false,
+            "status": "no_data",
+            "reason": "缺失申报数据：未填写外部金额；确认金额后填写，确认无金额时填0",
+            "basis": "截至月末222107贷方余额；是累计余额，不直接等同于本期应补税额",
+            "period_start": "2026-09-01",
+            "period_end": "2026-09-30"
+          },
+          {
+            "key": "income_tax",
+            "name": "所得税费用",
+            "book": 0.0,
+            "declared": 0.01,
+            "diff": 0.01,
+            "book_exact": "0.00",
+            "declared_exact": "0.01",
+            "diff_exact": "0.01",
+            "passed": true,
+            "status": "ok",
+            "reason": "所列口径金额一致（差额不超过0.01元）",
+            "basis": "本月6801净借方发生额，排除损益结转；不是累计所得税、已预缴税额或本期应补税额",
+            "period_start": "2026-09-01",
+            "period_end": "2026-09-30"
+          },
+          {
+            "key": "vat_payable_l1",
+            "name": "附加税-计税依据(转出未交增值税)",
+            "book": 0.0,
+            "declared": null,
+            "diff": null,
+            "book_exact": "0.00",
+            "declared_exact": null,
+            "diff_exact": null,
+            "passed": false,
+            "status": "no_data",
+            "reason": "缺失申报数据：未填写外部金额；确认金额后填写，确认无金额时填0",
+            "basis": "本月222106借方发生额；按现有转出未交增值税口径核对",
+            "period_start": "2026-09-01",
+            "period_end": "2026-09-30"
+          },
+          {
+            "key": "surcharge",
+            "name": "附加税-金额(税金及附加)",
+            "book": 0.0,
+            "declared": null,
+            "diff": null,
+            "book_exact": "0.00",
+            "declared_exact": null,
+            "diff_exact": null,
+            "passed": false,
+            "status": "no_data",
+            "reason": "缺失申报数据：未填写外部金额；确认金额后填写，确认无金额时填0",
+            "basis": "本月6403净借方发生额，排除损益结转；包括该科目记录的税金及附加",
+            "period_start": "2026-09-01",
+            "period_end": "2026-09-30"
+          },
+          {
+            "key": "gross_profit",
+            "name": "利润总额",
+            "book": -95.66,
+            "declared": null,
+            "diff": null,
+            "book_exact": "-95.66",
+            "declared_exact": null,
+            "diff_exact": null,
+            "passed": false,
+            "status": "no_data",
+            "reason": "缺失申报数据：未填写外部金额；确认金额后填写，确认无金额时填0",
+            "basis": "本月利润表利润总额，不是本年累计金额",
+            "period_start": "2026-09-01",
+            "period_end": "2026-09-30"
+          }
+        ],
+        "all_passed": false,
+        "warnings": [
+          "销售额：缺失申报数据：未填写外部金额；确认金额后填写，确认无金额时填0",
+          "销项税额：缺失申报数据：未填写外部金额；确认金额后填写，确认无金额时填0",
+          "进项税额：缺失申报数据：未填写外部金额；确认金额后填写，确认无金额时填0",
+          "未交增值税：缺失申报数据：未填写外部金额；确认金额后填写，确认无金额时填0",
+          "附加税-计税依据(转出未交增值税)：缺失申报数据：未填写外部金额；确认金额后填写，确认无金额时填0",
+          "附加税-金额(税金及附加)：缺失申报数据：未填写外部金额；确认金额后填写，确认无金额时填0",
+          "利润总额：缺失申报数据：未填写外部金额；确认金额后填写，确认无金额时填0"
+        ]
+      },
+      "metrics": [
+        {
+          "key": "accrual_cumulative",
+          "label": "所得税费用本年累计",
+          "saved_amount": "0.00",
+          "external_amount": "20.00",
+          "evidence_amount": null,
+          "difference": "20.00",
+          "status": "mismatch",
+          "basis": "版本利润表所得税费用累计",
+          "source": "虚构税款原件四个独立栏位"
+        },
+        {
+          "key": "prepaid_cumulative",
+          "label": "所得税本年累计预缴",
+          "saved_amount": null,
+          "external_amount": "10.01",
+          "evidence_amount": null,
+          "difference": null,
+          "status": "missing_basis",
+          "basis": "缺少按税款所属期归集的预缴或应补账务依据；不能用费用或应交税费余额替代",
+          "source": "虚构税款原件四个独立栏位"
+        },
+        {
+          "key": "due_current",
+          "label": "本期应补（退）所得税",
+          "saved_amount": null,
+          "external_amount": "30.00",
+          "evidence_amount": null,
+          "difference": null,
+          "status": "missing_basis",
+          "basis": "缺少按税款所属期归集的预缴或应补账务依据；不能用费用或应交税费余额替代",
+          "source": "虚构税款原件四个独立栏位"
+        },
+        {
+          "key": "paid_current",
+          "label": "本期实际缴款",
+          "saved_amount": null,
+          "external_amount": "0.00",
+          "evidence_amount": null,
+          "difference": null,
+          "status": "missing_basis",
+          "basis": "同版本、同属期、同税种已核对的缴款凭证",
+          "source": "虚构税款原件四个独立栏位"
+        }
+      ]
+    },
+    "result": "passed"
+  },
+  {
+    "case": "A12",
+    "operation": "人工抄录虚构错误截图：原材料少0.60、期末填年初",
+    "expected": "逐行列给出差额；更正后重新核对",
+    "actual": [
+      {
+        "statement": "balance_sheet",
+        "line_no": 10,
+        "column": "end_amount",
+        "amount": "225.40",
+        "unit": "元",
+        "source": "虚构错误截图原材料行期末列",
+        "name": "其中：原材料",
+        "external_amount": "225.40",
+        "saved_amount": "226.00",
+        "current_amount": "226.00",
+        "difference": "-0.60",
+        "current_difference": "-0.60"
+      },
+      {
+        "statement": "balance_sheet",
+        "line_no": 1,
+        "column": "start_amount",
+        "amount": "1244.34",
+        "unit": "元",
+        "source": "虚构错误截图把期末填入年初",
+        "name": "货币资金",
+        "external_amount": "1244.34",
+        "saved_amount": "1000.00",
+        "current_amount": "1000.00",
+        "difference": "244.34",
+        "current_difference": "244.34"
+      }
+    ],
+    "result": "passed"
+  },
+  {
+    "case": "A12",
+    "operation": "保存人工更正版并再次回读历史版本",
+    "expected": "最新差额归零，先前错录版本及其0.60差额仍可追溯",
+    "actual": {
+      "corrected_rows": [
+        {
+          "statement": "balance_sheet",
+          "line_no": 10,
+          "column": "end_amount",
+          "amount": "226",
+          "unit": "元",
+          "source": "虚构更正版原材料行期末列",
+          "name": "其中：原材料",
+          "external_amount": "226.00",
+          "saved_amount": "226.00",
+          "current_amount": "226.00",
+          "difference": "0.00",
+          "current_difference": "0.00"
+        },
+        {
+          "statement": "balance_sheet",
+          "line_no": 1,
+          "column": "start_amount",
+          "amount": "1000",
+          "unit": "元",
+          "source": "虚构更正版年初资金栏",
+          "name": "货币资金",
+          "external_amount": "1000.00",
+          "saved_amount": "1000.00",
+          "current_amount": "1000.00",
+          "difference": "0.00",
+          "current_difference": "0.00"
+        }
+      ],
+      "review_revisions": [
+        1,
+        2,
+        3,
+        4
+      ],
+      "prior_error": [
+        {
+          "statement": "balance_sheet",
+          "line_no": 10,
+          "column": "end_amount",
+          "amount": "225.40",
+          "unit": "元",
+          "source": "虚构错误截图原材料行期末列"
+        },
+        {
+          "statement": "balance_sheet",
+          "line_no": 1,
+          "column": "start_amount",
+          "amount": "1244.34",
+          "unit": "元",
+          "source": "虚构错误截图把期末填入年初"
+        }
+      ]
+    },
+    "result": "passed"
+  },
+  {
+    "case": "A13",
+    "operation": "用独立手算值按万元录入前三季度各自期初期末资产",
+    "expected": "6格与已确认账簿逐格核对，不用系统返回值生成预期",
+    "actual": {
+      "expected_cells": {
+        "Q1.opening_amount": "1000.00",
+        "Q1.closing_amount": "1000.00",
+        "Q2.opening_amount": "1000.00",
+        "Q2.closing_amount": "2300.00",
+        "Q3.opening_amount": "2300.00",
+        "Q3.closing_amount": "3600.34"
+      },
+      "comparison": {
+        "rows": [
+          {
+            "quarter": 1,
+            "column": "opening_amount",
+            "external_amount": "1000.00",
+            "saved_amount": "1000.00",
+            "current_amount": "1000.00",
+            "difference": "0.00",
+            "source": "虚构申报表第一季度资产栏",
+            "unit": "万元"
+          },
+          {
+            "quarter": 1,
+            "column": "closing_amount",
+            "external_amount": "1000.00",
+            "saved_amount": "1000.00",
+            "current_amount": "1000.00",
+            "difference": "0.00",
+            "source": "虚构申报表第一季度资产栏",
+            "unit": "万元"
+          },
+          {
+            "quarter": 2,
+            "column": "opening_amount",
+            "external_amount": "1000.00",
+            "saved_amount": "1000.00",
+            "current_amount": "1000.00",
+            "difference": "0.00",
+            "source": "虚构申报表第二季度资产栏",
+            "unit": "万元"
+          },
+          {
+            "quarter": 2,
+            "column": "closing_amount",
+            "external_amount": "2300.00",
+            "saved_amount": "2300.00",
+            "current_amount": "2300.00",
+            "difference": "0.00",
+            "source": "虚构申报表第二季度资产栏",
+            "unit": "万元"
+          },
+          {
+            "quarter": 3,
+            "column": "opening_amount",
+            "external_amount": "2300.00",
+            "saved_amount": "2300.00",
+            "current_amount": "2300.00",
+            "difference": "0.00",
+            "source": "虚构申报表第三季度资产栏",
+            "unit": "万元"
+          },
+          {
+            "quarter": 3,
+            "column": "closing_amount",
+            "external_amount": "3600.34",
+            "saved_amount": "3600.34",
+            "current_amount": "3600.34",
+            "difference": "0.00",
+            "source": "虚构申报表第三季度资产栏",
+            "unit": "万元"
+          }
+        ],
+        "missing_quarters": [],
+        "external_average": "1866.72",
+        "note": "按所列季度首末金额作算术平均，仅用于数据核对；缺季度或版本底稿时不推定优惠资格。"
+      }
+    },
+    "result": "passed"
+  },
+  {
+    "case": "A14",
+    "operation": "回读实际xls、保存虚构回传报表PDF和有日期的报送声明",
+    "expected": "模板导出与回传PDF分开留存；无成功回执时仍显示待办，不认定已缴款",
+    "actual": {
+      "export_sha256": "6b4ea36779652878c0c5e98b08f6eea291d5fced777b3cbd8dcb9a0100a667db",
+      "exported_template_type": "xls",
+      "returned_pdf_evidence_id": 3,
+      "submission_status": "user_declared",
+      "first_receipt_status": "execution_failed",
+      "retry_receipt_status": "receipt_confirmed",
+      "failure_evidence_id": 5,
+      "retry_evidence_id": 6,
+      "confirmed_payment": "30.00",
+      "proof_changed_books": false
+    },
+    "result": "passed"
+  }
+]

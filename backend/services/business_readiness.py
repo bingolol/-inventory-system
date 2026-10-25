@@ -38,14 +38,31 @@ def business_precheck(db, account_id, as_of):
     logs = db.query(models.OperationLog).filter_by(account_id=account_id, entity_type='inventory', operation='adjust').filter(
         models.OperationLog.detail.contains('测试')).all()
     for log in logs:
-        # 检查同商品截至日仍有调整净额，已正式反向的零净额不重复阻断。
+        source = log.business_source
+        if source is not None and source.get('status') == 'no_ledger_movement':
+            continue
+        source_date = None
+        if source is not None and source.get('status') == 'posted' and source.get('date'):
+            try:
+                source_date = date.fromisoformat(source['date'])
+            except (TypeError, ValueError):
+                source_date = None
+        if source is not None and source_date is not None and source_date > as_of:
+            continue
+        if source is None or source_date is None or source.get('status') != 'posted' or not source.get('id'):
+            issues.append({'code': 'suspicious_source', 'item': '旧库存测试来源待核实', 'amount': None,
+                'sources': {'log_id': log.id, 'product_id': log.entity_id, 'detail': log.detail},
+                'message': '旧日志缺少具体调整编号和业务日期，请人工核对原始流水；不能用商品净额推断此来源已清除'})
+            continue
+        # 只合计该具体调整及对应反向流水，其他调整不能抵消它。
         amount = db.query(func.sum(case((models.StockMove.quantity_l1 >= 0, models.StockMove.total_cost_l2),
             else_=-models.StockMove.total_cost_l2))).filter(models.StockMove.account_id == account_id,
             models.StockMove.product_id == log.entity_id,
+            models.StockMove.source_id == source['id'],
             models.StockMove.source_type.in_(('inventory_adjustment', 'inventory_adjustment_reversal')),
             models.StockMove.move_date_l1 <= end_of_day(datetime.combine(as_of, datetime.min.time()))).scalar()
         if amount is not None and amount != 0:
             issues.append({'code': 'suspicious_source', 'item': '疑似测试库存来源', 'amount': str(amount.quantize(Q2)),
-                'sources': {'log_id': log.id, 'product_id': log.entity_id, 'detail': log.detail},
+                'sources': {'log_id': log.id, 'product_id': log.entity_id, 'detail': log.detail, 'business_source': source},
                 'message': '库存调整原因含测试且仍有账面净额，请核对原始业务；定稿前保留来源和审计轨迹，不自动删除凭证'})
     return issues

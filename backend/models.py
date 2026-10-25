@@ -373,6 +373,7 @@ class OperationLog(Base):
     entity_type = Column(String(50), nullable=False, comment="实体类型")
     entity_id = Column(Integer, nullable=False, comment="实体ID")
     detail = Column(Text, default="", comment="操作详情")
+    business_source = Column(JSON, nullable=True, comment="具体业务来源标识；旧日志未知时为空")
     operator = Column(String(20), nullable=False, default="user", comment="操作者: user / ai")
     created_at = Column(DateTime, default=datetime.now)
 
