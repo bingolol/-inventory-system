@@ -21,7 +21,7 @@
         <thead><tr><th>项目</th><th>数量</th><th>金额</th><th>税率</th><th>税额</th><th>来源</th></tr></thead>
         <tbody><tr v-for="(item, index) in result.items" :key="index">
           <td>{{ item.name }}</td><td>{{ item.quantity }}</td><td>{{ item.amount_without_tax }}</td>
-          <td>{{ Number(item.tax_rate) * 100 }}%</td><td>{{ item.tax_amount }}</td>
+          <td>{{ percentText(item.tax_rate) }}</td><td>{{ item.tax_amount }}</td>
           <td><details><summary>第{{ item.page }}页</summary><pre>{{ item.text }}</pre></details></td>
         </tr></tbody>
       </table>
@@ -43,9 +43,15 @@ const labels = {
   amount_with_tax: '价税合计', amount_without_tax: '不含税合计', tax_amount: '税额合计', tax_rate: '税率',
 }
 function fieldLabel(field) { return labels[field] || field }
+// 票面税率可能含 1.5% 等非整值；直接 *100 会带出 7.000000000000001 这类浮点尾巴
+function percentText(value) {
+  const num = Number(value)
+  if (value === null || value === undefined || Number.isNaN(num)) return '—'
+  return `${Number((num * 100).toFixed(4))}%`
+}
 function valueLabel(field, value) {
   if (field === 'invoice_type') return value === 'special' ? '专用发票' : '普通发票'
-  if (field === 'tax_rate') return `${Number(value) * 100}%`
+  if (field === 'tax_rate') return percentText(value)
   return value
 }
 </script>

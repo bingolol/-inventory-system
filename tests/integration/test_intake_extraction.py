@@ -148,3 +148,34 @@ class TestLocalExtraction:
         assert result['fields']['seller_name']['value'] == '虚构乙公司'
         assert 'buyer_name' not in result['fields']
         assert any('购买方名称' in text and '不同候选' in text for text in result['warnings'])
+
+
+class TestScrambledLayoutExtraction:
+    """全电发票式乱序文字流：标签先画、值后画、明细跨基线换行。"""
+
+    def test_scrambled_spans_are_rebuilt_into_visual_lines(self, client):
+        from tests.fixtures.invoice_text_pdf import make_scrambled_pdf
+        data = upload(client, make_scrambled_pdf())
+        assert data['status'] == 'pending'
+        extraction = data['extraction']
+        assert extraction['status'] == 'extracted', extraction['warnings']
+        fields = extraction['fields']
+        assert fields['invoice_no']['value'] == '99990000000000000099'
+        assert fields['issue_date']['value'] == '2026-10-25'
+        assert fields['buyer_name']['value'] == '虚构乱序买方有限公司'
+        assert fields['seller_name']['value'] == '虚构乱序卖方科技有限公司'
+        assert fields['buyer_tax_id']['value'] == 'TESTBUYER000000002'
+        assert fields['seller_tax_id']['value'] == 'TESTSELLER00000002'
+        assert fields['amount_without_tax']['value'] == '1000.00'
+        assert fields['tax_amount']['value'] == '60.00'
+        assert fields['amount_with_tax']['value'] == '1060.00'
+        assert fields['tax_rate']['value'] == '0.06'
+        items = extraction['items']
+        assert len(items) == 1, items
+        row = items[0]
+        assert row['name'] == '*测试服务*维修 除湿机调试 项目'
+        assert row['quantity'] == '2'
+        assert row['unit_price'] == '500.00'
+        assert row['amount_without_tax'] == '1000.00'
+        assert row['tax_rate'] == '0.06'
+        assert row['tax_amount'] == '60.00'
