@@ -541,7 +541,13 @@ def main():
             return
 
         # 等待就绪（日志驱动进度展示）
-        result, error_detail = _wait_backend(splash, backend_proc[0], timeout=45)
+        # _wait_backend 只捕获实例不匹配异常；健康请求中途断连等其余异常
+        # 若不兜底会杀死本线程，splash.run_mainloop() 将永远等不到 close()。
+        try:
+            result, error_detail = _wait_backend(splash, backend_proc[0], timeout=45)
+        except Exception as e:
+            _log(f"健康检查异常: {e}")
+            result, error_detail = ("error", f"健康检查异常：{e}")
 
         if result == "ok":
             splash.update_status("服务已就绪，正在打开窗口...", COLOR_SUCCESS)
@@ -568,6 +574,11 @@ def main():
     except InstanceMismatchError as error:
         ready = False
         result = ("error", str(error))
+    except Exception as e:
+        # 复检异常按启动失败处理并展示原因，不带着未就绪状态打开窗口
+        _log(f"启动后健康复检异常: {e}")
+        ready = False
+        result = ("error", f"健康复检异常：{e}")
 
     if ready:
         # 后端就绪 — 将进程引用提升到全局，窗口关闭后清理
