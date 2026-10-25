@@ -148,3 +148,21 @@ def test_template_preview_uses_same_calendar_validation_as_report_and_assistant(
         files={'template': ('模板.xls', build_template())}, headers=headers())
     assert response.status_code == 422, response.text[:100]
     assert response.json()['error']['code'] == 'REPORT_SELECTION_INVALID'
+
+
+def test_official_monthly_template_metadata_aliases_are_recognized(client):
+    """官方月季报模板用“所属期起/止”短标签，须与全称同样被识别并完成导出回读"""
+    from pathlib import Path
+    template_path = Path(__file__).resolve().parents[2] / 'docs' / '财务报表报送与信息采集（小企业会计准则）月季报.xls'
+    template = template_path.read_bytes()
+    form = {'report_type': 'monthly', 'date': '2026-10-31'}
+    preview = client.post('/api/export/cwbb-xqykjzz/preview', data=form,
+        files={'template': ('月季报.xls', template, 'application/vnd.ms-excel')}, headers=headers())
+    assert preview.status_code == 200, preview.text
+    data = preview.json()
+    assert data['fingerprint']
+    exported = client.post('/api/export/cwbb-xqykjzz', data={**form, 'expected_fingerprint': data['fingerprint']},
+        files={'template': ('月季报.xls', template, 'application/vnd.ms-excel')}, headers=headers())
+    assert exported.status_code == 200, exported.text
+    book = xlrd.open_workbook(file_contents=exported.content)
+    assert any('资产负债表' in name for name in book.sheet_names())

@@ -19,8 +19,11 @@ ALIASES = {
     'cumulative_amount': {'本年累计金额', '本年累计数', '本年金额'},
     'prior_amount': {'上年金额', '上年累计金额', '上年数'},
 }
+# 官方月季报模板的所属期标签是“所属期起/止”，自造模板常见全称“税款所属期起/止”，
+# 两种写法都识别为同一字段；同一字段出现两处才报错。
 METADATA = {'纳税人识别号': 'taxpayer_id', '纳税人名称': 'taxpayer_name',
-            '税款所属期起': 'period_start', '税款所属期止': 'period_end'}
+            '税款所属期起': 'period_start', '所属期起': 'period_start',
+            '税款所属期止': 'period_end', '所属期止': 'period_end'}
 
 
 def _normal(value):
