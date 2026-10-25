@@ -1,6 +1,6 @@
 <template>
   <el-container class="app-shell">
-    <aside class="side">
+    <aside class="side" :class="{ collapsed }">
       <div class="side-hd">
         <div class="side-nm">{{ collapsed ? '进' : '进销存' }}</div>
         <div class="side-nm-sub" v-if="!collapsed && currentAccount?.name">{{ currentAccount.name }}</div>
@@ -18,7 +18,7 @@
           <span class="sa-btn" title="删除" @click="openDeleteConfirm">−</span>
         </div>
       </div>
-      <nav class="side-nav" :class="{ collapsed }">
+      <nav class="side-nav">
         <template v-for="item in menuItems" :key="item.title">
           <div class="sg" v-if="item.children">
             <div class="sgt" v-if="!collapsed"><el-icon class="sgt-ic"><component :is="iconComp(item.icon)" /></el-icon>{{ item.title }}</div>

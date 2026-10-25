@@ -23,6 +23,11 @@ test('上传原件、补全票面并与助手共享事实后预演入账', async
   await expect(row).toBeVisible()
   await expect(row).toContainText('待补全')
 
+  // 侧栏徽标：上传后待整理数大于 0（事件通知 + 重新拉取 total）
+  const badge = page.locator('.si', { hasText: '资料收件箱' }).locator('.si-badge')
+  await expect(badge).toHaveText(/^\d+$/)
+  expect(Number(await badge.textContent())).toBeGreaterThan(0)
+
   await row.getByRole('button', { name: '补全' }).click()
   const dialog = page.locator('.el-dialog:visible')
   await expect(dialog).toBeVisible()
