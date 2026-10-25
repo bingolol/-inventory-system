@@ -61,4 +61,29 @@ test.describe('侧栏导航', () => {
     await page.locator('.side-toggle').click()
     await expect(page.locator('.side')).not.toHaveClass(/collapsed/)
   })
+
+  test('有待整理资料时徽标显示数字，折叠态显示圆点且提示带数量', async ({ page }) => {
+    await page.goto('/')
+    // 用接口直接造一条待整理资料（与收件箱页面上传等价的数据来源）
+    const token = await page.evaluate(() => localStorage.getItem('auth_access_token'))
+    const instanceId = await page.evaluate(() => JSON.parse(localStorage.getItem('inventory_connection_identity') || '{}').instance_id)
+    const accountId = await page.evaluate(() => localStorage.getItem('currentAccountId'))
+    const upload = await page.request.post('/api/intakes/upload', {
+      headers: { Authorization: `Bearer ${token}`, 'X-Instance-ID': instanceId, 'X-Account-ID': String(accountId), 'X-Operator': 'user' },
+      multipart: {
+        file: { name: '导航徽标样例.pdf', mimeType: 'application/pdf', buffer: Buffer.from('%PDF-1.4\n% nav badge fixture\n%%EOF\n') },
+      },
+    })
+    expect(upload.ok(), await upload.text()).toBe(true)
+
+    // 接口直传不经过前端事件通知，刷新页面触发徽标重新拉取
+    await page.reload()
+    const item = page.locator('.si', { hasText: '资料收件箱' })
+    await expect(item.locator('.si-badge')).toHaveText(/^\d+$/)
+    expect(Number(await item.locator('.si-badge').textContent())).toBeGreaterThan(0)
+
+    await page.locator('.side-toggle').click()
+    await expect(item.locator('.si-dot')).toBeVisible()
+    await expect(item).toHaveAttribute('title', /待整理 \d+ 份/)
+  })
 })
