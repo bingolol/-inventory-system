@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest'
-import { companyMenu, personalMenu, flattenMenuEntries } from '../../src/composables/useMenuConfig'
-import * as ElementPlusIcons from '@element-plus/icons-vue'
+import { companyMenu, personalMenu, flattenMenuEntries } from '../../src/composables/menuConfig'
+import { menuIcons } from '../../src/constants/menuIcons'
 
 // 菜单配置是侧栏与路由表的唯一来源，这里只测配置这份"外部契约"：
 // 路径、标题、图标、视图是否完整且互相一致，不测渲染与路由行为。
@@ -54,12 +54,19 @@ describe('菜单单一配置', () => {
     }
   })
 
-  it('菜单项与分组的图标名都是 Element Plus 图标库的真实图标', () => {
+  it('菜单项与分组的图标名都已接入渲染映射', () => {
     for (const entry of [...companyEntries, ...personalEntries]) {
-      expect(ElementPlusIcons[entry.icon], `${entry.path} 的图标 ${entry.icon} 不存在于图标库`).toBeTruthy()
+      expect(menuIcons[entry.icon], `${entry.path} 的图标 ${entry.icon} 未接入 constants/menuIcons.js 渲染映射`).toBeTruthy()
     }
     for (const group of companyMenu.filter(item => item.children)) {
-      expect(ElementPlusIcons[group.icon], `分组「${group.title}」的图标 ${group.icon} 不存在于图标库`).toBeTruthy()
+      expect(menuIcons[group.icon], `分组「${group.title}」的图标 ${group.icon} 未接入渲染映射`).toBeTruthy()
     }
   })
+
+  it('徽标声明唯一且落在资料收件箱入口', () => {
+    const badged = [...companyEntries, ...personalEntries].filter(e => e.badge)
+    expect(badged).toHaveLength(1)
+    expect(badged[0]).toMatchObject({ path: '/intake', badge: 'intake-pending' })
+  })
 })
+

@@ -21,18 +21,18 @@
       <nav class="side-nav">
         <template v-for="item in menuItems" :key="item.title">
           <div class="sg" v-if="item.children">
-            <div class="sgt" v-if="!collapsed"><el-icon class="sgt-ic"><component :is="iconComp(item.icon)" /></el-icon>{{ item.title }}</div>
+            <div class="sgt" v-if="!collapsed"><el-icon class="sgt-ic"><component :is="menuIcons[item.icon]" /></el-icon>{{ item.title }}</div>
             <div class="sg-sep" v-else></div>
             <a class="si" v-for="ch in item.children" :key="ch.path" :class="{ active: isActive(ch.path) }" :title="collapsedTitle(ch)" @click="handleMenuSelect(ch.path)">
-              <span class="si-ic"><el-icon><component :is="iconComp(ch.icon)" /></el-icon></span><span class="si-txt">{{ ch.title }}</span>
-              <span class="si-badge" v-if="!collapsed && badgeCount(ch.path)">{{ badgeCount(ch.path) }}</span>
-              <span class="si-dot" v-else-if="collapsed && badgeCount(ch.path)"></span>
+              <span class="si-ic"><el-icon><component :is="menuIcons[ch.icon]" /></el-icon></span><span class="si-txt">{{ ch.title }}</span>
+              <span class="si-badge" v-if="!collapsed && badgeCount(ch)">{{ badgeCount(ch) }}</span>
+              <span class="si-dot" v-else-if="collapsed && badgeCount(ch)"></span>
             </a>
           </div>
           <a v-else class="si" :class="{ active: isActive(item.path) }" :title="collapsedTitle(item)" @click="handleMenuSelect(item.path)">
-            <span class="si-ic"><el-icon><component :is="iconComp(item.icon)" /></el-icon></span><span class="si-txt">{{ item.title }}</span>
-            <span class="si-badge" v-if="!collapsed && badgeCount(item.path)">{{ badgeCount(item.path) }}</span>
-            <span class="si-dot" v-else-if="collapsed && badgeCount(item.path)"></span>
+            <span class="si-ic"><el-icon><component :is="menuIcons[item.icon]" /></el-icon></span><span class="si-txt">{{ item.title }}</span>
+            <span class="si-badge" v-if="!collapsed && badgeCount(item)">{{ badgeCount(item) }}</span>
+            <span class="si-dot" v-else-if="collapsed && badgeCount(item)"></span>
           </a>
         </template>
       </nav>
@@ -122,16 +122,17 @@ import accountsApi from '../api/accounts'
 import productsApi from '../api/products'
 import { useAccountStore } from '../stores/account'
 import { useAuthStore } from '../stores/auth'
-import { companyMenu, personalMenu } from '../composables/useMenuConfig'
+import { companyMenu, personalMenu, flattenMenuEntries } from '../composables/menuConfig'
 import { useAccountManagement } from '../composables/useAccountManagement'
+import { menuIcons } from '../constants/menuIcons'
+import { matchMenuPath } from '../utils/menuActive'
 import ConfirmDialog from './ConfirmDialog.vue'
 import TaxGuideReturn from './TaxGuideReturn.vue'
 import ConnectionStatus from './ConnectionStatus.vue'
 import { ArrowDown, Fold, Expand } from '@element-plus/icons-vue'
-import * as ElementPlusIcons from '@element-plus/icons-vue'
 import { ElMessage } from 'element-plus'
 import api from '../api/index'
-import intakeApi from '../api/intake'
+import intakeApi, { INTAKE_CHANGED_EVENT } from '../api/intake'
 import { handleError } from '../utils/errorHandler'
 
 const accountStore = useAccountStore()
@@ -189,8 +190,6 @@ function handleUserCommand(cmd) {
 const currentTitle = computed(() => route.meta.title ?? '仪表盘')
 const currentDesc = computed(() => route.meta.desc ?? '')
 
-const iconComp = (name) => ElementPlusIcons[name]
-
 // ── 侧栏折叠：状态记忆在本机 ──
 const COLLAPSE_KEY = 'sidebar-collapsed'
 const collapsed = ref(localStorage.getItem(COLLAPSE_KEY) === '1')
@@ -199,11 +198,11 @@ const toggleCollapsed = () => {
   localStorage.setItem(COLLAPSE_KEY, collapsed.value ? '1' : '0')
 }
 
-// 高亮前缀匹配：进入某入口的子页面时该入口保持点亮；根路径（仪表盘）只精确点亮
-const isActive = (path) => path === '/' ? route.path === '/' : route.path === path || route.path.startsWith(`${path}/`)
+// 高亮：全菜单里匹配当前路径的那一个（matchMenuPath 取最长候选，精确优先、互前缀入口不双亮）
+const activeMenuPath = computed(() => matchMenuPath(flattenMenuEntries(menuItems.value).map(e => e.path), route.path))
+const isActive = (path) => activeMenuPath.value === path
 
-// ── 资料收件箱待办徽标：待整理（pending）份数，接口失败静默隐藏 ──
-const INTAKE_BADGE_PATH = '/intake'
+// ── 徽标：入口的 badge 字段声明数据源，目前只有资料收件箱的待整理（pending）份数 ──
 const intakePending = ref(0)
 const refreshIntakeBadge = async () => {
   try {
@@ -213,10 +212,10 @@ const refreshIntakeBadge = async () => {
     intakePending.value = 0
   }
 }
-const badgeCount = (path) => path === INTAKE_BADGE_PATH ? intakePending.value : 0
+const badgeCount = (entry) => entry.badge === 'intake-pending' ? intakePending.value : 0
 const collapsedTitle = (entry) => {
   if (!collapsed.value) return null
-  const pending = badgeCount(entry.path)
+  const pending = badgeCount(entry)
   return pending > 0 ? `${entry.title}（待整理 ${pending} 份）` : entry.title
 }
 watch(() => route.path, refreshIntakeBadge)
@@ -257,11 +256,11 @@ let dateTimer
 onMounted(() => {
   updateDate(); loadAccounts(); dateTimer = setInterval(updateDate, 60000)
   refreshIntakeBadge()
-  window.addEventListener('intake-changed', refreshIntakeBadge)
+  window.addEventListener(INTAKE_CHANGED_EVENT, refreshIntakeBadge)
 })
 onUnmounted(() => {
   clearInterval(dateTimer)
-  window.removeEventListener('intake-changed', refreshIntakeBadge)
+  window.removeEventListener(INTAKE_CHANGED_EVENT, refreshIntakeBadge)
 })
 </script>
 

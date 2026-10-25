@@ -1,12 +1,12 @@
 import { createRouter, createWebHistory } from 'vue-router'
 import { useAuthStore } from '../stores/auth'
-import { companyMenu, personalMenu, flattenMenuEntries } from '../composables/useMenuConfig'
+import { companyMenu, personalMenu, flattenMenuEntries } from '../composables/menuConfig'
 
 const views = import.meta.glob('../views/*.vue')
 
 function viewComponent(view) {
   const load = views[`../views/${view}.vue`]
-  if (!load) throw new Error(`菜单配置引用了不存在的视图：${view}（请检查 useMenuConfig.js 的 view 字段）`)
+  if (!load) throw new Error(`菜单配置引用了不存在的视图：${view}（请检查 menuConfig.js 的 view 字段）`)
   return load
 }
 
@@ -14,15 +14,17 @@ const toRoute = (entry) => ({
   path: entry.path,
   name: entry.view,
   component: viewComponent(entry.view),
-  meta: { title: entry.routeTitle ?? entry.title, desc: entry.desc ?? '' },
+  meta: { title: entry.title, desc: entry.desc ?? '' },
 })
 
 // 两套账本共用部分页面（如操作日志、数据备份），按路径去重，公司账本定义优先
-const allMenuEntries = [...flattenMenuEntries(companyMenu), ...flattenMenuEntries(personalMenu)]
 const seenPaths = new Set()
-const menuRoutes = allMenuEntries
-  .filter(entry => !seenPaths.has(entry.path) && seenPaths.add(entry.path))
-  .map(toRoute)
+const menuRoutes = []
+for (const entry of [...flattenMenuEntries(companyMenu), ...flattenMenuEntries(personalMenu)]) {
+  if (seenPaths.has(entry.path)) continue
+  seenPaths.add(entry.path)
+  menuRoutes.push(toRoute(entry))
+}
 
 const routes = [
   { path: '/login', name: 'Login', component: () => import('../views/Login.vue'), meta: { title: '登录' } },

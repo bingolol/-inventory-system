@@ -1,7 +1,8 @@
 import api from './index'
 
 // 资料变动后广播事件，侧栏徽标据此刷新待整理数量（收件箱页面之外也能及时更新）
-const notifyIntakeChanged = () => window.dispatchEvent(new CustomEvent('intake-changed'))
+export const INTAKE_CHANGED_EVENT = 'intake-changed'
+const notifyIntakeChanged = () => window.dispatchEvent(new CustomEvent(INTAKE_CHANGED_EVENT))
 const withNotify = (promise) => promise.then((value) => { notifyIntakeChanged(); return value })
 
 export const listIntakes = (params) => api.get('/intakes', { params })

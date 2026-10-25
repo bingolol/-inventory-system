@@ -1,17 +1,11 @@
 import { test, expect } from '@playwright/test'
+import { companyMenu, flattenMenuEntries } from '../../src/composables/menuConfig'
 
-// 侧栏导航遍历：菜单结构、页内标题统一、高亮、折叠与图标。
-// 菜单单一来源是 useMenuConfig.js，这里按定案结构（bigboss 2026-10-25）做浏览器层验收。
-const COMPANY_MENU = [
-  { title: '仪表盘' },
-  { group: '业务处理', items: ['资料收件箱', '发票录入', '销售开单', '采购入库', '资金流水'] },
-  { group: '报表与税务', items: ['资产负债表/利润表', '现金流量表', '期末税务'] },
-  { group: '财务核算', items: ['财务总览', '费用管理', '固定资产', '银行账户', '银行对账', '往来管理', '会计账簿', '会计规则指引'] },
-  { group: '基础数据', items: ['伙伴管理', '库存商品'] },
-  { group: '系统管理', items: ['操作日志', '数据备份'] },
-]
-const ALL_TITLES = COMPANY_MENU.flatMap(m => m.items ?? [m.title])
-const GROUP_TITLES = COMPANY_MENU.filter(m => m.group).map(m => m.group)
+// 侧栏导航遍历：验收浏览器渲染层与菜单单一来源（menuConfig.js）一致。
+// 结构定案本身由 menuConfig.test.js 锁定，这里不再手工抄写菜单清单。
+const GROUP_TITLES = companyMenu.filter(item => item.children).map(g => g.title)
+const ALL_TITLES = companyMenu.flatMap(m => (m.children ?? [m]).map(e => e.title))
+const INTAKE_TITLE = flattenMenuEntries(companyMenu).find(e => e.badge)?.title
 
 test.describe('侧栏导航', () => {
   test('公司账本菜单按定案分组与顺序展示', async ({ page }) => {
@@ -78,7 +72,7 @@ test.describe('侧栏导航', () => {
 
     // 接口直传不经过前端事件通知，刷新页面触发徽标重新拉取
     await page.reload()
-    const item = page.locator('.si', { hasText: '资料收件箱' })
+    const item = page.locator('.si', { hasText: INTAKE_TITLE })
     await expect(item.locator('.si-badge')).toHaveText(/^\d+$/)
     expect(Number(await item.locator('.si-badge').textContent())).toBeGreaterThan(0)
 
