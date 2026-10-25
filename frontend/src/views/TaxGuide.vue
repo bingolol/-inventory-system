@@ -122,7 +122,8 @@ watch([() => accountStore.currentAccountId, canRead, period, selected, refreshKe
   try {
     const result = await loadTaxGuideContext(selected.value, period.value)
     if (!stale) context.value = result
-  } catch {
+  } catch (error) {
+    console.error('办税引导上下文读取失败', error)
     if (!stale) loadError.value = '账本数据读取失败或尚不完整；请重新读取，或到原业务页面检查。此时不能判定为零或已核对通过。'
   } finally {
     if (!stale) loading.value = false

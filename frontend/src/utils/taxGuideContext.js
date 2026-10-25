@@ -1,5 +1,5 @@
 import api from '../api/index'
-import { formatMoney } from './format'
+import { formatDate, formatMoney } from './format'
 
 export const validGuidePeriod = value => typeof value === 'string' && /^\d{4}-(0[1-9]|1[0-2])$/.test(value) && Number(value.slice(0, 4)) >= 1900
 export const guideTopics = ['input', 'vat', 'income', 'salary']
@@ -71,7 +71,7 @@ export async function loadTaxGuideContext(topic, period) {
       ],
       next: paid.length ? '先用下列工资付款核对工资表、发放凭据及代扣个税，再进入自然人电子税务局申报。' : '本月没有工资类型付款记录；先核实是否尚未录入、实际没有发放，或登记在其他付款类型中。',
       note: '费用日期与付款日期可能不同，二者不能直接判定差错。这些记录不能代替员工工资表；个税所属期、人员与扣除资料仍需核实。',
-      records: paid.slice(0, 5).map(row => ({ id: row.id, title: `${String(row.payment_date).slice(0, 10)} · 付款编号 ${row.id}`, detail: `实付 ${amount(row.amount)} · 代扣 ${amount(row.withholding_tax_amount)}` })),
+      records: paid.slice(0, 5).map(row => ({ id: row.id, title: `${formatDate(row.payment_date)} · 付款编号 ${row.id}`, detail: `实付 ${amount(row.amount)} · 代扣 ${amount(row.withholding_tax_amount)}` })),
       recordLabel: '工资付款记录（最多显示5笔，含冲红）',
     }
   }
