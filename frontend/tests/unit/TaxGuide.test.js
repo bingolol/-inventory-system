@@ -48,8 +48,7 @@ describe('办税引导', () => {
     await flushPromises()
     await wrapper.findAll('a').find(a => a.text().includes('打开税务报表')).trigger('click')
     await router.isReady()
-    await new Promise(resolve => setTimeout(resolve, 0))
-    expect(router.currentRoute.value.query.tab).toBe('tax')
+    await vi.waitFor(() => expect(router.currentRoute.value.query.tab).toBe('tax'))
     wrapper.unmount()
   })
 

@@ -56,6 +56,8 @@ ALLOWED_ENGINE_FILES = {
     "test_security.py",
 }
 
+ALLOWED_FRONTEND_FILES = {}
+
 
 def _attr_chain(node):
     parts = []
@@ -184,6 +186,8 @@ def scan_python_tree(directory: Path) -> list[str]:
 
 def scan_frontend_source(filename: str, source: str) -> list[str]:
     """前端扫描扩展点；ticket #45 启用对真实目录的扫描。"""
+    if filename in ALLOWED_FRONTEND_FILES:
+        return []
     problems = []
     if re.search(r"\.only\(", source):
         problems.append(f"{filename}: 禁止 .only")
@@ -338,3 +342,15 @@ def test_frontend_scanner_catches_common_violations():
     source = "it.only('x', () => {}); setTimeout(() => {}, 0); it.skip('y', () => {})"
     problems = scan_frontend_source("Sample.test.js", source)
     assert len(problems) == 3
+
+
+def test_frontend_unit_tests_follow_spec():
+    problems = []
+    for path in sorted(FRONTEND_UNIT_DIR.glob("*.test.js")):
+        problems.extend(scan_frontend_source(path.name, path.read_text(encoding="utf-8")))
+    assert not problems, "前端单元测试违规：\n" + "\n".join(problems)
+
+
+def test_frontend_allowlist_can_exempt_file(monkeypatch):
+    monkeypatch.setitem(ALLOWED_FRONTEND_FILES, "Legacy.test.js", "历史测试待迁移")
+    assert scan_frontend_source("Legacy.test.js", "setTimeout(() => {}, 0)") == []

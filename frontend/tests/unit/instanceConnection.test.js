@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it } from 'vitest'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { createPinia, setActivePinia } from 'pinia'
 import axios from 'axios'
 import api, { _resetIdentityCacheForTests } from '../../src/api/index'
@@ -78,7 +78,7 @@ describe('软件连接与账本选择', () => {
       return { status: 200, config, headers: {}, data: { status: 'ok', identity } }
     }
     const saving = api.post('/products', { name: '甲账本商品' })
-    await new Promise(resolve => setTimeout(resolve, 0))
+    await vi.waitFor(() => expect(requests.some(request => request.method === 'post')).toBe(true))
     store.setCurrentAccount(22)
     release()
 

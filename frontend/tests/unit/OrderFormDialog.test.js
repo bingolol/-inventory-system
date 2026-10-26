@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach } from 'vitest'
-import { shallowMount } from '@vue/test-utils'
+import { mount } from '@vue/test-utils'
 import { setActivePinia, createPinia } from 'pinia'
 import OrderFormDialog from '../../src/components/OrderFormDialog.vue'
 
@@ -7,94 +7,145 @@ beforeEach(() => {
   setActivePinia(createPinia())
 })
 
+const baseForm = {
+  supplier_id: null,
+  customer_name: '',
+  items: [],
+  tax_rate: 0.03,
+  has_invoice: false,
+  payment_method: 'company',
+  payment_status: 'unpaid',
+  business_date: '2026-01-15',
+  notes: ''
+}
+
+const stubs = {
+  'el-dialog': {
+    name: 'DialogStub',
+    props: ['modelValue', 'title'],
+    emits: ['update:modelValue'],
+    template: '<div><h3 class="dialog-title">{{ title }}</h3><slot /><slot name="footer" /></div>'
+  },
+  'el-form': { template: '<form><slot /></form>' },
+  'el-form-item': {
+    name: 'FormItemStub',
+    props: ['label'],
+    template: '<div class="form-item"><span class="form-label">{{ label }}</span><slot /></div>'
+  },
+  'el-select': {
+    name: 'SelectStub',
+    props: ['modelValue', 'placeholder'],
+    emits: ['update:modelValue', 'change'],
+    template: '<div class="select-stub" :data-placeholder="placeholder"><slot /></div>'
+  },
+  'el-option': true,
+  'el-switch': true,
+  'el-input': true,
+  'el-button': { emits: ['click'], template: '<button @click="$emit(\'click\')"><slot /></button>' },
+  'el-icon': { template: '<span><slot /></span>' },
+  'el-alert': { template: '<div><slot /></div>' },
+  'el-date-picker': true,
+  'el-input-number': true,
+  ImageUpload: true,
+  OrderItemEditor: true,
+  Warning: true
+}
+
 function createWrapper(props = {}) {
-  return shallowMount(OrderFormDialog, {
+  return mount(OrderFormDialog, {
     props: {
       visible: true,
       isEdit: false,
-      form: { supplier_id: null, customer_name: '', items: [], tax_rate: 0.03, has_invoice: false, payment_method: 'company', payment_status: 'unpaid', notes: '' },
+      form: { ...baseForm },
       products: [],
       partners: [],
       orderTotal: 0,
       onProductChange: () => {},
+      titleName: '采购',
+      partnerLabel: '供应商',
+      partnerMode: 'select',
+      showDate: false,
+      showTaxRate: false,
+      showPaymentMethod: false,
+      hidePaymentStatus: true,
       ...props
     },
-    global: {
-      stubs: {
-        'el-dialog': { template: '<div><slot /><slot name="footer" /></div>' },
-        'el-form': true,
-        'el-form-item': true,
-        'el-select': true,
-        'el-option': true,
-        'el-switch': true,
-        'el-input': true,
-        'el-button': { template: '<button @click="$emit(\'click\')"><slot /></button>' },
-        'el-icon': true,
-        'el-alert': true,
-        'el-date-picker': true,
-        'el-input-number': true,
-        ImageUpload: true,
-        OrderItemEditor: true,
-        Warning: true
-      }
-    }
+    global: { stubs }
   })
 }
 
 describe('OrderFormDialog', () => {
-  it('renders "新建采购单" title for purchase + !isEdit', () => {
+  it('renders 新建采购单 for purchase + !isEdit', () => {
     const wrapper = createWrapper({ titleName: '采购' })
-    expect(wrapper.props().titleName).toBe('采购')
+    expect(wrapper.get('.dialog-title').text()).toBe('新建采购单')
   })
 
-  it('renders "新建销售单" title for sale + !isEdit', () => {
+  it('renders 新建销售单 for sale + !isEdit', () => {
     const wrapper = createWrapper({ titleName: '销售' })
-    expect(wrapper.props().titleName).toBe('销售')
+    expect(wrapper.get('.dialog-title').text()).toBe('新建销售单')
   })
 
-  it('renders "编辑采购单" title for purchase + isEdit', () => {
+  it('renders 编辑采购单 for purchase + isEdit', () => {
     const wrapper = createWrapper({ titleName: '采购', isEdit: true })
-    expect(wrapper.props().titleName).toBe('采购')
-    expect(wrapper.props().isEdit).toBe(true)
+    expect(wrapper.get('.dialog-title').text()).toBe('编辑采购单')
   })
 
-  it('passes partnerMode=createable for customer (sale)', () => {
-    const wrapper = createWrapper({ partnerMode: 'createable' })
-    expect(wrapper.props().partnerMode).toBe('createable')
+  it('uses select mode placeholder for supplier', () => {
+    const wrapper = createWrapper({ partnerMode: 'select', partnerLabel: '供应商' })
+    expect(wrapper.get('.select-stub').attributes('data-placeholder')).toBe('选择供应商')
   })
 
-  it('passes partnerMode=select for supplier (purchase)', () => {
-    const wrapper = createWrapper({ partnerMode: 'select' })
-    expect(wrapper.props().partnerMode).toBe('select')
+  it('uses createable mode placeholder for customer', () => {
+    const wrapper = createWrapper({ partnerMode: 'createable', partnerLabel: '客户' })
+    expect(wrapper.get('.select-stub').attributes('data-placeholder')).toBe('选择或输入客户名(可空=散客)')
   })
 
-  it('shows date field when showDate=true', () => {
+  it('shows date field when showDate=true and not editing', () => {
     const wrapper = createWrapper({ showDate: true })
-    expect(wrapper.props().showDate).toBe(true)
+    expect(wrapper.text()).toContain('日期')
   })
 
   it('hides date field when showDate=false', () => {
     const wrapper = createWrapper({ showDate: false })
-    expect(wrapper.props().showDate).toBe(false)
+    expect(wrapper.text()).not.toContain('日期')
+  })
+
+  it('hides date field when editing even if showDate=true', () => {
+    const wrapper = createWrapper({ showDate: true, isEdit: true })
+    expect(wrapper.text()).not.toContain('日期')
   })
 
   it('shows payment method when showPaymentMethod=true', () => {
     const wrapper = createWrapper({ showPaymentMethod: true })
-    expect(wrapper.props().showPaymentMethod).toBe(true)
+    expect(wrapper.text()).toContain('支付方式')
   })
 
-  it('emits save when save button clicked', async () => {
-    const wrapper = createWrapper()
-    wrapper.vm.$emit('save')
-    await wrapper.vm.$nextTick()
-    expect(wrapper.emitted('save')).toBeTruthy()
+  it('hides payment method when showPaymentMethod=false', () => {
+    const wrapper = createWrapper({ showPaymentMethod: false })
+    expect(wrapper.text()).not.toContain('支付方式')
   })
 
-  it('emits update:visible when cancel clicked', async () => {
+  it('emits save when the primary button is clicked', async () => {
+    const wrapper = createWrapper({ confirmText: '确认' })
+    const save = wrapper.findAll('button').find(button => button.text() === '确认')
+    expect(save).toBeTruthy()
+    await save.trigger('click')
+    expect(wrapper.emitted('save')).toHaveLength(1)
+  })
+
+  it('emits update:visible=false when cancel is clicked', async () => {
     const wrapper = createWrapper()
-    wrapper.vm.$emit('update:visible', false)
+    const cancel = wrapper.findAll('button').find(button => button.text() === '取消')
+    expect(cancel).toBeTruthy()
+    await cancel.trigger('click')
+    expect(wrapper.emitted('update:visible')).toEqual([[false]])
+  })
+
+  it('emits partner-change when the createable partner select changes', async () => {
+    const wrapper = createWrapper({ partnerMode: 'createable', partnerLabel: '客户' })
+    const select = wrapper.getComponent({ name: 'SelectStub' })
+    select.vm.$emit('change', '客户A')
     await wrapper.vm.$nextTick()
-    expect(wrapper.emitted('update:visible')).toBeTruthy()
-    expect(wrapper.emitted('update:visible')[0]).toEqual([false])
+    expect(wrapper.emitted('partner-change')).toEqual([['客户A']])
   })
 })
