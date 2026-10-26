@@ -471,7 +471,7 @@ inventory-system/
 
 ### BR-12: 月结完整流程
 
-`POST /api/finance/month-close` 按固定顺序执行：折旧计提（`FixedAssetEngine.batch_depreciate`）→ 无形资产摊销 → 增值税计算 → 附加税计提 → 所得税计提 → **损益结转**（`PeriodCloseEngine` 将收入/费用科目余额结转到 4103 本年利润，12 月追加 4103→4104 年结）。折旧和摊销计入费用从而影响所得税。月结返回含 `depreciation_count`、`amortization_count`、`period_close_count` 字段。
+`POST /api/finance/month-close` 按固定顺序执行：银行对账前置检查 → 折旧计提（`FixedAssetEngine.batch_depreciate`）→ 无形资产摊销 → 增值税计算 → 所得税计提 → **损益结转**（`PeriodCloseEngine` 将收入/费用科目余额结转到 4103 本年利润，12 月追加 4103→4104 年结）→ 税务核对。折旧和摊销计入费用从而影响所得税。月结返回含 `depreciation_count`、`amortization_count`、`period_close_count` 字段。**附加税不在月结自动计提**：由税务申报录入时过账（`DeclareSurcharge` → `tax_surcharge`）。
 
 ### BR-13: 银行手续费/利息统一走 post_journal
 

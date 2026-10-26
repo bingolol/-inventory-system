@@ -8,7 +8,7 @@ doc-type: reference
 >
 > 维护原则：本文档随代码变更同步更新；与 CONTEXT.md 业务规则不重复，仅给链接。
 >
-> 最后更新：2026-07-17
+> 最后更新：2026-10-27（局部核对：目录计数、领域模型表）
 
 ---
 
@@ -83,14 +83,14 @@ inventory-system/
 │   ├── image_utils.py             # 图片上传工具
 │   ├── accounting_engine.py       # 纯计算引擎（发票金额/折旧/增值税/所得税）
 │   ├── cost_engine.py             # 加权平均 + 直线折旧 纯函数
-│   ├── engine_*.py (13 个)        # 会计核算引擎子系统
+│   ├── engine_*.py (14 个)        # 会计核算引擎子系统
 │   ├── finance_integration.py     # 总账集成 seam：post_journal/reverse_journal
 │   ├── finance_orchestrator.py    # 财务编排器（订单完成/取消）
-│   ├── routers/                   # 35+ API 路由
+│   ├── routers/                   # 42 个 API 路由
 │   ├── commands/                  # 命令模式写操作
 │   │   ├── base.py                # Command/Handler/dispatch
 │   │   ├── orders/                # 订单子包（销售/采购/发票/级联）
-│   │   └── *.py                   # 其他 12 个命令模块
+│   │   └── *.py                   # 其他 20 个命令模块
 │   ├── crud/                      # 数据访问层（仅查询 + 报表）
 │   │   └── finance/               # 财务查询子包（BS/IS/CashFlow/Tax）
 │   ├── domain/                    # 领域模型 + 值对象
@@ -102,20 +102,20 @@ inventory-system/
 │   ├── policy/                    # 税务政策 4 层架构（facts/profile/engine/mapper）
 │   ├── rules/                     # 运行时校验（JR-01 + AS-01~AS-22）
 │   ├── lineage/                   # L1-L4 数据血缘校验
-│   ├── middleware/                # 3 个中间件
+│   ├── middleware/                # 4 个中间件
 │   ├── migrations/                # 自动迁移 + 触发器
 │   ├── accounting_guide/          # 会计教育指引
-│   ├── schemas/                   # Pydantic 模式（16 文件，60+ 类）
+│   ├── schemas/                   # Pydantic 模式（24 文件，150+ 类）
 │   ├── utils/                     # 工具包
 │   ├── scripts/                   # 诊断/迁移/验证脚本
 │   └── sqlite-tools/              # sqlite3.exe / sqldiff.exe
 ├── frontend/
 │   ├── src/
 │   │   ├── views/                 # 35 个页面
-│   │   ├── components/            # 24+ 组件
-│   │   ├── composables/           # 9 个组合式逻辑
+│   │   ├── components/            # 38 个组件
+│   │   ├── composables/           # 12 个组合式逻辑
 │   │   ├── stores/                # 3 个 Pinia store
-│   │   ├── api/                   # 21 个 API 模块
+│   │   ├── api/                   # 26 个 API 模块
 │   │   ├── router/                # Vue Router 配置
 │   │   ├── constants/             # taxRates / terminology
 │   │   ├── utils/                 # date / format / errorHandler / invoiceCalc
@@ -158,7 +158,7 @@ inventory-system/
 └─────────────────────────────────────────────────────────────────┘
                               ↓
 ┌─────────────────────────────────────────────────────────────────┐
-│  Routers (35+) — 读→CRUD，写→Commands                            │
+│  Routers (42) — 读→CRUD，写→Commands                             │
 └─────────────────────────────────────────────────────────────────┘
         ↓ (读)                              ↓ (写)
 ┌──────────────────────────┐    ┌─────────────────────────────────┐
@@ -233,7 +233,7 @@ inventory-system/
 
 ### 4.1 后端模块
 
-#### `routers/` — API 路由层（35+ 文件）
+#### `routers/` — API 路由层（42 文件）
 
 读操作直接调 CRUD，写操作通过 Commands。前缀在 [main.py](../backend/main.py#L230-L267) 集中注册。代表端点：
 
@@ -289,10 +289,10 @@ inventory-system/
 |------|--------|
 | `base.py` | `DomainModel(ABC, Generic[TModel])` 基类 |
 | `money.py` | `Money` 值对象（自动 quantize 2 位，重载运算符） |
-| `inventory.py` | `InventoryDomain`（`deduct`/`is_available`/`validate`） |
+| `inventory_classification.py` | `require_inventory_classification`（库存分类准入校验） |
 | `sale_order.py` | `SaleOrderDomain` + `SaleOrderLine`（状态机 + 验证） |
-| `purchase_order.py` | `PurchaseOrderDomain` + `PurchaseOrderLine`（状态机 + 验证） |
-| `product_kind.py` | `is_service_product`/`should_track_inventory`/`purchase_account_code`（实体→1405 / 服务→6601） |
+
+| `product_kind.py` | `ProductLike` / `is_service_product` / `should_track_inventory` / `purchase_account_code` / `sale_cogs_amount`（实体→1405 / 服务→6601） |
 
 #### `engine_*.py` — 会计核算引擎子系统（14 个引擎）
 
@@ -302,7 +302,7 @@ inventory-system/
 | `cost_engine.py` | 纯函数 | `weighted_average(total_qty, total_value)` / `straight_line_depreciation(original, useful_life, salvage_rate)` |
 | `engine_inventory.py` | `InventoryEngine` | `inbound` / `outbound`（返回 unit_cost）/ `force_outbound` / `force_inbound` / `reverse` |
 | `engine_finance.py` | `FinanceEngine` | `record_purchase` / `record_sale` / `reverse_purchase` / `reverse_sale`（静态 `_vat_deduction`/`_vat_rate`） |
-| `engine_journal.py` | `JournalEngine` | `post(ledger_id, move_type, source) -> AccountMove`（24 个 `_build_*` 方法） |
+| `engine_journal.py` | `JournalEngine` | `post(ledger_id, move_type, source) -> AccountMove`（17 个 `_build_*` 方法） |
 | `engine_ledger.py` | `LedgerEngine` | `update_balance` / `get_balance` / `get_trial_balance` |
 | `engine_tax.py` | `TaxAccrualEngine` | `execute(account_id, period, taxpayer_type)` 月结税金计提 |
 | `engine_tax_check.py` | `TaxCheckEngine` | `execute(period, declared)` 税表核对 |
@@ -372,7 +372,7 @@ inventory-system/
 |------|------|
 | `accounting_guide/` | 会计教育指引（basics/static_modules/tax_modules/helper） |
 | `utils/` | `audit.py`（审计监听）/ `period.py`（期间工具）/ `price.py`（价税分离）/ `process_guard.py`（子进程管理）/ `sequencer.py`（单号生成） |
-| `schemas/` | Pydantic 模式（16 文件，Base/Create/Update/Out 命名约定 + `validation_alias` 映射 `_l1`~`_l4` 后缀） |
+| `schemas/` | Pydantic 模式（24 文件，150+ 类，Base/Create/Update/Out 命名约定 + `validation_alias` 映射 `_l1`~`_l4` 后缀） |
 
 ### 4.2 前端模块
 
@@ -466,7 +466,7 @@ class FinanceEngine:
 class JournalEngine:
     def __init__(self, db: Session): ...
     def post(self, ledger_id: int, move_type: str, source: dict) -> AccountMove
-    # 24 个 _build_* 方法：_build_sale_order/_build_purchase_order/
+    # 17 个 _build_* 方法：_build_sale_order/_build_purchase_order/
     # _build_receipt/_build_payment/_build_expense/_build_tax_surcharge/
     # _build_vat_transfer_out/_build_period_close/_build_year_close/...
 ```
@@ -870,7 +870,7 @@ pytest
 | BR-5 | 增值税属负债不计费用，附加税走费用 | [CONTEXT.md#BR-5](../CONTEXT.md#br-5税费支出分类) |
 | BR-7 | 库存真相源是 StockMove，COGS 读 `SaleItem.unit_cost` | [CONTEXT.md#BR-7](../CONTEXT.md#br-7库存真相源是-stockmove-流水) |
 | BR-8 | StockMove/AccountMove/折旧/摊销不可变，红冲调整 | [CONTEXT.md#BR-8](../CONTEXT.md#br-8会计凭证折旧流水同样是真相源) |
-| BR-12 | 月结顺序：折旧→摊销→增值税→附加税→所得税→损益结转 | [CONTEXT.md#BR-12](../CONTEXT.md#br-12月结完整流程) |
+| BR-12 | 月结顺序：对账前置→折旧→摊销→增值税→所得税→损益结转→税务核对；附加税由申报录入时过账 | [CONTEXT.md#BR-12](../CONTEXT.md#br-12月结完整流程) |
 | BR-14 | 小规模季度≤30万普票免征，专票减按1% | [CONTEXT.md#BR-14](../CONTEXT.md#br-14小规模增值税普票专票分开计算) |
 | BR-17 | 禁止脚本操作，必须通过 API | [CONTEXT.md#BR-17](../CONTEXT.md#br-17禁止脚本操作必须通过-api) |
 | BR-27 | 税额为 L1 外部输入，引擎层禁推导 | [CONTEXT.md#BR-27](../CONTEXT.md#br-27税额为外部输入禁止引擎推导2026-07-05确立) |
@@ -927,7 +927,7 @@ pytest
 
 - 无 `__init__.py`
 - 全代码库无任何 `from journal import` / `import journal` / `journal._*` 引用（含测试目录）
-- 实际逻辑在 [backend/engine_journal.py](../backend/engine_journal.py) 内联（24 个 `_build_*` 方法）
+- 实际逻辑在 [backend/engine_journal.py](../backend/engine_journal.py) 内联（17 个 `_build_*` 方法）
 
 **处置**（2026-07-17）：删除 `backend/journal/` 目录及 6 个文件。同步修正 [CONTEXT.md](../CONTEXT.md) 目录树和 [docs/功能模块说明.md](./功能模块说明.md) 的 `journal` 引用。
 
