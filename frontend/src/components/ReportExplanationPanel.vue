@@ -9,9 +9,9 @@
 
     <el-empty v-if="!explanations.length" description="当前属期还没有说明草稿；请先在警告工作台生成说明" />
     <el-table v-else :data="explanations" border size="small">
-      <el-table-column label="状态" width="90">
+      <el-table-column label="状态" min-width="90" align="center">
         <template #default="{ row }">
-          <el-tag size="small" :type="statusType(row.status)">{{ statusLabel(row.status) }}</el-tag>
+          <span class="status-badge" :class="statusType(row.status)">{{ statusLabel(row.status) }}</span>
         </template>
       </el-table-column>
       <el-table-column prop="title" label="标题" min-width="220" show-overflow-tooltip />
@@ -23,8 +23,8 @@
           <span v-else class="ex-muted">—</span>
         </template>
       </el-table-column>
-      <el-table-column prop="revision" label="修订" width="70" align="center" />
-      <el-table-column label="时间" width="180">
+      <el-table-column prop="revision" label="修订" min-width="70" align="center" />
+      <el-table-column label="时间" min-width="180">
         <template #default="{ row }">
           <div>{{ formatDateTime(row.created_at) }}</div>
           <small v-if="row.confirmed_at" class="ex-muted">确认 {{ formatDateTime(row.confirmed_at) }}</small>

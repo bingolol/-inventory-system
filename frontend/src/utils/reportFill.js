@@ -21,10 +21,6 @@ export const DECISION_LABELS = {
   must_fix: '必须修正', verify: '需核实', explainable: '可解释后继续',
   resolve: '已解决', waive: '豁免',
 }
-export const DECISION_TYPES = {
-  must_fix: 'danger', verify: 'warning', explainable: 'success',
-  resolve: 'success', waive: 'info',
-}
 export const CATEGORY_LABELS = { pending_confirm: '待确认', ...DECISION_LABELS }
 export const CATEGORY_TYPES = {
   pending_confirm: 'info', must_fix: 'danger', verify: 'warning',

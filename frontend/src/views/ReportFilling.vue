@@ -4,14 +4,14 @@
       <template #header>
         <div class="card-header">
           <span class="page-title">报表填报</span>
-          <div class="filling-controls">
+          <div class="card-header-actions filling-controls">
             <el-radio-group v-model="reportType" size="small" aria-label="报表类型">
               <el-radio-button label="monthly">月报</el-radio-button>
               <el-radio-button label="quarterly">季报</el-radio-button>
               <el-radio-button label="annual">年报</el-radio-button>
             </el-radio-group>
             <el-date-picker v-model="reportDate" type="date" placeholder="报表日期" aria-label="报表日期"
-              format="YYYY-MM-DD" value-format="YYYY-MM-DD" style="width: 150px" />
+              format="YYYY-MM-DD" value-format="YYYY-MM-DD" class="filling-date" />
             <el-button type="primary" :loading="loading" @click="loadAll">查询</el-button>
           </div>
         </div>
@@ -30,7 +30,7 @@
         </el-tab-pane>
         <el-tab-pane :label="`警告工作台（${warnings.length}）`" name="warnings">
           <ReportWarningWorkbench :warnings="warnings" :report="report" :anchor-key="anchorKey"
-            :loading="loading" @changed="reloadContracts" @open-trace="openTrace" />
+            @changed="reloadContracts" @open-trace="openTrace" />
         </el-tab-pane>
         <el-tab-pane :label="`说明草稿（${explanations.length}）`" name="explanations">
           <ReportExplanationPanel :explanations="explanations" :warnings="warnings"
@@ -171,6 +171,7 @@ onBeforeUnmount(() => { epoch++ })
 <style scoped>
 .report-filling-container { padding: 0; }
 .filling-controls { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.filling-date { width: 150px; }
 .filling-help { color: var(--text-regular); line-height: 1.6; margin: 0 0 10px; }
 .filling-error { color: var(--danger); }
 </style>

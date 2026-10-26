@@ -14,9 +14,9 @@
         </div>
         <div class="trace-amount">
           <strong>{{ displayAmount(trace.amount) }}</strong>
-          <el-tag size="small" :type="coverageType(trace.coverage_status)">
+          <span class="status-badge" :class="coverageType(trace.coverage_status)">
             {{ coverageLabel(trace.coverage_status) }}
-          </el-tag>
+          </span>
         </div>
       </div>
 
@@ -29,8 +29,8 @@
         <h4>组成项</h4>
         <el-table v-if="trace.components?.length" :data="trace.components" border size="small">
           <el-table-column prop="label" label="组成项" min-width="150" show-overflow-tooltip />
-          <el-table-column prop="amount" label="金额" width="120" align="right" />
-          <el-table-column prop="period" label="期间" width="110" />
+          <el-table-column prop="amount" label="金额" min-width="120" align="right" />
+          <el-table-column prop="period" label="期间" min-width="110" />
           <el-table-column label="来源" min-width="160">
             <template #default="{ row }">
               <span>{{ sourceText(row) }}</span>
@@ -73,9 +73,9 @@
         <h4>关联警告（{{ trace.warnings.length }}）</h4>
         <ul class="trace-list">
           <li v-for="warning in trace.warnings" :key="warning.id">
-            <el-tag size="small" :type="warning.status === 'open' ? 'danger' : 'info'">
+            <span class="status-badge" :class="warning.status === 'open' ? 'danger' : 'info'">
               {{ STATUS_LABELS[warning.status] || warning.status }}
-            </el-tag>
+            </span>
             {{ warning.source_text || warning.field_label }}
             <span class="trace-muted">
               当前 {{ displayAmount(warning.current_value) }} / 期望 {{ displayAmount(warning.expected_value) }}

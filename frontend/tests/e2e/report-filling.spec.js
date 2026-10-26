@@ -88,9 +88,11 @@ test('照填清单、警告工作台和说明草稿可操作且不改账', async
   await expect(workbench).toContainText('共 9 条')
 
   await workbench.getByRole('button', { name: '记录决定', exact: true }).first().click()
-  await page.getByPlaceholder('说明核对结果、依据或为什么暂不修改')
+  const decisionDialog = page.locator('.el-dialog').filter({ hasText: '记录警告处理决定' })
+  await decisionDialog.locator('.el-radio-button').filter({ hasText: '需核实' }).click()
+  await decisionDialog.getByPlaceholder('说明核对结果、依据或为什么暂不修改')
     .fill('页面提示需核对上期累计来源')
-  await page.getByRole('button', { name: '保存决定', exact: true }).click()
+  await decisionDialog.getByRole('button', { name: '保存决定', exact: true }).click()
   await expect(workbench).toContainText('已决定')
   await expect(workbench).toContainText('需核实')
 

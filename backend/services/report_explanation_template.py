@@ -37,7 +37,7 @@ def _statement_for(row_code: str, report: dict) -> tuple[str, int]:
     if prefix in STATEMENT_BY_PREFIX and '-' in text:
         return STATEMENT_BY_PREFIX[prefix], int(text.split('-', 1)[1])
     matches = []
-    for statement in PREFIX:
+    for statement in STATEMENT_PREFIX:
         for row in report.get(statement) or []:
             if str(row.get('line_no')) == text:
                 matches.append((statement, row.get('line_no')))
