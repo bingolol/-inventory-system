@@ -18,6 +18,18 @@ Issues and PRDs for this repo live as GitHub issues. Use the `gh` CLI for all op
 
 Infer the repo from `git remote -v` —`gh` does this automatically when run inside a clone.
 
+## 无 gh CLI 时的回退
+
+`gh` 未安装或不可用时，可用 git 凭证管理器里的 token 走 REST API（token 不回显到输出）：
+
+```bash
+CRED=$(printf "protocol=https\nhost=github.com\n" | git credential fill 2>/dev/null)
+export GH_TOKEN=$(echo "$CRED" | grep '^password=' | cut -d= -f2)
+# 之后用 python urllib 或 curl 调 https://api.github.com/repos/<owner>/<repo>/...
+```
+
+安装 gh（Windows）：`winget install --id GitHub.cli -e`。本机已于 2026-10-24 安装；新开的 shell 中 `gh --version` 可用。
+
 ## When a skill says "publish to the issue tracker"
 
 Create a GitHub issue.
