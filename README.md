@@ -111,12 +111,12 @@ curl http://localhost:8000/api/health
 # 2. 确认账本（不确定时先问用户）
 curl -H "X-Account-ID: 1" http://localhost:8000/api/accounts
 
-# 3. 记一笔销售（AI 请求带 X-Operator: ai）
-curl -X POST http://localhost:8000/api/sales \
+# 3. 开一张销项发票（自动生成销售单；税额按票面填写，系统不推导）
+curl -X POST http://localhost:8000/api/invoices/quick \
   -H "X-Account-ID: 1" \
   -H "X-Operator: ai" \
   -H "Content-Type: application/json" \
-  -d '{"customer_name":"张三","items":[{"product_id":1,"quantity":2,"unit_price":25.00}]}'
+  -d '{"invoice_no":"20260001","direction":"out","invoice_type":"ordinary","amount_with_tax":113.00,"tax_amount":13.00,"tax_rate":0.13,"counterparty_name":"张三","seller_name":"日运办公","buyer_name":"张三","issue_date":"2026-10-27","items":[{"product_id":1,"quantity":2,"unit_price":50.00,"tax_rate":0.13}],"sale_order_action":"auto_create"}'
 ```
 
 **必填请求头**：
@@ -131,17 +131,17 @@ curl -X POST http://localhost:8000/api/sales \
 
 | 文档 | 内容 | 适用场景 |
 |------|------|----------|
-| 📇 **[docs/财务Agent手册.md](./docs/财务Agent手册.md)** | 操作铁律 + API 速查表 + 记账场景 + 字段速查 | **AI 加载为 skill，快速记账** |
-| 📇 **[docs/开发Agent手册.md](./docs/开发Agent手册.md)** | 开发流程 + 编码规范 + 架构导航 | **AI 加载为 skill，开发代码** |
+| 📇 **[docs/操作模板/README.md](./docs/操作模板/README.md)** | API 操作模板 + 记账场景 + 字段速查 | **AI 按模板记账** |
+| 📇 **[docs/开发规范.md](./docs/开发规范.md)** | 开发流程 + 编码规范 + 反模式红线 | **改代码前必读** |
 | 🗂️ **[CONTEXT.md](./CONTEXT.md)** | 项目上下文 + Agent 工作流 + 业务规则 | Agent 协作开发本仓库代码时 |
 
-**操作铁律**（详见 [`docs/财务Agent手册.md`](./docs/财务Agent手册.md)）：
+**操作铁律**（详见 [`docs/操作模板/README.md`](./docs/操作模板/README.md)）：
 
 1. 必须调用 API 获取真实数据，禁止假设/编造
 2. 所有记账走本系统 API，禁止用文本/表格替代
 3. 所有请求必须带 `X-Account-ID` header
 4. 先查后写（幂等创建，避免重复）
-5. 发票录入优先用 `POST /api/invoices/quick`（自动算税）
+5. 发票录入优先用 `POST /api/invoices/quick`；税额按票面填写，系统不推导
 
 ### 默认账本
 
@@ -188,8 +188,8 @@ pytest
 | [CONTEXT.md](./CONTEXT.md) | 项目上下文、Agent 工作流、技术栈、架构分层、业务规则 |
 | [docs/INDEX.md](./docs/INDEX.md) | 完整文档索引 |
 | [docs/CODE_WIKI.md](./docs/CODE_WIKI.md) | 代码百科：架构、模块、关键类与函数、运行方式 |
-| [docs/财务Agent手册.md](./docs/财务Agent手册.md) | 财务Agent 操作手册 |
-| [docs/开发Agent手册.md](./docs/开发Agent手册.md) | 开发Agent 手册 |
+| [docs/操作模板/README.md](./docs/操作模板/README.md) | 记账 API 操作模板 |
+| [docs/开发规范.md](./docs/开发规范.md) | 开发规范与反模式红线 |
 
 ## 贡献与许可
 

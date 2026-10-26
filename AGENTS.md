@@ -121,10 +121,11 @@
 
 - 项目上下文：`CONTEXT.md`
 - 术语表：`GLOSSARY.md`
+- 文档目录：`docs/INDEX.md`；代码文件索引：`docs/文件索引.md`；代码百科：`docs/CODE_WIKI.md`；架构参考：`docs/架构参考.md`
+- 历史文档：`docs/历史/README.md`（已完成/已被取代，不作当前依据）
 - 开发规范：`docs/开发规范.md`
 - 错误规范：`docs/错误信息规范.md`
 - 当前需求：`docs/产品声明_发票到报表与Agent协作.md`
-- 缺口核查：`docs/设计/产品缺口核查_20261023.md`
 - 事件记忆规格：`.scratch/event-memory/spec.md`；任务拆分：`.scratch/event-memory/issues/README.md`（本地，不进仓库）
 - 记忆方向规格：`.scratch/memory-direction/spec.md`（本地，不进仓库）；GitHub #16，任务 #17–#21
 - 续接摘要：`docs/设计/开发续接摘要.md`

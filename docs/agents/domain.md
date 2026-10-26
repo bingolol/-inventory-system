@@ -1,3 +1,7 @@
+---
+doc-type: reference
+---
+
 # 领域文档配置
 
 本项目采用单一领域文档布局：根目录 `GLOSSARY.md` 保存业务术语，`docs/adr/` 保存设计决策。`CONTEXT.md` 继续保存项目背景和代码导航，不用术语表替代。
