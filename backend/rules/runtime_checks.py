@@ -794,7 +794,7 @@ def enforce_rules(db: Session, rule_ids: List[str], context: dict) -> None:
         summary = "; ".join(f"[{v.rule_id}] {v.message}" for v in all_violations)
         raise BusinessError(
             ErrorCode.RULE_VIOLATION,
-            message=f"会计准则校验失败: {summary}",
+            
             data={
                 "details": summary,
                 "violations": [

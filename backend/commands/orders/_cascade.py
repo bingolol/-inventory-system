@@ -145,7 +145,7 @@ def _cascade_sale(db, account_id, operator, invoice, red_invoice, reason) -> Lis
                     denom = to_decimal(item.quantity_l1)
                     if denom <= 0:
                         raise BusinessError(code=ErrorCode.VALIDATION_ERROR,
-                            data={"product_id": item.product_id, "msg": "冲红时商品数量为0或负数"})
+                            data={"details": "冲红时商品数量为0或负数", "product_id": item.product_id})
                     ratio = to_decimal(rem_qty) / denom
                     rev_ret = line_total * ratio
                     total_wt_ret += rev_ret
@@ -265,7 +265,7 @@ def _cascade_purchase(db, account_id, operator, invoice, red_invoice, reason) ->
                     denom = to_decimal(item.quantity_l1)
                     if denom <= 0:
                         raise BusinessError(code=ErrorCode.VALIDATION_ERROR,
-                            data={"product_id": item.product_id, "msg": "冲红时商品数量为0或负数"})
+                            data={"details": "冲红时商品数量为0或负数", "product_id": item.product_id})
                     ratio = to_decimal(rem_qty) / denom
                     rev_ret = line_total * ratio
                     total_wt_ret += rev_ret

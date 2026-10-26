@@ -8,7 +8,8 @@ from decimal import Decimal
 
 from sqlalchemy.orm import Session
 
-from errors import BusinessError, ErrorCode
+
+
 from finance_integration import post_journal
 from rules import enforce_rules
 from utils.period import period_end_date
@@ -31,8 +32,10 @@ class BaseAssetEngine:
         self.account_id = account_id
 
     def _raise_asset_not_found(self, asset_id: int):
-        raise BusinessError(code=ErrorCode.VALIDATION_ERROR,
-                            data={"asset_id": asset_id})
+        """子类必须覆写：按各自实体的正确错误码抛出（固定资产/无形资产语义不同）"""
+        raise NotImplementedError(
+            f"{type(self).__name__} 必须覆写 _raise_asset_not_found"
+        )
 
     def _is_eligible(self, asset, period: str) -> bool:
         """资产当前是否应计提折旧/摊销"""

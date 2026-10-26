@@ -373,7 +373,7 @@ class BankReconcileEngine:
         tx_total = sum(abs(Decimal(str(tx.amount_l2))) for tx in txs)
         if abs(sl_total - tx_total) > Decimal("0.01"):
             raise BusinessError(code=ErrorCode.VALIDATION_ERROR,
-                message=f"金额不匹配: 对账单 {sl_total} vs 系统 {tx_total}")
+                data={"details": f"金额不匹配: 对账单 {sl_total} vs 系统 {tx_total}"})
 
         self._match_group_counter += 1
         gid = self._match_group_counter
@@ -398,10 +398,10 @@ class BankReconcileEngine:
             mb.BankReconciliation.id == rec_id, mb.BankReconciliation.account_id == self.account_id,
         ).first()
         if not rec:
-            raise BusinessError(code=ErrorCode.VALIDATION_ERROR, message="调节表不存在")
+            raise BusinessError(code=ErrorCode.VALIDATION_ERROR, data={"details": "调节表不存在"})
         if not rec.balanced:
             raise BusinessError(code=ErrorCode.VALIDATION_ERROR,
-                message=f"调节不平: book={rec.adjusted_book_l4} stmt={rec.adjusted_statement_l4}")
+                data={"details": f"调节不平: book={rec.adjusted_book_l4} stmt={rec.adjusted_statement_l4}"})
 
         # 检查未处理的费用/利息项——必须先调 generate-entry 才能确认
         pending = self.db.query(mb.ReconciliationItem).filter(
@@ -414,9 +414,9 @@ class BankReconcileEngine:
             total = sum(abs(it.amount_l2) for it in pending)
             raise BusinessError(
                 code=ErrorCode.VALIDATION_ERROR,
-                message=f"有 {len(pending)} 笔未达项需要先生成凭证（合计 {total} 元），"
-                        f"请先调用 POST /api/bank/reconciliation/{rec_id}/generate-entry",
-                data={"pending_item_ids": item_ids},
+                
+                data={**{"pending_item_ids": item_ids}, "details": f"有 {len(pending)} 笔未达项需要先生成凭证（合计 {total} 元），"
+                        f"请先调用 POST /api/bank/reconciliation/{rec_id}/generate-entry"},
             )
 
         rec.status = "confirmed"
@@ -474,7 +474,7 @@ class BankReconcileEngine:
         ledger = account and self.db.query(Ledger).filter(Ledger.code == account.code).first()
         if not ledger:
             raise BusinessError(code=ErrorCode.VALIDATION_ERROR,
-                                message="账本不存在，无法计算银行账面余额")
+                                data={"details": "账本不存在，无法计算银行账面余额"})
         d = to_decimal(self.db.query(sqlfunc.coalesce(sqlfunc.sum(AccountMoveLine.debit_l2), 0)).join(
             LedgerAccount, AccountMoveLine.ledger_account_id == LedgerAccount.id
         ).join(AccountMove, AccountMoveLine.move_id == AccountMove.id).filter(

@@ -4,6 +4,7 @@ from datetime import datetime
 from decimal import Decimal
 
 from schemas.invoice import InvoiceOut
+from enums import ASSET_STATUS_PATTERN, DEPRECIATION_METHOD_PATTERN
 from policy.vat_facts import VAT_SMALL_SCALE_SYNDICATED_RATE
 from policy.income_tax_facts import INCOME_TAX_STATUTORY_RATE
 
@@ -81,10 +82,12 @@ class FixedAssetBase(BaseModel):
     depreciation_method: str = Field(default="年限平均法", description="折旧方法")
     start_date: str = Field(..., description="开始折旧日期(YYYY-MM-DD)")
     accumulated_depreciation: Decimal = Field(default=Decimal('0'), ge=0, max_digits=12, decimal_places=2, description="累计折旧")
-    status: str = Field(default="在用", description="在用/停用/报废")
+    status: str = Field(default="在用", description="在用/停用/报废/已冲红")
 
 
 class FixedAssetCreate(FixedAssetBase):
+    depreciation_method: str = Field(default="年限平均法", pattern=DEPRECIATION_METHOD_PATTERN, description="折旧方法")
+    status: str = Field(default="在用", pattern=ASSET_STATUS_PATTERN, description="在用/停用/报废/已冲红")
     tax_rate: Decimal = Field(default=Decimal("0"), ge=0, le=1, max_digits=5, decimal_places=2,
         description="增值税税率（一般纳税人价税分离用，0=不分离）")
     payment_method: str = Field(default="company", pattern="^(company|private_advance)$",
@@ -98,10 +101,10 @@ class FixedAssetUpdate(BaseModel):
     original_value: Optional[Decimal] = None
     salvage_rate: Optional[Decimal] = None
     useful_life: Optional[int] = None
-    depreciation_method: Optional[str] = None
+    depreciation_method: Optional[str] = Field(None, pattern=DEPRECIATION_METHOD_PATTERN)
     start_date: Optional[str] = None
     accumulated_depreciation: Optional[Decimal] = None
-    status: Optional[str] = None
+    status: Optional[str] = Field(None, pattern=ASSET_STATUS_PATTERN)
 
 
 class FixedAssetWithInvoiceUpdate(BaseModel):
@@ -113,9 +116,9 @@ class FixedAssetWithInvoiceUpdate(BaseModel):
     category: Optional[str] = None
     salvage_rate: Optional[Decimal] = None
     useful_life: Optional[int] = None
-    depreciation_method: Optional[str] = None
+    depreciation_method: Optional[str] = Field(None, pattern=DEPRECIATION_METHOD_PATTERN)
     start_date: Optional[str] = None
-    status: Optional[str] = None
+    status: Optional[str] = Field(None, pattern=ASSET_STATUS_PATTERN)
 
 
 class FixedAssetOut(FixedAssetBase):

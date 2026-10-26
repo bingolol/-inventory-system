@@ -78,10 +78,8 @@ class BankEngine:
             if new_balance < 0 and not allow_overdraft:
                 raise BusinessError(
                     code=ErrorCode.VALIDATION_ERROR,
-                    message=(
-                        f"银行账户余额不足: 当前余额 {bank_account.balance_l4}，"
-                        f"支出金额 {amount}，超额 {abs(new_balance)}"
-                    ),
+                    data={"details": f"银行账户余额不足: 当前余额 {bank_account.balance_l4}，"
+                        f"支出金额 {amount}，超额 {abs(new_balance)}"},
                     ai_instruction=(
                         f"STOP_RETRYING. 银行账户 {bank_account.bank_name} 余额仅 "
                         f"{bank_account.balance_l4}，不足以支出 {amount}。"

@@ -15,8 +15,8 @@ def _validate_period(period: str) -> Tuple[int, int]:
     if not isinstance(period, str) or not _PERIOD_PATTERN.match(period):
         raise BusinessError(
             code=ErrorCode.VALIDATION_ERROR,
-            message="period 必须为 YYYY-MM 格式（如 2026-06）",
-            data={"period": period},
+            
+            data={**{"period": period}, "details": "period 必须为 YYYY-MM 格式（如 2026-06）",},
         )
     return int(period[:4]), int(period[-2:])
 

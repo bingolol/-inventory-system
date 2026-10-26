@@ -92,7 +92,7 @@ class DisposeFixedAssetHandler(CommandHandler):
             except ValueError:
                 raise BusinessError(
                     code=ErrorCode.VALIDATION_ERROR,
-                    message=f"disposal_date 格式错误: {cmd.disposal_date}，应为 YYYY-MM-DD"
+                    data={"details": f"disposal_date 格式错误: {cmd.disposal_date}，应为 YYYY-MM-DD"}
                 )
 
         eng = FixedAssetEngine(db, cmd.account_id)
@@ -138,7 +138,7 @@ class ReverseDepreciationHandler(CommandHandler):
         if asset.status in ("已报废", "已冲红"):
             raise BusinessError(
                 code=ErrorCode.VALIDATION_ERROR,
-                message=f"资产 #{cmd.asset_id} 状态为 {asset.status}，禁止冲红折旧",
+                data={"details": f"资产 #{cmd.asset_id} 状态为 {asset.status}，禁止冲红折旧"},
                 ai_instruction="STOP_RETRYING. 已处置/已冲红资产的折旧不可冲回。",
             )
 
@@ -155,8 +155,8 @@ class ReverseDepreciationHandler(CommandHandler):
         if not dep:
             raise BusinessError(
                 code=ErrorCode.VALIDATION_ERROR,
-                message=f"未找到资产 #{cmd.asset_id} 期间 {cmd.period} 的折旧记录",
-                data={"asset_id": cmd.asset_id, "period": cmd.period},
+                
+                data={**{"asset_id": cmd.asset_id, "period": cmd.period}, "details": f"未找到资产 #{cmd.asset_id} 期间 {cmd.period} 的折旧记录"},
             )
 
         # 3. 冲红凭证（source_model="fixed_asset_depreciation", source_id=dep.id）
@@ -213,13 +213,13 @@ class ReverseAssetDisposalHandler(CommandHandler):
         if asset.status == "已冲红":
             raise BusinessError(
                 code=ErrorCode.VALIDATION_ERROR,
-                message=f"资产 #{cmd.asset_id} 已被冲红（发票级冲红），不可重复操作",
+                data={"details": f"资产 #{cmd.asset_id} 已被冲红（发票级冲红），不可重复操作"},
                 ai_instruction="STOP_RETRYING. 已冲红资产不可重复冲回。",
             )
         if asset.status != "已报废":
             raise BusinessError(
                 code=ErrorCode.VALIDATION_ERROR,
-                message=f"资产 #{cmd.asset_id} 状态为 {asset.status}，仅'已报废'状态可冲红处置",
+                data={"details": f"资产 #{cmd.asset_id} 状态为 {asset.status}，仅'已报废'状态可冲红处置"},
                 ai_instruction="STOP_RETRYING. 仅已报废资产的处置可冲回。",
             )
 

@@ -35,7 +35,7 @@ class CreatePersonalTransactionHandler(CommandHandler):
         if not cmd.date:
             raise BusinessError(
                 code=ErrorCode.VALIDATION_ERROR,
-                message="个人流水日期不能为空，请提供业务发生日期",
+                data={"details": "个人流水日期不能为空，请提供业务发生日期"},
                 ai_instruction="STOP_RETRYING. date 字段必填，请补充交易日期（格式 YYYY-MM-DD）。",
             )
         tx_date = datetime.strptime(cmd.date, "%Y-%m-%d")

@@ -12,7 +12,7 @@ from typing import Any, Optional
 from commands.base import Command, CommandHandler, register
 from crud.base import log_op
 from engine_bank import BankEngine
-from errors import BusinessError, ErrorCode
+from errors import BusinessError, ErrorCode, NO_BANK_ACCOUNT_MSG
 from finance_integration import post_bank_fee_journal
 from lineage import writes, TIER_L1, TIER_L4
 from models import BankAccount, BankTransaction
@@ -48,8 +48,8 @@ class CreateBankAccountHandler(CommandHandler):
         if data.balance is not None and data.balance > 0:
             raise BusinessError(
                 code=ErrorCode.VALIDATION_ERROR,
-                message="开户时不支持直接录入期初余额。请先创建银行账户（余额为0），"
-                        "再通过「期初余额」功能录入银行存款期初，系统会自动过账到总账 1002 科目。",
+                data={"details": "开户时不支持直接录入期初余额。请先创建银行账户（余额为0），"
+                        "再通过「期初余额」功能录入银行存款期初，系统会自动过账到总账 1002 科目。"},
                 ai_instruction="STOP_RETRYING. 期初余额必须走 OpeningBalance 流程，不能在开户时直接录入。"
             )
 
@@ -144,7 +144,7 @@ class DeleteBankAccountHandler(CommandHandler):
         if transactions_count + payments_count + receipts_count > 0:
             raise BusinessError(
                 code=ErrorCode.DUPLICATE_ENTRY,
-                message=f"该银行账户存在关联的银行流水({transactions_count})、付款({payments_count})、收款({receipts_count})记录，无法删除",
+                data={"details": f"该银行账户存在关联的银行流水({transactions_count})、付款({payments_count})、收款({receipts_count})记录，无法删除"},
                 ai_instruction="STOP_RETRYING. 该银行账户有关联数据，无法删除。如需删除，请先清理关联的银行流水、付款、收款记录。"
             )
 
@@ -209,7 +209,7 @@ class CreateBankEntryHandler(CommandHandler):
         if cmd.entry_type not in ("interest_income", "bank_fee"):
             raise BusinessError(
                 code=ErrorCode.VALIDATION_ERROR,
-                message=f"无效 entry_type: {cmd.entry_type}，仅支持 interest_income / bank_fee"
+                data={"details": f"无效 entry_type: {cmd.entry_type}，仅支持 interest_income / bank_fee"}
             )
 
         amt = _d(cmd.amount)
@@ -220,7 +220,8 @@ class CreateBankEntryHandler(CommandHandler):
                 _models.BankAccount.account_id == cmd.account_id,
             ).first()
             if not ba:
-                raise BusinessError(code=ErrorCode.BANK_ACCOUNT_NOT_FOUND)
+                raise BusinessError(code=ErrorCode.BANK_ACCOUNT_NOT_FOUND,
+                                    message=NO_BANK_ACCOUNT_MSG)
             bank_account_id = ba.id
         else:
             bank_account_id = cmd.bank_account_id

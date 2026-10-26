@@ -135,7 +135,7 @@ class UpdateExpenseHandler(CommandHandler):
         if expense.payment_status == "paid":
             raise BusinessError(
                 code=ErrorCode.VALIDATION_ERROR,
-                message="已付款费用禁止修改",
+                data={"details": "已付款费用禁止修改"},
                 ai_instruction="STOP_RETRYING. 该费用已付款，禁止修改。如需调整，请创建新的费用记录。",
             )
 
@@ -184,7 +184,7 @@ class ReverseExpenseHandler(CommandHandler):
         if getattr(expense, "is_reversed", False):
             raise BusinessError(
                 code=ErrorCode.VALIDATION_ERROR,
-                message=f"费用 #{expense_id} 已被冲红，不可重复操作",
+                data={"details": f"费用 #{expense_id} 已被冲红，不可重复操作"},
                 ai_instruction="STOP_RETRYING. 该费用已冲红。",
             )
 
@@ -229,9 +229,9 @@ class DeleteExpenseHandler(CommandHandler):
         if not expense.is_reversed:
             raise BusinessError(
                 code=ErrorCode.VALIDATION_ERROR,
-                message=f"费用 #{expense_id} 已过账未冲红，禁止物理删除。请先调用 ReverseExpense 冲红凭证，再删除。",
+                
                 ai_instruction="STOP_RETRYING. 财务安全规则：已过账凭证必须先冲红再删除，不得直接物理删除。",
-                data={"expense_id": expense_id, "is_reversed": False},
+                data={**{"expense_id": expense_id, "is_reversed": False}, "details": f"费用 #{expense_id} 已过账未冲红，禁止物理删除。请先调用 ReverseExpense 冲红凭证，再删除。"},
             )
 
         if expense.image_url:
@@ -272,7 +272,7 @@ class CreatePaymentHandler(CommandHandler):
         if data.withholding_tax_amount > 0 and data.payment_type != "salary":
             raise BusinessError(
                 code=ErrorCode.VALIDATION_ERROR,
-                message=f"withholding_tax_amount 仅 payment_type=salary 可用,当前 payment_type={data.payment_type}",
+                data={"details": f"withholding_tax_amount 仅 payment_type=salary 可用,当前 payment_type={data.payment_type}"},
                 ai_instruction="STOP_RETRYING. 代扣个税只在发工资时使用,其他付款类型不应传 withholding_tax_amount。",
             )
 
@@ -394,7 +394,7 @@ class ReversePaymentHandler(CommandHandler):
 
         reversal = reverse_single_payment(db, account_id, payment_id)
         if not reversal:
-            raise BusinessError(code=ErrorCode.ORDER_NOT_FOUND, data={"payment_id": payment_id})
+            raise BusinessError(code=ErrorCode.ORDER_NOT_FOUND, data={"order_type": "付款记录", "order_id": payment_id})
         log_op(db, account_id, "reverse", "payment", payment_id,
              f"红冲付款: {reversal.amount_l1}", operator=cmd.operator)
         return {"status": "reversed", "reversal_id": reversal.id}
@@ -500,7 +500,7 @@ class ReverseReceiptHandler(CommandHandler):
 
         reversal = reverse_single_receipt(db, account_id, receipt_id)
         if not reversal:
-            raise BusinessError(code=ErrorCode.ORDER_NOT_FOUND, data={"receipt_id": receipt_id})
+            raise BusinessError(code=ErrorCode.ORDER_NOT_FOUND, data={"order_type": "收款记录", "order_id": receipt_id})
         log_op(db, account_id, "reverse", "receipt", receipt_id,
              f"红冲收款: {reversal.amount_l1}", operator=cmd.operator)
         return {"status": "reversed", "reversal_id": reversal.id}

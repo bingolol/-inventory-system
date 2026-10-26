@@ -180,7 +180,7 @@ def get_journal_move(
     if not move:
         raise BusinessError(
             code=ErrorCode.VALIDATION_ERROR,
-            message=f"凭证不存在: {move_id}",
+            data={"details": f"凭证不存在: {move_id}",}
         )
 
     acct_ids = list(set(

@@ -86,5 +86,5 @@ def dispatch_safe(cmd: Command, db: Any, error_msg: str = "") -> Any:
     except ValueError as e:
         raise BusinessError(
             code=ErrorCode.VALIDATION_ERROR,
-            message=error_msg or str(e),
+            data={"details": error_msg or str(e)},
         )

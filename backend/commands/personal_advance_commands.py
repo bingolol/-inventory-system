@@ -151,7 +151,7 @@ class RepayPersonalAdvanceHandler(CommandHandler):
         if advance.is_reversed:
             raise BusinessError(
                 code=ErrorCode.VALIDATION_ERROR,
-                message=f"垫付单 #{advance_id} 已冲红，不可偿还",
+                data={"details": f"垫付单 #{advance_id} 已冲红，不可偿还"},
                 ai_instruction="STOP_RETRYING. 该垫付单已冲红。",
             )
 
@@ -160,10 +160,8 @@ class RepayPersonalAdvanceHandler(CommandHandler):
         if repay_amount > remaining:
             raise BusinessError(
                 code=ErrorCode.VALIDATION_ERROR,
-                message=(
-                    f"偿还金额 {repay_amount} 超过未还余额 {remaining}。"
-                    f"垫付单 {advance.advance_no} 总额 {advance.amount_l1}，已还 {advance.paid_amount_l4}。"
-                ),
+                data={"details": f"偿还金额 {repay_amount} 超过未还余额 {remaining}。"
+                    f"垫付单 {advance.advance_no} 总额 {advance.amount_l1}，已还 {advance.paid_amount_l4}。"},
                 ai_instruction=(
                     f"STOP_RETRYING. 垫付单 #{advance_id} 最大可偿还金额为 {remaining}，"
                     f"请减少偿还金额。"
@@ -172,7 +170,7 @@ class RepayPersonalAdvanceHandler(CommandHandler):
         if repay_amount <= 0:
             raise BusinessError(
                 code=ErrorCode.VALIDATION_ERROR,
-                message="偿还金额必须大于 0",
+                data={"details": "偿还金额必须大于 0"},
             )
 
         bank_account_id = data.bank_account_id
@@ -279,7 +277,7 @@ class ReversePersonalAdvanceHandler(CommandHandler):
         if advance.is_reversed:
             raise BusinessError(
                 code=ErrorCode.VALIDATION_ERROR,
-                message=f"垫付单 #{advance_id} 已冲红，不可重复操作",
+                data={"details": f"垫付单 #{advance_id} 已冲红，不可重复操作"},
                 ai_instruction="STOP_RETRYING. 该垫付单已冲红。",
             )
 
@@ -290,10 +288,8 @@ class ReversePersonalAdvanceHandler(CommandHandler):
         if active_repayments > 0:
             raise BusinessError(
                 code=ErrorCode.VALIDATION_ERROR,
-                message=(
-                    f"垫付单 #{advance_id} 存在 {active_repayments} 笔未冲红的偿还记录，"
-                    f"请先红冲所有偿还记录后再红冲垫付单。"
-                ),
+                data={"details": f"垫付单 #{advance_id} 存在 {active_repayments} 笔未冲红的偿还记录，"
+                    f"请先红冲所有偿还记录后再红冲垫付单。"},
                 ai_instruction=(
                     f"STOP_RETRYING. 先调用 "
                     f"POST /api/personal-advances/{advance_id}/repayments/{{rid}}/reverse "
@@ -360,7 +356,7 @@ class ReversePersonalAdvanceRepaymentHandler(CommandHandler):
         if repayment.is_reversed:
             raise BusinessError(
                 code=ErrorCode.VALIDATION_ERROR,
-                message=f"偿还记录 #{repayment_id} 已冲红，不可重复操作",
+                data={"details": f"偿还记录 #{repayment_id} 已冲红，不可重复操作"},
                 ai_instruction="STOP_RETRYING. 该偿还记录已冲红。",
             )
 

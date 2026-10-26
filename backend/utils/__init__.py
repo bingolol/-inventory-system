@@ -29,25 +29,29 @@ def end_of_day(dt: datetime) -> datetime:
 
 # ── 实体查询 ──
 
+# (错误码, 消息模板预设参数, ID 参数名) —— ID 参数名必须与错误码模板占位符一致，
+# 否则 BusinessError 回退整段模板，用户看到 {xxx} 字面量
 ENTITY_ERROR_CODES = {
-    "SaleOrder": (ErrorCode.ORDER_NOT_FOUND, {"order_type": "销售单"}),
-    "PurchaseOrder": (ErrorCode.ORDER_NOT_FOUND, {"order_type": "采购单"}),
-    "Expense": (ErrorCode.EXPENSE_NOT_FOUND, {}),
-    "FixedAsset": (ErrorCode.FIXED_ASSET_NOT_FOUND, {}),
-    "IntangibleAsset": (ErrorCode.ORDER_NOT_FOUND, {"order_type": "无形资产"}),
-    "Product": (ErrorCode.PRODUCT_NOT_FOUND, {}),
-    "Customer": (ErrorCode.CUSTOMER_NOT_FOUND, {}),
-    "Supplier": (ErrorCode.CUSTOMER_NOT_FOUND, {}),
-    "Invoice": (ErrorCode.INVOICE_NOT_FOUND, {}),
-    "PersonalTransaction": (ErrorCode.ORDER_NOT_FOUND, {"order_type": "个人流水记录"}),
-    "PersonalAdvance": (ErrorCode.ORDER_NOT_FOUND, {"order_type": "垫付单"}),
-    "PersonalAdvanceRepayment": (ErrorCode.ORDER_NOT_FOUND, {"order_type": "偿还记录"}),
-    "CashFlowTransaction": (ErrorCode.CASH_FLOW_NOT_FOUND, {}),
-    "BankStatement": (ErrorCode.ORDER_NOT_FOUND, {"order_type": "对账单"}),
-    "OpeningBalance": (ErrorCode.ORDER_NOT_FOUND, {"order_type": "期初余额"}),
-    "Payment": (ErrorCode.ORDER_NOT_FOUND, {"order_type": "付款记录"}),
-    "Receipt": (ErrorCode.ORDER_NOT_FOUND, {"order_type": "收款记录"}),
+    "SaleOrder": (ErrorCode.ORDER_NOT_FOUND, {"order_type": "销售单"}, "order_id"),
+    "PurchaseOrder": (ErrorCode.ORDER_NOT_FOUND, {"order_type": "采购单"}, "order_id"),
+    "Expense": (ErrorCode.EXPENSE_NOT_FOUND, {}, "expense_id"),
+    "FixedAsset": (ErrorCode.FIXED_ASSET_NOT_FOUND, {}, "asset_id"),
+    "IntangibleAsset": (ErrorCode.ORDER_NOT_FOUND, {"order_type": "无形资产"}, "order_id"),
+    "Product": (ErrorCode.PRODUCT_NOT_FOUND, {}, "product_id"),
+    "Customer": (ErrorCode.CUSTOMER_NOT_FOUND, {}, "customer_id"),
+    "Supplier": (ErrorCode.ORDER_NOT_FOUND, {"order_type": "供应商"}, "order_id"),
+    "Invoice": (ErrorCode.INVOICE_NOT_FOUND, {}, "id"),
+    "PersonalTransaction": (ErrorCode.ORDER_NOT_FOUND, {"order_type": "个人流水记录"}, "order_id"),
+    "PersonalAdvance": (ErrorCode.ORDER_NOT_FOUND, {"order_type": "垫付单"}, "order_id"),
+    "PersonalAdvanceRepayment": (ErrorCode.ORDER_NOT_FOUND, {"order_type": "偿还记录"}, "order_id"),
+    "CashFlowTransaction": (ErrorCode.CASH_FLOW_NOT_FOUND, {}, "transaction_id"),
+    "BankStatement": (ErrorCode.ORDER_NOT_FOUND, {"order_type": "对账单"}, "order_id"),
+    "OpeningBalance": (ErrorCode.ORDER_NOT_FOUND, {"order_type": "期初余额"}, "order_id"),
+    "Payment": (ErrorCode.ORDER_NOT_FOUND, {"order_type": "付款记录"}, "order_id"),
+    "Receipt": (ErrorCode.ORDER_NOT_FOUND, {"order_type": "收款记录"}, "order_id"),
 }
+
+_DEFAULT_ENTITY_ERROR = (ErrorCode.ORDER_NOT_FOUND, {}, "order_id")
 
 
 def get_or_404(db: Session, model: Type, id: int, account_id: int,
@@ -65,11 +69,10 @@ def get_or_404(db: Session, model: Type, id: int, account_id: int,
             q = q.filter(f)
     obj = q.first()
     if not obj:
-        error_code, error_data = ENTITY_ERROR_CODES.get(
-            model_name, (ErrorCode.ORDER_NOT_FOUND, {})
+        error_code, error_data, id_key = ENTITY_ERROR_CODES.get(
+            model_name, _DEFAULT_ENTITY_ERROR
         )
-        error_data = {**error_data, "id": id}
-        raise BusinessError(code=error_code, data=error_data)
+        raise BusinessError(code=error_code, data={**error_data, id_key: id})
     return obj
 
 

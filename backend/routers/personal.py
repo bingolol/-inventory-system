@@ -24,7 +24,7 @@ def _validate_personal_category(type: str, category: str):
         return
     allowed = PERSONAL_INCOME_CATEGORIES if type == "income" else PERSONAL_EXPENSE_CATEGORIES
     if category not in allowed:
-        raise BusinessError(code=ErrorCode.VALIDATION_ERROR, message=f"category '{category}' 不合法，'{type}' 的合法值: {allowed}")
+        raise BusinessError(code=ErrorCode.VALIDATION_ERROR, data={"details": f"category '{category}' 不合法，'{type}' 的合法值: {allowed}"})
 
 
 @router.get("/category_summary")

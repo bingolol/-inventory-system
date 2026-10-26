@@ -94,7 +94,7 @@ async def get_tax_report(
 ):
     """获取增值税季度报表"""
     if quarter < 1 or quarter > 4:
-        raise BusinessError(code=ErrorCode.VALIDATION_ERROR, message="季度必须在 1-4 之间")
+        raise BusinessError(code=ErrorCode.VALIDATION_ERROR, data={"details": "季度必须在 1-4 之间"})
 
     start_month = (quarter - 1) * 3 + 1
     start_date = datetime(year, start_month, 1)
@@ -129,7 +129,7 @@ async def get_tax_report_monthly(
 ):
     """获取增值税月度报表"""
     if month < 1 or month > 12:
-        raise BusinessError(code=ErrorCode.VALIDATION_ERROR, message="月份必须在 1-12 之间")
+        raise BusinessError(code=ErrorCode.VALIDATION_ERROR, data={"details": "月份必须在 1-12 之间"})
 
     start_date = datetime(year, month, 1)
     if month == 12:

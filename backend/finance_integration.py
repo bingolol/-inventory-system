@@ -109,16 +109,16 @@ def get_or_create_ledger_id(db: Session, account_id: int) -> int:
     if not account:
         raise BusinessError(
             code=ErrorCode.VALIDATION_ERROR,
-            message=f"账本不存在: account_id={account_id}",
+            data={"details": f"账本不存在: account_id={account_id}"},
         )
     ledger = db.query(Ledger).filter(Ledger.code == account.code).first()
     if not ledger:
         if not account.type:
             raise BusinessError(code=ErrorCode.VALIDATION_ERROR,
-                                message="账本类型(account.type)未配置")
+                                data={"details": "账本类型(account.type)未配置"})
         if not account.taxpayer_type_l3:
             raise BusinessError(code=ErrorCode.VALIDATION_ERROR,
-                                message="纳税人类型(account.taxpayer_type_l3)未配置")
+                                data={"details": "纳税人类型(account.taxpayer_type_l3)未配置"})
         ledger = Ledger(
             name=account.name,
             type=account.type,
@@ -186,8 +186,8 @@ def post_journal(
     except AccountingError as e:
         raise BusinessError(
             code=ErrorCode.VALIDATION_ERROR,
-            message=e.message,
-            data={"accounting_code": e.code},
+            
+            data={**{"accounting_code": e.code}, "details": e.message},
         )
 
 

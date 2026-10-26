@@ -518,7 +518,7 @@ class JournalEngine:
                 continue
             payable_code = TAX_SURCHARGE_EXPENSE_TO_PAYABLE.get(expense_code)
             if not payable_code:
-                raise BusinessError(code=ErrorCode.RULE_VIOLATION, message=f"附加税明细科目 {expense_code} 未配置对应应交科目")
+                raise BusinessError(code=ErrorCode.RULE_VIOLATION, data={"details": f"附加税明细科目 {expense_code} 未配置对应应交科目"})
             lines.append({"account_code": expense_code, "debit": amount, "credit": Decimal("0")})
             lines.append({"account_code": payable_code, "debit": Decimal("0"), "credit": amount})
         if not lines:

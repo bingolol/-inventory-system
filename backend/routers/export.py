@@ -169,9 +169,9 @@ def export_products_batch(
     try:
         ids = [int(x.strip()) for x in product_ids.split(",") if x.strip()]
     except ValueError:
-        raise BusinessError(code=ErrorCode.VALIDATION_ERROR, message="product_ids 必须是逗号分隔的整数列表")
+        raise BusinessError(code=ErrorCode.VALIDATION_ERROR, data={"details": "product_ids 必须是逗号分隔的整数列表"})
     if not ids:
-        raise BusinessError(code=ErrorCode.VALIDATION_ERROR, message="product_ids 不能为空")
+        raise BusinessError(code=ErrorCode.VALIDATION_ERROR, data={"details": "product_ids 不能为空"})
 
     products = db.query(models.Product).filter(
         models.Product.account_id == account_id,
@@ -255,7 +255,7 @@ def export_cwbb_xqykjzz(
 ):
     """导出小企业会计准则财务报表（会小企01/02/03表）.xls"""
     if report_type not in ("monthly", "quarterly", "annual"):
-        raise BusinessError(code=ErrorCode.VALIDATION_ERROR, message="report_type 必须是 monthly / quarterly / annual")
+        raise BusinessError(code=ErrorCode.VALIDATION_ERROR, data={"details": "report_type 必须是 monthly / quarterly / annual"})
 
     raise BusinessError(code=ErrorCode.REPORT_TEMPLATE_REQUIRED)
 

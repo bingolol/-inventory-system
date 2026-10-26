@@ -34,14 +34,14 @@ def _guard_text_dml(stmt_str: str, first_word: str):
     if not _is_write_permitted():
         if first_word in _DML_KEYWORDS:
             raise BusinessError(code=ErrorCode.SECURITY_VIOLATION,
-                                message="禁止直接写数据库，请调用合规 API")
+                                data={"message": "禁止直接写数据库，请调用合规 API"})
         for kw in _DML_KEYWORDS:
             if re.search(rf'\b{kw}\b', stmt_str):
                 # 放行 SELECT ... FOR UPDATE（行锁，非 DML）
                 if kw == "update" and re.search(r'\bfor\s+update\b', stmt_str):
                     continue
                 raise BusinessError(code=ErrorCode.SECURITY_VIOLATION,
-                                    message="禁止直接写数据库（CTE 内 DML 被拦截）")
+                                    data={"message": "禁止直接写数据库（CTE 内 DML 被拦截）"})
 
 
 def _guard_execute(conn, clauseelement, multiparams, params, execution_options):
@@ -54,13 +54,13 @@ def _guard_execute(conn, clauseelement, multiparams, params, execution_options):
     # DDL 红线（首单词检测，防表名含关键字误杀）
     if first_word in _DDL_KEYWORDS:
         raise BusinessError(code=ErrorCode.SECURITY_VIOLATION,
-                            message="禁止执行结构变更(DDL)")
+                            data={"message": "禁止执行结构变更(DDL)"})
 
     # ORM-level DML
     if isinstance(clauseelement, (Update, Delete, Insert)):
         if not _is_write_permitted():
             raise BusinessError(code=ErrorCode.SECURITY_VIOLATION,
-                                message="禁止直接写数据库，请调用合规 API")
+                                data={"message": "禁止直接写数据库，请调用合规 API"})
         return
 
     # Raw SQL DML（text()、TextClause 等全靠字符串检测）
@@ -117,7 +117,7 @@ def _guard_flush(session, context, instances):
         return
     if session.new or session.dirty or session.deleted:
         raise BusinessError(code=ErrorCode.SECURITY_VIOLATION,
-                            message="ORM 操作被拦截：请通过 API 操作")
+                            data={"message": "ORM 操作被拦截：请通过 API 操作"})
 
 
 class Base(DeclarativeBase):

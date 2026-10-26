@@ -117,7 +117,7 @@ def reverse_cash_transaction(
         if transaction.is_reversed:
             raise BusinessError(
                 code=ErrorCode.VALIDATION_ERROR,
-                message=f"现金流水 #{transaction_id} 已被冲红，不可重复操作",
+                data={"details": f"现金流水 #{transaction_id} 已被冲红，不可重复操作"},
                 ai_instruction="STOP_RETRYING. 该现金流水已冲红。"
             )
 

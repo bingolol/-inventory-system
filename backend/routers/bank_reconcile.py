@@ -15,7 +15,7 @@ from commands.bank_reconcile import (
     ImportBankStatement, ReconcileBank, ForceMatchBankReconciliation,
     ConfirmBankReconciliation, GenerateReconciliationEntry,
 )
-from errors import BusinessError, ErrorCode
+from errors import BusinessError, ErrorCode, NO_BANK_ACCOUNT_MSG
 from commands.bank_commands import CreateBankEntry
 
 router = APIRouter()
@@ -58,7 +58,7 @@ def import_bank_statement(
         logger.error(f"导入对账单失败: {e}\n{traceback.format_exc()}")
         raise BusinessError(
             code=ErrorCode.VALIDATION_ERROR,
-            message=f"导入对账单失败: {str(e)}",
+            data={"details": f"导入对账单失败: {str(e)}",}
         )
 
 
@@ -114,7 +114,7 @@ def reconcile_bank(
         logger.error(f"银行对账失败 period={period}: {e}\n{traceback.format_exc()}")
         raise BusinessError(
             code=ErrorCode.VALIDATION_ERROR,
-            message=f"银行对账失败: {str(e)}。请确认：1) 已导入对账单 2) 银行账户存在 3) 期初银行流水已录入",
+            data={"details": f"银行对账失败: {str(e)}。请确认：1) 已导入对账单 2) 银行账户存在 3) 期初银行流水已录入",}
         )
 
 
@@ -129,7 +129,7 @@ def get_reconciliation(
         models.BankAccount.account_id == account_id,
     ).first()
     if not ba:
-        raise BusinessError(code=ErrorCode.BANK_ACCOUNT_NOT_FOUND, data={"details": "无银行账户"})
+        raise BusinessError(code=ErrorCode.BANK_ACCOUNT_NOT_FOUND, message=NO_BANK_ACCOUNT_MSG)
 
     rec = db.query(models_bank.BankReconciliation).filter(
         models_bank.BankReconciliation.bank_account_id == ba.id,

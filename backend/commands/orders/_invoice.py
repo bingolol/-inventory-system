@@ -153,7 +153,7 @@ class CreateInvoiceHandler(CommandHandler):
                 if not cmd.related_order_id:
                     raise BusinessError(
                         code=ErrorCode.VALIDATION_ERROR,
-                        message="sale_order_action=link_existing 时必填 related_order_id"
+                        data={"details": "sale_order_action=link_existing 时必填 related_order_id"}
                     )
                 db_invoice.related_order_type = "sale_order"
                 db_invoice.related_order_id = cmd.related_order_id
@@ -171,7 +171,7 @@ class CreateInvoiceHandler(CommandHandler):
                 if not cmd.related_order_id:
                     raise BusinessError(
                         code=ErrorCode.VALIDATION_ERROR,
-                        message="purchase_order_action=link_existing 时必填 related_order_id"
+                        data={"details": "purchase_order_action=link_existing 时必填 related_order_id"}
                     )
                 db_invoice.related_order_type = "purchase_order"
                 db_invoice.related_order_id = cmd.related_order_id
@@ -298,19 +298,19 @@ class CertifyInvoiceHandler(CommandHandler):
         if invoice.direction != InvoiceDirection.IN:
             raise BusinessError(
                 code=ErrorCode.VALIDATION_ERROR,
-                message="只有进项发票可以认证",
+                data={"details": "只有进项发票可以认证"},
                 ai_instruction="STOP_RETRYING. 只有进项发票（direction=in）可以认证。请检查发票方向。"
             )
         if invoice.invoice_type != InvoiceType.SPECIAL:
             raise BusinessError(
                 code=ErrorCode.VALIDATION_ERROR,
-                message="只有专票可以认证",
+                data={"details": "只有专票可以认证"},
                 ai_instruction="STOP_RETRYING. 只有专用发票（invoice_type=special）可以认证。请检查发票类型。"
             )
         if cmd.certification_date is None:
             raise BusinessError(
                 code=ErrorCode.VALIDATION_ERROR,
-                message="认证日期 certification_date 必须传入",
+                data={"details": "认证日期 certification_date 必须传入"},
                 ai_instruction="STOP_RETRYING. 认证日期必须用户录入，禁止系统自动填充。"
             )
         issue_date = cmd.certification_date
@@ -524,7 +524,7 @@ class ReverseInvoiceHandler(CommandHandler):
         if invoice.is_reversed:
             raise BusinessError(
                 code=ErrorCode.VALIDATION_ERROR,
-                message=f"发票 {invoice.invoice_no} 已被冲红，不可重复操作",
+                data={"details": f"发票 {invoice.invoice_no} 已被冲红，不可重复操作"},
                 ai_instruction="STOP_RETRYING. 该发票已冲红，无需再次冲红。"
             )
 
@@ -540,13 +540,13 @@ class ReverseInvoiceHandler(CommandHandler):
         if red_invoice.related_original_invoice_id != invoice.id:
             raise BusinessError(
                 code=ErrorCode.VALIDATION_ERROR,
-                message="红字发票必须关联到正确的原发票",
+                data={"details": "红字发票必须关联到正确的原发票"},
                 ai_instruction="STOP_RETRYING. 红字发票的 related_original_invoice_id 必须与原发票一致。"
             )
         if red_invoice.direction != invoice.direction:
             raise BusinessError(
                 code=ErrorCode.VALIDATION_ERROR,
-                message="红字发票方向必须与原发票一致",
+                data={"details": "红字发票方向必须与原发票一致"},
                 ai_instruction="STOP_RETRYING. 红字发票的 direction 必须与原发票相同。"
             )
 
@@ -554,7 +554,7 @@ class ReverseInvoiceHandler(CommandHandler):
         if red_invoice.amount_with_tax_l1 >= 0:
             raise BusinessError(
                 code=ErrorCode.VALIDATION_ERROR,
-                message="红字发票价税合计必须为负数",
+                data={"details": "红字发票价税合计必须为负数"},
                 ai_instruction="STOP_RETRYING. 红字发票的 amount_with_tax 必须小于 0。"
             )
 

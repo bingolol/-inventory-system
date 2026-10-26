@@ -97,7 +97,7 @@ def aggregate_vat_invoices(db: Session, account_id: int, start_date: datetime, e
     """
     account = db.query(models.Account).filter(models.Account.id == account_id).first()
     if not account:
-        raise BusinessError(code=ErrorCode.ORDER_NOT_FOUND, data={"order_type": "账本", "order_id": account_id})
+        raise BusinessError(code=ErrorCode.ACCOUNT_NOT_FOUND)
 
     out_invoices = db.query(models.Invoice).filter(
         models.Invoice.account_id == account_id,

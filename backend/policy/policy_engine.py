@@ -56,11 +56,11 @@ def calculate_vat(
     input_tax_l1 = _d(input_tax_l1)
 
     if profile.vat_type not in ("small_scale", "general"):
-        raise BusinessError(code=ErrorCode.VALIDATION_ERROR, message=f"无效的增值税纳税人类型: {profile.vat_type}")
+        raise BusinessError(code=ErrorCode.VALIDATION_ERROR, data={"details": f"无效的增值税纳税人类型: {profile.vat_type}"})
 
     if profile.vat_type == "general":
         if output_tax_l1 is None:
-            raise BusinessError(code=ErrorCode.VALIDATION_ERROR, message="一般纳税人必须提供 output_tax_l1（销项税额）")
+            raise BusinessError(code=ErrorCode.VALIDATION_ERROR, data={"details": "一般纳税人必须提供 output_tax_l1（销项税额）"})
 
         tax_payable_gross = _d(output_tax_l1).quantize(Q2, rounding=ROUND_HALF_UP)
         tax_rate = (

@@ -207,11 +207,9 @@ class OrderIntake:
         if not auto_generated_from:
             raise BusinessError(
                 code=ErrorCode.VALIDATION_ERROR,
-                message=(
-                    f"{self.adapter.order_type_label}必须由发票驱动创建，禁止无发票订单录入。"
+                data={"details": f"{self.adapter.order_type_label}必须由发票驱动创建，禁止无发票订单录入。"
                     f"请通过 CreateInvoice(direction={'out' if isinstance(self.adapter, SaleIntakeAdapter) else 'in'}, "
-                    f"{'sale_order_action' if isinstance(self.adapter, SaleIntakeAdapter) else 'purchase_order_action'}='auto_create') 创建。"
-                ),
+                    f"{'sale_order_action' if isinstance(self.adapter, SaleIntakeAdapter) else 'purchase_order_action'}='auto_create') 创建。"},
                 ai_instruction="STOP_RETRYING. OrderIntake 拒绝无 auto_generated_from 的直接调用。",
             )
         self._validate_items(items)
@@ -312,7 +310,7 @@ class OrderIntake:
         if not business_date:
             raise BusinessError(
                 code=ErrorCode.VALIDATION_ERROR,
-                message=f"{self.adapter.order_type_label}日期不能为空，请提供业务发生日期",
+                data={"details": f"{self.adapter.order_type_label}日期不能为空，请提供业务发生日期"},
                 ai_instruction=f"STOP_RETRYING. {self.adapter.date_field} 字段必填，请补充业务日期。",
             )
 

@@ -208,7 +208,7 @@ class AdjustInventoryHandler(CommandHandler):
         if cmd.quantity < 0:
             raise BusinessError(
                 code=ErrorCode.VALIDATION_ERROR,
-                message=f"库存数量不能为负: {cmd.quantity}",
+                data={"details": f"库存数量不能为负: {cmd.quantity}"},
                 ai_instruction="STOP_RETRYING. 库存数量不能为负，请检查输入。"
             )
 
@@ -226,7 +226,7 @@ class AdjustInventoryHandler(CommandHandler):
         if delta != 0 and not cmd.reason:
             raise BusinessError(
                 code=ErrorCode.VALIDATION_ERROR,
-                message="库存调整必须填写原因，例如：盘盈、盘亏、损坏、过期、丢失、纠错等",
+                data={"details": "库存调整必须填写原因，例如：盘盈、盘亏、损坏、过期、丢失、纠错等"},
                 ai_instruction="STOP_RETRYING. 库存调整时 reason 字段必填，请补充调整原因。"
             )
 
@@ -252,17 +252,15 @@ class AdjustInventoryHandler(CommandHandler):
                 if unit_cost <= Decimal("0"):
                     raise BusinessError(
                         code=ErrorCode.VALIDATION_ERROR,
-                        message=(
-                            f"实物商品盘盈入库需要指定成本：商品 {product.name} 的 average_cost 和 purchase_price 均为 0。"
-                            f"请先通过采购单建立商品成本，或在 adjust-inventory 接口提供 unit_cost 参数。"
-                        ),
+                        
                         ai_instruction=(
                             "STOP_RETRYING. 实物商品盘盈入库需要非零成本。"
                             "（1）先创建采购单建立商品成本；或"
                             "（2）在 adjust-inventory 接口显式提供 unit_cost 参数。"
                             "服务类商品请将 track_inventory 设为 False 后再调整。"
                         ),
-                        data={"product_id": cmd.product_id, "product_name": product.name, "delta": float(delta)}
+                        data={**{"product_id": cmd.product_id, "product_name": product.name, "delta": float(delta)}, "details": f"实物商品盘盈入库需要指定成本：商品 {product.name} 的 average_cost 和 purchase_price 均为 0。"
+                            f"请先通过采购单建立商品成本，或在 adjust-inventory 接口提供 unit_cost 参数。"}
                     )
             else:
                 # 盘亏出库：只能用账面平均成本（移动加权平均法下的结转成本）
@@ -272,24 +270,22 @@ class AdjustInventoryHandler(CommandHandler):
                     # 此处拦截而非兜底 purchase_price，避免明细账/总账背离与 total_value 穿负。
                     raise BusinessError(
                         code=ErrorCode.VALIDATION_ERROR,
-                        message=(
-                            f"盘亏出库需要有效账面成本：商品 {product.name} 的 average_cost 为 0，"
-                            f"库存无有效账面价值。请先通过采购单建立商品成本，或核对库存数据后再调整。"
-                        ),
+                        
                         ai_instruction=(
                             "STOP_RETRYING. 盘亏出库需要非零的账面平均成本（移动加权平均法）。"
                             "average_cost 为 0 表示库存无成本基础，请先采购入库建立成本后再调整。"
                         ),
-                        data={
+                        data={**{
                             "product_id": cmd.product_id,
                             "product_name": product.name,
                             "delta": float(delta),
                             "average_cost": float(unit_cost),
-                        },
+                        }, "details": f"盘亏出库需要有效账面成本：商品 {product.name} 的 average_cost 为 0，"
+                            f"库存无有效账面价值。请先通过采购单建立商品成本，或核对库存数据后再调整。"},
                     )
             if not cmd.adjust_date:
                 raise BusinessError(code=ErrorCode.VALIDATION_ERROR,
-                                    message="库存调整日期(adjust_date)必填，格式 YYYY-MM-DD")
+                                    data={"details": "库存调整日期(adjust_date)必填，格式 YYYY-MM-DD"})
             move_date = datetime.strptime(cmd.adjust_date, "%Y-%m-%d")
             if delta > 0:
                 engine.inbound(
@@ -384,8 +380,8 @@ class ReverseInventoryAdjustmentHandler(CommandHandler):
         if not orig_move:
             raise BusinessError(
                 code=ErrorCode.VALIDATION_ERROR,
-                message=f"未找到库存调整记录 adj_id={cmd.adj_id}",
-                data={"product_id": cmd.product_id, "adj_id": cmd.adj_id},
+                
+                data={**{"product_id": cmd.product_id, "adj_id": cmd.adj_id}, "details": f"未找到库存调整记录 adj_id={cmd.adj_id}"},
             )
 
         # 2. 冲红 StockMove（InventoryEngine.reverse 自动按原流水方向反转）

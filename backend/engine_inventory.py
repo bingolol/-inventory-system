@@ -33,8 +33,8 @@ class InventoryEngine:
                 return po.purchase_date_l1
             raise BusinessError(
                 code=ErrorCode.VALIDATION_ERROR,
-                message=f"采购单 #{source_id} 缺少采购日期，无法确定库存移动日期",
-                data={"source_type": source_type, "source_id": source_id, "missing_field": "purchase_date_l1"},
+                
+                data={**{"source_type": source_type, "source_id": source_id, "missing_field": "purchase_date_l1"}, "details": f"采购单 #{source_id} 缺少采购日期，无法确定库存移动日期",},
             )
         if source_type == EntityType.SALE_ORDER:
             so = self.db.query(models.SaleOrder).filter(models.SaleOrder.id == source_id).first()
@@ -42,8 +42,8 @@ class InventoryEngine:
                 return so.sale_date_l1
             raise BusinessError(
                 code=ErrorCode.VALIDATION_ERROR,
-                message=f"销售单 #{source_id} 缺少销售日期，无法确定库存移动日期",
-                data={"source_type": source_type, "source_id": source_id, "missing_field": "sale_date_l1"},
+                
+                data={**{"source_type": source_type, "source_id": source_id, "missing_field": "sale_date_l1"}, "details": f"销售单 #{source_id} 缺少销售日期，无法确定库存移动日期",},
             )
         if source_type.endswith("_reversal"):
             base_type = source_type.replace("_reversal", "")
@@ -51,8 +51,8 @@ class InventoryEngine:
         # inventory_adjustment 及未知类型：调用方必须显式传 move_date
         raise BusinessError(
             code=ErrorCode.VALIDATION_ERROR,
-            message=f"source_type='{source_type}' 需要调用方显式传 move_date，_get_move_date 不再提供 datetime.now() 回退",
-            data={"source_type": source_type, "source_id": source_id},
+            
+            data={**{"source_type": source_type, "source_id": source_id}, "details": f"source_type='{source_type}' 需要调用方显式传 move_date，_get_move_date 不再提供 datetime.now() 回退",},
         )
 
     def _get_product(self, account_id: int, product_id: int):

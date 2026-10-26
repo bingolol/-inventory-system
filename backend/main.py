@@ -1,5 +1,6 @@
 import sys
 import os
+import json
 import logging
 from contextlib import asynccontextmanager
 
@@ -116,7 +117,7 @@ from middleware.instance_binding import InstanceBindingMiddleware
 app.add_middleware(InstanceBindingMiddleware, identity=app.state.instance_identity)
 
 # ── 422 校验错误处理器：枚举值写错时返回字段名+非法值+合法值列表 ──
-# 字段名 → ALL_ENUMS key 的映射，ENUM_MAP 从 ALL_ENUMS 动态生成，避免重复定义
+# 字段名 → ALL_ENUMS key 的映射
 FIELD_ENUM_MAP = {
     "direction": "invoice_direction",
     "invoice_type": "invoice_type",
@@ -126,8 +127,150 @@ FIELD_ENUM_MAP = {
     "payment_status": "payment_status",
     "flow_category": "flow_category",
     "category": "expense_categories",
+    "depreciation_method": "depreciation_methods",
+    "asset_status": "asset_status",
 }
-ENUM_MAP = {field: ALL_ENUMS[key] for field, key in FIELD_ENUM_MAP.items()}
+
+# status 在订单/申报等接口含义不同，只对固定资产接口映射为资产状态
+FIELD_ENUM_MAP_BY_PATH = {
+    "/api/fixed-assets": {"status": "asset_status"},
+}
+
+# 校验错误中的字段名统一显示中文；未列出的字段保留原键名便于排查
+VALIDATION_FIELD_LABELS = {
+    "account_id": "账本编号",
+    "amount": "金额",
+    "amount_with_tax": "价税合计",
+    "amount_without_tax": "不含税金额",
+    "asset_code": "资产编码",
+    "asset_name": "资产名称",
+    "asset_status": "资产状态",
+    "bank_account_id": "银行账户编号",
+    "business_date": "业务日期",
+    "category": "类别",
+    "changes": "变更项",
+    "counterparty_name": "交易方名称",
+    "customer_id": "客户编号",
+    "date": "日期",
+    "depreciation_method": "折旧方法",
+    "description": "说明",
+    "direction": "发票方向",
+    "expense_date": "费用日期",
+    "facts": "业务事实",
+    "initial_stock": "初始库存",
+    "invoice_no": "发票号码",
+    "issue_date": "开票日期",
+    "items": "明细",
+    "min_stock": "预警库存",
+    "name": "名称",
+    "notes": "备注",
+    "original_value": "原值",
+    "password": "密码",
+    "payment_method": "收付款方式",
+    "payment_status": "收付款状态",
+    "period": "期间",
+    "product_id": "商品编号",
+    "purchase_price": "进价",
+    "quantity": "数量",
+    "salvage_rate": "残值率",
+    "sale_price": "售价",
+    "sku": "商品编码",
+    "start_date": "开始日期",
+    "status": "状态",
+    "supplier_id": "供应商编号",
+    "tax_amount": "税额",
+    "tax_rate": "税率",
+    "track_inventory": "是否管理库存",
+    "unit": "单位",
+    "unit_price": "单价",
+    "useful_life": "使用寿命",
+    "username": "用户名",
+}
+
+
+def _validation_field(err: dict) -> str:
+    loc = [str(part) for part in err.get("loc", ()) if str(part) != "body"]
+    return next((part for part in reversed(loc) if not part.isdigit()), "?")
+
+
+def _display_value(value):
+    if value is None:
+        return "空"
+    if isinstance(value, bool):
+        return "是" if value else "否"
+    if isinstance(value, str):
+        text = value
+    else:
+        try:
+            text = json.dumps(value, ensure_ascii=False, default=str)
+        except (TypeError, ValueError):
+            text = str(value)
+    return text if len(text) <= 60 else text[:57] + "..."
+
+
+def _validation_detail(err: dict, path: str) -> str:
+    field = _validation_field(err)
+    label = "输入内容" if field == "?" else VALIDATION_FIELD_LABELS.get(field, field)
+    if field == "status" and path.startswith("/api/fixed-assets"):
+        label = "资产状态"
+    value = err.get("input")
+    ctx = err.get("ctx") or {}
+    kind = err.get("type", "")
+    msg = err.get("msg", "")
+    current = f"（当前值：{_display_value(value)}）"
+
+    enum_key = FIELD_ENUM_MAP.get(field)
+    if enum_key is None:
+        for prefix, mapping in FIELD_ENUM_MAP_BY_PATH.items():
+            if path.startswith(prefix):
+                enum_key = mapping.get(field)
+                break
+    allowed = ALL_ENUMS.get(enum_key, []) if enum_key else []
+    if allowed and (kind == "string_pattern_mismatch" or "pattern" in msg or "match" in msg.lower()):
+        return f"字段“{label}”的值“{_display_value(value)}”不合法，合法值：{'、'.join(allowed)}"
+
+    if kind == "missing":
+        return f"字段“{label}”为必填项"
+    if kind == "extra_forbidden":
+        return f"不支持字段“{label}”"
+    if kind == "string_too_short":
+        return f"字段“{label}”长度不能少于 {ctx.get('min_length', '?')} 个字符{current}"
+    if kind == "string_too_long":
+        return f"字段“{label}”长度不能超过 {ctx.get('max_length', '?')} 个字符{current}"
+    if kind == "decimal_max_places":
+        return f"字段“{label}”小数位数不能超过 {ctx.get('decimal_places', '?')} 位{current}"
+    if kind == "decimal_max_digits":
+        return f"字段“{label}”数字总位数不能超过 {ctx.get('max_digits', '?')} 位{current}"
+    if kind == "greater_than":
+        return f"字段“{label}”必须大于 {ctx.get('gt', '?')}{current}"
+    if kind == "greater_than_equal":
+        return f"字段“{label}”不能小于 {ctx.get('ge', '?')}{current}"
+    if kind == "less_than":
+        return f"字段“{label}”必须小于 {ctx.get('lt', '?')}{current}"
+    if kind == "less_than_equal":
+        return f"字段“{label}”不能大于 {ctx.get('le', '?')}{current}"
+    if kind == "multiple_of":
+        return f"字段“{label}”必须是 {ctx.get('multiple_of', '?')} 的整数倍{current}"
+    if kind in ("literal_error", "enum"):
+        return f"字段“{label}”的值不合法，合法值：{ctx.get('expected', '?')}"
+    if kind in ("date_parsing", "date_from_datetime_parsing", "date_from_datetime_inexact", "datetime_parsing"):
+        return f"字段“{label}”日期格式不正确，应为 YYYY-MM-DD{current}"
+    if kind == "string_pattern_mismatch":
+        return f"字段“{label}”格式不正确{current}"
+    if kind == "value_error":
+        reason = str(ctx.get("error", "")).strip()
+        if not reason or not any("\u4e00" <= char <= "\u9fff" for char in reason):
+            reason = "值不合法"
+        return f"字段“{label}”：{reason}"
+    if kind in ("int_type", "int_parsing"):
+        return f"字段“{label}”必须是整数{current}"
+    if kind in ("float_type", "float_parsing", "decimal_type", "decimal_parsing", "finite_number"):
+        return f"字段“{label}”必须是数字{current}"
+    if kind in ("bool_type", "bool_parsing"):
+        return f"字段“{label}”必须是是或否{current}"
+    if kind in ("string_type", "list_type", "dict_type"):
+        return f"字段“{label}”格式不正确{current}"
+    return f"字段“{label}”输入不正确{current}"
 
 
 @app.exception_handler(BusinessError)
@@ -151,26 +294,21 @@ async def accounting_error_handler(request: Request, exc: AccountingError):
 async def validation_error_handler(request: Request, exc: RequestValidationError):
     errors = exc.errors()
     details = []
+    fields = []
     for err in errors:
-        field = err["loc"][-1] if err["loc"] else "?"
-        value = err.get("input", "?")
-        msg = err.get("msg", "")
-        if "pattern" in msg or "match" in msg.lower():
-            allowed = ENUM_MAP.get(field, [])
-            if allowed:
-                details.append(f"字段 '{field}' 的值 '{value}' 不合法，合法值: {allowed}")
-                continue
-        details.append(f"字段 '{field}': {msg} (当前值: {value})")
-    return JSONResponse(status_code=422, content={
-        "error": {
-            "code": "VALIDATION_ERROR",
-            "message": "; ".join(details),
-            "action": "user_input",
-            "action_data": {},
-            "data": {},
-            "ai_instruction": "STOP_RETRYING. 参数校验失败，请检查字段名和值是否正确。"
-        }
-    })
+        field = _validation_field(err)
+        if field not in fields:
+            fields.append(field)
+        details.append(_validation_detail(err, request.url.path))
+    return JSONResponse(status_code=422, content=BusinessError(
+        code=ErrorCode.VALIDATION_ERROR,
+        data={
+            "details": "；".join(details),
+            "fields": fields,
+            "field": fields[0] if fields else None,
+        },
+        ai_instruction="STOP_RETRYING. 参数校验失败，请检查字段名和值是否正确。",
+    ).to_dict())
 
 
 @app.exception_handler(IntegrityError)
@@ -178,57 +316,35 @@ async def integrity_error_handler(request: Request, exc: IntegrityError):
     msg = str(exc.orig) if hasattr(exc, 'orig') else str(exc)
     logger.warning(f"数据完整性冲突: {msg}")
     if "sku" in msg.lower() or "unique" in msg.lower():
-        return JSONResponse(status_code=409, content={
-            "error": {
-                "code": "DUPLICATE_ENTRY",
-                "message": "商品编码已存在",
-                "action": "user_input",
-                "action_data": {},
-                "data": {},
-                "ai_instruction": "STOP_RETRYING. 数据重复，请检查输入是否与已有数据冲突。"
-            }
-        })
-    return JSONResponse(status_code=409, content={
-        "error": {
-            "code": "DUPLICATE_ENTRY",
-            "message": "数据冲突，请检查输入",
-            "action": "user_input",
-            "action_data": {},
-            "data": {},
-            "ai_instruction": "STOP_RETRYING. 数据重复，请检查输入是否与已有数据冲突。"
-        }
-    })
+        return JSONResponse(status_code=409, content=BusinessError(
+            code=ErrorCode.DUPLICATE_ENTRY,
+            data={"details": "商品编码已存在"},
+        ).to_dict())
+    return JSONResponse(status_code=409, content=BusinessError(
+        code=ErrorCode.DUPLICATE_ENTRY,
+        data={"details": "数据冲突，请检查输入"},
+    ).to_dict())
 
 
 @app.exception_handler(SQLAlchemyError)
 async def sqlalchemy_error_handler(request: Request, exc: SQLAlchemyError):
     logger.error(f"数据库错误: {exc}")
-    return JSONResponse(status_code=500, content={
-        "error": {
-            "code": "INTERNAL_ERROR",
-            "message": "数据库操作失败",
-            "action": "contact_admin",
-            "action_data": {},
-            "data": {},
-            "ai_instruction": "STOP_RETRYING. 数据库错误，请联系管理员。"
-        }
-    })
+    return JSONResponse(status_code=500, content=BusinessError(
+        code=ErrorCode.INTERNAL_ERROR,
+        message="数据库操作失败",
+        ai_instruction="STOP_RETRYING. 数据库错误，请联系管理员。",
+    ).to_dict())
 
 
 @app.exception_handler(Exception)
 async def generic_error_handler(request: Request, exc: Exception):
     logger.error(f"未处理异常: {exc}", exc_info=True)
     err_msg = str(exc) or "未知错误"
-    return JSONResponse(status_code=500, content={
-        "error": {
-            "code": "INTERNAL_ERROR",
-            "message": err_msg,
-            "action": "none",
-            "action_data": {},
-            "data": {"exception_type": type(exc).__name__},
-            "ai_instruction": f"系统异常: {err_msg}"
-        }
-    })
+    # 原则4/Error-AP1：原始异常不进用户消息，仅入 data 供排查
+    return JSONResponse(status_code=500, content=BusinessError(
+        code=ErrorCode.INTERNAL_ERROR,
+        data={"exception_type": type(exc).__name__, "detail": err_msg},
+    ).to_dict())
 
 
 app.include_router(auth.router)
@@ -364,21 +480,40 @@ def _run_truth_source_hard_constraints():
             sys.exit(1)
         logger.info("✅ Ruff F821 检查通过（0 undefined name）")
 
+        # F401（未使用导入）仅警告不阻断：存量多为 __init__.py 蓄意再导出，
+        # 阻断会让全项目无法启动；新代码应保持零新增（代码审查轴按 F401 报告）
+        try:
+            f401 = _sp.run(
+                [ruff_bin, "check", "backend/", "--select", "F401",
+                 "--no-cache", "--output-format", "concise"],
+                cwd=project_root, capture_output=True, text=True, timeout=30,
+            )
+            f401_count = len([l for l in f401.stdout.splitlines() if l.strip()])
+            if f401_count:
+                logger.warning(f"⚠️  Ruff F401 未使用导入 {f401_count} 处（存量，不阻断；新代码零新增）")
+        except _sp.TimeoutExpired:
+            logger.warning("⚠️  Ruff F401 检查超时，跳过")
+
     # ── 2. 不变量测试 ──
     import subprocess
     import re as _re
     project_root = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
-    test_file = os.path.join(
-        project_root, "tests", "invariants", "test_truth_source_invariants.py"
-    )
-    if not os.path.exists(test_file):
-        logger.warning(f"不变量测试文件不存在: {test_file}，跳过")
+    test_files = [
+        os.path.join(project_root, "tests", "invariants", "test_truth_source_invariants.py"),
+        # 错误通道护栏（幽灵码存在性 / HTTPException 白名单 / ValueError 限校验器），2026-10-24 起
+        os.path.join(project_root, "tests", "invariants", "test_error_channels.py"),
+    ]
+    missing = [t for t in test_files if not os.path.exists(t)]
+    for t in missing:
+        logger.warning(f"不变量测试文件不存在: {t}，跳过该文件")
+    test_files = [t for t in test_files if os.path.exists(t)]
+    if not test_files:
         return
 
     logger.info("⏳ 跑不变量测试套件（约 2-3 秒）...")
     try:
         result = subprocess.run(
-            [sys.executable, "-m", "pytest", test_file,
+            [sys.executable, "-m", "pytest", *test_files,
              "-q", "--tb=line", "--no-header", "--color=no"],
             cwd=project_root,
             capture_output=True,
@@ -418,13 +553,13 @@ async def upload_image(
 ):
     """上传图片，文件名: {business_type}_{record_id}_{6位随机码}.{ext}"""
     if business_type not in BUSINESS_TYPES:
-        raise BusinessError(code=ErrorCode.VALIDATION_ERROR, message=f"业务类型只能是: {', '.join(BUSINESS_TYPES)}")
+        raise BusinessError(code=ErrorCode.VALIDATION_ERROR, data={"details": f"业务类型只能是: {', '.join(BUSINESS_TYPES)}"})
     if file.content_type not in ALLOWED_TYPES:
-        raise BusinessError(code=ErrorCode.VALIDATION_ERROR, message="只支持 JPG/PNG/GIF/WEBP 格式图片")
+        raise BusinessError(code=ErrorCode.VALIDATION_ERROR, data={"details": "只支持 JPG/PNG/GIF/WEBP 格式图片"})
     
     content = await file.read()
     if len(content) > MAX_SIZE:
-        raise BusinessError(code=ErrorCode.VALIDATION_ERROR, message="图片大小不能超过5MB")
+        raise BusinessError(code=ErrorCode.VALIDATION_ERROR, data={"details": "图片大小不能超过5MB"})
     
     ext = ALLOWED_TYPES[file.content_type]
     filename = generate_filename(business_type, record_id, ext)
@@ -450,7 +585,7 @@ async def replace_image(
 async def delete_image(image_url: str = ""):
     """删图：只删文件，不碰订单记录"""
     if not image_url:
-        raise BusinessError(code=ErrorCode.VALIDATION_ERROR, message="缺少 image_url 参数")
+        raise BusinessError(code=ErrorCode.VALIDATION_ERROR, data={"details": "缺少 image_url 参数"})
     delete_old_image(image_url)
     return {"message": "图片已删除"}
 
@@ -469,14 +604,14 @@ def create_account(body: schemas.AccountCreate, db: Session = Depends(get_db)):
         return account
     except IntegrityError:
         db.rollback()
-        raise BusinessError(code=ErrorCode.DUPLICATE_ENTRY, message="账本代码已存在，请使用不同的代码")
+        raise BusinessError(code=ErrorCode.DUPLICATE_ENTRY, data={"details": "账本代码已存在，请使用不同的代码"})
 
 
 @app.put("/api/accounts/{account_id}", response_model=schemas.AccountOut)
 def update_account(account_id: int, body: schemas.AccountUpdate, db: Session = Depends(get_db)):
     account = crud.update_account(db, account_id, body.name, body.taxpayer_type)
     if not account:
-        raise BusinessError(code=ErrorCode.ORDER_NOT_FOUND, data={"order_type": "账本"})
+        raise BusinessError(code=ErrorCode.ACCOUNT_NOT_FOUND)
     db.commit()
     db.refresh(account)
     return account
@@ -486,7 +621,7 @@ def update_account(account_id: int, body: schemas.AccountUpdate, db: Session = D
 def delete_account(account_id: int, db: Session = Depends(get_db)):
     try:
         if not crud.delete_account(db, account_id):
-            raise BusinessError(code=ErrorCode.ORDER_NOT_FOUND, data={"order_type": "账本"})
+            raise BusinessError(code=ErrorCode.ACCOUNT_NOT_FOUND)
         db.commit()
         return {"message": "账本已删除"}
     except ValueError:

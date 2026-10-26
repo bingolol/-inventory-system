@@ -2,11 +2,12 @@
 
 import calendar
 from datetime import date
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, Query
 from sqlalchemy.orm import Session
 
 from database import get_db
 from account_dep import get_account_id, get_operator
+from errors import BusinessError, ErrorCode
 from uow import unit_of_work
 from commands.base import dispatch
 from commands.tax_declaration_commands import DeclareVAT, DeclareSurcharge
@@ -112,7 +113,11 @@ def get_pending_declarations(
 
     taxpayer_type = account.taxpayer_type_l3
     if not taxpayer_type:
-        raise HTTPException(status_code=400, detail="纳税人类型未配置，请检查账本设置")
+        raise BusinessError(
+            code=ErrorCode.VALIDATION_ERROR,
+            data={"details": "纳税人类型未配置，请检查账本设置"},
+            ai_instruction="STOP_RETRYING. 请先在账本设置中配置纳税人类型（一般纳税人/小规模纳税人）。",
+        )
     today = date.today()
 
     periods = _year_periods(taxpayer_type, today)

@@ -36,7 +36,7 @@ def return_purchase_order(db, account_id, operator, order_id, return_date, reaso
 
     if not return_date:
         raise BusinessError(code=ErrorCode.VALIDATION_ERROR,
-                            message="退货日期不能为空，请提供业务发生日期",
+                            data={"details": "退货日期不能为空，请提供业务发生日期"},
                             ai_instruction="STOP_RETRYING. return_date 字段必填。")
     if not items:
         raise BusinessError(code=ErrorCode.ORDER_EMPTY_ITEMS,
@@ -51,7 +51,7 @@ def return_purchase_order(db, account_id, operator, order_id, return_date, reaso
         if ret['quantity'] > original_qty_map[pid]:
             raise BusinessError(
                 code=ErrorCode.VALIDATION_ERROR,
-                message=f"退货数量 {ret['quantity']} 超过原采购数量 {original_qty_map[pid]}",
+                data={"details": f"退货数量 {ret['quantity']} 超过原采购数量 {original_qty_map[pid]}"},
                 ai_instruction=f"STOP_RETRYING. 商品 ID={pid} 原采购 {original_qty_map[pid]} 件，退货不能超过此数量。"
             )
 
@@ -106,7 +106,7 @@ def return_purchase_order(db, account_id, operator, order_id, return_date, reaso
             denom = _d(orig_item.quantity_l1)
             if denom <= 0:
                 raise BusinessError(code=ErrorCode.VALIDATION_ERROR,
-                    data={"product_id": pid, "quantity": str(denom), "msg": "退货时商品数量为0或负数"})
+                    data={"details": "退货时商品数量为0或负数", "product_id": pid, "quantity": str(denom)})
             ret_base += _d(orig_item.total_price_l1) * (qty_ret / denom)
     ret_base = ret_base.quantize(Q2)
     pct = ret_base / total_order_base if total_order_base else Decimal('0')
@@ -128,7 +128,7 @@ def return_purchase_order(db, account_id, operator, order_id, return_date, reaso
     elif enable_vat_deduction:
         raise BusinessError(
             code=ErrorCode.VALIDATION_ERROR,
-            message=f"采购退货未找到原始进项发票，无法计算税额。请先为采购单 {order.order_no} 录入进项发票后再退货，或联系管理员处理。",
+            data={"details": f"采购退货未找到原始进项发票，无法计算税额。请先为采购单 {order.order_no} 录入进项发票后再退货，或联系管理员处理。"},
             ai_instruction="STOP_RETRYING. 必须创建进项发票后才能退货（一般纳税人需发票税额做进项转出）。"
         )
     else:

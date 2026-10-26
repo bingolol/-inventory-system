@@ -105,7 +105,7 @@ class FixedAssetEngine(BaseAssetEngine):
         if disposal_date is None:
             raise BusinessError(
                 code=ErrorCode.VALIDATION_ERROR,
-                message="处置日期不能为空，请提供业务发生日期",
+                data={"details": "处置日期不能为空，请提供业务发生日期"},
                 ai_instruction="STOP_RETRYING. disposal_date 必填，请提供处置业务日期（如 2025-06-28）。"
             )
         source = {

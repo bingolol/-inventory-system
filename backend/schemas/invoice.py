@@ -2,6 +2,7 @@ from pydantic import BaseModel, Field, model_validator
 from typing import Optional, List
 from datetime import datetime
 from decimal import Decimal
+from enums import ASSET_STATUS_PATTERN, DEPRECIATION_METHOD_PATTERN
 from errors import BusinessError, ErrorCode
 
 
@@ -70,10 +71,10 @@ class FixedAssetBlock(BaseModel):
     category: Optional[str] = None
     salvage_rate: Decimal = Field(..., ge=0, le=1, description="残值率（L3 政策配置，必填）")
     useful_life: int = Field(..., gt=0)
-    depreciation_method: str = Field(default="年限平均法")
+    depreciation_method: str = Field(default="年限平均法", pattern=DEPRECIATION_METHOD_PATTERN)
     start_date: str  # YYYY-MM-DD
     accumulated_depreciation: Decimal = Field(default=Decimal('0'), ge=0)
-    asset_status: str = Field(default="在用")
+    asset_status: str = Field(default="在用", pattern=ASSET_STATUS_PATTERN)
 
 
 class InvoiceItemCreate(BaseModel):
@@ -183,7 +184,7 @@ class InvoiceWithFixedAssetCreate(BaseModel):
     category: Optional[str] = None
     salvage_rate: Decimal = Field(..., ge=0, le=1, description="残值率（L3 政策配置，必填）")
     useful_life: int = Field(..., gt=0)
-    depreciation_method: str = Field(default="年限平均法")
+    depreciation_method: str = Field(default="年限平均法", pattern=DEPRECIATION_METHOD_PATTERN)
     start_date: str  # YYYY-MM-DD
     accumulated_depreciation: Decimal = Field(default=Decimal('0'), ge=0)
-    asset_status: str = Field(default="在用")
+    asset_status: str = Field(default="在用", pattern=ASSET_STATUS_PATTERN)

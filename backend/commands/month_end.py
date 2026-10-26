@@ -35,8 +35,8 @@ class MonthEndCloseHandler(CommandHandler):
             if rec and rec.status != "confirmed":
                 raise BusinessError(
                     code=ErrorCode.VALIDATION_ERROR,
-                    message=f"银行对账未完成: {ba.bank_name}({ba.account_number}) "
-                            f"调节表状态为 {rec.status}，请先完成银行对账并确认"
+                    data={"details": f"银行对账未完成: {ba.bank_name}({ba.account_number}) "
+                            f"调节表状态为 {rec.status}，请先完成银行对账并确认"}
                 )
 
         from finance_orchestrator import FinanceOrchestrator

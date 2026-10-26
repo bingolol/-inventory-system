@@ -236,17 +236,15 @@ def generate_income_statement(db: Session, account_id: int, start_date: str, end
         if abs(gross_profit_total - independent_profit) > Decimal('0.01'):
             raise BusinessError(
                 code=ErrorCode.INCOME_STATEMENT_INVALID,
-                message=(
-                    f"利润表校验失败：报表利润总额 {gross_profit_total} ≠ 总账独立直查 {independent_profit}，"
-                    f"差异 {(gross_profit_total - independent_profit).quantize(Q2)}，"
-                    f"说明 LedgerSnapshot 加载/聚合逻辑与 SQL 直查不一致"
-                ),
-                data={
+                
+                data={**{
                     "report_profit": float(gross_profit_total),
                     "ledger_independent_profit": float(independent_profit),
                     "diff": float((gross_profit_total - independent_profit).quantize(Q2)),
                     "period": f"{start_date} 至 {end_date}",
-                }
+                }, "message": f"利润表校验失败：报表利润总额 {gross_profit_total} ≠ 总账独立直查 {independent_profit}，"
+                    f"差异 {(gross_profit_total - independent_profit).quantize(Q2)}，"
+                    f"说明 LedgerSnapshot 加载/聚合逻辑与 SQL 直查不一致"}
             )
 
     return {

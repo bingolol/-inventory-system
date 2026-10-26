@@ -1,4 +1,4 @@
-from fastapi import APIRouter, Depends, HTTPException, UploadFile, File, Form, Query
+from fastapi import APIRouter, Depends, UploadFile, File, Form, Query
 from sqlalchemy.orm import Session
 from sqlalchemy.exc import IntegrityError
 from typing import Optional
@@ -239,7 +239,7 @@ async def quick_create_invoice(
         err_msg = str(ie.orig) if ie.orig else str(ie)
         if "uix_account_invoice_no" in err_msg or "invoices.account_id" in err_msg:
             raise BusinessError(code=ErrorCode.INVOICE_DUPLICATE_NUMBER, data={"invoice_number": invoice.invoice_no})
-        raise BusinessError(code=ErrorCode.VALIDATION_ERROR, message=f"发票保存失败: {err_msg}")
+        raise BusinessError(code=ErrorCode.VALIDATION_ERROR, data={"details": f"发票保存失败: {err_msg}"})
     db.refresh(db_invoice)
     if db_asset is not None:
         db.refresh(db_asset)
@@ -286,7 +286,7 @@ async def upload_pdf(
     """上传发票PDF并创建发票记录（前端 el-upload 使用，AI 应走 /quick）"""
     # 保存PDF文件（.pdf 扩展名校验）
     if not file.filename.endswith('.pdf'):
-        raise BusinessError(code=ErrorCode.VALIDATION_ERROR, message="只支持PDF文件")
+        raise BusinessError(code=ErrorCode.VALIDATION_ERROR, data={"details": "只支持PDF文件"})
     safe_filename = os.path.basename(file.filename)
     file_path = os.path.join(PDF_DIR, f"{account_id}_{safe_filename}")
     with open(file_path, "wb") as buffer:
@@ -333,10 +333,10 @@ async def get_invoice_pdf(
     ).first()
     
     if not invoice:
-        raise HTTPException(status_code=404, detail="发票不存在")
-    
+        raise BusinessError(code=ErrorCode.INVOICE_NOT_FOUND)
+
     if not invoice.pdf_path or not os.path.exists(invoice.pdf_path):
-        raise HTTPException(status_code=404, detail="PDF文件不存在")
+        raise BusinessError(code=ErrorCode.INVOICE_PDF_NOT_FOUND)
     
     return FileResponse(invoice.pdf_path, media_type="application/pdf")
 
@@ -399,7 +399,7 @@ async def reverse_invoice(
     if not red_invoice_id:
         raise BusinessError(
             code=ErrorCode.VALIDATION_ERROR,
-            message="red_invoice_id 必填",
+            data={"details": "red_invoice_id 必填"},
             ai_instruction="STOP_RETRYING. 红字发票必须用户独立录入，然后通过 red_invoice_id 指定。"
         )
     with unit_of_work(db):
@@ -487,7 +487,7 @@ async def delete_invoice(
     """删除发票（已废弃，请使用 POST /{id}/reverse 冲红）"""
     raise BusinessError(
         code=ErrorCode.VALIDATION_ERROR,
-        message=f"发票不支持物理删除，请使用 POST /api/invoices/{invoice_id}/reverse 冲红",
+        data={"details": f"发票不支持物理删除，请使用 POST /api/invoices/{invoice_id}/reverse 冲红"},
         ai_instruction="STOP_RETRYING. 发票不允许物理删除，请使用冲红接口。"
     )
 

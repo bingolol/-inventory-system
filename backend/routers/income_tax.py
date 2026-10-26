@@ -71,7 +71,7 @@ async def get_income_tax_report(
     # 获取账本信息
     account = db.query(Account).filter(Account.id == account_id).first()
     if not account:
-        raise BusinessError(code=ErrorCode.ORDER_NOT_FOUND, data={"order_type": "账本", "order_id": account_id})
+        raise BusinessError(code=ErrorCode.ACCOUNT_NOT_FOUND)
 
     start_date, end_date = _get_date_range(year, quarter)
 

@@ -6,7 +6,7 @@ from typing import Any, List, Optional
 from .base import Command, CommandHandler, register
 from crud.base import log_op
 from engine_bank_reconcile import BankReconcileEngine
-from errors import BusinessError, ErrorCode
+from errors import BusinessError, ErrorCode, NO_BANK_ACCOUNT_MSG
 
 
 @dataclass
@@ -29,7 +29,7 @@ class ImportBankStatementHandler(CommandHandler):
         ).first()
         if not ba:
             raise BusinessError(code=ErrorCode.BANK_ACCOUNT_NOT_FOUND,
-                                data={"details": "未找到银行账户"})
+                                message=NO_BANK_ACCOUNT_MSG)
 
         stmt = models_bank.BankStatement(
             bank_account_id=ba.id, account_id=cmd.account_id,
@@ -68,7 +68,7 @@ class ReconcileBankHandler(CommandHandler):
         ).first()
         if not ba:
             raise BusinessError(code=ErrorCode.BANK_ACCOUNT_NOT_FOUND,
-                                data={"details": "未找到银行账户"})
+                                message=NO_BANK_ACCOUNT_MSG)
 
         engine = BankReconcileEngine(db, cmd.account_id, ba.id, cmd.period)
         rec = engine.create_reconciliation(cmd.seed or [])
@@ -108,7 +108,7 @@ class ForceMatchBankReconciliationHandler(CommandHandler):
             models_bank.BankReconciliation.account_id == cmd.account_id,
         ).first()
         if not rec:
-            raise BusinessError(code=ErrorCode.ORDER_NOT_FOUND, data={"order_type": "调节表"})
+            raise BusinessError(code=ErrorCode.ORDER_NOT_FOUND, data={"order_type": "调节表", "order_id": cmd.reconciliation_id})
 
         engine = BankReconcileEngine(db, cmd.account_id, rec.bank_account_id, rec.period)
         engine.force_match(cmd.reconciliation_id, cmd.stmt_line_ids or [],
@@ -134,7 +134,7 @@ class ConfirmBankReconciliationHandler(CommandHandler):
             models_bank.BankReconciliation.account_id == cmd.account_id,
         ).first()
         if not rec:
-            raise BusinessError(code=ErrorCode.ORDER_NOT_FOUND, data={"order_type": "调节表"})
+            raise BusinessError(code=ErrorCode.ORDER_NOT_FOUND, data={"order_type": "调节表", "order_id": cmd.reconciliation_id})
 
         engine = BankReconcileEngine(db, cmd.account_id, rec.bank_account_id, rec.period)
         engine.confirm(cmd.reconciliation_id, cmd.operator)
@@ -160,7 +160,7 @@ class GenerateReconciliationEntryHandler(CommandHandler):
             models_bank.BankReconciliation.account_id == cmd.account_id,
         ).first()
         if not rec:
-            raise BusinessError(code=ErrorCode.ORDER_NOT_FOUND, data={"order_type": "调节表"})
+            raise BusinessError(code=ErrorCode.ORDER_NOT_FOUND, data={"order_type": "调节表", "order_id": cmd.reconciliation_id})
 
         engine = BankReconcileEngine(db, cmd.account_id, rec.bank_account_id, rec.period)
         result = engine.generate_entries(cmd.reconciliation_id)

@@ -100,7 +100,7 @@ class LedgerSnapshot:
 
         acct = db.query(models.Account).filter(models.Account.id == account_id).first()
         if not acct:
-            raise BusinessError(code=ErrorCode.ORDER_NOT_FOUND, data={"order_type": "账本", "order_id": account_id})
+            raise BusinessError(code=ErrorCode.ACCOUNT_NOT_FOUND)
 
         ledger = db.query(Ledger).filter(Ledger.code == acct.code).first()
         self._ledger = ledger

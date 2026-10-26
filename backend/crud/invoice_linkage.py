@@ -89,8 +89,8 @@ def validate_link_target(db: Session, account_id: int, order_type: str, order_id
     if order_type not in VALID_ORDER_TYPES:
         raise BusinessError(
             code=ErrorCode.VALIDATION_ERROR,
-            message=f"非法的关联类型: {order_type},合法值: {list(VALID_ORDER_TYPES)}",
-            data={"order_type": order_type, "valid_types": list(VALID_ORDER_TYPES)},
+            
+            data={**{"order_type": order_type, "valid_types": list(VALID_ORDER_TYPES)}, "details": f"非法的关联类型: {order_type},合法值: {list(VALID_ORDER_TYPES)}",},
         )
     model_cls = _TARGET_MODEL[order_type]
     found = db.query(model_cls.id).filter(

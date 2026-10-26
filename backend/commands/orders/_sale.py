@@ -50,7 +50,7 @@ def return_sale_order(db, account_id, operator, order_id, return_date, reason, i
 
     if not return_date:
         raise BusinessError(code=ErrorCode.VALIDATION_ERROR,
-                            message="退货日期不能为空，请提供业务发生日期",
+                            data={"details": "退货日期不能为空，请提供业务发生日期"},
                             ai_instruction="STOP_RETRYING. return_date 字段必填。")
     if not items:
         raise BusinessError(code=ErrorCode.ORDER_EMPTY_ITEMS,
@@ -65,7 +65,7 @@ def return_sale_order(db, account_id, operator, order_id, return_date, reason, i
         if ret['quantity'] > original_qty_map[pid]:
             raise BusinessError(
                 code=ErrorCode.VALIDATION_ERROR,
-                message=f"退货数量 {ret['quantity']} 超过原销售数量 {original_qty_map[pid]}",
+                data={"details": f"退货数量 {ret['quantity']} 超过原销售数量 {original_qty_map[pid]}"},
                 ai_instruction=f"STOP_RETRYING. 商品 ID={pid} 原销售 {original_qty_map[pid]} 件，退货不能超过此数量。"
             )
 
@@ -114,7 +114,7 @@ def return_sale_order(db, account_id, operator, order_id, return_date, reason, i
         denom = _d(orig_item.quantity_l1)
         if denom <= 0:
             raise BusinessError(code=ErrorCode.VALIDATION_ERROR,
-                data={"product_id": pid, "quantity": str(denom), "msg": "退货时商品数量为0或负数"})
+                data={"details": "退货时商品数量为0或负数", "product_id": pid, "quantity": str(denom)})
         ratio = qty_ret / denom
         revenue_ret = line_total * ratio
         total_revenue_ret += revenue_ret

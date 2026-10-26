@@ -1,5 +1,5 @@
 from decimal import Decimal
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends
 from sqlalchemy.orm import Session
 from database import get_db
 from account_dep import get_account_id, get_operator
@@ -49,7 +49,11 @@ def create_opening_balance(data: schemas.OpeningBalanceCreate, account_id: int =
         data.paid_in_capital, data.retained_earnings,
     ]
     if all(f == Decimal('0') for f in numeric_fields):
-        raise HTTPException(status_code=400, detail="期初余额全部为 0，请确认是否遗漏了数据。若确实为 0，请至少填写一项非零记录。")
+        raise BusinessError(
+            code=ErrorCode.VALIDATION_ERROR,
+            data={"details": "期初余额全部为 0，请确认是否遗漏了数据。若确实为 0，请至少填写一项非零记录。"},
+            ai_instruction="STOP_RETRYING. 全零期初通常意味着漏传数据，请与用户逐项核对余额后再提交。",
+        )
     with unit_of_work(db):
         cmd = CreateOpeningBalance(
             account_id=account_id,
@@ -123,7 +127,7 @@ def update_opening_balance(opening_balance_id: int, data: schemas.OpeningBalance
     if has_business_data:
         raise BusinessError(
             code=ErrorCode.VALIDATION_ERROR,
-            message="已存在业务数据（采购单/销售单/费用），禁止修改期初余额",
+            data={"details": "已存在业务数据（采购单/销售单/费用），禁止修改期初余额"},
             ai_instruction="STOP_RETRYING. 期初余额已被锁定，存在业务数据后禁止修改。如需修改，请先清除所有业务数据。"
         )
 
@@ -165,7 +169,7 @@ def delete_opening_balance(opening_balance_id: int, account_id: int = Depends(ge
     if has_business_data:
         raise BusinessError(
             code=ErrorCode.VALIDATION_ERROR,
-            message="已存在业务数据（采购单/销售单/费用），禁止删除期初余额",
+            data={"details": "已存在业务数据（采购单/销售单/费用），禁止删除期初余额"},
             ai_instruction="STOP_RETRYING. 期初余额已被锁定，存在业务数据后禁止删除。如需删除，请先清除所有业务数据。"
         )
 

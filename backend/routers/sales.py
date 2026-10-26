@@ -75,11 +75,9 @@ def create_sale(data: schemas.SaleOrderCreate, account_id: int = Depends(get_acc
     """
     raise BusinessError(
         code=ErrorCode.VALIDATION_ERROR,
-        message=(
-            "POST /api/sales 已停用：系统只允许开票订单录入。"
+        data={"details": "POST /api/sales 已停用：系统只允许开票订单录入。"
             "请通过 POST /api/invoices 创建销项发票（direction='out', sale_order_action='auto_create'），"
-            "由发票驱动自动生成销售单。"
-        ),
+            "由发票驱动自动生成销售单。"},
         ai_instruction=(
             "STOP_RETRYING. POST /api/sales 已被禁用。"
             "请改用 POST /api/invoices，body 中设置 direction='out', sale_order_action='auto_create'。"
@@ -116,13 +114,13 @@ def update_sale(sale_id: int, data: schemas.SaleOrderUpdate, account_id: int = D
                 order = dispatch(cmd, db)
                 if order is None:
                     # items 为空 → 自动删除，与原逻辑一致返回 404
-                    raise BusinessError(code=ErrorCode.ORDER_NOT_FOUND, data={"order_type": "销售单"})
+                    raise BusinessError(code=ErrorCode.ORDER_NOT_FOUND, data={"order_type": "销售单", "order_id": sale_id})
 
             # 2) 无 items 时的状态切换 → Cancel / Restore
             if not has_items and data.status is not None:
                 current = crud.get_sale_order(db, account_id, sale_id)
                 if not current:
-                    raise BusinessError(code=ErrorCode.ORDER_NOT_FOUND, data={"order_type": "销售单"})
+                    raise BusinessError(code=ErrorCode.ORDER_NOT_FOUND, data={"order_type": "销售单", "order_id": sale_id})
                 if data.status == OrderStatus.CANCELLED and current.status != OrderStatus.CANCELLED:
                     dispatch(CancelOrder(order_type="sale", account_id=account_id, operator=operator, order_id=sale_id), db)
                 elif data.status == OrderStatus.COMPLETED and current.status == OrderStatus.CANCELLED:

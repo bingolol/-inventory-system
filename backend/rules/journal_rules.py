@@ -205,7 +205,7 @@ def enforce_journal_rules(db, move_id: int) -> None:
         summary = "; ".join(f"[{v.rule_id}] {v.message}" for v in violations)
         raise BusinessError(
             ErrorCode.RULE_VIOLATION,
-            message=f"凭证科目结构校验失败: {summary}",
+            
             data={
                 "details": summary,
                 "violations": [

@@ -16,6 +16,19 @@ from starlette.middleware.base import BaseHTTPMiddleware, RequestResponseEndpoin
 from starlette.requests import Request
 from starlette.responses import JSONResponse
 
+from errors import BusinessError, ErrorCode
+
+
+def _readonly_blocked(path: str, method: str, msg: str) -> JSONResponse:
+    """统一经 BusinessError 构造：action 以 ERROR_REGISTRY 为单一真相源（403 为该码注册的 HTTP 状态）"""
+    err = BusinessError(
+        code=ErrorCode.READONLY_DATA,
+        message=msg,
+        ai_instruction=f"STOP_RETRYING. {msg}",
+        data={"path": path, "method": method},
+    )
+    return JSONResponse(status_code=403, content=err.to_dict())
+
 BLOCKED_PUT_DELETE = [
     (re.compile(r"^/api/opening-balances/\d+$"), "期初余额已锁定，请通过 POST /api/opening-balances 创建新期初"),
 ]
@@ -36,26 +49,8 @@ class ReadonlyMiddleware(BaseHTTPMiddleware):
     async def dispatch(self, request: Request, call_next: RequestResponseEndpoint):
         for pattern, msg in BLOCKED_PUT_DELETE:
             if request.method in ("PUT", "DELETE") and pattern.match(request.url.path):
-                return JSONResponse(status_code=403, content={
-                    "error": {
-                        "code": "READONLY_DATA",
-                        "message": msg,
-                        "action": "user_input",
-                        "action_data": {},
-                        "data": {"path": request.url.path, "method": request.method},
-                        "ai_instruction": f"STOP_RETRYING. {msg}",
-                    }
-                })
+                return _readonly_blocked(request.url.path, request.method, msg)
         for pattern, msg in BLOCKED_DELETE:
             if request.method == "DELETE" and pattern.match(request.url.path):
-                return JSONResponse(status_code=403, content={
-                    "error": {
-                        "code": "READONLY_DATA",
-                        "message": msg,
-                        "action": "user_input",
-                        "action_data": {},
-                        "data": {"path": request.url.path, "method": request.method},
-                        "ai_instruction": f"STOP_RETRYING. {msg}",
-                    }
-                })
+                return _readonly_blocked(request.url.path, request.method, msg)
         return await call_next(request)

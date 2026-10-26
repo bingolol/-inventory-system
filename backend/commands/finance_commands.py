@@ -438,7 +438,7 @@ class UpdateCashFlowTransactionHandler(CommandHandler):
         if getattr(transaction, "is_reversed", False):
             raise BusinessError(
                 code=ErrorCode.VALIDATION_ERROR,
-                message=f"现金流水 #{cmd.transaction_id} 已冲红，禁止更新",
+                data={"details": f"现金流水 #{cmd.transaction_id} 已冲红，禁止更新"},
                 ai_instruction="STOP_RETRYING. 已冲红的现金流水不能更新，如需调整请创建新记录。",
             )
 
@@ -519,7 +519,7 @@ class DeleteCashFlowTransactionHandler(CommandHandler):
         if getattr(transaction, "is_reversed", False):
             raise BusinessError(
                 code=ErrorCode.VALIDATION_ERROR,
-                message=f"现金流水 #{cmd.transaction_id} 已被冲红，不可重复操作",
+                data={"details": f"现金流水 #{cmd.transaction_id} 已被冲红，不可重复操作"},
                 ai_instruction="STOP_RETRYING. 该现金流水已冲红。",
             )
 
@@ -569,7 +569,7 @@ class ReverseJournalHandler(CommandHandler):
             except ValueError:
                 raise BusinessError(
                     code=ErrorCode.VALIDATION_ERROR,
-                    message=f"reversal_date 格式错误: {cmd.reversal_date}，应为 YYYY-MM-DD",
+                    data={"details": f"reversal_date 格式错误: {cmd.reversal_date}，应为 YYYY-MM-DD"},
                 )
 
         move = reverse_journal(
@@ -622,14 +622,14 @@ class ReverseBankTransactionHandler(CommandHandler):
         ).first()
         if not tx:
             raise BusinessError(
-                code=ErrorCode.BANK_ACCOUNT_NOT_FOUND,
-                data={"bank_transaction_id": cmd.bank_transaction_id},
+                code=ErrorCode.CASH_FLOW_NOT_FOUND,
+                data={"transaction_id": cmd.bank_transaction_id},
             )
 
         if getattr(tx, "is_reversed", False):
             raise BusinessError(
                 code=ErrorCode.VALIDATION_ERROR,
-                message=f"银行流水 #{cmd.bank_transaction_id} 已冲红",
+                data={"details": f"银行流水 #{cmd.bank_transaction_id} 已冲红"},
                 ai_instruction="STOP_RETRYING. 该银行流水已冲红。",
             )
 

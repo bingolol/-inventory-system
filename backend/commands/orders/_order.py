@@ -56,11 +56,9 @@ class CreateOrderHandler(CommandHandler):
             direction = 'out' if cmd.order_type == 'sale' else 'in'
             raise BusinessError(
                 code=ErrorCode.VALIDATION_ERROR,
-                message=(
-                    f"禁止直接创建{cmd.order_type}订单：系统只允许开票订单录入。"
+                data={"details": f"禁止直接创建{cmd.order_type}订单：系统只允许开票订单录入。"
                     f"请通过 POST /api/invoices（direction='{direction}'，"
-                    f"sale_order_action='auto_create' / purchase_order_action='auto_create'）创建发票，由发票自动生成订单。"
-                ),
+                    f"sale_order_action='auto_create' / purchase_order_action='auto_create'）创建发票，由发票自动生成订单。"},
                 ai_instruction=(
                     f"STOP_RETRYING. CreateOrder 直接调用已被禁用。"
                     f"请改用 CreateInvoice(direction='{direction}', "
@@ -89,7 +87,7 @@ class CreateOrderHandler(CommandHandler):
             )
         else:
             raise BusinessError(code=ErrorCode.VALIDATION_ERROR,
-                                message=f"未知订单类型: {cmd.order_type}")
+                                data={"details": f"未知订单类型: {cmd.order_type}"})
 
 
 # ═══════════════════════════════════════════════════════════
@@ -118,7 +116,7 @@ class CancelOrderHandler(CommandHandler):
             )
         else:
             raise BusinessError(code=ErrorCode.VALIDATION_ERROR,
-                                message=f"未知订单类型: {cmd.order_type}")
+                                data={"details": f"未知订单类型: {cmd.order_type}"})
 
 
 # ═══════════════════════════════════════════════════════════
@@ -153,7 +151,7 @@ class ReturnOrderHandler(CommandHandler):
             )
         else:
             raise BusinessError(code=ErrorCode.VALIDATION_ERROR,
-                                message=f"未知订单类型: {cmd.order_type}")
+                                data={"details": f"未知订单类型: {cmd.order_type}"})
 
 
 # ═══════════════════════════════════════════════════════════
@@ -193,7 +191,7 @@ class DeleteOrderHandler(CommandHandler):
             )
         else:
             raise BusinessError(code=ErrorCode.VALIDATION_ERROR,
-                                message=f"未知订单类型: {cmd.order_type}")
+                                data={"details": f"未知订单类型: {cmd.order_type}"})
 
 
 # ═══════════════════════════════════════════════════════════
@@ -243,7 +241,7 @@ class UpdateOrderItemsHandler(CommandHandler):
             )
         else:
             raise BusinessError(code=ErrorCode.VALIDATION_ERROR,
-                                message=f"未知订单类型: {cmd.order_type}")
+                                data={"details": f"未知订单类型: {cmd.order_type}"})
 
 
 # ═══════════════════════════════════════════════════════════
@@ -287,7 +285,7 @@ class UpdateOrderFieldsHandler(CommandHandler):
             )
         else:
             raise BusinessError(code=ErrorCode.VALIDATION_ERROR,
-                                message=f"未知订单类型: {cmd.order_type}")
+                                data={"details": f"未知订单类型: {cmd.order_type}"})
 
 
 # ═══════════════════════════════════════════════════════════
@@ -310,7 +308,7 @@ class RestoreOrderHandler(CommandHandler):
             )
         else:
             raise BusinessError(code=ErrorCode.VALIDATION_ERROR,
-                                message=f"订单类型不支持恢复: {cmd.order_type}")
+                                data={"details": f"订单类型不支持恢复: {cmd.order_type}"})
 
 
 # 运行时导入避免循环

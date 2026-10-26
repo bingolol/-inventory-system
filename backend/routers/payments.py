@@ -50,7 +50,7 @@ def create_payment(
     """创建付款记录"""
     if data.withholding_tax_amount > 0 and data.payment_type != "salary":
         raise BusinessError(code=ErrorCode.VALIDATION_ERROR,
-            message=f"withholding_tax_amount 仅 payment_type=salary 可用,当前 payment_type={data.payment_type}",
+            data={"details": f"withholding_tax_amount 仅 payment_type=salary 可用,当前 payment_type={data.payment_type}"},
             ai_instruction="STOP_RETRYING. 代扣个税只在发工资时使用,其他付款类型不应传 withholding_tax_amount。")
 
     with unit_of_work(db):

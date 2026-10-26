@@ -75,11 +75,9 @@ def create_purchase(data: schemas.PurchaseOrderCreate, account_id: int = Depends
     """
     raise BusinessError(
         code=ErrorCode.VALIDATION_ERROR,
-        message=(
-            "POST /api/purchases 已停用：系统只允许开票订单录入。"
+        data={"details": "POST /api/purchases 已停用：系统只允许开票订单录入。"
             "请通过 POST /api/invoices 创建进项发票（direction='in', purchase_order_action='auto_create'），"
-            "由发票驱动自动生成采购单。"
-        ),
+            "由发票驱动自动生成采购单。"},
         ai_instruction=(
             "STOP_RETRYING. POST /api/purchases 已被禁用。"
             "请改用 POST /api/invoices，body 中设置 direction='in', purchase_order_action='auto_create'。"
@@ -119,13 +117,13 @@ def update_purchase(purchase_id: int, data: schemas.PurchaseOrderUpdate, account
                 order = dispatch(cmd, db)
                 if order is None:
                     # items 为空 → 自动删除
-                    raise BusinessError(code=ErrorCode.ORDER_NOT_FOUND, data={"order_type": "采购单"})
+                    raise BusinessError(code=ErrorCode.ORDER_NOT_FOUND, data={"order_type": "采购单", "order_id": purchase_id})
 
             # 2) 无 items 时的状态切换 → Cancel
             if not has_items and data.status is not None:
                 current = crud.get_purchase_order(db, account_id, purchase_id)
                 if not current:
-                    raise BusinessError(code=ErrorCode.ORDER_NOT_FOUND, data={"order_type": "采购单"})
+                    raise BusinessError(code=ErrorCode.ORDER_NOT_FOUND, data={"order_type": "采购单", "order_id": purchase_id})
                 if data.status == OrderStatus.CANCELLED and current.status != OrderStatus.CANCELLED:
                     dispatch(CancelOrder(order_type="purchase", account_id=account_id, operator=operator, order_id=purchase_id), db)
 
@@ -152,7 +150,7 @@ def update_purchase(purchase_id: int, data: schemas.PurchaseOrderUpdate, account
             if order is None:
                 order = crud.get_purchase_order(db, account_id, purchase_id)
         except ValueError as e:
-            raise BusinessError(code=ErrorCode.VALIDATION_ERROR, message=str(e))
+            raise BusinessError(code=ErrorCode.VALIDATION_ERROR, data={"details": str(e)})
 
     if not order:
         raise BusinessError(code=ErrorCode.ORDER_NOT_FOUND, data={"order_type": "采购单", "order_id": purchase_id})

@@ -1,3 +1,4 @@
+from errors import BusinessError, ErrorCode
 import contextvars
 
 _gateway_authorized = contextvars.ContextVar('_gateway_authorized', default=False)
@@ -327,16 +328,12 @@ class AIGatewayMiddleware:
         # 无 X-Operator → 403（curl 直调拦截）
         if not operator:
             logger.info("[AIGateway] 拦截无头写请求: %s %s", method, path)
-            await _send_json(send, 403, {
-                "error": {
-                    "code": "ENDPOINT_NOT_ALLOWED_FOR_AI",
-                    "message": f"写操作需要 X-Operator 头：user（前端）或 ai（白名单）：{method} {path}",
-                    "action": "none",
-                    "action_data": {},
-                    "data": {"method": method, "path": path},
-                    "ai_instruction": "STOP_RETRYING. 写操作必须带 X-Operator 头。前端页面自动带 user，AI Agent 应设 ai。",
-                }
-            })
+            await _send_json(send, 403, BusinessError(
+                code=ErrorCode.ENDPOINT_NOT_ALLOWED_FOR_AI,
+                message=f"写操作需要 X-Operator 头：user（前端）或 ai（白名单）：{method} {path}",
+                ai_instruction="STOP_RETRYING. 写操作必须带 X-Operator 头。前端页面自动带 user，AI Agent 应设 ai。",
+                data={"method": method, "path": path},
+            ).to_dict())
             return
 
         # ai / 其他 → 白名单校验
@@ -372,16 +369,11 @@ class AIGatewayMiddleware:
             + (suggestion + "。" if suggestion else "请调用 GET /api/_ai/capabilities 查看可用规范接口。")
         )
         logger.info("[AIGateway] 拦截 AI 非规范写接口: %s %s", method, path)
-        payload = {
-            "error": {
-                "code": "ENDPOINT_NOT_ALLOWED_FOR_AI",
-                "message": f"AI 不允许调用此接口: {method} {path}",
-                "action": "none",
-                "action_data": {},
-                "data": {"method": method, "path": path, "suggested_endpoint": suggestion},
-                "ai_instruction": ai_instruction,
-            }
-        }
+        payload = BusinessError(
+            code=ErrorCode.ENDPOINT_NOT_ALLOWED_FOR_AI,
+            ai_instruction=ai_instruction,
+            data={"method": method, "path": path, "suggested_endpoint": suggestion},
+        ).to_dict()
         await _send_json(send, 403, payload)
 
     @staticmethod

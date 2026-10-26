@@ -45,17 +45,17 @@ class DeclareVATHandler(CommandHandler):
             models.Account.id == cmd.account_id
         ).first()
         if not account:
-            raise BusinessError(code=ErrorCode.NOT_FOUND, message="账本不存在")
+            raise BusinessError(code=ErrorCode.ACCOUNT_NOT_FOUND)
 
         # 解析期间
         taxpayer_type = cmd.taxpayer_type or account.taxpayer_type_l3
         if not taxpayer_type:
             raise BusinessError(code=ErrorCode.VALIDATION_ERROR,
-                                message="纳税人类型未配置")
+                                data={"details": "纳税人类型未配置"})
         if taxpayer_type == "small_scale":
             parts = cmd.period.split("-Q")
             if len(parts) != 2:
-                raise BusinessError(code=ErrorCode.VALIDATION_ERROR, message="小规模期间格式必须为 YYYY-QQ，如 2026-Q2")
+                raise BusinessError(code=ErrorCode.VALIDATION_ERROR, data={"details": "小规模期间格式必须为 YYYY-QQ，如 2026-Q2"})
             year, q = int(parts[0]), int(parts[1])
             start_month = (q - 1) * 3 + 1
             end_month = q * 3
@@ -67,7 +67,7 @@ class DeclareVATHandler(CommandHandler):
         else:
             parts = cmd.period.split("-")
             if len(parts) != 2:
-                raise BusinessError(code=ErrorCode.VALIDATION_ERROR, message="一般纳税人期间格式必须为 YYYY-MM，如 2026-07")
+                raise BusinessError(code=ErrorCode.VALIDATION_ERROR, data={"details": "一般纳税人期间格式必须为 YYYY-MM，如 2026-07"})
             period_start = datetime(int(parts[0]), int(parts[1]), 1)
             import calendar
             last_day = calendar.monthrange(int(parts[0]), int(parts[1]))[1]
@@ -97,7 +97,7 @@ class DeclareVATHandler(CommandHandler):
         if existing:
             raise BusinessError(
                 code=ErrorCode.DUPLICATE_ENTRY,
-                message=f"期间 {cmd.period} 的 VAT 已申报（ID={existing.id}），如需覆盖请使用 force 参数"
+                data={"details": f"期间 {cmd.period} 的 VAT 已申报（ID={existing.id}），如需覆盖请使用 force 参数"}
             )
 
         # 锁定快照：读取当前 VAT 数据
@@ -205,7 +205,7 @@ class DeclareSurchargeHandler(CommandHandler):
         if not vat_decl:
             raise BusinessError(
                 code=ErrorCode.VALIDATION_ERROR,
-                message=f"期间 {cmd.period} 的 VAT 尚未申报，请先提交 VAT 申报"
+                data={"details": f"期间 {cmd.period} 的 VAT 尚未申报，请先提交 VAT 申报"}
             )
 
         # 查是否已存在（幂等）

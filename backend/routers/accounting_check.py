@@ -1,6 +1,6 @@
 """会计准则约束检查接口 - 让端侧Agent在操作前验证是否符合会计准则"""
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, Query
 from sqlalchemy.orm import Session
 from datetime import date
 from decimal import Decimal
@@ -8,6 +8,7 @@ from typing import Optional
 
 from database import get_db
 from account_dep import get_account_id
+from errors import BusinessError, ErrorCode
 import models
 from accounting_engine import AccountingEngine, AccountingError, AccountingErrorCode
 from utils import _d
@@ -71,7 +72,11 @@ def check_depreciation(
         ).first()
         salvage_rate = fa.salvage_rate_l3 if fa and fa.salvage_rate_l3 is not None else None
         if salvage_rate is None:
-            raise HTTPException(status_code=400, detail="无法确定残值率：请先创建固定资产或显式传入 salvage_rate 参数")
+            raise BusinessError(
+                code=ErrorCode.VALIDATION_ERROR,
+                data={"details": "无法确定残值率：请先创建固定资产或显式传入 salvage_rate 参数"},
+                ai_instruction="STOP_RETRYING. 残值率未提供且账本内无固定资产可参考，请显式传入 salvage_rate 或先创建固定资产。",
+            )
     else:
         salvage_rate = Decimal(str(salvage_rate))
     violations = []

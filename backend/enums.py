@@ -17,6 +17,11 @@ ASSET_STATUS = ["在用", "停用", "报废", "已冲红"]
 # 无形资产状态
 INTANGIBLE_ASSET_STATUS = ["使用中", "已报废"]
 
+# 校验用正则：从合法值生成，避免 schema 与枚举漂移
+ASSET_STATUS_PATTERN = "^(?:" + "|".join(ASSET_STATUS) + ")$"
+DEPRECIATION_METHOD_PATTERN = "^(?:" + "|".join(DEPRECIATION_METHODS) + ")$"
+INTANGIBLE_ASSET_STATUS_PATTERN = "^(?:" + "|".join(INTANGIBLE_ASSET_STATUS) + ")$"
+
 # 个人支出类别
 PERSONAL_EXPENSE_CATEGORIES = ["餐饮", "日用", "交通", "娱乐", "医疗", "烟酒", "其他"]
 

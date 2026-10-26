@@ -120,5 +120,5 @@ def download_backup(filename: str):
         raise BusinessError(code=ErrorCode.ORDER_NOT_FOUND, data={"order_type": "备份文件", "order_id": filename})
     # 防路径穿越
     if not os.path.realpath(file_path).startswith(os.path.realpath(BACKUP_ROOT)):
-        raise BusinessError(code=ErrorCode.VALIDATION_ERROR, message="非法路径")
+        raise BusinessError(code=ErrorCode.VALIDATION_ERROR, data={"details": "非法路径"})
     return FileResponse(file_path, filename=filename, media_type="application/zip")
