@@ -67,6 +67,15 @@ class ErrorCode(str, Enum):
     BALANCE_SHEET_UNBALANCED = "BALANCE_SHEET_UNBALANCED"
     INCOME_STATEMENT_INVALID = "INCOME_STATEMENT_INVALID"
     TAX_CHECK_PARAMETERS_INVALID = 'TAX_CHECK_PARAMETERS_INVALID'
+    PERIOD_CLOSED = 'PERIOD_CLOSED'
+    DUPLICATE_DECLARATION = 'DUPLICATE_DECLARATION'
+    DECLARATION_OVERRIDE_CONFIRM_REQUIRED = 'DECLARATION_OVERRIDE_CONFIRM_REQUIRED'
+    MONTH_END_CONFIRM_REQUIRED = 'MONTH_END_CONFIRM_REQUIRED'
+    REVERSAL_ALREADY_DONE = 'REVERSAL_ALREADY_DONE'
+    UNDO_NOT_AVAILABLE = 'UNDO_NOT_AVAILABLE'
+    INVOICE_CERTIFICATION_INVALID = 'INVOICE_CERTIFICATION_INVALID'
+    RECEIPT_NOT_FOUND = 'RECEIPT_NOT_FOUND'
+    PAYMENT_NOT_FOUND = 'PAYMENT_NOT_FOUND'
     REPORT_TEMPLATE_REQUIRED = 'REPORT_TEMPLATE_REQUIRED'
     REPORT_VERSION_NOT_FOUND = 'REPORT_VERSION_NOT_FOUND'
     REPORT_VERSION_INPUT_INVALID = 'REPORT_VERSION_INPUT_INVALID'
@@ -253,6 +262,15 @@ ERROR_REGISTRY: dict[ErrorCode, tuple[int, ActionType, str, str]] = {
     ErrorCode.INTAKE_SETTLEMENT_INVALID: (422, ActionType.USER_INPUT, '收付款事实需要核对：{reason}', 'STOP_RETRYING. 保留已确认事实，核对收付款日期、金额及归属后重新预演。'),
     ErrorCode.INTAKE_PARAMETERS_INVALID: (422, ActionType.USER_INPUT, '业务确认参数不完整或格式有误，请按工具字段补充，不要猜测未知事实', 'STOP_RETRYING. 重新读取工具参数说明和事实版本。'),
     ErrorCode.TAX_CHECK_PARAMETERS_INVALID: (422, ActionType.USER_INPUT, '税务核对参数有误：月份请填有效的YYYY-MM，金额最多两位小数且不超过14位整数；未知金额不填，确认无金额填0，请勿添加未定义字段', 'STOP_RETRYING. 核对字段、月份与金额，不能用0猜测未知金额。'),
+    ErrorCode.PERIOD_CLOSED: (409, ActionType.USER_INPUT, '期间 {period} 已月结，禁止{action}；请走调整凭证或反月结流程。', 'STOP_RETRYING. 已月结期间不能直接补录或重复结转；请改用调整凭证，或由用户确认后反月结。'),
+    ErrorCode.DUPLICATE_DECLARATION: (409, ActionType.USER_INPUT, '属期 {period} 已存在{tax_type_label}申报记录，禁止重复申报；如需更正请先冲销旧申报。', 'STOP_RETRYING. 不重复申报同一属期；先核对旧申报并走冲销或更正流程。'),
+    ErrorCode.DECLARATION_OVERRIDE_CONFIRM_REQUIRED: (409, ActionType.USER_CONFIRM, '属期 {period} 已存在{tax_type_label}申报记录，如需覆盖请传 force=True 重新执行。', 'STOP_RETRYING. 覆盖申报快照前必须取得用户明确确认，并保留原申报证据。'),
+    ErrorCode.MONTH_END_CONFIRM_REQUIRED: (409, ActionType.USER_CONFIRM, '月结 {period} 不可逆，会生成凭证并结转损益；请用户明确确认后重传 require_confirm=False。', 'STOP_RETRYING. 月结不可逆，必须先向用户确认；不得自行确认。'),
+    ErrorCode.REVERSAL_ALREADY_DONE: (409, ActionType.USER_INPUT, '{entity_label} id={entity_id} 已红冲，重复红冲无效。', 'STOP_RETRYING. 不得重复红冲；核对原单与红冲凭证，避免重复冲减。'),
+    ErrorCode.UNDO_NOT_AVAILABLE: (404, ActionType.USER_INPUT, '没有可撤销的最近操作。', 'STOP_RETRYING. 先查询最近操作；不要虚构待撤销单据。'),
+    ErrorCode.INVOICE_CERTIFICATION_INVALID: (422, ActionType.USER_INPUT, '发票认证条件不满足：{details}', 'STOP_RETRYING. 只有进项专票可认证；核对发票方向、票种和状态。'),
+    ErrorCode.RECEIPT_NOT_FOUND: (404, ActionType.NONE, '收款不存在: ID={receipt_id}', 'STOP_RETRYING. 收款记录不存在，请检查ID是否正确。'),
+    ErrorCode.PAYMENT_NOT_FOUND: (404, ActionType.NONE, '付款不存在: ID={payment_id}', 'STOP_RETRYING. 付款记录不存在，请检查ID是否正确。'),
     ErrorCode.REPORT_TEMPLATE_REQUIRED: (422, ActionType.USER_INPUT, '请在软件中选择税务局.xls模板并先做模板预检，不再从固定桌面目录取模板', 'STOP_RETRYING. 请选择模板并先预检。'),
     ErrorCode.REPORT_VERSION_NOT_FOUND: (404, ActionType.USER_INPUT, '当前账本没有此报表版本', 'STOP_RETRYING. 核对当前账本和版本编号，不能跨账本读取。'),
     ErrorCode.REPORT_VERSION_INPUT_INVALID: (422, ActionType.USER_INPUT, '报表版本参数有误，请填写明确期间、非空口径说明或有效版本编号，不添加未定义字段', 'STOP_RETRYING. 核对工具字段，不猜口径或覆盖当前账本。'),

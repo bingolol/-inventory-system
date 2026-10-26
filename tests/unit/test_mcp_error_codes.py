@@ -1,0 +1,86 @@
+"""MCP 工具错误码护栏（#28 审核修复）。
+
+确保 tools.py 不再构造无错误码的 BusinessError，新增领域错误码都有注册表模板，
+并且模板占位符能由 data 填充。
+"""
+import ast
+from pathlib import Path
+
+import pytest
+
+from errors import BusinessError, ErrorCode, ERROR_REGISTRY
+
+TOOLS_PATH = Path(__file__).resolve().parents[2] / "mcp_server" / "tools.py"
+
+
+def _business_error_calls():
+    tree = ast.parse(TOOLS_PATH.read_text(encoding="utf-8"))
+    for node in ast.walk(tree):
+        if (isinstance(node, ast.Call)
+                and isinstance(node.func, ast.Name)
+                and node.func.id == "BusinessError"):
+            yield node
+
+
+def test_mcp_tools_never_construct_error_without_code():
+    offenders = []
+    for node in _business_error_calls():
+        code_values = [kw.value for kw in node.keywords if kw.arg == "code"]
+        if not code_values or any(
+            isinstance(value, ast.Constant) and value.value is None
+            for value in code_values
+        ):
+            offenders.append(node.lineno)
+    assert offenders == [], f"BusinessError 缺少明确错误码: {offenders}"
+
+
+def test_every_error_code_has_registry_entry():
+    missing = [code.value for code in ErrorCode if code not in ERROR_REGISTRY]
+    assert missing == []
+
+
+@pytest.mark.parametrize("code,data,expected", [
+    (ErrorCode.PERIOD_CLOSED,
+     {"period": "2026-07", "action": "直接补录"}, "2026-07 已月结，禁止直接补录"),
+    (ErrorCode.DUPLICATE_DECLARATION,
+     {"period": "2026-Q3", "tax_type_label": "增值税"}, "2026-Q3 已存在增值税申报记录"),
+    (ErrorCode.DECLARATION_OVERRIDE_CONFIRM_REQUIRED,
+     {"period": "2026-Q3", "tax_type_label": "企业所得税"}, "force=True"),
+    (ErrorCode.MONTH_END_CONFIRM_REQUIRED,
+     {"period": "2026-07"}, "require_confirm=False"),
+    (ErrorCode.REVERSAL_ALREADY_DONE,
+     {"entity_label": "发票", "entity_id": 7}, "发票 id=7 已红冲"),
+    (ErrorCode.UNDO_NOT_AVAILABLE, {}, "没有可撤销的最近操作"),
+    (ErrorCode.INVOICE_CERTIFICATION_INVALID,
+     {"details": "只能认证专票"}, "只能认证专票"),
+    (ErrorCode.RECEIPT_NOT_FOUND, {"receipt_id": 9}, "收款不存在: ID=9"),
+    (ErrorCode.PAYMENT_NOT_FOUND, {"payment_id": 8}, "付款不存在: ID=8"),
+])
+def test_new_domain_error_templates_format(code, data, expected):
+    message = BusinessError(code=code, data=data).message
+    assert expected in message
+    assert "{" not in message and "}" not in message
+
+
+def test_invalid_date_string_is_structured_validation_error():
+    from mcp_server.tools import _parse_date
+
+    with pytest.raises(BusinessError) as exc:
+        _parse_date("2026-13-40")
+    assert exc.value.code is ErrorCode.VALIDATION_ERROR
+    assert "无法解析日期" in exc.value.message
+
+
+@pytest.mark.parametrize("call,expected_field", [
+    ("create_payment", "payment_type"),
+    ("create_receipt", "sale_order_id"),
+    ("switch_taxpayer_type", "taxpayer_type"),
+    ("certify_invoice", "invoice_id"),
+])
+def test_missing_required_fields_use_validation_error(call, expected_field):
+    from mcp_server import tools
+
+    with pytest.raises(BusinessError) as exc:
+        getattr(tools, call)({})
+    assert exc.value.code is ErrorCode.VALIDATION_ERROR
+    assert expected_field in exc.value.message
