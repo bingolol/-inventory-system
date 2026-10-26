@@ -123,7 +123,6 @@ api.interceptors.request.use(async config => {
 api.interceptors.response.use(
   res => {
     if (res.status === 202 && res.data?._pending_confirm === undefined && res.data?.confirm_token) {
-      console.log('[Confirm] AI危险操作需确认:', res.data.summary, 'token:', res.data.confirm_token)
       if (typeof window !== 'undefined' && window.__confirmDialogPoll) {
         window.__confirmDialogPoll()
       }
