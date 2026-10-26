@@ -3,13 +3,6 @@
 get_or_404 映射表每个模型构造的错误消息不得残留未解析的 {占位符}；
 Supplier 不得误用客户码（显示「客户不存在」）。
 """
-import sys
-from pathlib import Path
-
-_BACKEND = Path(__file__).resolve().parents[2] / "backend"
-if str(_BACKEND) not in sys.path:
-    sys.path.insert(0, str(_BACKEND))
-
 from errors import BusinessError, ErrorCode
 from utils import ENTITY_ERROR_CODES
 

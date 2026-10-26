@@ -36,7 +36,7 @@ async def _ok_app(scope, receive, send):
 
 
 @pytest.fixture
-def client():
+def gateway_client():
     """仅包装 AIGatewayMiddleware 的 TestClient（无 DB、无其他中间件）"""
     with TestClient(AIGatewayMiddleware(_ok_app)) as c:
         c.headers.update({"X-Operator": "user"})
@@ -51,15 +51,15 @@ USER = {"X-Operator": "user"}
 class TestAIGatewayAllows:
     """放行场景：前端请求、GET、规范写接口应全部到达内层 app"""
 
-    def test_user_write_not_blocked(self, client):
+    def test_user_write_not_blocked(self, gateway_client):
         """前端(user)有 Origin 头 → 放行"""
-        r = client.post("/api/invoices", json={"x": 1}, headers={**USER, "Origin": "http://localhost:5173"})
+        r = gateway_client.post("/api/invoices", json={"x": 1}, headers={**USER, "Origin": "http://localhost:5173"})
         assert r.status_code == 200
         assert r.json()["reached"] == "inner"
 
-    def test_no_operator_header_blocked(self, client):
+    def test_no_operator_header_blocked(self, gateway_client):
         """无 X-Operator 头 → 走白名单校验 → /api/invoices/with-fixed-asset 不在白名单 → 403"""
-        # 默认 client fixture 带 X-Operator:user，因此单独创建无头 client
+        # 默认 gateway_client fixture 带 X-Operator:user，因此单独创建无头 client
         from fastapi.testclient import TestClient
         from ai_gateway import AIGatewayMiddleware
         noop = TestClient(AIGatewayMiddleware(_ok_app))
@@ -67,15 +67,15 @@ class TestAIGatewayAllows:
         assert r.status_code == 403
         assert r.json()["error"]["code"] == "ENDPOINT_NOT_ALLOWED_FOR_AI"
 
-    def test_ai_get_not_blocked(self, client):
+    def test_ai_get_not_blocked(self, gateway_client):
         """AI 的 GET 请求 → 查询全部放行"""
-        r = client.get("/api/invoices", headers=AI)
+        r = gateway_client.get("/api/invoices", headers=AI)
         assert r.status_code == 200
         assert r.json()["reached"] == "inner"
 
-    def test_ai_post_canonical_quick_wrapped(self, client):
+    def test_ai_post_canonical_quick_wrapped(self, gateway_client):
         """AI POST /api/invoices/quick（规范入口）→ 响应被包装"""
-        r = client.post("/api/invoices/quick", json={"x": 1}, headers=AI)
+        r = gateway_client.post("/api/invoices/quick", json={"x": 1}, headers=AI)
         assert r.status_code == 200
         body = r.json()
         assert body["ok"] is True
@@ -84,18 +84,18 @@ class TestAIGatewayAllows:
         assert body["idempotent"] is False
         assert body["state_after"] == {}
 
-    def test_ai_delete_canonical_wrapped(self, client):
+    def test_ai_delete_canonical_wrapped(self, gateway_client):
         """AI DELETE /api/invoices/{id}（白名单）→ 响应被包装"""
-        r = client.delete("/api/invoices/123", headers=AI)
+        r = gateway_client.delete("/api/invoices/123", headers=AI)
         assert r.status_code == 200
         body = r.json()
         assert body["ok"] is True
         assert body["entity"] == {"reached": "inner"}
         assert body["operation"] == "deleted"
 
-    def test_ai_post_products_canonical_wrapped(self, client):
+    def test_ai_post_products_canonical_wrapped(self, gateway_client):
         """AI POST /api/products（白名单）→ 响应被包装"""
-        r = client.post("/api/products", json={"x": 1}, headers=AI)
+        r = gateway_client.post("/api/products", json={"x": 1}, headers=AI)
         assert r.status_code == 200
         body = r.json()
         assert body["entity"] == {"reached": "inner"}
@@ -144,9 +144,9 @@ class TestStateAfterExtraction:
         assert body["entity"]["data"]["order_no"] == "XS2026-0001"
         assert "changes" not in body["entity"]
 
-    def test_ai_infrastructure_path_skipped(self, client):
+    def test_ai_infrastructure_path_skipped(self, gateway_client):
         """AI POST /api/accounts（基础设施白名单前缀）→ 放行"""
-        r = client.post("/api/accounts", json={"x": 1}, headers=AI)
+        r = gateway_client.post("/api/accounts", json={"x": 1}, headers=AI)
         assert r.status_code == 200
         assert r.json()["reached"] == "inner"
 
@@ -155,49 +155,49 @@ class TestStateAfterExtraction:
 class TestAIGatewayBlocks:
     """拦截场景：AI 命中非规范写接口 → 403 + ai_instruction 指明替代"""
 
-    def test_ai_post_base_invoice_blocked(self, client):
+    def test_ai_post_base_invoice_blocked(self, gateway_client):
         """AI POST /api/invoices（非规范，应走 /quick）→ 403"""
-        r = client.post("/api/invoices", json={"x": 1}, headers=AI)
+        r = gateway_client.post("/api/invoices", json={"x": 1}, headers=AI)
         assert r.status_code == 403
         body = r.json()
         assert body["error"]["code"] == "ENDPOINT_NOT_ALLOWED_FOR_AI"
         assert "STOP_RETRYING" in body["error"]["ai_instruction"]
 
-    def test_blocked_suggests_quick_for_invoices(self, client):
+    def test_blocked_suggests_quick_for_invoices(self, gateway_client):
         """发票变体被拦截时，ai_instruction 应指明 /quick 规范替代"""
-        r = client.post("/api/invoices", json={"x": 1}, headers=AI)
+        r = gateway_client.post("/api/invoices", json={"x": 1}, headers=AI)
         suggestion = r.json()["error"]["ai_instruction"]
         assert "/api/invoices/quick" in suggestion
 
-    def test_ai_post_with_fixed_asset_variant_blocked(self, client):
+    def test_ai_post_with_fixed_asset_variant_blocked(self, gateway_client):
         """AI POST /api/invoices/with-fixed-asset（已删变体）→ 403（网关先于路由拦截）"""
-        r = client.post("/api/invoices/with-fixed-asset", json={"x": 1}, headers=AI)
+        r = gateway_client.post("/api/invoices/with-fixed-asset", json={"x": 1}, headers=AI)
         assert r.status_code == 403
         assert r.json()["error"]["code"] == "ENDPOINT_NOT_ALLOWED_FOR_AI"
 
-    def test_ai_put_with_fixed_asset_variant_blocked(self, client):
+    def test_ai_put_with_fixed_asset_variant_blocked(self, gateway_client):
         """AI PUT /api/invoices/{id}/with-fixed-asset（已删变体）→ 403"""
-        r = client.put("/api/invoices/1/with-fixed-asset", json={"x": 1}, headers=AI)
+        r = gateway_client.put("/api/invoices/1/with-fixed-asset", json={"x": 1}, headers=AI)
         assert r.status_code == 403
 
-    def test_ai_delete_with_fixed_asset_variant_blocked(self, client):
+    def test_ai_delete_with_fixed_asset_variant_blocked(self, gateway_client):
         """AI DELETE /api/invoices/{id}/with-fixed-asset（已删变体）→ 403"""
-        r = client.delete("/api/invoices/1/with-fixed-asset", headers=AI)
+        r = gateway_client.delete("/api/invoices/1/with-fixed-asset", headers=AI)
         assert r.status_code == 403
 
-    def test_ai_post_upload_not_whitelisted(self, client):
+    def test_ai_post_upload_not_whitelisted(self, gateway_client):
         """AI POST /api/invoices/upload（移出白名单，AI 应走 /quick）→ 403"""
-        r = client.post("/api/invoices/upload", json={"x": 1}, headers=AI)
+        r = gateway_client.post("/api/invoices/upload", json={"x": 1}, headers=AI)
         assert r.status_code == 403
 
-    def test_ai_unknown_write_blocked(self, client):
+    def test_ai_unknown_write_blocked(self, gateway_client):
         """AI POST 不存在的写接口 → 403（网关先于 404 路由）"""
-        r = client.post("/api/invoices/some-unknown-variant", json={"x": 1}, headers=AI)
+        r = gateway_client.post("/api/invoices/some-unknown-variant", json={"x": 1}, headers=AI)
         assert r.status_code == 403
 
-    def test_blocked_response_shape(self, client):
+    def test_blocked_response_shape(self, gateway_client):
         """403 响应体结构含 data.suggested_endpoint"""
-        r = client.post("/api/invoices", json={"x": 1}, headers=AI)
+        r = gateway_client.post("/api/invoices", json={"x": 1}, headers=AI)
         data = r.json()["error"]["data"]
         assert data["method"] == "POST"
         assert data["path"] == "/api/invoices"

@@ -1,6 +1,8 @@
 """FinanceEngine 单元测试 — 验证会计凭证正确生成"""
 import pytest
 from datetime import datetime
+
+FIXED_DATE = datetime(2026, 1, 15)
 from decimal import Decimal
 from models import Account, Product, PurchaseOrder, PurchaseItem, SaleOrder, SaleItem
 from models_finance import (
@@ -67,7 +69,7 @@ class TestRecordPurchase:
             tax_amount_l1=Decimal("13.00"),
             status=OrderStatus.COMPLETED,
             payment_method=PaymentMethod.COMPANY,
-            purchase_date_l1=datetime.now(),
+            purchase_date_l1=FIXED_DATE,
         )
         db.add(po)
         db.flush()
@@ -113,7 +115,7 @@ class TestRecordPurchase:
             tax_amount_l1=Decimal("6.50"),
             status=OrderStatus.COMPLETED,
             payment_method=PaymentMethod.COMPANY,
-            purchase_date_l1=datetime.now(),
+            purchase_date_l1=FIXED_DATE,
         )
         db.add(po)
         db.flush()
@@ -145,7 +147,7 @@ class TestRecordSale:
             total_price_l1=Decimal("226.00"),
             tax_amount_l1=Decimal("26.00"),
             status=OrderStatus.COMPLETED,
-            sale_date_l1=datetime.now(),
+            sale_date_l1=FIXED_DATE,
         )
         db.add(so)
         db.flush()
@@ -194,7 +196,7 @@ class TestReverse:
             total_price_l1=Decimal("100.00"),
             status=OrderStatus.COMPLETED,
             payment_method=PaymentMethod.COMPANY,
-            purchase_date_l1=datetime.now(),
+            purchase_date_l1=FIXED_DATE,
         )
         db.add(po)
         db.flush()
@@ -241,7 +243,7 @@ class TestReverse:
             account_id=1, order_no="SO-TEST-002", customer_id=1,
             total_price_l1=Decimal("200.00"),
             status=OrderStatus.COMPLETED,
-            sale_date_l1=datetime.now(),
+            sale_date_l1=FIXED_DATE,
         )
         db.add(so)
         db.flush()

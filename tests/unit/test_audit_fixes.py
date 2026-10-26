@@ -714,8 +714,7 @@ class TestRegression11ReturnCostUsesOriginalUnitCost:
         assert inv.average_cost_l4 != original_cost  # 不再是 100
 
         # T3: 退货 3 件 — 应用原始 unit_cost
-        import time
-        return_id = int(time.time() * 1000)
+        return_id = 900001
         eng.reverse(
             account_id=1, product_id=1, quantity=3,
             unit_cost=Decimal("0"),  # 自动从原 StockMove 取
@@ -748,8 +747,6 @@ class TestFix12RedInvoiceNoDoubleReverse:
         self, db, small_scale_account, ledger, full_accts, product
     ):
         """部分退货后做红字发票冲红，不应重复冲红整单"""
-        import time
-
         # 1. 创建销售单 + 凭证 + 库存出库
         so = _make_sale_order(
             db, order_id=1, tax_rate=Decimal("0.01"),

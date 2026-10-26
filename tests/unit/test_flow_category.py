@@ -9,6 +9,8 @@ import pytest
 from decimal import Decimal
 from datetime import datetime
 
+FIXED_DATE = datetime(2026, 1, 15)
+
 import models
 from enums import FlowCategory
 
@@ -33,7 +35,7 @@ class TestBankTransactionFlowCategory:
             account_id=1, bank_account_id=1,
             transaction_type="inflow", amount_l2=Decimal("1000"),
             balance_after_l4=Decimal("11000"),
-            transaction_date_l1=datetime.now(),
+            transaction_date_l1=FIXED_DATE,
             flow_category_l2=FlowCategory.OPERATING,
         )
         db.add(tx)
@@ -46,7 +48,7 @@ class TestBankTransactionFlowCategory:
             account_id=1, bank_account_id=1,
             transaction_type="inflow", amount_l2=Decimal("1000"),
             balance_after_l4=Decimal("11000"),
-            transaction_date_l1=datetime.now(),
+            transaction_date_l1=FIXED_DATE,
         )
         db.add(tx)
         db.flush()
@@ -58,7 +60,7 @@ class TestBankTransactionFlowCategory:
             account_id=1, bank_account_id=1,
             transaction_type="outflow", amount_l2=Decimal("5000"),
             balance_after_l4=Decimal("5000"),
-            transaction_date_l1=datetime.now(),
+            transaction_date_l1=FIXED_DATE,
             flow_category_l2=FlowCategory.INVESTING,
         )
         db.add(tx)
@@ -71,7 +73,7 @@ class TestBankTransactionFlowCategory:
             account_id=1, bank_account_id=1,
             transaction_type="inflow", amount_l2=Decimal("50000"),
             balance_after_l4=Decimal("60000"),
-            transaction_date_l1=datetime.now(),
+            transaction_date_l1=FIXED_DATE,
             flow_category_l2=FlowCategory.FINANCING,
         )
         db.add(tx)

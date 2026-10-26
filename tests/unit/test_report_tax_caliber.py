@@ -2,11 +2,14 @@
 import pytest
 from datetime import datetime, date
 from decimal import Decimal
+from itertools import count
 
 from models import Account, SaleOrder, SaleItem, Product
 from enums import OrderStatus, PaymentStatus
 from crud.finance import generate_income_statement
 from finance_integration import post_journal
+
+_ORDER_SEQ = count(1)
 
 
 @pytest.fixture
@@ -31,7 +34,7 @@ def _make_sale(db, account_id, total_price, items_data):
     """创建完成的销售单"""
     so = SaleOrder(
         account_id=account_id,
-        order_no=f"T-{datetime.now().timestamp()}",
+        order_no=f"T-{next(_ORDER_SEQ)}",
         total_price_l1=total_price,
         status=OrderStatus.COMPLETED,
         sale_date_l1=datetime(2026, 6, 1),

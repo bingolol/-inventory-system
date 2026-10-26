@@ -17,8 +17,8 @@ def reset_security_state():
 
 
 @pytest.fixture
-def db():
-    """为安全测试创建专用 in-memory 引擎 + SecureSession"""
+def secure_db():
+    """专用 fixture：为安全测试创建 in-memory 引擎 + SecureSession，不能复用共享 fixture。"""
     import database
     from database import set_maintenance_mode
     import models  # noqa: F401
@@ -38,17 +38,19 @@ def db():
 class TestWriteToken:
     """1.3 有令牌放行 ORM add"""
 
-    def test_orm_add_with_token_allowed(self, db):
+    def test_orm_add_with_token_allowed(self, secure_db):
         from database import _request_write_perm
         from models import Product, Account
         token = _request_write_perm.set(True)
         acc = Account(name="test", type="company", code="test", taxpayer_type_l3="small_scale")
-        db.add(acc)
-        db.flush()
+        secure_db.add(acc)
+        secure_db.flush()
         p = Product(name="token-test", account_id=acc.id,
                     purchase_price_l3=10, sale_price_l3=20, unit="个")
-        db.add(p)
-        db.commit()
+        secure_db.add(p)
+        secure_db.commit()
+        assert acc.id is not None
+        assert secure_db.query(Product).count() == 1
         _request_write_perm.reset(token)
 
 
@@ -60,82 +62,87 @@ class TestRawDML:
         from database import set_maintenance_mode
         set_maintenance_mode(False)
 
-    def test_text_delete_without_token_blocked(self, db):
+    def test_text_delete_without_token_blocked(self, secure_db):
         from errors import BusinessError
         with pytest.raises(BusinessError, match="直接写"):
-            db.execute(text("DELETE FROM products WHERE 1=0"))
-            db.commit()
+            secure_db.execute(text("DELETE FROM products WHERE 1=0"))
+            secure_db.commit()
 
-    def test_text_insert_without_token_blocked(self, db):
+    def test_text_insert_without_token_blocked(self, secure_db):
         from errors import BusinessError
         with pytest.raises(BusinessError, match="直接写"):
-            db.execute(text("INSERT INTO products (name) VALUES ('x')"))
-            db.commit()
+            secure_db.execute(text("INSERT INTO products (name) VALUES ('x')"))
+            secure_db.commit()
 
-    def test_text_update_without_token_blocked(self, db):
+    def test_text_update_without_token_blocked(self, secure_db):
         from errors import BusinessError
         with pytest.raises(BusinessError, match="直接写"):
-            db.execute(text("UPDATE products SET name='x' WHERE 1=0"))
-            db.commit()
+            secure_db.execute(text("UPDATE products SET name='x' WHERE 1=0"))
+            secure_db.commit()
 
-    def test_text_replace_without_token_blocked(self, db):
+    def test_text_replace_without_token_blocked(self, secure_db):
         from errors import BusinessError
         with pytest.raises(BusinessError, match="直接写"):
-            db.execute(text("REPLACE INTO products (id, name) VALUES (999, 'x')"))
-            db.commit()
+            secure_db.execute(text("REPLACE INTO products (id, name) VALUES (999, 'x')"))
+            secure_db.commit()
 
-    def test_cte_with_delete_blocked(self, db):
+    def test_cte_with_delete_blocked(self, secure_db):
         from errors import BusinessError
         from database import set_maintenance_mode
         set_maintenance_mode(False)
         with pytest.raises(BusinessError, match="CTE"):
-            db.execute(text("WITH d AS (DELETE FROM products WHERE id=1) SELECT * FROM d"))
-            db.commit()
+            secure_db.execute(text("WITH d AS (DELETE FROM products WHERE id=1) SELECT * FROM d"))
+            secure_db.commit()
 
 
 class TestDDL:
     """1.7~1.8 DDL 红线 + 表名误杀防护"""
 
-    def test_drop_table_blocked(self, db):
+    def test_drop_table_blocked(self, secure_db):
         from errors import BusinessError
         with pytest.raises(BusinessError, match="DDL"):
-            db.execute(text("DROP TABLE IF EXISTS products"))
-            db.commit()
+            secure_db.execute(text("DROP TABLE IF EXISTS products"))
+            secure_db.commit()
 
-    def test_alter_table_blocked(self, db):
+    def test_alter_table_blocked(self, secure_db):
         from errors import BusinessError
         with pytest.raises(BusinessError, match="DDL"):
-            db.execute(text("ALTER TABLE products ADD COLUMN x INTEGER"))
-            db.commit()
+            secure_db.execute(text("ALTER TABLE products ADD COLUMN x INTEGER"))
+            secure_db.commit()
 
-    def test_select_from_create_table_ok(self, db):
-        db.execute(text("SELECT * FROM sqlite_master WHERE name='no_such_table'"))
-        db.commit()
+    def test_select_from_create_table_ok(self, secure_db):
+        rows = secure_db.execute(text("SELECT * FROM sqlite_master WHERE name='no_such_table'")).fetchall()
+        secure_db.commit()
+        assert rows == []
 
-    def test_select_from_drop_table_ok(self, db):
-        db.execute(text("SELECT count(*) FROM sqlite_master WHERE name='drop_tmp'"))
-        db.commit()
+    def test_select_from_drop_table_ok(self, secure_db):
+        rows = secure_db.execute(text("SELECT count(*) FROM sqlite_master WHERE name='drop_tmp'")).fetchall()
+        secure_db.commit()
+        assert rows == [(0,)]
 
 
 class TestMaintenanceMode:
     """1.1 维护模式豁免 DDL"""
 
-    def test_maintenance_mode_lets_ddl_through(self, db):
+    def test_maintenance_mode_lets_ddl_through(self, secure_db):
         from database import set_maintenance_mode
         set_maintenance_mode(True)
-        db.execute(text("CREATE TABLE IF NOT EXISTS _test_ddl_guard (id INTEGER)"))
-        db.commit()
-        db.execute(text("DROP TABLE IF EXISTS _test_ddl_guard"))
-        db.commit()
+        secure_db.execute(text("CREATE TABLE IF NOT EXISTS _test_ddl_guard (id INTEGER)"))
+        secure_db.commit()
+        assert secure_db.execute(
+            text("SELECT name FROM sqlite_master WHERE name='_test_ddl_guard'")
+        ).fetchone() is not None
+        secure_db.execute(text("DROP TABLE IF EXISTS _test_ddl_guard"))
+        secure_db.commit()
         set_maintenance_mode(False)
 
-    def test_no_maintenance_mode_blocks_ddl(self, db):
+    def test_no_maintenance_mode_blocks_ddl(self, secure_db):
         from database import set_maintenance_mode
         from errors import BusinessError
         set_maintenance_mode(False)
         with pytest.raises(BusinessError, match="DDL"):
-            db.execute(text("CREATE TABLE IF NOT EXISTS _test_ddl_guard (id INTEGER)"))
-            db.commit()
+            secure_db.execute(text("CREATE TABLE IF NOT EXISTS _test_ddl_guard (id INTEGER)"))
+            secure_db.commit()
 
 
 class TestORMMutation:
@@ -147,15 +154,15 @@ class TestORMMutation:
         from database import set_maintenance_mode
         set_maintenance_mode(False)
 
-    def test_orm_add_without_token_blocked(self, db):
+    def test_orm_add_without_token_blocked(self, secure_db):
         from errors import BusinessError
         from models import Product
         p = Product(name="test", purchase_price_l3=10, sale_price_l3=20, unit="个")
-        db.add(p)
+        secure_db.add(p)
         with pytest.raises(BusinessError, match="ORM"):
-            db.commit()
+            secure_db.commit()
 
-    def test_orm_query_read_only_ok(self, db):
+    def test_orm_query_read_only_ok(self, secure_db):
         from models import Product
-        rows = db.query(Product).all()
+        rows = secure_db.query(Product).all()
         assert isinstance(rows, list)

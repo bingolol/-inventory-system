@@ -3,14 +3,21 @@ import pytest
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 from database import Base
+import models  # noqa: F401  注册 ORM 元数据
+import models_finance  # noqa: F401
 
 
 @pytest.fixture
 def db():
     """提供内存 SQLite session，测试后自动关闭"""
-    engine = create_engine("sqlite:///:memory:")
+    engine = create_engine(
+        "sqlite:///:memory:",
+        connect_args={"check_same_thread": False},
+    )
     Base.metadata.create_all(bind=engine)
     Session = sessionmaker(bind=engine)
     session = Session()
-    yield session
-    session.close()
+    try:
+        yield session
+    finally:
+        session.close()

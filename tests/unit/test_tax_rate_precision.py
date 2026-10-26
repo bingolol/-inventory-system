@@ -39,7 +39,8 @@ class TestTaxRateThreeDecimals:
 
     def test_common_rates_still_valid(self):
         for rate in ("0.13", "0.09", "0.06", "0.03", "0.05", "0.01", "0"):
-            IntakeDraftUpdate(tax_rate=Decimal(rate))
+            draft = IntakeDraftUpdate(tax_rate=Decimal(rate))
+            assert draft.tax_rate == Decimal(rate)
 
 
 class TestBusinessErrorCodeNormalization:

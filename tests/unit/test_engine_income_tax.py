@@ -77,7 +77,7 @@ class TestIncomeTaxEngine:
         post_manual_move(db, ledger.id, [
             ("6001", Decimal("0"), Decimal("1000")),
         ], datetime(2026, 5, 15))
-        account = db.query(Account).filter(Account.id == 1).one()
+        account = db.query(Account).filter(Account.code == ledger.code).one()
         account.type = "personal"
         db.commit()
 

@@ -63,7 +63,7 @@ class TestBeforeUpdateAccountMove:
 
         move = AccountMove(
             id=1, ledger_id=1, move_type="manual",
-            date_l1=date.today(), ref="test",
+            date_l1=date(2026, 1, 15), ref="test",
         )
         db.add(move)
         db.flush()

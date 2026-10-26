@@ -16,7 +16,8 @@ def _init():
     set_maintenance_mode(False)
 
 @pytest.fixture
-def db():
+def command_db():
+    """专用 fixture：需要 SessionLocal、写令牌与默认账本种子，不能复用共享内存 fixture。"""
     from database import _request_write_perm
     token = _request_write_perm.set(True)
     s = SessionLocal()
@@ -29,7 +30,7 @@ def db():
         _request_write_perm.reset(token)
 
 
-# 此账本由上面的临时数据库夹具显式建立。
+# 此账本由上面的 command_db 专用 fixture 显式建立。
 ACCOUNT_ID = 1
 OPERATOR = "test"
 
@@ -37,7 +38,7 @@ OPERATOR = "test"
 class TestProductCommands:
     """商品命令合规测试"""
 
-    def test_create_product_no_inventory(self, db):
+    def test_create_product_no_inventory(self, command_db):
         """创建商品不产生库存记录"""
         product = dispatch(CreateProduct(
             account_id=ACCOUNT_ID,
@@ -47,47 +48,47 @@ class TestProductCommands:
             unit="个",
             purchase_price=Decimal("100"),
             sale_price=Decimal("150"),
-        ), db)
-        db.commit()
+        ), command_db)
+        command_db.commit()
 
         from models import Inventory
-        inv = db.query(Inventory).filter(
+        inv = command_db.query(Inventory).filter(
             Inventory.product_id == product.id
         ).first()
         assert inv is None, "商品创建不应产生库存记录"
 
-    def test_inventory_non_negative(self, db):
+    def test_inventory_non_negative(self, command_db):
         """库存调整不能导致负数"""
         from models import Product
         product = dispatch(CreateProduct(
             account_id=ACCOUNT_ID, operator=OPERATOR,
             name="负库存测试", sku="NEG-001",
             purchase_price=10, sale_price=20,
-        ), db)
-        db.commit()
+        ), command_db)
+        command_db.commit()
 
         with pytest.raises(BusinessError) as exc:
             dispatch(AdjustInventory(
                 account_id=ACCOUNT_ID, operator=OPERATOR,
                 product_id=product.id, quantity=-5,
                 reason="测试负库存",
-            ), db)
+            ), command_db)
         assert "库存" in str(exc.value)
 
-    def test_adjustment_positive_ok(self, db):
+    def test_adjustment_positive_ok(self, command_db):
         """正向库存调整正常执行"""
         product = dispatch(CreateProduct(
             account_id=ACCOUNT_ID, operator=OPERATOR,
             name="调整测试", sku="ADJ-001",
             purchase_price=10, sale_price=20,
-        ), db)
-        db.commit()
+        ), command_db)
+        command_db.commit()
 
         result = dispatch(AdjustInventory(
             account_id=ACCOUNT_ID, operator=OPERATOR,
             product_id=product.id, quantity=100,
             adjust_date="2026-01-15",
             reason="初始化",
-        ), db)
-        db.commit()
+        ), command_db)
+        command_db.commit()
         assert result is not None

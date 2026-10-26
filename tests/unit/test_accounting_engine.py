@@ -10,13 +10,9 @@ Behavior 5: 固定资产折旧-年数总和法
 对应测试见 tests/unit/test_policy_engine.py。
 """
 
-import sys
-import os
 import pytest
 from decimal import Decimal
 from datetime import datetime, date
-
-sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', '..'))
 
 from accounting_engine import AccountingEngine, InvoiceAmounts, AccountingError, AccountingErrorCode
 
@@ -50,12 +46,12 @@ def test_calculate_invoice_amounts_passthrough(engine):
 
 def test_validate_invoice_amounts_balanced(engine):
     """平衡的情况：10000 + 1300 = 11300 → 通过"""
-    # 不应抛出异常
-    engine.validate_invoice_amounts(
+    # 不应抛出异常，且返回 None
+    assert engine.validate_invoice_amounts(
         amount_without_tax=Decimal('10000.00'),
         tax_amount=Decimal('1300.00'),
         amount_with_tax=Decimal('11300.00')
-    )
+    ) is None
 
 
 def test_validate_invoice_amounts_unbalanced(engine):
