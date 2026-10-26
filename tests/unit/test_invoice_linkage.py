@@ -10,7 +10,7 @@ import pytest
 from decimal import Decimal
 from datetime import datetime
 
-FIXED_DATE = datetime(2026, 1, 15)
+from helpers import FIXED_DATE
 
 import models
 from crud.invoice_linkage import has_invoice, bulk_has_invoice, list_invoices, validate_link_target

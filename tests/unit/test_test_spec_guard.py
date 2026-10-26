@@ -41,6 +41,10 @@ ALLOWED_TIME_CALLS = {
     "test_auth_middleware.py": "令牌过期测试必须推进真实时间",
 }
 
+ALLOWED_SESSIONLOCAL = {
+    "test_product_commands.py": "command_db 需要 SessionLocal + 写令牌与默认账本种子",
+}
+
 
 def _attr_chain(node):
     parts = []
@@ -91,6 +95,15 @@ def _is_account_id_eq_1(node):
     return is_account and isinstance(node.comparators[0], ast.Constant) and node.comparators[0].value == 1
 
 
+def _fixture_creates_db(fn):
+    for node in ast.walk(fn):
+        if isinstance(node, ast.Call):
+            tail = _attr_chain(node.func).split(".")[-1]
+            if tail in {"create_engine", "sessionmaker", "SessionLocal"} or tail.endswith("create_engine"):
+                return True
+    return False
+
+
 def scan_python_source(filename: str, source: str) -> list[str]:
     tree = ast.parse(source)
     problems: list[str] = []
@@ -103,9 +116,11 @@ def scan_python_source(filename: str, source: str) -> list[str]:
                 problems.append(f"{filename}:{node.lineno} 测试体内禁止 pytest.skip（AP-3）")
             elif chain in {"datetime.now", "date.today", "time.time", "time.time_ns"} and filename not in ALLOWED_TIME_CALLS:
                 problems.append(f"{filename}:{node.lineno} 测试数据禁止使用当前时间（{chain}）")
+            elif chain.split(".")[-1] == "SessionLocal" and filename not in ALLOWED_SESSIONLOCAL:
+                problems.append(f"{filename}:{node.lineno} 单元测试禁止直接使用 SessionLocal（AP-10）")
         if isinstance(node, ast.Constant) and isinstance(node.value, str):
             value = node.value
-            if re.search(r"sqlite:///(?!:memory:)", value) or "postgres" in value.lower() or "mysql" in value.lower():
+            if ("sqlite://" in value and ":memory:" not in value) or "postgres" in value.lower() or "mysql" in value.lower():
                 problems.append(f"{filename}:{node.lineno} 单元测试禁止连接真实数据库（AP-10）")
         if isinstance(node, ast.Compare) and _is_account_id_eq_1(node):
             problems.append(f"{filename}:{node.lineno} 禁止硬编码 Account.id == 1")
@@ -115,7 +130,7 @@ def scan_python_source(filename: str, source: str) -> list[str]:
                 allowed = ALLOWED_LOCAL_FIXTURES.get(filename, {})
                 if name in {"db", "client"}:
                     problems.append(f"{filename}:{node.lineno} 禁止复制共享 {name} fixture（AP-2）")
-                elif (name.endswith("_db") or name.endswith("_client")) and name not in allowed:
+                elif (name.endswith("_db") or name.endswith("_client") or _fixture_creates_db(node)) and name not in allowed:
                     problems.append(f"{filename}:{node.lineno} 专用 fixture {name} 未登记白名单")
             if node.name.startswith("test") and not _is_skipped(node) and not _has_assertion(node):
                 problems.append(f"{filename}:{node.lineno} 测试没有显式断言：{node.name}")
@@ -152,6 +167,7 @@ def test_scanner_catches_injected_violations():
     bad = '''
 import sys
 from datetime import datetime
+from database import SessionLocal
 import pytest
 
 sys.path.insert(0, "backend")
@@ -164,6 +180,7 @@ def test_no_assert(db):
     datetime.now()
     Account.id == 1
     "sqlite:///real.db"
+    SessionLocal()
     pytest.skip("later")
 '''
     problems = scan_python_source("test_sample.py", bad)
@@ -175,9 +192,27 @@ def test_no_assert(db):
         "当前时间",
         "Account.id == 1",
         "真实数据库",
+        "SessionLocal",
         "pytest.skip",
     ):
         assert expected in joined, f"未捕获 {expected}：\n{joined}"
+
+
+def test_fixture_creating_engine_needs_allowlist():
+    source = '''
+import pytest
+from sqlalchemy import create_engine
+
+@pytest.fixture
+def ledger():
+    engine = create_engine("sqlite:///:memory:")
+    yield engine
+
+def test_ok(ledger):
+    assert ledger is not None
+'''
+    problems = scan_python_source("test_other.py", source)
+    assert any("未登记白名单" in p for p in problems)
 
 
 def test_scanner_accepts_clean_source():

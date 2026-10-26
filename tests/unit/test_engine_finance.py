@@ -2,7 +2,7 @@
 import pytest
 from datetime import datetime
 
-FIXED_DATE = datetime(2026, 1, 15)
+from helpers import FIXED_DATE
 from decimal import Decimal
 from models import Account, Product, PurchaseOrder, PurchaseItem, SaleOrder, SaleItem
 from models_finance import (

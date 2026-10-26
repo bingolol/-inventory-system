@@ -15,6 +15,7 @@
   #11 退货成本（移动加权平均法用原始 unit_cost）
 """
 import pytest
+from itertools import count
 from datetime import datetime, date
 from decimal import Decimal
 from unittest.mock import MagicMock, patch
@@ -37,6 +38,8 @@ from commands.product_commands import AdjustInventory
 from commands.orders import ReverseInvoice
 from enums import OrderStatus, OrderType, PaymentStatus, InvoiceDirection, InvoiceType
 from errors import BusinessError
+
+_RETURN_SEQ = count(900001)
 
 
 # ═══════════════════════════════════════════════════════════
@@ -714,7 +717,7 @@ class TestRegression11ReturnCostUsesOriginalUnitCost:
         assert inv.average_cost_l4 != original_cost  # 不再是 100
 
         # T3: 退货 3 件 — 应用原始 unit_cost
-        return_id = 900001
+        return_id = next(_RETURN_SEQ)
         eng.reverse(
             account_id=1, product_id=1, quantity=3,
             unit_cost=Decimal("0"),  # 自动从原 StockMove 取

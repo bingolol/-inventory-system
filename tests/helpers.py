@@ -1,10 +1,12 @@
-"""集成测试公共辅助函数
+"""测试公共辅助函数
 供各测试文件导入使用，减少重复代码。
 """
 from datetime import datetime
 from decimal import Decimal, ROUND_HALF_UP
 from database import SessionLocal
 from models import Account
+
+FIXED_DATE = datetime(2026, 1, 15)
 
 
 def make_headers(operator="test", account_id="1"):
