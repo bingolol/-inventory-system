@@ -59,9 +59,10 @@ def seed_purchase_with_payment(db):
 class TestReverseReceipts:
     def test_creates_reversal_receipt(self, db, seed_sale_with_receipt):
         """冲销收款：生成反向收款记录"""
-        reverse_receipts(db, 1, 100)
+        account_id = seed_sale_with_receipt["account_id"]
+        reverse_receipts(db, account_id, 100)
         receipts = db.query(models.Receipt).filter(
-            models.Receipt.account_id == 1,
+            models.Receipt.account_id == account_id,
             models.Receipt.related_entity_type == "sale_order",
             models.Receipt.related_entity_id == 100,
         ).all()
@@ -73,9 +74,10 @@ class TestReverseReceipts:
 
     def test_creates_reversal_bank_transaction(self, db, seed_sale_with_receipt):
         """冲销收款：生成反向银行流水"""
-        reverse_receipts(db, 1, 100)
+        account_id = seed_sale_with_receipt["account_id"]
+        reverse_receipts(db, account_id, 100)
         txs = db.query(models.BankTransaction).filter(
-            models.BankTransaction.account_id == 1,
+            models.BankTransaction.account_id == account_id,
             models.BankTransaction.related_entity_type == "receipt",
         ).all()
         # 原流水 + 冲销 = 2 条
@@ -100,9 +102,10 @@ class TestReverseReceipts:
 class TestReversePayments:
     def test_creates_reversal_payment(self, db, seed_purchase_with_payment):
         """冲销付款：生成反向付款记录"""
-        reverse_payments(db, 1, 200)
+        account_id = seed_purchase_with_payment["account_id"]
+        reverse_payments(db, account_id, 200)
         payments = db.query(models.Payment).filter(
-            models.Payment.account_id == 1,
+            models.Payment.account_id == account_id,
             models.Payment.related_entity_type == "purchase_order",
             models.Payment.related_entity_id == 200,
         ).all()
@@ -114,9 +117,10 @@ class TestReversePayments:
 
     def test_creates_reversal_bank_transaction(self, db, seed_purchase_with_payment):
         """冲销付款：生成反向银行流水"""
-        reverse_payments(db, 1, 200)
+        account_id = seed_purchase_with_payment["account_id"]
+        reverse_payments(db, account_id, 200)
         txs = db.query(models.BankTransaction).filter(
-            models.BankTransaction.account_id == 1,
+            models.BankTransaction.account_id == account_id,
             models.BankTransaction.related_entity_type == "payment",
         ).all()
         # 原流水 + 冲销 = 2 条

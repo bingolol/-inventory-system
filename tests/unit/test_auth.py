@@ -32,4 +32,5 @@ class TestLogin:
         result = login(LoginRequest(username="admin", password="admin"), db=admin_session)
         assert result.access_token
         assert result.username == "admin"
-        assert result.account_id == 1
+        account = admin_session.query(models.Account).one()
+        assert result.account_id == account.id

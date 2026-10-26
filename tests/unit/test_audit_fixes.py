@@ -712,7 +712,7 @@ class TestRegression11ReturnCostUsesOriginalUnitCost:
 
         # 验证 average_cost 已变化
         inv = db.query(Inventory).filter(
-            Inventory.account_id == 1, Inventory.product_id == 1
+            Inventory.account_id == small_scale_account.id, Inventory.product_id == 1
         ).first()
         assert inv.average_cost_l4 != original_cost  # 不再是 100
 

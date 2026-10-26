@@ -7,7 +7,7 @@
 - 禁止在测试体内 pytest.skip（AP-3）
 - 禁止连接真实数据库（AP-10）
 - 测试数据禁止使用当前时间（可重复性）
-- 禁止硬编码 Account.id == 1
+- 禁止硬编码账号 ID（Account.id == 1 / *.account_id == 1）
 """
 from __future__ import annotations
 
@@ -97,13 +97,19 @@ def _is_account_id_eq_1(node):
     if not isinstance(node, ast.Compare) or len(node.ops) != 1 or not isinstance(node.ops[0], ast.Eq):
         return False
     left = node.left
-    if not isinstance(left, ast.Attribute) or left.attr != "id":
+    if not isinstance(left, ast.Attribute):
+        return False
+    value = node.comparators[0]
+    if not isinstance(value, ast.Constant) or value.value != 1:
+        return False
+    if left.attr == "account_id":
+        return True
+    if left.attr != "id":
         return False
     owner = left.value
-    is_account = (isinstance(owner, ast.Name) and owner.id == "Account") or (
+    return (isinstance(owner, ast.Name) and owner.id == "Account") or (
         isinstance(owner, ast.Attribute) and owner.attr == "Account"
     )
-    return is_account and isinstance(node.comparators[0], ast.Constant) and node.comparators[0].value == 1
 
 
 def _import_aliases(tree):
@@ -146,14 +152,14 @@ def scan_python_source(filename: str, source: str) -> list[str]:
                 problems.append(f"{filename}:{node.lineno} 单元测试禁止直接使用 SessionLocal（AP-10）")
             if tail == "filter_by":
                 for kw in node.keywords:
-                    if kw.arg == "id" and isinstance(kw.value, ast.Constant) and kw.value.value == 1:
-                        problems.append(f"{filename}:{node.lineno} 禁止用 filter_by(id=1) 硬编码账号 ID")
+                    if kw.arg in {"id", "account_id"} and isinstance(kw.value, ast.Constant) and kw.value.value == 1:
+                        problems.append(f"{filename}:{node.lineno} 禁止用 filter_by({kw.arg}=1) 硬编码账号 ID")
         if isinstance(node, ast.Constant) and isinstance(node.value, str):
             value = node.value
             if ("sqlite://" in value and ":memory:" not in value) or "postgres" in value.lower() or "mysql" in value.lower():
                 problems.append(f"{filename}:{node.lineno} 单元测试禁止连接真实数据库（AP-10）")
         if isinstance(node, ast.Compare) and _is_account_id_eq_1(node):
-            problems.append(f"{filename}:{node.lineno} 禁止硬编码 Account.id == 1")
+            problems.append(f"{filename}:{node.lineno} 禁止硬编码账号 ID（Account.id == 1 / *.account_id == 1）")
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
             if _is_fixture(node):
                 name = node.name
@@ -314,6 +320,18 @@ def test_bad(db):
 '''
     problems = scan_python_source("test_other.py", source)
     assert any("filter_by(id=1)" in p for p in problems)
+
+
+def test_account_id_comparison_is_flagged():
+    source = '''
+def test_bad(db):
+    assert db.query(Receipt).filter(Receipt.account_id == 1).all() == []
+    assert db.query(Receipt).filter_by(account_id=1).all() == []
+'''
+    problems = scan_python_source("test_other.py", source)
+    joined = "\n".join(problems)
+    assert "account_id == 1" in joined
+    assert "filter_by(account_id=1)" in joined
 
 
 def test_frontend_scanner_catches_common_violations():
