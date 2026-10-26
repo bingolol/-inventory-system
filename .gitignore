@@ -140,3 +140,13 @@ test-results/
 backend/recovered.sql
 backend/sqlite-tools/
 backend/full_data_dump.txt
+
+# Sensitive business notes and one-off local scripts (never commit)
+/巧游电子_*.md
+/scripts/boot.py
+/scripts/mcp_continue.py
+/scripts/mcp_full.py
+/scripts/mcp_helper.py
+/scripts/mcp_record.py
+/scripts/mcp_tax.py
+/scripts/verify_dsl_bs.py
