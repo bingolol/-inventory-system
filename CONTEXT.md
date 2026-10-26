@@ -64,7 +64,7 @@
 | 层级 | 检查项 | 命令/方法 | 触发条件 |
 |------|--------|----------|---------|
 | **L1** 编译 | 182 路由无报错 | `python -c "from main import app"` | 强制 |
-| **L2** 响应 | 所有列表端点 200 | Smoke sweep（17 个 GET） | 强制 |
+| **L2** 响应 | 所有列表端点 200 | `python scripts/l2_smoke.py`（17 个 GET，shell 无关） | 强制 |
 | **L3** 数值 | 关键字段期望值断言 | `pytest tests/unit/ tests/invariants/` | 改 model/schema/计算逻辑 |
 | **L4** 分录 | 单笔业务金额闭合（借方=贷方，库存=成本） | `pytest tests/unit/ tests/integration/` | 改 engine_journal/command/crud |
 | **L5** 聚合 | 借贷全局平衡 + 会计方程式 + BS/IS 对账 | `pytest tests/invariants/ tests/integration/` | 改 engine_finance/engine_inventory/reports |
