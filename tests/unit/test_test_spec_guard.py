@@ -1,0 +1,230 @@
+"""测试规范元测试：确保单元测试遵守 docs/测试规范.md。
+
+规则来源：
+- 禁用 sys.path.insert（AP-1）
+- 禁止复制通用 db/client fixture（AP-2）；专用 fixture 必须命名明确并登记白名单
+- 每个测试必须有断言
+- 禁止在测试体内 pytest.skip（AP-3）
+- 禁止连接真实数据库（AP-10）
+- 测试数据禁止使用当前时间（可重复性）
+- 禁止硬编码 Account.id == 1
+"""
+from __future__ import annotations
+
+import ast
+import re
+from pathlib import Path
+
+UNIT_DIR = Path(__file__).resolve().parent
+REPO_ROOT = UNIT_DIR.parents[1]
+FRONTEND_UNIT_DIR = REPO_ROOT / "frontend" / "tests" / "unit"
+
+ALLOWED_LOCAL_FIXTURES = {
+    "test_ai_gateway.py": {
+        "gateway_client": "只包装 AIGatewayMiddleware 的专用 TestClient",
+        "op_client": "带操作结果的 AIGatewayMiddleware 专用 TestClient",
+    },
+    "test_product_commands.py": {"command_db": "需要 SessionLocal、写令牌与默认账本种子"},
+    "test_security.py": {"secure_db": "需要 SecureSession + DDL 守卫"},
+    "test_reports_api.py": {"api_test_db": "API 报表测试需要独立科目表与种子数据"},
+    "test_reports_bs.py": {"bs_test_db": "BS 测试需要独立科目表与种子数据"},
+    "test_reports_cf.py": {"cf_test_db": "CF 测试需要银行科目表与种子数据"},
+    "test_reports_dual.py": {"both_db": "对照测试需要预置总账分录"},
+    "test_reports_engine.py": {"is_test_db": "利润表引擎测试需要独立科目表与种子数据"},
+    "test_snapshot_trace.py": {
+        "fresh_db": "快照追溯需要函数级隔离数据库",
+        "seeded_db": "快照追溯需要预置账本、科目与分录",
+    },
+}
+
+ALLOWED_TIME_CALLS = {
+    "test_auth_middleware.py": "令牌过期测试必须推进真实时间",
+}
+
+
+def _attr_chain(node):
+    parts = []
+    while isinstance(node, ast.Attribute):
+        parts.append(node.attr)
+        node = node.value
+    if isinstance(node, ast.Name):
+        parts.append(node.id)
+    return ".".join(reversed(parts))
+
+
+def _decorators(fn):
+    names = set()
+    for dec in fn.decorator_list:
+        if isinstance(dec, ast.Call):
+            dec = dec.func
+        names.add(_attr_chain(dec))
+    return names
+
+
+def _is_fixture(fn):
+    return "pytest.fixture" in _decorators(fn)
+
+
+def _is_skipped(fn):
+    return bool(_decorators(fn) & {"pytest.mark.skip", "pytest.mark.skipif"})
+
+
+def _has_assertion(fn):
+    for node in ast.walk(fn):
+        if isinstance(node, ast.Assert):
+            return True
+        if isinstance(node, ast.Call) and _attr_chain(node.func) in {"pytest.raises", "pytest.warns"}:
+            return True
+    return False
+
+
+def _is_account_id_eq_1(node):
+    if not isinstance(node, ast.Compare) or len(node.ops) != 1 or not isinstance(node.ops[0], ast.Eq):
+        return False
+    left = node.left
+    if not isinstance(left, ast.Attribute) or left.attr != "id":
+        return False
+    owner = left.value
+    is_account = (isinstance(owner, ast.Name) and owner.id == "Account") or (
+        isinstance(owner, ast.Attribute) and owner.attr == "Account"
+    )
+    return is_account and isinstance(node.comparators[0], ast.Constant) and node.comparators[0].value == 1
+
+
+def scan_python_source(filename: str, source: str) -> list[str]:
+    tree = ast.parse(source)
+    problems: list[str] = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call):
+            chain = _attr_chain(node.func)
+            if chain == "sys.path.insert":
+                problems.append(f"{filename}:{node.lineno} 禁止 sys.path.insert（AP-1）")
+            elif chain == "pytest.skip":
+                problems.append(f"{filename}:{node.lineno} 测试体内禁止 pytest.skip（AP-3）")
+            elif chain in {"datetime.now", "date.today", "time.time", "time.time_ns"} and filename not in ALLOWED_TIME_CALLS:
+                problems.append(f"{filename}:{node.lineno} 测试数据禁止使用当前时间（{chain}）")
+        if isinstance(node, ast.Constant) and isinstance(node.value, str):
+            value = node.value
+            if re.search(r"sqlite:///(?!:memory:)", value) or "postgres" in value.lower() or "mysql" in value.lower():
+                problems.append(f"{filename}:{node.lineno} 单元测试禁止连接真实数据库（AP-10）")
+        if isinstance(node, ast.Compare) and _is_account_id_eq_1(node):
+            problems.append(f"{filename}:{node.lineno} 禁止硬编码 Account.id == 1")
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            if _is_fixture(node):
+                name = node.name
+                allowed = ALLOWED_LOCAL_FIXTURES.get(filename, {})
+                if name in {"db", "client"}:
+                    problems.append(f"{filename}:{node.lineno} 禁止复制共享 {name} fixture（AP-2）")
+                elif (name.endswith("_db") or name.endswith("_client")) and name not in allowed:
+                    problems.append(f"{filename}:{node.lineno} 专用 fixture {name} 未登记白名单")
+            if node.name.startswith("test") and not _is_skipped(node) and not _has_assertion(node):
+                problems.append(f"{filename}:{node.lineno} 测试没有显式断言：{node.name}")
+    return problems
+
+
+def scan_python_tree(directory: Path) -> list[str]:
+    problems = []
+    for path in sorted(directory.glob("test_*.py")):
+        if path.name == Path(__file__).name:
+            continue
+        problems.extend(scan_python_source(path.name, path.read_text(encoding="utf-8")))
+    return problems
+
+
+def scan_frontend_source(filename: str, source: str) -> list[str]:
+    """前端扫描扩展点；ticket #45 启用对真实目录的扫描。"""
+    problems = []
+    if re.search(r"\.only\(", source):
+        problems.append(f"{filename}: 禁止 .only")
+    if re.search(r"\bsetTimeout\(", source):
+        problems.append(f"{filename}: 禁止裸 setTimeout，改用 flushPromises/vi.waitFor")
+    if re.search(r"\.skip\(", source):
+        problems.append(f"{filename}: 禁止 .skip")
+    return problems
+
+
+def test_backend_unit_tests_follow_spec():
+    problems = scan_python_tree(UNIT_DIR)
+    assert not problems, "测试规范违规：\n" + "\n".join(problems)
+
+
+def test_scanner_catches_injected_violations():
+    bad = '''
+import sys
+from datetime import datetime
+import pytest
+
+sys.path.insert(0, "backend")
+
+@pytest.fixture
+def db():
+    yield None
+
+def test_no_assert(db):
+    datetime.now()
+    Account.id == 1
+    "sqlite:///real.db"
+    pytest.skip("later")
+'''
+    problems = scan_python_source("test_sample.py", bad)
+    joined = "\n".join(problems)
+    for expected in (
+        "sys.path.insert",
+        "共享 db fixture",
+        "没有显式断言",
+        "当前时间",
+        "Account.id == 1",
+        "真实数据库",
+        "pytest.skip",
+    ):
+        assert expected in joined, f"未捕获 {expected}：\n{joined}"
+
+
+def test_scanner_accepts_clean_source():
+    good = '''
+import pytest
+from datetime import datetime
+
+FIXED = datetime(2026, 1, 15)
+
+@pytest.fixture
+def ledger():
+    return object()
+
+def test_records_value(db, ledger):
+    assert db is not None
+    assert FIXED.year == 2026
+'''
+    assert scan_python_source("test_clean.py", good) == []
+
+
+def test_specialized_fixtures_are_allowlisted():
+    source = '''
+import pytest
+
+@pytest.fixture
+def secure_db():
+    yield None
+
+def test_ok(secure_db):
+    assert secure_db is None
+'''
+    assert scan_python_source("test_security.py", source) == []
+    assert any("未登记白名单" in p for p in scan_python_source("test_other.py", source))
+
+
+def test_time_calls_allowlisted_for_auth():
+    source = '''
+from datetime import datetime
+
+def test_expired():
+    assert datetime.now() is not None
+'''
+    assert scan_python_source("test_auth_middleware.py", source) == []
+    assert any("当前时间" in p for p in scan_python_source("test_other.py", source))
+
+
+def test_frontend_scanner_catches_common_violations():
+    source = "it.only('x', () => {}); setTimeout(() => {}, 0); it.skip('y', () => {})"
+    problems = scan_frontend_source("Sample.test.js", source)
+    assert len(problems) == 3
