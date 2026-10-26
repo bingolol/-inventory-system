@@ -21,7 +21,7 @@
     </el-card>
 
     <el-dialog v-model="taxCheckDialogVisible" title="税务核对" width="960px" class="tax-check-dialog">
-      <p class="check-help">填写外部报表中相同口径的金额（元）。未知留空，确认无金额时填0。可先留空核对，查看各项来源和期间后再补充。</p>
+      <p class="check-help">填写外部报表中相同口径的金额（元）。打开时会按系统账面值预填为建议，请对照外部报表逐项修改；清空表示该项未知，也可清空后先核对来源和期间再补充。</p>
       <p class="check-help">发票汇总按纳税人类型取当月或当季；账面费用、利润取所选月份。所得税费用不是累计所得税、已预缴税额或本期应补税额。</p>
       <el-form :model="taxCheckForm" label-position="top" class="tax-check-form" @submit.prevent="handleTaxCheck">
         <el-form-item label="期间">
@@ -105,6 +105,7 @@ const amountGroups = [
   { title: '发票金额', color: 'primary', fields: amountFields.slice(0, 3) },
   { title: '账面余额与本月损益', color: 'success', fields: amountFields.slice(3) },
 ]
+const taxCheckFieldLabels = { period: '期间', ...Object.fromEntries(amountFields.map(field => [field.key, field.label])) }
 const emptyForm = () => ({ period: currentMonth(), ...Object.fromEntries(amountFields.map(field => [field.key, ''])) })
 const taxCheckForm = ref(emptyForm())
 const taxCheckResult = ref(null)
@@ -174,8 +175,18 @@ const handleTaxCheck = async () => {
     }
   } catch (e) {
     if (version !== requestVersion) return
-    taxCheckError.value = '本次核对失败，尚未得到有效结果。请检查月份、金额及连接后重新核对。'
-    handleError(e, { defaultMsg: '税务核对失败' })
+    const info = handleError(e, { defaultMsg: '税务核对失败', feedback: 'silent' })
+    const fields = Array.isArray(info.data?.fields) ? info.data.fields : []
+    const known = fields.filter(key => taxCheckFieldLabels[key])
+    const unknown = fields.filter(key => !taxCheckFieldLabels[key])
+    if (unknown.length) {
+      taxCheckError.value = `本次核对失败：存在未定义字段（${unknown.join('、')}），请删除后重新核对。`
+    } else if (known.length) {
+      taxCheckError.value = `本次核对失败：${known.map(key => taxCheckFieldLabels[key]).join('、')} 的格式或取值不正确，请修正后重新核对。`
+    } else {
+      taxCheckError.value = '本次核对失败，尚未得到有效结果。请检查月份、金额及连接后重新核对。'
+    }
+    ElMessage.error(info.message || '税务核对失败')
   } finally { if (version === requestVersion) taxChecking.value = false }
 }
 </script>

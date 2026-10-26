@@ -205,6 +205,35 @@ test.describe('商品管理', () => {
       expect(cellText).toContain(productSku);
     });
 
+    test('新增服务商品可关闭库存管理并在编辑时回显', async ({ page }) => {
+      const timestamp = Date.now();
+      const productName = `服务测试-${timestamp}`;
+      const productSku = `SVC-${timestamp}`;
+
+      await productsPane(page).locator('button:has-text("新增商品")').click();
+      const dialog = page.locator('.el-dialog').filter({ hasText: '新增商品' }).first();
+      const stockField = dialog.locator('.p-field').filter({ hasText: '库存管理' });
+      await expect(stockField.locator('.el-switch')).toHaveClass(/is-checked/);
+      await stockField.locator('.el-switch').click();
+      await expect(stockField.locator('.el-switch')).not.toHaveClass(/is-checked/);
+
+      await dialog.locator('.p-field').filter({ hasText: '商品名称' }).locator('input').fill(productName);
+      await dialog.locator('.p-field').filter({ hasText: '编码' }).locator('input').fill(productSku);
+      await dialog.locator('.el-dialog__footer button:has-text("保存")').click();
+      await expect(page.locator('.el-message--success')).toBeVisible({ timeout: 5000 });
+      await page.waitForTimeout(1000);
+
+      const skuInput = productsPane(page).locator('input[placeholder="SKU精确匹配"]');
+      await skuInput.fill(productSku);
+      await skuInput.press('Enter');
+      await page.waitForTimeout(1000);
+      await firstRow(page).locator('[data-testid="action-edit"]').click();
+
+      const editDialog = page.locator('.el-dialog').filter({ hasText: '编辑商品' }).first();
+      const editStock = editDialog.locator('.p-field').filter({ hasText: '库存管理' }).locator('.el-switch');
+      await expect(editStock).not.toHaveClass(/is-checked/);
+    });
+
     test('新增商品表单校验', async ({ page }) => {
       await productsPane(page).locator('button:has-text("新增商品")').click();
       const dialog = page.locator('.el-dialog').filter({ hasText: '新增商品' }).first();

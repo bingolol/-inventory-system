@@ -40,6 +40,12 @@ test.describe('财务报表', () => {
       await expect(activeMainTab(page)).toContainText('资产负债表');
       await page.waitForTimeout(1000);
     });
+
+    test('权益明细包含本期利润行', async ({ page }) => {
+      await mainTabByText(page, '资产负债表').click();
+      await page.waitForTimeout(1000);
+      await expect(page.locator('.bs-row').filter({ hasText: '本期利润' })).toBeVisible();
+    });
   });
 
   // ========== 利润表 ==========

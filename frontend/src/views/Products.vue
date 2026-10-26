@@ -84,6 +84,7 @@
           <div class="p-group-body">
             <div class="p-field"><span class="p-label" style="min-width:80px;">进价</span><el-input-number v-model="form.purchase_price" :min="0" :precision="2" style="width:100%" controls-position="right" /></div>
             <div class="p-field"><span class="p-label" style="min-width:80px;">售价</span><el-input-number v-model="form.sale_price" :min="0" :precision="2" style="width:100%" controls-position="right" /></div>
+            <div class="p-field"><span class="p-label" style="min-width:80px;">库存管理</span><el-switch v-model="form.track_inventory" active-text="管理库存" inactive-text="不管理库存（服务）" /></div>
             <div class="p-field"><span class="p-label" style="min-width:80px;">预警库存</span><el-input-number v-model="form.min_stock" :min="0" style="width:100%" controls-position="right" /></div>
             <div class="p-field"><span class="p-label" style="min-width:80px;">描述</span><el-input v-model="form.description" type="textarea" :rows="2" /></div>
           </div>
@@ -133,7 +134,7 @@ const dialogVisible = ref(false)
 const editingId = ref(null)
 const selectedRows = ref([])
 const formRef = ref(null)
-const form = ref({ name: '', sku: '', category: '', unit: '个', purchase_price: 0, sale_price: 0, min_stock: 0, description: '' })
+const form = ref({ name: '', sku: '', category: '', unit: '个', purchase_price: 0, sale_price: 0, min_stock: 0, track_inventory: true, description: '' })
 const formRules = {
   name: [{ required: true, message: '请输入商品名称', trigger: 'blur' }],
   sku: [{ required: true, message: '请输入商品编码', trigger: 'blur' }]
@@ -147,10 +148,11 @@ const showDialog = (row) => {
       purchase_price: Number(row.purchase_price) || 0,
       sale_price: Number(row.sale_price) || 0,
       min_stock: Number(row.min_stock) || 0,
+      track_inventory: row.track_inventory !== false,
     }
   } else {
     editingId.value = null
-    form.value = { name: '', sku: '', category: '', unit: '个', purchase_price: 0, sale_price: 0, min_stock: 0, description: '' }
+    form.value = { name: '', sku: '', category: '', unit: '个', purchase_price: 0, sale_price: 0, min_stock: 0, track_inventory: true, description: '' }
   }
   dialogVisible.value = true
 }

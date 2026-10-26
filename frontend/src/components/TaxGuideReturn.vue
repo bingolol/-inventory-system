@@ -13,7 +13,11 @@ const route = useRoute()
 const period = computed(() => route.query.guidePeriod)
 const topic = computed(() => route.query.guideTopic)
 const title = computed(() => taxGuides.find(item => item.id === topic.value)?.title)
-const visible = computed(() => validGuidePeriod(period.value) && guideTopics.includes(topic.value) && !(route.path === '/period-end-tax' && route.query.tab === 'guide'))
+const visible = computed(() => {
+  const periodEndTab = route.query.tab || 'tax'
+  return validGuidePeriod(period.value) && guideTopics.includes(topic.value)
+    && !(route.path === '/period-end-tax' && periodEndTab !== 'tax')
+})
 </script>
 <style scoped>
 .tax-guide-return { display: flex; flex-wrap: wrap; gap: 10px 24px; align-items: center; justify-content: space-between; padding: 12px 16px; margin-bottom: 16px; border-left: 3px solid var(--primary); background: var(--primary-lighter); color: var(--text-regular); font-size: 13px; }

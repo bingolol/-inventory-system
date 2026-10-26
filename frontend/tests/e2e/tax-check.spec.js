@@ -3,7 +3,7 @@ import { loadIsolatedRuntime } from '../support/isolated-runtime.js'
 
 const runtime = loadIsolatedRuntime()
 
-test('税务核对区分未知和0，逐项显示真实差异、口径和期间', async ({ page }) => {
+test('税务核对预填账面值，清空字段按未知处理并显示真实差异、口径和期间', async ({ page }) => {
   await page.goto('/period-end-tax')
   const token = await page.evaluate(() => localStorage.getItem('auth_access_token'))
   const created = await page.request.post(`${runtime.backend_url}/api/accounts`, {
@@ -17,11 +17,13 @@ test('税务核对区分未知和0，逐项显示真实差异、口径和期间'
   await page.getByRole('option', { name: '税务核对专用测试公司', exact: true }).click()
   await page.getByRole('button', { name: '税务核对', exact: true }).click()
   const dialog = page.getByRole('dialog', { name: '税务核对', exact: true })
-  await expect(dialog.getByLabel('销售额', { exact: true })).toHaveValue('')
+  await expect(dialog).toContainText('打开时会按系统账面值预填为建议')
+  await expect(dialog.getByLabel('销售额', { exact: true })).toHaveValue('0.00')
   await dialog.getByLabel('期间', { exact: true }).fill('2026-09')
   await dialog.getByLabel('期间', { exact: true }).press('Tab')
   await dialog.getByLabel('销售额', { exact: true }).fill('0')
   await dialog.getByLabel('销项税额', { exact: true }).fill('12.34')
+  await dialog.getByLabel('进项税额', { exact: true }).clear()
   await dialog.getByLabel('附加税计税依据', { exact: true }).fill('0')
   const responsePromise = page.waitForResponse(r => r.url().includes('/api/tax/check?'))
   await dialog.getByRole('button', { name: '核对', exact: true }).click()
@@ -59,6 +61,7 @@ test('税务核对区分未知和0，逐项显示真实差异、口径和期间'
   await dialog.getByLabel('所得税费用', { exact: true }).fill('不是金额')
   await dialog.getByRole('button', { name: '核对', exact: true }).click()
   await expect(dialog.getByRole('alert')).toContainText('核对失败')
+  await expect(dialog.getByRole('alert')).toContainText('所得税费用')
   await expect(dialog.getByTestId('tax-check-results')).toHaveCount(0)
   await page.setViewportSize({ width: 390, height: 844 })
   await expect(dialog.getByRole('button', { name: '关闭', exact: true })).toBeVisible()
@@ -94,11 +97,11 @@ test('核对过程中修改输入或切换账本，旧结果不会恢复', async
   await dialog.getByRole('button', { name: '关闭', exact: true }).click()
   await page.locator('.side-acct .el-select').click()
   await page.getByRole('option', { name: '隔离测试个人', exact: true }).click()
-  await expect(page.getByRole('heading', { name: '个人流水', exact: true })).toBeVisible()
+  await expect(page.getByRole('heading', { name: '流水账', exact: true })).toBeVisible()
   await page.locator('.side-acct .el-select').click()
   await page.getByRole('option', { name: '隔离测试公司', exact: true }).click()
   await page.goto('/period-end-tax')
   await page.getByRole('button', { name: '税务核对', exact: true }).click()
-  await expect(dialog.getByLabel('销售额', { exact: true })).toHaveValue('')
+  await expect(dialog.getByLabel('销售额', { exact: true })).not.toHaveValue('11')
   await expect(dialog.getByTestId('tax-check-results')).toHaveCount(0)
 })

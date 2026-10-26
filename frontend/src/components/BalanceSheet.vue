@@ -45,6 +45,7 @@
             <div class="bs-row bs-main" style="margin-top:8px;"><span>所有者权益：</span><span></span></div>
             <div class="bs-row"><span>实收资本</span><span class="bs-val">{{ formatMoney(d.paid_in_capital) }}</span></div>
             <div class="bs-row"><span>未分配利润</span><span class="bs-val">{{ formatMoney(d.retained_earnings) }}</span></div>
+            <div class="bs-row"><span>本期利润</span><span class="bs-val">{{ formatMoney(d.period_profit) }}</span></div>
             <div class="bs-row bs-total"><span>所有者权益合计</span><span>{{ formatMoney(d.total_equity) }}</span></div>
             <div class="bs-row bs-grand-total"><span>负债和所有者权益总计</span><span>{{ formatMoney(d.total_liabilities_and_equity) }}</span></div>
           </div>
