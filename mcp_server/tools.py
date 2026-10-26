@@ -15,7 +15,7 @@
   费用 (1):    create_expense
   银行 (1):    create_bank_entry
   固定资产 (2): create_fixed_asset, batch_depreciate
-  税务申报 (2): declare_vat, declare_surcharge
+  税务申报 (3): declare_vat, declare_surcharge, declare_income_tax
   月结 (1):    month_end_close
   报表 (2):    get_balance_sheet, get_income_statement
 """
@@ -388,6 +388,89 @@ def check_tax(arguments: dict) -> dict:
     return tool_dispatcher.run_readonly(lambda db, account_id:
         TaxCheckResponse.model_validate(TaxCheckEngine(db, account_id).execute(params.period,
             params.model_dump(exclude={'period'}, exclude_none=True))).model_dump(mode='json'))
+
+
+# ══════════════════════════════════════════════════════════════
+# #38 报表解释与警告契约
+# ══════════════════════════════════════════════════════════════
+def _contract_model(schema, arguments: dict):
+    from .account_context import require_account_id
+    current = require_account_id()
+    raw = dict(arguments)
+    explicit = raw.pop('account_id', None)
+    if explicit is not None:
+        try:
+            explicit_id = int(explicit)
+        except (TypeError, ValueError):
+            raise BusinessError(code=ErrorCode.REPORT_CONTRACT_INVALID,
+                                data={'details': 'account_id 必须为整数'})
+        if explicit_id != int(current):
+            raise BusinessError(code=ErrorCode.ACCOUNT_MISMATCH,
+                                data={'details': '显式 account_id 与当前选中账本不一致'})
+    return schema.model_validate(raw)
+
+
+def get_number_trace(arguments: dict) -> dict:
+    """只读数字下钻：金额取报表快照，组成项和来源回查总账。"""
+    from schemas.report_contract import NumberTraceInput
+    from services.report_trace import ReportTraceService
+    data = _contract_model(NumberTraceInput, arguments)
+    kwargs = data.model_dump(exclude_none=True)
+    anchor = kwargs.pop('anchor_key', None)
+    return tool_dispatcher.run_readonly(
+        lambda db, aid: ReportTraceService.trace(db, aid, anchor=anchor, **kwargs))
+
+
+def list_report_warnings(arguments: dict) -> dict:
+    """只读列出当前账本报表警告，不跨账本。"""
+    from schemas.report_contract import ReportWarningQuery
+    from services.report_contract import list_warnings
+    data = _contract_model(ReportWarningQuery, arguments)
+    return {'items': tool_dispatcher.run_readonly(lambda db, aid: list_warnings(
+        db, aid, version_id=data.version_id, anchor=data.anchor_key))}
+
+
+def get_report_fill_list(arguments: dict) -> dict:
+    """只读照填清单：逐格建议值、来源、旧值→新值和理由，不改账。"""
+    from schemas.report_contract import ReportFillQuery
+    from services.report_fill import build_fill_list
+    data = _contract_model(ReportFillQuery, arguments)
+    kwargs = data.model_dump(exclude_none=True)
+    anchor = kwargs.pop('anchor_key', None)
+    return tool_dispatcher.run_readonly(
+        lambda db, aid: build_fill_list(db, aid, anchor=anchor, **kwargs))
+
+
+def decide_report_warning(arguments: dict) -> dict:
+    """写入警告决定：只追加 TodoDecision，不自动改账或改本期数。"""
+    from schemas.report_contract import ReportWarningDecisionInput
+    from commands.report_contract_commands import DecideReportWarning
+    data = _contract_model(ReportWarningDecisionInput, arguments)
+    return tool_dispatcher.execute_command(DecideReportWarning, data=data)
+
+
+def save_report_baseline(arguments: dict) -> dict:
+    """保存历史基准决定；新修订必须用 supersedes_id，不覆盖旧决定。"""
+    from schemas.report_contract import ReportBaselineCreate
+    from commands.report_contract_commands import CreateReportBaseline
+    data = _contract_model(ReportBaselineCreate, arguments)
+    return tool_dispatcher.execute_command(CreateReportBaseline, data=data)
+
+
+def save_explanation_draft(arguments: dict) -> dict:
+    """保存说明草稿，只能挂警告或基准；不自动确认。"""
+    from schemas.report_contract import ReportExplanationCreate
+    from commands.report_contract_commands import CreateReportExplanation
+    data = _contract_model(ReportExplanationCreate, arguments)
+    return tool_dispatcher.execute_command(CreateReportExplanation, data=data)
+
+
+def confirm_explanation_draft(arguments: dict) -> dict:
+    """确认说明草稿；确认后不可改，只能新增修订。"""
+    from schemas.report_contract import ReportExplanationConfirm
+    from commands.report_contract_commands import ConfirmReportExplanation
+    data = _contract_model(ReportExplanationConfirm, arguments)
+    return tool_dispatcher.execute_command(ConfirmReportExplanation, data=data)
 
 
 def get_connection_context(arguments: dict) -> dict:
@@ -914,8 +997,9 @@ def create_payment(arguments: dict) -> dict:
     """付款给供应商 / 发工资 / 缴税 (银行流出)。
 
     对应 commands.cash_commands.CreatePayment。
-    会计影响: 借:2202 应付账款(采购/费用) / 2211 应付职工薪酬(工资) / 2221 应交税费(缴税)
+    会计影响: 借:2202 应付账款(采购/费用) / 2211 应付职工薪酬(工资) / 应交税费明细(缴税)
               贷:1002 银行存款。
+    缴税必须传 tax_type + tax_period, 借方科目和金额由申报快照派生。
     发工资时 withholding_tax_amount 为代扣个税, 实发=amount, 应发=amount+withholding_tax_amount。
 
     参数:
@@ -924,6 +1008,8 @@ def create_payment(arguments: dict) -> dict:
         related_entity_id: int  关联实体 ID
         amount: float  付款金额 (实发, >0)
         payment_date: str  付款日期 (YYYY-MM-DD)
+        tax_type: str  缴款税种 vat/surcharge/income_tax (仅 tax)
+        tax_period: str  缴款属期, 必须与申报快照一致 (仅 tax)
         bank_account_id: int  银行账户 ID (可选, 默认取首个)
         withholding_tax_amount: float  代扣个税 (仅 salary, 默认 0)
         description: str  描述
@@ -937,17 +1023,31 @@ def create_payment(arguments: dict) -> dict:
     related_entity_id = arguments.get("related_entity_id")
     amount = arguments.get("amount")
     payment_date_str = arguments.get("payment_date")
+    tax_type = arguments.get("tax_type")
+    tax_period = arguments.get("tax_period")
 
     if not payment_type or payment_type not in ("expense", "purchase", "salary", "tax"):
         raise BusinessError(code=None, message="payment_type 必填且必须是 expense/purchase/salary/tax")
-    if not related_entity_type:
-        raise BusinessError(code=None, message="related_entity_type 必填 (expense/purchase_order/tax_payable)")
-    if not related_entity_id:
-        raise BusinessError(code=None, message="related_entity_id 必填")
+    if payment_type == "tax":
+        # 缴税由税种+属期定位申报快照，不依赖具体应付单据
+        related_entity_type = related_entity_type or "tax_payable"
+        related_entity_id = related_entity_id or 0
+    else:
+        if not related_entity_type:
+            raise BusinessError(code=None, message="related_entity_type 必填 (expense/purchase_order/tax_payable)")
+        if not related_entity_id:
+            raise BusinessError(code=None, message="related_entity_id 必填")
     if amount is None or amount <= 0:
         raise BusinessError(code=None, message="amount 必填且必须 > 0")
     if not payment_date_str:
         raise BusinessError(code=None, message="payment_date 必填 (YYYY-MM-DD)")
+    if payment_type == "tax" and (not tax_type or not tax_period):
+        raise BusinessError(
+            code=None,
+            message="缴税必须传 tax_type (vat/surcharge/income_tax) 和 tax_period (与申报快照一致)。",
+        )
+    if payment_type != "tax" and (tax_type or tax_period):
+        raise BusinessError(code=None, message="tax_type/tax_period 只在 payment_type=tax 时填写")
 
     payment_date = _to_datetime(payment_date_str)
     dry_run = bool(arguments.get("dry_run", False))
@@ -970,10 +1070,13 @@ def create_payment(arguments: dict) -> dict:
             data={"warnings": date_warnings, "user_message": "这个月份已经月结了, 不能直接补录。"},
         )
 
-    # 会计科目映射 (借方)
-    debit_code_map = {"expense": "2202", "purchase": "2202", "salary": "2211", "tax": "2221"}
+    # 会计科目映射 (借方)；缴税由申报快照派生，不能用父科目 2221
+    debit_code_map = {"expense": "2202", "purchase": "2202", "salary": "2211"}
     debit_code = debit_code_map.get(payment_type, "2202")
-    hint = f"付款: 借:{debit_code} 贷:1002 银行存款。"
+    if payment_type == "tax":
+        hint = f"缴税: 借:按 {tax_period} {tax_type} 申报快照派生应交税费明细 贷:1002 银行存款。"
+    else:
+        hint = f"付款: 借:{debit_code} 贷:1002 银行存款。"
     if payment_type == "salary" and withholding > 0:
         hint += f" 代扣个税 {float(withholding)} (应发={float(amt)+float(withholding)}, 实发={float(amt)})。"
 
@@ -986,6 +1089,8 @@ def create_payment(arguments: dict) -> dict:
                 "related_entity_type": related_entity_type,
                 "related_entity_id": related_entity_id,
                 "payment_date": payment_date_str,
+                "tax_type": tax_type,
+                "tax_period": tax_period,
                 "bank_account_id": arguments.get("bank_account_id"),
                 "withholding_tax_amount": float(withholding),
                 "warnings": date_warnings,
@@ -1001,6 +1106,8 @@ def create_payment(arguments: dict) -> dict:
         withholding_tax_amount=withholding,
         payment_method="company",
         payment_date=payment_date,
+        tax_type=tax_type,
+        tax_period=tax_period,
         bank_account_id=arguments.get("bank_account_id"),
         description=arguments.get("description", ""),
     )
@@ -1636,6 +1743,101 @@ def declare_surcharge(arguments: dict) -> dict:
             "金额来自用户根据增值税报表实际申报得出后录入, 不是系统派生, 系统不做自动计算。"
             "系统职责: 过账凭证 + 级联重算所得税与期间损益结转 + 报表动态反映。"
         ),
+    }
+
+
+# ══════════════════════════════════════════════════════════════
+# 15b. 企业所得税预缴申报: declare_income_tax
+# ══════════════════════════════════════════════════════════════
+def declare_income_tax(arguments: dict) -> dict:
+    """提交企业所得税预缴申报（A200000 外部申报事实）。
+
+    只记录外部申报事实，不生成凭证；所得税计提仍由月结 tax_income 完成。
+    A200000 第30行 = 本年累计已预缴所得税额；第32行 = 本期应补（退）所得税额。
+    """
+    from commands.tax_declaration_commands import DeclareIncomeTax
+
+    period = arguments.get("period")
+    if not period or "-Q" not in period:
+        raise BusinessError(code=None, message="period 必填且必须为 YYYY-Qn（如 2026-Q3）")
+    year_s, quarter_s = period.split("-Q", 1)
+    if len(year_s) != 4 or not year_s.isdigit() or quarter_s not in ("1", "2", "3", "4"):
+        raise BusinessError(code=None, message="period 必须为 YYYY-Qn 且季度取 1-4（如 2026-Q3）")
+    dry_run = bool(arguments.get("dry_run", False))
+    force = bool(arguments.get("force", False))
+
+    declared_prepaid = arguments.get("declared_prepaid_cumulative")
+    tax_supplement = arguments.get("tax_supplement")
+    actual_tax_payable = arguments.get("actual_tax_payable")
+    reduction_amount = arguments.get("reduction_amount")
+    special_prepaid = arguments.get("special_business_prepaid", 0)
+
+    def _read_estimate(db, aid):
+        from crud.finance import generate_income_tax_prepayment
+        year, q = int(period[:4]), int(period.split("-Q")[1])
+        est = generate_income_tax_prepayment(db, aid, year, q)
+        return {key: float(est[key]) for key in (
+            "operating_revenue", "operating_cost", "actual_profit", "tax_rate",
+            "tax_payable", "actual_tax_payable", "prepaid_tax", "tax_supplement",
+        )}
+
+    estimate = tool_dispatcher.run_readonly(_read_estimate)
+
+    def _read_existing(db, aid):
+        from models_finance import IncomeTaxDeclaration
+        row = db.query(IncomeTaxDeclaration).filter(
+            IncomeTaxDeclaration.account_id == aid,
+            IncomeTaxDeclaration.period == period,
+        ).first()
+        if not row:
+            return None
+        return {"id": row.id, "tax_supplement_l1": float(row.tax_supplement_l1 or 0)}
+
+    existing = tool_dispatcher.run_readonly(_read_existing)
+    if existing and not force and not dry_run:
+        raise BusinessError(
+            code=None,
+            message=f"period={period} 已存在企业所得税申报 (id={existing['id']})。"
+                    "如需覆盖请传 force=True。",
+            data={"existing_declaration": existing},
+        )
+
+    if dry_run:
+        return _make_dry_run_result(
+            operation="declare_income_tax",
+            extra={
+                "period": period,
+                "system_estimate": estimate,
+                "existing_declaration": existing,
+                "warnings": ([f"{period} 已存在所得税申报，正式提交需 force=True。"]
+                             if existing else []),
+            },
+            accounting_hint=(
+                "企业所得税申报只记录外部申报事实（第30行已预缴、第32行应补退），"
+                "不生成凭证；账面计提由月结生成。"
+            ),
+        )
+
+    result = tool_dispatcher.execute_command(
+        DeclareIncomeTax,
+        period=period,
+        force=force,
+        declared_prepaid_cumulative=(None if declared_prepaid is None else Decimal(str(declared_prepaid))),
+        tax_supplement=(None if tax_supplement is None else Decimal(str(tax_supplement))),
+        actual_tax_payable=(None if actual_tax_payable is None else Decimal(str(actual_tax_payable))),
+        reduction_amount=(None if reduction_amount is None else Decimal(str(reduction_amount))),
+        special_business_prepaid=Decimal(str(special_prepaid or 0)),
+        form_version=arguments.get("form_version", ""),
+        source_evidence=arguments.get("source_evidence", ""),
+        notes=arguments.get("notes", ""),
+    )
+    return {
+        "ok": True,
+        "operation": "declare_income_tax",
+        "period": period,
+        "result": _safe_serialize(result),
+        "system_estimate": estimate,
+        "accounting_hint": "所得税申报只记录外部事实；计提凭证由月结生成，缴款时按 tax_type=income_tax 关联本快照。",
     }
 
 
@@ -3117,7 +3319,7 @@ TOOL_TEMPLATES = [
                     "type": "string",
                     "description": "关联实体类型: expense / purchase_order / tax_payable",
                 },
-                "related_entity_id": {"type": "integer", "description": "关联实体 ID"},
+                "related_entity_id": {"type": "integer", "description": "关联实体 ID；缴税可填 0"},
                 "amount": {"type": "number", "description": "付款金额 (实发, >0)"},
                 "payment_date": {"type": "string", "description": "YYYY-MM-DD"},
                 "bank_account_id": {"type": "integer", "description": "银行账户 ID (从 list_bank_accounts 查)"},
@@ -3125,6 +3327,15 @@ TOOL_TEMPLATES = [
                     "type": "number",
                     "default": 0,
                     "description": "代扣个税 (仅 payment_type=salary 可用, 实发=amount, 应发=amount+withholding_tax_amount)",
+                },
+                "tax_type": {
+                    "type": "string",
+                    "enum": ["vat", "surcharge", "income_tax", "iit"],
+                    "description": "缴款税种 (仅 payment_type=tax 必填); iit 本阶段未实现",
+                },
+                "tax_period": {
+                    "type": "string",
+                    "description": "缴款属期 (仅 payment_type=tax 必填), 必须与申报快照 period 完全一致",
                 },
                 "description": {"type": "string"},
                 "dry_run": {"type": "boolean", "default": False},
@@ -3299,6 +3510,34 @@ TOOL_TEMPLATES = [
                 "local_education_surcharge_l1": {"type": "number", "description": "地方教育附加金额"},
                 "notes": {"type": "string"},
                 "dry_run": {"type": "boolean", "default": False, "description": "True 返回 suggested_amounts 供用户参考"},
+            },
+            "required": ["period"],
+        },
+    },
+    {
+        "name": "declare_income_tax",
+        "description": (
+            "用户说「申报企业所得税」「所得税预缴」「A200000」时用本 tool。"
+            "只记录外部申报事实, 不生成计提凭证; 计提仍由月结完成。"
+            "第30行 declared_prepaid_cumulative = 本年累计已预缴所得税额; "
+            "第32行 tax_supplement = 本期应补（退）所得税额。"
+            "两项不填时系统按利润表与政策测算; 填了则校验 A200000 公式。"
+            "重复申报拒绝, force=True 覆盖。支持 dry_run 返回系统测算参考。"
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "period": {"type": "string", "description": "YYYY-Qn（如 2026-Q3）"},
+                "declared_prepaid_cumulative": {"type": "number", "description": "A200000 第30行：本年累计已预缴所得税额"},
+                "tax_supplement": {"type": "number", "description": "A200000 第32行：本期应补（退）所得税额"},
+                "actual_tax_payable": {"type": "number", "description": "实际应纳所得税额; 不填用系统测算值"},
+                "reduction_amount": {"type": "number", "description": "减免所得税额; 不填用系统测算值"},
+                "special_business_prepaid": {"type": "number", "default": 0, "description": "特定业务预缴（征）所得税额"},
+                "form_version": {"type": "string", "description": "申报表版本/表单编号"},
+                "source_evidence": {"type": "string", "description": "申报表/回执等来源证据"},
+                "notes": {"type": "string"},
+                "force": {"type": "boolean", "default": False, "description": "覆盖已存在的申报快照"},
+                "dry_run": {"type": "boolean", "default": False},
             },
             "required": ["period"],
         },
@@ -3676,6 +3915,11 @@ from schemas.financial_report import FinancialReportSelection
 from schemas.report_version import ReportVersionCreate, ReportVersionRef
 from schemas.business_todo import TodoQuery, TodoDecisionInput
 from schemas.report_evidence import AttachReportEvidenceInput, ReviewReportEvidence, DeclareReportSubmission, EvidenceFileInput, ExportReportVersionInput
+from schemas.report_contract import (
+    NumberTraceInput, ReportWarningQuery, ReportWarningDecisionInput,
+    ReportBaselineCreate, ReportExplanationCreate, ReportExplanationConfirm,
+    ReportFillQuery,
+)
 TOOL_TEMPLATES += [
     {'name': 'get_business_todos', 'description': '按明确核对日期查询当前账本实际业务待办。显示缺失、执行失败、暂缓及期限依据；失败不是无待办。不能把本地未登记说成外部未办理。', 'inputSchema': TodoQuery.model_json_schema()},
     {'name': 'save_todo_decision', 'description': '仅保存用户明确决定的暂缓、恢复或已核对原始凭证期限。携带读取到的事实指纹与决定版本；不自动改余额、不标记业务已完成、不猜期限。', 'inputSchema': TodoDecisionInput.model_json_schema()},
@@ -3700,6 +3944,20 @@ TOOL_TEMPLATES += [
      'inputSchema': _business_tool_schema()},
     {'name': 'execute_intake_business', 'description': '仅在用户明确确认当前预演后执行入账，必须使用该预演标识。检查status为executed及真实业务/凭证编号后才可报告成功。failed表示失败，不能重试旧标识或谎报完成。',
      'inputSchema': _business_tool_schema(ExecuteBusinessInput)},
+    {'name': 'get_number_trace', 'description': '只读数字下钻：返回报表行金额、组成项、凭证来源、规则、未知项、警告、说明草稿及历史基准差异。金额只取报表快照；组成项与来源回查总账，不自动改账。规则未建时显示规则待补充。',
+     'inputSchema': NumberTraceInput.model_json_schema()},
+    {'name': 'list_report_warnings', 'description': '只读列出当前账本报表警告；可按版本或未保存报表锚点过滤。不跨账本，不把警告当作已处理。',
+     'inputSchema': ReportWarningQuery.model_json_schema()},
+    {'name': 'get_report_fill_list', 'description': '只读照填清单：按版本或未保存报表锚点返回逐格建议值、来源、旧值→新值、理由、关联警告和对照版本。待确认不当作0；不写账、不自动填报。',
+     'inputSchema': ReportFillQuery.model_json_schema()},
+    {'name': 'decide_report_warning', 'description': '写入警告处理决定（must_fix/verify/explainable/resolve/waive），走统一 TodoDecision，携带期望版本和警告指纹；不自动改本期数、不自动提交税务。',
+     'inputSchema': ReportWarningDecisionInput.model_json_schema()},
+    {'name': 'save_report_baseline', 'description': '保存历史报表基准决定；baseline_version_id必须是当前账本已保存版本。修订用supersedes_id追加，不覆盖旧决定，不为消除差异改账。',
+     'inputSchema': ReportBaselineCreate.model_json_schema()},
+    {'name': 'save_explanation_draft', 'description': '保存说明草稿，必须挂一条警告或基准决定；草稿不等于已确认，不自动改报表或税务申报。',
+     'inputSchema': ReportExplanationCreate.model_json_schema()},
+    {'name': 'confirm_explanation_draft', 'description': '确认说明草稿；确认后不可修改，只能新增修订。确认不改变账务数字或外部申报状态。',
+     'inputSchema': ReportExplanationConfirm.model_json_schema()},
 ]
 
 # Tool 名 → 实现函数映射
@@ -3715,6 +3973,13 @@ TOOL_HANDLERS = {
     'save_todo_decision': save_todo_decision,
     'get_financial_report': get_financial_report,
     'check_tax': check_tax,
+    'get_number_trace': get_number_trace,
+    'list_report_warnings': list_report_warnings,
+    'get_report_fill_list': get_report_fill_list,
+    'decide_report_warning': decide_report_warning,
+    'save_report_baseline': save_report_baseline,
+    'save_explanation_draft': save_explanation_draft,
+    'confirm_explanation_draft': confirm_explanation_draft,
     'get_intake_business': get_intake_business,
     'save_intake_business_facts': save_intake_business_facts,
     'preview_intake_business': preview_intake_business,
@@ -3738,6 +4003,7 @@ TOOL_HANDLERS = {
     "batch_depreciate": batch_depreciate,
     "declare_vat": declare_vat,
     "declare_surcharge": declare_surcharge,
+    "declare_income_tax": declare_income_tax,
     "month_end_close": month_end_close,
     "get_balance_sheet": get_balance_sheet,
     "get_income_statement": get_income_statement,

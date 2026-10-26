@@ -92,7 +92,7 @@ def _system_overview(ctx: dict, arguments: dict) -> dict:
 - 录销售 → create_sale_order_with_invoice(customer_name, sale_date, issue_date, invoice_no, amount_with_tax, tax_amount, items)
 - 录采购 → create_purchase_order_with_invoice(supplier_name, purchase_date, issue_date, invoice_no, amount_with_tax, tax_amount, items, [payment_method])
 - 录收款 → create_receipt(receipt_type, amount, receipt_date, related_entity_type, related_entity_id, [bank_account_id])
-- 录付款 → create_payment(payment_type, amount, payment_date, related_entity_type, related_entity_id, [bank_account_id, withholding_tax_amount])
+- 录付款 → create_payment(payment_type, amount, payment_date, related_entity_type, related_entity_id, [bank_account_id, withholding_tax_amount, tax_type, tax_period])
 - 录费用 → create_expense(category, amount, expense_date, [payment_method, functional_category, description])
 - 录银行手续费/利息 → create_bank_entry(entry_type, amount, transaction_date, [description, bank_account_id])
 - 录固定资产 → create_fixed_asset(name, cost, purchase_date, [salvage_rate, useful_life, category])
@@ -100,6 +100,8 @@ def _system_overview(ctx: dict, arguments: dict) -> dict:
 - 月结 → month_end_close(period, [taxpayer_type, require_confirm])
 - 增值税申报 → declare_vat(period, [taxpayer_type])
 - 附加税申报 → declare_surcharge(period, urban_construction_tax_l1, education_surcharge_l1, local_education_surcharge_l1)
+- 企业所得税申报 → declare_income_tax(period, [declared_prepaid_cumulative, tax_supplement, actual_tax_payable, force])
+- 缴税 → create_payment(payment_type=tax, tax_type, tax_period, amount=申报快照应缴额)
 - 红冲发票 → reverse_invoice(invoice_id, red_invoice_id, [reason])
 - 红冲单据 → reverse_expense/reverse_receipt/reverse_payment(receipt_id/expense_id/payment_id)
 - 查数据 → 所有 list_*/get_* 开头
@@ -121,6 +123,9 @@ def _system_overview(ctx: dict, arguments: dict) -> dict:
 - get_sale_order / get_purchase_order: 查订单详情 (含明细+发票+收付款)
 - list_journal_entries: 查会计凭证
 - get_balance_sheet / get_income_statement: 查报表 (默认带 trace 追溯链)
+- get_number_trace: 报表数字下钻 (金额取快照, 组成项/来源回查总账)
+- get_report_fill_list: 照填清单 (逐格建议值/来源/旧值→新值/理由, 待确认不当作0)
+- list_report_warnings: 查当前账本报表警告 (按版本或未保存报表锚点)
 
 ### 写操作 - 录业务 (会生成凭证, 不可逆)
 - create_sale_order_with_invoice: 销售单+销项发票 (先登记收件草稿, 确认后入账; 借:应收账款 贷:收入+销项税)
@@ -138,6 +143,11 @@ def _system_overview(ctx: dict, arguments: dict) -> dict:
 
 ### 写操作 - 月结 (危险, 不可逆, 需用户确认)
 - month_end_close: 5 步月结 (折旧→算税→结转损益→年结→税务核对)
+
+### 写操作 - 报表解释与警告 (不自动改账/不自动提交税务)
+- decide_report_warning: 记录警告处理决定 (走统一 TodoDecision)
+- save_report_baseline: 保存历史基准决定 (修订用 supersedes_id, 不覆盖旧决定)
+- save_explanation_draft / confirm_explanation_draft: 说明草稿与确认 (确认后只能新增修订)
 
 ### 写操作 - 红冲 (危险, 不可逆)
 - reverse_invoice / reverse_expense / reverse_receipt / reverse_payment
