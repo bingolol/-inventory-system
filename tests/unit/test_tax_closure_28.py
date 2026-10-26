@@ -1,0 +1,441 @@
+"""Issue #28 报税与财务闭环 — 失败测试先行
+
+覆盖：
+1. 所得税申报快照：生成、重复拒绝、force 覆盖、第32行口径校验
+2. 缴款归属：强制关联申报快照、按税种派生借方、附加税三行、金额必须相等
+3. 核对闭环：自动装载申报值，no_data / mismatch / ok
+4. 追加范围：移除 222104、费用映射 6403/6801
+"""
+from datetime import date, datetime
+from decimal import Decimal
+
+import pytest
+from sqlalchemy import func as sqlfunc
+
+import models
+import models_finance
+from commands.base import dispatch
+from commands.cash_commands import CreateExpense, CreatePayment
+from commands.tax_declaration_commands import DeclareIncomeTax
+from crud.finance import generate_balance_sheet, generate_income_tax_prepayment
+from engine_tax_check import TaxCheckEngine
+from errors import BusinessError
+from finance_integration import CHART_OF_ACCOUNTS, EXPENSE_ACCOUNT_CODE_MAP, post_journal
+from models_finance import (
+    AccountMove, AccountMoveLine, Ledger, LedgerAccount, LedgerAccountBalance,
+    SurchargeDeclaration, VATDeclaration,
+)
+from schemas.expense import ExpenseCreate
+from schemas.payment import PaymentCreate
+from tests.factories import ensure_default_account
+from utils import _d, Q2
+from utils.period import period_hash
+
+
+def _account_id(db, ledger):
+    return db.query(models.Account).filter_by(code=ledger.code).one().id
+
+
+@pytest.fixture
+def ledger(db):
+    ensure_default_account(db, account_id=1)
+    ledger = db.query(Ledger).filter(Ledger.code == "test").one()
+    # 缴款测试需要期初现金，否则 1001/1002 余额不足无法过账
+    cash_account = _la(db, "1001")
+    cash_balance = db.query(LedgerAccountBalance).filter(
+        LedgerAccountBalance.ledger_account_id == cash_account.id,
+    ).one()
+    cash_balance.balance_l4 = Decimal("100000")
+    cash_balance.debit_total_l4 = Decimal("100000")
+    db.flush()
+    return ledger
+
+
+def _la(db, code):
+    return db.query(LedgerAccount).join(Ledger, LedgerAccount.ledger_id == Ledger.id).filter(
+        Ledger.code == "test", LedgerAccount.code == code,
+    ).one()
+
+
+def _manual_move(db, lines, move_date=date(2026, 9, 30), name="测试凭证"):
+    ledger = db.query(Ledger).filter(Ledger.code == "test").one()
+    move = AccountMove(ledger_id=ledger.id, name=name, move_type="manual",
+                       date_l1=move_date, state="posted")
+    db.add(move)
+    db.flush()
+    for code, debit, credit in lines:
+        db.add(AccountMoveLine(move_id=move.id, ledger_account_id=_la(db, code).id,
+                               debit_l2=debit, credit_l2=credit))
+    db.flush()
+    return move
+
+
+def _vat_declaration(db, period="2026-Q3", payable=Decimal("100"), taxpayer="small_scale"):
+    decl = VATDeclaration(
+        account_id=1, period=period, taxpayer_type=taxpayer,
+        total_revenue_l1=Decimal("0"), output_tax_l1=payable,
+        input_tax_l1=Decimal("0"), vat_payable_l1=payable,
+        carry_forward_l1=Decimal("0"),
+        period_start=date(2026, 7, 1), period_end=date(2026, 9, 30),
+    )
+    db.add(decl)
+    db.flush()
+    return decl
+
+
+def _surcharge_declaration(db, period="2026-Q3", urban=Decimal("7"), education=Decimal("3"),
+                           local=Decimal("2")):
+    decl = SurchargeDeclaration(
+        account_id=1, period=period, vat_declaration_id=1,
+        vat_payable_l1=Decimal("100"), urban_construction_tax_l1=urban,
+        education_surcharge_l1=education, local_education_surcharge_l1=local,
+        total_l1=urban + education + local, status="posted",
+    )
+    db.add(decl)
+    db.flush()
+    return decl
+
+
+def _tax_payment(db, amount, tax_type, tax_period):
+    data = PaymentCreate(
+        payment_type="tax", related_entity_type="tax_payable", related_entity_id=0,
+        amount=amount, payment_date=datetime(2026, 10, 10),
+        tax_type=tax_type, tax_period=tax_period,
+    )
+    return dispatch(CreatePayment(account_id=1, operator="test", data=data), db)
+
+
+def _payment_lines(db, payment_id):
+    move = db.query(AccountMove).filter(
+        AccountMove.source_model == "payment", AccountMove.source_id == payment_id,
+    ).one()
+    rows = db.query(AccountMoveLine, LedgerAccount).join(
+        LedgerAccount, AccountMoveLine.ledger_account_id == LedgerAccount.id,
+    ).filter(AccountMoveLine.move_id == move.id).all()
+    return [(la.code, _d(line.debit_l2), _d(line.credit_l2)) for line, la in rows]
+
+
+def _payment(db, payment_id):
+    return db.query(models.Payment).filter(models.Payment.id == payment_id).one()
+
+
+class TestIncomeTaxDeclaration:
+    def test_declaration_matches_income_statement(self, db, ledger):
+        _manual_move(db, [("1122", Decimal("10000"), Decimal("0")),
+                          ("6001", Decimal("0"), Decimal("10000"))], name="收入")
+        _manual_move(db, [("6601", Decimal("2000"), Decimal("0")),
+                          ("2202", Decimal("0"), Decimal("2000"))], name="费用")
+
+        system = generate_income_tax_prepayment(db, 1, 2026, 3)
+        result = dispatch(DeclareIncomeTax(
+            account_id=1, operator="test", period="2026-Q3",
+            declared_prepaid_cumulative=Decimal("0"),
+        ), db)
+
+        decl = result["declaration"]
+        assert decl["period"] == "2026-Q3"
+        assert decl["operating_revenue_l1"] == system["operating_revenue"].quantize(Q2)
+        assert decl["operating_cost_l1"] == system["operating_cost"].quantize(Q2)
+        assert decl["actual_profit_l1"] == system["actual_profit"].quantize(Q2)
+        assert decl["actual_tax_payable_l1"] == system["actual_tax_payable"].quantize(Q2)
+        assert decl["tax_supplement_l1"] == system["actual_tax_payable"].quantize(Q2)
+
+        row = db.query(models_finance.IncomeTaxDeclaration).filter_by(
+            account_id=_account_id(db, ledger), period="2026-Q3",
+        ).one()
+        assert _d(row.actual_tax_payable_l1) == system["actual_tax_payable"].quantize(Q2)
+
+    def test_duplicate_rejected_and_force_replaces(self, db, ledger):
+        first = dispatch(DeclareIncomeTax(
+            account_id=1, operator="test", period="2026-Q3",
+            declared_prepaid_cumulative=Decimal("0"),
+        ), db)
+        with pytest.raises(BusinessError):
+            dispatch(DeclareIncomeTax(
+                account_id=1, operator="test", period="2026-Q3",
+                declared_prepaid_cumulative=Decimal("0"),
+            ), db)
+
+        second = dispatch(DeclareIncomeTax(
+            account_id=1, operator="test", period="2026-Q3", force=True,
+            declared_prepaid_cumulative=Decimal("0"),
+        ), db)
+        count = db.query(models_finance.IncomeTaxDeclaration).filter_by(
+            account_id=_account_id(db, ledger), period="2026-Q3",
+        ).count()
+        assert count == 1
+        row = db.query(models_finance.IncomeTaxDeclaration).filter_by(
+            account_id=_account_id(db, ledger), period="2026-Q3",
+        ).one()
+        assert row.id == second["declaration"]["id"]
+
+    def test_line_32_must_follow_a200000_formula(self, db, ledger):
+        with pytest.raises(BusinessError):
+            dispatch(DeclareIncomeTax(
+                account_id=1, operator="test", period="2026-Q3",
+                declared_prepaid_cumulative=Decimal("0"),
+                tax_supplement=Decimal("999999"),
+            ), db)
+
+    def test_quarter_period_required(self, db, ledger):
+        with pytest.raises(BusinessError):
+            dispatch(DeclareIncomeTax(
+                account_id=1, operator="test", period="2026-09",
+                declared_prepaid_cumulative=Decimal("0"),
+            ), db)
+
+
+class TestTaxPaymentAttribution:
+    def test_tax_payment_requires_declaration_snapshot(self, db, ledger):
+        with pytest.raises(BusinessError) as failure:
+            _tax_payment(db, Decimal("100"), "vat", "2026-Q3")
+        assert "申报" in str(failure.value)
+
+    def test_small_scale_vat_payment_debits_222103(self, db, ledger):
+        _vat_declaration(db, payable=Decimal("100"))
+        result = _tax_payment(db, Decimal("100"), "vat", "2026-Q3")
+        payment = _payment(db, result["entity_id"])
+
+        assert payment.tax_type == "vat"
+        assert payment.tax_period == "2026-Q3"
+        lines = _payment_lines(db, payment.id)
+        assert ("222103", Decimal("100.00"), Decimal("0.00")) in lines
+        assert ("1001", Decimal("0.00"), Decimal("100.00")) in lines
+
+    def test_general_vat_payment_debits_222107_after_transfer_out(self, db, ledger):
+        account = db.query(models.Account).filter(models.Account.code == ledger.code).one()
+        account.taxpayer_type_l3 = "general"
+        ledger.taxpayer_type_l3 = "general"
+        db.flush()
+        _vat_declaration(db, period="2026-09", payable=Decimal("100"), taxpayer="general")
+        post_journal(db, 1, "vat_transfer_out", {
+            "amount": Decimal("100"), "date": "2026-09-30",
+            "source_model": "vat_transfer_out",
+            "source_id": period_hash("2026-09", "vat_xfer"),
+        })
+
+        result = _tax_payment(db, Decimal("100"), "vat", "2026-09")
+        lines = _payment_lines(db, result["entity_id"])
+        assert ("222107", Decimal("100.00"), Decimal("0.00")) in lines
+
+    def test_general_vat_payment_rejected_without_transfer_out(self, db, ledger):
+        account = db.query(models.Account).filter(models.Account.code == ledger.code).one()
+        account.taxpayer_type_l3 = "general"
+        ledger.taxpayer_type_l3 = "general"
+        db.flush()
+        _vat_declaration(db, period="2026-09", payable=Decimal("100"), taxpayer="general")
+        with pytest.raises(BusinessError):
+            _tax_payment(db, Decimal("100"), "vat", "2026-09")
+
+    def test_surcharge_payment_splits_three_debit_lines(self, db, ledger):
+        _surcharge_declaration(db)
+        result = _tax_payment(db, Decimal("12"), "surcharge", "2026-Q3")
+        lines = _payment_lines(db, result["entity_id"])
+        assert ("222110", Decimal("7.00"), Decimal("0.00")) in lines
+        assert ("222111", Decimal("3.00"), Decimal("0.00")) in lines
+        assert ("222112", Decimal("2.00"), Decimal("0.00")) in lines
+
+    def test_income_tax_payment_debits_222105(self, db, ledger):
+        _manual_move(db, [("1122", Decimal("10000"), Decimal("0")),
+                          ("6001", Decimal("0"), Decimal("10000"))], name="收入")
+        declared = dispatch(DeclareIncomeTax(
+            account_id=1, operator="test", period="2026-Q3",
+            declared_prepaid_cumulative=Decimal("0"),
+        ), db)["declaration"]
+        amount = Decimal(str(declared["tax_supplement_l1"]))
+        assert amount > 0
+
+        result = _tax_payment(db, amount, "income_tax", "2026-Q3")
+        lines = _payment_lines(db, result["entity_id"])
+        assert ("222105", amount, Decimal("0.00")) in lines
+
+    def test_payment_amount_must_equal_snapshot(self, db, ledger):
+        _vat_declaration(db, payable=Decimal("100"))
+        with pytest.raises(BusinessError):
+            _tax_payment(db, Decimal("99"), "vat", "2026-Q3")
+
+    def test_duplicate_tax_payment_rejected(self, db, ledger):
+        _vat_declaration(db, payable=Decimal("100"))
+        _tax_payment(db, Decimal("100"), "vat", "2026-Q3")
+        with pytest.raises(BusinessError):
+            _tax_payment(db, Decimal("100"), "vat", "2026-Q3")
+
+    def test_other_account_cannot_use_this_declaration(self, db, ledger):
+        _vat_declaration(db, payable=Decimal("100"))
+        db.add(models.Account(id=2, name="另一个账本", code="other",
+                              type="company", taxpayer_type_l3="small_scale"))
+        db.flush()
+        with pytest.raises(BusinessError) as failure:
+            data = PaymentCreate(
+                payment_type="tax", related_entity_type="tax_payable", related_entity_id=0,
+                amount=Decimal("100"), payment_date=datetime(2026, 10, 10),
+                tax_type="vat", tax_period="2026-Q3",
+            )
+            dispatch(CreatePayment(account_id=2, operator="test", data=data), db)
+        assert "尚未申报" in str(failure.value)
+
+    def test_payment_reversal_copies_tax_attribution(self, db, ledger):
+        from commands.reversal_ops import reverse_single_payment
+        _vat_declaration(db, payable=Decimal("100"))
+        result = _tax_payment(db, Decimal("100"), "vat", "2026-Q3")
+        reversal = reverse_single_payment(db, 1, result["entity_id"])
+        assert reversal.tax_type == "vat"
+        assert reversal.tax_period == "2026-Q3"
+
+
+class TestTaxCheckAutoLoad:
+    def _declare_zero(self, db):
+        _vat_declaration(db, payable=Decimal("0"))
+        _surcharge_declaration(db, urban=Decimal("0"), education=Decimal("0"), local=Decimal("0"))
+        dispatch(DeclareIncomeTax(
+            account_id=1, operator="test", period="2026-Q3",
+            declared_prepaid_cumulative=Decimal("0"),
+        ), db)
+
+    def test_undeclared_is_no_data_not_mismatch(self, db, ledger):
+        result = TaxCheckEngine(db, 1).execute("2026-09")
+        assert result["all_passed"] is False
+        assert result["declared_source"] == "snapshot"
+        assert all(c["status"] == "no_data" for c in result["checks"])
+
+    def test_declared_and_consistent_passes(self, db, ledger):
+        self._declare_zero(db)
+        result = TaxCheckEngine(db, 1).execute("2026-09")
+        assert result["all_passed"] is True, result["checks"]
+        assert all(c["status"] == "ok" for c in result["checks"])
+
+    def test_declared_mismatch_reports_mismatch(self, db, ledger):
+        _vat_declaration(db, payable=Decimal("0"))
+        vat = db.query(VATDeclaration).filter_by(account_id=_account_id(db, ledger), period="2026-Q3").one()
+        vat.total_revenue_l1 = Decimal("100")
+        db.flush()
+        result = TaxCheckEngine(db, 1).execute("2026-09")
+        sales = next(c for c in result["checks"] if c["key"] == "sales")
+        assert sales["status"] == "mismatch"
+
+    def test_three_income_tax_amounts_are_separated(self, db, ledger):
+        self._declare_zero(db)
+        result = TaxCheckEngine(db, 1).execute("2026-09")
+        summary = result["income_tax_summary"]
+        assert summary["system_estimated_tax_payable"] == 0.0
+        assert summary["declared_tax_payable"] == 0.0
+        assert summary["paid_amount"] == 0.0
+
+
+class TestRemove222104AndExpenseMap:
+    def test_222104_not_in_chart(self, ledger):
+        assert "222104" not in [code for code, _, _ in CHART_OF_ACCOUNTS]
+
+    def test_balance_sheet_ignores_legacy_222104(self, db, ledger):
+        la = LedgerAccount(ledger_id=ledger.id, code="222104", name="旧附加税",
+                           account_type="liability", is_leaf=True, is_active=True)
+        db.add(la)
+        db.flush()
+        db.add(LedgerAccountBalance(ledger_account_id=la.id, balance_l4=Decimal("50"),
+                                    debit_total_l4=Decimal("0"), credit_total_l4=Decimal("50")))
+        move = AccountMove(ledger_id=ledger.id, name="历史附加税", move_type="manual",
+                           date_l1=date(2026, 9, 30), state="posted")
+        db.add(move)
+        db.flush()
+        db.add_all([
+            AccountMoveLine(move_id=move.id, ledger_account_id=_la(db, "1001").id,
+                            debit_l2=Decimal("50"), credit_l2=Decimal("0")),
+            AccountMoveLine(move_id=move.id, ledger_account_id=la.id,
+                            debit_l2=Decimal("0"), credit_l2=Decimal("50")),
+        ])
+        db.flush()
+
+        bs = generate_balance_sheet(db, 1, "2026-09-30")
+        assert bs["surcharge_liability"] == 0.00
+
+    def test_expense_map_has_tax_accounts(self, ledger):
+        assert EXPENSE_ACCOUNT_CODE_MAP["税金及附加"] == "6403"
+        assert EXPENSE_ACCOUNT_CODE_MAP["所得税"] == "6801"
+
+    @pytest.mark.parametrize("category,expected", [("税金及附加", "6403"), ("所得税", "6801")])
+    def test_tax_expense_posts_to_special_account(self, db, ledger, category, expected):
+        result = dispatch(CreateExpense(
+            account_id=1, operator="test",
+            expense=ExpenseCreate(
+                category=category, amount=Decimal("10"),
+                expense_date=datetime(2026, 9, 10),
+            ),
+        ), db)
+        move = db.query(AccountMove).filter(
+            AccountMove.source_model == "expense", AccountMove.source_id == result["entity_id"],
+        ).one()
+        debit_codes = [la.code for line, la in db.query(AccountMoveLine, LedgerAccount).join(
+            LedgerAccount, AccountMoveLine.ledger_account_id == LedgerAccount.id,
+        ).filter(AccountMoveLine.move_id == move.id, AccountMoveLine.debit_l2 > 0).all()]
+        assert debit_codes == [expected]
+
+    def test_222104_zero_balance_deactivates_only(self, db, ledger):
+        from migrations.tax_222104 import apply_222104_migration
+        legacy = LedgerAccount(ledger_id=ledger.id, code="222104", name="旧附加税",
+                               account_type="liability", is_leaf=True, is_active=True)
+        db.add(legacy)
+        db.flush()
+        result = apply_222104_migration(db, ledger.id)
+        assert result["status"] == "deactivated_zero_balance"
+        assert legacy.is_active is False
+
+    def test_222104_nonzero_balance_migrates_with_split(self, db, ledger):
+        from migrations.tax_222104 import apply_222104_migration
+        legacy = LedgerAccount(ledger_id=ledger.id, code="222104", name="旧附加税",
+                               account_type="liability", is_leaf=True, is_active=True)
+        db.add(legacy)
+        db.flush()
+        db.add(LedgerAccountBalance(ledger_account_id=legacy.id, balance_l4=Decimal("0"),
+                                    debit_total_l4=Decimal("0"), credit_total_l4=Decimal("0")))
+        move = AccountMove(ledger_id=ledger.id, name="历史附加税", move_type="manual",
+                           date_l1=date(2026, 9, 30), state="posted")
+        db.add(move)
+        db.flush()
+        db.add_all([
+            AccountMoveLine(move_id=move.id, ledger_account_id=_la(db, "1001").id,
+                            debit_l2=Decimal("12"), credit_l2=Decimal("0")),
+            AccountMoveLine(move_id=move.id, ledger_account_id=legacy.id,
+                            debit_l2=Decimal("0"), credit_l2=Decimal("12")),
+        ])
+        db.flush()
+
+        result = apply_222104_migration(
+            db, ledger.id, urban=Decimal("7"), education=Decimal("3"), local=Decimal("2"),
+            move_date=date(2026, 10, 31),
+        )
+        assert result["status"] == "migrated"
+        assert legacy.is_active is False
+        migration_move = db.query(AccountMove).filter(AccountMove.id == result["move_id"]).one()
+        rows = db.query(AccountMoveLine, LedgerAccount).join(
+            LedgerAccount, AccountMoveLine.ledger_account_id == LedgerAccount.id,
+        ).filter(AccountMoveLine.move_id == migration_move.id).all()
+        assert ("222104", Decimal("12.00"), Decimal("0.00")) in [
+            (la.code, _d(line.debit_l2), _d(line.credit_l2)) for line, la in rows]
+        assert ("222110", Decimal("0.00"), Decimal("7.00")) in [
+            (la.code, _d(line.debit_l2), _d(line.credit_l2)) for line, la in rows]
+        assert ("222111", Decimal("0.00"), Decimal("3.00")) in [
+            (la.code, _d(line.debit_l2), _d(line.credit_l2)) for line, la in rows]
+        assert ("222112", Decimal("0.00"), Decimal("2.00")) in [
+            (la.code, _d(line.debit_l2), _d(line.credit_l2)) for line, la in rows]
+
+    def test_222104_nonzero_without_split_needs_review(self, db, ledger):
+        from migrations.tax_222104 import apply_222104_migration
+        legacy = LedgerAccount(ledger_id=ledger.id, code="222104", name="旧附加税",
+                               account_type="liability", is_leaf=True, is_active=True)
+        db.add(legacy)
+        db.flush()
+        move = AccountMove(ledger_id=ledger.id, name="历史附加税", move_type="manual",
+                           date_l1=date(2026, 9, 30), state="posted")
+        db.add(move)
+        db.flush()
+        db.add_all([
+            AccountMoveLine(move_id=move.id, ledger_account_id=_la(db, "1001").id,
+                            debit_l2=Decimal("12"), credit_l2=Decimal("0")),
+            AccountMoveLine(move_id=move.id, ledger_account_id=legacy.id,
+                            debit_l2=Decimal("0"), credit_l2=Decimal("12")),
+        ])
+        db.flush()
+
+        result = apply_222104_migration(db, ledger.id)
+        assert result["status"] == "needs_review"
+        assert legacy.is_active is True

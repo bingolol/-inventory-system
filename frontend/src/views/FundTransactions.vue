@@ -28,6 +28,13 @@
         <el-table-column :label="mode==='receipt'?'收款类型':'付款类型'" min-width="100">
           <template #default="{ row }"><el-tag size="small">{{ mode==='receipt'?row.receipt_type:row.payment_type }}</el-tag></template>
         </el-table-column>
+        <el-table-column v-if="mode==='payment'" label="税种/属期" min-width="140">
+          <template #default="{ row }">
+            <span v-if="row.tax_type">{{ taxTypeLabels[row.tax_type] || row.tax_type }} {{ row.tax_period || '' }}</span>
+            <el-tag v-else-if="row.payment_type==='tax'" size="small" type="warning">未归属</el-tag>
+            <span v-else class="text-muted">—</span>
+          </template>
+        </el-table-column>
         <el-table-column label="金额" min-width="120" align="right">
           <template #default="{ row }"><span class="money" :style="{color:mode==='receipt'?'var(--success)':'var(--danger)'}">{{ mode==='receipt'?'+':'-' }}{{ formatMoney(row.amount) }}</span></template>
         </el-table-column>
@@ -73,6 +80,19 @@
             </el-select>
           </FormField>
           <FormField label="关联单据" label-width="80px" prop="related_entity_id" v-if="showRelatedSelect"><el-select v-model="form.related_entity_id" filterable style="width:100%" :placeholder="`选择${relatedLabel}`"><el-option v-for="ref in references" :key="ref.key" :label="ref.label" :value="ref.id" /></el-select></FormField>
+          <template v-if="mode==='payment' && form.entity_type==='tax'">
+            <FormField label="缴款税种" label-width="80px">
+              <el-select v-model="form.tax_type" style="width:100%">
+                <el-option label="增值税" value="vat" />
+                <el-option label="附加税" value="surcharge" />
+                <el-option label="企业所得税" value="income_tax" />
+              </el-select>
+            </FormField>
+            <FormField label="缴款属期" label-width="80px" prop="tax_period">
+              <el-input v-model="form.tax_period" placeholder="如 2026-Q3 或 2026-09" />
+            </FormField>
+            <div class="form-hint">缴款金额必须等于申报快照的应缴未缴额；先申报，后缴款。</div>
+          </template>
           <FormField label="结算方式" label-width="80px"><el-select v-model="form.method" style="width:100%"><el-option label="公司账户" value="company" /><el-option label="个人垫付" value="private_advance" /></el-select></FormField>
           <FormField label="银行账户" label-width="80px"><el-select v-model="form.bank_account_id" clearable style="width:100%" placeholder="选择银行账户（可选）"><el-option v-for="ba in bankAccounts" :key="ba.id" :label="ba.bank_name" :value="ba.id" /></el-select></FormField>
           <FormField label="描述" label-width="80px"><el-input v-model="form.description" /></FormField>
@@ -127,6 +147,8 @@ function createEmptyForm() {
     related_entity_id: null,
     method: 'company',
     bank_account_id: null,
+    tax_type: 'vat',
+    tax_period: '',
     description: ''
   }
 }
@@ -140,6 +162,8 @@ const entityTypeOptions = computed(() => {
     { label: '缴税', value: 'tax' },
   ]
 })
+
+const taxTypeLabels = { vat: '增值税', surcharge: '附加税', income_tax: '企业所得税', iit: '个人所得税' }
 
 const api = computed(() => mode.value === 'receipt' ? receiptsApi : paymentsApi)
 const dateField = computed(() => mode.value === 'receipt' ? 'receipt_date' : 'payment_date')
@@ -245,6 +269,8 @@ const buildPayload = (f) => {
     } else if (f.entity_type === 'tax') {
       payload.related_entity_type = 'tax_payable'
       payload.related_entity_id = f.related_entity_id || 0
+      payload.tax_type = f.tax_type
+      payload.tax_period = f.tax_period
     } else if (f.entity_type === 'salary') {
       payload.related_entity_type = 'expense'
       payload.related_entity_id = f.related_entity_id || 0
@@ -282,6 +308,13 @@ const {
         else cb()
       },
       trigger: 'change'
+    }],
+    tax_period: [{
+      validator: (r, v, cb) => {
+        if (mode.value === 'payment' && form.value.entity_type === 'tax' && !v) cb(new Error('请填写缴款属期'))
+        else cb()
+      },
+      trigger: 'blur'
     }]
   },
   beforeSubmit: buildPayload,
@@ -319,4 +352,6 @@ useAccountAwareData(() => { loadItems() })
 
 <style scoped>
 /* 样式已集中到 global.css */
+.text-muted { color: var(--text-placeholder); }
+.form-hint { margin: -4px 0 12px 80px; font-size: 12px; color: var(--text-placeholder); }
 </style>

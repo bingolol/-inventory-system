@@ -60,6 +60,10 @@ class TaxCheckEngine:
             return quarter_bounds(year, quarter)
 
     def execute(self, period: str, declared: Optional[Dict] = None) -> Dict:
+        declared_source = "manual" if declared else "snapshot"
+        if not declared:
+            from crud.finance.tax_declarations import load_declared_values
+            declared = load_declared_values(self.db, self.account_id, period)
         declared = declared or {}
         self.warnings = []
         start_dt, end_dt = parse_period(period)
@@ -154,11 +158,79 @@ class TaxCheckEngine:
             "period": period,
             "period_start": start_dt.strftime("%Y-%m-%d"),
             "period_end": end_dt.strftime("%Y-%m-%d"),
+            "declared_source": declared_source,
             "checks": checks,
             "invoice_lines": invoice_lines,
+            "income_tax_summary": self._income_tax_summary(period),
+            "declaration_status": self._declaration_status(period),
             "all_passed": all(c["passed"] for c in checks),
             "warnings": self.warnings,
         }
+
+    def _income_tax_summary(self, period: str) -> Dict:
+        """所得税三额分离：系统测算 / 实际申报 / 实际缴款。"""
+        summary = {
+            "system_estimated_tax_payable": None,
+            "declared_tax_payable": None,
+            "declared_prepaid_cumulative": None,
+            "declared_tax_supplement": None,
+            "paid_amount": 0.0,
+            "diff_system_vs_declared": None,
+            "diff_declared_vs_paid": None,
+        }
+        year, month = int(period[:4]), int(period[5:7])
+        quarter = (month - 1) // 3 + 1
+        from crud.finance.tax_declarations import (
+            generate_income_tax_prepayment, resolve_declaration_periods,
+            tax_paid_amount,
+        )
+        from models_finance import IncomeTaxDeclaration
+
+        if self.ledger:
+            try:
+                estimate = generate_income_tax_prepayment(self.db, self.account_id, year, quarter)
+                summary["system_estimated_tax_payable"] = float(
+                    _d(estimate["actual_tax_payable"]).quantize(Q2))
+            except Exception:
+                logger.exception("income tax estimate failed for account=%s period=%s",
+                                 self.account_id, period)
+
+        _, income_period = resolve_declaration_periods(self.db, self.account_id, period)
+        declaration = self.db.query(IncomeTaxDeclaration).filter(
+            IncomeTaxDeclaration.account_id == self.account_id,
+            IncomeTaxDeclaration.period == income_period,
+        ).first()
+        if declaration:
+            summary["declared_tax_payable"] = float(_d(declaration.actual_tax_payable_l1).quantize(Q2))
+            summary["declared_prepaid_cumulative"] = float(
+                _d(declaration.declared_prepaid_cumulative_l1).quantize(Q2))
+            summary["declared_tax_supplement"] = float(_d(declaration.tax_supplement_l1).quantize(Q2))
+
+        paid = tax_paid_amount(self.db, self.account_id, "income_tax", income_period)
+        summary["paid_amount"] = float(paid)
+
+        if summary["system_estimated_tax_payable"] is not None and summary["declared_tax_payable"] is not None:
+            summary["diff_system_vs_declared"] = round(
+                summary["system_estimated_tax_payable"] - summary["declared_tax_payable"], 2)
+        if summary["declared_tax_supplement"] is not None:
+            summary["diff_declared_vs_paid"] = round(
+                summary["declared_tax_supplement"] - summary["paid_amount"], 2)
+        return summary
+
+    def _declaration_status(self, period: str) -> List[Dict]:
+        """派生增值税/附加税/企业所得税的申报-缴款状态。"""
+        from crud.finance.tax_declarations import derive_tax_status, resolve_declaration_periods
+        vat_period, income_period = resolve_declaration_periods(self.db, self.account_id, period)
+        rows = [
+            derive_tax_status(self.db, self.account_id, "vat", vat_period),
+            derive_tax_status(self.db, self.account_id, "surcharge", vat_period),
+            derive_tax_status(self.db, self.account_id, "income_tax", income_period),
+        ]
+        for row in rows:
+            for key in ("declared_amount", "paid_amount", "remaining_amount", "unattributed_payment_amount"):
+                if row.get(key) is not None:
+                    row[key] = float(row[key])
+        return rows
 
     def _ck(self, key: str, name: str, declared, book: Decimal,
             start: datetime, end: datetime, basis: str, needs_ledger=False) -> dict:

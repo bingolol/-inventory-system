@@ -58,7 +58,7 @@ def seed_data(db):
         models_finance.AccountMoveLine(move_id=move2.id, ledger_account_id=_la("1405"), debit_l2=Decimal("0"), credit_l2=Decimal("5000")),
     ])
 
-    # 3) 计提附加税 300（借：税金及附加 300 / 贷：应交税费-附加税 300）
+    # 3) 计提附加税 300（借：税金及附加 300 / 贷：应交税费-城建税/教育费附加/地方教育附加）
     move3 = models_finance.AccountMove(
         ledger_id=ledger_id, name="计提附加税", move_type="manual",
         date_l1=date(2026, 1, 31), state="posted"
@@ -67,7 +67,9 @@ def seed_data(db):
     db.flush()
     db.add_all([
         models_finance.AccountMoveLine(move_id=move3.id, ledger_account_id=_la("6403"), debit_l2=Decimal("300"), credit_l2=Decimal("0")),
-        models_finance.AccountMoveLine(move_id=move3.id, ledger_account_id=_la("222104"), debit_l2=Decimal("0"), credit_l2=Decimal("300")),
+        models_finance.AccountMoveLine(move_id=move3.id, ledger_account_id=_la("222110"), debit_l2=Decimal("0"), credit_l2=Decimal("150")),
+        models_finance.AccountMoveLine(move_id=move3.id, ledger_account_id=_la("222111"), debit_l2=Decimal("0"), credit_l2=Decimal("90")),
+        models_finance.AccountMoveLine(move_id=move3.id, ledger_account_id=_la("222112"), debit_l2=Decimal("0"), credit_l2=Decimal("60")),
     ])
 
     # 4) 发生管理费用 2000（借：管理费用 2000 / 贷：银行存款 2000）

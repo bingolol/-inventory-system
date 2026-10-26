@@ -15,6 +15,14 @@ class PaymentBase(BaseModel):
         description="代扣个人所得税(仅 payment_type=salary 时使用,实发=amount,代扣=withholding_tax_amount,应发=amount+withholding_tax_amount)")
     payment_method: str = Field(default="company", description="付款方式: company/private_advance")
     payment_date: datetime = Field(..., description="付款日期")
+    tax_type: Optional[str] = Field(
+        None, pattern="^(vat|surcharge|income_tax|iit)$",
+        description="缴款税种: vat/surcharge/income_tax/iit；payment_type=tax 时必填",
+    )
+    tax_period: Optional[str] = Field(
+        None, pattern="^\\d{4}-(?:0[1-9]|1[0-2]|Q[1-4])$",
+        description="缴款属期: YYYY-MM 或 YYYY-Qn，必须与申报快照期间一致",
+    )
     bank_account_id: Optional[int] = Field(None, description="银行账户ID")
     description: str = Field(default="", description="描述")
 

@@ -16,7 +16,7 @@ from policy.entity_profile import build_profile
 from policy.policy_engine import calculate_vat as policy_vat, calculate_income_tax as policy_income_tax
 from models_finance import (
     Ledger, LedgerAccount, AccountMove, AccountMoveLine,
-    VATDeclaration, SurchargeDeclaration,
+    VATDeclaration, SurchargeDeclaration, IncomeTaxDeclaration,
 )
 from lineage import reads, TIER_L1, TIER_L2, TIER_L3, TIER_L4
 
@@ -149,6 +149,131 @@ def aggregate_vat_invoices(db: Session, account_id: int, start_date: datetime, e
     }
 
 
+def _quarter_period(year: int, quarter: int) -> str:
+    return f"{year}-Q{quarter}"
+
+
+def resolve_declaration_periods(db: Session, account_id: int, period: str):
+    """把 YYYY-MM 核对月解析成三张申报快照各自使用的属期。
+
+    增值税/附加税：一般纳税人按月（YYYY-MM），小规模按季（YYYY-Qn）；
+    企业所得税预缴始终按季（YYYY-Qn）。
+    """
+    year, month = int(period[:4]), int(period[5:7])
+    quarter = (month - 1) // 3 + 1
+    account = db.query(models.Account).filter(models.Account.id == account_id).first()
+    vat_period = period if account and account.taxpayer_type_l3 == TaxpayerType.GENERAL else _quarter_period(year, quarter)
+    return vat_period, _quarter_period(year, quarter)
+
+
+def load_declared_values(db: Session, account_id: int, period: str) -> dict:
+    """按核对月自动装载三张申报快照中的外部申报值。
+
+    只返回确实存在的申报项；缺失的键交给 TaxCheckEngine 记为 no_data，
+    不能用 0 猜测未申报。
+    """
+    vat_period, income_period = resolve_declaration_periods(db, account_id, period)
+    declared = {}
+
+    vat = db.query(VATDeclaration).filter(
+        VATDeclaration.account_id == account_id,
+        VATDeclaration.period == vat_period,
+    ).first()
+    if vat:
+        declared["sales"] = _d(vat.total_revenue_l1)
+        declared["output_vat"] = _d(vat.output_tax_l1)
+        declared["input_vat"] = _d(vat.input_tax_l1)
+        declared["unpaid_vat"] = _d(vat.vat_payable_l1)
+        declared["vat_payable_l1"] = _d(vat.vat_payable_l1)
+
+    surcharge = db.query(SurchargeDeclaration).filter(
+        SurchargeDeclaration.account_id == account_id,
+        SurchargeDeclaration.period == vat_period,
+    ).first()
+    if surcharge:
+        declared["surcharge"] = _d(surcharge.total_l1)
+
+    income = db.query(IncomeTaxDeclaration).filter(
+        IncomeTaxDeclaration.account_id == account_id,
+        IncomeTaxDeclaration.period == income_period,
+    ).first()
+    if income:
+        declared["income_tax"] = _d(income.actual_tax_payable_l1)
+        declared["gross_profit"] = _d(income.actual_profit_l1)
+
+    return declared
+
+
+def declared_amount_for(db: Session, account_id: int, tax_type: str, period: str):
+    """返回 (申报快照 ID, 应缴金额)；未申报返回 (None, None)。"""
+    if tax_type == "vat":
+        row = db.query(VATDeclaration).filter(
+            VATDeclaration.account_id == account_id,
+            VATDeclaration.period == period,
+        ).first()
+        return (row.id, _d(row.vat_payable_l1)) if row else (None, None)
+    if tax_type == "surcharge":
+        row = db.query(SurchargeDeclaration).filter(
+            SurchargeDeclaration.account_id == account_id,
+            SurchargeDeclaration.period == period,
+        ).first()
+        return (row.id, _d(row.total_l1)) if row else (None, None)
+    if tax_type == "income_tax":
+        row = db.query(IncomeTaxDeclaration).filter(
+            IncomeTaxDeclaration.account_id == account_id,
+            IncomeTaxDeclaration.period == period,
+        ).first()
+        return (row.id, _d(row.tax_supplement_l1)) if row else (None, None)
+    return None, None
+
+
+def tax_paid_amount(db: Session, account_id: int, tax_type: str, period: str) -> Decimal:
+    """归属到某税种/属期的实际缴款净额（红冲负数为反向记录）。"""
+    total = db.query(sqlfunc.coalesce(sqlfunc.sum(models.Payment.amount_l1), 0)).filter(
+        models.Payment.account_id == account_id,
+        models.Payment.payment_type == "tax",
+        models.Payment.tax_type == tax_type,
+        models.Payment.tax_period == period,
+    ).scalar()
+    return _d(total).quantize(Q2)
+
+
+def derive_tax_status(db: Session, account_id: int, tax_type: str, period: str) -> dict:
+    """申报状态由「快照 + 归属缴款」派生，不建状态表。"""
+    snapshot_id, declared = declared_amount_for(db, account_id, tax_type, period)
+    paid = tax_paid_amount(db, account_id, tax_type, period)
+    if snapshot_id is None:
+        status = "未申报"
+        remaining = None
+    else:
+        remaining = (declared - paid).quantize(Q2)
+        if remaining <= Q2:
+            status = "已缴清"
+        else:
+            status = "已申报未缴"
+
+    unattributed = db.query(
+        sqlfunc.count(models.Payment.id),
+        sqlfunc.coalesce(sqlfunc.sum(models.Payment.amount_l1), 0),
+    ).filter(
+        models.Payment.account_id == account_id,
+        models.Payment.payment_type == "tax",
+        models.Payment.tax_type.is_(None),
+    ).one()
+
+    return {
+        "tax_type": tax_type,
+        "period": period,
+        "status": status,
+        "declared_amount": declared,
+        "paid_amount": paid,
+        "remaining_amount": remaining,
+        "snapshot_id": snapshot_id,
+        "unattributed_payment_count": int(unattributed[0] or 0),
+        "unattributed_payment_amount": _d(unattributed[1]).quantize(Q2),
+    }
+
+
 @reads("Account.taxpayer_type_l3", tier=TIER_L3, source="policy")
 @reads("Invoice.amount_without_tax_l1", tier=TIER_L1, source="external")
 @reads("Invoice.tax_amount_l1", tier=TIER_L1, source="external")
@@ -201,7 +326,8 @@ def generate_vat_declaration(db: Session, account_id: int, year: int, quarter: i
 
 @reads("Invoice.amount_without_tax_l1", tier=TIER_L1, source="external")
 @reads("Account.taxpayer_type_l3", tier=TIER_L3, source="policy")
-@reads("AccountMoveLine.credit_l2", tier=TIER_L2, source="engine")
+@reads("IncomeTaxDeclaration.declared_prepaid_cumulative_l1", tier=TIER_L1, source="external")
+@reads("IncomeTaxDeclaration.tax_supplement_l1", tier=TIER_L1, source="external")
 @reads("SaleItem.quantity_l1", tier=TIER_L1, source="external")
 @reads("SaleItem.unit_cost_l2", tier=TIER_L2, source="engine")
 @reads("Expense.amount_l1", tier=TIER_L1, source="external")
@@ -230,43 +356,34 @@ def generate_income_tax_prepayment(db: Session, account_id: int, year: int, quar
 
     # 使用 policy_engine 计算企业所得税
     account = db.query(models.Account).filter(models.Account.id == account_id).first()
-    profile = build_profile(account) if account else None
+    profile = build_profile(account, start_date.date()) if account else None
     if profile is None:
         from policy.entity_profile import EntityProfile
         profile = EntityProfile(vat_type="small_scale", income_type="small_micro", surcharge_halved_l3=True, effective_date=start_date.date())
-    ledger = db.query(Ledger).filter(Ledger.code == account.code).first() if account else None
     tax_result = policy_income_tax(
         profile=profile,
         profit=actual_profit,
+        ref_date=start_date.date(),
     )
 
-    # 已预缴所得税额：汇总同年之前季度的 tax_income 计提
-    year_start = datetime(year, 1, 1)
+    # 已预缴所得税额：按此前各期的实际申报事实推定（A200000 第30行口径），
+    # 不得用账面 tax_income 计提数代替实际预缴（Issue #28 审核修正）。
     prepaid_tax = Decimal('0')
-    if ledger:
-        prev_q_end = start_date - timedelta(days=1)
-        prepaid = _d(db.query(sqlfunc.coalesce(sqlfunc.sum(AccountMoveLine.credit_l2), 0)).join(
-            AccountMove, AccountMoveLine.move_id == AccountMove.id
-        ).filter(
-            AccountMove.ledger_id == ledger.id,
-            AccountMove.source_model == "tax_income",
-            AccountMove.date_l1 >= year_start,
-            AccountMove.date_l1 <= prev_q_end,
-        ).scalar())
-        prepaid_rev = _d(db.query(sqlfunc.coalesce(sqlfunc.sum(AccountMoveLine.debit_l2), 0)).join(
-            AccountMove, AccountMoveLine.move_id == AccountMove.id
-        ).filter(
-            AccountMove.ledger_id == ledger.id,
-            AccountMove.source_model == "tax_income_reversal",
-            AccountMove.date_l1 >= year_start,
-            AccountMove.date_l1 <= prev_q_end,
-        ).scalar())
-        prepaid_tax = (prepaid - prepaid_rev).quantize(Q2)
+    prior_decls = db.query(IncomeTaxDeclaration).filter(
+        IncomeTaxDeclaration.account_id == account_id,
+        IncomeTaxDeclaration.period >= f"{year}-Q1",
+        IncomeTaxDeclaration.period < f"{year}-Q{quarter}",
+    ).order_by(IncomeTaxDeclaration.period).all()
+    if prior_decls:
+        latest = prior_decls[-1]
+        prepaid_tax = (_d(latest.declared_prepaid_cumulative_l1)
+                       + _d(latest.tax_supplement_l1)).quantize(Q2)
 
     # 本期应补退所得税额
-    tax_supplement = tax_result.actual_tax - prepaid_tax
+    tax_supplement = (tax_result.actual_tax - prepaid_tax).quantize(Q2)
 
     return {
+        "period": _quarter_period(year, quarter),
         "year": year,
         "quarter": quarter,
         "period_start": start_date.strftime("%Y-%m-%d"),
@@ -288,7 +405,7 @@ def generate_income_tax_prepayment(db: Session, account_id: int, year: int, quar
         "actual_tax_payable": tax_result.actual_tax.quantize(Q2),
         "special_business_prepaid": Decimal('0').quantize(Q2),
         "prepaid_tax": prepaid_tax.quantize(Q2),
-        "tax_supplement": tax_supplement.quantize(Q2)
+        "tax_supplement": tax_supplement,
     }
 
 

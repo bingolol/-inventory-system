@@ -201,7 +201,7 @@ def generate_balance_sheet(db: Session, account_id: int, date: str):
         vat_payable_l1 = Decimal("0")
         prepaid_tax = (-vat_net).quantize(Q2)
 
-    surcharge_liability = (sn.crd("222104") + sn.crd("222110") + sn.crd("222111")
+    surcharge_liability = (sn.crd("222110") + sn.crd("222111")
                            + sn.crd("222112") + sn.crd("222113") + sn.crd("222114")
                            + sn.crd("222115") + sn.crd("222116") + sn.crd("222117")
                            + sn.crd("222118") + sn.crd("222119") + sn.crd("222120")).quantize(Q2)

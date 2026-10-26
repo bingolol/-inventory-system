@@ -634,6 +634,8 @@ class Payment(Base):
         info={"tier":"L1","source":"external"})
     payment_method = Column(String(20), nullable=False, default="company", comment="付款方式: company/private_advance")
     payment_date_l1 = Column(DateTime, nullable=False, comment="[L1-外部] 付款日期", info={"tier":"L1","source":"external"})
+    tax_type = Column(String(20), nullable=True, comment="[L1-外部] 缴款税种: vat/surcharge/income_tax/iit；历史缴款为空表示未归属", info={"tier":"L1","source":"external"})
+    tax_period = Column(String(10), nullable=True, comment="[L1-外部] 缴款属期: YYYY-MM 或 YYYY-Qn，与申报快照一致", info={"tier":"L1","source":"external"})
     bank_account_id = Column(Integer, ForeignKey("bank_accounts.id"), nullable=True, comment="银行账户")
     bank_transaction_id = Column(Integer, ForeignKey("bank_transactions.id"), nullable=True, comment="银行流水")
     description = Column(String(500), default="", comment="描述")

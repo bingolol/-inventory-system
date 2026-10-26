@@ -306,17 +306,17 @@ def _register_default_rules():
         description="收款凭证必须借现金/银行(1001/1002)、贷应收(1122)",
     ))
 
-    # 付款：借应付 贷银行/现金 (+贷代扣个税)
+    # 付款：借应付/应交税费 贷银行/现金 (+贷代扣个税)
     register_journal_rule(JournalRule(
         move_type=ET.PAYMENT, name="付款",
         patterns=[
             AccountPattern(
-                must_have_debit=["2202", "2211"],  # 应付账款/应付职工薪酬
+                must_have_debit=["2202", "2211", "222"],  # 应付账款/应付职工薪酬/应交税费
                 must_have_credit=["1001", "1002"],  # 库存现金/银行存款
-                condition="供应商付款/工资发放",
+                condition="供应商付款/工资发放/缴税",
             ),
         ],
-        description="付款凭证必须借应付(2202/2211)、贷现金/银行(1001/1002)",
+        description="付款凭证必须借应付(2202)、应付职工薪酬(2211)或应交税费(222)、贷现金/银行(1001/1002)",
     ))
 
     # 费用：借费用科目 贷银行/应付/应付职工薪酬/其他应付款
@@ -325,12 +325,12 @@ def _register_default_rules():
         move_type=ET.EXPENSE, name="费用报销",
         patterns=[
             AccountPattern(
-                must_have_debit=["6601", "6602", "6603", "6403"],  # 管理/销售/财务/税金及附加
+                must_have_debit=["6601", "6602", "6603", "6403", "6801"],  # 管理/销售/财务/税金及附加/所得税
                 must_have_credit=["1001", "1002", "2202", "2211", "2241"],
                 condition="费用报销",
             ),
         ],
-        description="费用凭证必须借费用类(6601/6602/6603/6403)、贷现金/银行/应付/应付职工薪酬/其他应付款",
+        description="费用凭证必须借费用类(6601/6602/6603/6403/6801)、贷现金/银行/应付/应付职工薪酬/其他应付款",
     ))
 
     # 折旧：借管理费用 贷累计折旧/累计摊销

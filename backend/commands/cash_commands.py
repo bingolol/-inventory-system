@@ -16,15 +16,19 @@ from commands.reversal_ops import reverse_single_payment, reverse_single_receipt
 from engine_bank import BankEngine
 from enums import EXPENSE_CATEGORIES
 from errors import BusinessError, ErrorCode
-from finance_integration import post_journal, reverse_journal, EXPENSE_ACCOUNT_CODE_MAP
+from finance_integration import (
+    post_journal, reverse_journal, EXPENSE_ACCOUNT_CODE_MAP, get_or_create_ledger_id,
+)
 from image_utils import delete_old_image
 from lineage import writes, TIER_L1, TIER_L2
-from models import BankAccount, Expense, Payment, PurchaseOrder, Receipt, SaleOrder
+from models import Account, BankAccount, Expense, Payment, PurchaseOrder, Receipt, SaleOrder
+from models_finance import AccountMove, SurchargeDeclaration
 from operation_result import EntityType, OperationResult, OperationType
 from schemas import ExpenseCreate, ExpenseUpdate
 from schemas.payment import PaymentCreate, PaymentOut
 from schemas.receipt import ReceiptCreate, ReceiptOut
 from utils import to_decimal, Q2
+from utils.period import period_hash
 
 
 # ═══════════════════════════════════════════════════════════
@@ -66,10 +70,11 @@ class CreateExpenseHandler(CommandHandler):
 
         import logging
         _logger = logging.getLogger(__name__)
-        expense_code = EXPENSE_ACCOUNT_CODE_MAP.get(db_expense.functional_category)
+        expense_code = (EXPENSE_ACCOUNT_CODE_MAP.get(db_expense.category)
+                        or EXPENSE_ACCOUNT_CODE_MAP.get(db_expense.functional_category))
         if expense_code is None:
-            _logger.warning("费用功能分类 '%s' 未在映射表中找到，回退到 6601 管理费用。费用ID=%d",
-                            db_expense.functional_category, db_expense.id)
+            _logger.warning("费用类别/功能分类 '%s/%s' 未在映射表中找到，回退到 6601 管理费用。费用ID=%d",
+                            db_expense.category, db_expense.functional_category, db_expense.id)
             expense_code = "6601"
         credit_code = "2241" if db_expense.payment_method == "private_advance" else "2211" if db_expense.category == "工资" else "2202"
         post_journal(db, account_id, "expense", {
@@ -260,11 +265,113 @@ class CreatePayment(Command):
     data: Optional[PaymentCreate] = None
 
 
+TAX_TYPE_LABELS = {
+    "vat": "增值税",
+    "surcharge": "附加税",
+    "income_tax": "企业所得税",
+    "iit": "个人所得税",
+}
+
+
+def _resolve_tax_payment(db: Any, account_id: int, data: PaymentCreate) -> list:
+    """按税种/属期解析申报快照，返回派生借方行；远程不可用则报可读错误。"""
+    from crud.finance.tax_declarations import declared_amount_for, tax_paid_amount
+
+    tax_type = data.tax_type
+    tax_period = data.tax_period
+    label = TAX_TYPE_LABELS.get(tax_type, tax_type)
+
+    if tax_type == "iit":
+        raise BusinessError(
+            code=ErrorCode.VALIDATION_ERROR,
+            data={"details": "个人所得税缴款本阶段未实现；工资代扣个税仍通过工资付款处理"},
+        )
+    if tax_type == "income_tax" and (not tax_period or "-Q" not in tax_period):
+        raise BusinessError(
+            code=ErrorCode.VALIDATION_ERROR,
+            data={"details": "企业所得税缴款属期必须是季度 YYYY-Qn，与所得税申报快照一致"},
+        )
+
+    snapshot_id, declared = declared_amount_for(db, account_id, tax_type, tax_period)
+    if snapshot_id is None:
+        raise BusinessError(
+            code=ErrorCode.VALIDATION_ERROR,
+            data={"details": f"{tax_period} 的{label}尚未申报，不能缴款；请先完成{label}申报"},
+            ai_instruction="STOP_RETRYING. 先申报后缴款，缴款金额和科目由申报快照决定。",
+        )
+
+    amount = to_decimal(data.amount).quantize(Q2)
+    declared = declared.quantize(Q2)
+    if declared <= Q2:
+        raise BusinessError(
+            code=ErrorCode.VALIDATION_ERROR,
+            data={"details": f"{tax_period} 的{label}应缴额为 0，无需缴款"},
+        )
+    if amount != declared:
+        raise BusinessError(
+            code=ErrorCode.VALIDATION_ERROR,
+            data={"details": f"缴款金额必须等于申报快照应缴未缴额 {declared} 元，收到 {amount} 元；本阶段不支持部分缴纳"},
+        )
+
+    paid = tax_paid_amount(db, account_id, tax_type, tax_period)
+    if paid > Q2:
+        raise BusinessError(
+            code=ErrorCode.VALIDATION_ERROR,
+            data={"details": f"{tax_period} 的{label}已存在归属缴款 {paid} 元，不能重复缴款"},
+        )
+
+    if tax_type == "vat":
+        account = db.query(Account).filter(Account.id == account_id).first()
+        if account and account.taxpayer_type_l3 == "general":
+            ledger_id = get_or_create_ledger_id(db, account_id)
+            transfer = db.query(AccountMove).filter(
+                AccountMove.ledger_id == ledger_id,
+                AccountMove.source_model == "vat_transfer_out",
+                AccountMove.source_id == period_hash(tax_period, "vat_xfer"),
+                AccountMove.is_reversal == False,
+            ).first()
+            if not transfer:
+                raise BusinessError(
+                    code=ErrorCode.VALIDATION_ERROR,
+                    data={"details": f"{tax_period} 缺少转出未交增值税凭证，一般纳税人缴款前必须先完成增值税申报"},
+                )
+            return [{"account_code": "222107", "amount": declared}]
+        return [{"account_code": "222103", "amount": declared}]
+
+    if tax_type == "surcharge":
+        row = db.query(SurchargeDeclaration).filter(
+            SurchargeDeclaration.account_id == account_id,
+            SurchargeDeclaration.period == tax_period,
+        ).one()
+        components = [
+            ("222110", to_decimal(row.urban_construction_tax_l1).quantize(Q2)),
+            ("222111", to_decimal(row.education_surcharge_l1).quantize(Q2)),
+            ("222112", to_decimal(row.local_education_surcharge_l1).quantize(Q2)),
+        ]
+        debit_lines = [{"account_code": code, "amount": amt} for code, amt in components if amt > Q2]
+        if sum((line["amount"] for line in debit_lines), Decimal("0")) != declared:
+            raise BusinessError(
+                code=ErrorCode.VALIDATION_ERROR,
+                data={"details": f"附加税申报快照分项合计与合计数 {declared} 不一致，请重新申报"},
+            )
+        return debit_lines
+
+    if tax_type == "income_tax":
+        return [{"account_code": "222105", "amount": declared}]
+
+    raise BusinessError(
+        code=ErrorCode.VALIDATION_ERROR,
+        data={"details": f"不支持的缴款税种: {tax_type}"},
+    )
+
+
 @register(CreatePayment)
 class CreatePaymentHandler(CommandHandler):
     @writes("Payment.amount_l1", tier=TIER_L1, source="external")
     @writes("Payment.withholding_tax_amount_l1", tier=TIER_L1, source="external")
     @writes("Payment.payment_date_l1", tier=TIER_L1, source="external")
+    @writes("Payment.tax_type", tier=TIER_L1, source="external")
+    @writes("Payment.tax_period", tier=TIER_L1, source="external")
     def handle(self, cmd: CreatePayment, db: Any) -> Any:
         account_id = cmd.account_id
         data = cmd.data
@@ -276,6 +383,27 @@ class CreatePaymentHandler(CommandHandler):
                 ai_instruction="STOP_RETRYING. 代扣个税只在发工资时使用,其他付款类型不应传 withholding_tax_amount。",
             )
 
+        if data.payment_type != "tax" and (data.tax_type or data.tax_period):
+            raise BusinessError(
+                code=ErrorCode.VALIDATION_ERROR,
+                data={"details": "tax_type/tax_period 只在 payment_type=tax 时填写"},
+            )
+        if data.payment_type == "tax":
+            if not data.tax_type or not data.tax_period:
+                raise BusinessError(
+                    code=ErrorCode.VALIDATION_ERROR,
+                    data={"details": "缴税必须填写 tax_type 和 tax_period，并与申报快照一致"},
+                    ai_instruction="STOP_RETRYING. 先申报，再按快照税种和属期缴款。",
+                )
+            if data.related_entity_type != "tax_payable":
+                raise BusinessError(
+                    code=ErrorCode.VALIDATION_ERROR,
+                    data={"details": f"缴税的 related_entity_type 必须是 tax_payable，收到 {data.related_entity_type}"},
+                )
+            debit_lines = _resolve_tax_payment(db, account_id, data)
+        else:
+            debit_lines = None
+
         payment = Payment(
             account_id=account_id,
             payment_type=data.payment_type,
@@ -285,6 +413,8 @@ class CreatePaymentHandler(CommandHandler):
             withholding_tax_amount_l1=to_decimal(data.withholding_tax_amount),
             payment_method=data.payment_method,
             payment_date_l1=data.payment_date,
+            tax_type=data.tax_type if data.payment_type == "tax" else None,
+            tax_period=data.tax_period if data.payment_type == "tax" else None,
             bank_account_id=data.bank_account_id,
             description=data.description,
         )
@@ -332,14 +462,14 @@ class CreatePaymentHandler(CommandHandler):
         if data.payment_type == "salary":
             debit_code = "2211"
         elif data.payment_type == "tax":
-            debit_code = "2221"
+            debit_code = None
         elif data.payment_type == "expense" and data.related_entity_type == "expense":
             adv = db.query(Expense).filter(Expense.id == data.related_entity_id).first()
             debit_code = "2241" if adv and adv.payment_method == "private_advance" else "2202"
         else:
             debit_code = "2202"
 
-        partner_id = data.related_entity_id
+        partner_id = None if data.payment_type == "tax" else data.related_entity_id
         if debit_code == '2202' and data.related_entity_type in ('purchase_order', 'expense', 'fixed_asset'):
             from crud.business_settlement import payable_partner
             partner_id, _ = payable_partner(db, account_id, data.related_entity_type, data.related_entity_id)
@@ -348,6 +478,7 @@ class CreatePaymentHandler(CommandHandler):
             "withholding_tax_amount": to_decimal(data.withholding_tax_amount),
             "date": data.payment_date.strftime("%Y-%m-%d"),
             "debit_account_code": debit_code,
+            "debit_lines": debit_lines,
             "partner_id": partner_id,
             "partner_type": "supplier",
             "bank_account_id": data.bank_account_id,

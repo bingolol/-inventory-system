@@ -379,6 +379,48 @@ class SurchargeDeclaration(Base):
     )
 
 
+class IncomeTaxDeclaration(Base):
+    """企业所得税预缴申报声明（L1）— 只保存外部申报事实
+
+    系统测算额由利润表与政策引擎实时计算，不写入本表；
+    实际缴款额由 Payment(tax_type='income_tax', tax_period=...) 单独记录。
+    A200000 口径：第30行为本年累计已预缴所得税额，第32行为本期应补（退）所得税额。
+    """
+    __tablename__ = "income_tax_declarations"
+
+    id                              = Column(Integer, primary_key=True)
+    account_id                      = Column(Integer, nullable=False, index=True)
+    period                          = Column(String(10), nullable=False, comment="YYYY-Qn")
+    period_start                    = Column(Date, nullable=False)
+    period_end                      = Column(Date, nullable=False)
+    income_type                     = Column(String(20), nullable=False)
+    operating_revenue_l1            = Column(Numeric(14, 2), default=Decimal("0"), info={"tier":"L1","source":"external"})
+    operating_cost_l1               = Column(Numeric(14, 2), default=Decimal("0"), info={"tier":"L1","source":"external"})
+    tax_and_surcharge_l1            = Column(Numeric(14, 2), default=Decimal("0"), info={"tier":"L1","source":"external"})
+    operating_expenses_l1           = Column(Numeric(14, 2), default=Decimal("0"), info={"tier":"L1","source":"external"})
+    actual_profit_l1                = Column(Numeric(14, 2), default=Decimal("0"), info={"tier":"L1","source":"external"})
+    tax_rate_l1                     = Column(Numeric(8, 4), default=Decimal("0"), info={"tier":"L1","source":"external"})
+    tax_payable_l1                  = Column(Numeric(14, 2), default=Decimal("0"), info={"tier":"L1","source":"external"})
+    reduction_amount_l1             = Column(Numeric(14, 2), default=Decimal("0"), info={"tier":"L1","source":"external"})
+    actual_tax_payable_l1           = Column(Numeric(14, 2), default=Decimal("0"), info={"tier":"L1","source":"external"})
+    declared_prepaid_cumulative_l1  = Column(Numeric(14, 2), default=Decimal("0"), info={"tier":"L1","source":"external"},
+                                             comment="A200000 第30行：本年累计已预缴所得税额")
+    special_business_prepaid_l1     = Column(Numeric(14, 2), default=Decimal("0"), info={"tier":"L1","source":"external"},
+                                             comment="特定业务预缴（征）所得税额")
+    tax_supplement_l1               = Column(Numeric(14, 2), default=Decimal("0"), info={"tier":"L1","source":"external"},
+                                             comment="A200000 第32行：本期应补（退）所得税额")
+    form_version                    = Column(String(50), default="", comment="申报表版本/表单编号")
+    source_evidence                 = Column(Text, default="", comment="申报表/回执等来源证据")
+    notes                           = Column(Text, default="")
+    declared_at                     = Column(DateTime, default=datetime.now)
+    snapshot_at                     = Column(DateTime, default=datetime.now)
+    created_at                      = Column(DateTime, default=datetime.now)
+
+    __table_args__ = (
+        UniqueConstraint("account_id", "period", name="uq_income_tax_declaration_period"),
+    )
+
+
 # ═══════════════════════════════════════════════════════════
 # before_update 事件：会计凭证真相源禁止 UPDATE
 # ═══════════════════════════════════════════════════════════

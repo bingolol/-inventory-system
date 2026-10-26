@@ -137,6 +137,8 @@ def reverse_single_payment(db, account_id: int, payment_id: int, call_reverse_jo
         withholding_tax_amount_l1=-_d(payment.withholding_tax_amount_l1 or 0),
         payment_method=payment.payment_method,
         payment_date_l1=date or payment.payment_date_l1,
+        tax_type=payment.tax_type,
+        tax_period=payment.tax_period,
         bank_account_id=payment.bank_account_id,
         description=f"冲销付款 #{payment.id}",
     )

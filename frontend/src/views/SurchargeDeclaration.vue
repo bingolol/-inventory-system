@@ -108,9 +108,9 @@ const tableData = computed(() => {
       period: p.period,
       period_range: `${(p.period_start || '').slice(0, 10)} ~ ${(p.period_end || '').slice(0, 10)}`,
       status: p.status, status_label, status_tag,
-      urban_construction_tax: d ? (+(d.urban_construction_tax || d.surcharge_urban_construction_tax || 0)) : 0,
-      education_surcharge: d ? (+(d.education_surcharge || d.surcharge_education_surcharge || 0)) : 0,
-      local_education_surcharge: d ? (+(d.local_education_surcharge || d.surcharge_local_education_surcharge || 0)) : 0,
+      urban_construction_tax: d ? (+(d.urban_construction_tax_l1 ?? d.urban_construction_tax ?? d.surcharge_urban_construction_tax ?? 0)) : 0,
+      education_surcharge: d ? (+(d.education_surcharge_l1 ?? d.education_surcharge ?? d.surcharge_education_surcharge ?? 0)) : 0,
+      local_education_surcharge: d ? (+(d.local_education_surcharge_l1 ?? d.local_education_surcharge ?? d.surcharge_local_education_surcharge ?? 0)) : 0,
       total: d ? (+(d.total || d.surcharge_total || 0)) : 0,
     }
   })

@@ -58,11 +58,37 @@ class TaxCheckInvoiceLine(BaseModel):
     tax_amount_exact: str
 
 
+class IncomeTaxSummary(BaseModel):
+    """所得税三额分离：系统测算 / 实际申报 / 实际缴款。"""
+    system_estimated_tax_payable: float | None = None
+    declared_tax_payable: float | None = None
+    declared_prepaid_cumulative: float | None = None
+    declared_tax_supplement: float | None = None
+    paid_amount: float = 0.0
+    diff_system_vs_declared: float | None = None
+    diff_declared_vs_paid: float | None = None
+
+
+class TaxDeclarationStatus(BaseModel):
+    tax_type: str
+    period: str
+    status: str
+    declared_amount: float | None = None
+    paid_amount: float = 0.0
+    remaining_amount: float | None = None
+    snapshot_id: int | None = None
+    unattributed_payment_count: int = 0
+    unattributed_payment_amount: float = 0.0
+
+
 class TaxCheckResponse(BaseModel):
     period: str
     period_start: str
     period_end: str
+    declared_source: Literal['manual', 'snapshot'] = 'snapshot'
     checks: list[TaxCheckItem]
     invoice_lines: list[TaxCheckInvoiceLine] = []
+    income_tax_summary: IncomeTaxSummary = IncomeTaxSummary()
+    declaration_status: list[TaxDeclarationStatus] = []
     all_passed: bool
     warnings: list[str]

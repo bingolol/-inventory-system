@@ -461,6 +461,74 @@ class SurchargeDeclarationOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
 
+class IncomeTaxDeclarationCreate(BaseModel):
+    period: str = Field(..., pattern="^\\d{4}-Q[1-4]$", description="YYYY-Qn")
+    declared_prepaid_cumulative: Optional[Decimal] = Field(
+        None, max_digits=14, decimal_places=2,
+        description="A200000 第30行：本年累计已预缴所得税额；不填则由系统按此前申报推定",
+    )
+    tax_supplement: Optional[Decimal] = Field(
+        None, max_digits=14, decimal_places=2,
+        description="A200000 第32行：本期应补（退）所得税额；不填则按公式计算",
+    )
+    actual_tax_payable: Optional[Decimal] = Field(
+        None, max_digits=14, decimal_places=2,
+        description="实际应纳所得税额；不填则采用系统测算值",
+    )
+    reduction_amount: Optional[Decimal] = Field(
+        None, max_digits=14, decimal_places=2,
+        description="减免所得税额；不填则采用系统测算值",
+    )
+    special_business_prepaid: Decimal = Field(
+        default=Decimal("0"), max_digits=14, decimal_places=2,
+        description="特定业务预缴（征）所得税额",
+    )
+    form_version: str = Field(default="", description="申报表版本/表单编号")
+    source_evidence: str = Field(default="", description="申报表/回执等来源证据")
+    notes: str = ""
+    declared_at: Optional[datetime] = None
+
+
+class IncomeTaxDeclarationOut(BaseModel):
+    id: int
+    period: str
+    period_start: str
+    period_end: str
+    income_type: str
+    operating_revenue_l1: Decimal
+    operating_cost_l1: Decimal
+    tax_and_surcharge_l1: Decimal
+    operating_expenses_l1: Decimal
+    actual_profit_l1: Decimal
+    tax_rate_l1: Decimal
+    tax_payable_l1: Decimal
+    reduction_amount_l1: Decimal
+    actual_tax_payable_l1: Decimal
+    declared_prepaid_cumulative_l1: Decimal
+    special_business_prepaid_l1: Decimal
+    tax_supplement_l1: Decimal
+    form_version: str
+    source_evidence: str
+    notes: str
+    declared_at: datetime
+    snapshot_at: datetime
+    created_at: datetime
+
+    model_config = ConfigDict(from_attributes=True)
+
+
+class TaxDeclarationStatusOut(BaseModel):
+    tax_type: str
+    period: str
+    status: str
+    declared_amount: Optional[Decimal] = None
+    paid_amount: Decimal = Decimal("0")
+    remaining_amount: Optional[Decimal] = None
+    snapshot_id: Optional[int] = None
+    unattributed_payment_count: int = 0
+    unattributed_payment_amount: Decimal = Decimal("0")
+
+
 class DeclaredPeriodOut(BaseModel):
     period: str
     period_start: str

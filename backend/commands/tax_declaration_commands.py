@@ -5,7 +5,7 @@ SurchargeDeclaration: 用户录入实际附加税（L1 外部输入），录入�
 """
 import logging
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 from decimal import Decimal
 from typing import Any, Optional
 
@@ -13,10 +13,11 @@ from sqlalchemy.orm import Session
 
 from .base import Command, CommandHandler, register
 from crud.base import log_op
-from models_finance import VATDeclaration, SurchargeDeclaration
+from models_finance import VATDeclaration, SurchargeDeclaration, IncomeTaxDeclaration
 from finance_integration import post_journal, get_or_create_ledger_id
 from errors import BusinessError, ErrorCode
 from utils import _d, Q2
+from utils.period import quarter_bounds
 
 logger = logging.getLogger("inventory")
 from utils.period import period_hash
@@ -176,6 +177,170 @@ class DeclareVATHandler(CommandHandler):
             "carry_forward_l1": float(carry_forward_l1.quantize(Q2)),
             "snapshot_at": declaration.snapshot_at.isoformat(),
             "uncertified_invoices": uncertified,
+        }
+
+
+# ── 企业所得税预缴声明 ──
+
+def _parse_quarter_period(period: str):
+    if not isinstance(period, str) or "-Q" not in period:
+        raise BusinessError(
+            code=ErrorCode.VALIDATION_ERROR,
+            data={"details": "企业所得税申报属期必须为 YYYY-Qn 格式，如 2026-Q3"},
+        )
+    year_s, quarter_s = period.split("-Q", 1)
+    try:
+        year, quarter = int(year_s), int(quarter_s)
+    except ValueError:
+        raise BusinessError(
+            code=ErrorCode.VALIDATION_ERROR,
+            data={"details": "企业所得税申报属期必须为 YYYY-Qn 格式，如 2026-Q3"},
+        )
+    if len(year_s) != 4 or quarter not in (1, 2, 3, 4):
+        raise BusinessError(
+            code=ErrorCode.VALIDATION_ERROR,
+            data={"details": "企业所得税申报属期必须为 YYYY-Qn 格式，季度取 1-4，如 2026-Q3"},
+        )
+    start, end_exclusive = quarter_bounds(year, quarter)
+    return year, quarter, start.date(), (end_exclusive - timedelta(days=1)).date()
+
+
+@dataclass
+class DeclareIncomeTax(Command):
+    period: str = ""
+    force: bool = False
+    declared_prepaid_cumulative: Optional[Decimal] = None
+    tax_supplement: Optional[Decimal] = None
+    actual_tax_payable: Optional[Decimal] = None
+    reduction_amount: Optional[Decimal] = None
+    special_business_prepaid: Decimal = Decimal("0")
+    form_version: str = ""
+    source_evidence: str = ""
+    notes: str = ""
+    declared_at: Optional[datetime] = None
+
+
+@register(DeclareIncomeTax)
+class DeclareIncomeTaxHandler(CommandHandler):
+    def handle(self, cmd: DeclareIncomeTax, db: Any) -> Any:
+        import models
+        from crud.finance.tax_declarations import generate_income_tax_prepayment
+        from policy.entity_profile import build_profile
+
+        year, quarter, period_start, period_end = _parse_quarter_period(cmd.period)
+
+        account = db.query(models.Account).filter(models.Account.id == cmd.account_id).first()
+        if not account:
+            raise BusinessError(code=ErrorCode.ACCOUNT_NOT_FOUND)
+
+        existing = db.query(IncomeTaxDeclaration).filter(
+            IncomeTaxDeclaration.account_id == cmd.account_id,
+            IncomeTaxDeclaration.period == cmd.period,
+        ).first()
+        if existing and not cmd.force:
+            raise BusinessError(
+                code=ErrorCode.DUPLICATE_ENTRY,
+                data={"details": f"期间 {cmd.period} 的企业所得税已申报（ID={existing.id}），如需覆盖请使用 force 参数"},
+            )
+        if existing:
+            log_op(db, cmd.account_id, "delete", "income_tax_declaration", existing.id,
+                   f"所得税申报覆盖删除: 期间={cmd.period}", operator=cmd.operator)
+            db.delete(existing)
+            db.flush()
+
+        system = generate_income_tax_prepayment(db, cmd.account_id, year, quarter)
+        profile = build_profile(account, ref_date=period_start)
+
+        declared_prepaid = (system["prepaid_tax"] if cmd.declared_prepaid_cumulative is None
+                            else _d(cmd.declared_prepaid_cumulative)).quantize(Q2)
+        reduction = (system["small_micro_discount"] if cmd.reduction_amount is None
+                     else _d(cmd.reduction_amount)).quantize(Q2)
+        actual_tax_payable = (system["actual_tax_payable"] if cmd.actual_tax_payable is None
+                              else _d(cmd.actual_tax_payable)).quantize(Q2)
+        special_prepaid = _d(cmd.special_business_prepaid).quantize(Q2)
+        expected_supplement = (actual_tax_payable - declared_prepaid - special_prepaid).quantize(Q2)
+        if cmd.tax_supplement is None:
+            tax_supplement = expected_supplement
+        else:
+            tax_supplement = _d(cmd.tax_supplement).quantize(Q2)
+            if tax_supplement != expected_supplement:
+                raise BusinessError(
+                    code=ErrorCode.VALIDATION_ERROR,
+                    data={"details": (
+                        f"A200000 第32行与公式不一致：实际应纳所得税额 {actual_tax_payable} "
+                        f"- 本年累计已预缴 {declared_prepaid} - 特定业务预缴 {special_prepaid} "
+                        f"= {expected_supplement}，但录入 {tax_supplement}"
+                    )},
+                    ai_instruction="STOP_RETRYING. 请按 A200000 第32行口径核对，不修改本期数凑平。",
+                )
+
+        declaration = IncomeTaxDeclaration(
+            account_id=cmd.account_id,
+            period=cmd.period,
+            period_start=period_start,
+            period_end=period_end,
+            income_type=profile.income_type,
+            operating_revenue_l1=system["operating_revenue"],
+            operating_cost_l1=system["operating_cost"],
+            tax_and_surcharge_l1=system["tax_and_surcharge"],
+            operating_expenses_l1=system["operating_expenses"],
+            actual_profit_l1=system["actual_profit"],
+            tax_rate_l1=_d(system["tax_rate"]).quantize(Decimal("0.0001")),
+            tax_payable_l1=(actual_tax_payable + reduction).quantize(Q2),
+            reduction_amount_l1=reduction,
+            actual_tax_payable_l1=actual_tax_payable,
+            declared_prepaid_cumulative_l1=declared_prepaid,
+            special_business_prepaid_l1=special_prepaid,
+            tax_supplement_l1=tax_supplement,
+            form_version=cmd.form_version or "A200000",
+            source_evidence=cmd.source_evidence,
+            notes=cmd.notes,
+            declared_at=cmd.declared_at or datetime.now(),
+            snapshot_at=datetime.now(),
+        )
+        db.add(declaration)
+        db.flush()
+
+        log_op(db, cmd.account_id, "create", "income_tax_declaration", declaration.id,
+               f"所得税申报声明: 期间={cmd.period}, 第32行={tax_supplement}", operator=cmd.operator)
+        db.flush()
+
+        declaration_data = {
+            "id": declaration.id,
+            "period": cmd.period,
+            "period_start": period_start.isoformat(),
+            "period_end": period_end.isoformat(),
+            "income_type": declaration.income_type,
+            "operating_revenue_l1": _d(declaration.operating_revenue_l1).quantize(Q2),
+            "operating_cost_l1": _d(declaration.operating_cost_l1).quantize(Q2),
+            "tax_and_surcharge_l1": _d(declaration.tax_and_surcharge_l1).quantize(Q2),
+            "operating_expenses_l1": _d(declaration.operating_expenses_l1).quantize(Q2),
+            "actual_profit_l1": _d(declaration.actual_profit_l1).quantize(Q2),
+            "tax_rate_l1": _d(declaration.tax_rate_l1).quantize(Decimal("0.0001")),
+            "tax_payable_l1": _d(declaration.tax_payable_l1).quantize(Q2),
+            "reduction_amount_l1": _d(declaration.reduction_amount_l1).quantize(Q2),
+            "actual_tax_payable_l1": _d(declaration.actual_tax_payable_l1).quantize(Q2),
+            "declared_prepaid_cumulative_l1": _d(declaration.declared_prepaid_cumulative_l1).quantize(Q2),
+            "special_business_prepaid_l1": _d(declaration.special_business_prepaid_l1).quantize(Q2),
+            "tax_supplement_l1": _d(declaration.tax_supplement_l1).quantize(Q2),
+            "form_version": declaration.form_version,
+            "source_evidence": declaration.source_evidence,
+            "notes": declaration.notes,
+            "declared_at": declaration.declared_at.isoformat(),
+            "snapshot_at": declaration.snapshot_at.isoformat(),
+        }
+        return {
+            "declaration": declaration_data,
+            "system_estimate": {
+                "tax_payable": system["tax_payable"],
+                "actual_tax_payable": system["actual_tax_payable"],
+                "prepaid_tax": system["prepaid_tax"],
+                "tax_supplement": system["tax_supplement"],
+            },
+            "differences": {
+                "system_vs_declared_tax_payable": (actual_tax_payable - _d(system["actual_tax_payable"])).quantize(Q2),
+                "declared_prepaid_vs_system": (declared_prepaid - _d(system["prepaid_tax"])).quantize(Q2),
+            },
         }
 
 

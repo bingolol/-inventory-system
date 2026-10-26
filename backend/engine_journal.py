@@ -345,6 +345,30 @@ class JournalEngine:
         partner_id = source.get("partner_id")
         debit_account = source.get("debit_account_code", "2202")
 
+        # 缴税等场景可由申报快照派生多个借方科目（如附加税三税种一张缴款书）
+        debit_lines = source.get("debit_lines")
+        if debit_lines:
+            lines = []
+            debit_total = Decimal("0")
+            for row in debit_lines:
+                code = row.get("account_code")
+                row_amount = Decimal(str(row.get("amount", 0)))
+                if not code or row_amount <= 0:
+                    raise AccountingError(AccountingErrorCode.VALIDATION_ERROR,
+                        f"缴款借方行必须包含 account_code 和正数金额，收到 {row}")
+                debit_total += row_amount
+                line = {"account_code": code, "debit": row_amount, "credit": Decimal("0")}
+                if partner_id is not None:
+                    line["partner_id"] = partner_id
+                    line["partner_type"] = "supplier"
+                lines.append(line)
+            if debit_total != amount:
+                raise AccountingError(AccountingErrorCode.VALIDATION_ERROR,
+                    f"缴款借方合计 {debit_total} 与付款金额 {amount} 不一致")
+            cash_code = "1002" if source.get("bank_account_id") is not None else "1001"
+            lines.append({"account_code": cash_code, "debit": Decimal("0"), "credit": amount})
+            return lines, "BNK", {"balance_check": True}
+
         # 借方:应付科目(应发金额 = 实发 + 代扣个税)
         gross = amount + withholding_tax
         dr_line = {"account_code": debit_account, "debit": gross, "credit": Decimal("0")}

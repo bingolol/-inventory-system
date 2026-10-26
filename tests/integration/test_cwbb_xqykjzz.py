@@ -92,13 +92,21 @@ class TestCWBBXQYKJZZ:
             assert receipt_resp.status_code in (200, 201)
             ids_to_clean["receipt"] = receipt_resp.json()["entity"]["entity_id"]
 
-            # 费用付款 -> CF06
+            # 费用付款 -> CF06（先建费用，付款才能解析应付对方）
+            expense_resp = client.post("/api/expenses", json={
+                "category": "办公用品", "functional_category": "管理费用",
+                "amount": 200, "expense_date": "2026-06-16",
+                "payment_method": "company", "payment_status": "unpaid",
+                "description": "办公费",
+            }, headers=HEADERS)
+            assert expense_resp.status_code in (200, 201), expense_resp.text
+            expense_id = expense_resp.json()["entity"]["entity_id"]
             payment_resp = client.post("/api/payments", json={
-                "payment_type": "expense", "related_entity_type": "expense", "related_entity_id": 1,
+                "payment_type": "expense", "related_entity_type": "expense", "related_entity_id": expense_id,
                 "amount": 200, "payment_method": "company", "payment_date": "2026-06-16",
                 "bank_account_id": bank_account_id, "description": "办公费"
             }, headers=HEADERS)
-            assert payment_resp.status_code in (200, 201)
+            assert payment_resp.status_code in (200, 201), payment_resp.text
             ids_to_clean["payment_expense"] = payment_resp.json()["entity"]["entity_id"]
 
             # 工资付款 -> CF04
