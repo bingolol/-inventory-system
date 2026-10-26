@@ -18,6 +18,7 @@ from commands.base import dispatch
 from commands.cash_commands import CreateExpense, CreatePayment
 from commands.tax_declaration_commands import DeclareIncomeTax
 from crud.finance import generate_balance_sheet, generate_income_tax_prepayment
+from crud.finance.tax_declarations import derive_tax_status
 from engine_tax_check import TaxCheckEngine
 from errors import BusinessError
 from finance_integration import CHART_OF_ACCOUNTS, EXPENSE_ACCOUNT_CODE_MAP, post_journal
@@ -117,6 +118,30 @@ def _payment_lines(db, payment_id):
 
 def _payment(db, payment_id):
     return db.query(models.Payment).filter(models.Payment.id == payment_id).one()
+
+
+def _income_declaration(db, period, *, declared_prepaid, tax_supplement,
+                        actual_tax_payable):
+    row = models_finance.IncomeTaxDeclaration(
+        account_id=1, period=period,
+        period_start=date(2026, 1, 1), period_end=date(2026, 3, 31),
+        income_type="small_micro",
+        operating_revenue_l1=Decimal("0"), operating_cost_l1=Decimal("0"),
+        tax_and_surcharge_l1=Decimal("0"), operating_expenses_l1=Decimal("0"),
+        actual_profit_l1=Decimal("0"), tax_rate_l1=Decimal("0.0500"),
+        tax_payable_l1=actual_tax_payable,
+        reduction_amount_l1=Decimal("0"),
+        actual_tax_payable_l1=actual_tax_payable,
+        declared_prepaid_cumulative_l1=declared_prepaid,
+        special_business_prepaid_l1=Decimal("0"),
+        tax_supplement_l1=tax_supplement,
+        form_version="A200000", source_evidence="测试",
+        notes="", declared_at=datetime(2026, 4, 10),
+        snapshot_at=datetime(2026, 4, 10),
+    )
+    db.add(row)
+    db.flush()
+    return row
 
 
 class TestIncomeTaxDeclaration:
@@ -283,6 +308,49 @@ class TestTaxPaymentAttribution:
         assert reversal.tax_period == "2026-Q3"
 
 
+class TestTaxDeclarationStatusDebitLines:
+    def test_small_scale_vat_status_exposes_222103(self, db, ledger):
+        _vat_declaration(db, payable=Decimal("100"))
+        row = derive_tax_status(db, 1, "vat", "2026-Q3")
+        assert row["debit_lines"] == [{
+            "account_code": "222103",
+            "account_name": "应交增值税-小规模",
+            "amount": Decimal("100.00"),
+        }]
+
+    def test_general_vat_status_exposes_222107(self, db, ledger):
+        account = db.query(models.Account).filter(models.Account.code == ledger.code).one()
+        account.taxpayer_type_l3 = "general"
+        ledger.taxpayer_type_l3 = "general"
+        db.flush()
+        _vat_declaration(db, period="2026-09", payable=Decimal("100"), taxpayer="general")
+        row = derive_tax_status(db, 1, "vat", "2026-09")
+        assert [line["account_code"] for line in row["debit_lines"]] == ["222107"]
+
+    def test_surcharge_status_exposes_three_debit_lines(self, db, ledger):
+        _surcharge_declaration(db)
+        row = derive_tax_status(db, 1, "surcharge", "2026-Q3")
+        assert [(line["account_code"], line["amount"]) for line in row["debit_lines"]] == [
+            ("222110", Decimal("7.00")),
+            ("222111", Decimal("3.00")),
+            ("222112", Decimal("2.00")),
+        ]
+
+    def test_income_tax_status_exposes_222105(self, db, ledger):
+        _manual_move(db, [("1122", Decimal("10000"), Decimal("0")),
+                          ("6001", Decimal("0"), Decimal("10000"))], name="收入")
+        declared = dispatch(DeclareIncomeTax(
+            account_id=1, operator="test", period="2026-Q3",
+            declared_prepaid_cumulative=Decimal("0"),
+        ), db)["declaration"]
+        row = derive_tax_status(db, 1, "income_tax", "2026-Q3")
+        assert row["debit_lines"] == [{
+            "account_code": "222105",
+            "account_name": "应交所得税",
+            "amount": Decimal(str(declared["tax_supplement_l1"])),
+        }]
+
+
 class TestTaxCheckAutoLoad:
     def _declare_zero(self, db):
         _vat_declaration(db, payable=Decimal("0"))
@@ -320,6 +388,79 @@ class TestTaxCheckAutoLoad:
         assert summary["system_estimated_tax_payable"] == 0.0
         assert summary["declared_tax_payable"] == 0.0
         assert summary["paid_amount"] == 0.0
+
+
+class TestIncomeTaxThreeAmounts:
+    def test_line_30_nonzero_prepaid_is_saved_and_subtracted(self, db, ledger):
+        _manual_move(db, [("1122", Decimal("10000"), Decimal("0")),
+                          ("6001", Decimal("0"), Decimal("10000"))], name="收入")
+        _manual_move(db, [("6601", Decimal("2000"), Decimal("0")),
+                          ("2202", Decimal("0"), Decimal("2000"))], name="费用")
+        system = generate_income_tax_prepayment(db, 1, 2026, 3)
+        result = dispatch(DeclareIncomeTax(
+            account_id=1, operator="test", period="2026-Q3",
+            declared_prepaid_cumulative=Decimal("300.00"),
+        ), db)
+        declaration = result["declaration"]
+        assert declaration["declared_prepaid_cumulative_l1"] == Decimal("300.00")
+        assert declaration["tax_supplement_l1"] == (
+            system["actual_tax_payable"] - Decimal("300.00")).quantize(Q2)
+        assert result["differences"]["declared_prepaid_vs_system"] == Decimal("300.00")
+
+    def test_cross_period_prepaid_uses_prior_declared_fact(self, db, ledger):
+        _income_declaration(
+            db, "2026-Q1",
+            declared_prepaid=Decimal("100.00"),
+            tax_supplement=Decimal("200.00"),
+            actual_tax_payable=Decimal("300.00"),
+        )
+        _manual_move(db, [("1122", Decimal("10000"), Decimal("0")),
+                          ("6001", Decimal("0"), Decimal("10000"))],
+                     move_date=date(2026, 6, 30), name="Q2收入")
+        system = generate_income_tax_prepayment(db, 1, 2026, 2)
+        assert system["prepaid_tax"] == Decimal("300.00")
+        result = dispatch(DeclareIncomeTax(
+            account_id=1, operator="test", period="2026-Q2",
+        ), db)
+        declaration = result["declaration"]
+        assert declaration["declared_prepaid_cumulative_l1"] == Decimal("300.00")
+        assert declaration["tax_supplement_l1"] == (
+            system["actual_tax_payable"] - Decimal("300.00")).quantize(Q2)
+
+    def test_three_amount_summary_reports_nonzero_differences(self, db, ledger):
+        _manual_move(db, [("1122", Decimal("10000"), Decimal("0")),
+                          ("6001", Decimal("0"), Decimal("10000"))], name="收入")
+        _manual_move(db, [("6601", Decimal("2000"), Decimal("0")),
+                          ("2202", Decimal("0"), Decimal("2000"))], name="费用")
+        system = generate_income_tax_prepayment(db, 1, 2026, 3)
+        dispatch(DeclareIncomeTax(
+            account_id=1, operator="test", period="2026-Q3",
+            declared_prepaid_cumulative=Decimal("0"),
+            actual_tax_payable=Decimal("350.00"),
+        ), db)
+        summary = TaxCheckEngine(db, 1).execute("2026-09")["income_tax_summary"]
+        assert summary["system_estimated_tax_payable"] == float(system["actual_tax_payable"])
+        assert summary["declared_tax_payable"] == 350.0
+        assert summary["paid_amount"] == 0.0
+        assert summary["diff_system_vs_declared"] == float(
+            system["actual_tax_payable"] - Decimal("350.00"))
+        assert summary["diff_declared_vs_paid"] == 350.0
+        assert summary["diff_system_vs_declared"] != 0
+        assert summary["diff_declared_vs_paid"] != 0
+
+    def test_paid_amount_is_separate_from_declared(self, db, ledger):
+        _manual_move(db, [("1122", Decimal("10000"), Decimal("0")),
+                          ("6001", Decimal("0"), Decimal("10000"))], name="收入")
+        dispatch(DeclareIncomeTax(
+            account_id=1, operator="test", period="2026-Q3",
+            declared_prepaid_cumulative=Decimal("0"),
+            actual_tax_payable=Decimal("350.00"),
+        ), db)
+        _tax_payment(db, Decimal("350.00"), "income_tax", "2026-Q3")
+        summary = TaxCheckEngine(db, 1).execute("2026-09")["income_tax_summary"]
+        assert summary["declared_tax_payable"] == 350.0
+        assert summary["paid_amount"] == 350.0
+        assert summary["diff_declared_vs_paid"] == 0.0
 
 
 class TestRemove222104AndExpenseMap:

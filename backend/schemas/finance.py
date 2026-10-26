@@ -517,6 +517,12 @@ class IncomeTaxDeclarationOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
 
+class TaxDebitLineOut(BaseModel):
+    account_code: str
+    account_name: str
+    amount: Decimal
+
+
 class TaxDeclarationStatusOut(BaseModel):
     tax_type: str
     period: str
@@ -525,6 +531,7 @@ class TaxDeclarationStatusOut(BaseModel):
     paid_amount: Decimal = Decimal("0")
     remaining_amount: Optional[Decimal] = None
     snapshot_id: Optional[int] = None
+    debit_lines: list[TaxDebitLineOut] = []
     unattributed_payment_count: int = 0
     unattributed_payment_amount: Decimal = Decimal("0")
 

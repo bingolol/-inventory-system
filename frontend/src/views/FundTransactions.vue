@@ -70,7 +70,7 @@
       <el-form :model="form" :rules="rules" ref="formRef" label-width="0">
         <FormGroup :title="`${mode==='receipt'?'收款':'付款'}信息`" :color="mode==='receipt'?'success':'danger'">
           <FormField :label="`${mode==='receipt'?'收款':'付款'}日期`" label-width="80px" prop="date"><el-date-picker v-model="form.date" type="date" value-format="YYYY-MM-DDTHH:mm:ss" style="width:100%;" /></FormField>
-          <FormField :label="`${mode==='receipt'?'收款':'付款'}金额`" label-width="80px" prop="amount"><el-input v-model.number="form.amount" /></FormField>
+          <FormField :label="`${mode==='receipt'?'收款':'付款'}金额`" label-width="80px" prop="amount"><el-input v-model.number="form.amount" :readonly="mode==='payment' && form.entity_type==='tax'" /></FormField>
           <FormField :label="`${mode==='receipt'?'收款':'付款'}类型`" label-width="80px"><el-select v-model="form.entity_type" style="width:100%" @change="form.related_entity_id = null">
             <el-option v-for="opt in entityTypeOptions" :key="opt.value" :label="opt.label" :value="opt.value" />
           </el-select></FormField>
@@ -91,7 +91,34 @@
             <FormField label="缴款属期" label-width="80px" prop="tax_period">
               <el-input v-model="form.tax_period" placeholder="如 2026-Q3 或 2026-09" />
             </FormField>
-            <div class="form-hint">缴款金额必须等于申报快照的应缴未缴额；先申报，后缴款。</div>
+            <div class="tax-status">
+              <div v-if="declarationLoading" class="form-hint">正在读取申报快照…</div>
+              <template v-else-if="declarationStatus && declarationStatus.status !== '未申报'">
+                <div class="tax-status-grid">
+                  <span>申报状态</span>
+                  <el-tag size="small" :type="declarationStatusTagType">{{ declarationStatus.status }}</el-tag>
+                  <span>申报额</span>
+                  <strong>{{ formatMoney(declarationStatus.declared_amount) }}</strong>
+                  <span>已缴</span>
+                  <strong>{{ formatMoney(declarationStatus.paid_amount) }}</strong>
+                  <span>应缴未缴</span>
+                  <strong class="tax-remaining">{{ formatMoney(declarationStatus.remaining_amount) }}</strong>
+                </div>
+                <div v-if="taxDebitLines.length" class="debit-lines">
+                  <div class="debit-title">缴款借方科目</div>
+                  <div v-for="line in taxDebitLines" :key="line.account_code" class="debit-line">
+                    <span>{{ line.account_code }} {{ line.account_name }}</span>
+                    <span>{{ formatMoney(line.amount) }}</span>
+                  </div>
+                </div>
+                <div v-if="declarationStatus.unattributed_payment_count" class="form-hint">
+                  另有 {{ declarationStatus.unattributed_payment_count }} 笔历史缴款未归属，金额 {{ formatMoney(declarationStatus.unattributed_payment_amount) }}。
+                </div>
+                <el-alert v-if="declarationError" :title="declarationError" type="warning" :closable="false" show-icon />
+              </template>
+              <el-alert v-else-if="declarationError" :title="declarationError" type="warning" :closable="false" show-icon />
+              <div v-else class="form-hint">填写有效属期后自动带出申报快照、应缴未缴额和借方科目。</div>
+            </div>
           </template>
           <FormField label="结算方式" label-width="80px"><el-select v-model="form.method" style="width:100%"><el-option label="公司账户" value="company" /><el-option label="个人垫付" value="private_advance" /></el-select></FormField>
           <FormField label="银行账户" label-width="80px"><el-select v-model="form.bank_account_id" clearable style="width:100%" placeholder="选择银行账户（可选）"><el-option v-for="ba in bankAccounts" :key="ba.id" :label="ba.bank_name" :value="ba.id" /></el-select></FormField>
@@ -104,7 +131,7 @@
 </template>
 
 <script setup>
-import { ref, computed } from 'vue'
+import { ref, computed, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import { Plus } from '@element-plus/icons-vue'
@@ -119,6 +146,7 @@ import paymentsApi from '../api/payments'
 import ordersApi from '../api/orders'
 import expensesApi from '../api/expenses'
 import partnersApi from '../api/partners'
+import { getDeclarationStatus } from '../api/taxDeclaration'
 import { formatMoney, formatDate, formatDateTime } from '../utils/format'
 import { useAccountAwareData } from '../composables/useAccountAwareData'
 import { useCrudDialog } from '../composables/useCrudDialog'
@@ -164,6 +192,69 @@ const entityTypeOptions = computed(() => {
 })
 
 const taxTypeLabels = { vat: '增值税', surcharge: '附加税', income_tax: '企业所得税', iit: '个人所得税' }
+
+const declarationStatus = ref(null)
+const declarationLoading = ref(false)
+const declarationError = ref('')
+let declarationRequestId = 0
+
+const isValidTaxPeriod = (period) => /^\d{4}-(0[1-9]|1[0-2]|Q[1-4])$/.test(period)
+
+const resetDeclarationStatus = () => {
+  declarationRequestId += 1
+  declarationStatus.value = null
+  declarationLoading.value = false
+  declarationError.value = ''
+}
+
+const loadDeclarationStatus = async () => {
+  const requestId = ++declarationRequestId
+  declarationStatus.value = null
+  declarationError.value = ''
+  if (mode.value !== 'payment' || form.value.entity_type !== 'tax') return
+  const period = String(form.value.tax_period || '').trim()
+  if (!isValidTaxPeriod(period)) return
+  declarationLoading.value = true
+  try {
+    const response = await getDeclarationStatus(period, form.value.tax_type)
+    if (requestId !== declarationRequestId) return
+    const rows = Array.isArray(response) ? response : [response]
+    const status = rows.find(row => row.tax_type === form.value.tax_type) || rows[0] || null
+    declarationStatus.value = status
+    if (!status) {
+      form.value.amount = 0
+      declarationError.value = '没有读取到申报状态，请稍后重试'
+      return
+    }
+    if (status.status === '未申报') {
+      form.value.amount = 0
+      declarationError.value = '该属期还没有申报快照，请先完成申报再缴款'
+      return
+    }
+    const remaining = Number(status.remaining_amount)
+    if (remaining > 0) {
+      form.value.amount = Number(remaining.toFixed(2))
+    } else {
+      form.value.amount = 0
+      declarationError.value = '该属期已缴清，无需重复缴款'
+    }
+  } catch (e) {
+    if (requestId !== declarationRequestId) return
+    declarationStatus.value = null
+    form.value.amount = 0
+    declarationError.value = '申报状态读取失败，请稍后重试'
+    handleError(e, { defaultMsg: '读取申报状态失败', feedback: 'silent' })
+  } finally {
+    if (requestId === declarationRequestId) declarationLoading.value = false
+  }
+}
+
+const taxDebitLines = computed(() => declarationStatus.value?.debit_lines || [])
+const declarationStatusTagType = computed(() => {
+  if (declarationStatus.value?.status === '已缴清') return 'success'
+  if (declarationStatus.value?.status === '已申报未缴') return 'warning'
+  return 'info'
+})
 
 const api = computed(() => mode.value === 'receipt' ? receiptsApi : paymentsApi)
 const dateField = computed(() => mode.value === 'receipt' ? 'receipt_date' : 'payment_date')
@@ -300,7 +391,20 @@ const {
     date: [{ required: true, message: '请选择日期', trigger: 'change' }],
     amount: [
       { required: true, message: '请输入金额', trigger: 'blur' },
-      { validator: (r, v, cb) => (Number(v) > 0 ? cb() : cb(new Error('金额必须大于 0'))), trigger: 'blur' }
+      { validator: (r, v, cb) => (Number(v) > 0 ? cb() : cb(new Error('金额必须大于 0'))), trigger: 'blur' },
+      {
+        validator: (r, v, cb) => {
+          if (mode.value !== 'payment' || form.value.entity_type !== 'tax') return cb()
+          if (declarationLoading.value) return cb(new Error('正在读取申报快照，请稍候'))
+          const status = declarationStatus.value
+          if (!status || status.status === '未申报') return cb(new Error('请先完成该属期申报'))
+          const remaining = Number(status.remaining_amount)
+          if (!(remaining > 0)) return cb(new Error('该属期已缴清，无需重复缴款'))
+          if (Number(v) !== remaining) return cb(new Error(`缴款金额必须等于应缴未缴额 ${formatMoney(remaining)}`))
+          cb()
+        },
+        trigger: 'blur'
+      }
     ],
     related_entity_id: [{
       validator: (r, v, cb) => {
@@ -311,8 +415,11 @@ const {
     }],
     tax_period: [{
       validator: (r, v, cb) => {
-        if (mode.value === 'payment' && form.value.entity_type === 'tax' && !v) cb(new Error('请填写缴款属期'))
-        else cb()
+        if (mode.value === 'payment' && form.value.entity_type === 'tax') {
+          if (!v) return cb(new Error('请填写缴款属期'))
+          if (!isValidTaxPeriod(v)) return cb(new Error('属期格式应为 YYYY-MM 或 YYYY-Qn'))
+        }
+        cb()
       },
       trigger: 'blur'
     }]
@@ -322,9 +429,21 @@ const {
   onSuccess: () => loadItems()
 })
 
+watch(
+  () => [form.value.entity_type, form.value.tax_type, form.value.tax_period],
+  () => {
+    if (mode.value === 'payment' && form.value.entity_type === 'tax') {
+      loadDeclarationStatus()
+    } else {
+      resetDeclarationStatus()
+    }
+  }
+)
+
 const onModeChange = () => {
   form.value = createEmptyForm()
   customerFilter.value = null
+  resetDeclarationStatus()
   resetPage()
   loadItems()
 }
@@ -332,6 +451,7 @@ const onModeChange = () => {
 const openCreateDialog = () => {
   openCreate()
   customerFilter.value = null
+  resetDeclarationStatus()
   loadReferences()
 }
 
@@ -354,4 +474,12 @@ useAccountAwareData(() => { loadItems() })
 /* 样式已集中到 global.css */
 .text-muted { color: var(--text-placeholder); }
 .form-hint { margin: -4px 0 12px 80px; font-size: 12px; color: var(--text-placeholder); }
+.tax-status { margin: -4px 0 12px 80px; }
+.tax-status .form-hint { margin: 6px 0 0; }
+.tax-status-grid { display: grid; grid-template-columns: 64px 1fr 64px 1fr; gap: 6px 10px; align-items: center; font-size: 12px; color: var(--text-regular); }
+.tax-status-grid strong { font-weight: 600; }
+.tax-remaining { color: var(--danger); }
+.debit-lines { margin-top: 8px; padding: 8px 10px; border-radius: 4px; background: var(--el-fill-color-lighter, #f5f7fa); }
+.debit-title { margin-bottom: 4px; font-size: 12px; color: var(--text-regular); }
+.debit-line { display: flex; justify-content: space-between; font-size: 12px; line-height: 1.8; }
 </style>

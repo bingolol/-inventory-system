@@ -238,6 +238,49 @@ def tax_paid_amount(db: Session, account_id: int, tax_type: str, period: str) ->
     return _d(total).quantize(Q2)
 
 
+_TAX_DEBIT_ACCOUNT_NAMES = {
+    "222103": "应交增值税-小规模",
+    "222105": "应交所得税",
+    "222107": "未交增值税",
+    "222110": "应交城市维护建设税",
+    "222111": "应交教育费附加",
+    "222112": "应交地方教育附加",
+}
+
+
+def _tax_debit_lines(db: Session, account_id: int, tax_type: str, period: str,
+                     declared: Decimal) -> list[dict]:
+    """返回缴款将生成的借方行；口径与 cash_commands._resolve_tax_payment 一致。"""
+    def line(code: str, amount: Decimal) -> dict:
+        return {
+            "account_code": code,
+            "account_name": _TAX_DEBIT_ACCOUNT_NAMES[code],
+            "amount": _d(amount).quantize(Q2),
+        }
+
+    if tax_type == "vat":
+        account = db.query(models.Account).filter(models.Account.id == account_id).first()
+        code = "222107" if account and account.taxpayer_type_l3 == TaxpayerType.GENERAL else "222103"
+        return [line(code, declared)]
+    if tax_type == "surcharge":
+        row = db.query(SurchargeDeclaration).filter(
+            SurchargeDeclaration.account_id == account_id,
+            SurchargeDeclaration.period == period,
+        ).first()
+        if not row:
+            return []
+        components = [
+            ("222110", row.urban_construction_tax_l1),
+            ("222111", row.education_surcharge_l1),
+            ("222112", row.local_education_surcharge_l1),
+        ]
+        return [line(code, amount) for code, amount in components
+                if _d(amount).quantize(Q2) > Q2]
+    if tax_type == "income_tax":
+        return [line("222105", declared)]
+    return []
+
+
 def derive_tax_status(db: Session, account_id: int, tax_type: str, period: str) -> dict:
     """申报状态由「快照 + 归属缴款」派生，不建状态表。"""
     snapshot_id, declared = declared_amount_for(db, account_id, tax_type, period)
@@ -269,6 +312,10 @@ def derive_tax_status(db: Session, account_id: int, tax_type: str, period: str) 
         "paid_amount": paid,
         "remaining_amount": remaining,
         "snapshot_id": snapshot_id,
+        "debit_lines": (
+            _tax_debit_lines(db, account_id, tax_type, period, declared)
+            if snapshot_id is not None and declared is not None else []
+        ),
         "unattributed_payment_count": int(unattributed[0] or 0),
         "unattributed_payment_amount": _d(unattributed[1]).quantize(Q2),
     }

@@ -28,7 +28,7 @@ E2E_MODULES = [
     ('资金费用', ['expenses.spec', 'cashflow.spec']),
     ('收件流程', ['intake']),
     ('账簿报表', ['reports.spec', 'report-template.spec', 'report-filling.spec', 'reconciliations.spec', 'logs.spec']),
-    ('税务', ['tax-report.spec', 'tax-check.spec']),
+    ('税务', ['tax-report.spec', 'tax-check.spec', 'tax-payment.spec']),
     ('系统巡检', ['dashboard.spec', 'personal.spec', 'backup.spec', 'isolation.spec', 'accountingGuide.spec', 'consoleErrors.spec']),
 ]
 
