@@ -1,7 +1,5 @@
 """FinanceEngine 单元测试 — 验证会计凭证正确生成"""
 import pytest
-from datetime import datetime
-
 from helpers import FIXED_DATE
 from decimal import Decimal
 from models import Account, Product, PurchaseOrder, PurchaseItem, SaleOrder, SaleItem

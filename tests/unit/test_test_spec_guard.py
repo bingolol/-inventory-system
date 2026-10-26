@@ -45,6 +45,17 @@ ALLOWED_SESSIONLOCAL = {
     "test_product_commands.py": "command_db 需要 SessionLocal + 写令牌与默认账本种子",
 }
 
+# 这些文件的专用 fixture 已在 ALLOWED_LOCAL_FIXTURES 登记，允许自建内存引擎。
+ALLOWED_ENGINE_FILES = {
+    "test_reports_api.py",
+    "test_reports_bs.py",
+    "test_reports_cf.py",
+    "test_reports_dual.py",
+    "test_reports_engine.py",
+    "test_snapshot_trace.py",
+    "test_security.py",
+}
+
 
 def _attr_chain(node):
     parts = []
@@ -95,10 +106,21 @@ def _is_account_id_eq_1(node):
     return is_account and isinstance(node.comparators[0], ast.Constant) and node.comparators[0].value == 1
 
 
-def _fixture_creates_db(fn):
+def _import_aliases(tree):
+    aliases = {}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom):
+            for alias in node.names:
+                if alias.name in {"create_engine", "sessionmaker", "SessionLocal"}:
+                    aliases[alias.asname or alias.name] = alias.name
+    return aliases
+
+
+def _fixture_creates_db(fn, aliases):
     for node in ast.walk(fn):
         if isinstance(node, ast.Call):
             tail = _attr_chain(node.func).split(".")[-1]
+            tail = aliases.get(tail, tail)
             if tail in {"create_engine", "sessionmaker", "SessionLocal"} or tail.endswith("create_engine"):
                 return True
     return False
@@ -106,18 +128,26 @@ def _fixture_creates_db(fn):
 
 def scan_python_source(filename: str, source: str) -> list[str]:
     tree = ast.parse(source)
+    aliases = _import_aliases(tree)
     problems: list[str] = []
     for node in ast.walk(tree):
         if isinstance(node, ast.Call):
             chain = _attr_chain(node.func)
+            tail = aliases.get(chain.split(".")[-1], chain.split(".")[-1])
             if chain == "sys.path.insert":
                 problems.append(f"{filename}:{node.lineno} 禁止 sys.path.insert（AP-1）")
             elif chain == "pytest.skip":
                 problems.append(f"{filename}:{node.lineno} 测试体内禁止 pytest.skip（AP-3）")
-            elif chain in {"datetime.now", "date.today", "time.time", "time.time_ns"} and filename not in ALLOWED_TIME_CALLS:
+            elif chain in {"datetime.now", "datetime.utcnow", "date.today", "time.time", "time.time_ns"} and filename not in ALLOWED_TIME_CALLS:
                 problems.append(f"{filename}:{node.lineno} 测试数据禁止使用当前时间（{chain}）")
-            elif chain.split(".")[-1] == "SessionLocal" and filename not in ALLOWED_SESSIONLOCAL:
+            elif tail in {"create_engine", "sessionmaker"} and filename not in ALLOWED_ENGINE_FILES:
+                problems.append(f"{filename}:{node.lineno} 单元测试禁止自行创建数据库引擎，使用共享 db fixture")
+            elif tail == "SessionLocal" and filename not in ALLOWED_SESSIONLOCAL:
                 problems.append(f"{filename}:{node.lineno} 单元测试禁止直接使用 SessionLocal（AP-10）")
+            if tail == "filter_by":
+                for kw in node.keywords:
+                    if kw.arg == "id" and isinstance(kw.value, ast.Constant) and kw.value.value == 1:
+                        problems.append(f"{filename}:{node.lineno} 禁止用 filter_by(id=1) 硬编码账号 ID")
         if isinstance(node, ast.Constant) and isinstance(node.value, str):
             value = node.value
             if ("sqlite://" in value and ":memory:" not in value) or "postgres" in value.lower() or "mysql" in value.lower():
@@ -130,7 +160,7 @@ def scan_python_source(filename: str, source: str) -> list[str]:
                 allowed = ALLOWED_LOCAL_FIXTURES.get(filename, {})
                 if name in {"db", "client"}:
                     problems.append(f"{filename}:{node.lineno} 禁止复制共享 {name} fixture（AP-2）")
-                elif (name.endswith("_db") or name.endswith("_client") or _fixture_creates_db(node)) and name not in allowed:
+                elif (name.endswith("_db") or name.endswith("_client") or _fixture_creates_db(node, aliases)) and name not in allowed:
                     problems.append(f"{filename}:{node.lineno} 专用 fixture {name} 未登记白名单")
             if node.name.startswith("test") and not _is_skipped(node) and not _has_assertion(node):
                 problems.append(f"{filename}:{node.lineno} 测试没有显式断言：{node.name}")
@@ -257,6 +287,33 @@ def test_expired():
 '''
     assert scan_python_source("test_auth_middleware.py", source) == []
     assert any("当前时间" in p for p in scan_python_source("test_other.py", source))
+
+
+def test_unit_conftest_uses_memory_db():
+    source = (UNIT_DIR / "conftest.py").read_text(encoding="utf-8")
+    assert "sqlite:///:memory:" in source
+    assert "datetime.now(" not in source and "date.today(" not in source
+
+
+def test_engine_creation_in_test_body_is_flagged():
+    source = '''
+from sqlalchemy import create_engine as ce
+
+def test_bad():
+    engine = ce("sqlite:///:memory:")
+    assert engine is not None
+'''
+    problems = scan_python_source("test_other.py", source)
+    assert any("禁止自行创建数据库引擎" in p for p in problems)
+
+
+def test_filter_by_hardcoded_id_is_flagged():
+    source = '''
+def test_bad(db):
+    assert db.query(Account).filter_by(id=1).one() is not None
+'''
+    problems = scan_python_source("test_other.py", source)
+    assert any("filter_by(id=1)" in p for p in problems)
 
 
 def test_frontend_scanner_catches_common_violations():
