@@ -243,8 +243,14 @@ class DeclareIncomeTaxHandler(CommandHandler):
                 data={"details": f"期间 {cmd.period} 的企业所得税已申报（ID={existing.id}），如需覆盖请使用 force 参数"},
             )
         if existing:
-            log_op(db, cmd.account_id, "delete", "income_tax_declaration", existing.id,
-                   f"所得税申报覆盖删除: 期间={cmd.period}", operator=cmd.operator)
+            log_op(
+                db, cmd.account_id, "delete", "income_tax_declaration", existing.id,
+                f"所得税申报覆盖删除: 期间={cmd.period}, "
+                f"旧第30行={_d(existing.declared_prepaid_cumulative_l1)}, "
+                f"旧第32行={_d(existing.tax_supplement_l1)}, "
+                f"旧实际应纳={_d(existing.actual_tax_payable_l1)}",
+                operator=cmd.operator,
+            )
             db.delete(existing)
             db.flush()
 

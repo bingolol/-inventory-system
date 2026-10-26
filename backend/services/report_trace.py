@@ -230,23 +230,29 @@ def _components_for(db: Session, report: dict, sn: LedgerSnapshot, statement: st
     return []
 
 
-def _warnings_for(db: Session, account_id: int, anchor: str, line_code: str, column: str):
+def _warnings_for(db: Session, account_id: int, anchor: str, line_code: str, column: str,
+                  version=None):
     query = db.query(ReportWarning).filter(
         ReportWarning.account_id == account_id,
         ReportWarning.row_code == line_code,
         ReportWarning.column_code.in_((column, '')),
         ReportWarning.anchor_key == anchor,
     )
+    query = (query.filter(ReportWarning.version_id == version.id) if version is not None
+             else query.filter(ReportWarning.version_id.is_(None)))
     rows = query.order_by(ReportWarning.id).all()
     return serialize_warnings(db, account_id, rows)
 
 
-def _drafts_for(db: Session, account_id: int, anchor: str, statement: str, line_code: str):
+def _drafts_for(db: Session, account_id: int, anchor: str, statement: str, line_code: str,
+                version=None):
     query = db.query(ReportExplanationDraft).filter(
         ReportExplanationDraft.account_id == account_id,
         ReportExplanationDraft.anchor_key == anchor,
         ReportExplanationDraft.target_key.in_((f'{statement}:{line_code}', line_code)),
     )
+    query = (query.filter(ReportExplanationDraft.version_id == version.id) if version is not None
+             else query.filter(ReportExplanationDraft.version_id.is_(None)))
     return [serialize_explanation(db, row) for row in query.order_by(ReportExplanationDraft.id).all()]
 
 
@@ -321,8 +327,8 @@ def build_number_trace(db: Session, account_id: int, *, statement: str, line: st
     components = _components_for(db, report, sn, statement, row, column, start, end)
     component_total = sum((_d(item['amount']) for item in components if item.get('amount') is not None), Decimal('0'))
     difference = None if row_amount is None else (row_amount - component_total).quantize(Q2)
-    warnings = _warnings_for(db, account_id, resolved_anchor, line_code, column)
-    drafts = _drafts_for(db, account_id, resolved_anchor, statement, line_code)
+    warnings = _warnings_for(db, account_id, resolved_anchor, line_code, column, version=version)
+    drafts = _drafts_for(db, account_id, resolved_anchor, statement, line_code, version=version)
     baseline = _baseline_diff(db, account_id, period_end, statement, line_code, version=version)
     rule_ids = sorted({rule for draft in drafts for rule in (draft.get('rule_ids') or [])})
     rules = ([{'id': rule_id, 'title': rule_id, 'source': 'rule_library',

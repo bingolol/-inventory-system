@@ -60,25 +60,25 @@ class TaxCheckInvoiceLine(BaseModel):
 
 class IncomeTaxSummary(BaseModel):
     """所得税三额分离：系统测算 / 实际申报 / 实际缴款。"""
-    system_estimated_tax_payable: float | None = None
-    declared_tax_payable: float | None = None
-    declared_prepaid_cumulative: float | None = None
-    declared_tax_supplement: float | None = None
-    paid_amount: float = 0.0
-    diff_system_vs_declared: float | None = None
-    diff_declared_vs_paid: float | None = None
+    system_estimated_tax_payable: Decimal | None = None
+    declared_tax_payable: Decimal | None = None
+    declared_prepaid_cumulative: Decimal | None = None
+    declared_tax_supplement: Decimal | None = None
+    paid_amount: Decimal = Decimal("0.00")
+    diff_system_vs_declared: Decimal | None = None
+    diff_declared_vs_paid: Decimal | None = None
 
 
 class TaxDeclarationStatus(BaseModel):
     tax_type: str
     period: str
     status: str
-    declared_amount: float | None = None
-    paid_amount: float = 0.0
-    remaining_amount: float | None = None
+    declared_amount: Decimal | None = None
+    paid_amount: Decimal = Decimal("0.00")
+    remaining_amount: Decimal | None = None
     snapshot_id: int | None = None
     unattributed_payment_count: int = 0
-    unattributed_payment_amount: float = 0.0
+    unattributed_payment_amount: Decimal = Decimal("0.00")
 
 
 class TaxCheckResponse(BaseModel):

@@ -76,6 +76,13 @@ class ErrorCode(str, Enum):
     INVOICE_CERTIFICATION_INVALID = 'INVOICE_CERTIFICATION_INVALID'
     RECEIPT_NOT_FOUND = 'RECEIPT_NOT_FOUND'
     PAYMENT_NOT_FOUND = 'PAYMENT_NOT_FOUND'
+    TAX_NOT_DECLARED = 'TAX_NOT_DECLARED'
+    TAX_PAYMENT_AMOUNT_MISMATCH = 'TAX_PAYMENT_AMOUNT_MISMATCH'
+    DUPLICATE_TAX_PAYMENT = 'DUPLICATE_TAX_PAYMENT'
+    VAT_TRANSFER_OUT_MISSING = 'VAT_TRANSFER_OUT_MISSING'
+    TAX_DECLARATION_SPLIT_MISMATCH = 'TAX_DECLARATION_SPLIT_MISMATCH'
+    TAX_PAYMENT_ZERO = 'TAX_PAYMENT_ZERO'
+    TAX_PAYMENT_UNSUPPORTED = 'TAX_PAYMENT_UNSUPPORTED'
     REPORT_TEMPLATE_REQUIRED = 'REPORT_TEMPLATE_REQUIRED'
     REPORT_VERSION_NOT_FOUND = 'REPORT_VERSION_NOT_FOUND'
     REPORT_VERSION_INPUT_INVALID = 'REPORT_VERSION_INPUT_INVALID'
@@ -271,6 +278,13 @@ ERROR_REGISTRY: dict[ErrorCode, tuple[int, ActionType, str, str]] = {
     ErrorCode.INVOICE_CERTIFICATION_INVALID: (422, ActionType.USER_INPUT, '发票认证条件不满足：{details}', 'STOP_RETRYING. 只有进项专票可认证；核对发票方向、票种和状态。'),
     ErrorCode.RECEIPT_NOT_FOUND: (404, ActionType.NONE, '收款不存在: ID={receipt_id}', 'STOP_RETRYING. 收款记录不存在，请检查ID是否正确。'),
     ErrorCode.PAYMENT_NOT_FOUND: (404, ActionType.NONE, '付款不存在: ID={payment_id}', 'STOP_RETRYING. 付款记录不存在，请检查ID是否正确。'),
+    ErrorCode.TAX_NOT_DECLARED: (422, ActionType.USER_INPUT, '属期 {period} 的{tax_type_label}尚未申报，不能缴款；请先完成申报', 'STOP_RETRYING. 先申报后缴款，缴款金额和科目由申报快照决定。'),
+    ErrorCode.TAX_PAYMENT_AMOUNT_MISMATCH: (422, ActionType.USER_INPUT, '缴款金额必须等于申报快照应缴未缴额 {declared} 元，收到 {amount} 元；本阶段不支持部分缴纳', 'STOP_RETRYING. 核对申报快照的应缴未缴额，不能部分缴纳或自行改金额。'),
+    ErrorCode.DUPLICATE_TAX_PAYMENT: (409, ActionType.USER_INPUT, '属期 {period} 的{tax_type_label}已存在归属缴款 {paid} 元，不能重复缴款', 'STOP_RETRYING. 核对已有缴款和红冲记录，不重复缴款。'),
+    ErrorCode.VAT_TRANSFER_OUT_MISSING: (409, ActionType.USER_INPUT, '属期 {period} 缺少转出未交增值税凭证，一般纳税人缴款前必须先完成增值税申报', 'STOP_RETRYING. 先完成增值税申报并生成转出未交增值税凭证，再缴款。'),
+    ErrorCode.TAX_DECLARATION_SPLIT_MISMATCH: (422, ActionType.USER_INPUT, '附加税申报快照分项合计与合计数 {declared} 不一致，请重新申报', 'STOP_RETRYING. 核对附加税三个分项与合计，不强行缴款。'),
+    ErrorCode.TAX_PAYMENT_ZERO: (422, ActionType.USER_INPUT, '属期 {period} 的{tax_type_label}应缴额为 0，无需缴款', 'STOP_RETRYING. 应缴额为 0 不需要缴款，核对申报快照。'),
+    ErrorCode.TAX_PAYMENT_UNSUPPORTED: (422, ActionType.USER_INPUT, '当前税种不支持缴款：{tax_type_label}', 'STOP_RETRYING. 核对税种；个人所得税代扣仍通过工资付款处理。'),
     ErrorCode.REPORT_TEMPLATE_REQUIRED: (422, ActionType.USER_INPUT, '请在软件中选择税务局.xls模板并先做模板预检，不再从固定桌面目录取模板', 'STOP_RETRYING. 请选择模板并先预检。'),
     ErrorCode.REPORT_VERSION_NOT_FOUND: (404, ActionType.USER_INPUT, '当前账本没有此报表版本', 'STOP_RETRYING. 核对当前账本和版本编号，不能跨账本读取。'),
     ErrorCode.REPORT_VERSION_INPUT_INVALID: (422, ActionType.USER_INPUT, '报表版本参数有误，请填写明确期间、非空口径说明或有效版本编号，不添加未定义字段', 'STOP_RETRYING. 核对工具字段，不猜口径或覆盖当前账本。'),

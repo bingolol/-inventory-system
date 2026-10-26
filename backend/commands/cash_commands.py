@@ -283,8 +283,8 @@ def _resolve_tax_payment(db: Any, account_id: int, data: PaymentCreate) -> list:
 
     if tax_type == "iit":
         raise BusinessError(
-            code=ErrorCode.VALIDATION_ERROR,
-            data={"details": "个人所得税缴款本阶段未实现；工资代扣个税仍通过工资付款处理"},
+            code=ErrorCode.TAX_PAYMENT_UNSUPPORTED,
+            data={"tax_type_label": label},
         )
     if tax_type == "income_tax" and (not tax_period or "-Q" not in tax_period):
         raise BusinessError(
@@ -295,34 +295,33 @@ def _resolve_tax_payment(db: Any, account_id: int, data: PaymentCreate) -> list:
     snapshot_id, declared = declared_amount_for(db, account_id, tax_type, tax_period)
     if snapshot_id is None:
         raise BusinessError(
-            code=ErrorCode.VALIDATION_ERROR,
-            data={"details": f"{tax_period} 的{label}尚未申报，不能缴款；请先完成{label}申报"},
-            ai_instruction="STOP_RETRYING. 先申报后缴款，缴款金额和科目由申报快照决定。",
+            code=ErrorCode.TAX_NOT_DECLARED,
+            data={"period": tax_period, "tax_type_label": label},
         )
 
     amount = to_decimal(data.amount).quantize(Q2)
     declared = declared.quantize(Q2)
     if declared <= Q2:
         raise BusinessError(
-            code=ErrorCode.VALIDATION_ERROR,
-            data={"details": f"{tax_period} 的{label}应缴额为 0，无需缴款"},
+            code=ErrorCode.TAX_PAYMENT_ZERO,
+            data={"period": tax_period, "tax_type_label": label},
         )
     if amount != declared:
         raise BusinessError(
-            code=ErrorCode.VALIDATION_ERROR,
-            data={"details": f"缴款金额必须等于申报快照应缴未缴额 {declared} 元，收到 {amount} 元；本阶段不支持部分缴纳"},
+            code=ErrorCode.TAX_PAYMENT_AMOUNT_MISMATCH,
+            data={"declared": declared, "amount": amount},
         )
 
     paid = tax_paid_amount(db, account_id, tax_type, tax_period)
     if paid > Q2:
         raise BusinessError(
-            code=ErrorCode.VALIDATION_ERROR,
-            data={"details": f"{tax_period} 的{label}已存在归属缴款 {paid} 元，不能重复缴款"},
+            code=ErrorCode.DUPLICATE_TAX_PAYMENT,
+            data={"period": tax_period, "tax_type_label": label, "paid": paid},
         )
 
     if tax_type == "vat":
-        account = db.query(Account).filter(Account.id == account_id).first()
-        if account and account.taxpayer_type_l3 == "general":
+        from policy.entity_profile import load_profile
+        if load_profile(db, account_id).vat_type == "general":
             ledger_id = get_or_create_ledger_id(db, account_id)
             transfer = db.query(AccountMove).filter(
                 AccountMove.ledger_id == ledger_id,
@@ -332,8 +331,8 @@ def _resolve_tax_payment(db: Any, account_id: int, data: PaymentCreate) -> list:
             ).first()
             if not transfer:
                 raise BusinessError(
-                    code=ErrorCode.VALIDATION_ERROR,
-                    data={"details": f"{tax_period} 缺少转出未交增值税凭证，一般纳税人缴款前必须先完成增值税申报"},
+                    code=ErrorCode.VAT_TRANSFER_OUT_MISSING,
+                    data={"period": tax_period},
                 )
             return [{"account_code": "222107", "amount": declared}]
         return [{"account_code": "222103", "amount": declared}]
@@ -351,8 +350,8 @@ def _resolve_tax_payment(db: Any, account_id: int, data: PaymentCreate) -> list:
         debit_lines = [{"account_code": code, "amount": amt} for code, amt in components if amt > Q2]
         if sum((line["amount"] for line in debit_lines), Decimal("0")) != declared:
             raise BusinessError(
-                code=ErrorCode.VALIDATION_ERROR,
-                data={"details": f"附加税申报快照分项合计与合计数 {declared} 不一致，请重新申报"},
+                code=ErrorCode.TAX_DECLARATION_SPLIT_MISMATCH,
+                data={"declared": declared},
             )
         return debit_lines
 
@@ -360,8 +359,8 @@ def _resolve_tax_payment(db: Any, account_id: int, data: PaymentCreate) -> list:
         return [{"account_code": "222105", "amount": declared}]
 
     raise BusinessError(
-        code=ErrorCode.VALIDATION_ERROR,
-        data={"details": f"不支持的缴款税种: {tax_type}"},
+        code=ErrorCode.TAX_PAYMENT_UNSUPPORTED,
+        data={"tax_type_label": label},
     )
 
 

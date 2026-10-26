@@ -169,6 +169,31 @@ class TestWarningContract:
             report_contract.decide_warning(db, 2, data, 'test')
         assert failure.value.code == ErrorCode.REPORT_WARNING_NOT_FOUND
 
+    def test_trace_warnings_are_scoped_to_version(self, db, ledger):
+        report = _seed_report(db)
+        version1 = _version(db, report)
+        version2 = _version(db, report)
+
+        def item(current, source_text):
+            return ReportWarningItem(
+                row_code='BS-36', column_code='end_amount', field_label='应交税费',
+                current_value=current, expected_value=current, unit='元',
+                source_text=source_text, category='must_fix',
+            )
+
+        warning1 = _import(db, item=item('150.00', 'v1'), version_id=version1.id)['created'][0]
+        warning2 = _import(db, item=item('160.00', 'v2'), version_id=version2.id)['created'][0]
+        warning0 = _import(db, item=item('170.00', 'unsaved'))['created'][0]
+
+        trace1 = build_number_trace(db, 1, statement='balance_sheet', line='BS-36',
+                                    version_id=version1.id)
+        trace2 = build_number_trace(db, 1, statement='balance_sheet', line='BS-36',
+                                    version_id=version2.id)
+        trace0 = build_number_trace(db, 1, statement='balance_sheet', line='BS-36', anchor=ANCHOR)
+        assert [row['id'] for row in trace1['warnings']] == [warning1]
+        assert [row['id'] for row in trace2['warnings']] == [warning2]
+        assert [row['id'] for row in trace0['warnings']] == [warning0]
+
     def test_warning_source_links_persisted(self, db, ledger):
         item = ReportWarningItem(
             row_code='BS-36', column_code='end_amount', field_label='应交税费',

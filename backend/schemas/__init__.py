@@ -53,7 +53,6 @@ from .finance import (
     CashFlowStatement,
     VATDeclarationCreate, VATDeclarationOut,
     SurchargeDeclarationCreate, SurchargeDeclarationOut,
-    IncomeTaxDeclarationCreate, IncomeTaxDeclarationOut, TaxDeclarationStatusOut,
     DeclaredPeriodOut,
 )
 
@@ -97,7 +96,6 @@ __all__ = [
     "TaxReport", "TaxReportMonth", "IncomeTaxReport",
     "VATDeclaration", "VATDeclarationCreate", "VATDeclarationOut",
     "SurchargeDeclarationCreate", "SurchargeDeclarationOut",
-    "IncomeTaxDeclarationCreate", "IncomeTaxDeclarationOut", "TaxDeclarationStatusOut",
     "DeclaredPeriodOut",
     "IncomeTaxPrepayment", "AssetDepreciationDetail",
     "BalanceSheet", "IncomeStatement",

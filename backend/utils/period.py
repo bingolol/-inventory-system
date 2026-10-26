@@ -44,9 +44,20 @@ def period_bounds(period: str) -> Tuple[date, date]:
     return date(year, month, 1), date(year, month, last_day)
 
 
+def quarter_of_month(month: int) -> int:
+    """返回月份所在季度（1..4）。"""
+    return (month - 1) // 3 + 1
+
+
+def month_period_to_quarter(period: str) -> str:
+    """YYYY-MM → 所属季度 YYYY-Qn。"""
+    year, month = _validate_period(period)
+    return f"{year}-Q{quarter_of_month(month)}"
+
+
 def quarter_end_month(month: int) -> int:
     """返回该月所在季度末月份（1→3, 6→6, 12→12）"""
-    return ((month - 1) // 3 + 1) * 3
+    return quarter_of_month(month) * 3
 
 
 def quarter_bounds(year: int, quarter: int) -> Tuple[datetime, datetime]:

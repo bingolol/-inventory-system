@@ -80,6 +80,14 @@ def build_profile(account: "Account", ref_date: Optional[date] = None,
     )
 
 
+def load_profile(db: "Session", account_id: int,
+                 ref_date: Optional[date] = None) -> EntityProfile:
+    """一次加载 Account 并构建画像，避免各层重复查询和字段解读。"""
+    from models import Account
+    account = db.query(Account).filter(Account.id == account_id).first()
+    return build_profile(account, ref_date)
+
+
 def refine_small_micro(profile: EntityProfile, profit: "Decimal", threshold: "Decimal") -> EntityProfile:
     """对一般纳税人进一步判定小型微利企业身份（利润门槛）。
 

@@ -9,10 +9,10 @@ import models
 from enums import (InvoiceDirection, InvoiceType,
                    CertificationStatus, TaxpayerType)
 from utils import _d, Q2
-from utils.period import quarter_bounds
+from utils.period import month_period_to_quarter, quarter_bounds
 from errors import BusinessError, ErrorCode
 from accounting_engine import AccountingEngine
-from policy.entity_profile import build_profile
+from policy.entity_profile import build_profile, load_profile
 from policy.policy_engine import calculate_vat as policy_vat, calculate_income_tax as policy_income_tax
 from models_finance import (
     Ledger, LedgerAccount, AccountMove, AccountMoveLine,
@@ -29,7 +29,7 @@ def _quarter_range(year: int, quarter: int):
 
 def compute_carry_forward(db, account, start_date):
     """计算一般纳税人上期期末留抵税额。小规模纳税人返回 0。"""
-    if not account or account.taxpayer_type_l3 != "general":
+    if not account or build_profile(account).vat_type != "general":
         return Decimal("0")
     prev_end = start_date - timedelta(seconds=1)
     ledger = db.query(Ledger).filter(Ledger.code == account.code).first()
@@ -123,7 +123,7 @@ def aggregate_vat_invoices(db: Session, account_id: int, start_date: datetime, e
     input_total = Decimal('0')
     input_tax_l1 = Decimal('0')
     in_invoices = []
-    if account.taxpayer_type_l3 == TaxpayerType.GENERAL:
+    if build_profile(account).vat_type == TaxpayerType.GENERAL:
         in_invoices = db.query(models.Invoice).filter(
             models.Invoice.account_id == account_id,
             models.Invoice.direction == InvoiceDirection.IN,
@@ -159,11 +159,10 @@ def resolve_declaration_periods(db: Session, account_id: int, period: str):
     增值税/附加税：一般纳税人按月（YYYY-MM），小规模按季（YYYY-Qn）；
     企业所得税预缴始终按季（YYYY-Qn）。
     """
-    year, month = int(period[:4]), int(period[5:7])
-    quarter = (month - 1) // 3 + 1
-    account = db.query(models.Account).filter(models.Account.id == account_id).first()
-    vat_period = period if account and account.taxpayer_type_l3 == TaxpayerType.GENERAL else _quarter_period(year, quarter)
-    return vat_period, _quarter_period(year, quarter)
+    quarter_period = month_period_to_quarter(period)
+    profile = load_profile(db, account_id)
+    vat_period = period if profile.vat_type == TaxpayerType.GENERAL else quarter_period
+    return vat_period, quarter_period
 
 
 def load_declared_values(db: Session, account_id: int, period: str) -> dict:
@@ -259,8 +258,7 @@ def _tax_debit_lines(db: Session, account_id: int, tax_type: str, period: str,
         }
 
     if tax_type == "vat":
-        account = db.query(models.Account).filter(models.Account.id == account_id).first()
-        code = "222107" if account and account.taxpayer_type_l3 == TaxpayerType.GENERAL else "222103"
+        code = "222107" if load_profile(db, account_id).vat_type == TaxpayerType.GENERAL else "222103"
         return [line(code, declared)]
     if tax_type == "surcharge":
         row = db.query(SurchargeDeclaration).filter(

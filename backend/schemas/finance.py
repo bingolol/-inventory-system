@@ -1,6 +1,6 @@
 from pydantic import BaseModel, Field, ConfigDict
 from typing import Optional, List
-from datetime import datetime
+from datetime import date, datetime
 from decimal import Decimal
 
 from schemas.invoice import InvoiceOut
@@ -492,8 +492,8 @@ class IncomeTaxDeclarationCreate(BaseModel):
 class IncomeTaxDeclarationOut(BaseModel):
     id: int
     period: str
-    period_start: str
-    period_end: str
+    period_start: date
+    period_end: date
     income_type: str
     operating_revenue_l1: Decimal
     operating_cost_l1: Decimal

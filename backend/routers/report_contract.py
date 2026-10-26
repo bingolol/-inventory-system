@@ -10,8 +10,9 @@ from commands.report_contract_commands import (
     ImportReportWarnings, UpdateReportExplanation,
 )
 from database import get_db
+from errors import BusinessError, ErrorCode
 from schemas.report_contract import (
-    ReportBaselineCreate, ReportExplanationArchive,
+    ReportAnchorBind, ReportBaselineCreate, ReportExplanationArchive,
     ReportExplanationConfirm, ReportExplanationCreate, ReportExplanationDraftRequest,
     ReportExplanationUpdateRequest, ReportWarningDecisionInput, ReportWarningImport,
     ReportWarningSingleCreate, ReportWarningTranslate,
@@ -23,6 +24,12 @@ from services.report_trace import ReportTraceService
 from uow import unit_of_work
 
 router = APIRouter()
+
+
+def _require_same_id(path_id: int, body_id: int, label: str) -> None:
+    if body_id != path_id:
+        raise BusinessError(code=ErrorCode.REPORT_CONTRACT_INVALID,
+                            data={'details': f'路径{label}编号与请求体不一致'})
 
 
 @router.get('/report-versions/{version_id}/trace')
@@ -81,10 +88,7 @@ def import_warnings(data: ReportWarningImport, account_id: int = Depends(get_acc
 def decide_warning(warning_id: int, data: ReportWarningDecisionInput,
                    account_id: int = Depends(get_account_id),
                    operator: str = Depends(get_operator), db: Session = Depends(get_db)) -> dict:
-    if data.warning_id != warning_id:
-        from errors import BusinessError, ErrorCode
-        raise BusinessError(code=ErrorCode.REPORT_CONTRACT_INVALID,
-                            data={'details': '路径警告编号与请求体不一致'})
+    _require_same_id(warning_id, data.warning_id, '警告')
     with unit_of_work(db):
         return dispatch(DecideReportWarning(account_id=account_id, operator=operator,
                                             data=data), db)
@@ -127,10 +131,7 @@ def update_explanation(explanation_id: int, data: ReportExplanationUpdateRequest
                        account_id: int = Depends(get_account_id),
                        operator: str = Depends(get_operator),
                        db: Session = Depends(get_db)) -> dict:
-    if data.explanation_id != explanation_id:
-        from errors import BusinessError, ErrorCode
-        raise BusinessError(code=ErrorCode.REPORT_CONTRACT_INVALID,
-                            data={'details': '路径草稿编号与请求体不一致'})
+    _require_same_id(explanation_id, data.explanation_id, '草稿')
     with unit_of_work(db):
         return dispatch(UpdateReportExplanation(account_id=account_id, operator=operator,
                                                 data=data), db)
@@ -140,10 +141,7 @@ def update_explanation(explanation_id: int, data: ReportExplanationUpdateRequest
 def confirm_explanation(explanation_id: int, data: ReportExplanationConfirm,
                         account_id: int = Depends(get_account_id),
                         operator: str = Depends(get_operator), db: Session = Depends(get_db)) -> dict:
-    if data.explanation_id != explanation_id:
-        from errors import BusinessError, ErrorCode
-        raise BusinessError(code=ErrorCode.REPORT_CONTRACT_INVALID,
-                            data={'details': '路径草稿编号与请求体不一致'})
+    _require_same_id(explanation_id, data.explanation_id, '草稿')
     with unit_of_work(db):
         return dispatch(ConfirmReportExplanation(account_id=account_id, operator=operator,
                                                  data=data), db)
@@ -153,10 +151,7 @@ def confirm_explanation(explanation_id: int, data: ReportExplanationConfirm,
 def archive_explanation(explanation_id: int, data: ReportExplanationArchive,
                         account_id: int = Depends(get_account_id),
                         operator: str = Depends(get_operator), db: Session = Depends(get_db)) -> dict:
-    if data.explanation_id != explanation_id:
-        from errors import BusinessError, ErrorCode
-        raise BusinessError(code=ErrorCode.REPORT_CONTRACT_INVALID,
-                            data={'details': '路径草稿编号与请求体不一致'})
+    _require_same_id(explanation_id, data.explanation_id, '草稿')
     with unit_of_work(db):
         return dispatch(ArchiveReportExplanation(account_id=account_id, operator=operator,
                                                  data=data), db)
@@ -165,7 +160,6 @@ def archive_explanation(explanation_id: int, data: ReportExplanationArchive,
 @router.post('/report-versions/{version_id}/bind-anchor')
 def bind_anchor(version_id: int, account_id: int = Depends(get_account_id),
                 operator: str = Depends(get_operator), db: Session = Depends(get_db)) -> dict:
-    from schemas.report_contract import ReportAnchorBind
     with unit_of_work(db):
         return dispatch(BindReportAnchor(account_id=account_id, operator=operator,
                                          data=ReportAnchorBind(version_id=version_id)), db)

@@ -18,6 +18,8 @@ from crud.finance import (
     declarations_by_period,
 )
 from crud.finance.tax_declarations import derive_tax_status
+from policy.entity_profile import build_profile, load_profile
+from utils.period import month_period_to_quarter, quarter_of_month
 from models_finance import IncomeTaxDeclaration
 from schemas.finance import (
     VATDeclarationCreate, VATDeclarationOut,
@@ -112,34 +114,6 @@ def declare_income_tax(
     return {"ok": True, "data": result}
 
 
-def _income_declaration_dict(row: IncomeTaxDeclaration) -> dict:
-    return {
-        "id": row.id,
-        "period": row.period,
-        "period_start": row.period_start.isoformat(),
-        "period_end": row.period_end.isoformat(),
-        "income_type": row.income_type,
-        "operating_revenue_l1": row.operating_revenue_l1,
-        "operating_cost_l1": row.operating_cost_l1,
-        "tax_and_surcharge_l1": row.tax_and_surcharge_l1,
-        "operating_expenses_l1": row.operating_expenses_l1,
-        "actual_profit_l1": row.actual_profit_l1,
-        "tax_rate_l1": row.tax_rate_l1,
-        "tax_payable_l1": row.tax_payable_l1,
-        "reduction_amount_l1": row.reduction_amount_l1,
-        "actual_tax_payable_l1": row.actual_tax_payable_l1,
-        "declared_prepaid_cumulative_l1": row.declared_prepaid_cumulative_l1,
-        "special_business_prepaid_l1": row.special_business_prepaid_l1,
-        "tax_supplement_l1": row.tax_supplement_l1,
-        "form_version": row.form_version,
-        "source_evidence": row.source_evidence,
-        "notes": row.notes,
-        "declared_at": row.declared_at.isoformat(),
-        "snapshot_at": row.snapshot_at.isoformat(),
-        "created_at": row.created_at.isoformat(),
-    }
-
-
 @router.get("/income-tax-declarations", response_model=list[IncomeTaxDeclarationOut])
 def list_income_tax_declarations(
     account_id: int = Depends(get_account_id),
@@ -149,19 +123,14 @@ def list_income_tax_declarations(
     rows = db.query(IncomeTaxDeclaration).filter(
         IncomeTaxDeclaration.account_id == account_id,
     ).order_by(IncomeTaxDeclaration.period.desc()).all()
-    return [_income_declaration_dict(row) for row in rows]
+    return [IncomeTaxDeclarationOut.model_validate(row) for row in rows]
 
 
 def _normalize_status_period(db: Session, account_id: int, tax_type: str, period: str) -> str:
     if tax_type == "income_tax" or "Q" in period:
-        if "-Q" in period:
-            return period
-        year, month = int(period[:4]), int(period[5:7])
-        return f"{year}-Q{(month - 1) // 3 + 1}"
-    account = get_account(db, account_id)
-    if account and account.taxpayer_type_l3 != "general":
-        year, month = int(period[:4]), int(period[5:7])
-        return f"{year}-Q{(month - 1) // 3 + 1}"
+        return period if "-Q" in period else month_period_to_quarter(period)
+    if load_profile(db, account_id).vat_type != "general":
+        return month_period_to_quarter(period)
     return period
 
 
@@ -203,7 +172,7 @@ def _year_periods(taxpayer_type: str, today: date):
     """
     periods = []
     if taxpayer_type == "small_scale":
-        current_q = (today.month - 1) // 3 + 1
+        current_q = quarter_of_month(today.month)
         for q in range(1, current_q + 1):
             start_month = (q - 1) * 3 + 1
             end_month = q * 3
@@ -226,7 +195,7 @@ def get_pending_declarations(
     if not account:
         return []
 
-    taxpayer_type = account.taxpayer_type_l3
+    taxpayer_type = build_profile(account).vat_type
     if not taxpayer_type:
         raise BusinessError(
             code=ErrorCode.VALIDATION_ERROR,

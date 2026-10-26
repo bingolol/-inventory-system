@@ -174,7 +174,7 @@ class TaxCheckEngine:
             "declared_tax_payable": None,
             "declared_prepaid_cumulative": None,
             "declared_tax_supplement": None,
-            "paid_amount": 0.0,
+            "paid_amount": Decimal("0.00"),
             "diff_system_vs_declared": None,
             "diff_declared_vs_paid": None,
         }
@@ -189,8 +189,8 @@ class TaxCheckEngine:
         if self.ledger:
             try:
                 estimate = generate_income_tax_prepayment(self.db, self.account_id, year, quarter)
-                summary["system_estimated_tax_payable"] = float(
-                    _d(estimate["actual_tax_payable"]).quantize(Q2))
+                summary["system_estimated_tax_payable"] = _d(
+                    estimate["actual_tax_payable"]).quantize(Q2)
             except Exception:
                 logger.exception("income tax estimate failed for account=%s period=%s",
                                  self.account_id, period)
@@ -201,20 +201,20 @@ class TaxCheckEngine:
             IncomeTaxDeclaration.period == income_period,
         ).first()
         if declaration:
-            summary["declared_tax_payable"] = float(_d(declaration.actual_tax_payable_l1).quantize(Q2))
-            summary["declared_prepaid_cumulative"] = float(
-                _d(declaration.declared_prepaid_cumulative_l1).quantize(Q2))
-            summary["declared_tax_supplement"] = float(_d(declaration.tax_supplement_l1).quantize(Q2))
+            summary["declared_tax_payable"] = _d(declaration.actual_tax_payable_l1).quantize(Q2)
+            summary["declared_prepaid_cumulative"] = _d(
+                declaration.declared_prepaid_cumulative_l1).quantize(Q2)
+            summary["declared_tax_supplement"] = _d(declaration.tax_supplement_l1).quantize(Q2)
 
         paid = tax_paid_amount(self.db, self.account_id, "income_tax", income_period)
-        summary["paid_amount"] = float(paid)
+        summary["paid_amount"] = paid.quantize(Q2)
 
         if summary["system_estimated_tax_payable"] is not None and summary["declared_tax_payable"] is not None:
-            summary["diff_system_vs_declared"] = round(
-                summary["system_estimated_tax_payable"] - summary["declared_tax_payable"], 2)
+            summary["diff_system_vs_declared"] = (
+                summary["system_estimated_tax_payable"] - summary["declared_tax_payable"]).quantize(Q2)
         if summary["declared_tax_supplement"] is not None:
-            summary["diff_declared_vs_paid"] = round(
-                summary["declared_tax_supplement"] - summary["paid_amount"], 2)
+            summary["diff_declared_vs_paid"] = (
+                summary["declared_tax_supplement"] - summary["paid_amount"]).quantize(Q2)
         return summary
 
     def _declaration_status(self, period: str) -> List[Dict]:
@@ -226,10 +226,6 @@ class TaxCheckEngine:
             derive_tax_status(self.db, self.account_id, "surcharge", vat_period),
             derive_tax_status(self.db, self.account_id, "income_tax", income_period),
         ]
-        for row in rows:
-            for key in ("declared_amount", "paid_amount", "remaining_amount", "unattributed_payment_amount"):
-                if row.get(key) is not None:
-                    row[key] = float(row[key])
         return rows
 
     def _ck(self, key: str, name: str, declared, book: Decimal,
