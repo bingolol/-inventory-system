@@ -291,7 +291,6 @@ inventory-system/
 | `money.py` | `Money` 值对象（自动 quantize 2 位，重载运算符） |
 | `inventory_classification.py` | `require_inventory_classification`（库存分类准入校验） |
 | `sale_order.py` | `SaleOrderDomain` + `SaleOrderLine`（状态机 + 验证） |
-
 | `product_kind.py` | `ProductLike` / `is_service_product` / `should_track_inventory` / `purchase_account_code` / `sale_cogs_amount`（实体→1405 / 服务→6601） |
 
 #### `engine_*.py` — 会计核算引擎子系统（14 个引擎）
@@ -357,6 +356,7 @@ inventory-system/
 | `readonly_middleware.py` | `ReadonlyMiddleware` | 8 个 DELETE 端点 + 1 个 PUT/DELETE（期初余额） |
 | `confirm_middleware.py` | `ConfirmMiddleware` | AI 危险操作（DELETE 一律 + 含 `/cancel`/`/reverse`/`/dispose`/`/return` 的 POST/PUT），5 分钟 token |
 | `write_permission.py` | `WritePermissionMiddleware` | 给放行的写请求设 contextvar 令牌 |
+| `instance_binding.py` | `InstanceBindingMiddleware` | 拒绝缺少实例身份或目标错配的请求 |
 
 #### `migrations/`
 
@@ -868,7 +868,7 @@ pytest
 |------|--------|------|
 | BR-1 | 单一真相源：`has_invoice` 字段废弃，查 `Invoice` 表 | [CONTEXT.md#BR-1](../CONTEXT.md#br-1单一真相源原则) |
 | BR-5 | 增值税属负债不计费用，附加税走费用 | [CONTEXT.md#BR-5](../CONTEXT.md#br-5税费支出分类) |
-| BR-7 | 库存真相源是 StockMove，COGS 读 `SaleItem.unit_cost` | [CONTEXT.md#BR-7](../CONTEXT.md#br-7库存真相源是-stockmove-流水) |
+| BR-7 | 库存真相源是 StockMove，COGS 读 `SaleItem.unit_cost_l2` | [CONTEXT.md#BR-7](../CONTEXT.md#br-7库存真相源是-stockmove-流水) |
 | BR-8 | StockMove/AccountMove/折旧/摊销不可变，红冲调整 | [CONTEXT.md#BR-8](../CONTEXT.md#br-8会计凭证折旧流水同样是真相源) |
 | BR-12 | 月结顺序：对账前置→折旧→摊销→增值税→所得税→损益结转→税务核对；附加税由申报录入时过账 | [CONTEXT.md#BR-12](../CONTEXT.md#br-12月结完整流程) |
 | BR-14 | 小规模季度≤30万普票免征，专票减按1% | [CONTEXT.md#BR-14](../CONTEXT.md#br-14小规模增值税普票专票分开计算) |

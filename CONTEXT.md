@@ -80,7 +80,7 @@
 | **Router** | `routers/*.py` | Pagination 分页返回正确条数；DateRange end_of_day 生效；get_or_404 抛错而非静默 | — | — |
 | **CRUD** | `crud/*.py` | get_xxx 不返回 None；list_xxx 排序/分页正确 | — | — |
 | **Command** | `commands/*.py` | 创建后 entity 字段与输入一致 | dispatch 后 StockMove 数量/金额与 entity 一致；AccountMove debit==credit | — |
-| **Engine: inventory** | `engine_inventory.py` | StockMove.unit_cost = total_cost / quantity | StockMove.total_cost = Σ(AccountMove lines for this move) | Inventory.value = Ledger 1405.balance |
+| **Engine: inventory** | `engine_inventory.py` | `StockMove.unit_cost_l2 = StockMove.total_cost_l2 / quantity` | `StockMove.total_cost_l2` = Σ(AccountMove lines for this move) | `Inventory.total_value_l4` = Ledger 1405.balance |
 | **Engine: finance** | `engine_finance.py` | source 中 total_with_tax - tax_amount = total_without_tax | 采购分录: dr 1405 + dr 222102 = cr 2202；销售分录: dr 6401 = Σitem.unit_cost × qty | 全局借贷平衡 |
 | **Engine: journal** | `engine_journal.py` | 每条 AccountMove Σdebit == Σcredit | source_model+source_id 幂等（重复 post 不重复创建） | 所有 posted 凭证 Σdebit == Σcredit |
 | **Engine: tax** | `engine_tax.py` | 一般纳税人: output_tax = revenue × rate；小规模: 季度≤30万时普票免税 | 计提分录: dr 6403 = cr 222104 | tax_payable BS = Ledger 2221.balance |
@@ -129,7 +129,7 @@ assert len(v1) == 0 and len(v2) == 0
 
 **五大红线**：
 - ❌ 读 `has_invoice` 做分支 → ✅ 查 `Invoice` 表（BR-1）
-- ❌ 读 `Product.purchase_price` 算成本 → ✅ 读 `SaleItem.unit_cost`（BR-7）
+- ❌ 读 `Product.purchase_price_l3` 算成本 → ✅ 读 `SaleItem.unit_cost_l2`（BR-7）
 - ❌ 直接 UPDATE `StockMove`/`AccountMove` → ✅ 只 INSERT 反向记录（BR-8）
 - ❌ 增值税进费用 → ✅ 仅进负债 2221（BR-5）
 - ❌ 绕过 API 直连 DB/脚本 → ✅ 全走 API（BR-17）
@@ -438,7 +438,7 @@ inventory-system/
 
 - StockMove 一旦生成**严禁修改或删除**，错误修正通过红冲调整单实现
 - 创建商品时不再创建 Inventory 记录（不再接受 `initial_stock`），库存必须通过采购单/期初余额/调整单创建
-- **COGS 真相源**: 所有涉及销售成本的查询/报表必须读 `SaleItem.unit_cost`（出库时锁定的移动加权平均成本），禁止读 `Product.purchase_price`。见 [docs/单一真相源原则.md](docs/单一真相源原则.md)
+- **COGS 真相源**: 所有涉及销售成本的查询/报表必须读 `SaleItem.unit_cost_l2`（出库时锁定的移动加权平均成本），禁止读 `Product.purchase_price_l3`。见 [docs/单一真相源原则.md](docs/单一真相源原则.md)
 - 系统实现: `backend/engine_inventory.py`（写入 StockMove），`backend/cost_engine.py`（加权平均 L2 计算真相源）
 
 ### BR-8:会计凭证/折旧流水同样是真相源
@@ -446,14 +446,14 @@ inventory-system/
 `FixedAssetDepreciation` 和 `AccountMove` 与 `StockMove` 同等保护，双层防护：
 - **ORM 层**: `before_update` 事件监听器拦截 ORM UPDATE（`db.query().update()` 或修改对象后 commit）
 - **数据库层**: SQLite `BEFORE UPDATE` 触发器拦截原始 SQL UPDATE（`db.execute(text("UPDATE ..."))`）
-- `SaleItem.unit_cost` 使用 `@property` + `set_calculated_cost()` 模式，禁止直接赋值
+- `SaleItem.unit_cost_l2` 由 `set_calculated_cost()` 写入；当前没有 ORM/DB 不可变触发器，禁止直接赋值依赖代码审查
 
 | 表 | ORM 防护 | DB 触发器 | 代码位置 |
 |----|----------|----------|----------|
 | `StockMove` | `before_update` 全拦 | `trg_immutable_stock_moves` | `models.py` + `database.py` |
 | `FixedAssetDepreciation` | `before_update` 全拦 | `trg_immutable_depreciations` | `models.py` + `database.py` |
 | `AccountMove` | `before_update` 全拦 | `trg_immutable_account_moves` | `models_finance.py` + `database.py` |
-| `SaleItem.unit_cost` | `@property` 只读 + `set_calculated_cost()` | — | `models.py` |
+| `SaleItem.unit_cost_l2` | 无 ORM 防护；`set_calculated_cost()` 写入 | — | `models.py` |
 
 触发器在 `init_db()` 中通过 `migrations.immutable_triggers.run` 自动创建，幂等可重复执行。系统内部冲红/反向操作均通过 INSERT 新记录实现，不 UPDATE 既有记录。
 
@@ -675,14 +675,14 @@ BS 利润公式：`收入 - 成本 - 期间费用 - 税金及附加 - 所得税 
 
 ### BR-25: 附加税减半独立配置 + 事实源集中管理（2026-07-05 重构 / 2026-07-10 强化）
 
-附加税减半判定不再跟随 `income_type`（所得税小型微利），而是独立从 `Account.surcharge_halved` 字段读取：
+附加税减半判定不再跟随 `income_type`（所得税小型微利），而是独立从 `Account.surcharge_halved_l3` 字段读取：
 
 | 判定 | 真相源 | 更新时机 |
 |------|--------|---------|
-| 附加税减半 | `Account.surcharge_halved` 布尔字段 | 创建账本时配置，**年末评估待实现** |
+| 附加税减半 | `Account.surcharge_halved_l3` 布尔字段 | 创建账本时配置，**年末评估待实现** |
 | 所得税小型微利（`income_type`） | 纳税人类型 + 当年累计利润 ≤ 300万 | 月结时实时计算 |
 
-**待实现**：`POST /api/finance/assess-surcharge` 年末自动评估路由 + `policy/annual_revenue_assessment.py`。当前需手动通过 API 更新 `Account.surcharge_halved`。
+**待实现**：`POST /api/finance/assess-surcharge` 年末自动评估路由 + `policy/annual_revenue_assessment.py`。当前需手动通过 API 更新 `Account.surcharge_halved_l3`。
 
 **附加税税率事实源集中管理**：所有附加税税率（城建税 7%/5%/1%、教育费附加 3%、地方教育附加 2%）从 `policy/surcharge_facts.py` 读取，`accounting_guide/tax_modules.py` 等模块不再硬编码 `Decimal("0.07")` / `Decimal("0.12")` 等字面量。加征比例（六税两费减半 0.5）也记录在 `surcharge_facts.py` 中。`surcharge_facts.py` 仅提供政策参考常量，不参与附加税额计算。
 
