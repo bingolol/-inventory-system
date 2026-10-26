@@ -20,6 +20,15 @@ from utils import end_of_day
 import models_finance
 
 
+def _is_below_vat_threshold(revenue, threshold, period_year: int) -> bool:
+    """2023—2025按当期有效政策（含本数）；2026年起“未达到”才免征；2022及以前未自动支持。"""
+    if period_year < 2023:
+        raise ValueError("2022年及以前的小规模增值税口径未自动支持，请按所属期政策版本人工确认")
+    if period_year <= 2025:
+        return revenue <= threshold
+    return revenue < threshold
+
+
 def read_resource(uri: str) -> dict:
     """根据 URI 返回 resource 内容。
 
@@ -65,7 +74,10 @@ def _read_vat_policy(query: dict) -> dict:
         "small_scale_quarterly_exemption": str(facts.small_scale_quarterly_exemption),
         "general_default_rate": str(facts.general_default_rate),
         "legal_rates": legal_rates,
-        "note": "小规模纳税人 2023-2027 年减按 1% 征收; 季度销售额 ≤30 万普票免征。"
+        "note": "小规模纳税人：起征点月10万/季30万；2026年起未达到免征、达到全额计税；"
+                "2023—2025年按当期有效政策（含本数），2022年及以前按所属期版本（未自动支持）；"
+                "3%减按1%（销售/出租不动产、转让土地使用权等除外）；"
+                "专票按被选择的交易/金额缴税（1%或放弃减税按3%），不是整季一刀切。"
                 "一般纳税人适用 13%/9%/6%/0% 税率。",
     }
 
@@ -120,8 +132,12 @@ def _read_vat_applicable(query: dict) -> dict:
         facts = load_vat_facts(date.today())
         exempt_threshold = Decimal(str(facts.small_scale_quarterly_exemption))
 
-        # 判断免征 (仅小规模普票享受, 专票始终缴税)
-        is_exempt = (taxpayer_type == "small_scale" and quarterly_revenue <= exempt_threshold)
+        # 粗略提示：只看申报表季度总额；专票交易按被选择的金额/征收率另行判断。
+        period_year = int(year_str)
+        is_exempt = (
+            taxpayer_type == "small_scale"
+            and _is_below_vat_threshold(quarterly_revenue, exempt_threshold, period_year)
+        )
         remaining = exempt_threshold - quarterly_revenue if is_exempt else Decimal("0")
 
         # 适用税率
@@ -141,8 +157,10 @@ def _read_vat_applicable(query: dict) -> dict:
             "remaining_exemption": float(remaining),
             "applicable_rate": str(applicable_rate),
             "policy_note": (
-                f"小规模纳税人: 季度销售额 ≤{float(exempt_threshold):.0f} 元普票免征, 专票始终按 {applicable_rate} 缴税;"
-                " 一般纳税人: 销项-进项, 按适用税率计征。"
+                f"小规模纳税人：季度销售额{'未超过' if period_year <= 2025 else '未达到'} "
+                f"{float(exempt_threshold):.0f} 元时，普票/未开票交易可免征；"
+                "专票按被选择的交易/金额缴税（1%或放弃减税按3%），不是整季一刀切；"
+                "本判断只按申报表季度总额做粗略提示，具体以免税交易/专票明细为准。"
                 if taxpayer_type == "small_scale"
                 else f"一般纳税人: 销项-进项, 默认税率 {applicable_rate}。"
             ),
