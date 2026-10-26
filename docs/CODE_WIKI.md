@@ -247,6 +247,7 @@ inventory-system/
 | `month_end.py` | `/api/finance` | `POST /month-close` |
 | `tax_declaration.py` | `/api/tax` | `/declare`、`/surcharge-declaration` |
 | `financial_reports.py` | `/api/financial-reports` | `/balance-sheet`、`/income-statement`、`/cash-flow` |
+| `report_contract.py` | `/api` | `/report-fill-list`、`/report-warnings/translate`、`/report-explanations/draft`、`/report-trace`、`/report-versions/{id}/trace` |
 | `accounting_check.py` | `/api/accounting` | 会计准则约束检查（invoice-amounts / depreciation / vat 等） |
 | `ai_capabilities.py` | `/api/_ai` | `GET /capabilities` AI 能力发现 |
 
@@ -325,6 +326,17 @@ inventory-system/
 | `definitions/balance_sheet.py` | `BALANCE_SHEET: List[Field]` + `BALANCE_CHECKS`（含 `资产 == 负债 + 权益`） |
 | `definitions/income_statement.py` | `INCOME_STATEMENT: List[Field]`，汇总字段强制 `SUM_FIELDS` |
 | `definitions/cash_flow.py` | `CASH_FLOW: List[Field]`，全部用 `SUM_CLASSIFIED` 按 cf_code 取数 |
+
+#### `services/` — 报表解释与填报契约
+
+| 文件 | 职责 |
+|------|------|
+| `services/report_contract.py` | #38 警告/来源/基准决定/说明草稿四表的唯一服务：fingerprint 去重、TodoDecision 决定、分类确认、锚点绑定。 |
+| `services/report_trace.py` | `ReportTraceService.trace` 数字下钻：金额取报表快照，组成项和来源回查总账。 |
+| `services/report_fill.py` | #29 `build_fill_list`：按 anchor/version 汇总逐格建议值、来源、旧值→新值、理由和关联警告；只读。 |
+| `services/report_warning_translate.py` | #29 粘贴文本 → 警告项预览；项目名最长匹配 + 数字列解析，分类固定待确认，不猜。 |
+| `services/report_explanation_template.py` | #29 说明草稿模板；本地确定性拼接，不写库。 |
+| `services/todo_decisions.py` | 决定日志唯一写手；`expected_revision` + `expected_fingerprint` 乐观锁。 |
 
 #### `policy/` — 税务政策 4 层架构
 
@@ -871,7 +883,7 @@ pytest
 | BR-7 | 库存真相源是 StockMove，COGS 读 `SaleItem.unit_cost_l2` | [CONTEXT.md#BR-7](../CONTEXT.md#br-7库存真相源是-stockmove-流水) |
 | BR-8 | StockMove/AccountMove/折旧/摊销不可变，红冲调整 | [CONTEXT.md#BR-8](../CONTEXT.md#br-8会计凭证折旧流水同样是真相源) |
 | BR-12 | 月结顺序：对账前置→折旧→摊销→增值税→所得税→损益结转→税务核对；附加税由申报录入时过账 | [CONTEXT.md#BR-12](../CONTEXT.md#br-12月结完整流程) |
-| BR-14 | 小规模季度≤30万普票免征，专票减按1% | [CONTEXT.md#BR-14](../CONTEXT.md#br-14小规模增值税普票专票分开计算) |
+| BR-14 | 小规模按季度总额判起征点；专票按被选择的交易/金额缴税（1%或3%） | [CONTEXT.md#BR-14](../CONTEXT.md#br-14小规模增值税按季度总额判起征点专票按交易处理) |
 | BR-17 | 禁止脚本操作，必须通过 API | [CONTEXT.md#BR-17](../CONTEXT.md#br-17禁止脚本操作必须通过-api) |
 | BR-27 | 税额为 L1 外部输入，引擎层禁推导 | [CONTEXT.md#BR-27](../CONTEXT.md#br-27税额为外部输入禁止引擎推导2026-07-05确立) |
 | BR-28 | 折旧 useful_life 为月数，salvage_rate 必填 | [CONTEXT.md#BR-28](../CONTEXT.md#br-28折旧公式--useful_life-为月数salvage_rate-必填2026-07-10确立) |

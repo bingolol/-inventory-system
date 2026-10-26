@@ -35,6 +35,7 @@
 - **项目根 `AGENTS.md`**：唯一的跨会话文档，所有工具新会话读取；只放稳定内容，不塞事件细节、经验正文和流水账。全局级 AGENTS.md 已取消（2026-10-25 bigboss 决定）：任何工具都不再创建/维护全局 AGENTS.md，跨会话规则只在本文件；其他项目的规则放该项目自己的项目根 AGENTS.md（原全局文件备份在 `~/.mnemon/backups/global-agentsmd-removed-20261025/`）。
 - **Mnemon 项目主集**：项目事实、决策、洞察、事件、证据、经验；新记忆自动带 `project:<项目>`、`session:<会话ID>` 和 `tool:<来源工具>` 标签（`tool:` 由写入器按来源工具目录添加，历史不回填）。
 - **项目汇总**：`meta:project-rollup`，记录当前目标、当前决策、当前事实、未决问题。
+- **项目汇总新鲜度**：启动简报和 Stop 检查最新事件/里程碑是否晚于汇总；落后时提示更新，不自动改写汇总。
 - **事件节点**：项目知识挂事件的里程碑/证据；每个节点带 `project:<项目>`、`session:<会话ID>`、`tool:<来源工具>` 标签；会话摘要不再新建。
 - **任务简报**：`~/.mnemon/governance/memory_brief.py`，只读，任务/报告前读一页。
 - 不为每次会话建独立记忆库；项目汇总只作索引，不替代、不删除原始事实。
@@ -65,7 +66,7 @@
 - 写入器把 `rule/status/tech/domain` 自动映射到记忆库合法分类（decision/insight/fact/fact），同时补 `kind:rule/status/tech/domain` 标签；非法分类用中文报错。
 - 现状类同主题只保留最新一条：新状态写“取代”关系后删除旧条目，不并排堆积。
 - 每条记忆带 `project:inventory-system`、`session:<会话ID>`、`kind:<类别>`、`timeline:<主集合>` 标签；没有合适主集合用 `timeline:unclassified`。
-- Stop 钩子不再自动摘要或入队；只做事件节点/本会话新增经验轻提醒。Qoder/Codex 有会话记录时用 `event_check.py`，OpenCode 不再调用 `summary_check.py`，没有会话记录的工具不提醒。只有显式把 `agent_first` 设为 false 才走旧摘要链路；默认不允许。兜底补充改为每周一次或手动触发，只补原始记忆，不生成会话摘要。
+- Stop 钩子不再自动摘要或入队；只做事件节点/本会话新增经验轻提醒。Qoder/Codex 有会话记录时用 `event_check.py`；ZCode 用 `event_check.py --no-transcript`（无 tool_use 记录，按会话标签判断活动）；OpenCode 不再调用 `summary_check.py`，没有会话记录或纯问答不提醒。Stop 还会检查项目汇总是否落后。只有显式把 `agent_first` 设为 false 才走旧摘要链路；默认不允许。兜底补充改为每周一次或手动触发，只补原始记忆，不生成会话摘要。
 - 旧记忆不塞进摘要器提示词做跨库查重；查重由 agent 在本地完成，不额外消耗模型 token。
 - 记忆来源分三层说：Qoder 内置记忆只放个人偏好（本项目偏好已迁入本文件，Qoder 不再重复维护）；项目记忆以 `AGENTS.md` 为准；Mnemon 负责事件/经验的主动注入与召回。三者不要混称。
 - 被问召回时给数量与判定（有用／噪声／重复），说明实际用途；全库审计先报覆盖范围和遗漏，不把“机器筛过”说成“逐条读完”。

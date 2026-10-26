@@ -83,7 +83,7 @@
 | **Engine: inventory** | `engine_inventory.py` | `StockMove.unit_cost_l2 = StockMove.total_cost_l2 / quantity` | `StockMove.total_cost_l2` = Σ(AccountMove lines for this move) | `Inventory.total_value_l4` = Ledger 1405.balance |
 | **Engine: finance** | `engine_finance.py` | source 中 total_with_tax - tax_amount = total_without_tax | 采购分录: dr 1405 + dr 222102 = cr 2202；销售分录: dr 6401 = Σitem.unit_cost × qty | 全局借贷平衡 |
 | **Engine: journal** | `engine_journal.py` | 每条 AccountMove Σdebit == Σcredit | source_model+source_id 幂等（重复 post 不重复创建） | 所有 posted 凭证 Σdebit == Σcredit |
-| **Engine: tax** | `engine_tax.py` | 一般纳税人: output_tax = revenue × rate；小规模: 季度≤30万时普票免税 | 计提分录: dr 6403 = cr 222104 | tax_payable BS = Ledger 2221.balance |
+| **Engine: tax** | `engine_tax.py` | 一般纳税人: output_tax = revenue × rate；小规模: 季度总额未达到30万时普票免税，专票按被选择交易缴税 | 计提分录: dr 6403 = cr 222110/111/112 | tax_payable BS = Ledger 2221.balance |
 | **Reports** | `reports/`, `crud/finance/*.py` | BS 单科目余额 = Ledger balance | IS net_profit = revenue - cogs - expenses | A = L + E；BS diff = 0 |
 
 **每次 candidate 后跑对应列的全部断言。** 例如改了 `engine_finance.py` → 必须跑 L3+L4+L5 三列中"Engine: finance"行的全部断言。
@@ -481,22 +481,23 @@ inventory-system/
 - **直录** — 平时实时记账，同时生成 BankTransaction + 会计凭证
 - **对账流程** — 期末对账时补录，只生成会计凭证（银行流水已在银行对账单上）
 
-### BR-14: 小规模增值税普票/专票分开计算
+### BR-14: 小规模增值税按季度总额判起征点、专票按交易处理
 
-小规模纳税人增值税计算区分普票/专票，季度总销售额≤30万时普票免征：
+小规模纳税人先按季度全部销售额（普票+专票合计，不含税）判断起征点，再按被选择的交易/金额处理专票：
 
-```
-季度总销售额（普票+专票合计）≤ 30万：
-  普票收入 → 免征增值税（tax = 0）
-  专票收入 → 减按1%征收（tax = special_revenue × 1%）
+| 季度总销售额 | 普票/未开票交易 | 被选择放弃免税/减税的专票交易 |
+|---|---|---|
+| 未达到30万元（不含30万元） | 免征 | 仅该交易缴税：继续减税按1%，放弃减税按3%；不适用1%的按法定征收率 |
+| 达到30万元（含正好30万元） | 全部计税（符合条件按1%） | 全部计税；该交易可选1%或3% |
 
-季度总销售额 > 30万：
-  普票收入 → 减按1%征收
-  专票收入 → 减按1%征收
-```
+- 专票不是整季开关：只有被选择放弃免税/减税的那笔（或那部分金额）缴税，其他交易继续享受原优惠；单笔放弃不影响其他交易（国家税务总局公告2026年第4号）。
+- 放弃免税/减税的专票金额仍计入季度总销售额；若因此达到30万元，全部销售额计税，其他普票也不再免税。
+- 小规模纳税人不适用放弃优惠后36个月不得再享受的限制（《增值税法》第二十七条）。
+- 2023—2025年按当期有效政策（2023年第1号、2023年第19号）；2022年及以前按所属期版本，不套用2023年口径；2026年起按上表，不能混用。
+- 当前 `engine_tax.py`、`policy/policy_engine.py`、`accounting_guide/tax_modules.py` 仍用 `<=300000` 判断且只按1%处理专票；`policy/vat_facts.py` 仍把2023年第19号含本数口径作为2023-2027单一事实；政策口径与代码差距统一由 #40 修复，#28/#36 只引用。
+- 附加税只基于实际缴纳的增值税计算，免税部分不计附加税。
 
-- 免税门槛看季度总销售额（普票+专票合计），但只有普票享受免税，专票始终按1%缴税
-- 附加税只基于实际缴纳的增值税计算，免税部分不计附加税
+依据：《增值税法》第二十三、二十七条；财政部 税务总局公告2026年第10号；国家税务总局公告2026年第4号。
 
 ### BR-15: 亏损不抛异常，返回 0
 
@@ -570,6 +571,44 @@ inventory-system/
 命令层（`_lifecycle.py`、`_purchase.py`、`_sale.py`、`_invoice.py`）已移除所有 `it.get('tax_rate', default)` 兜底逻辑，改为直接 `it['tax_rate']`。Schema 层对应 `Field(default=...)` → `Field(...)`。
 
 **例外**：销售/采购退货的 `return_sale_order()`/`return_purchase_order()` 不走 items 创建，退货税额按比例计算，不涉及 tax_rate 默认值。
+
+### BR-30: 税款申报快照与缴款归属（2026-10-27 实施 Issue #28）
+
+每笔税款必须有「申报快照 → 缴款记录 → 会计凭证 → 账面核对」链条，缴款不能自由录入：
+
+| 税种 | 申报快照 | 缴款借方 | 金额来源 |
+|------|---------|---------|---------|
+| 增值税（一般） | `VATDeclaration` | `222107` | `vat_payable_l1` |
+| 增值税（小规模） | `VATDeclaration` | `222103` | `vat_payable_l1` |
+| 附加税 | `SurchargeDeclaration` | `222110/222111/222112` 三行 | 三个分项金额 |
+| 企业所得税 | `IncomeTaxDeclaration`（新增，`YYYY-Qn`） | `222105` | `tax_supplement_l1` |
+| 个人所得税 | 预留，未实现 | `222108` | — |
+
+- 新增缴款必须传 `Payment.tax_type` + `tax_period`，且与申报快照期间完全一致；金额必须等于快照应缴未缴额，超出、负数、部分缴纳都拒绝；同一税种/属期已有缴款时拒绝重复缴款（红冲后净额为 0 可重缴）。
+- 历史缴款 `tax_type/tax_period` 保持 NULL，标「未归属」，不做数据回填。
+- `IncomeTaxDeclaration` 只保存 A200000 外部申报事实：第30行「本年累计已预缴所得税额」、第32行「本期应补（退）所得税额」、申报时间、表单版本、来源证据；系统测算额实时另算，不写入申报表。
+- `TaxCheckEngine.execute(period)` 未显式传 `declared` 时自动装载三张申报快照；区分 `no_data` / `mismatch` / `ok`；同时返回 `income_tax_summary`（系统测算/实际申报/实际缴款三额与差异）和 `declaration_status`（未申报/已申报未缴/已缴清、未归属缴款数量）。
+- 申报状态由「快照 + 归属缴款」派生，不建状态表；月结核对自动使用申报快照。
+- 移除 222104：新账本不再创建该科目，BS/报表不再读取；历史余额用 `scripts/migrate_222104.py` 先审计，0 余额停用，非 0 必须拆分到 222110/111/112 后生成重分类凭证，无法拆分标「待核实」。
+- 费用映射：`税金及附加`→`6403`、`所得税`→`6801`，费用入账优先按 `category` 选择科目，避免回退 6601。
+
+### BR-31: 报表解释与警告共享契约（2026-10-27 实施 Issue #38）
+
+#29/#30/#32/#34 之前先共用一套模型、服务、接口和状态，禁止各写一套「下钻/来源/基准决定/说明草稿」：
+
+| 对象 | 表 | 关键约束 |
+|------|----|---------|
+| 警告 | `report_warnings` | 唯一 `(account_id, anchor_key, fingerprint)`；仅存定位与差额，不复制报表金额来源 |
+| 来源引用 | `report_source_links` | 全系统唯一来源表；警告/草稿/基准/下钻都走它 |
+| 基准决定 | `report_baseline_decisions` | 只追加修订；`supersedes_id` + `revision`，旧报表按绑定版本解释 |
+| 说明草稿 | `report_explanation_drafts` | `draft` 可改，`confirmed` 后不可改，只能新增修订 |
+
+- 当前未保存报表用 `anchor_key = report_type:period_start:period_end` + `version_id=NULL`；保存版本后不自动改挂，用户显式调用 `POST /api/report-versions/{id}/bind-anchor` 绑定 open 警告 / draft 草稿；confirmed/archived 不改绑。
+- 警告批量导入 `POST /api/report-warnings/import`：金额先归一（元 0.01、万元 0.0001，ROUND_HALF_UP；空/未知保持 null），fingerprint 不含原文/链接/日期；重复导入只更新来源和 `seen_count`，不覆盖已有分类或决定。分类默认 `pending_confirm`。
+- 警告决定只写 `TodoDecision`，key 为 `report-warning:<id>`；基准用 `report-baseline:<id>`；统一服务和 `expected_revision` + `expected_fingerprint` 乐观锁，冲突 `TODO_STALE`。
+- 数字下钻 `ReportTraceService`：`GET /api/report-versions/{id}/trace` 或 `GET /api/report-trace?anchor_key=...`；返回金额、公式、组成项、来源、规则、未知项、警告、草稿、基准差异、`unexplained_balance` 和 `coverage_status`。金额只取 `ReportVersion.snapshot`（或 live report），不复制到警告/草稿。
+- 规则只引用 #36/#37 的 `rule_id`；规则库未提供时显示「规则待补充」，不自由发挥。
+- MCP 六个工具：`get_number_trace`、`list_report_warnings`、`decide_report_warning`、`save_report_baseline`、`save_explanation_draft`、`confirm_explanation_draft`；输入 schema 统一在 `schemas/report_contract.py`，显式 `account_id` 必须等于当前选中账本。
 
 ### BR-18: 红字发票冲红
 
