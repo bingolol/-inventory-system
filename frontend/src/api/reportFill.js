@@ -1,0 +1,15 @@
+import api from './index'
+
+export const getReportFillList = params => api.get('/report-fill-list', { params })
+export const translateReportWarnings = data => api.post('/report-warnings/translate', data)
+export const importReportWarnings = data => api.post('/report-warnings/import', data)
+export const listReportWarnings = params => api.get('/report-warnings', { params })
+export const decideReportWarning = (id, data) => api.post(`/report-warnings/${id}/decision`, data)
+export const previewReportExplanation = data => api.post('/report-explanations/draft', data)
+export const listReportExplanations = params => api.get('/report-explanations', { params })
+export const createReportExplanation = data => api.post('/report-explanations', data)
+export const updateReportExplanation = (id, data) => api.patch(`/report-explanations/${id}`, data)
+export const confirmReportExplanation = (id, data) => api.post(`/report-explanations/${id}/confirm`, data)
+export const archiveReportExplanation = (id, data) => api.post(`/report-explanations/${id}/archive`, data)
+export const getReportTrace = params => api.get('/report-trace', { params })
+export const getReportVersionTrace = (id, params) => api.get(`/report-versions/${id}/trace`, { params })

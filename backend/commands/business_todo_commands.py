@@ -1,10 +1,9 @@
 """待办决定经统一命令追加保存，不改业务或会计分录。"""
 from dataclasses import dataclass
-from sqlalchemy.exc import IntegrityError
 from commands.base import Command, CommandHandler, register
 from schemas.business_todo import TodoDecisionInput
-from models_todos import TodoDecision
 from services.business_todos import list_business_todos, taxpayer_identity
+from services.todo_decisions import append_decision
 from errors import BusinessError, ErrorCode
 from events import emit
 
@@ -34,14 +33,13 @@ class SaveTodoDecisionHandler(CommandHandler):
                     deadline.taxpayer_type != identity or start_identity != identity or
                     (deadline.tax_kind != 'none' and deadline.taxpayer_type == 'unverified')):
                 raise BusinessError(code=ErrorCode.TODO_INPUT_INVALID)
-        row = TodoDecision(account_id=cmd.account_id, task_key=data.key, revision=data.expected_revision + 1,
-            fingerprint=task['fingerprint'], payload=data.model_dump(mode='json', include={'action', 'reason', 'deadline'}), operator=cmd.operator)
-        try:
-            with db.begin_nested():
-                db.add(row)
-                db.flush()
-        except IntegrityError:
-            raise BusinessError(code=ErrorCode.TODO_STALE)
+        row = append_decision(
+            db=db, account_id=cmd.account_id, task_key=data.key,
+            expected_revision=data.expected_revision,
+            expected_fingerprint=task['fingerprint'],
+            payload=data.model_dump(mode='json', include={'action', 'reason', 'deadline'}),
+            operator=cmd.operator,
+        )
         import handlers  # noqa: F401  确保独立助手也注册日志事件
         emit('todo.decided', db=db, account_id=cmd.account_id, operator=cmd.operator, entity_id=row.id,
             log_detail=f'待办 {data.key}：{data.reason}')

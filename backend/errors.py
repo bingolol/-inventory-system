@@ -80,6 +80,11 @@ class ErrorCode(str, Enum):
     REPORT_PREVIEW_STALE = 'REPORT_PREVIEW_STALE'
     REPORT_NOT_READY = 'REPORT_NOT_READY'
     REPORT_EXPORT_VERIFICATION_FAILED = 'REPORT_EXPORT_VERIFICATION_FAILED'
+    REPORT_CONTRACT_INVALID = 'REPORT_CONTRACT_INVALID'
+    REPORT_WARNING_NOT_FOUND = 'REPORT_WARNING_NOT_FOUND'
+    REPORT_BASELINE_NOT_FOUND = 'REPORT_BASELINE_NOT_FOUND'
+    REPORT_EXPLANATION_NOT_FOUND = 'REPORT_EXPLANATION_NOT_FOUND'
+    REPORT_TRACE_INVALID = 'REPORT_TRACE_INVALID'
     CASH_FLOW_STATEMENT_INVALID = "CASH_FLOW_STATEMENT_INVALID"
 
     # 商品 (5xxx)
@@ -90,6 +95,7 @@ class ErrorCode(str, Enum):
     ACCOUNT_HAS_BUSINESS_DATA = "ACCOUNT_HAS_BUSINESS_DATA"
     ACCOUNT_NOT_FOUND = 'ACCOUNT_NOT_FOUND'
     ACCOUNT_SELECTION_REQUIRED = 'ACCOUNT_SELECTION_REQUIRED'
+    ACCOUNT_MISMATCH = 'ACCOUNT_MISMATCH'
     INSTANCE_MISMATCH = 'INSTANCE_MISMATCH'
 
     # 合作伙伴 (6xxx)
@@ -148,6 +154,10 @@ ERROR_REGISTRY: dict[ErrorCode, tuple[int, ActionType, str, str]] = {
     ErrorCode.ACCOUNT_SELECTION_REQUIRED: (
         409, ActionType.USER_SELECT, '尚未选择账本，请先核对实例并明确选择账本。',
         'STOP_RETRYING. 读取连接信息并由用户选择账本，不默认使用第一本账。'
+    ),
+    ErrorCode.ACCOUNT_MISMATCH: (
+        409, ActionType.USER_SELECT, '显式账本与当前选中账本不一致，请重新选择账本。',
+        'STOP_RETRYING. 不跨账本写入或读取；重新读取连接信息并让用户确认账本。'
     ),
     # 库存
     ErrorCode.INVENTORY_INSUFFICIENT: (
@@ -256,6 +266,11 @@ ERROR_REGISTRY: dict[ErrorCode, tuple[int, ActionType, str, str]] = {
     ErrorCode.REPORT_PREVIEW_STALE: (409, ActionType.USER_INPUT, '报表或模板已经变化，请重新预检后导出', 'STOP_RETRYING. 重新读取报表并预检，不沿用旧指纹。'),
     ErrorCode.REPORT_NOT_READY: (422, ActionType.USER_INPUT, '报表仍有待确认分类或不平衡问题，请先处理预检明细', 'STOP_RETRYING. 核对issues中的正式业务依据，不改费用凑平。'),
     ErrorCode.REPORT_EXPORT_VERIFICATION_FAILED: (500, ActionType.CONTACT_ADMIN, '导出文件回读校验未通过，本次未交付文件，请核对模板或联系维护者', 'STOP_RETRYING. 保留模板和预检结果排查，不声称导出成功。'),
+    ErrorCode.REPORT_CONTRACT_INVALID: (422, ActionType.USER_INPUT, '报表契约参数有误：{details}', 'STOP_RETRYING. 核对来源、分类、金额单位或对象归属，不自由发挥。'),
+    ErrorCode.REPORT_WARNING_NOT_FOUND: (404, ActionType.USER_INPUT, '当前账本没有此报表警告', 'STOP_RETRYING. 核对账本和警告编号，禁止跨账本引用。'),
+    ErrorCode.REPORT_BASELINE_NOT_FOUND: (404, ActionType.USER_INPUT, '当前账本没有此基准决定', 'STOP_RETRYING. 核对账本和基准编号，禁止跨账本引用。'),
+    ErrorCode.REPORT_EXPLANATION_NOT_FOUND: (404, ActionType.USER_INPUT, '当前账本没有此说明草稿', 'STOP_RETRYING. 核对账本和草稿编号，禁止跨账本引用。'),
+    ErrorCode.REPORT_TRACE_INVALID: (422, ActionType.USER_INPUT, '数字下钻参数有误：{details}', 'STOP_RETRYING. 核对报表、行次和列，不猜行次或跨版本取值。'),
     ErrorCode.INTAKE_CONFIRMATION_REQUIRED: (422, ActionType.USER_INPUT, '此资料已进入业务事实确认，请先预演并核对，再从业务确认入口执行入账', 'STOP_RETRYING. 使用本资料当前预演标识，不得绕过确认。'),
     ErrorCode.INTAKE_CLASSIFICATION_CONFLICT: (422, ActionType.USER_INPUT, '产品已有其他存货分类的采购记录，请先核对或重分类，不能混作材料与转售商品', 'STOP_RETRYING. 保留草稿，禁止冲减错误存货科目。'),
     ErrorCode.SOURCE_PAYABLE_NOT_FOUND: (422, ActionType.USER_INPUT, '找不到当前账本原业务的应付凭证，不能清偿应付款，请核对原业务编号', 'STOP_RETRYING. 核对原业务及凭证，不得创建无来源的应付冲抵。'),

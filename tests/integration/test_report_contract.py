@@ -1,0 +1,132 @@
+"""#38 共享契约 API 全链路：警告 → 决定 → 草稿 → 下钻。"""
+import pytest
+from errors import BusinessError, ErrorCode
+from helpers import make_headers
+
+HEADERS = make_headers('user')
+ANCHOR = 'monthly:2026-09-01:2026-09-30'
+
+
+class TestReportContractAPI:
+    def test_warning_decision_draft_and_trace_share_ids(self, client):
+        created = client.post('/api/report-warnings', json={
+            'source': 'external_tax_page', 'report_type': 'monthly',
+            'period_start': '2026-09-01', 'period_end': '2026-09-30',
+            'anchor_key': ANCHOR, 'source_url': 'https://example.invalid/tax',
+            'source_date': '2026-10-27',
+            'item': {
+                'row_code': 'BS-36', 'column_code': 'end_amount', 'field_label': '应交税费',
+                'current_value': '0.00', 'expected_value': '0.00', 'unit': '元',
+                'source_text': '外部页面提示待核对', 'category': 'pending_confirm',
+            },
+        }, headers=HEADERS)
+        assert created.status_code == 200, created.text
+        warning_id = created.json()['created'][0]
+
+        listed = client.get('/api/report-warnings', params={'anchor_key': ANCHOR}, headers=HEADERS)
+        assert listed.status_code == 200, listed.text
+        warning = listed.json()['items'][0]
+        assert warning['id'] == warning_id
+        assert warning['status'] == 'open'
+
+        decision = client.post(f'/api/report-warnings/{warning_id}/decision', json={
+            'warning_id': warning_id, 'expected_revision': 0,
+            'expected_fingerprint': warning['fingerprint'],
+            'decision': 'verify', 'reason': '核对外部页面所属期',
+            'rule_ids': ['RULE-PENDING'],
+        }, headers=HEADERS)
+        assert decision.status_code == 200, decision.text
+        assert decision.json()['warning']['status'] == 'decided'
+
+        draft = client.post('/api/report-explanations', json={
+            'target_key': 'balance_sheet:BS-36', 'title': '应交税费说明',
+            'body_markdown': '按申报快照与总账核对', 'warning_id': warning_id,
+            'rule_ids': ['RULE-PENDING'],
+        }, headers=HEADERS)
+        assert draft.status_code == 200, draft.text
+        draft_id = draft.json()['id']
+        assert draft.json()['status'] == 'draft'
+
+        confirmed = client.post(f'/api/report-explanations/{draft_id}/confirm', json={
+            'explanation_id': draft_id, 'expected_revision': 1,
+        }, headers=HEADERS)
+        assert confirmed.status_code == 200, confirmed.text
+        assert confirmed.json()['status'] == 'confirmed'
+
+        trace = client.get('/api/report-trace', params={
+            'anchor_key': ANCHOR, 'statement': 'balance_sheet', 'line': 'BS-36',
+        }, headers=HEADERS)
+        assert trace.status_code == 200, trace.text
+        data = trace.json()
+        assert data['line']['code'] == 'BS-36'
+        assert data['anchor_key'] == ANCHOR
+        assert any(item['id'] == warning_id for item in data['warnings'])
+        assert any(item['id'] == draft_id for item in data['explanation_drafts'])
+        assert data['coverage_status'] in ('complete', 'partial', 'unknown')
+
+    def test_warning_import_dedup_and_baseline_list(self, client):
+        payload = {
+            'source': 'internal_check', 'report_type': 'monthly',
+            'period_start': '2026-09-01', 'period_end': '2026-09-30',
+            'anchor_key': ANCHOR,
+            'items': [{
+                'row_code': 'BS-39', 'column_code': 'end_amount', 'field_label': '其他应付款',
+                'current_value': '200', 'expected_value': '200.00', 'unit': '元',
+                'category': 'verify',
+            }],
+        }
+        first = client.post('/api/report-warnings/import', json=payload, headers=HEADERS)
+        assert first.status_code == 200, first.text
+        assert len(first.json()['created']) == 1
+        second = client.post('/api/report-warnings/import', json=payload, headers=HEADERS)
+        assert second.status_code == 200, second.text
+        assert second.json()['created'] == []
+        assert len(second.json()['duplicates']) == 1
+
+        baselines = client.get('/api/report-baselines', headers=HEADERS)
+        assert baselines.status_code == 200, baselines.text
+        assert 'items' in baselines.json()
+
+    def test_mcp_reads_same_warning_and_trace(self, client):
+        from mcp_server import tools
+        identity = tools.get_connection_context({})['identity']
+        tools.set_current_account({'account_id': 1, 'instance_id': identity['instance_id']})
+        listed = tools.TOOL_HANDLERS['list_report_warnings']({'anchor_key': ANCHOR})
+        assert listed['items']
+        warning_id = listed['items'][0]['id']
+        trace = tools.TOOL_HANDLERS['get_number_trace']({
+            'anchor_key': ANCHOR, 'statement': 'balance_sheet', 'line': 'BS-39',
+        })
+        assert trace['line']['code'] == 'BS-39'
+        assert any(row['id'] == warning_id for row in trace['warnings'])
+        with pytest.raises(BusinessError) as mismatch:
+            tools.TOOL_HANDLERS['get_number_trace']({
+                'anchor_key': ANCHOR, 'statement': 'balance_sheet', 'line': 'BS-39',
+                'account_id': 999999,
+            })
+        assert mismatch.value.code == ErrorCode.ACCOUNT_MISMATCH
+
+    def test_mcp_write_decision_uses_same_todo_service(self, client):
+        from mcp_server import tools
+        identity = tools.get_connection_context({})['identity']
+        tools.set_current_account({'account_id': 1, 'instance_id': identity['instance_id']})
+        created = client.post('/api/report-warnings', json={
+            'source': 'user_note', 'report_type': 'monthly',
+            'period_start': '2026-09-01', 'period_end': '2026-09-30',
+            'anchor_key': ANCHOR,
+            'item': {'row_code': 'BS-9', 'column_code': 'end_amount',
+                     'field_label': '存货', 'current_value': '0', 'expected_value': '0',
+                     'unit': '元', 'category': 'pending_confirm'},
+        }, headers=HEADERS)
+        assert created.status_code == 200, created.text
+        warning_id = created.json()['created'][0]
+        warning = next(row for row in client.get(
+            '/api/report-warnings', params={'anchor_key': ANCHOR}, headers=HEADERS,
+        ).json()['items'] if row['id'] == warning_id)
+        result = tools.TOOL_HANDLERS['decide_report_warning']({
+            'warning_id': warning_id, 'expected_revision': 0,
+            'expected_fingerprint': warning['fingerprint'],
+            'decision': 'verify', 'reason': 'MCP 核对外部页面',
+        })
+        assert result['warning']['status'] == 'decided'
+        assert result['decision_revision'] == 1

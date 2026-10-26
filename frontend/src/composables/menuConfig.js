@@ -24,6 +24,7 @@ export const companyMenu = [
     children: [
       { path: '/financial-reports', title: '资产负债表/利润表', desc: '资产负债表 · 利润表 · 期初余额', icon: 'TrendCharts', view: 'FinancialReports' },
       { path: '/cash-flows', title: '现金流量表', desc: '经营活动 · 投资活动 · 筹资活动现金流', icon: 'TrendCharts', view: 'CashFlow' },
+      { path: '/report-filling', title: '报表填报', desc: '照填清单 · 警告工作台 · 说明草稿', icon: 'EditPen', view: 'ReportFilling' },
       { path: '/period-end-tax', title: '期末税务', desc: '税务报表 · 期末处理', icon: 'DataBoard', view: 'PeriodEndTax' },
     ]
   },

@@ -11,8 +11,8 @@ const companyEntries = flattenMenuEntries(companyMenu)
 const personalEntries = flattenMenuEntries(personalMenu)
 
 describe('菜单单一配置', () => {
-  it('公司账本菜单包含全部 21 个入口', () => {
-    expect(companyEntries).toHaveLength(21)
+  it('公司账本菜单包含全部 22 个入口', () => {
+    expect(companyEntries).toHaveLength(22)
   })
 
   it('各账本内路径唯一且以 / 开头（两套账本可共用页面）', () => {

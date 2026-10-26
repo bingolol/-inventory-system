@@ -1,0 +1,292 @@
+"""#38 报表解释与警告共享契约测试。"""
+from datetime import date, datetime
+from decimal import Decimal
+
+import pytest
+
+import models
+import models_finance
+from errors import BusinessError, ErrorCode
+from finance_integration import EXPENSE_ACCOUNT_CODE_MAP  # noqa: F401 保证图表初始化同一入口
+from models_finance import AccountMove, AccountMoveLine, Ledger, LedgerAccount
+from models_reporting import (
+    ReportBaselineDecision, ReportExplanationDraft, ReportVersion, ReportWarning,
+)
+from models_todos import TodoDecision
+from schemas.report_contract import (
+    ReportBaselineCreate, ReportExplanationConfirm, ReportExplanationCreate,
+    ReportExplanationUpdateRequest, ReportWarningDecisionInput, ReportWarningImport,
+    ReportWarningItem, SourceLinkInput,
+)
+from services import report_contract
+from services.report_identity import report_fingerprint
+from services.report_trace import build_number_trace
+from services.report_versions import current_report
+from tests.factories import ensure_default_account
+from utils import _d
+
+
+ANCHOR = 'monthly:2026-09-01:2026-09-30'
+
+
+def _account_id(db, ledger):
+    return db.query(models.Account).filter_by(code=ledger.code).one().id
+
+
+@pytest.fixture
+def ledger(db):
+    ensure_default_account(db, account_id=1)
+    return db.query(Ledger).filter(Ledger.code == 'test').one()
+
+
+def _la(db, code):
+    return db.query(LedgerAccount).join(Ledger, LedgerAccount.ledger_id == Ledger.id).filter(
+        Ledger.code == 'test', LedgerAccount.code == code,
+    ).one()
+
+
+def _move(db, lines, move_date=date(2026, 9, 10), name='测试凭证'):
+    ledger = db.query(Ledger).filter(Ledger.code == 'test').one()
+    move = AccountMove(ledger_id=ledger.id, name=name, move_type='manual',
+                       date_l1=move_date, state='posted')
+    db.add(move)
+    db.flush()
+    for code, debit, credit in lines:
+        db.add(AccountMoveLine(move_id=move.id, ledger_account_id=_la(db, code).id,
+                               debit_l2=debit, credit_l2=credit))
+    db.flush()
+    return move
+
+
+def _seed_report(db):
+    _move(db, [('1122', Decimal('10000'), Decimal('0')),
+               ('6001', Decimal('0'), Decimal('10000'))], name='收入')
+    _move(db, [('1405', Decimal('5000'), Decimal('0')),
+               ('2202', Decimal('0'), Decimal('5000'))], name='采购')
+    _move(db, [('6401', Decimal('3000'), Decimal('0')),
+               ('1405', Decimal('0'), Decimal('3000'))], name='成本')
+    _move(db, [('6601', Decimal('200'), Decimal('0')),
+               ('2241', Decimal('0'), Decimal('200'))], name='其他应付款')
+    _move(db, [('6403', Decimal('50'), Decimal('0')),
+               ('222110', Decimal('0'), Decimal('50'))], name='附加税')
+    _move(db, [('6801', Decimal('100'), Decimal('0')),
+               ('222105', Decimal('0'), Decimal('100'))], name='所得税')
+    db.flush()
+    return current_report(db, 1, 'monthly', '2026-09-30')
+
+
+def _version(db, report):
+    version = ReportVersion(
+        account_id=1, report_type='monthly', reference_date='2026-09-30',
+        period_start=report['period_start'], period_end=report['period_end'],
+        basis_note='契约测试', snapshot=report, snapshot_sha256=report_fingerprint(report),
+    )
+    db.add(version)
+    db.flush()
+    return version
+
+
+def _import(db, item=None, version_id=None, source_text='外部提示'):
+    data = ReportWarningImport(
+        source='external_tax_page', report_type='monthly',
+        period_start='2026-09-01', period_end='2026-09-30',
+        version_id=version_id,
+        items=[item or ReportWarningItem(
+            row_code='BS-36', column_code='end_amount', field_label='应交税费',
+            current_value='150.00', expected_value='150.00', unit='元',
+            source_text=source_text, category='must_fix',
+        )],
+    )
+    return report_contract.import_warnings(db, 1, data, 'test')
+
+
+class TestAmountNormalization:
+    def test_normalized_values_and_fingerprint(self):
+        assert report_contract.normalize_amount('1,000.00', '元') == Decimal('1000.00')
+        assert report_contract.normalize_amount('1', '元') == Decimal('1.00')
+        assert report_contract.normalize_amount('1.0', '万元') == Decimal('1.0000')
+        assert report_contract.normalize_amount(None, '元') is None
+        assert report_contract.normalize_amount('', '元') is None
+
+        def fp(current, unit='元'):
+            return report_contract.warning_fingerprint(
+                1, ANCHOR, 'monthly', 'BS-36', 'end_amount', 'external_tax_page',
+                current, current, unit,
+            )
+        assert fp('1') == fp('1.0') == fp('1.00')
+        assert fp('1000.00') == fp('1,000.00')
+        assert fp('1', '元') != fp('1', '万元')
+        assert fp(None) != fp('0')
+
+
+class TestWarningContract:
+    def test_import_dedup_updates_seen_count(self, db, ledger):
+        first = _import(db, source_text='第一次')
+        assert len(first['created']) == 1
+        assert first['duplicates'] == []
+
+        second = _import(db, item=ReportWarningItem(
+            row_code='BS-36', column_code='end_amount', field_label='应交税费',
+            current_value='150.0', expected_value='150.00', unit='元',
+            source_text='第二次', category='pending_confirm',
+        ))
+        assert second['created'] == []
+        assert len(second['duplicates']) == 1
+        row = db.query(ReportWarning).one()
+        assert row.seen_count == 2
+        assert row.source_text == '第二次'
+        assert row.category == 'must_fix'  # 重复导入不覆盖已有分类
+
+    def test_decision_writes_todo_decision_and_status(self, db, ledger):
+        warning_id = _import(db)['created'][0]
+        warning = db.query(ReportWarning).filter_by(id=warning_id).one()
+        data = ReportWarningDecisionInput(
+            warning_id=warning_id, expected_revision=0, expected_fingerprint=warning.fingerprint,
+            decision='verify', reason='需要用户确认外部页面口径',
+        )
+        result = report_contract.decide_warning(db, 1, data, 'test')
+        assert result['decision_revision'] == 1
+        assert warning.status == 'decided'
+        decision = db.query(TodoDecision).filter_by(
+            account_id=_account_id(db, ledger), task_key=f'report-warning:{warning_id}').one()
+        assert decision.payload['decision'] == 'verify'
+
+        with pytest.raises(BusinessError) as stale:
+            report_contract.decide_warning(db, 1, data, 'test')
+        assert stale.value.code == ErrorCode.TODO_STALE
+
+    def test_other_account_cannot_decide(self, db, ledger):
+        warning_id = _import(db)['created'][0]
+        warning = db.query(ReportWarning).filter_by(id=warning_id).one()
+        db.add(models.Account(id=2, name='另一个账本', code='other',
+                              type='company', taxpayer_type_l3='small_scale'))
+        db.flush()
+        data = ReportWarningDecisionInput(
+            warning_id=warning_id, expected_revision=0, expected_fingerprint=warning.fingerprint,
+            decision='verify', reason='测试跨账本',
+        )
+        with pytest.raises(BusinessError) as failure:
+            report_contract.decide_warning(db, 2, data, 'test')
+        assert failure.value.code == ErrorCode.REPORT_WARNING_NOT_FOUND
+
+    def test_warning_source_links_persisted(self, db, ledger):
+        item = ReportWarningItem(
+            row_code='BS-36', column_code='end_amount', field_label='应交税费',
+            current_value='0', expected_value='0', unit='元',
+            source_links=[SourceLinkInput(
+                source_type='user_statement', source_id='note-1', role='evidence',
+                verification='user_stated', note='用户口述外部页面',
+            )],
+        )
+        warning_id = _import(db, item=item)['created'][0]
+        links = report_contract.list_source_links(db, 1, 'warning', f'warning:{warning_id}')
+        assert len(links) == 1
+        assert links[0]['source_type'] == 'user_statement'
+        assert links[0]['verification'] == 'user_stated'
+
+
+class TestBaselineAndExplanation:
+    def test_baseline_revision_supersedes_old(self, db, ledger):
+        report = _seed_report(db)
+        version = _version(db, report)
+        first = report_contract.create_baseline(db, 1, ReportBaselineCreate(
+            baseline_version_id=version.id, baseline_source='internal_report',
+            decision_type='use_as_baseline', scope='all',
+            difference_items=[{'statement': 'balance_sheet', 'line_code': 'BS-39',
+                               'baseline_amount': '0.00', 'current_amount': '200.00',
+                               'difference': '200.00', 'reason': '历史未列示'}],
+        ), 'test')
+        db.query(ReportBaselineDecision).filter_by(id=first['id']).one().status = 'active'
+        version2 = _version(db, report)
+        second = report_contract.create_baseline(db, 1, ReportBaselineCreate(
+            baseline_version_id=version2.id, baseline_source='internal_report',
+            decision_type='no_retroactive_correction', scope='balance_sheet',
+            supersedes_id=first['id'],
+            difference_items=[{'statement': 'balance_sheet', 'line_code': 'BS-39',
+                               'baseline_amount': '0.00', 'current_amount': '200.00',
+                               'difference': '200.00', 'reason': '新版本口径'}],
+        ), 'test')
+        old = db.query(ReportBaselineDecision).filter_by(id=first['id']).one()
+        assert second['revision'] == 2
+        assert second['supersedes_id'] == first['id']
+        assert old.status == 'superseded'
+
+        old_trace = build_number_trace(db, 1, statement='balance_sheet', line='BS-39',
+                                       version_id=version.id)
+        new_trace = build_number_trace(db, 1, statement='balance_sheet', line='BS-39',
+                                       version_id=version2.id)
+        assert old_trace['baseline_diff']['baseline_decision_id'] == first['id']
+        assert new_trace['baseline_diff']['baseline_decision_id'] == second['id']
+
+    def test_explanation_confirm_immutable_and_new_revision(self, db, ledger):
+        warning_id = _import(db)['created'][0]
+        draft = report_contract.create_explanation(db, 1, ReportExplanationCreate(
+            target_key='balance_sheet:BS-36', title='应交税费说明',
+            body_markdown='按申报快照核对', warning_id=warning_id,
+            rule_ids=['RULE-PENDING'],
+        ), 'test')
+        assert draft['status'] == 'draft'
+        updated = report_contract.update_explanation(db, 1, draft['id'],
+            ReportExplanationUpdateRequest(explanation_id=draft['id'],
+                                           title='应交税费说明 v2', expected_revision=1))
+        assert updated['title'] == '应交税费说明 v2'
+        confirmed = report_contract.confirm_explanation(db, 1, draft['id'], 1)
+        assert confirmed['status'] == 'confirmed'
+        with pytest.raises(BusinessError):
+            report_contract.update_explanation(db, 1, draft['id'],
+                ReportExplanationUpdateRequest(explanation_id=draft['id'],
+                                               title='不应生效', expected_revision=1))
+        revision = report_contract.create_explanation(db, 1, ReportExplanationCreate(
+            target_key='balance_sheet:BS-36', title='应交税费说明 v2',
+            warning_id=warning_id, supersedes_id=draft['id'],
+        ), 'test')
+        assert revision['revision'] == 2
+        old = db.query(ReportExplanationDraft).filter_by(id=draft['id']).one()
+        assert old.status == 'confirmed'
+
+    def test_anchor_binding_only_open_and_draft(self, db, ledger):
+        report = _seed_report(db)
+        warning_id = _import(db)['created'][0]
+        draft = report_contract.create_explanation(db, 1, ReportExplanationCreate(
+            target_key='balance_sheet:BS-36', title='草稿', warning_id=warning_id,
+        ), 'test')
+        version = _version(db, report)
+        result = report_contract.bind_anchor(db, 1, version.id)
+        assert result['bound_warnings'] == 1
+        assert result['bound_explanations'] == 1
+        assert db.query(ReportWarning).filter_by(id=warning_id).one().version_id == version.id
+        assert db.query(ReportExplanationDraft).filter_by(id=draft['id']).one().version_id == version.id
+
+
+class TestNumberTrace:
+    @pytest.mark.parametrize('statement,line,expected_amount', [
+        ('balance_sheet', 'BS-39', '200.00'),
+        ('balance_sheet', 'BS-9', '2000.00'),
+        ('balance_sheet', 'BS-36', '150.00'),
+        ('balance_sheet', 'BS-51', '6650.00'),
+        ('income_statement', 'IS-31', '100.00'),
+    ])
+    def test_five_sample_rows_have_components_and_sources(self, db, ledger, statement, line,
+                                                          expected_amount):
+        _seed_report(db)
+        trace = build_number_trace(db, 1, statement=statement, line=line, anchor=ANCHOR)
+        assert trace['amount'] == expected_amount
+        assert trace['components'], trace
+        assert trace['formula']
+        assert trace['status'] == 'complete', trace
+        assert all('sources' in item for item in trace['components'])
+        assert trace['line']['code'] == line
+        assert trace['anchor_key'] == ANCHOR
+        assert trace['rules']
+        assert isinstance(trace['unknowns'], list)
+
+    def test_version_trace_and_unknown_row(self, db, ledger):
+        report = _seed_report(db)
+        version = _version(db, report)
+        trace = build_number_trace(db, 1, statement='balance_sheet', line='39',
+                                   version_id=version.id)
+        assert trace['version_id'] == version.id
+        assert trace['amount'] == '200.00'
+        with pytest.raises(BusinessError):
+            build_number_trace(db, 1, statement='balance_sheet', line='NOPE',
+                               version_id=version.id)
