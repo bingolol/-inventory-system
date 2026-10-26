@@ -233,6 +233,17 @@ const loadDeclarationStatus = async () => {
       declarationError.value = '该属期还没有申报快照，请先完成申报再缴款'
       return
     }
+    if (status.status === '已缴清') {
+      form.value.amount = 0
+      declarationError.value = '该属期已缴清，无需重复缴款'
+      return
+    }
+    const paid = Number(status.paid_amount)
+    if (paid > 0) {
+      form.value.amount = 0
+      declarationError.value = '该属期已有归属缴款，不能重复缴款；请先红冲原缴款'
+      return
+    }
     const remaining = taxRemaining.value
     if (remaining !== null && remaining > 0) {
       form.value.amount = remaining
@@ -407,6 +418,8 @@ const {
           if (declarationLoading.value) return cb(new Error('正在读取申报快照，请稍候'))
           const status = declarationStatus.value
           if (!status || status.status === '未申报') return cb(new Error('请先完成该属期申报'))
+          if (status.status === '已缴清') return cb(new Error('该属期已缴清，无需重复缴款'))
+          if (Number(status.paid_amount) > 0) return cb(new Error('该属期已有归属缴款，不能重复缴款'))
           const remaining = taxRemaining.value
           if (remaining === null || remaining <= 0) return cb(new Error('该属期已缴清，无需重复缴款'))
           if (toCents(v) !== toCents(remaining)) return cb(new Error(`缴款金额必须等于应缴未缴额 ${formatMoney(remaining)}`))

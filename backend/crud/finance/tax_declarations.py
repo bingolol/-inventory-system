@@ -95,7 +95,8 @@ def aggregate_vat_invoices(db: Session, account_id: int, start_date: datetime, e
     架构约束（project_memory）：只允许开票订单录入，不存在无票收入兜底。
     所有提交给税务局的报表必须且仅从发票表取数。
     """
-    account, profile = load_account_with_profile(db, account_id)
+    account, profile = load_account_with_profile(
+        db, account_id, ref_date=start_date.date())
     if not account:
         raise BusinessError(code=ErrorCode.ACCOUNT_NOT_FOUND)
 
@@ -159,8 +160,10 @@ def resolve_declaration_periods(db: Session, account_id: int, period: str):
     增值税/附加税：一般纳税人按月（YYYY-MM），小规模按季（YYYY-Qn）；
     企业所得税预缴始终按季（YYYY-Qn）。
     """
+    year, month = int(period[:4]), int(period[5:7])
     quarter_period = month_period_to_quarter(period)
-    profile = load_profile(db, account_id)
+    from datetime import date as _date
+    profile = load_profile(db, account_id, ref_date=_date(year, month, 1))
     vat_period = period if profile.vat_type == TaxpayerType.GENERAL else quarter_period
     return vat_period, quarter_period
 

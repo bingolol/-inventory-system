@@ -80,12 +80,21 @@ def build_profile(account: "Account", ref_date: Optional[date] = None,
     )
 
 
+def _historical_vat_type(account, db: "Session", ref_date: Optional[date]) -> Optional[str]:
+    if account is None or ref_date is None:
+        return None
+    return resolve_taxpayer_type_by_date(account, db, ref_date)
+
+
 def load_profile(db: "Session", account_id: int,
                  ref_date: Optional[date] = None) -> EntityProfile:
-    """一次加载 Account 并构建画像，避免各层重复查询和字段解读。"""
+    """一次加载 Account 并构建画像；给 ref_date 时按历史纳税人身份。"""
     from models import Account
     account = db.query(Account).filter(Account.id == account_id).first()
-    return build_profile(account, ref_date)
+    return build_profile(
+        account, ref_date,
+        vat_type_override=_historical_vat_type(account, db, ref_date),
+    )
 
 
 def load_account_with_profile(db: "Session", account_id: int,
@@ -93,7 +102,10 @@ def load_account_with_profile(db: "Session", account_id: int,
     """需要 ORM 账本对象时的一次加载入口，同时返回画像。"""
     from models import Account
     account = db.query(Account).filter(Account.id == account_id).first()
-    return account, build_profile(account, ref_date)
+    return account, build_profile(
+        account, ref_date,
+        vat_type_override=_historical_vat_type(account, db, ref_date),
+    )
 
 
 def refine_small_micro(profile: EntityProfile, profit: "Decimal", threshold: "Decimal") -> EntityProfile:
