@@ -16,7 +16,7 @@ import models
 import models_finance
 from commands.base import dispatch
 from commands.cash_commands import CreateExpense, CreatePayment
-from commands.tax_declaration_commands import DeclareIncomeTax
+from commands.tax_declaration_commands import DeclareIncomeTax, DeclareVAT
 from crud.finance import generate_balance_sheet, generate_income_tax_prepayment
 from crud.finance.tax_declarations import derive_tax_status
 from engine_tax_check import TaxCheckEngine
@@ -175,11 +175,12 @@ class TestIncomeTaxDeclaration:
             account_id=1, operator="test", period="2026-Q3",
             declared_prepaid_cumulative=Decimal("0"),
         ), db)
-        with pytest.raises(BusinessError):
+        with pytest.raises(BusinessError) as failure:
             dispatch(DeclareIncomeTax(
                 account_id=1, operator="test", period="2026-Q3",
                 declared_prepaid_cumulative=Decimal("0"),
             ), db)
+        assert failure.value.code is ErrorCode.DECLARATION_OVERRIDE_CONFIRM_REQUIRED
 
         second = dispatch(DeclareIncomeTax(
             account_id=1, operator="test", period="2026-Q3", force=True,
@@ -211,6 +212,18 @@ class TestIncomeTaxDeclaration:
 
 
 class TestTaxPaymentAttribution:
+    def test_duplicate_vat_declaration_uses_declaration_code(self, db, ledger):
+        dispatch(DeclareVAT(
+            account_id=1, operator="test", period="2026-Q3",
+            taxpayer_type="small_scale",
+        ), db)
+        with pytest.raises(BusinessError) as failure:
+            dispatch(DeclareVAT(
+                account_id=1, operator="test", period="2026-Q3",
+                taxpayer_type="small_scale",
+            ), db)
+        assert failure.value.code is ErrorCode.DUPLICATE_DECLARATION
+
     def test_tax_payment_requires_declaration_snapshot(self, db, ledger):
         with pytest.raises(BusinessError) as failure:
             _tax_payment(db, Decimal("100"), "vat", "2026-Q3")
@@ -254,6 +267,40 @@ class TestTaxPaymentAttribution:
             _tax_payment(db, Decimal("100"), "vat", "2026-09")
         assert failure.value.code is ErrorCode.VAT_TRANSFER_OUT_MISSING
 
+    def test_general_vat_snapshot_keeps_222107_after_account_switch(self, db, ledger):
+        _vat_declaration(db, period="2026-09", payable=Decimal("100"), taxpayer="general")
+        account = db.query(models.Account).filter(models.Account.code == ledger.code).one()
+        account.taxpayer_type_l3 = "small_scale"
+        ledger.taxpayer_type_l3 = "small_scale"
+        db.flush()
+
+        status = derive_tax_status(db, 1, "vat", "2026-09")
+        assert [line["account_code"] for line in status["debit_lines"]] == ["222107"]
+
+        with pytest.raises(BusinessError) as failure:
+            _tax_payment(db, Decimal("100"), "vat", "2026-09")
+        assert failure.value.code is ErrorCode.VAT_TRANSFER_OUT_MISSING
+
+        post_journal(db, 1, "vat_transfer_out", {
+            "amount": Decimal("100"), "date": "2026-09-30",
+            "source_model": "vat_transfer_out",
+            "source_id": period_hash("2026-09", "vat_xfer"),
+        })
+        result = _tax_payment(db, Decimal("100"), "vat", "2026-09")
+        lines = _payment_lines(db, result["entity_id"])
+        assert ("222107", Decimal("100.00"), Decimal("0.00")) in lines
+
+    def test_small_scale_vat_snapshot_uses_222103_after_account_switch(self, db, ledger):
+        _vat_declaration(db, period="2026-Q3", payable=Decimal("100"), taxpayer="small_scale")
+        account = db.query(models.Account).filter(models.Account.code == ledger.code).one()
+        account.taxpayer_type_l3 = "general"
+        ledger.taxpayer_type_l3 = "general"
+        db.flush()
+
+        result = _tax_payment(db, Decimal("100"), "vat", "2026-Q3")
+        lines = _payment_lines(db, result["entity_id"])
+        assert ("222103", Decimal("100.00"), Decimal("0.00")) in lines
+
     def test_surcharge_payment_splits_three_debit_lines(self, db, ledger):
         _surcharge_declaration(db)
         result = _tax_payment(db, Decimal("12"), "surcharge", "2026-Q3")
@@ -296,6 +343,14 @@ class TestTaxPaymentAttribution:
         with pytest.raises(BusinessError) as failure:
             _tax_payment(db, Decimal("99"), "surcharge", "2026-Q3")
         assert failure.value.code is ErrorCode.TAX_DECLARATION_SPLIT_MISMATCH
+
+    def test_reversed_payment_can_be_paid_again(self, db, ledger):
+        from commands.reversal_ops import reverse_single_payment
+        _vat_declaration(db, payable=Decimal("100"))
+        first = _tax_payment(db, Decimal("100"), "vat", "2026-Q3")
+        reverse_single_payment(db, 1, first["entity_id"])
+        second = _tax_payment(db, Decimal("100"), "vat", "2026-Q3")
+        assert second["entity_id"] != first["entity_id"]
 
     def test_unsupported_iit_payment_rejected(self, db, ledger):
         with pytest.raises(BusinessError) as failure:

@@ -1,8 +1,8 @@
-"""税率三位小数与 BusinessError code 规范化回归
+"""税率三位小数与 BusinessError 错误码必填回归
 
 1.5% 征收率（0.015，如个人出租住房减按 1.5%）必须能通过收件、
-业务事实和正式发票/订单输入；BusinessError 不允许携带 code=None
-进入序列化路径。
+业务事实和正式发票/订单输入；BusinessError 必须在构造时拿到明确 ErrorCode，
+不允许 code=None 静默降级。
 """
 from decimal import Decimal
 
@@ -43,14 +43,10 @@ class TestTaxRateThreeDecimals:
             assert draft.tax_rate == Decimal(rate)
 
 
-class TestBusinessErrorCodeNormalization:
-    def test_none_code_becomes_validation_error(self):
-        error = BusinessError(code=None, message="旧调用点未传 code")
-        assert error.code is ErrorCode.VALIDATION_ERROR
-
-    def test_none_code_serializes(self):
-        payload = BusinessError(code=None, message="旧调用点未传 code").to_dict()
-        assert payload["error"]["code"] == ErrorCode.VALIDATION_ERROR.value
+class TestBusinessErrorCodeRequired:
+    def test_none_code_is_rejected(self):
+        with pytest.raises(TypeError):
+            BusinessError(code=None, message="未传明确错误码")
 
     def test_explicit_code_preserved(self):
         error = BusinessError(code=ErrorCode.INTAKE_NOT_FOUND, data={"intake_id": 3})

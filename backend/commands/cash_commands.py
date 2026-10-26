@@ -22,7 +22,7 @@ from finance_integration import (
 from image_utils import delete_old_image
 from lineage import writes, TIER_L1, TIER_L2
 from models import Account, BankAccount, Expense, Payment, PurchaseOrder, Receipt, SaleOrder
-from models_finance import AccountMove, SurchargeDeclaration
+from models_finance import AccountMove, SurchargeDeclaration, VATDeclaration
 from operation_result import EntityType, OperationResult, OperationType
 from schemas import ExpenseCreate, ExpenseUpdate
 from schemas.payment import PaymentCreate, PaymentOut
@@ -299,29 +299,37 @@ def _resolve_tax_payment(db: Any, account_id: int, data: PaymentCreate) -> list:
             data={"period": tax_period, "tax_type_label": label},
         )
 
-    amount = to_decimal(data.amount).quantize(Q2)
     declared = declared.quantize(Q2)
-    if declared <= Q2:
-        raise BusinessError(
-            code=ErrorCode.TAX_PAYMENT_ZERO,
-            data={"period": tax_period, "tax_type_label": label},
-        )
-    if amount != declared:
-        raise BusinessError(
-            code=ErrorCode.TAX_PAYMENT_AMOUNT_MISMATCH,
-            data={"declared": declared, "amount": amount},
-        )
-
     paid = tax_paid_amount(db, account_id, tax_type, tax_period)
     if paid > Q2:
         raise BusinessError(
             code=ErrorCode.DUPLICATE_TAX_PAYMENT,
             data={"period": tax_period, "tax_type_label": label, "paid": paid},
         )
+    paid_net = paid if paid > Q2 else Decimal("0")
+    remaining = (declared - paid_net).quantize(Q2)
+    if remaining <= Q2:
+        raise BusinessError(
+            code=ErrorCode.TAX_PAYMENT_ZERO,
+            data={"period": tax_period, "tax_type_label": label},
+        )
+    amount = to_decimal(data.amount).quantize(Q2)
+    if amount != remaining:
+        raise BusinessError(
+            code=ErrorCode.TAX_PAYMENT_AMOUNT_MISMATCH,
+            data={"remaining": remaining, "amount": amount},
+        )
+
+    from services.tax_payment_lines import derive_tax_debit_lines
 
     if tax_type == "vat":
         from policy.entity_profile import load_profile
-        if load_profile(db, account_id).vat_type == "general":
+        vat = db.query(VATDeclaration).filter(
+            VATDeclaration.account_id == account_id,
+            VATDeclaration.period == tax_period,
+        ).first()
+        vat_type = vat.taxpayer_type if vat else load_profile(db, account_id).vat_type
+        if vat_type == "general":
             ledger_id = get_or_create_ledger_id(db, account_id)
             transfer = db.query(AccountMove).filter(
                 AccountMove.ledger_id == ledger_id,
@@ -334,8 +342,7 @@ def _resolve_tax_payment(db: Any, account_id: int, data: PaymentCreate) -> list:
                     code=ErrorCode.VAT_TRANSFER_OUT_MISSING,
                     data={"period": tax_period},
                 )
-            return [{"account_code": "222107", "amount": declared}]
-        return [{"account_code": "222103", "amount": declared}]
+        return derive_tax_debit_lines("vat", remaining, vat_type=vat_type)
 
     if tax_type == "surcharge":
         row = db.query(SurchargeDeclaration).filter(
@@ -343,11 +350,12 @@ def _resolve_tax_payment(db: Any, account_id: int, data: PaymentCreate) -> list:
             SurchargeDeclaration.period == tax_period,
         ).one()
         components = [
-            ("222110", to_decimal(row.urban_construction_tax_l1).quantize(Q2)),
-            ("222111", to_decimal(row.education_surcharge_l1).quantize(Q2)),
-            ("222112", to_decimal(row.local_education_surcharge_l1).quantize(Q2)),
+            ("222110", row.urban_construction_tax_l1),
+            ("222111", row.education_surcharge_l1),
+            ("222112", row.local_education_surcharge_l1),
         ]
-        debit_lines = [{"account_code": code, "amount": amt} for code, amt in components if amt > Q2]
+        debit_lines = derive_tax_debit_lines(
+            "surcharge", declared, surcharge_components=components)
         if sum((line["amount"] for line in debit_lines), Decimal("0")) != declared:
             raise BusinessError(
                 code=ErrorCode.TAX_DECLARATION_SPLIT_MISMATCH,
@@ -356,7 +364,7 @@ def _resolve_tax_payment(db: Any, account_id: int, data: PaymentCreate) -> list:
         return debit_lines
 
     if tax_type == "income_tax":
-        return [{"account_code": "222105", "amount": declared}]
+        return derive_tax_debit_lines("income_tax", remaining)
 
     raise BusinessError(
         code=ErrorCode.TAX_PAYMENT_UNSUPPORTED,

@@ -67,11 +67,12 @@ test('网页缴款选择税种属期后自动带出申报快照、应缴未缴�
   const statusResponse = page.waitForResponse(response =>
     response.url().includes('/api/tax/declaration-status')
     && response.url().includes('tax_type=surcharge'))
-  await formField(dialog, '缴款属期').locator('input').fill('2026-Q3')
+  await formField(dialog, '缴款属期').locator('input').fill('2026-09')
   await formField(dialog, '缴款属期').locator('input').press('Tab')
   expect((await statusResponse).status()).toBe(200)
 
   await expect(dialog).toContainText('已申报未缴')
+  await expect(dialog).toContainText('2026-Q3')
   await expect(dialog).toContainText('12.00')
   await expect(dialog).toContainText('222110 应交城市维护建设税')
   await expect(dialog).toContainText('222111 应交教育费附加')
@@ -100,7 +101,7 @@ test('网页缴款选择税种属期后自动带出申报快照、应缴未缴�
   await chooseOption(page, '缴税')
   await formField(secondDialog, '缴款税种').locator('.el-select').click()
   await chooseOption(page, '附加税')
-  await formField(secondDialog, '缴款属期').locator('input').fill('2026-Q2')
+  await formField(secondDialog, '缴款属期').locator('input').fill('2026-06')
   await formField(secondDialog, '缴款属期').locator('input').press('Tab')
 
   await expect(secondDialog).toContainText('该属期还没有申报快照')

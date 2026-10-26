@@ -279,7 +279,7 @@ ERROR_REGISTRY: dict[ErrorCode, tuple[int, ActionType, str, str]] = {
     ErrorCode.RECEIPT_NOT_FOUND: (404, ActionType.NONE, '收款不存在: ID={receipt_id}', 'STOP_RETRYING. 收款记录不存在，请检查ID是否正确。'),
     ErrorCode.PAYMENT_NOT_FOUND: (404, ActionType.NONE, '付款不存在: ID={payment_id}', 'STOP_RETRYING. 付款记录不存在，请检查ID是否正确。'),
     ErrorCode.TAX_NOT_DECLARED: (422, ActionType.USER_INPUT, '属期 {period} 的{tax_type_label}尚未申报，不能缴款；请先完成申报', 'STOP_RETRYING. 先申报后缴款，缴款金额和科目由申报快照决定。'),
-    ErrorCode.TAX_PAYMENT_AMOUNT_MISMATCH: (422, ActionType.USER_INPUT, '缴款金额必须等于申报快照应缴未缴额 {declared} 元，收到 {amount} 元；本阶段不支持部分缴纳', 'STOP_RETRYING. 核对申报快照的应缴未缴额，不能部分缴纳或自行改金额。'),
+    ErrorCode.TAX_PAYMENT_AMOUNT_MISMATCH: (422, ActionType.USER_INPUT, '缴款金额必须等于申报快照应缴未缴额 {remaining} 元，收到 {amount} 元；本阶段不支持部分缴纳', 'STOP_RETRYING. 核对申报快照的应缴未缴额，不能部分缴纳或自行改金额。'),
     ErrorCode.DUPLICATE_TAX_PAYMENT: (409, ActionType.USER_INPUT, '属期 {period} 的{tax_type_label}已存在归属缴款 {paid} 元，不能重复缴款', 'STOP_RETRYING. 核对已有缴款和红冲记录，不重复缴款。'),
     ErrorCode.VAT_TRANSFER_OUT_MISSING: (409, ActionType.USER_INPUT, '属期 {period} 缺少转出未交增值税凭证，一般纳税人缴款前必须先完成增值税申报', 'STOP_RETRYING. 先完成增值税申报并生成转出未交增值税凭证，再缴款。'),
     ErrorCode.TAX_DECLARATION_SPLIT_MISMATCH: (422, ActionType.USER_INPUT, '附加税申报快照分项合计与合计数 {declared} 不一致，请重新申报', 'STOP_RETRYING. 核对附加税三个分项与合计，不强行缴款。'),
@@ -471,18 +471,15 @@ class BusinessError(Exception):
 
     def __init__(
         self,
-        code: ErrorCode | None,
+        code: ErrorCode,
         message: str | None = None,
         action: ActionType | None = None,
         action_data: dict[str, Any] | None = None,
         data: dict[str, Any] | None = None,
         ai_instruction: str | None = None,
     ):
-        # 旧调用点存在 code=None 传参（mcp_server/tools.py 数十处）；
-        # 契约要求 self.code 恒为 ErrorCode，避免 HTTP 路径 to_dict 时
-        # self.code.value 抛 AttributeError，也避免 ERROR_*_MAP 查不到键。
-        if code is None:
-            code = ErrorCode.VALIDATION_ERROR
+        if not isinstance(code, ErrorCode):
+            raise TypeError("BusinessError.code 必须是 ErrorCode")
         self.code = code
         # 如果没传 message，从 registry 的模板生成（需要 data 中有对应字段）
         if message is None:

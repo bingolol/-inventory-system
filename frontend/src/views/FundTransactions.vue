@@ -97,6 +97,8 @@
                 <div class="tax-status-grid">
                   <span>申报状态</span>
                   <el-tag size="small" :type="declarationStatusTagType">{{ declarationStatus.status }}</el-tag>
+                  <span>申报属期</span>
+                  <strong>{{ declarationStatus.period }}</strong>
                   <span>申报额</span>
                   <strong>{{ formatMoney(declarationStatus.declared_amount) }}</strong>
                   <span>已缴</span>
@@ -231,9 +233,9 @@ const loadDeclarationStatus = async () => {
       declarationError.value = '该属期还没有申报快照，请先完成申报再缴款'
       return
     }
-    const remaining = Number(status.remaining_amount)
-    if (remaining > 0) {
-      form.value.amount = Number(remaining.toFixed(2))
+    const remaining = taxRemaining.value
+    if (remaining !== null && remaining > 0) {
+      form.value.amount = remaining
     } else {
       form.value.amount = 0
       declarationError.value = '该属期已缴清，无需重复缴款'
@@ -249,6 +251,13 @@ const loadDeclarationStatus = async () => {
   }
 }
 
+const taxRemaining = computed(() => {
+  const raw = declarationStatus.value?.remaining_amount
+  if (raw === null || raw === undefined || raw === '') return null
+  const value = Number(raw)
+  return Number.isFinite(value) ? value : null
+})
+const toCents = (value) => Math.round(Number(value) * 100)
 const taxDebitLines = computed(() => declarationStatus.value?.debit_lines || [])
 const declarationStatusTagType = computed(() => {
   if (declarationStatus.value?.status === '已缴清') return 'success'
@@ -361,7 +370,7 @@ const buildPayload = (f) => {
       payload.related_entity_type = 'tax_payable'
       payload.related_entity_id = f.related_entity_id || 0
       payload.tax_type = f.tax_type
-      payload.tax_period = f.tax_period
+      payload.tax_period = declarationStatus.value?.period || f.tax_period
     } else if (f.entity_type === 'salary') {
       payload.related_entity_type = 'expense'
       payload.related_entity_id = f.related_entity_id || 0
@@ -398,9 +407,9 @@ const {
           if (declarationLoading.value) return cb(new Error('正在读取申报快照，请稍候'))
           const status = declarationStatus.value
           if (!status || status.status === '未申报') return cb(new Error('请先完成该属期申报'))
-          const remaining = Number(status.remaining_amount)
-          if (!(remaining > 0)) return cb(new Error('该属期已缴清，无需重复缴款'))
-          if (Number(v) !== remaining) return cb(new Error(`缴款金额必须等于应缴未缴额 ${formatMoney(remaining)}`))
+          const remaining = taxRemaining.value
+          if (remaining === null || remaining <= 0) return cb(new Error('该属期已缴清，无需重复缴款'))
+          if (toCents(v) !== toCents(remaining)) return cb(new Error(`缴款金额必须等于应缴未缴额 ${formatMoney(remaining)}`))
           cb()
         },
         trigger: 'blur'

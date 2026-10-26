@@ -40,15 +40,21 @@ const stubs = {
   ActionColumn: true,
   'el-card': { template: '<div><slot /><slot name="header" /></div>' },
   'el-dialog': { template: '<div class="dialog"><slot /><slot name="footer" /></div>' },
-  'el-form': { template: '<form><slot /></form>' },
+  'el-form': {
+    template: '<form><slot /></form>',
+    methods: { validate: () => Promise.resolve(true) }
+  },
   'el-form-item': { template: '<div class="form-item"><slot /></div>' },
   'el-select': {
     name: 'SelectStub',
     props: ['modelValue', 'placeholder'],
     emits: ['update:modelValue', 'change'],
-    template: '<div class="select-stub"><slot /></div>'
+    template: '<select :value="modelValue" @change="$emit(\'update:modelValue\', $event.target.value); $emit(\'change\', $event.target.value)"><slot /></select>'
   },
-  'el-option': true,
+  'el-option': {
+    props: ['label', 'value'],
+    template: '<option :value="value">{{ label }}</option>'
+  },
   'el-input': {
     name: 'InputStub',
     props: ['modelValue', 'placeholder', 'readonly'],
@@ -89,15 +95,11 @@ async function openPaymentDialog() {
 }
 
 async function chooseTaxAndPeriod(wrapper, period, taxType = 'vat') {
-  const typeSelect = fieldByLabel(wrapper, '付款类型').findComponent({ name: 'SelectStub' })
-  typeSelect.vm.$emit('update:modelValue', 'tax')
-  typeSelect.vm.$emit('change', 'tax')
+  await fieldByLabel(wrapper, '付款类型').find('select').setValue('tax')
   await flushPromises()
 
   if (taxType !== 'vat') {
-    const taxSelect = fieldByLabel(wrapper, '缴款税种').findComponent({ name: 'SelectStub' })
-    taxSelect.vm.$emit('update:modelValue', taxType)
-    taxSelect.vm.$emit('change', taxType)
+    await fieldByLabel(wrapper, '缴款税种').find('select').setValue(taxType)
     await flushPromises()
   }
 
@@ -108,6 +110,7 @@ async function chooseTaxAndPeriod(wrapper, period, taxType = 'vat') {
 beforeEach(() => {
   vi.clearAllMocks()
   paymentsApi.getPayments.mockResolvedValue({ items: [], total: 0 })
+  paymentsApi.createPayment.mockResolvedValue({})
   ordersApi.getPurchases.mockResolvedValue({ items: [] })
   ordersApi.getSales.mockResolvedValue({ items: [] })
   expensesApi.getExpenses.mockResolvedValue({ items: [] })
@@ -170,6 +173,37 @@ describe('资金流水缴税表单', () => {
     expect(wrapper.text()).toContain('222111 应交教育费附加')
     expect(wrapper.text()).toContain('222112 应交地方教育附加')
     expect(Number(fieldByLabel(wrapper, '付款金额').find('input').element.value)).toBe(12)
+    wrapper.unmount()
+  })
+
+  it('月属期查询到季度快照后按快照属期提交', async () => {
+    getDeclarationStatus.mockResolvedValue([{
+      tax_type: 'surcharge',
+      period: '2026-Q3',
+      status: '已申报未缴',
+      declared_amount: '12.00',
+      paid_amount: '0.00',
+      remaining_amount: '12.00',
+      snapshot_id: 3,
+      debit_lines: [
+        { account_code: '222110', account_name: '应交城市维护建设税', amount: '7.00' },
+        { account_code: '222111', account_name: '应交教育费附加', amount: '3.00' },
+        { account_code: '222112', account_name: '应交地方教育附加', amount: '2.00' }
+      ],
+      unattributed_payment_count: 0,
+      unattributed_payment_amount: '0.00'
+    }])
+
+    const wrapper = await openPaymentDialog()
+    await chooseTaxAndPeriod(wrapper, '2026-09', 'surcharge')
+    await wrapper.findAll('button').find(button => button.text() === '保存').trigger('click')
+    await flushPromises()
+
+    expect(paymentsApi.createPayment).toHaveBeenCalledWith(expect.objectContaining({
+      tax_type: 'surcharge',
+      tax_period: '2026-Q3',
+      amount: 12
+    }))
     wrapper.unmount()
   })
 

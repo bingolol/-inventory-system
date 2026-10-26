@@ -68,9 +68,8 @@ def _validate_period_by_taxpayer(period: str, tool_name: str = "") -> str:
         raise BusinessError(code=ErrorCode.VALIDATION_ERROR, data={'details': f'{tool_name}: period 必填'})
 
     def _get_taxpayer(db, aid):
-        import models
-        acc = db.query(models.Account).filter(models.Account.id == aid).first()
-        return acc.taxpayer_type_l3 if acc else "small_scale"
+        from policy.entity_profile import load_profile
+        return load_profile(db, aid).vat_type
 
     taxpayer_type = tool_dispatcher.run_readonly(_get_taxpayer)
 
@@ -714,7 +713,7 @@ def create_sale_order_with_invoice(arguments: dict) -> dict:
     # 跨期 / 已月结校验（按业务日期，不按开票日期）
     is_closed, date_warnings = _check_business_date(sale_date, "create_sale_order_with_invoice")
     if is_closed and not dry_run:
-        raise BusinessError(code=ErrorCode.PERIOD_CLOSED, data={**{'warnings': date_warnings, 'user_message': '这个月份已经月结了, 不能直接补录, 需要走调整凭证。'}, **{'period': sale_date.strftime('%Y-%m'), 'action': '直接补录'}})
+        raise BusinessError(code=ErrorCode.PERIOD_CLOSED, data={'warnings': date_warnings, 'user_message': '这个月份已经月结了, 不能直接补录, 需要走调整凭证。', 'period': sale_date.strftime('%Y-%m'), 'action': '直接补录'})
 
     if dry_run:
         return _make_dry_run_result(
@@ -830,7 +829,7 @@ def create_purchase_order_with_invoice(arguments: dict) -> dict:
     # 跨期 / 已月结校验（按业务日期，不按开票日期）
     is_closed, date_warnings = _check_business_date(purchase_date, "create_purchase_order_with_invoice")
     if is_closed and not dry_run:
-        raise BusinessError(code=ErrorCode.PERIOD_CLOSED, data={**{'warnings': date_warnings, 'user_message': '这个月份已经月结了, 不能直接补录, 需要走调整凭证。'}, **{'period': purchase_date.strftime('%Y-%m'), 'action': '直接补录'}})
+        raise BusinessError(code=ErrorCode.PERIOD_CLOSED, data={'warnings': date_warnings, 'user_message': '这个月份已经月结了, 不能直接补录, 需要走调整凭证。', 'period': purchase_date.strftime('%Y-%m'), 'action': '直接补录'})
 
     if dry_run:
         return _make_dry_run_result(
@@ -938,7 +937,7 @@ def create_receipt(arguments: dict) -> dict:
     # 跨期 / 已月结校验
     is_closed, date_warnings = _check_business_date(payment_date_str, "create_receipt")
     if is_closed and not dry_run:
-        raise BusinessError(code=ErrorCode.PERIOD_CLOSED, data={**{'warnings': date_warnings, 'user_message': '这个月份已经月结了, 不能直接补录。'}, **{'period': payment_date_str[:7], 'action': '直接补录'}})
+        raise BusinessError(code=ErrorCode.PERIOD_CLOSED, data={'warnings': date_warnings, 'user_message': '这个月份已经月结了, 不能直接补录。', 'period': payment_date_str[:7], 'action': '直接补录'})
 
     if dry_run:
         return _make_dry_run_result(
@@ -1043,7 +1042,7 @@ def create_payment(arguments: dict) -> dict:
     # 跨期 / 已月结校验
     is_closed, date_warnings = _check_business_date(payment_date_str, "create_payment")
     if is_closed and not dry_run:
-        raise BusinessError(code=ErrorCode.PERIOD_CLOSED, data={**{'warnings': date_warnings, 'user_message': '这个月份已经月结了, 不能直接补录。'}, **{'period': payment_date_str[:7], 'action': '直接补录'}})
+        raise BusinessError(code=ErrorCode.PERIOD_CLOSED, data={'warnings': date_warnings, 'user_message': '这个月份已经月结了, 不能直接补录。', 'period': payment_date_str[:7], 'action': '直接补录'})
 
     # 会计科目映射 (借方)；缴税由申报快照派生，不能用父科目 2221
     debit_code_map = {"expense": "2202", "purchase": "2202", "salary": "2211"}
@@ -1137,7 +1136,7 @@ def create_expense(arguments: dict) -> dict:
     # 跨期 / 已月结校验
     is_closed, date_warnings = _check_business_date(expense_date_str, "create_expense")
     if is_closed and not dry_run:
-        raise BusinessError(code=ErrorCode.PERIOD_CLOSED, data={**{'warnings': date_warnings, 'user_message': '这个月份已经月结了, 不能直接补录。'}, **{'period': expense_date_str[:7], 'action': '直接补录'}})
+        raise BusinessError(code=ErrorCode.PERIOD_CLOSED, data={'warnings': date_warnings, 'user_message': '这个月份已经月结了, 不能直接补录。', 'period': expense_date_str[:7], 'action': '直接补录'})
 
     if dry_run:
         return _make_dry_run_result(
@@ -1215,7 +1214,7 @@ def create_bank_entry(arguments: dict) -> dict:
     # 跨期 / 已月结校验
     is_closed, date_warnings = _check_business_date(transaction_date_str, "create_bank_entry")
     if is_closed and not dry_run:
-        raise BusinessError(code=ErrorCode.PERIOD_CLOSED, data={**{'warnings': date_warnings, 'user_message': '这个月份已经月结了, 不能直接补录。'}, **{'period': transaction_date_str[:7], 'action': '直接补录'}})
+        raise BusinessError(code=ErrorCode.PERIOD_CLOSED, data={'warnings': date_warnings, 'user_message': '这个月份已经月结了, 不能直接补录。', 'period': transaction_date_str[:7], 'action': '直接补录'})
 
     hint = (
         "银行扣款: 借:6603 财务费用 贷:1002 银行存款。"
@@ -1319,7 +1318,7 @@ def create_fixed_asset(arguments: dict) -> dict:
         )
 
     if is_closed:
-        raise BusinessError(code=ErrorCode.PERIOD_CLOSED, data={**{'warnings': date_warnings, 'user_message': '这个月份已经月结了, 不能直接补录固定资产, 需要走调整流程。'}, **{'period': purchase_date_str[:7], 'action': '直接补录'}})
+        raise BusinessError(code=ErrorCode.PERIOD_CLOSED, data={'warnings': date_warnings, 'user_message': '这个月份已经月结了, 不能直接补录固定资产, 需要走调整流程。', 'period': purchase_date_str[:7], 'action': '直接补录'})
 
     data = FixedAssetCreate(
         asset_code=asset_code,
@@ -1412,7 +1411,7 @@ def batch_depreciate(arguments: dict) -> dict:
         pass
 
     if already_closed and not dry_run:
-        raise BusinessError(code=ErrorCode.PERIOD_CLOSED, data={**{'user_message': f'{period} 已经月结过了, 不能重复折旧。'}, **{'period': period, 'action': '重复折旧'}})
+        raise BusinessError(code=ErrorCode.PERIOD_CLOSED, data={'user_message': f'{period} 已经月结过了, 不能重复折旧。', 'period': period, 'action': '重复折旧'})
 
     # dry_run: 预览哪些资产会折旧 + 每月折旧金额
     if dry_run:
@@ -1498,7 +1497,7 @@ def declare_vat(arguments: dict) -> dict:
 
     existing_vat = tool_dispatcher.run_readonly(_check_existing_vat)
     if existing_vat and not dry_run:
-        raise BusinessError(code=ErrorCode.DUPLICATE_DECLARATION, data={**{'existing_declaration': existing_vat, 'user_message': f'{period} 已经申报过增值税了, 不能重复申报。要先撤销旧申报才能重新申报。'}, **{'period': period, 'tax_type_label': '增值税', 'declaration_id': existing_vat['id']}})
+        raise BusinessError(code=ErrorCode.DUPLICATE_DECLARATION, data={'existing_declaration': existing_vat, 'user_message': f'{period} 已经申报过增值税了, 不能重复申报。要先撤销旧申报才能重新申报。', 'period': period, 'tax_type_label': '增值税', 'declaration_id': existing_vat['id']})
 
     if dry_run:
         return _make_dry_run_result(
@@ -1581,12 +1580,12 @@ def declare_surcharge(arguments: dict) -> dict:
 
     existing_sg = tool_dispatcher.run_readonly(_check_existing_surcharge)
     if existing_sg and not dry_run:
-        raise BusinessError(code=ErrorCode.DUPLICATE_DECLARATION, data={**{'existing_declaration': existing_sg, 'user_message': f'{period} 已经申报过附加税了, 不能重复申报。要先撤销旧申报才能重新申报。'}, **{'period': period, 'tax_type_label': '附加税', 'declaration_id': existing_sg['id']}})
+        raise BusinessError(code=ErrorCode.DUPLICATE_DECLARATION, data={'existing_declaration': existing_sg, 'user_message': f'{period} 已经申报过附加税了, 不能重复申报。要先撤销旧申报才能重新申报。', 'period': period, 'tax_type_label': '附加税', 'declaration_id': existing_sg['id']})
 
     # 算 suggested_amounts 供用户参考 (不强制使用, 最终以用户输入为准)
     def _calc_suggested(db, aid):
         from models_finance import VATDeclaration
-        from policy.vat_facts import load_vat_facts
+        from policy.surcharge_facts import EDU_SURCHARGE_QUARTERLY_EXEMPTION, is_edu_surcharge_exempt
         import models
         acc = db.query(models.Account).filter(models.Account.id == aid).first()
         surcharge_halved_l3 = bool(acc.surcharge_halved_l3) if acc else False
@@ -1616,8 +1615,8 @@ def declare_surcharge(arguments: dict) -> dict:
             VATDeclaration.period.in_(q_periods),
         ).all()
         quarterly_revenue = sum((Decimal(str(v.total_revenue_l1 or 0)) for v in q_vats), Decimal("0"))
-        exempt_threshold = Decimal(str(facts.small_scale_quarterly_exemption))
-        edu_exempt = (taxpayer_type == "small_scale" and quarterly_revenue <= exempt_threshold)
+        exempt_threshold = Decimal(str(EDU_SURCHARGE_QUARTERLY_EXEMPTION.value))
+        edu_exempt = (taxpayer_type == "small_scale" and is_edu_surcharge_exempt(quarterly_revenue))
         edu_rate = Decimal("0") if edu_exempt else Decimal("0.03")
         local_edu_rate = Decimal("0") if edu_exempt else Decimal("0.02")
         return {
@@ -1627,6 +1626,7 @@ def declare_surcharge(arguments: dict) -> dict:
             "vat_payable_l1": float(vat_payable_l1),
             "quarterly_revenue": float(quarterly_revenue),
             "edu_exempt": edu_exempt,
+            "edu_exempt_threshold": float(exempt_threshold),
             "surcharge_halved_l3": surcharge_halved_l3,
             "note": "公式参考值, 实际金额以税务局申报表为准。"
         }
@@ -1638,7 +1638,7 @@ def declare_surcharge(arguments: dict) -> dict:
 
     # 金额校验 (实际申报时三个金额必须齐全)
     if not dry_run and (urban is None or edu is None or local_edu is None):
-        raise BusinessError(code=ErrorCode.VALIDATION_ERROR, data={**{'suggested_amounts': suggested}, 'details': f'附加税是 L1 用户输入: urban_construction_tax_l1 / education_surcharge_l1 / local_education_surcharge_l1 三个金额必须由用户提供 (从税务局申报表抄录)。参考值 (公式计算, 非强制): {suggested}'})
+        raise BusinessError(code=ErrorCode.VALIDATION_ERROR, data={'suggested_amounts': suggested, 'details': f'附加税是 L1 用户输入: urban_construction_tax_l1 / education_surcharge_l1 / local_education_surcharge_l1 三个金额必须由用户提供 (从税务局申报表抄录)。参考值 (公式计算, 非强制): {suggested}'})
 
     if dry_run:
         return _make_dry_run_result(
@@ -1728,7 +1728,7 @@ def declare_income_tax(arguments: dict) -> dict:
 
     existing = tool_dispatcher.run_readonly(_read_existing)
     if existing and not force and not dry_run:
-        raise BusinessError(code=ErrorCode.DECLARATION_OVERRIDE_CONFIRM_REQUIRED, data={**{'existing_declaration': existing}, **{'period': period, 'tax_type_label': '企业所得税', 'declaration_id': existing['id']}})
+        raise BusinessError(code=ErrorCode.DECLARATION_OVERRIDE_CONFIRM_REQUIRED, data={'existing_declaration': existing, 'period': period, 'tax_type_label': '企业所得税', 'declaration_id': existing['id']})
 
     if dry_run:
         return _make_dry_run_result(
@@ -1823,7 +1823,7 @@ def month_end_close(arguments: dict) -> dict:
         pass
 
     if already_closed and not dry_run and not force:
-        raise BusinessError(code=ErrorCode.PERIOD_CLOSED, data={**{'user_message': f'{period} 已经月结过了, 不能重复月结。'}, **{'period': period, 'action': '重复月结'}})
+        raise BusinessError(code=ErrorCode.PERIOD_CLOSED, data={'user_message': f'{period} 已经月结过了, 不能重复月结。', 'period': period, 'action': '重复月结'})
 
     if dry_run:
         return _make_dry_run_result(
@@ -1841,7 +1841,7 @@ def month_end_close(arguments: dict) -> dict:
         )
 
     if require_confirm:
-        raise BusinessError(code=ErrorCode.MONTH_END_CONFIRM_REQUIRED, data={**{'user_message': f'月结 {period} 不可撤销, 确认要执行吗? 用户确认后请重传 require_confirm=False。', 'require_confirm': True}, **{'period': period}})
+        raise BusinessError(code=ErrorCode.MONTH_END_CONFIRM_REQUIRED, data={'user_message': f'月结 {period} 不可撤销, 确认要执行吗? 用户确认后请重传 require_confirm=False。', 'require_confirm': True, 'period': period})
 
     result = tool_dispatcher.execute_command(
         MonthEndClose,
@@ -2338,7 +2338,11 @@ def _check_reverse_status(entity_type: str, entity_id: int) -> dict:
             date_field = "receipt_date_l1" if entity_type == "receipt" else "payment_date_l1"
             obj = db.query(cls).filter(cls.id == entity_id).first()
             if not obj:
-                raise BusinessError(code={'receipt': ErrorCode.RECEIPT_NOT_FOUND, 'payment': ErrorCode.PAYMENT_NOT_FOUND}[entity_type], data={'receipt': {'receipt_id': entity_id}, 'payment': {'payment_id': entity_id}}[entity_type])
+                if entity_type == "receipt":
+                    raise BusinessError(code=ErrorCode.RECEIPT_NOT_FOUND,
+                                        data={'receipt_id': entity_id})
+                raise BusinessError(code=ErrorCode.PAYMENT_NOT_FOUND,
+                                    data={'payment_id': entity_id})
             already_reversed = bool(obj.is_reversed)
             original_date = getattr(obj, date_field, None)
             original = {
@@ -2403,7 +2407,7 @@ def reverse_invoice(arguments: dict) -> dict:
     # 原单状态校验
     status = _check_reverse_status("invoice", invoice_id)
     if status["already_reversed"] and not dry_run:
-        raise BusinessError(code=ErrorCode.REVERSAL_ALREADY_DONE, data={**{'original': status['original'], 'user_message': '这张发票已经红冲过了, 不能重复红冲。'}, **{'entity_label': '发票', 'entity_id': invoice_id}})
+        raise BusinessError(code=ErrorCode.REVERSAL_ALREADY_DONE, data={'original': status['original'], 'user_message': '这张发票已经红冲过了, 不能重复红冲。', 'entity_label': '发票', 'entity_id': invoice_id})
 
     if dry_run:
         return _make_dry_run_result(
@@ -2459,7 +2463,7 @@ def reverse_expense(arguments: dict) -> dict:
 
     status = _check_reverse_status("expense", expense_id)
     if status["already_reversed"] and not dry_run:
-        raise BusinessError(code=ErrorCode.REVERSAL_ALREADY_DONE, data={**{'original': status['original'], 'user_message': '这笔费用已经红冲过了, 不能重复红冲。'}, **{'entity_label': '费用', 'entity_id': expense_id}})
+        raise BusinessError(code=ErrorCode.REVERSAL_ALREADY_DONE, data={'original': status['original'], 'user_message': '这笔费用已经红冲过了, 不能重复红冲。', 'entity_label': '费用', 'entity_id': expense_id})
 
     if dry_run:
         return _make_dry_run_result(
@@ -2505,7 +2509,7 @@ def reverse_receipt(arguments: dict) -> dict:
 
     status = _check_reverse_status("receipt", receipt_id)
     if status["already_reversed"] and not dry_run:
-        raise BusinessError(code=ErrorCode.REVERSAL_ALREADY_DONE, data={**{'original': status['original'], 'user_message': '这笔收款已经红冲过了, 不能重复红冲。'}, **{'entity_label': '收款', 'entity_id': receipt_id}})
+        raise BusinessError(code=ErrorCode.REVERSAL_ALREADY_DONE, data={'original': status['original'], 'user_message': '这笔收款已经红冲过了, 不能重复红冲。', 'entity_label': '收款', 'entity_id': receipt_id})
 
     if dry_run:
         return _make_dry_run_result(
@@ -2552,7 +2556,7 @@ def reverse_payment(arguments: dict) -> dict:
 
     status = _check_reverse_status("payment", payment_id)
     if status["already_reversed"] and not dry_run:
-        raise BusinessError(code=ErrorCode.REVERSAL_ALREADY_DONE, data={**{'original': status['original'], 'user_message': '这笔付款已经红冲过了, 不能重复红冲。'}, **{'entity_label': '付款', 'entity_id': payment_id}})
+        raise BusinessError(code=ErrorCode.REVERSAL_ALREADY_DONE, data={'original': status['original'], 'user_message': '这笔付款已经红冲过了, 不能重复红冲。', 'entity_label': '付款', 'entity_id': payment_id})
 
     if dry_run:
         return _make_dry_run_result(
@@ -2844,7 +2848,7 @@ def create_personal_advance(arguments: dict) -> dict:
 
     is_closed, date_warnings = _check_business_date(advance_date_str, "create_personal_advance")
     if is_closed and not dry_run:
-        raise BusinessError(code=ErrorCode.PERIOD_CLOSED, data={**{'warnings': date_warnings, 'user_message': '这个月份已经月结了, 不能直接补录。'}, **{'period': advance_date_str[:7], 'action': '直接补录'}})
+        raise BusinessError(code=ErrorCode.PERIOD_CLOSED, data={'warnings': date_warnings, 'user_message': '这个月份已经月结了, 不能直接补录。', 'period': advance_date_str[:7], 'action': '直接补录'})
 
     if dry_run:
         return _make_dry_run_result(

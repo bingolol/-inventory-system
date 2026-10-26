@@ -380,10 +380,11 @@ class SurchargeDeclaration(Base):
 
 
 class IncomeTaxDeclaration(Base):
-    """企业所得税预缴申报声明（L1）— 只保存外部申报事实
+    """企业所得税预缴申报声明 — 外部申报事实 + 系统测算对照字段
 
-    系统测算额由利润表与政策引擎实时计算，不写入本表；
-    实际缴款额由 Payment(tax_type='income_tax', tax_period=...) 单独记录。
+    第30/32行、实际应纳、申报表版本与来源是外部申报事实；
+    收入/成本/利润/税率等系统测算字段以 L2/engine 标注，只作差异对照，
+    不冒充外部申报值。实际缴款额由 Payment(tax_type='income_tax') 单独记录。
     A200000 口径：第30行为本年累计已预缴所得税额，第32行为本期应补（退）所得税额。
     """
     __tablename__ = "income_tax_declarations"
@@ -394,12 +395,18 @@ class IncomeTaxDeclaration(Base):
     period_start                    = Column(Date, nullable=False)
     period_end                      = Column(Date, nullable=False)
     income_type                     = Column(String(20), nullable=False)
-    operating_revenue_l1            = Column(Numeric(14, 2), default=Decimal("0"), info={"tier":"L1","source":"external"})
-    operating_cost_l1               = Column(Numeric(14, 2), default=Decimal("0"), info={"tier":"L1","source":"external"})
-    tax_and_surcharge_l1            = Column(Numeric(14, 2), default=Decimal("0"), info={"tier":"L1","source":"external"})
-    operating_expenses_l1           = Column(Numeric(14, 2), default=Decimal("0"), info={"tier":"L1","source":"external"})
-    actual_profit_l1                = Column(Numeric(14, 2), default=Decimal("0"), info={"tier":"L1","source":"external"})
-    tax_rate_l1                     = Column(Numeric(8, 4), default=Decimal("0"), info={"tier":"L1","source":"external"})
+    operating_revenue_l1            = Column(Numeric(14, 2), default=Decimal("0"), info={"tier":"L2","source":"engine"},
+                                             comment="系统测算对照字段，不冒充外部申报值")
+    operating_cost_l1               = Column(Numeric(14, 2), default=Decimal("0"), info={"tier":"L2","source":"engine"},
+                                             comment="系统测算对照字段，不冒充外部申报值")
+    tax_and_surcharge_l1            = Column(Numeric(14, 2), default=Decimal("0"), info={"tier":"L2","source":"engine"},
+                                             comment="系统测算对照字段，不冒充外部申报值")
+    operating_expenses_l1           = Column(Numeric(14, 2), default=Decimal("0"), info={"tier":"L2","source":"engine"},
+                                             comment="系统测算对照字段，不冒充外部申报值")
+    actual_profit_l1                = Column(Numeric(14, 2), default=Decimal("0"), info={"tier":"L2","source":"engine"},
+                                             comment="系统测算对照字段，不冒充外部申报值")
+    tax_rate_l1                     = Column(Numeric(8, 4), default=Decimal("0"), info={"tier":"L2","source":"engine"},
+                                             comment="系统测算对照字段，不冒充外部申报值")
     tax_payable_l1                  = Column(Numeric(14, 2), default=Decimal("0"), info={"tier":"L1","source":"external"})
     reduction_amount_l1             = Column(Numeric(14, 2), default=Decimal("0"), info={"tier":"L1","source":"external"})
     actual_tax_payable_l1           = Column(Numeric(14, 2), default=Decimal("0"), info={"tier":"L1","source":"external"})

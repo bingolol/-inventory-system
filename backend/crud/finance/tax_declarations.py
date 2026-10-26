@@ -12,7 +12,7 @@ from utils import _d, Q2
 from utils.period import month_period_to_quarter, quarter_bounds
 from errors import BusinessError, ErrorCode
 from accounting_engine import AccountingEngine
-from policy.entity_profile import build_profile, load_profile
+from policy.entity_profile import build_profile, load_account_with_profile, load_profile
 from policy.policy_engine import calculate_vat as policy_vat, calculate_income_tax as policy_income_tax
 from models_finance import (
     Ledger, LedgerAccount, AccountMove, AccountMoveLine,
@@ -21,6 +21,11 @@ from models_finance import (
 from lineage import reads, TIER_L1, TIER_L2, TIER_L3, TIER_L4
 
 _engine = AccountingEngine()
+
+# 小规模销项发票目前只自动支持 0/1%/3%（普票）与 1%/3%（专票）；
+# 5%（不动产）、1.5%（个人出租住房）等按所属期政策人工确认。
+_SMALL_SCALE_ORDINARY_RATES = frozenset({Decimal("0"), Decimal("0.01"), Decimal("0.03")})
+_SMALL_SCALE_SPECIAL_RATES = frozenset({Decimal("0.01"), Decimal("0.03")})
 
 
 def _quarter_range(year: int, quarter: int):
@@ -95,7 +100,7 @@ def aggregate_vat_invoices(db: Session, account_id: int, start_date: datetime, e
     架构约束（project_memory）：只允许开票订单录入，不存在无票收入兜底。
     所有提交给税务局的报表必须且仅从发票表取数。
     """
-    account = db.query(models.Account).filter(models.Account.id == account_id).first()
+    account, profile = load_account_with_profile(db, account_id)
     if not account:
         raise BusinessError(code=ErrorCode.ACCOUNT_NOT_FOUND)
 
@@ -108,22 +113,47 @@ def aggregate_vat_invoices(db: Session, account_id: int, start_date: datetime, e
 
     output_total = Decimal('0')
     ordinary_revenue = Decimal('0')
+    ordinary_tax_l1 = Decimal('0')
     special_revenue = Decimal('0')
+    special_revenue_1pct = Decimal('0')
+    special_revenue_3pct = Decimal('0')
+    special_tax_1pct = Decimal('0')
+    special_tax_3pct = Decimal('0')
     output_tax_l1 = Decimal('0')
+    is_small_scale = build_profile(account).vat_type != TaxpayerType.GENERAL
     for inv in out_invoices:
         rev = _d(inv.amount_without_tax_l1)
+        tax = _d(inv.tax_amount_l1)
+        rate = _d(inv.tax_rate_l1)
         output_total += rev
-        output_tax_l1 += _d(inv.tax_amount_l1)
-        # 按发票类型拆分：小规模普票可享受免税，专票不享受
+        output_tax_l1 += tax
+        # 按发票类型 + 税率拆分：小规模普票可享受免税，专票按交易选择 1%/3%
         if inv.invoice_type == InvoiceType.SPECIAL:
+            if is_small_scale and rate not in _SMALL_SCALE_SPECIAL_RATES:
+                raise BusinessError(code=ErrorCode.VALIDATION_ERROR, data={"details": (
+                    f"小规模纳税人专用发票 {inv.invoice_no} 税率 {rate} 不在系统自动支持范围"
+                    "（仅 1%/3%），请按所属期政策人工确认后再处理。"
+                )})
             special_revenue += rev
+            if rate == Decimal("0.01"):
+                special_revenue_1pct += rev
+                special_tax_1pct += tax
+            elif rate == Decimal("0.03"):
+                special_revenue_3pct += rev
+                special_tax_3pct += tax
         else:
+            if is_small_scale and rate not in _SMALL_SCALE_ORDINARY_RATES:
+                raise BusinessError(code=ErrorCode.VALIDATION_ERROR, data={"details": (
+                    f"小规模纳税人普通发票 {inv.invoice_no} 税率 {rate} 不在系统自动支持范围"
+                    "（0/1%/3%），请按所属期政策人工确认后再处理。"
+                )})
             ordinary_revenue += rev
+            ordinary_tax_l1 += tax
 
     input_total = Decimal('0')
     input_tax_l1 = Decimal('0')
     in_invoices = []
-    if build_profile(account).vat_type == TaxpayerType.GENERAL:
+    if profile.vat_type == TaxpayerType.GENERAL:
         in_invoices = db.query(models.Invoice).filter(
             models.Invoice.account_id == account_id,
             models.Invoice.direction == InvoiceDirection.IN,
@@ -142,7 +172,12 @@ def aggregate_vat_invoices(db: Session, account_id: int, start_date: datetime, e
         "in_invoices": in_invoices,
         "output_total": output_total,
         "ordinary_revenue": ordinary_revenue,
+        "ordinary_tax_l1": ordinary_tax_l1,
         "special_revenue": special_revenue,
+        "special_revenue_1pct": special_revenue_1pct,
+        "special_revenue_3pct": special_revenue_3pct,
+        "special_tax_1pct": special_tax_1pct,
+        "special_tax_3pct": special_tax_3pct,
         "output_tax_l1": output_tax_l1,
         "input_total": input_total,
         "input_tax_l1": input_tax_l1,
@@ -237,29 +272,18 @@ def tax_paid_amount(db: Session, account_id: int, tax_type: str, period: str) ->
     return _d(total).quantize(Q2)
 
 
-_TAX_DEBIT_ACCOUNT_NAMES = {
-    "222103": "应交增值税-小规模",
-    "222105": "应交所得税",
-    "222107": "未交增值税",
-    "222110": "应交城市维护建设税",
-    "222111": "应交教育费附加",
-    "222112": "应交地方教育附加",
-}
-
-
 def _tax_debit_lines(db: Session, account_id: int, tax_type: str, period: str,
                      declared: Decimal) -> list[dict]:
-    """返回缴款将生成的借方行；口径与 cash_commands._resolve_tax_payment 一致。"""
-    def line(code: str, amount: Decimal) -> dict:
-        return {
-            "account_code": code,
-            "account_name": _TAX_DEBIT_ACCOUNT_NAMES[code],
-            "amount": _d(amount).quantize(Q2),
-        }
+    """返回缴款将生成的借方行；与缴款校验共用 services.tax_payment_lines。"""
+    from services.tax_payment_lines import derive_tax_debit_lines
 
     if tax_type == "vat":
-        code = "222107" if load_profile(db, account_id).vat_type == TaxpayerType.GENERAL else "222103"
-        return [line(code, declared)]
+        vat = db.query(VATDeclaration).filter(
+            VATDeclaration.account_id == account_id,
+            VATDeclaration.period == period,
+        ).first()
+        vat_type = vat.taxpayer_type if vat else load_profile(db, account_id).vat_type
+        return derive_tax_debit_lines("vat", declared, vat_type=vat_type)
     if tax_type == "surcharge":
         row = db.query(SurchargeDeclaration).filter(
             SurchargeDeclaration.account_id == account_id,
@@ -272,10 +296,10 @@ def _tax_debit_lines(db: Session, account_id: int, tax_type: str, period: str,
             ("222111", row.education_surcharge_l1),
             ("222112", row.local_education_surcharge_l1),
         ]
-        return [line(code, amount) for code, amount in components
-                if _d(amount).quantize(Q2) > Q2]
+        return derive_tax_debit_lines(
+            "surcharge", declared, surcharge_components=components)
     if tax_type == "income_tax":
-        return [line("222105", declared)]
+        return derive_tax_debit_lines("income_tax", declared)
     return []
 
 
@@ -287,7 +311,8 @@ def derive_tax_status(db: Session, account_id: int, tax_type: str, period: str) 
         status = "未申报"
         remaining = None
     else:
-        remaining = (declared - paid).quantize(Q2)
+        paid_net = paid if paid > Q2 else Decimal("0")
+        remaining = (declared - paid_net).quantize(Q2)
         if remaining <= Q2:
             status = "已缴清"
         else:
@@ -337,8 +362,10 @@ def generate_vat_declaration(db: Session, account_id: int, year: int, quarter: i
         input_tax_l1=agg["input_tax_l1"],
         output_tax_l1=agg["output_tax_l1"],
         ordinary_revenue=agg["ordinary_revenue"],
-        special_revenue=agg["special_revenue"],
+        special_revenue_1pct=agg["special_revenue_1pct"],
+        special_revenue_3pct=agg["special_revenue_3pct"],
         carry_forward_l1=carry_forward_l1,
+        ref_date=start_date.date(),
     )
 
     # 已预缴税额（从之前的季度申报）
@@ -353,6 +380,7 @@ def generate_vat_declaration(db: Session, account_id: int, year: int, quarter: i
         "period_start": start_date.strftime("%Y-%m-%d"),
         "period_end": (end_date_exclusive - timedelta(days=1)).strftime("%Y-%m-%d"),
         "total_revenue_l1": vat_result.total_revenue_l1.quantize(Q2),
+        "output_tax_l1": agg["output_tax_l1"].quantize(Q2),
         "input_tax_l1": agg["input_tax_l1"].quantize(Q2),
         "carry_forward_l1": carry_forward_l1.quantize(Q2),
         "tax_rate": vat_result.tax_rate,
@@ -363,6 +391,13 @@ def generate_vat_declaration(db: Session, account_id: int, year: int, quarter: i
         "tax_supplement": tax_supplement.quantize(Q2),
         "reduction_item": vat_result.reduction_item,
         "reduction_amount": vat_result.reduction_amount,
+        "policy_period": vat_result.policy_period,
+        "threshold_amount": vat_result.threshold_amount,
+        "threshold_inclusive": vat_result.threshold_inclusive,
+        "is_at_or_above_threshold": vat_result.is_at_or_above_threshold,
+        "ordinary_tax": vat_result.ordinary_tax,
+        "special_tax_1pct": vat_result.special_tax_1pct,
+        "special_tax_3pct": vat_result.special_tax_3pct,
         "invoice_list": agg["out_invoices"],
     }
 
