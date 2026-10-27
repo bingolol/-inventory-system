@@ -55,6 +55,7 @@ class TaxpayerTypeHistory(Base):
     account_id = Column(Integer, ForeignKey("accounts.id"), nullable=False, index=True)
     taxpayer_type_l3 = Column(String(20), nullable=False, comment="纳税人类型: small_scale / general")
     effective_period = Column(String(7), nullable=False, default="", comment="生效期间 YYYY-MM")
+    is_initial = Column(Boolean, default=False, nullable=False, comment="是否初始身份；初始身份适用于更早期间")
     changed_at = Column(DateTime, default=datetime.now, comment="变更时间")
 
 

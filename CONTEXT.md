@@ -109,6 +109,7 @@ Routers → (Commands / 直接调用) → FinanceEngines → ORM
 | 分类 | 字段 |
 |------|------|
 | **纳税人类型** | `Account.taxpayer_type_l3`（general / small_scale） |
+| **纳税人身份历史** | `TaxpayerTypeHistory`（`effective_period` + `is_initial`）：建账写初始身份，改类型写生效月份；历史期间缺初始记录时拒绝用当前身份猜测，补录用 `scripts/backfill_taxpayer_history.py` |
 | **商品属性** | `Product.track_inventory_l3`（是否追踪库存）, `Product.purchase_price_l3`, `Product.sale_price_l3`, `Product.min_stock_l3` |
 | **固定资产参数** | `FixedAsset.depreciation_method_l3`, `FixedAsset.useful_life_l3`, `FixedAsset.salvage_rate_l3` |
 | **发票认证** | `Invoice.certification_status_l3` |

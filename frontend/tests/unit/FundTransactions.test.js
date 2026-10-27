@@ -233,6 +233,32 @@ describe('资金流水缴税表单', () => {
     wrapper.unmount()
   })
 
+  it('已缴清时不自动填金额并阻止提交', async () => {
+    getDeclarationStatus.mockResolvedValue([{
+      tax_type: 'vat',
+      period: '2026-Q3',
+      status: '已缴清',
+      declared_amount: '12.00',
+      paid_amount: '12.00',
+      remaining_amount: '0.00',
+      snapshot_id: 5,
+      debit_lines: [{
+        account_code: '222103',
+        account_name: '应交增值税-小规模',
+        amount: '12.00'
+      }],
+      unattributed_payment_count: 0,
+      unattributed_payment_amount: '0.00'
+    }])
+
+    const wrapper = await openPaymentDialog()
+    await chooseTaxAndPeriod(wrapper, '2026-Q3')
+
+    expect(wrapper.text()).toContain('该属期已缴清')
+    expect(Number(fieldByLabel(wrapper, '付款金额').find('input').element.value)).toBe(0)
+    wrapper.unmount()
+  })
+
   it('未申报属期不自动填金额并提示先申报', async () => {
     getDeclarationStatus.mockResolvedValue([{
       tax_type: 'vat',

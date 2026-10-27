@@ -8,6 +8,8 @@ from dataclasses import dataclass
 from datetime import date
 from typing import Optional, TYPE_CHECKING
 
+from services.taxpayer_history import resolve_historical_taxpayer_type
+
 if TYPE_CHECKING:
     from models import Account
     from sqlalchemy.orm import Session
@@ -26,21 +28,8 @@ class EntityProfile:
 
 
 def resolve_taxpayer_type_by_date(account: "Account", db: "Session", ref_date: date) -> str:
-    """根据 TaxpayerTypeHistory 确定指定日期适用的纳税人类型。
-
-    以 effective_period（YYYY-MM）为准，查询 <= ref_date 的最新历史记录。
-    无历史记录时回退到 account.taxpayer_type_l3（当前类型）。
-    用于历史月份月结/报表回溯正确的纳税人类型。
-    """
-    from models import TaxpayerTypeHistory
-    ref_period = ref_date.strftime("%Y-%m")
-    result = db.query(TaxpayerTypeHistory).filter(
-        TaxpayerTypeHistory.account_id == account.id,
-        TaxpayerTypeHistory.effective_period <= ref_period,
-    ).order_by(TaxpayerTypeHistory.effective_period.desc()).first()
-    if result:
-        return result.taxpayer_type_l3
-    return account.taxpayer_type_l3 if account and account.taxpayer_type_l3 else "small_scale"
+    """根据身份历史确定指定日期适用的纳税人类型；缺初始记录时明确报错。"""
+    return resolve_historical_taxpayer_type(db, account, ref_date)
 
 
 def build_profile(account: "Account", ref_date: Optional[date] = None,

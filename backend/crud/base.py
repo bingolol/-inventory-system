@@ -5,6 +5,9 @@ from datetime import datetime
 from sqlalchemy.orm import Session
 import models
 from errors import BusinessError, ErrorCode
+from services.taxpayer_history import (
+    record_initial_history, record_type_change, resolve_historical_taxpayer_type,
+)
 from utils.sequencer import next_order_no as gen_order_no
 from utils.sequencer import next_advance_no, next_invoice_no
 
@@ -68,13 +71,7 @@ def update_account(db: Session, account_id: int, name: str, taxpayer_type: str =
         return None
     account.name = name
     if taxpayer_type is not None and taxpayer_type != account.taxpayer_type_l3:
-        account.taxpayer_type_l3 = taxpayer_type
-        effective_period = datetime.now().strftime("%Y-%m")
-        db.add(models.TaxpayerTypeHistory(
-            account_id=account_id,
-            taxpayer_type_l3=taxpayer_type,
-            effective_period=effective_period,
-        ))
+        record_type_change(db, account, taxpayer_type)
     db.flush()
     return account
 
@@ -88,6 +85,7 @@ def create_account(db: Session, name: str, type: str = "company", code: str = ""
     account = models.Account(name=name, type=type, code=code, taxpayer_type_l3=taxpayer_type)
     db.add(account)
     db.flush()
+    record_initial_history(db, account, taxpayer_type)
     return account
 
 
@@ -131,22 +129,15 @@ def delete_account(db: Session, account_id: int, operator: str = "system") -> bo
                 )
 
     log_op(db, account_id, "delete", "account", account_id, f"删除账本: {account.name}", operator=operator)
+    db.query(models.TaxpayerTypeHistory).filter_by(account_id=account_id).delete()
     db.delete(account)
     db.flush()
     return True
 
 
 def resolve_taxpayer_type_by_date(db: Session, account_id: int, target_date):
-    """查询指定日期生效的纳税人类型"""
-    from datetime import date as date_type
-    if isinstance(target_date, str):
-        target_date = datetime.strptime(target_date, "%Y-%m-%d").date()
-    ref_period = target_date.strftime("%Y-%m") if hasattr(target_date, "strftime") else str(target_date)
-    result = db.query(models.TaxpayerTypeHistory).filter(
-        models.TaxpayerTypeHistory.account_id == account_id,
-        models.TaxpayerTypeHistory.effective_period <= ref_period,
-    ).order_by(models.TaxpayerTypeHistory.effective_period.desc()).first()
-    if result:
-        return result.taxpayer_type_l3
+    """查询指定日期生效的纳税人类型（兼容入口，统一走身份历史服务）"""
     account = db.query(models.Account).filter(models.Account.id == account_id).first()
-    return account.taxpayer_type_l3 if account else "small_scale"
+    if not account:
+        return "small_scale"
+    return resolve_historical_taxpayer_type(db, account, target_date)
