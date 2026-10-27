@@ -218,7 +218,7 @@ def check_catalog(db, catalog: Catalog) -> list[str]:
             problems.append(f'缺口内容不一致 {gap.target_type}:{gap.target_key}')
     for key in gap_map:
         if key not in expected_gap_keys:
-            problems.append(f'数据库多出缺口 {key[0]}:{key[1]}')
+            problems.append(f'数据库多出缺口 {key[0]}:{key[1]} ({key[2]})')
     records = load_records(db)
     coverage = build_coverage(records, gap_rows)
     problems.extend(validate_coverage(coverage))

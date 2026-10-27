@@ -262,17 +262,25 @@ def test_check_reports_and_apply_removes_stale_gap(db, catalog):
         target_type='report_line', target_key='balance_sheet:1',
         scope='global', scope_key='global', reason='stale gap', status='waived',
     ))
+    db.add(KnowledgeRuleGap(
+        target_type='report_line', target_key='balance_sheet:1',
+        scope='ledger', scope_key='ledger:1', reason='stale ledger gap',
+        status='waived',
+    ))
     db.commit()
 
     problems = check_catalog(db, catalog)
-    assert any('多出缺口' in problem for problem in problems), problems
+    assert any('多出缺口' in problem and 'global' in problem
+               for problem in problems), problems
+    assert any('多出缺口' in problem and 'ledger:1' in problem
+               for problem in problems), problems
 
     counts = apply_catalog(db, catalog)
     db.commit()
-    assert counts['gaps_deleted'] == 1
+    assert counts['gaps_deleted'] == 2
     assert db.query(KnowledgeRuleGap).filter_by(
         target_type='report_line', target_key='balance_sheet:1',
-        scope_key='global').count() == 0
+    ).count() == 0
     assert check_catalog(db, catalog) == []
 
 
