@@ -194,7 +194,7 @@ pytest
 ## 贡献与许可
 
 - 欢迎 Issue 与 PR：Fork → 新分支 → 添加/更新测试 → PR
-- Issue 追踪：GitHub Issues (gh CLI)，详见 [`CONTEXT.md`](./CONTEXT.md#agent-工作流)
+- Issue 追踪：GitHub Issues (gh CLI)，详见 [`docs/agents/issue-tracker.md`](./docs/agents/issue-tracker.md)
 - 仓库当前未包含 LICENSE 文件，发布前建议补充合适的许可证（如 MIT）
 
 ---

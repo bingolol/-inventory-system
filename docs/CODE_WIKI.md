@@ -4,7 +4,7 @@ doc-type: reference
 
 # Code Wiki — 进销存管理系统
 
-> 本文档是面向开发者/架构师的代码百科：项目整体架构、模块职责、关键类与函数、依赖关系、运行方式，以及与本地已有文档的核对结果。
+> 本文档是面向开发者/架构师的代码百科：项目整体架构、模块职责、关键类与函数、依赖关系、运行方式。
 >
 > 维护原则：本文档随代码变更同步更新；与 CONTEXT.md 业务规则不重复，仅给链接。
 >
@@ -22,7 +22,6 @@ doc-type: reference
 6. [依赖关系](#6-依赖关系)
 7. [项目运行方式](#7-项目运行方式)
 8. [业务规则速查](#8-业务规则速查)
-9. [与本地文档核对结果](#9-与本地文档核对结果)
 
 ---
 
@@ -128,10 +127,10 @@ inventory-system/
 ├── alembic/                       # Alembic 版本迁移
 │   ├── env.py                     # 注入 SQLite 路径
 │   └── versions/                  # 4 个迁移文件
-├── docs/                          # 文档目录（详见 §9）
+├── docs/                          # 文档目录（见 INDEX.md）
 ├── tests/                         # 测试套件（unit/integration/e2e/invariants）
 ├── CONTEXT.md                     # 项目上下文 + 业务规则 BR-1~BR-29
-├── README.md                      # 项目说明（注：当前有 git stash 残留乱码）
+├── README.md                      # 项目说明
 ├── build.py                       # 一键打包脚本
 ├── launcher.py                    # PyInstaller 打包入口
 ├── dev-backend.ps1                # 开发模式后端启动
@@ -878,122 +877,18 @@ pytest
 
 | 规则 | 一句话 | 详见 |
 |------|--------|------|
-| BR-1 | 单一真相源：`has_invoice` 字段废弃，查 `Invoice` 表 | [CONTEXT.md#BR-1](../CONTEXT.md#br-1单一真相源原则) |
+| BR-1 | 单一真相源：是否有发票以 `Invoice` 表为准 | [CONTEXT.md#BR-1](../CONTEXT.md#br-1单一真相源原则) |
 | BR-5 | 增值税属负债不计费用，附加税走费用 | [CONTEXT.md#BR-5](../CONTEXT.md#br-5税费支出分类) |
 | BR-7 | 库存真相源是 StockMove，COGS 读 `SaleItem.unit_cost_l2` | [CONTEXT.md#BR-7](../CONTEXT.md#br-7库存真相源是-stockmove-流水) |
 | BR-8 | StockMove/AccountMove/折旧/摊销不可变，红冲调整 | [CONTEXT.md#BR-8](../CONTEXT.md#br-8会计凭证折旧流水同样是真相源) |
-| BR-12 | 月结顺序：对账前置→折旧→摊销→增值税→所得税→损益结转→税务核对；附加税由申报录入时过账 | [CONTEXT.md#BR-12](../CONTEXT.md#br-12月结完整流程) |
-| BR-14 | 小规模按季度总额判起征点；专票按被选择的交易/金额缴税（1%或3%） | [CONTEXT.md#BR-14](../CONTEXT.md#br-14小规模增值税按季度总额判起征点专票按交易处理) |
-| BR-17 | 禁止脚本操作，必须通过 API | [CONTEXT.md#BR-17](../CONTEXT.md#br-17禁止脚本操作必须通过-api) |
-| BR-27 | 税额为 L1 外部输入，引擎层禁推导 | [CONTEXT.md#BR-27](../CONTEXT.md#br-27税额为外部输入禁止引擎推导2026-07-05确立) |
-| BR-28 | 折旧 useful_life 为月数，salvage_rate 必填 | [CONTEXT.md#BR-28](../CONTEXT.md#br-28折旧公式--useful_life-为月数salvage_rate-必填2026-07-10确立) |
+| BR-12 | 月结顺序：对账前置→折旧→摊销→增值税→所得税→损益结转→税务核对；附加税由申报录入时过账 | [CONTEXT.md#BR-12](../CONTEXT.md#br-12-月结完整流程) |
+| BR-14 | 小规模按季度总额判起征点；专票按被选择的交易/金额缴税（1%或3%） | [CONTEXT.md#BR-14](../CONTEXT.md#br-14-小规模增值税按季度总额判起征点专票按交易处理) |
+| BR-17 | 禁止脚本操作，必须通过 API | [CONTEXT.md#BR-17](../CONTEXT.md#br-17-禁止脚本操作必须通过-api) |
+| BR-27 | 税额为 L1 外部输入，引擎层禁推导 | [CONTEXT.md#BR-27](../CONTEXT.md#br-27-税额为外部输入禁止引擎推导) |
+| BR-28 | 折旧 useful_life 为月数，salvage_rate 必填 | [CONTEXT.md#BR-28](../CONTEXT.md#br-28-折旧公式--useful_life-为月数salvage_rate-必填) |
 
 完整业务规则、五大红线、L1-L4 字段清单见 [CONTEXT.md](../CONTEXT.md)。
 
 ---
 
-## 9. 与本地文档核对结果
-
-### 9.1 核对范围
-
-| 本地文档 | 核对结论 |
-|----------|---------|
-| [README.md](../README.md) | ⚠️ 见 9.2 |
-| [CONTEXT.md](../CONTEXT.md) | ✅ 完全相符 |
-| [docs/INDEX.md](./INDEX.md) | ✅ 完全相符 |
-| [docs/架构参考.md](./架构参考.md) | ✅ 完全相符（本文档为代码视角补充） |
-| [docs/功能模块说明.md](./功能模块说明.md) | ✅ 完全相符 |
-| [docs/开发规范.md](./开发规范.md) | ✅ 完全相符 |
-| [docs/文件索引.md](./文件索引.md) | ✅ 完全相符 |
-| [docs/数据因果链.md](./数据因果链.md) | ✅ 完全相符 |
-| [docs/小企业会计准则.md](./小企业会计准则.md) | ✅ 完全相符（本文档不重复会计公式） |
-
-### 9.2 差异与补充
-
-#### D-1: README.md 整文件中文乱码（建议修复）
-
-[README.md](../README.md) 存在两类问题：
-
-1. **第 1-16 行**：git stash 冲突未解决残留（`<<<<<<< Updated upstream` / `>>>>>>> Stashed changes` 标记）
-2. **整个文件中文**：GBK 编码被 UTF-8 误读的乱码（如 `闈㈠悜涓浼椤圭洰`、`璐㈠姟Agent鎵嬪唽`），仅英文/数字/标点正常。第 200+ 行仍为乱码，证明并非局部问题
-
-建议：用 UTF-8 重写 README.md（删除冲突标记 + 修复中文），可参考 [CONTEXT.md](../CONTEXT.md) 同款 UTF-8 中文风格。
-
-#### D-2: requirements.txt 不完整（仅 alembic 一项）
-
-实际在用但未在 [backend/requirements.txt](../backend/requirements.txt) 中声明的依赖：
-
-| 依赖 | 用途 | 是否需要显式声明 |
-|------|------|-----------------|
-| `alembic` | 数据库迁移（根目录有 `alembic.ini` + `alembic/`，`alembic/env.py` 在用） | 是 |
-
-**已核实不需要补充的依赖**（之前误猜）：
-
-- ~~`passlib` / `python-jose` / `PyJWT`~~ — [backend/routers/auth.py](../backend/routers/auth.py) 使用 Python 标准库 `hashlib.pbkdf2_hmac`（密码哈希）+ `secrets.token_urlsafe`（token 生成）+ `hashlib.sha256`（token 哈希存储），token 是不透明随机串存 `UserToken` 表，**不是 JWT**，无需第三方加密库
-
-注：`dependencies.py` 也只用 `fastapi` / `typing`（Pagination/DateRange 工具类），无额外依赖。
-
-#### D-3: `journal/` 子包孤儿代码（已删除）
-
-`backend/journal/` 原含 `_cash.py` / `_misc.py` / `_purchase.py` / `_reverse.py` / `_sale.py` / `_tax.py` 6 个文件，但：
-
-- 无 `__init__.py`
-- 全代码库无任何 `from journal import` / `import journal` / `journal._*` 引用（含测试目录）
-- 实际逻辑在 [backend/engine_journal.py](../backend/engine_journal.py) 内联（17 个 `_build_*` 方法）
-
-**处置**（2026-07-17）：删除 `backend/journal/` 目录及 6 个文件。同步修正 [CONTEXT.md](../CONTEXT.md) 目录树和 [docs/功能模块说明.md](./功能模块说明.md) 的 `journal` 引用。
-
-**回归验证**：
-
-| 验证项 | 命令 | 结果 |
-|--------|------|------|
-| L1 编译 | `python -c "from main import app"` | ✅ 成功，182 路由全部加载 |
-| L3 数值 + 不变量 | `pytest tests/invariants/ tests/unit/` | ✅ 319 passed |
-| L4/L5 集成 | `pytest tests/integration/` | 263 passed / 24 failed / 4 skipped |
-
-集成测试 24 项失败均与 journal/ 删除无关：
-
-- 1 项：`test_accounting_check::test_depreciation_straight_line` —— [backend/routers/accounting_check.py:3](../backend/routers/accounting_check.py#L3) 的 `from fastapi import` 缺 `HTTPException`（预存独立 bug）
-- 23 项：`test_全面硬编码验证` / `test_半年业务模拟` —— `PRODUCT_NOT_FOUND: 商品不存在: ID=1`，测试 setup 阶段获取 product_id 失败，依赖预设种子数据的环境问题
-
-测试目录零引用 journal/，删除后 L1/L3/L5 全部通过，确认无回归。
-
-#### D-4: CONTEXT.md 函数名引用错误（已修正）
-
-[CONTEXT.md](../CONTEXT.md) 原文提到的 `_auto_migrate_columns` / `_create_immutable_triggers` 函数名实际不存在，`database.py::init_db()` 真实调用：
-
-- `migrations.auto_migrate.run(_engine, Base)` —— 自动补列
-- `migrations.immutable_triggers.run(_engine)` —— 真相源保护触发器
-
-**处置**（2026-07-17）：修正 CONTEXT.md 三处函数引用（第 267、461 行函数名 + 第 69 行 `journal` 泛指改为 `engine_journal`）+ 目录树删除 `journal/` 子项（第 351-353 行）。
-
-#### D-5: 路由前缀注册集中点
-
-CONTEXT.md "目录结构"未明确说明所有路由前缀在 [backend/main.py 第 230-267 行](../backend/main.py#L230-L267) 集中注册。本文档 §4.1 已补充。
-
-#### D-6: 启动硬约束机制
-
-[CONTEXT.md "常用诊断/重构工具链"](../CONTEXT.md#常用诊断重构工具链) 未提及 `main.py::_run_truth_source_hard_constraints` 启动硬约束（Truth Source 静态扫描 + 不变量测试，ERROR 拒绝启动）。这是系统启动时强制执行的纵深防御机制，本文档 §7.8 已补充。
-
-### 9.3 文档关系建议
-
-```
-README.md (项目入口)
-    │
-    ├──→ CONTEXT.md (项目上下文 + 业务规则 BR-1~BR-29)
-    │        │
-    │        └──→ docs/CODE_WIKI.md (本文件 - 代码视角百科)
-    │
-    └──→ docs/INDEX.md (文档总索引)
-             │
-             ├──→ docs/架构参考.md (架构详解)
-             ├──→ docs/功能模块说明.md (功能模块)
-             ├──→ docs/开发规范.md (开发规范)
-             └──→ docs/文件索引.md (文件分类)
-```
-
-建议在 `docs/INDEX.md` 的"架构与技术参考"分类下补充 `CODE_WIKI.md` 条目。
-
----
-
-*Code Wiki v1.1 | 2026-07-17 | doc-type: reference（v1.1 删除 journal/ 孤儿代码 + 补 §5.14 认证实现 + 修正 D-3/D-4 核对结论）*
+*Code Wiki v1.2 | 2026-10-27 | doc-type: reference*

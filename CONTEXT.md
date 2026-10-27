@@ -67,8 +67,8 @@ Routers → (Commands / 直接调用) → FinanceEngines → ORM
 ### 核心模块
 
 - **Routers**: API 路由层，处理 HTTP 请求。读操作直接调用 CRUD，写操作通过 Commands
-- **Commands**: 命令模式，封装全部写操作。伙伴管理已合并为通用 Partner 命令
-- **CRUD**: 数据访问层。写操作已迁移至 Commands，本层仅保留查询和报表
+- **Commands**: 命令模式，封装全部写操作。伙伴管理统一用通用 Partner 命令
+- **CRUD**: 数据访问层。写操作全部在 Commands，本层只做查询和报表
 - **Domain**: 领域模型，业务规则验证
 - **Events**: 领域事件
 - **EventBus**: 事件总线，负责日志和汇总重算
@@ -194,7 +194,7 @@ L1 发票 (Invoice/PurchaseOrder)
 | 增值税 | ❌ 不是费用 | 不走费用 | 不走费用 | 属负债(代收代付),缴纳只是清负债,不计入费用。若入费用会虚增费用、少计利润 | 增值税暂行条例 |
 
 - **禁止**把增值税塞进费用支出。
-- 分录依据: [小企业会计准则.md §六/6.6 缴纳税金](docs/小企业会计准则.md#66-缴纳)
+- 分录依据: [小企业会计准则.md §4.4 应交税费](docs/小企业会计准则.md#44-应交税费)
 
 ### BR-6:冲销生成反向分录（非删除）
 
@@ -393,20 +393,20 @@ vat_payable = _credit_balance("222107") + _credit_balance("222103")
 
 BS 和利润表必须覆盖科目表中全部损益类科目：
 
-| 科目 | 名称 | BS | 利润表 | 说明 |
-|------|------|----|--------|------|
-| 6001 | 主营业务收入 | ✓ | ✓ | |
-| 6051 | 其他业务收入 | ✓ | ✓ | 原只读 6001 |
-| 6111 | 资产处置收益 | ✓ | ✓ | 原遗漏 |
-| 6401 | 主营业务成本 | ✓ | ✓ | |
-| 6403 | 税金及附加 | ✓ | ✓ | |
-| 6601 | 管理费用 | ✓ | ✓ | |
-| 6602 | 销售费用 | ✓ | ✓ | 原 BS 只读 6601，利润表硬编码 0 |
-| 6603 | 财务费用 | ✓ | ✓ | 同上 |
-| 6301 | 营业外收入-税收减免 | ✓ | ✓ | 原遗漏 |
-| 6701 | 营业外支出 | ✓ | ✓ | 原遗漏 |
-| 6711 | 资产处置损失 | ✓ | ✓ | 原遗漏 |
-| 6801 | 所得税费用 | ✓ | ✓ | |
+| 科目 | 名称 | BS | 利润表 |
+|------|------|----|--------|
+| 6001 | 主营业务收入 | ✓ | ✓ |
+| 6051 | 其他业务收入 | ✓ | ✓ |
+| 6111 | 资产处置收益 | ✓ | ✓ |
+| 6401 | 主营业务成本 | ✓ | ✓ |
+| 6403 | 税金及附加 | ✓ | ✓ |
+| 6601 | 管理费用 | ✓ | ✓ |
+| 6602 | 销售费用 | ✓ | ✓ |
+| 6603 | 财务费用 | ✓ | ✓ |
+| 6301 | 营业外收入-税收减免 | ✓ | ✓ |
+| 6701 | 营业外支出 | ✓ | ✓ |
+| 6711 | 资产处置损失 | ✓ | ✓ |
+| 6801 | 所得税费用 | ✓ | ✓ |
 
 BS 利润公式：`收入 - 成本 - 期间费用 - 税金及附加 - 所得税 + 营业外收入 - 营业外支出`
 
@@ -468,34 +468,31 @@ BS 利润公式：`收入 - 成本 - 期间费用 - 税金及附加 - 所得税 
 - **读取**：引擎层（`engine_finance`、`engine_inventory`、`tax_declarations`）只读实体上的 `tax_amount_l1`，严禁调用 `split()`/`combine()`。
 - **退货**：退货单的税额按原单税额 ×（退货金额/原单金额）比例计算，不重新推导。
 - **禁止**：`split()` 和 `combine()` 不可出现在 `backend/engine_*.py` 或 `backend/crud/finance/*.py` 的 import 中。
-- **固定资产发票**：`CreateInvoiceWithFixedAsset` 的 `tax_amount` 改为显式传入（BR-27 强化），系统不再从含税金额+税率推导。
+- **固定资产发票**：`CreateInvoiceWithFixedAsset` 的 `tax_amount` 必须显式传入，禁止从含税金额+税率推导。
 
 ### BR-28: 折旧公式 — useful_life 为月数，salvage_rate 必填
 
-`straight_line_depreciation()` 的 `useful_life` 语义修正为**月**数，不再是"年×12"：
+`straight_line_depreciation()` 的 `useful_life` 是**月**数，不是“年×12”：
 
-| 旧公式 | 新公式 | 说明 |
-|--------|--------|------|
-| `÷ (useful_life × 12)` | `÷ useful_life` | useful_life 为月数（模型注释同步） |
-| `salvage_rate = Decimal("0")` 可选 | 必填参数 | 调用方必须显式传入，避免按无残值全额折旧 |
-| `engine_intangible_asset.py` 未传 | 显式传 `Decimal("0")` | 无形资产无残值，传 0 |
+| 参数 / 字段 | 要求 |
+|------|------|
+| `useful_life` | 月数；月折旧额 =（原值 − 残值）÷ useful_life |
+| `salvage_rate` | 必填参数，调用方显式传入；无形资产无残值，传 `Decimal("0")` |
+| `FixedAssetBase.salvage_rate`、`InvoiceWithFixedAssetCreate.salvage_rate`、`FixedAssetBlock.salvage_rate` | 必填，无默认值 |
 
-- `cost_engine.py` `straight_line_depreciation()`：`salvage_rate` 从 `=Decimal("0")` 改为必填
-- `rules_definition.py` 规则定义同步更新
-- `runtime_checks.py` AS-05 校验同步
-- `FixedAssetBase.salvage_rate` / `InvoiceWithFixedAssetCreate.salvage_rate` / `FixedAssetBlock.salvage_rate` 从 `Field(default=0.05)` 改为必填
+`cost_engine.py`、`rules_definition.py` 的规则定义、`runtime_checks.py` 的 AS-05 校验都按上述公式实现。
 
 ### BR-29: 税率字段必填
 
-`PurchaseItem.tax_rate_l1`、`SaleItem.tax_rate_l1`、`InvoiceItem.tax_rate_l1` 不再有默认值（分别为 0.13/0.01/0.01），前端/API 调用方必须显式传入：
+`PurchaseItem.tax_rate_l1`、`SaleItem.tax_rate_l1`、`InvoiceItem.tax_rate_l1` 均无默认值，前端/API 调用方必须显式传入：
 
-| 字段 | 旧默认值 | 新行为 |
-|------|---------|--------|
-| `PurchaseItem.tax_rate_l1` | 0.13 | 必填 |
-| `SaleItem.tax_rate_l1` | 0.01 | 必填 |
-| `InvoiceItem.tax_rate_l1` | 0.01 | 必填 |
+| 字段 | 要求 |
+|------|------|
+| `PurchaseItem.tax_rate_l1` | 必填 |
+| `SaleItem.tax_rate_l1` | 必填 |
+| `InvoiceItem.tax_rate_l1` | 必填 |
 
-命令层（`_lifecycle.py`、`_purchase.py`、`_sale.py`、`_invoice.py`）已移除所有 `it.get('tax_rate', default)` 兜底逻辑，改为直接 `it['tax_rate']`。Schema 层对应 `Field(default=...)` → `Field(...)`。
+命令层（`_lifecycle.py`、`_purchase.py`、`_sale.py`、`_invoice.py`）直接读取 `it['tax_rate']`，禁止 `it.get('tax_rate', default)` 兜底；Schema 层用 `Field(...)` 必填，禁止 `Field(default=...)`。
 
 **例外**：销售/采购退货的 `return_sale_order()`/`return_purchase_order()` 不走 items 创建，退货税额按比例计算，不涉及 tax_rate 默认值。
 
