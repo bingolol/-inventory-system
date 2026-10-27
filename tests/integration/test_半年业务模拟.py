@@ -30,9 +30,13 @@ START_DATE = datetime(2026, 1, 1)
 END_DATE = datetime(2026, 6, 30)
 
 
-@pytest.fixture(scope="module")
+@pytest.fixture(scope="class")
 def created_data(client):
-    """Session 级共享数据：创建基础数据，返回各 ID"""
+    """class 级共享数据：创建基础数据，返回各 ID。
+
+    conftest 的 _reset_db 是 class 级 autouse（每类重建全库），module 级播种
+    会被第一个测试类的重置抹掉，所以必须与使用它的类同 scope 并晚于重置执行。
+    """
     data = {}
 
     # 创建客户
@@ -508,6 +512,20 @@ class TestMonthlyBusinessCycle:
         data = extract_data(resp.json())
         assert data["related_order_type"] == "sale_order", "6月销项发票应生成销售单"
 
+    def test_inventory_consistency(self, client, created_data):
+        """验证库存一致性: 采购-销售=当前库存（月度循环的收尾断言）"""
+        pid = created_data["product_track_id"]
+
+        # 获取当前库存
+        qty = get_stock(client, pid)
+
+        # 计算预期库存: 1月采购500 + 2月采购300 + 3月采购400 + 4月采购350 + 5月采购300 + 6月采购450 = 2300
+        # 销售: 1月100 + 2月150 + 3月200 + 4月180 + 5月160 + 6月220 = 1010
+        # 预期库存: 2300 - 1010 = 1290
+        expected_qty = 2300 - 1010
+
+        assert qty == expected_qty, f"库存不一致: 预期{expected_qty}，实际{qty}"
+
 
 # ═══════════════════════════════════════════════════════════════
 # 3. 税务申报测试
@@ -678,20 +696,6 @@ class TestOperationLogs:
 # ═══════════════════════════════════════════════════════════════
 class TestDataConsistency:
     """数据一致性验证"""
-
-    def test_inventory_consistency(self, client, created_data):
-        """验证库存一致性: 采购-销售=当前库存"""
-        pid = created_data["product_track_id"]
-        
-        # 获取当前库存
-        qty = get_stock(client, pid)
-        
-        # 计算预期库存: 1月采购500 + 2月采购300 + 3月采购400 + 4月采购350 + 5月采购300 + 6月采购450 = 2300
-        # 销售: 1月100 + 2月150 + 3月200 + 4月180 + 5月160 + 6月220 = 1010
-        # 预期库存: 2300 - 1010 = 1290
-        expected_qty = 2300 - 1010
-        
-        assert qty == expected_qty, f"库存不一致: 预期{expected_qty}，实际{qty}"
 
     def test_financial_data_accessible(self, client):
         """验证财务数据可访问"""

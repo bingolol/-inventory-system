@@ -247,10 +247,11 @@ class TestXingWangQ1:
         # 第四幕：意外事件（2月10日）
         # ═══════════════════════════════════════════
 
-        # 4a. 库存报损（数据线 400→380）
+        # 4a. 库存报损（数据线 400→380）；库存调整日期为场景内业务日期（2月10日），必填
         r = c.put(f"/api/inventory/{s['products']['CB']}", json={
             "quantity": 380,
             "reason": "spoilage",
+            "adjust_date": "2026-02-10",
         }, headers=HEADERS)
         assert r.status_code == 200, r.text
         assert self._qty(c, s["products"]["CB"]) == 380
@@ -259,6 +260,7 @@ class TestXingWangQ1:
         r = c.put(f"/api/inventory/{s['products']['BT']}", json={
             "quantity": -9999,
             "reason": "other",
+            "adjust_date": "2026-02-10",
         }, headers=HEADERS)
         assert r.status_code in (400, 422), f"应拦截负库存: {r.status_code} {r.text[:200]}"
 

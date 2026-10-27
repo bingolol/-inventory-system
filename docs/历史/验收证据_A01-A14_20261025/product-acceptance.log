@@ -1,7 +1,7 @@
 [ImmutableTriggers] 已创建 5 个真相源表 UPDATE 触发器
 ============================= test session starts =============================
 platform win32 -- Python 3.11.9, pytest-9.0.3, pluggy-1.6.0
-rootdir: C:\Users\Administrator\02-开发项目 Projects\inventory-system
+rootdir: <repo-root>
 configfile: pytest.ini
 plugins: anyio-4.13.0, hypothesis-6.156.1, langsmith-0.8.3, timeout-2.4.0
 collected 1 item
@@ -151,7 +151,7 @@ tests\integration\test_product_acceptance.py 2026-10-25 09:33:00,634 [INFO] http
 2026-10-25 09:33:06,949 [INFO] httpx: HTTP Request: GET http://testserver/api/report-versions/1 "HTTP/1.1 200 OK"
 [ImmutableTriggers] 已创建 5 个真相源表 UPDATE 触发器
 [ImmutableTriggers] 已创建 5 个真相源表 UPDATE 触发器
-完整案例证据：C:\Users\Administrator\AppData\Local\Temp\inventory-test-017zrc_i\acceptance-evidence
+完整案例证据：<test-workspace>\acceptance-evidence
 .
 
 ============================== 1 passed in 8.63s ==============================

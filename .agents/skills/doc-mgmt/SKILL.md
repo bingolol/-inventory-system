@@ -38,7 +38,7 @@ description: >-
 2. 他在什么场景下读它？
 3. 读完会比现在多知道什么、少误解什么？
 
-答不上来 = 不需要改这份文档。同一个变更，只写给需要调整行为的读者。
+答不上来 = 不需要改这份文档。
 
 ## 快速验收
 
@@ -46,11 +46,14 @@ description: >-
 python .agents/skills/doc-mgmt/scripts/check_links.py
 ```
 
+默认范围是根目录 Markdown + `docs/` + `.agents/skills/`（含本技能自身）。别的项目目录不叫 `docs/` 时用 `--scope doc` 换前缀，`--all` 扫全仓，`--no-git` 走目录遍历。
+
 - [ ] 链接检查 `errors: 0`（`.gitignore` 排除的历史证据文件单独判断，不盲删链接）
 - [ ] `docs/INDEX.md` 覆盖所有现行文档
-- [ ] 旧路径 0 残留：`git grep -F "docs/旧路径"`
+- [ ] 旧路径 0 残留：`git grep -F "docs/旧路径"`（历史区正文除外，那里是叙述，按规矩保留）
 - [ ] 直接读取 `docs/` 的测试通过（如 `tests/unit/test_knowledge_rules_36.py`）
-- [ ] 历史文档只修链接，不重写正文
+- [ ] 历史文档只修链接，不重写正文（正文里的旧路径是叙述，保留原样）
+- [ ] 改过这两个脚本就跑 `pytest tests/unit/test_doc_mgmt_scripts.py -q`
 
 ## 文件地图
 
