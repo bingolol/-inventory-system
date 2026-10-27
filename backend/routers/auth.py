@@ -53,7 +53,7 @@ def register(body: LoginRequest, db: Session = Depends(get_db)):
         account = Account(name="默认账本", type="company", code="default", taxpayer_type_l3="small_scale", surcharge_halved_l3=False)
         db.add(account)
         db.flush()
-        record_initial_history(db, account, account.taxpayer_type_l3)
+    record_initial_history(db, account, account.taxpayer_type_l3)
 
     salt = _generate_salt()
     user = models.User(
@@ -181,7 +181,7 @@ def auto_login(db: Session = Depends(get_db)):
         acct = Account(name="默认账本", type="company", code="default", taxpayer_type_l3="small_scale", surcharge_halved_l3=False)
         db.add(acct)
         db.flush()
-        record_initial_history(db, acct, acct.taxpayer_type_l3)
+    record_initial_history(db, acct, acct.taxpayer_type_l3)
     salt = _generate_salt()
     pwd = os.environ.get("AUTO_LOGIN_PASSWORD", "admin")
     user = models.User(
