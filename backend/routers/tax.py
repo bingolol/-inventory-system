@@ -9,7 +9,6 @@ from datetime import datetime, timedelta
 from database import get_db
 from schemas import TaxReport, TaxReportMonth, InvoiceOut
 from account_dep import get_account_id
-from datetime import datetime, timedelta
 from decimal import Decimal
 from utils import Q2
 from errors import BusinessError, ErrorCode
@@ -40,8 +39,10 @@ def _calculate_tax_data(db: Session, account_id: int, start_date: datetime, end_
         input_tax_l1=agg["input_tax_l1"],
         output_tax_l1=agg["output_tax_l1"],
         ordinary_revenue=agg["ordinary_revenue"],
-        special_revenue=agg["special_revenue"],
+        special_revenue_1pct=agg["special_revenue_1pct"],
+        special_revenue_3pct=agg["special_revenue_3pct"],
         carry_forward_l1=carry_forward_l1,
+        ref_date=start_date.date(),
     )
 
     invoice_outs = []

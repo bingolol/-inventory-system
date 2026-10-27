@@ -61,6 +61,26 @@ LOCAL_EDUCATION_SURCHARGE_RATE = PolicyFact(
 )
 
 
+# ═══════════════ 教育费附加/地方教育附加免征 ═══════════════
+
+EDU_SURCHARGE_QUARTERLY_EXEMPTION = PolicyFact(
+    value=Decimal("300000"),
+    effective_from=date(2016, 2, 1),
+    effective_to=date(2099, 12, 31),
+    legal_basis="财税〔2016〕12 号",
+    note="季度销售额不超过 30 万元（含本数）的缴纳义务人免征教育费附加、地方教育附加；与增值税起征点不是同一规则"
+)
+
+
+def is_edu_surcharge_exempt(quarterly_sales: Decimal) -> bool:
+    """教育费附加/地方教育附加季度免征判断（财税〔2016〕12 号，含本数）。
+
+    注意：本函数不能替换为增值税起征点函数。2026 年起增值税“正好 30 万元”
+    属于达到起征点、全额计税；但教育费附加的“不超过 30 万元”仍含本数。
+    """
+    return Decimal(str(quarterly_sales)) <= EDU_SURCHARGE_QUARTERLY_EXEMPTION.value
+
+
 # ═══════════════ 六税两费减半 ═══════════════
 
 SURCHARGE_HALVING_FACTOR = PolicyFact(

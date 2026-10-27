@@ -236,6 +236,10 @@ def check_vat(
     taxpayer_type: Optional[str] = Query(default=None, description="纳税人类型: small_scale/general（不传则从账本配置读取）"),
     input_tax_l1: Decimal = Query(default=Decimal("0"), description="进项税额（一般纳税人）"),
     output_tax_l1: Optional[Decimal] = Query(default=None, description="销项税额（一般纳税人必填，取自发票明细汇总）"),
+    ordinary_revenue: Decimal = Query(default=Decimal("0"), description="小规模普票不含税销售额"),
+    special_revenue_1pct: Decimal = Query(default=Decimal("0"), description="小规模 1% 专票不含税销售额"),
+    special_revenue_3pct: Decimal = Query(default=Decimal("0"), description="小规模 3% 专票不含税销售额"),
+    ref_date: Optional[date] = Query(default=None, description="所属期参考日（用于政策分段，默认今天）"),
     account_id: int = Depends(get_account_id),
     db: Session = Depends(get_db),
 ):
@@ -251,13 +255,20 @@ def check_vat(
                 message=f"无效的纳税人类型：{taxpayer_type}",
                 ai_instruction="STOP_RETRYING. 纳税人类型只能是 small_scale（小规模）或 general（一般）"
             )
+        effective_date = ref_date or date.today()
         profile = EntityProfile(
             vat_type=taxpayer_type,
             income_type="small_micro" if taxpayer_type == "small_scale" else "general",
             surcharge_halved_l3=taxpayer_type == "small_scale",
-            effective_date=date.today(),
+            effective_date=effective_date,
         )
-        result = policy_vat(profile, total_revenue_l1, input_tax_l1, output_tax_l1)
+        result = policy_vat(
+            profile, total_revenue_l1, input_tax_l1, output_tax_l1,
+            ordinary_revenue=ordinary_revenue,
+            special_revenue_1pct=special_revenue_1pct,
+            special_revenue_3pct=special_revenue_3pct,
+            ref_date=effective_date,
+        )
 
         return {
             "valid": True,
@@ -266,6 +277,11 @@ def check_vat(
                 "tax_rate": float(result.tax_rate),
                 "tax_payable_gross": float(result.tax_payable_gross),
                 "tax_payable": float(result.tax_payable),
+                "ordinary_tax": float(result.ordinary_tax),
+                "special_tax_1pct": float(result.special_tax_1pct),
+                "special_tax_3pct": float(result.special_tax_3pct),
+                "is_at_or_above_threshold": result.is_at_or_above_threshold,
+                "reduction_item": result.reduction_item,
             },
             "rules": [
                 f"纳税人类型：{taxpayer_type}",

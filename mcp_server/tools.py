@@ -1524,8 +1524,10 @@ def declare_vat(arguments: dict) -> dict:
         "taxpayer_type": taxpayer_type,
         "result": _safe_serialize(result),
         "accounting_hint": (
-            "VAT 申报: 发票是销项税真相源 (BR-1, BR-27), 申报金额 = 发票汇总税额。"
-            "小规模季度销售额 ≤30 万普票免征, 6% 减按 1% 征收 (2023-2027 政策)。"
+            "VAT 申报: 发票是销项税真相源 (BR-1, BR-27), 申报金额由系统按政策计算, 不是 agent 自己算。"
+            "小规模先按季度全部销售额判断起征点: 2023—2025 年不超过 30 万元(含本数)免征; "
+            "2026—2027 年未达到 30 万元免征、正好 30 万元全额计税; "
+            "未达到时普票免征, 专票按交易选择 1% 或放弃减税按 3%。"
             "增值税申报删除前必须调用 reverse_journal('vat_transfer_out', declaration_id, force=True)。"
         ),
     }
@@ -1598,9 +1600,9 @@ def declare_surcharge(arguments: dict) -> dict:
         if vat_payable_l1 <= 0:
             return {"urban": 0, "edu": 0, "local_edu": 0, "vat_payable_l1": float(vat_payable_l1),
                     "note": "VAT 应纳为 0 或负数 (留抵), 无附加税可计提。"}
-        facts = load_vat_facts(date.today())
         urban_rate = Decimal("0.07") * (Decimal("0.5") if surcharge_halved_l3 else Decimal("1"))
-        # 教育附加/地方教育附加: 小规模季度销售额 ≤30 万免征; 一般纳税人不享受
+        # 教育附加/地方教育附加: 财税〔2016〕12号，季度销售额不超过 30 万元(含本数)免征；
+        # 这是附加税免征规则，不能改用增值税起征点函数（2026 年正好 30 万增值税要全额计税，但教育附加仍免征）。
         taxpayer_type = acc.taxpayer_type_l3 if acc else "small_scale"
         # 查季度合计销售额判断是否免征
         if "Q" in period:
@@ -3377,11 +3379,13 @@ TOOL_TEMPLATES = [
         "name": "declare_vat",
         "description": (
             "用户说「申报增值税」「报税」「交 VAT」时用本 tool。"
-            "申报金额 = 发票汇总税额 (销项-进项), 不是 agent 自己算。"
+            "申报金额由系统按政策计算 (发票是销项税真相源), 不是 agent 自己算。"
             "期间格式: 小规模 YYYY-QQ (按季, 如 2026-Q2) / 一般纳税人 YYYY-MM (按月, 如 2026-06)。"
             "重复申报会被拒绝 (同 period 只能申报一次)。"
             "支持 dry_run 预演 (会返回 existing_declaration 检查是否已申报)。"
-            "小规模季度销售额 ≤30 万普票免征, 6% 减按 1% 征收 (2023-2027 政策)。"
+            "小规模先按季度全部销售额判断起征点: 2023—2025 年不超过 30 万元(含本数)免征; "
+            "2026—2027 年未达到 30 万元免征、正好 30 万元全额计税; "
+            "未达到时普票免征, 专票按交易选择 1% 或放弃减税按 3%。"
         ),
         "inputSchema": {
             "type": "object",

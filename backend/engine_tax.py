@@ -5,7 +5,7 @@
 
 import logging
 from datetime import datetime, timedelta
-from decimal import Decimal
+from decimal import Decimal, ROUND_HALF_UP
 from typing import Dict
 
 from sqlalchemy.orm import Session
@@ -14,12 +14,13 @@ from sqlalchemy import func as sqlfunc
 from models_finance import Ledger, AccountMove
 from finance_integration import post_journal
 from utils import _d, Q2
-from utils.period import parse_period, period_hash
+from utils.period import parse_period, period_hash, quarter_bounds
 from crud.finance._snapshot import LedgerSnapshot
+from crud.finance.tax_declarations import aggregate_vat_invoices
 from lineage import reads, TIER_L3
 from policy.entity_profile import build_profile, EntityProfile, resolve_taxpayer_type_by_date
-from policy.vat_facts import load_vat_facts
-from enums import InvoiceDirection
+from policy.policy_engine import calculate_vat as policy_vat
+from policy.vat_facts import resolve_small_scale_vat_policy
 
 logger = logging.getLogger("inventory")
 
@@ -54,10 +55,48 @@ class TaxAccrualEngine:
 
         # ── VAT 计算（按主体画像分流）──
         if profile.vat_type == "small_scale":
-            _, output_vat = sn.biz_dc("222103", period_start, close_dt)
-            curr_vat = output_vat
+            # 小规模按季度判断起征点：月结同样取季度累计，与申报/报表共用同一套事实
+            quarter = (period_start.month - 1) // 3 + 1
+            quarter_start, quarter_end_exclusive = quarter_bounds(period_start.year, quarter)
+            quarter_to_date_end = min(quarter_end_exclusive, close_dt + timedelta(seconds=1))
+            quarter_agg = aggregate_vat_invoices(
+                self.db, account_id, quarter_start, quarter_to_date_end
+            )
+            policy = resolve_small_scale_vat_policy(period_start.date())
+            vat_result = policy_vat(
+                profile=profile,
+                total_revenue_l1=quarter_agg["output_total"],
+                ordinary_revenue=quarter_agg["ordinary_revenue"],
+                special_revenue_1pct=quarter_agg["special_revenue_1pct"],
+                special_revenue_3pct=quarter_agg["special_revenue_3pct"],
+                ref_date=period_start.date(),
+            )
+            curr_vat = vat_result.tax_payable
             input_vat = Decimal("0")
             carry_forward_l1 = Decimal("0")
+
+            if period_start.month in (3, 6, 9, 12):
+                exemption_closed = sn.move_exists("vat_exemption", period_start, close_dt)
+                if not exemption_closed and not vat_result.is_at_or_above_threshold:
+                    # 只转出普票实际入账税额，且不超过普票收入×1%，防止科目穿负
+                    ordinary_tax_booked = _d(quarter_agg["ordinary_tax_l1"]).quantize(Q2)
+                    ordinary_tax_reduced = (
+                        _d(quarter_agg["ordinary_revenue"]) * policy.reduced_rate
+                    ).quantize(Q2, rounding=ROUND_HALF_UP)
+                    exemption_amt = min(ordinary_tax_booked, ordinary_tax_reduced)
+                    if exemption_amt > 0:
+                        post_journal(self.db, account_id, "vat_exemption", {
+                            "amount": exemption_amt,
+                            "date": close_dt,
+                            "source_model": "vat_exemption",
+                            "source_id": period_hash(period, "exemption"),
+                        })
+                        result_lines.append(f"增值税减免结转: {exemption_amt} → 营业外收入")
+                        logger.info(f"月结 {period} 增值税减免结转: {exemption_amt}")
+                elif exemption_closed and vat_result.is_at_or_above_threshold:
+                    result_lines.append(
+                        "警告：季度销售额已达到起征点，但已存在增值税减免结转凭证，请核对并冲回"
+                    )
         else:
             out_d, out_c = sn.biz_dc("222101", period_start, close_dt)
             output_vat = out_c - out_d
@@ -71,8 +110,7 @@ class TaxAccrualEngine:
 
             curr_vat = max(output_vat - carry_forward_l1 - input_vat, Decimal("0"))
 
-        if curr_vat > Decimal("0"):
-            if profile.vat_type != "small_scale":
+            if curr_vat > Decimal("0"):
                 vat_xfer_exists = sn.move_exists("vat_transfer_out", period_start, close_dt)
                 if not vat_xfer_exists:
                     post_journal(self.db, account_id, "vat_transfer_out", {
@@ -82,46 +120,6 @@ class TaxAccrualEngine:
                         "source_id": period_hash(period, "vat_xfer"),
                     })
                     logger.info(f"月结 {period} 转出未交增值税: {curr_vat}")
-
-        if profile.vat_type == "small_scale" and period_start.month in (3, 6, 9, 12):
-            exemption_closed = sn.move_exists("vat_exemption", period_start, close_dt)
-            if not exemption_closed:
-                import models
-                quarter_start_month = period_start.month - 2
-                q_start = datetime(period_start.year, quarter_start_month, 1, 0, 0, 0)
-                # 兼容 issue_date_l1 存储为 date 或 datetime 的混合情况
-                def _to_datetime(d):
-                    if hasattr(d, 'hour'):
-                        return d
-                    return datetime(d.year, d.month, d.day)
-                invs = [inv for inv in sn.invoices()
-                        if inv.direction == InvoiceDirection.OUT
-                        and _to_datetime(inv.issue_date_l1) >= q_start
-                        and _to_datetime(inv.issue_date_l1) <= close_dt]
-
-                quarterly_revenue = _d(sum(_d(inv.amount_without_tax_l1) for inv in invs))
-
-                from enums import InvoiceType
-                ordinary_rev = _d(sum(_d(inv.amount_without_tax_l1) for inv in invs
-                                      if inv.invoice_type == InvoiceType.ORDINARY))
-                special_rev = _d(sum(_d(inv.amount_without_tax_l1) for inv in invs
-                                      if inv.invoice_type == InvoiceType.SPECIAL))
-
-                vat_facts_data = load_vat_facts(period_start.date())
-                if quarterly_revenue <= vat_facts_data.small_scale_quarterly_exemption:
-                    exemption_amt = (ordinary_rev * vat_facts_data.small_scale_reduced_rate).quantize(Q2)
-                else:
-                    exemption_amt = Decimal("0")
-
-                if exemption_amt > 0:
-                    post_journal(self.db, account_id, "vat_exemption", {
-                        "amount": exemption_amt,
-                        "date": close_dt,
-                        "source_model": "vat_exemption",
-                        "source_id": period_hash(period, "exemption"),
-                    })
-                    result_lines.append(f"增值税减免结转: {exemption_amt} → 营业外收入")
-                    logger.info(f"月结 {period} 增值税减免结转: {exemption_amt}")
 
         # ── 所得税计算（委托 IncomeTaxEngine）──
         from engine_income_tax import IncomeTaxEngine

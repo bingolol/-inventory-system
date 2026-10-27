@@ -11,7 +11,7 @@ from datetime import date
 from typing import Any
 
 from database import SessionLocal
-from policy.vat_facts import load_vat_facts
+from policy.vat_facts import load_vat_facts, describe_small_scale_vat_policy
 from policy.entity_profile import build_profile
 import models
 
@@ -39,9 +39,12 @@ def _load_context(account_id: int) -> dict:
                 "surcharge_halved_l3": getattr(profile, "surcharge_halved_l3", None),
             },
             "vat_facts": {
+                "small_scale_policy_period": facts.small_scale_policy_period,
+                "small_scale_threshold_inclusive": facts.small_scale_threshold_inclusive,
                 "small_scale_reduced_rate": str(facts.small_scale_reduced_rate),
                 "quarterly_exemption": str(facts.small_scale_quarterly_exemption),
                 "general_default_rate": str(facts.general_default_rate),
+                "policy_description": describe_small_scale_vat_policy(date.today()),
             },
         }
     finally:
@@ -194,17 +197,20 @@ def _guide_month_close(ctx: dict, arguments: dict) -> dict:
     profile = ctx.get("entity_profile", {})
     taxpayer = ctx.get("taxpayer_type", "未知")
     vat_type = profile.get("vat_type", "未知")
+    policy_description = ctx.get("vat_facts", {}).get(
+        "policy_description", "一般纳税人 13%/9%/6%/0%"
+    )
 
     system_prompt = f"""你是会计助手, 正在引导用户完成月结操作。
 
 当前账本上下文:
 - 账本名称: {ctx.get('account_name', '未知')}
 - 纳税人类型: {taxpayer} (增值税类型: {vat_type})
-- 适用政策: 小规模减按 1% 征收, 季度销售额 ≤30 万普票免征; 一般纳税人 13%/9%/6%/0%
+- 适用政策: {policy_description}
 
 月结 5 步流程 (必须按顺序执行, 通过 month_end_close 工具一键完成):
 1. **折旧/摊销计提** — batch_depreciate 工具 (固定资产折旧) + 无形资产摊销 (month_end_close 内部执行)
-2. **税务计提** — month_end_close 内部生成增值税/附加税/所得税凭证
+2. **税务计提** — month_end_close 内部生成增值税/所得税凭证（附加税在申报录入时过账）
 3. **损益结转** — month_end_close 内部执行, 收入/费用结转到 4103 本年利润
 4. **年结 (仅 12 月)** — month_end_close 内部追加 4103 → 4104 未分配利润
 5. **税务核对** — month_end_close 内部执行 8 项核对
@@ -345,11 +351,14 @@ def _guide_tax_declaration(ctx: dict, arguments: dict) -> dict:
     profile = ctx.get("entity_profile", {})
     vat_type = profile.get("vat_type", "未知")
     taxpayer = ctx.get("taxpayer_type", "未知")
+    policy_description = ctx.get("vat_facts", {}).get(
+        "policy_description", "一般纳税人 13%/9%/6%/0%"
+    )
 
     # 根据纳税人类型确定期间格式
     if taxpayer == "small_scale":
         period_format = "YYYY-QQ (按季度申报, 如 2026-Q2)"
-        surcharge_note = "小规模按季度申报附加税, 季度销售额 ≤30 万普票免征教育费附加/地方教育附加"
+        surcharge_note = "教育费附加/地方教育附加：小规模季度销售额不超过 30 万元(含本数)免征（财税〔2016〕12号）"
     else:
         period_format = "YYYY-MM (按月申报, 如 2026-06)"
         surcharge_note = "一般纳税人按月申报附加税"
@@ -362,7 +371,7 @@ def _guide_tax_declaration(ctx: dict, arguments: dict) -> dict:
 1. **先跑月结** — 税务申报前必须完成月结 (month_end_close), 确保发票已汇总到税额
 2. **提交 VAT 申报** — 调用 declare_vat 工具
    - 期间格式: {period_format}
-   - VAT 申报金额 = 发票汇总税额 (销项 - 进项)
+   - 申报金额由系统按政策计算（小规模按季度起征点与专票选择；一般纳税人销项-进项），不是 agent 自己算
 3. **提交附加税申报** — 调用 declare_surcharge 工具 (VAT 申报后才能申报附加税)
    - 城建税 = VAT 应纳税额 × 7% × 50% (六税两费减半)
    - 教育费附加 = VAT 应纳税额 × 3% ({surcharge_note})
@@ -370,10 +379,9 @@ def _guide_tax_declaration(ctx: dict, arguments: dict) -> dict:
 4. **税务核对** — 申报完成后用 get_balance_sheet 检查应交税费科目余额
 
 政策要点 (从 policy.vat_facts 取, 不硬编码):
-- 小规模 2023-2027 减按 1% 征收
-- 季度销售额 ≤30 万普票免征 VAT
+- 小规模所属期口径: {policy_description}
 - 城建税享受六税两费减半
-- 教育费附加/地方教育附加季度销售额 ≤30 万免征 (财税〔2016〕12号)
+- 教育费附加/地方教育附加：季度销售额不超过 30 万元(含本数)免征 (财税〔2016〕12号)，与增值税起征点不是同一规则
 
 铁律:
 - VAT 申报删除前必须先通过对应的 API 端点冲红 (后端内部操作, Agent 不可直接调用)
@@ -414,7 +422,7 @@ def _guide_surcharge_declaration(ctx: dict, arguments: dict) -> dict:
 ## 核心原则: 附加税是 L1 用户输入
 
 附加税金额必须由用户**从税务局申报表抄录实际金额**, 不是系统派生。
-- 附加税计提 (月结时在 month_end_close 内部执行) 用于账务处理
+- 附加税不在月结自动计提；declare_surcharge 录入即过账
 - declare_surcharge (本申报) 是 L1 外部输入, 金额来自用户
 
 ## 申报流程
@@ -431,10 +439,10 @@ def _guide_surcharge_declaration(ctx: dict, arguments: dict) -> dict:
 ## 公式参考 (server 算 suggested_amounts 用)
 
 - 城建税 = VAT 应纳税额 × 7% × (50% if 六税两费减半 else 100%)
-- 教育费附加 = VAT 应纳税额 × 3% (小规模季度销售额 ≤30 万免征)
-- 地方教育附加 = VAT 应纳税额 × 2% (小规模季度销售额 ≤30 万免征)
+- 教育费附加 = VAT 应纳税额 × 3% (小规模季度销售额不超过 30 万元(含本数)免征, 财税〔2016〕12号)
+- 地方教育附加 = VAT 应纳税额 × 2% (同上)
 
-注意: 一般纳税人不享受教育费附加/地方教育附加的季度免征政策。
+注意: 教育费附加免征看“不超过 30 万元(含本数)”，与增值税起征点不是同一规则；2026 年增值税正好 30 万元要全额计税，但教育费附加仍可免征。一般纳税人不享受该季度免征政策。
 
 ## 期间格式
 

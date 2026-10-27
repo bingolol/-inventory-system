@@ -95,7 +95,7 @@
             <div class="ag-card ag-card-hl">
               <div class="ag-card-title">{{ data.period.label }} 你的增值税情况</div>
               <table class="ag-table">
-                <tr><td>纳税人类型</td><td><b>{{ data.module_2_vat.taxpayer_type_label }}</b><span v-if="data.module_2_vat.taxpayer_type === 'small_scale'" class="ag-tag-tax">小规模普票季度≤30万免税</span></td></tr>
+                <tr><td>纳税人类型</td><td><b>{{ data.module_2_vat.taxpayer_type_label }}</b><span v-if="data.module_2_vat.taxpayer_type === 'small_scale'" class="ag-tag-tax">{{ data.module_2_vat.threshold_rule_text }}</span></td></tr>
                 <tr v-if="data.module_2_vat.taxpayer_type === 'general'">
                   <td>销项税额</td><td><b>{{ fmt(data.module_2_vat.output_tax) }}</b></td>
                 </tr>
@@ -106,21 +106,22 @@
                   <td>期初留抵</td><td><b>{{ fmt(data.module_2_vat.carry_forward) }}</b></td>
                 </tr>
                 <tr>
-                  <td>本季度发票总额（含税）</td>
+                  <td>本季度销售额（不含税）</td>
                   <td><b>{{ fmt(data.module_2_vat.quarterly_total) }}</b>
-                    <span v-if="data.module_2_vat.is_under_threshold && data.module_2_vat.taxpayer_type === 'small_scale'" class="ag-tag-ok">≤30万，普票免税！</span>
+                    <span v-if="data.module_2_vat.ordinary_exempt" class="ag-tag-ok">普票免征</span>
                   </td>
                 </tr>
                 <tr v-if="data.module_2_vat.taxpayer_type === 'small_scale'">
                   <td>其中：普通发票收入</td>
                   <td><b>{{ fmt(data.module_2_vat.ordinary_revenue) }}</b>
-                    <span v-if="data.module_2_vat.is_under_threshold" class="ag-tag-ok">免税</span>
+                    <span v-if="data.module_2_vat.ordinary_exempt" class="ag-tag-ok">免税</span>
+                    <span v-else class="ag-tag-tax">按 1% 计税</span>
                   </td>
                 </tr>
                 <tr v-if="data.module_2_vat.taxpayer_type === 'small_scale'">
                   <td>其中：专用发票收入</td>
                   <td><b>{{ fmt(data.module_2_vat.special_revenue) }}</b>
-                    <span class="ag-tag-tax">减按1%征收</span>
+                    <span class="ag-tag-tax">{{ data.module_2_vat.special_invoice_rule_text }}</span>
                   </td>
                 </tr>
                 <tr class="ag-table-hl">
@@ -134,12 +135,12 @@
 
             <div class="ag-card">
               <div class="ag-card-title">小规模纳税人增值税规则（你的类型）</div>
-              <p v-if="data.module_2_vat.taxpayer_type === 'small_scale'">你是<b>小规模纳税人</b>，增值税的计算分为两种情况：</p>
+              <p v-if="data.module_2_vat.taxpayer_type === 'small_scale'">你是<b>小规模纳税人</b>，先按季度全部销售额判断起征点：</p>
               <ul>
-                <li><b>季度总销售额 ≤ 30 万：</b>普通发票的收入<b>免税</b>（税率为 0），专用发票收入按 <b>1%</b> 交税</li>
-                <li><b>季度总销售额 > 30 万：</b>所有发票收入都按 <b>1%</b> 交税</li>
+                <li><b>{{ data.module_2_vat.threshold_rule_text }}：</b>普通发票收入{{ data.module_2_vat.ordinary_exempt ? '免税' : '按 1% 计税' }}；专用发票收入按交易选择 <b>1%</b> 或放弃减税按 <b>3%</b> 计税。</li>
+                <li><b>本季度销售额：</b>{{ fmt(data.module_2_vat.quarterly_total) }} 元（不含税，普票+专票合计）</li>
               </ul>
-              <p class="ag-tip">注意：免税门槛看的是<b>季度总销售额</b>（普票+专票合计），但只要超了 30 万，连普票也要按 1% 缴税。</p>
+              <p class="ag-tip">注意：起征点看的是季度全部销售额；达到起征点后全部销售额都要计税。专票不是整季开关，只按被选择的交易/金额缴税。</p>
             </div>
 
             <div class="ag-card" v-if="data.module_2_vat.taxpayer_type === 'general'">

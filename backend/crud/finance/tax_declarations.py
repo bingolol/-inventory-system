@@ -22,6 +22,11 @@ from lineage import reads, TIER_L1, TIER_L2, TIER_L3, TIER_L4
 
 _engine = AccountingEngine()
 
+# 小规模销项发票目前只自动支持 0/1%/3%（普票）与 1%/3%（专票）；
+# 5%（不动产）、1.5%（个人出租住房）等按所属期政策人工确认。
+_SMALL_SCALE_ORDINARY_RATES = frozenset({Decimal("0"), Decimal("0.01"), Decimal("0.03")})
+_SMALL_SCALE_SPECIAL_RATES = frozenset({Decimal("0.01"), Decimal("0.03")})
+
 
 def _quarter_range(year: int, quarter: int):
     return quarter_bounds(year, quarter)
@@ -109,17 +114,44 @@ def aggregate_vat_invoices(db: Session, account_id: int, start_date: datetime, e
 
     output_total = Decimal('0')
     ordinary_revenue = Decimal('0')
+    ordinary_tax_l1 = Decimal('0')
     special_revenue = Decimal('0')
+    special_revenue_1pct = Decimal('0')
+    special_revenue_3pct = Decimal('0')
+    special_tax_1pct = Decimal('0')
+    special_tax_3pct = Decimal('0')
     output_tax_l1 = Decimal('0')
+    is_small_scale = build_profile(account).vat_type != TaxpayerType.GENERAL
     for inv in out_invoices:
         rev = _d(inv.amount_without_tax_l1)
+        tax = _d(inv.tax_amount_l1)
+        rate = _d(inv.tax_rate_l1)
         output_total += rev
-        output_tax_l1 += _d(inv.tax_amount_l1)
-        # 按发票类型拆分：小规模普票可享受免税，专票不享受
+        output_tax_l1 += tax
+        # 按发票类型 + 税率拆分：小规模普票可享受免税，专票按交易选择 1%/3%。
+        # 国家税务总局公告2026年第4号把放弃免税/减税绑定在“开具专票”上，
+        # 因此 invoice_type=special + 票面 tax_rate_l1 已能表达，无需新增可空字段。
         if inv.invoice_type == InvoiceType.SPECIAL:
+            if is_small_scale and rate not in _SMALL_SCALE_SPECIAL_RATES:
+                raise BusinessError(code=ErrorCode.VALIDATION_ERROR, data={"details": (
+                    f"小规模纳税人专用发票 {inv.invoice_no} 税率 {rate} 不在系统自动支持范围"
+                    "（仅 1%/3%），请按所属期政策人工确认后再处理。"
+                )})
             special_revenue += rev
+            if rate == Decimal("0.01"):
+                special_revenue_1pct += rev
+                special_tax_1pct += tax
+            elif rate == Decimal("0.03"):
+                special_revenue_3pct += rev
+                special_tax_3pct += tax
         else:
+            if is_small_scale and rate not in _SMALL_SCALE_ORDINARY_RATES:
+                raise BusinessError(code=ErrorCode.VALIDATION_ERROR, data={"details": (
+                    f"小规模纳税人普通发票 {inv.invoice_no} 税率 {rate} 不在系统自动支持范围"
+                    "（0/1%/3%），请按所属期政策人工确认后再处理。"
+                )})
             ordinary_revenue += rev
+            ordinary_tax_l1 += tax
 
     input_total = Decimal('0')
     input_tax_l1 = Decimal('0')
@@ -143,7 +175,12 @@ def aggregate_vat_invoices(db: Session, account_id: int, start_date: datetime, e
         "in_invoices": in_invoices,
         "output_total": output_total,
         "ordinary_revenue": ordinary_revenue,
+        "ordinary_tax_l1": ordinary_tax_l1,
         "special_revenue": special_revenue,
+        "special_revenue_1pct": special_revenue_1pct,
+        "special_revenue_3pct": special_revenue_3pct,
+        "special_tax_1pct": special_tax_1pct,
+        "special_tax_3pct": special_tax_3pct,
         "output_tax_l1": output_tax_l1,
         "input_total": input_total,
         "input_tax_l1": input_tax_l1,
@@ -330,8 +367,10 @@ def generate_vat_declaration(db: Session, account_id: int, year: int, quarter: i
         input_tax_l1=agg["input_tax_l1"],
         output_tax_l1=agg["output_tax_l1"],
         ordinary_revenue=agg["ordinary_revenue"],
-        special_revenue=agg["special_revenue"],
+        special_revenue_1pct=agg["special_revenue_1pct"],
+        special_revenue_3pct=agg["special_revenue_3pct"],
         carry_forward_l1=carry_forward_l1,
+        ref_date=start_date.date(),
     )
 
     # 已预缴税额（从之前的季度申报）
@@ -346,6 +385,7 @@ def generate_vat_declaration(db: Session, account_id: int, year: int, quarter: i
         "period_start": start_date.strftime("%Y-%m-%d"),
         "period_end": (end_date_exclusive - timedelta(days=1)).strftime("%Y-%m-%d"),
         "total_revenue_l1": vat_result.total_revenue_l1.quantize(Q2),
+        "output_tax_l1": agg["output_tax_l1"].quantize(Q2),
         "input_tax_l1": agg["input_tax_l1"].quantize(Q2),
         "carry_forward_l1": carry_forward_l1.quantize(Q2),
         "tax_rate": vat_result.tax_rate,
@@ -356,6 +396,13 @@ def generate_vat_declaration(db: Session, account_id: int, year: int, quarter: i
         "tax_supplement": tax_supplement.quantize(Q2),
         "reduction_item": vat_result.reduction_item,
         "reduction_amount": vat_result.reduction_amount,
+        "policy_period": vat_result.policy_period,
+        "threshold_amount": vat_result.threshold_amount,
+        "threshold_inclusive": vat_result.threshold_inclusive,
+        "is_at_or_above_threshold": vat_result.is_at_or_above_threshold,
+        "ordinary_tax": vat_result.ordinary_tax,
+        "special_tax_1pct": vat_result.special_tax_1pct,
+        "special_tax_3pct": vat_result.special_tax_3pct,
         "invoice_list": agg["out_invoices"],
     }
 

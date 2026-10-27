@@ -57,12 +57,12 @@ def test_calculate_vat_small_scale_basic():
 
 
 def test_calculate_vat_small_scale_monthly_exemption():
-    """小规模纳税人：季度销售额≤30万，普票免征增值税"""
+    """小规模纳税人：2023—2025 季度销售额不超过30万（含本数），普票免征"""
     result = calculate_vat(
         profile=_small_scale_profile(),
         total_revenue_l1=Decimal('300000'),  # 季度30万
+        ref_date=date(2025, 12, 31),
     )
-    # 季度≤30万：普票免税 → 应纳税额=0
     assert result.tax_payable == Decimal('0.00')
     # 附加税已迁移至 SurchargeDeclaration L1 用户录入，引擎不再计算
 

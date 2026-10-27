@@ -12,10 +12,7 @@ from policy.policy_engine import (
     calculate_income_tax as policy_income_tax,
 )
 from policy.surcharge_facts import load_surcharge_facts
-from policy.vat_facts import (
-    VAT_SMALL_SCALE_QUARTERLY_EXEMPTION,
-    VAT_SMALL_SCALE_REDUCED_RATE,
-)
+from policy.vat_facts import resolve_small_scale_vat_policy
 from utils import _d, Q2
 
 
@@ -27,25 +24,49 @@ def build_module_vat(db: Session, account_id: int, start_date: datetime, end_dat
     vat_result = policy_vat(
         profile=profile, total_revenue_l1=agg["output_total"],
         input_tax_l1=agg["input_tax_l1"], output_tax_l1=agg["output_tax_l1"],
-        ordinary_revenue=agg["ordinary_revenue"], special_revenue=agg["special_revenue"],
+        ordinary_revenue=agg["ordinary_revenue"],
+        special_revenue_1pct=agg["special_revenue_1pct"],
+        special_revenue_3pct=agg["special_revenue_3pct"],
         carry_forward_l1=carry_forward_l1,
+        ref_date=start_date.date(),
     )
 
     total_revenue_l1 = agg["output_total"].quantize(Q2)
     ordinary_rev = agg["ordinary_revenue"].quantize(Q2)
     special_rev = agg["special_revenue"].quantize(Q2)
-    exemption_threshold = float(VAT_SMALL_SCALE_QUARTERLY_EXEMPTION.value)
-    is_under = float(total_revenue_l1) <= exemption_threshold
+    if profile.vat_type == "small_scale":
+        policy = resolve_small_scale_vat_policy(start_date.date())
+        threshold = f"{policy.quarterly_threshold:,.0f}"
+        exemption_threshold = float(policy.quarterly_threshold)
+        is_under = not vat_result.is_at_or_above_threshold
+        if policy.threshold_inclusive:
+            threshold_rule_text = f"季度销售额不超过 {threshold} 元（含本数）免征"
+        else:
+            threshold_rule_text = f"季度销售额未达到 {threshold} 元免征；正好达到即全额计税"
+        special_invoice_rule_text = "专票按交易选择减按 1% 或放弃减税按 3%"
+        special_tax_rate = "1% / 3%（按交易选择）"
+    else:
+        exemption_threshold = None
+        is_under = None
+        threshold_rule_text = ""
+        special_invoice_rule_text = ""
+        special_tax_rate = None
 
     return {
         "taxpayer_type": profile.vat_type,
         "taxpayer_type_label": "小规模纳税人" if profile.vat_type == "small_scale" else "一般纳税人",
         "quarterly_total": float(total_revenue_l1),
         "exemption_threshold": exemption_threshold, "is_under_threshold": is_under,
+        "threshold_rule_text": threshold_rule_text,
+        "special_invoice_rule_text": special_invoice_rule_text,
+        "policy_period": vat_result.policy_period,
         "ordinary_revenue": float(ordinary_rev),
-        "ordinary_tax": float(vat_result.tax_payable_gross.quantize(Q2)),
+        "ordinary_tax": float(vat_result.ordinary_tax.quantize(Q2)),
+        "ordinary_exempt": vat_result.ordinary_exempt if profile.vat_type == "small_scale" else None,
         "special_revenue": float(special_rev),
-        "special_tax_rate": float(VAT_SMALL_SCALE_REDUCED_RATE.value) if profile.vat_type == "small_scale" else None,
+        "special_tax_1pct": float(vat_result.special_tax_1pct.quantize(Q2)),
+        "special_tax_3pct": float(vat_result.special_tax_3pct.quantize(Q2)),
+        "special_tax_rate": special_tax_rate,
         "vat_payable_l1": float(vat_result.tax_payable.quantize(Q2)),
         "reduction_item": vat_result.reduction_item,
         "input_tax_l1": float(agg["input_tax_l1"].quantize(Q2)),

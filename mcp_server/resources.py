@@ -12,21 +12,18 @@ from urllib.parse import urlparse, parse_qs
 from typing import Any
 
 from database import SessionLocal
-from policy.vat_facts import load_vat_facts, PolicyExpiredError
+from policy.vat_facts import (
+    load_vat_facts,
+    PolicyExpiredError,
+    describe_small_scale_vat_policy,
+    is_small_scale_at_or_above_threshold,
+    resolve_small_scale_vat_policy,
+)
 from reports.engine import ReportEngine
 from reports.definitions.balance_sheet import BALANCE_SHEET
 from crud.finance._snapshot import LedgerSnapshot
 from utils import end_of_day
 import models_finance
-
-
-def _is_below_vat_threshold(revenue, threshold, period_year: int) -> bool:
-    """2023—2025按当期有效政策（含本数）；2026年起“未达到”才免征；2022及以前未自动支持。"""
-    if period_year < 2023:
-        raise ValueError("2022年及以前的小规模增值税口径未自动支持，请按所属期政策版本人工确认")
-    if period_year <= 2025:
-        return revenue <= threshold
-    return revenue < threshold
 
 
 def read_resource(uri: str) -> dict:
@@ -38,6 +35,7 @@ def read_resource(uri: str) -> dict:
 
     :raises ValueError: URI 不支持或参数缺失
     :raises PolicyExpiredError: 政策已到期
+    :raises BusinessError: 2022 年及以前的小规模口径未自动支持
     """
     parsed = urlparse(uri)
     full_path = parsed.netloc + parsed.path
@@ -69,16 +67,22 @@ def _read_vat_policy(query: dict) -> dict:
         legal_rates[k] = str(v.value) if hasattr(v, "value") else str(v)
     return {
         "ref_date": ref_date.isoformat(),
+        "small_scale_policy_period": facts.small_scale_policy_period,
+        "small_scale_threshold_inclusive": facts.small_scale_threshold_inclusive,
+        "small_scale_legal_basis": facts.small_scale_legal_basis,
+        "small_scale_official_urls": list(facts.small_scale_official_urls),
         "small_scale_syndicated_rate": str(facts.small_scale_syndicated_rate),
         "small_scale_reduced_rate": str(facts.small_scale_reduced_rate),
         "small_scale_quarterly_exemption": str(facts.small_scale_quarterly_exemption),
         "general_default_rate": str(facts.general_default_rate),
         "legal_rates": legal_rates,
-        "note": "小规模纳税人：起征点月10万/季30万；2026年起未达到免征、达到全额计税；"
-                "2023—2025年按当期有效政策（含本数），2022年及以前按所属期版本（未自动支持）；"
-                "3%减按1%（销售/出租不动产、转让土地使用权等除外）；"
-                "专票按被选择的交易/金额缴税（1%或放弃减税按3%），不是整季一刀切。"
-                "一般纳税人适用 13%/9%/6%/0% 税率。",
+        "note": (
+            describe_small_scale_vat_policy(ref_date) + "。"
+            "小规模普票/未开票交易与专票按被选择的交易/金额处理："
+            "2023—2025年按当期有效政策（2023年第1号、2023年第19号）；"
+            "2022年及以前按所属期版本（未自动支持，需人工确认）；"
+            "一般纳税人适用 13%/9%/6%/0% 税率。"
+        ),
     }
 
 
@@ -106,19 +110,25 @@ def _read_vat_applicable(query: dict) -> dict:
         taxpayer_type = acc.taxpayer_type_l3 or "small_scale"
         surcharge_halved_l3 = bool(acc.surcharge_halved_l3)
 
-        # 推算当前季度所有期间
+        # 推算当前季度所有期间；起征点按季度判断，政策参考日取季度首日
         if "Q" in period:  # 2026-Q2
             year_str, q_str = period.split("-")
+            year = int(year_str)
             q_num = int(q_str[1:])
             q_periods = [period]
         else:  # 2026-06
             year_str, m_str = period.split("-")
+            year = int(year_str)
             month = int(m_str)
             q_num = (month - 1) // 3 + 1
             if taxpayer_type == "small_scale":
                 q_periods = [f"{year_str}-Q{q_num}"]
             else:
                 q_periods = [f"{year_str}-{m:02d}" for m in range((q_num-1)*3+1, q_num*3+1)]
+
+        ref_date = date(year, (q_num - 1) * 3 + 1, 1)
+        facts = load_vat_facts(ref_date)
+        policy = resolve_small_scale_vat_policy(ref_date) if taxpayer_type == "small_scale" else None
 
         # 查该季度所有 VAT 申报的 total_revenue_l1 合计
         q_vats = db.query(VATDeclaration).filter(
@@ -128,23 +138,27 @@ def _read_vat_applicable(query: dict) -> dict:
         quarterly_revenue = sum((Decimal(str(v.total_revenue_l1 or 0)) for v in q_vats), Decimal("0"))
         quarterly_vat = sum((Decimal(str(v.vat_payable_l1 or 0)) for v in q_vats), Decimal("0"))
 
-        # 政策快照
-        facts = load_vat_facts(date.today())
         exempt_threshold = Decimal(str(facts.small_scale_quarterly_exemption))
-
-        # 粗略提示：只看申报表季度总额；专票交易按被选择的金额/征收率另行判断。
-        period_year = int(year_str)
-        is_exempt = (
-            taxpayer_type == "small_scale"
-            and _is_below_vat_threshold(quarterly_revenue, exempt_threshold, period_year)
+        at_or_above = (
+            is_small_scale_at_or_above_threshold(quarterly_revenue, ref_date)
+            if taxpayer_type == "small_scale" else None
         )
-        remaining = exempt_threshold - quarterly_revenue if is_exempt else Decimal("0")
+        is_exempt = taxpayer_type == "small_scale" and not at_or_above
+        remaining = max(exempt_threshold - quarterly_revenue, Decimal("0")) if is_exempt else Decimal("0")
+        applicable_rate = (
+            facts.small_scale_reduced_rate if taxpayer_type == "small_scale"
+            else facts.general_default_rate
+        )
 
-        # 适用税率
-        if taxpayer_type == "small_scale":
-            applicable_rate = facts.small_scale_reduced_rate  # 1%
+        threshold = f"{exempt_threshold:,.0f}"
+        if policy:
+            threshold_rule_text = (
+                f"季度销售额不超过 {threshold} 元（含本数）免征"
+                if policy.threshold_inclusive
+                else f"季度销售额未达到 {threshold} 元免征；正好达到即全额计税"
+            )
         else:
-            applicable_rate = facts.general_default_rate  # 13%
+            threshold_rule_text = ""
 
         return {
             "period": period,
@@ -153,14 +167,23 @@ def _read_vat_applicable(query: dict) -> dict:
             "quarterly_revenue": float(quarterly_revenue),
             "quarterly_vat_payable": float(quarterly_vat),
             "exempt_threshold": float(exempt_threshold),
+            "is_at_or_above_threshold": at_or_above,
+            "ordinary_exempt": is_exempt,
             "is_vat_exempt": is_exempt,
             "remaining_exemption": float(remaining),
             "applicable_rate": str(applicable_rate),
+            "special_invoice_rates": ["0.01", "0.03"] if taxpayer_type == "small_scale" else None,
+            "policy_period": facts.small_scale_policy_period if taxpayer_type == "small_scale" else "general",
+            "threshold_inclusive": facts.small_scale_threshold_inclusive if taxpayer_type == "small_scale" else None,
+            "threshold_rule_text": threshold_rule_text,
+            "legal_basis": facts.small_scale_legal_basis if taxpayer_type == "small_scale" else "",
+            "official_urls": list(facts.small_scale_official_urls) if taxpayer_type == "small_scale" else [],
             "policy_note": (
-                f"小规模纳税人：季度销售额{'未超过' if period_year <= 2025 else '未达到'} "
-                f"{float(exempt_threshold):.0f} 元时，普票/未开票交易可免征；"
-                "专票按被选择的交易/金额缴税（1%或放弃减税按3%），不是整季一刀切；"
-                "本判断只按申报表季度总额做粗略提示，具体以免税交易/专票明细为准。"
+                describe_small_scale_vat_policy(ref_date)
+                + f"。当前季度申报总额 {quarterly_revenue} 元；"
+                + ("未达到起征点，普票/未开票交易免征。" if is_exempt else "已达到起征点，全部销售额计税。")
+                + "专票按被选择的交易/金额缴税（1% 或放弃减税按 3%），不是整季一刀切；"
+                + "本判断只按申报表季度总额做粗略提示，具体以免税交易/专票明细为准。"
                 if taxpayer_type == "small_scale"
                 else f"一般纳税人: 销项-进项, 默认税率 {applicable_rate}。"
             ),
@@ -274,8 +297,8 @@ RESOURCE_TEMPLATES = [
         "uriTemplate": "accounting://policy/vat?ref_date={ref_date}",
         "name": "增值税政策快照",
         "description": (
-            "返回指定日期有效的增值税政策 (税率、免征门槛、法规文号)。"
-            "用于讲解增值税适用政策、判断小规模季度免征。"
+            "返回指定日期有效的增值税政策 (税率、起征点、边界是否含本数、法规文号与官方链接)。"
+            "用于讲解增值税适用政策、判断小规模季度起征点。"
         ),
         "mimeType": "application/json",
     },
@@ -283,8 +306,8 @@ RESOURCE_TEMPLATES = [
         "uriTemplate": "accounting://policy/vat/applicable?period={period}",
         "name": "增值税政策适用判断",
         "description": (
-            "返回指定期间的增值税政策适用判断: 当前季度累计销售额、是否免征、"
-            "适用税率、剩余免征额度。agent 回答'我这个月能不能免征'时用。"
+            "返回指定期间的增值税政策适用判断: 当前季度累计销售额、是否达到起征点、"
+            "普票是否免征、适用税率、剩余免征额度。agent 回答'我这个季度能不能免征'时用。"
             "period 格式: 小规模 YYYY-QQ (如 2026-Q2) / 一般纳税人 YYYY-MM (如 2026-06)。"
         ),
         "mimeType": "application/json",

@@ -9,6 +9,8 @@ from datetime import date
 from decimal import Decimal
 from typing import Dict, Optional
 
+from errors import BusinessError, ErrorCode
+
 
 @dataclass(frozen=True)
 class PolicyFact:
@@ -38,17 +40,120 @@ VAT_SMALL_SCALE_REDUCED_RATE = PolicyFact(
     value=Decimal("0.01"),
     effective_from=date(2023, 1, 1),
     effective_to=date(2027, 12, 31),
-    legal_basis="财政部 税务总局公告 2023 年第 19 号",
-    note="小规模纳税人减按 1% 征收增值税，2027 年底前有效"
+    legal_basis="财政部 税务总局公告 2023 年第 19 号；财政部 税务总局公告 2026 年第 10 号（2026 年起）",
+    note="小规模纳税人 3% 征收率减按 1%（销售/出租不动产、转让土地使用权等除外），2023—2027 年有效"
 )
 
-VAT_SMALL_SCALE_QUARTERLY_EXEMPTION = PolicyFact(
-    value=Decimal("300000"),
+
+@dataclass(frozen=True)
+class SmallScaleVATPolicy:
+    """小规模纳税人某一期间适用的增值税政策事实。
+
+    起征点边界必须由 threshold_inclusive 决定，禁止调用方另写 </<=：
+    2023—2025 年季度销售额不超过 30 万元（含本数）免征；
+    2026—2027 年未达到 30 万元免征，正好 30 万元属于达到起征点、全额计税。
+    """
+    key: str
+    effective_from: date
+    effective_to: date
+    quarterly_threshold: Decimal
+    threshold_inclusive: bool
+    standard_rate: Decimal
+    reduced_rate: Decimal
+    legal_basis: str
+    official_urls: tuple
+
+    def is_effective(self, ref_date: date) -> bool:
+        return self.effective_from <= ref_date <= self.effective_to
+
+    def is_at_or_above_threshold(self, quarterly_sales: Decimal) -> bool:
+        sales = Decimal(str(quarterly_sales))
+        if self.threshold_inclusive:
+            return sales > self.quarterly_threshold
+        return sales >= self.quarterly_threshold
+
+
+SMALL_SCALE_VAT_POLICY_2023_2025 = SmallScaleVATPolicy(
+    key="2023-2025",
     effective_from=date(2023, 1, 1),
-    effective_to=date(2027, 12, 31),
-    legal_basis="财政部 税务总局公告 2023 年第 19 号",
-    note="季度销售额 ≤30 万元普票免征增值税"
+    effective_to=date(2025, 12, 31),
+    quarterly_threshold=Decimal("300000"),
+    threshold_inclusive=True,
+    standard_rate=Decimal("0.03"),
+    reduced_rate=Decimal("0.01"),
+    legal_basis="财政部 税务总局公告2023年第1号、2023年第19号；国家税务总局公告2023年第1号",
+    official_urls=(
+        "https://fgk.chinatax.gov.cn/zcfgk/c102416/c5201984/content.html",
+        "https://fgk.chinatax.gov.cn/zcfgk/c102416/c5210457/content.html",
+        "https://fgk.chinatax.gov.cn/zcfgk/c100012/c5196798/content.html",
+    ),
 )
+
+SMALL_SCALE_VAT_POLICY_2026_2027 = SmallScaleVATPolicy(
+    key="2026-2027",
+    effective_from=date(2026, 1, 1),
+    effective_to=date(2027, 12, 31),
+    quarterly_threshold=Decimal("300000"),
+    threshold_inclusive=False,
+    standard_rate=Decimal("0.03"),
+    reduced_rate=Decimal("0.01"),
+    legal_basis="《增值税法》第二十三条、第二十七条；财政部 税务总局公告2026年第10号；国家税务总局公告2026年第4号",
+    official_urls=(
+        "https://fgk.chinatax.gov.cn/zcfgk/c100009/c5237365/content.html",
+        "https://fgk.chinatax.gov.cn/zcfgk/c102416/c5247434/content.html",
+        "https://fgk.chinatax.gov.cn/zcfgk/c100012/c5247426/content.html",
+    ),
+)
+
+
+class SmallScaleVATPolicyUnsupportedError(BusinessError):
+    """2022 年及以前的小规模口径未自动支持，要求人工按所属期确认。"""
+
+    def __init__(self, ref_date: date):
+        super().__init__(
+            code=ErrorCode.VALIDATION_ERROR,
+            data={"details": (
+                f"小规模纳税人 {ref_date.isoformat()} 所属期早于 2023-01-01："
+                "系统未自动支持 2022 年及以前口径，请按所属期政策人工确认后再处理。"
+            )},
+        )
+
+
+def resolve_small_scale_vat_policy(ref_date: Optional[date] = None) -> SmallScaleVATPolicy:
+    """返回所属期适用的小规模增值税政策；2022 及以前显式报错。"""
+    ref = ref_date or date.today()
+    if ref < SMALL_SCALE_VAT_POLICY_2023_2025.effective_from:
+        raise SmallScaleVATPolicyUnsupportedError(ref)
+    if SMALL_SCALE_VAT_POLICY_2023_2025.is_effective(ref):
+        return SMALL_SCALE_VAT_POLICY_2023_2025
+    if SMALL_SCALE_VAT_POLICY_2026_2027.is_effective(ref):
+        return SMALL_SCALE_VAT_POLICY_2026_2027
+    raise PolicyExpiredError("SMALL_SCALE_VAT_POLICY", SMALL_SCALE_VAT_POLICY_2026_2027.effective_to, ref)
+
+
+def is_small_scale_at_or_above_threshold(
+    quarterly_sales: Decimal,
+    ref_date: Optional[date] = None,
+) -> bool:
+    """小规模季度销售额是否达到起征点 — 全系统唯一比较入口。"""
+    return resolve_small_scale_vat_policy(ref_date).is_at_or_above_threshold(quarterly_sales)
+
+
+def describe_small_scale_vat_policy(ref_date: Optional[date] = None) -> str:
+    """生成所属期政策口径说明，供 MCP/会计指引复用。"""
+    policy = resolve_small_scale_vat_policy(ref_date)
+    threshold = f"{policy.quarterly_threshold:,.0f}"
+    if policy.threshold_inclusive:
+        boundary = f"季度销售额不超过 {threshold} 元（含本数）免征"
+    else:
+        boundary = f"季度销售额未达到 {threshold} 元免征；正好达到 {threshold} 元即全额计税"
+    reduced = int(policy.reduced_rate * 100)
+    standard = int(policy.standard_rate * 100)
+    return (
+        f"{policy.key}：{boundary}；3% 征收率减按 {reduced}%；"
+        f"专票按交易选择减按 {reduced}% 或放弃减税按 {standard}%。"
+        f"依据：{policy.legal_basis}"
+    )
 
 VAT_SMALL_SCALE_ANNUAL_THRESHOLD = PolicyFact(
     value=Decimal("5000000"),
@@ -134,16 +239,23 @@ class VATFacts:
     general_default_rate: Decimal
     legal_rates: dict
     ref_date: date
+    small_scale_policy_period: str = ""
+    small_scale_threshold_inclusive: bool = False
+    small_scale_legal_basis: str = ""
+    small_scale_official_urls: tuple = ()
 
 
 def load_vat_facts(ref_date: Optional[date] = None) -> VATFacts:
-    """加载某一时点有效的增值税政策。到期政策抛出 PolicyExpiredError。"""
+    """加载某一时点有效的增值税政策。
+
+    小规模口径按所属期切换到 2023—2025 / 2026—2027 两套事实；
+    2022 年及以前抛 SmallScaleVATPolicyUnsupportedError，2028 年起抛 PolicyExpiredError。
+    """
     ref = ref_date or date.today()
+    small_scale_policy = resolve_small_scale_vat_policy(ref)
 
     facts = [
         ("VAT_SMALL_SCALE_SYNDICATED_RATE", VAT_SMALL_SCALE_SYNDICATED_RATE),
-        ("VAT_SMALL_SCALE_REDUCED_RATE", VAT_SMALL_SCALE_REDUCED_RATE),
-        ("VAT_SMALL_SCALE_QUARTERLY_EXEMPTION", VAT_SMALL_SCALE_QUARTERLY_EXEMPTION),
         ("VAT_GENERAL_DEFAULT_RATE", VAT_GENERAL_DEFAULT_RATE),
     ]
 
@@ -157,9 +269,13 @@ def load_vat_facts(ref_date: Optional[date] = None) -> VATFacts:
 
     return VATFacts(
         small_scale_syndicated_rate=VAT_SMALL_SCALE_SYNDICATED_RATE.value,
-        small_scale_reduced_rate=VAT_SMALL_SCALE_REDUCED_RATE.value,
-        small_scale_quarterly_exemption=VAT_SMALL_SCALE_QUARTERLY_EXEMPTION.value,
+        small_scale_reduced_rate=small_scale_policy.reduced_rate,
+        small_scale_quarterly_exemption=small_scale_policy.quarterly_threshold,
         general_default_rate=VAT_GENERAL_DEFAULT_RATE.value,
         legal_rates=effective_legal_rates,
         ref_date=ref,
+        small_scale_policy_period=small_scale_policy.key,
+        small_scale_threshold_inclusive=small_scale_policy.threshold_inclusive,
+        small_scale_legal_basis=small_scale_policy.legal_basis,
+        small_scale_official_urls=small_scale_policy.official_urls,
     )
