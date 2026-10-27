@@ -1,8 +1,14 @@
 """#36 知识规则：主应用 API 与申报模板行次/规则映射一致性集成测试。"""
+import ast
+from pathlib import Path
+
 from knowledge.catalog import load_default_catalog
-from knowledge.report_rows import TEMPLATE_REPORT_ROWS
+from knowledge.report_rows import TEMPLATE_EXTRA_KEYS, TEMPLATE_REPORT_ROWS
 from knowledge.seed import apply_catalog
 from helpers import make_headers
+from reports.definitions.balance_sheet import BALANCE_SHEET
+from reports.definitions.cash_flow import CASH_FLOW
+from reports.definitions.income_statement import INCOME_STATEMENT
 
 
 def test_knowledge_api_through_main(client, db):
@@ -24,6 +30,28 @@ def test_knowledge_api_through_main(client, db):
     assert missing.json()['error']['code'] == 'KNOWLEDGE_RULE_NOT_FOUND'
 
 
+def _template_income_keys():
+    source = Path('backend/crud/finance/cwbb_xqykjzz.py').read_text(encoding='utf-8')
+    tree = ast.parse(source)
+    keys = set()
+
+    def collect(node):
+        if isinstance(node, ast.Constant) and isinstance(node.value, str):
+            keys.add(node.value)
+
+    for node in ast.walk(tree):
+        if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
+                and node.func.id == 'is_item'):
+            continue
+        for arg in node.args[2:5]:
+            if isinstance(arg, ast.List):
+                for element in arg.elts:
+                    collect(element)
+            else:
+                collect(arg)
+    return keys
+
+
 def test_template_rows_match_knowledge_mapping(client):
     response = client.get(
         '/api/financial-reports/cwbb-xqykjzz?report_type=monthly&date=2026-06-30',
@@ -31,10 +59,24 @@ def test_template_rows_match_knowledge_mapping(client):
     assert response.status_code == 200, response.text
     report = response.json()
 
+    definition_keys = {
+        'balance_sheet': {field.key for field in BALANCE_SHEET},
+        'income_statement': {field.key for field in INCOME_STATEMENT},
+        'cash_flow_statement': {field.key for field in CASH_FLOW},
+    }
+    template_keys = _template_income_keys()
     for statement, rows in TEMPLATE_REPORT_ROWS.items():
         actual = [(row['line_no'], row['name']) for row in report[statement]]
         expected = [(line_no, name) for line_no, name, _keys in rows]
         assert actual == expected, statement
+        for line_no, name, field_keys in rows:
+            for key in field_keys:
+                assert key in definition_keys[statement] or key in template_keys, (
+                    statement, line_no, name, key,
+                )
+    for (statement, line_no), keys in TEMPLATE_EXTRA_KEYS.items():
+        for key in keys:
+            assert key in template_keys, (statement, line_no, key)
 
 
 def test_old_single_table_is_preserved_as_legacy():

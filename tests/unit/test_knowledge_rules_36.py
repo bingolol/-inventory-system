@@ -376,6 +376,11 @@ def test_mcp_tools_same_rule_id(seeded, monkeypatch):
 
 def test_drift_key_sources_and_no_old_caliber(catalog):
     from pathlib import Path
+
+    def rule_version(rule_id, version):
+        return next(rule for rule in catalog.rules
+                    if rule.rule_id == rule_id and rule.version == version)
+
     docs = ''
     for name in ('docs/会计实务.md', 'docs/税务引导设计.md',
                  'docs/小企业会计准则.md', 'docs/业务因果链.md'):
@@ -389,24 +394,50 @@ def test_drift_key_sources_and_no_old_caliber(catalog):
         assert '12%×50%' not in body, rule.rule_id
         assert '按12%/6%合并率计算' not in body, rule.rule_id
         assert '专票一律1%' not in body, rule.rule_id
-    vat_2026 = next(rule for rule in catalog.rules if rule.rule_id == 'TAX-VAT-003')
+        assert '有专票就整季应税' not in body, rule.rule_id
+
+    vat_2023 = rule_version('TAX-VAT-002', 1)
+    assert '2023—2025' in vat_2023.body
+    assert '不超过30万元（含本数）' in vat_2023.body
+    assert '正好30万元免征' not in vat_2023.body
+
+    vat_2026 = rule_version('TAX-VAT-002', 2)
+    assert '2026—2027' in vat_2026.body
     assert '未达到30万元' in vat_2026.body
-    assert '正好30万元' in vat_2026.body
+    assert '正好30万元属于达到起征点' in vat_2026.body
+    assert '全部销售额计税' in vat_2026.body
+    assert '正好30万元免征' not in vat_2026.body
+
+    special = rule_version('TAX-VAT-005', 2)
+    assert '全部或部分放弃免税' in special.body
+    assert '其他普票/未开票交易继续免税' in special.body
+    assert '不是“有专票就整季不免税”' in special.body
+
     edu = next(rule for rule in catalog.rules if rule.rule_id == 'TAX-SUR-005')
     assert '含本数' in edu.body
+    assert '与增值税起征点不是同一规则' in edu.body
+
+    cit = next(rule for rule in catalog.rules if rule.rule_id == 'TAX-CIT-002')
+    assert '年应纳税所得额≤300万元' in cit.body
+    assert '从业人数≤300人' in cit.body
+    assert '资产总额≤5000万元' in cit.body
+    assert '非限制和禁止行业' in cit.body
+
     for rule in catalog.rules:
         if rule.domain != 'tax' or rule.verification_status == 'pending':
             continue
         primary = next(source for source in rule.sources if source.is_primary)
         assert primary.source_type in ('law', 'regulation', 'official_guidance'), rule.rule_id
-        assert primary.document_no or primary.url, rule.rule_id
+        assert primary.url, rule.rule_id
         assert primary.publish_date and primary.review_date, rule.rule_id
-        if primary.url:
-            assert any(host in primary.url for host in (
-                'chinatax.gov.cn', 'mof.gov.cn', 'npc.gov.cn', 'gov.cn')), rule.rule_id
+        assert any(host in primary.url for host in (
+            'chinatax.gov.cn', 'mof.gov.cn', 'npc.gov.cn', 'gov.cn')), rule.rule_id
+
     doc_text = Path('docs/知识规则库.md').read_text(encoding='utf-8')
-    assert '172 条规则' in doc_text
+    assert '181 个规则版本' in doc_text
+    assert '172 个 rule_id' in doc_text
     assert '32 个显式缺口' in doc_text
+    assert 'TAX-VAT-003' in doc_text and '已退役' in doc_text
 
 def test_pending_rules_are_visible_in_coverage(seeded):
     coverage = knowledge_service.coverage(seeded)

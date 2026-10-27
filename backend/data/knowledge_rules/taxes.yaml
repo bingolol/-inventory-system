@@ -531,7 +531,7 @@ rules:
   - source_type: regulation
     title: 财政部 税务总局 海关总署公告2019年第39号
     document_no: 2019年第39号
-    url: ''
+    url: https://12366.chinatax.gov.cn/bzds/010/010-5-4.html
     publish_date: '2019-03-20'
     review_date: '2026-10-27'
     excerpt: 2019年第39号；财税〔2016〕36号
@@ -793,7 +793,7 @@ rules:
   - source_type: regulation
     title: 财税〔2018〕33号
     document_no: 财税〔2018〕33号
-    url: ''
+    url: https://www.chinatax.gov.cn/chinatax/n359/c12225628/content.html
     publish_date: '2018-04-04'
     review_date: '2026-10-27'
     excerpt: 年应征增值税销售额≤500万元
@@ -941,7 +941,7 @@ rules:
   - source_type: regulation
     title: 《征收教育费附加的暂行规定》
     document_no: 国发〔1986〕50号
-    url: ''
+    url: https://www.gov.cn/gongbao/content/2011/content_1860811.htm
     publish_date: '1986-04-28'
     review_date: '2026-10-27'
     excerpt: 第三条
@@ -970,10 +970,10 @@ rules:
   - source_type: regulation
     title: 财税〔2010〕103号
     document_no: 财税〔2010〕103号
-    url: ''
+    url: https://www.chinatax.gov.cn/chinatax/n810214/c102374/c102383/c5190456/content.html
     publish_date: '2010-12-29'
     review_date: '2026-10-27'
-    excerpt: 地方教育附加2%
+    excerpt: 官方政府性基金清单；地方教育附加2%（文号按原规则保留）
     is_primary: true
   - source_type: regulation
     title: 财税〔2011〕13号
@@ -1324,7 +1324,7 @@ rules:
   - source_type: regulation
     title: 国家税务总局公告2023年第6号
     document_no: 国家税务总局公告2023年第6号
-    url: ''
+    url: https://fgk.chinatax.gov.cn/zcfgk/c100012/c5196791/content.html
     publish_date: '2023-03-26'
     review_date: '2026-10-27'
     excerpt: 预缴按截至本期预缴申报所属期末判断；A200000第30/32行
@@ -1363,7 +1363,7 @@ rules:
   - source_type: regulation
     title: 国家税务总局公告2023年第6号
     document_no: 国家税务总局公告2023年第6号
-    url: ''
+    url: https://fgk.chinatax.gov.cn/zcfgk/c100012/c5196791/content.html
     publish_date: '2023-03-26'
     review_date: '2026-10-27'
     excerpt: 小型微利企业查账/核定征收均可享受
