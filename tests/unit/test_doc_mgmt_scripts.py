@@ -6,6 +6,8 @@
 2. 搬迁时相对链接深度重算（源移动、目标移动、两者都移动）。
 3. 守卫：脏工作区、目标已存在。
 4. 历史区正文是叙述的一部分，只改链接不替换正文里的纯文本路径。
+
+依赖 git 可执行文件（夹具是真仓库），不依赖数据库或后台服务。
 """
 from __future__ import annotations
 
@@ -87,10 +89,11 @@ def repo(tmp_path: Path) -> Path:
     git(tmp_path, "add", "-A")
     git(tmp_path, "commit", "-q", "-m", "init")
     yield tmp_path
-    # Windows 上 git 对象文件是只读的，不解除属性测试框架删不掉临时目录
+    # Windows 上 git 对象文件是只读的，不解除属性测试框架删不掉临时目录；
+    # 目录必须保留执行位，否则连进都进不去，反而清理失败。
     for path in [*tmp_path.rglob("*"), tmp_path]:
         try:
-            path.chmod(0o666)
+            path.chmod(0o777 if path.is_dir() else 0o666)
         except OSError:
             pass
 
@@ -208,6 +211,28 @@ def test_history_body_keeps_original_wording(repo: Path) -> None:
     text = read(repo, "docs/历史/记录.md")
     assert "当时的路径是 docs/a.md" in text
     assert "[原始文档](../x/a.md)" in text
+
+
+def test_moving_into_history_protects_body(repo: Path) -> None:
+    """搬进历史区的文档，正文里的旧路径也算档案，不该被替换。
+
+    保护判定必须同时看目标位置：源在 `docs/` 下、目标落在历史区的文件，
+    如果只看源路径就漏掉了。
+    """
+    write(repo, "docs/开发规范.md", "# 开发规范\n")
+    write(repo, "docs/沿革.md", "# 沿革\n\n最早叫 docs/开发规范.md，后来改名。\n")
+    git(repo, "add", "-A")
+    git(repo, "commit", "-q", "-m", "history")
+
+    moves = moves_file(repo, {
+        "docs/沿革.md": "docs/历史/沿革.md",
+        "docs/开发规范.md": "docs/规范/开发规范.md",
+    })
+    proc = run([str(REORG_DOCS), "--moves", str(moves), "--apply"], repo)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+
+    text = read(repo, "docs/历史/沿革.md")
+    assert "最早叫 docs/开发规范.md" in text, text
 
 
 def test_reorg_refuses_dirty_worktree(repo: Path) -> None:

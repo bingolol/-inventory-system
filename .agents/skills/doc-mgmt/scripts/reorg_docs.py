@@ -5,8 +5,8 @@ moves.json::
 
     {
       "moves": {
-        "docs/开发规范.md": "docs/规范/开发规范.md",
-        "docs/操作模板": "docs/操作/模板"
+        "docs/guide.md": "docs/ref/guide.md",
+        "docs/templates": "docs/op/templates"
       }
     }
 
@@ -45,6 +45,7 @@ TEXT_SUFFIXES = (
 )
 MAX_TEXT_BYTES = 2 * 1024 * 1024
 # 历史区的旧路径常是叙述本身的一部分，只重算链接，不替换正文文字。
+# 用 --history-prefix 覆盖；前后两处判断都算（搬进去的和本来就在里面的）。
 HISTORY_PREFIX = "docs/历史/"
 
 SCHEME_RE = re.compile(r"^[a-zA-Z][a-zA-Z0-9+.-]*:")
@@ -108,7 +109,7 @@ def load_moves(path: str) -> dict[str, str]:
         raise SystemExit(f"读不到 moves 文件：{path}（{exc.strerror}）")
     except json.JSONDecodeError as exc:
         raise SystemExit(
-            f"moves 文件不是合法 JSON: {path} 第 {exc.lineno} 行 {exc.msg}")
+            f"moves 文件不是合法 JSON：{path} 第 {exc.lineno} 行 {exc.msg}")
     raw = data.get("moves", data)
     if not isinstance(raw, dict):
         raise SystemExit("moves.json 必须是对象或包含 moves 对象")
@@ -320,6 +321,11 @@ def main() -> int:
     mode.add_argument("--apply", action="store_true", help="perform the move")
     parser.add_argument("--allow-dirty", action="store_true",
                         help="apply even when affected paths have local changes")
+    parser.add_argument("--history-prefix", default=HISTORY_PREFIX,
+                        metavar="PREFIX",
+                        help="paths under PREFIX keep their body verbatim; "
+                             f"only their links are rewritten "
+                             f"(default: {HISTORY_PREFIX})")
     args = parser.parse_args()
 
     root = os.path.abspath(args.root)
@@ -375,12 +381,16 @@ def main() -> int:
             raise SystemExit(f"git mv 失败：{old} -> {new}\n{proc.stderr}")
 
     rewritten = 0
+    history = args.history_prefix.strip("/") + "/"
     for old_rel, original in contents.items():
         new_rel = mapping.get(old_rel, old_rel)
         text = original
         if old_rel.endswith(".md"):
             text = rewrite_markdown(text, old_rel, new_rel, changed, dir_keys)
-        if not old_rel.startswith(HISTORY_PREFIX):
+        # 搬进历史区的文件，正文也算档案：源位置和目标位置任一个在历史区都保护。
+        in_history = (old_rel.startswith(history)
+                      or new_rel.startswith(history))
+        if not in_history:
             text = replace_plain(text, moves)
         if text != original or new_rel != old_rel:
             write_text(root, new_rel, text)

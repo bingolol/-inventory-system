@@ -194,7 +194,7 @@ new_link = relpath(mapped_target, dirname(new_source))
 - **整目录搬**：`docs/操作/模板/` 含 `_client.py`、`verify_all_templates.py`、20 个模板脚本；只搬 `.md` 会留下断脚本。
 - **非文档资产**：被 `tests/integration/test_report_template.py` 直接引用的 xls 留在根目录；先 `git grep` 确认引用再决定。
 - **gitignore 的证据**：`*.log` 等被忽略的文件会让新克隆的链接检查报错。不要为了 0 错删链接；判断是补入库（脱敏后）还是改成纯文本。
-- **历史区**：只修链接，不重写正文；历史文档的“旧路径”如果是叙述的一部分，保留原文并加当前路径指针。
+- **历史区**：只修链接，不重写正文；历史文档的“旧路径”如果是叙述的一部分，保留原文并加当前路径指针。（`reorg_docs.py` 默认按 `docs/历史/` 判断，目录名不同时用 `--history-prefix` 指定；搬进历史区的文件同样受保护）
 - **空目录**：搬完删除；Git 不跟踪空目录，但本地残留会干扰下一次盘点。
 
 ## 六、验收清单

@@ -5,8 +5,14 @@ Usage:
     python check_links.py [--root PATH] [--no-git] [--all] [--scope PREFIX ...]
 
 Scans root-level Markdown, everything under ``docs/``, and the skills under
-``.agents/skills/`` (use ``--all`` for every tracked Markdown file). Files
+``.agents/skills/`` (use ``--all`` to drop the scope restriction). Files
 tracked by git are used when available; ``--no-git`` walks the tree instead.
+
+``--all`` means "every Markdown file this filesystem knows about", so the two
+modes differ by construction: with git it is every *tracked* file, with
+``--no-git`` every file on disk, which includes untracked scratch folders.
+Use git mode unless the directory is not a repository.
+
 External URLs are ignored. Reports missing files and missing ``#anchors``.
 
 A leading ``/`` is resolved against the repository root, which is what a local
@@ -56,13 +62,23 @@ def slug(text: str) -> str:
 def heading_text(raw: str) -> str:
     """Strip inline markup, keeping the text that GitHub keeps in the anchor.
 
-    Inline code contributes its *content*, not nothing: ``## 用 `--all` 参数``
-    anchors to ``#用---all-参数``, so only the backticks are removed.
+    Inline code contributes its *content* verbatim: ``## 用 `--all` 参数``
+    anchors to ``#用---all-参数``. Its content is parked behind placeholders
+    first, otherwise ``[a](b)`` or ``*x*`` inside code would be stripped as if
+    it were Markdown.
     """
-    raw = INLINE_CODE_RE.sub(lambda m: m.group(0).replace("`", ""), raw)
+    parked: list[str] = []
+
+    def park(match: re.Match) -> str:
+        parked.append(match.group(0).replace("`", ""))
+        return f"\x00{len(parked) - 1}\x00"
+
+    raw = INLINE_CODE_RE.sub(park, raw)
     raw = re.sub(r"!?\[([^\]]*)\]\([^)]*\)", r"\1", raw)
     raw = re.sub(r"(\*\*|__)(.*?)\1", r"\2", raw)
     raw = raw.replace("*", "")
+    for index, code in enumerate(parked):
+        raw = raw.replace(f"\x00{index}\x00", code)
     return raw.strip()
 
 
@@ -119,13 +135,7 @@ def in_scope(rel: str, all_files: bool, scopes: tuple[str, ...]) -> bool:
     """
     if all_files or "/" not in rel:
         return True
-    for scope in scopes:
-        prefix = scope.strip("/")
-        if prefix in ("", "."):
-            return True
-        if rel.startswith(prefix + "/"):
-            return True
-    return False
+    return any(rel.startswith(scope.strip("/") + "/") for scope in scopes)
 
 
 def walk_markdown_files(
@@ -139,7 +149,7 @@ def walk_markdown_files(
         dirs[:] = sorted(
             d for d in dirs
             if d not in SKIP_DIRS
-            and (not d.startswith(".") or d in hidden_scopes)
+            and (all_files or not d.startswith(".") or d in hidden_scopes)
         )
         for name in names:
             if name.endswith(".md"):
@@ -222,7 +232,8 @@ def main() -> int:
     parser.add_argument("--all", action="store_true",
                         help="check every tracked Markdown file, ignoring scopes")
     parser.add_argument("--scope", action="append", metavar="PREFIX",
-                        help="only check Markdown under PREFIX (repeatable); "
+                        help="check Markdown under PREFIX (repeatable); "
+                             "root-level files are always checked. "
                              "default: " + ", ".join(DEFAULT_SCOPES))
     args = parser.parse_args()
 
