@@ -164,13 +164,15 @@ class AccountingEngine:
         amount_with_tax: Decimal,
         tax_rate: Decimal
     ) -> InvoiceAmounts:
-        """根据含税金额和税率，自动计算不含税金额和税额
+        """价税分离占位实现：税额是外部输入，本方法不推导（BR-27）
 
-        公式：
-        - 不含税金额 = 含税金额 / (1 + 税率)
-        - 税额 = 含税金额 - 不含税金额
+        实际行为：不含税金额 = 含税金额，税额 = 0，不做任何按税率反算。
+        发票录入路径（`routers/invoices.py` 的 `/quick` 与 `/upload`）要求调用方
+        传票面 `tax_amount`，按 `不含税 = 含税 − 税额` 计算，不经本方法。
+        目前无生产调用方，仅 `tests/unit/test_accounting_engine.py` 覆盖此透传行为。
 
-        依据：《小企业会计准则》§二/2.1 发票金额计算
+        不要在这里按税率反算税额——那会违反 BR-27。
+        三件套是否平衡用 `validate_invoice_amounts()`（生产在用）。
         """
         amount_with_tax = _d(amount_with_tax)
         tax_rate = _d(tax_rate)

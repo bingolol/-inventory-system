@@ -233,7 +233,7 @@ def reverse_journal(
 
     engine = JournalEngine(db)
 
-    # BR-22: 默认用原凭证日期作为冲红日期，与 InventoryEngine.reverse 的 StockMove
+    # D-8 / BR-21: 默认用原凭证日期作为冲红日期，与 InventoryEngine.reverse 的 StockMove
     # 反向流水 move_date（也是从原单据取业务日期）保持一致。否则 BS 报表按 cutoff
     # 过滤时，StockMove 反向流水会进表但 AccountMove 反向凭证不会进表，
     # 造成"库存值包含冲回、利润不含冲回"的资产与权益错配（典型 diff=40000 不平）。

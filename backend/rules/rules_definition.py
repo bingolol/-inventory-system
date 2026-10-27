@@ -373,7 +373,7 @@ Rule(
 Rule(
     id="AS-15",
     name="冲红凭证日期与原凭证一致",
-    source="设计决策 D-8;BR-22",
+    source="设计决策 D-8;BR-21",
     trigger="反向凭证(reverse_journal, InventoryEngine.reverse, dispose)",
     expected_chain="L1(原 AccountMove.date_l1) → L2(反向凭证同日期写入)",
     invariants=[

@@ -77,7 +77,7 @@ class FixedAssetEngine(BaseAssetEngine):
         处置价格 < 账面净值 → 营业外支出（6701）
         处置价格 = 账面净值 → 无损益
 
-        BR-22: disposal_date 默认用今天，但允许调用方传入业务日期，
+        D-8 / BR-21: disposal_date 必填，不允许 date.today() 兜底（见下方校验），
         避免 BS 按 cutoff 过滤时资产处置凭证被排除（与 reverse_journal 同类问题）。
         """
         asset = self.db.query(models.FixedAsset).filter(
