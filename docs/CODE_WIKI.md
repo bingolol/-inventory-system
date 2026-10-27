@@ -62,21 +62,7 @@ doc-type: reference
 
 ## 2. 目录结构总览
 
-```
-inventory-system/
-├── backend/       # FastAPI：routers → commands → crud / engine，详见 §4
-├── frontend/      # Vue 3 + Element Plus，构建产物 dist/
-├── docs/          # 文档，目录见 INDEX.md
-├── tests/         # unit / integration / e2e / invariants
-├── alembic/       # 版本迁移
-├── mcp_server/    # MCP 服务端
-├── scripts/       # 诊断与验证脚本
-├── launcher.py    # 打包入口（pywebview 窗口）
-├── build.py       # 一键打包
-└── dev-backend.ps1 / Start-Services.bat
-```
-
-逐文件职责与新增文件落点见 [文件索引.md](./文件索引.md)。
+仓库顶层按 `backend/`（FastAPI：routers → commands → crud / engine）、`frontend/`（Vue 3 + Element Plus，构建产物 `frontend/dist`）、`tests/`、`mcp_server/`、`scripts/` 等职责分目录。完整目录树、逐文件职责与新增文件落点见 [文件索引.md](./文件索引.md)。
 
 ---
 
