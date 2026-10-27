@@ -4,10 +4,14 @@
 Usage:
     python check_links.py [--root PATH] [--no-git] [--all]
 
-Scans root-level Markdown plus everything under ``docs/`` (use ``--all`` for
-every tracked Markdown file). Files tracked by git are used when available;
-``--no-git`` walks the tree instead. External URLs are ignored.
-Reports missing files and missing ``#anchors``.
+Scans root-level Markdown, everything under ``docs/``, and the skills under
+``.agents/skills/`` (use ``--all`` for every tracked Markdown file). Files
+tracked by git are used when available; ``--no-git`` walks the tree instead.
+External URLs are ignored. Reports missing files and missing ``#anchors``.
+
+A leading ``/`` is resolved against the repository root, which is what a local
+preview does. Site-root links copied from GitHub (``/owner/repo/blob/...``) are
+therefore reported as missing under ``--all``; they are not broken on GitHub.
 
 Exit code: 0 = clean, 1 = broken links found.
 """
@@ -47,8 +51,12 @@ def slug(text: str) -> str:
 
 
 def heading_text(raw: str) -> str:
-    """Strip inline markup that does not contribute to the anchor."""
-    raw = INLINE_CODE_RE.sub("", raw)
+    """Strip inline markup, keeping the text that GitHub keeps in the anchor.
+
+    Inline code contributes its *content*, not nothing: ``## 用 `--all` 参数``
+    anchors to ``#用---all-参数``, so only the backticks are removed.
+    """
+    raw = INLINE_CODE_RE.sub(lambda m: m.group(0).replace("`", ""), raw)
     raw = re.sub(r"!?\[([^\]]*)\]\([^)]*\)", r"\1", raw)
     raw = re.sub(r"(\*\*|__)(.*?)\1", r"\2", raw)
     raw = raw.replace("*", "")
@@ -56,6 +64,7 @@ def heading_text(raw: str) -> str:
 
 
 def anchors_of(path: str) -> set[str]:
+    """Return every anchor GitHub would generate for the headings in a file."""
     anchors: dict[str, int] = {}
     in_fence = False
     with open(path, encoding="utf-8", errors="replace") as f:
@@ -80,6 +89,7 @@ def anchors_of(path: str) -> set[str]:
 
 
 def git_markdown_files(root: str, all_files: bool) -> list[str] | None:
+    """Tracked Markdown via ``git ls-files``; ``None`` when git is unusable."""
     try:
         proc = subprocess.run(
             ["git", "-C", root, "-c", "core.quotepath=false",
@@ -95,11 +105,17 @@ def git_markdown_files(root: str, all_files: bool) -> list[str] | None:
 
 
 def in_scope(rel: str, all_files: bool) -> bool:
-    """Default scope: root-level Markdown + everything under docs/."""
-    return all_files or "/" not in rel or rel.startswith("docs/")
+    """Default scope: root-level Markdown, docs/, and the skills that govern docs.
+
+    ``.agents/skills/`` is included on purpose: the doc-mgmt skill documents
+    itself, and an unchecked skill is exactly where broken links survive.
+    """
+    return (all_files or "/" not in rel or rel.startswith("docs/")
+            or rel.startswith(".agents/skills/"))
 
 
 def walk_markdown_files(root: str, all_files: bool) -> list[str]:
+    """Collect Markdown by walking the tree (fallback without git)."""
     found: list[str] = []
     for base, dirs, names in os.walk(root):
         dirs[:] = sorted(
@@ -114,6 +130,7 @@ def walk_markdown_files(root: str, all_files: bool) -> list[str]:
 
 
 def check(root: str, files: list[str]) -> list[str]:
+    """Return ``file:line: PROBLEM target`` strings for every broken reference."""
     errors: list[str] = []
     anchor_cache: dict[str, set[str]] = {}
 
@@ -174,8 +191,10 @@ def check(root: str, files: list[str]) -> list[str]:
 
 
 def main() -> int:
-    if hasattr(sys.stdout, "reconfigure"):
-        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+    """Parse arguments, run the check, print a summary; 1 when anything is broken."""
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(encoding="utf-8", errors="replace")
 
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--root", default=".", help="repository root (default: .)")
