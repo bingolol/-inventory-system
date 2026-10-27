@@ -1,0 +1,331 @@
+"""元测试护栏规则定义与扫描器（#47）。
+
+规则来源：#46 元测试围栏深化方案「规则目录」（G-01～G-25）。
+本票只落地 error 级且当前可清零的规则：
+    G-02 time.sleep            （tests）
+    G-03 assert True / 空测试  （tests）
+    G-04 try/except: pass      （tests）
+    G-05 skip 无 reason / xfail（tests Python 部分 + e2e JS 部分）
+    G-11 裸 except:            （backend 生产，排除 migrations/scripts）
+    G-12 eval/exec/os.system/shell=True（backend）
+    G-13 SQL f-string          （backend 生产，排除 migrations/scripts）
+    G-14 请求处理模块内 print  （routers/commands/crud/engine_*/services）
+    G-18 console.log/debugger  （frontend/src）
+    G-19 innerHTML/v-html      （frontend/src）
+    G-20 debug-*.spec.js       （frontend/tests/e2e，按路径）
+
+存量豁免见 allowlist.py（burn-down：票号+原因，清零后删除）。
+每条规则的坏/好合成样例集中在 test_guard.py 的 SAMPLES，并有测试强制每条
+规则必须登记样例。
+"""
+from __future__ import annotations
+
+import ast
+import re
+from dataclasses import dataclass
+from pathlib import Path
+
+# ---------- 数据结构 ----------
+
+
+@dataclass(frozen=True)
+class Violation:
+    rule: str  # 规则 ID，如 "G-02"
+    path: str  # 相对仓库根，POSIX 斜杠
+    line: int  # 1 起行号；路径级规则（G-20）为 0
+    message: str
+
+    def render(self) -> str:
+        return f"[{self.rule}] {self.path}:{self.line} {self.message}"
+
+
+# ---------- 通用工具 ----------
+
+
+def _attr_chain(node: ast.AST) -> str:
+    """把 a.b.c(...) 的调用目标还原成 "a.b.c"；裸名字还原成 "name"。"""
+    parts: list[str] = []
+    while isinstance(node, ast.Attribute):
+        parts.append(node.attr)
+        node = node.value
+    if isinstance(node, ast.Name):
+        parts.append(node.id)
+    return ".".join(reversed(parts))
+
+
+def _decorator_reason_kwarg(dec: ast.AST) -> bool:
+    return isinstance(dec, ast.Call) and any(kw.arg == "reason" for kw in dec.keywords)
+
+
+# ---------- Python 检测器（签名：rel_path, tree -> Iterable[Violation]） ----------
+
+
+def _detect_g02(rel: str, tree: ast.Module):
+    imported_sleep = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom) and node.module == "time":
+            imported_sleep.update(alias.asname or alias.name for alias in node.names if alias.name == "sleep")
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call):
+            chain = _attr_chain(node.func)
+            if chain == "time.sleep" or (chain == "sleep" and "sleep" in imported_sleep):
+                yield Violation("G-02", rel, node.lineno, "tests 内禁止 time.sleep，改用 fixture/mock 控制时间")
+
+
+def _detect_g03(rel: str, tree: ast.Module):
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Assert) and isinstance(node.test, ast.Constant) and node.test.value is True:
+            yield Violation("G-03", rel, node.lineno, "禁止 assert True，断言必须有实际内容")
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name.startswith("test"):
+            body = list(node.body)
+            # 文档字符串不算实质内容
+            if body and isinstance(body[0], ast.Expr) and isinstance(body[0].value, ast.Constant):
+                body = body[1:]
+            if not body or all(
+                isinstance(stmt, ast.Pass)
+                or (isinstance(stmt, ast.Expr) and isinstance(stmt.value, ast.Constant))
+                for stmt in body
+            ):
+                yield Violation("G-03", rel, node.lineno, f"空测试：{node.name}（只有 pass/常量/文档字符串，没有行为）")
+
+
+def _detect_g04(rel: str, tree: ast.Module):
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Try):
+            for handler in node.handlers:
+                if len(handler.body) == 1 and isinstance(handler.body[0], ast.Pass):
+                    yield Violation("G-04", rel, handler.lineno, "禁止 try/except: pass，至少记录或断言异常")
+
+
+def _detect_g05_python(rel: str, tree: ast.Module):
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            for dec in node.decorator_list:
+                target = dec.func if isinstance(dec, ast.Call) else dec
+                chain = _attr_chain(target)
+                if chain in {"pytest.mark.skip", "pytest.mark.xfail", "pytest.mark.skipif"} and not _decorator_reason_kwarg(dec):
+                    yield Violation("G-05", rel, dec.lineno, f"{chain} 缺 reason，写明跳过原因")
+        if isinstance(node, ast.Call):
+            chain = _attr_chain(node.func)
+            if chain == "pytest.skip" and not node.args:
+                yield Violation("G-05", rel, node.lineno, "pytest.skip() 缺 reason，写明跳过原因")
+
+
+def _detect_g11(rel: str, tree: ast.Module):
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ExceptHandler) and node.type is None:
+            yield Violation("G-11", rel, node.lineno, "禁止裸 except:，指明异常类型（如 except Exception）")
+
+
+def _detect_g12(rel: str, tree: ast.Module):
+    imported_os_system = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom) and node.module == "os":
+            imported_os_system.update(alias.asname or alias.name for alias in node.names if alias.name == "system")
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call):
+            chain = _attr_chain(node.func)
+            if chain in {"eval", "exec", "os.system"} or (chain == "system" and "system" in imported_os_system):
+                yield Violation("G-12", rel, node.lineno, f"禁止 {chain}（动态执行/系统命令）")
+            for kw in node.keywords:
+                if kw.arg == "shell" and isinstance(kw.value, ast.Constant) and kw.value.value is True:
+                    yield Violation("G-12", rel, node.lineno, "禁止 shell=True，改用列表参数")
+
+
+def _detect_g13(rel: str, tree: ast.Module):
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call):
+            tail = _attr_chain(node.func).split(".")[-1]
+            if tail in {"text", "execute"}:
+                args = list(node.args) + [kw.value for kw in node.keywords]
+                if any(isinstance(arg, ast.JoinedStr) for arg in args):
+                    yield Violation("G-13", rel, node.lineno, f"SQL 禁止 f-string 拼接（{tail}(f\"...\")），改用绑定参数")
+
+
+def _detect_g14(rel: str, tree: ast.Module):
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "print":
+            yield Violation("G-14", rel, node.lineno, "请求处理模块禁止 print，改用 logging")
+
+
+# ---------- JS/前端检测器（签名：rel_path, source -> Iterable[Violation]） ----------
+
+_G05_JS = re.compile(r"\b(test|it|describe)\.(?:skip|fixme)\(\s*\)")
+_G18 = (re.compile(r"\bconsole\.log\s*\("), re.compile(r"\bdebugger\b"))
+_G19 = (re.compile(r"\binnerHTML\s*="), re.compile(r"\bv-html\b"))
+
+
+def _detect_g05_js(rel: str, source: str):
+    for match in _G05_JS.finditer(source):
+        line = source.count("\n", 0, match.start()) + 1
+        yield Violation("G-05", rel, line, "e2e 静默跳过：test.skip()/fixme() 无参调用缺 reason")
+
+
+def _detect_g18(rel: str, source: str):
+    for pattern in _G18:
+        for match in pattern.finditer(source):
+            line = source.count("\n", 0, match.start()) + 1
+            yield Violation("G-18", rel, line, f"frontend/src 禁止调试残留（{pattern.pattern}）")
+
+
+def _detect_g19(rel: str, source: str):
+    for pattern in _G19:
+        for match in pattern.finditer(source):
+            line = source.count("\n", 0, match.start()) + 1
+            yield Violation("G-19", rel, line, f"frontend/src 禁止 HTML 注入入口（{pattern.pattern}），防 XSS")
+
+
+def _detect_g20(rel: str, source: str):
+    name = Path(rel).name
+    if name.startswith("debug-") and name.endswith(".spec.js"):
+        yield Violation("G-20", rel, 0, "禁止 debug-*.spec.js 调试 spec 入库")
+
+
+PYTHON_DETECTORS = {
+    "G-02": _detect_g02,
+    "G-03": _detect_g03,
+    "G-04": _detect_g04,
+    "G-05": _detect_g05_python,
+    "G-11": _detect_g11,
+    "G-12": _detect_g12,
+    "G-13": _detect_g13,
+    "G-14": _detect_g14,
+}
+
+JS_DETECTORS = {
+    "G-05": _detect_g05_js,
+    "G-18": _detect_g18,
+    "G-19": _detect_g19,
+    "G-20": _detect_g20,
+}
+
+# ---------- 规则元数据 ----------
+
+
+@dataclass(frozen=True)
+class RuleMeta:
+    rule_id: str
+    description: str
+    severity: str  # error=阻塞；cleanup=清理期临时允许（见 allowlist）；review=人工
+
+
+RULE_META = {
+    meta.rule_id: meta
+    for meta in (
+        RuleMeta("G-02", "tests 内 time.sleep", "error"),
+        RuleMeta("G-03", "assert True / 空测试", "error"),
+        RuleMeta("G-04", "try/except: pass", "error"),
+        RuleMeta("G-05", "skip 无 reason / xfail（pytest + e2e）", "error"),
+        RuleMeta("G-11", "backend 裸 except:", "error"),
+        RuleMeta("G-12", "eval/exec/os.system/shell=True", "error"),
+        RuleMeta("G-13", "SQL f-string 拼接", "error"),
+        RuleMeta("G-14", "请求处理模块内 print", "error"),
+        RuleMeta("G-18", "frontend/src console.log/debugger", "error"),
+        RuleMeta("G-19", "frontend/src innerHTML/v-html", "error"),
+        RuleMeta("G-20", "frontend/tests/e2e debug-*.spec.js", "error"),
+    )
+}
+
+ALL_RULE_IDS = frozenset(RULE_META)
+
+# ---------- 扫描范围 ----------
+
+
+@dataclass(frozen=True)
+class FileScope:
+    """(根目录, glob 模式) 列表 + 排除前缀（相对仓库根，POSIX 斜杠）。"""
+
+    includes: tuple[tuple[str, str], ...]
+    excludes: tuple[str, ...] = ()
+
+
+SCOPES = {
+    "python_tests": FileScope(includes=(("tests", "**/*.py"),)),
+    "python_backend": FileScope(
+        includes=(("backend", "**/*.py"),),
+        excludes=("backend/migrations/", "backend/scripts/", "backend/ARCHIVE/"),
+    ),
+    "python_handlers": FileScope(
+        includes=(
+            ("backend/routers", "**/*.py"),
+            ("backend/commands", "**/*.py"),
+            ("backend/crud", "**/*.py"),
+            ("backend/services", "**/*.py"),
+            ("backend", "engine_*.py"),
+        ),
+        excludes=("backend/scripts/",),
+    ),
+    "js_e2e": FileScope(includes=(("frontend/tests/e2e", "**/*.spec.js"),)),
+    "js_src": FileScope(
+        includes=(
+            ("frontend/src", "**/*.js"),
+            ("frontend/src", "**/*.ts"),
+            ("frontend/src", "**/*.jsx"),
+            ("frontend/src", "**/*.tsx"),
+            ("frontend/src", "**/*.vue"),
+        ),
+    ),
+}
+
+# 每个范围跑哪些规则（Python 范围用 PYTHON_DETECTORS，JS 范围用 JS_DETECTORS）
+SCOPED_RULES = {
+    "python_tests": ("G-02", "G-03", "G-04", "G-05"),
+    "python_backend": ("G-11", "G-12", "G-13"),
+    "python_handlers": ("G-14",),
+    "js_e2e": ("G-05", "G-20"),
+    "js_src": ("G-18", "G-19"),
+}
+
+_SKIP_DIRS = {"__pycache__", "node_modules", ".git", "dist"}
+
+
+def iter_scope_files(repo_root: Path, scope: FileScope):
+    """按范围枚举 (相对路径, 文本内容)；相对路径用 POSIX 斜杠。"""
+    seen: set[str] = set()
+    for root_rel, pattern in scope.includes:
+        root = repo_root / root_rel
+        if not root.is_dir():
+            continue
+        for path in sorted(root.glob(pattern)):
+            if not path.is_file():
+                continue
+            rel = path.relative_to(repo_root).as_posix()
+            if rel in seen or any(rel.startswith(prefix) for prefix in scope.excludes):
+                continue
+            seen.add(rel)
+            try:
+                yield rel, path.read_text(encoding="utf-8")
+            except UnicodeDecodeError:
+                continue
+
+
+# ---------- 扫描入口 ----------
+
+
+def scan_python_source(rel: str, source: str, rule_ids) -> list[Violation]:
+    tree = ast.parse(source)
+    problems: list[Violation] = []
+    for rule_id in rule_ids:
+        problems.extend(PYTHON_DETECTORS[rule_id](rel, tree))
+    return problems
+
+
+def scan_javascript_source(rel: str, source: str, rule_ids) -> list[Violation]:
+    problems: list[Violation] = []
+    for rule_id in rule_ids:
+        problems.extend(JS_DETECTORS[rule_id](rel, source))
+    return problems
+
+
+def scan_repo(repo_root: Path) -> list[Violation]:
+    """对真实目录跑全部已落地规则；返回未过滤的违规列表。"""
+    problems: list[Violation] = []
+    for scope_name, rule_ids in SCOPED_RULES.items():
+        scope = SCOPES[scope_name]
+        is_python = scope_name.startswith("python_")
+        for rel, source in iter_scope_files(repo_root, scope):
+            if is_python:
+                problems.extend(scan_python_source(rel, source, rule_ids))
+            else:
+                problems.extend(scan_javascript_source(rel, source, rule_ids))
+    return problems

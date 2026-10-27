@@ -9,6 +9,7 @@ import os
 import sys
 import uuid
 import atexit
+import contextlib
 import tempfile
 
 # ═══ 确保 backend 在 sys.path 中 ═══
@@ -35,10 +36,8 @@ init_db()
 
 # 测试结束后清理临时库文件
 def _cleanup_temp_db():
-    try:
+    with contextlib.suppress(OSError):
         os.unlink(_TEMP_DB_PATH)
-    except OSError:
-        pass
 
 atexit.register(_cleanup_temp_db)
 

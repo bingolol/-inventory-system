@@ -1,5 +1,7 @@
 """双保险安全方案 - 中间件集成测试"""
 
+import contextlib
+
 import pytest
 from test_support.http_client import IsolatedTestClient as TestClient
 from database import set_maintenance_mode
@@ -105,10 +107,8 @@ class TestBootstrap:
                       "account_move_lines", "account_moves",
                       "ledger_account_balances", "ledger_accounts", "ledgers",
                       "products", "suppliers", "customers", "taxpayer_type_histories"]:
-            try:
+            with contextlib.suppress(Exception):
                 raw.execute(f"DELETE FROM {tname}")
-            except Exception:
-                pass
         raw.execute("PRAGMA foreign_keys=ON")
         raw.commit()
         raw.close()

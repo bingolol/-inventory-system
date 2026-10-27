@@ -3,6 +3,7 @@ import pytest
 import os
 import uuid
 import tempfile
+import contextlib
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
@@ -21,10 +22,8 @@ def db():
     yield session
     session.close()
     engine.dispose()
-    try:
+    with contextlib.suppress(OSError):
         os.unlink(db_path)
-    except OSError:
-        pass
 
 
 @pytest.fixture(scope="function")

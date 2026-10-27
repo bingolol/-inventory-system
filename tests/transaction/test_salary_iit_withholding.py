@@ -188,6 +188,7 @@ def db():
     import os
     import uuid
     import tempfile
+    import contextlib
     from sqlalchemy import create_engine
     from sqlalchemy.orm import sessionmaker
     from database import Base
@@ -202,10 +203,8 @@ def db():
     yield session
     session.close()
     engine.dispose()
-    try:
+    with contextlib.suppress(OSError):
         os.unlink(db_path)
-    except OSError:
-        pass
 
 
 @pytest.fixture(scope="module")

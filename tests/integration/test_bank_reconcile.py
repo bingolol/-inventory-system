@@ -1,5 +1,6 @@
 """银行对账 TDD 完整套件"""
 import sys, os, uuid
+import contextlib
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "..", "backend"))
 from datetime import datetime, date, timedelta
 from decimal import Decimal
@@ -140,8 +141,8 @@ class TestBankAPI:
         self.TS = TS
 
     def teardown_method(self):
-        try: import os; os.unlink(self._tmp.name)
-        except: pass
+        with contextlib.suppress(OSError):
+            os.unlink(self._tmp.name)
 
     def test_statement_import(self):
         s = self.TS()
