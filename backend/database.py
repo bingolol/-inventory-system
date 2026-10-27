@@ -137,6 +137,7 @@ def init_db():
     import models
     import models_finance
     import models_bank
+    import models_knowledge
     from migrations import auto_migrate, immutable_triggers, pending_confirms
 
     set_maintenance_mode(True)

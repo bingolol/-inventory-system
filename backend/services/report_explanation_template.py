@@ -9,6 +9,7 @@ from services.report_contract import (
     list_source_links, load_warning, resolve_report_target, warning_task_key,
 )
 from services.report_trace import build_number_trace
+from services.knowledge_rules import describe_rule_refs
 from services.report_versions import load_version
 from utils import Q2, _d
 
@@ -130,7 +131,12 @@ def build_preview(db: Session, account_id: int, data) -> dict:
     source_summary = _source_summary(trace)
     note = data.extra_note.strip() or '待核实'
     period = f'{warning.period_start} 至 {warning.period_end}'
-    rules = '、'.join(rule_ids) if rule_ids else '规则待补充'
+    rule_refs = describe_rule_refs(db, rule_ids)
+    resolved = [ref for ref in rule_refs if ref['status'] == 'active']
+    parts = [f"{ref['id']} {ref['title']}" for ref in resolved]
+    if any(ref['status'] != 'active' for ref in rule_refs):
+        parts.append('规则待补充')
+    rules = '、'.join(parts) if parts else '规则待补充'
     title = f'{statement_label}第{line_no}行{field_label}（{column_label}）差异说明'
 
     body_plain = '\n'.join([

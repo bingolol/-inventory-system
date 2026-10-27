@@ -9,6 +9,8 @@ import models
 import models_finance
 from errors import BusinessError, ErrorCode
 from finance_integration import EXPENSE_ACCOUNT_CODE_MAP  # noqa: F401 保证图表初始化同一入口
+from knowledge.catalog import RULE_CATALOG
+from knowledge.seed import seed_rules
 from models_finance import AccountMove, AccountMoveLine, Ledger, LedgerAccount
 from models_reporting import ReportVersion, ReportWarning
 from models_todos import TodoDecision
@@ -430,7 +432,39 @@ class TestExplanationTemplate:
         ), 'test')
         preview = build_preview(db, 1, ReportExplanationDraftRequest(warning_id=warning_id))
         assert preview['rule_ids'] == ['RULE-IS-001']
-        assert 'RULE-IS-001' in preview['body_plain']
+        assert '规则待补充' in preview['body_plain']
+        assert 'RULE-IS-001' not in preview['body_plain']
+
+    def test_preview_reads_rule_library_title_by_rule_id(self, db, ledger):
+        seed_rules(db, RULE_CATALOG)
+        _seed_report(db)
+        warning_id = self._warning(db)
+        warning = db.query(ReportWarning).filter_by(id=warning_id).one()
+        report_contract.decide_warning(db, 1, ReportWarningDecisionInput(
+            warning_id=warning_id, expected_revision=0,
+            expected_fingerprint=warning.fingerprint,
+            decision='verify', reason='核对累计口径', rule_ids=['KR-IS-01'],
+        ), 'test')
+        preview = build_preview(db, 1, ReportExplanationDraftRequest(warning_id=warning_id))
+        assert preview['rule_ids'] == ['KR-IS-01']
+        assert 'KR-IS-01' in preview['body_plain']
+        assert '营业收入' in preview['body_plain']
+        assert '规则待补充' not in preview['body_plain']
+
+    def test_preview_keeps_pending_when_some_rules_missing(self, db, ledger):
+        seed_rules(db, RULE_CATALOG)
+        _seed_report(db)
+        warning_id = self._warning(db)
+        warning = db.query(ReportWarning).filter_by(id=warning_id).one()
+        report_contract.decide_warning(db, 1, ReportWarningDecisionInput(
+            warning_id=warning_id, expected_revision=0,
+            expected_fingerprint=warning.fingerprint,
+            decision='verify', reason='核对累计口径',
+            rule_ids=['KR-IS-01', 'RULE-IS-001'],
+        ), 'test')
+        preview = build_preview(db, 1, ReportExplanationDraftRequest(warning_id=warning_id))
+        assert 'KR-IS-01' in preview['body_plain']
+        assert '规则待补充' in preview['body_plain']
 
     def test_preview_is_read_only(self, db, ledger):
         report = _seed_report(db)

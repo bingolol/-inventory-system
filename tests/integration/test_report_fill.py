@@ -119,7 +119,8 @@ class TestNineWarningsWorkbench:
         assert '34011.03' in draft_body['body_plain']
         assert '9252.61' in draft_body['body_plain']
         assert '不在系统中修改本期发生额' in draft_body['body_plain']
-        assert 'RULE-IS-001' in draft_body['body_plain']
+        assert '规则待补充' in draft_body['body_plain']
+        assert 'RULE-IS-001' not in draft_body['body_plain']
 
         draft = client.post('/api/report-explanations', json={
             'target_key': draft_body['target_key'], 'title': draft_body['title'],
@@ -144,6 +145,8 @@ class TestNineWarningsWorkbench:
         assert trace_data['warnings'][0]['id'] == first['id']
         assert trace_data['warnings'][0]['decision_revision'] == 1
         assert trace_data['explanation_drafts'][0]['id'] == draft.json()['id']
+        assert trace_data['rules'][0]['id'] == 'RULE-PENDING'
+        assert trace_data['rules'][0]['title'] == '规则待补充'
 
         fill = _fill(client, compare_version_id=0)
         row = _fill_row(fill, 'IS-1', 'cumulative_amount')

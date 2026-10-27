@@ -31,6 +31,9 @@ ALLOWED_LOCAL_FIXTURES = {
     "test_reports_cf.py": {"cf_test_db": "CF 测试需要银行科目表与种子数据"},
     "test_reports_dual.py": {"both_db": "对照测试需要预置总账分录"},
     "test_reports_engine.py": {"is_test_db": "利润表引擎测试需要独立科目表与种子数据"},
+    "test_knowledge_rules_36.py": {
+        "knowledge_client": "只挂知识规则路由与 BusinessError 处理的最小 FastAPI 客户端",
+    },
     "test_snapshot_trace.py": {
         "fresh_db": "快照追溯需要函数级隔离数据库",
         "seeded_db": "快照追溯需要预置账本、科目与分录",

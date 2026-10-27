@@ -6,6 +6,7 @@ from sqlalchemy.pool import StaticPool
 from database import Base
 import models  # noqa: F401  注册 ORM 元数据
 import models_finance  # noqa: F401
+import models_knowledge  # noqa: F401
 
 
 @pytest.fixture

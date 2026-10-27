@@ -13,6 +13,7 @@ from services.report_contract import (
     anchor_key, format_amount, resolve_report_target, serialize_explanation,
     serialize_warnings,
 )
+from services.knowledge_rules import describe_rule_refs
 from utils import _d, Q2, end_of_day
 
 ASSET_LAST_LINE = 30
@@ -293,6 +294,21 @@ def _unknowns(report: dict, row: dict, difference, row_amount=None):
     return issues
 
 
+def rules_for_trace(db: Session, rule_ids) -> list[dict]:
+    """下钻用规则元数据；来源冲突降级为一行提示，不阻断金额下钻。"""
+    try:
+        return describe_rule_refs(db, rule_ids)
+    except BusinessError as exc:
+        if exc.code != ErrorCode.KNOWLEDGE_RULE_SOURCE_CONFLICT:
+            raise
+        return [{
+            'id': 'RULE-CONFLICT', 'title': '规则来源冲突',
+            'source': exc.data.get('details', ''), 'source_clause': '',
+            'effective_period': '', 'status': 'conflict',
+            'gap_reason': exc.message, 'conditions': {}, 'applies_to': {},
+        }]
+
+
 def build_number_trace(db: Session, account_id: int, *, statement: str, line: str,
                        column: str | None = None, version_id: int | None = None,
                        anchor: str | None = None) -> dict:
@@ -331,10 +347,7 @@ def build_number_trace(db: Session, account_id: int, *, statement: str, line: st
     drafts = _drafts_for(db, account_id, resolved_anchor, statement, line_code, version=version)
     baseline = _baseline_diff(db, account_id, period_end, statement, line_code, version=version)
     rule_ids = sorted({rule for draft in drafts for rule in (draft.get('rule_ids') or [])})
-    rules = ([{'id': rule_id, 'title': rule_id, 'source': 'rule_library',
-               'effective_period': ''} for rule_id in rule_ids]
-             if rule_ids else [{'id': 'RULE-PENDING', 'title': '规则待补充',
-                                'source': '', 'effective_period': ''}])
+    rules = rules_for_trace(db, rule_ids)
     unknowns = _unknowns(report, row, difference, row_amount)
     if row_amount is None:
         coverage = 'unknown'

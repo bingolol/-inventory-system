@@ -101,6 +101,9 @@ class ErrorCode(str, Enum):
     REPORT_BASELINE_NOT_FOUND = 'REPORT_BASELINE_NOT_FOUND'
     REPORT_EXPLANATION_NOT_FOUND = 'REPORT_EXPLANATION_NOT_FOUND'
     REPORT_TRACE_INVALID = 'REPORT_TRACE_INVALID'
+    KNOWLEDGE_RULE_NOT_FOUND = 'KNOWLEDGE_RULE_NOT_FOUND'
+    KNOWLEDGE_RULE_INVALID = 'KNOWLEDGE_RULE_INVALID'
+    KNOWLEDGE_RULE_SOURCE_CONFLICT = 'KNOWLEDGE_RULE_SOURCE_CONFLICT'
     CASH_FLOW_STATEMENT_INVALID = "CASH_FLOW_STATEMENT_INVALID"
 
     # 商品 (5xxx)
@@ -303,6 +306,18 @@ ERROR_REGISTRY: dict[ErrorCode, tuple[int, ActionType, str, str]] = {
     ErrorCode.REPORT_BASELINE_NOT_FOUND: (404, ActionType.USER_INPUT, '当前账本没有此基准决定', 'STOP_RETRYING. 核对账本和基准编号，禁止跨账本引用。'),
     ErrorCode.REPORT_EXPLANATION_NOT_FOUND: (404, ActionType.USER_INPUT, '当前账本没有此说明草稿', 'STOP_RETRYING. 核对账本和草稿编号，禁止跨账本引用。'),
     ErrorCode.REPORT_TRACE_INVALID: (422, ActionType.USER_INPUT, '数字下钻参数有误：{details}', 'STOP_RETRYING. 核对报表、行次和列，不猜行次或跨版本取值。'),
+    ErrorCode.KNOWLEDGE_RULE_NOT_FOUND: (
+        404, ActionType.USER_INPUT, '知识规则不存在: {rule_id}',
+        'STOP_RETRYING. 核对 rule_id；缺失规则应显示“规则待补充”，不得编造规则正文。'
+    ),
+    ErrorCode.KNOWLEDGE_RULE_INVALID: (
+        422, ActionType.USER_INPUT, '知识规则参数有误：{details}',
+        'STOP_RETRYING. 核对报表类型、行次、科目、税种和业务场景，不添加未定义过滤条件。'
+    ),
+    ErrorCode.KNOWLEDGE_RULE_SOURCE_CONFLICT: (
+        409, ActionType.USER_INPUT, '规则来源不一致：{details}。请先核对来源，不默认选择一个。',
+        'STOP_RETRYING. 展示来源差异并等待人工确认；不得自行选择其中一条规则。'
+    ),
     ErrorCode.INTAKE_CONFIRMATION_REQUIRED: (422, ActionType.USER_INPUT, '此资料已进入业务事实确认，请先预演并核对，再从业务确认入口执行入账', 'STOP_RETRYING. 使用本资料当前预演标识，不得绕过确认。'),
     ErrorCode.INTAKE_CLASSIFICATION_CONFLICT: (422, ActionType.USER_INPUT, '产品已有其他存货分类的采购记录，请先核对或重分类，不能混作材料与转售商品', 'STOP_RETRYING. 保留草稿，禁止冲减错误存货科目。'),
     ErrorCode.SOURCE_PAYABLE_NOT_FOUND: (422, ActionType.USER_INPUT, '找不到当前账本原业务的应付凭证，不能清偿应付款，请核对原业务编号', 'STOP_RETRYING. 核对原业务及凭证，不得创建无来源的应付冲抵。'),

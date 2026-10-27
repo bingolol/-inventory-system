@@ -23,7 +23,7 @@ from image_utils import UPLOAD_DIR, BUSINESS_TYPES, ALLOWED_TYPES, MAX_SIZE, gen
 from enums import ALL_ENUMS, ENUM_LABELS
 from errors import BusinessError, ErrorCode, ERROR_STATUS_MAP
 from accounting_engine import AccountingError
-from routers import products, suppliers, customers, purchases, sales, inventory, reports, export, logs, personal, invoices, tax, income_tax, expenses, opening_balances, financial_reports, cash_flows, backup, reconciliations, confirm, fixed_assets, bank_accounts, bank_transactions, payments, receipts, check, accounting_check, ai_capabilities, auth, bootstrap, finance, month_end, tax_check, bank_reconcile, personal_advances, accounting_guide, tax_declaration, intakes
+from routers import products, suppliers, customers, purchases, sales, inventory, reports, export, logs, personal, invoices, tax, income_tax, expenses, opening_balances, financial_reports, cash_flows, backup, reconciliations, confirm, fixed_assets, bank_accounts, bank_transactions, payments, receipts, check, accounting_check, ai_capabilities, auth, bootstrap, finance, month_end, tax_check, bank_reconcile, personal_advances, accounting_guide, tax_declaration, intakes, knowledge_rules
 
 # Windows 重定向 stdout/stderr 时 sys.stdout.encoding 为 GBK，
 # 导致 StreamHandler 输出中文乱码。强制 UTF-8 输出流。
@@ -374,6 +374,7 @@ from routers import report_contract
 app.include_router(business_todos.router, prefix='/api/business-todos', tags=['真实业务待办'])
 app.include_router(report_versions.router, prefix='/api/report-versions', tags=['报表版本'])
 app.include_router(report_contract.router, prefix='/api', tags=['报表解释与警告'])
+app.include_router(knowledge_rules.router, prefix='/api/knowledge-rules', tags=['知识规则库'])
 app.include_router(backup.router, prefix="/api/backup", tags=["热备份"])
 app.include_router(reconciliations.router, prefix="/api/reconciliations", tags=["对账管理"])
 app.include_router(confirm.router, prefix="/api/confirm", tags=["操作确认"])
