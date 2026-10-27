@@ -11,13 +11,19 @@ from decimal import Decimal
 
 import pytest
 
-from errors import BusinessError
+from errors import BusinessError, ErrorCode
 from policy.entity_profile import EntityProfile
 from policy.policy_engine import calculate_vat
 from policy.surcharge_facts import is_edu_surcharge_exempt
 from policy.vat_facts import (
+    PolicyExpiredError,
+    SMALL_SCALE_VAT_POLICY_2023_2025,
+    SMALL_SCALE_VAT_POLICY_2026_2027,
+    VAT_SMALL_SCALE_REDUCED_RATE_2023_2025,
+    VAT_SMALL_SCALE_REDUCED_RATE_2026_2027,
     describe_small_scale_vat_policy,
     is_small_scale_at_or_above_threshold,
+    load_vat_facts,
     resolve_small_scale_vat_policy,
 )
 
@@ -70,6 +76,23 @@ class TestThresholdBoundary:
         with pytest.raises(BusinessError) as failure:
             _calc("1000", date(2022, 12, 31))
         assert "2022 年及以前" in str(failure.value)
+        assert failure.value.code is ErrorCode.VAT_POLICY_PERIOD_UNSUPPORTED
+
+    def test_2028_policy_expired_is_structured(self):
+        with pytest.raises(PolicyExpiredError) as failure:
+            resolve_small_scale_vat_policy(date(2028, 1, 1))
+        assert isinstance(failure.value, BusinessError)
+        assert failure.value.code is ErrorCode.VAT_POLICY_EXPIRED
+
+    def test_policy_facts_are_periodized(self):
+        assert "含本数" in SMALL_SCALE_VAT_POLICY_2023_2025.note
+        assert "正好30万元全额计税" in SMALL_SCALE_VAT_POLICY_2026_2027.note
+        assert "2023年第19号" in VAT_SMALL_SCALE_REDUCED_RATE_2023_2025.legal_basis
+        assert "2026年第10号" in VAT_SMALL_SCALE_REDUCED_RATE_2026_2027.legal_basis
+        facts_2025 = load_vat_facts(date(2025, 6, 1))
+        facts_2026 = load_vat_facts(date(2026, 6, 1))
+        assert "2023年第19号" in facts_2025.legal_rates["0.01"].legal_basis
+        assert "2026年第10号" in facts_2026.legal_rates["0.01"].legal_basis
 
     def test_policy_description_contains_boundary_rule(self):
         assert "含本数" in describe_small_scale_vat_policy(date(2025, 6, 1))
@@ -142,6 +165,7 @@ class TestSpecialInvoiceChoice:
                 ordinary_revenue=Decimal("90000"),
             )
         assert "拆分合计" in str(failure.value)
+        assert failure.value.code is ErrorCode.VAT_SALES_SPLIT_MISMATCH
 
 
 class TestGeneralTaxpayerRegression:

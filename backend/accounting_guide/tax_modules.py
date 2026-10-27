@@ -6,7 +6,6 @@ from sqlalchemy.orm import Session
 from crud.finance import aggregate_vat_invoices
 from crud.finance.income_statement import generate_income_statement
 from crud.finance.tax_declarations import compute_carry_forward
-from policy.entity_profile import build_profile
 from policy.policy_engine import (
     calculate_vat as policy_vat,
     calculate_income_tax as policy_income_tax,
@@ -16,10 +15,10 @@ from policy.vat_facts import resolve_small_scale_vat_policy
 from utils import _d, Q2
 
 
-def build_module_vat(db: Session, account_id: int, start_date: datetime, end_date: datetime, account):
-    agg = aggregate_vat_invoices(db, account_id, start_date, end_date)
-    profile = build_profile(account, ref_date=start_date.date())
-    carry_forward_l1 = compute_carry_forward(db, account, start_date)
+def build_module_vat(db: Session, account_id: int, start_date: datetime, end_date: datetime,
+                     account, profile):
+    agg = aggregate_vat_invoices(db, account_id, start_date, end_date, account=account, profile=profile)
+    carry_forward_l1 = compute_carry_forward(db, account, start_date, profile)
 
     vat_result = policy_vat(
         profile=profile, total_revenue_l1=agg["output_total"],
@@ -36,21 +35,21 @@ def build_module_vat(db: Session, account_id: int, start_date: datetime, end_dat
     special_rev = agg["special_revenue"].quantize(Q2)
     if profile.vat_type == "small_scale":
         policy = resolve_small_scale_vat_policy(start_date.date())
-        threshold = f"{policy.quarterly_threshold:,.0f}"
         exemption_threshold = float(policy.quarterly_threshold)
         is_under = not vat_result.is_at_or_above_threshold
-        if policy.threshold_inclusive:
-            threshold_rule_text = f"季度销售额不超过 {threshold} 元（含本数）免征"
-        else:
-            threshold_rule_text = f"季度销售额未达到 {threshold} 元免征；正好达到即全额计税"
-        special_invoice_rule_text = "专票按交易选择减按 1% 或放弃减税按 3%"
-        special_tax_rate = "1% / 3%（按交易选择）"
+        threshold_rule_text = policy.threshold_rule_text()
+        special_invoice_rule_text = policy.special_invoice_rule_text()
+        special_tax_rate = (
+            f"{int(policy.reduced_rate * 100)}% / {int(policy.standard_rate * 100)}%（按交易选择）"
+        )
+        ordinary_tax_rate_text = f"按 {int(policy.reduced_rate * 100)}% 计税"
     else:
         exemption_threshold = None
         is_under = None
         threshold_rule_text = ""
         special_invoice_rule_text = ""
         special_tax_rate = None
+        ordinary_tax_rate_text = None
 
     return {
         "taxpayer_type": profile.vat_type,
@@ -61,7 +60,12 @@ def build_module_vat(db: Session, account_id: int, start_date: datetime, end_dat
         "special_invoice_rule_text": special_invoice_rule_text,
         "policy_period": vat_result.policy_period,
         "ordinary_revenue": float(ordinary_rev),
-        "ordinary_tax": float(vat_result.ordinary_tax.quantize(Q2)),
+        # 一般纳税人保持旧语义：ordinary_tax 取销项税额；小规模才展示普票拆分税额。
+        "ordinary_tax": float((
+            vat_result.ordinary_tax if profile.vat_type == "small_scale"
+            else vat_result.tax_payable_gross
+        ).quantize(Q2)),
+        "ordinary_tax_rate_text": ordinary_tax_rate_text,
         "ordinary_exempt": vat_result.ordinary_exempt if profile.vat_type == "small_scale" else None,
         "special_revenue": float(special_rev),
         "special_tax_1pct": float(vat_result.special_tax_1pct.quantize(Q2)),
@@ -109,7 +113,7 @@ def build_module_surcharge(vat_payable_l1: float, surcharge_halved_l3: bool):
     }
 
 
-def build_module_income_tax(db: Session, account_id: int, start_date: datetime, end_date: datetime, account):
+def build_module_income_tax(db: Session, account_id: int, start_date: datetime, end_date: datetime, profile):
     is_data = generate_income_statement(
         db, account_id,
         start_date.strftime("%Y-%m-%d"),
@@ -128,8 +132,9 @@ def build_module_income_tax(db: Session, account_id: int, start_date: datetime, 
     if taxable_income < 0:
         taxable_income = Decimal("0")
 
-    profile = build_profile(account, ref_date=start_date.date())
-    tax_result = policy_income_tax(profile=profile, profit=taxable_income)
+    tax_result = policy_income_tax(
+        profile=profile, profit=taxable_income, ref_date=start_date.date(),
+    )
 
     steps = []
     steps.append({"label": "营业收入", "value": float(revenue),

@@ -101,7 +101,7 @@ class TestFullTaxScenario:
 
     def test_05_vat_check_endpoint_consistent(self, client):
         """会计预检查:增值税计算与引擎一致"""
-        r = client.get("/api/accounting/vat?total_revenue_l1=10000&taxpayer_type=small_scale&ordinary_revenue=10000&special_revenue=0",
+        r = client.get("/api/accounting/vat?total_revenue_l1=10000&taxpayer_type=small_scale&ordinary_revenue=10000&special_revenue_1pct=0&special_revenue_3pct=0",
                        headers={"X-Account-ID": str(get_account_id())})
         assert r.status_code == 200
         data = r.json()

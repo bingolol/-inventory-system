@@ -12,7 +12,7 @@ from errors import BusinessError, ErrorCode
 import models
 from accounting_engine import AccountingEngine, AccountingError, AccountingErrorCode
 from utils import _d
-from policy.entity_profile import EntityProfile
+from policy.entity_profile import EntityProfile, load_profile
 from policy.policy_engine import calculate_vat as policy_vat, calculate_income_tax as policy_income_tax
 
 router = APIRouter()
@@ -245,17 +245,16 @@ def check_vat(
 ):
     """检查增值税计算是否正确"""
     try:
-        # 纳税人类型默认从 L3 政策配置读取
+        effective_date = ref_date or date.today()
+        # 纳税人类型默认按所属期画像解析；主体类型变更后回溯历史期间不沿用当前身份。
         if taxpayer_type is None:
-            account = db.query(models.Account).filter(models.Account.id == account_id).first()
-            taxpayer_type = account.taxpayer_type_l3 if account and account.taxpayer_type_l3 else "small_scale"
+            taxpayer_type = load_profile(db, account_id, ref_date=effective_date).vat_type
         if taxpayer_type not in ("small_scale", "general"):
             raise AccountingError(
                 code=AccountingErrorCode.VAT_TAXPAYER_TYPE_INVALID,
                 message=f"无效的纳税人类型：{taxpayer_type}",
                 ai_instruction="STOP_RETRYING. 纳税人类型只能是 small_scale（小规模）或 general（一般）"
             )
-        effective_date = ref_date or date.today()
         profile = EntityProfile(
             vat_type=taxpayer_type,
             income_type="small_micro" if taxpayer_type == "small_scale" else "general",
@@ -294,6 +293,8 @@ def check_vat(
         }
     except AccountingError:
         raise  # 会计错误冒泡到全局 handler,保留 code/accounting_rule/calculation_detail
+    except BusinessError:
+        raise  # 政策/税率等结构化错误保持原 code，不降级为 violations 文本
     except Exception as e:
         return {
             "valid": False,

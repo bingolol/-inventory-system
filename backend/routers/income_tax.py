@@ -18,7 +18,7 @@ from utils import _d, Q2
 from utils.period import quarter_bounds
 from errors import BusinessError, ErrorCode
 from crud.finance.income_statement import generate_income_statement
-from policy.entity_profile import build_profile
+from policy.entity_profile import load_profile
 from policy.policy_engine import calculate_income_tax as policy_income_tax
 
 router = APIRouter()
@@ -85,11 +85,12 @@ async def get_income_tax_report(
     if taxable_income < 0:
         taxable_income = Decimal('0')
 
-    # 使用 policy_engine 计算所得税（通过 build_profile 统一映射）
-    profile = build_profile(account)
+    # 使用 policy_engine 计算所得税；报表可回溯历史期间，画像按所属期解析。
+    profile = load_profile(db, account_id, ref_date=start_date.date())
     tax_result = policy_income_tax(
         profile=profile,
         profit=taxable_income,
+        ref_date=start_date.date(),
     )
 
     # 构建报表

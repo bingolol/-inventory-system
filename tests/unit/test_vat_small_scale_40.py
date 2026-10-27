@@ -18,7 +18,7 @@ import models_finance
 from commands.base import dispatch
 from commands.tax_declaration_commands import DeclareVAT
 from engine_tax import TaxAccrualEngine
-from errors import BusinessError
+from errors import BusinessError, ErrorCode
 from finance_integration import post_journal
 from models_finance import AccountMove, AccountMoveLine, Ledger, LedgerAccount
 from tests.factories import ensure_default_account
@@ -203,3 +203,103 @@ class TestQuarterEndMonthClose:
 
         _, declaration = _declare(db, _account_id(db), "2025-Q1")
         assert _d(declaration.vat_payable_l1) == Decimal("0.00")
+
+
+class TestOrdinaryRateValidation:
+    def test_ordinary_3pct_small_scale_rejected(self, db, ledger):
+        """小规模普票 3% 应按专票处理；聚合层必须显式拒绝，不能按 1% 少计。"""
+        _invoice(db, "ordinary", Decimal("0.03"), Decimal("10000"), Decimal("300"),
+                 date(2026, 2, 1), "OUT-ORD-3PCT-40")
+        with pytest.raises(BusinessError) as failure:
+            TaxAccrualEngine(db).execute(account_id=1, period="2026-03")
+        assert "普通发票" in str(failure.value)
+        assert "3% 放弃减税请开具专用发票" in str(failure.value)
+        assert failure.value.code is ErrorCode.VAT_INVOICE_RATE_UNSUPPORTED
+
+
+class TestHistoricalProfile:
+    """主体类型变更后，历史属期必须按当时身份计算（#40 双轴审查修复回归）。"""
+
+    def _convert_to_general_now(self, db):
+        account = db.query(models.Account).filter(models.Account.code == "test").one()
+        account.taxpayer_type_l3 = "general"
+        db.add(models.TaxpayerTypeHistory(
+            account_id=account.id, taxpayer_type_l3="small_scale", effective_period="2024-01"))
+        db.add(models.TaxpayerTypeHistory(
+            account_id=account.id, taxpayer_type_l3="general", effective_period="2026-01"))
+        db.flush()
+
+    def test_engine_validates_historical_small_scale_rates(self, db, ledger):
+        """现已转一般：2025 所属期仍按小规模校验专票税率，5% 必须显式报错。"""
+        self._convert_to_general_now(db)
+        _invoice(db, "special", Decimal("0.05"), Decimal("10000"), Decimal("500"), date(2025, 2, 1), "OUT-SPC-5PCT-HIST")
+        with pytest.raises(BusinessError) as failure:
+            TaxAccrualEngine(db).execute(account_id=1, period="2025-03")
+        assert "仅 1%/3%" in str(failure.value)
+        assert failure.value.code is ErrorCode.VAT_INVOICE_RATE_UNSUPPORTED
+
+    def test_report_and_declaration_use_period_profile(self, db, ledger):
+        """现已转一般：2024-Q1 报表与申报仍按小规模含本数免征。"""
+        self._convert_to_general_now(db)
+        _invoice(db, "ordinary", Decimal("0.01"), Decimal("300000"), Decimal("3000"), date(2024, 2, 10), "OUT-ORD-HIST-2024")
+        from routers.tax import _calculate_tax_data
+        data = _calculate_tax_data(db, 1, datetime(2024, 1, 1), datetime(2024, 4, 1))
+        assert data["tax_payable"] == Decimal("0.00")
+        assert data["output_tax_l1"] == Decimal("3000.00")
+
+        _, declaration = _declare(db, _account_id(db), "2024-Q1")
+        assert declaration.taxpayer_type == "small_scale"
+        assert _d(declaration.vat_payable_l1) == Decimal("0.00")
+
+    def test_declare_general_month_uses_period_type(self, db, ledger):
+        """现已转一般：月度期间按一般纳税人申报，不再依赖命令默认值。"""
+        self._convert_to_general_now(db)
+        _, declaration = _declare(db, _account_id(db), "2026-02")
+        assert declaration.taxpayer_type == "general"
+
+    def test_accounting_guide_uses_period_profile(self, db, ledger):
+        """现已转一般：2024-Q1 会计指引仍按小规模身份展示。"""
+        self._convert_to_general_now(db)
+        _invoice(db, "ordinary", Decimal("0.01"), Decimal("100000"), Decimal("1000"),
+                 date(2024, 2, 10), "OUT-ORD-GUIDE-2024")
+        from accounting_guide.tax_modules import build_module_vat
+        from policy.entity_profile import load_profile
+
+        account = db.query(models.Account).filter(models.Account.code == "test").one()
+        profile = load_profile(db, _account_id(db), ref_date=date(2024, 1, 1))
+        data = build_module_vat(
+            db, _account_id(db), datetime(2024, 1, 1), datetime(2024, 4, 1), account, profile,
+        )
+        assert data["taxpayer_type"] == "small_scale"
+        assert data["vat_payable_l1"] == 0.0
+
+    def test_accounting_guide_general_ordinary_tax_keeps_gross(self, db, ledger):
+        """一般纳税人 ordinary_tax 仍取销项税额，保持旧 API 语义。"""
+        self._convert_to_general_now(db)
+        _invoice(db, "ordinary", Decimal("0.06"), Decimal("10000"), Decimal("600"),
+                 date(2026, 2, 10), "OUT-GEN-GUIDE-2026")
+        from accounting_guide.tax_modules import build_module_vat
+        from policy.entity_profile import load_profile
+
+        account = db.query(models.Account).filter(models.Account.code == "test").one()
+        profile = load_profile(db, _account_id(db), ref_date=date(2026, 2, 1))
+        data = build_module_vat(
+            db, _account_id(db), datetime(2026, 1, 1), datetime(2026, 4, 1), account, profile,
+        )
+        assert data["taxpayer_type"] == "general"
+        assert data["ordinary_tax"] == 600.0
+
+    def test_period_type_mismatch_is_structured(self, db, ledger):
+        """季度期间落在已转一般的属期时，显式报期间类型不匹配。"""
+        self._convert_to_general_now(db)
+        with pytest.raises(BusinessError) as failure:
+            _declare(db, _account_id(db), "2026-Q1")
+        assert failure.value.code is ErrorCode.VAT_PERIOD_TYPE_MISMATCH
+
+
+class TestMCPPeriodType:
+    def test_period_type_is_derived_from_format(self):
+        from mcp_server.tools import _validate_period_by_taxpayer
+
+        assert _validate_period_by_taxpayer("2024-Q1", "declare_vat") == "small_scale"
+        assert _validate_period_by_taxpayer("2024-06", "declare_vat") == "general"

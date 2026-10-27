@@ -14,7 +14,6 @@ from utils import Q2
 from errors import BusinessError, ErrorCode
 from crud.finance import aggregate_vat_invoices
 from crud.finance.tax_declarations import compute_carry_forward
-from policy.entity_profile import build_profile
 from policy.policy_engine import calculate_vat as policy_vat
 
 router = APIRouter()
@@ -30,9 +29,9 @@ def _calculate_tax_data(db: Session, account_id: int, start_date: datetime, end_
     agg = aggregate_vat_invoices(db, account_id, start_date, end_date)
     account = agg["account"]
 
-    # 使用 policy_engine 计算增值税（单一计算真相源）
-    profile = build_profile(account)
-    carry_forward_l1 = compute_carry_forward(db, account, start_date)
+    # 使用 policy_engine 计算增值税（单一计算真相源）；复用发票汇总的所属期画像。
+    profile = agg["profile"]
+    carry_forward_l1 = compute_carry_forward(db, account, start_date, profile)
     vat_result = policy_vat(
         profile=profile,
         total_revenue_l1=agg["output_total"],

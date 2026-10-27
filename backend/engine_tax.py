@@ -60,7 +60,8 @@ class TaxAccrualEngine:
             quarter_start, quarter_end_exclusive = quarter_bounds(period_start.year, quarter)
             quarter_to_date_end = min(quarter_end_exclusive, close_dt + timedelta(seconds=1))
             quarter_agg = aggregate_vat_invoices(
-                self.db, account_id, quarter_start, quarter_to_date_end
+                self.db, account_id, quarter_start, quarter_to_date_end,
+                account=account, profile=profile,
             )
             policy = resolve_small_scale_vat_policy(period_start.date())
             vat_result = policy_vat(

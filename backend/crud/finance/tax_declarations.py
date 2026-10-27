@@ -12,8 +12,9 @@ from utils import _d, Q2
 from utils.period import month_period_to_quarter, quarter_bounds
 from errors import BusinessError, ErrorCode
 from accounting_engine import AccountingEngine
-from policy.entity_profile import build_profile, load_account_with_profile, load_profile
+from policy.entity_profile import load_account_with_profile, load_profile
 from policy.policy_engine import calculate_vat as policy_vat, calculate_income_tax as policy_income_tax
+from policy.vat_facts import resolve_small_scale_vat_policy, validate_small_scale_invoice_rate
 from models_finance import (
     Ledger, LedgerAccount, AccountMove, AccountMoveLine,
     VATDeclaration, SurchargeDeclaration, IncomeTaxDeclaration,
@@ -22,19 +23,21 @@ from lineage import reads, TIER_L1, TIER_L2, TIER_L3, TIER_L4
 
 _engine = AccountingEngine()
 
-# 小规模销项发票目前只自动支持 0/1%/3%（普票）与 1%/3%（专票）；
-# 5%（不动产）、1.5%（个人出租住房）等按所属期政策人工确认。
-_SMALL_SCALE_ORDINARY_RATES = frozenset({Decimal("0"), Decimal("0.01"), Decimal("0.03")})
-_SMALL_SCALE_SPECIAL_RATES = frozenset({Decimal("0.01"), Decimal("0.03")})
+# 小规模销项发票的可用税率由政策层按所属期给出；CRUD 只调用校验，不内置税率表。
 
 
 def _quarter_range(year: int, quarter: int):
     return quarter_bounds(year, quarter)
 
 
-def compute_carry_forward(db, account, start_date):
+def compute_carry_forward(db, account, start_date, profile=None):
     """计算一般纳税人上期期末留抵税额。小规模纳税人返回 0。"""
-    if not account or build_profile(account).vat_type != "general":
+    if not account:
+        return Decimal("0")
+    # 留抵属于一般纳税人属期：优先复用调用方已有的所属期画像。
+    if profile is None:
+        profile = load_profile(db, account.id, ref_date=start_date.date())
+    if profile.vat_type != "general":
         return Decimal("0")
     prev_end = start_date - timedelta(seconds=1)
     ledger = db.query(Ledger).filter(Ledger.code == account.code).first()
@@ -86,7 +89,8 @@ def compute_vat_prepaid(db, account_id, year, quarter):
 @reads("Invoice.certification_status_l3", tier=TIER_L3, source="policy")
 @reads("Invoice.amount_without_tax_l1", tier=TIER_L1, source="external")
 @reads("Invoice.tax_amount_l1", tier=TIER_L1, source="external")
-def aggregate_vat_invoices(db: Session, account_id: int, start_date: datetime, end_date_exclusive: datetime):
+def aggregate_vat_invoices(db: Session, account_id: int, start_date: datetime, end_date_exclusive: datetime,
+                           account=None, profile=None):
     """汇总一个增值税属期内的发票数据（销项 + 进项抵扣）—— 单一真相源。
 
     被 routers/tax.py（报表页）与 generate_vat_declaration（申报表）、
@@ -100,8 +104,9 @@ def aggregate_vat_invoices(db: Session, account_id: int, start_date: datetime, e
     架构约束（project_memory）：只允许开票订单录入，不存在无票收入兜底。
     所有提交给税务局的报表必须且仅从发票表取数。
     """
-    account, profile = load_account_with_profile(
-        db, account_id, ref_date=start_date.date())
+    if account is None or profile is None:
+        account, profile = load_account_with_profile(
+            db, account_id, ref_date=start_date.date())
     if not account:
         raise BusinessError(code=ErrorCode.ACCOUNT_NOT_FOUND)
 
@@ -121,7 +126,10 @@ def aggregate_vat_invoices(db: Session, account_id: int, start_date: datetime, e
     special_tax_1pct = Decimal('0')
     special_tax_3pct = Decimal('0')
     output_tax_l1 = Decimal('0')
-    is_small_scale = build_profile(account).vat_type != TaxpayerType.GENERAL
+    # 画像取所属期身份（上方 load_account_with_profile 已按 ref_date 解析历史身份），
+    # 防止主体类型变更后回溯属期误用当前身份。
+    is_small_scale = profile.vat_type != TaxpayerType.GENERAL
+    vat_policy = resolve_small_scale_vat_policy(start_date.date()) if is_small_scale else None
     for inv in out_invoices:
         rev = _d(inv.amount_without_tax_l1)
         tax = _d(inv.tax_amount_l1)
@@ -132,24 +140,18 @@ def aggregate_vat_invoices(db: Session, account_id: int, start_date: datetime, e
         # 国家税务总局公告2026年第4号把放弃免税/减税绑定在“开具专票”上，
         # 因此 invoice_type=special + 票面 tax_rate_l1 已能表达，无需新增可空字段。
         if inv.invoice_type == InvoiceType.SPECIAL:
-            if is_small_scale and rate not in _SMALL_SCALE_SPECIAL_RATES:
-                raise BusinessError(code=ErrorCode.VALIDATION_ERROR, data={"details": (
-                    f"小规模纳税人专用发票 {inv.invoice_no} 税率 {rate} 不在系统自动支持范围"
-                    "（仅 1%/3%），请按所属期政策人工确认后再处理。"
-                )})
+            if is_small_scale:
+                validate_small_scale_invoice_rate(vat_policy, inv.invoice_type, rate, inv.invoice_no)
+                if rate == vat_policy.reduced_rate:
+                    special_revenue_1pct += rev
+                    special_tax_1pct += tax
+                elif rate == vat_policy.standard_rate:
+                    special_revenue_3pct += rev
+                    special_tax_3pct += tax
             special_revenue += rev
-            if rate == Decimal("0.01"):
-                special_revenue_1pct += rev
-                special_tax_1pct += tax
-            elif rate == Decimal("0.03"):
-                special_revenue_3pct += rev
-                special_tax_3pct += tax
         else:
-            if is_small_scale and rate not in _SMALL_SCALE_ORDINARY_RATES:
-                raise BusinessError(code=ErrorCode.VALIDATION_ERROR, data={"details": (
-                    f"小规模纳税人普通发票 {inv.invoice_no} 税率 {rate} 不在系统自动支持范围"
-                    "（0/1%/3%），请按所属期政策人工确认后再处理。"
-                )})
+            if is_small_scale:
+                validate_small_scale_invoice_rate(vat_policy, inv.invoice_type, rate, inv.invoice_no)
             ordinary_revenue += rev
             ordinary_tax_l1 += tax
 
@@ -171,6 +173,7 @@ def aggregate_vat_invoices(db: Session, account_id: int, start_date: datetime, e
 
     return {
         "account": account,
+        "profile": profile,
         "out_invoices": out_invoices,
         "in_invoices": in_invoices,
         "output_total": output_total,
@@ -358,9 +361,9 @@ def generate_vat_declaration(db: Session, account_id: int, year: int, quarter: i
 
     agg = aggregate_vat_invoices(db, account_id, start_date, end_date_exclusive)
     account = agg["account"]
-
-    profile = build_profile(account)
-    carry_forward_l1 = compute_carry_forward(db, account, start_date)
+    # 申报表复用发票汇总的所属期画像，避免同一请求重复查询。
+    profile = agg["profile"]
+    carry_forward_l1 = compute_carry_forward(db, account, start_date, profile)
     vat_result = policy_vat(
         profile=profile,
         total_revenue_l1=agg["output_total"],
@@ -441,7 +444,7 @@ def generate_income_tax_prepayment(db: Session, account_id: int, year: int, quar
 
     # 使用 policy_engine 计算企业所得税
     account = db.query(models.Account).filter(models.Account.id == account_id).first()
-    profile = build_profile(account, start_date.date()) if account else None
+    profile = load_profile(db, account_id, ref_date=start_date.date()) if account else None
     if profile is None:
         from policy.entity_profile import EntityProfile
         profile = EntityProfile(vat_type="small_scale", income_type="small_micro", surcharge_halved_l3=True, effective_date=start_date.date())

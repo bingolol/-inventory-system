@@ -51,3 +51,27 @@ def test_mcp_vat_applicable_2025_boundary_is_inclusive(client, db):
     assert result["is_at_or_above_threshold"] is False
     assert result["ordinary_exempt"] is True
     assert "含本数" in result["threshold_rule_text"]
+
+
+def test_mcp_vat_applicable_uses_period_taxpayer_type(client, db):
+    """现已转一般：回溯 2024-Q3 仍按当时的小规模身份解释。"""
+    from mcp_server import resources
+    from models import Account, TaxpayerTypeHistory
+
+    _use_account()
+    account = db.query(Account).filter(Account.id == get_account_id()).one()
+    account.taxpayer_type_l3 = "general"
+    db.add(TaxpayerTypeHistory(
+        account_id=account.id, taxpayer_type_l3="small_scale", effective_period="2024-01"))
+    db.add(TaxpayerTypeHistory(
+        account_id=account.id, taxpayer_type_l3="general", effective_period="2026-01"))
+    db.flush()
+    _declaration(db, "2024-Q3", Decimal("300000"), date(2024, 7, 1), date(2024, 9, 30))
+
+    result = resources.read_resource("accounting://policy/vat/applicable?period=2024-Q3")
+
+    assert result["taxpayer_type"] == "small_scale"
+    assert result["policy_period"] == "2023-2025"
+    assert result["threshold_inclusive"] is True
+    assert result["is_at_or_above_threshold"] is False
+    assert result["ordinary_exempt"] is True

@@ -12,12 +12,14 @@
 from policy.vat_facts import (
     VAT_SMALL_SCALE_SYNDICATED_RATE,
     VAT_SMALL_SCALE_REDUCED_RATE,
+    VAT_SMALL_SCALE_REDUCED_RATE_2023_2025,
+    VAT_SMALL_SCALE_REDUCED_RATE_2026_2027,
     VAT_GENERAL_DEFAULT_RATE,
     VAT_LEGAL_RATES,
     SmallScaleVATPolicy,
     SMALL_SCALE_VAT_POLICY_2023_2025,
     SMALL_SCALE_VAT_POLICY_2026_2027,
-    SmallScaleVATPolicyUnsupportedError,
+    validate_small_scale_invoice_rate,
     resolve_small_scale_vat_policy,
     is_small_scale_at_or_above_threshold,
     describe_small_scale_vat_policy,
@@ -66,9 +68,10 @@ from policy.declaration_mapper import (
 __all__ = [
     # VAT facts
     "VAT_SMALL_SCALE_SYNDICATED_RATE", "VAT_SMALL_SCALE_REDUCED_RATE",
+    "VAT_SMALL_SCALE_REDUCED_RATE_2023_2025", "VAT_SMALL_SCALE_REDUCED_RATE_2026_2027",
     "VAT_GENERAL_DEFAULT_RATE", "VAT_LEGAL_RATES",
     "SmallScaleVATPolicy", "SMALL_SCALE_VAT_POLICY_2023_2025",
-    "SMALL_SCALE_VAT_POLICY_2026_2027", "SmallScaleVATPolicyUnsupportedError",
+    "SMALL_SCALE_VAT_POLICY_2026_2027", "validate_small_scale_invoice_rate",
     "resolve_small_scale_vat_policy", "is_small_scale_at_or_above_threshold",
     "describe_small_scale_vat_policy",
     "load_vat_facts", "get_legal_rate_values", "PolicyExpiredError",

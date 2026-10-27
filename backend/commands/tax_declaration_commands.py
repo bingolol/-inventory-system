@@ -28,31 +28,21 @@ from utils.period import period_hash
 @dataclass
 class DeclareVAT(Command):
     period: str = ""
-    taxpayer_type: str = "small_scale"
+    taxpayer_type: str = ""
 
 
 @register(DeclareVAT)
 class DeclareVATHandler(CommandHandler):
     def handle(self, cmd: DeclareVAT, db: Any) -> Any:
-        import models
         from models import TaxpayerTypeHistory
         from crud.finance import aggregate_vat_invoices
         from crud.finance.tax_declarations import compute_carry_forward
-        from policy.entity_profile import build_profile
         from policy.policy_engine import calculate_vat as policy_vat
         from utils.period import parse_period
 
-        account = db.query(models.Account).filter(
-            models.Account.id == cmd.account_id
-        ).first()
-        if not account:
-            raise BusinessError(code=ErrorCode.ACCOUNT_NOT_FOUND)
-
-        # 解析期间
-        taxpayer_type = cmd.taxpayer_type or account.taxpayer_type_l3
-        if not taxpayer_type:
-            raise BusinessError(code=ErrorCode.VALIDATION_ERROR,
-                                data={"details": "纳税人类型未配置"})
+        # 申报类型由期间格式决定：季度=小规模，月度=一般纳税人。
+        # 不再用当前账本类型兜底，避免主体类型变更后历史属期失真。
+        taxpayer_type = cmd.taxpayer_type or ("small_scale" if "-Q" in cmd.period else "general")
         if taxpayer_type == "small_scale":
             parts = cmd.period.split("-Q")
             if len(parts) != 2:
@@ -107,8 +97,15 @@ class DeclareVATHandler(CommandHandler):
 
         # 锁定快照：读取当前 VAT 数据
         agg = aggregate_vat_invoices(db, cmd.account_id, period_start, period_end)
-        profile = build_profile(account, ref_date=period_start.date())
-        carry_forward_l1 = compute_carry_forward(db, account, period_start)
+        # 申报快照复用发票汇总的所属期画像，避免同一请求重复查询。
+        account = agg["account"]
+        profile = agg["profile"]
+        if profile.vat_type != taxpayer_type:
+            raise BusinessError(code=ErrorCode.VAT_PERIOD_TYPE_MISMATCH, data={
+                "period": cmd.period,
+                "taxpayer_type": profile.vat_type,
+            })
+        carry_forward_l1 = compute_carry_forward(db, account, period_start, profile)
         vat_result = policy_vat(
             profile=profile,
             total_revenue_l1=agg["output_total"],
@@ -239,7 +236,7 @@ class DeclareIncomeTaxHandler(CommandHandler):
     def handle(self, cmd: DeclareIncomeTax, db: Any) -> Any:
         import models
         from crud.finance.tax_declarations import generate_income_tax_prepayment
-        from policy.entity_profile import build_profile
+        from policy.entity_profile import load_profile
 
         year, quarter, period_start, period_end = _parse_quarter_period(cmd.period)
 
@@ -273,7 +270,8 @@ class DeclareIncomeTaxHandler(CommandHandler):
             db.flush()
 
         system = generate_income_tax_prepayment(db, cmd.account_id, year, quarter)
-        profile = build_profile(account, ref_date=period_start)
+        # 预缴口径按所属期画像，主体类型变更后回溯历史季度不失真。
+        profile = load_profile(db, cmd.account_id, ref_date=period_start)
 
         declared_prepaid = (system["prepaid_tax"] if cmd.declared_prepaid_cumulative is None
                             else _d(cmd.declared_prepaid_cumulative)).quantize(Q2)

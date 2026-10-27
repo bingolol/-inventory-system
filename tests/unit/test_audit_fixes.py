@@ -378,15 +378,15 @@ class TestFix4SmallScaleExemption:
         ordinary_inv = Invoice(
             account_id=1, invoice_no="INV-ORD-001",
             direction=InvoiceDirection.OUT, invoice_type=InvoiceType.ORDINARY,
-            tax_rate_l1=Decimal("0.03"), amount_without_tax_l1=Decimal("1500"),
-            tax_amount_l1=Decimal("45"), amount_with_tax_l1=Decimal("1545"),
+            tax_rate_l1=Decimal("0.01"), amount_without_tax_l1=Decimal("1500"),
+            tax_amount_l1=Decimal("15"), amount_with_tax_l1=Decimal("1515"),
             issue_date_l1=date(2026, 6, 10), counterparty_name="客户A",
         )
         special_inv = Invoice(
             account_id=1, invoice_no="INV-SPC-001",
             direction=InvoiceDirection.OUT, invoice_type=InvoiceType.SPECIAL,
-            tax_rate_l1=Decimal("0.03"), amount_without_tax_l1=Decimal("500"),
-            tax_amount_l1=Decimal("15"), amount_with_tax_l1=Decimal("515"),
+            tax_rate_l1=Decimal("0.01"), amount_without_tax_l1=Decimal("500"),
+            tax_amount_l1=Decimal("5"), amount_with_tax_l1=Decimal("505"),
             issue_date_l1=date(2026, 6, 15), counterparty_name="客户B",
         )
         db.add(ordinary_inv)

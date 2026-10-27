@@ -52,30 +52,22 @@ def _parse_date(d):
 
 
 def _validate_period_by_taxpayer(period: str, tool_name: str = "") -> str:
-    """校验 period 格式与当前账本纳税人类型匹配。
+    """校验 period 格式，并返回期间对应的申报类型。
 
     小规模按季度: YYYY-QQ (如 2026-Q2)
     一般纳税人按月: YYYY-MM (如 2026-06)
     月结 period 总是 YYYY-MM (与纳税人类型无关)
 
-    注意: 纳税人类型可中途切换，因此 declare_vat/declare_surcharge 接受两种格式，
-    不做纳税人类型 vs 格式的强校验。历史期间的正确类型由后端引擎负责。
-
-    返回: taxpayer_type
-    抛 BusinessError: 格式不匹配
+    申报类型由期间格式决定：季度=小规模，月度=一般纳税人。
+    历史期间的纳税人身份由命令层按属期画像校验，不读取当前账本类型。
     """
     if not period:
         raise BusinessError(code=ErrorCode.VALIDATION_ERROR, data={'details': f'{tool_name}: period 必填'})
 
-    def _get_taxpayer(db, aid):
-        from policy.entity_profile import load_profile
-        return load_profile(db, aid).vat_type
-
-    taxpayer_type = tool_dispatcher.run_readonly(_get_taxpayer)
-
     if tool_name == "month_end_close":
         if not (len(period) == 7 and period[:4].isdigit() and period[4] == "-" and period[5:7].isdigit()):
             raise BusinessError(code=ErrorCode.VALIDATION_ERROR, data={'details': f'{tool_name}: period 格式必须是 YYYY-MM (如 2026-07), 收到: {period}'})
+        return ""
     elif tool_name in ("declare_vat", "declare_surcharge"):
         # 接受 YYYY-QQ 或 YYYY-MM 两种格式（纳税人类型可中途切换）
         is_quarterly = (len(period) == 7 and period[:4].isdigit() and period[4] == "-"
@@ -84,7 +76,8 @@ def _validate_period_by_taxpayer(period: str, tool_name: str = "") -> str:
                       and period[5:7].isdigit() and 1 <= int(period[5:7]) <= 12)
         if not is_quarterly and not is_monthly:
             raise BusinessError(code=ErrorCode.VALIDATION_ERROR, data={'details': f'{tool_name}: period 格式必须是 YYYY-QQ 或 YYYY-MM, 收到: {period}'})
-    return taxpayer_type
+        return "small_scale" if is_quarterly else "general"
+    return ""
 
 
 def _to_datetime(d, end_of_day=False):
@@ -1472,7 +1465,7 @@ def declare_vat(arguments: dict) -> dict:
 
     参数:
         period: str  申报期间 (格式随纳税人类型变化)
-        taxpayer_type: str  纳税人类型 (small_scale/general, 空则从 Account 读取)
+        taxpayer_type: str  纳税人类型 (small_scale/general, 空则按期间格式解析)
     """
     from commands.tax_declaration_commands import DeclareVAT
 
@@ -1587,10 +1580,17 @@ def declare_surcharge(arguments: dict) -> dict:
     # 算 suggested_amounts 供用户参考 (不强制使用, 最终以用户输入为准)
     def _calc_suggested(db, aid):
         from models_finance import VATDeclaration
+        from policy.entity_profile import load_profile
         from policy.surcharge_facts import EDU_SURCHARGE_QUARTERLY_EXEMPTION, is_edu_surcharge_exempt
-        import models
-        acc = db.query(models.Account).filter(models.Account.id == aid).first()
-        surcharge_halved_l3 = bool(acc.surcharge_halved_l3) if acc else False
+        # 建议值按所属期画像取身份，主体类型变更后回溯历史期间不失真。
+        if "Q" in period:
+            year_str, q_str = period.split("-")
+            ref_date = date(int(year_str), (int(q_str[1:]) - 1) * 3 + 1, 1)
+        else:
+            year_str, m_str = period.split("-")
+            ref_date = date(int(year_str), int(m_str), 1)
+        profile = load_profile(db, aid, ref_date=ref_date)
+        surcharge_halved_l3 = bool(profile.surcharge_halved_l3)
         # 查当期 VAT 申报的 vat_payable_l1
         from crud.finance import get_vat_declaration
         vat = get_vat_declaration(db, aid, period)
@@ -1603,7 +1603,7 @@ def declare_surcharge(arguments: dict) -> dict:
         urban_rate = Decimal("0.07") * (Decimal("0.5") if surcharge_halved_l3 else Decimal("1"))
         # 教育附加/地方教育附加: 财税〔2016〕12号，季度销售额不超过 30 万元(含本数)免征；
         # 这是附加税免征规则，不能改用增值税起征点函数（2026 年正好 30 万增值税要全额计税，但教育附加仍免征）。
-        taxpayer_type = acc.taxpayer_type_l3 if acc else "small_scale"
+        taxpayer_type = profile.vat_type
         # 查季度合计销售额判断是否免征
         if "Q" in period:
             q_periods = [period]
@@ -3463,7 +3463,7 @@ TOOL_TEMPLATES = [
             "type": "object",
             "properties": {
                 "period": {"type": "string", "description": "小规模 YYYY-QQ / 一般纳税人 YYYY-MM"},
-                "taxpayer_type": {"type": "string", "enum": ["small_scale", "general"], "description": "空则从 Account 读取"},
+                "taxpayer_type": {"type": "string", "enum": ["small_scale", "general"], "description": "空则按期间格式解析（季度=小规模，月度=一般纳税人）"},
                 "dry_run": {"type": "boolean", "default": False},
             },
             "required": ["period"],

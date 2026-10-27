@@ -30,6 +30,7 @@ class VATResult:
     reduction_amount: Decimal
     policy_period: str = ""
     threshold_amount: Optional[Decimal] = None
+    # True＝销售额≤阈值仍免征；False＝正好达到阈值即全额计税。
     threshold_inclusive: Optional[bool] = None
     is_at_or_above_threshold: Optional[bool] = None
     ordinary_tax: Decimal = Decimal("0")
@@ -102,10 +103,10 @@ def calculate_vat(
 
     split_total = ordinary_rev + special_1_rev + special_3_rev
     if split_total != total_revenue_l1:
-        raise BusinessError(code=ErrorCode.VALIDATION_ERROR, data={"details": (
-            f"小规模销售额拆分合计 {split_total} 与总销售额 {total_revenue_l1} 不一致，"
-            "请检查普票/专票汇总是否漏传。"
-        )})
+        raise BusinessError(code=ErrorCode.VAT_SALES_SPLIT_MISMATCH, data={
+            "split_total": str(split_total),
+            "total": str(total_revenue_l1),
+        })
 
     at_or_above = policy.is_at_or_above_threshold(total_revenue_l1)
     ordinary_exempt = not at_or_above
@@ -119,25 +120,18 @@ def calculate_vat(
     tax_payable = (ordinary_tax + special_tax_1pct + special_tax_3pct).quantize(Q2, rounding=ROUND_HALF_UP)
     tax_reduction = (tax_payable_gross - tax_payable).quantize(Q2, rounding=ROUND_HALF_UP)
 
-    threshold = f"{policy.quarterly_threshold:,.0f}"
+    boundary = policy.threshold_rule_text()
+    special_rule = policy.special_invoice_rule_text()
     reduced_pct = int(policy.reduced_rate * 100)
-    standard_pct = int(policy.standard_rate * 100)
-    if policy.threshold_inclusive:
-        if at_or_above:
-            reduction_item = f"小规模纳税人季度销售额超过 {threshold} 元：全部销售额减按 {reduced_pct}% 征收"
-        else:
-            reduction_item = (
-                f"小规模纳税人季度销售额不超过 {threshold} 元（含本数）：普票免征增值税；"
-                f"专票按交易选择减按 {reduced_pct}% 或放弃减税按 {standard_pct}%"
-            )
+    if at_or_above:
+        reduction_item = (
+            f"小规模纳税人{boundary}；本季度已达到起征点，全部销售额计税"
+            f"（符合条件减按 {reduced_pct}%）；{special_rule}"
+        )
     else:
-        if at_or_above:
-            reduction_item = f"小规模纳税人季度销售额达到 {threshold} 元：全部销售额计税（符合条件减按 {reduced_pct}%）"
-        else:
-            reduction_item = (
-                f"小规模纳税人季度销售额未达到 {threshold} 元：普票免征增值税；"
-                f"专票按交易选择减按 {reduced_pct}% 或放弃减税按 {standard_pct}%"
-            )
+        reduction_item = (
+            f"小规模纳税人{boundary}；本季度未达到起征点，普票免征增值税；{special_rule}"
+        )
 
     return VATResult(
         total_revenue_l1=total_revenue_l1,
@@ -149,7 +143,7 @@ def calculate_vat(
         reduction_amount=tax_reduction,
         policy_period=policy.key,
         threshold_amount=policy.quarterly_threshold,
-        threshold_inclusive=policy.threshold_inclusive,
+        threshold_inclusive=policy.exemption_includes_threshold,
         is_at_or_above_threshold=at_or_above,
         ordinary_tax=ordinary_tax,
         special_tax_1pct=special_tax_1pct,

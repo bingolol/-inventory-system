@@ -19,6 +19,7 @@ from policy.vat_facts import (
     is_small_scale_at_or_above_threshold,
     resolve_small_scale_vat_policy,
 )
+from policy.entity_profile import load_profile
 from reports.engine import ReportEngine
 from reports.definitions.balance_sheet import BALANCE_SHEET
 from crud.finance._snapshot import LedgerSnapshot
@@ -107,26 +108,30 @@ def _read_vat_applicable(query: dict) -> dict:
         acc = db.query(models.Account).filter(models.Account.id == account_id).first()
         if not acc:
             raise ValueError(f"账本 {account_id} 不存在")
-        taxpayer_type = acc.taxpayer_type_l3 or "small_scale"
-        surcharge_halved_l3 = bool(acc.surcharge_halved_l3)
 
-        # 推算当前季度所有期间；起征点按季度判断，政策参考日取季度首日
-        if "Q" in period:  # 2026-Q2
+        # 先按期间取参考日，再按所属期画像解析身份；
+        # 主体类型变更后回溯历史期间时不能沿用当前账本类型。
+        is_quarterly = "Q" in period
+        if is_quarterly:  # 2026-Q2
             year_str, q_str = period.split("-")
-            year = int(year_str)
             q_num = int(q_str[1:])
-            q_periods = [period]
+            ref_date = date(int(year_str), (q_num - 1) * 3 + 1, 1)
         else:  # 2026-06
             year_str, m_str = period.split("-")
-            year = int(year_str)
             month = int(m_str)
             q_num = (month - 1) // 3 + 1
-            if taxpayer_type == "small_scale":
-                q_periods = [f"{year_str}-Q{q_num}"]
-            else:
-                q_periods = [f"{year_str}-{m:02d}" for m in range((q_num-1)*3+1, q_num*3+1)]
+            ref_date = date(int(year_str), month, 1)
 
-        ref_date = date(year, (q_num - 1) * 3 + 1, 1)
+        profile = load_profile(db, account_id, ref_date=ref_date)
+        taxpayer_type = profile.vat_type
+        surcharge_halved_l3 = bool(profile.surcharge_halved_l3)
+
+        if is_quarterly:
+            q_periods = [period]
+        elif taxpayer_type == "small_scale":
+            q_periods = [f"{year_str}-Q{q_num}"]
+        else:
+            q_periods = [f"{year_str}-{m:02d}" for m in range((q_num-1)*3+1, q_num*3+1)]
         facts = load_vat_facts(ref_date)
         policy = resolve_small_scale_vat_policy(ref_date) if taxpayer_type == "small_scale" else None
 
@@ -150,15 +155,10 @@ def _read_vat_applicable(query: dict) -> dict:
             else facts.general_default_rate
         )
 
-        threshold = f"{exempt_threshold:,.0f}"
-        if policy:
-            threshold_rule_text = (
-                f"季度销售额不超过 {threshold} 元（含本数）免征"
-                if policy.threshold_inclusive
-                else f"季度销售额未达到 {threshold} 元免征；正好达到即全额计税"
-            )
-        else:
-            threshold_rule_text = ""
+        threshold_rule_text = policy.threshold_rule_text() if policy else ""
+        special_invoice_rates = (
+            [str(policy.reduced_rate), str(policy.standard_rate)] if policy else None
+        )
 
         return {
             "period": period,
@@ -172,7 +172,7 @@ def _read_vat_applicable(query: dict) -> dict:
             "is_vat_exempt": is_exempt,
             "remaining_exemption": float(remaining),
             "applicable_rate": str(applicable_rate),
-            "special_invoice_rates": ["0.01", "0.03"] if taxpayer_type == "small_scale" else None,
+            "special_invoice_rates": special_invoice_rates,
             "policy_period": facts.small_scale_policy_period if taxpayer_type == "small_scale" else "general",
             "threshold_inclusive": facts.small_scale_threshold_inclusive if taxpayer_type == "small_scale" else None,
             "threshold_rule_text": threshold_rule_text,
