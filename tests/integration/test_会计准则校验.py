@@ -29,9 +29,14 @@ ACCOUNT_ID = 1
 HEADERS = make_headers("accounting_test")
 
 
-@pytest.fixture(scope="module", autouse=True)
+@pytest.fixture(scope="function")
 def seed_opening_balance():
-    """模块级前置：清理预存数据 + 创建期初余额 + 库存 + 银行账户"""
+    """函数级播种：清理预存数据 + 创建期初余额 + 库存 + 银行账户。
+
+    不能用 module/autouse：conftest 的 _reset_db 是 class 级 autouse，会在每个
+    测试类前重建全库，把模块级播种的数据清掉；只有显式请求本 fixture 的测试
+    （播种后立即校验期初数据的用例）才能保证数据在场。
+    """
     from datetime import date, datetime
     from decimal import Decimal
     from database import SessionLocal, get_engine
@@ -205,7 +210,7 @@ class TestBalanceSheetEquation:
             f"应付账款双重计算: 报表={accounts_payable}, 单一真相源(采购+费用)={expected_payable}, " \
             f"差额={accounts_payable - expected_payable}（可能含固定资产或存货的重复计算）"
 
-    def test_balance_sheet_opening_receivable_inventory(self, client):
+    def test_balance_sheet_opening_receivable_inventory(self, client, seed_opening_balance):
         """期初应收账款和存货加到期末值（不丢失期初资产）"""
         from database import SessionLocal
         import models

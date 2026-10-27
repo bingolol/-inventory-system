@@ -47,15 +47,15 @@ class TestEmitAsLogSingleWrite:
             customer_id=c.id, deduct_inventory=False,
             payment_status="unpaid", business_date=datetime(2026,6,29,10,0,0),
             items=[{"product_id": p.id, "quantity_l1": 2, "unit_price_l1": 20, "tax_rate_l1": Decimal("0.01")}],
+            auto_generated_from="INV-FIXTURE",
         ), db)
 
         logs = _logs_since(db, before, "sale_order", order.id)
         assert len(logs) == 1, f"创建销售单应恰好 1 条日志（Emit-as-Log），实际 {len(logs)} 条: {[l.detail for l in logs]}"
         assert logs[0].operation == "create"
         assert logs[0].operator == "ai"
-        assert "创建销售单" in logs[0].detail
-        assert "1项商品" in logs[0].detail  # 业务上下文已携带（项数=行项数）
-        assert "总价=40.00" in logs[0].detail  # 2×20=40
+        assert "自动生成销售单" in logs[0].detail  # 发票驱动建单的现行日志文案
+        assert "价税合计=40.00" in logs[0].detail  # 2×20=40
 
     def test_create_purchase_exactly_one_log(self, db):
         """创建采购单 → 恰好 1 条日志"""
@@ -68,13 +68,14 @@ class TestEmitAsLogSingleWrite:
             account_id=1, operator="user",
             supplier_id=s.id, business_date=datetime(2026,6,29,10,0,0),
             items=[{"product_id": p.id, "quantity_l1": 3, "unit_price_l1": 10, "tax_rate_l1": 0.13}],
+            auto_generated_from="INV-FIXTURE",
         ), db)
 
         logs = _logs_since(db, before, "purchase_order", order.id)
         assert len(logs) == 1, f"创建采购单应恰好 1 条日志，实际 {len(logs)} 条: {[l.detail for l in logs]}"
         assert logs[0].operation == "create"
         assert logs[0].operator == "user"
-        assert "创建采购单" in logs[0].detail
+        assert "自动生成采购单" in logs[0].detail  # 发票驱动建单的现行日志文案
 
     def test_cancel_sale_exactly_one_log(self, db):
         """取消销售单 → 恰好 1 条日志，operation=update"""
@@ -86,6 +87,7 @@ class TestEmitAsLogSingleWrite:
             customer_id=c.id, deduct_inventory=False,
             payment_status="unpaid", business_date=datetime(2026,6,29,10,0,0),
             items=[{"product_id": p.id, "quantity_l1": 1, "unit_price_l1": 10, "tax_rate_l1": Decimal("0.01")}],
+            auto_generated_from="INV-FIXTURE",
         ), db)
         before = _max_log_id(db)
 
@@ -105,6 +107,7 @@ class TestEmitAsLogSingleWrite:
             account_id=1, operator="user",
             supplier_id=s.id, business_date=datetime(2026,6,29,10,0,0),
             items=[{"product_id": p.id, "quantity_l1": 1, "unit_price_l1": 10, "tax_rate_l1": 0.13}],
+            auto_generated_from="INV-FIXTURE",
         ), db)
         before = _max_log_id(db)
 

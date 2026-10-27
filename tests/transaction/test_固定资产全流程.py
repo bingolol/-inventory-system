@@ -328,6 +328,7 @@ class Test发票关联固定资产:
         asset_id = cr_data["fixed_asset"]["id"]
         update_resp = client.put(f"/api/fixed-assets/{asset_id}/with-invoice", json={
             "original_value": 22600,
+            "tax_amount": 2600,
         }, headers=HEADERS)
         assert update_resp.status_code == 200
         inv = update_resp.json()["invoice"]
@@ -410,6 +411,7 @@ class Test发票关联固定资产:
         asset_id = cr_data["fixed_asset"]["id"]
         update_resp = client.put(f"/api/fixed-assets/{asset_id}/with-invoice", json={
             "original_value": 22600,
+            "tax_amount": 2600,
         }, headers=HEADERS)
         assert update_resp.status_code == 200
         asset = update_resp.json()["asset"]

@@ -107,15 +107,15 @@ class TestErrorChannelMigrationT3:
                               code="no-taxpayer")
         db.add(acct)
         db.commit()
-        # 列为 nullable=False 且有默认值，NULL 不可达；该守卫针对空字符串（遗留数据）
+        # 列为 nullable=False 且有默认值，NULL 不可达；空字符串为遗留数据。
+        # 现行口径：build_profile 对空纳税人类型兜底 small_scale（32d6bfe5 历史纳税人
+        # 画像统一口径），不再 422 阻塞首页待办查询。
         acct.taxpayer_type_l3 = ""
         db.commit()
         r = client.get("/api/tax/pending-declarations",
                        headers={"X-Account-ID": str(acct.id)})
-        assert r.status_code == 422
-        err = r.json()["error"]
-        assert err["code"] == "VALIDATION_ERROR"
-        assert "纳税人类型" in err["message"]
+        assert r.status_code == 200, r.text
+        assert isinstance(r.json(), list)
 
 
 @pytest.mark.integration

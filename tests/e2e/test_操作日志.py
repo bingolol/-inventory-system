@@ -19,14 +19,15 @@ from test_support.http_client import IsolatedTestClient as TestClient
 import workspace
 workspace.ensure_workspace()
 
-from database import init_db, SessionLocal, set_maintenance_mode
+import database
+from database import init_db, set_maintenance_mode
 init_db()
 
 # Ensure Account exists (self-bootstrap for e2e tests)
 from models import Account
 set_maintenance_mode(True)
 try:
-    _db2 = SessionLocal()
+    _db2 = database.SessionLocal()
     if not _db2.query(Account).first():
         _db2.add(Account(id=1, name="测试账本", code="test", type="company"))
         _db2.commit()
@@ -39,7 +40,7 @@ from models import OperationLog
 
 
 # ── 获取测试用 account_id ──
-_db = SessionLocal()
+_db = database.SessionLocal()
 _account = _db.query(Account).first()
 ACCOUNT_ID = _account.id if _account else 1
 _db.close()
@@ -112,7 +113,7 @@ def _query_last_log_for(client, entity_type, entity_id, expected_operator, detai
         expected_operator: 期望的 operator 值
         detail_substring: 详情里应包含的子串
     """
-    db = SessionLocal()
+    db = database.SessionLocal()
     try:
         log = db.query(OperationLog).filter(
             OperationLog.account_id == ACCOUNT_ID,
@@ -271,7 +272,7 @@ class TestE2EWithOperatorPropagation:
     def test_create_sale_with_ai_propagates_to_eventbus_logs(self, client):
         """AI 创建销售单 → Command 内 _log + handlers.py 内 _log 都应标记为 ai"""
         # 先记录当前最大日志 id（避免被共享数据库里其他测试的旧数据干扰）
-        db = SessionLocal()
+        db = database.SessionLocal()
         try:
             max_id_before = db.query(OperationLog).order_by(OperationLog.id.desc()).first()
             max_id = max_id_before.id if max_id_before else 0
@@ -319,7 +320,7 @@ class TestE2EWithOperatorPropagation:
 
         # 验证日志：本次测试创建的日志都应标记为 ai
         # 用 id > max_id 过滤掉历史脏数据
-        db = SessionLocal()
+        db = database.SessionLocal()
         try:
             logs = db.query(OperationLog).filter(
                 OperationLog.id > max_id,
@@ -436,7 +437,7 @@ class TestE2EAISaleLifecycle:
         from datetime import datetime
 
         # 记录创建前最大 id
-        db = SessionLocal()
+        db = database.SessionLocal()
         try:
             max_id_before = db.query(OperationLog).order_by(OperationLog.id.desc()).first().id
         finally:
@@ -481,7 +482,7 @@ class TestE2EAISaleLifecycle:
         after_request_time = datetime.now()
 
         # 4. 查询所有本次产生的销售单日志
-        db = SessionLocal()
+        db = database.SessionLocal()
         try:
             logs = db.query(OperationLog).filter(
                 OperationLog.id > max_id_before,
@@ -604,7 +605,7 @@ class TestE2EAISaleLifecycle:
         sale_id = _extract_sale_id_from_invoice(r.json())
 
         # 记录取消前最大 id
-        db = SessionLocal()
+        db = database.SessionLocal()
         try:
             max_id_before = db.query(OperationLog).order_by(OperationLog.id.desc()).first().id
         finally:
@@ -616,7 +617,7 @@ class TestE2EAISaleLifecycle:
         assert r.status_code == 200, f"User 取消销售单失败: {r.text}"
 
         # 查询取消产生的日志
-        db = SessionLocal()
+        db = database.SessionLocal()
         try:
             cancel_logs = db.query(OperationLog).filter(
                 OperationLog.id > max_id_before,
