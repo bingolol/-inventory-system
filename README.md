@@ -133,7 +133,8 @@ curl -X POST http://localhost:8000/api/invoices/quick \
 |------|------|----------|
 | 📇 **[docs/操作模板/README.md](./docs/操作模板/README.md)** | API 操作模板 + 记账场景 + 字段速查 | **AI 按模板记账** |
 | 📇 **[docs/开发规范.md](./docs/开发规范.md)** | 开发流程 + 编码规范 + 反模式红线 | **改代码前必读** |
-| 🗂️ **[CONTEXT.md](./CONTEXT.md)** | 项目上下文 + Agent 工作流 + 业务规则 | Agent 协作开发本仓库代码时 |
+| 🧭 **[AGENTS.md](./AGENTS.md)** | 项目地图、稳定规则、工作入口 | Agent 接手本仓库时先读 |
+| 🗂️ **[CONTEXT.md](./CONTEXT.md)** | 项目上下文 + 业务规则（BR） | 改业务逻辑前查已确认决策 |
 
 **操作铁律**（详见 [`docs/操作模板/README.md`](./docs/操作模板/README.md)）：
 
@@ -163,6 +164,8 @@ curl -X POST http://localhost:8000/api/invoices/quick \
 | `INVENTORY_PORT` | 自动 8000~8099 | 指定端口跳过自动检测 |
 | `INVENTORY_WORKSPACE` | `%APPDATA%\进销存管理系统` | 自定义工作区根目录（优先级最高） |
 | `CORS_ORIGINS` | localhost 白名单 | 追加允许的前端源（逗号分隔） |
+| `SKIP_HARD_CONSTRAINTS` | — | 设为 `1` 跳过启动硬约束检查（仅调试） |
+| `DEV` / `ENV` | — | 设为 `1` / `development` 启用 reload |
 
 ```bash
 # Windows (cmd)
@@ -179,15 +182,16 @@ $env:INVENTORY_PORT = '8080'
 pytest
 ```
 
-包包含单元测试（`tests/unit/`）、集成测试（`tests/integration/`）、E2E 测试（`tests/e2e/`，基于 FastAPI TestClient + 真实 SQLite）。
+包含单元测试（`tests/unit/`）、集成测试（`tests/integration/`）、E2E 测试（`tests/e2e/`，基于 FastAPI TestClient + 真实 SQLite）。
 
 ## 文档导航
 
 | 文档 | 内容 |
 |------|------|
-| [CONTEXT.md](./CONTEXT.md) | 项目上下文、Agent 工作流、技术栈、架构分层、业务规则 |
+| [AGENTS.md](./AGENTS.md) | Agent 项目地图、稳定规则、工作入口 |
+| [CONTEXT.md](./CONTEXT.md) | 项目上下文、技术栈、架构分层、业务规则 |
 | [docs/INDEX.md](./docs/INDEX.md) | 完整文档索引 |
-| [docs/CODE_WIKI.md](./docs/CODE_WIKI.md) | 代码百科：架构、模块、关键类与函数、运行方式 |
+| [docs/CODE_WIKI.md](./docs/CODE_WIKI.md) | 代码百科：架构、模块、关键类与函数、依赖 |
 | [docs/操作模板/README.md](./docs/操作模板/README.md) | 记账 API 操作模板 |
 | [docs/开发规范.md](./docs/开发规范.md) | 开发规范与反模式红线 |
 

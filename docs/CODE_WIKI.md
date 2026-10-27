@@ -62,81 +62,19 @@ doc-type: reference
 
 ```
 inventory-system/
-├── backend/                       # 后端 FastAPI 应用
-│   ├── main.py                    # 应用入口、CORS、中间件栈、路由注册
-│   ├── database.py                # 引擎/Session/SecureSession/init_db
-│   ├── workspace.py               # 工作区路径单一来源（AP-8）
-│   ├── models.py                  # 业务表 ORM（31 张表）
-│   ├── models_finance.py          # 财务表 ORM（17 张表）
-│   ├── models_bank.py             # 银行对账表 ORM（4 张表）
-│   ├── account_dep.py             # 账本依赖注入
-│   ├── dependencies.py            # FastAPI 通用依赖（auth/db）
-│   ├── errors.py                  # BusinessError / ErrorCode / ERROR_STATUS_MAP
-│   ├── enums.py                   # ALL_ENUMS / ENUM_LABELS
-│   ├── events.py                  # EventBus v2（同步/异步 + 中间件链）
-│   ├── handlers.py                # 事件处理器声明式注册（priority=100 审计日志）
-│   ├── uow.py                     # unit_of_work / read_only 事务边界
-│   ├── ai_gateway.py              # AIGatewayMiddleware 白名单
-│   ├── operation_result.py        # OperationResult 操作结果类型
-│   ├── single_instance.py         # 单实例端口探测
-│   ├── image_utils.py             # 图片上传工具
-│   ├── accounting_engine.py       # 纯计算引擎（发票金额/折旧/增值税/所得税）
-│   ├── cost_engine.py             # 加权平均 + 直线折旧 纯函数
-│   ├── engine_*.py (14 个)        # 会计核算引擎子系统
-│   ├── finance_integration.py     # 总账集成 seam：post_journal/reverse_journal
-│   ├── finance_orchestrator.py    # 财务编排器（订单完成/取消）
-│   ├── routers/                   # 42 个 API 路由
-│   ├── commands/                  # 命令模式写操作
-│   │   ├── base.py                # Command/Handler/dispatch
-│   │   ├── orders/                # 订单子包（销售/采购/发票/级联）
-│   │   └── *.py                   # 其他 20 个命令模块
-│   ├── crud/                      # 数据访问层（仅查询 + 报表）
-│   │   └── finance/               # 财务查询子包（BS/IS/CashFlow/Tax）
-│   ├── domain/                    # 领域模型 + 值对象
-│   ├── reports/                   # 声明式报表引擎
-│   │   ├── dsl.py                 # Field/Source/Formula 类型
-│   │   ├── engine.py              # ReportEngine 执行器
-│   │   ├── reconcile.py           # 双路径对账
-│   │   └── definitions/           # 三张报表 DSL 定义
-│   ├── policy/                    # 税务政策 4 层架构（facts/profile/engine/mapper）
-│   ├── rules/                     # 运行时校验（JR-01 + AS-01~AS-22）
-│   ├── lineage/                   # L1-L4 数据血缘校验
-│   ├── middleware/                # 4 个中间件
-│   ├── migrations/                # 自动迁移 + 触发器
-│   ├── accounting_guide/          # 会计教育指引
-│   ├── schemas/                   # Pydantic 模式（24 文件，150+ 类）
-│   ├── utils/                     # 工具包
-│   ├── scripts/                   # 诊断/迁移/验证脚本
-│   └── sqlite-tools/              # sqlite3.exe / sqldiff.exe
-├── frontend/
-│   ├── src/
-│   │   ├── views/                 # 35 个页面
-│   │   ├── components/            # 38 个组件
-│   │   ├── composables/           # 12 个组合式逻辑
-│   │   ├── stores/                # 3 个 Pinia store
-│   │   ├── api/                   # 26 个 API 模块
-│   │   ├── router/                # Vue Router 配置
-│   │   ├── constants/             # taxRates / terminology
-│   │   ├── utils/                 # date / format / errorHandler / invoiceCalc
-│   │   └── plugins/               # element-icons
-│   ├── electron/                  # Electron 主进程
-│   ├── dist/                      # 构建产物
-│   ├── PRODUCT.md                 # 前端产品定位与设计原则
-│   ├── package.json               # 依赖与构建脚本
-│   └── vite.config.js
-├── alembic/                       # Alembic 版本迁移
-│   ├── env.py                     # 注入 SQLite 路径
-│   └── versions/                  # 4 个迁移文件
-├── docs/                          # 文档目录（见 INDEX.md）
-├── tests/                         # 测试套件（unit/integration/e2e/invariants）
-├── CONTEXT.md                     # 项目上下文 + 业务规则 BR-1~BR-29
-├── README.md                      # 项目说明
-├── build.py                       # 一键打包脚本
-├── launcher.py                    # PyInstaller 打包入口
-├── dev-backend.ps1                # 开发模式后端启动
-├── Start-Services.bat             # 一键启动前后端
-└── alembic.ini                    # Alembic 配置
+├── backend/       # FastAPI：routers → commands → crud / engine，详见 §4
+├── frontend/      # Vue 3 + Element Plus，构建产物 dist/
+├── docs/          # 文档，目录见 INDEX.md
+├── tests/         # unit / integration / e2e / invariants
+├── alembic/       # 版本迁移
+├── mcp_server/    # MCP 服务端
+├── scripts/       # 诊断与验证脚本
+├── launcher.py    # 打包入口（pywebview 窗口）
+├── build.py       # 一键打包
+└── dev-backend.ps1 / Start-Services.bat
 ```
+
+逐文件职责与新增文件落点见 [文件索引.md](./文件索引.md)。
 
 ---
 
@@ -188,21 +126,9 @@ inventory-system/
 
 ### 3.2 数据分级 L1-L4
 
-字段名后缀强制标注层级，详见 [CONTEXT.md 数据层级](../CONTEXT.md#数据层级-l1l4)。
+字段清单、四层定义与四条铁律只维护一处：[CONTEXT.md 数据层级](../CONTEXT.md#数据层级-l1l4)。
 
-| 层级 | 含义 | 写入者 | 示例字段 |
-|------|------|--------|----------|
-| **L1** | 外部输入（API 边界写入，引擎只读） | 命令层 | `Invoice.tax_amount_l1`、`StockMove.move_date_l1` |
-| **L2** | 引擎计算（内部真相源，Writer 唯一） | Engines | `StockMove.unit_cost_l2`、`AccountMoveLine.debit_l2` |
-| **L3** | 政策配置（主数据/税率类型） | 创建时配置 | `Account.taxpayer_type_l3`、`Product.track_inventory_l3` |
-| **L4** | 派生汇总（性能缓存，禁作下游真相源） | 派生 | `Inventory.quantity_l4`、`LedgerAccountBalance.balance_l4` |
-
-四条铁律由 [backend/lineage/registry.py](../backend/lineage/registry.py) 的 `@writes`/`@reads`/`@derives` 装饰器 + `validate_invariants()` 强制校验：
-
-1. **层级单调不降**（L1→L2→L4 合法；L4→L2 禁止）
-2. **Writer 唯一**（每个 L2 字段只能有一个 writer 函数）
-3. **禁止跳层**（L1 直写 L4 跳过 L2 违规，期初余额例外）
-4. **L4 不作为下游真相源**（被 `@reads` 引用即违规）
+校验实现在 [backend/lineage/registry.py](../backend/lineage/registry.py)：`@writes`/`@reads`/`@derives` 装饰器 + `validate_invariants()`。
 
 ### 3.3 事件总线
 
@@ -748,116 +674,17 @@ mcp >=1.2                  # Model Context Protocol（AI 网关）
 
 ## 7. 项目运行方式
 
-### 7.1 环境要求
+环境要求、启动、打包与测试命令只维护一处：
 
-- **Python 3.10+**（建议 3.10 / 3.11）
-- **Node.js 18+**（含 npm）
+- 安装与启动：[README.md 快速开始](../README.md#快速开始)
+- 打包与生产部署：[生产环境部署指南.md](./生产环境部署指南.md)
+- 测试分层与运行方式：[测试规范.md](./测试规范.md)
 
-### 7.2 后端启动
+### 7.1 环境变量
 
-```bash
-# 创建虚拟环境
-python -m venv venv
-.\venv\Scripts\Activate.ps1   # Windows PowerShell
-# 或 venv\Scripts\activate.bat  # Windows cmd
+变量清单、默认值与工作区布局见 [README.md 环境变量](../README.md#环境变量)。
 
-# 安装依赖
-pip install -r backend/requirements.txt
-```
-
-### 7.3 前端构建
-
-```bash
-cd frontend
-npm install
-npm run build      # 产物到 frontend/dist
-cd ..
-```
-
-### 7.4 启动方式
-
-**推荐：launcher.py**（与打包行为一致）
-
-```bash
-python launcher.py
-```
-
-- 自动探测 8000~8099 可用端口（可用 `INVENTORY_PORT` 指定）
-- 初始化工作区（`%APPDATA%\进销存管理系统`）
-- 启动后台 uvicorn
-- 创建 pywebview 原生窗口（1280x800，min 1024x600），未装则退回 webbrowser
-
-**调试模式：直接 uvicorn**
-
-```bash
-cd backend
-uvicorn main:app --reload --host 127.0.0.1 --port 8000
-```
-
-**开发模式：dev-backend.ps1**
-
-```powershell
-.\dev-backend.ps1            # 杀掉旧 8000 端口进程 + 设 DEV=1 + --reload
-.\dev-backend.ps1 -KillOnly  # 只杀不启
-```
-
-**一键启动前后端：Start-Services.bat**
-
-```cmd
-Start-Services.bat
-# 后端：set DEV=1 && python main.py
-# 前端：npm run dev
-# 日志：service-backend.log / service-frontend.log
-```
-
-访问 [http://localhost:8000](http://localhost:8000) 即可使用。
-
-### 7.5 一键打包
-
-```bash
-# 确保前端已构建（frontend/dist 存在）
-python build.py
-```
-
-`build.py` 5 步流程：
-
-1. `build_frontend()` — `npm install` + `npm run build`
-2. `create_db_template()` — 复制 `inventory.db` 为 `inventory.db.template`
-3. `run_pyinstaller()` — `pyinstaller inventory.spec` 生成主程序
-4. `create_installer()` — 生成 `安装.bat` / `卸载.bat` / 桌面快捷方式
-5. `build_installer_exe()` — `pyinstaller installer.spec` 生成单文件安装器
-
-产物：
-
-- `dist/进销存管理系统/进销存管理系统.exe` — 应用主程序
-- `dist/进销存管理系统安装包.exe` — 单文件安装器
-
-### 7.6 测试
-
-```bash
-pytest
-```
-
-包含：
-
-- `tests/unit/` — 单元测试
-- `tests/integration/` — 集成测试
-- `tests/e2e/` — 端到端测试（FastAPI TestClient + 真实 SQLite）
-- `tests/invariants/` — 不变量测试（Truth Source Bypass 静态扫描 + 启动硬约束）
-
-### 7.7 环境变量
-
-| 变量 | 默认 | 说明 |
-|------|------|------|
-| `INVENTORY_PORT` | 自动 8000~8099 | 指定端口跳过自动检测 |
-| `INVENTORY_WORKSPACE` | `%APPDATA%\进销存管理系统` | 工作区根目录（优先级最高） |
-| `CORS_ORIGINS` | localhost 白名单 | 追加允许的前端源（逗号分隔） |
-| `SKIP_HARD_CONSTRAINTS` | — | 设为 `1` 跳过启动硬约束检查 |
-| `DEV` / `ENV` | — | 设为 `1` / `development` 启用 reload |
-
-**工作区布局**：数据库 `inventory.db`、上传文件 `uploads/images`、日志 `app.log`、端口记录 `port.txt` 均位于工作区根目录。
-
-### 7.8 启动硬约束
+### 7.2 启动硬约束
 
 应用启动时强制执行（`main.py::_run_truth_source_hard_constraints`）：
 
