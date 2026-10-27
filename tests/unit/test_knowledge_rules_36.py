@@ -156,6 +156,26 @@ def test_apply_migrates_old_active_rule_to_new_version(db, catalog):
     assert check_catalog(db, catalog) == []
 
 
+def test_apply_failure_leaves_no_partial_writes(db, catalog):
+    """apply 中途失败时整体回滚，不留半套版本（#60 用户故事 17）。"""
+    apply_catalog(db, catalog)
+    db.commit()
+    retired = next(item for item in catalog.rules if item.rule_id == 'TAX-VAT-003')
+    broken = replace(retired, title=retired.title + ' 违规改写')
+    fresh = replace(
+        next(item for item in catalog.rules if item.rule_id == 'TAX-VAT-001'),
+        rule_id='TAX-A0-001',
+    )
+    before = db.query(KnowledgeRule).count()
+    with pytest.raises(CatalogError):
+        apply_catalog(db, Catalog(rules=[fresh, broken] + [
+            item for item in catalog.rules if item.rule_id != 'TAX-VAT-003'
+        ], gaps=catalog.gaps))
+    db.rollback()
+    assert db.query(KnowledgeRule).count() == before
+    assert db.query(KnowledgeRule).filter_by(rule_id='TAX-A0-001').count() == 0
+
+
 def test_cross_period_rules_return_period_sources(seeded):
     cases = [
         ('TAX-VAT-001', '2010-06-30', 1, '增值税暂行条例'),
