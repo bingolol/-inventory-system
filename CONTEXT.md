@@ -1,7 +1,7 @@
 # CONTEXT.md - 进销存管理系统
 
-> **职责范围**：项目概述、架构核心约束（层级职责 + 五大红线）、业务规则（BR-x）总表、诊断/重构工具链的唯一权威。
-> **边界**：Agent 流程与偏好看 [AGENTS.md](AGENTS.md)；文档目录与各文档边界看 [docs/INDEX.md](docs/INDEX.md)；代码结构与模块详解看 [docs/架构/CODE_WIKI.md](docs/架构/CODE_WIKI.md)；自检分层（L1–L5）与 Golden Tests 看 [docs/规范/测试规范.md](docs/规范/测试规范.md)。新业务规则先加进本文 BR 表，其他文档只放指针。
+> **职责范围**：项目概述、技术栈、架构核心约束（层级职责 + 五大红线）、数据分级（L1–L4）、业务规则（BR-x）总表、诊断/重构工具链的唯一权威。
+> **边界**：Agent 流程与偏好看 [AGENTS.md](AGENTS.md)；产品定位与设计原则看 [PRODUCT.md](PRODUCT.md)；文档目录与各文档边界看 [docs/INDEX.md](docs/INDEX.md)；代码结构与模块详解看 [docs/架构/CODE_WIKI.md](docs/架构/CODE_WIKI.md)；自检分层（L1–L5）与 Golden Tests 看 [docs/规范/测试规范.md](docs/规范/测试规范.md)。新业务规则先加进本文 BR 表，其他文档只放指针。
 
 ## 项目概述
 
@@ -40,15 +40,17 @@
 
 ## 技术栈
 
+本节是技术栈的唯一权威；逐项依赖版本清单看 [docs/架构/CODE_WIKI.md §6 依赖关系](docs/架构/CODE_WIKI.md#6-依赖关系)。
+
 | 层次 | 技术 |
 |------|------|
-| 前端框架 | Vue.js 3 + Vite + Element Plus UI |
-| 状态管理 | Pinia |
-| 路由 | Vue Router 4 |
-| HTTP 客户端 | Axios |
-| 后端框架 | FastAPI (Python 3.x) |
+| 前端 | Vue 3.4 + Vite 5 + Element Plus 2.9 + Pinia 3 + Vue Router 4 + Axios + ECharts |
+| 桌面壳 | Electron 43（生产打包） + pywebview 6（launcher 备选） |
+| 后端 | FastAPI 0.110+ / Python 3.10+ |
 | ORM | SQLAlchemy 2.x |
-| 数据库 | SQLite |
+| 数据库 | SQLite（WAL 模式） |
+| 迁移 | Alembic（手动版本迁移） + `auto_migrate`（自动补列） |
+| AI 网关 | MCP（Model Context Protocol）>=1.2 |
 
 ## 架构分层
 
@@ -537,40 +539,7 @@ BS 利润公式：`收入 - 成本 - 期间费用 - 税金及附加 - 所得税 
 
 ## 产品设计原则
 
-### PR-1: 前端隐藏专业术语
-
-前端不得直接展示会计科目和借贷分录。`FinanceEngine` 在后台生成专业凭证，前端只展示业务语言：
-
-| ❌ 不要 | ✅ 要 |
-|---------|-------|
-| 借：库存商品 1000 贷：银行存款 1000 | 库存增加了 100 个，银行存款减少了 1000 元 |
-| 借：主营业务成本 500 贷：库存商品 500 | 出库了 50 个，成本 500 元 |
-| 借方/贷方/科目名称 | 业务描述（钱/货/往来对象） |
-
-会计核算专用页面（凭证管理、科目余额表）可按会计格式展示，但所有业务操作类界面（采购/销售/库存/费用）严禁出现会计科目。
-
-### PR-2: 报表直击痛点（含已知局限）
-
-> **已知局限**：
-> 1. **应收/应付汇总**：通过前端聚合未结清订单计算，不支持大数据分页。远期需加 `GET /finance/receivable/summary` 后端端点。
-> 2. **月度损益不含费用**：`GET /reports/profit` 不返回费用汇总，需额外调 expenses API 前端计算。远期建议 profit 端点内置 expense 字段。
-> 3. **税务速算需 2 请求**：增值税月报 + 所得税季报分开调用。远期建议合并为 `GET /tax-report/dashboard-summary`。
-> 4. **坏账核销端点暂未实现**：[models_finance.py](backend/models_finance.py) 已有 `BadDebt`
-> 
-> **已实现**：
-> - 报表端点支持 `trace` 参数返回数据追溯链，`reconcile` 参数启用双路径对账验证
-> - `check_global_balance()` 全局借贷平衡校验 + `check_accounting_equation()` 会计方程式独立验证（`backend/rules/runtime_checks.py`），与 BS 报表走两条独立路径互为对账 模型，但无对应 router 暴露。实现需先确认会计处理方式（直接冲销法 vs 备抵法）、增值税是否转出、是否关联原销售单/发票等设计决策，待后续排期。AI Agent 触发坏账核销场景时应跳过或标记为"未实现"，不要尝试调用 `POST /api/finance/bad-debt`（会 404）。
-
-老板不关心复杂的勾稽关系，只关心四个问题。所有报表设计围绕核心问题展开：
-
-| 老板问 | 对应报表 | 数据来源 |
-|--------|----------|----------|
-| **这月赚了多少？** | 月度损益速览 | 利润表+ 本期收入/成本/费用汇总 |
-| **仓库压了多少钱？** | 库存资金占用 | StockMove 加权平均成本 × 当前库存量 |
-| **客户欠我多少钱？** | 应收汇总 | 往来账龄 + 未收销售单 |
-| **这个月该交多少税？** | 税务速算 | 增值税 + 企业所得税 + 附加税 |
-
-税务报表输出格式与税务局电子申报系统一致，数字可直接照抄填写，无需二次计算。
+产品定位与设计原则（PR-1 前端隐藏专业术语、PR-2 报表直击痛点）的唯一权威是 [PRODUCT.md](PRODUCT.md#产品设计原则pr)。
 
 ---
 
@@ -578,13 +547,6 @@ BS 利润公式：`收入 - 成本 - 期间费用 - 税金及附加 - 所得税 
 
 ### DS-1: 本地单机系统（已确认决策）
 
-本系统设计为**本地单机部署**（localhost / 内网），不面向公网暴露：
+本系统设计为**本地单机部署**（localhost / 内网），不面向公网暴露；因此 localStorage 存 token、不做公网级 CSRF/XSS 纵深加固、HTTPS 仅建议经反向代理启用，都是与部署环境匹配的故意取舍，不是疏漏。
 
-| 方面 | 决策 | 理由 |
-|------|------|------|
-| 部署范围 | 用户个人电脑或公司内网服务器 | 面向中小企业，无 SaaS 化需求 |
-| Token 存储 | localStorage（不改成 httpOnly cookie） | 无 XSS 攻击面（浏览器仅加载自家前端），简化架构 |
-| 密码安全 | 当前措施已足够 | pbkdf2 哈希 + 盐 + 限流 + timing-safe 比较 |
-| 传输加密 | 建议通过反向代理（nginx/caddy）启用 HTTPS | 内网传输非明文即可，非强制 |
-
-**安全决策原则**：系统安全措施与部署环境匹配。本地单机场景下，localStorage token 存储和公网级 CSRF/XSS 纵深防御的投入产出比低，不做额外加固。如需公网部署，应整体评估安全方案（WAF、HTTPS、httpOnly cookie、CSRF token 等）。
+完整决策表、理由与「何时必须重评」见 [docs/adr/设计决策.md](docs/adr/设计决策.md) D-10；生产部署与回滚步骤见 [docs/操作/生产环境部署指南.md](docs/操作/生产环境部署指南.md)。

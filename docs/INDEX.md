@@ -37,24 +37,26 @@ doc-type: catalog
 | 主题 | 唯一权威 |
 |------|----------|
 | 项目概述、架构约束、业务规则（BR-x）、技术栈、数据分级（L1/L2/L4） | [CONTEXT.md](../CONTEXT.md) |
+| 常用诊断/重构工具链入口 | [CONTEXT.md](../CONTEXT.md) |
 | Agent 规则、流程与偏好 | [AGENTS.md](../AGENTS.md) |
 | 产品定位与设计原则 | [PRODUCT.md](../PRODUCT.md) |
 | 领域术语与口径 | [GLOSSARY.md](../GLOSSARY.md) |
-| 代码结构：模块职责、关键类与函数、依赖、环境变量、启动硬约束 | [CODE_WIKI.md](架构/CODE_WIKI.md) |
+| 代码结构：模块职责、关键类与函数、依赖、启动硬约束 | [CODE_WIKI.md](架构/CODE_WIKI.md) |
 | 代码文件位置与目录树 | [文件索引.md](架构/文件索引.md) |
-| 安装、启动、打包（运行命令） | [README.md](../README.md) |
+| 安装、启动、打包（运行命令）与环境变量表 | [README.md](../README.md) |
 | 生产部署与回滚 | [生产环境部署指南.md](操作/生产环境部署指南.md) |
-| 测试分层、自检 L1–L5、Golden 验算 | [测试规范.md](规范/测试规范.md) |
-| 编码规范与反模式红线（AP） | [开发规范.md](规范/开发规范.md) |
+| 测试分层、自检 L1–L5、Golden 验算、测试反模式（`Test-AP-`） | [测试规范.md](规范/测试规范.md) |
+| 编码规范与反模式红线（裸 `AP-` 编号由本文独占；错误处理类用 `Error-AP1~AP7`，测试类用 `Test-AP-1~5`） | [开发规范.md](规范/开发规范.md) |
 | 前端视觉、组件与前端代码规范 | [前端规范.md](规范/前端规范.md) |
 | 错误码、错误消息（BusinessError、ActionType、Error-AP） | [错误信息规范.md](规范/错误信息规范.md) |
 | 项目独有 Agent 技能（bs-diag / audit-truth-source / finance-agent） | [agent_skills.md](agents/agent_skills.md) |
 | 记忆系统运维（Mnemon 钩子、写入、打分、收口） | [记忆系统运维.md](规范/记忆系统运维.md) |
 | Issue 追踪、任务拆分、标签与领域文档配置 | [agents/](./agents/issue-tracker.md) |
-| 记账 Agent 的 API 操作模板与场景 | [操作模板/README.md](操作/模板/README.md) |
+| 记账 Agent 的 API 操作模板、操作铁律、必填请求头、默认账本与场景 | [操作模板/README.md](操作/模板/README.md) |
 | 报表版本与外部凭证核对的操作步骤 | [操作模板/报表版本与外部凭证核对.md](操作/模板/报表版本与外部凭证核对.md) |
 | 字段级真相源与读写边界；表结构完整定义以 `backend/models*.py` 源码为准 | [单一真相源原则.md](架构/单一真相源原则.md) |
 | 数据变更传播路径（入口 → 同事务写入 → 真相源 → 下游） | [数据因果链.md](架构/数据因果链.md) |
+| 已知代码边界与缺陷快照（临时记录，修复后删除） | [数据因果链.md](架构/数据因果链.md) §11 |
 | 业务场景因果链（业务事实 → 会计实务 → 数据链） | [业务因果链.md](业务/业务因果链.md) |
 | 补充性架构专题：核心表关系索引（字段以 `models*.py` 为准）、库存调整流程、设计约束、安全机制、性能考虑 | [架构参考.md](架构/架构参考.md) |
 | 模块级业务规则与联动 | [功能模块说明.md](业务/功能模块说明.md) |
@@ -159,4 +161,4 @@ doc-type: catalog
 
 ---
 
-*文档索引 v4.2 | 2026-10-28 | doc-type: catalog*
+*文档索引 v4.3 | 2026-10-28 | doc-type: catalog*

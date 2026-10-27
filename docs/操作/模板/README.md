@@ -128,7 +128,7 @@ doc-type: reference
 ## 发票录入统一走 /api/invoices/quick
 
 所有发票（进项/销项）都用 `create_input_invoice_quick()` / `create_output_invoice_quick()`：
-- 只传 `amount_with_tax` + `tax_rate`，系统自动算不含税和税额
+- 必传 `amount_with_tax` + `tax_amount`（票面税额）+ `tax_rate`；税额是外部输入，系统不推导（BR-27），不含税金额 = 含税 − 税额
 - 必填 `items`（商品明细数组，至少 1 行）
 - 销项必填 `sale_order_action`：`"auto_create"`（自动建销售单）或 `"link_existing"`（关联已有）
 - 进项必填 `purchase_order_action`（同上）
@@ -230,6 +230,52 @@ ping()  # 返回 "ok" 说明后端正常
 
 第一次使用系统要先跑 [01_init.py](templates/01_init.py) 初始化数据库和创建账本。
 
+### 操作铁律
+
+1. 必须调用 API 获取真实数据，禁止假设或编造
+2. 所有记账走本系统 API，禁止用文本/表格/笔记替代
+3. 所有请求必须带 `X-Account-ID`
+4. 先查后写；发票录入优先用 `POST /api/invoices/quick`（见下文「发票录入统一走 /api/invoices/quick」）
+5. 不重试失败的调用，不自动确认危险操作（见上文「你不做的事」）
+
+### 每个请求必带的头
+
+| Header | 说明 |
+|--------|------|
+| `X-Account-ID` | 账本 ID（区分多套账，缺失返回 401） |
+| `X-Operator: ai` | AI 请求标识（写入操作日志） |
+| `Content-Type: application/json` | 写操作必需 |
+
+模板脚本已封装好这些头；只有绕过模板直接调 HTTP 时才需要自己拼。
+
+### 默认账本
+
+| 账本名称 | 代码 | 类型 |
+|---------|------|------|
+| 日运办公 | riyun | 公司 |
+| 巧游电子科技有限公司 | qiaoyou | 公司 |
+| 个人 | personal | 个人 |
+| 李友桥个人流水账 | liyouqiao | 个人 |
+
+> ID 可能变化，最终以 `GET /api/accounts` 返回为准；不确定时先问用户，不要猜。
+
+### 30 秒快速入门（裸 HTTP）
+
+```bash
+# 1. 健康检查
+curl http://localhost:8000/api/health
+
+# 2. 确认账本（不确定时先问用户）
+curl -H "X-Account-ID: 1" http://localhost:8000/api/accounts
+
+# 3. 开一张销项发票（自动生成销售单；税额按票面填写，系统不推导）
+curl -X POST http://localhost:8000/api/invoices/quick \
+  -H "X-Account-ID: 1" \
+  -H "X-Operator: ai" \
+  -H "Content-Type: application/json" \
+  -d '{"invoice_no":"20260001","direction":"out","invoice_type":"ordinary","amount_with_tax":113.00,"tax_amount":13.00,"tax_rate":0.13,"counterparty_name":"张三","seller_name":"日运办公","buyer_name":"张三","issue_date":"2026-10-27","items":[{"product_id":1,"quantity":2,"unit_price":50.00,"tax_rate":0.13}],"sale_order_action":"auto_create"}'
+```
+
 ## 前置依赖（系统会拒绝并报错，如果顺序错了）
 
 | 想做的事 | 前置条件 |
@@ -293,21 +339,36 @@ ping()  # 返回 "ok" 说明后端正常
 - 采购链路：发票 → 取 `related_order_id`（= purchase_order_id）→ 付款/退货
 - 用 `extract_field(resp, "related_order_id")` 提取这个关联订单 ID
 
-## 错误码对照与 AI 应对
+## 错误应对（AI 怎么回应报错）
 
-系统报错时返回 `{"ok": False, "entity": {"error": {"code":..., "message":..., "ai_instruction":...}}}`。用 `extract_error(resp)` 取出来。AI 应对动作：
+系统报错时返回 6 字段结构：`{"ok": False, "entity": {"error": {"code":..., "message":..., "action":..., "action_data":..., "data":..., "ai_instruction":...}}}`。用 `extract_error(resp)` 取出来。
 
-| code | 含义 | AI 应对 |
-|------|------|---------|
-| `VALIDATION_ERROR` | 输入数据校验失败（如季度>4、金额为负、银行对账未确认就月结） | 把 message 转告用户，问用户修正 |
-| `BUSINESS_ERROR` | 业务规则违反（如发票金额不平衡、税率非法） | 把 message 转告用户，让用户检查输入 |
-| `INVENTORY_INSUFFICIENT` | 库存不足（如销售出库 > 当前库存、采购退货 > 已售出数量） | 把 message 转告用户；若是服务类商品忘了 `track_inventory=False`，让用户改商品 |
-| `INVOICE_AMOUNTS_NOT_BALANCED` | 发票三件套不平衡（不含税+税额≠价税合计） | 让用户检查 amount_with_tax 和 tax_rate 是否匹配 |
-| `NOT_FOUND` | 资源不存在（如 ID 写错） | 让用户确认 ID，或调用 list 查 |
-| `PERMISSION_DENIED` | 账本权限不足 | 检查 `set_account()` 是否设错 |
-| `TIMEOUT` | 危险操作确认超时 | 提示用户重新发起 |
+**先读 `ai_instruction` 与 `action`，不要自己按 code 猜应对**——每个错误码在 `backend/errors.py` 的 `ERROR_REGISTRY` 里都自带给 AI 的指令。错误码全清单、字段含义与消息模板见 [错误信息规范.md](../../规范/错误信息规范.md)。
 
-**AI 不应该重试同一调用。** 报错就转告用户，等用户给修正后的输入。
+| `action` | AI 应对 |
+|------|---------|
+| `none` | 转告 `message`，不重试（`ai_instruction` 多为 `STOP_RETRYING`） |
+| `user_input` | 转告 `message` 与 `data.details`，请用户修正输入后重发 |
+| `user_confirm` | 转告 `message` + 业务影响（见下节），等用户明确确认再继续 |
+| `user_select` | 把 `action_data` 里的选项列给用户选 |
+| `retry` | 只有这种情况可以重试 |
+| `login` | 提示用户重新登录 |
+| `contact_admin` | 转告用户联系管理员，不重试 |
+
+几个需要额外解释的真实错误码：
+
+| code | 补充说明 |
+|------|---------|
+| `VALIDATION_ERROR` | 输入校验失败（如季度 > 4、金额为负、银行对账未确认就月结）。转告 `data.details`，请用户修正 |
+| `INVENTORY_INSUFFICIENT`（409，`user_confirm`） | 系统会问「是否强制出库」。若根因是服务类商品忘了设 `track_inventory=False`，要提示用户改商品，而不是强制出库 |
+| `INVOICE_AMOUNTS_NOT_BALANCED` | 三件套必须 `不含税 + 税额 == 价税合计`（容差 0.01）。税额按票面填、不由税率推导（BR-27），让用户核对票面三个金额 |
+| `*_NOT_FOUND`（`ORDER_` / `INVOICE_` / `PRODUCT_` / `SUPPLIER_` / `CUSTOMER_` / `EXPENSE_` / `FIXED_ASSET_` / `BANK_ACCOUNT_` / `CASH_FLOW_` / `INTAKE_`） | 没有通用 `NOT_FOUND`，一律按实体前缀。让用户确认 ID，或先调用对应 list 查 |
+| `ENDPOINT_NOT_ALLOWED_FOR_AI`（403） | 该接口对 AI 未开放，改用响应里 `suggested_endpoint` 给的规范接口，不要绕过 |
+| `READONLY_DATA`（403） | 系统处于维护模式、数据只读，等维护结束，不要重试 |
+| `SECURITY_VIOLATION`（403） | 操作被安全策略拦截，只能走合规 API |
+| `DUPLICATE_ENTRY` / `RULE_VIOLATION` | 转告 `data.details`，请用户修正输入 |
+
+**除 `action: retry` 外，AI 不应该重试同一调用。** 报错就转告用户，等用户给修正后的输入。
 
 ## 危险操作的业务影响（必须告诉用户）
 
@@ -330,8 +391,9 @@ ping()  # 返回 "ok" 说明后端正常
 **金额：**
 - 所有金额用 `Decimal` 或 `float`，2 位小数
 - 发票三件套必须等式成立：`不含税 + 税额 == 价税合计`（容差 0.01）
-- 含税金额 `amount_with_tax` 和税率 `tax_rate` 给定后，系统自动算不含税和税额
-- 用户说"开张发票 1000 元"：**必须问清楚是含税还是不含税**，含税填 `amount_with_tax`，不含税填 `amount_without_tax`
+- 发票必传 `amount_with_tax`（价税合计）+ `tax_amount`（票面税额）+ `tax_rate`；**没有 `amount_without_tax` 字段**，不含税金额由系统按「含税 − 税额」得出，不用自己算
+- 税额是外部输入、系统不推导（BR-27），因此有三条硬校验：`tax_rate > 0` 时 `tax_amount` 必填且不能为 0；红字发票 `amount_with_tax` 与 `tax_amount` 符号必须一致；`|amount_with_tax|` 不能小于 `|tax_amount|`
+- 用户说"开张发票 1000 元"：**必须问清楚是含税还是不含税，以及票面税额**。含税就填 `amount_with_tax`；用户给的是不含税金额时，先按票面换算成价税合计再填
 - 银行账户余额不能为负，付款前确认余额足够
 
 **日期格式：**

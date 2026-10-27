@@ -4,10 +4,10 @@ doc-type: reference
 
 # 领域文档配置
 
-> **职责范围**：领域文档布局约定的唯一权威——`GLOSSARY.md` 收术语、`docs/adr/` 收决策、`CONTEXT.md` 收背景与导航。
-> **边界**：术语正文看 [GLOSSARY.md](../../GLOSSARY.md)；决策正文看 [docs/adr/](../adr/设计决策.md)；文档目录看 [INDEX.md](../INDEX.md)。
+> **职责范围**：领域文档的阅读顺序与维护细则。
+> **边界**：「哪类内容放哪个文档」的布局映射以 [INDEX.md](../INDEX.md)「文档边界」表为准，本文不重复；术语正文看 [GLOSSARY.md](../../GLOSSARY.md)；决策正文看 [docs/adr/](../adr/设计决策.md)。
 
-本项目采用单一领域文档布局：根目录 `GLOSSARY.md` 保存业务术语，`docs/adr/` 保存设计决策。`CONTEXT.md` 继续保存项目背景和代码导航，不用术语表替代。
+领域文档布局（GLOSSARY 收术语、`docs/adr/` 收决策、CONTEXT.md 收背景与导航）详见 [INDEX.md](../INDEX.md)「文档边界」表。
 
 ## 阅读顺序
 

@@ -6,7 +6,7 @@ doc-type: reference
 
 > 面向中小企业的全栈业务管理平台 —— 库存 · 采购销售 · 财务税务报表 · 个人流水，一站式记账。
 >
-> **职责范围**：安装、启动、打包等运行命令，AI Agent 操作铁律与文档导航的唯一权威（面向使用者）。
+> **职责范围**：安装、启动、打包等运行命令，环境变量表，AI Agent 操作铁律与文档导航的唯一权威（面向使用者）。
 > **边界**：架构与业务规则看 [CONTEXT.md](./CONTEXT.md)；代码结构看 [docs/架构/CODE_WIKI.md](docs/架构/CODE_WIKI.md)；生产部署与回滚看 [docs/操作/生产环境部署指南.md](docs/操作/生产环境部署指南.md)；全部文档清单看 [docs/INDEX.md](./docs/INDEX.md)。命令变了先改本文，别处只放指针。
 
 ![Vue](https://img.shields.io/badge/Vue-3.4-42b883) ![FastAPI](https://img.shields.io/badge/FastAPI-0.110+-009688) ![SQLite](https://img.shields.io/badge/SQLite-sqlalchemy2-003b57) ![Python](https://img.shields.io/badge/Python-3.10+-blue) ![Platform](https://img.shields.io/badge/Platform-Windows-lightgrey)
@@ -18,9 +18,9 @@ doc-type: reference
 - [快速开始](#快速开始)
 - [一键打包](#一键打包)
 - [🤖 AI Agent 使用手册](#-ai-agent-使用手册)
+- [文档导航](#文档导航)
 - [环境变量](#环境变量)
 - [测试](#测试)
-- [文档导航](#文档导航)
 - [贡献与许可](#贡献与许可)
 
 ---
@@ -105,32 +105,9 @@ python build.py
 
 本系统为 AI Agent（Claude / GPT / GLM 等）提供**完整的 REST API 操作能力**。所有记账操作都应通过 API 完成，禁止用文本/表格/笔记替代。
 
-### 快速入门（30 秒上手）
+操作铁律、必填请求头（`X-Account-ID` / `X-Operator`）、默认账本、curl 快速入门、模板参数、危险操作确认与错误应对，全部见 **[docs/操作/模板/README.md](docs/操作/模板/README.md)**。
 
-```bash
-# 1. 健康检查
-curl http://localhost:8000/api/health
-
-# 2. 确认账本（不确定时先问用户）
-curl -H "X-Account-ID: 1" http://localhost:8000/api/accounts
-
-# 3. 开一张销项发票（自动生成销售单；税额按票面填写，系统不推导）
-curl -X POST http://localhost:8000/api/invoices/quick \
-  -H "X-Account-ID: 1" \
-  -H "X-Operator: ai" \
-  -H "Content-Type: application/json" \
-  -d '{"invoice_no":"20260001","direction":"out","invoice_type":"ordinary","amount_with_tax":113.00,"tax_amount":13.00,"tax_rate":0.13,"counterparty_name":"张三","seller_name":"日运办公","buyer_name":"张三","issue_date":"2026-10-27","items":[{"product_id":1,"quantity":2,"unit_price":50.00,"tax_rate":0.13}],"sale_order_action":"auto_create"}'
-```
-
-**必填请求头**：
-
-| Header | 说明 |
-|--------|------|
-| `X-Account-ID` | 账本 ID（区分多套账，缺失返回 401） |
-| `X-Operator: ai` | AI 请求标识（写入操作日志） |
-| `Content-Type: application/json` | 写操作必需 |
-
-### 完整手册（按需深入）
+### 文档导航
 
 | 文档 | 内容 | 适用场景 |
 |------|------|----------|
@@ -139,28 +116,11 @@ curl -X POST http://localhost:8000/api/invoices/quick \
 | 🧭 **[AGENTS.md](./AGENTS.md)** | 项目地图、稳定规则、工作入口 | Agent 接手本仓库时先读 |
 | 🗂️ **[CONTEXT.md](./CONTEXT.md)** | 项目上下文 + 业务规则（BR） | 改业务逻辑前查已确认决策 |
 
-**操作铁律**（详见 [`docs/操作/模板/README.md`](docs/操作/模板/README.md)）：
-
-1. 必须调用 API 获取真实数据，禁止假设/编造
-2. 所有记账走本系统 API，禁止用文本/表格替代
-3. 所有请求必须带 `X-Account-ID` header
-4. 先查后写（幂等创建，避免重复）
-5. 发票录入优先用 `POST /api/invoices/quick`；税额按票面填写，系统不推导
-
-### 默认账本
-
-| 账本名称 | 代码 | 类型 |
-|---------|------|------|
-| 日运办公 | riyun | 公司 |
-| 巧游电子科技有限公司 | qiaoyou | 公司 |
-| 个人 | personal | 个人 |
-| 李友桥个人流水账 | liyouqiao | 个人 |
-
-> ID 可能变化，最终以 `GET /api/accounts` 返回为准。
-
 ---
 
 ## 环境变量
+
+> 本表是环境变量的唯一权威；[CODE_WIKI.md §7](docs/架构/CODE_WIKI.md#7-项目运行方式) 只保留启动硬约束等代码级说明。
 
 | 变量 | 默认 | 说明 |
 |------|------|------|
@@ -181,11 +141,7 @@ $env:INVENTORY_PORT = '8080'
 
 ## 测试
 
-```bash
-pytest
-```
-
-包含单元测试（`tests/unit/`）、集成测试（`tests/integration/`）、E2E 测试（`tests/e2e/`，基于 FastAPI TestClient + 真实 SQLite）。
+后端测试入口：`pytest`。测试分层（单元/集成/Golden/不变量/E2E）、前端测试命令与自检 L1–L5 详见 [docs/规范/测试规范.md](docs/规范/测试规范.md)。
 
 ## 文档导航
 
