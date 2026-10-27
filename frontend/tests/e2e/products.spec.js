@@ -94,7 +94,7 @@ test.describe('商品管理', () => {
       const skuValue = firstSku?.trim();
 
       if (!skuValue) {
-        test.skip();
+        test.skip(true, '首行没有 SKU，跳过 SKU 精确匹配');
         return;
       }
 

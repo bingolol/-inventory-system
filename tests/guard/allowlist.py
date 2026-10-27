@@ -37,20 +37,7 @@ class CleanupEntry:
 
 
 # 当前存量（随清理票推进删除；清零后整个常量删除）：
-CLEANUP_ALLOWLIST: tuple[CleanupEntry, ...] = (
-    CleanupEntry(
-        rule="G-05",
-        path="frontend/tests/e2e/products.spec.js",
-        ticket="#48",
-        reason="test.skip() 无 reason（条件跳过缺 SKU 场景），随 #48 补 reason 后删除本条",
-    ),
-    CleanupEntry(
-        rule="G-20",
-        path="frontend/tests/e2e/debug-row.spec.js",
-        ticket="#48",
-        reason="调试 spec 残留，随 #48 删除该文件后删除本条",
-    ),
-)
+CLEANUP_ALLOWLIST: tuple[CleanupEntry, ...] = ()
 
 
 def apply_allowlist(violations, entries=CLEANUP_ALLOWLIST):

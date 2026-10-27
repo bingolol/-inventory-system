@@ -69,6 +69,9 @@ backend/run_*test.py
 .coverage
 test_output.txt
 test_results.txt
+# Runtime artifacts / test results (never commit)
+backend/port.txt
+test_finance_full_result.json
 frontend/test-report.html
 frontend/test-results/
 frontend/e2e-*.png

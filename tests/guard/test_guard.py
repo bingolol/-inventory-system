@@ -117,6 +117,22 @@ SAMPLES: dict[str, tuple[list[tuple[str, str]], list[tuple[str, str]]]] = {
         ],
         [("frontend/tests/e2e/demo.spec.js", "test('x', () => {\n  expect(1).toBe(1);\n});\n")],
     ),
+    "G-09": (
+        [
+            ("frontend/tests/unit/demo.test.js", "test('x', () => {\n  console.log('debug');\n});\n"),
+            ("frontend/tests/e2e/demo.spec.js", "test('x', () => {\n  debugger;\n});\n"),
+        ],
+        [("frontend/tests/unit/demo.test.js", "test('x', () => {\n  expect(1).toBe(1);\n});\n")],
+    ),
+    "G-21": (
+        [
+            ("frontend/tests/unit/demo.test.js", "test('x', () => {\n  console.log('debug');\n});\n"),
+        ],
+        [
+            # consoleErrors 捕获器自身允许输出诊断，不触发 G-21。
+            ("frontend/tests/e2e/consoleErrors.spec.js", "console.log('diagnostic');\n"),
+        ],
+    ),
 }
 
 

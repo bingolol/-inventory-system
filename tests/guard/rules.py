@@ -153,6 +153,8 @@ def _detect_g14(rel: str, tree: ast.Module):
 _G05_JS = re.compile(r"\b(test|it|describe)\.(?:skip|fixme)\(\s*\)")
 _G18 = (re.compile(r"\bconsole\.log\s*\("), re.compile(r"\bdebugger\b"))
 _G19 = (re.compile(r"\binnerHTML\s*="), re.compile(r"\bv-html\b"))
+_G09 = (re.compile(r"\bconsole\.log\s*\("), re.compile(r"\bdebugger\b"))
+_G21 = re.compile(r"\bconsole\.log\s*\(")
 
 
 def _detect_g05_js(rel: str, source: str):
@@ -181,6 +183,22 @@ def _detect_g20(rel: str, source: str):
         yield Violation("G-20", rel, 0, "禁止 debug-*.spec.js 调试 spec 入库")
 
 
+def _detect_g09(rel: str, source: str):
+    for pattern in _G09:
+        for match in pattern.finditer(source):
+            line = source.count("\n", 0, match.start()) + 1
+            yield Violation("G-09", rel, line, f"前端测试禁止调试残留（{pattern.pattern}）")
+
+
+def _detect_g21(rel: str, source: str):
+    # consoleErrors 捕获器本身负责输出诊断；其余前端测试禁止 console.log。
+    if Path(rel).name == "consoleErrors.spec.js":
+        return
+    for match in _G21.finditer(source):
+        line = source.count("\n", 0, match.start()) + 1
+        yield Violation("G-21", rel, line, "前端测试禁止 console.log，改用断言或 test.info().annotations")
+
+
 PYTHON_DETECTORS = {
     "G-02": _detect_g02,
     "G-03": _detect_g03,
@@ -194,9 +212,11 @@ PYTHON_DETECTORS = {
 
 JS_DETECTORS = {
     "G-05": _detect_g05_js,
+    "G-09": _detect_g09,
     "G-18": _detect_g18,
     "G-19": _detect_g19,
     "G-20": _detect_g20,
+    "G-21": _detect_g21,
 }
 
 # ---------- 规则元数据 ----------
@@ -216,6 +236,7 @@ RULE_META = {
         RuleMeta("G-03", "assert True / 空测试", "error"),
         RuleMeta("G-04", "try/except: pass", "error"),
         RuleMeta("G-05", "skip 无 reason / xfail（pytest + e2e）", "error"),
+        RuleMeta("G-09", "前端测试 console.log/debugger", "error"),
         RuleMeta("G-11", "backend 裸 except:", "error"),
         RuleMeta("G-12", "eval/exec/os.system/shell=True", "error"),
         RuleMeta("G-13", "SQL f-string 拼接", "error"),
@@ -223,6 +244,7 @@ RULE_META = {
         RuleMeta("G-18", "frontend/src console.log/debugger", "error"),
         RuleMeta("G-19", "frontend/src innerHTML/v-html", "error"),
         RuleMeta("G-20", "frontend/tests/e2e debug-*.spec.js", "error"),
+        RuleMeta("G-21", "前端测试 console.log（consoleErrors 白名单）", "error"),
     )
 }
 
@@ -256,6 +278,10 @@ SCOPES = {
         excludes=("backend/scripts/",),
     ),
     "js_e2e": FileScope(includes=(("frontend/tests/e2e", "**/*.spec.js"),)),
+    "js_frontend_tests": FileScope(
+        includes=(("frontend/tests", "**/*.js"),),
+        excludes=("frontend/tests/e2e/qiaoyou-",),
+    ),
     "js_src": FileScope(
         includes=(
             ("frontend/src", "**/*.js"),
@@ -273,6 +299,7 @@ SCOPED_RULES = {
     "python_backend": ("G-11", "G-12", "G-13"),
     "python_handlers": ("G-14",),
     "js_e2e": ("G-05", "G-20"),
+    "js_frontend_tests": ("G-09", "G-21"),
     "js_src": ("G-18", "G-19"),
 }
 

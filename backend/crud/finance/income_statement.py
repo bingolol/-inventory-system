@@ -52,7 +52,7 @@ def _confirmed_expense_details(db: Session, account_id: int, ledger: Ledger,
         AccountMove.ledger_id == ledger.id, origin.ledger_id == ledger.id, LedgerAccount.ledger_id == ledger.id,
         LedgerAccount.code.in_(['6601', '6602']), AccountMove.date_l1 >= start_dt.date(),
         AccountMove.date_l1 <= end_dt.date(),
-        or_(AccountMove.source_model == None, ~AccountMove.source_model.in_(_CLOSE_SOURCE_MODELS)),
+        or_(AccountMove.source_model.is_(None), ~AccountMove.source_model.in_(_CLOSE_SOURCE_MODELS)),
     ).all()
     for code, debit, credit, source_model, category, move_id in rows:
         amount = _d(debit) - _d(credit)
@@ -125,7 +125,7 @@ def _ledger_independent_profit(db: Session, ledger: Ledger, start_dt: datetime, 
             AccountMove.date_l1 >= start_d,
             AccountMove.date_l1 <= end_d,
             # source_model 为 NULL 时不算结转凭证（旧数据/手工凭证），需包含
-            or_(AccountMove.source_model == None, ~AccountMove.source_model.in_(_CLOSE_SOURCE_MODELS)),
+            or_(AccountMove.source_model.is_(None), ~AccountMove.source_model.in_(_CLOSE_SOURCE_MODELS)),
         ).group_by(LedgerAccount.code).all()
         total = Decimal("0")
         for _, d_sum, c_sum in rows:
