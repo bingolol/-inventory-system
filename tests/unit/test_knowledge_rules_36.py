@@ -13,7 +13,7 @@ from knowledge.registry import POLICY_FACT_KEYS
 from knowledge.seed import apply_catalog, check_catalog
 from knowledge.spec import Catalog, CatalogError
 from models_knowledge import (
-    KnowledgeRule, KnowledgeRuleLink, KnowledgeRuleSource,
+    KnowledgeRule, KnowledgeRuleGap, KnowledgeRuleLink, KnowledgeRuleSource,
 )
 from routers import knowledge_rules as knowledge_router
 from services import knowledge_rules as knowledge_service
@@ -79,6 +79,7 @@ def test_seed_is_idempotent_and_check_passes(db, catalog):
     assert second == {
         'inserted': 0, 'updated': 0, 'unchanged': 181,
         'gaps_inserted': 0, 'gaps_updated': 0, 'gaps_unchanged': 32,
+        'gaps_deleted': 0,
     }
     assert check_catalog(db, catalog) == []
 
@@ -139,6 +140,48 @@ def test_apply_closes_old_active_003(db, catalog):
     db.refresh(row)
     assert row.status == 'retired'
     assert counts['updated'] == 1
+    assert check_catalog(db, catalog) == []
+
+
+@pytest.mark.parametrize('closed_status', ['superseded', 'retired'])
+def test_historical_version_content_cannot_be_overwritten(db, catalog, closed_status):
+    apply_catalog(db, catalog)
+    db.commit()
+    v1 = next(item for item in catalog.rules if item.rule_id == 'ACC-IS-001')
+    v1_closed = replace(v1, status=closed_status, effective_to='2025-12-31')
+    v2 = replace(
+        v1, version=2, supersedes_version=1, status='active',
+        effective_from='2026-01-01', effective_to=None,
+        title='会小企02表第1行 营业收入（2026版）',
+        body=v1.body + ' 2026 版按新口径解释。',
+    )
+    base_rules = [item for item in catalog.rules if item.rule_id != 'ACC-IS-001']
+    apply_catalog(db, Catalog(rules=[v1_closed, v2] + base_rules, gaps=catalog.gaps))
+    db.commit()
+
+    changed = replace(v1_closed, body=v1_closed.body + ' 历史版本被改写。')
+    with pytest.raises(CatalogError, match='禁止覆盖'):
+        apply_catalog(db, Catalog(rules=[changed, v2] + base_rules, gaps=catalog.gaps))
+
+
+def test_check_reports_and_apply_removes_stale_gap(db, catalog):
+    apply_catalog(db, catalog)
+    db.commit()
+    db.add(KnowledgeRuleGap(
+        target_type='report_line', target_key='balance_sheet:1',
+        scope='global', scope_key='global', reason='stale gap', status='waived',
+    ))
+    db.commit()
+
+    problems = check_catalog(db, catalog)
+    assert any('多出缺口' in problem for problem in problems), problems
+
+    counts = apply_catalog(db, catalog)
+    db.commit()
+    assert counts['gaps_deleted'] == 1
+    assert db.query(KnowledgeRuleGap).filter_by(
+        target_type='report_line', target_key='balance_sheet:1',
+        scope_key='global').count() == 0
     assert check_catalog(db, catalog) == []
 
 

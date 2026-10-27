@@ -171,12 +171,18 @@ def check_catalog(db, catalog: Catalog) -> list[str]:
             problems.append(f'数据库多出 active 规则版本 {row.rule_id} v{row.version}')
     gap_rows = db.query(KnowledgeRuleGap).all()
     gap_map = {(gap.target_type, gap.target_key, gap.scope_key): gap for gap in gap_rows}
+    expected_gap_keys = {
+        (gap.target_type, gap.target_key, gap.scope_key) for gap in catalog.gaps
+    }
     for gap in catalog.gaps:
         row = gap_map.get((gap.target_type, gap.target_key, gap.scope_key))
         if row is None:
             problems.append(f'缺少缺口 {gap.target_type}:{gap.target_key}')
         elif (row.reason, row.status, row.source_note) != (gap.reason, gap.status, gap.source_note):
             problems.append(f'缺口内容不一致 {gap.target_type}:{gap.target_key}')
+    for key in gap_map:
+        if key not in expected_gap_keys:
+            problems.append(f'数据库多出缺口 {key[0]}:{key[1]}')
     records = load_records(db)
     coverage = build_coverage(records, gap_rows)
     problems.extend(validate_coverage(coverage))
@@ -184,10 +190,11 @@ def check_catalog(db, catalog: Catalog) -> list[str]:
 
 
 def apply_catalog(db, catalog: Catalog) -> dict:
-    """按 (rule_id, version) upsert；active 旧版本内容不一致时拒绝覆盖。"""
+    """按 (rule_id, version) upsert；历史版本内容不一致时拒绝覆盖。"""
     counts = {
         'inserted': 0, 'updated': 0, 'unchanged': 0,
         'gaps_inserted': 0, 'gaps_updated': 0, 'gaps_unchanged': 0,
+        'gaps_deleted': 0,
     }
     retired_ids = {
         row.rule_id for row in db.query(KnowledgeRule).filter(
@@ -222,16 +229,17 @@ def apply_catalog(db, catalog: Catalog) -> dict:
             KnowledgeRuleLink.rule_version_id == row.id).all()
         problems = _diff(row, spec, existing_sources, existing_links,
                          _resolve_supersedes(db, spec))
-        if problems and row.status == 'active':
+        if problems and row.status in ('active', 'superseded', 'retired'):
             closable = {'status 不一致', 'effective_to 不一致'}
-            if set(problems) <= closable and spec.status in ('superseded', 'retired'):
+            if (row.status == 'active' and set(problems) <= closable
+                    and spec.status in ('superseded', 'retired')):
                 row.status = spec.status
                 row.effective_to = spec.effective_to
                 row.updated_at = datetime.now()
                 counts['updated'] += 1
                 continue
             raise CatalogError(
-                f'{spec.rule_id} v{spec.version} 是 active 版本，禁止覆盖：'
+                f'{spec.rule_id} v{spec.version} 是 {row.status} 版本，禁止覆盖：'
                 + '；'.join(problems) + '；请新增 version')
         if not problems:
             counts['unchanged'] += 1
@@ -245,6 +253,14 @@ def apply_catalog(db, catalog: Catalog) -> dict:
     for gap in catalog.gaps:
         result = _upsert_gap(db, gap)
         counts[f'gaps_{result}'] += 1
+    expected_gap_keys = {
+        (gap.target_type, gap.target_key, gap.scope_key) for gap in catalog.gaps
+    }
+    for row in db.query(KnowledgeRuleGap).all():
+        key = (row.target_type, row.target_key, row.scope_key)
+        if key not in expected_gap_keys:
+            db.delete(row)
+            counts['gaps_deleted'] += 1
     db.flush()
     problems = check_catalog(db, catalog)
     if problems:
