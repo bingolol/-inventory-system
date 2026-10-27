@@ -1,0 +1,157 @@
+[ImmutableTriggers] 已创建 5 个真相源表 UPDATE 触发器
+============================= test session starts =============================
+platform win32 -- Python 3.11.9, pytest-9.0.3, pluggy-1.6.0
+rootdir: C:\Users\Administrator\02-开发项目 Projects\inventory-system
+configfile: pytest.ini
+plugins: anyio-4.13.0, hypothesis-6.156.1, langsmith-0.8.3, timeout-2.4.0
+collected 1 item
+
+tests\integration\test_product_acceptance.py 2026-10-25 09:33:00,634 [INFO] httpx: HTTP Request: GET http://testserver/api/health "HTTP/1.1 200 OK"
+2026-10-25 09:33:00,767 [INFO] inventory: 进销存管理系统启动完成
+2026-10-25 09:33:01,572 [INFO] httpx: HTTP Request: GET http://testserver/api/health "HTTP/1.1 200 OK"
+2026-10-25 09:33:01,574 [INFO] httpx: HTTP Request: POST http://testserver/api/intakes/upload "HTTP/1.1 409 Conflict"
+2026-10-25 09:33:01,613 [INFO] httpx: HTTP Request: POST http://testserver/api/bank-accounts "HTTP/1.1 200 OK"
+2026-10-25 09:33:01,672 [INFO] httpx: HTTP Request: POST http://testserver/api/opening-balances "HTTP/1.1 200 OK"
+2026-10-25 09:33:01,686 [INFO] httpx: HTTP Request: POST http://testserver/api/suppliers "HTTP/1.1 200 OK"
+2026-10-25 09:33:01,703 [INFO] httpx: HTTP Request: POST http://testserver/api/customers "HTTP/1.1 200 OK"
+2026-10-25 09:33:01,725 [INFO] httpx: HTTP Request: POST http://testserver/api/products "HTTP/1.1 200 OK"
+2026-10-25 09:33:01,740 [INFO] httpx: HTTP Request: POST http://testserver/api/products "HTTP/1.1 200 OK"
+2026-10-25 09:33:01,754 [INFO] httpx: HTTP Request: POST http://testserver/api/products "HTTP/1.1 200 OK"
+2026-10-25 09:33:01,796 [INFO] httpx: HTTP Request: POST http://testserver/api/intakes/upload "HTTP/1.1 200 OK"
+2026-10-25 09:33:01,820 [INFO] httpx: HTTP Request: PATCH http://testserver/api/intakes/1 "HTTP/1.1 200 OK"
+2026-10-25 09:33:01,827 [INFO] httpx: HTTP Request: GET http://testserver/api/intakes/1/business "HTTP/1.1 200 OK"
+2026-10-25 09:33:01,962 [INFO] httpx: HTTP Request: GET http://testserver/api/financial-reports/cwbb-xqykjzz?report_type=quarterly&date=2026-09-30 "HTTP/1.1 200 OK"
+2026-10-25 09:33:02,018 [INFO] httpx: HTTP Request: GET http://testserver/api/business-todos?as_of=2026-10-24 "HTTP/1.1 200 OK"
+2026-10-25 09:33:02,043 [INFO] httpx: HTTP Request: GET http://testserver/api/intakes/1/business "HTTP/1.1 200 OK"
+2026-10-25 09:33:02,120 [INFO] inventory: [EventBus] purchase_order.created | handlers=3 | 16.2ms
+2026-10-25 09:33:02,134 [INFO] inventory: [EventBus] purchase_order.created | handlers=3 | 13.5ms
+2026-10-25 09:33:02,135 [INFO] inventory: [EventBus] purchase_order.created | handlers=3 | 0.6ms
+2026-10-25 09:33:02,355 [INFO] inventory: [EventBus] purchase_order.updated | handlers=1 | 0.4ms
+2026-10-25 09:33:02,428 [INFO] inventory: [EventBus] purchase_order.created | handlers=3 | 17.0ms
+2026-10-25 09:33:02,456 [INFO] inventory: [EventBus] purchase_order.created | handlers=3 | 27.5ms
+2026-10-25 09:33:02,462 [INFO] inventory: [EventBus] purchase_order.created | handlers=3 | 5.2ms
+2026-10-25 09:33:02,507 [INFO] inventory: [EventBus] purchase_order.updated | handlers=1 | 2.5ms
+2026-10-25 09:33:02,532 [INFO] httpx: HTTP Request: GET http://testserver/api/intakes/1/business "HTTP/1.1 200 OK"
+2026-10-25 09:33:02,631 [INFO] httpx: HTTP Request: GET http://testserver/api/financial-reports/cwbb-xqykjzz?report_type=quarterly&date=2026-09-30 "HTTP/1.1 200 OK"
+2026-10-25 09:33:02,652 [INFO] httpx: HTTP Request: GET http://testserver/api/finance/receivable/partner/1?partner_type=supplier&as_of_date=2026-09-30 "HTTP/1.1 200 OK"
+2026-10-25 09:33:02,688 [INFO] httpx: HTTP Request: POST http://testserver/api/intakes/upload "HTTP/1.1 200 OK"
+2026-10-25 09:33:02,703 [INFO] httpx: HTTP Request: PATCH http://testserver/api/intakes/2 "HTTP/1.1 200 OK"
+2026-10-25 09:33:02,722 [INFO] httpx: HTTP Request: GET http://testserver/api/intakes/2/business "HTTP/1.1 200 OK"
+2026-10-25 09:33:02,763 [INFO] inventory: [EventBus] purchase_order.created | handlers=3 | 7.8ms
+2026-10-25 09:33:02,777 [INFO] inventory: [EventBus] purchase_order.created | handlers=3 | 14.5ms
+2026-10-25 09:33:02,778 [INFO] inventory: [EventBus] purchase_order.created | handlers=3 | 0.6ms
+2026-10-25 09:33:02,794 [INFO] inventory: [EventBus] purchase_order.updated | handlers=1 | 0.3ms
+2026-10-25 09:33:02,832 [INFO] inventory: [EventBus] purchase_order.created | handlers=3 | 8.1ms
+2026-10-25 09:33:02,859 [INFO] inventory: [EventBus] purchase_order.created | handlers=3 | 26.3ms
+2026-10-25 09:33:02,865 [INFO] inventory: [EventBus] purchase_order.created | handlers=3 | 4.8ms
+2026-10-25 09:33:02,895 [INFO] inventory: [EventBus] purchase_order.updated | handlers=1 | 0.3ms
+2026-10-25 09:33:02,906 [INFO] httpx: HTTP Request: GET http://testserver/api/intakes/2/business "HTTP/1.1 200 OK"
+2026-10-25 09:33:02,987 [INFO] httpx: HTTP Request: GET http://testserver/api/financial-reports/cwbb-xqykjzz?report_type=quarterly&date=2026-09-30 "HTTP/1.1 200 OK"
+2026-10-25 09:33:03,089 [INFO] httpx: HTTP Request: GET http://testserver/api/financial-reports/cwbb-xqykjzz?report_type=quarterly&date=2026-09-30 "HTTP/1.1 200 OK"
+2026-10-25 09:33:03,115 [INFO] httpx: HTTP Request: POST http://testserver/api/intakes/upload "HTTP/1.1 200 OK"
+2026-10-25 09:33:03,141 [INFO] httpx: HTTP Request: PATCH http://testserver/api/intakes/3 "HTTP/1.1 200 OK"
+2026-10-25 09:33:03,170 [INFO] httpx: HTTP Request: GET http://testserver/api/intakes/3/business "HTTP/1.1 200 OK"
+2026-10-25 09:33:03,196 [INFO] inventory: [EventBus] sale_order.created | handlers=3 | 0.7ms
+2026-10-25 09:33:03,209 [INFO] inventory: [EventBus] sale_order.created | handlers=3 | 13.2ms
+2026-10-25 09:33:03,210 [INFO] inventory: [EventBus] sale_order.created | handlers=3 | 0.5ms
+2026-10-25 09:33:03,233 [INFO] inventory: [EventBus] sale_order.fields_updated | handlers=1 | 0.3ms
+2026-10-25 09:33:03,258 [INFO] inventory: [EventBus] sale_order.created | handlers=3 | 0.9ms
+2026-10-25 09:33:03,271 [INFO] inventory: [EventBus] sale_order.created | handlers=3 | 13.5ms
+2026-10-25 09:33:03,272 [INFO] inventory: [EventBus] sale_order.created | handlers=3 | 0.5ms
+2026-10-25 09:33:03,288 [INFO] inventory: [EventBus] sale_order.fields_updated | handlers=1 | 0.2ms
+2026-10-25 09:33:03,311 [INFO] httpx: HTTP Request: GET http://testserver/api/intakes/3/business "HTTP/1.1 200 OK"
+2026-10-25 09:33:03,330 [INFO] httpx: HTTP Request: POST http://testserver/api/bank/entry "HTTP/1.1 200 OK"
+2026-10-25 09:33:03,338 [INFO] httpx: HTTP Request: GET http://testserver/api/bank-accounts "HTTP/1.1 200 OK"
+2026-10-25 09:33:03,364 [INFO] httpx: HTTP Request: GET http://testserver/api/invoices "HTTP/1.1 200 OK"
+2026-10-25 09:33:03,383 [INFO] httpx: HTTP Request: POST http://testserver/api/intakes/upload "HTTP/1.1 200 OK"
+2026-10-25 09:33:03,389 [INFO] httpx: HTTP Request: POST http://testserver/api/intakes/upload "HTTP/1.1 200 OK"
+2026-10-25 09:33:03,398 [INFO] httpx: HTTP Request: POST http://testserver/api/intakes/upload "HTTP/1.1 200 OK"
+2026-10-25 09:33:03,406 [INFO] httpx: HTTP Request: GET http://testserver/api/invoices "HTTP/1.1 200 OK"
+2026-10-25 09:33:03,420 [INFO] httpx: HTTP Request: GET http://testserver/api/business-todos?as_of=2026-10-24 "HTTP/1.1 200 OK"
+2026-10-25 09:33:03,497 [INFO] httpx: HTTP Request: GET http://testserver/api/financial-reports/cwbb-xqykjzz?report_type=quarterly&date=2026-09-30 "HTTP/1.1 200 OK"
+2026-10-25 09:33:03,508 [INFO] inventory: [EventBus] todo.decided | handlers=1 | 0.4ms
+2026-10-25 09:33:03,518 [INFO] httpx: HTTP Request: POST http://testserver/api/business-todos/decision "HTTP/1.1 200 OK"
+2026-10-25 09:33:03,529 [INFO] httpx: HTTP Request: GET http://testserver/api/business-todos?as_of=2026-10-24 "HTTP/1.1 200 OK"
+2026-10-25 09:33:03,603 [INFO] httpx: HTTP Request: GET http://testserver/api/financial-reports/cwbb-xqykjzz?report_type=quarterly&date=2026-09-30 "HTTP/1.1 200 OK"
+2026-10-25 09:33:03,624 [INFO] httpx: HTTP Request: POST http://testserver/api/fixed-assets "HTTP/1.1 200 OK"
+2026-10-25 09:33:03,634 [INFO] httpx: HTTP Request: GET http://testserver/api/business-todos?as_of=2026-10-24 "HTTP/1.1 200 OK"
+2026-10-25 09:33:03,717 [INFO] httpx: HTTP Request: GET http://testserver/api/financial-reports/cwbb-xqykjzz?report_type=quarterly&date=2026-09-30 "HTTP/1.1 200 OK"
+2026-10-25 09:33:03,747 [INFO] httpx: HTTP Request: POST http://testserver/api/fixed-assets/1/depreciate?period=2026-07 "HTTP/1.1 200 OK"
+2026-10-25 09:33:03,769 [INFO] httpx: HTTP Request: POST http://testserver/api/fixed-assets/1/depreciate?period=2026-08 "HTTP/1.1 200 OK"
+2026-10-25 09:33:03,789 [INFO] httpx: HTTP Request: POST http://testserver/api/fixed-assets/1/depreciate?period=2026-09 "HTTP/1.1 200 OK"
+2026-10-25 09:33:03,796 [INFO] httpx: HTTP Request: POST http://testserver/api/fixed-assets/1/depreciate?period=2026-09 "HTTP/1.1 200 OK"
+2026-10-25 09:33:03,872 [INFO] httpx: HTTP Request: GET http://testserver/api/financial-reports/cwbb-xqykjzz?report_type=quarterly&date=2026-09-30 "HTTP/1.1 200 OK"
+2026-10-25 09:33:03,885 [INFO] httpx: HTTP Request: POST http://testserver/api/accounts "HTTP/1.1 200 OK"
+2026-10-25 09:33:03,896 [INFO] httpx: HTTP Request: POST http://testserver/api/products "HTTP/1.1 200 OK"
+2026-10-25 09:33:03,949 [INFO] httpx: HTTP Request: PUT http://testserver/api/inventory/4 "HTTP/1.1 200 OK"
+2026-10-25 09:33:04,028 [INFO] httpx: HTTP Request: GET http://testserver/api/financial-reports/cwbb-xqykjzz?report_type=quarterly&date=2026-09-30 "HTTP/1.1 200 OK"
+2026-10-25 09:33:04,159 [INFO] httpx: HTTP Request: POST http://testserver/api/export/cwbb-xqykjzz/preview "HTTP/1.1 200 OK"
+2026-10-25 09:33:04,241 [INFO] httpx: HTTP Request: POST http://testserver/api/export/cwbb-xqykjzz "HTTP/1.1 422 Unprocessable Entity"
+2026-10-25 09:33:04,268 [INFO] httpx: HTTP Request: GET http://testserver/api/logs "HTTP/1.1 200 OK"
+2026-10-25 09:33:04,289 [INFO] httpx: HTTP Request: POST http://testserver/api/intakes/upload "HTTP/1.1 200 OK"
+2026-10-25 09:33:04,303 [INFO] httpx: HTTP Request: PATCH http://testserver/api/intakes/4 "HTTP/1.1 200 OK"
+2026-10-25 09:33:04,323 [INFO] httpx: HTTP Request: GET http://testserver/api/intakes/4/business "HTTP/1.1 200 OK"
+2026-10-25 09:33:04,345 [INFO] inventory: [EventBus] sale_order.created | handlers=3 | 0.8ms
+2026-10-25 09:33:04,359 [INFO] inventory: [EventBus] sale_order.created | handlers=3 | 13.8ms
+2026-10-25 09:33:04,360 [INFO] inventory: [EventBus] sale_order.created | handlers=3 | 0.5ms
+2026-10-25 09:33:04,387 [INFO] inventory: [EventBus] sale_order.created | handlers=3 | 0.6ms
+2026-10-25 09:33:04,418 [INFO] inventory: [EventBus] sale_order.created | handlers=3 | 31.1ms
+2026-10-25 09:33:04,419 [INFO] inventory: [EventBus] sale_order.created | handlers=3 | 0.6ms
+2026-10-25 09:33:04,433 [INFO] httpx: HTTP Request: GET http://testserver/api/intakes/4/business "HTTP/1.1 200 OK"
+2026-10-25 09:33:04,518 [INFO] httpx: HTTP Request: GET http://testserver/api/financial-reports/cwbb-xqykjzz?report_type=quarterly&date=2026-09-30 "HTTP/1.1 200 OK"
+2026-10-25 09:33:04,592 [INFO] inventory: [EventBus] report_version.created | handlers=1 | 0.3ms
+2026-10-25 09:33:04,690 [INFO] httpx: HTTP Request: POST http://testserver/api/report-versions "HTTP/1.1 200 OK"
+2026-10-25 09:33:04,708 [INFO] inventory: [EventBus] report_evidence.changed | handlers=1 | 0.3ms
+2026-10-25 09:33:04,713 [INFO] httpx: HTTP Request: POST http://testserver/api/report-versions/1/evidence "HTTP/1.1 200 OK"
+2026-10-25 09:33:04,724 [INFO] inventory: [EventBus] report_evidence.changed | handlers=1 | 0.3ms
+2026-10-25 09:33:04,727 [INFO] httpx: HTTP Request: POST http://testserver/api/report-versions/evidence/review "HTTP/1.1 200 OK"
+2026-10-25 09:33:04,823 [INFO] httpx: HTTP Request: GET http://testserver/api/report-versions/1 "HTTP/1.1 200 OK"
+2026-10-25 09:33:04,874 [INFO] httpx: HTTP Request: GET http://testserver/api/tax/check?period=2026-09&income_tax=0.01 "HTTP/1.1 200 OK"
+2026-10-25 09:33:04,882 [INFO] inventory: [EventBus] report_evidence.changed | handlers=1 | 0.3ms
+2026-10-25 09:33:04,888 [INFO] httpx: HTTP Request: POST http://testserver/api/report-versions/evidence/review "HTTP/1.1 200 OK"
+2026-10-25 09:33:04,991 [INFO] httpx: HTTP Request: GET http://testserver/api/report-versions/1 "HTTP/1.1 200 OK"
+2026-10-25 09:33:05,003 [INFO] inventory: [EventBus] report_evidence.changed | handlers=1 | 0.3ms
+2026-10-25 09:33:05,006 [INFO] httpx: HTTP Request: POST http://testserver/api/report-versions/evidence/review "HTTP/1.1 200 OK"
+2026-10-25 09:33:05,101 [INFO] httpx: HTTP Request: GET http://testserver/api/report-versions/1 "HTTP/1.1 200 OK"
+2026-10-25 09:33:05,114 [INFO] inventory: [EventBus] report_evidence.changed | handlers=1 | 0.3ms
+2026-10-25 09:33:05,117 [INFO] httpx: HTTP Request: POST http://testserver/api/report-versions/evidence/review "HTTP/1.1 200 OK"
+2026-10-25 09:33:05,204 [INFO] httpx: HTTP Request: GET http://testserver/api/report-versions/1 "HTTP/1.1 200 OK"
+2026-10-25 09:33:05,214 [INFO] inventory: [EventBus] report_evidence.changed | handlers=1 | 0.3ms
+2026-10-25 09:33:05,217 [INFO] httpx: HTTP Request: POST http://testserver/api/report-versions/evidence/review "HTTP/1.1 200 OK"
+2026-10-25 09:33:05,293 [INFO] httpx: HTTP Request: GET http://testserver/api/report-versions/1 "HTTP/1.1 200 OK"
+2026-10-25 09:33:05,392 [INFO] httpx: HTTP Request: POST http://testserver/api/report-versions/1/export/preview "HTTP/1.1 200 OK"
+2026-10-25 09:33:05,518 [INFO] inventory: [EventBus] report_evidence.changed | handlers=1 | 0.3ms
+2026-10-25 09:33:05,520 [INFO] httpx: HTTP Request: POST http://testserver/api/report-versions/1/export "HTTP/1.1 200 OK"
+2026-10-25 09:33:05,536 [INFO] inventory: [EventBus] report_evidence.changed | handlers=1 | 1.6ms
+2026-10-25 09:33:05,541 [INFO] httpx: HTTP Request: POST http://testserver/api/report-versions/1/evidence "HTTP/1.1 200 OK"
+2026-10-25 09:33:05,550 [INFO] inventory: [EventBus] report_evidence.changed | handlers=1 | 0.4ms
+2026-10-25 09:33:05,554 [INFO] httpx: HTTP Request: POST http://testserver/api/report-versions/declaration "HTTP/1.1 200 OK"
+2026-10-25 09:33:05,743 [INFO] httpx: HTTP Request: GET http://testserver/api/business-todos?as_of=2026-10-24 "HTTP/1.1 200 OK"
+2026-10-25 09:33:05,863 [INFO] httpx: HTTP Request: GET http://testserver/api/report-versions/1 "HTTP/1.1 200 OK"
+2026-10-25 09:33:05,882 [INFO] inventory: [EventBus] report_evidence.changed | handlers=1 | 0.3ms
+2026-10-25 09:33:05,891 [INFO] httpx: HTTP Request: POST http://testserver/api/report-versions/evidence/review "HTTP/1.1 200 OK"
+2026-10-25 09:33:06,070 [INFO] httpx: HTTP Request: GET http://testserver/api/business-todos?as_of=2026-10-24 "HTTP/1.1 200 OK"
+2026-10-25 09:33:06,162 [INFO] httpx: HTTP Request: GET http://testserver/api/financial-reports/cwbb-xqykjzz?report_type=quarterly&date=2026-09-30 "HTTP/1.1 200 OK"
+2026-10-25 09:33:06,174 [INFO] inventory: [EventBus] report_evidence.changed | handlers=1 | 0.4ms
+2026-10-25 09:33:06,186 [INFO] httpx: HTTP Request: POST http://testserver/api/report-versions/1/evidence "HTTP/1.1 200 OK"
+2026-10-25 09:33:06,200 [INFO] inventory: [EventBus] report_evidence.changed | handlers=1 | 0.5ms
+2026-10-25 09:33:06,203 [INFO] httpx: HTTP Request: POST http://testserver/api/report-versions/evidence/review "HTTP/1.1 200 OK"
+2026-10-25 09:33:06,369 [INFO] httpx: HTTP Request: GET http://testserver/api/business-todos?as_of=2026-10-24 "HTTP/1.1 200 OK"
+2026-10-25 09:33:06,381 [INFO] inventory: [EventBus] report_evidence.changed | handlers=1 | 0.3ms
+2026-10-25 09:33:06,387 [INFO] httpx: HTTP Request: POST http://testserver/api/report-versions/1/evidence "HTTP/1.1 200 OK"
+2026-10-25 09:33:06,408 [INFO] inventory: [EventBus] report_evidence.changed | handlers=1 | 0.9ms
+2026-10-25 09:33:06,411 [INFO] httpx: HTTP Request: POST http://testserver/api/report-versions/evidence/review "HTTP/1.1 200 OK"
+2026-10-25 09:33:06,572 [INFO] httpx: HTTP Request: GET http://testserver/api/business-todos?as_of=2026-10-24 "HTTP/1.1 200 OK"
+2026-10-25 09:33:06,582 [INFO] inventory: [EventBus] report_evidence.changed | handlers=1 | 0.3ms
+2026-10-25 09:33:06,586 [INFO] httpx: HTTP Request: POST http://testserver/api/report-versions/1/evidence "HTTP/1.1 200 OK"
+2026-10-25 09:33:06,599 [INFO] inventory: [EventBus] report_evidence.changed | handlers=1 | 0.3ms
+2026-10-25 09:33:06,602 [INFO] httpx: HTTP Request: POST http://testserver/api/report-versions/evidence/review "HTTP/1.1 200 OK"
+2026-10-25 09:33:06,771 [INFO] httpx: HTTP Request: GET http://testserver/api/business-todos?as_of=2026-10-24 "HTTP/1.1 200 OK"
+2026-10-25 09:33:06,859 [INFO] httpx: HTTP Request: GET http://testserver/api/financial-reports/cwbb-xqykjzz?report_type=quarterly&date=2026-09-30 "HTTP/1.1 200 OK"
+2026-10-25 09:33:06,949 [INFO] httpx: HTTP Request: GET http://testserver/api/report-versions/1 "HTTP/1.1 200 OK"
+[ImmutableTriggers] 已创建 5 个真相源表 UPDATE 触发器
+[ImmutableTriggers] 已创建 5 个真相源表 UPDATE 触发器
+完整案例证据：C:\Users\Administrator\AppData\Local\Temp\inventory-test-017zrc_i\acceptance-evidence
+.
+
+============================== 1 passed in 8.63s ==============================
