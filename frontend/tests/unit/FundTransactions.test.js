@@ -233,7 +233,7 @@ describe('资金流水缴税表单', () => {
     wrapper.unmount()
   })
 
-  it('已缴清时不自动填金额并阻止提交', async () => {
+  it('已缴清时不自动填金额并提示无需重复缴款', async () => {
     getDeclarationStatus.mockResolvedValue([{
       tax_type: 'vat',
       period: '2026-Q3',

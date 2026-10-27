@@ -155,11 +155,19 @@ def _reports(db, account_id, as_of):
 def taxpayer_identity(db, account_id, period_end):
     if period_end in ('None', None):
         return {'type': 'unverified', 'source': '缺少所属期，历史身份待核实'}
-    history = db.query(models.TaxpayerTypeHistory).filter(models.TaxpayerTypeHistory.account_id == account_id,
-        models.TaxpayerTypeHistory.effective_period <= period_end[:7], models.TaxpayerTypeHistory.effective_period != '').order_by(
-        models.TaxpayerTypeHistory.effective_period.desc()).first()
-    return {'type': history.taxpayer_type_l3, 'source': '身份历史 ' + history.effective_period} if history else {
-        'type': 'unverified', 'source': '缺少覆盖所属期的身份历史，不用当前身份推断历史征期'}
+    from services.taxpayer_history import historical_taxpayer_type_record
+    account = db.query(models.Account).filter(models.Account.id == account_id).first()
+    if not account:
+        return {'type': 'unverified', 'source': '账本不存在，历史身份待核实'}
+    try:
+        record = historical_taxpayer_type_record(db, account, period_end)
+    except BusinessError:
+        return {'type': 'unverified', 'source': '缺少覆盖所属期的身份历史，不用当前身份推断历史征期'}
+    if record['source'] == 'current':
+        return {'type': 'unverified', 'source': '缺少覆盖所属期的身份历史，不用当前身份推断历史征期'}
+    label = '初始身份' if record['source'] == 'initial' else '身份历史'
+    return {'type': record['taxpayer_type_l3'],
+            'source': f"{label} {record['effective_period']}"}
 
 
 def list_business_todos(db, account_id, as_of):

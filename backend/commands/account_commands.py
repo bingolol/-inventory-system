@@ -6,6 +6,7 @@ import models
 from .base import Command, CommandHandler, register
 from finance_integration import get_or_create_ledger_id
 from lineage import writes, TIER_L3
+from services.taxpayer_history import record_initial_history
 
 
 @dataclass
@@ -31,4 +32,5 @@ class CreateAccountHandler(CommandHandler):
         db.add(account)
         db.flush()
         get_or_create_ledger_id(db, account.id)
+        record_initial_history(db, account, cmd.taxpayer_type)
         return account

@@ -71,7 +71,10 @@ def update_account(db: Session, account_id: int, name: str, taxpayer_type: str =
         return None
     account.name = name
     if taxpayer_type is not None and taxpayer_type != account.taxpayer_type_l3:
+        old_type = account.taxpayer_type_l3
         record_type_change(db, account, taxpayer_type)
+        log_op(db, account_id, "update", "account", account_id,
+               f"纳税人类型变更: {old_type} -> {taxpayer_type}")
     db.flush()
     return account
 

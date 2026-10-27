@@ -5,12 +5,17 @@ from datetime import date, datetime
 import pytest
 
 import models
+from commands.account_commands import CreateAccount, CreateAccountHandler
 from crud.base import (
     create_account, delete_account, resolve_taxpayer_type_by_date, update_account,
 )
 from crud.finance.tax_declarations import resolve_declaration_periods
 from errors import BusinessError, ErrorCode
 from policy.entity_profile import load_profile
+from routers.auth import auto_login, register
+from routers.bootstrap import bootstrap_init
+from schemas.user import LoginRequest
+from services.business_todos import taxpayer_identity
 from services.taxpayer_history import (
     audit_initial_history, backfill_initial_history,
     record_initial_history, record_type_change,
@@ -34,6 +39,8 @@ def _history(db, account_id):
 
 
 class TestInitialHistory:
+    """建账初始身份与首次变更回填。"""
+
     def test_create_account_writes_initial_history(self, db):
         account = create_account(db, "新账本", code="new-account", taxpayer_type="small_scale")
         rows = _history(db, account.id)
@@ -82,6 +89,8 @@ class TestInitialHistory:
 
 
 class TestHistoricalResolution:
+    """历史期间解析、缺基线与补录。"""
+
     def test_missing_baseline_rejects_guessing(self, db):
         account = _account(db, taxpayer_type="general")
         db.add(models.TaxpayerTypeHistory(
@@ -107,6 +116,25 @@ class TestHistoricalResolution:
         account = create_account(db, "回填历史", code="initial-covers", taxpayer_type="small_scale")
         profile = load_profile(db, account.id, ref_date=date(2025, 6, 1))
         assert profile.vat_type == "small_scale"
+
+    def test_latest_change_wins_after_multiple_periods(self, db):
+        account = _account(db, taxpayer_type="small_scale")
+        db.add_all([
+            models.TaxpayerTypeHistory(
+                account_id=account.id, taxpayer_type_l3="small_scale",
+                effective_period="2025-01", is_initial=True),
+            models.TaxpayerTypeHistory(
+                account_id=account.id, taxpayer_type_l3="general",
+                effective_period="2026-01"),
+            models.TaxpayerTypeHistory(
+                account_id=account.id, taxpayer_type_l3="small_scale",
+                effective_period="2026-06"),
+        ])
+        db.flush()
+
+        assert load_profile(db, account.id, ref_date=date(2025, 6, 1)).vat_type == "small_scale"
+        assert load_profile(db, account.id, ref_date=date(2026, 3, 1)).vat_type == "general"
+        assert load_profile(db, account.id, ref_date=date(2026, 7, 1)).vat_type == "small_scale"
 
     def test_backfill_enables_historical_resolution(self, db):
         account = _account(db, taxpayer_type="general")
@@ -157,4 +185,52 @@ class TestHistoricalResolution:
     def test_compat_resolver_delegates(self, db):
         account = _account(db)
         assert resolve_taxpayer_type_by_date(db, account.id, "2025-06-15") == "small_scale"
+
+
+class TestCreationPaths:
+    """真实建账入口与待办身份读取。"""
+
+    def test_create_account_command_writes_initial_history(self, db):
+        account = CreateAccountHandler().handle(
+            CreateAccount(account_id=0, name="命令账本", code="cmd-account",
+                          taxpayer_type="general"), db)
+        rows = _history(db, account.id)
+        assert [(row.taxpayer_type_l3, row.is_initial) for row in rows] == [("general", True)]
+
+    def test_bootstrap_writes_initial_history(self, db):
+        result = bootstrap_init(db)
+        rows = _history(db, result["account_id"])
+        assert [(row.taxpayer_type_l3, row.is_initial) for row in rows] == [("small_scale", True)]
+
+    def test_register_writes_initial_history(self, db):
+        result = register(LoginRequest(username="new-user", password="test-password-123"), db)
+        rows = _history(db, result.account_id)
+        assert [(row.taxpayer_type_l3, row.is_initial) for row in rows] == [("small_scale", True)]
+
+    def test_auto_login_writes_initial_history(self, db):
+        result = auto_login(db)
+        rows = _history(db, result.account_id)
+        assert [(row.taxpayer_type_l3, row.is_initial) for row in rows] == [("small_scale", True)]
+
+    def test_taxpayer_identity_uses_initial_record(self, db):
+        account = _account(db, taxpayer_type="general")
+        db.add_all([
+            models.TaxpayerTypeHistory(
+                account_id=account.id, taxpayer_type_l3="small_scale",
+                effective_period="2025-01", is_initial=True),
+            models.TaxpayerTypeHistory(
+                account_id=account.id, taxpayer_type_l3="general",
+                effective_period="2026-01"),
+        ])
+        db.flush()
+
+        earlier = taxpayer_identity(db, account.id, "2025-06-30")
+        later = taxpayer_identity(db, account.id, "2026-06-30")
+        assert earlier == {"type": "small_scale", "source": "初始身份 2025-01"}
+        assert later == {"type": "general", "source": "身份历史 2026-01"}
+
+    def test_taxpayer_identity_without_history_is_unverified(self, db):
+        account = _account(db)
+        result = taxpayer_identity(db, account.id, "2025-06-30")
+        assert result["type"] == "unverified"
 

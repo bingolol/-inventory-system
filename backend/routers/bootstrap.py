@@ -5,6 +5,7 @@ from sqlalchemy.orm import Session
 from database import get_db
 from models import Account, User
 from finance_integration import get_or_create_ledger_id
+from services.taxpayer_history import record_initial_history
 
 router = APIRouter()
 
@@ -18,6 +19,7 @@ def bootstrap_init(db: Session = Depends(get_db)):
     account = Account(name="公司账本", type="company", code="company", taxpayer_type_l3="small_scale")
     db.add(account)
     db.flush()
+    record_initial_history(db, account, account.taxpayer_type_l3)
 
     get_or_create_ledger_id(db, account.id)
 

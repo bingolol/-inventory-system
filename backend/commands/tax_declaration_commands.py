@@ -70,6 +70,7 @@ class DeclareVATHandler(CommandHandler):
             transition = db.query(TaxpayerTypeHistory).filter(
                 TaxpayerTypeHistory.account_id == cmd.account_id,
                 TaxpayerTypeHistory.taxpayer_type_l3 == "general",
+                TaxpayerTypeHistory.is_initial.is_(False),
                 TaxpayerTypeHistory.effective_period > f"{year}-{start_month:02d}",
                 TaxpayerTypeHistory.effective_period <= period_ym,
             ).order_by(TaxpayerTypeHistory.effective_period).first()

@@ -9,6 +9,7 @@ from errors import BusinessError, ErrorCode
 
 
 def _period_of(value) -> str:
+    """把日期或已格式化期间统一成 YYYY-MM。"""
     if isinstance(value, (datetime, date)):
         return value.strftime("%Y-%m")
     if isinstance(value, str) and value:
@@ -17,19 +18,23 @@ def _period_of(value) -> str:
 
 
 def account_creation_period(account) -> str:
+    """返回账本创建月份。"""
     return _period_of(account.created_at)
 
 
 def _history_rows(db: Session, account_id: int):
+    """返回账本的有效身份历史（不预设排序，由调用方按语义排序）。"""
     return db.query(models.TaxpayerTypeHistory).filter(
         models.TaxpayerTypeHistory.account_id == account_id,
         models.TaxpayerTypeHistory.effective_period != "",
-    ).order_by(models.TaxpayerTypeHistory.effective_period.asc())
+    )
 
 
 def record_initial_history(db: Session, account, taxpayer_type: Optional[str] = None):
     """写入初始身份记录；已有历史时不改动（存量缺基线走补录流程）。"""
-    existing = _history_rows(db, account.id).first()
+    existing = _history_rows(db, account.id).order_by(
+        models.TaxpayerTypeHistory.effective_period.asc(),
+        models.TaxpayerTypeHistory.id.asc()).first()
     if existing:
         return existing
     row = models.TaxpayerTypeHistory(
@@ -78,27 +83,41 @@ def record_type_change(db: Session, account, new_type: str,
     return row
 
 
-def resolve_historical_taxpayer_type(db: Session, account, ref_date) -> str:
-    """返回 ref_date 所属月份生效的类型；历史缺基线时拒绝猜测。"""
+def historical_taxpayer_type_record(db: Session, account, ref_date) -> dict:
+    """返回指定期间适用的身份记录；缺初始基线时拒绝猜测。"""
     if account is None:
-        return "small_scale"
+        return {"taxpayer_type_l3": "small_scale", "effective_period": "",
+                "is_initial": False, "source": "default"}
     ref_period = _period_of(ref_date)
     rows = _history_rows(db, account.id)
     row = rows.filter(models.TaxpayerTypeHistory.effective_period <= ref_period).order_by(
         models.TaxpayerTypeHistory.effective_period.desc(),
         models.TaxpayerTypeHistory.id.desc()).first()
     if row:
-        return row.taxpayer_type_l3
-    earliest = rows.first()
+        return {"taxpayer_type_l3": row.taxpayer_type_l3,
+                "effective_period": row.effective_period,
+                "is_initial": bool(row.is_initial),
+                "source": "initial" if row.is_initial else "history"}
+    earliest = rows.order_by(
+        models.TaxpayerTypeHistory.effective_period.asc(),
+        models.TaxpayerTypeHistory.id.asc()).first()
     if earliest and earliest.is_initial:
-        return earliest.taxpayer_type_l3
+        return {"taxpayer_type_l3": earliest.taxpayer_type_l3,
+                "effective_period": earliest.effective_period,
+                "is_initial": True, "source": "initial"}
     if earliest:
         raise BusinessError(
             code=ErrorCode.TAXPAYER_HISTORY_INCOMPLETE,
             data={"account_id": account.id, "period": ref_period},
             action_data={"account_id": account.id, "period": ref_period},
         )
-    return account.taxpayer_type_l3 or "small_scale"
+    return {"taxpayer_type_l3": account.taxpayer_type_l3 or "small_scale",
+            "effective_period": "", "is_initial": False, "source": "current"}
+
+
+def resolve_historical_taxpayer_type(db: Session, account, ref_date) -> str:
+    """返回 ref_date 所属月份生效的类型；历史缺基线时拒绝猜测。"""
+    return historical_taxpayer_type_record(db, account, ref_date)["taxpayer_type_l3"]
 
 
 def audit_initial_history(db: Session, account_id: Optional[int] = None):
@@ -109,7 +128,9 @@ def audit_initial_history(db: Session, account_id: Optional[int] = None):
     result = []
     for account in query.order_by(models.Account.id).all():
         creation_period = account_creation_period(account)
-        history = _history_rows(db, account.id).all()
+        history = _history_rows(db, account.id).order_by(
+            models.TaxpayerTypeHistory.effective_period.asc(),
+            models.TaxpayerTypeHistory.id.asc()).all()
         earliest = history[0].effective_period if history else None
         if not history:
             status = "auto_backfill"
@@ -138,7 +159,9 @@ def backfill_initial_history(db: Session, account_id: int,
         raise BusinessError(code=ErrorCode.ACCOUNT_NOT_FOUND,
                             data={"account_id": account_id})
     creation_period = account_creation_period(account)
-    history = _history_rows(db, account.id).all()
+    history = _history_rows(db, account.id).order_by(
+        models.TaxpayerTypeHistory.effective_period.asc(),
+        models.TaxpayerTypeHistory.id.asc()).all()
     base = {
         "account_id": account.id,
         "account_name": account.name,
