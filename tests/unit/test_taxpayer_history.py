@@ -250,4 +250,3 @@ class TestCreationPaths:
         account = _account(db)
         result = taxpayer_identity(db, account.id, "2025-06-30")
         assert result["type"] == "unverified"
-
