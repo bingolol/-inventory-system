@@ -37,7 +37,7 @@ const createPersonalTransaction = async (page, data) => {
   });
   if (!res.ok()) {
     const text = await res.text().catch(() => '');
-    console.error('[Personal] 创建测试数据失败:', res.status(), text);
+    expect(res.ok(), `创建个人收支失败: ${res.status()} ${text}`).toBeTruthy();
   }
   return res;
 };

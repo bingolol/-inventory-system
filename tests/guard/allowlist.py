@@ -36,7 +36,7 @@ class CleanupEntry:
             raise ValueError(f"path 必须是相对仓库根的 POSIX 路径：{self.path!r}")
 
 
-# 当前存量（随清理票推进删除；清零后整个常量删除）：
+# #48 已清空 G-05/G-20 存量；按 #46 方案由 #58 在全部清理完成后删除本常量。
 CLEANUP_ALLOWLIST: tuple[CleanupEntry, ...] = ()
 
 

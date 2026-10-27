@@ -11,6 +11,7 @@
 | G-03 | `assert True` / 空测试 | tests/**/*.py | 0 |
 | G-04 | `try/except: pass` | tests/**/*.py | 0（落地过程发现 6 处，当场改为 `contextlib.suppress`：integration/conftest.py、integration/test_bank_reconcile.py、invariants/conftest.py、transaction/conftest.py、transaction/test_salary_iit_withholding.py、transaction/test_security_middleware.py） |
 | G-05 | skip 无 reason / xfail（pytest + e2e `test.skip()` 无参） | tests/**/*.py、frontend/tests/e2e/*.spec.js | 0（#48 已补 reason；allowlist 条目已删除） |
+| G-09 | 前端测试 `console.log`/`debugger`（console 捕获器白名单） | frontend/tests/**/*.js（排除 qiaoyou-*） | 0（#48 落地 error） |
 | G-11 | 裸 `except:` | backend/**（排除 migrations/scripts/ARCHIVE） | 0 |
 | G-12 | `eval`/`exec`/`os.system`/`shell=True` | backend/**（排除 migrations/scripts/ARCHIVE） | 0 |
 | G-13 | SQL f-string（`text(f"...")`/`execute(f"...")`） | backend/**（排除 migrations/scripts/ARCHIVE） | 0 |
@@ -18,6 +19,7 @@
 | G-18 | `console.log`/`debugger` | frontend/src | 0 |
 | G-19 | `innerHTML`/`v-html` | frontend/src | 0 |
 | G-20 | `debug-*.spec.js` 入库 | frontend/tests/e2e | 0（#48 已删除 debug spec；allowlist 条目已删除） |
+| G-21 | 前端测试 `console.*`（console 捕获器白名单） | frontend/tests/**/*.js（排除 qiaoyou-*） | 0（#48 落地 error） |
 
 ## 尚未落地的规则（现状计数，供后续票参照；依据 #46 方案 §1.2）
 
@@ -26,7 +28,6 @@
 | G-01 | 非 e2e 测试 print（integration 74、invariants 15、tests/e2e 12、launcher 2） | #49 |
 | G-06 | 非单元测试无断言（launcher 26、invariants 4、transaction 4、integration 1） | #50 |
 | G-08 | e2e `waitForTimeout`（197）+ 裸 `setTimeout`（3，qiaoyou 3 处 `test.setTimeout` 走豁免） | #52–#57 |
-| G-09/G-21 | 前端测试 console（集中在 debug spec，6 处） | #48 已落地 error；0 违规 |
 | G-10 | `== None` / `!= None`（backend 2 处） | 0（#48 已改为 `.is_(None)`；护栏落地见 #51） |
 | G-15 | 业务日期取当前时间（3 处） | #51 |
 | G-16 | 金额运算用 float（窄规则） | #51 |
@@ -36,4 +37,8 @@
 
 - `frontend/e2e/`（旧目录，仅 core-flow.spec.js）不在 Playwright testDir 内，不扫描；
   是否退役由 bigboss 另行决定。
+- `frontend/tests/e2e/qiaoyou-*.spec.js` 与 Playwright `testIgnore` 一致，属手工回放/场景验证，
+  不纳入 G-09/G-21；其中 14 处 `console.log` 作为场景输出保留。
+- `frontend/tests/e2e/accountingGuide.spec.js`、`consoleErrors.spec.js` 是 console 捕获器，
+  G-09/G-21 共用白名单，允许输出诊断。
 - ARCHIVE 目录当前不存在，排除前缀保留以备将来。

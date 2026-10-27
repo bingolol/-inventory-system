@@ -48,6 +48,7 @@ SAMPLES: dict[str, tuple[list[tuple[str, str]], list[tuple[str, str]]]] = {
             ("tests/unit/test_demo.py", "import pytest\n\ndef test_demo():\n    pytest.skip()\n"),
             ("frontend/tests/e2e/demo.spec.js", "test('x', () => {\n  test.skip();\n});\n"),
             ("frontend/tests/e2e/demo.spec.js", "test.fixme('无说明');\n".replace("('无说明')", "()")),
+            ("frontend/tests/e2e/demo.spec.js", "test('x', () => {\n  test.skip(isReady);\n});\n"),
         ],
         [
             (
@@ -55,6 +56,7 @@ SAMPLES: dict[str, tuple[list[tuple[str, str]], list[tuple[str, str]]]] = {
                 'import pytest\n\n@pytest.mark.skip(reason="等 #48 修复")\ndef test_demo():\n    assert True is not None\n',
             ),
             ("frontend/tests/e2e/demo.spec.js", "test('x', () => {\n  test.skip(true, '等环境就绪');\n});\n"),
+            ("frontend/tests/e2e/demo.spec.js", "test('x', () => {\n  test.skip(isReady, '等环境就绪');\n});\n"),
         ],
     ),
     "G-11": (
@@ -122,15 +124,21 @@ SAMPLES: dict[str, tuple[list[tuple[str, str]], list[tuple[str, str]]]] = {
             ("frontend/tests/unit/demo.test.js", "test('x', () => {\n  console.log('debug');\n});\n"),
             ("frontend/tests/e2e/demo.spec.js", "test('x', () => {\n  debugger;\n});\n"),
         ],
-        [("frontend/tests/unit/demo.test.js", "test('x', () => {\n  expect(1).toBe(1);\n});\n")],
+        [
+            ("frontend/tests/unit/demo.test.js", "test('x', () => {\n  expect(1).toBe(1);\n});\n"),
+            # console 捕获器白名单，不触发 G-09。
+            ("frontend/tests/e2e/consoleErrors.spec.js", "console.log('diagnostic');\n"),
+        ],
     ),
     "G-21": (
         [
-            ("frontend/tests/unit/demo.test.js", "test('x', () => {\n  console.log('debug');\n});\n"),
+            ("frontend/tests/unit/demo.test.js", "test('x', () => {\n  console.error('debug');\n});\n"),
+            ("frontend/tests/e2e/demo.spec.js", "test('x', () => {\n  console.warn('debug');\n});\n"),
         ],
         [
-            # consoleErrors 捕获器自身允许输出诊断，不触发 G-21。
-            ("frontend/tests/e2e/consoleErrors.spec.js", "console.log('diagnostic');\n"),
+            # console 捕获器白名单，不触发 G-21。
+            ("frontend/tests/e2e/consoleErrors.spec.js", "console.error('diagnostic');\n"),
+            ("frontend/tests/e2e/accountingGuide.spec.js", "console.warn('diagnostic');\n"),
         ],
     ),
 }

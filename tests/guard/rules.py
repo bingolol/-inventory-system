@@ -6,6 +6,8 @@
     G-03 assert True / 空测试  （tests）
     G-04 try/except: pass      （tests）
     G-05 skip 无 reason / xfail（tests Python 部分 + e2e JS 部分）
+    G-09 console.log/debugger  （frontend/tests，console 捕获器白名单）
+    G-21 console.*             （frontend/tests，console 捕获器白名单）
     G-11 裸 except:            （backend 生产，排除 migrations/scripts）
     G-12 eval/exec/os.system/shell=True（backend）
     G-13 SQL f-string          （backend 生产，排除 migrations/scripts）
@@ -150,17 +152,22 @@ def _detect_g14(rel: str, tree: ast.Module):
 
 # ---------- JS/前端检测器（签名：rel_path, source -> Iterable[Violation]） ----------
 
-_G05_JS = re.compile(r"\b(test|it|describe)\.(?:skip|fixme)\(\s*\)")
+_G05_JS = re.compile(r"\b(test|it|describe)\.(?:skip|fixme)\(([^)]*)\)")
 _G18 = (re.compile(r"\bconsole\.log\s*\("), re.compile(r"\bdebugger\b"))
 _G19 = (re.compile(r"\binnerHTML\s*="), re.compile(r"\bv-html\b"))
 _G09 = (re.compile(r"\bconsole\.log\s*\("), re.compile(r"\bdebugger\b"))
-_G21 = re.compile(r"\bconsole\.log\s*\(")
+_G21 = re.compile(r"\bconsole\.(?:log|debug|info|warn|error|trace)\s*\(")
+# 这两个 spec 专门捕获页面 console 并断言，允许它们输出诊断信息。
+_CONSOLE_CAPTURE_FILES = {"accountingGuide.spec.js", "consoleErrors.spec.js"}
 
 
 def _detect_g05_js(rel: str, source: str):
     for match in _G05_JS.finditer(source):
+        args = match.group(2).strip()
+        if "," in args:
+            continue
         line = source.count("\n", 0, match.start()) + 1
-        yield Violation("G-05", rel, line, "e2e 静默跳过：test.skip()/fixme() 无参调用缺 reason")
+        yield Violation("G-05", rel, line, "e2e 静默跳过：test.skip()/fixme() 缺 reason")
 
 
 def _detect_g18(rel: str, source: str):
@@ -184,6 +191,8 @@ def _detect_g20(rel: str, source: str):
 
 
 def _detect_g09(rel: str, source: str):
+    if Path(rel).name in _CONSOLE_CAPTURE_FILES:
+        return
     for pattern in _G09:
         for match in pattern.finditer(source):
             line = source.count("\n", 0, match.start()) + 1
@@ -191,12 +200,11 @@ def _detect_g09(rel: str, source: str):
 
 
 def _detect_g21(rel: str, source: str):
-    # consoleErrors 捕获器本身负责输出诊断；其余前端测试禁止 console.log。
-    if Path(rel).name == "consoleErrors.spec.js":
+    if Path(rel).name in _CONSOLE_CAPTURE_FILES:
         return
     for match in _G21.finditer(source):
         line = source.count("\n", 0, match.start()) + 1
-        yield Violation("G-21", rel, line, "前端测试禁止 console.log，改用断言或 test.info().annotations")
+        yield Violation("G-21", rel, line, "前端测试禁止 console.* 调试输出，改用断言或 test.info().annotations")
 
 
 PYTHON_DETECTORS = {
