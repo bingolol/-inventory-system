@@ -77,7 +77,8 @@ def main() -> int:
         set_maintenance_mode(False)
     print(f"写入完成：新增 {counts['inserted']}，更新 {counts['updated']}，"
           f"未变 {counts['unchanged']}；缺口新增 {counts['gaps_inserted']}，"
-          f"更新 {counts['gaps_updated']}，未变 {counts['gaps_unchanged']}")
+          f"更新 {counts['gaps_updated']}，未变 {counts['gaps_unchanged']}，"
+          f"删除 {counts['gaps_deleted']}")
     db = SessionLocal()
     try:
         _print_coverage(db)

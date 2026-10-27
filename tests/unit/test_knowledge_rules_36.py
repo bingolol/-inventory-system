@@ -13,7 +13,7 @@ from knowledge.registry import POLICY_FACT_KEYS
 from knowledge.seed import apply_catalog, check_catalog
 from knowledge.spec import Catalog, CatalogError
 from models_knowledge import (
-    KnowledgeRule, KnowledgeRuleLink, KnowledgeRuleSource,
+    KnowledgeRule, KnowledgeRuleGap, KnowledgeRuleLink, KnowledgeRuleSource,
 )
 from routers import knowledge_rules as knowledge_router
 from services import knowledge_rules as knowledge_service
@@ -46,10 +46,13 @@ def knowledge_client(seeded):
 
 
 def test_catalog_counts_and_metadata(catalog):
-    assert len(catalog.rules) == 172
+    assert len(catalog.rules) == 181
     assert len(catalog.gaps) == 32
-    assert sum(1 for rule in catalog.rules if rule.domain == 'accounting') == 146
-    assert sum(1 for rule in catalog.rules if rule.domain == 'tax') == 26
+    assert sum(1 for rule in catalog.rules if rule.domain == 'accounting') == 147
+    assert sum(1 for rule in catalog.rules if rule.domain == 'tax') == 34
+    assert sum(1 for rule in catalog.rules if rule.status == 'active') == 171
+    assert sum(1 for rule in catalog.rules if rule.status == 'superseded') == 9
+    assert sum(1 for rule in catalog.rules if rule.status == 'retired') == 1
     assert {rule.rule_id for rule in catalog.rules
             if rule.verification_status == 'pending'} == {
         'TAX-CIT-001', 'TAX-CIT-004', 'TAX-CIT-005'}
@@ -69,14 +72,207 @@ def test_catalog_counts_and_metadata(catalog):
 def test_seed_is_idempotent_and_check_passes(db, catalog):
     first = apply_catalog(db, catalog)
     db.commit()
-    assert first['inserted'] == 172
+    assert first['inserted'] == 181
     assert first['gaps_inserted'] == 32
     second = apply_catalog(db, catalog)
     db.commit()
     assert second == {
-        'inserted': 0, 'updated': 0, 'unchanged': 172,
+        'inserted': 0, 'updated': 0, 'unchanged': 181,
         'gaps_inserted': 0, 'gaps_updated': 0, 'gaps_unchanged': 32,
+        'gaps_deleted': 0,
     }
+    assert check_catalog(db, catalog) == []
+
+
+def test_seed_import_is_order_independent(db, catalog):
+    reversed_catalog = Catalog(rules=list(reversed(catalog.rules)), gaps=catalog.gaps)
+    counts = apply_catalog(db, reversed_catalog)
+    db.commit()
+    assert counts['inserted'] == 181
+    assert check_catalog(db, catalog) == []
+    spec = next(rule for rule in catalog.rules if rule.supersedes_version is not None)
+    current = db.query(KnowledgeRule).filter_by(
+        rule_id=spec.rule_id, version=spec.version).one()
+    previous = db.query(KnowledgeRule).filter_by(
+        rule_id=spec.rule_id, version=spec.supersedes_version).one()
+    assert current.supersedes_id == previous.id
+
+
+def test_check_reports_missing_previous_version(db, catalog):
+    apply_catalog(db, catalog)
+    db.commit()
+    spec = next(rule for rule in catalog.rules if rule.supersedes_version is not None)
+    current = db.query(KnowledgeRule).filter_by(
+        rule_id=spec.rule_id, version=spec.version).one()
+    previous = db.query(KnowledgeRule).filter_by(
+        rule_id=spec.rule_id, version=spec.supersedes_version).one()
+    current.supersedes_id = None
+    db.delete(previous)
+    db.flush()
+
+    problems = check_catalog(db, catalog)
+    assert any(
+        f'{spec.rule_id} v{spec.version}' in problem
+        and f'supersedes 版本 {spec.supersedes_version} 不存在' in problem
+        for problem in problems), problems
+
+
+def test_threshold_rule_versions_and_retired_003(seeded):
+    historical = knowledge_service.get_rule(seeded, 'TAX-VAT-002', as_of='2024-06-30')
+    assert historical['version'] == 1
+    assert historical['status'] == 'superseded'
+    assert historical['primary_source']['document_no'] == '财政部 税务总局公告2023年第19号'
+
+    current = knowledge_service.get_rule(seeded, 'TAX-VAT-002', as_of='2026-06-30')
+    assert current['version'] == 2
+    assert current['status'] == 'active'
+    assert current['primary_source']['document_no'] == '财政部 税务总局公告2026年第10号'
+
+    retired = knowledge_service.get_rule(seeded, 'TAX-VAT-003', as_of='2026-06-30')
+    assert retired['status'] == 'gap'
+    assert retired['rule_id'] == 'TAX-VAT-003'
+
+
+def test_apply_migrates_old_active_rule_to_new_version(db, catalog):
+    """旧库里的 active v1 可在有 active 后继版本时一次性修正并关闭。"""
+    new_v1 = next(rule for rule in catalog.rules
+                  if rule.rule_id == 'TAX-VAT-001' and rule.version == 1)
+    old_v1 = replace(
+        new_v1, status='active',
+        title='小规模纳税人法定征收率3%',
+        body='旧版正文：小规模纳税人法定征收率3%。',
+    )
+    old_rules = [old_v1] + [rule for rule in catalog.rules
+                            if rule.rule_id != 'TAX-VAT-001']
+    apply_catalog(db, Catalog(rules=old_rules, gaps=catalog.gaps))
+    db.commit()
+
+    apply_catalog(db, catalog)
+    db.commit()
+    row = db.query(KnowledgeRule).filter_by(
+        rule_id='TAX-VAT-001', version=1).one()
+    assert row.status == 'superseded'
+    assert row.title == new_v1.title
+    assert check_catalog(db, catalog) == []
+
+
+def test_apply_failure_leaves_no_partial_writes(db, catalog):
+    """apply 中途失败时整体回滚，不留半套版本（#60 用户故事 17）。"""
+    apply_catalog(db, catalog)
+    db.commit()
+    retired = next(item for item in catalog.rules if item.rule_id == 'TAX-VAT-003')
+    broken = replace(retired, title=retired.title + ' 违规改写')
+    fresh = replace(
+        next(item for item in catalog.rules if item.rule_id == 'TAX-VAT-001'),
+        rule_id='TAX-A0-001',
+    )
+    before = db.query(KnowledgeRule).count()
+    with pytest.raises(CatalogError):
+        apply_catalog(db, Catalog(rules=[fresh, broken] + [
+            item for item in catalog.rules if item.rule_id != 'TAX-VAT-003'
+        ], gaps=catalog.gaps))
+    db.rollback()
+    assert db.query(KnowledgeRule).count() == before
+    assert db.query(KnowledgeRule).filter_by(rule_id='TAX-A0-001').count() == 0
+
+
+def test_cross_period_rules_return_period_sources(seeded):
+    cases = [
+        ('TAX-VAT-001', '2010-06-30', 1, '增值税暂行条例'),
+        ('TAX-VAT-001', '2026-06-30', 2, '增值税法'),
+        ('TAX-VAT-005', '2024-06-30', 1, '财政部 税务总局公告2023年第19号'),
+        ('TAX-VAT-005', '2026-06-30', 2, '国家税务总局公告2026年第4号'),
+        ('TAX-VAT-006', '2023-06-30', 1, '财政部 税务总局公告2023年第19号'),
+        ('TAX-VAT-006', '2026-06-30', 2, '国家税务总局公告2026年第4号'),
+        ('TAX-VAT-009', '2023-06-30', 1, '财税〔2016〕36号'),
+        ('TAX-VAT-009', '2026-06-30', 2, '增值税法'),
+        ('TAX-VAT-011', '2024-06-30', 1, '财政部 税务总局公告2023年第19号'),
+        ('TAX-VAT-011', '2026-06-30', 2, '国家税务总局公告2026年第4号'),
+        ('TAX-VAT-014', '2010-06-30', 1, '增值税暂行条例'),
+        ('TAX-VAT-014', '2026-06-30', 2, '增值税法'),
+        ('ACC-VAT-001', '2024-06-30', 1, '财政部 税务总局公告2023年第19号'),
+        ('ACC-VAT-001', '2026-06-30', 2, '财政部 税务总局公告2026年第10号'),
+        ('TAX-SUR-004', '2022-06-30', 1, '财政部 税务总局公告2022年第10号'),
+        ('TAX-SUR-004', '2024-06-30', 2, '财政部 税务总局公告2023年第12号'),
+    ]
+    for rule_id, as_of, version, expected_source in cases:
+        rule = knowledge_service.get_rule(seeded, rule_id, as_of=as_of)
+        assert rule['rule_id'] == rule_id
+        assert rule['version'] == version, (rule_id, as_of)
+        primary = rule['primary_source']
+        source_text = f"{primary['document_no']} {primary['title']}"
+        assert expected_source in source_text, (rule_id, as_of, source_text)
+
+
+def test_apply_closes_old_active_003(db, catalog):
+    apply_catalog(db, catalog)
+    db.commit()
+    row = db.query(KnowledgeRule).filter_by(rule_id='TAX-VAT-003', version=1).one()
+    # 存量库的 003 是 active 且正文为 #36 第二版种子的原文；YAML 若改写 retired
+    # 003 的正文，真实旧库会在关闭路径上因内容不一致而失败。
+    row.status = 'active'
+    row.effective_to = None
+    row.title = '小规模2026—2027起征点（未达到30万元免征）'
+    row.verification_note = ''
+    db.flush()
+
+    counts = apply_catalog(db, catalog)
+    db.commit()
+    db.refresh(row)
+    assert row.status == 'retired'
+    assert counts['updated'] == 1
+    assert check_catalog(db, catalog) == []
+
+
+@pytest.mark.parametrize('closed_status', ['superseded', 'retired'])
+def test_historical_version_content_cannot_be_overwritten(db, catalog, closed_status):
+    apply_catalog(db, catalog)
+    db.commit()
+    v1 = next(item for item in catalog.rules if item.rule_id == 'ACC-IS-001')
+    v1_closed = replace(v1, status=closed_status, effective_to='2025-12-31')
+    v2 = replace(
+        v1, version=2, supersedes_version=1, status='active',
+        effective_from='2026-01-01', effective_to=None,
+        title='会小企02表第1行 营业收入（2026版）',
+        body=v1.body + ' 2026 版按新口径解释。',
+    )
+    base_rules = [item for item in catalog.rules if item.rule_id != 'ACC-IS-001']
+    apply_catalog(db, Catalog(rules=[v1_closed, v2] + base_rules, gaps=catalog.gaps))
+    db.commit()
+
+    changed = replace(v1_closed, body=v1_closed.body + ' 历史版本被改写。')
+    with pytest.raises(CatalogError, match='禁止覆盖'):
+        apply_catalog(db, Catalog(rules=[changed, v2] + base_rules, gaps=catalog.gaps))
+
+    changed_source = replace(
+        v1_closed,
+        sources=tuple(replace(source, title=source.title + ' 改写')
+                      for source in v1_closed.sources),
+    )
+    with pytest.raises(CatalogError, match='禁止覆盖'):
+        apply_catalog(db, Catalog(
+            rules=[changed_source, v2] + base_rules, gaps=catalog.gaps,
+        ))
+
+
+def test_check_reports_and_apply_removes_stale_gap(db, catalog):
+    apply_catalog(db, catalog)
+    db.commit()
+    db.add(KnowledgeRuleGap(
+        target_type='report_line', target_key='balance_sheet:1',
+        scope='global', scope_key='global', reason='stale gap', status='waived',
+    ))
+    db.commit()
+
+    problems = check_catalog(db, catalog)
+    assert any('多出缺口' in problem for problem in problems), problems
+
+    counts = apply_catalog(db, catalog)
+    db.commit()
+    assert counts['gaps_deleted'] == 1
+    assert db.query(KnowledgeRuleGap).filter_by(
+        target_type='report_line', target_key='balance_sheet:1',
+        scope_key='global').count() == 0
     assert check_catalog(db, catalog) == []
 
 
@@ -120,7 +316,15 @@ def test_version_history_and_historical_resolution(db, catalog):
     assert current['status'] == 'active'
     assert '2026版' in current['title']
     assert knowledge_service.get_rule(
-        db, 'ACC-IS-001', as_of='2026-06-30', version=1)['version'] == 1
+        db, 'ACC-IS-001', as_of='2025-06-30', version=1)['version'] == 1
+    with pytest.raises(BusinessError) as expired:
+        knowledge_service.get_rule(db, 'ACC-IS-001', as_of='2026-06-30', version=1)
+    assert expired.value.code == ErrorCode.KNOWLEDGE_RULE_NOT_FOUND
+    with pytest.raises(BusinessError) as future:
+        knowledge_service.get_rule(db, 'ACC-IS-001', as_of='2025-06-30', version=2)
+    assert future.value.code == ErrorCode.KNOWLEDGE_RULE_NOT_FOUND
+    assert knowledge_service.list_rules(
+        db, rule_id='ACC-IS-001', version=1, as_of='2026-06-30')['items'] == []
     exact = knowledge_service.list_rules(db, rule_id='ACC-IS-001', version=1)
     assert exact['items'][0]['version'] == 1
     superseded = knowledge_service.list_rules(
@@ -164,13 +368,26 @@ def test_ledger_rule_overrides_global(db, catalog):
         db, 'ACC-IS-001', as_of='2026-06-30', account_id=1)['title'] == '账本1覆盖营业收入规则'
     assert knowledge_service.get_rule(
         db, 'ACC-IS-001', as_of='2026-06-30', account_id=2)['version'] == 1
+    assert knowledge_service.get_rule(
+        db, 'ACC-IS-001', as_of='2026-06-30', account_id=1,
+        version=2)['title'] == '账本1覆盖营业收入规则'
+    with pytest.raises(BusinessError) as leaked:
+        knowledge_service.get_rule(
+            db, 'ACC-IS-001', as_of='2026-06-30', account_id=2, version=2)
+    assert leaked.value.code == ErrorCode.KNOWLEDGE_RULE_NOT_FOUND
+    assert knowledge_service.list_rules(
+        db, rule_id='ACC-IS-001', version=2, account_id=2)['items'] == []
+    scoped = knowledge_service.list_rules(
+        db, rule_id='ACC-IS-001', status='active', account_id=2)['items']
+    assert [item['version'] for item in scoped] == [1]
 
 
 def test_coverage_counts_and_five_acceptance_rows(seeded):
     coverage = knowledge_service.coverage(seeded)
     assert coverage['summary'] == {
         'total': 182, 'active': 150, 'gaps': 32,
-        'pending': 0, 'missing': 0, 'conflicts': 0,
+        'pending': 0, 'pending_rules': 3, 'pending_targets': 1,
+        'missing': 0, 'conflicts': 0,
     }
     assert coverage['reports']['balance_sheet']['active'] == 33
     assert coverage['reports']['balance_sheet']['gaps'] == 20
@@ -224,6 +441,8 @@ def test_api_rules_coverage_and_explicit_gap(knowledge_client):
 
     gaps = knowledge_client.get('/api/knowledge/gaps')
     assert gaps.json()['total'] == 32
+    assert gaps.json()['summary']['pending_rules'] == 3
+    assert gaps.json()['pending_rule_items'][0]['target_key'] == 'cit'
 
     missing = knowledge_client.get('/api/knowledge/rules/NO-SUCH-RULE')
     assert missing.status_code == 404
@@ -263,10 +482,18 @@ def test_mcp_tools_same_rule_id(seeded, monkeypatch):
     coverage = mcp_tools.get_knowledge_coverage({})
     assert coverage['ok'] is True
     assert coverage['summary']['missing'] == 0
+    assert coverage['summary']['pending_rules'] == 3
+    assert coverage['summary']['pending_targets'] == 1
 
 
 def test_drift_key_sources_and_no_old_caliber(catalog):
     from pathlib import Path
+
+    def rule_version(rule_id, version):
+        """按编号和版本取一条目录规则。"""
+        return next(rule for rule in catalog.rules
+                    if rule.rule_id == rule_id and rule.version == version)
+
     docs = ''
     for name in ('docs/会计实务.md', 'docs/税务引导设计.md',
                  'docs/小企业会计准则.md', 'docs/业务因果链.md'):
@@ -280,24 +507,50 @@ def test_drift_key_sources_and_no_old_caliber(catalog):
         assert '12%×50%' not in body, rule.rule_id
         assert '按12%/6%合并率计算' not in body, rule.rule_id
         assert '专票一律1%' not in body, rule.rule_id
-    vat_2026 = next(rule for rule in catalog.rules if rule.rule_id == 'TAX-VAT-003')
+        assert '有专票就整季应税' not in body, rule.rule_id
+
+    vat_2023 = rule_version('TAX-VAT-002', 1)
+    assert '2023—2025' in vat_2023.body
+    assert '不超过30万元（含本数）' in vat_2023.body
+    assert '正好30万元免征' not in vat_2023.body
+
+    vat_2026 = rule_version('TAX-VAT-002', 2)
+    assert '2026—2027' in vat_2026.body
     assert '未达到30万元' in vat_2026.body
-    assert '正好30万元' in vat_2026.body
+    assert '正好30万元属于达到起征点' in vat_2026.body
+    assert '全部销售额计税' in vat_2026.body
+    assert '正好30万元免征' not in vat_2026.body
+
+    special = rule_version('TAX-VAT-005', 2)
+    assert '全部或部分放弃免税' in special.body
+    assert '其他普票/未开票交易继续免税' in special.body
+    assert '不是“有专票就整季不免税”' in special.body
+
     edu = next(rule for rule in catalog.rules if rule.rule_id == 'TAX-SUR-005')
     assert '含本数' in edu.body
+    assert '与增值税起征点不是同一规则' in edu.body
+
+    cit = next(rule for rule in catalog.rules if rule.rule_id == 'TAX-CIT-002')
+    assert '年应纳税所得额≤300万元' in cit.body
+    assert '从业人数≤300人' in cit.body
+    assert '资产总额≤5000万元' in cit.body
+    assert '非限制和禁止行业' in cit.body
+
     for rule in catalog.rules:
         if rule.domain != 'tax' or rule.verification_status == 'pending':
             continue
         primary = next(source for source in rule.sources if source.is_primary)
         assert primary.source_type in ('law', 'regulation', 'official_guidance'), rule.rule_id
-        assert primary.document_no or primary.url, rule.rule_id
+        assert primary.url, rule.rule_id
         assert primary.publish_date and primary.review_date, rule.rule_id
-        if primary.url:
-            assert any(host in primary.url for host in (
-                'chinatax.gov.cn', 'mof.gov.cn', 'npc.gov.cn', 'gov.cn')), rule.rule_id
+        assert any(host in primary.url for host in (
+            'chinatax.gov.cn', 'mof.gov.cn', 'npc.gov.cn', 'gov.cn')), rule.rule_id
+
     doc_text = Path('docs/知识规则库.md').read_text(encoding='utf-8')
-    assert '172 条规则' in doc_text
+    assert '181 个规则版本' in doc_text
+    assert '172 个 rule_id' in doc_text
     assert '32 个显式缺口' in doc_text
+    assert 'TAX-VAT-003' in doc_text and '已退役' in doc_text
 
 def test_pending_rules_are_visible_in_coverage(seeded):
     coverage = knowledge_service.coverage(seeded)
@@ -305,6 +558,20 @@ def test_pending_rules_are_visible_in_coverage(seeded):
                if item['target_key'] == 'cit')
     assert {'TAX-CIT-001', 'TAX-CIT-004', 'TAX-CIT-005'} <= set(
         cit['pending_rule_ids'])
+
+
+def test_gaps_exposes_pending_rule_items(seeded):
+    result = knowledge_service.gaps(seeded)
+    assert result['total'] == 32
+    assert result['summary']['pending_rules'] == 3
+    assert result['summary']['pending_targets'] == 1
+    cit = next(item for item in result['pending_rule_items']
+               if item['target_key'] == 'cit')
+    assert cit['target_type'] == 'tax_type'
+    assert cit['rule_id'] == 'TAX-CIT-002'
+    assert cit['pending_count'] == 3
+    assert set(cit['pending_rule_ids']) == {
+        'TAX-CIT-001', 'TAX-CIT-004', 'TAX-CIT-005'}
 
 def test_rules_for_trace_degrades_version_conflict(seeded):
     from services.report_trace import rules_for_trace

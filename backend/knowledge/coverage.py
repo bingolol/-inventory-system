@@ -112,7 +112,10 @@ def _item(target: dict, records, gap, as_of, account_id: int | None) -> dict:
 
 
 def _counts(items: list[dict]) -> dict:
-    """统计 active/gap/pending/missing/conflict。"""
+    """统计 active/gap/pending/missing/conflict 与规则级 pending。"""
+    pending_ids = {
+        rule_id for item in items for rule_id in item.get('pending_rule_ids', [])
+    }
     return {
         'total': len(items),
         'active': sum(1 for item in items if item['status'] == STATUS_ACTIVE),
@@ -120,6 +123,11 @@ def _counts(items: list[dict]) -> dict:
                     if item['status'] in (STATUS_GAP, STATUS_WAIVED, STATUS_PENDING,
                                           STATUS_MISSING, STATUS_CONFLICT)),
         'pending': sum(1 for item in items if item['status'] == STATUS_PENDING),
+        'pending_rules': len(pending_ids),
+        'pending_targets': sum(
+            1 for item in items
+            if item['status'] == STATUS_ACTIVE and item.get('pending_rule_ids')
+        ),
         'missing': sum(1 for item in items if item['status'] == STATUS_MISSING),
         'conflicts': sum(1 for item in items if item['status'] == STATUS_CONFLICT),
     }
@@ -176,6 +184,28 @@ def gap_items(coverage) -> list[dict]:
     for group_name in ('accounts', 'taxes', 'business_scenes'):
         items.extend(item for item in coverage[group_name]['items']
                      if item['status'] != STATUS_ACTIVE)
+    return items
+
+
+def pending_rule_items(coverage) -> list[dict]:
+    """active 目标下仍有 pending 规则的明细，不把目标降级。"""
+    items = []
+    groups = list(coverage['reports'].values()) + [
+        coverage['accounts'], coverage['taxes'], coverage['business_scenes'],
+    ]
+    for group in groups:
+        for item in group['items']:
+            pending_ids = item.get('pending_rule_ids') or []
+            if item['status'] != STATUS_ACTIVE or not pending_ids:
+                continue
+            items.append({
+                'target_type': item['target_type'],
+                'target_key': item['target_key'],
+                'label': item.get('label', ''),
+                'rule_id': item.get('rule_id'),
+                'pending_rule_ids': pending_ids,
+                'pending_count': len(pending_ids),
+            })
     return items
 
 

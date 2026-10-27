@@ -54,15 +54,31 @@ def _spec_link_tuple(link) -> tuple:
     return (link.target_type, link.target_key)
 
 
+def _source_identity(source) -> tuple:
+    """来源除 URL 外的比较元组；用于识别仅补链接的元数据修正。"""
+    return (
+        source.source_type, source.title, source.document_no,
+        source.publish_date, source.review_date, source.excerpt,
+        bool(source.is_primary),
+    )
+
+
+def _only_url_source_change(existing_sources, spec_sources) -> bool:
+    """判断来源差异是否只是 URL 变化。"""
+    return sorted(_source_identity(source) for source in existing_sources) == sorted(
+        _source_identity(source) for source in spec_sources)
+
+
 def _diff(row: KnowledgeRule, spec: RuleSpec, sources, links,
-          supersedes_id: int | None = None) -> list[str]:
+          supersedes_id: int | None = None,
+          check_supersedes: bool = True) -> list[str]:
     """比较数据库行与 YAML，返回差异项。"""
     content = _rule_content(spec)
     problems = [
         f'{key} 不一致' for key, value in content.items()
         if getattr(row, key) != value
     ]
-    if row.supersedes_id != supersedes_id:
+    if check_supersedes and row.supersedes_id != supersedes_id:
         problems.append('supersedes_id 不一致')
     existing_sources = sorted(_source_tuple(source) for source in sources)
     expected_sources = sorted(_spec_source_tuple(source) for source in spec.sources)
@@ -101,8 +117,8 @@ def _replace_sources_links(db, row: KnowledgeRule, spec: RuleSpec) -> None:
         ))
 
 
-def _resolve_supersedes(db, spec: RuleSpec) -> int | None:
-    """把 supersedes_version 解析成数据库行 id。"""
+def _resolve_supersedes(db, spec: RuleSpec, *, required: bool = True) -> int | None:
+    """把 supersedes_version 解析成数据库行 id；只读对比时允许前版缺失。"""
     if spec.supersedes_version is None:
         return None
     previous = db.query(KnowledgeRule).filter(
@@ -110,9 +126,22 @@ def _resolve_supersedes(db, spec: RuleSpec) -> int | None:
         KnowledgeRule.version == spec.supersedes_version,
     ).first()
     if previous is None:
+        if not required:
+            return None
         raise CatalogError(
             f'{spec.rule_id}: supersedes_version={spec.supersedes_version} 不存在')
     return previous.id
+
+
+def _has_active_successor(catalog: Catalog, spec: RuleSpec) -> bool:
+    """判断目录中是否有指向该版本的 active 后继版本。"""
+    return any(
+        item.rule_id == spec.rule_id
+        and item.version > spec.version
+        and item.supersedes_version == spec.version
+        and item.status == 'active'
+        for item in catalog.rules
+    )
 
 
 def _upsert_gap(db, gap: GapSpec) -> str:
@@ -161,22 +190,35 @@ def check_catalog(db, catalog: Catalog) -> list[str]:
         if row is None:
             problems.append(f'缺少规则版本 {spec.rule_id} v{spec.version}')
             continue
+        supersedes_id = _resolve_supersedes(db, spec, required=False)
+        missing_previous = (spec.supersedes_version is not None
+                            and supersedes_id is None)
+        if missing_previous:
+            problems.append(
+                f'{spec.rule_id} v{spec.version}: supersedes 版本 '
+                f'{spec.supersedes_version} 不存在')
         problems.extend(f'{spec.rule_id} v{spec.version}: {item}'
                         for item in _diff(row, spec, source_map.get(row.id, []),
-                                          link_map.get(row.id, []),
-                                          _resolve_supersedes(db, spec)))
+                                          link_map.get(row.id, []), supersedes_id,
+                                          check_supersedes=not missing_previous))
     expected_keys = {spec.key for spec in catalog.rules}
     for row in rules:
         if row.status == 'active' and (row.rule_id, row.version) not in expected_keys:
             problems.append(f'数据库多出 active 规则版本 {row.rule_id} v{row.version}')
     gap_rows = db.query(KnowledgeRuleGap).all()
     gap_map = {(gap.target_type, gap.target_key, gap.scope_key): gap for gap in gap_rows}
+    expected_gap_keys = {
+        (gap.target_type, gap.target_key, gap.scope_key) for gap in catalog.gaps
+    }
     for gap in catalog.gaps:
         row = gap_map.get((gap.target_type, gap.target_key, gap.scope_key))
         if row is None:
             problems.append(f'缺少缺口 {gap.target_type}:{gap.target_key}')
         elif (row.reason, row.status, row.source_note) != (gap.reason, gap.status, gap.source_note):
             problems.append(f'缺口内容不一致 {gap.target_type}:{gap.target_key}')
+    for key in gap_map:
+        if key not in expected_gap_keys:
+            problems.append(f'数据库多出缺口 {key[0]}:{key[1]}')
     records = load_records(db)
     coverage = build_coverage(records, gap_rows)
     problems.extend(validate_coverage(coverage))
@@ -184,16 +226,17 @@ def check_catalog(db, catalog: Catalog) -> list[str]:
 
 
 def apply_catalog(db, catalog: Catalog) -> dict:
-    """按 (rule_id, version) upsert；active 旧版本内容不一致时拒绝覆盖。"""
+    """按 (rule_id, version) 升序 upsert；历史版本内容不一致时拒绝覆盖。"""
     counts = {
         'inserted': 0, 'updated': 0, 'unchanged': 0,
         'gaps_inserted': 0, 'gaps_updated': 0, 'gaps_unchanged': 0,
+        'gaps_deleted': 0,
     }
     retired_ids = {
         row.rule_id for row in db.query(KnowledgeRule).filter(
             KnowledgeRule.status == 'retired').all()
     }
-    for spec in catalog.rules:
+    for spec in sorted(catalog.rules, key=lambda item: (item.rule_id, item.version)):
         if spec.rule_id in retired_ids:
             existing = db.query(KnowledgeRule).filter(
                 KnowledgeRule.rule_id == spec.rule_id,
@@ -222,16 +265,36 @@ def apply_catalog(db, catalog: Catalog) -> dict:
             KnowledgeRuleLink.rule_version_id == row.id).all()
         problems = _diff(row, spec, existing_sources, existing_links,
                          _resolve_supersedes(db, spec))
-        if problems and row.status == 'active':
+        if problems and row.status in ('active', 'superseded', 'retired'):
             closable = {'status 不一致', 'effective_to 不一致'}
-            if set(problems) <= closable and spec.status in ('superseded', 'retired'):
-                row.status = spec.status
-                row.effective_to = spec.effective_to
+            if (row.status == 'active' and spec.status == 'active'
+                    and set(problems) == {'来源不一致'}
+                    and _only_url_source_change(existing_sources, spec.sources)):
+                _replace_sources_links(db, row, spec)
                 row.updated_at = datetime.now()
                 counts['updated'] += 1
                 continue
+            if row.status == 'active' and spec.status in ('superseded', 'retired'):
+                if set(problems) <= closable:
+                    row.status = spec.status
+                    row.effective_to = spec.effective_to
+                    row.updated_at = datetime.now()
+                    counts['updated'] += 1
+                    continue
+                # 首次升级允许修正旧 active 内容并同时交给 active 后继版本；
+                # 关闭后该版本仍受历史内容保护。
+                if _has_active_successor(catalog, spec):
+                    for key, value in content.items():
+                        setattr(row, key, value)
+                    row.supersedes_id = _resolve_supersedes(db, spec)
+                    row.updated_at = datetime.now()
+                    _replace_sources_links(db, row, spec)
+                    row.status = spec.status
+                    row.effective_to = spec.effective_to
+                    counts['updated'] += 1
+                    continue
             raise CatalogError(
-                f'{spec.rule_id} v{spec.version} 是 active 版本，禁止覆盖：'
+                f'{spec.rule_id} v{spec.version} 是 {row.status} 版本，禁止覆盖：'
                 + '；'.join(problems) + '；请新增 version')
         if not problems:
             counts['unchanged'] += 1
@@ -245,6 +308,14 @@ def apply_catalog(db, catalog: Catalog) -> dict:
     for gap in catalog.gaps:
         result = _upsert_gap(db, gap)
         counts[f'gaps_{result}'] += 1
+    expected_gap_keys = {
+        (gap.target_type, gap.target_key, gap.scope_key) for gap in catalog.gaps
+    }
+    for row in db.query(KnowledgeRuleGap).all():
+        key = (row.target_type, row.target_key, row.scope_key)
+        if key not in expected_gap_keys:
+            db.delete(row)
+            counts['gaps_deleted'] += 1
     db.flush()
     problems = check_catalog(db, catalog)
     if problems:
