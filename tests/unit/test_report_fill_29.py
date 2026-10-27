@@ -9,8 +9,8 @@ import models
 import models_finance
 from errors import BusinessError, ErrorCode
 from finance_integration import EXPENSE_ACCOUNT_CODE_MAP  # noqa: F401 保证图表初始化同一入口
-from knowledge.catalog import RULE_CATALOG
-from knowledge.seed import seed_rules
+from knowledge.catalog import load_default_catalog
+from knowledge.seed import apply_catalog
 from models_finance import AccountMove, AccountMoveLine, Ledger, LedgerAccount
 from models_reporting import ReportVersion, ReportWarning
 from models_todos import TodoDecision
@@ -19,7 +19,7 @@ from schemas.report_contract import (
     ReportWarningItem, ReportWarningTranslate,
 )
 from services import report_contract
-from services.report_explanation_template import build_preview
+from services.report_explanation_template import build_preview, format_rule_refs
 from services.report_fill import build_fill_list, statement_columns
 from services.report_identity import report_fingerprint
 from services.report_versions import current_report
@@ -436,23 +436,23 @@ class TestExplanationTemplate:
         assert 'RULE-IS-001' not in preview['body_plain']
 
     def test_preview_reads_rule_library_title_by_rule_id(self, db, ledger):
-        seed_rules(db, RULE_CATALOG)
+        apply_catalog(db, load_default_catalog())
         _seed_report(db)
         warning_id = self._warning(db)
         warning = db.query(ReportWarning).filter_by(id=warning_id).one()
         report_contract.decide_warning(db, 1, ReportWarningDecisionInput(
             warning_id=warning_id, expected_revision=0,
             expected_fingerprint=warning.fingerprint,
-            decision='verify', reason='核对累计口径', rule_ids=['KR-IS-01'],
+            decision='verify', reason='核对累计口径', rule_ids=['ACC-IS-001'],
         ), 'test')
         preview = build_preview(db, 1, ReportExplanationDraftRequest(warning_id=warning_id))
-        assert preview['rule_ids'] == ['KR-IS-01']
-        assert 'KR-IS-01' in preview['body_plain']
+        assert preview['rule_ids'] == ['ACC-IS-001']
+        assert 'ACC-IS-001' in preview['body_plain']
         assert '营业收入' in preview['body_plain']
         assert '规则待补充' not in preview['body_plain']
 
     def test_preview_keeps_pending_when_some_rules_missing(self, db, ledger):
-        seed_rules(db, RULE_CATALOG)
+        apply_catalog(db, load_default_catalog())
         _seed_report(db)
         warning_id = self._warning(db)
         warning = db.query(ReportWarning).filter_by(id=warning_id).one()
@@ -460,10 +460,10 @@ class TestExplanationTemplate:
             warning_id=warning_id, expected_revision=0,
             expected_fingerprint=warning.fingerprint,
             decision='verify', reason='核对累计口径',
-            rule_ids=['KR-IS-01', 'RULE-IS-001'],
+            rule_ids=['ACC-IS-001', 'RULE-IS-001'],
         ), 'test')
         preview = build_preview(db, 1, ReportExplanationDraftRequest(warning_id=warning_id))
-        assert 'KR-IS-01' in preview['body_plain']
+        assert 'ACC-IS-001' in preview['body_plain']
         assert '规则待补充' in preview['body_plain']
 
     def test_preview_is_read_only(self, db, ledger):
@@ -480,3 +480,13 @@ class TestExplanationTemplate:
         preview = build_preview(db, 1, ReportExplanationDraftRequest(warning_id=warning_id))
         assert '页面单位：万元' in preview['body_plain']
         assert '差额（系统 - 页面）：待确认' in preview['body_plain']
+
+def test_format_rule_refs_keeps_superseded_without_pending():
+    assert format_rule_refs([{'id': 'ACC-IS-001', 'title': '旧版规则',
+                              'status': 'superseded'}]) == 'ACC-IS-001 旧版规则'
+    mixed = format_rule_refs([
+        {'id': 'ACC-IS-001', 'title': '旧版规则', 'status': 'superseded'},
+        {'id': 'RULE-PENDING', 'title': '规则待补充', 'status': 'missing'},
+    ])
+    assert 'ACC-IS-001' in mixed
+    assert '规则待补充' in mixed

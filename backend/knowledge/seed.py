@@ -1,82 +1,252 @@
-"""幂等 seed：按 rule_id 新增或更新；目录已移除的规则降级为 deprecated，不删除。"""
+"""YAML 规则目录的校验、幂等 upsert 与数据库对比。"""
 from datetime import datetime
 
-from models_knowledge import KnowledgeRule
-from knowledge.spec import (
-    STATUS_ACTIVE, STATUS_DEPRECATED, CatalogError, RuleSpec, scope_key,
-    validate_catalog,
+from knowledge.coverage import build_coverage, validate_coverage
+from knowledge.resolver import load_records
+from knowledge.spec import Catalog, CatalogError, GapSpec, RuleSpec
+from models_knowledge import (
+    KnowledgeRule, KnowledgeRuleGap, KnowledgeRuleLink, KnowledgeRuleSource,
 )
 
 
-def _same(row: KnowledgeRule, columns: dict) -> bool:
-    """比较 ORM 行与目录列是否一致。"""
-    return all(getattr(row, key) == value for key, value in columns.items())
-
-
-def validate_db(db, specs: list[RuleSpec]) -> None:
-    """校验数据库规则与目录一致且 active scope 唯一。"""
-    rows = db.query(KnowledgeRule).all()
-    by_id = {}
-    scopes = {}
-    for row in rows:
-        if row.rule_id in by_id:
-            raise CatalogError(f'数据库规则编号重复: {row.rule_id}')
-        by_id[row.rule_id] = row
-        if row.status != STATUS_ACTIVE:
-            continue
-        # 税种允许同一 tax_type 下多条规则；报表行/科目必须一行一条。
-        if row.category not in ('report_line', 'account'):
-            continue
-        key = (row.category, scope_key(row.applies_to or {}))
-        if key in scopes:
-            raise CatalogError(
-                f'数据库同一适用范围有多条 active 规则: '
-                f'{scopes[key].rule_id} / {row.rule_id} ({row.applies_to})')
-        scopes[key] = row
-
-    missing = [spec.rule_id for spec in specs if spec.rule_id not in by_id]
-    if missing:
-        raise CatalogError(f'数据库缺少规则: {missing}')
-
-
-def seed_rules(db, specs: list[RuleSpec]) -> dict:
-    """写入目录；重复执行结果一致，内容变化时 version 递增。"""
-    specs = validate_catalog(specs)
-    catalog_ids = {spec.rule_id for spec in specs}
-    existing = {row.rule_id: row for row in db.query(KnowledgeRule).all()}
-
-    inserted = updated = unchanged = deprecated = 0
-    for spec in specs:
-        columns = spec.to_columns()
-        row = existing.get(spec.rule_id)
-        if row is None:
-            db.add(KnowledgeRule(
-                rule_id=spec.rule_id, version=spec.version, **columns))
-            inserted += 1
-            continue
-        if _same(row, columns):
-            unchanged += 1
-            continue
-        for key, value in columns.items():
-            setattr(row, key, value)
-        row.version = max((row.version or 0) + 1, spec.version)
-        row.updated_at = datetime.now()
-        updated += 1
-
-    for rule_id, row in existing.items():
-        if rule_id in catalog_ids or row.status == STATUS_DEPRECATED:
-            continue
-        row.status = STATUS_DEPRECATED
-        row.gap_reason = (row.gap_reason or '') or '目录已移除，保留历史规则但不再作为现行依据'
-        row.updated_at = datetime.now()
-        deprecated += 1
-
-    db.flush()
-    validate_db(db, specs)
+def _rule_content(spec: RuleSpec) -> dict:
+    """规则 spec 的可比较内容列。"""
     return {
-        'inserted': inserted,
-        'updated': updated,
-        'unchanged': unchanged,
-        'deprecated': deprecated,
-        'total': len(specs),
+        'domain': spec.domain,
+        'scope': spec.scope,
+        'account_id': spec.account_id,
+        'title': spec.title,
+        'body': spec.body,
+        'conditions': dict(spec.conditions),
+        'effective_from': spec.effective_from,
+        'effective_to': spec.effective_to,
+        'status': spec.status,
+        'verification_status': spec.verification_status,
+        'verification_note': spec.verification_note,
+        'examples': list(spec.examples),
+        'common_errors': list(spec.common_errors),
     }
+
+
+def _source_tuple(source) -> tuple:
+    """ORM 来源行的比较元组。"""
+    return (
+        source.source_type, source.title, source.document_no, source.url,
+        source.publish_date, source.review_date, source.excerpt, bool(source.is_primary),
+    )
+
+
+def _link_tuple(link) -> tuple:
+    """ORM 关联行的比较元组。"""
+    return (link.target_type, link.target_key)
+
+
+def _spec_source_tuple(source) -> tuple:
+    """YAML 来源 spec 的比较元组。"""
+    return (
+        source.source_type, source.title, source.document_no, source.url,
+        source.publish_date, source.review_date, source.excerpt, bool(source.is_primary),
+    )
+
+
+def _spec_link_tuple(link) -> tuple:
+    """YAML 关联 spec 的比较元组。"""
+    return (link.target_type, link.target_key)
+
+
+def _diff(row: KnowledgeRule, spec: RuleSpec, sources, links,
+          supersedes_id: int | None = None) -> list[str]:
+    """比较数据库行与 YAML，返回差异项。"""
+    content = _rule_content(spec)
+    problems = [
+        f'{key} 不一致' for key, value in content.items()
+        if getattr(row, key) != value
+    ]
+    if row.supersedes_id != supersedes_id:
+        problems.append('supersedes_id 不一致')
+    existing_sources = sorted(_source_tuple(source) for source in sources)
+    expected_sources = sorted(_spec_source_tuple(source) for source in spec.sources)
+    if existing_sources != expected_sources:
+        problems.append('来源不一致')
+    existing_links = sorted(_link_tuple(link) for link in links)
+    expected_links = sorted(_spec_link_tuple(link) for link in spec.links)
+    if existing_links != expected_links:
+        problems.append('关联目标不一致')
+    return problems
+
+
+def _replace_sources_links(db, row: KnowledgeRule, spec: RuleSpec) -> None:
+    """重建某规则版本的来源和关联目标。"""
+    db.query(KnowledgeRuleSource).filter(
+        KnowledgeRuleSource.rule_version_id == row.id).delete(synchronize_session=False)
+    db.query(KnowledgeRuleLink).filter(
+        KnowledgeRuleLink.rule_version_id == row.id).delete(synchronize_session=False)
+    for source in spec.sources:
+        db.add(KnowledgeRuleSource(
+            rule_version_id=row.id,
+            source_type=source.source_type,
+            title=source.title,
+            document_no=source.document_no,
+            url=source.url,
+            publish_date=source.publish_date,
+            review_date=source.review_date,
+            excerpt=source.excerpt,
+            is_primary=bool(source.is_primary),
+        ))
+    for link in spec.links:
+        db.add(KnowledgeRuleLink(
+            rule_version_id=row.id,
+            target_type=link.target_type,
+            target_key=link.target_key,
+        ))
+
+
+def _resolve_supersedes(db, spec: RuleSpec) -> int | None:
+    """把 supersedes_version 解析成数据库行 id。"""
+    if spec.supersedes_version is None:
+        return None
+    previous = db.query(KnowledgeRule).filter(
+        KnowledgeRule.rule_id == spec.rule_id,
+        KnowledgeRule.version == spec.supersedes_version,
+    ).first()
+    if previous is None:
+        raise CatalogError(
+            f'{spec.rule_id}: supersedes_version={spec.supersedes_version} 不存在')
+    return previous.id
+
+
+def _upsert_gap(db, gap: GapSpec) -> str:
+    """按目标 + scope_key 幂等写入显式缺口。"""
+    row = db.query(KnowledgeRuleGap).filter(
+        KnowledgeRuleGap.target_type == gap.target_type,
+        KnowledgeRuleGap.target_key == gap.target_key,
+        KnowledgeRuleGap.scope_key == gap.scope_key,
+    ).first()
+    content = {
+        'scope': gap.scope,
+        'account_id': gap.account_id,
+        'reason': gap.reason,
+        'status': gap.status,
+        'source_note': gap.source_note,
+    }
+    if row is None:
+        db.add(KnowledgeRuleGap(
+            target_type=gap.target_type, target_key=gap.target_key,
+            scope_key=gap.scope_key, **content,
+        ))
+        return 'inserted'
+    if all(getattr(row, key) == value for key, value in content.items()):
+        return 'unchanged'
+    for key, value in content.items():
+        setattr(row, key, value)
+    row.updated_at = datetime.now()
+    return 'updated'
+
+
+def check_catalog(db, catalog: Catalog) -> list[str]:
+    """只读对比 YAML 与数据库；返回差异清单，不写库。"""
+    problems = []
+    rules = db.query(KnowledgeRule).all()
+    sources = db.query(KnowledgeRuleSource).all()
+    links = db.query(KnowledgeRuleLink).all()
+    source_map = {}
+    for source in sources:
+        source_map.setdefault(source.rule_version_id, []).append(source)
+    link_map = {}
+    for link in links:
+        link_map.setdefault(link.rule_version_id, []).append(link)
+    by_key = {(row.rule_id, row.version): row for row in rules}
+    for spec in catalog.rules:
+        row = by_key.get(spec.key)
+        if row is None:
+            problems.append(f'缺少规则版本 {spec.rule_id} v{spec.version}')
+            continue
+        problems.extend(f'{spec.rule_id} v{spec.version}: {item}'
+                        for item in _diff(row, spec, source_map.get(row.id, []),
+                                          link_map.get(row.id, []),
+                                          _resolve_supersedes(db, spec)))
+    expected_keys = {spec.key for spec in catalog.rules}
+    for row in rules:
+        if row.status == 'active' and (row.rule_id, row.version) not in expected_keys:
+            problems.append(f'数据库多出 active 规则版本 {row.rule_id} v{row.version}')
+    gap_rows = db.query(KnowledgeRuleGap).all()
+    gap_map = {(gap.target_type, gap.target_key, gap.scope_key): gap for gap in gap_rows}
+    for gap in catalog.gaps:
+        row = gap_map.get((gap.target_type, gap.target_key, gap.scope_key))
+        if row is None:
+            problems.append(f'缺少缺口 {gap.target_type}:{gap.target_key}')
+        elif (row.reason, row.status, row.source_note) != (gap.reason, gap.status, gap.source_note):
+            problems.append(f'缺口内容不一致 {gap.target_type}:{gap.target_key}')
+    records = load_records(db)
+    coverage = build_coverage(records, gap_rows)
+    problems.extend(validate_coverage(coverage))
+    return problems
+
+
+def apply_catalog(db, catalog: Catalog) -> dict:
+    """按 (rule_id, version) upsert；active 旧版本内容不一致时拒绝覆盖。"""
+    counts = {
+        'inserted': 0, 'updated': 0, 'unchanged': 0,
+        'gaps_inserted': 0, 'gaps_updated': 0, 'gaps_unchanged': 0,
+    }
+    retired_ids = {
+        row.rule_id for row in db.query(KnowledgeRule).filter(
+            KnowledgeRule.status == 'retired').all()
+    }
+    for spec in catalog.rules:
+        if spec.rule_id in retired_ids:
+            existing = db.query(KnowledgeRule).filter(
+                KnowledgeRule.rule_id == spec.rule_id,
+                KnowledgeRule.version == spec.version,
+            ).first()
+            if existing is None or spec.status != 'retired':
+                raise CatalogError(f'{spec.rule_id}: rule_id 已退役，不可复用')
+        row = db.query(KnowledgeRule).filter(
+            KnowledgeRule.rule_id == spec.rule_id,
+            KnowledgeRule.version == spec.version,
+        ).first()
+        content = _rule_content(spec)
+        if row is None:
+            row = KnowledgeRule(
+                rule_id=spec.rule_id, version=spec.version,
+                supersedes_id=_resolve_supersedes(db, spec), **content,
+            )
+            db.add(row)
+            db.flush()
+            _replace_sources_links(db, row, spec)
+            counts['inserted'] += 1
+            continue
+        existing_sources = db.query(KnowledgeRuleSource).filter(
+            KnowledgeRuleSource.rule_version_id == row.id).all()
+        existing_links = db.query(KnowledgeRuleLink).filter(
+            KnowledgeRuleLink.rule_version_id == row.id).all()
+        problems = _diff(row, spec, existing_sources, existing_links,
+                         _resolve_supersedes(db, spec))
+        if problems and row.status == 'active':
+            closable = {'status 不一致', 'effective_to 不一致'}
+            if set(problems) <= closable and spec.status in ('superseded', 'retired'):
+                row.status = spec.status
+                row.effective_to = spec.effective_to
+                row.updated_at = datetime.now()
+                counts['updated'] += 1
+                continue
+            raise CatalogError(
+                f'{spec.rule_id} v{spec.version} 是 active 版本，禁止覆盖：'
+                + '；'.join(problems) + '；请新增 version')
+        if not problems:
+            counts['unchanged'] += 1
+            continue
+        for key, value in content.items():
+            setattr(row, key, value)
+        row.supersedes_id = _resolve_supersedes(db, spec)
+        row.updated_at = datetime.now()
+        _replace_sources_links(db, row, spec)
+        counts['updated'] += 1
+    for gap in catalog.gaps:
+        result = _upsert_gap(db, gap)
+        counts[f'gaps_{result}'] += 1
+    db.flush()
+    problems = check_catalog(db, catalog)
+    if problems:
+        raise CatalogError('写入后校验失败：' + '；'.join(problems))
+    return counts

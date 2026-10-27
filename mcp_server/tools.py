@@ -1866,6 +1866,78 @@ def month_end_close(arguments: dict) -> dict:
 
 
 # ══════════════════════════════════════════════════════════════
+# #36 知识规则：只读搜索、按 rule_id 取规则、覆盖矩阵
+# ══════════════════════════════════════════════════════════════
+def _knowledge_account_id(arguments: dict):
+    """显式 account_id 优先，否则用当前账本；未选账本时按 global 规则。"""
+    account_id = arguments.get('account_id') or account_context.get_current_account_id()
+    return account_id or None
+
+
+def search_knowledge_rules(arguments: dict) -> dict:
+    """只读搜索知识规则；只返回目标期末可解析的版本。"""
+    from database import SessionLocal
+    from services import knowledge_rules as service
+
+    db = SessionLocal()
+    try:
+        result = service.list_rules(
+            db,
+            rule_id=arguments.get('rule_id'),
+            domain=arguments.get('domain'),
+            scope=arguments.get('scope'),
+            status=arguments.get('status'),
+            target_type=arguments.get('target_type'),
+            target_key=arguments.get('target_key'),
+            q=arguments.get('q'),
+            as_of=arguments.get('as_of'),
+            account_id=_knowledge_account_id(arguments),
+            version=arguments.get('version'),
+        )
+        return {'ok': True, **result}
+    finally:
+        db.close()
+
+
+def get_knowledge_rule(arguments: dict) -> dict:
+    """按 rule_id 获取规则版本、来源和关联目标；缺失返回显式 gap。"""
+    from database import SessionLocal
+    from services import knowledge_rules as service
+
+    rule_id = arguments.get('rule_id')
+    if not rule_id:
+        raise BusinessError(code=ErrorCode.VALIDATION_ERROR,
+                            data={'details': 'rule_id 必填'})
+    db = SessionLocal()
+    try:
+        result = service.get_rule(
+            db, rule_id,
+            as_of=arguments.get('as_of'),
+            account_id=_knowledge_account_id(arguments),
+            version=arguments.get('version'),
+        )
+        return {'ok': True, **result}
+    finally:
+        db.close()
+
+
+def get_knowledge_coverage(arguments: dict) -> dict:
+    """只读覆盖矩阵：报表行、科目、税种、业务场景的 active/gap。"""
+    from database import SessionLocal
+    from services import knowledge_rules as service
+
+    db = SessionLocal()
+    try:
+        result = service.coverage(
+            db, as_of=arguments.get('as_of'),
+            account_id=_knowledge_account_id(arguments),
+        )
+        return {'ok': True, **result}
+    finally:
+        db.close()
+
+
+# ══════════════════════════════════════════════════════════════
 # 17-18. 报表: get_balance_sheet / get_income_statement
 # ══════════════════════════════════════════════════════════════
 def get_balance_sheet(arguments: dict) -> dict:
@@ -3864,6 +3936,53 @@ TOOL_TEMPLATES += [
      'inputSchema': ReportExplanationConfirm.model_json_schema()},
 ]
 
+TOOL_TEMPLATES += [
+    {
+        'name': 'search_knowledge_rules',
+        'description': '只读搜索税务/会计知识规则；按 rule_id、领域、目标（报表行/科目/税种/业务场景）过滤。只返回目标期末可解析的版本，缺失显示规则待补充。',
+        'inputSchema': {
+            'type': 'object',
+            'properties': {
+                'rule_id': {'type': 'string'},
+                'domain': {'type': 'string', 'enum': ['accounting', 'tax']},
+                'scope': {'type': 'string', 'enum': ['global', 'ledger']},
+                'status': {'type': 'string', 'enum': ['draft', 'active', 'superseded', 'retired']},
+                'target_type': {'type': 'string', 'enum': ['report_line', 'account', 'tax_type', 'business_scene']},
+                'target_key': {'type': 'string'},
+                'q': {'type': 'string'},
+                'as_of': {'type': 'string', 'description': '目标期末 YYYY-MM-DD'},
+                'account_id': {'type': 'integer', 'minimum': 1},
+                'version': {'type': 'integer', 'minimum': 1},
+            },
+        },
+    },
+    {
+        'name': 'get_knowledge_rule',
+        'description': '只读按 rule_id 获取指定目标期末的规则版本、来源文号/链接/生效期和关联目标；历史报表按旧版本，缺失显示规则待补充。',
+        'inputSchema': {
+            'type': 'object',
+            'properties': {
+                'rule_id': {'type': 'string'},
+                'as_of': {'type': 'string', 'description': '目标期末 YYYY-MM-DD'},
+                'account_id': {'type': 'integer', 'minimum': 1},
+                'version': {'type': 'integer', 'minimum': 1},
+            },
+            'required': ['rule_id'],
+        },
+    },
+    {
+        'name': 'get_knowledge_coverage',
+        'description': '只读知识规则覆盖矩阵；按报表行、科目、税种、业务场景统计 active 与显式 gap，missing/conflict 不静默。',
+        'inputSchema': {
+            'type': 'object',
+            'properties': {
+                'as_of': {'type': 'string', 'description': '目标期末 YYYY-MM-DD'},
+                'account_id': {'type': 'integer', 'minimum': 1},
+            },
+        },
+    },
+]
+
 # Tool 名 → 实现函数映射
 TOOL_HANDLERS = {
     'attach_report_evidence': attach_report_evidence,
@@ -3884,6 +4003,9 @@ TOOL_HANDLERS = {
     'save_report_baseline': save_report_baseline,
     'save_explanation_draft': save_explanation_draft,
     'confirm_explanation_draft': confirm_explanation_draft,
+    'search_knowledge_rules': search_knowledge_rules,
+    'get_knowledge_rule': get_knowledge_rule,
+    'get_knowledge_coverage': get_knowledge_coverage,
     'get_intake_business': get_intake_business,
     'save_intake_business_facts': save_intake_business_facts,
     'preview_intake_business': preview_intake_business,

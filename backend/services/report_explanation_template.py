@@ -91,6 +91,16 @@ def _difference(system_amount, page_amount):
     return format_amount((_d(system_amount) - _d(page_amount)).quantize(Q2))
 
 
+
+def format_rule_refs(rule_refs) -> str:
+    """格式化规则依据；历史 superseded 也算已解析，缺失/待核实才提示补充。"""
+    resolved = [ref for ref in rule_refs
+                if ref['status'] in ('active', 'superseded')]
+    parts = [f"{ref['id']} {ref['title']}" for ref in resolved]
+    if any(ref['status'] not in ('active', 'superseded') for ref in rule_refs):
+        parts.append('规则待补充')
+    return '、'.join(parts) if parts else '规则待补充'
+
 def build_preview(db: Session, account_id: int, data) -> dict:
     warning = load_warning(db, account_id, data.warning_id)
     version = None
@@ -131,12 +141,9 @@ def build_preview(db: Session, account_id: int, data) -> dict:
     source_summary = _source_summary(trace)
     note = data.extra_note.strip() or '待核实'
     period = f'{warning.period_start} 至 {warning.period_end}'
-    rule_refs = describe_rule_refs(db, rule_ids)
-    resolved = [ref for ref in rule_refs if ref['status'] == 'active']
-    parts = [f"{ref['id']} {ref['title']}" for ref in resolved]
-    if any(ref['status'] != 'active' for ref in rule_refs):
-        parts.append('规则待补充')
-    rules = '、'.join(parts) if parts else '规则待补充'
+    rule_refs = describe_rule_refs(db, rule_ids, as_of=warning.period_end,
+                                   account_id=account_id)
+    rules = format_rule_refs(rule_refs)
     title = f'{statement_label}第{line_no}行{field_label}（{column_label}）差异说明'
 
     body_plain = '\n'.join([

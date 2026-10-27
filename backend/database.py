@@ -138,10 +138,13 @@ def init_db():
     import models_finance
     import models_bank
     import models_knowledge
-    from migrations import auto_migrate, immutable_triggers, pending_confirms
+    from migrations import (
+        auto_migrate, immutable_triggers, knowledge_rules_v2, pending_confirms,
+    )
 
     set_maintenance_mode(True)
     try:
+        knowledge_rules_v2.run(_engine, Base)
         Base.metadata.create_all(bind=_engine)
         auto_migrate.run(_engine, Base)
         immutable_triggers.run(_engine)

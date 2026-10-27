@@ -1,25 +1,25 @@
-"""#36 知识规则：主应用 API 与申报模板行次一致性集成测试。"""
-from knowledge.catalog import RULE_CATALOG
+"""#36 知识规则：主应用 API 与申报模板行次/规则映射一致性集成测试。"""
+from knowledge.catalog import load_default_catalog
 from knowledge.report_rows import TEMPLATE_REPORT_ROWS
-from knowledge.seed import seed_rules
+from knowledge.seed import apply_catalog
 from helpers import make_headers
 
 
 def test_knowledge_api_through_main(client, db):
-    seed_rules(db, RULE_CATALOG)
+    apply_catalog(db, load_default_catalog())
     db.commit()
 
-    hit = client.get('/api/knowledge-rules/KR-IS-01')
+    hit = client.get('/api/knowledge/rules/ACC-IS-001')
     assert hit.status_code == 200, hit.text
-    assert hit.json()['rule_id'] == 'KR-IS-01'
+    assert hit.json()['rule_id'] == 'ACC-IS-001'
     assert hit.json()['status'] == 'active'
 
-    coverage = client.get('/api/knowledge-rules/coverage')
+    coverage = client.get('/api/knowledge/coverage')
     assert coverage.status_code == 200, coverage.text
     assert coverage.json()['summary']['missing'] == 0
-    assert coverage.json()['summary']['active'] == 147
+    assert coverage.json()['summary']['active'] == 150
 
-    missing = client.get('/api/knowledge-rules/KR-NOT-EXIST')
+    missing = client.get('/api/knowledge/rules/NO-SUCH-RULE')
     assert missing.status_code == 404
     assert missing.json()['error']['code'] == 'KNOWLEDGE_RULE_NOT_FOUND'
 
@@ -35,3 +35,42 @@ def test_template_rows_match_knowledge_mapping(client):
         actual = [(row['line_no'], row['name']) for row in report[statement]]
         expected = [(line_no, name) for line_no, name, _keys in rows]
         assert actual == expected, statement
+
+
+def test_old_single_table_is_preserved_as_legacy():
+    from sqlalchemy import create_engine, inspect, text
+    import models  # noqa: F401
+    import models_finance  # noqa: F401
+    import models_knowledge  # noqa: F401
+    from database import Base
+    from migrations import knowledge_rules_v2
+
+    engine = create_engine('sqlite:///:memory:')
+    with engine.connect() as conn:
+        conn.execute(text(
+            'CREATE TABLE knowledge_rules (id INTEGER PRIMARY KEY, rule_id TEXT)'))
+        conn.execute(text("INSERT INTO knowledge_rules (rule_id) VALUES ('KR-OLD-1')"))
+        conn.commit()
+    knowledge_rules_v2.run(engine, Base)
+    Base.metadata.create_all(engine)
+    inspector = inspect(engine)
+    legacy = [name for name in inspector.get_table_names()
+              if name.startswith('knowledge_rules_legacy_')]
+    assert len(legacy) == 1
+    columns = {column['name'] for column in inspector.get_columns('knowledge_rules')}
+    assert 'domain' in columns
+    with engine.connect() as conn:
+        assert conn.execute(text(f'SELECT rule_id FROM {legacy[0]}')).scalar() == 'KR-OLD-1'
+
+def test_four_knowledge_tables_and_unique_constraints():
+    from sqlalchemy import UniqueConstraint
+    from database import Base
+
+    names = set(Base.metadata.tables)
+    assert {'knowledge_rules', 'knowledge_rule_sources',
+            'knowledge_rule_links', 'knowledge_rule_gaps'} <= names
+    rules = Base.metadata.tables['knowledge_rules']
+    unique = [constraint for constraint in rules.constraints
+              if isinstance(constraint, UniqueConstraint)]
+    assert any({column.name for column in constraint.columns} == {'rule_id', 'version'}
+               for constraint in unique)

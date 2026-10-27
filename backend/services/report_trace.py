@@ -294,18 +294,21 @@ def _unknowns(report: dict, row: dict, difference, row_amount=None):
     return issues
 
 
-def rules_for_trace(db: Session, rule_ids) -> list[dict]:
-    """下钻用规则元数据；来源冲突降级为一行提示，不阻断金额下钻。"""
+def rules_for_trace(db: Session, rule_ids, as_of=None, account_id=None) -> list[dict]:
+    """下钻用规则元数据；来源/版本冲突降级为一行提示，不阻断金额下钻。"""
     try:
-        return describe_rule_refs(db, rule_ids)
+        return describe_rule_refs(db, rule_ids, as_of=as_of, account_id=account_id)
     except BusinessError as exc:
-        if exc.code != ErrorCode.KNOWLEDGE_RULE_SOURCE_CONFLICT:
+        if exc.code not in (ErrorCode.KNOWLEDGE_RULE_SOURCE_CONFLICT,
+                            ErrorCode.KNOWLEDGE_RULE_VERSION_CONFLICT):
             raise
+        title = ('规则版本冲突' if exc.code == ErrorCode.KNOWLEDGE_RULE_VERSION_CONFLICT
+                 else '规则来源冲突')
         return [{
-            'id': 'RULE-CONFLICT', 'title': '规则来源冲突',
+            'id': 'RULE-CONFLICT', 'title': title,
             'source': exc.data.get('details', ''), 'source_clause': '',
             'effective_period': '', 'status': 'conflict',
-            'gap_reason': exc.message, 'conditions': {}, 'applies_to': {},
+            'gap_reason': exc.message, 'conditions': {}, 'targets': [],
         }]
 
 
@@ -347,7 +350,7 @@ def build_number_trace(db: Session, account_id: int, *, statement: str, line: st
     drafts = _drafts_for(db, account_id, resolved_anchor, statement, line_code, version=version)
     baseline = _baseline_diff(db, account_id, period_end, statement, line_code, version=version)
     rule_ids = sorted({rule for draft in drafts for rule in (draft.get('rule_ids') or [])})
-    rules = rules_for_trace(db, rule_ids)
+    rules = rules_for_trace(db, rule_ids, as_of=period_end, account_id=account_id)
     unknowns = _unknowns(report, row, difference, row_amount)
     if row_amount is None:
         coverage = 'unknown'

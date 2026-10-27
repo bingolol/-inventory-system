@@ -104,6 +104,7 @@ class ErrorCode(str, Enum):
     KNOWLEDGE_RULE_NOT_FOUND = 'KNOWLEDGE_RULE_NOT_FOUND'
     KNOWLEDGE_RULE_INVALID = 'KNOWLEDGE_RULE_INVALID'
     KNOWLEDGE_RULE_SOURCE_CONFLICT = 'KNOWLEDGE_RULE_SOURCE_CONFLICT'
+    KNOWLEDGE_RULE_VERSION_CONFLICT = 'KNOWLEDGE_RULE_VERSION_CONFLICT'
     CASH_FLOW_STATEMENT_INVALID = "CASH_FLOW_STATEMENT_INVALID"
 
     # 商品 (5xxx)
@@ -317,6 +318,10 @@ ERROR_REGISTRY: dict[ErrorCode, tuple[int, ActionType, str, str]] = {
     ErrorCode.KNOWLEDGE_RULE_SOURCE_CONFLICT: (
         409, ActionType.USER_INPUT, '规则来源不一致：{details}。请先核对来源，不默认选择一个。',
         'STOP_RETRYING. 展示来源差异并等待人工确认；不得自行选择其中一条规则。'
+    ),
+    ErrorCode.KNOWLEDGE_RULE_VERSION_CONFLICT: (
+        409, ActionType.USER_INPUT, '规则版本冲突：{details}。请先核对生效期，不默认选择一个版本。',
+        'STOP_RETRYING. 展示冲突版本与生效期，等待人工确认；不得自行选择。'
     ),
     ErrorCode.INTAKE_CONFIRMATION_REQUIRED: (422, ActionType.USER_INPUT, '此资料已进入业务事实确认，请先预演并核对，再从业务确认入口执行入账', 'STOP_RETRYING. 使用本资料当前预演标识，不得绕过确认。'),
     ErrorCode.INTAKE_CLASSIFICATION_CONFLICT: (422, ActionType.USER_INPUT, '产品已有其他存货分类的采购记录，请先核对或重分类，不能混作材料与转售商品', 'STOP_RETRYING. 保留草稿，禁止冲减错误存货科目。'),

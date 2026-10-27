@@ -1,7 +1,11 @@
-"""全部知识规则目录；导入时即校验，seed 只认这一份。"""
-from knowledge.account_catalog import ACCOUNT_RULES
-from knowledge.report_catalog import REPORT_RULES
-from knowledge.spec import validate_catalog
-from knowledge.tax_catalog import TAX_RULES
+"""#36 YAML 规则目录入口。"""
+from pathlib import Path
 
-RULE_CATALOG = validate_catalog(REPORT_RULES + ACCOUNT_RULES + TAX_RULES)
+from knowledge.spec import Catalog, load_catalog
+
+DEFAULT_CATALOG_DIR = Path(__file__).resolve().parents[1] / 'data' / 'knowledge_rules'
+
+
+def load_default_catalog() -> Catalog:
+    """加载 backend/data/knowledge_rules/*.yaml 并校验。"""
+    return load_catalog(DEFAULT_CATALOG_DIR)

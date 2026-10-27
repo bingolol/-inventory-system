@@ -1,32 +1,28 @@
-"""规则规格与目录校验；seed 前先在这里挡住重复、缺来源和非法键。"""
+"""规则规格、来源/关联/缺口校验与 YAML 目录加载。"""
 import re
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Mapping, Sequence
 
-from knowledge.registry import unknown_fact_keys
+import yaml
 
-CATEGORY_REPORT = 'report_line'
-CATEGORY_ACCOUNT = 'account'
-CATEGORY_TAX = 'tax'
-CATEGORIES = (CATEGORY_REPORT, CATEGORY_ACCOUNT, CATEGORY_TAX)
+from knowledge.registry import POLICY_FACT_KEYS
+from knowledge.targets import expected_target_map, validate_target
 
-STATUS_ACTIVE = 'active'
-STATUS_GAP = 'gap'
-STATUS_DEPRECATED = 'deprecated'
-STATUS_MISSING = 'missing'
-STATUS_CONFLICT = 'conflict'
-STATUSES = (STATUS_ACTIVE, STATUS_GAP, STATUS_DEPRECATED)
-
-REPORT_TYPES = ('balance_sheet', 'income_statement', 'cash_flow_statement')
-REPORT_PREFIX = {
-    'balance_sheet': 'BS',
-    'income_statement': 'IS',
-    'cash_flow_statement': 'CF',
-}
-TAX_TYPES = ('vat', 'surcharge', 'cit', 'iit')
-TAX_PREFIX = {'vat': 'VAT', 'surcharge': 'SUR', 'cit': 'CIT', 'iit': 'IIT'}
-
-RULE_ID_PATTERN = re.compile(r'^KR-(BS|IS|CF|ACC|TAX)-[A-Z0-9]+(?:-[A-Z0-9]+)*$')
+DOMAINS = ('accounting', 'tax')
+SCOPES = ('global', 'ledger')
+STATUSES = ('draft', 'active', 'superseded', 'retired')
+SOURCE_TYPES = (
+    'law', 'regulation', 'official_guidance', 'project_doc', 'internal_decision',
+)
+OFFICIAL_SOURCE_TYPES = ('law', 'regulation', 'official_guidance')
+VERIFICATION_STATUSES = ('verified', 'pending')
+GAP_STATUSES = ('pending', 'waived')
+TARGET_TYPES = ('report_line', 'account', 'tax_type', 'business_scene')
+OFFICIAL_HOSTS = (
+    'chinatax.gov.cn', 'mof.gov.cn', 'npc.gov.cn', 'gov.cn',
+)
+RULE_ID_PATTERN = re.compile(r'^(ACC|TAX)-[A-Z0-9]+-\d{3,}$')
 ISO_DATE_PATTERN = re.compile(r'^\d{4}-\d{2}-\d{2}$')
 
 
@@ -35,53 +31,75 @@ class CatalogError(ValueError):
 
 
 @dataclass(frozen=True)
+class SourceSpec:
+    source_type: str
+    title: str
+    document_no: str = ''
+    url: str = ''
+    publish_date: str = ''
+    review_date: str = ''
+    excerpt: str = ''
+    is_primary: bool = False
+
+
+@dataclass(frozen=True)
+class LinkSpec:
+    target_type: str
+    target_key: str
+
+
+@dataclass(frozen=True)
 class RuleSpec:
     rule_id: str
-    category: str
+    version: int
+    domain: str
+    scope: str
     title: str
     body: str
-    applies_to: Mapping[str, object]
     effective_from: str
-    source_doc: str
-    source_clause: str
+    status: str
+    sources: Sequence[SourceSpec]
+    links: Sequence[LinkSpec]
+    account_id: int | None = None
     effective_to: str | None = None
+    supersedes_version: int | None = None
     conditions: Mapping[str, object] = field(default_factory=dict)
-    official_url: str = ''
+    verification_status: str = 'verified'
+    verification_note: str = ''
     examples: Sequence[str] = ()
     common_errors: Sequence[str] = ()
-    status: str = STATUS_ACTIVE
-    gap_reason: str = ''
-    policy_fact_keys: Sequence[str] = ()
-    version: int = 1
 
-    def to_columns(self) -> dict:
-        """转换成 ORM 内容列字典；version 由 seed 单独维护。"""
-        return {
-            'category': self.category,
-            'title': self.title,
-            'body': self.body,
-            'applies_to': dict(self.applies_to),
-            'conditions': dict(self.conditions),
-            'effective_from': self.effective_from,
-            'effective_to': self.effective_to,
-            'source_doc': self.source_doc,
-            'source_clause': self.source_clause,
-            'official_url': self.official_url,
-            'examples': list(self.examples),
-            'common_errors': list(self.common_errors),
-            'policy_fact_keys': list(self.policy_fact_keys),
-            'status': self.status,
-            'gap_reason': self.gap_reason,
-        }
+    @property
+    def key(self) -> tuple:
+        """rule_id + version 唯一键。"""
+        return (self.rule_id, self.version)
+
+    @property
+    def scope_key(self) -> str:
+        """global 或 ledger:<account_id> 的 scope 键。"""
+        return self.scope if self.scope == 'global' else f'ledger:{self.account_id}'
 
 
-def scope_key(applies_to: Mapping[str, object]) -> tuple:
-    """把适用范围压成可比较的键；空值不参与，税种可有多个业务场景。"""
-    return tuple(sorted(
-        (str(key), str(value))
-        for key, value in (applies_to or {}).items()
-        if value is not None and value != ''
-    ))
+@dataclass(frozen=True)
+class GapSpec:
+    target_type: str
+    target_key: str
+    reason: str
+    scope: str = 'global'
+    account_id: int | None = None
+    status: str = 'waived'
+    source_note: str = ''
+
+    @property
+    def scope_key(self) -> str:
+        """global 或 ledger:<account_id> 的 scope 键。"""
+        return self.scope if self.scope == 'global' else f'ledger:{self.account_id}'
+
+
+@dataclass(frozen=True)
+class Catalog:
+    rules: Sequence[RuleSpec]
+    gaps: Sequence[GapSpec]
 
 
 def _require(condition, message) -> None:
@@ -90,96 +108,209 @@ def _require(condition, message) -> None:
         raise CatalogError(message)
 
 
-def validate_spec(spec: RuleSpec) -> None:
-    """校验单条规则规格。"""
-    _require(spec.rule_id and RULE_ID_PATTERN.match(spec.rule_id),
-             f'规则编号不合法: {spec.rule_id!r}')
-    _require(spec.category in CATEGORIES, f'{spec.rule_id}: 未知分类 {spec.category!r}')
-    _require(spec.status in STATUSES, f'{spec.rule_id}: 未知状态 {spec.status!r}')
-    _require(bool(spec.title.strip()), f'{spec.rule_id}: 标题不能为空')
-    _require(bool(spec.body.strip()), f'{spec.rule_id}: 正文不能为空')
-    _require(bool(spec.effective_from and ISO_DATE_PATTERN.match(spec.effective_from)),
-             f'{spec.rule_id}: effective_from 必须是 YYYY-MM-DD')
-    if spec.effective_to:
-        _require(ISO_DATE_PATTERN.match(spec.effective_to),
-                 f'{spec.rule_id}: effective_to 必须是 YYYY-MM-DD')
-        _require(spec.effective_to >= spec.effective_from,
-                 f'{spec.rule_id}: effective_to 早于 effective_from')
-    _require(bool(spec.source_doc.strip()), f'{spec.rule_id}: source_doc 不能为空')
-    _require(bool(spec.source_clause.strip()), f'{spec.rule_id}: source_clause 不能为空')
-    _require(spec.version >= 1, f'{spec.rule_id}: version 必须 >= 1')
+def _validate_date(value: str, field_name: str, *, required: bool) -> None:
+    """校验 ISO 日期，空值按 required 决定是否允许。"""
+    if not value:
+        _require(not required, f'{field_name} 不能为空')
+        return
+    _require(bool(ISO_DATE_PATTERN.match(value)), f'{field_name} 必须是 YYYY-MM-DD')
 
-    unknown = unknown_fact_keys(spec.policy_fact_keys)
-    _require(not unknown, f'{spec.rule_id}: 未知政策事实键 {unknown}')
 
-    if spec.status == STATUS_GAP:
-        _require(bool(spec.gap_reason.strip()), f'{spec.rule_id}: gap 必须写 gap_reason')
+def _source_is_official(source: SourceSpec) -> bool:
+    """来源是否为可核验的官方来源。"""
+    if source.source_type not in OFFICIAL_SOURCE_TYPES:
+        return False
+    if source.url:
+        host = source.url.split('/')[2] if '://' in source.url else ''
+        return any(host == allowed or host.endswith('.' + allowed)
+                   for allowed in OFFICIAL_HOSTS)
+    return bool(source.document_no)
 
-    if spec.category == CATEGORY_REPORT:
-        _require(spec.rule_id.startswith('KR-'), f'{spec.rule_id}: 报表规则编号前缀不合法')
-        report_type = spec.applies_to.get('report_type')
-        _require(report_type in REPORT_TYPES,
-                 f'{spec.rule_id}: report_type 必须是 {REPORT_TYPES}')
-        expected = f'KR-{REPORT_PREFIX[report_type]}-'
-        _require(spec.rule_id.startswith(expected),
-                 f'{spec.rule_id}: 编号前缀应为 {expected}')
-        line_no = spec.applies_to.get('line_no')
-        _require(isinstance(line_no, int) and line_no > 0,
-                 f'{spec.rule_id}: line_no 必须是正整数')
-        allowed = {'report_type', 'line_no', 'business_scene'}
-        _require(set(spec.applies_to) <= allowed,
-                 f'{spec.rule_id}: 报表规则不支持的 applies_to 键 '
-                 f'{set(spec.applies_to) - allowed}')
-    elif spec.category == CATEGORY_ACCOUNT:
-        code = str(spec.applies_to.get('account_code') or '')
-        _require(code.isdigit(), f'{spec.rule_id}: account_code 必须是数字')
-        _require(spec.rule_id == f'KR-ACC-{code}',
-                 f'{spec.rule_id}: 科目规则编号应为 KR-ACC-{code}')
-        allowed = {'account_code', 'business_scene'}
-        _require(set(spec.applies_to) <= allowed,
-                 f'{spec.rule_id}: 科目规则不支持的 applies_to 键 '
-                 f'{set(spec.applies_to) - allowed}')
+
+def _validate_source(source: SourceSpec, rule: RuleSpec) -> None:
+    """校验来源类型、标题、日期和链接。"""
+    _require(source.source_type in SOURCE_TYPES,
+             f'{rule.rule_id}: 未知来源类型 {source.source_type!r}')
+    _require(bool(source.title.strip()), f'{rule.rule_id}: 来源标题不能为空')
+    _validate_date(source.publish_date, f'{rule.rule_id} source.publish_date', required=False)
+    _validate_date(source.review_date, f'{rule.rule_id} source.review_date', required=False)
+    if source.url:
+        _require(source.url.startswith(('https://', 'http://')),
+                 f'{rule.rule_id}: 来源链接必须是 http(s)')
+
+
+def validate_rule(rule: RuleSpec) -> None:
+    """校验单条规则版本及其来源/关联。"""
+    _require(bool(RULE_ID_PATTERN.match(rule.rule_id)),
+             f'规则编号不合法: {rule.rule_id!r}')
+    prefix_domain = 'accounting' if rule.rule_id.startswith('ACC-') else 'tax'
+    _require(rule.domain == prefix_domain,
+             f'{rule.rule_id}: domain 应为 {prefix_domain}')
+    _require(rule.domain in DOMAINS, f'{rule.rule_id}: 未知 domain {rule.domain!r}')
+    _require(rule.scope in SCOPES, f'{rule.rule_id}: 未知 scope {rule.scope!r}')
+    _require(rule.status in STATUSES, f'{rule.rule_id}: 未知 status {rule.status!r}')
+    _require(rule.version >= 1, f'{rule.rule_id}: version 必须 >= 1')
+    _require(bool(rule.title.strip()), f'{rule.rule_id}: 标题不能为空')
+    _require(bool(rule.body.strip()), f'{rule.rule_id}: 正文不能为空')
+    _validate_date(rule.effective_from, f'{rule.rule_id}.effective_from', required=True)
+    _validate_date(rule.effective_to or '', f'{rule.rule_id}.effective_to', required=False)
+    if rule.effective_to:
+        _require(rule.effective_to >= rule.effective_from,
+                 f'{rule.rule_id}: effective_to 早于 effective_from')
+    _require(rule.verification_status in VERIFICATION_STATUSES,
+             f'{rule.rule_id}: 未知 verification_status')
+    if rule.verification_status == 'pending':
+        _require(bool(rule.verification_note.strip()),
+                 f'{rule.rule_id}: pending 必须写 verification_note')
+    if rule.scope == 'ledger':
+        _require(isinstance(rule.account_id, int) and rule.account_id > 0,
+                 f'{rule.rule_id}: ledger 规则必须带 account_id')
     else:
-        tax_type = spec.applies_to.get('tax_type')
-        _require(tax_type in TAX_TYPES, f'{spec.rule_id}: tax_type 必须是 {TAX_TYPES}')
-        expected = f'KR-TAX-{TAX_PREFIX[tax_type]}-'
-        _require(spec.rule_id.startswith(expected),
-                 f'{spec.rule_id}: 编号前缀应为 {expected}')
-        allowed = {'tax_type', 'business_scene'}
-        _require(set(spec.applies_to) <= allowed,
-                 f'{spec.rule_id}: 税种规则不支持的 applies_to 键 '
-                 f'{set(spec.applies_to) - allowed}')
-        if spec.status == STATUS_ACTIVE:
-            _require(bool(spec.policy_fact_keys),
-                     f'{spec.rule_id}: active 税种规则必须引用政策事实键')
+        _require(rule.account_id is None, f'{rule.rule_id}: global 规则不能带 account_id')
+    if rule.supersedes_version is not None:
+        _require(0 < rule.supersedes_version < rule.version,
+                 f'{rule.rule_id}: supersedes_version 必须小于当前版本')
+
+    fact_keys = rule.conditions.get('policy_fact_keys') or []
+    if rule.domain == 'tax' and rule.status == 'active':
+        _require(bool(fact_keys), f'{rule.rule_id}: active 税种规则必须引用 #40 政策事实键')
+    unknown_facts = set(fact_keys) - POLICY_FACT_KEYS
+    _require(not unknown_facts, f'{rule.rule_id}: 未知政策事实键 {unknown_facts}')
+
+    _require(len(rule.sources) > 0, f'{rule.rule_id}: 至少需要一条来源')
+    for source in rule.sources:
+        _validate_source(source, rule)
+    primary = [source for source in rule.sources if source.is_primary]
+    _require(len(primary) == 1, f'{rule.rule_id}: 必须有且只有一条 primary 来源')
+
+    if rule.status == 'active':
+        _require(len(rule.links) > 0, f'{rule.rule_id}: active 规则至少一个关联目标')
+        if rule.domain == 'tax' and rule.verification_status == 'verified':
+            official = [source for source in rule.sources if _source_is_official(source)]
+            _require(bool(official), f'{rule.rule_id}: active 税种规则需要官方来源')
+            complete = [
+                source for source in official
+                if (source.document_no or source.url)
+                and source.publish_date and source.review_date
+            ]
+            _require(bool(complete),
+                     f'{rule.rule_id}: 官方来源需有文号/链接、发布日期和查阅日期；'
+                     '否则 verification_status 必须为 pending')
+    seen = set()
+    for link in rule.links:
+        _require(link.target_type in TARGET_TYPES,
+                 f'{rule.rule_id}: 未知 target_type {link.target_type!r}')
+        validate_target(link.target_type, link.target_key)
+        key = (link.target_type, link.target_key)
+        _require(key not in seen, f'{rule.rule_id}: 重复关联目标 {key}')
+        seen.add(key)
 
 
-def validate_catalog(specs: Sequence[RuleSpec]) -> list[RuleSpec]:
-    """校验整份目录并返回列表；任何冲突都报错，不静默选一条。"""
-    specs = list(specs)
-    seen_ids = {}
-    scopes = {}
-    titles = {}
-    for spec in specs:
-        validate_spec(spec)
-        if spec.rule_id in seen_ids:
-            raise CatalogError(f'规则编号重复: {spec.rule_id}')
-        seen_ids[spec.rule_id] = spec
+def validate_gap(gap: GapSpec) -> None:
+    """校验显式缺口。"""
+    _require(gap.target_type in TARGET_TYPES, f'未知 target_type: {gap.target_type!r}')
+    validate_target(gap.target_type, gap.target_key)
+    _require(gap.scope in SCOPES, f'未知 gap scope: {gap.scope!r}')
+    _require(gap.status in GAP_STATUSES, f'未知 gap status: {gap.status!r}')
+    _require(bool(gap.reason.strip()), 'gap 必须写 reason')
+    if gap.scope == 'ledger':
+        _require(isinstance(gap.account_id, int) and gap.account_id > 0,
+                 'ledger gap 必须带 account_id')
+    else:
+        _require(gap.account_id is None, 'global gap 不能带 account_id')
 
-        key = (spec.category, scope_key(spec.applies_to))
-        # 报表行/科目是一行一规则；税种是同一 tax_type 下的一组规则，
-        # 由标题唯一和 rule_id 唯一约束，不能按 tax_type 只留一条。
-        if spec.category in (CATEGORY_REPORT, CATEGORY_ACCOUNT):
-            if key in scopes:
-                raise CatalogError(
-                    f'同一适用范围出现多条规则: {scopes[key].rule_id} / {spec.rule_id} '
-                    f'({dict(spec.applies_to)})')
-            scopes[key] = spec
 
-        title_key = (spec.category, spec.title.strip())
-        if title_key in titles:
-            raise CatalogError(
-                f'同一分类标题重复: {titles[title_key].rule_id} / {spec.rule_id} '
-                f'({spec.title})')
-        titles[title_key] = spec
-    return specs
+def validate_catalog(catalog: Catalog) -> Catalog:
+    """校验整份目录：唯一性、版本冲突与覆盖完整性。"""
+    rule_keys = set()
+    targets = set()
+    for rule in catalog.rules:
+        validate_rule(rule)
+        _require(rule.key not in rule_keys, f'规则版本重复: {rule.key}')
+        rule_keys.add(rule.key)
+        if rule.status in ('active', 'superseded'):
+            for link in rule.links:
+                targets.add((link.target_type, link.target_key))
+
+    gap_keys = set()
+    for gap in catalog.gaps:
+        validate_gap(gap)
+        key = (gap.target_type, gap.target_key, gap.scope_key)
+        _require(key not in gap_keys, f'缺口目标重复: {key}')
+        gap_keys.add(key)
+
+    # 同一 rule_id/scope/account_id 下，两个 active 版本不能从同一天开始，
+    # 否则目标期末无法唯一解析。
+    active_starts = {}
+    for rule in catalog.rules:
+        if rule.status != 'active':
+            continue
+        key = (rule.rule_id, rule.scope_key, rule.effective_from)
+        _require(key not in active_starts,
+                 f'{rule.rule_id}: 同一天开始多个 active 版本，无法唯一解析')
+        active_starts[key] = rule.version
+
+    for target_type, target_key in expected_target_map():
+        if (target_type, target_key) not in targets:
+            _require((target_type, target_key, 'global') in gap_keys,
+                     f'目标缺少规则或显式缺口: {target_type}:{target_key}')
+    return catalog
+
+
+def _source_from_dict(data: Mapping) -> SourceSpec:
+    """从 YAML 字典构造来源 spec。"""
+    allowed = {
+        'source_type', 'title', 'document_no', 'url', 'publish_date',
+        'review_date', 'excerpt', 'is_primary',
+    }
+    unknown = set(data) - allowed
+    _require(not unknown, f'来源包含未知字段: {unknown}')
+    return SourceSpec(**data)
+
+
+def _link_from_dict(data: Mapping) -> LinkSpec:
+    """从 YAML 字典构造关联 spec。"""
+    unknown = set(data) - {'target_type', 'target_key'}
+    _require(not unknown, f'关联包含未知字段: {unknown}')
+    return LinkSpec(**data)
+
+
+def _rule_from_dict(data: Mapping) -> RuleSpec:
+    """从 YAML 字典构造规则 spec。"""
+    allowed = {
+        'rule_id', 'version', 'domain', 'scope', 'account_id', 'title', 'body',
+        'conditions', 'effective_from', 'effective_to', 'supersedes_version',
+        'status', 'verification_status', 'verification_note', 'examples',
+        'common_errors', 'sources', 'links',
+    }
+    unknown = set(data) - allowed
+    _require(not unknown, f'规则包含未知字段: {unknown}')
+    payload = dict(data)
+    payload['sources'] = [_source_from_dict(item) for item in payload.get('sources', [])]
+    payload['links'] = [_link_from_dict(item) for item in payload.get('links', [])]
+    return RuleSpec(**payload)
+
+
+def _gap_from_dict(data: Mapping) -> GapSpec:
+    """从 YAML 字典构造缺口 spec。"""
+    allowed = {
+        'target_type', 'target_key', 'reason', 'scope', 'account_id', 'status',
+        'source_note',
+    }
+    unknown = set(data) - allowed
+    _require(not unknown, f'缺口包含未知字段: {unknown}')
+    return GapSpec(**data)
+
+
+def load_catalog(directory: Path) -> Catalog:
+    """加载目录下所有 YAML；每个文件可有 rules/gaps 两个列表。"""
+    rules = []
+    gaps = []
+    for path in sorted(Path(directory).glob('*.yaml')):
+        data = yaml.safe_load(path.read_text(encoding='utf-8')) or {}
+        _require(isinstance(data, dict), f'{path}: YAML 顶层必须是对象')
+        unknown = set(data) - {'rules', 'gaps'}
+        _require(not unknown, f'{path}: 未知顶层字段 {unknown}')
+        rules.extend(_rule_from_dict(item) for item in data.get('rules', []))
+        gaps.extend(_gap_from_dict(item) for item in data.get('gaps', []))
+    return validate_catalog(Catalog(rules=rules, gaps=gaps))

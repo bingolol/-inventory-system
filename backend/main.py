@@ -374,7 +374,7 @@ from routers import report_contract
 app.include_router(business_todos.router, prefix='/api/business-todos', tags=['真实业务待办'])
 app.include_router(report_versions.router, prefix='/api/report-versions', tags=['报表版本'])
 app.include_router(report_contract.router, prefix='/api', tags=['报表解释与警告'])
-app.include_router(knowledge_rules.router, prefix='/api/knowledge-rules', tags=['知识规则库'])
+app.include_router(knowledge_rules.router, prefix='/api/knowledge', tags=['知识规则库'])
 app.include_router(backup.router, prefix="/api/backup", tags=["热备份"])
 app.include_router(reconciliations.router, prefix="/api/reconciliations", tags=["对账管理"])
 app.include_router(confirm.router, prefix="/api/confirm", tags=["操作确认"])

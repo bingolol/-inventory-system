@@ -1,159 +1,219 @@
-"""知识规则只读服务：查询、覆盖矩阵和按 rule_id 取展示元数据。"""
+"""知识规则只读服务：版本解析、目标查询、覆盖矩阵与消费方元数据。"""
+from datetime import date
+
 from sqlalchemy.orm import Session
 
 from errors import BusinessError, ErrorCode
-from knowledge.coverage import build_coverage, gaps_for_filters, gap_items
-from knowledge.spec import (
-    REPORT_TYPES, STATUS_ACTIVE, STATUS_DEPRECATED, STATUS_GAP, TAX_TYPES, scope_key,
+from knowledge.coverage import build_coverage, gap_items
+from knowledge.resolver import (
+    RuleVersionConflict, load_records, resolve_rule, resolve_target,
 )
-from models_knowledge import KnowledgeRule
-from schemas.knowledge_rules import KnowledgeRuleOut
+from knowledge.spec import DOMAINS, SCOPES, STATUSES, TARGET_TYPES
+from models_knowledge import KnowledgeRuleGap
+from schemas.knowledge_rules import RuleOut
 
 RULE_PENDING = {
     'id': 'RULE-PENDING', 'requested_ids': [], 'title': '规则待补充',
     'source': '', 'source_clause': '', 'effective_period': '', 'status': 'missing',
-    'gap_reason': '', 'conditions': {}, 'applies_to': {},
+    'gap_reason': '', 'conditions': {}, 'targets': [], 'version': None,
+    'document_no': '', 'url': '', 'review_date': '',
 }
 
 
-def rule_to_dict(row: KnowledgeRule) -> dict:
-    """ORM → 只读响应；同名 JSON 字段由 Pydantic 自动映射。"""
-    return KnowledgeRuleOut.model_validate(row).model_dump()
+def _primary(record):
+    """取唯一主来源；多条主来源按冲突处理。"""
+    primaries = [source for source in record.sources if source.is_primary]
+    if len(primaries) > 1:
+        raise BusinessError(
+            code=ErrorCode.KNOWLEDGE_RULE_SOURCE_CONFLICT,
+            data={'details': f'{record.rule.rule_id} v{record.rule.version} 有多条主来源'},
+        )
+    return primaries[0] if primaries else None
 
 
-def _scope_of(row: KnowledgeRule) -> tuple:
-    """取规则的唯一 scope 键。"""
-    return (row.category, scope_key(row.applies_to or {}))
+def rule_to_dict(record) -> dict:
+    """规则版本 + 来源 + 关联目标的只读响应；主来源唯一性先检查。"""
+    _primary(record)
+    return RuleOut.model_validate(record.rule).model_dump()
 
 
-def _source_conflict(rows) -> None:
-    """同 scope 多条 active 且来源不同则失败，不默认选一条。
-
-    税种规则是同一 tax_type 下的一组子规则，不按 tax_type 强行合并；
-    来源冲突只检查报表行和科目这种“一行一条”的 scope。
-    """
-    groups = {}
-    for row in rows:
-        if row.status != STATUS_ACTIVE or row.category not in ('report_line', 'account'):
-            continue
-        groups.setdefault(_scope_of(row), []).append(row)
-    for key, group in groups.items():
-        sources = {(row.source_doc, row.source_clause) for row in group}
-        if len(group) > 1 and len(sources) > 1:
-            detail = '; '.join(
-                f'{row.rule_id}：{row.source_doc} / {row.source_clause}' for row in group
-            )
-            raise BusinessError(
-                code=ErrorCode.KNOWLEDGE_RULE_SOURCE_CONFLICT,
-                data={'details': detail, 'scope': dict(key[1]) if key[1] else {}},
-            )
+def _gap_rule(rule_id: str, as_of, reason: str) -> dict:
+    """构造规则待补充/无生效版本的响应。"""
+    return {
+        'rule_id': rule_id, 'version': None, 'domain': None, 'scope': None,
+        'account_id': None, 'title': '规则待补充', 'body': '', 'conditions': {},
+        'effective_from': None, 'effective_to': None,
+        'effective_period': f'目标期末 {as_of}' if as_of else '',
+        'status': 'gap', 'verification_status': 'pending', 'verification_note': reason,
+        'examples': [], 'common_errors': [], 'sources': [], 'primary_source': None,
+        'links': [], 'targets': [], 'gap_reason': reason,
+    }
 
 
-def _scope_siblings(db: Session, rows) -> list[KnowledgeRule]:
-    """补全同 scope 的报表/科目规则，防止只引用一条时绕过来源冲突。"""
-    keys = {_scope_of(row) for row in rows
-            if row.category in ('report_line', 'account')}
-    if not keys:
-        return []
-    all_rows = db.query(KnowledgeRule).filter(
-        KnowledgeRule.category.in_(['report_line', 'account'])).all()
-    return [row for row in all_rows if _scope_of(row) in keys]
-
-
-def get_rule(db: Session, rule_id: str) -> dict:
-    """按 rule_id 精确取规则；不存在抛 404，gap 规则正常返回。"""
-    row = db.query(KnowledgeRule).filter(KnowledgeRule.rule_id == rule_id).first()
-    if row is None:
-        raise BusinessError(code=ErrorCode.KNOWLEDGE_RULE_NOT_FOUND,
-                            data={'rule_id': rule_id})
-    _source_conflict(_scope_siblings(db, [row]))
-    return rule_to_dict(row)
-
-
-def _parse_line_no(line_no):
-    """把查询参数行次规范成正整数；非法值走业务错误码。"""
-    if line_no is None:
+def _check_as_of(as_of: str | None) -> str | None:
+    """校验目标期末格式。"""
+    if as_of is None:
         return None
     try:
-        value = int(line_no)
-    except (TypeError, ValueError):
+        return date.fromisoformat(str(as_of)).isoformat()
+    except ValueError:
         raise BusinessError(code=ErrorCode.KNOWLEDGE_RULE_INVALID,
-                            data={'details': 'line_no 必须是正整数'})
-    if value <= 0:
-        raise BusinessError(code=ErrorCode.KNOWLEDGE_RULE_INVALID,
-                            data={'details': 'line_no 必须是正整数'})
-    return value
+                            data={'details': 'as_of 必须是 YYYY-MM-DD'})
 
 
-def _validate_filters(report_type, line_no, account_code, tax_type, business_scene) -> None:
-    """校验过滤参数。"""
-    if report_type is not None and report_type not in REPORT_TYPES:
+def _check_account_id(account_id: int | None) -> int | None:
+    """校验账本 ID；None 表示只看 global。"""
+    if account_id is None:
+        return None
+    if not isinstance(account_id, int) or account_id <= 0:
         raise BusinessError(code=ErrorCode.KNOWLEDGE_RULE_INVALID,
-                            data={'details': f'report_type 必须是 {REPORT_TYPES}'})
-    if account_code is not None and not str(account_code).isdigit():
-        raise BusinessError(code=ErrorCode.KNOWLEDGE_RULE_INVALID,
-                            data={'details': 'account_code 必须是数字科目编码'})
-    if tax_type is not None and tax_type not in TAX_TYPES:
-        raise BusinessError(code=ErrorCode.KNOWLEDGE_RULE_INVALID,
-                            data={'details': f'tax_type 必须是 {TAX_TYPES}'})
-    if business_scene is not None and not str(business_scene).strip():
-        raise BusinessError(code=ErrorCode.KNOWLEDGE_RULE_INVALID,
-                            data={'details': 'business_scene 不能为空'})
+                            data={'details': 'account_id 必须是正整数'})
+    return account_id
 
 
-def _matches(row: KnowledgeRule, report_type, line_no, account_code, tax_type,
-             business_scene) -> bool:
-    """过滤字段按原值精确比较，不做前导零等宽松归一。"""
-    applies = row.applies_to or {}
-    if report_type is not None and applies.get('report_type') != report_type:
-        return False
-    if line_no is not None and applies.get('line_no') != line_no:
-        return False
-    if account_code is not None and str(applies.get('account_code')) != str(account_code):
-        return False
-    if tax_type is not None and applies.get('tax_type') != tax_type:
-        return False
-    if business_scene is not None and applies.get('business_scene') != business_scene:
-        return False
-    return True
+def _validate_filters(domain, scope, status, target_type, target_key,
+                      version) -> None:
+    """校验规则过滤参数。"""
+    if domain is not None and domain not in DOMAINS:
+        raise BusinessError(code=ErrorCode.KNOWLEDGE_RULE_INVALID,
+                            data={'details': f'domain 必须是 {DOMAINS}'})
+    if scope is not None and scope not in SCOPES:
+        raise BusinessError(code=ErrorCode.KNOWLEDGE_RULE_INVALID,
+                            data={'details': f'scope 必须是 {SCOPES}'})
+    if status is not None and status not in STATUSES:
+        raise BusinessError(code=ErrorCode.KNOWLEDGE_RULE_INVALID,
+                            data={'details': f'status 必须是 {STATUSES}'})
+    if target_type is not None and target_type not in TARGET_TYPES:
+        raise BusinessError(code=ErrorCode.KNOWLEDGE_RULE_INVALID,
+                            data={'details': f'target_type 必须是 {TARGET_TYPES}'})
+    if target_type is not None and not target_key:
+        raise BusinessError(code=ErrorCode.KNOWLEDGE_RULE_INVALID,
+                            data={'details': 'target_key 不能为空'})
+    if version is not None and version <= 0:
+        raise BusinessError(code=ErrorCode.KNOWLEDGE_RULE_INVALID,
+                            data={'details': 'version 必须是正整数'})
 
 
-def list_rules(db: Session, *, report_type=None, line_no=None, account_code=None,
-               tax_type=None, business_scene=None) -> dict:
-    """过滤列表；没有匹配规则时返回显式 gap，不返回空对象。"""
-    line_no = _parse_line_no(line_no)
-    _validate_filters(report_type, line_no, account_code, tax_type, business_scene)
-    rows = db.query(KnowledgeRule).all()
-    matched = [
-        row for row in rows
-        if row.status != STATUS_DEPRECATED
-        and _matches(row, report_type, line_no, account_code, tax_type, business_scene)
-    ]
-    _source_conflict(_scope_siblings(db, matched))
-    items = sorted((rule_to_dict(row) for row in matched), key=lambda item: item['rule_id'])
+def get_rule(db: Session, rule_id: str, *, as_of=None, account_id=None,
+             version=None) -> dict:
+    """按 rule_id 解析版本；无生效版本返回显式 gap，完全不存在返回 404。"""
+    as_of = _check_as_of(as_of)
+    account_id = _check_account_id(account_id)
+    records = load_records(db)
+    try:
+        record = resolve_rule(records, rule_id, as_of=as_of, account_id=account_id,
+                              version=version)
+    except RuleVersionConflict as exc:
+        raise BusinessError(code=ErrorCode.KNOWLEDGE_RULE_VERSION_CONFLICT,
+                            data={'details': str(exc)}) from exc
+    if record is None:
+        if version is not None:
+            raise BusinessError(code=ErrorCode.KNOWLEDGE_RULE_NOT_FOUND,
+                                data={'rule_id': rule_id, 'version': version})
+        if any(item.rule.rule_id == rule_id for item in records):
+            return _gap_rule(rule_id, as_of, '目标期末没有生效规则版本')
+        raise BusinessError(code=ErrorCode.KNOWLEDGE_RULE_NOT_FOUND,
+                            data={'rule_id': rule_id})
+    _primary(record)
+    data = rule_to_dict(record)
+    if record.rule.verification_status != 'verified':
+        data['gap_reason'] = record.rule.verification_note or '规则待核实'
+    return data
+
+
+def list_rules(db: Session, *, rule_id=None, domain=None, scope=None, status=None,
+               target_type=None, target_key=None, q=None, as_of=None,
+               account_id=None, version=None) -> dict:
+    """按规则/领域/目标过滤；只返回目标期末可解析的版本。"""
+    as_of = _check_as_of(as_of)
+    account_id = _check_account_id(account_id)
+    _validate_filters(domain, scope, status, target_type, target_key, version)
+    records = load_records(db)
+    browse = version is not None or status is not None
+    try:
+        if browse:
+            selected = [
+                record for record in records
+                if (not rule_id or record.rule.rule_id == rule_id)
+                and (version is None or record.rule.version == version)
+                and (not status or record.rule.status == status)
+                and (not target_type or any(
+                    link.target_type == target_type and link.target_key == target_key
+                    for link in record.links))
+            ]
+        elif target_type:
+            selected = resolve_target(records, target_type, target_key, as_of=as_of,
+                                      account_id=account_id)
+        elif rule_id:
+            record = resolve_rule(records, rule_id, as_of=as_of, account_id=account_id,
+                                  version=version)
+            selected = [record] if record else []
+        else:
+            selected = []
+            for rid in sorted({record.rule.rule_id for record in records}):
+                record = resolve_rule(records, rid, as_of=as_of, account_id=account_id,
+                                      version=version)
+                if record:
+                    selected.append(record)
+    except RuleVersionConflict as exc:
+        raise BusinessError(code=ErrorCode.KNOWLEDGE_RULE_VERSION_CONFLICT,
+                            data={'details': str(exc)}) from exc
+
+    items = []
+    for record in selected:
+        rule = record.rule
+        if rule_id and rule.rule_id != rule_id:
+            continue
+        if domain and rule.domain != domain:
+            continue
+        if scope and rule.scope != scope:
+            continue
+        if status and rule.status != status:
+            continue
+        if q and q.lower() not in f'{rule.rule_id} {rule.title} {rule.body}'.lower():
+            continue
+        items.append(rule_to_dict(record))
+    items.sort(key=lambda item: (item['rule_id'], item['version'] or 0))
     gaps = []
-    if not items:
-        gaps = gaps_for_filters(
-            build_coverage(rows), report_type=report_type, line_no=line_no,
-            account_code=account_code, tax_type=tax_type, business_scene=business_scene,
-        )
+    if not items and target_type:
+        report = coverage(db, as_of=as_of, account_id=account_id)
+        groups = (report['reports'].values() if target_type == 'report_line'
+                  else [report['accounts'], report['taxes'], report['business_scenes']])
+        for group in groups:
+            for item in group.get('items', []):
+                if (item['target_type'] == target_type
+                        and item['target_key'] == target_key
+                        and item['status'] != 'active'):
+                    gaps = [item]
+                    break
+            if gaps:
+                break
+    if not items and not gaps:
+        gaps = [_gap_rule(rule_id or '<filter>', as_of,
+                          f'未找到匹配规则：{target_type}:{target_key}')]
     return {'items': items, 'total': len(items), 'gaps': gaps}
 
 
-def coverage(db: Session) -> dict:
-    """返回覆盖矩阵。"""
-    return build_coverage(db.query(KnowledgeRule).all())
+def coverage(db: Session, *, as_of=None, account_id=None) -> dict:
+    """返回覆盖矩阵；as_of 决定使用的规则版本。"""
+    as_of = _check_as_of(as_of)
+    account_id = _check_account_id(account_id)
+    return build_coverage(load_records(db), db.query(KnowledgeRuleGap).all(),
+                          as_of=as_of, account_id=account_id)
 
 
-def gaps(db: Session) -> dict:
-    """返回所有显式 gap 与 missing 项。"""
-    report = coverage(db)
+def gaps(db: Session, *, as_of=None, account_id=None) -> dict:
+    """返回所有非 active 覆盖项。"""
+    report = coverage(db, as_of=as_of, account_id=account_id)
     items = gap_items(report)
     return {'items': items, 'total': len(items), 'summary': report['summary']}
 
 
-def describe_rule_refs(db: Session, rule_ids) -> list[dict]:
-    """给报表下钻/说明草稿用的规则元数据；缺失或 gap 统一显示“规则待补充”。"""
+def describe_rule_refs(db: Session, rule_ids, *, as_of=None,
+                       account_id=None) -> list[dict]:
+    """给 #29/#38 的规则元数据；缺失/待核实统一显示“规则待补充”。"""
+    as_of = _check_as_of(as_of)
+    account_id = _check_account_id(account_id)
     ids = []
     for rule_id in rule_ids or []:
         rule_id = str(rule_id).strip()
@@ -162,32 +222,51 @@ def describe_rule_refs(db: Session, rule_ids) -> list[dict]:
     if not ids:
         return [dict(RULE_PENDING)]
 
-    rows = db.query(KnowledgeRule).filter(KnowledgeRule.rule_id.in_(ids)).all()
-    by_id = {row.rule_id: row for row in rows}
-    _source_conflict(_scope_siblings(db, rows))
-
+    records = load_records(db)
     refs = []
     missing = []
     for rule_id in ids:
-        row = by_id.get(rule_id)
-        if row is None or row.status == STATUS_DEPRECATED:
+        try:
+            record = resolve_rule(records, rule_id, as_of=as_of, account_id=account_id)
+        except RuleVersionConflict as exc:
+            raise BusinessError(code=ErrorCode.KNOWLEDGE_RULE_VERSION_CONFLICT,
+                                data={'details': str(exc)}) from exc
+        if record is None:
             missing.append(rule_id)
             continue
-        ref = {
-            'id': rule_id,
-            'title': row.title if row.status == STATUS_ACTIVE else '规则待补充',
-            'source': (f'{row.source_doc}；{row.source_clause}'
-                       if row.status == STATUS_ACTIVE else row.source_doc),
-            'source_clause': row.source_clause,
-            'effective_period': f'{row.effective_from} 至 {row.effective_to or "今"}',
-            'status': row.status,
-            'gap_reason': row.gap_reason,
-            'conditions': row.conditions or {},
-            'applies_to': row.applies_to or {},
-        }
-        if row.status == STATUS_GAP:
-            ref['title'] = '规则待补充'
-        refs.append(ref)
+        primary = _primary(record)
+        if record.rule.verification_status != 'verified' or primary is None:
+            refs.append({
+                'id': rule_id, 'title': '规则待补充',
+                'source': primary.title if primary else '',
+                'source_clause': primary.excerpt if primary else '',
+                'effective_period': f'{record.rule.effective_from} 至 '
+                                    f'{record.rule.effective_to or "今"}',
+                'status': 'pending', 'gap_reason': record.rule.verification_note,
+                'conditions': record.rule.conditions or {},
+                'targets': [{'target_type': link.target_type,
+                             'target_key': link.target_key} for link in record.links],
+                'version': record.rule.version,
+                'document_no': primary.document_no if primary else '',
+                'url': primary.url if primary else '',
+                'review_date': primary.review_date if primary else '',
+            })
+            continue
+        refs.append({
+            'id': rule_id, 'title': record.rule.title,
+            'source': f'{primary.title}；{primary.excerpt}',
+            'source_clause': primary.excerpt,
+            'effective_period': f'{record.rule.effective_from} 至 '
+                                f'{record.rule.effective_to or "今"}',
+            'status': record.rule.status, 'gap_reason': '',
+            'conditions': record.rule.conditions or {},
+            'targets': [{'target_type': link.target_type,
+                         'target_key': link.target_key} for link in record.links],
+            'version': record.rule.version,
+            'document_no': primary.document_no,
+            'url': primary.url,
+            'review_date': primary.review_date,
+        })
     if missing:
         pending = dict(RULE_PENDING)
         pending['requested_ids'] = missing
