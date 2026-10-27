@@ -174,7 +174,7 @@ rules:
   version: 1
   domain: tax
   scope: global
-  title: 小规模2026—2027起征点（已合并到 TAX-VAT-002 v2）
+  title: 小规模2026—2027起征点（未达到30万元免征）
   body: 2026—2027年，小规模纳税人季度不含税销售额未达到30万元免征增值税；正好30万元属于达到起征点，全部销售额计税，不是只对超出部分计税。专票按被选择的交易/金额放弃免税或减税，其他交易继续享受原优惠。
   conditions:
     taxpayer_type: small_scale
@@ -184,7 +184,7 @@ rules:
   effective_from: '2026-01-01'
   status: retired
   verification_status: verified
-  verification_note: 已合并到 TAX-VAT-002 v2；保留 rule_id 历史，不再生效。
+  verification_note: ''
   examples:
   - 2026年季度不含税销售额29.99万元：未达到30万元，免征。
   - 2026年季度不含税销售额30万元：正好达到起征点，全部销售额计税。
@@ -793,7 +793,7 @@ rules:
   - source_type: regulation
     title: 财税〔2018〕33号
     document_no: 财税〔2018〕33号
-    url: https://www.chinatax.gov.cn/chinatax/n359/c12225628/content.html
+    url: https://www.chinatax.gov.cn/chinatax/n810341/n810765/n3359382/201804/c3545194/content.html
     publish_date: '2018-04-04'
     review_date: '2026-10-27'
     excerpt: 年应征增值税销售额≤500万元
@@ -973,7 +973,7 @@ rules:
     url: https://www.chinatax.gov.cn/chinatax/n810214/c102374/c102383/c5190456/content.html
     publish_date: '2010-12-29'
     review_date: '2026-10-27'
-    excerpt: 官方政府性基金清单；地方教育附加2%（文号按原规则保留）
+    excerpt: 地方教育附加2%
     is_primary: true
   - source_type: regulation
     title: 财税〔2011〕13号

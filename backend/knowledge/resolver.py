@@ -47,6 +47,20 @@ def _scope_priority(rule: KnowledgeRule, account_id: int | None) -> int:
     return 1
 
 
+def in_scope(rule: KnowledgeRule, account_id: int | None) -> bool:
+    """规则是否对指定账本可见：global 始终可见，ledger 必须匹配 account_id。"""
+    return _scope_priority(rule, account_id) > 0
+
+
+def matches_version_query(rule: KnowledgeRule, version: int,
+                          as_of: str | None = None,
+                          account_id: int | None = None) -> bool:
+    """精确版本查询的统一过滤：版本、账本归属与显式目标期末的生效期。"""
+    if rule.version != version or not in_scope(rule, account_id):
+        return False
+    return as_of is None or _covers(rule, as_of)
+
+
 def _resolve_group(records: Iterable[RuleRecord], as_of: str,
                    account_id: int | None) -> RuleRecord | None:
     """在同一 rule_id 内选 scope 优先、effective_from 最新的版本。"""
@@ -93,15 +107,17 @@ def resolve_rule(records: Iterable[RuleRecord], rule_id: str,
                  as_of: str | date | None = None,
                  account_id: int | None = None,
                  version: int | None = None) -> RuleRecord | None:
-    """按 rule_id 解析版本；指定 version 时精确返回该版本。"""
-    as_of = _as_of_date(as_of)
+    """按 rule_id 解析版本；精确版本同样受账本范围与显式目标期末约束。"""
+    target_as_of = _as_of_date(as_of)
     candidates = [record for record in records if record.rule.rule_id == rule_id]
     if version is not None:
+        query_as_of = target_as_of if as_of is not None else None
         for record in candidates:
-            if record.rule.version == version:
+            if matches_version_query(record.rule, version, as_of=query_as_of,
+                                     account_id=account_id):
                 return record
         return None
-    return _resolve_group(candidates, as_of, account_id)
+    return _resolve_group(candidates, target_as_of, account_id)
 
 
 def resolve_target(records: Iterable[RuleRecord], target_type: str, target_key: str,

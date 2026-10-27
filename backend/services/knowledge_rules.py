@@ -6,7 +6,8 @@ from sqlalchemy.orm import Session
 from errors import BusinessError, ErrorCode
 from knowledge.coverage import build_coverage, gap_items, pending_rule_items
 from knowledge.resolver import (
-    RuleVersionConflict, load_records, resolve_rule, resolve_target,
+    RuleVersionConflict, in_scope, load_records, matches_version_query,
+    resolve_rule, resolve_target,
 )
 from knowledge.spec import DOMAINS, SCOPES, STATUSES, TARGET_TYPES
 from models_knowledge import KnowledgeRuleGap
@@ -96,7 +97,10 @@ def _validate_filters(domain, scope, status, target_type, target_key,
 
 def get_rule(db: Session, rule_id: str, *, as_of=None, account_id=None,
              version=None) -> dict:
-    """按 rule_id 解析版本；无生效版本返回显式 gap，完全不存在返回 404。"""
+    """按 rule_id 解析版本；无生效版本返回显式 gap，完全不存在返回 404。
+
+    指定 version 时同样校验账本范围；显式 as_of 时校验生效期。
+    """
     as_of = _check_as_of(as_of)
     account_id = _check_account_id(account_id)
     records = load_records(db)
@@ -124,7 +128,11 @@ def get_rule(db: Session, rule_id: str, *, as_of=None, account_id=None,
 def list_rules(db: Session, *, rule_id=None, domain=None, scope=None, status=None,
                target_type=None, target_key=None, q=None, as_of=None,
                account_id=None, version=None) -> dict:
-    """按规则/领域/目标过滤；只返回目标期末可解析的版本。"""
+    """按规则/领域/目标过滤；普通解析只返回目标期末可解析的版本。
+
+    按 version 浏览同样校验账本范围，显式 as_of 时校验生效期；
+    按 status 浏览只做账本隔离，不做期末解析。
+    """
     as_of = _check_as_of(as_of)
     account_id = _check_account_id(account_id)
     _validate_filters(domain, scope, status, target_type, target_key, version)
@@ -135,11 +143,14 @@ def list_rules(db: Session, *, rule_id=None, domain=None, scope=None, status=Non
             selected = [
                 record for record in records
                 if (not rule_id or record.rule.rule_id == rule_id)
-                and (version is None or record.rule.version == version)
                 and (not status or record.rule.status == status)
                 and (not target_type or any(
                     link.target_type == target_type and link.target_key == target_key
                     for link in record.links))
+                and (matches_version_query(record.rule, version, as_of=as_of,
+                                           account_id=account_id)
+                     if version is not None
+                     else in_scope(record.rule, account_id))
             ]
         elif target_type:
             selected = resolve_target(records, target_type, target_key, as_of=as_of,

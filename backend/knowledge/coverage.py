@@ -124,7 +124,10 @@ def _counts(items: list[dict]) -> dict:
                                           STATUS_MISSING, STATUS_CONFLICT)),
         'pending': sum(1 for item in items if item['status'] == STATUS_PENDING),
         'pending_rules': len(pending_ids),
-        'pending_targets': sum(1 for item in items if item.get('pending_rule_ids')),
+        'pending_targets': sum(
+            1 for item in items
+            if item['status'] == STATUS_ACTIVE and item.get('pending_rule_ids')
+        ),
         'missing': sum(1 for item in items if item['status'] == STATUS_MISSING),
         'conflicts': sum(1 for item in items if item['status'] == STATUS_CONFLICT),
     }

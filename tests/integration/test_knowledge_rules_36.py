@@ -31,11 +31,13 @@ def test_knowledge_api_through_main(client, db):
 
 
 def _template_income_keys():
+    """从利润表模板行定义中提取模板直读字段键。"""
     source = Path('backend/crud/finance/cwbb_xqykjzz.py').read_text(encoding='utf-8')
     tree = ast.parse(source)
     keys = set()
 
     def collect(node):
+        """收集 AST 节点里的字符串常量。"""
         if isinstance(node, ast.Constant) and isinstance(node.value, str):
             keys.add(node.value)
 
@@ -71,10 +73,16 @@ def test_template_rows_match_knowledge_mapping(client):
         assert actual == expected, statement
         for line_no, name, field_keys in rows:
             for key in field_keys:
-                assert key in definition_keys[statement] or key in template_keys, (
-                    statement, line_no, name, key,
-                )
+                if statement == 'income_statement':
+                    assert key in definition_keys[statement] or key in template_keys, (
+                        statement, line_no, name, key,
+                    )
+                else:
+                    assert key in definition_keys[statement], (
+                        statement, line_no, name, key,
+                    )
     for (statement, line_no), keys in TEMPLATE_EXTRA_KEYS.items():
+        assert statement == 'income_statement', (statement, line_no)
         for key in keys:
             assert key in template_keys, (statement, line_no, key)
 
