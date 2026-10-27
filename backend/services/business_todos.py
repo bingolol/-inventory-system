@@ -155,12 +155,9 @@ def _reports(db, account_id, as_of):
 def taxpayer_identity(db, account_id, period_end):
     if period_end in ('None', None):
         return {'type': 'unverified', 'source': '缺少所属期，历史身份待核实'}
-    from services.taxpayer_history import historical_taxpayer_type_record
-    account = db.query(models.Account).filter(models.Account.id == account_id).first()
-    if not account:
-        return {'type': 'unverified', 'source': '账本不存在，历史身份待核实'}
+    from services.taxpayer_history import historical_taxpayer_type_record_by_account
     try:
-        record = historical_taxpayer_type_record(db, account, period_end)
+        record = historical_taxpayer_type_record_by_account(db, account_id, period_end)
     except BusinessError:
         return {'type': 'unverified', 'source': '缺少覆盖所属期的身份历史，不用当前身份推断历史征期'}
     if record['source'] == 'current':

@@ -10,6 +10,7 @@
 """
 import argparse
 import json
+import re
 import shutil
 import sys
 from datetime import date, datetime
@@ -34,10 +35,8 @@ def _jsonable(value):
 
 
 def _validate_period(value: str) -> str:
-    try:
-        datetime.strptime(value, "%Y-%m")
-    except ValueError as error:
-        raise SystemExit(f"期间必须为 YYYY-MM：{value}") from error
+    if not re.fullmatch(r"[1-9][0-9]{3}-(0[1-9]|1[0-2])", value):
+        raise SystemExit(f"期间必须为 YYYY-MM：{value}")
     return value
 
 

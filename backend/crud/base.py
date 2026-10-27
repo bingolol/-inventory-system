@@ -5,9 +5,7 @@ from datetime import datetime
 from sqlalchemy.orm import Session
 import models
 from errors import BusinessError, ErrorCode
-from services.taxpayer_history import (
-    record_initial_history, record_type_change, resolve_historical_taxpayer_type,
-)
+from services.taxpayer_history import record_initial_history, record_type_change
 from utils.sequencer import next_order_no as gen_order_no
 from utils.sequencer import next_advance_no, next_invoice_no
 
@@ -136,11 +134,3 @@ def delete_account(db: Session, account_id: int, operator: str = "system") -> bo
     db.delete(account)
     db.flush()
     return True
-
-
-def resolve_taxpayer_type_by_date(db: Session, account_id: int, target_date):
-    """查询指定日期生效的纳税人类型（兼容入口，统一走身份历史服务）"""
-    account = db.query(models.Account).filter(models.Account.id == account_id).first()
-    if not account:
-        return "small_scale"
-    return resolve_historical_taxpayer_type(db, account, target_date)

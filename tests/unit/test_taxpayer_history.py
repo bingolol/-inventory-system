@@ -7,7 +7,7 @@ import pytest
 import models
 from commands.account_commands import CreateAccount, CreateAccountHandler
 from crud.base import (
-    create_account, delete_account, resolve_taxpayer_type_by_date, update_account,
+    create_account, delete_account, update_account,
 )
 from crud.finance.tax_declarations import resolve_declaration_periods
 from errors import BusinessError, ErrorCode
@@ -169,6 +169,27 @@ class TestHistoricalResolution:
         assert result["status"] == "needs_review"
         assert len(_history(db, account.id)) == 1
 
+    def test_backfill_honors_explicit_type_and_period_without_history(self, db):
+        account = _account(db, taxpayer_type="small_scale")
+        result = backfill_initial_history(
+            db, account.id, initial_type="general",
+            initial_period="2024-06", apply=True,
+        )
+        assert result["status"] == "backfilled"
+        rows = _history(db, account.id)
+        assert [(row.taxpayer_type_l3, row.effective_period, row.is_initial) for row in rows] == [
+            ("general", "2024-06", True)]
+        assert load_profile(db, account.id, ref_date=date(2024, 7, 1)).vat_type == "general"
+
+    def test_backfill_rejects_invalid_period(self, db):
+        account = _account(db)
+        with pytest.raises(BusinessError) as failure:
+            backfill_initial_history(
+                db, account.id, initial_type="small_scale",
+                initial_period="2025-1", apply=True,
+            )
+        assert failure.value.code is ErrorCode.VALIDATION_ERROR
+
     def test_audit_reports_statuses(self, db):
         no_history = _account(db, code="no-history")
         legacy = _account(db, code="legacy-history", taxpayer_type="general")
@@ -181,10 +202,6 @@ class TestHistoricalResolution:
         rows = {row["account_id"]: row for row in audit_initial_history(db)}
         assert rows[no_history.id]["status"] == "auto_backfill"
         assert rows[legacy.id]["status"] == "needs_review"
-
-    def test_compat_resolver_delegates(self, db):
-        account = _account(db)
-        assert resolve_taxpayer_type_by_date(db, account.id, "2025-06-15") == "small_scale"
 
 
 class TestCreationPaths:

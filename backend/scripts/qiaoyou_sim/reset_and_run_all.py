@@ -58,6 +58,7 @@ def create_account_and_admin():
                 account_id=acc.id,
                 taxpayer_type_l3="small_scale",
                 effective_period="2025-01",
+                is_initial=True,
             ))
             db.flush()
             print(f"  初始 TaxpayerTypeHistory: small_scale (effective_period=2025-01)")

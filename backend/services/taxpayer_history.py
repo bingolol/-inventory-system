@@ -1,4 +1,5 @@
 """纳税人身份历史：建账基线、类型变更与历史期间解析。"""
+import re
 from datetime import date, datetime
 from typing import Optional
 
@@ -7,13 +8,19 @@ from sqlalchemy.orm import Session
 import models
 from errors import BusinessError, ErrorCode
 
+_PERIOD_PATTERN = re.compile(r"[1-9][0-9]{3}-(0[1-9]|1[0-2])")
+
 
 def _period_of(value) -> str:
-    """把日期或已格式化期间统一成 YYYY-MM。"""
+    """把日期或已格式化期间统一成 YYYY-MM，非法期间明确报错。"""
     if isinstance(value, (datetime, date)):
         return value.strftime("%Y-%m")
     if isinstance(value, str) and value:
-        return value[:7]
+        period = value[:7]
+        if _PERIOD_PATTERN.fullmatch(period):
+            return period
+        raise BusinessError(code=ErrorCode.VALIDATION_ERROR,
+                            data={"details": f"期间必须为 YYYY-MM：{value}"})
     return datetime.now().strftime("%Y-%m")
 
 
@@ -83,6 +90,15 @@ def record_type_change(db: Session, account, new_type: str,
     return row
 
 
+def historical_taxpayer_type_record_by_account(db: Session, account_id: int, ref_date) -> dict:
+    """按账本 ID 读取指定期间身份，避免调用方自行查询 ORM。"""
+    account = db.query(models.Account).filter(models.Account.id == account_id).first()
+    if not account:
+        raise BusinessError(code=ErrorCode.ACCOUNT_NOT_FOUND,
+                            data={"account_id": account_id})
+    return historical_taxpayer_type_record(db, account, ref_date)
+
+
 def historical_taxpayer_type_record(db: Session, account, ref_date) -> dict:
     """返回指定期间适用的身份记录；缺初始基线时拒绝猜测。"""
     if account is None:
@@ -121,7 +137,7 @@ def resolve_historical_taxpayer_type(db: Session, account, ref_date) -> str:
 
 
 def audit_initial_history(db: Session, account_id: Optional[int] = None):
-    """按账本检查是否有覆盖创建月份的初始身份记录。"""
+    """按账本检查是否有初始身份记录。"""
     query = db.query(models.Account)
     if account_id is not None:
         query = query.filter(models.Account.id == account_id)
@@ -169,9 +185,23 @@ def backfill_initial_history(db: Session, account_id: int,
         "earliest_period": history[0].effective_period if history else None,
     }
     if not history:
+        if initial_type is not None and initial_type not in ("small_scale", "general"):
+            raise BusinessError(code=ErrorCode.VALIDATION_ERROR,
+                                data={"details": "初始纳税人类型必须是 small_scale 或 general"})
+        chosen_type = initial_type or account.taxpayer_type_l3 or "small_scale"
+        chosen_period = _period_of(initial_period) if initial_period else creation_period
         if not apply:
-            return {**base, "status": "auto_backfill"}
-        row = record_initial_history(db, account, account.taxpayer_type_l3)
+            status = "ready" if (initial_type or initial_period) else "auto_backfill"
+            return {**base, "status": status, "taxpayer_type_l3": chosen_type,
+                    "effective_period": chosen_period}
+        row = models.TaxpayerTypeHistory(
+            account_id=account.id,
+            taxpayer_type_l3=chosen_type,
+            effective_period=chosen_period,
+            is_initial=True,
+        )
+        db.add(row)
+        db.flush()
         return {**base, "status": "backfilled", "history_id": row.id,
                 "taxpayer_type_l3": row.taxpayer_type_l3,
                 "effective_period": row.effective_period}
@@ -182,6 +212,7 @@ def backfill_initial_history(db: Session, account_id: int,
     if initial_type not in ("small_scale", "general"):
         raise BusinessError(code=ErrorCode.VALIDATION_ERROR,
                             data={"details": "初始纳税人类型必须是 small_scale 或 general"})
+    initial_period = _period_of(initial_period)
     if initial_period >= history[0].effective_period:
         raise BusinessError(code=ErrorCode.VALIDATION_ERROR,
                             data={"details": (
