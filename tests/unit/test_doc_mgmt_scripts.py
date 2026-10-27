@@ -11,6 +11,7 @@
 """
 from __future__ import annotations
 
+import contextlib
 import json
 import subprocess
 import sys
@@ -92,10 +93,8 @@ def repo(tmp_path: Path) -> Path:
     # Windows 上 git 对象文件是只读的，不解除属性测试框架删不掉临时目录；
     # 目录必须保留执行位，否则连进都进不去，反而清理失败。
     for path in [*tmp_path.rglob("*"), tmp_path]:
-        try:
+        with contextlib.suppress(OSError):
             path.chmod(0o777 if path.is_dir() else 0o666)
-        except OSError:
-            pass
 
 
 def moves_file(root: Path, mapping: dict[str, str], name: str = "moves.json") -> Path:
