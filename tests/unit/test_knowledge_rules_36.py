@@ -46,10 +46,13 @@ def knowledge_client(seeded):
 
 
 def test_catalog_counts_and_metadata(catalog):
-    assert len(catalog.rules) == 172
+    assert len(catalog.rules) == 173
     assert len(catalog.gaps) == 32
     assert sum(1 for rule in catalog.rules if rule.domain == 'accounting') == 146
-    assert sum(1 for rule in catalog.rules if rule.domain == 'tax') == 26
+    assert sum(1 for rule in catalog.rules if rule.domain == 'tax') == 27
+    assert sum(1 for rule in catalog.rules if rule.status == 'active') == 171
+    assert sum(1 for rule in catalog.rules if rule.status == 'superseded') == 1
+    assert sum(1 for rule in catalog.rules if rule.status == 'retired') == 1
     assert {rule.rule_id for rule in catalog.rules
             if rule.verification_status == 'pending'} == {
         'TAX-CIT-001', 'TAX-CIT-004', 'TAX-CIT-005'}
@@ -69,14 +72,45 @@ def test_catalog_counts_and_metadata(catalog):
 def test_seed_is_idempotent_and_check_passes(db, catalog):
     first = apply_catalog(db, catalog)
     db.commit()
-    assert first['inserted'] == 172
+    assert first['inserted'] == 173
     assert first['gaps_inserted'] == 32
     second = apply_catalog(db, catalog)
     db.commit()
     assert second == {
-        'inserted': 0, 'updated': 0, 'unchanged': 172,
+        'inserted': 0, 'updated': 0, 'unchanged': 173,
         'gaps_inserted': 0, 'gaps_updated': 0, 'gaps_unchanged': 32,
     }
+    assert check_catalog(db, catalog) == []
+
+
+def test_threshold_rule_versions_and_retired_003(seeded):
+    historical = knowledge_service.get_rule(seeded, 'TAX-VAT-002', as_of='2024-06-30')
+    assert historical['version'] == 1
+    assert historical['status'] == 'superseded'
+    assert historical['primary_source']['document_no'] == '财政部 税务总局公告2023年第19号'
+
+    current = knowledge_service.get_rule(seeded, 'TAX-VAT-002', as_of='2026-06-30')
+    assert current['version'] == 2
+    assert current['status'] == 'active'
+    assert current['primary_source']['document_no'] == '财政部 税务总局公告2026年第10号'
+
+    retired = knowledge_service.get_rule(seeded, 'TAX-VAT-003', as_of='2026-06-30')
+    assert retired['status'] == 'gap'
+    assert retired['rule_id'] == 'TAX-VAT-003'
+
+
+def test_apply_closes_old_active_003(db, catalog):
+    apply_catalog(db, catalog)
+    db.commit()
+    row = db.query(KnowledgeRule).filter_by(rule_id='TAX-VAT-003', version=1).one()
+    row.status = 'active'
+    db.flush()
+
+    counts = apply_catalog(db, catalog)
+    db.commit()
+    db.refresh(row)
+    assert row.status == 'retired'
+    assert counts['updated'] == 1
     assert check_catalog(db, catalog) == []
 
 
