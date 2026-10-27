@@ -6,6 +6,8 @@ doc-type: catalog
 
 > 项目技能在 `.agents/skills/`（OpenCode 另有 `.opencode/skills/` 同名副本），全局技能在 `~/.agents/skills/`；用 `skill` 工具按名称加载，每个技能的说明已随工具注入，不需要在这里逐个记。
 > 本文件只列项目独有、容易用错的三个。
+> **职责范围**：项目独有技能（bs-diag / audit-truth-source / finance-agent）的触发场景与用法唯一权威。
+> **边界**：技能正文在 `.agents/skills/` 各 SKILL.md；通用技能不在此列表；开发流程与审查技能的使用时机看 [AGENTS.md](../AGENTS.md) §3。
 
 | 技能 | 触发场景 | 何时用 |
 |------|----------|--------|

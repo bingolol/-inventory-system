@@ -5,6 +5,9 @@ doc-type: reference
 # 进销存管理系统（Inventory System）
 
 > 面向中小企业的全栈业务管理平台 —— 库存 · 采购销售 · 财务税务报表 · 个人流水，一站式记账。
+>
+> **职责范围**：安装、启动、打包等运行命令，AI Agent 操作铁律与文档导航的唯一权威（面向使用者）。
+> **边界**：架构与业务规则看 [CONTEXT.md](./CONTEXT.md)；代码结构看 [docs/CODE_WIKI.md](./docs/CODE_WIKI.md)；生产部署与回滚看 [docs/生产环境部署指南.md](./docs/生产环境部署指南.md)；全部文档清单看 [docs/INDEX.md](./docs/INDEX.md)。命令变了先改本文，别处只放指针。
 
 ![Vue](https://img.shields.io/badge/Vue-3.4-42b883) ![FastAPI](https://img.shields.io/badge/FastAPI-0.110+-009688) ![SQLite](https://img.shields.io/badge/SQLite-sqlalchemy2-003b57) ![Python](https://img.shields.io/badge/Python-3.10+-blue) ![Platform](https://img.shields.io/badge/Platform-Windows-lightgrey)
 

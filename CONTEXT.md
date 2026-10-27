@@ -1,7 +1,7 @@
 # CONTEXT.md - 进销存管理系统
 
-> Agent 规则见 [AGENTS.md](AGENTS.md)。本文只记录项目概述、架构约束与业务规则（BR）；文档目录见 [docs/INDEX.md](docs/INDEX.md)。
-> 自检分层（L1–L5）与 Golden Tests 见 [docs/测试规范.md](docs/测试规范.md)。
+> **职责范围**：项目概述、架构核心约束（层级职责 + 五大红线）、业务规则（BR-x）总表、诊断/重构工具链的唯一权威。
+> **边界**：Agent 流程与偏好看 [AGENTS.md](AGENTS.md)；文档目录与各文档边界看 [docs/INDEX.md](docs/INDEX.md)；代码结构与模块详解看 [docs/CODE_WIKI.md](docs/CODE_WIKI.md)；自检分层（L1–L5）与 Golden Tests 看 [docs/测试规范.md](docs/测试规范.md)。新业务规则先加进本文 BR 表，其他文档只放指针。
 
 ## 项目概述
 

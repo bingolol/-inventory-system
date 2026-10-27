@@ -5,6 +5,9 @@ doc-type: reference
 
 # Issue tracker: GitHub
 
+> **职责范围**：本仓库 Issue/PRD 管理约定的唯一权威——用 GitHub Issues + `gh` CLI 的创建/读取/流转方式。
+> **边界**：标签语义看 [triage-labels.md](./triage-labels.md)；任务拆分流程看 [AGENTS.md](../../AGENTS.md) §3 与 ask-matt 技能。
+
 Issues and PRDs for this repo live as GitHub issues. Use the `gh` CLI for all operations.
 
 ## Conventions
