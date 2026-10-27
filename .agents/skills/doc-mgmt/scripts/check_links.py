@@ -1,0 +1,201 @@
+#!/usr/bin/env python3
+"""Check relative links and anchors in Markdown files.
+
+Usage:
+    python check_links.py [--root PATH] [--no-git] [--all]
+
+Scans root-level Markdown plus everything under ``docs/`` (use ``--all`` for
+every tracked Markdown file). Files tracked by git are used when available;
+``--no-git`` walks the tree instead. External URLs are ignored.
+Reports missing files and missing ``#anchors``.
+
+Exit code: 0 = clean, 1 = broken links found.
+"""
+from __future__ import annotations
+
+import argparse
+import os
+import re
+import subprocess
+import sys
+import unicodedata
+from urllib.parse import unquote
+
+SKIP_DIRS = {
+    ".git", "node_modules", "dist", "build", ".venv", "venv",
+    "__pycache__", ".pytest_cache", ".mypy_cache",
+}
+FENCE_RE = re.compile(r"^\s*(```|~~~)")
+HEADING_RE = re.compile(r"^(#{1,6})\s+(.*)$")
+INLINE_CODE_RE = re.compile(r"`[^`\n]*`")
+LINK_RE = re.compile(r"!?\[[^\]]*\]\(([^)\s]+)(?:\s+[\"'][^\"']*[\"'])?\)")
+REF_RE = re.compile(r"^\s{0,3}\[[^\]]+\]:\s*(\S+)")
+SCHEME_RE = re.compile(r"^[a-zA-Z][a-zA-Z0-9+.-]*:")
+
+
+def slug(text: str) -> str:
+    """Approximate GitHub's heading anchor slug (keeps CJK and ``-_``)."""
+    out = []
+    for ch in text.strip().lower():
+        if ch in "-_ ":
+            out.append(ch)
+        elif ch.isalnum():
+            out.append(ch)
+        elif unicodedata.category(ch).startswith("M"):
+            out.append(ch)
+    return "".join(out).replace(" ", "-")
+
+
+def heading_text(raw: str) -> str:
+    """Strip inline markup that does not contribute to the anchor."""
+    raw = INLINE_CODE_RE.sub("", raw)
+    raw = re.sub(r"!?\[([^\]]*)\]\([^)]*\)", r"\1", raw)
+    raw = re.sub(r"(\*\*|__)(.*?)\1", r"\2", raw)
+    raw = raw.replace("*", "")
+    return raw.strip()
+
+
+def anchors_of(path: str) -> set[str]:
+    anchors: dict[str, int] = {}
+    in_fence = False
+    with open(path, encoding="utf-8", errors="replace") as f:
+        for line in f:
+            text = line.rstrip("\r\n")
+            if FENCE_RE.match(text):
+                in_fence = not in_fence
+                continue
+            if in_fence:
+                continue
+            match = HEADING_RE.match(text)
+            if not match:
+                continue
+            base = slug(heading_text(match.group(2)))
+            if not base:
+                continue
+            seen = anchors.get(base, 0)
+            anchors[base] = seen + 1
+            if seen:
+                anchors[f"{base}-{seen}"] = 1
+    return set(anchors)
+
+
+def git_markdown_files(root: str, all_files: bool) -> list[str] | None:
+    try:
+        proc = subprocess.run(
+            ["git", "-C", root, "-c", "core.quotepath=false",
+             "ls-files", "-z", "--", "*.md"],
+            capture_output=True,
+        )
+    except FileNotFoundError:
+        return None
+    if proc.returncode != 0:
+        return None
+    files = [p for p in proc.stdout.decode("utf-8", "replace").split("\0") if p]
+    return [p for p in files if in_scope(p, all_files)]
+
+
+def in_scope(rel: str, all_files: bool) -> bool:
+    """Default scope: root-level Markdown + everything under docs/."""
+    return all_files or "/" not in rel or rel.startswith("docs/")
+
+
+def walk_markdown_files(root: str, all_files: bool) -> list[str]:
+    found: list[str] = []
+    for base, dirs, names in os.walk(root):
+        dirs[:] = sorted(
+            d for d in dirs
+            if d not in SKIP_DIRS and not d.startswith(".")
+        )
+        for name in names:
+            if name.endswith(".md"):
+                rel = os.path.relpath(os.path.join(base, name), root)
+                found.append(rel.replace(os.sep, "/"))
+    return sorted(p for p in found if in_scope(p, all_files))
+
+
+def check(root: str, files: list[str]) -> list[str]:
+    errors: list[str] = []
+    anchor_cache: dict[str, set[str]] = {}
+
+    for rel in files:
+        path = os.path.join(root, rel)
+        try:
+            with open(path, encoding="utf-8", errors="replace") as f:
+                lines = f.read().splitlines()
+        except OSError as exc:
+            errors.append(f"{rel}:0: READ ERROR {exc}")
+            continue
+
+        in_fence = False
+        for lineno, line in enumerate(lines, 1):
+            if FENCE_RE.match(line):
+                in_fence = not in_fence
+                continue
+            if in_fence:
+                continue
+
+            clean = INLINE_CODE_RE.sub("", line)
+            targets = LINK_RE.findall(clean) + REF_RE.findall(clean)
+            for target in targets:
+                target = target.strip()
+                if (not target or target.startswith("<")
+                        or SCHEME_RE.match(target)):
+                    continue
+
+                file_part, _, fragment = target.partition("#")
+                fragment = unquote(fragment)
+
+                if target.startswith("#"):
+                    dest_rel = rel
+                    dest = path
+                else:
+                    raw = unquote(file_part)
+                    if raw.startswith("/"):
+                        dest = os.path.normpath(
+                            os.path.join(root, raw.lstrip("/")))
+                    else:
+                        dest = os.path.normpath(
+                            os.path.join(os.path.dirname(path), raw))
+                    dest_rel = os.path.relpath(dest, root).replace(os.sep, "/")
+
+                if not os.path.exists(dest):
+                    errors.append(f"{rel}:{lineno}: MISSING FILE {target}")
+                    continue
+
+                if fragment and dest.lower().endswith(".md"):
+                    if dest not in anchor_cache:
+                        anchor_cache[dest] = anchors_of(dest)
+                    if fragment not in anchor_cache[dest]:
+                        errors.append(
+                            f"{rel}:{lineno}: MISSING ANCHOR "
+                            f"#{fragment} -> {dest_rel}")
+
+    return errors
+
+
+def main() -> int:
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--root", default=".", help="repository root (default: .)")
+    parser.add_argument("--no-git", action="store_true",
+                        help="walk the tree instead of using git ls-files")
+    parser.add_argument("--all", action="store_true",
+                        help="check every tracked Markdown file, not just root + docs/")
+    args = parser.parse_args()
+
+    root = os.path.abspath(args.root)
+    files = None if args.no_git else git_markdown_files(root, args.all)
+    if files is None:
+        files = walk_markdown_files(root, args.all)
+
+    errors = check(root, files)
+    print(f"files: {len(files)}  errors: {len(errors)}")
+    for error in errors:
+        print(error)
+    return 0 if not errors else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
