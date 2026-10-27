@@ -46,12 +46,12 @@ def knowledge_client(seeded):
 
 
 def test_catalog_counts_and_metadata(catalog):
-    assert len(catalog.rules) == 173
+    assert len(catalog.rules) == 181
     assert len(catalog.gaps) == 32
-    assert sum(1 for rule in catalog.rules if rule.domain == 'accounting') == 146
-    assert sum(1 for rule in catalog.rules if rule.domain == 'tax') == 27
+    assert sum(1 for rule in catalog.rules if rule.domain == 'accounting') == 147
+    assert sum(1 for rule in catalog.rules if rule.domain == 'tax') == 34
     assert sum(1 for rule in catalog.rules if rule.status == 'active') == 171
-    assert sum(1 for rule in catalog.rules if rule.status == 'superseded') == 1
+    assert sum(1 for rule in catalog.rules if rule.status == 'superseded') == 9
     assert sum(1 for rule in catalog.rules if rule.status == 'retired') == 1
     assert {rule.rule_id for rule in catalog.rules
             if rule.verification_status == 'pending'} == {
@@ -72,12 +72,12 @@ def test_catalog_counts_and_metadata(catalog):
 def test_seed_is_idempotent_and_check_passes(db, catalog):
     first = apply_catalog(db, catalog)
     db.commit()
-    assert first['inserted'] == 173
+    assert first['inserted'] == 181
     assert first['gaps_inserted'] == 32
     second = apply_catalog(db, catalog)
     db.commit()
     assert second == {
-        'inserted': 0, 'updated': 0, 'unchanged': 173,
+        'inserted': 0, 'updated': 0, 'unchanged': 181,
         'gaps_inserted': 0, 'gaps_updated': 0, 'gaps_unchanged': 32,
     }
     assert check_catalog(db, catalog) == []
@@ -97,6 +97,34 @@ def test_threshold_rule_versions_and_retired_003(seeded):
     retired = knowledge_service.get_rule(seeded, 'TAX-VAT-003', as_of='2026-06-30')
     assert retired['status'] == 'gap'
     assert retired['rule_id'] == 'TAX-VAT-003'
+
+
+def test_cross_period_rules_return_period_sources(seeded):
+    cases = [
+        ('TAX-VAT-001', '2010-06-30', 1, '增值税暂行条例'),
+        ('TAX-VAT-001', '2026-06-30', 2, '增值税法'),
+        ('TAX-VAT-005', '2024-06-30', 1, '财政部 税务总局公告2023年第19号'),
+        ('TAX-VAT-005', '2026-06-30', 2, '国家税务总局公告2026年第4号'),
+        ('TAX-VAT-006', '2023-06-30', 1, '财政部 税务总局公告2023年第19号'),
+        ('TAX-VAT-006', '2026-06-30', 2, '国家税务总局公告2026年第4号'),
+        ('TAX-VAT-009', '2023-06-30', 1, '财税〔2016〕36号'),
+        ('TAX-VAT-009', '2026-06-30', 2, '增值税法'),
+        ('TAX-VAT-011', '2024-06-30', 1, '财政部 税务总局公告2023年第19号'),
+        ('TAX-VAT-011', '2026-06-30', 2, '国家税务总局公告2026年第4号'),
+        ('TAX-VAT-014', '2010-06-30', 1, '增值税暂行条例'),
+        ('TAX-VAT-014', '2026-06-30', 2, '增值税法'),
+        ('ACC-VAT-001', '2024-06-30', 1, '财政部 税务总局公告2023年第19号'),
+        ('ACC-VAT-001', '2026-06-30', 2, '财政部 税务总局公告2026年第10号'),
+        ('TAX-SUR-004', '2022-06-30', 1, '财政部 税务总局公告2022年第10号'),
+        ('TAX-SUR-004', '2024-06-30', 2, '财政部 税务总局公告2023年第12号'),
+    ]
+    for rule_id, as_of, version, expected_source in cases:
+        rule = knowledge_service.get_rule(seeded, rule_id, as_of=as_of)
+        assert rule['rule_id'] == rule_id
+        assert rule['version'] == version, (rule_id, as_of)
+        primary = rule['primary_source']
+        source_text = f"{primary['document_no']} {primary['title']}"
+        assert expected_source in source_text, (rule_id, as_of, source_text)
 
 
 def test_apply_closes_old_active_003(db, catalog):

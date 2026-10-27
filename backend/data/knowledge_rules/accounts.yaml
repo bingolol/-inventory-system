@@ -2218,31 +2218,39 @@ rules:
   version: 1
   domain: accounting
   scope: global
-  title: 小规模免税与专票的账务处理
-  body: 在所属期免征范围内的普票/未开票交易免征增值税，不计销项；已计提的小规模应交增值税减免转入6301营业外收入-税收减免。专票部分按1%/3%计提222103应交增值税-小规模。
+  title: 小规模免税与专票的账务处理（2023—2025）
+  body: 2023—2025年，在所属期免征范围内的普票/未开票交易免征增值税，不计销项；已计提的小规模应交增值税减免转入6301营业外收入-税收减免。专票部分按1%/3%计提222103应交增值税-小规模。
   conditions:
     taxpayer_type: small_scale
     policy_fact_keys:
     - SMALL_SCALE_VAT_POLICY_2023_2025
-    - SMALL_SCALE_VAT_POLICY_2026_2027
   effective_from: '2023-01-01'
-  status: active
+  effective_to: '2025-12-31'
+  status: superseded
   verification_status: verified
   verification_note: ''
   examples:
-  - 所属期免征范围内的普票免征：不计销项；专票部分按1%/3%计提222103。
+  - 2024年所属期免征范围内的普票免征：不计销项；专票部分按1%/3%计提222103。
   common_errors:
   - 把免税收入直接冲减应收账款
   - 把减免额挂在应交税费长期不转
   sources:
   - source_type: regulation
-    title: 财政部 税务总局公告2026年第10号
-    document_no: 财政部 税务总局公告2026年第10号
-    url: https://fgk.chinatax.gov.cn/zcfgk/c102416/c5247434/content.html
-    publish_date: '2026-01-30'
+    title: 财政部 税务总局公告2023年第19号
+    document_no: 财政部 税务总局公告2023年第19号
+    url: https://fgk.chinatax.gov.cn/zcfgk/c102416/c5210457/content.html
+    publish_date: '2023-08-01'
     review_date: '2026-10-27'
     excerpt: 增值税减免转入营业外收入；小规模所属期免征范围处理
     is_primary: true
+  - source_type: regulation
+    title: 财政部 税务总局公告2023年第1号
+    document_no: 财政部 税务总局公告2023年第1号
+    url: https://fgk.chinatax.gov.cn/zcfgk/c102416/c5201984/content.html
+    publish_date: '2023-01-09'
+    review_date: '2026-10-27'
+    excerpt: 小规模免税转入营业外收入；专票按1%/3%计提222103。
+    is_primary: false
   - source_type: project_doc
     title: docs/会计实务.md §3.1 增值税（免税与专票账务处理）
     document_no: ''
@@ -2256,7 +2264,57 @@ rules:
     target_key: vat
   - target_type: business_scene
     target_key: small_scale
+- rule_id: ACC-VAT-001
+  version: 2
+  domain: accounting
+  scope: global
+  title: 小规模免税与专票的账务处理（2026—2027）
+  body: 2026—2027年，在所属期免征范围内的普票/未开票交易免征增值税，不计销项；已计提的小规模应交增值税减免转入6301营业外收入-税收减免。专票部分按1%/3%计提222103应交增值税-小规模。
+  conditions:
+    taxpayer_type: small_scale
+    policy_fact_keys:
+    - SMALL_SCALE_VAT_POLICY_2026_2027
+  effective_from: '2026-01-01'
   effective_to: '2027-12-31'
+  supersedes_version: 1
+  status: active
+  verification_status: verified
+  verification_note: ''
+  examples:
+  - 2026年所属期免征范围内的普票免征：不计销项；专票部分按1%/3%计提222103。
+  common_errors:
+  - 把免税收入直接冲减应收账款
+  - 把减免额挂在应交税费长期不转
+  sources:
+  - source_type: regulation
+    title: 财政部 税务总局公告2026年第10号
+    document_no: 财政部 税务总局公告2026年第10号
+    url: https://fgk.chinatax.gov.cn/zcfgk/c102416/c5247434/content.html
+    publish_date: '2026-01-30'
+    review_date: '2026-10-27'
+    excerpt: 增值税减免转入营业外收入；小规模所属期免征范围处理
+    is_primary: true
+  - source_type: regulation
+    title: 国家税务总局公告2026年第4号
+    document_no: 国家税务总局公告2026年第4号
+    url: https://fgk.chinatax.gov.cn/zcfgk/c100012/c5247426/content.html
+    publish_date: '2026-01-30'
+    review_date: '2026-10-27'
+    excerpt: 小规模免税转入营业外收入；专票按1%/3%计提222103。
+    is_primary: false
+  - source_type: project_doc
+    title: docs/会计实务.md §3.1 增值税（免税与专票账务处理）
+    document_no: ''
+    url: ''
+    publish_date: ''
+    review_date: '2026-10-27'
+    excerpt: 小规模免税转入营业外收入；专票按1%/3%计提222103。
+    is_primary: false
+  links:
+  - target_type: tax_type
+    target_key: vat
+  - target_type: business_scene
+    target_key: small_scale
 - rule_id: ACC-SUR-001
   version: 1
   domain: accounting
