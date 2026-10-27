@@ -275,7 +275,8 @@ def test_coverage_counts_and_five_acceptance_rows(seeded):
     coverage = knowledge_service.coverage(seeded)
     assert coverage['summary'] == {
         'total': 182, 'active': 150, 'gaps': 32,
-        'pending': 0, 'missing': 0, 'conflicts': 0,
+        'pending': 0, 'pending_rules': 3, 'pending_targets': 1,
+        'missing': 0, 'conflicts': 0,
     }
     assert coverage['reports']['balance_sheet']['active'] == 33
     assert coverage['reports']['balance_sheet']['gaps'] == 20
@@ -329,6 +330,8 @@ def test_api_rules_coverage_and_explicit_gap(knowledge_client):
 
     gaps = knowledge_client.get('/api/knowledge/gaps')
     assert gaps.json()['total'] == 32
+    assert gaps.json()['summary']['pending_rules'] == 3
+    assert gaps.json()['pending_rule_items'][0]['target_key'] == 'cit'
 
     missing = knowledge_client.get('/api/knowledge/rules/NO-SUCH-RULE')
     assert missing.status_code == 404
@@ -368,6 +371,7 @@ def test_mcp_tools_same_rule_id(seeded, monkeypatch):
     coverage = mcp_tools.get_knowledge_coverage({})
     assert coverage['ok'] is True
     assert coverage['summary']['missing'] == 0
+    assert coverage['summary']['pending_rules'] == 3
 
 
 def test_drift_key_sources_and_no_old_caliber(catalog):
@@ -410,6 +414,20 @@ def test_pending_rules_are_visible_in_coverage(seeded):
                if item['target_key'] == 'cit')
     assert {'TAX-CIT-001', 'TAX-CIT-004', 'TAX-CIT-005'} <= set(
         cit['pending_rule_ids'])
+
+
+def test_gaps_exposes_pending_rule_items(seeded):
+    result = knowledge_service.gaps(seeded)
+    assert result['total'] == 32
+    assert result['summary']['pending_rules'] == 3
+    assert result['summary']['pending_targets'] == 1
+    cit = next(item for item in result['pending_rule_items']
+               if item['target_key'] == 'cit')
+    assert cit['target_type'] == 'tax_type'
+    assert cit['rule_id'] == 'TAX-CIT-002'
+    assert cit['pending_count'] == 3
+    assert set(cit['pending_rule_ids']) == {
+        'TAX-CIT-001', 'TAX-CIT-004', 'TAX-CIT-005'}
 
 def test_rules_for_trace_degrades_version_conflict(seeded):
     from services.report_trace import rules_for_trace

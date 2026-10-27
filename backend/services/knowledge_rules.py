@@ -4,7 +4,7 @@ from datetime import date
 from sqlalchemy.orm import Session
 
 from errors import BusinessError, ErrorCode
-from knowledge.coverage import build_coverage, gap_items
+from knowledge.coverage import build_coverage, gap_items, pending_rule_items
 from knowledge.resolver import (
     RuleVersionConflict, load_records, resolve_rule, resolve_target,
 )
@@ -203,10 +203,15 @@ def coverage(db: Session, *, as_of=None, account_id=None) -> dict:
 
 
 def gaps(db: Session, *, as_of=None, account_id=None) -> dict:
-    """返回所有非 active 覆盖项。"""
+    """返回非 active 覆盖项，并单独列出 active 目标下的 pending 规则。"""
     report = coverage(db, as_of=as_of, account_id=account_id)
     items = gap_items(report)
-    return {'items': items, 'total': len(items), 'summary': report['summary']}
+    return {
+        'items': items,
+        'total': len(items),
+        'summary': report['summary'],
+        'pending_rule_items': pending_rule_items(report),
+    }
 
 
 def describe_rule_refs(db: Session, rule_ids, *, as_of=None,
