@@ -173,7 +173,7 @@ def test_all_errorcode_refs_resolve():
 
 # message= 覆盖冻结基线（issue #8 清理后仅剩语义性覆盖：
 # 银行账户无户可引 / INTERNAL_ERROR 语义消息 / 网关与只读拦截动态消息等，
-# 其余一律走 ERROR_REGISTRY 模板 data 参数，见 docs/错误信息规范.md Error-AP2）
+# 其余一律走 ERROR_REGISTRY 模板 data 参数，见 docs/规范/错误信息规范.md Error-AP2）
 MESSAGE_OVERRIDE_BASELINE = {
     "ai_gateway.py": 1,
     "commands/bank_commands.py": 1,
@@ -209,6 +209,6 @@ def test_business_error_message_override_frozen():
     removed = baseline - current
     assert not added, (
         "新增 BusinessError(message=) 覆盖（应走 ERROR_REGISTRY 模板 data 参数，"
-        f"见 docs/错误信息规范.md Error-AP2）: {dict(added)}"
+        f"见 docs/规范/错误信息规范.md Error-AP2）: {dict(added)}"
     )
     assert not removed, f"基线已过时（语义覆盖被清理，请同步收缩 MESSAGE_OVERRIDE_BASELINE）: {dict(removed)}"

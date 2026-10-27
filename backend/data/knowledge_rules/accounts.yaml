@@ -24,7 +24,7 @@ rules:
     excerpt: 系统科目表 1001 库存现金（backend/finance_integration.py CHART_OF_ACCOUNTS）
     is_primary: true
   - source_type: regulation
-    title: docs/小企业会计准则.md §2.1 系统科目映射
+    title: docs/业务/小企业会计准则.md §2.1 系统科目映射
     document_no: ''
     url: https://kjs.mof.gov.cn/zhengcefabu/201111/t20111107_605525.htm
     publish_date: '2011-11-07'
@@ -58,7 +58,7 @@ rules:
     excerpt: 系统科目表 1002 银行存款（backend/finance_integration.py CHART_OF_ACCOUNTS）
     is_primary: true
   - source_type: regulation
-    title: docs/小企业会计准则.md §2.1 系统科目映射
+    title: docs/业务/小企业会计准则.md §2.1 系统科目映射
     document_no: ''
     url: https://kjs.mof.gov.cn/zhengcefabu/201111/t20111107_605525.htm
     publish_date: '2011-11-07'
@@ -93,7 +93,7 @@ rules:
     excerpt: 系统科目表 1122 应收账款（backend/finance_integration.py CHART_OF_ACCOUNTS）
     is_primary: true
   - source_type: regulation
-    title: docs/小企业会计准则.md §2.1 系统科目映射
+    title: docs/业务/小企业会计准则.md §2.1 系统科目映射
     document_no: ''
     url: https://kjs.mof.gov.cn/zhengcefabu/201111/t20111107_605525.htm
     publish_date: '2011-11-07'
@@ -127,7 +127,7 @@ rules:
     excerpt: 系统科目表 1123 预付账款（backend/finance_integration.py CHART_OF_ACCOUNTS）
     is_primary: true
   - source_type: regulation
-    title: docs/小企业会计准则.md §2.1 系统科目映射
+    title: docs/业务/小企业会计准则.md §2.1 系统科目映射
     document_no: ''
     url: https://kjs.mof.gov.cn/zhengcefabu/201111/t20111107_605525.htm
     publish_date: '2011-11-07'
@@ -161,7 +161,7 @@ rules:
     excerpt: 系统科目表 1221 其他应收款（backend/finance_integration.py CHART_OF_ACCOUNTS）
     is_primary: true
   - source_type: regulation
-    title: docs/小企业会计准则.md §2.1 系统科目映射
+    title: docs/业务/小企业会计准则.md §2.1 系统科目映射
     document_no: ''
     url: https://kjs.mof.gov.cn/zhengcefabu/201111/t20111107_605525.htm
     publish_date: '2011-11-07'
@@ -195,7 +195,7 @@ rules:
     excerpt: 系统科目表 1403 原材料（backend/finance_integration.py CHART_OF_ACCOUNTS）
     is_primary: true
   - source_type: regulation
-    title: docs/小企业会计准则.md §2.1 系统科目映射
+    title: docs/业务/小企业会计准则.md §2.1 系统科目映射
     document_no: ''
     url: https://kjs.mof.gov.cn/zhengcefabu/201111/t20111107_605525.htm
     publish_date: '2011-11-07'
@@ -229,7 +229,7 @@ rules:
     excerpt: 系统科目表 1405 库存商品（backend/finance_integration.py CHART_OF_ACCOUNTS）
     is_primary: true
   - source_type: regulation
-    title: docs/小企业会计准则.md §2.1 系统科目映射
+    title: docs/业务/小企业会计准则.md §2.1 系统科目映射
     document_no: ''
     url: https://kjs.mof.gov.cn/zhengcefabu/201111/t20111107_605525.htm
     publish_date: '2011-11-07'
@@ -264,7 +264,7 @@ rules:
     excerpt: 系统科目表 1601 固定资产（backend/finance_integration.py CHART_OF_ACCOUNTS）
     is_primary: true
   - source_type: regulation
-    title: docs/小企业会计准则.md §2.1 系统科目映射
+    title: docs/业务/小企业会计准则.md §2.1 系统科目映射
     document_no: ''
     url: https://kjs.mof.gov.cn/zhengcefabu/201111/t20111107_605525.htm
     publish_date: '2011-11-07'
@@ -298,7 +298,7 @@ rules:
     excerpt: 系统科目表 1602 累计折旧（backend/finance_integration.py CHART_OF_ACCOUNTS）
     is_primary: true
   - source_type: regulation
-    title: docs/小企业会计准则.md §2.1 系统科目映射
+    title: docs/业务/小企业会计准则.md §2.1 系统科目映射
     document_no: ''
     url: https://kjs.mof.gov.cn/zhengcefabu/201111/t20111107_605525.htm
     publish_date: '2011-11-07'
@@ -332,7 +332,7 @@ rules:
     excerpt: 系统科目表 1701 无形资产（backend/finance_integration.py CHART_OF_ACCOUNTS）
     is_primary: true
   - source_type: regulation
-    title: docs/小企业会计准则.md §2.1 系统科目映射
+    title: docs/业务/小企业会计准则.md §2.1 系统科目映射
     document_no: ''
     url: https://kjs.mof.gov.cn/zhengcefabu/201111/t20111107_605525.htm
     publish_date: '2011-11-07'
@@ -366,7 +366,7 @@ rules:
     excerpt: 系统科目表 1702 累计摊销（backend/finance_integration.py CHART_OF_ACCOUNTS）
     is_primary: true
   - source_type: regulation
-    title: docs/小企业会计准则.md §2.1 系统科目映射
+    title: docs/业务/小企业会计准则.md §2.1 系统科目映射
     document_no: ''
     url: https://kjs.mof.gov.cn/zhengcefabu/201111/t20111107_605525.htm
     publish_date: '2011-11-07'
@@ -400,7 +400,7 @@ rules:
     excerpt: 系统科目表 1901 待处理财产损溢（backend/finance_integration.py CHART_OF_ACCOUNTS）
     is_primary: true
   - source_type: regulation
-    title: docs/小企业会计准则.md §2.1 系统科目映射
+    title: docs/业务/小企业会计准则.md §2.1 系统科目映射
     document_no: ''
     url: https://kjs.mof.gov.cn/zhengcefabu/201111/t20111107_605525.htm
     publish_date: '2011-11-07'
@@ -434,7 +434,7 @@ rules:
     excerpt: 系统科目表 2001 短期借款（backend/finance_integration.py CHART_OF_ACCOUNTS）
     is_primary: true
   - source_type: regulation
-    title: docs/小企业会计准则.md §2.1 系统科目映射
+    title: docs/业务/小企业会计准则.md §2.1 系统科目映射
     document_no: ''
     url: https://kjs.mof.gov.cn/zhengcefabu/201111/t20111107_605525.htm
     publish_date: '2011-11-07'
@@ -468,7 +468,7 @@ rules:
     excerpt: 系统科目表 2202 应付账款（backend/finance_integration.py CHART_OF_ACCOUNTS）
     is_primary: true
   - source_type: regulation
-    title: docs/小企业会计准则.md §2.1 系统科目映射
+    title: docs/业务/小企业会计准则.md §2.1 系统科目映射
     document_no: ''
     url: https://kjs.mof.gov.cn/zhengcefabu/201111/t20111107_605525.htm
     publish_date: '2011-11-07'
@@ -502,7 +502,7 @@ rules:
     excerpt: 系统科目表 2203 预收账款（backend/finance_integration.py CHART_OF_ACCOUNTS）
     is_primary: true
   - source_type: regulation
-    title: docs/小企业会计准则.md §2.1 系统科目映射
+    title: docs/业务/小企业会计准则.md §2.1 系统科目映射
     document_no: ''
     url: https://kjs.mof.gov.cn/zhengcefabu/201111/t20111107_605525.htm
     publish_date: '2011-11-07'
@@ -536,7 +536,7 @@ rules:
     excerpt: 系统科目表 2211 应付职工薪酬（backend/finance_integration.py CHART_OF_ACCOUNTS）
     is_primary: true
   - source_type: regulation
-    title: docs/小企业会计准则.md §2.1 系统科目映射
+    title: docs/业务/小企业会计准则.md §2.1 系统科目映射
     document_no: ''
     url: https://kjs.mof.gov.cn/zhengcefabu/201111/t20111107_605525.htm
     publish_date: '2011-11-07'
@@ -570,7 +570,7 @@ rules:
     excerpt: 系统科目表 2221 应交税费（backend/finance_integration.py CHART_OF_ACCOUNTS）
     is_primary: true
   - source_type: regulation
-    title: docs/小企业会计准则.md §2.1 系统科目映射
+    title: docs/业务/小企业会计准则.md §2.1 系统科目映射
     document_no: ''
     url: https://kjs.mof.gov.cn/zhengcefabu/201111/t20111107_605525.htm
     publish_date: '2011-11-07'
@@ -604,7 +604,7 @@ rules:
     excerpt: 系统科目表 222101 应交增值税-销项税额（backend/finance_integration.py CHART_OF_ACCOUNTS）
     is_primary: true
   - source_type: regulation
-    title: docs/小企业会计准则.md §2.1 系统科目映射
+    title: docs/业务/小企业会计准则.md §2.1 系统科目映射
     document_no: ''
     url: https://kjs.mof.gov.cn/zhengcefabu/201111/t20111107_605525.htm
     publish_date: '2011-11-07'
@@ -639,7 +639,7 @@ rules:
     excerpt: 系统科目表 222102 应交增值税-进项税额（backend/finance_integration.py CHART_OF_ACCOUNTS）
     is_primary: true
   - source_type: regulation
-    title: docs/小企业会计准则.md §2.1 系统科目映射
+    title: docs/业务/小企业会计准则.md §2.1 系统科目映射
     document_no: ''
     url: https://kjs.mof.gov.cn/zhengcefabu/201111/t20111107_605525.htm
     publish_date: '2011-11-07'
@@ -673,7 +673,7 @@ rules:
     excerpt: 系统科目表 222103 应交增值税-小规模（backend/finance_integration.py CHART_OF_ACCOUNTS）
     is_primary: true
   - source_type: regulation
-    title: docs/小企业会计准则.md §2.1 系统科目映射
+    title: docs/业务/小企业会计准则.md §2.1 系统科目映射
     document_no: ''
     url: https://kjs.mof.gov.cn/zhengcefabu/201111/t20111107_605525.htm
     publish_date: '2011-11-07'
@@ -707,7 +707,7 @@ rules:
     excerpt: 系统科目表 222105 应交所得税（backend/finance_integration.py CHART_OF_ACCOUNTS）
     is_primary: true
   - source_type: regulation
-    title: docs/小企业会计准则.md §2.1 系统科目映射
+    title: docs/业务/小企业会计准则.md §2.1 系统科目映射
     document_no: ''
     url: https://kjs.mof.gov.cn/zhengcefabu/201111/t20111107_605525.htm
     publish_date: '2011-11-07'
@@ -741,7 +741,7 @@ rules:
     excerpt: 系统科目表 222106 转出未交增值税（backend/finance_integration.py CHART_OF_ACCOUNTS）
     is_primary: true
   - source_type: regulation
-    title: docs/小企业会计准则.md §2.1 系统科目映射
+    title: docs/业务/小企业会计准则.md §2.1 系统科目映射
     document_no: ''
     url: https://kjs.mof.gov.cn/zhengcefabu/201111/t20111107_605525.htm
     publish_date: '2011-11-07'
@@ -775,7 +775,7 @@ rules:
     excerpt: 系统科目表 222107 未交增值税（backend/finance_integration.py CHART_OF_ACCOUNTS）
     is_primary: true
   - source_type: regulation
-    title: docs/小企业会计准则.md §2.1 系统科目映射
+    title: docs/业务/小企业会计准则.md §2.1 系统科目映射
     document_no: ''
     url: https://kjs.mof.gov.cn/zhengcefabu/201111/t20111107_605525.htm
     publish_date: '2011-11-07'
@@ -809,7 +809,7 @@ rules:
     excerpt: 系统科目表 222108 应交个人所得税（backend/finance_integration.py CHART_OF_ACCOUNTS）
     is_primary: true
   - source_type: regulation
-    title: docs/小企业会计准则.md §2.1 系统科目映射
+    title: docs/业务/小企业会计准则.md §2.1 系统科目映射
     document_no: ''
     url: https://kjs.mof.gov.cn/zhengcefabu/201111/t20111107_605525.htm
     publish_date: '2011-11-07'
@@ -843,7 +843,7 @@ rules:
     excerpt: 系统科目表 222110 应交城市维护建设税（backend/finance_integration.py CHART_OF_ACCOUNTS）
     is_primary: true
   - source_type: regulation
-    title: docs/小企业会计准则.md §2.1 系统科目映射
+    title: docs/业务/小企业会计准则.md §2.1 系统科目映射
     document_no: ''
     url: https://kjs.mof.gov.cn/zhengcefabu/201111/t20111107_605525.htm
     publish_date: '2011-11-07'
@@ -877,7 +877,7 @@ rules:
     excerpt: 系统科目表 222111 应交教育费附加（backend/finance_integration.py CHART_OF_ACCOUNTS）
     is_primary: true
   - source_type: regulation
-    title: docs/小企业会计准则.md §2.1 系统科目映射
+    title: docs/业务/小企业会计准则.md §2.1 系统科目映射
     document_no: ''
     url: https://kjs.mof.gov.cn/zhengcefabu/201111/t20111107_605525.htm
     publish_date: '2011-11-07'
@@ -911,7 +911,7 @@ rules:
     excerpt: 系统科目表 222112 应交地方教育附加（backend/finance_integration.py CHART_OF_ACCOUNTS）
     is_primary: true
   - source_type: regulation
-    title: docs/小企业会计准则.md §2.1 系统科目映射
+    title: docs/业务/小企业会计准则.md §2.1 系统科目映射
     document_no: ''
     url: https://kjs.mof.gov.cn/zhengcefabu/201111/t20111107_605525.htm
     publish_date: '2011-11-07'
@@ -945,7 +945,7 @@ rules:
     excerpt: 系统科目表 222113 应交消费税（backend/finance_integration.py CHART_OF_ACCOUNTS）
     is_primary: true
   - source_type: regulation
-    title: docs/小企业会计准则.md §2.1 系统科目映射
+    title: docs/业务/小企业会计准则.md §2.1 系统科目映射
     document_no: ''
     url: https://kjs.mof.gov.cn/zhengcefabu/201111/t20111107_605525.htm
     publish_date: '2011-11-07'
@@ -979,7 +979,7 @@ rules:
     excerpt: 系统科目表 222114 应交资源税（backend/finance_integration.py CHART_OF_ACCOUNTS）
     is_primary: true
   - source_type: regulation
-    title: docs/小企业会计准则.md §2.1 系统科目映射
+    title: docs/业务/小企业会计准则.md §2.1 系统科目映射
     document_no: ''
     url: https://kjs.mof.gov.cn/zhengcefabu/201111/t20111107_605525.htm
     publish_date: '2011-11-07'
@@ -1013,7 +1013,7 @@ rules:
     excerpt: 系统科目表 222115 应交土地增值税（backend/finance_integration.py CHART_OF_ACCOUNTS）
     is_primary: true
   - source_type: regulation
-    title: docs/小企业会计准则.md §2.1 系统科目映射
+    title: docs/业务/小企业会计准则.md §2.1 系统科目映射
     document_no: ''
     url: https://kjs.mof.gov.cn/zhengcefabu/201111/t20111107_605525.htm
     publish_date: '2011-11-07'
@@ -1047,7 +1047,7 @@ rules:
     excerpt: 系统科目表 222116 应交房产税（backend/finance_integration.py CHART_OF_ACCOUNTS）
     is_primary: true
   - source_type: regulation
-    title: docs/小企业会计准则.md §2.1 系统科目映射
+    title: docs/业务/小企业会计准则.md §2.1 系统科目映射
     document_no: ''
     url: https://kjs.mof.gov.cn/zhengcefabu/201111/t20111107_605525.htm
     publish_date: '2011-11-07'
@@ -1081,7 +1081,7 @@ rules:
     excerpt: 系统科目表 222117 应交城镇土地使用税（backend/finance_integration.py CHART_OF_ACCOUNTS）
     is_primary: true
   - source_type: regulation
-    title: docs/小企业会计准则.md §2.1 系统科目映射
+    title: docs/业务/小企业会计准则.md §2.1 系统科目映射
     document_no: ''
     url: https://kjs.mof.gov.cn/zhengcefabu/201111/t20111107_605525.htm
     publish_date: '2011-11-07'
@@ -1115,7 +1115,7 @@ rules:
     excerpt: 系统科目表 222118 应交车船税（backend/finance_integration.py CHART_OF_ACCOUNTS）
     is_primary: true
   - source_type: regulation
-    title: docs/小企业会计准则.md §2.1 系统科目映射
+    title: docs/业务/小企业会计准则.md §2.1 系统科目映射
     document_no: ''
     url: https://kjs.mof.gov.cn/zhengcefabu/201111/t20111107_605525.htm
     publish_date: '2011-11-07'
@@ -1149,7 +1149,7 @@ rules:
     excerpt: 系统科目表 222119 应交印花税（backend/finance_integration.py CHART_OF_ACCOUNTS）
     is_primary: true
   - source_type: regulation
-    title: docs/小企业会计准则.md §2.1 系统科目映射
+    title: docs/业务/小企业会计准则.md §2.1 系统科目映射
     document_no: ''
     url: https://kjs.mof.gov.cn/zhengcefabu/201111/t20111107_605525.htm
     publish_date: '2011-11-07'
@@ -1183,7 +1183,7 @@ rules:
     excerpt: 系统科目表 222120 应交环境保护税（backend/finance_integration.py CHART_OF_ACCOUNTS）
     is_primary: true
   - source_type: regulation
-    title: docs/小企业会计准则.md §2.1 系统科目映射
+    title: docs/业务/小企业会计准则.md §2.1 系统科目映射
     document_no: ''
     url: https://kjs.mof.gov.cn/zhengcefabu/201111/t20111107_605525.htm
     publish_date: '2011-11-07'
@@ -1217,7 +1217,7 @@ rules:
     excerpt: 系统科目表 2241 其他应付款（backend/finance_integration.py CHART_OF_ACCOUNTS）
     is_primary: true
   - source_type: regulation
-    title: docs/小企业会计准则.md §2.1 系统科目映射
+    title: docs/业务/小企业会计准则.md §2.1 系统科目映射
     document_no: ''
     url: https://kjs.mof.gov.cn/zhengcefabu/201111/t20111107_605525.htm
     publish_date: '2011-11-07'
@@ -1251,7 +1251,7 @@ rules:
     excerpt: 系统科目表 2501 长期借款（backend/finance_integration.py CHART_OF_ACCOUNTS）
     is_primary: true
   - source_type: regulation
-    title: docs/小企业会计准则.md §2.1 系统科目映射
+    title: docs/业务/小企业会计准则.md §2.1 系统科目映射
     document_no: ''
     url: https://kjs.mof.gov.cn/zhengcefabu/201111/t20111107_605525.htm
     publish_date: '2011-11-07'
@@ -1285,7 +1285,7 @@ rules:
     excerpt: 系统科目表 3001 实收资本（backend/finance_integration.py CHART_OF_ACCOUNTS）
     is_primary: true
   - source_type: regulation
-    title: docs/小企业会计准则.md §2.1 系统科目映射
+    title: docs/业务/小企业会计准则.md §2.1 系统科目映射
     document_no: ''
     url: https://kjs.mof.gov.cn/zhengcefabu/201111/t20111107_605525.htm
     publish_date: '2011-11-07'
@@ -1319,7 +1319,7 @@ rules:
     excerpt: 系统科目表 4001 资本公积（backend/finance_integration.py CHART_OF_ACCOUNTS）
     is_primary: true
   - source_type: regulation
-    title: docs/小企业会计准则.md §2.1 系统科目映射
+    title: docs/业务/小企业会计准则.md §2.1 系统科目映射
     document_no: ''
     url: https://kjs.mof.gov.cn/zhengcefabu/201111/t20111107_605525.htm
     publish_date: '2011-11-07'
@@ -1353,7 +1353,7 @@ rules:
     excerpt: 系统科目表 4101 盈余公积（backend/finance_integration.py CHART_OF_ACCOUNTS）
     is_primary: true
   - source_type: regulation
-    title: docs/小企业会计准则.md §2.1 系统科目映射
+    title: docs/业务/小企业会计准则.md §2.1 系统科目映射
     document_no: ''
     url: https://kjs.mof.gov.cn/zhengcefabu/201111/t20111107_605525.htm
     publish_date: '2011-11-07'
@@ -1387,7 +1387,7 @@ rules:
     excerpt: 系统科目表 4103 本年利润（backend/finance_integration.py CHART_OF_ACCOUNTS）
     is_primary: true
   - source_type: regulation
-    title: docs/小企业会计准则.md §2.1 系统科目映射
+    title: docs/业务/小企业会计准则.md §2.1 系统科目映射
     document_no: ''
     url: https://kjs.mof.gov.cn/zhengcefabu/201111/t20111107_605525.htm
     publish_date: '2011-11-07'
@@ -1421,7 +1421,7 @@ rules:
     excerpt: 系统科目表 4104 利润分配（backend/finance_integration.py CHART_OF_ACCOUNTS）
     is_primary: true
   - source_type: regulation
-    title: docs/小企业会计准则.md §2.1 系统科目映射
+    title: docs/业务/小企业会计准则.md §2.1 系统科目映射
     document_no: ''
     url: https://kjs.mof.gov.cn/zhengcefabu/201111/t20111107_605525.htm
     publish_date: '2011-11-07'
@@ -1456,7 +1456,7 @@ rules:
     excerpt: 系统科目表 6001 主营业务收入（backend/finance_integration.py CHART_OF_ACCOUNTS）
     is_primary: true
   - source_type: regulation
-    title: docs/小企业会计准则.md §2.1 系统科目映射
+    title: docs/业务/小企业会计准则.md §2.1 系统科目映射
     document_no: ''
     url: https://kjs.mof.gov.cn/zhengcefabu/201111/t20111107_605525.htm
     publish_date: '2011-11-07'
@@ -1490,7 +1490,7 @@ rules:
     excerpt: 系统科目表 6051 其他业务收入（backend/finance_integration.py CHART_OF_ACCOUNTS）
     is_primary: true
   - source_type: regulation
-    title: docs/小企业会计准则.md §2.1 系统科目映射
+    title: docs/业务/小企业会计准则.md §2.1 系统科目映射
     document_no: ''
     url: https://kjs.mof.gov.cn/zhengcefabu/201111/t20111107_605525.htm
     publish_date: '2011-11-07'
@@ -1524,7 +1524,7 @@ rules:
     excerpt: 系统科目表 6111 资产处置收益（backend/finance_integration.py CHART_OF_ACCOUNTS）
     is_primary: true
   - source_type: regulation
-    title: docs/小企业会计准则.md §2.1 系统科目映射
+    title: docs/业务/小企业会计准则.md §2.1 系统科目映射
     document_no: ''
     url: https://kjs.mof.gov.cn/zhengcefabu/201111/t20111107_605525.htm
     publish_date: '2011-11-07'
@@ -1558,7 +1558,7 @@ rules:
     excerpt: 系统科目表 6301 营业外收入-税收减免（backend/finance_integration.py CHART_OF_ACCOUNTS）
     is_primary: true
   - source_type: regulation
-    title: docs/小企业会计准则.md §2.1 系统科目映射
+    title: docs/业务/小企业会计准则.md §2.1 系统科目映射
     document_no: ''
     url: https://kjs.mof.gov.cn/zhengcefabu/201111/t20111107_605525.htm
     publish_date: '2011-11-07'
@@ -1592,7 +1592,7 @@ rules:
     excerpt: 系统科目表 6401 主营业务成本（backend/finance_integration.py CHART_OF_ACCOUNTS）
     is_primary: true
   - source_type: regulation
-    title: docs/小企业会计准则.md §2.1 系统科目映射
+    title: docs/业务/小企业会计准则.md §2.1 系统科目映射
     document_no: ''
     url: https://kjs.mof.gov.cn/zhengcefabu/201111/t20111107_605525.htm
     publish_date: '2011-11-07'
@@ -1626,7 +1626,7 @@ rules:
     excerpt: 系统科目表 6403 税金及附加（backend/finance_integration.py CHART_OF_ACCOUNTS）
     is_primary: true
   - source_type: regulation
-    title: docs/小企业会计准则.md §2.1 系统科目映射
+    title: docs/业务/小企业会计准则.md §2.1 系统科目映射
     document_no: ''
     url: https://kjs.mof.gov.cn/zhengcefabu/201111/t20111107_605525.htm
     publish_date: '2011-11-07'
@@ -1660,7 +1660,7 @@ rules:
     excerpt: 系统科目表 640301 税金及附加-消费税（backend/finance_integration.py CHART_OF_ACCOUNTS）
     is_primary: true
   - source_type: regulation
-    title: docs/小企业会计准则.md §2.1 系统科目映射
+    title: docs/业务/小企业会计准则.md §2.1 系统科目映射
     document_no: ''
     url: https://kjs.mof.gov.cn/zhengcefabu/201111/t20111107_605525.htm
     publish_date: '2011-11-07'
@@ -1694,7 +1694,7 @@ rules:
     excerpt: 系统科目表 640302 税金及附加-城市维护建设税（backend/finance_integration.py CHART_OF_ACCOUNTS）
     is_primary: true
   - source_type: regulation
-    title: docs/小企业会计准则.md §2.1 系统科目映射
+    title: docs/业务/小企业会计准则.md §2.1 系统科目映射
     document_no: ''
     url: https://kjs.mof.gov.cn/zhengcefabu/201111/t20111107_605525.htm
     publish_date: '2011-11-07'
@@ -1728,7 +1728,7 @@ rules:
     excerpt: 系统科目表 640303 税金及附加-教育费附加（backend/finance_integration.py CHART_OF_ACCOUNTS）
     is_primary: true
   - source_type: regulation
-    title: docs/小企业会计准则.md §2.1 系统科目映射
+    title: docs/业务/小企业会计准则.md §2.1 系统科目映射
     document_no: ''
     url: https://kjs.mof.gov.cn/zhengcefabu/201111/t20111107_605525.htm
     publish_date: '2011-11-07'
@@ -1762,7 +1762,7 @@ rules:
     excerpt: 系统科目表 640304 税金及附加-地方教育附加（backend/finance_integration.py CHART_OF_ACCOUNTS）
     is_primary: true
   - source_type: regulation
-    title: docs/小企业会计准则.md §2.1 系统科目映射
+    title: docs/业务/小企业会计准则.md §2.1 系统科目映射
     document_no: ''
     url: https://kjs.mof.gov.cn/zhengcefabu/201111/t20111107_605525.htm
     publish_date: '2011-11-07'
@@ -1796,7 +1796,7 @@ rules:
     excerpt: 系统科目表 640305 税金及附加-资源税（backend/finance_integration.py CHART_OF_ACCOUNTS）
     is_primary: true
   - source_type: regulation
-    title: docs/小企业会计准则.md §2.1 系统科目映射
+    title: docs/业务/小企业会计准则.md §2.1 系统科目映射
     document_no: ''
     url: https://kjs.mof.gov.cn/zhengcefabu/201111/t20111107_605525.htm
     publish_date: '2011-11-07'
@@ -1830,7 +1830,7 @@ rules:
     excerpt: 系统科目表 640306 税金及附加-土地增值税（backend/finance_integration.py CHART_OF_ACCOUNTS）
     is_primary: true
   - source_type: regulation
-    title: docs/小企业会计准则.md §2.1 系统科目映射
+    title: docs/业务/小企业会计准则.md §2.1 系统科目映射
     document_no: ''
     url: https://kjs.mof.gov.cn/zhengcefabu/201111/t20111107_605525.htm
     publish_date: '2011-11-07'
@@ -1864,7 +1864,7 @@ rules:
     excerpt: 系统科目表 640307 税金及附加-房产税（backend/finance_integration.py CHART_OF_ACCOUNTS）
     is_primary: true
   - source_type: regulation
-    title: docs/小企业会计准则.md §2.1 系统科目映射
+    title: docs/业务/小企业会计准则.md §2.1 系统科目映射
     document_no: ''
     url: https://kjs.mof.gov.cn/zhengcefabu/201111/t20111107_605525.htm
     publish_date: '2011-11-07'
@@ -1898,7 +1898,7 @@ rules:
     excerpt: 系统科目表 640308 税金及附加-城镇土地使用税（backend/finance_integration.py CHART_OF_ACCOUNTS）
     is_primary: true
   - source_type: regulation
-    title: docs/小企业会计准则.md §2.1 系统科目映射
+    title: docs/业务/小企业会计准则.md §2.1 系统科目映射
     document_no: ''
     url: https://kjs.mof.gov.cn/zhengcefabu/201111/t20111107_605525.htm
     publish_date: '2011-11-07'
@@ -1932,7 +1932,7 @@ rules:
     excerpt: 系统科目表 640309 税金及附加-车船税（backend/finance_integration.py CHART_OF_ACCOUNTS）
     is_primary: true
   - source_type: regulation
-    title: docs/小企业会计准则.md §2.1 系统科目映射
+    title: docs/业务/小企业会计准则.md §2.1 系统科目映射
     document_no: ''
     url: https://kjs.mof.gov.cn/zhengcefabu/201111/t20111107_605525.htm
     publish_date: '2011-11-07'
@@ -1966,7 +1966,7 @@ rules:
     excerpt: 系统科目表 640310 税金及附加-印花税（backend/finance_integration.py CHART_OF_ACCOUNTS）
     is_primary: true
   - source_type: regulation
-    title: docs/小企业会计准则.md §2.1 系统科目映射
+    title: docs/业务/小企业会计准则.md §2.1 系统科目映射
     document_no: ''
     url: https://kjs.mof.gov.cn/zhengcefabu/201111/t20111107_605525.htm
     publish_date: '2011-11-07'
@@ -2000,7 +2000,7 @@ rules:
     excerpt: 系统科目表 640311 税金及附加-环境保护税（backend/finance_integration.py CHART_OF_ACCOUNTS）
     is_primary: true
   - source_type: regulation
-    title: docs/小企业会计准则.md §2.1 系统科目映射
+    title: docs/业务/小企业会计准则.md §2.1 系统科目映射
     document_no: ''
     url: https://kjs.mof.gov.cn/zhengcefabu/201111/t20111107_605525.htm
     publish_date: '2011-11-07'
@@ -2034,7 +2034,7 @@ rules:
     excerpt: 系统科目表 6601 管理费用（backend/finance_integration.py CHART_OF_ACCOUNTS）
     is_primary: true
   - source_type: regulation
-    title: docs/小企业会计准则.md §2.1 系统科目映射
+    title: docs/业务/小企业会计准则.md §2.1 系统科目映射
     document_no: ''
     url: https://kjs.mof.gov.cn/zhengcefabu/201111/t20111107_605525.htm
     publish_date: '2011-11-07'
@@ -2068,7 +2068,7 @@ rules:
     excerpt: 系统科目表 6602 销售费用（backend/finance_integration.py CHART_OF_ACCOUNTS）
     is_primary: true
   - source_type: regulation
-    title: docs/小企业会计准则.md §2.1 系统科目映射
+    title: docs/业务/小企业会计准则.md §2.1 系统科目映射
     document_no: ''
     url: https://kjs.mof.gov.cn/zhengcefabu/201111/t20111107_605525.htm
     publish_date: '2011-11-07'
@@ -2102,7 +2102,7 @@ rules:
     excerpt: 系统科目表 6603 财务费用（backend/finance_integration.py CHART_OF_ACCOUNTS）
     is_primary: true
   - source_type: regulation
-    title: docs/小企业会计准则.md §2.1 系统科目映射
+    title: docs/业务/小企业会计准则.md §2.1 系统科目映射
     document_no: ''
     url: https://kjs.mof.gov.cn/zhengcefabu/201111/t20111107_605525.htm
     publish_date: '2011-11-07'
@@ -2136,7 +2136,7 @@ rules:
     excerpt: 系统科目表 6701 营业外支出（backend/finance_integration.py CHART_OF_ACCOUNTS）
     is_primary: true
   - source_type: regulation
-    title: docs/小企业会计准则.md §2.1 系统科目映射
+    title: docs/业务/小企业会计准则.md §2.1 系统科目映射
     document_no: ''
     url: https://kjs.mof.gov.cn/zhengcefabu/201111/t20111107_605525.htm
     publish_date: '2011-11-07'
@@ -2170,7 +2170,7 @@ rules:
     excerpt: 系统科目表 6711 资产处置损失（backend/finance_integration.py CHART_OF_ACCOUNTS）
     is_primary: true
   - source_type: regulation
-    title: docs/小企业会计准则.md §2.1 系统科目映射
+    title: docs/业务/小企业会计准则.md §2.1 系统科目映射
     document_no: ''
     url: https://kjs.mof.gov.cn/zhengcefabu/201111/t20111107_605525.htm
     publish_date: '2011-11-07'
@@ -2204,7 +2204,7 @@ rules:
     excerpt: 系统科目表 6801 所得税费用（backend/finance_integration.py CHART_OF_ACCOUNTS）
     is_primary: true
   - source_type: regulation
-    title: docs/小企业会计准则.md §2.1 系统科目映射
+    title: docs/业务/小企业会计准则.md §2.1 系统科目映射
     document_no: ''
     url: https://kjs.mof.gov.cn/zhengcefabu/201111/t20111107_605525.htm
     publish_date: '2011-11-07'
@@ -2252,7 +2252,7 @@ rules:
     excerpt: 小规模免税转入营业外收入；专票按1%/3%计提222103。
     is_primary: false
   - source_type: project_doc
-    title: docs/会计实务.md §3.1 增值税（免税与专票账务处理）
+    title: docs/业务/会计实务.md §3.1 增值税（免税与专票账务处理）
     document_no: ''
     url: ''
     publish_date: ''
@@ -2303,7 +2303,7 @@ rules:
     excerpt: 小规模免税转入营业外收入；专票按1%/3%计提222103。
     is_primary: false
   - source_type: project_doc
-    title: docs/会计实务.md §3.1 增值税（免税与专票账务处理）
+    title: docs/业务/会计实务.md §3.1 增值税（免税与专票账务处理）
     document_no: ''
     url: ''
     publish_date: ''

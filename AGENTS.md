@@ -2,7 +2,7 @@
 
 > 本文件是项目地图：只放稳定规则和入口，不放流水账、报告细节或会变的状态。
 > 细节在 `docs/` 和 Mnemon。
-> 地图版本：v1.10
+> 地图版本：v1.11
 
 ## 0. 身份与偏好
 
@@ -30,7 +30,7 @@
 - **一任务一 worktree**：写代码的会话先开独立 worktree（同级目录 `inventory-system-<任务>`）和独立分支；主目录只做 master 集成与验收，不在主目录写代码。
 - **同一工作区同一时间只有一个写者**：其他会话只读；不替别人执行 `git add/commit/stash/reset/checkout`，也不还原别人的改动。
 - **跨会话不共享暂存区**：提交前看目标文件完整 diff，提交后用 `git show --stat` 核对文件数；审查/对比基点用具体 SHA，不用 `HEAD`。
-- **破坏性操作先授权**：`git clean`、`reset --hard`、`push --force` 等先问 bigboss；dry-run 与预览细则见 `docs/开发规范.md` AP-18。
+- **破坏性操作先授权**：`git clean`、`reset --hard`、`push --force` 等先问 bigboss；dry-run 与预览细则见 `docs/规范/开发规范.md` AP-18。
 - **运行实例隔离**：worktree 里启动服务时用 `INVENTORY_WORKSPACE` 指到独立数据目录，避免抢 `backend/inventory.db` 和 8000 端口。
 - **前端产物**：`frontend/dist` 提交进仓库，谁改前端谁负责重新构建并提交 dist。
 - **残留清理**：`git worktree list` 里状态为 prunable 的目录，确认无未提交改动后移除。
@@ -39,14 +39,14 @@
 
 - **日常三条**：开工前跑记忆简报（`python "C:/Users/Administrator/.mnemon/governance/memory_brief.py" --task "<任务>" --focus "<3–5 个技术关键词>"`）；写入统一走 `event_memory_writer.py` 队列，不直写记忆库；收口时给真正用上的经验 +1，并在报告里点名（没加分也要明说）。
 - **长期内容只进三类位置**：稳定规则进本文件或 ADR；项目事实、决策、坑进事件节点（里程碑/证据）；跨项目教训进经验库。过程记录和一次性状态不写。
-- **钩子、草稿、阈值、打分与事件收口细节**见 `docs/记忆系统运维.md`；脚本行为与该文档冲突时以脚本为准，并回改文档。
+- **钩子、草稿、阈值、打分与事件收口细节**见 `docs/规范/记忆系统运维.md`；脚本行为与该文档冲突时以脚本为准，并回改文档。
 
 ## 3. 工作入口
 
 - 任务和规格使用现有 GitHub 仓库，按 `docs/agents/issue-tracker.md`；标签按 `triage-labels.md`；领域文档按 `domain.md`。
-- 错误码、错误消息、错误处理：先读 `docs/错误信息规范.md`（BusinessError 模板、ActionType、Error-AP1~AP7 是唯一标准）。
+- 错误码、错误消息、错误处理：先读 `docs/规范/错误信息规范.md`（BusinessError 模板、ActionType、Error-AP1~AP7 是唯一标准）。
 - 当前目标与未决问题：看 Mnemon 项目汇总（简报首屏）；本文件不记录会变的状态。
-- 记忆入口：见 `docs/记忆系统运维.md`（简报、单条原文、事件树、经验、召回、打分命令速查）。
+- 记忆入口：见 `docs/规范/记忆系统运维.md`（简报、单条原文、事件树、经验、召回、打分命令速查）。
 - 开发流程：ask-matt（访谈确认 → 规格 → tickets → TDD → code review → retro）；技能见 `C:/Users/Administrator/.agents/skills/ask-matt/SKILL.md`。
 - 外部任务发布：本项目 GitHub 仓库为私有；Issue 和任务卡可直接写真实业务金额与姓名，不需按公开仓库脱敏；税号、银行账号等与任务无关的标识仍不主动写入。
 
@@ -59,7 +59,7 @@
 
 ## 4. 文档地图
 
-- **阅读顺序**：`CONTEXT.md`（项目上下文与业务规则）→ `docs/开发规范.md`（编码与流程）→ `docs/测试规范.md`（自检 L1–L5、Golden 验算）→ `docs/错误信息规范.md`（改错误处理时）→ `docs/设计/开发续接摘要.md`（续接开发时先读它，再核对实时 Git 状态和任务记录）。
+- **阅读顺序**：`CONTEXT.md`（项目上下文与业务规则）→ `docs/规范/开发规范.md`（编码与流程）→ `docs/规范/测试规范.md`（自检 L1–L5、Golden 验算）→ `docs/规范/错误信息规范.md`（改错误处理时）→ `docs/设计/开发续接摘要.md`（续接开发时先读它，再核对实时 Git 状态和任务记录）。
 - 与本次明确要求冲突的旧流程应指出，并按 bigboss 要求处理。
 - **文档边界**：每类内容只有一个权威文档，对应关系见 `docs/INDEX.md`「文档边界」表；写新内容先查表找权威，别处只放一句话 + 指针，找不到权威的新主题先登记归属再动笔。
 - 全部文档见 `docs/INDEX.md`（含代码百科、架构、术语表、历史文档、任务/标签/领域配置、决策记录 `docs/adr/`）；本地规格不进仓库，在 `.scratch/`。

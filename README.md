@@ -7,7 +7,7 @@ doc-type: reference
 > 面向中小企业的全栈业务管理平台 —— 库存 · 采购销售 · 财务税务报表 · 个人流水，一站式记账。
 >
 > **职责范围**：安装、启动、打包等运行命令，AI Agent 操作铁律与文档导航的唯一权威（面向使用者）。
-> **边界**：架构与业务规则看 [CONTEXT.md](./CONTEXT.md)；代码结构看 [docs/CODE_WIKI.md](./docs/CODE_WIKI.md)；生产部署与回滚看 [docs/生产环境部署指南.md](./docs/生产环境部署指南.md)；全部文档清单看 [docs/INDEX.md](./docs/INDEX.md)。命令变了先改本文，别处只放指针。
+> **边界**：架构与业务规则看 [CONTEXT.md](./CONTEXT.md)；代码结构看 [docs/架构/CODE_WIKI.md](docs/架构/CODE_WIKI.md)；生产部署与回滚看 [docs/操作/生产环境部署指南.md](docs/操作/生产环境部署指南.md)；全部文档清单看 [docs/INDEX.md](./docs/INDEX.md)。命令变了先改本文，别处只放指针。
 
 ![Vue](https://img.shields.io/badge/Vue-3.4-42b883) ![FastAPI](https://img.shields.io/badge/FastAPI-0.110+-009688) ![SQLite](https://img.shields.io/badge/SQLite-sqlalchemy2-003b57) ![Python](https://img.shields.io/badge/Python-3.10+-blue) ![Platform](https://img.shields.io/badge/Platform-Windows-lightgrey)
 
@@ -134,12 +134,12 @@ curl -X POST http://localhost:8000/api/invoices/quick \
 
 | 文档 | 内容 | 适用场景 |
 |------|------|----------|
-| 📇 **[docs/操作模板/README.md](./docs/操作模板/README.md)** | API 操作模板 + 记账场景 + 字段速查 | **AI 按模板记账** |
-| 📇 **[docs/开发规范.md](./docs/开发规范.md)** | 开发流程 + 编码规范 + 反模式红线 | **改代码前必读** |
+| 📇 **[docs/操作/模板/README.md](docs/操作/模板/README.md)** | API 操作模板 + 记账场景 + 字段速查 | **AI 按模板记账** |
+| 📇 **[docs/规范/开发规范.md](docs/规范/开发规范.md)** | 开发流程 + 编码规范 + 反模式红线 | **改代码前必读** |
 | 🧭 **[AGENTS.md](./AGENTS.md)** | 项目地图、稳定规则、工作入口 | Agent 接手本仓库时先读 |
 | 🗂️ **[CONTEXT.md](./CONTEXT.md)** | 项目上下文 + 业务规则（BR） | 改业务逻辑前查已确认决策 |
 
-**操作铁律**（详见 [`docs/操作模板/README.md`](./docs/操作模板/README.md)）：
+**操作铁律**（详见 [`docs/操作/模板/README.md`](docs/操作/模板/README.md)）：
 
 1. 必须调用 API 获取真实数据，禁止假设/编造
 2. 所有记账走本系统 API，禁止用文本/表格替代
@@ -194,9 +194,9 @@ pytest
 | [AGENTS.md](./AGENTS.md) | Agent 项目地图、稳定规则、工作入口 |
 | [CONTEXT.md](./CONTEXT.md) | 项目上下文、技术栈、架构分层、业务规则 |
 | [docs/INDEX.md](./docs/INDEX.md) | 完整文档索引 |
-| [docs/CODE_WIKI.md](./docs/CODE_WIKI.md) | 代码百科：架构、模块、关键类与函数、依赖 |
-| [docs/操作模板/README.md](./docs/操作模板/README.md) | 记账 API 操作模板 |
-| [docs/开发规范.md](./docs/开发规范.md) | 开发规范与反模式红线 |
+| [docs/架构/CODE_WIKI.md](docs/架构/CODE_WIKI.md) | 代码百科：架构、模块、关键类与函数、依赖 |
+| [docs/操作/模板/README.md](docs/操作/模板/README.md) | 记账 API 操作模板 |
+| [docs/规范/开发规范.md](docs/规范/开发规范.md) | 开发规范与反模式红线 |
 
 ## 贡献与许可
 

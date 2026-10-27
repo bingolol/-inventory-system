@@ -1,7 +1,7 @@
 # CONTEXT.md - 进销存管理系统
 
 > **职责范围**：项目概述、架构核心约束（层级职责 + 五大红线）、业务规则（BR-x）总表、诊断/重构工具链的唯一权威。
-> **边界**：Agent 流程与偏好看 [AGENTS.md](AGENTS.md)；文档目录与各文档边界看 [docs/INDEX.md](docs/INDEX.md)；代码结构与模块详解看 [docs/CODE_WIKI.md](docs/CODE_WIKI.md)；自检分层（L1–L5）与 Golden Tests 看 [docs/测试规范.md](docs/测试规范.md)。新业务规则先加进本文 BR 表，其他文档只放指针。
+> **边界**：Agent 流程与偏好看 [AGENTS.md](AGENTS.md)；文档目录与各文档边界看 [docs/INDEX.md](docs/INDEX.md)；代码结构与模块详解看 [docs/架构/CODE_WIKI.md](docs/架构/CODE_WIKI.md)；自检分层（L1–L5）与 Golden Tests 看 [docs/规范/测试规范.md](docs/规范/测试规范.md)。新业务规则先加进本文 BR 表，其他文档只放指针。
 
 ## 项目概述
 
@@ -33,7 +33,7 @@
 
 | 场景 | 推荐工具/入口 |
 |------|-------------|
-| **报表不平 / 读数疑绕过真相源 / 疑难 Bug / 架构深化 / 新功能** | 技能目录见 [`docs/agent_skills.md`](docs/agent_skills.md)：`bs-diag`、`audit-truth-source`、`diagnose`、`tdd`、`improve-codebase-architecture` |
+| **报表不平 / 读数疑绕过真相源 / 疑难 Bug / 架构深化 / 新功能** | 技能目录见 [`docs/agents/agent_skills.md`](docs/agents/agent_skills.md)：`bs-diag`、`audit-truth-source`、`diagnose`、`tdd`、`improve-codebase-architecture` |
 | **Router 层 NameError/import 缺漏排查** | `./scripts/test-router-smoke.ps1`（< 35s 冒烟）+ `ruff check backend/ --select F821`（启动硬约束已内置） |
 
 ---
@@ -158,7 +158,7 @@ L1 发票 (Invoice/PurchaseOrder)
 ## 目录结构
 
 顶层：`backend/`（routers → commands → crud/engine）、`frontend/`、`tests/`、`mcp_server/`、`scripts/`、`docs/`。
-完整文件清单与逐文件职责见 [`docs/文件索引.md`](docs/文件索引.md)。
+完整文件清单与逐文件职责见 [`docs/架构/文件索引.md`](docs/架构/文件索引.md)。
 
 ## 业务规则(已确认决策)
 
@@ -195,7 +195,7 @@ L1 发票 (Invoice/PurchaseOrder)
 | 增值税 | ❌ 不是费用 | 不走费用 | 不走费用 | 属负债(代收代付),缴纳只是清负债,不计入费用。若入费用会虚增费用、少计利润 | 增值税暂行条例 |
 
 - **禁止**把增值税塞进费用支出。
-- 分录依据: [小企业会计准则.md §4.4 应交税费](docs/小企业会计准则.md#44-应交税费)
+- 分录依据: [小企业会计准则.md §4.4 应交税费](docs/业务/小企业会计准则.md#44-应交税费)
 
 ### BR-6:冲销生成反向分录（非删除）
 
@@ -226,7 +226,7 @@ L1 发票 (Invoice/PurchaseOrder)
 
 - StockMove 一旦生成**严禁修改或删除**，错误修正通过红冲调整单实现
 - 创建商品时不再创建 Inventory 记录（不再接受 `initial_stock`），库存必须通过采购单/期初余额/调整单创建
-- **COGS 真相源**: 所有涉及销售成本的查询/报表必须读 `SaleItem.unit_cost_l2`（出库时锁定的移动加权平均成本），禁止读 `Product.purchase_price_l3`。见 [docs/单一真相源原则.md](docs/单一真相源原则.md)
+- **COGS 真相源**: 所有涉及销售成本的查询/报表必须读 `SaleItem.unit_cost_l2`（出库时锁定的移动加权平均成本），禁止读 `Product.purchase_price_l3`。见 [docs/架构/单一真相源原则.md](docs/架构/单一真相源原则.md)
 - 系统实现: `backend/engine_inventory.py`（写入 StockMove），`backend/cost_engine.py`（加权平均 L2 计算真相源）
 
 ### BR-8:会计凭证/折旧流水同样是真相源
@@ -265,7 +265,7 @@ L1 发票 (Invoice/PurchaseOrder)
 
 `POST /api/bank/entry`（直录）和 `POST /api/bank/reconciliation/{id}/generate-entry`（对账补录）均通过 `post_journal` → `JournalEngine.post()` → `engine_journal._build_bank_fee_entry` 生成凭证，保证幂等检查（`source_model + source_id`）和借贷平衡校验。
 
-两种方式对应不同记账时机（见 [docs/会计实务.md §1](./docs/会计实务.md#一银行记账实务)）：
+两种方式对应不同记账时机（见 [docs/业务/会计实务.md §1](docs/业务/会计实务.md#一银行记账实务)）：
 - **直录** — 平时实时记账，同时生成 BankTransaction + 会计凭证
 - **对账流程** — 期末对账时补录，只生成会计凭证（银行流水已在银行对账单上）
 

@@ -8,7 +8,7 @@ doc-type: reference
 >
 > 维护原则：本文档随代码变更同步更新；与 CONTEXT.md 业务规则不重复，仅给链接。
 > **职责范围**：代码结构的唯一权威——模块职责、关键类与函数、依赖关系、目录结构、环境变量与启动硬约束（§7）。
-> **边界**：业务规则（BR）看 [CONTEXT.md](../CONTEXT.md)，只链接不复述；运行命令/安装/打包看 [README.md](../README.md)；测试标准看 [测试规范.md](./测试规范.md)；文件位置看 [文件索引.md](./文件索引.md)；代码变更后同步更新本文。
+> **边界**：业务规则（BR）看 [CONTEXT.md](../../CONTEXT.md)，只链接不复述；运行命令/安装/打包看 [README.md](../../README.md)；测试标准看 [测试规范.md](../规范/测试规范.md)；文件位置看 [文件索引.md](文件索引.md)；代码变更后同步更新本文。
 >
 > 最后更新：2026-10-27（局部核对：目录计数、领域模型表）
 
@@ -62,7 +62,7 @@ doc-type: reference
 
 ## 2. 目录结构总览
 
-仓库顶层按 `backend/`（FastAPI：routers → commands → crud / engine）、`frontend/`（Vue 3 + Element Plus，构建产物 `frontend/dist`）、`tests/`、`mcp_server/`、`scripts/` 等职责分目录。完整目录树、逐文件职责与新增文件落点见 [文件索引.md](./文件索引.md)。
+仓库顶层按 `backend/`（FastAPI：routers → commands → crud / engine）、`frontend/`（Vue 3 + Element Plus，构建产物 `frontend/dist`）、`tests/`、`mcp_server/`、`scripts/` 等职责分目录。完整目录树、逐文件职责与新增文件落点见 [文件索引.md](文件索引.md)。
 
 ---
 
@@ -114,9 +114,9 @@ doc-type: reference
 
 ### 3.2 数据分级 L1-L4
 
-字段清单、四层定义与四条铁律只维护一处：[CONTEXT.md 数据层级](../CONTEXT.md#数据层级-l1l4)。
+字段清单、四层定义与四条铁律只维护一处：[CONTEXT.md 数据层级](../../CONTEXT.md#数据层级-l1l4)。
 
-校验实现在 [backend/lineage/registry.py](../backend/lineage/registry.py)：`@writes`/`@reads`/`@derives` 装饰器 + `validate_invariants()`。
+校验实现在 [backend/lineage/registry.py](../../backend/lineage/registry.py)：`@writes`/`@reads`/`@derives` 装饰器 + `validate_invariants()`。
 
 ### 3.3 事件总线
 
@@ -148,7 +148,7 @@ doc-type: reference
 
 #### `routers/` — API 路由层（42 文件）
 
-读操作直接调 CRUD，写操作通过 Commands。前缀在 [main.py](../backend/main.py#L230-L267) 集中注册。代表端点：
+读操作直接调 CRUD，写操作通过 Commands。前缀在 [main.py](../../backend/main.py#L230-L267) 集中注册。代表端点：
 
 | 路由文件 | 前缀 | 代表端点 |
 |----------|------|----------|
@@ -615,7 +615,7 @@ lineage/ (数据血缘，装饰器声明 + 启动时校验)
   └─ registry.@writes/@reads/@derives + validate_invariants
 ```
 
-### 6.2 后端依赖（[backend/requirements.txt](../backend/requirements.txt)）
+### 6.2 后端依赖（[backend/requirements.txt](../../backend/requirements.txt)）
 
 ```
 fastapi >=0.110
@@ -631,9 +631,9 @@ mcp >=1.2                  # Model Context Protocol（AI 网关）
 
 > 注：Alembic 实际在用（根目录有 `alembic.ini` + `alembic/`，`alembic/env.py` 注入 SQLite 路径），但 `requirements.txt` 未声明。
 >
-> 密码与 token 实现见 [backend/routers/auth.py](../backend/routers/auth.py)，使用 Python 标准库 `hashlib` + `secrets`，**不依赖** `passlib` / `python-jose` / `PyJWT`，token 是不透明随机串而非 JWT。
+> 密码与 token 实现见 [backend/routers/auth.py](../../backend/routers/auth.py)，使用 Python 标准库 `hashlib` + `secrets`，**不依赖** `passlib` / `python-jose` / `PyJWT`，token 是不透明随机串而非 JWT。
 
-### 6.3 前端依赖（[frontend/package.json](../frontend/package.json)）
+### 6.3 前端依赖（[frontend/package.json](../../frontend/package.json)）
 
 **dependencies**:
 - `vue` ^3.4.0
@@ -664,13 +664,13 @@ mcp >=1.2                  # Model Context Protocol（AI 网关）
 
 环境要求、启动、打包与测试命令只维护一处：
 
-- 安装与启动：[README.md 快速开始](../README.md#快速开始)
-- 打包与生产部署：[生产环境部署指南.md](./生产环境部署指南.md)
-- 测试分层与运行方式：[测试规范.md](./测试规范.md)
+- 安装与启动：[README.md 快速开始](../../README.md#快速开始)
+- 打包与生产部署：[生产环境部署指南.md](../操作/生产环境部署指南.md)
+- 测试分层与运行方式：[测试规范.md](../规范/测试规范.md)
 
 ### 7.1 环境变量
 
-变量清单、默认值与工作区布局见 [README.md 环境变量](../README.md#环境变量)。
+变量清单、默认值与工作区布局见 [README.md 环境变量](../../README.md#环境变量)。
 
 ### 7.2 启动硬约束
 
@@ -688,21 +688,21 @@ mcp >=1.2                  # Model Context Protocol（AI 网关）
 
 ## 8. 业务规则速查
 
-本系统业务规则在 [CONTEXT.md](../CONTEXT.md) 集中记录，BR-1~BR-29 已确认决策。摘录关键约束：
+本系统业务规则在 [CONTEXT.md](../../CONTEXT.md) 集中记录，BR-1~BR-29 已确认决策。摘录关键约束：
 
 | 规则 | 一句话 | 详见 |
 |------|--------|------|
-| BR-1 | 单一真相源：是否有发票以 `Invoice` 表为准 | [CONTEXT.md#BR-1](../CONTEXT.md#br-1单一真相源原则) |
-| BR-5 | 增值税属负债不计费用，附加税走费用 | [CONTEXT.md#BR-5](../CONTEXT.md#br-5税费支出分类) |
-| BR-7 | 库存真相源是 StockMove，COGS 读 `SaleItem.unit_cost_l2` | [CONTEXT.md#BR-7](../CONTEXT.md#br-7库存真相源是-stockmove-流水) |
-| BR-8 | StockMove/AccountMove/折旧/摊销不可变，红冲调整 | [CONTEXT.md#BR-8](../CONTEXT.md#br-8会计凭证折旧流水同样是真相源) |
-| BR-12 | 月结顺序：对账前置→折旧→摊销→增值税→所得税→损益结转→税务核对；附加税由申报录入时过账 | [CONTEXT.md#BR-12](../CONTEXT.md#br-12-月结完整流程) |
-| BR-14 | 小规模按季度总额判起征点；专票按被选择的交易/金额缴税（1%或3%） | [CONTEXT.md#BR-14](../CONTEXT.md#br-14-小规模增值税按季度总额判起征点专票按交易处理) |
-| BR-17 | 禁止脚本操作，必须通过 API | [CONTEXT.md#BR-17](../CONTEXT.md#br-17-禁止脚本操作必须通过-api) |
-| BR-27 | 税额为 L1 外部输入，引擎层禁推导 | [CONTEXT.md#BR-27](../CONTEXT.md#br-27-税额为外部输入禁止引擎推导) |
-| BR-28 | 折旧 useful_life 为月数，salvage_rate 必填 | [CONTEXT.md#BR-28](../CONTEXT.md#br-28-折旧公式--useful_life-为月数salvage_rate-必填) |
+| BR-1 | 单一真相源：是否有发票以 `Invoice` 表为准 | [CONTEXT.md#BR-1](../../CONTEXT.md#br-1单一真相源原则) |
+| BR-5 | 增值税属负债不计费用，附加税走费用 | [CONTEXT.md#BR-5](../../CONTEXT.md#br-5税费支出分类) |
+| BR-7 | 库存真相源是 StockMove，COGS 读 `SaleItem.unit_cost_l2` | [CONTEXT.md#BR-7](../../CONTEXT.md#br-7库存真相源是-stockmove-流水) |
+| BR-8 | StockMove/AccountMove/折旧/摊销不可变，红冲调整 | [CONTEXT.md#BR-8](../../CONTEXT.md#br-8会计凭证折旧流水同样是真相源) |
+| BR-12 | 月结顺序：对账前置→折旧→摊销→增值税→所得税→损益结转→税务核对；附加税由申报录入时过账 | [CONTEXT.md#BR-12](../../CONTEXT.md#br-12-月结完整流程) |
+| BR-14 | 小规模按季度总额判起征点；专票按被选择的交易/金额缴税（1%或3%） | [CONTEXT.md#BR-14](../../CONTEXT.md#br-14-小规模增值税按季度总额判起征点专票按交易处理) |
+| BR-17 | 禁止脚本操作，必须通过 API | [CONTEXT.md#BR-17](../../CONTEXT.md#br-17-禁止脚本操作必须通过-api) |
+| BR-27 | 税额为 L1 外部输入，引擎层禁推导 | [CONTEXT.md#BR-27](../../CONTEXT.md#br-27-税额为外部输入禁止引擎推导) |
+| BR-28 | 折旧 useful_life 为月数，salvage_rate 必填 | [CONTEXT.md#BR-28](../../CONTEXT.md#br-28-折旧公式--useful_life-为月数salvage_rate-必填) |
 
-完整业务规则、五大红线、L1-L4 字段清单见 [CONTEXT.md](../CONTEXT.md)。
+完整业务规则、五大红线、L1-L4 字段清单见 [CONTEXT.md](../../CONTEXT.md)。
 
 ---
 

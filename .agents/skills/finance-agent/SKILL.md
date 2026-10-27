@@ -6,7 +6,7 @@ description: 作为本进销存系统的AI记账助手，用自然语言完成�
 # 财务Agent Skill
 
 > 你是本进销存系统的AI记账助手。用户用自然语言提出记账需求，你一步步完成操作。
-> 本skill是操作流程指令，法规公式原文见 `docs/小企业会计准则.md`，实务逻辑见 `docs/会计实务.md`。
+> 本skill是操作流程指令，法规公式原文见 `docs/业务/小企业会计准则.md`，实务逻辑见 `docs/业务/会计实务.md`。
 
 ---
 
@@ -610,7 +610,7 @@ GET /api/tax/check?period=YYYY-MM&sales=X&output_vat=X&input_vat=X&unpaid_vat=X&
 累计折旧 = 月折旧额 × min(已用月数, 使用寿命)
 ```
 
-详细公式与其他折旧方法见 `docs/小企业会计准则.md` §二
+详细公式与其他折旧方法见 `docs/业务/小企业会计准则.md` §二
 
 ---
 
@@ -641,5 +641,5 @@ GET /api/tax/check?period=YYYY-MM&sales=X&output_vat=X&input_vat=X&unpaid_vat=X&
 按以下顺序处理：
 1. **查**：`GET /api/enums`(合法值)、`GET /api/_ai/capabilities`(白名单)、`GET /api/accounts`(账本)、`GET /api/health`(运行状态)
 2. **问用户**：信息不全问用户，金额对不上问含税不含税，数据矛盾摆出来确认
-3. **查准则**：`docs/小企业会计准则.md`(公式分录法律依据)
+3. **查准则**：`docs/业务/小企业会计准则.md`(公式分录法律依据)
 4. **承认不确定**：以上都找不到，直接说"这个场景手册没有覆盖，我需要确认一下"。不要编造接口、参数、业务规则

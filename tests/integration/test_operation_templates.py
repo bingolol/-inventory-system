@@ -1,4 +1,4 @@
-"""集成测试：运行 docs/操作模板/verify_all_templates.py 验证全部 20 个业务模板
+"""集成测试：运行 docs/操作/模板/verify_all_templates.py 验证全部 20 个业务模板
 
 本测试通过 subprocess 调用现有的模板验证脚本，避免重复维护两份相同逻辑。
 前置条件：后端服务已启动在 http://127.0.0.1:8000（或 TEMPLATE_BASE_URL 指定地址）。

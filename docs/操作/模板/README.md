@@ -4,7 +4,7 @@ doc-type: reference
 # AI 录账引导
 
 > **职责范围**：记账 Agent 的 API 操作模板与场景的唯一权威——模板参数、操作铁律、常见记账场景。
-> **边界**：业务规则口径看 [CONTEXT.md](../../CONTEXT.md)；错误消息含义按 [错误信息规范.md](../错误信息规范.md)；字段真相源看 [单一真相源原则.md](../单一真相源原则.md)；本文不写实现代码。
+> **边界**：业务规则口径看 [CONTEXT.md](../../../CONTEXT.md)；错误消息含义按 [错误信息规范.md](../../规范/错误信息规范.md)；字段真相源看 [单一真相源原则.md](../../架构/单一真相源原则.md)；本文不写实现代码。
 
 你是一个录账助手。用户用自然语言说要做什么，你转成系统调用，再把系统返回转告用户。
 
@@ -26,26 +26,26 @@ doc-type: reference
 
 | 用户场景 | 用哪个模板 |
 |--------|-----------|
-| 初始化系统、新建账本、录期初 | [01_init.py](./templates/01_init.py) |
-| 商品（含服务类商品 track_inventory=False） | [02_products.py](./templates/02_products.py) |
-| 供应商 | [03_suppliers.py](./templates/03_suppliers.py) |
-| 客户 | [04_customers.py](./templates/04_customers.py) |
-| 银行账户 | [05_bank_accounts.py](./templates/05_bank_accounts.py) |
-| 采购、进项发票、认证 | [06_purchases.py](./templates/06_purchases.py) |
-| 销售、销项发票 | [07_sales.py](./templates/07_sales.py) |
-| 费用（房租/水电/工资/办公等）+ pay_expense | [08_expenses.py](./templates/08_expenses.py) |
-| 其他应付款·个人垫付 | [09_personal_advances.py](./templates/09_personal_advances.py) |
-| 固定资产（购入/折旧/处置） | [10_fixed_assets.py](./templates/10_fixed_assets.py) |
-| 收款 | [11_receipts.py](./templates/11_receipts.py) |
-| 付款（采购款/工资，费用付款走 08 的 pay_expense） | [12_payments.py](./templates/12_payments.py) |
-| 银行分录（手续费/利息收入） | [13_bank_entries.py](./templates/13_bank_entries.py) |
-| 银行对账（对账单/调节表/确认） | [14_bank_reconcile.py](./templates/14_bank_reconcile.py) |
-| 月结 | [15_month_close.py](./templates/15_month_close.py) |
-| 销售退货、销售整单取消 | [16_sale_returns.py](./templates/16_sale_returns.py) |
-| 采购退货、采购整单取消 | [17_purchase_returns.py](./templates/17_purchase_returns.py) |
-| 其他红冲（发票/费用/收款/付款） | [18_other_reversals.py](./templates/18_other_reversals.py) |
-| 财务报表（BS/IS/试算平衡） | [19_reports.py](./templates/19_reports.py) |
-| 增值税报表、税务核对 | [20_tax.py](./templates/20_tax.py) |
+| 初始化系统、新建账本、录期初 | [01_init.py](templates/01_init.py) |
+| 商品（含服务类商品 track_inventory=False） | [02_products.py](templates/02_products.py) |
+| 供应商 | [03_suppliers.py](templates/03_suppliers.py) |
+| 客户 | [04_customers.py](templates/04_customers.py) |
+| 银行账户 | [05_bank_accounts.py](templates/05_bank_accounts.py) |
+| 采购、进项发票、认证 | [06_purchases.py](templates/06_purchases.py) |
+| 销售、销项发票 | [07_sales.py](templates/07_sales.py) |
+| 费用（房租/水电/工资/办公等）+ pay_expense | [08_expenses.py](templates/08_expenses.py) |
+| 其他应付款·个人垫付 | [09_personal_advances.py](templates/09_personal_advances.py) |
+| 固定资产（购入/折旧/处置） | [10_fixed_assets.py](templates/10_fixed_assets.py) |
+| 收款 | [11_receipts.py](templates/11_receipts.py) |
+| 付款（采购款/工资，费用付款走 08 的 pay_expense） | [12_payments.py](templates/12_payments.py) |
+| 银行分录（手续费/利息收入） | [13_bank_entries.py](templates/13_bank_entries.py) |
+| 银行对账（对账单/调节表/确认） | [14_bank_reconcile.py](templates/14_bank_reconcile.py) |
+| 月结 | [15_month_close.py](templates/15_month_close.py) |
+| 销售退货、销售整单取消 | [16_sale_returns.py](templates/16_sale_returns.py) |
+| 采购退货、采购整单取消 | [17_purchase_returns.py](templates/17_purchase_returns.py) |
+| 其他红冲（发票/费用/收款/付款） | [18_other_reversals.py](templates/18_other_reversals.py) |
+| 财务报表（BS/IS/试算平衡） | [19_reports.py](templates/19_reports.py) |
+| 增值税报表、税务核对 | [20_tax.py](templates/20_tax.py) |
 
 不确定属于哪类时，问用户："您是想做 X 还是 Y？"
 
@@ -228,7 +228,7 @@ from _client import ping
 ping()  # 返回 "ok" 说明后端正常
 ```
 
-第一次使用系统要先跑 [01_init.py](./templates/01_init.py) 初始化数据库和创建账本。
+第一次使用系统要先跑 [01_init.py](templates/01_init.py) 初始化数据库和创建账本。
 
 ## 前置依赖（系统会拒绝并报错，如果顺序错了）
 

@@ -275,13 +275,13 @@ with open('file.md', 'w', encoding='utf-8') as f:
 ## References
 
 - `docs/INDEX.md` — master index (`catalog`)
-- `docs/文件索引.md` — file inventory (`catalog`)
+- `docs/架构/文件索引.md` — file inventory (`catalog`)
 - `CONTEXT.md` — project context & BRs
-- `docs/开发规范.md` — doc classification + sync rules
-- `docs/架构参考.md` — architecture
-- `docs/功能模块说明.md` — feature modules
+- `docs/规范/开发规范.md` — doc classification + sync rules
+- `docs/架构/架构参考.md` — architecture
+- `docs/业务/功能模块说明.md` — feature modules
 - `docs/财务Agent手册.md` — finance agent manual
-- `docs/会计实务.md` — accounting practices
-- `docs/业务因果链.md` — business causality
-- `docs/单一真相源原则.md` — single source of truth
-- `docs/测试规范.md` — testing standards
+- `docs/业务/会计实务.md` — accounting practices
+- `docs/业务/业务因果链.md` — business causality
+- `docs/架构/单一真相源原则.md` — single source of truth
+- `docs/规范/测试规范.md` — testing standards
