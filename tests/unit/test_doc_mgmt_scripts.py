@@ -137,6 +137,38 @@ def test_missing_file_is_reported(repo: Path) -> None:
     assert "MISSING FILE docs/gone.md" in proc.stdout, proc.stdout
 
 
+def test_walk_mode_covers_agents_skills(repo: Path) -> None:
+    """``--no-git`` 也必须扫到 .agents/skills，两种模式的范围不能有洞。
+
+    隐藏目录默认跳过，但技能自己的文档就在隐藏目录里；漏掉它等于技能
+    从不检查自己。
+    """
+    write(repo, ".agents/skills/demo/SKILL.md",
+          "# demo\n\n[gone](./missing.md)\n")
+    git(repo, "add", "-A")
+    git(repo, "commit", "-q", "-m", "skill")
+
+    for extra in ([], ["--no-git"]):
+        proc = run([str(CHECK_LINKS), *extra], repo)
+        assert proc.returncode == 1, (extra, proc.stdout)
+        assert ".agents/skills/demo/SKILL.md" in proc.stdout, (extra, proc.stdout)
+
+
+def test_scope_option_replaces_default_scope(repo: Path) -> None:
+    """``--scope`` 整体替换默认范围：只查 docs 时，别处的坏链接不该报。"""
+    write(repo, ".agents/skills/demo/SKILL.md",
+          "# demo\n\n[gone](./missing.md)\n")
+    git(repo, "add", "-A")
+    git(repo, "commit", "-q", "-m", "skill")
+
+    default = run([str(CHECK_LINKS)], repo)
+    assert default.returncode == 1, default.stdout
+
+    scoped = run([str(CHECK_LINKS), "--scope", "docs"], repo)
+    assert scoped.returncode == 0, scoped.stdout
+    assert "missing.md" not in scoped.stdout, scoped.stdout
+
+
 def test_reorg_recomputes_relative_depth(repo: Path) -> None:
     """源移动、目标移动、两者都移动三种情况下链接都必须重算正确。"""
     moves = moves_file(repo, {

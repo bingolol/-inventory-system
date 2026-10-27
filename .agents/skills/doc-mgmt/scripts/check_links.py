@@ -2,7 +2,7 @@
 """Check relative links and anchors in Markdown files.
 
 Usage:
-    python check_links.py [--root PATH] [--no-git] [--all]
+    python check_links.py [--root PATH] [--no-git] [--all] [--scope PREFIX ...]
 
 Scans root-level Markdown, everything under ``docs/``, and the skills under
 ``.agents/skills/`` (use ``--all`` for every tracked Markdown file). Files
@@ -29,6 +29,9 @@ SKIP_DIRS = {
     ".git", "node_modules", "dist", "build", ".venv", "venv",
     "__pycache__", ".pytest_cache", ".mypy_cache",
 }
+# 默认检查范围：根目录 md 之外，只扫这两个前缀。用 --scope 可整体替换，
+# 例如别的项目把文档放在 doc/ 而不是 docs/。
+DEFAULT_SCOPES = ("docs", ".agents/skills")
 FENCE_RE = re.compile(r"^\s*(```|~~~)")
 HEADING_RE = re.compile(r"^(#{1,6})\s+(.*)$")
 INLINE_CODE_RE = re.compile(r"`[^`\n]*`")
@@ -88,7 +91,9 @@ def anchors_of(path: str) -> set[str]:
     return set(anchors)
 
 
-def git_markdown_files(root: str, all_files: bool) -> list[str] | None:
+def git_markdown_files(
+    root: str, all_files: bool, scopes: tuple[str, ...]
+) -> list[str] | None:
     """Tracked Markdown via ``git ls-files``; ``None`` when git is unusable."""
     try:
         proc = subprocess.run(
@@ -101,32 +106,46 @@ def git_markdown_files(root: str, all_files: bool) -> list[str] | None:
     if proc.returncode != 0:
         return None
     files = [p for p in proc.stdout.decode("utf-8", "replace").split("\0") if p]
-    return [p for p in files if in_scope(p, all_files)]
+    return [p for p in files if in_scope(p, all_files, scopes)]
 
 
-def in_scope(rel: str, all_files: bool) -> bool:
-    """Default scope: root-level Markdown, docs/, and the skills that govern docs.
+def in_scope(rel: str, all_files: bool, scopes: tuple[str, ...]) -> bool:
+    """Whether a Markdown path belongs to the checked set.
 
-    ``.agents/skills/`` is included on purpose: the doc-mgmt skill documents
-    itself, and an unchecked skill is exactly where broken links survive.
+    Root-level files are always in scope; everything else must sit under one of
+    ``scopes``. ``.agents/skills/`` is a default scope on purpose: the doc-mgmt
+    skill documents itself, and an unchecked skill is exactly where broken
+    links survive. ``--all`` drops the restriction entirely.
     """
-    return (all_files or "/" not in rel or rel.startswith("docs/")
-            or rel.startswith(".agents/skills/"))
+    if all_files or "/" not in rel:
+        return True
+    for scope in scopes:
+        prefix = scope.strip("/")
+        if prefix in ("", "."):
+            return True
+        if rel.startswith(prefix + "/"):
+            return True
+    return False
 
 
-def walk_markdown_files(root: str, all_files: bool) -> list[str]:
+def walk_markdown_files(
+    root: str, all_files: bool, scopes: tuple[str, ...]
+) -> list[str]:
     """Collect Markdown by walking the tree (fallback without git)."""
+    # 范围里出现的隐藏目录必须能走进去，否则 .agents 这类目录会被整体跳过。
+    hidden_scopes = {s.split("/")[0] for s in scopes if s.startswith(".")}
     found: list[str] = []
     for base, dirs, names in os.walk(root):
         dirs[:] = sorted(
             d for d in dirs
-            if d not in SKIP_DIRS and not d.startswith(".")
+            if d not in SKIP_DIRS
+            and (not d.startswith(".") or d in hidden_scopes)
         )
         for name in names:
             if name.endswith(".md"):
                 rel = os.path.relpath(os.path.join(base, name), root)
                 found.append(rel.replace(os.sep, "/"))
-    return sorted(p for p in found if in_scope(p, all_files))
+    return sorted(p for p in found if in_scope(p, all_files, scopes))
 
 
 def check(root: str, files: list[str]) -> list[str]:
@@ -201,13 +220,19 @@ def main() -> int:
     parser.add_argument("--no-git", action="store_true",
                         help="walk the tree instead of using git ls-files")
     parser.add_argument("--all", action="store_true",
-                        help="check every tracked Markdown file, not just root + docs/")
+                        help="check every tracked Markdown file, ignoring scopes")
+    parser.add_argument("--scope", action="append", metavar="PREFIX",
+                        help="only check Markdown under PREFIX (repeatable); "
+                             "default: " + ", ".join(DEFAULT_SCOPES))
     args = parser.parse_args()
 
     root = os.path.abspath(args.root)
-    files = None if args.no_git else git_markdown_files(root, args.all)
+    scopes = tuple(args.scope) if args.scope else DEFAULT_SCOPES
+    # `--scope .`（或空串）意思就是全仓，等同于 --all，避免退化成只查根目录。
+    all_files = args.all or any(s.strip("/") in ("", ".") for s in scopes)
+    files = None if args.no_git else git_markdown_files(root, all_files, scopes)
     if files is None:
-        files = walk_markdown_files(root, args.all)
+        files = walk_markdown_files(root, all_files, scopes)
 
     errors = check(root, files)
     print(f"files: {len(files)}  errors: {len(errors)}")

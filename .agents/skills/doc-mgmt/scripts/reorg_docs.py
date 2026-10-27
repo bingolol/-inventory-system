@@ -22,6 +22,10 @@ Usage::
 ``--apply`` uses ``git mv``, rewrites Markdown links (recomputing relative
 depth), rewrites plain path strings in tracked text files, and removes empty
 source directories.
+
+Files under ``HISTORY_PREFIX`` keep their body verbatim — an old path quoted in
+an archived record is part of the record — so only their links are recomputed.
+Point that constant elsewhere if a project archives under a different folder.
 """
 from __future__ import annotations
 

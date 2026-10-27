@@ -112,10 +112,6 @@ path.write_text(text.replace(old, new), encoding='utf-8', newline='')
 - 动作：保留/更新/删除
 ```
 
-### 代码变更同步
-
-见 [SYNC.md](SYNC.md) 的报告格式。
-
 ## 九、文档腐烂速度
 
 | 类型 | 速度 | 原因 |
