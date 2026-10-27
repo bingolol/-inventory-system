@@ -1,120 +1,11 @@
 # CONTEXT.md - 进销存管理系统
 
-## Agent 语言规则
-
-**始终使用中文回复。** 所有分析、解释、建议、代码注释、报告均使用简体中文。
+> Agent 规则见 [AGENTS.md](AGENTS.md)。本文只记录项目概述、架构约束与业务规则（BR）；文档目录见 [docs/INDEX.md](docs/INDEX.md)。
+> 自检分层（L1–L5）与 Golden Tests 见 [docs/测试规范.md](docs/测试规范.md)。
 
 ## 项目概述
 
 面向中小企业的全栈业务管理平台，涵盖库存管理、采购/销售、项目归集、财务报表及个人账单等核心模块。
-
-## Agent 快速导航
-
-| 场景 | 手册 |
-|------|------|
-| **记账操作**（查/录/改业务数据） | [docs/INDEX.md → 记账 Agent 技能](docs/INDEX.md) |
-| **开发代码**（改/增/修功能） | [docs/开发规范.md](docs/开发规范.md) |
-
-> 以下为本体文档，记录架构、业务规则、目录结构等底层事实。
-
-## Agent 工作流
-
-### ⚠️ 编码前检查清单
-
-判断任务类型 → 加载对应 Skill → 执行。不可跳过。
-
-| 类型 | 关键词 | Skill |
-|------|--------|-------|
-| 新功能 | 添加/实现/创建/写一个/新增 | `skill(name="tdd")` |
-| 调试 | 报错/修复/bug/问题/失败/不工作 | `skill(name="diagnose")` |
-| 需求讨论 | 怎么做/方案/设计/思路/规划 | `skill(name="grill-me")` |
-| 代码理解 | 这是什么/解释/看看/了解 | `skill(name="zoom-out")` |
-| 重构 | 优化/重构/整理/改进 | `skill(name="improve-codebase-architecture")` |
-| 精简沟通 | 用户要求精简/连续对话超 10 轮 | `skill(name="caveman")` |
-| 创建 PRD/Issue | 创建 PRD/创建 Issue | `skill(name="to-prd")` / `skill(name="to-issues")` |
-
-加载失败**必须**停止并告知用户。
-
-### 8 条规则
-
-| # | 规则 | 说明 |
-|---|------|------|
-| 1 | **Read docs first** | 先读文档再写代码 |
-| 2 | **Docs before code** | 新模块/重构先创建设计文档 |
-| 3 | **Plan before execute** | 呈现计划，等批准后执行 |
-| 4 | **Self-review** | 完成后自检，同步文档 |
-| 5 | **Tests first** | 核心业务逻辑用 TDD |
-| 6 | **禁止破坏性操作** | `git clean`/`reset --hard`/`checkout -- .`/`push --force` 等不可逆操作必须获明确授权 |
-| 7 | **动码前先问** | 新建/编辑/删除文件前必须呈现计划并等批准 |
-| 8 | **Task Agent 禁越权** | 委托 task agent 时明确列出禁止做的事，否则会注入无关代码 |
-
-### 开发流程
-
-1. 确定问题 → 复述并等用户确认
-2. 列出方案（改动清单+原因）→ 等批准
-3. 实施 → 遇新问题立即汇报等批准
-4. 汇报+自检 → `git status` / 测试 / diff
-
-### 自检规范（L1–L5 分层断言）
-
-> 功能能用不代表正常，正常不代表数字正确，数字正确不代表计算过程正确，计算过程正确不代表聚合计算正确。
-
-每次 candidate 完成后强制执行 L1–L2（30 秒内）。L3–L5 按影响的子系统选择执行。
-
-| 层级 | 检查项 | 命令/方法 | 触发条件 |
-|------|--------|----------|---------|
-| **L1** 编译 | 182 路由无报错 | `python -c "from main import app"` | 强制 |
-| **L2** 响应 | 所有列表端点 200 | `python scripts/l2_smoke.py`（17 个 GET，shell 无关） | 强制 |
-| **L3** 数值 | 关键字段期望值断言 | `pytest tests/unit/ tests/invariants/` | 改 model/schema/计算逻辑 |
-| **L4** 分录 | 单笔业务金额闭合（借方=贷方，库存=成本） | `pytest tests/unit/ tests/integration/` | 改 engine_journal/command/crud |
-| **L5** 聚合 | 借贷全局平衡 + 会计方程式 + BS/IS 对账 | `pytest tests/invariants/ tests/integration/` | 改 engine_finance/engine_inventory/reports |
-
-### L3–L5 变更-断言映射表
-
-不泛泛跑全量，按"改了哪个子系统"选对应的断言。
-
-| 改动层 | 文件/模块 | L3 断言 | L4 断言 | L5 断言 |
-|--------|----------|---------|---------|---------|
-| **Schema** | `schemas/*.py` | roundtrip: JSON→model→JSON 值不变；非法输入被拦截 | — | — |
-| **Model** | `models*.py` | 新增字段可读写、默认值正确 | — | — |
-| **Router** | `routers/*.py` | Pagination 分页返回正确条数；DateRange end_of_day 生效；get_or_404 抛错而非静默 | — | — |
-| **CRUD** | `crud/*.py` | get_xxx 不返回 None；list_xxx 排序/分页正确 | — | — |
-| **Command** | `commands/*.py` | 创建后 entity 字段与输入一致 | dispatch 后 StockMove 数量/金额与 entity 一致；AccountMove debit==credit | — |
-| **Engine: inventory** | `engine_inventory.py` | `StockMove.unit_cost_l2 = StockMove.total_cost_l2 / quantity` | `StockMove.total_cost_l2` = Σ(AccountMove lines for this move) | `Inventory.total_value_l4` = Ledger 1405.balance |
-| **Engine: finance** | `engine_finance.py` | source 中 total_with_tax - tax_amount = total_without_tax | 采购分录: dr 1405 + dr 222102 = cr 2202；销售分录: dr 6401 = Σitem.unit_cost × qty | 全局借贷平衡 |
-| **Engine: journal** | `engine_journal.py` | 每条 AccountMove Σdebit == Σcredit | source_model+source_id 幂等（重复 post 不重复创建） | 所有 posted 凭证 Σdebit == Σcredit |
-| **Engine: tax** | `engine_tax.py` | 一般纳税人: output_tax = revenue × rate；小规模: 季度总额未达到30万时普票免税，专票按被选择交易缴税 | 计提分录: dr 6403 = cr 222110/111/112 | tax_payable BS = Ledger 2221.balance |
-| **Reports** | `reports/`, `crud/finance/*.py` | BS 单科目余额 = Ledger balance | IS net_profit = revenue - cogs - expenses | A = L + E；BS diff = 0 |
-
-**每次 candidate 后跑对应列的全部断言。** 例如改了 `engine_finance.py` → 必须跑 L3+L4+L5 三列中"Engine: finance"行的全部断言。
-
-### L5 快速验证（无需跑全量集成测试）
-
-```python
-from rules.runtime_checks import check_global_balance, check_accounting_equation
-from models_finance import Ledger
-
-ledger = db.query(Ledger).filter(Ledger.code == account.code).first()
-v1 = check_global_balance(db, {"ledger_id": ledger.id})                                  # Σdebit == Σcredit
-v2 = check_accounting_equation(db, {"ledger_id": ledger.id, "report_date": datetime.now().date()})  # A == L + E + (R - X)
-assert len(v1) == 0 and len(v2) == 0
-```
-
-**Golden Tests（独立会计师验证）** 见 [docs/测试规范.md § Golden Tests](docs/测试规范.md)。6 张表覆盖全业务闭环，每行期望值标注《小企业会计准则》条文。
-
-**新增 candidate 自检 checklist**：
-1. 标施工中 → L1 + L2
-2. 实施 → L1
-3. 自检 → L1 + L2 + 按变更断言映射表跑 L3/L4/L5
-4. 标已自检
-
-### 技能使用规范
-
-- Skills 在 `.opencode/skills/` + `~/.claude/skills/` 中按名查找（如 `skill(name="tdd")`）
-- 使用后静默 Review；发现问题先问用户再改 SKILL.md
-- 完整技能清单见 `docs/agent_skills.md`
-
----
 
 ## 架构核心约束（改代码前必背）
 
@@ -142,11 +33,7 @@ assert len(v1) == 0 and len(v2) == 0
 
 | 场景 | 推荐工具/入口 |
 |------|-------------|
-| **报表不平/日期过滤失效/库存跨期污染** | `bs-diag` skill（`.agents/skills/bs-diag/SKILL.md` 经验手册） |
-| **报表读错字段（如读 purchase_price 不读 unit_cost）** | `audit-truth-source` skill（`.agents/skills/audit-truth-source/SKILL.md`） |
-| **疑难 Bug/性能回退** | `diagnose` → 建 2s 确定性复现环 → 二分/假设-埋点 |
-| **架构深化/模块合并/接口重设计** | `improve-codebase-architecture` → 生成 HTML 报告 → Grilling |
-| **新功能/修 Bug** | `tdd` → 先写 1 个集成测 → 再写最小实现 |
+| **报表不平 / 读数疑绕过真相源 / 疑难 Bug / 架构深化 / 新功能** | 技能目录见 [`docs/agent_skills.md`](docs/agent_skills.md)：`bs-diag`、`audit-truth-source`、`diagnose`、`tdd`、`improve-codebase-architecture` |
 | **Router 层 NameError/import 缺漏排查** | `./scripts/test-router-smoke.ps1`（< 35s 冒烟）+ `ruff check backend/ --select F821`（启动硬约束已内置） |
 
 ---
@@ -269,113 +156,13 @@ L1 发票 (Invoice/PurchaseOrder)
 
 ## 目录结构
 
-```
-inventory-system/
-├── backend/
-│   ├── routers/        # API 路由（读操作直接调用 CRUD）
-│   ├── commands/       # 命令模式（全部写操作）
-│   │   ├── base.py            # Command + Handler 基类 + dispatch
-│   │   ├── partner_commands.py # 通用 Partner 命令
-│   │   ├── product_commands.py
-│   │   ├── finance_commands.py
-│   │   ├── personal_commands.py
-│   │   ├── personal_advance_commands.py # 个人垫付命令
-│   │   ├── account_commands.py
-│   │   ├── bank_commands.py            # 银行账户/流水命令
-│   │   ├── bank_reconcile.py           # 银行对账命令
-│   │   ├── cash_commands.py            # 现金流命令（费用/付款/收款）
-│   │   ├── tax_declaration_commands.py # 税务申报命令
-│   │   ├── fixed_asset_commands.py     # 固定资产命令
-│   │   ├── month_end.py                # 月结命令
-│   │   ├── reversal_ops.py             # 冲销操作
-│   │   └── orders/                     # 订单子包（重构自旧 purchase/sale/invoice 命令）
-│   │       ├── __init__.py
-│   │       ├── _order.py               # 参数化订单命令
-│   │       ├── _purchase.py            # 采购领域规则
-│   │       ├── _sale.py                # 销售领域规则
-│   │       ├── _invoice.py             # 发票命令
-│   │       ├── _lifecycle.py           # 订单生命周期编排
-│   │       └── _cascade.py             # 冲红级联策略
-│   ├── crud/           # 数据访问（仅查询 + 报表）
-│   │   ├── base.py
-│   │   ├── products.py
-│   │   ├── partners.py
-│   │   ├── orders.py
-│   │   ├── invoices.py
-│   │   ├── invoice_linkage.py
-│   │   ├── finance.py
-│   │   ├── personal.py
-│   │   ├── reports.py
-│   │   └── logs.py
-│   ├── domain/         # 领域模型
-│   │   ├── base.py
-│   │   ├── inventory.py
-│   │   ├── money.py
-│   │   ├── purchase_order.py
-│   │   ├── sale_order.py
-│   │   └── product_kind.py
-│   ├── models.py           # ORM 模型（业务表）
-│   ├── models_finance.py   # ORM 模型（会计核算表）
-│   ├── models_bank.py      # ORM 模型（银行对账表）
-│   ├── account_dep.py      # 账本依赖注入
-│   ├── accounting_engine.py# 会计核算引擎编排
-│   ├── engine_bank.py      # 银行引擎
-│   ├── engine_bank_reconcile.py# 银行对账引擎
-│   ├── engine_finance.py   # 财务引擎（采购/销售凭证生成）
-│   ├── engine_fixed_asset.py# 固定资产引擎
-│   ├── engine_intangible_asset.py# 无形资产引擎
-│   ├── engine_inventory.py # 库存引擎（StockMove 流水）
-│   ├── engine_journal.py   # 凭证引擎
-│   ├── engine_ledger.py    # 总账/明细账引擎
-│   ├── engine_period_close.py# 期间结转引擎
-│   ├── engine_receivable.py# 往来账龄引擎
-│   ├── engine_tax.py       # 税务引擎
-│   ├── engine_tax_check.py # 税务核对引擎
-│   ├── cost_engine.py      # 成本引擎（加权平均 L2 计算真相源）
-│   ├── finance_integration.py # 财务集成层
-│   ├── operation_result.py # 操作结果类型
-│   ├── events.py           # 事件总线
-│   ├── handlers.py         # 事件处理器
-│   ├── uow.py              # Unit of Work 事务边界
-│   ├── ai_gateway.py       # AI 网关
-│   ├── errors.py           # 错误定义
-│   ├── image_utils.py      # 图片工具
-│   ├── utils/              # 工具包
-│   │   ├── audit.py
-│   │   ├── period.py
-│   │   ├── price.py
-│   │   └── process_guard.py
-│   ├── middleware/         # 中间件包
-│   │   ├── readonly_middleware.py
-│   │   └── confirm_middleware.py
-│   ├── reports/            # 报表引擎
-│   │   ├── dsl.py / engine.py / reconcile.py
-│   │   └── definitions/
-│   ├── policy/             # 税务政策
-│   │   ├── entity_profile.py / policy_engine.py / vat_facts.py
-│   │   ├── surcharge_facts.py / declaration_mapper.py / income_tax_facts.py
-│   ├── rules/              # 运行时校验
-│   │   ├── dsl.py / journal_rules.py / rules_definition.py
-│   │   ├── runtime_checks.py / validator.py
-│   ├── lineage/            # 数据血缘（L1-L4 层级校验）
-│   │   └── registry.py
-│   ├── accounting_guide/   # 会计规则指引
-│   ├── schemas/            # Pydantic 模式
-│   └── enums.py            # 枚举定义
-├── frontend/
-│   ├── src/
-│   │   ├── views/      # 页面视图（36+ 文件，含 Dashboard、SupplyChain、FinancialOverview 等）
-│   │   ├── components/ # 组件（24 个，含 Layout、OrderFormDialog、BalanceSheet 等）
-│   │   ├── composables/# 组合式逻辑（useList 列表统一入口含导出/合计、useCrudDialog 弹窗统一骨架、usePagination、useAccountAwareData 等）
-│   │   ├── stores/     # Pinia 状态（account / auth / enums）
-│   │   └── api/        # API 请求（22 个文件）
-│   └── ...
-└── docs/               # 文档
+顶层：`backend/`（routers → commands → crud/engine）、`frontend/`、`tests/`、`mcp_server/`、`scripts/`、`docs/`。
+完整文件清单与逐文件职责见 [`docs/文件索引.md`](docs/文件索引.md)。
 
 ## 业务规则(已确认决策)
 
 > 本节记录已与业务方确认的规则。Agent 修改相关逻辑前必读,不得"修复"此处标记为"故意设计"的行为。
-> 新规则追加到本节末尾,不要改动已确认条目。
+> 新规则按编号顺序追加，不修改已确认条目。
 
 ### BR-1:单一真相源原则
 
@@ -494,7 +281,7 @@ inventory-system/
 - 放弃免税/减税的专票金额仍计入季度总销售额；若因此达到30万元，全部销售额计税，其他普票也不再免税。
 - 小规模纳税人不适用放弃优惠后36个月不得再享受的限制（《增值税法》第二十七条）。
 - 2023—2025年按当期有效政策（2023年第1号、2023年第19号）；2022年及以前按所属期版本，不套用2023年口径；2026年起按上表，不能混用。
-- 系统实现（#40 已完成，2026-10-27）：`policy/vat_facts.py` 拆成 2023—2025、2026—2027 两套事实；`policy/policy_engine.py`、`engine_tax.py`、`accounting_guide/tax_modules.py`、MCP 资源统一调用 `is_small_scale_at_or_above_threshold`；专票按发票税率拆 1%/3%；2022 年及以前所属期和 1%/3% 以外的专票税率显式报错。`#28/#36` 只引用该口径。
+- 系统实现：`policy/vat_facts.py` 拆成 2023—2025、2026—2027 两套事实；`policy/policy_engine.py`、`engine_tax.py`、`accounting_guide/tax_modules.py`、MCP 资源统一调用 `is_small_scale_at_or_above_threshold`；专票按发票税率拆 1%/3%；2022 年及以前所属期和 1%/3% 以外的专票税率显式报错。申报与报表规则只引用该口径。
 - 附加税只基于实际缴纳的增值税计算，免税部分不计附加税。
 
 依据：《增值税法》第二十三、二十七条；财政部 税务总局公告2026年第10号；国家税务总局公告2026年第4号。
@@ -512,7 +299,7 @@ inventory-system/
 三个环节均已覆盖个体户判断：
 - 所得税报表 `routers/income_tax.py` → `calculate_income_tax(entity_type)` 返回 0 ✓
 - 所得税预缴表 `crud/finance.py` → 同上 ✓
-- **月结计提 `engine_tax.py`** → `account.type == "personal"` 时跳过所得税计提 ✓（2026-06-29 修复）
+- **月结计提 `engine_tax.py`** → `account.type == "personal"` 时跳过所得税计提 ✓
 
 ### BR-17: 禁止脚本操作，必须通过 API
 
@@ -520,95 +307,6 @@ inventory-system/
 - 脚本绕过 API 会破坏事件总线、审计日志、库存引擎等联动逻辑
 - ORM 模型不在 API 层复用可能导致数据不一致
 - 调试/运维场景如需批量操作，通过 API 循环调用实现
-
-### BR-26: 运行时校验护栏（纵深防御）
-
-除五大红线和 BR-8 防护外，系统提供两个独立校验工具（`backend/rules/runtime_checks.py`）：
-
-| 函数 | 功能 | 调用场景 |
-|------|------|---------|
-| `check_global_balance()` | 全局借贷平衡校验：所有 posted 凭证 Σ(debit) == Σ(credit) | 月结/运维兜底，发现 AS-01 漏检或 DB 直写导致的失衡 |
-| `check_accounting_equation()` | 会计方程式：资产 == 负债 + 权益 + (收入 - 费用)，纯 SQL，不经 BS 报表 | 与 BS 报表走两条独立路径，互为对账验证 |
-
-- `check_accounting_equation` 按 `LedgerAccount.account_type` 分组求和，`asset_contra` 型科目（累计折旧/摊销）正确作为资产减项
-- 损益净额 = 收入 - 费用（年结前直接参与方程式；年结后已转到 4103，收入/费用归零）
-
-### BR-27: 税额为外部输入，禁止引擎推导（2026-07-05 确立）
-
-税额（`tax_amount_l1`）是业务凭证（发票、订单）上的**外部事实**，不是引擎内部的推导值。
-
-- **写入**：税额在命令层（API 边界）写入 `Order.tax_amount_l1` / `Invoice.tax_amount_l1`。如果调用方仅提供含税金额+税率，命令层可调用 `split()`/`combine()` **一次**补全缺失项，此后再不重算。
-- **读取**：引擎层（`engine_finance`、`engine_inventory`、`tax_declarations`）只读实体上的 `tax_amount_l1`，严禁调用 `split()`/`combine()`。
-- **退货**：退货单的税额按原单税额 ×（退货金额/原单金额）比例计算，不重新推导。
-- **禁止**：`split()` 和 `combine()` 不可出现在 `backend/engine_*.py` 或 `backend/crud/finance/*.py` 的 import 中。
-- **固定资产发票**：`CreateInvoiceWithFixedAsset` 的 `tax_amount` 改为显式传入（BR-27 强化），系统不再从含税金额+税率推导。
-
-### BR-28: 折旧公式 — useful_life 为月数，salvage_rate 必填（2026-07-10 确立）
-
-`straight_line_depreciation()` 的 `useful_life` 语义修正为**月**数，不再是"年×12"：
-
-| 旧公式 | 新公式 | 说明 |
-|--------|--------|------|
-| `÷ (useful_life × 12)` | `÷ useful_life` | useful_life 为月数（模型注释同步） |
-| `salvage_rate = Decimal("0")` 可选 | 必填参数 | 调用方必须显式传入，避免按无残值全额折旧 |
-| `engine_intangible_asset.py` 未传 | 显式传 `Decimal("0")` | 无形资产无残值，传 0 |
-
-- `cost_engine.py` `straight_line_depreciation()`：`salvage_rate` 从 `=Decimal("0")` 改为必填
-- `rules_definition.py` 规则定义同步更新
-- `runtime_checks.py` AS-05 校验同步
-- `FixedAssetBase.salvage_rate` / `InvoiceWithFixedAssetCreate.salvage_rate` / `FixedAssetBlock.salvage_rate` 从 `Field(default=0.05)` 改为必填
-
-### BR-29: 税率字段必填（2026-07-10 确立）
-
-`PurchaseItem.tax_rate_l1`、`SaleItem.tax_rate_l1`、`InvoiceItem.tax_rate_l1` 不再有默认值（分别为 0.13/0.01/0.01），前端/API 调用方必须显式传入：
-
-| 字段 | 旧默认值 | 新行为 |
-|------|---------|--------|
-| `PurchaseItem.tax_rate_l1` | 0.13 | 必填 |
-| `SaleItem.tax_rate_l1` | 0.01 | 必填 |
-| `InvoiceItem.tax_rate_l1` | 0.01 | 必填 |
-
-命令层（`_lifecycle.py`、`_purchase.py`、`_sale.py`、`_invoice.py`）已移除所有 `it.get('tax_rate', default)` 兜底逻辑，改为直接 `it['tax_rate']`。Schema 层对应 `Field(default=...)` → `Field(...)`。
-
-**例外**：销售/采购退货的 `return_sale_order()`/`return_purchase_order()` 不走 items 创建，退货税额按比例计算，不涉及 tax_rate 默认值。
-
-### BR-30: 税款申报快照与缴款归属（2026-10-27 实施 Issue #28）
-
-每笔税款必须有「申报快照 → 缴款记录 → 会计凭证 → 账面核对」链条，缴款不能自由录入：
-
-| 税种 | 申报快照 | 缴款借方 | 金额来源 |
-|------|---------|---------|---------|
-| 增值税（一般） | `VATDeclaration` | `222107` | `vat_payable_l1` |
-| 增值税（小规模） | `VATDeclaration` | `222103` | `vat_payable_l1` |
-| 附加税 | `SurchargeDeclaration` | `222110/222111/222112` 三行 | 三个分项金额 |
-| 企业所得税 | `IncomeTaxDeclaration`（新增，`YYYY-Qn`） | `222105` | `tax_supplement_l1` |
-| 个人所得税 | 预留，未实现 | `222108` | — |
-
-- 新增缴款必须传 `Payment.tax_type` + `tax_period`，且与申报快照期间完全一致；金额必须等于快照应缴未缴额，超出、负数、部分缴纳都拒绝；同一税种/属期已有缴款时拒绝重复缴款（红冲后净额为 0 可重缴）。
-- 历史缴款 `tax_type/tax_period` 保持 NULL，标「未归属」，不做数据回填。
-- `IncomeTaxDeclaration` 只保存 A200000 外部申报事实：第30行「本年累计已预缴所得税额」、第32行「本期应补（退）所得税额」、申报时间、表单版本、来源证据；系统测算额实时另算，不写入申报表。
-- `TaxCheckEngine.execute(period)` 未显式传 `declared` 时自动装载三张申报快照；区分 `no_data` / `mismatch` / `ok`；同时返回 `income_tax_summary`（系统测算/实际申报/实际缴款三额与差异）和 `declaration_status`（未申报/已申报未缴/已缴清、未归属缴款数量）。
-- 申报状态由「快照 + 归属缴款」派生，不建状态表；月结核对自动使用申报快照。
-- 移除 222104：新账本不再创建该科目，BS/报表不再读取；历史余额用 `scripts/migrate_222104.py` 先审计，0 余额停用，非 0 必须拆分到 222110/111/112 后生成重分类凭证，无法拆分标「待核实」。
-- 费用映射：`税金及附加`→`6403`、`所得税`→`6801`，费用入账优先按 `category` 选择科目，避免回退 6601。
-
-### BR-31: 报表解释与警告共享契约（2026-10-27 实施 Issue #38）
-
-#29/#30/#32/#34 之前先共用一套模型、服务、接口和状态，禁止各写一套「下钻/来源/基准决定/说明草稿」：
-
-| 对象 | 表 | 关键约束 |
-|------|----|---------|
-| 警告 | `report_warnings` | 唯一 `(account_id, anchor_key, fingerprint)`；仅存定位与差额，不复制报表金额来源 |
-| 来源引用 | `report_source_links` | 全系统唯一来源表；警告/草稿/基准/下钻都走它 |
-| 基准决定 | `report_baseline_decisions` | 只追加修订；`supersedes_id` + `revision`，旧报表按绑定版本解释 |
-| 说明草稿 | `report_explanation_drafts` | `draft` 可改，`confirmed` 后不可改，只能新增修订 |
-
-- 当前未保存报表用 `anchor_key = report_type:period_start:period_end` + `version_id=NULL`；保存版本后不自动改挂，用户显式调用 `POST /api/report-versions/{id}/bind-anchor` 绑定 open 警告 / draft 草稿；confirmed/archived 不改绑。
-- 警告批量导入 `POST /api/report-warnings/import`：金额先归一（元 0.01、万元 0.0001，ROUND_HALF_UP；空/未知保持 null），fingerprint 不含原文/链接/日期；重复导入只更新来源和 `seen_count`，不覆盖已有分类或决定。分类默认 `pending_confirm`。
-- 警告决定只写 `TodoDecision`，key 为 `report-warning:<id>`；基准用 `report-baseline:<id>`；统一服务和 `expected_revision` + `expected_fingerprint` 乐观锁，冲突 `TODO_STALE`。
-- 数字下钻 `ReportTraceService`：`GET /api/report-versions/{id}/trace` 或 `GET /api/report-trace?anchor_key=...`；返回金额、公式、组成项、来源、规则、未知项、警告、草稿、基准差异、`unexplained_balance` 和 `coverage_status`。金额只取 `ReportVersion.snapshot`（或 live report），不复制到警告/草稿。
-- 规则只引用 #36/#37 的 `rule_id`；规则库未提供时显示「规则待补充」，不自由发挥。
-- MCP 六个工具：`get_number_trace`、`list_report_warnings`、`decide_report_warning`、`save_report_baseline`、`save_explanation_draft`、`confirm_explanation_draft`；输入 schema 统一在 `schemas/report_contract.py`，显式 `account_id` 必须等于当前选中账本。
 
 ### BR-18: 红字发票冲红
 
@@ -631,7 +329,7 @@ inventory-system/
 
 系统实现: `commands/invoice_commands.py` `ReverseInvoice` + `routers/invoices.py`
 
-### BR-19: 危险操作拦截 — 已过账数据禁止物理删除（2026-06-29 修复）
+### BR-19: 危险操作拦截 — 已过账数据禁止物理删除
 
 `readonly_middleware.py` 拦截以下 DELETE 操作，强制走冲红/取消流程：
 
@@ -653,7 +351,7 @@ inventory-system/
 
 系统实现: `middleware/readonly_middleware.py` + `routers/expenses.py` + `routers/cash_flows.py`
 
-### BR-20: 库存调整必须填写原因（2026-06-29 新增）
+### BR-20: 库存调整必须填写原因
 
 库存盘点调整（增加或减少）必须填写 `reason` 字段，前端弹窗二次确认：
 
@@ -668,7 +366,7 @@ inventory-system/
 - 日志记录格式：`库存盘点: 100→95（原因: 盘亏）`
 - 系统实现: `commands/product_commands.py` `AdjustInventory` + `frontend/src/views/Inventory.vue`
 
-### BR-21: 采购/销售业务日期必填（2026-06-29 修复）
+### BR-21: 采购/销售业务日期必填
 
 创建采购单/销售单时业务日期（`purchase_date`/`sale_date`）必填，不允许用 `datetime.now()` 兜底：
 
@@ -712,21 +410,6 @@ BS 和利润表必须覆盖科目表中全部损益类科目：
 
 BS 利润公式：`收入 - 成本 - 期间费用 - 税金及附加 - 所得税 + 营业外收入 - 营业外支出`
 
-### BR-25: 附加税减半独立配置 + 事实源集中管理（2026-07-05 重构 / 2026-07-10 强化）
-
-附加税减半判定不再跟随 `income_type`（所得税小型微利），而是独立从 `Account.surcharge_halved_l3` 字段读取：
-
-| 判定 | 真相源 | 更新时机 |
-|------|--------|---------|
-| 附加税减半 | `Account.surcharge_halved_l3` 布尔字段 | 创建账本时配置，**年末评估待实现** |
-| 所得税小型微利（`income_type`） | 纳税人类型 + 当年累计利润 ≤ 300万 | 月结时实时计算 |
-
-**待实现**：`POST /api/finance/assess-surcharge` 年末自动评估路由 + `policy/annual_revenue_assessment.py`。当前需手动通过 API 更新 `Account.surcharge_halved_l3`。
-
-**附加税税率事实源集中管理**：所有附加税税率（城建税 7%/5%/1%、教育费附加 3%、地方教育附加 2%）从 `policy/surcharge_facts.py` 读取，`accounting_guide/tax_modules.py` 等模块不再硬编码 `Decimal("0.07")` / `Decimal("0.12")` 等字面量。加征比例（六税两费减半 0.5）也记录在 `surcharge_facts.py` 中。`surcharge_facts.py` 仅提供政策参考常量，不参与附加税额计算。
-
-**教育费附加/地方教育附加季度免征**（财税〔2016〕12 号）：季度不含税销售额 ≤ 30 万时，教育费附加（3%）和地方教育附加（2%）免征，城建税（7%）照常征收。`policy/vat_facts.py` 定义 `VAT_SMALL_SCALE_QUARTERLY_EXEMPTION` 常量供政策参考。**附加税额为 L1 外部输入**：由用户在 `declare_surcharge` 接口显式输入 `urban_construction_tax`/`education_surcharge`/`local_education_surcharge` 三个税额（依据用户根据增值税报表实际申报得出），系统不做自动计算、不派生、不从 VAT 反推。系统职责仅限于：将用户输入的三个税额过账为凭证（借 640302/640303/640304，贷 222110/222111/222112）、级联重算所得税与期间损益结转、在报表中动态反映（IS 的 `tax_surcharges` 字段读 6403 子科目，BS 的 `surcharge_liability` 字段读 222110/111/112 贷方余额）。月结引擎 `engine_tax.py` 不包含附加税计算或计提逻辑。
-
 ### BR-24: 其他应付款/个人垫付模块
 
 老板/员工用个人资金替公司垫付费用（如零星采购、办公费用、固定资产）时，公司形成一笔对个人的负债，挂账"其他应付款"科目（2241）。
@@ -749,6 +432,110 @@ BS 利润公式：`收入 - 成本 - 期间费用 - 税金及附加 - 所得税 
 - AI 网关已对 4 个写接口开放（create/repay/reverse/reverse-repayment），`/reverse` 自动走 ConfirmMiddleware 二次确认。
 
 ---
+
+### BR-25: 附加税减半独立配置 + 事实源集中管理
+
+附加税减半判定不再跟随 `income_type`（所得税小型微利），而是独立从 `Account.surcharge_halved_l3` 字段读取：
+
+| 判定 | 真相源 | 更新时机 |
+|------|--------|---------|
+| 附加税减半 | `Account.surcharge_halved_l3` 布尔字段 | 创建账本时配置，**年末评估待实现** |
+| 所得税小型微利（`income_type`） | 纳税人类型 + 当年累计利润 ≤ 300万 | 月结时实时计算 |
+
+**待实现**：`POST /api/finance/assess-surcharge` 年末自动评估路由 + `policy/annual_revenue_assessment.py`。当前需手动通过 API 更新 `Account.surcharge_halved_l3`。
+
+**附加税税率事实源集中管理**：所有附加税税率（城建税 7%/5%/1%、教育费附加 3%、地方教育附加 2%）从 `policy/surcharge_facts.py` 读取，`accounting_guide/tax_modules.py` 等模块不再硬编码 `Decimal("0.07")` / `Decimal("0.12")` 等字面量。加征比例（六税两费减半 0.5）也记录在 `surcharge_facts.py` 中。`surcharge_facts.py` 仅提供政策参考常量，不参与附加税额计算。
+
+**教育费附加/地方教育附加季度免征**（财税〔2016〕12 号）：季度不含税销售额 ≤ 30 万时，教育费附加（3%）和地方教育附加（2%）免征，城建税（7%）照常征收。`policy/vat_facts.py` 定义 `VAT_SMALL_SCALE_QUARTERLY_EXEMPTION` 常量供政策参考。**附加税额为 L1 外部输入**：由用户在 `declare_surcharge` 接口显式输入 `urban_construction_tax`/`education_surcharge`/`local_education_surcharge` 三个税额（依据用户根据增值税报表实际申报得出），系统不做自动计算、不派生、不从 VAT 反推。系统职责仅限于：将用户输入的三个税额过账为凭证（借 640302/640303/640304，贷 222110/222111/222112）、级联重算所得税与期间损益结转、在报表中动态反映（IS 的 `tax_surcharges` 字段读 6403 子科目，BS 的 `surcharge_liability` 字段读 222110/111/112 贷方余额）。月结引擎 `engine_tax.py` 不包含附加税计算或计提逻辑。
+
+### BR-26: 运行时校验护栏（纵深防御）
+
+除五大红线和 BR-8 防护外，系统提供两个独立校验工具（`backend/rules/runtime_checks.py`）：
+
+| 函数 | 功能 | 调用场景 |
+|------|------|---------|
+| `check_global_balance()` | 全局借贷平衡校验：所有 posted 凭证 Σ(debit) == Σ(credit) | 月结/运维兜底，发现 AS-01 漏检或 DB 直写导致的失衡 |
+| `check_accounting_equation()` | 会计方程式：资产 == 负债 + 权益 + (收入 - 费用)，纯 SQL，不经 BS 报表 | 与 BS 报表走两条独立路径，互为对账验证 |
+
+- `check_accounting_equation` 按 `LedgerAccount.account_type` 分组求和，`asset_contra` 型科目（累计折旧/摊销）正确作为资产减项
+- 损益净额 = 收入 - 费用（年结前直接参与方程式；年结后已转到 4103，收入/费用归零）
+
+### BR-27: 税额为外部输入，禁止引擎推导
+
+税额（`tax_amount_l1`）是业务凭证（发票、订单）上的**外部事实**，不是引擎内部的推导值。
+
+- **写入**：税额在命令层（API 边界）写入 `Order.tax_amount_l1` / `Invoice.tax_amount_l1`。如果调用方仅提供含税金额+税率，命令层可调用 `split()`/`combine()` **一次**补全缺失项，此后再不重算。
+- **读取**：引擎层（`engine_finance`、`engine_inventory`、`tax_declarations`）只读实体上的 `tax_amount_l1`，严禁调用 `split()`/`combine()`。
+- **退货**：退货单的税额按原单税额 ×（退货金额/原单金额）比例计算，不重新推导。
+- **禁止**：`split()` 和 `combine()` 不可出现在 `backend/engine_*.py` 或 `backend/crud/finance/*.py` 的 import 中。
+- **固定资产发票**：`CreateInvoiceWithFixedAsset` 的 `tax_amount` 改为显式传入（BR-27 强化），系统不再从含税金额+税率推导。
+
+### BR-28: 折旧公式 — useful_life 为月数，salvage_rate 必填
+
+`straight_line_depreciation()` 的 `useful_life` 语义修正为**月**数，不再是"年×12"：
+
+| 旧公式 | 新公式 | 说明 |
+|--------|--------|------|
+| `÷ (useful_life × 12)` | `÷ useful_life` | useful_life 为月数（模型注释同步） |
+| `salvage_rate = Decimal("0")` 可选 | 必填参数 | 调用方必须显式传入，避免按无残值全额折旧 |
+| `engine_intangible_asset.py` 未传 | 显式传 `Decimal("0")` | 无形资产无残值，传 0 |
+
+- `cost_engine.py` `straight_line_depreciation()`：`salvage_rate` 从 `=Decimal("0")` 改为必填
+- `rules_definition.py` 规则定义同步更新
+- `runtime_checks.py` AS-05 校验同步
+- `FixedAssetBase.salvage_rate` / `InvoiceWithFixedAssetCreate.salvage_rate` / `FixedAssetBlock.salvage_rate` 从 `Field(default=0.05)` 改为必填
+
+### BR-29: 税率字段必填
+
+`PurchaseItem.tax_rate_l1`、`SaleItem.tax_rate_l1`、`InvoiceItem.tax_rate_l1` 不再有默认值（分别为 0.13/0.01/0.01），前端/API 调用方必须显式传入：
+
+| 字段 | 旧默认值 | 新行为 |
+|------|---------|--------|
+| `PurchaseItem.tax_rate_l1` | 0.13 | 必填 |
+| `SaleItem.tax_rate_l1` | 0.01 | 必填 |
+| `InvoiceItem.tax_rate_l1` | 0.01 | 必填 |
+
+命令层（`_lifecycle.py`、`_purchase.py`、`_sale.py`、`_invoice.py`）已移除所有 `it.get('tax_rate', default)` 兜底逻辑，改为直接 `it['tax_rate']`。Schema 层对应 `Field(default=...)` → `Field(...)`。
+
+**例外**：销售/采购退货的 `return_sale_order()`/`return_purchase_order()` 不走 items 创建，退货税额按比例计算，不涉及 tax_rate 默认值。
+
+### BR-30: 税款申报快照与缴款归属
+
+每笔税款必须有「申报快照 → 缴款记录 → 会计凭证 → 账面核对」链条，缴款不能自由录入：
+
+| 税种 | 申报快照 | 缴款借方 | 金额来源 |
+|------|---------|---------|---------|
+| 增值税（一般） | `VATDeclaration` | `222107` | `vat_payable_l1` |
+| 增值税（小规模） | `VATDeclaration` | `222103` | `vat_payable_l1` |
+| 附加税 | `SurchargeDeclaration` | `222110/222111/222112` 三行 | 三个分项金额 |
+| 企业所得税 | `IncomeTaxDeclaration`（新增，`YYYY-Qn`） | `222105` | `tax_supplement_l1` |
+| 个人所得税 | 预留，未实现 | `222108` | — |
+
+- 新增缴款必须传 `Payment.tax_type` + `tax_period`，且与申报快照期间完全一致；金额必须等于快照应缴未缴额，超出、负数、部分缴纳都拒绝；同一税种/属期已有缴款时拒绝重复缴款（红冲后净额为 0 可重缴）。
+- 历史缴款 `tax_type/tax_period` 保持 NULL，标「未归属」，不做数据回填。
+- `IncomeTaxDeclaration` 只保存 A200000 外部申报事实：第30行「本年累计已预缴所得税额」、第32行「本期应补（退）所得税额」、申报时间、表单版本、来源证据；系统测算额实时另算，不写入申报表。
+- `TaxCheckEngine.execute(period)` 未显式传 `declared` 时自动装载三张申报快照；区分 `no_data` / `mismatch` / `ok`；同时返回 `income_tax_summary`（系统测算/实际申报/实际缴款三额与差异）和 `declaration_status`（未申报/已申报未缴/已缴清、未归属缴款数量）。
+- 申报状态由「快照 + 归属缴款」派生，不建状态表；月结核对自动使用申报快照。
+- 移除 222104：新账本不再创建该科目，BS/报表不再读取；历史余额用 `scripts/migrate_222104.py` 先审计，0 余额停用，非 0 必须拆分到 222110/111/112 后生成重分类凭证，无法拆分标「待核实」。
+- 费用映射：`税金及附加`→`6403`、`所得税`→`6801`，费用入账优先按 `category` 选择科目，避免回退 6601。
+
+### BR-31: 报表解释与警告共享契约
+
+#29/#30/#32/#34 之前先共用一套模型、服务、接口和状态，禁止各写一套「下钻/来源/基准决定/说明草稿」：
+
+| 对象 | 表 | 关键约束 |
+|------|----|---------|
+| 警告 | `report_warnings` | 唯一 `(account_id, anchor_key, fingerprint)`；仅存定位与差额，不复制报表金额来源 |
+| 来源引用 | `report_source_links` | 全系统唯一来源表；警告/草稿/基准/下钻都走它 |
+| 基准决定 | `report_baseline_decisions` | 只追加修订；`supersedes_id` + `revision`，旧报表按绑定版本解释 |
+| 说明草稿 | `report_explanation_drafts` | `draft` 可改，`confirmed` 后不可改，只能新增修订 |
+
+- 当前未保存报表用 `anchor_key = report_type:period_start:period_end` + `version_id=NULL`；保存版本后不自动改挂，用户显式调用 `POST /api/report-versions/{id}/bind-anchor` 绑定 open 警告 / draft 草稿；confirmed/archived 不改绑。
+- 警告批量导入 `POST /api/report-warnings/import`：金额先归一（元 0.01、万元 0.0001，ROUND_HALF_UP；空/未知保持 null），fingerprint 不含原文/链接/日期；重复导入只更新来源和 `seen_count`，不覆盖已有分类或决定。分类默认 `pending_confirm`。
+- 警告决定只写 `TodoDecision`，key 为 `report-warning:<id>`；基准用 `report-baseline:<id>`；统一服务和 `expected_revision` + `expected_fingerprint` 乐观锁，冲突 `TODO_STALE`。
+- 数字下钻 `ReportTraceService`：`GET /api/report-versions/{id}/trace` 或 `GET /api/report-trace?anchor_key=...`；返回金额、公式、组成项、来源、规则、未知项、警告、草稿、基准差异、`unexplained_balance` 和 `coverage_status`。金额只取 `ReportVersion.snapshot`（或 live report），不复制到警告/草稿。
+- 规则只引用 #36/#37 的 `rule_id`；规则库未提供时显示「规则待补充」，不自由发挥。
+- MCP 六个工具：`get_number_trace`、`list_report_warnings`、`decide_report_warning`、`save_report_baseline`、`save_explanation_draft`、`confirm_explanation_draft`；输入 schema 统一在 `schemas/report_contract.py`，显式 `account_id` 必须等于当前选中账本。
 
 ## 产品设计原则
 
