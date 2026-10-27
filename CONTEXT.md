@@ -370,7 +370,7 @@ L1 发票 (Invoice/PurchaseOrder)
 
 创建采购单/销售单时业务日期（`purchase_date`/`sale_date`）必填，不允许用 `datetime.now()` 兜底：
 
-- 业务日期级联到凭证日期（`AccountMove.date`）和库存移动日期（`StockMove.move_date`）
+- 业务日期级联到凭证日期（`AccountMove.date_l1`）和库存移动日期（`StockMove.move_date_l1`）
 - 用当前时间兜底会导致：BS 按日期过滤时凭证被错误排除、利润表期间归属错误
 - 系统实现: `commands/orders/_purchase.py` + `commands/orders/_sale.py`
 
