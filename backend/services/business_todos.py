@@ -158,7 +158,9 @@ def taxpayer_identity(db, account_id, period_end):
     from services.taxpayer_history import historical_taxpayer_type_record_by_account
     try:
         record = historical_taxpayer_type_record_by_account(db, account_id, period_end)
-    except BusinessError:
+    except BusinessError as error:
+        if error.code is ErrorCode.ACCOUNT_NOT_FOUND:
+            return {'type': 'unverified', 'source': '账本不存在，历史身份待核实'}
         return {'type': 'unverified', 'source': '缺少覆盖所属期的身份历史，不用当前身份推断历史征期'}
     if record['source'] == 'current':
         return {'type': 'unverified', 'source': '缺少覆盖所属期的身份历史，不用当前身份推断历史征期'}

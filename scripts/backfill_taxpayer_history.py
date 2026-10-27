@@ -10,7 +10,6 @@
 """
 import argparse
 import json
-import re
 import shutil
 import sys
 from datetime import date, datetime
@@ -20,6 +19,9 @@ from pathlib import Path
 BACKEND = Path(__file__).resolve().parents[1] / "backend"
 if str(BACKEND) not in sys.path:
     sys.path.insert(0, str(BACKEND))
+
+from errors import BusinessError
+from utils.period import validate_period
 
 
 def _jsonable(value):
@@ -35,8 +37,10 @@ def _jsonable(value):
 
 
 def _validate_period(value: str) -> str:
-    if not re.fullmatch(r"[1-9][0-9]{3}-(0[1-9]|1[0-2])", value):
-        raise SystemExit(f"期间必须为 YYYY-MM：{value}")
+    try:
+        validate_period(value)
+    except BusinessError as error:
+        raise SystemExit(f"期间必须为 YYYY-MM：{value}") from error
     return value
 
 

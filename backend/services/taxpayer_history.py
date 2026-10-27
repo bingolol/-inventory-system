@@ -1,5 +1,4 @@
 """纳税人身份历史：建账基线、类型变更与历史期间解析。"""
-import re
 from datetime import date, datetime
 from typing import Optional
 
@@ -7,20 +6,22 @@ from sqlalchemy.orm import Session
 
 import models
 from errors import BusinessError, ErrorCode
-
-_PERIOD_PATTERN = re.compile(r"[1-9][0-9]{3}-(0[1-9]|1[0-2])")
+from utils.period import validate_period
 
 
 def _period_of(value) -> str:
     """把日期或已格式化期间统一成 YYYY-MM，非法期间明确报错。"""
     if isinstance(value, (datetime, date)):
         return value.strftime("%Y-%m")
-    if isinstance(value, str) and value:
-        period = value[:7]
-        if _PERIOD_PATTERN.fullmatch(period):
-            return period
-        raise BusinessError(code=ErrorCode.VALIDATION_ERROR,
-                            data={"details": f"期间必须为 YYYY-MM：{value}"})
+    if isinstance(value, str):
+        if len(value) == 7:
+            validate_period(value)
+            return value
+        try:
+            return date.fromisoformat(value[:10]).strftime("%Y-%m")
+        except ValueError as error:
+            raise BusinessError(code=ErrorCode.VALIDATION_ERROR,
+                                data={"details": f"期间必须为 YYYY-MM：{value}"}) from error
     return datetime.now().strftime("%Y-%m")
 
 
@@ -37,7 +38,8 @@ def _history_rows(db: Session, account_id: int):
     )
 
 
-def record_initial_history(db: Session, account, taxpayer_type: Optional[str] = None):
+def record_initial_history(db: Session, account, taxpayer_type: Optional[str] = None,
+                           effective_period: Optional[str] = None):
     """写入初始身份记录；已有历史时不改动（存量缺基线走补录流程）。"""
     existing = _history_rows(db, account.id).order_by(
         models.TaxpayerTypeHistory.effective_period.asc(),
@@ -47,7 +49,7 @@ def record_initial_history(db: Session, account, taxpayer_type: Optional[str] = 
     row = models.TaxpayerTypeHistory(
         account_id=account.id,
         taxpayer_type_l3=taxpayer_type or account.taxpayer_type_l3 or "small_scale",
-        effective_period=account_creation_period(account),
+        effective_period=_period_of(effective_period) if effective_period else account_creation_period(account),
         is_initial=True,
     )
     db.add(row)
@@ -63,13 +65,10 @@ def record_type_change(db: Session, account, new_type: str,
     period = _period_of(change_period)
     old_type = account.taxpayer_type_l3 or "small_scale"
     if not _history_rows(db, account.id).first():
-        db.add(models.TaxpayerTypeHistory(
-            account_id=account.id,
-            taxpayer_type_l3=old_type,
-            effective_period=min(account_creation_period(account), period),
-            is_initial=True,
-        ))
-        db.flush()
+        record_initial_history(
+            db, account, old_type,
+            min(account_creation_period(account), period),
+        )
     account.taxpayer_type_l3 = new_type
     same_period = _history_rows(db, account.id).filter(
         models.TaxpayerTypeHistory.effective_period == period,
@@ -150,7 +149,7 @@ def audit_initial_history(db: Session, account_id: Optional[int] = None):
         earliest = history[0].effective_period if history else None
         if not history:
             status = "auto_backfill"
-        elif any(row.is_initial for row in history):
+        elif history[0].is_initial:
             status = "ok"
         else:
             status = "needs_review"
@@ -194,18 +193,11 @@ def backfill_initial_history(db: Session, account_id: int,
             status = "ready" if (initial_type or initial_period) else "auto_backfill"
             return {**base, "status": status, "taxpayer_type_l3": chosen_type,
                     "effective_period": chosen_period}
-        row = models.TaxpayerTypeHistory(
-            account_id=account.id,
-            taxpayer_type_l3=chosen_type,
-            effective_period=chosen_period,
-            is_initial=True,
-        )
-        db.add(row)
-        db.flush()
+        row = record_initial_history(db, account, chosen_type, chosen_period)
         return {**base, "status": "backfilled", "history_id": row.id,
                 "taxpayer_type_l3": row.taxpayer_type_l3,
                 "effective_period": row.effective_period}
-    if history and any(row.is_initial for row in history):
+    if history and history[0].is_initial:
         return {**base, "status": "ok"}
     if not initial_type or not initial_period:
         return {**base, "status": "needs_review"}

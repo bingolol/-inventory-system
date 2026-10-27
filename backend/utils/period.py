@@ -21,6 +21,11 @@ def _validate_period(period: str) -> Tuple[int, int]:
     return int(period[:4]), int(period[-2:])
 
 
+def validate_period(period: str) -> Tuple[int, int]:
+    """公开的 YYYY-MM 校验入口，复用唯一日期规则。"""
+    return _validate_period(period)
+
+
 def parse_period(period: str) -> Tuple[datetime, datetime]:
     """解析 "YYYY-MM" → (月初 00:00:00, 月末 23:59:59)"""
     year, month = _validate_period(period)

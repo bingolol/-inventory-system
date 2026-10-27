@@ -183,12 +183,34 @@ class TestHistoricalResolution:
 
     def test_backfill_rejects_invalid_period(self, db):
         account = _account(db)
-        with pytest.raises(BusinessError) as failure:
-            backfill_initial_history(
-                db, account.id, initial_type="small_scale",
-                initial_period="2025-1", apply=True,
-            )
-        assert failure.value.code is ErrorCode.VALIDATION_ERROR
+        for invalid in ("2025-1", "2025-06x", "2025-13"):
+            with pytest.raises(BusinessError) as failure:
+                backfill_initial_history(
+                    db, account.id, initial_type="small_scale",
+                    initial_period=invalid, apply=True,
+                )
+            assert failure.value.code is ErrorCode.VALIDATION_ERROR
+
+    def test_audit_requires_earliest_record_to_be_initial(self, db):
+        account = _account(db, taxpayer_type="general")
+        db.add_all([
+            models.TaxpayerTypeHistory(
+                account_id=account.id, taxpayer_type_l3="general",
+                effective_period="2025-01"),
+            models.TaxpayerTypeHistory(
+                account_id=account.id, taxpayer_type_l3="small_scale",
+                effective_period="2026-01", is_initial=True),
+        ])
+        db.flush()
+
+        row = next(item for item in audit_initial_history(db) if item["account_id"] == account.id)
+        assert row["status"] == "needs_review"
+        result = backfill_initial_history(
+            db, account.id, initial_type="small_scale",
+            initial_period="2024-01", apply=True,
+        )
+        assert result["status"] == "backfilled"
+        assert load_profile(db, account.id, ref_date=date(2024, 6, 1)).vat_type == "small_scale"
 
     def test_audit_reports_statuses(self, db):
         no_history = _account(db, code="no-history")
@@ -250,3 +272,7 @@ class TestCreationPaths:
         account = _account(db)
         result = taxpayer_identity(db, account.id, "2025-06-30")
         assert result["type"] == "unverified"
+
+    def test_taxpayer_identity_missing_account_is_unverified(self, db):
+        result = taxpayer_identity(db, 999999, "2025-06-30")
+        assert result == {"type": "unverified", "source": "账本不存在，历史身份待核实"}
