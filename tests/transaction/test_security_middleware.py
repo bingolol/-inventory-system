@@ -1,7 +1,5 @@
 """双保险安全方案 - 中间件集成测试"""
 
-import contextlib
-
 import pytest
 from test_support.http_client import IsolatedTestClient as TestClient
 from database import set_maintenance_mode
@@ -97,6 +95,10 @@ class TestBootstrap:
         # 污染后续集成测试（如 AS-03 库存校验因 StockMove 缺失而误报）
         raw = get_engine().raw_connection()
         raw.execute("PRAGMA foreign_keys=OFF")
+        existing_tables = {
+            row[0] for row in raw.execute(
+                "SELECT name FROM sqlite_master WHERE type='table'").fetchall()
+        }
         for tname in ["operation_logs", "cash_flow_transactions", "bank_transactions",
                       "receipts", "payments", "invoice_items", "invoices",
                       "sale_items", "sale_orders", "purchase_items", "purchase_orders",
@@ -107,7 +109,7 @@ class TestBootstrap:
                       "account_move_lines", "account_moves",
                       "ledger_account_balances", "ledger_accounts", "ledgers",
                       "products", "suppliers", "customers", "taxpayer_type_histories"]:
-            with contextlib.suppress(Exception):
+            if tname in existing_tables:
                 raw.execute(f"DELETE FROM {tname}")
         raw.execute("PRAGMA foreign_keys=ON")
         raw.commit()

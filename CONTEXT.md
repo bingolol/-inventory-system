@@ -449,7 +449,7 @@ BS 利润公式：`收入 - 成本 - 期间费用 - 税金及附加 - 所得税 
 
 **附加税税率事实源集中管理**：所有附加税税率（城建税 7%/5%/1%、教育费附加 3%、地方教育附加 2%）从 `policy/surcharge_facts.py` 读取，`accounting_guide/tax_modules.py` 等模块不再硬编码 `Decimal("0.07")` / `Decimal("0.12")` 等字面量。加征比例（六税两费减半 0.5）也记录在 `surcharge_facts.py` 中。`surcharge_facts.py` 仅提供政策参考常量，不参与附加税额计算。
 
-**教育费附加/地方教育附加季度免征**（财税〔2016〕12 号）：季度不含税销售额 ≤ 30 万时，教育费附加（3%）和地方教育附加（2%）免征，城建税（7%）照常征收。`policy/vat_facts.py` 定义 `VAT_SMALL_SCALE_QUARTERLY_EXEMPTION` 常量供政策参考。**附加税额为 L1 外部输入**：由用户在 `declare_surcharge` 接口显式输入 `urban_construction_tax`/`education_surcharge`/`local_education_surcharge` 三个税额（依据用户根据增值税报表实际申报得出），系统不做自动计算、不派生、不从 VAT 反推。系统职责仅限于：将用户输入的三个税额过账为凭证（借 640302/640303/640304，贷 222110/222111/222112）、级联重算所得税与期间损益结转、在报表中动态反映（IS 的 `tax_surcharges` 字段读 6403 子科目，BS 的 `surcharge_liability` 字段读 222110/111/112 贷方余额）。月结引擎 `engine_tax.py` 不包含附加税计算或计提逻辑。
+**教育费附加/地方教育附加季度免征**（财税〔2016〕12 号）：季度不含税销售额 ≤ 30 万时，教育费附加（3%）和地方教育附加（2%）免征，城建税（7%）照常征收。`policy/vat_facts.py` 的 `SmallScaleVATPolicy.quarterly_threshold` 提供季度免征阈值供政策参考。**附加税额为 L1 外部输入**：由用户在 `declare_surcharge` 接口显式输入 `urban_construction_tax`/`education_surcharge`/`local_education_surcharge` 三个税额（依据用户根据增值税报表实际申报得出），系统不做自动计算、不派生、不从 VAT 反推。系统职责仅限于：将用户输入的三个税额过账为凭证（借 640302/640303/640304，贷 222110/222111/222112）、级联重算所得税与期间损益结转、在报表中动态反映（IS 的 `tax_surcharges` 字段读 6403 子科目，BS 的 `surcharge_liability` 字段读 222110/111/112 贷方余额）。月结引擎 `engine_tax.py` 不包含附加税计算或计提逻辑。
 
 ### BR-26: 运行时校验护栏（纵深防御）
 

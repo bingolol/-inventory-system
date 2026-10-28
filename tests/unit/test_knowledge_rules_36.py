@@ -497,6 +497,8 @@ def test_mcp_tools_same_rule_id(seeded, monkeypatch):
 def test_drift_key_sources_and_no_old_caliber(catalog):
     from pathlib import Path
 
+    repo_root = Path(__file__).resolve().parents[2]
+
     def rule_version(rule_id, version):
         """按编号和版本取一条目录规则。"""
         return next(rule for rule in catalog.rules
@@ -505,7 +507,7 @@ def test_drift_key_sources_and_no_old_caliber(catalog):
     docs = ''
     for name in ('docs/业务/会计实务.md', 'docs/设计/税务引导设计.md',
                  'docs/业务/小企业会计准则.md', 'docs/业务/业务因果链.md'):
-        docs += Path(name).read_text(encoding='utf-8')
+        docs += (repo_root / name).read_text(encoding='utf-8')
     for keyword in ('2023年第19号', '2026年第10号', '2026年第4号',
                     '2023年第12号', '财税〔2016〕12号', '2021年第28号',
                     '城市维护建设税法', '小企业会计准则'):
@@ -554,10 +556,10 @@ def test_drift_key_sources_and_no_old_caliber(catalog):
         assert any(host in primary.url for host in (
             'chinatax.gov.cn', 'mof.gov.cn', 'npc.gov.cn', 'gov.cn')), rule.rule_id
 
-    doc_text = Path('docs/业务/知识规则库.md').read_text(encoding='utf-8')
-    assert '181 个规则版本' in doc_text
-    assert '172 个 rule_id' in doc_text
-    assert '32 个显式缺口' in doc_text
+    doc_text = (repo_root / 'docs/业务/知识规则库.md').read_text(encoding='utf-8')
+    assert f'{len(catalog.rules)} 个规则版本' in doc_text
+    assert f'{len({rule.rule_id for rule in catalog.rules})} 个 rule_id' in doc_text
+    assert f'{len(catalog.gaps)} 个显式缺口' in doc_text
     assert 'TAX-VAT-003' in doc_text and '已退役' in doc_text
 
 def test_pending_rules_are_visible_in_coverage(seeded):

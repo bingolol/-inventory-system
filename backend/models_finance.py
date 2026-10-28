@@ -332,6 +332,8 @@ class PurchaseEstimateItem(Base):
 # 税务申报声明（L1 外部输入）
 # ═══════════════════════════════════════════════════════════
 
+OUTPUT_TAX_SEMANTICS_INVOICE_TAX_TOTAL = "invoice_tax_total"
+
 
 class VATDeclaration(Base):
     """增值税申报声明（L1）— 用户提交时锁定快照"""
@@ -343,6 +345,8 @@ class VATDeclaration(Base):
     taxpayer_type       = Column(String(20), nullable=False)
     total_revenue_l1    = Column(Numeric(14, 2), default=Decimal("0"), info={"tier":"L1","source":"external"})
     output_tax_l1       = Column(Numeric(14, 2), default=Decimal("0"), info={"tier":"L1","source":"external"})
+    output_tax_semantics = Column(String(20), nullable=True,
+                                  comment="output_tax_l1 口径：invoice_tax_total=票面税额合计；NULL=旧口径待回填")
     input_tax_l1        = Column(Numeric(14, 2), default=Decimal("0"), info={"tier":"L1","source":"external"})
     vat_payable_l1      = Column(Numeric(14, 2), default=Decimal("0"), info={"tier":"L1","source":"external"})
     carry_forward_l1    = Column(Numeric(14, 2), default=Decimal("0"), info={"tier":"L1","source":"external"})

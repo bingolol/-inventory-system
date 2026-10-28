@@ -9,7 +9,7 @@
 |------|------|------|--------------|
 | G-02 | `time.sleep` | tests/**/*.py | 0 |
 | G-03 | `assert True` / 空测试 | tests/**/*.py | 0 |
-| G-04 | `try/except: pass` | tests/**/*.py | 0（落地过程发现 6 处，当场改为 `contextlib.suppress`：integration/conftest.py、integration/test_bank_reconcile.py、invariants/conftest.py、transaction/conftest.py、transaction/test_salary_iit_withholding.py、transaction/test_security_middleware.py） |
+| G-04 | `try/except: pass` / `suppress(Exception|BaseException)` | tests/**/*.py | 0（落地过程发现 6 处，当场改为窄化 `contextlib.suppress`：integration/conftest.py、integration/test_bank_reconcile.py、invariants/conftest.py、transaction/conftest.py、transaction/test_salary_iit_withholding.py、transaction/test_security_middleware.py；2026-10-28 起检测器同时拦截 `suppress(Exception|BaseException)`） |
 | G-05 | skip 无 reason / xfail（pytest + e2e `test.skip()` 无参） | tests/**/*.py、frontend/tests/e2e/*.spec.js | 0（#48 已补 reason；allowlist 条目已删除） |
 | G-09 | 前端测试 `console.log`/`debugger`（console 捕获器白名单） | frontend/tests/**/*.js（排除 qiaoyou-*） | 0（#48 落地 error） |
 | G-11 | 裸 `except:` | backend/**（排除 migrations/scripts/ARCHIVE） | 0 |

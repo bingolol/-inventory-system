@@ -33,7 +33,7 @@ def derive_tax_debit_lines(tax_type: str, declared, *, vat_type: str | None = No
         lines = []
         for code, amount in surcharge_components:
             value = _d(amount).quantize(Q2)
-            if value > Q2:
+            if value > 0:
                 lines.append(_line(code, value))
         return lines
     if tax_type == "income_tax":

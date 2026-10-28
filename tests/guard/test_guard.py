@@ -31,6 +31,8 @@ SAMPLES: dict[str, tuple[list[tuple[str, str]], list[tuple[str, str]]]] = {
     "G-04": (
         [
             ("tests/unit/test_demo.py", "def test_demo():\n    try:\n        int('x')\n    except ValueError:\n        pass\n    assert True is not None\n"),
+            ("tests/unit/test_demo.py", "import contextlib\n\ndef test_demo():\n    with contextlib.suppress(Exception):\n        int('x')\n    assert True is not None\n"),
+            ("tests/unit/test_demo.py", "import contextlib\n\ndef test_demo():\n    with contextlib.suppress((Exception,)):\n        int('x')\n    assert True is not None\n"),
         ],
         [
             (
@@ -38,6 +40,7 @@ SAMPLES: dict[str, tuple[list[tuple[str, str]], list[tuple[str, str]]]] = {
                 "def test_demo():\n    try:\n        int('x')\n    except ValueError as error:\n    "
                 "    raise AssertionError('不应到这里') from error\n",
             ),
+            ("tests/unit/test_demo.py", "import contextlib\n\ndef test_demo():\n    with contextlib.suppress(OSError):\n        int('x')\n    assert True is not None\n"),
         ],
     ),
     "G-05": (
@@ -55,6 +58,12 @@ SAMPLES: dict[str, tuple[list[tuple[str, str]], list[tuple[str, str]]]] = {
                 "tests/unit/test_demo.py",
                 'import pytest\n\n@pytest.mark.skip(reason="等 #48 修复")\ndef test_demo():\n    assert True is not None\n',
             ),
+            (
+                "tests/unit/test_demo.py",
+                'import pytest\n\n@pytest.mark.skip("等 #48 修复")\ndef test_demo():\n    assert True is not None\n',
+            ),
+            ("tests/unit/test_demo.py", "import pytest\n\ndef test_demo():\n    pytest.skip('未实现')\n"),
+            ("tests/unit/test_demo.py", "import pytest\n\ndef test_demo():\n    pytest.skip(reason='未实现')\n"),
             ("frontend/tests/e2e/demo.spec.js", "test('x', () => {\n  test.skip(true, '等环境就绪');\n});\n"),
             ("frontend/tests/e2e/demo.spec.js", "test('x', () => {\n  test.skip(isReady, '等环境就绪');\n});\n"),
         ],

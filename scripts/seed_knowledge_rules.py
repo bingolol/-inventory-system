@@ -50,8 +50,11 @@ def main() -> int:
         db = SessionLocal()
         try:
             problems = check_catalog(db, catalog)
-        except OperationalError:
-            print('检查失败：数据库尚未初始化，请先运行 --apply')
+        except OperationalError as exc:
+            if 'no such table' in str(exc).lower():
+                print('检查失败：知识规则表结构尚未创建（结构未迁移），请先运行 --apply')
+            else:
+                print(f'检查失败：数据库查询失败：{exc}')
             return 1
         finally:
             db.close()

@@ -118,6 +118,12 @@ class TestAmountNormalization:
         assert fp('1', '元') != fp('1', '万元')
         assert fp(None) != fp('0')
 
+    @pytest.mark.parametrize('value', ['nan', 'NaN', 'snan', 'inf', '-Infinity'])
+    def test_non_finite_amount_rejected(self, value):
+        with pytest.raises(BusinessError) as failure:
+            report_contract.normalize_amount(value, '元')
+        assert failure.value.code is ErrorCode.REPORT_CONTRACT_INVALID
+
 
 class TestWarningContract:
     def test_import_dedup_updates_seen_count(self, db, ledger):
@@ -208,6 +214,30 @@ class TestWarningContract:
         assert len(links) == 1
         assert links[0]['source_type'] == 'user_statement'
         assert links[0]['verification'] == 'user_stated'
+
+    def test_serialize_warnings_matches_individual_serialization(self, db, ledger):
+        warning_ids = []
+        for index in range(2):
+            item = ReportWarningItem(
+                row_code='BS-36', column_code='end_amount', field_label='应交税费',
+                current_value=str(index), expected_value=str(index), unit='元',
+                source_links=[SourceLinkInput(
+                    source_type='user_statement', source_id=f'note-{index}',
+                    role='evidence', verification='user_stated', note='用户口述外部页面',
+                )],
+            )
+            warning_ids.append(_import(db, item=item)['created'][0])
+
+        rows = db.query(ReportWarning).filter(
+            ReportWarning.id.in_(warning_ids)).order_by(ReportWarning.id).all()
+        serialized = report_contract.serialize_warnings(db, 1, rows)
+
+        assert len(serialized) == 2
+        assert all(len(item['source_links']) == 1 for item in serialized)
+        assert [item['source_links'][0]['source_id'] for item in serialized] == [
+            'note-0', 'note-1']
+        for row, item in zip(rows, serialized):
+            assert item == report_contract.serialize_warning(db, row)
 
 
 class TestBaselineAndExplanation:

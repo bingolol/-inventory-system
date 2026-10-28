@@ -301,14 +301,14 @@ def _resolve_tax_payment(db: Any, account_id: int, data: PaymentCreate) -> list:
 
     declared = declared.quantize(Q2)
     paid = tax_paid_amount(db, account_id, tax_type, tax_period)
-    if paid > Q2:
+    if paid > 0:
         raise BusinessError(
             code=ErrorCode.DUPLICATE_TAX_PAYMENT,
             data={"period": tax_period, "tax_type_label": label, "paid": paid},
         )
-    paid_net = paid if paid > Q2 else Decimal("0")
+    paid_net = max(paid, Decimal("0"))
     remaining = (declared - paid_net).quantize(Q2)
-    if remaining <= Q2:
+    if remaining <= 0:
         raise BusinessError(
             code=ErrorCode.TAX_PAYMENT_ZERO,
             data={"period": tax_period, "tax_type_label": label},

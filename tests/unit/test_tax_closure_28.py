@@ -16,7 +16,7 @@ import models
 import models_finance
 from commands.base import dispatch
 from commands.cash_commands import CreateExpense, CreatePayment
-from commands.tax_declaration_commands import DeclareIncomeTax, DeclareVAT
+from commands.tax_declaration_commands import DeclareIncomeTax, DeclareSurcharge, DeclareVAT
 from crud.finance import generate_balance_sheet, generate_income_tax_prepayment
 from crud.finance.tax_declarations import derive_tax_status
 from engine_tax_check import TaxCheckEngine
@@ -363,6 +363,24 @@ class TestTaxPaymentAttribution:
             _tax_payment(db, Decimal("0.01"), "vat", "2026-Q3")
         assert failure.value.code is ErrorCode.TAX_PAYMENT_ZERO
 
+    def test_one_cent_tax_can_be_paid(self, db, ledger):
+        _vat_declaration(db, payable=Decimal("0.01"))
+        status = derive_tax_status(db, 1, "vat", "2026-Q3")
+        assert status["status"] == "已申报未缴"
+        assert status["remaining_amount"] == Decimal("0.01")
+
+        result = _tax_payment(db, Decimal("0.01"), "vat", "2026-Q3")
+        lines = _payment_lines(db, result["entity_id"])
+        assert ("222103", Decimal("0.01"), Decimal("0.00")) in lines
+        assert derive_tax_status(db, 1, "vat", "2026-Q3")["status"] == "已缴清"
+
+    def test_one_cent_surcharge_component_can_be_paid(self, db, ledger):
+        _surcharge_declaration(db, urban=Decimal("0.01"), education=Decimal("0"),
+                               local=Decimal("0"))
+        result = _tax_payment(db, Decimal("0.01"), "surcharge", "2026-Q3")
+        lines = _payment_lines(db, result["entity_id"])
+        assert ("222110", Decimal("0.01"), Decimal("0.00")) in lines
+
     def test_other_account_cannot_use_this_declaration(self, db, ledger):
         _vat_declaration(db, payable=Decimal("100"))
         db.add(models.Account(id=2, name="另一个账本", code="other",
@@ -427,6 +445,29 @@ class TestTaxDeclarationStatusDebitLines:
             "account_name": "应交所得税",
             "amount": Decimal(str(declared["tax_supplement_l1"])),
         }]
+
+
+class TestSurchargeDeclarationPosting:
+    def test_one_cent_component_is_posted(self, db, ledger):
+        _vat_declaration(db, payable=Decimal("0.01"))
+        dispatch(DeclareSurcharge(
+            account_id=1, operator="test", period="2026-Q3",
+            urban_construction_tax_l1=Decimal("0.01"),
+            education_surcharge_l1=Decimal("0"),
+            local_education_surcharge_l1=Decimal("0"),
+        ), db)
+
+        move = db.query(AccountMove).filter(
+            AccountMove.source_model == "tax_surcharge",
+            AccountMove.is_reversal == False,
+        ).one()
+        rows = db.query(AccountMoveLine, LedgerAccount).join(
+            LedgerAccount, AccountMoveLine.ledger_account_id == LedgerAccount.id,
+        ).filter(AccountMoveLine.move_id == move.id).all()
+        assert any(
+            account.code == "640302" and _d(line.debit_l2) == Decimal("0.01")
+            for line, account in rows
+        )
 
 
 class TestTaxCheckAutoLoad:

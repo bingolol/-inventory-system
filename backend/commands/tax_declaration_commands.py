@@ -13,7 +13,10 @@ from sqlalchemy.orm import Session
 
 from .base import Command, CommandHandler, register
 from crud.base import log_op
-from models_finance import VATDeclaration, SurchargeDeclaration, IncomeTaxDeclaration
+from models_finance import (
+    IncomeTaxDeclaration, OUTPUT_TAX_SEMANTICS_INVOICE_TAX_TOTAL,
+    SurchargeDeclaration, VATDeclaration,
+)
 from finance_integration import post_journal, get_or_create_ledger_id
 from errors import BusinessError, ErrorCode
 from utils import _d, Q2
@@ -125,6 +128,7 @@ class DeclareVATHandler(CommandHandler):
             taxpayer_type=taxpayer_type,
             total_revenue_l1=vat_result.total_revenue_l1.quantize(Q2),
             output_tax_l1=agg["output_tax_l1"].quantize(Q2),
+            output_tax_semantics=OUTPUT_TAX_SEMANTICS_INVOICE_TAX_TOTAL,
             input_tax_l1=agg["input_tax_l1"].quantize(Q2),
             vat_payable_l1=vat_result.tax_payable.quantize(Q2),
             carry_forward_l1=carry_forward_l1.quantize(Q2),
@@ -136,7 +140,7 @@ class DeclareVATHandler(CommandHandler):
         db.flush()
 
         # 一般纳税人：自动执行 vat_transfer_out（幂等）
-        if taxpayer_type != "small_scale" and vat_result.tax_payable > Q2:
+        if taxpayer_type != "small_scale" and vat_result.tax_payable > 0:
             from models_finance import AccountMove as _AM
             ledger_id = get_or_create_ledger_id(db, cmd.account_id)
             existing_move = db.query(_AM).filter(
@@ -408,7 +412,7 @@ class DeclareSurchargeHandler(CommandHandler):
             # 已有 → 冲红旧凭证 + 重建（BR-REV: 替代旧 delta 模式，避免凭证累计叠加）
             old_total = existing.total_l1
             delta = total - old_total
-            if abs(delta) <= Q2:
+            if delta == 0:
                 return {
                     "id": existing.id,
                     "period": cmd.period,
@@ -485,11 +489,11 @@ def _post_surcharge_journal(db: Session, account_id: int, period: str,
                              urban: Decimal, education: Decimal, local_education: Decimal):
     """过账附加税分录（dr 6403xx cr 2221xx）"""
     taxes = {}
-    if urban > Q2:
+    if urban > 0:
         taxes["640302"] = urban
-    if education > Q2:
+    if education > 0:
         taxes["640303"] = education
-    if local_education > Q2:
+    if local_education > 0:
         taxes["640304"] = local_education
     if not taxes:
         return
@@ -539,8 +543,8 @@ def _cascade_fix(db: Session, account_id: int, period: str) -> dict:
         try:
             from engine_income_tax import IncomeTaxEngine
             r = IncomeTaxEngine(db).calculate(account_id, monthly_period)
-            if abs(r.delta_l2) > Q2:
-                if r.delta_l2 > Q2:
+            if r.delta_l2 != 0:
+                if r.delta_l2 > 0:
                     post_journal(db, account_id, "tax_income", {
                         "amount": r.delta_l2, "date": close_dt,
                         "source_model": "tax_income",

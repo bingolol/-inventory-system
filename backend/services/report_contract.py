@@ -12,6 +12,7 @@ import re
 import uuid
 from datetime import datetime
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
+from typing import Iterable
 
 from sqlalchemy.orm import Session
 
@@ -41,6 +42,7 @@ DEFAULT_COLUMN = {
 }
 _AMOUNT_CLEAN = re.compile(r'[\s,，¥￥元]')
 _ANCHOR_PATTERN = re.compile(r'^(monthly|quarterly|annual):(\d{4}-\d{2}-\d{2}):(\d{4}-\d{2}-\d{2})$')
+_UNSET = object()  # 区分“未传来源链接”与“已传入空列表”
 
 
 def warning_task_key(warning_id: int) -> str:
@@ -64,7 +66,10 @@ def normalize_amount(value, unit: str = '元'):
     text = text.replace('万元', '').replace('元', '')
     text = _AMOUNT_CLEAN.sub('', text)
     try:
-        return Decimal(text).quantize(UNIT_QUANT[unit], rounding=ROUND_HALF_UP)
+        amount = Decimal(text)
+        if not amount.is_finite():
+            raise InvalidOperation
+        return amount.quantize(UNIT_QUANT[unit], rounding=ROUND_HALF_UP)
     except (InvalidOperation, ValueError):
         raise BusinessError(code=ErrorCode.REPORT_CONTRACT_INVALID,
                             data={'details': f'金额无法识别：{value}'})
@@ -168,15 +173,35 @@ def add_source_links(db: Session, account_id: int, target_type: str, target_key:
     return rows
 
 
-def list_source_links(db: Session, account_id: int, target_type: str, target_key: str) -> list[dict]:
-    rows = db.query(ReportSourceLink).filter_by(
-        account_id=account_id, target_type=target_type, target_key=target_key,
-    ).order_by(ReportSourceLink.id).all()
-    return [{
+def _source_link_dict(row) -> dict:
+    """把来源链接 ORM 行转成接口返回结构。"""
+    return {
         'id': row.id, 'source_type': row.source_type, 'source_id': row.source_id,
         'role': row.role, 'amount': format_amount(row.amount), 'period': row.period,
         'as_of': row.as_of, 'verification': row.verification, 'note': row.note,
-    } for row in rows]
+    }
+
+
+def list_source_links_bulk(db: Session, account_id: int, target_type: str,
+                           target_keys: Iterable[str]) -> dict[str, list[dict]]:
+    """一次取回多个对象的来源链接，按 target_key 分组。"""
+    keys = list(target_keys)
+    if not keys:
+        return {}
+    rows = db.query(ReportSourceLink).filter(
+        ReportSourceLink.account_id == account_id,
+        ReportSourceLink.target_type == target_type,
+        ReportSourceLink.target_key.in_(keys),
+    ).order_by(ReportSourceLink.id).all()
+    grouped: dict[str, list[dict]] = {}
+    for row in rows:
+        grouped.setdefault(row.target_key, []).append(_source_link_dict(row))
+    return grouped
+
+
+def list_source_links(db: Session, account_id: int, target_type: str, target_key: str) -> list[dict]:
+    """取单个对象的来源链接。"""
+    return list_source_links_bulk(db, account_id, target_type, [target_key]).get(target_key, [])
 
 
 CONFIRMED_CATEGORIES = ('must_fix', 'verify', 'explainable')
@@ -201,8 +226,12 @@ def _suggestion(row: ReportWarning, has_confirmed: bool) -> tuple[str, str]:
 
 
 def serialize_warning(db: Session, row: ReportWarning, decision: dict | None = None,
-                      decision_revision: int = 0, has_confirmed: bool = False) -> dict:
+                      decision_revision: int = 0, has_confirmed: bool = False,
+                      source_links=_UNSET) -> dict:
     suggested_category, suggestion_reason = _suggestion(row, has_confirmed)
+    if source_links is _UNSET:
+        source_links = list_source_links(
+            db, row.account_id, 'warning', f'warning:{row.id}')
     return {
         'id': row.id, 'account_id': row.account_id, 'anchor_key': row.anchor_key,
         'version_id': row.version_id, 'source': row.source, 'report_type': row.report_type,
@@ -220,7 +249,7 @@ def serialize_warning(db: Session, row: ReportWarning, decision: dict | None = N
         'decision': decision, 'decision_revision': decision_revision,
         'suggested_category': suggested_category,
         'suggestion_reason': suggestion_reason,
-        'source_links': list_source_links(db, row.account_id, 'warning', f'warning:{row.id}'),
+        'source_links': source_links,
     }
 
 
@@ -255,9 +284,12 @@ def serialize_warnings(db: Session, account_id: int, rows: list[ReportWarning]) 
     warning_ids = [row.id for row in rows]
     decisions = _latest_decisions(db, account_id, warning_ids)
     confirmed = _confirmed_warning_ids(db, account_id, warning_ids)
+    links = list_source_links_bulk(
+        db, account_id, 'warning', [f'warning:{warning_id}' for warning_id in warning_ids])
     return [
         serialize_warning(db, row, *decisions.get(row.id, (None, 0)),
-                          has_confirmed=row.id in confirmed)
+                          has_confirmed=row.id in confirmed,
+                          source_links=links.get(f'warning:{row.id}', []))
         for row in rows
     ]
 

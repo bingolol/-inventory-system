@@ -405,6 +405,13 @@ class TestExplanationTemplate:
         db.flush()
         return warning_id
 
+    def test_preview_rejects_malformed_row_code(self, db, ledger):
+        _seed_report(db)
+        warning_id = self._warning(db, row_code='IS-x1')
+        with pytest.raises(BusinessError) as failure:
+            build_preview(db, 1, ReportExplanationDraftRequest(warning_id=warning_id))
+        assert failure.value.code is ErrorCode.REPORT_TRACE_INVALID
+
     def test_preview_contains_position_values_and_processing_claim(self, db, ledger):
         _seed_report(db)
         warning_id = self._warning(db)

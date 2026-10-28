@@ -319,9 +319,9 @@ def derive_tax_status(db: Session, account_id: int, tax_type: str, period: str) 
         status = "未申报"
         remaining = None
     else:
-        paid_net = paid if paid > Q2 else Decimal("0")
+        paid_net = max(paid, Decimal("0"))
         remaining = (declared - paid_net).quantize(Q2)
-        if remaining <= Q2:
+        if remaining <= 0:
             status = "已缴清"
         else:
             status = "已申报未缴"

@@ -36,7 +36,11 @@ def _statement_for(row_code: str, report: dict) -> tuple[str, int]:
     text = str(row_code)
     prefix = text.split('-')[0].upper()
     if prefix in STATEMENT_BY_PREFIX and '-' in text:
-        return STATEMENT_BY_PREFIX[prefix], int(text.split('-', 1)[1])
+        try:
+            return STATEMENT_BY_PREFIX[prefix], int(text.split('-', 1)[1])
+        except ValueError:
+            raise BusinessError(code=ErrorCode.REPORT_TRACE_INVALID,
+                                data={'details': f'警告行次格式无效：{row_code}'}) from None
     matches = []
     for statement in STATEMENT_PREFIX:
         for row in report.get(statement) or []:

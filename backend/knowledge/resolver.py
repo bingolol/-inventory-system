@@ -88,17 +88,9 @@ def _resolve_group(records: Iterable[RuleRecord], as_of: str,
 def load_records(db) -> list[RuleRecord]:
     """一次加载规则、来源和关联，供 API/覆盖矩阵批量解析。"""
     rules = db.query(KnowledgeRule).all()
-    sources = db.query(KnowledgeRuleSource).all()
-    links = db.query(KnowledgeRuleLink).all()
-    source_map = {}
-    for source in sources:
-        source_map.setdefault(source.rule_version_id, []).append(source)
-    link_map = {}
-    for link in links:
-        link_map.setdefault(link.rule_version_id, []).append(link)
+    # sources/links 关系是 selectin 预载，直接读取可避免再做两次全表查询
     return [
-        RuleRecord(rule=rule, sources=source_map.get(rule.id, []),
-                   links=link_map.get(rule.id, []))
+        RuleRecord(rule=rule, sources=list(rule.sources), links=list(rule.links))
         for rule in rules
     ]
 

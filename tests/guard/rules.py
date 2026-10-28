@@ -4,7 +4,7 @@
 本票只落地 error 级且当前可清零的规则：
     G-02 time.sleep            （tests）
     G-03 assert True / 空测试  （tests）
-    G-04 try/except: pass      （tests）
+    G-04 try/except: pass / suppress(Exception|BaseException)（tests）
     G-05 skip 无 reason / xfail（tests Python 部分 + e2e JS 部分）
     G-09 console.log/debugger  （frontend/tests，console 捕获器白名单）
     G-21 console.*             （frontend/tests，console 捕获器白名单）
@@ -55,8 +55,14 @@ def _attr_chain(node: ast.AST) -> str:
     return ".".join(reversed(parts))
 
 
-def _decorator_reason_kwarg(dec: ast.AST) -> bool:
-    return isinstance(dec, ast.Call) and any(kw.arg == "reason" for kw in dec.keywords)
+def _marker_has_reason(chain: str, dec: ast.AST) -> bool:
+    """判断 skip/xfail 装饰器是否写了 reason（skip 允许首个位置参数）。"""
+    if not isinstance(dec, ast.Call):
+        return False
+    if any(kw.arg == "reason" for kw in dec.keywords):
+        return True
+    # pytest.mark.skip 的首个位置参数就是 reason；skipif/xfail 的首参是条件
+    return chain == "pytest.mark.skip" and bool(dec.args)
 
 
 # ---------- Python 检测器（签名：rel_path, tree -> Iterable[Violation]） ----------
@@ -91,12 +97,26 @@ def _detect_g03(rel: str, tree: ast.Module):
                 yield Violation("G-03", rel, node.lineno, f"空测试：{node.name}（只有 pass/常量/文档字符串，没有行为）")
 
 
+def _is_broad_exception(node: ast.AST) -> bool:
+    if isinstance(node, ast.Name) and node.id in {"Exception", "BaseException"}:
+        return True
+    if isinstance(node, (ast.Tuple, ast.List)):
+        return any(_is_broad_exception(element) for element in node.elts)
+    return False
+
+
 def _detect_g04(rel: str, tree: ast.Module):
     for node in ast.walk(tree):
         if isinstance(node, ast.Try):
             for handler in node.handlers:
                 if len(handler.body) == 1 and isinstance(handler.body[0], ast.Pass):
                     yield Violation("G-04", rel, handler.lineno, "禁止 try/except: pass，至少记录或断言异常")
+        if isinstance(node, ast.Call) and _attr_chain(node.func) in {
+            "contextlib.suppress", "suppress"
+        }:
+            if any(_is_broad_exception(arg) for arg in node.args):
+                yield Violation("G-04", rel, node.lineno,
+                                "禁止 suppress(Exception/BaseException)，窄化异常类型或显式处理")
 
 
 def _detect_g05_python(rel: str, tree: ast.Module):
@@ -105,11 +125,13 @@ def _detect_g05_python(rel: str, tree: ast.Module):
             for dec in node.decorator_list:
                 target = dec.func if isinstance(dec, ast.Call) else dec
                 chain = _attr_chain(target)
-                if chain in {"pytest.mark.skip", "pytest.mark.xfail", "pytest.mark.skipif"} and not _decorator_reason_kwarg(dec):
+                if chain in {"pytest.mark.skip", "pytest.mark.xfail", "pytest.mark.skipif"} and not _marker_has_reason(chain, dec):
                     yield Violation("G-05", rel, dec.lineno, f"{chain} 缺 reason，写明跳过原因")
         if isinstance(node, ast.Call):
             chain = _attr_chain(node.func)
-            if chain == "pytest.skip" and not node.args:
+            if chain == "pytest.skip" and not node.args and not any(
+                kw.arg == "reason" for kw in node.keywords
+            ):
                 yield Violation("G-05", rel, node.lineno, "pytest.skip() 缺 reason，写明跳过原因")
 
 
@@ -242,7 +264,7 @@ RULE_META = {
     for meta in (
         RuleMeta("G-02", "tests 内 time.sleep", "error"),
         RuleMeta("G-03", "assert True / 空测试", "error"),
-        RuleMeta("G-04", "try/except: pass", "error"),
+        RuleMeta("G-04", "try/except: pass / suppress(Exception|BaseException)", "error"),
         RuleMeta("G-05", "skip 无 reason / xfail（pytest + e2e）", "error"),
         RuleMeta("G-09", "前端测试 console.log/debugger", "error"),
         RuleMeta("G-11", "backend 裸 except:", "error"),
@@ -310,8 +332,6 @@ SCOPED_RULES = {
     "js_frontend_tests": ("G-09", "G-21"),
     "js_src": ("G-18", "G-19"),
 }
-
-_SKIP_DIRS = {"__pycache__", "node_modules", ".git", "dist"}
 
 
 def iter_scope_files(repo_root: Path, scope: FileScope):
