@@ -33,6 +33,8 @@ def _print_coverage(db) -> None:
     print(f"  税种: active {coverage['taxes']['active']} / gap {coverage['taxes']['gaps']}")
     print(f"  业务场景: active {coverage['business_scenes']['active']} / "
           f"gap {coverage['business_scenes']['gaps']}")
+    print(f"  交易场景: active {coverage['transaction_scenes']['active']} / "
+          f"gap {coverage['transaction_scenes']['gaps']}")
 
 
 def main() -> int:

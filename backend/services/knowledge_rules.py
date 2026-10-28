@@ -209,7 +209,8 @@ def list_rules(db: Session, *, rule_id=None, domain=None, scope=None, status=Non
     if not items and target_type:
         report = coverage(db, as_of=as_of, account_id=account_id)
         groups = (report['reports'].values() if target_type == 'report_line'
-                  else [report['accounts'], report['taxes'], report['business_scenes']])
+                  else [report['accounts'], report['taxes'], report['business_scenes'],
+                        report['transaction_scenes']])
         for group in groups:
             for item in group.get('items', []):
                 if (item['target_type'] == target_type
