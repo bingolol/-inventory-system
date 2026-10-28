@@ -9,6 +9,7 @@ import models_finance
 from errors import BusinessError, ErrorCode
 from finance_integration import EXPENSE_ACCOUNT_CODE_MAP  # noqa: F401 保证图表初始化同一入口
 from models_finance import AccountMove, AccountMoveLine, Ledger, LedgerAccount
+from models_knowledge import KnowledgeRule, KnowledgeRuleLink, KnowledgeRuleSource
 from models_reporting import (
     ReportBaselineDecision, ReportExplanationDraft, ReportVersion, ReportWarning,
 )
@@ -84,6 +85,48 @@ def _version(db, report):
     db.add(version)
     db.flush()
     return version
+
+
+def _version_at(db, report, period_start, period_end):
+    """按指定属期构造已保存版本，用于历史规则版本解析。"""
+    snapshot = dict(report)
+    snapshot['period_start'] = period_start
+    snapshot['period_end'] = period_end
+    version = ReportVersion(
+        account_id=1, report_type='monthly', reference_date=period_end,
+        period_start=period_start, period_end=period_end,
+        basis_note='历史规则版本测试', snapshot=snapshot,
+        snapshot_sha256=report_fingerprint(snapshot),
+    )
+    db.add(version)
+    db.flush()
+    return version
+
+
+def _rule(db, rule_id, title, links, *, version=1, effective_from='2020-01-01',
+          effective_to=None, status='active', source_title='测试依据'):
+    """插入一条带主来源和目标的规则版本，正文不进入下钻结果。"""
+    rule = KnowledgeRule(
+        rule_id=rule_id, version=version,
+        domain='tax' if rule_id.startswith('TAX-') else 'accounting',
+        scope='global', title=title, body='测试正文不应出现在下钻结果中。',
+        conditions={}, effective_from=effective_from, effective_to=effective_to,
+        status=status, verification_status='verified', verification_note='',
+        examples=[], common_errors=[],
+    )
+    db.add(rule)
+    db.flush()
+    db.add(KnowledgeRuleSource(
+        rule_version_id=rule.id, source_type='regulation', title=source_title,
+        document_no='测试文号', url='https://example.invalid/rule',
+        publish_date='2020-01-01', review_date='2026-10-01', excerpt='测试条款',
+        is_primary=True,
+    ))
+    for target_type, target_key in links:
+        db.add(KnowledgeRuleLink(rule_version_id=rule.id, target_type=target_type,
+                                 target_key=target_key))
+    db.flush()
+    return rule
 
 
 def _import(db, item=None, version_id=None, source_text='外部提示'):
@@ -345,3 +388,78 @@ class TestNumberTrace:
         with pytest.raises(BusinessError):
             build_number_trace(db, 1, statement='balance_sheet', line='NOPE',
                                version_id=version.id)
+
+
+class TestNumberTraceRules:
+    def test_trace_resolves_line_account_and_tax_rules(self, db, ledger):
+        _seed_report(db)
+        _rule(db, 'ACC-BS-036', '应交税费列示', [('report_line', 'balance_sheet:36')])
+        _rule(db, 'ACC-GL-222110', '应交城建税', [('account', '222110')])
+        _rule(db, 'ACC-GL-222105', '应交所得税', [('account', '222105')])
+        _rule(db, 'TAX-SUR-TEST', '附加税规则', [('tax_type', 'surcharge')])
+        _rule(db, 'TAX-CIT-TEST', '企业所得税规则', [('tax_type', 'cit')])
+        _rule(db, 'TAX-VAT-TEST', '增值税规则', [('tax_type', 'vat')])
+
+        trace = build_number_trace(db, 1, statement='balance_sheet', line='BS-36',
+                                   anchor=ANCHOR)
+
+        ids = {rule['id'] for rule in trace['rules']}
+        assert {'ACC-BS-036', 'ACC-GL-222110', 'ACC-GL-222105',
+                'TAX-SUR-TEST', 'TAX-CIT-TEST'} <= ids
+        # 本期没有增值税明细科目，不能把增值税规则硬套到应交税费上。
+        assert 'TAX-VAT-TEST' not in ids
+        assert all('body' not in rule for rule in trace['rules'])
+
+        by_account = {item['account_code']: item for item in trace['components']}
+        assert 'ACC-GL-222110' in by_account['222110']['rule_ids']
+        assert 'TAX-SUR-TEST' in by_account['222110']['rule_ids']
+        assert 'ACC-GL-222105' in by_account['222105']['rule_ids']
+        assert 'TAX-CIT-TEST' in by_account['222105']['rule_ids']
+
+    def test_trace_keeps_pending_when_no_rule_matches(self, db, ledger):
+        _seed_report(db)
+        trace = build_number_trace(db, 1, statement='balance_sheet', line='BS-39',
+                                   anchor=ANCHOR)
+        assert [rule['id'] for rule in trace['rules']] == ['RULE-PENDING']
+        assert trace['rules'][0]['status'] == 'missing'
+        assert all(item['rule_ids'] == [] for item in trace['components'])
+
+    def test_trace_resolves_rule_version_by_period_end(self, db, ledger):
+        report = _seed_report(db)
+        _rule(db, 'ACC-BS-009', '存货列示（旧版）',
+              [('report_line', 'balance_sheet:9')], version=1,
+              effective_from='2020-01-01', effective_to='2025-12-31',
+              status='superseded')
+        _rule(db, 'ACC-BS-009', '存货列示（2026版）',
+              [('report_line', 'balance_sheet:9')], version=2,
+              effective_from='2026-01-01')
+        old_version = _version_at(db, report, '2025-09-01', '2025-09-30')
+
+        current = build_number_trace(db, 1, statement='balance_sheet', line='BS-9',
+                                     anchor=ANCHOR)
+        historical = build_number_trace(db, 1, statement='balance_sheet', line='BS-9',
+                                        version_id=old_version.id)
+
+        assert [(rule['id'], rule['version']) for rule in current['rules']] == [
+            ('ACC-BS-009', 2)]
+        assert [(rule['id'], rule['version']) for rule in historical['rules']] == [
+            ('ACC-BS-009', 1)]
+
+    @pytest.mark.parametrize('statement,line,line_rule_id', [
+        ('balance_sheet', 'BS-39', 'ACC-BS-039'),
+        ('balance_sheet', 'BS-9', 'ACC-BS-009'),
+        ('balance_sheet', 'BS-36', 'ACC-BS-036'),
+        ('balance_sheet', 'BS-51', 'ACC-BS-051'),
+        ('income_statement', 'IS-31', 'ACC-IS-031'),
+    ])
+    def test_trace_matches_default_catalog_targets(self, db, ledger, statement, line,
+                                                   line_rule_id):
+        from knowledge.catalog import load_default_catalog
+        from knowledge.seed import apply_catalog
+
+        apply_catalog(db, load_default_catalog())
+        _seed_report(db)
+        trace = build_number_trace(db, 1, statement=statement, line=line, anchor=ANCHOR)
+        ids = {rule['id'] for rule in trace['rules']}
+        assert line_rule_id in ids
+        assert 'RULE-PENDING' not in ids

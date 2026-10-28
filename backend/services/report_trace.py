@@ -6,6 +6,7 @@ from sqlalchemy.orm import Session
 
 from crud.finance._snapshot import LedgerSnapshot
 from errors import BusinessError, ErrorCode
+from knowledge.resolver import RuleVersionConflict, load_records, resolve_target
 from models_finance import AccountMove, AccountMoveLine, LedgerAccount
 from models_reporting import ReportBaselineDecision, ReportExplanationDraft, ReportWarning
 from services.report_contract import (
@@ -17,6 +18,22 @@ from services.knowledge_rules import describe_rule_refs
 from utils import _d, Q2, end_of_day
 
 ASSET_LAST_LINE = 30
+
+# 应交税费明细科目到税种目标的映射；只覆盖 #36 已有税种规则的核心税种。
+# 消费税、资源税等科目只取科目规则，不硬套到增值税/附加税目标。
+ACCOUNT_TAX_TYPES = {
+    '222101': 'vat', '222102': 'vat', '222103': 'vat',
+    '222106': 'vat', '222107': 'vat',
+    '222105': 'cit', '222108': 'iit',
+    '222110': 'surcharge', '222111': 'surcharge', '222112': 'surcharge',
+}
+# 利润表行到税种目标：金额没有税种明细科目时仍能引用对应税种规则。
+LINE_TAX_TYPES = {
+    ('income_statement', 3): ('surcharge',),
+    ('income_statement', 6): ('surcharge',),
+    ('income_statement', 10): ('surcharge',),
+    ('income_statement', 31): ('cit',),
+}
 
 
 def _line_code(statement: str, line_no) -> str:
@@ -294,6 +311,18 @@ def _unknowns(report: dict, row: dict, difference, row_amount=None):
     return issues
 
 
+def _conflict_rule(code, details: str) -> dict:
+    """规则元数据不可解析时的降级提示，不阻断金额下钻。"""
+    title = ('规则版本冲突' if code == ErrorCode.KNOWLEDGE_RULE_VERSION_CONFLICT
+             else '规则来源冲突')
+    return {
+        'id': 'RULE-CONFLICT', 'title': title,
+        'source': details, 'source_clause': '',
+        'effective_period': '', 'status': 'conflict',
+        'gap_reason': details, 'conditions': {}, 'targets': [],
+    }
+
+
 def rules_for_trace(db: Session, rule_ids, as_of=None, account_id=None) -> list[dict]:
     """下钻用规则元数据；来源/版本冲突降级为一行提示，不阻断金额下钻。"""
     try:
@@ -302,14 +331,67 @@ def rules_for_trace(db: Session, rule_ids, as_of=None, account_id=None) -> list[
         if exc.code not in (ErrorCode.KNOWLEDGE_RULE_SOURCE_CONFLICT,
                             ErrorCode.KNOWLEDGE_RULE_VERSION_CONFLICT):
             raise
-        title = ('规则版本冲突' if exc.code == ErrorCode.KNOWLEDGE_RULE_VERSION_CONFLICT
-                 else '规则来源冲突')
-        return [{
-            'id': 'RULE-CONFLICT', 'title': title,
-            'source': exc.data.get('details', ''), 'source_clause': '',
-            'effective_period': '', 'status': 'conflict',
-            'gap_reason': exc.message, 'conditions': {}, 'targets': [],
-        }]
+        return [_conflict_rule(exc.code, exc.data.get('details', '') or exc.message)]
+
+
+def _account_target_keys(code: str) -> list[str]:
+    """科目目标键：先精确科目，再逐级上溯到上级科目（640302 → 640301 → 6403）。"""
+    text = str(code or '').strip()
+    keys = [text] if text else []
+    while len(text) > 4:
+        text = text[:-2]
+        keys.append(text)
+    return keys
+
+
+def _target_rule_ids(records, target_type: str, target_key: str, *, as_of,
+                     account_id) -> list[str]:
+    """用现有 resolver 取目标期末有效版本，只返回 rule_id。"""
+    return [record.rule.rule_id for record in resolve_target(
+        records, target_type, target_key, as_of=as_of, account_id=account_id,
+    )]
+
+
+def _rules_for_components(db: Session, components: list[dict], statement: str,
+                          line_no, *, as_of: str, account_id: int) -> list[str]:
+    """按报表行/科目/税种目标解析当前有效规则编号，并回填每个组成项。
+
+    只引用 rule_id，不复制规则正文；目标期末没有生效版本时不虚构规则。
+    """
+    records = load_records(db)
+    cache: dict[tuple[str, str], list[str]] = {}
+
+    def ids_for(target_type: str, target_key: str) -> list[str]:
+        key = (target_type, target_key)
+        if key not in cache:
+            cache[key] = _target_rule_ids(records, target_type, target_key,
+                                          as_of=as_of, account_id=account_id)
+        return cache[key]
+
+    rule_ids = set(ids_for('report_line', f'{statement}:{line_no}'))
+    tax_types = set(LINE_TAX_TYPES.get((statement, line_no), ()))
+    account_ids: dict[str, set[str]] = {}
+    for item in components:
+        code = str(item.get('account_code') or '').strip()
+        if not code or code in account_ids:
+            continue
+        account_ids[code] = {
+            rule_id for key in _account_target_keys(code)
+            for rule_id in ids_for('account', key)
+        }
+        tax_type = ACCOUNT_TAX_TYPES.get(code)
+        if tax_type:
+            tax_types.add(tax_type)
+    tax_ids = {tax_type: set(ids_for('tax_type', tax_type)) for tax_type in tax_types}
+    for item in components:
+        code = str(item.get('account_code') or '').strip()
+        ids = set(account_ids.get(code, ()))
+        ids.update(tax_ids.get(ACCOUNT_TAX_TYPES.get(code), ()))
+        item['rule_ids'] = sorted(ids)
+        rule_ids.update(ids)
+    for ids in tax_ids.values():
+        rule_ids.update(ids)
+    return sorted(rule_ids)
 
 
 def build_number_trace(db: Session, account_id: int, *, statement: str, line: str,
@@ -349,8 +431,16 @@ def build_number_trace(db: Session, account_id: int, *, statement: str, line: st
     warnings = _warnings_for(db, account_id, resolved_anchor, line_code, column, version=version)
     drafts = _drafts_for(db, account_id, resolved_anchor, statement, line_code, version=version)
     baseline = _baseline_diff(db, account_id, period_end, statement, line_code, version=version)
-    rule_ids = sorted({rule for draft in drafts for rule in (draft.get('rule_ids') or [])})
-    rules = rules_for_trace(db, rule_ids, as_of=period_end, account_id=account_id)
+    draft_rule_ids = {rule for draft in drafts for rule in (draft.get('rule_ids') or [])}
+    try:
+        rule_ids = set(_rules_for_components(
+            db, components, statement, row.get('line_no'),
+            as_of=period_end, account_id=account_id,
+        ))
+        rule_ids |= draft_rule_ids
+        rules = rules_for_trace(db, sorted(rule_ids), as_of=period_end, account_id=account_id)
+    except RuleVersionConflict as exc:
+        rules = [_conflict_rule(ErrorCode.KNOWLEDGE_RULE_VERSION_CONFLICT, str(exc))]
     unknowns = _unknowns(report, row, difference, row_amount)
     if row_amount is None:
         coverage = 'unknown'
