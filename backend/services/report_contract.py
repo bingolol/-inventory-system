@@ -97,6 +97,22 @@ def warning_fingerprint(account_id: int, anchor: str, report_type: str, row_code
     return hashlib.sha256(raw.encode('utf-8')).hexdigest()
 
 
+def internal_warning_fingerprint(account_id: int, anchor: str, report_type: str,
+                                 row_code: str, column_code: str, check_code: str,
+                                 source: str = 'internal_check') -> str:
+    """内部检查的稳定身份：金额变化不产生新警告，已有决定继续挂在原警告上。"""
+    if source != 'internal_check':
+        raise BusinessError(code=ErrorCode.REPORT_CONTRACT_INVALID,
+                            data={'details': '内部检查指纹只能用于 internal_check 警告'})
+    payload = {
+        'account_id': account_id, 'anchor_key': anchor, 'report_type': report_type,
+        'row_code': row_code, 'column_code': column_code, 'source': source,
+        'check_code': check_code,
+    }
+    raw = json.dumps(payload, sort_keys=True, ensure_ascii=False, separators=(',', ':'))
+    return hashlib.sha256(raw.encode('utf-8')).hexdigest()
+
+
 def _parse_anchor(anchor: str):
     matched = _ANCHOR_PATTERN.fullmatch(anchor or '')
     if not matched:
@@ -234,7 +250,8 @@ def serialize_warning(db: Session, row: ReportWarning, decision: dict | None = N
             db, row.account_id, 'warning', f'warning:{row.id}')
     return {
         'id': row.id, 'account_id': row.account_id, 'anchor_key': row.anchor_key,
-        'version_id': row.version_id, 'source': row.source, 'report_type': row.report_type,
+        'version_id': row.version_id, 'source': row.source, 'check_code': row.check_code,
+        'report_type': row.report_type,
         'period_start': row.period_start, 'period_end': row.period_end,
         'row_code': row.row_code, 'column_code': row.column_code,
         'field_label': row.field_label,
@@ -292,6 +309,53 @@ def serialize_warnings(db: Session, account_id: int, rows: list[ReportWarning]) 
                           source_links=links.get(f'warning:{row.id}', []))
         for row in rows
     ]
+
+
+def upsert_internal_warning(db: Session, account_id: int, *, anchor: str, report_type: str,
+                            period_start: str, period_end: str, version_id: int | None,
+                            check_code: str, row_code: str, column_code: str,
+                            field_label: str, current_value, expected_value,
+                            source_text: str, category: str) -> tuple[ReportWarning, bool]:
+    """按内部检查稳定指纹写入警告。
+
+    重复刷新只更新金额、说明和 seen_count，分类/状态等已有决定保持不变。
+    返回 (警告, 是否新建)；调用方负责统一 flush，避免循环内逐条刷新。
+    """
+    if category not in CATEGORY_VALUES:
+        raise BusinessError(code=ErrorCode.REPORT_CONTRACT_INVALID,
+                            data={'details': f'不支持的警告分类 {category}'})
+    fingerprint = internal_warning_fingerprint(
+        account_id, anchor, report_type, row_code, column_code, check_code)
+    current_norm = normalize_amount(current_value, '元')
+    expected_norm = normalize_amount(expected_value, '元')
+    now = datetime.now()
+    row = db.query(ReportWarning).filter_by(
+        account_id=account_id, anchor_key=anchor, fingerprint=fingerprint,
+    ).first()
+    if row is not None:
+        row.current_value = current_norm
+        row.expected_value = expected_norm
+        row.source_text = source_text
+        row.last_seen_at = now
+        row.seen_count = (row.seen_count or 1) + 1
+        row.check_code = check_code
+        if version_id is not None and row.version_id is None:
+            row.version_id = version_id
+        return row, False
+
+    row = ReportWarning(
+        account_id=account_id, anchor_key=anchor, version_id=version_id,
+        source='internal_check', check_code=check_code, report_type=report_type,
+        period_start=period_start, period_end=period_end,
+        row_code=row_code, column_code=column_code,
+        field_label=field_label or row_code,
+        current_value=current_norm, expected_value=expected_norm,
+        unit='元', source_text=source_text, source_url='', source_date='',
+        category=category, status='open', fingerprint=fingerprint,
+        last_seen_at=now, seen_count=1,
+    )
+    db.add(row)
+    return row, True
 
 
 def import_warnings(db: Session, account_id: int, data, operator: str) -> dict:

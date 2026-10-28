@@ -36,6 +36,10 @@
           <ReportExplanationPanel :explanations="explanations" :warnings="warnings"
             @changed="reloadContracts" />
         </el-tab-pane>
+        <el-tab-pane :label="`预检（${unresolvedCount}）`" name="precheck">
+          <ReportPrecheckPanel :precheck="precheck" :loading="precheckLoading"
+            @refresh="refreshPrecheck" />
+        </el-tab-pane>
       </el-tabs>
     </el-card>
 
@@ -46,10 +50,14 @@
 <script setup>
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import financeApi from '../api/finance'
-import { getReportFillList, listReportExplanations, listReportWarnings } from '../api/reportFill'
+import {
+  getReportFillList, getReportPrecheck, listReportExplanations, listReportWarnings,
+  refreshReportPrecheck,
+} from '../api/reportFill'
 import { listReportVersions } from '../api/reportVersions'
 import ReportExplanationPanel from '../components/ReportExplanationPanel.vue'
 import ReportFillList from '../components/ReportFillList.vue'
+import ReportPrecheckPanel from '../components/ReportPrecheckPanel.vue'
 import ReportTraceDrawer from '../components/ReportTraceDrawer.vue'
 import ReportWarningWorkbench from '../components/ReportWarningWorkbench.vue'
 import { useAccountAwareData } from '../composables/useAccountAwareData'
@@ -64,6 +72,8 @@ const versions = ref([])
 const fill = ref(null)
 const warnings = ref([])
 const explanations = ref([])
+const precheck = ref(null)
+const precheckLoading = ref(false)
 const compareChoice = ref('auto')
 const loading = ref(false)
 const error = ref('')
@@ -77,6 +87,11 @@ const periodVersions = computed(() => (versions.value || []).filter(version => r
   && version.report_type === report.value.report_type
   && version.period_start === report.value.period_start
   && version.period_end === report.value.period_end))
+const unresolvedCount = computed(() => {
+  const counts = precheck.value && precheck.value.counts
+  if (!counts) return 0
+  return (counts.pending || 0) + (counts.must_fix || 0) + (counts.explainable || 0)
+})
 
 function fillParams() {
   const params = { anchor_key: anchorKey.value }
@@ -87,21 +102,24 @@ function fillParams() {
 async function loadContracts(token = epoch) {
   if (!report.value) return
   const params = { anchor_key: anchorKey.value }
-  const [fillResult, warningResult, explanationResult] = await Promise.all([
+  const [fillResult, warningResult, explanationResult, precheckResult] = await Promise.all([
     getReportFillList(fillParams()),
     listReportWarnings(params),
     listReportExplanations(params),
+    getReportPrecheck(params),
   ])
   if (token !== epoch) return
   fill.value = fillResult
   warnings.value = warningResult.items || []
   explanations.value = explanationResult.items || []
+  precheck.value = precheckResult
 }
 
 async function loadAll() {
   if (!reportDate.value) return
   const token = ++epoch
   loading.value = true
+  precheckLoading.value = false
   error.value = ''
   try {
     const [reportResult, versionResult] = await Promise.all([
@@ -147,6 +165,22 @@ async function onCompareChange(value) {
   }
 }
 
+async function refreshPrecheck() {
+  if (!report.value) return
+  const token = ++epoch
+  precheckLoading.value = true
+  error.value = ''
+  try {
+    await refreshReportPrecheck({ anchor_key: anchorKey.value })
+    if (token !== epoch) return
+    await loadContracts(token)
+  } catch (err) {
+    if (token === epoch) error.value = handleError(err, { defaultMsg: '刷新预检失败' }).message
+  } finally {
+    if (token === epoch) precheckLoading.value = false
+  }
+}
+
 function openTrace(params) {
   traceParams.value = params
   traceVisible.value = true
@@ -161,6 +195,8 @@ useAccountAwareData(() => {
   fill.value = null
   warnings.value = []
   explanations.value = []
+  precheck.value = null
+  precheckLoading.value = false
   compareChoice.value = 'auto'
   loadAll()
 })

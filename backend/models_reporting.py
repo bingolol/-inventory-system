@@ -80,6 +80,8 @@ class ReportWarning(Base):
     anchor_key = Column(String(64), nullable=False)
     version_id = Column(Integer, ForeignKey('report_versions.id'), nullable=True, index=True)
     source = Column(String(30), nullable=False)
+    # 内部检查的稳定身份；外部警告保持金额指纹，此列留空。
+    check_code = Column(String(40), nullable=True)
     report_type = Column(String(16), nullable=False)
     period_start = Column(String(10), nullable=False)
     period_end = Column(String(10), nullable=False)

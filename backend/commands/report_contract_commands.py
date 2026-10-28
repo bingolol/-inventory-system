@@ -8,7 +8,8 @@ from schemas.report_contract import (
     ReportExplanationConfirm, ReportExplanationCreate, ReportExplanationUpdateRequest,
     ReportWarningDecisionInput, ReportWarningImport,
 )
-from services import report_contract
+from schemas.report_precheck import ReportPrecheckQuery
+from services import report_contract, report_precheck
 
 
 class _ContractHandler(CommandHandler):
@@ -129,4 +130,20 @@ class BindReportAnchorHandler(_ContractHandler):
         result = report_contract.bind_anchor(db, cmd.account_id, cmd.data.version_id)
         self._emit(db, cmd.account_id, cmd.operator, {'id': cmd.data.version_id},
                    f"绑定报表锚点：警告{result['bound_warnings']}，草稿{result['bound_explanations']}")
+        return result
+
+
+@dataclass
+class RefreshReportPrecheck(Command):
+    data: ReportPrecheckQuery = None
+
+
+@register(RefreshReportPrecheck)
+class RefreshReportPrecheckHandler(_ContractHandler):
+    def handle(self, cmd, db):
+        result = report_precheck.refresh_precheck(
+            db, cmd.account_id, version_id=cmd.data.version_id, anchor=cmd.data.anchor_key)
+        self._emit(db, cmd.account_id, cmd.operator,
+                   {'id': result['warning_ids'][0] if result['warning_ids'] else None},
+                   f"刷新报表预检：新建{result['refresh']['created']}，更新{result['refresh']['updated']}")
         return result
