@@ -2,7 +2,7 @@
 
 > 本文件是项目地图：只放稳定规则和入口，不放流水账、报告细节或会变的状态。
 > 细节在 `docs/` 和 Mnemon。
-> 地图版本：v1.11
+> 地图版本：v1.12
 
 ## 0. 身份与偏好
 
@@ -37,7 +37,8 @@
 
 ## 2. 记忆与事件规则
 
-- **日常三条**：开工前跑记忆简报（`python "C:/Users/Administrator/.mnemon/governance/memory_brief.py" --task "<任务>" --focus "<3–5 个技术关键词>"`）；写入统一走 `event_memory_writer.py` 队列，不直写记忆库；收口时给真正用上的经验 +1，并在报告里点名（没加分也要明说）。
+- **日常三条**：开工前跑记忆简报（`python "C:/Users/Administrator/.mnemon/governance/memory_brief.py" --task "<任务>" --focus "<3–5 个技术关键词>" --workspace "<项目路径>"`）；写入统一走 `event_memory_writer.py` 队列，不直写记忆库；收口时给真正用上的经验 +1，并在报告里点名（没加分也要明说）。
+- **启动先看工作区现场**：简报的「工作区现场」是开工第一个判断依据（分支、HEAD、未提交、并行目录、远端；默认不联网，加 `--verify-remote` 才问远端）；状态记忆写 `source` + `as_of`（经 `create_project_status` 入队），来源变化只报旧、不自动改，检查用 `rollup_check.py --status`（只读）。
 - **长期内容只进三类位置**：稳定规则进本文件或 ADR；项目事实、决策、坑进事件节点（里程碑/证据）；跨项目教训进经验库。过程记录和一次性状态不写。
 - **钩子、草稿、阈值、打分与事件收口细节**见 `docs/规范/记忆系统运维.md`；脚本行为与该文档冲突时以脚本为准，并回改文档。
 
