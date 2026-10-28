@@ -1,7 +1,47 @@
 import { describe, expect, it } from 'vitest'
 import {
-  buildTraceParams, fillSourceText, reportTraceAmount, reportTraceTitle,
+  buildTraceDraftPayload, buildTraceParams, componentTaxText, extractRuleWhy,
+  fillSourceText, reportTraceAmount, reportTraceTitle, ruleImpactText, traceSourceSummary,
+  unexplainedBalanceText,
 } from '../../src/utils/reportFill'
+
+const sampleTrace = {
+  amount: '200.00',
+  unit: '元',
+  period: '2026-09-01~2026-09-30',
+  statement: 'balance_sheet',
+  statement_label: '资产负债表（会小企01表）',
+  line: { code: 'BS-39', label: '其他应付款', row: 39 },
+  column: 'end_amount',
+  formula: '其他应付款 200.00',
+  components: [{
+    label: '其他应付款', amount: '200.00', period: '2026-09-10', account_code: '2241',
+    rule_ids: ['ACC-GL-2241', 'TAX-VAT-TEST'], tax_rule_ids: ['TAX-VAT-TEST'],
+    gap_reason: '',
+    sources: [{
+      source_type: 'account_move', source_id: '1', verification: 'system_query',
+      amount: '200.00', period: '2026-09-10', note: '房租付款',
+    }],
+  }],
+  unexplained_balance: '0.00',
+  unknowns: [],
+  rules: [
+    { id: 'ACC-GL-2241', title: '其他应付款列示', status: 'active', gap_reason: '',
+      targets: [{ target_type: 'account', target_key: '2241' }] },
+    { id: 'TAX-VAT-TEST', title: '增值税规则', status: 'active', gap_reason: '',
+      targets: [{ target_type: 'tax_type', target_key: 'vat' }] },
+    { id: 'RULE-PENDING', title: '规则待补充', status: 'missing', gap_reason: '历史规则待补充' },
+  ],
+  tax_rule_ids: ['TAX-VAT-TEST'],
+  source_summary: '其他应付款 200.00（房租付款）',
+  source_links: [{
+    id: 1, source_type: 'account_move', source_id: '1', role: 'evidence',
+    amount: '200.00', period: '2026-09-10', verification: 'system_query', note: '行级凭证',
+  }],
+  anchor_key: 'quarterly:2026-07-01:2026-09-30',
+  version_id: 5,
+  explanation_drafts: [],
+}
 
 describe('报表页数字下钻工具', () => {
   it('点击报表单元格时带表名、行次、列和锚点', () => {
@@ -47,5 +87,100 @@ describe('报表页数字下钻工具', () => {
       amount: '0.00', coverage_status: 'complete', components: [{ amount: '0.00' }],
     })).toBe('0.00')
     expect(reportTraceAmount(null)).toBe('待确认')
+  })
+})
+
+describe('数字解释与说明草稿工具', () => {
+  it('摘要优先使用后端一行来源；没有组成项时不把空白当 0', () => {
+    expect(traceSourceSummary(sampleTrace)).toBe('其他应付款 200.00（房租付款）')
+    expect(traceSourceSummary({ components: [], source_links: [] })).toBe('无逐笔来源')
+    expect(traceSourceSummary({
+      source_links: [{ source_type: 'account_move', note: '行级来源' }],
+    })).toBe('行级来源：行级来源')
+  })
+
+  it('未解释余额单列，未知不显示为 0', () => {
+    expect(unexplainedBalanceText({ unexplained_balance: null })).toContain('待确认')
+    expect(unexplainedBalanceText({ unexplained_balance: '0.00' })).toContain('全部已解释')
+    expect(unexplainedBalanceText({ unexplained_balance: '12.34' }))
+      .toContain('单列，不并入组成项合计')
+  })
+
+  it('“为什么放这里”只取规则正文中的列示/计入语句，没有就返回空由页面显示规则未说明', () => {
+    expect(extractRuleWhy('其他应付款列示个人垫付形成的负债。')).toContain('列示个人垫付')
+    expect(extractRuleWhy('本科目核算应付未付的款项。')).toBe('')
+    expect(extractRuleWhy('')).toBe('')
+  })
+
+  it('“填错影响”只按规则 links 的目标推导，不编造', () => {
+    const text = ruleImpactText([
+      { target_type: 'report_line', target_key: 'balance_sheet:39' },
+      { target_type: 'account', target_key: '2241' },
+      { target_type: 'tax_type', target_key: 'vat' },
+    ])
+    expect(text).toContain('资产负债表第39行')
+    expect(text).toContain('科目 2241')
+    expect(text).toContain('税种 增值税')
+    expect(ruleImpactText([])).toBe('规则未关联目标，无法推导填错影响')
+  })
+
+  it('税种规则缺失时显示口径待核实，不推定', () => {
+    expect(componentTaxText({ tax_rule_ids: ['TAX-VAT-TEST'] }, sampleTrace))
+      .toContain('已引用税种规则')
+    expect(componentTaxText({}, { tax_rule_ids: ['TAX-VAT-TEST'] }))
+      .toContain('本行税种规则')
+    expect(componentTaxText({}, { tax_rule_ids: [] })).toContain('口径待核实')
+  })
+
+  it('复制到说明草稿生成 target-only 草稿并带 rule_ids/来源链接', () => {
+    const payload = buildTraceDraftPayload(sampleTrace)
+    expect(payload.target_key).toBe('balance_sheet:BS-39')
+    expect(payload.anchor_key).toBe('quarterly:2026-07-01:2026-09-30')
+    expect(payload.version_id).toBe(5)
+    expect(payload.rule_ids).toEqual(['ACC-GL-2241', 'TAX-VAT-TEST'])
+    expect(payload.body_plain).toContain('报表金额：200.00 元')
+    expect(payload.body_plain).toContain('未解释余额：0.00 元（全部已解释）')
+    expect(payload.body_plain).toContain('ACC-GL-2241')
+    expect(payload.body_plain).not.toContain('RULE-PENDING')
+    expect(payload.source_refs.some(ref =>
+      ref.source_type === 'account_move' && ref.note.includes('房租付款'))).toBe(true)
+    expect(payload.source_refs.some(ref =>
+      ref.source_type === 'report_version' && ref.source_id === '5')).toBe(true)
+  })
+
+  it('没有组成项和规则时，草稿写明规则待补充与无逐笔组成项', () => {
+    const trace = {
+      amount: '0.00', unit: '元', period: '2026-09-01~2026-09-30',
+      statement: 'balance_sheet', statement_label: '资产负债表（会小企01表）',
+      line: { code: 'BS-5', label: '预付账款', row: 5 }, column: 'end_amount',
+      components: [], unexplained_balance: '0.00', unknowns: [],
+      rules: [{ id: 'RULE-PENDING', status: 'missing', gap_reason: '该行规则待补充' }],
+      anchor_key: 'monthly:2026-09-01:2026-09-30',
+    }
+    const payload = buildTraceDraftPayload(trace)
+    expect(payload.target_key).toBe('balance_sheet:BS-5')
+    expect(payload.rule_ids).toEqual([])
+    expect(payload.body_plain).toContain('规则待补充：该行规则待补充')
+    expect(payload.body_plain).toContain('无逐笔组成项（不能当作 0）')
+    expect(payload.version_id).toBeUndefined()
+  })
+})
+
+describe('说明草稿来源类型', () => {
+  it('现金流量表流水映射到允许的 source_type，不把未知类型塞进草稿', () => {
+    const payload = buildTraceDraftPayload({
+      amount: '300.00', unit: '元', period: '2026-09-01~2026-09-30',
+      statement: 'cash_flow_statement', statement_label: '现金流量表（会小企03表）',
+      line: { code: 'CF-1', label: '销售产成品收到的现金', row: 1 },
+      column: 'period_amount', components: [{
+        label: '银行流水（bank_txn）', amount: '300.00', sources: [{
+          source_type: 'bank_txn', source_id: '1', note: '销售收款', period: '2026-09-12',
+        }],
+      }], unexplained_balance: '0.00', unknowns: [], rules: [],
+      anchor_key: 'quarterly:2026-07-01:2026-09-30',
+    })
+    expect(payload.source_refs[0].source_type).toBe('bank_transaction')
+    expect(payload.source_refs[0].source_id).toBe('1')
+    expect(payload.body_plain).toContain('销售收款')
   })
 })

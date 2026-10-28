@@ -356,6 +356,91 @@ class TestBaselineAndExplanation:
         assert db.query(ReportExplanationDraft).filter_by(id=draft['id']).one().version_id == version.id
 
 
+class TestTargetOnlyExplanation:
+    """#34：说明草稿可只解释报表行，不再强制挂警告或基准。"""
+
+    def test_schema_requires_anchor_or_version_for_target_only(self):
+        with pytest.raises(ValueError):
+            ReportExplanationCreate(target_key='balance_sheet:BS-36', title='无锚点解释')
+
+    def test_target_only_draft_uses_anchor_and_locatable_target(self, db, ledger):
+        _seed_report(db)
+        draft = report_contract.create_explanation(db, 1, ReportExplanationCreate(
+            target_key='balance_sheet:36', title='应交税费数字解释',
+            body_plain='金额 150.00 由附加税等组成。', anchor_key=ANCHOR,
+            rule_ids=['ACC-BS-036'],
+            source_refs=[SourceLinkInput(
+                source_type='account_move', source_id='1', role='evidence',
+                verification='system_query', note='附加税凭证',
+            )],
+        ), 'test')
+
+        assert draft['warning_id'] is None
+        assert draft['baseline_decision_id'] is None
+        assert draft['anchor_key'] == ANCHOR
+        assert draft['target_key'] == 'balance_sheet:BS-36'
+        assert draft['version_id'] is None
+        links = report_contract.list_source_links(
+            db, 1, 'explanation', f"explanation:{draft['id']}")
+        assert links[0]['source_id'] == '1'
+
+        trace = build_number_trace(db, 1, statement='balance_sheet', line='BS-36',
+                                   anchor=ANCHOR)
+        assert [item['id'] for item in trace['explanation_drafts']] == [draft['id']]
+        assert trace['explanation_drafts'][0]['source_links'][0]['source_id'] == '1'
+        listed = report_contract.list_explanations(db, 1, anchor=ANCHOR)
+        assert [item['id'] for item in listed] == [draft['id']]
+
+    def test_target_only_draft_can_bind_saved_version(self, db, ledger):
+        report = _seed_report(db)
+        version = _version(db, report)
+        draft = report_contract.create_explanation(db, 1, ReportExplanationCreate(
+            target_key='income_statement:IS-31', title='所得税费用数字解释',
+            version_id=version.id,
+        ), 'test')
+        assert draft['anchor_key'] == ANCHOR
+        assert draft['version_id'] == version.id
+        assert draft['target_key'] == 'income_statement:IS-31'
+
+        with pytest.raises(BusinessError) as failure:
+            report_contract.create_explanation(db, 1, ReportExplanationCreate(
+                target_key='income_statement:IS-31', title='锚点不一致',
+                version_id=version.id, anchor_key='monthly:2026-08-01:2026-08-31',
+            ), 'test')
+        assert failure.value.code == ErrorCode.REPORT_CONTRACT_INVALID
+
+    @pytest.mark.parametrize('target_key', [
+        'balance_sheet:999', 'unknown:1', 'BS-36', 'balance_sheet:abc',
+    ])
+    def test_target_only_draft_rejects_unlocatable_target(self, db, ledger, target_key):
+        _seed_report(db)
+        with pytest.raises(BusinessError) as failure:
+            report_contract.create_explanation(db, 1, ReportExplanationCreate(
+                target_key=target_key, title='无法定位的解释', anchor_key=ANCHOR,
+            ), 'test')
+        assert failure.value.code == ErrorCode.REPORT_CONTRACT_INVALID
+
+    def test_target_only_draft_anchor_must_match_live_report(self, db, ledger):
+        _seed_report(db)
+        with pytest.raises(BusinessError) as failure:
+            report_contract.create_explanation(db, 1, ReportExplanationCreate(
+                target_key='balance_sheet:BS-36', title='锚点与报表不一致',
+                anchor_key='monthly:2026-09-02:2026-09-30',
+            ), 'test')
+        assert failure.value.code == ErrorCode.REPORT_CONTRACT_INVALID
+
+    def test_target_only_confirm_changes_status_but_not_ledger(self, db, ledger):
+        _seed_report(db)
+        move_count = db.query(AccountMove).count()
+        draft = report_contract.create_explanation(db, 1, ReportExplanationCreate(
+            target_key='balance_sheet:BS-36', title='应交税费数字解释',
+            anchor_key=ANCHOR,
+        ), 'test')
+        confirmed = report_contract.confirm_explanation(db, 1, draft['id'], 1)
+        assert confirmed['status'] == 'confirmed'
+        assert db.query(AccountMove).count() == move_count
+
+
 class TestNumberTrace:
     @pytest.mark.parametrize('statement,line,expected_amount', [
         ('balance_sheet', 'BS-39', '200.00'),

@@ -43,7 +43,7 @@
       </el-tabs>
     </el-card>
 
-    <ReportTraceDrawer v-model="traceVisible" :params="traceParams" />
+    <ReportTraceDrawer v-model="traceVisible" :params="traceParams" @saved="reloadContracts" />
   </div>
 </template>
 

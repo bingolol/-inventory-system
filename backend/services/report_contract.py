@@ -242,7 +242,7 @@ def add_source_links(db: Session, account_id: int, target_type: str, target_key:
     return rows
 
 
-def _source_link_dict(row) -> dict:
+def serialize_source_link(row) -> dict:
     """把来源链接 ORM 行转成接口返回结构。"""
     return {
         'id': row.id, 'source_type': row.source_type, 'source_id': row.source_id,
@@ -264,7 +264,7 @@ def list_source_links_bulk(db: Session, account_id: int, target_type: str,
     ).order_by(ReportSourceLink.id).all()
     grouped: dict[str, list[dict]] = {}
     for row in rows:
-        grouped.setdefault(row.target_key, []).append(_source_link_dict(row))
+        grouped.setdefault(row.target_key, []).append(serialize_source_link(row))
     return grouped
 
 
@@ -586,16 +586,77 @@ def serialize_explanation(db: Session, row: ReportExplanationDraft) -> dict:
     }
 
 
+def _target_key_for(report: dict, target_key: str) -> str:
+    """校验说明草稿 target_key 能定位到报表行，并归一为 statement:BS-36。
+
+    #34：说明草稿可以只解释一个正常数字，但定位必须真实存在，
+    不允许用自由文本或跨表行次冒充。
+    """
+    text = str(target_key or '').strip()
+    if ':' not in text:
+        raise BusinessError(code=ErrorCode.REPORT_CONTRACT_INVALID,
+                            data={'details': '说明草稿 target_key 必须为 报表类型:行次'})
+    statement, line = text.split(':', 1)
+    if statement not in STATEMENTS:
+        raise BusinessError(code=ErrorCode.REPORT_CONTRACT_INVALID,
+                            data={'details': f'说明草稿 target_key 的报表类型无效：{statement}'})
+    prefix = STATEMENT_PREFIX[statement]
+    line = line.strip()
+    if line.upper().startswith(f'{prefix}-'):
+        line = line[len(prefix) + 1:]
+    if not line.isdigit():
+        raise BusinessError(code=ErrorCode.REPORT_CONTRACT_INVALID,
+                            data={'details': f'说明草稿 target_key 行次无效：{target_key}'})
+    line_no = int(line)
+    for row in report.get(statement) or []:
+        if str(row.get('line_no')) == str(line_no):
+            return f'{statement}:{prefix}-{row.get("line_no")}'
+    raise BusinessError(code=ErrorCode.REPORT_CONTRACT_INVALID,
+                        data={'details': f'说明草稿 target_key 无法定位报表行：{target_key}'})
+
+
+def _report_for_explanation(db: Session, account_id: int, anchor: str,
+                            version_id: int | None) -> dict:
+    """取说明草稿所属报表快照；版本与锚点不一致时直接报错。"""
+    if version_id is not None:
+        version = load_version(db, account_id, version_id)
+        bound_anchor = anchor_key(version.report_type, version.period_start,
+                                  version.period_end)
+        if bound_anchor != anchor:
+            raise BusinessError(code=ErrorCode.REPORT_CONTRACT_INVALID,
+                                data={'details': '说明草稿 version_id 与报表锚点不一致'})
+        return version.snapshot
+    report, _version, _resolved, _fingerprint = resolve_report_target(
+        db, account_id, anchor=anchor)
+    return report
+
+
 def create_explanation(db: Session, account_id: int, data, operator: str) -> dict:
     warning = load_warning(db, account_id, data.warning_id) if data.warning_id else None
     baseline = _load_baseline(db, account_id, data.baseline_decision_id) if data.baseline_decision_id else None
     if warning:
         anchor = warning.anchor_key
         version_id = data.version_id if data.version_id is not None else warning.version_id
-    else:
+    elif baseline:
         version = load_version(db, account_id, baseline.baseline_version_id)
         anchor = anchor_key(version.report_type, version.period_start, version.period_end)
         version_id = data.version_id if data.version_id is not None else version.id
+    else:
+        # #34：仅解释报表行的草稿；锚点必须与实时报表或保存版本一致。
+        if data.version_id is not None:
+            version = load_version(db, account_id, data.version_id)
+            anchor = anchor_key(version.report_type, version.period_start,
+                                version.period_end)
+            if data.anchor_key and data.anchor_key != anchor:
+                raise BusinessError(code=ErrorCode.REPORT_CONTRACT_INVALID,
+                                    data={'details': '说明草稿 anchor_key 与版本不一致'})
+            version_id = version.id
+        else:
+            if not data.anchor_key:
+                raise BusinessError(code=ErrorCode.REPORT_CONTRACT_INVALID,
+                                    data={'details': '仅解释报表行时必须提供 anchor_key 或 version_id'})
+            anchor = data.anchor_key
+            version_id = None
     if warning and baseline:
         baseline_version = load_version(db, account_id, baseline.baseline_version_id)
         baseline_anchor = anchor_key(baseline_version.report_type,
@@ -607,14 +668,9 @@ def create_explanation(db: Session, account_id: int, data, operator: str) -> dic
     if data.anchor_key and data.anchor_key != anchor:
         raise BusinessError(code=ErrorCode.REPORT_CONTRACT_INVALID,
                             data={'details': '说明草稿 anchor_key 与所挂对象不一致'})
-    if version_id is not None:
-        bound_version = load_version(db, account_id, version_id)
-        bound_anchor = anchor_key(bound_version.report_type, bound_version.period_start,
-                                  bound_version.period_end)
-        if bound_anchor != anchor:
-            raise BusinessError(code=ErrorCode.REPORT_CONTRACT_INVALID,
-                                data={'details': '说明草稿 version_id 与报表锚点不一致'})
-        version_id = bound_version.id
+
+    report = _report_for_explanation(db, account_id, anchor, version_id)
+    target_key = _target_key_for(report, data.target_key)
 
     revision = 1
     if data.supersedes_id is not None:
@@ -626,7 +682,7 @@ def create_explanation(db: Session, account_id: int, data, operator: str) -> dic
     row = ReportExplanationDraft(
         account_id=account_id, anchor_key=anchor, version_id=version_id,
         warning_id=data.warning_id, baseline_decision_id=data.baseline_decision_id,
-        target_key=data.target_key, title=data.title,
+        target_key=target_key, title=data.title,
         body_markdown=data.body_markdown, body_plain=data.body_plain,
         rule_ids=data.rule_ids, status='draft', revision=revision,
         supersedes_id=data.supersedes_id, created_by=operator,

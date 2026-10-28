@@ -121,9 +121,11 @@ class ReportExplanationCreate(BaseModel):
     anchor_key: str | None = Field(None, max_length=64)
 
     @model_validator(mode='after')
-    def requires_object(self):
+    def requires_anchor_for_target_only(self):
+        """#34：说明草稿可只解释一个报表数字，但必须能定位到报表锚点或版本。"""
         if self.warning_id is None and self.baseline_decision_id is None:
-            raise ValueError('说明草稿至少要挂一条警告或基准决定')
+            if self.anchor_key is None and self.version_id is None:
+                raise ValueError('仅解释报表行时至少提供 anchor_key 或 version_id')
         return self
 
 

@@ -64,6 +64,28 @@ class TestReportContractAPI:
         assert any(item['id'] == draft_id for item in data['explanation_drafts'])
         assert data['coverage_status'] in ('complete', 'partial', 'unknown')
 
+    def test_target_only_explanation_saved_listed_and_confirmed(self, client):
+        created = client.post('/api/report-explanations', json={
+            'target_key': 'balance_sheet:BS-36', 'title': '应交税费数字解释',
+            'body_plain': '金额来自账面组成项；未解释余额单列。', 'anchor_key': ANCHOR,
+        }, headers=HEADERS)
+        assert created.status_code == 200, created.text
+        draft = created.json()
+        assert draft['warning_id'] is None
+        assert draft['baseline_decision_id'] is None
+        assert draft['target_key'] == 'balance_sheet:BS-36'
+
+        listed = client.get('/api/report-explanations', params={'anchor_key': ANCHOR},
+                            headers=HEADERS)
+        assert listed.status_code == 200, listed.text
+        assert any(item['id'] == draft['id'] for item in listed.json()['items'])
+
+        confirmed = client.post(f"/api/report-explanations/{draft['id']}/confirm", json={
+            'explanation_id': draft['id'], 'expected_revision': draft['revision'],
+        }, headers=HEADERS)
+        assert confirmed.status_code == 200, confirmed.text
+        assert confirmed.json()['status'] == 'confirmed'
+
     def test_warning_import_dedup_and_baseline_list(self, client):
         payload = {
             'source': 'internal_check', 'report_type': 'monthly',

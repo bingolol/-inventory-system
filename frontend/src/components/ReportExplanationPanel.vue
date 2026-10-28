@@ -3,11 +3,11 @@
     <div class="ex-head">
       <div>
         <strong>说明草稿</strong>
-        <span class="ex-help">确认后不可修改，只能新增修订；确认不改账，也不代表税务页面已接受。</span>
+        <span class="ex-help">可来自警告处理，也可在任意数字下钻中“复制到说明草稿”；确认后不可修改，只能新增修订；确认不改账，也不代表税务页面已接受。</span>
       </div>
     </div>
 
-    <el-empty v-if="!explanations.length" description="当前属期还没有说明草稿；请先在警告工作台生成说明" />
+    <el-empty v-if="!explanations.length" description="当前属期还没有说明草稿；可在警告工作台或数字下钻中生成" />
     <el-table v-else :data="explanations" border size="small">
       <el-table-column label="状态" min-width="90" align="center">
         <template #default="{ row }">
@@ -15,6 +15,7 @@
         </template>
       </el-table-column>
       <el-table-column prop="title" label="标题" min-width="220" show-overflow-tooltip />
+      <el-table-column prop="target_key" label="定位" min-width="170" show-overflow-tooltip />
       <el-table-column label="关联警告" min-width="160">
         <template #default="{ row }">
           <template v-if="warningOf(row.warning_id)">
