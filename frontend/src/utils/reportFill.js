@@ -61,6 +61,43 @@ export function buildRowOptions(report) {
   return options
 }
 
+export function buildTraceParams(statement, row, column, anchorKey) {
+  return {
+    anchor_key: anchorKey,
+    statement,
+    line: `${PREFIX[statement]}-${row.line_no}`,
+    column,
+  }
+}
+
+export function reportTraceTitle(trace) {
+  if (!trace) return '数字下钻'
+  const line = trace.line || {}
+  const rowPart = line.row === null || line.row === undefined ? '' : `第${line.row}行 `
+  return [
+    trace.statement_label || STATEMENT_LABELS[trace.statement] || '',
+    `${rowPart}${line.label || line.code || ''}`.trim(),
+    COLUMN_LABELS[trace.column] || trace.column || '',
+    trace.period || '',
+  ].filter(Boolean).join(' · ')
+}
+
+export function fillSourceText(row) {
+  if (!row) return '待确认'
+  if (row.value_status === 'known' && !(row.source_links || []).length) {
+    return '下钻查看逐笔来源'
+  }
+  return row.source_summary || '待确认'
+}
+
+export function reportTraceAmount(trace) {
+  if (!trace) return '待确认'
+  if (trace.coverage_status === 'unknown' && !(trace.components || []).length) {
+    return '待确认'
+  }
+  return displayAmount(trace.amount)
+}
+
 export function filterFillRows(rows, { statement = '', status = '', keyword = '' } = {}) {
   const term = String(keyword || '').trim()
   return (rows || []).filter(row => {
@@ -83,7 +120,7 @@ export function fillRowsToTsv(rows, report) {
   for (const row of rows || []) {
     lines.push([
       row.statement_label, period, row.line_no, row.name, row.column_label,
-      row.unit, row.suggested_value ?? '待确认', row.source_summary,
+      row.unit, row.suggested_value ?? '待确认', fillSourceText(row),
       row.old_value ?? '', row.suggested_value ?? '待确认', row.reason,
     ].map(tsvCell).join('\t'))
   }

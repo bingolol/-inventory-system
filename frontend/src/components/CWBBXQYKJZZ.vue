@@ -22,7 +22,7 @@
       <el-button @click="previewTemplate" :loading="previewing" :disabled="!data || !templateFile || loading">模板预检</el-button>
       <el-button type="success" @click="exportXls" :loading="exporting" :disabled="!templatePreview?.ready">导出已核对文件</el-button>
     </div>
-    <p class="cwbb-help">金额单位：元。导出不等于报送成功；选择模板后先预检，下载前程序会回读核对填入的金额。更改期间、模板或账本后须重新预检。</p>
+    <p class="cwbb-help">金额单位：元。导出不等于报送成功；选择模板后先预检，下载前程序会回读核对填入的金额。更改期间、模板或账本后须重新预检。表格视图中的金额可点击下钻逐笔来源，零金额行也可打开查看。</p>
     <p v-if="loadError" role="alert" class="cwbb-error">{{ loadError }}</p>
     <div v-if="templatePreview" data-testid="template-preview" class="cwbb-precheck" role="status">
       模板结构已识别：{{ templatePreview.template.filename }}，共{{ templatePreview.template.sheets.length }}张表。
@@ -49,10 +49,18 @@
             <el-table-column prop="line_no" label="行次" width="60" align="center" />
             <el-table-column prop="name" label="项目" />
             <el-table-column prop="end_amount" label="期末余额" align="right">
-              <template #default="{ row }">{{ reportAmount(row.end_amount) }}</template>
+              <template #default="{ row }">
+                <button type="button" class="cwbb-amount-link"
+                  :aria-label="traceAria('balance_sheet', row, 'end_amount')"
+                  @click="openTrace('balance_sheet', row, 'end_amount')">{{ reportAmount(row.end_amount) }}</button>
+              </template>
             </el-table-column>
             <el-table-column prop="start_amount" label="年初余额" align="right">
-              <template #default="{ row }">{{ reportAmount(row.start_amount) }}</template>
+              <template #default="{ row }">
+                <button type="button" class="cwbb-amount-link"
+                  :aria-label="traceAria('balance_sheet', row, 'start_amount')"
+                  @click="openTrace('balance_sheet', row, 'start_amount')">{{ reportAmount(row.start_amount) }}</button>
+              </template>
             </el-table-column>
           </el-table>
         </el-tab-pane>
@@ -63,13 +71,25 @@
             <el-table-column prop="line_no" label="行次" width="60" align="center" />
             <el-table-column prop="name" label="项目" />
             <el-table-column v-if="reportType !== 'annual'" prop="period_amount" :label="periodLabel" align="right">
-              <template #default="{ row }">{{ reportAmount(row.period_amount) }}</template>
+              <template #default="{ row }">
+                <button type="button" class="cwbb-amount-link"
+                  :aria-label="traceAria('income_statement', row, 'period_amount')"
+                  @click="openTrace('income_statement', row, 'period_amount')">{{ reportAmount(row.period_amount) }}</button>
+              </template>
             </el-table-column>
             <el-table-column prop="cumulative_amount" label="本年累计金额" align="right">
-              <template #default="{ row }">{{ reportAmount(row.cumulative_amount) }}</template>
+              <template #default="{ row }">
+                <button type="button" class="cwbb-amount-link"
+                  :aria-label="traceAria('income_statement', row, 'cumulative_amount')"
+                  @click="openTrace('income_statement', row, 'cumulative_amount')">{{ reportAmount(row.cumulative_amount) }}</button>
+              </template>
             </el-table-column>
             <el-table-column v-if="reportType === 'annual'" prop="prior_amount" :label="priorLabel" align="right">
-              <template #default="{ row }">{{ reportAmount(row.prior_amount) }}</template>
+              <template #default="{ row }">
+                <button type="button" class="cwbb-amount-link"
+                  :aria-label="traceAria('income_statement', row, 'prior_amount')"
+                  @click="openTrace('income_statement', row, 'prior_amount')">{{ reportAmount(row.prior_amount) }}</button>
+              </template>
             </el-table-column>
           </el-table>
         </el-tab-pane>
@@ -80,13 +100,25 @@
             <el-table-column prop="line_no" label="行次" width="60" align="center" />
             <el-table-column prop="name" label="项目" />
             <el-table-column v-if="reportType !== 'annual'" prop="period_amount" :label="periodLabel" align="right">
-              <template #default="{ row }">{{ reportAmount(row.period_amount) }}</template>
+              <template #default="{ row }">
+                <button type="button" class="cwbb-amount-link"
+                  :aria-label="traceAria('cash_flow_statement', row, 'period_amount')"
+                  @click="openTrace('cash_flow_statement', row, 'period_amount')">{{ reportAmount(row.period_amount) }}</button>
+              </template>
             </el-table-column>
             <el-table-column prop="cumulative_amount" label="本年累计金额" align="right">
-              <template #default="{ row }">{{ reportAmount(row.cumulative_amount) }}</template>
+              <template #default="{ row }">
+                <button type="button" class="cwbb-amount-link"
+                  :aria-label="traceAria('cash_flow_statement', row, 'cumulative_amount')"
+                  @click="openTrace('cash_flow_statement', row, 'cumulative_amount')">{{ reportAmount(row.cumulative_amount) }}</button>
+              </template>
             </el-table-column>
             <el-table-column v-if="reportType === 'annual'" prop="prior_amount" :label="priorLabel" align="right">
-              <template #default="{ row }">{{ reportAmount(row.prior_amount) }}</template>
+              <template #default="{ row }">
+                <button type="button" class="cwbb-amount-link"
+                  :aria-label="traceAria('cash_flow_statement', row, 'prior_amount')"
+                  @click="openTrace('cash_flow_statement', row, 'prior_amount')">{{ reportAmount(row.prior_amount) }}</button>
+              </template>
             </el-table-column>
           </el-table>
         </el-tab-pane>
@@ -96,6 +128,8 @@
     <div v-else style="padding:40px 0;">
       <el-empty description="暂无数据，请选择报表类型和日期后查询" />
     </div>
+
+    <ReportTraceDrawer v-model="traceVisible" :params="traceParams" />
   </div>
 </template>
 
@@ -109,6 +143,8 @@ import { handleError } from '../utils/errorHandler'
 import { useAccountAwareData } from '../composables/useAccountAwareData'
 import TaxTemplatePreview from './TaxTemplatePreview.vue'
 import ReportVersionPanel from './ReportVersionPanel.vue'
+import ReportTraceDrawer from './ReportTraceDrawer.vue'
+import { buildTraceParams, COLUMN_LABELS } from '../utils/reportFill'
 import { today } from '../utils/date'
 
 const props = defineProps({ date: { type: String, default: () => today() } })
@@ -125,11 +161,25 @@ const reportType = ref('monthly')
 const reportDate = ref(props.date)
 const activeSheet = ref('bs')
 const viewMode = ref('template') // 'template' | 'table'
+const traceVisible = ref(false)
+const traceParams = ref(null)
 
 const periodLabel = computed(() => reportType.value === 'monthly' ? '本期金额' : '本季度金额')
 const priorLabel = computed(() => reportType.value === 'annual' ? '上年金额' : '上年同期金额')
 const reportAmount = value => value == null ? '待确认' : formatMoney(value)
+const traceAnchor = computed(() => data.value
+  ? `${data.value.report_type}:${data.value.period_start}:${data.value.period_end}` : '')
 let requestVersion = 0
+
+function traceAria(statement, row, column) {
+  return `下钻 ${row.name} 第${row.line_no}行 ${COLUMN_LABELS[column] || column}`
+}
+
+function openTrace(statement, row, column) {
+  if (!data.value || !traceAnchor.value) return
+  traceParams.value = buildTraceParams(statement, row, column, traceAnchor.value)
+  traceVisible.value = true
+}
 
 function invalidate() {
   requestVersion++
@@ -138,6 +188,8 @@ function invalidate() {
   loading.value = false
   previewing.value = false
   exporting.value = false
+  traceVisible.value = false
+  traceParams.value = null
 }
 
 watch(() => props.date, (v) => { reportDate.value = v })
@@ -227,5 +279,11 @@ useAccountAwareData(() => {
 .cwbb-body { animation: cwbb-in 0.3s ease; }
 @keyframes cwbb-in { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: translateY(0); } }
 .cwbb-table { width: 100%; }
+.cwbb-amount-link {
+  border: 0; background: none; padding: 0; font: inherit; color: var(--el-color-primary);
+  cursor: pointer; text-decoration: underline dotted; font-variant-numeric: tabular-nums;
+}
+.cwbb-amount-link:focus-visible { outline: 2px solid var(--el-color-primary); outline-offset: 2px; border-radius: 2px; }
+.cwbb-amount-link:hover { text-decoration: underline; }
 @media (prefers-reduced-motion: reduce) { .cwbb-body { animation: none; } }
 </style>

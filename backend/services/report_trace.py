@@ -1,16 +1,22 @@
 """NumberTrace 数字下钻服务：金额只取报表快照，组成项与来源回查总账。"""
+from collections import defaultdict
 from datetime import datetime
 from decimal import Decimal
 
 from sqlalchemy.orm import Session
 
+import models
 from crud.finance._snapshot import LedgerSnapshot
 from errors import BusinessError, ErrorCode
+from knowledge.report_rows import TEMPLATE_REPORT_ROWS, data_keys
 from knowledge.resolver import RuleVersionConflict, load_records, resolve_target
 from models_finance import AccountMove, AccountMoveLine, LedgerAccount
 from models_reporting import ReportBaselineDecision, ReportExplanationDraft, ReportWarning
+from reports.definitions.balance_sheet import BALANCE_SHEET
+from reports.dsl import Formula
+from reports.engine import ReportEngine
 from services.report_contract import (
-    DEFAULT_COLUMN, STATEMENT_PREFIX, STATEMENTS,
+    DEFAULT_COLUMN, STATEMENT_LABELS, STATEMENT_PREFIX, STATEMENTS,
     anchor_key, format_amount, resolve_report_target, serialize_explanation,
     serialize_warnings,
 )
@@ -18,6 +24,17 @@ from services.knowledge_rules import describe_rule_refs
 from utils import _d, Q2, end_of_day
 
 ASSET_LAST_LINE = 30
+
+# 模板行到取数键：直接复用 knowledge.report_rows，避免在服务里复制行次。
+REPORT_ROW_KEYS = {
+    statement: {
+        line_no: data_keys(statement, line_no, keys)
+        for line_no, _name, keys in rows
+    }
+    for statement, rows in TEMPLATE_REPORT_ROWS.items()
+}
+BALANCE_SHEET_FIELDS = {field.key: field for field in BALANCE_SHEET}
+
 
 # 应交税费明细科目到税种目标的映射；只覆盖 #36 已有税种规则的核心税种。
 # 消费税、资源税等科目只取科目规则，不硬套到增值税/附加税目标。
@@ -97,6 +114,476 @@ def _group_components(db: Session, ids: list[int], side: str, group_by_source: b
             'account_code': group['account_code'],
             'rule_ids': [], 'sources': group['sources'], 'note': '',
         })
+    return components
+
+
+def resolve_coverage_status(row_amount, components, difference) -> str:
+    """来源完整度：没有组成项时永远是 unknown，不能把整行差额伪装成 partial。"""
+    if row_amount is None or not components:
+        return 'unknown'
+    return 'complete' if difference == 0 else 'partial'
+
+
+def _row_data_keys(statement: str, line_no) -> tuple:
+    return REPORT_ROW_KEYS.get(statement, {}).get(line_no, ())
+
+
+def _account_is_debit(account_type: str | None) -> bool:
+    """按科目类型判断正常余额方向；累计折旧等备抵科目仍在贷方为正。"""
+    if not account_type:
+        return False
+    return account_type.startswith('asset') and account_type != 'asset_contra'
+
+
+def _signed_aml_amount(line, account_type: str | None) -> Decimal:
+    debit, credit = _d(line.debit_l2), _d(line.credit_l2)
+    return debit - credit if _account_is_debit(account_type) else credit - debit
+
+
+def _signed_by_side(line, side: str) -> Decimal:
+    debit, credit = _d(line.debit_l2), _d(line.credit_l2)
+    return debit - credit if side == 'debit' else credit - debit
+
+
+def _aml_row_map(db: Session, ids) -> dict:
+    return {line.id: (line, move, account) for line, move, account in _aml_rows(db, ids)}
+
+
+def _group_amounts(db: Session, amounts: dict) -> list[dict]:
+    """按科目汇总已定号的凭证行金额；调用方负责金额方向。"""
+    rows = _aml_row_map(db, sorted(amounts))
+    groups = {}
+    for aml_id, amount in amounts.items():
+        if amount == 0 or aml_id not in rows:
+            continue
+        line, move, account = rows[aml_id]
+        group = groups.setdefault(account.code, {
+            'label': account.name, 'account_code': account.code,
+            'amount': Decimal('0'), 'sources': [], 'dates': [],
+        })
+        group['amount'] += amount
+        group['dates'].append(str(move.date_l1))
+        group['sources'].append({
+            'source_type': 'account_move', 'source_id': str(move.id),
+            'verification': 'system_query', 'amount': format_amount(amount),
+            'period': str(move.date_l1), 'note': move.name,
+        })
+    components = []
+    for group in sorted(groups.values(), key=lambda item: item['account_code']):
+        if group['amount'] == 0:
+            continue
+        components.append({
+            'label': group['label'], 'amount': format_amount(group['amount']),
+            'period': max(group['dates']) if group['dates'] else None,
+            'account_code': group['account_code'],
+            'rule_ids': [], 'sources': group['sources'], 'note': '',
+        })
+    return components
+
+
+def _adjustment_component(label: str, amount: Decimal, account_code: str = '') -> dict:
+    """期初或报表回退来源：有金额但没有逐笔凭证，单列而不是假装成 0。"""
+    return {
+        'label': f'{label}（期初/回退）', 'amount': format_amount(amount),
+        'period': None, 'account_code': account_code, 'rule_ids': [],
+        'sources': [{
+            'source_type': 'business_fact', 'source_id': '',
+            'verification': 'system_query', 'amount': format_amount(amount),
+            'period': None, 'note': '期初余额或报表回退来源，无逐笔凭证',
+        }],
+        'note': '报表取数来自期初余额或回退来源，没有逐笔凭证',
+    }
+
+
+def _scale_amounts(amounts: dict, scale: Decimal, expected: Decimal) -> dict:
+    """把一个字段的金额按字段真值定号；只分配四舍五入尾差，不跨字段凑平。"""
+    scaled = {aml_id: (amount * scale).quantize(Q2) for aml_id, amount in amounts.items()}
+    residual = expected.quantize(Q2) - sum(scaled.values(), Decimal('0'))
+    if residual and scaled:
+        target = max(scaled, key=lambda aml_id: abs(scaled[aml_id]))
+        scaled[target] += residual
+    return scaled
+
+
+def _balance_sheet_leaf_keys(key: str, seen=None) -> list[str]:
+    """把合计字段展开到叶子字段，避免父子字段重复引用同一批凭证。"""
+    field = BALANCE_SHEET_FIELDS.get(key)
+    if field is None:
+        return [key]
+    seen = set() if seen is None else set(seen)
+    if key in seen:
+        return [key]
+    seen.add(key)
+    if field.source.formula == Formula.SUM_FIELDS and field.transform is None:
+        leaves = []
+        for dep in field.source.deps:
+            leaves.extend(_balance_sheet_leaf_keys(dep, seen))
+        return leaves
+    return [key]
+
+
+def _field_label(key: str) -> str:
+    field = BALANCE_SHEET_FIELDS.get(key)
+    return field.label if field and field.label else key
+
+
+def _components_balance_sheet(db: Session, sn: LedgerSnapshot, statement: str, line_no,
+                              column: str) -> list[dict]:
+    """资产负债表通用组成项：引擎 values + contributions → 凭证行按科目分组。"""
+    engine_trace = ReportEngine().execute(BALANCE_SHEET, sn, trace=True)
+    leaves = []
+    for key in _row_data_keys(statement, line_no):
+        for leaf in _balance_sheet_leaf_keys(key):
+            if leaf not in leaves:
+                leaves.append(leaf)
+
+    amounts = defaultdict(Decimal)
+    adjustments = []
+    for leaf in leaves:
+        entry = engine_trace.get(leaf)
+        if not entry:
+            continue
+        value = _d(str(entry.get('value')))
+        if statement == 'balance_sheet' and line_no == 19 and leaf == 'accumulated_depreciation':
+            # 报表第19行按绝对值列示累计折旧，组成项也必须用正数。
+            value = abs(value)
+        if value == 0:
+            continue
+        aml_ids = [item.get('aml_id') for item in entry.get('contributions') or []
+                   if item.get('aml_id') is not None]
+        rows = _aml_rows(db, aml_ids)
+        field_amounts = {}
+        raw = Decimal('0')
+        for line, _move, account in rows:
+            amount = _signed_aml_amount(line, account.account_type)
+            field_amounts[line.id] = amount
+            raw += amount
+        if not field_amounts or raw == 0:
+            if leaf == 'inventory':
+                stock_components = _stock_components(sn)
+                if stock_components:
+                    adjustments.extend(stock_components)
+                    continue
+            field = BALANCE_SHEET_FIELDS.get(leaf)
+            account_code = field.source.codes[0] if field and field.source.codes else ''
+            adjustments.append(_adjustment_component(_field_label(leaf), value, account_code))
+            continue
+        scale = Decimal('1') if (raw - value).quantize(Q2) == 0 else value / raw
+        for aml_id, amount in _scale_amounts(field_amounts, scale, value).items():
+            amounts[aml_id] += amount
+
+    return _group_amounts(db, amounts) + adjustments
+
+
+# 利润表取数键 → 科目和正常方向；与 income_statement.py 的取数口径一致。
+IS_SIMPLE_SOURCES = {
+    'revenue': (('6001', 'credit'), ('6051', 'credit')),
+    'cost_of_goods_sold': (('6401', 'debit'),),
+    'tax_surcharges': (('6403', 'debit'),),
+    'consumption_tax': (('640301', 'debit'),),
+    'urban_construction_tax_l1': (('640302', 'debit'),),
+    'education_surcharge_l1': (('640303', 'debit'),),
+    'local_education_surcharge_l1': (('640304', 'debit'),),
+    'resource_tax': (('640305', 'debit'),),
+    'land_appreciation_tax': (('640306', 'debit'),),
+    'property_tax': (('640307', 'debit'),),
+    'land_use_tax': (('640308', 'debit'),),
+    'vehicle_vessel_tax': (('640309', 'debit'),),
+    'stamp_tax': (('640310', 'debit'),),
+    'environmental_tax': (('640311', 'debit'),),
+    'selling_expenses': (('6602', 'debit'),),
+    'administrative_expenses': (('6601', 'debit'),),
+    'financial_expenses': (('6603', 'debit'),),
+    'interest_net_expense': (('6603', 'debit'),),
+    'non_operating_income': (('6301', 'credit'), ('6111', 'credit')),
+    'non_operating_expense': (('6701', 'debit'), ('6711', 'debit')),
+    'income_tax_expense': (('6801', 'debit'),),
+}
+IS_SURCHARGE_SUB_CODES = (
+    '640301', '640302', '640303', '640304', '640305', '640306',
+    '640307', '640308', '640309', '640310', '640311',
+)
+IS_EXPENSE_DETAILS = {
+    'goods_repair': (('6602',), {'商品维修费', '维修'}),
+    'advertising': (('6602',), {'广告费', '业务宣传费', '广告费和业务宣传费'}),
+    'startup': (('6601',), {'开办费'}),
+    'entertainment': (('6601',), {'业务招待费'}),
+    'research': (('6601',), {'研究费用', '研发费'}),
+}
+IS_COMPOSITE_KEYS = {
+    'operating_profit': ('revenue', 'cost_of_goods_sold', 'tax_surcharges',
+                         'selling_expenses', 'administrative_expenses', 'financial_expenses'),
+    'gross_profit_total': ('revenue', 'cost_of_goods_sold', 'tax_surcharges',
+                           'selling_expenses', 'administrative_expenses', 'financial_expenses',
+                           'non_operating_income', 'non_operating_expense'),
+    'net_profit': ('revenue', 'cost_of_goods_sold', 'tax_surcharges',
+                   'selling_expenses', 'administrative_expenses', 'financial_expenses',
+                   'non_operating_income', 'non_operating_expense', 'income_tax_expense'),
+}
+# 计算利润行时，成本和费用要从收入中减去；单行报表仍按正数展示发生额。
+IS_PROFIT_SIGNS = {
+    'revenue': 1, 'cost_of_goods_sold': -1, 'tax_surcharges': -1,
+    'selling_expenses': -1, 'administrative_expenses': -1, 'financial_expenses': -1,
+    'non_operating_income': 1, 'non_operating_expense': -1, 'income_tax_expense': -1,
+}
+
+
+def _pnl_code_amounts(db: Session, sn: LedgerSnapshot, code: str, side: str,
+                      start, end) -> dict:
+    _debit, _credit, ids = sn.trace_pnl_dc(code, start, end)
+    amounts = {}
+    for line, _move, _account in _aml_rows(db, ids):
+        amount = _signed_by_side(line, side)
+        if amount:
+            amounts[line.id] = amount
+    return amounts
+
+
+def _merge_amounts(target: dict, source: dict):
+    for aml_id, amount in source.items():
+        target[aml_id] += amount
+
+
+def _expense_detail_amounts(db: Session, sn: LedgerSnapshot, codes, categories,
+                            start, end) -> dict:
+    amounts = {}
+    for code in codes:
+        _debit, _credit, ids = sn.trace_pnl_dc(code, start, end)
+        rows = _aml_rows(db, ids)
+        source_ids = {move.source_id for _line, move, _account in rows
+                      if move.source_model == 'expense' and move.source_id}
+        if not source_ids:
+            continue
+        expenses = db.query(models.Expense).filter(
+            models.Expense.account_id == sn._account_id,
+            models.Expense.id.in_(source_ids),
+        ).all()
+        by_id = {expense.id: expense.category for expense in expenses}
+        for line, move, _account in rows:
+            if move.source_model != 'expense' or by_id.get(move.source_id) not in categories:
+                continue
+            amount = _signed_by_side(line, 'debit')
+            if amount:
+                amounts[line.id] = amount
+    return amounts
+
+
+def _pnl_move_amounts(db: Session, move_ids, code: str, side: str) -> dict:
+    if not move_ids:
+        return {}
+    rows = db.query(AccountMoveLine, AccountMove, LedgerAccount).join(
+        AccountMove, AccountMoveLine.move_id == AccountMove.id,
+    ).join(
+        LedgerAccount, AccountMoveLine.ledger_account_id == LedgerAccount.id,
+    ).filter(AccountMove.id.in_(move_ids), LedgerAccount.code == code).all()
+    amounts = {}
+    for line, _move, _account in rows:
+        amount = _signed_by_side(line, side)
+        if amount:
+            amounts[line.id] = amount
+    return amounts
+
+
+def _pnl_key_amounts(db: Session, sn: LedgerSnapshot, key: str, start, end,
+                     row=None, column: str | None = None) -> dict:
+    if key in IS_COMPOSITE_KEYS:
+        merged = defaultdict(Decimal)
+        for child in IS_COMPOSITE_KEYS[key]:
+            _merge_amounts(merged, _pnl_key_amounts(db, sn, child, start, end, row, column))
+        return dict(merged)
+    if key in IS_EXPENSE_DETAILS:
+        codes, categories = IS_EXPENSE_DETAILS[key]
+        return _expense_detail_amounts(db, sn, codes, categories, start, end)
+    sources = IS_SIMPLE_SOURCES.get(key)
+    if not sources:
+        return {}
+    if key == 'interest_net_expense' and row is not None and column:
+        move_key = f"{column[:-len('_amount')]}_move_ids"
+        if move_key in row:
+            # 行上已标明本期确认的利息凭证；为空时表示没有可确认利息，不能把
+            # 6603 里未分类的财务费用硬算成利息。
+            return _pnl_move_amounts(db, row.get(move_key) or [], '6603', 'debit')
+    merged = defaultdict(Decimal)
+    for code, side in sources:
+        _merge_amounts(merged, _pnl_code_amounts(db, sn, code, side, start, end))
+    if key == 'tax_surcharges' and sum(merged.values(), Decimal('0')) == 0:
+        # 与利润表口径一致：6403 主科目净额为 0 时回退到明细子科目。
+        sub = defaultdict(Decimal)
+        for code in IS_SURCHARGE_SUB_CODES:
+            _merge_amounts(sub, _pnl_code_amounts(db, sn, code, 'debit', start, end))
+        if sum(sub.values(), Decimal('0')) != 0:
+            return dict(sub)
+    return dict(merged)
+
+
+def _components_income_statement(db: Session, sn: LedgerSnapshot, statement: str, line_no,
+                                 row: dict, column: str, start, end,
+                                 row_amount) -> list[dict]:
+    keys = _row_data_keys(statement, line_no)
+    simple = []
+    for key in keys:
+        expanded = IS_COMPOSITE_KEYS.get(key, (key,))
+        for child in expanded:
+            if child not in simple:
+                simple.append(child)
+
+    amounts = defaultdict(Decimal)
+    composite = len(simple) > 1
+    for key in simple:
+        key_amounts = _pnl_key_amounts(db, sn, key, start, end, row, column)
+        if not key_amounts:
+            continue
+        if composite:
+            sign = Decimal(str(IS_PROFIT_SIGNS.get(key, 1)))
+            key_amounts = {aml_id: amount * sign for aml_id, amount in key_amounts.items()}
+        elif row_amount is not None and row_amount != 0:
+            raw = sum(key_amounts.values(), Decimal('0'))
+            if raw:
+                scale = Decimal('1') if (raw - row_amount).quantize(Q2) == 0 else row_amount / raw
+                key_amounts = _scale_amounts(key_amounts, scale, row_amount)
+        _merge_amounts(amounts, key_amounts)
+    return _group_amounts(db, amounts)
+
+
+CF_OUTFLOW_CODES = {
+    'CF03', 'CF04', 'CF05', 'CF06', 'CF11', 'CF12', 'CF16', 'CF17', 'CF18',
+}
+CF_NET_CODES = {
+    'net_operating': ('CF01', 'CF02', 'CF03', 'CF04', 'CF05', 'CF06'),
+    'net_investing': ('CF08', 'CF09', 'CF10', 'CF11', 'CF12'),
+    'net_financing': ('CF14', 'CF15', 'CF16', 'CF17', 'CF18'),
+    'net_cash_flow': ('CF01', 'CF02', 'CF03', 'CF04', 'CF05', 'CF06',
+                      'CF08', 'CF09', 'CF10', 'CF11', 'CF12',
+                      'CF14', 'CF15', 'CF16', 'CF17', 'CF18'),
+}
+
+
+def _cf_period(report: dict, column: str):
+    periods = report.get('periods') or {}
+    if column == 'prior_amount':
+        return periods.get('prior_year_start'), periods.get('prior_year_end')
+    if column == 'cumulative_amount':
+        return periods.get('year_start'), report['period_end']
+    return report['period_start'], report['period_end']
+
+
+def _cf_codes_for_row(keys) -> tuple[list[str], bool]:
+    codes = []
+    include_opening = False
+    for key in keys:
+        if key == 'beginning_cash':
+            include_opening = True
+        elif key == 'ending_cash':
+            include_opening = True
+            for code in CF_NET_CODES['net_cash_flow']:
+                if code not in codes:
+                    codes.append(code)
+        elif key in CF_NET_CODES:
+            for code in CF_NET_CODES[key]:
+                if code not in codes:
+                    codes.append(code)
+        elif str(key).startswith('CF') and key not in codes:
+            codes.append(key)
+    return codes, include_opening
+
+
+def _cf_flow_components(db: Session, account_id: int, generated: dict,
+                        codes: list[str]) -> list[dict]:
+    """现金流量表按业务流水来源展示，不强行套凭证科目。"""
+    sources = generated.get('detail_sources') or {}
+    wanted = codes
+    bank_ids = set()
+    cash_ids = set()
+    for code in wanted:
+        for source in sources.get(code, []):
+            if source.get('source_type') == 'bank_transaction':
+                bank_ids.add(source.get('source_id'))
+            elif source.get('source_type') == 'cash_flow':
+                cash_ids.add(source.get('source_id'))
+    bank_rows = db.query(models.BankTransaction).filter(
+        models.BankTransaction.account_id == account_id,
+        models.BankTransaction.id.in_(bank_ids),
+    ).all() if bank_ids else []
+    cash_rows = db.query(models.CashFlowTransaction).filter(
+        models.CashFlowTransaction.account_id == account_id,
+        models.CashFlowTransaction.id.in_(cash_ids),
+    ).all() if cash_ids else []
+    bank_map = {row.id: row for row in bank_rows}
+    cash_map = {row.id: row for row in cash_rows}
+
+    groups = {}
+    for code in wanted:
+        factor = Decimal('-1') if code in CF_OUTFLOW_CODES else Decimal('1')
+        for source in sources.get(code, []):
+            source_type = source.get('source_type')
+            if source_type == 'bank_transaction':
+                txn = bank_map.get(source.get('source_id'))
+                if txn is None:
+                    continue
+                signed = _d(txn.amount_l2) if txn.transaction_type == 'inflow' else -_d(txn.amount_l2)
+                group_key, label, normalized = 'bank_txn', '银行流水（bank_txn）', 'bank_txn'
+                note = txn.description or '银行流水'
+            elif source_type == 'cash_flow':
+                txn = cash_map.get(source.get('source_id'))
+                if txn is None:
+                    continue
+                signed = _d(txn.amount_l2) if txn.type == 'inflow' else -_d(txn.amount_l2)
+                group_key, label, normalized = 'cash_txn', '现金流水（cash_txn）', 'cash_txn'
+                note = txn.description or '现金流水'
+            else:
+                continue
+            amount = signed * factor
+            group = groups.setdefault(group_key, {
+                'label': label, 'account_code': '', 'amount': Decimal('0'),
+                'sources': [], 'dates': [],
+            })
+            group['amount'] += amount
+            group['dates'].append(str(txn.transaction_date_l1))
+            group['sources'].append({
+                'source_type': normalized, 'source_id': str(txn.id),
+                'verification': 'system_query', 'amount': format_amount(amount),
+                'period': str(txn.transaction_date_l1), 'note': note,
+            })
+
+    components = []
+    for key in ('bank_txn', 'cash_txn'):
+        group = groups.get(key)
+        if not group or group['amount'] == 0:
+            continue
+        components.append({
+            'label': group['label'], 'amount': format_amount(group['amount']),
+            'period': max(group['dates']) if group['dates'] else None,
+            'account_code': '', 'rule_ids': [], 'sources': group['sources'],
+            'note': '现金流量表流水来源，不套用凭证科目',
+        })
+    return components
+
+
+def _components_cash_flow(db: Session, account_id: int, report: dict, row: dict,
+                          column: str) -> list[dict]:
+    codes, include_opening = _cf_codes_for_row(_row_data_keys('cash_flow_statement',
+                                                              row.get('line_no')))
+    start, end = _cf_period(report, column)
+    if not start or not end:
+        return []
+    from crud.finance.cash_flow import generate_cash_flow_statement
+    generated = generate_cash_flow_statement(db, account_id, start, end)
+
+    components = []
+    opening_amount = _d(generated.get('beginning_cash_balance'))
+    if include_opening and opening_amount != 0:
+        components.append({
+            'label': '期初现金余额', 'amount': format_amount(opening_amount),
+            'period': start, 'account_code': '', 'rule_ids': [],
+            'sources': [{
+                'source_type': 'business_fact', 'source_id': '',
+                'verification': 'system_query', 'amount': format_amount(opening_amount),
+                'period': start, 'note': '期初余额',
+            }],
+            'note': '期初余额不是本期流水',
+        })
+    if codes:
+        components.extend(_cf_flow_components(db, account_id, generated, codes))
     return components
 
 
@@ -228,7 +715,8 @@ def _components_income_tax_expense(db: Session, sn: LedgerSnapshot, start, end):
 
 
 def _components_for(db: Session, report: dict, sn: LedgerSnapshot, statement: str,
-                    row: dict, column: str, start, end):
+                    row: dict, column: str, start, end, row_amount=None, *,
+                    account_id: int | None = None):
     line_no = row.get('line_no')
     if statement == 'balance_sheet':
         if line_no == 39:
@@ -243,8 +731,14 @@ def _components_for(db: Session, report: dict, sn: LedgerSnapshot, statement: st
             return _components_tax_payable(db, sn)
         if line_no == 51:
             return _components_retained(db, sn)
-    if statement == 'income_statement' and line_no == 31:
-        return _components_income_tax_expense(db, sn, start, end)
+        return _components_balance_sheet(db, sn, statement, line_no, column)
+    if statement == 'income_statement':
+        if line_no == 31:
+            return _components_income_tax_expense(db, sn, start, end)
+        return _components_income_statement(db, sn, statement, line_no, row, column,
+                                            start, end, row_amount)
+    if statement == 'cash_flow_statement':
+        return _components_cash_flow(db, account_id or sn._account_id, report, row, column)
     return []
 
 
@@ -410,10 +904,13 @@ def build_number_trace(db: Session, account_id: int, *, statement: str, line: st
 
     period_start = report['period_start']
     period_end = report['period_end']
+    opening_at = None
     if statement == 'balance_sheet':
         if column == 'start_amount':
             start = datetime.strptime(report['periods']['year_start'], '%Y-%m-%d')
             end = end_of_day(start)
+            # 年初列与报表口径一致：包含当天正式期初凭证，排除当天日常业务。
+            opening_at = start
         else:
             start = datetime.strptime(period_start, '%Y-%m-%d')
             end = end_of_day(datetime.strptime(period_end, '%Y-%m-%d'))
@@ -424,8 +921,10 @@ def build_number_trace(db: Session, account_id: int, *, statement: str, line: st
         start = datetime.strptime(period_start, '%Y-%m-%d')
         end = end_of_day(datetime.strptime(period_end, '%Y-%m-%d'))
 
-    sn = LedgerSnapshot(db, account_id, bs_cutoff=end, period_start=start, period_end=end)
-    components = _components_for(db, report, sn, statement, row, column, start, end)
+    sn = LedgerSnapshot(db, account_id, bs_cutoff=end, period_start=start,
+                        period_end=end, opening_at=opening_at)
+    components = _components_for(db, report, sn, statement, row, column, start, end,
+                                 row_amount, account_id=account_id)
     component_total = sum((_d(item['amount']) for item in components if item.get('amount') is not None), Decimal('0'))
     difference = None if row_amount is None else (row_amount - component_total).quantize(Q2)
     warnings = _warnings_for(db, account_id, resolved_anchor, line_code, column, version=version)
@@ -442,14 +941,16 @@ def build_number_trace(db: Session, account_id: int, *, statement: str, line: st
     except RuleVersionConflict as exc:
         rules = [_conflict_rule(ErrorCode.KNOWLEDGE_RULE_VERSION_CONFLICT, str(exc))]
     unknowns = _unknowns(report, row, difference, row_amount)
-    if row_amount is None:
-        coverage = 'unknown'
-    elif difference == 0 and components:
-        coverage = 'complete'
-    elif components or unknowns:
-        coverage = 'partial'
-    else:
-        coverage = 'unknown'
+    keys = _row_data_keys(statement, row.get('line_no'))
+    if not components:
+        unknowns.insert(0, {
+            'code': 'no_data_keys' if not keys else 'no_components',
+            'item': row.get('name'), 'amount': None,
+            'message': ('该报表行没有取数键，系统无法拆出逐笔组成项；金额不能当作0解释'
+                        if not keys else
+                        '该报表行有取数键，但本期没有可列示的逐笔组成项；空白或0不代表已经核对'),
+        })
+    coverage = resolve_coverage_status(row_amount, components, difference)
     formula = ' + '.join(
         f"{item['label']} {item['amount']}" for item in components
     ) if components else str(row.get('name') or '')
@@ -458,12 +959,15 @@ def build_number_trace(db: Session, account_id: int, *, statement: str, line: st
         'amount': format_amount(row_amount),
         'unit': '元',
         'period': f'{period_start}~{period_end}',
+        'statement': statement,
+        'statement_label': STATEMENT_LABELS[statement],
         'line': {'code': line_code, 'label': row.get('name'), 'row': row.get('line_no')},
         'column': column,
         'formula': formula,
         'components': components,
         'difference': {'amount': format_amount(difference), 'reason': None if difference in (None, 0)
-                       else '组成项与报表金额差额，保留为未解释来源'},
+                       else ('没有逐笔组成项，整行金额保留为未解释来源' if not components
+                             else '组成项与报表金额差额，保留为未解释来源')},
         'unexplained_balance': format_amount(difference),
         'unknowns': unknowns,
         'rules': rules,

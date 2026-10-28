@@ -62,7 +62,14 @@
         </el-table-column>
         <el-table-column label="来源" min-width="190" show-overflow-tooltip>
           <template #default="{ row }">
-            <span :class="{ 'fill-pending-text': row.value_status !== 'known' }">{{ row.source_summary }}</span>
+            <el-button v-if="row.value_status === 'known' && !(row.source_links || []).length"
+              link type="primary" size="small" class="fill-source-drill"
+              @click="$emit('open-trace', row.trace, row)">
+              {{ fillSourceText(row) }}
+            </el-button>
+            <span v-else :class="{ 'fill-pending-text': row.value_status !== 'known' }">
+              {{ fillSourceText(row) }}
+            </span>
           </template>
         </el-table-column>
         <el-table-column label="旧值→新值" min-width="210">
@@ -94,7 +101,8 @@ import { ElMessage } from 'element-plus'
 import StatCards from './StatCards.vue'
 import { handleError } from '../utils/errorHandler'
 import {
-  STATEMENT_LABELS, copyText, displayAmount, fillRowsToTsv, filterFillRows, oldToNew,
+  STATEMENT_LABELS, copyText, displayAmount, fillRowsToTsv, fillSourceText, filterFillRows,
+  oldToNew,
 } from '../utils/reportFill'
 
 const props = defineProps({

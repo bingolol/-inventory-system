@@ -1,5 +1,5 @@
 <template>
-  <el-drawer :model-value="modelValue" title="数字下钻" size="720px" :destroy-on-close="true"
+  <el-drawer :model-value="modelValue" :title="reportTraceTitle(trace)" size="720px" :destroy-on-close="true"
     @update:model-value="$emit('update:modelValue', $event)">
     <div v-if="loading" class="trace-loading">正在读取来源…</div>
     <el-alert v-else-if="error" :title="error" type="error" :closable="false" />
@@ -13,7 +13,7 @@
           </p>
         </div>
         <div class="trace-amount">
-          <strong>{{ displayAmount(trace.amount) }}</strong>
+          <strong>{{ reportTraceAmount(trace) }}</strong>
           <span class="status-badge" :class="coverageType(trace.coverage_status)">
             {{ coverageLabel(trace.coverage_status) }}
           </span>
@@ -103,7 +103,9 @@
 import { ref, watch } from 'vue'
 import { getReportTrace, getReportVersionTrace } from '../api/reportFill'
 import { handleError } from '../utils/errorHandler'
-import { COLUMN_LABELS, STATUS_LABELS, displayAmount } from '../utils/reportFill'
+import {
+  COLUMN_LABELS, STATUS_LABELS, displayAmount, reportTraceAmount, reportTraceTitle,
+} from '../utils/reportFill'
 
 const props = defineProps({
   modelValue: { type: Boolean, default: false },
