@@ -148,6 +148,21 @@ def get_or_create_ledger_id(db: Session, account_id: int) -> int:
 get_ledger_id = get_or_create_ledger_id  # 向下兼容
 
 
+def get_existing_ledger_id(db: Session, account_id: int) -> Optional[int]:
+    """只读获取 ledger_id；账簿尚未初始化时返回 None。
+
+    GET 接口不能落库：调用 get_or_create_ledger_id 会在读取时建账，
+    被 SecureSession 写入守卫拦成 403。
+    """
+    account = get_account(db, account_id)
+    if not account:
+        raise BusinessError(
+            code=ErrorCode.VALIDATION_ERROR,
+            data={"details": f"账本不存在: account_id={account_id}"},
+        )
+    row = db.query(Ledger.id).filter(Ledger.code == account.code).first()
+    return row[0] if row else None
+
 
 @writes("AccountMove.date_l1", tier=TIER_L1, source="external")
 @writes("AccountMove.amount_total_l2", tier=TIER_L2, source="engine")

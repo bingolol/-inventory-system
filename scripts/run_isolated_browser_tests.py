@@ -86,6 +86,17 @@ def main():
     parser.add_argument('tests', nargs='*', help='spec 名或模块名（如 税务）；不传则按模块顺序跑全量')
     options, extra = parser.parse_known_args()
 
+    # 模块名一次只能传一个：多个模块名会被 playwright 当成 spec 过滤，报 No tests found。
+    module_map = dict(E2E_MODULES)
+    module_args = [name for name in options.tests if name in module_map]
+    if len(options.tests) > 1 and module_args:
+        parser.error(
+            '一次只能指定一个模块名，多个模块请分开运行；模块名也不能与 spec 名混用。'
+            f'收到：{"、".join(options.tests)}。'
+            '用法：python scripts/run_isolated_browser_tests.py 税务；'
+            '或直接传 spec 名（可多个）：python scripts/run_isolated_browser_tests.py tax-report.spec consoleErrors.spec。'
+        )
+
     # 模块级并行：把每个模块作为独立子进程（各自全套隔离环境）并发执行，
     # 从根上绕开"共享单一后端导致 workers>1 假失败"的限制；输出带 [模块名] 前缀实时流式。
     if not options.tests and options.parallel and options.parallel > 1:
@@ -178,7 +189,6 @@ assert any(product['sku'] == 'ISOLATION-AGENT' for product in tools.list_product
         processes.append(frontend)
         wait_for_identity(frontend, manifest['frontend_url'], manifest, frontend_log)
         # 参数解析：模块名展开为该模块 spec；多个 spec 直传；无参数按模块顺序全量
-        module_map = dict(E2E_MODULES)
         if options.tests and len(options.tests) == 1 and options.tests[0] in module_map:
             plan = [(options.tests[0], module_map[options.tests[0]])]
         elif options.tests:

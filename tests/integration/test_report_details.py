@@ -265,3 +265,15 @@ def test_unclassified_administrative_advance_does_not_claim_detail_is_zero(clien
     assert rows[14]['period_amount'] == 50.00
     assert rows[16]['period_amount'] is None
     assert report['precheck']['ready'] is False
+
+
+def test_cash_flow_transaction_list_accepts_date_range(client):
+    """GET /api/cash-flows/transactions 的日期由 DateRange 解析成 datetime，不得再按字符串解析。"""
+    created = client.post('/api/cash-flows/transactions', json={'type': 'inflow', 'amount': '10.00',
+        'flow_category': 'operating', 'transaction_date': '2026-07-10', 'counter_account_code': '6001'},
+        headers=headers())
+    assert created.status_code == 200, created.text
+    response = client.get('/api/cash-flows/transactions',
+        params={'start_date': '2026-07-01', 'end_date': '2026-07-31'}, headers=headers())
+    assert response.status_code == 200, response.text
+    assert response.json()['total'] == 1
