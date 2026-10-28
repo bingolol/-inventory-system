@@ -444,6 +444,60 @@ def _external_warning(db, fingerprint='a' * 64, category='pending_confirm',
     return row
 
 
+class TestCashFlowRollingBalanceRows:
+    """现金流量表第21/22行是时点余额，不能按可加行参与累计衔接。"""
+
+    def test_midyear_report_with_opening_bank_has_no_cash_balance_must_fix(self, db, ledger):
+        # 固定年中日期复现“默认日期取今天”的场景：期初银行余额在上一属期已存在。
+        db.add(models.OpeningBalance(
+            account_id=1, date_l1=date(2026, 1, 1),
+            bank_balance_l1=Decimal('1.00'), paid_in_capital_l1=Decimal('1.00'),
+        ))
+        db.flush()
+        report = current_report(db, 1, 'monthly', '2026-10-31')
+        assert report['precheck']['ready'] is True
+        anchor = f"{report['report_type']}:{report['period_start']}:{report['period_end']}"
+
+        result = build_precheck(db, 1, anchor=anchor)
+
+        # 期初/期末现金余额不再产出累计衔接检查；年初余额检查仍按原口径待确认。
+        assert not [item for item in result['checks'] if item['line_code'] in ('CF-21', 'CF-22')]
+        assert not [item for item in result['checks'] if item['level'] == 'must_fix']
+        assert _check(result, 'CF-20')['level'] == 'passed'
+        opening = next(item for item in result['checks']
+                       if item['check_code'] == 'opening_balance_check')
+        assert opening['level'] == 'pending'
+
+        # 刷新也不应再写出现金余额相关的累计警告。
+        refreshed = refresh_precheck(db, 1, anchor=anchor)
+        assert _check(refreshed, 'CF-20')['level'] == 'passed'
+        assert db.query(ReportWarning).filter_by(check_code='cumulative_bridge').count() == 0
+        assert db.query(ReportWarning).filter_by(row_code='CF-21').count() == 0
+        assert db.query(ReportWarning).filter_by(row_code='CF-22').count() == 0
+
+    def test_additive_cash_flow_rows_still_checked(self, db, ledger):
+        """真正的“本期 + 上期累计 = 本年累计”仍要能挡住差额。"""
+        _seed_three_quarters(db)
+        _save_prior_version(db)
+        report = current_report(db, 1, 'quarterly', '2026-09-30')
+        snapshot = deepcopy(report)
+        inflow = next(row for row in snapshot['cash_flow_statement'] if row['line_no'] == 1)
+        inflow['cumulative_amount'] = '200.00'
+        version = _save_version(db, snapshot)
+
+        result = build_precheck(db, 1, version_id=version.id)
+
+        check = _check(result, 'CF-1')
+        assert check['period_amount'] == '0.00'
+        assert check['prior_amount'] == '0.00'
+        assert check['cumulative_amount'] == '200.00'
+        assert check['expected_value'] == '0.00'
+        assert check['difference'] == '200.00'
+        assert check['level'] == 'must_fix'
+        assert _check(result, 'CF-20')['level'] == 'passed'
+        assert not [item for item in result['checks'] if item['line_code'] in ('CF-21', 'CF-22')]
+
+
 class TestExportGate:
     def test_open_and_pending_decisions_block_until_user_decides(self, db, ledger):
         report = current_report(db, 1, 'quarterly', '2026-09-30')

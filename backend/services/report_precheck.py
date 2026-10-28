@@ -17,7 +17,9 @@
 - 年初余额：对照上一会计年度期末保存版本，无版本时待确认而不是通过；
 - 既有分类/平衡 issue 转成 internal_check 警告（不重复造检查）；
 - 所得税四列桥只并列展示，不做“直接相等”校验；
-- 0.01 尾差分级由 ``classify_difference`` 统一执行。
+- 0.01 尾差分级由 ``classify_difference`` 统一执行；
+- 现金流量表第 21/22 行期初/期末现金余额是时点余额（滚动行），
+  不参与“本期 + 上期累计 = 本年累计”，避免把年初银行余额重复计入每期。
 """
 from datetime import date, datetime, time, timedelta
 from decimal import Decimal
@@ -40,6 +42,13 @@ UNALLOCATED_PROFIT_CHECK_CODE = 'unallocated_profit_bridge'
 OPENING_BALANCE_CHECK_CODE = 'opening_balance_check'
 CHECKED_STATEMENTS = ('income_statement', 'cash_flow_statement')
 CHECK_COLUMN = 'cumulative_amount'
+# 现金流量表第 21/22 行是时点余额，不是可加发生额：
+# - 期初现金余额的本年累计列固定为年初数，本期列随属期滚动；
+# - 期末现金余额 = 期初现金余额 + 现金净增加额，属于滚动公式。
+# 二者都不满足“本期 + 上期累计 = 本年累计”。滚动关系由现金流引擎按定义
+# 生成（cash_flow.py），与独立账面货币资金的核对由既有 cash_flow_unbalanced
+# issue 负责，这里不重复造检查，也不把余额当作发生额。
+CASH_FLOW_BALANCE_LINES = frozenset({21, 22})
 LEVEL_LABELS = {
     'passed': '已通过',
     'pending': '待确认',
@@ -141,6 +150,11 @@ def _known_amount(row: dict, column: str):
 def _row(report: dict, statement: str, line_no: int):
     return next((row for row in report.get(statement) or []
                  if row.get('line_no') == line_no), None)
+
+
+def _is_rolling_balance_row(statement: str, row: dict) -> bool:
+    """时点余额行不能按发生额做“本期 + 上期累计 = 本年累计”检查。"""
+    return statement == 'cash_flow_statement' and row.get('line_no') in CASH_FLOW_BALANCE_LINES
 
 
 def _values_from_snapshot(snapshot: dict) -> dict:
@@ -718,6 +732,7 @@ def _all_checks(db: Session, account_id: int, report: dict, anchor: str) -> tupl
             _cumulative_check(statement, row, prior, warnings)
             for statement in CHECKED_STATEMENTS
             for row in report.get(statement) or []
+            if not _is_rolling_balance_row(statement, row)
         ]
     checks.append(_unallocated_profit_check(report, warnings))
     checks.extend(_opening_balance_checks(db, account_id, report, warnings))
