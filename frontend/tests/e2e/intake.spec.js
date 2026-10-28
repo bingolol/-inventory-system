@@ -77,7 +77,8 @@ test('上传原件、补全票面并与助手共享事实后预演入账', async
     headers, data: { expected_revision: 0, changes: {
       business_kind: 'purchase', purpose: 'resale', actual_date: '2026-09-29', delivery_completed: true,
       partner_id: supplierId, amount_with_tax: '1010.00', tax_amount: '10.00', input_tax_deducted: false,
-      items: [{ product_id: productId, quantity: 1, unit_price: '1000.00', tax_rate: '0.01' }], settlement: 'unpaid',
+      // 业务确认界面的单价字段是含税单价：含税合计必须等于价税合计 1010
+      items: [{ product_id: productId, quantity: 1, unit_price: '1010.00', tax_rate: '0.01' }], settlement: 'unpaid',
     } },
   })
   expect(facts.ok(), await facts.text()).toBe(true)

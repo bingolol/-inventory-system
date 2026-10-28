@@ -228,3 +228,32 @@ class TestPartnerReceivable:
         assert data["partner_type"] == "supplier"
         for bucket in ("0-30", "31-60", "61-90", "90+"):
             assert bucket in data["aging"]
+
+
+class TestReadOnlyWithoutLedger:
+    """未初始化账簿（只有 Account、没有 Ledger）时，GET 不得懒建账被写入守卫拦成 403。"""
+
+    def test_get_endpoints_return_empty_instead_of_writing(self, client):
+        created = client.post("/api/accounts", json={
+            "name": "虚构未初始化账簿", "code": "FIN-GET-NO-LEDGER", "type": "company",
+        }, headers=HEADERS)
+        assert created.status_code == 200, created.text
+        headers = make_headers(operator="user", account_id=created.json()["id"])
+
+        chart = client.get("/api/finance/accounts/chart", headers=headers)
+        assert chart.status_code == 200, chart.text
+        assert chart.json()["items"] == []
+
+        moves = client.get("/api/finance/journal/moves", headers=headers)
+        assert moves.status_code == 200, moves.text
+        assert moves.json()["items"] == []
+
+        trial = client.get("/api/finance/reports/trial-balance",
+                           params={"date": "2026-10-28"}, headers=headers)
+        assert trial.status_code == 200, trial.text
+        assert trial.json()["rows"] == []
+
+        partner = client.get("/api/finance/receivable/partner/1",
+                             params={"partner_type": "customer"}, headers=headers)
+        assert partner.status_code == 200, partner.text
+        assert float(partner.json()["balance"]) == 0

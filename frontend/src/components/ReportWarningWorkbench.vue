@@ -204,7 +204,7 @@
       <el-form label-position="top">
         <el-form-item label="处理决定">
           <el-radio-group v-model="decisionForm.decision">
-            <el-radio-button v-for="(label, value) in DECISION_LABELS" :key="value" :label="value">
+            <el-radio-button v-for="(label, value) in DECISION_LABELS" :key="value" :value="value">
               {{ label }}
             </el-radio-button>
           </el-radio-group>

@@ -15,7 +15,7 @@ from commands.bank_reconcile import (
     ImportBankStatement, ReconcileBank, ForceMatchBankReconciliation,
     ConfirmBankReconciliation, GenerateReconciliationEntry,
 )
-from errors import BusinessError, ErrorCode, NO_BANK_ACCOUNT_MSG
+from errors import BusinessError, ErrorCode
 from commands.bank_commands import CreateBankEntry
 
 router = APIRouter()
@@ -129,7 +129,8 @@ def get_reconciliation(
         models.BankAccount.account_id == account_id,
     ).first()
     if not ba:
-        raise BusinessError(code=ErrorCode.BANK_ACCOUNT_NOT_FOUND, message=NO_BANK_ACCOUNT_MSG)
+        # 查询语义：还没有银行账户时就是“没有对账结果”，不用 404 打扰用户
+        return {"exists": False}
 
     rec = db.query(models_bank.BankReconciliation).filter(
         models_bank.BankReconciliation.bank_account_id == ba.id,

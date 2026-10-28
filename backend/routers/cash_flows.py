@@ -60,7 +60,7 @@ def create_cash_transaction(
     return tx
 
 
-@router.get("/transactions")
+@router.get("/transactions", response_model=PaginatedResponse[schemas.CashFlowTransactionOut])
 def list_cash_transactions(
     pag: Pagination = Depends(),
     date_range: DateRange = Depends(),

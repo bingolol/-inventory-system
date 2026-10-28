@@ -1,1 +1,0 @@
-import{V as t,e as a}from"./index-C-d0Knn7.js";const p=()=>a.post("/backup/hot"),s=()=>a.get("/backup/list"),c=o=>`${t}/backup/download/${o}`,u={hotBackup:p,listBackups:s,getBackupDownloadUrl:c};export{u as b};

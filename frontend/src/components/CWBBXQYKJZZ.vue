@@ -2,16 +2,16 @@
   <div data-testid="cwbb-report">
     <div class="cwbb-toolbar">
       <el-radio-group v-model="reportType" aria-label="报表类型">
-        <el-radio-button label="monthly">月报</el-radio-button>
-        <el-radio-button label="quarterly">季报</el-radio-button>
-        <el-radio-button label="annual">年报</el-radio-button>
+        <el-radio-button value="monthly">月报</el-radio-button>
+        <el-radio-button value="quarterly">季报</el-radio-button>
+        <el-radio-button value="annual">年报</el-radio-button>
       </el-radio-group>
       <label for="cwbb-report-date">报表日期</label>
       <el-date-picker id="cwbb-report-date" v-model="reportDate" type="date" placeholder="选择日期" format="YYYY-MM-DD" value-format="YYYY-MM-DD" />
       <el-button type="primary" @click="loadData" :loading="loading">查询</el-button>
       <el-radio-group v-model="viewMode" size="small" class="cwbb-view-mode" aria-label="报表显示方式">
-        <el-radio-button label="template">模板预览</el-radio-button>
-        <el-radio-button label="table">表格视图</el-radio-button>
+        <el-radio-button value="template">模板预览</el-radio-button>
+        <el-radio-button value="table">表格视图</el-radio-button>
       </el-radio-group>
     </div>
 

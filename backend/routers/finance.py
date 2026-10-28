@@ -11,7 +11,7 @@ from database import get_db
 from models_finance import (
     LedgerAccount, LedgerAccountBalance, AccountMove, AccountMoveLine,
 )
-from finance_integration import get_ledger_id
+from finance_integration import get_existing_ledger_id
 from engine_ledger import LedgerEngine
 from engine_receivable import ReceivableEngine
 from account_dep import get_account_id
@@ -102,7 +102,9 @@ def get_account_chart(
     account_id: int = Depends(get_account_id),
 ):
     """获取当前账本的科目表（扁平列表，含实时余额）"""
-    ledger_id = get_ledger_id(db, account_id)
+    ledger_id = get_existing_ledger_id(db, account_id)
+    if ledger_id is None:
+        return {"items": []}
     ledger_engine = LedgerEngine(db)
 
     accounts = db.query(LedgerAccount).filter(
@@ -137,7 +139,9 @@ def get_journal_moves(
     account_id: int = Depends(get_account_id),
 ):
     """凭证列表（分页，支持日期/类型/状态过滤）"""
-    ledger_id = get_ledger_id(db, account_id)
+    ledger_id = get_existing_ledger_id(db, account_id)
+    if ledger_id is None:
+        return PaginatedResponse(total=0, items=[])
 
     query = db.query(AccountMove).filter(
         AccountMove.ledger_id == ledger_id
@@ -170,7 +174,12 @@ def get_journal_move(
     account_id: int = Depends(get_account_id),
 ):
     """凭证详情（含所有分录行 + 科目编码/名称）"""
-    ledger_id = get_ledger_id(db, account_id)
+    ledger_id = get_existing_ledger_id(db, account_id)
+    if ledger_id is None:
+        raise BusinessError(
+            code=ErrorCode.VALIDATION_ERROR,
+            data={"details": f"凭证不存在: {move_id}",}
+        )
 
     move = db.query(AccountMove).filter(
         AccountMove.id == move_id,
@@ -228,7 +237,9 @@ def get_trial_balance(
     account_id: int = Depends(get_account_id),
 ):
     """试算平衡表"""
-    ledger_id = get_ledger_id(db, account_id)
+    ledger_id = get_existing_ledger_id(db, account_id)
+    if ledger_id is None:
+        return TrialBalanceReport()
     engine = LedgerEngine(db)
     result = engine.get_trial_balance(ledger_id, date)
 
@@ -249,11 +260,14 @@ def get_partner_receivable(
     account_id: int = Depends(get_account_id),
 ):
     """往来余额 + 账龄分析"""
-    get_ledger_id(db, account_id)
+    ledger_id = get_existing_ledger_id(db, account_id)
+    acct_type = "asset_receivable" if partner_type == "customer" else "liability_payable"
+    if ledger_id is None:
+        return PartnerBalanceOut(partner_id=partner_id, partner_type=partner_type,
+                                 balance=Decimal("0"), account_type=acct_type, aging=None)
     engine = ReceivableEngine(db)
 
     as_of = as_of_date or date.today().isoformat()
-    acct_type = "asset_receivable" if partner_type == "customer" else "liability_payable"
 
     balance = engine.get_partner_balance(
         partner_id, partner_type, account_type=acct_type, as_of=as_of,

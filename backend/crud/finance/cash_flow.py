@@ -21,13 +21,15 @@ from .cash_flow_classifier import (
 
 @reads("CashFlowTransaction.flow_category_l2", tier=TIER_L2, source="engine")
 def list_cash_flow_transactions(db: Session, account_id: int, skip: int = 0, limit: int = 100,
-                                 start_date: str = None, end_date: str = None, flow_category: str = None):
+                                 start_date: "str | datetime" = None, end_date: "str | datetime" = None,
+                                 flow_category: str = None):
     q = db.query(models.CashFlowTransaction).filter(models.CashFlowTransaction.account_id == account_id)
+    # DateRange 依赖已解析成 datetime；字符串入参只在直接调用时出现
     if start_date:
-        start_dt = datetime.strptime(start_date, "%Y-%m-%d")
+        start_dt = start_date if isinstance(start_date, datetime) else datetime.strptime(start_date, "%Y-%m-%d")
         q = q.filter(models.CashFlowTransaction.transaction_date_l1 >= start_dt)
     if end_date:
-        end_dt = end_of_day(datetime.strptime(end_date, "%Y-%m-%d"))
+        end_dt = end_date if isinstance(end_date, datetime) else end_of_day(datetime.strptime(end_date, "%Y-%m-%d"))
         q = q.filter(models.CashFlowTransaction.transaction_date_l1 <= end_dt)
     if flow_category:
         q = q.filter(models.CashFlowTransaction.flow_category_l2 == flow_category)
