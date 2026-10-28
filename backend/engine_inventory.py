@@ -48,7 +48,20 @@ class InventoryEngine:
         if source_type.endswith("_reversal"):
             base_type = source_type.replace("_reversal", "")
             return self._get_move_date(base_type, source_id)
-        # inventory_adjustment 及未知类型：调用方必须显式传 move_date
+        if source_type == "inventory_adjustment":
+            # 盘点调整没有独立单据表，业务日期取原 StockMove（BR-21，禁止 now() 兜底）
+            original = self.db.query(models.StockMove).filter(
+                models.StockMove.source_type == source_type,
+                models.StockMove.source_id == source_id,
+            ).order_by(models.StockMove.id.desc()).first()
+            if original and original.move_date_l1:
+                return original.move_date_l1
+            raise BusinessError(
+                code=ErrorCode.VALIDATION_ERROR,
+                data={"source_type": source_type, "source_id": source_id,
+                      "details": "原盘点调整流水缺少业务日期，无法冲红"},
+            )
+        # 未知类型：调用方必须显式传 move_date
         raise BusinessError(
             code=ErrorCode.VALIDATION_ERROR,
             

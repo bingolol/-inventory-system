@@ -193,6 +193,7 @@ class InventoryOut(BaseModel):
     sale_price: Optional[Decimal] = None
     last_updated: Optional[datetime] = None
     is_alert: bool = False
+    adjustment_id: Optional[int] = None  # 本次盘点调整单号，用于审批转销（#72）
 
     model_config = {"from_attributes": True}
 
@@ -204,6 +205,22 @@ class InventoryAdjust(BaseModel):
     # 盘盈入库时若商品无 average_cost 且无 purchase_price，必须显式提供 unit_cost
     # 否则零成本入库会污染 StockMove.total_cost_l2 和后续 COGS
     unit_cost: Optional[float] = Field(default=None, ge=0, description="盘盈估值单价（实物商品无成本时必填）")
+    # 两阶段（#72）：默认只挂 1901 过渡；approved=True 时同事务完成 1901 → 损益转销
+    approved: bool = Field(default=False, description="是否同时审批转销（小企业简化路径）")
+
+
+class InventoryApprove(BaseModel):
+    """盘盈盘亏审批转销（#72）。"""
+    adj_id: int = Field(..., gt=0, description="盘点调整单号（调整响应中的 adjustment_id）")
+    disposition: str = Field(
+        ..., pattern=r"^(management|compensation|abnormal|gain)$",
+        description="盘亏：management 管理责任/compensation 赔偿/abnormal 非常损失；盘盈：gain",
+    )
+    approve_date: str = Field(..., description="审批日期 YYYY-MM-DD")
+    gain_account_code: str = Field(
+        default="6601", pattern=r"^(6601|6301)$",
+        description="盘盈转销贷方科目：6601 管理费用或 6301 营业外收入",
+    )
 
 
 # ── 退货（部分冲红）──

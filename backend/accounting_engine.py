@@ -10,11 +10,24 @@
 """
 
 from dataclasses import dataclass
+from datetime import date
 from decimal import Decimal, ROUND_HALF_UP
 from typing import Optional, Dict, Any
 from enum import Enum
 from utils import _d, Q2
 # split removed — tax is external input (BR-27)
+
+
+def is_prior_year_period(period_start: date, as_of: Optional[date] = None) -> bool:
+    """判断业务日期是否属于以前年度（跨年补提场景）。
+
+    会计年度按自然年；业务日期所在年早于参考日期所在年即为以前年度。
+    未来年度不算以前年度。
+
+    依据：企业会计准则「以前年度损益调整」仅在更正以前年度损益时使用。
+    """
+    ref = as_of or date.today()
+    return period_start.year < ref.year
 
 
 class AccountingErrorCode(str, Enum):

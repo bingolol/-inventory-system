@@ -212,7 +212,7 @@ def _components_retained(db: Session, sn: LedgerSnapshot):
         components.append(opening)
     current_year_ids = []
     current_year_profit = Decimal('0')
-    for code in ('4103', '4104'):
+    for code in ('4103', '4104', '3004'):
         d, c, ids = sn.trace_cum_dc(code)
         current_year_profit += c - d
         current_year_ids.extend(ids)

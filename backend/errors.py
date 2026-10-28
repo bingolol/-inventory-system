@@ -26,6 +26,8 @@ class ErrorCode(str, Enum):
     TODO_QUERY_FAILED = 'TODO_QUERY_FAILED'
     INVENTORY_INSUFFICIENT = "INVENTORY_INSUFFICIENT"
     INVENTORY_NEGATIVE_AMOUNT = "INVENTORY_NEGATIVE_AMOUNT"
+    INVENTORY_ADJUSTMENT_NOT_FOUND = "INVENTORY_ADJUSTMENT_NOT_FOUND"
+    INVENTORY_ADJUSTMENT_ALREADY_APPROVED = "INVENTORY_ADJUSTMENT_ALREADY_APPROVED"
 
     # 订单 (2xxx)
     ORDER_NOT_FOUND = "ORDER_NOT_FOUND"
@@ -195,6 +197,16 @@ ERROR_REGISTRY: dict[ErrorCode, tuple[int, ActionType, str, str]] = {
         422, ActionType.USER_INPUT,
         "扣减数量不能为负: {amount}",
         "STOP_RETRYING. 数量无效，请向用户确认正确的扣减数量。"
+    ),
+    ErrorCode.INVENTORY_ADJUSTMENT_NOT_FOUND: (
+        404, ActionType.NONE,
+        "库存调整记录不存在: adj_id={adj_id}",
+        "STOP_RETRYING. 库存调整记录不存在，请先核对盘点调整流水或调整单号。"
+    ),
+    ErrorCode.INVENTORY_ADJUSTMENT_ALREADY_APPROVED: (
+        409, ActionType.NONE,
+        "库存调整已审批: adj_id={adj_id}",
+        "STOP_RETRYING. 该盘点调整已转销，不要重复审批；如需更正请先冲红原调整。"
     ),
 
     # 订单

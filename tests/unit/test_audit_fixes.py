@@ -497,19 +497,18 @@ class TestFix8InventoryAdjustmentAccount:
         handler.handle(cmd, db)
         db.flush()
 
-        # 查找调整凭证（通过 opening_balance 类型）
+        # 查找调整凭证（source_model=inventory_adjustment）
         moves = db.query(AccountMove).filter(
-            AccountMove.move_type == "opening_balance",
+            AccountMove.source_model == "inventory_adjustment",
         ).all()
-        assert len(moves) > 0
+        assert len(moves) == 1
+        move = moves[0]
+        assert move.move_type == "inventory_loss"
 
-        # 检查分录用 1901 而非 6601
-        for move in moves:
-            lines = _get_line_map(db, move.id)
-            if "1901" in lines:
-                # 盘亏：借 1901
-                assert lines["1901"]["debit"] > 0
-                assert "6601" not in lines or lines["6601"]["debit"] == 0
+        # 盘亏：借 1901，不能直接进 6601
+        lines = _get_line_map(db, move.id)
+        assert lines["1901"]["debit"] == Decimal("1000.00")
+        assert "6601" not in lines
 
     def test_inventory_gain_uses_1901(
         self, db, small_scale_account, ledger, full_accts, product
@@ -526,16 +525,15 @@ class TestFix8InventoryAdjustmentAccount:
         db.flush()
 
         moves = db.query(AccountMove).filter(
-            AccountMove.move_type == "opening_balance",
+            AccountMove.source_model == "inventory_adjustment",
         ).all()
-        assert len(moves) > 0
+        assert len(moves) == 1
+        move = moves[0]
+        assert move.move_type == "inventory_gain"
 
-        for move in moves:
-            lines = _get_line_map(db, move.id)
-            if "1901" in lines:
-                # 盘盈：贷 1901
-                assert lines["1901"]["credit"] > 0
-                assert "6601" not in lines or lines["6601"]["credit"] == 0
+        lines = _get_line_map(db, move.id)
+        assert lines["1901"]["credit"] == Decimal("1000.00")
+        assert "6601" not in lines
 
 
 # ═══════════════════════════════════════════════════════════

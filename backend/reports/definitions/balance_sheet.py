@@ -264,7 +264,7 @@ BALANCE_SHEET = [
         source=LEDGER_CREDIT(["4103"]),
     ),
     Field("retained_earnings_prev", "利润分配",
-        source=LEDGER_CREDIT(["4104"]),
+        source=LEDGER_CREDIT(["4104", "3004"]),
     ),
 
     # 当期净利润（状态机设计，避免与 retained_earnings 双重计算）

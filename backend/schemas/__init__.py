@@ -19,7 +19,7 @@ from .order import (
     PurchaseOrderCreate, PurchaseOrderUpdate, PurchaseOrderOut,
     SaleItemCreate, SaleItemOut,
     SaleOrderCreate, SaleOrderUpdate, SaleOrderOut,
-    InventoryOut, InventoryAdjust,
+    InventoryOut, InventoryAdjust, InventoryApprove,
     ReturnItemCreate, SaleReturnCreate, PurchaseReturnCreate,
 )
 
@@ -74,7 +74,7 @@ __all__ = [
     "PurchaseOrderCreate", "PurchaseOrderUpdate", "PurchaseOrderOut",
     "SaleItemCreate", "SaleItemOut",
     "SaleOrderCreate", "SaleOrderUpdate", "SaleOrderOut",
-    "InventoryOut", "InventoryAdjust",
+    "InventoryOut", "InventoryAdjust", "InventoryApprove",
     "ReturnItemCreate", "SaleReturnCreate", "PurchaseReturnCreate",
     # invoice
     "InvoiceBase", "InvoiceCreate", "InvoiceUpdate", "InvoiceOut",

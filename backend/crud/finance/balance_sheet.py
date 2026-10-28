@@ -266,7 +266,8 @@ def generate_balance_sheet(db: Session, account_id: int, date: str):
 
     paid_in_capital = sn.crd("3001").quantize(Q2)
     current_year_profit = sn.crd("4103").quantize(Q2)
-    retained_earnings_prev = sn.crd("4104").quantize(Q2)
+    # 4104 为年结转入的利润分配；3004 为以前年度损益调整结转的未分配利润（#71）
+    retained_earnings_prev = (sn.crd("4104") + sn.crd("3004")).quantize(Q2)
     retained_earnings = (opening_retained_earnings
                          + current_year_profit
                          + retained_earnings_prev).quantize(Q2)

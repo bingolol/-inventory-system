@@ -537,6 +537,22 @@ BS 利润公式：`收入 - 成本 - 期间费用 - 税金及附加 - 所得税 
 - 规则只引用 #36/#37 的 `rule_id`；规则库未提供时显示「规则待补充」，不自由发挥。
 - MCP 六个工具：`get_number_trace`、`list_report_warnings`、`decide_report_warning`、`save_report_baseline`、`save_explanation_draft`、`confirm_explanation_draft`；输入 schema 统一在 `schemas/report_contract.py`，显式 `account_id` 必须等于当前选中账本。
 
+### BR-32: 跨年补提所得税走以前年度损益调整
+
+- 判定：业务日期所在年早于当前会计年度（按自然年）即为以前年度；`TaxAccrualEngine.execute` 返回 `is_prior_year`。
+- 以前年度补提：`dr 6901 以前年度损益调整 cr 222105 应交所得税`，同笔结转 `dr 3004 利润分配—未分配利润 cr 6901`；冲回反向。6901 必须结平，不进入当期利润表。
+- 当年月结保持 `dr 6801 所得税费用 cr 222105`，行为不变。
+- 资产负债表留存收益 = 期初留存 + 4103 + 4104 + 3004，保证 A = L + E。
+- 系统实现：`engine_tax.py`、`accounting_engine.is_prior_year_period`、`engine_journal` 凭证类型 `tax_income_prior_year*`。
+
+### BR-33: 库存盘盈盘亏两阶段（1901 过渡 + 审批转销）
+
+- `AdjustInventory` 默认 `approved=false`：盘亏 `dr 1901 cr 1405`，盘盈 `dr 1405 cr 1901`，只挂待处理财产损溢。
+- 审批转销 `POST /api/inventory/{product_id}/approve`：盘亏按 `disposition` 转 `6601`（管理责任/正常损耗）、`1221`（赔偿）、`6711`（非常损失）；盘盈转 `6601` 或 `6301`。
+- 小企业简化路径：调整时 `approved=true` 在同一事务完成两阶段，1901 最终归零。
+- 历史调整的 1901 余额不自动处理，可按 `adj_id` 补审批；冲红调整时审批凭证一并冲红。
+- 系统实现：`commands/product_commands.py`、`routers/inventory.py`、凭证类型 `inventory_loss/gain(_approved)`。
+
 ## 产品设计原则
 
 产品定位与设计原则（PR-1 前端隐藏专业术语、PR-2 报表直击痛点）的唯一权威是 [PRODUCT.md](PRODUCT.md#产品设计原则pr)。
