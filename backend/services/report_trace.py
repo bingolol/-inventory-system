@@ -1,6 +1,6 @@
 """NumberTrace 数字下钻服务：金额只取报表快照，组成项与来源回查总账。"""
 from collections import defaultdict
-from datetime import datetime
+from datetime import date, datetime, timedelta
 from decimal import Decimal
 
 from sqlalchemy.orm import Session
@@ -13,7 +13,8 @@ from knowledge.resolver import RuleVersionConflict, load_records, resolve_target
 from models_finance import AccountMove, AccountMoveLine, LedgerAccount
 from models_knowledge import KnowledgeRuleGap
 from models_reporting import (
-    ReportBaselineDecision, ReportExplanationDraft, ReportSourceLink, ReportWarning,
+    ReportBaselineDecision, ReportEvidence, ReportEvidenceReview, ReportExplanationDraft,
+    ReportSourceLink, ReportVersion, ReportWarning,
 )
 from reports.definitions.balance_sheet import BALANCE_SHEET
 from reports.dsl import Formula
@@ -24,6 +25,8 @@ from services.report_contract import (
     serialize_source_link, serialize_warnings,
 )
 from services.knowledge_rules import describe_rule_refs
+from services.report_metrics import review_history_rows
+from services.report_versions import current_report
 from utils import _d, Q2, end_of_day
 
 ASSET_LAST_LINE = 30
@@ -76,6 +79,19 @@ def _amount(row: dict, column: str):
     if value is None:
         return None
     return _d(value).quantize(Q2)
+
+
+def _trace_periods(report: dict, statement: str, column: str):
+    """与报表列口径一致的追溯区间；年初列包含当天正式期初凭证。"""
+    if statement == 'balance_sheet' and column == 'start_amount':
+        start = datetime.strptime(report['periods']['year_start'], '%Y-%m-%d')
+        return start, end_of_day(start), start
+    if statement != 'balance_sheet' and column == 'cumulative_amount':
+        start = datetime.strptime(report['periods']['year_start'], '%Y-%m-%d')
+        return start, end_of_day(datetime.strptime(report['period_end'], '%Y-%m-%d')), None
+    start = datetime.strptime(report['period_start'], '%Y-%m-%d')
+    end = end_of_day(datetime.strptime(report['period_end'], '%Y-%m-%d'))
+    return start, end, None
 
 
 def _aml_rows(db: Session, ids: list[int]):
@@ -809,6 +825,258 @@ def _trace_source_summary(components: list[dict], source_links: list[dict]) -> s
     return text
 
 
+def _previous_period(report_type: str, period_start: str) -> tuple[str, str]:
+    """同类型前一期间：月报→上月，季报→上季度，年报→上一年。"""
+    start = date.fromisoformat(period_start)
+    if report_type == 'monthly':
+        prior_end = start - timedelta(days=1)
+        return prior_end.replace(day=1).isoformat(), prior_end.isoformat()
+    if report_type == 'quarterly':
+        prior_end = start - timedelta(days=1)
+        prior_start = date(prior_end.year, ((prior_end.month - 1) // 3) * 3 + 1, 1)
+        return prior_start.isoformat(), prior_end.isoformat()
+    return date(start.year - 1, 1, 1).isoformat(), date(start.year - 1, 12, 31).isoformat()
+
+
+def _saved_version_for_period(db: Session, account_id: int, report_type: str,
+                              period_start: str, period_end: str):
+    """同账本、同类型、同属期的最新保存版本；没有时保持 None。"""
+    return db.query(ReportVersion).filter(
+        ReportVersion.account_id == account_id,
+        ReportVersion.report_type == report_type,
+        ReportVersion.period_start == period_start,
+        ReportVersion.period_end == period_end,
+    ).order_by(ReportVersion.id.desc()).first()
+
+
+def _change_direction(change) -> str:
+    if change is None:
+        return 'unknown'
+    return 'increase' if change > 0 else 'decrease' if change < 0 else 'unchanged'
+
+
+def _component_key(component: dict) -> tuple:
+    return (str(component.get('account_code') or ''), str(component.get('label') or ''))
+
+
+def _component_side_amount(component, components: list[dict], side_total):
+    """读取一侧组成项金额；只有“该侧没有组成项且总额明确为0”才按 0 处理。"""
+    if component and component.get('amount') is not None:
+        return _d(str(component['amount']))
+    if not components and side_total is not None and side_total == 0:
+        return Decimal('0')
+    return None
+
+
+def _component_change_rows(current: list[dict], prior: list[dict], current_total,
+                           prior_total) -> list[dict]:
+    """按科目+名称对齐两侧组成项；未列示且总额非0时保持 None，不把未知当作 0。"""
+    current_map = {_component_key(item): item for item in current or []}
+    prior_map = {_component_key(item): item for item in prior or []}
+    rows = []
+    for key in sorted(set(current_map) | set(prior_map)):
+        now, old = current_map.get(key), prior_map.get(key)
+        item = now or old
+        now_amount = _component_side_amount(now, current or [], current_total)
+        old_amount = _component_side_amount(old, prior or [], prior_total)
+        change = ((now_amount - old_amount).quantize(Q2)
+                  if now_amount is not None and old_amount is not None else None)
+        rows.append({
+            'label': item.get('label') or '',
+            'account_code': item.get('account_code') or '',
+            'current_amount': format_amount(now_amount),
+            'prior_amount': format_amount(old_amount),
+            'change_amount': format_amount(change),
+        })
+    return rows
+
+
+def _component_attribution(changes: list[dict], change_amount) -> dict:
+    """组成项变化只做加总核对，不把未知当 0，也不自动生成业务结论。"""
+    if not changes:
+        return {
+            'component_change_total': None,
+            'unexplained_change': None,
+            'attribution_status': 'pending',
+            'attribution_note': '变化归因待补充：本行没有逐笔组成项，无法说明变化由哪些业务造成。',
+        }
+    missing = [item for item in changes if item['change_amount'] is None]
+    if missing:
+        return {
+            'component_change_total': None,
+            'unexplained_change': None,
+            'attribution_status': 'pending',
+            'attribution_note': f'变化归因待补充：{len(missing)} 个组成项只有一侧金额，不能当作 0。',
+        }
+    total = sum((_d(item['change_amount']) for item in changes), Decimal('0')).quantize(Q2)
+    if change_amount is None:
+        return {
+            'component_change_total': format_amount(total),
+            'unexplained_change': None,
+            'attribution_status': 'available',
+            'attribution_note': '组成项变化已列出；本行对比金额未知，未解释变化不能计算，不当作 0。',
+        }
+    unexplained = (change_amount - total).quantize(Q2)
+    return {
+        'component_change_total': format_amount(total),
+        'unexplained_change': format_amount(unexplained),
+        'attribution_status': 'available',
+        'attribution_note': ('组成项变化与总额变化一致。' if unexplained == 0 else
+                             '组成项变化已列出；未解释变化单列，不自动凑平。'),
+    }
+
+
+def _column_components(db: Session, account_id: int, report: dict, statement: str,
+                       row: dict, column: str) -> list[dict]:
+    """按指定列（年初/期末）重新计算组成项；与下钻口径共用同一快照规则。"""
+    start, end, opening_at = _trace_periods(report, statement, column)
+    sn = LedgerSnapshot(db, account_id, bs_cutoff=end, period_start=start,
+                        period_end=end, opening_at=opening_at)
+    return _components_for(db, report, sn, statement, row, column, start, end,
+                           _amount(row, column), account_id=account_id)
+
+
+def _historical_comparisons(db: Session, account_id: int, version, live_report, statement: str,
+                            line_no, column: str, baseline=None):
+    """历史报表原件核对值的三列对照；差异只作历史衔接，不进入本期利润。"""
+    if version is None:
+        return [], None
+    evidence_rows = db.query(ReportEvidence).filter(
+        ReportEvidence.account_id == account_id,
+        ReportEvidence.version_id == version.id,
+        ReportEvidence.kind == 'historical_report',
+    ).order_by(ReportEvidence.id).all()
+    if not evidence_rows:
+        return [], None
+    if live_report is None:
+        live_report = current_report(db, account_id, version.report_type,
+                                     version.reference_date)
+    rows = []
+    for evidence in evidence_rows:
+        review = db.query(ReportEvidenceReview).filter(
+            ReportEvidenceReview.account_id == account_id,
+            ReportEvidenceReview.evidence_id == evidence.id,
+        ).order_by(ReportEvidenceReview.revision.desc()).first()
+        if review is None:
+            continue
+        for item in review_history_rows(version.snapshot, live_report, review.payload or {}):
+            if (item.get('statement') != statement or item.get('line_no') != line_no
+                    or item.get('column') != column):
+                continue
+            rows.append({
+                'evidence_id': evidence.id,
+                'filename': evidence.filename,
+                'revision': review.revision,
+                **item,
+                'effect': '历史报表原件只用于衔接核对；差异作为历史衔接差异保留，'
+                          '不进入本期利润，不自动改账。',
+            })
+    if not rows:
+        return [], None
+    note = ('历史报表原件只用于衔接核对；external 与 saved/current 的差异是历史衔接差异，'
+            '不进入本期利润，不自动改账。')
+    if baseline and baseline.get('baseline_decision_id'):
+        note += f"已有基准决定 #{baseline['baseline_decision_id']} 保留该差异。"
+    return rows, note
+
+
+def _comparison_base(report: dict, statement: str) -> dict:
+    return {
+        'current_period': f"{report['period_start']}~{report['period_end']}",
+        'current_label': '期末' if statement == 'balance_sheet' else '本期',
+        'prior_label': '年初' if statement == 'balance_sheet' else '上期',
+        'readonly': True,
+        'note': '变化解释只读：不改变金额，也不自动生成结论。',
+    }
+
+
+def _comparison_for(db: Session, account_id: int, report: dict, version, statement: str,
+                    row: dict, column: str, components: list[dict], baseline=None) -> dict:
+    """期末 vs 年初（资产负债表）或本期 vs 同类型前一期间（利润表/现金流量表）。"""
+    if column == 'prior_amount':
+        return {
+            'available': False,
+            'reason': '上年列不与本期/上期比较；请下钻本期或本年累计列查看变化。',
+            'component_changes': [], 'historical': [], 'readonly': True,
+            'note': '变化解释只读：不改变金额，也不自动生成结论。',
+        }
+    report_type = report.get('report_type') or 'monthly'
+    current_components = components
+    prior_components = []
+    if statement == 'balance_sheet':
+        current_amount = _amount(row, 'end_amount')
+        prior_amount = _amount(row, 'start_amount')
+        prior_period = (report.get('periods') or {}).get('year_start')
+        basis, basis_label = 'year_start', '期末 vs 年初'
+        prior_source, prior_source_label, prior_version_id = (
+            'report_snapshot', '报表年初列', None)
+        if components:
+            if column == 'start_amount':
+                prior_components = components
+                current_components = _column_components(
+                    db, account_id, report, statement, row, 'end_amount')
+            else:
+                prior_components = _column_components(
+                    db, account_id, report, statement, row, 'start_amount')
+    else:
+        current_amount = _amount(row, column)
+        prior_start, prior_end = _previous_period(report_type, report['period_start'])
+        saved = _saved_version_for_period(db, account_id, report_type, prior_start, prior_end)
+        if saved is not None:
+            prior_report = saved.snapshot
+            prior_source, prior_source_label, prior_version_id = (
+                'saved_version', '保存版本', saved.id)
+        else:
+            prior_report = current_report(db, account_id, report_type, prior_end)
+            prior_source, prior_source_label, prior_version_id = (
+                'recalculated', '实时重算', None)
+        prior_row = _find_row(prior_report, statement, row.get('line_no'))
+        prior_amount = _amount(prior_row, column)
+        prior_period = f'{prior_start}~{prior_end}'
+        basis, basis_label = 'prior_period', '本期 vs 上期'
+        if components:
+            p_start, p_end, p_opening = _trace_periods(prior_report, statement, column)
+            sn = LedgerSnapshot(db, account_id, bs_cutoff=p_end, period_start=p_start,
+                                period_end=p_end, opening_at=p_opening)
+            prior_components = _components_for(
+                db, prior_report, sn, statement, prior_row, column, p_start, p_end,
+                prior_amount, account_id=account_id)
+
+    change = ((current_amount - prior_amount).quantize(Q2)
+              if current_amount is not None and prior_amount is not None else None)
+    changes = _component_change_rows(current_components or [], prior_components or [],
+                                     current_amount, prior_amount)
+    evidence_version = version
+    if evidence_version is None:
+        evidence_version = _saved_version_for_period(
+            db, account_id, report_type, report['period_start'], report['period_end'])
+    historical, historical_note = _historical_comparisons(
+        db, account_id, evidence_version, report if version is None else None,
+        statement, row.get('line_no'), column, baseline,
+    )
+    comparison = {
+        **_comparison_base(report, statement),
+        'available': True,
+        'basis': basis,
+        'basis_label': basis_label,
+        'prior_period': prior_period,
+        'current_amount': format_amount(current_amount),
+        'prior_amount': format_amount(prior_amount),
+        'change_amount': format_amount(change),
+        'change_direction': _change_direction(change),
+        'prior_source': prior_source,
+        'prior_source_label': prior_source_label,
+        'prior_version_id': prior_version_id,
+        'component_changes': changes,
+        **_component_attribution(changes, change),
+        'historical': historical,
+        'historical_note': historical_note,
+    }
+    if statement == 'balance_sheet' and column == 'start_amount':
+        comparison['note'] = '本区块按本行期末与年初列对比，与当前查看的年初列无关；变化解释只读。'
+    return comparison
+
+
 def _baseline_diff(db: Session, account_id: int, period_end: str, statement: str,
                    line_code: str, version=None):
     query = db.query(ReportBaselineDecision).filter(
@@ -984,22 +1252,7 @@ def build_number_trace(db: Session, account_id: int, *, statement: str, line: st
 
     period_start = report['period_start']
     period_end = report['period_end']
-    opening_at = None
-    if statement == 'balance_sheet':
-        if column == 'start_amount':
-            start = datetime.strptime(report['periods']['year_start'], '%Y-%m-%d')
-            end = end_of_day(start)
-            # 年初列与报表口径一致：包含当天正式期初凭证，排除当天日常业务。
-            opening_at = start
-        else:
-            start = datetime.strptime(period_start, '%Y-%m-%d')
-            end = end_of_day(datetime.strptime(period_end, '%Y-%m-%d'))
-    elif column == 'cumulative_amount':
-        start = datetime.strptime(report['periods']['year_start'], '%Y-%m-%d')
-        end = end_of_day(datetime.strptime(period_end, '%Y-%m-%d'))
-    else:
-        start = datetime.strptime(period_start, '%Y-%m-%d')
-        end = end_of_day(datetime.strptime(period_end, '%Y-%m-%d'))
+    start, end, opening_at = _trace_periods(report, statement, column)
 
     sn = LedgerSnapshot(db, account_id, bs_cutoff=end, period_start=start,
                         period_end=end, opening_at=opening_at)
@@ -1041,6 +1294,17 @@ def build_number_trace(db: Session, account_id: int, *, statement: str, line: st
     formula = ' + '.join(
         f"{item['label']} {item['amount']}" for item in components
     ) if components else str(row.get('name') or '')
+    try:
+        comparison = _comparison_for(db, account_id, report, version, statement, row,
+                                     column, components, baseline)
+    except BusinessError as exc:
+        # 变化解释是只读附加信息，不能阻断金额与组成项下钻。
+        comparison = {
+            'available': False,
+            'reason': f'变化解释暂不可用：{exc.message}',
+            'component_changes': [], 'historical': [], 'readonly': True,
+            'note': '变化解释只读：不改变金额，也不自动生成结论。',
+        }
 
     return {
         'amount': format_amount(row_amount),
@@ -1061,6 +1325,7 @@ def build_number_trace(db: Session, account_id: int, *, statement: str, line: st
         'tax_rule_ids': rule_meta.get('tax_rule_ids', []),
         'source_summary': source_summary,
         'source_links': source_links,
+        'comparison': comparison,
         'baseline_diff': baseline,
         'warnings': warnings,
         'explanation_drafts': drafts,

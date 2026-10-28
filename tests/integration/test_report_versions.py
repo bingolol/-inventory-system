@@ -98,3 +98,71 @@ def test_save_rejects_a_report_changed_since_user_viewed_it(client):
     assert result.status_code == 409, result.text
     assert result.json()['error']['code'] == 'REPORT_VERSION_STALE'
     assert client.get('/api/report-versions', headers=headers()).json()['items'] == []
+
+
+def test_anchor_trace_comparison_recalculates_prior_period(client):
+    trace = client.get('/api/report-trace', params={
+        'anchor_key': 'monthly:2026-09-01:2026-09-30',
+        'statement': 'income_statement', 'line': 'IS-1',
+    }, headers=headers()).json()
+    comparison = trace['comparison']
+    assert comparison['available'] is True
+    assert comparison['basis'] == 'prior_period'
+    assert comparison['prior_period'] == '2026-08-01~2026-08-31'
+    assert comparison['prior_source'] == 'recalculated'
+    assert comparison['prior_source_label'] == '实时重算'
+    assert comparison['readonly'] is True
+
+
+def test_trace_comparison_uses_saved_prior_period_version(client):
+    august = client.get('/api/financial-reports/cwbb-xqykjzz', params={
+        'report_type': 'monthly', 'date': '2026-08-31'}, headers=headers()).json()
+    saved = client.post('/api/report-versions', json={
+        'report_type': 'monthly', 'date': '2026-08-31',
+        'basis_note': 'T5 上期保存版本',
+        'expected_fingerprint': august['prepared_fingerprint'],
+    }, headers=headers())
+    assert saved.status_code == 200, saved.text
+    saved_version = saved.json()
+    trace = client.get('/api/report-trace', params={
+        'anchor_key': 'monthly:2026-09-01:2026-09-30',
+        'statement': 'income_statement', 'line': 'IS-1',
+    }, headers=headers()).json()
+    comparison = trace['comparison']
+    assert comparison['prior_period'] == '2026-08-01~2026-08-31'
+    assert comparison['prior_source'] == 'saved_version'
+    assert comparison['prior_source_label'] == '保存版本'
+    assert comparison['prior_version_id'] == saved_version['id']
+
+
+def test_version_trace_exposes_history_three_columns_without_changing_amounts(client):
+    from tests.integration.test_report_evidence import review_body, upload
+    version = create_version(client)
+    evidence, _ = upload(client, version)
+    reviewed = client.post('/api/report-versions/evidence/review', json=review_body(
+        version, evidence, values=[{
+            'statement': 'balance_sheet', 'line_no': 51, 'column': 'end_amount',
+            'amount': '92.87', 'unit': '元', 'source': '旧报表第51行未分配利润',
+        }]), headers=headers())
+    assert reviewed.status_code == 200, reviewed.text
+
+    trace = client.get(f"/api/report-versions/{version['id']}/trace", params={
+        'statement': 'balance_sheet', 'line': 51}, headers=headers()).json()
+    comparison = trace['comparison']
+    assert comparison['basis'] == 'year_start'
+    assert comparison['prior_source'] == 'report_snapshot'
+    historical = comparison['historical'][0]
+    saved_row = next(row for row in version['snapshot']['balance_sheet']
+                     if row['line_no'] == 51)
+    assert historical['external_amount'] == '92.87'
+    assert historical['saved_amount'] == format(saved_row['end_amount'], '.2f')
+    assert historical['current_amount'] == historical['saved_amount']
+    assert trace['amount'] == historical['saved_amount']
+    assert '历史衔接差异' in comparison['historical_note']
+    assert '不进入本期利润' in comparison['historical_note']
+
+    profit_trace = client.get(f"/api/report-versions/{version['id']}/trace", params={
+        'statement': 'income_statement', 'line': 32}, headers=headers()).json()
+    profit_row = next(row for row in version['snapshot']['income_statement']
+                      if row['line_no'] == 32)
+    assert profit_trace['amount'] == format(profit_row['period_amount'], '.2f')

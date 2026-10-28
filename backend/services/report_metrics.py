@@ -34,6 +34,37 @@ def _rmb(value, unit: str) -> Decimal | None:
     return (_d(value) * (10000 if unit == '万元' else 1)).quantize(Q2) if value is not None else None
 
 
+def review_history_rows(version_snapshot: dict, current: dict, review: dict) -> list[dict]:
+    """历史报表核对值展开为 external/saved/current 三列差异。
+
+    只读；万元按 10000 换算为元。保存版本或当期金额缺失时保持 None，不当作 0。
+    """
+    rows = []
+    for value in review.get('values') or []:
+        statement, line_no, column = value.get('statement'), value.get('line_no'), value.get('column')
+        if value.get('amount') is None:
+            continue
+        saved_row = next((row for row in version_snapshot.get(statement) or []
+                          if row.get('line_no') == line_no), None)
+        current_row = next((row for row in current.get(statement) or []
+                            if row.get('line_no') == line_no), None)
+        if saved_row is None or current_row is None:
+            continue
+        amount = _rmb(value.get('amount'), value.get('unit'))
+        saved = saved_row.get(column)
+        now = current_row.get(column)
+        rows.append({
+            **value,
+            'name': saved_row.get('name'),
+            'external_amount': str(amount),
+            'saved_amount': str(_d(saved).quantize(Q2)) if saved is not None else None,
+            'current_amount': str(_d(now).quantize(Q2)) if now is not None else None,
+            'difference': str((amount - _d(saved)).quantize(Q2)) if saved is not None else None,
+            'current_difference': str((amount - _d(now)).quantize(Q2)) if now is not None else None,
+        })
+    return rows
+
+
 def metric_comparison(snapshot: dict, current: dict, review: dict, paid: str | None) -> dict:
     """逐季、逐口径返回依据及差额，缺属期映射时不伪造账面预缴数。"""
     required = list(range(1, (int(snapshot['period_end'][5:7]) - 1) // 3 + 2))
