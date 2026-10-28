@@ -47,10 +47,6 @@ def test_operation_templates():
         timeout=120,
     )
 
-    print(result.stdout)
-    if result.stderr:
-        print(result.stderr, file=sys.stderr)
-
     assert result.returncode == 0, (
         f"模板集成测试失败（exit={result.returncode}）\n"
         f"stdout:\n{result.stdout}\nstderr:\n{result.stderr}"

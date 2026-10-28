@@ -126,9 +126,9 @@ class TestIsolationTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             result = subprocess.run(
                 [sys.executable, "-c", """
-import json
+import json, sys
 from backend import workspace
-print(json.dumps([workspace.get_db_path(), workspace.get_uploads_dir(), workspace.get_pdfs_dir(), workspace.get_log_path(), workspace.get_backup_dir()]))
+sys.stdout.write(json.dumps([workspace.get_db_path(), workspace.get_uploads_dir(), workspace.get_pdfs_dir(), workspace.get_log_path(), workspace.get_backup_dir()]))
 """], cwd=ROOT, env={**os.environ, "INVENTORY_WORKSPACE": directory,
                         "INVENTORY_TEST_MODE": "0", "INVENTORY_TEST_RUN_ID": ""},
                 capture_output=True, text=True, check=True,

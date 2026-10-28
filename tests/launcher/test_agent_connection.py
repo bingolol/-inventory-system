@@ -1,5 +1,6 @@
 """经临时HTTP账本和真实助手工具验证上下文，不导入真实工作区。"""
 
+import json
 import os
 from pathlib import Path
 import subprocess
@@ -10,6 +11,7 @@ from test_support.runtime import OwnedTestWorkspace
 
 
 SETUP = """
+import json, sys
 from fastapi.testclient import TestClient
 from main import app
 import database
@@ -38,9 +40,13 @@ class AgentConnectionTests(unittest.TestCase):
                 capture_output=True, text=True, encoding="utf-8",
             )
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            marker = "RESULT:"
+            payloads = [line[len(marker):] for line in result.stdout.splitlines() if line.startswith(marker)]
+            self.assertEqual(len(payloads), 1, result.stdout + result.stderr)
+            return json.loads(payloads[0])
 
     def test_agent_does_not_select_first_account_on_startup(self):
-        self.run_scenario("""
+        result = self.run_scenario("""
 account_context.init_default_account()
 try:
     tools.list_products({})
@@ -48,12 +54,16 @@ except Exception as error:
     from errors import BusinessError
     assert isinstance(error, BusinessError)
     assert '账本' in str(error)
+    payload = {'error_type': type(error).__name__, 'message': str(error)}
 else:
     raise AssertionError('助手未选择账本也执行了业务查询')
+sys.stdout.write('RESULT:' + json.dumps(payload, ensure_ascii=False) + '\\n')
 """)
+        self.assertEqual(result["error_type"], "BusinessError")
+        self.assertIn("账本", result["message"])
 
     def test_agent_selects_second_account_with_same_identity_as_software(self):
-        self.run_scenario("""
+        result = self.run_scenario("""
 context = tools.get_connection_context({})
 assert context['identity'] == identity
 assert context['current_account'] is None
@@ -62,11 +72,23 @@ second = context['accounts'][1]
 selected = tools.set_current_account({'account_id': second['id'], 'instance_id': identity['instance_id']})
 assert selected['current_account']['name'] == 'sample-b'
 assert selected['identity'] == identity
-assert tools.list_products({}) is not None
+payload = {
+    'identity': context['identity'],
+    'current_account_before': context['current_account'],
+    'accounts': context['accounts'],
+    'selected': selected,
+    'products': tools.list_products({})['products'],
+}
+sys.stdout.write('RESULT:' + json.dumps(payload, ensure_ascii=False) + '\\n')
 """)
+        self.assertIsNone(result["current_account_before"])
+        self.assertEqual([account["name"] for account in result["accounts"]], ["sample-a", "sample-b"])
+        self.assertEqual(result["selected"]["current_account"]["name"], "sample-b")
+        self.assertEqual(result["selected"]["identity"], result["identity"])
+        self.assertEqual(result["products"], [])
 
     def test_wrong_instance_cannot_switch_selected_account(self):
-        self.run_scenario("""
+        result = self.run_scenario("""
 context = tools.get_connection_context({})
 first, second = context['accounts']
 tools.set_current_account({'account_id': second['id'], 'instance_id': identity['instance_id']})
@@ -75,33 +97,47 @@ try:
 except Exception as error:
     from errors import BusinessError
     assert isinstance(error, BusinessError)
+    payload = {'error_type': type(error).__name__}
 else:
     raise AssertionError('错误实例被接受')
-assert tools.get_connection_context({})['current_account']['id'] == second['id']
+payload['current_account_id'] = tools.get_connection_context({})['current_account']['id']
+payload['second_id'] = second['id']
+payload['first_id'] = first['id']
 tools.setup_basic_data({'products': [{'name': '隔离样例', 'sku': 'SAMPLE-01'}]})
-selected_products = tools.list_products({})['products']
-assert len(selected_products) == 1
+payload['selected_count'] = len(tools.list_products({})['products'])
 tools.set_current_account({'account_id': first['id'], 'instance_id': identity['instance_id']})
-assert tools.list_products({})['products'] == []
+payload['first_count'] = len(tools.list_products({})['products'])
+sys.stdout.write('RESULT:' + json.dumps(payload, ensure_ascii=False) + '\\n')
 """)
+        self.assertEqual(result["error_type"], "BusinessError")
+        self.assertEqual(result["current_account_id"], result["second_id"])
+        self.assertNotEqual(result["first_id"], result["second_id"])
+        self.assertEqual(result["selected_count"], 1)
+        self.assertEqual(result["first_count"], 0)
 
     def test_missing_account_returns_structured_business_error(self):
-        self.run_scenario("""
+        result = self.run_scenario("""
 from errors import BusinessError, ErrorCode
 try:
     tools.set_current_account({'account_id': 999999, 'instance_id': identity['instance_id']})
 except BusinessError as error:
     assert error.code.value == "ACCOUNT_NOT_FOUND"
     assert len(error.data['available_accounts']) == 2
+    payload = {'code': error.code.value, 'available_count': len(error.data['available_accounts'])}
 else:
     raise AssertionError('不存在的账本未被拒绝')
+sys.stdout.write('RESULT:' + json.dumps(payload, ensure_ascii=False) + '\\n')
 """)
+        self.assertEqual(result["code"], "ACCOUNT_NOT_FOUND")
+        self.assertEqual(result["available_count"], 2)
 
     def test_unselected_account_and_wrong_instance_use_complete_tool_error_protocol(self):
-        self.run_scenario("""
+        result = self.run_scenario("""
 import asyncio, json
 from mcp_server.server import call_tool
 account_context.init_default_account()
+codes = []
+key_sets = []
 for name, arguments, code in [
     ('list_products', {}, 'ACCOUNT_SELECTION_REQUIRED'),
     ('set_current_account', {'account_id': 1, 'instance_id': 'wrong-instance'}, 'INSTANCE_MISMATCH'),
@@ -112,13 +148,22 @@ for name, arguments, code in [
     assert isinstance(error, dict), error
     assert error['code'] == code, error
     assert set(error) == {'code', 'message', 'action', 'action_data', 'data', 'ai_instruction'}, error
+    codes.append(error['code'])
+    key_sets.append(sorted(error))
 tools.set_current_account({'account_id': 1, 'instance_id': identity['instance_id']})
 result = asyncio.run(call_tool('declare_surcharge', {'period': '2026-Q3'}))
 assert result.isError
 error = json.loads(result.content[0].text)['error']
 assert error['code'] == 'VALIDATION_ERROR', error
 assert set(error) == {'code', 'message', 'action', 'action_data', 'data', 'ai_instruction'}, error
+payload = {'codes': codes, 'key_sets': key_sets, 'surcharge_code': error['code'], 'surcharge_keys': sorted(error)}
+sys.stdout.write('RESULT:' + json.dumps(payload, ensure_ascii=False) + '\\n')
 """)
+        expected_keys = ["action", "action_data", "ai_instruction", "code", "data", "message"]
+        self.assertEqual(result["codes"], ["ACCOUNT_SELECTION_REQUIRED", "INSTANCE_MISMATCH"])
+        self.assertEqual(result["key_sets"], [expected_keys, expected_keys])
+        self.assertEqual(result["surcharge_code"], "VALIDATION_ERROR")
+        self.assertEqual(result["surcharge_keys"], expected_keys)
 
 
 if __name__ == "__main__":

@@ -13,6 +13,13 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 
 # 每条规则：坏样例（文件名, 源码）× 好样例；文件名决定命中哪个范围/检测器。
 SAMPLES: dict[str, tuple[list[tuple[str, str]], list[tuple[str, str]]]] = {
+    "G-01": (
+        [
+            ("tests/integration/test_demo.py", "def test_demo():\n    print('调试')\n    assert 1 + 1 == 2\n"),
+            ("tests/unit/test_demo.py", "def test_demo():\n    print('调试', file=sys.stderr)\n    assert 1 + 1 == 2\n"),
+        ],
+        [("tests/integration/test_demo.py", "def test_demo(capsys):\n    assert capsys.readouterr().out == ''\n")],
+    ),
     "G-02": (
         [
             ("tests/unit/test_demo.py", "import time\n\ndef test_demo():\n    time.sleep(1)\n    assert True is not None\n"),
@@ -26,7 +33,11 @@ SAMPLES: dict[str, tuple[list[tuple[str, str]], list[tuple[str, str]]]] = {
             ("tests/unit/test_demo.py", "def test_demo():\n    pass\n"),
             ("tests/unit/test_demo.py", 'def test_demo():\n    """只有文档字符串"""\n'),
         ],
-        [("tests/unit/test_demo.py", "def test_demo():\n    assert 1 + 1 == 2\n")],
+        [
+            ("tests/unit/test_demo.py", "def test_demo():\n    assert 1 + 1 == 2\n"),
+            # 显式跳过的用例不要求断言，避免把 skip 误判为空测试。
+            ("tests/unit/test_demo.py", 'import pytest\n\n@pytest.mark.skip(reason="等 #50")\ndef test_demo():\n    """待实现"""\n'),
+        ],
     ),
     "G-04": (
         [
@@ -66,6 +77,20 @@ SAMPLES: dict[str, tuple[list[tuple[str, str]], list[tuple[str, str]]]] = {
             ("tests/unit/test_demo.py", "import pytest\n\ndef test_demo():\n    pytest.skip(reason='未实现')\n"),
             ("frontend/tests/e2e/demo.spec.js", "test('x', () => {\n  test.skip(true, '等环境就绪');\n});\n"),
             ("frontend/tests/e2e/demo.spec.js", "test('x', () => {\n  test.skip(isReady, '等环境就绪');\n});\n"),
+        ],
+    ),
+    "G-06": (
+        [
+            ("tests/launcher/test_demo.py", "def test_demo(runtime):\n    runtime.run()\n"),
+            ("tests/integration/test_demo.py", "def test_demo(client):\n    client.get('/api/health')\n"),
+        ],
+        [
+            ("tests/integration/test_demo.py", "def test_demo(client):\n    assert client.get('/api/health').status_code == 200\n"),
+            (
+                "tests/launcher/test_demo.py",
+                "import unittest\n\nclass Demo(unittest.TestCase):\n"
+                "    def test_demo(self):\n        self.assertEqual(1 + 1, 2)\n",
+            ),
         ],
     ),
     "G-11": (

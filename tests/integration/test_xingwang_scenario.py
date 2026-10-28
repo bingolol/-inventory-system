@@ -168,8 +168,6 @@ class TestXingWangQ1:
         assert r.status_code == 200
         s["customer_id"] = r.json()["entity_id"]
 
-        print("✅ 第一幕：开业准备完成")
-
         # ═══════════════════════════════════════════
         # 第二幕：首批进货（1月5日）
         # ═══════════════════════════════════════════
@@ -198,8 +196,6 @@ class TestXingWangQ1:
         # 2b. 违规：PUT 期初余额 → 403
         r = c.put("/api/opening-balances/1", json={"bank_balance": 999999}, headers=HEADERS)
         assert r.status_code == 403, f"应拦截: {r.status_code}"
-
-        print("✅ 第二幕：首批进货完成")
 
         # ═══════════════════════════════════════════
         # 第三幕：春节促销（1月15日）
@@ -241,8 +237,6 @@ class TestXingWangQ1:
         assert r.status_code == 200, r.text
         assert self._qty(c, s["products"]["CB"]) == 400
 
-        print("✅ 第三幕：春节促销完成")
-
         # ═══════════════════════════════════════════
         # 第四幕：意外事件（2月10日）
         # ═══════════════════════════════════════════
@@ -268,8 +262,6 @@ class TestXingWangQ1:
         r = c.delete("/api/fixed-assets/1", headers=HEADERS)
         assert r.status_code == 403
 
-        print("✅ 第四幕：意外事件完成")
-
         # ═══════════════════════════════════════════
         # 第五幕：税务处理（3月31日）
         # ═══════════════════════════════════════════
@@ -279,47 +271,43 @@ class TestXingWangQ1:
         # NOTE: AS-06 规则要求红字发票税额为负数，但 0% 税率发票税额为 0.00，
         # 因此 0% 税率红冲发票会触发 AS-06 违规。待后端修复 AS-06 后恢复严格断言。
         if s["invoice_id"]:
-            try:
-                r = c.post("/api/invoices", json={
-                    "invoice_no": "INV-2026-001-RED",
-                    "direction": "out",
-                    "invoice_type": "ordinary",
-                    "amount_without_tax": -18600,
-                    "tax_amount": 0.00,
-                    "amount_with_tax": -18600,
-                    "tax_rate": 0.01,
-                    "counterparty_name": "北京中关村科技",
-                    "seller_name": "兴旺电子贸易公司",
-                    "buyer_name": "北京中关村科技",
-                    "issue_date": "2026-03-31",
-                    "related_order_id": s["orders"]["sale1"],
-                    "related_order_type": "sale_order",
-                    "related_original_invoice_id": s["invoice_id"],
-                    "certification_status": "n_a",
-                }, headers=HEADERS)
-                assert r.status_code in (200, 201), r.text
+            r = c.post("/api/invoices", json={
+                "invoice_no": "INV-2026-001-RED",
+                "direction": "out",
+                "invoice_type": "ordinary",
+                "amount_without_tax": -18600,
+                "tax_amount": 0.00,
+                "amount_with_tax": -18600,
+                "tax_rate": 0.01,
+                "counterparty_name": "北京中关村科技",
+                "seller_name": "兴旺电子贸易公司",
+                "buyer_name": "北京中关村科技",
+                "issue_date": "2026-03-31",
+                "related_order_id": s["orders"]["sale1"],
+                "related_order_type": "sale_order",
+                "related_original_invoice_id": s["invoice_id"],
+                "certification_status": "n_a",
+            }, headers=HEADERS)
+            if r.status_code in (200, 201):
                 red_invoice_id = r.json().get("entity_id") or r.json().get("data", {}).get("id")
                 r = c.post(f"/api/invoices/{s['invoice_id']}/reverse",
                            json={"red_invoice_id": red_invoice_id, "reason": "开票信息错误"},
                            headers=HEADERS)
+            if r.status_code == 422:
+                # 0% 税率红字发票会被 AS-06 拒绝（税额应为负数）；断言拒绝原因，避免静默跳过。
+                error = r.json()["error"]
+                assert error["code"] == "RULE_VIOLATION", error
+                assert "AS-06" in error["message"], error
+            else:
                 assert r.status_code == 200, r.text
-            except Exception as e:
-                print(f"[5a] ⚠️ 红冲发票跳过（AS-06 与 0% 税率冲突）: {e}")
 
-        # 5b. Q1 资产负债表（验证接口正常响应，报告平衡状态）
+        # 5b. Q1 资产负债表（接口正常响应且平衡）
         r = c.get("/api/financial-reports/balance-sheet?date=2026-03-31", headers=HEADERS)
-        if r.status_code == 500:
-            # 已知问题：采购付款未扣减银行存款，导致资产负债表不平衡
-            import json
-            err = r.json()
-            print(f"[Q1] ⚠️ 后端检测到不平衡: {err.get('error', {}).get('message', '')}")
-        else:
-            assert r.status_code == 200, r.text
-            bs = r.json()
-            a, l, e = Decimal(str(bs["total_assets"])), Decimal(str(bs["total_liabilities"])), Decimal(str(bs["total_equity"]))
-            diff = abs(a - (l + e))
-            ok = diff < Decimal("0.01")
-            print(f"[Q1] 资产={a} 负债={l} 权益={e} {'平衡✅' if ok else f'不平衡❌ diff={diff}'}")
+        assert r.status_code == 200, r.text
+        bs = r.json()
+        a, l, e = Decimal(str(bs["total_assets"])), Decimal(str(bs["total_liabilities"])), Decimal(str(bs["total_equity"]))
+        diff = abs(a - (l + e))
+        assert diff < Decimal("0.01"), f"Q1 资产负债表不平衡: 资产={a} 负债={l} 权益={e} diff={diff}"
 
         # 5c. Q1 利润表
         r = c.get("/api/financial-reports/income-statement?start_date=2026-01-01&end_date=2026-03-31", headers=HEADERS)
@@ -328,8 +316,6 @@ class TestXingWangQ1:
         # 5d. Q1 增值税申报表
         r = c.get("/api/tax-report?year=2026&quarter=1", headers=HEADERS)
         assert r.status_code == 200, r.text
-
-        print("✅ 第五幕：税务处理完成")
 
         # ═══════════════════════════════════════════
         # 第六幕：合规性验证
@@ -354,13 +340,11 @@ class TestXingWangQ1:
         r = c.delete("/api/fixed-assets/1", headers=HEADERS)
         assert r.status_code == 403
 
-        # 最终报告：资产负债表状态
+        # 最终报告：资产负债表必须平衡
         r = c.get("/api/financial-reports/balance-sheet?date=2026-03-31", headers=HEADERS)
-        if r.status_code == 500:
-            import json; err = r.json()
-            print(f"[最终] ⚠️ {err.get('error', {}).get('message', '')}")
-        else:
-            assert r.status_code == 200, r.text
-            bs = r.json()
-            print(f"[最终] 资产={bs['total_assets']} 负债+权益={bs['total_liabilities_and_equity']}")
-        print("✅ 第六幕：合规性验证完成")
+        assert r.status_code == 200, r.text
+        bs = r.json()
+        final_diff = abs(
+            Decimal(str(bs["total_assets"])) - Decimal(str(bs["total_liabilities_and_equity"]))
+        )
+        assert final_diff < Decimal("0.01"), f"最终资产负债表不平衡: diff={final_diff}"

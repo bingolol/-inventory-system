@@ -19,11 +19,14 @@
 运行：python tests/invariants/check_truth_source.py
 退出码：0 通过，1 发现违规
 """
+import logging
 import re
 import sys
 import os
 import importlib
 from pathlib import Path
+
+logger = logging.getLogger("truth_source")
 
 # 扫描范围
 BACKEND_DIR = Path(__file__).resolve().parents[2] / "backend"
@@ -82,7 +85,7 @@ def _load_lineage_registry():
             importlib.import_module(mod_name)
         except Exception as e:
             # 模块导入失败不应阻断扫描，但需记录
-            print(f"[WARN] 导入 {mod_name} 失败，跳过其装饰器声明: {e}", file=sys.stderr)
+            logger.warning("[WARN] 导入 %s 失败，跳过其装饰器声明: %s", mod_name, e)
 
     return REGISTRY, validate_invariants
 
@@ -233,12 +236,12 @@ def scan() -> list:
         violations.extend(scan_registry())
     except Exception as e:
         # 注册表校验失败不应阻断正则扫描
-        print(f"[WARN] 装饰器注册表校验失败: {e}", file=sys.stderr)
+        logger.warning("[WARN] 装饰器注册表校验失败: %s", e)
 
     try:
         violations.extend(scan_rules())
     except Exception as e:
-        print(f"[WARN] DSL 规则校验失败: {e}", file=sys.stderr)
+        logger.warning("[WARN] DSL 规则校验失败: %s", e)
 
     violations.extend(scan_regex())
     return violations
@@ -277,34 +280,35 @@ def scan_rules() -> list:
 
 
 def main():
+    logging.basicConfig(level=logging.INFO, stream=sys.stdout, format="%(message)s")
     all_violations = scan()
 
     if not all_violations:
-        print("✅ 通过：未检测到 Truth Source 违规（装饰器注册表 + 正则扫描）")
+        logger.info("✅ 通过：未检测到 Truth Source 违规（装饰器注册表 + 正则扫描）")
         return 0
 
     # 按严重程度分组
     errors = [v for v in all_violations if v["severity"] == "ERROR"]
     warnings = [v for v in all_violations if v["severity"] == "WARNING"]
 
-    print(f"❌ 发现 {len(all_violations)} 处违规（{len(errors)} ERROR, {len(warnings)} WARNING）:\n")
+    logger.error("❌ 发现 %s 处违规（%s ERROR, %s WARNING）:\n", len(all_violations), len(errors), len(warnings))
 
     for v in all_violations:
-        print(f"[{v['severity']}] {v['rule_id']} {v['rule_name']}")
+        logger.error("[%s] %s %s", v["severity"], v["rule_id"], v["rule_name"])
         if v.get("file") and v.get("line"):
-            print(f"  位置: {v['file']}:{v['line']}")
-            print(f"  代码: {v['code']}")
+            logger.error("  位置: %s:%s", v["file"], v["line"])
+            logger.error("  代码: %s", v["code"])
         elif v.get("field"):
-            print(f"  字段: {v['field']}")
+            logger.error("  字段: %s", v["field"])
             if v.get("writers"):
-                print(f"  writers: {v['writers']}")
+                logger.error("  writers: %s", v["writers"])
             if v.get("readers"):
-                print(f"  readers: {v['readers']}")
+                logger.error("  readers: %s", v["readers"])
             if v.get("detail"):
-                print(f"  详情: {v['detail']}")
-        print(f"  问题: {v['message']}")
-        print(f"  修复: {v['fix_hint']}")
-        print()
+                logger.error("  详情: %s", v["detail"])
+        logger.error("  问题: %s", v["message"])
+        logger.error("  修复: %s", v["fix_hint"])
+        logger.error("")
 
     # 只有 ERROR 才返回 1
     return 1 if errors else 0
