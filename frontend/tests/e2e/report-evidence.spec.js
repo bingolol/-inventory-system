@@ -94,7 +94,7 @@ test('原件、人工核对、报送声明、回执与缴款分别关联固定�
   await expect(panel.getByTestId('status-submitted')).toContainText('已申报')
   await expect(panel.getByTestId('status-receipt')).toContainText('成功回执已核对')
   await expect(panel.getByTestId('status-paid')).toContainText('已有缴款证明')
-  await expect(panel.getByTestId('status-posted')).toContainText('不适用')
+  await expect(panel.getByTestId('status-posted')).toContainText('待入账')
   await expect(panel.getByTestId('status-archived')).toContainText('未归档')
   await panel.getByText('记录归档（存储位置、日期、核对结果）', { exact: true }).click()
   await panel.getByLabel('归档存储位置', { exact: true }).fill('浏览器归档盘/2026/财务报表')
