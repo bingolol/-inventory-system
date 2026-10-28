@@ -265,11 +265,13 @@ async def preview_selected_template(
     template: UploadFile = File(...), report_type: Literal['monthly', 'quarterly', 'annual'] = Form(...),
     date: str = Form(...), account_id: int = Depends(get_account_id), db: Session = Depends(get_db),
 ):
+    from services.report_precheck import export_gate
     from services.report_template import preview_template
     content = await template.read(5 * 1024 * 1024 + 1)
     account = db.query(models.Account).filter(models.Account.id == account_id).first()
     report = crud.generate_cwbb_xqykjzz(db, account_id, report_type, date, account)
-    return preview_template(content, template.filename, report)
+    return preview_template(content, template.filename, report,
+                            export_gate(db, account_id, report))
 
 
 @router.post('/cwbb-xqykjzz')
@@ -278,11 +280,13 @@ async def export_selected_template(
     date: str = Form(...), expected_fingerprint: str = Form(...),
     account_id: int = Depends(get_account_id), db: Session = Depends(get_db),
 ):
+    from services.report_precheck import export_gate
     from services.report_template import export_template
     content = await template.read(5 * 1024 * 1024 + 1)
     account = db.query(models.Account).filter(models.Account.id == account_id).first()
     report = crud.generate_cwbb_xqykjzz(db, account_id, report_type, date, account)
-    result = export_template(content, template.filename, report, expected_fingerprint)
+    result = export_template(content, template.filename, report, expected_fingerprint,
+                             export_gate(db, account_id, report))
     filename = quote(f'财务报表_{report_type}_{date}.xls', safe='')
     return StreamingResponse(io.BytesIO(result), media_type='application/vnd.ms-excel',
         headers={'Content-Disposition': f"attachment; filename*=UTF-8''{filename}"})

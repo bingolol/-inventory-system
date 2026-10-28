@@ -3,7 +3,9 @@
     <div class="precheck-head">
       <div>
         <strong>报表预检</strong>
-        <span class="precheck-help">只读检查“本期 + 上期累计 = 本年累计”；刷新只更新内部校验警告，不改账。</span>
+        <span class="precheck-help">
+          只读检查累计衔接、未分配利润跨表、年初余额和既有分类/平衡问题；刷新只更新内部校验警告，不改账。
+        </span>
       </div>
       <el-button type="primary" :loading="loading" :disabled="!precheck || loading"
         @click="$emit('refresh')">刷新预检</el-button>
@@ -40,17 +42,19 @@
           <table class="precheck-table">
             <thead>
               <tr>
-                <th>级别</th><th>报表</th><th>行次</th><th>项目</th>
-                <th>本期</th><th>上期累计</th><th>本年累计</th><th>按公式应有</th><th>差额</th>
+                <th>级别</th><th>检查</th><th>报表</th><th>行次</th><th>项目</th>
+                <th>本期</th><th>上期累计</th><th>本年累计</th><th>应有/期望</th><th>差额</th>
                 <th>说明</th>
               </tr>
             </thead>
             <tbody>
-              <tr v-for="item in visibleChecks" :key="`${item.statement}-${item.line_code}`"
-                :data-level="item.level" :data-line-code="item.line_code">
+              <tr v-for="item in visibleChecks" :key="`${item.check_code}-${item.line_code}-${item.column}`"
+                :data-level="item.level" :data-line-code="item.line_code"
+                :data-check-code="item.check_code">
                 <td>
                   <span class="status-badge" :class="levelClass(item.level)">{{ item.level_label }}</span>
                 </td>
+                <td>{{ checkLabel(item.check_code) }}</td>
                 <td>{{ statementShort(item.statement) }}</td>
                 <td>{{ item.line_code }}</td>
                 <td>{{ item.name }}</td>
@@ -61,6 +65,14 @@
                 <td class="money">{{ displayAmount(item.difference) }}</td>
                 <td class="precheck-message">
                   {{ item.message }}
+                  <span v-if="item.sources && item.sources.length" class="precheck-sources">
+                    来源：
+                    <template v-for="(source, index) in item.sources" :key="`${source.line_code}-${source.column}-${index}`">
+                      <span v-if="index">；</span>
+                      {{ source.line_code }} {{ source.column_label }}
+                      {{ displayAmount(source.amount) }}（{{ source.role }}）
+                    </template>
+                  </span>
                   <span v-if="item.warning_id" class="precheck-warning">已生成警告 #{{ item.warning_id }}</span>
                 </td>
               </tr>
@@ -68,6 +80,32 @@
           </table>
         </div>
       </template>
+
+      <section v-if="bridge" class="precheck-bridge" data-testid="income-tax-bridge">
+        <h4>所得税四列桥：不同口径并列，不做直接相等校验</h4>
+        <div class="precheck-table-wrap">
+          <table class="precheck-table">
+            <thead>
+              <tr><th>口径</th><th>金额</th><th>来源</th><th>说明</th></tr>
+            </thead>
+            <tbody>
+              <tr v-for="column in bridge.columns" :key="column.key">
+                <td>{{ column.label }}</td>
+                <td class="money">{{ displayAmount(column.amount) }}</td>
+                <td>{{ column.source }}</td>
+                <td class="precheck-message">{{ column.note }}</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        <ul class="precheck-bridge-diffs">
+          <li v-for="difference in bridge.differences" :key="difference.key">
+            {{ difference.label }}：{{ displayAmount(difference.amount) }}
+            <span class="precheck-muted">（{{ difference.explanation }}）</span>
+          </li>
+        </ul>
+        <p v-for="note in bridge.notes" :key="note" class="precheck-muted">{{ note }}</p>
+      </section>
     </template>
   </section>
 </template>
@@ -90,8 +128,24 @@ const summary = [
   { level: 'explainable', label: '可解释差异' },
 ]
 const statementLabels = {
+  balance_sheet: '资产负债表',
   income_statement: '利润表',
   cash_flow_statement: '现金流量表',
+}
+const checkLabels = {
+  cumulative_bridge: '累计衔接',
+  unallocated_profit_bridge: '未分配利润跨表',
+  opening_balance_check: '年初余额衔接',
+  inventory_classification_missing: '存货分类',
+  expense_detail_classification_missing: '费用明细分类',
+  financial_classification_missing: '财务费用分类',
+  income_detail_classification_missing: '营业外明细分类',
+  cash_flow_unbalanced: '现金流不平',
+  cash_flow_classification_missing: '现金流分类',
+  balance_sheet_unbalanced: '资产负债表不平',
+  ledger_missing: '账簿缺失',
+  missing_depreciation: '折旧缺期',
+  suspicious_source: '疑似测试库存来源',
 }
 const levelClasses = {
   passed: 'success',
@@ -104,6 +158,7 @@ const counts = computed(() => (props.precheck && props.precheck.counts) || {
   passed: 0, pending: 0, must_fix: 0, explainable: 0, total: 0,
 })
 const checks = computed(() => (props.precheck && props.precheck.checks) || [])
+const bridge = computed(() => (props.precheck && props.precheck.income_tax_bridge) || null)
 const visibleChecks = computed(() => (onlyIssues.value
   ? checks.value.filter(item => item.level !== 'passed')
   : checks.value))
@@ -118,6 +173,9 @@ const missingText = computed(() => ((props.precheck && props.precheck.missing_pe
 
 function statementShort(statement) {
   return statementLabels[statement] || statement
+}
+function checkLabel(code) {
+  return checkLabels[code] || code
 }
 function levelClass(level) {
   return levelClasses[level] || 'info'
@@ -143,4 +201,8 @@ function levelClass(level) {
 .precheck-table .money { text-align: right; white-space: nowrap; }
 .precheck-message { min-width: 280px; line-height: 1.6; }
 .precheck-warning { display: block; color: var(--primary); font-size: 12px; }
+.precheck-sources { display: block; color: var(--text-placeholder); font-size: 12px; }
+.precheck-bridge { margin-top: 18px; padding-top: 12px; border-top: 1px solid var(--border-lighter); }
+.precheck-bridge h4 { margin: 0 0 8px; }
+.precheck-bridge-diffs { margin: 8px 0; padding-left: 20px; line-height: 1.8; }
 </style>

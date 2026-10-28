@@ -24,6 +24,7 @@ from models_todos import TodoDecision
 from services.report_identity import report_fingerprint
 from services.report_versions import current_report, load_version
 from services.todo_decisions import append_decision, current_revision
+from utils import Q2, _d
 
 SOURCE_VALUES = {'external_tax_page', 'internal_check', 'user_note'}
 CATEGORY_VALUES = {'pending_confirm', 'must_fix', 'verify', 'explainable'}
@@ -111,6 +112,58 @@ def internal_warning_fingerprint(account_id: int, anchor: str, report_type: str,
     }
     raw = json.dumps(payload, sort_keys=True, ensure_ascii=False, separators=(',', ':'))
     return hashlib.sha256(raw.encode('utf-8')).hexdigest()
+
+
+CENT = Decimal('0.01')
+
+
+def classify_difference(difference, *, scope: str, rounding_source: str | None = None) -> dict:
+    """#30 T2 的 0.01 尾差策略，只分级、不改金额。
+
+    - 账内（同一本账的 Decimal 数据）：任何非 0 差额都必须修正；
+    - 对外核对：差额为 0 通过；|差额| ≤ 0.01 且有明确换算来源时待确认；
+      >0.01 或来源未知时必须修正；
+    - 任何情况都不把差额并入本期数凑平，也不把 0.01 说成税法容差。
+    """
+    if scope not in ('ledger', 'external'):
+        raise BusinessError(code=ErrorCode.REPORT_CONTRACT_INVALID,
+                            data={'details': f'不支持的差额核对范围 {scope}'})
+    if difference is None:
+        return {'level': 'pending', 'category': 'pending_confirm', 'difference': None,
+                'reason': '金额未知，不能按 0 判定通过'}
+    amount = _d(difference).quantize(Q2)
+    if amount == 0:
+        return {'level': 'passed', 'category': None, 'difference': format_amount(amount),
+                'reason': '差额为 0'}
+    if scope == 'external' and abs(amount) <= CENT and rounding_source:
+        return {'level': 'pending', 'category': 'pending_confirm',
+                'difference': format_amount(amount),
+                'reason': f'对外核对差额在 0.01 元内，且有明确换算来源（{rounding_source}），需人工确认，不自动通过'}
+    if scope == 'ledger':
+        reason = '账内金额来自同一套 Decimal 数据，任何非 0 差额都必须修正'
+    elif abs(amount) > CENT:
+        reason = '对外差额超过 0.01 元，超出换算尾差范围，必须修正'
+    else:
+        reason = '对外差额虽在 0.01 元内，但没有明确换算来源，不能作为尾差放行'
+    return {'level': 'must_fix', 'category': 'must_fix', 'difference': format_amount(amount),
+            'reason': reason}
+
+
+def _warning_difference(row: ReportWarning) -> Decimal | None:
+    """警告里的当前值/期望值按存储单位折回元后求差；未知保持 None。"""
+    if row.current_value is None or row.expected_value is None:
+        return None
+    factor = Decimal('10000') if row.unit == '万元' else Decimal('1')
+    return ((_d(row.current_value) - _d(row.expected_value)) * factor).quantize(Q2)
+
+
+def warning_difference_policy(row: ReportWarning) -> dict:
+    """按警告来源套用 0.01 策略：内部检查按账内，外部提示按对外核对。"""
+    if row.source == 'internal_check':
+        return classify_difference(_warning_difference(row), scope='ledger')
+    rounding = '万元换算' if row.unit == '万元' else None
+    return classify_difference(_warning_difference(row), scope='external',
+                               rounding_source=rounding)
 
 
 def _parse_anchor(anchor: str):
@@ -248,6 +301,7 @@ def serialize_warning(db: Session, row: ReportWarning, decision: dict | None = N
     if source_links is _UNSET:
         source_links = list_source_links(
             db, row.account_id, 'warning', f'warning:{row.id}')
+    policy = warning_difference_policy(row)
     return {
         'id': row.id, 'account_id': row.account_id, 'anchor_key': row.anchor_key,
         'version_id': row.version_id, 'source': row.source, 'check_code': row.check_code,
@@ -266,6 +320,8 @@ def serialize_warning(db: Session, row: ReportWarning, decision: dict | None = N
         'decision': decision, 'decision_revision': decision_revision,
         'suggested_category': suggested_category,
         'suggestion_reason': suggestion_reason,
+        'difference': policy['difference'],
+        'difference_policy': policy,
         'source_links': source_links,
     }
 
