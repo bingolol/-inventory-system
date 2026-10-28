@@ -414,8 +414,19 @@ POST /api/personal
 | 这个月要交多少税 | `GET /api/tax-report?year=2026&quarter=2` |
 | 客户欠我多少钱 | `GET /api/finance/receivable/partner/{id}?partner_type=customer` |
 | 库存值多少钱 | `GET /api/inventory` |
+| 某个报表版本到哪一步了 | `GET /api/report-versions/{id}/status`（已导出/已申报/有回执/已缴款/已入账/已归档六态） |
+| 登记报表归档 | `POST /api/report-versions/{id}/archive`（存储位置、归档日期、核对结果） |
 
 利润表revenue：一般纳税人取不含税，小规模取含税。cost_of_goods_sold用出库时锁定的移动加权平均成本。
+
+### 报表版本与外部状态的四条规则
+
+1. **先读已保存事实**：回答报送、缴款、入账、归档前，先读 `get_report_version` / `GET /api/report-versions/{id}` 的六态与证据；不把当前账面或用户口头说法当已报送事实。
+2. **旧报表不混新账**：历史版本只作对照；差异不回写本期，不修改旧快照、旧凭证或申报记录。
+3. **草稿标版本**：说明草稿必须绑定版本和报表行/锚点；没有绑定版本的说明不得写入或引用。
+4. **导出不等于成功**：导出文件只进入“已导出”，不代表已申报、已受理、已缴款或已入账；用户声明只说“待外部确认”，不能改写成已受理。
+
+六态均由证据或账内未冲红凭证推导，不能手工置位：已入账只认 `payment` / `vat_transfer_out` / `tax_surcharge` / `tax_income` 的未冲红凭证；已归档只认归档记录（存储位置+日期+核对结果），归档不改变申报或缴款状态。以上流程在网页可独立完成，助手不是流程必需。
 
 ---
 

@@ -1,7 +1,9 @@
 """原件登记与人工核对命令，均不写会计分录。"""
 from dataclasses import dataclass
+from datetime import date
 from pathlib import Path
 import hashlib
+import json
 from sqlalchemy.orm import Session
 
 from commands.base import Command, CommandHandler, register
@@ -11,7 +13,7 @@ from services.report_evidence import evidence_detail, load_evidence
 from services.report_evidence_reader import read_evidence
 from errors import BusinessError, ErrorCode
 from events import emit
-from schemas.report_evidence import ReviewReportEvidence, DeclareReportSubmission
+from schemas.report_evidence import ArchiveRecordInput, ReviewReportEvidence, DeclareReportSubmission, parse_evidence_input
 from sqlalchemy.exc import IntegrityError
 
 
@@ -156,6 +158,45 @@ class DeclareReportSubmissionHandler(CommandHandler):
         import handlers
         emit('report_evidence.changed', entity_id=row.id, db=db, account_id=cmd.account_id,
              operator=cmd.operator, log_detail='记录用户报送声明，尚不证明外部成功')
+        return evidence_detail(db, row)
+
+
+@dataclass
+class RecordReportArchive(Command):
+    version_id: int = 0
+    storage_location: str = ''
+    archived_on: date | None = None
+    verification_result: str = ''
+    note: str = ''
+
+
+@register(RecordReportArchive)
+class RecordReportArchiveHandler(CommandHandler):
+    def handle(self, cmd: RecordReportArchive, db: Session) -> dict:
+        """登记归档证据；只保存外部存储事实，不改变申报或缴款状态。"""
+        data = parse_evidence_input(ArchiveRecordInput, {'storage_location': cmd.storage_location,
+            'archived_on': cmd.archived_on, 'verification_result': cmd.verification_result, 'note': cmd.note})
+        version = load_version(db, cmd.account_id, cmd.version_id)
+        if data.archived_on < date.fromisoformat(version.period_end):
+            raise BusinessError(code=ErrorCode.REPORT_EVIDENCE_INVALID,
+                data={'reason': '归档日期不得早于版本所属期末'})
+        payload = {'version_id': version.id, **data.model_dump(mode='json')}
+        content = json.dumps(payload, ensure_ascii=False, sort_keys=True).encode('utf-8')
+        digest = hashlib.sha256(content).hexdigest()
+        existing = db.query(ReportEvidence).filter_by(account_id=cmd.account_id, version_id=version.id,
+            kind='archive_record', sha256=digest).first()
+        if existing:
+            return evidence_detail(db, existing)
+        row = ReportEvidence(account_id=cmd.account_id, version_id=version.id, kind='archive_record',
+            filename='报表归档记录.json', content=content, sha256=digest,
+            extraction={'archive': payload, 'extraction_status': 'user_statement',
+                'extracted_text': data.note, 'candidates': [],
+                'extraction_note': '归档记录为人工登记的外部存储证据，不改变申报或缴款状态。'})
+        db.add(row)
+        flush_evidence(db)
+        import handlers
+        emit('report_evidence.changed', entity_id=row.id, db=db, account_id=cmd.account_id,
+             operator=cmd.operator, log_detail='登记报表归档证据，不改变申报或缴款状态')
         return evidence_detail(db, row)
 
 

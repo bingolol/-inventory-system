@@ -6,8 +6,9 @@ from sqlalchemy.orm import Session
 
 from account_dep import get_account_id, get_operator
 from commands.base import dispatch
-from commands.report_evidence_commands import AttachReportEvidence, ReviewReportEvidenceCommand, DeclareReportSubmissionCommand, ExportSavedReport
-from schemas.report_evidence import ReviewReportEvidence, DeclareReportSubmission
+from commands.report_evidence_commands import (AttachReportEvidence, ReviewReportEvidenceCommand,
+    DeclareReportSubmissionCommand, ExportSavedReport, RecordReportArchive)
+from schemas.report_evidence import ReviewReportEvidence, DeclareReportSubmission, ArchiveRecordInput
 from services.report_evidence_reader import MAX_EVIDENCE_BYTES
 from services.report_evidence import load_evidence
 from uow import unit_of_work
@@ -38,6 +39,31 @@ def list_versions(limit: int = Query(20, ge=1, le=100), account_id: int = Depend
 def get_version(version_id: int, account_id: int = Depends(get_account_id), db: Session = Depends(get_db)) -> dict:
     """重读原快照及当前差异，不修改版本。"""
     return version_detail(db, account_id, version_id)
+
+
+@router.get('/{version_id}/status')
+def get_version_status(version_id: int, account_id: int = Depends(get_account_id), db: Session = Depends(get_db)) -> dict:
+    """只读返回六态状态链与入账/归档依据，不写状态列。"""
+    detail = version_detail(db, account_id, version_id)
+    return {'version_id': version_id, 'status_chain': detail['status_chain'],
+        'external_status_text': detail['external_status_text'],
+        'submission_status': detail['submission_status'],
+        'income_tax_submission_status': detail['income_tax_submission_status'],
+        'payment_status': detail['payment_status'],
+        'posted_status': detail['posted_status'], 'posted_moves': detail['posted_moves'],
+        'tax_due': detail['tax_due'], 'posting_note': detail['posting_note'],
+        'archive_status': detail['archive_status'], 'archive_records': detail['archive_records'],
+        'archive_note': detail['archive_note']}
+
+
+@router.post('/{version_id}/archive')
+def record_archive(version_id: int, body: ArchiveRecordInput, account_id: int = Depends(get_account_id),
+                   operator: str = Depends(get_operator), db: Session = Depends(get_db)) -> dict:
+    """登记归档证据（存储位置、日期、核对结果），不改变申报或缴款状态。"""
+    with unit_of_work(db):
+        return dispatch(RecordReportArchive(account_id=account_id, operator=operator, version_id=version_id,
+            storage_location=body.storage_location, archived_on=body.archived_on,
+            verification_result=body.verification_result, note=body.note), db)
 
 
 @router.post('/{version_id}/evidence')
