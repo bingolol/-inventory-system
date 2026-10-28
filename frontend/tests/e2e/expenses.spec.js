@@ -1,17 +1,47 @@
 import { test, expect } from '@playwright/test';
+import { waitForListResponse } from '../support/list-waits.js';
+import { ensureExpense } from '../support/fund-seed.js';
 
 test.describe('费用管理', () => {
+  test.beforeAll(async () => {
+    await ensureExpense();
+  });
+
+  const rows = (page) => page.locator('.el-table__row');
+  const filterBar = (page) => page.locator('[data-testid="filter-bar"]').first();
+
+  // 选中筛选栏年份下拉的第一个选项（最早年份），等下拉收起后返回选项文本
+  async function selectOldestYear(page) {
+    await filterBar(page).locator('.el-select').first().click();
+    const dropdown = page.locator('.el-select-dropdown:visible').last();
+    const options = dropdown.locator('.el-select-dropdown__item');
+    await expect(options.first()).toBeVisible();
+    expect(await options.count()).toBeGreaterThan(0);
+    const label = (await options.first().textContent() || '').trim();
+    await options.first().click();
+    await expect(dropdown).toBeHidden();
+    return label;
+  }
+
+  // 点查询并等列表接口返回；params 用来锁定本次请求的筛选条件
+  async function queryExpenses(page, params = {}) {
+    const loaded = waitForListResponse(page, '/api/expenses', params);
+    await filterBar(page).locator('[data-testid="filter-search"]').click();
+    await loaded;
+  }
+
   test.beforeEach(async ({ page }) => {
+    const loaded = waitForListResponse(page, '/api/expenses');
     await page.goto('/expenses');
-    await page.waitForTimeout(800);
-    await page.waitForSelector('.el-table__row', { timeout: 10000 });
+    await loaded;
+    await expect(rows(page).first()).toBeVisible();
   });
 
   // ========== 列表展示 ==========
   test.describe('列表展示', () => {
     test('费用列表正确展示后端数据', async ({ page }) => {
-      const rows = await page.locator('.el-table__row').count();
-      expect(rows).toBeGreaterThan(0);
+      const rowCount = await rows(page).count();
+      expect(rowCount).toBeGreaterThan(0);
 
       const mainTable = page.locator('.el-card .el-table').first();
       await expect(mainTable.locator('th:has-text("日期")')).toBeVisible();
@@ -24,20 +54,20 @@ test.describe('费用管理', () => {
     });
 
     test('第一行数据包含有效内容', async ({ page }) => {
-      const firstRow = page.locator('.el-table__row').first();
+      const firstRow = rows(page).first();
       const rowText = await firstRow.textContent();
       expect(rowText?.trim().length).toBeGreaterThan(5);
     });
 
     test('金额显示包含货币符号', async ({ page }) => {
-      const firstRow = page.locator('.el-table__row').first();
+      const firstRow = rows(page).first();
       const amountCell = firstRow.locator('td').nth(3);
       const amountText = await amountCell.textContent();
       expect(amountText?.trim()).toMatch(/^-?[\d,.]+$/);
     });
 
     test('日期格式正确', async ({ page }) => {
-      const firstRow = page.locator('.el-table__row').first();
+      const firstRow = rows(page).first();
       const dateCell = firstRow.locator('td').nth(0);
       const dateText = await dateCell.textContent();
       expect(dateText?.trim()).toMatch(/^\d{4}-\d{2}-\d{2}/);
@@ -53,51 +83,30 @@ test.describe('费用管理', () => {
   // ========== 筛选功能 ==========
   test.describe('筛选功能', () => {
     test('按年份筛选费用', async ({ page }) => {
-      const allCount = await page.locator('.el-table__row').count();
+      const allCount = await rows(page).count();
+      expect(allCount).toBeGreaterThan(0);
 
-      const filterBar = page.locator('[data-testid="filter-bar"]').first();
-      const yearSelect = filterBar.locator('.el-select').first();
-      await yearSelect.click();
-      await page.waitForTimeout(500);
+      const year = await selectOldestYear(page);
+      expect(year).toMatch(/^\d{4}$/);
+      await queryExpenses(page, { year });
 
-      const dropdown = page.locator('.el-select-dropdown:visible').last();
-      const options = dropdown.locator('.el-select-dropdown__item');
-      const optionCount = await options.count();
-
-      if (optionCount > 0) {
-        await options.first().click();
-
-        await page.locator('[data-testid="filter-search"]').first().click();
-        await page.waitForTimeout(1000);
-
-        const filteredCount = await page.locator('.el-table__row').count();
-        expect(filteredCount).toBeGreaterThanOrEqual(0);
-        expect(filteredCount).toBeLessThanOrEqual(allCount);
-      }
+      // 预置费用都在当年，选最早一年后应筛不到记录，表格进入空状态
+      await expect(rows(page)).toHaveCount(0);
+      await expect(page.getByText('暂无费用记录')).toBeVisible();
     });
 
     test('重置筛选条件', async ({ page }) => {
-      const allCount = await page.locator('.el-table__row').count();
+      const allCount = await rows(page).count();
+      expect(allCount).toBeGreaterThan(0);
 
-      const filterBar = page.locator('[data-testid="filter-bar"]').first();
-      const yearSelect = filterBar.locator('.el-select').first();
-      await yearSelect.click();
-      await page.waitForTimeout(500);
+      const year = await selectOldestYear(page);
+      await queryExpenses(page, { year });
+      await expect(rows(page)).toHaveCount(0);
 
-      const dropdown = page.locator('.el-select-dropdown:visible').last();
-      const options = dropdown.locator('.el-select-dropdown__item');
-      const optionCount = await options.count();
-
-      if (optionCount > 0) {
-        await options.first().click();
-        await page.waitForTimeout(500);
-      }
-
-      await page.locator('[data-testid="filter-reset"]').first().click();
-      await page.waitForTimeout(1000);
-
-      const restoredCount = await page.locator('.el-table__row').count();
-      expect(restoredCount).toBe(allCount);
+      const restored = waitForListResponse(page, '/api/expenses');
+      await filterBar(page).locator('[data-testid="filter-reset"]').click();
+      await restored;
+      await expect(rows(page)).toHaveCount(allCount);
     });
   });
 
@@ -121,13 +130,13 @@ test.describe('费用管理', () => {
   // ========== 编辑费用 ==========
   test.describe('编辑费用', () => {
     test('打开编辑对话框', async ({ page }) => {
-      await page.locator('.el-table__row').first().locator('button:has-text("编辑")').click();
+      await rows(page).first().locator('button:has-text("编辑")').click();
       await expect(page.locator('.el-dialog')).toBeVisible();
       await expect(page.locator('.el-dialog__title')).toContainText('编辑费用');
     });
 
     test('关闭编辑对话框', async ({ page }) => {
-      await page.locator('.el-table__row').first().locator('button:has-text("编辑")').click();
+      await rows(page).first().locator('button:has-text("编辑")').click();
       await expect(page.locator('.el-dialog')).toBeVisible();
 
       await page.locator('.el-dialog__footer button:has-text("取消")').click();
@@ -138,11 +147,11 @@ test.describe('费用管理', () => {
   // ========== 付款 ==========
   test.describe('费用付款', () => {
     test('打开付款对话框', async ({ page }) => {
-      const unpaidRow = page.locator('.el-table__row').filter({ hasText: '未付款' }).first();
-      if (await unpaidRow.count() === 0) {
-        test.skip(true, '没有未付款费用，跳过');
-        return;
-      }
+      // 付款按钮只对未付款费用渲染（ActionColumn 的 show 条件），用它定位未付款行，
+      // 不依赖状态标签文案：费用页没有加载枚举，标签这里显示的是原始值 unpaid
+      const unpaidRow = rows(page).filter({ has: page.locator('[data-testid="action-pay"]') }).first();
+      await expect(unpaidRow).toBeVisible();
+
       await unpaidRow.locator('button:has-text("付款")').click();
       await expect(page.locator('.el-dialog')).toBeVisible();
       await expect(page.locator('.el-dialog__title')).toContainText('费用付款');
@@ -152,12 +161,12 @@ test.describe('费用管理', () => {
   // ========== 冲红 ==========
   test.describe('费用冲红', () => {
     test('点击冲红按钮显示确认', async ({ page }) => {
-      await page.locator('.el-table__row').first().locator('button:has-text("冲红")').click();
+      await rows(page).first().locator('button:has-text("冲红")').click();
       await expect(page.locator('.el-popconfirm')).toBeVisible();
     });
 
     test('取消冲红操作', async ({ page }) => {
-      const firstRow = page.locator('.el-table__row').first();
+      const firstRow = rows(page).first();
       const firstCategory = await firstRow.locator('td').nth(1).textContent();
 
       await firstRow.locator('button:has-text("冲红")').click();
