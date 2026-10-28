@@ -1,9 +1,20 @@
 import { test, expect } from '@playwright/test';
 
 test.describe('操作日志', () => {
+  const rows = (page) => page.locator('.el-table__row');
+  // 列表请求（进页、查询、筛选联动、重置、翻页都走 GET /api/logs）
+  const waitLogsRequest = (page) => page.waitForResponse((response) =>
+    response.url().includes('/api/logs') && response.request().method() === 'GET');
+  const waitListLoaded = async (page) => {
+    await expect(page.locator('.el-loading-mask')).toHaveCount(0);
+  };
+
   test.beforeEach(async ({ page }) => {
+    const initial = waitLogsRequest(page);
     await page.goto('/logs');
-    await page.waitForTimeout(800);
+    await initial;
+    await expect(page.locator('.page-title:has-text("操作日志")')).toBeVisible();
+    await waitListLoaded(page);
   });
 
   // ========== 页面加载 ==========
@@ -37,9 +48,7 @@ test.describe('操作日志', () => {
   // ========== 数据展示 ==========
   test.describe('数据展示', () => {
     test('有日志数据时展示表格行', async ({ page }) => {
-      const rows = page.locator('.el-table__row');
-      const count = await rows.count();
-      expect(count).toBeGreaterThanOrEqual(0);
+      expect(await rows(page).count()).toBeGreaterThanOrEqual(0);
     });
 
     test('操作列展示标签', async ({ page }) => {
@@ -65,7 +74,6 @@ test.describe('操作日志', () => {
     test('实体类型下拉选项正确', async ({ page }) => {
       const entitySelect = page.locator('.filter-bar .el-select').first();
       await entitySelect.click();
-      await page.waitForTimeout(500);
 
       // 使用 .last() 避免 strict mode
       const dropdown = page.locator('.el-select-dropdown:visible').last();
@@ -82,7 +90,6 @@ test.describe('操作日志', () => {
     test('操作类型下拉选项正确', async ({ page }) => {
       const opSelect = page.locator('.filter-bar .el-select').nth(1);
       await opSelect.click();
-      await page.waitForTimeout(500);
 
       // 使用 .last() 避免 strict mode
       const dropdown = page.locator('.el-select-dropdown:visible').last();
@@ -95,55 +102,68 @@ test.describe('操作日志', () => {
     });
 
     test('按实体类型筛选', async ({ page }) => {
-      const allCount = await page.locator('.el-table__row').count();
+      const allCount = await rows(page).count();
 
       const entitySelect = page.locator('.filter-bar .el-select').first();
       await entitySelect.click();
-      await page.waitForTimeout(500);
+      const dropdown = page.locator('.el-select-dropdown:visible').last();
+      await expect(dropdown.locator('li:has-text("商品")')).toBeVisible();
 
-      // 使用 .last() 避免 strict mode
-      await page.locator('.el-select-dropdown:visible').last().locator('li:has-text("商品")').click();
+      // 实体类型下拉选择后会自动触发一次查询
+      const filtered = waitLogsRequest(page);
+      await dropdown.locator('li:has-text("商品")').click();
+      await filtered;
+      await waitListLoaded(page);
 
-      await page.locator('button:has-text("查询")').click();
-      await page.waitForTimeout(1000);
-
-      const filteredCount = await page.locator('.el-table__row').count();
-      expect(filteredCount).toBeGreaterThanOrEqual(0);
+      const filteredCount = await rows(page).count();
       expect(filteredCount).toBeLessThanOrEqual(allCount);
+      for (let i = 0; i < filteredCount; i++) {
+        await expect(rows(page).nth(i).locator('td').nth(2)).toHaveText('商品');
+      }
     });
 
     test('按操作类型筛选', async ({ page }) => {
       const opSelect = page.locator('.filter-bar .el-select').nth(1);
       await opSelect.click();
-      await page.waitForTimeout(500);
+      const dropdown = page.locator('.el-select-dropdown:visible').last();
+      await expect(dropdown.locator('li:has-text("创建")')).toBeVisible();
 
-      // 使用 .last() 避免 strict mode
-      await page.locator('.el-select-dropdown:visible').last().locator('li:has-text("创建")').click();
+      const filtered = waitLogsRequest(page);
+      await dropdown.locator('li:has-text("创建")').click();
+      await filtered;
+      await waitListLoaded(page);
 
-      await page.locator('button:has-text("查询")').click();
-      await page.waitForTimeout(1000);
+      // 再点一次查询，验证查询按钮与筛选条件组合后仍按条件返回
+      const searched = waitLogsRequest(page);
+      await page.locator('.filter-bar button:has-text("查询")').click();
+      await searched;
+      await waitListLoaded(page);
 
-      const filteredCount = await page.locator('.el-table__row').count();
+      const filteredCount = await rows(page).count();
       expect(filteredCount).toBeGreaterThanOrEqual(0);
+      for (let i = 0; i < filteredCount; i++) {
+        await expect(rows(page).nth(i).locator('td').nth(1).locator('.el-tag')).toHaveText('创建');
+      }
     });
 
     test('清空筛选恢复全部数据', async ({ page }) => {
-      const allCount = await page.locator('.el-table__row').count();
+      const allCount = await rows(page).count();
 
       const entitySelect = page.locator('.filter-bar .el-select').first();
       await entitySelect.click();
-      await page.locator('.el-select-dropdown:visible').last().locator('li:has-text("商品")').click();
-      await page.locator('button:has-text("查询")').click();
-      await page.waitForTimeout(1000);
+      const dropdown = page.locator('.el-select-dropdown:visible').last();
+      await expect(dropdown.locator('li:has-text("商品")')).toBeVisible();
+      const filtered = waitLogsRequest(page);
+      await dropdown.locator('li:has-text("商品")').click();
+      await filtered;
+      await waitListLoaded(page);
 
-      const entitySelectClear = page.locator('.filter-bar .el-select').first();
-      await entitySelectClear.click();
-      await page.locator('.el-select-dropdown:visible').last().locator('li').first().click();
-      await page.locator('button:has-text("查询")').click();
-      await page.waitForTimeout(1000);
+      const reset = waitLogsRequest(page);
+      await page.getByTestId('filter-reset').click();
+      await reset;
+      await waitListLoaded(page);
 
-      const restoredCount = await page.locator('.el-table__row').count();
-      expect(restoredCount).toBeGreaterThanOrEqual(0);
+      await expect(rows(page)).toHaveCount(allCount);
     });
   });
 
@@ -165,9 +185,9 @@ test.describe('操作日志', () => {
       const paginationSelect = page.locator('.el-pagination .el-select');
       if (await paginationSelect.isVisible().catch(() => false)) {
         await paginationSelect.click();
-        await page.waitForTimeout(500);
 
         const options = page.locator('.el-select-dropdown:visible').last().locator('li');
+        await expect(options.first()).toBeVisible();
         const optionCount = await options.count();
         expect(optionCount).toBeGreaterThan(0);
 
@@ -179,8 +199,8 @@ test.describe('操作日志', () => {
   // ========== 空状态 ==========
   test.describe('空状态', () => {
     test('无数据时展示空状态', async ({ page }) => {
-      const rows = await page.locator('.el-table__row').count();
-      if (rows === 0) {
+      const count = await rows(page).count();
+      if (count === 0) {
         await expect(page.locator('.el-empty')).toBeVisible();
         await expect(page.locator('.el-empty__description:has-text("暂无操作日志")')).toBeVisible();
       }

@@ -1,9 +1,17 @@
 import { test, expect } from '@playwright/test';
+import { loadIsolatedRuntime } from '../support/isolated-runtime.js';
+
+const runtime = loadIsolatedRuntime();
+
+const localToday = () => {
+  const now = new Date();
+  return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+};
 
 test.describe('财务总览', () => {
   test.beforeEach(async ({ page }) => {
     await page.goto('/financial-overview');
-    await page.waitForTimeout(1000);
+    await expect(page.locator('.fo-bt:has-text("核心指标")')).toBeVisible();
   });
 
   // ========== 页面加载 ==========
@@ -94,12 +102,31 @@ test.describe('财务总览', () => {
       await expect(page.locator('.fo-bt:has-text("近期费用")')).toBeVisible();
     });
 
-    test('费用表格或空状态正确展示', async ({ page }) => {
-      const table = page.locator('.fo-tbl');
-      const empty = page.locator('.fo-tbl-wrap').locator('div:has-text("暂无")');
-      const hasTable = await table.isVisible().catch(() => false);
-      const hasEmpty = await empty.isVisible().catch(() => false);
-      expect(hasTable || hasEmpty).toBeTruthy();
+    test('有费用时近期费用表格展示金额与类别', async ({ page }) => {
+      const token = await page.evaluate(() => localStorage.getItem('auth_access_token'));
+      const created = await page.request.post(`${runtime.backend_url}/api/expenses`, {
+        headers: {
+          'X-Instance-ID': runtime.identity.instance_id,
+          'X-Account-ID': String(runtime.account_id),
+          'X-Operator': 'user',
+          Authorization: `Bearer ${token}`,
+        },
+        data: {
+          category: '房租',
+          amount: '321.00',
+          expense_date: localToday(),
+          payment_method: 'company',
+          payment_status: 'unpaid',
+          description: 'E2E近期费用样例',
+        },
+      });
+      expect(created.ok(), await created.text()).toBe(true);
+
+      await page.reload();
+      const row = page.locator('.fo-tbl tr', { hasText: 'E2E近期费用样例' });
+      await expect(row).toBeVisible();
+      await expect(row).toContainText('房租');
+      await expect(row).toContainText('321.00');
     });
   });
 });
