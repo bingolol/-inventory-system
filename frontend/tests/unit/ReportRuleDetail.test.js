@@ -81,4 +81,55 @@ describe('规则详情', () => {
       .toContain('目标期末没有生效规则版本')
     wrapper.unmount()
   })
+
+  it('规则有学习卡时显示定义、判断要点、常见错误和填错影响', () => {
+    const wrapper = mount(ReportRuleDetail, {
+      props: {
+        rule,
+        detail: {
+          ...detail,
+          learning_card: {
+            definition: '其他应付款取 2241 贷方余额。',
+            judge_points: '只有员工垫付等非经营性款项放这里。',
+            common_errors: ['把收入挂其他应付款。'],
+            impact: '影响资产负债表第39行和流动负债合计。',
+          },
+        },
+      },
+    })
+    expect(wrapper.get('[data-testid="rule-learning-card"]').text()).not.toContain('待补充')
+    expect(wrapper.get('[data-testid="rule-card-definition"]').text())
+      .toContain('其他应付款取 2241 贷方余额')
+    expect(wrapper.get('[data-testid="rule-card-judge-points"]').text())
+      .toContain('员工垫付')
+    expect(wrapper.get('[data-testid="rule-card-common-errors"]').text())
+      .toContain('把收入挂其他应付款')
+    expect(wrapper.get('[data-testid="rule-card-impact"]').text())
+      .toContain('流动负债合计')
+    wrapper.unmount()
+  })
+
+  it('学习卡缺字段显示待补充，不拿正文或关联目标代填', () => {
+    const wrapper = mount(ReportRuleDetail, {
+      props: {
+        rule,
+        detail: { ...detail, learning_card: { definition: '只有定义。' } },
+      },
+    })
+    expect(wrapper.get('[data-testid="rule-card-definition"]').text()).toContain('只有定义')
+    expect(wrapper.get('[data-testid="rule-card-judge-points"]').text()).toContain('待补充')
+    expect(wrapper.get('[data-testid="rule-card-common-errors"]').text()).toContain('待补充')
+    expect(wrapper.get('[data-testid="rule-card-impact"]').text()).toContain('待补充')
+    expect(wrapper.find('[data-testid="rule-impact"]').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('没有学习卡时四项都显示待补充', () => {
+    const wrapper = mount(ReportRuleDetail, { props: { rule, detail } })
+    expect(wrapper.get('[data-testid="rule-learning-card"]').text()).toContain('待补充')
+    for (const field of ['definition', 'judge-points', 'common-errors', 'impact']) {
+      expect(wrapper.get(`[data-testid="rule-card-${field}"]`).text()).toContain('待补充')
+    }
+    wrapper.unmount()
+  })
 })

@@ -11,8 +11,17 @@ const companyEntries = flattenMenuEntries(companyMenu)
 const personalEntries = flattenMenuEntries(personalMenu)
 
 describe('菜单单一配置', () => {
-  it('公司账本菜单包含全部 22 个入口', () => {
-    expect(companyEntries).toHaveLength(22)
+  it('公司账本菜单包含全部 23 个入口', () => {
+    expect(companyEntries).toHaveLength(23)
+  })
+
+  it('规则库入口挂在报表与税务分组', () => {
+    const group = companyMenu.find(item => item.title === '报表与税务')
+    const entry = group.children.find(item => item.path === '/knowledge-rules')
+    expect(entry).toMatchObject({
+      path: '/knowledge-rules', title: '规则库', view: 'KnowledgeRules',
+    })
+    expect(group.children.map(item => item.path)).toContain('/report-filling')
   })
 
   it('各账本内路径唯一且以 / 开头（两套账本可共用页面）', () => {

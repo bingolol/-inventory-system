@@ -10,9 +10,18 @@
     </div>
     <div v-else-if="loading || !detail" class="rule-muted">正在读取规则详情…</div>
     <template v-else>
-      <p><strong>定义：</strong>{{ definition || '规则未说明' }}</p>
+      <div class="rule-card" data-testid="rule-learning-card">
+        <div class="rule-card-title">
+          学习卡<span v-if="!hasCard" class="rule-muted">（待补充）</span>
+        </div>
+        <p data-testid="rule-card-definition"><strong>定义：</strong>{{ cardText('definition') }}</p>
+        <p data-testid="rule-card-judge-points"><strong>判断要点：</strong>{{ cardText('judge_points') }}</p>
+        <p data-testid="rule-card-common-errors"><strong>常见错误：</strong>{{ cardErrors }}</p>
+        <p data-testid="rule-card-impact"><strong>填错影响：</strong>{{ cardText('impact') }}</p>
+      </div>
+      <p><strong>规则正文：</strong>{{ definition || '规则未说明' }}</p>
       <p data-testid="rule-why"><strong>为什么放这里：</strong>{{ whyText }}</p>
-      <p>
+      <p v-if="!hasCard">
         <strong>常见错误：</strong>
         <span v-if="commonErrors.length">{{ commonErrors.join('；') }}</span>
         <span v-else>规则未补充常见错误</span>
@@ -29,7 +38,7 @@
         </template>
         <span v-else>规则未提供来源</span>
       </p>
-      <p data-testid="rule-impact"><strong>填错影响：</strong>{{ impact }}</p>
+      <p v-if="!hasCard" data-testid="rule-impact"><strong>填错影响：</strong>{{ impact }}</p>
     </template>
   </div>
 </template>
@@ -57,6 +66,22 @@ const effectivePeriod = computed(() =>
 const sources = computed(() => props.detail?.sources || [])
 const impact = computed(() =>
   ruleImpactText(props.detail?.links || props.rule.targets || []))
+const learningCard = computed(() => {
+  const card = props.detail?.learning_card
+  return card && typeof card === 'object' ? card : null
+})
+const hasCard = computed(() => !!learningCard.value && Object.keys(learningCard.value).length > 0)
+
+function cardText(field) {
+  const value = learningCard.value?.[field]
+  return typeof value === 'string' && value.trim() ? value.trim() : '待补充'
+}
+
+const cardErrors = computed(() => {
+  const value = learningCard.value?.common_errors
+  if (Array.isArray(value)) return value.filter(Boolean).join('；') || '待补充'
+  return typeof value === 'string' && value.trim() ? value.trim() : '待补充'
+})
 
 function sourceLabel(source) {
   const parts = [source.title, source.document_no, source.publish_date].filter(Boolean)
@@ -68,6 +93,13 @@ function sourceLabel(source) {
 .rule-detail { padding: 6px 8px; border-left: 3px solid var(--el-color-primary-light-5); margin: 8px 0; }
 .rule-title { margin-bottom: 6px; }
 .rule-detail p { margin: 4px 0; line-height: 1.6; }
+.rule-card {
+  margin: 4px 0 8px;
+  padding: 8px 10px;
+  border-radius: 6px;
+  background: var(--el-fill-color-lighter);
+}
+.rule-card-title { margin-bottom: 4px; font-weight: 600; }
 .rule-gap { color: var(--el-color-warning-dark-2); }
 .rule-muted { color: var(--text-placeholder); font-size: 12px; }
 .rule-source { display: block; }

@@ -36,6 +36,8 @@ class KnowledgeRule(Base):
     verification_note = Column(Text, nullable=False, default='')
     examples = Column(JSON, nullable=False, default=list)
     common_errors = Column(JSON, nullable=False, default=list)
+    # 学习卡：{definition, judge_points, common_errors?, impact}；可空，缺失时页面显示“待补充”。
+    learning_card = Column(JSON, nullable=True)
     created_at = Column(DateTime, nullable=False, default=datetime.now)
     updated_at = Column(DateTime, nullable=False, default=datetime.now, onupdate=datetime.now)
 

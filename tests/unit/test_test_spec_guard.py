@@ -34,6 +34,9 @@ ALLOWED_LOCAL_FIXTURES = {
     "test_knowledge_rules_36.py": {
         "knowledge_client": "只挂知识规则路由与 BusinessError 处理的最小 FastAPI 客户端",
     },
+    "test_knowledge_rules_37.py": {
+        "knowledge_client": "只挂知识规则路由与 BusinessError 处理的最小 FastAPI 客户端",
+    },
     "test_snapshot_trace.py": {
         "fresh_db": "快照追溯需要函数级隔离数据库",
         "seeded_db": "快照追溯需要预置账本、科目与分录",

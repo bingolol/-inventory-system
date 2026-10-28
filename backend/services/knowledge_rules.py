@@ -21,6 +21,23 @@ RULE_PENDING = {
 }
 
 
+def _learning_card_text(card) -> str:
+    """学习卡的检索文本；只拼接已有字段，不补写内容。"""
+    if not isinstance(card, dict):
+        return ''
+    parts = []
+    for key in ('definition', 'judge_points', 'impact'):
+        value = card.get(key)
+        if isinstance(value, str):
+            parts.append(value)
+    errors = card.get('common_errors')
+    if isinstance(errors, str):
+        parts.append(errors)
+    elif isinstance(errors, (list, tuple)):
+        parts.extend(str(item) for item in errors)
+    return ' '.join(parts)
+
+
 def _primary(record):
     """取唯一主来源；多条主来源按冲突处理。"""
     primaries = [source for source in record.sources if source.is_primary]
@@ -46,7 +63,8 @@ def _gap_rule(rule_id: str, as_of, reason: str) -> dict:
         'effective_from': None, 'effective_to': None,
         'effective_period': f'目标期末 {as_of}' if as_of else '',
         'status': 'gap', 'verification_status': 'pending', 'verification_note': reason,
-        'examples': [], 'common_errors': [], 'sources': [], 'primary_source': None,
+        'examples': [], 'common_errors': [], 'learning_card': None,
+        'sources': [], 'primary_source': None,
         'links': [], 'targets': [], 'gap_reason': reason,
     }
 
@@ -181,7 +199,9 @@ def list_rules(db: Session, *, rule_id=None, domain=None, scope=None, status=Non
             continue
         if status and rule.status != status:
             continue
-        if q and q.lower() not in f'{rule.rule_id} {rule.title} {rule.body}'.lower():
+        if q and q.lower() not in (
+                f'{rule.rule_id} {rule.title} {rule.body} '
+                f'{_learning_card_text(rule.learning_card)}').lower():
             continue
         items.append(rule_to_dict(record))
     items.sort(key=lambda item: (item['rule_id'], item['version'] or 0))

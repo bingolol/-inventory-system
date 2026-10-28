@@ -120,6 +120,13 @@ rules:
   common_errors:
   - 按商品名称猜分拆未分类期初存货
   - 用当前平均成本替代历史出库成本
+  learning_card:
+    definition: 存货取库存引擎 total_value（移动加权平均），由 1403 原材料、1402 在产品、1405 库存商品、1411 周转材料等分类构成。
+    judge_points: 看库存分类余额合计；未分类的历史期初不得按名称猜分拆，相关行应标记待确认。
+    common_errors:
+    - 按商品名称猜分拆未分类期初存货
+    - 用当前平均成本替代历史出库成本
+    impact: 影响资产负债表第9行「存货」和流动资产合计；成本口径错误会同时影响利润。
   sources:
   - source_type: regulation
     title: 《小企业会计准则》（财会〔2011〕17号）
@@ -568,6 +575,13 @@ rules:
   common_errors:
   - 只取2221总科目，漏增值税/附加税明细
   - 把留抵税额列为负债
+  learning_card:
+    definition: 应交税费=应交增值税+附加税负债+应交所得税+应交个人所得税明细合计。
+    judge_points: 逐明细科目 222101/222102/222103/222106/222107 取净额合计，不取 2221 总科目。
+    common_errors:
+    - 只取2221总科目，漏增值税/附加税明细
+    - 把留抵税额列为负债
+    impact: 影响资产负债表第36行「应交税费」与负债合计；漏明细会少计或多计负债。
   sources:
   - source_type: regulation
     title: 《小企业会计准则》（财会〔2011〕17号）
@@ -594,6 +608,12 @@ rules:
   examples: []
   common_errors:
   - 把收入挂其他应付款
+  learning_card:
+    definition: 其他应付款取 2241 贷方余额，核算员工垫付、非经营性应付款等。
+    judge_points: 看科目 2241 贷方余额；只有员工垫付等非经营性款项放这里，收入性款项不放。
+    common_errors:
+    - 把收入挂其他应付款
+    impact: 影响资产负债表第39行「其他应付款」和流动负债合计；多计负债会同时少计收入。
   sources:
   - source_type: regulation
     title: 《小企业会计准则》（财会〔2011〕17号）
@@ -803,6 +823,12 @@ rules:
   examples: []
   common_errors:
   - 月结后仍把损益科目净额加进留存收益，导致利润双计
+  learning_card:
+    definition: 未分配利润=期初留存收益+本年利润+利润分配，并与当期净利润按状态机衔接。
+    judge_points: 未月结时利润来自损益科目；已月结后来自 4103/4104，不能重复计算。
+    common_errors:
+    - 月结后仍把损益科目净额加进留存收益，导致利润双计
+    impact: 影响资产负债表第51行「未分配利润」和所有者权益合计；利润双计会使权益虚增。
   sources:
   - source_type: regulation
     title: 《小企业会计准则》（财会〔2011〕17号）
@@ -1454,6 +1480,12 @@ rules:
   examples: []
   common_errors:
   - 用计提数替代实际申报已预缴
+  learning_card:
+    definition: 所得税费用取 6801 期间借方净额，与 222105 应交所得税配对。
+    judge_points: 亏损和个体工商户不计提；计提数是会计估算，不能替代实际申报已预缴。
+    common_errors:
+    - 用计提数替代实际申报已预缴
+    impact: 影响利润表第31行「所得税费用」和净利润；与 222105 不配对时税额会不平。
   sources:
   - source_type: regulation
     title: 《小企业会计准则》（财会〔2011〕17号）
