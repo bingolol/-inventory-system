@@ -1,0 +1,262 @@
+"""#32-A 全行下钻：通用组成项、无取数键提示与 coverage 语义。"""
+from datetime import date, datetime
+from decimal import Decimal
+
+import pytest
+
+import models
+from finance_integration import EXPENSE_ACCOUNT_CODE_MAP  # noqa: F401 保证图表初始化同一入口
+from knowledge.report_rows import TEMPLATE_EXTRA_KEYS, TEMPLATE_REPORT_ROWS
+from models_finance import AccountMove, AccountMoveLine, Ledger, LedgerAccount
+from models_knowledge import KnowledgeRule, KnowledgeRuleLink, KnowledgeRuleSource
+from models_reporting import ReportVersion
+from services.report_identity import report_fingerprint
+from services.report_trace import build_number_trace, resolve_coverage_status
+from services.report_versions import current_report
+from tests.factories import ensure_default_account
+from utils import Q2, _d
+
+ANCHOR = 'monthly:2026-09-01:2026-09-30'
+
+
+def _ledger(db):
+    ensure_default_account(db, account_id=1)
+    return db.query(Ledger).filter(Ledger.code == 'test').one()
+
+
+def _la(db, code):
+    return db.query(LedgerAccount).join(
+        Ledger, LedgerAccount.ledger_id == Ledger.id,
+    ).filter(Ledger.code == 'test', LedgerAccount.code == code).one()
+
+
+def _move(db, lines, move_date=date(2026, 9, 10), name='测试凭证',
+          source_model=None, source_id=None):
+    ledger = db.query(Ledger).filter(Ledger.code == 'test').one()
+    move = AccountMove(ledger_id=ledger.id, name=name, move_type='manual',
+                       date_l1=move_date, state='posted',
+                       source_model=source_model, source_id=source_id)
+    db.add(move)
+    db.flush()
+    for code, debit, credit in lines:
+        db.add(AccountMoveLine(move_id=move.id, ledger_account_id=_la(db, code).id,
+                               debit_l2=debit, credit_l2=credit))
+    db.flush()
+    return move
+
+
+def _seed_ledger(db):
+    """收入、成本、费用、税费和两条现金流水，覆盖三张报表样例行。"""
+    _move(db, [('1122', Decimal('10000'), Decimal('0')),
+               ('6001', Decimal('0'), Decimal('10000'))], name='收入')
+    _move(db, [('1405', Decimal('5000'), Decimal('0')),
+               ('2202', Decimal('0'), Decimal('5000'))], name='采购')
+    _move(db, [('6401', Decimal('3000'), Decimal('0')),
+               ('1405', Decimal('0'), Decimal('3000'))], name='成本')
+    _move(db, [('6601', Decimal('200'), Decimal('0')),
+               ('2241', Decimal('0'), Decimal('200'))], name='管理费用')
+    _move(db, [('6403', Decimal('50'), Decimal('0')),
+               ('222110', Decimal('0'), Decimal('50'))], name='附加税')
+    _move(db, [('6801', Decimal('100'), Decimal('0')),
+               ('222105', Decimal('0'), Decimal('100'))], name='所得税')
+    bank = models.BankAccount(account_id=1, bank_name='虚构银行', account_number='TRACE-32',
+                              balance_l4=Decimal('300'))
+    db.add(bank)
+    db.flush()
+    db.add(models.BankTransaction(
+        account_id=1, bank_account_id=bank.id, transaction_type='inflow',
+        amount_l2=Decimal('300'), balance_after_l4=Decimal('300'),
+        transaction_date_l1=datetime(2026, 9, 12),
+        flow_category_l2='operating', cash_flow_item_code_l2='CF01',
+        description='虚构销售收款',
+    ))
+    db.add(models.CashFlowTransaction(
+        account_id=1, type='inflow', amount_l2=Decimal('200'),
+        flow_category_l2='operating', cash_flow_item_code_l2='CF01',
+        transaction_date_l1=datetime(2026, 9, 13), description='虚构现金销售',
+    ))
+    db.flush()
+    return current_report(db, 1, 'monthly', '2026-09-30')
+
+
+@pytest.fixture
+def report(db):
+    _ledger(db)
+    return _seed_ledger(db)
+
+
+def _trace(db, statement, line, **kwargs):
+    return build_number_trace(db, 1, statement=statement, line=str(line),
+                              anchor=ANCHOR, **kwargs)
+
+
+def _component_total(trace):
+    return sum((_d(item['amount']) for item in trace['components']), Decimal('0'))
+
+
+def _assert_components_balance(trace):
+    if trace['amount'] is None:
+        return
+    assert (_component_total(trace) + _d(trace['unexplained_balance'])).quantize(Q2) == _d(trace['amount'])
+
+
+@pytest.mark.parametrize('statement,line,expected_amount', [
+    ('balance_sheet', 4, '10000.00'),
+    ('balance_sheet', 9, '2000.00'),
+    ('balance_sheet', 15, '12000.00'),
+    ('balance_sheet', 39, '200.00'),
+    ('balance_sheet', 51, '6650.00'),
+    ('income_statement', 1, '10000.00'),
+    ('income_statement', 21, '6750.00'),
+    ('income_statement', 31, '100.00'),
+    ('income_statement', 32, '6650.00'),
+    ('cash_flow_statement', 1, '500.00'),
+    ('cash_flow_statement', 7, '500.00'),
+    ('cash_flow_statement', 20, '500.00'),
+])
+def test_sample_rows_have_components_and_exact_balance(db, report, statement, line,
+                                                       expected_amount):
+    trace = _trace(db, statement, line)
+    assert trace['amount'] == expected_amount, trace
+    assert trace['components'], trace
+    assert trace['coverage_status'] == 'complete', trace
+    _assert_components_balance(trace)
+
+
+def test_all_rows_without_data_keys_return_unknown_with_reason(db, report):
+    no_key_rows = [
+        (statement, line_no)
+        for statement, rows in TEMPLATE_REPORT_ROWS.items()
+        for line_no, _name, keys in rows
+        if not keys and not TEMPLATE_EXTRA_KEYS.get((statement, line_no))
+    ]
+    assert len(no_key_rows) == 28
+    for statement, line_no in no_key_rows:
+        trace = _trace(db, statement, line_no)
+        assert trace['components'] == []
+        assert trace['coverage_status'] == 'unknown'
+        assert any(item['code'] == 'no_data_keys' for item in trace['unknowns']), trace
+
+
+def test_key_rows_always_balance_with_unexplained_amount(db, report):
+    for statement, rows in TEMPLATE_REPORT_ROWS.items():
+        for line_no, _name, _keys in rows:
+            trace = _trace(db, statement, line_no)
+            _assert_components_balance(trace)
+            if trace['components']:
+                assert trace['coverage_status'] in ('complete', 'partial')
+            else:
+                assert trace['coverage_status'] == 'unknown'
+
+
+def test_coverage_is_unknown_without_components():
+    """G8：没有组成项时不能标 partial，哪怕整行金额都是未解释差额。"""
+    assert resolve_coverage_status(Decimal('100.00'), [], Decimal('100.00')) == 'unknown'
+    assert resolve_coverage_status(None, [], None) == 'unknown'
+    assert resolve_coverage_status(Decimal('100.00'), [{'amount': '100.00'}], Decimal('0')) == 'complete'
+    assert resolve_coverage_status(Decimal('100.00'), [{'amount': '60.00'}], Decimal('40.00')) == 'partial'
+
+
+def test_zero_amount_key_row_is_drillable_and_not_reported_as_zero_source(db):
+    _ledger(db)
+    current_report(db, 1, 'monthly', '2026-09-30')
+    trace = _trace(db, 'balance_sheet', 5)
+    assert trace['amount'] == '0.00'
+    assert trace['components'] == []
+    assert trace['coverage_status'] == 'unknown'
+    assert any(item['code'] == 'no_components' for item in trace['unknowns']), trace
+
+
+def test_opening_fallback_component_keeps_account_code_and_is_not_zero(db):
+    _ledger(db)
+    db.add(models.OpeningBalance(
+        account_id=1, date_l1=date(2026, 1, 1),
+        accounts_receivable_l1=Decimal('100.00'),
+        paid_in_capital_l1=Decimal('100.00'),
+    ))
+    db.flush()
+    current_report(db, 1, 'monthly', '2026-09-30')
+    trace = _trace(db, 'balance_sheet', 4)
+    assert trace['amount'] == '100.00'
+    assert trace['coverage_status'] == 'complete'
+    assert trace['components'][0]['account_code'] == '1122'
+    assert trace['components'][0]['sources'][0]['source_type'] == 'business_fact'
+
+
+def test_components_carry_account_code_sources_and_rules(db, report):
+    rule = KnowledgeRule(
+        rule_id='ACC-GL-1122', version=1, domain='accounting', scope='global',
+        title='应收账款列示', body='测试正文', conditions={}, effective_from='2020-01-01',
+        effective_to=None, status='active', verification_status='verified',
+        verification_note='', examples=[], common_errors=[],
+    )
+    db.add(rule)
+    db.flush()
+    db.add(KnowledgeRuleSource(
+        rule_version_id=rule.id, source_type='regulation', title='测试依据',
+        document_no='TEST-001', url='', publish_date='2020-01-01',
+        review_date='2020-01-02', excerpt='', is_primary=True,
+    ))
+    db.add(KnowledgeRuleLink(rule_version_id=rule.id, target_type='account',
+                             target_key='1122'))
+    db.flush()
+
+    trace = _trace(db, 'balance_sheet', 4)
+    component = next(item for item in trace['components'] if item['account_code'] == '1122')
+    assert _d(component['amount']) == Decimal('10000.00')
+    assert component['sources'] and component['sources'][0]['source_type'] == 'account_move'
+    assert 'ACC-GL-1122' in component['rule_ids']
+    assert 'ACC-GL-1122' in {item['id'] for item in trace['rules']}
+
+
+def test_cash_flow_components_use_transaction_sources_not_ledger_accounts(db, report):
+    trace = _trace(db, 'cash_flow_statement', 1)
+    types = {source['source_type']
+             for component in trace['components'] for source in component['sources']}
+    assert types == {'bank_txn', 'cash_txn'}, trace
+    assert all(component['account_code'] == '' for component in trace['components'])
+    assert '流水' in ' '.join(component['label'] for component in trace['components'])
+
+
+def test_anchor_and_saved_version_return_same_amount_components_and_rules(db, report):
+    version = ReportVersion(
+        account_id=1, report_type='monthly', reference_date='2026-09-30',
+        period_start=report['period_start'], period_end=report['period_end'],
+        basis_note='T3 一致性', snapshot=report,
+        snapshot_sha256=report_fingerprint(report),
+    )
+    db.add(version)
+    db.flush()
+
+    live = _trace(db, 'income_statement', 1)
+    saved = _trace(db, 'income_statement', 1, version_id=version.id)
+    assert saved['amount'] == live['amount']
+    assert [(item['label'], item['amount']) for item in saved['components']] == \
+        [(item['label'], item['amount']) for item in live['components']]
+    assert {item['id'] for item in saved['rules']} == {item['id'] for item in live['rules']}
+    assert [item['id'] for item in saved['warnings']] == [item['id'] for item in live['warnings']]
+    assert saved['period'] == live['period']
+    assert saved['period'] == f"{report['period_start']}~{report['period_end']}"
+
+
+def test_expense_detail_row_uses_expense_category_not_whole_account(db):
+    _ledger(db)
+    _seed_ledger(db)
+    expense = models.Expense(
+        account_id=1, category='广告费', functional_category='销售费用',
+        amount_l1=Decimal('33.21'), expense_date_l1=datetime(2026, 9, 11),
+        payment_method='company', payment_status='unpaid',
+    )
+    db.add(expense)
+    db.flush()
+    _move(db, [('6602', Decimal('33.21'), Decimal('0')),
+               ('2241', Decimal('0'), Decimal('33.21'))],
+          move_date=date(2026, 9, 11), name='广告费',
+          source_model='expense', source_id=expense.id)
+    current_report(db, 1, 'monthly', '2026-09-30')
+
+    trace = _trace(db, 'income_statement', 13)
+    assert trace['amount'] == '33.21'
+    assert [item['account_code'] for item in trace['components']] == ['6602']
+    assert _d(trace['components'][0]['amount']) == Decimal('33.21')
+    assert trace['coverage_status'] == 'complete'

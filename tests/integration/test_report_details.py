@@ -1,4 +1,6 @@
 """通过公开报表入口验证期间与分类明细。"""
+from decimal import Decimal
+
 from helpers import make_headers, get_account_id
 from factories import api_create_product, api_create_supplier
 import pytest
@@ -277,3 +279,113 @@ def test_cash_flow_transaction_list_accepts_date_range(client):
         params={'start_date': '2026-07-01', 'end_date': '2026-07-31'}, headers=headers())
     assert response.status_code == 200, response.text
     assert response.json()['total'] == 1
+
+
+def _report_anchor(report):
+    return f"{report['report_type']}:{report['period_start']}:{report['period_end']}"
+
+
+def _trace(client, anchor, statement, line, column):
+    response = client.get('/api/report-trace', params={
+        'anchor_key': anchor, 'statement': statement, 'line': line, 'column': column,
+    }, headers=headers())
+    assert response.status_code == 200, response.text
+    return response.json()
+
+
+def _trace_total(trace):
+    return sum((Decimal(item['amount']) for item in trace['components']), Decimal('0'))
+
+
+def test_report_page_trace_returns_components_for_key_rows_and_unknown_for_no_key_rows(client):
+    revenue = client.post('/api/cash-flows/transactions', json={
+        'type': 'inflow', 'amount': '1000.00', 'flow_category': 'operating',
+        'transaction_date': '2026-09-10', 'counter_account_code': '6001',
+        'description': '虚构销售收款',
+    }, headers=headers())
+    assert revenue.status_code == 200, revenue.text
+    expense = client.post('/api/expenses', json={
+        'category': '房租', 'amount': '200.00', 'expense_date': '2026-09-10',
+        'payment_method': 'company', 'payment_status': 'unpaid',
+    }, headers=headers())
+    assert expense.status_code == 200, expense.text
+    report = client.get('/api/financial-reports/cwbb-xqykjzz',
+        params={'report_type': 'quarterly', 'date': '2026-09-30'}, headers=headers()).json()
+    anchor = _report_anchor(report)
+
+    trace = _trace(client, anchor, 'income_statement', 'IS-1', 'period_amount')
+    assert trace['amount'] == '1000.00'
+    assert trace['components']
+    assert trace['coverage_status'] == 'complete'
+    assert trace['statement'] == 'income_statement'
+    assert trace['line']['row'] == 1
+    assert _trace_total(trace) + Decimal(trace['unexplained_balance']) == Decimal(trace['amount'])
+
+    no_key = _trace(client, anchor, 'balance_sheet', 'BS-2', 'end_amount')
+    assert no_key['components'] == []
+    assert no_key['coverage_status'] == 'unknown'
+    assert any(item['code'] == 'no_data_keys' for item in no_key['unknowns'])
+
+    zero_row = _trace(client, anchor, 'balance_sheet', 'BS-4', 'end_amount')
+    assert zero_row['amount'] == '0.00'
+    assert zero_row['components'] == []
+    assert zero_row['coverage_status'] == 'unknown'
+    assert any(item['code'] == 'no_components' for item in zero_row['unknowns'])
+
+
+def test_trace_params_from_fill_list_match_direct_trace(client):
+    revenue = client.post('/api/cash-flows/transactions', json={
+        'type': 'inflow', 'amount': '888.00', 'flow_category': 'operating',
+        'transaction_date': '2026-09-11', 'counter_account_code': '6001',
+        'description': '虚构销售收款',
+    }, headers=headers())
+    assert revenue.status_code == 200, revenue.text
+    report = client.get('/api/financial-reports/cwbb-xqykjzz',
+        params={'report_type': 'quarterly', 'date': '2026-09-30'}, headers=headers()).json()
+    anchor = _report_anchor(report)
+    fill = client.get('/api/report-fill-list', params={'anchor_key': anchor},
+                      headers=headers()).json()
+    row = next(item for item in fill['rows']
+               if item['line_code'] == 'IS-1' and item['column'] == 'period_amount')
+    direct = _trace(client, anchor, row['trace']['statement'], row['trace']['line'],
+                    row['trace']['column'])
+    assert direct['amount'] == row['suggested_value']
+    assert [item['id'] for item in direct['warnings']] == row['warning_ids']
+    assert {item['id'] for item in direct['rules']} == \
+        {item['id'] for item in _trace(client, anchor, 'income_statement', 'IS-1',
+                                       'period_amount')['rules']}
+
+
+def test_cash_flow_trace_uses_bank_and_cash_transaction_sources(client):
+    bank = client.post('/api/bank-accounts', json={
+        'bank_name': '虚构银行', 'account_number': 'TRACE-32-CF',
+    }, headers=headers())
+    assert bank.status_code == 200, bank.text
+    bank_entry = client.post('/api/bank/entry', json={
+        'entry_type': 'interest_income', 'amount': '50.00',
+        'transaction_date': '2026-09-12',
+    }, headers=headers())
+    assert bank_entry.status_code == 200, bank_entry.text
+    cash = client.post('/api/cash-flows/transactions', json={
+        'type': 'inflow', 'amount': '100.00', 'flow_category': 'operating',
+        'transaction_date': '2026-09-13', 'counter_account_code': '6001',
+        'description': '虚构现金销售',
+    }, headers=headers())
+    assert cash.status_code == 200, cash.text
+    report = client.get('/api/financial-reports/cwbb-xqykjzz',
+        params={'report_type': 'quarterly', 'date': '2026-09-30'}, headers=headers()).json()
+    anchor = _report_anchor(report)
+
+    cash_trace = _trace(client, anchor, 'cash_flow_statement', 'CF-1', 'period_amount')
+    assert cash_trace['amount'] == '100.00'
+    assert {source['source_type'] for item in cash_trace['components']
+            for source in item['sources']} == {'cash_txn'}
+
+    bank_trace = _trace(client, anchor, 'cash_flow_statement', 'CF-2', 'period_amount')
+    assert bank_trace['amount'] == '50.00'
+    assert {source['source_type'] for item in bank_trace['components']
+            for source in item['sources']} == {'bank_txn'}
+
+    net_trace = _trace(client, anchor, 'cash_flow_statement', 'CF-7', 'period_amount')
+    assert net_trace['amount'] == '150.00'
+    assert _trace_total(net_trace) == 150
