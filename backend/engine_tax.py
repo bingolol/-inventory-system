@@ -6,11 +6,12 @@
 import logging
 from datetime import datetime, timedelta
 from decimal import Decimal, ROUND_HALF_UP
-from typing import Dict
+from typing import Dict, Optional
 
 from sqlalchemy.orm import Session
 from sqlalchemy import func as sqlfunc
 
+from accounting_engine import is_prior_year_period
 from models_finance import Ledger, AccountMove
 from finance_integration import post_journal
 from utils import _d, Q2
@@ -31,8 +32,13 @@ class TaxAccrualEngine:
         self.db = db
 
     @reads("Account.taxpayer_type_l3", tier=TIER_L3, source="policy")
-    def execute(self, account_id: int, period: str, taxpayer_type: str = "") -> Dict:
+    def execute(self, account_id: int, period: str, taxpayer_type: str = "",
+                is_prior_year: Optional[bool] = None) -> Dict:
         period_start, close_dt = parse_period(period)
+        # 以前年度：业务日期所在年早于当前会计年度（按自然年）。
+        # 显式传入 is_prior_year 时以其为准（供补结账/测试明确指定场景）。
+        prior_year = (is_prior_year if is_prior_year is not None
+                      else is_prior_year_period(period_start.date()))
 
         import models
         account = self.db.query(models.Account).filter(
@@ -135,7 +141,19 @@ class TaxAccrualEngine:
             result_lines.append(f"所得税减免: {reduction}")
 
         if r.tax_rate_l2 > 0 and abs(r.delta_l2) > Decimal("0.01"):
-            if r.delta_l2 > Decimal("0"):
+            if prior_year:
+                self._post_prior_year_income_tax(
+                    account_id, period, close_dt, abs(r.delta_l2),
+                    target=r.tax_payable_l2,
+                    reverse=r.delta_l2 < Decimal("0"),
+                )
+                if r.delta_l2 > Decimal("0"):
+                    result_lines.append(f"以前年度所得税: +{r.delta_l2}")
+                    logger.info(f"月结 {period} 补提以前年度所得税: +{r.delta_l2}")
+                else:
+                    result_lines.append(f"以前年度所得税: -{abs(r.delta_l2)} (冲回)")
+                    logger.info(f"月结 {period} 冲回以前年度所得税: {abs(r.delta_l2)}")
+            elif r.delta_l2 > Decimal("0"):
                 post_journal(self.db, account_id, "tax_income", {
                     "amount": r.delta_l2,
                     "date": close_dt,
@@ -157,9 +175,46 @@ class TaxAccrualEngine:
         return {
             "status": "ok",
             "period": period,
+            "is_prior_year": prior_year,
             "curr_vat": float(curr_vat),
             "cumulative_profit": float(r.profit_l2),
             "target_income_tax": float(r.tax_payable_l2),
             "posted_income_tax": float(r.posted_l2),
             "lines": result_lines,
         }
+
+    def _post_prior_year_income_tax(self, account_id: int, period: str,
+                                    close_dt, amount: Decimal, target: Decimal,
+                                    reverse: bool) -> None:
+        """以前年度所得税补提/冲回：先过 6901，再结转 3004 未分配利润。
+
+        补提：借 6901 / 贷 222105；借 3004 / 贷 6901。
+        冲回：借 222105 / 贷 6901；借 6901 / 贷 3004。
+
+        source_id 带「目标税额:本次差额」：同一属期再次补提差额时生成新凭证，
+        目标与差额都不变时保持幂等，不会重复计提。
+        """
+        suffix = f"{target.quantize(Q2)}:{amount.quantize(Q2)}"
+        if reverse:
+            accrual_type = "tax_income_prior_year_reversal"
+            close_type = "tax_income_prior_year_close_reversal"
+            accrual_sid = period_hash(period, f"income_prior_rev:{suffix}")
+            close_sid = period_hash(period, f"income_prior_close_rev:{suffix}")
+        else:
+            accrual_type = "tax_income_prior_year"
+            close_type = "tax_income_prior_year_close"
+            accrual_sid = period_hash(period, f"income_prior:{suffix}")
+            close_sid = period_hash(period, f"income_prior_close:{suffix}")
+
+        post_journal(self.db, account_id, accrual_type, {
+            "amount": amount,
+            "date": close_dt,
+            "source_model": accrual_type,
+            "source_id": accrual_sid,
+        })
+        post_journal(self.db, account_id, close_type, {
+            "amount": amount,
+            "date": close_dt,
+            "source_model": close_type,
+            "source_id": close_sid,
+        })

@@ -5,7 +5,7 @@ from account_dep import get_account_id, get_operator
 from dependencies import Pagination
 from schemas import PaginatedResponse
 import schemas, crud
-from commands import dispatch, AdjustInventory
+from commands import dispatch, AdjustInventory, ApproveInventoryAdjustment
 from uow import unit_of_work
 from errors import BusinessError, ErrorCode
 
@@ -65,6 +65,7 @@ def adjust_inventory(product_id: int, data: schemas.InventoryAdjust, account_id:
             adjust_date=data.adjust_date,
             reason=data.reason,
             unit_cost=data.unit_cost,
+            approved=data.approved,
         ), db)
     if not inv:
         raise BusinessError(code=ErrorCode.PRODUCT_NOT_FOUND, data={"product_id": product_id})
@@ -82,5 +83,24 @@ def adjust_inventory(product_id: int, data: schemas.InventoryAdjust, account_id:
         purchase_price=p.purchase_price_l3 if p else 0,
         sale_price=p.sale_price_l3 if p else 0,
         last_updated=inv.last_updated,
-        is_alert=inv.quantity_l4 < (p.min_stock_l3 if p else 0)
+        is_alert=inv.quantity_l4 < (p.min_stock_l3 if p else 0),
+        adjustment_id=getattr(inv, "adjustment_id", None),
     )
+
+
+@router.post("/{product_id}/approve")
+def approve_inventory_adjustment(product_id: int, data: schemas.InventoryApprove,
+                                 account_id: int = Depends(get_account_id),
+                                 operator: str = Depends(get_operator),
+                                 db: Session = Depends(get_db)):
+    """审批盘点调整：将 1901 待处理财产损溢转销至损益/应收科目（#72）。"""
+    with unit_of_work(db):
+        return dispatch(ApproveInventoryAdjustment(
+            account_id=account_id,
+            operator=operator,
+            product_id=product_id,
+            adj_id=data.adj_id,
+            disposition=data.disposition,
+            approve_date=data.approve_date,
+            gain_account_code=data.gain_account_code,
+        ), db)

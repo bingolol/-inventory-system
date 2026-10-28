@@ -23,6 +23,7 @@ from .product_commands import (
     UpdateProduct,
     DeleteProduct,
     AdjustInventory,
+    ApproveInventoryAdjustment,
     ReverseInventoryAdjustment,
 )
 from .partner_commands import (
@@ -108,6 +109,8 @@ __all__ = [
     "UpdateProduct",
     "DeleteProduct",
     "AdjustInventory",
+    "ApproveInventoryAdjustment",
+    "ReverseInventoryAdjustment",
     # Partner commands
     "CreatePartner",
     "UpdatePartner",

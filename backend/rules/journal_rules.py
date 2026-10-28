@@ -421,6 +421,74 @@ def _register_default_rules():
         description="所得税冲回必须借应交所得税(222105)、贷所得税费用(6801)",
     ))
 
+    # 以前年度补提所得税：借 6901 贷 222105；冲回反向
+    register_journal_rule(JournalRule(
+        move_type=ET.TAX_INCOME_PRIOR_YEAR, name="以前年度所得税补提",
+        patterns=[
+            AccountPattern(must_have_debit=["6901"], must_have_credit=["222105"],
+                           condition="以前年度补提"),
+        ],
+        description="以前年度补提所得税必须借以前年度损益调整(6901)、贷应交所得税(222105)",
+    ))
+    register_journal_rule(JournalRule(
+        move_type=ET.TAX_INCOME_PRIOR_YEAR_REVERSAL, name="以前年度所得税冲回",
+        patterns=[
+            AccountPattern(must_have_debit=["222105"], must_have_credit=["6901"],
+                           condition="以前年度冲回"),
+        ],
+        description="以前年度冲回所得税必须借应交所得税(222105)、贷以前年度损益调整(6901)",
+    ))
+    register_journal_rule(JournalRule(
+        move_type=ET.TAX_INCOME_PRIOR_YEAR_CLOSE, name="以前年度损益结转",
+        patterns=[
+            AccountPattern(must_have_debit=["3004"], must_have_credit=["6901"],
+                           condition="以前年度损益调整结转未分配利润"),
+        ],
+        description="以前年度损益调整结转必须借未分配利润(3004)、贷以前年度损益调整(6901)",
+    ))
+    register_journal_rule(JournalRule(
+        move_type=ET.TAX_INCOME_PRIOR_YEAR_CLOSE_REVERSAL, name="以前年度损益结转冲回",
+        patterns=[
+            AccountPattern(must_have_debit=["6901"], must_have_credit=["3004"],
+                           condition="以前年度冲回后结转"),
+        ],
+        description="以前年度冲回后结转必须借以前年度损益调整(6901)、贷未分配利润(3004)",
+    ))
+
+    # 库存盘亏/盘盈过渡：1901 与 1405 之间的两行镜像
+    register_journal_rule(JournalRule(
+        move_type=ET.INVENTORY_LOSS, name="库存盘亏过渡",
+        patterns=[
+            AccountPattern(must_have_debit=["1901"], must_have_credit=["1405"],
+                           condition="盘亏待审批"),
+        ],
+        description="盘亏过渡必须借待处理财产损溢(1901)、贷库存商品(1405)",
+    ))
+    register_journal_rule(JournalRule(
+        move_type=ET.INVENTORY_GAIN, name="库存盘盈过渡",
+        patterns=[
+            AccountPattern(must_have_debit=["1405"], must_have_credit=["1901"],
+                           condition="盘盈待审批"),
+        ],
+        description="盘盈过渡必须借库存商品(1405)、贷待处理财产损溢(1901)",
+    ))
+    register_journal_rule(JournalRule(
+        move_type=ET.INVENTORY_LOSS_APPROVED, name="库存盘亏审批转销",
+        patterns=[
+            AccountPattern(must_have_debit=["6601", "1221", "6711"], must_have_credit=["1901"],
+                           condition="管理责任/赔偿/非常损失"),
+        ],
+        description="盘亏审批转销必须借费用(6601)/其他应收款(1221)/营业外支出(6711)、贷待处理财产损溢(1901)",
+    ))
+    register_journal_rule(JournalRule(
+        move_type=ET.INVENTORY_GAIN_APPROVED, name="库存盘盈审批转销",
+        patterns=[
+            AccountPattern(must_have_debit=["1901"], must_have_credit=["6601", "6301"],
+                           condition="盘盈转销"),
+        ],
+        description="盘盈审批转销必须借待处理财产损溢(1901)、贷管理费用(6601)/营业外收入(6301)",
+    ))
+
     # VAT 转出：借转出未交增值税 贷未交增值税（§12.3）
     register_journal_rule(JournalRule(
         move_type=ET.VAT_TRANSFER_OUT, name="VAT转出",

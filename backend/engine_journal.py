@@ -68,6 +68,26 @@ TWO_LINE_VOUCHERS = {
     EntityType.TAX_INCOME: TwoLineVoucher("amount", "6801", "222105", "TAX"),
     # 冲回所得税：借贷互换
     EntityType.TAX_INCOME_REVERSAL: TwoLineVoucher("amount", "222105", "6801", "TAX"),
+    # 以前年度补提所得税：借 6901 以前年度损益调整，贷 222105 应交所得税
+    EntityType.TAX_INCOME_PRIOR_YEAR: TwoLineVoucher("amount", "6901", "222105", "TAX"),
+    # 以前年度冲回所得税：借贷互换
+    EntityType.TAX_INCOME_PRIOR_YEAR_REVERSAL: TwoLineVoucher("amount", "222105", "6901", "TAX"),
+    # 以前年度损益调整结转未分配利润：借 3004，贷 6901
+    EntityType.TAX_INCOME_PRIOR_YEAR_CLOSE: TwoLineVoucher("amount", "3004", "6901", "GEN"),
+    # 以前年度冲回后结转：借 6901，贷 3004
+    EntityType.TAX_INCOME_PRIOR_YEAR_CLOSE_REVERSAL: TwoLineVoucher("amount", "6901", "3004", "GEN"),
+    # 库存盘亏过渡：借 1901 待处理财产损溢，贷 1405 库存商品
+    EntityType.INVENTORY_LOSS: TwoLineVoucher("amount", "1901", "1405", "GEN"),
+    # 库存盘盈过渡：借 1405 库存商品，贷 1901 待处理财产损溢
+    EntityType.INVENTORY_GAIN: TwoLineVoucher("amount", "1405", "1901", "GEN"),
+    # 盘亏审批转销：借 6601/1221/6711，贷 1901
+    EntityType.INVENTORY_LOSS_APPROVED: TwoLineVoucher(
+        "amount", lambda s: s["loss_account_code"], "1901", "GEN",
+        required=("loss_account_code",)),
+    # 盘盈审批转销：借 1901，贷 6601/6301
+    EntityType.INVENTORY_GAIN_APPROVED: TwoLineVoucher(
+        "amount", "1901", lambda s: s["gain_account_code"], "GEN",
+        required=("gain_account_code",)),
     # 转出未交增值税（一般纳税人月结，手册 §12.3）：
     #   借 222106 转出未交增值税，贷 222107 未交增值税。
     #   222101/222102 为明细台账月结不清零；BS 应交税费 = (222101贷+222107贷)-(222102借+222106借)

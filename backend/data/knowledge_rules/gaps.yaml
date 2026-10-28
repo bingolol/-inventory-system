@@ -179,6 +179,18 @@ gaps:
   scope: global
   status: waived
   source_note: 系统报表定义与科目表现状 / 报表定义引用1411；backend/finance_integration.py CHART_OF_ACCOUNTS 未配置
+- target_type: account
+  target_key: '3004'
+  reason: 科目3004 利润分配—未分配利润（#71 以前年度损益调整结转）：系统已配置并使用，知识规则正文待补充；先列显式缺口，不按名称猜填。
+  scope: global
+  status: waived
+  source_note: 系统科目表现状 / backend/finance_integration.py CHART_OF_ACCOUNTS 已配置；知识规则正文待补
+- target_type: account
+  target_key: '6901'
+  reason: 科目6901 以前年度损益调整（#71 跨年补提所得税）：系统已配置并使用，知识规则正文待补充；先列显式缺口，不按名称猜填。
+  scope: global
+  status: waived
+  source_note: 系统科目表现状 / backend/finance_integration.py CHART_OF_ACCOUNTS 已配置；知识规则正文待补
 - target_type: tax_type
   target_key: iit
   reason: 逐人累计预扣、专项附加扣除和年度汇算不在本票范围；当前不生成个税规则正文。

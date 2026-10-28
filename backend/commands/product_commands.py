@@ -12,6 +12,7 @@ from typing import Any, Optional
 
 import models
 from sqlalchemy import or_
+from models_finance import AccountMove, AccountMoveLine, LedgerAccount
 
 from .base import Command, CommandHandler, register
 from crud.base import log_op, get_or_create_inventory
@@ -198,6 +199,9 @@ class AdjustInventory(Command):
     # 盘盈入库时若商品无 average_cost 且无 purchase_price，必须显式提供 unit_cost
     # 否则零成本入库会污染 StockMove.total_cost_l2 和后续 COGS
     unit_cost: Optional[float] = None
+    # 两阶段流程（#72）：默认只挂 1901 过渡，审批后才转销损益；
+    # approved=True 为小企业简化路径，同一事务内完成“过渡 + 转销”。
+    approved: bool = False
 
 
 @register(AdjustInventory)
@@ -233,6 +237,8 @@ class AdjustInventoryHandler(CommandHandler):
         # 3. 通过 InventoryEngine 创建 StockMove（BR-7 合规）
         if delta != 0 and product and product.track_inventory_l3:
             adj_id = int(time.time() * 1000)
+            # 供调用方拿到调整单号，随后调审批转销端点（#72）
+            inv.adjustment_id = adj_id
             engine = InventoryEngine(db)
             # 盘盈/盘亏的成本取值必须遵循移动加权平均法：
             # - 盘盈入库（delta>0）：需估值成本，优先显式 unit_cost > average_cost > purchase_price（兜底估值）
@@ -303,31 +309,28 @@ class AdjustInventoryHandler(CommandHandler):
                     move_date=move_date,
                 )
 
-            # 3a. 过账
+            # 3a. 过账：未审批先挂 1901 待处理财产损溢（#72）
             value = (abs(delta) * unit_cost).quantize(Q2)
             if value > 0:
                 from finance_integration import post_journal
-                from datetime import date
                 journal_date = cmd.adjust_date
-                if delta < 0:
-                    # 修复 #8：盘亏先挂 1901 待处理财产损溢，查明原因后再转入费用
-                    lines = [
-                        {"account_code": "1901", "debit": value, "credit": Decimal("0")},
-                        {"account_code": "1405", "debit": Decimal("0"), "credit": value},
-                    ]
-                else:
-                    # 修复 #8：盘盈先挂 1901 待处理财产损溢，查明原因后再转入收入
-                    lines = [
-                        {"account_code": "1405", "debit": value, "credit": Decimal("0")},
-                        {"account_code": "1901", "debit": Decimal("0"), "credit": value},
-                    ]
-                post_journal(db, cmd.account_id, "opening_balance", {
+                move_type = "inventory_loss" if delta < 0 else "inventory_gain"
+                post_journal(db, cmd.account_id, move_type, {
                     "date": journal_date,
-                    "lines": lines,
+                    "amount": value,
                     # BR-REV: 补 source_model/source_id，使 ReverseInventoryAdjustment 能定位原凭证冲红
                     "source_model": "inventory_adjustment",
                     "source_id": adj_id,
                 })
+                if cmd.approved:
+                    _post_approval_voucher(
+                        db, cmd.account_id,
+                        adj_id=adj_id,
+                        direction="loss" if delta < 0 else "gain",
+                        amount=value,
+                        disposition="management" if delta < 0 else "gain",
+                        approve_date=cmd.adjust_date,
+                    )
         else:
             inv.quantity_l4 = new_qty
 
@@ -350,7 +353,217 @@ class AdjustInventoryHandler(CommandHandler):
 
 
 # ═══════════════════════════════════════════════════════════
-# 5. ReverseInventoryAdjustment — 冲红库存盘点调整
+# 5. ApproveInventoryAdjustment — 库存盘盈盘亏审批转销（#72）
+# ═══════════════════════════════════════════════════════════
+
+# 盘亏查明原因后的转销科目：管理责任/正常损耗、责任人或保险赔偿、非常损失
+LOSS_DISPOSITION_ACCOUNTS = {
+    "management": "6601",
+    "compensation": "1221",
+    "abnormal": "6711",
+}
+# 盘盈转销默认冲减管理费用，也可按性质计入营业外收入（6301）
+GAIN_DISPOSITION = "gain"
+GAIN_ACCOUNT_CODES = ("6601", "6301")
+
+APPROVAL_SOURCE_MODEL = "inventory_adjustment_approval"
+
+
+def _ledger_id_for(db: Any, account_id: int) -> int:
+    from finance_integration import get_or_create_ledger_id
+    return get_or_create_ledger_id(db, account_id)
+
+
+def _adjustment_move(db: Any, account_id: int, adj_id: int) -> Optional[AccountMove]:
+    """查找盘点调整的过渡凭证（source_model=inventory_adjustment）。"""
+    ledger_id = _ledger_id_for(db, account_id)
+    return db.query(AccountMove).filter(
+        AccountMove.ledger_id == ledger_id,
+        AccountMove.source_model == "inventory_adjustment",
+        AccountMove.source_id == adj_id,
+        AccountMove.is_reversal == False,
+    ).order_by(AccountMove.id.desc()).first()
+
+
+def _adjustment_direction_amount(db: Any, move: AccountMove) -> tuple:
+    """从过渡凭证的 1901 行读取方向与金额。"""
+    rows = db.query(
+        LedgerAccount.code, AccountMoveLine.debit_l2, AccountMoveLine.credit_l2,
+    ).join(
+        LedgerAccount, AccountMoveLine.ledger_account_id == LedgerAccount.id,
+    ).filter(AccountMoveLine.move_id == move.id).all()
+    for code, debit, credit in rows:
+        if code != "1901":
+            continue
+        if (debit or Decimal("0")) > 0:
+            return "loss", Decimal(str(debit))
+        if (credit or Decimal("0")) > 0:
+            return "gain", Decimal(str(credit))
+    raise BusinessError(
+        code=ErrorCode.VALIDATION_ERROR,
+        data={"details": f"调整凭证 {move.name} 没有 1901 待处理财产损溢分录，无法审批"},
+    )
+
+
+def _post_approval_voucher(db: Any, account_id: int, *, adj_id: int,
+                           direction: str, amount: Decimal, disposition: str,
+                           approve_date: str,
+                           gain_account_code: str = "6601") -> AccountMove:
+    """生成审批转销凭证：1901 → 损益/应收（盘亏），或 1901 → 收入（盘盈）。"""
+    from finance_integration import post_journal
+
+    if not approve_date:
+        raise BusinessError(
+            code=ErrorCode.VALIDATION_ERROR,
+            data={"details": "审批日期(approve_date)必填，格式 YYYY-MM-DD"},
+        )
+    try:
+        datetime.strptime(approve_date, "%Y-%m-%d")
+    except ValueError:
+        raise BusinessError(
+            code=ErrorCode.VALIDATION_ERROR,
+            data={"details": f"审批日期格式无效: {approve_date}，应为 YYYY-MM-DD"},
+        )
+
+    ledger_id = _ledger_id_for(db, account_id)
+    approved = db.query(AccountMove).filter(
+        AccountMove.ledger_id == ledger_id,
+        AccountMove.source_model == APPROVAL_SOURCE_MODEL,
+        AccountMove.source_id == adj_id,
+        AccountMove.is_reversal == False,
+    ).first()
+    if approved:
+        raise BusinessError(
+            code=ErrorCode.INVENTORY_ADJUSTMENT_ALREADY_APPROVED,
+            data={"adj_id": adj_id},
+        )
+
+    source = {
+        "amount": amount,
+        "date": approve_date,
+        "source_model": APPROVAL_SOURCE_MODEL,
+        "source_id": adj_id,
+    }
+    if direction == "loss":
+        account_code = LOSS_DISPOSITION_ACCOUNTS.get(disposition)
+        if not account_code:
+            raise BusinessError(
+                code=ErrorCode.VALIDATION_ERROR,
+                data={"details": "盘亏审批 disposition 必须是 management/compensation/abnormal"},
+            )
+        source["loss_account_code"] = account_code
+        move_type = "inventory_loss_approved"
+    elif direction == "gain":
+        if disposition != GAIN_DISPOSITION:
+            raise BusinessError(
+                code=ErrorCode.VALIDATION_ERROR,
+                data={"details": "盘盈审批 disposition 必须是 gain"},
+            )
+        if gain_account_code not in GAIN_ACCOUNT_CODES:
+            raise BusinessError(
+                code=ErrorCode.VALIDATION_ERROR,
+                data={"details": f"盘盈转销科目必须是 {'/'.join(GAIN_ACCOUNT_CODES)}"},
+            )
+        source["gain_account_code"] = gain_account_code
+        move_type = "inventory_gain_approved"
+    else:
+        raise BusinessError(
+            code=ErrorCode.VALIDATION_ERROR,
+            data={"details": f"未知盘点方向: {direction}"},
+        )
+
+    return post_journal(db, account_id, move_type, source)
+
+
+@dataclass
+class ApproveInventoryAdjustment(Command):
+    product_id: int = 0
+    adj_id: int = 0
+    disposition: str = ""       # loss: management/compensation/abnormal；gain: gain
+    approve_date: str = ""      # 必填，YYYY-MM-DD
+    gain_account_code: str = "6601"  # 仅盘盈生效：6601 或 6301
+
+
+@register(ApproveInventoryAdjustment)
+class ApproveInventoryAdjustmentHandler(CommandHandler):
+    def handle(self, cmd: ApproveInventoryAdjustment, db: Any) -> Any:
+        if cmd.adj_id <= 0:
+            raise BusinessError(
+                code=ErrorCode.VALIDATION_ERROR,
+                data={"details": "审批必须提供有效的调整单号 adj_id"},
+            )
+        if cmd.disposition not in (*LOSS_DISPOSITION_ACCOUNTS, GAIN_DISPOSITION):
+            raise BusinessError(
+                code=ErrorCode.VALIDATION_ERROR,
+                data={"details": "disposition 必须是 management/compensation/abnormal/gain"},
+            )
+
+        product = db.query(models.Product).filter(
+            models.Product.id == cmd.product_id,
+            models.Product.account_id == cmd.account_id,
+        ).first()
+        if not product:
+            raise BusinessError(
+                code=ErrorCode.PRODUCT_NOT_FOUND,
+                data={"product_id": cmd.product_id},
+            )
+
+        move = _adjustment_move(db, cmd.account_id, cmd.adj_id)
+        if not move:
+            raise BusinessError(
+                code=ErrorCode.INVENTORY_ADJUSTMENT_NOT_FOUND,
+                data={"adj_id": cmd.adj_id},
+            )
+        # 调整必须属于该商品，避免跨商品审批
+        stock_move = db.query(models.StockMove).filter(
+            models.StockMove.account_id == cmd.account_id,
+            models.StockMove.product_id == cmd.product_id,
+            models.StockMove.source_type == "inventory_adjustment",
+            models.StockMove.source_id == cmd.adj_id,
+        ).first()
+        if not stock_move:
+            raise BusinessError(
+                code=ErrorCode.INVENTORY_ADJUSTMENT_NOT_FOUND,
+                data={"adj_id": cmd.adj_id},
+            )
+        reversed_move = db.query(AccountMove).filter(
+            AccountMove.ledger_id == move.ledger_id,
+            AccountMove.source_model == "inventory_adjustment",
+            AccountMove.source_id == cmd.adj_id,
+            AccountMove.is_reversal == True,
+        ).first()
+        if reversed_move:
+            raise BusinessError(
+                code=ErrorCode.VALIDATION_ERROR,
+                data={"details": "该库存调整已冲红，不能审批"},
+            )
+
+        direction, amount = _adjustment_direction_amount(db, move)
+        approval = _post_approval_voucher(
+            db, cmd.account_id,
+            adj_id=cmd.adj_id, direction=direction, amount=amount,
+            disposition=cmd.disposition, approve_date=cmd.approve_date,
+            gain_account_code=cmd.gain_account_code,
+        )
+
+        log_op(db, cmd.account_id, "approve", "inventory_adjustment", cmd.adj_id,
+               f"库存调整审批: 商品#{cmd.product_id} adj_id={cmd.adj_id} "
+               f"{direction} {amount}（{cmd.disposition}）",
+               operator=cmd.operator)
+        db.flush()
+        return {
+            "message": "库存调整审批转销成功",
+            "product_id": cmd.product_id,
+            "adj_id": cmd.adj_id,
+            "move_id": approval.id,
+            "move_type": approval.move_type,
+            "direction": direction,
+            "amount": float(amount),
+        }
+
+
+# ═══════════════════════════════════════════════════════════
+# 6. ReverseInventoryAdjustment — 冲红库存盘点调整
 # ═══════════════════════════════════════════════════════════
 
 @dataclass
@@ -395,8 +608,10 @@ class ReverseInventoryAdjustmentHandler(CommandHandler):
             operator=cmd.operator, force=True,
         )
 
-        # 3. 冲红 1901/1405 凭证（source_model="inventory_adjustment", source_id=adj_id）
+        # 3. 若已审批，先冲红审批转销凭证，再冲红 1901/1405 过渡凭证
         from finance_integration import reverse_journal
+        approval_move = reverse_journal(
+            db, account_id, APPROVAL_SOURCE_MODEL, cmd.adj_id, force=True)
         move = reverse_journal(db, account_id, "inventory_adjustment", cmd.adj_id, force=True)
 
         log_op(db, account_id, "reverse", "inventory_adjustment", cmd.adj_id,
@@ -408,4 +623,5 @@ class ReverseInventoryAdjustmentHandler(CommandHandler):
             "product_id": cmd.product_id,
             "adj_id": cmd.adj_id,
             "journal_reversed": move is not None,
+            "approval_reversed": approval_move is not None,
         }

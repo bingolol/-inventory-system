@@ -46,6 +46,10 @@ class EntityType(str, Enum):
     TAX_SURCHARGE = "tax_surcharge"
     TAX_INCOME = "tax_income"
     TAX_INCOME_REVERSAL = "tax_income_reversal"
+    TAX_INCOME_PRIOR_YEAR = "tax_income_prior_year"
+    TAX_INCOME_PRIOR_YEAR_REVERSAL = "tax_income_prior_year_reversal"
+    TAX_INCOME_PRIOR_YEAR_CLOSE = "tax_income_prior_year_close"
+    TAX_INCOME_PRIOR_YEAR_CLOSE_REVERSAL = "tax_income_prior_year_close_reversal"
     VAT_TRANSFER_OUT = "vat_transfer_out"
     VAT_EXEMPTION = "vat_exemption"
     BANK_FEE_ENTRY = "bank_fee_entry"
@@ -54,6 +58,10 @@ class EntityType(str, Enum):
     YEAR_CLOSE = "year_close"
     REVERSAL = "reversal"
     INVENTORY_ADJUSTMENT = "inventory_adjustment"
+    INVENTORY_LOSS = "inventory_loss"
+    INVENTORY_GAIN = "inventory_gain"
+    INVENTORY_LOSS_APPROVED = "inventory_loss_approved"
+    INVENTORY_GAIN_APPROVED = "inventory_gain_approved"
 
 
 @dataclass
