@@ -93,6 +93,16 @@ SAMPLES: dict[str, tuple[list[tuple[str, str]], list[tuple[str, str]]]] = {
             ),
         ],
     ),
+    "G-10": (
+        [
+            ("backend/crud/demo.py", "def query(db, T):\n    return db.query(T).filter(T.parent_id == None).all()\n"),
+            ("backend/services/demo.py", "def check(value):\n    if value != None:\n        return value\n    return None\n"),
+        ],
+        [
+            ("backend/crud/demo.py", "def query(db, T):\n    return db.query(T).filter(T.parent_id.is_(None)).all()\n"),
+            ("backend/services/demo.py", "def check(value):\n    if value is not None:\n        return value\n    return None\n"),
+        ],
+    ),
     "G-11": (
         [
             ("backend/services/demo.py", "def load():\n    try:\n        return 1\n    except:\n        return None\n"),
@@ -132,6 +142,63 @@ SAMPLES: dict[str, tuple[list[tuple[str, str]], list[tuple[str, str]]]] = {
             ("backend/engine_ledger.py", "def post(entry):\n    print(entry)\n    return entry\n"),
         ],
         [("backend/routers/demo.py", "import logging\n\ndef handle():\n    logging.info('debug')\n    return {}\n")],
+    ),
+    "G-15": (
+        [
+            (
+                "backend/commands/demo.py",
+                "from datetime import datetime\n\ndef save(engine):\n    engine.inbound(move_date=datetime.now())\n",
+            ),
+            (
+                "backend/routers/demo.py",
+                "from datetime import date\n\ndef handle(ref_date):\n    effective_date = ref_date or date.today()\n    return effective_date\n",
+            ),
+            (
+                "backend/routers/demo.py",
+                "from datetime import date\n\ndef handle():\n    profile = EntityProfile(effective_date=date.today())\n    return profile\n",
+            ),
+            (
+                "backend/commands/demo.py",
+                "from datetime import datetime\n\ndef payload():\n    return {'date': datetime.now().isoformat()}\n",
+            ),
+        ],
+        [
+            (
+                "backend/commands/demo.py",
+                "from datetime import datetime\n\ndef save(engine, move_date):\n    engine.inbound(move_date=move_date)\n",
+            ),
+            (
+                "backend/routers/demo.py",
+                "def handle(ref_date):\n    effective_date = ref_date\n    return effective_date\n",
+            ),
+            # 审计时间不是业务日期，允许取当前时间。
+            (
+                "backend/commands/demo.py",
+                "from datetime import datetime\n\ndef touch(row):\n    row.updated_at = datetime.now()\n",
+            ),
+            (
+                "backend/commands/demo.py",
+                "def payload(business_date):\n    return {'date': business_date}\n",
+            ),
+        ],
+    ),
+    "G-16": (
+        [
+            ("backend/crud/finance/demo.py", "from decimal import Decimal\n\ndef amount(x):\n    return Decimal(float(x))\n"),
+            ("backend/crud/finance/demo.py", "from decimal import Decimal\n\ndef amount():\n    return Decimal(0.1)\n"),
+            ("backend/reports/demo.py", "def total(x):\n    return x * 0.13\n"),
+            ("backend/reports/demo.py", "def acc(total, x):\n    total += 0.01\n    return total\n"),
+        ],
+        [
+            ("backend/crud/finance/demo.py", "from decimal import Decimal\n\ndef amount(x):\n    return Decimal(str(x))\n"),
+            # JSON 输出层 float() 序列化允许。
+            ("backend/crud/finance/demo.py", "def to_json(x):\n    return float(x)\n"),
+            (
+                "backend/reports/demo.py",
+                "from decimal import Decimal, ROUND_HALF_UP\n\ndef total(x):\n"
+                "    return (x * Decimal('0.13')).quantize(Decimal('0.01'), rounding=ROUND_HALF_UP)\n",
+            ),
+        ],
     ),
     "G-18": (
         [
@@ -268,6 +335,53 @@ def test_scopes_skip_generated_and_ignored_directories(tmp_path):
     (tmp_path / "pkg/gen/gen.py").write_text("y = 2\n", encoding="utf-8")
     files = [rel for rel, _ in rules.iter_scope_files(tmp_path, scope)]
     assert files == ["pkg/real.py"]
+
+
+def test_backend_scopes_cover_production_and_fix_exclusions(tmp_path):
+    """G-10/15/16 必须覆盖生产目录；migrations/scripts/ARCHIVE/policy 的取舍显式固定。"""
+    produced = (
+        "backend/routers/demo.py",
+        "backend/commands/demo.py",
+        "backend/crud/finance/demo.py",
+        "backend/reports/demo.py",
+        "backend/engine_ledger.py",
+        "backend/accounting_engine.py",
+        "backend/cost_engine.py",
+        "backend/crud/reports.py",
+    )
+    skipped = (
+        "backend/migrations/m.py",
+        "backend/scripts/gen.py",
+        "backend/ARCHIVE/old.py",
+        "backend/policy/facts.py",
+    )
+    for rel in (*produced, *skipped):
+        path = tmp_path / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("x = 1\n", encoding="utf-8")
+
+    def scope_files(scope_name: str) -> set[str]:
+        return {rel for rel, _ in rules.iter_scope_files(tmp_path, rules.SCOPES[scope_name])}
+
+    backend = scope_files("python_backend")
+    assert set(produced[:5]) <= backend, "G-10/11/12/13 必须覆盖 routers/commands/crud/reports/engine"
+    assert not backend & set(skipped[:3]), "生产规则不得扫描 migrations/scripts/ARCHIVE"
+
+    # policy/ 只对 G-15 豁免：评估默认日不是业务记录日期。
+    business = scope_files("python_business_date")
+    assert "backend/routers/demo.py" in business
+    assert "backend/policy/facts.py" not in business
+    assert "backend/policy/facts.py" in backend
+
+    money = scope_files("python_money")
+    assert {
+        "backend/crud/finance/demo.py",
+        "backend/reports/demo.py",
+        "backend/crud/reports.py",
+        "backend/accounting_engine.py",
+        "backend/cost_engine.py",
+    } <= money
+    assert "backend/routers/demo.py" not in money, "G-16 只覆盖金额计算/报表模块"
 
 
 def test_rules_have_unique_ids_and_known_severities():
