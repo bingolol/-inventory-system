@@ -19,6 +19,7 @@ OFFICIAL_SOURCE_TYPES = ('law', 'regulation', 'official_guidance')
 VERIFICATION_STATUSES = ('verified', 'pending')
 GAP_STATUSES = ('pending', 'waived')
 TARGET_TYPES = ('report_line', 'account', 'tax_type', 'business_scene')
+LEARNING_CARD_FIELDS = ('definition', 'judge_points', 'common_errors', 'impact')
 OFFICIAL_HOSTS = (
     'chinatax.gov.cn', 'mof.gov.cn', 'npc.gov.cn', 'gov.cn',
 )
@@ -68,6 +69,7 @@ class RuleSpec:
     verification_note: str = ''
     examples: Sequence[str] = ()
     common_errors: Sequence[str] = ()
+    learning_card: Mapping[str, object] | None = None
 
     @property
     def key(self) -> tuple:
@@ -139,6 +141,29 @@ def _validate_source(source: SourceSpec, rule: RuleSpec) -> None:
                  f'{rule.rule_id}: 来源链接必须是 http(s)')
 
 
+def _validate_learning_card(card, rule: RuleSpec) -> None:
+    """学习卡只放结构化摘要；字段可缺省，但不接受空文本或未知字段。"""
+    if card is None:
+        return
+    _require(isinstance(card, Mapping),
+             f'{rule.rule_id}: learning_card 必须是对象')
+    _require(bool(card), f'{rule.rule_id}: learning_card 不能为空对象，没有内容时留空')
+    unknown = set(card) - set(LEARNING_CARD_FIELDS)
+    _require(not unknown, f'{rule.rule_id}: learning_card 包含未知字段 {unknown}')
+    for key, value in card.items():
+        if key == 'common_errors':
+            if isinstance(value, str):
+                _require(bool(value.strip()),
+                         f'{rule.rule_id}: learning_card.common_errors 不能为空文本')
+                continue
+            _require(isinstance(value, (list, tuple)) and bool(value)
+                     and all(isinstance(item, str) and item.strip() for item in value),
+                     f'{rule.rule_id}: learning_card.common_errors 必须是文本或文本列表')
+            continue
+        _require(isinstance(value, str) and bool(value.strip()),
+                 f'{rule.rule_id}: learning_card.{key} 必须是非空文本')
+
+
 def validate_rule(rule: RuleSpec) -> None:
     """校验单条规则版本及其来源/关联。"""
     _require(bool(RULE_ID_PATTERN.match(rule.rule_id)),
@@ -170,6 +195,7 @@ def validate_rule(rule: RuleSpec) -> None:
     if rule.supersedes_version is not None:
         _require(0 < rule.supersedes_version < rule.version,
                  f'{rule.rule_id}: supersedes_version 必须小于当前版本')
+    _validate_learning_card(rule.learning_card, rule)
 
     fact_keys = rule.conditions.get('policy_fact_keys') or []
     if rule.domain == 'tax' and rule.status == 'active':
@@ -281,11 +307,13 @@ def _rule_from_dict(data: Mapping) -> RuleSpec:
         'rule_id', 'version', 'domain', 'scope', 'account_id', 'title', 'body',
         'conditions', 'effective_from', 'effective_to', 'supersedes_version',
         'status', 'verification_status', 'verification_note', 'examples',
-        'common_errors', 'sources', 'links',
+        'common_errors', 'learning_card', 'sources', 'links',
     }
     unknown = set(data) - allowed
     _require(not unknown, f'规则包含未知字段: {unknown}')
     payload = dict(data)
+    if payload.get('learning_card') is not None:
+        payload['learning_card'] = dict(payload['learning_card'])
     payload['sources'] = [_source_from_dict(item) for item in payload.get('sources', [])]
     payload['links'] = [_link_from_dict(item) for item in payload.get('links', [])]
     return RuleSpec(**payload)

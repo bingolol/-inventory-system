@@ -25,6 +25,7 @@ def _rule_content(spec: RuleSpec) -> dict:
         'verification_note': spec.verification_note,
         'examples': list(spec.examples),
         'common_errors': list(spec.common_errors),
+        'learning_card': dict(spec.learning_card) if spec.learning_card else None,
     }
 
 
@@ -271,6 +272,14 @@ def apply_catalog(db, catalog: Catalog) -> dict:
                     and set(problems) == {'来源不一致'}
                     and _only_url_source_change(existing_sources, spec.sources)):
                 _replace_sources_links(db, row, spec)
+                row.updated_at = datetime.now()
+                counts['updated'] += 1
+                continue
+            # 学习卡是后加的展示字段：只允许从空值补写一次，不改规则正文/来源；
+            # 已有学习卡视为版本内容，继续受历史不可覆盖保护。
+            if (set(problems) == {'learning_card 不一致'}
+                    and not row.learning_card and spec.learning_card):
+                row.learning_card = dict(spec.learning_card)
                 row.updated_at = datetime.now()
                 counts['updated'] += 1
                 continue

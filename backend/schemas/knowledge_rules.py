@@ -46,6 +46,7 @@ class RuleOut(BaseModel):
     verification_note: str = ''
     examples: list
     common_errors: list
+    learning_card: dict | None = None
     sources: list[SourceOut]
     links: list[LinkOut]
 

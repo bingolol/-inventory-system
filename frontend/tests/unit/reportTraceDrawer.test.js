@@ -127,6 +127,12 @@ beforeEach(() => {
     verification_status: 'verified', status: 'active',
     sources: [{ title: '小企业会计准则', document_no: '§48', url: '', excerpt: '' }],
     links: [{ target_type: 'account', target_key: '2241' }],
+    learning_card: {
+      definition: '其他应付款取 2241 贷方余额。',
+      judge_points: '员工垫付等非经营性款项才放这里。',
+      common_errors: ['把收入挂其他应付款。'],
+      impact: '影响资产负债表第39行和流动负债合计。',
+    },
   })
 })
 
@@ -214,6 +220,8 @@ describe('数字下钻抽屉：摘要、展开与说明草稿', () => {
     const detail = wrapper.findComponent(ReportRuleDetail)
     expect(detail.exists()).toBe(true)
     expect(wrapper.text()).toContain('其他应付款列示个人垫付形成的负债')
+    expect(wrapper.text()).toContain('员工垫付等非经营性款项才放这里')
+    expect(wrapper.text()).toContain('影响资产负债表第39行和流动负债合计')
     wrapper.unmount()
   })
 })
