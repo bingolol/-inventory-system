@@ -51,8 +51,9 @@ class TestEnforceRules函数:
         db.add(inv)
         db.commit()
 
-        # 不应抛异常
-        enforce_rules(db, ["AS-02"], {"invoice_id": inv.id})
+        # 不抛异常，且违规数据已持久化
+        assert enforce_rules(db, ["AS-02"], {"invoice_id": inv.id}) is None
+        assert db.query(Invoice).filter(Invoice.invoice_no == "ENFORCE-OK").count() == 1
 
     def test_违规数据抛BusinessError(self, db):
         from rules import enforce_rules
@@ -110,7 +111,7 @@ class TestEnforceRules函数:
 
     def test_空规则列表不抛异常(self, db):
         from rules import enforce_rules
-        enforce_rules(db, [], {"invoice_id": 1})  # 不应抛异常
+        assert enforce_rules(db, [], {"invoice_id": 1}) is None  # 空规则列表直接通过
 
     def test_校验异常被捕获转为违规(self, db):
         """校验函数内部异常应被捕获,转为 RuleViolation 而非向上抛

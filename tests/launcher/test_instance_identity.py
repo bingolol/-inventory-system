@@ -33,7 +33,7 @@ class InstanceIdentityTests(unittest.TestCase):
             environment = {**os.environ, "INVENTORY_WORKSPACE": str(workspace),
                            "INVENTORY_TEST_MODE": "0", "INVENTORY_TEST_RUN_ID": ""}
             result = subprocess.run(
-                [sys.executable, "-c", "import json; from backend.instance_identity import get_runtime_identity; print(json.dumps(get_runtime_identity()))"],
+                [sys.executable, "-c", "import json, sys; from backend.instance_identity import get_runtime_identity; sys.stdout.write(json.dumps(get_runtime_identity()))"],
                 cwd=Path(__file__).resolve().parents[2], env=environment,
                 capture_output=True, text=True, check=True,
             )

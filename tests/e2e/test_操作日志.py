@@ -496,11 +496,8 @@ class TestE2EAISaleLifecycle:
         # 5. 验证：Emit-as-Log 单一写入点，恰好 1 条日志
         assert len(logs) == 1, f"预期恰好 1 条日志（Emit-as-Log 单写），实际 {len(logs)}"
 
-        print(f"\nAI 创建销售单 #{sale_id} 产生 {len(logs)} 条日志:")
         for log in logs:
             diff = (log.created_at - request_time).total_seconds()
-            print(f"  id={log.id}  op={log.operation:8s}  operator={log.operator:5s}  "
-                  f"created_at={log.created_at!s:30s}  偏差={diff:+.1f}s  detail={log.detail[:40]!r}")
 
         # 6. 验证 operator 全部是 ai
         for log in logs:
@@ -523,9 +520,6 @@ class TestE2EAISaleLifecycle:
             assert 0 <= seconds_ago < 60, \
                 f"id={log.id} 时间偏差 {seconds_ago:.1f}s 异常（应 < 60s = 1 分钟内）"
 
-        print(f"\n[OK] AI 创建销售单 #{sale_id}：")
-        print(f"  - operator 全部为 ai [PASS]")
-        print(f"  - created_at 全部为本地时间（与 datetime.now() 偏差 < 60s）[PASS]")
 
     def test_ai_cancel_sale_order(self, client):
         """AI 取消销售单 → 触发 cancel 流程（替代已拦截的 DELETE）"""
@@ -569,8 +563,6 @@ class TestE2EAISaleLifecycle:
         r = client.post(f"/api/confirm/{token}", headers=HEADERS_BASE)
         assert r.status_code == 200, f"确认 AI 取消销售单失败: {r.text}"
 
-        print(f"\n[OK] AI POST /api/sales/{sale_id}/cancel → confirm/{token}：")
-        print(f"  - 先返回 202 待确认，确认后返回 200")
 
     def test_user_cancel_sale_order_local_time(self, client):
         """User 取消销售单 → 验证 operator=user + created_at 是本地时间"""
@@ -631,11 +623,8 @@ class TestE2EAISaleLifecycle:
         # 验证：Emit-as-Log 单一写入点，恰好 1 条日志
         assert len(cancel_logs) >= 1, f"预期至少 1 条日志，实际 {len(cancel_logs)}"
 
-        print(f"\nUser 取消销售单 #{sale_id} 产生 {len(cancel_logs)} 条日志:")
         for log in cancel_logs:
             diff = (log.created_at - request_time).total_seconds()
-            print(f"  id={log.id}  op={log.operation:8s}  operator={log.operator:5s}  "
-                  f"created_at={log.created_at!s:30s}  偏差={diff:+.1f}s  detail={log.detail[:40]!r}")
 
         # 验证 operator 全部是 user
         for log in cancel_logs:
@@ -648,7 +637,3 @@ class TestE2EAISaleLifecycle:
             seconds_ago = (now_local - log.created_at).total_seconds()
             assert 0 <= seconds_ago < 60, \
                 f"id={log.id} 时间偏差 {seconds_ago:.1f}s 异常（应 < 60s）"
-
-        print(f"\n[OK] User 取消销售单 #{sale_id}：")
-        print(f"  - operator 全部为 user [PASS]")
-        print(f"  - created_at 全部为本地时间（偏差 < 60s）[PASS]")

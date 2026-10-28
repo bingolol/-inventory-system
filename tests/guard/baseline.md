@@ -7,10 +7,12 @@
 
 | 规则 | 内容 | 范围 | 落地时违规数 |
 |------|------|------|--------------|
+| G-01 | 测试内 `print` | tests/**/*.py（排除 tests/fixtures 生成脚本），含 e2e | 0（#49 清理 integration 74、invariants 15、e2e 12、launcher 2、golden 1） |
 | G-02 | `time.sleep` | tests/**/*.py | 0 |
 | G-03 | `assert True` / 空测试 | tests/**/*.py | 0 |
 | G-04 | `try/except: pass` / `suppress(Exception|BaseException)` | tests/**/*.py | 0（落地过程发现 6 处，当场改为窄化 `contextlib.suppress`：integration/conftest.py、integration/test_bank_reconcile.py、invariants/conftest.py、transaction/conftest.py、transaction/test_salary_iit_withholding.py、transaction/test_security_middleware.py；2026-10-28 起检测器同时拦截 `suppress(Exception|BaseException)`） |
 | G-05 | skip 无 reason / xfail（pytest + e2e `test.skip()` 无参） | tests/**/*.py、frontend/tests/e2e/*.spec.js | 0（#48 已补 reason；allowlist 条目已删除） |
+| G-06 | 非单元测试无显式断言（`assert`、`pytest.raises/warns/fail`、`self.assert*`） | tests/**（排除 tests/unit） | 0（#50 补齐 launcher 12、invariants 3、transaction 4、integration 1；单元测试由 test_test_spec_guard.py 负责） |
 | G-09 | 前端测试 `console.log`/`debugger`（console 捕获器白名单） | frontend/tests/**/*.js（排除 qiaoyou-*） | 0（#48 落地 error） |
 | G-11 | 裸 `except:` | backend/**（排除 migrations/scripts/ARCHIVE） | 0 |
 | G-12 | `eval`/`exec`/`os.system`/`shell=True` | backend/**（排除 migrations/scripts/ARCHIVE） | 0 |
@@ -25,8 +27,6 @@
 
 | 规则 | 内容 | 落地票 |
 |------|------|--------|
-| G-01 | 非 e2e 测试 print（integration 74、invariants 15、tests/e2e 12、launcher 2） | #49 |
-| G-06 | 非单元测试无断言（launcher 26、invariants 4、transaction 4、integration 1） | #50 |
 | G-08 | e2e `waitForTimeout`（197）+ 裸 `setTimeout`（3，qiaoyou 3 处 `test.setTimeout` 走豁免） | #52–#57 |
 | G-10 | `== None` / `!= None`（backend 2 处） | 0（#48 已改为 `.is_(None)`；护栏落地见 #51） |
 | G-15 | 业务日期取当前时间（3 处） | #51 |

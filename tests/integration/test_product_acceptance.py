@@ -301,4 +301,3 @@ def test_full_fictional_invoice_to_report_and_external_results(client, tmp_path)
         failure_evidence_id=receipt['id'], retry_evidence_id=retry_receipt['id'], confirmed_payment='30.00', proof_changed_books=False)
     (output / 'acceptance-A01-A14.json').write_text(json.dumps(evidence, ensure_ascii=False, indent=2), encoding='utf-8')
     assert {item['case'] for item in evidence} == {f'A{index:02}' for index in range(1, 15)}
-    print('完整案例证据：' + str(output))

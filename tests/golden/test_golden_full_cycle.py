@@ -337,5 +337,3 @@ class TestFullCycle:
             f"§7.1净利润: 实际{pl['net_profit']} != 期望{expected.income_statement.net_profit}"
         assert abs(Decimal(str(pl["income_tax_expense"])) - expected.income_statement.income_tax) <= tol, \
             f"§7.1所得税费用: 实际{pl['income_tax_expense']} != 期望{expected.income_statement.income_tax}"
-
-        print("\nALL GOLDEN ASSERTIONS PASSED")

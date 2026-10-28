@@ -302,7 +302,6 @@ class TestGeneralTaxpayerFullCycle:
         finally:
             db.close()
 
-        print(f"✅ 第二幕完成：5次采购入库，共 {total_qty} 件，总成本 {total_cost}")
 
         # ═══════════════════════════════════════════
         # 第三幕：5次采购付款
@@ -338,7 +337,6 @@ class TestGeneralTaxpayerFullCycle:
         finally:
             db.close()
 
-        print("✅ 第三幕完成：5次采购付款")
 
         # ═══════════════════════════════════════════
         # 第四幕：3次销售出库
@@ -420,7 +418,6 @@ class TestGeneralTaxpayerFullCycle:
         finally:
             db.close()
 
-        print(f"✅ 第四幕完成：3次销售出库，共 {total_sold} 件，收入 {total_revenue_l1}，COGS {total_cogs}")
 
         # ═══════════════════════════════════════════
         # 第五幕：3次销售收款
@@ -454,7 +451,6 @@ class TestGeneralTaxpayerFullCycle:
         finally:
             db.close()
 
-        print("✅ 第五幕完成：3次销售收款")
 
         # ═══════════════════════════════════════════
         # 第六幕：费用报销
@@ -505,7 +501,6 @@ class TestGeneralTaxpayerFullCycle:
         finally:
             db.close()
 
-        print("✅ 第六幕完成：费用报销")
 
         # ═══════════════════════════════════════════
         # 第七幕：增值税验证
@@ -522,7 +517,6 @@ class TestGeneralTaxpayerFullCycle:
         expected_tax_payable = total_output_tax - total_input_tax
         assert Decimal(str(tax["tax_payable"])) == expected_tax_payable, f"应纳增值税={tax['tax_payable']}"
 
-        print(f"✅ 第七幕完成：销项税 {total_output_tax}，进项税 {total_input_tax}，应纳 {expected_tax_payable}")
 
         # ═══════════════════════════════════════════
         # 第八幕：财务报表验证
@@ -574,12 +568,3 @@ class TestGeneralTaxpayerFullCycle:
                 - Decimal(str(bs["total_liabilities_and_equity"])))
         assert diff == Decimal("0"), \
             f"资产负债表不平衡，实际缺口={diff}"
-
-        print("✅ 第八幕：财务报表验证完成")
-        print(f"\n{'='*60}")
-        print(f"🏁 全场景测试完成")
-        print(f"期末现金：{expected_cash} | 库存：{ending_inventory_qty}件 | 存货价值：{ending_inventory_value}")
-        print(f"营业收入：{total_revenue_l1} | 营业成本：{total_cogs} | 管理费用：2000")
-        print(f"净利润：{expected_net_profit}")
-        print(f"销项税：{total_output_tax} | 进项税：{total_input_tax} | 应纳增值税：{expected_tax_payable}")
-        print(f"{'='*60}")

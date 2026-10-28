@@ -100,11 +100,6 @@ class TestHardcodedChain:
         actual_total_with_tax = Decimal(str(data.get("amount_with_tax", 0)))
 
         # 验证
-        print(f"\n=== 采购验证 ===")
-        print(f"数量: {QTY}, 单价: {PRICE}, 税率: {TAX_RATE}")
-        print(f"预期金额: {AMOUNT}, 实际: {actual_amount}, 差异: {abs(AMOUNT - actual_amount)}")
-        print(f"预期税额: {TAX}, 实际: {actual_tax}, 差异: {abs(TAX - actual_tax)}")
-        print(f"预期价税合计: {TOTAL_WITH_TAX}, 实际: {actual_total_with_tax}, 差异: {abs(TOTAL_WITH_TAX - actual_total_with_tax)}")
 
         assert actual_amount == AMOUNT, f"金额错误: {AMOUNT} != {actual_amount}"
         assert actual_tax == TAX, f"税额错误: {TAX} != {actual_tax}"
@@ -151,11 +146,6 @@ class TestHardcodedChain:
         actual_total_with_tax = Decimal(str(data.get("amount_with_tax", 0)))
 
         # 验证
-        print(f"\n=== 销售验证 ===")
-        print(f"数量: {QTY}, 单价: {PRICE}, 税率: {TAX_RATE}")
-        print(f"预期金额: {AMOUNT}, 实际: {actual_amount}, 差异: {abs(AMOUNT - actual_amount)}")
-        print(f"预期税额: {TAX}, 实际: {actual_tax}, 差异: {abs(TAX - actual_tax)}")
-        print(f"预期价税合计: {TOTAL_WITH_TAX}, 实际: {actual_total_with_tax}, 差异: {abs(TOTAL_WITH_TAX - actual_total_with_tax)}")
 
         assert actual_amount == AMOUNT, f"金额错误: {AMOUNT} != {actual_amount}"
         assert actual_tax == TAX, f"税额错误: {TAX} != {actual_tax}"
@@ -176,9 +166,6 @@ class TestHardcodedChain:
         actual_stock = get_stock(client, ids["pid"])
     
         # 验证
-        print(f"\n=== 库存验证 ===")
-        print(f"采购: {PURCHASE_QTY}, 销售: {SALE_QTY}")
-        print(f"预期库存: {EXPECTED_STOCK}, 实际: {actual_stock}, 差异: {abs(EXPECTED_STOCK - actual_stock)}")
     
         assert actual_stock == EXPECTED_STOCK, f"库存错误: {EXPECTED_STOCK} != {actual_stock}"
 
@@ -231,11 +218,6 @@ class TestHardcodedChain:
         expected_after_return = stock_after_sale + RETURN_QTY
 
         # 验证
-        print(f"\n=== 退货验证 ===")
-        print(f"退货数量: {RETURN_QTY}")
-        print(f"退货前: {stock_before}")
-        print(f"预期销售后: {expected_after_sale}, 实际: {stock_after_sale}, 差异: {abs(expected_after_sale - stock_after_sale)}")
-        print(f"预期退货后: {expected_after_return}, 实际: {stock_after_return}, 差异: {abs(expected_after_return - stock_after_return)}")
 
         assert stock_after_sale == expected_after_sale, f"销售后库存错误: {expected_after_sale} != {stock_after_sale}"
         assert stock_after_return == expected_after_return, f"退货后库存错误: {expected_after_return} != {stock_after_return}"
@@ -264,11 +246,6 @@ class TestHardcodedChain:
         expected_tax = round2(expected_profit * tax_rate)
 
         # 验证
-        print(f"\n=== 所得税验证 ===")
-        print(f"收入: {revenue}, 成本: {cost}, 费用: {expenses}")
-        print(f"预期利润: {expected_profit}, 实际: {profit}, 差异: {abs(expected_profit - profit)}")
-        print(f"税率: {tax_rate}")
-        print(f"预期税额: {expected_tax}, 实际: {tax_amount}, 差异: {abs(expected_tax - tax_amount)}")
 
         assert profit == expected_profit, f"利润错误: {expected_profit} != {profit}"
         # 小微企业可能享受所得税优惠，税额 ≤ 全额计税结果且 > 0 即可
@@ -295,9 +272,6 @@ class TestHardcodedChain:
         actual_stock = get_stock(client, ids["pid"])
     
         # 验证
-        print(f"\n=== 最终库存验证 ===")
-        print(f"采购: {PURCHASE_QTY}, 销售: {SALE_QTY}")
-        print(f"预期库存: {expected_stock}, 实际: {actual_stock}, 差异: {abs(expected_stock - actual_stock)}")
     
         assert actual_stock == expected_stock, f"最终库存错误: {expected_stock} != {actual_stock}"
 # ═══════════════════════════════════════════════════════════════
@@ -343,11 +317,6 @@ def test_invoice(client):
     actual_balance = actual_without_tax + actual_tax
     
     # 验证
-    print(f"\n=== 发票验证 ===")
-    print(f"含税金额: {AMOUNT_WITH_TAX}, 税率: {TAX_RATE}")
-    print(f"预期不含税: {WITHOUT_TAX}, 实际: {actual_without_tax}, 差异: {abs(WITHOUT_TAX - actual_without_tax)}")
-    print(f"预期税额: {TAX}, 实际: {actual_tax}, 差异: {abs(TAX - actual_tax)}")
-    print(f"平衡验证: {actual_without_tax} + {actual_tax} = {actual_balance}")
     
     assert actual_without_tax == WITHOUT_TAX, f"不含税错误: {WITHOUT_TAX} != {actual_without_tax}"
     assert actual_tax == TAX, f"税额错误: {TAX} != {actual_tax}"
@@ -377,8 +346,6 @@ def test_expense(client):
     actual_amount = Decimal(str(data.get("amount", 0)))
     
     # 验证
-    print(f"\n=== 费用验证 ===")
-    print(f"预期金额: {AMOUNT}, 实际: {actual_amount}, 差异: {abs(Decimal(str(AMOUNT)) - actual_amount)}")
     
     assert actual_amount == Decimal(str(AMOUNT)), f"费用错误: {AMOUNT} != {actual_amount}"
 
@@ -396,10 +363,6 @@ def test_vat(client):
     input_tax_l1 = round2(Decimal(str(data.get("input_tax_l1", 0))))
     tax_payable = round2(Decimal(str(data.get("tax_payable", 0))))
 
-    print(f"\n=== 增值税验证 ===")
-    print(f"销项税额: {output_tax_l1}")
-    print(f"进项税额: {input_tax_l1}")
-    print(f"应纳税: {tax_payable}")
 
     assert "output_tax_l1" in data
     assert "input_tax_l1" in data
@@ -426,9 +389,6 @@ def test_balance_sheet(client):
         diff = abs(assets - total_l_e)
 
         # 验证
-        print(f"\n=== 资产负债表验证 ===")
-        print(f"资产: {assets}, 负债: {liabilities}, 权益: {equity}, 负债+权益: {total_l_e}")
-        print(f"不平衡缺口: {diff}")
 
         # 至少验证关键字段存在且非负
         assert "total_assets" in data
@@ -460,10 +420,6 @@ def test_income_statement(client):
         expected_net_profit = round2(expected_gross_profit - expenses)
 
         # 验证
-        print(f"\n=== 利润表验证 ===")
-        print(f"收入: {revenue}, 成本: {cost}, 费用: {expenses}")
-        print(f"预期毛利: {expected_gross_profit}, 实际毛利: {gross_profit}, 差异: {abs(expected_gross_profit - gross_profit)}")
-        print(f"预期净利润: {expected_net_profit}, 实际净利润: {net_profit}, 差异: {abs(expected_net_profit - net_profit)}")
 
         assert gross_profit == expected_gross_profit, f"毛利错误: {expected_gross_profit} != {gross_profit}"
         assert net_profit == expected_net_profit, f"净利润错误: {expected_net_profit} != {net_profit}"
@@ -475,11 +431,8 @@ def test_income_statement(client):
 def test_income_tax_report(client):
     """验证所得税报表（税务口径：发票说话）"""
     resp = client.get("/api/income-tax-report", params={"year": 2026, "quarter": 1}, headers=HEADERS)
-
-    if resp.status_code == 200:
-        tax_revenue = round2(Decimal(str(resp.json().get("total_revenue_l1", 0))))
-
-        print(f"\n=== 所得税报表验证 ===")
-        print(f"税务口径收入: {tax_revenue}")
-
-
+    assert resp.status_code == 200, resp.text
+    data = resp.json()
+    assert "total_revenue_l1" in data
+    tax_revenue = round2(Decimal(str(data.get("total_revenue_l1", 0))))
+    assert tax_revenue >= Decimal("0"), f"税务口径收入不应为负: {tax_revenue}"

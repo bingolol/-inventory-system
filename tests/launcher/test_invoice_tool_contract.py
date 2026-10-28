@@ -1,5 +1,6 @@
 """验证助手发票工具使用真实票面数据，不再生成模拟票号。"""
 
+import json
 import subprocess
 import sys
 import unittest
@@ -9,6 +10,7 @@ from test_support.runtime import OwnedTestWorkspace
 
 
 SETUP = """
+import json, sys
 from fastapi.testclient import TestClient
 from main import app
 import database
@@ -68,10 +70,14 @@ class InvoiceToolContractTests(unittest.TestCase):
                 capture_output=True, text=True, encoding="utf-8",
             )
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            marker = "RESULT:"
+            payloads = [line[len(marker):] for line in result.stdout.splitlines() if line.startswith(marker)]
+            self.assertEqual(len(payloads), 1, result.stdout + result.stderr)
+            return json.loads(payloads[0])
 
     def test_missing_invoice_number_is_rejected(self):
         """助手必须传入真实票号，不能由系统生成"""
-        self.run_scenario("""
+        result = self.run_scenario("""
 args = {
     'customer_name': '客户甲', 'sale_date': '2026-09-30', 'issue_date': '2026-10-08',
     'amount_with_tax': '1010.00', 'tax_amount': '10.00',
@@ -82,13 +88,17 @@ try:
 except Exception as error:
     assert error.data['field'] == 'invoice_no'
     assert error.action_data['fields'] == ['invoice_no']
+    payload = {'field': error.data['field'], 'action_fields': error.action_data['fields']}
 else:
     raise AssertionError('缺少真实票号仍被接受')
+sys.stdout.write('RESULT:' + json.dumps(payload, ensure_ascii=False) + '\\n')
 """)
+        self.assertEqual(result["field"], "invoice_no")
+        self.assertEqual(result["action_fields"], ["invoice_no"])
 
     def test_face_values_and_business_date_are_preserved(self):
         """票号、开票日期、税额保持票面值；业务日期不作为开票日期"""
-        self.run_scenario("""
+        result = self.run_scenario("""
 result = tools.create_sale_order_with_invoice({
     'customer_name': '客户甲', 'sale_date': '2026-09-30', 'issue_date': '2026-10-08',
     'invoice_no': 'REAL-0001', 'invoice_type': 'ordinary',
@@ -111,12 +121,25 @@ assert intake is not None and intake.status == 'posted'
 order = db.query(models.SaleOrder).filter(models.SaleOrder.id == invoice.related_order_id).first()
 assert order is not None
 assert order.sale_date_l1.strftime('%Y-%m-%d') == '2026-09-30', order.sale_date_l1
+payload = {
+    'issue_date': invoice.issue_date_l1.strftime('%Y-%m-%d'),
+    'tax_amount': str(invoice.tax_amount_l1),
+    'amount_without_tax': str(invoice.amount_without_tax_l1),
+    'intake_status': intake.status,
+    'sale_date': order.sale_date_l1.strftime('%Y-%m-%d'),
+}
 db.close()
+sys.stdout.write('RESULT:' + json.dumps(payload, ensure_ascii=False) + '\\n')
 """)
+        self.assertEqual(result["issue_date"], "2026-10-08")
+        self.assertEqual(result["tax_amount"], "10.00")
+        self.assertEqual(result["amount_without_tax"], "1000.00")
+        self.assertEqual(result["intake_status"], "posted")
+        self.assertEqual(result["sale_date"], "2026-09-30")
 
     def test_same_real_invoice_number_is_not_posted_twice(self):
         """同一真实票号重复提交只关联已有业务"""
-        self.run_scenario("""
+        result = self.run_scenario("""
 args = {
     'customer_name': '客户甲', 'sale_date': '2026-09-30', 'issue_date': '2026-10-08',
     'invoice_no': 'REAL-0002', 'invoice_type': 'ordinary',
@@ -130,13 +153,21 @@ assert second['invoice_id'] == first['invoice_id']
 
 import models, database
 db = database.SessionLocal()
-assert db.query(models.Invoice).filter(models.Invoice.invoice_no == 'REAL-0002').count() == 1
+payload = {
+    'already_posted': second['already_posted'],
+    'same_invoice': second['invoice_id'] == first['invoice_id'],
+    'invoice_count': db.query(models.Invoice).filter(models.Invoice.invoice_no == 'REAL-0002').count(),
+}
 db.close()
+sys.stdout.write('RESULT:' + json.dumps(payload, ensure_ascii=False) + '\\n')
 """)
+        self.assertTrue(result["already_posted"])
+        self.assertTrue(result["same_invoice"])
+        self.assertEqual(result["invoice_count"], 1)
 
     def test_mixed_tax_rates_keep_face_tax_amount(self):
         """混合税率按行保留，整张税额使用票面输入"""
-        self.run_scenario("""
+        result = self.run_scenario("""
 result = tools.create_sale_order_with_invoice({
     'customer_name': '客户甲', 'sale_date': '2026-09-30', 'issue_date': '2026-10-09',
     'invoice_no': 'REAL-0003', 'invoice_type': 'special',
@@ -155,12 +186,16 @@ assert str(invoice.tax_amount_l1) == '70.00'
 # 税率列精度为三位小数（支持 1.5% 征收率），读回可能带尾零，按数值而非字符串比较
 rates = sorted(item.tax_rate_l1 for item in invoice.items)
 assert [str(rate.normalize()) for rate in rates] == ['0.01', '0.13'], rates
+payload = {'tax_amount': str(invoice.tax_amount_l1), 'rates': [str(rate.normalize()) for rate in rates]}
 db.close()
+sys.stdout.write('RESULT:' + json.dumps(payload, ensure_ascii=False) + '\\n')
 """)
+        self.assertEqual(result["tax_amount"], "70.00")
+        self.assertEqual(result["rates"], ["0.01", "0.13"])
 
     def test_item_total_must_match_face_amount(self):
         """明细不含税合计与票面不一致时拒绝，避免静默改数"""
-        self.run_scenario("""
+        result = self.run_scenario("""
 try:
     tools.create_sale_order_with_invoice({
         'customer_name': '客户甲', 'sale_date': '2026-09-30', 'issue_date': '2026-10-08',
@@ -170,13 +205,16 @@ try:
     })
 except Exception as error:
     assert '不一致' in str(error), str(error)
+    payload = {'message': str(error)}
 else:
     raise AssertionError('明细与票面不一致仍被接受')
+sys.stdout.write('RESULT:' + json.dumps(payload, ensure_ascii=False) + '\\n')
 """)
+        self.assertIn("不一致", result["message"])
 
     def test_dry_run_does_not_write(self):
         """dry_run 只预演，不产生发票或收件"""
-        self.run_scenario("""
+        result = self.run_scenario("""
 result = tools.create_sale_order_with_invoice({
     'customer_name': '客户甲', 'sale_date': '2026-09-30', 'issue_date': '2026-10-08',
     'invoice_no': 'REAL-0005', 'invoice_type': 'ordinary',
@@ -188,14 +226,21 @@ assert result.get('dry_run') is True, result
 
 import models, database
 db = database.SessionLocal()
-assert db.query(models.Invoice).filter(models.Invoice.invoice_no == 'REAL-0005').count() == 0
-assert db.query(models.InvoiceIntake).filter(models.InvoiceIntake.invoice_no == 'REAL-0005').count() == 0
+payload = {
+    'dry_run': result.get('dry_run'),
+    'invoice_count': db.query(models.Invoice).filter(models.Invoice.invoice_no == 'REAL-0005').count(),
+    'intake_count': db.query(models.InvoiceIntake).filter(models.InvoiceIntake.invoice_no == 'REAL-0005').count(),
+}
 db.close()
+sys.stdout.write('RESULT:' + json.dumps(payload, ensure_ascii=False) + '\\n')
 """)
+        self.assertTrue(result["dry_run"])
+        self.assertEqual(result["invoice_count"], 0)
+        self.assertEqual(result["intake_count"], 0)
 
     def test_purchase_tool_preserves_business_and_issue_dates(self):
         """采购工具同样保留真实票面与独立业务日期"""
-        self.run_scenario("""
+        result = self.run_scenario("""
 result = tools.create_purchase_order_with_invoice({
     'supplier_name': '供应商甲', 'purchase_date': '2026-09-29', 'issue_date': '2026-10-07',
     'invoice_no': 'REAL-IN-0001', 'invoice_type': 'ordinary',
@@ -212,8 +257,15 @@ invoice = db.query(models.Invoice).filter(models.Invoice.invoice_no == 'REAL-IN-
 assert invoice.issue_date_l1.strftime('%Y-%m-%d') == '2026-10-07'
 order = db.query(models.PurchaseOrder).filter(models.PurchaseOrder.id == invoice.related_order_id).first()
 assert order.purchase_date_l1.strftime('%Y-%m-%d') == '2026-09-29', order.purchase_date_l1
+payload = {
+    'issue_date': invoice.issue_date_l1.strftime('%Y-%m-%d'),
+    'purchase_date': order.purchase_date_l1.strftime('%Y-%m-%d'),
+}
 db.close()
+sys.stdout.write('RESULT:' + json.dumps(payload, ensure_ascii=False) + '\\n')
 """)
+        self.assertEqual(result["issue_date"], "2026-10-07")
+        self.assertEqual(result["purchase_date"], "2026-09-29")
 
 
 if __name__ == "__main__":

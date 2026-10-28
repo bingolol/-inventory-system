@@ -127,8 +127,8 @@ class TestCheckAS22StaticScan:
     def test_扫描函数不抛异常(self):
         """函数应能正常执行,不抛 NameError/AttributeError 等"""
         from rules.validator import _check_as22_unsupported_boundary
-        # 不抛异常即通过
-        _check_as22_unsupported_boundary()
+        result = _check_as22_unsupported_boundary()
+        assert isinstance(result, list)
 
 
 # ═══════════════════════════════════════════════════════════════

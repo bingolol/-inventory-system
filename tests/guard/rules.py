@@ -1,11 +1,13 @@
 """元测试护栏规则定义与扫描器（#47）。
 
 规则来源：#46 元测试围栏深化方案「规则目录」（G-01～G-25）。
-本票只落地 error 级且当前可清零的规则：
+已落地 error 级规则：
+    G-01 测试内 print          （tests，含 e2e；#49）
     G-02 time.sleep            （tests）
     G-03 assert True / 空测试  （tests）
     G-04 try/except: pass / suppress(Exception|BaseException)（tests）
     G-05 skip 无 reason / xfail（tests Python 部分 + e2e JS 部分）
+    G-06 非单元测试无显式断言  （tests，排除 tests/unit；#50）
     G-09 console.log/debugger  （frontend/tests，console 捕获器白名单）
     G-21 console.*             （frontend/tests，console 捕获器白名单）
     G-11 裸 except:            （backend 生产，排除 migrations/scripts）
@@ -68,6 +70,12 @@ def _marker_has_reason(chain: str, dec: ast.AST) -> bool:
 # ---------- Python 检测器（签名：rel_path, tree -> Iterable[Violation]） ----------
 
 
+def _detect_g01(rel: str, tree: ast.Module):
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "print":
+            yield Violation("G-01", rel, node.lineno, "测试内禁止 print，改用断言/日志/capsys 捕获")
+
+
 def _detect_g02(rel: str, tree: ast.Module):
     imported_sleep = set()
     for node in ast.walk(tree):
@@ -85,6 +93,8 @@ def _detect_g03(rel: str, tree: ast.Module):
         if isinstance(node, ast.Assert) and isinstance(node.test, ast.Constant) and node.test.value is True:
             yield Violation("G-03", rel, node.lineno, "禁止 assert True，断言必须有实际内容")
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name.startswith("test"):
+            if _skip_markers(node):
+                continue
             body = list(node.body)
             # 文档字符串不算实质内容
             if body and isinstance(body[0], ast.Expr) and isinstance(body[0].value, ast.Constant):
@@ -133,6 +143,47 @@ def _detect_g05_python(rel: str, tree: ast.Module):
                 kw.arg == "reason" for kw in node.keywords
             ):
                 yield Violation("G-05", rel, node.lineno, "pytest.skip() 缺 reason，写明跳过原因")
+
+
+def _skip_markers(node: ast.AST) -> bool:
+    """测试函数是否显式标记跳过（跳过用例不要求断言）。"""
+    if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+        return False
+    for dec in node.decorator_list:
+        target = dec.func if isinstance(dec, ast.Call) else dec
+        if _attr_chain(target) in {
+            "pytest.mark.skip", "pytest.mark.skipif", "pytest.mark.xfail",
+            "unittest.skip", "unittest.skipIf", "unittest.skipUnless",
+        }:
+            return True
+    return False
+
+
+def _has_explicit_assertion(fn: ast.AST) -> bool:
+    """显式断言：assert 语句、pytest.raises/warns/fail、unittest self.assert*/self.fail。"""
+    for node in ast.walk(fn):
+        if isinstance(node, ast.Assert):
+            return True
+        if isinstance(node, ast.Call):
+            chain = _attr_chain(node.func)
+            if chain in {"pytest.raises", "pytest.warns", "pytest.fail", "self.fail"}:
+                return True
+            if chain.startswith("self.assert"):
+                return True
+    return False
+
+
+def _detect_g06(rel: str, tree: ast.Module):
+    for node in ast.walk(tree):
+        if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) or not node.name.startswith("test"):
+            continue
+        if _skip_markers(node):
+            continue
+        if not _has_explicit_assertion(node):
+            yield Violation(
+                "G-06", rel, node.lineno,
+                f"测试缺少显式断言：{node.name}（断言返回值/持久化结果/异常类型）",
+            )
 
 
 def _detect_g11(rel: str, tree: ast.Module):
@@ -230,10 +281,12 @@ def _detect_g21(rel: str, source: str):
 
 
 PYTHON_DETECTORS = {
+    "G-01": _detect_g01,
     "G-02": _detect_g02,
     "G-03": _detect_g03,
     "G-04": _detect_g04,
     "G-05": _detect_g05_python,
+    "G-06": _detect_g06,
     "G-11": _detect_g11,
     "G-12": _detect_g12,
     "G-13": _detect_g13,
@@ -262,10 +315,12 @@ class RuleMeta:
 RULE_META = {
     meta.rule_id: meta
     for meta in (
+        RuleMeta("G-01", "测试内 print", "error"),
         RuleMeta("G-02", "tests 内 time.sleep", "error"),
         RuleMeta("G-03", "assert True / 空测试", "error"),
         RuleMeta("G-04", "try/except: pass / suppress(Exception|BaseException)", "error"),
         RuleMeta("G-05", "skip 无 reason / xfail（pytest + e2e）", "error"),
+        RuleMeta("G-06", "非单元测试无显式断言", "error"),
         RuleMeta("G-09", "前端测试 console.log/debugger", "error"),
         RuleMeta("G-11", "backend 裸 except:", "error"),
         RuleMeta("G-12", "eval/exec/os.system/shell=True", "error"),
@@ -292,7 +347,16 @@ class FileScope:
 
 
 SCOPES = {
-    "python_tests": FileScope(includes=(("tests", "**/*.py"),)),
+    # tests/fixtures 是测试数据生成脚本（CLI 输出 base64），不是测试用例。
+    "python_tests": FileScope(
+        includes=(("tests", "**/*.py"),),
+        excludes=("tests/fixtures/",),
+    ),
+    # G-06 只覆盖非单元测试；单元测试的断言由 tests/unit/test_test_spec_guard.py 负责。
+    "python_tests_non_unit": FileScope(
+        includes=(("tests", "**/*.py"),),
+        excludes=("tests/unit/",),
+    ),
     "python_backend": FileScope(
         includes=(("backend", "**/*.py"),),
         excludes=("backend/migrations/", "backend/scripts/", "backend/ARCHIVE/"),
@@ -325,7 +389,8 @@ SCOPES = {
 
 # 每个范围跑哪些规则（Python 范围用 PYTHON_DETECTORS，JS 范围用 JS_DETECTORS）
 SCOPED_RULES = {
-    "python_tests": ("G-02", "G-03", "G-04", "G-05"),
+    "python_tests": ("G-01", "G-02", "G-03", "G-04", "G-05"),
+    "python_tests_non_unit": ("G-06",),
     "python_backend": ("G-11", "G-12", "G-13"),
     "python_handlers": ("G-14",),
     "js_e2e": ("G-05", "G-20"),
