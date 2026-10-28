@@ -6,6 +6,7 @@ from database import Base
 from enums import OrderStatus, PaymentStatus, PaymentMethod, CertificationStatus, InvoiceStatus, FlowCategory, OrderType
 from models_reporting import ReportVersion, ReportEvidence, ReportEvidenceReview, ReportReceiptClaim  # 注册独立报表记录
 from models_todos import TodoDecision  # 注册待办决定，不写会计余额
+from models_facts import BusinessFactRecord  # 注册业务事实人工记录，与推导状态分开
 
 
 # 用户表：支持登录认证

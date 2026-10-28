@@ -1,0 +1,29 @@
+"""业务事实的人工记录：同一事实只保留一个当前记录，来源与更新时间必填。
+
+推导优先：领用状态先取库存流水，报销状态先取垫付偿还记录；人工记录只在无法推导
+或用户明确更正时写入。两者冲突时显示「待核对」，不自动合并。
+"""
+from datetime import datetime
+from sqlalchemy import Boolean, Column, DateTime, ForeignKey, Integer, String, Text, UniqueConstraint
+from database import Base
+
+
+class BusinessFactRecord(Base):
+    __tablename__ = 'business_fact_records'
+    __table_args__ = (
+        UniqueConstraint('account_id', 'subject_type', 'subject_id', 'fact_kind',
+                         name='uq_business_fact_subject'),
+    )
+    id = Column(Integer, primary_key=True)
+    account_id = Column(Integer, ForeignKey('accounts.id'), nullable=False, index=True, comment='所属账本')
+    subject_type = Column(String(30), nullable=False, comment='对象类型: product/personal_advance')
+    subject_id = Column(Integer, nullable=False, comment='对象编号')
+    fact_kind = Column(String(30), nullable=False, comment='事实类型: usage/reimbursement')
+    value = Column(String(20), nullable=False, comment='人工记录的状态值')
+    source_type = Column(String(30), nullable=False,
+                         comment='来源: user_statement/screenshot/system_query/file_recognition')
+    source_detail = Column(Text, nullable=False, comment='来源依据：原件页、截图或查询时间等')
+    confirmed = Column(Boolean, nullable=False, default=True, comment='人工记录是否已核对确认')
+    operator = Column(String(50), nullable=False, default='user')
+    created_at = Column(DateTime, nullable=False, default=datetime.now)
+    updated_at = Column(DateTime, nullable=False, default=datetime.now, onupdate=datetime.now)

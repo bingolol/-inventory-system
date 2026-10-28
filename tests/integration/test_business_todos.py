@@ -32,7 +32,9 @@ def test_facts_execution_and_deferral_follow_actual_business_without_posting(cli
     assert client.get('/api/finance/journal/moves', headers=headers()).json() == before
     other_id, _ = complete_purchase(client, '待办可入账.pdf')
     task = next(row for row in listing(client)['items'] if row['key'] == f'intake:{other_id}')
-    assert task['kind'] == 'unposted'
+    assert task['kind'] == 'unposted_advance'
+    assert task['title'].endswith('个人垫付未入账')
+    assert task['source']['advancer_name'] == '虚构垫付人'
     assert task['status'] == 'pending_execution'
     base = f'/api/intakes/{other_id}/business'
     preview = client.post(base + '/preview', headers=headers()).json()

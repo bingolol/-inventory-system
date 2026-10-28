@@ -1,0 +1,239 @@
+"""业务事实状态的唯一解析入口：能推导的先推导，人工记录必须带来源和更新时间。
+
+- 领用状态（在库/已领用/备用）：优先按库存流水推导；人工记录只作补充或更正。
+- 报销状态（未报销/已报销）：优先按个人垫付的偿还记录推导。
+同一事实只保留一个人工记录（唯一约束）；人工记录与推导不一致时显示「待核对」，
+不自动合并、不改动账面金额。
+"""
+import logging
+from datetime import date, datetime
+from decimal import Decimal
+
+import models
+from models_facts import BusinessFactRecord
+from errors import BusinessError, ErrorCode
+from schemas.business_fact import FACT_VALUES
+from utils import Q2, end_of_day
+
+SOURCE_TYPES = {
+    'user_statement': '用户口述',
+    'screenshot': '网页截图',
+    'system_query': '系统查询',
+    'file_recognition': '文件识别',
+}
+FACT_KINDS = {
+    'usage': ('领用状态', FACT_VALUES['usage']),
+    'reimbursement': ('报销状态', FACT_VALUES['reimbursement']),
+}
+SUBJECT_TYPES = {
+    'product': '商品/材料',
+    'personal_advance': '个人垫付',
+}
+DERIVED_SOURCE = 'derived'
+RECORDED_SOURCE = 'recorded'
+CONFLICT_SOURCE = 'conflict'
+CONFLICT_VALUE = '待核对'
+
+
+def _cutoff(as_of):
+    return end_of_day(datetime.combine(as_of, datetime.min.time()))
+
+
+def _subject(db, account_id, subject_type, subject_id):
+    if subject_type == 'product':
+        row = db.query(models.Product).filter_by(account_id=account_id, id=subject_id).first()
+        return row, (f'{row.name}（{row.sku}）' if row and row.sku else row.name if row else None)
+    if subject_type == 'personal_advance':
+        row = db.query(models.PersonalAdvance).filter_by(account_id=account_id, id=subject_id).first()
+        return row, (f'垫付单 {row.advance_no} · {row.advancer_name}' if row else None)
+    return None, None
+
+
+def derived_usage(db, account_id, product_id, as_of):
+    """按库存流水净数量推导领用状态；无流水时不猜。"""
+    rows = db.query(models.StockMove.quantity_l1, models.StockMove.move_date_l1).filter(
+        models.StockMove.account_id == account_id,
+        models.StockMove.product_id == product_id,
+        models.StockMove.move_date_l1 <= _cutoff(as_of),
+    ).all()
+    if not rows:
+        return None
+    net = sum(int(row[0] or 0) for row in rows)
+    dates = [row[1] for row in rows if row[1] is not None]
+    basis = f'按库存流水推导：截至 {as_of} 净数量 {net} 件'
+    if dates:
+        basis += f'，最近流水 {max(dates).date()}'
+    return {'value': '在库' if net > 0 else '已领用', 'basis': basis,
+            'quantity': net, 'move_count': len(rows)}
+
+
+def derived_reimbursement(db, account_id, advance, as_of):
+    """按垫付偿还记录推导报销状态；部分偿还未满额时仍为未报销。"""
+    if advance.is_reversed:
+        return None
+    repayments = db.query(models.PersonalAdvanceRepayment).filter(
+        models.PersonalAdvanceRepayment.account_id == account_id,
+        models.PersonalAdvanceRepayment.advance_id == advance.id,
+        models.PersonalAdvanceRepayment.is_reversed.is_(False),
+        models.PersonalAdvanceRepayment.repayment_date_l1 <= _cutoff(as_of),
+    ).order_by(models.PersonalAdvanceRepayment.id).all()
+    paid = sum((row.amount_l1 for row in repayments), Decimal('0')).quantize(Q2)
+    amount = advance.amount_l1.quantize(Q2)
+    basis = f'按垫付偿还记录推导：{advance.advance_no} 金额 {amount} 元，已偿还 {paid} 元（{len(repayments)} 笔）'
+    return {'value': '已报销' if paid >= amount else '未报销', 'basis': basis,
+            'amount': str(amount), 'paid': str(paid), 'remaining': str((amount - paid).quantize(Q2)),
+            'repayment_ids': [row.id for row in repayments]}
+
+
+def _derive(db, account_id, subject_type, subject_id, fact_kind, as_of):
+    if fact_kind == 'usage' and subject_type == 'product':
+        return derived_usage(db, account_id, subject_id, as_of)
+    if fact_kind == 'reimbursement' and subject_type == 'personal_advance':
+        advance = db.query(models.PersonalAdvance).filter_by(account_id=account_id, id=subject_id).first()
+        return derived_reimbursement(db, account_id, advance, as_of) if advance else None
+    return None
+
+
+def _compatible(fact_kind, recorded, derived):
+    """备用属于在库的一种用途，视为一致；其余状态必须完全一致。"""
+    if recorded == derived:
+        return True
+    return fact_kind == 'usage' and recorded == '备用' and derived == '在库'
+
+
+def _recorded_detail(record):
+    return {
+        'value': record.value,
+        'source_type': record.source_type,
+        'source_label': SOURCE_TYPES[record.source_type],
+        'source_detail': record.source_detail,
+        'updated_at': record.updated_at.isoformat() if record.updated_at else None,
+        'confirmed': bool(record.confirmed),
+    }
+
+
+def resolve_fact(fact_kind, derived, record):
+    """合并推导值与人工记录；冲突时只返回「待核对」并保留双方依据。"""
+    label, _values = FACT_KINDS[fact_kind]
+    if record is None:
+        if derived is None:
+            return None
+        return {
+            'fact_kind': fact_kind, 'fact_label': label, 'value': derived['value'],
+            'source': DERIVED_SOURCE, 'source_type': DERIVED_SOURCE, 'source_label': '系统推导',
+            'source_detail': derived['basis'], 'basis': derived['basis'],
+            'updated_at': None, 'confirmed': True, 'conflict': False,
+            'derived': derived,
+        }
+    item = {
+        'fact_kind': fact_kind, 'fact_label': label, 'value': record.value,
+        'source': RECORDED_SOURCE, 'source_type': record.source_type,
+        'source_label': SOURCE_TYPES[record.source_type], 'source_detail': record.source_detail,
+        'basis': derived['basis'] if derived else None,
+        'updated_at': record.updated_at.isoformat() if record.updated_at else None,
+        'confirmed': bool(record.confirmed), 'conflict': False,
+        'recorded': _recorded_detail(record), 'derived': derived,
+    }
+    if derived is not None and not _compatible(fact_kind, record.value, derived['value']):
+        item.update(value=CONFLICT_VALUE, source=CONFLICT_SOURCE, conflict=True,
+                    recorded=_recorded_detail(record), derived=derived)
+    return item
+
+
+def _with_subject(db, account_id, item, subject_type, subject_id):
+    _row, name = _subject(db, account_id, subject_type, subject_id)
+    return {**item, 'subject_type': subject_type, 'subject_id': subject_id, 'subject_name': name,
+            'subject_label': SUBJECT_TYPES[subject_type]}
+
+
+def list_business_facts(db, account_id, as_of):
+    """已确认、未确认和待核对分开返回；查询失败明确报错，不返回空清单。"""
+    try:
+        if not isinstance(as_of, date):
+            raise BusinessError(code=ErrorCode.FACT_INPUT_INVALID)
+        records = db.query(BusinessFactRecord).filter_by(account_id=account_id).order_by(
+            BusinessFactRecord.subject_type, BusinessFactRecord.subject_id, BusinessFactRecord.fact_kind).all()
+        recorded_keys = {(row.subject_type, row.subject_id, row.fact_kind) for row in records}
+        items = []
+        for record in records:
+            derived = _derive(db, account_id, record.subject_type, record.subject_id, record.fact_kind, as_of)
+            item = resolve_fact(record.fact_kind, derived, record)
+            if item:
+                items.append(_with_subject(db, account_id, item, record.subject_type, record.subject_id))
+        advances = db.query(models.PersonalAdvance).filter(
+            models.PersonalAdvance.account_id == account_id,
+            models.PersonalAdvance.is_reversed.is_(False),
+            models.PersonalAdvance.advance_date_l1 <= _cutoff(as_of),
+        ).order_by(models.PersonalAdvance.id).all()
+        for advance in advances:
+            if ('personal_advance', advance.id, 'reimbursement') in recorded_keys:
+                continue
+            derived = derived_reimbursement(db, account_id, advance, as_of)
+            item = resolve_fact('reimbursement', derived, None)
+            if item:
+                items.append(_with_subject(db, account_id, item, 'personal_advance', advance.id))
+        conflicts = [item for item in items if item['conflict']]
+        unconfirmed = [item for item in items if not item['conflict'] and not item['confirmed']]
+        confirmed = [item for item in items if not item['conflict'] and item['confirmed']]
+        return {
+            'as_of': as_of.isoformat(), 'confirmed': confirmed, 'unconfirmed': unconfirmed,
+            'conflicts': conflicts, 'total': len(items),
+            'note': '系统推导优先于人工记录；两者冲突显示「待核对」，不自动合并、不改账面金额。'
+                    '人工记录必须注明来源和依据，未确认项不当作已确认事实。',
+        }
+    except BusinessError:
+        raise
+    except Exception:
+        logging.getLogger('inventory').exception('业务事实查询失败')
+        raise BusinessError(code=ErrorCode.FACT_QUERY_FAILED)
+
+
+def record_fact(db, account_id, operator, *, subject_type, subject_id, fact_kind, value,
+                source_type, source_detail, confirmed=True):
+    """写入或更正人工记录；同一事实只保留一个当前记录。"""
+    if subject_type not in SUBJECT_TYPES or fact_kind not in FACT_KINDS:
+        raise BusinessError(code=ErrorCode.FACT_INPUT_INVALID, data={'details': '对象类型或事实类型不在允许范围'})
+    expected_subject = 'personal_advance' if fact_kind == 'reimbursement' else 'product'
+    if subject_type != expected_subject:
+        raise BusinessError(code=ErrorCode.FACT_INPUT_INVALID, data={
+            'details': f'{FACT_KINDS[fact_kind][0]}只能记录在{SUBJECT_TYPES[expected_subject]}上'})
+    value = (value or '').strip()
+    if value not in FACT_KINDS[fact_kind][1]:
+        raise BusinessError(code=ErrorCode.FACT_INPUT_INVALID,
+                            data={'details': f'{FACT_KINDS[fact_kind][0]}只能是：' + '、'.join(FACT_KINDS[fact_kind][1])})
+    if source_type not in SOURCE_TYPES:
+        raise BusinessError(code=ErrorCode.FACT_INPUT_INVALID,
+                            data={'details': '来源只能是：' + '、'.join(SOURCE_TYPES.values())})
+    source_detail = (source_detail or '').strip()
+    if not source_detail:
+        raise BusinessError(code=ErrorCode.FACT_INPUT_INVALID, data={'details': '人工记录必须写明来源和依据'})
+    subject, name = _subject(db, account_id, subject_type, subject_id)
+    if subject is None:
+        raise BusinessError(code=ErrorCode.FACT_INPUT_INVALID, data={'details': '对象不属于当前账本或不存在'})
+    row = db.query(BusinessFactRecord).filter_by(account_id=account_id, subject_type=subject_type,
+                                                 subject_id=subject_id, fact_kind=fact_kind).first()
+    if row is None:
+        row = BusinessFactRecord(account_id=account_id, subject_type=subject_type, subject_id=subject_id,
+                                 fact_kind=fact_kind, value=value, source_type=source_type,
+                                 source_detail=source_detail, confirmed=confirmed, operator=operator)
+        db.add(row)
+    else:
+        row.value = value
+        row.source_type = source_type
+        row.source_detail = source_detail
+        row.confirmed = confirmed
+        row.operator = operator
+        row.updated_at = datetime.now()
+    db.flush()
+    from crud.base import log_op
+    log_op(db, account_id, 'update', 'business_fact', subject_id,
+           f'{name} · {FACT_KINDS[fact_kind][0]}记录为「{value}」；来源：{SOURCE_TYPES[source_type]}；依据：{source_detail}'
+           f'；{"已确认" if confirmed else "未确认"}', operator=operator)
+    return row
+
+
+def fact_item(db, account_id, row, as_of):
+    """单条记录解析结果，供写入命令回读。"""
+    derived = _derive(db, account_id, row.subject_type, row.subject_id, row.fact_kind, as_of)
+    item = resolve_fact(row.fact_kind, derived, row)
+    return _with_subject(db, account_id, item, row.subject_type, row.subject_id) if item else None

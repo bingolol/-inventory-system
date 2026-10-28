@@ -45,6 +45,7 @@
     </div>
 
     <div style="margin-bottom:16px;"><DashboardTodo /></div>
+    <DashboardFacts />
 
     <!-- Row 2 -->
     <div class="d-row" style="flex:1;">
@@ -134,6 +135,7 @@ import { useDashboardData } from '../composables/useDashboardData'
 import { useAccountAwareData } from '../composables/useAccountAwareData'
 import { formatMoney } from '../utils/format'
 import DashboardTodo from '../components/DashboardTodo.vue'
+import DashboardFacts from '../components/DashboardFacts.vue'
 
 use([LineChart, GridComponent, TooltipComponent, CanvasRenderer])
 const router = useRouter()

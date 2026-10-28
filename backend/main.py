@@ -370,8 +370,10 @@ app.include_router(financial_reports.router, prefix="/api/financial-reports", ta
 app.include_router(cash_flows.router, prefix="/api/cash-flows", tags=["现金流量"])
 from routers import report_versions
 from routers import business_todos
+from routers import business_facts
 from routers import report_contract
 app.include_router(business_todos.router, prefix='/api/business-todos', tags=['真实业务待办'])
+app.include_router(business_facts.router, prefix='/api/business-facts', tags=['业务事实'])
 app.include_router(report_versions.router, prefix='/api/report-versions', tags=['报表版本'])
 app.include_router(report_contract.router, prefix='/api', tags=['报表解释与警告'])
 app.include_router(knowledge_rules.router, prefix='/api/knowledge', tags=['知识规则库'])

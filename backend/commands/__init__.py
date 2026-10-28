@@ -16,6 +16,7 @@ from . import bank_commands  # noqa: F401
 from . import fixed_asset_commands  # noqa: F401
 from . import intake_commands  # noqa: F401
 from .intake_business_commands import SaveIntakeBusinessFacts, PreviewIntakeBusiness, ExecuteIntakeBusiness
+from .business_fact_commands import RecordBusinessFact
 
 # 从子模块导出具体命令类
 from .product_commands import (

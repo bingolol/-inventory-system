@@ -1,0 +1,132 @@
+<template>
+  <section class="d-fact-box" data-testid="business-facts" aria-label="业务事实与状态" v-loading="loading">
+    <div class="card-header">
+      <h2>业务事实与状态</h2>
+      <label>核对截至日期 <input type="date" v-model="asOf" aria-label="事实核对截至日期" @change="load" /></label>
+      <el-button :disabled="loading || saving" @click="load">刷新事实</el-button>
+    </div>
+    <p>能从付款、还款或库存流水推导的状态优先按系统结果展示；人工记录必须写明来源和依据。冲突显示「待核对」，不自动合并，也不改账面金额。</p>
+    <p v-if="error" role="alert" class="fact-error">{{ error }}；当前无法判断已确认与未确认事实。</p>
+    <p v-else-if="loading" role="status">正在查询业务事实…</p>
+    <template v-else>
+      <p v-if="!total">暂无已登记的业务事实（仅限本地已登记记录）。</p>
+      <div v-for="group in groups" :key="group.key" class="fact-group">
+        <h3>{{ group.title }}（{{ group.items.length }}）</h3>
+        <p v-if="group.hint">{{ group.hint }}</p>
+        <article v-for="item in group.items" :key="`${item.subject_type}-${item.subject_id}-${item.fact_kind}`"
+          class="fact-item" :data-fact-key="`${item.subject_type}:${item.subject_id}:${item.fact_kind}`">
+          <div class="fact-title">
+            <strong>{{ item.subject_name }}</strong>
+            <span class="status-badge info">{{ item.fact_label }}</span>
+            <span class="status-badge" :class="item.conflict ? 'danger' : 'info'">{{ item.value }}</span>
+          </div>
+          <p>来源：{{ item.source_label }}<template v-if="item.updated_at"> · 更新时间 {{ item.updated_at }}</template></p>
+          <p>{{ item.source_detail }}</p>
+          <p v-if="item.basis && item.source !== 'derived'">推导依据：{{ item.basis }}</p>
+          <details v-if="item.conflict"><summary>查看冲突双方依据</summary>
+            <p>人工记录：{{ item.recorded.value }}（{{ item.recorded.source_label }} · {{ item.recorded.updated_at }}）；{{ item.recorded.source_detail }}</p>
+            <p>系统推导：{{ item.derived.value }}；{{ item.derived.basis }}</p>
+            <p>请核对原件或重新登记人工状态；系统不会自动选用其中一方。</p>
+          </details>
+        </article>
+      </div>
+    </template>
+    <details class="fact-form-box">
+      <summary>登记人工领用或报销状态</summary>
+      <form class="fact-form" @submit.prevent>
+        <label>对象类型<select v-model="form.subjectType" aria-label="事实对象类型">
+          <option value="product">商品/材料</option><option value="personal_advance">个人垫付</option>
+        </select></label>
+        <label>对象编号<input type="number" min="1" v-model.number="form.subjectId" aria-label="事实对象编号" /></label>
+        <label>事实类型<select v-model="form.factKind" aria-label="事实类型">
+          <option value="usage">领用状态</option><option value="reimbursement">报销状态</option>
+        </select></label>
+        <label>状态<select v-model="form.value" aria-label="事实状态值">
+          <option v-for="option in valueOptions" :key="option" :value="option">{{ option }}</option>
+        </select></label>
+        <label>来源<select v-model="form.sourceType" aria-label="事实来源">
+          <option value="user_statement">用户口述</option><option value="screenshot">网页截图</option>
+          <option value="system_query">系统查询</option><option value="file_recognition">文件识别</option>
+        </select></label>
+        <label>来源与依据<input v-model="form.sourceDetail" aria-label="事实来源与依据" maxlength="2000"
+          placeholder="例如：2026-10-26 用户口述材料仍在公司留作维修" /></label>
+        <label><input type="checkbox" v-model="form.confirmed" />已核对确认（未勾选则列为未确认）</label>
+        <el-button :loading="saving" :disabled="!canSave" @click="save">保存人工记录</el-button>
+      </form>
+    </details>
+  </section>
+</template>
+
+<script setup>
+import { computed, reactive, ref } from 'vue'
+import { getBusinessFacts, recordBusinessFact } from '../api/businessFacts'
+import { useAccountAwareData } from '../composables/useAccountAwareData'
+import { useAccountStore } from '../stores/account'
+import { handleError } from '../utils/errorHandler'
+import { today } from '../utils/date'
+
+const store = useAccountStore()
+const asOf = ref(today())
+const confirmed = ref([]), unconfirmed = ref([]), conflicts = ref([]), total = ref(0)
+const loading = ref(false), saving = ref(false), error = ref('')
+const form = reactive({ subjectType: 'product', subjectId: null, factKind: 'usage', value: '在库',
+  sourceType: 'user_statement', sourceDetail: '', confirmed: true })
+const valueOptions = computed(() => form.factKind === 'usage' ? ['在库', '已领用', '备用'] : ['未报销', '已报销'])
+const groups = computed(() => [
+  { key: 'conflict', title: '待核对', hint: '人工记录与系统推导不一致；请核对原件后决定，不自动合并。', items: conflicts.value },
+  { key: 'unconfirmed', title: '未确认', hint: '来源为口述或识别但尚未核对，不能当作已确认事实。', items: unconfirmed.value },
+  { key: 'confirmed', title: '已确认', hint: '', items: confirmed.value },
+])
+const canSave = computed(() => form.subjectId > 0 && form.sourceDetail.trim().length > 0 && valueOptions.value.includes(form.value))
+let sequence = 0
+
+async function load() {
+  const current = ++sequence
+  confirmed.value = []; unconfirmed.value = []; conflicts.value = []; total.value = 0; error.value = ''
+  if (!store.currentAccountId) { loading.value = false; error.value = '请先选择账本'; return }
+  loading.value = true
+  try {
+    const result = await getBusinessFacts(asOf.value)
+    if (current !== sequence) return
+    confirmed.value = result.confirmed || []
+    unconfirmed.value = result.unconfirmed || []
+    conflicts.value = result.conflicts || []
+    total.value = result.total || 0
+  } catch (e) {
+    if (current === sequence) {
+      handleError(e, { defaultMsg: '业务事实查询失败', feedback: 'silent' })
+      error.value = '业务事实查询失败'
+    }
+  } finally { if (current === sequence) loading.value = false }
+}
+
+async function save() {
+  const account = store.currentAccountId, current = sequence
+  saving.value = true
+  try {
+    await recordBusinessFact({ as_of: asOf.value, subject_type: form.subjectType, subject_id: form.subjectId,
+      fact_kind: form.factKind, value: form.value, source_type: form.sourceType,
+      source_detail: form.sourceDetail, confirmed: form.confirmed })
+    if (account === store.currentAccountId && current === sequence) {
+      form.sourceDetail = ''
+      await load()
+    }
+  } catch (e) {
+    if (account === store.currentAccountId && current === sequence) handleError(e, { defaultMsg: '保存业务事实失败' })
+  } finally { saving.value = false }
+}
+useAccountAwareData(load)
+</script>
+
+<style scoped>
+.d-fact-box { background: var(--bg-card); border: 1px solid var(--border-lighter); border-radius: 12px; padding: 18px; color: var(--text-primary); margin-bottom: 16px; }
+.card-header, .fact-title { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; }
+h2 { font-size: 16px; margin: 0; }
+h3 { font-size: 14px; margin: 14px 0 6px; }
+p { font-size: 13px; line-height: 1.6; margin: 8px 0; }
+.fact-error { color: var(--danger); }
+.fact-item { border-top: 1px solid var(--border-lighter); padding: 12px 0; overflow-wrap: anywhere; }
+label { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; font-size: 13px; margin: 8px 0; }
+input, select { font: inherit; color: inherit; border: 1px solid var(--border-lighter); border-radius: 4px; padding: 6px; max-width: 100%; box-sizing: border-box; }
+summary { cursor: pointer; padding: 8px 0; }
+</style>

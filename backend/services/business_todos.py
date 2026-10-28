@@ -9,7 +9,8 @@ from decimal import Decimal
 import models
 from models_todos import TodoDecision
 from models_reporting import ReportVersion
-from models_finance import AccountMove, AccountMoveLine, Ledger, LedgerAccount
+from models_finance import (AccountMove, AccountMoveLine, Ledger, LedgerAccount, VATDeclaration,
+    SurchargeDeclaration, IncomeTaxDeclaration)
 from models_bank import BankStatement, BankStatementLine, BankReconciliation, ReconciliationItem
 from schemas.intake_business import missing_fact_fields, FACT_LABELS
 from commands.intake_commands import missing_posting_fields
@@ -46,8 +47,69 @@ def _intakes(db, account_id, as_of):
             'revision': business.revision if business else 0, 'missing_fields': missing, 'missing_face': face,
             'last_error': business.last_error if business else None}
         actual = facts.get('actual_date')
-        tasks.append(_task(f'intake:{intake.id}', kind, f'资料 #{intake.id} · {intake.original_filename}', reason,
+        title = f'资料 #{intake.id} · {intake.original_filename}'
+        if kind == 'unposted' and facts.get('settlement') == 'personal':
+            # 个人垫付未入账单列一类，仍沿用资料键，避免同一资料重复催办。
+            kind = 'unposted_advance'
+            title = f'资料 #{intake.id} · 个人垫付未入账'
+            reason = (f"{facts.get('advancer_name')} 于 {facts.get('settlement_date')} 垫付 "
+                      f"{facts.get('settlement_amount')} 元，事实已确认但尚无垫付单和凭证；"
+                      '执行入账后消除，不重复记公司付款')
+            source = {**source, 'advancer_name': facts.get('advancer_name'),
+                      'amount': facts.get('settlement_amount'), 'settlement_date': facts.get('settlement_date')}
+        tasks.append(_task(f'intake:{intake.id}', kind, title, reason,
             '/intake', source, actual, actual, status=status))
+    return tasks
+
+
+def _suspicious_inventory(db, account_id, as_of):
+    """按库存调整日志提示疑似测试来源；只提示核对，不删除、不冲销、不自行认定。"""
+    from services.business_readiness import business_precheck
+    tasks = []
+    for issue in business_precheck(db, account_id, as_of):
+        if issue['code'] != 'suspicious_source':
+            continue
+        source = issue.get('sources') or {}
+        log_id = source.get('log_id')
+        if log_id is None:
+            continue
+        business_source = source.get('business_source') or {}
+        when = business_source.get('date')
+        tasks.append(_task(f'inventory-source:{log_id}', 'suspicious_inventory',
+            f'库存来源待核实 · 调整日志 #{log_id}', issue['message'], '/inventory',
+            {'amount': issue.get('amount'), **source}, when, when))
+    return tasks
+
+
+def _declared_unpaid(db, account_id, as_of):
+    """已申报未缴由申报快照与归属缴款派生，不只靠缴款凭证反推。"""
+    from crud.finance.tax_declarations import derive_tax_status
+    declarations = []
+    for row in db.query(VATDeclaration).filter(VATDeclaration.account_id == account_id,
+            VATDeclaration.period_end <= as_of).all():
+        declarations.append(('vat', '增值税', row.period, row.period_start, row.period_end, row.snapshot_at))
+    for row in db.query(SurchargeDeclaration).filter(SurchargeDeclaration.account_id == account_id).all():
+        start = date(int(row.period[:4]), int(row.period[5:7]), 1)
+        end = date(start.year, start.month, calendar.monthrange(start.year, start.month)[1])
+        if end <= as_of:
+            declarations.append(('surcharge', '附加税', row.period, start, end, row.declared_at))
+    for row in db.query(IncomeTaxDeclaration).filter(IncomeTaxDeclaration.account_id == account_id,
+            IncomeTaxDeclaration.period_end <= as_of).all():
+        declarations.append(('income_tax', '企业所得税', row.period, row.period_start, row.period_end, row.declared_at))
+    tasks = []
+    for tax_type, label, period, start, end, declared_at in declarations:
+        status = derive_tax_status(db, account_id, tax_type, period)
+        remaining = status['remaining_amount']
+        if status['status'] != '已申报未缴' or remaining is None or remaining <= 0:
+            continue
+        tasks.append(_task(f'declaration:{tax_type}:{period.lower()}', 'declared_unpaid', f'{label} {period} · 已申报未缴',
+            f"申报快照应缴 {status['declared_amount']} 元，已归属缴款 {status['paid_amount']} 元，尚差 {remaining} 元；"
+            '按申报状态提示，不把截图或口头说明当作缴款',
+            '/period-end-tax', {'tax_type': tax_type, 'period': period, 'snapshot_id': status['snapshot_id'],
+                'declared_amount': str(status['declared_amount']), 'paid_amount': str(status['paid_amount']),
+                'remaining_amount': str(remaining), 'declared_at': declared_at.isoformat() if declared_at else None,
+                'basis': '申报快照 + 归属缴款'}, start, end,
+            'income_tax' if tax_type == 'income_tax' else 'vat', 'pending_execution'))
     return tasks
 
 
@@ -172,7 +234,8 @@ def taxpayer_identity(db, account_id, period_end):
 def list_business_todos(db, account_id, as_of):
     """任何来源失败时整体明确失败，避免把部分清单冒充全部完成。"""
     try:
-        tasks = [task for reader in (_intakes, _depreciation, _settlements, _invoices, _reports)
+        tasks = [task for reader in (_intakes, _depreciation, _settlements, _invoices,
+                                     _declared_unpaid, _suspicious_inventory, _reports)
                  for task in reader(db, account_id, as_of)]
         decisions = db.query(TodoDecision).filter_by(account_id=account_id).order_by(TodoDecision.id).all()
         by_key = {}

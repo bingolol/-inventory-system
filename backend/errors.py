@@ -24,6 +24,8 @@ class ErrorCode(str, Enum):
     TODO_STALE = 'TODO_STALE'
     TODO_NOT_FOUND = 'TODO_NOT_FOUND'
     TODO_QUERY_FAILED = 'TODO_QUERY_FAILED'
+    FACT_INPUT_INVALID = 'FACT_INPUT_INVALID'
+    FACT_QUERY_FAILED = 'FACT_QUERY_FAILED'
     INVENTORY_INSUFFICIENT = "INVENTORY_INSUFFICIENT"
     INVENTORY_NEGATIVE_AMOUNT = "INVENTORY_NEGATIVE_AMOUNT"
     INVENTORY_ADJUSTMENT_NOT_FOUND = "INVENTORY_ADJUSTMENT_NOT_FOUND"
@@ -163,6 +165,8 @@ ERROR_REGISTRY: dict[ErrorCode, tuple[int, ActionType, str, str]] = {
     ErrorCode.TODO_STALE: (409, ActionType.USER_INPUT, '待办事实或处理决定已变化，请刷新后重新核对', 'STOP_RETRYING. 重新读取事项，不替换指纹自动重试。'),
     ErrorCode.TODO_NOT_FOUND: (404, ActionType.USER_INPUT, '当前账本没有此项未完成待办，请刷新业务状态', 'STOP_RETRYING. 不跨账本引用，不人为恢复已完成业务。'),
     ErrorCode.TODO_QUERY_FAILED: (503, ActionType.RETRY, '待办查询失败，无法判断是否存在未完成事项，请重试', '查询失败不是无待办；保留未知状态，不能宣称全部完成。'),
+    ErrorCode.FACT_INPUT_INVALID: (422, ActionType.USER_INPUT, '业务事实记录不完整：{details}', 'STOP_RETRYING. 人工记录必须写明状态、来源和依据，不猜状态、不覆盖推导依据。'),
+    ErrorCode.FACT_QUERY_FAILED: (503, ActionType.RETRY, '业务事实查询失败，无法判断已确认与未确认事项，请重试', '查询失败不代表没有事实；保留未知状态，不用空清单冒充已核对。'),
     ErrorCode.INVOICE_FACE_INVALID: (
         422, ActionType.USER_INPUT, '票面字段校验失败：{details}',
         'STOP_RETRYING. 请按字段定位核对原件并补充，不能编造票号、日期、金额或税率。'
