@@ -7,10 +7,10 @@ doc-type: reference
 > 本文档是面向开发者/架构师的代码百科：项目整体架构、模块职责、关键类与函数、依赖关系、运行方式。
 >
 > 维护原则：本文档随代码变更同步更新；与 CONTEXT.md 业务规则不重复，仅给链接。
-> **职责范围**：代码结构的唯一权威——模块职责、关键类与函数、依赖关系、目录结构、环境变量与启动硬约束（§7）。
-> **边界**：业务规则（BR）看 [CONTEXT.md](../../CONTEXT.md)，只链接不复述；运行命令/安装/打包看 [README.md](../../README.md)；测试标准看 [测试规范.md](../规范/测试规范.md)；文件位置看 [文件索引.md](文件索引.md)；代码变更后同步更新本文。
+> **职责范围**：代码结构的唯一权威——模块职责、关键类与函数、依赖关系、目录结构、启动硬约束（§7.2）。
+> **边界**：业务规则（BR）看 [CONTEXT.md](../../CONTEXT.md)，只链接不复述；技术栈看 [CONTEXT.md 技术栈](../../CONTEXT.md#技术栈)；运行命令/安装/打包/环境变量看 [README.md](../../README.md)；测试标准看 [测试规范.md](../规范/测试规范.md)；文件位置看 [文件索引.md](文件索引.md)；代码变更后同步更新本文。
 >
-> 最后更新：2026-10-27（局部核对：目录计数、领域模型表）
+> 最后更新：2026-10-28
 
 ---
 
@@ -35,15 +35,7 @@ doc-type: reference
 
 ### 技术栈
 
-| 层次 | 技术 |
-|------|------|
-| 前端 | Vue 3.4 + Vite 5 + Element Plus 2.9 + Pinia 3 + Vue Router 4 + Axios + ECharts |
-| 桌面壳 | Electron 43（生产打包） + pywebview 6（launcher 备选） |
-| 后端 | FastAPI 0.110+ / Python 3.10+ |
-| ORM | SQLAlchemy 2.x |
-| 数据库 | SQLite（WAL 模式） |
-| 迁移 | Alembic（手动版本迁移） + `auto_migrate`（自动补列） |
-| AI 网关 | MCP（Model Context Protocol）>=1.2 |
+技术栈唯一权威在 [CONTEXT.md 技术栈](../../CONTEXT.md#技术栈)（前端 / 桌面壳 / 后端 / ORM / 数据库 / 迁移 / AI 网关及各版本号）。本文只保留代码级依赖细节：后端依赖清单见 [§6.2](#62-后端依赖backendrequirementstxt)，前端依赖清单见 [§6.3](#63-前端依赖frontendpackagejson)。
 
 ### 核心特性
 
@@ -414,9 +406,13 @@ def get_or_create_ledger_id(db, account_id) -> int
 def weighted_average(total_qty: Decimal, total_value: Decimal,
                      precision: int = 6) -> Decimal
 def straight_line_depreciation(original: Decimal, useful_life: int,
-                               salvage_rate: Decimal, ...) -> Decimal
-# 注：useful_life 为月数（BR-28），salvage_rate 必填
+                               accumulated: Decimal,
+                               salvage_rate: Decimal) -> Decimal
+# 注：useful_life 为月数（BR-28），salvage_rate 必填（漏传会按无残值全额折旧）
 ```
+
+- 移动加权平均：`avg_cost = total_value / total_qty`，默认 6 位精度；`total_qty <= 0` 时返回 `Decimal("0")`。入参由调用方从 `StockMove` 序列 Σ 得出，出参可对照 `Inventory` 缓存或 COGS 独立验证。追溯链：`Invoice(L1) → StockMove(L2) → CostEngine(L2) → AccountMove COGS`。
+- 年限平均法月折旧额 = `原值 × (1 − 残值率) ÷ useful_life`（月数）；已满额返回 0。
 
 ### 5.7 税务政策纯函数
 
@@ -430,6 +426,11 @@ def calculate_income_tax(profile: EntityProfile, profit: Decimal,
                          ref_date=None) -> IncomeTaxResult
 # personal → 0 / 亏损 → 0 / small_micro & profit≤3M → 5% / else → 25%
 ```
+
+两个跨调用方约束：
+
+- `IncomeTaxResult.reduction_item`：减免项标签（如「小型微利企业减免（≤300万，实际税负5%）」），由 `engine_income_tax.py` 写入申报表减免税额列。
+- 小规模起征点「含本数」判定统一走 `vat_facts.is_small_scale_at_or_above_threshold()`（按所属期分段），`engine_tax.py` / `policy_engine.py` / `accounting_guide/tax_modules.py` / MCP 资源都不得自行比较 `<` 或 `<=`。
 
 ### 5.8 声明式报表 DSL
 
@@ -570,6 +571,29 @@ def get_user_from_token(token: str, db: Session) -> models.User | None
 | 限流 | 进程内 `_login_attempts` dict，5 分钟窗口 100 次，重启清零 |
 | Header | `Authorization: Bearer <access_token>` |
 
+### 5.15 常用工具函数
+
+`backend/utils/` 工厂函数：
+
+| 函数 | 用途 |
+|------|------|
+| `_d(val)` / `to_decimal(val)` | 安全转换为 Decimal（None→0） |
+| `parse_date(s)` | 解析 'YYYY-MM-DD' → datetime |
+| `end_of_day(dt)` | 返回当日 23:59:59（截止时间查询统一入口） |
+| `get_or_404(db, model, id, account_id)` | 查询实体，不存在抛 BusinessError 404 |
+
+期间/季度/幂等哈希等日期工具统一在 `backend/utils/period.py`（`parse_period`、`period_bounds`、`quarter_bounds`、`period_hash`）。
+
+`backend/crud/base.py` 公共函数：
+
+| 函数 | 用途 |
+|------|------|
+| `_generate_order_no(db, prefix, business_date=None)` | 生成订单号（CG/XS 前缀 + 日期 + 序号） |
+| `_log(db, account_id, operation, entity_type, entity_id, detail="", operator="user")` | 写操作日志（只 add+flush，不 commit） |
+| `get_or_create_inventory(db, account_id, product_id)` | 获取或创建库存记录 |
+
+事务边界（`unit_of_work` / `read_only`）见 [§5.12](#512-事务边界)，事件总线（`on` / `emit` / `emit_async`）见 [§5.11](#511-事件总线)，命令分发（`register` / `dispatch`）见 [§5.1](#51-命令模式核心)；事务/事件/日期工具的规范性使用规则见 [开发规范.md 常用工具函数](../规范/开发规范.md#常用工具函数必须走统一入口)。
+
 ---
 
 ## 6. 依赖关系
@@ -706,4 +730,4 @@ mcp >=1.2                  # Model Context Protocol（AI 网关）
 
 ---
 
-*Code Wiki v1.2 | 2026-10-27 | doc-type: reference*
+*Code Wiki v1.2 | 2026-10-28 | doc-type: reference*

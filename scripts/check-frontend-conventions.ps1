@@ -1,5 +1,5 @@
 ﻿# 前端规范机械检查（防复发门禁）
-# 规则来源: docs/规范/开发规范.md「前端列表页与 CRUD 弹窗规范」
+# 规则来源: docs/规范/前端规范.md §5「列表页与 CRUD 弹窗规范」（开发规范同节只留指针）
 # 用法: powershell -ExecutionPolicy Bypass -File scripts/check-frontend-conventions.ps1
 # 退出码 0=通过, 1=有违规
 #
