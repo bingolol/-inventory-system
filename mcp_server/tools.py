@@ -447,7 +447,7 @@ def save_report_baseline(arguments: dict) -> dict:
 
 
 def save_explanation_draft(arguments: dict) -> dict:
-    """保存说明草稿，只能挂警告或基准；不自动确认。"""
+    """保存说明草稿：可挂警告/基准，也可仅挂报表锚点或版本与报表行；不自动确认。"""
     from schemas.report_contract import ReportExplanationCreate
     from commands.report_contract_commands import CreateReportExplanation
     data = _contract_model(ReportExplanationCreate, arguments)
@@ -3920,7 +3920,7 @@ TOOL_TEMPLATES += [
      'inputSchema': _business_tool_schema()},
     {'name': 'execute_intake_business', 'description': '仅在用户明确确认当前预演后执行入账，必须使用该预演标识。检查status为executed及真实业务/凭证编号后才可报告成功。failed表示失败，不能重试旧标识或谎报完成。',
      'inputSchema': _business_tool_schema(ExecuteBusinessInput)},
-    {'name': 'get_number_trace', 'description': '只读数字下钻：返回报表行金额、组成项、凭证来源、规则、未知项、警告、说明草稿及历史基准差异。金额只取报表快照；组成项与来源回查总账，不自动改账。规则未建时显示规则待补充。',
+    {'name': 'get_number_trace', 'description': '只读数字下钻：返回报表行金额、组成项、凭证来源、行级来源链接、来源摘要、规则与税种规则编号、未知项、警告、说明草稿及历史基准差异。金额只取报表快照；组成项与来源回查总账，不自动改账。规则未建时显示规则待补充。',
      'inputSchema': NumberTraceInput.model_json_schema()},
     {'name': 'list_report_warnings', 'description': '只读列出当前账本报表警告；可按版本或未保存报表锚点过滤。不跨账本，不把警告当作已处理。',
      'inputSchema': ReportWarningQuery.model_json_schema()},
@@ -3930,7 +3930,7 @@ TOOL_TEMPLATES += [
      'inputSchema': ReportWarningDecisionInput.model_json_schema()},
     {'name': 'save_report_baseline', 'description': '保存历史报表基准决定；baseline_version_id必须是当前账本已保存版本。修订用supersedes_id追加，不覆盖旧决定，不为消除差异改账。',
      'inputSchema': ReportBaselineCreate.model_json_schema()},
-    {'name': 'save_explanation_draft', 'description': '保存说明草稿，必须挂一条警告或基准决定；草稿不等于已确认，不自动改报表或税务申报。',
+    {'name': 'save_explanation_draft', 'description': '保存说明草稿，可挂警告/基准，也可仅挂报表锚点或保存版本与 target_key（报表行）；草稿不等于已确认，不自动改报表或税务申报。',
      'inputSchema': ReportExplanationCreate.model_json_schema()},
     {'name': 'confirm_explanation_draft', 'description': '确认说明草稿；确认后不可修改，只能新增修订。确认不改变账务数字或外部申报状态。',
      'inputSchema': ReportExplanationConfirm.model_json_schema()},

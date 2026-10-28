@@ -528,13 +528,14 @@ BS 利润公式：`收入 - 成本 - 期间费用 - 税金及附加 - 所得税 
 | 警告 | `report_warnings` | 唯一 `(account_id, anchor_key, fingerprint)`；仅存定位与差额，不复制报表金额来源 |
 | 来源引用 | `report_source_links` | 全系统唯一来源表；警告/草稿/基准/下钻都走它 |
 | 基准决定 | `report_baseline_decisions` | 只追加修订；`supersedes_id` + `revision`，旧报表按绑定版本解释 |
-| 说明草稿 | `report_explanation_drafts` | `draft` 可改，`confirmed` 后不可改，只能新增修订 |
+| 说明草稿 | `report_explanation_drafts` | 可挂警告/基准，也可仅挂报表行（`anchor_key` 或 `version_id` + `target_key=报表类型:行次`）；`draft` 可改，`confirmed` 后不可改，只能新增修订 |
 
 - 当前未保存报表用 `anchor_key = report_type:period_start:period_end` + `version_id=NULL`；保存版本后不自动改挂，用户显式调用 `POST /api/report-versions/{id}/bind-anchor` 绑定 open 警告 / draft 草稿；confirmed/archived 不改绑。
+- 说明草稿的 `target_key` 必须能定位到真实报表行（如 `balance_sheet:BS-36`）；锚点必须与实时报表或保存版本一致。确认只改草稿状态，不改账、不代表税务页面已接受。
 - 警告批量导入 `POST /api/report-warnings/import`：金额先归一（元 0.01、万元 0.0001，ROUND_HALF_UP；空/未知保持 null），fingerprint 不含原文/链接/日期；重复导入只更新来源和 `seen_count`，不覆盖已有分类或决定。分类默认 `pending_confirm`。
 - 警告决定只写 `TodoDecision`，key 为 `report-warning:<id>`；基准用 `report-baseline:<id>`；统一服务和 `expected_revision` + `expected_fingerprint` 乐观锁，冲突 `TODO_STALE`。
-- 数字下钻 `ReportTraceService`：`GET /api/report-versions/{id}/trace` 或 `GET /api/report-trace?anchor_key=...`；返回金额、公式、组成项、来源、规则、未知项、警告、草稿、基准差异、`unexplained_balance` 和 `coverage_status`。金额只取 `ReportVersion.snapshot`（或 live report），不复制到警告/草稿。
-- 规则只引用 #36/#37 的 `rule_id`；规则库未提供时显示「规则待补充」，不自由发挥。
+- 数字下钻 `ReportTraceService`：`GET /api/report-versions/{id}/trace` 或 `GET /api/report-trace?anchor_key=...`；返回金额、公式、组成项、来源、行级 `source_links`、来源摘要 `source_summary`、规则与税种规则编号 `tax_rule_ids`、未知项、警告、草稿、基准差异、`unexplained_balance` 和 `coverage_status`。金额只取 `ReportVersion.snapshot`（或 live report），不复制到警告/草稿。
+- 规则只引用 #36/#37 的 `rule_id`；规则库未提供时显示「规则待补充」+ `gap_reason`，正文没有「为什么放这里」时显示「规则未说明」，税种口径未覆盖时显示「口径待核实」；规则正文由页面按 `rule_id` 读取，不复制进下钻结果。
 - MCP 六个工具：`get_number_trace`、`list_report_warnings`、`decide_report_warning`、`save_report_baseline`、`save_explanation_draft`、`confirm_explanation_draft`；输入 schema 统一在 `schemas/report_contract.py`，显式 `account_id` 必须等于当前选中账本。
 
 ### BR-32: 跨年补提所得税走以前年度损益调整

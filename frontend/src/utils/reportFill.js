@@ -199,3 +199,214 @@ export function suggestionLabel(warning) {
   if (!warning.suggested_category || warning.suggested_category === 'pending_confirm') return ''
   return `建议${DECISION_LABELS[warning.suggested_category] || warning.suggested_category}`
 }
+
+const SHORT_STATEMENT_LABELS = {
+  balance_sheet: '资产负债表', income_statement: '利润表', cash_flow_statement: '现金流量表',
+}
+export const TAX_TYPE_LABELS = {
+  vat: '增值税', surcharge: '附加税', cit: '企业所得税', iit: '个人所得税',
+}
+const RULE_WHY_MARKERS = ['为什么', '列示', '填列', '计入', '归入']
+const TRACE_SOURCE_TYPE_MAP = {
+  account_move: 'account_move', business_fact: 'business_fact',
+  bank_txn: 'bank_transaction', cash_txn: 'business_fact',
+  report_version: 'report_version', report_evidence: 'report_evidence',
+  intake_fact: 'intake_fact', tax_declaration: 'tax_declaration',
+  bank_transaction: 'bank_transaction', user_statement: 'user_statement', rule: 'rule',
+}
+
+export function traceSourceSummary(trace) {
+  if (trace?.source_summary) return trace.source_summary
+  const links = trace?.source_links || []
+  if (links.length) {
+    const first = links[0]
+    const note = String(first.note || first.source_type || '来源').replace(/[\r\n]+/g, ' ')
+    return `行级来源：${note}${links.length > 1 ? ` 等 ${links.length} 条` : ''}`
+  }
+  const components = trace?.components || []
+  if (!components.length) return '无逐笔来源'
+  const first = components[0]
+  const source = (first.sources || [])[0]
+  const note = source ? String(source.note || source.source_type || '').replace(/[\r\n]+/g, ' ') : ''
+  const suffix = components.length > 1 ? ` 等 ${components.length} 项` : ''
+  return `${first.label || '组成项'} ${first.amount}${note ? `（${note}）` : ''}${suffix}`
+}
+
+export function unexplainedBalanceText(trace) {
+  const value = trace?.unexplained_balance
+  if (value === null || value === undefined) return '待确认（金额未知，不当作 0）'
+  if (String(value) === '0' || String(value) === '0.00') return `${value} 元（全部已解释）`
+  return `${value} 元（单列，不并入组成项合计）`
+}
+
+export function traceRuleIds(trace) {
+  const ids = []
+  for (const rule of trace?.rules || []) {
+    const id = rule?.id
+    if (!id || id === 'RULE-PENDING' || rule.status === 'missing') continue
+    if (!ids.includes(id)) ids.push(id)
+  }
+  return ids
+}
+
+export function extractRuleWhy(body) {
+  const text = String(body || '').trim()
+  if (!text) return ''
+  const sentences = text.split(/[\n。；;]+/).map(part => part.trim()).filter(Boolean)
+  const matched = sentences.filter(sentence =>
+    RULE_WHY_MARKERS.some(marker => sentence.includes(marker)))
+  return matched.length ? `${matched.join('；')}。` : ''
+}
+
+export function ruleImpactText(links) {
+  if (!Array.isArray(links) || !links.length) return '规则未关联目标，无法推导填错影响'
+  const parts = []
+  for (const link of links) {
+    const key = String(link?.target_key ?? '')
+    if (link?.target_type === 'report_line') {
+      const [statement, line] = key.split(':')
+      parts.push(`${SHORT_STATEMENT_LABELS[statement] || statement}第${line}行`)
+    } else if (link?.target_type === 'account') {
+      parts.push(`科目 ${key}`)
+    } else if (link?.target_type === 'tax_type') {
+      parts.push(`税种 ${TAX_TYPE_LABELS[key] || key}`)
+    } else if (link?.target_type === 'business_scene') {
+      parts.push(`业务场景 ${key}`)
+    } else if (link?.target_type) {
+      parts.push(`${link.target_type} ${key}`)
+    }
+  }
+  return parts.length ? `影响 ${parts.join('、')}` : '规则未关联目标，无法推导填错影响'
+}
+
+export function componentTaxText(component, trace) {
+  const ids = component?.tax_rule_ids || []
+  if (ids.length) return `已引用税种规则：${ids.join('、')}（口径见规则正文）`
+  const lineIds = trace?.tax_rule_ids || []
+  if (lineIds.length) return `本行税种规则：${lineIds.join('、')}（口径见规则正文）`
+  return '口径待核实（未找到税种规则，不推定抵扣或申报口径）'
+}
+
+export function ruleGapText(rule, detail) {
+  return detail?.gap_reason || rule?.gap_reason || '知识库没有该规则/报表行的生效规则'
+}
+
+function normalizeTraceSourceType(type) {
+  return TRACE_SOURCE_TYPE_MAP[type] || 'business_fact'
+}
+
+function briefNote(value, max = 2000) {
+  const text = String(value ?? '').replace(/[\r\n]+/g, ' ').trim()
+  return text.length > max ? `${text.slice(0, max - 1)}…` : text
+}
+
+export function collectTraceSourceRefs(trace, limit = 50) {
+  const refs = []
+  const seen = new Set()
+  const push = ref => {
+    const key = `${ref.source_type}|${ref.source_id ?? ''}|${ref.note ?? ''}`
+    if (seen.has(key)) return
+    seen.add(key)
+    refs.push(ref)
+  }
+  for (const link of trace?.source_links || []) {
+    push({
+      source_type: normalizeTraceSourceType(link.source_type),
+      source_id: link.source_id ?? null,
+      role: 'evidence',
+      amount: link.amount ?? null,
+      period: link.period ?? null,
+      as_of: link.as_of ?? null,
+      verification: link.verification || 'unverified',
+      note: briefNote(link.note || '报表行级来源'),
+    })
+  }
+  for (const component of trace?.components || []) {
+    const prefix = component.label ? `${component.label}：` : ''
+    for (const source of component.sources || []) {
+      push({
+        source_type: normalizeTraceSourceType(source.source_type),
+        source_id: source.source_id ?? null,
+        role: 'evidence',
+        amount: source.amount ?? null,
+        period: source.period ?? null,
+        as_of: null,
+        verification: source.verification || 'system_query',
+        note: briefNote(`${prefix}${source.note || source.source_type || '来源'}`),
+      })
+    }
+  }
+  if (trace?.version_id) {
+    push({
+      source_type: 'report_version', source_id: String(trace.version_id),
+      role: 'baseline', verification: 'system_query', note: '固定报表版本',
+    })
+  }
+  return { refs: refs.slice(0, limit), truncated: refs.length > limit }
+}
+
+export function buildTraceDraftPayload(trace, options = {}) {
+  if (!trace?.statement || !trace?.line?.code) {
+    throw new Error('缺少报表行定位，无法生成说明草稿')
+  }
+  const limit = Number.isInteger(options.sourceLimit) ? options.sourceLimit : 50
+  const statementLabel = trace.statement_label || STATEMENT_LABELS[trace.statement] || trace.statement
+  const line = trace.line
+  const rowPart = line.row === null || line.row === undefined ? '' : `第${line.row}行`
+  const columnLabel = COLUMN_LABELS[trace.column] || trace.column || ''
+  const position = `${statementLabel}${rowPart}${line.label || line.code}（${columnLabel}）`
+  const { refs, truncated } = collectTraceSourceRefs(trace, limit)
+  const ruleIds = traceRuleIds(trace)
+  const amountText = trace.amount === null || trace.amount === undefined ? '待确认' : `${trace.amount} 元`
+  const unresolved = unexplainedBalanceText(trace)
+  const componentLines = (trace.components || []).map(item => {
+    const source = (item.sources || [])[0]
+    const sourceText = source
+      ? `；${source.note || source.source_type || '来源'}${source.period ? `（${source.period}）` : ''}`
+      : ''
+    return `- ${item.label} ${item.amount}${item.period ? `（${item.period}）` : ''}${sourceText}`
+  })
+  if (!componentLines.length) componentLines.push('- 无逐笔组成项（不能当作 0）')
+  const unknownLines = (trace.unknowns || []).map(item =>
+    `- ${item.item || item.code}：${item.message}${item.amount ? `（${item.amount} 元）` : ''}`)
+  const pendingRule = (trace.rules || []).find(rule => rule.id === 'RULE-PENDING')
+  const ruleLine = ruleIds.length ? ruleIds.join('、')
+    : `规则待补充：${pendingRule?.gap_reason || '知识库没有该报表行的生效规则'}`
+  const sourceSummary = traceSourceSummary(trace)
+  const plainLines = [
+    `数字解释：${position}`,
+    `涉及期间：${trace.period || '待确认'}`,
+    `报表金额：${amountText}`,
+    `未解释余额：${unresolved}`,
+    `来源摘要：${sourceSummary}`,
+    '组成项：', ...componentLines,
+    '未知或未解释项：', ...(unknownLines.length ? unknownLines : ['- 无']),
+    `规则依据：${ruleLine}`,
+    `定位：${trace.anchor_key || '待确认'} / ${trace.statement}:${line.code}`,
+    ...(truncated ? [`来源较多，草稿只保留前 ${limit} 条；完整来源在数字下钻查看。`] : []),
+    '处理口径：未解释余额单列，未知不当作 0；本说明不改账，确认不代表税务页面已接受。',
+  ]
+  const markdownLines = [
+    '### 数字解释',
+    `- 定位：${position}`,
+    `- 涉及期间：${trace.period || '待确认'}`,
+    `- 报表金额：${amountText}`,
+    `- 未解释余额：${unresolved}`,
+    `- 来源摘要：${sourceSummary}`, '',
+    '### 组成项', ...componentLines, '',
+    '### 未知或未解释项', ...(unknownLines.length ? unknownLines : ['- 无']), '',
+    '### 规则依据', `- ${ruleLine}`, '',
+    ...(truncated ? [`> 来源较多，草稿只保留前 ${limit} 条；完整来源在数字下钻查看。`, ''] : []),
+    '### 处理口径', '- 未解释余额单列，未知不当作 0；本说明不改账，确认不代表税务页面已接受。',
+  ]
+  return {
+    target_key: `${trace.statement}:${line.code}`,
+    title: `${statementLabel}${rowPart}${line.label || line.code}（${columnLabel}）数字解释`.slice(0, 200),
+    body_plain: plainLines.join('\n'),
+    body_markdown: markdownLines.join('\n'),
+    rule_ids: ruleIds,
+    source_refs: refs,
+    ...(trace.anchor_key ? { anchor_key: trace.anchor_key } : {}),
+    ...(trace.version_id ? { version_id: trace.version_id } : {}),
+  }
+}

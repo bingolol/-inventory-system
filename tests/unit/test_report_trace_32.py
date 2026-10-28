@@ -8,8 +8,8 @@ import models
 from finance_integration import EXPENSE_ACCOUNT_CODE_MAP  # noqa: F401 保证图表初始化同一入口
 from knowledge.report_rows import TEMPLATE_EXTRA_KEYS, TEMPLATE_REPORT_ROWS
 from models_finance import AccountMove, AccountMoveLine, Ledger, LedgerAccount
-from models_knowledge import KnowledgeRule, KnowledgeRuleLink, KnowledgeRuleSource
-from models_reporting import ReportVersion
+from models_knowledge import KnowledgeRule, KnowledgeRuleGap, KnowledgeRuleLink, KnowledgeRuleSource
+from models_reporting import ReportSourceLink, ReportVersion
 from services.report_identity import report_fingerprint
 from services.report_trace import build_number_trace, resolve_coverage_status
 from services.report_versions import current_report
@@ -260,3 +260,95 @@ def test_expense_detail_row_uses_expense_category_not_whole_account(db):
     assert [item['account_code'] for item in trace['components']] == ['6602']
     assert _d(trace['components'][0]['amount']) == Decimal('33.21')
     assert trace['coverage_status'] == 'complete'
+
+
+def _knowledge_rule(db, rule_id, links, *, body='测试正文', common_errors=None):
+    """插入带来源和目标链接的规则版本，用于下钻中的规则/税种口径测试。"""
+    rule = KnowledgeRule(
+        rule_id=rule_id, version=1, domain='tax' if rule_id.startswith('TAX-') else 'accounting',
+        scope='global', title=f'{rule_id} 标题', body=body, conditions={},
+        effective_from='2020-01-01', effective_to=None, status='active',
+        verification_status='verified', verification_note='', examples=[],
+        common_errors=common_errors or [],
+    )
+    db.add(rule)
+    db.flush()
+    db.add(KnowledgeRuleSource(
+        rule_version_id=rule.id, source_type='regulation', title='测试依据',
+        document_no='TEST-001', url='https://example.invalid/rule',
+        publish_date='2020-01-01', review_date='2026-10-01', excerpt='测试条款',
+        is_primary=True,
+    ))
+    for target_type, target_key in links:
+        db.add(KnowledgeRuleLink(rule_version_id=rule.id, target_type=target_type,
+                                 target_key=target_key))
+    db.flush()
+    return rule
+
+
+def test_trace_returns_row_source_links_and_one_line_summary(db, report):
+    db.add(ReportSourceLink(
+        account_id=1, target_type='report_line', target_key='balance_sheet:BS-39',
+        source_type='account_move', source_id='9001', role='evidence',
+        amount=Decimal('200.00'), period='2026-09-10', verification='system_query',
+        note='房租付款凭证',
+    ))
+    db.add(ReportSourceLink(
+        account_id=1, target_type='report_line', target_key='balance_sheet:39',
+        source_type='user_statement', source_id='note-39', role='evidence',
+        amount=None, period=None, verification='user_stated', note='用户口述来源',
+    ))
+    db.flush()
+    trace = _trace(db, 'balance_sheet', 39)
+    assert [link['note'] for link in trace['source_links']] == ['房租付款凭证', '用户口述来源']
+    assert trace['source_summary'] == '行级来源：房租付款凭证 等 2 条'
+    assert trace['source_summary'].count('\n') == 0
+
+
+def test_trace_source_summary_uses_component_when_no_row_links(db, report):
+    trace = _trace(db, 'balance_sheet', 39)
+    assert trace['source_summary'].startswith('其他应付款 200.00')
+    assert '等 1 项' not in trace['source_summary']
+
+
+def test_trace_source_summary_is_not_zero_when_no_components(db, report):
+    trace = _trace(db, 'balance_sheet', 5)
+    assert trace['components'] == []
+    assert trace['source_summary'] == '无逐笔来源'
+
+
+def test_trace_pending_rule_carries_explicit_gap_reason(db, report):
+    db.add(KnowledgeRuleGap(
+        target_type='report_line', target_key='balance_sheet:39', scope='global',
+        scope_key='global', reason='个人垫付规则待补充', status='waived', source_note='',
+    ))
+    db.flush()
+    trace = _trace(db, 'balance_sheet', 39)
+    pending = next(rule for rule in trace['rules'] if rule['id'] == 'RULE-PENDING')
+    assert pending['gap_reason'] == '个人垫付规则待补充'
+
+
+def test_component_exposes_tax_rule_ids_and_account_gap_reason(db, report):
+    _knowledge_rule(db, 'ACC-GL-222110', [('account', '222110')],
+                    body='应交城建税按实际缴纳的增值税计算。',
+                    common_errors=['把附加税计入管理费用'])
+    _knowledge_rule(db, 'TAX-SUR-TEST', [('tax_type', 'surcharge')],
+                    body='附加税以实际缴纳的流转税为计税依据。')
+    db.add(KnowledgeRuleGap(
+        target_type='account', target_key='1405', scope='global', scope_key='global',
+        reason='存货科目规则待补充', status='waived', source_note='',
+    ))
+    db.flush()
+
+    trace = _trace(db, 'balance_sheet', 36)
+    component = next(item for item in trace['components']
+                     if item['account_code'] == '222110')
+    assert component['tax_rule_ids'] == ['TAX-SUR-TEST']
+    assert 'TAX-SUR-TEST' in trace['tax_rule_ids']
+    assert 'TAX-SUR-TEST' in component['rule_ids']
+
+    inventory = _trace(db, 'balance_sheet', 9)
+    stock = next(item for item in inventory['components']
+                 if item['account_code'] == '1405')
+    assert stock['rule_ids'] == []
+    assert stock['gap_reason'] == '存货科目规则待补充'

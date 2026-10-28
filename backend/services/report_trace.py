@@ -11,14 +11,17 @@ from errors import BusinessError, ErrorCode
 from knowledge.report_rows import TEMPLATE_REPORT_ROWS, data_keys
 from knowledge.resolver import RuleVersionConflict, load_records, resolve_target
 from models_finance import AccountMove, AccountMoveLine, LedgerAccount
-from models_reporting import ReportBaselineDecision, ReportExplanationDraft, ReportWarning
+from models_knowledge import KnowledgeRuleGap
+from models_reporting import (
+    ReportBaselineDecision, ReportExplanationDraft, ReportSourceLink, ReportWarning,
+)
 from reports.definitions.balance_sheet import BALANCE_SHEET
 from reports.dsl import Formula
 from reports.engine import ReportEngine
 from services.report_contract import (
     DEFAULT_COLUMN, STATEMENT_LABELS, STATEMENT_PREFIX, STATEMENTS,
     anchor_key, format_amount, resolve_report_target, serialize_explanation,
-    serialize_warnings,
+    serialize_source_link, serialize_warnings,
 )
 from services.knowledge_rules import describe_rule_refs
 from utils import _d, Q2, end_of_day
@@ -758,14 +761,52 @@ def _warnings_for(db: Session, account_id: int, anchor: str, line_code: str, col
 
 def _drafts_for(db: Session, account_id: int, anchor: str, statement: str, line_code: str,
                 version=None):
+    line_no = line_code.split('-')[-1]
     query = db.query(ReportExplanationDraft).filter(
         ReportExplanationDraft.account_id == account_id,
         ReportExplanationDraft.anchor_key == anchor,
-        ReportExplanationDraft.target_key.in_((f'{statement}:{line_code}', line_code)),
+        ReportExplanationDraft.target_key.in_(
+            (f'{statement}:{line_code}', f'{statement}:{line_no}', line_code)),
     )
     query = (query.filter(ReportExplanationDraft.version_id == version.id) if version is not None
              else query.filter(ReportExplanationDraft.version_id.is_(None)))
     return [serialize_explanation(db, row) for row in query.order_by(ReportExplanationDraft.id).all()]
+
+
+ROW_SOURCE_TARGET_TYPES = ('report_line', 'trace_line')
+
+
+def _row_source_links(db: Session, account_id: int, statement: str, line_code: str) -> list[dict]:
+    """读取报表行级来源链接；没有来源时返回空列表，不伪造。"""
+    line_no = line_code.split('-')[-1]
+    rows = db.query(ReportSourceLink).filter(
+        ReportSourceLink.account_id == account_id,
+        ReportSourceLink.target_type.in_(ROW_SOURCE_TARGET_TYPES),
+        ReportSourceLink.target_key.in_(
+            (f'{statement}:{line_code}', f'{statement}:{line_no}', line_code)),
+    ).order_by(ReportSourceLink.id).all()
+    return [serialize_source_link(row) for row in rows]
+
+
+def _trace_source_summary(components: list[dict], source_links: list[dict]) -> str:
+    """抽屉默认摘要的一行来源；只复述已有来源，不推断缺失项。"""
+    if source_links:
+        first = source_links[0]
+        note = ' '.join(str(first.get('note') or first.get('source_type') or '来源').split())
+        suffix = f' 等 {len(source_links)} 条' if len(source_links) > 1 else ''
+        return f'行级来源：{note}{suffix}'
+    if not components:
+        return '无逐笔来源'
+    first = components[0]
+    text = f"{first.get('label') or '组成项'} {first.get('amount')}"
+    sources = first.get('sources') or []
+    if sources:
+        note = ' '.join(str(sources[0].get('note') or sources[0].get('source_type') or '').split())
+        if note:
+            text += f'（{note}）'
+    if len(components) > 1:
+        text += f' 等 {len(components)} 项'
+    return text
 
 
 def _baseline_diff(db: Session, account_id: int, period_end: str, statement: str,
@@ -846,11 +887,34 @@ def _target_rule_ids(records, target_type: str, target_key: str, *, as_of,
     )]
 
 
+def _gap_reasons(db: Session, target_type: str, keys) -> dict[str, str]:
+    """批量读取显式缺口的说明，避免逐项查询。"""
+    wanted = [key for key in dict.fromkeys(keys) if key]
+    if not wanted:
+        return {}
+    rows = db.query(KnowledgeRuleGap).filter(
+        KnowledgeRuleGap.target_type == target_type,
+        KnowledgeRuleGap.target_key.in_(wanted),
+    ).order_by(KnowledgeRuleGap.id).all()
+    reasons = {}
+    for row in rows:
+        reasons.setdefault(row.target_key, row.reason)
+    return reasons
+
+
+def _component_gap_reason(code: str, reasons: dict[str, str]) -> str:
+    for key in _account_target_keys(code):
+        if reasons.get(key):
+            return reasons[key]
+    return '知识库没有该科目的生效规则'
+
+
 def _rules_for_components(db: Session, components: list[dict], statement: str,
-                          line_no, *, as_of: str, account_id: int) -> list[str]:
+                          line_no, *, as_of: str, account_id: int) -> dict:
     """按报表行/科目/税种目标解析当前有效规则编号，并回填每个组成项。
 
     只引用 rule_id，不复制规则正文；目标期末没有生效版本时不虚构规则。
+    返回规则编号、税种规则编号和缺口说明，供抽屉显示“规则待补充”的依据。
     """
     records = load_records(db)
     cache: dict[tuple[str, str], list[str]] = {}
@@ -862,13 +926,16 @@ def _rules_for_components(db: Session, components: list[dict], statement: str,
                                           as_of=as_of, account_id=account_id)
         return cache[key]
 
-    rule_ids = set(ids_for('report_line', f'{statement}:{line_no}'))
+    line_key = f'{statement}:{line_no}'
+    rule_ids = set(ids_for('report_line', line_key))
     tax_types = set(LINE_TAX_TYPES.get((statement, line_no), ()))
+    account_codes = []
     account_ids: dict[str, set[str]] = {}
     for item in components:
         code = str(item.get('account_code') or '').strip()
         if not code or code in account_ids:
             continue
+        account_codes.append(code)
         account_ids[code] = {
             rule_id for key in _account_target_keys(code)
             for rule_id in ids_for('account', key)
@@ -877,15 +944,28 @@ def _rules_for_components(db: Session, components: list[dict], statement: str,
         if tax_type:
             tax_types.add(tax_type)
     tax_ids = {tax_type: set(ids_for('tax_type', tax_type)) for tax_type in tax_types}
+    all_tax_ids = {rule_id for ids in tax_ids.values() for rule_id in ids}
     for item in components:
         code = str(item.get('account_code') or '').strip()
         ids = set(account_ids.get(code, ()))
-        ids.update(tax_ids.get(ACCOUNT_TAX_TYPES.get(code), ()))
+        tax_type = ACCOUNT_TAX_TYPES.get(code)
+        component_tax_ids = set(tax_ids.get(tax_type, ()))
+        ids.update(component_tax_ids)
         item['rule_ids'] = sorted(ids)
+        item['tax_rule_ids'] = sorted(component_tax_ids)
         rule_ids.update(ids)
-    for ids in tax_ids.values():
-        rule_ids.update(ids)
-    return sorted(rule_ids)
+    rule_ids.update(all_tax_ids)
+
+    account_gap_keys = [key for code in account_codes for key in _account_target_keys(code)]
+    account_gaps = _gap_reasons(db, 'account', account_gap_keys)
+    for item in components:
+        if not item.get('rule_ids'):
+            item['gap_reason'] = _component_gap_reason(
+                str(item.get('account_code') or '').strip(), account_gaps)
+
+    line_gap = _gap_reasons(db, 'report_line', [line_key]).get(line_key, '')
+    return {'rule_ids': sorted(rule_ids), 'tax_rule_ids': sorted(all_tax_ids),
+            'line_gap_reason': line_gap}
 
 
 def build_number_trace(db: Session, account_id: int, *, statement: str, line: str,
@@ -931,15 +1011,20 @@ def build_number_trace(db: Session, account_id: int, *, statement: str, line: st
     drafts = _drafts_for(db, account_id, resolved_anchor, statement, line_code, version=version)
     baseline = _baseline_diff(db, account_id, period_end, statement, line_code, version=version)
     draft_rule_ids = {rule for draft in drafts for rule in (draft.get('rule_ids') or [])}
+    rule_meta = {'tax_rule_ids': [], 'line_gap_reason': ''}
     try:
-        rule_ids = set(_rules_for_components(
+        rule_meta = _rules_for_components(
             db, components, statement, row.get('line_no'),
             as_of=period_end, account_id=account_id,
-        ))
-        rule_ids |= draft_rule_ids
+        )
+        rule_ids = set(rule_meta['rule_ids']) | draft_rule_ids
         rules = rules_for_trace(db, sorted(rule_ids), as_of=period_end, account_id=account_id)
     except RuleVersionConflict as exc:
         rules = [_conflict_rule(ErrorCode.KNOWLEDGE_RULE_VERSION_CONFLICT, str(exc))]
+    pending_gap = rule_meta.get('line_gap_reason') or '知识库没有该报表行的生效规则'
+    for rule in rules:
+        if rule.get('id') == 'RULE-PENDING':
+            rule['gap_reason'] = rule.get('gap_reason') or pending_gap
     unknowns = _unknowns(report, row, difference, row_amount)
     keys = _row_data_keys(statement, row.get('line_no'))
     if not components:
@@ -951,6 +1036,8 @@ def build_number_trace(db: Session, account_id: int, *, statement: str, line: st
                         '该报表行有取数键，但本期没有可列示的逐笔组成项；空白或0不代表已经核对'),
         })
     coverage = resolve_coverage_status(row_amount, components, difference)
+    source_links = _row_source_links(db, account_id, statement, line_code)
+    source_summary = _trace_source_summary(components, source_links)
     formula = ' + '.join(
         f"{item['label']} {item['amount']}" for item in components
     ) if components else str(row.get('name') or '')
@@ -971,6 +1058,9 @@ def build_number_trace(db: Session, account_id: int, *, statement: str, line: st
         'unexplained_balance': format_amount(difference),
         'unknowns': unknowns,
         'rules': rules,
+        'tax_rule_ids': rule_meta.get('tax_rule_ids', []),
+        'source_summary': source_summary,
+        'source_links': source_links,
         'baseline_diff': baseline,
         'warnings': warnings,
         'explanation_drafts': drafts,
