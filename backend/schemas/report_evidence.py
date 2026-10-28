@@ -11,7 +11,7 @@ from schemas.financial_report import FinancialReportSelection
 class StrictEvidenceInput(BaseModel):
     model_config = ConfigDict(extra='forbid', allow_inf_nan=False, str_strip_whitespace=True)
 
-    @field_validator('period_start', 'period_end', 'occurred_on', 'submitted_on', mode='before', check_fields=False)
+    @field_validator('period_start', 'period_end', 'occurred_on', 'submitted_on', 'archived_on', mode='before', check_fields=False)
     @classmethod
     def validate_explicit_dates(cls, value):
         """外部事实只接受明确日历日期，不把数字解释为时间戳。"""
@@ -109,6 +109,14 @@ class DeclareReportSubmission(StrictEvidenceInput):
     submission_kind: Literal['financial_report', 'income_tax']
     submitted_on: date
     note: str = Field(..., min_length=1, max_length=2000)
+
+
+class ArchiveRecordInput(StrictEvidenceInput):
+    """归档证据只登记外部存储事实，不改变申报、缴款或入账状态。"""
+    storage_location: str = Field(..., min_length=1, max_length=500, pattern=r'\S')
+    archived_on: date
+    verification_result: Literal['matched', 'mismatch']
+    note: str = Field('', max_length=2000)
 
 
 class EvidenceFileInput(StrictEvidenceInput):

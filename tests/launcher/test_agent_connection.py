@@ -131,6 +131,23 @@ sys.stdout.write('RESULT:' + json.dumps(payload, ensure_ascii=False) + '\\n')
         self.assertEqual(result["code"], "ACCOUNT_NOT_FOUND")
         self.assertEqual(result["available_count"], 2)
 
+    def test_report_tool_descriptions_and_skill_carry_four_report_rules(self):
+        """报表四条规则写进工具描述与技能，助手不是流程必需。"""
+        from mcp_server import tools
+        names = {'get_report_version', 'save_report_version', 'export_report_version',
+                 'declare_report_submission'}
+        text = ' '.join(item.get('description', '')
+                        for item in tools.TOOL_TEMPLATES if item['name'] in names)
+        skill = (Path(__file__).resolve().parents[2] / '.agents' / 'skills' /
+                 'finance-agent' / 'SKILL.md').read_text(encoding='utf-8')
+        for phrase in ('先读已保存事实', '旧报表不混新账', '草稿标版本', '导出不等于成功'):
+            self.assertIn(phrase, text)
+            self.assertIn(phrase, skill)
+        for state in ('已导出', '已申报', '有回执', '已缴款', '已入账', '已归档'):
+            self.assertIn(state, text)
+        self.assertIn('不能手工置位', text)
+        self.assertIn('助手不是流程必需', skill)
+
     def test_unselected_account_and_wrong_instance_use_complete_tool_error_protocol(self):
         result = self.run_scenario("""
 import asyncio, json

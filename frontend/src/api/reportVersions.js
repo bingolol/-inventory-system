@@ -5,6 +5,7 @@ export const getReportVersion = id => api.get(`/report-versions/${id}`)
 export const saveReportVersion = data => api.post('/report-versions', data)
 export const reviewReportEvidence = data => api.post('/report-versions/evidence/review', data)
 export const declareReportSubmission = data => api.post('/report-versions/declaration', data)
+export const recordReportArchive = (id, data) => api.post(`/report-versions/${id}/archive`, data)
 export const attachReportEvidence = (id, kind, file) => {
   const form = new FormData()
   form.append('kind', kind)

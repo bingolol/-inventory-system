@@ -1,6 +1,16 @@
 <template>
   <section data-testid="report-evidence" class="report-evidence">
     <h4>本版本的外部资料与结果</h4>
+    <div data-testid="status-chain" class="report-status-chain">
+      <div v-for="item in statusChain" :key="item.key" class="report-status-item" :data-testid="`status-${item.key}`">
+        <span class="report-status-name">{{ item.label }}</span>
+        <span class="status-badge" :class="chainTone(item)">{{ chainItemText(item) }}</span>
+        <span v-if="chainItemDetail(item)" class="report-status-detail">{{ chainItemDetail(item) }}</span>
+      </div>
+    </div>
+    <p data-testid="external-status-text" class="report-status-summary">{{ version.external_status_text }}</p>
+    <p class="report-status-note">{{ version.posting_note }}</p>
+    <p class="report-status-note">{{ version.archive_note }}</p>
     <p data-testid="financial-submission-state">财务报表报送：<span class="status-badge info">{{ statusText[version.submission_status] }}</span></p>
     <p>企业所得税报送：<span class="status-badge info">{{ statusText[version.income_tax_submission_status] }}</span></p>
     <p data-testid="payment-state">缴款凭证：<span class="status-badge info">{{ statusText[version.payment_status] }}</span></p>
@@ -16,7 +26,7 @@
     <p>本机读取文字PDF或.xls（最大8MB）；扫描件可下载原件后手动核对。上传和导出均不代表报送或缴款成功。</p>
     <el-table v-if="version.evidence.length" :data="version.evidence" border size="small">
       <el-table-column prop="filename" label="原件／保存文件" min-width="200" />
-      <el-table-column label="类型／核对" min-width="180"><template #default="{ row }">{{ kindNames[row.kind] }} · {{ row.revision ? `已核对${row.revision}版` : row.kind === 'user_declaration' ? '仅用户声明' : row.kind === 'export_file' ? '文件已回读' : '待核对' }}</template></el-table-column>
+      <el-table-column label="类型／核对" min-width="180"><template #default="{ row }">{{ kindNames[row.kind] }} · {{ row.revision ? `已核对${row.revision}版` : row.kind === 'user_declaration' ? '仅用户声明' : row.kind === 'export_file' ? '文件已回读' : row.kind === 'archive_record' ? '人工登记' : '待核对' }}</template></el-table-column>
       <el-table-column label="操作" width="190"><template #default="{ row }"><el-button link :disabled="busy" @click="download(row)">下载原件</el-button><el-button v-if="reviewable(row)" link type="primary" :disabled="busy" @click="selectedId = row.id">{{ row.revision ? '查看／更正' : '核对' }}</el-button></template></el-table-column>
     </el-table>
     <ReportEvidenceReview v-if="selected" :key="`${selected.id}:${selected.revision}`" :evidence="selected" :version="version" :busy="busy" @review="review" @invalid="error = $event" />
@@ -29,6 +39,20 @@
         <FormField label="声明说明"><el-input v-model="declaration.note" type="textarea" aria-label="声明说明" :disabled="busy" required maxlength="2000" /></FormField>
         <el-button native-type="submit" :disabled="busy" :loading="busy">记录报送声明</el-button>
       </form>
+    </details>
+    <details class="report-evidence-archive">
+      <summary>记录归档（存储位置、日期、核对结果）</summary>
+      <form @submit.prevent="archive">
+        <FormField label="存储位置"><el-input v-model="archiveForm.storage_location" aria-label="归档存储位置" :disabled="busy" required maxlength="500" /></FormField>
+        <FormField label="归档日期"><input v-model="archiveForm.archived_on" type="date" aria-label="归档日期" :disabled="busy" required></FormField>
+        <FormField label="核对结果"><select v-model="archiveForm.verification_result" aria-label="归档核对结果" :disabled="busy" required><option value="" disabled>请选择核对结果</option><option value="matched">与版本文件一致</option><option value="mismatch">有差异</option></select></FormField>
+        <FormField label="归档说明"><el-input v-model="archiveForm.note" type="textarea" aria-label="归档说明" :disabled="busy" maxlength="2000" /></FormField>
+        <el-button native-type="submit" :disabled="busy" :loading="busy">保存归档记录</el-button>
+      </form>
+      <ul v-if="version.archive_records?.length" data-testid="archive-records">
+        <li v-for="record in version.archive_records" :key="record.evidence_id">{{ record.archived_on }} · {{ record.storage_location }} · {{ record.verification_result === 'matched' ? '与版本文件一致' : '有差异' }}<span v-if="record.note">：{{ record.note }}</span></li>
+      </ul>
+      <p>归档只登记外部存储事实，不改变申报、缴款或入账状态。</p>
     </details>
     <div class="report-evidence-export">
       <h4>导出本固定版本</h4>
@@ -47,19 +71,22 @@ import { ElMessage } from 'element-plus'
 import FormField from './FormField.vue'
 import ReportEvidenceReview from './ReportEvidenceReview.vue'
 import ReportEvidenceComparisons from './ReportEvidenceComparisons.vue'
-import { attachReportEvidence, reviewReportEvidence, declareReportSubmission, downloadReportEvidence, previewVersionExport, exportVersion } from '../api/reportVersions'
+import { attachReportEvidence, reviewReportEvidence, declareReportSubmission, recordReportArchive, downloadReportEvidence, previewVersionExport, exportVersion } from '../api/reportVersions'
 import { downloadBlob } from '../api/export'
 import { handleError } from '../utils/errorHandler'
+import { chainItemDetail, chainItemText, chainTone } from '../utils/reportStatus'
 const props = defineProps({ version: { type: Object, required: true } })
 const emit = defineEmits(['changed'])
 const busy = ref(false), error = ref(''), kind = ref('historical_report'), file = ref(null), selectedId = ref(null)
 const template = ref(null), preview = ref(null)
 const declaration = reactive({ submission_kind: 'financial_report', submitted_on: '', note: '' })
+const archiveForm = reactive({ storage_location: '', archived_on: '', verification_result: '', note: '' })
 const selected = computed(() => props.version.evidence.find(row => row.id === selectedId.value))
+const statusChain = computed(() => props.version.status_chain || [])
 let alive = true
 onBeforeUnmount(() => { alive = false })
 const statusText = { no_evidence: '暂无凭证', documents_only: '仅有资料待核对', user_declared: '用户声明已报送，待回执核实', receipt_confirmed: '成功回执已核对', receipt_failed: '失败回执已核对', receipt_conflict: '同日回执结果冲突，须核对实际报送次序', payment_proof_confirmed: '已有缴款证明，须核对是否缴清', payment_failed: '缴款失败凭证已核对' }
-const kindNames = { historical_report: '历史报表', submission_receipt: '报送回执', payment_receipt: '缴款凭证', user_declaration: '用户报送声明', export_file: '导出文件' }
+const kindNames = { historical_report: '历史报表', submission_receipt: '报送回执', payment_receipt: '缴款凭证', user_declaration: '用户报送声明', export_file: '导出文件', archive_record: '归档记录' }
 const reviewable = row => ['historical_report', 'submission_receipt', 'payment_receipt'].includes(row.kind)
 async function run(action) {
   if (busy.value) return
@@ -80,6 +107,10 @@ const declare = () => run(async () => {
   await declareReportSubmission({ version_id: props.version.id, ...declaration })
   if (alive) { emit('changed'); ElMessage.success('已记录用户声明，尚无成功回执证明') }
 })
+const archive = () => run(async () => {
+  await recordReportArchive(props.version.id, { ...archiveForm })
+  if (alive) { emit('changed'); ElMessage.success('已登记归档证据，不改变申报或缴款状态') }
+})
 const download = row => run(async () => {
   const result = await downloadReportEvidence(props.version.id, row.id)
   if (alive) downloadBlob(result.data, row.filename, '', result.headers['content-disposition'])
@@ -97,6 +128,12 @@ const exportSaved = () => run(async () => {
 <style scoped>
 .report-evidence { margin-top: 20px; border-top: 1px solid var(--border-color); padding-top: 12px; min-width: 0; }
 .report-evidence p { color: var(--text-regular); line-height: 1.6; }
+.report-status-chain { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 8px; margin: 10px 0; }
+.report-status-item { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; padding: 8px 10px; border: 1px solid var(--border-color); border-radius: 6px; }
+.report-status-name { font-weight: 600; }
+.report-status-detail { color: var(--text-secondary); font-size: 13px; }
+.report-status-summary { font-weight: 600; }
+.report-status-note { color: var(--text-secondary); }
 .report-evidence-controls { display: flex; flex-wrap: wrap; gap: 12px; align-items: end; margin: 12px 0; }
 .report-evidence-controls label { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
 .report-evidence input, .report-evidence select { max-width: 100%; padding: 7px; color: var(--text-primary); background: var(--bg-card, white); font: inherit; border: 1px solid var(--border-color, #c0c4cc); border-radius: 4px; }

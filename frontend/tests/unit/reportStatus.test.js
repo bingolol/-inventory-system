@@ -1,0 +1,43 @@
+import { describe, expect, it } from 'vitest'
+import { chainItemDetail, chainItemText, chainTone, summarizeStatusChain } from '../../src/utils/reportStatus'
+
+const item = (key, state, detail = {}) => ({ key, label: key, state, detail })
+const labeled = (key, label, state, detail = {}) => ({ key, label, state, detail })
+
+describe('报表版本六态文案', () => {
+  it('用户声明只说待外部确认，不说已受理', () => {
+    expect(chainItemText(item('submitted', 'declared'))).toBe('用户声明已报送，待外部确认')
+    expect(chainItemText(item('submitted', 'declared'))).not.toContain('已受理')
+  })
+
+  it('导出、回执、缴款、入账、归档分别翻译', () => {
+    expect(chainItemText(item('exported', 'exported'))).toBe('已导出')
+    expect(chainItemText(item('receipt', 'none'))).toBe('无回执')
+    expect(chainItemText(item('paid', 'documents_only'))).toBe('仅有缴款资料待核对')
+    expect(chainItemText(item('posted', 'not_applicable'))).toBe('不适用（无应缴税款）')
+    expect(chainItemText(item('archived', 'archived_with_difference'))).toBe('已归档，核对有差异')
+  })
+
+  it('已入账显示凭证号，待入账显示应缴金额', () => {
+    expect(chainItemDetail(item('posted', 'posted', { voucher_numbers: ['记-01', '记-02'] })))
+      .toBe('凭证号：记-01、记-02')
+    expect(chainItemDetail(item('posted', 'pending', { due: [{ amount: '100.00', tax_type: 'vat' }] })))
+      .toBe('应缴 100.00 元（vat）')
+  })
+
+  it('归档详情显示日期与存储位置，状态摘要保留独立六态', () => {
+    const chain = [
+      labeled('exported', '已导出', 'exported', { count: 1, files: [{ filename: '报表.xls' }] }),
+      labeled('submitted', '已申报', 'declared', { declarations: [{ submitted_on: '2026-10-23', submission_kind: 'financial_report' }] }),
+      labeled('receipt', '有回执', 'none'),
+      labeled('paid', '已缴款', 'none'),
+      labeled('posted', '已入账', 'not_applicable'),
+      labeled('archived', '已归档', 'archived', { latest: { archived_on: '2026-10-25', storage_location: '归档盘/A' } }),
+    ]
+    expect(chainItemDetail(chain[5])).toBe('2026-10-25 · 归档盘/A')
+    expect(summarizeStatusChain(chain)).toContain('已导出：已导出')
+    expect(summarizeStatusChain(chain)).toContain('已申报：用户声明已报送，待外部确认')
+    expect(chainTone(chain[1])).toBe('warning')
+    expect(chainTone(chain[4])).toBe('info')
+  })
+})

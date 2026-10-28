@@ -1,0 +1,196 @@
+"""#32-B 外部状态链：六态独立、已入账由凭证推导、归档证据不改申报状态。"""
+from datetime import date, datetime
+from decimal import Decimal
+
+import pytest
+
+from commands.base import dispatch
+from commands.report_evidence_commands import DeclareReportSubmissionCommand, RecordReportArchive
+from models import Payment
+from models_finance import AccountMove, IncomeTaxDeclaration, Ledger, VATDeclaration
+from models_reporting import ReportEvidence, ReportVersion
+from schemas.report_evidence import DeclareReportSubmission
+from services.report_evidence import evidence_summary
+from tests.factories import ensure_default_account
+
+PERIOD_START, PERIOD_END = '2026-07-01', '2026-09-30'
+
+
+@pytest.fixture
+def version(db):
+    ensure_default_account(db, account_id=1)
+    row = ReportVersion(account_id=1, report_type='quarterly', reference_date=PERIOD_END,
+        period_start=PERIOD_START, period_end=PERIOD_END, basis_note='T6 六态测试',
+        snapshot={'taxpayer_name': '虚构主体', 'taxpayer_id': None, 'period_end': PERIOD_END},
+        snapshot_sha256='0' * 64)
+    db.add(row)
+    db.flush()
+    return row
+
+
+def _evidence(db, version, kind, payload, sha, filename='虚构资料.json'):
+    row = ReportEvidence(account_id=1, version_id=version.id, kind=kind, filename=filename,
+        content=b'{}', sha256=sha, extraction=payload)
+    db.add(row)
+    db.flush()
+    return row
+
+
+def _summary(db, version):
+    return evidence_summary(db, 1, version.id, {})
+
+
+def _declare(db, version):
+    dispatch(DeclareReportSubmissionCommand(account_id=1, operator='user',
+        data=DeclareReportSubmission(version_id=version.id, submission_kind='financial_report',
+            submitted_on=date(2026, 10, 23), note='用户表示已报送，尚无回执')), db)
+
+
+def _move(db, name, source_model, source_id=None, reverse_of=None, move_date=date(2026, 9, 30)):
+    ledger = db.query(Ledger).filter(Ledger.code == 'test').one()
+    move = AccountMove(ledger_id=ledger.id, name=name, move_type='manual',
+        date_l1=move_date, state='posted', source_model=source_model, source_id=source_id,
+        amount_total_l2=Decimal('100.00'), is_reversal=reverse_of is not None,
+        reversed_entry_id=reverse_of)
+    db.add(move)
+    db.flush()
+    return move
+
+
+def _vat_due(db, amount=Decimal('100.00')):
+    db.add(VATDeclaration(account_id=1, period='2026-Q3', taxpayer_type='small_scale',
+        vat_payable_l1=amount, period_start=date(2026, 7, 1), period_end=date(2026, 9, 30)))
+    db.flush()
+
+
+def test_exported_and_declared_are_separate_and_a14_stays_unconfirmed(db, version):
+    _evidence(db, version, 'export_file', {'extraction_status': 'verified_export'},
+        'a' * 64, filename='财务报表_版本1.xls')
+    _declare(db, version)
+    summary = _summary(db, version)
+    assert summary['export_status'] == 'exported'
+    assert summary['submission_status'] == 'user_declared'
+    assert summary['external_status_text'] == '资料已收到 / 外部状态待确认'
+    states = {item['key']: item['state'] for item in summary['status_chain']}
+    assert states == {'exported': 'exported', 'submitted': 'declared', 'receipt': 'none',
+        'paid': 'none', 'posted': 'not_applicable', 'archived': 'not_archived'}
+    assert summary['receipt_events'] == []
+    assert summary['declarations'][0]['submitted_on'] == '2026-10-23'
+
+
+def test_export_alone_never_becomes_submission_or_receipt(db, version):
+    _evidence(db, version, 'export_file', {'extraction_status': 'verified_export'}, 'b' * 64)
+    summary = _summary(db, version)
+    assert summary['submission_status'] == 'no_evidence'
+    assert summary['external_status_text'] == '文件已导出，尚未记录报送；导出不等于申报或受理'
+    states = {item['key']: item['state'] for item in summary['status_chain']}
+    assert states['submitted'] == 'none' and states['receipt'] == 'none'
+
+
+def test_posted_uses_unreversed_tax_moves_and_payment_only_for_tax(db, version):
+    _vat_due(db)
+    assert _summary(db, version)['posted_status'] == 'pending'
+
+    payment = Payment(account_id=1, payment_type='tax', related_entity_type='tax_payable',
+        related_entity_id=0, amount_l1=Decimal('100.00'), payment_date_l1=datetime(2026, 9, 30),
+        tax_type='income_tax', tax_period='2026-Q3')
+    db.add(payment)
+    db.flush()
+    tax_move = _move(db, '记-缴税-01', 'payment', payment.id)
+    summary = _summary(db, version)
+    assert summary['posted_status'] == 'posted'
+    assert summary['posted_moves'][0]['name'] == '记-缴税-01'
+    assert summary['posted_moves'][0]['source_label'] == '税款缴款'
+    assert {item['key']: item['state'] for item in summary['status_chain']}['posted'] == 'posted'
+
+    _move(db, '冲红-记-缴税-01', 'payment', payment.id, reverse_of=tax_move.id)
+    after = _summary(db, version)
+    assert after['posted_status'] == 'pending'
+    assert '记-缴税-01' not in [move['name'] for move in after['posted_moves']]
+
+
+def test_non_tax_payment_move_does_not_count_as_posted(db, version):
+    _vat_due(db)
+    expense = Payment(account_id=1, payment_type='expense', related_entity_type='expense',
+        related_entity_id=0, amount_l1=Decimal('50.00'), payment_date_l1=datetime(2026, 9, 30))
+    db.add(expense)
+    db.flush()
+    _move(db, '记-费用付款', 'payment', expense.id)
+    summary = _summary(db, version)
+    assert summary['posted_status'] == 'pending'
+    assert summary['posted_moves'] == []
+
+
+def test_no_tax_due_and_no_move_is_not_applicable(db, version):
+    summary = _summary(db, version)
+    assert summary['posted_status'] == 'not_applicable'
+    assert summary['tax_due'] == []
+    assert '不适用' in summary['posting_note']
+    assert '不手工置位' in summary['posting_note']
+
+
+def test_archive_record_drives_archived_state_without_touching_submission(db, version):
+    first = dispatch(RecordReportArchive(account_id=1, operator='user', version_id=version.id,
+        storage_location='本地归档盘/2026/财务报表', archived_on=date(2026, 10, 25),
+        verification_result='matched', note='与版本文件逐页核对'), db)
+    summary = _summary(db, version)
+    assert summary['archive_status'] == 'archived'
+    assert summary['submission_status'] == 'no_evidence'
+    assert summary['archive_records'][0]['storage_location'] == '本地归档盘/2026/财务报表'
+    assert summary['archive_records'][0]['archived_on'] == '2026-10-25'
+    states = {item['key']: item['state'] for item in summary['status_chain']}
+    assert states['archived'] == 'archived' and states['submitted'] == 'none'
+
+    repeated = dispatch(RecordReportArchive(account_id=1, operator='user', version_id=version.id,
+        storage_location='本地归档盘/2026/财务报表', archived_on=date(2026, 10, 25),
+        verification_result='matched', note='与版本文件逐页核对'), db)
+    assert repeated['id'] == first['id']
+
+    dispatch(RecordReportArchive(account_id=1, operator='user', version_id=version.id,
+        storage_location='另一归档位置', archived_on=date(2026, 10, 26),
+        verification_result='mismatch', note='发现缺页'), db)
+    assert _summary(db, version)['archive_status'] == 'archived_with_difference'
+
+
+def test_archive_date_cannot_precede_period_end(db, version):
+    from errors import BusinessError
+    with pytest.raises(BusinessError) as error:
+        dispatch(RecordReportArchive(account_id=1, operator='user', version_id=version.id,
+            storage_location='本地归档盘', archived_on=date(2026, 9, 29),
+            verification_result='matched'), db)
+    assert error.value.code.value == 'REPORT_EVIDENCE_INVALID'
+    assert '归档日期' in error.value.data['reason']
+
+
+def test_tax_payment_after_period_end_is_attributed_by_tax_period(db, version):
+    _vat_due(db)
+    payment = Payment(account_id=1, payment_type='tax', related_entity_type='tax_payable',
+        related_entity_id=0, amount_l1=Decimal('100.00'), payment_date_l1=datetime(2026, 10, 15),
+        tax_type='vat', tax_period='2026-Q3')
+    db.add(payment)
+    db.flush()
+    _move(db, '记-10月缴税', 'payment', payment.id, move_date=date(2026, 10, 15))
+    summary = _summary(db, version)
+    assert summary['posted_status'] == 'posted'
+    assert summary['posted_moves'][0]['period'] == '2026-Q3'
+    assert summary['posted_moves'][0]['tax_type'] == 'vat'
+
+
+def test_snapshot_tax_payable_without_voucher_is_pending(db, version):
+    version.snapshot = {**version.snapshot, 'balance_sheet': [
+        {'line_no': 36, 'name': '应交税费', 'end_amount': '88.00', 'start_amount': '0.00'}]}
+    db.flush()
+    summary = _summary(db, version)
+    assert summary['posted_status'] == 'pending'
+    assert summary['tax_due'][0]['source'] == 'balance_sheet_tax_payable'
+    assert summary['tax_due'][0]['amount'] == '88.00'
+
+
+def test_income_tax_declaration_due_makes_posting_pending(db, version):
+    db.add(IncomeTaxDeclaration(account_id=1, period='2026-Q3', period_start=date(2026, 7, 1),
+        period_end=date(2026, 9, 30), income_type='company', tax_supplement_l1=Decimal('375.42')))
+    db.flush()
+    summary = _summary(db, version)
+    assert summary['posted_status'] == 'pending'
+    assert summary['tax_due'][0]['tax_type'] == 'income_tax'
+    assert summary['tax_due'][0]['amount'] == '375.42'

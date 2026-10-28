@@ -278,3 +278,78 @@ def test_concurrent_reviews_cannot_count_same_receipt_twice(client):
     assert sorted(response.status_code for response in responses) in ([200, 422], [200, 409])
     detail = client.get(f"/api/report-versions/{version['id']}", headers=headers()).json()
     assert detail['confirmed_income_tax_paid'] == '12.34'
+
+
+def test_status_chain_and_archive_record_are_derived_without_changing_submission(client):
+    version = create_version(client)
+    status = client.get(f"/api/report-versions/{version['id']}/status", headers=headers())
+    assert status.status_code == 200, status.text
+    payload = status.json()
+    assert [item['key'] for item in payload['status_chain']] == [
+        'exported', 'submitted', 'receipt', 'paid', 'posted', 'archived']
+    states = {item['key']: item['state'] for item in payload['status_chain']}
+    assert states == {'exported': 'not_exported', 'submitted': 'none', 'receipt': 'none',
+        'paid': 'none', 'posted': 'not_applicable', 'archived': 'not_archived'}
+    assert '不手工置位' in payload['posting_note']
+
+    archived = client.post(f"/api/report-versions/{version['id']}/archive", json={
+        'storage_location': '虚构归档盘/2026/财务报表', 'archived_on': '2026-10-25',
+        'verification_result': 'matched', 'note': '与版本文件逐页核对'}, headers=headers())
+    assert archived.status_code == 200, archived.text
+    assert archived.json()['archive']['storage_location'] == '虚构归档盘/2026/财务报表'
+    detail = client.get(f"/api/report-versions/{version['id']}", headers=headers()).json()
+    assert detail['archive_status'] == 'archived'
+    assert detail['submission_status'] == detail['payment_status'] == 'no_evidence'
+    assert {item['key']: item['state'] for item in detail['status_chain']}['archived'] == 'archived'
+
+    early = client.post(f"/api/report-versions/{version['id']}/archive", json={
+        'storage_location': '虚构归档盘/2026/财务报表', 'archived_on': '2026-09-29',
+        'verification_result': 'matched'}, headers=headers())
+    assert early.status_code == 422, early.text
+    assert early.json()['error']['code'] == 'REPORT_EVIDENCE_INVALID'
+    other = client.post('/api/accounts', json={'name': '归档隔离账本', 'code': 'REPORT-ARCHIVE-OTHER'},
+        headers=headers()).json()
+    isolated = client.get(f"/api/report-versions/{version['id']}/status", headers=headers(other['id']))
+    assert isolated.status_code == 404, isolated.text
+
+
+def test_export_and_declaration_without_receipt_stays_unconfirmed(client):
+    version = create_version(client)
+    template = build_template()
+    preview = client.post(f"/api/report-versions/{version['id']}/export/preview",
+        files={'template': ('税务模板.xls', template)}, headers=headers()).json()
+    exported = client.post(f"/api/report-versions/{version['id']}/export",
+        data={'expected_fingerprint': preview['fingerprint']},
+        files={'template': ('税务模板.xls', template)}, headers=headers())
+    assert exported.status_code == 200, exported.text[:100]
+    declaration = client.post('/api/report-versions/declaration', json={'version_id': version['id'],
+        'submission_kind': 'financial_report', 'submitted_on': '2026-10-23',
+        'note': '已报送并收到资料接收提示，尚无成功回执'}, headers=headers())
+    assert declaration.status_code == 200, declaration.text
+    status = client.get(f"/api/report-versions/{version['id']}/status", headers=headers()).json()
+    assert status['external_status_text'] == '资料已收到 / 外部状态待确认'
+    assert status['submission_status'] == 'user_declared'
+    states = {item['key']: item['state'] for item in status['status_chain']}
+    assert states['exported'] == 'exported' and states['submitted'] == 'declared'
+    assert states['receipt'] == 'none'
+
+
+def test_posted_status_shows_tax_voucher_number_from_unreversed_move(client):
+    assert client.post('/api/opening-balances', json={'date': '2026-01-01', 'cash_balance': '1000.00',
+        'paid_in_capital': '1000.00'}, headers=headers()).status_code == 200
+    version = create_version(client)
+    declared = client.post('/api/tax/income-tax-declaration', json={'period': '2026-Q3',
+        'declared_prepaid_cumulative': '0', 'actual_tax_payable': '100.00',
+        'reduction_amount': '0', 'tax_supplement': '100.00', 'special_business_prepaid': '0',
+        'notes': '虚构所得税申报'}, headers=headers())
+    assert declared.status_code == 200, declared.text
+    paid = client.post('/api/payments', json={'payment_type': 'tax', 'related_entity_type': 'tax_payable',
+        'related_entity_id': 0, 'amount': '100.00', 'payment_date': '2026-10-15T00:00:00',
+        'tax_type': 'income_tax', 'tax_period': '2026-Q3', 'description': '虚构所得税缴款'}, headers=headers())
+    assert paid.status_code == 200, paid.text
+    status = client.get(f"/api/report-versions/{version['id']}/status", headers=headers()).json()
+    assert status['posted_status'] == 'posted'
+    assert status['posted_moves'][0]['source_model'] == 'payment'
+    assert status['posted_moves'][0]['tax_type'] == 'income_tax'
+    assert status['posted_moves'][0]['period'] == '2026-Q3'
+    assert status['status_chain'][4]['detail']['voucher_numbers']

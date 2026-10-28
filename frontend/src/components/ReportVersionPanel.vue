@@ -25,6 +25,7 @@
       <p><strong>{{ detail.stale ? '已过期：当前账面或来源已变化，旧快照仍保留。' : '当前账面与保存快照一致。' }}</strong></p>
       <p>原口径：{{ detail.basis_note }}</p>
       <p v-if="detail.stale && !detail.differences.length" class="report-versions-help">金额相同，但报表来源或表头有变化，请核对后另存新版本。</p>
+      <p v-if="statusSummary" data-testid="version-status-summary" class="report-versions-help">{{ statusSummary }}</p>
       <el-table v-if="detail.differences.length" :data="detail.differences" border size="small">
         <el-table-column prop="name" label="差异项目" min-width="130" />
         <el-table-column label="所属列" min-width="110"><template #default="{ row }">{{ columnLabel(row.column) }}</template></el-table-column>
@@ -38,11 +39,12 @@
 </template>
 
 <script setup>
-import { ref, watch, onBeforeUnmount } from 'vue'
+import { ref, computed, watch, onBeforeUnmount } from 'vue'
 import { ElMessage } from 'element-plus'
 import FormField from './FormField.vue'
 import ReportEvidencePanel from './ReportEvidencePanel.vue'
 import { listReportVersions, getReportVersion, saveReportVersion } from '../api/reportVersions'
+import { summarizeStatusChain } from '../utils/reportStatus'
 import { useAccountAwareData } from '../composables/useAccountAwareData'
 import { handleError } from '../utils/errorHandler'
 
@@ -54,6 +56,7 @@ const selectedId = ref(null)
 const loading = ref(false)
 const saving = ref(false)
 const error = ref('')
+const statusSummary = computed(() => summarizeStatusChain(detail.value?.status_chain || []))
 let epoch = 0
 const columnLabel = column => ({ period_amount: '本期', cumulative_amount: '本年累计', prior_amount: '上年', end_amount: '期末', start_amount: '年初' })[column] || column
 function invalidate() {
