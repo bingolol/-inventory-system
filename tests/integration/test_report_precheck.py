@@ -1,4 +1,6 @@
 """#30 T1/T2 报表预检 API：累计衔接、0.01、跨表桥、年初与导出前置门。"""
+from datetime import date
+
 from helpers import make_headers
 from models_reporting import ReportWarning
 from tests.fixtures.report_xls_template import build_template
@@ -9,9 +11,9 @@ Q2_EXPENSE = '24758.42'
 Q3_EXPENSE = '2123.89'
 
 
-def _report(client, date_str='2026-09-30'):
+def _report(client, date_str='2026-09-30', report_type='quarterly'):
     response = client.get('/api/financial-reports/cwbb-xqykjzz',
-                          params={'report_type': 'quarterly', 'date': date_str},
+                          params={'report_type': report_type, 'date': date_str},
                           headers=HEADERS)
     assert response.status_code == 200, response.text
     return response.json()
@@ -218,9 +220,9 @@ class TestNoWarningCases:
             'unallocated_profit_bridge', 'opening_balance_check'}
 
 
-def _preview(client):
+def _preview(client, date_str='2026-09-30', report_type='quarterly'):
     return client.post('/api/export/cwbb-xqykjzz/preview',
-                       data={'report_type': 'quarterly', 'date': '2026-09-30'},
+                       data={'report_type': report_type, 'date': date_str},
                        files={'template': ('模板.xls', build_template())}, headers=HEADERS)
 
 
@@ -284,6 +286,34 @@ def _confirm_explanation(client, warning_id):
     }, headers=HEADERS)
     assert confirmed.status_code == 200, confirmed.text
     return confirmed.json()
+
+
+class TestCashFlowRollingBalance:
+    def test_default_date_with_opening_bank_does_not_block_on_cash_balance_rows(self, client, db):
+        today = date.today()
+        opening = client.post('/api/opening-balances', json={
+            'date': f'{today.year}-01-01', 'bank_balance': '1.00', 'paid_in_capital': '1.00',
+        }, headers=HEADERS)
+        assert opening.status_code == 200, opening.text
+        report = _report(client, today.isoformat(), 'monthly')
+        assert report['precheck']['ready'] is True
+        anchor = f"{report['report_type']}:{report['period_start']}:{report['period_end']}"
+
+        preview = _precheck(client, anchor_key=anchor)
+        assert not [item for item in preview['checks'] if item['line_code'] in ('CF-21', 'CF-22')]
+        assert not [item for item in preview['checks'] if item['level'] == 'must_fix']
+        assert _check(preview, 'CF-20')['level'] == 'passed'
+
+        _refresh(client, anchor_key=anchor)
+        rows = _warning_rows(db)
+        assert not [row for row in rows if row.check_code == 'cumulative_bridge']
+        assert [row.check_code for row in rows] == ['opening_balance_check']
+
+        # 导出门只剩年初待确认；现金余额滚动行不产生额外阻断，也不放宽门本身。
+        gate = _preview(client, today.isoformat(), 'monthly').json()
+        assert gate['ready'] is False
+        assert [item.get('check_code') for item in gate['gate']['blockers']] == [
+            'opening_balance_check']
 
 
 class TestT2ExportGateLifecycle:
