@@ -1,22 +1,25 @@
 import { test, expect } from '@playwright/test';
+import { waitForListResponse } from '../support/list-waits.js';
 
 test.describe('库存管理', () => {
   test.beforeEach(async ({ page }) => {
+    const loaded = waitForListResponse(page, '/api/inventory');
     await page.goto('/inventory-goods?tab=inventory');
-    await page.waitForTimeout(800);
     // 等待"库存明细"标签页激活
     await expect(page.locator('.el-tabs__item.is-active')).toContainText('库存明细');
     // 等待库存表格区域可见
     await page.locator('.el-tab-pane:visible .el-table').first().waitFor({ state: 'visible', timeout: 10000 });
+    await loaded;
   });
 
   const inventoryPane = (page) => page.locator('.el-tab-pane:visible');
   const firstRow = (page) => page.locator('.el-tab-pane:visible .el-table').first().locator('.el-table__row').first();
+  const tableRows = (page) => page.locator('.el-tab-pane:visible .el-table__row');
 
   // ========== 列表展示 ==========
   test.describe('列表展示', () => {
     test('库存列表正确展示后端数据', async ({ page }) => {
-      const rows = await page.locator('.el-tab-pane:visible .el-table__row').count();
+      const rows = await tableRows(page).count();
 
       const pane = inventoryPane(page);
       await expect(pane.locator('th:has-text("编码")')).toBeVisible();
@@ -65,63 +68,67 @@ test.describe('库存管理', () => {
   test.describe('搜索功能', () => {
     test('关键词搜索商品', async ({ page }) => {
       const searchInput = inventoryPane(page).locator('input[placeholder="搜索商品名称/编码"]');
+      const searched = waitForListResponse(page, '/api/inventory', { search: '测试' });
       await searchInput.fill('测试');
       await searchInput.press('Enter');
-      await page.waitForTimeout(1000);
+      await searched;
 
-      const rows = await page.locator('.el-tab-pane:visible .el-table__row').count();
+      const rows = await tableRows(page).count();
       expect(rows).toBeGreaterThanOrEqual(0);
     });
 
     test('查询按钮触发搜索', async ({ page }) => {
       const searchInput = inventoryPane(page).locator('input[placeholder="搜索商品名称/编码"]');
+      const searched = waitForListResponse(page, '/api/inventory', { search: '测试' });
       await searchInput.fill('测试');
       await inventoryPane(page).locator('.filter-bar button:has-text("查询")').click();
-      await page.waitForTimeout(1000);
+      await searched;
 
-      const rows = await page.locator('.el-tab-pane:visible .el-table__row').count();
+      const rows = await tableRows(page).count();
       expect(rows).toBeGreaterThanOrEqual(0);
     });
 
     test('清空搜索恢复全部数据', async ({ page }) => {
-      const allCount = await page.locator('.el-tab-pane:visible .el-table__row').count();
+      const allCount = await tableRows(page).count();
 
       const searchInput = inventoryPane(page).locator('input[placeholder="搜索商品名称/编码"]');
+      const searched = waitForListResponse(page, '/api/inventory', { search: '测试' });
       await searchInput.fill('测试');
       await searchInput.press('Enter');
-      await page.waitForTimeout(1000);
+      await searched;
 
-      const searchCount = await page.locator('.el-tab-pane:visible .el-table__row').count();
+      const searchCount = await tableRows(page).count();
 
+      const cleared = waitForListResponse(page, '/api/inventory', { search: null });
       await searchInput.clear();
       await searchInput.press('Enter');
-      await page.waitForTimeout(1000);
+      await cleared;
 
-      const restoredCount = await page.locator('.el-tab-pane:visible .el-table__row').count();
-      expect(restoredCount).toBe(allCount);
-      expect(searchCount).toBeLessThanOrEqual(restoredCount);
+      await expect(tableRows(page)).toHaveCount(allCount);
+      expect(searchCount).toBeLessThanOrEqual(allCount);
     });
   });
 
   // ========== 分类筛选 ==========
   test.describe('分类筛选', () => {
     test('按分类筛选商品', async ({ page }) => {
-      const allCount = await page.locator('.el-tab-pane:visible .el-table__row').count();
+      const allCount = await tableRows(page).count();
 
       const categorySelect = inventoryPane(page).locator('.filter-bar .el-select');
       await categorySelect.click();
-      await page.waitForTimeout(500);
 
       // 使用 .last() 避免 strict mode
       const dropdown = page.locator('.el-select-dropdown:visible').last();
+      await expect(dropdown).toBeVisible();
       const options = dropdown.locator('li');
       const optionCount = await options.count();
 
       if (optionCount > 0) {
+        const filtered = waitForListResponse(page, '/api/inventory');
         await options.first().click();
-        await page.waitForTimeout(1000);
+        await filtered;
 
-        const filteredCount = await page.locator('.el-tab-pane:visible .el-table__row').count();
+        const filteredCount = await tableRows(page).count();
         expect(filteredCount).toBeGreaterThanOrEqual(0);
         expect(filteredCount).toBeLessThanOrEqual(allCount);
       }
@@ -129,27 +136,28 @@ test.describe('库存管理', () => {
 
     test('清空分类筛选', async ({ page }) => {
       // 记录初始数据量
-      const allCount = await page.locator('.el-tab-pane:visible .el-table__row').count();
+      const allCount = await tableRows(page).count();
 
       // 选择一个分类筛选
       const categorySelect = inventoryPane(page).locator('.filter-bar .el-select');
       await categorySelect.click();
-      await page.waitForTimeout(500);
       const dropdown = page.locator('.el-select-dropdown:visible').last();
+      await expect(dropdown).toBeVisible();
       const options = dropdown.locator('li');
       const optionCount = await options.count();
 
       if (optionCount > 0) {
+        const filtered = waitForListResponse(page, '/api/inventory');
         await options.first().click();
-        await page.waitForTimeout(1000);
-        const filteredCount = await page.locator('.el-tab-pane:visible .el-table__row').count();
+        await filtered;
 
         // 重新导航页面来清除所有筛选状态
+        const reloaded = waitForListResponse(page, '/api/inventory', { search: null, category: null });
         await page.goto('/inventory-goods?tab=inventory');
+        await reloaded;
         await page.locator('.el-tab-pane:visible .el-table').first().waitFor({ state: 'visible', timeout: 10000 });
 
-        const restoredCount = await page.locator('.el-tab-pane:visible .el-table__row').count();
-        expect(restoredCount).toBe(allCount);
+        await expect(tableRows(page)).toHaveCount(allCount);
       }
     });
   });
@@ -157,21 +165,22 @@ test.describe('库存管理', () => {
   // ========== 预警筛选 ==========
   test.describe('预警筛选', () => {
     test('切换仅显示预警开关', async ({ page }) => {
-      const allCount = await page.locator('.el-tab-pane:visible .el-table__row').count();
+      const allCount = await tableRows(page).count();
 
       const alertSwitch = inventoryPane(page).locator('.filter-bar .el-switch');
+      const alerted = waitForListResponse(page, '/api/inventory', { alert_only: 'true' });
       await alertSwitch.click();
-      await page.waitForTimeout(1000);
+      await alerted;
 
-      const filteredCount = await page.locator('.el-tab-pane:visible .el-table__row').count();
+      const filteredCount = await tableRows(page).count();
       expect(filteredCount).toBeGreaterThanOrEqual(0);
       expect(filteredCount).toBeLessThanOrEqual(allCount);
 
+      const restored = waitForListResponse(page, '/api/inventory', { alert_only: 'false' });
       await alertSwitch.click();
-      await page.waitForTimeout(1000);
+      await restored;
 
-      const restoredCount = await page.locator('.el-tab-pane:visible .el-table__row').count();
-      expect(restoredCount).toBe(allCount);
+      await expect(tableRows(page)).toHaveCount(allCount);
     });
   });
 
@@ -179,9 +188,10 @@ test.describe('库存管理', () => {
   test.describe('分页功能', () => {
     test('切换页码加载不同数据', async ({ page }) => {
       const pagination = inventoryPane(page).locator('.el-pagination');
+      const resized = waitForListResponse(page, '/api/inventory', { page_size: '10' });
       await pagination.locator('.el-select').click();
       await page.locator('.el-select-dropdown:visible').last().locator('li').filter({ hasText: /^10\s*条\/页/ }).click();
-      await page.waitForTimeout(1500);
+      await resized;
 
       const page2 = pagination.locator('.el-pager li:has-text("2")');
       if (await page2.count() === 0) {
@@ -189,24 +199,25 @@ test.describe('库存管理', () => {
         return;
       }
       const firstRowText = await firstRow(page).textContent();
+      const paged = waitForListResponse(page, '/api/inventory', { page: '2' });
       await page2.click();
-      await page.waitForTimeout(1500);
+      await paged;
       const newFirstRowText = await firstRow(page).textContent();
       expect(newFirstRowText).not.toBe(firstRowText);
     });
 
     test('修改每页条数', async ({ page }) => {
-      const rowsBefore = await page.locator('.el-tab-pane:visible .el-table__row').count();
+      const rowsBefore = await tableRows(page).count();
 
       const pagination = inventoryPane(page).locator('.el-pagination');
+      const resized = waitForListResponse(page, '/api/inventory', { page_size: '10' });
       await pagination.locator('.el-select').click();
-      await page.waitForTimeout(500);
 
       // 使用精确匹配避免 strict mode
       await page.locator('.el-select-dropdown:visible').last().locator('li').filter({ hasText: /^10\s*条\/页/ }).click();
-      await page.waitForTimeout(1000);
+      await resized;
 
-      const rowsAfter = await page.locator('.el-tab-pane:visible .el-table__row').count();
+      const rowsAfter = await tableRows(page).count();
       expect(rowsAfter).toBeLessThanOrEqual(10);
       expect(rowsAfter).toBeLessThanOrEqual(rowsBefore);
     });
