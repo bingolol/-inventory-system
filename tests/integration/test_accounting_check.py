@@ -23,13 +23,13 @@ class TestCheckInvoiceAmounts:
 
 class TestCheckDepreciation:
     def test_depreciation_straight_line(self, client):
-        resp = client.get("/api/accounting/depreciation?method=直线法&original_value=12000&useful_life=12&months_used=3", headers=HEADERS)
+        resp = client.get("/api/accounting/depreciation?method=直线法&original_value=12000&salvage_rate=0.05&useful_life=12&months_used=3", headers=HEADERS)
         assert resp.status_code == 200
         data = resp.json()
         assert data["valid"] is True
 
     def test_depreciation_double_declining(self, client):
-        resp = client.get("/api/accounting/depreciation?method=双倍余额递减法&original_value=12000&useful_life=12&months_used=3", headers=HEADERS)
+        resp = client.get("/api/accounting/depreciation?method=双倍余额递减法&original_value=12000&salvage_rate=0.05&useful_life=12&months_used=3", headers=HEADERS)
         assert resp.status_code == 200
         data = resp.json()
         assert data["valid"] is True
@@ -41,14 +41,14 @@ class TestCheckDepreciation:
         assert data["valid"] is True
 
     def test_invalid_method(self, client):
-        resp = client.get("/api/accounting/depreciation?method=未知法&original_value=12000&useful_life=12&months_used=3", headers=HEADERS)
+        resp = client.get("/api/accounting/depreciation?method=未知法&original_value=12000&salvage_rate=0.05&useful_life=12&months_used=3", headers=HEADERS)
         assert resp.status_code == 200
         data = resp.json()
         assert data["valid"] is False
         assert "不支持" in data["violations"][0]
 
     def test_invalid_parameters(self, client):
-        resp = client.get("/api/accounting/depreciation?method=直线法&original_value=0&useful_life=12&months_used=3", headers=HEADERS)
+        resp = client.get("/api/accounting/depreciation?method=直线法&original_value=0&salvage_rate=0.05&useful_life=12&months_used=3", headers=HEADERS)
         assert resp.status_code == 200
         data = resp.json()
         assert data["valid"] is False
