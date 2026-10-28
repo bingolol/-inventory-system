@@ -1,10 +1,37 @@
 import { test, expect } from '@playwright/test';
+import { waitForListResponse } from '../support/list-waits.js';
 
 test.describe('发票管理', () => {
+  const tableRows = (page) => page.locator('.el-table__row');
+
+  async function selectFirstFilterOption(page, label) {
+    const select = page.locator('.filter-bar .el-form-item:has-text("' + label + '") .el-select').first();
+    await select.click();
+
+    const dropdown = page.locator('.el-select-dropdown:visible').last();
+    const options = dropdown.locator('li');
+    await expect(options.first()).toBeVisible();
+    const optionCount = await options.count();
+    if (optionCount > 0) {
+      await options.first().click();
+      // 等当前下拉完全收起，避免下一次展开时命中正在消失的旧下拉项
+      await expect(dropdown).toBeHidden();
+    }
+    return optionCount;
+  }
+
+  async function clickQuery(page) {
+    const queried = waitForListResponse(page, '/api/invoices');
+    await page.locator('button:has-text("查询")').click();
+    const response = await queried;
+    return { response, body: await response.json() };
+  }
+
   test.beforeEach(async ({ page }) => {
+    const loaded = waitForListResponse(page, '/api/invoices');
     await page.goto('/invoices');
-    await page.waitForTimeout(800);
-    await page.waitForSelector('.el-table__row, .el-empty', { timeout: 10000 });
+    await loaded;
+    await expect(page.locator('.el-table__row, .el-empty').first()).toBeVisible({ timeout: 10000 });
   });
 
   // ========== 页面加载 ==========
@@ -48,7 +75,7 @@ test.describe('发票管理', () => {
     });
 
     test('发票列表展示数据或空状态', async ({ page }) => {
-      const rows = await page.locator('.el-table__row').count();
+      const rows = await tableRows(page).count();
       const empty = await page.locator('.el-empty').count();
       expect(rows + empty).toBeGreaterThan(0);
     });
@@ -67,100 +94,85 @@ test.describe('发票管理', () => {
 
   // ========== 筛选功能 ==========
   test.describe('筛选功能', () => {
-    async function selectFirstFilterOption(page, label) {
-      const select = page.locator('.filter-bar .el-form-item:has-text("' + label + '") .el-select').first();
-      await select.click();
-      await page.waitForTimeout(500);
-
-      const dropdown = page.locator('.el-select-dropdown:visible').last();
-      const options = dropdown.locator('li');
-      const optionCount = await options.count();
-      if (optionCount > 0) {
-        await options.first().click();
-      }
-      return optionCount;
-    }
-
     test('按方向筛选发票', async ({ page }) => {
-      const allCount = await page.locator('.el-table__row').count();
+      const allCount = await tableRows(page).count();
 
       const optionCount = await selectFirstFilterOption(page, '方向');
       if (optionCount > 0) {
-        await page.locator('button:has-text("查询")').click();
-        await page.waitForTimeout(1500);
+        const { response, body } = await clickQuery(page);
 
-        const filteredCount = await page.locator('.el-table__row').count();
-        expect(filteredCount).toBeGreaterThanOrEqual(0);
-        expect(filteredCount).toBeLessThanOrEqual(allCount);
+        expect(new URL(response.url()).searchParams.get('direction')).not.toBeNull();
+        await expect(tableRows(page)).toHaveCount(body.items.length);
+        expect(body.items.length).toBeLessThanOrEqual(allCount);
       }
     });
 
     test('按类型筛选发票', async ({ page }) => {
       const optionCount = await selectFirstFilterOption(page, '类型');
       if (optionCount > 0) {
-        await page.locator('button:has-text("查询")').click();
-        await page.waitForTimeout(1500);
+        const { response, body } = await clickQuery(page);
 
-        const rows = await page.locator('.el-table__row').count();
-        expect(rows).toBeGreaterThanOrEqual(0);
+        expect(new URL(response.url()).searchParams.get('invoice_type')).not.toBeNull();
+        await expect(tableRows(page)).toHaveCount(body.items.length);
       }
     });
 
     test('按年份筛选发票', async ({ page }) => {
       const optionCount = await selectFirstFilterOption(page, '年份');
       if (optionCount > 0) {
-        await page.locator('button:has-text("查询")').click();
-        await page.waitForTimeout(1500);
+        const { response, body } = await clickQuery(page);
 
-        const rows = await page.locator('.el-table__row').count();
-        expect(rows).toBeGreaterThanOrEqual(0);
+        expect(new URL(response.url()).searchParams.get('year')).not.toBeNull();
+        await expect(tableRows(page)).toHaveCount(body.items.length);
       }
     });
 
     test('按季度筛选发票', async ({ page }) => {
       const optionCount = await selectFirstFilterOption(page, '季度');
       if (optionCount > 0) {
-        await page.locator('button:has-text("查询")').click();
-        await page.waitForTimeout(1500);
+        const { response, body } = await clickQuery(page);
 
-        const rows = await page.locator('.el-table__row').count();
-        expect(rows).toBeGreaterThanOrEqual(0);
+        expect(new URL(response.url()).searchParams.get('quarter')).not.toBeNull();
+        await expect(tableRows(page)).toHaveCount(body.items.length);
       }
     });
 
     test('按认证状态筛选发票', async ({ page }) => {
       const optionCount = await selectFirstFilterOption(page, '认证状态');
       if (optionCount > 0) {
-        await page.locator('button:has-text("查询")').click();
-        await page.waitForTimeout(1500);
+        const { response, body } = await clickQuery(page);
 
-        const rows = await page.locator('.el-table__row').count();
-        expect(rows).toBeGreaterThanOrEqual(0);
+        expect(new URL(response.url()).searchParams.get('certification_status')).not.toBeNull();
+        await expect(tableRows(page)).toHaveCount(body.items.length);
       }
     });
 
     test('重置筛选恢复全部数据', async ({ page }) => {
-      const allCount = await page.locator('.el-table__row').count();
+      const allCount = await tableRows(page).count();
 
-      const optionCount = await selectFirstFilterOption(page, '方向');
-      await page.locator('button:has-text("查询")').click();
+      await selectFirstFilterOption(page, '方向');
+      await clickQuery(page);
 
+      const reset = waitForListResponse(page, '/api/invoices');
       await page.locator('button:has-text("重置")').click();
-      await page.waitForTimeout(1500);
+      const response = await reset;
+      const body = await response.json();
 
-      const restoredCount = await page.locator('.el-table__row').count();
-      expect(restoredCount).toBe(allCount);
+      expect(new URL(response.url()).searchParams.has('direction')).toBe(false);
+      await expect(tableRows(page)).toHaveCount(allCount);
+      expect(body.items.length).toBeLessThanOrEqual(allCount);
     });
 
     test('组合筛选条件', async ({ page }) => {
       await selectFirstFilterOption(page, '年份');
       await selectFirstFilterOption(page, '季度');
 
-      await page.locator('button:has-text("查询")').click();
-      await page.waitForTimeout(1500);
+      const { response, body } = await clickQuery(page);
+      const params = new URL(response.url()).searchParams;
 
-      const rows = await page.locator('.el-table__row').count();
-      expect(rows).toBeGreaterThanOrEqual(0);
+      expect(params.get('year')).not.toBeNull();
+      expect(params.get('quarter')).not.toBeNull();
+      await expect(tableRows(page)).toHaveCount(body.items.length);
     });
   });
 
@@ -210,7 +222,7 @@ test.describe('发票管理', () => {
   // ========== 编辑发票 ==========
   test.describe('编辑发票', () => {
     test('编辑第一行发票回显数据', async ({ page }) => {
-      const firstRow = page.locator('.el-table__row').first();
+      const firstRow = tableRows(page).first();
       const count = await firstRow.count();
       test.skip(count === 0, '列表为空，跳过编辑测试');
 
@@ -225,7 +237,7 @@ test.describe('发票管理', () => {
   // ========== 操作列 ==========
   test.describe('操作列', () => {
     test('操作列至少包含编辑按钮', async ({ page }) => {
-      const firstRow = page.locator('.el-table__row').first();
+      const firstRow = tableRows(page).first();
       const count = await firstRow.count();
       test.skip(count === 0, '列表为空，跳过操作列测试');
 

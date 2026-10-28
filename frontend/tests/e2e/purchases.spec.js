@@ -1,22 +1,43 @@
 import { test, expect } from '@playwright/test';
+import { waitForListResponse } from '../support/list-waits.js';
+import { ensurePurchaseOrder } from '../support/business-seed.js';
 
 test.describe('采购记录', () => {
+  test.beforeAll(async () => {
+    await ensurePurchaseOrder();
+  });
+
+  const purchasePane = (page) => page.locator('.el-tab-pane:visible');
+  const tableRows = (page) => page.locator('.el-tab-pane:visible .el-table__row');
+  const firstRow = (page) => page.locator('.el-tab-pane:visible .el-table').first().locator('.el-table__row').first();
+  const pagination = (page) => purchasePane(page).locator('.el-pagination');
+
+  async function waitForListSettled(page) {
+    await expect(purchasePane(page).locator('.el-loading-mask')).toBeHidden();
+  }
+
+  async function openStatusDropdown(page) {
+    await purchasePane(page).locator('.filter-bar .el-select').click();
+    const dropdown = page.locator('.el-select-dropdown:visible').last();
+    await expect(dropdown.locator('li').first()).toBeVisible();
+    return dropdown;
+  }
+
   test.beforeEach(async ({ page }) => {
+    const loaded = waitForListResponse(page, '/api/purchases');
     await page.goto('/supply-chain');
-    await page.waitForTimeout(800);
     // 等待"采购"标签页激活
     await expect(page.locator('.el-tabs__item.is-active')).toContainText('采购');
     // 等待采购表格区域可见
     await page.locator('.el-tab-pane:visible .el-table').first().waitFor({ state: 'visible', timeout: 10000 });
+    await loaded;
+    await expect(firstRow(page)).toBeVisible();
   });
-
-  const purchasePane = (page) => page.locator('.el-tab-pane:visible');
-  const firstRow = (page) => page.locator('.el-tab-pane:visible .el-table').first().locator('.el-table__row').first();
 
   // ========== 列表展示 ==========
   test.describe('列表展示', () => {
     test('采购列表正确展示后端数据', async ({ page }) => {
-      const rows = await page.locator('.el-tab-pane:visible .el-table__row').count();
+      const rows = await tableRows(page).count();
 
       const pane = purchasePane(page);
       await expect(pane.locator('th:has-text("单号")')).toBeVisible();
@@ -25,17 +46,11 @@ test.describe('采购记录', () => {
       await expect(pane.locator('th:has-text("总价")')).toBeVisible();
       await expect(pane.locator('th:has-text("已开票")')).toBeVisible();
       await expect(pane.locator('th:has-text("支付方式")')).toBeVisible();
-      await expect(pane.locator('th:has-text("支付状态")')).toBeVisible();
+      await expect(pane.locator('th:has-text("付款状态")')).toBeVisible();
       await expect(pane.getByRole('columnheader', { name: '状态', exact: true })).toBeVisible();
-      await expect(pane.locator('th:has-text("日期")')).toBeVisible();
+      await expect(pane.locator('th:has-text("采购日期")')).toBeVisible();
       await expect(pane.locator('th:has-text("备注")')).toBeVisible();
-
-      // 无数据时至少验证空状态
-      if (rows === 0) {
-        await expect(pane.locator('.el-empty')).toBeVisible();
-      } else {
-        expect(rows).toBeGreaterThan(0);
-      }
+      expect(rows).toBeGreaterThan(0);
     });
 
     test('页面标题为采购记录', async ({ page }) => {
@@ -67,41 +82,41 @@ test.describe('采购记录', () => {
   // ========== 分页 ==========
   test.describe('分页功能', () => {
     test('分页组件正确展示', async ({ page }) => {
-      const pagination = purchasePane(page).locator('.el-pagination');
-      await expect(pagination).toBeVisible();
-      await expect(pagination.locator('.el-pagination__total')).toBeVisible();
+      const pager = pagination(page);
+      await expect(pager).toBeVisible();
+      await expect(pager.locator('.el-pagination__total')).toBeVisible();
     });
 
     test('切换页码加载不同数据', async ({ page }) => {
-      const pagination = purchasePane(page).locator('.el-pagination');
-      await pagination.locator('.el-select').click();
+      const resized = waitForListResponse(page, '/api/purchases', { page_size: '10' });
+      await pagination(page).locator('.el-select').click();
       await page.locator('.el-select-dropdown:visible').last().locator('li').filter({ hasText: /^10\s*条\/页/ }).click();
-      await page.waitForTimeout(1500);
+      await resized;
+      await waitForListSettled(page);
 
-      const page2 = pagination.locator('.el-pager li:has-text("2")');
+      const page2 = pagination(page).locator('.el-pager li:has-text("2")');
       if (await page2.count() === 0) {
         test.skip(true, '数据不足一页，跳过翻页测试');
         return;
       }
       const firstRowText = await firstRow(page).textContent();
+      const paged = waitForListResponse(page, '/api/purchases', { page: '2' });
       await page2.click();
-      await page.waitForTimeout(1500);
-      const newFirstRowText = await firstRow(page).textContent();
-      expect(newFirstRowText).not.toBe(firstRowText);
+      await paged;
+      await expect.poll(async () => firstRow(page).textContent()).not.toBe(firstRowText);
     });
 
     test('修改每页条数', async ({ page }) => {
-      const rowsBefore = await page.locator('.el-tab-pane:visible .el-table__row').count();
+      const rowsBefore = await tableRows(page).count();
 
-      const pagination = purchasePane(page).locator('.el-pagination');
-      await pagination.locator('.el-select').click();
+      const resized = waitForListResponse(page, '/api/purchases', { page_size: '10' });
+      await pagination(page).locator('.el-select').click();
 
       await page.locator('.el-select-dropdown:visible').last().locator('li').filter({ hasText: /^10\s*条\/页/ }).click();
-      await page.waitForTimeout(1000);
+      await resized;
 
-      const rowsAfter = await page.locator('.el-tab-pane:visible .el-table__row').count();
-      expect(rowsAfter).toBeLessThanOrEqual(10);
-      expect(rowsAfter).toBeLessThanOrEqual(rowsBefore);
+      await expect.poll(async () => tableRows(page).count()).toBeLessThanOrEqual(10);
+      await expect.poll(async () => tableRows(page).count()).toBeLessThanOrEqual(rowsBefore);
     });
   });
 
@@ -109,105 +124,82 @@ test.describe('采购记录', () => {
   test.describe('搜索功能', () => {
     test('关键字搜索采购单', async ({ page }) => {
       const searchInput = purchasePane(page).locator('input[placeholder="搜索单号/供应商/项目"]');
+      const searched = waitForListResponse(page, '/api/purchases', { keyword: '测试' });
       await searchInput.fill('测试');
       await searchInput.press('Enter');
-      await page.waitForTimeout(1000);
+      const body = await (await searched).json();
 
-      const rows = await page.locator('.el-tab-pane:visible .el-table__row').count();
-      expect(rows).toBeGreaterThanOrEqual(0);
+      await expect(tableRows(page)).toHaveCount(body.items.length);
     });
 
     test('查询按钮触发搜索', async ({ page }) => {
       const searchInput = purchasePane(page).locator('input[placeholder="搜索单号/供应商/项目"]');
+      const searched = waitForListResponse(page, '/api/purchases', { keyword: '测试' });
       await searchInput.fill('测试');
       await purchasePane(page).locator('.filter-bar button:has-text("查询")').click();
-      await page.waitForTimeout(1000);
+      const body = await (await searched).json();
 
-      const rows = await page.locator('.el-tab-pane:visible .el-table__row').count();
-      expect(rows).toBeGreaterThanOrEqual(0);
+      await expect(tableRows(page)).toHaveCount(body.items.length);
     });
 
     test('清空搜索恢复全部数据', async ({ page }) => {
-      const allCount = await page.locator('.el-tab-pane:visible .el-table__row').count();
+      const allCount = await tableRows(page).count();
 
       const searchInput = purchasePane(page).locator('input[placeholder="搜索单号/供应商/项目"]');
+      const searched = waitForListResponse(page, '/api/purchases', { keyword: '测试' });
       await searchInput.fill('测试');
       await searchInput.press('Enter');
-      await page.waitForTimeout(1000);
+      const searchBody = await (await searched).json();
+      await expect(tableRows(page)).toHaveCount(searchBody.items.length);
 
-      const searchCount = await page.locator('.el-tab-pane:visible .el-table__row').count();
-
+      const cleared = waitForListResponse(page, '/api/purchases', { keyword: null });
       await searchInput.clear();
       await searchInput.press('Enter');
-      await page.waitForTimeout(1000);
+      await cleared;
 
-      const restoredCount = await page.locator('.el-tab-pane:visible .el-table__row').count();
-      expect(restoredCount).toBe(allCount);
-      expect(searchCount).toBeLessThanOrEqual(restoredCount);
+      await expect(tableRows(page)).toHaveCount(allCount);
+      expect(searchBody.items.length).toBeLessThanOrEqual(allCount);
     });
   });
 
   // ========== 状态筛选 ==========
   test.describe('状态筛选', () => {
     test('状态筛选下拉框正确展示选项', async ({ page }) => {
-      const statusSelect = purchasePane(page).locator('.filter-bar .el-select');
-      await statusSelect.click();
-      await page.waitForTimeout(500);
-
-      // 使用 .last() 避免 strict mode
-      const dropdown = page.locator('.el-select-dropdown:visible').last();
-      const options = dropdown.locator('li');
-      const optionCount = await options.count();
-      expect(optionCount).toBeGreaterThan(0);
+      const dropdown = await openStatusDropdown(page);
+      expect(await dropdown.locator('li').count()).toBeGreaterThan(0);
     });
 
     test('按状态筛选采购单', async ({ page }) => {
-      const allCount = await page.locator('.el-tab-pane:visible .el-table__row').count();
+      const allCount = await tableRows(page).count();
 
-      const statusSelect = purchasePane(page).locator('.filter-bar .el-select');
-      await statusSelect.click();
-      await page.waitForTimeout(500);
+      const dropdown = await openStatusDropdown(page);
+      const filtered = waitForListResponse(page, '/api/purchases');
+      await dropdown.locator('li').first().click();
+      const response = await filtered;
+      expect(new URL(response.url()).searchParams.get('status')).not.toBeNull();
+      const body = await response.json();
 
-      // 使用 .last() 避免 strict mode
-      const dropdown = page.locator('.el-select-dropdown:visible').last();
-      const options = dropdown.locator('li');
-      const optionCount = await options.count();
-
-      if (optionCount > 0) {
-        await options.first().click();
-        await page.waitForTimeout(1000);
-
-        const filteredCount = await page.locator('.el-tab-pane:visible .el-table__row').count();
-        expect(filteredCount).toBeGreaterThanOrEqual(0);
-        expect(filteredCount).toBeLessThanOrEqual(allCount);
-      }
+      await expect(tableRows(page)).toHaveCount(body.items.length);
+      expect(body.items.length).toBeLessThanOrEqual(allCount);
     });
 
     test('清空状态筛选恢复全部数据', async ({ page }) => {
-      const allCount = await page.locator('.el-tab-pane:visible .el-table__row').count();
+      const allCount = await tableRows(page).count();
+
+      const dropdown = await openStatusDropdown(page);
+      const filtered = waitForListResponse(page, '/api/purchases');
+      await dropdown.locator('li').first().click();
+      await filtered;
+      await expect.poll(async () => tableRows(page).count()).toBeLessThanOrEqual(allCount);
 
       const statusSelect = purchasePane(page).locator('.filter-bar .el-select');
-      await statusSelect.click();
-      await page.waitForTimeout(500);
+      await statusSelect.hover();
+      const cleared = waitForListResponse(page, '/api/purchases', { status: null });
+      await statusSelect.locator('.el-select__clear').click();
+      const response = await cleared;
 
-      // 使用 .last() 避免 strict mode
-      const dropdown = page.locator('.el-select-dropdown:visible').last();
-      const options = dropdown.locator('li');
-      const optionCount = await options.count();
-
-      if (optionCount > 0) {
-        await options.first().click();
-        await page.waitForTimeout(1000);
-
-        const filteredCount = await page.locator('.el-tab-pane:visible .el-table__row').count();
-        expect(filteredCount).toBeLessThanOrEqual(allCount);
-
-        await statusSelect.click();
-        await page.waitForTimeout(500);
-        // 使用 .last() 避免 strict mode
-        await page.locator('.el-select-dropdown:visible').last().locator('li').first().click();
-        await page.waitForTimeout(1000);
-      }
+      expect(new URL(response.url()).searchParams.has('status')).toBe(false);
+      await expect(tableRows(page)).toHaveCount(allCount);
     });
   });
 
@@ -220,25 +212,28 @@ test.describe('采购记录', () => {
     });
 
     test('选择日期范围后列表更新', async ({ page }) => {
-      const allCount = await page.locator('.el-tab-pane:visible .el-table__row').count();
+      const allCount = await tableRows(page).count();
 
       const datePicker = purchasePane(page).locator('.filter-bar .el-date-editor');
       await datePicker.click();
-      await page.waitForTimeout(500);
+      await expect(page.locator('.el-date-table').first()).toBeVisible();
 
       const startDate = page.locator('.el-date-table td:has-text("1"):not(.is-disabled):not(.prev-month)').first();
       if (await startDate.isVisible()) {
         await startDate.click();
-        await page.waitForTimeout(200);
 
         const endDate = page.locator('.el-date-table td:has-text("15"):not(.is-disabled):not(.prev-month)').first();
         if (await endDate.isVisible()) {
+          const ranged = page.waitForResponse(response => {
+            if (response.request().method() !== 'GET') return false;
+            const url = new URL(response.url());
+            return url.pathname === '/api/purchases' && url.searchParams.has('start_date') && url.searchParams.has('end_date');
+          });
           await endDate.click();
-          await page.waitForTimeout(1000);
+          const body = await (await ranged).json();
 
-          const filteredCount = await page.locator('.el-tab-pane:visible .el-table__row').count();
-          expect(filteredCount).toBeGreaterThanOrEqual(0);
-          expect(filteredCount).toBeLessThanOrEqual(allCount);
+          await expect(tableRows(page)).toHaveCount(body.items.length);
+          expect(body.items.length).toBeLessThanOrEqual(allCount);
         }
       }
     });
@@ -258,22 +253,22 @@ test.describe('采购记录', () => {
   // ========== 分页与搜索联动 ==========
   test.describe('分页与搜索联动', () => {
     test('搜索后分页总数正确更新', async ({ page }) => {
-      const totalTextBefore = await purchasePane(page).locator('.el-pagination__total').textContent();
+      const total = pagination(page).locator('.el-pagination__total');
+      const totalTextBefore = await total.textContent();
 
       const searchInput = purchasePane(page).locator('input[placeholder="搜索单号/供应商/项目"]');
+      const searched = waitForListResponse(page, '/api/purchases', { keyword: '测试' });
       await searchInput.fill('测试');
       await searchInput.press('Enter');
-      await page.waitForTimeout(1000);
+      const searchBody = await (await searched).json();
+      await expect(total).toContainText(String(searchBody.total));
 
-      const totalTextAfter = await purchasePane(page).locator('.el-pagination__total').textContent();
-      expect(totalTextAfter).toBeDefined();
-
+      const cleared = waitForListResponse(page, '/api/purchases', { keyword: null });
       await searchInput.clear();
       await searchInput.press('Enter');
-      await page.waitForTimeout(1000);
+      await cleared;
 
-      const totalTextRestored = await purchasePane(page).locator('.el-pagination__total').textContent();
-      expect(totalTextRestored).toBe(totalTextBefore);
+      await expect(total).toHaveText(totalTextBefore);
     });
   });
 });
