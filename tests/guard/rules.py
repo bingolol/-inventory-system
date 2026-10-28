@@ -10,10 +10,13 @@
     G-06 非单元测试无显式断言  （tests，排除 tests/unit；#50）
     G-09 console.log/debugger  （frontend/tests，console 捕获器白名单）
     G-21 console.*             （frontend/tests，console 捕获器白名单）
+    G-10 == None / != None     （backend 生产，排除 migrations/scripts/ARCHIVE；#51）
     G-11 裸 except:            （backend 生产，排除 migrations/scripts）
     G-12 eval/exec/os.system/shell=True（backend）
     G-13 SQL f-string          （backend 生产，排除 migrations/scripts）
     G-14 请求处理模块内 print  （routers/commands/crud/engine_*/services）
+    G-15 业务日期取当前时间    （backend 生产，排除 policy；赋值/关键字/字典字段；#51）
+    G-16 金额运算用 float      （crud/finance、reports、accounting_engine、cost_engine；#51）
     G-18 console.log/debugger  （frontend/src）
     G-19 innerHTML/v-html      （frontend/src）
     G-20 debug-*.spec.js       （frontend/tests/e2e，按路径）
@@ -186,6 +189,26 @@ def _detect_g06(rel: str, tree: ast.Module):
             )
 
 
+def _detect_g10(rel: str, tree: ast.Module):
+    """== None / != None：SQLAlchemy 需 is_(None)，Python 需 is None。"""
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Compare):
+            continue
+        operands = [node.left, *node.comparators]
+        for index, op in enumerate(node.ops):
+            if not isinstance(op, (ast.Eq, ast.NotEq)):
+                continue
+            if any(
+                isinstance(operand, ast.Constant) and operand.value is None
+                for operand in (operands[index], operands[index + 1])
+            ):
+                yield Violation(
+                    "G-10", rel, node.lineno,
+                    "禁止 == None / != None：SQLAlchemy 用 is_(None)/is_not(None)，Python 用 is None/is not None",
+                )
+                break
+
+
 def _detect_g11(rel: str, tree: ast.Module):
     for node in ast.walk(tree):
         if isinstance(node, ast.ExceptHandler) and node.type is None:
@@ -221,6 +244,107 @@ def _detect_g14(rel: str, tree: ast.Module):
     for node in ast.walk(tree):
         if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "print":
             yield Violation("G-14", rel, node.lineno, "请求处理模块禁止 print，改用 logging")
+
+
+# 业务日期字段名：精确名单 + 任意 *_date 后缀；审计时间（created_at 等）不在此列。
+_NOW_CALLS = frozenset({"datetime.now", "datetime.today", "datetime.utcnow", "date.today"})
+_BUSINESS_DATE_NAMES = frozenset({"date", "move_date", "business_date", "effective_date", "ref_date"})
+
+
+def _is_business_date_name(name: str) -> bool:
+    return name in _BUSINESS_DATE_NAMES or name.endswith("_date")
+
+
+def _contains_now_call(node: ast.AST) -> bool:
+    """表达式里是否含 datetime.now()/date.today() 等取当前时间的调用。"""
+    return any(
+        isinstance(sub, ast.Call) and _attr_chain(sub.func) in _NOW_CALLS
+        for sub in ast.walk(node)
+    )
+
+
+def _target_name(target: ast.AST) -> str | None:
+    if isinstance(target, ast.Name):
+        return target.id
+    if isinstance(target, ast.Attribute):
+        return target.attr
+    return None
+
+
+def _detect_g15(rel: str, tree: ast.Module):
+    """业务日期禁止取当前时间（BR-21）：赋值、关键字参数与字典字段三条入口。"""
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Assign):
+            for target in node.targets:
+                name = _target_name(target)
+                if name and _is_business_date_name(name) and _contains_now_call(node.value):
+                    yield Violation(
+                        "G-15", rel, node.value.lineno,
+                        f"业务日期 {name} 禁止取当前时间（datetime.now/date.today），由调用方显式传入",
+                    )
+        elif isinstance(node, ast.AnnAssign) and node.value is not None:
+            name = _target_name(node.target)
+            if name and _is_business_date_name(name) and _contains_now_call(node.value):
+                yield Violation(
+                    "G-15", rel, node.value.lineno,
+                    f"业务日期 {name} 禁止取当前时间（datetime.now/date.today），由调用方显式传入",
+                )
+        elif isinstance(node, ast.Call):
+            for keyword in node.keywords:
+                if keyword.arg and _is_business_date_name(keyword.arg) and _contains_now_call(keyword.value):
+                    yield Violation(
+                        "G-15", rel, keyword.value.lineno,
+                        f"业务日期参数 {keyword.arg} 禁止取当前时间（datetime.now/date.today），由调用方显式传入",
+                    )
+        elif isinstance(node, ast.Dict):
+            for key, value in zip(node.keys, node.values):
+                if (isinstance(key, ast.Constant) and isinstance(key.value, str)
+                        and _is_business_date_name(key.value) and _contains_now_call(value)):
+                    yield Violation(
+                        "G-15", rel, value.lineno,
+                        f"业务日期字段 {key.value} 禁止取当前时间（datetime.now/date.today），由调用方显式传入",
+                    )
+
+
+_MONEY_BIN_OPS = (ast.Add, ast.Sub, ast.Mult, ast.Div, ast.FloorDiv, ast.Mod, ast.Pow)
+
+
+def _is_float_source(node: ast.AST) -> bool:
+    """浮点字面量或 float(...) 转换——金额运算里都不允许。"""
+    if isinstance(node, ast.Constant) and isinstance(node.value, float):
+        return True
+    return isinstance(node, ast.Call) and _attr_chain(node.func) == "float"
+
+
+def _detect_g16(rel: str, tree: ast.Module):
+    """金额运算禁止用 float：Decimal(float/浮点字面量) 与财报代码里的浮点算术。"""
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call) and _attr_chain(node.func) == "Decimal":
+            for arg in node.args:
+                if isinstance(arg, ast.Constant) and isinstance(arg.value, float):
+                    yield Violation(
+                        "G-16", rel, node.lineno,
+                        "金额禁止用浮点字面量构造 Decimal，改用 Decimal('0.1')",
+                    )
+                    break
+                if isinstance(arg, ast.Call) and _attr_chain(arg.func) == "float":
+                    yield Violation(
+                        "G-16", rel, node.lineno,
+                        "金额禁止 Decimal(float(...))，改用 Decimal(str(...))",
+                    )
+                    break
+        elif isinstance(node, ast.BinOp) and isinstance(node.op, _MONEY_BIN_OPS):
+            if _is_float_source(node.left) or _is_float_source(node.right):
+                yield Violation(
+                    "G-16", rel, node.lineno,
+                    "金额运算禁止混用 float（字面量或 float()），改用 Decimal；JSON 输出层 float() 序列化不在此列",
+                )
+        elif isinstance(node, ast.AugAssign) and isinstance(node.op, _MONEY_BIN_OPS):
+            if _is_float_source(node.value):
+                yield Violation(
+                    "G-16", rel, node.lineno,
+                    "金额累加禁止用 float（字面量或 float()），改用 Decimal",
+                )
 
 
 # ---------- JS/前端检测器（签名：rel_path, source -> Iterable[Violation]） ----------
@@ -287,10 +411,13 @@ PYTHON_DETECTORS = {
     "G-04": _detect_g04,
     "G-05": _detect_g05_python,
     "G-06": _detect_g06,
+    "G-10": _detect_g10,
     "G-11": _detect_g11,
     "G-12": _detect_g12,
     "G-13": _detect_g13,
     "G-14": _detect_g14,
+    "G-15": _detect_g15,
+    "G-16": _detect_g16,
 }
 
 JS_DETECTORS = {
@@ -322,10 +449,13 @@ RULE_META = {
         RuleMeta("G-05", "skip 无 reason / xfail（pytest + e2e）", "error"),
         RuleMeta("G-06", "非单元测试无显式断言", "error"),
         RuleMeta("G-09", "前端测试 console.log/debugger", "error"),
+        RuleMeta("G-10", "backend `== None` / `!= None`", "error"),
         RuleMeta("G-11", "backend 裸 except:", "error"),
         RuleMeta("G-12", "eval/exec/os.system/shell=True", "error"),
         RuleMeta("G-13", "SQL f-string 拼接", "error"),
         RuleMeta("G-14", "请求处理模块内 print", "error"),
+        RuleMeta("G-15", "业务日期取当前时间", "error"),
+        RuleMeta("G-16", "金额运算用 float", "error"),
         RuleMeta("G-18", "frontend/src console.log/debugger", "error"),
         RuleMeta("G-19", "frontend/src innerHTML/v-html", "error"),
         RuleMeta("G-20", "frontend/tests/e2e debug-*.spec.js", "error"),
@@ -361,6 +491,25 @@ SCOPES = {
         includes=(("backend", "**/*.py"),),
         excludes=("backend/migrations/", "backend/scripts/", "backend/ARCHIVE/"),
     ),
+    # G-15 排除 policy/：政策评估的默认参考日不写入业务单据，历史期间由调用方显式传
+    # ref_date；该目录内的 date.today() 是纯计算默认值，不是业务记录日期。
+    "python_business_date": FileScope(
+        includes=(("backend", "**/*.py"),),
+        excludes=(
+            "backend/migrations/", "backend/scripts/", "backend/ARCHIVE/",
+            "backend/policy/",
+        ),
+    ),
+    # G-16 只覆盖金额计算与报表聚合模块；其他位置的 float() 多为 JSON 序列化。
+    "python_money": FileScope(
+        includes=(
+            ("backend/crud/finance", "**/*.py"),
+            ("backend/reports", "**/*.py"),
+            ("backend/crud", "reports.py"),
+            ("backend", "accounting_engine.py"),
+            ("backend", "cost_engine.py"),
+        ),
+    ),
     "python_handlers": FileScope(
         includes=(
             ("backend/routers", "**/*.py"),
@@ -391,7 +540,9 @@ SCOPES = {
 SCOPED_RULES = {
     "python_tests": ("G-01", "G-02", "G-03", "G-04", "G-05"),
     "python_tests_non_unit": ("G-06",),
-    "python_backend": ("G-11", "G-12", "G-13"),
+    "python_backend": ("G-10", "G-11", "G-12", "G-13"),
+    "python_business_date": ("G-15",),
+    "python_money": ("G-16",),
     "python_handlers": ("G-14",),
     "js_e2e": ("G-05", "G-20"),
     "js_frontend_tests": ("G-09", "G-21"),

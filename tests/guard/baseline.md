@@ -1,4 +1,4 @@
-# 护栏基线（#47，2026-10-27）
+# 护栏基线（#47，2026-10-27；#51 追加 G-10/G-15/G-16，2026-10-29）
 
 > 本文件只作清理前的证据存档，不作为长期豁免依据；豁免一律走 `allowlist.py` 的
 > `CLEANUP_ALLOWLIST`（票号 + 原因）。各票清理完成后由对应票更新本文件或直接删除。
@@ -14,10 +14,13 @@
 | G-05 | skip 无 reason / xfail（pytest + e2e `test.skip()` 无参） | tests/**/*.py、frontend/tests/e2e/*.spec.js | 0（#48 已补 reason；allowlist 条目已删除） |
 | G-06 | 非单元测试无显式断言（`assert`、`pytest.raises/warns/fail`、`self.assert*`） | tests/**（排除 tests/unit） | 0（#50 补齐 launcher 12、invariants 3、transaction 4、integration 1；单元测试由 test_test_spec_guard.py 负责） |
 | G-09 | 前端测试 `console.log`/`debugger`（console 捕获器白名单） | frontend/tests/**/*.js（排除 qiaoyou-*） | 0（#48 落地 error） |
+| G-10 | `== None` / `!= None` | backend/**（排除 migrations/scripts/ARCHIVE） | 0（#48 已改 2 处 `.is_(None)`；#51 落地 error） |
 | G-11 | 裸 `except:` | backend/**（排除 migrations/scripts/ARCHIVE） | 0 |
 | G-12 | `eval`/`exec`/`os.system`/`shell=True` | backend/**（排除 migrations/scripts/ARCHIVE） | 0 |
 | G-13 | SQL f-string（`text(f"...")`/`execute(f"...")`） | backend/**（排除 migrations/scripts/ARCHIVE） | 0 |
 | G-14 | 请求处理模块内 `print` | routers/commands/crud/services + 顶层 engine_*.py | 0 |
+| G-15 | 业务日期取当前时间（赋值、关键字参数、字典字段；`date`/`*_date`/`move_date`/`effective_date`/`ref_date`） | backend/**（排除 migrations/scripts/ARCHIVE/policy） | 0（#51 修复 3 处：商品期初库存 `move_date`、`/accounting/vat` 与 `/accounting/income-tax` 的 `effective_date`；policy 的评估默认日不写业务记录，豁免） |
+| G-16 | 金额运算用 float（`Decimal(float(...))`、`Decimal(浮点字面量)`、浮点算术） | crud/finance、reports、crud/reports.py、accounting_engine、cost_engine | 0（JSON 输出层 `float()` 序列化不算） |
 | G-18 | `console.log`/`debugger` | frontend/src | 0 |
 | G-19 | `innerHTML`/`v-html` | frontend/src | 0 |
 | G-20 | `debug-*.spec.js` 入库 | frontend/tests/e2e | 0（#48 已删除 debug spec；allowlist 条目已删除） |
@@ -28,9 +31,6 @@
 | 规则 | 内容 | 落地票 |
 |------|------|--------|
 | G-08 | e2e `waitForTimeout`（197）+ 裸 `setTimeout`（3，qiaoyou 3 处 `test.setTimeout` 走豁免） | #52–#57 |
-| G-10 | `== None` / `!= None`（backend 2 处） | 0（#48 已改为 `.is_(None)`；护栏落地见 #51） |
-| G-15 | 业务日期取当前时间（3 处） | #51 |
-| G-16 | 金额运算用 float（窄规则） | #51 |
 | G-07 | 前端单元 `.only`/`.skip`/裸 `setTimeout`（已由 tests/unit 现有护栏覆盖） | —（不搬现有护栏） |
 
 ## 范围外说明

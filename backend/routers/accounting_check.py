@@ -239,13 +239,14 @@ def check_vat(
     ordinary_revenue: Decimal = Query(default=Decimal("0"), description="小规模普票不含税销售额"),
     special_revenue_1pct: Decimal = Query(default=Decimal("0"), description="小规模 1% 专票不含税销售额"),
     special_revenue_3pct: Decimal = Query(default=Decimal("0"), description="小规模 3% 专票不含税销售额"),
-    ref_date: Optional[date] = Query(default=None, description="所属期参考日（用于政策分段，默认今天）"),
+    ref_date: date = Query(..., description="所属期参考日 YYYY-MM-DD（用于政策分段，必填）"),
     account_id: int = Depends(get_account_id),
     db: Session = Depends(get_db),
 ):
     """检查增值税计算是否正确"""
     try:
-        effective_date = ref_date or date.today()
+        # BR-21：政策所属期必须由调用方显式指定，禁止用 date.today() 兜底。
+        effective_date = ref_date
         # 纳税人类型默认按所属期画像解析；主体类型变更后回溯历史期间不沿用当前身份。
         if taxpayer_type is None:
             taxpayer_type = load_profile(db, account_id, ref_date=effective_date).vat_type
@@ -307,6 +308,7 @@ def check_vat(
 def check_income_tax(
     profit: Decimal = Query(..., description="利润总额"),
     taxpayer_type: Optional[str] = Query(default=None, description="纳税人类型: small_micro/general（不传则从账本配置读取）"),
+    ref_date: date = Query(..., description="所属期参考日 YYYY-MM-DD（用于政策分段，必填）"),
     account_id: int = Depends(get_account_id),
     db: Session = Depends(get_db),
 ):
@@ -326,9 +328,10 @@ def check_income_tax(
             income_type="personal" if taxpayer_type == "personal"
                 else ("small_micro" if taxpayer_type in ("small_scale", "small_micro") else "general"),
             surcharge_halved_l3=taxpayer_type in ("small_scale", "small_micro", "personal"),
-            effective_date=date.today(),
+            # BR-21：政策所属期由调用方显式传入，禁止 date.today() 兜底。
+            effective_date=ref_date,
         )
-        result = policy_income_tax(profile, profit)
+        result = policy_income_tax(profile, profit, ref_date=ref_date)
 
         return {
             "valid": True,
