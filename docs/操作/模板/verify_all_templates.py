@@ -83,7 +83,8 @@ check("01 init 建账本+期初", ACCT_ID > 0 and is_ok(ob),
 
 print("\n=== 02 商品（含服务类 track_inventory=False）===")
 p_real = t02.create_product(name="实物商品A", sku=f"REAL001_{RUN_TAG}", unit="个",
-                             purchase_price=1000, sale_price=1500, initial_stock=100)
+                             purchase_price=1000, sale_price=1500, initial_stock=100,
+                             initial_stock_date="2026-06-01")
 REAL_ID = extract_id(p_real)
 check("02 create_product 实物", REAL_ID > 0)
 

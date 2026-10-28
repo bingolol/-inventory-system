@@ -38,6 +38,9 @@ class CreateProduct(Command):
     track_inventory: bool = True
     description: str = ""
     initial_stock: float = 0.0
+    # BR-21：期初库存业务日期由调用方显式传入（YYYY-MM-DD）；initial_stock>0 时必填，
+    # 禁止用 datetime.now() 兜底，否则期初流水日期不可复现。
+    initial_stock_date: str = ""
 
 
 @register(CreateProduct)
@@ -47,6 +50,23 @@ class CreateProductHandler(CommandHandler):
     @writes("Product.min_stock_l3", tier=TIER_L3, source="policy")
     @writes("Product.track_inventory_l3", tier=TIER_L3, source="policy")
     def handle(self, cmd: CreateProduct, db: Any) -> Any:
+        # 0. 期初库存需要显式业务日期（BR-21），先校验再落库
+        opening_date = None
+        if cmd.initial_stock > 0 and cmd.track_inventory:
+            if not cmd.initial_stock_date:
+                raise BusinessError(
+                    code=ErrorCode.VALIDATION_ERROR,
+                    data={"details": "期初库存日期(initial_stock_date)必填，格式 YYYY-MM-DD"},
+                    ai_instruction="STOP_RETRYING. 创建商品带期初库存时必须提供 initial_stock_date（YYYY-MM-DD），业务日期不允许取当前时间。",
+                )
+            try:
+                opening_date = datetime.strptime(cmd.initial_stock_date, "%Y-%m-%d")
+            except ValueError as error:
+                raise BusinessError(
+                    code=ErrorCode.VALIDATION_ERROR,
+                    data={"details": f"期初库存日期格式无效: {cmd.initial_stock_date}，应为 YYYY-MM-DD"},
+                ) from error
+
         # 1. 创建商品
         product = models.Product(
             account_id=cmd.account_id,
@@ -63,8 +83,8 @@ class CreateProductHandler(CommandHandler):
         db.add(product)
         db.flush()
 
-        # 2. 创建初始库存流水
-        if cmd.initial_stock > 0 and cmd.track_inventory:
+        # 2. 创建初始库存流水（opening_date 仅在需要建期初库存时解析）
+        if opening_date is not None:
             unit_price = Decimal(str(cmd.purchase_price or "0"))
             InventoryEngine(db).inbound(
                 account_id=cmd.account_id,
@@ -74,7 +94,7 @@ class CreateProductHandler(CommandHandler):
                 source_type="product_opening",
                 source_id=product.id,
                 operator=cmd.operator,
-                move_date=datetime.now(),
+                move_date=opening_date,
             )
 
         # 3. 日志

@@ -13,7 +13,8 @@ from _client import post, get, put, extract_id
 
 
 def create_product(name, sku, unit, purchase_price=None, sale_price=None,
-                   category=None, track_inventory=True, initial_stock=0):
+                   category=None, track_inventory=True, initial_stock=0,
+                   initial_stock_date=None):
     """创建商品。
 
     参数：
@@ -27,11 +28,14 @@ def create_product(name, sku, unit, purchase_price=None, sale_price=None,
             ⚠️ 维修服务/咨询服务/技术服务/租赁费/运费等"无实物商品"必须设 False。
             False 时销售/采购不会触发库存出/入库，也不会因"库存不足"报错。
         initial_stock: 初始库存（实物商品可设，服务类商品忽略）
+        initial_stock_date: 期初库存业务日期 YYYY-MM-DD；
+            initial_stock>0 时必填，系统不按当前时间兜底（BR-21）。
     """
     body = {
         "name": name, "sku": sku, "unit": unit,
         "track_inventory": track_inventory, "initial_stock": initial_stock,
     }
+    if initial_stock_date: body["initial_stock_date"] = initial_stock_date
     if purchase_price is not None: body["purchase_price"] = purchase_price
     if sale_price is not None: body["sale_price"] = sale_price
     if category: body["category"] = category

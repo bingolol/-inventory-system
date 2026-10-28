@@ -1,6 +1,7 @@
-"""P0 合规性测试：商品命令 — 禁止 initial_stock、库存非负约束"""
+"""商品命令回归：期初库存业务日期（BR-21）、库存非负约束"""
 
 import pytest
+from datetime import datetime
 from decimal import Decimal
 
 from database import SessionLocal, init_db, set_maintenance_mode
@@ -92,3 +93,44 @@ class TestProductCommands:
         ), command_db)
         command_db.commit()
         assert result is not None
+
+    def test_create_product_initial_stock_records_given_date(self, command_db):
+        """期初库存流水日期取调用方显式传入的业务日期，而不是系统当前时间"""
+        product = dispatch(CreateProduct(
+            account_id=ACCOUNT_ID, operator=OPERATOR,
+            name="期初库存测试", sku="OPEN-001",
+            purchase_price=10, sale_price=20,
+            initial_stock=10, initial_stock_date="2026-01-15",
+        ), command_db)
+        command_db.commit()
+
+        from models import StockMove
+        move = command_db.query(StockMove).filter(
+            StockMove.account_id == ACCOUNT_ID,
+            StockMove.product_id == product.id,
+            StockMove.source_type == "product_opening",
+        ).one()
+        assert move.move_date_l1 == datetime(2026, 1, 15)
+        assert move.quantity_l1 == 10
+
+    def test_create_product_initial_stock_requires_date(self, command_db):
+        """BR-21：期初库存不提供业务日期时拒绝，禁止 datetime.now() 兜底"""
+        with pytest.raises(BusinessError) as exc:
+            dispatch(CreateProduct(
+                account_id=ACCOUNT_ID, operator=OPERATOR,
+                name="期初无日期", sku="OPEN-002",
+                purchase_price=10, sale_price=20,
+                initial_stock=5,
+            ), command_db)
+        assert "期初库存日期" in str(exc.value)
+
+    def test_create_product_initial_stock_rejects_bad_date(self, command_db):
+        """期初库存日期格式非法时拒绝，不落商品"""
+        with pytest.raises(BusinessError) as exc:
+            dispatch(CreateProduct(
+                account_id=ACCOUNT_ID, operator=OPERATOR,
+                name="期初日期非法", sku="OPEN-003",
+                purchase_price=10, sale_price=20,
+                initial_stock=5, initial_stock_date="2026/01/15",
+            ), command_db)
+        assert "格式无效" in str(exc.value)

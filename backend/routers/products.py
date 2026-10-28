@@ -45,6 +45,7 @@ def create_product(data: schemas.ProductCreate, account_id: int = Depends(get_ac
             track_inventory=data.track_inventory,
             description=data.description,
             initial_stock=data.initial_stock,
+            initial_stock_date=data.initial_stock_date or "",
         ), db)
     db.refresh(product)
     inv = product.inventory

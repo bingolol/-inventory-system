@@ -101,7 +101,7 @@ class TestFullTaxScenario:
 
     def test_05_vat_check_endpoint_consistent(self, client):
         """会计预检查:增值税计算与引擎一致"""
-        r = client.get("/api/accounting/vat?total_revenue_l1=10000&taxpayer_type=small_scale&ordinary_revenue=10000&special_revenue_1pct=0&special_revenue_3pct=0",
+        r = client.get("/api/accounting/vat?total_revenue_l1=10000&taxpayer_type=small_scale&ordinary_revenue=10000&special_revenue_1pct=0&special_revenue_3pct=0&ref_date=2026-06-30",
                        headers={"X-Account-ID": str(get_account_id())})
         assert r.status_code == 200
         data = r.json()
@@ -111,7 +111,7 @@ class TestFullTaxScenario:
 
     def test_06_income_tax_small_micro(self, client):
         """所得税:小微优惠(利润≤300万,实际税负5%)"""
-        r = client.get("/api/accounting/income-tax?profit=100000&taxpayer_type=small_micro",
+        r = client.get("/api/accounting/income-tax?profit=100000&taxpayer_type=small_micro&ref_date=2026-06-30",
                        headers={"X-Account-ID": str(get_account_id())})
         assert r.status_code == 200
         data = r.json()
@@ -122,7 +122,7 @@ class TestFullTaxScenario:
 
     def test_07_income_tax_over_3m_no_reduction(self, client):
         """所得税:利润>300万 → 法定税率25%,无小微优惠"""
-        r = client.get("/api/accounting/income-tax?profit=4000000&taxpayer_type=small_micro",
+        r = client.get("/api/accounting/income-tax?profit=4000000&taxpayer_type=small_micro&ref_date=2026-06-30",
                        headers={"X-Account-ID": str(get_account_id())})
         assert r.status_code == 200
         data = r.json()
@@ -177,7 +177,7 @@ class TestAccountingErrorGuidance:
 
     def test_invalid_tax_rate_guided(self, client):
         """非法纳税人类型 → 422 + 法规依据 + 计算明细"""
-        r = client.get("/api/accounting/vat?total_revenue_l1=100&taxpayer_type=invalid",
+        r = client.get("/api/accounting/vat?total_revenue_l1=100&taxpayer_type=invalid&ref_date=2026-06-30",
                        headers={"X-Account-ID": str(get_account_id())})
         assert r.status_code == 422
         err = r.json()["error"]
@@ -188,7 +188,7 @@ class TestAccountingErrorGuidance:
 
     def test_negative_profit_guided(self, client):
         """利润为负 → 200 + tax_payable=0 (BR-15 亏损不抛异常)"""
-        r = client.get("/api/accounting/income-tax?profit=-500&taxpayer_type=small_micro",
+        r = client.get("/api/accounting/income-tax?profit=-500&taxpayer_type=small_micro&ref_date=2026-06-30",
                        headers={"X-Account-ID": str(get_account_id())})
         assert r.status_code == 200
         data = r.json()

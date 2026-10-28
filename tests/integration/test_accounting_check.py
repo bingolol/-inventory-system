@@ -73,13 +73,13 @@ class TestCheckAmortization:
 @pytest.mark.golden
 class TestCheckVat:
     def test_vat_general(self, client):
-        resp = client.get("/api/accounting/vat?total_revenue_l1=100000&taxpayer_type=general&input_tax_l1=3000&output_tax_l1=13000", headers=HEADERS)
+        resp = client.get("/api/accounting/vat?total_revenue_l1=100000&taxpayer_type=general&input_tax_l1=3000&output_tax_l1=13000&ref_date=2026-06-30", headers=HEADERS)
         assert resp.status_code == 200
         data = resp.json()
         assert data["valid"] is True
 
     def test_vat_small_scale(self, client):
-        resp = client.get("/api/accounting/vat?total_revenue_l1=100000&taxpayer_type=small_scale", headers=HEADERS)
+        resp = client.get("/api/accounting/vat?total_revenue_l1=100000&taxpayer_type=small_scale&ref_date=2026-06-30", headers=HEADERS)
         assert resp.status_code == 200
         assert resp.json()["valid"] is True
 
@@ -115,15 +115,35 @@ class TestCheckVatHistoricalProfile:
 
 class TestCheckIncomeTax:
     def test_income_tax_small_micro(self, client):
-        resp = client.get("/api/accounting/income-tax?profit=200000&taxpayer_type=small_micro", headers=HEADERS)
+        resp = client.get("/api/accounting/income-tax?profit=200000&taxpayer_type=small_micro&ref_date=2026-06-30", headers=HEADERS)
         assert resp.status_code == 200
         data = resp.json()
         assert data["valid"] is True
 
     def test_income_tax_general(self, client):
-        resp = client.get("/api/accounting/income-tax?profit=500000&taxpayer_type=general", headers=HEADERS)
+        resp = client.get("/api/accounting/income-tax?profit=500000&taxpayer_type=general&ref_date=2026-06-30", headers=HEADERS)
         assert resp.status_code == 200
         assert resp.json()["valid"] is True
+
+
+class TestCheckRequiresRefDate:
+    """BR-21：政策所属期由调用方显式传入，禁止按当前日期兜底。"""
+
+    def test_vat_requires_ref_date(self, client):
+        resp = client.get(
+            "/api/accounting/vat?total_revenue_l1=100000&taxpayer_type=general&output_tax_l1=13000",
+            headers=HEADERS,
+        )
+        assert resp.status_code == 422
+        assert "ref_date" in resp.json()["error"]["data"]["fields"]
+
+    def test_income_tax_requires_ref_date(self, client):
+        resp = client.get(
+            "/api/accounting/income-tax?profit=200000&taxpayer_type=small_micro",
+            headers=HEADERS,
+        )
+        assert resp.status_code == 422
+        assert "ref_date" in resp.json()["error"]["data"]["fields"]
 
 
 class TestCheckBalanceSheet:
