@@ -547,7 +547,7 @@ class ReverseJournal(Command):
     包装 finance_integration.reverse_journal 为统一 Command 入口。
     安全约束：
     - source_model + source_id 必填，精确定位原凭证
-    - 默认 reversal_date=None（用原凭证日期，BR-22）
+    - 默认 reversal_date=None（用原凭证日期，见设计决策 D-8；业务日期不得用当前日期兜底的一般原则见 BR-21）
     - force=True 时跳过幂等防御（用于重建场景）
     """
     source_model: str = ""

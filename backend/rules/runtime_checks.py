@@ -132,7 +132,7 @@ def check_as02(db: Session, context: dict) -> List[RuleViolation]:
         violations.append(_make_violation(
             "AS-02",
             f"发票 {invoice_id} 三段不平:不含税 {without_tax} + 税额 {tax_amount} ≠ 价税合计 {with_tax} (差 {diff})",
-            fix_hint="检查 calculate_invoice_amounts 计算",
+            fix_hint="税额为外部输入（BR-27），三段不平常因票面金额录错；核对 amount_without_tax_l1 / tax_amount_l1 / amount_with_tax_l1",
             field="Invoice.amount_with_tax_l1",
             detail={"invoice_id": invoice_id, "diff": float(diff)},
         ))

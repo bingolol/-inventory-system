@@ -13,6 +13,7 @@ from enums import OrderStatus, InvoiceType
 from operation_result import EntityType
 from utils import to_decimal, Q2
 from errors import BusinessError, ErrorCode
+from ._sale import locked_reverse_cost
 from policy.entity_profile import build_profile
 from lineage import reads, writes, TIER_L1, TIER_L3
 
@@ -128,18 +129,20 @@ def _cascade_sale(db, account_id, operator, invoice, red_invoice, reason) -> Lis
                         models.Product.account_id == account_id,
                     ).first()
                     if product and product.track_inventory_l3:
-                        eng_inv.reverse(
-                            account_id=account_id, product_id=item.product_id,
-                            quantity=rem_qty, unit_cost=Decimal("0"),
-                            source_type="sale_order", source_id=sale_order.id,
-                            operator=operator, source_id_override=red_return_id,
-                        )
                         move = db.query(models.StockMove).filter(
                             models.StockMove.source_type == "sale_order",
                             models.StockMove.source_id == sale_order.id,
                             models.StockMove.product_id == item.product_id,
                         ).first()
-                        uc = move.unit_cost_l2 if move and move.unit_cost_l2 else Decimal("0")
+                        # 校验放在 reverse() 之前，避免报错时已写入反向流水
+                        uc = locked_reverse_cost(move, "sale_order", sale_order.id,
+                                                 item.product_id)
+                        eng_inv.reverse(
+                            account_id=account_id, product_id=item.product_id,
+                            quantity=rem_qty, unit_cost=uc,
+                            source_type="sale_order", source_id=sale_order.id,
+                            operator=operator, source_id_override=red_return_id,
+                        )
                         cost_ret += (Decimal(str(rem_qty)) * uc).quantize(Q2)
                     line_total = to_decimal(item.total_price_l1)
                     denom = to_decimal(item.quantity_l1)
@@ -248,18 +251,20 @@ def _cascade_purchase(db, account_id, operator, invoice, red_invoice, reason) ->
                         models.Product.account_id == account_id,
                     ).first()
                     if product and product.track_inventory_l3:
-                        eng_inv.reverse(
-                            account_id=account_id, product_id=item.product_id,
-                            quantity=rem_qty, unit_cost=Decimal("0"),
-                            source_type="purchase_order", source_id=purchase_order.id,
-                            operator=operator, source_id_override=red_return_id,
-                        )
                         move = db.query(models.StockMove).filter(
                             models.StockMove.source_type == "purchase_order",
                             models.StockMove.source_id == purchase_order.id,
                             models.StockMove.product_id == item.product_id,
                         ).first()
-                        uc = move.unit_cost_l2 if move and move.unit_cost_l2 else Decimal("0")
+                        # 校验放在 reverse() 之前，避免报错时已写入反向流水
+                        uc = locked_reverse_cost(move, "purchase_order", purchase_order.id,
+                                                 item.product_id)
+                        eng_inv.reverse(
+                            account_id=account_id, product_id=item.product_id,
+                            quantity=rem_qty, unit_cost=uc,
+                            source_type="purchase_order", source_id=purchase_order.id,
+                            operator=operator, source_id_override=red_return_id,
+                        )
                         cost_ret += (Decimal(str(rem_qty)) * uc).quantize(Q2)
                     line_total = to_decimal(item.total_price_l1)
                     denom = to_decimal(item.quantity_l1)

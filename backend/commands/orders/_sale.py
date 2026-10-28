@@ -35,6 +35,42 @@ def validate_sale_items(db, account_id, items):
             raise BusinessError(code=ErrorCode.PRODUCT_NOT_FOUND, data={"product_id": it['product_id']})
 
 
+def locked_reverse_cost(move, source_type: str, source_id: int, product_id: int):
+    """D-9: 冲回成本必须取原流水锁定的 unit_cost_l2；缺失或不一致时显式报错。
+
+    引擎写出的流水满足 `unit_cost_l2 == total_cost_l2 / |quantity_l1|`，因此
+    「unit_cost_l2 为 0/空而 total_cost_l2 非 0」只可能来自手工、迁移或损坏数据。
+    此时按 0 冲回会让收入或库存冲了而成本没冲，虚增利润且不报错。
+    禁止回退 `Inventory.average_cost_l4`：期间若有新采购/新销售，会产生
+    无会计意义的"退货差异"并污染利润表。
+    """
+    label = "销售出库" if source_type == "sale_order" else "采购入库"
+    base = {"source_type": source_type, "source_id": source_id, "product_id": product_id}
+    if move is None:
+        raise BusinessError(
+            code=ErrorCode.VALIDATION_ERROR,
+            data={**base, "details": f"找不到原{label}流水，无法按历史成本冲回"},
+            ai_instruction=(
+                f"STOP_RETRYING. 该商品在 {source_type}#{source_id} 下没有库存流水。"
+                "禁止按 0 冲回成本（会虚增利润）。请人工核对 StockMove 流水后重试。"
+            ),
+        )
+    unit_cost = _d(move.unit_cost_l2)
+    total_cost = _d(move.total_cost_l2)
+    if unit_cost == 0 and total_cost != 0:
+        raise BusinessError(
+            code=ErrorCode.VALIDATION_ERROR,
+            data={**base,
+                  "details": f"原{label}流水成本快照不一致：unit_cost_l2 未锁定（为 0）"
+                             f"但 total_cost_l2 为 {total_cost}"},
+            ai_instruction=(
+                "STOP_RETRYING. 该流水 unit_cost_l2 未锁定而 total_cost_l2 非 0，属手工/迁移/损坏数据。"
+                "禁止按 0 冲回成本（会虚增利润），请人工核对并修复该 StockMove 后重试。"
+            ),
+        )
+    return unit_cost
+
+
 def return_sale_order(db, account_id, operator, order_id, return_date, reason, items):
     """销售退货 — 提取自 ReturnSaleOrderHandler"""
     from finance_integration import post_journal
@@ -92,22 +128,23 @@ def return_sale_order(db, account_id, operator, order_id, return_date, reason, i
             models.Product.account_id == account_id,
         ).first()
         if product and product.track_inventory_l3:
-            eng.reverse(
-                account_id=account_id,
-                product_id=pid,
-                quantity=int(qty_ret),
-                unit_cost=Decimal("0"),
-                source_type="sale_order",
-                source_id=order.id,
-                operator=operator,
-                source_id_override=return_id,
-            )
             move = db.query(StockMove).filter(
                 StockMove.source_type == "sale_order",
                 StockMove.source_id == order.id,
                 StockMove.product_id == pid,
             ).first()
-            unit_cost = move.unit_cost_l2 if move and move.unit_cost_l2 else Decimal("0")
+            # 校验放在 reverse() 之前，避免报错时已写入反向流水
+            unit_cost = locked_reverse_cost(move, "sale_order", order.id, pid)
+            eng.reverse(
+                account_id=account_id,
+                product_id=pid,
+                quantity=int(qty_ret),
+                unit_cost=unit_cost,
+                source_type="sale_order",
+                source_id=order.id,
+                operator=operator,
+                source_id_override=return_id,
+            )
             cost_return += (qty_ret * unit_cost).quantize(Q2)
 
         line_total = _d(orig_item.total_price_l1)
