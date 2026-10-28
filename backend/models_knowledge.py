@@ -73,7 +73,7 @@ class KnowledgeRuleSource(Base):
 
 
 class KnowledgeRuleLink(Base):
-    """规则版本关联的报表行、科目、税种或业务场景。"""
+    """规则版本关联的报表行、科目、税种、业务场景或交易场景。"""
 
     __tablename__ = 'knowledge_rule_links'
     __table_args__ = (

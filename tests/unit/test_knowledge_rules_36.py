@@ -46,11 +46,11 @@ def knowledge_client(seeded):
 
 
 def test_catalog_counts_and_metadata(catalog):
-    assert len(catalog.rules) == 181
-    assert len(catalog.gaps) == 34
-    assert sum(1 for rule in catalog.rules if rule.domain == 'accounting') == 147
+    assert len(catalog.rules) == 189
+    assert len(catalog.gaps) == 41
+    assert sum(1 for rule in catalog.rules if rule.domain == 'accounting') == 155
     assert sum(1 for rule in catalog.rules if rule.domain == 'tax') == 34
-    assert sum(1 for rule in catalog.rules if rule.status == 'active') == 171
+    assert sum(1 for rule in catalog.rules if rule.status == 'active') == 179
     assert sum(1 for rule in catalog.rules if rule.status == 'superseded') == 9
     assert sum(1 for rule in catalog.rules if rule.status == 'retired') == 1
     assert {rule.rule_id for rule in catalog.rules
@@ -72,13 +72,13 @@ def test_catalog_counts_and_metadata(catalog):
 def test_seed_is_idempotent_and_check_passes(db, catalog):
     first = apply_catalog(db, catalog)
     db.commit()
-    assert first['inserted'] == 181
-    assert first['gaps_inserted'] == 34
+    assert first['inserted'] == 189
+    assert first['gaps_inserted'] == 41
     second = apply_catalog(db, catalog)
     db.commit()
     assert second == {
-        'inserted': 0, 'updated': 0, 'unchanged': 181,
-        'gaps_inserted': 0, 'gaps_updated': 0, 'gaps_unchanged': 34,
+        'inserted': 0, 'updated': 0, 'unchanged': 189,
+        'gaps_inserted': 0, 'gaps_updated': 0, 'gaps_unchanged': 41,
         'gaps_deleted': 0,
     }
     assert check_catalog(db, catalog) == []
@@ -88,7 +88,7 @@ def test_seed_import_is_order_independent(db, catalog):
     reversed_catalog = Catalog(rules=list(reversed(catalog.rules)), gaps=catalog.gaps)
     counts = apply_catalog(db, reversed_catalog)
     db.commit()
-    assert counts['inserted'] == 181
+    assert counts['inserted'] == 189
     assert check_catalog(db, catalog) == []
     spec = next(rule for rule in catalog.rules if rule.supersedes_version is not None)
     current = db.query(KnowledgeRule).filter_by(
@@ -393,8 +393,8 @@ def test_ledger_rule_overrides_global(db, catalog):
 def test_coverage_counts_and_five_acceptance_rows(seeded):
     coverage = knowledge_service.coverage(seeded)
     assert coverage['summary'] == {
-        'total': 184, 'active': 150, 'gaps': 34,
-        'pending': 0, 'pending_rules': 3, 'pending_targets': 1,
+        'total': 199, 'active': 158, 'gaps': 41,
+        'pending': 7, 'pending_rules': 3, 'pending_targets': 1,
         'missing': 0, 'conflicts': 0,
     }
     assert coverage['reports']['balance_sheet']['active'] == 33
@@ -403,6 +403,7 @@ def test_coverage_counts_and_five_acceptance_rows(seeded):
     assert coverage['accounts']['active'] == 65
     assert coverage['taxes']['active'] == 3
     assert coverage['business_scenes']['active'] == 3
+    assert coverage['transaction_scenes']['active'] == 8
 
     for rule_id in ('ACC-BS-039', 'ACC-BS-009', 'ACC-BS-036', 'ACC-BS-051',
                     'ACC-IS-031'):
@@ -445,10 +446,10 @@ def test_api_rules_coverage_and_explicit_gap(knowledge_client):
     coverage = knowledge_client.get('/api/knowledge/coverage')
     assert coverage.status_code == 200
     assert coverage.json()['summary']['missing'] == 0
-    assert coverage.json()['summary']['active'] == 150
+    assert coverage.json()['summary']['active'] == 158
 
     gaps = knowledge_client.get('/api/knowledge/gaps')
-    assert gaps.json()['total'] == 34
+    assert gaps.json()['total'] == 41
     assert gaps.json()['summary']['pending_rules'] == 3
     assert gaps.json()['pending_rule_items'][0]['target_key'] == 'cit'
 
@@ -572,7 +573,7 @@ def test_pending_rules_are_visible_in_coverage(seeded):
 
 def test_gaps_exposes_pending_rule_items(seeded):
     result = knowledge_service.gaps(seeded)
-    assert result['total'] == 34
+    assert result['total'] == 41
     assert result['summary']['pending_rules'] == 3
     assert result['summary']['pending_targets'] == 1
     cit = next(item for item in result['pending_rule_items']

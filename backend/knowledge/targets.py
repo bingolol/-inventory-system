@@ -1,8 +1,27 @@
-"""知识规则可关联的目标：报表行、科目、税种、业务场景。"""
+"""知识规则可关联的目标：报表行、科目、税种、业务场景、交易场景。"""
 from knowledge.report_rows import TEMPLATE_REPORT_ROWS
 
 TAX_TYPES = ('vat', 'surcharge', 'cit', 'iit')
 BUSINESS_SCENES = ('small_scale', 'general', 'wage', 'export_or_exempt')
+# 交易场景与 business_scene（纳税人类）是不同维度，不合并、不重命名。
+TRANSACTION_SCENES = (
+    ('sales', '销售'),
+    ('purchase', '采购'),
+    ('sales_return', '退货'),
+    ('discount', '折扣'),
+    ('wage', '工资'),
+    ('fixed_asset', '固定资产'),
+    ('intangible_asset', '无形资产'),
+    ('expense', '费用'),
+    ('personal_advance', '个人垫付'),
+    ('asset_impairment', '资产减值'),
+    ('non_operating', '营业外'),
+    ('deemed_sale', '视同销售'),
+    ('bank_reconciliation', '银行对账'),
+    ('long_term_prepaid', '长期待摊'),
+    ('reports', '报表'),
+)
+TRANSACTION_SCENE_LABELS = dict(TRANSACTION_SCENES)
 
 _ACCOUNT_LABELS = None
 
@@ -41,6 +60,9 @@ def expected_targets() -> list[dict]:
     for scene in BUSINESS_SCENES:
         targets.append({'target_type': 'business_scene', 'target_key': scene,
                         'label': scene})
+    for key, label in TRANSACTION_SCENES:
+        targets.append({'target_type': 'transaction_scene', 'target_key': key,
+                        'label': f'{key} {label}'})
     return targets
 
 
@@ -56,6 +78,7 @@ def validate_target(target_type: str, target_key: str) -> None:
         'account': {key for (kind, key) in expected_target_map() if kind == 'account'},
         'tax_type': set(TAX_TYPES),
         'business_scene': set(BUSINESS_SCENES),
+        'transaction_scene': set(TRANSACTION_SCENE_LABELS),
     }
     if target_type not in valid:
         raise ValueError(f'未知 target_type: {target_type}')

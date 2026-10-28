@@ -32,6 +32,10 @@ from tests.factories import ensure_default_account
 SAMPLE_RULE_IDS = {
     'ACC-BS-009', 'ACC-BS-036', 'ACC-BS-039', 'ACC-BS-051', 'ACC-IS-031',
 }
+SCENE_RULE_IDS = {
+    'ACC-TS-001', 'ACC-TS-002', 'ACC-TS-003', 'ACC-TS-004',
+    'ACC-TS-005', 'ACC-TS-006', 'ACC-TS-007', 'ACC-TS-008',
+}
 
 
 @pytest.fixture
@@ -61,10 +65,10 @@ def knowledge_client(seeded):
 
 
 def test_five_sample_rows_have_structured_learning_cards(catalog):
-    """首期只回填 #34 五个样例行；其他规则保持空卡，由 #37-B 补齐。"""
+    """#34 五个样例行与 T8-A 八个交易场景有结构化学习卡；其余规则保持空卡。"""
     cards = {rule.rule_id: rule.learning_card for rule in catalog.rules
              if rule.learning_card}
-    assert set(cards) == SAMPLE_RULE_IDS
+    assert set(cards) == SAMPLE_RULE_IDS | SCENE_RULE_IDS
     for rule_id, card in cards.items():
         assert set(card) <= set(LEARNING_CARD_FIELDS), rule_id
         assert {'definition', 'judge_points', 'impact'} <= set(card), rule_id
@@ -113,7 +117,7 @@ def test_seed_copies_learning_card_and_stays_idempotent(db, catalog):
 
     counts = apply_catalog(db, catalog)
     db.commit()
-    assert counts['unchanged'] == 181
+    assert counts['unchanged'] == 189
     assert counts['updated'] == 0
     assert check_catalog(db, catalog) == []
 
@@ -161,8 +165,8 @@ def test_api_exposes_learning_card_and_searches_card_text(knowledge_client):
     assert coverage.status_code == 200
     gaps = knowledge_client.get('/api/knowledge/gaps')
     assert gaps.status_code == 200
-    assert gaps.json()['total'] == coverage.json()['summary']['gaps'] == 34
-    assert coverage.json()['summary']['active'] == 150
+    assert gaps.json()['total'] == coverage.json()['summary']['gaps'] == 41
+    assert coverage.json()['summary']['active'] == 158
     assert coverage.json()['summary']['missing'] == 0
     assert coverage.json()['summary']['conflicts'] == 0
 

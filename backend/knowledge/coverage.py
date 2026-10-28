@@ -1,4 +1,4 @@
-"""覆盖矩阵：报表行 × 科目 × 税种 × 业务场景，按目标期末解析规则版本。"""
+"""覆盖矩阵：报表行 × 科目 × 税种 × 业务场景 × 交易场景，按目标期末解析规则版本。"""
 from knowledge.resolver import RuleVersionConflict, resolve_target
 from knowledge.targets import expected_targets
 
@@ -163,15 +163,21 @@ def build_coverage(records, gaps, as_of=None, account_id=None) -> dict:
               as_of, account_id)
         for target in all_targets if target['target_type'] == 'business_scene'
     ]
+    transaction_items = [
+        _item(target, records, gap_index.get((target['target_type'], target['target_key'])),
+              as_of, account_id)
+        for target in all_targets if target['target_type'] == 'transaction_scene'
+    ]
     summary = _counts(
         [item for group in reports.values() for item in group['items']]
-        + account_items + tax_items + scene_items
+        + account_items + tax_items + scene_items + transaction_items
     )
     return {
         'reports': reports,
         'accounts': {**_counts(account_items), 'items': account_items},
         'taxes': {**_counts(tax_items), 'items': tax_items},
         'business_scenes': {**_counts(scene_items), 'items': scene_items},
+        'transaction_scenes': {**_counts(transaction_items), 'items': transaction_items},
         'summary': summary,
     }
 
@@ -181,7 +187,7 @@ def gap_items(coverage) -> list[dict]:
     items = []
     for group in coverage['reports'].values():
         items.extend(item for item in group['items'] if item['status'] != STATUS_ACTIVE)
-    for group_name in ('accounts', 'taxes', 'business_scenes'):
+    for group_name in ('accounts', 'taxes', 'business_scenes', 'transaction_scenes'):
         items.extend(item for item in coverage[group_name]['items']
                      if item['status'] != STATUS_ACTIVE)
     return items
@@ -192,6 +198,7 @@ def pending_rule_items(coverage) -> list[dict]:
     items = []
     groups = list(coverage['reports'].values()) + [
         coverage['accounts'], coverage['taxes'], coverage['business_scenes'],
+        coverage['transaction_scenes'],
     ]
     for group in groups:
         for item in group['items']:
@@ -216,7 +223,8 @@ def validate_coverage(coverage) -> list[str]:
         problems.append(f'覆盖矩阵有 {coverage["summary"]["missing"]} 个 missing 目标')
     if coverage['summary']['conflicts']:
         problems.append(f'覆盖矩阵有 {coverage["summary"]["conflicts"]} 个版本冲突')
-    for group_name in ('reports', 'accounts', 'taxes', 'business_scenes'):
+    for group_name in ('reports', 'accounts', 'taxes', 'business_scenes',
+                       'transaction_scenes'):
         group = coverage[group_name]
         if isinstance(group, dict) and 'items' in group:
             groups = [group]

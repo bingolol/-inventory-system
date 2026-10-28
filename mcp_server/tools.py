@@ -3939,7 +3939,7 @@ TOOL_TEMPLATES += [
 TOOL_TEMPLATES += [
     {
         'name': 'search_knowledge_rules',
-        'description': '只读搜索税务/会计知识规则；按 rule_id、领域、目标（报表行/科目/税种/业务场景）过滤。只返回目标期末可解析的版本，缺失显示规则待补充。',
+        'description': '只读搜索税务/会计知识规则；按 rule_id、领域、目标（报表行/科目/税种/业务场景/交易场景）过滤。只返回目标期末可解析的版本，缺失显示规则待补充。',
         'inputSchema': {
             'type': 'object',
             'properties': {
@@ -3947,7 +3947,7 @@ TOOL_TEMPLATES += [
                 'domain': {'type': 'string', 'enum': ['accounting', 'tax']},
                 'scope': {'type': 'string', 'enum': ['global', 'ledger']},
                 'status': {'type': 'string', 'enum': ['draft', 'active', 'superseded', 'retired']},
-                'target_type': {'type': 'string', 'enum': ['report_line', 'account', 'tax_type', 'business_scene']},
+                'target_type': {'type': 'string', 'enum': ['report_line', 'account', 'tax_type', 'business_scene', 'transaction_scene']},
                 'target_key': {'type': 'string'},
                 'q': {'type': 'string'},
                 'as_of': {'type': 'string', 'description': '目标期末 YYYY-MM-DD'},
@@ -3972,7 +3972,7 @@ TOOL_TEMPLATES += [
     },
     {
         'name': 'get_knowledge_coverage',
-        'description': '只读知识规则覆盖矩阵；按报表行、科目、税种、业务场景统计 active 与显式 gap，missing/conflict 不静默。',
+        'description': '只读知识规则覆盖矩阵；按报表行、科目、税种、业务场景、交易场景统计 active 与显式 gap，missing/conflict 不静默。',
         'inputSchema': {
             'type': 'object',
             'properties': {
