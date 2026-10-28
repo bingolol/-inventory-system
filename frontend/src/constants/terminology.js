@@ -5,7 +5,8 @@
  * 避免销售/采购多处 hardcode 不一致（如 sale_date vs business_date）。
  */
 
-export const ORDER_TYPES = {
+// 订单类型配置表：只经 getOrderTerminology 读取，避免外部绕过默认回落逻辑
+const ORDER_TYPES = {
   sale: {
     key: 'sale',
     title: '销售',
@@ -85,39 +86,6 @@ export function getOrderTerminology(orderType) {
  */
 export function priceFieldFor(orderType) {
   return orderType === 'sale' ? 'sale_price' : 'purchase_price'
-}
-
-/**
- * 通用字段标签
- */
-export const FIELD_LABELS = {
-  orderNo: '单号',
-  productCount: '商品数',
-  totalPrice: '总价',
-  invoiced: '已开票',
-  paymentMethod: '支付方式',
-  paymentStatus: '支付状态',
-  status: '状态',
-  date: '日期',
-  notes: '备注',
-  attachment: '附件',
-  operation: '操作',
-  product: '商品',
-  quantity: '数量',
-  unitPrice: '单价',
-  subtotal: '小计',
-  yes: '是',
-  no: '否',
-  none: '无',
-  search: '搜索单号/供应商/项目',
-  dateRangeStart: '开始日期',
-  dateRangeEnd: '结束日期',
-  statusFilter: '状态筛选',
-  export: '导出',
-  cancel: '取消',
-  save: '保存修改',
-  confirm: '确认',
-  delete: '删除',
 }
 
 /**

@@ -1,13 +1,13 @@
 import { describe, it, expect } from 'vitest'
-import { ORDER_TYPES, priceFieldFor } from '../../src/constants/terminology'
+import { getOrderTerminology, priceFieldFor } from '../../src/constants/terminology'
 
 describe('订单类型价格配置（A1：销售选商品自动带售价）', () => {
   it('sale 类型自动带价已开启', () => {
-    expect(ORDER_TYPES.sale.autoFillPrice).toBe(true)
+    expect(getOrderTerminology('sale').autoFillPrice).toBe(true)
   })
 
   it('purchase 保持带采购价', () => {
-    expect(ORDER_TYPES.purchase.autoFillPrice).toBe(true)
+    expect(getOrderTerminology('purchase').autoFillPrice).toBe(true)
     expect(priceFieldFor('purchase')).toBe('purchase_price')
   })
 

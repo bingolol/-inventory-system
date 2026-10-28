@@ -6,9 +6,9 @@
           <span class="page-title">报表填报</span>
           <div class="card-header-actions filling-controls">
             <el-radio-group v-model="reportType" size="small" aria-label="报表类型">
-              <el-radio-button label="monthly">月报</el-radio-button>
-              <el-radio-button label="quarterly">季报</el-radio-button>
-              <el-radio-button label="annual">年报</el-radio-button>
+              <el-radio-button value="monthly">月报</el-radio-button>
+              <el-radio-button value="quarterly">季报</el-radio-button>
+              <el-radio-button value="annual">年报</el-radio-button>
             </el-radio-group>
             <el-date-picker v-model="reportDate" type="date" placeholder="报表日期" aria-label="报表日期"
               format="YYYY-MM-DD" value-format="YYYY-MM-DD" class="filling-date" />
