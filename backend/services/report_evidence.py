@@ -279,25 +279,15 @@ def evidence_summary(db: Session, account_id: int, version_id: int, current: dic
     rows = db.query(ReportEvidence).filter_by(account_id=account_id, version_id=version_id).order_by(ReportEvidence.id).all()
     evidence = [evidence_detail(db, row) for row in rows]
     version = db.get(ReportVersion, version_id)
+    from services.report_metrics import metric_comparison, review_history_rows
     comparisons = []
     for item in evidence:
         if item['kind'] != 'historical_report' or item['review'] is None:
             continue
-        differences = []
-        for value in item['review']['values']:
-            saved_row = next(row for row in version.snapshot[value['statement']] if row['line_no'] == value['line_no'])
-            current_row = next(row for row in current[value['statement']] if row['line_no'] == value['line_no'])
-            amount = (_d(value['amount']) * (10000 if value['unit'] == '万元' else 1)).quantize(Q2)
-            saved, now = saved_row[value['column']], current_row[value['column']]
-            differences.append({**value, 'name': saved_row['name'], 'external_amount': str(amount),
-                'saved_amount': str(_d(saved).quantize(Q2)) if saved is not None else None,
-                'current_amount': str(_d(now).quantize(Q2)) if now is not None else None,
-                'difference': str((amount - _d(saved)).quantize(Q2)) if saved is not None else None,
-                'current_difference': str((amount - _d(now)).quantize(Q2)) if now is not None else None})
+        differences = review_history_rows(version.snapshot, current, item['review'])
         comparisons.append({'evidence_id': item['id'], 'revision': item['revision'], 'rows': differences,
             'effect': '差异只用于核对原业务和历史口径，不自动改账或编造当期费用。'})
     results = external_results(evidence)
-    from services.report_metrics import metric_comparison
     metrics = [{'evidence_id': item['id'], 'revision': item['revision'],
         **metric_comparison(version.snapshot, current, item['review'], results['confirmed_income_tax_paid'])}
         for item in evidence if item['kind'] == 'historical_report' and item['review'] and

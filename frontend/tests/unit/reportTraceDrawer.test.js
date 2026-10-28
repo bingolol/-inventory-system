@@ -47,6 +47,37 @@ const trace = {
   }],
   anchor_key: 'quarterly:2026-07-01:2026-09-30',
   explanation_drafts: [],
+  comparison: {
+    available: true,
+    basis: 'year_start',
+    basis_label: '期末 vs 年初',
+    current_label: '期末',
+    prior_label: '年初',
+    prior_period: '2026-01-01',
+    current_amount: '200.00',
+    prior_amount: '150.00',
+    change_amount: '50.00',
+    change_direction: 'increase',
+    prior_source: 'report_snapshot',
+    prior_source_label: '报表年初列',
+    prior_version_id: null,
+    component_changes: [{
+      label: '其他应付款', account_code: '2241',
+      current_amount: '200.00', prior_amount: '150.00', change_amount: '50.00',
+    }],
+    unexplained_change: '0.00',
+    attribution_status: 'available',
+    attribution_note: '组成项变化与总额变化一致。',
+    historical: [{
+      evidence_id: 3, line_no: 51, column: 'end_amount',
+      external_amount: '92.87', saved_amount: '100.00', current_amount: '100.00',
+      difference: '-7.13', current_difference: '-7.13',
+    }],
+    historical_note: '历史报表原件只用于衔接核对；external 与 saved/current 的差异是历史衔接差异，'
+      + '不进入本期利润，不自动改账。',
+    readonly: true,
+    note: '变化解释只读：不改变金额，也不自动生成结论。',
+  },
 }
 
 const params = {
@@ -112,7 +143,7 @@ describe('数字下钻抽屉：摘要、展开与说明草稿', () => {
     wrapper.unmount()
   })
 
-  it('复制到说明草稿提交 target-only 草稿并带规则与来源', async () => {
+  it('复制到说明草稿提交 target-only 草稿并带规则、来源与变化解释', async () => {
     const wrapper = render()
     await flushPromises()
     await wrapper.get('[data-testid="trace-copy-draft"]').trigger('click')
@@ -125,7 +156,45 @@ describe('数字下钻抽屉：摘要、展开与说明草稿', () => {
     expect(payload.rule_ids).toEqual(['ACC-GL-2241'])
     expect(payload.source_refs.some(ref => ref.note.includes('房租付款'))).toBe(true)
     expect(payload.body_plain).toContain('未解释余额：0.00 元（全部已解释）')
+    expect(payload.body_plain).toContain('变化解释：')
+    expect(payload.body_plain).toContain('期末 200.00 元，年初 150.00 元，变化 50.00 元')
     expect(wrapper.emitted('saved')).toBeTruthy()
+    wrapper.unmount()
+  })
+
+  it('默认摘要显示变化，变化区块展开组成项变化与历史三列对照', async () => {
+    const wrapper = render()
+    await flushPromises()
+
+    expect(wrapper.get('[data-testid="trace-comparison-summary"]').text())
+      .toContain('期末比年初增加 50.00 元（年初来源：报表年初列）')
+    expect(wrapper.get('[data-testid="trace-comparison"]').text()).toContain('组成项变化')
+    expect(wrapper.get('[data-testid="trace-comparison-changes"]').text()).toContain('其他应付款')
+    expect(wrapper.get('[data-testid="trace-comparison-changes"]').text()).toContain('50.00')
+    expect(wrapper.get('[data-testid="trace-comparison-historical"]').text()).toContain('92.87')
+    expect(wrapper.get('[data-testid="trace-comparison-historical-note"]').text())
+      .toContain('不进入本期利润')
+    wrapper.unmount()
+  })
+
+  it('没有组成项时变化区块显示归因待补充', async () => {
+    getReportTrace.mockResolvedValue({
+      ...trace,
+      comparison: {
+        ...trace.comparison,
+        component_changes: [],
+        attribution_status: 'pending',
+        attribution_note: '变化归因待补充：本行没有逐笔组成项，无法说明变化由哪些业务造成。',
+        unexplained_change: null,
+      },
+    })
+    const wrapper = render()
+    await flushPromises()
+
+    expect(wrapper.get('[data-testid="trace-comparison-pending"]').text())
+      .toContain('变化归因待补充')
+    expect(wrapper.get('[data-testid="trace-comparison-summary"]').text())
+      .toContain('变化归因待补充')
     wrapper.unmount()
   })
 

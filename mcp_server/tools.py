@@ -3920,7 +3920,7 @@ TOOL_TEMPLATES += [
      'inputSchema': _business_tool_schema()},
     {'name': 'execute_intake_business', 'description': '仅在用户明确确认当前预演后执行入账，必须使用该预演标识。检查status为executed及真实业务/凭证编号后才可报告成功。failed表示失败，不能重试旧标识或谎报完成。',
      'inputSchema': _business_tool_schema(ExecuteBusinessInput)},
-    {'name': 'get_number_trace', 'description': '只读数字下钻：返回报表行金额、组成项、凭证来源、行级来源链接、来源摘要、规则与税种规则编号、未知项、警告、说明草稿及历史基准差异。金额只取报表快照；组成项与来源回查总账，不自动改账。规则未建时显示规则待补充。',
+    {'name': 'get_number_trace', 'description': '只读数字下钻：返回报表行金额、组成项、凭证来源、行级来源链接、来源摘要、规则与税种规则编号、未知项、警告、说明草稿、历史基准差异及变化解释（期末/年初或本期/上期，上期标注保存版本或实时重算）。金额只取报表快照；组成项与来源回查总账，不自动改账。规则未建时显示规则待补充；没有组成项时变化归因显示待补充。',
      'inputSchema': NumberTraceInput.model_json_schema()},
     {'name': 'list_report_warnings', 'description': '只读列出当前账本报表警告；可按版本或未保存报表锚点过滤。不跨账本，不把警告当作已处理。',
      'inputSchema': ReportWarningQuery.model_json_schema()},

@@ -237,7 +237,7 @@ doc-type: reference
 | 文件 | 职责 |
 |------|------|
 | `services/report_contract.py` | #38 警告/来源/基准决定/说明草稿四表的唯一服务：fingerprint 去重、TodoDecision 决定、分类确认、锚点绑定、target-only 草稿定位校验。 |
-| `services/report_trace.py` | `ReportTraceService.trace` 数字下钻：金额取报表快照，组成项、行级来源链接、来源摘要和税种规则编号回查总账；不复制规则正文。 |
+| `services/report_trace.py` | `ReportTraceService.trace` 数字下钻：金额取报表快照，组成项、行级来源链接、来源摘要、税种规则编号和期末/本期变化解释回查总账；历史报表原件按 external/saved/current 三列对照，不复制规则正文、不改账。 |
 | `services/report_fill.py` | #29 `build_fill_list`：按 anchor/version 汇总逐格建议值、来源、旧值→新值、理由和关联警告；只读。 |
 | `services/report_warning_translate.py` | #29 粘贴文本 → 警告项预览；项目名最长匹配 + 数字列解析，分类固定待确认，不猜。 |
 | `services/report_explanation_template.py` | #29 说明草稿模板；本地确定性拼接，不写库。 |

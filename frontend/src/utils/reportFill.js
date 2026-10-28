@@ -239,6 +239,68 @@ export function unexplainedBalanceText(trace) {
   return `${value} 元（单列，不并入组成项合计）`
 }
 
+function moneyOrPending(value) {
+  return value === null || value === undefined || value === '' ? '待确认' : `${value} 元`
+}
+
+export function traceComparisonSummary(trace) {
+  const comparison = trace?.comparison
+  if (!comparison) return '变化解释待补充'
+  if (comparison.available === false) return comparison.reason || '变化解释待补充'
+  const current = comparison.current_label || '本期'
+  const prior = comparison.prior_label || '上期'
+  if (comparison.change_amount === null || comparison.change_amount === undefined) {
+    return `${current}与${prior}金额未知，不当作 0；变化归因待补充`
+  }
+  const raw = String(comparison.change_amount)
+  const direction = { increase: '增加', decrease: '减少', unchanged: '持平' }[
+    comparison.change_direction] || '变化'
+  const changeText = direction === '持平'
+    ? `${current}与${prior}持平`
+    : `${current}比${prior}${direction} ${raw.startsWith('-') ? raw.slice(1) : raw} 元`
+  const suffix = comparison.prior_source_label
+    ? `（${prior}来源：${comparison.prior_source_label}）` : ''
+  const attribution = comparison.attribution_status === 'pending'
+    ? '；变化归因待补充'
+    : (comparison.component_changes || []).length
+      ? `；组成项变化 ${comparison.component_changes.length} 项` : ''
+  return `${changeText}${suffix}${attribution}`
+}
+
+export function traceComparisonLines(trace) {
+  const comparison = trace?.comparison
+  if (!comparison) return ['- 变化解释待补充']
+  if (comparison.available === false) {
+    return [`- ${comparison.reason || '变化解释待补充'}`]
+  }
+  const current = comparison.current_label || '本期'
+  const prior = comparison.prior_label || '上期'
+  const lines = [
+    `- 对比口径：${comparison.basis_label || '对比'}；${current} ${moneyOrPending(comparison.current_amount)}，`
+      + `${prior} ${moneyOrPending(comparison.prior_amount)}，变化 ${moneyOrPending(comparison.change_amount)}`,
+  ]
+  if (comparison.prior_source_label) {
+    lines.push(`- ${prior}来源：${comparison.prior_source_label}`
+      + `${comparison.prior_period ? `（${comparison.prior_period}）` : ''}`)
+  }
+  for (const item of comparison.component_changes || []) {
+    lines.push(`- 组成项变化：${item.label || item.account_code || '未命名'}`
+      + ` ${moneyOrPending(item.prior_amount)} → ${moneyOrPending(item.current_amount)}`
+      + `（变化 ${moneyOrPending(item.change_amount)}）`)
+  }
+  if (comparison.unexplained_change !== null && comparison.unexplained_change !== undefined) {
+    lines.push(`- 未解释变化：${comparison.unexplained_change} 元（单列，不自动凑平）`)
+  }
+  lines.push(`- 归因：${comparison.attribution_note || '变化归因待补充'}`)
+  for (const item of comparison.historical || []) {
+    lines.push(`- 历史报表原件 #${item.evidence_id ?? '—'}：external ${moneyOrPending(item.external_amount)}`
+      + ` / saved ${moneyOrPending(item.saved_amount)} / current ${moneyOrPending(item.current_amount)}`
+      + `，差额 ${moneyOrPending(item.difference)}（历史衔接差异，不进入本期利润）`)
+  }
+  if (comparison.historical_note) lines.push(`- ${comparison.historical_note}`)
+  return lines
+}
+
 export function traceRuleIds(trace) {
   const ids = []
   for (const rule of trace?.rules || []) {
@@ -373,6 +435,7 @@ export function buildTraceDraftPayload(trace, options = {}) {
   const ruleLine = ruleIds.length ? ruleIds.join('、')
     : `规则待补充：${pendingRule?.gap_reason || '知识库没有该报表行的生效规则'}`
   const sourceSummary = traceSourceSummary(trace)
+  const comparisonLines = traceComparisonLines(trace)
   const plainLines = [
     `数字解释：${position}`,
     `涉及期间：${trace.period || '待确认'}`,
@@ -381,6 +444,7 @@ export function buildTraceDraftPayload(trace, options = {}) {
     `来源摘要：${sourceSummary}`,
     '组成项：', ...componentLines,
     '未知或未解释项：', ...(unknownLines.length ? unknownLines : ['- 无']),
+    '变化解释：', ...comparisonLines,
     `规则依据：${ruleLine}`,
     `定位：${trace.anchor_key || '待确认'} / ${trace.statement}:${line.code}`,
     ...(truncated ? [`来源较多，草稿只保留前 ${limit} 条；完整来源在数字下钻查看。`] : []),
@@ -395,6 +459,7 @@ export function buildTraceDraftPayload(trace, options = {}) {
     `- 来源摘要：${sourceSummary}`, '',
     '### 组成项', ...componentLines, '',
     '### 未知或未解释项', ...(unknownLines.length ? unknownLines : ['- 无']), '',
+    '### 变化解释', ...comparisonLines, '',
     '### 规则依据', `- ${ruleLine}`, '',
     ...(truncated ? [`> 来源较多，草稿只保留前 ${limit} 条；完整来源在数字下钻查看。`, ''] : []),
     '### 处理口径', '- 未解释余额单列，未知不当作 0；本说明不改账，确认不代表税务页面已接受。',

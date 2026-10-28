@@ -23,6 +23,9 @@
       <div class="trace-summary" data-testid="trace-summary">
         <p><span class="trace-label">来源摘要：</span>{{ sourceSummary }}</p>
         <p><span class="trace-label">来源完整度：</span>{{ coverageLabel(trace.coverage_status) }}</p>
+        <p data-testid="trace-comparison-summary">
+          <span class="trace-label">变化摘要：</span>{{ comparisonSummary }}
+        </p>
       </div>
 
       <div class="trace-actions">
@@ -152,6 +155,81 @@
             <p v-else class="trace-muted">暂无说明草稿；可点“复制到说明草稿”为当前数字生成草稿。</p>
           </section>
         </el-collapse-item>
+
+        <el-collapse-item name="comparison" :title="comparisonTitle">
+          <div v-if="comparison && comparison.available" data-testid="trace-comparison">
+            <p class="trace-unexplained" data-testid="trace-comparison-amounts">
+              {{ comparison.current_label }}：{{ displayAmount(comparison.current_amount) }}
+              · {{ comparison.prior_label }}：{{ displayAmount(comparison.prior_amount) }}
+              · 变化：{{ displayAmount(comparison.change_amount) }}（金额单位：元）
+            </p>
+            <p class="trace-muted" data-testid="trace-comparison-source">
+              对比口径：{{ comparison.basis_label || '对比' }}
+              <template v-if="comparison.prior_source_label">
+                · {{ comparison.prior_label }}来源：{{ comparison.prior_source_label }}
+              </template>
+              <template v-if="comparison.prior_period"> · {{ comparison.prior_label }} {{ comparison.prior_period }}</template>
+            </p>
+            <p v-if="comparison.note" class="trace-muted">{{ comparison.note }}</p>
+
+            <p v-if="comparison.attribution_status === 'pending'" class="trace-gap"
+              data-testid="trace-comparison-pending">
+              {{ comparison.attribution_note }}
+            </p>
+            <div v-else data-testid="trace-comparison-changes">
+              <h5>组成项变化（{{ comparison.component_changes?.length || 0 }}）</h5>
+              <table class="trace-compare-table">
+                <thead>
+                  <tr><th>组成项</th><th>本期/期末</th><th>上期/年初</th><th>变化</th></tr>
+                </thead>
+                <tbody>
+                  <tr v-for="item in comparison.component_changes" :key="`${item.account_code}-${item.label}`">
+                    <td>
+                      {{ item.label }}
+                      <span v-if="item.account_code" class="trace-muted">（{{ item.account_code }}）</span>
+                    </td>
+                    <td class="num">{{ displayAmount(item.current_amount) }}</td>
+                    <td class="num">{{ displayAmount(item.prior_amount) }}</td>
+                    <td class="num">{{ displayAmount(item.change_amount) }}</td>
+                  </tr>
+                </tbody>
+              </table>
+              <p v-if="comparison.unexplained_change !== null && comparison.unexplained_change !== undefined"
+                class="trace-unexplained" data-testid="trace-comparison-unexplained">
+                未解释变化：{{ comparison.unexplained_change }} 元（单列，不自动凑平）
+              </p>
+              <p v-if="comparison.attribution_note" class="trace-muted">{{ comparison.attribution_note }}</p>
+            </div>
+
+            <section v-if="comparison.historical?.length" data-testid="trace-comparison-historical">
+              <h5>历史报表原件三列对照（{{ comparison.historical.length }}）</h5>
+              <table class="trace-compare-table">
+                <thead>
+                  <tr><th>行次</th><th>external 原件</th><th>saved 保存版本</th><th>current 当前账面</th><th>差额</th></tr>
+                </thead>
+                <tbody>
+                  <tr v-for="item in comparison.historical"
+                    :key="`${item.evidence_id}-${item.line_no}-${item.column}`">
+                    <td>#{{ item.evidence_id }} 第{{ item.line_no }}行 {{ COLUMN_LABELS[item.column] || item.column }}</td>
+                    <td class="num">{{ displayAmount(item.external_amount) }}</td>
+                    <td class="num">{{ displayAmount(item.saved_amount) }}</td>
+                    <td class="num">{{ displayAmount(item.current_amount) }}</td>
+                    <td class="num">{{ displayAmount(item.difference) }}</td>
+                  </tr>
+                </tbody>
+              </table>
+              <p class="trace-gap" data-testid="trace-comparison-historical-note">
+                {{ comparison.historical_note }}
+              </p>
+            </section>
+            <p class="trace-muted">
+              可点上方“复制到说明草稿”，变化解释会一并写入草稿；确认不改账，也不代表税务页面已接受。
+            </p>
+          </div>
+          <p v-else class="trace-muted" data-testid="trace-comparison-unavailable">
+            {{ comparison?.reason || '变化解释待补充' }}
+          </p>
+        </el-collapse-item>
       </el-collapse>
 
       <p class="trace-footnote">下钻只读：金额取报表快照，组成项和来源回查总账；不修改账务。规则正文按 rule_id 实时读取，不复制到本页。</p>
@@ -169,7 +247,8 @@ import {
 import { handleError } from '../utils/errorHandler'
 import {
   COLUMN_LABELS, STATUS_LABELS, buildTraceDraftPayload, componentTaxText, displayAmount,
-  reportTraceAmount, reportTraceTitle, traceSourceSummary, unexplainedBalanceText,
+  reportTraceAmount, reportTraceTitle, traceComparisonSummary, traceSourceSummary,
+  unexplainedBalanceText,
 } from '../utils/reportFill'
 import ReportRuleDetail from './ReportRuleDetail.vue'
 
@@ -198,6 +277,14 @@ const coverageLabel = status => ({ complete: '来源完整', partial: '部分来
 const coverageType = status => ({ complete: 'success', partial: 'warning', unknown: 'info' })[status] || 'info'
 const sourceSummary = computed(() => traceSourceSummary(trace.value))
 const unexplainedText = computed(() => unexplainedBalanceText(trace.value))
+const comparison = computed(() => trace.value?.comparison || null)
+const comparisonSummary = computed(() => traceComparisonSummary(trace.value))
+const comparisonTitle = computed(() => {
+  const value = comparison.value
+  if (!value) return '变化解释（待补充）'
+  if (value.available === false) return '变化解释（不适用）'
+  return `变化解释（${value.basis_label || '对比'}）`
+})
 const periodEnd = computed(() => {
   const period = String(trace.value?.period || '')
   return period.includes('~') ? period.split('~')[1] : ''
@@ -336,5 +423,10 @@ watch(() => [props.modelValue, props.params], load, { immediate: true, deep: tru
 .trace-gap { color: var(--el-color-warning-dark-2); font-size: 12px; }
 .component-detail { padding: 6px 2px; }
 .component-tax { font-size: 13px; }
+.trace-compare-table { width: 100%; border-collapse: collapse; font-size: 13px; }
+.trace-compare-table th, .trace-compare-table td {
+  padding: 6px 8px; border-bottom: 1px solid var(--el-border-color-lighter); text-align: left;
+}
+.trace-compare-table .num { text-align: right; font-variant-numeric: tabular-nums; }
 .trace-footnote { margin-top: 18px; color: var(--text-placeholder); font-size: 12px; }
 </style>

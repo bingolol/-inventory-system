@@ -9,7 +9,10 @@ from finance_integration import EXPENSE_ACCOUNT_CODE_MAP  # noqa: F401 保证图
 from knowledge.report_rows import TEMPLATE_EXTRA_KEYS, TEMPLATE_REPORT_ROWS
 from models_finance import AccountMove, AccountMoveLine, Ledger, LedgerAccount
 from models_knowledge import KnowledgeRule, KnowledgeRuleGap, KnowledgeRuleLink, KnowledgeRuleSource
-from models_reporting import ReportSourceLink, ReportVersion
+from models_reporting import (
+    ReportBaselineDecision, ReportEvidence, ReportEvidenceReview, ReportExplanationDraft,
+    ReportSourceLink, ReportVersion, ReportWarning,
+)
 from services.report_identity import report_fingerprint
 from services.report_trace import build_number_trace, resolve_coverage_status
 from services.report_versions import current_report
@@ -352,3 +355,228 @@ def test_component_exposes_tax_rule_ids_and_account_gap_reason(db, report):
                  if item['account_code'] == '1405')
     assert stock['rule_ids'] == []
     assert stock['gap_reason'] == '存货科目规则待补充'
+
+
+# ═══════════════════════════════════════════════════════════
+# #34-B T5 变化解释
+# ═══════════════════════════════════════════════════════════
+
+def _version_at_period(db, report_type, period_end, basis_note='T5 上期保存版本'):
+    snapshot = current_report(db, 1, report_type, period_end)
+    version = ReportVersion(
+        account_id=1, report_type=report_type, reference_date=period_end,
+        period_start=snapshot['period_start'], period_end=snapshot['period_end'],
+        basis_note=basis_note, snapshot=snapshot,
+        snapshot_sha256=report_fingerprint(snapshot),
+    )
+    db.add(version)
+    db.flush()
+    return version
+
+
+def _historical_evidence(db, version, values):
+    evidence = ReportEvidence(
+        account_id=1, version_id=version.id, kind='historical_report',
+        filename='虚构历史报表.pdf', content=b'historical-report',
+        sha256='f' * 64, extraction={'extracted_text': '', 'candidates': []},
+    )
+    db.add(evidence)
+    db.flush()
+    db.add(ReportEvidenceReview(
+        account_id=1, evidence_id=evidence.id, revision=1,
+        payload={'values': values, 'note': '已查看原件并逐项核对',
+                 'taxpayer_name': version.snapshot['taxpayer_name'],
+                 'period_start': version.period_start, 'period_end': version.period_end},
+    ))
+    db.flush()
+    return evidence
+
+
+def test_bs_comparison_is_end_vs_start_with_component_changes(db, report):
+    _move(db, [('1122', Decimal('150'), Decimal('0')),
+               ('2241', Decimal('0'), Decimal('150'))],
+          move_date=date(2025, 12, 31), name='上年个人垫付')
+    trace = _trace(db, 'balance_sheet', 39)
+    comparison = trace['comparison']
+
+    assert trace['amount'] == '350.00'
+    assert comparison['available'] is True
+    assert comparison['basis'] == 'year_start'
+    assert comparison['basis_label'] == '期末 vs 年初'
+    assert comparison['current_label'] == '期末'
+    assert comparison['prior_label'] == '年初'
+    assert comparison['current_amount'] == '350.00'
+    assert comparison['prior_amount'] == '150.00'
+    assert comparison['change_amount'] == '200.00'
+    assert comparison['change_direction'] == 'increase'
+    assert comparison['prior_source'] == 'report_snapshot'
+    assert comparison['prior_source_label'] == '报表年初列'
+    assert comparison['prior_version_id'] is None
+    assert comparison['attribution_status'] == 'available'
+    change = next(item for item in comparison['component_changes']
+                  if item['account_code'] == '2241')
+    assert change['current_amount'] == '350.00'
+    assert change['prior_amount'] == '150.00'
+    assert change['change_amount'] == '200.00'
+    assert comparison['unexplained_change'] == '0.00'
+    assert comparison['readonly'] is True
+
+
+def test_comparison_without_components_says_attribution_pending(db, report):
+    comparison = _trace(db, 'balance_sheet', 5)['comparison']
+    assert comparison['available'] is True
+    assert comparison['change_amount'] == '0.00'
+    assert comparison['component_changes'] == []
+    assert comparison['attribution_status'] == 'pending'
+    assert '变化归因待补充' in comparison['attribution_note']
+
+
+def test_bs_comparison_treats_known_zero_opening_as_zero(db, report):
+    comparison = _trace(db, 'balance_sheet', 39)['comparison']
+    assert comparison['prior_amount'] == '0.00'
+    assert comparison['change_amount'] == '200.00'
+    change = next(item for item in comparison['component_changes']
+                  if item['account_code'] == '2241')
+    assert change['prior_amount'] == '0.00'
+    assert change['change_amount'] == '200.00'
+    assert comparison['attribution_status'] == 'available'
+    assert comparison['unexplained_change'] == '0.00'
+
+
+def test_is_comparison_uses_saved_prior_period_version(db, report):
+    _move(db, [('1122', Decimal('8000'), Decimal('0')),
+               ('6001', Decimal('0'), Decimal('8000'))],
+          move_date=date(2026, 8, 15), name='八月收入')
+    version = _version_at_period(db, 'monthly', '2026-08-31')
+    trace = _trace(db, 'income_statement', 1)
+    comparison = trace['comparison']
+
+    assert trace['amount'] == '10000.00'
+    assert comparison['available'] is True
+    assert comparison['basis'] == 'prior_period'
+    assert comparison['basis_label'] == '本期 vs 上期'
+    assert comparison['prior_period'] == '2026-08-01~2026-08-31'
+    assert comparison['prior_source'] == 'saved_version'
+    assert comparison['prior_source_label'] == '保存版本'
+    assert comparison['prior_version_id'] == version.id
+    assert comparison['prior_amount'] == '8000.00'
+    assert comparison['change_amount'] == '2000.00'
+    assert comparison['change_direction'] == 'increase'
+    assert comparison['attribution_status'] == 'available'
+    revenue_change = next(item for item in comparison['component_changes']
+                          if item['account_code'] == '6001')
+    assert revenue_change['current_amount'] == '10000.00'
+    assert revenue_change['prior_amount'] == '8000.00'
+    assert revenue_change['change_amount'] == '2000.00'
+    assert comparison['unexplained_change'] == '0.00'
+
+
+def test_is_comparison_recalculates_prior_period_when_not_saved(db, report):
+    _move(db, [('1122', Decimal('8000'), Decimal('0')),
+               ('6001', Decimal('0'), Decimal('8000'))],
+          move_date=date(2026, 8, 15), name='八月收入')
+    comparison = _trace(db, 'income_statement', 1)['comparison']
+    assert comparison['prior_period'] == '2026-08-01~2026-08-31'
+    assert comparison['prior_source'] == 'recalculated'
+    assert comparison['prior_source_label'] == '实时重算'
+    assert comparison['prior_version_id'] is None
+    assert comparison['prior_amount'] == '8000.00'
+
+
+def test_quarterly_comparison_uses_previous_quarter(db, report):
+    _move(db, [('1122', Decimal('4000'), Decimal('0')),
+               ('6001', Decimal('0'), Decimal('4000'))],
+          move_date=date(2026, 5, 10), name='二季度收入')
+    trace = build_number_trace(db, 1, statement='income_statement', line='IS-1',
+                               anchor='quarterly:2026-07-01:2026-09-30')
+    comparison = trace['comparison']
+    assert comparison['prior_period'] == '2026-04-01~2026-06-30'
+    assert comparison['prior_source'] == 'recalculated'
+    assert comparison['prior_amount'] == '4000.00'
+    assert comparison['change_amount'] == '6000.00'
+
+
+def test_cash_flow_comparison_uses_previous_month_transactions(db, report):
+    bank = db.query(models.BankAccount).filter(
+        models.BankAccount.account_number == 'TRACE-32').one()
+    db.add(models.BankTransaction(
+        account_id=1, bank_account_id=bank.id, transaction_type='inflow',
+        amount_l2=Decimal('120'), balance_after_l4=Decimal('120'),
+        transaction_date_l1=datetime(2026, 8, 12),
+        flow_category_l2='operating', cash_flow_item_code_l2='CF01',
+        description='八月虚构销售收款',
+    ))
+    db.flush()
+    trace = _trace(db, 'cash_flow_statement', 1)
+    comparison = trace['comparison']
+    assert trace['amount'] == '500.00'
+    assert comparison['prior_period'] == '2026-08-01~2026-08-31'
+    assert comparison['prior_source'] == 'recalculated'
+    assert comparison['prior_amount'] == '120.00'
+    assert comparison['change_amount'] == '380.00'
+    bank_change = next(item for item in comparison['component_changes']
+                       if '银行流水' in item['label'])
+    assert bank_change['current_amount'] == '300.00'
+    assert bank_change['prior_amount'] == '120.00'
+    assert bank_change['change_amount'] == '180.00'
+
+
+def test_prior_year_column_keeps_comparison_unavailable(db, report):
+    comparison = _trace(db, 'income_statement', 1, column='prior_amount')['comparison']
+    assert comparison['available'] is False
+    assert '上年列' in comparison['reason']
+    assert comparison['readonly'] is True
+
+
+def test_historical_report_shows_three_columns_and_keeps_92_87_out_of_profit(db, report):
+    version = ReportVersion(
+        account_id=1, report_type='monthly', reference_date='2026-09-30',
+        period_start=report['period_start'], period_end=report['period_end'],
+        basis_note='T5 历史衔接', snapshot=report,
+        snapshot_sha256=report_fingerprint(report),
+    )
+    db.add(version)
+    db.flush()
+    _historical_evidence(db, version, [{
+        'statement': 'balance_sheet', 'line_no': 51, 'column': 'end_amount',
+        'amount': '6557.13', 'unit': '元', 'source': '旧报表第51行未分配利润',
+    }])
+    baseline = ReportBaselineDecision(
+        account_id=1, period=version.period_end, baseline_version_id=version.id,
+        baseline_source='historical_report', decision_type='keep_difference',
+        scope='balance_sheet',
+        difference_items=[{'line_code': 'BS-51', 'amount': '92.87',
+                           'reason': '旧表留存收益与账本利润差 92.87，保留历史衔接'}],
+        status='active', revision=1, note='保留历史衔接差异', operator='user',
+    )
+    db.add(baseline)
+    db.flush()
+    moves_before = db.query(AccountMove).count()
+    versions_before = db.query(ReportVersion).count()
+    warnings_before = db.query(ReportWarning).count()
+    drafts_before = db.query(ReportExplanationDraft).count()
+
+    trace = build_number_trace(db, 1, statement='balance_sheet', line='BS-51',
+                               version_id=version.id)
+    comparison = trace['comparison']
+    assert trace['amount'] == '6650.00'
+    assert comparison['change_amount'] == '6650.00'
+    historical = comparison['historical'][0]
+    assert historical['external_amount'] == '6557.13'
+    assert historical['saved_amount'] == '6650.00'
+    assert historical['current_amount'] == '6650.00'
+    assert historical['difference'] == '-92.87'
+    assert historical['current_difference'] == '-92.87'
+    assert historical['source'] == '旧报表第51行未分配利润'
+    assert '历史衔接差异' in comparison['historical_note']
+    assert '不进入本期利润' in comparison['historical_note']
+    assert f"基准决定 #{baseline.id}" in comparison['historical_note']
+
+    assert db.query(AccountMove).count() == moves_before
+    assert db.query(ReportVersion).count() == versions_before
+    assert db.query(ReportWarning).count() == warnings_before
+    assert db.query(ReportExplanationDraft).count() == drafts_before
+    again = build_number_trace(db, 1, statement='balance_sheet', line='BS-51',
+                               version_id=version.id)
+    assert again['amount'] == '6650.00'
+    assert again['comparison']['historical'][0]['difference'] == '-92.87'
