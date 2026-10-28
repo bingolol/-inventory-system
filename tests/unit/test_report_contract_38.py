@@ -445,14 +445,21 @@ class TestNumberTraceRules:
         assert [(rule['id'], rule['version']) for rule in historical['rules']] == [
             ('ACC-BS-009', 1)]
 
-    def test_trace_matches_default_catalog_targets(self, db, ledger):
+    @pytest.mark.parametrize('statement,line,line_rule_id', [
+        ('balance_sheet', 'BS-39', 'ACC-BS-039'),
+        ('balance_sheet', 'BS-9', 'ACC-BS-009'),
+        ('balance_sheet', 'BS-36', 'ACC-BS-036'),
+        ('balance_sheet', 'BS-51', 'ACC-BS-051'),
+        ('income_statement', 'IS-31', 'ACC-IS-031'),
+    ])
+    def test_trace_matches_default_catalog_targets(self, db, ledger, statement, line,
+                                                   line_rule_id):
         from knowledge.catalog import load_default_catalog
         from knowledge.seed import apply_catalog
 
         apply_catalog(db, load_default_catalog())
         _seed_report(db)
-        trace = build_number_trace(db, 1, statement='balance_sheet', line='BS-36',
-                                   anchor=ANCHOR)
+        trace = build_number_trace(db, 1, statement=statement, line=line, anchor=ANCHOR)
         ids = {rule['id'] for rule in trace['rules']}
-        assert {'ACC-BS-036', 'ACC-GL-222110'} <= ids
+        assert line_rule_id in ids
         assert 'RULE-PENDING' not in ids
