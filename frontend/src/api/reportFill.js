@@ -13,3 +13,5 @@ export const confirmReportExplanation = (id, data) => api.post(`/report-explanat
 export const archiveReportExplanation = (id, data) => api.post(`/report-explanations/${id}/archive`, data)
 export const getReportTrace = params => api.get('/report-trace', { params })
 export const getReportVersionTrace = (id, params) => api.get(`/report-versions/${id}/trace`, { params })
+export const getReportPrecheck = params => api.get('/report-precheck', { params })
+export const refreshReportPrecheck = data => api.post('/report-precheck/refresh', data)

@@ -7,7 +7,7 @@ from commands.base import dispatch
 from commands.report_contract_commands import (
     ArchiveReportExplanation, BindReportAnchor, ConfirmReportExplanation,
     CreateReportBaseline, CreateReportExplanation, DecideReportWarning,
-    ImportReportWarnings, UpdateReportExplanation,
+    ImportReportWarnings, RefreshReportPrecheck, UpdateReportExplanation,
 )
 from database import get_db
 from errors import BusinessError, ErrorCode
@@ -17,8 +17,10 @@ from schemas.report_contract import (
     ReportExplanationUpdateRequest, ReportWarningDecisionInput, ReportWarningImport,
     ReportWarningSingleCreate, ReportWarningTranslate,
 )
+from schemas.report_precheck import ReportPrecheckQuery, ReportPrecheckResponse
 from services import (
-    report_contract, report_explanation_template, report_fill, report_warning_translate,
+    report_contract, report_explanation_template, report_fill, report_precheck,
+    report_warning_translate,
 )
 from services.report_trace import ReportTraceService
 from uow import unit_of_work
@@ -46,6 +48,33 @@ def anchor_trace(anchor_key: str = Query(...), statement: str = Query(...),
                  account_id: int = Depends(get_account_id), db: Session = Depends(get_db)) -> dict:
     return ReportTraceService.trace(db, account_id, statement=statement, line=line,
                                     column=column, anchor=anchor_key)
+
+
+def _precheck_target(version_id: int | None, anchor_key: str | None) -> ReportPrecheckQuery:
+    if (version_id is None) == (anchor_key is None):
+        raise BusinessError(code=ErrorCode.REPORT_CONTRACT_INVALID,
+                            data={'details': 'version_id 与 anchor_key 必须二选一'})
+    return ReportPrecheckQuery(version_id=version_id, anchor_key=anchor_key)
+
+
+@router.get('/report-precheck', response_model=ReportPrecheckResponse)
+def get_report_precheck(version_id: int | None = Query(None, gt=0),
+                        anchor_key: str | None = Query(None, max_length=64),
+                        account_id: int = Depends(get_account_id),
+                        db: Session = Depends(get_db)) -> dict:
+    query = _precheck_target(version_id, anchor_key)
+    return report_precheck.build_precheck(db, account_id, version_id=query.version_id,
+                                          anchor=query.anchor_key)
+
+
+@router.post('/report-precheck/refresh', response_model=ReportPrecheckResponse)
+def refresh_report_precheck(data: ReportPrecheckQuery,
+                            account_id: int = Depends(get_account_id),
+                            operator: str = Depends(get_operator),
+                            db: Session = Depends(get_db)) -> dict:
+    with unit_of_work(db):
+        return dispatch(RefreshReportPrecheck(account_id=account_id, operator=operator,
+                                              data=data), db)
 
 
 @router.get('/report-versions/{version_id}/warnings')
