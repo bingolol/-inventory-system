@@ -328,7 +328,7 @@ ERROR_REGISTRY: dict[ErrorCode, tuple[int, ActionType, str, str]] = {
     ErrorCode.REPORT_SELECTION_INVALID: (422, ActionType.USER_INPUT, '报表类型请选择月报、季报或年报，日期请填有效的YYYY-MM-DD；请勿添加未定义参数', 'STOP_RETRYING. 核对report_type及date，不替换当前账本。'),
     ErrorCode.REPORT_TEMPLATE_INVALID: (422, ActionType.USER_INPUT, '税务模板无法使用：{reason}', 'STOP_RETRYING. 请核对模板表名、行次、列标题、单位和独立表头。'),
     ErrorCode.REPORT_PREVIEW_STALE: (409, ActionType.USER_INPUT, '报表或模板已经变化，请重新预检后导出', 'STOP_RETRYING. 重新读取报表并预检，不沿用旧指纹。'),
-    ErrorCode.REPORT_NOT_READY: (422, ActionType.USER_INPUT, '报表仍有待确认分类或不平衡问题，请先处理预检明细', 'STOP_RETRYING. 核对issues中的正式业务依据，不改费用凑平。'),
+    ErrorCode.REPORT_NOT_READY: (422, ActionType.USER_INPUT, '报表仍有未处理警告、待确认分类或不平衡问题，请先处理预检明细和警告决定', 'STOP_RETRYING. 核对issues与blockers中的正式业务依据，不改费用凑平。'),
     ErrorCode.REPORT_EXPORT_VERIFICATION_FAILED: (500, ActionType.CONTACT_ADMIN, '导出文件回读校验未通过，本次未交付文件，请核对模板或联系维护者', 'STOP_RETRYING. 保留模板和预检结果排查，不声称导出成功。'),
     ErrorCode.REPORT_CONTRACT_INVALID: (422, ActionType.USER_INPUT, '报表契约参数有误：{details}', 'STOP_RETRYING. 核对来源、分类、金额单位或对象归属，不自由发挥。'),
     ErrorCode.REPORT_WARNING_NOT_FOUND: (404, ActionType.USER_INPUT, '当前账本没有此报表警告', 'STOP_RETRYING. 核对账本和警告编号，禁止跨账本引用。'),

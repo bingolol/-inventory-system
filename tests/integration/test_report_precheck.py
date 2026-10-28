@@ -1,6 +1,7 @@
-"""#30 T1 累计衔接预检 API：只读 GET、显式刷新、警告决定保留。"""
+"""#30 T1/T2 报表预检 API：累计衔接、0.01、跨表桥、年初与导出前置门。"""
 from helpers import make_headers
 from models_reporting import ReportWarning
+from tests.fixtures.report_xls_template import build_template
 
 HEADERS = make_headers(operator='user', account_id=1)
 ANCHOR = 'quarterly:2026-07-01:2026-09-30'
@@ -200,12 +201,215 @@ class TestNoWarningCases:
         assert result['prior_source'] == 'year_start'
         assert _check(result, 'IS-14')['difference'] == '0.00'
         assert _check(result, 'IS-14')['level'] == 'passed'
-        assert result['warning_ids'] == []
-        assert _warning_rows(db) == []
+        # 累计衔接差额为 0 不写警告；年初余额无上年度版本时仍待确认（T2）。
+        assert db.query(ReportWarning).filter_by(check_code='cumulative_bridge').count() == 0
+        opening = next(item for item in result['checks']
+                       if item['check_code'] == 'opening_balance_check')
+        assert opening['level'] == 'pending'
+        assert [row.check_code for row in _warning_rows(db)] == ['opening_balance_check']
 
     def test_annual_report_skips_cumulative_bridge(self, client, db):
         result = _precheck(client, anchor_key='annual:2026-01-01:2026-12-31')
-        assert result['checks'] == []
-        assert result['counts'] == {'passed': 0, 'pending': 0, 'must_fix': 0,
-                                    'explainable': 0, 'total': 0}
+        assert not [item for item in result['checks']
+                    if item['check_code'] == 'cumulative_bridge']
+        assert result['counts']['total'] == len(result['checks'])
         assert result['skip_reason']
+        assert {item['check_code'] for item in result['checks']} >= {
+            'unallocated_profit_bridge', 'opening_balance_check'}
+
+
+def _preview(client):
+    return client.post('/api/export/cwbb-xqykjzz/preview',
+                       data={'report_type': 'quarterly', 'date': '2026-09-30'},
+                       files={'template': ('模板.xls', build_template())}, headers=HEADERS)
+
+
+def _export(client, fingerprint):
+    return client.post('/api/export/cwbb-xqykjzz',
+                       data={'report_type': 'quarterly', 'date': '2026-09-30',
+                             'expected_fingerprint': fingerprint},
+                       files={'template': ('模板.xls', build_template())}, headers=HEADERS)
+
+
+def _create_warning(client, category='pending_confirm', row_code='IS-14'):
+    response = client.post('/api/report-warnings', json={
+        'source': 'external_tax_page', 'report_type': 'quarterly',
+        'period_start': '2026-07-01', 'period_end': '2026-09-30',
+        'anchor_key': ANCHOR, 'source_url': 'https://example.invalid/tax',
+        'source_date': '2026-10-27',
+        'item': {
+            'row_code': row_code, 'column_code': 'cumulative_amount',
+            'field_label': '管理费用', 'current_value': '100.00',
+            'expected_value': '90.00', 'unit': '元',
+            'source_text': '外部页面提示', 'category': category,
+        },
+    }, headers=HEADERS)
+    assert response.status_code == 200, response.text
+    return response.json()['created'][0]
+
+
+def _warning(client, warning_id):
+    response = client.get('/api/report-warnings', params={'anchor_key': ANCHOR},
+                          headers=HEADERS)
+    assert response.status_code == 200, response.text
+    return next(item for item in response.json()['items'] if item['id'] == warning_id)
+
+
+def _decide(client, warning_id, decision, reason):
+    warning = _warning(client, warning_id)
+    response = client.post(f'/api/report-warnings/{warning_id}/decision', json={
+        'warning_id': warning_id, 'expected_revision': warning['decision_revision'],
+        'expected_fingerprint': warning['fingerprint'],
+        'decision': decision, 'reason': reason,
+    }, headers=HEADERS)
+    assert response.status_code == 200, response.text
+    return response.json()
+
+
+def _confirm_explanation(client, warning_id):
+    preview = client.post('/api/report-explanations/draft',
+                          json={'warning_id': warning_id}, headers=HEADERS)
+    assert preview.status_code == 200, preview.text
+    body = preview.json()
+    created = client.post('/api/report-explanations', json={
+        'target_key': body['target_key'], 'title': body['title'],
+        'body_markdown': body['body_markdown'], 'body_plain': body['body_plain'],
+        'warning_id': warning_id, 'rule_ids': body['rule_ids'],
+        'source_refs': body['source_refs'],
+    }, headers=HEADERS)
+    assert created.status_code == 200, created.text
+    draft = created.json()
+    confirmed = client.post(f"/api/report-explanations/{draft['id']}/confirm", json={
+        'explanation_id': draft['id'], 'expected_revision': draft['revision'],
+    }, headers=HEADERS)
+    assert confirmed.status_code == 200, confirmed.text
+    return confirmed.json()
+
+
+class TestT2ExportGateLifecycle:
+    def test_open_must_fix_then_explainable_then_confirmed_then_export(self, client):
+        warning_id = _create_warning(client, category='must_fix')
+
+        blocked = _preview(client)
+        assert blocked.status_code == 200, blocked.text
+        data = blocked.json()
+        assert data['ready'] is False
+        assert data['gate']['ready'] is False
+        blocker = next(item for item in data['gate']['blockers']
+                       if item.get('warning_id') == warning_id)
+        assert blocker['status'] == 'open'
+
+        refused = _export(client, data['fingerprint'])
+        assert refused.status_code == 422, refused.text
+        assert refused.json()['error']['code'] == 'REPORT_NOT_READY'
+
+        _decide(client, warning_id, 'explainable', '外部提示已核对，差异可解释')
+        waiting = _preview(client)
+        assert waiting.json()['ready'] is False
+        messages = ' '.join(item['message'] for item in waiting.json()['gate']['blockers'])
+        assert '已确认的说明草稿' in messages
+
+        _confirm_explanation(client, warning_id)
+        passed = _preview(client)
+        assert passed.json()['ready'] is True, passed.json()['gate']
+        exported = _export(client, passed.json()['fingerprint'])
+        assert exported.status_code == 200, exported.text
+
+    def test_waive_requires_reason_and_then_allows_export(self, client):
+        warning_id = _create_warning(client, category='pending_confirm', row_code='IS-1')
+        _decide(client, warning_id, 'waive', '该提示属于上期，已保留说明')
+        preview = _preview(client)
+        assert preview.json()['ready'] is True, preview.json()['gate']
+
+
+class TestLiveMustFixGate:
+    def test_unrefreshed_cumulative_mismatch_blocks_export(self, client):
+        _seed_missing_q2(client)
+        preview = _preview(client)
+        data = preview.json()
+        assert data['ready'] is False
+        assert any(item['kind'] == 'live_check'
+                   and item['code'] == 'cumulative_bridge'
+                   for item in data['gate']['blockers'])
+        refused = _export(client, data['fingerprint'])
+        assert refused.status_code == 422, refused.text
+        assert refused.json()['error']['code'] == 'REPORT_NOT_READY'
+
+
+class TestOpeningBalanceGate:
+    def test_pending_opening_warning_blocks_export_until_decision(self, client, db):
+        _report(client)
+        refreshed = _refresh(client, anchor_key=ANCHOR)
+        opening = next(item for item in refreshed['checks']
+                       if item['check_code'] == 'opening_balance_check')
+        assert opening['level'] == 'pending'
+        row = next(item for item in _warning_rows(db)
+                   if item.check_code == 'opening_balance_check')
+        assert row.category == 'pending_confirm'
+
+        preview = _preview(client)
+        data = preview.json()
+        assert data['ready'] is False
+        assert any(item.get('check_code') == 'opening_balance_check'
+                   for item in data['gate']['blockers'])
+
+        _decide(client, row.id, 'waive', '上一年度未建立账簿，年初均为 0')
+        allowed = _preview(client)
+        assert allowed.json()['ready'] is True, allowed.json()['gate']
+
+
+class TestReusedChecks:
+    def test_inventory_classification_issue_becomes_internal_warning(self, client, db):
+        opening = client.post('/api/opening-balances', json={
+            'date': '2026-01-01', 'inventory_value': '113.00',
+            'paid_in_capital': '113.00',
+        }, headers=HEADERS)
+        assert opening.status_code == 200, opening.text
+        report = _report(client)
+        assert report['precheck']['ready'] is False
+        assert any(issue['code'] == 'inventory_classification_missing'
+                   for issue in report['precheck']['issues'])
+
+        refreshed = _refresh(client, anchor_key=ANCHOR)
+        inventory = next(item for item in refreshed['checks']
+                         if item['check_code'] == 'inventory_classification_missing')
+        assert inventory['level'] == 'must_fix'
+        assert inventory['warning_id'] is not None
+        warning = db.query(ReportWarning).filter_by(id=inventory['warning_id']).one()
+        assert warning.source == 'internal_check'
+        assert warning.check_code == 'inventory_classification_missing'
+        assert warning.row_code == 'BS-9'
+
+        preview = _preview(client)
+        data = preview.json()
+        assert data['ready'] is False
+        codes = {item.get('code') for item in data['gate']['blockers']
+                 if item.get('kind') == 'report_precheck'}
+        assert 'inventory_classification_missing' in codes
+
+    def test_quarterly_asset_metrics_are_reused_not_duplicated(self, client):
+        report = _report(client)
+        assert isinstance(report.get('asset_quarters'), list)
+        result = _precheck(client, anchor_key=ANCHOR)
+        assert not [item for item in result['checks']
+                    if 'asset' in item['check_code']]
+
+    def test_wan_unit_warning_keeps_difference_and_policy(self, client):
+        response = client.post('/api/report-warnings', json={
+            'source': 'external_tax_page', 'report_type': 'quarterly',
+            'period_start': '2026-07-01', 'period_end': '2026-09-30',
+            'anchor_key': ANCHOR,
+            'item': {
+                'row_code': 'IS-1', 'column_code': 'cumulative_amount',
+                'field_label': '营业收入', 'current_value': '1.0001',
+                'expected_value': '1.0000', 'unit': '万元',
+                'source_text': '外部页面以万元显示', 'category': 'pending_confirm',
+            },
+        }, headers=HEADERS)
+        assert response.status_code == 200, response.text
+        warning_id = response.json()['created'][0]
+        warning = _warning(client, warning_id)
+        # 万元换算到元后差 1.00 元，超过 0.01，按 D1 必须修正，而不是尾差放行。
+        assert warning['difference'] == '1.00'
+        assert warning['difference_policy']['level'] == 'must_fix'
+        assert '超过 0.01' in warning['difference_policy']['reason']

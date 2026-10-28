@@ -47,6 +47,7 @@
         <template #default="{ row }">
           <div>{{ row.row_code }} · {{ row.field_label || row.row_code }}</div>
           <small class="wb-muted">
+            <template v-if="row.check_code">{{ row.check_code }} · </template>
             {{ COLUMN_LABELS[row.column_code] || row.column_code }} · {{ row.unit }} ·
             {{ row.period_start }} 至 {{ row.period_end }}
           </small>

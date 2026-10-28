@@ -1,6 +1,7 @@
-"""#30 T1 报表预检的公开输入/输出模型；网页与测试共用。
+"""#30 报表预检的公开输入/输出模型；网页与测试共用。
 
 GET 与刷新共用同一份 checks 结构，刷新额外返回 warning_ids 与新建/更新计数。
+T2 追加跨表来源 ``sources``、0.01 策略字段和所得税四列桥。
 """
 from typing import Literal
 
@@ -29,6 +30,17 @@ class MissingPeriod(BaseModel):
     label: str
 
 
+class PrecheckSource(BaseModel):
+    """检查用到的报表行/列与金额，保证差额可追到两表行次。"""
+    statement: str
+    statement_label: str
+    line_code: str
+    column: str
+    column_label: str
+    amount: str | None
+    role: str
+
+
 class PrecheckCheck(BaseModel):
     check_code: str
     statement: str
@@ -52,6 +64,34 @@ class PrecheckCheck(BaseModel):
     missing_periods: list[MissingPeriod] = Field(default_factory=list)
     warning_id: int | None
     category: str | None
+    scope: Literal['ledger', 'external'] = 'ledger'
+    difference_policy: str | None = None
+    sources: list[PrecheckSource] = Field(default_factory=list)
+
+
+class IncomeTaxBridgeColumn(BaseModel):
+    key: str
+    label: str
+    amount: str | None
+    source: str
+    note: str
+
+
+class IncomeTaxBridgeDifference(BaseModel):
+    key: str
+    label: str
+    amount: str | None
+    explanation: str
+    equals_check: bool = False
+
+
+class IncomeTaxBridge(BaseModel):
+    columns: list[IncomeTaxBridgeColumn] = Field(default_factory=list)
+    differences: list[IncomeTaxBridgeDifference] = Field(default_factory=list)
+    notes: list[str] = Field(default_factory=list)
+    declaration_id: int | None = None
+    declaration_period: str | None = None
+    payment_ids: list[int] = Field(default_factory=list)
 
 
 class PrecheckCounts(BaseModel):
@@ -82,6 +122,7 @@ class ReportPrecheckResponse(BaseModel):
     missing_periods: list[MissingPeriod] = Field(default_factory=list)
     checks: list[PrecheckCheck] = Field(default_factory=list)
     counts: PrecheckCounts
+    income_tax_bridge: IncomeTaxBridge | None = None
     skip_reason: str | None = None
     refreshed: bool
     refresh: RefreshSummary

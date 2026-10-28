@@ -1,6 +1,6 @@
-"""#30 T1 累计衔接预检：本期 + 上期累计 = 本年累计。"""
+"""#30 T1/T2 报表预检：累计衔接、跨表、年初、0.01 与导出门。"""
 from copy import deepcopy
-from datetime import date
+from datetime import date, datetime
 from decimal import Decimal
 
 import pytest
@@ -8,13 +8,14 @@ import pytest
 import models
 import models_finance
 from finance_integration import EXPENSE_ACCOUNT_CODE_MAP  # noqa: F401 保证图表初始化同一入口
-from models_finance import AccountMove, AccountMoveLine, Ledger, LedgerAccount
-from models_reporting import ReportVersion, ReportWarning
+from models import Payment
+from models_finance import AccountMove, AccountMoveLine, IncomeTaxDeclaration, Ledger, LedgerAccount
+from models_reporting import ReportExplanationDraft, ReportVersion, ReportWarning
 from models_todos import TodoDecision
 from schemas.report_contract import ReportWarningDecisionInput
 from services import report_contract
 from services.report_identity import report_fingerprint
-from services.report_precheck import build_precheck, refresh_precheck
+from services.report_precheck import build_precheck, export_gate, refresh_precheck
 from services.report_versions import current_report
 from tests.factories import ensure_default_account
 
@@ -141,10 +142,12 @@ class TestMissingPriorPeriod:
         no_source = build_precheck(db, 2, anchor=ANCHOR)
         assert no_source['prior_source'] is None
         assert no_source['prior_source_label'] is None
-        assert no_source['checks']
-        assert all(item['level'] == 'pending' for item in no_source['checks'])
-        assert all(item['current_value'] is None for item in no_source['checks'])
-        assert all(item['expected_value'] is None for item in no_source['checks'])
+        cumulative = [item for item in no_source['checks']
+                      if item['check_code'] == 'cumulative_bridge']
+        assert cumulative
+        assert all(item['level'] == 'pending' for item in cumulative)
+        assert all(item['current_value'] is None for item in cumulative)
+        assert all(item['expected_value'] is None for item in cumulative)
         assert no_source['counts']['passed'] == 0
 
 
@@ -218,8 +221,12 @@ class TestZeroAndUnknown:
         assert result['prior_source'] == 'year_start'
         assert _check(result, 'IS-1')['difference'] == '0.00'
         assert _check(result, 'IS-1')['level'] == 'passed'
-        assert result['warning_ids'] == []
-        assert db.query(ReportWarning).count() == 0
+        # 累计衔接差额为 0 不产生警告；年初余额没有上年度版本时仍待确认（T2）。
+        assert db.query(ReportWarning).filter_by(check_code='cumulative_bridge').count() == 0
+        assert _check(result, 'IS-1')['warning_id'] is None
+        opening = next(item for item in result['checks']
+                       if item['check_code'] == 'opening_balance_check')
+        assert opening['level'] == 'pending'
 
     def test_unknown_amount_is_pending_not_zero(self, db, ledger):
         _seed_three_quarters(db)
@@ -247,7 +254,246 @@ class TestZeroAndUnknown:
 
     def test_annual_report_skips_cumulative_bridge(self, db, ledger):
         result = build_precheck(db, 1, anchor='annual:2026-01-01:2026-12-31')
-        assert result['checks'] == []
-        assert result['counts'] == {'passed': 0, 'pending': 0, 'must_fix': 0,
-                                    'explainable': 0, 'total': 0}
+        assert not [item for item in result['checks']
+                    if item['check_code'] == 'cumulative_bridge']
+        assert result['counts']['total'] == len(result['checks'])
         assert result['skip_reason']
+        assert {item['check_code'] for item in result['checks']} >= {
+            'unallocated_profit_bridge', 'opening_balance_check'}
+
+
+def _save_custom_version(db, snapshot, *, report_type, period_start, period_end):
+    version = ReportVersion(
+        account_id=1, report_type=report_type, reference_date=period_end,
+        period_start=period_start, period_end=period_end,
+        basis_note='T2 跨表测试', snapshot=snapshot,
+        snapshot_sha256=report_fingerprint(snapshot),
+    )
+    db.add(version)
+    db.flush()
+    return version
+
+
+def _save_prior_year_snapshot(db, mutate=None):
+    snapshot = deepcopy(current_report(db, 1, 'quarterly', '2026-09-30'))
+    snapshot['report_type'] = 'annual'
+    snapshot['period_start'] = '2025-01-01'
+    snapshot['period_end'] = '2025-12-31'
+    for row in snapshot['balance_sheet']:
+        row['end_amount'] = row['start_amount']
+    if mutate:
+        mutate(snapshot)
+    return _save_custom_version(db, snapshot, report_type='annual',
+                                period_start='2025-01-01', period_end='2025-12-31')
+
+
+class TestUnallocatedProfitBridge:
+    def test_balance_sheet_retained_earnings_must_match_net_profit_with_sources(self, db, ledger):
+        _seed_three_quarters(db)
+        report = current_report(db, 1, 'quarterly', '2026-09-30')
+        snapshot = deepcopy(report)
+        retained = next(row for row in snapshot['balance_sheet'] if row['line_no'] == 51)
+        retained['end_amount'] = float(Decimal(str(retained['end_amount'])) + Decimal('5.00'))
+        version = _save_version(db, snapshot)
+
+        result = build_precheck(db, 1, version_id=version.id)
+        check = next(item for item in result['checks']
+                     if item['check_code'] == 'unallocated_profit_bridge')
+        assert check['line_code'] == 'BS-51'
+        assert check['level'] == 'must_fix'
+        assert check['difference'] == '5.00'
+        assert check['current_value'] == '34016.03'
+        assert check['expected_value'] == '34011.03'
+        assert [source['line_code'] for source in check['sources']] == ['BS-51', 'BS-51', 'IS-32']
+        assert '资产负债表第51行' in check['message']
+        assert '利润表第32行' in check['message']
+        assert '不自动改数' in check['message']
+
+        refreshed = refresh_precheck(db, 1, version_id=version.id)
+        updated = next(item for item in refreshed['checks']
+                       if item['check_code'] == 'unallocated_profit_bridge')
+        assert updated['warning_id'] is not None
+        warning = db.query(ReportWarning).filter_by(id=updated['warning_id']).one()
+        assert warning.check_code == 'unallocated_profit_bridge'
+        assert warning.row_code == 'BS-51'
+        assert warning.current_value == Decimal('34016.0300')
+        assert warning.expected_value == Decimal('34011.0300')
+        assert warning.seen_count == 1
+
+
+class TestOpeningBalance:
+    def test_without_prior_year_version_is_pending_not_passed(self, db, ledger):
+        _seed_three_quarters(db)
+
+        result = build_precheck(db, 1, anchor=ANCHOR)
+        opening = next(item for item in result['checks']
+                       if item['check_code'] == 'opening_balance_check')
+        assert opening['level'] == 'pending'
+        assert opening['level_label'] == '待确认'
+        assert '没有 2025-12-31' in opening['message']
+        assert '不能判定为通过' in opening['message']
+
+    def test_mismatch_with_prior_year_end_reports_line_and_keeps_both_values(self, db, ledger):
+        _seed_three_quarters(db)
+
+        def mutate(snapshot):
+            row = next(item for item in snapshot['balance_sheet'] if item['line_no'] == 1)
+            row['end_amount'] = 1.00
+
+        _save_prior_year_snapshot(db, mutate)
+        result = build_precheck(db, 1, anchor=ANCHOR)
+        opening = [item for item in result['checks']
+                   if item['check_code'] == 'opening_balance_check']
+        assert len(opening) == 1
+        check = opening[0]
+        assert check['line_code'] == 'BS-1'
+        assert check['level'] == 'must_fix'
+        assert check['current_value'] == '0.00'
+        assert check['expected_value'] == '1.00'
+        assert check['difference'] == '-1.00'
+        assert [source['role'] for source in check['sources']] == [
+            '当前报表年初余额', '2025-12-31 保存版本期末余额']
+        assert '不自动交换' in check['message']
+
+
+class TestIncomeTaxBridge:
+    def test_four_columns_show_caliber_differences_without_equality_check(self, db, ledger):
+        _move(db, [('6801', Decimal('381.81'), Decimal('0')),
+                   ('222105', Decimal('0'), Decimal('381.81'))], name='计提所得税')
+        _move(db, [('222105', Decimal('6.39'), Decimal('0')),
+                   ('1002', Decimal('0'), Decimal('6.39'))], name='缴纳所得税')
+        declaration = IncomeTaxDeclaration(
+            account_id=1, period='2026-Q3',
+            period_start=date(2026, 7, 1), period_end=date(2026, 9, 30),
+            income_type='small_micro',
+            declared_prepaid_cumulative_l1=Decimal('6.39'),
+            tax_supplement_l1=Decimal('375.42'),
+            actual_tax_payable_l1=Decimal('381.81'),
+            form_version='A200000', source_evidence='测试申报快照',
+            declared_at=datetime(2026, 10, 10), snapshot_at=datetime(2026, 10, 10),
+        )
+        db.add(declaration)
+        db.flush()
+        payment = Payment(
+            account_id=1, payment_type='tax', related_entity_type='income_tax_declaration',
+            related_entity_id=declaration.id, amount_l1=Decimal('6.39'),
+            payment_method='company', payment_date_l1=datetime(2026, 9, 20),
+            tax_type='income_tax', tax_period='2026-Q3',
+        )
+        db.add(payment)
+        db.flush()
+
+        bridge = build_precheck(db, 1, anchor=ANCHOR)['income_tax_bridge']
+        columns = {item['key']: item['amount'] for item in bridge['columns']}
+        assert columns['book_expense'] == '381.81'
+        assert columns['book_payable'] == '375.42'
+        assert columns['declared_prepaid'] == '6.39'
+        assert columns['declared_due'] == '375.42'
+        assert columns['paid'] == '6.39'
+        differences = {item['key']: item['amount'] for item in bridge['differences']}
+        assert differences['expense_vs_due'] == '6.39'
+        assert differences['expense_vs_prepaid_due'] == '0.00'
+        assert differences['prepaid_vs_paid'] == '0.00'
+        assert differences['payable_vs_due'] == '0.00'
+        assert all(item['equals_check'] is False for item in bridge['differences'])
+        assert any('不能直接断言相等' in note for note in bridge['notes'])
+        assert bridge['declaration_id'] == declaration.id
+        assert bridge['payment_ids'] == [payment.id]
+        assert bridge['columns'][0]['note'].startswith('账面负债含增值税')
+
+
+class TestDifferencePolicy:
+    def test_ledger_any_non_zero_is_must_fix(self):
+        policy = report_contract.classify_difference(Decimal('0.01'), scope='ledger')
+        assert policy['level'] == 'must_fix'
+        assert 'Decimal' in policy['reason']
+        assert report_contract.classify_difference(Decimal('0'), scope='ledger')['level'] == 'passed'
+
+    def test_external_cent_with_rounding_source_is_pending_confirm(self):
+        policy = report_contract.classify_difference(
+            Decimal('0.01'), scope='external', rounding_source='万元换算')
+        assert policy['level'] == 'pending'
+        assert policy['category'] == 'pending_confirm'
+        assert '需人工确认' in policy['reason']
+
+    def test_external_over_cent_or_unknown_source_is_must_fix(self):
+        assert report_contract.classify_difference(
+            Decimal('0.02'), scope='external', rounding_source='万元换算')['level'] == 'must_fix'
+        unknown = report_contract.classify_difference(Decimal('0.01'), scope='external')
+        assert unknown['level'] == 'must_fix'
+        assert '没有明确换算来源' in unknown['reason']
+
+    def test_unknown_amount_stays_pending(self):
+        policy = report_contract.classify_difference(None, scope='external')
+        assert policy['level'] == 'pending'
+        assert policy['difference'] is None
+
+
+def _external_warning(db, fingerprint='a' * 64, category='pending_confirm',
+                      status='open'):
+    row = ReportWarning(
+        account_id=1, anchor_key=ANCHOR, source='external_tax_page',
+        report_type='quarterly', period_start='2026-07-01', period_end='2026-09-30',
+        row_code='IS-14', column_code='cumulative_amount', field_label='管理费用',
+        current_value=Decimal('100.00'), expected_value=Decimal('90.00'), unit='元',
+        source_text='外部页面提示', category=category, status=status,
+        fingerprint=fingerprint, seen_count=1, last_seen_at=datetime(2026, 10, 1),
+    )
+    db.add(row)
+    db.flush()
+    return row
+
+
+class TestExportGate:
+    def test_open_and_pending_decisions_block_until_user_decides(self, db, ledger):
+        report = current_report(db, 1, 'quarterly', '2026-09-30')
+        assert report['precheck']['ready'] is True
+        warning = _external_warning(db)
+
+        gate = export_gate(db, 1, report)
+        assert gate['ready'] is False
+        assert gate['blockers'][0]['warning_id'] == warning.id
+        assert '未处理' in gate['blockers'][0]['message']
+
+        warning.status = 'decided'
+        warning.category = 'explainable'
+        db.flush()
+        gate = export_gate(db, 1, report)
+        assert gate['ready'] is False
+        assert '已确认的说明草稿' in gate['blockers'][0]['message']
+
+        draft = ReportExplanationDraft(
+            account_id=1, anchor_key=ANCHOR, warning_id=warning.id,
+            target_key='IS-14:cumulative_amount', title='管理费用差异说明',
+            body_markdown='', body_plain='已核对', rule_ids=[], status='confirmed',
+            revision=1, created_by='test', confirmed_at=datetime(2026, 10, 1),
+        )
+        db.add(draft)
+        db.flush()
+        assert export_gate(db, 1, report)['ready'] is True
+
+    def test_resolve_without_reason_blocks_and_with_reason_passes(self, db, ledger):
+        report = current_report(db, 1, 'quarterly', '2026-09-30')
+        warning = _external_warning(db, fingerprint='b' * 64)
+        warning.status = 'resolved'
+        db.flush()
+        gate = export_gate(db, 1, report)
+        assert gate['ready'] is False
+        assert '必须带处理理由' in gate['blockers'][0]['message']
+
+        from services.report_contract import warning_task_key
+        from services.todo_decisions import append_decision
+        append_decision(db, 1, warning_task_key(warning.id), 0, warning.fingerprint,
+                        {'decision': 'resolve', 'reason': '已核对银行流水'}, 'test')
+        db.flush()
+        assert export_gate(db, 1, report)['ready'] is True
+
+    def test_must_fix_decision_still_blocks(self, db, ledger):
+        report = current_report(db, 1, 'quarterly', '2026-09-30')
+        warning = _external_warning(db, fingerprint='c' * 64)
+        warning.status = 'decided'
+        warning.category = 'must_fix'
+        db.flush()
+        gate = export_gate(db, 1, report)
+        assert gate['ready'] is False
+        assert '尚未处理完成' in gate['blockers'][0]['message']

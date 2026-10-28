@@ -136,24 +136,46 @@ def _parse(content, report):
     return book, writes, layouts
 
 
-def preview_template(content: bytes, filename: str, report: dict) -> dict:
+def _gate_signature(gate: dict | None):
+    """只把稳定字段放进指纹，避免每次重新计算时时间戳变化导致预检作废。"""
+    if gate is None:
+        return None
+    return {
+        'ready': gate.get('ready'),
+        'report_ready': gate.get('report_ready'),
+        'blockers': [{
+            'kind': item.get('kind'), 'warning_id': item.get('warning_id'),
+            'code': item.get('code'), 'status': item.get('status'),
+            'category': item.get('category'),
+        } for item in gate.get('blockers') or []],
+    }
+
+
+def preview_template(content: bytes, filename: str, report: dict,
+                     gate: dict | None = None) -> dict:
     """验证所选模板并绑定当前报表；无法唯一定位时返回模板错误。"""
     _, _, layouts = _parse(content, report)
     template_hash = hashlib.sha256(content).hexdigest()
-    payload = json.dumps({'report': report, 'template_sha256': template_hash}, sort_keys=True,
+    ready = report['precheck']['ready'] and (gate is None or gate.get('ready'))
+    payload = json.dumps({'report': report, 'template_sha256': template_hash,
+                          'gate': _gate_signature(gate)}, sort_keys=True,
                          ensure_ascii=False, separators=(',', ':'), allow_nan=False)
-    return {'ready': report['precheck']['ready'], 'report': report,
+    return {'ready': ready, 'report': report, 'gate': gate,
             'template': {'filename': filename, 'sha256': template_hash, 'sheets': layouts},
             'fingerprint': hashlib.sha256(payload.encode('utf-8')).hexdigest()}
 
 
-def export_template(content: bytes, filename: str, report: dict, expected_fingerprint: str) -> bytes:
+def export_template(content: bytes, filename: str, report: dict, expected_fingerprint: str,
+                    gate: dict | None = None) -> bytes:
     """按已预检内容生成并回读核对；过期、待确认或核对失败时阻断下载。"""
-    preview = preview_template(content, filename, report)
+    preview = preview_template(content, filename, report, gate)
     if not expected_fingerprint or preview['fingerprint'] != expected_fingerprint:
         raise BusinessError(code=ErrorCode.REPORT_PREVIEW_STALE)
     if not preview['ready']:
-        raise BusinessError(code=ErrorCode.REPORT_NOT_READY, data={'issues': report['precheck']['issues']})
+        raise BusinessError(code=ErrorCode.REPORT_NOT_READY, data={
+            'issues': report['precheck']['issues'],
+            'blockers': (gate or {}).get('blockers') or [],
+        })
     book, writes, _ = _parse(content, report)
     writer = XLWTWriter()
     process(XLRDReader(book, 'selected.xls'), writer)

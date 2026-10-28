@@ -26,7 +26,20 @@
     <p v-if="loadError" role="alert" class="cwbb-error">{{ loadError }}</p>
     <div v-if="templatePreview" data-testid="template-preview" class="cwbb-precheck" role="status">
       模板结构已识别：{{ templatePreview.template.filename }}，共{{ templatePreview.template.sheets.length }}张表。
-      {{ templatePreview.ready ? '当前报表预检通过，可以导出。' : '报表仍有待确认项目，暂不能导出。' }}
+      {{ templatePreview.ready ? '当前报表预检通过，可以导出。' : '报表仍有未处理警告或待确认项目，暂不能导出。' }}
+    </div>
+    <div v-if="templatePreview?.gate?.blockers?.length" data-testid="template-gate-blockers"
+      class="cwbb-precheck cwbb-gate-blockers">
+      <strong>导出已阻断：</strong>下列警告需要先在「报表填报 → 警告工作台」记录决定；
+      可解释差异还需已确认说明草稿，已解决/豁免必须写理由。处理完重新预检后才能导出。
+      <ul>
+        <li v-for="(blocker, index) in templatePreview.gate.blockers"
+          :key="`${blocker.kind}-${blocker.warning_id || blocker.code || 'issue'}-${index}`">
+          [{{ blocker.kind === 'warning' ? '警告' : '报表预检' }}]
+          {{ blocker.code || blocker.check_code || blocker.row_code }}
+          {{ blocker.message }}
+        </li>
+      </ul>
     </div>
     <div v-if="data?.precheck?.issues.length" class="cwbb-precheck">
       <strong>以下项目需要核对：</strong>
@@ -273,6 +286,8 @@ useAccountAwareData(() => {
 .cwbb-template-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
 .cwbb-help { color: var(--text-regular); line-height: 1.6; }
 .cwbb-precheck { border: 1px solid var(--border-color); padding: 12px; margin: 12px 0; border-radius: 8px; line-height: 1.6; }
+.cwbb-gate-blockers { border-color: var(--danger); }
+.cwbb-gate-blockers ul { margin: 6px 0 0; padding-left: 20px; }
 .cwbb-error { color: var(--danger); }
 .cwbb-header { display: flex; gap: 24px; margin-bottom: 16px; padding: 12px; background: var(--fill-lighter); border-radius: 4px; font-size: 13px; color: var(--text-regular); }
 .cwbb-header strong { color: var(--text-primary); }
