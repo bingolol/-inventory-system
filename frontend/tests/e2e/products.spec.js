@@ -1,22 +1,25 @@
 import { test, expect } from '@playwright/test';
+import { waitForListResponse } from '../support/list-waits.js';
 
 test.describe('商品管理', () => {
   test.beforeEach(async ({ page }) => {
+    const loaded = waitForListResponse(page, '/api/products');
     await page.goto('/inventory-goods');
-    await page.waitForTimeout(800);
     // 等待"商品目录"标签页激活
     await expect(page.locator('.el-tabs__item.is-active')).toContainText('商品目录');
     // 等待商品表格区域可见
     await page.locator('.el-tab-pane:visible .el-table').first().waitFor({ state: 'visible', timeout: 10000 });
+    await loaded;
   });
 
   const productsPane = (page) => page.locator('.el-tab-pane:visible');
   const firstRow = (page) => page.locator('.el-tab-pane:visible .el-table').first().locator('.el-table__row').first();
+  const tableRows = (page) => page.locator('.el-tab-pane:visible .el-table__row');
 
   // ========== 列表展示 ==========
   test.describe('列表展示', () => {
     test('商品列表正确展示后端数据', async ({ page }) => {
-      const rows = await page.locator('.el-tab-pane:visible .el-table__row').count();
+      const rows = await tableRows(page).count();
 
       const pane = productsPane(page);
       await expect(pane.locator('th:has-text("编码")')).toBeVisible();
@@ -46,9 +49,10 @@ test.describe('商品管理', () => {
   test.describe('分页功能', () => {
     test('切换页码加载不同数据', async ({ page }) => {
       const pagination = productsPane(page).locator('.el-pagination');
+      const resized = waitForListResponse(page, '/api/products', { page_size: '10' });
       await pagination.locator('.el-select').click();
       await page.locator('.el-select-dropdown:visible').last().locator('li').filter({ hasText: /^10\s*条\/页/ }).click();
-      await page.waitForTimeout(1500);
+      await resized;
 
       const page2 = pagination.locator('.el-pager li:has-text("2")');
       if (await page2.count() === 0) {
@@ -56,22 +60,23 @@ test.describe('商品管理', () => {
         return;
       }
       const firstRowText = await firstRow(page).textContent();
+      const paged = waitForListResponse(page, '/api/products', { page: '2' });
       await page2.click();
-      await page.waitForTimeout(1500);
+      await paged;
       const newFirstRowText = await firstRow(page).textContent();
       expect(newFirstRowText).not.toBe(firstRowText);
     });
 
     test('修改每页条数', async ({ page }) => {
-      const rowsBefore = await page.locator('.el-tab-pane:visible .el-table__row').count();
+      const rowsBefore = await tableRows(page).count();
 
       const pagination = productsPane(page).locator('.el-pagination');
+      const resized = waitForListResponse(page, '/api/products', { page_size: '10' });
       await pagination.locator('.el-select').click();
-
       await page.locator('.el-select-dropdown:visible').last().locator('li').filter({ hasText: /^10\s*条\/页/ }).click();
-      await page.waitForTimeout(1000);
+      await resized;
 
-      const rowsAfter = await page.locator('.el-tab-pane:visible .el-table__row').count();
+      const rowsAfter = await tableRows(page).count();
       expect(rowsAfter).toBeLessThanOrEqual(10);
       expect(rowsAfter).toBeLessThanOrEqual(rowsBefore);
     });
@@ -81,11 +86,12 @@ test.describe('商品管理', () => {
   test.describe('搜索功能', () => {
     test('名称/编码搜索', async ({ page }) => {
       const searchInput = productsPane(page).locator('input[placeholder="搜索名称/编码"]');
+      const searched = waitForListResponse(page, '/api/products', { search: '测试' });
       await searchInput.fill('测试');
       await searchInput.press('Enter');
-      await page.waitForTimeout(1000);
+      await searched;
 
-      const rows = await page.locator('.el-tab-pane:visible .el-table__row').count();
+      const rows = await tableRows(page).count();
       expect(rows).toBeGreaterThanOrEqual(0);
     });
 
@@ -99,11 +105,13 @@ test.describe('商品管理', () => {
       }
 
       const skuInput = productsPane(page).locator('input[placeholder="SKU精确匹配"]');
+      const searched = waitForListResponse(page, '/api/products', { sku: skuValue });
       await skuInput.fill(skuValue);
       await skuInput.press('Enter');
-      await page.waitForTimeout(1000);
+      await searched;
 
-      const rows = await page.locator('.el-tab-pane:visible .el-table__row').count();
+      await expect(firstRow(page)).toBeVisible();
+      const rows = await tableRows(page).count();
       expect(rows).toBeGreaterThanOrEqual(1);
 
       const rowText = await firstRow(page).textContent();
@@ -112,52 +120,55 @@ test.describe('商品管理', () => {
 
     test('查询按钮触发搜索', async ({ page }) => {
       const searchInput = productsPane(page).locator('input[placeholder="搜索名称/编码"]');
+      const searched = waitForListResponse(page, '/api/products', { search: '测试' });
       await searchInput.fill('测试');
       await productsPane(page).locator('[data-testid="filter-search"]').click();
-      await page.waitForTimeout(1000);
+      await searched;
 
-      const rows = await page.locator('.el-tab-pane:visible .el-table__row').count();
+      const rows = await tableRows(page).count();
       expect(rows).toBeGreaterThanOrEqual(0);
     });
 
     test('清空搜索恢复全部数据', async ({ page }) => {
-      const allCount = await page.locator('.el-tab-pane:visible .el-table__row').count();
+      const allCount = await tableRows(page).count();
 
       const searchInput = productsPane(page).locator('input[placeholder="搜索名称/编码"]');
+      const searched = waitForListResponse(page, '/api/products', { search: '测试' });
       await searchInput.fill('测试');
       await searchInput.press('Enter');
-      await page.waitForTimeout(1000);
+      await searched;
 
-      const searchCount = await page.locator('.el-tab-pane:visible .el-table__row').count();
+      const searchCount = await tableRows(page).count();
 
+      const cleared = waitForListResponse(page, '/api/products', { search: null });
       await searchInput.clear();
       await searchInput.press('Enter');
-      await page.waitForTimeout(1000);
+      await cleared;
 
-      const restoredCount = await page.locator('.el-tab-pane:visible .el-table__row').count();
-      expect(restoredCount).toBe(allCount);
-      expect(searchCount).toBeLessThanOrEqual(restoredCount);
+      await expect(tableRows(page)).toHaveCount(allCount);
+      expect(searchCount).toBeLessThanOrEqual(allCount);
     });
   });
 
   // ========== 分类筛选 ==========
   test.describe('分类筛选', () => {
     test('按分类筛选商品', async ({ page }) => {
-      const allCount = await page.locator('.el-tab-pane:visible .el-table__row').count();
+      const allCount = await tableRows(page).count();
 
       const categorySelect = productsPane(page).locator('.filter-bar .el-select');
       await categorySelect.click();
-      await page.waitForTimeout(300);
 
       const dropdown = page.locator('.el-select-dropdown:visible').last();
+      await expect(dropdown).toBeVisible();
       const options = dropdown.locator('li');
       const optionCount = await options.count();
 
       if (optionCount > 0) {
+        const filtered = waitForListResponse(page, '/api/products');
         await options.first().click();
-        await page.waitForTimeout(1000);
+        await filtered;
 
-        const filteredCount = await page.locator('.el-tab-pane:visible .el-table__row').count();
+        const filteredCount = await tableRows(page).count();
         expect(filteredCount).toBeGreaterThanOrEqual(0);
         expect(filteredCount).toBeLessThanOrEqual(allCount);
       }
@@ -186,20 +197,20 @@ test.describe('商品管理', () => {
       await dialog.locator('.p-field').filter({ hasText: '分类' }).locator('input').fill('测试分类');
       await dialog.locator('.p-field').filter({ hasText: '单位' }).locator('input').fill('个');
 
+      const refreshed = waitForListResponse(page, '/api/products');
       await dialog.locator('.el-dialog__footer button:has-text("保存")').click();
 
       await expect(page.locator('.el-message--success')).toBeVisible({ timeout: 5000 });
       await expect(dialog).not.toBeVisible();
-
-      await page.waitForTimeout(1000);
+      await refreshed;
 
       const skuInput = productsPane(page).locator('input[placeholder="SKU精确匹配"]');
+      const searched = waitForListResponse(page, '/api/products', { sku: productSku });
       await skuInput.fill(productSku);
       await skuInput.press('Enter');
-      await page.waitForTimeout(1000);
+      await searched;
 
-      const rows = await page.locator('.el-tab-pane:visible .el-table__row').count();
-      expect(rows).toBe(1);
+      await expect(tableRows(page)).toHaveCount(1);
 
       const cellText = await firstRow(page).textContent();
       expect(cellText).toContain(productSku);
@@ -219,14 +230,17 @@ test.describe('商品管理', () => {
 
       await dialog.locator('.p-field').filter({ hasText: '商品名称' }).locator('input').fill(productName);
       await dialog.locator('.p-field').filter({ hasText: '编码' }).locator('input').fill(productSku);
+      const refreshed = waitForListResponse(page, '/api/products');
       await dialog.locator('.el-dialog__footer button:has-text("保存")').click();
       await expect(page.locator('.el-message--success')).toBeVisible({ timeout: 5000 });
-      await page.waitForTimeout(1000);
+      await refreshed;
 
       const skuInput = productsPane(page).locator('input[placeholder="SKU精确匹配"]');
+      const searched = waitForListResponse(page, '/api/products', { sku: productSku });
       await skuInput.fill(productSku);
       await skuInput.press('Enter');
-      await page.waitForTimeout(1000);
+      await searched;
+      await expect(firstRow(page)).toContainText(productSku);
       await firstRow(page).locator('[data-testid="action-edit"]').click();
 
       const editDialog = page.locator('.el-dialog').filter({ hasText: '编辑商品' }).first();
@@ -255,12 +269,12 @@ test.describe('商品管理', () => {
       await expect(dialog).not.toBeVisible();
 
       const searchInput = productsPane(page).locator('input[placeholder="搜索名称/编码"]');
+      const searched = waitForListResponse(page, '/api/products', { search: '不应保存的商品' });
       await searchInput.fill('不应保存的商品');
       await searchInput.press('Enter');
-      await page.waitForTimeout(1000);
+      await searched;
 
-      const rows = await page.locator('.el-tab-pane:visible .el-table__row').count();
-      expect(rows).toBe(0);
+      await expect(tableRows(page)).toHaveCount(0);
     });
   });
 
@@ -288,14 +302,16 @@ test.describe('商品管理', () => {
       const addDialog = page.locator('.el-dialog').filter({ hasText: '新增商品' }).first();
       await addDialog.locator('.p-field').filter({ hasText: '商品名称' }).locator('input').fill(productName);
       await addDialog.locator('.p-field').filter({ hasText: '编码' }).locator('input').fill(productSku);
+      const created = waitForListResponse(page, '/api/products');
       await addDialog.locator('.el-dialog__footer button:has-text("保存")').click();
       await expect(page.locator('.el-message--success')).toBeVisible({ timeout: 5000 });
-      await page.waitForTimeout(1000);
+      await created;
 
       const skuInput = productsPane(page).locator('input[placeholder="SKU精确匹配"]');
+      const searched = waitForListResponse(page, '/api/products', { sku: productSku });
       await skuInput.fill(productSku);
       await skuInput.press('Enter');
-      await page.waitForTimeout(1000);
+      await searched;
 
       await firstRow(page).locator('[data-testid="action-edit"]').click();
       await expect(page.locator('.el-dialog')).toBeVisible();
@@ -305,9 +321,11 @@ test.describe('商品管理', () => {
       await nameInput.clear();
       await nameInput.fill('Playwright编辑测试');
 
+      const updated = waitForListResponse(page, '/api/products');
       await editDialog.locator('.el-dialog__footer button:has-text("保存")').click();
 
       await expect(page.locator('.el-message--success')).toBeVisible({ timeout: 5000 });
+      await updated;
 
       await expect(firstRow(page)).toContainText('Playwright编辑测试');
     });
@@ -324,27 +342,30 @@ test.describe('商品管理', () => {
       const addDialog = page.locator('.el-dialog').filter({ hasText: '新增商品' }).first();
       await addDialog.locator('.p-field').filter({ hasText: '商品名称' }).locator('input').fill(productName);
       await addDialog.locator('.p-field').filter({ hasText: '编码' }).locator('input').fill(productSku);
+      const created = waitForListResponse(page, '/api/products');
       await addDialog.locator('.el-dialog__footer button:has-text("保存")').click();
       await expect(page.locator('.el-message--success')).toBeVisible({ timeout: 5000 });
-      await page.waitForTimeout(1000);
+      await created;
 
       const skuInput = productsPane(page).locator('input[placeholder="SKU精确匹配"]');
+      const searched = waitForListResponse(page, '/api/products', { sku: productSku });
       await skuInput.fill(productSku);
       await skuInput.press('Enter');
-      await page.waitForTimeout(1000);
+      await searched;
+      await expect(firstRow(page)).toContainText(productSku);
 
-      const targetRow = page.locator('.el-tab-pane:visible .el-table__row').first();
+      const targetRow = firstRow(page);
       await targetRow.locator('[data-testid="action-delete"]').click();
 
       await expect(page.locator('.el-popconfirm')).toBeVisible();
 
+      const deleted = waitForListResponse(page, '/api/products');
       await page.locator('.el-popconfirm button:has-text("确定")').click();
 
       await expect(page.locator('.el-message--success')).toBeVisible({ timeout: 5000 });
+      await deleted;
 
-      await page.waitForTimeout(1000);
-      const rows = await page.locator('.el-tab-pane:visible .el-table__row').count();
-      expect(rows).toBe(0);
+      await expect(tableRows(page)).toHaveCount(0);
     });
 
     test('取消删除不执行', async ({ page }) => {
