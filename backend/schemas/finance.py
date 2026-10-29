@@ -420,7 +420,7 @@ class CashFlowStatement(BaseModel):
 
 class VATDeclarationCreate(BaseModel):
     period: str                    # "2026-Q2" | "2026-07"
-    # 空则按期间格式解析：YYYY-QQ=小规模，YYYY-MM=一般纳税人
+    # 空则按身份历史判定；提供时只用于校验是否与解析结果一致
     taxpayer_type: str = ""
 
 
