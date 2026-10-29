@@ -43,7 +43,10 @@
           </template>
         </el-table-column>
         <el-table-column label="付款状态" min-width="90" align="center">
-          <template #default="{ row }"><StatusTag :status="row.payment_status" type="payment_status" /></template>
+          <template #default="{ row }">
+            <StatusTag v-if="enumsReady" :status="row.payment_status" type="payment_status" />
+            <span v-else class="text-muted">-</span>
+          </template>
         </el-table-column>
         <el-table-column prop="description" label="描述" min-width="160">
           <template #default="{ row }">{{ row.description || '-' }}</template>
@@ -103,6 +106,7 @@ import { useAccountAwareData } from '../composables/useAccountAwareData'
 import { useCrudDialog } from '../composables/useCrudDialog'
 import { useBankAccounts } from '../composables/useBankAccounts'
 import { useMonthTotal } from '../composables/useMonthTotal'
+import { useEnumsStore } from '../stores/enums'
 import { handleError } from '../utils/errorHandler'
 import { generateYears, nowLocal } from '../utils/date'
 import StatCards from '../components/StatCards.vue'
@@ -113,6 +117,9 @@ import FormField from '../components/FormField.vue'
 import StatusTag from '../components/StatusTag.vue'
 import ActionColumn from '../components/ActionColumn.vue'
 
+const enumsStore = useEnumsStore()
+// 枚举未就绪时不渲染原始 payment_status（unpaid 等英文），避免列表先返回时闪一下
+const enumsReady = computed(() => enumsStore.loaded && !!enumsStore.enums)
 const expenses = ref([])
 const loading = ref(false)
 const years = ref([])
@@ -217,8 +224,11 @@ const confirmPayment = async () => {
 }
 
 useAccountAwareData(getExpenses)
+// 深链/刷新直接打开本页时也要有枚举，付款状态才能显示中文（不依赖先访问发票页）
+enumsStore.fetchEnums()
 </script>
 
 <style scoped>
 /* 样式已集中到 global.css */
+.text-muted { color: var(--text-placeholder); }
 </style>

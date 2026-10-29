@@ -30,6 +30,15 @@ test.describe('费用管理', () => {
     await loaded;
   }
 
+  // 按表头文本定位列下标，避免调整列顺序后 nth(N) 静默指错列
+  async function columnIndex(page, label) {
+    const table = page.locator('.el-card .el-table').first();
+    const headers = await table.locator('thead th').allTextContents();
+    const index = headers.findIndex(text => text.trim().includes(label));
+    expect(index, `表头中找不到「${label}」列`).toBeGreaterThanOrEqual(0);
+    return index;
+  }
+
   test.beforeEach(async ({ page }) => {
     const loaded = waitForListResponse(page, '/api/expenses');
     await page.goto('/expenses');
@@ -61,16 +70,29 @@ test.describe('费用管理', () => {
 
     test('金额显示包含货币符号', async ({ page }) => {
       const firstRow = rows(page).first();
-      const amountCell = firstRow.locator('td').nth(3);
+      const amountCell = firstRow.locator('td').nth(await columnIndex(page, '金额'));
       const amountText = await amountCell.textContent();
       expect(amountText?.trim()).toMatch(/^-?[\d,.]+$/);
     });
 
     test('日期格式正确', async ({ page }) => {
       const firstRow = rows(page).first();
-      const dateCell = firstRow.locator('td').nth(0);
+      const dateCell = firstRow.locator('td').nth(await columnIndex(page, '日期'));
       const dateText = await dateCell.textContent();
       expect(dateText?.trim()).toMatch(/^\d{4}-\d{2}-\d{2}/);
+    });
+
+    test('深链刷新后付款状态显示中文', async ({ page }) => {
+      // beforeEach 已经直接打开 /expenses（深链）；再刷新一次覆盖刷新场景，
+      // 付款状态列必须由页面自己加载枚举后显示中文，不依赖先访问发票页。
+      const reloaded = waitForListResponse(page, '/api/expenses');
+      await page.reload();
+      await reloaded;
+      await expect(rows(page).first()).toBeVisible();
+
+      const statusCell = rows(page).first().locator('td').nth(await columnIndex(page, '付款状态'));
+      await expect(statusCell).toHaveText(/^(已支付|未支付|待确认|部分支付)$/);
+      await expect(page.locator('.el-table__body').first()).not.toContainText(/\bunpaid\b/);
     });
 
     test('统计卡片展示', async ({ page }) => {
@@ -147,8 +169,8 @@ test.describe('费用管理', () => {
   // ========== 付款 ==========
   test.describe('费用付款', () => {
     test('打开付款对话框', async ({ page }) => {
-      // 付款按钮只对未付款费用渲染（ActionColumn 的 show 条件），用它定位未付款行，
-      // 不依赖状态标签文案：费用页没有加载枚举，标签这里显示的是原始值 unpaid
+      // 付款按钮只对未付款费用渲染（ActionColumn 的 show 条件），用它定位未付款行；
+      // 行内状态标签的中文由枚举决定，与这里的定位条件无关
       const unpaidRow = rows(page).filter({ has: page.locator('[data-testid="action-pay"]') }).first();
       await expect(unpaidRow).toBeVisible();
 
