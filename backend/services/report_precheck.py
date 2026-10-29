@@ -32,7 +32,8 @@ from models_reporting import ReportExplanationDraft, ReportVersion, ReportWarnin
 from models_todos import TodoDecision
 from services.report_contract import (
     STATEMENT_LABELS, STATEMENT_PREFIX, anchor_key, classify_difference, format_amount,
-    resolve_report_target, upsert_internal_warning, warning_task_key,
+    resolve_report_target, upsert_internal_warning, warning_difference_policy,
+    warning_task_key,
 )
 from services.report_versions import current_report
 from utils import Q2, _d, end_of_day
@@ -306,7 +307,9 @@ def _source(statement: str, line_no: int, column: str, column_label: str,
 
 
 def _level_for(level: str, warning: ReportWarning | None) -> str:
-    """已有决定优先；没决定时按本次检查级别。"""
+    """本次检查已相符时以相符为准；否则已有决定优先。"""
+    if level == 'passed':
+        return 'passed'
     if warning is not None and warning.category in CATEGORY_LEVEL:
         return CATEGORY_LEVEL[warning.category]
     return level
@@ -424,12 +427,21 @@ def _unallocated_profit_check(report: dict, warnings: dict) -> dict:
 
 
 def _prior_year_version(db: Session, account_id: int, report: dict):
-    prior_year_end = f"{int(report['period_start'][:4]) - 1}-12-31"
-    return db.query(ReportVersion).filter(
+    """上一会计年度期末版本：优先年报；没有年报时用该年度最后一期保存版本。"""
+    prior_year = int(report['period_start'][:4]) - 1
+    prior_year_end = f'{prior_year}-12-31'
+    annual = db.query(ReportVersion).filter(
         ReportVersion.account_id == account_id,
         ReportVersion.report_type == 'annual',
         ReportVersion.period_end == prior_year_end,
     ).order_by(ReportVersion.id.desc()).first()
+    if annual is not None:
+        return annual
+    return db.query(ReportVersion).filter(
+        ReportVersion.account_id == account_id,
+        ReportVersion.period_end >= f'{prior_year}-01-01',
+        ReportVersion.period_end <= prior_year_end,
+    ).order_by(ReportVersion.period_end.desc(), ReportVersion.id.desc()).first()
 
 
 def _opening_balance_checks(db: Session, account_id: int, report: dict,
@@ -765,10 +777,15 @@ def refresh_precheck(db: Session, account_id: int, *, version_id: int | None = N
     warnings = _internal_warnings(db, account_id, resolved_anchor)
 
     upserted = []
+    current_keys = set()
     for check in checks:
         if check['level'] == 'passed':
             continue
-        existing = warnings.get((check['check_code'], check['line_code'], check['column']))
+        key = (check['check_code'], check['line_code'], check['column'])
+        current_keys.add(key)
+        existing = warnings.get(key)
+        if existing is not None and existing.status in ('resolved', 'waived'):
+            existing.status = 'open'
         category = (existing.category if existing is not None
                     else check.get('category')
                     or ('must_fix' if check['level'] == 'must_fix' else 'pending_confirm'))
@@ -782,6 +799,16 @@ def refresh_precheck(db: Session, account_id: int, *, version_id: int | None = N
             source_text=check['message'], category=category,
         )
         upserted.append((check, row, is_created))
+
+    closed = []
+    now = datetime.now()
+    for key, warning in warnings.items():
+        if key in current_keys or warning.status in ('resolved', 'waived'):
+            continue
+        warning.status = 'resolved'
+        warning.source_text = f"预检已相符，系统自动关闭；原提示：{warning.source_text}"
+        warning.last_seen_at = now
+        closed.append(warning.id)
     db.flush()
 
     created = sum(1 for _check, _row, is_created in upserted if is_created)
@@ -795,7 +822,8 @@ def refresh_precheck(db: Session, account_id: int, *, version_id: int | None = N
 
     return _response(report, version, resolved_anchor, prior, checks, db, account_id,
                      refreshed=True,
-                     refresh={'created': created, 'updated': len(upserted) - created},
+                     refresh={'created': created, 'updated': len(upserted) - created,
+                              'closed': len(closed)},
                      warning_ids=warning_ids, skip_reason=_skip_reason(report))
 
 
@@ -843,15 +871,15 @@ def export_gate(db: Session, account_id: int, report: dict) -> dict:
             'level': 'must_fix', 'message': issue.get('message') or issue.get('code'),
         })
 
-    # 未刷新预检时也不能放过账内 must_fix：只在没有对应已落库警告时补一条实时阻断。
+    # 未刷新预检时也不能放过实时未通过项：must_fix 与待确认都必须先刷新并记录决定。
     live_checks = _all_checks(db, account_id, report, resolved_anchor)[1]
-    live_codes = {CUMULATIVE_CHECK_CODE, UNALLOCATED_PROFIT_CHECK_CODE,
-                  OPENING_BALANCE_CHECK_CODE}
+    live_by_key = {
+        (check['check_code'], check['line_code'], check['column']): check
+        for check in live_checks
+    }
     existing = _internal_warnings(db, account_id, resolved_anchor)
-    for check in live_checks:
-        if check['level'] != 'must_fix' or check['check_code'] not in live_codes:
-            continue
-        if (check['check_code'], check['line_code'], check['column']) in existing:
+    for key, check in live_by_key.items():
+        if check['level'] != 'must_fix' or key in existing:
             continue
         blockers.append({
             'kind': 'live_check', 'code': check['check_code'],
@@ -877,6 +905,11 @@ def export_gate(db: Session, account_id: int, report: dict) -> dict:
             'status': row.status, 'category': row.category,
             'source': row.source, 'message': row.source_text or row.field_label,
         }
+        key = (row.check_code, row.row_code, row.column_code)
+        live = live_by_key.get(key) if row.source == 'internal_check' else None
+        if row.source == 'internal_check' and (live is None or live['level'] == 'passed'):
+            counts['resolved'] += 1
+            continue
         if row.status == 'open':
             counts['open'] += 1
             blockers.append({**base, 'level': 'must_fix',
@@ -893,6 +926,12 @@ def export_gate(db: Session, account_id: int, report: dict) -> dict:
                              'message': f'警告分类 {row.category} 无法判定，需重新记录决定'})
             continue
         counts['explainable' if row.category == 'explainable' else row.category] += 1
+        policy = warning_difference_policy(row)
+        if row.source != 'internal_check' and policy['level'] == 'must_fix':
+            blockers.append({**base, 'level': 'must_fix',
+                             'message': f"差额 {policy.get('difference') or '未知'} 必须修正："
+                                        f"{policy['reason']}；不能按可解释或豁免放行"})
+            continue
         if row.category == 'explainable':
             if row.id not in confirmed:
                 blockers.append({**base, 'level': 'must_fix',

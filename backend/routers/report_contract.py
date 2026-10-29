@@ -11,6 +11,7 @@ from commands.report_contract_commands import (
 )
 from database import get_db
 from errors import BusinessError, ErrorCode
+from routers._commands import dispatch_endpoint
 from schemas.report_contract import (
     ReportAnchorBind, ReportBaselineCreate, ReportExplanationArchive,
     ReportExplanationConfirm, ReportExplanationCreate, ReportExplanationDraftRequest,
@@ -67,14 +68,11 @@ def get_report_precheck(version_id: int | None = Query(None, gt=0),
                                           anchor=query.anchor_key)
 
 
-@router.post('/report-precheck/refresh', response_model=ReportPrecheckResponse)
-def refresh_report_precheck(data: ReportPrecheckQuery,
-                            account_id: int = Depends(get_account_id),
-                            operator: str = Depends(get_operator),
-                            db: Session = Depends(get_db)) -> dict:
-    with unit_of_work(db):
-        return dispatch(RefreshReportPrecheck(account_id=account_id, operator=operator,
-                                              data=data), db)
+router.add_api_route(
+    '/report-precheck/refresh',
+    dispatch_endpoint(RefreshReportPrecheck, ReportPrecheckQuery),
+    methods=['POST'], response_model=ReportPrecheckResponse,
+)
 
 
 @router.get('/report-versions/{version_id}/warnings')

@@ -218,7 +218,7 @@ class TestWarningContract:
             report_contract.decide_warning(db, 2, data, 'test')
         assert failure.value.code == ErrorCode.REPORT_WARNING_NOT_FOUND
 
-    def test_trace_warnings_are_scoped_to_version(self, db, ledger):
+    def test_trace_warnings_share_period_anchor_across_versions(self, db, ledger):
         report = _seed_report(db)
         version1 = _version(db, report)
         version2 = _version(db, report)
@@ -239,9 +239,10 @@ class TestWarningContract:
         trace2 = build_number_trace(db, 1, statement='balance_sheet', line='BS-36',
                                     version_id=version2.id)
         trace0 = build_number_trace(db, 1, statement='balance_sheet', line='BS-36', anchor=ANCHOR)
-        assert [row['id'] for row in trace1['warnings']] == [warning1]
-        assert [row['id'] for row in trace2['warnings']] == [warning2]
-        assert [row['id'] for row in trace0['warnings']] == [warning0]
+        expected = [warning1, warning2, warning0]
+        assert [row['id'] for row in trace1['warnings']] == expected
+        assert [row['id'] for row in trace2['warnings']] == expected
+        assert [row['id'] for row in trace0['warnings']] == expected
 
     def test_warning_source_links_persisted(self, db, ledger):
         item = ReportWarningItem(

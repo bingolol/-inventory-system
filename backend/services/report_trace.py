@@ -1,4 +1,5 @@
 """NumberTrace 数字下钻服务：金额只取报表快照，组成项与来源回查总账。"""
+import logging
 from collections import defaultdict
 from datetime import date, datetime, timedelta
 from decimal import Decimal
@@ -28,6 +29,8 @@ from services.knowledge_rules import describe_rule_refs
 from services.report_metrics import review_history_rows
 from services.report_versions import current_report
 from utils import _d, Q2, end_of_day
+
+logger = logging.getLogger('inventory')
 
 ASSET_LAST_LINE = 30
 
@@ -763,15 +766,13 @@ def _components_for(db: Session, report: dict, sn: LedgerSnapshot, statement: st
 
 def _warnings_for(db: Session, account_id: int, anchor: str, line_code: str, column: str,
                   version=None):
-    query = db.query(ReportWarning).filter(
+    """警告按属期锚点归属；version_id 只是保存时点，不改变同一行看到的警告集合。"""
+    rows = db.query(ReportWarning).filter(
         ReportWarning.account_id == account_id,
         ReportWarning.row_code == line_code,
         ReportWarning.column_code.in_((column, '')),
         ReportWarning.anchor_key == anchor,
-    )
-    query = (query.filter(ReportWarning.version_id == version.id) if version is not None
-             else query.filter(ReportWarning.version_id.is_(None)))
-    rows = query.order_by(ReportWarning.id).all()
+    ).order_by(ReportWarning.id).all()
     return serialize_warnings(db, account_id, rows)
 
 
@@ -1272,8 +1273,11 @@ def build_number_trace(db: Session, account_id: int, *, statement: str, line: st
         )
         rule_ids = set(rule_meta['rule_ids']) | draft_rule_ids
         rules = rules_for_trace(db, sorted(rule_ids), as_of=period_end, account_id=account_id)
-    except RuleVersionConflict as exc:
-        rules = [_conflict_rule(ErrorCode.KNOWLEDGE_RULE_VERSION_CONFLICT, str(exc))]
+    except RuleVersionConflict:
+        logger.exception('报表行规则版本冲突 statement=%s line=%s', statement, line)
+        rules = [_conflict_rule(
+            ErrorCode.KNOWLEDGE_RULE_VERSION_CONFLICT,
+            '规则版本冲突，需人工核对规则生效期；金额下钻不受影响')]
     pending_gap = rule_meta.get('line_gap_reason') or '知识库没有该报表行的生效规则'
     for rule in rules:
         if rule.get('id') == 'RULE-PENDING':

@@ -12,6 +12,7 @@ from models import Payment
 from models_finance import AccountMove, AccountMoveLine, IncomeTaxDeclaration, Ledger, LedgerAccount
 from models_reporting import ReportExplanationDraft, ReportVersion, ReportWarning
 from models_todos import TodoDecision
+from errors import BusinessError
 from schemas.report_contract import ReportWarningDecisionInput
 from services import report_contract
 from services.report_identity import report_fingerprint
@@ -210,6 +211,32 @@ class TestRefreshWarnings:
             '34111.03', '9252.61', '元',
         )
 
+    def test_refresh_closes_warning_when_difference_resolves_and_reopens(self, db, ledger):
+        """差额修平后旧警告必须关闭；再次出现同一检查时重新打开。"""
+        _seed_three_quarters(db)
+        _save_prior_version(db)
+        first = refresh_precheck(db, 1, anchor=ANCHOR)
+        warning_id = _check(first, 'IS-1')['warning_id']
+        row = db.query(ReportWarning).filter_by(id=warning_id).one()
+
+        q2_report = current_report(db, 1, 'quarterly', '2026-06-30')
+        _save_version(db, q2_report)
+
+        resolved = refresh_precheck(db, 1, anchor=ANCHOR)
+        assert _check(resolved, 'IS-1')['level'] == 'passed'
+        db.refresh(row)
+        assert row.status == 'resolved'
+        assert resolved['refresh']['closed'] >= 1
+
+        # 补记上期（Q2）收入但不更新已保存 Q2 版本，累计衔接才会再次出现差额。
+        _revenue(db, Decimal('100'), date(2026, 5, 20), name='补记第二季度')
+        db.flush()
+        reopened = refresh_precheck(db, 1, anchor=ANCHOR)
+        assert _check(reopened, 'IS-1')['level'] == 'must_fix'
+        db.refresh(row)
+        assert row.status == 'open'
+        assert row.current_value == Decimal('34111.0300')
+
 
 class TestZeroAndUnknown:
     def test_zero_difference_creates_no_warning(self, db, ledger):
@@ -333,6 +360,19 @@ class TestOpeningBalance:
         assert '没有 2025-12-31' in opening['message']
         assert '不能判定为通过' in opening['message']
 
+    def test_quarterly_prior_year_end_version_can_verify_opening(self, db, ledger):
+        """上年度只保存季报时，也要用该年度最后一期期末核对年初，不能永远 pending。"""
+        _seed_three_quarters(db)
+        prior = current_report(db, 1, 'quarterly', '2025-12-31')
+        _save_custom_version(db, prior, report_type='quarterly',
+                             period_start='2025-10-01', period_end='2025-12-31')
+
+        result = build_precheck(db, 1, anchor=ANCHOR)
+        opening = next(item for item in result['checks']
+                       if item['check_code'] == 'opening_balance_check')
+        assert opening['level'] == 'passed'
+        assert '2025-12-31' in opening['message']
+
     def test_mismatch_with_prior_year_end_reports_line_and_keeps_both_values(self, db, ledger):
         _seed_three_quarters(db)
 
@@ -430,13 +470,14 @@ class TestDifferencePolicy:
 
 
 def _external_warning(db, fingerprint='a' * 64, category='pending_confirm',
-                      status='open'):
+                      status='open', current=Decimal('100.00'), expected=Decimal('99.99'),
+                      source_text='外部页面四舍五入尾差'):
     row = ReportWarning(
         account_id=1, anchor_key=ANCHOR, source='external_tax_page',
         report_type='quarterly', period_start='2026-07-01', period_end='2026-09-30',
         row_code='IS-14', column_code='cumulative_amount', field_label='管理费用',
-        current_value=Decimal('100.00'), expected_value=Decimal('90.00'), unit='元',
-        source_text='外部页面提示', category=category, status=status,
+        current_value=current, expected_value=expected, unit='元',
+        source_text=source_text, category=category, status=status,
         fingerprint=fingerprint, seen_count=1, last_seen_at=datetime(2026, 10, 1),
     )
     db.add(row)
@@ -498,6 +539,10 @@ class TestCashFlowRollingBalanceRows:
         assert not [item for item in result['checks'] if item['line_code'] in ('CF-21', 'CF-22')]
 
 
+def _warning_blockers(gate, warning_id):
+    return [item for item in gate['blockers'] if item.get('warning_id') == warning_id]
+
+
 class TestExportGate:
     def test_open_and_pending_decisions_block_until_user_decides(self, db, ledger):
         report = current_report(db, 1, 'quarterly', '2026-09-30')
@@ -506,15 +551,15 @@ class TestExportGate:
 
         gate = export_gate(db, 1, report)
         assert gate['ready'] is False
-        assert gate['blockers'][0]['warning_id'] == warning.id
-        assert '未处理' in gate['blockers'][0]['message']
+        blockers = _warning_blockers(gate, warning.id)
+        assert blockers and '未处理' in blockers[0]['message']
 
         warning.status = 'decided'
         warning.category = 'explainable'
         db.flush()
         gate = export_gate(db, 1, report)
-        assert gate['ready'] is False
-        assert '已确认的说明草稿' in gate['blockers'][0]['message']
+        blockers = _warning_blockers(gate, warning.id)
+        assert blockers and '已确认的说明草稿' in blockers[0]['message']
 
         draft = ReportExplanationDraft(
             account_id=1, anchor_key=ANCHOR, warning_id=warning.id,
@@ -524,7 +569,7 @@ class TestExportGate:
         )
         db.add(draft)
         db.flush()
-        assert export_gate(db, 1, report)['ready'] is True
+        assert _warning_blockers(export_gate(db, 1, report), warning.id) == []
 
     def test_resolve_without_reason_blocks_and_with_reason_passes(self, db, ledger):
         report = current_report(db, 1, 'quarterly', '2026-09-30')
@@ -532,15 +577,15 @@ class TestExportGate:
         warning.status = 'resolved'
         db.flush()
         gate = export_gate(db, 1, report)
-        assert gate['ready'] is False
-        assert '必须带处理理由' in gate['blockers'][0]['message']
+        blockers = _warning_blockers(gate, warning.id)
+        assert blockers and '必须带处理理由' in blockers[0]['message']
 
         from services.report_contract import warning_task_key
         from services.todo_decisions import append_decision
         append_decision(db, 1, warning_task_key(warning.id), 0, warning.fingerprint,
                         {'decision': 'resolve', 'reason': '已核对银行流水'}, 'test')
         db.flush()
-        assert export_gate(db, 1, report)['ready'] is True
+        assert _warning_blockers(export_gate(db, 1, report), warning.id) == []
 
     def test_must_fix_decision_still_blocks(self, db, ledger):
         report = current_report(db, 1, 'quarterly', '2026-09-30')
@@ -550,4 +595,47 @@ class TestExportGate:
         db.flush()
         gate = export_gate(db, 1, report)
         assert gate['ready'] is False
-        assert '尚未处理完成' in gate['blockers'][0]['message']
+        messages = [item['message'] for item in gate['blockers']
+                    if item.get('warning_id') == warning.id]
+        assert any('尚未处理完成' in message for message in messages)
+
+    def test_external_over_cent_rejects_explainable_and_waive(self, db, ledger):
+        """>0.01 的外部差额不能按可解释/豁免处理，也不能靠已确认草稿放行。"""
+        warning = _external_warning(
+            db, fingerprint='d' * 64, current=Decimal('100.00'),
+            expected=Decimal('90.00'), source_text='外部页面提示')
+        for decision in ('explainable', 'waive'):
+            with pytest.raises(BusinessError):
+                report_contract.decide_warning(db, 1, ReportWarningDecisionInput(
+                    warning_id=warning.id, expected_revision=0,
+                    expected_fingerprint=warning.fingerprint, decision=decision,
+                    reason='试图按尾差放行',
+                ), 'test')
+
+        report = current_report(db, 1, 'quarterly', '2026-09-30')
+        warning.status = 'decided'
+        warning.category = 'explainable'
+        warning.source_text = '外部页面提示'
+        db.add(ReportExplanationDraft(
+            account_id=1, anchor_key=ANCHOR, warning_id=warning.id,
+            target_key='IS-14:cumulative_amount', title='外部差异说明',
+            body_markdown='', body_plain='已写说明', rule_ids=[], status='confirmed',
+            revision=1, created_by='test', confirmed_at=datetime(2026, 10, 1),
+        ))
+        db.flush()
+        gate = export_gate(db, 1, report)
+        messages = [item['message'] for item in gate['blockers']
+                    if item.get('warning_id') == warning.id]
+        assert gate['ready'] is False
+        assert any('必须修正' in message for message in messages)
+
+    def test_live_must_fix_blocks_export_before_refresh(self, db, ledger):
+        """没刷新预检时，账内实时 must_fix 仍要阻止导出。"""
+        _seed_three_quarters(db)
+        _save_prior_version(db)
+        report = current_report(db, 1, 'quarterly', '2026-09-30')
+        report['precheck'] = {'issues': [], 'ready': True}
+        gate = export_gate(db, 1, report)
+        assert gate['ready'] is False
+        assert any(item.get('kind') == 'live_check' and item.get('level') == 'must_fix'
+                   for item in gate['blockers'])
