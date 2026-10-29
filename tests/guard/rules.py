@@ -8,7 +8,7 @@
     G-04 try/except: pass / suppress(Exception|BaseException)（tests）
     G-05 skip 无 reason / xfail（tests Python 部分 + e2e JS 部分）
     G-06 非单元测试无显式断言  （tests，排除 tests/unit；#50）
-    G-08 e2e waitForTimeout / 裸 setTimeout（frontend/tests/e2e；#57）
+    G-08 e2e waitForTimeout / 裸 setTimeout（frontend/tests/e2e；test.setTimeout 除外）
     G-09 console.log/debugger  （frontend/tests，console 捕获器白名单）
     G-21 console.*             （frontend/tests，console 捕获器白名单）
     G-10 == None / != None     （backend 生产，排除 migrations/scripts/ARCHIVE；#51）
@@ -22,7 +22,7 @@
     G-19 innerHTML/v-html      （frontend/src）
     G-20 debug-*.spec.js       （frontend/tests/e2e，按路径）
 
-存量豁免见 allowlist.py（burn-down：票号+原因，清零后删除）。
+清理期豁免机制见 allowlist.py（票号+原因；当前无生效条目，规则全部为永久 error）。
 每条规则的坏/好合成样例集中在 test_guard.py 的 SAMPLES，并有测试强制每条
 规则必须登记样例。
 """
@@ -351,12 +351,15 @@ def _detect_g16(rel: str, tree: ast.Module):
 # ---------- JS/前端检测器（签名：rel_path, source -> Iterable[Violation]） ----------
 
 _G05_JS = re.compile(r"\b(test|it|describe)\.(?:skip|fixme)\(([^)]*)\)")
-# G-08：固定等待是 e2e 不稳定的主要来源；test.setTimeout（用例总时长上限）
-# 也命中 setTimeout，由 allowlist 按票登记豁免，不在这里开特例。
+# G-08：固定等待是 e2e 不稳定的主要来源。裸 setTimeout（如
+# new Promise(resolve => setTimeout(resolve, 300))）属于固定等待；
+# test.setTimeout(ms) 是用例总时长上限，不产生等待，不在此列。
 _G08 = (
     (re.compile(r"\bwaitForTimeout\s*\("), "waitForTimeout"),
     (re.compile(r"\bsetTimeout\s*\("), "setTimeout"),
 )
+# 只豁免 test.setTimeout；window.setTimeout 等其它写法仍按固定等待报错。
+_TEST_TIMEOUT_RECEIVER = re.compile(r"\btest\s*\.\s*$")
 _G18 = (re.compile(r"\bconsole\.log\s*\("), re.compile(r"\bdebugger\b"))
 _G19 = (re.compile(r"\binnerHTML\s*="), re.compile(r"\bv-html\b"))
 _G09 = (re.compile(r"\bconsole\.log\s*\("), re.compile(r"\bdebugger\b"))
@@ -397,10 +400,13 @@ def _detect_g20(rel: str, source: str):
 def _detect_g08(rel: str, source: str):
     for pattern, name in _G08:
         for match in pattern.finditer(source):
+            if name == "setTimeout" and _TEST_TIMEOUT_RECEIVER.search(source, 0, match.start()):
+                continue
             line = source.count("\n", 0, match.start()) + 1
+            detail = "（test.setTimeout 用例总时长上限除外）" if name == "setTimeout" else ""
             yield Violation(
                 "G-08", rel, line,
-                f"e2e 禁止固定等待（{name}）：等元素用 waitForSelector/toBeVisible，"
+                f"e2e 禁止固定等待（{name}）{detail}：等元素用 waitForSelector/toBeVisible，"
                 "等请求用 waitForResponse，等状态用 waitForFunction",
             )
 
@@ -467,7 +473,7 @@ RULE_META = {
         RuleMeta("G-04", "try/except: pass / suppress(Exception|BaseException)", "error"),
         RuleMeta("G-05", "skip 无 reason / xfail（pytest + e2e）", "error"),
         RuleMeta("G-06", "非单元测试无显式断言", "error"),
-        RuleMeta("G-08", "e2e 固定等待（waitForTimeout/setTimeout）", "error"),
+        RuleMeta("G-08", "e2e 固定等待（waitForTimeout/裸 setTimeout；test.setTimeout 除外）", "error"),
         RuleMeta("G-09", "前端测试 console.log/debugger", "error"),
         RuleMeta("G-10", "backend `== None` / `!= None`", "error"),
         RuleMeta("G-11", "backend 裸 except:", "error"),

@@ -1,10 +1,11 @@
-"""清理期白名单（burn-down，#47）。
+"""清理期豁免机制（burn-down），当前无生效条目。
 
 规则（#46 方案 4.1）：
-- 存量违规必须在这里登记（票号 + 原因）才能豁免；
+- 只有明确的清理期豁免才允许登记，存量违规必须带票号 + 原因；
 - 新增违规（超出条目允许数量的部分）立即红；
 - 每完成一张清理票，删除对应条目；违规已消失却留着条目也会红（防呆）；
-- 全部清零后删除 CLEANUP_ALLOWLIST，规则保持永久 error。
+- 全部清零后不再保留默认条目，规则保持永久 error。若未来再次启用清理期，
+  在调用方显式传入 `CleanupEntry`，不要恢复全局默认豁免。
 
 max_count 用于免疫行号漂移：条目按「规则 + 路径」匹配，允许该路径最多
 max_count 处违规；同一路径再多一处（新增违规）立即红。
@@ -36,29 +37,11 @@ class CleanupEntry:
             raise ValueError(f"path 必须是相对仓库根的 POSIX 路径：{self.path!r}")
 
 
-# #48 已清空 G-05/G-20 存量；G-08 自 #52–#57 逐模块清理，仅剩 qiaoyou 三处
-# test.setTimeout（用例总时长上限，不是等待不稳定），按 #57 登记豁免。
-# #58 在全部清理完成后删除本常量。
-CLEANUP_ALLOWLIST: tuple[CleanupEntry, ...] = (
-    CleanupEntry(
-        "G-08", "frontend/tests/e2e/qiaoyou-fresh-start.spec.js", "#57",
-        "test.setTimeout(180000) 是用例总时长上限，不是固定等待；手工回放场景按票保留",
-    ),
-    CleanupEntry(
-        "G-08", "frontend/tests/e2e/qiaoyou-full-replay.spec.js", "#57",
-        "test.setTimeout(300000) 是用例总时长上限，不是固定等待；手工回放场景按票保留",
-    ),
-    CleanupEntry(
-        "G-08", "frontend/tests/e2e/qiaoyou-real-data.spec.js", "#57",
-        "test.setTimeout(120000) 是用例总时长上限，不是固定等待；手工回放场景按票保留",
-    ),
-)
-
-
-def apply_allowlist(violations, entries=CLEANUP_ALLOWLIST):
+def apply_allowlist(violations, entries):
     """返回 (未豁免违规, 过期条目)。
 
     过期条目 = 登记的违规已不存在（票修完了却没删条目），调用方应报红。
+    `entries` 由调用方显式传入；默认不豁免任何违规。
     """
     hits = {entry: 0 for entry in entries}
     kept = []

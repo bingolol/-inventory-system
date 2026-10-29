@@ -6,8 +6,10 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
+
 from tests.guard import rules
-from tests.guard.allowlist import CLEANUP_ALLOWLIST, CleanupEntry, apply_allowlist
+from tests.guard.allowlist import CleanupEntry, apply_allowlist
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
@@ -105,7 +107,7 @@ SAMPLES: dict[str, tuple[list[tuple[str, str]], list[tuple[str, str]]]] = {
             ),
             (
                 "frontend/tests/e2e/demo.spec.js",
-                "test('x', async () => {\n  test.setTimeout(120000);\n});\n",
+                "test('x', async () => {\n  await new Promise(resolve => window.setTimeout(resolve, 300));\n});\n",
             ),
         ],
         [
@@ -113,6 +115,12 @@ SAMPLES: dict[str, tuple[list[tuple[str, str]], list[tuple[str, str]]]] = {
                 "frontend/tests/e2e/demo.spec.js",
                 "test('x', async ({ page }) => {\n  await page.waitForSelector('.row');\n"
                 "  await page.waitForResponse(res => res.url().includes('/api/x'));\n});\n",
+            ),
+            # test.setTimeout 是用例总时长上限，不是固定等待。
+            (
+                "frontend/tests/e2e/demo.spec.js",
+                "test('x', async ({ page }) => {\n  test.setTimeout(120000);\n"
+                "  await page.waitForSelector('.row');\n});\n",
             ),
         ],
     ),
@@ -305,11 +313,7 @@ def test_violation_render_contains_rule_id_and_location():
 
 def test_real_directory_error_rules_have_no_unexcused_violations():
     found = rules.scan_repo(REPO_ROOT)
-    kept, stale = apply_allowlist(found)
-    assert not kept, "真实目录存在未豁免违规：\n" + "\n".join(v.render() for v in kept)
-    assert not stale, "白名单条目已过期（违规已消失，请删除条目）：\n" + "\n".join(
-        f"{e.rule} {e.path}（{e.ticket}）" for e in stale
-    )
+    assert not found, "真实目录存在未豁免违规：\n" + "\n".join(v.render() for v in found)
 
 
 def test_new_violation_beyond_allowlist_stays_red():
@@ -335,20 +339,26 @@ def test_stale_allowlist_entry_is_reported():
     assert stale == [entry], "违规已消失却保留条目必须报红"
 
 
-def test_allowlist_entries_are_valid_and_reference_landed_rules():
-    for entry in CLEANUP_ALLOWLIST:
-        assert entry.rule in rules.ALL_RULE_IDS, f"条目引用了未落地规则：{entry.rule}"
-        assert entry.ticket.startswith("#"), "条目必须带票号"
-        assert entry.reason.strip(), "条目必须带原因"
-
-
-def test_real_allowlist_covers_current_known_debt():
-    found = rules.scan_repo(REPO_ROOT)
-    by_key = {(v.rule, v.path) for v in found}
-    for entry in CLEANUP_ALLOWLIST:
-        assert (entry.rule, entry.path) in by_key, (
-            f"白名单条目没有对应违规（可能已修复，请删条目或核对路径）：{entry.rule} {entry.path}"
-        )
+def test_cleanup_entry_requires_ticket_and_reason():
+    """清理期豁免即使当前为空，条目校验也必须保持有效。"""
+    for kwargs in (
+        {"ticket": "57"},
+        {"reason": "  "},
+        {"max_count": 0},
+    ):
+        values = {
+            "rule": "G-08",
+            "path": "frontend/tests/e2e/demo.spec.js",
+            "ticket": "#57",
+            "reason": "演练",
+        }
+        values.update(kwargs)
+        with pytest.raises(ValueError):
+            CleanupEntry(**values)
+    entry = CleanupEntry(
+        rule="G-08", path="frontend/tests/e2e/demo.spec.js", ticket="#99", reason="演练",
+    )
+    assert entry.rule in rules.ALL_RULE_IDS
 
 
 def test_scopes_skip_generated_and_ignored_directories(tmp_path):
