@@ -96,11 +96,8 @@ test.describe('商品管理', () => {
     test('SKU精确匹配', async ({ page }) => {
       const firstSku = await firstRow(page).locator('td').nth(1).textContent();
       const skuValue = firstSku?.trim();
-
-      if (!skuValue) {
-        test.skip(true, '首行没有 SKU，跳过 SKU 精确匹配');
-        return;
-      }
+      // 预置商品的 SKU 全部非空，取到空值说明预置退化；判红而不是跳过
+      expect(skuValue).toBeTruthy();
 
       const skuInput = productsPane(page).locator('input[placeholder="SKU精确匹配"]');
       const searched = waitForListResponse(page, '/api/products', { sku: skuValue });

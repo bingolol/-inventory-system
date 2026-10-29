@@ -26,6 +26,9 @@ GLOBAL_SETUP = E2E_DIR / "global-setup.js"
 # 分页用例曾因这些数据不足而静默跳过；预置失效时必须红，不许回到跳过
 FORBIDDEN_SKIPS = ("数据不足一页", "列表为空，跳过")
 
+# test.skip(true, ...) 是用运行期数据条件无条件跳过，绿了也看不出没测到（见测试规范 Test-AP-3）
+RUNTIME_CONDITION_SKIP = re.compile(r"test\.skip\(\s*true\s*,")
+
 # 这些名称被别的用例当筛选条件用，预置数据撞上会让那些用例的行集凭空多出来
 RESERVED_NAMES = ("助手隔离样例", "E2E往来对账", "虚构隔离供应商")
 
@@ -51,6 +54,13 @@ def test_no_spec_skips_on_insufficient_data(spec):
     text = spec.read_text(encoding="utf-8")
     offenders = [phrase for phrase in FORBIDDEN_SKIPS if phrase in text]
     assert offenders == [], f"{spec.name} 用 {offenders} 跳过用例，改为硬断言或补足预置"
+
+
+@pytest.mark.parametrize("spec", _runnable_specs(), ids=lambda p: p.name)
+def test_no_spec_uses_runtime_condition_skip(spec):
+    """test.skip(true, ...) 属于运行期条件跳过，统计里算绿但实际零覆盖，改用硬断言。"""
+    text = spec.read_text(encoding="utf-8")
+    assert not RUNTIME_CONDITION_SKIP.search(text), f"{spec.name} 存在 test.skip(true, ...) 条件跳过"
 
 
 def test_global_setup_wires_the_seed():
