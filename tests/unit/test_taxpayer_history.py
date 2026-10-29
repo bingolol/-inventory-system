@@ -94,7 +94,7 @@ class TestInitialHistory:
         assert row.confirmed_at is not None
         assert row.is_initial is True
 
-    def test_first_change_records_initial_then_change(self, db):
+    def test_first_change_records_unconfirmed_inferred_baseline(self, db):
         account = _account(db)
         record_type_change(db, account, "general",
                            effective_date=date(2026, 2, 10), basis="变更登记通知书")
@@ -104,7 +104,55 @@ class TestInitialHistory:
             ("general", "2026-02", False),
         ]
         assert [row.effective_date for row in rows] == [date(2025, 1, 15), date(2026, 2, 10)]
-        assert all(row.confirmation_status == "confirmed" for row in rows)
+        inferred, change = rows
+        assert inferred.confirmation_status == "unconfirmed"
+        assert inferred.confirmed_at is None
+        assert inferred.basis == "变更前身份（推断，待确认）"
+        assert change.confirmation_status == "confirmed"
+        with pytest.raises(BusinessError) as failure:
+            resolve_identity_record(db, account, date(2026, 2, 9))
+        assert failure.value.code is ErrorCode.TAXPAYER_IDENTITY_UNCONFIRMED
+        assert failure.value.data["reason"] == "unconfirmed"
+        assert resolve_identity_record(db, account, date(2026, 2, 10))["taxpayer_type_l3"] == "general"
+
+    def test_create_account_honors_initial_effective_date(self, db):
+        account = create_account(db, "重建账本", code="rebuild-baseline",
+                                 initial_effective_date=date(2025, 12, 1))
+        row = _history(db, account.id)[0]
+        assert row.effective_date == date(2025, 12, 1)
+        assert row.effective_period == "2025-12"
+        assert row.basis == "账本创建"
+        assert row.confirmation_status == "confirmed"
+        assert resolve_identity_record(db, account, date(2025, 12, 12))["taxpayer_type_l3"] == "small_scale"
+        failure = _identity_error(db, account, date(2025, 11, 30))
+        assert failure.data["reason"] == "before_baseline"
+
+    def test_create_account_defaults_initial_effective_date_to_creation_day(self, db):
+        account = create_account(db, "默认账本", code="created-today")
+        assert _history(db, account.id)[0].effective_date == account.created_at.date()
+
+    def test_update_account_requires_date_and_basis_for_type_change(self, db):
+        account = _account(db)
+        cases = [
+            ({"basis": "变更登记"}, "生效日期"),
+            ({"effective_date": date(2026, 2, 10)}, "依据"),
+            ({}, "生效日期"),
+        ]
+        for kwargs, missing in cases:
+            with pytest.raises(BusinessError) as failure:
+                update_account(db, account.id, account.name, "general", **kwargs)
+            assert failure.value.code is ErrorCode.VALIDATION_ERROR
+            assert "修改纳税人类型必须提供生效日期和依据" in failure.value.message
+            assert missing in failure.value.message
+        assert _history(db, account.id) == []
+        assert account.taxpayer_type_l3 == "small_scale"
+
+    def test_update_account_ignores_date_when_type_unchanged(self, db):
+        account = _account(db)
+        update_account(db, account.id, "改名账本", "small_scale",
+                       effective_date=date(2026, 2, 10), basis="未变更")
+        assert account.name == "改名账本"
+        assert _history(db, account.id) == []
 
     def test_update_account_records_change_with_dates(self, db):
         account = _account(db)

@@ -159,10 +159,18 @@ def record_type_change(db: Session, account, new_type: str, *,
         )
     effective = _as_date(effective_date)
     if not _active_rows(db, account.id).first():
-        record_initial_history(
-            db, account, account.taxpayer_type_l3 or "small_scale",
-            effective_date=min(_as_date(account.created_at), effective),
-        )
+        baseline_date = min(_as_date(account.created_at), effective)
+        db.add(models.TaxpayerTypeHistory(
+            account_id=account.id,
+            taxpayer_type_l3=account.taxpayer_type_l3 or "small_scale",
+            effective_period=baseline_date.strftime("%Y-%m"),
+            effective_date=baseline_date,
+            basis="变更前身份（推断，待确认）",
+            confirmation_status=_UNCONFIRMED,
+            confirmed_at=None,
+            is_initial=True,
+        ))
+        db.flush()
     if _active_rows(db, account.id).filter(
             models.TaxpayerTypeHistory.effective_date == effective).first():
         raise BusinessError(

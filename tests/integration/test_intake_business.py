@@ -429,7 +429,9 @@ class TestPurchaseRounding:
 
 class TestConfirmedInputTax:
     def test_deducted_input_tax_requires_explicit_date_and_does_not_enter_inventory_cost(self, client):
-        configured = client.put(f'/api/accounts/{get_account_id()}', json={'name': '虚构一般纳税人', 'taxpayer_type': 'general'}, headers=headers())
+        configured = client.put(f'/api/accounts/{get_account_id()}', json={
+            'name': '虚构一般纳税人', 'taxpayer_type': 'general',
+            'effective_date': '2026-01-01', 'basis': '测试一般纳税人登记'}, headers=headers())
         assert configured.status_code == 200, configured.text
         intake_id, _ = complete_purchase(client, '已确认抵扣.pdf')
         base = f'/api/intakes/{intake_id}/business'

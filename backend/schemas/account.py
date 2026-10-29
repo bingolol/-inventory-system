@@ -1,5 +1,5 @@
 from pydantic import BaseModel, Field, ConfigDict
-from datetime import datetime
+from datetime import date, datetime
 
 
 class AccountOut(BaseModel):
@@ -16,6 +16,8 @@ class AccountOut(BaseModel):
 class AccountUpdate(BaseModel):
     name: str
     taxpayer_type: str = None
+    effective_date: date | None = None
+    basis: str | None = None
 
 
 class AccountCreate(BaseModel):
@@ -23,3 +25,4 @@ class AccountCreate(BaseModel):
     type: str = "company"
     code: str = ""
     taxpayer_type: str = "small_scale"
+    initial_effective_date: date | None = Field(default_factory=date.today)

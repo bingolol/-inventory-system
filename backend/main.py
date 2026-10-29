@@ -605,7 +605,9 @@ def list_accounts(db: Session = Depends(get_db)):
 @app.post("/api/accounts", response_model=schemas.AccountOut)
 def create_account(body: schemas.AccountCreate, db: Session = Depends(get_db)):
     try:
-        account = crud.create_account(db, name=body.name, type=body.type, code=body.code, taxpayer_type=body.taxpayer_type)
+        account = crud.create_account(db, name=body.name, type=body.type, code=body.code,
+                                      taxpayer_type=body.taxpayer_type,
+                                      initial_effective_date=body.initial_effective_date)
         db.commit()
         db.refresh(account)
         return account
@@ -616,7 +618,8 @@ def create_account(body: schemas.AccountCreate, db: Session = Depends(get_db)):
 
 @app.put("/api/accounts/{account_id}", response_model=schemas.AccountOut)
 def update_account(account_id: int, body: schemas.AccountUpdate, db: Session = Depends(get_db)):
-    account = crud.update_account(db, account_id, body.name, body.taxpayer_type)
+    account = crud.update_account(db, account_id, body.name, body.taxpayer_type,
+                                  effective_date=body.effective_date, basis=body.basis)
     if not account:
         raise BusinessError(code=ErrorCode.ACCOUNT_NOT_FOUND)
     db.commit()

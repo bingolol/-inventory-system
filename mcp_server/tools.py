@@ -3022,30 +3022,45 @@ def switch_taxpayer_type(arguments: dict) -> dict:
 
     参数:
         taxpayer_type: str  目标类型 (small_scale / general)
-        effective_period: str  生效月份 (YYYY-MM)
+        effective_date: str  生效日期 (YYYY-MM-DD，必须具体到日)
     """
     taxpayer_type = arguments.get("taxpayer_type")
-    effective_period = arguments.get("effective_period")
+    raw_effective_date = arguments.get("effective_date")
 
     if not taxpayer_type:
         raise BusinessError(code=ErrorCode.VALIDATION_ERROR, data={'details': 'taxpayer_type 必填 (small_scale/general)'})
     if taxpayer_type not in ("small_scale", "general"):
         raise BusinessError(code=ErrorCode.VALIDATION_ERROR, data={'details': 'taxpayer_type 必须为 small_scale 或 general'})
-    if not effective_period:
-        raise BusinessError(code=ErrorCode.VALIDATION_ERROR, data={'details': 'effective_period 必填 (YYYY-MM)'})
+    if arguments.get("effective_period") is not None:
+        raise BusinessError(code=ErrorCode.VALIDATION_ERROR, data={'details': (
+            'effective_period 已废弃，不能按月份推断生效日；请提供 effective_date (YYYY-MM-DD)')})
+    if raw_effective_date is None or (isinstance(raw_effective_date, str) and not raw_effective_date.strip()):
+        raise BusinessError(code=ErrorCode.VALIDATION_ERROR, data={'details': (
+            'effective_date 必填 (YYYY-MM-DD，必须写明具体生效日)')})
+    if isinstance(raw_effective_date, str):
+        text = raw_effective_date.strip()
+        if len(text) == 7:
+            raise BusinessError(code=ErrorCode.VALIDATION_ERROR, data={'details': (
+                'effective_date 必须为 YYYY-MM-DD，不接受仅月份 YYYY-MM；请写明具体生效日，不用 1 号代替')})
+        try:
+            effective = _parse_date(text)
+        except BusinessError:
+            raise BusinessError(code=ErrorCode.VALIDATION_ERROR, data={'details': (
+                f'effective_date 必须为 YYYY-MM-DD（如 2026-06-17），收到：{text}')}) from None
+    else:
+        effective = _parse_date(raw_effective_date)
 
     dry_run = bool(arguments.get("dry_run", False))
 
     if dry_run:
         return _make_dry_run_result(
             operation="switch_taxpayer_type",
-            extra={"taxpayer_type": taxpayer_type, "effective_period": effective_period},
-            accounting_hint=f"纳税人类型切换为 {taxpayer_type}，自 {effective_period} 起生效。",
+            extra={"taxpayer_type": taxpayer_type, "effective_date": effective.isoformat()},
+            accounting_hint=f"纳税人类型切换为 {taxpayer_type}，自 {effective.isoformat()} 起生效。",
         )
 
     from database import SessionLocal, _request_write_perm
     from services.taxpayer_history import record_type_change
-    from utils.period import validate_period
     import models
     account_id = account_context.require_account_id()
     db = SessionLocal()
@@ -3055,18 +3070,18 @@ def switch_taxpayer_type(arguments: dict) -> dict:
         if not account:
             raise BusinessError(code=ErrorCode.ACCOUNT_NOT_FOUND, data={'account_id': account_id})
         old_type = account.taxpayer_type_l3
-        year, month = validate_period(effective_period)
         record_type_change(
             db, account, taxpayer_type,
-            effective_date=date(year, month, 1),
-            basis=f"助手切换纳税人类型（生效期间 {effective_period}）",
+            effective_date=effective,
+            basis=f"助手切换纳税人类型（生效日期 {effective.isoformat()}）",
         )
         db.commit()
-        result = {"old_type": old_type, "new_type": taxpayer_type, "effective_period": effective_period}
+        result = {"old_type": old_type, "new_type": taxpayer_type,
+                  "effective_date": effective.isoformat()}
         return {
             "ok": True, "operation": "switch_taxpayer_type",
             "result": _safe_serialize(result),
-            "accounting_hint": f"纳税人类型: {old_type} → {taxpayer_type}, 自 {effective_period} 起生效。",
+            "accounting_hint": f"纳税人类型: {old_type} → {taxpayer_type}, 自 {effective.isoformat()} 起生效。",
         }
     except Exception:
         db.rollback()
@@ -3847,6 +3862,7 @@ TOOL_TEMPLATES = [
         "name": "switch_taxpayer_type",
         "description": (
             "切换纳税人类型（小规模/一般纳税人）。"
+            "必须提供具体生效日期 effective_date（YYYY-MM-DD），不接受仅月份。"
             "切换后增值税税率和申报周期变化，同时记录变更历史供税务稽查。"
             "危险: 不可逆，切换后一般纳税人转为小规模受限。"
         ),
@@ -3858,13 +3874,13 @@ TOOL_TEMPLATES = [
                     "enum": ["small_scale", "general"],
                     "description": "目标纳税人类型",
                 },
-                "effective_period": {
+                "effective_date": {
                     "type": "string",
-                    "description": "生效月份 YYYY-MM",
+                    "description": "生效日期 YYYY-MM-DD，必须具体到日；不接受仅月份，也不按 1 号推断",
                 },
                 "dry_run": {"type": "boolean", "default": False},
             },
-            "required": ["taxpayer_type", "effective_period"],
+            "required": ["taxpayer_type", "effective_date"],
         },
     },
     # ── P5 补全: 销售单列表 ──
