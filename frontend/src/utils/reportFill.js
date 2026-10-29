@@ -235,7 +235,12 @@ export function traceSourceSummary(trace) {
 export function unexplainedBalanceText(trace) {
   const value = trace?.unexplained_balance
   if (value === null || value === undefined) return '待确认（金额未知，不当作 0）'
-  if (String(value) === '0' || String(value) === '0.00') return `${value} 元（全部已解释）`
+  if (String(value) === '0' || String(value) === '0.00') {
+    if (trace?.coverage === 'unknown' && !(trace?.components || []).length) {
+      return `${value} 元（来源未知，不能视为已解释）`
+    }
+    return `${value} 元（全部已解释）`
+  }
   return `${value} 元（单列，不并入组成项合计）`
 }
 
@@ -354,7 +359,7 @@ export function ruleGapText(rule, detail) {
 }
 
 function normalizeTraceSourceType(type) {
-  return TRACE_SOURCE_TYPE_MAP[type] || 'business_fact'
+  return TRACE_SOURCE_TYPE_MAP[type] || null
 }
 
 function briefNote(value, max = 2000) {
@@ -372,8 +377,10 @@ export function collectTraceSourceRefs(trace, limit = 50) {
     refs.push(ref)
   }
   for (const link of trace?.source_links || []) {
+    const sourceType = normalizeTraceSourceType(link.source_type)
+    if (!sourceType) continue
     push({
-      source_type: normalizeTraceSourceType(link.source_type),
+      source_type: sourceType,
       source_id: link.source_id ?? null,
       role: 'evidence',
       amount: link.amount ?? null,
@@ -386,8 +393,10 @@ export function collectTraceSourceRefs(trace, limit = 50) {
   for (const component of trace?.components || []) {
     const prefix = component.label ? `${component.label}：` : ''
     for (const source of component.sources || []) {
+      const sourceType = normalizeTraceSourceType(source.source_type)
+      if (!sourceType) continue
       push({
-        source_type: normalizeTraceSourceType(source.source_type),
+        source_type: sourceType,
         source_id: source.source_id ?? null,
         role: 'evidence',
         amount: source.amount ?? null,

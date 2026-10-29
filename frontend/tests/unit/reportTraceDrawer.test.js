@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
+import { createPinia } from 'pinia'
 import ReportTraceDrawer from '../../src/components/ReportTraceDrawer.vue'
 import ReportRuleDetail from '../../src/components/ReportRuleDetail.vue'
 import { createReportExplanation, getReportTrace } from '../../src/api/reportFill'
@@ -110,7 +111,7 @@ const stubs = {
 function render() {
   return mount(ReportTraceDrawer, {
     props: { modelValue: true, params },
-    global: { stubs },
+    global: { stubs, plugins: [createPinia()] },
   })
 }
 

@@ -33,8 +33,8 @@ describe('规则详情', () => {
     expect(wrapper.get('[data-testid="rule-sources"]').text()).toContain('小企业会计准则')
     expect(wrapper.get('[data-testid="rule-sources"]').find('a').attributes('href'))
       .toBe('https://example.invalid/48')
-    expect(wrapper.get('[data-testid="rule-impact"]').text()).toContain('资产负债表第39行')
-    expect(wrapper.get('[data-testid="rule-impact"]').text()).toContain('科目 2241')
+    expect(wrapper.get('[data-testid="rule-card-impact"]').text()).toContain('资产负债表第39行')
+    expect(wrapper.get('[data-testid="rule-card-impact"]').text()).toContain('科目 2241')
     wrapper.unmount()
   })
 
@@ -109,7 +109,7 @@ describe('规则详情', () => {
     wrapper.unmount()
   })
 
-  it('学习卡缺字段显示待补充，不拿正文或关联目标代填', () => {
+  it('学习卡缺字段显示待补充，填错影响仍按关联目标推导', () => {
     const wrapper = mount(ReportRuleDetail, {
       props: {
         rule,
@@ -119,17 +119,18 @@ describe('规则详情', () => {
     expect(wrapper.get('[data-testid="rule-card-definition"]').text()).toContain('只有定义')
     expect(wrapper.get('[data-testid="rule-card-judge-points"]').text()).toContain('待补充')
     expect(wrapper.get('[data-testid="rule-card-common-errors"]').text()).toContain('待补充')
-    expect(wrapper.get('[data-testid="rule-card-impact"]').text()).toContain('待补充')
-    expect(wrapper.find('[data-testid="rule-impact"]').exists()).toBe(false)
+    expect(wrapper.get('[data-testid="rule-card-impact"]').text()).toContain('资产负债表第39行')
+    expect(wrapper.get('[data-testid="rule-card-impact"]').text()).not.toContain('待补充')
     wrapper.unmount()
   })
 
-  it('没有学习卡时四项都显示待补充', () => {
+  it('没有学习卡时前两项显示待补充，填错影响按关联目标推导', () => {
     const wrapper = mount(ReportRuleDetail, { props: { rule, detail } })
     expect(wrapper.get('[data-testid="rule-learning-card"]').text()).toContain('待补充')
-    for (const field of ['definition', 'judge-points', 'common-errors', 'impact']) {
+    for (const field of ['definition', 'judge-points', 'common-errors']) {
       expect(wrapper.get(`[data-testid="rule-card-${field}"]`).text()).toContain('待补充')
     }
+    expect(wrapper.get('[data-testid="rule-card-impact"]').text()).toContain('资产负债表第39行')
     wrapper.unmount()
   })
 })

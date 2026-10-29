@@ -117,7 +117,7 @@
 
     <section data-testid="kr-gap-list">
       <h3>缺口清单（{{ gapItems.length }}）</h3>
-      <table v-if="gapItems.length" class="kr-table">
+      <table v-if="!coverageError && gapItems.length" class="kr-table">
         <thead>
           <tr><th>范围</th><th>目标</th><th>状态</th><th>规则</th><th>原因</th></tr>
         </thead>
@@ -136,7 +136,8 @@
           </tr>
         </tbody>
       </table>
-      <p v-else class="kr-empty">没有缺口；missing/冲突仍会单独统计，不静默。</p>
+      <p v-else-if="!coverageError" class="kr-empty">没有缺口；missing/冲突仍会单独统计，不静默。</p>
+      <p v-else class="kr-empty">覆盖数据读取失败，缺口清单不可用，不能当作“没有缺口”。</p>
 
       <div v-if="pendingRuleItems.length" class="kr-pending" data-testid="kr-pending-rules">
         <h4>active 目标下的待核实规则（{{ pendingRuleItems.length }}）</h4>
@@ -300,8 +301,10 @@ const summaryCards = computed(() => {
   return [
     { key: 'active', label: '已覆盖', value: summary.active ?? 0,
       hint: '目标有可核验的 active 规则' },
+    { key: 'gap', label: '显式缺口', value: summary.gap ?? 0,
+      hint: '已登记原因、但还没有可核验规则的目标' },
     { key: 'gaps', label: '缺口合计', value: summary.gaps ?? 0,
-      hint: 'API gaps = 显式缺口 + 待核实 + 缺失 + 冲突' },
+      hint: 'API gaps = 显式缺口 + 豁免 + 待核实 + 缺失 + 冲突' },
     { key: 'pending', label: '待核实', value: summary.pending ?? 0,
       hint: '规则存在但来源待核实' },
     { key: 'missing', label: '缺失', value: summary.missing ?? 0,

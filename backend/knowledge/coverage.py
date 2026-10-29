@@ -122,6 +122,9 @@ def _counts(items: list[dict]) -> dict:
         'gaps': sum(1 for item in items
                     if item['status'] in (STATUS_GAP, STATUS_WAIVED, STATUS_PENDING,
                                           STATUS_MISSING, STATUS_CONFLICT)),
+        'gap': sum(1 for item in items
+                   if item['status'] in (STATUS_GAP, STATUS_WAIVED)),
+        'waived': sum(1 for item in items if item['status'] == STATUS_WAIVED),
         'pending': sum(1 for item in items if item['status'] == STATUS_PENDING),
         'pending_rules': len(pending_ids),
         'pending_targets': sum(

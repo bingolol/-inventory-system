@@ -393,7 +393,7 @@ def test_ledger_rule_overrides_global(db, catalog):
 def test_coverage_counts_and_five_acceptance_rows(seeded):
     coverage = knowledge_service.coverage(seeded)
     assert coverage['summary'] == {
-        'total': 199, 'active': 165, 'gaps': 34,
+        'total': 199, 'active': 165, 'gaps': 34, 'gap': 34, 'waived': 34,
         'pending': 0, 'pending_rules': 3, 'pending_targets': 1,
         'missing': 0, 'conflicts': 0,
     }
