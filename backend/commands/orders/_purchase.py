@@ -57,7 +57,8 @@ def return_purchase_order(db, account_id, operator, order_id, return_date, reaso
             )
 
     account = db.query(models.Account).filter(models.Account.id == account_id).first()
-    identity = resolve_identity_record(db, account, return_date)
+    # 采购退货的抵扣资格属于原采购，不能随退货日身份变化
+    identity = resolve_identity_record(db, account, order.purchase_date_l1)
     enable_vat_deduction = identity["taxpayer_type_l3"] == "general"
 
     # 先找原始发票（真相源）
@@ -119,13 +120,14 @@ def return_purchase_order(db, account_id, operator, order_id, return_date, reaso
         inv_tax = Decimal(str(original_invoice.tax_amount_l1 or 0))
         inv_with_tax = Decimal(str(original_invoice.amount_with_tax_l1 or 0))
         total_without_tax_ret = (inv_without_tax * pct).quantize(Q2) if pct else Decimal('0')
-        inventory_cost_ret = total_without_tax_ret
         if enable_vat_deduction:
+            inventory_cost_ret = total_without_tax_ret
             tax_amount_ret = (inv_tax * pct).quantize(Q2) if pct else Decimal('0')
             total_with_tax_ret = (total_without_tax_ret + tax_amount_ret).quantize(Q2)
         else:
             total_with_tax_ret = (inv_with_tax * pct).quantize(Q2) if pct else Decimal('0')
             total_without_tax_ret = total_with_tax_ret
+            inventory_cost_ret = total_with_tax_ret
             tax_amount_ret = Decimal('0')
     elif enable_vat_deduction:
         raise BusinessError(

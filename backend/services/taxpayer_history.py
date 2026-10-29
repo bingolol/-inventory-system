@@ -193,6 +193,11 @@ def record_type_change(db: Session, account, new_type: str, *,
             data={"details": "记录纳税人身份变更必须提供生效日期和依据"},
         )
     effective = _as_date(effective_date)
+    if effective > date.today():
+        raise BusinessError(
+            code=ErrorCode.VALIDATION_ERROR,
+            data={"details": "生效日期不能晚于今天；请在生效日当天或之后登记身份变更"},
+        )
     if not _active_rows(db, account.id).first():
         if not account.taxpayer_type_l3:
             raise BusinessError(
@@ -218,8 +223,7 @@ def record_type_change(db: Session, account, new_type: str, *,
                         confirmation_status=_CONFIRMED, is_initial=False,
                         confirmed_at=datetime.now())
     db.add(row)
-    if effective <= date.today():
-        account.taxpayer_type_l3 = new_type
+    account.taxpayer_type_l3 = new_type
     db.flush()
     return row
 
@@ -236,7 +240,7 @@ def correct_identity_record(db: Session, record_id: int, *,
     record = query.first()
     if record is None:
         raise BusinessError(code=ErrorCode.VALIDATION_ERROR,
-                            data={"details": f"身份记录不存在：ID={record_id}"})
+                            data={"details": f"身份记录不存在：编号 {record_id}"})
     if record.superseded_by_id is not None:
         raise BusinessError(code=ErrorCode.VALIDATION_ERROR,
                             data={"details": "该身份记录已被更正，请更正最新记录"})
@@ -247,6 +251,11 @@ def correct_identity_record(db: Session, record_id: int, *,
             data={"details": "更正身份记录必须提供生效日期和依据"},
         )
     effective = _as_date(effective_date)
+    if effective > date.today():
+        raise BusinessError(
+            code=ErrorCode.VALIDATION_ERROR,
+            data={"details": "更正生效日期不能晚于今天；请在生效日当天或之后更正"},
+        )
     correction = _identity_row(
         record.account_id, taxpayer_type, effective, basis=basis,
         confirmation_status=_CONFIRMED, is_initial=bool(record.is_initial),

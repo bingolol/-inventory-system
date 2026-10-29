@@ -225,6 +225,35 @@ class TestPurchaseVoucherIdentity:
         assert amounts["1405"][0] == Decimal("1000.00")
         assert amounts["2202"][1] == Decimal("1130.00")
 
+    def test_purchase_return_uses_original_purchase_identity(self, client, db):
+        _switch_to_general(db)
+        product_id = ensure_test_product(get_account_id())
+        data = _quick_invoice(client, _purchase_payload(product_id, "2026-06-16"))
+
+        response = client.post(f"/api/purchases/{data['related_order_id']}/return", json={
+            "return_date": "2026-06-20",
+            "reason": "身份切换后退货",
+            "items": [{"product_id": product_id, "quantity": 10}],
+        }, headers=_headers())
+        assert response.status_code == 200, response.text
+
+        move = db.query(AccountMove).filter(
+            AccountMove.source_model == "purchase_return",
+        ).order_by(AccountMove.id.desc()).first()
+        assert move is not None
+        rows = db.query(LedgerAccount.code, AccountMoveLine.debit_l2,
+                        AccountMoveLine.credit_l2).join(
+            AccountMoveLine, AccountMoveLine.ledger_account_id == LedgerAccount.id,
+        ).filter(AccountMoveLine.move_id == move.id).all()
+        amounts = {
+            code: (Decimal(str(debit or 0)), Decimal(str(credit or 0)))
+            for code, debit, credit in rows
+        }
+        assert "222102" not in amounts
+        assert amounts["1405"][1] == Decimal("1130.00")
+        assert amounts["2202"][0] == Decimal("1130.00")
+        assert _date_of(move) == "2026-06-20"
+
 
 class TestInvoiceDrivenBusinessDate:
     """发票驱动建单时，确认后的实际业务日期优先于开票日期。"""

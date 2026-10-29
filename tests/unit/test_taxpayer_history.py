@@ -240,14 +240,13 @@ class TestInitialHistory:
         assert resolve_identity_record(
             db, account, date(2026, 6, 17))["taxpayer_type_l3"] == "general"
 
-    def test_future_change_does_not_update_current_type(self, db):
+    def test_future_change_is_rejected(self, db):
         account, _, _ = _switch_account(db)
-        record_type_change(
-            db, account, "small_scale",
-            effective_date=date(2027, 1, 1), basis="未来转回小规模")
-        assert account.taxpayer_type_l3 == "general"
-        assert resolve_identity_record(
-            db, account, date(2026, 10, 30))["taxpayer_type_l3"] == "general"
+        with pytest.raises(BusinessError) as failure:
+            record_type_change(
+                db, account, "small_scale",
+                effective_date=date(2027, 1, 1), basis="未来转回小规模")
+        assert failure.value.code is ErrorCode.VALIDATION_ERROR
 
     def test_initial_history_requires_explicit_type(self, db):
         account = _account(db, taxpayer_type="")
@@ -465,6 +464,14 @@ class TestCorrection:
                 db, change.id, account_id=other.id,
                 effective_date=date(2026, 6, 17),
                 taxpayer_type="general", basis="跨账本更正")
+        assert failure.value.code is ErrorCode.VALIDATION_ERROR
+
+    def test_future_correction_is_rejected(self, db):
+        _, _, change = _switch_account(db, code="switch-b")
+        with pytest.raises(BusinessError) as failure:
+            correct_identity_record(
+                db, change.id, effective_date=date(2027, 1, 1),
+                taxpayer_type="small_scale", basis="未来更正")
         assert failure.value.code is ErrorCode.VALIDATION_ERROR
 
 
