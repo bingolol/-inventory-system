@@ -158,6 +158,9 @@ def _secret_hits(paths: list[str], staged: bool) -> tuple[list[tuple[str, int, s
     hits: list[tuple[str, int, str]] = []
     unscanned: list[tuple[str, str]] = []
     for path in paths:
+        if not staged and not (ROOT / path).is_file():
+            # git 的未跟踪列表可能带出目录（如并行 worktree 根）；目录没有可扫描的密钥文本。
+            continue
         data = _read_snapshot(path, staged)
         if len(data) > MAX_SECRET_SCAN_BYTES:
             unscanned.append((path, f"超过 {MAX_SECRET_SCAN_BYTES} 字节上限"))

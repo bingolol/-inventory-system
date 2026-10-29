@@ -132,6 +132,14 @@ def test_env_secret_scan_requires_secret_like_key_and_value():
     assert checks.find_secret_issues(".env", "DB_PASSWORD=" + "Zx9Qw2Lm7Np4" + "\n")
 
 
+def test_secret_scan_skips_directory_paths():
+    """未跟踪目录（如并行 worktree 根）不能被当成文件读取并报权限错误。"""
+    checks = _load()
+    hits, unscanned = checks._secret_hits(["."], staged=False)
+    assert hits == []
+    assert unscanned == []
+
+
 def test_env_secret_scan_handles_export_assignments():
     checks = _load()
     assert checks.find_secret_issues(".env", "export DB_PASSWORD=" + "Zx9Qw2Lm7Np4" + "\n")
