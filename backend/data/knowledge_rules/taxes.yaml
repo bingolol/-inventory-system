@@ -54,10 +54,10 @@ rules:
   sources:
   - source_type: law
     title: 《中华人民共和国增值税法》第十一条
-    document_no: ''
+    document_no: 中华人民共和国主席令第四十一号
     url: https://fgk.chinatax.gov.cn/zcfgk/c100009/c5237365/content.html
     publish_date: '2024-12-25'
-    review_date: '2026-10-27'
+    review_date: '2026-10-29'
     excerpt: 第十一条 小规模纳税人征收率为3%
     is_primary: true
   links:
@@ -143,10 +143,10 @@ rules:
   sources:
   - source_type: law
     title: 《中华人民共和国增值税法》
-    document_no: ''
+    document_no: 中华人民共和国主席令第四十一号
     url: https://fgk.chinatax.gov.cn/zcfgk/c100009/c5237365/content.html
     publish_date: '2024-12-25'
-    review_date: '2026-10-27'
+    review_date: '2026-10-29'
     excerpt: 《增值税法》第二十三条；2026年第10号；2026年第4号
     is_primary: false
   - source_type: regulation
@@ -361,10 +361,10 @@ rules:
     is_primary: false
   - source_type: law
     title: 《中华人民共和国增值税法》
-    document_no: ''
+    document_no: 中华人民共和国主席令第四十一号
     url: https://fgk.chinatax.gov.cn/zcfgk/c100009/c5237365/content.html
     publish_date: '2024-12-25'
-    review_date: '2026-10-27'
+    review_date: '2026-10-29'
     excerpt: 2026年第4号；2026年第10号；《增值税法》第二十七条
     is_primary: false
   links:
@@ -462,10 +462,10 @@ rules:
     is_primary: false
   - source_type: law
     title: 《中华人民共和国增值税法》
-    document_no: ''
+    document_no: 中华人民共和国主席令第四十一号
     url: https://fgk.chinatax.gov.cn/zcfgk/c100009/c5237365/content.html
     publish_date: '2024-12-25'
-    review_date: '2026-10-27'
+    review_date: '2026-10-29'
     excerpt: 2026年第4号；2026年第10号；《增值税法》第二十七条
     is_primary: false
   links:
@@ -494,10 +494,10 @@ rules:
   sources:
   - source_type: law
     title: 《中华人民共和国增值税法》
-    document_no: ''
+    document_no: 中华人民共和国主席令第四十一号
     url: https://fgk.chinatax.gov.cn/zcfgk/c100009/c5237365/content.html
     publish_date: '2024-12-25'
-    review_date: '2026-10-27'
+    review_date: '2026-10-29'
     excerpt: 第二十七条
     is_primary: true
   links:
@@ -539,9 +539,9 @@ rules:
   - source_type: regulation
     title: 财税〔2016〕36号
     document_no: 财税〔2016〕36号
-    url: ''
+    url: https://www.chinatax.gov.cn/chinatax/n810341/n810765/n1990035/201603/c2192724/content.html
     publish_date: '2016-03-23'
-    review_date: '2026-10-27'
+    review_date: '2026-10-29'
     excerpt: 2019年第39号；财税〔2016〕36号
     is_primary: false
   links:
@@ -614,10 +614,10 @@ rules:
   sources:
   - source_type: law
     title: 《中华人民共和国增值税法》
-    document_no: ''
+    document_no: 中华人民共和国主席令第四十一号
     url: https://fgk.chinatax.gov.cn/zcfgk/c100009/c5237365/content.html
     publish_date: '2024-12-25'
-    review_date: '2026-10-27'
+    review_date: '2026-10-29'
     excerpt: 应纳税额=当期销项税额-当期进项税额；留抵下期
     is_primary: true
   links:
@@ -760,10 +760,10 @@ rules:
     is_primary: false
   - source_type: law
     title: 《中华人民共和国增值税法》
-    document_no: ''
+    document_no: 中华人民共和国主席令第四十一号
     url: https://fgk.chinatax.gov.cn/zcfgk/c100009/c5237365/content.html
     publish_date: '2024-12-25'
-    review_date: '2026-10-27'
+    review_date: '2026-10-29'
     excerpt: 小规模专票按1%或3%处理
     is_primary: false
   links:
@@ -860,10 +860,10 @@ rules:
   sources:
   - source_type: law
     title: 《中华人民共和国增值税法》
-    document_no: ''
+    document_no: 中华人民共和国主席令第四十一号
     url: https://fgk.chinatax.gov.cn/zcfgk/c100009/c5237365/content.html
     publish_date: '2024-12-25'
-    review_date: '2026-10-27'
+    review_date: '2026-10-29'
     excerpt: 零税率/免税项目规定
     is_primary: true
   links:
@@ -895,10 +895,10 @@ rules:
   sources:
   - source_type: law
     title: 《中华人民共和国城市维护建设税法》
-    document_no: ''
-    url: http://www.npc.gov.cn/npc/c1773/c1848/c21114/cswhjsslf/
+    document_no: 中华人民共和国主席令第五十一号
+    url: https://fgk.chinatax.gov.cn/zcfgk/c100009/c5193055/content.html
     publish_date: '2020-08-11'
-    review_date: '2026-10-27'
+    review_date: '2026-10-29'
     excerpt: 城建税法第二条；2021年第28号；2021年第26号
     is_primary: false
   - source_type: regulation
@@ -912,9 +912,9 @@ rules:
   - source_type: regulation
     title: 国家税务总局公告2021年第26号
     document_no: 国家税务总局公告2021年第26号
-    url: ''
+    url: https://fgk.chinatax.gov.cn/zcfgk/c100012/c5194992/content.html
     publish_date: '2021-08-31'
-    review_date: '2026-10-27'
+    review_date: '2026-10-29'
     excerpt: 城建税法第二条；2021年第28号；2021年第26号
     is_primary: false
   links:
@@ -968,13 +968,21 @@ rules:
   - 漏计地方教育附加
   sources:
   - source_type: regulation
+    title: 财政部关于统一地方教育附加政策有关问题的通知
+    document_no: 财综〔2010〕98号
+    url: https://fgk.chinatax.gov.cn/zcfgk/c102416/c5194201/content.html
+    publish_date: '2010-11-07'
+    review_date: '2026-10-29'
+    excerpt: 地方教育附加征收标准统一为单位和个人（包括外商投资企业、外国企业及外籍个人）实际缴纳的增值税、营业税和消费税税额的2%
+    is_primary: true
+  - source_type: regulation
     title: 财税〔2010〕103号
     document_no: 财税〔2010〕103号
     url: https://www.chinatax.gov.cn/chinatax/n810214/c102374/c102383/c5190456/content.html
     publish_date: '2010-12-29'
     review_date: '2026-10-27'
     excerpt: 地方教育附加2%
-    is_primary: true
+    is_primary: false
   - source_type: regulation
     title: 财税〔2011〕13号
     document_no: 财税〔2011〕13号
@@ -1120,10 +1128,10 @@ rules:
     is_primary: true
   - source_type: law
     title: 《中华人民共和国城市维护建设税法》
-    document_no: ''
-    url: http://www.npc.gov.cn/npc/c1773/c1848/c21114/cswhjsslf/
+    document_no: 中华人民共和国主席令第五十一号
+    url: https://fgk.chinatax.gov.cn/zcfgk/c100009/c5193055/content.html
     publish_date: '2020-08-11'
-    review_date: '2026-10-27'
+    review_date: '2026-10-29'
     excerpt: 财税〔2016〕12号免征范围不含城建税
     is_primary: false
   links:
@@ -1147,6 +1155,14 @@ rules:
   common_errors:
   - 所有企业都按5%
   sources:
+  - source_type: law
+    title: 《中华人民共和国企业所得税法》
+    document_no: 中华人民共和国主席令第六十三号
+    url: https://www.chinatax.gov.cn/chinatax/n810341/n810765/n812176/200703/c1194934/content.html
+    publish_date: '2007-03-16'
+    review_date: '2026-10-29'
+    excerpt: 第四条 企业所得税的税率为25%
+    is_primary: true
   - source_type: project_doc
     title: 《中华人民共和国企业所得税法》
     document_no: ''
@@ -1154,7 +1170,7 @@ rules:
     publish_date: ''
     review_date: '2026-10-27'
     excerpt: 第四条
-    is_primary: true
+    is_primary: false
   links:
   - target_type: tax_type
     target_key: cit
@@ -1190,9 +1206,9 @@ rules:
   - source_type: regulation
     title: 国家税务总局公告2023年第6号
     document_no: 国家税务总局公告2023年第6号
-    url: ''
-    publish_date: '2023-03-26'
-    review_date: '2026-10-27'
+    url: https://fgk.chinatax.gov.cn/zcfgk/c100012/c5196791/content.html
+    publish_date: '2023-03-27'
+    review_date: '2026-10-29'
     excerpt: 2023年第12号；2023年第6号
     is_primary: false
   links:
@@ -1252,6 +1268,22 @@ rules:
   common_errors:
   - 个体工商户仍计提企业所得税
   sources:
+  - source_type: law
+    title: 《中华人民共和国企业所得税法》
+    document_no: 中华人民共和国主席令第六十三号
+    url: https://www.chinatax.gov.cn/chinatax/n810341/n810765/n812176/200703/c1194934/content.html
+    publish_date: '2007-03-16'
+    review_date: '2026-10-29'
+    excerpt: 第一条 企业和其他取得收入的组织为企业所得税的纳税人；个人独资企业、合伙企业不适用本法
+    is_primary: true
+  - source_type: law
+    title: 《中华人民共和国个人所得税法》
+    document_no: 中华人民共和国主席令第九号
+    url: https://fgk.chinatax.gov.cn/zcfgk/c100009/c5193028/content.html
+    publish_date: '2018-08-31'
+    review_date: '2026-10-29'
+    excerpt: 个体工商户缴纳个人所得税（经营所得）
+    is_primary: false
   - source_type: project_doc
     title: 《中华人民共和国企业所得税法》
     document_no: ''
@@ -1259,7 +1291,7 @@ rules:
     publish_date: ''
     review_date: '2026-10-27'
     excerpt: 企业所得税法第一条；个体工商户缴纳个人所得税
-    is_primary: true
+    is_primary: false
   - source_type: project_doc
     title: 《中华人民共和国个人所得税法》
     document_no: ''
@@ -1290,6 +1322,14 @@ rules:
   - 亏损仍按利润×税率计提
   - 把亏损直接冲减实收资本
   sources:
+  - source_type: law
+    title: 《中华人民共和国企业所得税法》
+    document_no: 中华人民共和国主席令第六十三号
+    url: https://www.chinatax.gov.cn/chinatax/n810341/n810765/n812176/200703/c1194934/content.html
+    publish_date: '2007-03-16'
+    review_date: '2026-10-29'
+    excerpt: 第五条 应纳税所得额=收入总额-不征税收入-免税收入-各项扣除-允许弥补的以前年度亏损
+    is_primary: true
   - source_type: project_doc
     title: 《中华人民共和国企业所得税法》
     document_no: ''
@@ -1297,7 +1337,7 @@ rules:
     publish_date: ''
     review_date: '2026-10-27'
     excerpt: 应纳税所得额=收入总额-不征税收入-免税收入-各项扣除-允许弥补的以前年度亏损
-    is_primary: true
+    is_primary: false
   links:
   - target_type: tax_type
     target_key: cit
@@ -1325,16 +1365,16 @@ rules:
     title: 国家税务总局公告2023年第6号
     document_no: 国家税务总局公告2023年第6号
     url: https://fgk.chinatax.gov.cn/zcfgk/c100012/c5196791/content.html
-    publish_date: '2023-03-26'
-    review_date: '2026-10-27'
+    publish_date: '2023-03-27'
+    review_date: '2026-10-29'
     excerpt: 预缴按截至本期预缴申报所属期末判断；A200000第30/32行
     is_primary: true
   - source_type: official_guidance
     title: A200000（国家税务总局公告2025年第17号）
     document_no: 国家税务总局公告2025年第17号
-    url: ''
-    publish_date: ''
-    review_date: '2026-10-27'
+    url: https://fgk.chinatax.gov.cn/zcfgk/c100012/c5241820/content.html
+    publish_date: '2025-07-07'
+    review_date: '2026-10-29'
     excerpt: 预缴按截至本期预缴申报所属期末判断；A200000第30/32行
     is_primary: false
   links:
@@ -1364,8 +1404,8 @@ rules:
     title: 国家税务总局公告2023年第6号
     document_no: 国家税务总局公告2023年第6号
     url: https://fgk.chinatax.gov.cn/zcfgk/c100012/c5196791/content.html
-    publish_date: '2023-03-26'
-    review_date: '2026-10-27'
+    publish_date: '2023-03-27'
+    review_date: '2026-10-29'
     excerpt: 小型微利企业查账/核定征收均可享受
     is_primary: true
   links:
