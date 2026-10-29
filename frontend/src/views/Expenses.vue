@@ -103,6 +103,7 @@ import { useAccountAwareData } from '../composables/useAccountAwareData'
 import { useCrudDialog } from '../composables/useCrudDialog'
 import { useBankAccounts } from '../composables/useBankAccounts'
 import { useMonthTotal } from '../composables/useMonthTotal'
+import { useEnumsStore } from '../stores/enums'
 import { handleError } from '../utils/errorHandler'
 import { generateYears, nowLocal } from '../utils/date'
 import StatCards from '../components/StatCards.vue'
@@ -113,6 +114,7 @@ import FormField from '../components/FormField.vue'
 import StatusTag from '../components/StatusTag.vue'
 import ActionColumn from '../components/ActionColumn.vue'
 
+const enumsStore = useEnumsStore()
 const expenses = ref([])
 const loading = ref(false)
 const years = ref([])
@@ -217,6 +219,8 @@ const confirmPayment = async () => {
 }
 
 useAccountAwareData(getExpenses)
+// 深链/刷新直接打开本页时也要有枚举，付款状态才能显示中文（不依赖先访问发票页）
+enumsStore.fetchEnums()
 </script>
 
 <style scoped>

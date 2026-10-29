@@ -1,0 +1,97 @@
+import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { mount, flushPromises } from '@vue/test-utils'
+import { createPinia } from 'pinia'
+import { createRouter, createMemoryHistory } from 'vue-router'
+import FinancialOverview from '../../src/views/FinancialOverview.vue'
+
+vi.mock('../../src/api/finance', () => ({
+  default: {
+    getFinancialSummary: vi.fn(),
+    getIncomeStatement: vi.fn(),
+    getCashFlowStatement: vi.fn(),
+    getOverview: vi.fn()
+  }
+}))
+vi.mock('../../src/api/products', () => ({
+  default: { getAlerts: vi.fn() }
+}))
+vi.mock('../../src/api/invoices', () => ({
+  default: { getTaxReportMonthly: vi.fn(), getIncomeTaxReport: vi.fn() }
+}))
+vi.mock('../../src/api/expenses', () => ({
+  default: { getExpenses: vi.fn() }
+}))
+
+import financeApi from '../../src/api/finance'
+import productsApi from '../../src/api/products'
+import invoicesApi from '../../src/api/invoices'
+import expensesApi from '../../src/api/expenses'
+
+const stubs = {
+  KpiCard: { template: '<div class="kpi-card"><slot /><slot name="default" /></div>' },
+  'el-alert': { template: '<div><slot name="title" /></div>' },
+  'el-empty': { props: ['description'], template: '<div class="el-empty-stub">{{ description }}</div>' },
+  'el-button': { template: '<button><slot /></button>' }
+}
+
+async function mountOverview() {
+  const pinia = createPinia()
+  const router = createRouter({
+    history: createMemoryHistory(),
+    routes: [{ path: '/financial-overview', component: FinancialOverview }]
+  })
+  await router.push('/financial-overview')
+  const wrapper = mount(FinancialOverview, {
+    global: { plugins: [pinia, router], stubs, directives: { loading: {} } }
+  })
+  await flushPromises()
+  return wrapper
+}
+
+beforeEach(() => {
+  vi.clearAllMocks()
+  financeApi.getFinancialSummary.mockResolvedValue({
+    balance_sheet: {
+      total_assets: 1000, total_liabilities: 400, total_equity: 600,
+      total_current_assets: 800, monetary_funds: 100, accounts_receivable: 200,
+      inventory: 300, accounts_payable: 400, other_payable: 0,
+      tax_payable: 0, paid_in_capital: 600, retained_earnings: 0
+    },
+    opening_balance_exists: true
+  })
+  financeApi.getIncomeStatement.mockResolvedValue({ revenue: 500, net_profit: 100 })
+  financeApi.getCashFlowStatement.mockResolvedValue({ net_cash_flow: 50 })
+  financeApi.getOverview.mockResolvedValue({ total_stock_value: 300, total_inventory_quantity: 5 })
+  productsApi.getAlerts.mockResolvedValue([])
+  invoicesApi.getTaxReportMonthly.mockResolvedValue({ tax_payable: 0 })
+  invoicesApi.getIncomeTaxReport.mockResolvedValue({ tax_amount: 0 })
+  expensesApi.getExpenses.mockResolvedValue({ items: [] })
+})
+
+describe('财务总览近期费用', () => {
+  it('无费用时显示明确空状态，不显示空白表格', async () => {
+    const wrapper = await mountOverview()
+
+    const empty = wrapper.find('[data-testid="recent-expenses-empty"]')
+    expect(empty.exists()).toBe(true)
+    expect(empty.text()).toContain('暂无费用记录')
+    expect(wrapper.find('.fo-tbl').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('有费用时保留原表格与金额格式，不显示空状态', async () => {
+    expensesApi.getExpenses.mockResolvedValue({
+      items: [{ id: 1, expense_date: '2026-10-02', category: '房租', amount: '1234.5', description: '办公室租金' }]
+    })
+    const wrapper = await mountOverview()
+
+    expect(wrapper.find('[data-testid="recent-expenses-empty"]').exists()).toBe(false)
+    const table = wrapper.find('.fo-tbl')
+    expect(table.exists()).toBe(true)
+    const dataRows = table.findAll('tr').filter(row => row.find('td').exists())
+    expect(dataRows).toHaveLength(1)
+    expect(dataRows[0].findAll('td')).toHaveLength(4)
+    expect(dataRows[0].findAll('td')[2].text()).toBe('-1,234.50')
+    wrapper.unmount()
+  })
+})

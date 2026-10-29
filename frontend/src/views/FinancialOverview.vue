@@ -73,6 +73,9 @@
         </tr>
       </table>
     </div>
+    <div class="fo-tbl-wrap fo-tbl-empty" v-else-if="!loading" data-testid="recent-expenses-empty">
+      <el-empty description="暂无费用记录" :image-size="60" />
+    </div>
   </div>
 </template>
 
@@ -200,6 +203,7 @@ useAccountAwareData(loadAll)
 .fo-tbl td { padding: 9px 14px; font-size: 13px; color: var(--text-regular); border-bottom: 1px solid var(--bg-elevated); background: var(--bg-card); }
 .fo-tbl tr:last-child td { border: none; }
 .fo-tbl tr:hover td { background: var(--bg-elevated); }
+.fo-tbl-empty :deep(.el-empty) { padding: 16px 0; }
 
 .c-primary { color: var(--primary); }
 .c-danger { color: var(--danger); }

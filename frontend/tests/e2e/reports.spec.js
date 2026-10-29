@@ -102,6 +102,25 @@ test.describe('财务总览', () => {
       await expect(page.locator('.fo-bt:has-text("近期费用")')).toBeVisible();
     });
 
+    test('无费用时近期费用显示空状态', async ({ page }) => {
+      // 用固定空结果覆盖费用接口，避免受隔离工作区既有费用（其他模块预置）影响
+      await page.route('**/api/expenses**', route => {
+        if (route.request().method() !== 'GET') return route.fallback();
+        return route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify({ items: [], total: 0 }),
+        });
+      });
+
+      await page.reload();
+
+      const empty = page.locator('[data-testid="recent-expenses-empty"]');
+      await expect(empty).toBeVisible();
+      await expect(empty).toContainText('暂无费用记录');
+      await expect(page.locator('.fo-tbl')).toHaveCount(0);
+    });
+
     test('有费用时近期费用表格展示有效金额', async ({ page }) => {
       const token = await page.evaluate(() => localStorage.getItem('auth_access_token'));
       const created = await page.request.post(`${runtime.backend_url}/api/expenses`, {
@@ -126,6 +145,7 @@ test.describe('财务总览', () => {
       // 近期费用只取最近 5 条，全量套件里可能不是刚建的那条；断言表格有数据行且金额列格式有效。
       const table = page.locator('.fo-tbl');
       await expect(table).toBeVisible();
+      await expect(page.locator('[data-testid="recent-expenses-empty"]')).toHaveCount(0);
       const dataRows = table.locator('tr').filter({ has: page.locator('td') });
       expect(await dataRows.count()).toBeGreaterThan(0);
       const firstRow = dataRows.first();
