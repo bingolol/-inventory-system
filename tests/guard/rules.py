@@ -8,9 +8,11 @@
     G-04 try/except: pass / suppress(Exception|BaseException)（tests）
     G-05 skip 无 reason / xfail（tests Python 部分 + e2e JS 部分）
     G-06 非单元测试无显式断言  （tests，排除 tests/unit；#50）
-    G-08 e2e waitForTimeout / 裸 setTimeout（frontend/tests/e2e；test.setTimeout 除外）
+    G-08 e2e waitForTimeout / 裸 setTimeout / 直接赋值别名（frontend/tests/e2e；
+         test.setTimeout 除外）
     G-09 console.log/debugger  （frontend/tests，console 捕获器白名单）
-    G-21 console.*             （frontend/tests，console 捕获器白名单）
+    G-21 console.log/debug/info/warn/error/trace/assert/table（frontend/tests，
+         console 捕获器白名单）
     G-10 == None / != None     （backend 生产，排除 migrations/scripts/ARCHIVE；#51）
     G-11 裸 except:            （backend 生产，排除 migrations/scripts）
     G-12 eval/exec/os.system/shell=True（backend）
@@ -22,7 +24,8 @@
     G-19 innerHTML/v-html      （frontend/src）
     G-20 debug-*.spec.js       （frontend/tests/e2e，按路径）
 
-清理期豁免机制见 allowlist.py（票号+原因；当前无生效条目，规则全部为永久 error）。
+清理期豁免登记入口见 allowlist.py 的 CLEANUP_ENTRIES（当前为空；条目带票号+原因，
+规则 ID 必须是本文件 RULE_META 中已定义的规则）。
 每条规则的坏/好合成样例集中在 test_guard.py 的 SAMPLES，并有测试强制每条
 规则必须登记样例。
 """
@@ -31,6 +34,7 @@ from __future__ import annotations
 import ast
 import re
 from dataclasses import dataclass
+from functools import lru_cache
 from pathlib import Path
 
 # ---------- 数据结构 ----------
@@ -360,10 +364,17 @@ _G08 = (
 )
 # 只豁免 test.setTimeout；window.setTimeout 等其它写法仍按固定等待报错。
 _TEST_TIMEOUT_RECEIVER = re.compile(r"\btest\s*\.\s*$")
+# G-08 简单别名：const/let/var 直接赋值为 setTimeout（含 window.setTimeout）。
+# 不做作用域分析；只识别「声明后按名字调用」这一种低风险写法，复杂间接引用不在覆盖范围。
+_SET_TIMEOUT_ALIAS = re.compile(
+    r"\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*(?:window\.)?setTimeout\s*(?=[;\n]|$)"
+)
 _G18 = (re.compile(r"\bconsole\.log\s*\("), re.compile(r"\bdebugger\b"))
 _G19 = (re.compile(r"\binnerHTML\s*="), re.compile(r"\bv-html\b"))
 _G09 = (re.compile(r"\bconsole\.log\s*\("), re.compile(r"\bdebugger\b"))
-_G21 = re.compile(r"\bconsole\.(?:log|debug|info|warn|error|trace)\s*\(")
+_G21 = re.compile(
+    r"\bconsole\.(?:log|debug|info|warn|error|trace|assert|table)\s*\("
+)
 # 这两个 spec 专门捕获页面 console 并断言，允许它们输出诊断信息。
 _CONSOLE_CAPTURE_FILES = {"accountingGuide.spec.js", "consoleErrors.spec.js"}
 
@@ -409,6 +420,16 @@ def _detect_g08(rel: str, source: str):
                 f"e2e 禁止固定等待（{name}）{detail}：等元素用 waitForSelector/toBeVisible，"
                 "等请求用 waitForResponse，等状态用 waitForFunction",
             )
+    aliases = {match.group(1) for match in _SET_TIMEOUT_ALIAS.finditer(source)}
+    for alias in sorted(aliases - {"setTimeout"}):
+        call = re.compile(rf"(?<![\w$.]){re.escape(alias)}\s*\(")
+        for match in call.finditer(source):
+            line = source.count("\n", 0, match.start()) + 1
+            yield Violation(
+                "G-08", rel, line,
+                f"e2e 禁止固定等待（setTimeout 别名 {alias}）：等元素用 waitForSelector/toBeVisible，"
+                "等请求用 waitForResponse，等状态用 waitForFunction",
+            )
 
 
 def _detect_g09(rel: str, source: str):
@@ -425,7 +446,11 @@ def _detect_g21(rel: str, source: str):
         return
     for match in _G21.finditer(source):
         line = source.count("\n", 0, match.start()) + 1
-        yield Violation("G-21", rel, line, "前端测试禁止 console.* 调试输出，改用断言或 test.info().annotations")
+        yield Violation(
+            "G-21", rel, line,
+            "前端测试禁止 console 调试输出（log/debug/info/warn/error/trace/assert/table），"
+            "改用断言或 test.info().annotations",
+        )
 
 
 PYTHON_DETECTORS = {
@@ -473,7 +498,7 @@ RULE_META = {
         RuleMeta("G-04", "try/except: pass / suppress(Exception|BaseException)", "error"),
         RuleMeta("G-05", "skip 无 reason / xfail（pytest + e2e）", "error"),
         RuleMeta("G-06", "非单元测试无显式断言", "error"),
-        RuleMeta("G-08", "e2e 固定等待（waitForTimeout/裸 setTimeout；test.setTimeout 除外）", "error"),
+        RuleMeta("G-08", "e2e 固定等待（waitForTimeout/裸 setTimeout/直接赋值别名；test.setTimeout 除外）", "error"),
         RuleMeta("G-09", "前端测试 console.log/debugger", "error"),
         RuleMeta("G-10", "backend `== None` / `!= None`", "error"),
         RuleMeta("G-11", "backend 裸 except:", "error"),
@@ -485,7 +510,7 @@ RULE_META = {
         RuleMeta("G-18", "frontend/src console.log/debugger", "error"),
         RuleMeta("G-19", "frontend/src innerHTML/v-html", "error"),
         RuleMeta("G-20", "frontend/tests/e2e debug-*.spec.js", "error"),
-        RuleMeta("G-21", "前端测试 console.log（consoleErrors 白名单）", "error"),
+        RuleMeta("G-21", "前端测试 console.log/debug/info/warn/error/trace/assert/table（console 捕获器白名单）", "error"),
     )
 }
 
@@ -596,6 +621,52 @@ def iter_scope_files(repo_root: Path, scope: FileScope):
                 continue
 
 
+@lru_cache(maxsize=None)
+def _glob_regex(pattern: str) -> re.Pattern[str]:
+    """把 FileScope 的 glob 转成正则（`**/` 可匹配零层目录），用于按路径判断范围。
+
+    暂存模式只有索引内容、不能依赖工作区枚举，必须用路径独立判定范围；
+    转换规则与 pathlib.glob 的常用语义对齐，并由测试用真实文件枚举校验。
+    """
+    parts: list[str] = ["^"]
+    index = 0
+    while index < len(pattern):
+        char = pattern[index]
+        if char == "*":
+            if pattern[index:index + 2] == "**":
+                if pattern[index + 2:index + 3] == "/":
+                    parts.append("(?:.*/)?")
+                    index += 3
+                    continue
+                parts.append(".*")
+                index += 2
+                continue
+            parts.append("[^/]*")
+            index += 1
+        elif char == "?":
+            parts.append("[^/]")
+            index += 1
+        else:
+            parts.append(re.escape(char))
+            index += 1
+    parts.append("$")
+    return re.compile("".join(parts))
+
+
+def scope_matches(rel: str, scope: FileScope) -> bool:
+    """路径是否属于该范围（不读文件，供暂存模式与测试使用）。"""
+    if any(rel.startswith(prefix) for prefix in scope.excludes):
+        return False
+    return any(
+        _glob_regex(f"{root_rel.rstrip('/')}/{pattern}").match(rel)
+        for root_rel, pattern in scope.includes
+    )
+
+
+def is_scoped_path(rel: str) -> bool:
+    return any(scope_matches(rel, scope) for scope in SCOPES.values())
+
+
 # ---------- 扫描入口 ----------
 
 
@@ -611,6 +682,26 @@ def scan_javascript_source(rel: str, source: str, rule_ids) -> list[Violation]:
     problems: list[Violation] = []
     for rule_id in rule_ids:
         problems.extend(JS_DETECTORS[rule_id](rel, source))
+    return problems
+
+
+def scan_sources(sources) -> list[Violation]:
+    """对调用方提供的 (相对路径, 源码) 跑规则；用于暂存区内容扫描。
+
+    范围按路径独立判定（scope_matches），不依赖工作区文件是否存在。
+    """
+    problems: list[Violation] = []
+    source_list = list(sources)
+    for scope_name, rule_ids in SCOPED_RULES.items():
+        scope = SCOPES[scope_name]
+        is_python = scope_name.startswith("python_")
+        for rel, source in source_list:
+            if not scope_matches(rel, scope):
+                continue
+            if is_python:
+                problems.extend(scan_python_source(rel, source, rule_ids))
+            else:
+                problems.extend(scan_javascript_source(rel, source, rule_ids))
     return problems
 
 

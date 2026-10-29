@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 
 from tests.guard import rules
-from tests.guard.allowlist import CleanupEntry, apply_allowlist
+from tests.guard.allowlist import CLEANUP_ENTRIES, CleanupEntry, apply_allowlist
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
@@ -108,6 +108,12 @@ SAMPLES: dict[str, tuple[list[tuple[str, str]], list[tuple[str, str]]]] = {
             (
                 "frontend/tests/e2e/demo.spec.js",
                 "test('x', async () => {\n  await new Promise(resolve => window.setTimeout(resolve, 300));\n});\n",
+            ),
+            # 简单别名：直接赋值 setTimeout 后按别名调用，同样属于固定等待。
+            (
+                "frontend/tests/e2e/demo.spec.js",
+                "test('x', async () => {\n  const st = setTimeout;\n"
+                "  await new Promise(resolve => st(resolve, 300));\n});\n",
             ),
         ],
         [
@@ -266,6 +272,8 @@ SAMPLES: dict[str, tuple[list[tuple[str, str]], list[tuple[str, str]]]] = {
         [
             ("frontend/tests/unit/demo.test.js", "test('x', () => {\n  console.error('debug');\n});\n"),
             ("frontend/tests/e2e/demo.spec.js", "test('x', () => {\n  console.warn('debug');\n});\n"),
+            ("frontend/tests/unit/demo.test.js", "test('x', () => {\n  console.assert(true, 'debug');\n});\n"),
+            ("frontend/tests/unit/demo.test.js", "test('x', () => {\n  console.table([{ a: 1 }]);\n});\n"),
         ],
         [
             # console 捕获器白名单，不触发 G-21。
@@ -313,7 +321,11 @@ def test_violation_render_contains_rule_id_and_location():
 
 def test_real_directory_error_rules_have_no_unexcused_violations():
     found = rules.scan_repo(REPO_ROOT)
-    assert not found, "真实目录存在未豁免违规：\n" + "\n".join(v.render() for v in found)
+    kept, stale = apply_allowlist(found, CLEANUP_ENTRIES)
+    assert not kept, "真实目录存在未豁免违规：\n" + "\n".join(v.render() for v in kept)
+    assert not stale, "存在过期豁免条目（违规已消失，请删除）：\n" + "\n".join(
+        f"{entry.rule} {entry.path}" for entry in stale
+    )
 
 
 def test_new_violation_beyond_allowlist_stays_red():
@@ -355,10 +367,21 @@ def test_cleanup_entry_requires_ticket_and_reason():
         values.update(kwargs)
         with pytest.raises(ValueError):
             CleanupEntry(**values)
+
+
+def test_cleanup_entry_requires_defined_rule():
+    """条目引用的规则必须真实存在；写错 ID 在登记时直接报错，而不是永远匹配不上。"""
+    with pytest.raises(ValueError, match="未定义的规则"):
+        CleanupEntry(
+            rule="G-99",
+            path="frontend/tests/e2e/demo.spec.js",
+            ticket="#99",
+            reason="演练",
+        )
     entry = CleanupEntry(
         rule="G-08", path="frontend/tests/e2e/demo.spec.js", ticket="#99", reason="演练",
     )
-    assert entry.rule in rules.ALL_RULE_IDS
+    assert entry.max_count == 1
 
 
 def test_scopes_skip_generated_and_ignored_directories(tmp_path):
@@ -415,6 +438,36 @@ def test_backend_scopes_cover_production_and_fix_exclusions(tmp_path):
         "backend/cost_engine.py",
     } <= money
     assert "backend/routers/demo.py" not in money, "G-16 只覆盖金额计算/报表模块"
+
+
+def test_scope_path_matching_agrees_with_real_glob_enumeration():
+    """暂存模式按路径判断范围；路径匹配器必须与工作区 glob 枚举一致。"""
+    for scope_name, scope in rules.SCOPES.items():
+        for rel, _ in rules.iter_scope_files(REPO_ROOT, scope):
+            assert rules.scope_matches(rel, scope), f"{scope_name} 路径匹配器漏掉真实文件：{rel}"
+    handler_scope = rules.SCOPES["python_handlers"]
+    assert rules.scope_matches("backend/engine_ledger.py", handler_scope)
+    assert not rules.scope_matches("backend/sub/engine_x.py", handler_scope), "engine_*.py 只覆盖 backend 顶层"
+    test_scope = rules.SCOPES["python_tests"]
+    assert rules.scope_matches("tests/a.py", test_scope), "**/*.py 必须匹配 tests 顶层文件"
+    assert not rules.scope_matches("tests/fixtures/gen.py", test_scope), "排除前缀必须生效"
+
+
+def test_frontend_test_scope_includes_support_helpers():
+    """frontend/tests/support/ 是测试辅助代码，同样纳入 G-09/G-21 扫描。"""
+    scope = rules.SCOPES["js_frontend_tests"]
+    assert rules.scope_matches("frontend/tests/support/list-waits.js", scope)
+    assert rules.scope_matches("frontend/tests/unit/demo.test.js", scope)
+    assert not rules.scope_matches("frontend/tests/e2e/qiaoyou-real-data.spec.js", scope)
+    assert rules.is_scoped_path("frontend/tests/support/list-waits.js")
+
+
+def test_scan_sources_scans_provided_content_without_worktree_files():
+    """暂存扫描只认调用方给的内容：即使工作区没有该文件，也能命中违规。"""
+    problems = rules.scan_sources(
+        [("tests/integration/test_demo.py", "def test_demo():\n    print('调试')\n    assert 1 + 1 == 2\n")]
+    )
+    assert [violation.rule for violation in problems] == ["G-01"]
 
 
 def test_rules_have_unique_ids_and_known_severities():

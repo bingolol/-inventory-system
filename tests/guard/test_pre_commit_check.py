@@ -1,14 +1,24 @@
-"""提交前检查脚本的纯函数测试（#58）。
+"""提交前检查脚本的测试（#58）。
 
-只测路径/文本判定，不跑 git；hook 安装与整链路在文档中给出人工验证命令。
+覆盖纯函数、暂存区内容读取、git 失败处理与 hook 安装/卸载；暂存语义用临时
+git 仓库端到端验证，避免碰真实暂存区。
 """
 from __future__ import annotations
 
 import importlib.util
+import os
+import shutil
+import stat
+import subprocess
+import sys
 from pathlib import Path
+
+import pytest
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = REPO_ROOT / "scripts" / "pre_commit_check.py"
+CLEAN_TEST = "def test_demo():\n    assert 1 + 1 == 2\n"
+VIOLATING_TEST = "def test_demo():\n    print('调试')\n    assert 1 + 1 == 2\n"
 
 
 def _load():
@@ -16,6 +26,70 @@ def _load():
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
+
+
+def _run_git(repo: Path, *args: str) -> None:
+    subprocess.run(["git", *args], cwd=repo, check=True, capture_output=True)
+
+
+def _make_repo(tmp_path: Path) -> Path:
+    """复制脚本与护栏规则到临时 git 仓库，避免测试触碰真实暂存区。"""
+    repo = tmp_path / "repo"
+    (repo / "scripts").mkdir(parents=True)
+    (repo / "tests").mkdir()
+    shutil.copy2(SCRIPT, repo / "scripts" / "pre_commit_check.py")
+    shutil.copy2(REPO_ROOT / "tests" / "__init__.py", repo / "tests" / "__init__.py")
+    shutil.copytree(
+        REPO_ROOT / "tests" / "guard",
+        repo / "tests" / "guard",
+        ignore=shutil.ignore_patterns("__pycache__"),
+    )
+    _run_git(repo, "init", "-q")
+    _run_git(repo, "config", "user.email", "guard@example.invalid")
+    _run_git(repo, "config", "user.name", "guard test")
+    return repo
+
+
+def _run_check(repo: Path, *args: str) -> subprocess.CompletedProcess:
+    env = dict(os.environ, PYTHONIOENCODING="utf-8")
+    return subprocess.run(
+        [sys.executable, "scripts/pre_commit_check.py", *args],
+        cwd=repo,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        env=env,
+    )
+
+
+def _commit_base(repo: Path) -> Path:
+    test_file = repo / "tests" / "integration" / "test_demo.py"
+    test_file.parent.mkdir(parents=True, exist_ok=True)
+    test_file.write_text(CLEAN_TEST, encoding="utf-8", newline="\n")
+    _run_git(repo, "add", "tests/integration/test_demo.py")
+    _run_git(repo, "commit", "-qm", "base")
+    return test_file
+
+
+def _remove_repo(path: Path) -> None:
+    """Windows 下 git 对象是只读的，rmtree 前逐个恢复写权限。"""
+
+    def _on_error(func, target, _error):
+        try:
+            os.chmod(target, stat.S_IWRITE)
+            func(target)
+        except OSError:
+            return
+
+    shutil.rmtree(path, onerror=_on_error)
+
+
+@pytest.fixture
+def repo(tmp_path):
+    created = _make_repo(tmp_path)
+    yield created
+    _remove_repo(created)
 
 
 def test_artifact_scan_blocks_runtime_outputs_but_keeps_source():
@@ -56,3 +130,86 @@ def test_secret_scan_ignores_placeholders_and_plain_config():
 def test_env_secret_scan_requires_secret_like_key_and_value():
     checks = _load()
     assert checks.find_secret_issues(".env", "DB_PASSWORD=" + "Zx9Qw2Lm7Np4" + "\n")
+
+
+def test_env_secret_scan_handles_export_assignments():
+    checks = _load()
+    assert checks.find_secret_issues(".env", "export DB_PASSWORD=" + "Zx9Qw2Lm7Np4" + "\n")
+    assert checks.find_secret_issues(".env", 'export API_TOKEN="' + "Qw8Er7Ty6Ui5" + '"\n')
+
+
+def test_oversized_and_binary_files_are_reported_unscanned(tmp_path, monkeypatch):
+    checks = _load()
+    monkeypatch.setattr(checks, "ROOT", tmp_path)
+    (tmp_path / "big.txt").write_bytes(b"a" * (checks.MAX_SECRET_SCAN_BYTES + 1))
+    (tmp_path / "blob.bin").write_bytes(b"\x00abc")
+    hits, unscanned = checks._secret_hits(["big.txt", "blob.bin"], staged=False)
+    assert hits == []
+    assert {path for path, _ in unscanned} == {"big.txt", "blob.bin"}
+
+
+def test_git_listing_failure_raises_instead_of_returning_empty(monkeypatch):
+    checks = _load()
+    with pytest.raises(checks.CheckError):
+        checks._z_paths("rev-parse", "--verify", "refs/heads/definitely-missing")
+    monkeypatch.setattr(
+        checks,
+        "_staged_paths",
+        lambda: (_ for _ in ()).throw(checks.CheckError("git 不可用")),
+    )
+    assert checks.run_checks(staged=True) == 1, "git 枚举失败必须返回非 0，不能当作空列表通过"
+
+
+def test_staged_snapshot_read_failure_raises():
+    checks = _load()
+    with pytest.raises(checks.CheckError):
+        checks._read_snapshot("no/such/staged-file.py", staged=True)
+
+
+def test_staged_check_reads_index_when_worktree_is_clean(repo):
+    """暂存违规 + 工作区干净：必须按索引内容报红，而不是读工作区放行。"""
+    test_file = _commit_base(repo)
+    test_file.write_text(VIOLATING_TEST, encoding="utf-8", newline="\n")
+    _run_git(repo, "add", "tests/integration/test_demo.py")
+    test_file.write_text(CLEAN_TEST, encoding="utf-8", newline="\n")
+
+    result = _run_check(repo, "--staged")
+    assert result.returncode != 0, result.stdout
+    assert "[G-01]" in result.stdout
+
+
+def test_staged_check_passes_when_index_is_clean_even_if_worktree_is_dirty(repo):
+    """暂存内容干净时通过；工作区未暂存的违规不参与本次提交检查。"""
+    test_file = _commit_base(repo)
+    test_file.write_text(VIOLATING_TEST, encoding="utf-8", newline="\n")
+
+    result = _run_check(repo, "--staged")
+    assert result.returncode == 0, result.stdout
+    assert "全部通过" in result.stdout
+
+
+def test_unscanned_file_is_reported_as_warning(repo):
+    """超过扫描上限的文件不能静默跳过：通过检查但必须明确列出未扫描。"""
+    _commit_base(repo)
+    checks = _load()
+    (repo / "big.txt").write_bytes(b"a" * (checks.MAX_SECRET_SCAN_BYTES + 1))
+    _run_git(repo, "add", "big.txt")
+
+    result = _run_check(repo, "--staged")
+    assert result.returncode == 0, result.stdout
+    assert "未扫描" in result.stdout
+    assert "big.txt" in result.stdout
+
+
+def test_install_and_uninstall_hook_use_current_worktree_script(repo, monkeypatch):
+    checks = _load()
+    monkeypatch.setattr(checks, "ROOT", repo)
+
+    assert checks.install_hook() == 0
+    hook = repo / ".git" / "hooks" / "pre-commit"
+    content = hook.read_text(encoding="utf-8")
+    assert "git rev-parse --show-toplevel" in content, "hook 必须定位当前提交所在 worktree"
+    assert 'script="$root/scripts/pre_commit_check.py"' in content
+    assert "缺少 scripts/pre_commit_check.py" in content, "脚本缺失时必须给出明确提示"
+    assert checks.uninstall_hook() == 0
+    assert not hook.exists()

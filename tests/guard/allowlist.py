@@ -4,8 +4,11 @@
 - 只有明确的清理期豁免才允许登记，存量违规必须带票号 + 原因；
 - 新增违规（超出条目允许数量的部分）立即红；
 - 每完成一张清理票，删除对应条目；违规已消失却留着条目也会红（防呆）；
-- 全部清零后不再保留默认条目，规则保持永久 error。若未来再次启用清理期，
-  在调用方显式传入 `CleanupEntry`，不要恢复全局默认豁免。
+- 全部清零后清空 `CLEANUP_ENTRIES`，规则保持永久 error。
+
+登记入口只有 `CLEANUP_ENTRIES`：提交前检查（scripts/pre_commit_check.py）与
+test_guard.py 的真实目录扫描都显式传给 `apply_allowlist`，不设全局默认豁免。
+条目的 `rule` 必须是 rules.py 已定义的规则 ID（构造 CleanupEntry 时校验）。
 
 max_count 用于免疫行号漂移：条目按「规则 + 路径」匹配，允许该路径最多
 max_count 处违规；同一路径再多一处（新增违规）立即红。
@@ -16,6 +19,13 @@ import re
 from dataclasses import dataclass
 
 _TICKET = re.compile(r"^#\d+$")
+
+
+def _known_rule_ids() -> frozenset[str]:
+    """延迟导入，避免 allowlist 模块加载时与 rules 形成循环依赖。"""
+    from tests.guard import rules
+
+    return rules.ALL_RULE_IDS
 
 
 @dataclass(frozen=True)
@@ -35,13 +45,19 @@ class CleanupEntry:
             raise ValueError(f"max_count 必须 ≥1：{self.rule} {self.path}")
         if "\\" in self.path or self.path.startswith("/"):
             raise ValueError(f"path 必须是相对仓库根的 POSIX 路径：{self.path!r}")
+        if self.rule not in _known_rule_ids():
+            raise ValueError(f"allowlist 条目引用了未定义的规则：{self.rule!r}")
+
+
+# 清理期豁免登记入口；当前为空，所有规则永久 error。
+CLEANUP_ENTRIES: tuple[CleanupEntry, ...] = ()
 
 
 def apply_allowlist(violations, entries):
     """返回 (未豁免违规, 过期条目)。
 
     过期条目 = 登记的违规已不存在（票修完了却没删条目），调用方应报红。
-    `entries` 由调用方显式传入；默认不豁免任何违规。
+    `entries` 由调用方显式传入（生产入口是 `CLEANUP_ENTRIES`）。
     """
     hits = {entry: 0 for entry in entries}
     kept = []

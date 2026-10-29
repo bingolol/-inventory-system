@@ -13,7 +13,9 @@
 3. 密钥/工件扫描：私钥、常见 Token、疑似密钥赋值，以及数据库/测试报告/日志等不该入库的文件。
 
 安装 hook 后每次提交约 10–20 秒；`--uninstall` 或删除 `.git/hooks/pre-commit`
-即可回退。hook 文件位于 Git 公共 hooks 目录，同一仓库的多个 worktree 共用。
+即可回退。hook 文件位于 Git 公共 hooks 目录，同一仓库的多个 worktree 共用；
+hook 用 `git rev-parse --show-toplevel` 定位**当前提交所在 worktree** 的脚本，
+该 worktree 缺少脚本时会明确报错并中止提交，不会静默跳过。
 """
 from __future__ import annotations
 
@@ -65,11 +67,19 @@ _PLACEHOLDER = re.compile(
     r"x{3,}|\*{3,}|<[^>]*>|\$\{)"
 )
 _ENV_KEY = re.compile(r"(?i)(?:KEY|TOKEN|SECRET|PASSWORD|PASSWD|PWD|CREDENTIAL)")
-_ENV_ASSIGN = re.compile(r"^\s*([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.+?)\s*$")
+# .env 常见写法：KEY=value、export KEY=value（shell 导出）；值两侧引号单独剥离。
+_ENV_ASSIGN = re.compile(r"^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.+?)\s*$")
+
+
+class CheckError(RuntimeError):
+    """检查无法完成（git 命令失败、文件读不到等）；必须按失败处理，不能当作空结果。"""
 
 
 def _git(*args: str) -> subprocess.CompletedProcess:
-    return subprocess.run(["git", *args], cwd=ROOT, capture_output=True)
+    try:
+        return subprocess.run(["git", *args], cwd=ROOT, capture_output=True)
+    except OSError as error:
+        raise CheckError(f"无法执行 git：{error}") from error
 
 
 def _text(data: bytes) -> str:
@@ -79,7 +89,8 @@ def _text(data: bytes) -> str:
 def _z_paths(*args: str) -> list[str]:
     result = _git(*args)
     if result.returncode != 0:
-        return []
+        detail = _text(result.stderr).strip() or _text(result.stdout).strip() or "无输出"
+        raise CheckError(f"git {' '.join(args)} 失败（退出码 {result.returncode}）：{detail}")
     return [_text(item) for item in result.stdout.split(b"\0") if item]
 
 
@@ -93,14 +104,18 @@ def _worktree_paths() -> list[str]:
     return sorted(set(tracked) | set(untracked))
 
 
-def _read_snapshot(path: str, staged: bool) -> bytes | None:
+def _read_snapshot(path: str, staged: bool) -> bytes:
+    """读取待检查内容：暂存模式读索引（git show :path），否则读工作区。失败即抛错。"""
     if staged:
         result = _git("show", f":{path}")
-        return result.stdout if result.returncode == 0 else None
+        if result.returncode != 0:
+            detail = _text(result.stderr).strip() or "无输出"
+            raise CheckError(f"无法读取暂存内容 {path}（git show :{path}）：{detail}")
+        return result.stdout
     try:
         return (ROOT / path).read_bytes()
-    except OSError:
-        return None
+    except OSError as error:
+        raise CheckError(f"无法读取工作区文件 {path}：{error}") from error
 
 
 def _artifact_hits(paths: list[str]) -> list[tuple[str, str]]:
@@ -138,25 +153,64 @@ def find_secret_issues(path: str, text: str) -> list[tuple[int, str]]:
     return issues
 
 
-def _secret_hits(paths: list[str], staged: bool) -> list[tuple[str, int, str]]:
+def _secret_hits(paths: list[str], staged: bool) -> tuple[list[tuple[str, int, str]], list[tuple[str, str]]]:
+    """返回 (命中列表, 未扫描文件列表)；读取失败抛 CheckError，绝不当作通过。"""
     hits: list[tuple[str, int, str]] = []
+    unscanned: list[tuple[str, str]] = []
     for path in paths:
         data = _read_snapshot(path, staged)
-        if data is None or len(data) > MAX_SECRET_SCAN_BYTES or b"\0" in data[:8192]:
+        if len(data) > MAX_SECRET_SCAN_BYTES:
+            unscanned.append((path, f"超过 {MAX_SECRET_SCAN_BYTES} 字节上限"))
             continue
-        for line_no, label in find_secret_issues(path, _text(data)):
+        if b"\0" in data[:8192]:
+            unscanned.append((path, "二进制内容"))
+            continue
+        try:
+            text = data.decode("utf-8")
+        except UnicodeDecodeError:
+            unscanned.append((path, "非 UTF-8 文本"))
+            continue
+        for line_no, label in find_secret_issues(path, text):
             hits.append((path, line_no, label))
-    return hits
+    return hits, unscanned
 
 
-def check_guard() -> tuple[bool, str]:
+def _staged_guard_sources(paths: list[str]):
+    """只读取索引内容做护栏扫描；范围外的文件不读。"""
+    from tests.guard import rules
+
+    sources: list[tuple[str, str]] = []
+    for path in paths:
+        if not rules.is_scoped_path(path):
+            continue
+        data = _read_snapshot(path, staged=True)
+        try:
+            sources.append((path, data.decode("utf-8")))
+        except UnicodeDecodeError as error:
+            raise CheckError(f"无法解码暂存文件 {path}：{error}") from error
+    return sources
+
+
+def check_guard(staged: bool, paths: list[str]) -> tuple[bool, str]:
     try:
-        from tests.guard import rules
+        from tests.guard import allowlist, rules
     except Exception as error:  # noqa: BLE001 - 导入失败必须按检查失败处理
         return False, f"无法加载护栏规则：{error}"
-    violations = rules.scan_repo(ROOT)
-    if violations:
-        return False, "\n".join(violation.render() for violation in violations)
+    try:
+        if staged:
+            violations = rules.scan_sources(_staged_guard_sources(paths))
+        else:
+            violations = rules.scan_repo(ROOT)
+    except (CheckError, SyntaxError) as error:
+        return False, f"护栏扫描无法完成：{error}"
+    kept, stale = allowlist.apply_allowlist(violations, allowlist.CLEANUP_ENTRIES)
+    details = [violation.render() for violation in kept]
+    details.extend(
+        f"[allowlist] 过期条目：{entry.rule} {entry.path}（违规已消失，请删除）"
+        for entry in stale
+    )
+    if details:
+        return False, "\n".join(details)
     return True, f"0 处违规（{len(rules.RULE_META)} 条 error 规则）"
 
 
@@ -171,8 +225,7 @@ def check_diff(staged: bool) -> tuple[bool, str]:
         text = _text(result.stdout + result.stderr).strip()
         if result.returncode != 0:
             ok = False
-            if text:
-                output.append(text)
+            output.append(text or f"git {' '.join(args)} 退出码 {result.returncode}")
     return ok, "\n".join(output)
 
 
@@ -197,9 +250,15 @@ def install_hook() -> int:
     content = (
         "#!/bin/sh\n"
         f"{HOOK_MARKER}\n"
-        "# 卸载：python scripts/pre_commit_check.py --uninstall\n"
-        "root=$(git rev-parse --show-toplevel) || exit 1\n"
-        'exec python "$root/scripts/pre_commit_check.py" --staged\n'
+        "# 卸载：在任意包含本脚本的 worktree 运行 python scripts/pre_commit_check.py --uninstall\n"
+        'root=$(git rev-parse --show-toplevel) || { echo "pre-commit: 无法定位当前 worktree 根目录，提交中止。" >&2; exit 1; }\n'
+        'script="$root/scripts/pre_commit_check.py"\n'
+        'if [ ! -f "$script" ]; then\n'
+        '  echo "pre-commit: 当前 worktree 缺少 scripts/pre_commit_check.py，无法执行提交前检查。" >&2\n'
+        '  echo "pre-commit: 请在包含该脚本的 worktree 提交，或在任一 worktree 运行 --uninstall 移除共享 hook。" >&2\n'
+        "  exit 1\n"
+        "fi\n"
+        'exec python "$script" --staged\n'
     )
     hook.parent.mkdir(parents=True, exist_ok=True)
     hook.write_text(content, encoding="utf-8", newline="\n")
@@ -226,12 +285,16 @@ def uninstall_hook() -> int:
 
 
 def run_checks(staged: bool) -> int:
-    paths = _staged_paths() if staged else _worktree_paths()
+    try:
+        paths = _staged_paths() if staged else _worktree_paths()
+    except CheckError as error:
+        print(f"== 提交前检查失败 ==\n无法枚举待检查文件：{error}")
+        return 1
     mode = "暂存区" if staged else "工作区改动 + 未跟踪文件"
     print(f"== 提交前检查（{mode}，{len(paths)} 个文件）==")
 
     failures = 0
-    ok, detail = check_guard()
+    ok, detail = check_guard(staged, paths)
     print(f"\n[护栏扫描] {'通过' if ok else '失败'}")
     if detail:
         print(detail)
@@ -249,11 +312,21 @@ def run_checks(staged: bool) -> int:
         print(f"  {path}：{label}（运行产物不应入库）")
     failures += 0 if not artifact_hits else 1
 
-    secret_hits = _secret_hits(paths, staged)
-    print(f"\n[密钥扫描] {'通过' if not secret_hits else '失败'}")
-    for path, line_no, label in secret_hits:
-        print(f"  {path}:{line_no}：{label}")
-    failures += 0 if not secret_hits else 1
+    try:
+        secret_hits, unscanned = _secret_hits(paths, staged)
+    except CheckError as error:
+        print(f"\n[密钥扫描] 失败：{error}")
+        failures += 1
+    else:
+        status = "失败" if secret_hits else ("通过（有未扫描项）" if unscanned else "通过")
+        print(f"\n[密钥扫描] {status}")
+        for path, line_no, label in secret_hits:
+            print(f"  {path}:{line_no}：{label}")
+        if unscanned:
+            print(f"  警告：{len(unscanned)} 个文件未扫描，内容未经密钥检查：")
+            for path, reason in unscanned:
+                print(f"    {path}：{reason}")
+        failures += 0 if not secret_hits else 1
 
     if failures:
         print(f"\n检查未通过：{failures} 项失败。修复后重跑，或用 --uninstall 回退 hook。")
@@ -287,7 +360,11 @@ def main() -> int:
 
     staged = options.staged
     if not options.staged and not options.worktree:
-        staged = bool(_staged_paths())
+        try:
+            staged = bool(_staged_paths())
+        except CheckError as error:
+            print(f"无法读取暂存区：{error}")
+            return 1
         if not staged:
             print("提示：暂存区为空，改为检查工作区改动。")
     return run_checks(staged)

@@ -14,7 +14,7 @@
 | G-04 | `try/except: pass` / `suppress(Exception|BaseException)` | tests/**/*.py | 0（落地过程发现 6 处，当场改为窄化 `contextlib.suppress`：integration/conftest.py、integration/test_bank_reconcile.py、invariants/conftest.py、transaction/conftest.py、transaction/test_salary_iit_withholding.py、transaction/test_security_middleware.py；2026-10-28 起检测器同时拦截 `suppress(Exception|BaseException)`） |
 | G-05 | skip 无 reason / xfail（pytest + e2e `test.skip()` 无参） | tests/**/*.py、frontend/tests/e2e/*.spec.js | 0（#48 已补 reason） |
 | G-06 | 非单元测试无显式断言（`assert`、`pytest.raises/warns/fail`、`self.assert*`） | tests/**（排除 tests/unit） | 0（#50 补齐 launcher 12、invariants 3、transaction 4、integration 1；单元测试由 test_test_spec_guard.py 负责） |
-| G-08 | e2e `waitForTimeout` / 裸 `setTimeout`（`test.setTimeout` 是用例总时长上限，不在此列） | frontend/tests/e2e/*.spec.js | 0（#52–#57 分模块清理；#58 收口，qiaoyou 3 处 `test.setTimeout` 不再报，allowlist 已删除） |
+| G-08 | e2e `waitForTimeout` / 裸 `setTimeout` / 直接赋值别名（`const st = setTimeout` 后 `st(...)`；`test.setTimeout` 是用例总时长上限，不在此列） | frontend/tests/e2e/*.spec.js | 0（#52–#57 分模块清理；#58 收口，qiaoyou 3 处 `test.setTimeout` 不再报，allowlist 已删除） |
 | G-09 | 前端测试 `console.log`/`debugger`（console 捕获器白名单） | frontend/tests/**/*.js（排除 qiaoyou-*） | 0（#48 落地 error） |
 | G-10 | `== None` / `!= None` | backend/**（排除 migrations/scripts/ARCHIVE） | 0（#48 已改 2 处 `.is_(None)`；#51 落地 error） |
 | G-11 | 裸 `except:` | backend/**（排除 migrations/scripts/ARCHIVE） | 0 |
@@ -26,7 +26,7 @@
 | G-18 | `console.log`/`debugger` | frontend/src | 0 |
 | G-19 | `innerHTML`/`v-html` | frontend/src | 0 |
 | G-20 | `debug-*.spec.js` 入库 | frontend/tests/e2e | 0（#48 已删除 debug spec） |
-| G-21 | 前端测试 `console.*`（console 捕获器白名单） | frontend/tests/**/*.js（排除 qiaoyou-*） | 0（#48 落地 error） |
+| G-21 | 前端测试 `console.log`/`debug`/`info`/`warn`/`error`/`trace`/`assert`/`table`（console 捕获器白名单） | frontend/tests/**/*.js（排除 qiaoyou-*，含 support/） | 0（#48 落地 error） |
 
 ## 尚未落地为 guard 规则的检查
 
