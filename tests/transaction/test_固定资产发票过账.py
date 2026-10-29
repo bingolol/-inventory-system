@@ -329,6 +329,8 @@ class Test一般纳税人专票自动认证:
         )
         db.add(acct)
         db.flush()
+        from factories import add_confirmed_identity_baseline
+        add_confirmed_identity_baseline(db, acct.id, "general")
         get_or_create_ledger_id(db, acct.id)
         db.commit()
         return acct

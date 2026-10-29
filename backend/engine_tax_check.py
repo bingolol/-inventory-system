@@ -22,8 +22,9 @@ from models_finance import Ledger
 from crud.finance._snapshot import LedgerSnapshot
 from crud.finance.tax_declarations import aggregate_vat_invoices
 from utils import _d, Q2
-from utils.period import parse_period, quarter_bounds
+from utils.period import parse_period, period_end_date, quarter_bounds
 from enums import TaxpayerType
+from services.taxpayer_history import resolve_identity_record
 
 logger = logging.getLogger("inventory")
 
@@ -39,25 +40,25 @@ class TaxCheckEngine:
         self.warnings: List[str] = []
 
     def _resolve_invoice_period(self, period: str):
-        """按纳税人类型解析发票查询期间（左闭右开）。
+        """按核对期末日的身份解析发票查询期间（左闭右开）。
 
         小规模纳税人增值税按季申报，period=YYYY-MM 取当季 [季度初, 季度初+3月)。
-        一般纳税人按月申报，取当月 [月初, 月末+1天)。
+        一般纳税人按月申报，取当月 [月初, 月末+1天)。身份按期间末日判定，
+        不读账本当前类型，跨身份切换的月份也能按切换日归属。
         """
         year, month = int(period[:4]), int(period[5:7])
-        if self.account and self.account.taxpayer_type_l3 == TaxpayerType.GENERAL:
+        identity = resolve_identity_record(self.db, self.account, period_end_date(period))
+        if identity["taxpayer_type_l3"] == TaxpayerType.GENERAL:
             # 一般纳税人：按月
-            from calendar import monthrange
             start = datetime(year, month, 1)
             if month == 12:
                 end_exclusive = datetime(year + 1, 1, 1)
             else:
                 end_exclusive = datetime(year, month + 1, 1)
             return start, end_exclusive
-        else:
-            # 小规模纳税人：按季
-            quarter = (month - 1) // 3 + 1
-            return quarter_bounds(year, quarter)
+        # 小规模纳税人：按季
+        quarter = (month - 1) // 3 + 1
+        return quarter_bounds(year, quarter)
 
     def execute(self, period: str, declared: Optional[Dict] = None) -> Dict:
         declared_source = "manual" if declared else "snapshot"

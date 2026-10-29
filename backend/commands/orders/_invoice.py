@@ -435,7 +435,9 @@ class CreateInvoiceWithFixedAssetHandler(CommandHandler):
         from finance_integration import post_journal
         from engine_finance import FinanceEngine
         fe = FinanceEngine(db, cmd.account_id)
-        acct_conf = fe._account_config()
+        business_date = (cmd.confirmed_business['actual_date']
+                         if cmd.confirmed_business is not None else issue_date)
+        acct_conf = fe._account_config(business_date)
         enable_vat_deduction = acct_conf["enable_vat_deduction"] and cmd.invoice_type == InvoiceType.SPECIAL
         if cmd.confirmed_business is not None:
             enable_vat_deduction = enable_vat_deduction and cmd.confirmed_business['input_tax_deducted']
@@ -482,7 +484,7 @@ class CreateInvoiceWithFixedAssetHandler(CommandHandler):
             "amount_with_tax": to_decimal(cmd.confirmed_business['amount_with_tax']) if cmd.confirmed_business else amount_with_tax,
             "asset_id": db_asset.id,
             "partner_id": supplier_id,
-            "date": cmd.confirmed_business['actual_date'] if cmd.confirmed_business else _date_iso(issue_date),
+            "date": _date_iso(business_date),
             "source_model": "fixed_asset_purchase",
             "source_id": db_asset.id,
             "account_config": acct_conf,
@@ -644,13 +646,15 @@ class UpdateAssetWithInvoiceHandler(CommandHandler):
                 from finance_integration import reverse_journal, post_journal
                 from engine_finance import FinanceEngine
                 fe = FinanceEngine(db, cmd.account_id)
-                acct_conf = fe._account_config()
-                enable_vat_deduction = acct_conf["enable_vat_deduction"] and invoice.invoice_type == InvoiceType.SPECIAL
                 confirmed = db.query(models.IntakeBusiness).join(
                     models.InvoiceIntake, models.InvoiceIntake.id == models.IntakeBusiness.intake_id
                 ).filter(models.InvoiceIntake.account_id == cmd.account_id,
                          models.InvoiceIntake.invoice_id == invoice.id,
                          models.IntakeBusiness.status == 'executed').first()
+                business_date = (confirmed.facts['actual_date']
+                                 if confirmed is not None else invoice.issue_date_l1)
+                acct_conf = fe._account_config(business_date)
+                enable_vat_deduction = acct_conf["enable_vat_deduction"] and invoice.invoice_type == InvoiceType.SPECIAL
                 if confirmed is not None and confirmed.facts.get('input_tax_deducted') is not None:
                     enable_vat_deduction = enable_vat_deduction and confirmed.facts['input_tax_deducted']
                 acct_conf["enable_vat_deduction"] = enable_vat_deduction
@@ -672,7 +676,7 @@ class UpdateAssetWithInvoiceHandler(CommandHandler):
                         "amount_with_tax": amount_with_tax,
                         "asset_id": asset.id,
                         "partner_id": supplier_id,
-                        "date": _date_iso(confirmed.facts['actual_date'] if confirmed else invoice.issue_date_l1),
+                        "date": _date_iso(business_date),
                         "source_model": "fixed_asset_purchase",
                         "source_id": asset.id,
                         "account_config": acct_conf,

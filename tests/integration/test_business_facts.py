@@ -1,6 +1,6 @@
 """#31 业务事实来源、领用/报销状态与新增待办的公开接口验收（独立工作区）。"""
 from helpers import make_headers, get_account_id
-from factories import api_create_product, api_create_supplier
+from factories import api_create_product, api_create_supplier, add_confirmed_identity_baseline
 
 AS_OF = '2026-10-24'
 
@@ -52,10 +52,12 @@ def advance_fact(listing, advance_id, kind='reimbursement'):
                 and item['fact_kind'] == kind)
 
 
-def test_personal_advance_is_a_specific_todo_and_reimbursement_is_derived(client):
+def test_personal_advance_is_a_specific_todo_and_reimbursement_is_derived(client, db):
     account = client.post('/api/accounts', json={
         'name': '虚构事实账本', 'code': 'fictional-facts-advance'}, headers=headers())
     assert account.status_code == 200, account.text
+    add_confirmed_identity_baseline(db, account.json()['id'], "small_scale")
+    db.commit()
     h = headers(account.json()['id'])
     intake_id = personal_purchase(client, h)
     task = next(row for row in todos(client, h=h)['items'] if row['key'] == f'intake:{intake_id}')

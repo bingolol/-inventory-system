@@ -34,10 +34,13 @@ def round2(v):
 
 
 @pytest.fixture(scope="module", autouse=True)
-def bootstrap(client):
+def bootstrap(client, db):
     """模块级前置：初始化账本 + 科目表"""
     resp = client.post("/api/bootstrap/init")
     assert resp.status_code == 200, f"bootstrap 失败: {resp.text}"
+    from tests.factories import add_confirmed_identity_baseline
+    add_confirmed_identity_baseline(db, resp.json()["account_id"], "small_scale")
+    db.commit()
 
 
 @pytest.fixture(scope="module")

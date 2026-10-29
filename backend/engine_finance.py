@@ -15,6 +15,7 @@ from errors import BusinessError, ErrorCode
 from enums import OrderStatus
 from lineage import reads, TIER_L3
 from policy.vat_facts import VAT_GENERAL_DEFAULT_RATE, VAT_SMALL_SCALE_SYNDICATED_RATE
+from services.taxpayer_history import resolve_identity_record
 
 
 class FinanceEngine:
@@ -38,25 +39,26 @@ class FinanceEngine:
         return account.taxpayer_type_l3 == "general"
 
     @staticmethod
-    @reads("Account.taxpayer_type_l3", tier=TIER_L3, source="policy")
-    def _vat_rate(account) -> Decimal:
-        """获取默认增值税税率
+    @reads("TaxpayerTypeHistory.taxpayer_type_l3", tier=TIER_L3, source="policy")
+    def _vat_rate(taxpayer_type: str) -> Decimal:
+        """按业务日期解析出的身份返回默认增值税率
 
         注意：此方法仅提供默认税率，用于小规模纳税人销售价税分离的兜底场景。
         - 一般纳税人：默认 13%，但实际销售时以行项 item.tax_rate_l1 为准（支持 13%/9%/6% 多税率商品）
         - 小规模纳税人：法定征收率 3%（减按 1% 征收的优惠在 AccountingEngine.calculate_vat 中处理）
         """
-        if account is None:
-            raise BusinessError(code=ErrorCode.VALIDATION_ERROR,
-                                data={"details": "账户信息缺失，无法确定增值税税率"})
-        return VAT_GENERAL_DEFAULT_RATE.value if account.taxpayer_type_l3 == "general" else VAT_SMALL_SCALE_SYNDICATED_RATE.value
+        return (VAT_GENERAL_DEFAULT_RATE.value if taxpayer_type == "general"
+                else VAT_SMALL_SCALE_SYNDICATED_RATE.value)
 
-    @reads("Account.taxpayer_type_l3", tier=TIER_L3, source="policy")
-    def _account_config(self) -> dict:
+    @reads("TaxpayerTypeHistory.taxpayer_type_l3", tier=TIER_L3, source="policy")
+    def _account_config(self, business_date) -> dict:
+        """按业务日期解析纳税人身份；无法判定时抛错，调用方不得生成凭证。"""
+        identity = resolve_identity_record(self.db, self.account, business_date)
+        taxpayer_type = identity["taxpayer_type_l3"]
         return {
-            "enable_vat_deduction": self._vat_deduction(self.account),
-            "taxpayer_type": self.account.taxpayer_type_l3,
-            "vat_rate": self._vat_rate(self.account),
+            "enable_vat_deduction": taxpayer_type == "general",
+            "taxpayer_type": taxpayer_type,
+            "vat_rate": self._vat_rate(taxpayer_type),
         }
 
     def record_purchase(self, order, *, force=False):
@@ -66,7 +68,7 @@ class FinanceEngine:
                 data={"details": "采购单无明细，无法生成凭证"}
             )
 
-        config = self._account_config()
+        config = self._account_config(order.purchase_date_l1)
 
         # 进项税可抵扣 = 一般纳税人 + 专票（普票不可抵扣，即使一般纳税人）
         from enums import InvoiceDirection, InvoiceType
@@ -176,7 +178,7 @@ class FinanceEngine:
             "source_model": EntityType.SALE_ORDER,
             "source_id": order.id,
             "date": order.sale_date_l1,
-            "account_config": self._account_config(),
+            "account_config": self._account_config(order.sale_date_l1),
         }
         return post_journal(self.db, self.account_id, EntityType.SALE_ORDER, source, force=force)
 
