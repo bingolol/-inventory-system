@@ -7,6 +7,12 @@ import subprocess
 import sys
 import tempfile
 import unittest
+
+# unittest 不加载 tests/conftest.py，进程内导入 backend 顶层模块需自行补路径
+_BACKEND_DIR = Path(__file__).resolve().parents[2] / "backend"
+if str(_BACKEND_DIR) not in sys.path:
+    sys.path.insert(0, str(_BACKEND_DIR))
+
 from test_support.runtime import OwnedTestWorkspace
 
 
