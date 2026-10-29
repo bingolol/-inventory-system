@@ -1090,6 +1090,13 @@ rules:
   common_errors:
   - 按开票日期代替发货+开票确认收入
   - 预收款直接确认收入
+  learning_card:
+    definition: 营业收入=6001 主营业务收入+6051 其他业务收入的期间贷方净额，排除月结/年结凭证。
+    judge_points: 按权责发生制，发货并开票时确认收入；预收款不确认收入；红字发票冲减收入。
+    common_errors:
+    - 按开票日期代替发货+开票确认收入
+    - 预收款直接确认收入
+    impact: 影响利润表第1行「营业收入」及营业利润、利润总额和净利润的计算。
   sources:
   - source_type: regulation
     title: 《小企业会计准则》（财会〔2011〕17号）
@@ -1116,6 +1123,12 @@ rules:
   examples: []
   common_errors:
   - 退货用当前平均成本冲回
+  learning_card:
+    definition: 营业成本=6401 主营业务成本的期间借方净额，与收入配比。
+    judge_points: 按移动加权平均结转；退货冲回必须用原出库成本，不能用当前平均成本。
+    common_errors:
+    - 退货用当前平均成本冲回
+    impact: 影响利润表第2行「营业成本」和营业利润；退货成本口径错误会同时影响库存价值。
   sources:
   - source_type: regulation
     title: 《小企业会计准则》（财会〔2011〕17号）
@@ -1142,6 +1155,12 @@ rules:
   examples: []
   common_errors:
   - 把增值税本身计入税金及附加
+  learning_card:
+    definition: 税金及附加=6403 期间借方净额；主科目为 0 时回退到 640301-640311 明细。
+    judge_points: 只含消费税、附加税等，不含增值税本身；主科目为 0 时按明细取数。
+    common_errors:
+    - 把增值税本身计入税金及附加
+    impact: 影响利润表第3行「税金及附加」和营业利润；增值税是价外税，误计入会虚增费用。
   sources:
   - source_type: regulation
     title: 《小企业会计准则》（财会〔2011〕17号）
@@ -1168,6 +1187,12 @@ rules:
   examples: []
   common_errors:
   - 没有消费税业务却估填金额
+  learning_card:
+    definition: 消费税取 640301，按应税消费品和适用税率计算。
+    judge_points: 当前电脑销售/维修业务通常无消费税，金额应为 0 或按实际申报，不得估填。
+    common_errors:
+    - 没有消费税业务却估填金额
+    impact: 影响利润表第4行「其中：消费税」和第3行「税金及附加」的明细构成。
   sources:
   - source_type: regulation
     title: 《小企业会计准则》（财会〔2011〕17号）
@@ -1194,6 +1219,12 @@ rules:
   examples: []
   common_errors:
   - 按当期应交增值税简单乘税率，未按实际缴纳两税和扣减项计算
+  learning_card:
+    definition: 城市维护建设税取 640302，按依法实际缴纳的增值税、消费税及规定计税依据计算，税率 7%/5%/1% 按所在地档次。
+    judge_points: 看 640302；以依法实际缴纳的两税和规定计税依据计算，税率按所在地档次取 7%/5%/1%。
+    common_errors:
+    - 按当期应交增值税简单乘税率，未按实际缴纳两税和扣减项计算
+    impact: 影响利润表第6行「城市维护建设税」和第3行「税金及附加」的明细构成。
   sources:
   - source_type: regulation
     title: 《小企业会计准则》（财会〔2011〕17号）
@@ -1220,6 +1251,12 @@ rules:
   examples: []
   common_errors:
   - 没有资源税业务却估填金额
+  learning_card:
+    definition: 资源税取 640305，按应税资源品和适用税率计算。
+    judge_points: 当前电脑销售/维修业务通常无资源税，金额应为 0 或按实际申报，不得估填。
+    common_errors:
+    - 没有资源税业务却估填金额
+    impact: 影响利润表第7行「资源税」和第3行「税金及附加」的明细构成。
   sources:
   - source_type: regulation
     title: 《小企业会计准则》（财会〔2011〕17号）
@@ -1246,6 +1283,12 @@ rules:
   examples: []
   common_errors:
   - 没有土地增值税业务却估填金额
+  learning_card:
+    definition: 土地增值税取 640306，按转让房地产增值额和适用税率计算。
+    judge_points: 当前业务无房地产转让时金额应为 0，不得估填。
+    common_errors:
+    - 没有土地增值税业务却估填金额
+    impact: 影响利润表第8行「土地增值税」和第3行「税金及附加」的明细构成。
   sources:
   - source_type: regulation
     title: 《小企业会计准则》（财会〔2011〕17号）
@@ -1272,6 +1315,12 @@ rules:
   examples: []
   common_errors:
   - 把四个税种合并按一个税率估算
+  learning_card:
+    definition: 城镇土地使用税、房产税、车船税、印花税分别取 640308/640307/640309/640310，模板第9行合并列示。
+    judge_points: 四个税种各按自己计税依据申报，不能合并估算。
+    common_errors:
+    - 把四个税种合并按一个税率估算
+    impact: 影响利润表第9行「城镇土地使用税、房产税、车船税、印花税」和第3行「税金及附加」的明细构成。
   sources:
   - source_type: regulation
     title: 《小企业会计准则》（财会〔2011〕17号）
@@ -1298,6 +1347,12 @@ rules:
   examples: []
   common_errors:
   - 把增值税2026年“正好30万元全额计税”套到教育费附加免征判断
+  learning_card:
+    definition: 教育费附加和地方教育附加取 640303+640304，分别按 3% 和 2%；环境保护税取 640311。
+    judge_points: 季度销售额不超过 30 万元（含本数）的缴纳义务人免征教育费附加、地方教育附加；这与增值税起征点不是同一规则，2026 年增值税正好 30 万元要计税时，教育费附加仍可能免征。
+    common_errors:
+    - 把增值税2026年“正好30万元全额计税”套到教育费附加免征判断
+    impact: 影响利润表第10行「教育费附加、矿产资源补偿费、排污费」和第3行「税金及附加」的明细构成。
   sources:
   - source_type: regulation
     title: 《小企业会计准则》（财会〔2011〕17号）
@@ -1324,6 +1379,12 @@ rules:
   examples: []
   common_errors:
   - 把管理费用混入销售费用
+  learning_card:
+    definition: 销售费用取 6602 期间净额，核算广告、运输、包装、销售人员薪酬等销售相关支出。
+    judge_points: 与销售收入配比；不得把管理费用混入。
+    common_errors:
+    - 把管理费用混入销售费用
+    impact: 影响利润表第11行「销售费用」和营业利润。
   sources:
   - source_type: regulation
     title: 《小企业会计准则》（财会〔2011〕17号）
@@ -1350,6 +1411,12 @@ rules:
   examples: []
   common_errors:
   - 未细分费用来源时按比例或名称猜填商品维修费
+  learning_card:
+    definition: 商品维修费取 6602 费用明细中的商品维修费。
+    judge_points: 只有费用单明确分类才填；未细分来源时报表标记待确认，不填 0。
+    common_errors:
+    - 未细分费用来源时按比例或名称猜填商品维修费
+    impact: 影响利润表第12行「其中：商品维修费」和第11行「销售费用」的明细构成。
   sources:
   - source_type: regulation
     title: 《小企业会计准则》（财会〔2011〕17号）
@@ -1376,6 +1443,12 @@ rules:
   examples: []
   common_errors:
   - 未细分费用来源时按比例猜填广告费
+  learning_card:
+    definition: 广告费和业务宣传费取 6602 费用明细。
+    judge_points: 只有费用单明确分类才填；未细分来源时报表标记待确认，不填 0。
+    common_errors:
+    - 未细分费用来源时按比例猜填广告费
+    impact: 影响利润表第13行「广告费和业务宣传费」和第11行「销售费用」的明细构成。
   sources:
   - source_type: regulation
     title: 《小企业会计准则》（财会〔2011〕17号）
@@ -1402,6 +1475,12 @@ rules:
   examples: []
   common_errors:
   - 把销售费用混入管理费用
+  learning_card:
+    definition: 管理费用取 6601 期间净额，核算房租、水电、办公、管理人员薪酬等日常运营支出。
+    judge_points: 不得把销售费用或成本混入管理费用。
+    common_errors:
+    - 把销售费用混入管理费用
+    impact: 影响利润表第14行「管理费用」和营业利润。
   sources:
   - source_type: regulation
     title: 《小企业会计准则》（财会〔2011〕17号）
@@ -1428,6 +1507,12 @@ rules:
   examples: []
   common_errors:
   - 未细分费用来源时估填开办费
+  learning_card:
+    definition: 开办费取 6601 费用明细。
+    judge_points: 只有费用单明确分类才填；未细分来源时报表标记待确认，不填 0。
+    common_errors:
+    - 未细分费用来源时估填开办费
+    impact: 影响利润表第15行「其中：开办费」和第14行「管理费用」的明细构成。
   sources:
   - source_type: regulation
     title: 《小企业会计准则》（财会〔2011〕17号）
@@ -1454,6 +1539,12 @@ rules:
   examples: []
   common_errors:
   - 未细分费用来源时估填业务招待费
+  learning_card:
+    definition: 业务招待费取 6601 费用明细。
+    judge_points: 只有费用单明确分类才填；未细分来源时报表标记待确认，不填 0。
+    common_errors:
+    - 未细分费用来源时估填业务招待费
+    impact: 影响利润表第16行「业务招待费」和第14行「管理费用」的明细构成。
   sources:
   - source_type: regulation
     title: 《小企业会计准则》（财会〔2011〕17号）
@@ -1480,6 +1571,12 @@ rules:
   examples: []
   common_errors:
   - 未细分费用来源时估填研究费用
+  learning_card:
+    definition: 研究费用取 6601 费用明细中的研究费用/研发费。
+    judge_points: 只有费用单明确分类才填；未细分来源时报表标记待确认，不填 0。
+    common_errors:
+    - 未细分费用来源时估填研究费用
+    impact: 影响利润表第17行「研究费用」和第14行「管理费用」的明细构成。
   sources:
   - source_type: regulation
     title: 《小企业会计准则》（财会〔2011〕17号）
@@ -1506,6 +1603,12 @@ rules:
   examples: []
   common_errors:
   - 把未分类银行流水全部当作利息
+  learning_card:
+    definition: 财务费用取 6603 期间净额，核算银行手续费、贷款利息、现金折扣等。
+    judge_points: 利息收入以负号列示；银行流水分类不明确时先核对，不能全部当作利息。
+    common_errors:
+    - 把未分类银行流水全部当作利息
+    impact: 影响利润表第18行「财务费用」和营业利润；利息收入记成支出会让财务费用和银行日记账一起出错。
   sources:
   - source_type: regulation
     title: 《小企业会计准则》（财会〔2011〕17号）
@@ -1532,6 +1635,12 @@ rules:
   examples: []
   common_errors:
   - 把未分类银行流水全部当作利息
+  learning_card:
+    definition: 利息费用取 6603 已确认银行业务的利息净额，收入以负号列示。
+    judge_points: 未分类银行流水不能全部当作利息；来源不明确时报表标记待确认。
+    common_errors:
+    - 把未分类银行流水全部当作利息
+    impact: 影响利润表第19行「其中：利息费用」和第18行「财务费用」的明细构成。
   sources:
   - source_type: regulation
     title: 《小企业会计准则》（财会〔2011〕17号）
@@ -1558,6 +1667,12 @@ rules:
   examples: []
   common_errors:
   - 用科目余额另写营业利润公式，导致与子字段漂移
+  learning_card:
+    definition: 营业利润=营业收入-营业成本-税金及附加-销售费用-管理费用-财务费用。
+    judge_points: 汇总只引用已定义子字段，不得用科目余额另写公式。
+    common_errors:
+    - 用科目余额另写营业利润公式，导致与子字段漂移
+    impact: 影响利润表第21行「营业利润」及利润总额、净利润；公式与子字段漂移会造成行间不勾稽。
   sources:
   - source_type: regulation
     title: 《小企业会计准则》（财会〔2011〕17号）
@@ -1584,6 +1699,12 @@ rules:
   examples: []
   common_errors:
   - 把主营业务收入混入营业外收入
+  learning_card:
+    definition: 营业外收入=6301+6111 贷方净额，核算增值税减免转入、政府补助、资产处置收益等非日常经营收入。
+    judge_points: 不得把主营业务收入混入营业外收入。
+    common_errors:
+    - 把主营业务收入混入营业外收入
+    impact: 影响利润表第22行「营业外收入」和利润总额。
   sources:
   - source_type: regulation
     title: 《小企业会计准则》（财会〔2011〕17号）
@@ -1610,6 +1731,12 @@ rules:
   examples: []
   common_errors:
   - 把期间费用混入营业外支出
+  learning_card:
+    definition: 营业外支出=6701+6711 借方净额，核算罚款、捐赠、坏账核销、资产处置损失等非日常经营支出。
+    judge_points: 不得把期间费用混入营业外支出。
+    common_errors:
+    - 把期间费用混入营业外支出
+    impact: 影响利润表第24行「营业外支出」和利润总额。
   sources:
   - source_type: regulation
     title: 《小企业会计准则》（财会〔2011〕17号）
@@ -1636,6 +1763,12 @@ rules:
   examples: []
   common_errors:
   - 用营业利润替代利润总额，漏营业外收支
+  learning_card:
+    definition: 利润总额取统一损益汇总 compute_cumulative_profit，与月结所得税基数保持一致；=营业利润+营业外收入-营业外支出。
+    judge_points: 不得用营业利润直接替代；汇总结果要与月结所得税基数一致。
+    common_errors:
+    - 用营业利润替代利润总额，漏营业外收支
+    impact: 影响利润表第30行「利润总额」和净利润，以及月结所得税基数。
   sources:
   - source_type: regulation
     title: 《小企业会计准则》（财会〔2011〕17号）
@@ -1694,6 +1827,12 @@ rules:
   examples: []
   common_errors:
   - 净利润与利润总额、所得税费用不勾稽
+  learning_card:
+    definition: 净利润=利润总额-所得税费用，与所有者权益变动勾稽。
+    judge_points: 亏损以负号列示；净利润要与利润总额、所得税费用勾稽。
+    common_errors:
+    - 净利润与利润总额、所得税费用不勾稽
+    impact: 影响利润表第32行「净利润」和所有者权益变动勾稽。
   sources:
   - source_type: regulation
     title: 《小企业会计准则》（财会〔2011〕17号）
