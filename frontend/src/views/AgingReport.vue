@@ -96,7 +96,10 @@
             <template #default="{ row }">¥{{ formatMoney(row.amount) }}</template>
           </el-table-column>
           <el-table-column prop="payment_status" label="状态" min-width="80" align="center">
-            <template #default="{ row }"><span class="status-badge" :class="row.payment_status==='paid'?'success':'warning'">{{ row.payment_status }}</span></template>
+            <template #default="{ row }">
+              <StatusTag v-if="enumsReady" :status="row.payment_status" type="payment_status" />
+              <span v-else class="text-muted">-</span>
+            </template>
           </el-table-column>
         </el-table>
       </div>
@@ -112,8 +115,13 @@ import { getReconciliations, getReconciliationDetail } from '../api/common'
 import { formatMoney } from '../utils/format'
 import { today, getMonthRange } from '../utils/date'
 import { useAccountAwareData } from '../composables/useAccountAwareData'
+import { useEnumsStore } from '../stores/enums'
 import { handleError } from '../utils/errorHandler'
 import FilterBar from '../components/FilterBar.vue'
+import StatusTag from '../components/StatusTag.vue'
+
+const enumsStore = useEnumsStore()
+const enumsReady = computed(() => enumsStore.loaded && !!enumsStore.enums)
 
 const activeTab = ref('summary')
 const partnerType = ref('customer')
@@ -199,6 +207,8 @@ const loadAging = async () => {
 }
 
 useAccountAwareData(() => { loadReconciliations(); loadPartners() })
+// 深链/刷新直接打开本页时也要有枚举，详情里的付款状态才能显示中文
+enumsStore.fetchEnums()
 </script>
 
 <style scoped>

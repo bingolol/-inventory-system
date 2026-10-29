@@ -30,6 +30,15 @@ test.describe('费用管理', () => {
     await loaded;
   }
 
+  // 按表头文本定位列下标，避免调整列顺序后 nth(N) 静默指错列
+  async function columnIndex(page, label) {
+    const table = page.locator('.el-card .el-table').first();
+    const headers = await table.locator('thead th').allTextContents();
+    const index = headers.findIndex(text => text.trim().includes(label));
+    expect(index, `表头中找不到「${label}」列`).toBeGreaterThanOrEqual(0);
+    return index;
+  }
+
   test.beforeEach(async ({ page }) => {
     const loaded = waitForListResponse(page, '/api/expenses');
     await page.goto('/expenses');
@@ -61,14 +70,14 @@ test.describe('费用管理', () => {
 
     test('金额显示包含货币符号', async ({ page }) => {
       const firstRow = rows(page).first();
-      const amountCell = firstRow.locator('td').nth(3);
+      const amountCell = firstRow.locator('td').nth(await columnIndex(page, '金额'));
       const amountText = await amountCell.textContent();
       expect(amountText?.trim()).toMatch(/^-?[\d,.]+$/);
     });
 
     test('日期格式正确', async ({ page }) => {
       const firstRow = rows(page).first();
-      const dateCell = firstRow.locator('td').nth(0);
+      const dateCell = firstRow.locator('td').nth(await columnIndex(page, '日期'));
       const dateText = await dateCell.textContent();
       expect(dateText?.trim()).toMatch(/^\d{4}-\d{2}-\d{2}/);
     });
@@ -81,7 +90,7 @@ test.describe('费用管理', () => {
       await reloaded;
       await expect(rows(page).first()).toBeVisible();
 
-      const statusCell = rows(page).first().locator('td').nth(4);
+      const statusCell = rows(page).first().locator('td').nth(await columnIndex(page, '付款状态'));
       await expect(statusCell).toHaveText(/^(已支付|未支付|待确认|部分支付)$/);
       await expect(page.locator('.el-table__body').first()).not.toContainText(/\bunpaid\b/);
     });

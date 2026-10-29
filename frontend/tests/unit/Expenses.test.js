@@ -122,4 +122,24 @@ describe('费用页付款状态', () => {
     expect(wrapper.text()).not.toMatch(/\bpaid\b/)
     wrapper.unmount()
   })
+
+  it('枚举未返回时不显示 unpaid，返回后再显示中文', async () => {
+    expensesApi.getExpenses.mockResolvedValue({ items: [expense('unpaid')] })
+    const pendingEnums = {}
+    commonApi.getEnums.mockReturnValue(new Promise(resolve => { pendingEnums.resolve = resolve }))
+    const wrapper = await mountExpenses()
+    await flushPromises()
+
+    expect(paymentStatusCell(wrapper)?.text()).toBe('-')
+    expect(wrapper.text()).not.toContain('unpaid')
+
+    pendingEnums.resolve({
+      values: { payment_status: ['paid', 'unpaid'] },
+      labels: { payment_status: { paid: '已支付', unpaid: '未支付' } }
+    })
+    await flushPromises()
+
+    expect(paymentStatusCell(wrapper)?.text()).toContain('未支付')
+    wrapper.unmount()
+  })
 })

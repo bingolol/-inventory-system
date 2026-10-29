@@ -94,4 +94,18 @@ describe('财务总览近期费用', () => {
     expect(dataRows[0].findAll('td')[2].text()).toBe('-1,234.50')
     wrapper.unmount()
   })
+
+  it('费用接口失败时显示读取失败，不把失败当成没有费用', async () => {
+    expensesApi.getExpenses.mockRejectedValue(new Error('费用接口不可用'))
+    const wrapper = await mountOverview()
+
+    expect(wrapper.text()).toContain('部分数据加载失败')
+    const error = wrapper.find('[data-testid="recent-expenses-error"]')
+    expect(error.exists()).toBe(true)
+    expect(error.text()).toContain('费用数据读取失败，不能当作没有费用')
+    expect(wrapper.find('[data-testid="recent-expenses-empty"]').exists()).toBe(false)
+    expect(wrapper.find('.fo-tbl').exists()).toBe(false)
+    expect(wrapper.text()).not.toContain('暂无费用记录')
+    wrapper.unmount()
+  })
 })

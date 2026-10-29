@@ -73,6 +73,11 @@
         </tr>
       </table>
     </div>
+    <div class="fo-tbl-wrap fo-tbl-empty" v-else-if="expensesError" data-testid="recent-expenses-error">
+      <el-empty description="费用数据读取失败，不能当作没有费用" :image-size="60">
+        <el-button size="small" @click="loadAll">重新加载</el-button>
+      </el-empty>
+    </div>
     <div class="fo-tbl-wrap fo-tbl-empty" v-else-if="!loading" data-testid="recent-expenses-empty">
       <el-empty description="暂无费用记录" :image-size="60" />
     </div>
@@ -95,6 +100,7 @@ import { today, monthStart, currentQuarter } from '../utils/date'
 const router = useRouter()
 const loading = ref(false)
 const loadErrors = ref(false)
+const expensesError = ref(false)
 const reportDate = ref(today())
 const summary = ref(null)
 const income = ref(null)
@@ -133,6 +139,7 @@ const health = computed(() => {
 async function loadAll() {
   loading.value = true
   loadErrors.value = false
+  expensesError.value = false
   const r = getRange()
   const q = currentQuarter()
   try {
@@ -144,7 +151,7 @@ async function loadAll() {
       productsApi.getAlerts().catch(() => { loadErrors.value = true; return [] }),
       invoicesApi.getTaxReportMonthly(r.year, r.month).catch(() => { loadErrors.value = true; return null }),
       invoicesApi.getIncomeTaxReport(r.year, q).catch(() => { loadErrors.value = true; return null }),
-      expensesApi.getExpenses({ year: r.year, limit: 100 }).catch(() => { loadErrors.value = true; return ({ items: [] }) }),
+      expensesApi.getExpenses({ year: r.year, limit: 100 }).catch(() => { loadErrors.value = true; expensesError.value = true; return null }),
     ])
     summary.value = s; income.value = inc; cashFlow.value = cf
     inventory.value = { total_stock_value: Number(inv?.total_stock_value ?? 0), total_quantity: Number(inv?.total_inventory_quantity ?? 0) }
