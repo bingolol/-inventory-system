@@ -22,6 +22,7 @@ from services.taxpayer_history import (
     historical_taxpayer_type_record, identity_segments, list_identity_records,
     record_initial_history, record_type_change,
     resolve_historical_taxpayer_type, resolve_identity_record,
+    resolve_identity_for_period,
 )
 
 CONFIRMED_AT = datetime(2026, 1, 1, 9, 0, 0)
@@ -247,6 +248,15 @@ class TestInitialHistory:
                 db, account, "small_scale",
                 effective_date=date(2027, 1, 1), basis="未来转回小规模")
         assert failure.value.code is ErrorCode.VALIDATION_ERROR
+
+    def test_backdated_change_does_not_drift_current_type(self, db):
+        account, _, _ = _switch_account(db)
+        record_type_change(
+            db, account, "small_scale",
+            effective_date=date(2026, 6, 10), basis="补录六月上旬")
+        assert account.taxpayer_type_l3 == "general"
+        assert resolve_identity_record(
+            db, account, date(2026, 10, 30))["taxpayer_type_l3"] == "general"
 
     def test_initial_history_requires_explicit_type(self, db):
         account = _account(db, taxpayer_type="")
@@ -711,3 +721,19 @@ class TestIdentityMigration:
         assert row[2] == "unconfirmed"
         assert row[3] is None
         assert row[4] is None
+
+
+class TestPeriodIdentity:
+    """期间起点早于基线时按首条身份解析，整段早于基线仍阻断。"""
+
+    def test_period_starting_before_baseline_uses_first_identity(self, db):
+        account = _account(db, created_at=datetime(2026, 10, 30),
+                           taxpayer_type="small_scale")
+        _row(db, account.id, "small_scale", date(2026, 10, 30), is_initial=True)
+        identity = resolve_identity_for_period(
+            db, account, date(2026, 10, 1), date(2026, 10, 31))
+        assert identity["taxpayer_type_l3"] == "small_scale"
+        with pytest.raises(BusinessError) as failure:
+            resolve_identity_for_period(
+                db, account, date(2026, 1, 1), date(2026, 3, 31))
+        assert failure.value.data["reason"] == "before_baseline"

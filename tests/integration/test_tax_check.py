@@ -292,3 +292,27 @@ class TestSwitchQuarterReportSegments:
         assert month_data['taxpayer_type'] == 'general'
         assert sorted(item['invoice_no'] for item in month_data['invoice_list']) == [
             'IN-0620', 'OUT-0616', 'OUT-0620']
+
+
+def test_legacy_vat_snapshot_is_not_compared(client, db):
+    """旧口径快照区间与当前身份边界不一致时，不参与核对。"""
+    account_id = get_account_id()
+    account = db.query(models.Account).filter(models.Account.id == account_id).one()
+    record_type_change(db, account, "general",
+                       effective_date=date(2026, 6, 17), basis="测试身份切换")
+    db.add(models_finance.VATDeclaration(
+        account_id=account_id, period="2026-06", taxpayer_type="general",
+        total_revenue_l1=Decimal("4000"), output_tax_l1=Decimal("0"),
+        input_tax_l1=Decimal("0"), vat_payable_l1=Decimal("0"),
+        carry_forward_l1=Decimal("0"),
+        period_start=date(2026, 6, 1), period_end=date(2026, 6, 30),
+    ))
+    db.commit()
+
+    response = client.get('/api/tax/check', params={'period': '2026-06'}, headers=headers())
+    assert response.status_code == 200, response.text
+    data = response.json()
+    checks = {row['key']: row for row in data['checks']}
+    assert checks['sales']['status'] == 'no_data'
+    assert checks['sales']['declared'] is None
+    assert any("旧口径" in warning for warning in data['warnings'])

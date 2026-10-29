@@ -10,7 +10,8 @@ from models import Account
 from account_dep import get_account_id
 from utils import _d
 from errors import BusinessError, ErrorCode
-from policy.entity_profile import load_profile
+from policy.entity_profile import build_profile
+from services.taxpayer_history import resolve_identity_for_period
 
 from .helper import get_quarter_dates
 from .basics import build_module_basics, build_module_statements
@@ -36,7 +37,10 @@ async def get_accounting_guide(
                             data={"order_type": "账本", "order_id": account_id})
 
     start_date, end_date = get_quarter_dates(year, quarter)
-    profile = load_profile(db, account_id, ref_date=start_date.date())
+    identity = resolve_identity_for_period(db, account, start_date, end_date)
+    profile = build_profile(
+        account, start_date.date(), vat_type_override=identity["taxpayer_type_l3"],
+        surcharge_halved_l3=account.surcharge_halved_l3)
 
     m1 = build_module_basics(db, account_id, start_date, end_date)
     m2 = build_module_vat(db, account_id, start_date, end_date, account)

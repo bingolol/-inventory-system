@@ -18,12 +18,12 @@ from typing import Dict, List, Optional
 
 from sqlalchemy.orm import Session
 
-from models_finance import Ledger
+from models_finance import Ledger, VATDeclaration
 from crud.finance._snapshot import LedgerSnapshot
 from crud.finance.tax_declarations import (
     aggregate_vat_invoices, resolve_declaration_periods,
 )
-from services.vat_periods import resolve_vat_period
+from services.vat_periods import resolve_vat_period, is_legacy_period
 from utils import _d, Q2
 from utils.period import parse_period
 
@@ -58,6 +58,19 @@ class TaxCheckEngine:
             declared = load_declared_values(self.db, self.account_id, period)
         declared = declared or {}
         self.warnings = []
+        if declared_source == "snapshot":
+            vat_period, _ = resolve_declaration_periods(self.db, self.account_id, period)
+            vat_snapshot = self.db.query(VATDeclaration).filter(
+                VATDeclaration.account_id == self.account_id,
+                VATDeclaration.period == vat_period,
+            ).first()
+            if vat_snapshot is not None and is_legacy_period(
+                    self.db, self.account_id, vat_snapshot):
+                self.warnings.append(
+                    "已保存的增值税申报快照区间与当前身份边界不一致；旧口径快照不参与核对")
+                for key in ("sales", "output_vat", "input_vat",
+                            "unpaid_vat", "vat_payable_l1"):
+                    declared.pop(key, None)
         start_dt, end_dt = parse_period(period)
         checks = []
 

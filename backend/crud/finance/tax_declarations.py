@@ -13,7 +13,8 @@ from utils import _d, Q2
 from utils.period import month_period_to_quarter, period_end_date, quarter_bounds
 from errors import BusinessError, ErrorCode
 from accounting_engine import AccountingEngine
-from policy.entity_profile import load_account_with_profile, load_profile
+from policy.entity_profile import load_account_with_profile, load_profile, build_profile
+from services.taxpayer_history import resolve_identity_for_period_by_account
 from policy.policy_engine import calculate_vat as policy_vat, calculate_income_tax as policy_income_tax
 from policy.vat_facts import resolve_small_scale_vat_policy, validate_small_scale_invoice_rate
 from models_finance import (
@@ -540,7 +541,14 @@ def generate_income_tax_prepayment(db: Session, account_id: int, year: int, quar
 
     # 使用 policy_engine 计算企业所得税
     account = db.query(models.Account).filter(models.Account.id == account_id).first()
-    profile = load_profile(db, account_id, ref_date=start_date.date()) if account else None
+    if account:
+        identity = resolve_identity_for_period_by_account(
+            db, account_id, start_date, end_date_exclusive - timedelta(days=1))
+        profile = build_profile(
+            account, start_date.date(), vat_type_override=identity["taxpayer_type_l3"],
+            surcharge_halved_l3=account.surcharge_halved_l3)
+    else:
+        profile = None
     if profile is None:
         from policy.entity_profile import EntityProfile
         profile = EntityProfile(vat_type="small_scale", income_type="small_micro", surcharge_halved_l3=True, effective_date=start_date.date())

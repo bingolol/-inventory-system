@@ -152,6 +152,33 @@ def resolve_identity_record(db: Session, account, ref_date) -> dict:
     return _identity_payload(row)
 
 
+def resolve_identity_for_period(db: Session, account, start_date, end_date) -> dict:
+    """按期间起点解析；起点早于基线且期间与基线有交集时按首条生效日解析。"""
+    start = _as_date(start_date)
+    end = _as_date(end_date)
+    try:
+        return resolve_identity_record(db, account, start)
+    except BusinessError as error:
+        if (error.code == ErrorCode.TAXPAYER_IDENTITY_UNCONFIRMED
+                and (error.data or {}).get("reason") == "before_baseline"):
+            rows = _active_rows(db, account.id).filter(
+                models.TaxpayerTypeHistory.effective_date.isnot(None)).all()
+            if rows:
+                earliest = min(row.effective_date for row in rows)
+                if earliest <= end:
+                    return resolve_identity_record(db, account, earliest)
+        raise
+
+
+def resolve_identity_for_period_by_account(db: Session, account_id: int,
+                                           start_date, end_date) -> dict:
+    account = db.query(models.Account).filter(models.Account.id == account_id).first()
+    if not account:
+        raise BusinessError(code=ErrorCode.ACCOUNT_NOT_FOUND,
+                            data={"account_id": account_id})
+    return resolve_identity_for_period(db, account, start_date, end_date)
+
+
 def record_initial_history(db: Session, account, taxpayer_type: Optional[str] = None,
                            effective_period: Optional[str] = None,
                            *, effective_date=None, basis: str = "账本创建"):
@@ -218,7 +245,12 @@ def record_type_change(db: Session, account, new_type: str, *,
                         confirmation_status=_CONFIRMED, is_initial=False,
                         confirmed_at=datetime.now())
     db.add(row)
-    account.taxpayer_type_l3 = new_type
+    db.flush()
+    try:
+        current = resolve_identity_record(db, account, date.today())
+        account.taxpayer_type_l3 = current["taxpayer_type_l3"]
+    except BusinessError:
+        account.taxpayer_type_l3 = new_type
     db.flush()
     return row
 

@@ -9,6 +9,8 @@
 from datetime import date, datetime
 from decimal import Decimal
 
+import uuid
+
 import models
 from engine_tax import TaxAccrualEngine
 from finance_integration import post_journal
@@ -168,3 +170,21 @@ class TestAccountingGuideIdentitySegments:
             ("small_scale", "2026-04-01", "2026-06-16", 1000.0, 10.0, "小规模纳税人"),
             ("general", "2026-06-17", "2026-06-30", 3000.0, 120.0, "一般纳税人"),
         ]
+
+    def test_new_account_current_period_income_tax_and_guide(self, client, db):
+        code = f"NEW-PERIOD-{uuid.uuid4().hex[:8]}"
+        created = client.post("/api/accounts", json={
+            "name": "虚构新账本", "code": code, "taxpayer_type": "small_scale",
+        }, headers=make_headers(operator="user", account_id="1"))
+        assert created.status_code == 200, created.text
+        account_id = created.json()["id"]
+        account_headers = make_headers(operator="user", account_id=str(account_id))
+        today = date.today()
+        quarter = (today.month - 1) // 3 + 1
+
+        guide = client.get("/api/accounting-guide", params={
+            "year": today.year, "quarter": quarter}, headers=account_headers)
+        assert guide.status_code == 200, guide.text
+        income = client.get("/api/income-tax-report", params={
+            "year": today.year, "quarter": quarter}, headers=account_headers)
+        assert income.status_code == 200, income.text

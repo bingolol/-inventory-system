@@ -18,7 +18,8 @@ from utils import _d, Q2
 from utils.period import quarter_bounds
 from errors import BusinessError, ErrorCode
 from crud.finance.income_statement import generate_income_statement
-from policy.entity_profile import load_profile
+from policy.entity_profile import build_profile
+from services.taxpayer_history import resolve_identity_for_period
 from policy.policy_engine import calculate_income_tax as policy_income_tax
 
 router = APIRouter()
@@ -86,7 +87,11 @@ async def get_income_tax_report(
         taxable_income = Decimal('0')
 
     # 使用 policy_engine 计算所得税；报表可回溯历史期间，画像按所属期解析。
-    profile = load_profile(db, account_id, ref_date=start_date.date())
+    account = db.query(Account).filter(Account.id == account_id).first()
+    identity = resolve_identity_for_period(db, account, start_date, end_date)
+    profile = build_profile(
+        account, start_date.date(), vat_type_override=identity["taxpayer_type_l3"],
+        surcharge_halved_l3=account.surcharge_halved_l3)
     tax_result = policy_income_tax(
         profile=profile,
         profit=taxable_income,
