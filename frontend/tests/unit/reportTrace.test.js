@@ -99,10 +99,10 @@ describe('报表页数字下钻工具', () => {
     expect(reportTraceTitle(null)).toBe('数字下钻')
   })
 
-  it('照填清单无行级来源时提示下钻，不写成无来源或 0', () => {
+  it('照填清单无行级来源时显示来源说明，不写成 0', () => {
     expect(fillSourceText({
       value_status: 'known', source_summary: '报表汇总，无逐笔来源', source_links: [],
-    })).toBe('下钻查看逐笔来源')
+    })).toBe('报表汇总，无逐笔来源')
     expect(fillSourceText({
       value_status: 'known', source_summary: '凭证收入（2026-09-10）',
       source_links: [{ source_type: 'account_move', source_id: 1 }],
