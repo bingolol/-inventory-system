@@ -46,6 +46,14 @@
 
     <section>
       <h3>规则（{{ rules.length }}）</h3>
+      <p class="kr-hint" data-testid="kr-learning-card-count">
+        全库学习卡 {{ learningCardCount }} / {{ libraryTotal || libraryRules.length }}
+        <template v-if="rulesWithoutCard.length">
+          ；待补充 {{ rulesWithoutCard.length }} 条：
+          {{ rulesWithoutCard.map(item => item.rule_id).join('、') }}
+        </template>
+        <template v-else>；全部规则都有学习卡</template>
+      </p>
       <template v-if="rules.length">
         <div class="kr-table-wrap">
           <table class="kr-table" data-testid="kr-rules-table">
@@ -190,6 +198,8 @@ const STATUS_LABELS = {
 const coverage = ref(null)
 const gaps = ref(null)
 const rules = ref([])
+const libraryRules = ref([])
+const libraryTotal = ref(0)
 const searchGaps = ref([])
 const targetValue = ref('')
 const keyword = ref('')
@@ -331,6 +341,10 @@ const coverageGroups = computed(() => {
 
 const gapItems = computed(() => gaps.value?.items || [])
 const pendingRuleItems = computed(() => gaps.value?.pending_rule_items || [])
+const learningCardCount = computed(
+  () => libraryRules.value.filter(rule => rule.learning_card?.definition).length)
+const rulesWithoutCard = computed(
+  () => libraryRules.value.filter(rule => !rule.learning_card?.definition))
 
 function knowledgeParams() {
   const accountId = Number(localStorage.getItem('currentAccountId') || '')
@@ -365,8 +379,13 @@ async function search() {
       params.target_key = rest.join(':')
     }
     if (keyword.value.trim()) params.q = keyword.value.trim()
+    const filtered = Boolean(params.target_type || params.q)
     const result = await listKnowledgeRules(params)
     rules.value = result.items || []
+    if (!filtered) {
+      libraryRules.value = result.items || []
+      libraryTotal.value = result.total ?? libraryRules.value.length
+    }
     searchGaps.value = (result.gaps || []).filter(
       item => item.target_key && item.target_key !== '<filter>')
   } catch (err) {

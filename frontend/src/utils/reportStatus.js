@@ -1,4 +1,6 @@
 /** 报表版本六态文案：后端只给状态键，页面统一翻译，避免把用户声明说成已受理。 */
+import { TAX_TYPE_LABELS } from './reportFill'
+
 const TEXTS = {
   exported: { exported: '已导出', not_exported: '未导出' },
   submitted: {
@@ -57,7 +59,8 @@ export function chainItemDetail(item = {}) {
   if (item.key === 'posted') {
     const numbers = detail.voucher_numbers || []
     if (numbers.length) return `凭证号：${numbers.join('、')}`
-    return (detail.due || []).map(row => `应缴 ${row.amount} 元（${row.tax_type}）`).join('；')
+    return (detail.due || []).map(
+      row => `应缴 ${row.amount} 元（${TAX_TYPE_LABELS[row.tax_type] || '其他税种'}）`).join('；')
   }
   if (item.key === 'archived') {
     const latest = detail.latest

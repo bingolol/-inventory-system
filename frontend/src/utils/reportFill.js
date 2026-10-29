@@ -5,6 +5,9 @@ export const STATEMENT_LABELS = {
   income_statement: '利润表（会小企02表）',
   cash_flow_statement: '现金流量表（会小企03表）',
 }
+const SHORT_STATEMENT_LABELS = {
+  balance_sheet: '资产负债表', income_statement: '利润表', cash_flow_statement: '现金流量表',
+}
 export const PREFIX = { balance_sheet: 'BS', income_statement: 'IS', cash_flow_statement: 'CF' }
 export const COLUMN_LABELS = {
   end_amount: '期末', start_amount: '年初',
@@ -32,6 +35,32 @@ export const EXPLANATION_STATUS_LABELS = { draft: '草稿', confirmed: '已确�
 export const EXPLANATION_STATUS_TYPES = { draft: 'warning', confirmed: 'success', archived: 'info' }
 export const SOURCE_LABELS = {
   external_tax_page: '税务网页', internal_check: '内部校验', user_note: '用户备注',
+}
+export const CHECK_LABELS = {
+  cumulative_bridge: '累计衔接',
+  unallocated_profit_bridge: '未分配利润跨表',
+  opening_balance_check: '年初余额衔接',
+  inventory_classification_missing: '存货分类',
+  expense_detail_classification_missing: '费用明细分类',
+  financial_classification_missing: '财务费用分类',
+  income_detail_classification_missing: '营业外明细分类',
+  cash_flow_unbalanced: '现金流不平',
+  cash_flow_classification_missing: '现金流分类',
+  balance_sheet_unbalanced: '资产负债表不平',
+  ledger_missing: '账簿缺失',
+  missing_depreciation: '折旧缺期',
+  suspicious_source: '疑似测试库存来源',
+}
+
+export function checkLabel(code) {
+  return CHECK_LABELS[code] || '内部校验'
+}
+
+export function formatTargetKey(targetKey) {
+  const text = String(targetKey || '')
+  const [statement, ...rest] = text.split(':')
+  if (!rest.length) return text
+  return `${SHORT_STATEMENT_LABELS[statement] || statement} · ${rest.join(':')}`
 }
 const TSV_HEADERS = ['表名', '属期', '行次', '项目', '列名', '单位', '建议值', '来源', '旧值', '新值', '理由']
 
@@ -73,9 +102,13 @@ export function buildTraceParams(statement, row, column, anchorKey) {
 export function reportTraceTitle(trace) {
   if (!trace) return '数字下钻'
   const line = trace.line || {}
-  const rowPart = line.row === null || line.row === undefined ? '' : `第${line.row}行 `
+  const synthetic = Boolean(trace.synthetic_warning)
+  const statementPart = synthetic
+    ? '内部校验'
+    : (trace.statement_label || STATEMENT_LABELS[trace.statement] || '')
+  const rowPart = line.row ? `第${line.row}行 ` : ''
   return [
-    trace.statement_label || STATEMENT_LABELS[trace.statement] || '',
+    statementPart,
     `${rowPart}${line.label || line.code || ''}`.trim(),
     COLUMN_LABELS[trace.column] || trace.column || '',
     trace.period || '',
@@ -85,7 +118,7 @@ export function reportTraceTitle(trace) {
 export function fillSourceText(row) {
   if (!row) return '待确认'
   if (row.value_status === 'known' && !(row.source_links || []).length) {
-    return '下钻查看逐笔来源'
+    return row.source_summary || '报表汇总，无逐笔来源'
   }
   return row.source_summary || '待确认'
 }
@@ -200,9 +233,6 @@ export function suggestionLabel(warning) {
   return `建议${DECISION_LABELS[warning.suggested_category] || warning.suggested_category}`
 }
 
-const SHORT_STATEMENT_LABELS = {
-  balance_sheet: '资产负债表', income_statement: '利润表', cash_flow_statement: '现金流量表',
-}
 export const TAX_TYPE_LABELS = {
   vat: '增值税', surcharge: '附加税', cit: '企业所得税', iit: '个人所得税',
 }
@@ -214,20 +244,31 @@ const TRACE_SOURCE_TYPE_MAP = {
   intake_fact: 'intake_fact', tax_declaration: 'tax_declaration',
   bank_transaction: 'bank_transaction', user_statement: 'user_statement', rule: 'rule',
 }
+export const TRACE_SOURCE_TYPE_LABELS = {
+  account_move: '凭证', business_fact: '业务事实', bank_transaction: '银行流水',
+  bank_txn: '银行流水', cash_txn: '现金流水', cash_flow: '现金流水',
+  report_version: '报表版本', report_evidence: '报表证据',
+  intake_fact: '资料事实', tax_declaration: '申报快照', user_statement: '用户说明',
+  rule: '规则',
+}
 
 export function traceSourceSummary(trace) {
   if (trace?.source_summary) return trace.source_summary
   const links = trace?.source_links || []
   if (links.length) {
     const first = links[0]
-    const note = String(first.note || first.source_type || '来源').replace(/[\r\n]+/g, ' ')
+    const note = String(first.note || TRACE_SOURCE_TYPE_LABELS[first.source_type] || '来源')
+      .replace(/[\r\n]+/g, ' ')
     return `行级来源：${note}${links.length > 1 ? ` 等 ${links.length} 条` : ''}`
   }
   const components = trace?.components || []
   if (!components.length) return '无逐笔来源'
   const first = components[0]
   const source = (first.sources || [])[0]
-  const note = source ? String(source.note || source.source_type || '').replace(/[\r\n]+/g, ' ') : ''
+  const note = source
+    ? String(source.note || TRACE_SOURCE_TYPE_LABELS[source.source_type] || '')
+      .replace(/[\r\n]+/g, ' ')
+    : ''
   const suffix = components.length > 1 ? ` 等 ${components.length} 项` : ''
   return `${first.label || '组成项'} ${first.amount}${note ? `（${note}）` : ''}${suffix}`
 }
@@ -403,7 +444,7 @@ export function collectTraceSourceRefs(trace, limit = 50) {
         period: source.period ?? null,
         as_of: null,
         verification: source.verification || 'system_query',
-        note: briefNote(`${prefix}${source.note || source.source_type || '来源'}`),
+        note: briefNote(`${prefix}${source.note || TRACE_SOURCE_TYPE_LABELS[source.source_type] || '来源'}`),
       })
     }
   }
@@ -421,19 +462,25 @@ export function buildTraceDraftPayload(trace, options = {}) {
     throw new Error('缺少报表行定位，无法生成说明草稿')
   }
   const limit = Number.isInteger(options.sourceLimit) ? options.sourceLimit : 50
-  const statementLabel = trace.statement_label || STATEMENT_LABELS[trace.statement] || trace.statement
+  const synthetic = Boolean(trace.synthetic_warning)
+  const statementLabel = synthetic
+    ? '内部校验'
+    : (trace.statement_label || STATEMENT_LABELS[trace.statement] || trace.statement)
   const line = trace.line
-  const rowPart = line.row === null || line.row === undefined ? '' : `第${line.row}行`
+  const rowPart = line.row ? `第${line.row}行` : ''
   const columnLabel = COLUMN_LABELS[trace.column] || trace.column || ''
-  const position = `${statementLabel}${rowPart}${line.label || line.code}（${columnLabel}）`
+  const position = synthetic
+    ? `${statementLabel} · ${line.label || line.code}（${columnLabel}）`
+    : `${statementLabel}${rowPart}${line.label || line.code}（${columnLabel}）`
   const { refs, truncated } = collectTraceSourceRefs(trace, limit)
+  const warningId = (trace.warnings || []).length === 1 ? trace.warnings[0].id : undefined
   const ruleIds = traceRuleIds(trace)
   const amountText = trace.amount === null || trace.amount === undefined ? '待确认' : `${trace.amount} 元`
   const unresolved = unexplainedBalanceText(trace)
   const componentLines = (trace.components || []).map(item => {
     const source = (item.sources || [])[0]
     const sourceText = source
-      ? `；${source.note || source.source_type || '来源'}${source.period ? `（${source.period}）` : ''}`
+      ? `；${source.note || TRACE_SOURCE_TYPE_LABELS[source.source_type] || '来源'}${source.period ? `（${source.period}）` : ''}`
       : ''
     return `- ${item.label} ${item.amount}${item.period ? `（${item.period}）` : ''}${sourceText}`
   })
@@ -455,7 +502,7 @@ export function buildTraceDraftPayload(trace, options = {}) {
     '未知或未解释项：', ...(unknownLines.length ? unknownLines : ['- 无']),
     '变化解释：', ...comparisonLines,
     `规则依据：${ruleLine}`,
-    `定位：${trace.anchor_key || '待确认'} / ${trace.statement}:${line.code}`,
+    `定位：${synthetic ? `内部校验 / ${line.code}` : `${trace.anchor_key || '待确认'} / ${trace.statement}:${line.code}`}`,
     ...(truncated ? [`来源较多，草稿只保留前 ${limit} 条；完整来源在数字下钻查看。`] : []),
     '处理口径：未解释余额单列，未知不当作 0；本说明不改账，确认不代表税务页面已接受。',
   ]
@@ -475,11 +522,14 @@ export function buildTraceDraftPayload(trace, options = {}) {
   ]
   return {
     target_key: `${trace.statement}:${line.code}`,
-    title: `${statementLabel}${rowPart}${line.label || line.code}（${columnLabel}）数字解释`.slice(0, 200),
+    title: (synthetic
+      ? `${line.label || line.code}（${columnLabel}）数字解释`
+      : `${statementLabel}${rowPart}${line.label || line.code}（${columnLabel}）数字解释`).slice(0, 200),
     body_plain: plainLines.join('\n'),
     body_markdown: markdownLines.join('\n'),
     rule_ids: ruleIds,
     source_refs: refs,
+    ...(warningId ? { warning_id: warningId } : {}),
     ...(trace.anchor_key ? { anchor_key: trace.anchor_key } : {}),
     ...(trace.version_id ? { version_id: trace.version_id } : {}),
   }

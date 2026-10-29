@@ -15,7 +15,11 @@
         </template>
       </el-table-column>
       <el-table-column prop="title" label="标题" min-width="220" show-overflow-tooltip />
-      <el-table-column prop="target_key" label="定位" min-width="170" show-overflow-tooltip />
+      <el-table-column label="定位" min-width="170" show-overflow-tooltip>
+        <template #default="{ row }">
+          <span :title="row.target_key">{{ formatTargetKey(row.target_key) }}</span>
+        </template>
+      </el-table-column>
       <el-table-column label="关联警告" min-width="160">
         <template #default="{ row }">
           <template v-if="warningOf(row.warning_id)">
@@ -71,7 +75,8 @@ import {
 } from '../api/reportFill'
 import { formatDateTime } from '../utils/format'
 import { handleError } from '../utils/errorHandler'
-import { EXPLANATION_STATUS_LABELS, EXPLANATION_STATUS_TYPES, copyText, plainToMarkdown } from '../utils/reportFill'
+import { EXPLANATION_STATUS_LABELS, EXPLANATION_STATUS_TYPES, copyText, formatTargetKey,
+  plainToMarkdown } from '../utils/reportFill'
 
 const props = defineProps({
   explanations: { type: Array, default: () => [] },

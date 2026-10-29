@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest'
 import {
-  buildRowOptions, decisionPayload, displayAmount, fillRowsToTsv, filterFillRows,
-  oldToNew, plainToMarkdown, suggestionLabel, warningImportPayload,
+  buildRowOptions, buildTraceDraftPayload, decisionPayload, displayAmount, fillRowsToTsv,
+  fillSourceText, filterFillRows, oldToNew, plainToMarkdown, reportTraceTitle, suggestionLabel,
+  warningImportPayload,
 } from '../../src/utils/reportFill'
 
 const report = {
@@ -111,5 +112,58 @@ describe('照填清单工具', () => {
       .toBe('建议需核实')
     expect(suggestionLabel({ category: 'verify', suggested_category: 'verify' })).toBe('')
     expect(suggestionLabel({ category: 'pending_confirm', suggested_category: '' })).toBe('')
+  })
+})
+
+describe('虚拟警告下钻文案', () => {
+  const syntheticTrace = {
+    statement: 'income_statement',
+    statement_label: '利润表（会小企02表）',
+    line: { code: 'IS-0', label: '联想Q7显示器', row: 0 },
+    column: 'end_amount',
+    period: '2026-01-01~2026-12-31',
+    amount: null,
+    components: [],
+    unknowns: [{ code: 'synthetic_warning', item: '联想Q7显示器', message: '内部校验来源' }],
+    rules: [],
+    source_links: [],
+    source_summary: '缺少折旧流水：2026-07、2026-08；请审阅资产并通过正式计提入口处理',
+    comparison: { available: false, reason: '该警告不是报表行，没有上期/年初报表行可对比' },
+    synthetic_warning: true,
+    anchor_key: 'annual:2026-01-01:2026-12-31',
+    warnings: [{ id: 36 }],
+  }
+
+  it('标题不出现第0行或英文字段', () => {
+    const title = reportTraceTitle(syntheticTrace)
+    expect(title).toContain('内部校验')
+    expect(title).toContain('联想Q7显示器')
+    expect(title).not.toContain('第0行')
+    expect(title).not.toContain('income_statement')
+  })
+
+  it('复制草稿用内部校验定位，不暴露 income_statement', () => {
+    const payload = buildTraceDraftPayload(syntheticTrace)
+    expect(payload.title).not.toContain('第0行')
+    expect(payload.title).toContain('联想Q7显示器')
+    expect(payload.body_plain).toContain('内部校验')
+    expect(payload.body_plain).not.toContain('第0行')
+    expect(payload.body_plain).not.toContain('income_statement')
+    expect(payload.target_key).toBe('income_statement:IS-0')
+    expect(payload.warning_id).toBe(36)
+  })
+})
+
+describe('照填清单来源说明', () => {
+  it('已知行没有逐笔链接时显示来源说明，不显示下钻提示', () => {
+    expect(fillSourceText({
+      value_status: 'known', source_links: [], source_summary: '报表汇总，无逐笔来源',
+    })).toBe('报表汇总，无逐笔来源')
+    expect(fillSourceText({
+      value_status: 'known', source_links: [], source_summary: '正式科目及报表汇总',
+    })).toBe('正式科目及报表汇总')
+    expect(fillSourceText({
+      value_status: 'pending', source_links: [], source_summary: '待确认',
+    })).toBe('待确认')
   })
 })

@@ -171,6 +171,25 @@ describe('规则库页面', () => {
     wrapper.unmount()
   })
 
+  it('显示全库学习卡计数和空卡清单', async () => {
+    listKnowledgeRules.mockResolvedValue({
+      items: [
+        rule,
+        { ...rule, rule_id: 'ACC-CF-004', title: '会小企03表第4行 支付的职工薪酬', learning_card: null },
+      ],
+      total: 2,
+      gaps: [],
+    })
+    const wrapper = render()
+    await flushPromises()
+
+    const count = wrapper.get('[data-testid="kr-learning-card-count"]')
+    expect(count.text()).toContain('学习卡 1 / 2')
+    expect(count.text()).toContain('待补充 1 条')
+    expect(count.text()).toContain('ACC-CF-004')
+    wrapper.unmount()
+  })
+
   it('规则表显示 rule_id、版本、生效期、来源、关联目标和状态', async () => {
     const wrapper = render()
     await flushPromises()

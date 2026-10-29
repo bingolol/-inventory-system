@@ -68,7 +68,8 @@
                     <div class="component-sources">
                       <h5>来源（{{ row.sources?.length || 0 }}）</h5>
                       <ul v-if="row.sources?.length" class="trace-list">
-                        <li v-for="(source, index) in row.sources" :key="`${source.source_type}-${source.source_id}-${index}`">
+                        <li v-for="(source, index) in row.sources" :key="`${source.source_type}-${source.source_id}-${index}`"
+                          :title="source.source_type">
                           {{ sourceLinkText(source) }}
                         </li>
                       </ul>
@@ -109,7 +110,8 @@
           <section data-testid="trace-row-source-links">
             <h4>行级来源链接（{{ trace.source_links?.length || 0 }}）</h4>
             <ul v-if="trace.source_links?.length" class="trace-list">
-              <li v-for="(link, index) in trace.source_links" :key="`${link.source_type}-${link.source_id}-${index}`">
+              <li v-for="(link, index) in trace.source_links" :key="`${link.source_type}-${link.source_id}-${index}`"
+                :title="link.source_type">
                 {{ sourceLinkText(link) }}
               </li>
             </ul>
@@ -262,9 +264,9 @@ import {
 } from '../api/reportFill'
 import { handleError } from '../utils/errorHandler'
 import {
-  COLUMN_LABELS, STATUS_LABELS, buildTraceDraftPayload, componentTaxText, displayAmount,
-  reportTraceAmount, reportTraceTitle, traceComparisonSummary, traceSourceSummary,
-  unexplainedBalanceText,
+  COLUMN_LABELS, STATUS_LABELS, TRACE_SOURCE_TYPE_LABELS, buildTraceDraftPayload,
+  componentTaxText, displayAmount, reportTraceAmount, reportTraceTitle,
+  traceComparisonSummary, traceSourceSummary, unexplainedBalanceText,
 } from '../utils/reportFill'
 import ReportRuleDetail from './ReportRuleDetail.vue'
 
@@ -283,11 +285,7 @@ const expandedPanels = ref([])
 const ruleDetails = ref({})
 const ruleLoading = ref({})
 
-const SOURCE_TYPE_LABELS = {
-  account_move: '凭证', business_fact: '业务事实', bank_transaction: '银行流水',
-  report_version: '报表版本', report_evidence: '原件', intake_fact: '资料事实',
-  tax_declaration: '申报', user_statement: '用户说明', rule: '规则',
-}
+const SOURCE_TYPE_LABELS = TRACE_SOURCE_TYPE_LABELS
 
 const columnLabel = column => COLUMN_LABELS[column] || column || '—'
 const coverageLabel = status => ({ complete: '来源完整', partial: '部分来源', unknown: '来源未知' })[status] || status
@@ -314,14 +312,14 @@ function sourceText(component) {
   const sources = component.sources || []
   if (!sources.length) return '无逐笔来源'
   const first = sources[0]
-  const note = first.note || first.source_type || '来源'
+  const note = first.note || SOURCE_TYPE_LABELS[first.source_type] || '来源'
   return sources.length > 1 ? `${note} 等 ${sources.length} 条` : note
 }
 
 function sourceLinkText(link) {
   if (!link) return ''
   return [
-    SOURCE_TYPE_LABELS[link.source_type] || link.source_type,
+    SOURCE_TYPE_LABELS[link.source_type] || '来源',
     link.source_id ? `#${link.source_id}` : '',
     link.amount ? `金额 ${link.amount}` : '',
     link.note || '',
@@ -405,12 +403,15 @@ async function load() {
   expandedPanels.value = []
   ruleDetails.value = {}
   ruleLoading.value = {}
-  const { statement, line, column, version_id: versionId, anchor_key: anchorKey } = props.params
+  const { statement, line, column, version_id: versionId, anchor_key: anchorKey,
+    warning_id: warningId } = props.params
   try {
     if (versionId) {
-      trace.value = await getReportVersionTrace(versionId, { statement, line, column })
+      trace.value = await getReportVersionTrace(versionId, { statement, line, column, warning_id: warningId })
     } else {
-      trace.value = await getReportTrace({ anchor_key: anchorKey, statement, line, column })
+      trace.value = await getReportTrace({
+        anchor_key: anchorKey, statement, line, column, warning_id: warningId,
+      })
     }
   } catch (err) {
     error.value = handleError(err, { defaultMsg: '读取数字下钻失败' }).message

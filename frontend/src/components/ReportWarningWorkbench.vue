@@ -47,7 +47,9 @@
         <template #default="{ row }">
           <div>{{ row.row_code }} · {{ row.field_label || row.row_code }}</div>
           <small class="wb-muted">
-            <template v-if="row.check_code">{{ row.check_code }} · </template>
+            <template v-if="row.check_code">
+              <span :title="row.check_code">{{ checkLabel(row.check_code) }}</span> ·
+            </template>
             {{ COLUMN_LABELS[row.column_code] || row.column_code }} · {{ row.unit }} ·
             {{ row.period_start }} 至 {{ row.period_end }}
           </small>
@@ -266,8 +268,8 @@ import {
 import { handleError } from '../utils/errorHandler'
 import {
   CATEGORY_LABELS, CATEGORY_TYPES, COLUMN_LABELS, COLUMN_OPTIONS, DECISION_LABELS,
-  SOURCE_LABELS, STATUS_LABELS, STATUS_TYPES, buildRowOptions, copyText, decisionPayload,
-  displayAmount, plainToMarkdown, suggestionLabel, warningImportPayload,
+  SOURCE_LABELS, STATUS_LABELS, STATUS_TYPES, buildRowOptions, checkLabel, copyText,
+  decisionPayload, displayAmount, plainToMarkdown, suggestionLabel, warningImportPayload,
 } from '../utils/reportFill'
 
 const props = defineProps({
@@ -321,6 +323,7 @@ function traceParams(warning) {
     column: warning.column_code,
     version_id: warning.version_id,
     anchor_key: warning.anchor_key,
+    warning_id: warning.id,
   }
 }
 

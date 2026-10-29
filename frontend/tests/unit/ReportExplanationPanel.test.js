@@ -21,15 +21,25 @@ const targetOnlyDraft = {
   confirmed_at: null,
 }
 
+const incomeDraft = {
+  ...targetOnlyDraft,
+  id: 10,
+  title: '利润表第15行 管理费用（本年累计）数字解释',
+  target_key: 'income_statement:IS-15',
+}
+
 describe('说明草稿页', () => {
   it('显示来自数字下钻的 target-only 草稿、定位和可确认操作', async () => {
     const wrapper = mount(ReportExplanationPanel, {
-      props: { explanations: [targetOnlyDraft], warnings: [] },
+      props: { explanations: [targetOnlyDraft, incomeDraft], warnings: [] },
       global: { plugins: [ElementPlus] },
     })
     await flushPromises()
     expect(wrapper.text()).toContain('说明草稿')
-    expect(wrapper.text()).toContain('balance_sheet:BS-36')
+    expect(wrapper.text()).toContain('资产负债表 · BS-36')
+    expect(wrapper.text()).toContain('利润表 · IS-15')
+    expect(wrapper.text()).not.toContain('balance_sheet:BS-36')
+    expect(wrapper.text()).not.toContain('income_statement:IS-15')
     expect(wrapper.text()).toContain('应交税费')
     expect(wrapper.text()).toContain('草稿')
     expect(wrapper.text()).toContain('确认')

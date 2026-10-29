@@ -119,6 +119,13 @@ function render() {
   })
 }
 
+function renderWith(customParams) {
+  return mount(ReportTraceDrawer, {
+    props: { modelValue: true, params: customParams },
+    global: { stubs, plugins: [createPinia()] },
+  })
+}
+
 beforeEach(() => {
   vi.clearAllMocks()
   localStorage.setItem('currentAccountId', '1')
@@ -142,6 +149,21 @@ beforeEach(() => {
 })
 
 describe('数字下钻抽屉：摘要、展开与说明草稿', () => {
+  it('警告下钻把 warning_id 传给接口', async () => {
+    const wrapper = renderWith({
+      ...params,
+      statement: 'income_statement',
+      line: 'IS-0',
+      anchor_key: 'annual:2026-01-01:2026-12-31',
+      warning_id: 36,
+    })
+    await flushPromises()
+    expect(getReportTrace).toHaveBeenCalledWith(expect.objectContaining({
+      warning_id: 36, line: 'IS-0', statement: 'income_statement',
+    }))
+    wrapper.unmount()
+  })
+
   it('默认只展示金额、一行来源和 coverage，明细折叠', async () => {
     const wrapper = render()
     await flushPromises()

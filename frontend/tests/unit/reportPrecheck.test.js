@@ -47,9 +47,9 @@ const precheck = {
   ],
   income_tax_bridge: {
     columns: [
-      { key: 'book_expense', label: '利润表第31行 所得税费用（本年累计）', amount: '381.81', source: 'IS-31 cumulative_amount', note: '按权责发生制计入当期损益' },
-      { key: 'declared_due', label: '申报表第32行 本期应补（退）所得税额', amount: '375.42', source: 'IncomeTaxDeclaration#1', note: '按累计税基计算' },
-      { key: 'paid', label: '已缴所得税', amount: '6.39', source: 'Payment#1', note: '实际缴款' },
+      { key: 'book_expense', label: '利润表第31行 所得税费用（本年累计）', amount: '381.81', source: '利润表第31行·本年累计（账内）', note: '按权责发生制计入当期损益' },
+      { key: 'declared_due', label: '申报表第32行 本期应补（退）所得税额', amount: '375.42', source: '申报快照#1', note: '按累计税基计算' },
+      { key: 'paid', label: '已缴所得税', amount: '6.39', source: '缴款记录#1', note: '实际缴款' },
     ],
     differences: [
       { key: 'expense_vs_due', label: '所得税费用累计 − 申报第32行应补（退）', amount: '6.39', explanation: '已预缴与计提时点差异', equals_check: false },

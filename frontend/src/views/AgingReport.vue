@@ -97,7 +97,8 @@
           </el-table-column>
           <el-table-column prop="payment_status" label="状态" min-width="80" align="center">
             <template #default="{ row }">
-              <StatusTag v-if="enumsReady" :status="row.payment_status" type="payment_status" />
+              <StatusTag v-if="enumsReady" :status="row.payment_status" type="payment_status"
+                :label="row.payment_status === 'invoice' ? '发票' : null" />
               <span v-else class="text-muted">-</span>
             </template>
           </el-table-column>

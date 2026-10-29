@@ -55,7 +55,8 @@
         <el-table-column label="建议值" min-width="132" align="right">
           <template #default="{ row }">
             <span class="money" :class="{ 'fill-pending-text': row.value_status !== 'known' }">
-              {{ displayAmount(row.suggested_value) }}
+              {{ row.suggested_value === null || row.suggested_value === undefined || row.suggested_value === ''
+                ? '—' : displayAmount(row.suggested_value) }}
             </span>
             <span v-if="row.value_status !== 'known'" class="status-badge warning fill-pending-tag">待确认</span>
           </template>

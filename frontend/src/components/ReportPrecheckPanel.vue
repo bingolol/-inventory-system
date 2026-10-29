@@ -112,7 +112,7 @@
 
 <script setup>
 import { computed, ref } from 'vue'
-import { displayAmount } from '../utils/reportFill'
+import { displayAmount, checkLabel } from '../utils/reportFill'
 
 const props = defineProps({
   precheck: { type: Object, default: null },
@@ -131,21 +131,6 @@ const statementLabels = {
   balance_sheet: '资产负债表',
   income_statement: '利润表',
   cash_flow_statement: '现金流量表',
-}
-const checkLabels = {
-  cumulative_bridge: '累计衔接',
-  unallocated_profit_bridge: '未分配利润跨表',
-  opening_balance_check: '年初余额衔接',
-  inventory_classification_missing: '存货分类',
-  expense_detail_classification_missing: '费用明细分类',
-  financial_classification_missing: '财务费用分类',
-  income_detail_classification_missing: '营业外明细分类',
-  cash_flow_unbalanced: '现金流不平',
-  cash_flow_classification_missing: '现金流分类',
-  balance_sheet_unbalanced: '资产负债表不平',
-  ledger_missing: '账簿缺失',
-  missing_depreciation: '折旧缺期',
-  suspicious_source: '疑似测试库存来源',
 }
 const levelClasses = {
   passed: 'success',
@@ -173,9 +158,6 @@ const missingText = computed(() => ((props.precheck && props.precheck.missing_pe
 
 function statementShort(statement) {
   return statementLabels[statement] || statement
-}
-function checkLabel(code) {
-  return checkLabels[code] || code
 }
 function levelClass(level) {
   return levelClasses[level] || 'info'

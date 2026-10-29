@@ -88,6 +88,8 @@ beforeEach(() => {
     closing_balance: '100',
     items: [{
       date: '2026-10-01', description: '销售单', amount: '100', payment_status: 'unpaid'
+    }, {
+      date: '2026-10-02', description: '发票', amount: '100', payment_status: 'invoice'
     }]
   })
   getCustomers.mockResolvedValue({ items: [] })
@@ -112,6 +114,10 @@ describe('往来管理对账明细付款状态', () => {
     expect(drawer.exists()).toBe(true)
     expect(drawer.text()).toContain('未支付')
     expect(drawer.text()).not.toContain('unpaid')
+    const statusCells = wrapper.findAll('[data-label="状态"]')
+    const statusText = statusCells.map(cell => cell.text()).join(' ')
+    expect(statusText).toContain('发票')
+    expect(statusText).not.toContain('invoice')
     wrapper.unmount()
   })
 })

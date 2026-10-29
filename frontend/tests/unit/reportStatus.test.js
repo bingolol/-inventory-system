@@ -22,7 +22,7 @@ describe('报表版本六态文案', () => {
     expect(chainItemDetail(item('posted', 'posted', { voucher_numbers: ['记-01', '记-02'] })))
       .toBe('凭证号：记-01、记-02')
     expect(chainItemDetail(item('posted', 'pending', { due: [{ amount: '100.00', tax_type: 'vat' }] })))
-      .toBe('应缴 100.00 元（vat）')
+      .toBe('应缴 100.00 元（增值税）')
   })
 
   it('归档详情显示日期与存储位置，状态摘要保留独立六态', () => {
