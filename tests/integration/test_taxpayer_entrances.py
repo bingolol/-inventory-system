@@ -32,13 +32,14 @@ class TestAccountCreation:
         assert row.basis == '账本创建'
         assert resolve_identity_record(db, account, date(2025, 12, 12))['taxpayer_type_l3'] == 'small_scale'
 
-    def test_create_account_without_date_uses_creation_day(self, client, db):
+    def test_create_account_without_date_uses_baseline(self, client, db):
         created = client.post('/api/accounts', json={
             'name': '虚构默认账本', 'code': 'CREATED-TODAY'}, headers=headers())
         assert created.status_code == 200, created.text
         account = db.query(models.Account).filter_by(code='CREATED-TODAY').one()
         row = _history(db, account.id)[0]
-        assert row.effective_date == account.created_at.date()
+        # 默认取身份历史基线，而不是建账当天，否则历史业务会被判早于基线
+        assert row.effective_date == date(2025, 12, 1)
         assert row.confirmation_status == 'confirmed'
 
 
