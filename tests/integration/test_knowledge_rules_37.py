@@ -18,7 +18,7 @@ def test_learning_card_through_main_app(client, db):
     assert card['judge_points'].startswith('逐明细科目')
     assert card['common_errors']
 
-    plain = client.get('/api/knowledge/rules/ACC-BS-001')
+    plain = client.get('/api/knowledge/rules/ACC-CF-004')
     assert plain.status_code == 200
     assert plain.json()['learning_card'] is None
 

@@ -9,6 +9,7 @@ from sqlalchemy.orm import Session
 import models
 from crud.finance._snapshot import LedgerSnapshot
 from errors import BusinessError, ErrorCode
+from knowledge.case_judgement import CaseContext, attach_case_judgements
 from knowledge.report_rows import TEMPLATE_REPORT_ROWS, data_keys
 from knowledge.resolver import RuleVersionConflict, load_records, resolve_target
 from models_finance import AccountMove, AccountMoveLine, LedgerAccount
@@ -1282,6 +1283,17 @@ def build_number_trace(db: Session, account_id: int, *, statement: str, line: st
     for rule in rules:
         if rule.get('id') == 'RULE-PENDING':
             rule['gap_reason'] = rule.get('gap_reason') or pending_gap
+    attach_case_judgements(rules, CaseContext(
+        statement=statement,
+        line_no=row.get('line_no'),
+        column=column,
+        amount=row_amount,
+        components=tuple(components),
+        report=report,
+        snapshot=sn,
+        start=start,
+        end=end,
+    ))
     unknowns = _unknowns(report, row, difference, row_amount)
     keys = _row_data_keys(statement, row.get('line_no'))
     if not components:

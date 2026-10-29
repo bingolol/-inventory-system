@@ -14,6 +14,13 @@ rules:
   common_errors:
   - 现金与银行存款科目混用
   - 盘点差异直接冲费用
+  learning_card:
+    definition: 库存现金科目 1001 的核算规则：库存现金收付单独核算，期末余额按期初加收款减付款计算，不得与银行存款混用。
+    judge_points: 发生现金收付、现金盘点时适用；盘点差异先经 1901 待处理财产损溢过渡，再按批准结果处理。
+    common_errors:
+    - 现金与银行存款科目混用
+    - 盘点差异直接冲费用
+    impact: 影响 1001 库存现金余额和资产负债表「货币资金」（会小企01表第1行）；差异处理错误会同时影响损益。
   sources:
   - source_type: regulation
     title: 《小企业会计准则》（财会〔2011〕17号）附录 会计科目和主要账务处理
@@ -48,6 +55,12 @@ rules:
   examples: []
   common_errors:
   - 银行流水有、账上未记，长期不做余额调节
+  learning_card:
+    definition: 银行存款科目 1002 的核算规则：以银行流水和银行对账单为外部依据，账面凭证不得用银行流水直接替代。
+    judge_points: 银行收付、期末对账时适用；未达账项通过余额调节表核对，银行流水有而账上未记的必须补记。
+    common_errors:
+    - 银行流水有、账上未记，长期不做余额调节
+    impact: 影响 1002 银行存款余额和资产负债表「货币资金」；未达账项不调节会使货币资金与现金流量表期末现金不勾稽。
   sources:
   - source_type: regulation
     title: 《小企业会计准则》（财会〔2011〕17号）附录 会计科目和主要账务处理
@@ -83,6 +96,13 @@ rules:
   common_errors:
   - 预收款直接冲应收，跳过发货/开票
   - 未开票销售不挂应收也不确认收入
+  learning_card:
+    definition: 应收账款科目 1122 的核算规则：核算已确认收入但尚未收到的销售款，按客户和发票挂账。
+    judge_points: 销售已确认收入但未收款时适用；不得用预收款直接冲应收而不走业务单据；小企业不计提坏账准备，坏账实际发生时才核销。
+    common_errors:
+    - 预收款直接冲应收，跳过发货/开票
+    - 未开票销售不挂应收也不确认收入
+    impact: 影响 1122 余额和资产负债表「应收账款」（会小企01表第4行）；漏挂或错挂会同时影响收入确认与应收余额。
   sources:
   - source_type: regulation
     title: 《小企业会计准则》（财会〔2011〕17号）附录 会计科目和主要账务处理
@@ -117,6 +137,12 @@ rules:
   examples: []
   common_errors:
   - 预付货款长期挂账，不结转存货/成本
+  learning_card:
+    definition: 预付账款科目 1123 的核算规则：核算预付供应商款项。
+    judge_points: 采购预付款时适用；货到票到后转入存货或成本，不得长期挂账代替费用。
+    common_errors:
+    - 预付货款长期挂账，不结转存货/成本
+    impact: 影响 1123 余额和资产负债表「预付账款」（会小企01表第5行，含 2202 借方余额重分类）。
   sources:
   - source_type: regulation
     title: 《小企业会计准则》（财会〔2011〕17号）附录 会计科目和主要账务处理
@@ -151,6 +177,12 @@ rules:
   examples: []
   common_errors:
   - 把费用性支出长期挂其他应收款
+  learning_card:
+    definition: 其他应收款科目 1221 的核算规则：核算员工垫付、赔款等非经营性债权。
+    judge_points: 发生非经营性应收时适用；费用性支出不得长期挂此科目。
+    common_errors:
+    - 把费用性支出长期挂其他应收款
+    impact: 影响 1221 余额和资产负债表「其他应收款」（会小企01表第8行）；费用长期挂账会虚增资产、少计费用。
   sources:
   - source_type: regulation
     title: 《小企业会计准则》（财会〔2011〕17号）附录 会计科目和主要账务处理
@@ -185,6 +217,12 @@ rules:
   examples: []
   common_errors:
   - 手工调整原材料余额，绕过库存流水
+  learning_card:
+    definition: 原材料科目 1403 的核算规则：核算库存材料，按移动加权平均计价。
+    judge_points: 材料入库、出库时适用；必须经库存引擎生成 StockMove，不得手工改余额。
+    common_errors:
+    - 手工调整原材料余额，绕过库存流水
+    impact: 影响 1403 余额、资产负债表「存货」及其中项「原材料」；绕过库存流水会使存货与库存引擎不一致。
   sources:
   - source_type: regulation
     title: 《小企业会计准则》（财会〔2011〕17号）附录 会计科目和主要账务处理
@@ -219,6 +257,12 @@ rules:
   examples: []
   common_errors:
   - 退货用当前平均成本冲回
+  learning_card:
+    definition: 库存商品科目 1405 的核算规则：核算可销售商品，成本按移动加权平均。
+    judge_points: 商品入库、销售出库、退货时适用；销售出库结转 6401；退货用原出库成本冲回。
+    common_errors:
+    - 退货用当前平均成本冲回
+    impact: 影响 1405 余额、资产负债表「存货」及其中项「库存商品」、利润表「营业成本」；退货成本错误会使收入与成本错配。
   sources:
   - source_type: regulation
     title: 《小企业会计准则》（财会〔2011〕17号）附录 会计科目和主要账务处理
@@ -254,6 +298,13 @@ rules:
   common_errors:
   - 固定资产当月新增当月计提折旧
   - 处置时不冲原值
+  learning_card:
+    definition: 固定资产科目 1601 的核算规则：核算固定资产原值。
+    judge_points: 新增、折旧、处置固定资产时适用；当月新增下月计提折旧；处置时通过 1602/6701/6301 结算。
+    common_errors:
+    - 固定资产当月新增当月计提折旧
+    - 处置时不冲原值
+    impact: 影响 1601 原值、资产负债表「固定资产原价」与「固定资产账面价值」；折旧起点错误会连带影响累计折旧和损益。
   sources:
   - source_type: regulation
     title: 《小企业会计准则》（财会〔2011〕17号）附录 会计科目和主要账务处理
@@ -288,6 +339,12 @@ rules:
   examples: []
   common_errors:
   - 用累计折旧直接冲减固定资产原值
+  learning_card:
+    definition: 累计折旧科目 1602 的核算规则：固定资产抵减科目，贷方累计折旧。
+    judge_points: 计提折旧、处置固定资产时适用；当月新增下月提；不得直接冲减 1601 原值。
+    common_errors:
+    - 用累计折旧直接冲减固定资产原值
+    impact: 影响资产负债表「减：累计折旧」与「固定资产账面价值」；冲减原值会同时错报原值和累计折旧两行。
   sources:
   - source_type: regulation
     title: 《小企业会计准则》（财会〔2011〕17号）附录 会计科目和主要账务处理
@@ -322,6 +379,12 @@ rules:
   examples: []
   common_errors:
   - 无形资产当月新增下月摊销
+  learning_card:
+    definition: 无形资产科目 1701 的核算规则：核算无形资产原值。
+    judge_points: 新增、摊销、处置无形资产时适用；当月新增当月摊销；处置当月不再摊销，与固定资产折旧规则相反。
+    common_errors:
+    - 无形资产当月新增下月摊销
+    impact: 影响 1701 原值和资产负债表「无形资产」净额（1701-1702）；摊销起点错误会连带影响累计摊销和损益。
   sources:
   - source_type: regulation
     title: 《小企业会计准则》（财会〔2011〕17号）附录 会计科目和主要账务处理
@@ -356,6 +419,12 @@ rules:
   examples: []
   common_errors:
   - 处置当月继续摊销
+  learning_card:
+    definition: 累计摊销科目 1702 的核算规则：无形资产抵减科目，当月新增当月摊。
+    judge_points: 摊销、处置无形资产时适用；处置当月不再摊；不得直接冲减 1701 原值。
+    common_errors:
+    - 处置当月继续摊销
+    impact: 影响资产负债表「无形资产」净额；处置当月多摊会低估无形资产并多计费用。
   sources:
   - source_type: regulation
     title: 《小企业会计准则》（财会〔2011〕17号）附录 会计科目和主要账务处理
@@ -390,6 +459,12 @@ rules:
   examples: []
   common_errors:
   - 盘盈盘亏长期挂待处理财产损溢
+  learning_card:
+    definition: 待处理财产损溢科目 1901 的核算规则：盘盈盘亏的中转科目。
+    judge_points: 盘点发现差异时适用；经批准后转入营业外收支或管理费用，不得长期挂账。
+    common_errors:
+    - 盘盈盘亏长期挂待处理财产损溢
+    impact: 影响 1901 余额和资产负债表「其他流动资产」；长期挂账会虚增资产、延迟确认损益。
   sources:
   - source_type: regulation
     title: 《小企业会计准则》（财会〔2011〕17号）附录 会计科目和主要账务处理
@@ -424,6 +499,12 @@ rules:
   examples: []
   common_errors:
   - 把借款到账确认收入
+  learning_card:
+    definition: 短期借款科目 2001 的核算规则：核算 1 年内到期的借款本金。
+    judge_points: 取得、归还短期借款时适用；利息计入 6603 财务费用；还款冲本金；借款到账不是收入。
+    common_errors:
+    - 把借款到账确认收入
+    impact: 影响资产负债表「短期借款」（会小企01表第31行）和现金流量表筹资活动；误记收入会虚增收入、少计负债。
   sources:
   - source_type: regulation
     title: 《小企业会计准则》（财会〔2011〕17号）附录 会计科目和主要账务处理
@@ -458,6 +539,12 @@ rules:
   examples: []
   common_errors:
   - 应付账款借方余额不重分类
+  learning_card:
+    definition: 应付账款科目 2202 的核算规则：核算采购应付款。
+    judge_points: 采购入库尚未付款时适用；借方余额在报表层重分类到预付账款；不得用应付账款隐藏费用。
+    common_errors:
+    - 应付账款借方余额不重分类
+    impact: 影响资产负债表「应付账款」（会小企01表第33行）；借方余额不重分类会少列预付账款并以负数负债列示。
   sources:
   - source_type: regulation
     title: 《小企业会计准则》（财会〔2011〕17号）附录 会计科目和主要账务处理
@@ -492,6 +579,12 @@ rules:
   examples: []
   common_errors:
   - 收到预收款即确认收入
+  learning_card:
+    definition: 预收账款科目 2203 的核算规则：核算先收款后发货的预收款。
+    judge_points: 收到预收款时适用；发货、开票时转收入，收款本身不确认收入。
+    common_errors:
+    - 收到预收款即确认收入
+    impact: 影响资产负债表「预收账款」（会小企01表第34行）和利润表「营业收入」；提前确认会使负债少列、收入多计。
   sources:
   - source_type: regulation
     title: 《小企业会计准则》（财会〔2011〕17号）附录 会计科目和主要账务处理
@@ -526,6 +619,12 @@ rules:
   examples: []
   common_errors:
   - 工资发放直接冲费用，不经过应付职工薪酬
+  learning_card:
+    definition: 应付职工薪酬科目 2211 的核算规则：核算应付未付工资、社保等。
+    judge_points: 计提、发放工资时适用；发放时冲减；工资费用按受益部门计入 6601/6602/6401。
+    common_errors:
+    - 工资发放直接冲费用，不经过应付职工薪酬
+    impact: 影响资产负债表「应付职工薪酬」（会小企01表第35行）和利润表费用行；发放直接冲费用会漏列应付余额并错配期间。
   sources:
   - source_type: regulation
     title: 《小企业会计准则》（财会〔2011〕17号）附录 会计科目和主要账务处理
@@ -560,6 +659,12 @@ rules:
   examples: []
   common_errors:
   - 报表只取2221总科目余额
+  learning_card:
+    definition: 应交税费科目 2221 的核算规则：税费总科目，按增值税、所得税、附加税等明细核算。
+    judge_points: 计提、缴纳各税种时适用；报表按明细净额列示，不得用总科目代替明细。
+    common_errors:
+    - 报表只取2221总科目余额
+    impact: 影响资产负债表「应交税费」（会小企01表第36行）；只取总科目会掩盖留抵、多缴和分税种余额。
   sources:
   - source_type: regulation
     title: 《小企业会计准则》（财会〔2011〕17号）附录 会计科目和主要账务处理
@@ -594,6 +699,12 @@ rules:
   examples: []
   common_errors:
   - 红字发票不冲减销项税
+  learning_card:
+    definition: 应交增值税—销项税额明细科目 222101 的核算规则：核算一般纳税人销售发票销项税。
+    judge_points: 开具销售发票、红字发票时适用；红字发票冲减；月末转出未交通过 222106/222107。
+    common_errors:
+    - 红字发票不冲减销项税
+    impact: 影响资产负债表「应交税费」中的增值税净额；红字不冲会使应交税费虚增。
   sources:
   - source_type: regulation
     title: 《小企业会计准则》（财会〔2011〕17号）附录 会计科目和主要账务处理
@@ -629,6 +740,13 @@ rules:
   common_errors:
   - 未认证专票直接抵扣
   - 免税项目进项未转出
+  learning_card:
+    definition: 应交增值税—进项税额明细科目 222102 的核算规则：核算一般纳税人已认证进项专票税额。
+    judge_points: 取得并认证进项专票时适用；未认证不得抵扣；用于免税或福利的进项需转出。
+    common_errors:
+    - 未认证专票直接抵扣
+    - 免税项目进项未转出
+    impact: 影响增值税留抵、应交净额和资产负债表「应交税费」；错误抵扣会错报应纳增值税并扭曲「其他流动资产」中的留抵口径。
   sources:
   - source_type: regulation
     title: 《小企业会计准则》（财会〔2011〕17号）附录 会计科目和主要账务处理
@@ -663,6 +781,12 @@ rules:
   examples: []
   common_errors:
   - 有专票就整季不免税
+  learning_card:
+    definition: 应交增值税—小规模明细科目 222103 的核算规则：核算小规模纳税人应交增值税。
+    judge_points: 小规模纳税人开具专票、发生应税交易时适用；未达起征点普票免税，专票按 1%/3% 计提；减免转入 6301。
+    common_errors:
+    - 有专票就整季不免税
+    impact: 影响 222103 应交增值税余额、资产负债表「应交税费」和利润表「营业外收入」；整季误判免税会错计增值税和减免转入。
   sources:
   - source_type: regulation
     title: 《小企业会计准则》（财会〔2011〕17号）附录 会计科目和主要账务处理
@@ -697,6 +821,12 @@ rules:
   examples: []
   common_errors:
   - 多缴所得税留在应交税费负数负债
+  learning_card:
+    definition: 应交所得税科目 222105 的核算规则：核算计提的企业所得税。
+    judge_points: 月末、季末计提或缴纳企业所得税时适用；借方余额（多缴）在报表重分类为其他流动资产；缴纳时冲减。
+    common_errors:
+    - 多缴所得税留在应交税费负数负债
+    impact: 影响资产负债表「应交税费」和「其他流动资产」；多缴不重分类会以负数负债列示。
   sources:
   - source_type: regulation
     title: 《小企业会计准则》（财会〔2011〕17号）附录 会计科目和主要账务处理
@@ -731,6 +861,12 @@ rules:
   examples: []
   common_errors:
   - 直接结平销项/进项，不走转出未交
+  learning_card:
+    definition: 转出未交增值税科目 222106 的核算规则：月末转出未交增值税的借方过渡科目，与 222107 配对。
+    judge_points: 月末销项大于进项时适用；不得直接结平 222101/222102。
+    common_errors:
+    - 直接结平销项/进项，不走转出未交
+    impact: 影响 222106 与 222107 的配对和资产负债表「应交税费」中的增值税净额；跳过过渡科目会丢失转出轨迹。
   sources:
   - source_type: regulation
     title: 《小企业会计准则》（财会〔2011〕17号）附录 会计科目和主要账务处理
@@ -765,6 +901,12 @@ rules:
   examples: []
   common_errors:
   - 把留抵税额记入未交增值税
+  learning_card:
+    definition: 未交增值税科目 222107 的核算规则：核算期末应交未交增值税。
+    judge_points: 月末转出未交、次月缴纳时适用；缴纳时冲减；留抵不在此科目。
+    common_errors:
+    - 把留抵税额记入未交增值税
+    impact: 影响资产负债表「应交税费」列示；留抵误记会使应交税费虚增负债、少列其他流动资产。
   sources:
   - source_type: regulation
     title: 《小企业会计准则》（财会〔2011〕17号）附录 会计科目和主要账务处理
@@ -799,6 +941,12 @@ rules:
   examples: []
   common_errors:
   - 用企业所得税科目代替工资个税
+  learning_card:
+    definition: 应交个人所得税科目 222108 的核算规则：核算代扣的员工工资个税。
+    judge_points: 发放工资代扣个税、申报缴纳时适用；缴纳时冲减；逐人累计预扣计算不在本系统（见 tax_type:iit 缺口）。
+    common_errors:
+    - 用企业所得税科目代替工资个税
+    impact: 影响资产负债表「应交税费」中的个税明细；科目混用会错分税种负债。
   sources:
   - source_type: regulation
     title: 《小企业会计准则》（财会〔2011〕17号）附录 会计科目和主要账务处理
@@ -833,6 +981,12 @@ rules:
   examples: []
   common_errors:
   - 用已停用的222104旧汇总科目
+  learning_card:
+    definition: 应交城市维护建设税明细科目 222110 的核算规则：附加税明细，按申报分项计提。
+    judge_points: 申报城建税时适用；贷方余额在资产负债表应交税费列示；新业务不得使用已停用的 222104。
+    common_errors:
+    - 用已停用的222104旧汇总科目
+    impact: 影响资产负债表「应交税费」和利润表「税金及附加」（对应 640302）；使用旧汇总科目会让附加税无法按税种核对。
   sources:
   - source_type: regulation
     title: 《小企业会计准则》（财会〔2011〕17号）附录 会计科目和主要账务处理
@@ -867,6 +1021,12 @@ rules:
   examples: []
   common_errors:
   - 教育费附加免征判断套用增值税起征点
+  learning_card:
+    definition: 应交教育费附加明细科目 222111 的核算规则：附加税明细，按申报分项计提。
+    judge_points: 申报教育费附加时适用；教育费附加季度≤30万元（含本数）可能免征，免征判断不套用增值税起征点。
+    common_errors:
+    - 教育费附加免征判断套用增值税起征点
+    impact: 影响资产负债表「应交税费」和利润表「税金及附加」（对应 640303）；免征判断错误会多计或少计附加税费用。
   sources:
   - source_type: regulation
     title: 《小企业会计准则》（财会〔2011〕17号）附录 会计科目和主要账务处理
@@ -901,6 +1061,12 @@ rules:
   examples: []
   common_errors:
   - 地方教育附加未随教育费附加免征
+  learning_card:
+    definition: 应交地方教育附加明细科目 222112 的核算规则：附加税明细，与教育费附加同享季度≤30万元（含本数）免征。
+    judge_points: 申报地方教育附加时适用；按申报分项计提；免征判断与教育费附加一致。
+    common_errors:
+    - 地方教育附加未随教育费附加免征
+    impact: 影响资产负债表「应交税费」和利润表「税金及附加」（对应 640304）；未同步免征会多计费用。
   sources:
   - source_type: regulation
     title: 《小企业会计准则》（财会〔2011〕17号）附录 会计科目和主要账务处理
@@ -935,6 +1101,12 @@ rules:
   examples: []
   common_errors:
   - 没有消费税业务却估填金额
+  learning_card:
+    definition: 应交消费税明细科目 222113 的核算规则：按应税消费品和适用税率计算。
+    judge_points: 发生消费税应税业务时适用；当前业务通常无消费税场景，映射保留，发生时按实际申报计提。
+    common_errors:
+    - 没有消费税业务却估填金额
+    impact: 影响资产负债表「应交税费」和利润表「税金及附加」中的消费税行；估填会虚增税费负债和费用。
   sources:
   - source_type: regulation
     title: 《小企业会计准则》（财会〔2011〕17号）附录 会计科目和主要账务处理
@@ -969,6 +1141,12 @@ rules:
   examples: []
   common_errors:
   - 没有资源税业务却估填金额
+  learning_card:
+    definition: 应交资源税明细科目 222114 的核算规则：按应税资源品和适用税率计算。
+    judge_points: 发生资源税应税业务时适用；当前业务无资源税场景时余额应为 0，发生时按实际申报计提。
+    common_errors:
+    - 没有资源税业务却估填金额
+    impact: 影响资产负债表「应交税费」和利润表「税金及附加」中的资源税行；估填会虚增税费负债和费用。
   sources:
   - source_type: regulation
     title: 《小企业会计准则》（财会〔2011〕17号）附录 会计科目和主要账务处理
@@ -1003,6 +1181,12 @@ rules:
   examples: []
   common_errors:
   - 没有土地增值税业务却估填金额
+  learning_card:
+    definition: 应交土地增值税明细科目 222115 的核算规则：按转让房地产增值额和适用税率计算。
+    judge_points: 转让房地产时适用；当前业务无房地产转让时应为 0。
+    common_errors:
+    - 没有土地增值税业务却估填金额
+    impact: 影响资产负债表「应交税费」和利润表「税金及附加」中的土地增值税行；估填会虚增税费负债和费用。
   sources:
   - source_type: regulation
     title: 《小企业会计准则》（财会〔2011〕17号）附录 会计科目和主要账务处理
@@ -1037,6 +1221,12 @@ rules:
   examples: []
   common_errors:
   - 没有房产税业务却估填金额
+  learning_card:
+    definition: 应交房产税明细科目 222116 的核算规则：按房产原值或租金及适用税率计算。
+    judge_points: 发生房产税纳税义务时适用；按实际申报计提。
+    common_errors:
+    - 没有房产税业务却估填金额
+    impact: 影响资产负债表「应交税费」和利润表「税金及附加」（对应 640307）；估填会虚增税费负债和费用。
   sources:
   - source_type: regulation
     title: 《小企业会计准则》（财会〔2011〕17号）附录 会计科目和主要账务处理
@@ -1071,6 +1261,12 @@ rules:
   examples: []
   common_errors:
   - 没有城镇土地使用税业务却估填金额
+  learning_card:
+    definition: 应交城镇土地使用税明细科目 222117 的核算规则：按实际占用土地面积和适用税额计算。
+    judge_points: 发生城镇土地使用税纳税义务时适用；按实际申报计提。
+    common_errors:
+    - 没有城镇土地使用税业务却估填金额
+    impact: 影响资产负债表「应交税费」和利润表「税金及附加」（对应 640308）；估填会虚增税费负债和费用。
   sources:
   - source_type: regulation
     title: 《小企业会计准则》（财会〔2011〕17号）附录 会计科目和主要账务处理
@@ -1105,6 +1301,12 @@ rules:
   examples: []
   common_errors:
   - 没有车船税业务却估填金额
+  learning_card:
+    definition: 应交车船税明细科目 222118 的核算规则：按车辆或船舶类型和适用税额计算。
+    judge_points: 发生车船税纳税义务时适用；按实际申报计提。
+    common_errors:
+    - 没有车船税业务却估填金额
+    impact: 影响资产负债表「应交税费」和利润表「税金及附加」（对应 640309）；估填会虚增税费负债和费用。
   sources:
   - source_type: regulation
     title: 《小企业会计准则》（财会〔2011〕17号）附录 会计科目和主要账务处理
@@ -1139,6 +1341,12 @@ rules:
   examples: []
   common_errors:
   - 没有印花税业务却估填金额
+  learning_card:
+    definition: 应交印花税明细科目 222119 的核算规则：按应税凭证和适用税率计算。
+    judge_points: 发生印花税纳税义务时适用；按实际申报计提。
+    common_errors:
+    - 没有印花税业务却估填金额
+    impact: 影响资产负债表「应交税费」和利润表「税金及附加」（对应 640310）；估填会虚增税费负债和费用。
   sources:
   - source_type: regulation
     title: 《小企业会计准则》（财会〔2011〕17号）附录 会计科目和主要账务处理
@@ -1173,6 +1381,12 @@ rules:
   examples: []
   common_errors:
   - 没有环境保护税业务却估填金额
+  learning_card:
+    definition: 应交环境保护税明细科目 222120 的核算规则：按应税污染物和适用税额计算。
+    judge_points: 发生环境保护税纳税义务时适用；当前业务无排放场景时应为 0。
+    common_errors:
+    - 没有环境保护税业务却估填金额
+    impact: 影响资产负债表「应交税费」和利润表「税金及附加」（对应 640311）；估填会虚增税费负债和费用。
   sources:
   - source_type: regulation
     title: 《小企业会计准则》（财会〔2011〕17号）附录 会计科目和主要账务处理
@@ -1207,6 +1421,12 @@ rules:
   examples: []
   common_errors:
   - 把收入挂其他应付款
+  learning_card:
+    definition: 其他应付款科目 2241 的核算规则：核算非经营性应付款、员工垫付等。
+    judge_points: 发生非经营性应付款时适用；收入性款项不得挂此科目。
+    common_errors:
+    - 把收入挂其他应付款
+    impact: 影响资产负债表「其他应付款」（会小企01表第39行）；收入挂此科目会少计收入、虚增负债。
   sources:
   - source_type: regulation
     title: 《小企业会计准则》（财会〔2011〕17号）附录 会计科目和主要账务处理
@@ -1241,6 +1461,12 @@ rules:
   examples: []
   common_errors:
   - 一年内到期长期借款未重分类
+  learning_card:
+    definition: 长期借款科目 2501 的核算规则：核算 1 年以上借款本金。
+    judge_points: 取得、归还长期借款时适用；利息计入 6603；一年内到期部分报表应重分类到短期借款（系统当前未自动重分类，需人工核对）。
+    common_errors:
+    - 一年内到期长期借款未重分类
+    impact: 影响资产负债表「长期借款」（会小企01表第42行）和「短期借款」（第31行）；不重分类会错列流动与非流动负债结构。
   sources:
   - source_type: regulation
     title: 《小企业会计准则》（财会〔2011〕17号）附录 会计科目和主要账务处理
@@ -1275,6 +1501,12 @@ rules:
   examples: []
   common_errors:
   - 把股东借款计入实收资本
+  learning_card:
+    definition: 实收资本科目 3001 的核算规则：核算投资者投入资本。
+    judge_points: 增减资时适用；需工商登记、股东决议依据，不得随意调整。
+    common_errors:
+    - 把股东借款计入实收资本
+    impact: 影响资产负债表「实收资本」（会小企01表第48行）和所有者权益合计；股东借款误记会虚增实收资本并少计负债。
   sources:
   - source_type: regulation
     title: 《小企业会计准则》（财会〔2011〕17号）附录 会计科目和主要账务处理
@@ -1309,6 +1541,12 @@ rules:
   examples: []
   common_errors:
   - 用资本公积弥补亏损
+  learning_card:
+    definition: 资本公积科目 4001 的核算规则：核算资本溢价等。
+    judge_points: 发生资本溢价等权益变动时适用；小企业准则下不得用于弥补亏损。
+    common_errors:
+    - 用资本公积弥补亏损
+    impact: 影响资产负债表「资本公积」（会小企01表第49行）和所有者权益合计；违规弥补亏损会错列权益结构。
   sources:
   - source_type: regulation
     title: 《小企业会计准则》（财会〔2011〕17号）附录 会计科目和主要账务处理
@@ -1343,6 +1581,12 @@ rules:
   examples: []
   common_errors:
   - 随意冲减盈余公积
+  learning_card:
+    definition: 盈余公积科目 4101 的核算规则：核算法定和任意盈余公积。
+    judge_points: 提取、减少盈余公积时适用；按准则及股东决议，不得随意冲减。
+    common_errors:
+    - 随意冲减盈余公积
+    impact: 影响资产负债表「盈余公积」（会小企01表第50行）和所有者权益合计；随意冲减会扭曲留存收益结构。
   sources:
   - source_type: regulation
     title: 《小企业会计准则》（财会〔2011〕17号）附录 会计科目和主要账务处理
@@ -1377,6 +1621,12 @@ rules:
   examples: []
   common_errors:
   - 月结后仍把损益科目净额加进留存收益
+  learning_card:
+    definition: 本年利润科目 4103 的核算规则：年度利润归集科目，月结、年结结转。
+    judge_points: 月结、年结时适用；报表留存收益按状态机读取，避免与损益科目重复计算。
+    common_errors:
+    - 月结后仍把损益科目净额加进留存收益
+    impact: 影响资产负债表「未分配利润」和所有者权益合计；重复计算会虚增留存收益。
   sources:
   - source_type: regulation
     title: 《小企业会计准则》（财会〔2011〕17号）附录 会计科目和主要账务处理
@@ -1411,6 +1661,12 @@ rules:
   examples: []
   common_errors:
   - 利润分配与本年利润重复计入留存收益
+  learning_card:
+    definition: 利润分配科目 4104 的核算规则：核算利润分配和未分配利润。
+    judge_points: 年结后与 4103 配合时适用；不得重复计算利润。
+    common_errors:
+    - 利润分配与本年利润重复计入留存收益
+    impact: 影响资产负债表「未分配利润」（会小企01表第51行）和所有者权益合计；重复计入会虚增留存收益。
   sources:
   - source_type: regulation
     title: 《小企业会计准则》（财会〔2011〕17号）附录 会计科目和主要账务处理
@@ -1446,6 +1702,13 @@ rules:
   common_errors:
   - 预收款直接确认收入
   - 红字发票不冲减收入
+  learning_card:
+    definition: 主营业务收入科目 6001 的核算规则：核算销售商品和服务的收入。
+    judge_points: 确认销售收入时适用；发货并取得收款权利即确认；预收不确认；红字发票冲减；按权责发生制。
+    common_errors:
+    - 预收款直接确认收入
+    - 红字发票不冲减收入
+    impact: 影响利润表「营业收入」（会小企02表第1行）和资产负债表的应收、预收；提前或多计收入会同时影响利润和税费基数。
   sources:
   - source_type: regulation
     title: 《小企业会计准则》（财会〔2011〕17号）附录 会计科目和主要账务处理
@@ -1480,6 +1743,12 @@ rules:
   examples: []
   common_errors:
   - 营业外收入混入其他业务收入
+  learning_card:
+    definition: 其他业务收入科目 6051 的核算规则：核算非主营业务收入，与 6001 分开。
+    judge_points: 发生非主营业务收入时适用；不得把营业外收入混入。
+    common_errors:
+    - 营业外收入混入其他业务收入
+    impact: 影响利润表「营业收入」构成和「营业外收入」行；混列会扭曲营业收入与营业外收支口径。
   sources:
   - source_type: regulation
     title: 《小企业会计准则》（财会〔2011〕17号）附录 会计科目和主要账务处理
@@ -1514,6 +1783,12 @@ rules:
   examples: []
   common_errors:
   - 固定资产处置收益记入6111，违反AS-07
+  learning_card:
+    definition: 资产处置收益科目 6111 的核算规则：核算准则允许的其他资产处置收益。
+    judge_points: 发生非固定资产类资产处置收益时适用；本系统固定资产处置按 AS-07 走 6301/6701，6111 不得与 AS-07 冲突。
+    common_errors:
+    - 固定资产处置收益记入6111，违反AS-07
+    impact: 影响利润表「资产处置收益」和「营业外收入」行；固定资产处置记入 6111 会与 AS-07 口径冲突。
   sources:
   - source_type: regulation
     title: 《小企业会计准则》（财会〔2011〕17号）附录 会计科目和主要账务处理
@@ -1548,6 +1823,12 @@ rules:
   examples: []
   common_errors:
   - 把主营业务收入挂营业外收入
+  learning_card:
+    definition: 营业外收入—税收减免科目 6301 的核算规则：核算增值税减免转入、政府补助等营业外收入。
+    judge_points: 发生减免转入、政府补助时适用；不得把主营收入挂此科目。
+    common_errors:
+    - 把主营业务收入挂营业外收入
+    impact: 影响利润表「营业外收入」（会小企02表第22行）和营业收入；主营收入挂此科目会低列营业收入、虚增营业外收入。
   sources:
   - source_type: regulation
     title: 《小企业会计准则》（财会〔2011〕17号）附录 会计科目和主要账务处理
@@ -1582,6 +1863,12 @@ rules:
   examples: []
   common_errors:
   - 销售出库不结转成本
+  learning_card:
+    definition: 主营业务成本科目 6401 的核算规则：核算销售出库成本。
+    judge_points: 销售出库、退货时适用；按移动加权平均；与收入配比；退货冲回原成本。
+    common_errors:
+    - 销售出库不结转成本
+    impact: 影响利润表「营业成本」（会小企02表第2行）和资产负债表「存货」；不结转会高估存货、少计成本。
   sources:
   - source_type: regulation
     title: 《小企业会计准则》（财会〔2011〕17号）附录 会计科目和主要账务处理
@@ -1616,6 +1903,12 @@ rules:
   examples: []
   common_errors:
   - 把增值税计入税金及附加
+  learning_card:
+    definition: 税金及附加科目 6403 的核算规则：核算附加税、消费税等，明细为 640301-640311。
+    judge_points: 申报计提各税种时适用；月结结转；不得把增值税本身计入此科目。
+    common_errors:
+    - 把增值税计入税金及附加
+    impact: 影响利润表「税金及附加」（会小企02表第3行）和营业利润；把增值税计入会虚增费用。
   sources:
   - source_type: regulation
     title: 《小企业会计准则》（财会〔2011〕17号）附录 会计科目和主要账务处理
@@ -1650,6 +1943,12 @@ rules:
   examples: []
   common_errors:
   - 没有消费税业务却估填金额
+  learning_card:
+    definition: 税金及附加—消费税明细科目 640301 的核算规则：按应税消费品计算。
+    judge_points: 发生消费税应税业务时适用；当前业务通常无消费税场景，金额应为 0 或按实际申报。
+    common_errors:
+    - 没有消费税业务却估填金额
+    impact: 影响利润表「税金及附加」中的消费税行和「应交税费」；估填会虚增税金及附加和应交税费。
   sources:
   - source_type: regulation
     title: 《小企业会计准则》（财会〔2011〕17号）附录 会计科目和主要账务处理
@@ -1684,6 +1983,12 @@ rules:
   examples: []
   common_errors:
   - 按当期应交增值税简单乘税率
+  learning_card:
+    definition: 税金及附加—城市维护建设税明细科目 640302 的核算规则：按依法实际缴纳的两税及规定计税依据计算，申报时分项过账。
+    judge_points: 申报城建税时适用；计税依据不是当期应交增值税，按依法实际缴纳的两税及规定口径计算。
+    common_errors:
+    - 按当期应交增值税简单乘税率
+    impact: 影响利润表「城市维护建设税」（会小企02表第6行）和「税金及附加」；计税依据错误会连带错报应交税费。
   sources:
   - source_type: regulation
     title: 《小企业会计准则》（财会〔2011〕17号）附录 会计科目和主要账务处理
@@ -1718,6 +2023,12 @@ rules:
   examples: []
   common_errors:
   - 教育费附加免征判断套用增值税2026年口径
+  learning_card:
+    definition: 税金及附加—教育费附加明细科目 640303 的核算规则：按 3% 计算，季度销售额≤30万元（含本数）的缴纳义务人免征。
+    judge_points: 申报教育费附加时适用；免征判断按季度销售额，不套用增值税 2026 年口径。
+    common_errors:
+    - 教育费附加免征判断套用增值税2026年口径
+    impact: 影响利润表「教育费附加、矿产资源补偿费、排污费」（会小企02表第10行）和「税金及附加」；免征判断错误会多计或少计费用。
   sources:
   - source_type: regulation
     title: 《小企业会计准则》（财会〔2011〕17号）附录 会计科目和主要账务处理
@@ -1752,6 +2063,12 @@ rules:
   examples: []
   common_errors:
   - 地方教育附加未随教育费附加免征
+  learning_card:
+    definition: 税金及附加—地方教育附加明细科目 640304 的核算规则：按 2% 计算，与教育费附加同享季度≤30万元（含本数）免征。
+    judge_points: 申报地方教育附加时适用；免征与教育费附加同步判断。
+    common_errors:
+    - 地方教育附加未随教育费附加免征
+    impact: 影响利润表「教育费附加、矿产资源补偿费、排污费」行和「税金及附加」；未同步免征会多计费用。
   sources:
   - source_type: regulation
     title: 《小企业会计准则》（财会〔2011〕17号）附录 会计科目和主要账务处理
@@ -1786,6 +2103,12 @@ rules:
   examples: []
   common_errors:
   - 用已停用的222104旧汇总科目
+  learning_card:
+    definition: 税金及附加—资源税明细科目 640305 的核算规则：与 222114 应交资源税配对，按资源税申报分项过账。
+    judge_points: 发生资源税应税业务时适用；按申报分项过账，不得使用已停用的 222104。
+    common_errors:
+    - 用已停用的222104旧汇总科目
+    impact: 影响利润表「资源税」（会小企02表第7行）和「税金及附加」；使用旧汇总科目会让附加税无法按税种核对。
   sources:
   - source_type: regulation
     title: 《小企业会计准则》（财会〔2011〕17号）附录 会计科目和主要账务处理
@@ -1820,6 +2143,12 @@ rules:
   examples: []
   common_errors:
   - 用已停用的222104旧汇总科目
+  learning_card:
+    definition: 税金及附加—土地增值税明细科目 640306 的核算规则：与 222115 配对，按申报分项过账。
+    judge_points: 转让房地产发生土地增值税时适用；按申报分项过账。
+    common_errors:
+    - 用已停用的222104旧汇总科目
+    impact: 影响利润表「土地增值税」（会小企02表第8行）和「税金及附加」；旧汇总科目会破坏分税种核对。
   sources:
   - source_type: regulation
     title: 《小企业会计准则》（财会〔2011〕17号）附录 会计科目和主要账务处理
@@ -1854,6 +2183,12 @@ rules:
   examples: []
   common_errors:
   - 用已停用的222104旧汇总科目
+  learning_card:
+    definition: 税金及附加—房产税明细科目 640307 的核算规则：与 222116 配对，按申报分项过账。
+    judge_points: 发生房产税纳税义务时适用；按申报分项过账。
+    common_errors:
+    - 用已停用的222104旧汇总科目
+    impact: 影响利润表「城镇土地使用税、房产税、车船税、印花税」（会小企02表第9行）和「税金及附加」；旧汇总科目会破坏分税种核对。
   sources:
   - source_type: regulation
     title: 《小企业会计准则》（财会〔2011〕17号）附录 会计科目和主要账务处理
@@ -1888,6 +2223,12 @@ rules:
   examples: []
   common_errors:
   - 用已停用的222104旧汇总科目
+  learning_card:
+    definition: 税金及附加—城镇土地使用税明细科目 640308 的核算规则：与 222117 配对，按申报分项过账。
+    judge_points: 发生城镇土地使用税纳税义务时适用；按申报分项过账。
+    common_errors:
+    - 用已停用的222104旧汇总科目
+    impact: 影响利润表「城镇土地使用税、房产税、车船税、印花税」（会小企02表第9行）和「税金及附加」；旧汇总科目会破坏分税种核对。
   sources:
   - source_type: regulation
     title: 《小企业会计准则》（财会〔2011〕17号）附录 会计科目和主要账务处理
@@ -1922,6 +2263,12 @@ rules:
   examples: []
   common_errors:
   - 用已停用的222104旧汇总科目
+  learning_card:
+    definition: 税金及附加—车船税明细科目 640309 的核算规则：与 222118 配对，按申报分项过账。
+    judge_points: 发生车船税纳税义务时适用；按申报分项过账。
+    common_errors:
+    - 用已停用的222104旧汇总科目
+    impact: 影响利润表「城镇土地使用税、房产税、车船税、印花税」（会小企02表第9行）和「税金及附加」；旧汇总科目会破坏分税种核对。
   sources:
   - source_type: regulation
     title: 《小企业会计准则》（财会〔2011〕17号）附录 会计科目和主要账务处理
@@ -1956,6 +2303,12 @@ rules:
   examples: []
   common_errors:
   - 用已停用的222104旧汇总科目
+  learning_card:
+    definition: 税金及附加—印花税明细科目 640310 的核算规则：与 222119 配对，按申报分项过账。
+    judge_points: 发生印花税纳税义务时适用；按申报分项过账。
+    common_errors:
+    - 用已停用的222104旧汇总科目
+    impact: 影响利润表「城镇土地使用税、房产税、车船税、印花税」（会小企02表第9行）和「税金及附加」；旧汇总科目会破坏分税种核对。
   sources:
   - source_type: regulation
     title: 《小企业会计准则》（财会〔2011〕17号）附录 会计科目和主要账务处理
@@ -1990,6 +2343,12 @@ rules:
   examples: []
   common_errors:
   - 用已停用的222104旧汇总科目
+  learning_card:
+    definition: 税金及附加—环境保护税明细科目 640311 的核算规则：与 222120 配对，按申报分项过账。
+    judge_points: 发生环境保护税纳税义务时适用；按申报分项过账。
+    common_errors:
+    - 用已停用的222104旧汇总科目
+    impact: 影响利润表「教育费附加、矿产资源补偿费、排污费」（会小企02表第10行）和「税金及附加」；旧汇总科目会破坏分税种核对。
   sources:
   - source_type: regulation
     title: 《小企业会计准则》（财会〔2011〕17号）附录 会计科目和主要账务处理
@@ -2024,6 +2383,12 @@ rules:
   examples: []
   common_errors:
   - 销售费用混入管理费用
+  learning_card:
+    definition: 管理费用科目 6601 的核算规则：核算管理部门费用，按部门、用途归集。
+    judge_points: 发生管理部门费用时适用；不得把销售费用混入。
+    common_errors:
+    - 销售费用混入管理费用
+    impact: 影响利润表「管理费用」（会小企02表第14行）和营业利润；费用混列会扭曲费用结构。
   sources:
   - source_type: regulation
     title: 《小企业会计准则》（财会〔2011〕17号）附录 会计科目和主要账务处理
@@ -2058,6 +2423,12 @@ rules:
   examples: []
   common_errors:
   - 管理费用混入销售费用
+  learning_card:
+    definition: 销售费用科目 6602 的核算规则：核算销售相关费用。
+    judge_points: 发生销售相关费用时适用；与销售收入配比；不得把管理费用混入。
+    common_errors:
+    - 管理费用混入销售费用
+    impact: 影响利润表「销售费用」（会小企02表第11行）和营业利润；费用混列会扭曲费用结构。
   sources:
   - source_type: regulation
     title: 《小企业会计准则》（财会〔2011〕17号）附录 会计科目和主要账务处理
@@ -2092,6 +2463,12 @@ rules:
   examples: []
   common_errors:
   - 未分类银行流水全部当作利息
+  learning_card:
+    definition: 财务费用科目 6603 的核算规则：核算利息、手续费、现金折扣。
+    judge_points: 发生利息、手续费、现金折扣时适用；利息收入以负号列示；银行流水分类需明确。
+    common_errors:
+    - 未分类银行流水全部当作利息
+    impact: 影响利润表「财务费用」（会小企02表第18行）和营业利润；银行流水误分类会同时影响财务费用与利息费用行。
   sources:
   - source_type: regulation
     title: 《小企业会计准则》（财会〔2011〕17号）附录 会计科目和主要账务处理
@@ -2126,6 +2503,12 @@ rules:
   examples: []
   common_errors:
   - 期间费用挂营业外支出
+  learning_card:
+    definition: 营业外支出科目 6701 的核算规则：核算罚款、捐赠、坏账核销等营业外支出。
+    judge_points: 发生营业外支出时适用；不得把期间费用挂此科目。
+    common_errors:
+    - 期间费用挂营业外支出
+    impact: 影响利润表「营业外支出」（会小企02表第24行）和利润总额；期间费用挂此科目会扭曲营业利润与营业外支出。
   sources:
   - source_type: regulation
     title: 《小企业会计准则》（财会〔2011〕17号）附录 会计科目和主要账务处理
@@ -2160,6 +2543,12 @@ rules:
   examples: []
   common_errors:
   - 同一处置同时记6111和6711
+  learning_card:
+    definition: 资产处置损失科目 6711 的核算规则：核算资产处置损失，与 AS-07 一致。
+    judge_points: 发生资产处置损失时适用；固定资产处置亏损也可走 6701；不得与 6111 重复。
+    common_errors:
+    - 同一处置同时记6111和6711
+    impact: 影响利润表「营业外支出」中的资产处置损失和利润总额；同一处置重复记账会双重计入损失。
   sources:
   - source_type: regulation
     title: 《小企业会计准则》（财会〔2011〕17号）附录 会计科目和主要账务处理
@@ -2194,6 +2583,12 @@ rules:
   examples: []
   common_errors:
   - 亏损仍计提所得税
+  learning_card:
+    definition: 所得税费用科目 6801 的核算规则：核算企业所得税费用，与 222105 配对。
+    judge_points: 月末、季末计提所得税时适用；亏损和个体工商户为 0。
+    common_errors:
+    - 亏损仍计提所得税
+    impact: 影响利润表「所得税费用」（会小企02表第31行）、净利润和资产负债表「应交税费」；亏损仍计提会低估净利润。
   sources:
   - source_type: regulation
     title: 《小企业会计准则》（财会〔2011〕17号）附录 会计科目和主要账务处理
@@ -2285,6 +2680,13 @@ rules:
   common_errors:
   - 把免税收入直接冲减应收账款
   - 把减免额挂在应交税费长期不转
+  learning_card:
+    definition: 2026—2027 年小规模纳税人免税与专票的账务处理规则：所属期免征范围内的普票和未开票交易免征增值税、不计销项；已计提的减免转入 6301；专票部分按 1%/3% 计提 222103。
+    judge_points: 小规模纳税人 2026—2027 年所属期适用；按季度全部销售额判断免征范围；专票按被选择的交易或金额放弃免税或减税，不是有专票就整季不免税。
+    common_errors:
+    - 把免税收入直接冲减应收账款
+    - 把减免额挂在应交税费长期不转
+    impact: 影响 222103 应交增值税余额、利润表「营业外收入」和增值税申报销售额；处理错误会同时错报负债、收入和减免口径。
   sources:
   - source_type: regulation
     title: 财政部 税务总局公告2026年第10号
@@ -2335,6 +2737,13 @@ rules:
   common_errors:
   - 用已停用的222104旧汇总科目
   - 月末自动计提但未按申报分项
+  learning_card:
+    definition: 附加税分项入账规则：申报录入时借 6403 税金及附加（明细 640302/640303/640304），贷 222110 应交城建税、222111 应交教育费附加、222112 应交地方教育附加。
+    judge_points: 附加税申报录入时适用；按税种分项过账；222104 是已停用旧汇总科目，历史凭证保留，新业务不得使用。
+    common_errors:
+    - 用已停用的222104旧汇总科目
+    - 月末自动计提但未按申报分项
+    impact: 影响利润表「税金及附加」和资产负债表「应交税费」的附加税明细；用旧汇总科目或不分项会让附加税无法按税种核对。
   sources:
   - source_type: law
     title: 《中华人民共和国城市维护建设税法》

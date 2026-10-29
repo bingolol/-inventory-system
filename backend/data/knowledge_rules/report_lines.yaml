@@ -14,6 +14,13 @@ rules:
   common_errors:
   - 只取银行存款，漏库存现金
   - 用银行流水合计替代账面凭证
+  learning_card:
+    definition: 货币资金=库存现金+银行存款；系统优先取总账 1001/1002 余额，总账无数据时按银行流水或收付款回退。
+    judge_points: 核对 1001 与 1002 余额合计；总账无数据时才按银行流水或收付款回退；期末数必须与现金流量表期末现金勾稽，其他货币资金不混入。
+    common_errors:
+    - 只取银行存款，漏库存现金
+    - 用银行流水合计替代账面凭证
+    impact: 影响资产负债表第1行「货币资金」和流动资产合计；与现金流量表期末现金勾稽不上会让两表对不上。
   sources:
   - source_type: regulation
     title: 《小企业会计准则》（财会〔2011〕17号）
@@ -41,6 +48,13 @@ rules:
   common_errors:
   - 收到预收款直接冲减应收账款，跳过发货/开票
   - 未开票销售不确认收入
+  learning_card:
+    definition: 应收账款取 1122 借方余额，反映已确认收入但尚未收到的销售款。
+    judge_points: 看 1122 借方余额；未开票销售按实际业务补充登记、照常确认收入；借方余额不得以负数负债列示。
+    common_errors:
+    - 收到预收款直接冲减应收账款，跳过发货/开票
+    - 未开票销售不确认收入
+    impact: 影响资产负债表第4行「应收账款」和流动资产合计；漏确认收入会同时影响利润。
   sources:
   - source_type: regulation
     title: 《小企业会计准则》（财会〔2011〕17号）
@@ -67,6 +81,12 @@ rules:
   examples: []
   common_errors:
   - 应付账款借方余额不重分类，导致资产少计
+  learning_card:
+    definition: 预付账款=1123 余额+2202 应付账款借方余额重分类。
+    judge_points: 核对 1123 余额；2202 借方余额要在报表层重分类进预付账款；不得把供应商债权以负数负债列示。
+    common_errors:
+    - 应付账款借方余额不重分类，导致资产少计
+    impact: 影响资产负债表第5行「预付账款」和第33行「应付账款」；不重分类会少计资产，负债方还会出现负数。
   sources:
   - source_type: regulation
     title: 《小企业会计准则》（财会〔2011〕17号）
@@ -93,6 +113,12 @@ rules:
   examples: []
   common_errors:
   - 把费用性支出挂在其他应收款长期不处理
+  learning_card:
+    definition: 其他应收款取 1221 余额，核算员工垫款、赔款等非经营性债权。
+    judge_points: 看 1221 余额；费用性支出不得长期挂在此科目；小企业不计提坏账准备，损失实际发生时才核销。
+    common_errors:
+    - 把费用性支出挂在其他应收款长期不处理
+    impact: 影响资产负债表第8行「其他应收款」和流动资产合计；长期挂账会让资产虚增、费用漏记。
   sources:
   - source_type: regulation
     title: 《小企业会计准则》（财会〔2011〕17号）
@@ -153,6 +179,12 @@ rules:
   examples: []
   common_errors:
   - 把原材料同时计入存货总额和其中项，导致重复
+  learning_card:
+    definition: 原材料取 1403 余额，是存货的其中项。
+    judge_points: 看 1403 余额；只作为存货明细列示，不重复加入存货合计。
+    common_errors:
+    - 把原材料同时计入存货总额和其中项，导致重复
+    impact: 影响资产负债表第10行「其中：原材料」的明细列示；重复计入会使存货合计虚增。
   sources:
   - source_type: regulation
     title: 《小企业会计准则》（财会〔2011〕17号）
@@ -179,6 +211,12 @@ rules:
   examples: []
   common_errors:
   - 没有1402科目却手工填在产品金额
+  learning_card:
+    definition: 在产品取 1402 余额；当前系统科目表未配置 1402，报表可能为 0。
+    judge_points: 看 1402 余额；系统未配置该科目时不手工估填，应先补科目和业务依据。
+    common_errors:
+    - 没有1402科目却手工填在产品金额
+    impact: 影响资产负债表第11行「在产品」；手工估填会让存货明细失去凭证依据。
   sources:
   - source_type: regulation
     title: 《小企业会计准则》（财会〔2011〕17号）
@@ -205,6 +243,12 @@ rules:
   examples: []
   common_errors:
   - 库存商品与存货合计重复计算
+  learning_card:
+    definition: 库存商品取 1405 余额，是存货的其中项；销售出库由 1405 结转到 6401。
+    judge_points: 看 1405 余额；只作为存货明细列示，不重复加入存货合计；销售出库走 1405→6401。
+    common_errors:
+    - 库存商品与存货合计重复计算
+    impact: 影响资产负债表第12行「库存商品」和存货明细；与存货合计重复计算会使合计虚增。
   sources:
   - source_type: regulation
     title: 《小企业会计准则》（财会〔2011〕17号）
@@ -231,6 +275,12 @@ rules:
   examples: []
   common_errors:
   - 没有1411科目却手工填周转材料金额
+  learning_card:
+    definition: 周转材料取 1411 余额；当前系统科目表未配置 1411，报表可能为 0。
+    judge_points: 看 1411 余额；系统未配置该科目时不手工估填。
+    common_errors:
+    - 没有1411科目却手工填周转材料金额
+    impact: 影响资产负债表第13行「周转材料」；手工估填会让存货明细失去凭证依据。
   sources:
   - source_type: regulation
     title: 《小企业会计准则》（财会〔2011〕17号）
@@ -258,6 +308,13 @@ rules:
   common_errors:
   - 把多缴所得税留在应交税费负数负债
   - 把长期资产计入其他流动资产
+  learning_card:
+    definition: 其他流动资产=预付税款（增值税留抵/预缴形成的借方净额）+多缴所得税重分类+1901 待处理财产损溢。
+    judge_points: 只归集预付税款、多缴所得税重分类和 1901；只列流动性质项目，长期资产不得混入。
+    common_errors:
+    - 把多缴所得税留在应交税费负数负债
+    - 把长期资产计入其他流动资产
+    impact: 影响资产负债表第14行「其他流动资产」和流动资产合计；把多缴所得税留在应交税费负数负债会使负债失真。
   sources:
   - source_type: regulation
     title: 《小企业会计准则》（财会〔2011〕17号）
@@ -284,6 +341,12 @@ rules:
   examples: []
   common_errors:
   - 汇总漏项或重复计入其中项
+  learning_card:
+    definition: 流动资产合计=货币资金+应收账款+预付账款+存货+其他流动资产。
+    judge_points: 只引用已定义子字段汇总，不另写科目公式；其中项不重复计入。
+    common_errors:
+    - 汇总漏项或重复计入其中项
+    impact: 影响资产负债表第15行「流动资产合计」和资产合计；漏项或重复会让资产合计失真。
   sources:
   - source_type: regulation
     title: 《小企业会计准则》（财会〔2011〕17号）
@@ -311,6 +374,13 @@ rules:
   common_errors:
   - 用净值代替原值
   - 当月新增当月计提折旧
+  learning_card:
+    definition: 固定资产原价取 1601 余额，不扣减折旧。
+    judge_points: 看 1601 余额；原值与累计折旧分列，不得直接冲减原值；当月增加下月起计提折旧。
+    common_errors:
+    - 用净值代替原值
+    - 当月新增当月计提折旧
+    impact: 影响资产负债表第18行「固定资产原价」和第20行「固定资产账面价值」；用净值代替原值会让折旧口径失真。
   sources:
   - source_type: regulation
     title: 《小企业会计准则》（财会〔2011〕17号）
@@ -337,6 +407,12 @@ rules:
   examples: []
   common_errors:
   - 累计折旧未取负，报表出现正数资产
+  learning_card:
+    definition: 累计折旧取 1602 贷方余额并取负列示，是固定资产的抵减项。
+    judge_points: 看 1602 贷方余额并以负数列示；折旧上限为原值×(1-残值率)，不得超提。
+    common_errors:
+    - 累计折旧未取负，报表出现正数资产
+    impact: 影响资产负债表第19行「减：累计折旧」和第20行「固定资产账面价值」；符号错误会让资产虚增。
   sources:
   - source_type: regulation
     title: 《小企业会计准则》（财会〔2011〕17号）
@@ -363,6 +439,12 @@ rules:
   examples: []
   common_errors:
   - 账面价值重复扣减折旧
+  learning_card:
+    definition: 固定资产账面价值=固定资产原价-累计折旧（1601-1602）。
+    judge_points: 按 1601-1602 计算；与固定资产净值勾稽；不得再单独加回折旧。
+    common_errors:
+    - 账面价值重复扣减折旧
+    impact: 影响资产负债表第20行「固定资产账面价值」和非流动资产合计；重复扣减折旧会使资产少计。
   sources:
   - source_type: regulation
     title: 《小企业会计准则》（财会〔2011〕17号）
@@ -390,6 +472,13 @@ rules:
   common_errors:
   - 无形资产当月新增下月摊销
   - 处置当月继续摊销
+  learning_card:
+    definition: 无形资产取 1701-1702 净额。
+    judge_points: 按 1701-1702 取净额；无形资产当月增加当月摊销，处置当月不再摊销，与固定资产折旧规则相反。
+    common_errors:
+    - 无形资产当月新增下月摊销
+    - 处置当月继续摊销
+    impact: 影响资产负债表第25行「无形资产」和非流动资产合计；摊销时点错误会同时影响费用。
   sources:
   - source_type: regulation
     title: 《小企业会计准则》（财会〔2011〕17号）
@@ -416,6 +505,12 @@ rules:
   examples: []
   common_errors:
   - 把未取数的长期资产硬加进合计
+  learning_card:
+    definition: 非流动资产合计=固定资产账面价值+无形资产账面价值；系统当前仅取这两项。
+    judge_points: 只引用已取数的固定资产和无形资产；长期待摊费用等未取数行不在此行硬凑。
+    common_errors:
+    - 把未取数的长期资产硬加进合计
+    impact: 影响资产负债表第29行「非流动资产合计」和资产合计；硬凑会让合计失去取数依据。
   sources:
   - source_type: regulation
     title: 《小企业会计准则》（财会〔2011〕17号）
@@ -442,6 +537,12 @@ rules:
   examples: []
   common_errors:
   - 资产与负债权益不平，直接调整费用凑平
+  learning_card:
+    definition: 资产合计=流动资产合计+非流动资产合计，必须等于负债合计+所有者权益合计。
+    judge_points: 核对与负债合计、所有者权益合计的恒等关系；不平衡时先核对凭证和取数，不得直接改费用凑平。
+    common_errors:
+    - 资产与负债权益不平，直接调整费用凑平
+    impact: 影响资产负债表第30行「资产合计」和整表平衡；改费用凑平会同时污染利润表。
   sources:
   - source_type: regulation
     title: 《小企业会计准则》（财会〔2011〕17号）
@@ -469,6 +570,13 @@ rules:
   common_errors:
   - 把借款到账确认收入
   - 把利息计入短期借款本金
+  learning_card:
+    definition: 短期借款取 2001 贷方余额，只含本金；利息计入 6603 财务费用。
+    judge_points: 看 2001 贷方余额；只含本金，利息走 6603；借款到账是负债增加，不是收入。
+    common_errors:
+    - 把借款到账确认收入
+    - 把利息计入短期借款本金
+    impact: 影响资产负债表第31行「短期借款」和流动负债合计；误把借款当收入会同时虚增利润。
   sources:
   - source_type: regulation
     title: 《小企业会计准则》（财会〔2011〕17号）
@@ -496,6 +604,13 @@ rules:
   common_errors:
   - 应付账款借方余额不重分类
   - 用应付账款挂费用性支出
+  learning_card:
+    definition: 应付账款取 2202 贷方余额，借方余额已在报表层重分类到预付账款。
+    judge_points: 看 2202 贷方余额；借方余额重分类到预付账款；不得以负数负债列示，也不得用应付账款隐藏费用。
+    common_errors:
+    - 应付账款借方余额不重分类
+    - 用应付账款挂费用性支出
+    impact: 影响资产负债表第33行「应付账款」和第5行「预付账款」；隐藏费用会让负债和费用都不实。
   sources:
   - source_type: regulation
     title: 《小企业会计准则》（财会〔2011〕17号）
@@ -522,6 +637,12 @@ rules:
   examples: []
   common_errors:
   - 收到预收款即确认收入
+  learning_card:
+    definition: 预收账款取 2203 贷方余额，核算先收款后发货的预收款。
+    judge_points: 看 2203 贷方余额；发货并开票时才转收入，收款本身不确认收入。
+    common_errors:
+    - 收到预收款即确认收入
+    impact: 影响资产负债表第34行「预收账款」和流动负债合计；收款即确认收入会同时虚增利润。
   sources:
   - source_type: regulation
     title: 《小企业会计准则》（财会〔2011〕17号）
@@ -548,6 +669,12 @@ rules:
   examples: []
   common_errors:
   - 工资发放直接冲费用而不经过应付职工薪酬
+  learning_card:
+    definition: 应付职工薪酬取 2211 贷方余额，核算应付未付工资、社保等。
+    judge_points: 看 2211 贷方余额；发放时冲减；工资费用按受益部门计入管理费用、销售费用或成本。
+    common_errors:
+    - 工资发放直接冲费用而不经过应付职工薪酬
+    impact: 影响资产负债表第35行「应付职工薪酬」和流动负债合计；绕过应付职工薪酬直接冲费用会让计提与发放脱节。
   sources:
   - source_type: regulation
     title: 《小企业会计准则》（财会〔2011〕17号）
@@ -640,6 +767,12 @@ rules:
   examples: []
   common_errors:
   - 汇总漏项或重复
+  learning_card:
+    definition: 流动负债合计=短期借款+应付账款+预收账款+应付职工薪酬+应交税费+其他应付款。
+    judge_points: 只引用已定义子字段汇总，不另写科目公式；不漏项、不重复。
+    common_errors:
+    - 汇总漏项或重复
+    impact: 影响资产负债表第41行「流动负债合计」和第47行「负债合计」；漏项或重复会让负债合计失真。
   sources:
   - source_type: regulation
     title: 《小企业会计准则》（财会〔2011〕17号）
@@ -667,6 +800,13 @@ rules:
   common_errors:
   - 一年内到期长期借款未重分类
   - 把利息计入长期借款本金
+  learning_card:
+    definition: 长期借款取 2501 贷方余额。
+    judge_points: 看 2501 贷方余额；一年内到期的长期借款应重分类到短期借款，系统当前未自动重分类，编制时需人工核对。
+    common_errors:
+    - 一年内到期长期借款未重分类
+    - 把利息计入长期借款本金
+    impact: 影响资产负债表第42行「长期借款」和第31行「短期借款」；不重分类会让长短期结构失真。
   sources:
   - source_type: regulation
     title: 《小企业会计准则》（财会〔2011〕17号）
@@ -693,6 +833,12 @@ rules:
   examples: []
   common_errors:
   - 把未取数负债硬加进合计
+  learning_card:
+    definition: 非流动负债合计=长期借款；系统当前仅取长期借款。
+    judge_points: 只取已定义的长期借款；长期应付款、递延收益等未取数行不硬凑。
+    common_errors:
+    - 把未取数负债硬加进合计
+    impact: 影响资产负债表第46行「非流动负债合计」和负债合计；硬凑会让合计失去取数依据。
   sources:
   - source_type: regulation
     title: 《小企业会计准则》（财会〔2011〕17号）
@@ -719,6 +865,12 @@ rules:
   examples: []
   common_errors:
   - 负债合计漏项导致资产负债表不平
+  learning_card:
+    definition: 负债合计=流动负债合计+非流动负债合计。
+    judge_points: 核对与资产、所有者权益的恒等关系；不平衡时先查凭证和取数。
+    common_errors:
+    - 负债合计漏项导致资产负债表不平
+    impact: 影响资产负债表第47行「负债合计」和第53行「负债和所有者权益总计」；漏项会让整表不平。
   sources:
   - source_type: regulation
     title: 《小企业会计准则》（财会〔2011〕17号）
@@ -745,6 +897,12 @@ rules:
   examples: []
   common_errors:
   - 把股东借款计入实收资本
+  learning_card:
+    definition: 实收资本取 3001 贷方余额，反映投资者实际投入的注册资本。
+    judge_points: 看 3001 贷方余额；增减资需工商登记和股东决议依据，不得随意调整。
+    common_errors:
+    - 把股东借款计入实收资本
+    impact: 影响资产负债表第48行「实收资本（或股本）」和所有者权益合计；把股东借款计入会混淆负债与权益。
   sources:
   - source_type: regulation
     title: 《小企业会计准则》（财会〔2011〕17号）
@@ -771,6 +929,12 @@ rules:
   examples: []
   common_errors:
   - 用资本公积弥补亏损
+  learning_card:
+    definition: 资本公积取 4001 贷方余额，核算资本溢价等。
+    judge_points: 看 4001 贷方余额；小企业准则下不得用于弥补亏损。
+    common_errors:
+    - 用资本公积弥补亏损
+    impact: 影响资产负债表第49行「资本公积」和所有者权益合计；用于弥补亏损会掩盖真实亏损。
   sources:
   - source_type: regulation
     title: 《小企业会计准则》（财会〔2011〕17号）
@@ -797,6 +961,12 @@ rules:
   examples: []
   common_errors:
   - 随意冲减盈余公积
+  learning_card:
+    definition: 盈余公积取 4101 贷方余额，核算法定盈余公积和任意盈余公积。
+    judge_points: 看 4101 贷方余额；提取和减少按准则及股东决议，不得随意冲减。
+    common_errors:
+    - 随意冲减盈余公积
+    impact: 影响资产负债表第50行「盈余公积」和所有者权益合计；随意冲减会让留存结构失真。
   sources:
   - source_type: regulation
     title: 《小企业会计准则》（财会〔2011〕17号）
@@ -855,6 +1025,12 @@ rules:
   examples: []
   common_errors:
   - 权益合计漏当期净利润或重复计入
+  learning_card:
+    definition: 所有者权益合计=实收资本+资本公积+盈余公积+留存收益+当期净利润。
+    judge_points: 检查各项是否齐全；与资产负债表平衡关系勾稽，不漏当期净利润、不重复计入。
+    common_errors:
+    - 权益合计漏当期净利润或重复计入
+    impact: 影响资产负债表第52行「所有者权益（或股东权益）合计」和第53行总计；漏计或重复会让整表不平。
   sources:
   - source_type: regulation
     title: 《小企业会计准则》（财会〔2011〕17号）
@@ -881,6 +1057,12 @@ rules:
   examples: []
   common_errors:
   - 不平衡时直接改费用凑平
+  learning_card:
+    definition: 负债和所有者权益总计=负债合计+所有者权益合计，必须等于资产合计。
+    judge_points: 核对与资产合计相等；不平衡时按正式业务核对，不改费用凑平。
+    common_errors:
+    - 不平衡时直接改费用凑平
+    impact: 影响资产负债表第53行「负债和所有者权益（或股东权益）总计」和整表平衡；改费用凑平会同时污染利润表。
   sources:
   - source_type: regulation
     title: 《小企业会计准则》（财会〔2011〕17号）
@@ -908,6 +1090,13 @@ rules:
   common_errors:
   - 按开票日期代替发货+开票确认收入
   - 预收款直接确认收入
+  learning_card:
+    definition: 营业收入=6001 主营业务收入+6051 其他业务收入的期间贷方净额，排除月结/年结凭证。
+    judge_points: 按权责发生制，发货并开票时确认收入；预收款不确认收入；红字发票冲减收入。
+    common_errors:
+    - 按开票日期代替发货+开票确认收入
+    - 预收款直接确认收入
+    impact: 影响利润表第1行「营业收入」及营业利润、利润总额和净利润的计算。
   sources:
   - source_type: regulation
     title: 《小企业会计准则》（财会〔2011〕17号）
@@ -934,6 +1123,12 @@ rules:
   examples: []
   common_errors:
   - 退货用当前平均成本冲回
+  learning_card:
+    definition: 营业成本=6401 主营业务成本的期间借方净额，与收入配比。
+    judge_points: 按移动加权平均结转；退货冲回必须用原出库成本，不能用当前平均成本。
+    common_errors:
+    - 退货用当前平均成本冲回
+    impact: 影响利润表第2行「营业成本」和营业利润；退货成本口径错误会同时影响库存价值。
   sources:
   - source_type: regulation
     title: 《小企业会计准则》（财会〔2011〕17号）
@@ -960,6 +1155,12 @@ rules:
   examples: []
   common_errors:
   - 把增值税本身计入税金及附加
+  learning_card:
+    definition: 税金及附加=6403 期间借方净额；主科目为 0 时回退到 640301-640311 明细。
+    judge_points: 只含消费税、附加税等，不含增值税本身；主科目为 0 时按明细取数。
+    common_errors:
+    - 把增值税本身计入税金及附加
+    impact: 影响利润表第3行「税金及附加」和营业利润；增值税是价外税，误计入会虚增费用。
   sources:
   - source_type: regulation
     title: 《小企业会计准则》（财会〔2011〕17号）
@@ -986,6 +1187,12 @@ rules:
   examples: []
   common_errors:
   - 没有消费税业务却估填金额
+  learning_card:
+    definition: 消费税取 640301，按应税消费品和适用税率计算。
+    judge_points: 当前电脑销售/维修业务通常无消费税，金额应为 0 或按实际申报，不得估填。
+    common_errors:
+    - 没有消费税业务却估填金额
+    impact: 影响利润表第4行「其中：消费税」和第3行「税金及附加」的明细构成。
   sources:
   - source_type: regulation
     title: 《小企业会计准则》（财会〔2011〕17号）
@@ -1012,6 +1219,12 @@ rules:
   examples: []
   common_errors:
   - 按当期应交增值税简单乘税率，未按实际缴纳两税和扣减项计算
+  learning_card:
+    definition: 城市维护建设税取 640302，按依法实际缴纳的增值税、消费税及规定计税依据计算，税率 7%/5%/1% 按所在地档次。
+    judge_points: 看 640302；以依法实际缴纳的两税和规定计税依据计算，税率按所在地档次取 7%/5%/1%。
+    common_errors:
+    - 按当期应交增值税简单乘税率，未按实际缴纳两税和扣减项计算
+    impact: 影响利润表第6行「城市维护建设税」和第3行「税金及附加」的明细构成。
   sources:
   - source_type: regulation
     title: 《小企业会计准则》（财会〔2011〕17号）
@@ -1038,6 +1251,12 @@ rules:
   examples: []
   common_errors:
   - 没有资源税业务却估填金额
+  learning_card:
+    definition: 资源税取 640305，按应税资源品和适用税率计算。
+    judge_points: 当前电脑销售/维修业务通常无资源税，金额应为 0 或按实际申报，不得估填。
+    common_errors:
+    - 没有资源税业务却估填金额
+    impact: 影响利润表第7行「资源税」和第3行「税金及附加」的明细构成。
   sources:
   - source_type: regulation
     title: 《小企业会计准则》（财会〔2011〕17号）
@@ -1064,6 +1283,12 @@ rules:
   examples: []
   common_errors:
   - 没有土地增值税业务却估填金额
+  learning_card:
+    definition: 土地增值税取 640306，按转让房地产增值额和适用税率计算。
+    judge_points: 当前业务无房地产转让时金额应为 0，不得估填。
+    common_errors:
+    - 没有土地增值税业务却估填金额
+    impact: 影响利润表第8行「土地增值税」和第3行「税金及附加」的明细构成。
   sources:
   - source_type: regulation
     title: 《小企业会计准则》（财会〔2011〕17号）
@@ -1090,6 +1315,12 @@ rules:
   examples: []
   common_errors:
   - 把四个税种合并按一个税率估算
+  learning_card:
+    definition: 城镇土地使用税、房产税、车船税、印花税分别取 640308/640307/640309/640310，模板第9行合并列示。
+    judge_points: 四个税种各按自己计税依据申报，不能合并估算。
+    common_errors:
+    - 把四个税种合并按一个税率估算
+    impact: 影响利润表第9行「城镇土地使用税、房产税、车船税、印花税」和第3行「税金及附加」的明细构成。
   sources:
   - source_type: regulation
     title: 《小企业会计准则》（财会〔2011〕17号）
@@ -1116,6 +1347,12 @@ rules:
   examples: []
   common_errors:
   - 把增值税2026年“正好30万元全额计税”套到教育费附加免征判断
+  learning_card:
+    definition: 教育费附加和地方教育附加取 640303+640304，分别按 3% 和 2%；环境保护税取 640311。
+    judge_points: 季度销售额不超过 30 万元（含本数）的缴纳义务人免征教育费附加、地方教育附加；这与增值税起征点不是同一规则，2026 年增值税正好 30 万元要计税时，教育费附加仍可能免征。
+    common_errors:
+    - 把增值税2026年“正好30万元全额计税”套到教育费附加免征判断
+    impact: 影响利润表第10行「教育费附加、矿产资源补偿费、排污费」和第3行「税金及附加」的明细构成。
   sources:
   - source_type: regulation
     title: 《小企业会计准则》（财会〔2011〕17号）
@@ -1142,6 +1379,12 @@ rules:
   examples: []
   common_errors:
   - 把管理费用混入销售费用
+  learning_card:
+    definition: 销售费用取 6602 期间净额，核算广告、运输、包装、销售人员薪酬等销售相关支出。
+    judge_points: 与销售收入配比；不得把管理费用混入。
+    common_errors:
+    - 把管理费用混入销售费用
+    impact: 影响利润表第11行「销售费用」和营业利润。
   sources:
   - source_type: regulation
     title: 《小企业会计准则》（财会〔2011〕17号）
@@ -1168,6 +1411,12 @@ rules:
   examples: []
   common_errors:
   - 未细分费用来源时按比例或名称猜填商品维修费
+  learning_card:
+    definition: 商品维修费取 6602 费用明细中的商品维修费。
+    judge_points: 只有费用单明确分类才填；未细分来源时报表标记待确认，不填 0。
+    common_errors:
+    - 未细分费用来源时按比例或名称猜填商品维修费
+    impact: 影响利润表第12行「其中：商品维修费」和第11行「销售费用」的明细构成。
   sources:
   - source_type: regulation
     title: 《小企业会计准则》（财会〔2011〕17号）
@@ -1194,6 +1443,12 @@ rules:
   examples: []
   common_errors:
   - 未细分费用来源时按比例猜填广告费
+  learning_card:
+    definition: 广告费和业务宣传费取 6602 费用明细。
+    judge_points: 只有费用单明确分类才填；未细分来源时报表标记待确认，不填 0。
+    common_errors:
+    - 未细分费用来源时按比例猜填广告费
+    impact: 影响利润表第13行「广告费和业务宣传费」和第11行「销售费用」的明细构成。
   sources:
   - source_type: regulation
     title: 《小企业会计准则》（财会〔2011〕17号）
@@ -1220,6 +1475,12 @@ rules:
   examples: []
   common_errors:
   - 把销售费用混入管理费用
+  learning_card:
+    definition: 管理费用取 6601 期间净额，核算房租、水电、办公、管理人员薪酬等日常运营支出。
+    judge_points: 不得把销售费用或成本混入管理费用。
+    common_errors:
+    - 把销售费用混入管理费用
+    impact: 影响利润表第14行「管理费用」和营业利润。
   sources:
   - source_type: regulation
     title: 《小企业会计准则》（财会〔2011〕17号）
@@ -1246,6 +1507,12 @@ rules:
   examples: []
   common_errors:
   - 未细分费用来源时估填开办费
+  learning_card:
+    definition: 开办费取 6601 费用明细。
+    judge_points: 只有费用单明确分类才填；未细分来源时报表标记待确认，不填 0。
+    common_errors:
+    - 未细分费用来源时估填开办费
+    impact: 影响利润表第15行「其中：开办费」和第14行「管理费用」的明细构成。
   sources:
   - source_type: regulation
     title: 《小企业会计准则》（财会〔2011〕17号）
@@ -1272,6 +1539,12 @@ rules:
   examples: []
   common_errors:
   - 未细分费用来源时估填业务招待费
+  learning_card:
+    definition: 业务招待费取 6601 费用明细。
+    judge_points: 只有费用单明确分类才填；未细分来源时报表标记待确认，不填 0。
+    common_errors:
+    - 未细分费用来源时估填业务招待费
+    impact: 影响利润表第16行「业务招待费」和第14行「管理费用」的明细构成。
   sources:
   - source_type: regulation
     title: 《小企业会计准则》（财会〔2011〕17号）
@@ -1298,6 +1571,12 @@ rules:
   examples: []
   common_errors:
   - 未细分费用来源时估填研究费用
+  learning_card:
+    definition: 研究费用取 6601 费用明细中的研究费用/研发费。
+    judge_points: 只有费用单明确分类才填；未细分来源时报表标记待确认，不填 0。
+    common_errors:
+    - 未细分费用来源时估填研究费用
+    impact: 影响利润表第17行「研究费用」和第14行「管理费用」的明细构成。
   sources:
   - source_type: regulation
     title: 《小企业会计准则》（财会〔2011〕17号）
@@ -1324,6 +1603,12 @@ rules:
   examples: []
   common_errors:
   - 把未分类银行流水全部当作利息
+  learning_card:
+    definition: 财务费用取 6603 期间净额，核算银行手续费、贷款利息、现金折扣等。
+    judge_points: 利息收入以负号列示；银行流水分类不明确时先核对，不能全部当作利息。
+    common_errors:
+    - 把未分类银行流水全部当作利息
+    impact: 影响利润表第18行「财务费用」和营业利润；利息收入记成支出会让财务费用和银行日记账一起出错。
   sources:
   - source_type: regulation
     title: 《小企业会计准则》（财会〔2011〕17号）
@@ -1350,6 +1635,12 @@ rules:
   examples: []
   common_errors:
   - 把未分类银行流水全部当作利息
+  learning_card:
+    definition: 利息费用取 6603 已确认银行业务的利息净额，收入以负号列示。
+    judge_points: 未分类银行流水不能全部当作利息；来源不明确时报表标记待确认。
+    common_errors:
+    - 把未分类银行流水全部当作利息
+    impact: 影响利润表第19行「其中：利息费用」和第18行「财务费用」的明细构成。
   sources:
   - source_type: regulation
     title: 《小企业会计准则》（财会〔2011〕17号）
@@ -1376,6 +1667,12 @@ rules:
   examples: []
   common_errors:
   - 用科目余额另写营业利润公式，导致与子字段漂移
+  learning_card:
+    definition: 营业利润=营业收入-营业成本-税金及附加-销售费用-管理费用-财务费用。
+    judge_points: 汇总只引用已定义子字段，不得用科目余额另写公式。
+    common_errors:
+    - 用科目余额另写营业利润公式，导致与子字段漂移
+    impact: 影响利润表第21行「营业利润」及利润总额、净利润；公式与子字段漂移会造成行间不勾稽。
   sources:
   - source_type: regulation
     title: 《小企业会计准则》（财会〔2011〕17号）
@@ -1402,6 +1699,12 @@ rules:
   examples: []
   common_errors:
   - 把主营业务收入混入营业外收入
+  learning_card:
+    definition: 营业外收入=6301+6111 贷方净额，核算增值税减免转入、政府补助、资产处置收益等非日常经营收入。
+    judge_points: 不得把主营业务收入混入营业外收入。
+    common_errors:
+    - 把主营业务收入混入营业外收入
+    impact: 影响利润表第22行「营业外收入」和利润总额。
   sources:
   - source_type: regulation
     title: 《小企业会计准则》（财会〔2011〕17号）
@@ -1428,6 +1731,12 @@ rules:
   examples: []
   common_errors:
   - 把期间费用混入营业外支出
+  learning_card:
+    definition: 营业外支出=6701+6711 借方净额，核算罚款、捐赠、坏账核销、资产处置损失等非日常经营支出。
+    judge_points: 不得把期间费用混入营业外支出。
+    common_errors:
+    - 把期间费用混入营业外支出
+    impact: 影响利润表第24行「营业外支出」和利润总额。
   sources:
   - source_type: regulation
     title: 《小企业会计准则》（财会〔2011〕17号）
@@ -1454,6 +1763,12 @@ rules:
   examples: []
   common_errors:
   - 用营业利润替代利润总额，漏营业外收支
+  learning_card:
+    definition: 利润总额取统一损益汇总 compute_cumulative_profit，与月结所得税基数保持一致；=营业利润+营业外收入-营业外支出。
+    judge_points: 不得用营业利润直接替代；汇总结果要与月结所得税基数一致。
+    common_errors:
+    - 用营业利润替代利润总额，漏营业外收支
+    impact: 影响利润表第30行「利润总额」和净利润，以及月结所得税基数。
   sources:
   - source_type: regulation
     title: 《小企业会计准则》（财会〔2011〕17号）
@@ -1512,6 +1827,12 @@ rules:
   examples: []
   common_errors:
   - 净利润与利润总额、所得税费用不勾稽
+  learning_card:
+    definition: 净利润=利润总额-所得税费用，与所有者权益变动勾稽。
+    judge_points: 亏损以负号列示；净利润要与利润总额、所得税费用勾稽。
+    common_errors:
+    - 净利润与利润总额、所得税费用不勾稽
+    impact: 影响利润表第32行「净利润」和所有者权益变动勾稽。
   sources:
   - source_type: regulation
     title: 《小企业会计准则》（财会〔2011〕17号）
@@ -1538,6 +1859,12 @@ rules:
   examples: []
   common_errors:
   - 把预收款流入直接当作收入
+  learning_card:
+    definition: 销售产成品、商品、提供劳务收到的现金按现金流分类 CF01 汇总实际收款，含税；与收入确认不是同一口径，预收款可以流入但未确认收入。
+    judge_points: 看银行/现金流水归入 CF01 的实际收款额，按含税金额统计；预收款流入计入本行但不在收入中确认。
+    common_errors:
+    - 把预收款流入直接当作收入
+    impact: 影响现金流量表第1行「销售产成品、商品、提供劳务收到的现金」和经营活动现金流入，进而影响经营活动现金流量净额。
   sources:
   - source_type: regulation
     title: 《小企业会计准则》（财会〔2011〕17号）
@@ -1564,6 +1891,12 @@ rules:
   examples: []
   common_errors:
   - 把投资/筹资流入混入经营活动
+  learning_card:
+    definition: 收到其他与经营活动有关的现金按现金流分类 CF02 汇总。
+    judge_points: 看银行/现金流水归入 CF02 的实际流入；投资、筹资活动的流入不得混入经营活动。
+    common_errors:
+    - 把投资/筹资流入混入经营活动
+    impact: 影响现金流量表第2行「收到其他与经营活动有关的现金」和经营活动现金流入；混入投资/筹资流入会同时少计对应活动的流入。
   sources:
   - source_type: regulation
     title: 《小企业会计准则》（财会〔2011〕17号）
@@ -1590,6 +1923,12 @@ rules:
   examples: []
   common_errors:
   - 把退款冲成负数后再次取绝对值
+  learning_card:
+    definition: 购买原材料、商品、接受劳务支付的现金按现金流分类 CF03 汇总。
+    judge_points: 看银行/现金流水归入 CF03 的实际支付额；正常流出以正数列示，退款保留相反方向，不重复取绝对值。
+    common_errors:
+    - 把退款冲成负数后再次取绝对值
+    impact: 影响现金流量表第3行「购买原材料、商品、接受劳务支付的现金」和经营活动现金流出。
   sources:
   - source_type: regulation
     title: 《小企业会计准则》（财会〔2011〕17号）
@@ -1641,6 +1980,12 @@ rules:
   examples: []
   common_errors:
   - 把计提未缴税费计入现金流出
+  learning_card:
+    definition: 支付的税费按现金流分类 CF05 汇总，只含实际缴纳的税费，不含计提未缴。
+    judge_points: 看银行/现金流水归入 CF05 的实际缴款；计提未缴的应交税费不进入本行。
+    common_errors:
+    - 把计提未缴税费计入现金流出
+    impact: 影响现金流量表第5行「支付的税费」和经营活动现金流出。
   sources:
   - source_type: regulation
     title: 《小企业会计准则》（财会〔2011〕17号）
@@ -1692,6 +2037,12 @@ rules:
   examples: []
   common_errors:
   - 经营活动净额混入投资/筹资活动
+  learning_card:
+    definition: 经营活动产生的现金流量净额=经营活动现金流入-经营活动现金流出，对应模板第7行。
+    judge_points: 看经营活动流入合计与流出合计是否只含经营活动分类流水；净额按流入减流出计算，不能把投资或筹资活动混入。
+    common_errors:
+    - 经营活动净额混入投资/筹资活动
+    impact: 影响现金流量表第7行「经营活动产生的现金流量净额」，并通过现金净增加额影响期末现金余额。
   sources:
   - source_type: regulation
     title: 《小企业会计准则》（财会〔2011〕17号）
@@ -1717,6 +2068,12 @@ rules:
   verification_note: ''
   examples: []
   common_errors: []
+  learning_card:
+    definition: 收回短期投资、长期债券投资和长期股权投资收到的现金按现金流分类 CF08 汇总，属于投资活动。
+    judge_points: 看银行/现金流水归入 CF08 的实际收回额；归投资活动，不归经营活动。
+    common_errors:
+    - 把收回投资收到的现金归入经营活动
+    impact: 影响现金流量表第8行「收回短期投资、长期债券投资和长期股权投资收到的现金」和投资活动现金流入。
   sources:
   - source_type: regulation
     title: 《小企业会计准则》（财会〔2011〕17号）
@@ -1742,6 +2099,12 @@ rules:
   verification_note: ''
   examples: []
   common_errors: []
+  learning_card:
+    definition: 取得投资收益收到的现金按现金流分类 CF09 汇总，属于投资活动。
+    judge_points: 看银行/现金流水归入 CF09 的实际收益收款；归投资活动，不归经营活动。
+    common_errors:
+    - 把取得投资收益收到的现金归入经营活动
+    impact: 影响现金流量表第9行「取得投资收益收到的现金」和投资活动现金流入。
   sources:
   - source_type: regulation
     title: 《小企业会计准则》（财会〔2011〕17号）
@@ -1768,6 +2131,12 @@ rules:
   examples: []
   common_errors:
   - 处置固定资产现金归经营活动
+  learning_card:
+    definition: 处置固定资产、无形资产和其他非流动资产收回的现金净额按现金流分类 CF10 汇总，必须归投资活动。
+    judge_points: 看银行/现金流水归入 CF10 的处置收款净额；必须归投资活动，不得归经营活动。
+    common_errors:
+    - 处置固定资产现金归经营活动
+    impact: 影响现金流量表第10行「处置固定资产、无形资产和其他非流动资产收回的现金净额」和投资活动现金流入；归错活动会同时扭曲经营活动和投资活动净额。
   sources:
   - source_type: regulation
     title: 《小企业会计准则》（财会〔2011〕17号）
@@ -1793,6 +2162,12 @@ rules:
   verification_note: ''
   examples: []
   common_errors: []
+  learning_card:
+    definition: 短期投资、长期债券投资和长期股权投资支付的现金按现金流分类 CF11 汇总，属于投资活动。
+    judge_points: 看银行/现金流水归入 CF11 的实际投资支付额；归投资活动，不归经营活动。
+    common_errors:
+    - 把投资支付的现金归入经营活动
+    impact: 影响现金流量表第11行「短期投资、长期债券投资和长期股权投资支付的现金」和投资活动现金流出。
   sources:
   - source_type: regulation
     title: 《小企业会计准则》（财会〔2011〕17号）
@@ -1818,6 +2193,12 @@ rules:
   verification_note: ''
   examples: []
   common_errors: []
+  learning_card:
+    definition: 购建固定资产、无形资产和其他非流动资产支付的现金按现金流分类 CF12 汇总，属于投资活动。
+    judge_points: 看银行/现金流水归入 CF12 的实际购建支出；归投资活动，不归经营活动。
+    common_errors:
+    - 把购建长期资产支出归入经营活动
+    impact: 影响现金流量表第12行「购建固定资产、无形资产和其他非流动资产支付的现金」和投资活动现金流出。
   sources:
   - source_type: regulation
     title: 《小企业会计准则》（财会〔2011〕17号）
@@ -1843,6 +2224,12 @@ rules:
   verification_note: ''
   examples: []
   common_errors: []
+  learning_card:
+    definition: 投资活动产生的现金流量净额=投资活动现金流入-投资活动现金流出，对应模板第13行。
+    judge_points: 看投资活动流入合计与流出合计是否只含投资活动分类流水；净额按流入减流出计算，不漏项、不混入经营或筹资活动。
+    common_errors:
+    - 投资活动净额漏项或混入经营/筹资活动
+    impact: 影响现金流量表第13行「投资活动产生的现金流量净额」，并通过现金净增加额影响期末现金余额。
   sources:
   - source_type: regulation
     title: 《小企业会计准则》（财会〔2011〕17号）
@@ -1869,6 +2256,12 @@ rules:
   examples: []
   common_errors:
   - 把借款到账确认收入
+  learning_card:
+    definition: 取得借款收到的现金按现金流分类 CF14 汇总，属于筹资活动；借款是负债，不是收入。
+    judge_points: 看银行/现金流水归入 CF14 的实际借款到账额；归筹资活动，借款到账不确认收入。
+    common_errors:
+    - 把借款到账确认收入
+    impact: 影响现金流量表第14行「取得借款收到的现金」和筹资活动现金流入；误记收入还会虚增利润表营业收入。
   sources:
   - source_type: regulation
     title: 《小企业会计准则》（财会〔2011〕17号）
@@ -1894,6 +2287,12 @@ rules:
   verification_note: ''
   examples: []
   common_errors: []
+  learning_card:
+    definition: 吸收投资者投资收到的现金按现金流分类 CF15 汇总，属于筹资活动。
+    judge_points: 看银行/现金流水归入 CF15 的实际投资款到账额；归筹资活动，不归经营或投资活动。
+    common_errors:
+    - 把吸收投资收到的现金归入经营活动
+    impact: 影响现金流量表第15行「吸收投资者投资收到的现金」和筹资活动现金流入。
   sources:
   - source_type: regulation
     title: 《小企业会计准则》（财会〔2011〕17号）
@@ -1919,6 +2318,12 @@ rules:
   verification_note: ''
   examples: []
   common_errors: []
+  learning_card:
+    definition: 偿还借款本金支付的现金按现金流分类 CF16 汇总，属于筹资活动；本金与利息分开列示。
+    judge_points: 看银行/现金流水归入 CF16 的还本金额；本金与利息分开列示，不合并到同一行。
+    common_errors:
+    - 把偿还本金与利息合并列示
+    impact: 影响现金流量表第16行「偿还借款本金支付的现金」和筹资活动现金流出；与利息合并会同时扭曲第17行。
   sources:
   - source_type: regulation
     title: 《小企业会计准则》（财会〔2011〕17号）
@@ -1945,6 +2350,12 @@ rules:
   examples: []
   common_errors:
   - 把利息支付混入经营活动
+  learning_card:
+    definition: 偿还借款利息支付的现金按现金流分类 CF17 汇总。
+    judge_points: 看银行/现金流水归入 CF17 的利息支付额；归类与系统现金流分类保持一致，不随意改到经营活动。
+    common_errors:
+    - 把利息支付混入经营活动
+    impact: 影响现金流量表第17行「偿还借款利息支付的现金」和筹资活动现金流出。
   sources:
   - source_type: regulation
     title: 《小企业会计准则》（财会〔2011〕17号）
@@ -1970,6 +2381,12 @@ rules:
   verification_note: ''
   examples: []
   common_errors: []
+  learning_card:
+    definition: 分配利润支付的现金按现金流分类 CF18 汇总，属于筹资活动。
+    judge_points: 看银行/现金流水归入 CF18 的实际利润分配支付额；归筹资活动，不归经营活动。
+    common_errors:
+    - 把分配利润支付的现金归入经营活动
+    impact: 影响现金流量表第18行「分配利润支付的现金」和筹资活动现金流出。
   sources:
   - source_type: regulation
     title: 《小企业会计准则》（财会〔2011〕17号）
@@ -1995,6 +2412,12 @@ rules:
   verification_note: ''
   examples: []
   common_errors: []
+  learning_card:
+    definition: 筹资活动产生的现金流量净额=筹资活动现金流入-筹资活动现金流出，对应模板第19行。
+    judge_points: 看筹资活动流入合计与流出合计是否只含筹资活动分类流水；净额按流入减流出计算，不漏项、不混入经营或投资活动。
+    common_errors:
+    - 筹资活动净额漏项或混入经营/投资活动
+    impact: 影响现金流量表第19行「筹资活动产生的现金流量净额」，并通过现金净增加额影响期末现金余额。
   sources:
   - source_type: regulation
     title: 《小企业会计准则》（财会〔2011〕17号）
@@ -2020,6 +2443,12 @@ rules:
   verification_note: ''
   examples: []
   common_errors: []
+  learning_card:
+    definition: 现金净增加额=经营活动净额+投资活动净额+筹资活动净额，对应模板第20行。
+    judge_points: 看三项活动净额是否齐全；只做加法汇总，漏项或重复都会与期末现金余额衔接不上。
+    common_errors:
+    - 漏加某项活动净额或重复计入
+    impact: 影响现金流量表第20行「现金净增加额」，并连带影响第22行期末现金余额。
   sources:
   - source_type: regulation
     title: 《小企业会计准则》（财会〔2011〕17号）
@@ -2046,6 +2475,12 @@ rules:
   examples: []
   common_errors:
   - 期初现金与资产负债表期初货币资金不一致
+  learning_card:
+    definition: 期初现金余额取年初/期初货币资金（库存现金+银行存款），与资产负债表货币资金期初数勾稽。
+    judge_points: 看期初货币资金是否完整含库存现金和银行存款；与资产负债表期初货币资金核对一致。
+    common_errors:
+    - 期初现金与资产负债表期初货币资金不一致
+    impact: 影响现金流量表第21行「加：期初现金余额」和第22行期末现金余额；期初数错误会连带期末勾稽不符。
   sources:
   - source_type: regulation
     title: 《小企业会计准则》（财会〔2011〕17号）
@@ -2072,6 +2507,12 @@ rules:
   examples: []
   common_errors:
   - 期末现金与资产负债表货币资金不一致，直接调整净增加额
+  learning_card:
+    definition: 期末现金余额=期初现金余额+现金净增加额，必须与资产负债表货币资金期末数勾稽。
+    judge_points: 先核对银行/现金流水分类，再看期初加净增加额是否等于资产负债表期末货币资金；差异大时查流水分类，不改净增加额凑平。
+    common_errors:
+    - 期末现金与资产负债表货币资金不一致，直接调整净增加额
+    impact: 影响现金流量表第22行「五、期末现金余额」和与资产负债表货币资金的勾稽关系。
   sources:
   - source_type: regulation
     title: 《小企业会计准则》（财会〔2011〕17号）

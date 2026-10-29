@@ -1,0 +1,405 @@
+"""本例判断：只用报表下钻可计算的事实核对规则要点，不推断账簿外的事实。
+
+首期只覆盖 5 条样例行。规则没有可计算条件、缺少事实或事实之间无法闭合时，
+返回 manual 并说明缺什么；未接入的规则返回 unknown，由前端显示“需人工判断”。
+本模块只读，不写数据库，不改变报表金额、警告或导出。
+"""
+import logging
+from dataclasses import dataclass
+from datetime import datetime
+from decimal import Decimal
+
+from utils import Q2, _d
+
+logger = logging.getLogger('inventory')
+
+APPLICABLE = 'applicable'
+MANUAL = 'manual'
+UNKNOWN = 'unknown'
+
+VAT_DETAIL_CODES = ('222101', '222102', '222103', '222106', '222107')
+SURCHARGE_CODES = tuple(f'2221{number:02d}' for number in range(10, 21))
+CIT_CODE = '222105'
+IIT_CODE = '222108'
+KNOWN_TAX_CODES = set(VAT_DETAIL_CODES) | set(SURCHARGE_CODES) | {CIT_CODE, IIT_CODE}
+
+INVENTORY_CODES = ('1403', '1402', '1405', '1411')
+INVENTORY_DETAIL_LINES = (
+    ('1403', 10, '原材料'),
+    ('1402', 11, '在产品'),
+    ('1405', 12, '库存商品'),
+    ('1411', 13, '周转材料'),
+)
+PL_CODES = ('6001', '6051', '6301', '6111', '6401', '6601', '6602', '6603',
+            '6801', '6701', '6711')
+EQUITY_PROFIT_CODES = ('4103', '4104', '3004')
+SKIP_RULE_IDS = ('RULE-PENDING', 'RULE-CONFLICT')
+
+
+@dataclass(frozen=True)
+class CaseContext:
+    """一条报表行下钻时可用于本例判断的事实上下文。"""
+
+    statement: str
+    line_no: int
+    column: str
+    amount: Decimal | None
+    components: tuple
+    report: dict
+    snapshot: object
+    start: datetime
+    end: datetime
+
+
+def _money(value) -> str:
+    return format(Decimal(value).quantize(Q2), 'f')
+
+
+def _fact(label: str, value) -> dict:
+    return {'label': label, 'value': value if isinstance(value, str) else _money(value)}
+
+
+def _result(rule_id: str, status: str, basis: str, facts=()) -> dict:
+    return {'rule_id': rule_id, 'status': status, 'basis': basis, 'facts': list(facts)}
+
+
+def _manual(rule_id: str, basis: str) -> dict:
+    return _result(rule_id, MANUAL, basis)
+
+
+def _unknown(rule_id: str, basis: str) -> dict:
+    return _result(rule_id, UNKNOWN, basis)
+
+
+def _component_total(components) -> Decimal:
+    return sum(
+        (_d(item.get('amount')) for item in components if item.get('amount') is not None),
+        Decimal('0'),
+    ).quantize(Q2)
+
+
+def _amount_by_code(components) -> dict[str, Decimal]:
+    amounts = {}
+    for item in components:
+        code = str(item.get('account_code') or '').strip()
+        if not code:
+            continue
+        amounts[code] = amounts.get(code, Decimal('0')) + _d(item.get('amount'))
+    return {code: amount.quantize(Q2) for code, amount in amounts.items()}
+
+
+def _sum_codes(by_code: dict[str, Decimal], codes) -> Decimal:
+    return sum((by_code.get(code, Decimal('0')) for code in codes),
+               Decimal('0')).quantize(Q2)
+
+
+def _row_amount(report: dict, statement: str, line_no: int, column: str):
+    for row in report.get(statement) or []:
+        if row.get('line_no') == line_no:
+            value = row.get(column)
+            return None if value is None else _d(value).quantize(Q2)
+    return None
+
+
+def _pl_net(by_code: dict[str, Decimal]) -> Decimal:
+    return sum(
+        (amount for code, amount in by_code.items()
+         if code in PL_CODES or code.startswith('6403')),
+        Decimal('0'),
+    ).quantize(Q2)
+
+
+def _guard(context: CaseContext, rule_id: str, statement: str, line_no: int):
+    """统一的前置事实检查：上年列、规则目标、行金额不可用时都不下结论。"""
+    if context.column == 'prior_amount':
+        return _manual(rule_id, '上年列没有对应的本期账本事实，无法自动核对，需人工判断。')
+    if context.statement != statement or int(context.line_no) != line_no:
+        return _unknown(rule_id, '规则目标与本行不一致，本例判断未执行，需人工判断。')
+    if context.amount is None:
+        return _manual(rule_id, '报表行金额未知（账本未初始化或该列无值），缺少核对基准，需人工判断。')
+    return None
+
+
+def _judge_other_payable(context: CaseContext, rule_id: str) -> dict:
+    blocked = _guard(context, rule_id, 'balance_sheet', 39)
+    if blocked:
+        return blocked
+    by_code = _amount_by_code(context.components)
+    total = _component_total(context.components)
+    balance = context.snapshot.crd('2241').quantize(Q2)
+    codes = sorted(by_code)
+    if any(code != '2241' for code in codes):
+        return _manual(
+            rule_id,
+            f'组成项包含非 2241 科目（{"、".join(codes)}），规则要求只列 2241 贷方余额，需人工判断。',
+        )
+    if not context.components and context.amount != 0:
+        return _manual(
+            rule_id,
+            f'本行有金额 {_money(context.amount)} 元但没有逐笔组成项，缺少 2241 明细来源，需人工判断。',
+        )
+    if balance != context.amount or total != context.amount:
+        return _manual(
+            rule_id,
+            f'2241 贷方余额 {_money(balance)} 元、组成项合计 {_money(total)} 元'
+            f'与行金额 {_money(context.amount)} 元不一致，需人工判断。',
+        )
+    facts = [
+        _fact('报表行金额', context.amount),
+        _fact('2241 贷方余额', balance),
+        _fact('组成项合计', total),
+        _fact('差额', context.amount - total),
+    ]
+    basis = ('本期期末 2241 无贷方余额，本行按 0.00 列示。'
+             if context.amount == 0 else
+             '本行金额与 2241 其他应付款贷方余额一致，组成项仅来自 2241；'
+             '款项性质（员工垫付、非经营性）不在本例可计算范围内。')
+    return _result(rule_id, APPLICABLE, basis, facts)
+
+
+def _judge_inventory(context: CaseContext, rule_id: str) -> dict:
+    blocked = _guard(context, rule_id, 'balance_sheet', 9)
+    if blocked:
+        return blocked
+    by_code = _amount_by_code(context.components)
+    total = _component_total(context.components)
+    unclassified = [item for item in context.components
+                    if not str(item.get('account_code') or '').strip()]
+    if unclassified:
+        return _manual(
+            rule_id,
+            '组成项含未分类期初/回退来源，缺少 1403/1402/1405/1411 分类事实；'
+            '规则要求未分类期初不得按名称猜分拆，需人工判断。',
+        )
+    detail = {}
+    pending = []
+    for code, line_no, label in INVENTORY_DETAIL_LINES:
+        value = _row_amount(context.report, 'balance_sheet', line_no, context.column)
+        detail[code] = value
+        if value is None:
+            pending.append(label)
+    if pending:
+        return _manual(
+            rule_id,
+            f'存货明细行（{"、".join(pending)}）存在待确认项，无法按四类存货核对，需人工判断。',
+        )
+    codes = sorted(by_code)
+    outside = [code for code in codes if code not in INVENTORY_CODES]
+    if outside:
+        return _manual(
+            rule_id,
+            f'组成项包含存货四类以外的科目（{"、".join(outside)}），无法按规则分类核对，需人工判断。',
+        )
+    if not context.components and context.amount != 0:
+        return _manual(
+            rule_id,
+            f'本行有金额 {_money(context.amount)} 元但没有逐笔组成项，缺少存货分类来源，需人工判断。',
+        )
+    detail_total = sum((detail[code] or Decimal('0') for code, _line, _label
+                        in INVENTORY_DETAIL_LINES), Decimal('0')).quantize(Q2)
+    if total != context.amount or detail_total != context.amount:
+        return _manual(
+            rule_id,
+            f'存货组成项 {_money(total)} 元、四类明细 {_money(detail_total)} 元'
+            f'与行金额 {_money(context.amount)} 元不一致，需人工判断。',
+        )
+    facts = [_fact('存货行金额', context.amount)]
+    for code, _line_no, label in INVENTORY_DETAIL_LINES:
+        facts.append(_fact(label, detail[code]))
+    facts.extend([
+        _fact('四类明细合计', detail_total),
+        _fact('组成项合计', total),
+        _fact('差额', context.amount - total),
+    ])
+    basis = ('本期无存货余额，四类明细均为 0.00。'
+             if context.amount == 0 else
+             '本行由原材料、在产品、库存商品、周转材料四类明细构成，'
+             '合计与行金额一致；未发现未分类期初；计价方法不在本例可计算范围内。')
+    return _result(rule_id, APPLICABLE, basis, facts)
+
+
+def _judge_tax_payable(context: CaseContext, rule_id: str) -> dict:
+    blocked = _guard(context, rule_id, 'balance_sheet', 36)
+    if blocked:
+        return blocked
+    by_code = _amount_by_code(context.components)
+    total = _component_total(context.components)
+    if '2221' in by_code:
+        return _manual(rule_id, '组成项使用了 2221 总科目；规则要求按增值税等明细科目列示，需人工判断。')
+    outside = sorted(set(by_code) - KNOWN_TAX_CODES)
+    if outside:
+        return _manual(
+            rule_id,
+            f'组成项含规则外科目（{"、".join(outside)}）；'
+            '规则要求按增值税、附加税、应交所得税、应交个人所得税明细列示，需人工判断。',
+        )
+    if not context.components and context.amount != 0:
+        return _manual(
+            rule_id,
+            f'本行有金额 {_money(context.amount)} 元但没有逐笔组成项，缺少税费明细来源，需人工判断。',
+        )
+    if total != context.amount:
+        return _manual(
+            rule_id,
+            f'税费明细组成项合计 {_money(total)} 元与行金额 {_money(context.amount)} 元不一致，需人工判断。',
+        )
+    vat = _sum_codes(by_code, VAT_DETAIL_CODES)
+    surcharge = _sum_codes(by_code, SURCHARGE_CODES)
+    cit = _sum_codes(by_code, (CIT_CODE,))
+    iit = _sum_codes(by_code, (IIT_CODE,))
+    facts = [
+        _fact('报表行金额', context.amount),
+        _fact('增值税明细净额', vat),
+        _fact('附加税负债', surcharge),
+        _fact('应交所得税', cit),
+        _fact('应交个人所得税', iit),
+        _fact('组成项合计', total),
+        _fact('差额', context.amount - total),
+    ]
+    basis = ('本期无应交税费余额，未列示 2221 总科目。'
+             if context.amount == 0 else
+             '本行按增值税明细、附加税、应交所得税、应交个人所得税明细列示，'
+             '未使用 2221 总科目；合计与行金额一致。')
+    return _result(rule_id, APPLICABLE, basis, facts)
+
+
+def _judge_retained_earnings(context: CaseContext, rule_id: str) -> dict:
+    blocked = _guard(context, rule_id, 'balance_sheet', 51)
+    if blocked:
+        return blocked
+    by_code = _amount_by_code(context.components)
+    total = _component_total(context.components)
+    opening = context.snapshot.opening_balance
+    opening_retained = _d(opening.retained_earnings_l1) if opening else Decimal('0')
+    current_year_profit = context.snapshot.crd('4103').quantize(Q2)
+    distribution = (context.snapshot.crd('4104') + context.snapshot.crd('3004')).quantize(Q2)
+    pl_net = _pl_net(by_code)
+    if not context.components and context.amount != 0:
+        return _manual(
+            rule_id,
+            f'本行有金额 {_money(context.amount)} 元但没有逐笔组成项，缺少留存收益明细来源，需人工判断。',
+        )
+    if (current_year_profit != 0 or distribution != 0) and pl_net != 0:
+        return _manual(
+            rule_id,
+            '组成项同时包含本年利润/利润分配科目与损益类科目，'
+            '无法确认是否重复计算，需人工判断。',
+        )
+    expected = (opening_retained + current_year_profit + distribution + pl_net).quantize(Q2)
+    if total != context.amount or expected != context.amount:
+        return _manual(
+            rule_id,
+            f'未分配利润核对不一致（期初 {_money(opening_retained)} + 本年利润 '
+            f'{_money(current_year_profit)} + 利润分配 {_money(distribution)} + 损益类 '
+            f'{_money(pl_net)} = {_money(expected)}，行金额 {_money(context.amount)}），'
+            '未解释差异需人工判断。',
+        )
+    facts = [
+        _fact('期初留存收益', opening_retained),
+        _fact('本年利润（4103）', current_year_profit),
+        _fact('利润分配（4104/3004）', distribution),
+        _fact('损益类净额', pl_net),
+        _fact('组成项合计', total),
+        _fact('报表行金额', context.amount),
+        _fact('差额', context.amount - total),
+    ]
+    if pl_net != 0:
+        basis = ('未结转状态下，本行由期初留存收益加损益类净额构成，'
+                 '未重复计入 4103/4104，合计与行金额一致。')
+    elif current_year_profit or distribution:
+        basis = ('本行由期初留存收益加本年利润/利润分配科目构成（已结转），'
+                 '未再叠加损益类，合计与行金额一致。')
+    else:
+        basis = '本行金额与期初留存收益一致，无本期利润或利润分配组成项。'
+    return _result(rule_id, APPLICABLE, basis, facts)
+
+
+def _judge_income_tax(context: CaseContext, rule_id: str) -> dict:
+    blocked = _guard(context, rule_id, 'income_statement', 31)
+    if blocked:
+        return blocked
+    total = _component_total(context.components)
+    debit, credit, _ids = context.snapshot.trace_pnl_dc('6801', context.start, context.end)
+    expense_net = (debit - credit).quantize(Q2)
+    _accrual_debit, accrual_credit = context.snapshot.per_dc(
+        CIT_CODE, context.start, context.end)
+    accrual = accrual_credit.quantize(Q2)
+    gross_profit = _row_amount(context.report, 'income_statement', 30, context.column)
+    if not context.components and context.amount != 0:
+        return _manual(
+            rule_id,
+            f'本行有金额 {_money(context.amount)} 元但没有 6801 逐笔组成项，需人工判断。',
+        )
+    if expense_net != context.amount:
+        return _manual(
+            rule_id,
+            f'6801 本期借方净额 {_money(expense_net)} 元与行金额 '
+            f'{_money(context.amount)} 元不一致，需人工判断。',
+        )
+    if total != context.amount:
+        return _manual(
+            rule_id,
+            f'6801 组成项合计 {_money(total)} 元与行金额 {_money(context.amount)} 元不一致，需人工判断。',
+        )
+    if accrual != expense_net:
+        return _manual(
+            rule_id,
+            f'222105 本期计提 {_money(accrual)} 元与 6801 所得税费用 '
+            f'{_money(expense_net)} 元不一致，需人工判断。',
+        )
+    if context.amount == 0:
+        if gross_profit is None:
+            return _manual(rule_id, '利润总额未知，无法判断零所得税费用是否适用，需人工判断。')
+        if gross_profit > 0:
+            return _manual(
+                rule_id,
+                '本期所得税费用 0.00 且 222105 无计提，但利润总额为正；'
+                '是否属个体工商户等不计提情形需人工判断。',
+            )
+        basis = '本期利润总额为负或零，6801 无发生额、222105 无计提，本行按 0.00 列示。'
+    else:
+        basis = '本行金额与 6801 期间借方净额、222105 本期计提一致。'
+    facts = [
+        _fact('报表行金额', context.amount),
+        _fact('6801 本期借方净额', expense_net),
+        _fact('222105 本期计提', accrual),
+        _fact('利润总额', gross_profit) if gross_profit is not None else
+        {'label': '利润总额', 'value': '待确认'},
+        _fact('差额', context.amount - expense_net),
+    ]
+    return _result(rule_id, APPLICABLE, basis, facts)
+
+
+CHECKS = {
+    'ACC-BS-039': _judge_other_payable,
+    'ACC-BS-009': _judge_inventory,
+    'ACC-BS-036': _judge_tax_payable,
+    'ACC-BS-051': _judge_retained_earnings,
+    'ACC-IS-031': _judge_income_tax,
+}
+
+
+def judge_case(rule_id: str, context: CaseContext, version=None) -> dict:
+    """对一个规则版本生成本例判断；未接入的规则或版本返回 unknown。"""
+    rule_id = str(rule_id or '').strip()
+    check = CHECKS.get(rule_id)
+    if check is None:
+        return _unknown(rule_id, '该规则未接入本例判断（首期只覆盖 5 条样例行），需人工判断。')
+    if version != 1:
+        return _unknown(rule_id, f'该规则版本 v{version} 尚未接入本例判断，需人工判断。')
+    try:
+        return check(context, rule_id)
+    except Exception:
+        logger.exception('本例判断计算失败 rule_id=%s statement=%s line=%s',
+                         rule_id, context.statement, context.line_no)
+        return _unknown(rule_id, '本例判断计算失败，需人工判断。')
+
+
+def attach_case_judgements(rules, context: CaseContext) -> None:
+    """把 case_judgement 挂到每条已解析规则上；没有规则时不虚构判断。"""
+    for rule in rules or []:
+        rule_id = str(rule.get('id') or '').strip()
+        if not rule_id or rule_id in SKIP_RULE_IDS:
+            continue
+        rule['case_judgement'] = judge_case(
+            rule_id, context, version=rule.get('version'))

@@ -134,3 +134,72 @@ describe('规则详情', () => {
     wrapper.unmount()
   })
 })
+
+describe('本例判断', () => {
+  it('可计算时显示依据和事实', () => {
+    const wrapper = mount(ReportRuleDetail, {
+      props: {
+        rule,
+        detail,
+        judgement: {
+          rule_id: 'ACC-GL-2241', status: 'applicable',
+          basis: '本行金额与 2241 其他应付款贷方余额一致。',
+          facts: [
+            { label: '报表行金额', value: '200.00' },
+            { label: '2241 贷方余额', value: '200.00' },
+          ],
+        },
+      },
+    })
+    const block = wrapper.get('[data-testid="rule-case-judgement"]')
+    expect(block.text()).toContain('本例判断')
+    expect(block.get('[data-testid="rule-case-basis"]').text())
+      .toContain('本行金额与 2241 其他应付款贷方余额一致')
+    expect(block.get('[data-testid="rule-case-facts"]').text()).toContain('报表行金额：200.00')
+    expect(block.get('[data-testid="rule-case-facts"]').text()).toContain('2241 贷方余额：200.00')
+    expect(block.text()).not.toContain('需人工判断')
+    wrapper.unmount()
+  })
+
+  it('缺事实时显示需人工判断和原因，不列事实', () => {
+    const wrapper = mount(ReportRuleDetail, {
+      props: {
+        rule,
+        detail,
+        judgement: {
+          rule_id: 'ACC-GL-2241', status: 'manual',
+          basis: '缺少款项性质事实，需人工判断。', facts: [],
+        },
+      },
+    })
+    const block = wrapper.get('[data-testid="rule-case-judgement"]')
+    expect(block.text()).toContain('本例判断')
+    expect(block.get('[data-testid="rule-case-manual"]').text()).toContain('需人工判断')
+    expect(block.get('[data-testid="rule-case-manual"]').text()).toContain('缺少款项性质事实')
+    expect(block.find('[data-testid="rule-case-facts"]').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('未接入本例判断时显示需人工判断和原因', () => {
+    const wrapper = mount(ReportRuleDetail, {
+      props: {
+        rule,
+        detail,
+        judgement: {
+          rule_id: 'ACC-GL-2241', status: 'unknown',
+          basis: '该规则未接入本例判断（首期只覆盖 5 条样例行），需人工判断。', facts: [],
+        },
+      },
+    })
+    const block = wrapper.get('[data-testid="rule-case-judgement"]')
+    expect(block.get('[data-testid="rule-case-manual"]').text()).toContain('需人工判断')
+    expect(block.get('[data-testid="rule-case-manual"]').text()).toContain('未接入本例判断')
+    wrapper.unmount()
+  })
+
+  it('没有本例判断时不显示区块', () => {
+    const wrapper = mount(ReportRuleDetail, { props: { rule, detail } })
+    expect(wrapper.find('[data-testid="rule-case-judgement"]').exists()).toBe(false)
+    wrapper.unmount()
+  })
+})
