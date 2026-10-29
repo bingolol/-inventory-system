@@ -653,3 +653,64 @@ def test_case_judgement_unknown_for_rule_not_covered_in_first_phase(db, report):
     assert '未接入本例判断' in judgement['basis']
     assert judgement['facts'] == []
 
+
+
+def test_case_judgement_manual_when_income_tax_is_accrued_in_loss_period(db):
+    _ledger(db)
+    _move(db, [('1122', Decimal('100'), Decimal('0')),
+               ('6001', Decimal('0'), Decimal('100'))], name='收入')
+    _move(db, [('6601', Decimal('300'), Decimal('0')),
+               ('2241', Decimal('0'), Decimal('300'))], name='管理费用')
+    _move(db, [('6801', Decimal('100'), Decimal('0')),
+               ('222105', Decimal('0'), Decimal('100'))], name='所得税')
+    current_report(db, 1, 'monthly', '2026-09-30')
+    _knowledge_rule(db, 'ACC-IS-031', [('report_line', 'income_statement:31')])
+    trace = _trace(db, 'income_statement', 31)
+    judgement = _case_judgement(trace, 'ACC-IS-031')
+    assert trace['amount'] == '100.00'
+    assert judgement['status'] == 'manual', judgement
+    assert '利润总额不支持自动确认所得税费用' in judgement['basis']
+    assert judgement['facts'] == []
+
+
+def test_case_judgement_manual_for_personal_ledger_income_tax(db, report):
+    db.query(models.Account).filter(models.Account.id == 1).one().type = 'personal'
+    db.flush()
+    _knowledge_rule(db, 'ACC-IS-031', [('report_line', 'income_statement:31')])
+    trace = _trace(db, 'income_statement', 31)
+    judgement = _case_judgement(trace, 'ACC-IS-031')
+    assert judgement['status'] == 'manual', judgement
+    assert '账本类型为个人' in judgement['basis']
+    assert '企业所得税' in judgement['basis']
+    assert judgement['facts'] == []
+
+
+def test_case_judgement_manual_when_other_tax_detail_is_uncovered(db):
+    _ledger(db)
+    _move(db, [('6601', Decimal('30'), Decimal('0')),
+               ('222119', Decimal('0'), Decimal('30'))], name='其他税费')
+    current_report(db, 1, 'monthly', '2026-09-30')
+    _knowledge_rule(db, 'ACC-BS-036', [('report_line', 'balance_sheet:36')])
+    trace = _trace(db, 'balance_sheet', 36)
+    judgement = _case_judgement(trace, 'ACC-BS-036')
+    assert trace['amount'] == '30.00'
+    assert judgement['status'] == 'manual', judgement
+    assert '含规则未覆盖的其他税费明细' in judgement['basis']
+    assert '222119' in judgement['basis']
+    assert '不能把它们汇总成附加税负债' in judgement['basis']
+    assert judgement['facts'] == []
+
+
+@pytest.mark.parametrize('rule_id,line', [
+    ('ACC-BS-039', 39),
+    ('ACC-BS-009', 9),
+    ('ACC-BS-036', 36),
+])
+def test_case_judgement_zero_basis_uses_year_start_wording(db, report, rule_id, line):
+    _knowledge_rule(db, rule_id, [('report_line', f'balance_sheet:{line}')])
+    trace = _trace(db, 'balance_sheet', line, column='start_amount')
+    judgement = _case_judgement(trace, rule_id)
+    assert trace['amount'] == '0.00'
+    assert judgement['status'] == 'applicable', judgement
+    assert '年初' in judgement['basis']
+    assert '本期期末' not in judgement['basis']
