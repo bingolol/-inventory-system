@@ -85,7 +85,9 @@ test('从零建账：主数据 → 采购入库 → 连续销售 → 收款找�
   const custSelect = dlg.locator('.el-form-item').filter({ hasText: '客户' }).locator('.el-select').first();
   await custSelect.click();
   await custSelect.locator('input').last().fill(CUSTOMER);
-  await page.waitForTimeout(400);
+  // 等 allow-create 生成的同名选项出现再点，替代固定 400ms
+  await expect(page.locator('.el-select-dropdown:visible .el-select-dropdown__item')
+    .filter({ hasText: CUSTOMER }).first()).toBeVisible();
   await pickOption(page, CUSTOMER);
 
   await dlg.locator('.el-form-item').filter({ hasText: '税率' }).locator('.el-select').click();
@@ -152,8 +154,11 @@ test('从零建账：主数据 → 采购入库 → 连续销售 → 收款找�
   await expect(rdlg).toBeVisible();
 
   await rdlg.locator('.el-form-item').filter({ hasText: '客户（筛选）' }).locator('.el-select').click();
+  // 选客户会按客户拉取未结清销售单；等该请求返回再打开关联单据下拉
+  const refsLoaded = page.waitForResponse((res) =>
+    res.url().includes('/api/sales?') && res.url().includes('payment_status=unpaid'));
   await pickOption(page, CUSTOMER);
-  await page.waitForTimeout(800);
+  await refsLoaded;
 
   await rdlg.locator('.el-form-item').filter({ hasText: '关联单据' }).locator('.el-select').click();
   const opts = await page.locator('.el-select-dropdown:visible .el-select-dropdown__item').allInnerTexts();

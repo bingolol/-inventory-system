@@ -2,8 +2,10 @@ import { test, expect } from '@playwright/test';
 
 test.describe('仪表盘', () => {
   test.beforeEach(async ({ page }) => {
+    // 等仪表盘首个汇总接口返回，再交给断言自动重试，不靠固定睡眠等渲染。
+    const overviewLoaded = page.waitForResponse(res => res.url().includes('/api/reports/overview'));
     await page.goto('/dashboard');
-    await page.waitForTimeout(1000);
+    await overviewLoaded;
   });
 
   // ========== 页面加载 ==========

@@ -12,7 +12,6 @@ test.describe('财务报表', () => {
   test.beforeEach(async ({ page }) => {
     await page.goto('/financial-reports');
     await page.waitForSelector('.el-tabs__item', { timeout: 10000 });
-    await page.waitForTimeout(500);
   });
 
   // ========== 页面加载 ==========
@@ -38,12 +37,10 @@ test.describe('财务报表', () => {
     test('切换到资产负债表标签页', async ({ page }) => {
       await mainTabByText(page, '资产负债表').click();
       await expect(activeMainTab(page)).toContainText('资产负债表');
-      await page.waitForTimeout(1000);
     });
 
     test('权益明细包含本期利润行', async ({ page }) => {
       await mainTabByText(page, '资产负债表').click();
-      await page.waitForTimeout(1000);
       await expect(page.locator('.bs-row').filter({ hasText: '本期利润' })).toBeVisible();
     });
   });
@@ -52,7 +49,6 @@ test.describe('财务报表', () => {
   test.describe('利润表', () => {
     test('利润表标签页默认激活', async ({ page }) => {
       await expect(activeMainTab(page)).toContainText('利润表');
-      await page.waitForTimeout(1000);
     });
   });
 
@@ -61,7 +57,6 @@ test.describe('财务报表', () => {
     test('切换到期初余额标签页', async ({ page }) => {
       await mainTabByText(page, '期初余额').click();
       await expect(activeMainTab(page)).toContainText('期初余额');
-      await page.waitForTimeout(1000);
     });
   });
 
@@ -70,7 +65,6 @@ test.describe('财务报表', () => {
     test('切换到小企业会计准则报表标签页', async ({ page }) => {
       await mainTabByText(page, '小企业会计准则报表').click();
       await expect(activeMainTab(page)).toContainText('小企业会计准则报表');
-      await page.waitForTimeout(1000);
     });
   });
 

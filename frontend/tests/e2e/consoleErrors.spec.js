@@ -25,10 +25,10 @@ for (const [route, entry] of byPath) {
     page.on('pageerror', err => errors.push(err.message))
 
     await page.goto(route)
-    await page.waitForTimeout(1500)
-
-    // Wait for some content to ensure page rendered
-    await page.waitForSelector('body', { timeout: 10000 })
+    // 路由挂载完成的信号：顶栏标题等于菜单标题（menuConfig 单一来源）；
+    // 再等网络静默，覆盖页面挂载后的数据请求，替代固定 1.5 秒睡眠。
+    await expect(page.locator('.app-bar-title')).toHaveText(entry.title)
+    await page.waitForLoadState('networkidle')
 
     // 路径未落到菜单定义的位置即为重定向/404，不能当作巡检通过
     expect(new URL(page.url()).pathname, `巡检路径被重定向：${route}`).toBe(route)
