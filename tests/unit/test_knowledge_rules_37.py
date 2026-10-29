@@ -66,11 +66,15 @@ def knowledge_client(seeded):
         yield test_client
 
 
-def test_five_sample_rows_have_structured_learning_cards(catalog):
-    """#34 五个样例行与 T8-A/T8-B 十五个交易场景有结构化学习卡；其余规则保持空卡。"""
+def test_sample_rows_scenes_and_account_rules_have_structured_learning_cards(catalog):
+    """#34 五个样例行、T8-A/T8-B 十五个交易场景与 accounts.yaml 的 active 科目规则有结构化学习卡；其余规则保持空卡。"""
     cards = {rule.rule_id: rule.learning_card for rule in catalog.rules
              if rule.learning_card}
-    assert set(cards) == SAMPLE_RULE_IDS | SCENE_RULE_IDS
+    account_rule_ids = {rule.rule_id for rule in catalog.rules
+                        if rule.status == 'active'
+                        and (rule.rule_id.startswith('ACC-GL-')
+                             or rule.rule_id in {'ACC-VAT-001', 'ACC-SUR-001'})}
+    assert set(cards) == SAMPLE_RULE_IDS | SCENE_RULE_IDS | account_rule_ids
     for rule_id, card in cards.items():
         assert set(card) <= set(LEARNING_CARD_FIELDS), rule_id
         assert {'definition', 'judge_points', 'impact'} <= set(card), rule_id
