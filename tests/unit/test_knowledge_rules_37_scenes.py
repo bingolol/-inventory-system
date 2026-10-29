@@ -228,7 +228,7 @@ def test_seed_replaces_t8a_pending_scene_gaps(db, catalog):
     )
     first = apply_catalog(db, t8a)
     db.commit()
-    assert first['inserted'] == 189
+    assert first['inserted'] == 207
     assert first['gaps_inserted'] == 41
 
     upgrade = apply_catalog(db, catalog)
@@ -243,12 +243,12 @@ def test_seed_replaces_t8a_pending_scene_gaps(db, catalog):
 def test_seed_is_idempotent_with_scene_rules(db, catalog):
     first = apply_catalog(db, catalog)
     db.commit()
-    assert first['inserted'] == 196
+    assert first['inserted'] == 214
     assert first['gaps_inserted'] == 34
     second = apply_catalog(db, catalog)
     db.commit()
     assert second == {
-        'inserted': 0, 'updated': 0, 'unchanged': 196,
+        'inserted': 0, 'updated': 0, 'unchanged': 214,
         'gaps_inserted': 0, 'gaps_updated': 0, 'gaps_unchanged': 34,
         'gaps_deleted': 0,
     }

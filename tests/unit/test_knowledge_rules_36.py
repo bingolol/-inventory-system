@@ -46,12 +46,12 @@ def knowledge_client(seeded):
 
 
 def test_catalog_counts_and_metadata(catalog):
-    assert len(catalog.rules) == 196
+    assert len(catalog.rules) == 214
     assert len(catalog.gaps) == 34
     assert sum(1 for rule in catalog.rules if rule.domain == 'accounting') == 162
-    assert sum(1 for rule in catalog.rules if rule.domain == 'tax') == 34
+    assert sum(1 for rule in catalog.rules if rule.domain == 'tax') == 52
     assert sum(1 for rule in catalog.rules if rule.status == 'active') == 186
-    assert sum(1 for rule in catalog.rules if rule.status == 'superseded') == 9
+    assert sum(1 for rule in catalog.rules if rule.status == 'superseded') == 27
     assert sum(1 for rule in catalog.rules if rule.status == 'retired') == 1
     assert {rule.rule_id for rule in catalog.rules
             if rule.verification_status == 'pending'} == {
@@ -72,12 +72,12 @@ def test_catalog_counts_and_metadata(catalog):
 def test_seed_is_idempotent_and_check_passes(db, catalog):
     first = apply_catalog(db, catalog)
     db.commit()
-    assert first['inserted'] == 196
+    assert first['inserted'] == 214
     assert first['gaps_inserted'] == 34
     second = apply_catalog(db, catalog)
     db.commit()
     assert second == {
-        'inserted': 0, 'updated': 0, 'unchanged': 196,
+        'inserted': 0, 'updated': 0, 'unchanged': 214,
         'gaps_inserted': 0, 'gaps_updated': 0, 'gaps_unchanged': 34,
         'gaps_deleted': 0,
     }
@@ -88,7 +88,7 @@ def test_seed_import_is_order_independent(db, catalog):
     reversed_catalog = Catalog(rules=list(reversed(catalog.rules)), gaps=catalog.gaps)
     counts = apply_catalog(db, reversed_catalog)
     db.commit()
-    assert counts['inserted'] == 196
+    assert counts['inserted'] == 214
     assert check_catalog(db, catalog) == []
     spec = next(rule for rule in catalog.rules if rule.supersedes_version is not None)
     current = db.query(KnowledgeRule).filter_by(
@@ -123,8 +123,15 @@ def test_threshold_rule_versions_and_retired_003(seeded):
     assert historical['status'] == 'superseded'
     assert historical['primary_source']['document_no'] == '财政部 税务总局公告2023年第19号'
 
-    current = knowledge_service.get_rule(seeded, 'TAX-VAT-002', as_of='2026-06-30')
-    assert current['version'] == 2
+    before_source_split = knowledge_service.get_rule(
+        seeded, 'TAX-VAT-002', as_of='2026-06-30')
+    assert before_source_split['version'] == 2
+    assert before_source_split['status'] == 'superseded'
+    assert (before_source_split['primary_source']['document_no']
+            == '财政部 税务总局公告2026年第10号')
+
+    current = knowledge_service.get_rule(seeded, 'TAX-VAT-002', as_of='2026-10-29')
+    assert current['version'] == 3
     assert current['status'] == 'active'
     assert current['primary_source']['document_no'] == '财政部 税务总局公告2026年第10号'
 
@@ -133,24 +140,114 @@ def test_threshold_rule_versions_and_retired_003(seeded):
     assert retired['rule_id'] == 'TAX-VAT-003'
 
 
+TAX_SOURCE_VERSION_SPLITS = [
+    ('TAX-CIT-001', 1),
+    ('TAX-CIT-002', 1),
+    ('TAX-CIT-004', 1),
+    ('TAX-CIT-005', 1),
+    ('TAX-CIT-006', 1),
+    ('TAX-CIT-007', 1),
+    ('TAX-SUR-001', 1),
+    ('TAX-SUR-003', 1),
+    ('TAX-SUR-007', 1),
+    ('TAX-VAT-001', 2),
+    ('TAX-VAT-002', 2),
+    ('TAX-VAT-005', 2),
+    ('TAX-VAT-006', 2),
+    ('TAX-VAT-007', 1),
+    ('TAX-VAT-008', 1),
+    ('TAX-VAT-009', 2),
+    ('TAX-VAT-011', 2),
+    ('TAX-VAT-014', 2),
+]
+
+
+@pytest.mark.parametrize('rule_id,old_version', TAX_SOURCE_VERSION_SPLITS)
+def test_tax_source_split_resolves_by_effective_date(seeded, rule_id, old_version):
+    """来源修订拆版本：2026-10-28 及之前解析旧版本，2026-10-29 起解析新版本。"""
+    before = knowledge_service.get_rule(seeded, rule_id, as_of='2026-10-28')
+    assert (before['version'], before['status']) == (old_version, 'superseded')
+    assert before['effective_to'] == '2026-10-28'
+    after = knowledge_service.get_rule(seeded, rule_id, as_of='2026-10-29')
+    assert (after['version'], after['status']) == (old_version + 1, 'active')
+    assert after['effective_from'] == '2026-10-29'
+
+
+def test_apply_over_7be53352_baseline_versions_tax_sources(db, catalog):
+    """#46 回归：7be53352 基线库叠加当前目录必须走新版本，旧版本来源不被改写。"""
+    import shutil
+    import tempfile
+    from pathlib import Path
+
+    from knowledge.catalog import DEFAULT_CATALOG_DIR
+    from knowledge.spec import load_catalog
+
+    fixture = (Path(__file__).resolve().parents[1] / 'fixtures'
+               / 'knowledge_rules_taxes_7be53352.yaml')
+    with tempfile.TemporaryDirectory() as tmp:
+        target = Path(tmp) / 'knowledge_rules'
+        shutil.copytree(DEFAULT_CATALOG_DIR, target)
+        (target / 'taxes.yaml').write_text(
+            fixture.read_text(encoding='utf-8'), encoding='utf-8')
+        baseline = load_catalog(target)
+
+    apply_catalog(db, baseline)
+    db.commit()
+
+    counts = apply_catalog(db, catalog)
+    db.commit()
+    assert counts['inserted'] == 18
+    assert counts['updated'] == 24
+    assert check_catalog(db, catalog) == []
+
+    source_rows = {}
+    for row in db.query(KnowledgeRule).filter(
+            KnowledgeRule.rule_id.in_([rule_id for rule_id, _ in TAX_SOURCE_VERSION_SPLITS])
+    ).all():
+        source_rows[(row.rule_id, row.version)] = (
+            row.status, row.effective_to, row.learning_card,
+            sorted((source.source_type, source.title, source.document_no, source.url,
+                    source.publish_date, source.review_date, source.excerpt,
+                    bool(source.is_primary)) for source in row.sources),
+        )
+    for rule_id, old_version in TAX_SOURCE_VERSION_SPLITS:
+        old_spec = next(item for item in baseline.rules
+                        if item.rule_id == rule_id and item.version == old_version)
+        status, effective_to, learning_card, sources = source_rows[(rule_id, old_version)]
+        assert status == 'superseded'
+        assert effective_to == '2026-10-28'
+        assert learning_card is None
+        assert sources == sorted(
+            (source.source_type, source.title, source.document_no, source.url,
+             source.publish_date, source.review_date, source.excerpt,
+             bool(source.is_primary)) for source in old_spec.sources)
+        new_spec = next(item for item in catalog.rules
+                        if item.rule_id == rule_id and item.version == old_version + 1)
+        assert source_rows[(rule_id, old_version + 1)][0] == 'active'
+        assert source_rows[(rule_id, old_version + 1)][3] == sorted(
+            (source.source_type, source.title, source.document_no, source.url,
+             source.publish_date, source.review_date, source.excerpt,
+             bool(source.is_primary)) for source in new_spec.sources)
+
+
 def test_apply_migrates_old_active_rule_to_new_version(db, catalog):
-    """旧库里的 active v1 可在有 active 后继版本时一次性修正并关闭。"""
+    """旧库里的 active 旧内容可在有 active 后继版本时一次性修正并关闭。"""
     new_v1 = next(rule for rule in catalog.rules
-                  if rule.rule_id == 'TAX-VAT-001' and rule.version == 1)
+                  if rule.rule_id == 'TAX-CIT-002' and rule.version == 1)
     old_v1 = replace(
-        new_v1, status='active',
-        title='小规模纳税人法定征收率3%',
-        body='旧版正文：小规模纳税人法定征收率3%。',
+        new_v1, status='active', effective_to=None,
+        title='小规模起征点旧口径',
+        body='旧版正文：季度销售额不超过30万元免征。',
     )
     old_rules = [old_v1] + [rule for rule in catalog.rules
-                            if rule.rule_id != 'TAX-VAT-001']
+                            if rule.rule_id != 'TAX-CIT-002']
     apply_catalog(db, Catalog(rules=old_rules, gaps=catalog.gaps))
     db.commit()
 
     apply_catalog(db, catalog)
     db.commit()
     row = db.query(KnowledgeRule).filter_by(
-        rule_id='TAX-VAT-001', version=1).one()
+        rule_id='TAX-CIT-002', version=1).one()
     assert row.status == 'superseded'
     assert row.title == new_v1.title
     assert check_catalog(db, catalog) == []
