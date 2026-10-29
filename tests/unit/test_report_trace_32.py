@@ -269,6 +269,135 @@ def test_expense_detail_row_uses_expense_category_not_whole_account(db):
     assert trace['coverage_status'] == 'complete'
 
 
+def test_goods_repair_trace_excludes_repair_category(db):
+    """第 12 行只认“商品维修费”；“维修”类费用生成器不计入，下钻也不能算进来。"""
+    _ledger(db)
+    _seed_ledger(db)
+    repair = models.Expense(
+        account_id=_account_id(db), category='维修', functional_category='销售费用',
+        amount_l1=Decimal('120'), expense_date_l1=datetime(2026, 9, 5),
+        payment_method='company', payment_status='paid',
+    )
+    goods_repair = models.Expense(
+        account_id=_account_id(db), category='商品维修费', functional_category='销售费用',
+        amount_l1=Decimal('300'), expense_date_l1=datetime(2026, 9, 6),
+        payment_method='company', payment_status='paid',
+    )
+    db.add_all([repair, goods_repair])
+    db.flush()
+    _move(db, [('6602', Decimal('120'), Decimal('0')), ('1002', Decimal('0'), Decimal('120'))],
+          move_date=date(2026, 9, 5), name='维修费',
+          source_model='expense', source_id=repair.id)
+    _move(db, [('6602', Decimal('300'), Decimal('0')), ('1002', Decimal('0'), Decimal('300'))],
+          move_date=date(2026, 9, 6), name='商品维修费',
+          source_model='expense', source_id=goods_repair.id)
+    current_report(db, _account_id(db), 'monthly', '2026-09-30')
+
+    trace = _trace(db, 'income_statement', 12)
+    assert trace['amount'] == '300.00'
+    assert len(trace['components']) == 1
+    assert _d(trace['components'][0]['amount']) == Decimal('300.00')
+    assert trace['coverage_status'] == 'complete'
+    _assert_components_balance(trace)
+
+
+def test_annual_prior_column_traces_prior_year_vouchers(db):
+    """年报“上年”列下钻必须取上年区间，金额不得按本期凭证缩放。"""
+    _ledger(db)
+    _move(db, [('1122', Decimal('800'), Decimal('0')), ('6001', Decimal('0'), Decimal('800'))],
+          move_date=date(2025, 6, 15), name='上年收入')
+    _move(db, [('1122', Decimal('10000'), Decimal('0')), ('6001', Decimal('0'), Decimal('10000'))],
+          move_date=date(2026, 3, 10), name='本年收入')
+    current_report(db, _account_id(db), 'annual', '2026-12-31')
+
+    trace = build_number_trace(db, _account_id(db), statement='income_statement', line='1',
+                               anchor='annual:2026-01-01:2026-12-31', column='prior_amount')
+    assert trace['amount'] == '800.00'
+    assert len(trace['components']) == 1
+    assert _d(trace['components'][0]['amount']) == Decimal('800.00')
+    assert trace['components'][0]['period'] == '2025-06-15'
+    assert trace['coverage_status'] == 'complete'
+    _assert_components_balance(trace)
+
+
+def test_interest_row_traces_bank_inflow_only(db):
+    """第 19 行利息下钻与生成器同口径：只算银行流水 inflow，手续费不算且不缩放。"""
+    _ledger(db)
+    account_id = _account_id(db)
+    bank = models.BankAccount(account_id=account_id, bank_name='虚构银行',
+                              account_number='INT-1', balance_l4=Decimal('0'))
+    db.add(bank)
+    db.flush()
+    interest_txn = models.BankTransaction(
+        account_id=account_id, bank_account_id=bank.id, transaction_type='inflow',
+        amount_l2=Decimal('100'), balance_after_l4=Decimal('100'),
+        transaction_date_l1=datetime(2026, 9, 12), flow_category_l2='operating',
+        cash_flow_item_code_l2='CF01', description='银行利息入账',
+    )
+    fee_txn = models.BankTransaction(
+        account_id=account_id, bank_account_id=bank.id, transaction_type='outflow',
+        amount_l2=Decimal('50'), balance_after_l4=Decimal('50'),
+        transaction_date_l1=datetime(2026, 9, 13), flow_category_l2='operating',
+        cash_flow_item_code_l2='CF01', description='银行手续费',
+    )
+    db.add_all([interest_txn, fee_txn])
+    db.flush()
+    _move(db, [('1002', Decimal('100'), Decimal('0')), ('6603', Decimal('0'), Decimal('100'))],
+          move_date=date(2026, 9, 12), name='银行利息',
+          source_model='bank_entry', source_id=interest_txn.id)
+    _move(db, [('6603', Decimal('50'), Decimal('0')), ('1002', Decimal('0'), Decimal('50'))],
+          move_date=date(2026, 9, 13), name='银行手续费',
+          source_model='bank_entry', source_id=fee_txn.id)
+    current_report(db, account_id, 'annual', '2026-12-31')
+
+    trace = build_number_trace(db, account_id, statement='income_statement', line='19',
+                               anchor='annual:2026-01-01:2026-12-31', column='cumulative_amount')
+    assert trace['amount'] == '-100.00'
+    assert len(trace['components']) == 1
+    assert _d(trace['components'][0]['amount']) == Decimal('-100.00')
+    assert trace['coverage_status'] == 'complete'
+    _assert_components_balance(trace)
+
+
+def test_component_gap_beyond_cent_is_not_scaled(db):
+    """口径差超过分位时不得按比例摊进组成项；差额如实暴露为 partial。
+
+    用一份手工改过行金额的保存版本模拟“快照与账内重算不一致”的真实场景。
+    """
+    _ledger(db)
+    _seed_ledger(db)
+    expense = models.Expense(
+        account_id=_account_id(db), category='商品维修费', functional_category='销售费用',
+        amount_l1=Decimal('300'), expense_date_l1=datetime(2026, 9, 6),
+        payment_method='company', payment_status='paid',
+    )
+    db.add(expense)
+    db.flush()
+    _move(db, [('6602', Decimal('300'), Decimal('0')), ('1002', Decimal('0'), Decimal('300'))],
+          move_date=date(2026, 9, 6), name='商品维修费',
+          source_model='expense', source_id=expense.id)
+    report = current_report(db, _account_id(db), 'monthly', '2026-09-30')
+    row = next(item for item in report['income_statement'] if item['line_no'] == 12)
+    row['period_amount'] = 200.0
+    version = ReportVersion(
+        account_id=_account_id(db), report_type='monthly',
+        reference_date='2026-09-30',
+        period_start='2026-09-01', period_end='2026-09-30',
+        basis_note='差额不缩放测试', snapshot=report,
+        snapshot_sha256=report_fingerprint(report),
+    )
+    db.add(version)
+    db.flush()
+
+    trace = build_number_trace(db, _account_id(db), statement='income_statement', line='12',
+                               version_id=version.id)
+    assert trace['amount'] == '200.00'
+    assert _d(trace['components'][0]['amount']) == Decimal('300.00')
+    assert trace['coverage_status'] == 'partial'
+    assert _d(trace['unexplained_balance']) == Decimal('-100.00')
+    assert _component_total(trace) + _d(trace['unexplained_balance']) == _d(trace['amount'])
+
+
 def _knowledge_rule(db, rule_id, links, *, body='测试正文', common_errors=None):
     """插入带来源和目标链接的规则版本，用于下钻中的规则/税种口径测试。"""
     rule = KnowledgeRule(
