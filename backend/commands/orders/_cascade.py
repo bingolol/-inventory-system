@@ -14,8 +14,7 @@ from operation_result import EntityType
 from utils import to_decimal, Q2
 from errors import BusinessError, ErrorCode
 from ._sale import locked_reverse_cost
-from policy.entity_profile import build_profile
-from lineage import reads, writes, TIER_L1, TIER_L3
+from services.taxpayer_history import resolve_identity_record
 
 from sqlalchemy import func as sqlfunc
 
@@ -116,7 +115,8 @@ def _cascade_sale(db, account_id, operator, invoice, red_invoice, reason) -> Lis
             if has_partial_return:
                 from finance_integration import post_journal as _pj
                 account = db.query(models.Account).filter(models.Account.id == account_id).first()
-                taxpayer_type = build_profile(account).vat_type if account else "general"
+                taxpayer_type = resolve_identity_record(
+                    db, account, red_invoice.issue_date_l1)["taxpayer_type_l3"]
                 total_wt_ret = Decimal("0")
                 total_wot_ret = Decimal("0")
                 tax_ret = Decimal("0")
@@ -240,7 +240,8 @@ def _cascade_purchase(db, account_id, operator, invoice, red_invoice, reason) ->
             if has_partial_return:
                 # 部分退货场景：冲红剩余部分，与 _cascade_sale 对称
                 account = db.query(models.Account).filter(models.Account.id == account_id).first()
-                taxpayer_type = build_profile(account).vat_type if account else "general"
+                taxpayer_type = resolve_identity_record(
+                    db, account, red_invoice.issue_date_l1)["taxpayer_type_l3"]
                 total_wt_ret = Decimal("0")
                 cost_ret = Decimal("0")
                 eng_inv = InventoryEngine(db)

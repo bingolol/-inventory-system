@@ -18,9 +18,9 @@ from routers.bootstrap import bootstrap_init
 from schemas.user import LoginRequest
 from services.business_todos import taxpayer_identity
 from services.taxpayer_history import (
-    audit_initial_history, backfill_initial_history,
-    correct_identity_record, historical_taxpayer_type_record,
-    identity_segments, record_initial_history, record_type_change,
+    confirm_identity_record, correct_identity_record,
+    historical_taxpayer_type_record, identity_segments, list_identity_records,
+    record_initial_history, record_type_change,
     resolve_historical_taxpayer_type, resolve_identity_record,
 )
 
@@ -288,7 +288,7 @@ class TestHistoricalResolution:
         assert failure.data["ref_date"] == "2025-11-30"
         assert failure.message == (
             f"账本 {account.id} 在 2025-11-30 的纳税人身份无法确定（早于基线）；"
-            "请先在账本设置补录生效日和依据")
+            "请通过记账助手补录身份记录，或在身份记录维护接口确认后再试")
 
     def test_reason_message_is_chinese_and_data_keeps_english_code(self, db):
         account, _, _ = _switch_account(db)
@@ -475,6 +475,110 @@ class TestCorrection:
         assert failure.value.code is ErrorCode.VALIDATION_ERROR
 
 
+class TestIdentitySelfService:
+    """身份记录列表与确认：维护接口的服务层行为。"""
+
+    def test_list_returns_all_records_with_audit_fields(self, db):
+        account = _account(db, taxpayer_type="general")
+        baseline = _row(db, account.id, "small_scale", date(2025, 12, 1), is_initial=True)
+        pending = _row(db, account.id, "general", date(2026, 6, 17), confirmed=False)
+        correction = _row(db, account.id, "small_scale", date(2026, 6, 18))
+        pending.superseded_by_id = correction.id
+        db.flush()
+
+        rows = list_identity_records(db, account.id)
+        assert [row["id"] for row in rows] == [baseline.id, pending.id, correction.id]
+        assert [row["taxpayer_type"] for row in rows] == [
+            "small_scale", "general", "small_scale"]
+        assert [row["confirmation_status"] for row in rows] == [
+            "confirmed", "unconfirmed", "confirmed"]
+        assert rows[0] == {
+            "id": baseline.id,
+            "taxpayer_type": "small_scale",
+            "effective_date": date(2025, 12, 1),
+            "effective_period": "2025-12",
+            "basis": "测试依据",
+            "confirmation_status": "confirmed",
+            "confirmed_at": CONFIRMED_AT,
+            "is_initial": True,
+            "superseded_by_id": None,
+        }
+        assert rows[1]["superseded_by_id"] == correction.id
+        assert rows[1]["confirmed_at"] is None
+
+    def test_list_is_account_scoped(self, db):
+        first, _, _ = _switch_account(db, code="list-a")
+        other = _account(db, code="list-b", taxpayer_type="general")
+        other_row = _row(db, other.id, "general", date(2026, 1, 1))
+        rows = list_identity_records(db, first.id)
+        assert [row["id"] for row in rows] == [row.id for row in _history(db, first.id)]
+        assert other_row.id not in [row["id"] for row in rows]
+
+    def test_list_unknown_account_is_rejected(self, db):
+        with pytest.raises(BusinessError) as failure:
+            list_identity_records(db, 999999)
+        assert failure.value.code is ErrorCode.ACCOUNT_NOT_FOUND
+
+    def test_confirm_unconfirmed_record_enables_resolver_and_syncs_current_type(self, db):
+        account = _account(db, taxpayer_type="general")
+        _row(db, account.id, "small_scale", date(2025, 12, 1), is_initial=True)
+        pending = _row(db, account.id, "small_scale", date(2026, 6, 17), confirmed=False)
+        with pytest.raises(BusinessError) as failure:
+            resolve_identity_record(db, account, date(2026, 10, 30))
+        assert failure.value.data["reason"] == "unconfirmed"
+
+        confirmed = confirm_identity_record(db, pending.id, account_id=account.id)
+        assert confirmed.id == pending.id
+        assert confirmed.confirmation_status == "confirmed"
+        assert confirmed.confirmed_at is not None
+        assert account.taxpayer_type_l3 == "small_scale"
+        resolved = resolve_identity_record(db, account, date(2026, 10, 30))
+        assert resolved["record_id"] == pending.id
+        assert resolved["taxpayer_type_l3"] == "small_scale"
+
+    def test_confirm_already_confirmed_record_is_rejected(self, db):
+        account, baseline, _ = _switch_account(db)
+        with pytest.raises(BusinessError) as failure:
+            confirm_identity_record(db, baseline.id, account_id=account.id)
+        assert failure.value.code is ErrorCode.VALIDATION_ERROR
+        assert "已确认" in failure.value.message
+
+    def test_confirm_superseded_record_is_rejected(self, db):
+        account, _, change = _switch_account(db)
+        correction = correct_identity_record(
+            db, change.id, effective_date=date(2026, 6, 17),
+            taxpayer_type="general", basis="登记表更正")
+        change.confirmation_status = "unconfirmed"
+        db.flush()
+        with pytest.raises(BusinessError) as failure:
+            confirm_identity_record(db, change.id, account_id=account.id)
+        assert failure.value.code is ErrorCode.VALIDATION_ERROR
+        assert "已被更正" in failure.value.message
+        assert correction.superseded_by_id is None
+
+    def test_confirm_rejects_record_from_other_account(self, db):
+        _, _, change = _switch_account(db, code="confirm-a")
+        other = _account(db, code="confirm-b", taxpayer_type="general")
+        with pytest.raises(BusinessError) as failure:
+            confirm_identity_record(db, change.id, account_id=other.id)
+        assert failure.value.code is ErrorCode.VALIDATION_ERROR
+        assert "不存在" in failure.value.message
+
+    def test_confirm_record_without_effective_date_is_rejected(self, db):
+        account = _account(db)
+        row = models.TaxpayerTypeHistory(
+            account_id=account.id, taxpayer_type_l3="small_scale",
+            effective_period="2026-06", basis="旧库记录",
+            confirmation_status="unconfirmed", is_initial=True)
+        db.add(row)
+        db.flush()
+        with pytest.raises(BusinessError) as failure:
+            confirm_identity_record(db, row.id, account_id=account.id)
+        assert failure.value.code is ErrorCode.VALIDATION_ERROR
+        assert "生效日期" in failure.value.message
+        assert row.confirmation_status == "unconfirmed"
+
+
 class TestIdentitySegments:
     """按身份边界把区间切成左闭右开段。"""
 
@@ -518,119 +622,6 @@ class TestIdentitySegments:
     def test_inverted_range_returns_empty(self, db):
         account, _, _ = _switch_account(db)
         assert identity_segments(db, account, date(2026, 7, 1), date(2026, 4, 1)) == []
-
-
-class TestBackfill:
-    """补录初始身份：默认未确认，显式确认才可用于判定。"""
-
-    def test_backfill_defaults_to_unconfirmed(self, db):
-        account = _account(db, taxpayer_type="general")
-        _row(db, account.id, "general", date(2026, 1, 15), basis="变更登记")
-        result = backfill_initial_history(
-            db, account.id, initial_type="small_scale",
-            initial_date=date(2025, 1, 1), basis="公司成立日", apply=True,
-        )
-        assert result["status"] == "backfilled"
-        assert result["confirmation_status"] == "unconfirmed"
-        row = next(row for row in _history(db, account.id) if row.is_initial)
-        assert row.confirmation_status == "unconfirmed"
-        assert row.confirmed_at is None
-        with pytest.raises(BusinessError) as failure:
-            load_profile(db, account.id, ref_date=date(2025, 6, 1))
-        assert failure.value.code is ErrorCode.TAXPAYER_IDENTITY_UNCONFIRMED
-        assert failure.value.data["reason"] == "unconfirmed"
-
-    def test_backfill_with_confirm_enables_historical_resolution(self, db):
-        account = _account(db, taxpayer_type="general")
-        _row(db, account.id, "general", date(2026, 1, 15), basis="变更登记")
-        result = backfill_initial_history(
-            db, account.id, initial_type="small_scale",
-            initial_date=date(2025, 1, 1), basis="公司成立日", confirm=True, apply=True,
-        )
-        assert result["status"] == "backfilled"
-        assert result["confirmation_status"] == "confirmed"
-        row = next(row for row in _history(db, account.id) if row.is_initial)
-        assert row.effective_date == date(2025, 1, 1)
-        assert row.basis == "公司成立日"
-        assert row.confirmed_at is not None
-
-        assert load_profile(db, account.id, ref_date=date(2025, 6, 1)).vat_type == "small_scale"
-        vat_period, income_period = resolve_declaration_periods(db, account.id, "2025-06")
-        assert vat_period == "2025-Q2"
-        assert income_period == "2025-Q2"
-
-    def test_backfill_dry_run_reports_date_basis_and_status(self, db):
-        account = _account(db, taxpayer_type="small_scale")
-        result = backfill_initial_history(
-            db, account.id, initial_type="general", initial_period="2024-06",
-            basis="税务登记日", apply=False,
-        )
-        assert result["status"] == "ready"
-        assert result["effective_date"] == date(2024, 6, 1)
-        assert result["confirmation_status"] == "unconfirmed"
-        assert _history(db, account.id) == []
-
-    def test_backfill_requires_type_and_period_for_legacy_history(self, db):
-        account = _account(db, taxpayer_type="general")
-        db.add(models.TaxpayerTypeHistory(
-            account_id=account.id, taxpayer_type_l3="general",
-            effective_period="2026-01",
-        ))
-        db.flush()
-
-        result = backfill_initial_history(db, account.id, apply=True)
-        assert result["status"] == "needs_review"
-        assert len(_history(db, account.id)) == 1
-
-    def test_backfill_honors_explicit_type_and_period_without_history(self, db):
-        account = _account(db, taxpayer_type="small_scale")
-        result = backfill_initial_history(
-            db, account.id, initial_type="general", initial_period="2024-06",
-            basis="税务登记日", confirm=True, apply=True,
-        )
-        assert result["status"] == "backfilled"
-        rows = _history(db, account.id)
-        assert [(row.taxpayer_type_l3, row.effective_period, row.is_initial) for row in rows] == [
-            ("general", "2024-06", True)]
-        assert rows[0].effective_date == date(2024, 6, 1)
-        assert load_profile(db, account.id, ref_date=date(2024, 7, 1)).vat_type == "general"
-
-    def test_backfill_rejects_invalid_period(self, db):
-        account = _account(db)
-        for invalid in ("2025-1", "2025-06x", "2025-13"):
-            with pytest.raises(BusinessError) as failure:
-                backfill_initial_history(
-                    db, account.id, initial_type="small_scale",
-                    initial_period=invalid, apply=True,
-                )
-            assert failure.value.code is ErrorCode.VALIDATION_ERROR
-
-    def test_audit_requires_earliest_record_to_be_initial(self, db):
-        account = _account(db, taxpayer_type="general")
-        _row(db, account.id, "general", date(2025, 1, 10))
-        _row(db, account.id, "small_scale", date(2026, 1, 10), is_initial=True)
-
-        row = next(item for item in audit_initial_history(db) if item["account_id"] == account.id)
-        assert row["status"] == "needs_review"
-        result = backfill_initial_history(
-            db, account.id, initial_type="small_scale",
-            initial_period="2024-01", basis="公司成立日", confirm=True, apply=True,
-        )
-        assert result["status"] == "backfilled"
-        assert load_profile(db, account.id, ref_date=date(2024, 6, 1)).vat_type == "small_scale"
-
-    def test_audit_reports_statuses(self, db):
-        no_history = _account(db, code="no-history")
-        legacy = _account(db, code="legacy-history", taxpayer_type="general")
-        db.add(models.TaxpayerTypeHistory(
-            account_id=legacy.id, taxpayer_type_l3="general",
-            effective_period="2026-01",
-        ))
-        db.flush()
-
-        rows = {row["account_id"]: row for row in audit_initial_history(db)}
-        assert rows[no_history.id]["status"] == "auto_backfill"
-        assert rows[legacy.id]["status"] == "needs_review"
 
 
 class TestCreationPaths:

@@ -134,7 +134,7 @@ class ReturnOrder(Command):
 
 @register(ReturnOrder)
 class ReturnOrderHandler(CommandHandler):
-    @reads("Account.taxpayer_type_l3", tier=TIER_L3, source="policy")
+    @reads("TaxpayerTypeHistory.taxpayer_type_l3", tier=TIER_L3, source="policy")
     @reads("Product.track_inventory_l3", tier=TIER_L3, source="policy")
     def handle(self, cmd: ReturnOrder, db: Any) -> Any:
         if cmd.order_type == "sale":

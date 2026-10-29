@@ -147,6 +147,139 @@ class TestIdentityCorrectionApi:
         assert _history(db, get_account_id())[0].id == record.id
 
 
+def _add_unconfirmed(db, account_id, *, effective_date=date(2026, 6, 17),
+                     taxpayer_type='general', basis='推断基线'):
+    row = models.TaxpayerTypeHistory(
+        account_id=account_id, taxpayer_type_l3=taxpayer_type,
+        effective_period=effective_date.strftime('%Y-%m'),
+        effective_date=effective_date, basis=basis,
+        confirmation_status='unconfirmed', is_initial=False)
+    db.add(row)
+    db.commit()
+    return row
+
+
+class TestIdentityListApi:
+    def test_lists_all_records_with_audit_fields_and_account_scope(self, client, db):
+        account_id = get_account_id()
+        pending = _add_unconfirmed(db, account_id)
+        changed = client.put(f'/api/accounts/{account_id}', json={
+            'name': '虚构列表账本', 'taxpayer_type': 'general',
+            'effective_date': '2026-06-20', 'basis': '一般纳税人登记通知书'}, headers=headers())
+        assert changed.status_code == 200, changed.text
+        record = _history(db, account_id)[-1]
+        corrected = client.post(
+            f'/api/accounts/{account_id}/taxpayer-identities/{record.id}/correction',
+            json={'effective_date': '2026-06-21', 'taxpayer_type': 'general',
+                  'basis': '登记日期更正'}, headers=headers())
+        assert corrected.status_code == 200, corrected.text
+        other_id = client.post('/api/accounts', json={
+            'name': '虚构隔离账本', 'code': 'IDENTITY-LIST-OTHER'}, headers=headers()).json()['id']
+        other_row = _add_unconfirmed(db, other_id, effective_date=date(2026, 1, 1),
+                                     taxpayer_type='small_scale')
+
+        response = client.get(
+            f'/api/accounts/{account_id}/taxpayer-identities', headers=headers())
+        assert response.status_code == 200, response.text
+        body = response.json()
+        assert [item['id'] for item in body] == [row.id for row in _history(db, account_id)]
+        assert other_row.id not in [item['id'] for item in body]
+        pending_item = next(item for item in body if item['id'] == pending.id)
+        assert pending_item == {
+            'id': pending.id,
+            'taxpayer_type': 'general',
+            'effective_date': '2026-06-17',
+            'effective_period': '2026-06',
+            'basis': '推断基线',
+            'confirmation_status': 'unconfirmed',
+            'confirmed_at': None,
+            'is_initial': False,
+            'superseded_by_id': None,
+        }
+        assert any(item['confirmation_status'] == 'unconfirmed' for item in body)
+        assert any(item['superseded_by_id'] is not None for item in body)
+
+    def test_unknown_account_returns_not_found(self, client):
+        response = client.get(
+            '/api/accounts/999999/taxpayer-identities', headers=headers())
+        assert response.status_code == 404, response.text
+        assert response.json()['error']['code'] == 'ACCOUNT_NOT_FOUND'
+
+
+class TestIdentityConfirmApi:
+    def test_confirm_updates_status_type_and_writes_log(self, client, db):
+        account_id = get_account_id()
+        pending = _add_unconfirmed(db, account_id)
+        with pytest.raises(BusinessError) as failure:
+            resolve_identity_record(db, db.get(models.Account, account_id), date.today())
+        assert failure.value.data['reason'] == 'unconfirmed'
+
+        response = client.post(
+            f'/api/accounts/{account_id}/taxpayer-identities/{pending.id}/confirm',
+            headers=headers())
+        assert response.status_code == 200, response.text
+        body = response.json()
+        assert body['record_id'] == pending.id
+        assert body['confirmation_status'] == 'confirmed'
+        assert body['confirmed_at']
+        assert body['account_taxpayer_type'] == 'general'
+
+        db.expire_all()
+        row = db.get(models.TaxpayerTypeHistory, pending.id)
+        assert row.confirmation_status == 'confirmed'
+        assert row.confirmed_at is not None
+        account = db.get(models.Account, account_id)
+        assert account.taxpayer_type_l3 == 'general'
+        assert resolve_identity_record(
+            db, account, date.today())['record_id'] == pending.id
+        log = db.query(models.OperationLog).filter_by(
+            account_id=account_id, entity_type='taxpayer_identity_history',
+            entity_id=pending.id).first()
+        assert log is not None
+        assert log.operation == 'update'
+        assert '确认' in log.detail
+
+    def test_confirm_is_account_scoped(self, client, db):
+        other_id = client.post('/api/accounts', json={
+            'name': '虚构其他账本', 'code': 'IDENTITY-CONFIRM-OTHER'},
+            headers=headers()).json()['id']
+        pending = _add_unconfirmed(db, get_account_id())
+        response = client.post(
+            f'/api/accounts/{other_id}/taxpayer-identities/{pending.id}/confirm',
+            headers=headers())
+        assert response.status_code == 422, response.text
+        db.expire_all()
+        assert db.get(models.TaxpayerTypeHistory, pending.id).confirmation_status == 'unconfirmed'
+
+    def test_confirm_already_confirmed_record_is_rejected(self, client, db):
+        account_id = get_account_id()
+        record = _history(db, account_id)[0]
+        assert record.confirmation_status == 'confirmed'
+        response = client.post(
+            f'/api/accounts/{account_id}/taxpayer-identities/{record.id}/confirm',
+            headers=headers())
+        assert response.status_code == 422, response.text
+        assert '已确认' in response.json()['error']['message']
+
+    def test_confirm_superseded_record_is_rejected(self, client, db):
+        account_id = get_account_id()
+        changed = client.put(f'/api/accounts/{account_id}', json={
+            'name': '虚构更正账本', 'taxpayer_type': 'general',
+            'effective_date': '2026-06-17', 'basis': '一般纳税人登记通知书'}, headers=headers())
+        assert changed.status_code == 200, changed.text
+        record = _history(db, account_id)[-1]
+        corrected = client.post(
+            f'/api/accounts/{account_id}/taxpayer-identities/{record.id}/correction',
+            json={'effective_date': '2026-06-18', 'taxpayer_type': 'general',
+                  'basis': '登记日期更正'}, headers=headers())
+        assert corrected.status_code == 200, corrected.text
+        response = client.post(
+            f'/api/accounts/{account_id}/taxpayer-identities/{record.id}/confirm',
+            headers=headers())
+        assert response.status_code == 422, response.text
+        assert '已被更正' in response.json()['error']['message']
+
+
 class TestAssistantSwitch:
     def _select_account(self):
         from mcp_server import tools

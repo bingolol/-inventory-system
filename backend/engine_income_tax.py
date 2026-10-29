@@ -41,7 +41,8 @@ class IncomeTaxEngine:
 
     @reads("AccountMoveLine.debit_l2", tier=TIER_L2, source="engine")
     @reads("AccountMoveLine.credit_l2", tier=TIER_L2, source="engine")
-    @reads("Account.taxpayer_type_l3", tier=TIER_L3, source="policy")
+    @reads("TaxpayerTypeHistory.taxpayer_type_l3", tier=TIER_L3, source="policy")
+    @reads("Account.surcharge_halved_l3", tier=TIER_L3, source="policy")
     def calculate(self, account_id: int, period: str) -> IncomeTaxResult:
         period_start, close_dt = parse_period(period)
         year_start = datetime(period_start.year, 1, 1)

@@ -197,7 +197,7 @@ def _merge_identity_aggregates(account, results: list) -> dict:
     return merged
 
 
-@reads("Account.taxpayer_type_l3", tier=TIER_L3, source="policy")
+@reads("TaxpayerTypeHistory.taxpayer_type_l3", tier=TIER_L3, source="policy")
 @reads("Invoice.certification_status_l3", tier=TIER_L3, source="policy")
 @reads("Invoice.amount_without_tax_l1", tier=TIER_L1, source="external")
 @reads("Invoice.tax_amount_l1", tier=TIER_L1, source="external")
@@ -444,7 +444,7 @@ def derive_tax_status(db: Session, account_id: int, tax_type: str, period: str) 
     }
 
 
-@reads("Account.taxpayer_type_l3", tier=TIER_L3, source="policy")
+@reads("TaxpayerTypeHistory.taxpayer_type_l3", tier=TIER_L3, source="policy")
 @reads("Invoice.amount_without_tax_l1", tier=TIER_L1, source="external")
 @reads("Invoice.tax_amount_l1", tier=TIER_L1, source="external")
 def generate_vat_declaration(db: Session, account_id: int, year: int, quarter: int):
@@ -509,7 +509,7 @@ def generate_vat_declaration(db: Session, account_id: int, year: int, quarter: i
 # ── 企业所得税预缴申报表 (A类) ──
 
 @reads("Invoice.amount_without_tax_l1", tier=TIER_L1, source="external")
-@reads("Account.taxpayer_type_l3", tier=TIER_L3, source="policy")
+@reads("TaxpayerTypeHistory.taxpayer_type_l3", tier=TIER_L3, source="policy")
 @reads("IncomeTaxDeclaration.declared_prepaid_cumulative_l1", tier=TIER_L1, source="external")
 @reads("IncomeTaxDeclaration.tax_supplement_l1", tier=TIER_L1, source="external")
 @reads("SaleItem.quantity_l1", tier=TIER_L1, source="external")

@@ -631,6 +631,40 @@ def update_account(account_id: int, body: schemas.AccountUpdate, db: Session = D
         raise
 
 
+@app.get("/api/accounts/{account_id}/taxpayer-identities")
+def list_taxpayer_identities(account_id: int, db: Session = Depends(get_db)):
+    """列出账本全部身份记录（含未确认与已被更正）。"""
+    from services.taxpayer_history import list_identity_records
+    return list_identity_records(db, account_id)
+
+
+@app.post("/api/accounts/{account_id}/taxpayer-identities/{record_id}/confirm")
+def confirm_taxpayer_identity(account_id: int, record_id: int,
+                              db: Session = Depends(get_db)):
+    """确认未确认的身份记录，并按今天重算账本当前纳税人类型。"""
+    from services.taxpayer_history import confirm_identity_record
+    try:
+        record = confirm_identity_record(db, record_id, account_id=account_id)
+        crud.log_op(db, account_id, "update", "taxpayer_identity_history", record.id,
+                    f"身份记录确认: {record.id}", operator="user")
+        db.commit()
+        db.refresh(record)
+        account = db.query(models.Account).filter(models.Account.id == account_id).first()
+        return {
+            "record_id": record.id,
+            "account_id": record.account_id,
+            "taxpayer_type": record.taxpayer_type_l3,
+            "effective_date": record.effective_date.isoformat() if record.effective_date else None,
+            "basis": record.basis,
+            "confirmation_status": record.confirmation_status,
+            "confirmed_at": record.confirmed_at.isoformat() if record.confirmed_at else None,
+            "account_taxpayer_type": account.taxpayer_type_l3 if account else None,
+        }
+    except Exception:
+        db.rollback()
+        raise
+
+
 @app.post("/api/accounts/{account_id}/taxpayer-identities/{record_id}/correction")
 def correct_taxpayer_identity(account_id: int, record_id: int,
                               body: schemas.TaxpayerIdentityCorrectionCreate,
