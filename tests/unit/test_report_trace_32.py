@@ -674,7 +674,7 @@ def test_case_judgement_manual_when_income_tax_is_accrued_in_loss_period(db):
 
 
 def test_case_judgement_manual_for_personal_ledger_income_tax(db, report):
-    db.query(models.Account).filter(models.Account.id == 1).one().type = 'personal'
+    db.query(models.Account).filter(models.Account.code == 'test').one().type = 'personal'
     db.flush()
     _knowledge_rule(db, 'ACC-IS-031', [('report_line', 'income_statement:31')])
     trace = _trace(db, 'income_statement', 31)
