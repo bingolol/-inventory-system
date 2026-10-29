@@ -17,8 +17,10 @@ test.describe('会计规则指引', () => {
       consoleErrors.push(err.message);
     });
 
+    // 等指引数据接口返回再等主体渲染，不用固定睡眠。
+    const guideLoaded = page.waitForResponse(res => res.url().includes('/api/accounting-guide'));
     await page.goto('/accounting-guide');
-    await page.waitForTimeout(1500);
+    await guideLoaded;
     await page.waitForSelector('.ag-shell, .el-empty', { timeout: 10000 });
   });
 
@@ -50,9 +52,10 @@ test.describe('会计规则指引', () => {
   test('年份/季度筛选可切换并重新加载', async ({ page }) => {
     const yearSelect = page.locator('.ag-filters .el-select').first();
     await yearSelect.click();
-    await page.waitForTimeout(300);
     const options = page.locator('.el-select-dropdown__list:visible li');
+    await expect(options.first()).toBeVisible();
     await options.first().click();
+    await expect(page.locator('.el-select-dropdown:visible')).toHaveCount(0);
 
     await expect(page.locator('.ag-info-bar')).toBeVisible();
   });

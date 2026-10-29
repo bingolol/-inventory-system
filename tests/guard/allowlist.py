@@ -36,8 +36,23 @@ class CleanupEntry:
             raise ValueError(f"path 必须是相对仓库根的 POSIX 路径：{self.path!r}")
 
 
-# #48 已清空 G-05/G-20 存量；按 #46 方案由 #58 在全部清理完成后删除本常量。
-CLEANUP_ALLOWLIST: tuple[CleanupEntry, ...] = ()
+# #48 已清空 G-05/G-20 存量；G-08 自 #52–#57 逐模块清理，仅剩 qiaoyou 三处
+# test.setTimeout（用例总时长上限，不是等待不稳定），按 #57 登记豁免。
+# #58 在全部清理完成后删除本常量。
+CLEANUP_ALLOWLIST: tuple[CleanupEntry, ...] = (
+    CleanupEntry(
+        "G-08", "frontend/tests/e2e/qiaoyou-fresh-start.spec.js", "#57",
+        "test.setTimeout(180000) 是用例总时长上限，不是固定等待；手工回放场景按票保留",
+    ),
+    CleanupEntry(
+        "G-08", "frontend/tests/e2e/qiaoyou-full-replay.spec.js", "#57",
+        "test.setTimeout(300000) 是用例总时长上限，不是固定等待；手工回放场景按票保留",
+    ),
+    CleanupEntry(
+        "G-08", "frontend/tests/e2e/qiaoyou-real-data.spec.js", "#57",
+        "test.setTimeout(120000) 是用例总时长上限，不是固定等待；手工回放场景按票保留",
+    ),
+)
 
 
 def apply_allowlist(violations, entries=CLEANUP_ALLOWLIST):

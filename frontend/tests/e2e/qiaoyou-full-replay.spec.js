@@ -139,7 +139,8 @@ const formItem = (scope, label) => scope.locator(':is(.el-form-item, .ff, .p-fie
 async function pick(page, text) {
   await page.locator('.el-select-dropdown:visible .el-select-dropdown__item')
     .filter({ hasText: text }).first().click();
-  await page.waitForTimeout(350); // 下拉自动关闭，待动画结束
+  // 等下拉真正收起（v-show 关闭即不可见），替代等动画的固定睡眠
+  await expect(page.locator('.el-select-dropdown:visible')).toHaveCount(0);
 }
 
 /** el-date-picker 输入业务日期（value-format YYYY-MM-DD） */
@@ -148,7 +149,8 @@ async function fillDate(page, scope, value) {
   await input.click();
   await input.fill(value);
   await input.press('Enter');
-  await page.waitForTimeout(300); // Enter 提交并收起日期面板
+  // Enter 提交后面板收起，等面板不可见
+  await expect(page.locator('.el-picker-panel:visible')).toHaveCount(0);
 }
 
 /** UI：新建一笔销售专票 */
@@ -173,8 +175,7 @@ async function uiCreateSale(page, { customer, rate = '1%', no, date, product }) 
   await fillDate(page, formItem(dlg, '日期'), date);
 
   const sel = dlg.locator('.el-table .el-select').first();
-  await sel.waitFor({ state: 'visible' });
-  await page.waitForTimeout(400);
+  await expect(sel).toBeVisible();
   await sel.click({ force: true }); // 表格内 select 动画不稳定，force 规避
   await pick(page, product);
 
@@ -228,8 +229,11 @@ async function uiReceipt(page, request, { customer, amount, date }) {
   await expect(dlg).toBeVisible();
 
   await formItem(dlg, '客户').locator('.el-select').first().click();
+  // 选客户会按客户拉取未结清销售单；等该请求返回再打开关联单据下拉
+  const refsLoaded = page.waitForResponse((res) =>
+    res.url().includes('/api/sales?') && res.url().includes('payment_status=unpaid'));
   await pick(page, customer);
-  await page.waitForTimeout(800);
+  await refsLoaded;
 
   await formItem(dlg, '关联单据').locator('.el-select').click();
   await page.locator('.el-select-dropdown:visible .el-select-dropdown__item')
@@ -329,7 +333,7 @@ async function uiMonthClose(page, period) {
   await page.waitForLoadState('networkidle');
   await page.getByPlaceholder('选择月份').fill(period);
   await page.keyboard.press('Enter');
-  await page.waitForTimeout(500);
+  await expect(page.locator('.el-picker-panel:visible')).toHaveCount(0);
   await page.getByRole('button', { name: '执行月结' }).click();
   const box = page.locator('.el-message-box:visible');
   await box.getByRole('button', { name: /执行月结|确定/ }).click();

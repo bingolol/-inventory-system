@@ -1,4 +1,4 @@
-# 护栏基线（#47，2026-10-27；#51 追加 G-10/G-15/G-16，2026-10-29）
+# 护栏基线（#47，2026-10-27；#51 追加 G-10/G-15/G-16，#57 落地 G-08，2026-10-29）
 
 > 本文件只作清理前的证据存档，不作为长期豁免依据；豁免一律走 `allowlist.py` 的
 > `CLEANUP_ALLOWLIST`（票号 + 原因）。各票清理完成后由对应票更新本文件或直接删除。
@@ -13,6 +13,7 @@
 | G-04 | `try/except: pass` / `suppress(Exception|BaseException)` | tests/**/*.py | 0（落地过程发现 6 处，当场改为窄化 `contextlib.suppress`：integration/conftest.py、integration/test_bank_reconcile.py、invariants/conftest.py、transaction/conftest.py、transaction/test_salary_iit_withholding.py、transaction/test_security_middleware.py；2026-10-28 起检测器同时拦截 `suppress(Exception|BaseException)`） |
 | G-05 | skip 无 reason / xfail（pytest + e2e `test.skip()` 无参） | tests/**/*.py、frontend/tests/e2e/*.spec.js | 0（#48 已补 reason；allowlist 条目已删除） |
 | G-06 | 非单元测试无显式断言（`assert`、`pytest.raises/warns/fail`、`self.assert*`） | tests/**（排除 tests/unit） | 0（#50 补齐 launcher 12、invariants 3、transaction 4、integration 1；单元测试由 test_test_spec_guard.py 负责） |
+| G-08 | e2e `waitForTimeout` / 裸 `setTimeout`（`test.setTimeout` 同样命中） | frontend/tests/e2e/*.spec.js | 0（#52–#57 分模块清理；qiaoyou 3 处 `test.setTimeout` 按 #57 进 allowlist） |
 | G-09 | 前端测试 `console.log`/`debugger`（console 捕获器白名单） | frontend/tests/**/*.js（排除 qiaoyou-*） | 0（#48 落地 error） |
 | G-10 | `== None` / `!= None` | backend/**（排除 migrations/scripts/ARCHIVE） | 0（#48 已改 2 处 `.is_(None)`；#51 落地 error） |
 | G-11 | 裸 `except:` | backend/**（排除 migrations/scripts/ARCHIVE） | 0 |
@@ -30,7 +31,6 @@
 
 | 规则 | 内容 | 落地票 |
 |------|------|--------|
-| G-08 | e2e `waitForTimeout`（197）+ 裸 `setTimeout`（3，qiaoyou 3 处 `test.setTimeout` 走豁免） | #52–#57 |
 | G-07 | 前端单元 `.only`/`.skip`/裸 `setTimeout`（已由 tests/unit 现有护栏覆盖） | —（不搬现有护栏） |
 
 ## 范围外说明

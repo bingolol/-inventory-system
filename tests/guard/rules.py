@@ -8,6 +8,7 @@
     G-04 try/except: pass / suppress(Exception|BaseException)（tests）
     G-05 skip 无 reason / xfail（tests Python 部分 + e2e JS 部分）
     G-06 非单元测试无显式断言  （tests，排除 tests/unit；#50）
+    G-08 e2e waitForTimeout / 裸 setTimeout（frontend/tests/e2e；#57）
     G-09 console.log/debugger  （frontend/tests，console 捕获器白名单）
     G-21 console.*             （frontend/tests，console 捕获器白名单）
     G-10 == None / != None     （backend 生产，排除 migrations/scripts/ARCHIVE；#51）
@@ -350,6 +351,12 @@ def _detect_g16(rel: str, tree: ast.Module):
 # ---------- JS/前端检测器（签名：rel_path, source -> Iterable[Violation]） ----------
 
 _G05_JS = re.compile(r"\b(test|it|describe)\.(?:skip|fixme)\(([^)]*)\)")
+# G-08：固定等待是 e2e 不稳定的主要来源；test.setTimeout（用例总时长上限）
+# 也命中 setTimeout，由 allowlist 按票登记豁免，不在这里开特例。
+_G08 = (
+    (re.compile(r"\bwaitForTimeout\s*\("), "waitForTimeout"),
+    (re.compile(r"\bsetTimeout\s*\("), "setTimeout"),
+)
 _G18 = (re.compile(r"\bconsole\.log\s*\("), re.compile(r"\bdebugger\b"))
 _G19 = (re.compile(r"\binnerHTML\s*="), re.compile(r"\bv-html\b"))
 _G09 = (re.compile(r"\bconsole\.log\s*\("), re.compile(r"\bdebugger\b"))
@@ -387,6 +394,17 @@ def _detect_g20(rel: str, source: str):
         yield Violation("G-20", rel, 0, "禁止 debug-*.spec.js 调试 spec 入库")
 
 
+def _detect_g08(rel: str, source: str):
+    for pattern, name in _G08:
+        for match in pattern.finditer(source):
+            line = source.count("\n", 0, match.start()) + 1
+            yield Violation(
+                "G-08", rel, line,
+                f"e2e 禁止固定等待（{name}）：等元素用 waitForSelector/toBeVisible，"
+                "等请求用 waitForResponse，等状态用 waitForFunction",
+            )
+
+
 def _detect_g09(rel: str, source: str):
     if Path(rel).name in _CONSOLE_CAPTURE_FILES:
         return
@@ -422,6 +440,7 @@ PYTHON_DETECTORS = {
 
 JS_DETECTORS = {
     "G-05": _detect_g05_js,
+    "G-08": _detect_g08,
     "G-09": _detect_g09,
     "G-18": _detect_g18,
     "G-19": _detect_g19,
@@ -448,6 +467,7 @@ RULE_META = {
         RuleMeta("G-04", "try/except: pass / suppress(Exception|BaseException)", "error"),
         RuleMeta("G-05", "skip 无 reason / xfail（pytest + e2e）", "error"),
         RuleMeta("G-06", "非单元测试无显式断言", "error"),
+        RuleMeta("G-08", "e2e 固定等待（waitForTimeout/setTimeout）", "error"),
         RuleMeta("G-09", "前端测试 console.log/debugger", "error"),
         RuleMeta("G-10", "backend `== None` / `!= None`", "error"),
         RuleMeta("G-11", "backend 裸 except:", "error"),
@@ -544,7 +564,7 @@ SCOPED_RULES = {
     "python_business_date": ("G-15",),
     "python_money": ("G-16",),
     "python_handlers": ("G-14",),
-    "js_e2e": ("G-05", "G-20"),
+    "js_e2e": ("G-05", "G-08", "G-20"),
     "js_frontend_tests": ("G-09", "G-21"),
     "js_src": ("G-18", "G-19"),
 }

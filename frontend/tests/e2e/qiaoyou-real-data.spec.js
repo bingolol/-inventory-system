@@ -156,9 +156,12 @@ test('销售录入全流程：自动带价/连续录单/落库保真/收款找�
   await expect(rdlg).toBeVisible();
 
   await rdlg.locator('.el-form-item').filter({ hasText: '客户（筛选）' }).locator('.el-select').click();
+  // 选客户会按客户拉取未结清销售单；等该请求返回再打开关联单据下拉
+  const refsLoaded = page.waitForResponse((res) =>
+    res.url().includes('/api/sales?') && res.url().includes('payment_status=unpaid'));
   await page.locator('.el-select-dropdown:visible .el-select-dropdown__item')
     .filter({ hasText: CUSTOMER }).first().click();
-  await page.waitForTimeout(800);
+  await refsLoaded;
 
   await rdlg.locator('.el-form-item').filter({ hasText: '关联单据' }).locator('.el-select').click();
   const optionTexts = await page.locator('.el-select-dropdown:visible .el-select-dropdown__item').allInnerTexts();

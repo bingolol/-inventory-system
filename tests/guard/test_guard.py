@@ -93,6 +93,29 @@ SAMPLES: dict[str, tuple[list[tuple[str, str]], list[tuple[str, str]]]] = {
             ),
         ],
     ),
+    "G-08": (
+        [
+            (
+                "frontend/tests/e2e/demo.spec.js",
+                "test('x', async ({ page }) => {\n  await page.waitForTimeout(500);\n});\n",
+            ),
+            (
+                "frontend/tests/e2e/demo.spec.js",
+                "test('x', async () => {\n  await new Promise(resolve => setTimeout(resolve, 300));\n});\n",
+            ),
+            (
+                "frontend/tests/e2e/demo.spec.js",
+                "test('x', async () => {\n  test.setTimeout(120000);\n});\n",
+            ),
+        ],
+        [
+            (
+                "frontend/tests/e2e/demo.spec.js",
+                "test('x', async ({ page }) => {\n  await page.waitForSelector('.row');\n"
+                "  await page.waitForResponse(res => res.url().includes('/api/x'));\n});\n",
+            ),
+        ],
+    ),
     "G-10": (
         [
             ("backend/crud/demo.py", "def query(db, T):\n    return db.query(T).filter(T.parent_id == None).all()\n"),

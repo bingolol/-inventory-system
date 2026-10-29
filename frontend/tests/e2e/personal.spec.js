@@ -44,8 +44,10 @@ const createPersonalTransaction = async (page, data) => {
 
 test.describe('个人收支', () => {
   test.beforeEach(async ({ page }) => {
+    // 流水账数据按个人账本隔离：页面默认停在公司账本时会读到空列表，
+    // 先把当前账本切到隔离的个人账本，页面请求与下方接口造数才是同一账本。
     await page.goto('/personal');
-    await page.waitForTimeout(800);
+    await page.evaluate(id => localStorage.setItem('currentAccountId', String(id)), runtime.personal_account_id);
 
     // 清理历史测试数据并创建一条干净的测试记录
     await cleanupPersonalTransactions(page);
@@ -58,8 +60,9 @@ test.describe('个人收支', () => {
       description: 'E2E测试数据'
     });
 
+    const reloadedList = page.waitForResponse(res => res.url().includes('/api/personal?'));
     await page.reload();
-    await page.waitForTimeout(800);
+    await reloadedList;
     await page.waitForSelector('.el-table__row', { timeout: 10000 });
   });
 
@@ -108,21 +111,21 @@ test.describe('个人收支', () => {
   // ========== 汇总卡片 ==========
   test.describe('汇总卡片', () => {
     test('本月收入卡片显示', async ({ page }) => {
-      const incomeCard = page.locator('.el-card:has-text("本月收入")');
-      await expect(incomeCard).toBeVisible();
-      await expect(incomeCard).toContainText('¥');
+      const incomeCard = page.locator('.stat-mini').filter({ hasText: '本月收入' });
+      await expect(incomeCard.locator('.stat-mini-label')).toHaveText('本月收入');
+      await expect(incomeCard.locator('.stat-mini-value')).toContainText('¥');
     });
 
     test('本月支出卡片显示', async ({ page }) => {
-      const expenseCard = page.locator('.el-card:has-text("本月支出")');
-      await expect(expenseCard).toBeVisible();
-      await expect(expenseCard).toContainText('¥');
+      const expenseCard = page.locator('.stat-mini').filter({ hasText: '本月支出' });
+      await expect(expenseCard.locator('.stat-mini-label')).toHaveText('本月支出');
+      await expect(expenseCard.locator('.stat-mini-value')).toContainText('¥');
     });
 
     test('本月结余卡片显示', async ({ page }) => {
-      const balanceCard = page.locator('.el-card:has-text("本月结余")');
-      await expect(balanceCard).toBeVisible();
-      await expect(balanceCard).toContainText('¥');
+      const balanceCard = page.locator('.stat-mini').filter({ hasText: '本月结余' });
+      await expect(balanceCard.locator('.stat-mini-label')).toHaveText('本月结余');
+      await expect(balanceCard.locator('.stat-mini-value')).toContainText('¥');
     });
   });
 
@@ -133,11 +136,12 @@ test.describe('个人收支', () => {
 
       const typeSelect = page.locator('.el-select:has-text("类型筛选")');
       await typeSelect.click();
-      await page.waitForTimeout(500);
-
       // 使用 .last() 避免 strict mode 冲突
-      await page.locator('.el-select-dropdown:visible').last().locator('li').filter({ hasText: '收入' }).click();
-      await page.waitForTimeout(1000);
+      const incomeOption = page.locator('.el-select-dropdown:visible').last().locator('li').filter({ hasText: '收入' });
+      await expect(incomeOption).toBeVisible();
+      const filtered = page.waitForResponse(res => res.url().includes('/api/personal?') && res.url().includes('type=income'));
+      await incomeOption.click();
+      await filtered;
 
       const filteredCount = await page.locator('.el-table__row').count();
       expect(filteredCount).toBeGreaterThanOrEqual(0);
@@ -149,15 +153,15 @@ test.describe('个人收支', () => {
 
       const categorySelect = page.locator('.el-select:has-text("分类筛选")');
       await categorySelect.click();
-      await page.waitForTimeout(500);
-
       const dropdown = page.locator('.el-select-dropdown:visible').last();
       const options = dropdown.locator('li');
+      await expect(options.first()).toBeVisible();
       const optionCount = await options.count();
 
       if (optionCount > 0) {
+        const filtered = page.waitForResponse(res => res.url().includes('/api/personal?') && res.url().includes('category='));
         await options.first().click();
-        await page.waitForTimeout(1000);
+        await filtered;
 
         const filteredCount = await page.locator('.el-table__row').count();
         expect(filteredCount).toBeGreaterThanOrEqual(0);
@@ -170,28 +174,24 @@ test.describe('个人收支', () => {
 
       const datePicker = page.locator('.el-date-editor--daterange');
       await datePicker.click();
-      await page.waitForTimeout(300);
 
       // 选择本月1号到今天
       const today = new Date();
       const day = String(today.getDate()).padStart(2, '0');
 
       const startCell = page.locator(`.el-date-table td:has-text("1"):not(.is-disabled):not(.prev-month):not(.next-month)`).first();
-      if (await startCell.isVisible().catch(() => false)) {
-        await startCell.click();
-        await page.waitForTimeout(200);
-      }
+      await expect(startCell).toBeVisible();
+      await startCell.click();
 
       const endCell = page.locator(`.el-date-table td:has-text("${day}"):not(.is-disabled):not(.prev-month):not(.next-month)`).first();
-      if (await endCell.isVisible().catch(() => false)) {
-        await endCell.click();
-        await page.waitForTimeout(500);
-      }
+      await expect(endCell).toBeVisible();
+      await endCell.click();
 
       await page.keyboard.press('Escape');
 
+      const filtered = page.waitForResponse(res => res.url().includes('/api/personal?') && res.url().includes('start_date='));
       await page.locator('button:has-text("查询")').click();
-      await page.waitForTimeout(1000);
+      await filtered;
 
       const filteredCount = await page.locator('.el-table__row').count();
       expect(filteredCount).toBeGreaterThanOrEqual(0);
@@ -203,13 +203,15 @@ test.describe('个人收支', () => {
 
       const typeSelect = page.locator('.el-select:has-text("类型筛选")');
       await typeSelect.click();
-      await page.waitForTimeout(500);
 
       // 使用 .last() 避免 strict mode 冲突
-      await page.locator('.el-select-dropdown:visible').last().locator('li').filter({ hasText: '支出' }).click();
+      const expenseOption = page.locator('.el-select-dropdown:visible').last().locator('li').filter({ hasText: '支出' });
+      await expect(expenseOption).toBeVisible();
+      await expenseOption.click();
 
+      const queried = page.waitForResponse(res => res.url().includes('/api/personal?') && res.url().includes('type=expense'));
       await page.locator('button:has-text("查询")').click();
-      await page.waitForTimeout(1000);
+      await queried;
 
       const filteredCount = await page.locator('.el-table__row').count();
       expect(filteredCount).toBeGreaterThanOrEqual(0);
@@ -233,10 +235,12 @@ test.describe('个人收支', () => {
     test('切换页码加载不同数据', async ({ page }) => {
       // 先切换到10条/页确保有多页数据
       await page.locator('.el-pagination .el-select').click();
-      await page.waitForTimeout(500);
       const dropdown = page.locator('.el-select-dropdown:visible').last();
-      await dropdown.locator('.el-select-dropdown__item').filter({ hasText: /^10条\/页$/ }).click();
-      await page.waitForTimeout(1500);
+      const size10 = dropdown.locator('.el-select-dropdown__item').filter({ hasText: /^10条\/页$/ });
+      await expect(size10).toBeVisible();
+      const resized = page.waitForResponse(res => res.url().includes('/api/personal?') && res.url().includes('page_size=10'));
+      await size10.click();
+      await resized;
 
       const page2 = page.locator('.el-pager li').nth(1);
       if (await page2.count() === 0) {
@@ -244,21 +248,24 @@ test.describe('个人收支', () => {
         return;
       }
       const firstRowText = await page.locator('.el-table__row').first().textContent();
+      const page2Loaded = page.waitForResponse(res => res.url().includes('/api/personal?') && res.url().includes('page=2'));
       await page2.click();
-      await page.waitForTimeout(1500);
-      const newFirstRowText = await page.locator('.el-table__row').first().textContent();
-      expect(newFirstRowText).not.toBe(firstRowText);
+      await page2Loaded;
+      await expect.poll(async () => page.locator('.el-table__row').first().textContent()).not.toBe(firstRowText);
     });
 
     test('修改每页条数', async ({ page }) => {
       const rowsBefore = await page.locator('.el-table__row').count();
 
       await page.locator('.el-pagination .el-select').click();
-      await page.waitForTimeout(500);
 
       // 使用精确匹配避免 strict mode
-      await page.locator('.el-select-dropdown:visible').last().locator('li').filter({ hasText: /^10条\/页$/ }).click();
-      await page.waitForTimeout(1000);
+      const size10 = page.locator('.el-select-dropdown:visible').last().locator('.el-select-dropdown__item').filter({ hasText: /^10条\/页$/ });
+      await expect(size10).toBeVisible();
+      const resized = page.waitForResponse(res => res.url().includes('/api/personal?') && res.url().includes('page_size=10'));
+      await size10.click();
+      await resized;
+      await expect(page.locator('.el-pagination .el-select')).toContainText('10条/页');
 
       const rowsAfter = await page.locator('.el-table__row').count();
       expect(rowsAfter).toBeLessThanOrEqual(10);
@@ -302,10 +309,10 @@ test.describe('个人收支', () => {
       await dialog.locator('.el-textarea textarea').fill(`新增测试-${timestamp}`);
 
       await dialog.locator('.el-dialog__footer button:has-text("保存")').click();
-      await expect(page.locator('.el-message--success')).toBeVisible({ timeout: 5000 });
+      await expect(page.locator('.el-message--success').filter({ hasText: '记录成功' })).toBeVisible({ timeout: 5000 });
       await expect(dialog).not.toBeVisible();
 
-      await expect(page.locator('.el-table__row').first()).toContainText(`新增测试-${timestamp}`);
+      await expect(page.locator('.el-table__row').filter({ hasText: `新增测试-${timestamp}` })).toBeVisible();
     });
   });
 
@@ -337,7 +344,7 @@ test.describe('个人收支', () => {
       await textarea.fill(`编辑后-${timestamp}`);
 
       await dialog.locator('.el-dialog__footer button:has-text("保存")').click();
-      await expect(page.locator('.el-message--success')).toBeVisible({ timeout: 5000 });
+      await expect(page.locator('.el-message--success').filter({ hasText: '更新成功' })).toBeVisible({ timeout: 5000 });
       await expect(dialog).not.toBeVisible();
 
       await expect(page.locator('.el-table__row').first()).toContainText(`编辑后-${timestamp}`);
@@ -372,15 +379,15 @@ test.describe('个人收支', () => {
       await page.locator('.el-select-dropdown:visible').last().locator('li').first().click();
       await dialog.locator('.el-textarea textarea').fill(`待删除-${timestamp}`);
       await dialog.locator('.el-dialog__footer button:has-text("保存")').click();
-      await expect(page.locator('.el-message--success')).toBeVisible({ timeout: 5000 });
-      await page.waitForTimeout(800);
+      await expect(page.locator('.el-message--success').filter({ hasText: '记录成功' })).toBeVisible({ timeout: 5000 });
 
-      const targetRow = page.locator('.el-table__row').first();
+      const targetRow = page.locator('.el-table__row').filter({ hasText: `待删除-${timestamp}` }).first();
+      await expect(targetRow).toBeVisible();
       await targetRow.locator('button:has-text("删除")').click();
       await expect(page.locator('.el-popconfirm')).toBeVisible();
 
       await page.locator('.el-popconfirm button:has-text("确定")').click();
-      await expect(page.locator('.el-message--success')).toBeVisible({ timeout: 5000 });
+      await expect(page.locator('.el-message--success').filter({ hasText: '已删除' })).toBeVisible({ timeout: 5000 });
 
       await expect(page.locator('.el-table__body')).not.toContainText(`待删除-${timestamp}`);
     });
