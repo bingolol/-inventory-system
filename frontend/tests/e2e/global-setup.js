@@ -2,6 +2,7 @@ import { request } from '@playwright/test'
 import fs from 'node:fs'
 import path from 'node:path'
 import { loadIsolatedRuntime, assertTestHealth } from '../support/isolated-runtime.js'
+import { ensurePaginationRows } from '../support/pagination-seed.js'
 
 export default async function globalSetup() {
   const runtime = loadIsolatedRuntime()
@@ -33,6 +34,8 @@ export default async function globalSetup() {
       origin: new URL(runtime.frontend_url).origin,
       localStorage: Object.entries(storage).map(([name, value]) => ({ name, value })),
     }] }))
+    // 令牌落盘后才能用 createIsolatedApi 造数：把六类列表补到能翻页（幂等，按域多次进入只读列表）
+    await ensurePaginationRows()
   } finally {
     await api.dispose()
   }

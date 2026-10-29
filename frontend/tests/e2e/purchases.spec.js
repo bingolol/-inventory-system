@@ -95,10 +95,7 @@ test.describe('采购记录', () => {
       await waitForListSettled(page);
 
       const page2 = pagination(page).locator('.el-pager li:has-text("2")');
-      if (await page2.count() === 0) {
-        test.skip(true, '数据不足一页，跳过翻页测试');
-        return;
-      }
+      await expect(page2).toBeVisible();
       const firstRowText = await firstRow(page).textContent();
       const paged = waitForListResponse(page, '/api/purchases', { page: '2' });
       await page2.click();

@@ -55,10 +55,8 @@ test.describe('商品管理', () => {
       await resized;
 
       const page2 = pagination.locator('.el-pager li:has-text("2")');
-      if (await page2.count() === 0) {
-        test.skip(true, '数据不足一页，跳过翻页测试');
-        return;
-      }
+      // 预置失效要红，不能退回 test.skip：跳过一次，分页路径就静默零覆盖
+      await expect(page2).toBeVisible();
       const firstRowText = await firstRow(page).textContent();
       const paged = waitForListResponse(page, '/api/products', { page: '2' });
       await page2.click();

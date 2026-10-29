@@ -223,8 +223,9 @@ test.describe('发票管理', () => {
   test.describe('编辑发票', () => {
     test('编辑第一行发票回显数据', async ({ page }) => {
       const firstRow = tableRows(page).first();
-      const count = await firstRow.count();
-      test.skip(count === 0, '列表为空，跳过编辑测试');
+      // 发票由 global-setup 的分页预置生成（11 采购 + 11 销售各带一张）；
+      // 列表空掉说明预置失效，必须红而不是跳过
+      await expect(firstRow).toBeVisible();
 
       await firstRow.locator('.action-column button:has-text("编辑")').click();
 
@@ -238,8 +239,7 @@ test.describe('发票管理', () => {
   test.describe('操作列', () => {
     test('操作列至少包含编辑按钮', async ({ page }) => {
       const firstRow = tableRows(page).first();
-      const count = await firstRow.count();
-      test.skip(count === 0, '列表为空，跳过操作列测试');
+      await expect(firstRow).toBeVisible();
 
       await expect(firstRow.locator('.action-column button:has-text("编辑")')).toBeVisible();
     });

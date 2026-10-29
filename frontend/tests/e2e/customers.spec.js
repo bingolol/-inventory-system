@@ -70,10 +70,7 @@ test.describe('客户管理', () => {
       await resized;
 
       const page2 = pagination.locator('.el-pager li:has-text("2")');
-      if (await page2.count() === 0) {
-        test.skip(true, '数据不足一页，跳过翻页测试');
-        return;
-      }
+      await expect(page2).toBeVisible();
       const firstRowText = await firstRow(page).textContent();
       const paged = waitForListResponse(page, '/api/customers', { page: '2' });
       await page2.click();

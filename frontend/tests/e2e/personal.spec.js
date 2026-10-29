@@ -233,6 +233,19 @@ test.describe('个人收支', () => {
   // ========== 分页功能 ==========
   test.describe('分页功能', () => {
     test('切换页码加载不同数据', async ({ page }) => {
+      // 个人账本每条用例前都被 cleanupPersonalTransactions 清空，环境级预置到不了这里，
+      // 翻页所需的行数只能在本用例内补足（10 条/页 → 需要 11 行）
+      const today = new Date().toISOString().split('T')[0];
+      for (let index = 0; index < 10; index += 1) {
+        await createPersonalTransaction(page, {
+          type: 'expense',
+          amount: 1 + index * 0.5,
+          date: today,
+          category: '餐饮',
+          description: `E2E翻页数据${index + 1}`,
+        });
+      }
+
       // 先切换到10条/页确保有多页数据
       await page.locator('.el-pagination .el-select').click();
       const dropdown = page.locator('.el-select-dropdown:visible').last();
@@ -243,10 +256,7 @@ test.describe('个人收支', () => {
       await resized;
 
       const page2 = page.locator('.el-pager li').nth(1);
-      if (await page2.count() === 0) {
-        test.skip(true, '数据不足一页，跳过翻页测试');
-        return;
-      }
+      await expect(page2).toBeVisible();
       const firstRowText = await page.locator('.el-table__row').first().textContent();
       const page2Loaded = page.waitForResponse(res => res.url().includes('/api/personal?') && res.url().includes('page=2'));
       await page2.click();
