@@ -10,9 +10,10 @@ export default defineConfig({
   testIgnore: qiaoyouReplay
     ? ['**/*_(1).*', '**/debug-*.spec.js']
     : ['**/*_(1).*', '**/debug-*.spec.js', '**/qiaoyou-*.spec.js'],
-  // 用例级 30s（默认 60s）：正常用例 1~4s，30s 余量 7 倍；
-  // 失败用例原每个白烧 60s，是高负载时段拖慢全量的主因之一
-  timeout: 30000,
+  // 用例级上限：本地 30s（默认 60s），正常用例 1~4s，缩短只为让失败快速让位；
+  // CI 机器慢 2~3 倍，最重的 report-evidence 实测 16~35s，30s 上限把慢轮次误判成超时，
+  // 故 CI 保持默认 60s，本地仍用 30s
+  timeout: process.env.CI ? 60000 : 30000,
   retries: 0,
   // 断言全局超时 10s（默认 5s）：高负载机器启动链慢，5s 余量不足曾致级联失败；
   // 断言即刻通过不空等，快机器无代价

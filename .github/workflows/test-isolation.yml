@@ -56,7 +56,38 @@ jobs:
       - name: 验证旧资产显式税额及冲红金额
         run: python -m pytest tests/integration/test_review_asset_tax.py tests/integration/test_review_01_08.py -q --maxfail=1
       - name: 验证批量资料提取网页流程
-        run: python scripts/run_isolated_browser_tests.py intake-extraction.spec.js intake.spec.js intake-business.spec.js tax-check.spec.js report-template.spec.js report-versions.spec.js report-evidence.spec.js business-todos.spec.js
+        shell: pwsh
+        run: |
+          # python 非零退出不能让脚本中断，否则下面的现场拷贝不会执行
+          $PSNativeCommandUseErrorActionPreference = $false
+          python scripts/run_isolated_browser_tests.py intake-extraction.spec.js intake.spec.js intake-business.spec.js tax-check.spec.js report-template.spec.js report-versions.spec.js report-evidence.spec.js business-todos.spec.js
+          $code = $LASTEXITCODE
+          if ($code -ne 0) {
+            # 隔离工作区建在 %TEMP%，随 runner 销毁；失败时先拷进工作区再交给上传步骤
+            $dest = Join-Path $env:GITHUB_WORKSPACE 'e2e-artifacts'
+            Get-ChildItem -Path $env:TEMP -Directory -Filter 'inventory-test-*' -ErrorAction SilentlyContinue | ForEach-Object {
+              $target = Join-Path $dest $_.Name
+              $results = Join-Path $_.FullName 'playwright-results'
+              if (Test-Path $results) {
+                New-Item -ItemType Directory -Force -Path $target | Out-Null
+                Copy-Item -Recurse -Force $results $target
+              }
+              $log = Join-Path $_.FullName 'backend-process.log'
+              if (Test-Path $log) {
+                New-Item -ItemType Directory -Force -Path $target | Out-Null
+                Copy-Item -Force $log $target
+              }
+            }
+          }
+          exit $code
+      - name: 保留网页测试失败现场
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: playwright-failure-${{ github.run_attempt }}
+          path: e2e-artifacts/**
+          if-no-files-found: ignore
+          retention-days: 7
       - name: 验证真实业务待办和完整虚构案例
         run: python -m pytest tests/integration/test_business_todos.py tests/integration/test_product_acceptance.py -q --maxfail=1
       - name: 验证待办失败、切账本与跨事项确认
