@@ -1,6 +1,13 @@
-"""#37/T8-A 交易场景规则经主应用 API 的覆盖与检索验收。"""
+"""#37 交易场景规则经主应用 API 的覆盖与检索验收（T8-A 前 8 类 + T8-B 后 7 类）。"""
 from knowledge.catalog import load_default_catalog
 from knowledge.seed import apply_catalog
+
+SCENES = {
+    'sales', 'purchase', 'sales_return', 'discount', 'wage', 'fixed_asset',
+    'intangible_asset', 'expense', 'personal_advance', 'asset_impairment',
+    'non_operating', 'deemed_sale', 'bank_reconciliation',
+    'long_term_prepaid', 'reports',
+}
 
 
 def _seed(db):
@@ -15,34 +22,27 @@ def test_transaction_scene_coverage_through_main_app(client, db):
     assert coverage.status_code == 200, coverage.text
     group = coverage.json()['transaction_scenes']
     assert group['total'] == 15
-    assert group['active'] == 8
-    assert group['gaps'] == 7
-    assert group['pending'] == 7
+    assert group['active'] == 15
+    assert group['gaps'] == 0
+    assert group['pending'] == 0
     assert group['missing'] == 0
     assert group['conflicts'] == 0
     summary = coverage.json()['summary']
     assert summary == {
-        'total': 199, 'active': 158, 'gaps': 41,
-        'pending': 7, 'pending_rules': 3, 'pending_targets': 1,
+        'total': 199, 'active': 165, 'gaps': 34,
+        'pending': 0, 'pending_rules': 3, 'pending_targets': 1,
         'missing': 0, 'conflicts': 0,
     }
+    assert {item['target_key'] for item in group['items']} == SCENES
 
     gaps = client.get('/api/knowledge/gaps')
     assert gaps.status_code == 200, gaps.text
     assert gaps.json()['total'] == summary['gaps']
-    pending_scenes = {
-        item['target_key'] for item in gaps.json()['items']
-        if item['target_type'] == 'transaction_scene'
-    }
-    assert pending_scenes == {
-        'personal_advance', 'asset_impairment', 'non_operating', 'deemed_sale',
-        'bank_reconciliation', 'long_term_prepaid', 'reports',
-    }
-    assert all(item['status'] == 'pending' for item in gaps.json()['items']
-               if item['target_type'] == 'transaction_scene')
+    assert not any(item['target_type'] == 'transaction_scene'
+                   for item in gaps.json()['items'])
 
 
-def test_transaction_scene_rule_and_gap_through_api(client, db):
+def test_transaction_scene_rules_through_api(client, db):
     _seed(db)
 
     hit = client.get('/api/knowledge/rules', params={
@@ -57,11 +57,23 @@ def test_transaction_scene_rule_and_gap_through_api(client, db):
     assert {'target_type': 'tax_type', 'target_key': 'vat'} in item['links']
     assert any(link['target_type'] == 'account' for link in item['links'])
 
-    gap = client.get('/api/knowledge/rules', params={
+    personal = client.get('/api/knowledge/rules', params={
         'target_type': 'transaction_scene', 'target_key': 'personal_advance'})
-    assert gap.status_code == 200, gap.text
-    assert gap.json()['items'] == []
-    assert gap.json()['gaps'][0]['status'] == 'pending'
+    assert personal.status_code == 200, personal.text
+    assert [entry['rule_id'] for entry in personal.json()['items']] == ['ACC-TS-009']
+    assert personal.json()['items'][0]['status'] == 'active'
+    assert personal.json()['gaps'] == []
+
+    deemed = client.get('/api/knowledge/rules/ACC-TS-012')
+    assert deemed.status_code == 200, deemed.text
+    assert deemed.json()['effective_from'] == '2026-01-01'
+    assert deemed.json()['primary_source']['url'].startswith(
+        'https://fgk.chinatax.gov.cn/')
+
+    bank = client.get('/api/knowledge/rules/ACC-TS-013')
+    assert bank.status_code == 200, bank.text
+    assert bank.json()['primary_source']['document_no'] == '中华人民共和国主席令第二十八号'
+    assert not any(link['target_type'] == 'tax_type' for link in bank.json()['links'])
 
     wage = client.get('/api/knowledge/rules/ACC-TS-005')
     assert wage.status_code == 200, wage.text
