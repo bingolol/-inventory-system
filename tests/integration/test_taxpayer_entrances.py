@@ -130,6 +130,10 @@ class TestIdentityCorrectionApi:
         assert next(row for row in rows if row.id == change.id).superseded_by_id == body['correction_id']
         assert resolve_identity_record(
             db, db.get(models.Account, account_id), date(2026, 6, 20))['record_id'] == body['correction_id']
+        log = db.query(models.OperationLog).filter_by(
+            account_id=account_id, entity_type='taxpayer_identity_history',
+            entity_id=body['correction_id']).first()
+        assert log is not None and log.operation == 'update'
 
     def test_correction_requires_date_type_and_basis(self, client, db):
         record = _history(db, get_account_id())[0]

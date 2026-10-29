@@ -642,6 +642,8 @@ def correct_taxpayer_identity(account_id: int, record_id: int,
             db, record_id, account_id=account_id,
             effective_date=body.effective_date, taxpayer_type=body.taxpayer_type,
             basis=body.basis)
+        crud.log_op(db, account_id, "update", "taxpayer_identity_history", record.id,
+                    f"身份记录更正: {record_id} -> {record.id}", operator="user")
         db.commit()
         db.refresh(record)
         return {
