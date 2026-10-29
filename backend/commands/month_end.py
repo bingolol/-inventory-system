@@ -47,7 +47,9 @@ class MonthEndCloseHandler(CommandHandler):
         amortizations = orch.batch_amortize(cmd.period)
 
         engine = TaxAccrualEngine(db)
-        result = engine.execute(cmd.account_id, cmd.period, cmd.taxpayer_type)
+        # 月结凭证的记账日就是属期期末；即使次年才补结，也属于该会计年度，不能走 6901。
+        result = engine.execute(cmd.account_id, cmd.period, cmd.taxpayer_type,
+                                is_prior_year=False)
 
         result["depreciation_count"] = len(depreciations)
         result["amortization_count"] = len(amortizations)

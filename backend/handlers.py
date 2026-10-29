@@ -68,5 +68,11 @@ def _log_report_evidence(**kwargs):
     """资料登记及核对使用独立日志，不冒充账务完成。"""
     _emit_log(None, 'create', 'report_evidence', '登记报表资料', **kwargs)
 
+
+@on('business_fact.recorded', priority=100)
+def _log_business_fact(**kwargs):
+    """业务事实只记录人工来源与状态，不改账面余额。"""
+    _emit_log(None, 'update', 'business_fact', '记录业务事实', **kwargs)
+
 # 注册订单业务事件处理器（库存/财务联动）
 from commands.orders import _event_handlers  # noqa: E402,F401

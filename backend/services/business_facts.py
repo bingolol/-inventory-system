@@ -9,6 +9,8 @@ import logging
 from datetime import date, datetime
 from decimal import Decimal
 
+from sqlalchemy import func
+
 import models
 from models_facts import BusinessFactRecord
 from errors import BusinessError, ErrorCode
@@ -172,6 +174,33 @@ def list_business_facts(db, account_id, as_of):
             item = resolve_fact('reimbursement', derived, None)
             if item:
                 items.append(_with_subject(db, account_id, item, 'personal_advance', advance.id))
+        usage_rows = db.query(
+            models.StockMove.product_id,
+            models.Product.name,
+            models.Product.sku,
+            func.sum(models.StockMove.quantity_l1),
+            func.max(models.StockMove.move_date_l1),
+            func.count(models.StockMove.id),
+        ).join(models.Product, models.Product.id == models.StockMove.product_id).filter(
+            models.StockMove.account_id == account_id,
+            models.Product.account_id == account_id,
+            models.StockMove.move_date_l1 <= _cutoff(as_of),
+        ).group_by(models.StockMove.product_id, models.Product.name, models.Product.sku).all()
+        for product_id, name, sku, net, last_date, move_count in usage_rows:
+            if ('product', product_id, 'usage') in recorded_keys:
+                continue
+            net = int(net or 0)
+            basis = f'按库存流水推导：截至 {as_of} 净数量 {net} 件'
+            if last_date is not None:
+                basis += f'，最近流水 {last_date.date()}'
+            derived = {'value': '在库' if net > 0 else '已领用', 'basis': basis,
+                       'quantity': net, 'move_count': int(move_count)}
+            item = resolve_fact('usage', derived, None)
+            if item:
+                item.update(subject_type='product', subject_id=product_id,
+                            subject_name=f'{name}（{sku}）' if sku else name,
+                            subject_label=SUBJECT_TYPES['product'])
+                items.append(item)
         conflicts = [item for item in items if item['conflict']]
         unconfirmed = [item for item in items if not item['conflict'] and not item['confirmed']]
         confirmed = [item for item in items if not item['conflict'] and item['confirmed']]
@@ -225,10 +254,6 @@ def record_fact(db, account_id, operator, *, subject_type, subject_id, fact_kind
         row.operator = operator
         row.updated_at = datetime.now()
     db.flush()
-    from crud.base import log_op
-    log_op(db, account_id, 'update', 'business_fact', subject_id,
-           f'{name} · {FACT_KINDS[fact_kind][0]}记录为「{value}」；来源：{SOURCE_TYPES[source_type]}；依据：{source_detail}'
-           f'；{"已确认" if confirmed else "未确认"}', operator=operator)
     return row
 
 

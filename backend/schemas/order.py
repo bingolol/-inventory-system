@@ -207,6 +207,12 @@ class InventoryAdjust(BaseModel):
     unit_cost: Optional[float] = Field(default=None, ge=0, description="盘盈估值单价（实物商品无成本时必填）")
     # 两阶段（#72）：默认只挂 1901 过渡；approved=True 时同事务完成 1901 → 损益转销
     approved: bool = Field(default=False, description="是否同时审批转销（小企业简化路径）")
+    disposition: Optional[str] = Field(
+        default=None, pattern=r"^(management|compensation|abnormal|gain)$",
+        description="盘亏 management/compensation/abnormal；盘盈 gain；省略时按默认处置",
+    )
+    gain_account_code: str = Field(default="6601", pattern=r"^(6601|6301)$",
+                                   description="盘盈转销贷方科目")
 
 
 class InventoryApprove(BaseModel):

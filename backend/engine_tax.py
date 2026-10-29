@@ -35,8 +35,8 @@ class TaxAccrualEngine:
     def execute(self, account_id: int, period: str, taxpayer_type: str = "",
                 is_prior_year: Optional[bool] = None) -> Dict:
         period_start, close_dt = parse_period(period)
-        # 以前年度：业务日期所在年早于当前会计年度（按自然年）。
-        # 显式传入 is_prior_year 时以其为准（供补结账/测试明确指定场景）。
+        # 直接补提历史属期时按业务日期自动判定；月结/补结账调用方必须显式传 False，
+        # 避免次年 1 月补结 12 月时把当年所得税误记入 6901。
         prior_year = (is_prior_year if is_prior_year is not None
                       else is_prior_year_period(period_start.date()))
 
@@ -140,12 +140,13 @@ class TaxAccrualEngine:
         if reduction:
             result_lines.append(f"所得税减免: {reduction}")
 
-        if r.tax_rate_l2 > 0 and abs(r.delta_l2) > Decimal("0.01"):
+        if r.tax_rate_l2 > 0 and r.delta_l2 != 0:
             if prior_year:
                 self._post_prior_year_income_tax(
                     account_id, period, close_dt, abs(r.delta_l2),
                     target=r.tax_payable_l2,
                     reverse=r.delta_l2 < Decimal("0"),
+                    ledger_id=ledger.id,
                 )
                 if r.delta_l2 > Decimal("0"):
                     result_lines.append(f"以前年度所得税: +{r.delta_l2}")
@@ -185,16 +186,24 @@ class TaxAccrualEngine:
 
     def _post_prior_year_income_tax(self, account_id: int, period: str,
                                     close_dt, amount: Decimal, target: Decimal,
-                                    reverse: bool) -> None:
+                                    reverse: bool, ledger_id: int) -> None:
         """以前年度所得税补提/冲回：先过 6901，再结转 3004 未分配利润。
 
         补提：借 6901 / 贷 222105；借 3004 / 贷 6901。
         冲回：借 222105 / 贷 6901；借 6901 / 贷 3004。
 
-        source_id 带「目标税额:本次差额」：同一属期再次补提差额时生成新凭证，
-        目标与差额都不变时保持幂等，不会重复计提。
+        source_id 带「目标税额:本次差额:同属期同方向已生成次数」：同一状态重复执行
+        保持幂等；冲回后再次补提同一差额时次数递增，不会命中已冲红的旧凭证。
         """
-        suffix = f"{target.quantize(Q2)}:{amount.quantize(Q2)}"
+        period_start, _ = parse_period(period)
+        sequence = self.db.query(AccountMove).filter(
+            AccountMove.ledger_id == ledger_id,
+            AccountMove.source_model == ('tax_income_prior_year_reversal' if reverse
+                                         else 'tax_income_prior_year'),
+            AccountMove.date_l1 >= period_start.date(),
+            AccountMove.date_l1 <= close_dt,
+        ).count()
+        suffix = (f"{target.quantize(Q2)}:{amount.quantize(Q2)}:{sequence}")
         if reverse:
             accrual_type = "tax_income_prior_year_reversal"
             close_type = "tax_income_prior_year_close_reversal"

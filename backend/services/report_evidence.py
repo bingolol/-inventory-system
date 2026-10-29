@@ -180,6 +180,7 @@ def tax_posting(db: Session, account_id: int, version: ReportVersion, confirmed_
             AccountMove.ledger_id == ledger.id,
             AccountMove.date_l1 >= start, AccountMove.date_l1 <= end,
             AccountMove.source_model.in_([model for model in POSTING_SOURCE_MODELS if model != 'payment']),
+            AccountMove.state == 'posted',
             AccountMove.is_reversal == False,
         ).order_by(AccountMove.date_l1, AccountMove.id).all()
         payments = {}
@@ -187,7 +188,8 @@ def tax_posting(db: Session, account_id: int, version: ReportVersion, confirmed_
         paid_rows = db.query(AccountMove, Payment).join(
             Payment, Payment.id == AccountMove.source_id).filter(
             AccountMove.ledger_id == ledger.id, AccountMove.source_model == 'payment',
-            AccountMove.is_reversal == False, Payment.account_id == account_id,
+            AccountMove.state == 'posted', AccountMove.is_reversal == False,
+            Payment.account_id == account_id,
             Payment.payment_type == 'tax').order_by(AccountMove.date_l1, AccountMove.id).all()
         for move, payment in paid_rows:
             tax_range = _tax_period_range(payment.tax_period)
@@ -200,6 +202,7 @@ def tax_posting(db: Session, account_id: int, version: ReportVersion, confirmed_
             candidates.append(move)
         candidates.sort(key=lambda move: (move.date_l1, move.id))
         reversed_ids = {row[0] for row in db.query(AccountMove.reversed_entry_id).filter(
+            AccountMove.state == 'posted',
             AccountMove.is_reversal == True,
             AccountMove.reversed_entry_id.in_([move.id for move in candidates]),
         ).all() if row[0]} if candidates else set()

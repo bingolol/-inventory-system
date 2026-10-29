@@ -66,6 +66,8 @@ def adjust_inventory(product_id: int, data: schemas.InventoryAdjust, account_id:
             reason=data.reason,
             unit_cost=data.unit_cost,
             approved=data.approved,
+            disposition=data.disposition,
+            gain_account_code=data.gain_account_code,
         ), db)
     if not inv:
         raise BusinessError(code=ErrorCode.PRODUCT_NOT_FOUND, data={"product_id": product_id})

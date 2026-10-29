@@ -2,12 +2,13 @@
 
 import re
 from calendar import monthrange
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from typing import Tuple
 
 from errors import BusinessError, ErrorCode
 
 _PERIOD_PATTERN = re.compile(r"^\d{4}-(0[1-9]|1[0-2])$")
+_QUARTER_PATTERN = re.compile(r"^(\d{4})-Q([1-4])$")
 
 
 def _validate_period(period: str) -> Tuple[int, int]:
@@ -47,6 +48,15 @@ def period_bounds(period: str) -> Tuple[date, date]:
     year, month = _validate_period(period)
     last_day = monthrange(year, month)[1]
     return date(year, month, 1), date(year, month, last_day)
+
+
+def parse_period_bounds(period: str) -> Tuple[date, date]:
+    """解析 YYYY-MM 或 YYYY-Qn 为闭区间起止日期，避免各模块自行切字符串。"""
+    matched = _QUARTER_PATTERN.match(period or '')
+    if matched:
+        start, end_exclusive = quarter_bounds(int(matched.group(1)), int(matched.group(2)))
+        return start.date(), (end_exclusive - timedelta(days=1)).date()
+    return period_bounds(period)
 
 
 def quarter_of_month(month: int) -> int:

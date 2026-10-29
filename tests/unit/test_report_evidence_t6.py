@@ -46,10 +46,11 @@ def _declare(db, version):
             submitted_on=date(2026, 10, 23), note='用户表示已报送，尚无回执')), db)
 
 
-def _move(db, name, source_model, source_id=None, reverse_of=None, move_date=date(2026, 9, 30)):
+def _move(db, name, source_model, source_id=None, reverse_of=None, move_date=date(2026, 9, 30),
+          state='posted'):
     ledger = db.query(Ledger).filter(Ledger.code == 'test').one()
     move = AccountMove(ledger_id=ledger.id, name=name, move_type='manual',
-        date_l1=move_date, state='posted', source_model=source_model, source_id=source_id,
+        date_l1=move_date, state=state, source_model=source_model, source_id=source_id,
         amount_total_l2=Decimal('100.00'), is_reversal=reverse_of is not None,
         reversed_entry_id=reverse_of)
     db.add(move)
@@ -107,6 +108,15 @@ def test_posted_uses_unreversed_tax_moves_and_payment_only_for_tax(db, version):
     after = _summary(db, version)
     assert after['posted_status'] == 'pending'
     assert '记-缴税-01' not in [move['name'] for move in after['posted_moves']]
+
+
+def test_draft_tax_move_is_not_posted(db, version):
+    """草稿凭证没有过账，不能当作已入账证据。"""
+    _vat_due(db)
+    _move(db, '记-草稿所得税', 'tax_income', 99, state='draft')
+    summary = _summary(db, version)
+    assert summary['posted_status'] == 'pending'
+    assert summary['posted_moves'] == []
 
 
 def test_non_tax_payment_move_does_not_count_as_posted(db, version):

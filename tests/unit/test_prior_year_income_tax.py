@@ -214,6 +214,44 @@ class TestPriorYearIncomeTaxAccrual:
         assert "tax_income_prior_year_reversal" in types
         assert "tax_income_prior_year_close_reversal" in types
 
+    def test_reaccrual_after_reversal_creates_new_voucher(
+        self, db, small_scale_account, ledger, full_accts
+    ):
+        """冲回后利润恢复，同一差额再次补提必须生成新凭证，不能命中已冲红旧凭证。"""
+        _post_revenue(db, Decimal("10000"))
+        engine = TaxAccrualEngine(db)
+        engine.execute(account_id=1, period="2026-05", is_prior_year=True)
+        db.flush()
+
+        post_journal(db, 1, "opening_balance", {
+            "lines": [
+                {"account_code": "6001", "debit": Decimal("10000"), "credit": Decimal("0")},
+                {"account_code": "1122", "debit": Decimal("0"), "credit": Decimal("10000")},
+            ],
+            "date": date(2026, 5, 20), "source_model": "test_revenue_down", "source_id": 2,
+        })
+        db.flush()
+        engine.execute(account_id=1, period="2026-05", is_prior_year=True)
+        db.flush()
+
+        post_journal(db, 1, "opening_balance", {
+            "lines": [
+                {"account_code": "1122", "debit": Decimal("10000"), "credit": Decimal("0")},
+                {"account_code": "6001", "debit": Decimal("0"), "credit": Decimal("10000")},
+            ],
+            "date": date(2026, 5, 25), "source_model": "test_revenue_again", "source_id": 5,
+        })
+        db.flush()
+        result = engine.execute(account_id=1, period="2026-05", is_prior_year=True)
+        db.flush()
+
+        assert Decimal(str(result["target_income_tax"])) == Decimal("500.00")
+        d222105, c222105 = _net(db, ledger, "222105")
+        assert c222105 - d222105 == Decimal("500.00")
+        d6901, c6901 = _net(db, ledger, "6901")
+        assert d6901 == c6901
+        assert _move_types(db, ledger).count("tax_income_prior_year") == 2
+
 
 class TestPriorYearChartAccounts:
     def test_chart_contains_prior_year_accounts(self):

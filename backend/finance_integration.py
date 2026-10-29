@@ -222,8 +222,8 @@ def reverse_journal(
     查找相同 source_model + source_id 的原凭证，借贷互换生成冲红凭证。
     已冲红过 → 返回 None；无原凭证 → 返回 None。
 
-    force=True 时跳过幂等检查，并取最近一条 is_reversal=False 的凭证作为冲红基准
-    （用于"冲红+重建"反复执行的场景：同一 source_id 有多条正向凭证，需冲红最近一条）。
+    force=True 时允许冲红重建后的最新正向凭证；若最近一条仍是冲红凭证，
+    说明没有新的正向凭证可冲，返回 None，避免重复冲红同一张原凭证。
     """
     ledger_id = get_or_create_ledger_id(db, account_id)
     existing_reversal = db.query(AccountMove).filter(
@@ -231,7 +231,7 @@ def reverse_journal(
         AccountMove.source_model == source_model,
         AccountMove.source_id == source_id,
         AccountMove.is_reversal == True,
-    ).first()
+    ).order_by(AccountMove.id.desc()).first()
     if existing_reversal and not force:
         return None
 
@@ -243,6 +243,9 @@ def reverse_journal(
     )
     if force:
         original = orig_query.order_by(AccountMove.id.desc()).first()
+        if original is not None and existing_reversal is not None \
+                and existing_reversal.id > original.id:
+            return None
     else:
         original = orig_query.first()
     if not original:

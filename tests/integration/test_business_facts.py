@@ -95,6 +95,23 @@ def test_personal_advance_is_a_specific_todo_and_reimbursement_is_derived(client
     assert '已偿还 113.00' in item['source_detail']
 
 
+def test_usage_status_is_derived_without_manual_record(client):
+    """没有人工记录的商品也要按库存流水显示领用状态，不能只显示已记录项。"""
+    product_id, _ = api_create_product(client, headers(), name='虚构无记录材料')
+    adjust = client.put(f'/api/inventory/{product_id}', json={
+        'quantity': 3, 'adjust_date': '2026-09-20', 'reason': '期初盘点',
+        'unit_cost': 10}, headers=headers())
+    assert adjust.status_code == 200, adjust.text
+
+    listing = facts(client)
+    item = next(row for row in listing['confirmed']
+                if row['subject_type'] == 'product' and row['subject_id'] == product_id
+                and row['fact_kind'] == 'usage')
+    assert item['value'] == '在库'
+    assert item['source'] == 'derived'
+    assert '净数量 3 件' in item['source_detail']
+
+
 def test_usage_status_prefers_stock_flow_and_shows_conflict_without_merging(client):
     product_id, _ = api_create_product(client, headers(), name='虚构备用维修材料')
     adjust = client.put(f'/api/inventory/{product_id}', json={
