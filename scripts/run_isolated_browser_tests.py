@@ -17,9 +17,9 @@ sys.path.insert(0, str(ROOT))
 from test_support.runtime import OwnedTestWorkspace
 from backend.instance_identity import build_identity, require_matching_identity
 
-# e2e 模块划分：按业务域分组、按依赖顺序执行。
+# e2e 模块划分：按业务域分组、按依赖顺序执行，覆盖 frontend/tests/e2e 全部可运行 spec。
 # 逐模块调用 playwright（同一套隔离服务只启动一次），每个模块结束立刻打印结果，
-# 中断只损失未跑模块；传入模块名（如 `python run_isolated_browser_tests.py 税务`）可单独跑一个模块。
+# 中断只损失未跑模块；传域名（中文或 DOMAIN_ALIASES 里的短名，如 `tax`）可单独跑一个域。
 # 过滤词按绝对路径正则匹配：必须带 .spec 后缀，否则会撞仓库根目录名 inventory-system
 # （'inventory' 一词匹配所有文件路径，实测退化为跑全量）；'intake' 是有意的宽匹配（三个收件 spec）。
 E2E_MODULES = [
@@ -27,12 +27,20 @@ E2E_MODULES = [
     ('业务单据', ['purchases.spec', 'sales.spec', 'invoices.spec']),
     ('资金费用', ['expenses.spec', 'cashflow.spec']),
     ('收件流程', ['intake']),
-    ('账簿报表', ['reports.spec', 'report-template.spec', 'report-filling.spec',
+    ('账簿报表', ['reports.spec', 'financial-reports.spec', 'report-template.spec', 'report-filling.spec',
+                  'report-evidence.spec', 'report-versions.spec',
                   'reconciliations.spec', 'logs.spec', 'knowledge.spec']),
     ('税务', ['tax-report.spec', 'tax-check.spec', 'tax-payment.spec']),
-    ('系统巡检', ['dashboard.spec', 'personal.spec', 'backup.spec', 'isolation.spec', 'accountingGuide.spec', 'consoleErrors.spec']),
+    ('系统巡检', ['dashboard.spec', 'business-todos.spec', 'navigation.spec', 'personal.spec',
+                  'backup.spec', 'isolation.spec', 'accountingGuide.spec', 'consoleErrors.spec']),
     ('巧游回放', ['qiaoyou-full-replay.spec']),
 ]
+
+# 域短名：npm 脚本和手敲命令走 cmd，中文参数有编码风险，一律用 ASCII 别名传给本脚本。
+DOMAIN_ALIASES = {
+    'base': '基础数据', 'bills': '业务单据', 'funds': '资金费用', 'intake': '收件流程',
+    'books': '账簿报表', 'tax': '税务', 'system': '系统巡检', 'qiaoyou': '巧游回放',
+}
 
 
 def reserve_port():
@@ -85,18 +93,20 @@ def main():
     parser.add_argument('--keep', action='store_true', help='保留临时日志及测试结果')
     parser.add_argument('--fail-fast', action='store_true', help='模块失败后停止后续模块（默认继续跑完拿全貌）')
     parser.add_argument('--parallel', type=int, default=1, help='模块级并行度：每个模块独立隔离环境并发执行（仅无参数全量模式生效）')
-    parser.add_argument('tests', nargs='*', help='spec 名或模块名（如 税务）；不传则按模块顺序跑全量')
+    parser.add_argument('tests', nargs='*', help='spec 名或域名（中文或短名，如 tax）；不传则按域顺序跑全量')
     options, extra = parser.parse_known_args()
+    options.tests = [DOMAIN_ALIASES.get(name, name) for name in options.tests]
 
-    # 模块名一次只能传一个：多个模块名会被 playwright 当成 spec 过滤，报 No tests found。
+    # 域名一次只能传一个：多个域名会被 playwright 当成 spec 过滤，报 No tests found。
     module_map = dict(E2E_MODULES)
     module_args = [name for name in options.tests if name in module_map]
     if len(options.tests) > 1 and module_args:
         parser.error(
-            '一次只能指定一个模块名，多个模块请分开运行；模块名也不能与 spec 名混用。'
+            '一次只能指定一个域名，多个域请分开运行；域名也不能与 spec 名混用。'
             f'收到：{"、".join(options.tests)}。'
-            '用法：python scripts/run_isolated_browser_tests.py 税务；'
-            '或直接传 spec 名（可多个）：python scripts/run_isolated_browser_tests.py tax-report.spec consoleErrors.spec。'
+            '用法：python scripts/run_isolated_browser_tests.py tax（或 税务）；'
+            '也可直接传 spec 名（可多个）：python scripts/run_isolated_browser_tests.py tax-report.spec consoleErrors.spec。'
+            f'可选域名：{"、".join(DOMAIN_ALIASES)}。'
         )
 
     # 模块级并行：把每个模块作为独立子进程（各自全套隔离环境）并发执行，

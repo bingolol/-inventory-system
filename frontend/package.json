@@ -11,6 +11,13 @@
     "test": "vitest run",
     "test:watch": "vitest",
     "test:e2e": "python ../scripts/run_isolated_browser_tests.py",
+    "test:e2e:base": "python ../scripts/run_isolated_browser_tests.py base",
+    "test:e2e:bills": "python ../scripts/run_isolated_browser_tests.py bills",
+    "test:e2e:funds": "python ../scripts/run_isolated_browser_tests.py funds",
+    "test:e2e:intake": "python ../scripts/run_isolated_browser_tests.py intake",
+    "test:e2e:books": "python ../scripts/run_isolated_browser_tests.py books",
+    "test:e2e:tax": "python ../scripts/run_isolated_browser_tests.py tax",
+    "test:e2e:system": "python ../scripts/run_isolated_browser_tests.py system",
     "test:all": "vitest run && python ../scripts/run_isolated_browser_tests.py",
     "electron:dev": "npx electron .",
     "electron:build": "vite build && npx electron-builder"
