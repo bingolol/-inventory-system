@@ -55,7 +55,8 @@ class TestNewAccountBaseline:
         assert status.status_code == 200, status.text
         rows = status.json()
         assert [row["period"] for row in rows] == [expected]
-        assert rows[0]["period_start"] == today.isoformat()
+        quarter_start_month = (today.month - 1) // 3 * 3 + 1
+        assert rows[0]["period_start"] == f"{today.year}-{quarter_start_month:02d}-01"
 
         pending = client.get("/api/tax/pending-declarations", headers=headers)
         assert pending.status_code == 200, pending.text
