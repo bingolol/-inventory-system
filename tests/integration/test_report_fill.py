@@ -174,10 +174,12 @@ class TestNoExplanationFieldScenario:
         warning_id = imported['created'][0]
         warning = next(item for item in _warnings(client) if item['id'] == warning_id)
 
+        # 24,758.42 是外部大额差异，按 #30 的 0.01 策略只能标 must_fix；
+        # 无说明栏场景仍可在系统内保存说明草稿，但不把差异伪装成可解释。
         decision = client.post(f'/api/report-warnings/{warning_id}/decision', json={
             'warning_id': warning_id, 'expected_revision': 0,
             'expected_fingerprint': warning['fingerprint'],
-            'decision': 'explainable', 'reason': '页面无说明栏，系统内保存说明',
+            'decision': 'must_fix', 'reason': '页面无说明栏，先记录差异待核对',
         }, headers=HEADERS)
         assert decision.status_code == 200, decision.text
 
@@ -199,7 +201,7 @@ class TestNoExplanationFieldScenario:
 
         current = next(item for item in _warnings(client) if item['id'] == warning_id)
         assert current['status'] == 'decided'
-        assert current['category'] == 'explainable'
+        assert current['category'] == 'must_fix'
         fill = _fill(client, compare_version_id=0)
         row = _fill_row(fill, 'IS-1', 'cumulative_amount')
         assert row['has_warning'] is True
