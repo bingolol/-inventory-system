@@ -31,14 +31,6 @@ class FinanceEngine:
         return self._account
 
     @staticmethod
-    @reads("Account.taxpayer_type_l3", tier=TIER_L3, source="policy")
-    def _vat_deduction(account) -> bool:
-        if account is None:
-            raise BusinessError(code=ErrorCode.VALIDATION_ERROR,
-                                data={"details": "账户信息缺失，无法判断进项税抵扣资格"})
-        return account.taxpayer_type_l3 == "general"
-
-    @staticmethod
     @reads("TaxpayerTypeHistory.taxpayer_type_l3", tier=TIER_L3, source="policy")
     def _vat_rate(taxpayer_type: str) -> Decimal:
         """按业务日期解析出的身份返回默认增值税率

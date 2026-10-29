@@ -281,6 +281,28 @@ SAMPLES: dict[str, tuple[list[tuple[str, str]], list[tuple[str, str]]]] = {
             ("frontend/tests/e2e/accountingGuide.spec.js", "console.warn('diagnostic');\n"),
         ],
     ),
+    "G-26": (
+        [
+            (
+                "backend/engine_finance.py",
+                "def _config(account):\n    return account.taxpayer_type_l3 == 'general'\n",
+            ),
+            (
+                "backend/engine_tax_check.py",
+                "def check(account):\n    value = getattr(account, 'taxpayer_type_l3', '')\n    return value\n",
+            ),
+        ],
+        [
+            (
+                "backend/engine_finance.py",
+                "def _config(identity):\n    return identity['taxpayer_type_l3'] == 'general'\n",
+            ),
+            (
+                "backend/policy/entity_profile.py",
+                "def current(account):\n    return account.taxpayer_type_l3\n",
+            ),
+        ],
+    ),
 }
 
 

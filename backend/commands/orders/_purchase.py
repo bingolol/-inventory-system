@@ -18,6 +18,7 @@ from errors import BusinessError, ErrorCode
 from utils import Q2
 from engine_inventory import InventoryEngine
 from engine_finance import FinanceEngine
+from policy.entity_profile import vat_deduction_enabled
 from lineage import reads, writes, TIER_L1, TIER_L3
 
 
@@ -56,7 +57,7 @@ def return_purchase_order(db, account_id, operator, order_id, return_date, reaso
             )
 
     account = db.query(models.Account).filter(models.Account.id == account_id).first()
-    enable_vat_deduction = FinanceEngine._vat_deduction(account)
+    enable_vat_deduction = vat_deduction_enabled(account)
 
     # 先找原始发票（真相源）
     original_invoice = db.query(models.Invoice).filter(

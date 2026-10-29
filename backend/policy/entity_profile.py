@@ -8,6 +8,8 @@ from dataclasses import dataclass
 from datetime import date
 from typing import Optional, TYPE_CHECKING
 
+from errors import BusinessError, ErrorCode
+from lineage import reads, TIER_L3
 from services.taxpayer_history import resolve_historical_taxpayer_type
 
 if TYPE_CHECKING:
@@ -30,6 +32,15 @@ class EntityProfile:
 def resolve_taxpayer_type_by_date(account: "Account", db: "Session", ref_date: date) -> str:
     """根据身份历史确定指定日期适用的纳税人类型；缺初始记录时明确报错。"""
     return resolve_historical_taxpayer_type(db, account, ref_date)
+
+
+@reads("Account.taxpayer_type_l3", tier=TIER_L3, source="policy")
+def vat_deduction_enabled(account: "Account") -> bool:
+    """下单前按账本当前身份判断进项抵扣资格；凭证过账仍按业务日期解析。"""
+    if account is None:
+        raise BusinessError(code=ErrorCode.VALIDATION_ERROR,
+                            data={"details": "账户信息缺失，无法判断进项税抵扣资格"})
+    return account.taxpayer_type_l3 == "general"
 
 
 def build_profile(account: "Account", ref_date: Optional[date] = None,

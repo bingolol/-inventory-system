@@ -258,8 +258,23 @@ class TestHistoricalResolution:
         assert failure.data["account_id"] == account.id
         assert failure.data["ref_date"] == "2025-11-30"
         assert failure.message == (
-            f"账本 {account.id} 在 2025-11-30 的纳税人身份无法确定（before_baseline）；"
+            f"账本 {account.id} 在 2025-11-30 的纳税人身份无法确定（早于基线）；"
             "请先在账本设置补录生效日和依据")
+
+    def test_reason_message_is_chinese_and_data_keeps_english_code(self, db):
+        account, _, _ = _switch_account(db)
+        failure = _identity_error(db, account, date(2025, 11, 30))
+        assert failure.data["reason"] == "before_baseline"
+        assert failure.data["reason_label"] == "早于基线"
+        assert "before_baseline" not in failure.message
+        assert "早于基线" in failure.message
+
+    def test_historical_record_without_account_raises_no_record(self, db):
+        with pytest.raises(BusinessError) as failure:
+            historical_taxpayer_type_record(db, None, date(2026, 6, 16))
+        assert failure.value.code is ErrorCode.TAXPAYER_IDENTITY_UNCONFIRMED
+        assert failure.value.data["reason"] == "no_record"
+        assert "无身份记录" in failure.value.message
 
     def test_no_history_is_unknown(self, db):
         account = _account(db)

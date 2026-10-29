@@ -11,6 +11,12 @@ from utils.period import validate_period
 _IDENTITY_TYPES = ("small_scale", "general")
 _CONFIRMED = "confirmed"
 _UNCONFIRMED = "unconfirmed"
+_REASON_LABELS = {
+    "no_record": "无身份记录",
+    "missing_effective_date": "缺少生效日",
+    "unconfirmed": "未确认",
+    "before_baseline": "早于基线",
+}
 
 
 def _period_of(value) -> str:
@@ -79,7 +85,9 @@ def _active_rows(db: Session, account_id: int):
 
 
 def _identity_error(account_id, ref_date: date, reason: str) -> BusinessError:
-    data = {"account_id": account_id, "ref_date": ref_date.isoformat(), "reason": reason}
+    # 消息只显示中文标签；英文 reason 保留在 data.reason 供程序判断。
+    data = {"account_id": account_id, "ref_date": ref_date.isoformat(),
+            "reason": reason, "reason_label": _REASON_LABELS[reason]}
     return BusinessError(code=ErrorCode.TAXPAYER_IDENTITY_UNCONFIRMED, data=data)
 
 
@@ -265,11 +273,6 @@ def historical_taxpayer_type_record_by_account(db: Session, account_id: int, ref
 
 def historical_taxpayer_type_record(db: Session, account, ref_date) -> dict:
     """返回指定日期适用的身份记录；缺有效期或未确认时拒绝猜测。"""
-    if account is None:
-        return {"record_id": None, "taxpayer_type_l3": "small_scale",
-                "effective_date": None, "effective_period": "",
-                "basis": "", "confirmation_status": _UNCONFIRMED,
-                "is_initial": False, "source": "default"}
     return resolve_identity_record(db, account, ref_date)
 
 

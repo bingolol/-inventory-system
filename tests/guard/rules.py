@@ -23,6 +23,7 @@
     G-18 console.log/debugger  （frontend/src）
     G-19 innerHTML/v-html      （frontend/src）
     G-20 debug-*.spec.js       （frontend/tests/e2e，按路径）
+    G-26 引擎直读当前纳税人类型（engine_finance/engine_tax_check；#80）
 
 清理期豁免登记入口见 allowlist.py 的 CLEANUP_ENTRIES（当前为空；条目带票号+原因，
 规则 ID 必须是本文件 RULE_META 中已定义的规则）。
@@ -352,6 +353,29 @@ def _detect_g16(rel: str, tree: ast.Module):
                 )
 
 
+_IDENTITY_ENGINE_PATHS = frozenset({"backend/engine_finance.py", "backend/engine_tax_check.py"})
+
+
+def _detect_g26(rel: str, tree: ast.Module):
+    """引擎禁止绕过解析器直读账本当前身份；允许解析器与 policy/entity_profile。"""
+    if rel not in _IDENTITY_ENGINE_PATHS:
+        return
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Attribute) and node.attr == "taxpayer_type_l3":
+            yield Violation(
+                "G-26", rel, node.lineno,
+                "引擎禁止直接读账本当前纳税人类型，改用 services.taxpayer_history.resolve_identity_record 按业务日期解析",
+            )
+        elif (isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
+              and node.func.id == "getattr" and len(node.args) >= 2
+              and isinstance(node.args[1], ast.Constant)
+              and node.args[1].value == "taxpayer_type_l3"):
+            yield Violation(
+                "G-26", rel, node.lineno,
+                "引擎禁止用 getattr 绕过身份解析器读取当前纳税人类型，改用 resolve_identity_record",
+            )
+
+
 # ---------- JS/前端检测器（签名：rel_path, source -> Iterable[Violation]） ----------
 
 _G05_JS = re.compile(r"\b(test|it|describe)\.(?:skip|fixme)\(([^)]*)\)")
@@ -467,6 +491,7 @@ PYTHON_DETECTORS = {
     "G-14": _detect_g14,
     "G-15": _detect_g15,
     "G-16": _detect_g16,
+    "G-26": _detect_g26,
 }
 
 JS_DETECTORS = {
@@ -511,6 +536,7 @@ RULE_META = {
         RuleMeta("G-19", "frontend/src innerHTML/v-html", "error"),
         RuleMeta("G-20", "frontend/tests/e2e debug-*.spec.js", "error"),
         RuleMeta("G-21", "前端测试 console.log/debug/info/warn/error/trace/assert/table（console 捕获器白名单）", "error"),
+        RuleMeta("G-26", "引擎直读账本当前纳税人类型（engine_finance/engine_tax_check）", "error"),
     )
 }
 
@@ -571,6 +597,10 @@ SCOPES = {
         ),
         excludes=("backend/scripts/",),
     ),
+    # G-26 只盯身份解析的引擎入口；policy/entity_profile 与解析器是合法读取位置。
+    "python_identity_engines": FileScope(
+        includes=(("backend", "engine_finance.py"), ("backend", "engine_tax_check.py")),
+    ),
     "js_e2e": FileScope(includes=(("frontend/tests/e2e", "**/*.spec.js"),)),
     "js_frontend_tests": FileScope(
         includes=(("frontend/tests", "**/*.js"),),
@@ -595,6 +625,7 @@ SCOPED_RULES = {
     "python_business_date": ("G-15",),
     "python_money": ("G-16",),
     "python_handlers": ("G-14",),
+    "python_identity_engines": ("G-26",),
     "js_e2e": ("G-05", "G-08", "G-20"),
     "js_frontend_tests": ("G-09", "G-21"),
     "js_src": ("G-18", "G-19"),

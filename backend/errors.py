@@ -318,7 +318,7 @@ ERROR_REGISTRY: dict[ErrorCode, tuple[int, ActionType, str, str]] = {
     ErrorCode.VAT_PERIOD_TYPE_MISMATCH: (422, ActionType.USER_INPUT, '属期 {period} 的纳税人类型为 {taxpayer_type}，与期间格式不匹配；小规模按季度（YYYY-QQ）申报，一般纳税人按月（YYYY-MM）申报。', 'STOP_RETRYING. 按所属期类型选择季度或月度期间，不猜测。'),
     ErrorCode.VAT_SALES_SPLIT_MISMATCH: (422, ActionType.USER_INPUT, '小规模销售额拆分合计 {split_total} 与总销售额 {total} 不一致，请检查普票/专票汇总是否漏传。', 'STOP_RETRYING. 核对普票/专票拆分合计。'),
     ErrorCode.TAXPAYER_HISTORY_INCOMPLETE: (409, ActionType.USER_INPUT, '账本 {account_id} 在 {period} 之前缺少初始纳税人身份记录，无法确定当期类型；请先补录身份历史', 'STOP_RETRYING. 不允许用当前身份猜测历史期间；先补录初始身份，再重新核对。'),
-    ErrorCode.TAXPAYER_IDENTITY_UNCONFIRMED: (409, ActionType.USER_INPUT, '账本 {account_id} 在 {ref_date} 的纳税人身份无法确定（{reason}）；请先在账本设置补录生效日和依据', 'STOP_RETRYING. 不允许用当前身份猜测业务日期身份；先补录身份记录，再重新核对。'),
+    ErrorCode.TAXPAYER_IDENTITY_UNCONFIRMED: (409, ActionType.USER_INPUT, '账本 {account_id} 在 {ref_date} 的纳税人身份无法确定（{reason_label}）；请先在账本设置补录生效日和依据', 'STOP_RETRYING. 不允许用当前身份猜测业务日期身份；先补录身份记录，再重新核对。'),
     ErrorCode.REPORT_TEMPLATE_REQUIRED: (422, ActionType.USER_INPUT, '请在软件中选择税务局.xls模板并先做模板预检，不再从固定桌面目录取模板', 'STOP_RETRYING. 请选择模板并先预检。'),
     ErrorCode.REPORT_VERSION_NOT_FOUND: (404, ActionType.USER_INPUT, '当前账本没有此报表版本', 'STOP_RETRYING. 核对当前账本和版本编号，不能跨账本读取。'),
     ErrorCode.REPORT_VERSION_INPUT_INVALID: (422, ActionType.USER_INPUT, '报表版本参数有误，请填写明确期间、非空口径说明或有效版本编号，不添加未定义字段', 'STOP_RETRYING. 核对工具字段，不猜口径或覆盖当前账本。'),

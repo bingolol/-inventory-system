@@ -20,6 +20,7 @@ from engine_finance import FinanceEngine
 from enums import OrderStatus, OrderType, PaymentMethod, PaymentStatus
 from errors import BusinessError, ErrorCode
 from events import emit
+from policy.entity_profile import vat_deduction_enabled
 from rules import enforce_rules
 from utils import _d, Q2
 
@@ -237,7 +238,7 @@ class OrderIntake:
         db.flush()
 
         account = db.get(models.Account, account_id)
-        enable_vat = FinanceEngine._vat_deduction(account)
+        enable_vat = vat_deduction_enabled(account)
         items_data, total_tax = self._calculate_items(db, account_id, items, enable_vat)
 
         if total_price is not None:
