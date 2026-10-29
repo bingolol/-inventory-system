@@ -355,8 +355,32 @@ def test_interest_row_traces_bank_inflow_only(db):
     assert trace['amount'] == '-100.00'
     assert len(trace['components']) == 1
     assert _d(trace['components'][0]['amount']) == Decimal('-100.00')
+    # 组成项必须来自利息凭证本身：旧实现把手续费按比例缩放凑数，来源会是两条。
+    assert [src['note'] for src in trace['components'][0]['sources']] == ['银行利息']
     assert trace['coverage_status'] == 'complete'
     _assert_components_balance(trace)
+
+
+def test_prior_column_without_prior_periods_degrades_gracefully(db):
+    """快照缺上年期间时不崩溃：组成项为空、覆盖率 unknown，不虚构金额。"""
+    _ledger(db)
+    _seed_ledger(db)
+    report = current_report(db, _account_id(db), 'annual', '2026-12-31')
+    report['periods'].pop('prior_year_start')
+    report['periods'].pop('prior_year_end')
+    version = ReportVersion(
+        account_id=_account_id(db), report_type='annual', reference_date='2026-12-31',
+        period_start='2026-01-01', period_end='2026-12-31',
+        basis_note='缺上年期间降级测试', snapshot=report,
+        snapshot_sha256=report_fingerprint(report),
+    )
+    db.add(version)
+    db.flush()
+
+    trace = build_number_trace(db, _account_id(db), statement='income_statement', line='1',
+                               version_id=version.id, column='prior_amount')
+    assert trace['components'] == []
+    assert trace['coverage_status'] == 'unknown'
 
 
 def test_component_gap_beyond_cent_is_not_scaled(db):

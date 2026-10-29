@@ -109,7 +109,8 @@ class TestGetAndRefresh:
 
         second = _refresh(client, anchor_key=ANCHOR)
         assert _check(second, 'IS-14')['warning_id'] == warning_id
-        assert second['refresh'] == {'created': 0, 'updated': len(second['warning_ids'])}
+        assert second['refresh'] == {'created': 0, 'updated': len(second['warning_ids']),
+                           'closed': 0}
         assert len(_warning_rows(db)) == count_before
         assert next(item for item in _warning_rows(db) if item.id == warning_id).seen_count == 2
 

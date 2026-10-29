@@ -461,12 +461,11 @@ def _interest_net_amounts(db: Session, sn: LedgerSnapshot, start, end) -> dict:
     return amounts
 
 
-def _pnl_key_amounts(db: Session, sn: LedgerSnapshot, key: str, start, end,
-                     row=None, column: str | None = None) -> dict:
+def _pnl_key_amounts(db: Session, sn: LedgerSnapshot, key: str, start, end) -> dict:
     if key in IS_COMPOSITE_KEYS:
         merged = defaultdict(Decimal)
         for child in IS_COMPOSITE_KEYS[key]:
-            _merge_amounts(merged, _pnl_key_amounts(db, sn, child, start, end, row, column))
+            _merge_amounts(merged, _pnl_key_amounts(db, sn, child, start, end))
         return dict(merged)
     if key in IS_EXPENSE_DETAILS:
         codes, categories = IS_EXPENSE_DETAILS[key]
@@ -503,7 +502,7 @@ def _components_income_statement(db: Session, sn: LedgerSnapshot, statement: str
     amounts = defaultdict(Decimal)
     composite = len(simple) > 1
     for key in simple:
-        key_amounts = _pnl_key_amounts(db, sn, key, start, end, row, column)
+        key_amounts = _pnl_key_amounts(db, sn, key, start, end)
         if not key_amounts:
             continue
         if composite:

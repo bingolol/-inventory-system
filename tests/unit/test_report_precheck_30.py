@@ -717,3 +717,21 @@ class TestExportGate:
         gate = export_gate(db, 1, report)
         assert gate['blockers'] == []
         assert gate['ready'] is True
+
+
+class TestRefreshSummarySchema:
+    def test_response_model_keeps_closed_count(self):
+        """RefreshSummary.closed 进 schema：API 层不再过滤自动关闭计数。"""
+        from schemas.report_precheck import PrecheckCounts, ReportPrecheckResponse
+
+        response = ReportPrecheckResponse(
+            report_type='quarterly', period_start='2026-07-01', period_end='2026-09-30',
+            anchor_key=ANCHOR, version_id=None, unit='元',
+            prior_source=None, prior_source_label=None,
+            prior_period_start=None, prior_period_end=None, prior_version_id=None,
+            counts=PrecheckCounts(passed=1, pending=0, must_fix=0, explainable=0, total=1),
+            refreshed=True, refresh={'created': 1, 'updated': 2, 'closed': 3},
+            generated_at='2026-10-30T12:00:00',
+        )
+        assert response.refresh.closed == 3
+        assert response.model_dump()['refresh']['closed'] == 3
