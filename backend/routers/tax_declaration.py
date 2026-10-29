@@ -16,10 +16,11 @@ from crud.finance import (
     list_vat_declarations,
     declarations_by_period,
 )
-from crud.finance.tax_declarations import declaration_legacy_period, derive_tax_status
-from policy.entity_profile import load_profile
+from crud.finance.tax_declarations import (
+    declaration_legacy_period, derive_tax_status, resolve_vat_period,
+)
 from services.taxpayer_history import identity_segments
-from utils.period import month_period_to_quarter
+from utils.period import month_period_to_quarter, parse_period_bounds
 from models_finance import IncomeTaxDeclaration
 from schemas.finance import (
     VATDeclarationCreate, VATDeclarationOut,
@@ -126,12 +127,66 @@ def list_income_tax_declarations(
     return [IncomeTaxDeclarationOut.model_validate(row) for row in rows]
 
 
-def _normalize_status_period(db: Session, account_id: int, tax_type: str, period: str) -> str:
-    if tax_type == "income_tax" or "Q" in period:
-        return period if "-Q" in period else month_period_to_quarter(period)
-    if load_profile(db, account_id).vat_type != "general":
-        return month_period_to_quarter(period)
-    return period
+_STATUS_PERIOD_MESSAGE = "申报属期必须为 YYYY-Qn 或 YYYY-MM，如 2026-Q2 / 2026-06"
+
+
+def _status_window(period: str):
+    """校验查询属期并返回左闭右开的日历窗口。"""
+    try:
+        start, end = parse_period_bounds(period)
+    except BusinessError as error:
+        raise BusinessError(code=ErrorCode.VALIDATION_ERROR,
+                            data={"details": _STATUS_PERIOD_MESSAGE}) from error
+    return start, end + timedelta(days=1)
+
+
+def _declaration_periods_for_window(db: Session, account_id: int,
+                                    start: date, end_exclusive: date):
+    """列出查询窗口内身份段适用的申报属期。
+
+    小规模段按季度、一般纳税人段按月；区间取完整属期（不是窗口交集），
+    例如查询 2026-06 时 Q2 小规模仍是 4/1–6/16。
+    """
+    account = get_account(db, account_id)
+    if not account:
+        raise BusinessError(code=ErrorCode.ACCOUNT_NOT_FOUND,
+                            data={"account_id": account_id})
+    labels = []
+    for segment_start, segment_end, taxpayer_type, _record in identity_segments(
+            db, account, start, end_exclusive):
+        if taxpayer_type == "small_scale":
+            labels.append(f"{segment_start.year}-Q{(segment_start.month - 1) // 3 + 1}")
+            continue
+        cursor = _month_start(segment_start)
+        while cursor < segment_end:
+            labels.append(f"{cursor.year}-{cursor.month:02d}")
+            cursor = _next_month_start(cursor)
+
+    periods = {}
+    for label in dict.fromkeys(labels):
+        resolved = resolve_vat_period(db, account_id, label)
+        item = {
+            "period": resolved["period"],
+            "period_start": resolved["period_start"],
+            "period_end": resolved["period_end"],
+            "taxpayer_type": resolved["taxpayer_type"],
+        }
+        existing = periods.get(label)
+        if existing and existing != item:
+            raise BusinessError(code=ErrorCode.VALIDATION_ERROR, data={"details": (
+                f"属期 {label} 对应多个身份区间；请核对身份历史")})
+        periods[label] = item
+    return sorted(periods.values(), key=lambda item: (item["period_start"], item["period"]))
+
+
+def _status_row(db: Session, account_id: int, tax_type: str, declaration: dict):
+    row = derive_tax_status(db, account_id, tax_type, declaration["period"])
+    row.update({
+        "period_start": declaration["period_start"],
+        "period_end": declaration["period_end"],
+        "taxpayer_type": declaration["taxpayer_type"],
+    })
+    return row
 
 
 @router.get("/declaration-status", response_model=list[TaxDeclarationStatusOut])
@@ -141,12 +196,24 @@ def get_declaration_status(
     account_id: int = Depends(get_account_id),
     db: Session = Depends(get_db),
 ):
-    """申报状态派生：未申报 / 已申报未缴 / 已缴清；历史缴款显示未归属数量。"""
+    """申报状态派生：按查询窗口内的已确认身份段返回每个适用申报属期。"""
+    start, end_exclusive = _status_window(period)
     tax_types = [tax_type] if tax_type else ["vat", "surcharge", "income_tax"]
     results = []
     for item in tax_types:
-        actual_period = _normalize_status_period(db, account_id, item, period)
-        results.append(derive_tax_status(db, account_id, item, actual_period))
+        if item == "income_tax":
+            income_period = period if "-Q" in period else month_period_to_quarter(period)
+            income_start, income_end = _status_window(income_period)
+            results.append(_status_row(db, account_id, item, {
+                "period": income_period,
+                "period_start": income_start,
+                "period_end": income_end - timedelta(days=1),
+                "taxpayer_type": None,
+            }))
+            continue
+        for declaration in _declaration_periods_for_window(
+                db, account_id, start, end_exclusive):
+            results.append(_status_row(db, account_id, item, declaration))
 
     if tax_type is None and results:
         first = results[0]

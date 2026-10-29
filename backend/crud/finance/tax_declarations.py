@@ -9,9 +9,9 @@ from sqlalchemy import func as sqlfunc
 import models
 from enums import (InvoiceDirection, InvoiceType,
                    CertificationStatus, TaxpayerType)
-from services.taxpayer_history import identity_segments
+from services.taxpayer_history import identity_segments, resolve_identity_record
 from utils import _d, Q2
-from utils.period import month_period_to_quarter, period_bounds, quarter_bounds
+from utils.period import month_period_to_quarter, period_bounds, period_end_date, quarter_bounds
 from errors import BusinessError, ErrorCode
 from accounting_engine import AccountingEngine
 from policy.entity_profile import load_account_with_profile, load_profile
@@ -286,14 +286,14 @@ def _quarter_period(year: int, quarter: int) -> str:
 def resolve_declaration_periods(db: Session, account_id: int, period: str):
     """把 YYYY-MM 核对月解析成三张申报快照各自使用的属期。
 
+    核对月按月末身份归类：月中切换后，切换后的月度申报属于该月。
     增值税/附加税：一般纳税人按月（YYYY-MM），小规模按季（YYYY-Qn）；
     企业所得税预缴始终按季（YYYY-Qn）。
     """
-    year, month = int(period[:4]), int(period[5:7])
     quarter_period = month_period_to_quarter(period)
-    from datetime import date as _date
-    profile = load_profile(db, account_id, ref_date=_date(year, month, 1))
-    vat_period = period if profile.vat_type == TaxpayerType.GENERAL else quarter_period
+    account = db.query(models.Account).filter(models.Account.id == account_id).first()
+    identity = resolve_identity_record(db, account, period_end_date(period))
+    vat_period = period if identity["taxpayer_type_l3"] == TaxpayerType.GENERAL else quarter_period
     return vat_period, quarter_period
 
 

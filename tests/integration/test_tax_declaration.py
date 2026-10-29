@@ -338,6 +338,184 @@ class TestLegacyVATDeclaration:
         assert saved.total_revenue_l1 == Decimal("123.45")
 
 
+def _vat_snapshot(db, period, taxpayer_type, start, end, payable):
+    row = models_finance.VATDeclaration(
+        account_id=1, period=period, taxpayer_type=taxpayer_type,
+        total_revenue_l1=Decimal("1000.00"), output_tax_l1=Decimal("10.00"),
+        input_tax_l1=Decimal("0.00"), vat_payable_l1=payable,
+        carry_forward_l1=Decimal("0.00"), period_start=start, period_end=end,
+        snapshot_at=datetime(2026, 7, 1, 9, 0),
+    )
+    db.add(row)
+    db.commit()
+    return row
+
+
+def _tax_payment(db, amount, tax_type, tax_period, day=datetime(2026, 7, 10)):
+    db.add(models.Payment(
+        account_id=1, payment_type="tax", related_entity_type="tax_payable",
+        related_entity_id=0, amount_l1=amount, payment_date_l1=day,
+        tax_type=tax_type, tax_period=tax_period,
+    ))
+    db.commit()
+
+
+def _status(client, period, tax_type=None):
+    params = {"period": period}
+    if tax_type:
+        params["tax_type"] = tax_type
+    return client.get("/api/tax/declaration-status", params=params, headers=HEADERS)
+
+
+class TestStatusHistoricalIdentity:
+    """历史月度查询按历史身份归入季度，不读当前类型。"""
+
+    def test_historical_month_and_quarter_agree(self, client, db):
+        _switch_identity(db)
+        _vat_snapshot(db, "2026-Q1", "small_scale",
+                      date(2026, 1, 1), date(2026, 3, 31), Decimal("123.45"))
+
+        month = _status(client, "2026-03", "vat")
+        quarter = _status(client, "2026-Q1", "vat")
+        assert month.status_code == 200, month.text
+        assert quarter.status_code == 200, quarter.text
+        assert len(month.json()) == 1
+        assert len(quarter.json()) == 1
+        for row in (month.json()[0], quarter.json()[0]):
+            assert row["period"] == "2026-Q1"
+            assert row["status"] == "已申报未缴"
+            assert row["period_start"] == "2026-01-01"
+            assert row["period_end"] == "2026-03-31"
+            assert row["taxpayer_type"] == "small_scale"
+            assert Decimal(str(row["declared_amount"])) == Decimal("123.45")
+
+
+class TestStatusSwitchSegments:
+    """切换月/切换季返回小规模季度段与一般纳税人月度段。"""
+
+    def test_switch_month_and_quarter_return_same_two_segments(self, client, db):
+        _switch_identity(db)
+
+        for period in ("2026-06", "2026-Q2"):
+            resp = _status(client, period)
+            assert resp.status_code == 200, resp.text
+            rows = resp.json()
+
+            vat = [row for row in rows if row["tax_type"] == "vat"]
+            assert [(row["period"], row["period_start"], row["period_end"],
+                    row["taxpayer_type"]) for row in vat] == [
+                ("2026-Q2", "2026-04-01", "2026-06-16", "small_scale"),
+                ("2026-06", "2026-06-17", "2026-06-30", "general"),
+            ]
+            surcharge = [row for row in rows if row["tax_type"] == "surcharge"]
+            assert [row["period"] for row in surcharge] == ["2026-Q2", "2026-06"]
+            assert [(row["period_start"], row["period_end"]) for row in surcharge] == [
+                ("2026-04-01", "2026-06-16"), ("2026-06-17", "2026-06-30")]
+
+            income = [row for row in rows if row["tax_type"] == "income_tax"]
+            assert len(income) == 1
+            assert income[0]["period"] == "2026-Q2"
+            assert income[0]["period_start"] == "2026-04-01"
+            assert income[0]["period_end"] == "2026-06-30"
+            assert income[0]["taxpayer_type"] is None
+
+            keys = [(row["tax_type"], row["period"]) for row in rows]
+            assert len(keys) == len(set(keys))
+
+
+class TestStatusSegmentAmounts:
+    """两段申报的金额与缴款状态各自独立。"""
+
+    def test_segments_keep_their_own_amounts_and_status(self, client, db):
+        _switch_identity(db)
+        _vat_snapshot(db, "2026-Q2", "small_scale",
+                      date(2026, 4, 1), date(2026, 6, 16), Decimal("30.00"))
+        _vat_snapshot(db, "2026-06", "general",
+                      date(2026, 6, 17), date(2026, 6, 30), Decimal("420.00"))
+        _tax_payment(db, Decimal("30.00"), "vat", "2026-Q2")
+
+        resp = _status(client, "2026-06", "vat")
+        assert resp.status_code == 200, resp.text
+        by_period = {row["period"]: row for row in resp.json()}
+        assert by_period["2026-Q2"]["status"] == "已缴清"
+        assert Decimal(str(by_period["2026-Q2"]["declared_amount"])) == Decimal("30.00")
+        assert by_period["2026-06"]["status"] == "已申报未缴"
+        assert Decimal(str(by_period["2026-06"]["declared_amount"])) == Decimal("420.00")
+        assert Decimal(str(by_period["2026-06"]["remaining_amount"])) == Decimal("420.00")
+
+
+class TestStatusCadenceAfterSwitch:
+    """切换后一般纳税人按月、所得税按季。"""
+
+    def test_monthly_vat_and_quarterly_income_tax(self, client, db):
+        _switch_identity(db)
+
+        vat = _status(client, "2026-07", "vat")
+        assert vat.status_code == 200, vat.text
+        assert len(vat.json()) == 1
+        row = vat.json()[0]
+        assert row["period"] == "2026-07"
+        assert row["period_start"] == "2026-07-01"
+        assert row["period_end"] == "2026-07-31"
+        assert row["taxpayer_type"] == "general"
+
+        income = _status(client, "2026-07", "income_tax")
+        assert income.status_code == 200, income.text
+        assert [(row["period"], row["period_start"], row["period_end"])
+                for row in income.json()] == [("2026-Q3", "2026-07-01", "2026-09-30")]
+
+
+class TestStatusMultiSwitchRejected:
+    """同一属期内身份多次切换，无法给出唯一申报区间。"""
+
+    def test_quarter_with_multiple_switches_is_rejected(self, client, db):
+        _switch_identity(db, effective_date=date(2026, 6, 10))
+        account = db.query(models.Account).filter(models.Account.id == 1).one()
+        record_type_change(db, account, "small_scale",
+                           effective_date=date(2026, 6, 20), basis="再次变更")
+        db.commit()
+
+        resp = _status(client, "2026-06")
+        assert resp.status_code == 422, resp.text
+        error = resp.json()["error"]
+        assert error["code"] == "VALIDATION_ERROR"
+        assert "多次切换" in error["message"]
+
+
+class TestStatusUnknownIdentity:
+    """身份不明时拒绝猜测。"""
+
+    def test_unknown_identity_returns_409(self, client, db):
+        account = _account_without_history(db)
+        resp = client.get("/api/tax/declaration-status", params={"period": "2026-06"},
+                          headers=make_headers("user", account.id))
+        assert resp.status_code == 409, resp.text
+        assert resp.json()["error"]["code"] == "TAXPAYER_IDENTITY_UNCONFIRMED"
+
+
+@pytest.mark.parametrize("period", ["2026-13", "2026-Q5", "2026-1", "abc", "2026-00"])
+def test_invalid_period_returns_422(client, period):
+    resp = _status(client, period)
+    assert resp.status_code == 422, resp.text
+    assert resp.json()["error"]["code"] == "VALIDATION_ERROR"
+
+
+class TestStatusUnattributedOnce:
+    """多段返回时未归属缴款行只出现一次。"""
+
+    def test_unattributed_row_is_not_repeated_per_segment(self, client, db):
+        _switch_identity(db)
+        _tax_payment(db, Decimal("5.00"), None, None)
+        _tax_payment(db, Decimal("7.00"), None, None)
+
+        resp = _status(client, "2026-06")
+        assert resp.status_code == 200, resp.text
+        rows = [row for row in resp.json() if row["tax_type"] == "unattributed"]
+        assert len(rows) == 1
+        assert rows[0]["unattributed_payment_count"] == 2
+        assert Decimal(str(rows[0]["paid_amount"])) == Decimal("12.00")
+
+
 class TestIdentityUnknownBlocks:
     """身份不明时申报与待办给出可读阻断，不 500。"""
 

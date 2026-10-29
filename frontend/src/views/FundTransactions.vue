@@ -91,6 +91,11 @@
             <FormField label="缴款属期" label-width="80px" prop="tax_period">
               <el-input v-model="form.tax_period" placeholder="如 2026-Q3 或 2026-09" />
             </FormField>
+            <FormField v-if="declarationStatuses.length > 1" label="申报属期段" label-width="80px">
+              <el-select v-model="selectedStatusKey" style="width:100%">
+                <el-option v-for="row in declarationStatuses" :key="statusKey(row)" :label="statusOptionLabel(row)" :value="statusKey(row)" />
+              </el-select>
+            </FormField>
             <div class="tax-status">
               <div v-if="declarationLoading" class="form-hint">正在读取申报快照…</div>
               <template v-else-if="declarationStatus && declarationStatus.status !== '未申报'">
@@ -99,6 +104,14 @@
                   <el-tag size="small" :type="declarationStatusTagType">{{ declarationStatus.status }}</el-tag>
                   <span>申报属期</span>
                   <strong>{{ declarationStatus.period }}</strong>
+                  <template v-if="declarationStatus.taxpayer_type">
+                    <span>纳税人类型</span>
+                    <strong>{{ taxpayerTypeLabel(declarationStatus.taxpayer_type) }}</strong>
+                  </template>
+                  <template v-if="declarationStatus.period_start">
+                    <span>申报区间</span>
+                    <strong>{{ declarationStatus.period_start }} ~ {{ declarationStatus.period_end }}</strong>
+                  </template>
                   <span>申报额</span>
                   <strong>{{ formatMoney(declarationStatus.declared_amount) }}</strong>
                   <span>已缴</span>
@@ -195,23 +208,79 @@ const entityTypeOptions = computed(() => {
 
 const taxTypeLabels = { vat: '增值税', surcharge: '附加税', income_tax: '企业所得税', iit: '个人所得税' }
 
-const declarationStatus = ref(null)
+const declarationStatuses = ref([])
+const selectedStatusKey = ref('')
 const declarationLoading = ref(false)
 const declarationError = ref('')
 let declarationRequestId = 0
+
+const taxpayerTypeLabels = { small_scale: '小规模纳税人', general: '一般纳税人' }
+const taxpayerTypeLabel = (type) => taxpayerTypeLabels[type] || type || ''
+const statusKey = (row) => [row?.period, row?.taxpayer_type || '', row?.period_start || '', row?.period_end || ''].join('|')
+const statusOptionLabel = (row) => {
+  const parts = [row.period]
+  if (row.taxpayer_type) parts.push(taxpayerTypeLabel(row.taxpayer_type))
+  if (row.period_start && row.period_end) parts.push(`${row.period_start}~${row.period_end}`)
+  parts.push(row.status)
+  if (row.remaining_amount !== null && row.remaining_amount !== undefined) {
+    parts.push(`应缴 ${formatMoney(row.remaining_amount)}`)
+  }
+  return parts.join(' · ')
+}
+
+const declarationStatus = computed(() => (
+  declarationStatuses.value.find(row => statusKey(row) === selectedStatusKey.value)
+  || declarationStatuses.value[0]
+  || null
+))
 
 const isValidTaxPeriod = (period) => /^\d{4}-(0[1-9]|1[0-2]|Q[1-4])$/.test(period)
 
 const resetDeclarationStatus = () => {
   declarationRequestId += 1
-  declarationStatus.value = null
+  declarationStatuses.value = []
+  selectedStatusKey.value = ''
   declarationLoading.value = false
   declarationError.value = ''
 }
 
+const applyDeclarationStatus = () => {
+  const status = declarationStatus.value
+  declarationError.value = ''
+  if (!status) {
+    form.value.amount = 0
+    if (declarationStatuses.value.length) declarationError.value = '没有读取到申报状态，请稍后重试'
+    return
+  }
+  if (status.status === '未申报') {
+    form.value.amount = 0
+    declarationError.value = '该属期还没有申报快照，请先完成申报再缴款'
+    return
+  }
+  if (status.status === '已缴清') {
+    form.value.amount = 0
+    declarationError.value = '该属期已缴清，无需重复缴款'
+    return
+  }
+  const paid = Number(status.paid_amount)
+  if (paid > 0) {
+    form.value.amount = 0
+    declarationError.value = '该属期已有归属缴款，不能重复缴款；请先红冲原缴款'
+    return
+  }
+  const remaining = taxRemaining.value
+  if (remaining !== null && remaining > 0) {
+    form.value.amount = remaining
+  } else {
+    form.value.amount = 0
+    declarationError.value = '该属期已缴清，无需重复缴款'
+  }
+}
+
 const loadDeclarationStatus = async () => {
   const requestId = ++declarationRequestId
-  declarationStatus.value = null
+  declarationStatuses.value = []
+  selectedStatusKey.value = ''
   declarationError.value = ''
   if (mode.value !== 'payment' || form.value.entity_type !== 'tax') return
   const period = String(form.value.tax_period || '').trim()
@@ -220,40 +289,21 @@ const loadDeclarationStatus = async () => {
   try {
     const response = await getDeclarationStatus(period, form.value.tax_type)
     if (requestId !== declarationRequestId) return
-    const rows = Array.isArray(response) ? response : [response]
-    const status = rows.find(row => row.tax_type === form.value.tax_type) || rows[0] || null
-    declarationStatus.value = status
-    if (!status) {
+    const rows = (Array.isArray(response) ? response : [response])
+      .filter(row => row && (!row.tax_type || row.tax_type === form.value.tax_type))
+    declarationStatuses.value = rows
+    if (!rows.length) {
       form.value.amount = 0
       declarationError.value = '没有读取到申报状态，请稍后重试'
       return
     }
-    if (status.status === '未申报') {
-      form.value.amount = 0
-      declarationError.value = '该属期还没有申报快照，请先完成申报再缴款'
-      return
-    }
-    if (status.status === '已缴清') {
-      form.value.amount = 0
-      declarationError.value = '该属期已缴清，无需重复缴款'
-      return
-    }
-    const paid = Number(status.paid_amount)
-    if (paid > 0) {
-      form.value.amount = 0
-      declarationError.value = '该属期已有归属缴款，不能重复缴款；请先红冲原缴款'
-      return
-    }
-    const remaining = taxRemaining.value
-    if (remaining !== null && remaining > 0) {
-      form.value.amount = remaining
-    } else {
-      form.value.amount = 0
-      declarationError.value = '该属期已缴清，无需重复缴款'
-    }
+    const preferred = rows.find(row => row.status !== '已缴清' && Number(row.remaining_amount) > 0) || rows[0]
+    selectedStatusKey.value = statusKey(preferred)
+    applyDeclarationStatus()
   } catch (e) {
     if (requestId !== declarationRequestId) return
-    declarationStatus.value = null
+    declarationStatuses.value = []
+    selectedStatusKey.value = ''
     form.value.amount = 0
     declarationError.value = '申报状态读取失败，请稍后重试'
     handleError(e, { defaultMsg: '读取申报状态失败', feedback: 'silent' })
@@ -461,6 +511,12 @@ watch(
     }
   }
 )
+
+watch(selectedStatusKey, () => {
+  if (mode.value === 'payment' && form.value.entity_type === 'tax') {
+    applyDeclarationStatus()
+  }
+})
 
 const onModeChange = () => {
   form.value = createEmptyForm()

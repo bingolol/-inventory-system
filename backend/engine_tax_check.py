@@ -20,11 +20,11 @@ from sqlalchemy.orm import Session
 
 from models_finance import Ledger
 from crud.finance._snapshot import LedgerSnapshot
-from crud.finance.tax_declarations import aggregate_vat_invoices
+from crud.finance.tax_declarations import (
+    aggregate_vat_invoices, resolve_declaration_periods, resolve_vat_period,
+)
 from utils import _d, Q2
-from utils.period import parse_period, period_end_date, quarter_bounds
-from enums import TaxpayerType
-from services.taxpayer_history import resolve_identity_record
+from utils.period import parse_period
 
 logger = logging.getLogger("inventory")
 
@@ -40,25 +40,15 @@ class TaxCheckEngine:
         self.warnings: List[str] = []
 
     def _resolve_invoice_period(self, period: str):
-        """按核对期末日的身份解析发票查询期间（左闭右开）。
+        """按核对月所属申报属期的身份区间取发票范围（左闭右开）。
 
-        小规模纳税人增值税按季申报，period=YYYY-MM 取当季 [季度初, 季度初+3月)。
-        一般纳税人按月申报，取当月 [月初, 月末+1天)。身份按期间末日判定，
-        不读账本当前类型，跨身份切换的月份也能按切换日归属。
+        核对月先归入一个月度或季度申报，再取该申报的完整身份区间：
+        2026-06 一般纳税人取 [6/17, 7/1)，小规模 2026-Q2 取 [4/1, 6/17)。
+        同一属期身份多次切换时由 resolve_vat_period 明确报错，不合并两段。
         """
-        year, month = int(period[:4]), int(period[5:7])
-        identity = resolve_identity_record(self.db, self.account, period_end_date(period))
-        if identity["taxpayer_type_l3"] == TaxpayerType.GENERAL:
-            # 一般纳税人：按月
-            start = datetime(year, month, 1)
-            if month == 12:
-                end_exclusive = datetime(year + 1, 1, 1)
-            else:
-                end_exclusive = datetime(year, month + 1, 1)
-            return start, end_exclusive
-        # 小规模纳税人：按季
-        quarter = (month - 1) // 3 + 1
-        return quarter_bounds(year, quarter)
+        vat_period, _ = resolve_declaration_periods(self.db, self.account_id, period)
+        resolved = resolve_vat_period(self.db, self.account_id, vat_period)
+        return resolved["start_at"], resolved["end_at"]
 
     def execute(self, period: str, declared: Optional[Dict] = None) -> Dict:
         declared_source = "manual" if declared else "snapshot"
