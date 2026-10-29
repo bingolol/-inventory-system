@@ -13,7 +13,6 @@ import schemas, crud
 from commands import dispatch, CreatePersonalTransaction, UpdatePersonalTransaction, DeletePersonalTransaction
 from uow import unit_of_work
 from utils import _d, Q2
-from errors import BusinessError, ErrorCode
 
 router = APIRouter()
 

@@ -1,7 +1,8 @@
-# 护栏基线（#47，2026-10-27；#51 追加 G-10/G-15/G-16，#57 落地 G-08，2026-10-29）
+# 护栏基线（#47，2026-10-27；#51 追加 G-10/G-15/G-16，#57 落地 G-08，#58 收口）
 
-> 本文件只作清理前的证据存档，不作为长期豁免依据；豁免一律走 `allowlist.py` 的
-> `CLEANUP_ALLOWLIST`（票号 + 原因）。各票清理完成后由对应票更新本文件或直接删除。
+> 本文件只作清理前的证据存档，不作为长期豁免依据。本轮清理已完成：当前没有生效的
+> allowlist 条目，规则全部为永久 error；新增例外按 `allowlist.py` 的票号 + 原因规则评审。
+> 各票清理完成后由对应票更新本文件或直接删除。
 
 ## 本票落地的 error 规则（扫描范围见 rules.py SCOPES）
 
@@ -11,9 +12,9 @@
 | G-02 | `time.sleep` | tests/**/*.py | 0 |
 | G-03 | `assert True` / 空测试 | tests/**/*.py | 0 |
 | G-04 | `try/except: pass` / `suppress(Exception|BaseException)` | tests/**/*.py | 0（落地过程发现 6 处，当场改为窄化 `contextlib.suppress`：integration/conftest.py、integration/test_bank_reconcile.py、invariants/conftest.py、transaction/conftest.py、transaction/test_salary_iit_withholding.py、transaction/test_security_middleware.py；2026-10-28 起检测器同时拦截 `suppress(Exception|BaseException)`） |
-| G-05 | skip 无 reason / xfail（pytest + e2e `test.skip()` 无参） | tests/**/*.py、frontend/tests/e2e/*.spec.js | 0（#48 已补 reason；allowlist 条目已删除） |
+| G-05 | skip 无 reason / xfail（pytest + e2e `test.skip()` 无参） | tests/**/*.py、frontend/tests/e2e/*.spec.js | 0（#48 已补 reason） |
 | G-06 | 非单元测试无显式断言（`assert`、`pytest.raises/warns/fail`、`self.assert*`） | tests/**（排除 tests/unit） | 0（#50 补齐 launcher 12、invariants 3、transaction 4、integration 1；单元测试由 test_test_spec_guard.py 负责） |
-| G-08 | e2e `waitForTimeout` / 裸 `setTimeout`（`test.setTimeout` 同样命中） | frontend/tests/e2e/*.spec.js | 0（#52–#57 分模块清理；qiaoyou 3 处 `test.setTimeout` 按 #57 进 allowlist） |
+| G-08 | e2e `waitForTimeout` / 裸 `setTimeout` / 直接赋值别名（`const st = setTimeout` 后 `st(...)`；`test.setTimeout` 是用例总时长上限，不在此列） | frontend/tests/e2e/*.spec.js | 0（#52–#57 分模块清理；#58 收口，qiaoyou 3 处 `test.setTimeout` 不再报，allowlist 已删除） |
 | G-09 | 前端测试 `console.log`/`debugger`（console 捕获器白名单） | frontend/tests/**/*.js（排除 qiaoyou-*） | 0（#48 落地 error） |
 | G-10 | `== None` / `!= None` | backend/**（排除 migrations/scripts/ARCHIVE） | 0（#48 已改 2 处 `.is_(None)`；#51 落地 error） |
 | G-11 | 裸 `except:` | backend/**（排除 migrations/scripts/ARCHIVE） | 0 |
@@ -24,14 +25,18 @@
 | G-16 | 金额运算用 float（`Decimal(float(...))`、`Decimal(浮点字面量)`、浮点算术） | crud/finance、reports、crud/reports.py、accounting_engine、cost_engine | 0（JSON 输出层 `float()` 序列化不算） |
 | G-18 | `console.log`/`debugger` | frontend/src | 0 |
 | G-19 | `innerHTML`/`v-html` | frontend/src | 0 |
-| G-20 | `debug-*.spec.js` 入库 | frontend/tests/e2e | 0（#48 已删除 debug spec；allowlist 条目已删除） |
-| G-21 | 前端测试 `console.*`（console 捕获器白名单） | frontend/tests/**/*.js（排除 qiaoyou-*） | 0（#48 落地 error） |
+| G-20 | `debug-*.spec.js` 入库 | frontend/tests/e2e | 0（#48 已删除 debug spec） |
+| G-21 | 前端测试 `console.log`/`debug`/`info`/`warn`/`error`/`trace`/`assert`/`table`（console 捕获器白名单） | frontend/tests/**/*.js（排除 qiaoyou-*，含 support/） | 0（#48 落地 error） |
 
-## 尚未落地的规则（现状计数，供后续票参照；依据 #46 方案 §1.2）
+## 尚未落地为 guard 规则的检查
 
-| 规则 | 内容 | 落地票 |
-|------|------|--------|
-| G-07 | 前端单元 `.only`/`.skip`/裸 `setTimeout`（已由 tests/unit 现有护栏覆盖） | —（不搬现有护栏） |
+| 规则 | 内容 | 现行负责方式 |
+|------|------|--------------|
+| G-07 | 前端单元 `.only`/`.skip`/裸 `setTimeout` | 现有 `tests/unit/test_test_spec_guard.py` 覆盖，不搬进 guard |
+| G-17 | TODO/FIXME 注释无 issue | 人工 review |
+| G-23 | 运行产物入库（`port.txt`、`*result*.json`、`*.db`） | `scripts/pre_commit_check.py` 工件扫描（只查本次提交） |
+| G-24 | `.env` 含密钥值 | `scripts/pre_commit_check.py` 密钥扫描（只查本次提交） |
+| G-25 | 大文件/二进制 | 人工 review |
 
 ## 范围外说明
 

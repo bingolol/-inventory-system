@@ -107,8 +107,6 @@ def get_profit_report(db: Session, account_id: int, start_date: str = None, end_
     成本 = Σ(SaleItem.quantity × SaleItem.unit_cost)，即移动加权平均出库成本（单一真相源）。
     禁止用 Product.purchase_price（主数据静态字段，不反映实际采购成本）。
     """
-    from decimal import Decimal
-
     q_sale = db.query(models.SaleOrder).filter(
         models.SaleOrder.account_id == account_id,
         models.SaleOrder.status == OrderStatus.COMPLETED,
