@@ -38,12 +38,12 @@ SCENE_RULE_IDS = {
     'ACC-TS-009', 'ACC-TS-010', 'ACC-TS-011', 'ACC-TS-012',
     'ACC-TS-013', 'ACC-TS-014', 'ACC-TS-015',
 }
-IS_REPORT_RULE_IDS = {
-    'ACC-IS-001', 'ACC-IS-002', 'ACC-IS-003', 'ACC-IS-004', 'ACC-IS-006',
-    'ACC-IS-007', 'ACC-IS-008', 'ACC-IS-009', 'ACC-IS-010', 'ACC-IS-011',
-    'ACC-IS-012', 'ACC-IS-013', 'ACC-IS-014', 'ACC-IS-015', 'ACC-IS-016',
-    'ACC-IS-017', 'ACC-IS-018', 'ACC-IS-019', 'ACC-IS-021', 'ACC-IS-022',
-    'ACC-IS-024', 'ACC-IS-030', 'ACC-IS-031', 'ACC-IS-032',
+CASH_FLOW_CARDED_RULE_IDS = {
+    'ACC-CF-001', 'ACC-CF-002', 'ACC-CF-003', 'ACC-CF-005',
+    'ACC-CF-007', 'ACC-CF-008', 'ACC-CF-009', 'ACC-CF-010',
+    'ACC-CF-011', 'ACC-CF-012', 'ACC-CF-013', 'ACC-CF-014',
+    'ACC-CF-015', 'ACC-CF-016', 'ACC-CF-017', 'ACC-CF-018',
+    'ACC-CF-019', 'ACC-CF-020', 'ACC-CF-021', 'ACC-CF-022',
 }
 
 
@@ -74,10 +74,10 @@ def knowledge_client(seeded):
 
 
 def test_five_sample_rows_have_structured_learning_cards(catalog):
-    """#34 五个样例行、T8-A/T8-B 十五个交易场景与利润表行规则有结构化学习卡；其余规则保持空卡。"""
+    """#34 五个样例行、T8-A/T8-B 十五个交易场景和有判断依据的现金流量表行有结构化学习卡；其余规则保持空卡。"""
     cards = {rule.rule_id: rule.learning_card for rule in catalog.rules
              if rule.learning_card}
-    assert set(cards) == SAMPLE_RULE_IDS | SCENE_RULE_IDS | IS_REPORT_RULE_IDS
+    assert set(cards) == SAMPLE_RULE_IDS | SCENE_RULE_IDS | CASH_FLOW_CARDED_RULE_IDS
     for rule_id, card in cards.items():
         assert set(card) <= set(LEARNING_CARD_FIELDS), rule_id
         assert {'definition', 'judge_points', 'impact'} <= set(card), rule_id

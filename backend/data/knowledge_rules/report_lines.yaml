@@ -1859,6 +1859,12 @@ rules:
   examples: []
   common_errors:
   - 把预收款流入直接当作收入
+  learning_card:
+    definition: 销售产成品、商品、提供劳务收到的现金按现金流分类 CF01 汇总实际收款，含税；与收入确认不是同一口径，预收款可以流入但未确认收入。
+    judge_points: 看银行/现金流水归入 CF01 的实际收款额，按含税金额统计；预收款流入计入本行但不在收入中确认。
+    common_errors:
+    - 把预收款流入直接当作收入
+    impact: 影响现金流量表第1行「销售产成品、商品、提供劳务收到的现金」和经营活动现金流入，进而影响经营活动现金流量净额。
   sources:
   - source_type: regulation
     title: 《小企业会计准则》（财会〔2011〕17号）
@@ -1885,6 +1891,12 @@ rules:
   examples: []
   common_errors:
   - 把投资/筹资流入混入经营活动
+  learning_card:
+    definition: 收到其他与经营活动有关的现金按现金流分类 CF02 汇总。
+    judge_points: 看银行/现金流水归入 CF02 的实际流入；投资、筹资活动的流入不得混入经营活动。
+    common_errors:
+    - 把投资/筹资流入混入经营活动
+    impact: 影响现金流量表第2行「收到其他与经营活动有关的现金」和经营活动现金流入；混入投资/筹资流入会同时少计对应活动的流入。
   sources:
   - source_type: regulation
     title: 《小企业会计准则》（财会〔2011〕17号）
@@ -1911,6 +1923,12 @@ rules:
   examples: []
   common_errors:
   - 把退款冲成负数后再次取绝对值
+  learning_card:
+    definition: 购买原材料、商品、接受劳务支付的现金按现金流分类 CF03 汇总。
+    judge_points: 看银行/现金流水归入 CF03 的实际支付额；正常流出以正数列示，退款保留相反方向，不重复取绝对值。
+    common_errors:
+    - 把退款冲成负数后再次取绝对值
+    impact: 影响现金流量表第3行「购买原材料、商品、接受劳务支付的现金」和经营活动现金流出。
   sources:
   - source_type: regulation
     title: 《小企业会计准则》（财会〔2011〕17号）
@@ -1962,6 +1980,12 @@ rules:
   examples: []
   common_errors:
   - 把计提未缴税费计入现金流出
+  learning_card:
+    definition: 支付的税费按现金流分类 CF05 汇总，只含实际缴纳的税费，不含计提未缴。
+    judge_points: 看银行/现金流水归入 CF05 的实际缴款；计提未缴的应交税费不进入本行。
+    common_errors:
+    - 把计提未缴税费计入现金流出
+    impact: 影响现金流量表第5行「支付的税费」和经营活动现金流出。
   sources:
   - source_type: regulation
     title: 《小企业会计准则》（财会〔2011〕17号）
@@ -2013,6 +2037,12 @@ rules:
   examples: []
   common_errors:
   - 经营活动净额混入投资/筹资活动
+  learning_card:
+    definition: 经营活动产生的现金流量净额=经营活动现金流入-经营活动现金流出，对应模板第7行。
+    judge_points: 看经营活动流入合计与流出合计是否只含经营活动分类流水；净额按流入减流出计算，不能把投资或筹资活动混入。
+    common_errors:
+    - 经营活动净额混入投资/筹资活动
+    impact: 影响现金流量表第7行「经营活动产生的现金流量净额」，并通过现金净增加额影响期末现金余额。
   sources:
   - source_type: regulation
     title: 《小企业会计准则》（财会〔2011〕17号）
@@ -2038,6 +2068,12 @@ rules:
   verification_note: ''
   examples: []
   common_errors: []
+  learning_card:
+    definition: 收回短期投资、长期债券投资和长期股权投资收到的现金按现金流分类 CF08 汇总，属于投资活动。
+    judge_points: 看银行/现金流水归入 CF08 的实际收回额；归投资活动，不归经营活动。
+    common_errors:
+    - 把收回投资收到的现金归入经营活动
+    impact: 影响现金流量表第8行「收回短期投资、长期债券投资和长期股权投资收到的现金」和投资活动现金流入。
   sources:
   - source_type: regulation
     title: 《小企业会计准则》（财会〔2011〕17号）
@@ -2063,6 +2099,12 @@ rules:
   verification_note: ''
   examples: []
   common_errors: []
+  learning_card:
+    definition: 取得投资收益收到的现金按现金流分类 CF09 汇总，属于投资活动。
+    judge_points: 看银行/现金流水归入 CF09 的实际收益收款；归投资活动，不归经营活动。
+    common_errors:
+    - 把取得投资收益收到的现金归入经营活动
+    impact: 影响现金流量表第9行「取得投资收益收到的现金」和投资活动现金流入。
   sources:
   - source_type: regulation
     title: 《小企业会计准则》（财会〔2011〕17号）
@@ -2089,6 +2131,12 @@ rules:
   examples: []
   common_errors:
   - 处置固定资产现金归经营活动
+  learning_card:
+    definition: 处置固定资产、无形资产和其他非流动资产收回的现金净额按现金流分类 CF10 汇总，必须归投资活动。
+    judge_points: 看银行/现金流水归入 CF10 的处置收款净额；必须归投资活动，不得归经营活动。
+    common_errors:
+    - 处置固定资产现金归经营活动
+    impact: 影响现金流量表第10行「处置固定资产、无形资产和其他非流动资产收回的现金净额」和投资活动现金流入；归错活动会同时扭曲经营活动和投资活动净额。
   sources:
   - source_type: regulation
     title: 《小企业会计准则》（财会〔2011〕17号）
@@ -2114,6 +2162,12 @@ rules:
   verification_note: ''
   examples: []
   common_errors: []
+  learning_card:
+    definition: 短期投资、长期债券投资和长期股权投资支付的现金按现金流分类 CF11 汇总，属于投资活动。
+    judge_points: 看银行/现金流水归入 CF11 的实际投资支付额；归投资活动，不归经营活动。
+    common_errors:
+    - 把投资支付的现金归入经营活动
+    impact: 影响现金流量表第11行「短期投资、长期债券投资和长期股权投资支付的现金」和投资活动现金流出。
   sources:
   - source_type: regulation
     title: 《小企业会计准则》（财会〔2011〕17号）
@@ -2139,6 +2193,12 @@ rules:
   verification_note: ''
   examples: []
   common_errors: []
+  learning_card:
+    definition: 购建固定资产、无形资产和其他非流动资产支付的现金按现金流分类 CF12 汇总，属于投资活动。
+    judge_points: 看银行/现金流水归入 CF12 的实际购建支出；归投资活动，不归经营活动。
+    common_errors:
+    - 把购建长期资产支出归入经营活动
+    impact: 影响现金流量表第12行「购建固定资产、无形资产和其他非流动资产支付的现金」和投资活动现金流出。
   sources:
   - source_type: regulation
     title: 《小企业会计准则》（财会〔2011〕17号）
@@ -2164,6 +2224,12 @@ rules:
   verification_note: ''
   examples: []
   common_errors: []
+  learning_card:
+    definition: 投资活动产生的现金流量净额=投资活动现金流入-投资活动现金流出，对应模板第13行。
+    judge_points: 看投资活动流入合计与流出合计是否只含投资活动分类流水；净额按流入减流出计算，不漏项、不混入经营或筹资活动。
+    common_errors:
+    - 投资活动净额漏项或混入经营/筹资活动
+    impact: 影响现金流量表第13行「投资活动产生的现金流量净额」，并通过现金净增加额影响期末现金余额。
   sources:
   - source_type: regulation
     title: 《小企业会计准则》（财会〔2011〕17号）
@@ -2190,6 +2256,12 @@ rules:
   examples: []
   common_errors:
   - 把借款到账确认收入
+  learning_card:
+    definition: 取得借款收到的现金按现金流分类 CF14 汇总，属于筹资活动；借款是负债，不是收入。
+    judge_points: 看银行/现金流水归入 CF14 的实际借款到账额；归筹资活动，借款到账不确认收入。
+    common_errors:
+    - 把借款到账确认收入
+    impact: 影响现金流量表第14行「取得借款收到的现金」和筹资活动现金流入；误记收入还会虚增利润表营业收入。
   sources:
   - source_type: regulation
     title: 《小企业会计准则》（财会〔2011〕17号）
@@ -2215,6 +2287,12 @@ rules:
   verification_note: ''
   examples: []
   common_errors: []
+  learning_card:
+    definition: 吸收投资者投资收到的现金按现金流分类 CF15 汇总，属于筹资活动。
+    judge_points: 看银行/现金流水归入 CF15 的实际投资款到账额；归筹资活动，不归经营或投资活动。
+    common_errors:
+    - 把吸收投资收到的现金归入经营活动
+    impact: 影响现金流量表第15行「吸收投资者投资收到的现金」和筹资活动现金流入。
   sources:
   - source_type: regulation
     title: 《小企业会计准则》（财会〔2011〕17号）
@@ -2240,6 +2318,12 @@ rules:
   verification_note: ''
   examples: []
   common_errors: []
+  learning_card:
+    definition: 偿还借款本金支付的现金按现金流分类 CF16 汇总，属于筹资活动；本金与利息分开列示。
+    judge_points: 看银行/现金流水归入 CF16 的还本金额；本金与利息分开列示，不合并到同一行。
+    common_errors:
+    - 把偿还本金与利息合并列示
+    impact: 影响现金流量表第16行「偿还借款本金支付的现金」和筹资活动现金流出；与利息合并会同时扭曲第17行。
   sources:
   - source_type: regulation
     title: 《小企业会计准则》（财会〔2011〕17号）
@@ -2266,6 +2350,12 @@ rules:
   examples: []
   common_errors:
   - 把利息支付混入经营活动
+  learning_card:
+    definition: 偿还借款利息支付的现金按现金流分类 CF17 汇总。
+    judge_points: 看银行/现金流水归入 CF17 的利息支付额；归类与系统现金流分类保持一致，不随意改到经营活动。
+    common_errors:
+    - 把利息支付混入经营活动
+    impact: 影响现金流量表第17行「偿还借款利息支付的现金」和筹资活动现金流出。
   sources:
   - source_type: regulation
     title: 《小企业会计准则》（财会〔2011〕17号）
@@ -2291,6 +2381,12 @@ rules:
   verification_note: ''
   examples: []
   common_errors: []
+  learning_card:
+    definition: 分配利润支付的现金按现金流分类 CF18 汇总，属于筹资活动。
+    judge_points: 看银行/现金流水归入 CF18 的实际利润分配支付额；归筹资活动，不归经营活动。
+    common_errors:
+    - 把分配利润支付的现金归入经营活动
+    impact: 影响现金流量表第18行「分配利润支付的现金」和筹资活动现金流出。
   sources:
   - source_type: regulation
     title: 《小企业会计准则》（财会〔2011〕17号）
@@ -2316,6 +2412,12 @@ rules:
   verification_note: ''
   examples: []
   common_errors: []
+  learning_card:
+    definition: 筹资活动产生的现金流量净额=筹资活动现金流入-筹资活动现金流出，对应模板第19行。
+    judge_points: 看筹资活动流入合计与流出合计是否只含筹资活动分类流水；净额按流入减流出计算，不漏项、不混入经营或投资活动。
+    common_errors:
+    - 筹资活动净额漏项或混入经营/投资活动
+    impact: 影响现金流量表第19行「筹资活动产生的现金流量净额」，并通过现金净增加额影响期末现金余额。
   sources:
   - source_type: regulation
     title: 《小企业会计准则》（财会〔2011〕17号）
@@ -2341,6 +2443,12 @@ rules:
   verification_note: ''
   examples: []
   common_errors: []
+  learning_card:
+    definition: 现金净增加额=经营活动净额+投资活动净额+筹资活动净额，对应模板第20行。
+    judge_points: 看三项活动净额是否齐全；只做加法汇总，漏项或重复都会与期末现金余额衔接不上。
+    common_errors:
+    - 漏加某项活动净额或重复计入
+    impact: 影响现金流量表第20行「现金净增加额」，并连带影响第22行期末现金余额。
   sources:
   - source_type: regulation
     title: 《小企业会计准则》（财会〔2011〕17号）
@@ -2367,6 +2475,12 @@ rules:
   examples: []
   common_errors:
   - 期初现金与资产负债表期初货币资金不一致
+  learning_card:
+    definition: 期初现金余额取年初/期初货币资金（库存现金+银行存款），与资产负债表货币资金期初数勾稽。
+    judge_points: 看期初货币资金是否完整含库存现金和银行存款；与资产负债表期初货币资金核对一致。
+    common_errors:
+    - 期初现金与资产负债表期初货币资金不一致
+    impact: 影响现金流量表第21行「加：期初现金余额」和第22行期末现金余额；期初数错误会连带期末勾稽不符。
   sources:
   - source_type: regulation
     title: 《小企业会计准则》（财会〔2011〕17号）
@@ -2393,6 +2507,12 @@ rules:
   examples: []
   common_errors:
   - 期末现金与资产负债表货币资金不一致，直接调整净增加额
+  learning_card:
+    definition: 期末现金余额=期初现金余额+现金净增加额，必须与资产负债表货币资金期末数勾稽。
+    judge_points: 先核对银行/现金流水分类，再看期初加净增加额是否等于资产负债表期末货币资金；差异大时查流水分类，不改净增加额凑平。
+    common_errors:
+    - 期末现金与资产负债表货币资金不一致，直接调整净增加额
+    impact: 影响现金流量表第22行「五、期末现金余额」和与资产负债表货币资金的勾稽关系。
   sources:
   - source_type: regulation
     title: 《小企业会计准则》（财会〔2011〕17号）
