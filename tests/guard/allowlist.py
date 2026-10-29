@@ -53,11 +53,13 @@ class CleanupEntry:
 CLEANUP_ENTRIES: tuple[CleanupEntry, ...] = ()
 
 
-def apply_allowlist(violations, entries):
+def apply_allowlist(violations, entries, stale_scope=None):
     """返回 (未豁免违规, 过期条目)。
 
     过期条目 = 登记的违规已不存在（票修完了却没删条目），调用方应报红。
     `entries` 由调用方显式传入（生产入口是 `CLEANUP_ENTRIES`）。
+    `stale_scope` 是本次扫描实际覆盖的路径集合；给出时只对这些路径上的条目
+    做过期判定——staged 部分扫描看不到范围外的文件，零命中不等于违规消失。
     """
     hits = {entry: 0 for entry in entries}
     kept = []
@@ -67,5 +69,6 @@ def apply_allowlist(violations, entries):
             hits[matched] += 1
             continue
         kept.append(violation)
-    stale = [entry for entry, count in hits.items() if count == 0]
+    stale = [entry for entry, count in hits.items()
+             if count == 0 and (stale_scope is None or entry.path in stale_scope)]
     return kept, stale

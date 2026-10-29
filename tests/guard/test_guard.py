@@ -373,6 +373,19 @@ def test_stale_allowlist_entry_is_reported():
     assert stale == [entry], "违规已消失却保留条目必须报红"
 
 
+def test_stale_judgment_limited_to_scan_scope():
+    """staged 部分扫描看不到范围外的文件，范围外条目零命中不得判过期。"""
+    entry = CleanupEntry(rule="G-01", path="tests/e2e/legacy_demo.py", ticket="#58", reason="存量豁免")
+    violation = rules.Violation("G-02", "tests/unit/test_demo.py", 3, "新增")
+
+    kept, stale = apply_allowlist([violation], (entry,), stale_scope={"tests/unit/test_demo.py"})
+    assert kept == [violation]
+    assert stale == [], "不在本次扫描范围的条目不能判过期"
+
+    _, stale = apply_allowlist([], (entry,), stale_scope={"tests/e2e/legacy_demo.py"})
+    assert stale == [entry], "扫描覆盖登记路径且零命中时仍要报过期"
+
+
 def test_cleanup_entry_requires_ticket_and_reason():
     """清理期豁免即使当前为空，条目校验也必须保持有效。"""
     for kwargs in (
