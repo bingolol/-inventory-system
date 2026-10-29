@@ -18,6 +18,7 @@
     "test:e2e:books": "python ../scripts/run_isolated_browser_tests.py books",
     "test:e2e:tax": "python ../scripts/run_isolated_browser_tests.py tax",
     "test:e2e:system": "python ../scripts/run_isolated_browser_tests.py system",
+    "test:e2e:qiaoyou": "python ../scripts/run_isolated_browser_tests.py qiaoyou",
     "test:all": "vitest run && python ../scripts/run_isolated_browser_tests.py",
     "electron:dev": "npx electron .",
     "electron:build": "vite build && npx electron-builder"

@@ -34,15 +34,25 @@ def _domain_filters() -> dict[str, list[str]]:
     return dict(_module_constant("E2E_MODULES"))
 
 
+def _ignore_globs() -> list[str]:
+    """playwright.config.js 里 testIgnore 的 glob。
+
+    它可能是三元式（`PLAYWRIGHT_QIAYOU` 开关决定 qiaoyou 类是否排除），所以取表达式里
+    出现过的全部 glob 的并集：任一分支排除的 spec 都不算「域表必须覆盖」的可运行 spec。
+    """
+    expression = re.search(
+        r"testIgnore:(.*?)(?=\n\s*(?://|[A-Za-z]\w*:))",
+        PLAYWRIGHT_CONFIG.read_text(encoding="utf-8"), re.S,
+    ).group(1)
+    return re.findall(r"'([^']+)'", expression)
+
+
 @pytest.fixture(scope="module")
 def runnable_specs() -> list[str]:
     """真实可运行的 spec 文件名，已按 playwright.config.js 的 testIgnore 排除。"""
-    ignore_globs = re.findall(r"'([^']+)'", re.search(
-        r"testIgnore:\s*\[(.*?)\]", PLAYWRIGHT_CONFIG.read_text(encoding="utf-8"), re.S
-    ).group(1))
     specs = []
     for path in sorted(E2E_DIR.glob("*.spec.js")):
-        if any(fnmatch.fnmatch(path.name, glob.split("/")[-1]) for glob in ignore_globs):
+        if any(fnmatch.fnmatch(path.name, glob.split("/")[-1]) for glob in _ignore_globs()):
             continue
         specs.append(path.name)
     return specs

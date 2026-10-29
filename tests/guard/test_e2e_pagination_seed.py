@@ -39,10 +39,16 @@ def seed_source() -> str:
 
 
 def _runnable_specs() -> list[Path]:
-    """只看 playwright.config.js 会真正跑的 spec；debug-*/qiaoyou-* 是排除的一次性脚本，不约束。"""
-    ignore_globs = re.findall(r"'([^']+)'", re.search(
-        r"testIgnore:\s*\[(.*?)\]", (FRONTEND / "playwright.config.js").read_text(encoding="utf-8"), re.S
-    ).group(1))
+    """只看 playwright.config.js 会真正跑的 spec；debug-*/qiaoyou-* 是排除的一次性脚本，不约束。
+
+    testIgnore 可能是三元式（`PLAYWRIGHT_QIAYOU` 开关），取表达式里出现过的全部 glob 并集：
+    任一分支排除的 spec 都不约束。
+    """
+    expression = re.search(
+        r"testIgnore:(.*?)(?=\n\s*(?://|[A-Za-z]\w*:))",
+        (FRONTEND / "playwright.config.js").read_text(encoding="utf-8"), re.S,
+    ).group(1)
+    ignore_globs = re.findall(r"'([^']+)'", expression)
     names = [glob.split("/")[-1].lstrip("*") for glob in ignore_globs]
     return [path for path in sorted(E2E_DIR.glob("*.spec.js"), key=lambda p: p.name)
             if not any(fnmatch.fnmatch(path.name, pattern) for pattern in names)]
