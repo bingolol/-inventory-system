@@ -101,21 +101,20 @@ class TestErrorChannelMigrationT3:
         err = r.json()["error"]
         assert err["code"] == "VALIDATION_ERROR"
 
-    def test_pending_declarations_no_taxpayer_type(self, client, db):
+    def test_pending_declarations_without_identity_history_is_readable_block(self, client, db):
         import models
         acct = models.Account(name="无纳税人类型账本", type="company",
                               code="no-taxpayer")
         db.add(acct)
         db.commit()
-        # 列为 nullable=False 且有默认值，NULL 不可达；空字符串为遗留数据。
-        # 现行口径：build_profile 对空纳税人类型兜底 small_scale（32d6bfe5 历史纳税人
-        # 画像统一口径），不再 422 阻塞首页待办查询。
+        # 属期类型不再由账本当前类型或格式猜测：没有身份历史时必须给出
+        # TAXPAYER_IDENTITY_UNCONFIRMED 的 409 阻断，而不是 200 空列表或 500。
         acct.taxpayer_type_l3 = ""
         db.commit()
         r = client.get("/api/tax/pending-declarations",
                        headers={"X-Account-ID": str(acct.id)})
-        assert r.status_code == 200, r.text
-        assert isinstance(r.json(), list)
+        assert r.status_code == 409, r.text
+        assert r.json()["error"]["code"] == "TAXPAYER_IDENTITY_UNCONFIRMED"
 
 
 @pytest.mark.integration

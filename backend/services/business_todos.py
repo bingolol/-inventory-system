@@ -218,6 +218,25 @@ def _reports(db, account_id, as_of):
     return tasks
 
 
+def _identity(db, account_id, as_of):
+    """身份不可判定时给出补录待办；不用账本当前身份顶替历史身份。"""
+    from services.taxpayer_history import resolve_identity_record
+    account = db.query(models.Account).filter(models.Account.id == account_id).first()
+    if account is None:
+        return []
+    try:
+        resolve_identity_record(db, account, as_of)
+    except BusinessError as error:
+        if error.code is not ErrorCode.TAXPAYER_IDENTITY_UNCONFIRMED:
+            raise
+        return [_task(
+            'taxpayer-identity:backfill', 'taxpayer_identity', '纳税人身份待补录',
+            str(error), '/', {'account_id': account_id, 'ref_date': as_of.isoformat(),
+                              'reason': (error.data or {}).get('reason')},
+            None, None, 'vat')]
+    return []
+
+
 def taxpayer_identity(db, account_id, period_end):
     if period_end in ('None', None):
         return {'type': 'unverified', 'source': '缺少所属期，历史身份待核实'}
@@ -228,8 +247,6 @@ def taxpayer_identity(db, account_id, period_end):
         if error.code is ErrorCode.ACCOUNT_NOT_FOUND:
             return {'type': 'unverified', 'source': '账本不存在，历史身份待核实'}
         return {'type': 'unverified', 'source': '缺少覆盖所属期的身份历史，不用当前身份推断历史征期'}
-    if record['source'] == 'current':
-        return {'type': 'unverified', 'source': '缺少覆盖所属期的身份历史，不用当前身份推断历史征期'}
     label = '初始身份' if record['source'] == 'initial' else '身份历史'
     return {'type': record['taxpayer_type_l3'],
             'source': f"{label} {record['effective_period']}"}
@@ -238,7 +255,7 @@ def taxpayer_identity(db, account_id, period_end):
 def list_business_todos(db, account_id, as_of):
     """任何来源失败时整体明确失败，避免把部分清单冒充全部完成。"""
     try:
-        tasks = [task for reader in (_intakes, _depreciation, _settlements, _invoices,
+        tasks = [task for reader in (_identity, _intakes, _depreciation, _settlements, _invoices,
                                      _declared_unpaid, _suspicious_inventory, _reports)
                  for task in reader(db, account_id, as_of)]
         decisions = db.query(TodoDecision).filter_by(account_id=account_id).order_by(TodoDecision.id).all()

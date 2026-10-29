@@ -37,52 +37,17 @@ class DeclareVAT(Command):
 @register(DeclareVAT)
 class DeclareVATHandler(CommandHandler):
     def handle(self, cmd: DeclareVAT, db: Any) -> Any:
-        from models import TaxpayerTypeHistory
         from crud.finance import aggregate_vat_invoices
-        from crud.finance.tax_declarations import compute_carry_forward
+        from crud.finance.tax_declarations import compute_carry_forward, resolve_vat_period
         from policy.policy_engine import calculate_vat as policy_vat
-        from utils.period import parse_period
 
-        # 申报类型由期间格式决定：季度=小规模，月度=一般纳税人。
-        # 不再用当前账本类型兜底，避免主体类型变更后历史属期失真。
-        taxpayer_type = cmd.taxpayer_type or ("small_scale" if "-Q" in cmd.period else "general")
-        if taxpayer_type == "small_scale":
-            parts = cmd.period.split("-Q")
-            if len(parts) != 2:
-                raise BusinessError(code=ErrorCode.VALIDATION_ERROR, data={"details": "小规模期间格式必须为 YYYY-QQ，如 2026-Q2"})
-            year, q = int(parts[0]), int(parts[1])
-            start_month = (q - 1) * 3 + 1
-            end_month = q * 3
-            period_start = datetime(year, start_month, 1)
-            import calendar
-            last_day = calendar.monthrange(year, end_month)[1]
-            period_end = datetime(year, end_month, last_day, 23, 59, 59)
-            period_ym = f"{year}-{end_month:02d}"
-        else:
-            parts = cmd.period.split("-")
-            if len(parts) != 2:
-                raise BusinessError(code=ErrorCode.VALIDATION_ERROR, data={"details": "一般纳税人期间格式必须为 YYYY-MM，如 2026-07"})
-            period_start = datetime(int(parts[0]), int(parts[1]), 1)
-            import calendar
-            last_day = calendar.monthrange(int(parts[0]), int(parts[1]))[1]
-            period_end = datetime(int(parts[0]), int(parts[1]), last_day, 23, 59, 59)
-            period_ym = cmd.period
-
-        # 小规模季度申报：检查季度内是否有纳税人类型切换，自动截断
-        if taxpayer_type == "small_scale":
-            transition = db.query(TaxpayerTypeHistory).filter(
-                TaxpayerTypeHistory.account_id == cmd.account_id,
-                TaxpayerTypeHistory.taxpayer_type_l3 == "general",
-                TaxpayerTypeHistory.is_initial.is_(False),
-                TaxpayerTypeHistory.effective_period > f"{year}-{start_month:02d}",
-                TaxpayerTypeHistory.effective_period <= period_ym,
-            ).order_by(TaxpayerTypeHistory.effective_period).first()
-            if transition:
-                yr, mo = int(transition.effective_period[:4]), int(transition.effective_period[5:7])
-                prev_mo = 12 if mo == 1 else mo - 1
-                prev_yr = yr - 1 if mo == 1 else yr
-                last_day = calendar.monthrange(prev_yr, prev_mo)[1]
-                period_end = datetime(prev_yr, prev_mo, last_day, 23, 59, 59)
+        # 类型与区间由身份历史决定；季度/月度格式只表达申报节奏。
+        resolved = resolve_vat_period(
+            db, cmd.account_id, cmd.period, taxpayer_type=cmd.taxpayer_type or None)
+        taxpayer_type = resolved["taxpayer_type"]
+        period_start = resolved["start_at"]
+        period_end_exclusive = resolved["end_at"]
+        period_end = resolved["period_end"]
 
         # 查是否已存在
         existing = db.query(VATDeclaration).filter(
@@ -99,8 +64,8 @@ class DeclareVATHandler(CommandHandler):
                 },
             )
 
-        # 锁定快照：读取当前 VAT 数据
-        agg = aggregate_vat_invoices(db, cmd.account_id, period_start, period_end)
+        # 锁定快照：读取所属期数据（区间左闭右开，边界与身份段一致）
+        agg = aggregate_vat_invoices(db, cmd.account_id, period_start, period_end_exclusive)
         # 申报快照复用发票汇总的所属期画像，避免同一请求重复查询。
         account = agg["account"]
         profile = agg["profile"]
@@ -132,8 +97,8 @@ class DeclareVATHandler(CommandHandler):
             input_tax_l1=agg["input_tax_l1"].quantize(Q2),
             vat_payable_l1=vat_result.tax_payable.quantize(Q2),
             carry_forward_l1=carry_forward_l1.quantize(Q2),
-            period_start=period_start.date(),
-            period_end=period_end.date(),
+            period_start=resolved["period_start"],
+            period_end=resolved["period_end"],
             snapshot_at=datetime.now(),
         )
         db.add(declaration)
@@ -178,6 +143,10 @@ class DeclareVATHandler(CommandHandler):
         return {
             "id": declaration.id,
             "period": cmd.period,
+            "taxpayer_type": taxpayer_type,
+            "period_start": resolved["period_start"].isoformat(),
+            "period_end": resolved["period_end"].isoformat(),
+            "legacy_period": False,
             "vat_payable_l1": float(vat_result.tax_payable.quantize(Q2)),
             "total_revenue_l1": float(vat_result.total_revenue_l1.quantize(Q2)),
             "output_tax_l1": float(agg["output_tax_l1"].quantize(Q2)),

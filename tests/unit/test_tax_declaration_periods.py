@@ -1,0 +1,164 @@
+"""申报属期按身份生效边界解析（#78）。"""
+from datetime import date, datetime
+from decimal import Decimal
+
+import pytest
+
+import models
+import models_finance
+from crud.finance.tax_declarations import (
+    compute_carry_forward, declaration_legacy_period, resolve_vat_period,
+)
+from errors import BusinessError, ErrorCode
+from policy.entity_profile import build_profile
+from services.taxpayer_history import record_type_change
+from tests.factories import ensure_default_account
+
+
+def _switch_to_general(db, account, effective_date=date(2026, 6, 17)):
+    record_type_change(db, account, "general",
+                       effective_date=effective_date, basis="税务事项通知书")
+    db.flush()
+
+
+def _declaration(db, account_id, period, taxpayer_type, start, end):
+    row = models_finance.VATDeclaration(
+        account_id=account_id, period=period, taxpayer_type=taxpayer_type,
+        total_revenue_l1=Decimal("100.00"), output_tax_l1=Decimal("1.00"),
+        input_tax_l1=Decimal("0.00"), vat_payable_l1=Decimal("1.00"),
+        carry_forward_l1=Decimal("0.00"), period_start=start, period_end=end,
+        snapshot_at=datetime(2026, 7, 1, 9, 0),
+    )
+    db.add(row)
+    db.flush()
+    return row
+
+
+def _debit_line(db, ledger_id, code, amount, day):
+    account = db.query(models_finance.LedgerAccount).filter_by(
+        ledger_id=ledger_id, code=code).one()
+    move = models_finance.AccountMove(
+        ledger_id=ledger_id, name=f"TEST-{day.isoformat()}-{code}",
+        move_type="test", date_l1=day, state="posted",
+    )
+    db.add(move)
+    db.flush()
+    db.add(models_finance.AccountMoveLine(
+        move_id=move.id, ledger_account_id=account.id,
+        debit_l2=amount, credit_l2=Decimal("0"), amount_residual_l2=amount,
+    ))
+    db.flush()
+
+
+class TestResolveVatPeriod:
+    """属期类型与区间由身份历史决定，格式只决定日历范围。"""
+
+    def test_small_scale_quarter_stops_before_switch(self, db):
+        account = ensure_default_account(db)
+        _switch_to_general(db, account)
+
+        resolved = resolve_vat_period(db, account.id, "2026-Q2")
+
+        assert resolved["taxpayer_type"] == "small_scale"
+        assert resolved["period_start"] == date(2026, 4, 1)
+        assert resolved["period_end"] == date(2026, 6, 16)
+        assert resolved["end_at"] == datetime(2026, 6, 17)
+
+    def test_general_month_starts_at_switch(self, db):
+        account = ensure_default_account(db)
+        _switch_to_general(db, account)
+
+        resolved = resolve_vat_period(db, account.id, "2026-06")
+
+        assert resolved["taxpayer_type"] == "general"
+        assert resolved["period_start"] == date(2026, 6, 17)
+        assert resolved["period_end"] == date(2026, 6, 30)
+        assert resolved["start_at"] == datetime(2026, 6, 17)
+
+    def test_explicit_type_conflicting_with_identity_is_rejected(self, db):
+        account = ensure_default_account(db)
+        _switch_to_general(db, account)
+
+        with pytest.raises(BusinessError) as failure:
+            resolve_vat_period(db, account.id, "2026-Q2", "general")
+        assert failure.value.code is ErrorCode.VAT_PERIOD_TYPE_MISMATCH
+
+    def test_month_period_with_small_scale_identity_is_rejected(self, db):
+        account = ensure_default_account(db)
+
+        with pytest.raises(BusinessError) as failure:
+            resolve_vat_period(db, account.id, "2026-03")
+        assert failure.value.code is ErrorCode.VAT_PERIOD_TYPE_MISMATCH
+
+    def test_quarter_period_with_general_identity_is_rejected(self, db):
+        account = ensure_default_account(db)
+        _switch_to_general(db, account, effective_date=date(2026, 1, 1))
+
+        with pytest.raises(BusinessError) as failure:
+            resolve_vat_period(db, account.id, "2026-Q1")
+        assert failure.value.code is ErrorCode.VAT_PERIOD_TYPE_MISMATCH
+
+    def test_identity_without_record_is_readable(self, db):
+        account = models.Account(name="无身份账本", code="no-identity",
+                                 type="company", taxpayer_type_l3="small_scale")
+        db.add(account)
+        db.flush()
+
+        with pytest.raises(BusinessError) as failure:
+            resolve_vat_period(db, account.id, "2026-Q2")
+        assert failure.value.code is ErrorCode.TAXPAYER_IDENTITY_UNCONFIRMED
+        assert failure.value.data["reason"] == "no_record"
+
+
+class TestLegacyDeclaration:
+    """已保存快照不改写，只按当前确认边界标记旧口径。"""
+
+    def test_saved_old_range_is_legacy(self, db):
+        account = ensure_default_account(db)
+        _switch_to_general(db, account)
+        row = _declaration(db, account.id, "2026-Q2", "small_scale",
+                           date(2026, 4, 1), date(2026, 5, 31))
+
+        assert declaration_legacy_period(db, account.id, row) is True
+
+    def test_saved_range_matching_current_boundary_is_not_legacy(self, db):
+        account = ensure_default_account(db)
+        _switch_to_general(db, account)
+        row = _declaration(db, account.id, "2026-Q2", "small_scale",
+                           date(2026, 4, 1), date(2026, 6, 16))
+
+        assert declaration_legacy_period(db, account.id, row) is False
+
+    def test_saved_type_conflicting_with_boundary_is_legacy(self, db):
+        account = ensure_default_account(db)
+        _switch_to_general(db, account)
+        row = _declaration(db, account.id, "2026-06", "small_scale",
+                           date(2026, 6, 17), date(2026, 6, 30))
+
+        assert declaration_legacy_period(db, account.id, row) is True
+
+    def test_unknown_identity_cannot_be_judged(self, db):
+        account = models.Account(name="无身份账本", code="no-identity",
+                                 type="company", taxpayer_type_l3="small_scale")
+        db.add(account)
+        db.flush()
+        row = _declaration(db, account.id, "2026-Q2", "small_scale",
+                           date(2026, 4, 1), date(2026, 5, 31))
+
+        assert declaration_legacy_period(db, account.id, row) is None
+
+
+class TestCarryForwardCutoff:
+    """留抵只看到切换前一日 23:59:59，切换当日归新一般纳税人属期。"""
+
+    def test_cutoff_stops_at_day_before_switch(self, db):
+        account = ensure_default_account(db)
+        ledger = db.query(models_finance.Ledger).filter_by(code=account.code).one()
+        _debit_line(db, ledger.id, "222102", Decimal("100.00"), date(2026, 6, 16))
+        _debit_line(db, ledger.id, "222102", Decimal("50.00"), date(2026, 6, 17))
+        profile = build_profile(account, vat_type_override="general")
+
+        carry = compute_carry_forward(
+            db, account, datetime(2026, 6, 17, 0, 0, 0), profile)
+
+        assert carry == Decimal("100.00")

@@ -1,7 +1,6 @@
 """税务申报声明 API — VAT + 附加税申报入口"""
 
-import calendar
-from datetime import date
+from datetime import date, timedelta
 from fastapi import APIRouter, Depends, Query
 from sqlalchemy.orm import Session
 
@@ -17,9 +16,10 @@ from crud.finance import (
     list_vat_declarations,
     declarations_by_period,
 )
-from crud.finance.tax_declarations import derive_tax_status
-from policy.entity_profile import build_profile, load_profile
-from utils.period import month_period_to_quarter, quarter_of_month
+from crud.finance.tax_declarations import declaration_legacy_period, derive_tax_status
+from policy.entity_profile import load_profile
+from services.taxpayer_history import identity_segments
+from utils.period import month_period_to_quarter
 from models_finance import IncomeTaxDeclaration
 from schemas.finance import (
     VATDeclarationCreate, VATDeclarationOut,
@@ -165,24 +165,73 @@ def get_declaration_status(
     return results
 
 
-def _year_periods(taxpayer_type: str, today: date):
-    """生成本年度可申报属期列表 [(period, start_month, end_month, last_day)]。
+def _month_start(value: date) -> date:
+    return date(value.year, value.month, 1)
 
-    小规模按季（含当前进行中的季度），一般纳税人按月（截至当前月）。
+
+def _next_month_start(value: date) -> date:
+    if value.month == 12:
+        return date(value.year + 1, 1, 1)
+    return date(value.year, value.month + 1, 1)
+
+
+def _quarter_start(value: date) -> date:
+    return date(value.year, (value.month - 1) // 3 * 3 + 1, 1)
+
+
+def _next_quarter_start(value: date) -> date:
+    start = _quarter_start(value)
+    month = start.month + 3
+    return date(start.year + (month - 1) // 12, (month - 1) % 12 + 1, 1)
+
+
+def _year_periods(db: Session, account_id: int, today: date):
+    """按身份历史生成 [年初, 今天] 内已开始的申报属期。
+
+    小规模段按季度、一般纳税人段按月；区间按身份边界截断，
+    同类型相邻记录合并后再切，避免同一属期被拆成两段。
     """
-    periods = []
-    if taxpayer_type == "small_scale":
-        current_q = quarter_of_month(today.month)
-        for q in range(1, current_q + 1):
-            start_month = (q - 1) * 3 + 1
-            end_month = q * 3
-            last_day = calendar.monthrange(today.year, end_month)[1]
-            periods.append((f"{today.year}-Q{q}", start_month, end_month, last_day))
-    else:
-        for m in range(1, today.month + 1):
-            last_day = calendar.monthrange(today.year, m)[1]
-            periods.append((f"{today.year}-{m:02d}", m, m, last_day))
-    return periods
+    account = get_account(db, account_id)
+    if not account:
+        return []
+    year_start = date(today.year, 1, 1)
+    year_end = date(today.year + 1, 1, 1)
+    merged = []
+    for segment_start, segment_end, taxpayer_type, _record in identity_segments(
+            db, account, year_start, year_end):
+        if merged and merged[-1][2] == taxpayer_type and merged[-1][1] == segment_start:
+            merged[-1] = (merged[-1][0], segment_end, taxpayer_type)
+        else:
+            merged.append((segment_start, segment_end, taxpayer_type))
+
+    periods = {}
+    for segment_start, segment_end, taxpayer_type in merged:
+        is_small = taxpayer_type == "small_scale"
+        cursor = _quarter_start(segment_start) if is_small else _month_start(segment_start)
+        advance = _next_quarter_start if is_small else _next_month_start
+        while cursor < segment_end:
+            boundary = advance(cursor)
+            overlap_start = max(segment_start, cursor)
+            overlap_end = min(segment_end, boundary)
+            if overlap_start < overlap_end and overlap_start <= today:
+                label = (f"{cursor.year}-Q{(cursor.month - 1) // 3 + 1}" if is_small
+                         else f"{cursor.year}-{cursor.month:02d}")
+                item = {
+                    "period": label,
+                    "period_start": overlap_start,
+                    "period_end": overlap_end - timedelta(days=1),
+                    "calendar_end": boundary - timedelta(days=1),
+                    "taxpayer_type": taxpayer_type,
+                }
+                existing = periods.get(label)
+                if existing and (
+                        existing["period_start"], existing["period_end"]) != (
+                        item["period_start"], item["period_end"]):
+                    raise BusinessError(code=ErrorCode.VALIDATION_ERROR, data={"details": (
+                        f"属期 {label} 内身份多次切换，无法生成唯一申报区间；请核对身份历史")})
+                periods[label] = item
+            cursor = boundary
+    return sorted(periods.values(), key=lambda item: item["period_start"])
 
 
 @router.get("/pending-declarations", response_model=list)
@@ -190,33 +239,26 @@ def get_pending_declarations(
     account_id: int = Depends(get_account_id),
     db: Session = Depends(get_db),
 ):
-    """查询待申报期间列表（首页待办用）"""
+    """查询待申报期间列表（首页待办用）；身份不明时返回可读阻断，不猜类型。"""
     account = get_account(db, account_id)
     if not account:
         return []
 
-    taxpayer_type = build_profile(account).vat_type
-    if not taxpayer_type:
-        raise BusinessError(
-            code=ErrorCode.VALIDATION_ERROR,
-            data={"details": "纳税人类型未配置，请检查账本设置"},
-            ai_instruction="STOP_RETRYING. 请先在账本设置中配置纳税人类型（一般纳税人/小规模纳税人）。",
-        )
     today = date.today()
-
-    periods = _year_periods(taxpayer_type, today)
-    decl_map = declarations_by_period(db, account_id, [p[0] for p in periods])
+    periods = _year_periods(db, account_id, today)
+    decl_map = declarations_by_period(db, account_id, [p["period"] for p in periods])
 
     pending = []
-    for period, start_month, end_month, last_day in periods:
-        deadline_month = end_month + 1
-        deadline_year = today.year
+    for item in periods:
+        calendar_end = item["calendar_end"]
+        deadline_month = calendar_end.month + 1
+        deadline_year = calendar_end.year
         if deadline_month > 12:
             deadline_month -= 12
             deadline_year += 1
         deadline = date(deadline_year, deadline_month, 15)
 
-        vat_decl, sur_decl = decl_map[period]
+        vat_decl, sur_decl = decl_map[item["period"]]
         status = "pending"
         if sur_decl:
             status = "surcharge_declared"
@@ -224,11 +266,11 @@ def get_pending_declarations(
             status = "vat_declared"
 
         pending.append({
-            "period": period,
-            "period_start": f"{today.year}-{start_month:02d}-01",
-            "period_end": f"{today.year}-{end_month:02d}-{last_day}",
+            "period": item["period"],
+            "period_start": item["period_start"].isoformat(),
+            "period_end": item["period_end"].isoformat(),
             "due_date": deadline.isoformat(),
-            "taxpayer_type": taxpayer_type,
+            "taxpayer_type": item["taxpayer_type"],
             "vat_declared": vat_decl is not None,
             "surcharge_declared": sur_decl is not None,
             "status": status,
@@ -252,6 +294,9 @@ def list_declarations(
             "id": d.id,
             "period": d.period,
             "taxpayer_type": d.taxpayer_type,
+            "period_start": d.period_start.isoformat() if d.period_start else None,
+            "period_end": d.period_end.isoformat() if d.period_end else None,
+            "legacy_period": declaration_legacy_period(db, account_id, d),
             "vat_payable_l1": float(d.vat_payable_l1),
             "total_revenue_l1": float(d.total_revenue_l1),
             "snapshot_at": d.snapshot_at.isoformat() if d.snapshot_at else None,
