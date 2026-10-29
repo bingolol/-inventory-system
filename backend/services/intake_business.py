@@ -7,6 +7,7 @@ from models_finance import AccountMove, AccountPeriod, Ledger, LedgerAccount
 from schemas.intake_business import BusinessFacts, missing_fact_fields, FACT_LABELS
 from commands.intake_commands import missing_posting_fields
 from errors import BusinessError, ErrorCode
+from services.taxpayer_history import resolve_identity_record
 from utils import Q2
 
 
@@ -47,7 +48,8 @@ def validate_business(db, account_id, intake, facts):
         if not product or product.track_inventory_l3 != (f.purpose != 'service'):
             raise BusinessError(code=ErrorCode.INTAKE_PRODUCT_INVALID)
     account = db.get(models.Account, account_id)
-    if f.business_kind in ('purchase', 'fixed_asset') and f.input_tax_deducted and (account.taxpayer_type_l3 != 'general' or intake.invoice_type != 'special'):
+    identity = resolve_identity_record(db, account, f.actual_date)
+    if f.business_kind in ('purchase', 'fixed_asset') and f.input_tax_deducted and (identity['taxpayer_type_l3'] != 'general' or intake.invoice_type != 'special'):
         raise BusinessError(code=ErrorCode.INTAKE_VAT_INVALID)
     if f.business_kind in ('purchase', 'fixed_asset') and f.input_tax_deducted and f.input_tax_deduction_date < intake.issue_date.date():
         raise BusinessError(code=ErrorCode.INTAKE_VAT_INVALID)
@@ -69,7 +71,7 @@ def fingerprint(db, account_id, intake, row):
     data = {'revision': row.revision, 'facts': row.facts,
         'intake': {c.name: getattr(intake, c.name) for c in intake.__table__.columns
                    if c.name not in ('updated_at', 'created_at')}, 'dependencies': {}}
-    for model in (models.Account, models.Product, models.Supplier, models.Customer, models.Inventory, models.BankAccount):
+    for model in (models.Account, models.Product, models.Supplier, models.Customer, models.Inventory, models.BankAccount, models.TaxpayerTypeHistory):
         query = db.query(model)
         query = query.filter(model.id == account_id) if model == models.Account else query.filter(model.account_id == account_id)
         data['dependencies'][model.__tablename__] = [
