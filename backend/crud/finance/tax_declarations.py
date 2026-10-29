@@ -174,25 +174,16 @@ def compute_vat_prepaid(db, account_id, year, quarter):
     return total.quantize(Q2)
 
 
-@reads("Account.taxpayer_type_l3", tier=TIER_L3, source="policy")
-@reads("Invoice.certification_status_l3", tier=TIER_L3, source="policy")
-@reads("Invoice.amount_without_tax_l1", tier=TIER_L1, source="external")
-@reads("Invoice.tax_amount_l1", tier=TIER_L1, source="external")
-def aggregate_vat_invoices(db: Session, account_id: int, start_date: datetime, end_date_exclusive: datetime,
-                           account=None, profile=None):
-    """汇总一个增值税属期内的发票数据（销项 + 进项抵扣）—— 单一真相源。
+_SEGMENT_SUM_KEYS = (
+    "output_total", "ordinary_revenue", "ordinary_tax_l1", "special_revenue",
+    "special_revenue_1pct", "special_revenue_3pct", "special_tax_1pct",
+    "special_tax_3pct", "output_tax_l1", "input_total", "input_tax_l1",
+)
 
-    被 routers/tax.py（报表页）与 generate_vat_declaration（申报表）、
-    engine_tax_check（税务核对）共用，避免双轨计算导致一般纳税人进项抵扣
-    在某一路径遗漏（历史 bug：generate_vat_declaration 未传 input_tax_l1，
-    造成一般纳税人应纳税额虚高、附加税虚高，并经 generate_income_tax_prepayment 传播至所得税）。
 
-    日期边界：左闭右开 [start_date, end_date_exclusive)。
-    进项抵扣规则：仅一般纳税人，且仅已认证的增值税专用发票可抵扣。
-
-    架构约束（project_memory）：只允许开票订单录入，不存在无票收入兜底。
-    所有提交给税务局的报表必须且仅从发票表取数。
-    """
+def _aggregate_identity(db: Session, account_id: int, start_date: datetime,
+                        end_date_exclusive: datetime, account, profile) -> dict:
+    """单一身份区间内的发票汇总；调用方保证区间不跨身份边界。"""
     if account is None or profile is None:
         account, profile = load_account_with_profile(
             db, account_id, ref_date=start_date.date())
@@ -277,6 +268,106 @@ def aggregate_vat_invoices(db: Session, account_id: int, start_date: datetime, e
         "input_total": input_total,
         "input_tax_l1": input_tax_l1,
     }
+
+
+def _merge_identity_aggregates(account, results: list) -> dict:
+    merged = {
+        "account": account,
+        "profile": results[-1]["profile"],
+        "out_invoices": [],
+        "in_invoices": [],
+    }
+    for key in _SEGMENT_SUM_KEYS:
+        merged[key] = sum((item[key] for item in results), Decimal("0"))
+    for item in results:
+        merged["out_invoices"].extend(item["out_invoices"])
+        merged["in_invoices"].extend(item["in_invoices"])
+    return merged
+
+
+@reads("Account.taxpayer_type_l3", tier=TIER_L3, source="policy")
+@reads("Invoice.certification_status_l3", tier=TIER_L3, source="policy")
+@reads("Invoice.amount_without_tax_l1", tier=TIER_L1, source="external")
+@reads("Invoice.tax_amount_l1", tier=TIER_L1, source="external")
+def aggregate_vat_invoices(db: Session, account_id: int, start_date: datetime, end_date_exclusive: datetime,
+                           account=None, profile=None):
+    """汇总一个增值税属期内的发票数据（销项 + 进项抵扣）—— 单一真相源。
+
+    被 routers/tax.py（报表页）与 generate_vat_declaration（申报表）、
+    engine_tax_check（税务核对）共用，避免双轨计算导致一般纳税人进项抵扣
+    在某一路径遗漏（历史 bug：generate_vat_declaration 未传 input_tax_l1，
+    造成一般纳税人应纳税额虚高、附加税虚高，并经 generate_income_tax_prepayment 传播至所得税）。
+
+    日期边界：左闭右开 [start_date, end_date_exclusive)。
+    进项抵扣规则：仅一般纳税人，且仅已认证的增值税专用发票可抵扣。
+
+    不传 profile 时按 identity_segments 切窗，逐段用各自身份汇总后相加；
+    返回的 segments 供调用方按段计算税额，profile 为期间末身份。
+    显式传 profile 表示调用方已确认整段属同一身份，不做切分。
+
+    架构约束（project_memory）：只允许开票订单录入，不存在无票收入兜底。
+    所有提交给税务局的报表必须且仅从发票表取数。
+    """
+    if profile is not None:
+        if account is None:
+            account, profile = load_account_with_profile(
+                db, account_id, ref_date=start_date.date())
+        result = _aggregate_identity(
+            db, account_id, start_date, end_date_exclusive, account, profile)
+        result["segments"] = [{
+            "start": start_date,
+            "end_exclusive": end_date_exclusive,
+            "taxpayer_type": profile.vat_type,
+            "profile": profile,
+            **{key: result[key] for key in _SEGMENT_SUM_KEYS},
+        }]
+        return result
+
+    if account is None:
+        account = db.query(models.Account).filter(models.Account.id == account_id).first()
+    if not account:
+        raise BusinessError(code=ErrorCode.ACCOUNT_NOT_FOUND)
+
+    identity_rows = identity_segments(
+        db, account, start_date.date(), end_date_exclusive.date())
+    if not identity_rows:
+        _, profile = load_account_with_profile(
+            db, account_id, ref_date=start_date.date())
+        result = _aggregate_identity(
+            db, account_id, start_date, end_date_exclusive, account, profile)
+        result["segments"] = [{
+            "start": start_date,
+            "end_exclusive": end_date_exclusive,
+            "taxpayer_type": profile.vat_type,
+            "profile": profile,
+            **{key: result[key] for key in _SEGMENT_SUM_KEYS},
+        }]
+        return result
+
+    results = []
+    for segment_start, segment_end, taxpayer_type, _record in identity_rows:
+        segment_dt_start = datetime.combine(segment_start, datetime.min.time())
+        segment_dt_end = datetime.combine(segment_end, datetime.min.time())
+        segment_account, segment_profile = load_account_with_profile(
+            db, account_id, ref_date=segment_start)
+        result = _aggregate_identity(
+            db, account_id, segment_dt_start, segment_dt_end,
+            segment_account, segment_profile)
+        results.append((result, segment_dt_start, segment_dt_end,
+                        taxpayer_type, segment_profile))
+
+    if len(results) == 1:
+        merged = results[0][0]
+    else:
+        merged = _merge_identity_aggregates(account, [item[0] for item in results])
+    merged["segments"] = [{
+        "start": result[1],
+        "end_exclusive": result[2],
+        "taxpayer_type": result[3],
+        "profile": result[4],
+        **{key: result[0][key] for key in _SEGMENT_SUM_KEYS},
+    } for result in results]
+    return merged
 
 
 def _quarter_period(year: int, quarter: int) -> str:
@@ -449,6 +540,10 @@ def generate_vat_declaration(db: Session, account_id: int, year: int, quarter: i
     start_date, end_date_exclusive = _quarter_range(year, quarter)
 
     agg = aggregate_vat_invoices(db, account_id, start_date, end_date_exclusive)
+    if len(agg["segments"]) > 1:
+        raise BusinessError(code=ErrorCode.VALIDATION_ERROR, data={"details": (
+            f"{year}-Q{quarter} 内身份多次变化，不能生成单一增值税申报表；"
+            "请按身份段分别申报")})
     account = agg["account"]
     # 申报表复用发票汇总的所属期画像，避免同一请求重复查询。
     profile = agg["profile"]

@@ -230,3 +230,65 @@ def test_invoice_lines_list_output_and_certified_input_only(client):
     checks = {row['key']: row for row in response.json()['checks']}
     assert checks['sales']['book_exact'] == '200.00'
     assert checks['output_vat']['book_exact'] == '2.00'
+
+
+def _in_invoice(db, invoice_no, issue_date, amount, rate):
+    tax = (amount * rate).quantize(Decimal("0.01"))
+    db.add(models.Invoice(
+        account_id=1, invoice_no=invoice_no, direction="in",
+        invoice_type="special", tax_rate_l1=rate,
+        amount_without_tax_l1=amount, tax_amount_l1=tax,
+        amount_with_tax_l1=amount + tax,
+        issue_date_l1=datetime.combine(issue_date, datetime.min.time()),
+        certification_status_l3="certified",
+        counterparty_name="虚构供应商", seller_name="虚构供应商", buyer_name="测试账本",
+    ))
+    db.commit()
+
+
+class TestSwitchQuarterReportSegments:
+    """切换季报表按身份段切窗：6% 一般发票不再按小规模校验，进项税计入。"""
+
+    def test_quarter_and_month_reports_sum_both_identities(self, client, db):
+        _switch_identity(db)
+        _out_invoice(db, "OUT-0616", date(2026, 6, 16), Decimal("1000.00"), Decimal("0.01"))
+        _out_invoice(db, "OUT-0620", date(2026, 6, 20), Decimal("3000.00"), Decimal("0.06"))
+        _in_invoice(db, "IN-0620", date(2026, 6, 20), Decimal("1000.00"), Decimal("0.06"))
+
+        check = client.get('/api/tax/check', params={'period': '2026-06'}, headers=headers())
+        assert check.status_code == 200, check.text
+        check_data = check.json()
+        assert sorted(line['invoice_no'] for line in check_data['invoice_lines']) == [
+            'IN-0620', 'OUT-0620']
+        check_rows = {row['key']: row for row in check_data['checks']}
+        assert check_rows['sales']['period_start'] == '2026-06-17'
+        assert check_rows['sales']['book_exact'] == '3000.00'
+        assert check_rows['input_vat']['book_exact'] == '60.00'
+
+        quarter = client.get('/api/tax-report', params={'year': 2026, 'quarter': 2},
+                             headers=headers())
+        assert quarter.status_code == 200, quarter.text
+        quarter_data = quarter.json()
+        assert Decimal(str(quarter_data['output_total'])) == Decimal('4000.00')
+        assert Decimal(str(quarter_data['output_tax_l1'])) == Decimal('190.00')
+        assert Decimal(str(quarter_data['input_total'])) == Decimal('1000.00')
+        assert Decimal(str(quarter_data['input_tax_l1'])) == Decimal('60.00')
+        assert Decimal(str(quarter_data['tax_payable'])) == Decimal('120.00')
+        assert quarter_data['taxpayer_type'] == 'general'
+        assert quarter_data['period_start'] == '2026-04-01'
+        assert quarter_data['period_end'] == '2026-06-30'
+        assert sorted(item['invoice_no'] for item in quarter_data['invoice_list']) == [
+            'IN-0620', 'OUT-0616', 'OUT-0620']
+
+        month = client.get('/api/tax-report/monthly', params={'year': 2026, 'month': 6},
+                           headers=headers())
+        assert month.status_code == 200, month.text
+        month_data = month.json()
+        assert Decimal(str(month_data['output_total'])) == Decimal('4000.00')
+        assert Decimal(str(month_data['output_tax_l1'])) == Decimal('190.00')
+        assert Decimal(str(month_data['input_total'])) == Decimal('1000.00')
+        assert Decimal(str(month_data['input_tax_l1'])) == Decimal('60.00')
+        assert Decimal(str(month_data['tax_payable'])) == Decimal('120.00')
+        assert month_data['taxpayer_type'] == 'general'
+        assert sorted(item['invoice_no'] for item in month_data['invoice_list']) == [
+            'IN-0620', 'OUT-0616', 'OUT-0620']

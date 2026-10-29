@@ -28,21 +28,34 @@ def _calculate_tax_data(db: Session, account_id: int, start_date: datetime, end_
     """
     agg = aggregate_vat_invoices(db, account_id, start_date, end_date)
     account = agg["account"]
-
-    # 使用 policy_engine 计算增值税（单一计算真相源）；复用发票汇总的所属期画像。
     profile = agg["profile"]
-    carry_forward_l1 = compute_carry_forward(db, account, start_date, profile)
-    vat_result = policy_vat(
-        profile=profile,
-        total_revenue_l1=agg["output_total"],
-        input_tax_l1=agg["input_tax_l1"],
-        output_tax_l1=agg["output_tax_l1"],
-        ordinary_revenue=agg["ordinary_revenue"],
-        special_revenue_1pct=agg["special_revenue_1pct"],
-        special_revenue_3pct=agg["special_revenue_3pct"],
-        carry_forward_l1=carry_forward_l1,
-        ref_date=start_date.date(),
-    )
+
+    # 使用 policy_engine 计算增值税（单一计算真相源）；按身份段各算各的税额后相加。
+    tax_payable = Decimal("0")
+    tax_payable_gross = Decimal("0")
+    tax_reduction = Decimal("0")
+    carry_forward_l1 = Decimal("0")
+    reduction_item = ""
+    for segment in agg["segments"]:
+        segment_profile = segment["profile"]
+        segment_carry = compute_carry_forward(
+            db, account, segment["start"], segment_profile)
+        segment_result = policy_vat(
+            profile=segment_profile,
+            total_revenue_l1=segment["output_total"],
+            input_tax_l1=segment["input_tax_l1"],
+            output_tax_l1=segment["output_tax_l1"],
+            ordinary_revenue=segment["ordinary_revenue"],
+            special_revenue_1pct=segment["special_revenue_1pct"],
+            special_revenue_3pct=segment["special_revenue_3pct"],
+            carry_forward_l1=segment_carry,
+            ref_date=segment["start"].date(),
+        )
+        tax_payable += segment_result.tax_payable
+        tax_payable_gross += segment_result.tax_payable_gross
+        tax_reduction += segment_result.tax_reduction
+        carry_forward_l1 += segment_carry
+        reduction_item = segment_result.reduction_item
 
     invoice_outs = []
     for invoice in agg["out_invoices"] + agg["in_invoices"]:
@@ -74,10 +87,10 @@ def _calculate_tax_data(db: Session, account_id: int, start_date: datetime, end_
         "output_tax_l1": agg["output_tax_l1"].quantize(Q2),
         "input_total": agg["input_total"].quantize(Q2),
         "input_tax_l1": agg["input_tax_l1"].quantize(Q2),
-        "tax_payable": vat_result.tax_payable.quantize(Q2),
-        "tax_payable_gross": vat_result.tax_payable_gross.quantize(Q2),
-        "tax_reduction": vat_result.tax_reduction,
-        "reduction_item": vat_result.reduction_item,
+        "tax_payable": tax_payable.quantize(Q2),
+        "tax_payable_gross": tax_payable_gross.quantize(Q2),
+        "tax_reduction": tax_reduction,
+        "reduction_item": reduction_item,
         "carry_forward_l1": carry_forward_l1.quantize(Q2),
         "invoice_list": invoice_outs,
         "period_start": start_date.strftime("%Y-%m-%d"),
