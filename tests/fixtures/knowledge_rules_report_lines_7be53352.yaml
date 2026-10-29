@@ -1,0 +1,2086 @@
+rules:
+- rule_id: ACC-BS-001
+  version: 1
+  domain: accounting
+  scope: global
+  title: 会小企01表第1行 货币资金
+  body: 货币资金=库存现金+银行存款。系统优先取总账1001/1002余额；总账无数据时按银行流水或收付款回退。货币资金必须与现金流量表期末现金勾稽，不得把其他货币资金混入。
+  conditions: {}
+  effective_from: '2013-01-01'
+  status: active
+  verification_status: verified
+  verification_note: ''
+  examples: []
+  common_errors:
+  - 只取银行存款，漏库存现金
+  - 用银行流水合计替代账面凭证
+  sources:
+  - source_type: regulation
+    title: 《小企业会计准则》（财会〔2011〕17号）
+    document_no: 财会〔2011〕17号
+    url: https://kjs.mof.gov.cn/zhengcefabu/201111/t20111107_605525.htm
+    publish_date: '2011-11-07'
+    review_date: '2026-10-27'
+    excerpt: 附录 会小企01表 第1行「货币资金」；系统报表定义 backend/reports/definitions/balance_sheet.py
+    is_primary: true
+  links:
+  - target_type: report_line
+    target_key: balance_sheet:1
+- rule_id: ACC-BS-004
+  version: 1
+  domain: accounting
+  scope: global
+  title: 会小企01表第4行 应收账款
+  body: 应收账款取1122借方余额，反映已确认收入但尚未收到的销售款。未开票销售需按实际业务补充登记，不能因为未开票就不确认收入。借方余额不得以负数负债列示。
+  conditions: {}
+  effective_from: '2013-01-01'
+  status: active
+  verification_status: verified
+  verification_note: ''
+  examples: []
+  common_errors:
+  - 收到预收款直接冲减应收账款，跳过发货/开票
+  - 未开票销售不确认收入
+  sources:
+  - source_type: regulation
+    title: 《小企业会计准则》（财会〔2011〕17号）
+    document_no: 财会〔2011〕17号
+    url: https://kjs.mof.gov.cn/zhengcefabu/201111/t20111107_605525.htm
+    publish_date: '2011-11-07'
+    review_date: '2026-10-27'
+    excerpt: 附录 会小企01表 第4行「应收账款」；系统报表定义 backend/reports/definitions/balance_sheet.py
+    is_primary: true
+  links:
+  - target_type: report_line
+    target_key: balance_sheet:4
+- rule_id: ACC-BS-005
+  version: 1
+  domain: accounting
+  scope: global
+  title: 会小企01表第5行 预付账款
+  body: 预付账款=1123余额+2202应付账款借方余额重分类。供应商债权应列为资产，不能把应付账款借方余额以负数负债列示。
+  conditions: {}
+  effective_from: '2013-01-01'
+  status: active
+  verification_status: verified
+  verification_note: ''
+  examples: []
+  common_errors:
+  - 应付账款借方余额不重分类，导致资产少计
+  sources:
+  - source_type: regulation
+    title: 《小企业会计准则》（财会〔2011〕17号）
+    document_no: 财会〔2011〕17号
+    url: https://kjs.mof.gov.cn/zhengcefabu/201111/t20111107_605525.htm
+    publish_date: '2011-11-07'
+    review_date: '2026-10-27'
+    excerpt: 附录 会小企01表 第5行「预付账款」；系统报表定义 backend/reports/definitions/balance_sheet.py
+    is_primary: true
+  links:
+  - target_type: report_line
+    target_key: balance_sheet:5
+- rule_id: ACC-BS-008
+  version: 1
+  domain: accounting
+  scope: global
+  title: 会小企01表第8行 其他应收款
+  body: 其他应收款取1221余额，核算员工垫款、赔款等非经营性债权。费用性支出不得长期挂此科目；小企业不计提坏账准备，损失实际发生时才核销。
+  conditions: {}
+  effective_from: '2013-01-01'
+  status: active
+  verification_status: verified
+  verification_note: ''
+  examples: []
+  common_errors:
+  - 把费用性支出挂在其他应收款长期不处理
+  sources:
+  - source_type: regulation
+    title: 《小企业会计准则》（财会〔2011〕17号）
+    document_no: 财会〔2011〕17号
+    url: https://kjs.mof.gov.cn/zhengcefabu/201111/t20111107_605525.htm
+    publish_date: '2011-11-07'
+    review_date: '2026-10-27'
+    excerpt: 附录 会小企01表 第8行「其他应收款」；系统报表定义 backend/reports/definitions/balance_sheet.py
+    is_primary: true
+  links:
+  - target_type: report_line
+    target_key: balance_sheet:8
+- rule_id: ACC-BS-009
+  version: 1
+  domain: accounting
+  scope: global
+  title: 会小企01表第9行 存货
+  body: 存货取库存引擎total_value（移动加权平均），由1403原材料、1402在产品、1405库存商品、1411周转材料等分类构成。未分类的历史期初不得按名称猜分拆，相关行应标记待确认。
+  conditions: {}
+  effective_from: '2013-01-01'
+  status: active
+  verification_status: verified
+  verification_note: ''
+  examples: []
+  common_errors:
+  - 按商品名称猜分拆未分类期初存货
+  - 用当前平均成本替代历史出库成本
+  learning_card:
+    definition: 存货取库存引擎 total_value（移动加权平均），由 1403 原材料、1402 在产品、1405 库存商品、1411 周转材料等分类构成。
+    judge_points: 看库存分类余额合计；未分类的历史期初不得按名称猜分拆，相关行应标记待确认。
+    common_errors:
+    - 按商品名称猜分拆未分类期初存货
+    - 用当前平均成本替代历史出库成本
+    impact: 影响资产负债表第9行「存货」和流动资产合计；成本口径错误会同时影响利润。
+  sources:
+  - source_type: regulation
+    title: 《小企业会计准则》（财会〔2011〕17号）
+    document_no: 财会〔2011〕17号
+    url: https://kjs.mof.gov.cn/zhengcefabu/201111/t20111107_605525.htm
+    publish_date: '2011-11-07'
+    review_date: '2026-10-27'
+    excerpt: 附录 会小企01表 第9行「存货」；系统报表定义 backend/reports/definitions/balance_sheet.py
+    is_primary: true
+  links:
+  - target_type: report_line
+    target_key: balance_sheet:9
+- rule_id: ACC-BS-010
+  version: 1
+  domain: accounting
+  scope: global
+  title: 会小企01表第10行 其中：原材料
+  body: 原材料取1403余额，是存货的其中项，不重复加入存货合计。
+  conditions: {}
+  effective_from: '2013-01-01'
+  status: active
+  verification_status: verified
+  verification_note: ''
+  examples: []
+  common_errors:
+  - 把原材料同时计入存货总额和其中项，导致重复
+  sources:
+  - source_type: regulation
+    title: 《小企业会计准则》（财会〔2011〕17号）
+    document_no: 财会〔2011〕17号
+    url: https://kjs.mof.gov.cn/zhengcefabu/201111/t20111107_605525.htm
+    publish_date: '2011-11-07'
+    review_date: '2026-10-27'
+    excerpt: 附录 会小企01表 第10行「其中：原材料」；系统报表定义 backend/reports/definitions/balance_sheet.py
+    is_primary: true
+  links:
+  - target_type: report_line
+    target_key: balance_sheet:10
+- rule_id: ACC-BS-011
+  version: 1
+  domain: accounting
+  scope: global
+  title: 会小企01表第11行 在产品
+  body: 在产品取1402余额。当前系统科目表未配置1402，报表可能为0；不得手工估填，应先补科目和业务依据。
+  conditions: {}
+  effective_from: '2013-01-01'
+  status: active
+  verification_status: verified
+  verification_note: ''
+  examples: []
+  common_errors:
+  - 没有1402科目却手工填在产品金额
+  sources:
+  - source_type: regulation
+    title: 《小企业会计准则》（财会〔2011〕17号）
+    document_no: 财会〔2011〕17号
+    url: https://kjs.mof.gov.cn/zhengcefabu/201111/t20111107_605525.htm
+    publish_date: '2011-11-07'
+    review_date: '2026-10-27'
+    excerpt: 附录 会小企01表 第11行「在产品」；系统报表定义 backend/reports/definitions/balance_sheet.py
+    is_primary: true
+  links:
+  - target_type: report_line
+    target_key: balance_sheet:11
+- rule_id: ACC-BS-012
+  version: 1
+  domain: accounting
+  scope: global
+  title: 会小企01表第12行 库存商品
+  body: 库存商品取1405余额，是存货的其中项，不重复加入存货合计。销售出库走1405→6401。
+  conditions: {}
+  effective_from: '2013-01-01'
+  status: active
+  verification_status: verified
+  verification_note: ''
+  examples: []
+  common_errors:
+  - 库存商品与存货合计重复计算
+  sources:
+  - source_type: regulation
+    title: 《小企业会计准则》（财会〔2011〕17号）
+    document_no: 财会〔2011〕17号
+    url: https://kjs.mof.gov.cn/zhengcefabu/201111/t20111107_605525.htm
+    publish_date: '2011-11-07'
+    review_date: '2026-10-27'
+    excerpt: 附录 会小企01表 第12行「库存商品」；系统报表定义 backend/reports/definitions/balance_sheet.py
+    is_primary: true
+  links:
+  - target_type: report_line
+    target_key: balance_sheet:12
+- rule_id: ACC-BS-013
+  version: 1
+  domain: accounting
+  scope: global
+  title: 会小企01表第13行 周转材料
+  body: 周转材料取1411余额。当前系统科目表未配置1411，报表可能为0；不得手工估填。
+  conditions: {}
+  effective_from: '2013-01-01'
+  status: active
+  verification_status: verified
+  verification_note: ''
+  examples: []
+  common_errors:
+  - 没有1411科目却手工填周转材料金额
+  sources:
+  - source_type: regulation
+    title: 《小企业会计准则》（财会〔2011〕17号）
+    document_no: 财会〔2011〕17号
+    url: https://kjs.mof.gov.cn/zhengcefabu/201111/t20111107_605525.htm
+    publish_date: '2011-11-07'
+    review_date: '2026-10-27'
+    excerpt: 附录 会小企01表 第13行「周转材料」；系统报表定义 backend/reports/definitions/balance_sheet.py
+    is_primary: true
+  links:
+  - target_type: report_line
+    target_key: balance_sheet:13
+- rule_id: ACC-BS-014
+  version: 1
+  domain: accounting
+  scope: global
+  title: 会小企01表第14行 其他流动资产
+  body: 其他流动资产=预付税款（增值税留抵/预缴形成的借方净额）+多缴所得税重分类+1901待处理财产损溢。只列流动性质项目，长期资产不得混入。
+  conditions: {}
+  effective_from: '2013-01-01'
+  status: active
+  verification_status: verified
+  verification_note: ''
+  examples: []
+  common_errors:
+  - 把多缴所得税留在应交税费负数负债
+  - 把长期资产计入其他流动资产
+  sources:
+  - source_type: regulation
+    title: 《小企业会计准则》（财会〔2011〕17号）
+    document_no: 财会〔2011〕17号
+    url: https://kjs.mof.gov.cn/zhengcefabu/201111/t20111107_605525.htm
+    publish_date: '2011-11-07'
+    review_date: '2026-10-27'
+    excerpt: 附录 会小企01表 第14行「其他流动资产」；系统报表定义 backend/reports/definitions/balance_sheet.py
+    is_primary: true
+  links:
+  - target_type: report_line
+    target_key: balance_sheet:14
+- rule_id: ACC-BS-015
+  version: 1
+  domain: accounting
+  scope: global
+  title: 会小企01表第15行 流动资产合计
+  body: 流动资产合计=货币资金+应收账款+预付账款+存货+其他流动资产。汇总只引用已定义子字段，不得另写科目公式。
+  conditions: {}
+  effective_from: '2013-01-01'
+  status: active
+  verification_status: verified
+  verification_note: ''
+  examples: []
+  common_errors:
+  - 汇总漏项或重复计入其中项
+  sources:
+  - source_type: regulation
+    title: 《小企业会计准则》（财会〔2011〕17号）
+    document_no: 财会〔2011〕17号
+    url: https://kjs.mof.gov.cn/zhengcefabu/201111/t20111107_605525.htm
+    publish_date: '2011-11-07'
+    review_date: '2026-10-27'
+    excerpt: 附录 会小企01表 第15行「流动资产合计」；系统报表定义 backend/reports/definitions/balance_sheet.py
+    is_primary: true
+  links:
+  - target_type: report_line
+    target_key: balance_sheet:15
+- rule_id: ACC-BS-018
+  version: 1
+  domain: accounting
+  scope: global
+  title: 会小企01表第18行 固定资产原价
+  body: 固定资产原价取1601余额，不扣减折旧。固定资产当月增加、下月起计提折旧；原值与累计折旧分列，不得直接冲减原值。
+  conditions: {}
+  effective_from: '2013-01-01'
+  status: active
+  verification_status: verified
+  verification_note: ''
+  examples: []
+  common_errors:
+  - 用净值代替原值
+  - 当月新增当月计提折旧
+  sources:
+  - source_type: regulation
+    title: 《小企业会计准则》（财会〔2011〕17号）
+    document_no: 财会〔2011〕17号
+    url: https://kjs.mof.gov.cn/zhengcefabu/201111/t20111107_605525.htm
+    publish_date: '2011-11-07'
+    review_date: '2026-10-27'
+    excerpt: 附录 会小企01表 第18行「固定资产原价」；系统报表定义 backend/reports/definitions/balance_sheet.py
+    is_primary: true
+  links:
+  - target_type: report_line
+    target_key: balance_sheet:18
+- rule_id: ACC-BS-019
+  version: 1
+  domain: accounting
+  scope: global
+  title: 会小企01表第19行 减：累计折旧
+  body: 累计折旧取1602贷方余额并取负列示，是固定资产的抵减项。折旧上限为原值×(1-残值率)，不得超提。
+  conditions: {}
+  effective_from: '2013-01-01'
+  status: active
+  verification_status: verified
+  verification_note: ''
+  examples: []
+  common_errors:
+  - 累计折旧未取负，报表出现正数资产
+  sources:
+  - source_type: regulation
+    title: 《小企业会计准则》（财会〔2011〕17号）
+    document_no: 财会〔2011〕17号
+    url: https://kjs.mof.gov.cn/zhengcefabu/201111/t20111107_605525.htm
+    publish_date: '2011-11-07'
+    review_date: '2026-10-27'
+    excerpt: 附录 会小企01表 第19行「减：累计折旧」；系统报表定义 backend/reports/definitions/balance_sheet.py
+    is_primary: true
+  links:
+  - target_type: report_line
+    target_key: balance_sheet:19
+- rule_id: ACC-BS-020
+  version: 1
+  domain: accounting
+  scope: global
+  title: 会小企01表第20行 固定资产账面价值
+  body: 固定资产账面价值=固定资产原价-累计折旧（1601-1602）。与固定资产净值勾稽，不得再单独加回折旧。
+  conditions: {}
+  effective_from: '2013-01-01'
+  status: active
+  verification_status: verified
+  verification_note: ''
+  examples: []
+  common_errors:
+  - 账面价值重复扣减折旧
+  sources:
+  - source_type: regulation
+    title: 《小企业会计准则》（财会〔2011〕17号）
+    document_no: 财会〔2011〕17号
+    url: https://kjs.mof.gov.cn/zhengcefabu/201111/t20111107_605525.htm
+    publish_date: '2011-11-07'
+    review_date: '2026-10-27'
+    excerpt: 附录 会小企01表 第20行「固定资产账面价值」；系统报表定义 backend/reports/definitions/balance_sheet.py
+    is_primary: true
+  links:
+  - target_type: report_line
+    target_key: balance_sheet:20
+- rule_id: ACC-BS-025
+  version: 1
+  domain: accounting
+  scope: global
+  title: 会小企01表第25行 无形资产
+  body: 无形资产取1701-1702净额。无形资产当月增加、当月摊销；处置当月不再摊销，与固定资产折旧规则相反。
+  conditions: {}
+  effective_from: '2013-01-01'
+  status: active
+  verification_status: verified
+  verification_note: ''
+  examples: []
+  common_errors:
+  - 无形资产当月新增下月摊销
+  - 处置当月继续摊销
+  sources:
+  - source_type: regulation
+    title: 《小企业会计准则》（财会〔2011〕17号）
+    document_no: 财会〔2011〕17号
+    url: https://kjs.mof.gov.cn/zhengcefabu/201111/t20111107_605525.htm
+    publish_date: '2011-11-07'
+    review_date: '2026-10-27'
+    excerpt: 附录 会小企01表 第25行「无形资产」；系统报表定义 backend/reports/definitions/balance_sheet.py
+    is_primary: true
+  links:
+  - target_type: report_line
+    target_key: balance_sheet:25
+- rule_id: ACC-BS-029
+  version: 1
+  domain: accounting
+  scope: global
+  title: 会小企01表第29行 非流动资产合计
+  body: 非流动资产合计=固定资产账面价值+无形资产账面价值。系统当前仅取这两项；长期待摊费用等未取数行不在此行硬凑。
+  conditions: {}
+  effective_from: '2013-01-01'
+  status: active
+  verification_status: verified
+  verification_note: ''
+  examples: []
+  common_errors:
+  - 把未取数的长期资产硬加进合计
+  sources:
+  - source_type: regulation
+    title: 《小企业会计准则》（财会〔2011〕17号）
+    document_no: 财会〔2011〕17号
+    url: https://kjs.mof.gov.cn/zhengcefabu/201111/t20111107_605525.htm
+    publish_date: '2011-11-07'
+    review_date: '2026-10-27'
+    excerpt: 附录 会小企01表 第29行「非流动资产合计」；系统报表定义 backend/reports/definitions/balance_sheet.py
+    is_primary: true
+  links:
+  - target_type: report_line
+    target_key: balance_sheet:29
+- rule_id: ACC-BS-030
+  version: 1
+  domain: accounting
+  scope: global
+  title: 会小企01表第30行 资产合计
+  body: 资产合计=流动资产合计+非流动资产合计，必须等于负债合计+所有者权益合计。不平衡时先核对凭证和取数，不得直接改费用凑平。
+  conditions: {}
+  effective_from: '2013-01-01'
+  status: active
+  verification_status: verified
+  verification_note: ''
+  examples: []
+  common_errors:
+  - 资产与负债权益不平，直接调整费用凑平
+  sources:
+  - source_type: regulation
+    title: 《小企业会计准则》（财会〔2011〕17号）
+    document_no: 财会〔2011〕17号
+    url: https://kjs.mof.gov.cn/zhengcefabu/201111/t20111107_605525.htm
+    publish_date: '2011-11-07'
+    review_date: '2026-10-27'
+    excerpt: 附录 会小企01表 第30行「资产合计」；系统报表定义 backend/reports/definitions/balance_sheet.py
+    is_primary: true
+  links:
+  - target_type: report_line
+    target_key: balance_sheet:30
+- rule_id: ACC-BS-031
+  version: 1
+  domain: accounting
+  scope: global
+  title: 会小企01表第31行 短期借款
+  body: 短期借款取2001贷方余额，只含本金；利息计入6603财务费用。借款到账是负债增加，不是收入。
+  conditions: {}
+  effective_from: '2013-01-01'
+  status: active
+  verification_status: verified
+  verification_note: ''
+  examples: []
+  common_errors:
+  - 把借款到账确认收入
+  - 把利息计入短期借款本金
+  sources:
+  - source_type: regulation
+    title: 《小企业会计准则》（财会〔2011〕17号）
+    document_no: 财会〔2011〕17号
+    url: https://kjs.mof.gov.cn/zhengcefabu/201111/t20111107_605525.htm
+    publish_date: '2011-11-07'
+    review_date: '2026-10-27'
+    excerpt: 附录 会小企01表 第31行「短期借款」；系统报表定义 backend/reports/definitions/balance_sheet.py
+    is_primary: true
+  links:
+  - target_type: report_line
+    target_key: balance_sheet:31
+- rule_id: ACC-BS-033
+  version: 1
+  domain: accounting
+  scope: global
+  title: 会小企01表第33行 应付账款
+  body: 应付账款取2202贷方余额，借方余额已在报表层重分类到预付账款。不得以负数负债列示，也不得用应付账款隐藏费用。
+  conditions: {}
+  effective_from: '2013-01-01'
+  status: active
+  verification_status: verified
+  verification_note: ''
+  examples: []
+  common_errors:
+  - 应付账款借方余额不重分类
+  - 用应付账款挂费用性支出
+  sources:
+  - source_type: regulation
+    title: 《小企业会计准则》（财会〔2011〕17号）
+    document_no: 财会〔2011〕17号
+    url: https://kjs.mof.gov.cn/zhengcefabu/201111/t20111107_605525.htm
+    publish_date: '2011-11-07'
+    review_date: '2026-10-27'
+    excerpt: 附录 会小企01表 第33行「应付账款」；系统报表定义 backend/reports/definitions/balance_sheet.py
+    is_primary: true
+  links:
+  - target_type: report_line
+    target_key: balance_sheet:33
+- rule_id: ACC-BS-034
+  version: 1
+  domain: accounting
+  scope: global
+  title: 会小企01表第34行 预收账款
+  body: 预收账款取2203贷方余额，核算先收款后发货的预收款。发货并开票时才转收入，收款本身不确认收入。
+  conditions: {}
+  effective_from: '2013-01-01'
+  status: active
+  verification_status: verified
+  verification_note: ''
+  examples: []
+  common_errors:
+  - 收到预收款即确认收入
+  sources:
+  - source_type: regulation
+    title: 《小企业会计准则》（财会〔2011〕17号）
+    document_no: 财会〔2011〕17号
+    url: https://kjs.mof.gov.cn/zhengcefabu/201111/t20111107_605525.htm
+    publish_date: '2011-11-07'
+    review_date: '2026-10-27'
+    excerpt: 附录 会小企01表 第34行「预收账款」；系统报表定义 backend/reports/definitions/balance_sheet.py
+    is_primary: true
+  links:
+  - target_type: report_line
+    target_key: balance_sheet:34
+- rule_id: ACC-BS-035
+  version: 1
+  domain: accounting
+  scope: global
+  title: 会小企01表第35行 应付职工薪酬
+  body: 应付职工薪酬取2211贷方余额，核算应付未付工资、社保等。发放时冲减；工资费用按受益部门计入管理费用、销售费用或成本。
+  conditions: {}
+  effective_from: '2013-01-01'
+  status: active
+  verification_status: verified
+  verification_note: ''
+  examples: []
+  common_errors:
+  - 工资发放直接冲费用而不经过应付职工薪酬
+  sources:
+  - source_type: regulation
+    title: 《小企业会计准则》（财会〔2011〕17号）
+    document_no: 财会〔2011〕17号
+    url: https://kjs.mof.gov.cn/zhengcefabu/201111/t20111107_605525.htm
+    publish_date: '2011-11-07'
+    review_date: '2026-10-27'
+    excerpt: 附录 会小企01表 第35行「应付职工薪酬」；系统报表定义 backend/reports/definitions/balance_sheet.py
+    is_primary: true
+  links:
+  - target_type: report_line
+    target_key: balance_sheet:35
+- rule_id: ACC-BS-036
+  version: 1
+  domain: accounting
+  scope: global
+  title: 会小企01表第36行 应交税费
+  body: 应交税费=应交增值税+附加税负债+应交所得税+应交个人所得税明细合计。增值税按222101/222102/222103/222106/222107净额列示，不得只取2221总科目。
+  conditions: {}
+  effective_from: '2013-01-01'
+  status: active
+  verification_status: verified
+  verification_note: ''
+  examples: []
+  common_errors:
+  - 只取2221总科目，漏增值税/附加税明细
+  - 把留抵税额列为负债
+  learning_card:
+    definition: 应交税费=应交增值税+附加税负债+应交所得税+应交个人所得税明细合计。
+    judge_points: 逐明细科目 222101/222102/222103/222106/222107 取净额合计，不取 2221 总科目。
+    common_errors:
+    - 只取2221总科目，漏增值税/附加税明细
+    - 把留抵税额列为负债
+    impact: 影响资产负债表第36行「应交税费」与负债合计；漏明细会少计或多计负债。
+  sources:
+  - source_type: regulation
+    title: 《小企业会计准则》（财会〔2011〕17号）
+    document_no: 财会〔2011〕17号
+    url: https://kjs.mof.gov.cn/zhengcefabu/201111/t20111107_605525.htm
+    publish_date: '2011-11-07'
+    review_date: '2026-10-27'
+    excerpt: 附录 会小企01表 第36行「应交税费」；系统报表定义 backend/reports/definitions/balance_sheet.py
+    is_primary: true
+  links:
+  - target_type: report_line
+    target_key: balance_sheet:36
+- rule_id: ACC-BS-039
+  version: 1
+  domain: accounting
+  scope: global
+  title: 会小企01表第39行 其他应付款
+  body: 其他应付款取2241贷方余额，核算员工垫付、非经营性应付款等。收入性款项不得挂此科目。
+  conditions: {}
+  effective_from: '2013-01-01'
+  status: active
+  verification_status: verified
+  verification_note: ''
+  examples: []
+  common_errors:
+  - 把收入挂其他应付款
+  learning_card:
+    definition: 其他应付款取 2241 贷方余额，核算员工垫付、非经营性应付款等。
+    judge_points: 看科目 2241 贷方余额；只有员工垫付等非经营性款项放这里，收入性款项不放。
+    common_errors:
+    - 把收入挂其他应付款
+    impact: 影响资产负债表第39行「其他应付款」和流动负债合计；多计负债会同时少计收入。
+  sources:
+  - source_type: regulation
+    title: 《小企业会计准则》（财会〔2011〕17号）
+    document_no: 财会〔2011〕17号
+    url: https://kjs.mof.gov.cn/zhengcefabu/201111/t20111107_605525.htm
+    publish_date: '2011-11-07'
+    review_date: '2026-10-27'
+    excerpt: 附录 会小企01表 第39行「其他应付款」；系统报表定义 backend/reports/definitions/balance_sheet.py
+    is_primary: true
+  links:
+  - target_type: report_line
+    target_key: balance_sheet:39
+- rule_id: ACC-BS-041
+  version: 1
+  domain: accounting
+  scope: global
+  title: 会小企01表第41行 流动负债合计
+  body: 流动负债合计=短期借款+应付账款+预收账款+应付职工薪酬+应交税费+其他应付款。汇总只引用已定义子字段。
+  conditions: {}
+  effective_from: '2013-01-01'
+  status: active
+  verification_status: verified
+  verification_note: ''
+  examples: []
+  common_errors:
+  - 汇总漏项或重复
+  sources:
+  - source_type: regulation
+    title: 《小企业会计准则》（财会〔2011〕17号）
+    document_no: 财会〔2011〕17号
+    url: https://kjs.mof.gov.cn/zhengcefabu/201111/t20111107_605525.htm
+    publish_date: '2011-11-07'
+    review_date: '2026-10-27'
+    excerpt: 附录 会小企01表 第41行「流动负债合计」；系统报表定义 backend/reports/definitions/balance_sheet.py
+    is_primary: true
+  links:
+  - target_type: report_line
+    target_key: balance_sheet:41
+- rule_id: ACC-BS-042
+  version: 1
+  domain: accounting
+  scope: global
+  title: 会小企01表第42行 长期借款
+  body: 长期借款取2501贷方余额。一年内到期的长期借款在报表上应重分类到短期借款；系统当前未自动重分类，编制时需人工核对。
+  conditions: {}
+  effective_from: '2013-01-01'
+  status: active
+  verification_status: verified
+  verification_note: ''
+  examples: []
+  common_errors:
+  - 一年内到期长期借款未重分类
+  - 把利息计入长期借款本金
+  sources:
+  - source_type: regulation
+    title: 《小企业会计准则》（财会〔2011〕17号）
+    document_no: 财会〔2011〕17号
+    url: https://kjs.mof.gov.cn/zhengcefabu/201111/t20111107_605525.htm
+    publish_date: '2011-11-07'
+    review_date: '2026-10-27'
+    excerpt: 附录 会小企01表 第42行「长期借款」；系统报表定义 backend/reports/definitions/balance_sheet.py
+    is_primary: true
+  links:
+  - target_type: report_line
+    target_key: balance_sheet:42
+- rule_id: ACC-BS-046
+  version: 1
+  domain: accounting
+  scope: global
+  title: 会小企01表第46行 非流动负债合计
+  body: 非流动负债合计=长期借款。系统当前仅取长期借款；长期应付款、递延收益等未取数行不硬凑。
+  conditions: {}
+  effective_from: '2013-01-01'
+  status: active
+  verification_status: verified
+  verification_note: ''
+  examples: []
+  common_errors:
+  - 把未取数负债硬加进合计
+  sources:
+  - source_type: regulation
+    title: 《小企业会计准则》（财会〔2011〕17号）
+    document_no: 财会〔2011〕17号
+    url: https://kjs.mof.gov.cn/zhengcefabu/201111/t20111107_605525.htm
+    publish_date: '2011-11-07'
+    review_date: '2026-10-27'
+    excerpt: 附录 会小企01表 第46行「非流动负债合计」；系统报表定义 backend/reports/definitions/balance_sheet.py
+    is_primary: true
+  links:
+  - target_type: report_line
+    target_key: balance_sheet:46
+- rule_id: ACC-BS-047
+  version: 1
+  domain: accounting
+  scope: global
+  title: 会小企01表第47行 负债合计
+  body: 负债合计=流动负债合计+非流动负债合计。必须与资产、权益保持恒等式。
+  conditions: {}
+  effective_from: '2013-01-01'
+  status: active
+  verification_status: verified
+  verification_note: ''
+  examples: []
+  common_errors:
+  - 负债合计漏项导致资产负债表不平
+  sources:
+  - source_type: regulation
+    title: 《小企业会计准则》（财会〔2011〕17号）
+    document_no: 财会〔2011〕17号
+    url: https://kjs.mof.gov.cn/zhengcefabu/201111/t20111107_605525.htm
+    publish_date: '2011-11-07'
+    review_date: '2026-10-27'
+    excerpt: 附录 会小企01表 第47行「负债合计」；系统报表定义 backend/reports/definitions/balance_sheet.py
+    is_primary: true
+  links:
+  - target_type: report_line
+    target_key: balance_sheet:47
+- rule_id: ACC-BS-048
+  version: 1
+  domain: accounting
+  scope: global
+  title: 会小企01表第48行 实收资本（或股本）
+  body: 实收资本取3001贷方余额，反映投资者实际投入的注册资本。增减资需工商登记和股东决议依据，不得随意调整。
+  conditions: {}
+  effective_from: '2013-01-01'
+  status: active
+  verification_status: verified
+  verification_note: ''
+  examples: []
+  common_errors:
+  - 把股东借款计入实收资本
+  sources:
+  - source_type: regulation
+    title: 《小企业会计准则》（财会〔2011〕17号）
+    document_no: 财会〔2011〕17号
+    url: https://kjs.mof.gov.cn/zhengcefabu/201111/t20111107_605525.htm
+    publish_date: '2011-11-07'
+    review_date: '2026-10-27'
+    excerpt: 附录 会小企01表 第48行「实收资本（或股本）」；系统报表定义 backend/reports/definitions/balance_sheet.py
+    is_primary: true
+  links:
+  - target_type: report_line
+    target_key: balance_sheet:48
+- rule_id: ACC-BS-049
+  version: 1
+  domain: accounting
+  scope: global
+  title: 会小企01表第49行 资本公积
+  body: 资本公积取4001贷方余额，核算资本溢价等。小企业准则下不得用于弥补亏损。
+  conditions: {}
+  effective_from: '2013-01-01'
+  status: active
+  verification_status: verified
+  verification_note: ''
+  examples: []
+  common_errors:
+  - 用资本公积弥补亏损
+  sources:
+  - source_type: regulation
+    title: 《小企业会计准则》（财会〔2011〕17号）
+    document_no: 财会〔2011〕17号
+    url: https://kjs.mof.gov.cn/zhengcefabu/201111/t20111107_605525.htm
+    publish_date: '2011-11-07'
+    review_date: '2026-10-27'
+    excerpt: 附录 会小企01表 第49行「资本公积」；系统报表定义 backend/reports/definitions/balance_sheet.py
+    is_primary: true
+  links:
+  - target_type: report_line
+    target_key: balance_sheet:49
+- rule_id: ACC-BS-050
+  version: 1
+  domain: accounting
+  scope: global
+  title: 会小企01表第50行 盈余公积
+  body: 盈余公积取4101贷方余额，核算法定盈余公积和任意盈余公积。提取和减少需按准则及股东决议，不得随意冲减。
+  conditions: {}
+  effective_from: '2013-01-01'
+  status: active
+  verification_status: verified
+  verification_note: ''
+  examples: []
+  common_errors:
+  - 随意冲减盈余公积
+  sources:
+  - source_type: regulation
+    title: 《小企业会计准则》（财会〔2011〕17号）
+    document_no: 财会〔2011〕17号
+    url: https://kjs.mof.gov.cn/zhengcefabu/201111/t20111107_605525.htm
+    publish_date: '2011-11-07'
+    review_date: '2026-10-27'
+    excerpt: 附录 会小企01表 第50行「盈余公积」；系统报表定义 backend/reports/definitions/balance_sheet.py
+    is_primary: true
+  links:
+  - target_type: report_line
+    target_key: balance_sheet:50
+- rule_id: ACC-BS-051
+  version: 1
+  domain: accounting
+  scope: global
+  title: 会小企01表第51行 未分配利润
+  body: 未分配利润=期初留存收益+本年利润+利润分配，并与当期净利润按状态机衔接：未月结时利润来自损益科目，已月结后来自4103/4104，避免重复计算。
+  conditions: {}
+  effective_from: '2013-01-01'
+  status: active
+  verification_status: verified
+  verification_note: ''
+  examples: []
+  common_errors:
+  - 月结后仍把损益科目净额加进留存收益，导致利润双计
+  learning_card:
+    definition: 未分配利润=期初留存收益+本年利润+利润分配，并与当期净利润按状态机衔接。
+    judge_points: 未月结时利润来自损益科目；已月结后来自 4103/4104，不能重复计算。
+    common_errors:
+    - 月结后仍把损益科目净额加进留存收益，导致利润双计
+    impact: 影响资产负债表第51行「未分配利润」和所有者权益合计；利润双计会使权益虚增。
+  sources:
+  - source_type: regulation
+    title: 《小企业会计准则》（财会〔2011〕17号）
+    document_no: 财会〔2011〕17号
+    url: https://kjs.mof.gov.cn/zhengcefabu/201111/t20111107_605525.htm
+    publish_date: '2011-11-07'
+    review_date: '2026-10-27'
+    excerpt: 附录 会小企01表 第51行「未分配利润」；系统报表定义 backend/reports/definitions/balance_sheet.py
+    is_primary: true
+  links:
+  - target_type: report_line
+    target_key: balance_sheet:51
+- rule_id: ACC-BS-052
+  version: 1
+  domain: accounting
+  scope: global
+  title: 会小企01表第52行 所有者权益（或股东权益）合计
+  body: 所有者权益合计=实收资本+资本公积+盈余公积+留存收益+当期净利润。与资产负债表平衡关系勾稽。
+  conditions: {}
+  effective_from: '2013-01-01'
+  status: active
+  verification_status: verified
+  verification_note: ''
+  examples: []
+  common_errors:
+  - 权益合计漏当期净利润或重复计入
+  sources:
+  - source_type: regulation
+    title: 《小企业会计准则》（财会〔2011〕17号）
+    document_no: 财会〔2011〕17号
+    url: https://kjs.mof.gov.cn/zhengcefabu/201111/t20111107_605525.htm
+    publish_date: '2011-11-07'
+    review_date: '2026-10-27'
+    excerpt: 附录 会小企01表 第52行「所有者权益（或股东权益）合计」；系统报表定义 backend/reports/definitions/balance_sheet.py
+    is_primary: true
+  links:
+  - target_type: report_line
+    target_key: balance_sheet:52
+- rule_id: ACC-BS-053
+  version: 1
+  domain: accounting
+  scope: global
+  title: 会小企01表第53行 负债和所有者权益（或股东权益）总计
+  body: 负债和所有者权益总计=负债合计+所有者权益合计，必须等于资产合计。不平衡时按正式业务核对，不改费用凑平。
+  conditions: {}
+  effective_from: '2013-01-01'
+  status: active
+  verification_status: verified
+  verification_note: ''
+  examples: []
+  common_errors:
+  - 不平衡时直接改费用凑平
+  sources:
+  - source_type: regulation
+    title: 《小企业会计准则》（财会〔2011〕17号）
+    document_no: 财会〔2011〕17号
+    url: https://kjs.mof.gov.cn/zhengcefabu/201111/t20111107_605525.htm
+    publish_date: '2011-11-07'
+    review_date: '2026-10-27'
+    excerpt: 附录 会小企01表 第53行「负债和所有者权益（或股东权益）总计」；系统报表定义 backend/reports/definitions/balance_sheet.py
+    is_primary: true
+  links:
+  - target_type: report_line
+    target_key: balance_sheet:53
+- rule_id: ACC-IS-001
+  version: 1
+  domain: accounting
+  scope: global
+  title: 会小企02表第1行 一、营业收入
+  body: 营业收入=6001主营业务收入+6051其他业务收入的期间贷方净额，排除月结/年结凭证。按权责发生制，发货并开票时确认；预收款不确认收入；红字发票冲减。
+  conditions: {}
+  effective_from: '2013-01-01'
+  status: active
+  verification_status: verified
+  verification_note: ''
+  examples: []
+  common_errors:
+  - 按开票日期代替发货+开票确认收入
+  - 预收款直接确认收入
+  sources:
+  - source_type: regulation
+    title: 《小企业会计准则》（财会〔2011〕17号）
+    document_no: 财会〔2011〕17号
+    url: https://kjs.mof.gov.cn/zhengcefabu/201111/t20111107_605525.htm
+    publish_date: '2011-11-07'
+    review_date: '2026-10-27'
+    excerpt: 附录 会小企02表 第1行「一、营业收入」；系统报表定义 backend/reports/definitions/income_statement.py
+    is_primary: true
+  links:
+  - target_type: report_line
+    target_key: income_statement:1
+- rule_id: ACC-IS-002
+  version: 1
+  domain: accounting
+  scope: global
+  title: 会小企02表第2行 减：营业成本
+  body: 营业成本=6401主营业务成本的期间借方净额，与收入配比。按移动加权平均结转；退货冲回必须用原出库成本，不能用当前平均成本。
+  conditions: {}
+  effective_from: '2013-01-01'
+  status: active
+  verification_status: verified
+  verification_note: ''
+  examples: []
+  common_errors:
+  - 退货用当前平均成本冲回
+  sources:
+  - source_type: regulation
+    title: 《小企业会计准则》（财会〔2011〕17号）
+    document_no: 财会〔2011〕17号
+    url: https://kjs.mof.gov.cn/zhengcefabu/201111/t20111107_605525.htm
+    publish_date: '2011-11-07'
+    review_date: '2026-10-27'
+    excerpt: 附录 会小企02表 第2行「减：营业成本」；系统报表定义 backend/reports/definitions/income_statement.py
+    is_primary: true
+  links:
+  - target_type: report_line
+    target_key: income_statement:2
+- rule_id: ACC-IS-003
+  version: 1
+  domain: accounting
+  scope: global
+  title: 会小企02表第3行 税金及附加
+  body: 税金及附加=6403期间借方净额；主科目为0时回退到640301-640311明细。只含消费税、附加税等，不含增值税本身。
+  conditions: {}
+  effective_from: '2013-01-01'
+  status: active
+  verification_status: verified
+  verification_note: ''
+  examples: []
+  common_errors:
+  - 把增值税本身计入税金及附加
+  sources:
+  - source_type: regulation
+    title: 《小企业会计准则》（财会〔2011〕17号）
+    document_no: 财会〔2011〕17号
+    url: https://kjs.mof.gov.cn/zhengcefabu/201111/t20111107_605525.htm
+    publish_date: '2011-11-07'
+    review_date: '2026-10-27'
+    excerpt: 附录 会小企02表 第3行「税金及附加」；系统报表定义 backend/reports/definitions/income_statement.py
+    is_primary: true
+  links:
+  - target_type: report_line
+    target_key: income_statement:3
+- rule_id: ACC-IS-004
+  version: 1
+  domain: accounting
+  scope: global
+  title: 会小企02表第4行 其中：消费税
+  body: 消费税取640301，按应税消费品和适用税率计算。当前电脑销售/维修业务通常无消费税，金额应为0或按实际申报，不得估填。
+  conditions: {}
+  effective_from: '2013-01-01'
+  status: active
+  verification_status: verified
+  verification_note: ''
+  examples: []
+  common_errors:
+  - 没有消费税业务却估填金额
+  sources:
+  - source_type: regulation
+    title: 《小企业会计准则》（财会〔2011〕17号）
+    document_no: 财会〔2011〕17号
+    url: https://kjs.mof.gov.cn/zhengcefabu/201111/t20111107_605525.htm
+    publish_date: '2011-11-07'
+    review_date: '2026-10-27'
+    excerpt: 附录 会小企02表 第4行「其中：消费税」；系统报表定义 backend/reports/definitions/income_statement.py
+    is_primary: true
+  links:
+  - target_type: report_line
+    target_key: income_statement:4
+- rule_id: ACC-IS-006
+  version: 1
+  domain: accounting
+  scope: global
+  title: 会小企02表第6行 城市维护建设税
+  body: 城市维护建设税取640302，按依法实际缴纳的增值税、消费税及规定计税依据计算，税率7%/5%/1%按所在地档次。
+  conditions: {}
+  effective_from: '2013-01-01'
+  status: active
+  verification_status: verified
+  verification_note: ''
+  examples: []
+  common_errors:
+  - 按当期应交增值税简单乘税率，未按实际缴纳两税和扣减项计算
+  sources:
+  - source_type: regulation
+    title: 《小企业会计准则》（财会〔2011〕17号）
+    document_no: 财会〔2011〕17号
+    url: https://kjs.mof.gov.cn/zhengcefabu/201111/t20111107_605525.htm
+    publish_date: '2011-11-07'
+    review_date: '2026-10-27'
+    excerpt: 附录 会小企02表 第6行「城市维护建设税」；系统报表定义 backend/reports/definitions/income_statement.py
+    is_primary: true
+  links:
+  - target_type: report_line
+    target_key: income_statement:6
+- rule_id: ACC-IS-007
+  version: 1
+  domain: accounting
+  scope: global
+  title: 会小企02表第7行 资源税
+  body: 资源税取640305，按应税资源品和适用税率计算。当前电脑销售/维修业务通常无资源税，金额应为0或按实际申报，不得估填。
+  conditions: {}
+  effective_from: '2013-01-01'
+  status: active
+  verification_status: verified
+  verification_note: ''
+  examples: []
+  common_errors:
+  - 没有资源税业务却估填金额
+  sources:
+  - source_type: regulation
+    title: 《小企业会计准则》（财会〔2011〕17号）
+    document_no: 财会〔2011〕17号
+    url: https://kjs.mof.gov.cn/zhengcefabu/201111/t20111107_605525.htm
+    publish_date: '2011-11-07'
+    review_date: '2026-10-27'
+    excerpt: 附录 会小企02表 第7行「资源税」；系统报表定义 backend/reports/definitions/income_statement.py
+    is_primary: true
+  links:
+  - target_type: report_line
+    target_key: income_statement:7
+- rule_id: ACC-IS-008
+  version: 1
+  domain: accounting
+  scope: global
+  title: 会小企02表第8行 土地增值税
+  body: 土地增值税取640306，按转让房地产增值额和适用税率计算；当前业务无房地产转让时金额应为0，不得估填。
+  conditions: {}
+  effective_from: '2013-01-01'
+  status: active
+  verification_status: verified
+  verification_note: ''
+  examples: []
+  common_errors:
+  - 没有土地增值税业务却估填金额
+  sources:
+  - source_type: regulation
+    title: 《小企业会计准则》（财会〔2011〕17号）
+    document_no: 财会〔2011〕17号
+    url: https://kjs.mof.gov.cn/zhengcefabu/201111/t20111107_605525.htm
+    publish_date: '2011-11-07'
+    review_date: '2026-10-27'
+    excerpt: 附录 会小企02表 第8行「土地增值税」；系统报表定义 backend/reports/definitions/income_statement.py
+    is_primary: true
+  links:
+  - target_type: report_line
+    target_key: income_statement:8
+- rule_id: ACC-IS-009
+  version: 1
+  domain: accounting
+  scope: global
+  title: 会小企02表第9行 城镇土地使用税、房产税、车船税、印花税
+  body: 城镇土地使用税、房产税、车船税、印花税分别取640308/640307/640309/640310，模板第9行合并列示；按各自计税依据申报，不能合并估算。
+  conditions: {}
+  effective_from: '2013-01-01'
+  status: active
+  verification_status: verified
+  verification_note: ''
+  examples: []
+  common_errors:
+  - 把四个税种合并按一个税率估算
+  sources:
+  - source_type: regulation
+    title: 《小企业会计准则》（财会〔2011〕17号）
+    document_no: 财会〔2011〕17号
+    url: https://kjs.mof.gov.cn/zhengcefabu/201111/t20111107_605525.htm
+    publish_date: '2011-11-07'
+    review_date: '2026-10-27'
+    excerpt: 附录 会小企02表 第9行「城镇土地使用税、房产税、车船税、印花税」；系统报表定义 backend/reports/definitions/income_statement.py
+    is_primary: true
+  links:
+  - target_type: report_line
+    target_key: income_statement:9
+- rule_id: ACC-IS-010
+  version: 1
+  domain: accounting
+  scope: global
+  title: 会小企02表第10行 教育费附加、矿产资源补偿费、排污费
+  body: 教育费附加和地方教育附加取640303+640304，分别按3%和2%；环境保护税取640311。季度销售额不超过30万元（含本数）的缴纳义务人免征教育费附加、地方教育附加。与增值税起征点不是同一规则：2026年增值税正好30万元要计税时，教育费附加仍可能免征。
+  conditions: {}
+  effective_from: '2013-01-01'
+  status: active
+  verification_status: verified
+  verification_note: ''
+  examples: []
+  common_errors:
+  - 把增值税2026年“正好30万元全额计税”套到教育费附加免征判断
+  sources:
+  - source_type: regulation
+    title: 《小企业会计准则》（财会〔2011〕17号）
+    document_no: 财会〔2011〕17号
+    url: https://kjs.mof.gov.cn/zhengcefabu/201111/t20111107_605525.htm
+    publish_date: '2011-11-07'
+    review_date: '2026-10-27'
+    excerpt: 附录 会小企02表 第10行「教育费附加、矿产资源补偿费、排污费」；系统报表定义 backend/reports/definitions/income_statement.py
+    is_primary: true
+  links:
+  - target_type: report_line
+    target_key: income_statement:10
+- rule_id: ACC-IS-011
+  version: 1
+  domain: accounting
+  scope: global
+  title: 会小企02表第11行 销售费用
+  body: 销售费用取6602期间净额，核算广告、运输、包装、销售人员薪酬等销售相关支出。与销售收入配比，不得把管理费用混入。
+  conditions: {}
+  effective_from: '2013-01-01'
+  status: active
+  verification_status: verified
+  verification_note: ''
+  examples: []
+  common_errors:
+  - 把管理费用混入销售费用
+  sources:
+  - source_type: regulation
+    title: 《小企业会计准则》（财会〔2011〕17号）
+    document_no: 财会〔2011〕17号
+    url: https://kjs.mof.gov.cn/zhengcefabu/201111/t20111107_605525.htm
+    publish_date: '2011-11-07'
+    review_date: '2026-10-27'
+    excerpt: 附录 会小企02表 第11行「销售费用」；系统报表定义 backend/reports/definitions/income_statement.py
+    is_primary: true
+  links:
+  - target_type: report_line
+    target_key: income_statement:11
+- rule_id: ACC-IS-012
+  version: 1
+  domain: accounting
+  scope: global
+  title: 会小企02表第12行 其中：商品维修费
+  body: 商品维修费取6602费用明细中的商品维修费；只有费用单明确分类才填，未细分来源时报表标记待确认，不填0。
+  conditions: {}
+  effective_from: '2013-01-01'
+  status: active
+  verification_status: verified
+  verification_note: ''
+  examples: []
+  common_errors:
+  - 未细分费用来源时按比例或名称猜填商品维修费
+  sources:
+  - source_type: regulation
+    title: 《小企业会计准则》（财会〔2011〕17号）
+    document_no: 财会〔2011〕17号
+    url: https://kjs.mof.gov.cn/zhengcefabu/201111/t20111107_605525.htm
+    publish_date: '2011-11-07'
+    review_date: '2026-10-27'
+    excerpt: 附录 会小企02表 第12行「其中：商品维修费」；系统报表定义 backend/reports/definitions/income_statement.py
+    is_primary: true
+  links:
+  - target_type: report_line
+    target_key: income_statement:12
+- rule_id: ACC-IS-013
+  version: 1
+  domain: accounting
+  scope: global
+  title: 会小企02表第13行 广告费和业务宣传费
+  body: 广告费和业务宣传费取6602费用明细；只有费用单明确分类才填，未细分来源时报表标记待确认，不填0。
+  conditions: {}
+  effective_from: '2013-01-01'
+  status: active
+  verification_status: verified
+  verification_note: ''
+  examples: []
+  common_errors:
+  - 未细分费用来源时按比例猜填广告费
+  sources:
+  - source_type: regulation
+    title: 《小企业会计准则》（财会〔2011〕17号）
+    document_no: 财会〔2011〕17号
+    url: https://kjs.mof.gov.cn/zhengcefabu/201111/t20111107_605525.htm
+    publish_date: '2011-11-07'
+    review_date: '2026-10-27'
+    excerpt: 附录 会小企02表 第13行「广告费和业务宣传费」；系统报表定义 backend/reports/definitions/income_statement.py
+    is_primary: true
+  links:
+  - target_type: report_line
+    target_key: income_statement:13
+- rule_id: ACC-IS-014
+  version: 1
+  domain: accounting
+  scope: global
+  title: 会小企02表第14行 管理费用
+  body: 管理费用取6601期间净额，核算房租、水电、办公、管理人员薪酬等日常运营支出。不得把销售费用或成本混入。
+  conditions: {}
+  effective_from: '2013-01-01'
+  status: active
+  verification_status: verified
+  verification_note: ''
+  examples: []
+  common_errors:
+  - 把销售费用混入管理费用
+  sources:
+  - source_type: regulation
+    title: 《小企业会计准则》（财会〔2011〕17号）
+    document_no: 财会〔2011〕17号
+    url: https://kjs.mof.gov.cn/zhengcefabu/201111/t20111107_605525.htm
+    publish_date: '2011-11-07'
+    review_date: '2026-10-27'
+    excerpt: 附录 会小企02表 第14行「管理费用」；系统报表定义 backend/reports/definitions/income_statement.py
+    is_primary: true
+  links:
+  - target_type: report_line
+    target_key: income_statement:14
+- rule_id: ACC-IS-015
+  version: 1
+  domain: accounting
+  scope: global
+  title: 会小企02表第15行 其中：开办费
+  body: 开办费取6601费用明细；只有费用单明确分类才填，未细分来源时报表标记待确认，不填0。
+  conditions: {}
+  effective_from: '2013-01-01'
+  status: active
+  verification_status: verified
+  verification_note: ''
+  examples: []
+  common_errors:
+  - 未细分费用来源时估填开办费
+  sources:
+  - source_type: regulation
+    title: 《小企业会计准则》（财会〔2011〕17号）
+    document_no: 财会〔2011〕17号
+    url: https://kjs.mof.gov.cn/zhengcefabu/201111/t20111107_605525.htm
+    publish_date: '2011-11-07'
+    review_date: '2026-10-27'
+    excerpt: 附录 会小企02表 第15行「其中：开办费」；系统报表定义 backend/reports/definitions/income_statement.py
+    is_primary: true
+  links:
+  - target_type: report_line
+    target_key: income_statement:15
+- rule_id: ACC-IS-016
+  version: 1
+  domain: accounting
+  scope: global
+  title: 会小企02表第16行 业务招待费
+  body: 业务招待费取6601费用明细；只有费用单明确分类才填，未细分来源时报表标记待确认，不填0。
+  conditions: {}
+  effective_from: '2013-01-01'
+  status: active
+  verification_status: verified
+  verification_note: ''
+  examples: []
+  common_errors:
+  - 未细分费用来源时估填业务招待费
+  sources:
+  - source_type: regulation
+    title: 《小企业会计准则》（财会〔2011〕17号）
+    document_no: 财会〔2011〕17号
+    url: https://kjs.mof.gov.cn/zhengcefabu/201111/t20111107_605525.htm
+    publish_date: '2011-11-07'
+    review_date: '2026-10-27'
+    excerpt: 附录 会小企02表 第16行「业务招待费」；系统报表定义 backend/reports/definitions/income_statement.py
+    is_primary: true
+  links:
+  - target_type: report_line
+    target_key: income_statement:16
+- rule_id: ACC-IS-017
+  version: 1
+  domain: accounting
+  scope: global
+  title: 会小企02表第17行 研究费用
+  body: 研究费用取6601费用明细中的研究费用/研发费；只有费用单明确分类才填，未细分来源时报表标记待确认，不填0。
+  conditions: {}
+  effective_from: '2013-01-01'
+  status: active
+  verification_status: verified
+  verification_note: ''
+  examples: []
+  common_errors:
+  - 未细分费用来源时估填研究费用
+  sources:
+  - source_type: regulation
+    title: 《小企业会计准则》（财会〔2011〕17号）
+    document_no: 财会〔2011〕17号
+    url: https://kjs.mof.gov.cn/zhengcefabu/201111/t20111107_605525.htm
+    publish_date: '2011-11-07'
+    review_date: '2026-10-27'
+    excerpt: 附录 会小企02表 第17行「研究费用」；系统报表定义 backend/reports/definitions/income_statement.py
+    is_primary: true
+  links:
+  - target_type: report_line
+    target_key: income_statement:17
+- rule_id: ACC-IS-018
+  version: 1
+  domain: accounting
+  scope: global
+  title: 会小企02表第18行 财务费用
+  body: 财务费用取6603期间净额，核算银行手续费、贷款利息、现金折扣等；利息收入以负号列示。银行流水分类不明确时先核对，不能全部当作利息。
+  conditions: {}
+  effective_from: '2013-01-01'
+  status: active
+  verification_status: verified
+  verification_note: ''
+  examples: []
+  common_errors:
+  - 把未分类银行流水全部当作利息
+  sources:
+  - source_type: regulation
+    title: 《小企业会计准则》（财会〔2011〕17号）
+    document_no: 财会〔2011〕17号
+    url: https://kjs.mof.gov.cn/zhengcefabu/201111/t20111107_605525.htm
+    publish_date: '2011-11-07'
+    review_date: '2026-10-27'
+    excerpt: 附录 会小企02表 第18行「财务费用」；系统报表定义 backend/reports/definitions/income_statement.py
+    is_primary: true
+  links:
+  - target_type: report_line
+    target_key: income_statement:18
+- rule_id: ACC-IS-019
+  version: 1
+  domain: accounting
+  scope: global
+  title: 会小企02表第19行 其中：利息费用（收入以“-”号填列）
+  body: 利息费用取6603已确认银行业务的利息净额，收入以负号列示；未分类银行流水不能全部当作利息，报表标记待确认。
+  conditions: {}
+  effective_from: '2013-01-01'
+  status: active
+  verification_status: verified
+  verification_note: ''
+  examples: []
+  common_errors:
+  - 把未分类银行流水全部当作利息
+  sources:
+  - source_type: regulation
+    title: 《小企业会计准则》（财会〔2011〕17号）
+    document_no: 财会〔2011〕17号
+    url: https://kjs.mof.gov.cn/zhengcefabu/201111/t20111107_605525.htm
+    publish_date: '2011-11-07'
+    review_date: '2026-10-27'
+    excerpt: 附录 会小企02表 第19行「其中：利息费用（收入以“-”号填列）」；系统报表定义 backend/reports/definitions/income_statement.py
+    is_primary: true
+  links:
+  - target_type: report_line
+    target_key: income_statement:19
+- rule_id: ACC-IS-021
+  version: 1
+  domain: accounting
+  scope: global
+  title: 会小企02表第21行 二、营业利润（亏损以“-”号填列）
+  body: 营业利润=营业收入-营业成本-税金及附加-销售费用-管理费用-财务费用。汇总只引用已定义子字段，不得用科目余额另写公式。
+  conditions: {}
+  effective_from: '2013-01-01'
+  status: active
+  verification_status: verified
+  verification_note: ''
+  examples: []
+  common_errors:
+  - 用科目余额另写营业利润公式，导致与子字段漂移
+  sources:
+  - source_type: regulation
+    title: 《小企业会计准则》（财会〔2011〕17号）
+    document_no: 财会〔2011〕17号
+    url: https://kjs.mof.gov.cn/zhengcefabu/201111/t20111107_605525.htm
+    publish_date: '2011-11-07'
+    review_date: '2026-10-27'
+    excerpt: 附录 会小企02表 第21行「二、营业利润（亏损以“-”号填列）」；系统报表定义 backend/reports/definitions/income_statement.py
+    is_primary: true
+  links:
+  - target_type: report_line
+    target_key: income_statement:21
+- rule_id: ACC-IS-022
+  version: 1
+  domain: accounting
+  scope: global
+  title: 会小企02表第22行 加：营业外收入
+  body: 营业外收入=6301+6111贷方净额，核算增值税减免转入、政府补助、资产处置收益等非日常经营收入。不得把主营业务收入混入。
+  conditions: {}
+  effective_from: '2013-01-01'
+  status: active
+  verification_status: verified
+  verification_note: ''
+  examples: []
+  common_errors:
+  - 把主营业务收入混入营业外收入
+  sources:
+  - source_type: regulation
+    title: 《小企业会计准则》（财会〔2011〕17号）
+    document_no: 财会〔2011〕17号
+    url: https://kjs.mof.gov.cn/zhengcefabu/201111/t20111107_605525.htm
+    publish_date: '2011-11-07'
+    review_date: '2026-10-27'
+    excerpt: 附录 会小企02表 第22行「加：营业外收入」；系统报表定义 backend/reports/definitions/income_statement.py
+    is_primary: true
+  links:
+  - target_type: report_line
+    target_key: income_statement:22
+- rule_id: ACC-IS-024
+  version: 1
+  domain: accounting
+  scope: global
+  title: 会小企02表第24行 减：营业外支出
+  body: 营业外支出=6701+6711借方净额，核算罚款、捐赠、坏账核销、资产处置损失等非日常经营支出。不得把期间费用混入。
+  conditions: {}
+  effective_from: '2013-01-01'
+  status: active
+  verification_status: verified
+  verification_note: ''
+  examples: []
+  common_errors:
+  - 把期间费用混入营业外支出
+  sources:
+  - source_type: regulation
+    title: 《小企业会计准则》（财会〔2011〕17号）
+    document_no: 财会〔2011〕17号
+    url: https://kjs.mof.gov.cn/zhengcefabu/201111/t20111107_605525.htm
+    publish_date: '2011-11-07'
+    review_date: '2026-10-27'
+    excerpt: 附录 会小企02表 第24行「减：营业外支出」；系统报表定义 backend/reports/definitions/income_statement.py
+    is_primary: true
+  links:
+  - target_type: report_line
+    target_key: income_statement:24
+- rule_id: ACC-IS-030
+  version: 1
+  domain: accounting
+  scope: global
+  title: 会小企02表第30行 三、利润总额（亏损总额以“-”号填列）
+  body: 利润总额取统一损益汇总compute_cumulative_profit，与月结所得税基数保持一致；=营业利润+营业外收入-营业外支出。不得用营业利润直接替代。
+  conditions: {}
+  effective_from: '2013-01-01'
+  status: active
+  verification_status: verified
+  verification_note: ''
+  examples: []
+  common_errors:
+  - 用营业利润替代利润总额，漏营业外收支
+  sources:
+  - source_type: regulation
+    title: 《小企业会计准则》（财会〔2011〕17号）
+    document_no: 财会〔2011〕17号
+    url: https://kjs.mof.gov.cn/zhengcefabu/201111/t20111107_605525.htm
+    publish_date: '2011-11-07'
+    review_date: '2026-10-27'
+    excerpt: 附录 会小企02表 第30行「三、利润总额（亏损总额以“-”号填列）」；系统报表定义 backend/reports/definitions/income_statement.py
+    is_primary: true
+  links:
+  - target_type: report_line
+    target_key: income_statement:30
+- rule_id: ACC-IS-031
+  version: 1
+  domain: accounting
+  scope: global
+  title: 会小企02表第31行 减：所得税费用
+  body: 所得税费用取6801期间借方净额，与222105应交所得税配对。亏损和个体工商户不计提；计提数是会计估算，不能替代实际申报已预缴。
+  conditions: {}
+  effective_from: '2013-01-01'
+  status: active
+  verification_status: verified
+  verification_note: ''
+  examples: []
+  common_errors:
+  - 用计提数替代实际申报已预缴
+  learning_card:
+    definition: 所得税费用取 6801 期间借方净额，与 222105 应交所得税配对。
+    judge_points: 亏损和个体工商户不计提；计提数是会计估算，不能替代实际申报已预缴。
+    common_errors:
+    - 用计提数替代实际申报已预缴
+    impact: 影响利润表第31行「所得税费用」和净利润；与 222105 不配对时税额会不平。
+  sources:
+  - source_type: regulation
+    title: 《小企业会计准则》（财会〔2011〕17号）
+    document_no: 财会〔2011〕17号
+    url: https://kjs.mof.gov.cn/zhengcefabu/201111/t20111107_605525.htm
+    publish_date: '2011-11-07'
+    review_date: '2026-10-27'
+    excerpt: 附录 会小企02表 第31行「减：所得税费用」；系统报表定义 backend/reports/definitions/income_statement.py
+    is_primary: true
+  links:
+  - target_type: report_line
+    target_key: income_statement:31
+- rule_id: ACC-IS-032
+  version: 1
+  domain: accounting
+  scope: global
+  title: 会小企02表第32行 四、净利润（净亏损以“-”号填列）
+  body: 净利润=利润总额-所得税费用，与所有者权益变动勾稽。亏损以负号列示。
+  conditions: {}
+  effective_from: '2013-01-01'
+  status: active
+  verification_status: verified
+  verification_note: ''
+  examples: []
+  common_errors:
+  - 净利润与利润总额、所得税费用不勾稽
+  sources:
+  - source_type: regulation
+    title: 《小企业会计准则》（财会〔2011〕17号）
+    document_no: 财会〔2011〕17号
+    url: https://kjs.mof.gov.cn/zhengcefabu/201111/t20111107_605525.htm
+    publish_date: '2011-11-07'
+    review_date: '2026-10-27'
+    excerpt: 附录 会小企02表 第32行「四、净利润（净亏损以“-”号填列）」；系统报表定义 backend/reports/definitions/income_statement.py
+    is_primary: true
+  links:
+  - target_type: report_line
+    target_key: income_statement:32
+- rule_id: ACC-CF-001
+  version: 1
+  domain: accounting
+  scope: global
+  title: 会小企03表第1行 销售产成品、商品、提供劳务收到的现金
+  body: 销售产成品、商品、提供劳务收到的现金。按现金流分类CF01汇总实际收款，含税；与收入确认不是同一口径，预收款可以流入但未确认收入。
+  conditions: {}
+  effective_from: '2013-01-01'
+  status: active
+  verification_status: verified
+  verification_note: ''
+  examples: []
+  common_errors:
+  - 把预收款流入直接当作收入
+  sources:
+  - source_type: regulation
+    title: 《小企业会计准则》（财会〔2011〕17号）
+    document_no: 财会〔2011〕17号
+    url: https://kjs.mof.gov.cn/zhengcefabu/201111/t20111107_605525.htm
+    publish_date: '2011-11-07'
+    review_date: '2026-10-27'
+    excerpt: 附录 会小企03表 第1行「销售产成品、商品、提供劳务收到的现金」；系统报表定义 backend/reports/definitions/cash_flow.py
+    is_primary: true
+  links:
+  - target_type: report_line
+    target_key: cash_flow_statement:1
+- rule_id: ACC-CF-002
+  version: 1
+  domain: accounting
+  scope: global
+  title: 会小企03表第2行 收到其他与经营活动有关的现金
+  body: 收到其他与经营活动有关的现金，按CF02分类汇总。不得把投资/筹资流入混入经营活动。
+  conditions: {}
+  effective_from: '2013-01-01'
+  status: active
+  verification_status: verified
+  verification_note: ''
+  examples: []
+  common_errors:
+  - 把投资/筹资流入混入经营活动
+  sources:
+  - source_type: regulation
+    title: 《小企业会计准则》（财会〔2011〕17号）
+    document_no: 财会〔2011〕17号
+    url: https://kjs.mof.gov.cn/zhengcefabu/201111/t20111107_605525.htm
+    publish_date: '2011-11-07'
+    review_date: '2026-10-27'
+    excerpt: 附录 会小企03表 第2行「收到其他与经营活动有关的现金」；系统报表定义 backend/reports/definitions/cash_flow.py
+    is_primary: true
+  links:
+  - target_type: report_line
+    target_key: cash_flow_statement:2
+- rule_id: ACC-CF-003
+  version: 1
+  domain: accounting
+  scope: global
+  title: 会小企03表第3行 购买原材料、商品、接受劳务支付的现金
+  body: 购买原材料、商品、接受劳务支付的现金，按CF03分类汇总。正常流出以正数列示，退款保留相反方向。
+  conditions: {}
+  effective_from: '2013-01-01'
+  status: active
+  verification_status: verified
+  verification_note: ''
+  examples: []
+  common_errors:
+  - 把退款冲成负数后再次取绝对值
+  sources:
+  - source_type: regulation
+    title: 《小企业会计准则》（财会〔2011〕17号）
+    document_no: 财会〔2011〕17号
+    url: https://kjs.mof.gov.cn/zhengcefabu/201111/t20111107_605525.htm
+    publish_date: '2011-11-07'
+    review_date: '2026-10-27'
+    excerpt: 附录 会小企03表 第3行「购买原材料、商品、接受劳务支付的现金」；系统报表定义 backend/reports/definitions/cash_flow.py
+    is_primary: true
+  links:
+  - target_type: report_line
+    target_key: cash_flow_statement:3
+- rule_id: ACC-CF-004
+  version: 1
+  domain: accounting
+  scope: global
+  title: 会小企03表第4行 支付的职工薪酬
+  body: 支付的职工薪酬，按CF04分类汇总。
+  conditions: {}
+  effective_from: '2013-01-01'
+  status: active
+  verification_status: verified
+  verification_note: ''
+  examples: []
+  common_errors: []
+  sources:
+  - source_type: regulation
+    title: 《小企业会计准则》（财会〔2011〕17号）
+    document_no: 财会〔2011〕17号
+    url: https://kjs.mof.gov.cn/zhengcefabu/201111/t20111107_605525.htm
+    publish_date: '2011-11-07'
+    review_date: '2026-10-27'
+    excerpt: 附录 会小企03表 第4行「支付的职工薪酬」；系统报表定义 backend/reports/definitions/cash_flow.py
+    is_primary: true
+  links:
+  - target_type: report_line
+    target_key: cash_flow_statement:4
+- rule_id: ACC-CF-005
+  version: 1
+  domain: accounting
+  scope: global
+  title: 会小企03表第5行 支付的税费
+  body: 支付的税费，按CF05分类汇总；只含实际缴纳税费，不含计提未缴。
+  conditions: {}
+  effective_from: '2013-01-01'
+  status: active
+  verification_status: verified
+  verification_note: ''
+  examples: []
+  common_errors:
+  - 把计提未缴税费计入现金流出
+  sources:
+  - source_type: regulation
+    title: 《小企业会计准则》（财会〔2011〕17号）
+    document_no: 财会〔2011〕17号
+    url: https://kjs.mof.gov.cn/zhengcefabu/201111/t20111107_605525.htm
+    publish_date: '2011-11-07'
+    review_date: '2026-10-27'
+    excerpt: 附录 会小企03表 第5行「支付的税费」；系统报表定义 backend/reports/definitions/cash_flow.py
+    is_primary: true
+  links:
+  - target_type: report_line
+    target_key: cash_flow_statement:5
+- rule_id: ACC-CF-006
+  version: 1
+  domain: accounting
+  scope: global
+  title: 会小企03表第6行 支付其他与经营活动有关的现金
+  body: 支付其他与经营活动有关的现金，按CF06分类汇总。
+  conditions: {}
+  effective_from: '2013-01-01'
+  status: active
+  verification_status: verified
+  verification_note: ''
+  examples: []
+  common_errors: []
+  sources:
+  - source_type: regulation
+    title: 《小企业会计准则》（财会〔2011〕17号）
+    document_no: 财会〔2011〕17号
+    url: https://kjs.mof.gov.cn/zhengcefabu/201111/t20111107_605525.htm
+    publish_date: '2011-11-07'
+    review_date: '2026-10-27'
+    excerpt: 附录 会小企03表 第6行「支付其他与经营活动有关的现金」；系统报表定义 backend/reports/definitions/cash_flow.py
+    is_primary: true
+  links:
+  - target_type: report_line
+    target_key: cash_flow_statement:6
+- rule_id: ACC-CF-007
+  version: 1
+  domain: accounting
+  scope: global
+  title: 会小企03表第7行 经营活动产生的现金流量净额
+  body: 经营活动现金流量净额=经营活动现金流入-经营活动现金流出。对应模板第7行，不能把投资/筹资活动混入。
+  conditions: {}
+  effective_from: '2013-01-01'
+  status: active
+  verification_status: verified
+  verification_note: ''
+  examples: []
+  common_errors:
+  - 经营活动净额混入投资/筹资活动
+  sources:
+  - source_type: regulation
+    title: 《小企业会计准则》（财会〔2011〕17号）
+    document_no: 财会〔2011〕17号
+    url: https://kjs.mof.gov.cn/zhengcefabu/201111/t20111107_605525.htm
+    publish_date: '2011-11-07'
+    review_date: '2026-10-27'
+    excerpt: 附录 会小企03表 第7行「经营活动产生的现金流量净额」；系统报表定义 backend/reports/definitions/cash_flow.py
+    is_primary: true
+  links:
+  - target_type: report_line
+    target_key: cash_flow_statement:7
+- rule_id: ACC-CF-008
+  version: 1
+  domain: accounting
+  scope: global
+  title: 会小企03表第8行 收回短期投资、长期债券投资和长期股权投资收到的现金
+  body: 收回短期投资、长期债券投资和长期股权投资收到的现金，按CF08分类，属于投资活动。
+  conditions: {}
+  effective_from: '2013-01-01'
+  status: active
+  verification_status: verified
+  verification_note: ''
+  examples: []
+  common_errors: []
+  sources:
+  - source_type: regulation
+    title: 《小企业会计准则》（财会〔2011〕17号）
+    document_no: 财会〔2011〕17号
+    url: https://kjs.mof.gov.cn/zhengcefabu/201111/t20111107_605525.htm
+    publish_date: '2011-11-07'
+    review_date: '2026-10-27'
+    excerpt: 附录 会小企03表 第8行「收回短期投资、长期债券投资和长期股权投资收到的现金」；系统报表定义 backend/reports/definitions/cash_flow.py
+    is_primary: true
+  links:
+  - target_type: report_line
+    target_key: cash_flow_statement:8
+- rule_id: ACC-CF-009
+  version: 1
+  domain: accounting
+  scope: global
+  title: 会小企03表第9行 取得投资收益收到的现金
+  body: 取得投资收益收到的现金，按CF09分类，属于投资活动。
+  conditions: {}
+  effective_from: '2013-01-01'
+  status: active
+  verification_status: verified
+  verification_note: ''
+  examples: []
+  common_errors: []
+  sources:
+  - source_type: regulation
+    title: 《小企业会计准则》（财会〔2011〕17号）
+    document_no: 财会〔2011〕17号
+    url: https://kjs.mof.gov.cn/zhengcefabu/201111/t20111107_605525.htm
+    publish_date: '2011-11-07'
+    review_date: '2026-10-27'
+    excerpt: 附录 会小企03表 第9行「取得投资收益收到的现金」；系统报表定义 backend/reports/definitions/cash_flow.py
+    is_primary: true
+  links:
+  - target_type: report_line
+    target_key: cash_flow_statement:9
+- rule_id: ACC-CF-010
+  version: 1
+  domain: accounting
+  scope: global
+  title: 会小企03表第10行 处置固定资产、无形资产和其他非流动资产收回的现金净额
+  body: 处置固定资产、无形资产和其他非流动资产收回的现金净额，按CF10分类，必须归投资活动，不得归经营活动。
+  conditions: {}
+  effective_from: '2013-01-01'
+  status: active
+  verification_status: verified
+  verification_note: ''
+  examples: []
+  common_errors:
+  - 处置固定资产现金归经营活动
+  sources:
+  - source_type: regulation
+    title: 《小企业会计准则》（财会〔2011〕17号）
+    document_no: 财会〔2011〕17号
+    url: https://kjs.mof.gov.cn/zhengcefabu/201111/t20111107_605525.htm
+    publish_date: '2011-11-07'
+    review_date: '2026-10-27'
+    excerpt: 附录 会小企03表 第10行「处置固定资产、无形资产和其他非流动资产收回的现金净额」；系统报表定义 backend/reports/definitions/cash_flow.py
+    is_primary: true
+  links:
+  - target_type: report_line
+    target_key: cash_flow_statement:10
+- rule_id: ACC-CF-011
+  version: 1
+  domain: accounting
+  scope: global
+  title: 会小企03表第11行 短期投资、长期债券投资和长期股权投资支付的现金
+  body: 短期投资、长期债券投资和长期股权投资支付的现金，按CF11分类，属于投资活动。
+  conditions: {}
+  effective_from: '2013-01-01'
+  status: active
+  verification_status: verified
+  verification_note: ''
+  examples: []
+  common_errors: []
+  sources:
+  - source_type: regulation
+    title: 《小企业会计准则》（财会〔2011〕17号）
+    document_no: 财会〔2011〕17号
+    url: https://kjs.mof.gov.cn/zhengcefabu/201111/t20111107_605525.htm
+    publish_date: '2011-11-07'
+    review_date: '2026-10-27'
+    excerpt: 附录 会小企03表 第11行「短期投资、长期债券投资和长期股权投资支付的现金」；系统报表定义 backend/reports/definitions/cash_flow.py
+    is_primary: true
+  links:
+  - target_type: report_line
+    target_key: cash_flow_statement:11
+- rule_id: ACC-CF-012
+  version: 1
+  domain: accounting
+  scope: global
+  title: 会小企03表第12行 购建固定资产、无形资产和其他非流动资产支付的现金
+  body: 购建固定资产、无形资产和其他非流动资产支付的现金，按CF12分类，属于投资活动。
+  conditions: {}
+  effective_from: '2013-01-01'
+  status: active
+  verification_status: verified
+  verification_note: ''
+  examples: []
+  common_errors: []
+  sources:
+  - source_type: regulation
+    title: 《小企业会计准则》（财会〔2011〕17号）
+    document_no: 财会〔2011〕17号
+    url: https://kjs.mof.gov.cn/zhengcefabu/201111/t20111107_605525.htm
+    publish_date: '2011-11-07'
+    review_date: '2026-10-27'
+    excerpt: 附录 会小企03表 第12行「购建固定资产、无形资产和其他非流动资产支付的现金」；系统报表定义 backend/reports/definitions/cash_flow.py
+    is_primary: true
+  links:
+  - target_type: report_line
+    target_key: cash_flow_statement:12
+- rule_id: ACC-CF-013
+  version: 1
+  domain: accounting
+  scope: global
+  title: 会小企03表第13行 投资活动产生的现金流量净额
+  body: 投资活动现金流量净额=投资活动流入-投资活动流出。对应模板第13行。
+  conditions: {}
+  effective_from: '2013-01-01'
+  status: active
+  verification_status: verified
+  verification_note: ''
+  examples: []
+  common_errors: []
+  sources:
+  - source_type: regulation
+    title: 《小企业会计准则》（财会〔2011〕17号）
+    document_no: 财会〔2011〕17号
+    url: https://kjs.mof.gov.cn/zhengcefabu/201111/t20111107_605525.htm
+    publish_date: '2011-11-07'
+    review_date: '2026-10-27'
+    excerpt: 附录 会小企03表 第13行「投资活动产生的现金流量净额」；系统报表定义 backend/reports/definitions/cash_flow.py
+    is_primary: true
+  links:
+  - target_type: report_line
+    target_key: cash_flow_statement:13
+- rule_id: ACC-CF-014
+  version: 1
+  domain: accounting
+  scope: global
+  title: 会小企03表第14行 取得借款收到的现金
+  body: 取得借款收到的现金，按CF14分类，属于筹资活动；借款是负债，不是收入。
+  conditions: {}
+  effective_from: '2013-01-01'
+  status: active
+  verification_status: verified
+  verification_note: ''
+  examples: []
+  common_errors:
+  - 把借款到账确认收入
+  sources:
+  - source_type: regulation
+    title: 《小企业会计准则》（财会〔2011〕17号）
+    document_no: 财会〔2011〕17号
+    url: https://kjs.mof.gov.cn/zhengcefabu/201111/t20111107_605525.htm
+    publish_date: '2011-11-07'
+    review_date: '2026-10-27'
+    excerpt: 附录 会小企03表 第14行「取得借款收到的现金」；系统报表定义 backend/reports/definitions/cash_flow.py
+    is_primary: true
+  links:
+  - target_type: report_line
+    target_key: cash_flow_statement:14
+- rule_id: ACC-CF-015
+  version: 1
+  domain: accounting
+  scope: global
+  title: 会小企03表第15行 吸收投资者投资收到的现金
+  body: 吸收投资者投资收到的现金，按CF15分类，属于筹资活动。
+  conditions: {}
+  effective_from: '2013-01-01'
+  status: active
+  verification_status: verified
+  verification_note: ''
+  examples: []
+  common_errors: []
+  sources:
+  - source_type: regulation
+    title: 《小企业会计准则》（财会〔2011〕17号）
+    document_no: 财会〔2011〕17号
+    url: https://kjs.mof.gov.cn/zhengcefabu/201111/t20111107_605525.htm
+    publish_date: '2011-11-07'
+    review_date: '2026-10-27'
+    excerpt: 附录 会小企03表 第15行「吸收投资者投资收到的现金」；系统报表定义 backend/reports/definitions/cash_flow.py
+    is_primary: true
+  links:
+  - target_type: report_line
+    target_key: cash_flow_statement:15
+- rule_id: ACC-CF-016
+  version: 1
+  domain: accounting
+  scope: global
+  title: 会小企03表第16行 偿还借款本金支付的现金
+  body: 偿还借款本金支付的现金，按CF16分类，属于筹资活动；本金与利息分开列示。
+  conditions: {}
+  effective_from: '2013-01-01'
+  status: active
+  verification_status: verified
+  verification_note: ''
+  examples: []
+  common_errors: []
+  sources:
+  - source_type: regulation
+    title: 《小企业会计准则》（财会〔2011〕17号）
+    document_no: 财会〔2011〕17号
+    url: https://kjs.mof.gov.cn/zhengcefabu/201111/t20111107_605525.htm
+    publish_date: '2011-11-07'
+    review_date: '2026-10-27'
+    excerpt: 附录 会小企03表 第16行「偿还借款本金支付的现金」；系统报表定义 backend/reports/definitions/cash_flow.py
+    is_primary: true
+  links:
+  - target_type: report_line
+    target_key: cash_flow_statement:16
+- rule_id: ACC-CF-017
+  version: 1
+  domain: accounting
+  scope: global
+  title: 会小企03表第17行 偿还借款利息支付的现金
+  body: 偿还借款利息支付的现金，按CF17分类。利息在现金流量表中的归类需与系统分类保持一致，不得随意改到经营活动。
+  conditions: {}
+  effective_from: '2013-01-01'
+  status: active
+  verification_status: verified
+  verification_note: ''
+  examples: []
+  common_errors:
+  - 把利息支付混入经营活动
+  sources:
+  - source_type: regulation
+    title: 《小企业会计准则》（财会〔2011〕17号）
+    document_no: 财会〔2011〕17号
+    url: https://kjs.mof.gov.cn/zhengcefabu/201111/t20111107_605525.htm
+    publish_date: '2011-11-07'
+    review_date: '2026-10-27'
+    excerpt: 附录 会小企03表 第17行「偿还借款利息支付的现金」；系统报表定义 backend/reports/definitions/cash_flow.py
+    is_primary: true
+  links:
+  - target_type: report_line
+    target_key: cash_flow_statement:17
+- rule_id: ACC-CF-018
+  version: 1
+  domain: accounting
+  scope: global
+  title: 会小企03表第18行 分配利润支付的现金
+  body: 分配利润支付的现金，按CF18分类，属于筹资活动。
+  conditions: {}
+  effective_from: '2013-01-01'
+  status: active
+  verification_status: verified
+  verification_note: ''
+  examples: []
+  common_errors: []
+  sources:
+  - source_type: regulation
+    title: 《小企业会计准则》（财会〔2011〕17号）
+    document_no: 财会〔2011〕17号
+    url: https://kjs.mof.gov.cn/zhengcefabu/201111/t20111107_605525.htm
+    publish_date: '2011-11-07'
+    review_date: '2026-10-27'
+    excerpt: 附录 会小企03表 第18行「分配利润支付的现金」；系统报表定义 backend/reports/definitions/cash_flow.py
+    is_primary: true
+  links:
+  - target_type: report_line
+    target_key: cash_flow_statement:18
+- rule_id: ACC-CF-019
+  version: 1
+  domain: accounting
+  scope: global
+  title: 会小企03表第19行 筹资活动产生的现金流量净额
+  body: 筹资活动现金流量净额=筹资活动流入-筹资活动流出。对应模板第19行。
+  conditions: {}
+  effective_from: '2013-01-01'
+  status: active
+  verification_status: verified
+  verification_note: ''
+  examples: []
+  common_errors: []
+  sources:
+  - source_type: regulation
+    title: 《小企业会计准则》（财会〔2011〕17号）
+    document_no: 财会〔2011〕17号
+    url: https://kjs.mof.gov.cn/zhengcefabu/201111/t20111107_605525.htm
+    publish_date: '2011-11-07'
+    review_date: '2026-10-27'
+    excerpt: 附录 会小企03表 第19行「筹资活动产生的现金流量净额」；系统报表定义 backend/reports/definitions/cash_flow.py
+    is_primary: true
+  links:
+  - target_type: report_line
+    target_key: cash_flow_statement:19
+- rule_id: ACC-CF-020
+  version: 1
+  domain: accounting
+  scope: global
+  title: 会小企03表第20行 四、现金净增加额
+  body: 现金净增加额=经营活动净额+投资活动净额+筹资活动净额。对应模板第20行。
+  conditions: {}
+  effective_from: '2013-01-01'
+  status: active
+  verification_status: verified
+  verification_note: ''
+  examples: []
+  common_errors: []
+  sources:
+  - source_type: regulation
+    title: 《小企业会计准则》（财会〔2011〕17号）
+    document_no: 财会〔2011〕17号
+    url: https://kjs.mof.gov.cn/zhengcefabu/201111/t20111107_605525.htm
+    publish_date: '2011-11-07'
+    review_date: '2026-10-27'
+    excerpt: 附录 会小企03表 第20行「四、现金净增加额」；系统报表定义 backend/reports/definitions/cash_flow.py
+    is_primary: true
+  links:
+  - target_type: report_line
+    target_key: cash_flow_statement:20
+- rule_id: ACC-CF-021
+  version: 1
+  domain: accounting
+  scope: global
+  title: 会小企03表第21行 加：期初现金余额
+  body: 期初现金余额取年初/期初货币资金（库存现金+银行存款），与资产负债表货币资金期初数勾稽。
+  conditions: {}
+  effective_from: '2013-01-01'
+  status: active
+  verification_status: verified
+  verification_note: ''
+  examples: []
+  common_errors:
+  - 期初现金与资产负债表期初货币资金不一致
+  sources:
+  - source_type: regulation
+    title: 《小企业会计准则》（财会〔2011〕17号）
+    document_no: 财会〔2011〕17号
+    url: https://kjs.mof.gov.cn/zhengcefabu/201111/t20111107_605525.htm
+    publish_date: '2011-11-07'
+    review_date: '2026-10-27'
+    excerpt: 附录 会小企03表 第21行「加：期初现金余额」；系统报表定义 backend/reports/definitions/cash_flow.py
+    is_primary: true
+  links:
+  - target_type: report_line
+    target_key: cash_flow_statement:21
+- rule_id: ACC-CF-022
+  version: 1
+  domain: accounting
+  scope: global
+  title: 会小企03表第22行 五、期末现金余额
+  body: 期末现金余额=期初现金余额+现金净增加额，必须与资产负债表货币资金期末数勾稽；差异大时先核对现金流水分类，不改净增加额凑平。
+  conditions: {}
+  effective_from: '2013-01-01'
+  status: active
+  verification_status: verified
+  verification_note: ''
+  examples: []
+  common_errors:
+  - 期末现金与资产负债表货币资金不一致，直接调整净增加额
+  sources:
+  - source_type: regulation
+    title: 《小企业会计准则》（财会〔2011〕17号）
+    document_no: 财会〔2011〕17号
+    url: https://kjs.mof.gov.cn/zhengcefabu/201111/t20111107_605525.htm
+    publish_date: '2011-11-07'
+    review_date: '2026-10-27'
+    excerpt: 附录 会小企03表 第22行「五、期末现金余额」；系统报表定义 backend/reports/definitions/cash_flow.py
+    is_primary: true
+  links:
+  - target_type: report_line
+    target_key: cash_flow_statement:22

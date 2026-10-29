@@ -274,6 +274,14 @@ class LedgerSnapshot:
         d, c = self.cum_dc_at(code, cutoff)
         return c - d
 
+    def crd_prefix(self, code: str) -> Decimal:
+        """负债前缀余额（贷-借）：总科目本身及其全部子科目累计到 bs_cutoff。"""
+        total = Decimal("0")
+        for full_code, (debit, credit) in self._cum.items():
+            if full_code == code or full_code.startswith(code):
+                total += credit - debit
+        return total
+
     # ── 实例追溯方法 ──
 
     def trace_cum_dc(self, code: str) -> Tuple[Decimal, Decimal, List[int]]:
