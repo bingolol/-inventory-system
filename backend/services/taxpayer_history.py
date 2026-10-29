@@ -1,14 +1,15 @@
 """纳税人身份历史：日级解析、变更、更正与区间切分。"""
 from datetime import date, datetime, timedelta
-from typing import Optional
+from typing import NamedTuple, Optional
 
 from sqlalchemy.orm import Session
 
 import models
+from enums import TaxpayerType
 from errors import BusinessError, ErrorCode
 from utils.period import validate_period
 
-_IDENTITY_TYPES = ("small_scale", "general")
+_IDENTITY_TYPES = (TaxpayerType.SMALL_SCALE, TaxpayerType.GENERAL)
 _CONFIRMED = "confirmed"
 _UNCONFIRMED = "unconfirmed"
 _REASON_LABELS = {
@@ -17,6 +18,14 @@ _REASON_LABELS = {
     "unconfirmed": "未确认",
     "before_baseline": "早于基线",
 }
+
+
+class IdentitySegment(NamedTuple):
+    """左闭右开的身份区间；保留元组解包兼容。"""
+    start: date
+    end_exclusive: date
+    taxpayer_type: str
+    record: dict
 
 
 def _period_of(value) -> str:
@@ -104,10 +113,29 @@ def _identity_payload(row) -> dict:
     }
 
 
+def _identity_row(account_id: int, taxpayer_type: str, effective_date: date, *,
+                  basis: str, confirmation_status: str, is_initial: bool,
+                  confirmed_at: Optional[datetime] = None):
+    """构造身份记录行；生效期间由生效日推导，避免各入口各写一遍。"""
+    return models.TaxpayerTypeHistory(
+        account_id=account_id,
+        taxpayer_type_l3=taxpayer_type,
+        effective_period=effective_date.strftime("%Y-%m"),
+        effective_date=effective_date,
+        basis=basis,
+        confirmation_status=confirmation_status,
+        confirmed_at=confirmed_at,
+        is_initial=is_initial,
+    )
+
+
 def _validate_identity_type(taxpayer_type: Optional[str]) -> None:
     if taxpayer_type not in _IDENTITY_TYPES:
-        raise BusinessError(code=ErrorCode.VALIDATION_ERROR,
-                            data={"details": "纳税人类型必须是 small_scale 或 general"})
+        raise BusinessError(
+            code=ErrorCode.VALIDATION_ERROR,
+            data={"details": "纳税人类型必须是小规模纳税人或一般纳税人",
+                  "taxpayer_type": taxpayer_type},
+        )
 
 
 def resolve_identity_record(db: Session, account, ref_date) -> dict:
@@ -145,16 +173,9 @@ def record_initial_history(db: Session, account, taxpayer_type: Optional[str] = 
             code=ErrorCode.VALIDATION_ERROR,
             data={"details": "账本初始纳税人类型缺失，请明确提供小规模或一般纳税人"},
         )
-    row = models.TaxpayerTypeHistory(
-        account_id=account.id,
-        taxpayer_type_l3=chosen_type,
-        effective_period=effective.strftime("%Y-%m"),
-        effective_date=effective,
-        basis=basis,
-        confirmation_status=_CONFIRMED,
-        confirmed_at=datetime.now(),
-        is_initial=True,
-    )
+    row = _identity_row(account.id, chosen_type, effective, basis=basis,
+                        confirmation_status=_CONFIRMED, is_initial=True,
+                        confirmed_at=datetime.now())
     db.add(row)
     db.flush()
     return row
@@ -180,15 +201,10 @@ def record_type_change(db: Session, account, new_type: str, *,
             )
         created = _as_date(account.created_at)
         baseline_date = created if created < effective else effective - timedelta(days=1)
-        db.add(models.TaxpayerTypeHistory(
-            account_id=account.id,
-            taxpayer_type_l3=account.taxpayer_type_l3,
-            effective_period=baseline_date.strftime("%Y-%m"),
-            effective_date=baseline_date,
+        db.add(_identity_row(
+            account.id, account.taxpayer_type_l3, baseline_date,
             basis="变更前身份（推断，待确认）",
-            confirmation_status=_UNCONFIRMED,
-            confirmed_at=None,
-            is_initial=True,
+            confirmation_status=_UNCONFIRMED, is_initial=True,
         ))
         db.flush()
     if _active_rows(db, account.id).filter(
@@ -198,16 +214,9 @@ def record_type_change(db: Session, account, new_type: str, *,
             data={"details": (
                 f"{effective.isoformat()} 已有纳税人身份记录；如需更正请使用更正记录")},
         )
-    row = models.TaxpayerTypeHistory(
-        account_id=account.id,
-        taxpayer_type_l3=new_type,
-        effective_period=effective.strftime("%Y-%m"),
-        effective_date=effective,
-        basis=basis,
-        confirmation_status=_CONFIRMED,
-        confirmed_at=datetime.now(),
-        is_initial=False,
-    )
+    row = _identity_row(account.id, new_type, effective, basis=basis,
+                        confirmation_status=_CONFIRMED, is_initial=False,
+                        confirmed_at=datetime.now())
     db.add(row)
     if effective <= date.today():
         account.taxpayer_type_l3 = new_type
@@ -238,16 +247,10 @@ def correct_identity_record(db: Session, record_id: int, *,
             data={"details": "更正身份记录必须提供生效日期和依据"},
         )
     effective = _as_date(effective_date)
-    correction = models.TaxpayerTypeHistory(
-        account_id=record.account_id,
-        taxpayer_type_l3=taxpayer_type,
-        effective_period=effective.strftime("%Y-%m"),
-        effective_date=effective,
-        basis=basis,
-        confirmation_status=_CONFIRMED,
-        confirmed_at=datetime.now(),
-        is_initial=bool(record.is_initial),
-    )
+    correction = _identity_row(
+        record.account_id, taxpayer_type, effective, basis=basis,
+        confirmation_status=_CONFIRMED, is_initial=bool(record.is_initial),
+        confirmed_at=datetime.now())
     db.add(correction)
     db.flush()
     record.superseded_by_id = correction.id
@@ -264,8 +267,8 @@ def correct_identity_record(db: Session, record_id: int, *,
     return correction
 
 
-def identity_segments(db: Session, account, start_date, end_date):
-    """把区间切成 [(start, end_exclusive, type, record)]；不明边界拒绝猜测。
+def identity_segments(db: Session, account, start_date, end_date) -> list[IdentitySegment]:
+    """把区间切成左闭右开的身份段；不明边界拒绝猜测。
 
     属期窗口早于首条身份生效日时，从生效日开始切，不把“账本尚未开始”的
     区间当作身份不明；单个业务日期早于基线仍由 resolve_identity_record 阻断。
@@ -290,12 +293,12 @@ def identity_segments(db: Session, account, start_date, end_date):
     for index, segment_start in enumerate(points):
         segment_end = points[index + 1] if index + 1 < len(points) else end
         record = resolve_identity_record(db, account, segment_start)
-        if segments and segments[-1][3]["record_id"] == record["record_id"]:
+        if segments and segments[-1].record["record_id"] == record["record_id"]:
             previous = segments[-1]
-            segments[-1] = (previous[0], segment_end, previous[2], previous[3])
+            segments[-1] = previous._replace(end_exclusive=segment_end)
         else:
-            segments.append((segment_start, segment_end,
-                             record["taxpayer_type_l3"], record))
+            segments.append(IdentitySegment(
+                segment_start, segment_end, record["taxpayer_type_l3"], record))
     return segments
 
 
@@ -383,16 +386,10 @@ def backfill_initial_history(db: Session, account_id: int,
                     "effective_period": chosen_date.strftime("%Y-%m"),
                     "effective_date": chosen_date,
                     "confirmation_status": status_value}
-        row = models.TaxpayerTypeHistory(
-            account_id=account.id,
-            taxpayer_type_l3=chosen_type,
-            effective_period=chosen_date.strftime("%Y-%m"),
-            effective_date=chosen_date,
-            basis=chosen_basis,
-            confirmation_status=status_value,
-            confirmed_at=datetime.now() if confirm else None,
-            is_initial=True,
-        )
+        row = _identity_row(
+            account.id, chosen_type, chosen_date, basis=chosen_basis,
+            confirmation_status=status_value, is_initial=True,
+            confirmed_at=datetime.now() if confirm else None)
         db.add(row)
         db.flush()
         return {**base, "status": "backfilled", "history_id": row.id,
@@ -423,16 +420,10 @@ def backfill_initial_history(db: Session, account_id: int,
                 "effective_period": chosen_date.strftime("%Y-%m"),
                 "effective_date": chosen_date,
                 "confirmation_status": status_value}
-    row = models.TaxpayerTypeHistory(
-        account_id=account.id,
-        taxpayer_type_l3=initial_type,
-        effective_period=chosen_date.strftime("%Y-%m"),
-        effective_date=chosen_date,
-        basis=chosen_basis,
-        confirmation_status=status_value,
-        confirmed_at=datetime.now() if confirm else None,
-        is_initial=True,
-    )
+    row = _identity_row(
+        account.id, initial_type, chosen_date, basis=chosen_basis,
+        confirmation_status=status_value, is_initial=True,
+        confirmed_at=datetime.now() if confirm else None)
     db.add(row)
     db.flush()
     return {**base, "status": "backfilled", "history_id": row.id,

@@ -618,13 +618,44 @@ def create_account(body: schemas.AccountCreate, db: Session = Depends(get_db)):
 
 @app.put("/api/accounts/{account_id}", response_model=schemas.AccountOut)
 def update_account(account_id: int, body: schemas.AccountUpdate, db: Session = Depends(get_db)):
-    account = crud.update_account(db, account_id, body.name, body.taxpayer_type,
-                                  effective_date=body.effective_date, basis=body.basis)
-    if not account:
-        raise BusinessError(code=ErrorCode.ACCOUNT_NOT_FOUND)
-    db.commit()
-    db.refresh(account)
-    return account
+    from services.accounts import update_account_profile
+    try:
+        account = update_account_profile(
+            db, account_id, body.name, taxpayer_type=body.taxpayer_type,
+            effective_date=body.effective_date, basis=body.basis)
+        db.commit()
+        db.refresh(account)
+        return account
+    except Exception:
+        db.rollback()
+        raise
+
+
+@app.post("/api/accounts/{account_id}/taxpayer-identities/{record_id}/correction")
+def correct_taxpayer_identity(account_id: int, record_id: int,
+                              body: schemas.TaxpayerIdentityCorrectionCreate,
+                              db: Session = Depends(get_db)):
+    """更正身份记录：追加已确认记录并标记旧记录被取代，不改旧记录内容。"""
+    from services.taxpayer_history import correct_identity_record
+    try:
+        record = correct_identity_record(
+            db, record_id, account_id=account_id,
+            effective_date=body.effective_date, taxpayer_type=body.taxpayer_type,
+            basis=body.basis)
+        db.commit()
+        db.refresh(record)
+        return {
+            "correction_id": record.id,
+            "superseded_record_id": record_id,
+            "account_id": record.account_id,
+            "taxpayer_type": record.taxpayer_type_l3,
+            "effective_date": record.effective_date.isoformat(),
+            "basis": record.basis,
+            "confirmation_status": record.confirmation_status,
+        }
+    except Exception:
+        db.rollback()
+        raise
 
 
 @app.delete("/api/accounts/{account_id}")

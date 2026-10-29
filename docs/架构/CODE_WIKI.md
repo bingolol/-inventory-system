@@ -206,7 +206,7 @@ doc-type: reference
 | `accounting_engine.py` | `AccountingEngine`（纯计算，无 DB） | `calculate_invoice_amounts` / `calculate_depreciation_*` / `calculate_vat` / `calculate_income_tax` |
 | `cost_engine.py` | 纯函数 | `weighted_average(total_qty, total_value)` / `straight_line_depreciation(original, useful_life, salvage_rate)` |
 | `engine_inventory.py` | `InventoryEngine` | `inbound` / `outbound`（返回 unit_cost）/ `force_outbound` / `force_inbound` / `reverse` |
-| `engine_finance.py` | `FinanceEngine` | `record_purchase` / `record_sale` / `reverse_purchase` / `reverse_sale`（静态 `_vat_deduction`/`_vat_rate`） |
+| `engine_finance.py` | `FinanceEngine` | `record_purchase` / `record_sale` / `reverse_purchase` / `reverse_sale`；身份策略走 `policy.entity_profile.vat_deduction_enabled`，税率 `_vat_rate(taxpayer_type)` |
 | `engine_journal.py` | `JournalEngine` | `post(ledger_id, move_type, source) -> AccountMove`（17 个 `_build_*` 方法） |
 | `engine_ledger.py` | `LedgerEngine` | `update_balance` / `get_balance` / `get_trial_balance` |
 | `engine_tax.py` | `TaxAccrualEngine` | `execute(account_id, period, taxpayer_type)` 月结税金计提 |
@@ -370,10 +370,10 @@ class FinanceEngine:
     def record_sale(self, order, *, force=False)                # 生成销售凭证 + COGS
     def reverse_purchase(self, order_id, *, force=False)
     def reverse_sale(self, order_id, *, force=False)
+    def _account_config(self, business_date)                    # 按业务日期解析身份
     @staticmethod
-    def _vat_deduction(account) -> bool                         # 纳税人类型判定
-    @staticmethod
-    def _vat_rate(account) -> Decimal
+    def _vat_rate(taxpayer_type: str) -> Decimal                # 默认增值税率
+# 下单前抵扣资格：policy.entity_profile.vat_deduction_enabled(account)
 ```
 
 ### 5.4 凭证引擎（余额变更唯一入口）
@@ -582,7 +582,7 @@ def get_user_from_token(token: str, db: Session) -> models.User | None
 | `end_of_day(dt)` | 返回当日 23:59:59（截止时间查询统一入口） |
 | `get_or_404(db, model, id, account_id)` | 查询实体，不存在抛 BusinessError 404 |
 
-期间/季度/幂等哈希等日期工具统一在 `backend/utils/period.py`（`parse_period`、`period_bounds`、`quarter_bounds`、`period_hash`）。
+期间/季度/幂等哈希等日期工具统一在 `backend/utils/period.py`（`parse_period`、`period_bounds`、`quarter_bounds`、`month_start`、`next_month_start`、`quarter_start`、`next_quarter_start`、`vat_calendar_window`、`period_hash`）。
 
 `backend/crud/base.py` 公共函数：
 

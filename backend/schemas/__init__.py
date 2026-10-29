@@ -1,7 +1,9 @@
 # schemas 包统一导出
 # 所有公共 schema 类从此处导出，确保 from schemas import XXX 向后兼容
 
-from .account import AccountOut, AccountUpdate, AccountCreate
+from .account import (
+    AccountOut, AccountUpdate, AccountCreate, TaxpayerIdentityCorrectionCreate,
+)
 
 from .common import (
     ReportOverview, PaginatedResponse, PersonalSummary,
@@ -62,6 +64,7 @@ from .bank import BankAccountBase, BankAccountCreate, BankAccountUpdate, BankAcc
 __all__ = [
     # account
     "AccountOut", "AccountUpdate", "AccountCreate",
+    "TaxpayerIdentityCorrectionCreate",
     # common
     "ReportOverview", "PaginatedResponse", "PersonalSummary",
     # product

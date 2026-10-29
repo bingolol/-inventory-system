@@ -6,6 +6,7 @@ from sqlalchemy.orm import Session
 
 from database import get_db
 from account_dep import get_account_id, get_operator
+from enums import TaxpayerType
 from errors import BusinessError, ErrorCode
 from uow import unit_of_work
 from commands.base import dispatch
@@ -16,11 +17,13 @@ from crud.finance import (
     list_vat_declarations,
     declarations_by_period,
 )
-from crud.finance.tax_declarations import (
-    declaration_legacy_period, derive_tax_status, resolve_vat_period,
-)
+from crud.finance.tax_declarations import derive_tax_status
 from services.taxpayer_history import identity_segments
-from utils.period import month_period_to_quarter, parse_period_bounds
+from services.vat_periods import is_legacy_period, resolve_vat_period
+from utils.period import (
+    month_period_to_quarter, month_start, next_month_start, next_quarter_start,
+    parse_period_bounds, quarter_start,
+)
 from models_finance import IncomeTaxDeclaration
 from schemas.finance import (
     VATDeclarationCreate, VATDeclarationOut,
@@ -154,13 +157,13 @@ def _declaration_periods_for_window(db: Session, account_id: int,
     labels = []
     for segment_start, segment_end, taxpayer_type, _record in identity_segments(
             db, account, start, end_exclusive):
-        if taxpayer_type == "small_scale":
+        if taxpayer_type == TaxpayerType.SMALL_SCALE:
             labels.append(f"{segment_start.year}-Q{(segment_start.month - 1) // 3 + 1}")
             continue
-        cursor = _month_start(segment_start)
+        cursor = month_start(segment_start)
         while cursor < segment_end:
             labels.append(f"{cursor.year}-{cursor.month:02d}")
-            cursor = _next_month_start(cursor)
+            cursor = next_month_start(cursor)
 
     periods = {}
     for label in dict.fromkeys(labels):
@@ -232,26 +235,6 @@ def get_declaration_status(
     return results
 
 
-def _month_start(value: date) -> date:
-    return date(value.year, value.month, 1)
-
-
-def _next_month_start(value: date) -> date:
-    if value.month == 12:
-        return date(value.year + 1, 1, 1)
-    return date(value.year, value.month + 1, 1)
-
-
-def _quarter_start(value: date) -> date:
-    return date(value.year, (value.month - 1) // 3 * 3 + 1, 1)
-
-
-def _next_quarter_start(value: date) -> date:
-    start = _quarter_start(value)
-    month = start.month + 3
-    return date(start.year + (month - 1) // 12, (month - 1) % 12 + 1, 1)
-
-
 def _year_periods(db: Session, account_id: int, today: date):
     """按身份历史生成 [年初, 今天] 内已开始的申报属期。
 
@@ -273,9 +256,9 @@ def _year_periods(db: Session, account_id: int, today: date):
 
     periods = {}
     for segment_start, segment_end, taxpayer_type in merged:
-        is_small = taxpayer_type == "small_scale"
-        cursor = _quarter_start(segment_start) if is_small else _month_start(segment_start)
-        advance = _next_quarter_start if is_small else _next_month_start
+        is_small = taxpayer_type == TaxpayerType.SMALL_SCALE
+        cursor = quarter_start(segment_start) if is_small else month_start(segment_start)
+        advance = next_quarter_start if is_small else next_month_start
         while cursor < segment_end:
             boundary = advance(cursor)
             overlap_start = max(segment_start, cursor)
@@ -363,7 +346,7 @@ def list_declarations(
             "taxpayer_type": d.taxpayer_type,
             "period_start": d.period_start.isoformat() if d.period_start else None,
             "period_end": d.period_end.isoformat() if d.period_end else None,
-            "legacy_period": declaration_legacy_period(db, account_id, d),
+            "legacy_period": is_legacy_period(db, account_id, d),
             "vat_payable_l1": float(d.vat_payable_l1),
             "total_revenue_l1": float(d.total_revenue_l1),
             "snapshot_at": d.snapshot_at.isoformat() if d.snapshot_at else None,

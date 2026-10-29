@@ -37,6 +37,7 @@ from services.report_contract import (
 )
 from services.report_versions import current_report
 from utils import Q2, _d, end_of_day
+from utils.period import month_start
 
 CUMULATIVE_CHECK_CODE = 'cumulative_bridge'
 UNALLOCATED_PROFIT_CHECK_CODE = 'unallocated_profit_bridge'
@@ -97,10 +98,6 @@ def _year_start(report: dict) -> str:
     return (report.get('periods') or {}).get('year_start') or f"{report['period_end'][:4]}-01-01"
 
 
-def _month_start(value: date) -> date:
-    return value.replace(day=1)
-
-
 def _next_period_start(report_type: str, value: date) -> date:
     if report_type == 'monthly':
         if value.month == 12:
@@ -122,7 +119,7 @@ def _periods_between(report_type: str, start: str, end: str) -> list[dict]:
     """按报表类型列出缺失属期；起点与终点都包含在缺失范围内。"""
     if start > end:
         return []
-    cursor = _month_start(_parse_date(start))
+    cursor = month_start(_parse_date(start))
     boundary = _parse_date(end)
     periods = []
     while cursor <= boundary:
@@ -193,7 +190,7 @@ def _prior_from_saved_version(db: Session, account_id: int, report: dict):
         'period_end': version.period_end,
         'values': _values_from_snapshot(version.snapshot),
         'missing_periods': _periods_between(
-            report_type, _month_start(_parse_date(version.period_end) + timedelta(days=1)).isoformat(),
+            report_type, month_start(_parse_date(version.period_end) + timedelta(days=1)).isoformat(),
             _day_before(period_start)),
     }
 

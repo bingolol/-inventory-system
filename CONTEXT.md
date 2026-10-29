@@ -110,8 +110,8 @@ Routers → (Commands / 直接调用) → FinanceEngines → ORM
 
 | 分类 | 字段 |
 |------|------|
-| **纳税人类型** | `Account.taxpayer_type_l3`（general / small_scale） |
-| **纳税人身份历史** | `TaxpayerTypeHistory`（`effective_period` + `is_initial`）：建账写初始身份，改类型写生效月份；完全无历史时解析按当前类型（视为未变更），但待办/报表不据此认定历史征期；已有历史但缺初始记录时拒绝猜测并报错；存量补录用 `scripts/backfill_taxpayer_history.py`（AP-22 一次性迁移脚本，默认审计，--apply 备份后写入） |
+| **纳税人类型** | `Account.taxpayer_type_l3`（general / small_scale；仅表示账本当前值，历史业务日期一律走身份解析器） |
+| **纳税人身份历史** | `TaxpayerTypeHistory`（`effective_date` + `basis` + `confirmation_status` + `superseded_by_id`）：建账写已确认初始记录，初始生效日默认建账当天（L3 政策配置）；改类型必须带生效日期和依据，追加新记录，不原地改；解析器按业务日期取最近一条未更正且已确认的记录，缺生效日、未确认、早于基线或无记录时阻断过账与申报；旧库不迁移、不补录 |
 | **商品属性** | `Product.track_inventory_l3`（是否追踪库存）, `Product.purchase_price_l3`, `Product.sale_price_l3`, `Product.min_stock_l3` |
 | **固定资产参数** | `FixedAsset.depreciation_method_l3`, `FixedAsset.useful_life_l3`, `FixedAsset.salvage_rate_l3` |
 | **发票认证** | `Invoice.certification_status_l3` |

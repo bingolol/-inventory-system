@@ -1,6 +1,5 @@
 """税务申报：增值税/企业所得税/资产折旧明细"""
 
-import re
 from datetime import datetime, timedelta
 from decimal import Decimal
 from sqlalchemy.orm import Session
@@ -11,7 +10,7 @@ from enums import (InvoiceDirection, InvoiceType,
                    CertificationStatus, TaxpayerType)
 from services.taxpayer_history import identity_segments, resolve_identity_record
 from utils import _d, Q2
-from utils.period import month_period_to_quarter, period_bounds, period_end_date, quarter_bounds
+from utils.period import month_period_to_quarter, period_end_date, quarter_bounds
 from errors import BusinessError, ErrorCode
 from accounting_engine import AccountingEngine
 from policy.entity_profile import load_account_with_profile, load_profile
@@ -25,98 +24,11 @@ from lineage import reads, TIER_L1, TIER_L2, TIER_L3, TIER_L4
 
 _engine = AccountingEngine()
 
-_VAT_PERIOD_PATTERN = re.compile(r"^\d{4}-(Q[1-4]|0[1-9]|1[0-2])$")
-_VAT_IDENTITY_TYPES = ("small_scale", "general")
-
 # 小规模销项发票的可用税率由政策层按所属期给出；CRUD 只调用校验，不内置税率表。
 
 
 def _quarter_range(year: int, quarter: int):
     return quarter_bounds(year, quarter)
-
-
-def _vat_calendar_window(period: str) -> dict:
-    """属期格式只决定日历范围；类型和可申报区间由身份历史决定。"""
-    if not isinstance(period, str) or not _VAT_PERIOD_PATTERN.match(period):
-        raise BusinessError(
-            code=ErrorCode.VALIDATION_ERROR,
-            data={"details": "申报属期必须为 YYYY-Qn 或 YYYY-MM，如 2026-Q2 / 2026-06"},
-        )
-    if "-Q" in period:
-        start, end_exclusive = quarter_bounds(int(period[:4]), int(period[-1]))
-        return {
-            "is_quarter": True,
-            "start": start.date(),
-            "end_exclusive": end_exclusive.date(),
-        }
-    start, end = period_bounds(period)
-    return {
-        "is_quarter": False,
-        "start": start,
-        "end_exclusive": end + timedelta(days=1),
-    }
-
-
-def resolve_vat_period(db: Session, account_id: int, period: str,
-                       taxpayer_type: str | None = None) -> dict:
-    """按确认的身份边界解析 VAT 属期类型与区间。
-
-    季度对应小规模、月度对应一般纳税人；格式只是申报节奏，若身份历史里
-    没有该节奏对应的身份，抛 VAT_PERIOD_TYPE_MISMATCH，而不是按格式猜类型。
-    """
-    window = _vat_calendar_window(period)
-    account = db.query(models.Account).filter(models.Account.id == account_id).first()
-    if not account:
-        raise BusinessError(code=ErrorCode.ACCOUNT_NOT_FOUND,
-                            data={"account_id": account_id})
-    segments = identity_segments(db, account, window["start"], window["end_exclusive"])
-    cadence_type = "small_scale" if window["is_quarter"] else "general"
-    present_types = {segment[2] for segment in segments}
-    if taxpayer_type:
-        if taxpayer_type not in _VAT_IDENTITY_TYPES:
-            raise BusinessError(code=ErrorCode.VALIDATION_ERROR,
-                                data={"details": "纳税人类型必须是 small_scale 或 general"})
-        if taxpayer_type != cadence_type or taxpayer_type not in present_types:
-            raise BusinessError(code=ErrorCode.VAT_PERIOD_TYPE_MISMATCH, data={
-                "period": period, "taxpayer_type": taxpayer_type})
-    else:
-        taxpayer_type = cadence_type
-        if taxpayer_type not in present_types:
-            raise BusinessError(code=ErrorCode.VAT_PERIOD_TYPE_MISMATCH, data={
-                "period": period,
-                "taxpayer_type": "general" if cadence_type == "small_scale" else "small_scale",
-            })
-    matching = [index for index, segment in enumerate(segments)
-                if segment[2] == taxpayer_type]
-    if matching != list(range(matching[0], matching[-1] + 1)):
-        raise BusinessError(code=ErrorCode.VALIDATION_ERROR, data={"details": (
-            f"属期 {period} 内身份多次切换，无法用一个申报区间覆盖；请核对身份历史")})
-    range_start = segments[matching[0]][0]
-    range_end_exclusive = segments[matching[-1]][1]
-    return {
-        "period": period,
-        "taxpayer_type": taxpayer_type,
-        "is_quarter": window["is_quarter"],
-        "period_start": range_start,
-        "period_end": range_end_exclusive - timedelta(days=1),
-        "start_at": datetime.combine(range_start, datetime.min.time()),
-        "end_at": datetime.combine(range_end_exclusive, datetime.min.time()),
-    }
-
-
-def declaration_legacy_period(db: Session, account_id: int, declaration) -> bool | None:
-    """已保存快照是否仍符合当前确认边界；身份不明时返回 None，不改快照。"""
-    try:
-        resolved = resolve_vat_period(
-            db, account_id, declaration.period, taxpayer_type=declaration.taxpayer_type)
-    except BusinessError as error:
-        if error.code in (ErrorCode.TAXPAYER_IDENTITY_UNCONFIRMED,
-                          ErrorCode.ACCOUNT_NOT_FOUND):
-            return None
-        return True
-    return (declaration.period_start != resolved["period_start"]
-            or declaration.period_end != resolved["period_end"]
-            or declaration.taxpayer_type != resolved["taxpayer_type"])
 
 
 def compute_carry_forward(db, account, start_date, profile=None):

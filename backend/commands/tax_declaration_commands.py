@@ -38,8 +38,9 @@ class DeclareVAT(Command):
 class DeclareVATHandler(CommandHandler):
     def handle(self, cmd: DeclareVAT, db: Any) -> Any:
         from crud.finance import aggregate_vat_invoices
-        from crud.finance.tax_declarations import compute_carry_forward, resolve_vat_period
+        from crud.finance.tax_declarations import compute_carry_forward
         from policy.policy_engine import calculate_vat as policy_vat
+        from services.vat_periods import resolve_vat_period
 
         # 类型与区间由身份历史决定；季度/月度格式只表达申报节奏。
         resolved = resolve_vat_period(

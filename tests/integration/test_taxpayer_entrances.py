@@ -97,6 +97,52 @@ class TestAccountTypeUpdate:
         assert len(_history(db, account_id)) == len(before)
 
 
+class TestIdentityCorrectionApi:
+    def test_correction_appends_record_and_is_account_scoped(self, client, db):
+        account_id = get_account_id()
+        changed = client.put(f'/api/accounts/{account_id}', json={
+            'name': '虚构更正账本', 'taxpayer_type': 'general',
+            'effective_date': '2026-06-17', 'basis': '一般纳税人登记通知书'}, headers=headers())
+        assert changed.status_code == 200, changed.text
+        change = _history(db, account_id)[-1]
+        other_id = client.post('/api/accounts', json={
+            'name': '虚构其他账本', 'code': 'CORRECTION-OTHER'}, headers=headers()).json()['id']
+        payload = {'effective_date': '2026-06-20', 'taxpayer_type': 'small_scale',
+                   'basis': '登记表更正到 6/20'}
+
+        cross = client.post(
+            f'/api/accounts/{other_id}/taxpayer-identities/{change.id}/correction',
+            json=payload, headers=headers())
+        assert cross.status_code == 422, cross.text
+
+        corrected = client.post(
+            f'/api/accounts/{account_id}/taxpayer-identities/{change.id}/correction',
+            json=payload, headers=headers())
+        assert corrected.status_code == 200, corrected.text
+        body = corrected.json()
+        assert body['superseded_record_id'] == change.id
+        assert body['account_id'] == account_id
+        assert body['taxpayer_type'] == 'small_scale'
+        assert body['effective_date'] == '2026-06-20'
+        db.expire_all()
+        rows = _history(db, account_id)
+        assert rows[-1].id == body['correction_id']
+        assert next(row for row in rows if row.id == change.id).superseded_by_id == body['correction_id']
+        assert resolve_identity_record(
+            db, db.get(models.Account, account_id), date(2026, 6, 20))['record_id'] == body['correction_id']
+
+    def test_correction_requires_date_type_and_basis(self, client, db):
+        record = _history(db, get_account_id())[0]
+        path = f'/api/accounts/{get_account_id()}/taxpayer-identities/{record.id}/correction'
+        missing_date = client.post(path, json={'taxpayer_type': 'general', 'basis': '更正'}, headers=headers())
+        assert missing_date.status_code == 422, missing_date.text
+        blank_basis = client.post(path, json={
+            'effective_date': '2025-12-01', 'taxpayer_type': 'general', 'basis': '  '}, headers=headers())
+        assert blank_basis.status_code == 422, blank_basis.text
+        assert '生效日期和依据' in blank_basis.json()['error']['message']
+        assert _history(db, get_account_id())[0].id == record.id
+
+
 class TestAssistantSwitch:
     def _select_account(self):
         from mcp_server import tools
@@ -111,7 +157,8 @@ class TestAssistantSwitch:
             tools.TOOL_HANDLERS['switch_taxpayer_type'](
                 {'taxpayer_type': 'general', 'effective_period': '2026-06'})
         assert failure.value.code is ErrorCode.VALIDATION_ERROR
-        assert 'effective_date' in failure.value.message
+        assert '生效日期' in failure.value.message
+        assert failure.value.data['deprecated_field'] == 'effective_period'
 
     def test_month_only_date_is_rejected_without_guessing_first_day(self):
         tools = self._select_account()
@@ -121,6 +168,7 @@ class TestAssistantSwitch:
                     {'taxpayer_type': 'general', 'effective_date': value})
             assert failure.value.code is ErrorCode.VALIDATION_ERROR
             assert 'YYYY-MM-DD' in failure.value.message
+            assert failure.value.data['field'] == 'effective_date'
 
     def test_dry_run_echoes_full_effective_date(self):
         tools = self._select_account()

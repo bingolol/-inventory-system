@@ -6,9 +6,8 @@ from sqlalchemy import inspect, text
 
 import models
 from commands.account_commands import CreateAccount, CreateAccountHandler
-from crud.base import (
-    create_account, delete_account, update_account,
-)
+from crud.base import create_account, delete_account
+from services.accounts import update_account_profile
 from crud.finance.tax_declarations import resolve_declaration_periods
 from database import Base
 from errors import BusinessError, ErrorCode
@@ -140,7 +139,7 @@ class TestInitialHistory:
         ]
         for kwargs, missing in cases:
             with pytest.raises(BusinessError) as failure:
-                update_account(db, account.id, account.name, "general", **kwargs)
+                update_account_profile(db, account.id, account.name, "general", **kwargs)
             assert failure.value.code is ErrorCode.VALIDATION_ERROR
             assert "修改纳税人类型必须提供生效日期和依据" in failure.value.message
             assert missing in failure.value.message
@@ -149,14 +148,14 @@ class TestInitialHistory:
 
     def test_update_account_ignores_date_when_type_unchanged(self, db):
         account = _account(db)
-        update_account(db, account.id, "改名账本", "small_scale",
+        update_account_profile(db, account.id, "改名账本", "small_scale",
                        effective_date=date(2026, 2, 10), basis="未变更")
         assert account.name == "改名账本"
         assert _history(db, account.id) == []
 
     def test_update_account_records_change_with_dates(self, db):
         account = _account(db)
-        update_account(db, account.id, account.name, "general",
+        update_account_profile(db, account.id, account.name, "general",
                        effective_date=date(2026, 2, 10), basis="变更登记通知书")
         rows = _history(db, account.id)
         assert [row.taxpayer_type_l3 for row in rows] == ["small_scale", "general"]

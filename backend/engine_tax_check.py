@@ -21,8 +21,9 @@ from sqlalchemy.orm import Session
 from models_finance import Ledger
 from crud.finance._snapshot import LedgerSnapshot
 from crud.finance.tax_declarations import (
-    aggregate_vat_invoices, resolve_declaration_periods, resolve_vat_period,
+    aggregate_vat_invoices, resolve_declaration_periods,
 )
+from services.vat_periods import resolve_vat_period
 from utils import _d, Q2
 from utils.period import parse_period
 
