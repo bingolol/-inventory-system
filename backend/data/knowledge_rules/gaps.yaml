@@ -203,46 +203,4 @@ gaps:
   scope: global
   status: waived
   source_note: 《中华人民共和国个人所得税法》；国家税务总局公告2018年第61号 / 工资薪金累计预扣法
-# T8-A 只落前 8 个交易场景；以下 7 个场景显式列为 pending 缺口，规则正文由 T8-B 补。
-- target_type: transaction_scene
-  target_key: personal_advance
-  reason: 个人垫付场景列入 T8-B，本批只登记显式缺口，不写规则正文。
-  scope: global
-  status: pending
-  source_note: T8-A 批次范围 / 个人垫付场景规则与来源待 T8-B 补齐
-- target_type: transaction_scene
-  target_key: asset_impairment
-  reason: 资产减值场景列入 T8-B，本批只登记显式缺口，不写规则正文。
-  scope: global
-  status: pending
-  source_note: T8-A 批次范围 / 资产减值场景规则与来源待 T8-B 补齐
-- target_type: transaction_scene
-  target_key: non_operating
-  reason: 营业外场景列入 T8-B，本批只登记显式缺口，不写规则正文。
-  scope: global
-  status: pending
-  source_note: T8-A 批次范围 / 营业外场景规则与来源待 T8-B 补齐
-- target_type: transaction_scene
-  target_key: deemed_sale
-  reason: 视同销售场景列入 T8-B，本批只登记显式缺口，不写规则正文。
-  scope: global
-  status: pending
-  source_note: T8-A 批次范围 / 视同销售场景规则与来源待 T8-B 补齐
-- target_type: transaction_scene
-  target_key: bank_reconciliation
-  reason: 银行对账场景列入 T8-B，本批只登记显式缺口，不写规则正文。
-  scope: global
-  status: pending
-  source_note: T8-A 批次范围 / 银行对账场景规则与来源待 T8-B 补齐
-- target_type: transaction_scene
-  target_key: long_term_prepaid
-  reason: 长期待摊场景列入 T8-B，本批只登记显式缺口，不写规则正文。
-  scope: global
-  status: pending
-  source_note: T8-A 批次范围 / 长期待摊场景规则与来源待 T8-B 补齐
-- target_type: transaction_scene
-  target_key: reports
-  reason: 报表场景列入 T8-B，本批只登记显式缺口，不写规则正文。
-  scope: global
-  status: pending
-  source_note: T8-A 批次范围 / 报表场景规则与来源待 T8-B 补齐
+# T8-B 完成后，15 个交易场景均有 active 规则，不再保留交易场景 pending 缺口。

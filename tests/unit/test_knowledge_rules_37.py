@@ -35,6 +35,8 @@ SAMPLE_RULE_IDS = {
 SCENE_RULE_IDS = {
     'ACC-TS-001', 'ACC-TS-002', 'ACC-TS-003', 'ACC-TS-004',
     'ACC-TS-005', 'ACC-TS-006', 'ACC-TS-007', 'ACC-TS-008',
+    'ACC-TS-009', 'ACC-TS-010', 'ACC-TS-011', 'ACC-TS-012',
+    'ACC-TS-013', 'ACC-TS-014', 'ACC-TS-015',
 }
 
 
@@ -65,7 +67,7 @@ def knowledge_client(seeded):
 
 
 def test_five_sample_rows_have_structured_learning_cards(catalog):
-    """#34 五个样例行与 T8-A 八个交易场景有结构化学习卡；其余规则保持空卡。"""
+    """#34 五个样例行与 T8-A/T8-B 十五个交易场景有结构化学习卡；其余规则保持空卡。"""
     cards = {rule.rule_id: rule.learning_card for rule in catalog.rules
              if rule.learning_card}
     assert set(cards) == SAMPLE_RULE_IDS | SCENE_RULE_IDS
@@ -117,7 +119,7 @@ def test_seed_copies_learning_card_and_stays_idempotent(db, catalog):
 
     counts = apply_catalog(db, catalog)
     db.commit()
-    assert counts['unchanged'] == 189
+    assert counts['unchanged'] == 196
     assert counts['updated'] == 0
     assert check_catalog(db, catalog) == []
 
@@ -165,8 +167,8 @@ def test_api_exposes_learning_card_and_searches_card_text(knowledge_client):
     assert coverage.status_code == 200
     gaps = knowledge_client.get('/api/knowledge/gaps')
     assert gaps.status_code == 200
-    assert gaps.json()['total'] == coverage.json()['summary']['gaps'] == 41
-    assert coverage.json()['summary']['active'] == 158
+    assert gaps.json()['total'] == coverage.json()['summary']['gaps'] == 34
+    assert coverage.json()['summary']['active'] == 165
     assert coverage.json()['summary']['missing'] == 0
     assert coverage.json()['summary']['conflicts'] == 0
 

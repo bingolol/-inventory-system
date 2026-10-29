@@ -48,8 +48,8 @@ def test_rule_search_and_coverage_counts_match_api(client, db):
     assert coverage.status_code == 200
     summary = coverage.json()['summary']
     assert summary == {
-        'total': 199, 'active': 158, 'gaps': 41,
-        'pending': 7, 'pending_rules': 3, 'pending_targets': 1,
+        'total': 199, 'active': 165, 'gaps': 34,
+        'pending': 0, 'pending_rules': 3, 'pending_targets': 1,
         'missing': 0, 'conflicts': 0,
     }
 

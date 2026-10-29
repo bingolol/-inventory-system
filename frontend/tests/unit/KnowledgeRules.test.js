@@ -81,6 +81,15 @@ const coverage = {
       rule_ids: ['TAX-VAT-001'], pending_rule_ids: [], gap_reason: '',
     }],
   },
+  transaction_scenes: {
+    total: 1, active: 1, gaps: 0, pending: 0, missing: 0, conflicts: 0,
+    items: [{
+      target_type: 'transaction_scene', target_key: 'personal_advance',
+      label: 'personal_advance 个人垫付', status: 'active',
+      rule_id: 'ACC-TS-009', version: 1, rule_ids: ['ACC-TS-009'],
+      pending_rule_ids: [], gap_reason: '',
+    }],
+  },
   summary,
 }
 
@@ -152,6 +161,7 @@ describe('规则库页面', () => {
     expect(wrapper.get('[data-testid="kr-count-conflicts"]').text()).toContain('0')
     expect(wrapper.get('[data-testid="kr-coverage-table"]').text()).toContain('资产负债表')
     expect(wrapper.get('[data-testid="kr-coverage-table"]').text()).toContain('业务场景')
+    expect(wrapper.get('[data-testid="kr-coverage-table"]').text()).toContain('交易场景')
 
     const gapList = wrapper.get('[data-testid="kr-gap-list"]')
     expect(gapList.text()).toContain('缺口清单（1）')
@@ -203,6 +213,24 @@ describe('规则库页面', () => {
     expect(wrapper.get('[data-testid="kr-search-gaps"]').text())
       .toContain('模板无取数键，暂不建规则')
     expect(wrapper.text()).toContain('没有匹配规则')
+    wrapper.unmount()
+  })
+
+  it('交易场景可筛选，目标显示中文场景名', async () => {
+    const wrapper = render()
+    await flushPromises()
+
+    expect(wrapper.vm.targetGroups.map(group => group.type)).toContain('transaction_scene')
+    const target = wrapper.vm.coverageTargets
+      .find(item => item.value === 'transaction_scene:personal_advance')
+    expect(target.display).toBe('交易场景 个人垫付')
+
+    wrapper.vm.targetValue = 'transaction_scene:personal_advance'
+    await wrapper.vm.search()
+    await flushPromises()
+    expect(listKnowledgeRules).toHaveBeenLastCalledWith({
+      target_type: 'transaction_scene', target_key: 'personal_advance',
+    })
     wrapper.unmount()
   })
 

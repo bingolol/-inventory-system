@@ -7,7 +7,7 @@
       <h3>检索</h3>
       <div class="kr-search-bar">
         <el-select v-model="targetValue" clearable filterable
-          placeholder="全部范围：报表行 / 科目 / 税种 / 业务场景"
+          placeholder="全部范围：报表行 / 科目 / 税种 / 业务场景 / 交易场景"
           class="kr-select" data-testid="kr-search-target">
           <el-option-group v-for="group in targetGroups" :key="group.type" :label="group.label">
             <el-option v-for="item in group.options" :key="item.value"
@@ -22,7 +22,7 @@
         <el-button :disabled="rulesLoading" @click="resetSearch">重置</el-button>
       </div>
       <p class="kr-hint">
-        可按报表行、科目、税种、业务场景或关键词检索；目标没有规则时显示显式缺口，不把空白当作已覆盖。
+        可按报表行、科目、税种、业务场景、交易场景或关键词检索；目标没有规则时显示显式缺口，不把空白当作已覆盖。
       </p>
       <el-alert v-if="rulesError" type="error" :closable="false" :title="rulesError" />
     </section>
@@ -161,8 +161,9 @@ import ReportRuleDetail from '../components/ReportRuleDetail.vue'
 
 const TARGET_TYPE_LABELS = {
   report_line: '报表行', account: '科目', tax_type: '税种', business_scene: '业务场景',
+  transaction_scene: '交易场景',
 }
-const TARGET_TYPES = ['report_line', 'account', 'tax_type', 'business_scene']
+const TARGET_TYPES = ['report_line', 'account', 'tax_type', 'business_scene', 'transaction_scene']
 const STATEMENT_LABELS = {
   balance_sheet: '资产负债表', income_statement: '利润表', cash_flow_statement: '现金流量表',
 }
@@ -172,6 +173,13 @@ const TAX_TYPE_LABELS = {
 const SCENE_LABELS = {
   small_scale: '小规模纳税人', general: '一般纳税人',
   wage: '工资个税', export_or_exempt: '出口/免税',
+}
+const TRANSACTION_SCENE_LABELS = {
+  sales: '销售', purchase: '采购', sales_return: '退货', discount: '折扣',
+  wage: '工资', fixed_asset: '固定资产', intangible_asset: '无形资产',
+  expense: '费用', personal_advance: '个人垫付', asset_impairment: '资产减值',
+  non_operating: '营业外', deemed_sale: '视同销售',
+  bank_reconciliation: '银行对账', long_term_prepaid: '长期待摊', reports: '报表',
 }
 const STATUS_LABELS = {
   active: '已覆盖', gap: '显式缺口', waived: '暂不建规则',
@@ -204,6 +212,7 @@ function targetLabel(item) {
   }
   if (type === 'tax_type') return `税种 ${TAX_TYPE_LABELS[key] || key}`
   if (type === 'business_scene') return `业务场景 ${SCENE_LABELS[key] || key}`
+  if (type === 'transaction_scene') return `交易场景 ${TRANSACTION_SCENE_LABELS[key] || key}`
   if (type === 'account') return `科目 ${item?.label || key}`
   return item?.label || key
 }
@@ -218,6 +227,7 @@ function linkLabel(link) {
   if (type === 'account') return `科目 ${key}`
   if (type === 'tax_type') return `税种 ${TAX_TYPE_LABELS[key] || key}`
   if (type === 'business_scene') return `业务场景 ${SCENE_LABELS[key] || key}`
+  if (type === 'transaction_scene') return `交易场景 ${TRANSACTION_SCENE_LABELS[key] || key}`
   return `${type} ${key}`
 }
 
@@ -264,7 +274,7 @@ const coverageTargets = computed(() => {
   if (!value) return []
   const groups = [
     ...Object.values(value.reports || {}),
-    value.accounts, value.taxes, value.business_scenes,
+    value.accounts, value.taxes, value.business_scenes, value.transaction_scenes,
   ].filter(Boolean)
   const seen = new Set()
   const items = []
@@ -311,6 +321,7 @@ const coverageGroups = computed(() => {
     { label: '科目', group: value.accounts },
     { label: '税种', group: value.taxes },
     { label: '业务场景', group: value.business_scenes },
+    { label: '交易场景', group: value.transaction_scenes },
   ].filter(row => row.group)
     .map(row => ({ label: row.label, ...row.group }))
 })
