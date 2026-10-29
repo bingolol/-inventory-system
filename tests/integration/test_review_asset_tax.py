@@ -8,7 +8,9 @@ from test_intake_business import complete_purchase, headers
 @pytest.mark.parametrize('general,total,tax,asset_value', [(False, '113.00', '10.00', '113.00'), (True, '100.00', '13.00', '87.00'), (True, '113.00', '13.00', '100.00')])
 def test_explicit_tax_change_reposts_correct_voucher(client, general, total, tax, asset_value):
     if general:
-        response = client.put(f'/api/accounts/{get_account_id()}', json={'name': '虚构一般纳税人', 'taxpayer_type': 'general'}, headers=headers())
+        response = client.put(f'/api/accounts/{get_account_id()}', json={
+            'name': '虚构一般纳税人', 'taxpayer_type': 'general',
+            'effective_date': '2026-01-01', 'basis': '测试一般纳税人登记'}, headers=headers())
         assert response.status_code == 200, response.text
     intake_id, _ = complete_purchase(client, '虚构税额更正.pdf')
     base = f'/api/intakes/{intake_id}/business'

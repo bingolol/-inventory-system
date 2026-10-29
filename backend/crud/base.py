@@ -1,7 +1,7 @@
 """公共函数：订单号生成、操作日志、库存查询"""
 
 import logging
-from datetime import datetime
+from datetime import date
 from sqlalchemy.orm import Session
 import models
 from errors import BusinessError, ErrorCode
@@ -63,24 +63,45 @@ def get_account(db: Session, account_id: int):
     return db.query(models.Account).filter(models.Account.id == account_id).first()
 
 
+def _missing_change_fields(effective_date, basis) -> list[str]:
+    missing = []
+    if effective_date is None:
+        missing.append("生效日期（effective_date）")
+    if not (basis or "").strip():
+        missing.append("依据（basis）")
+    return missing
+
+
 def update_account(db: Session, account_id: int, name: str, taxpayer_type: str = None,
                    effective_date=None, basis: str = None):
     account = db.query(models.Account).filter(models.Account.id == account_id).first()
     if not account:
         return None
-    account.name = name
     if taxpayer_type is not None and taxpayer_type != account.taxpayer_type_l3:
+        missing = _missing_change_fields(effective_date, basis)
+        if missing:
+            raise BusinessError(
+                code=ErrorCode.VALIDATION_ERROR,
+                data={"details": "修改纳税人类型必须提供生效日期和依据；缺少："
+                                  + "、".join(missing)},
+            )
         old_type = account.taxpayer_type_l3
+        account.name = name
         record_type_change(db, account, taxpayer_type,
                            effective_date=effective_date, basis=basis)
         log_op(db, account_id, "update", "account", account_id,
                f"纳税人类型变更: {old_type} -> {taxpayer_type}")
+    else:
+        if effective_date is not None or (basis or "").strip():
+            logger.info("账本 %s 纳税人类型未变化，忽略传入的生效日期和依据", account_id)
+        account.name = name
     db.flush()
     return account
 
 
-def create_account(db: Session, name: str, type: str = "company", code: str = "", taxpayer_type: str = "small_scale"):
-    """创建新账本，自动生成唯一 code"""
+def create_account(db: Session, name: str, type: str = "company", code: str = "", taxpayer_type: str = "small_scale",
+                   initial_effective_date: date | None = None):
+    """创建新账本，自动生成唯一 code，并写入已确认的初始身份记录。"""
     if not code:
         # 自动生成 code：取名字拼音首字母或用递增数字
         import time
@@ -88,7 +109,8 @@ def create_account(db: Session, name: str, type: str = "company", code: str = ""
     account = models.Account(name=name, type=type, code=code, taxpayer_type_l3=taxpayer_type)
     db.add(account)
     db.flush()
-    record_initial_history(db, account, taxpayer_type)
+    record_initial_history(db, account, taxpayer_type,
+                           effective_date=initial_effective_date, basis="账本创建")
     return account
 
 

@@ -41,7 +41,8 @@ def test_late_official_invoice_does_not_silently_link_conflicting_intake(client)
 
 def test_undeducted_asset_repeated_and_changed_invoice_updates_preserve_tax_treatment(client):
     response = client.put(f'/api/accounts/{get_account_id()}', json={
-        'name': '虚构未抵扣公司', 'taxpayer_type': 'general'}, headers=headers())
+        'name': '虚构未抵扣公司', 'taxpayer_type': 'general',
+        'effective_date': '2026-01-01', 'basis': '测试一般纳税人登记'}, headers=headers())
     assert response.status_code == 200, response.text
     intake_id, _ = complete_purchase(client, '未抵扣资产.pdf')
     base = f'/api/intakes/{intake_id}/business'

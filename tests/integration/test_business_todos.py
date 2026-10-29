@@ -186,8 +186,8 @@ def test_historical_identity_is_resolved_by_period_not_current_type(client):
     from test_report_evidence import upload, review_body
     identity = tools.get_connection_context({})['identity']
     tools.set_current_account({'account_id': get_account_id(), 'instance_id': identity['instance_id']})
-    assert tools.TOOL_HANDLERS['switch_taxpayer_type']({'taxpayer_type': 'small_scale', 'effective_period': '2026-01'})['ok']
-    assert tools.TOOL_HANDLERS['switch_taxpayer_type']({'taxpayer_type': 'general', 'effective_period': '2026-10'})['ok']
+    assert tools.TOOL_HANDLERS['switch_taxpayer_type']({'taxpayer_type': 'small_scale', 'effective_date': '2026-01-01'})['ok']
+    assert tools.TOOL_HANDLERS['switch_taxpayer_type']({'taxpayer_type': 'general', 'effective_date': '2026-10-01'})['ok']
     version = create_version(client)
     evidence, _ = upload(client, version)
     reviewed = client.post('/api/report-versions/evidence/review', headers=headers(), json=review_body(version, evidence,
@@ -284,8 +284,8 @@ def test_certification_period_is_unknown_until_explicit_evidence_confirmed(clien
     from mcp_server import tools
     identity = tools.get_connection_context({})['identity']
     tools.set_current_account({'account_id': get_account_id(), 'instance_id': identity['instance_id']})
-    tools.TOOL_HANDLERS['switch_taxpayer_type']({'taxpayer_type': 'small_scale', 'effective_period': '2026-01'})
-    tools.TOOL_HANDLERS['switch_taxpayer_type']({'taxpayer_type': 'general', 'effective_period': '2026-10'})
+    tools.TOOL_HANDLERS['switch_taxpayer_type']({'taxpayer_type': 'small_scale', 'effective_date': '2026-01-01'})
+    tools.TOOL_HANDLERS['switch_taxpayer_type']({'taxpayer_type': 'general', 'effective_date': '2026-10-01'})
     invoice = client.post('/api/invoices', json={'invoice_no': 'FICTIONAL-JULY-OCT', 'direction': 'in',
         'invoice_type': 'special', 'counterparty_name': '虚构供应商', 'issue_date': '2026-07-10',
         'tax_rate': '0.13', 'amount_with_tax': '113', 'amount_without_tax': '100', 'tax_amount': '13'}, headers=headers())
