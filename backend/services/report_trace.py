@@ -23,9 +23,10 @@ from reports.dsl import Formula
 from reports.engine import ReportEngine
 from services.report_contract import (
     DEFAULT_COLUMN, STATEMENT_LABELS, STATEMENT_PREFIX, STATEMENTS,
-    anchor_key, format_amount, resolve_report_target, serialize_explanation,
+    anchor_key, format_amount, load_warning, resolve_report_target, serialize_explanation,
     serialize_source_link, serialize_warnings,
 )
+from services.report_labels import warning_check_label
 from services.knowledge_rules import describe_rule_refs
 from services.report_metrics import review_history_rows
 from services.report_versions import current_report
@@ -1238,12 +1239,65 @@ def _rules_for_components(db: Session, components: list[dict], statement: str,
             'line_gap_reason': line_gap}
 
 
+def _line_no_from_code(line) -> int | None:
+    try:
+        return int(str(line).rsplit('-', 1)[-1])
+    except (TypeError, ValueError):
+        return None
+
+
+def _synthetic_warning_for(db: Session, account_id: int, *, statement: str, line: str,
+                           column: str | None, version_id: int | None,
+                           anchor: str | None):
+    line_code = _line_code(statement, 0)
+    if str(line).upper() not in (line_code.upper(), '0'):
+        return None
+    query = db.query(ReportWarning).filter(
+        ReportWarning.account_id == account_id,
+        ReportWarning.row_code == line_code,
+    )
+    if column:
+        query = query.filter(ReportWarning.column_code.in_((column, '')))
+    if anchor:
+        query = query.filter(ReportWarning.anchor_key == anchor)
+    elif version_id is not None:
+        query = query.filter(ReportWarning.version_id == version_id)
+    rows = query.order_by(ReportWarning.id).all()
+    if not rows:
+        return None
+    if len(rows) > 1:
+        raise BusinessError(
+            code=ErrorCode.REPORT_TRACE_INVALID,
+            data={'details': f'虚拟行 {line_code} 对应多条警告，请从警告工作台指定 warning_id'},
+        )
+    return rows[0]
+
+
 def build_number_trace(db: Session, account_id: int, *, statement: str, line: str,
                        column: str | None = None, version_id: int | None = None,
-                       anchor: str | None = None) -> dict:
+                       anchor: str | None = None, warning_id: int | None = None) -> dict:
     if statement not in STATEMENTS:
         raise BusinessError(code=ErrorCode.REPORT_TRACE_INVALID,
                             data={'details': f'不支持的报表：{statement}'})
+    if warning_id is not None:
+        warning = load_warning(db, account_id, warning_id)
+        if _line_no_from_code(line) == 0:
+            expected = _line_code(statement, 0)
+            if str(warning.row_code).upper() != expected.upper():
+                raise BusinessError(
+                    code=ErrorCode.REPORT_TRACE_INVALID,
+                    data={'details': f'警告行次与下钻行次不一致：{warning.row_code}/{expected}'},
+                )
+            return build_warning_trace(db, account_id, warning=warning,
+                                       statement=statement, column=column)
+    elif _line_no_from_code(line) == 0:
+        warning = _synthetic_warning_for(
+            db, account_id, statement=statement, line=line, column=column,
+            version_id=version_id, anchor=anchor,
+        )
+        if warning is not None:
+            return build_warning_trace(db, account_id, warning=warning,
+                                       statement=statement, column=column)
     report, version, resolved_anchor, fingerprint = resolve_report_target(
         db, account_id, version_id=version_id, anchor=anchor,
     )
@@ -1352,6 +1406,95 @@ def build_number_trace(db: Session, account_id: int, *, statement: str, line: st
         'anchor_key': resolved_anchor,
         'version_id': version.id if version else None,
         'report_fingerprint': fingerprint,
+    }
+
+
+def _synthetic_components(db: Session, warning: ReportWarning) -> list[dict]:
+    if warning.check_code != 'missing_depreciation':
+        return []
+    from services.business_readiness import missing_depreciation
+    try:
+        as_of = datetime.strptime(warning.period_end, '%Y-%m-%d').date()
+    except (TypeError, ValueError):
+        return []
+    label = str(warning.field_label or '').strip()
+    rows = [
+        row for row in missing_depreciation(db, warning.account_id, as_of)
+        if not label or row.get('asset_name') == label
+    ]
+    return [{
+        'label': f"{row.get('asset_name') or label or '固定资产'} 缺折旧",
+        'amount': '待确认',
+        'period': '、'.join(row.get('periods') or []),
+        'account_code': '1602',
+        'rule_ids': ['ACC-GL-1602'],
+        'tax_rule_ids': [],
+        'gap_reason': '',
+        'sources': [],
+        'note': '该资产存在未计提折旧月份，需按正式计提入口处理',
+    } for row in rows]
+
+
+def build_warning_trace(db: Session, account_id: int, *, warning: ReportWarning,
+                        statement: str, column: str | None = None) -> dict:
+    """虚拟警告行的下钻：只展示警告来源，不查询不存在的报表第 0 行。"""
+    if warning.version_id is not None:
+        report, version, resolved_anchor, fingerprint = resolve_report_target(
+            db, account_id, version_id=warning.version_id)
+    else:
+        report, version, resolved_anchor, fingerprint = resolve_report_target(
+            db, account_id, anchor=warning.anchor_key)
+    column = column or warning.column_code or DEFAULT_COLUMN[statement]
+    period_start = warning.period_start or report.get('period_start')
+    period_end = warning.period_end or report.get('period_end')
+    components = _synthetic_components(db, warning)
+    warnings = serialize_warnings(db, account_id, [warning])
+    drafts = _drafts_for(db, account_id, resolved_anchor, statement,
+                         warning.row_code, version=version)
+    rule_ids = ['ACC-GL-1602'] if warning.check_code == 'missing_depreciation' else []
+    rules = rules_for_trace(db, rule_ids, as_of=period_end, account_id=account_id)
+    check_label = warning_check_label(warning.check_code)
+    source_text = warning.source_text or '无原文'
+    unknowns = [{
+        'code': 'synthetic_warning',
+        'item': warning.field_label or warning.row_code,
+        'amount': None,
+        'message': (f'内部校验“{check_label}”：{source_text}；'
+                    '该警告不是报表行，不能按报表行拆金额或当作0。'),
+    }]
+    return {
+        'amount': None,
+        'unit': warning.unit or '元',
+        'period': f'{period_start}~{period_end}',
+        'statement': statement,
+        'statement_label': STATEMENT_LABELS[statement],
+        'line': {'code': warning.row_code,
+                 'label': warning.field_label or warning.row_code, 'row': 0},
+        'column': column,
+        'formula': source_text,
+        'components': components,
+        'difference': {'amount': None, 'reason': '该警告不是报表行，没有报表金额可对差额'},
+        'unexplained_balance': None,
+        'unknowns': unknowns,
+        'rules': rules,
+        'tax_rule_ids': [],
+        'source_summary': source_text,
+        'source_links': [],
+        'comparison': {
+            'available': False,
+            'reason': '该警告来自内部校验，不是报表行，没有上期/年初报表行可对比',
+            'component_changes': [], 'historical': [], 'readonly': True,
+            'note': '变化解释只读：不改变金额，也不自动生成结论。',
+        },
+        'baseline_diff': None,
+        'warnings': warnings,
+        'explanation_drafts': drafts,
+        'status': 'unknown',
+        'coverage_status': 'unknown',
+        'anchor_key': resolved_anchor,
+        'version_id': version.id if version else None,
+        'report_fingerprint': fingerprint,
+        'synthetic_warning': True,
     }
 
 

@@ -174,7 +174,8 @@ class TestFillList:
         result = build_fill_list(db, 1, version_id=version.id, compare_version_id=0)
         row = _row(result, 'CF-1', 'period_amount')
         assert row['suggested_value'] == '500.00'
-        assert 'bank_transaction#7' in row['source_summary']
+        assert '银行流水#7' in row['source_summary']
+        assert 'bank_transaction' not in row['source_summary']
 
     def test_compare_version_shows_old_to_new(self, db, ledger):
         report = _seed_report(db)

@@ -440,6 +440,14 @@ class TestIncomeTaxBridge:
         assert bridge['declaration_id'] == declaration.id
         assert bridge['payment_ids'] == [payment.id]
         assert bridge['columns'][0]['note'].startswith('账面负债含增值税')
+        sources = {item['key']: item['source'] for item in bridge['columns']}
+        assert sources['book_payable'] == '资产负债表第36行·期末余额（账内）'
+        assert sources['book_expense'] == '利润表第31行·本年累计（账内）'
+        assert sources['declared_prepaid'] == f'申报快照#{declaration.id}'
+        assert sources['declared_due'] == f'申报快照#{declaration.id}'
+        assert sources['paid'] == f'缴款记录#{payment.id}'
+        assert not any('end_amount' in item['source'] or 'cumulative_amount' in item['source']
+                       for item in bridge['columns'])
 
 
 class TestDifferencePolicy:

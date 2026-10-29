@@ -37,18 +37,23 @@ def _require_same_id(path_id: int, body_id: int, label: str) -> None:
 
 @router.get('/report-versions/{version_id}/trace')
 def version_trace(version_id: int, statement: str = Query(...), line: str = Query(...),
-                  column: str | None = Query(None), account_id: int = Depends(get_account_id),
+                  column: str | None = Query(None),
+                  warning_id: int | None = Query(None, gt=0),
+                  account_id: int = Depends(get_account_id),
                   db: Session = Depends(get_db)) -> dict:
     return ReportTraceService.trace(db, account_id, statement=statement, line=line,
-                                    column=column, version_id=version_id)
+                                    column=column, version_id=version_id,
+                                    warning_id=warning_id)
 
 
 @router.get('/report-trace')
 def anchor_trace(anchor_key: str = Query(...), statement: str = Query(...),
                  line: str = Query(...), column: str | None = Query(None),
+                 warning_id: int | None = Query(None, gt=0),
                  account_id: int = Depends(get_account_id), db: Session = Depends(get_db)) -> dict:
     return ReportTraceService.trace(db, account_id, statement=statement, line=line,
-                                    column=column, anchor=anchor_key)
+                                    column=column, anchor=anchor_key,
+                                    warning_id=warning_id)
 
 
 def _precheck_target(version_id: int | None, anchor_key: str | None) -> ReportPrecheckQuery:

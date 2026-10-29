@@ -9,6 +9,7 @@ from services.report_contract import (
     list_source_links, load_warning, resolve_report_target, warning_task_key,
 )
 from services.report_trace import build_number_trace
+from services.report_labels import warning_check_label
 from services.knowledge_rules import describe_rule_refs
 from services.report_versions import load_version
 from utils import Q2, _d
@@ -60,6 +61,8 @@ def _latest_decision(db: Session, account_id: int, warning_id: int):
 
 
 def _source_summary(trace: dict) -> str:
+    if trace.get('source_summary'):
+        return trace['source_summary']
     components = trace.get('components') or []
     if not components:
         return '规则待补充' if trace.get('status') == 'unknown' else '无逐项来源'
@@ -132,12 +135,15 @@ def build_preview(db: Session, account_id: int, data) -> dict:
               if warning.column_code in VALID_COLUMNS[statement]
               else DEFAULT_COLUMN[statement])
     trace = build_number_trace(db, account_id, statement=statement, line=line_code,
-                               column=column, **trace_kwargs)
+                               column=column, warning_id=warning.id, **trace_kwargs)
     column_label = COLUMN_LABELS.get(column, column)
     statement_label = STATEMENT_LABELS[statement]
     field_label = warning.field_label or (trace.get('line') or {}).get('label') or line_code
     decision = _latest_decision(db, account_id, warning.id)
     rule_ids = list((decision.payload or {}).get('rule_ids') or []) if decision else []
+    if line_no == 0 and not rule_ids:
+        rule_ids = [rule.get('id') for rule in (trace.get('rules') or [])
+                    if rule.get('id') and rule.get('id') != 'RULE-PENDING']
     page_current = warning.current_value
     page_expected = warning.expected_value
     unit_note = '' if warning.unit == '元' else f'（页面单位：{warning.unit}；系统账面单位：元，需换算后核对）'
@@ -148,12 +154,24 @@ def build_preview(db: Session, account_id: int, data) -> dict:
     rule_refs = describe_rule_refs(db, rule_ids, as_of=warning.period_end,
                                    account_id=account_id)
     rules = format_rule_refs(rule_refs)
-    title = f'{statement_label}第{line_no}行{field_label}（{column_label}）差异说明'
+    if line_no == 0:
+        title = f'{field_label}（{warning_check_label(warning.check_code)}）差异说明'
+    else:
+        title = f'{statement_label}第{line_no}行{field_label}（{column_label}）差异说明'
+    locator = (f'内部校验 / {field_label} / {column_label}' if line_no == 0
+               else f'{statement_label} / 第{line_no}行 / {field_label} / {column_label}')
+    table_label = '内部校验' if line_no == 0 else statement_label
+    line_label = field_label if line_no == 0 else f'第{line_no}行 {field_label}'
 
+    source_title = {
+        'external_tax_page': '税务网页提示',
+        'internal_check': '内部校验提示',
+        'user_note': '用户备注',
+    }.get(warning.source, '警告原文')
     body_plain = '\n'.join([
-        f'税务网页提示：{warning.source_text or "未保存原文"}',
+        f'{source_title}：{warning.source_text or "未保存原文"}',
         '',
-        f'定位：{statement_label} / 第{line_no}行 / {field_label} / {column_label} / 单位：{warning.unit}',
+        f'定位：{locator} / 单位：{warning.unit}',
         f'涉及期间：{period}',
         f'页面值：{column_label} {format_amount(page_current, warning.unit) or "未提供"}；'
         f'期望值 {format_amount(page_expected, warning.unit) or "未提供"}（{COLUMN_MEANING.get(column, column)}）'
@@ -166,10 +184,10 @@ def build_preview(db: Session, account_id: int, data) -> dict:
         f'依据：{rules}',
     ])
     body_markdown = '\n'.join([
-        '### 税务网页提示', warning.source_text or '未保存原文', '',
+        f'### {source_title}', warning.source_text or '未保存原文', '',
         '### 定位',
-        f'- 表：{statement_label}',
-        f'- 行次：第{line_no}行 {field_label}',
+        f'- 表：{table_label}',
+        f'- 行次：{line_label}',
         f'- 列名：{column_label}',
         f'- 单位：{warning.unit}',
         f'- 涉及期间：{period}', '',

@@ -12,6 +12,7 @@ from services.report_contract import (
     STATEMENT_LABELS, STATEMENT_PREFIX, STATEMENTS,
     format_amount, list_warnings, resolve_report_target,
 )
+from services.report_labels import source_type_label
 from services.report_versions import load_version
 from utils import Q2, _d
 
@@ -55,7 +56,7 @@ def _source_summary(row: dict, column: str, status: str) -> str:
                 date = f"（{entry['move_date']}）" if entry.get('move_date') else ''
                 parts.append(f"凭证{entry['move_name']}{date}")
             elif entry.get('source_type'):
-                parts.append(f"{entry['source_type']}#{entry.get('source_id')}")
+                parts.append(f"{source_type_label(entry['source_type'])}#{entry.get('source_id')}")
         if len(entries) > 3:
             parts.append(f"等{len(entries)}笔")
         return '；'.join(parts)

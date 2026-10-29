@@ -630,24 +630,24 @@ def _income_tax_bridge(db: Session, account_id: int, report: dict) -> dict:
 
     columns = [
         {'key': 'book_payable', 'label': '资产负债表第36行 应交税费（期末，含各税种）',
-         'amount': format_amount(book_payable), 'source': 'BS-36 end_amount',
+         'amount': format_amount(book_payable), 'source': '资产负债表第36行·期末余额（账内）',
          'note': '账面负债含增值税、附加税等，不能只当作企业所得税'},
         {'key': 'book_expense', 'label': '利润表第31行 所得税费用（本年累计）',
-         'amount': format_amount(book_expense), 'source': 'IS-31 cumulative_amount',
+         'amount': format_amount(book_expense), 'source': '利润表第31行·本年累计（账内）',
          'note': '按权责发生制计入当期损益'},
         {'key': 'declared_prepaid', 'label': '申报表第30行 本年累计已预缴所得税额',
          'amount': format_amount(declared_prepaid),
-         'source': (f'IncomeTaxDeclaration#{declaration.id}'
+         'source': (f'申报快照#{declaration.id}'
                     if declaration is not None else '缺少同属期申报快照'),
          'note': '外部申报事实；缺快照时保持未知，不当作 0'},
         {'key': 'declared_due', 'label': '申报表第32行 本期应补（退）所得税额',
          'amount': format_amount(declared_due),
-         'source': (f'IncomeTaxDeclaration#{declaration.id}'
+         'source': (f'申报快照#{declaration.id}'
                     if declaration is not None else '缺少同属期申报快照'),
          'note': '按累计税基、减免和已预缴计算的本期应补（退）'},
-        {'key': 'paid', 'label': '已缴所得税（tax_type=income_tax）',
+        {'key': 'paid', 'label': '已缴所得税（所得税缴款）',
          'amount': format_amount(paid),
-         'source': ('Payment#' + ','.join(str(row.id) for row in payments)
+         'source': ('缴款记录#' + ','.join(str(row.id) for row in payments)
                     if payments else '未找到已归属属期的所得税缴款记录'),
          'note': '实际缴款；没有记录时保持未知，不当作 0'},
     ]

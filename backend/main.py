@@ -11,11 +11,11 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
-from fastapi.responses import FileResponse
 from sqlalchemy.orm import Session
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 
 import workspace
+from frontend_static import mount_frontend
 from instance_identity import get_runtime_identity
 from database import get_db, init_db
 import models, schemas, crud
@@ -654,15 +654,7 @@ if os.path.exists(uploads_dir):
 # 前端静态文件（生产环境）
 frontend_dist = workspace.get_frontend_dist_dir()
 if os.path.exists(frontend_dist):
-    class NoCacheStaticFiles(StaticFiles):
-        async def get_response(self, path: str, scope):
-            response = await super().get_response(path, scope)
-            if path == "" or path.endswith(".html") or "text/html" in response.headers.get("content-type", ""):
-                response.headers["Cache-Control"] = "no-cache, no-store, must-revalidate"
-                response.headers["Pragma"] = "no-cache"
-                response.headers["Expires"] = "0"
-            return response
-    app.mount("/", NoCacheStaticFiles(directory=frontend_dist, html=True), name="frontend")
+    mount_frontend(app, frontend_dist)
 
 if __name__ == "__main__":
     # ── 单实例保护：探测端口，已占用则提示退出 ──

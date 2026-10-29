@@ -601,11 +601,11 @@ def serialize_explanation(db: Session, row: ReportExplanationDraft) -> dict:
     }
 
 
-def _target_key_for(report: dict, target_key: str) -> str:
+def _target_key_for(report: dict, target_key: str, *, warning: ReportWarning | None = None) -> str:
     """校验说明草稿 target_key 能定位到报表行，并归一为 statement:BS-36。
 
     #34：说明草稿可以只解释一个正常数字，但定位必须真实存在，
-    不允许用自由文本或跨表行次冒充。
+    不允许用自由文本或跨表行次冒充。带 warning_id 的虚拟警告行例外。
     """
     text = str(target_key or '').strip()
     if ':' not in text:
@@ -623,6 +623,9 @@ def _target_key_for(report: dict, target_key: str) -> str:
         raise BusinessError(code=ErrorCode.REPORT_CONTRACT_INVALID,
                             data={'details': f'说明草稿 target_key 行次无效：{target_key}'})
     line_no = int(line)
+    if (line_no == 0 and warning is not None
+            and str(warning.row_code).upper() == f'{prefix}-0'):
+        return f'{statement}:{prefix}-0'
     for row in report.get(statement) or []:
         if str(row.get('line_no')) == str(line_no):
             return f'{statement}:{prefix}-{row.get("line_no")}'
@@ -685,7 +688,7 @@ def create_explanation(db: Session, account_id: int, data, operator: str) -> dic
                             data={'details': '说明草稿 anchor_key 与所挂对象不一致'})
 
     report = _report_for_explanation(db, account_id, anchor, version_id)
-    target_key = _target_key_for(report, data.target_key)
+    target_key = _target_key_for(report, data.target_key, warning=warning)
 
     revision = 1
     if data.supersedes_id is not None:
