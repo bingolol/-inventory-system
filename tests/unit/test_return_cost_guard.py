@@ -14,7 +14,7 @@ None。引擎 `InventoryEngine.outbound()` 写流水时同时锁定
 ADR D-9 同时禁止回退 `Inventory.average_cost_l4`（期间新采购/新销售会产生
 无会计意义的退货差异并污染利润表）。
 """
-from datetime import datetime
+from datetime import date, datetime
 from decimal import Decimal
 
 import pytest
@@ -31,6 +31,11 @@ def _seed(db, unit_cost, total_cost=Decimal("500"), with_move=True):
     """已完成销售单 + 出库流水。unit_cost=None 会被列默认值落成 0"""
     db.add(models.Account(id=1, name="测试账本", type="company", code="test",
                           taxpayer_type_l3="small_scale"))
+    db.add(models.TaxpayerTypeHistory(
+        account_id=1, taxpayer_type_l3="small_scale",
+        effective_period="2026-06", effective_date=date(2026, 6, 1),
+        basis="测试基线", confirmation_status="confirmed",
+        confirmed_at=datetime(2026, 6, 1), is_initial=True))
     db.add(models.Product(id=10, account_id=1, name="测试商品", sku="T1",
                           track_inventory_l3=True))
     db.add(models.SaleOrder(id=100, account_id=1, order_no="XS-001",

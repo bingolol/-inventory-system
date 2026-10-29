@@ -35,6 +35,33 @@ def _out_invoice(db, invoice_no, issue_date, revenue, rate):
     db.commit()
 
 
+class TestNewAccountBaseline:
+    """网页建账默认今天时，当期属期仍可用。"""
+
+    def test_new_account_current_period_status_and_pending(self, client, db):
+        code = f"NEW-BASELINE-{uuid.uuid4().hex[:8]}"
+        created = client.post("/api/accounts", json={
+            "name": "虚构新账本", "code": code, "taxpayer_type": "small_scale",
+        }, headers=HEADERS)
+        assert created.status_code == 200, created.text
+        account_id = created.json()["id"]
+        headers = make_headers("user", account_id=account_id)
+        today = date.today()
+        period = f"{today.year}-{today.month:02d}"
+        expected = f"{today.year}-Q{(today.month - 1) // 3 + 1}"
+
+        status = client.get("/api/tax/declaration-status", params={
+            "period": period, "tax_type": "vat"}, headers=headers)
+        assert status.status_code == 200, status.text
+        rows = status.json()
+        assert [row["period"] for row in rows] == [expected]
+        assert rows[0]["period_start"] == today.isoformat()
+
+        pending = client.get("/api/tax/pending-declarations", headers=headers)
+        assert pending.status_code == 200, pending.text
+        assert any(item["period"] == expected for item in pending.json())
+
+
 class TestVATDeclaration:
     """VAT 申报声明"""
 

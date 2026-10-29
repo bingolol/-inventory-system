@@ -225,6 +225,37 @@ class TestInitialHistory:
         assert resolve_identity_record(db, account, date(2026, 6, 19))["taxpayer_type_l3"] == "general"
         assert resolve_identity_record(db, account, date(2026, 6, 20))["taxpayer_type_l3"] == "small_scale"
 
+    def test_backdated_change_on_legacy_account_uses_prior_day_baseline(self, db):
+        account = _account(db, created_at=datetime(2026, 7, 14))
+        change = record_type_change(
+            db, account, "general",
+            effective_date=date(2026, 6, 17), basis="回溯登记为一般纳税人")
+        rows = _history(db, account.id)
+        baseline = next(row for row in rows if row.is_initial)
+        assert baseline.effective_date == date(2026, 6, 16)
+        assert baseline.confirmation_status == "unconfirmed"
+        assert change.effective_date == date(2026, 6, 17)
+        with pytest.raises(BusinessError) as failure:
+            resolve_identity_record(db, account, date(2026, 6, 16))
+        assert failure.value.data["reason"] == "unconfirmed"
+        assert resolve_identity_record(
+            db, account, date(2026, 6, 17))["taxpayer_type_l3"] == "general"
+
+    def test_future_change_does_not_update_current_type(self, db):
+        account, _, _ = _switch_account(db)
+        record_type_change(
+            db, account, "small_scale",
+            effective_date=date(2027, 1, 1), basis="未来转回小规模")
+        assert account.taxpayer_type_l3 == "general"
+        assert resolve_identity_record(
+            db, account, date(2026, 10, 30))["taxpayer_type_l3"] == "general"
+
+    def test_initial_history_requires_explicit_type(self, db):
+        account = _account(db, taxpayer_type="")
+        with pytest.raises(BusinessError) as failure:
+            record_initial_history(db, account)
+        assert failure.value.code is ErrorCode.VALIDATION_ERROR
+
 
 class TestHistoricalResolution:
     """按生效日解析身份，未知边界拒绝猜测。"""
@@ -418,6 +449,25 @@ class TestCorrection:
         assert resolve_identity_record(db, account, date(2026, 6, 19))["taxpayer_type_l3"] == "small_scale"
         assert resolve_identity_record(db, account, date(2026, 6, 20))["taxpayer_type_l3"] == "general"
 
+    def test_correction_syncs_current_account_type(self, db):
+        account = _account(db, taxpayer_type="general")
+        _row(db, account.id, "small_scale", date(2025, 12, 1), is_initial=True)
+        change = _row(db, account.id, "general", date(2026, 6, 17))
+        correct_identity_record(
+            db, change.id, effective_date=date(2026, 6, 17),
+            taxpayer_type="small_scale", basis="更正为小规模")
+        assert account.taxpayer_type_l3 == "small_scale"
+
+    def test_correction_rejects_record_from_other_account(self, db):
+        _, _, change = _switch_account(db, code="switch-a")
+        other = _account(db, code="other", taxpayer_type="general")
+        with pytest.raises(BusinessError) as failure:
+            correct_identity_record(
+                db, change.id, account_id=other.id,
+                effective_date=date(2026, 6, 17),
+                taxpayer_type="general", basis="跨账本更正")
+        assert failure.value.code is ErrorCode.VALIDATION_ERROR
+
 
 class TestIdentitySegments:
     """按身份边界把区间切成左闭右开段。"""
@@ -448,12 +498,16 @@ class TestIdentitySegments:
         assert failure.value.code is ErrorCode.TAXPAYER_IDENTITY_UNCONFIRMED
         assert failure.value.data["reason"] == "unconfirmed"
 
-    def test_start_before_baseline_raises(self, db):
+    def test_start_before_baseline_clamps_to_baseline(self, db):
         account, _, _ = _switch_account(db)
-        with pytest.raises(BusinessError) as failure:
-            identity_segments(db, account, date(2025, 11, 1), date(2026, 1, 1))
-        assert failure.value.code is ErrorCode.TAXPAYER_IDENTITY_UNCONFIRMED
-        assert failure.value.data["reason"] == "before_baseline"
+        segments = identity_segments(db, account, date(2025, 11, 1), date(2026, 1, 1))
+        assert len(segments) == 1
+        assert segments[0][0] == date(2025, 12, 1)
+        assert segments[0][2] == "small_scale"
+
+    def test_window_entirely_before_baseline_returns_empty(self, db):
+        account, _, _ = _switch_account(db)
+        assert identity_segments(db, account, date(2025, 9, 1), date(2025, 11, 1)) == []
 
     def test_inverted_range_returns_empty(self, db):
         account, _, _ = _switch_account(db)

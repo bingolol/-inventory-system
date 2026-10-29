@@ -1,5 +1,5 @@
 """纳税人身份历史：日级解析、变更、更正与区间切分。"""
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from typing import Optional
 
 from sqlalchemy.orm import Session
@@ -139,9 +139,15 @@ def record_initial_history(db: Session, account, taxpayer_type: Optional[str] = 
     if existing:
         return existing
     effective = _initial_date(account, effective_period, effective_date)
+    chosen_type = taxpayer_type or account.taxpayer_type_l3
+    if chosen_type not in _IDENTITY_TYPES:
+        raise BusinessError(
+            code=ErrorCode.VALIDATION_ERROR,
+            data={"details": "账本初始纳税人类型缺失，请明确提供小规模或一般纳税人"},
+        )
     row = models.TaxpayerTypeHistory(
         account_id=account.id,
-        taxpayer_type_l3=taxpayer_type or account.taxpayer_type_l3 or "small_scale",
+        taxpayer_type_l3=chosen_type,
         effective_period=effective.strftime("%Y-%m"),
         effective_date=effective,
         basis=basis,
@@ -167,10 +173,16 @@ def record_type_change(db: Session, account, new_type: str, *,
         )
     effective = _as_date(effective_date)
     if not _active_rows(db, account.id).first():
-        baseline_date = min(_as_date(account.created_at), effective)
+        if not account.taxpayer_type_l3:
+            raise BusinessError(
+                code=ErrorCode.VALIDATION_ERROR,
+                data={"details": "账本当前纳税人类型缺失，请先补录初始身份"},
+            )
+        created = _as_date(account.created_at)
+        baseline_date = created if created < effective else effective - timedelta(days=1)
         db.add(models.TaxpayerTypeHistory(
             account_id=account.id,
-            taxpayer_type_l3=account.taxpayer_type_l3 or "small_scale",
+            taxpayer_type_l3=account.taxpayer_type_l3,
             effective_period=baseline_date.strftime("%Y-%m"),
             effective_date=baseline_date,
             basis="变更前身份（推断，待确认）",
@@ -197,17 +209,22 @@ def record_type_change(db: Session, account, new_type: str, *,
         is_initial=False,
     )
     db.add(row)
-    account.taxpayer_type_l3 = new_type
+    if effective <= date.today():
+        account.taxpayer_type_l3 = new_type
     db.flush()
     return row
 
 
 def correct_identity_record(db: Session, record_id: int, *,
+                            account_id: Optional[int] = None,
                             effective_date=None, taxpayer_type: Optional[str] = None,
                             basis: Optional[str] = None):
     """新增更正记录并让旧记录指向它；旧记录的其他字段保持不变。"""
-    record = db.query(models.TaxpayerTypeHistory).filter(
-        models.TaxpayerTypeHistory.id == record_id).first()
+    query = db.query(models.TaxpayerTypeHistory).filter(
+        models.TaxpayerTypeHistory.id == record_id)
+    if account_id is not None:
+        query = query.filter(models.TaxpayerTypeHistory.account_id == account_id)
+    record = query.first()
     if record is None:
         raise BusinessError(code=ErrorCode.VALIDATION_ERROR,
                             data={"details": f"身份记录不存在：ID={record_id}"})
@@ -235,21 +252,41 @@ def correct_identity_record(db: Session, record_id: int, *,
     db.flush()
     record.superseded_by_id = correction.id
     db.flush()
+    account = db.query(models.Account).filter(
+        models.Account.id == record.account_id).first()
+    if account is not None:
+        try:
+            current = resolve_identity_record(db, account, date.today())
+            account.taxpayer_type_l3 = current["taxpayer_type_l3"]
+            db.flush()
+        except BusinessError:
+            pass
     return correction
 
 
 def identity_segments(db: Session, account, start_date, end_date):
-    """把区间切成 [(start, end_exclusive, type, record)]；不明边界拒绝猜测。"""
+    """把区间切成 [(start, end_exclusive, type, record)]；不明边界拒绝猜测。
+
+    属期窗口早于首条身份生效日时，从生效日开始切，不把“账本尚未开始”的
+    区间当作身份不明；单个业务日期早于基线仍由 resolve_identity_record 阻断。
+    """
     start = _as_date(start_date)
     end = _as_date(end_date)
     if start >= end:
         return []
-    rows = _active_rows(db, account.id).filter(
-        models.TaxpayerTypeHistory.effective_date.isnot(None)).all()
+    rows = _active_rows(db, account.id).all()
+    if not rows:
+        raise _identity_error(account.id, start, "no_record")
+    if any(row.effective_date is None for row in rows):
+        raise _identity_error(account.id, start, "missing_effective_date")
+    earliest = min(row.effective_date for row in rows)
+    effective_start = max(start, earliest)
+    if effective_start >= end:
+        return []
     boundaries = sorted({
-        row.effective_date for row in rows if start < row.effective_date < end})
+        row.effective_date for row in rows if effective_start < row.effective_date < end})
     segments = []
-    points = [start, *boundaries]
+    points = [effective_start, *boundaries]
     for index, segment_start in enumerate(points):
         segment_end = points[index + 1] if index + 1 < len(points) else end
         record = resolve_identity_record(db, account, segment_start)

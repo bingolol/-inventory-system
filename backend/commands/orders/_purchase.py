@@ -18,7 +18,7 @@ from errors import BusinessError, ErrorCode
 from utils import Q2
 from engine_inventory import InventoryEngine
 from engine_finance import FinanceEngine
-from policy.entity_profile import vat_deduction_enabled
+from services.taxpayer_history import resolve_identity_record
 from lineage import reads, writes, TIER_L1, TIER_L3
 
 
@@ -57,7 +57,8 @@ def return_purchase_order(db, account_id, operator, order_id, return_date, reaso
             )
 
     account = db.query(models.Account).filter(models.Account.id == account_id).first()
-    enable_vat_deduction = vat_deduction_enabled(account)
+    identity = resolve_identity_record(db, account, return_date)
+    enable_vat_deduction = identity["taxpayer_type_l3"] == "general"
 
     # 先找原始发票（真相源）
     original_invoice = db.query(models.Invoice).filter(
