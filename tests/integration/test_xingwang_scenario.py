@@ -19,6 +19,7 @@ import database
 import models
 from models_finance import Ledger, LedgerAccount, LedgerAccountBalance
 from finance_integration import CHART_OF_ACCOUNTS
+from factories import ensure_identity_baseline
 
 
 @pytest.fixture(autouse=True)
@@ -45,6 +46,7 @@ def setup_db(monkeypatch):
     acc = models.Account(id=1, name="兴旺电子", code="xingwang", type="company", taxpayer_type_l3="small_scale")
     db.add(acc)
     db.flush()
+    ensure_identity_baseline(db, acc)
     ledger = Ledger(code="xingwang", name="兴旺电子", type="company", taxpayer_type_l3="small_scale")
     db.add(ledger)
     db.flush()

@@ -1,4 +1,6 @@
 """集成测试：会计准则检查 (routers/accounting_check.py)"""
+from datetime import date, datetime
+
 import pytest
 
 from helpers import make_headers
@@ -96,9 +98,13 @@ class TestCheckVatHistoricalProfile:
         db.add(account)
         db.flush()
         db.add(TaxpayerTypeHistory(
-            account_id=99, taxpayer_type_l3="small_scale", effective_period="2024-01"))
+            account_id=99, taxpayer_type_l3="small_scale", effective_period="2024-01",
+            effective_date=date(2024, 1, 1), basis="测试身份变更",
+            confirmation_status="confirmed", confirmed_at=datetime(2026, 1, 1)))
         db.add(TaxpayerTypeHistory(
-            account_id=99, taxpayer_type_l3="general", effective_period="2026-01"))
+            account_id=99, taxpayer_type_l3="general", effective_period="2026-01",
+            effective_date=date(2026, 1, 1), basis="测试身份变更",
+            confirmation_status="confirmed", confirmed_at=datetime(2026, 1, 1)))
         db.commit()
 
         headers = {**HEADERS, "X-Account-ID": "99"}

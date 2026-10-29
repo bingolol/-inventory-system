@@ -55,8 +55,13 @@ class TaxpayerTypeHistory(Base):
     id = Column(Integer, primary_key=True, index=True)
     account_id = Column(Integer, ForeignKey("accounts.id"), nullable=False, index=True)
     taxpayer_type_l3 = Column(String(20), nullable=False, comment="纳税人类型: small_scale / general")
-    effective_period = Column(String(7), nullable=False, default="", comment="生效期间 YYYY-MM")
-    is_initial = Column(Boolean, default=False, nullable=False, comment="是否初始身份；初始身份适用于更早期间")
+    effective_period = Column(String(7), nullable=False, default="", comment="生效期间 YYYY-MM（由生效日推导，兼容旧数据）")
+    effective_date = Column(Date, nullable=True, comment="身份生效日；为空表示未核实")
+    basis = Column(Text, nullable=False, default="", comment="身份依据（登记表/文书/确认人）")
+    confirmation_status = Column(String(20), nullable=False, default="unconfirmed", comment="确认状态: unconfirmed / confirmed")
+    confirmed_at = Column(DateTime, nullable=True, comment="确认时间")
+    superseded_by_id = Column(Integer, nullable=True, comment="被哪条更正记录取代")
+    is_initial = Column(Boolean, default=False, nullable=False, comment="是否初始身份；初始身份只覆盖生效日及之后")
     changed_at = Column(DateTime, default=datetime.now, comment="变更时间")
 
 

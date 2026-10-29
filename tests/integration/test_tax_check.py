@@ -1,4 +1,6 @@
 """通过软件和助手公开入口核对税务金额，全部使用隔离账本。"""
+from datetime import date, datetime
+
 from helpers import make_headers, get_account_id
 import pytest
 
@@ -55,12 +57,20 @@ def test_assistant_and_software_return_identical_readonly_results(client):
     assert any(tool['name'] == 'check_tax' for tool in tools.TOOL_TEMPLATES)
 
 
-def test_other_account_without_ledger_is_missing_and_assistant_cannot_override_account(client):
+def test_other_account_without_ledger_is_missing_and_assistant_cannot_override_account(client, db):
     from mcp_server import tools
     from errors import BusinessError
+    from models import TaxpayerTypeHistory
     other = client.post('/api/accounts', json={'name': '虚构未初始化账本', 'code': 'TAX-CHECK-OTHER'}, headers=headers())
     assert other.status_code == 200, other.text
     other_id = other.json()['id']
+    db.add(TaxpayerTypeHistory(
+        account_id=other_id, taxpayer_type_l3="small_scale",
+        effective_period="2020-01", effective_date=date(2020, 1, 1),
+        basis="测试基线", confirmation_status="confirmed",
+        confirmed_at=datetime(2026, 1, 1),
+    ))
+    db.commit()
     args = {'period': '2026-09', 'income_tax': '0'}
     other_headers = make_headers(operator='user', account_id=other_id)
     response = client.get('/api/tax/check', params=args, headers=other_headers)

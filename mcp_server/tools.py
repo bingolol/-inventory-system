@@ -3044,6 +3044,8 @@ def switch_taxpayer_type(arguments: dict) -> dict:
         )
 
     from database import SessionLocal, _request_write_perm
+    from services.taxpayer_history import record_type_change
+    from utils.period import validate_period
     import models
     account_id = account_context.require_account_id()
     db = SessionLocal()
@@ -3053,13 +3055,12 @@ def switch_taxpayer_type(arguments: dict) -> dict:
         if not account:
             raise BusinessError(code=ErrorCode.ACCOUNT_NOT_FOUND, data={'account_id': account_id})
         old_type = account.taxpayer_type_l3
-        account.taxpayer_type_l3 = taxpayer_type
-        th = models.TaxpayerTypeHistory(
-            account_id=account_id,
-            taxpayer_type_l3=taxpayer_type,
-            effective_period=effective_period,
+        year, month = validate_period(effective_period)
+        record_type_change(
+            db, account, taxpayer_type,
+            effective_date=date(year, month, 1),
+            basis=f"助手切换纳税人类型（生效期间 {effective_period}）",
         )
-        db.add(th)
         db.commit()
         result = {"old_type": old_type, "new_type": taxpayer_type, "effective_period": effective_period}
         return {

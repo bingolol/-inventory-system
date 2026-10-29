@@ -1,5 +1,5 @@
 """Issue #40 — MCP vat/applicable 资源与统一政策函数一致。"""
-from datetime import date
+from datetime import date, datetime
 from decimal import Decimal
 
 from helpers import get_account_id
@@ -62,9 +62,13 @@ def test_mcp_vat_applicable_uses_period_taxpayer_type(client, db):
     account = db.query(Account).filter(Account.id == get_account_id()).one()
     account.taxpayer_type_l3 = "general"
     db.add(TaxpayerTypeHistory(
-        account_id=account.id, taxpayer_type_l3="small_scale", effective_period="2024-01"))
+        account_id=account.id, taxpayer_type_l3="small_scale", effective_period="2024-01",
+        effective_date=date(2024, 1, 1), basis="测试身份变更",
+        confirmation_status="confirmed", confirmed_at=datetime(2026, 1, 1)))
     db.add(TaxpayerTypeHistory(
-        account_id=account.id, taxpayer_type_l3="general", effective_period="2026-01"))
+        account_id=account.id, taxpayer_type_l3="general", effective_period="2026-01",
+        effective_date=date(2026, 1, 1), basis="测试身份变更",
+        confirmation_status="confirmed", confirmed_at=datetime(2026, 1, 1)))
     db.flush()
     _declaration(db, "2024-Q3", Decimal("300000"), date(2024, 7, 1), date(2024, 9, 30))
 

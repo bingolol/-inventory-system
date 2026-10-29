@@ -27,6 +27,7 @@ from models import (
 from models_finance import (
     Ledger, LedgerAccount, LedgerAccountBalance, AccountMove, AccountMoveLine,
 )
+from tests.factories import ensure_identity_baseline
 from engine_finance import FinanceEngine
 from engine_tax import TaxAccrualEngine
 from utils.period import period_hash, parse_period
@@ -52,6 +53,8 @@ def small_scale_account(db):
     a = Account(id=1, name="小规模测试", type="company", code="ss-test",
                 taxpayer_type_l3="small_scale")
     db.add(a)
+    db.flush()
+    ensure_identity_baseline(db, a)
     db.commit()
     return a
 
@@ -62,6 +65,8 @@ def general_account(db):
     a = Account(id=2, name="一般纳税人测试", type="company", code="gn-test",
                 taxpayer_type_l3="general")
     db.add(a)
+    db.flush()
+    ensure_identity_baseline(db, a)
     db.commit()
     return a
 

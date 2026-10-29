@@ -141,7 +141,7 @@ class TestQuarterEndMonthClose:
         _, declaration = _declare(db, _account_id(db), "2026-Q1")
         assert _d(declaration.vat_payable_l1) == Decimal("400.00")  # 附加税基数
         assert _d(declaration.output_tax_l1) == Decimal("1400.00")  # 票面税额合计
-        assert db.query(models.TaxpayerTypeHistory).count() == 0
+        assert db.query(models.TaxpayerTypeHistory).filter_by(is_initial=False).count() == 0
 
     def test_special_invoice_pushes_quarter_over_threshold(self, db, ledger):
         """普票 25 万 + 3% 专票 5 万 = 正好 30 万 → 全部销售额计税。"""
@@ -223,10 +223,13 @@ class TestHistoricalProfile:
     def _convert_to_general_now(self, db):
         account = db.query(models.Account).filter(models.Account.code == "test").one()
         account.taxpayer_type_l3 = "general"
-        db.add(models.TaxpayerTypeHistory(
-            account_id=account.id, taxpayer_type_l3="small_scale", effective_period="2024-01"))
-        db.add(models.TaxpayerTypeHistory(
-            account_id=account.id, taxpayer_type_l3="general", effective_period="2026-01"))
+        for taxpayer_type, effective_date in (
+                ("small_scale", date(2024, 1, 1)), ("general", date(2026, 1, 1))):
+            db.add(models.TaxpayerTypeHistory(
+                account_id=account.id, taxpayer_type_l3=taxpayer_type,
+                effective_period=effective_date.strftime("%Y-%m"),
+                effective_date=effective_date, basis="测试身份变更",
+                confirmation_status="confirmed", confirmed_at=datetime(2026, 1, 1)))
         db.flush()
 
     def test_engine_validates_historical_small_scale_rates(self, db, ledger):

@@ -12,6 +12,7 @@ import models
 import models_finance
 from finance_integration import get_or_create_ledger_id
 from crud.finance import generate_income_tax_prepayment
+from tests.factories import ensure_identity_baseline
 
 
 @pytest.fixture
@@ -23,6 +24,7 @@ def seed_data(db):
     )
     db.add(account)
     db.flush()
+    ensure_identity_baseline(db, account)
 
     ledger_id = get_or_create_ledger_id(db, account.id)
 

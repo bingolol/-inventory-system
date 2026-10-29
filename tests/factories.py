@@ -13,6 +13,16 @@ from tests.helpers import get_entity_id, uniq
 
 # ── DB-level factories (unit tests) ──
 
+def ensure_identity_baseline(db, account):
+    """测试账本写一条已确认的早期基线，供按日期解析身份使用。"""
+    from datetime import date
+    from services.taxpayer_history import record_initial_history
+    record_initial_history(
+        db, account, account.taxpayer_type_l3 or "small_scale",
+        effective_date=date(2020, 1, 1), basis="测试基线",
+    )
+
+
 def ensure_default_account(db, account_id=1):
     """确保默认账本 Account + Ledger + LedgerAccount 存在（临时数据库 setup 后调用）"""
     import models
@@ -32,6 +42,7 @@ def ensure_default_account(db, account_id=1):
                       type="company", taxpayer_type_l3="small_scale")
         db.add(acc)
         db.flush()
+    ensure_identity_baseline(db, acc)
     ledger = db.query(Ledger).filter(Ledger.code == acc.code).first()
     if not ledger:
         ledger = Ledger(code=acc.code, name=acc.name, type=acc.type or "company",
@@ -54,6 +65,7 @@ def make_account(db, name="测试账本"):
     acc = Account(name=name, code=f"TEST-{tag}", taxpayer_type_l3="small_scale")
     db.add(acc)
     db.flush()
+    ensure_identity_baseline(db, acc)
     return acc
 
 def make_ledger(db, name="测试账本", type="company"):

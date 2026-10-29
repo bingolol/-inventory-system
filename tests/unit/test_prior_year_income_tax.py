@@ -13,6 +13,7 @@ from engine_tax import TaxAccrualEngine
 from finance_integration import CHART_OF_ACCOUNTS, post_journal
 from models import Account
 from models_finance import AccountMove, AccountMoveLine, Ledger, LedgerAccount
+from tests.factories import ensure_identity_baseline
 
 
 @pytest.fixture
@@ -20,6 +21,8 @@ def small_scale_account(db):
     a = Account(id=1, name="小规模测试", type="company", code="py-test",
                 taxpayer_type_l3="small_scale")
     db.add(a)
+    db.flush()
+    ensure_identity_baseline(db, a)
     db.commit()
     return a
 

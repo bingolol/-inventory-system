@@ -24,6 +24,7 @@
 """
 
 import sys, os, pytest, tempfile, uuid
+from datetime import date
 from decimal import Decimal
 
 pytestmark = pytest.mark.golden
@@ -39,6 +40,7 @@ import database
 from models import Account, Inventory, StockMove, PurchaseOrder, SaleOrder, OpeningBalance
 from models_finance import AccountMove, AccountMoveLine, LedgerAccount
 from rules import enforce_rules
+from services.taxpayer_history import record_type_change
 
 
 TEST_DB = os.path.join(tempfile.gettempdir(), f"test_general_tax_{uuid.uuid4().hex[:8]}.db")
@@ -59,7 +61,9 @@ def setup_db(monkeypatch):
         ensure_default_account(db)
         acc = db.query(Account).first()
         if acc:
-            acc.taxpayer_type_l3 = "general"
+            record_type_change(db, acc, "general",
+                               effective_date=date(2025, 1, 1),
+                               basis="测试一般纳税人")
             acc.enable_vat_deduction = True
             db.commit()
     finally:
