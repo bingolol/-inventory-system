@@ -541,10 +541,18 @@ def _cascade_fix(db: Session, account_id: int, period: str) -> dict:
 
     if income_exists:
         try:
+            from accounting_engine import is_prior_year_period
             from engine_income_tax import IncomeTaxEngine
+            from engine_tax import TaxAccrualEngine
             r = IncomeTaxEngine(db).calculate(account_id, monthly_period)
             if r.delta_l2 != 0:
-                if r.delta_l2 > 0:
+                if is_prior_year_period(period_start.date()):
+                    TaxAccrualEngine(db)._post_prior_year_income_tax(
+                        account_id, monthly_period, close_dt, abs(r.delta_l2),
+                        target=r.tax_payable_l2, reverse=r.delta_l2 < 0,
+                        ledger_id=ledger_id,
+                    )
+                elif r.delta_l2 > 0:
                     post_journal(db, account_id, "tax_income", {
                         "amount": r.delta_l2, "date": close_dt,
                         "source_model": "tax_income",

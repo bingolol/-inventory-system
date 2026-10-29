@@ -4,7 +4,7 @@ from datetime import date, datetime
 import pytest
 
 from errors import BusinessError
-from utils.period import parse_period, period_bounds, period_end_date
+from utils.period import parse_period, parse_period_bounds, period_bounds, period_end_date
 
 
 class TestParsePeriodValid:
@@ -48,3 +48,16 @@ class TestPeriodHelpersValid:
 
     def test_period_bounds(self):
         assert period_bounds("2026-06") == (date(2026, 6, 1), date(2026, 6, 30))
+
+    def test_parse_period_bounds_month(self):
+        assert parse_period_bounds("2026-06") == (date(2026, 6, 1), date(2026, 6, 30))
+
+    def test_parse_period_bounds_quarter(self):
+        assert parse_period_bounds("2026-Q3") == (date(2026, 7, 1), date(2026, 9, 30))
+
+    def test_parse_period_bounds_year_end_quarter(self):
+        assert parse_period_bounds("2026-Q4") == (date(2026, 10, 1), date(2026, 12, 31))
+
+    def test_parse_period_bounds_invalid(self):
+        with pytest.raises(BusinessError):
+            parse_period_bounds("2026-Q5")

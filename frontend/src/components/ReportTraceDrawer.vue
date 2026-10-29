@@ -241,6 +241,7 @@
 import { computed, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import { getKnowledgeRule } from '../api/knowledge'
+import { useAccountStore } from '../stores/account'
 import {
   createReportExplanation, getReportTrace, getReportVersionTrace,
 } from '../api/reportFill'
@@ -258,6 +259,7 @@ const props = defineProps({
 })
 const emit = defineEmits(['update:modelValue', 'saved'])
 
+const accountStore = useAccountStore()
 const trace = ref(null)
 const loading = ref(false)
 const error = ref('')
@@ -319,7 +321,7 @@ function componentRules(row) {
 function knowledgeParams() {
   const params = {}
   if (periodEnd.value) params.as_of = periodEnd.value
-  const accountId = Number(localStorage.getItem('currentAccountId') || '')
+  const accountId = Number(accountStore.currentAccountId || 0)
   if (Number.isInteger(accountId) && accountId > 0) params.account_id = accountId
   return params
 }
@@ -338,8 +340,10 @@ async function ensureRuleDetails(ids) {
         ...ruleDetails.value,
         [id]: {
           status: 'missing', title: '规则待补充',
-          gap_reason: err?.response?.data?.error?.message
-            || '知识库没有该规则编号或目标期末生效版本',
+          gap_reason: handleError(err, {
+            defaultMsg: '知识库没有该规则编号或目标期末生效版本',
+            feedback: 'silent',
+          }).message,
         },
       }
     } finally {

@@ -233,7 +233,9 @@ def _export(client, fingerprint):
                        files={'template': ('模板.xls', build_template())}, headers=HEADERS)
 
 
-def _create_warning(client, category='pending_confirm', row_code='IS-14'):
+def _create_warning(client, category='pending_confirm', row_code='IS-14',
+                    current_value='100.00', expected_value='99.99',
+                    source_text='外部页面四舍五入尾差'):
     response = client.post('/api/report-warnings', json={
         'source': 'external_tax_page', 'report_type': 'quarterly',
         'period_start': '2026-07-01', 'period_end': '2026-09-30',
@@ -241,9 +243,9 @@ def _create_warning(client, category='pending_confirm', row_code='IS-14'):
         'source_date': '2026-10-27',
         'item': {
             'row_code': row_code, 'column_code': 'cumulative_amount',
-            'field_label': '管理费用', 'current_value': '100.00',
-            'expected_value': '90.00', 'unit': '元',
-            'source_text': '外部页面提示', 'category': category,
+            'field_label': '管理费用', 'current_value': current_value,
+            'expected_value': expected_value, 'unit': '元',
+            'source_text': source_text, 'category': category,
         },
     }, headers=HEADERS)
     assert response.status_code == 200, response.text
@@ -350,6 +352,20 @@ class TestT2ExportGateLifecycle:
         _decide(client, warning_id, 'waive', '该提示属于上期，已保留说明')
         preview = _preview(client)
         assert preview.json()['ready'] is True, preview.json()['gate']
+
+    def test_external_over_cent_cannot_be_explained_or_waived(self, client):
+        warning_id = _create_warning(
+            client, current_value='100.00', expected_value='90.00',
+            source_text='外部页面提示')
+        for decision in ('explainable', 'waive'):
+            warning = _warning(client, warning_id)
+            response = client.post(f'/api/report-warnings/{warning_id}/decision', json={
+                'warning_id': warning_id, 'expected_revision': warning['decision_revision'],
+                'expected_fingerprint': warning['fingerprint'],
+                'decision': decision, 'reason': '试图按尾差放行',
+            }, headers=HEADERS)
+            assert response.status_code == 422, response.text
+            assert response.json()['error']['code'] == 'REPORT_CONTRACT_INVALID'
 
 
 class TestLiveMustFixGate:

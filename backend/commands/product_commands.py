@@ -222,6 +222,8 @@ class AdjustInventory(Command):
     # 两阶段流程（#72）：默认只挂 1901 过渡，审批后才转销损益；
     # approved=True 为小企业简化路径，同一事务内完成“过渡 + 转销”。
     approved: bool = False
+    disposition: Optional[str] = None  # 省略时盘亏按 management、盘盈按 gain
+    gain_account_code: str = "6601"
 
 
 @register(AdjustInventory)
@@ -343,13 +345,15 @@ class AdjustInventoryHandler(CommandHandler):
                     "source_id": adj_id,
                 })
                 if cmd.approved:
+                    default_disposition = "management" if delta < 0 else "gain"
                     _post_approval_voucher(
                         db, cmd.account_id,
                         adj_id=adj_id,
                         direction="loss" if delta < 0 else "gain",
                         amount=value,
-                        disposition="management" if delta < 0 else "gain",
+                        disposition=cmd.disposition or default_disposition,
                         approve_date=cmd.adjust_date,
+                        gain_account_code=cmd.gain_account_code,
                     )
         else:
             inv.quantity_l4 = new_qty
@@ -615,6 +619,20 @@ class ReverseInventoryAdjustmentHandler(CommandHandler):
                 code=ErrorCode.VALIDATION_ERROR,
                 
                 data={**{"product_id": cmd.product_id, "adj_id": cmd.adj_id}, "details": f"未找到库存调整记录 adj_id={cmd.adj_id}"},
+            )
+
+        # 已冲红过就不再重复冲库存和凭证，避免同一调整被二次冲红。
+        ledger_id = _ledger_id_for(db, account_id)
+        existing_reversal = db.query(AccountMove).filter(
+            AccountMove.ledger_id == ledger_id,
+            AccountMove.source_model == "inventory_adjustment",
+            AccountMove.source_id == cmd.adj_id,
+            AccountMove.is_reversal == True,
+        ).first()
+        if existing_reversal:
+            raise BusinessError(
+                code=ErrorCode.VALIDATION_ERROR,
+                data={"details": "该盘点调整已冲红，不能重复冲红"},
             )
 
         # 2. 冲红 StockMove（InventoryEngine.reverse 自动按原流水方向反转）

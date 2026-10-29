@@ -244,3 +244,30 @@ class TestReverseAfterApproval:
         assert d1901 - c1901 == Decimal("0.00"), "冲红后 1901 应结平"
         assert _net(db, ledger, "6601") == (Decimal("1000.00"), Decimal("1000.00"))
         assert _net(db, ledger, "1405") == (Decimal("1000.00"), Decimal("1000.00"))
+
+    def test_reversing_twice_is_rejected_and_does_not_double_reverse(
+            self, db, ledger, full_accts, product):
+        _adjust(db, 90)
+        db.flush()
+        adj_id = _latest_adj_id(db)
+        ReverseInventoryAdjustmentHandler().handle(ReverseInventoryAdjustment(
+            account_id=1, operator="test", product_id=1, adj_id=adj_id,
+        ), db)
+        db.flush()
+        reversal_count = db.query(AccountMove).filter(
+            AccountMove.source_model == "inventory_adjustment",
+            AccountMove.source_id == adj_id,
+            AccountMove.is_reversal == True,
+        ).count()
+
+        with pytest.raises(BusinessError) as exc:
+            ReverseInventoryAdjustmentHandler().handle(ReverseInventoryAdjustment(
+                account_id=1, operator="test", product_id=1, adj_id=adj_id,
+            ), db)
+        assert exc.value.code == ErrorCode.VALIDATION_ERROR
+        assert "已冲红" in str(exc.value.data)
+        assert db.query(AccountMove).filter(
+            AccountMove.source_model == "inventory_adjustment",
+            AccountMove.source_id == adj_id,
+            AccountMove.is_reversal == True,
+        ).count() == reversal_count

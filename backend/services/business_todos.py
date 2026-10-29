@@ -1,5 +1,4 @@
 """从业务真相源只读生成待办；查询失败不能返回空清单。"""
-import calendar
 import hashlib
 import json
 import logging
@@ -17,6 +16,7 @@ from commands.intake_commands import missing_posting_fields
 from services.report_versions import version_detail
 from errors import BusinessError, ErrorCode
 from utils import Q2
+from utils.period import parse_period_bounds, period_bounds
 
 
 def _task(key, kind, title, reason, route, source, period_start, period_end, tax_kind='none', status='pending_confirmation'):
@@ -89,8 +89,7 @@ def _declared_unpaid(db, account_id, as_of):
             VATDeclaration.period_end <= as_of).all():
         declarations.append(('vat', '增值税', row.period, row.period_start, row.period_end, row.snapshot_at))
     for row in db.query(SurchargeDeclaration).filter(SurchargeDeclaration.account_id == account_id).all():
-        start = date(int(row.period[:4]), int(row.period[5:7]), 1)
-        end = date(start.year, start.month, calendar.monthrange(start.year, start.month)[1])
+        start, end = parse_period_bounds(row.period)
         if end <= as_of:
             declarations.append(('surcharge', '附加税', row.period, start, end, row.declared_at))
     for row in db.query(IncomeTaxDeclaration).filter(IncomeTaxDeclaration.account_id == account_id,
@@ -115,11 +114,16 @@ def _declared_unpaid(db, account_id, as_of):
 
 def _depreciation(db, account_id, as_of):
     from services.business_readiness import missing_depreciation
-    return [_task(f"depreciation:{row['asset_id']}", 'missing_depreciation', row['asset_name'] + ' · 折旧待核对',
-        '缺少折旧流水：' + '、'.join(row['periods']) + '；请在资产页审阅后计提，不自动重复入账', '/fixed-assets', row,
-        row['periods'][0] + '-01',
-        f"{row['periods'][-1]}-{calendar.monthrange(int(row['periods'][-1][:4]), int(row['periods'][-1][5:]))[1]}",
-        status='pending_execution') for row in missing_depreciation(db, account_id, as_of)]
+    tasks = []
+    for row in missing_depreciation(db, account_id, as_of):
+        start, _ = period_bounds(row['periods'][0])
+        _, end = period_bounds(row['periods'][-1])
+        tasks.append(_task(
+            f"depreciation:{row['asset_id']}", 'missing_depreciation',
+            row['asset_name'] + ' · 折旧待核对',
+            '缺少折旧流水：' + '、'.join(row['periods']) + '；请在资产页审阅后计提，不自动重复入账',
+            '/fixed-assets', row, start, end, status='pending_execution'))
+    return tasks
 
 
 def _settlements(db, account_id, as_of):

@@ -17,7 +17,10 @@
         <p data-testid="rule-card-definition"><strong>定义：</strong>{{ cardText('definition') }}</p>
         <p data-testid="rule-card-judge-points"><strong>判断要点：</strong>{{ cardText('judge_points') }}</p>
         <p data-testid="rule-card-common-errors"><strong>常见错误：</strong>{{ cardErrors }}</p>
-        <p data-testid="rule-card-impact"><strong>填错影响：</strong>{{ cardText('impact') }}</p>
+        <p data-testid="rule-card-impact">
+          <strong>填错影响：</strong>{{ impact }}
+          <span v-if="cardImpact" class="rule-muted">（规则说明：{{ cardImpact }}）</span>
+        </p>
       </div>
       <p><strong>规则正文：</strong>{{ definition || '规则未说明' }}</p>
       <p data-testid="rule-why"><strong>为什么放这里：</strong>{{ whyText }}</p>
@@ -38,7 +41,6 @@
         </template>
         <span v-else>规则未提供来源</span>
       </p>
-      <p v-if="!hasCard" data-testid="rule-impact"><strong>填错影响：</strong>{{ impact }}</p>
     </template>
   </div>
 </template>
@@ -71,6 +73,10 @@ const learningCard = computed(() => {
   return card && typeof card === 'object' ? card : null
 })
 const hasCard = computed(() => !!learningCard.value && Object.keys(learningCard.value).length > 0)
+const cardImpact = computed(() => {
+  const value = learningCard.value?.impact
+  return typeof value === 'string' && value.trim() ? value.trim() : ''
+})
 
 function cardText(field) {
   const value = learningCard.value?.[field]

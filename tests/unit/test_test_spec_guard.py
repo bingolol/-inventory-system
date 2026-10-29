@@ -89,15 +89,22 @@ def _is_fixture(fn):
 
 
 def _is_skipped(fn):
-    return bool(_decorators(fn) & {"pytest.mark.skip", "pytest.mark.skipif"})
+    return bool(_decorators(fn) & {
+        "pytest.mark.skip", "pytest.mark.skipif", "pytest.mark.xfail",
+        "unittest.skip", "unittest.skipIf", "unittest.skipUnless",
+    })
 
 
 def _has_assertion(fn):
     for node in ast.walk(fn):
         if isinstance(node, ast.Assert):
             return True
-        if isinstance(node, ast.Call) and _attr_chain(node.func) in {"pytest.raises", "pytest.warns"}:
-            return True
+        if isinstance(node, ast.Call):
+            chain = _attr_chain(node.func)
+            if chain in {"pytest.raises", "pytest.warns", "pytest.fail", "self.fail"}:
+                return True
+            if chain.startswith("self.assert"):
+                return True
     return False
 
 

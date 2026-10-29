@@ -1,6 +1,5 @@
-import fs from 'node:fs'
-import { request } from '@playwright/test'
 import { loadIsolatedRuntime } from './isolated-runtime.js'
+import { createIsolatedApi } from './isolated-api.js'
 
 /**
  * 资金费用模块（费用管理、现金流量表）的隔离工作区预置数据。
@@ -24,28 +23,6 @@ function localYearStart() {
   return `${new Date().getFullYear()}-01-01`
 }
 
-function readAuth(runtime) {
-  const state = JSON.parse(fs.readFileSync(runtime.auth_state, 'utf8'))
-  const origin = state.origins.find(entry => entry.localStorage?.some(item => item.name === 'auth_access_token'))
-  if (!origin) throw new Error('隔离运行缺少登录令牌，无法预置资金费用数据。')
-  const values = Object.fromEntries(origin.localStorage.map(item => [item.name, item.value]))
-  const accountId = values.currentAccountId || values.auth_account_id
-  if (!values.auth_access_token || !accountId) throw new Error('隔离运行登录信息不完整，无法预置资金费用数据。')
-  return { token: values.auth_access_token, accountId }
-}
-
-async function createApi(runtime) {
-  const { token, accountId } = readAuth(runtime)
-  return request.newContext({
-    baseURL: runtime.backend_url,
-    extraHTTPHeaders: {
-      'X-Instance-ID': runtime.identity.instance_id,
-      'X-Account-ID': String(accountId),
-      'X-Operator': 'user',
-      Authorization: `Bearer ${token}`,
-    },
-  })
-}
 
 async function requireOk(response, label) {
   if (!response.ok()) {
@@ -65,7 +42,7 @@ async function listTotal(api, pathname, params) {
  */
 export async function ensureExpense() {
   const runtime = loadIsolatedRuntime()
-  const api = await createApi(runtime)
+  const api = await createIsolatedApi(runtime, '资金费用预置')
   try {
     const total = await listTotal(api, '/api/expenses', { page: 1, page_size: 1 })
     if (total > 0) return total
@@ -92,7 +69,7 @@ export async function ensureExpense() {
  */
 export async function ensureCashFlowTransaction() {
   const runtime = loadIsolatedRuntime()
-  const api = await createApi(runtime)
+  const api = await createIsolatedApi(runtime, '资金费用预置')
   try {
     const total = await listTotal(api, '/api/cash-flows/transactions', {
       page: 1, page_size: 1, start_date: localYearStart(), end_date: localToday(),

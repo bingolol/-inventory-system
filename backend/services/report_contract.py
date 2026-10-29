@@ -157,13 +157,22 @@ def _warning_difference(row: ReportWarning) -> Decimal | None:
     return ((_d(row.current_value) - _d(row.expected_value)) * factor).quantize(Q2)
 
 
+def _rounding_source(row: ReportWarning) -> str | None:
+    """外部差额只有能指出换算/四舍五入来源时，才允许按 0.01 尾差待确认。"""
+    if row.unit == '万元':
+        return '万元换算'
+    text = str(row.source_text or '')
+    if any(keyword in text for keyword in ('四舍五入', '尾差', 'round', '舍入')):
+        return '外部来源说明'
+    return None
+
+
 def warning_difference_policy(row: ReportWarning) -> dict:
     """按警告来源套用 0.01 策略：内部检查按账内，外部提示按对外核对。"""
     if row.source == 'internal_check':
         return classify_difference(_warning_difference(row), scope='ledger')
-    rounding = '万元换算' if row.unit == '万元' else None
     return classify_difference(_warning_difference(row), scope='external',
-                               rounding_source=rounding)
+                               rounding_source=_rounding_source(row))
 
 
 def _parse_anchor(anchor: str):
@@ -507,6 +516,12 @@ def decide_warning(db: Session, account_id: int, data, operator: str) -> dict:
     revision = current_revision(db, account_id, task_key)
     if revision != data.expected_revision:
         raise BusinessError(code=ErrorCode.TODO_STALE)
+    policy = warning_difference_policy(row)
+    if (row.source != 'internal_check' and policy['level'] == 'must_fix'
+            and data.decision in ('explainable', 'waive')):
+        raise BusinessError(code=ErrorCode.REPORT_CONTRACT_INVALID, data={
+            'details': f"差额 {policy.get('difference') or '未知'} 必须修正：{policy['reason']}；"
+                       '不能按可解释或豁免处理'})
     payload = {
         'decision': data.decision, 'reason': data.reason,
         'evidence_refs': [ref.model_dump(mode='json') for ref in data.evidence_refs],
