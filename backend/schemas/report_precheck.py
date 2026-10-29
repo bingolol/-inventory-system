@@ -105,6 +105,7 @@ class PrecheckCounts(BaseModel):
 class RefreshSummary(BaseModel):
     created: int
     updated: int
+    closed: int = 0
 
 
 class ReportPrecheckResponse(BaseModel):
