@@ -38,6 +38,9 @@ SCENE_RULE_IDS = {
     'ACC-TS-009', 'ACC-TS-010', 'ACC-TS-011', 'ACC-TS-012',
     'ACC-TS-013', 'ACC-TS-014', 'ACC-TS-015',
 }
+TAX_RULE_IDS_WITHOUT_CARD = {
+    'TAX-CIT-002', 'TAX-CIT-004', 'TAX-SUR-004',
+}
 
 
 @pytest.fixture
@@ -66,11 +69,15 @@ def knowledge_client(seeded):
         yield test_client
 
 
-def test_five_sample_rows_have_structured_learning_cards(catalog):
-    """#34 五个样例行与 T8-A/T8-B 十五个交易场景有结构化学习卡；其余规则保持空卡。"""
+def test_sample_rows_scenes_and_tax_rules_have_structured_learning_cards(catalog):
+    """#34 五个样例行、T8-A/T8-B 十五个交易场景与 taxes.yaml 的 active 税种规则有结构化学习卡；其余规则保持空卡。"""
     cards = {rule.rule_id: rule.learning_card for rule in catalog.rules
              if rule.learning_card}
-    assert set(cards) == SAMPLE_RULE_IDS | SCENE_RULE_IDS
+    tax_rule_ids = {rule.rule_id for rule in catalog.rules
+                    if rule.status == 'active'
+                    and rule.rule_id.startswith('TAX-')
+                    and rule.rule_id not in TAX_RULE_IDS_WITHOUT_CARD}
+    assert set(cards) == SAMPLE_RULE_IDS | SCENE_RULE_IDS | tax_rule_ids
     for rule_id, card in cards.items():
         assert set(card) <= set(LEARNING_CARD_FIELDS), rule_id
         assert {'definition', 'judge_points', 'impact'} <= set(card), rule_id
