@@ -1,0 +1,798 @@
+rules:
+# T8-A 前 8 个交易场景 + T8-B 后 7 个交易场景；15 个场景均有 active 规则，不再保留 pending 缺口。
+- rule_id: ACC-TS-001
+  version: 1
+  domain: accounting
+  scope: global
+  title: 交易场景-销售：发出商品并取得收款权利时确认收入
+  body: 按《小企业会计准则》第五十九条，销售商品通常在发出商品且收到货款或取得收款权利时确认收入：托收承付在办妥托收手续时、预收款在发出商品时、分期收款在合同约定收款日期、需要安装检验的在购买方接受商品并安装检验完毕时确认。第六十条规定按从购买方已收或应收的合同或协议价款确定收入金额。开票不是收入确认的唯一依据；增值税、企业所得税的计税口径按对应税种规则处理，本规则不重复。
+  conditions: {}
+  effective_from: '2013-01-01'
+  status: active
+  verification_status: verified
+  verification_note: ''
+  examples:
+  - 账期销售：9 月发货并取得收款权利，9 月确认收入，即使 10 月才收款。
+  - 预收销售：9 月收款计入预收账款，10 月发货时才确认收入。
+  common_errors:
+  - 按开票日期确认收入，已发货未开票就不确认
+  - 预收款在收款时确认收入
+  - 分期收款在发货时一次性确认收入
+  learning_card:
+    definition: 销售商品收入在发出商品且收到货款或取得收款权利时确认，按合同或协议价款计量。
+    judge_points: 看发货时点、收款权利和销售方式；预收款在发货时确认，分期收款按合同约定收款日确认。关联科目 6001/1122/2203/6401，税种 vat。
+    common_errors:
+    - 按开票日期确认收入
+    - 预收款在收款时确认收入
+    - 分期收款在发货时一次性确认收入
+    impact: 少记或提前记收入会同时影响利润表营业收入、资产负债表应收/预收和增值税销售额。
+  sources:
+  - source_type: regulation
+    title: 《小企业会计准则》（财会〔2011〕17号）第五章 收入 第五十九条、第六十条
+    document_no: 财会〔2011〕17号
+    url: https://kjs.mof.gov.cn/zhengcefabu/201111/t20111107_605525.htm
+    publish_date: '2011-11-07'
+    review_date: '2026-10-29'
+    excerpt: 第五十九条 销售商品通常在发出商品且收到货款或取得收款权利时确认收入；预收款在发出商品时确认，分期收款在合同约定的收款日期确认。第六十条 按从购买方已收或应收的合同或协议价款确定收入金额。
+    is_primary: true
+  links:
+  - target_type: transaction_scene
+    target_key: sales
+  - target_type: account
+    target_key: '6001'
+  - target_type: account
+    target_key: '1122'
+  - target_type: account
+    target_key: '2203'
+  - target_type: account
+    target_key: '6401'
+  - target_type: tax_type
+    target_key: vat
+- rule_id: ACC-TS-002
+  version: 1
+  domain: accounting
+  scope: global
+  title: 交易场景-采购：存货成本按购买价款与直接费用计量
+  body: 按《小企业会计准则》第十二条，外购存货成本包括购买价款、相关税费、运输费、装卸费、保险费以及采购过程中发生的其他直接费用，但不含按税法规定可以抵扣的增值税进项税额；第十三条要求发出存货采用先进先出法、加权平均法或者个别计价法，计价方法一经选用不得随意变更（本系统采用移动加权平均）。第四十七条规定应付款项按实际发生额入账。采购退回冲减存货成本和应付账款。
+  conditions: {}
+  effective_from: '2013-01-01'
+  status: active
+  verification_status: verified
+  verification_note: ''
+  examples:
+  - 采购原材料价税合计 11300 元，专票税额 1300 元可抵扣：存货成本 10000 元，进项税额 1300 元。
+  - 采购退货：冲减存货成本并冲减应付账款。
+  common_errors:
+  - 把可抵扣进项税额计入存货成本
+  - 把运输费、装卸费直接计入当期费用
+  - 随意变更发出存货计价方法
+  learning_card:
+    definition: 外购存货按购买价款、相关税费和运输、装卸、保险等直接费用计量，不含可抵扣进项税额。
+    judge_points: 看是否取得可抵扣专票、费用是否属于采购直接费用、退回是否同步冲减存货和应付。关联科目 1403/1405/2202/1123，税种 vat。
+    common_errors:
+    - 可抵扣进项税额计入存货成本
+    - 运输费、装卸费直接计入当期费用
+    - 随意变更发出存货计价方法
+    impact: 多计或少计存货成本会同时影响资产负债表存货和利润表营业成本。
+  sources:
+  - source_type: regulation
+    title: 《小企业会计准则》（财会〔2011〕17号）第三章 资产 第十二条、第十三条
+    document_no: 财会〔2011〕17号
+    url: https://kjs.mof.gov.cn/zhengcefabu/201111/t20111107_605525.htm
+    publish_date: '2011-11-07'
+    review_date: '2026-10-29'
+    excerpt: 第十二条 外购存货成本包括购买价款、相关税费、运输费、装卸费、保险费以及其他直接费用，但不含可抵扣的增值税进项税额。第十三条 发出存货采用先进先出法、加权平均法或者个别计价法，计价方法一经选用不得随意变更。
+    is_primary: true
+  - source_type: regulation
+    title: 《小企业会计准则》（财会〔2011〕17号）第四十七条 流动负债按实际发生额入账
+    document_no: 财会〔2011〕17号
+    url: https://kjs.mof.gov.cn/zhengcefabu/201111/t20111107_605525.htm
+    publish_date: '2011-11-07'
+    review_date: '2026-10-29'
+    excerpt: 第四十七条 各项流动负债应当按照其实际发生额入账。
+    is_primary: false
+  links:
+  - target_type: transaction_scene
+    target_key: purchase
+  - target_type: account
+    target_key: '1403'
+  - target_type: account
+    target_key: '1405'
+  - target_type: account
+    target_key: '2202'
+  - target_type: account
+    target_key: '1123'
+  - target_type: tax_type
+    target_key: vat
+- rule_id: ACC-TS-003
+  version: 1
+  domain: accounting
+  scope: global
+  title: 交易场景-退货：销售退回和折让冲减当期收入
+  body: 按《小企业会计准则》第六十一条，已确认销售商品收入的售出商品发生销售退回（不论属于本年度还是以前年度的销售）或者销售折让，应当在发生时冲减当期销售商品收入，不追溯调整以前年度收入；同时按退回商品成本冲减当期营业成本，可继续销售的商品恢复库存。增值税红字发票和销售额冲减按税务规定办理，本规则只确定会计冲减口径。
+  conditions: {}
+  effective_from: '2013-01-01'
+  status: active
+  verification_status: verified
+  verification_note: ''
+  examples:
+  - 本年销售 10 万元，发生退货 2 万元：冲减当期收入 2 万元，不调整上年收入。
+  - 以前年度销售今年退回：也在退回当期冲减收入，同时冲减成本、恢复库存。
+  common_errors:
+  - 跨年退货追溯调整以前年度收入
+  - 只冲收入不冲成本、不恢复库存
+  - 把退货金额冲减其他应付款或计入营业外支出
+  learning_card:
+    definition: 已确认收入的商品发生销售退回或销售折让，在发生时冲减当期销售收入，不追溯以前年度。
+    judge_points: 看是否已确认收入、退回或折让发生期间、商品是否可恢复库存。关联科目 6001/6401/1405/1122，税种 vat。
+    common_errors:
+    - 跨年退货追溯调整以前年度收入
+    - 只冲收入不冲成本
+    - 退货金额计入营业外支出
+    impact: 错记退货期间会同时影响当期收入、成本、库存和增值税销售额；跨年追溯会破坏报表版本衔接。
+  sources:
+  - source_type: regulation
+    title: 《小企业会计准则》（财会〔2011〕17号）第五章 收入 第六十一条
+    document_no: 财会〔2011〕17号
+    url: https://kjs.mof.gov.cn/zhengcefabu/201111/t20111107_605525.htm
+    publish_date: '2011-11-07'
+    review_date: '2026-10-29'
+    excerpt: 第六十一条 小企业已经确认销售商品收入的售出商品发生的销售退回（不论属于本年度还是属于以前年度的销售），应当在发生时冲减当期销售商品收入；发生的销售折让，也应当在发生时冲减当期销售商品收入。
+    is_primary: true
+  links:
+  - target_type: transaction_scene
+    target_key: sales_return
+  - target_type: account
+    target_key: '6001'
+  - target_type: account
+    target_key: '6401'
+  - target_type: account
+    target_key: '1405'
+  - target_type: account
+    target_key: '1122'
+  - target_type: tax_type
+    target_key: vat
+- rule_id: ACC-TS-004
+  version: 1
+  domain: accounting
+  scope: global
+  title: 交易场景-折扣：商业折扣冲收入、现金折扣计财务费用
+  body: 按《小企业会计准则》第六十条，销售商品涉及商业折扣的，按扣除商业折扣后的金额确定销售商品收入金额；涉及现金折扣的，按扣除现金折扣前的金额确定收入，现金折扣在实际发生时计入当期损益（财务费用）。第六十五条进一步明确财务费用包括小企业给予的现金折扣（减享受的现金折扣）。不得把现金折扣冲减销售收入，也不得把商业折扣和现金折扣混为一谈。
+  conditions: {}
+  effective_from: '2013-01-01'
+  status: active
+  verification_status: verified
+  verification_note: ''
+  examples:
+  - 标价 10 万元、商业折扣 1 万元：按 9 万元确认收入。
+  - 10 万元销售、客户 10 天内付款享受 2% 现金折扣：收入仍按 10 万元确认，2000 元计入财务费用。
+  common_errors:
+  - 现金折扣冲减主营业务收入
+  - 商业折扣按原价确认收入
+  - 把折扣额直接计入营业外支出
+  learning_card:
+    definition: 商业折扣按扣除后金额确认收入；现金折扣不冲收入，实际发生时计入财务费用。
+    judge_points: 先分清折扣类型：商业折扣在标价上让价，现金折扣鼓励提前付款。关联科目 6001/6603，税种 vat。
+    common_errors:
+    - 现金折扣冲减收入
+    - 商业折扣按原价确认收入
+    - 折扣额计入营业外支出
+    impact: 混淆两类折扣会同时错记营业收入、财务费用和增值税销售额。
+  sources:
+  - source_type: regulation
+    title: 《小企业会计准则》（财会〔2011〕17号）第六十条、第六十五条
+    document_no: 财会〔2011〕17号
+    url: https://kjs.mof.gov.cn/zhengcefabu/201111/t20111107_605525.htm
+    publish_date: '2011-11-07'
+    review_date: '2026-10-29'
+    excerpt: 第六十条 商业折扣按扣除后的金额确定销售商品收入金额；现金折扣按扣除前的金额确定收入，实际发生时计入当期损益。第六十五条 财务费用包括小企业给予的现金折扣（减享受的现金折扣）。
+    is_primary: true
+  links:
+  - target_type: transaction_scene
+    target_key: discount
+  - target_type: account
+    target_key: '6001'
+  - target_type: account
+    target_key: '6603'
+  - target_type: tax_type
+    target_key: vat
+- rule_id: ACC-TS-005
+  version: 1
+  domain: accounting
+  scope: global
+  title: 交易场景-工资：职工薪酬按受益对象计提
+  body: 按《小企业会计准则》第四十九条，职工薪酬包括工资、奖金、津贴和补贴、职工福利费、医疗保险费、养老保险费、失业保险费、工伤保险费和生育保险费等社会保险费、住房公积金、工会经费和职工教育经费、非货币性福利、因解除与职工的劳动关系给予的补偿等；第五十条规定在职工为其提供服务的会计期间确认为负债，并按受益对象计入产品成本或劳务成本、在建工程或无形资产成本、当期损益，不能只在发放时一次性计入费用。
+  conditions: {}
+  effective_from: '2013-01-01'
+  status: active
+  verification_status: verified
+  verification_note: ''
+  examples:
+  - 9 月工资 10 万元：9 月按受益对象计提，10 月发放并代扣个人所得税。
+  - 管理人员工资计入管理费用，销售人员工资计入销售费用。
+  common_errors:
+  - 发放时才计提工资
+  - 所有工资都计入管理费用，不按受益对象分配
+  - 把代扣的个人所得税计入公司费用
+  learning_card:
+    definition: 职工薪酬在职工提供服务的会计期间确认为负债，按受益对象计入成本或当期损益。
+    judge_points: 看服务期间和受益对象；工资、社保、公积金、福利、辞退补偿都属于职工薪酬。关联科目 2211/6601/6602。个税办税引导：工资薪金所得由支付单位代扣代缴，居民个人按累计预扣法按月扣缴申报；本系统不实现逐人累计预扣，iit 保持显式缺口，办税按个人所得税法及国家税务总局公告2018年第61号，通过自然人电子税务局或扣缴客户端办理。
+    common_errors:
+    - 发放时才计提工资
+    - 不按受益对象分配工资
+    - 代扣个税计入公司费用
+    impact: 漏提或错提会影响应付职工薪酬、存货/在建工程成本和当期费用；个税未按期扣缴申报会产生滞纳金和处罚风险。
+  sources:
+  - source_type: regulation
+    title: 《小企业会计准则》（财会〔2011〕17号）第四章 负债 第四十九条、第五十条
+    document_no: 财会〔2011〕17号
+    url: https://kjs.mof.gov.cn/zhengcefabu/201111/t20111107_605525.htm
+    publish_date: '2011-11-07'
+    review_date: '2026-10-29'
+    excerpt: 第四十九条 职工薪酬包括工资、奖金、津贴和补贴、职工福利费、社会保险费、住房公积金、工会经费和职工教育经费、非货币性福利、辞退补偿等。第五十条 在职工提供服务的会计期间确认为负债，并按受益对象计入成本或当期损益。
+    is_primary: true
+  - source_type: law
+    title: 《中华人民共和国个人所得税法》
+    document_no: 中华人民共和国主席令第九号
+    url: https://www.chinatax.gov.cn/chinatax/n810219/n810744/n3752930/n3752974/c3959952/content.html
+    publish_date: '2018-08-31'
+    review_date: '2026-10-29'
+    excerpt: 第二条 工资、薪金所得应当缴纳个人所得税；第九条 个人所得税以支付所得的单位或者个人为扣缴义务人。
+    is_primary: false
+  - source_type: official_guidance
+    title: 国家税务总局关于发布《个人所得税扣缴申报管理办法（试行）》的公告
+    document_no: 国家税务总局公告2018年第61号
+    url: https://fgk.chinatax.gov.cn/zcfgk/c100012/c5194838/content.html
+    publish_date: '2018-12-21'
+    review_date: '2026-10-29'
+    excerpt: 第六条 扣缴义务人向居民个人支付工资、薪金所得时，应当按照累计预扣法计算预扣税款，并按月办理扣缴申报。
+    is_primary: false
+  links:
+  - target_type: transaction_scene
+    target_key: wage
+  - target_type: account
+    target_key: '2211'
+  - target_type: account
+    target_key: '6601'
+  - target_type: account
+    target_key: '6602'
+- rule_id: ACC-TS-006
+  version: 1
+  domain: accounting
+  scope: global
+  title: 交易场景-固定资产：成本、折旧与处置
+  body: 按《小企业会计准则》第二十七条，固定资产是为生产产品、提供劳务、出租或经营管理而持有、使用寿命超过 1 年的有形资产；第二十八条外购成本包括购买价款、相关税费、运输费、装卸费、保险费、安装费等，但不含按税法规定可以抵扣的增值税进项税额；第二十九条规定所有固定资产计提折旧（已提足折旧仍继续使用的固定资产和单独计价入账的土地除外）；第三十条采用年限平均法，技术进步等确需加速的可采用双倍余额递减法或年数总和法；第三十一条规定当月增加的固定资产当月不计提、从下月起计提，当月减少的当月仍计提、从下月起不计提；第三十四条处置收入扣除账面价值、相关税费和清理费用后的净额计入营业外收入或营业外支出。
+  conditions: {}
+  effective_from: '2013-01-01'
+  status: active
+  verification_status: verified
+  verification_note: ''
+  examples:
+  - 9 月购入设备并投入使用：9 月不计提折旧，10 月起计提。
+  - 处置收入减账面价值、相关税费和清理费用后的净额计入营业外收入或营业外支出。
+  common_errors:
+  - 当月新增固定资产当月计提折旧
+  - 把可抵扣进项税额计入固定资产原值
+  - 处置净额直接冲减固定资产原值
+  learning_card:
+    definition: 固定资产按取得成本计量，按月计提折旧，处置净额计入营业外收支。
+    judge_points: 看是否达到固定资产定义、成本是否含可抵扣进项、折旧从哪个月开始、处置净额如何计算。关联科目 1601/1602/6301/6701，税种 vat。
+    common_errors:
+    - 当月新增当月计提折旧
+    - 可抵扣进项税额计入原值
+    - 处置净额冲减原值
+    impact: 折旧起点或原值错误会连续影响多期成本费用、利润和资产账面价值。
+  sources:
+  - source_type: regulation
+    title: 《小企业会计准则》（财会〔2011〕17号）第三章 固定资产 第二十七条至第三十一条、第三十四条
+    document_no: 财会〔2011〕17号
+    url: https://kjs.mof.gov.cn/zhengcefabu/201111/t20111107_605525.htm
+    publish_date: '2011-11-07'
+    review_date: '2026-10-29'
+    excerpt: 第二十八条 外购固定资产成本包括购买价款、相关税费、运输费、装卸费、保险费、安装费等，但不含可抵扣的增值税进项税额。第三十一条 当月增加的固定资产当月不计提折旧，从下月起计提；当月减少的当月仍计提，从下月起不计提。第三十四条 处置净额计入营业外收入或营业外支出。
+    is_primary: true
+  links:
+  - target_type: transaction_scene
+    target_key: fixed_asset
+  - target_type: account
+    target_key: '1601'
+  - target_type: account
+    target_key: '1602'
+  - target_type: account
+    target_key: '6301'
+  - target_type: account
+    target_key: '6701'
+  - target_type: tax_type
+    target_key: vat
+- rule_id: ACC-TS-007
+  version: 1
+  domain: accounting
+  scope: global
+  title: 交易场景-无形资产：成本与摊销
+  body: 按《小企业会计准则》第三十八条，无形资产是为生产产品、提供劳务、出租或经营管理而持有、没有实物形态的可辨认非货币性资产，包括土地使用权、专利权、商标权、著作权、非专利技术等；第三十九条外购成本包括购买价款、相关税费和其他相关支出（含相关借款费用），投资者投入按评估价值和相关税费确定，自行开发按符合资本化条件后至达到预定用途前发生的支出确定；第四十一条规定在使用寿命内采用年限平均法摊销；第四十二条处置收入扣除账面价值、相关税费后的净额计入营业外收入或营业外支出。系统按当月增加的无形资产当月开始摊销、处置当月不再摊销执行。
+  conditions: {}
+  effective_from: '2013-01-01'
+  status: active
+  verification_status: verified
+  verification_note: ''
+  examples:
+  - 9 月购入专利权：9 月开始摊销，不是 10 月。
+  - 处置无形资产当月不再摊销，处置净额计入营业外收支。
+  common_errors:
+  - 无形资产按固定资产“下月摊销”处理
+  - 把土地使用权和建筑物合并计入固定资产
+  - 处置净额计入其他业务收入
+  learning_card:
+    definition: 无形资产按取得成本计量，在使用寿命内按年限平均法摊销，处置净额计入营业外收支。
+    judge_points: 看是否可辨认、成本范围、摊销起点和处置月份；系统口径是当月增加当月摊、处置当月不再摊。关联科目 1701/1702/6301/6701，税种 vat。
+    common_errors:
+    - 无形资产下月才开始摊销
+    - 土地使用权与建筑物合并计入固定资产
+    - 处置净额计入其他业务收入
+    impact: 摊销起点或年限错误会连续影响多期管理费用、利润和无形资产账面价值。
+  sources:
+  - source_type: regulation
+    title: 《小企业会计准则》（财会〔2011〕17号）第三章 无形资产 第三十八条、第三十九条、第四十一条、第四十二条
+    document_no: 财会〔2011〕17号
+    url: https://kjs.mof.gov.cn/zhengcefabu/201111/t20111107_605525.htm
+    publish_date: '2011-11-07'
+    review_date: '2026-10-29'
+    excerpt: 第三十八条 无形资产是没有实物形态的可辨认非货币性资产；第三十九条 无形资产按成本计量；第四十一条 在使用寿命内采用年限平均法摊销；第四十二条 处置净额计入营业外收入或营业外支出。
+    is_primary: true
+  - source_type: project_doc
+    title: docs/业务/小企业会计准则.md §3.2.2 无形资产（系统口径）
+    document_no: ''
+    url: ''
+    publish_date: ''
+    review_date: '2026-10-29'
+    excerpt: 系统口径：无形资产当月增加当月开始摊销，处置当月不再摊销；固定资产相反，当月增加下月计提。
+    is_primary: false
+  links:
+  - target_type: transaction_scene
+    target_key: intangible_asset
+  - target_type: account
+    target_key: '1701'
+  - target_type: account
+    target_key: '1702'
+  - target_type: account
+    target_key: '6301'
+  - target_type: account
+    target_key: '6701'
+  - target_type: tax_type
+    target_key: vat
+- rule_id: ACC-TS-008
+  version: 1
+  domain: accounting
+  scope: global
+  title: 交易场景-费用：按发生额计入当期损益
+  body: 按《小企业会计准则》第六十五条，费用是小企业日常生产经营活动中发生的、会导致所有者权益减少、与向所有者分配利润无关的经济利益的总流出，包括营业成本、税金及附加、销售费用、管理费用和财务费用；第六十六条规定费用通常在实际发生时按发生额计入当期损益，已确认收入的商品或劳务成本结转营业成本。费用要与资产成本、营业外支出区分；可抵扣增值税进项税额不计入费用，按增值税规定抵扣。
+  conditions: {}
+  effective_from: '2013-01-01'
+  status: active
+  verification_status: verified
+  verification_note: ''
+  examples:
+  - 办公费计入管理费用，销售人员工资计入销售费用。
+  - 已售商品成本结转主营业务成本，不作为期间费用。
+  common_errors:
+  - 把购买设备的支出直接计入管理费用
+  - 把罚款、捐赠等营业外支出计入管理费用
+  - 把可抵扣进项税额计入费用
+  learning_card:
+    definition: 费用在日常经营中发生并导致所有者权益减少，按发生额计入当期损益。
+    judge_points: 先分清营业成本、税金及附加、销售费用、管理费用、财务费用，再排除资产成本和营业外支出。关联科目 6401/6403/6601/6602/6603，税种 vat。
+    common_errors:
+    - 设备支出计入管理费用
+    - 营业外支出计入管理费用
+    - 可抵扣进项税额计入费用
+    impact: 费用与资产成本、营业外支出混淆会同时影响利润表项目、资产负债表资产和所得税扣除口径。
+  sources:
+  - source_type: regulation
+    title: 《小企业会计准则》（财会〔2011〕17号）第六章 费用 第六十五条、第六十六条
+    document_no: 财会〔2011〕17号
+    url: https://kjs.mof.gov.cn/zhengcefabu/201111/t20111107_605525.htm
+    publish_date: '2011-11-07'
+    review_date: '2026-10-29'
+    excerpt: 第六十五条 费用包括营业成本、营业税金及附加、销售费用、管理费用、财务费用等。第六十六条 费用通常在实际发生时按照其发生额计入当期损益；已销售商品和已提供劳务的成本作为营业成本结转。
+    is_primary: true
+  links:
+  - target_type: transaction_scene
+    target_key: expense
+  - target_type: account
+    target_key: '6401'
+  - target_type: account
+    target_key: '6403'
+  - target_type: account
+    target_key: '6601'
+  - target_type: account
+    target_key: '6602'
+  - target_type: account
+    target_key: '6603'
+  - target_type: tax_type
+    target_key: vat
+- rule_id: ACC-TS-009
+  version: 1
+  domain: accounting
+  scope: global
+  title: 交易场景-个人垫付：报销按用途入账，凭合规凭证扣除
+  body: 按《小企业会计准则》第九条，应收及预付款项应当按照发生额入账，员工借备用金时记其他应收款；第四十七条规定各项流动负债应当按照其实际发生额入账，员工个人垫付后公司应报销的款项记其他应付款；第六十六条规定费用通常在实际发生时按照发生额计入当期损益。报销时必须先区分费用、资产成本和营业外支出，再凭真实、合法、与取得收入有关的凭证入账；个人消费、家庭支出不得计入公司费用，也不得把报销款长期挂在其他应收款不清理。企业所得税税前扣除凭证按国家税务总局公告2018年第28号第九条处理：属于增值税应税项目且对方为已办理税务登记的增值税纳税人的，以发票作为税前扣除凭证；对方为依法无需办理税务登记的单位或者从事小额零星经营业务的个人，可以收款凭证及内部凭证作为税前扣除凭证。
+  conditions: {}
+  effective_from: '2013-01-01'
+  status: active
+  verification_status: verified
+  verification_note: ''
+  examples:
+  - 员工垫付办公费 500 元并取得公司抬头发票：报销时借记管理费用 500 元，贷记其他应付款 500 元；付款时冲减其他应付款。
+  - 员工借备用金 5000 元：借其他应收款 5000 元，贷银行存款；报销时按用途冲减其他应收款，余额收回。
+  common_errors:
+  - 个人消费发票混入公司费用
+  - 报销款长期挂其他应收款不清理
+  - 没有合规凭证也做税前扣除
+  learning_card:
+    definition: 员工个人垫付公司支出，报销时按用途计入费用或资产成本，同时确认或冲减对员工的往来款。
+    judge_points: 先看用途是费用、资产成本还是营业外支出，再看凭证是否合规、是否属于公司支出；员工借款先记其他应收款，员工垫付后应报销记其他应付款。关联科目 1221/2241/6601/6602/6603，税种 vat。
+    common_errors:
+    - 个人消费混入公司费用
+    - 报销款长期挂账
+    - 无合规凭证税前扣除
+    impact: 个人消费混入公司费用会虚增成本、影响增值税进项抵扣和企业所得税税前扣除，长期挂账还会掩盖员工或股东借款。
+  sources:
+  - source_type: regulation
+    title: 《小企业会计准则》（财会〔2011〕17号）第九条、第四十七条、第六十六条
+    document_no: 财会〔2011〕17号
+    url: https://kjs.mof.gov.cn/zhengcefabu/201111/t20111107_605525.htm
+    publish_date: '2011-11-07'
+    review_date: '2026-10-29'
+    excerpt: 第九条 应收及预付款项应当按照发生额入账；第四十七条 各项流动负债应当按照其实际发生额入账；第六十六条 通常，小企业的费用应当在发生时按照其发生额计入当期损益。
+    is_primary: true
+  - source_type: official_guidance
+    title: 国家税务总局关于发布《企业所得税税前扣除凭证管理办法》的公告 第九条
+    document_no: 国家税务总局公告2018年第28号
+    url: https://www.gov.cn/zhengce/zhengceku/2019-10/23/content_5444239.htm
+    publish_date: '2018-06-06'
+    review_date: '2026-10-29'
+    excerpt: 第九条 企业在境内发生的支出项目属于增值税应税项目的，对方为已办理税务登记的增值税纳税人，其支出以发票作为税前扣除凭证；对方为依法无需办理税务登记的单位或者从事小额零星经营业务的个人，其支出以税务机关代开的发票或者收款凭证及内部凭证作为税前扣除凭证。
+    is_primary: false
+  links:
+  - target_type: transaction_scene
+    target_key: personal_advance
+  - target_type: account
+    target_key: '1221'
+  - target_type: account
+    target_key: '2241'
+  - target_type: account
+    target_key: '6601'
+  - target_type: account
+    target_key: '6602'
+  - target_type: account
+    target_key: '6603'
+  - target_type: tax_type
+    target_key: vat
+- rule_id: ACC-TS-010
+  version: 1
+  domain: accounting
+  scope: global
+  title: 交易场景-资产减值：小企业不计提减值准备，实际损失直接核销
+  body: 按《小企业会计准则》第六条，小企业的资产应当按照成本计量，不计提资产减值准备，包括存货跌价准备、固定资产减值准备、无形资产减值准备和坏账准备。资产发生实际损失时直接核销，不先预提：第十条规定应收及预付款项的坏账损失于实际发生时计入营业外支出，同时冲减应收及预付款项；第十五条规定存货毁损的净损失计入营业外支出，盘盈收益计入营业外收入；第二十一条、第二十六条规定无法收回的长期债券投资、长期股权投资损失于实际发生时计入营业外支出；第三十四条规定盘亏固定资产的损失计入营业外支出。存货非正常损失对应的增值税进项税额转出按增值税规定处理，企业所得税税前扣除按税法规定处理，本规则只确定会计核销口径，不替代税种规则。系统不实现减值计提引擎；本规则只作判断依据，不宣称已自动计提。
+  conditions: {}
+  effective_from: '2013-01-01'
+  status: active
+  verification_status: verified
+  verification_note: ''
+  examples:
+  - 存货因管理不善霉变，账面成本 1 万元且无残值：按实际损失计入营业外支出，不先计提存货跌价准备；非正常损失对应的进项税额按增值税规定转出。
+  - 应收账款逾期 3 年以上且有确凿证据证明无力清偿：按第十条确认坏账损失，实际发生时计入营业外支出并冲减应收账款，不计提坏账准备。
+  common_errors:
+  - 按企业会计准则计提存货跌价准备或坏账准备
+  - 资产减值损失计入管理费用而不是营业外支出
+  - 存货非正常损失未转出进项税额
+  learning_card:
+    definition: 小企业资产按成本计量，不计提减值准备；实际损失发生时直接核销并计入营业外支出。
+    judge_points: 先判断是否实际发生损失，如破产、死亡、逾期 3 年以上、毁损、盘亏等，再按第十条、第十五条、第二十一条、第二十六条、第三十四条核销；不要预提减值。关联科目 6701/1122/1221/1405/1601/1701/1901，税种 vat。
+    common_errors:
+    - 计提减值准备
+    - 减值损失计入管理费用
+    - 非正常损失未转出进项税
+    impact: 计提减值会虚减资产和利润；损失未按规定核销或进项税额未转出，会影响报表真实性和税务处理。
+  sources:
+  - source_type: regulation
+    title: 《小企业会计准则》（财会〔2011〕17号）第六条 资产按成本计量，不计提资产减值准备
+    document_no: 财会〔2011〕17号
+    url: https://kjs.mof.gov.cn/zhengcefabu/201111/t20111107_605525.htm
+    publish_date: '2011-11-07'
+    review_date: '2026-10-29'
+    excerpt: 第六条 小企业的资产应当按照成本计量，不计提资产减值准备。
+    is_primary: true
+  - source_type: regulation
+    title: 《小企业会计准则》（财会〔2011〕17号）第十条、第十五条、第二十一条、第二十六条、第三十四条
+    document_no: 财会〔2011〕17号
+    url: https://kjs.mof.gov.cn/zhengcefabu/201111/t20111107_605525.htm
+    publish_date: '2011-11-07'
+    review_date: '2026-10-29'
+    excerpt: 第十条 应收及预付款项的坏账损失应当于实际发生时计入营业外支出，同时冲减应收及预付款项；第十五条 存货毁损净损失计入营业外支出；第二十一条、第二十六条 无法收回的长期债券投资、长期股权投资损失于实际发生时计入营业外支出；第三十四条 盘亏固定资产发生的损失应当计入营业外支出。
+    is_primary: false
+  links:
+  - target_type: transaction_scene
+    target_key: asset_impairment
+  - target_type: account
+    target_key: '6701'
+  - target_type: account
+    target_key: '1122'
+  - target_type: account
+    target_key: '1221'
+  - target_type: account
+    target_key: '1405'
+  - target_type: account
+    target_key: '1601'
+  - target_type: account
+    target_key: '1701'
+  - target_type: account
+    target_key: '1901'
+  - target_type: tax_type
+    target_key: vat
+- rule_id: ACC-TS-011
+  version: 1
+  domain: accounting
+  scope: global
+  title: 交易场景-营业外：非日常活动收支按实现或发生额入账
+  body: 按《小企业会计准则》第六十八条，营业外收入是小企业非日常生产经营活动形成的、应当计入当期损益、会导致所有者权益增加、与所有者投入资本无关的经济利益的净流入，包括非流动资产处置净收益、政府补助、捐赠收益、盘盈收益、汇兑收益、出租包装物和商品的租金收入、逾期未退包装物押金收益、确实无法偿付的应付款项、已作坏账损失处理后又收回的应收款项、违约金收益等；第七十条规定营业外支出是非日常活动形成的经济利益净流出，包括存货盘亏、毁损、报废损失，非流动资产处置净损失，坏账损失，无法收回的长期债券投资和长期股权投资损失，自然灾害等不可抗力损失，税收滞纳金，罚金，罚款，被没收财物的损失，捐赠支出，赞助支出等。第六十九条规定政府补助的确认和计量。营业外收支按实现或发生额计入当期损益，不得与主营业务收入、主营业务成本、其他业务收支、资产处置收益或损失混用；税收滞纳金、罚款、赞助支出等在企业所得税前不得扣除或限额扣除，具体按企业所得税规则处理。
+  conditions: {}
+  effective_from: '2013-01-01'
+  status: active
+  verification_status: verified
+  verification_note: ''
+  examples:
+  - 收到客户违约金 1 万元：计入营业外收入，不冲减应收账款或财务费用。
+  - 支付税收滞纳金 500 元：计入营业外支出，企业所得税前不得扣除。
+  common_errors:
+  - 把违约金收入冲减应收账款或财务费用
+  - 把罚款、赞助支出计入管理费用
+  - 把政府补助直接计入主营业务收入
+  learning_card:
+    definition: 营业外收支是非日常活动形成的经济利益净流入或净流出，按实现或发生额计入当期损益。
+    judge_points: 先判断是否日常活动；非流动资产处置净额、政府补助、捐赠、盘盈、坏账核销、罚款、滞纳金、赞助等走 6301/6701，不要与主营业务收支混用。关联科目 6301/6701/6111/6711，税种 vat。
+    common_errors:
+    - 违约金冲减应收
+    - 罚款赞助计入管理费用
+    - 政府补助计入主营业务收入
+    impact: 归类错误会同时影响营业利润、利润总额和企业所得税税前扣除口径。
+  sources:
+  - source_type: regulation
+    title: 《小企业会计准则》（财会〔2011〕17号）第六十八条、第六十九条、第七十条
+    document_no: 财会〔2011〕17号
+    url: https://kjs.mof.gov.cn/zhengcefabu/201111/t20111107_605525.htm
+    publish_date: '2011-11-07'
+    review_date: '2026-10-29'
+    excerpt: 第六十八条 营业外收入包括非流动资产处置净收益、政府补助、捐赠收益、盘盈收益、汇兑收益、确实无法偿付的应付款项、违约金收益等；第六十九条 政府补助应当确认和计量；第七十条 营业外支出包括存货盘亏毁损报废损失、非流动资产处置净损失、坏账损失、自然灾害损失、税收滞纳金、罚金、罚款、捐赠支出、赞助支出等。
+    is_primary: true
+  links:
+  - target_type: transaction_scene
+    target_key: non_operating
+  - target_type: account
+    target_key: '6301'
+  - target_type: account
+    target_key: '6701'
+  - target_type: account
+    target_key: '6111'
+  - target_type: account
+    target_key: '6711'
+  - target_type: tax_type
+    target_key: vat
+- rule_id: ACC-TS-012
+  version: 1
+  domain: accounting
+  scope: global
+  title: 交易场景-视同销售：按税种判断范围，会计按收入确认条件处理
+  body: 视同销售是税法概念，不是会计科目。按《中华人民共和国增值税法》第五条，单位和个体工商户将自产或者委托加工的货物用于集体福利或者个人消费、单位和个体工商户无偿转让货物、单位和个人无偿转让无形资产、不动产或者金融商品，视同应税交易，应当缴纳增值税；第十九条规定发生视同应税交易以及销售额为非货币形式的，按照市场价格确定销售额。按《中华人民共和国企业所得税法实施条例》第二十五条，企业发生非货币性资产交换，以及将货物、财产、劳务用于捐赠、偿债、赞助、集资、广告、样品、职工福利或者利润分配等用途的，应当视同销售货物、转让财产或者提供劳务；国税函〔2008〕828号第二条按资产所有权属是否发生改变细化视同销售情形。会计上按《小企业会计准则》第五十九条判断是否满足收入确认条件：用于职工福利、对外捐赠等非日常活动，通常按成本结转并确认应交增值税；是否确认主营业务收入仍按第五十九条判断，满足条件时按第六十条确定收入金额。系统不自动生成视同销售凭证，本规则只作判断依据，不宣称引擎已覆盖。
+  conditions: {}
+  effective_from: '2026-01-01'
+  status: active
+  verification_status: verified
+  verification_note: ''
+  examples:
+  - 将自产货物用于职工福利：增值税视同应税交易，按市场价格计算销项税额；会计按受益对象计入应付职工薪酬或成本费用，是否确认收入按第五十九条判断。
+  - 将外购货物无偿赠送客户：增值税视同应税交易；企业所得税按实施条例第二十五条和国税函〔2008〕828号判断所有权是否转移；会计按业务实质处理。
+  common_errors:
+  - 只结转成本不计销项税额
+  - 把视同销售等同于会计主营业务收入
+  - 混淆增值税与企业所得税视同销售范围
+  learning_card:
+    definition: 视同销售是税法按应税交易或销售处理的情形，会计是否确认收入仍按收入确认条件判断。
+    judge_points: 先分税种：增值税法第五条列三类视同应税交易；企业所得税法实施条例第二十五条及国税函〔2008〕828号按所有权转移判断。再按小企业会计准则第五十九条判断会计收入，不要把所有视同销售都记主营业务收入。关联科目 6001/6401/1405/2211/6701，税种 vat。
+    common_errors:
+    - 不计销项税
+    - 视同销售全记收入
+    - 混淆两税范围
+    impact: 漏计销项税额会少缴增值税；把视同销售全部计入营业收入会虚增收入；税会差异未在申报中调整会影响企业所得税。
+  sources:
+  - source_type: law
+    title: 《中华人民共和国增值税法》第五条、第十九条
+    document_no: ''
+    url: https://fgk.chinatax.gov.cn/zcfgk/c100009/c5237365/content.html
+    publish_date: '2024-12-25'
+    review_date: '2026-10-29'
+    excerpt: 第五条 有下列情形之一的，视同应税交易，应当依照本法规定缴纳增值税：（一）单位和个体工商户将自产或者委托加工的货物用于集体福利或者个人消费；（二）单位和个体工商户无偿转让货物；（三）单位和个人无偿转让无形资产、不动产或者金融商品。第十九条 发生本法第五条规定的视同应税交易以及销售额为非货币形式的，纳税人应当按照市场价格确定销售额。
+    is_primary: true
+  - source_type: regulation
+    title: 《中华人民共和国企业所得税法实施条例》（国务院令第512号）第二十五条
+    document_no: 国务院令第512号
+    url: https://fgk.chinatax.gov.cn/zcfgk/c100010/c5194417/content.html
+    publish_date: '2007-12-06'
+    review_date: '2026-10-29'
+    excerpt: 第二十五条 企业发生非货币性资产交换，以及将货物、财产、劳务用于捐赠、偿债、赞助、集资、广告、样品、职工福利或者利润分配等用途的，应当视同销售货物、转让财产或者提供劳务，但国务院财政、税务主管部门另有规定的除外。
+    is_primary: false
+  - source_type: official_guidance
+    title: 国家税务总局关于企业处置资产所得税处理问题的通知 第二条
+    document_no: 国税函〔2008〕828号
+    url: https://fgk.chinatax.gov.cn/zcfgk/c100012/c5193979/content.html
+    publish_date: '2008-10-09'
+    review_date: '2026-10-29'
+    excerpt: 二、企业将资产移送他人的下列情形，因资产所有权属已发生改变而不属于内部处置资产，应按规定视同销售确定收入：（一）用于市场推广或销售；（二）用于交际应酬；（三）用于职工奖励或福利；（四）用于股息分配；（五）用于对外捐赠；（六）其他改变资产所有权属的用途。
+    is_primary: false
+  - source_type: regulation
+    title: 《小企业会计准则》（财会〔2011〕17号）第五十九条、第六十条 收入确认与计量
+    document_no: 财会〔2011〕17号
+    url: https://kjs.mof.gov.cn/zhengcefabu/201111/t20111107_605525.htm
+    publish_date: '2011-11-07'
+    review_date: '2026-10-29'
+    excerpt: 第五十九条 通常，小企业应当在发出商品且收到货款或取得收款权利时，确认销售商品收入；第六十条 小企业应当按照从购买方已收或应收的合同或协议价款，确定销售商品收入金额。
+    is_primary: false
+  links:
+  - target_type: transaction_scene
+    target_key: deemed_sale
+  - target_type: account
+    target_key: '6001'
+  - target_type: account
+    target_key: '6401'
+  - target_type: account
+    target_key: '1405'
+  - target_type: account
+    target_key: '2211'
+  - target_type: account
+    target_key: '6701'
+  - target_type: tax_type
+    target_key: vat
+- rule_id: ACC-TS-013
+  version: 1
+  domain: accounting
+  scope: global
+  title: 交易场景-银行对账：账簿与对账单定期核对，差异逐笔查明
+  body: 按《中华人民共和国会计法》第十七条，各单位应当定期将会计账簿记录与实物、款项及有关资料相互核对，保证会计账簿记录与实物及款项的实有数额相符、会计账簿记录与会计凭证的有关内容相符、会计账簿之间相对应的记录相符、会计账簿记录与会计报表的有关内容相符。银行存款属于款项，应当定期与银行对账单核对；未达账项逐笔查明，必要时编制银行存款余额调节表；属于记账错误的，取得原始凭证后按更正规则处理，不能直接按对账单改账，也不能用余额调节表代替入账。系统提供银行对账功能；本规则只确定核对口径，不替代银行回单和银行确认。
+  conditions: {}
+  effective_from: '2024-07-01'
+  status: active
+  verification_status: verified
+  verification_note: ''
+  examples:
+  - 银行已扣手续费、企业尚未入账：属于未达账项，查明后补记财务费用，不直接改银行日记账去迎合对账单。
+  - 企业已收款、银行尚未入账：编制银行存款余额调节表，待银行入账后再核对。
+  common_errors:
+  - 按银行对账单直接改账簿
+  - 未达账项长期不查明
+  - 用余额调节表代替记账
+  learning_card:
+    definition: 银行存款日记账与银行对账单定期核对，差异逐笔查明，必要时编制银行存款余额调节表。
+    judge_points: 先判断差异是未达账项还是记账错误；未达账项待银行或企业入账后自然消失，记账错误要有原始凭证再更正。关联科目 1002 银行存款。
+    common_errors:
+    - 按对账单改账
+    - 未达账项不查明
+    - 调节表代替记账
+    impact: 不核对会漏记银行手续费、利息和收款，导致银行存款余额和现金流量表失真。
+  sources:
+  - source_type: law
+    title: 《中华人民共和国会计法》（2024年修正）第十七条
+    document_no: 中华人民共和国主席令第二十八号
+    url: https://kjs.mof.gov.cn/zhengcefabu/202408/t20240812_3941615.htm
+    publish_date: '2024-06-28'
+    review_date: '2026-10-29'
+    excerpt: 第十七条 各单位应当定期将会计账簿记录与实物、款项及有关资料相互核对，保证会计账簿记录与实物及款项的实有数额相符、会计账簿记录与会计凭证的有关内容相符、会计账簿之间相对应的记录相符、会计账簿记录与会计报表的有关内容相符。
+    is_primary: true
+  links:
+  - target_type: transaction_scene
+    target_key: bank_reconciliation
+  - target_type: account
+    target_key: '1002'
+- rule_id: ACC-TS-014
+  version: 1
+  domain: accounting
+  scope: global
+  title: 交易场景-长期待摊：范围、摊销期限与年限平均法
+  body: 按《小企业会计准则》第四十三条，长期待摊费用包括已提足折旧的固定资产的改建支出、经营租入固定资产的改建支出、固定资产的大修理支出和其他长期待摊费用；固定资产大修理支出须同时符合修理支出达到取得固定资产时的计税基础 50% 以上、修理后固定资产的使用寿命延长 2 年以上两个条件。第四十四条规定长期待摊费用应当在其摊销期限内采用年限平均法摊销，根据受益对象计入相关资产的成本或者管理费用，并冲减长期待摊费用：已提足折旧固定资产的改建支出按固定资产预计尚可使用年限分期摊销；经营租入固定资产的改建支出按合同约定的剩余租赁期限分期摊销；固定资产的大修理支出按固定资产尚可使用年限分期摊销；其他长期待摊费用自支出发生月份的下月起分期摊销，摊销期不得低于 3 年。系统科目表当前没有 1801 长期待摊费用，资产负债表第 27 行也没有取数；本规则只作判断依据，实际发生需人工处理，不宣称引擎已覆盖。取得可抵扣增值税专用发票的进项税额不计入长期待摊费用，按增值税规定抵扣。
+  conditions: {}
+  effective_from: '2013-01-01'
+  status: active
+  verification_status: verified
+  verification_note: ''
+  examples:
+  - 经营租入办公室装修费 12 万元，租赁剩余 3 年：计入长期待摊费用，按剩余租赁期 36 个月平均摊销计入管理费用。
+  - 已提足折旧设备的改建支出：计入长期待摊费用，按固定资产预计尚可使用年限摊销。
+  common_errors:
+  - 把经营租入装修费直接计入当期管理费用
+  - 按固定资产“当月增加下月计提”处理长期待摊摊销
+  - 其他长期待摊费用摊销期低于 3 年
+  learning_card:
+    definition: 长期待摊费用是已经发生但应由本期和以后各期负担、摊销期在 1 年以上的支出，按年限平均法摊销。
+    judge_points: 先看范围，包括已提足折旧改建、经营租入改建、大修理和其他；再看摊销期限，经营租入按剩余租赁期、已提足折旧按尚可使用年限、其他不低于 3 年；系统无 1801 科目，需人工判断。关联科目 6601/1601，税种 vat。
+    common_errors:
+    - 装修费一次性计入费用
+    - 摊销起点按固定资产处理
+    - 其他长期待摊低于 3 年
+    impact: 一次性计入费用会少计当期利润；摊销期限错误会连续影响多期管理费用和资产账面价值。
+  sources:
+  - source_type: regulation
+    title: 《小企业会计准则》（财会〔2011〕17号）第四十三条、第四十四条 长期待摊费用
+    document_no: 财会〔2011〕17号
+    url: https://kjs.mof.gov.cn/zhengcefabu/201111/t20111107_605525.htm
+    publish_date: '2011-11-07'
+    review_date: '2026-10-29'
+    excerpt: 第四十三条 小企业的长期待摊费用包括已提足折旧的固定资产的改建支出、经营租入固定资产的改建支出、固定资产的大修理支出和其他长期待摊费用等；第四十四条 长期待摊费用应当在其摊销期限内采用年限平均法进行摊销，根据其受益对象计入相关资产的成本或者管理费用，并冲减长期待摊费用。
+    is_primary: true
+  - source_type: regulation
+    title: 《小企业会计准则》（财会〔2011〕17号）第三十三条 固定资产改建支出
+    document_no: 财会〔2011〕17号
+    url: https://kjs.mof.gov.cn/zhengcefabu/201111/t20111107_605525.htm
+    publish_date: '2011-11-07'
+    review_date: '2026-10-29'
+    excerpt: 第三十三条 固定资产的改建支出，应当计入固定资产的成本，但已提足折旧的固定资产和经营租入的固定资产发生的改建支出应当计入长期待摊费用。
+    is_primary: false
+  links:
+  - target_type: transaction_scene
+    target_key: long_term_prepaid
+  - target_type: account
+    target_key: '6601'
+  - target_type: account
+    target_key: '1601'
+  - target_type: tax_type
+    target_key: vat
+- rule_id: ACC-TS-015
+  version: 1
+  domain: accounting
+  scope: global
+  title: 交易场景-报表：按审核后的账簿记录编制，不直接改报表凑平
+  body: 按《小企业会计准则》第七十九条，财务报表至少应当包括资产负债表、利润表、现金流量表和附注；第八十条至第八十二条规定三张报表的列示内容和现金流量分类；第八十七条规定小企业应当根据实际发生的交易和事项，按照本准则的规定进行确认和计量，在此基础上按月或者按季编制财务报表。按《中华人民共和国会计法》第二十条，财务会计报告应当根据经过审核的会计账簿记录和有关资料编制，并符合本法和国家统一的会计制度关于财务会计报告的编制要求、提供对象和提供期限的规定。报表数字来自凭证和账簿，不能直接用报表反推凭证，也不能为了平衡改报表数字；资产负债表应满足资产等于负债加所有者权益，利润表按收入减成本费用计算利润，现金流量表按经营活动、投资活动、筹资活动分类列报。系统当前输出资产负债表、利润表、现金流量表三张报表，附注不在系统输出范围；本规则只确定编制口径，不替代申报表。
+  conditions: {}
+  effective_from: '2013-01-01'
+  status: active
+  verification_status: verified
+  verification_note: ''
+  examples:
+  - 9 月报表按 9 月账簿记录编制，不把 10 月才收到的货款提前记入 9 月收入。
+  - 资产负债表不平衡时先查凭证和取数，不直接改报表行凑平。
+  common_errors:
+  - 直接改报表数字凑平
+  - 用报表反推凭证
+  - 把未审核的账簿记录用于出表
+  learning_card:
+    definition: 财务报表按审核后的账簿记录编制，至少包括资产负债表、利润表、现金流量表和附注，按月或按季编制。
+    judge_points: 先看报表期间和账簿是否审核，再看三张表勾稽关系是否成立；不平衡先查凭证和取数，不改报表凑平。关联科目 4103/4104/6801。
+    common_errors:
+    - 改报表凑平
+    - 报表反推凭证
+    - 未审核账簿出表
+    impact: 直接改报表会掩盖账簿错误，导致报表、申报和账实不一致。
+  sources:
+  - source_type: regulation
+    title: 《小企业会计准则》（财会〔2011〕17号）第七十九条、第八十条、第八十一条、第八十二条、第八十七条
+    document_no: 财会〔2011〕17号
+    url: https://kjs.mof.gov.cn/zhengcefabu/201111/t20111107_605525.htm
+    publish_date: '2011-11-07'
+    review_date: '2026-10-29'
+    excerpt: 第七十九条 财务报表至少应当包括资产负债表、利润表、现金流量表和附注；第八十条至第八十二条规定三张报表的列示内容和现金流量分类；第八十七条 小企业应当根据实际发生的交易和事项，按照本准则的规定进行确认和计量，在此基础上按月或者按季编制财务报表。
+    is_primary: true
+  - source_type: law
+    title: 《中华人民共和国会计法》（2024年修正）第二十条
+    document_no: 中华人民共和国主席令第二十八号
+    url: https://kjs.mof.gov.cn/zhengcefabu/202408/t20240812_3941615.htm
+    publish_date: '2024-06-28'
+    review_date: '2026-10-29'
+    excerpt: 第二十条 财务会计报告应当根据经过审核的会计账簿记录和有关资料编制，并符合本法和国家统一的会计制度关于财务会计报告的编制要求、提供对象和提供期限的规定。
+    is_primary: false
+  links:
+  - target_type: transaction_scene
+    target_key: reports
+  - target_type: account
+    target_key: '4103'
+  - target_type: account
+    target_key: '4104'
+  - target_type: account
+    target_key: '6801'

@@ -174,7 +174,7 @@ def test_tax_source_split_resolves_by_effective_date(seeded, rule_id, old_versio
 
 
 def test_apply_over_7be53352_baseline_versions_tax_sources(db, catalog):
-    """#46 回归：7be53352 基线库叠加当前目录必须走新版本，旧版本来源不被改写。"""
+    """#46 回归：7be53352 完整基线（196 版本/20 卡）套当前目录，旧内容不改写。"""
     import shutil
     import tempfile
     from pathlib import Path
@@ -182,33 +182,68 @@ def test_apply_over_7be53352_baseline_versions_tax_sources(db, catalog):
     from knowledge.catalog import DEFAULT_CATALOG_DIR
     from knowledge.spec import load_catalog
 
-    fixture = (Path(__file__).resolve().parents[1] / 'fixtures'
-               / 'knowledge_rules_taxes_7be53352.yaml')
+    def source_tuples(row):
+        return sorted(
+            (source.source_type, source.title, source.document_no, source.url,
+             source.publish_date, source.review_date, source.excerpt,
+             bool(source.is_primary)) for source in row.sources)
+
+    fixtures = Path(__file__).resolve().parents[1] / 'fixtures'
     with tempfile.TemporaryDirectory() as tmp:
         target = Path(tmp) / 'knowledge_rules'
         shutil.copytree(DEFAULT_CATALOG_DIR, target)
-        (target / 'taxes.yaml').write_text(
-            fixture.read_text(encoding='utf-8'), encoding='utf-8')
+        for name in ('accounts', 'report_lines', 'taxes', 'transaction_scenes'):
+            (target / f'{name}.yaml').write_text(
+                (fixtures / f'knowledge_rules_{name}_7be53352.yaml').read_text(encoding='utf-8'),
+                encoding='utf-8')
         baseline = load_catalog(target)
+    assert len(baseline.rules) == 196
+    assert sum(1 for rule in baseline.rules if rule.learning_card) == 20
+    assert len(baseline.gaps) == 34
 
     apply_catalog(db, baseline)
     db.commit()
+    baseline_content = {
+        (row.rule_id, row.version): (row.body, source_tuples(row), row.learning_card)
+        for row in db.query(KnowledgeRule).all()
+    }
 
     counts = apply_catalog(db, catalog)
     db.commit()
     assert counts['inserted'] == 18
-    assert counts['updated'] == 24
+    assert counts['updated'] == 163
+    assert counts['unchanged'] == 33
+    assert counts['gaps_inserted'] == 0
+    assert counts['gaps_updated'] == 0
+    assert counts['gaps_unchanged'] == 34
+    assert counts['gaps_deleted'] == 0
     assert check_catalog(db, catalog) == []
+
+    rewritten = []
+    backfilled = 0
+    for key, (body, sources, learning_card) in baseline_content.items():
+        row = db.query(KnowledgeRule).filter_by(rule_id=key[0], version=key[1]).one()
+        if row.body != body or source_tuples(row) != sources:
+            rewritten.append(key)
+        if learning_card is None and row.learning_card is not None:
+            backfilled += 1
+    assert rewritten == []
+    assert backfilled == 145
+
+    again = apply_catalog(db, catalog)
+    db.commit()
+    assert again == {
+        'inserted': 0, 'updated': 0, 'unchanged': 214,
+        'gaps_inserted': 0, 'gaps_updated': 0, 'gaps_unchanged': 34,
+        'gaps_deleted': 0,
+    }
 
     source_rows = {}
     for row in db.query(KnowledgeRule).filter(
             KnowledgeRule.rule_id.in_([rule_id for rule_id, _ in TAX_SOURCE_VERSION_SPLITS])
     ).all():
         source_rows[(row.rule_id, row.version)] = (
-            row.status, row.effective_to, row.learning_card,
-            sorted((source.source_type, source.title, source.document_no, source.url,
-                    source.publish_date, source.review_date, source.excerpt,
-                    bool(source.is_primary)) for source in row.sources),
+            row.status, row.effective_to, row.learning_card, source_tuples(row),
         )
     for rule_id, old_version in TAX_SOURCE_VERSION_SPLITS:
         old_spec = next(item for item in baseline.rules

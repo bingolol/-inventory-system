@@ -34,7 +34,6 @@ INVENTORY_DETAIL_LINES = (
 )
 PL_CODES = ('6001', '6051', '6301', '6111', '6401', '6601', '6602', '6603',
             '6801', '6701', '6711')
-EQUITY_PROFIT_CODES = ('4103', '4104', '3004')
 SKIP_RULE_IDS = ('RULE-PENDING', 'RULE-CONFLICT')
 
 
@@ -94,6 +93,13 @@ def _amount_by_code(components) -> dict[str, Decimal]:
 def _sum_codes(by_code: dict[str, Decimal], codes) -> Decimal:
     return sum((by_code.get(code, Decimal('0')) for code in codes),
                Decimal('0')).quantize(Q2)
+
+
+def _unlisted_tax_balance(snapshot) -> Decimal:
+    """2221 总科目及其未覆盖明细的贷方余额，报表第 36 行不会列示这部分。"""
+    total = snapshot.crd_prefix('2221')
+    listed = sum((snapshot.crd(code) for code in KNOWN_TAX_CODES), Decimal('0'))
+    return (total - listed).quantize(Q2)
 
 
 def _row_amount(report: dict, statement: str, line_no: int, column: str):
@@ -250,6 +256,13 @@ def _judge_tax_payable(context: CaseContext, rule_id: str) -> dict:
         return _manual(
             rule_id,
             f'税费明细组成项合计 {_money(total)} 元与行金额 {_money(context.amount)} 元不一致，需人工判断。',
+        )
+    unlisted = _unlisted_tax_balance(context.snapshot)
+    if unlisted != 0:
+        return _manual(
+            rule_id,
+            f'{_balance_period_label(context)} 2221 总科目或未覆盖明细存在税费余额 '
+            f'{_money(unlisted)} 元，但本行未列示明细；期初/总科目余额不能判为无应交税费，需人工判断。',
         )
     vat = _sum_codes(by_code, VAT_DETAIL_CODES)
     surcharge = _sum_codes(by_code, SURCHARGE_CODES)

@@ -27,6 +27,10 @@ def _ledger(db):
     return db.query(Ledger).filter(Ledger.code == 'test').one()
 
 
+def _account_id(db):
+    return db.query(models.Account).filter(models.Account.code == 'test').one().id
+
+
 def _la(db, code):
     return db.query(LedgerAccount).join(
         Ledger, LedgerAccount.ledger_id == Ledger.id,
@@ -62,24 +66,24 @@ def _seed_ledger(db):
                ('222110', Decimal('0'), Decimal('50'))], name='附加税')
     _move(db, [('6801', Decimal('100'), Decimal('0')),
                ('222105', Decimal('0'), Decimal('100'))], name='所得税')
-    bank = models.BankAccount(account_id=1, bank_name='虚构银行', account_number='TRACE-32',
+    bank = models.BankAccount(account_id=_account_id(db), bank_name='虚构银行', account_number='TRACE-32',
                               balance_l4=Decimal('300'))
     db.add(bank)
     db.flush()
     db.add(models.BankTransaction(
-        account_id=1, bank_account_id=bank.id, transaction_type='inflow',
+        account_id=_account_id(db), bank_account_id=bank.id, transaction_type='inflow',
         amount_l2=Decimal('300'), balance_after_l4=Decimal('300'),
         transaction_date_l1=datetime(2026, 9, 12),
         flow_category_l2='operating', cash_flow_item_code_l2='CF01',
         description='虚构销售收款',
     ))
     db.add(models.CashFlowTransaction(
-        account_id=1, type='inflow', amount_l2=Decimal('200'),
+        account_id=_account_id(db), type='inflow', amount_l2=Decimal('200'),
         flow_category_l2='operating', cash_flow_item_code_l2='CF01',
         transaction_date_l1=datetime(2026, 9, 13), description='虚构现金销售',
     ))
     db.flush()
-    return current_report(db, 1, 'monthly', '2026-09-30')
+    return current_report(db, _account_id(db), 'monthly', '2026-09-30')
 
 
 @pytest.fixture
@@ -89,7 +93,7 @@ def report(db):
 
 
 def _trace(db, statement, line, **kwargs):
-    return build_number_trace(db, 1, statement=statement, line=str(line),
+    return build_number_trace(db, _account_id(db), statement=statement, line=str(line),
                               anchor=ANCHOR, **kwargs)
 
 
@@ -162,7 +166,7 @@ def test_coverage_is_unknown_without_components():
 
 def test_zero_amount_key_row_is_drillable_and_not_reported_as_zero_source(db):
     _ledger(db)
-    current_report(db, 1, 'monthly', '2026-09-30')
+    current_report(db, _account_id(db), 'monthly', '2026-09-30')
     trace = _trace(db, 'balance_sheet', 5)
     assert trace['amount'] == '0.00'
     assert trace['components'] == []
@@ -173,12 +177,12 @@ def test_zero_amount_key_row_is_drillable_and_not_reported_as_zero_source(db):
 def test_opening_fallback_component_keeps_account_code_and_is_not_zero(db):
     _ledger(db)
     db.add(models.OpeningBalance(
-        account_id=1, date_l1=date(2026, 1, 1),
+        account_id=_account_id(db), date_l1=date(2026, 1, 1),
         accounts_receivable_l1=Decimal('100.00'),
         paid_in_capital_l1=Decimal('100.00'),
     ))
     db.flush()
-    current_report(db, 1, 'monthly', '2026-09-30')
+    current_report(db, _account_id(db), 'monthly', '2026-09-30')
     trace = _trace(db, 'balance_sheet', 4)
     assert trace['amount'] == '100.00'
     assert trace['coverage_status'] == 'complete'
@@ -223,7 +227,7 @@ def test_cash_flow_components_use_transaction_sources_not_ledger_accounts(db, re
 
 def test_anchor_and_saved_version_return_same_amount_components_and_rules(db, report):
     version = ReportVersion(
-        account_id=1, report_type='monthly', reference_date='2026-09-30',
+        account_id=_account_id(db), report_type='monthly', reference_date='2026-09-30',
         period_start=report['period_start'], period_end=report['period_end'],
         basis_note='T3 一致性', snapshot=report,
         snapshot_sha256=report_fingerprint(report),
@@ -246,7 +250,7 @@ def test_expense_detail_row_uses_expense_category_not_whole_account(db):
     _ledger(db)
     _seed_ledger(db)
     expense = models.Expense(
-        account_id=1, category='广告费', functional_category='销售费用',
+        account_id=_account_id(db), category='广告费', functional_category='销售费用',
         amount_l1=Decimal('33.21'), expense_date_l1=datetime(2026, 9, 11),
         payment_method='company', payment_status='unpaid',
     )
@@ -256,7 +260,7 @@ def test_expense_detail_row_uses_expense_category_not_whole_account(db):
                ('2241', Decimal('0'), Decimal('33.21'))],
           move_date=date(2026, 9, 11), name='广告费',
           source_model='expense', source_id=expense.id)
-    current_report(db, 1, 'monthly', '2026-09-30')
+    current_report(db, _account_id(db), 'monthly', '2026-09-30')
 
     trace = _trace(db, 'income_statement', 13)
     assert trace['amount'] == '33.21'
@@ -291,13 +295,13 @@ def _knowledge_rule(db, rule_id, links, *, body='测试正文', common_errors=No
 
 def test_trace_returns_row_source_links_and_one_line_summary(db, report):
     db.add(ReportSourceLink(
-        account_id=1, target_type='report_line', target_key='balance_sheet:BS-39',
+        account_id=_account_id(db), target_type='report_line', target_key='balance_sheet:BS-39',
         source_type='account_move', source_id='9001', role='evidence',
         amount=Decimal('200.00'), period='2026-09-10', verification='system_query',
         note='房租付款凭证',
     ))
     db.add(ReportSourceLink(
-        account_id=1, target_type='report_line', target_key='balance_sheet:39',
+        account_id=_account_id(db), target_type='report_line', target_key='balance_sheet:39',
         source_type='user_statement', source_id='note-39', role='evidence',
         amount=None, period=None, verification='user_stated', note='用户口述来源',
     ))
@@ -362,9 +366,9 @@ def test_component_exposes_tax_rule_ids_and_account_gap_reason(db, report):
 # ═══════════════════════════════════════════════════════════
 
 def _version_at_period(db, report_type, period_end, basis_note='T5 上期保存版本'):
-    snapshot = current_report(db, 1, report_type, period_end)
+    snapshot = current_report(db, _account_id(db), report_type, period_end)
     version = ReportVersion(
-        account_id=1, report_type=report_type, reference_date=period_end,
+        account_id=_account_id(db), report_type=report_type, reference_date=period_end,
         period_start=snapshot['period_start'], period_end=snapshot['period_end'],
         basis_note=basis_note, snapshot=snapshot,
         snapshot_sha256=report_fingerprint(snapshot),
@@ -376,14 +380,14 @@ def _version_at_period(db, report_type, period_end, basis_note='T5 上期保存�
 
 def _historical_evidence(db, version, values):
     evidence = ReportEvidence(
-        account_id=1, version_id=version.id, kind='historical_report',
+        account_id=_account_id(db), version_id=version.id, kind='historical_report',
         filename='虚构历史报表.pdf', content=b'historical-report',
         sha256='f' * 64, extraction={'extracted_text': '', 'candidates': []},
     )
     db.add(evidence)
     db.flush()
     db.add(ReportEvidenceReview(
-        account_id=1, evidence_id=evidence.id, revision=1,
+        account_id=_account_id(db), evidence_id=evidence.id, revision=1,
         payload={'values': values, 'note': '已查看原件并逐项核对',
                  'taxpayer_name': version.snapshot['taxpayer_name'],
                  'period_start': version.period_start, 'period_end': version.period_end},
@@ -487,7 +491,7 @@ def test_quarterly_comparison_uses_previous_quarter(db, report):
     _move(db, [('1122', Decimal('4000'), Decimal('0')),
                ('6001', Decimal('0'), Decimal('4000'))],
           move_date=date(2026, 5, 10), name='二季度收入')
-    trace = build_number_trace(db, 1, statement='income_statement', line='IS-1',
+    trace = build_number_trace(db, _account_id(db), statement='income_statement', line='IS-1',
                                anchor='quarterly:2026-07-01:2026-09-30')
     comparison = trace['comparison']
     assert comparison['prior_period'] == '2026-04-01~2026-06-30'
@@ -500,7 +504,7 @@ def test_cash_flow_comparison_uses_previous_month_transactions(db, report):
     bank = db.query(models.BankAccount).filter(
         models.BankAccount.account_number == 'TRACE-32').one()
     db.add(models.BankTransaction(
-        account_id=1, bank_account_id=bank.id, transaction_type='inflow',
+        account_id=_account_id(db), bank_account_id=bank.id, transaction_type='inflow',
         amount_l2=Decimal('120'), balance_after_l4=Decimal('120'),
         transaction_date_l1=datetime(2026, 8, 12),
         flow_category_l2='operating', cash_flow_item_code_l2='CF01',
@@ -530,7 +534,7 @@ def test_prior_year_column_keeps_comparison_unavailable(db, report):
 
 def test_historical_report_shows_three_columns_and_keeps_92_87_out_of_profit(db, report):
     version = ReportVersion(
-        account_id=1, report_type='monthly', reference_date='2026-09-30',
+        account_id=_account_id(db), report_type='monthly', reference_date='2026-09-30',
         period_start=report['period_start'], period_end=report['period_end'],
         basis_note='T5 历史衔接', snapshot=report,
         snapshot_sha256=report_fingerprint(report),
@@ -542,7 +546,7 @@ def test_historical_report_shows_three_columns_and_keeps_92_87_out_of_profit(db,
         'amount': '6557.13', 'unit': '元', 'source': '旧报表第51行未分配利润',
     }])
     baseline = ReportBaselineDecision(
-        account_id=1, period=version.period_end, baseline_version_id=version.id,
+        account_id=_account_id(db), period=version.period_end, baseline_version_id=version.id,
         baseline_source='historical_report', decision_type='keep_difference',
         scope='balance_sheet',
         difference_items=[{'line_code': 'BS-51', 'amount': '92.87',
@@ -556,7 +560,7 @@ def test_historical_report_shows_three_columns_and_keeps_92_87_out_of_profit(db,
     warnings_before = db.query(ReportWarning).count()
     drafts_before = db.query(ReportExplanationDraft).count()
 
-    trace = build_number_trace(db, 1, statement='balance_sheet', line='BS-51',
+    trace = build_number_trace(db, _account_id(db), statement='balance_sheet', line='BS-51',
                                version_id=version.id)
     comparison = trace['comparison']
     assert trace['amount'] == '6650.00'
@@ -576,7 +580,7 @@ def test_historical_report_shows_three_columns_and_keeps_92_87_out_of_profit(db,
     assert db.query(ReportVersion).count() == versions_before
     assert db.query(ReportWarning).count() == warnings_before
     assert db.query(ReportExplanationDraft).count() == drafts_before
-    again = build_number_trace(db, 1, statement='balance_sheet', line='BS-51',
+    again = build_number_trace(db, _account_id(db), statement='balance_sheet', line='BS-51',
                                version_id=version.id)
     assert again['amount'] == '6650.00'
     assert again['comparison']['historical'][0]['difference'] == '-92.87'
@@ -617,11 +621,11 @@ def test_case_judgement_applicable_for_sample_rows(db, report, rule_id, statemen
 def test_case_judgement_manual_when_inventory_opening_is_unclassified(db):
     _ledger(db)
     db.add(models.OpeningBalance(
-        account_id=1, date_l1=date(2026, 1, 1),
+        account_id=_account_id(db), date_l1=date(2026, 1, 1),
         inventory_value_l1=Decimal('113.00'), paid_in_capital_l1=Decimal('113.00'),
     ))
     db.flush()
-    current_report(db, 1, 'monthly', '2026-09-30')
+    current_report(db, _account_id(db), 'monthly', '2026-09-30')
     _knowledge_rule(db, 'ACC-BS-009', [('report_line', 'balance_sheet:9')])
     trace = _trace(db, 'balance_sheet', 9)
     judgement = _case_judgement(trace, 'ACC-BS-009')
@@ -635,7 +639,7 @@ def test_case_judgement_manual_when_income_tax_is_zero_but_profit_is_positive(db
     _ledger(db)
     _move(db, [('1122', Decimal('10000'), Decimal('0')),
                ('6001', Decimal('0'), Decimal('10000'))], name='收入')
-    current_report(db, 1, 'monthly', '2026-09-30')
+    current_report(db, _account_id(db), 'monthly', '2026-09-30')
     _knowledge_rule(db, 'ACC-IS-031', [('report_line', 'income_statement:31')])
     trace = _trace(db, 'income_statement', 31)
     judgement = _case_judgement(trace, 'ACC-IS-031')
@@ -663,7 +667,7 @@ def test_case_judgement_manual_when_income_tax_is_accrued_in_loss_period(db):
                ('2241', Decimal('0'), Decimal('300'))], name='管理费用')
     _move(db, [('6801', Decimal('100'), Decimal('0')),
                ('222105', Decimal('0'), Decimal('100'))], name='所得税')
-    current_report(db, 1, 'monthly', '2026-09-30')
+    current_report(db, _account_id(db), 'monthly', '2026-09-30')
     _knowledge_rule(db, 'ACC-IS-031', [('report_line', 'income_statement:31')])
     trace = _trace(db, 'income_statement', 31)
     judgement = _case_judgement(trace, 'ACC-IS-031')
@@ -689,7 +693,7 @@ def test_case_judgement_manual_when_other_tax_detail_is_uncovered(db):
     _ledger(db)
     _move(db, [('6601', Decimal('30'), Decimal('0')),
                ('222119', Decimal('0'), Decimal('30'))], name='其他税费')
-    current_report(db, 1, 'monthly', '2026-09-30')
+    current_report(db, _account_id(db), 'monthly', '2026-09-30')
     _knowledge_rule(db, 'ACC-BS-036', [('report_line', 'balance_sheet:36')])
     trace = _trace(db, 'balance_sheet', 36)
     judgement = _case_judgement(trace, 'ACC-BS-036')
@@ -698,6 +702,27 @@ def test_case_judgement_manual_when_other_tax_detail_is_uncovered(db):
     assert '含规则未覆盖的其他税费明细' in judgement['basis']
     assert '222119' in judgement['basis']
     assert '不能把它们汇总成附加税负债' in judgement['basis']
+    assert judgement['facts'] == []
+
+
+def test_case_judgement_manual_when_tax_balance_sits_on_total_account(db):
+    """期初把应交税费过账到 2221 总科目时，BS-36 明细汇总为 0 也不能判无税。"""
+    _ledger(db)
+    db.add(models.OpeningBalance(
+        account_id=_account_id(db), date_l1=date(2026, 1, 1),
+        cash_balance_l1=Decimal('100.00'), tax_payable_l1=Decimal('100.00'),
+    ))
+    db.flush()
+    _move(db, [('1001', Decimal('100.00'), Decimal('0')),
+               ('2221', Decimal('0'), Decimal('100.00'))],
+          move_date=date(2026, 1, 1), name='期初余额', source_model='opening_balance')
+    current_report(db, _account_id(db), 'monthly', '2026-09-30')
+    _knowledge_rule(db, 'ACC-BS-036', [('report_line', 'balance_sheet:36')])
+    trace = _trace(db, 'balance_sheet', 36)
+    judgement = _case_judgement(trace, 'ACC-BS-036')
+    assert trace['amount'] == '0.00'
+    assert judgement['status'] == 'manual', judgement
+    assert '未列示明细' in judgement['basis']
     assert judgement['facts'] == []
 
 
