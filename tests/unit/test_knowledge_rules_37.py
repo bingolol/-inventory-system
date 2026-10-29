@@ -29,21 +29,10 @@ from services.report_trace import build_number_trace
 from services.report_versions import current_report
 from tests.factories import ensure_default_account
 
-SAMPLE_RULE_IDS = {
-    'ACC-BS-009', 'ACC-BS-036', 'ACC-BS-039', 'ACC-BS-051', 'ACC-IS-031',
-}
-SCENE_RULE_IDS = {
-    'ACC-TS-001', 'ACC-TS-002', 'ACC-TS-003', 'ACC-TS-004',
-    'ACC-TS-005', 'ACC-TS-006', 'ACC-TS-007', 'ACC-TS-008',
-    'ACC-TS-009', 'ACC-TS-010', 'ACC-TS-011', 'ACC-TS-012',
-    'ACC-TS-013', 'ACC-TS-014', 'ACC-TS-015',
-}
-CASH_FLOW_CARDED_RULE_IDS = {
-    'ACC-CF-001', 'ACC-CF-002', 'ACC-CF-003', 'ACC-CF-005',
-    'ACC-CF-007', 'ACC-CF-008', 'ACC-CF-009', 'ACC-CF-010',
-    'ACC-CF-011', 'ACC-CF-012', 'ACC-CF-013', 'ACC-CF-014',
-    'ACC-CF-015', 'ACC-CF-016', 'ACC-CF-017', 'ACC-CF-018',
-    'ACC-CF-019', 'ACC-CF-020', 'ACC-CF-021', 'ACC-CF-022',
+CARD_GAP_RULE_IDS = {
+    # 材料不足或涉及优惠资格/个税人工判断，显式留空，不编造卡片
+    'ACC-CF-004', 'ACC-CF-006',
+    'TAX-SUR-004', 'TAX-CIT-002', 'TAX-CIT-004',
 }
 
 
@@ -73,11 +62,16 @@ def knowledge_client(seeded):
         yield test_client
 
 
-def test_five_sample_rows_have_structured_learning_cards(catalog):
-    """#34 五个样例行、T8-A/T8-B 十五个交易场景和有判断依据的现金流量表行有结构化学习卡；其余规则保持空卡。"""
+def test_active_rules_have_structured_learning_cards_or_documented_gap(catalog):
+    """所有 active 规则都有学习卡，只有 5 条材料不足的规则显式留空；superseded 不补卡。"""
+    active = {rule.rule_id for rule in catalog.rules if rule.status == 'active'}
     cards = {rule.rule_id: rule.learning_card for rule in catalog.rules
              if rule.learning_card}
-    assert set(cards) == SAMPLE_RULE_IDS | SCENE_RULE_IDS | CASH_FLOW_CARDED_RULE_IDS
+    assert set(cards) <= active
+    assert active - set(cards) == CARD_GAP_RULE_IDS
+    for rule in catalog.rules:
+        if rule.status != 'active':
+            assert not rule.learning_card, f'superseded 规则不应有学习卡: {rule.rule_id}'
     for rule_id, card in cards.items():
         assert set(card) <= set(LEARNING_CARD_FIELDS), rule_id
         assert {'definition', 'judge_points', 'impact'} <= set(card), rule_id
@@ -162,7 +156,7 @@ def test_api_exposes_learning_card_and_searches_card_text(knowledge_client):
     assert card['judge_points'].startswith('看科目 2241')
     assert card['impact'].startswith('影响资产负债表第39行')
 
-    other = knowledge_client.get('/api/knowledge/rules/ACC-BS-001')
+    other = knowledge_client.get('/api/knowledge/rules/ACC-CF-004')
     assert other.status_code == 200
     assert other.json()['learning_card'] is None
 
