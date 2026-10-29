@@ -10,6 +10,21 @@
     </div>
     <div v-else-if="loading || !detail" class="rule-muted">正在读取规则详情…</div>
     <template v-else>
+      <div v-if="caseJudgement" class="rule-case" data-testid="rule-case-judgement">
+        <div class="rule-case-title">本例判断</div>
+        <template v-if="caseJudgement.status === 'applicable'">
+          <p data-testid="rule-case-basis"><strong>依据：</strong>{{ caseJudgement.basis }}</p>
+          <ul v-if="(caseJudgement.facts || []).length" class="rule-case-facts"
+            data-testid="rule-case-facts">
+            <li v-for="fact in caseJudgement.facts" :key="fact.label">
+              {{ fact.label }}：{{ fact.value }}
+            </li>
+          </ul>
+        </template>
+        <p v-else class="rule-case-manual" data-testid="rule-case-manual">
+          需人工判断：{{ caseJudgement.basis || '该规则没有可计算条件' }}
+        </p>
+      </div>
       <div class="rule-card" data-testid="rule-learning-card">
         <div class="rule-card-title">
           学习卡<span v-if="!hasCard" class="rule-muted">（待补充）</span>
@@ -52,6 +67,7 @@ import { extractRuleWhy, ruleGapText, ruleImpactText } from '../utils/reportFill
 const props = defineProps({
   rule: { type: Object, required: true },
   detail: { type: Object, default: null },
+  judgement: { type: Object, default: null },
   loading: { type: Boolean, default: false },
 })
 
@@ -59,6 +75,7 @@ const pending = computed(() => props.rule.id === 'RULE-PENDING'
   || ['gap', 'missing', 'error'].includes(props.detail?.status)
   || !!props.detail?.gap_reason)
 const gapReason = computed(() => ruleGapText(props.rule, props.detail))
+const caseJudgement = computed(() => props.judgement || props.rule?.case_judgement || null)
 const title = computed(() => props.detail?.title || props.rule.title || '')
 const definition = computed(() => String(props.detail?.body || '').trim())
 const whyText = computed(() => extractRuleWhy(definition.value) || '规则未说明')
@@ -106,6 +123,16 @@ function sourceLabel(source) {
   background: var(--el-fill-color-lighter);
 }
 .rule-card-title { margin-bottom: 4px; font-weight: 600; }
+.rule-case {
+  margin: 4px 0 8px;
+  padding: 8px 10px;
+  border-radius: 6px;
+  background: var(--el-color-primary-light-9);
+}
+.rule-case-title { margin-bottom: 4px; font-weight: 600; }
+.rule-case p { margin: 4px 0; }
+.rule-case-facts { margin: 4px 0 0; padding-left: 20px; line-height: 1.7; }
+.rule-case-manual { color: var(--el-color-warning-dark-2); }
 .rule-gap { color: var(--el-color-warning-dark-2); }
 .rule-muted { color: var(--text-placeholder); font-size: 12px; }
 .rule-source { display: block; }

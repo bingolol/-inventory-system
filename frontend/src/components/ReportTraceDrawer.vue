@@ -60,7 +60,8 @@
                       规则待补充：{{ row.gap_reason || '知识库没有该科目的生效规则' }}
                     </p>
                     <ReportRuleDetail v-for="rule in componentRules(row)" :key="rule.id"
-                      :rule="rule" :detail="ruleDetails[rule.id]" :loading="!!ruleLoading[rule.id]" />
+                      :rule="rule" :judgement="rule.case_judgement"
+                      :detail="ruleDetails[rule.id]" :loading="!!ruleLoading[rule.id]" />
                     <p class="component-tax" data-testid="component-tax">
                       税务口径：{{ componentTaxText(row, trace) }}
                     </p>
@@ -115,10 +116,24 @@
             <p v-else class="trace-muted">没有行级来源链接；不把空白当作已核对。</p>
           </section>
 
+          <section v-if="caseJudgements.length" data-testid="trace-case-judgements">
+            <h4>本例判断</h4>
+            <ul class="trace-list">
+              <li v-for="item in caseJudgements" :key="item.rule_id">
+                <strong>{{ item.rule_id }}</strong>：
+                <span v-if="item.status === 'applicable'">
+                  已按可计算事实核对，依据与事实见下方规则详情。
+                </span>
+                <span v-else class="trace-gap">需人工判断：{{ item.basis }}</span>
+              </li>
+            </ul>
+          </section>
+
           <section>
             <h4>本行规则依据</h4>
             <ReportRuleDetail v-for="rule in trace.rules || []" :key="rule.id"
-              :rule="rule" :detail="ruleDetails[rule.id]" :loading="!!ruleLoading[rule.id]" />
+              :rule="rule" :judgement="rule.case_judgement"
+              :detail="ruleDetails[rule.id]" :loading="!!ruleLoading[rule.id]" />
           </section>
 
           <section v-if="trace.baseline_diff">
@@ -280,6 +295,9 @@ const coverageType = status => ({ complete: 'success', partial: 'warning', unkno
 const sourceSummary = computed(() => traceSourceSummary(trace.value))
 const unexplainedText = computed(() => unexplainedBalanceText(trace.value))
 const comparison = computed(() => trace.value?.comparison || null)
+const caseJudgements = computed(() => (trace.value?.rules || [])
+  .map(rule => rule.case_judgement)
+  .filter(Boolean))
 const comparisonSummary = computed(() => traceComparisonSummary(trace.value))
 const comparisonTitle = computed(() => {
   const value = comparison.value
