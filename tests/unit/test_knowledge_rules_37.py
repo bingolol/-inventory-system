@@ -66,11 +66,13 @@ def knowledge_client(seeded):
         yield test_client
 
 
-def test_five_sample_rows_have_structured_learning_cards(catalog):
-    """#34 五个样例行与 T8-A/T8-B 十五个交易场景有结构化学习卡；其余规则保持空卡。"""
+def test_active_bs_rows_and_scene_rules_have_structured_learning_cards(catalog):
+    """active 资产负债表行规则、五个样例行与交易场景规则都有结构化学习卡。"""
     cards = {rule.rule_id: rule.learning_card for rule in catalog.rules
              if rule.learning_card}
-    assert set(cards) == SAMPLE_RULE_IDS | SCENE_RULE_IDS
+    bs_ids = {rule.rule_id for rule in catalog.rules
+              if rule.rule_id.startswith('ACC-BS-') and rule.status == 'active'}
+    assert set(cards) == SAMPLE_RULE_IDS | SCENE_RULE_IDS | bs_ids
     for rule_id, card in cards.items():
         assert set(card) <= set(LEARNING_CARD_FIELDS), rule_id
         assert {'definition', 'judge_points', 'impact'} <= set(card), rule_id
@@ -155,7 +157,11 @@ def test_api_exposes_learning_card_and_searches_card_text(knowledge_client):
     assert card['judge_points'].startswith('看科目 2241')
     assert card['impact'].startswith('影响资产负债表第39行')
 
-    other = knowledge_client.get('/api/knowledge/rules/ACC-BS-001')
+    bs = knowledge_client.get('/api/knowledge/rules/ACC-BS-001')
+    assert bs.status_code == 200
+    assert bs.json()['learning_card']['definition'].startswith('货币资金=')
+
+    other = knowledge_client.get('/api/knowledge/rules/ACC-IS-001')
     assert other.status_code == 200
     assert other.json()['learning_card'] is None
 
