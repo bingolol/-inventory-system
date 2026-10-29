@@ -18,7 +18,9 @@ MANUAL = 'manual'
 UNKNOWN = 'unknown'
 
 VAT_DETAIL_CODES = ('222101', '222102', '222103', '222106', '222107')
-SURCHARGE_CODES = tuple(f'2221{number:02d}' for number in range(10, 21))
+# 附加税只覆盖城建税、教育费附加、地方教育附加；222113-222120 是规则未覆盖的
+# 其他税费明细，不能并入附加税负债。
+SURCHARGE_CODES = ('222110', '222111', '222112')
 CIT_CODE = '222105'
 IIT_CODE = '222108'
 KNOWN_TAX_CODES = set(VAT_DETAIL_CODES) | set(SURCHARGE_CODES) | {CIT_CODE, IIT_CODE}
@@ -49,6 +51,7 @@ class CaseContext:
     snapshot: object
     start: datetime
     end: datetime
+    account_type: str = ''
 
 
 def _money(value) -> str:
@@ -101,6 +104,11 @@ def _row_amount(report: dict, statement: str, line_no: int, column: str):
     return None
 
 
+def _balance_period_label(context: CaseContext) -> str:
+    """零金额依据的期间措辞：年初列不能写成本期期末。"""
+    return '年初' if context.column == 'start_amount' else '本期期末'
+
+
 def _pl_net(by_code: dict[str, Decimal]) -> Decimal:
     return sum(
         (amount for code, amount in by_code.items()
@@ -150,7 +158,7 @@ def _judge_other_payable(context: CaseContext, rule_id: str) -> dict:
         _fact('组成项合计', total),
         _fact('差额', context.amount - total),
     ]
-    basis = ('本期期末 2241 无贷方余额，本行按 0.00 列示。'
+    basis = (f'{_balance_period_label(context)} 2241 无贷方余额，本行按 0.00 列示。'
              if context.amount == 0 else
              '本行金额与 2241 其他应付款贷方余额一致，组成项仅来自 2241；'
              '款项性质（员工垫付、非经营性）不在本例可计算范围内。')
@@ -211,7 +219,7 @@ def _judge_inventory(context: CaseContext, rule_id: str) -> dict:
         _fact('组成项合计', total),
         _fact('差额', context.amount - total),
     ])
-    basis = ('本期无存货余额，四类明细均为 0.00。'
+    basis = (f'{_balance_period_label(context)}无存货余额，四类明细均为 0.00。'
              if context.amount == 0 else
              '本行由原材料、在产品、库存商品、周转材料四类明细构成，'
              '合计与行金额一致；未发现未分类期初；计价方法不在本例可计算范围内。')
@@ -226,12 +234,12 @@ def _judge_tax_payable(context: CaseContext, rule_id: str) -> dict:
     total = _component_total(context.components)
     if '2221' in by_code:
         return _manual(rule_id, '组成项使用了 2221 总科目；规则要求按增值税等明细科目列示，需人工判断。')
-    outside = sorted(set(by_code) - KNOWN_TAX_CODES)
-    if outside:
+    other_tax = sorted(set(by_code) - KNOWN_TAX_CODES)
+    if other_tax:
         return _manual(
             rule_id,
-            f'组成项含规则外科目（{"、".join(outside)}）；'
-            '规则要求按增值税、附加税、应交所得税、应交个人所得税明细列示，需人工判断。',
+            f'含规则未覆盖的其他税费明细（{"、".join(other_tax)}），'
+            '不能把它们汇总成附加税负债，需人工判断。',
         )
     if not context.components and context.amount != 0:
         return _manual(
@@ -256,7 +264,7 @@ def _judge_tax_payable(context: CaseContext, rule_id: str) -> dict:
         _fact('组成项合计', total),
         _fact('差额', context.amount - total),
     ]
-    basis = ('本期无应交税费余额，未列示 2221 总科目。'
+    basis = (f'{_balance_period_label(context)}无应交税费余额，未列示 2221 总科目。'
              if context.amount == 0 else
              '本行按增值税明细、附加税、应交所得税、应交个人所得税明细列示，'
              '未使用 2221 总科目；合计与行金额一致。')
@@ -318,6 +326,11 @@ def _judge_income_tax(context: CaseContext, rule_id: str) -> dict:
     blocked = _guard(context, rule_id, 'income_statement', 31)
     if blocked:
         return blocked
+    if context.account_type == 'personal':
+        return _manual(
+            rule_id,
+            '账本类型为个人，个人所得税/经营所得不在企业所得税规则内，需人工判断。',
+        )
     total = _component_total(context.components)
     debit, credit, _ids = context.snapshot.trace_pnl_dc('6801', context.start, context.end)
     expense_net = (debit - credit).quantize(Q2)
@@ -358,13 +371,23 @@ def _judge_income_tax(context: CaseContext, rule_id: str) -> dict:
             )
         basis = '本期利润总额为负或零，6801 无发生额、222105 无计提，本行按 0.00 列示。'
     else:
-        basis = '本行金额与 6801 期间借方净额、222105 本期计提一致。'
+        if gross_profit is None:
+            return _manual(
+                rule_id,
+                '利润总额未知，利润总额不支持自动确认所得税费用，需人工判断。',
+            )
+        if gross_profit <= 0:
+            return _manual(
+                rule_id,
+                f'本期利润总额 {_money(gross_profit)} 元，'
+                '利润总额不支持自动确认所得税费用，需人工判断。',
+            )
+        basis = '本行金额与 6801 期间借方净额、222105 本期计提一致，利润总额为正。'
     facts = [
         _fact('报表行金额', context.amount),
         _fact('6801 本期借方净额', expense_net),
         _fact('222105 本期计提', accrual),
-        _fact('利润总额', gross_profit) if gross_profit is not None else
-        {'label': '利润总额', 'value': '待确认'},
+        _fact('利润总额', gross_profit),
         _fact('差额', context.amount - expense_net),
     ]
     return _result(rule_id, APPLICABLE, basis, facts)

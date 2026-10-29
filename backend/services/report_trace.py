@@ -1283,6 +1283,7 @@ def build_number_trace(db: Session, account_id: int, *, statement: str, line: st
     for rule in rules:
         if rule.get('id') == 'RULE-PENDING':
             rule['gap_reason'] = rule.get('gap_reason') or pending_gap
+    account_type = str(getattr(db.get(models.Account, account_id), 'type', '') or '')
     attach_case_judgements(rules, CaseContext(
         statement=statement,
         line_no=row.get('line_no'),
@@ -1293,6 +1294,7 @@ def build_number_trace(db: Session, account_id: int, *, statement: str, line: st
         snapshot=sn,
         start=start,
         end=end,
+        account_type=account_type,
     ))
     unknowns = _unknowns(report, row, difference, row_amount)
     keys = _row_data_keys(statement, row.get('line_no'))
