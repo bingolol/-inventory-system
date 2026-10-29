@@ -29,7 +29,7 @@ def test_transaction_scene_coverage_through_main_app(client, db):
     assert group['conflicts'] == 0
     summary = coverage.json()['summary']
     assert summary == {
-        'total': 199, 'active': 165, 'gaps': 34,
+        'total': 199, 'active': 165, 'gaps': 34, 'gap': 34, 'waived': 34,
         'pending': 0, 'pending_rules': 3, 'pending_targets': 1,
         'missing': 0, 'conflicts': 0,
     }

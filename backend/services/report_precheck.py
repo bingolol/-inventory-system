@@ -871,7 +871,7 @@ def export_gate(db: Session, account_id: int, report: dict) -> dict:
             'level': 'must_fix', 'message': issue.get('message') or issue.get('code'),
         })
 
-    # 未刷新预检时也不能放过实时未通过项：must_fix 与待确认都必须先刷新并记录决定。
+    # 未刷新预检时也不能放过账内实时 must_fix；待确认项刷新成 open 警告后再按决定处理。
     live_checks = _all_checks(db, account_id, report, resolved_anchor)[1]
     live_by_key = {
         (check['check_code'], check['line_code'], check['column']): check
