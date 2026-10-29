@@ -37,7 +37,11 @@ const trace = {
   unknowns: [],
   rules: [
     { id: 'ACC-GL-2241', title: '其他应付款列示', status: 'active',
-      gap_reason: '', targets: [{ target_type: 'account', target_key: '2241' }] },
+      gap_reason: '', targets: [{ target_type: 'account', target_key: '2241' }],
+      case_judgement: {
+        rule_id: 'ACC-GL-2241', status: 'unknown',
+        basis: '该规则未接入本例判断（首期只覆盖 5 条样例行），需人工判断。', facts: [],
+      } },
     { id: 'RULE-PENDING', title: '规则待补充', status: 'missing', gap_reason: '历史规则待补充' },
   ],
   tax_rule_ids: [],
@@ -223,6 +227,53 @@ describe('数字下钻抽屉：摘要、展开与说明草稿', () => {
     expect(wrapper.text()).toContain('其他应付款列示个人垫付形成的负债')
     expect(wrapper.text()).toContain('员工垫付等非经营性款项才放这里')
     expect(wrapper.text()).toContain('影响资产负债表第39行和流动负债合计')
+    wrapper.unmount()
+  })
+
+  it('规则详情显示 trace 返回的本例判断，未接入规则显示需人工判断', async () => {
+    const wrapper = render()
+    await flushPromises()
+    await wrapper.vm.onDetailChange(['detail'])
+    await flushPromises()
+
+    const block = wrapper.get('[data-testid="rule-case-judgement"]')
+    expect(block.text()).toContain('本例判断')
+    expect(block.get('[data-testid="rule-case-manual"]').text())
+      .toContain('该规则未接入本例判断')
+    const summary = wrapper.get('[data-testid="trace-case-judgements"]')
+    expect(summary.text()).toContain('本例判断')
+    expect(summary.text()).toContain('需人工判断：该规则未接入本例判断')
+    wrapper.unmount()
+  })
+
+  it('规则详情显示可计算的依据与事实', async () => {
+    getReportTrace.mockResolvedValue({
+      ...trace,
+      rules: [{
+        id: 'ACC-BS-039', title: '其他应付款列示', status: 'active',
+        gap_reason: '', targets: [{ target_type: 'report_line', target_key: 'balance_sheet:39' }],
+        case_judgement: {
+          rule_id: 'ACC-BS-039', status: 'applicable',
+          basis: '本行金额与 2241 其他应付款贷方余额一致。',
+          facts: [
+            { label: '报表行金额', value: '200.00' },
+            { label: '2241 贷方余额', value: '200.00' },
+          ],
+        },
+      }],
+    })
+    const wrapper = render()
+    await flushPromises()
+    await wrapper.vm.onDetailChange(['detail'])
+    await flushPromises()
+
+    const block = wrapper.get('[data-testid="rule-case-judgement"]')
+    expect(block.get('[data-testid="rule-case-basis"]').text())
+      .toContain('本行金额与 2241 其他应付款贷方余额一致')
+    expect(block.get('[data-testid="rule-case-facts"]').text()).toContain('报表行金额：200.00')
+    expect(block.text()).not.toContain('需人工判断')
+    expect(wrapper.get('[data-testid="trace-case-judgements"]').text())
+      .toContain('已按可计算事实核对')
     wrapper.unmount()
   })
 })

@@ -580,3 +580,76 @@ def test_historical_report_shows_three_columns_and_keeps_92_87_out_of_profit(db,
                                version_id=version.id)
     assert again['amount'] == '6650.00'
     assert again['comparison']['historical'][0]['difference'] == '-92.87'
+
+
+# ═══════════════════════════════════════════════════════════
+# 本例判断：首期 5 条样例行
+# ═══════════════════════════════════════════════════════════
+
+CASE_SAMPLE_RULES = [
+    ('ACC-BS-039', 'balance_sheet', 39, '2241 贷方余额'),
+    ('ACC-BS-009', 'balance_sheet', 9, '库存商品'),
+    ('ACC-BS-036', 'balance_sheet', 36, '增值税明细净额'),
+    ('ACC-BS-051', 'balance_sheet', 51, '损益类净额'),
+    ('ACC-IS-031', 'income_statement', 31, '222105 本期计提'),
+]
+
+
+def _case_judgement(trace, rule_id):
+    rule = next(item for item in trace['rules'] if item['id'] == rule_id)
+    return rule['case_judgement']
+
+
+@pytest.mark.parametrize('rule_id,statement,line,expected_fact', CASE_SAMPLE_RULES)
+def test_case_judgement_applicable_for_sample_rows(db, report, rule_id, statement, line,
+                                                   expected_fact):
+    _knowledge_rule(db, rule_id, [('report_line', f'{statement}:{line}')])
+    trace = _trace(db, statement, line)
+    judgement = _case_judgement(trace, rule_id)
+    assert judgement['rule_id'] == rule_id
+    assert judgement['status'] == 'applicable', judgement
+    assert judgement['basis']
+    assert judgement['facts']
+    assert all(item['label'] and item['value'] is not None for item in judgement['facts'])
+    assert expected_fact in {item['label'] for item in judgement['facts']}
+
+
+def test_case_judgement_manual_when_inventory_opening_is_unclassified(db):
+    _ledger(db)
+    db.add(models.OpeningBalance(
+        account_id=1, date_l1=date(2026, 1, 1),
+        inventory_value_l1=Decimal('113.00'), paid_in_capital_l1=Decimal('113.00'),
+    ))
+    db.flush()
+    current_report(db, 1, 'monthly', '2026-09-30')
+    _knowledge_rule(db, 'ACC-BS-009', [('report_line', 'balance_sheet:9')])
+    trace = _trace(db, 'balance_sheet', 9)
+    judgement = _case_judgement(trace, 'ACC-BS-009')
+    assert trace['amount'] == '113.00'
+    assert judgement['status'] == 'manual', judgement
+    assert '未分类' in judgement['basis'] or '待确认' in judgement['basis']
+    assert judgement['facts'] == []
+
+
+def test_case_judgement_manual_when_income_tax_is_zero_but_profit_is_positive(db):
+    _ledger(db)
+    _move(db, [('1122', Decimal('10000'), Decimal('0')),
+               ('6001', Decimal('0'), Decimal('10000'))], name='收入')
+    current_report(db, 1, 'monthly', '2026-09-30')
+    _knowledge_rule(db, 'ACC-IS-031', [('report_line', 'income_statement:31')])
+    trace = _trace(db, 'income_statement', 31)
+    judgement = _case_judgement(trace, 'ACC-IS-031')
+    assert trace['amount'] == '0.00'
+    assert judgement['status'] == 'manual', judgement
+    assert '利润总额为正' in judgement['basis']
+    assert judgement['facts'] == []
+
+
+def test_case_judgement_unknown_for_rule_not_covered_in_first_phase(db, report):
+    _knowledge_rule(db, 'ACC-GL-2241', [('report_line', 'balance_sheet:39')])
+    trace = _trace(db, 'balance_sheet', 39)
+    judgement = _case_judgement(trace, 'ACC-GL-2241')
+    assert judgement['status'] == 'unknown', judgement
+    assert '未接入本例判断' in judgement['basis']
+    assert judgement['facts'] == []
+

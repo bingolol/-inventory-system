@@ -306,7 +306,7 @@ def test_report_page_trace_returns_components_for_key_rows_and_unknown_for_no_ke
     assert revenue.status_code == 200, revenue.text
     expense = client.post('/api/expenses', json={
         'category': '房租', 'amount': '200.00', 'expense_date': '2026-09-10',
-        'payment_method': 'company', 'payment_status': 'unpaid',
+        'payment_method': 'private_advance', 'payment_status': 'unpaid',
     }, headers=headers())
     assert expense.status_code == 200, expense.text
     report = client.get('/api/financial-reports/cwbb-xqykjzz',
@@ -389,3 +389,48 @@ def test_cash_flow_trace_uses_bank_and_cash_transaction_sources(client):
     net_trace = _trace(client, anchor, 'cash_flow_statement', 'CF-7', 'period_amount')
     assert net_trace['amount'] == '150.00'
     assert _trace_total(net_trace) == 150
+
+
+def _seed_knowledge_catalog(db):
+    from knowledge.catalog import load_default_catalog
+    from knowledge.seed import apply_catalog
+    apply_catalog(db, load_default_catalog())
+    db.commit()
+
+
+def test_report_trace_case_judgement_applicable_and_unknown_for_sample_line(client, db):
+    _seed_knowledge_catalog(db)
+    expense = client.post('/api/expenses', json={
+        'category': '房租', 'amount': '200.00', 'expense_date': '2026-09-10',
+        'payment_method': 'private_advance', 'payment_status': 'unpaid',
+    }, headers=headers())
+    assert expense.status_code == 200, expense.text
+    report = client.get('/api/financial-reports/cwbb-xqykjzz',
+                        params={'report_type': 'quarterly', 'date': '2026-09-30'},
+                        headers=headers()).json()
+
+    trace = _trace(client, _report_anchor(report), 'balance_sheet', 'BS-39', 'end_amount')
+    by_id = {rule['id']: rule for rule in trace['rules']}
+    judgement = by_id['ACC-BS-039']['case_judgement']
+    assert judgement['rule_id'] == 'ACC-BS-039'
+    assert judgement['status'] == 'applicable', judgement
+    assert judgement['basis']
+    assert judgement['facts']
+    assert by_id['ACC-GL-2241']['case_judgement']['status'] == 'unknown'
+
+
+def test_report_trace_case_judgement_manual_when_inventory_classification_missing(client, db):
+    _seed_knowledge_catalog(db)
+    opening = client.post('/api/opening-balances', json={
+        'date': '2026-01-01', 'inventory_value': '113.00', 'paid_in_capital': '113.00',
+    }, headers=headers())
+    assert opening.status_code == 200, opening.text
+    report = client.get('/api/financial-reports/cwbb-xqykjzz',
+                        params={'report_type': 'quarterly', 'date': '2026-09-30'},
+                        headers=headers()).json()
+
+    trace = _trace(client, _report_anchor(report), 'balance_sheet', 'BS-9', 'end_amount')
+    judgement = next(rule['case_judgement'] for rule in trace['rules']
+                     if rule['id'] == 'ACC-BS-009')
+    assert judgement['status'] == 'manual', judgement
+    assert judgement['facts'] == []
