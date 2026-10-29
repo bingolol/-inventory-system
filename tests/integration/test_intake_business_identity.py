@@ -3,7 +3,7 @@ from datetime import date, datetime
 
 from sqlalchemy import update
 
-from factories import api_create_product, api_create_supplier
+from factories import api_create_customer, api_create_product, api_create_supplier
 from helpers import get_account_id, make_headers
 from models import Account, TaxpayerTypeHistory
 from services.taxpayer_history import correct_identity_record, record_type_change
@@ -62,9 +62,51 @@ def purchase_intake(client, name, actual_date, account_id=None):
     return intake_id
 
 
+def sale_intake(client, name, actual_date='2026-09-28', account_id=None):
+    intake_id = create_intake(client, name, account_id)
+    customer_name = f'虚构身份客户-{name}'
+    customer_id, _ = api_create_customer(client, headers(account_id), name=customer_name)
+    product_id, _ = api_create_product(client, headers(account_id), name=f'虚构身份商品-{name}')
+    draft = client.patch(f'/api/intakes/{intake_id}', json={
+        'invoice_no': name, 'direction': 'out', 'invoice_type': 'ordinary',
+        'counterparty_name': customer_name, 'issue_date': '2026-09-20',
+        'tax_rate': '0.13', 'amount_with_tax': '113.00', 'tax_amount': '13.00',
+    }, headers=headers(account_id))
+    assert draft.status_code == 200, draft.text
+    save_facts(client, intake_id, {
+        'business_kind': 'sale', 'purpose': 'resale', 'actual_date': actual_date,
+        'delivery_completed': True, 'partner_id': customer_id,
+        'amount_with_tax': '113.00', 'tax_amount': '13.00',
+        'items': [{'product_id': product_id, 'quantity': 1, 'unit_price': '113.00', 'tax_rate': '0.13'}],
+        'settlement': 'unpaid',
+    }, account_id=account_id)
+    return intake_id
+
+
+def fixed_asset_intake(client, name, actual_date='2026-09-28', account_id=None):
+    intake_id = create_intake(client, name, account_id)
+    supplier_name = f'虚构身份资产供应商-{name}'
+    supplier_id, _ = api_create_supplier(client, headers(account_id), name=supplier_name)
+    draft = client.patch(f'/api/intakes/{intake_id}', json={
+        'invoice_no': name, 'direction': 'in', 'invoice_type': 'special',
+        'counterparty_name': supplier_name, 'issue_date': '2026-09-20',
+        'tax_rate': '0.13', 'amount_with_tax': '113.00', 'tax_amount': '13.00',
+    }, headers=headers(account_id))
+    assert draft.status_code == 200, draft.text
+    save_facts(client, intake_id, {
+        'business_kind': 'fixed_asset', 'purpose': 'self_use', 'actual_date': actual_date,
+        'delivery_completed': True, 'partner_id': supplier_id,
+        'amount_with_tax': '113.00', 'tax_amount': '13.00',
+        'input_tax_deducted': False,
+        'asset_code': 'FICTIONAL-T3-01', 'asset_name': '虚构自用设备',
+        'asset_start_date': '2026-10-01', 'useful_life': 36, 'salvage_rate': '0.05',
+        'settlement': 'unpaid',
+    }, account_id=account_id)
+    return intake_id
+
+
 def preview(client, intake_id, account_id=None):
     return client.post(f'/api/intakes/{intake_id}/business/preview', headers=headers(account_id))
-
 
 def execute(client, intake_id, token, account_id=None):
     return client.post(f'/api/intakes/{intake_id}/business/execute',
@@ -95,8 +137,8 @@ class TestPreviewIdentityByActualDate:
 
 
 class TestPreviewBlocksUnconfirmedIdentity:
-    def test_unconfirmed_record_blocks_preview_without_business_records(self, client, db):
-        intake_id = expense_intake(client, '身份未确认.pdf')
+    def test_unconfirmed_record_blocks_purchase_preview_without_business_records(self, client, db):
+        intake_id = purchase_intake(client, '身份未确认.pdf', actual_date='2026-09-28')
         db.add(TaxpayerTypeHistory(
             account_id=get_account_id(), taxpayer_type_l3='general', effective_period='2026-01',
             effective_date=date(2026, 1, 1), basis='尚未确认', confirmation_status='unconfirmed',
@@ -109,15 +151,15 @@ class TestPreviewBlocksUnconfirmedIdentity:
         assert data['preview_token'] is None
         assert data['last_error']['code'] == 'TAXPAYER_IDENTITY_UNCONFIRMED'
         assert data['last_error']['data']['reason'] == 'unconfirmed'
-        assert data['last_error']['data']['ref_date'] == '2026-09-01'
-        assert not client.get('/api/expenses', headers=headers()).json()['items']
+        assert data['last_error']['data']['ref_date'] == '2026-09-28'
+        assert not client.get('/api/purchases', headers=headers()).json()['items']
         assert not client.get('/api/invoices', headers=headers()).json()['items']
         assert client.get(f'/api/intakes/{intake_id}', headers=headers()).json()['invoice_id'] is None
 
 
 class TestPreviewBlocksMissingEffectiveDate:
-    def test_record_without_effective_date_blocks_preview(self, client, db):
-        intake_id = expense_intake(client, '身份缺生效日.pdf')
+    def test_record_without_effective_date_blocks_purchase_preview(self, client, db):
+        intake_id = purchase_intake(client, '身份缺生效日.pdf', actual_date='2026-09-28')
         db.add(TaxpayerTypeHistory(
             account_id=get_account_id(), taxpayer_type_l3='general', effective_period='2026-01',
             effective_date=None, basis='缺生效日', confirmation_status='confirmed',
@@ -129,7 +171,44 @@ class TestPreviewBlocksMissingEffectiveDate:
         assert data['status'] == 'failed'
         assert data['last_error']['code'] == 'TAXPAYER_IDENTITY_UNCONFIRMED'
         assert data['last_error']['data']['reason'] == 'missing_effective_date'
+        assert not client.get('/api/purchases', headers=headers()).json()['items']
+
+
+class TestExpenseSkipsIdentityResolution:
+    def test_unknown_identity_does_not_block_plain_expense_preview(self, client, db):
+        db.add(TaxpayerTypeHistory(
+            account_id=get_account_id(), taxpayer_type_l3='general', effective_period='2026-01',
+            effective_date=date(2026, 1, 1), basis='尚未确认', confirmation_status='unconfirmed',
+            is_initial=False))
+        db.commit()
+        intake_id = expense_intake(client, '费用不受身份阻断.pdf')
+        response = preview(client, intake_id)
+        assert response.status_code == 200, response.text
+        data = response.json()
+        assert data['status'] == 'previewed', data.get('last_error')
+        assert data['last_error'] is None
+        assert data['preview']['is_preview'] is True
         assert not client.get('/api/expenses', headers=headers()).json()['items']
+
+
+class TestIdentityBlocksSaleAndFixedAsset:
+    def test_sale_and_fixed_asset_previews_block_when_identity_unknown(self, client, db):
+        db.add(TaxpayerTypeHistory(
+            account_id=get_account_id(), taxpayer_type_l3='general', effective_period='2026-01',
+            effective_date=date(2026, 1, 1), basis='尚未确认', confirmation_status='unconfirmed',
+            is_initial=False))
+        db.commit()
+        for intake_id in (sale_intake(client, '身份销售.pdf'),
+                          fixed_asset_intake(client, '身份固资.pdf')):
+            response = preview(client, intake_id)
+            assert response.status_code == 200, response.text
+            data = response.json()
+            assert data['status'] == 'failed', data
+            assert data['last_error']['code'] == 'TAXPAYER_IDENTITY_UNCONFIRMED'
+            assert data['last_error']['data']['reason'] == 'unconfirmed'
+        assert not client.get('/api/invoices', headers=headers()).json()['items']
+        assert not client.get('/api/sales', headers=headers()).json()['items']
+        assert not client.get('/api/fixed-assets', headers=headers()).json()['items']
 
 
 class TestIdentityFieldChangeInvalidatesPreview:
