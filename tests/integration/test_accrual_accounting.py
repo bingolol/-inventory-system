@@ -23,6 +23,7 @@ import models
 from models_finance import Ledger, LedgerAccount, LedgerAccountBalance
 from finance_integration import CHART_OF_ACCOUNTS
 from tests.helpers import get_entity_id
+from tests.factories import ensure_identity_baseline
 
 
 def _extract_related_order_id(resp_json):
@@ -73,6 +74,7 @@ def auto_create_account_ledger(setup_db):
     account = models.Account(id=1, name="测试账本", code="test_accrual", type="company", taxpayer_type_l3="small_scale")
     db.add(account)
     db.flush()
+    ensure_identity_baseline(db, account)
     ledger = Ledger(code="test_accrual", name="测试账本", type="company", taxpayer_type_l3="small_scale")
     db.add(ledger)
     db.flush()

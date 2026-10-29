@@ -23,6 +23,23 @@ def ensure_identity_baseline(db, account):
     )
 
 
+def add_confirmed_identity_baseline(db, account_id, taxpayer_type="general"):
+    """给已有账本补一条早于所有业务日期的已确认身份（API 建账默认从今天生效）。"""
+    from datetime import date, datetime
+    from models import TaxpayerTypeHistory
+    effective = date(2020, 1, 2)
+    db.add(TaxpayerTypeHistory(
+        account_id=account_id,
+        taxpayer_type_l3=taxpayer_type,
+        effective_period=effective.strftime("%Y-%m"),
+        effective_date=effective,
+        basis="测试基线",
+        confirmation_status="confirmed",
+        confirmed_at=datetime(2026, 1, 1),
+    ))
+    db.flush()
+
+
 def ensure_default_account(db, account_id=1):
     """确保默认账本 Account + Ledger + LedgerAccount 存在（临时数据库 setup 后调用）"""
     import models

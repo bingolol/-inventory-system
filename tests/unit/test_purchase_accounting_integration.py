@@ -17,6 +17,7 @@ from commands.base import dispatch
 from commands.orders import CreateInvoice, CancelOrder
 from enums import OrderStatus, PaymentMethod
 from models import StockMove
+from tests.factories import ensure_identity_baseline
 
 
 @pytest.fixture
@@ -24,6 +25,8 @@ def account(db):
     a = Account(id=1, name="测试账本", type="company", code="test",
                 taxpayer_type_l3="general")
     db.add(a)
+    db.flush()
+    ensure_identity_baseline(db, a)
     db.commit()
     return a
 
@@ -242,6 +245,8 @@ class TestSmallScaleTaxpayerPurchase:
         acc = Account(id=2, name="小规模", type="company", code="small_test",
                       taxpayer_type_l3="small_scale")
         db.add(acc)
+        db.flush()
+        ensure_identity_baseline(db, acc)
         lgr = Ledger(id=2, name="小规模账本", type="company", code="small_test")
         db.add(lgr)
         for code, name, atype in [("1405", "库存商品", "asset"), ("2202", "应付账款", "liability")]:

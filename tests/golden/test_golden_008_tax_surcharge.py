@@ -41,12 +41,13 @@ class TestGolden008:
         monkeypatch.setattr(database, 'SessionLocal', _SessionLocal)
         Base.metadata.create_all(bind=_engine)
         init_db()
-        from factories import ensure_default_account
+        from factories import add_confirmed_identity_baseline, ensure_default_account
         db = _SessionLocal()
         try:
             ensure_default_account(db)
             acc = db.query(models.Account).first()
             acc.taxpayer_type_l3 = "general"
+            add_confirmed_identity_baseline(db, acc.id, "general")
             acc.enable_vat_deduction = True
             acc.surcharge_halved_l3 = True
             db.commit()

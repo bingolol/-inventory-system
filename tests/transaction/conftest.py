@@ -36,6 +36,8 @@ def bootstrap_db(db):
     account = Account(name="测试账本", type="company", code="company", taxpayer_type_l3="small_scale")
     db.add(account)
     db.flush()
+    from factories import ensure_identity_baseline
+    ensure_identity_baseline(db, account)
     from finance_integration import get_or_create_ledger_id
     get_or_create_ledger_id(db, account.id)
     db.commit()

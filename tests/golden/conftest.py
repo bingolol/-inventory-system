@@ -21,7 +21,7 @@ from test_support.http_client import IsolatedTestClient as TestClient
 from main import app
 from database import get_db, Base, init_db
 import database
-from factories import ensure_default_account
+from factories import add_confirmed_identity_baseline, ensure_default_account
 from models import Account
 from golden_helpers import make_engine
 
@@ -62,6 +62,8 @@ def make_setup(taxpayer_type="general", enable_vat_deduction=True):
             if acc:
                 acc.taxpayer_type_l3 = taxpayer_type
                 acc.enable_vat_deduction = enable_vat_deduction
+                if taxpayer_type == "general":
+                    add_confirmed_identity_baseline(db, acc.id, "general")
                 db.commit()
         finally:
             db.close()

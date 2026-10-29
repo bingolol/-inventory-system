@@ -8,6 +8,7 @@ from models_finance import (
 )
 from engine_finance import FinanceEngine
 from enums import OrderStatus, PaymentMethod
+from tests.factories import ensure_identity_baseline
 
 
 @pytest.fixture
@@ -15,6 +16,8 @@ def account(db):
     a = Account(id=1, name="测试", type="company", code="test",
                 taxpayer_type_l3="general")
     db.add(a)
+    db.flush()
+    ensure_identity_baseline(db, a)
     db.commit()
     return a
 
