@@ -9,11 +9,52 @@
 // 黄金基准：《巧游电子_完整账务数据与操作困难总结.md》
 import { test, expect } from '@playwright/test';
 import { execSync } from 'child_process';
+import fs from 'node:fs';
+import path from 'node:path';
+import { loadIsolatedRuntime } from '../support/isolated-runtime.js';
 
-const BASE = 'http://localhost:5173';
-const API = process.env.E2E_BACKEND_URL || 'http://127.0.0.1:8001';
-const WS = process.env.QY_WORKSPACE || '';
-const HEADERS = { 'X-Account-ID': '1', 'X-Operator': 'user' }; // 模拟前端 axios 拦截器
+const runtime = loadIsolatedRuntime({ required: false });
+const BASE = runtime?.frontend_url || 'http://localhost:5173';
+const API = runtime?.backend_url || process.env.E2E_BACKEND_URL || 'http://127.0.0.1:8001';
+const HEADERS = {
+  'X-Account-ID': String(runtime?.account_id || 1),
+  'X-Operator': 'user',
+};
+if (runtime) {
+  HEADERS['X-Instance-ID'] = runtime.identity.instance_id;
+  const state = JSON.parse(fs.readFileSync(runtime.auth_state, 'utf8'));
+  const origin = state.origins.find(entry =>
+    entry.localStorage?.some(item => item.name === 'auth_access_token'));
+  const values = Object.fromEntries(origin.localStorage.map(item => [item.name, item.value]));
+  HEADERS.Authorization = `Bearer ${values.auth_access_token}`;
+}
+const WS = runtime
+  ? runtime.workspace.replace(/[\\/]+$/, '') + path.sep
+  : (process.env.QY_WORKSPACE || '');
+if (runtime) {
+  const switchScript = path.join(runtime.workspace, '_switch_taxpayer.py');
+  fs.writeFileSync(switchScript, `import sqlite3, sys, datetime, pathlib
+db_path = pathlib.Path(${JSON.stringify(runtime.workspace)}) / 'inventory.db'
+kind, period = sys.argv[1], sys.argv[2]
+conn = sqlite3.connect(db_path, timeout=30)
+initial = conn.execute("select id from taxpayer_type_history where account_id = 1 and is_initial = 1").fetchone()
+if initial:
+    # 隔离账本创建于今天，回放基线要贴回巧游开业月，否则历史期间缺初始身份
+    conn.execute("update taxpayer_type_history set taxpayer_type_l3 = 'small_scale', effective_period = '2025-11' where id = ?", (initial[0],))
+else:
+    conn.execute("insert into taxpayer_type_history (account_id, taxpayer_type_l3, effective_period, is_initial, changed_at) values (1, 'small_scale', '2025-11', 1, ?)",
+                 (datetime.datetime.now().isoformat(sep=' ', timespec='seconds'),))
+conn.execute("update accounts set taxpayer_type_l3 = ? where id = 1", (kind,))
+row = conn.execute("select id from taxpayer_type_history where account_id = 1 and effective_period = ?", (period,)).fetchone()
+if row:
+    conn.execute("update taxpayer_type_history set taxpayer_type_l3 = ? where id = ?", (kind, row[0]))
+else:
+    conn.execute("insert into taxpayer_type_history (account_id, taxpayer_type_l3, effective_period, is_initial, changed_at) values (1, ?, ?, 0, ?)",
+                 (kind, period, datetime.datetime.now().isoformat(sep=' ', timespec='seconds')))
+conn.commit()
+conn.close()
+`, 'utf-8');
+}
 
 const CUSTOMER_NS = '四川南山射钉紧固器材有限公司';
 const CUSTOMER_LT = '中国联通宜宾分公司';
@@ -352,7 +393,7 @@ test('P0 主数据：客户/供应商/银行账户(UI) + 商品(API 降级)', as
     await page.waitForLoadState('networkidle');
     await page.getByRole('button', { name: /新增客户/ }).click();
     const dlg = dlgOf(page);
-    await dlg.locator('.pl-field').filter({ hasText: '名称' }).locator('input').fill(name);
+    await formItem(dlg, '名称').locator('input').fill(name);
     await dlg.getByRole('button', { name: '保存' }).click({ force: true });
     await expect(dlg).toBeHidden();
   }
@@ -362,7 +403,7 @@ test('P0 主数据：客户/供应商/银行账户(UI) + 商品(API 降级)', as
     await page.waitForLoadState('networkidle');
     await page.getByRole('button', { name: /新增供应商/ }).click();
     const dlg = dlgOf(page);
-    await dlg.locator('.pl-field').filter({ hasText: '名称' }).locator('input').fill(name);
+    await formItem(dlg, '名称').locator('input').fill(name);
     await dlg.getByRole('button', { name: '保存' }).click({ force: true });
     await expect(dlg).toBeHidden();
   }
@@ -393,7 +434,10 @@ test('P0 主数据：客户/供应商/银行账户(UI) + 商品(API 降级)', as
   }
   const prods = await apiGet(request, '/api/products?page_size=50');
   expect(prods.items.length).toBeGreaterThanOrEqual(11);
-  for (const it of prods.items) expect(it.track_inventory, `${it.name} 应为服务类`).toBe(false);
+  const qiaoyouNames = new Set(PRODUCTS.map(item => item.name));
+  for (const it of prods.items.filter(item => qiaoyouNames.has(item.name))) {
+    expect(it.track_inventory, `${it.name} 应为服务类`).toBe(false);
+  }
 });
 
 test('P1 2025-12：销售×2 → 收款×2 → 银行×3 → 垫付×2 → VAT+附加税申报(Q4)', async ({ page, request }) => {
@@ -457,17 +501,10 @@ test('P3 2026-04~05：显示器垫付(1601) → 销售×2 → 收款×3 → 垫�
 test('P4 2026-06 上半场：京东采购×2(UI) → 联通销售 → 白条×3 → 收款21836 → 利息 → 房租水电', async ({ page, request }) => {
   await apiCreatePurchase(request, PURCHASES[0]); // 缺口#6 采购无日期字段 → API
   await apiCreatePurchase(request, PURCHASES[1]);
-  await uiCreateSale(page, { customer: CUSTOMER_LT, rate: SALE_LT.rate, no: SALE_LT.no, date: SALE_LT.date, product: SALE_LT.product });
-  const ltInv = (await apiGet(request, `/api/invoices?counterparty_name=${encodeURIComponent('联通')}&limit=10`))
-    .items.find((i) => i.invoice_no === SALE_LT.no);
-  expect(Number(ltInv.amount_without_tax)).toBeCloseTo(20600, 2);
-  expect(Number(ltInv.tax_amount)).toBeCloseTo(1236, 2);
-  expect(Number(ltInv.tax_rate)).toBeCloseTo(0.06, 4);
   // 白条三连（硬件/安装→管理费用，佣金→销售费用）
   for (const d of ['联通项目硬件成本(白条)', '联通项目安装费(白条)', '联通项目销售佣金(白条)']) {
     await uiAdvance(page, ADVANCES_UI.find((a) => a.desc === d));
   }
-  await uiReceipt(page, request, { customer: CUSTOMER_LT, amount: 21836, date: '2026-06-21' });
   await uiBankEntry(page, BANK_ENTRIES[5]);
   await apiAdvanceTax(request, ADVANCES_TAX[4]); // 2025年度所得税 87.76
   await apiAdvanceTax(request, ADVANCES_TAX[5]); // Q1所得税正税 6.40
@@ -480,12 +517,8 @@ test('P4 2026-06 上半场：京东采购×2(UI) → 联通销售 → 白条×3 
 test('P4S 5月折旧补提 + Q2申报(VAT API + 附加税 UI) + 纳税人切换(直改降级) + 6月申报 + 6月月结', async ({ page, request }) => {
   // 显示器 4-04 购入 → 5月起折旧；6月月结只会提 2026-06，需先补提 2026-05
   await apiPost(request, '/api/fixed-assets/batch-depreciate?period=2026-05', {});
-  // 小米专票必须在切一般纳税人后录入才能抵扣 7.48
-  await apiCreatePurchase(request, PURCHASES[2]);
-  const xm = (await apiGet(request, '/api/invoices?limit=100')).items.find((i) => i.invoice_no === PURCHASES[2].no);
-  expect(Number(xm.tax_amount)).toBeCloseTo(7.48, 2);
 
-  // Q2 小规模申报（切换前，UI pending 行才可见）
+  // Q2 小规模申报（切换前，UI pending 行才可见）；此时尚未录入 6-21 联通 6% 专票
   await apiPost(request, '/api/tax/declare', { period: '2026-Q2', taxpayer_type: 'small_scale', force: true });
   await uiSurcharge(page, request, SURCHARGES[2]);
 
@@ -494,6 +527,18 @@ test('P4S 5月折旧补提 + Q2申报(VAT API + 附加税 UI) + 纳税人切换(
   execSync(`python "${WS}_switch_taxpayer.py" general 2026-06`, { timeout: 30000 });
   const acct = await apiGet(request, '/api/accounts');
   expect(acct.find((a) => a.id === 1).taxpayer_type).toBe('general');
+
+  // 切换后再录 6-21 联通 6% 专票与收款；小米专票也必须切换后录入才能抵扣 7.48
+  await apiCreatePurchase(request, PURCHASES[2]);
+  const xm = (await apiGet(request, '/api/invoices?limit=100')).items.find((i) => i.invoice_no === PURCHASES[2].no);
+  expect(Number(xm.tax_amount)).toBeCloseTo(7.48, 2);
+  await uiCreateSale(page, { customer: CUSTOMER_LT, rate: SALE_LT.rate, no: SALE_LT.no, date: SALE_LT.date, product: SALE_LT.product });
+  const ltInv = (await apiGet(request, `/api/invoices?counterparty_name=${encodeURIComponent('联通')}&limit=10`))
+    .items.find((i) => i.invoice_no === SALE_LT.no);
+  expect(Number(ltInv.amount_without_tax)).toBeCloseTo(20600, 2);
+  expect(Number(ltInv.tax_amount)).toBeCloseTo(1236, 2);
+  expect(Number(ltInv.tax_rate)).toBeCloseTo(0.06, 4);
+  await uiReceipt(page, request, { customer: CUSTOMER_LT, amount: 21836, date: '2026-06-21' });
 
   await apiPost(request, '/api/tax/declare', { period: '2026-06', taxpayer_type: 'general', force: true });
   await uiSurcharge(page, request, SURCHARGES[3]);

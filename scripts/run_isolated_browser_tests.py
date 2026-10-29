@@ -31,6 +31,7 @@ E2E_MODULES = [
                   'reconciliations.spec', 'logs.spec', 'knowledge.spec']),
     ('税务', ['tax-report.spec', 'tax-check.spec', 'tax-payment.spec']),
     ('系统巡检', ['dashboard.spec', 'personal.spec', 'backup.spec', 'isolation.spec', 'accountingGuide.spec', 'consoleErrors.spec']),
+    ('巧游回放', ['qiaoyou-full-replay.spec']),
 ]
 
 
@@ -199,7 +200,10 @@ assert any(product['sku'] == 'ISOLATION-AGENT' for product in tools.list_product
 
         def run_specs(specs):
             # 多位置参数为 OR 过滤（税务模块实测可用）；过滤词必须在 E2E_MODULES 中带 .spec 后缀防撞根目录名
-            return subprocess.run(['node', 'node_modules/@playwright/test/cli.js', 'test', *specs, *extra], cwd=ROOT / 'frontend', env=environment).returncode
+            spec_env = dict(environment)
+            if any('qiaoyou' in spec for spec in specs):
+                spec_env['PLAYWRIGHT_QIAYOU'] = '1'
+            return subprocess.run(['node', 'node_modules/@playwright/test/cli.js', 'test', *specs, *extra], cwd=ROOT / 'frontend', env=spec_env).returncode
 
         if len(plan) == 1 and plan[0][0] == '指定用例':
             code = run_specs(plan[0][1])

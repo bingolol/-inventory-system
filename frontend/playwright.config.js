@@ -3,10 +3,13 @@ import { resolve } from 'path';
 import { loadIsolatedRuntime } from './tests/support/isolated-runtime.js';
 
 const runtime = loadIsolatedRuntime();
+const qiaoyouReplay = process.env.PLAYWRIGHT_QIAYOU === '1';
 
 export default defineConfig({
   testDir: './tests/e2e',
-  testIgnore: ['**/*_(1).*', '**/debug-*.spec.js', '**/qiaoyou-*.spec.js'],
+  testIgnore: qiaoyouReplay
+    ? ['**/*_(1).*', '**/debug-*.spec.js']
+    : ['**/*_(1).*', '**/debug-*.spec.js', '**/qiaoyou-*.spec.js'],
   // 用例级 30s（默认 60s）：正常用例 1~4s，30s 余量 7 倍；
   // 失败用例原每个白烧 60s，是高负载时段拖慢全量的主因之一
   timeout: 30000,
