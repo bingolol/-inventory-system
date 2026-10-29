@@ -1,7 +1,9 @@
 name: 实例与测试隔离检查
 
 on:
+  # 只跑 master 的推送：分支验证改用 workflow_dispatch 显式触发，避免每个工作分支都烧一整轮
   push:
+    branches: [master]
   pull_request:
   workflow_dispatch:
 
