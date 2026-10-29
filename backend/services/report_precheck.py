@@ -781,7 +781,10 @@ def refresh_precheck(db: Session, account_id: int, *, version_id: int | None = N
         key = (check['check_code'], check['line_code'], check['column'])
         current_keys.add(key)
         existing = warnings.get(key)
-        if existing is not None and existing.status in ('resolved', 'waived'):
+        # 有金额差额的检查（必须修正/可解释）重开用户决定；纯待确认项的事实
+        # 不会因刷新改变（如首年账本没有上年年初），用户豁免必须保留。
+        if (existing is not None and existing.status in ('resolved', 'waived')
+                and check['level'] != 'pending'):
             existing.status = 'open'
         category = (existing.category if existing is not None
                     else check.get('category')
@@ -856,7 +859,7 @@ def export_gate(db: Session, account_id: int, report: dict) -> dict:
     - open 的警告一律阻止（must_fix 与 pending_confirm/verify 都不放行）；
     - 决定为 must_fix/verify/pending_confirm 的继续阻止；
     - decide 为 explainable 时必须有已确认说明草稿；
-    - resolve/waive 必须带理由；
+    - resolve/waive 必须带理由，且账内实时校验仍为 must_fix 时继续阻止；
     - 既有报表 precheck issue 同样阻止。
     """
     resolved_anchor = anchor_key(report['report_type'], report['period_start'],
@@ -917,6 +920,12 @@ def export_gate(db: Session, account_id: int, report: dict) -> dict:
             if not reason:
                 blockers.append({**base, 'level': 'must_fix',
                                  'message': '已解决/豁免的警告必须带处理理由，当前缺少理由'})
+                continue
+            if (row.source == 'internal_check' and live is not None
+                    and live['level'] == 'must_fix'):
+                blockers.append({**base, 'level': 'must_fix',
+                                 'message': '账内实时校验仍为必须修正，已解决/豁免决定不能放行；'
+                                            '请修正账务后刷新预检'})
             continue
         if row.category not in counts:
             blockers.append({**base, 'level': 'must_fix',

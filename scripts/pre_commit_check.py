@@ -199,14 +199,19 @@ def check_guard(staged: bool, paths: list[str]) -> tuple[bool, str]:
         from tests.guard import allowlist, rules
     except Exception as error:  # noqa: BLE001 - 导入失败必须按检查失败处理
         return False, f"无法加载护栏规则：{error}"
+    stale_scope = None
     try:
         if staged:
-            violations = rules.scan_sources(_staged_guard_sources(paths))
+            sources = _staged_guard_sources(paths)
+            violations = rules.scan_sources(sources)
+            # staged 只扫到部分文件：过期判定只对本次扫描覆盖的路径生效。
+            stale_scope = {path for path, _data in sources}
         else:
             violations = rules.scan_repo(ROOT)
     except (CheckError, SyntaxError) as error:
         return False, f"护栏扫描无法完成：{error}"
-    kept, stale = allowlist.apply_allowlist(violations, allowlist.CLEANUP_ENTRIES)
+    kept, stale = allowlist.apply_allowlist(
+        violations, allowlist.CLEANUP_ENTRIES, stale_scope=stale_scope)
     details = [violation.render() for violation in kept]
     details.extend(
         f"[allowlist] 过期条目：{entry.rule} {entry.path}（违规已消失，请删除）"

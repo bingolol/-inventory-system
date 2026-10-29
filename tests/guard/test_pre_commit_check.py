@@ -196,6 +196,52 @@ def test_staged_check_passes_when_index_is_clean_even_if_worktree_is_dirty(repo)
     assert "全部通过" in result.stdout
 
 
+def _register_cleanup_entry(repo: Path) -> Path:
+    """在临时仓库登记一条存量豁免，并提交一个仍带违规的登记文件。"""
+    allowlist_path = repo / "tests" / "guard" / "allowlist.py"
+    text = allowlist_path.read_text(encoding="utf-8")
+    marker = "CLEANUP_ENTRIES: tuple[CleanupEntry, ...] = ()"
+    assert marker in text
+    allowlist_path.write_text(text.replace(
+        marker,
+        "CLEANUP_ENTRIES: tuple[CleanupEntry, ...] = (\n"
+        "    CleanupEntry(rule='G-01', path='tests/e2e/legacy_demo.py',\n"
+        "                 ticket='#58', reason='存量豁免', max_count=1),\n"
+        ")",
+    ), encoding="utf-8", newline="\n")
+    legacy = repo / "tests" / "e2e" / "legacy_demo.py"
+    legacy.parent.mkdir(parents=True, exist_ok=True)
+    legacy.write_text(VIOLATING_TEST, encoding="utf-8", newline="\n")
+    _run_git(repo, "add", "tests/guard/allowlist.py", "tests/e2e/legacy_demo.py")
+    _run_git(repo, "commit", "-qm", "register cleanup entry")
+    return legacy
+
+
+def test_staged_commit_of_unrelated_file_ignores_out_of_scope_entries(repo):
+    """提交不涉及登记文件时，staged 部分扫描不得把豁免条目误判为过期。"""
+    _commit_base(repo)
+    _register_cleanup_entry(repo)
+    unrelated = repo / "tests" / "integration" / "test_another.py"
+    unrelated.write_text(CLEAN_TEST, encoding="utf-8", newline="\n")
+    _run_git(repo, "add", "tests/integration/test_another.py")
+
+    result = _run_check(repo, "--staged")
+    assert result.returncode == 0, result.stdout
+    assert "过期条目" not in result.stdout
+
+
+def test_staged_commit_of_registered_file_still_reports_stale(repo):
+    """登记文件本次被修好并暂存时，staged 扫描仍要报过期条目（burn-down 不失效）。"""
+    _commit_base(repo)
+    legacy = _register_cleanup_entry(repo)
+    legacy.write_text(CLEAN_TEST, encoding="utf-8", newline="\n")
+    _run_git(repo, "add", "tests/e2e/legacy_demo.py")
+
+    result = _run_check(repo, "--staged")
+    assert result.returncode != 0, result.stdout
+    assert "过期条目" in result.stdout
+
+
 def test_unscanned_file_is_reported_as_warning(repo):
     """超过扫描上限的文件不能静默跳过：通过检查但必须明确列出未扫描。"""
     _commit_base(repo)

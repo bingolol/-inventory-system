@@ -132,7 +132,8 @@ def _tax_period_range(period: str | None) -> tuple[date, date] | None:
         return start.date(), (end_exclusive - timedelta(days=1)).date()
     try:
         start, end = parse_period(period)
-    except ValueError:
+    except BusinessError:
+        # parse_period 对畸形属期抛 BusinessError（不是 ValueError），按未知属期处理。
         return None
     return start.date(), end.date()
 

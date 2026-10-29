@@ -204,3 +204,17 @@ def test_income_tax_declaration_due_makes_posting_pending(db, version):
     assert summary['posted_status'] == 'pending'
     assert summary['tax_due'][0]['tax_type'] == 'income_tax'
     assert summary['tax_due'][0]['amount'] == '375.42'
+
+
+def test_tax_period_range_tolerates_malformed_period():
+    """畸形属期按未知属期返回 None，不得抛 BusinessError 打挂只读证据接口。"""
+    from services.report_evidence import _tax_period_range
+
+    assert _tax_period_range(None) is None
+    assert _tax_period_range('') is None
+    assert _tax_period_range('2026/01') is None
+    assert _tax_period_range('2026-Q9') is None
+    start, end = _tax_period_range('2026-06')
+    assert (str(start), str(end)) == ('2026-06-01', '2026-06-30')
+    start, end = _tax_period_range('2026-Q2')
+    assert (str(start), str(end)) == ('2026-04-01', '2026-06-30')

@@ -237,6 +237,28 @@ class TestRefreshWarnings:
         assert row.status == 'open'
         assert row.current_value == Decimal('34111.0300')
 
+    def test_refresh_keeps_user_waiver_on_pending_checks(self, db, ledger):
+        """纯待确认项（首年无上年年初）用户豁免后，刷新不能撤销决定。"""
+        _seed_three_quarters(db)
+        first = refresh_precheck(db, 1, anchor=ANCHOR)
+        opening = next(item for item in first['checks']
+                       if item['check_code'] == 'opening_balance_check')
+        warning_id = opening['warning_id']
+        assert warning_id is not None
+        row = db.query(ReportWarning).filter_by(id=warning_id).one()
+        assert opening['level'] == 'pending'
+        report_contract.decide_warning(db, 1, ReportWarningDecisionInput(
+            warning_id=warning_id, expected_revision=0,
+            expected_fingerprint=row.fingerprint, decision='waive',
+            reason='首年账本，无上年年初可核对',
+        ), 'test')
+        db.refresh(row)
+        assert row.status == 'waived'
+
+        refresh_precheck(db, 1, anchor=ANCHOR)
+        db.refresh(row)
+        assert row.status == 'waived'
+
 
 class TestZeroAndUnknown:
     def test_zero_difference_creates_no_warning(self, db, ledger):
@@ -647,3 +669,69 @@ class TestExportGate:
         assert gate['ready'] is False
         assert any(item.get('kind') == 'live_check' and item.get('level') == 'must_fix'
                    for item in gate['blockers'])
+
+    def _resolve_all_internal_warnings(self, db):
+        rows = db.query(ReportWarning).filter_by(source='internal_check').all()
+        assert rows
+        for row in rows:
+            report_contract.decide_warning(db, 1, ReportWarningDecisionInput(
+                warning_id=row.id, expected_revision=0,
+                expected_fingerprint=row.fingerprint, decision='resolve',
+                reason='声称已核对修正',
+            ), 'test')
+        db.flush()
+
+    def test_resolved_internal_warning_with_live_must_fix_still_blocks(self, db, ledger):
+        """resolve 后账内实时仍是 must_fix（未刷新或账又变了）时，导出门必须继续阻止。"""
+        _seed_three_quarters(db)
+        _save_prior_version(db)
+        refresh_precheck(db, 1, anchor=ANCHOR)
+        self._resolve_all_internal_warnings(db)
+
+        report = current_report(db, 1, 'quarterly', '2026-09-30')
+        report['precheck'] = {'issues': [], 'ready': True}
+        gate = export_gate(db, 1, report)
+        assert gate['ready'] is False
+        resolved_blockers = [item for item in gate['blockers']
+                             if item.get('status') == 'resolved']
+        assert resolved_blockers
+        assert any('实时' in item['message'] and '刷新' in item['message']
+                   for item in resolved_blockers)
+
+        _revenue(db, Decimal('9999'), date(2026, 9, 20), name='resolve后再入账')
+        db.flush()
+        gate = export_gate(db, 1, report)
+        assert gate['ready'] is False
+
+    def test_resolved_pending_warning_without_live_must_fix_passes(self, db, ledger):
+        """resolve 的是纯待确认项（实时级别非 must_fix）时，带理由即可放行。"""
+        _seed_three_quarters(db)
+        refresh_precheck(db, 1, anchor=ANCHOR)
+        # 无上年版本：预检全部是待确认项，没有实时 must_fix。
+        assert db.query(ReportWarning).filter_by(
+            source='internal_check', category='must_fix').count() == 0
+        self._resolve_all_internal_warnings(db)
+
+        report = current_report(db, 1, 'quarterly', '2026-09-30')
+        report['precheck'] = {'issues': [], 'ready': True}
+        gate = export_gate(db, 1, report)
+        assert gate['blockers'] == []
+        assert gate['ready'] is True
+
+
+class TestRefreshSummarySchema:
+    def test_response_model_keeps_closed_count(self):
+        """RefreshSummary.closed 进 schema：API 层不再过滤自动关闭计数。"""
+        from schemas.report_precheck import PrecheckCounts, ReportPrecheckResponse
+
+        response = ReportPrecheckResponse(
+            report_type='quarterly', period_start='2026-07-01', period_end='2026-09-30',
+            anchor_key=ANCHOR, version_id=None, unit='元',
+            prior_source=None, prior_source_label=None,
+            prior_period_start=None, prior_period_end=None, prior_version_id=None,
+            counts=PrecheckCounts(passed=1, pending=0, must_fix=0, explainable=0, total=1),
+            refreshed=True, refresh={'created': 1, 'updated': 2, 'closed': 3},
+            generated_at='2026-10-30T12:00:00',
+        )
+        assert response.refresh.closed == 3
+        assert response.model_dump()['refresh']['closed'] == 3

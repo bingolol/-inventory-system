@@ -88,12 +88,21 @@ def _amount(row: dict, column: str):
 
 def _trace_periods(report: dict, statement: str, column: str):
     """与报表列口径一致的追溯区间；年初列包含当天正式期初凭证。"""
+    periods = report.get('periods') or {}
     if statement == 'balance_sheet' and column == 'start_amount':
         start = datetime.strptime(report['periods']['year_start'], '%Y-%m-%d')
         return start, end_of_day(start), start
     if statement != 'balance_sheet' and column == 'cumulative_amount':
         start = datetime.strptime(report['periods']['year_start'], '%Y-%m-%d')
         return start, end_of_day(datetime.strptime(report['period_end'], '%Y-%m-%d')), None
+    if statement != 'balance_sheet' and column == 'prior_amount':
+        # 上年列与生成器同窗：generate_income_statement(prior_start, prior_end)。
+        prior_start = periods.get('prior_year_start')
+        prior_end = periods.get('prior_year_end')
+        if not prior_start or not prior_end:
+            return None, None, None
+        start = datetime.strptime(prior_start, '%Y-%m-%d')
+        return start, end_of_day(datetime.strptime(prior_end, '%Y-%m-%d')), None
     start = datetime.strptime(report['period_start'], '%Y-%m-%d')
     end = end_of_day(datetime.strptime(report['period_end'], '%Y-%m-%d'))
     return start, end, None
@@ -292,9 +301,15 @@ def _components_balance_sheet(db: Session, sn: LedgerSnapshot, statement: str, l
             account_code = field.source.codes[0] if field and field.source.codes else ''
             adjustments.append(_adjustment_component(_field_label(leaf), value, account_code))
             continue
-        scale = Decimal('1') if (raw - value).quantize(Q2) == 0 else value / raw
-        for aml_id, amount in _scale_amounts(field_amounts, scale, value).items():
-            amounts[aml_id] += amount
+        gap = (raw - value).quantize(Q2)
+        # 只兜四舍五入尾差；超过分位的口径差按原样展示，不按比例虚构金额。
+        if abs(gap) <= Decimal('0.01'):
+            scale = Decimal('1') if gap == 0 else value / raw
+            for aml_id, amount in _scale_amounts(field_amounts, scale, value).items():
+                amounts[aml_id] += amount
+        else:
+            for aml_id, amount in field_amounts.items():
+                amounts[aml_id] += amount
 
     return _group_amounts(db, amounts) + adjustments
 
@@ -318,7 +333,6 @@ IS_SIMPLE_SOURCES = {
     'selling_expenses': (('6602', 'debit'),),
     'administrative_expenses': (('6601', 'debit'),),
     'financial_expenses': (('6603', 'debit'),),
-    'interest_net_expense': (('6603', 'debit'),),
     'non_operating_income': (('6301', 'credit'), ('6111', 'credit')),
     'non_operating_expense': (('6701', 'debit'), ('6711', 'debit')),
     'income_tax_expense': (('6801', 'debit'),),
@@ -328,7 +342,9 @@ IS_SURCHARGE_SUB_CODES = (
     '640307', '640308', '640309', '640310', '640311',
 )
 IS_EXPENSE_DETAILS = {
-    'goods_repair': (('6602',), {'商品维修费', '维修'}),
+    # 只认“商品维修费”，与生成器 _confirmed_expense_details 的类别映射一致；
+    # “维修”类费用生成器不计入第 12 行，这里多算会触发缩放虚构金额。
+    'goods_repair': (('6602',), {'商品维修费'}),
     'advertising': (('6602',), {'广告费', '业务宣传费', '广告费和业务宣传费'}),
     'startup': (('6601',), {'开办费'}),
     'entertainment': (('6601',), {'业务招待费'}),
@@ -408,25 +424,57 @@ def _pnl_move_amounts(db: Session, move_ids, code: str, side: str) -> dict:
     return amounts
 
 
-def _pnl_key_amounts(db: Session, sn: LedgerSnapshot, key: str, start, end,
-                     row=None, column: str | None = None) -> dict:
+def _bank_interest_move_ids(db: Session, move_ids: list[int]) -> set[int]:
+    """生成器第 19 行口径：银行流水来源（冲红回根）且方向为 inflow 的凭证。"""
+    if not move_ids:
+        return set()
+    moves = db.query(AccountMove).filter(AccountMove.id.in_(move_ids)).all()
+    origin_ids = {(move.reversed_entry_id or move.id) for move in moves}
+    inflow_origins = {
+        row[0] for row in db.query(AccountMove.id).join(
+            models.BankTransaction, models.BankTransaction.id == AccountMove.source_id,
+        ).filter(
+            AccountMove.id.in_(origin_ids),
+            AccountMove.source_model == 'bank_entry',
+            models.BankTransaction.transaction_type == 'inflow',
+        ).all()
+    }
+    return {move.id for move in moves
+            if (move.reversed_entry_id or move.id) in inflow_origins}
+
+
+def _interest_net_amounts(db: Session, sn: LedgerSnapshot, start, end) -> dict:
+    """第 19 行利息组成项：与 _bank_financial_details 同口径，只算银行流水利息。
+
+    行金额只含 inflow 利息；把手续费等 6603 全额算进来会触发缩放虚构金额。
+    """
+    _debit, _credit, ids = sn.trace_pnl_dc('6603', start, end)
+    rows = _aml_rows(db, ids)
+    keep = _bank_interest_move_ids(db, [move.id for _line, move, _account in rows])
+    amounts = {}
+    for line, move, _account in rows:
+        if move.id not in keep:
+            continue
+        amount = _signed_by_side(line, 'debit')
+        if amount:
+            amounts[line.id] = amount
+    return amounts
+
+
+def _pnl_key_amounts(db: Session, sn: LedgerSnapshot, key: str, start, end) -> dict:
     if key in IS_COMPOSITE_KEYS:
         merged = defaultdict(Decimal)
         for child in IS_COMPOSITE_KEYS[key]:
-            _merge_amounts(merged, _pnl_key_amounts(db, sn, child, start, end, row, column))
+            _merge_amounts(merged, _pnl_key_amounts(db, sn, child, start, end))
         return dict(merged)
     if key in IS_EXPENSE_DETAILS:
         codes, categories = IS_EXPENSE_DETAILS[key]
         return _expense_detail_amounts(db, sn, codes, categories, start, end)
+    if key == 'interest_net_expense':
+        return _interest_net_amounts(db, sn, start, end)
     sources = IS_SIMPLE_SOURCES.get(key)
     if not sources:
         return {}
-    if key == 'interest_net_expense' and row is not None and column:
-        move_key = f"{column[:-len('_amount')]}_move_ids"
-        if move_key in row:
-            # 行上已标明本期确认的利息凭证；为空时表示没有可确认利息，不能把
-            # 6603 里未分类的财务费用硬算成利息。
-            return _pnl_move_amounts(db, row.get(move_key) or [], '6603', 'debit')
     merged = defaultdict(Decimal)
     for code, side in sources:
         _merge_amounts(merged, _pnl_code_amounts(db, sn, code, side, start, end))
@@ -454,7 +502,7 @@ def _components_income_statement(db: Session, sn: LedgerSnapshot, statement: str
     amounts = defaultdict(Decimal)
     composite = len(simple) > 1
     for key in simple:
-        key_amounts = _pnl_key_amounts(db, sn, key, start, end, row, column)
+        key_amounts = _pnl_key_amounts(db, sn, key, start, end)
         if not key_amounts:
             continue
         if composite:
@@ -463,8 +511,11 @@ def _components_income_statement(db: Session, sn: LedgerSnapshot, statement: str
         elif row_amount is not None and row_amount != 0:
             raw = sum(key_amounts.values(), Decimal('0'))
             if raw:
-                scale = Decimal('1') if (raw - row_amount).quantize(Q2) == 0 else row_amount / raw
-                key_amounts = _scale_amounts(key_amounts, scale, row_amount)
+                gap = (raw - row_amount).quantize(Q2)
+                # 只兜四舍五入尾差；超过分位的口径差按原样展示，
+                # 覆盖率标 partial 并给出未解释差额，不按比例虚构金额。
+                if abs(gap) <= Decimal('0.01'):
+                    key_amounts = _scale_amounts(key_amounts, row_amount / raw, row_amount)
         _merge_amounts(amounts, key_amounts)
     return _group_amounts(db, amounts)
 
