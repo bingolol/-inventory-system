@@ -59,7 +59,8 @@ class ReceivableEngine:
     def auto_reconcile(self, move: AccountMove, priority_move_id: int = None) -> int:
         """按“关联单据优先、再先发生先核销”对冲同往来对象相反方向的未核销行。
 
-        返回建立的核销笔数。核销只调整分录剩余额，不影响总账余额。
+        关联单据允许跨业务日期（预收/历史补录）；无关联时只冲抵本凭证业务日期
+        及以前的欠款，避免倒挂收款抢配其他未来发票。返回建立的核销笔数。
         """
         applied = 0
         for line in move.line_ids:
@@ -87,8 +88,16 @@ class ReceivableEngine:
                 AccountMoveLine.reconciled == False,
                 AccountMoveLine.amount_residual_l2 > 0,
                 AccountMove.ledger_id == move.ledger_id,
-                AccountMove.date_l1 <= move.date_l1,
             )
+            # 关联单据允许跨业务日期（预收/历史补录），其余只冲抵本凭证日期及以前的欠款，
+            # 避免一张倒挂收款自动抢配其他未来发票。
+            if priority_move_id is not None:
+                query = query.filter(or_(
+                    AccountMoveLine.move_id == priority_move_id,
+                    AccountMove.date_l1 <= move.date_l1,
+                ))
+            else:
+                query = query.filter(AccountMove.date_l1 <= move.date_l1)
             if is_debit:
                 query = query.filter(AccountMoveLine.credit_l2 > 0)
             else:

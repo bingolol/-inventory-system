@@ -434,6 +434,56 @@ class TestAutoReconcile:
         assert sum(aging.values()) == Decimal("-49")
         assert engine.get_partner_balance(1, "customer") == Decimal("-49")
 
+    def test_priority_settles_later_invoice(self, db, ledger, accounts):
+        """倒挂收款（收款日早于发票日）可按关联单据优先核销"""
+        engine = ReceivableEngine(db)
+        receipt_move, receipt_line = self._receipt(db, ledger, accounts, 10, 101)
+        invoice_move, invoice_line = self._invoice(db, ledger, accounts, 20, 101)
+
+        assert engine.auto_reconcile(receipt_move, priority_move_id=invoice_move.id) == 1
+        db.flush()
+
+        assert invoice_line.amount_residual_l2 == Decimal("0")
+        assert receipt_line.amount_residual_l2 == Decimal("0")
+
+        # 发票日期之前：预收仍以负账龄体现，与余额一致
+        before = engine.get_aging_report(1, "customer", as_of_date="2026-06-15")
+        assert sum(before.values()) == engine.get_partner_balance(
+            1, "customer", as_of="2026-06-15") == Decimal("-101")
+
+        after = engine.get_aging_report(1, "customer", as_of_date="2026-06-23")
+        assert sum(after.values()) == Decimal("0")
+
+    def test_unlinked_receipt_does_not_settle_future_invoice(self, db, ledger, accounts):
+        """无关联单据时，倒挂收款只冲抵本凭证日期及以前的欠款"""
+        engine = ReceivableEngine(db)
+        _, older = self._invoice(db, ledger, accounts, 10, 101)
+        _, future = self._invoice(db, ledger, accounts, 20, 202)
+        receipt_move, receipt_line = self._receipt(db, ledger, accounts, 12, 150)
+
+        engine.auto_reconcile(receipt_move)
+        db.flush()
+
+        assert older.amount_residual_l2 == Decimal("0")
+        assert future.amount_residual_l2 == Decimal("202")
+        assert receipt_line.amount_residual_l2 == Decimal("49")
+        aging = engine.get_aging_report(1, "customer", as_of_date="2026-06-23")
+        assert sum(aging.values()) == engine.get_partner_balance(
+            1, "customer", as_of="2026-06-23") == Decimal("153")
+
+    def test_priority_then_fifo_leftover(self, db, ledger, accounts):
+        """关联单优先核销后，剩余款再按业务日期冲抵较早欠款"""
+        engine = ReceivableEngine(db)
+        _, older = self._invoice(db, ledger, accounts, 10, 101)
+        future_move, future = self._invoice(db, ledger, accounts, 20, 101)
+        receipt_move, _ = self._receipt(db, ledger, accounts, 12, 150)
+
+        engine.auto_reconcile(receipt_move, priority_move_id=future_move.id)
+        db.flush()
+
+        assert future.amount_residual_l2 == Decimal("0")
+        assert older.amount_residual_l2 == Decimal("52")
+
     def test_supplier_payment_closes_payable(self, db, ledger, accounts):
         engine = ReceivableEngine(db)
         m1 = make_move(db, ledger, 10)
