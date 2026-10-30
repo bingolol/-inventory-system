@@ -310,6 +310,29 @@ class TestCustomerAging:
         assert _bucket(before_invoice, "0-30") == Decimal("-101.00")
         assert _sum_aging(before_invoice) == Decimal("-101.00")
 
+    def test_receipt_first_then_backfilled_invoice(self, client):
+        """先录 5/20 收款，再补录 3/14 销售（收款先于销售入账）"""
+        cid, name = _customer(client, "先收后卖")
+        pid = _service(client, "先收后卖")
+
+        # 业务接口要求收款必须关联销售单：先建 6/15 销售并撤销，留下 5/20 预收
+        temporary = _sale(client, name, pid, issue_date="2026-06-15")
+        _receipt(client, temporary, "101.00", "2026-05-20")
+        resp = client.post(f"/api/sales/{temporary}/cancel", headers=HEADERS)
+        assert resp.status_code in (200, 201), resp.text
+
+        _sale(client, name, pid, issue_date="2026-03-14")
+
+        current = _aging(client, cid, as_of="2026-05-31")
+        assert Decimal(str(current["balance"])) == ZERO
+        assert _sum_aging(current) == ZERO
+        assert all(_bucket(current, b) == ZERO for b in ("0-30", "31-60", "61-90", "90+"))
+
+        before_receipt = _aging(client, cid, as_of="2026-05-01")
+        assert Decimal(str(before_receipt["balance"])) == Decimal("101.00")
+        assert _bucket(before_receipt, "31-60") == Decimal("101.00")
+        assert _sum_aging(before_receipt) == Decimal("101.00")
+
     def test_backdated_receipt_respects_linked_invoice(self, client):
         """倒挂收款必须优先冲关联单，不能按日期先抢老发票"""
         cid, name = _customer(client, "倒挂指定")
@@ -480,6 +503,29 @@ class TestSupplierAging:
         after = _aging(client, sid, "supplier", as_of="2026-05-31")
         assert Decimal(str(after["balance"])) == ZERO
         assert _sum_aging(after) == ZERO
+
+    def test_payment_first_then_backfilled_purchase(self, client):
+        """先录 5/20 付款，再补录 3/14 采购（付款先于采购入账）"""
+        sid, name = _supplier(client, "先付后买")
+        pid = _service(client, "采购先付后买")
+        bank = _bank_account(client)
+
+        temporary = _purchase(client, name, pid, issue_date="2026-06-15")
+        _payment(client, temporary, "101.00", "2026-05-20", bank_account_id=bank)
+        resp = client.post(f"/api/purchases/{temporary}/cancel", headers=HEADERS)
+        assert resp.status_code in (200, 201), resp.text
+
+        _purchase(client, name, pid, issue_date="2026-03-14")
+
+        current = _aging(client, sid, "supplier", as_of="2026-06-30")
+        assert Decimal(str(current["balance"])) == ZERO
+        assert _sum_aging(current) == ZERO
+        assert all(_bucket(current, b) == ZERO for b in ("0-30", "31-60", "61-90", "90+"))
+
+        before_payment = _aging(client, sid, "supplier", as_of="2026-05-01")
+        assert Decimal(str(before_payment["balance"])) == Decimal("-101.00")
+        assert _bucket(before_payment, "31-60") == Decimal("101.00")
+        assert _sum_aging(before_payment) == Decimal("101.00")
 
     def test_backdated_payment_settles_later_purchase(self, client):
         sid, name = _supplier(client, "倒挂付款")

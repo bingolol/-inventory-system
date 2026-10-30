@@ -182,31 +182,15 @@ class JournalEngine:
         # JR-01 凭证科目结构校验（补充 AS-01 盲区：科目是否正确）
         enforce_journal_rules(self.db, move.id)
 
-        self._auto_reconcile(move, source)
+        self._auto_reconcile(move)
 
         return move
 
-    def _auto_reconcile(self, move: AccountMove, source: dict):
-        """应收应付自动核销：关联单据优先，其余按先发生先核销。"""
+    def _auto_reconcile(self, move: AccountMove):
+        """应收应付自动核销：关联单据优先，其余按业务日期先发生先核销。"""
         from engine_receivable import ReceivableEngine
 
-        model = source.get("reconcile_priority_model") or source.get("source_model")
-        related_id = source.get("reconcile_priority_id")
-        if related_id is None:
-            related_id = source.get("source_id")
-
-        priority_move_id = None
-        if model and related_id is not None:
-            row = self.db.query(AccountMove.id).filter(
-                AccountMove.ledger_id == move.ledger_id,
-                AccountMove.source_model == model,
-                AccountMove.source_id == related_id,
-                AccountMove.is_reversal == False,
-                AccountMove.id != move.id,
-            ).order_by(AccountMove.id.desc()).first()
-            priority_move_id = row[0] if row else None
-
-        ReceivableEngine(self.db).auto_reconcile(move, priority_move_id=priority_move_id)
+        ReceivableEngine(self.db).auto_reconcile(move)
 
     def _build(self, move_type: str, source: dict):
         spec = TWO_LINE_VOUCHERS.get(move_type)

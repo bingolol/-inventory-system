@@ -1,7 +1,7 @@
 """应收应付引擎"""
 from datetime import datetime, timedelta
 from decimal import Decimal
-from sqlalchemy import func, case, or_, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 from models_finance import (
     LedgerAccount, AccountMove, AccountMoveLine, AccountPartialReconcile,
@@ -56,12 +56,64 @@ class ReceivableEngine:
         if credit_line.amount_residual_l2 <= 0:
             credit_line.reconciled = True
 
-    def auto_reconcile(self, move: AccountMove, priority_move_id: int = None) -> int:
-        """按“关联单据优先、再先发生先核销”对冲同往来对象相反方向的未核销行。
+    def _link_keys_for_moves(self, move_ids) -> dict:
+        """按凭证来源解析关联业务单据键，用于同单优先排序。"""
+        ids = list({int(move_id) for move_id in move_ids})
+        if not ids:
+            return {}
 
-        关联单据允许跨业务日期（预收/历史补录）；无关联时只冲抵本凭证业务日期
-        及以前的欠款，避免倒挂收款抢配其他未来发票。返回建立的核销笔数。
+        rows = self.db.query(
+            AccountMove.id, AccountMove.source_model, AccountMove.source_id,
+        ).filter(AccountMove.id.in_(ids)).all()
+
+        receipt_ids = {row.source_id for row in rows
+                       if row.source_model == "receipt" and row.source_id is not None}
+        payment_ids = {row.source_id for row in rows
+                       if row.source_model == "payment" and row.source_id is not None}
+
+        from models import Receipt, Payment
+
+        receipt_links = {}
+        if receipt_ids:
+            for receipt in self.db.query(
+                Receipt.id, Receipt.related_entity_type, Receipt.related_entity_id,
+            ).filter(Receipt.id.in_(receipt_ids)).all():
+                if receipt.related_entity_type == "sale_order":
+                    receipt_links[receipt.id] = ("sale_order", receipt.related_entity_id)
+
+        payment_links = {}
+        if payment_ids:
+            for payment in self.db.query(
+                Payment.id, Payment.related_entity_type, Payment.related_entity_id,
+            ).filter(Payment.id.in_(payment_ids)).all():
+                if payment.related_entity_type == "purchase_order":
+                    payment_links[payment.id] = ("purchase_order", payment.related_entity_id)
+
+        keys = {}
+        for row in rows:
+            if row.source_model == "sale_order":
+                keys[row.id] = ("sale_order", row.source_id)
+            elif row.source_model == "purchase_order":
+                keys[row.id] = ("purchase_order", row.source_id)
+            elif row.source_model == "receipt":
+                keys[row.id] = receipt_links.get(row.source_id)
+            elif row.source_model == "payment":
+                keys[row.id] = payment_links.get(row.source_id)
+            else:
+                keys[row.id] = None
+        return keys
+
+    def auto_reconcile(self, move: AccountMove, priority_move_ids=None) -> int:
+        """按“同一业务单据优先、其余业务日期先发生先核销”对冲未核销往来行。
+
+        关联键来自销售/采购单，不依赖录入先后；跨客户/跨账本仍严格隔离。
+        priority_move_ids 可额外指定优先凭证；常规过账由关联键自动确定。
+        返回建立的核销笔数。
         """
+        explicit_ids = {int(move_id) for move_id in (priority_move_ids or [])}
+        explicit_ids.discard(move.id)
+        new_key = self._link_keys_for_moves({move.id}).get(move.id)
+
         applied = 0
         for line in move.line_ids:
             account = self.db.get(LedgerAccount, line.ledger_account_id)
@@ -75,7 +127,7 @@ class ReceivableEngine:
                 continue
 
             is_debit = Decimal(str(line.debit_l2 or 0)) > 0
-            query = self.db.query(AccountMoveLine).join(
+            query = self.db.query(AccountMoveLine, AccountMove.date_l1).join(
                 AccountMove, AccountMove.id == AccountMoveLine.move_id,
             ).join(
                 LedgerAccount, LedgerAccount.id == AccountMoveLine.ledger_account_id,
@@ -89,28 +141,26 @@ class ReceivableEngine:
                 AccountMoveLine.amount_residual_l2 > 0,
                 AccountMove.ledger_id == move.ledger_id,
             )
-            # 关联单据允许跨业务日期（预收/历史补录），其余只冲抵本凭证日期及以前的欠款，
-            # 避免一张倒挂收款自动抢配其他未来发票。
-            if priority_move_id is not None:
-                query = query.filter(or_(
-                    AccountMoveLine.move_id == priority_move_id,
-                    AccountMove.date_l1 <= move.date_l1,
-                ))
-            else:
-                query = query.filter(AccountMove.date_l1 <= move.date_l1)
             if is_debit:
                 query = query.filter(AccountMoveLine.credit_l2 > 0)
             else:
                 query = query.filter(AccountMoveLine.debit_l2 > 0)
 
-            order_by = []
-            if priority_move_id is not None:
-                order_by.append(case(
-                    (AccountMoveLine.move_id == priority_move_id, 0), else_=1,
-                ).asc())
-            order_by.extend([AccountMove.date_l1.asc(), AccountMoveLine.id.asc()])
+            rows = query.order_by(
+                AccountMove.date_l1.asc(), AccountMoveLine.id.asc(),
+            ).all()
+            link_keys = self._link_keys_for_moves(
+                {candidate.move_id for candidate, _ in rows}
+            )
+            rows.sort(key=lambda row: (
+                0 if (row[0].move_id in explicit_ids
+                      or (new_key is not None and link_keys.get(row[0].move_id) == new_key))
+                else 1,
+                row[1],
+                row[0].id,
+            ))
 
-            for candidate in query.order_by(*order_by).all():
+            for candidate, _move_date in rows:
                 if remaining <= 0:
                     break
                 candidate_residual = _residual(candidate)

@@ -523,10 +523,6 @@ class CreatePaymentHandler(CommandHandler):
             "source_model": "payment",
             "source_id": payment.id,
         }
-        if purchase_order:
-            # 指定关联采购单的应付凭证优先核销，其余按先发生先核销
-            journal_source["reconcile_priority_model"] = EntityType.PURCHASE_ORDER
-            journal_source["reconcile_priority_id"] = purchase_order.id
         post_journal(db, account_id, "payment", journal_source)
 
         db.flush()
@@ -656,10 +652,6 @@ class CreateReceiptHandler(CommandHandler):
             "source_model": "receipt",
             "source_id": receipt.id,
         }
-        if sale_order:
-            # 指定关联销售单的应收凭证优先核销，其余按先发生先核销
-            journal_source["reconcile_priority_model"] = EntityType.SALE_ORDER
-            journal_source["reconcile_priority_id"] = sale_order.id
         post_journal(db, account_id, "receipt", journal_source)
 
         db.flush()
