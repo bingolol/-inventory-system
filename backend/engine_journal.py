@@ -387,7 +387,18 @@ class JournalEngine:
         amount = Decimal(str(source["amount"]))
         withholding_tax = Decimal(str(source.get("withholding_tax_amount", 0) or 0))
         partner_id = source.get("partner_id")
+        partner_type = source.get("partner_type", "supplier")
         debit_account = source.get("debit_account_code", "2202")
+        payment_method = source.get("payment_method", "company")
+        private_advance = payment_method == "private_advance"
+        bank_account_id = source.get("bank_account_id")
+
+        def credit_line(value):
+            if private_advance:
+                return {"account_code": "2241", "debit": Decimal("0"), "credit": value,
+                        "partner_type": "advancer"}
+            cash_code = "1002" if bank_account_id is not None else "1001"
+            return {"account_code": cash_code, "debit": Decimal("0"), "credit": value}
 
         # 缴税等场景可由申报快照派生多个借方科目（如附加税三税种一张缴款书）
         debit_lines = source.get("debit_lines")
@@ -404,13 +415,12 @@ class JournalEngine:
                 line = {"account_code": code, "debit": row_amount, "credit": Decimal("0")}
                 if partner_id is not None:
                     line["partner_id"] = partner_id
-                    line["partner_type"] = "supplier"
+                    line["partner_type"] = partner_type
                 lines.append(line)
             if debit_total != amount:
                 raise AccountingError(AccountingErrorCode.VALIDATION_ERROR,
                     f"缴款借方合计 {debit_total} 与付款金额 {amount} 不一致")
-            cash_code = "1002" if source.get("bank_account_id") is not None else "1001"
-            lines.append({"account_code": cash_code, "debit": Decimal("0"), "credit": amount})
+            lines.append(credit_line(amount))
             return lines, "BNK", {"balance_check": True}
 
         # 借方:应付科目(应发金额 = 实发 + 代扣个税)
@@ -418,14 +428,10 @@ class JournalEngine:
         dr_line = {"account_code": debit_account, "debit": gross, "credit": Decimal("0")}
         if partner_id is not None:
             dr_line["partner_id"] = partner_id
-            dr_line["partner_type"] = "supplier"
+            dr_line["partner_type"] = partner_type
 
-        # 贷方1:银行存款/库存现金(实发金额)
-        bank_account_id = source.get("bank_account_id")
-        cash_code = "1002" if bank_account_id is not None else "1001"
-        cr_cash = {"account_code": cash_code, "debit": Decimal("0"), "credit": amount}
-
-        lines = [dr_line, cr_cash]
+        # 贷方1:公司付款走银行存款/库存现金；个人垫付走其他应付款(2241)
+        lines = [dr_line, credit_line(amount)]
 
         # 贷方2:应交个人所得税(代扣金额) — 仅工资场景有值
         # 业务因果链 E:发放工资时借2211(应发)、贷1002(实发)、贷222108(代扣个税)

@@ -1,0 +1,450 @@
+"""个人垫付缴款与公司付款的银行/总账边界回归。
+
+复现口径：虚构账本、虚构银行余额、虚构申报快照；不触真实库。
+"""
+from datetime import date, datetime
+from decimal import Decimal
+
+import pytest
+
+import models
+from helpers import get_entity_id
+from models_finance import AccountMove, AccountMoveLine, LedgerAccount, VATDeclaration
+
+HEADERS = {"X-Account-ID": "1", "X-Operator": "ai"}
+USER_HEADERS = {"X-Account-ID": "1", "X-Operator": "user"}
+
+
+def _seed_bank(client, balance):
+    response = client.post("/api/bank-accounts", json={
+        "bank_name": "虚构测试银行", "account_number": "6222600000000001",
+    }, headers=HEADERS)
+    assert response.status_code == 200, response.text
+    bank_id = get_entity_id(response.json())
+    assert bank_id is not None, response.text
+    response = client.post("/api/opening-balances", json={
+        "date": "2026-01-01",
+        "bank_balance": str(balance),
+        "paid_in_capital": str(balance),
+    }, headers=HEADERS)
+    assert response.status_code == 200, response.text
+    return bank_id
+
+
+def _seed_vat(db, payable, period="2026-Q3"):
+    db.add(VATDeclaration(
+        account_id=1, period=period, taxpayer_type="small_scale",
+        total_revenue_l1=Decimal("0"), output_tax_l1=payable,
+        input_tax_l1=Decimal("0"), vat_payable_l1=payable,
+        carry_forward_l1=Decimal("0"),
+        period_start=date(2026, 7, 1), period_end=date(2026, 9, 30),
+    ))
+    db.commit()
+
+
+def _create_expense(client, amount, payment_method="company"):
+    response = client.post("/api/expenses", json={
+        "category": "办公用品", "functional_category": "管理费用",
+        "amount": str(amount), "expense_date": "2026-10-01",
+        "payment_method": payment_method, "description": "虚构费用",
+    }, headers=HEADERS)
+    assert response.status_code == 200, response.text
+    return get_entity_id(response.json())
+
+
+def _create_purchase_order(db, amount, payment_method):
+    supplier = models.Supplier(account_id=1, name=f"虚构供应商-{payment_method}")
+    db.add(supplier)
+    db.flush()
+    order = models.PurchaseOrder(
+        account_id=1, order_no=f"PO-FICT-{payment_method}", supplier_id=supplier.id,
+        total_price_l1=amount,
+        payment_method=payment_method, payment_status="unpaid",
+        status="completed", purchase_date_l1=datetime(2026, 10, 1),
+    )
+    db.add(order)
+    db.flush()
+    from finance_integration import post_journal
+    post_journal(db, 1, "purchase_order", {
+        "partner_id": supplier.id,
+        "total_with_tax": amount,
+        "total_without_tax": amount,
+        "tax_amount": Decimal("0"),
+        "items": [{
+            "product_id": 1, "track_inventory": True,
+            "total_price": amount, "total_with_tax": amount,
+        }],
+        "payment_method": payment_method,
+        "date": "2026-10-01",
+        "source_model": "purchase_order",
+        "source_id": order.id,
+    })
+    db.commit()
+    return order.id
+
+
+def _tax_payment(client, amount, **overrides):
+    payload = {
+        "payment_type": "tax",
+        "related_entity_type": "tax_payable",
+        "related_entity_id": 0,
+        "amount": str(amount),
+        "payment_date": "2026-10-15T00:00:00",
+        "tax_type": "vat",
+        "tax_period": "2026-Q3",
+        "description": "虚构增值税缴款",
+    }
+    payload.update(overrides)
+    return client.post("/api/payments", json=payload, headers=HEADERS)
+
+
+def _payment(client, payload):
+    return client.post("/api/payments", json=payload, headers=HEADERS)
+
+
+def _reverse_payment(client, payment_id):
+    response = client.post(f"/api/payments/{payment_id}/reverse", headers=HEADERS)
+    if response.status_code == 202:
+        token = response.json()["entity"]["confirm_token"]
+        response = client.post(f"/api/confirm/{token}", headers=USER_HEADERS)
+    return response
+
+
+def _error_code(response):
+    body = response.json()
+    if "error" in body:
+        return body["error"]["code"]
+    return body.get("entity", {}).get("error", {}).get("code")
+
+
+def _entity_id(response):
+    entity_id = get_entity_id(response.json())
+    assert entity_id is not None, response.text
+    return entity_id
+
+
+def _bank_balance(client, bank_id):
+    response = client.get("/api/bank-accounts", headers=HEADERS)
+    assert response.status_code == 200, response.text
+    row = next(item for item in response.json()["items"] if item["id"] == bank_id)
+    return Decimal(str(row["balance"]))
+
+
+def _payment_row(db, payment_id):
+    db.expire_all()
+    return db.query(models.Payment).filter(models.Payment.id == payment_id).one()
+
+
+def _payment_lines(db, payment_id):
+    db.expire_all()
+    move = db.query(AccountMove).filter(
+        AccountMove.source_model == "payment", AccountMove.source_id == payment_id,
+        AccountMove.is_reversal == False,
+    ).one()
+    return _move_lines(db, move.id)
+
+
+def _move_lines(db, move_id):
+    rows = db.query(AccountMoveLine, LedgerAccount).join(
+        LedgerAccount, AccountMoveLine.ledger_account_id == LedgerAccount.id,
+    ).filter(AccountMoveLine.move_id == move_id).all()
+    return [(account.code, line.debit_l2, line.credit_l2) for line, account in rows]
+
+
+def _tax_status(db):
+    from crud.finance.tax_declarations import derive_tax_status
+    db.expire_all()
+    return derive_tax_status(db, 1, "vat", "2026-Q3")
+
+
+def _assert_no_bank_transactions(db):
+    db.expire_all()
+    assert db.query(models.BankTransaction).count() == 0
+
+
+class TestPrivateAdvanceTaxPayment:
+    def test_private_advance_does_not_touch_company_bank(self, client, db):
+        bank_id = _seed_bank(client, Decimal("200"))
+        _seed_vat(db, Decimal("1"))
+
+        response = _tax_payment(client, Decimal("1"), payment_method="private_advance")
+        assert response.status_code == 200, response.text
+        payment = _payment_row(db, _entity_id(response))
+
+        assert payment.payment_method == "private_advance"
+        assert payment.bank_account_id is None
+        assert payment.bank_transaction_id is None
+        _assert_no_bank_transactions(db)
+        assert _bank_balance(client, bank_id) == Decimal("200.00")
+
+        lines = _payment_lines(db, payment.id)
+        assert ("222103", Decimal("1.00"), Decimal("0.00")) in lines
+        assert ("2241", Decimal("0.00"), Decimal("1.00")) in lines
+        assert not any(code == "1002" for code, _, _ in lines)
+
+        status = _tax_status(db)
+        assert status["status"] == "已缴清"
+        assert status["paid_amount"] == Decimal("1.00")
+
+        report = client.get(
+            "/api/financial-reports/balance-sheet?date=2026-10-31", headers=HEADERS)
+        assert report.status_code == 200, report.text
+        body = report.json()
+        assert Decimal(str(body["monetary_funds"])) == Decimal("200.00")
+        assert Decimal(str(body["other_payable"])) == Decimal("1.00")
+
+
+class TestCompanyTaxPayment:
+    def test_company_tax_payment_still_uses_company_bank(self, client, db):
+        bank_id = _seed_bank(client, Decimal("200"))
+        _seed_vat(db, Decimal("1"))
+
+        response = _tax_payment(client, Decimal("1"), payment_method="company")
+        assert response.status_code == 200, response.text
+        payment = _payment_row(db, _entity_id(response))
+
+        assert payment.payment_method == "company"
+        assert payment.bank_account_id == bank_id
+        assert payment.bank_transaction_id is not None
+        assert _bank_balance(client, bank_id) == Decimal("199.00")
+        lines = _payment_lines(db, payment.id)
+        assert ("222103", Decimal("1.00"), Decimal("0.00")) in lines
+        assert ("1002", Decimal("0.00"), Decimal("1.00")) in lines
+        assert _tax_status(db)["status"] == "已缴清"
+
+
+class TestPartialTaxPayment:
+    def test_partial_tax_payment_rejected_without_side_effects(self, client, db):
+        bank_id = _seed_bank(client, Decimal("200"))
+        _seed_vat(db, Decimal("2"))
+
+        response = _tax_payment(client, Decimal("1"), payment_method="private_advance")
+        assert response.status_code == 422, response.text
+        assert _error_code(response) == "TAX_PAYMENT_AMOUNT_MISMATCH"
+        assert db.query(models.Payment).count() == 0
+        _assert_no_bank_transactions(db)
+        assert _bank_balance(client, bank_id) == Decimal("200.00")
+
+
+class TestPrivateAdvanceTaxPaymentReversal:
+    def test_reversal_restores_tax_status_without_bank(self, client, db):
+        bank_id = _seed_bank(client, Decimal("200"))
+        _seed_vat(db, Decimal("1"))
+        created = _tax_payment(client, Decimal("1"), payment_method="private_advance")
+        assert created.status_code == 200, created.text
+        payment_id = _entity_id(created)
+
+        response = _reverse_payment(client, payment_id)
+        assert response.status_code == 200, response.text
+
+        assert _bank_balance(client, bank_id) == Decimal("200.00")
+        _assert_no_bank_transactions(db)
+        status = _tax_status(db)
+        assert status["status"] == "已申报未缴"
+        assert status["paid_amount"] == Decimal("0.00")
+
+        original_move = db.query(AccountMove).filter(
+            AccountMove.source_model == "payment", AccountMove.source_id == payment_id,
+            AccountMove.is_reversal == False,
+        ).one()
+        reversal_move = db.query(AccountMove).filter(
+            AccountMove.is_reversal == True, AccountMove.reversed_entry_id == original_move.id,
+        ).one()
+        reversal_lines = _move_lines(db, reversal_move.id)
+        assert ("222103", Decimal("0.00"), Decimal("1.00")) in reversal_lines
+        assert ("2241", Decimal("1.00"), Decimal("0.00")) in reversal_lines
+
+        report = client.get(
+            "/api/financial-reports/balance-sheet?date=2026-10-31", headers=HEADERS)
+        assert report.status_code == 200, report.text
+        body = report.json()
+        assert Decimal(str(body["monetary_funds"])) == Decimal("200.00")
+        assert Decimal(str(body["other_payable"])) == Decimal("0.00")
+
+        again = _tax_payment(client, Decimal("1"), payment_method="private_advance")
+        assert again.status_code == 200, again.text
+        assert _tax_status(db)["status"] == "已缴清"
+        assert _bank_balance(client, bank_id) == Decimal("200.00")
+        _assert_no_bank_transactions(db)
+
+
+class TestCompanyTaxPaymentReversal:
+    def test_reversal_returns_company_bank(self, client, db):
+        bank_id = _seed_bank(client, Decimal("200"))
+        _seed_vat(db, Decimal("1"))
+        created = _tax_payment(client, Decimal("1"), payment_method="company")
+        assert created.status_code == 200, created.text
+        payment_id = _entity_id(created)
+
+        response = _reverse_payment(client, payment_id)
+        assert response.status_code == 200, response.text
+
+        assert _bank_balance(client, bank_id) == Decimal("200.00")
+        db.expire_all()
+        assert db.query(models.BankTransaction).count() == 2
+        assert _tax_status(db)["status"] == "已申报未缴"
+
+
+class TestPrivateAdvanceWithBankRejected:
+    def test_private_advance_cannot_target_company_bank(self, client, db):
+        bank_id = _seed_bank(client, Decimal("200"))
+        _seed_vat(db, Decimal("1"))
+
+        response = _tax_payment(
+            client, Decimal("1"), payment_method="private_advance", bank_account_id=bank_id)
+        assert response.status_code == 422, response.text
+        assert _error_code(response) == "VALIDATION_ERROR"
+        assert db.query(models.Payment).count() == 0
+        _assert_no_bank_transactions(db)
+        assert _bank_balance(client, bank_id) == Decimal("200.00")
+
+
+class TestExpensePaidByPrivateAdvance:
+    def test_expense_company_payable_paid_by_personal_funds(self, client, db):
+        bank_id = _seed_bank(client, Decimal("200"))
+        expense_id = _create_expense(client, Decimal("50"), "company")
+
+        response = _payment(client, {
+            "payment_type": "expense", "related_entity_type": "expense",
+            "related_entity_id": expense_id, "amount": "50",
+            "payment_method": "private_advance", "payment_date": "2026-10-05",
+            "description": "虚构个人垫付费用",
+        })
+        assert response.status_code == 200, response.text
+        payment = _payment_row(db, _entity_id(response))
+
+        assert payment.payment_method == "private_advance"
+        assert payment.bank_account_id is None
+        assert payment.bank_transaction_id is None
+        _assert_no_bank_transactions(db)
+        assert _bank_balance(client, bank_id) == Decimal("200.00")
+        lines = _payment_lines(db, payment.id)
+        assert ("2202", Decimal("50.00"), Decimal("0.00")) in lines
+        assert ("2241", Decimal("0.00"), Decimal("50.00")) in lines
+        assert ("1002", Decimal("0.00"), Decimal("50.00")) not in lines
+
+        expense = db.query(models.Expense).filter(models.Expense.id == expense_id).one()
+        assert expense.payment_status == "paid"
+
+
+class TestExpensePrivateAdvancePaymentReversal:
+    def test_reversal_reopens_expense_without_bank(self, client, db):
+        bank_id = _seed_bank(client, Decimal("200"))
+        expense_id = _create_expense(client, Decimal("50"), "company")
+        created = _payment(client, {
+            "payment_type": "expense", "related_entity_type": "expense",
+            "related_entity_id": expense_id, "amount": "50",
+            "payment_method": "private_advance", "payment_date": "2026-10-05",
+        })
+        assert created.status_code == 200, created.text
+        payment_id = _entity_id(created)
+
+        response = _reverse_payment(client, payment_id)
+        assert response.status_code == 200, response.text
+
+        db.expire_all()
+        expense = db.query(models.Expense).filter(models.Expense.id == expense_id).one()
+        assert expense.payment_status == "unpaid"
+        assert expense.payment_id is None
+        assert _bank_balance(client, bank_id) == Decimal("200.00")
+        _assert_no_bank_transactions(db)
+
+
+class TestReimburseExpenseAdvance:
+    def test_company_payment_clears_existing_2241_liability(self, client, db):
+        bank_id = _seed_bank(client, Decimal("200"))
+        expense_id = _create_expense(client, Decimal("50"), "private_advance")
+
+        response = _payment(client, {
+            "payment_type": "expense", "related_entity_type": "expense",
+            "related_entity_id": expense_id, "amount": "50",
+            "payment_method": "company", "payment_date": "2026-10-05",
+            "bank_account_id": bank_id, "description": "虚构偿还个人垫付",
+        })
+        assert response.status_code == 200, response.text
+        payment = _payment_row(db, _entity_id(response))
+
+        assert _bank_balance(client, bank_id) == Decimal("150.00")
+        lines = _payment_lines(db, payment.id)
+        assert ("2241", Decimal("50.00"), Decimal("0.00")) in lines
+        assert ("1002", Decimal("0.00"), Decimal("50.00")) in lines
+        assert not any(code == "2202" for code, _, _ in lines)
+
+
+class TestDoublePrivateAdvanceRejected:
+    def test_personal_advance_cannot_be_booked_twice(self, client, db):
+        bank_id = _seed_bank(client, Decimal("200"))
+        expense_id = _create_expense(client, Decimal("50"), "private_advance")
+
+        response = _payment(client, {
+            "payment_type": "expense", "related_entity_type": "expense",
+            "related_entity_id": expense_id, "amount": "50",
+            "payment_method": "private_advance", "payment_date": "2026-10-05",
+        })
+        assert response.status_code == 422, response.text
+        assert _error_code(response) == "VALIDATION_ERROR"
+        assert db.query(models.Payment).count() == 0
+        _assert_no_bank_transactions(db)
+        assert _bank_balance(client, bank_id) == Decimal("200.00")
+
+
+class TestPurchaseOrderPaymentBoundaries:
+    def test_company_order_paid_by_personal_funds(self, client, db):
+        bank_id = _seed_bank(client, Decimal("200"))
+        order_id = _create_purchase_order(db, Decimal("80"), "company")
+
+        response = _payment(client, {
+            "payment_type": "purchase", "related_entity_type": "purchase_order",
+            "related_entity_id": order_id, "amount": "80",
+            "payment_method": "private_advance", "payment_date": "2026-10-06",
+        })
+        assert response.status_code == 200, response.text
+        payment = _payment_row(db, _entity_id(response))
+
+        assert _bank_balance(client, bank_id) == Decimal("200.00")
+        _assert_no_bank_transactions(db)
+        lines = _payment_lines(db, payment.id)
+        assert ("2202", Decimal("80.00"), Decimal("0.00")) in lines
+        assert ("2241", Decimal("0.00"), Decimal("80.00")) in lines
+        order = db.query(models.PurchaseOrder).filter(models.PurchaseOrder.id == order_id).one()
+        assert order.payment_status == "paid"
+
+
+class TestPurchaseOrderAdvanceReimbursement:
+    def test_company_payment_clears_purchase_order_advance(self, client, db):
+        bank_id = _seed_bank(client, Decimal("200"))
+        order_id = _create_purchase_order(db, Decimal("80"), "private_advance")
+
+        response = _payment(client, {
+            "payment_type": "purchase", "related_entity_type": "purchase_order",
+            "related_entity_id": order_id, "amount": "80",
+            "payment_method": "company", "payment_date": "2026-10-06",
+            "bank_account_id": bank_id,
+        })
+        assert response.status_code == 200, response.text
+        payment = _payment_row(db, _entity_id(response))
+
+        assert _bank_balance(client, bank_id) == Decimal("120.00")
+        lines = _payment_lines(db, payment.id)
+        assert ("2241", Decimal("80.00"), Decimal("0.00")) in lines
+        assert ("1002", Decimal("0.00"), Decimal("80.00")) in lines
+        assert not any(code == "2202" for code, _, _ in lines)
+
+
+class TestSalaryPrivateAdvance:
+    def test_salary_paid_by_personal_funds_does_not_use_bank(self, client, db):
+        bank_id = _seed_bank(client, Decimal("200"))
+
+        response = _payment(client, {
+            "payment_type": "salary", "related_entity_type": "expense",
+            "related_entity_id": 999, "amount": "100",
+            "payment_method": "private_advance", "payment_date": "2026-10-10",
+        })
+        assert response.status_code == 200, response.text
+        payment = _payment_row(db, _entity_id(response))
+
+        assert _bank_balance(client, bank_id) == Decimal("200.00")
+        _assert_no_bank_transactions(db)
+        lines = _payment_lines(db, payment.id)
+        assert ("2211", Decimal("100.00"), Decimal("0.00")) in lines
+        assert ("2241", Decimal("0.00"), Decimal("100.00")) in lines
