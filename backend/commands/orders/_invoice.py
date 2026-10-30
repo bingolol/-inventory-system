@@ -161,6 +161,7 @@ class CreateInvoiceHandler(CommandHandler):
                 amount_with_tax_l1=line_amounts.get('line_gross', it.get('amount_with_tax')),
             )
             db.add(inv_item)
+        db.flush()
 
         if cmd.direction == InvoiceDirection.OUT:
             if cmd.sale_order_action == "link_existing":

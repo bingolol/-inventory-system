@@ -119,7 +119,52 @@ def test_single_line_purchase_with_explicit_line_tax_persists(client, db):
     item = invoice.items[0]
     assert item.tax_amount_l1 == Decimal('13.00')
     assert item.amount_with_tax_l1 == Decimal('113.00')
-    assert db.query(PurchaseOrder).filter(PurchaseOrder.id == invoice.related_order_id).count() == 1
+    order = db.query(PurchaseOrder).filter(PurchaseOrder.id == invoice.related_order_id).one()
+    assert order.items[0].tax_amount_l1 == Decimal('13.00')
+    assert order.items[0].amount_with_tax_l1 == Decimal('113.00')
+
+
+def test_single_line_purchase_tax_only_copies_normalized_line(client, db):
+    _switch_to_general(client)
+    product_id, _ = api_create_product(client, _headers())
+    response = _post_quick(client, {
+        'invoice_no': f'LINE-TAX-ONLY-{uuid.uuid4().hex[:10]}',
+        'direction': 'in', 'invoice_type': 'ordinary',
+        'amount_with_tax': '113.00', 'tax_amount': '13.00', 'tax_rate': '0.13',
+        'counterparty_name': '虚构供应商', 'seller_name': '虚构供应商',
+        'buyer_name': '本账本', 'issue_date': '2026-06-15',
+        'purchase_order_action': 'auto_create', 'payment_method': 'company',
+        'items': [{
+            'product_id': product_id, 'quantity': 1, 'unit_price': '100.00',
+            'tax_rate': '0.13', 'tax_amount': '13.00',
+        }],
+    })
+    assert response.status_code == 200, response.text
+    invoice = db.query(Invoice).filter(
+        Invoice.invoice_no == response.json()['data']['invoice_no']).one()
+    order = db.query(PurchaseOrder).filter(PurchaseOrder.id == invoice.related_order_id).one()
+    assert order.items[0].tax_amount_l1 == Decimal('13.00')
+    assert order.items[0].amount_with_tax_l1 == Decimal('113.00')
+
+
+def test_line_tax_missing_does_not_rewrite_explicit_gross(client):
+    _switch_to_general(client)
+    product_id, _ = api_create_product(client, _headers())
+    response = _post_quick(client, {
+        'invoice_no': f'LINE-BAD-GROSS-{uuid.uuid4().hex[:10]}',
+        'direction': 'in', 'invoice_type': 'ordinary',
+        'amount_with_tax': '114.00', 'tax_amount': '13.00', 'tax_rate': '0.13',
+        'counterparty_name': '虚构供应商', 'seller_name': '虚构供应商',
+        'buyer_name': '本账本', 'issue_date': '2026-06-15',
+        'purchase_order_action': 'auto_create', 'payment_method': 'company',
+        'items': [{
+            'product_id': product_id, 'quantity': 1, 'unit_price': '100.00',
+            'tax_rate': '0.13', 'amount_with_tax': '114.00',
+        }],
+    })
+    assert response.status_code == 422, response.text
+    assert '行含税' in response.text
+    assert client.get('/api/invoices', headers=_headers()).json()['total'] == 0
 
 
 def _multi_line_purchase_payload(product_a, product_b, *, invoice_type='special'):

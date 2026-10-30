@@ -39,9 +39,11 @@ function buildAmounts(form, items) {
     }
   })
 
+  const rates = [...new Set(invoiceItems.map(it => it.tax_rate))]
   return {
     hasDefaultRate,
     defaultRate,
+    summaryRate: rates.length === 1 ? rates[0] : null,
     amountWithoutTax: round2(amountWithoutTax),
     taxAmount: round2(taxAmount),
     invoiceItems,
@@ -49,7 +51,7 @@ function buildAmounts(form, items) {
 }
 
 export function buildSaleInvoicePayload({ form, accountName, items }) {
-  const { hasDefaultRate, defaultRate, amountWithoutTax, taxAmount, invoiceItems } = buildAmounts(form, items)
+  const { summaryRate, amountWithoutTax, taxAmount, invoiceItems } = buildAmounts(form, items)
   return {
     invoice_no: form.invoice_no,
     direction: 'out',
@@ -57,7 +59,7 @@ export function buildSaleInvoicePayload({ form, accountName, items }) {
     amount_with_tax: round2(amountWithoutTax + taxAmount),
     amount_without_tax: amountWithoutTax,
     tax_amount: taxAmount,
-    tax_rate: hasDefaultRate ? defaultRate : null,
+    tax_rate: summaryRate,
     counterparty_name: form.customer_name,
     seller_name: accountName || '',
     buyer_name: form.customer_name,
@@ -69,7 +71,7 @@ export function buildSaleInvoicePayload({ form, accountName, items }) {
 }
 
 export function buildPurchaseInvoicePayload({ form, accountName, supplierName, items }) {
-  const { defaultRate, amountWithoutTax, taxAmount, invoiceItems } = buildAmounts(form, items)
+  const { summaryRate, amountWithoutTax, taxAmount, invoiceItems } = buildAmounts(form, items)
   return {
     invoice_no: form.invoice_no,
     direction: 'in',
@@ -77,7 +79,7 @@ export function buildPurchaseInvoicePayload({ form, accountName, supplierName, i
     amount_with_tax: round2(amountWithoutTax + taxAmount),
     amount_without_tax: amountWithoutTax,
     tax_amount: taxAmount,
-    tax_rate: Number.isFinite(defaultRate) ? defaultRate : null,
+    tax_rate: summaryRate,
     counterparty_name: supplierName || '',
     seller_name: supplierName || '',
     buyer_name: accountName || '',

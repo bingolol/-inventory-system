@@ -266,7 +266,41 @@ class AccountingEngine:
                         data={'line': index},
                     )
                 line_tax = header_tax if len(lines) == 1 else Decimal('0')
-                line_gross = header_gross if len(lines) == 1 else line_net
+                expected_gross = header_gross if len(lines) == 1 else line_net
+                if line_gross_raw is not None:
+                    provided_gross = _d(line_gross_raw).quantize(Q2)
+                    if provided_gross != expected_gross:
+                        raise AccountingError(
+                            code=AccountingErrorCode.INVOICE_AMOUNTS_NOT_BALANCED,
+                            message=(
+                                f'发票第 {index} 行含税 {provided_gross} 与可核算行含税 '
+                                f'{expected_gross} 不一致（行税额缺失时不得静默改写）'
+                            ),
+                            ai_instruction="STOP_RETRYING. 行税额缺失时，行含税必须与整票/行净额规则一致；请补录行税额。",
+                            accounting_rule="《小企业会计准则》§二/2.1 发票金额计算",
+                            calculation_detail={
+                                'line': index,
+                                'provided_gross': float(provided_gross),
+                                'expected_gross': float(expected_gross),
+                            },
+                        )
+                line_gross = expected_gross
+                if (line_net + line_tax).quantize(Q2) != line_gross:
+                    raise AccountingError(
+                        code=AccountingErrorCode.INVOICE_AMOUNTS_NOT_BALANCED,
+                        message=(
+                            f'发票第 {index} 行：不含税 {line_net} + 兜底行税额 {line_tax} '
+                            f'≠ 行含税 {line_gross}'
+                        ),
+                        ai_instruction="STOP_RETRYING. 单行/零税额多行的行含税必须等于行不含税+行税额，不能保留不一致的行含税。",
+                        accounting_rule="《小企业会计准则》§二/2.1 发票金额计算",
+                        calculation_detail={
+                            'line': index,
+                            'line_net': float(line_net),
+                            'line_tax': float(line_tax),
+                            'line_gross': float(line_gross),
+                        },
+                    )
             else:
                 line_tax = _d(line_tax_raw).quantize(Q2)
                 if line_gross_raw is None:
@@ -274,12 +308,20 @@ class AccountingEngine:
                 else:
                     line_gross = _d(line_gross_raw).quantize(Q2)
                     if (line_net + line_tax).quantize(Q2) != line_gross:
-                        raise BusinessError(
-                            code=ErrorCode.VALIDATION_ERROR,
-                            data={'details': (
+                        raise AccountingError(
+                            code=AccountingErrorCode.INVOICE_AMOUNTS_NOT_BALANCED,
+                            message=(
                                 f'发票第 {index} 行：不含税 {line_net} + 行税额 {line_tax} '
                                 f'≠ 行含税 {line_gross}'
-                            )},
+                            ),
+                            ai_instruction="STOP_RETRYING. 核对行不含税、行税额和行含税，不能用整票金额反推行。",
+                            accounting_rule="《小企业会计准则》§二/2.1 发票金额计算",
+                            calculation_detail={
+                                'line': index,
+                                'line_net': float(line_net),
+                                'line_tax': float(line_tax),
+                                'line_gross': float(line_gross),
+                            },
                         )
             normalized.append({
                 'line_net': line_net,
@@ -291,13 +333,20 @@ class AccountingEngine:
         sum_tax = sum((row['line_tax'] for row in normalized), Decimal('0')).quantize(Q2)
         sum_gross = sum((row['line_gross'] for row in normalized), Decimal('0')).quantize(Q2)
         if (sum_net, sum_tax, sum_gross) != (header_net, header_tax, header_gross):
-            raise BusinessError(
-                code=ErrorCode.VALIDATION_ERROR,
-                data={'details': (
+            raise AccountingError(
+                code=AccountingErrorCode.INVOICE_AMOUNTS_NOT_BALANCED,
+                message=(
                     f'发票行合计与整票不平：行不含税 {sum_net} / 整票 {header_net}，'
                     f'行税额 {sum_tax} / 整票 {header_tax}，'
                     f'行含税 {sum_gross} / 整票 {header_gross}'
-                )},
+                ),
+                ai_instruction="STOP_RETRYING. 核对票面逐行金额与整票合计，不静默摊尾差。",
+                accounting_rule="《小企业会计准则》§二/2.1 发票金额计算",
+                calculation_detail={
+                    'sum_net': float(sum_net), 'header_net': float(header_net),
+                    'sum_tax': float(sum_tax), 'header_tax': float(header_tax),
+                    'sum_gross': float(sum_gross), 'header_gross': float(header_gross),
+                },
             )
         return normalized
 

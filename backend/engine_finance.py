@@ -10,6 +10,7 @@ import models
 from finance_integration import post_journal, reverse_journal
 from operation_result import EntityType
 from utils import Q2
+from utils.price import line_tax_fallback_allowed
 # BR-27: 税额是实体字段，引擎只读不推导
 from errors import BusinessError, ErrorCode
 from enums import OrderStatus
@@ -130,9 +131,8 @@ class FinanceEngine:
             return
         if header_tax_value is None:
             raise BusinessError(code=ErrorCode.ORDER_LINE_TAX_DETAIL_REQUIRED)
-        if header_tax == 0:
-            return
-        raise BusinessError(code=ErrorCode.ORDER_LINE_TAX_DETAIL_REQUIRED)
+        if not line_tax_fallback_allowed(len(items), header_tax_value):
+            raise BusinessError(code=ErrorCode.ORDER_LINE_TAX_DETAIL_REQUIRED)
 
     def non_deductible_purchase_costs(self, order):
         """按票面行含税额取不可抵扣成本；缺行税额时仅单行/零税额多行可兜底。"""
