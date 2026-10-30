@@ -64,6 +64,7 @@ def product(db):
 
 class TestRecordPurchase:
     def test_creates_purchase_journal(self, db, account, accts, product):
+        """采购单无进项发票时票种未知：不得推断进项抵扣，税额并入存货成本"""
         po = PurchaseOrder(
             account_id=1, order_no="PO-TEST-001", supplier_id=1,
             total_price_l1=Decimal("113.00"),
@@ -96,7 +97,7 @@ class TestRecordPurchase:
         lines = db.query(AccountMoveLine).filter(
             AccountMoveLine.move_id == move.id
         ).order_by(AccountMoveLine.id).all()
-        assert len(lines) == 3
+        assert len(lines) == 2
 
         codes = {}
         for line in lines:
@@ -105,8 +106,8 @@ class TestRecordPurchase:
             ).first()
             codes[la.code] = {"debit": line.debit_l2, "credit": line.credit_l2}
 
-        assert codes["1405"]["debit"] == Decimal("100.00")
-        assert codes["222102"]["debit"] == Decimal("13.00")
+        assert "222102" not in codes, "票种未知不得推断可抵扣"
+        assert codes["1405"]["debit"] == Decimal("113.00")
         assert codes["2202"]["credit"] == Decimal("113.00")
 
     def test_idempotent_duplicate_call(self, db, account, accts, product):

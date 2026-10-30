@@ -231,6 +231,7 @@ class OrderIntake:
                 notes=notes,
                 image_url=image_url,
                 tax_amount=tax_amount,
+                auto_generated_from=auto_generated_from,
                 **type_kwargs,
             ),
         )

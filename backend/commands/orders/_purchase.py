@@ -18,7 +18,6 @@ from errors import BusinessError, ErrorCode
 from utils import Q2
 from engine_inventory import InventoryEngine
 from engine_finance import FinanceEngine
-from services.taxpayer_history import resolve_identity_record
 from lineage import reads, writes, TIER_L1, TIER_L3
 
 
@@ -56,11 +55,6 @@ def return_purchase_order(db, account_id, operator, order_id, return_date, reaso
                 ai_instruction=f"STOP_RETRYING. 商品 ID={pid} 原采购 {original_qty_map[pid]} 件，退货不能超过此数量。"
             )
 
-    account = db.query(models.Account).filter(models.Account.id == account_id).first()
-    # 采购退货的抵扣资格属于原采购，不能随退货日身份变化
-    identity = resolve_identity_record(db, account, order.purchase_date_l1)
-    enable_vat_deduction = identity["taxpayer_type_l3"] == "general"
-
     # 先找原始发票（真相源）
     original_invoice = db.query(models.Invoice).filter(
         models.Invoice.account_id == account_id,
@@ -70,8 +64,8 @@ def return_purchase_order(db, account_id, operator, order_id, return_date, reaso
         models.Invoice.is_reversed == False,
     ).first()
 
-    if original_invoice and original_invoice.invoice_type == "ordinary":
-        enable_vat_deduction = False
+    # 与采购入账同一口径：普票/小规模/未确认抵扣时不转出进项税
+    enable_vat_deduction = FinanceEngine(db, account_id).input_vat_deductible(order)
 
     eng = InventoryEngine(db)
     return_id = int(time.time() * 1000)
@@ -125,6 +119,7 @@ def return_purchase_order(db, account_id, operator, order_id, return_date, reaso
             tax_amount_ret = (inv_tax * pct).quantize(Q2) if pct else Decimal('0')
             total_with_tax_ret = (total_without_tax_ret + tax_amount_ret).quantize(Q2)
         else:
+            # 不可抵扣时税额已并入存货成本，退货按价税合计冲减库存
             total_with_tax_ret = (inv_with_tax * pct).quantize(Q2) if pct else Decimal('0')
             total_without_tax_ret = total_with_tax_ret
             inventory_cost_ret = total_with_tax_ret
