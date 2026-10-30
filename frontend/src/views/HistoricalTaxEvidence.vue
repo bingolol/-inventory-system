@@ -30,7 +30,7 @@
       <FormGroup title="来源与核对" color="info">
         <div class="fields">
           <FormField label="原始资料位置" label-width="96px" prop="source_reference"><el-input v-model="form.source_reference" maxlength="2000" placeholder="文件名或截图名称" aria-label="原始资料位置" /></FormField>
-          <FormField label="资料中的位置" label-width="96px" prop="source_position"><el-input v-model="form.source_position" maxlength="70" placeholder="如：第 1 页第 3 行" aria-label="资料中的位置" /></FormField>
+          <FormField label="资料中的位置" label-width="96px" prop="source_position"><el-input v-model="form.source_position" maxlength="500" placeholder="如：第 1 页第 3 行" aria-label="资料中的位置" /></FormField>
           <FormField label="核对状态" label-width="96px">
             <el-select v-model="form.verification_status" aria-label="核对状态"><el-option label="待核" value="pending" /><el-option label="已核对" value="verified" /></el-select>
           </FormField>
@@ -52,8 +52,8 @@
       <el-table-column label="金额" min-width="110" align="right"><template #default="{ row }"><span class="money">{{ row.amount === null || row.amount === undefined || row.amount === '' ? '待核' : `¥${formatMoney(row.amount)}` }}</span></template></el-table-column>
       <el-table-column label="页面日期 / 付款人所述" min-width="190"><template #default="{ row }">{{ row.reported_date ? formatDate(row.reported_date) : '待核' }} / {{ row.payer_date ? formatDate(row.payer_date) : '待核' }}</template></el-table-column>
       <el-table-column label="来源及依据" min-width="220"><template #default="{ row }"><div>{{ row.source_reference }}{{ row.source_position ? `（${row.source_position}）` : '' }}</div><div>{{ row.payer_name || '付款人待核' }}{{ row.payer_basis ? `：${row.payer_basis}` : '' }}</div><div v-if="row.notes">{{ row.notes }}</div></template></el-table-column>
-      <el-table-column label="状态" min-width="110"><template #default="{ row }">{{ row.verification_status === 'verified' ? '已核对' : '待核' }}<span v-if="row.supersedes_id">（更正）</span></template></el-table-column>
-      <el-table-column label="操作" min-width="90"><template #default="{ row }"><el-button link type="primary" @click="correct(row)">更正</el-button></template></el-table-column>
+      <el-table-column label="状态" min-width="110" align="center"><template #default="{ row }">{{ row.verification_status === 'verified' ? '已核对' : '待核' }}<span v-if="row.supersedes_id">（更正）</span></template></el-table-column>
+      <el-table-column label="操作" width="90" align="center"><template #default="{ row }"><el-button link type="primary" @click="correct(row)">更正</el-button></template></el-table-column>
     </el-table>
     <div v-if="!editing && !error && total > pageSize" class="pagination-bar">
       <el-pagination v-model:current-page="page" v-model:page-size="pageSize" :total="total" :page-sizes="[20, 50, 100]" layout="total, sizes, prev, pager, next" @current-change="onCurrentChange" @size-change="onSizeChange" />

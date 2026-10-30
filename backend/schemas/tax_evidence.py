@@ -28,6 +28,7 @@ class HistoricalTaxEvidenceInput(BaseModel):
 
     @model_validator(mode='after')
     def validate_period(self):
+        """校验来源、更正、付款依据和所属期，缺失值保持为空。"""
         if not self.source_key:
             if not self.source_position:
                 raise ValueError('未提供来源标识时，请填写资料中的位置')

@@ -5,8 +5,12 @@ from helpers import make_headers
 def test_history_evidence_saved_for_user_and_agent_without_accounting_effect(client):
     human = make_headers(operator='user')
     agent = make_headers(operator='ai')
-    before_moves = client.get('/api/finance/journal/moves', headers=human).json()
-    before_status = client.get('/api/tax/declaration-status?period=2026-Q3', headers=human).json()
+    moves_before = client.get('/api/finance/journal/moves', headers=human)
+    status_before = client.get('/api/tax/declaration-status?period=2026-Q3', headers=human)
+    assert moves_before.status_code == 200, moves_before.text
+    assert status_before.status_code == 200, status_before.text
+    before_moves = moves_before.json()
+    before_status = status_before.json()
     payload = {
         'record_type': 'payment', 'tax_name': '企业所得税', 'period_start': '2026-07-01',
         'period_end': '2026-09-30', 'amount': '375.42',
@@ -24,8 +28,12 @@ def test_history_evidence_saved_for_user_and_agent_without_accounting_effect(cli
     result = client.get('/api/historical-tax-evidence', headers=human).json()
     assert result['total'] == 1
     assert result['items'][0]['id'] == created['id']
-    assert client.get('/api/finance/journal/moves', headers=human).json() == before_moves
-    assert client.get('/api/tax/declaration-status?period=2026-Q3', headers=human).json() == before_status
+    moves_after = client.get('/api/finance/journal/moves', headers=human)
+    status_after = client.get('/api/tax/declaration-status?period=2026-Q3', headers=human)
+    assert moves_after.status_code == 200, moves_after.text
+    assert status_after.status_code == 200, status_after.text
+    assert moves_after.json() == before_moves
+    assert status_after.json() == before_status
 
 
 def _fact(source_key='fictional-1', **changes):
