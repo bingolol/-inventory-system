@@ -128,6 +128,17 @@ def reverse_single_payment(db, account_id: int, payment_id: int, call_reverse_jo
     if existing_reversal:
         return existing_reversal
 
+    # 旧版个人垫付付款可能已生成银行流水却未回填 Payment.bank_account_id，
+    # 冲红时从原流水反查账户，确保错误扣款也能退回。
+    bank_account_id = payment.bank_account_id
+    if bank_account_id is None and payment.bank_transaction_id is not None:
+        original_tx = db.query(models.BankTransaction).filter(
+            models.BankTransaction.id == payment.bank_transaction_id,
+            models.BankTransaction.account_id == account_id,
+        ).first()
+        if original_tx:
+            bank_account_id = original_tx.bank_account_id
+
     reversal = models.Payment(
         account_id=account_id,
         payment_type=payment.payment_type,
@@ -139,15 +150,15 @@ def reverse_single_payment(db, account_id: int, payment_id: int, call_reverse_jo
         payment_date_l1=date or payment.payment_date_l1,
         tax_type=payment.tax_type,
         tax_period=payment.tax_period,
-        bank_account_id=payment.bank_account_id,
+        bank_account_id=bank_account_id,
         description=f"冲销付款 #{payment.id}",
     )
     db.add(reversal)
     db.flush()
 
-    if payment.bank_account_id:
+    if bank_account_id:
         reversal_tx = BankEngine(db, account_id).record_transaction(
-            bank_account_id=payment.bank_account_id,
+            bank_account_id=bank_account_id,
             transaction_type=TransactionType.INFLOW,
             amount=original_amount,
             transaction_date=date or payment.payment_date_l1,

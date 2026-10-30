@@ -213,6 +213,50 @@ class TestPrivateAdvanceTaxPaymentWithSmallBalance:
         assert _tax_status(db)["status"] == "已缴清"
 
 
+class TestLegacyPrivateAdvancePaymentReversal:
+    def test_reversal_returns_bank_from_original_transaction(self, client, db):
+        bank_id = _seed_bank(client, Decimal("200"))
+        _seed_vat(db, Decimal("1"))
+
+        # 旧版缺陷留下的数据：Payment 是个人垫付，但已生成银行流水且未回填 bank_account_id
+        from engine_bank import BankEngine
+        from finance_integration import post_journal
+        payment = models.Payment(
+            account_id=1, payment_type="tax", related_entity_type="tax_payable",
+            related_entity_id=0, amount_l1=Decimal("1"), payment_method="private_advance",
+            payment_date_l1=datetime(2026, 10, 15), tax_type="vat", tax_period="2026-Q3",
+            bank_account_id=None, description="旧版私账缴税",
+        )
+        db.add(payment)
+        db.flush()
+        transaction = BankEngine(db, 1).record_transaction(
+            bank_account_id=bank_id, transaction_type="outflow", amount=Decimal("1"),
+            transaction_date=datetime(2026, 10, 15), related_entity_type="payment",
+            related_entity_id=payment.id,
+        )
+        payment.bank_transaction_id = transaction.id
+        post_journal(db, 1, "payment", {
+            "amount": Decimal("1"), "date": "2026-10-15",
+            "debit_account_code": "222103", "bank_account_id": bank_id,
+            "source_model": "payment", "source_id": payment.id,
+        })
+        db.commit()
+        assert _bank_balance(client, bank_id) == Decimal("199.00")
+
+        response = _reverse_payment(client, payment.id)
+        assert response.status_code == 200, response.text
+
+        assert _bank_balance(client, bank_id) == Decimal("200.00")
+        db.expire_all()
+        assert db.query(models.BankTransaction).count() == 2
+        reversal = db.query(models.Payment).filter(
+            models.Payment.amount_l1 < 0,
+            models.Payment.description == f"冲销付款 #{payment.id}",
+        ).one()
+        assert reversal.bank_account_id == bank_id
+        assert reversal.bank_transaction_id is not None
+
+
 class TestCompanyTaxPayment:
     def test_company_tax_payment_still_uses_company_bank(self, client, db):
         bank_id = _seed_bank(client, Decimal("200"))
