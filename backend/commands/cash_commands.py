@@ -27,6 +27,7 @@ from operation_result import EntityType, OperationResult, OperationType
 from schemas import ExpenseCreate, ExpenseUpdate
 from schemas.payment import PaymentCreate, PaymentOut
 from schemas.receipt import ReceiptCreate, ReceiptOut
+from services.personal_advance_link import create_linked_advance
 from utils import to_decimal, Q2
 from utils.period import period_hash
 
@@ -412,6 +413,18 @@ class CreatePaymentHandler(CommandHandler):
             debit_lines = None
 
         private_advance = data.payment_method == "private_advance"
+        advancer_name = (data.advancer_name or "").strip()
+        if private_advance and not advancer_name:
+            raise BusinessError(
+                code=ErrorCode.VALIDATION_ERROR,
+                data={"details": "个人垫付付款必须明确填写 advancer_name（实际垫付人），不得使用系统默认姓名"},
+                ai_instruction="STOP_RETRYING. 请先向用户确认实际垫付人姓名，再提交付款；不得猜测或使用默认姓名。",
+            )
+        if not private_advance and advancer_name:
+            raise BusinessError(
+                code=ErrorCode.VALIDATION_ERROR,
+                data={"details": "advancer_name 只在 payment_method=private_advance 时填写"},
+            )
         if private_advance and data.bank_account_id is not None:
             raise BusinessError(
                 code=ErrorCode.VALIDATION_ERROR,
@@ -509,6 +522,22 @@ class CreatePaymentHandler(CommandHandler):
         elif debit_code == '2202' and data.related_entity_type in ('purchase_order', 'expense', 'fixed_asset'):
             from crud.business_settlement import payable_partner
             partner_id, _ = payable_partner(db, account_id, data.related_entity_type, data.related_entity_id)
+
+        linked_advance = None
+        if private_advance:
+            advance_debit_code = debit_lines[0]["account_code"] if debit_lines else debit_code
+            advance_desc = f"由付款单 #{payment.id} 生成"
+            if data.payment_type == "tax":
+                advance_desc += f"：{TAX_TYPE_LABELS.get(data.tax_type, data.tax_type)} {data.tax_period}"
+            if data.description:
+                advance_desc += f"（{data.description}）"
+            linked_advance = create_linked_advance(
+                db, account_id, payment,
+                advancer_name=advancer_name,
+                debit_account_code=advance_debit_code,
+                description=advance_desc,
+            )
+
         post_journal(db, account_id, "payment", {
             "amount": to_decimal(data.amount),
             "withholding_tax_amount": to_decimal(data.withholding_tax_amount),
@@ -525,8 +554,11 @@ class CreatePaymentHandler(CommandHandler):
         })
 
         db.flush()
+        log_note = f"创建付款: {data.payment_type} {data.amount}"
+        if linked_advance:
+            log_note += f"（垫付人 {linked_advance.advancer_name}，垫付明细 {linked_advance.advance_no}）"
         log_op(db, account_id, "create", "payment", payment.id,
-             f"创建付款: {data.payment_type} {data.amount}", operator=cmd.operator)
+             log_note, operator=cmd.operator)
         db.refresh(payment)
 
         changes = {}
@@ -549,15 +581,28 @@ class CreatePaymentHandler(CommandHandler):
             changes["note"] = ("缴税:借应交税费,贷其他应付款(个人垫付),清负债不碰利润表"
                                if private_advance
                                else "缴税:借应交税费,贷银行存款,清负债不碰利润表")
+        if linked_advance:
+            changes["advance_id"] = linked_advance.id
+            changes["advance_no"] = linked_advance.advance_no
+
+        payment_out = PaymentOut.model_validate(payment).model_dump()
+        if linked_advance:
+            payment_out["personal_advance_id"] = linked_advance.id
+            payment_out["advancer_name"] = linked_advance.advancer_name
+
+        ai_hint = "付款已完成，银行余额已减少。"
+        if private_advance and linked_advance:
+            ai_hint = (f"个人垫付付款已完成，形成其他应付款，不扣公司银行账户；"
+                       f"垫付明细 {linked_advance.advance_no}（#{linked_advance.id}），"
+                       f"偿还走 POST /api/personal-advances/{linked_advance.id}/repay。")
 
         return OperationResult(
             operation=OperationType.CREATE,
             entity_type=EntityType.PAYMENT,
             entity_id=payment.id,
             summary=f"付款成功，金额 {data.amount}，类型 {data.payment_type}",
-            ai_hint=("个人垫付付款已完成，形成其他应付款，不扣公司银行账户。"
-                     if private_advance else "付款已完成，银行余额已减少。"),
-            data=PaymentOut.model_validate(payment).model_dump(),
+            ai_hint=ai_hint,
+            data=payment_out,
             changes=changes,
         ).to_dict()
 

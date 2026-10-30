@@ -22,6 +22,7 @@ from schemas import (
     PersonalAdvanceCreate,
     PersonalAdvanceRepaymentCreate,
 )
+from services.personal_advance_link import link_existing_payment
 from utils import _d, Q2
 
 
@@ -57,6 +58,48 @@ class CreatePersonalAdvanceHandler(CommandHandler):
 
         account_id = cmd.account_id
         data = cmd.data
+
+        if data.payment_id is not None:
+            from schemas import PersonalAdvanceOut
+
+            payment = db.query(models.Payment).filter(
+                models.Payment.id == data.payment_id,
+                models.Payment.account_id == account_id,
+            ).first()
+            if not payment:
+                raise BusinessError(
+                    code=ErrorCode.PAYMENT_NOT_FOUND,
+                    data={"payment_id": data.payment_id},
+                )
+            advance = link_existing_payment(
+                db, account_id, payment,
+                advancer_name=data.advancer_name,
+                amount=data.amount,
+                advance_date=data.advance_date,
+                description=data.description,
+            )
+            log_op(db, account_id, "create", "personal_advance", advance.id,
+                   f"补建个人垫付明细 {advance.advance_no} ← 付款单 #{payment.id}",
+                   operator=cmd.operator)
+            db.refresh(advance)
+            out = PersonalAdvanceOut.model_validate(advance).model_dump()
+            return OperationResult(
+                operation=OperationType.CREATE,
+                entity_type=EntityType.PERSONAL_ADVANCE,
+                entity_id=advance.id,
+                summary=f"已为付款单 #{payment.id} 补建垫付明细 {advance.advance_no}",
+                ai_hint=(f"垫付明细已关联付款单 #{payment.id}，未重复过账；"
+                         f"偿还走 POST /api/personal-advances/{advance.id}/repay，"
+                         f"冲红请走 POST /api/payments/{payment.id}/reverse。"),
+                data=out,
+                changes={
+                    "advance_id": advance.id,
+                    "advance_no": advance.advance_no,
+                    "linked_payment_id": payment.id,
+                    "note": "补建明细未新增凭证，2241 余额不变",
+                },
+            ).to_dict()
+
         debit_partner_id, debit_partner_type = None, 'advancer'
         if data.debit_account_code == '2202':
             from crud.business_settlement import payable_partner
@@ -280,7 +323,6 @@ class ReversePersonalAdvanceHandler(CommandHandler):
                 data={"details": f"垫付单 #{advance_id} 已冲红，不可重复操作"},
                 ai_instruction="STOP_RETRYING. 该垫付单已冲红。",
             )
-
         active_repayments = db.query(models.PersonalAdvanceRepayment).filter(
             models.PersonalAdvanceRepayment.advance_id == advance_id,
             models.PersonalAdvanceRepayment.is_reversed == False,
@@ -295,6 +337,13 @@ class ReversePersonalAdvanceHandler(CommandHandler):
                     f"POST /api/personal-advances/{advance_id}/repayments/{{rid}}/reverse "
                     f"红冲所有偿还记录，再红冲垫付单。"
                 ),
+            )
+        if advance.settled_entity_type == "payment" and advance.settled_entity_id:
+            raise BusinessError(
+                code=ErrorCode.VALIDATION_ERROR,
+                data={"details": f"垫付单 {advance.advance_no} 由付款单 #{advance.settled_entity_id} 自动生成，凭证属于付款单；请调用 POST /api/payments/{advance.settled_entity_id}/reverse",
+                      "payment_id": advance.settled_entity_id, "advance_id": advance_id},
+                ai_instruction=f"STOP_RETRYING. 请冲红付款单 #{advance.settled_entity_id}，系统会同步标记该垫付明细。",
             )
 
         reverse_journal(db, account_id, "personal_advance", advance_id)

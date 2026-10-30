@@ -25,7 +25,9 @@ class PersonalAdvanceBase(BaseModel):
 
 
 class PersonalAdvanceCreate(PersonalAdvanceBase):
-    pass
+    payment_id: Optional[int] = Field(
+        None, description="为既有个人垫付付款补建明细；提供时不重复过账",
+    )
 
 
 class PersonalAdvanceOut(BaseModel):

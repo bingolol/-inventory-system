@@ -36,6 +36,9 @@
             <el-tag v-if="row.is_reversed" size="small" type="info" style="margin-left:6px;">已冲红</el-tag>
           </template>
         </el-table-column>
+        <el-table-column label="来源" min-width="130">
+          <template #default="{ row }">{{ sourceLabel(row) }}</template>
+        </el-table-column>
         <el-table-column prop="advancer_name" label="垫付人" min-width="100" />
         <el-table-column label="日期" min-width="110">
           <template #default="{ row }">{{ formatDate(row.advance_date) }}</template>
@@ -174,11 +177,31 @@ const debitAccountOptions = [
   { value: '1405', label: '1405 库存商品' },
   { value: '1601', label: '1601 固定资产' },
   { value: '1701', label: '1701 无形资产' },
+  { value: '2202', label: '2202 应付账款（代付原业务）' },
+  { value: '2211', label: '2211 应付职工薪酬（代发工资）' },
+  { value: '222103', label: '222103 应交增值税-小规模' },
+  { value: '222105', label: '222105 应交所得税' },
+  { value: '222107', label: '222107 未交增值税' },
+  { value: '222110', label: '222110 应交城市维护建设税' },
+  { value: '222111', label: '222111 应交教育费附加' },
+  { value: '222112', label: '222112 应交地方教育附加' },
+  { value: '1221', label: '1221 其他应收款' },
+  { value: '6711', label: '6711 营业外支出' },
 ]
 const debitAccountLabel = (code) => {
-  if (code === '2202') return '代付原业务应付款'
-  const o = debitAccountOptions.find(o => o.value === code)
-  return o ? o.label.split(' ')[1] : code
+  const option = debitAccountOptions.find(o => o.value === code)
+  return option ? option.label.replace(/^\d+\s*/, '') : code
+}
+const sourceLabel = (row) => {
+  if (!row.settled_entity_type || row.settled_entity_id == null) return '-'
+  const labels = {
+    payment: '付款单',
+    purchase_order: '采购单',
+    sale_order: '销售单',
+    expense: '费用单',
+    fixed_asset: '固定资产',
+  }
+  return `${labels[row.settled_entity_type] || '关联单据'} #${row.settled_entity_id}`
 }
 const statusLabel = (s) => ({ unpaid: '未偿还', partial: '部分偿还', paid: '已还清' }[s] || s)
 const statusTagType = (s) => ({ unpaid: 'danger', partial: 'warning', paid: 'success' }[s] || 'info')
