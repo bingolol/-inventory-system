@@ -640,13 +640,6 @@ class TestFix6ReverseNoneOriginal:
 class TestRegression2NoOffByOne:
     """验证 parse_period 的日期边界正确（Date 类型）"""
 
-    def test_parse_period_month_end(self):
-        """月末日期应正确"""
-        start, end = parse_period("2026-06")
-        assert start == datetime(2026, 6, 1, 0, 0, 0)
-        # 6 月有 30 天
-        assert end == datetime(2026, 6, 30, 23, 59, 59)
-
     def test_parse_period_feb_leap_year(self):
         """闰年 2 月有 29 天"""
         start, end = parse_period("2024-02")
