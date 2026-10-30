@@ -1,12 +1,19 @@
 """应收应付引擎"""
 from datetime import datetime, timedelta
 from decimal import Decimal
-from sqlalchemy import func, case
+from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 from models_finance import (
     LedgerAccount, AccountMove, AccountMoveLine, AccountPartialReconcile,
 )
 from accounting_engine import AccountingError, AccountingErrorCode
+
+
+RECONCILABLE_ACCOUNT_TYPES = ("asset_receivable", "liability_payable")
+
+
+def _residual(line: AccountMoveLine) -> Decimal:
+    return Decimal(str(line.amount_residual_l2 or 0))
 
 
 class ReceivableEngine:
@@ -30,21 +37,173 @@ class ReceivableEngine:
             raise AccountingError(AccountingErrorCode.LINE_NOT_FOUND,
                 "核销行不存在或不属于当前账本")
 
-        reconcile = AccountPartialReconcile(
-            ledger_id=ledger_id,
-            debit_move_id=debit_line_id,
-            credit_move_id=credit_line_id,
-            amount_l2=amount,
-        )
-        self.db.add(reconcile)
+        self._apply_reconcile(ledger_id, debit_line, credit_line, amount)
 
-        debit_line.amount_residual_l2 -= amount
-        credit_line.amount_residual_l2 -= amount
+    def _apply_reconcile(self, ledger_id: int, debit_line: AccountMoveLine,
+                         credit_line: AccountMoveLine, amount: Decimal):
+        self.db.add(AccountPartialReconcile(
+            ledger_id=ledger_id,
+            debit_move_id=debit_line.id,
+            credit_move_id=credit_line.id,
+            amount_l2=amount,
+        ))
+
+        debit_line.amount_residual_l2 = _residual(debit_line) - amount
+        credit_line.amount_residual_l2 = _residual(credit_line) - amount
 
         if debit_line.amount_residual_l2 <= 0:
             debit_line.reconciled = True
         if credit_line.amount_residual_l2 <= 0:
             credit_line.reconciled = True
+
+    def _link_keys_for_moves(self, move_ids) -> dict:
+        """按凭证来源解析关联业务单据键，用于同单优先排序。"""
+        ids = list({int(move_id) for move_id in move_ids})
+        if not ids:
+            return {}
+
+        rows = self.db.query(
+            AccountMove.id, AccountMove.source_model, AccountMove.source_id,
+        ).filter(AccountMove.id.in_(ids)).all()
+
+        receipt_ids = {row.source_id for row in rows
+                       if row.source_model == "receipt" and row.source_id is not None}
+        payment_ids = {row.source_id for row in rows
+                       if row.source_model == "payment" and row.source_id is not None}
+
+        from models import Receipt, Payment
+
+        receipt_links = {}
+        if receipt_ids:
+            for receipt in self.db.query(
+                Receipt.id, Receipt.related_entity_type, Receipt.related_entity_id,
+            ).filter(Receipt.id.in_(receipt_ids)).all():
+                if receipt.related_entity_type == "sale_order":
+                    receipt_links[receipt.id] = ("sale_order", receipt.related_entity_id)
+
+        payment_links = {}
+        if payment_ids:
+            for payment in self.db.query(
+                Payment.id, Payment.related_entity_type, Payment.related_entity_id,
+            ).filter(Payment.id.in_(payment_ids)).all():
+                if payment.related_entity_type == "purchase_order":
+                    payment_links[payment.id] = ("purchase_order", payment.related_entity_id)
+
+        keys = {}
+        for row in rows:
+            if row.source_model == "sale_order":
+                keys[row.id] = ("sale_order", row.source_id)
+            elif row.source_model == "purchase_order":
+                keys[row.id] = ("purchase_order", row.source_id)
+            elif row.source_model == "receipt":
+                keys[row.id] = receipt_links.get(row.source_id)
+            elif row.source_model == "payment":
+                keys[row.id] = payment_links.get(row.source_id)
+            else:
+                keys[row.id] = None
+        return keys
+
+    def auto_reconcile(self, move: AccountMove, priority_move_ids=None) -> int:
+        """按“同一业务单据优先、其余业务日期先发生先核销”对冲未核销往来行。
+
+        关联键来自销售/采购单，不依赖录入先后；跨客户/跨账本仍严格隔离。
+        priority_move_ids 可额外指定优先凭证；常规过账由关联键自动确定。
+        返回建立的核销笔数。
+        """
+        explicit_ids = {int(move_id) for move_id in (priority_move_ids or [])}
+        explicit_ids.discard(move.id)
+        new_key = self._link_keys_for_moves({move.id}).get(move.id)
+
+        applied = 0
+        for line in move.line_ids:
+            account = self.db.get(LedgerAccount, line.ledger_account_id)
+            if not account or account.account_type not in RECONCILABLE_ACCOUNT_TYPES:
+                continue
+            if not line.partner_id or not line.partner_type:
+                continue
+
+            remaining = _residual(line)
+            if remaining <= 0:
+                continue
+
+            is_debit = Decimal(str(line.debit_l2 or 0)) > 0
+            query = self.db.query(AccountMoveLine, AccountMove.date_l1).join(
+                AccountMove, AccountMove.id == AccountMoveLine.move_id,
+            ).join(
+                LedgerAccount, LedgerAccount.id == AccountMoveLine.ledger_account_id,
+            ).filter(
+                AccountMoveLine.id != line.id,
+                AccountMoveLine.move_id != move.id,
+                AccountMoveLine.partner_id == line.partner_id,
+                AccountMoveLine.partner_type == line.partner_type,
+                LedgerAccount.account_type == account.account_type,
+                AccountMoveLine.reconciled == False,
+                AccountMoveLine.amount_residual_l2 > 0,
+                AccountMove.ledger_id == move.ledger_id,
+            )
+            if is_debit:
+                query = query.filter(AccountMoveLine.credit_l2 > 0)
+            else:
+                query = query.filter(AccountMoveLine.debit_l2 > 0)
+
+            rows = query.order_by(
+                AccountMove.date_l1.asc(), AccountMoveLine.id.asc(),
+            ).all()
+            link_keys = self._link_keys_for_moves(
+                {candidate.move_id for candidate, _ in rows}
+            )
+            rows.sort(key=lambda row: (
+                0 if (row[0].move_id in explicit_ids
+                      or (new_key is not None and link_keys.get(row[0].move_id) == new_key))
+                else 1,
+                row[1],
+                row[0].id,
+            ))
+
+            for candidate, _move_date in rows:
+                if remaining <= 0:
+                    break
+                candidate_residual = _residual(candidate)
+                if candidate_residual <= 0:
+                    continue
+                amount = min(remaining, candidate_residual)
+                if is_debit:
+                    self._apply_reconcile(move.ledger_id, line, candidate, amount)
+                else:
+                    self._apply_reconcile(move.ledger_id, candidate, line, amount)
+                remaining -= amount
+                applied += 1
+
+        return applied
+
+    def unreconcile_move(self, ledger_id: int, move_id: int) -> int:
+        """撤销某张凭证参与的全部核销，恢复对应分录的剩余额（用于红冲）。"""
+        line_ids = [row[0] for row in self.db.query(AccountMoveLine.id).filter(
+            AccountMoveLine.move_id == move_id,
+        ).all()]
+        if not line_ids:
+            return 0
+
+        records = self.db.query(AccountPartialReconcile).filter(
+            AccountPartialReconcile.ledger_id == ledger_id,
+            or_(
+                AccountPartialReconcile.debit_move_id.in_(line_ids),
+                AccountPartialReconcile.credit_move_id.in_(line_ids),
+            ),
+        ).all()
+
+        for record in records:
+            amount = Decimal(str(record.amount_l2))
+            for line_id in (record.debit_move_id, record.credit_move_id):
+                line = self.db.get(AccountMoveLine, line_id)
+                if line is None:
+                    continue
+                line.amount_residual_l2 = _residual(line) + amount
+                line.reconciled = False
+            self.db.delete(record)
+
+        self.db.flush()
+        return len(records)
 
     def get_partner_balance(self, partner_id: int, partner_type: str,
                             account_type: str = None, as_of: str = None) -> Decimal:
@@ -71,34 +230,29 @@ class ReceivableEngine:
         debit, credit = query.first()
         return Decimal(str(debit)) - Decimal(str(credit))
 
+    def _line_move_dates(self, line_ids) -> dict:
+        """批量取分录所属凭证的业务日期（SQLite 单语句参数上限内分批）。"""
+        dates = {}
+        ids = list(line_ids)
+        for start in range(0, len(ids), 900):
+            chunk = ids[start:start + 900]
+            rows = self.db.query(AccountMoveLine.id, AccountMove.date_l1).join(
+                AccountMove, AccountMove.id == AccountMoveLine.move_id,
+            ).filter(AccountMoveLine.id.in_(chunk)).all()
+            dates.update({row.id: row.date_l1 for row in rows})
+        return dates
+
     def get_aging_report(self, partner_id: int, partner_type: str,
                          as_of_date: str, account_type: str = "asset_receivable") -> dict:
+        """按截止日重建账龄：只采用截止日前已发生的核销，不读当前核销结果。
+
+        核销的业务生效日取两条分录所属凭证日期的较晚者；晚于截止日的付款
+        不得冲减历史账龄，否则会出现“3 月余额 101、3 月账龄全为 0”。
+        """
         as_of = datetime.strptime(as_of_date, "%Y-%m-%d").date()
         d30 = as_of - timedelta(days=30)
         d60 = as_of - timedelta(days=60)
         d90 = as_of - timedelta(days=90)
-
-        bucket = case(
-            (AccountMove.date_l1 >= d30, "0-30"),
-            (AccountMove.date_l1 >= d60, "31-60"),
-            (AccountMove.date_l1 >= d90, "61-90"),
-            else_="90+",
-        )
-
-        rows = self.db.query(
-            bucket.label("bucket"),
-            func.coalesce(func.sum(AccountMoveLine.amount_residual_l2), 0).label("total"),
-        ).join(
-            AccountMove, AccountMove.id == AccountMoveLine.move_id,
-        ).join(
-            LedgerAccount, LedgerAccount.id == AccountMoveLine.ledger_account_id,
-        ).filter(
-            AccountMoveLine.partner_id == partner_id,
-            AccountMoveLine.partner_type == partner_type,
-            LedgerAccount.account_type == account_type,
-            AccountMoveLine.reconciled == False,
-            AccountMove.date_l1 <= as_of,
-        ).group_by("bucket").all()
 
         aging = {
             "0-30": Decimal("0"),
@@ -106,7 +260,83 @@ class ReceivableEngine:
             "61-90": Decimal("0"),
             "90+": Decimal("0"),
         }
+
+        filters = (
+            AccountMoveLine.partner_id == partner_id,
+            AccountMoveLine.partner_type == partner_type,
+            LedgerAccount.account_type == account_type,
+            AccountMove.date_l1 <= as_of,
+        )
+        rows = self.db.query(
+            AccountMoveLine.id,
+            AccountMoveLine.debit_l2,
+            AccountMoveLine.credit_l2,
+            AccountMove.date_l1,
+        ).join(
+            AccountMove, AccountMove.id == AccountMoveLine.move_id,
+        ).join(
+            LedgerAccount, LedgerAccount.id == AccountMoveLine.ledger_account_id,
+        ).filter(*filters).all()
+        if not rows:
+            return aging
+
+        candidate_ids = select(AccountMoveLine.id).join(
+            AccountMove, AccountMove.id == AccountMoveLine.move_id,
+        ).join(
+            LedgerAccount, LedgerAccount.id == AccountMoveLine.ledger_account_id,
+        ).where(*filters)
+
+        records = self.db.query(AccountPartialReconcile).filter(
+            or_(
+                AccountPartialReconcile.debit_move_id.in_(candidate_ids),
+                AccountPartialReconcile.credit_move_id.in_(candidate_ids),
+            ),
+        ).all()
+
+        involved = {row.id for row in rows}
+        for record in records:
+            involved.add(record.debit_move_id)
+            involved.add(record.credit_move_id)
+        move_dates = self._line_move_dates(involved)
+
+        applied = {row.id: Decimal("0") for row in rows}
+        for record in records:
+            debit_date = move_dates.get(record.debit_move_id)
+            credit_date = move_dates.get(record.credit_move_id)
+            if debit_date is None or credit_date is None:
+                continue
+            if max(debit_date, credit_date) > as_of:
+                continue
+            amount = Decimal(str(record.amount_l2))
+            if record.debit_move_id in applied:
+                applied[record.debit_move_id] += amount
+            if record.credit_move_id in applied:
+                applied[record.credit_move_id] += amount
+
+        # 应收借方/应付贷方为欠款增加，反向分录冲减所在区间；
+        # 剩余额按“原始金额 - 截止日前核销”重建，而不是当前剩余额。
         for row in rows:
-            aging[row.bucket] = Decimal(str(row.total))
+            debit = Decimal(str(row.debit_l2 or 0))
+            credit = Decimal(str(row.credit_l2 or 0))
+            initial = debit if debit > 0 else credit
+            residual = initial - applied[row.id]
+            if residual == 0:
+                continue
+
+            is_debit = debit > 0
+            if account_type == "liability_payable":
+                signed = residual if not is_debit else -residual
+            else:
+                signed = residual if is_debit else -residual
+
+            if row.date_l1 >= d30:
+                bucket = "0-30"
+            elif row.date_l1 >= d60:
+                bucket = "31-60"
+            elif row.date_l1 >= d90:
+                bucket = "61-90"
+            else:
+                bucket = "90+"
+            aging[bucket] += signed
 
         return aging

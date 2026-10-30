@@ -312,6 +312,85 @@ def _scan_rule(rule_id: str, rel: str, source: str) -> list[rules.Violation]:
     return rules.scan_javascript_source(rel, source, [rule_id])
 
 
+# G-27 是跨文件规则：样例必须成组给（单个文件内同体不报）。
+CROSS_FILE_SAMPLES: dict[str, tuple[list[list[tuple[str, str]]], list[list[tuple[str, str]]]]] = {
+    "G-27": (
+        [
+            [
+                (
+                    "tests/unit/test_demo_a.py",
+                    'def test_create_product():\n    payload = {"name": "测试商品", "quantity": 2}\n'
+                    '    response = client.post("/api/products", json=payload)\n'
+                    '    assert response.status_code == 200\n'
+                    '    assert response.json()["name"] == "测试商品"\n',
+                ),
+                (
+                    "tests/integration/test_demo_b.py",
+                    '"""另一份复制"""\n'
+                    'def test_create_product():\n    payload = {"name": "测试商品", "quantity": 2}\n'
+                    '    response = client.post("/api/products", json=payload)\n'
+                    '    assert response.status_code == 200\n'
+                    '    assert response.json()["name"] == "测试商品"\n',
+                ),
+            ],
+        ],
+        [
+            # 单个文件内同体不算跨文件重复。
+            [
+                (
+                    "tests/unit/test_demo_single.py",
+                    'def test_a():\n    payload = {"name": "测试商品", "quantity": 2}\n'
+                    '    response = client.post("/api/products", json=payload)\n'
+                    '    assert response.status_code == 200\n',
+                ),
+            ],
+            # 正文不同：同名但断言不同，属于分层互补。
+            [
+                (
+                    "tests/unit/test_demo_c.py",
+                    'def test_list():\n    payload = {"name": "测试商品", "quantity": 2}\n'
+                    '    assert payload["quantity"] == 2\n',
+                ),
+                (
+                    "tests/integration/test_demo_d.py",
+                    'def test_list():\n    response = client.get("/api/products?page=1")\n'
+                    '    assert response.status_code == 200\n    assert len(response.json()["items"]) <= 10\n',
+                ),
+            ],
+            # 正文过短：一行断言不报，避免误伤。
+            [
+                ("tests/unit/test_demo_e.py", "def test_flag():\n    assert 1 + 1 == 2\n"),
+                ("tests/integration/test_demo_f.py", "def test_flag():\n    assert 1 + 1 == 2\n"),
+            ],
+        ],
+    ),
+}
+
+
+def _scan_cross_rule(rule_id: str, sources: list[tuple[str, str]]) -> list[rules.Violation]:
+    return [violation for violation in rules.scan_sources(sources) if violation.rule == rule_id]
+
+
+def test_g27_identical_bodies_across_files_are_flagged():
+    (sources,) = CROSS_FILE_SAMPLES["G-27"][0]
+    problems = _scan_cross_rule("G-27", sources)
+    assert {violation.path for violation in problems} == {sources[0][0], sources[1][0]}, (
+        "同体测试必须在两个文件都报红（含只改文档字符串的复制）"
+    )
+
+
+def test_g27_distinct_short_or_single_file_bodies_are_clean():
+    for sources in CROSS_FILE_SAMPLES["G-27"][1]:
+        assert not _scan_cross_rule("G-27", sources), f"G-27 好样例误报：{sources}"
+
+
+def test_every_meta_rule_has_samples():
+    covered = set(SAMPLES) | set(CROSS_FILE_SAMPLES)
+    assert set(rules.RULE_META) == covered, (
+        f"规则目录与样例不一致：缺 {set(rules.RULE_META) - covered}，多 {covered - set(rules.RULE_META)}"
+    )
+
+
 def test_every_landed_rule_has_bad_and_good_samples():
     landed = set(rules.PYTHON_DETECTORS) | set(rules.JS_DETECTORS)
     assert landed == set(SAMPLES), f"样例与已落地规则不一致：缺 {landed - set(SAMPLES)}，多 {set(SAMPLES) - landed}"

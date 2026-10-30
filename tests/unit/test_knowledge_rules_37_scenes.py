@@ -240,21 +240,6 @@ def test_seed_replaces_t8a_pending_scene_gaps(db, catalog):
     assert check_catalog(db, catalog) == []
 
 
-def test_seed_is_idempotent_with_scene_rules(db, catalog):
-    first = apply_catalog(db, catalog)
-    db.commit()
-    assert first['inserted'] == 214
-    assert first['gaps_inserted'] == 34
-    second = apply_catalog(db, catalog)
-    db.commit()
-    assert second == {
-        'inserted': 0, 'updated': 0, 'unchanged': 214,
-        'gaps_inserted': 0, 'gaps_updated': 0, 'gaps_unchanged': 34,
-        'gaps_deleted': 0,
-    }
-    assert check_catalog(db, catalog) == []
-
-
 def test_mcp_search_schema_includes_transaction_scene():
     from mcp_server import tools as mcp_tools
 

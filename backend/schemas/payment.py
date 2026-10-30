@@ -29,6 +29,8 @@ class PaymentBase(BaseModel):
 
 class PaymentCreate(PaymentBase):
     amount: Decimal = Field(..., gt=0, max_digits=12, decimal_places=2, description="付款金额")
+    payment_method: str = Field(default="company", pattern="^(company|private_advance)$",
+        description="付款方式: company=公司付款 | private_advance=个人垫付")
 
 
 class PaymentOut(PaymentBase):

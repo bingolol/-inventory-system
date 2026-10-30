@@ -1,4 +1,4 @@
-# 护栏基线（#47，2026-10-27；#51 追加 G-10/G-15/G-16，#57 落地 G-08，#58 收口）
+# 护栏基线（#47，2026-10-27；#51 追加 G-10/G-15/G-16，#57 落地 G-08，#58 收口，#99 追加 G-27）
 
 > 本文件只作清理前的证据存档，不作为长期豁免依据。本轮清理已完成：当前没有生效的
 > allowlist 条目，规则全部为永久 error；新增例外按 `allowlist.py` 的票号 + 原因规则评审。
@@ -27,6 +27,7 @@
 | G-19 | `innerHTML`/`v-html` | frontend/src | 0 |
 | G-20 | `debug-*.spec.js` 入库 | frontend/tests/e2e | 0（#48 已删除 debug spec） |
 | G-21 | 前端测试 `console.log`/`debug`/`info`/`warn`/`error`/`trace`/`assert`/`table`（console 捕获器白名单） | frontend/tests/**/*.js（排除 qiaoyou-*，含 support/） | 0（#48 落地 error） |
+| G-27 | 跨文件测试正文完全相同（去文档字符串后规范化比对，正文短于 80 字符不报） | tests/**/*.py（排除 tests/fixtures/） | 0（#99 先删 50 条重复用例；落地扫描又发现 `test_audit_fixes.py` 与 `test_period_utils.py` 1 条只改文档字符串的复制，当场删除） |
 
 ## 尚未落地为 guard 规则的检查
 

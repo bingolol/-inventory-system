@@ -12,14 +12,16 @@ from sqlalchemy.orm import Session
 from sqlalchemy import func as sqlfunc
 
 from accounting_engine import is_prior_year_period
+from enums import TaxpayerType
 from models_finance import Ledger, AccountMove
 from finance_integration import post_journal
+from services.taxpayer_history import identity_segments, resolve_identity_record
 from utils import _d, Q2
 from utils.period import parse_period, period_hash, quarter_bounds
 from crud.finance._snapshot import LedgerSnapshot
 from crud.finance.tax_declarations import aggregate_vat_invoices
 from lineage import reads, TIER_L3
-from policy.entity_profile import build_profile, EntityProfile, resolve_taxpayer_type_by_date
+from policy.entity_profile import build_profile
 from policy.policy_engine import calculate_vat as policy_vat
 from policy.vat_facts import resolve_small_scale_vat_policy
 
@@ -31,7 +33,7 @@ class TaxAccrualEngine:
     def __init__(self, db: Session):
         self.db = db
 
-    @reads("Account.taxpayer_type_l3", tier=TIER_L3, source="policy")
+    @reads("TaxpayerTypeHistory.taxpayer_type_l3", tier=TIER_L3, source="policy")
     def execute(self, account_id: int, period: str, taxpayer_type: str = "",
                 is_prior_year: Optional[bool] = None) -> Dict:
         period_start, close_dt = parse_period(period)
@@ -44,11 +46,6 @@ class TaxAccrualEngine:
         account = self.db.query(models.Account).filter(
             models.Account.id == account_id
         ).first()
-        vat_type_ov = resolve_taxpayer_type_by_date(account, self.db, period_start.date()) if account else None
-        profile = build_profile(account, period_start.date(), vat_type_override=vat_type_ov,
-                                surcharge_halved_l3=account.surcharge_halved_l3 if account else None) if account else EntityProfile(
-            vat_type="small_scale", income_type="small_micro", surcharge_halved_l3=True, effective_date=period_start.date()
-        )
         ledger = account and self.db.query(Ledger).filter(
             Ledger.code == account.code
         ).first()
@@ -59,74 +56,61 @@ class TaxAccrualEngine:
 
         result_lines = []
 
-        # ── VAT 计算（按主体画像分流）──
-        if profile.vat_type == "small_scale":
-            # 小规模按季度判断起征点：月结同样取季度累计，与申报/报表共用同一套事实
-            quarter = (period_start.month - 1) // 3 + 1
-            quarter_start, quarter_end_exclusive = quarter_bounds(period_start.year, quarter)
-            quarter_to_date_end = min(quarter_end_exclusive, close_dt + timedelta(seconds=1))
-            quarter_agg = aggregate_vat_invoices(
-                self.db, account_id, quarter_start, quarter_to_date_end,
-                account=account, profile=profile,
-            )
-            policy = resolve_small_scale_vat_policy(period_start.date())
-            vat_result = policy_vat(
-                profile=profile,
-                total_revenue_l1=quarter_agg["output_total"],
-                ordinary_revenue=quarter_agg["ordinary_revenue"],
-                special_revenue_1pct=quarter_agg["special_revenue_1pct"],
-                special_revenue_3pct=quarter_agg["special_revenue_3pct"],
-                ref_date=period_start.date(),
-            )
-            curr_vat = vat_result.tax_payable
-            input_vat = Decimal("0")
-            carry_forward_l1 = Decimal("0")
+        # ── VAT 计算（按身份段切窗，逐段用各自身份汇总后相加）──
+        quarter = (period_start.month - 1) // 3 + 1
+        quarter_start, quarter_end_exclusive = quarter_bounds(period_start.year, quarter)
+        quarter_to_date_end = min(quarter_end_exclusive, close_dt + timedelta(seconds=1))
+        month_end_exclusive = close_dt + timedelta(seconds=1)
 
-            if period_start.month in (3, 6, 9, 12):
-                exemption_closed = sn.move_exists("vat_exemption", period_start, close_dt)
-                if not exemption_closed and not vat_result.is_at_or_above_threshold:
-                    # 只转出普票实际入账税额，且不超过普票收入×1%，防止科目穿负
-                    ordinary_tax_booked = _d(quarter_agg["ordinary_tax_l1"]).quantize(Q2)
-                    ordinary_tax_reduced = (
-                        _d(quarter_agg["ordinary_revenue"]) * policy.reduced_rate
-                    ).quantize(Q2, rounding=ROUND_HALF_UP)
-                    exemption_amt = min(ordinary_tax_booked, ordinary_tax_reduced)
-                    if exemption_amt > 0:
-                        post_journal(self.db, account_id, "vat_exemption", {
-                            "amount": exemption_amt,
-                            "date": close_dt,
-                            "source_model": "vat_exemption",
-                            "source_id": period_hash(period, "exemption"),
-                        })
-                        result_lines.append(f"增值税减免结转: {exemption_amt} → 营业外收入")
-                        logger.info(f"月结 {period} 增值税减免结转: {exemption_amt}")
-                elif exemption_closed and vat_result.is_at_or_above_threshold:
-                    result_lines.append(
-                        "警告：季度销售额已达到起征点，但已存在增值税减免结转凭证，请核对并冲回"
-                    )
-        else:
-            out_d, out_c = sn.biz_dc("222101", period_start, close_dt)
-            output_vat = out_c - out_d
-            in_d, in_c = sn.biz_dc("222102", period_start, close_dt)
-            input_vat = in_d - in_c
+        segments = identity_segments(
+            self.db, account, quarter_start.date(), quarter_end_exclusive.date())
+        if not segments:
+            # 整季早于身份基线：交给解析器报 before_baseline，不能当作 0 税放行
+            resolve_identity_record(self.db, account, period_start.date())
 
-            prev_input_end = period_start - timedelta(seconds=1)
-            prev_input_total = sn.bal_at("222102", prev_input_end)
-            prev_output_total = sn.crd_at("222101", prev_input_end)
-            carry_forward_l1 = max(prev_input_total - prev_output_total, Decimal("0"))
+        small_parts = []
+        general_vat = Decimal("0")
+        for segment in segments:
+            segment_start = datetime.combine(segment.start, datetime.min.time())
+            segment_end = datetime.combine(segment.end_exclusive, datetime.min.time())
+            if segment.taxpayer_type == TaxpayerType.SMALL_SCALE:
+                # 小规模按季度累计到月末：切换季只累计到切换前一日
+                window_start = max(segment_start, quarter_start)
+                window_end = min(segment_end, quarter_to_date_end)
+                if window_start >= window_end:
+                    continue
+                segment_profile = build_profile(
+                    account, window_start.date(),
+                    vat_type_override=TaxpayerType.SMALL_SCALE,
+                    surcharge_halved_l3=account.surcharge_halved_l3)
+                small_parts.append((window_start, aggregate_vat_invoices(
+                    self.db, account_id, window_start, window_end,
+                    account=account, profile=segment_profile,
+                )))
+            else:
+                # 一般纳税人按月申报：只取本月与一般身份段的交集
+                window_start = max(segment_start, period_start)
+                window_end = min(segment_end, month_end_exclusive)
+                if window_start >= window_end:
+                    continue
+                general_vat += self._general_segment_vat(sn, window_start, window_end)
 
-            curr_vat = max(output_vat - carry_forward_l1 - input_vat, Decimal("0"))
+        curr_vat = general_vat
+        if small_parts:
+            curr_vat += self._small_scale_vat(
+                account, account_id, period, period_start, close_dt, sn,
+                small_parts, result_lines)
 
-            if curr_vat > Decimal("0"):
-                vat_xfer_exists = sn.move_exists("vat_transfer_out", period_start, close_dt)
-                if not vat_xfer_exists:
-                    post_journal(self.db, account_id, "vat_transfer_out", {
-                        "amount": curr_vat,
-                        "date": close_dt,
-                        "source_model": "vat_transfer_out",
-                        "source_id": period_hash(period, "vat_xfer"),
-                    })
-                    logger.info(f"月结 {period} 转出未交增值税: {curr_vat}")
+        if general_vat > Decimal("0"):
+            vat_xfer_exists = sn.move_exists("vat_transfer_out", period_start, close_dt)
+            if not vat_xfer_exists:
+                post_journal(self.db, account_id, "vat_transfer_out", {
+                    "amount": general_vat,
+                    "date": close_dt,
+                    "source_model": "vat_transfer_out",
+                    "source_id": period_hash(period, "vat_xfer"),
+                })
+                logger.info(f"月结 {period} 转出未交增值税: {general_vat}")
 
         # ── 所得税计算（委托 IncomeTaxEngine）──
         from engine_income_tax import IncomeTaxEngine
@@ -183,6 +167,68 @@ class TaxAccrualEngine:
             "posted_income_tax": float(r.posted_l2),
             "lines": result_lines,
         }
+
+    @staticmethod
+    def _general_segment_vat(sn: LedgerSnapshot, start: datetime,
+                             end_exclusive: datetime) -> Decimal:
+        """一般纳税人段内增值税：段内销项 − 期初留抵 − 段内进项，不跨身份取数。"""
+        end = end_exclusive - timedelta(seconds=1)
+        out_d, out_c = sn.biz_dc("222101", start, end)
+        in_d, in_c = sn.biz_dc("222102", start, end)
+        prev_end = start - timedelta(seconds=1)
+        carry_forward = max(
+            sn.bal_at("222102", prev_end) - sn.crd_at("222101", prev_end),
+            Decimal("0"),
+        )
+        return max((out_c - out_d) - carry_forward - (in_d - in_c), Decimal("0"))
+
+    def _small_scale_vat(self, account, account_id: int, period: str,
+                         period_start: datetime, close_dt: datetime,
+                         sn: LedgerSnapshot, parts: list, result_lines: list) -> Decimal:
+        """小规模各段的季度累计合并计算；季度末月结处理免税结转。"""
+        first_start = parts[0][0]
+        totals = {
+            key: sum((agg[key] for _, agg in parts), Decimal("0"))
+            for key in ("output_total", "ordinary_revenue", "ordinary_tax_l1",
+                        "special_revenue_1pct", "special_revenue_3pct")
+        }
+        profile = build_profile(
+            account, first_start.date(),
+            vat_type_override=TaxpayerType.SMALL_SCALE,
+            surcharge_halved_l3=account.surcharge_halved_l3)
+        policy = resolve_small_scale_vat_policy(first_start.date())
+        vat_result = policy_vat(
+            profile=profile,
+            total_revenue_l1=totals["output_total"],
+            ordinary_revenue=totals["ordinary_revenue"],
+            special_revenue_1pct=totals["special_revenue_1pct"],
+            special_revenue_3pct=totals["special_revenue_3pct"],
+            ref_date=first_start.date(),
+        )
+
+        if period_start.month in (3, 6, 9, 12):
+            exemption_closed = sn.move_exists("vat_exemption", period_start, close_dt)
+            if not exemption_closed and not vat_result.is_at_or_above_threshold:
+                # 只转出普票实际入账税额，且不超过普票收入×1%，防止科目穿负
+                ordinary_tax_booked = _d(totals["ordinary_tax_l1"]).quantize(Q2)
+                ordinary_tax_reduced = (
+                    _d(totals["ordinary_revenue"]) * policy.reduced_rate
+                ).quantize(Q2, rounding=ROUND_HALF_UP)
+                exemption_amt = min(ordinary_tax_booked, ordinary_tax_reduced)
+                if exemption_amt > 0:
+                    post_journal(self.db, account_id, "vat_exemption", {
+                        "amount": exemption_amt,
+                        "date": close_dt,
+                        "source_model": "vat_exemption",
+                        "source_id": period_hash(period, "exemption"),
+                    })
+                    result_lines.append(f"增值税减免结转: {exemption_amt} → 营业外收入")
+                    logger.info(f"月结 {period} 增值税减免结转: {exemption_amt}")
+            elif exemption_closed and vat_result.is_at_or_above_threshold:
+                result_lines.append(
+                    "警告：季度销售额已达到起征点，但已存在增值税减免结转凭证，请核对并冲回"
+                )
+        return vat_result.tax_payable
 
     def _post_prior_year_income_tax(self, account_id: int, period: str,
                                     close_dt, amount: Decimal, target: Decimal,

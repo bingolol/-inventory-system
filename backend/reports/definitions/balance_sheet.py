@@ -31,6 +31,7 @@ def _resolve_ending_cash(snapshot):
     ob_cash = _d(opening.cash_balance_l1) if opening else Decimal("0")
     total_payments = _d(db.query(sqlfunc.sum(models_mod.Payment.amount_l1)).filter(
         models_mod.Payment.account_id == aid,
+        models_mod.Payment.payment_method != "private_advance",
         *snapshot.as_of_filters(models_mod.Payment.payment_date_l1),
     ).scalar())
     total_receipts = _d(db.query(sqlfunc.sum(models_mod.Receipt.amount_l1)).filter(

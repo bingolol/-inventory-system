@@ -148,10 +148,13 @@ def test_assistant_shares_todos_and_rejects_account_override(client):
         tools.TOOL_HANDLERS['get_business_todos']({'as_of': '2026-10-24', 'account_id': 9999})
     assert failure.value.code.value == 'TODO_INPUT_INVALID'
     other = client.post('/api/accounts', json={'name': '虚构待办隔离公司', 'code': 'FICTIONAL-TODO-OTHER'}, headers=headers()).json()['id']
-    # 新账本在 T5 写入身份基线前可能只有“补录身份”待办；这里只验证不串账本。
     other_items = client.get('/api/business-todos', params={'as_of': '2026-10-24'},
                              headers=headers(other)).json()['items']
-    assert all(item['key'] != task['key'] for item in other_items)
+    own_keys = {item['key'] for item in listing(client)['items']}
+    other_keys = {item['key'] for item in other_items}
+    # 新账本按 2025-12-01 基线已有确认身份；as_of 晚于基线不应再有补录待办，也不得出现别的账本待办。
+    assert other_keys == set()
+    assert other_keys.isdisjoint(own_keys)
     attempt = client.post('/api/business-todos/decision', json={'key': task['key'], 'as_of': '2026-10-24',
         'expected_fingerprint': task['fingerprint'], 'expected_revision': 0, 'action': 'defer', 'reason': '不得跨账本'}, headers=headers(other))
     assert attempt.status_code == 404

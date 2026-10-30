@@ -85,8 +85,9 @@ def reverse_single_receipt(db, account_id: int, receipt_id: int, call_reverse_jo
         )
         reversal.bank_transaction_id = reversal_tx.id
 
-        if call_reverse_journal:
-            reverse_journal(db, account_id, EntityType.RECEIPT, receipt.id)
+    if call_reverse_journal:
+        # 无论是否走银行（现金收款也过账），红冲都必须反向原凭证
+        reverse_journal(db, account_id, EntityType.RECEIPT, receipt.id)
 
     if receipt.related_entity_type == EntityType.SALE_ORDER:
         sale = db.query(models.SaleOrder).filter(
@@ -128,6 +129,17 @@ def reverse_single_payment(db, account_id: int, payment_id: int, call_reverse_jo
     if existing_reversal:
         return existing_reversal
 
+    # 旧版个人垫付付款可能已生成银行流水却未回填 Payment.bank_account_id，
+    # 冲红时从原流水反查账户，确保错误扣款也能退回。
+    bank_account_id = payment.bank_account_id
+    if bank_account_id is None and payment.bank_transaction_id is not None:
+        original_tx = db.query(models.BankTransaction).filter(
+            models.BankTransaction.id == payment.bank_transaction_id,
+            models.BankTransaction.account_id == account_id,
+        ).first()
+        if original_tx:
+            bank_account_id = original_tx.bank_account_id
+
     reversal = models.Payment(
         account_id=account_id,
         payment_type=payment.payment_type,
@@ -139,15 +151,15 @@ def reverse_single_payment(db, account_id: int, payment_id: int, call_reverse_jo
         payment_date_l1=date or payment.payment_date_l1,
         tax_type=payment.tax_type,
         tax_period=payment.tax_period,
-        bank_account_id=payment.bank_account_id,
+        bank_account_id=bank_account_id,
         description=f"冲销付款 #{payment.id}",
     )
     db.add(reversal)
     db.flush()
 
-    if payment.bank_account_id:
+    if bank_account_id:
         reversal_tx = BankEngine(db, account_id).record_transaction(
-            bank_account_id=payment.bank_account_id,
+            bank_account_id=bank_account_id,
             transaction_type=TransactionType.INFLOW,
             amount=original_amount,
             transaction_date=date or payment.payment_date_l1,
@@ -158,8 +170,19 @@ def reverse_single_payment(db, account_id: int, payment_id: int, call_reverse_jo
         )
         reversal.bank_transaction_id = reversal_tx.id
 
-        if call_reverse_journal:
-            reverse_journal(db, account_id, EntityType.PAYMENT, payment.id)
+    # 无银行账户的公司现金付款、个人垫付付款同样有付款凭证，必须冲红总账；
+    # 只在有银行流水时才冲账会把 2241/1001 的凭证留在账上。
+    if call_reverse_journal:
+        reverse_journal(db, account_id, EntityType.PAYMENT, payment.id)
+
+    if payment.related_entity_type == EntityType.EXPENSE:
+        expense = db.query(models.Expense).filter(
+            models.Expense.id == payment.related_entity_id,
+            models.Expense.account_id == account_id,
+        ).first()
+        if expense and expense.payment_id == payment.id:
+            expense.payment_status = PaymentStatus.UNPAID
+            expense.payment_id = None
 
     if payment.related_entity_type == EntityType.PURCHASE_ORDER:
         po = db.query(models.PurchaseOrder).filter(

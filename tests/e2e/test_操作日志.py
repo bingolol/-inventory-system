@@ -24,14 +24,39 @@ from database import init_db, set_maintenance_mode
 init_db()
 
 # Ensure Account exists (self-bootstrap for e2e tests)
-from models import Account
+from datetime import date, datetime
+from models import Account, TaxpayerTypeHistory
+from crud.base import create_account
+
+
+def _ensure_account_identity():
+    _db2 = database.SessionLocal()
+    try:
+        account = _db2.query(Account).first()
+        if not account:
+            create_account(_db2, name="测试账本", code="test", type="company",
+                           initial_effective_date=date(2025, 12, 1))
+            account = _db2.query(Account).first()
+        baseline = _db2.query(TaxpayerTypeHistory).filter(
+            TaxpayerTypeHistory.account_id == account.id,
+            TaxpayerTypeHistory.effective_date <= date(2025, 12, 1),
+            TaxpayerTypeHistory.confirmation_status == "confirmed",
+        ).first()
+        if not baseline:
+            _db2.add(TaxpayerTypeHistory(
+                account_id=account.id, taxpayer_type_l3=account.taxpayer_type_l3 or "small_scale",
+                effective_period="2025-12", effective_date=date(2025, 12, 1),
+                basis="测试基线", confirmation_status="confirmed",
+                confirmed_at=datetime(2026, 1, 1),
+            ))
+        _db2.commit()
+    finally:
+        _db2.close()
+
+
 set_maintenance_mode(True)
 try:
-    _db2 = database.SessionLocal()
-    if not _db2.query(Account).first():
-        _db2.add(Account(id=1, name="测试账本", code="test", type="company"))
-        _db2.commit()
-    _db2.close()
+    _ensure_account_identity()
 finally:
     set_maintenance_mode(False)
 
@@ -98,6 +123,7 @@ def client():
     """全 module 共享的 TestClient"""
     with TestClient(app) as c:
         c.headers.update({"X-Operator": "user"})
+        _ensure_account_identity()
         yield c
 
 

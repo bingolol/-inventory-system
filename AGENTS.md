@@ -2,7 +2,7 @@
 
 > 本文件是项目地图：只放稳定规则和入口，不放流水账、报告细节或会变的状态。
 > 细节在 `docs/` 和 Mnemon。
-> 地图版本：v1.12
+> 地图版本：v1.13
 
 ## 0. 身份与偏好
 
@@ -31,6 +31,7 @@
 - **同一工作区同一时间只有一个写者**：其他会话只读；不替别人执行 `git add/commit/stash/reset/checkout`，也不还原别人的改动。
 - **跨会话不共享暂存区**：提交前看目标文件完整 diff，提交后用 `git show --stat` 核对文件数；审查/对比基点用具体 SHA，不用 `HEAD`。
 - **破坏性操作先授权**：`git clean`、`reset --hard`、`push --force` 等先问 bigboss；dry-run 与预览细则见 `docs/规范/开发规范.md` AP-18。
+- **长输出不接管道截取**：测试、构建等长命令后禁止接 `| tail` 等截取（管道缓冲会把长任务卡死、截掉现场）；等输出完整接收后手动截取末尾报告；细则见 `docs/规范/开发规范.md` AP-26。
 - **运行实例隔离**：worktree 里启动服务时用 `INVENTORY_WORKSPACE` 指到独立数据目录，避免抢 `backend/inventory.db` 和 8000 端口。
 - **前端产物**：`frontend/dist` 提交进仓库，谁改前端谁负责重新构建并提交 dist。
 - **残留清理**：`git worktree list` 里状态为 prunable 的目录，确认无未提交改动后移除。

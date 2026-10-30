@@ -30,7 +30,7 @@ E2E_MODULES = [
     ('账簿报表', ['reports.spec', 'financial-reports.spec', 'report-template.spec', 'report-filling.spec',
                   'report-evidence.spec', 'report-versions.spec',
                   'reconciliations.spec', 'logs.spec', 'knowledge.spec']),
-    ('税务', ['tax-report.spec', 'tax-check.spec', 'tax-payment.spec']),
+    ('税务', ['tax-report.spec', 'tax-check.spec', 'tax-payment.spec', 'tax-evidence.spec']),
     ('系统巡检', ['dashboard.spec', 'business-todos.spec', 'navigation.spec', 'personal.spec',
                   'backup.spec', 'isolation.spec', 'accountingGuide.spec', 'consoleErrors.spec']),
     ('巧游回放', ['qiaoyou-full-replay.spec']),

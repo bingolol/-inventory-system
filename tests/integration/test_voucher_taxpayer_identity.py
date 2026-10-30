@@ -172,6 +172,34 @@ class TestSaleVoucherIdentity:
         assert "222103" not in amounts
         assert _date_of(move) == "2026-06-17"
 
+    def test_sale_return_uses_return_date_identity(self, client, db):
+        _switch_to_general(db)
+        product_id = ensure_test_product(get_account_id())
+        data = _quick_invoice(client, _sale_payload(product_id, "2026-06-16"))
+
+        response = client.post(f"/api/sales/{data['related_order_id']}/return", json={
+            "return_date": "2026-06-20",
+            "reason": "身份切换后退货",
+            "items": [{"product_id": product_id, "quantity": 10}],
+        }, headers=_headers())
+        assert response.status_code == 200, response.text
+
+        move = db.query(AccountMove).filter(
+            AccountMove.source_model == "sale_return",
+        ).order_by(AccountMove.id.desc()).first()
+        assert move is not None
+        rows = db.query(LedgerAccount.code, AccountMoveLine.debit_l2,
+                        AccountMoveLine.credit_l2).join(
+            AccountMoveLine, AccountMoveLine.ledger_account_id == LedgerAccount.id,
+        ).filter(AccountMoveLine.move_id == move.id).all()
+        amounts = {
+            code: (Decimal(str(debit or 0)), Decimal(str(credit or 0)))
+            for code, debit, credit in rows
+        }
+        assert amounts["222101"][0] == Decimal("30.00")
+        assert "222103" not in amounts
+        assert _date_of(move) == "2026-06-20"
+
 
 class TestPurchaseVoucherIdentity:
     """采购凭证按 purchase_date_l1 判身份，决定进项税是否抵扣。"""
@@ -196,6 +224,35 @@ class TestPurchaseVoucherIdentity:
         assert amounts["222102"][0] == Decimal("130.00")
         assert amounts["1405"][0] == Decimal("1000.00")
         assert amounts["2202"][1] == Decimal("1130.00")
+
+    def test_purchase_return_uses_original_purchase_identity(self, client, db):
+        _switch_to_general(db)
+        product_id = ensure_test_product(get_account_id())
+        data = _quick_invoice(client, _purchase_payload(product_id, "2026-06-16"))
+
+        response = client.post(f"/api/purchases/{data['related_order_id']}/return", json={
+            "return_date": "2026-06-20",
+            "reason": "身份切换后退货",
+            "items": [{"product_id": product_id, "quantity": 10}],
+        }, headers=_headers())
+        assert response.status_code == 200, response.text
+
+        move = db.query(AccountMove).filter(
+            AccountMove.source_model == "purchase_return",
+        ).order_by(AccountMove.id.desc()).first()
+        assert move is not None
+        rows = db.query(LedgerAccount.code, AccountMoveLine.debit_l2,
+                        AccountMoveLine.credit_l2).join(
+            AccountMoveLine, AccountMoveLine.ledger_account_id == LedgerAccount.id,
+        ).filter(AccountMoveLine.move_id == move.id).all()
+        amounts = {
+            code: (Decimal(str(debit or 0)), Decimal(str(credit or 0)))
+            for code, debit, credit in rows
+        }
+        assert "222102" not in amounts
+        assert amounts["1405"][1] == Decimal("1130.00")
+        assert amounts["2202"][0] == Decimal("1130.00")
+        assert _date_of(move) == "2026-06-20"
 
 
 class TestInvoiceDrivenBusinessDate:
@@ -249,6 +306,34 @@ class TestInvoiceDrivenBusinessDate:
         assert "222102" not in amounts
         assert amounts["1405"][0] == Decimal("1130.00")
         assert _date_of(move) == "2026-06-16"
+
+    def test_purchase_deducts_by_actual_date_when_invoice_is_before_switch(self, client, db):
+        """实际业务日 6/17 已是一般纳税人时，6/16 开票也应抵扣。"""
+        _switch_to_general(db)
+        product_id = ensure_test_product(get_account_id())
+        supplier_name = "虚构身份测试卖方-后开票"
+        supplier_id, _ = api_create_supplier(client, _headers(), name=supplier_name)
+        intake_id = _create_intake(
+            client, direction="in", invoice_type="special",
+            counterparty=supplier_name, issue_date="2026-06-16",
+            amount_with_tax="1130.00", tax_amount="130.00", tax_rate="0.13",
+        )
+        result = _run_intake_business(client, intake_id, {
+            "business_kind": "purchase", "purpose": "resale",
+            "actual_date": "2026-06-17", "delivery_completed": True,
+            "partner_id": supplier_id, "amount_with_tax": "1130.00",
+            "tax_amount": "130.00", "input_tax_deducted": True,
+            "input_tax_deduction_date": "2026-06-17",
+            "items": [{"product_id": product_id, "quantity": 10,
+                       "unit_price": "113.00", "tax_rate": "0.13"}],
+            "settlement": "unpaid",
+        })
+
+        move, amounts = _voucher(db, "purchase_order", result["business_id"])
+        assert amounts["222102"][0] == Decimal("130.00")
+        assert amounts["1405"][0] == Decimal("1000.00")
+        assert amounts["2202"][1] == Decimal("1130.00")
+        assert _date_of(move) == "2026-06-17"
 
 
 class TestUnknownIdentityBlocksVoucher:
@@ -311,10 +396,10 @@ class TestTaxCheckIdentityByPeriodEnd:
         _switch_to_general(db)
         sales = self._sales_check(db, "2026-05")
         assert sales["period_start"] == "2026-04-01"
-        assert sales["period_end"] == "2026-06-30"
+        assert sales["period_end"] == "2026-06-16"
 
     def test_june_period_switches_to_monthly(self, db):
         _switch_to_general(db)
         sales = self._sales_check(db, "2026-06")
-        assert sales["period_start"] == "2026-06-01"
+        assert sales["period_start"] == "2026-06-17"
         assert sales["period_end"] == "2026-06-30"

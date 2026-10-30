@@ -1,15 +1,12 @@
 """公共函数：订单号生成、操作日志、库存查询"""
 
-import logging
 from datetime import date
 from sqlalchemy.orm import Session
 import models
 from errors import BusinessError, ErrorCode
-from services.taxpayer_history import record_initial_history, record_type_change
+from services.taxpayer_history import record_initial_history
 from utils.sequencer import next_order_no as gen_order_no
 from utils.sequencer import next_advance_no, next_invoice_no
-
-logger = logging.getLogger("inventory")
 
 
 def log_op(db, account_id, operation, entity_type, entity_id, detail="", operator="user", business_source=None):
@@ -63,38 +60,9 @@ def get_account(db: Session, account_id: int):
     return db.query(models.Account).filter(models.Account.id == account_id).first()
 
 
-def _missing_change_fields(effective_date, basis) -> list[str]:
-    missing = []
-    if effective_date is None:
-        missing.append("生效日期（effective_date）")
-    if not (basis or "").strip():
-        missing.append("依据（basis）")
-    return missing
-
-
-def update_account(db: Session, account_id: int, name: str, taxpayer_type: str = None,
-                   effective_date=None, basis: str = None):
-    account = db.query(models.Account).filter(models.Account.id == account_id).first()
-    if not account:
-        return None
-    if taxpayer_type is not None and taxpayer_type != account.taxpayer_type_l3:
-        missing = _missing_change_fields(effective_date, basis)
-        if missing:
-            raise BusinessError(
-                code=ErrorCode.VALIDATION_ERROR,
-                data={"details": "修改纳税人类型必须提供生效日期和依据；缺少："
-                                  + "、".join(missing)},
-            )
-        old_type = account.taxpayer_type_l3
-        account.name = name
-        record_type_change(db, account, taxpayer_type,
-                           effective_date=effective_date, basis=basis)
-        log_op(db, account_id, "update", "account", account_id,
-               f"纳税人类型变更: {old_type} -> {taxpayer_type}")
-    else:
-        if effective_date is not None or (basis or "").strip():
-            logger.info("账本 %s 纳税人类型未变化，忽略传入的生效日期和依据", account_id)
-        account.name = name
+def update_account(db: Session, account, name: str):
+    """只持久化账本名称；身份校验与变更编排由 services.accounts 负责。"""
+    account.name = name
     db.flush()
     return account
 

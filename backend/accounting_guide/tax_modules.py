@@ -16,27 +16,66 @@ from utils import _d, Q2
 
 
 def build_module_vat(db: Session, account_id: int, start_date: datetime, end_date: datetime,
-                     account, profile):
-    agg = aggregate_vat_invoices(db, account_id, start_date, end_date, account=account, profile=profile)
-    carry_forward_l1 = compute_carry_forward(db, account, start_date, profile)
+                     account):
+    """按身份段汇总季度增值税：逐段用各自身份计税后相加，段明细随响应返回。"""
+    agg = aggregate_vat_invoices(db, account_id, start_date, end_date, account=account)
+    profile = agg["profile"]
 
-    vat_result = policy_vat(
-        profile=profile, total_revenue_l1=agg["output_total"],
-        input_tax_l1=agg["input_tax_l1"], output_tax_l1=agg["output_tax_l1"],
-        ordinary_revenue=agg["ordinary_revenue"],
-        special_revenue_1pct=agg["special_revenue_1pct"],
-        special_revenue_3pct=agg["special_revenue_3pct"],
-        carry_forward_l1=carry_forward_l1,
-        ref_date=start_date.date(),
-    )
+    vat_payable = Decimal("0")
+    ordinary_tax = Decimal("0")
+    special_tax_1pct = Decimal("0")
+    special_tax_3pct = Decimal("0")
+    carry_forward_l1 = Decimal("0")
+    policy_period = ""
+    reduction_item = ""
+    small_result = None
+    small_policy = None
+    segments = []
+    for segment in agg["segments"]:
+        segment_profile = segment["profile"]
+        segment_carry = compute_carry_forward(
+            db, account, segment["start"], segment_profile)
+        segment_result = policy_vat(
+            profile=segment_profile,
+            total_revenue_l1=segment["output_total"],
+            input_tax_l1=segment["input_tax_l1"],
+            output_tax_l1=segment["output_tax_l1"],
+            ordinary_revenue=segment["ordinary_revenue"],
+            special_revenue_1pct=segment["special_revenue_1pct"],
+            special_revenue_3pct=segment["special_revenue_3pct"],
+            carry_forward_l1=segment_carry,
+            ref_date=segment["start"].date(),
+        )
+        vat_payable += segment_result.tax_payable
+        carry_forward_l1 += segment_carry
+        # 一般纳税人保持旧语义：ordinary_tax 取销项税额；小规模取普票拆分的税额。
+        ordinary_tax += (
+            segment_result.ordinary_tax if segment_profile.vat_type == "small_scale"
+            else segment_result.tax_payable_gross
+        )
+        special_tax_1pct += segment_result.special_tax_1pct
+        special_tax_3pct += segment_result.special_tax_3pct
+        policy_period = segment_result.policy_period or policy_period
+        reduction_item = segment_result.reduction_item or reduction_item
+        if segment_profile.vat_type == "small_scale":
+            small_result = segment_result
+            small_policy = resolve_small_scale_vat_policy(segment["start"].date())
+        segments.append({
+            "taxpayer_type": segment_profile.vat_type,
+            "taxpayer_type_label": "小规模纳税人" if segment_profile.vat_type == "small_scale" else "一般纳税人",
+            "period_start": segment["start"].strftime("%Y-%m-%d"),
+            "period_end": (segment["end_exclusive"] - timedelta(days=1)).strftime("%Y-%m-%d"),
+            "revenue": float(segment["output_total"].quantize(Q2)),
+            "vat_payable": float(segment_result.tax_payable.quantize(Q2)),
+        })
 
     total_revenue_l1 = agg["output_total"].quantize(Q2)
     ordinary_rev = agg["ordinary_revenue"].quantize(Q2)
     special_rev = agg["special_revenue"].quantize(Q2)
     if profile.vat_type == "small_scale":
-        policy = resolve_small_scale_vat_policy(start_date.date())
+        policy = small_policy or resolve_small_scale_vat_policy(start_date.date())
         exemption_threshold = float(policy.quarterly_threshold)
-        is_under = not vat_result.is_at_or_above_threshold
+        is_under = (not small_result.is_at_or_above_threshold) if small_result else None
         threshold_rule_text = policy.threshold_rule_text()
         special_invoice_rule_text = policy.special_invoice_rule_text()
         special_tax_rate = (
@@ -58,24 +97,21 @@ def build_module_vat(db: Session, account_id: int, start_date: datetime, end_dat
         "exemption_threshold": exemption_threshold, "is_under_threshold": is_under,
         "threshold_rule_text": threshold_rule_text,
         "special_invoice_rule_text": special_invoice_rule_text,
-        "policy_period": vat_result.policy_period,
+        "policy_period": policy_period,
         "ordinary_revenue": float(ordinary_rev),
-        # 一般纳税人保持旧语义：ordinary_tax 取销项税额；小规模才展示普票拆分税额。
-        "ordinary_tax": float((
-            vat_result.ordinary_tax if profile.vat_type == "small_scale"
-            else vat_result.tax_payable_gross
-        ).quantize(Q2)),
+        "ordinary_tax": float(ordinary_tax.quantize(Q2)),
         "ordinary_tax_rate_text": ordinary_tax_rate_text,
-        "ordinary_exempt": vat_result.ordinary_exempt if profile.vat_type == "small_scale" else None,
+        "ordinary_exempt": small_result.ordinary_exempt if small_result else None,
         "special_revenue": float(special_rev),
-        "special_tax_1pct": float(vat_result.special_tax_1pct.quantize(Q2)),
-        "special_tax_3pct": float(vat_result.special_tax_3pct.quantize(Q2)),
+        "special_tax_1pct": float(special_tax_1pct.quantize(Q2)),
+        "special_tax_3pct": float(special_tax_3pct.quantize(Q2)),
         "special_tax_rate": special_tax_rate,
-        "vat_payable_l1": float(vat_result.tax_payable.quantize(Q2)),
-        "reduction_item": vat_result.reduction_item,
+        "vat_payable_l1": float(vat_payable.quantize(Q2)),
+        "reduction_item": reduction_item,
         "input_tax_l1": float(agg["input_tax_l1"].quantize(Q2)),
         "output_tax_l1": float(agg["output_tax_l1"].quantize(Q2)) if profile.vat_type == "general" else None,
         "carry_forward_l1": float(carry_forward_l1.quantize(Q2)) if profile.vat_type == "general" else None,
+        "segments": segments,
     }
 
 

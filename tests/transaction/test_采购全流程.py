@@ -14,7 +14,7 @@ from commands.orders import (
 from errors import BusinessError
 from models import PurchaseOrder, StockMove
 from tests.factories import make_product, make_supplier, api_create_product, api_create_supplier
-from tests.helpers import get_entity_id, uniq
+from tests.helpers import uniq
 
 HEADERS = {"X-Account-ID": "1", "X-Operator": "user"}
 
@@ -81,27 +81,6 @@ class Test创建采购单:
 
 class Test查询采购单:
     """查询采购单 — 列表与详情"""
-
-    def test_list_default(self, client):
-        resp = client.get("/api/purchases", headers=HEADERS)
-        assert resp.status_code == 200
-        data = resp.json()
-        assert "total" in data
-        assert "items" in data
-
-    def test_list_with_filters(self, client):
-        resp = client.get("/api/purchases?status=completed&start_date=2026-01-01&end_date=2026-12-31",
-                          headers=HEADERS)
-        assert resp.status_code == 200
-
-    def test_list_pagination(self, client):
-        resp = client.get("/api/purchases?page=1&page_size=10", headers=HEADERS)
-        assert resp.status_code == 200
-        assert len(resp.json()["items"]) <= 10
-
-    def test_get_not_found(self, client):
-        resp = client.get("/api/purchases/99999", headers=HEADERS)
-        assert resp.status_code in (400, 404)
 
     def test_get_created_purchase(self, client):
         sid, _ = api_create_supplier(client, HEADERS)

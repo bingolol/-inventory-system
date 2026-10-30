@@ -24,6 +24,7 @@
     G-19 innerHTML/v-html      （frontend/src）
     G-20 debug-*.spec.js       （frontend/tests/e2e，按路径）
     G-26 引擎直读当前纳税人类型（engine_finance/engine_tax_check；#80）
+    G-27 跨文件测试正文完全相同（tests/**/*.py；#99 测试去重）
 
 清理期豁免登记入口见 allowlist.py 的 CLEANUP_ENTRIES（当前为空；条目带票号+原因，
 规则 ID 必须是本文件 RULE_META 中已定义的规则）。
@@ -33,6 +34,7 @@
 from __future__ import annotations
 
 import ast
+import hashlib
 import re
 from dataclasses import dataclass
 from functools import lru_cache
@@ -376,6 +378,66 @@ def _detect_g26(rel: str, tree: ast.Module):
             )
 
 
+# ---------- 跨文件重复正文（G-27） ----------
+
+# 一行断言（如 assert 1 + 1 == 2）天然会重复，不纳入判定。
+_DUPLICATE_BODY_MIN_CHARS = 80
+
+
+def _normalize_test_body(node: ast.AST) -> str:
+    """函数体去掉文档字符串后规范化；只改文档的复制也要能被识别。"""
+    body = list(node.body)
+    if (
+        body
+        and isinstance(body[0], ast.Expr)
+        and isinstance(body[0].value, ast.Constant)
+        and isinstance(body[0].value.value, str)
+    ):
+        body = body[1:]
+    source = "\n".join(ast.unparse(stmt) for stmt in body)
+    return re.sub(r"\s+", " ", source).strip()
+
+
+def _test_body_entries(rel: str, source: str):
+    """产出 (相对路径, 行号, 用例名, 规范化正文)。"""
+    tree = ast.parse(source)
+    entries: list[tuple[str, int, str, str]] = []
+
+    def visit(nodes) -> None:
+        for node in nodes:
+            if isinstance(node, ast.ClassDef):
+                visit(node.body)
+            elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name.startswith("test"):
+                body = _normalize_test_body(node)
+                if len(body) >= _DUPLICATE_BODY_MIN_CHARS:
+                    entries.append((rel, node.lineno, node.name, body))
+
+    visit(tree.body)
+    return entries
+
+
+def _duplicate_body_violations(entries) -> list[Violation]:
+    """同一正文出现在两个不同文件即报红；单文件内重复不在此列。"""
+    grouped: dict[str, list[tuple[str, int, str]]] = {}
+    for rel, line, name, body in entries:
+        digest = hashlib.sha1(body.encode("utf-8")).hexdigest()
+        grouped.setdefault(digest, []).append((rel, line, name))
+    problems: list[Violation] = []
+    for group in grouped.values():
+        files = {rel for rel, _, _ in group}
+        if len(files) < 2:
+            continue
+        for rel, line, name in group:
+            others = sorted(file for file in files if file != rel)
+            problems.append(
+                Violation(
+                    "G-27", rel, line,
+                    f"测试正文与 {', '.join(others)} 完全相同（{name}）：抽公共辅助或删除重复用例",
+                )
+            )
+    return problems
+
+
 # ---------- JS/前端检测器（签名：rel_path, source -> Iterable[Violation]） ----------
 
 _G05_JS = re.compile(r"\b(test|it|describe)\.(?:skip|fixme)\(([^)]*)\)")
@@ -537,6 +599,7 @@ RULE_META = {
         RuleMeta("G-20", "frontend/tests/e2e debug-*.spec.js", "error"),
         RuleMeta("G-21", "前端测试 console.log/debug/info/warn/error/trace/assert/table（console 捕获器白名单）", "error"),
         RuleMeta("G-26", "引擎直读账本当前纳税人类型（engine_finance/engine_tax_check）", "error"),
+        RuleMeta("G-27", "跨文件测试正文完全相同（抽公共辅助或删除重复用例）", "error"),
     )
 }
 
@@ -733,6 +796,12 @@ def scan_sources(sources) -> list[Violation]:
                 problems.extend(scan_python_source(rel, source, rule_ids))
             else:
                 problems.extend(scan_javascript_source(rel, source, rule_ids))
+    test_scope = SCOPES["python_tests"]
+    entries = []
+    for rel, source in source_list:
+        if scope_matches(rel, test_scope):
+            entries.extend(_test_body_entries(rel, source))
+    problems.extend(_duplicate_body_violations(entries))
     return problems
 
 
@@ -747,4 +816,8 @@ def scan_repo(repo_root: Path) -> list[Violation]:
                 problems.extend(scan_python_source(rel, source, rule_ids))
             else:
                 problems.extend(scan_javascript_source(rel, source, rule_ids))
+    entries = []
+    for rel, source in iter_scope_files(repo_root, SCOPES["python_tests"]):
+        entries.extend(_test_body_entries(rel, source))
+    problems.extend(_duplicate_body_violations(entries))
     return problems

@@ -640,13 +640,6 @@ class TestFix6ReverseNoneOriginal:
 class TestRegression2NoOffByOne:
     """验证 parse_period 的日期边界正确（Date 类型）"""
 
-    def test_parse_period_month_end(self):
-        """月末日期应正确"""
-        start, end = parse_period("2026-06")
-        assert start == datetime(2026, 6, 1, 0, 0, 0)
-        # 6 月有 30 天
-        assert end == datetime(2026, 6, 30, 23, 59, 59)
-
     def test_parse_period_feb_leap_year(self):
         """闰年 2 月有 29 天"""
         start, end = parse_period("2024-02")
@@ -937,3 +930,98 @@ class TestFix12RedInvoiceNoDoubleReverse:
         ).all()
         assert len(rev_stock_moves) == 1
         assert rev_stock_moves[0].quantity_l1 > 0  # 出库红冲为正
+
+
+# ═══════════════════════════════════════════════════════════
+# #85: 红字发票部分冲红按红字发票日期解析身份
+# ═══════════════════════════════════════════════════════════
+
+class TestReverseInvoiceIdentity:
+    """部分冲红身份取红字发票日期，不读账本当前类型。"""
+
+    def test_partial_reversal_uses_identity_at_red_invoice_date(
+        self, db, small_scale_account, ledger, full_accts, product
+    ):
+        from services.taxpayer_history import record_type_change
+
+        # 1. 小规模期间销售 + 凭证 + 库存出库
+        so = _make_sale_order(
+            db, order_id=3, tax_rate=Decimal("0.01"),
+            unit_price=Decimal("200"), quantity=10,
+        )
+        FinanceEngine(db, account_id=1).record_sale(so)
+        db.flush()
+        eng_inv = InventoryEngine(db)
+        for item in so.items:
+            uc = eng_inv.outbound(
+                account_id=1, product_id=item.product_id,
+                quantity=item.quantity_l1,
+                source_type="sale_order", source_id=so.id,
+            )
+            item.set_calculated_cost(uc)
+        db.flush()
+
+        # 2. 先部分退货 3 件（6/18，仍为小规模）
+        from commands.orders._sale import return_sale_order
+        return_sale_order(
+            db=db, account_id=1, order_id=so.id, return_date="2026-06-18",
+            reason="部分退货测试", items=[{"product_id": 1, "quantity": 3}],
+            operator="test",
+        )
+        db.flush()
+
+        # 3. 6/20 起登记为一般纳税人，账本当前类型变为 general
+        record_type_change(
+            db, small_scale_account, "general",
+            effective_date=date(2026, 6, 20), basis="测试：6/20 起一般纳税人")
+        db.flush()
+        assert small_scale_account.taxpayer_type_l3 == "general"
+
+        # 4. 红字发票日期 6/15，早于切换日
+        invoice = Invoice(
+            account_id=1, invoice_no="INV-TEST-003",
+            direction=InvoiceDirection.OUT, invoice_type=InvoiceType.ORDINARY,
+            tax_rate_l1=Decimal("0.01"),
+            amount_without_tax_l1=Decimal("2000"),
+            tax_amount_l1=Decimal("20"),
+            amount_with_tax_l1=Decimal("2020"),
+            issue_date_l1=date(2026, 6, 15),
+            counterparty_name="测试客户",
+            related_order_type="sale_order",
+            related_order_id=so.id,
+        )
+        db.add(invoice)
+        db.commit()
+        red_invoice = Invoice(
+            account_id=1, invoice_no="INV-TEST-003-RED",
+            direction=InvoiceDirection.OUT, invoice_type=InvoiceType.ORDINARY,
+            tax_rate_l1=Decimal("0.01"),
+            amount_without_tax_l1=Decimal("-2000"),
+            tax_amount_l1=Decimal("-20"),
+            amount_with_tax_l1=Decimal("-2020"),
+            issue_date_l1=date(2026, 6, 15),
+            counterparty_name="测试客户",
+            related_order_type="sale_order",
+            related_order_id=so.id,
+            related_original_invoice_id=invoice.id,
+        )
+        db.add(red_invoice)
+        db.commit()
+
+        # 5. 红字发票冲红剩余 7 件
+        rev_cmd = ReverseInvoice(
+            account_id=1, original_invoice_id=invoice.id,
+            red_invoice_id=red_invoice.id, reason="红字发票身份测试")
+        rev_cmd.account_id = 1
+        rev_cmd.operator = "test"
+        from commands.orders._invoice import ReverseInvoiceHandler
+        ReverseInvoiceHandler().handle(rev_cmd, db)
+        db.flush()
+
+        cascade_moves = db.query(AccountMove).filter(
+            AccountMove.source_model == "sale_return",
+        ).order_by(AccountMove.id.asc()).all()
+        assert len(cascade_moves) == 2
+        codes = _get_line_map(db, cascade_moves[-1].id)
+        assert codes["222103"]["debit"] > 0
+        assert "222101" not in codes

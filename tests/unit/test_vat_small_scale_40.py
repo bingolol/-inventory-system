@@ -266,12 +266,10 @@ class TestHistoricalProfile:
         _invoice(db, "ordinary", Decimal("0.01"), Decimal("100000"), Decimal("1000"),
                  date(2024, 2, 10), "OUT-ORD-GUIDE-2024")
         from accounting_guide.tax_modules import build_module_vat
-        from policy.entity_profile import load_profile
 
         account = db.query(models.Account).filter(models.Account.code == "test").one()
-        profile = load_profile(db, _account_id(db), ref_date=date(2024, 1, 1))
         data = build_module_vat(
-            db, _account_id(db), datetime(2024, 1, 1), datetime(2024, 4, 1), account, profile,
+            db, _account_id(db), datetime(2024, 1, 1), datetime(2024, 4, 1), account,
         )
         assert data["taxpayer_type"] == "small_scale"
         assert data["vat_payable_l1"] == 0.0
@@ -282,12 +280,10 @@ class TestHistoricalProfile:
         _invoice(db, "ordinary", Decimal("0.06"), Decimal("10000"), Decimal("600"),
                  date(2026, 2, 10), "OUT-GEN-GUIDE-2026")
         from accounting_guide.tax_modules import build_module_vat
-        from policy.entity_profile import load_profile
 
         account = db.query(models.Account).filter(models.Account.code == "test").one()
-        profile = load_profile(db, _account_id(db), ref_date=date(2026, 2, 1))
         data = build_module_vat(
-            db, _account_id(db), datetime(2026, 1, 1), datetime(2026, 4, 1), account, profile,
+            db, _account_id(db), datetime(2026, 1, 1), datetime(2026, 4, 1), account,
         )
         assert data["taxpayer_type"] == "general"
         assert data["ordinary_tax"] == 600.0

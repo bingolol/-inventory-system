@@ -39,7 +39,7 @@ def vat_deduction_enabled(account: "Account") -> bool:
     """下单前按账本当前身份判断进项抵扣资格；凭证过账仍按业务日期解析。"""
     if account is None:
         raise BusinessError(code=ErrorCode.VALIDATION_ERROR,
-                            data={"details": "账户信息缺失，无法判断进项税抵扣资格"})
+                            data={"details": "账本信息缺失，无法判断进项税抵扣资格"})
     return account.taxpayer_type_l3 == "general"
 
 

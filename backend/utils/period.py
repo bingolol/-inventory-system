@@ -9,6 +9,7 @@ from errors import BusinessError, ErrorCode
 
 _PERIOD_PATTERN = re.compile(r"^\d{4}-(0[1-9]|1[0-2])$")
 _QUARTER_PATTERN = re.compile(r"^(\d{4})-Q([1-4])$")
+_VAT_PERIOD_PATTERN = re.compile(r"^\d{4}-(Q[1-4]|0[1-9]|1[0-2])$")
 
 
 def _validate_period(period: str) -> Tuple[int, int]:
@@ -84,6 +85,52 @@ def quarter_bounds(year: int, quarter: int) -> Tuple[datetime, datetime]:
     else:
         end = datetime(year, start_month + 3, 1)
     return start, end
+
+
+def month_start(value: date) -> date:
+    """返回所在月第一天。"""
+    return date(value.year, value.month, 1)
+
+
+def next_month_start(value: date) -> date:
+    """返回下一个月第一天。"""
+    if value.month == 12:
+        return date(value.year + 1, 1, 1)
+    return date(value.year, value.month + 1, 1)
+
+
+def quarter_start(value: date) -> date:
+    """返回所在季度第一天。"""
+    return date(value.year, (value.month - 1) // 3 * 3 + 1, 1)
+
+
+def next_quarter_start(value: date) -> date:
+    """返回下一个季度第一天。"""
+    start = quarter_start(value)
+    month = start.month + 3
+    return date(start.year + (month - 1) // 12, (month - 1) % 12 + 1, 1)
+
+
+def vat_calendar_window(period: str) -> dict:
+    """VAT 属期的日历窗口（左闭右开）；格式只决定日历范围，不判断身份。"""
+    if not isinstance(period, str) or not _VAT_PERIOD_PATTERN.match(period):
+        raise BusinessError(
+            code=ErrorCode.VALIDATION_ERROR,
+            data={"details": "申报属期必须为 YYYY-Qn 或 YYYY-MM，如 2026-Q2 / 2026-06"},
+        )
+    if "-Q" in period:
+        start, end_exclusive = quarter_bounds(int(period[:4]), int(period[-1]))
+        return {
+            "is_quarter": True,
+            "start": start.date(),
+            "end_exclusive": end_exclusive.date(),
+        }
+    start, end = period_bounds(period)
+    return {
+        "is_quarter": False,
+        "start": start,
+        "end_exclusive": end + timedelta(days=1),
+    }
 
 
 def period_hash(period: str, tag: str) -> int:
