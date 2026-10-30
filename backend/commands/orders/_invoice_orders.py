@@ -33,7 +33,11 @@ def _auto_generate_sale_order(db: Any, account_id: int, operator: str,
     customer_id = customer.id if customer else None
     if confirmed_business is not None:
         customer_id = confirmed_business['partner_id']
-    order_items = [SaleItemCreate(**it).to_orm_kwargs() for it in items]
+    order_items = [
+        SaleItemCreate(**{k: it[k] for k in ('product_id', 'quantity', 'unit_price', 'tax_rate') if k in it})
+        .to_orm_kwargs()
+        for it in items
+    ]
     return OrderLifecycle.create_sale_order(
         db=db, account_id=account_id, operator=operator,
         items=order_items, sale_date=business_date or invoice.issue_date_l1,
@@ -63,7 +67,20 @@ def _auto_generate_purchase_order(db: Any, account_id: int, operator: str,
         supplier_id = supplier.id
     if confirmed_business is not None:
         supplier_id = confirmed_business['partner_id']
-    order_items = [PurchaseItemCreate(**it).to_orm_kwargs() for it in items]
+    invoice_items = db.query(models.InvoiceItem).filter(
+        models.InvoiceItem.invoice_id == invoice.id,
+    ).order_by(models.InvoiceItem.id).all()
+    order_items = [
+        PurchaseItemCreate(
+            product_id=item.product_id,
+            quantity=item.quantity_l1,
+            unit_price=item.unit_price_l1,
+            tax_rate=item.tax_rate_l1,
+            tax_amount=item.tax_amount_l1,
+            amount_with_tax=item.amount_with_tax_l1,
+        ).to_orm_kwargs()
+        for item in invoice_items
+    ]
     return OrderLifecycle.create_purchase_order(
         db=db, account_id=account_id, operator=operator,
         items=order_items, purchase_date=business_date or invoice.issue_date_l1,

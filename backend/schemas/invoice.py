@@ -12,7 +12,8 @@ class InvoiceBase(BaseModel):
     invoice_no: str = Field(..., max_length=50)
     direction: str = Field(..., pattern="^(in|out)$")
     invoice_type: str = Field(..., pattern="^(ordinary|special)$")
-    tax_rate: Decimal = Field(..., ge=0, le=1, max_digits=12, decimal_places=3)
+    tax_rate: Optional[Decimal] = Field(None, ge=0, le=1, max_digits=12, decimal_places=3,
+        description="整票税率摘要；单税率票填写，多税率票可留空")
     amount_without_tax: Decimal = Field(..., max_digits=12, decimal_places=2)
     tax_amount: Decimal = Field(..., max_digits=12, decimal_places=2)
     amount_with_tax: Decimal = Field(..., max_digits=12, decimal_places=2)
@@ -85,6 +86,10 @@ class InvoiceItemCreate(BaseModel):
         description="不含税单价。发票行金额 = quantity × unit_price（不含税）")
     tax_rate: Decimal = Field(..., ge=0, le=1, max_digits=12, decimal_places=3,
         description="行项税率，必填。一般纳税人13%/9%/6%，小规模1%，出口0%")
+    tax_amount: Optional[Decimal] = Field(None, max_digits=12, decimal_places=2,
+        description="票面行税额；多行含税票必填，单行票可留空用整票税额兜底")
+    amount_with_tax: Optional[Decimal] = Field(None, max_digits=12, decimal_places=2,
+        description="票面行含税金额；须等于数量×不含税单价+行税额")
 
 
 class InvoiceQuickCreate(BaseModel):
@@ -95,7 +100,8 @@ class InvoiceQuickCreate(BaseModel):
         description="价税合计。红字发票为负数。")
     tax_amount: Decimal = Field(..., max_digits=12, decimal_places=2,
         description="税额（外部输入，发票上的实际税额。必须手动填写，系统不推导。0税率发票可填0；红字发票为负数）")
-    tax_rate: Decimal = Field(..., ge=0, le=1, max_digits=12, decimal_places=3)
+    tax_rate: Optional[Decimal] = Field(None, ge=0, le=1, max_digits=12, decimal_places=3,
+        description="整票税率摘要；单税率票填写，多税率票可留空")
     counterparty_name: str = Field(..., max_length=200)
     seller_name: str = Field(..., max_length=200, description="销方名称")
     buyer_name: str = Field(..., max_length=200, description="买方名称")
@@ -151,7 +157,7 @@ class InvoiceQuickCreate(BaseModel):
     @model_validator(mode="after")
     def validate_tax_amount(self):
         """BR-27: tax_amount 必须手动输入，系统不推导。tax_rate > 0 时 tax_amount 必须非零。"""
-        if self.tax_rate > 0 and self.tax_amount == 0:
+        if self.tax_rate is not None and self.tax_rate > 0 and self.tax_amount == 0:
             raise BusinessError(code=ErrorCode.VALIDATION_ERROR, data={"details": "tax_rate > 0 时 tax_amount 必须手动填写，系统不再内部推导税额（BR-27）"})
         # 红字发票：价税合计与税额同为负数，且价税合计绝对值 >= 税额绝对值
         if (self.amount_with_tax >= 0 and self.tax_amount < 0) or (self.amount_with_tax < 0 and self.tax_amount > 0):

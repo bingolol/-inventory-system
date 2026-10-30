@@ -44,6 +44,12 @@ describe('InvoiceList', () => {
     expect(wrapper.vm.totalAmountWithTax).toBe(339)
   })
 
+  it('整票税率可空时显示多税率', () => {
+    const wrapper = createWrapper()
+    expect(wrapper.vm.taxRateText({ tax_rate: null })).toBe('多税率')
+    expect(wrapper.vm.taxRateText({ tax_rate: 0.13 })).toBe('13%')
+  })
+
   it('认证状态文本映射正确', () => {
     const wrapper = createWrapper()
     expect(wrapper.vm.certificationText('pending')).toBe('未认证')

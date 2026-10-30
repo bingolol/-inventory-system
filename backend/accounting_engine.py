@@ -14,7 +14,9 @@ from datetime import date
 from decimal import Decimal, ROUND_HALF_UP
 from typing import Optional, Dict, Any
 from enum import Enum
+from errors import BusinessError, ErrorCode
 from utils import _d, Q2
+from utils.price import line_tax_fallback_allowed
 # split removed — tax is external input (BR-27)
 
 
@@ -229,6 +231,124 @@ class AccountingEngine:
                     "diff": float(diff)
                 }
             )
+
+    def validate_invoice_line_amounts(
+        self,
+        lines: list[dict],
+        *,
+        amount_without_tax: Decimal,
+        tax_amount: Decimal,
+        amount_with_tax: Decimal,
+        is_normal_invoice: bool = True,
+    ) -> list[dict]:
+        """校验行金额与整票三项逐分相等，返回归一化行金额。
+
+        多行含税票必须有行税额；单行票可用整票税额兜底；零税额多行按 0 行税额。
+        红字发票暂沿用既有口径，不做行合计校验。
+        """
+        if not lines or not is_normal_invoice:
+            return []
+
+        header_net = _d(amount_without_tax).quantize(Q2)
+        header_tax = _d(tax_amount).quantize(Q2)
+        header_gross = _d(amount_with_tax).quantize(Q2)
+        normalized = []
+        for index, line in enumerate(lines, start=1):
+            quantity = _d(line['quantity'])
+            unit_price = _d(line['unit_price'])
+            line_net = (quantity * unit_price).quantize(Q2)
+            line_tax_raw = line.get('tax_amount')
+            line_gross_raw = line.get('amount_with_tax')
+            if line_tax_raw is None:
+                if not line_tax_fallback_allowed(len(lines), header_tax):
+                    raise BusinessError(
+                        code=ErrorCode.INVOICE_LINE_TAX_DETAIL_REQUIRED,
+                        data={'line': index},
+                    )
+                line_tax = header_tax if len(lines) == 1 else Decimal('0')
+                expected_gross = header_gross if len(lines) == 1 else line_net
+                if line_gross_raw is not None:
+                    provided_gross = _d(line_gross_raw).quantize(Q2)
+                    if provided_gross != expected_gross:
+                        raise AccountingError(
+                            code=AccountingErrorCode.INVOICE_AMOUNTS_NOT_BALANCED,
+                            message=(
+                                f'发票第 {index} 行含税 {provided_gross} 与可核算行含税 '
+                                f'{expected_gross} 不一致（行税额缺失时不得静默改写）'
+                            ),
+                            ai_instruction="STOP_RETRYING. 行税额缺失时，行含税必须与整票/行净额规则一致；请补录行税额。",
+                            accounting_rule="《小企业会计准则》§二/2.1 发票金额计算",
+                            calculation_detail={
+                                'line': index,
+                                'provided_gross': float(provided_gross),
+                                'expected_gross': float(expected_gross),
+                            },
+                        )
+                line_gross = expected_gross
+                if (line_net + line_tax).quantize(Q2) != line_gross:
+                    raise AccountingError(
+                        code=AccountingErrorCode.INVOICE_AMOUNTS_NOT_BALANCED,
+                        message=(
+                            f'发票第 {index} 行：不含税 {line_net} + 兜底行税额 {line_tax} '
+                            f'≠ 行含税 {line_gross}'
+                        ),
+                        ai_instruction="STOP_RETRYING. 单行/零税额多行的行含税必须等于行不含税+行税额，不能保留不一致的行含税。",
+                        accounting_rule="《小企业会计准则》§二/2.1 发票金额计算",
+                        calculation_detail={
+                            'line': index,
+                            'line_net': float(line_net),
+                            'line_tax': float(line_tax),
+                            'line_gross': float(line_gross),
+                        },
+                    )
+            else:
+                line_tax = _d(line_tax_raw).quantize(Q2)
+                if line_gross_raw is None:
+                    line_gross = (line_net + line_tax).quantize(Q2)
+                else:
+                    line_gross = _d(line_gross_raw).quantize(Q2)
+                    if (line_net + line_tax).quantize(Q2) != line_gross:
+                        raise AccountingError(
+                            code=AccountingErrorCode.INVOICE_AMOUNTS_NOT_BALANCED,
+                            message=(
+                                f'发票第 {index} 行：不含税 {line_net} + 行税额 {line_tax} '
+                                f'≠ 行含税 {line_gross}'
+                            ),
+                            ai_instruction="STOP_RETRYING. 核对行不含税、行税额和行含税，不能用整票金额反推行。",
+                            accounting_rule="《小企业会计准则》§二/2.1 发票金额计算",
+                            calculation_detail={
+                                'line': index,
+                                'line_net': float(line_net),
+                                'line_tax': float(line_tax),
+                                'line_gross': float(line_gross),
+                            },
+                        )
+            normalized.append({
+                'line_net': line_net,
+                'line_tax': line_tax,
+                'line_gross': line_gross,
+            })
+
+        sum_net = sum((row['line_net'] for row in normalized), Decimal('0')).quantize(Q2)
+        sum_tax = sum((row['line_tax'] for row in normalized), Decimal('0')).quantize(Q2)
+        sum_gross = sum((row['line_gross'] for row in normalized), Decimal('0')).quantize(Q2)
+        if (sum_net, sum_tax, sum_gross) != (header_net, header_tax, header_gross):
+            raise AccountingError(
+                code=AccountingErrorCode.INVOICE_AMOUNTS_NOT_BALANCED,
+                message=(
+                    f'发票行合计与整票不平：行不含税 {sum_net} / 整票 {header_net}，'
+                    f'行税额 {sum_tax} / 整票 {header_tax}，'
+                    f'行含税 {sum_gross} / 整票 {header_gross}'
+                ),
+                ai_instruction="STOP_RETRYING. 核对票面逐行金额与整票合计，不静默摊尾差。",
+                accounting_rule="《小企业会计准则》§二/2.1 发票金额计算",
+                calculation_detail={
+                    'sum_net': float(sum_net), 'header_net': float(header_net),
+                    'sum_tax': float(sum_tax), 'header_tax': float(header_tax),
+                    'sum_gross': float(sum_gross), 'header_gross': float(header_gross),
+                },
+            )
+        return normalized
 
     # ═══════════════════════════════════════════════════════════
     # 固定资产折旧

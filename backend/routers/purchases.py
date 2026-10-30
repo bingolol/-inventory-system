@@ -34,6 +34,8 @@ def _build_purchase_out(order, invoiced: bool = False):
             unit_price=item.unit_price_l1,
             tax_rate=item.tax_rate_l1,
             total_price=item.total_price_l1,
+            tax_amount=item.tax_amount_l1,
+            amount_with_tax=item.amount_with_tax_l1,
             notes=item.notes or "",
         ))
     return schemas.PurchaseOrderOut(

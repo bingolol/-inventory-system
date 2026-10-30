@@ -3,6 +3,7 @@ from datetime import datetime
 from sqlalchemy.orm import Session
 from events import emit
 from crud.base import log_op
+from errors import BusinessError, ErrorCode
 import models
 from commands.base import dispatch
 from commands.orders import CreateInvoice, CreateInvoiceWithFixedAsset
@@ -14,6 +15,7 @@ from schemas.receipt import ReceiptCreate
 from schemas.personal_advance import PersonalAdvanceCreate
 from services.intake_business import validate_business, last_move_id, voucher_summary
 from utils import Q2
+from utils.price import line_tax_fallback_allowed
 from decimal import Decimal
 
 def run_business(db: Session, account_id: int, operator: str, intake: models.InvoiceIntake,
@@ -44,28 +46,35 @@ def run_business(db: Session, account_id: int, operator: str, intake: models.Inv
             useful_life=f.useful_life, salvage_rate=f.salvage_rate), db)
         invoice, order, kind = created['invoice'], created['asset'], 'fixed_asset'
     else:
-        # 明细单价为含税口径；订单与发票明细仍按不含税存储，此处做行级价税分离。
-        # 各行分离的舍入尾差按"未舍入值-舍入值"余数法逐分归行（与下游分摊
-        # allocate_amount 同一策略），保证行不含税合计恰好等于价税合计减税额。
-        line_rows = []
-        for it in f.items:
-            line_gross = (it.unit_price * it.quantity).quantize(Q2)
-            exact_net = line_gross / (Decimal('1') + it.tax_rate)
-            line_rows.append([it, line_gross, exact_net.quantize(Q2), exact_net])
-        target_net = (f.amount_with_tax - f.tax_amount).quantize(Q2)
-        diff = (target_net - sum(row[2] for row in line_rows)).quantize(Q2)
-        steps = int(diff / Q2)
-        if steps:
-            ranked = sorted(range(len(line_rows)),
-                            key=lambda index: line_rows[index][3] - line_rows[index][2],
-                            reverse=steps > 0)
-            for index in ranked[:abs(steps)]:
-                line_rows[index][2] = (line_rows[index][2] + (Q2 if steps > 0 else -Q2)).quantize(Q2)
+        # 明细单价为含税口径；行税额来自票面或用户录入，净额 = 行含税 − 行税额。
+        # 多行含税票缺行税额时由事实校验拒绝；单行票用整票税额兜底。
         items = []
-        for it, _line_gross, line_net, _exact in line_rows:
+        for index, it in enumerate(f.items, start=1):
+            line_gross = (it.unit_price * it.quantity).quantize(Q2)
+            if it.tax_amount is None:
+                if not line_tax_fallback_allowed(len(f.items), f.tax_amount):
+                    raise BusinessError(
+                        code=ErrorCode.INVOICE_LINE_TAX_DETAIL_REQUIRED,
+                        data={'line': index},
+                    )
+                line_tax = f.tax_amount.quantize(Q2)
+            else:
+                line_tax = it.tax_amount.quantize(Q2)
+            line_net = (line_gross - line_tax).quantize(Q2)
+            if line_net < 0:
+                raise BusinessError(
+                    code=ErrorCode.INTAKE_LINE_TAX_CONFLICT,
+                    data={'reason': f'第 {index} 行税额大于行含税金额'},
+                )
             unit_net = (line_net / it.quantity).quantize(Decimal('0.000001'))
-            items.append({'product_id': it.product_id, 'quantity': it.quantity,
-                          'unit_price': str(unit_net), 'tax_rate': str(it.tax_rate)})
+            items.append({
+                'product_id': it.product_id,
+                'quantity': it.quantity,
+                'unit_price': str(unit_net),
+                'tax_rate': str(it.tax_rate),
+                'tax_amount': str(line_tax),
+                'amount_with_tax': str(line_gross),
+            })
         invoice = dispatch(CreateInvoice(**common_invoice,
         amount_without_tax=intake.amount_without_tax, issue_date=intake.issue_date.date(),
         business_date=f.actual_date, items=items,

@@ -36,6 +36,8 @@ describe('buildSaleInvoicePayload（不含税口径）', () => {
       quantity: 1,
       unit_price: 495.05,
       tax_rate: 0.01,
+      tax_amount: 4.95,
+      amount_with_tax: 500,
     })
   })
 
@@ -48,10 +50,11 @@ describe('buildSaleInvoicePayload（不含税口径）', () => {
         { product_id: 47, quantity: 1, unit_price: 20600, tax_rate: 0.06 },
       ],
     })
-    // 不含税 = 200 + 20600；税额 = 26 + 1236
+    // 不含税 = 200 + 20600；税额 = 26 + 1236；多税率整票摘要为空
     expect(payload.amount_without_tax).toBe(20800)
     expect(payload.tax_amount).toBe(1262)
     expect(payload.amount_with_tax).toBe(22062)
+    expect(payload.tax_rate).toBeNull()
   })
 
   it('除不尽时按行四舍五入，税额闭合', () => {
@@ -73,7 +76,9 @@ describe('buildSaleInvoicePayload（不含税口径）', () => {
       accountName,
       items: [{ product_id: 1, quantity: 1, unit_price: 10 }],
     })
+    expect(payload.tax_rate).toBe(0)
     expect(payload.items[0].tax_rate).toBe(0)
+    expect(payload.items[0].tax_amount).toBe(0)
     expect(payload.tax_amount).toBe(0)
     expect(payload.amount_with_tax).toBe(10)
   })

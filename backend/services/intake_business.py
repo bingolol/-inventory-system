@@ -1,6 +1,7 @@
 """已确认事实到既有业务命令的编排；不提交事务，不根据票面猜测交付或支付。"""
 import hashlib
 import json
+from decimal import Decimal
 from sqlalchemy import func
 import models
 from models_finance import AccountMove, AccountPeriod, Ledger, LedgerAccount
@@ -9,6 +10,7 @@ from commands.intake_commands import missing_posting_fields
 from errors import BusinessError, ErrorCode
 from services.taxpayer_history import resolve_identity_record
 from utils import Q2
+from utils.price import line_tax_fallback_allowed
 
 
 def validate_business(db, account_id, intake, facts):
@@ -34,6 +36,22 @@ def validate_business(db, account_id, intake, facts):
     # 明细单价为含税口径：各行含税合计必须等于价税合计，与票面习惯一致
     if f.business_kind in ('purchase', 'sale') and sum((it.unit_price * it.quantity).quantize(Q2) for it in f.items) != f.amount_with_tax:
         raise BusinessError(code=ErrorCode.INTAKE_AMOUNT_CONFLICT)
+    if f.business_kind in ('purchase', 'sale') and f.items:
+        if not line_tax_fallback_allowed(len(f.items), f.tax_amount):
+            for index, item in enumerate(f.items, start=1):
+                if item.tax_amount is None:
+                    raise BusinessError(
+                        code=ErrorCode.INVOICE_LINE_TAX_DETAIL_REQUIRED,
+                        data={'line': index},
+                    )
+        line_tax_values = [item.tax_amount for item in f.items]
+        if any(value is not None for value in line_tax_values):
+            line_tax_sum = sum((value or Decimal('0') for value in line_tax_values), Decimal('0')).quantize(Q2)
+            if line_tax_sum != f.tax_amount.quantize(Q2):
+                raise BusinessError(
+                    code=ErrorCode.INTAKE_LINE_TAX_CONFLICT,
+                    data={'reason': '行税额合计与整票税额不一致，请核对票面逐行税额'},
+                )
     if f.business_kind != 'expense':
         partner_model = models.Customer if f.business_kind == 'sale' else models.Supplier
         partner = db.query(partner_model).filter_by(id=f.partner_id, account_id=account_id).first()

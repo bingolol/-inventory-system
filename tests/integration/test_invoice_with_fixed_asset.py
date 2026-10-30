@@ -173,6 +173,39 @@ def test_invoice_amount_equals_asset_original_value(client):
         f"发票金额 {invoice_amount} != 资产原值 {asset_value}"
 
 
+def test_fixed_asset_invoice_skips_line_total_validation(client):
+    """固定资产票的占位明细不参与行合计，原值以整票金额为准（ADR-0004 例外）"""
+    pid = _create_product(client)
+    response = client.post("/api/invoices/quick", json={
+        "invoice_no": "FA-LINE-001",
+        "direction": "in",
+        "invoice_type": "ordinary",
+        "tax_rate": 0.13,
+        "amount_with_tax": 11300,
+        "tax_amount": 1300,
+        "counterparty_name": "供应商A",
+        "seller_name": "供应商A",
+        "buyer_name": "测试公司",
+        "issue_date": "2026-06-19",
+        "items": [{
+            "product_id": pid, "quantity": 1, "unit_price": 100, "tax_rate": 0.13,
+            "tax_amount": 13, "amount_with_tax": 113,
+        }],
+        "fixed_asset": {
+            "asset_code": "FA-LINE-001",
+            "asset_name": "测试设备",
+            "salvage_rate": 0.05,
+            "useful_life": 60,
+            "start_date": "2026-06-19",
+        },
+    }, headers={"X-Account-ID": "1"})
+
+    assert response.status_code == 200, response.text
+    data = _extract_data(response.json())
+    assert data["related_order_type"] == "fixed_asset"
+    assert Decimal(data["fixed_asset"]["original_value"]) == Decimal("11300.00")
+
+
 # ── Behavior 2: 发票金额三件套自动计算且平衡（Critical）──
 
 @pytest.mark.golden

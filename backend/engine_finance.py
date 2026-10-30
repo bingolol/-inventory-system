@@ -10,6 +10,7 @@ import models
 from finance_integration import post_journal, reverse_journal
 from operation_result import EntityType
 from utils import Q2
+from utils.price import line_tax_fallback_allowed
 # BR-27: 税额是实体字段，引擎只读不推导
 from errors import BusinessError, ErrorCode
 from enums import OrderStatus
@@ -91,12 +92,73 @@ class FinanceEngine:
             return False
         return order.input_tax_deducted_l1 is not False
 
+    @staticmethod
+    def require_known_line_tax_allocation(order):
+        """多行含税采购必须有票面逐行税额，且行/票合计一致。"""
+        items = list(order.items)
+        if len(items) <= 1:
+            return
+        header_tax_value = order.tax_amount_l1
+        header_tax = Decimal(str(header_tax_value or 0)).quantize(Q2)
+        has_evidence = all(
+            item.tax_amount_l1 is not None and item.amount_with_tax_l1 is not None
+            for item in items
+        )
+        if has_evidence:
+            line_tax = sum(
+                (Decimal(str(item.tax_amount_l1)) for item in items), Decimal("0")
+            ).quantize(Q2)
+            line_gross = sum(
+                (Decimal(str(item.amount_with_tax_l1)) for item in items), Decimal("0")
+            ).quantize(Q2)
+            for item in items:
+                line_net = Decimal(str(item.total_price_l1))
+                line_tax_item = Decimal(str(item.tax_amount_l1))
+                line_gross_item = Decimal(str(item.amount_with_tax_l1))
+                if (line_net + line_tax_item).quantize(Q2) != line_gross_item.quantize(Q2):
+                    raise BusinessError(
+                        code=ErrorCode.VALIDATION_ERROR,
+                        data={"details": f"商品 {item.product_id} 行不含税+行税额≠行含税"},
+                    )
+            if line_tax != header_tax or line_gross != Decimal(str(order.total_price_l1)).quantize(Q2):
+                raise BusinessError(
+                    code=ErrorCode.VALIDATION_ERROR,
+                    data={"details": (
+                        f"采购行合计与整票不平：行税额 {line_tax}/{header_tax}，"
+                        f"行含税 {line_gross}/{order.total_price_l1}"
+                    )},
+                )
+            return
+        if header_tax_value is None:
+            raise BusinessError(code=ErrorCode.ORDER_LINE_TAX_DETAIL_REQUIRED)
+        if not line_tax_fallback_allowed(len(items), header_tax_value):
+            raise BusinessError(code=ErrorCode.ORDER_LINE_TAX_DETAIL_REQUIRED)
+
+    def non_deductible_purchase_costs(self, order):
+        """按票面行含税额取不可抵扣成本；缺行税额时仅单行/零税额多行可兜底。"""
+        self.require_known_line_tax_allocation(order)
+        items = sorted(order.items, key=lambda item: item.id)
+        if all(item.amount_with_tax_l1 is not None for item in items):
+            costs = [Decimal(str(item.amount_with_tax_l1)).quantize(Q2) for item in items]
+        elif len(items) == 1:
+            costs = [Decimal(str(order.total_price_l1)).quantize(Q2)]
+        else:
+            costs = [Decimal(str(item.total_price_l1)).quantize(Q2) for item in items]
+        total = sum(costs, Decimal("0")).quantize(Q2)
+        if total != Decimal(str(order.total_price_l1)).quantize(Q2):
+            raise BusinessError(
+                code=ErrorCode.VALIDATION_ERROR,
+                data={"details": f"采购行含税合计 {total} ≠ 订单价税合计 {order.total_price_l1}"},
+            )
+        return costs
+
     def record_purchase(self, order, *, force=False):
         if not order or not order.items:
             raise BusinessError(
                 code=ErrorCode.VALIDATION_ERROR,
                 data={"details": "采购单无明细，无法生成凭证"}
             )
+        self.require_known_line_tax_allocation(order)
 
         config = self._account_config(order.purchase_date_l1)
         enable_vat = self.input_vat_deductible(order, config)
@@ -113,10 +175,9 @@ class FinanceEngine:
         total_without_tax = (total_with_tax - tax_amount).quantize(Q2)
 
         items = []
-        from utils.price import allocate_amount
         ordered_items = sorted(order.items, key=lambda item: item.id)
         gross_costs = (None if enable_vat else
-                       allocate_amount([item.total_price_l1 for item in ordered_items], total_with_tax))
+                       self.non_deductible_purchase_costs(order))
         for index, item in enumerate(ordered_items):
             product = self.db.query(models.Product).filter(
                 models.Product.id == item.product_id,
@@ -128,9 +189,12 @@ class FinanceEngine:
                     data={"order_type": "商品", "order_id": item.product_id},
                 )
             track_inv = product.track_inventory_l3
-            total_with_tax_per_item = (item.total_price_l1 / total_without_tax * total_with_tax).quantize(Q2) if total_without_tax and total_without_tax != 0 else Decimal("0")
             if gross_costs is not None:
                 total_with_tax_per_item = gross_costs[index]
+            elif item.amount_with_tax_l1 is not None:
+                total_with_tax_per_item = Decimal(str(item.amount_with_tax_l1)).quantize(Q2)
+            else:
+                total_with_tax_per_item = (item.total_price_l1 / total_without_tax * total_with_tax).quantize(Q2) if total_without_tax and total_without_tax != 0 else Decimal("0")
             items.append({
                 "product_id": item.product_id,
                 "total_price": item.total_price_l1,

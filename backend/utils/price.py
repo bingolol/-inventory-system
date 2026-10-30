@@ -2,7 +2,7 @@
 
 所有涉及含税/不含税转换的业务代码必须通过此模块。
 """
-from decimal import Decimal, ROUND_HALF_UP, ROUND_DOWN
+from decimal import Decimal, ROUND_HALF_UP
 from utils import Q2
 
 
@@ -17,6 +17,15 @@ def _d(v):
 def quantize(x):
     """统一精确保存：ROUND_HALF_UP"""
     return _d(x).quantize(Q2, rounding=ROUND_HALF_UP)
+
+
+def line_tax_fallback_allowed(line_count: int, total_tax) -> bool:
+    """口径11：单行票可用整票税额兜底；整票税额为 0 的多行票允许不填行税额。
+
+    兜底值取整票税额：单行即整票税额；多行零税额时整票税额本身就是 0，
+    各行按 0 处理。total_tax 传已确认的整票税额，未知缺失由调用方先行拒绝。
+    """
+    return line_count == 1 or _d(total_tax) == 0
 
 
 def without_tax_from(amount_with_tax: Decimal, tax_amount: Decimal) -> Decimal:
@@ -37,15 +46,3 @@ def split_amounts(amount_with_tax: Decimal, tax_rate: Decimal):
     amount_without_tax = (a / (Decimal("1") + r)).quantize(Q2, rounding=ROUND_HALF_UP)
     tax_amount = (a - amount_without_tax).quantize(Q2, rounding=ROUND_HALF_UP)
     return amount_without_tax, tax_amount
-
-
-def allocate_amount(line_amounts, total):
-    """正数金额按占比分摊，余分按小数余数分配，保证合计及各行非负。"""
-    base = sum(line_amounts)
-    exact = [amount / base * total for amount in line_amounts]
-    allocated = [amount.quantize(Q2, rounding=ROUND_DOWN) for amount in exact]
-    cents = int((quantize(total) - sum(allocated)) / Q2)
-    ranked = sorted(range(len(exact)), key=lambda index: (-(exact[index] - allocated[index]), index))
-    for index in ranked[:cents]:
-        allocated[index] += Q2
-    return allocated

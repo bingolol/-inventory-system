@@ -137,10 +137,14 @@ def check_as02(db: Session, context: dict) -> List[RuleViolation]:
             detail={"invoice_id": invoice_id, "diff": float(diff)},
         ))
 
-    # 校验税率非硬编码(查税率是否合法)
-    tax_rate = inv.tax_rate_l1 or Decimal("0")
+    # 校验税率非硬编码(查税率是否合法)；多税率票的整票税率为空。
+    # ORM 刚赋值的行税率可能是字符串，比较前统一转 Decimal。
+    def _rate(value):
+        return Decimal(str(value)) if value is not None else None
+
     valid_rates = get_legal_rate_values()
-    if tax_rate not in valid_rates:
+    tax_rate = _rate(inv.tax_rate_l1)
+    if tax_rate is not None and tax_rate not in valid_rates:
         violations.append(_make_violation(
             "AS-02",
             f"发票 {invoice_id} 税率 {tax_rate} 非法,不在合法税率集 {{0.01, 0.03, 0.06, 0.09, 0.13}} 中",
@@ -148,6 +152,48 @@ def check_as02(db: Session, context: dict) -> List[RuleViolation]:
             field="Invoice.tax_rate_l1",
             detail={"invoice_id": invoice_id, "tax_rate": float(tax_rate)},
         ))
+
+    items = list(inv.items or [])
+    for item in items:
+        item_rate = _rate(item.tax_rate_l1)
+        if item_rate is None or item_rate not in valid_rates:
+            violations.append(_make_violation(
+                "AS-02",
+                f"发票 {invoice_id} 第 {item.id} 行税率 {item.tax_rate_l1} 非法",
+                fix_hint="检查发票行税率录入",
+                field="InvoiceItem.tax_rate_l1",
+                detail={"invoice_id": invoice_id, "item_id": item.id},
+            ))
+
+    # 行税额已落库时，校验行合计与整票三项逐分一致。
+    # 固定资产票的占位明细不参与行合计，原值以整票金额为准（ADR-0004 边界）。
+    if (inv.related_order_type != 'fixed_asset' and items
+            and all(item.tax_amount_l1 is not None and item.amount_with_tax_l1 is not None
+                    for item in items)):
+        sum_net = sum(Decimal(str(item.total_price_l1 or 0)) for item in items)
+        sum_tax = sum(Decimal(str(item.tax_amount_l1 or 0)) for item in items)
+        sum_gross = sum(Decimal(str(item.amount_with_tax_l1 or 0)) for item in items)
+        if (sum_net != without_tax or sum_tax != tax_amount or sum_gross != with_tax):
+            violations.append(_make_violation(
+                "AS-02",
+                f"发票 {invoice_id} 行合计与整票不平：不含税 {sum_net}/{without_tax}，"
+                f"税额 {sum_tax}/{tax_amount}，含税 {sum_gross}/{with_tax}",
+                fix_hint="核对发票逐行金额与整票合计，不能用整票金额反推行",
+                field="InvoiceItem.amount_with_tax_l1",
+                detail={"invoice_id": invoice_id},
+            ))
+        for item in items:
+            line_diff = (Decimal(str(item.total_price_l1 or 0))
+                         + Decimal(str(item.tax_amount_l1 or 0))
+                         - Decimal(str(item.amount_with_tax_l1 or 0)))
+            if line_diff != 0:
+                violations.append(_make_violation(
+                    "AS-02",
+                    f"发票 {invoice_id} 第 {item.id} 行不含税+行税额≠行含税（差 {line_diff}）",
+                    fix_hint="核对行不含税金额、行税额和行含税金额",
+                    field="InvoiceItem.amount_with_tax_l1",
+                    detail={"invoice_id": invoice_id, "item_id": item.id},
+                ))
 
     return violations
 
