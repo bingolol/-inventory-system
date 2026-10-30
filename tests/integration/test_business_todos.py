@@ -152,8 +152,8 @@ def test_assistant_shares_todos_and_rejects_account_override(client):
                              headers=headers(other)).json()['items']
     own_keys = {item['key'] for item in listing(client)['items']}
     other_keys = {item['key'] for item in other_items}
-    # 新账本身份基线从建账当天起，早于 as_of 只能有补录身份待办；不得出现别的账本待办。
-    assert other_keys == {'taxpayer-identity:backfill'}
+    # 新账本按 2025-12-01 基线已有确认身份；as_of 晚于基线不应再有补录待办，也不得出现别的账本待办。
+    assert other_keys == set()
     assert other_keys.isdisjoint(own_keys)
     attempt = client.post('/api/business-todos/decision', json={'key': task['key'], 'as_of': '2026-10-24',
         'expected_fingerprint': task['fingerprint'], 'expected_revision': 0, 'action': 'defer', 'reason': '不得跨账本'}, headers=headers(other))
