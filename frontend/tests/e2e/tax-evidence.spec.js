@@ -68,6 +68,7 @@ test('缺少必填资料位置时不提交并提示', async ({ page }) => {
   await section.getByRole('button', { name: '添加证据' }).click()
   await section.getByLabel('税种或费用名称', { exact: true }).fill('虚构缺资料税费')
   await section.getByRole('button', { name: '保存证据' }).click()
-  await expect(section.getByText('请填写税种、原始资料位置及资料中的位置。')).toBeVisible()
+  await expect(section.getByText('请填写原始资料位置')).toBeVisible()
+  await expect(section.getByText('请填写资料中的位置')).toBeVisible()
   await expect(section.locator('.evidence-form')).toBeVisible()
 })

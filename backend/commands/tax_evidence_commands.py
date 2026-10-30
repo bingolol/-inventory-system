@@ -15,7 +15,10 @@ class RecordHistoricalTaxEvidence(Command):
 
 @register(RecordHistoricalTaxEvidence)
 class RecordHistoricalTaxEvidenceHandler(CommandHandler):
+    """登记一条历史税务证据，只写证据表与审计日志。"""
+
     def handle(self, cmd, db):
+        """校验来源与更正关系后保存证据，不触发任何会计或申报副作用。"""
         data = HistoricalTaxEvidenceInput.model_validate(cmd.data)
         if db.query(HistoricalTaxEvidence.id).filter_by(account_id=cmd.account_id, source_key=data.source_key).first():
             raise BusinessError(code=ErrorCode.DUPLICATE_ENTRY, data={'details': '该账本已有相同来源标识的历史税务证据，请先查询核对'})

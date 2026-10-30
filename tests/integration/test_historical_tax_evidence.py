@@ -68,7 +68,7 @@ def test_evidence_is_separate_per_ledger_and_no_cross_ledger_correction(client):
     assert client.get('/api/historical-tax-evidence', headers=other_headers).json()['total'] == 0
     blocked = client.post('/api/historical-tax-evidence', headers=other_headers,
                           json=_fact('fictional-foreign', supersedes_id=original.json()['id']))
-    assert blocked.status_code in (400, 404, 422), blocked.text
+    assert blocked.status_code == 422, blocked.text
     new = client.post('/api/historical-tax-evidence', headers=other_headers, json=_fact())
     assert new.status_code == 200, new.text
     assert client.get('/api/historical-tax-evidence', headers=human).json()['total'] == 1

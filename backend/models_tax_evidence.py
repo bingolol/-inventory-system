@@ -5,6 +5,8 @@ from database import Base
 
 
 class HistoricalTaxEvidence(Base):
+    """历史申报/缴款证据，只保存来源与事实。"""
+
     __tablename__ = 'historical_tax_evidence'
     __table_args__ = (UniqueConstraint('account_id', 'source_key', name='uq_tax_evidence_source'),)
     id = Column(Integer, primary_key=True)
