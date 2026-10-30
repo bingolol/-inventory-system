@@ -458,6 +458,7 @@ class CreatePaymentHandler(CommandHandler):
                 expense.payment_status = "paid"
                 expense.payment_id = payment.id
 
+        purchase_order = None
         if data.related_entity_type == "purchase_order":
             purchase_order = db.query(PurchaseOrder).filter(
                 PurchaseOrder.id == data.related_entity_id,
@@ -480,7 +481,7 @@ class CreatePaymentHandler(CommandHandler):
         if debit_code == '2202' and data.related_entity_type in ('purchase_order', 'expense', 'fixed_asset'):
             from crud.business_settlement import payable_partner
             partner_id, _ = payable_partner(db, account_id, data.related_entity_type, data.related_entity_id)
-        post_journal(db, account_id, "payment", {
+        journal_source = {
             "amount": to_decimal(data.amount),
             "withholding_tax_amount": to_decimal(data.withholding_tax_amount),
             "date": data.payment_date.strftime("%Y-%m-%d"),
@@ -492,7 +493,12 @@ class CreatePaymentHandler(CommandHandler):
             # BR-REV: 补 source_model/source_id，使 reverse_journal("payment", payment.id) 能定位原凭证
             "source_model": "payment",
             "source_id": payment.id,
-        })
+        }
+        if purchase_order:
+            # 指定关联采购单的应付凭证优先核销，其余按先发生先核销
+            journal_source["reconcile_priority_model"] = EntityType.PURCHASE_ORDER
+            journal_source["reconcile_priority_id"] = purchase_order.id
+        post_journal(db, account_id, "payment", journal_source)
 
         db.flush()
         log_op(db, account_id, "create", "payment", payment.id,
@@ -599,7 +605,7 @@ class CreateReceiptHandler(CommandHandler):
             if sale_order:
                 sale_order.payment_status = "paid"
 
-        post_journal(db, account_id, "receipt", {
+        journal_source = {
             "amount": to_decimal(data.amount),
             "date": data.receipt_date.strftime("%Y-%m-%d"),
             "partner_id": sale_order.customer_id if sale_order else None,
@@ -607,7 +613,12 @@ class CreateReceiptHandler(CommandHandler):
             # BR-REV: 补 source_model/source_id，使 reverse_journal("receipt", receipt.id) 能定位原凭证
             "source_model": "receipt",
             "source_id": receipt.id,
-        })
+        }
+        if sale_order:
+            # 指定关联销售单的应收凭证优先核销，其余按先发生先核销
+            journal_source["reconcile_priority_model"] = EntityType.SALE_ORDER
+            journal_source["reconcile_priority_id"] = sale_order.id
+        post_journal(db, account_id, "receipt", journal_source)
 
         db.flush()
         log_op(db, account_id, "create", "receipt", receipt.id,

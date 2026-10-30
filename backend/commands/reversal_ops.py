@@ -85,8 +85,9 @@ def reverse_single_receipt(db, account_id: int, receipt_id: int, call_reverse_jo
         )
         reversal.bank_transaction_id = reversal_tx.id
 
-        if call_reverse_journal:
-            reverse_journal(db, account_id, EntityType.RECEIPT, receipt.id)
+    if call_reverse_journal:
+        # 无论是否走银行（现金收款也过账），红冲都必须反向原凭证
+        reverse_journal(db, account_id, EntityType.RECEIPT, receipt.id)
 
     if receipt.related_entity_type == EntityType.SALE_ORDER:
         sale = db.query(models.SaleOrder).filter(
@@ -158,8 +159,9 @@ def reverse_single_payment(db, account_id: int, payment_id: int, call_reverse_jo
         )
         reversal.bank_transaction_id = reversal_tx.id
 
-        if call_reverse_journal:
-            reverse_journal(db, account_id, EntityType.PAYMENT, payment.id)
+    if call_reverse_journal:
+        # 无论是否走银行（现金付款也过账），红冲都必须反向原凭证
+        reverse_journal(db, account_id, EntityType.PAYMENT, payment.id)
 
     if payment.related_entity_type == EntityType.PURCHASE_ORDER:
         po = db.query(models.PurchaseOrder).filter(
