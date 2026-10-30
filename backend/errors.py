@@ -235,8 +235,8 @@ ERROR_REGISTRY: dict[ErrorCode, tuple[int, ActionType, str, str]] = {
     ),
     ErrorCode.ORDER_LINE_TAX_DETAIL_REQUIRED: (
         422, ActionType.USER_INPUT,
-        "采购单包含多行含税商品或不同税率，系统尚未保存票面逐行税额，无法准确计算成本或退货，请保留原始发票并等待支持逐行税额后处理。",
-        "STOP_RETRYING. 不要按税率推算票面税额或将整票税额按金额比例分摊；需要票面逐行税额及系统支持。"
+        "采购单多行缺少票面行税额，无法准确计算成本或退货；请按票面逐行补录税额，或从带行税额的发票重新生成采购单（整票税额为 0 的多行可不填）。",
+        "STOP_RETRYING. 不要按税率推算票面税额或将整票税额按金额比例分摊；请向用户索取票面逐行税额。"
     ),
     ErrorCode.ORDER_DUPLICATE_PRODUCT: (
         422, ActionType.USER_INPUT,

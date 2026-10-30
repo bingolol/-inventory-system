@@ -3,6 +3,7 @@ from datetime import datetime
 from sqlalchemy.orm import Session
 from events import emit
 from crud.base import log_op
+from errors import BusinessError, ErrorCode
 import models
 from commands.base import dispatch
 from commands.orders import CreateInvoice, CreateInvoiceWithFixedAsset
@@ -14,6 +15,7 @@ from schemas.receipt import ReceiptCreate
 from schemas.personal_advance import PersonalAdvanceCreate
 from services.intake_business import validate_business, last_move_id, voucher_summary
 from utils import Q2
+from utils.price import line_tax_fallback_allowed
 from decimal import Decimal
 
 def run_business(db: Session, account_id: int, operator: str, intake: models.InvoiceIntake,
@@ -50,7 +52,7 @@ def run_business(db: Session, account_id: int, operator: str, intake: models.Inv
         for index, it in enumerate(f.items, start=1):
             line_gross = (it.unit_price * it.quantity).quantize(Q2)
             if it.tax_amount is None:
-                if len(f.items) > 1:
+                if not line_tax_fallback_allowed(len(f.items), f.tax_amount):
                     raise BusinessError(
                         code=ErrorCode.INVOICE_LINE_TAX_DETAIL_REQUIRED,
                         data={'line': index},

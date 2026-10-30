@@ -4,6 +4,7 @@
 冲红级联逻辑在 _cascade.py。
 """
 
+from collections import Counter
 from dataclasses import dataclass, field
 from datetime import datetime
 from decimal import Decimal
@@ -94,6 +95,9 @@ class CreateInvoiceHandler(CommandHandler):
                 code=ErrorCode.INVOICE_DUPLICATE_NUMBER,
                 data={"invoice_number": cmd.invoice_no}
             )
+        dup_pids = [pid for pid, cnt in Counter(it['product_id'] for it in cmd.items).items() if cnt > 1]
+        if dup_pids:
+            raise BusinessError(code=ErrorCode.ORDER_DUPLICATE_PRODUCT, data={"product_ids": dup_pids})
         validate_link_target(db, cmd.account_id, cmd.related_order_type, cmd.related_order_id)
         _engine.validate_invoice_amounts(
             amount_without_tax=cmd.amount_without_tax,

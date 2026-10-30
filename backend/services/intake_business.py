@@ -10,6 +10,7 @@ from commands.intake_commands import missing_posting_fields
 from errors import BusinessError, ErrorCode
 from services.taxpayer_history import resolve_identity_record
 from utils import Q2
+from utils.price import line_tax_fallback_allowed
 
 
 def validate_business(db, account_id, intake, facts):
@@ -36,7 +37,7 @@ def validate_business(db, account_id, intake, facts):
     if f.business_kind in ('purchase', 'sale') and sum((it.unit_price * it.quantity).quantize(Q2) for it in f.items) != f.amount_with_tax:
         raise BusinessError(code=ErrorCode.INTAKE_AMOUNT_CONFLICT)
     if f.business_kind in ('purchase', 'sale') and f.items:
-        if len(f.items) > 1 and f.tax_amount != 0:
+        if not line_tax_fallback_allowed(len(f.items), f.tax_amount):
             for index, item in enumerate(f.items, start=1):
                 if item.tax_amount is None:
                     raise BusinessError(

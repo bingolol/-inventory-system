@@ -19,6 +19,15 @@ def quantize(x):
     return _d(x).quantize(Q2, rounding=ROUND_HALF_UP)
 
 
+def line_tax_fallback_allowed(line_count: int, total_tax) -> bool:
+    """口径11：单行票可用整票税额兜底；整票税额为 0 的多行票允许不填行税额。
+
+    兜底值取整票税额：单行即整票税额；多行零税额时整票税额本身就是 0，
+    各行按 0 处理。total_tax 传已确认的整票税额，未知缺失由调用方先行拒绝。
+    """
+    return line_count == 1 or _d(total_tax) == 0
+
+
 def without_tax_from(amount_with_tax: Decimal, tax_amount: Decimal) -> Decimal:
     """含税金额 - 税额 → 不含税金额（BR-27 合规）"""
     a = _d(amount_with_tax)

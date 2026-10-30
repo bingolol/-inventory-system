@@ -319,3 +319,29 @@ def test_single_line_line_tax_mismatch_is_rejected(client):
     assert response.status_code == 422, response.text
     assert '行税额' in response.text
     assert client.get('/api/invoices', headers=_headers()).json()['total'] == 0
+
+
+def test_multi_line_cent_difference_is_rejected(client):
+    """规格边界：Σ行与整票差 0.01 也必须拒绝，不静默吸收尾差。"""
+    _switch_to_general(client)
+    product_a = ensure_test_product()
+    product_b, _ = api_create_product(client, _headers())
+    payload = _sale_invoice_payload(product_a, product_b)
+    payload['amount_with_tax'] = '219.01'
+    before = client.get('/api/invoices', headers=_headers()).json()['total']
+    response = _post_quick(client, payload)
+    assert response.status_code == 422, response.text
+    assert '不平' in response.text
+    assert client.get('/api/invoices', headers=_headers()).json()['total'] == before
+
+
+def test_duplicate_product_lines_are_rejected(client):
+    """口径4：同一商品两行按票据异常拒绝，不静默合并。"""
+    _switch_to_general(client)
+    product_id = ensure_test_product()
+    payload = _sale_invoice_payload(product_id, product_id)
+    before = client.get('/api/invoices', headers=_headers()).json()['total']
+    response = _post_quick(client, payload)
+    assert response.status_code == 422, response.text
+    assert '重复' in response.text
+    assert client.get('/api/invoices', headers=_headers()).json()['total'] == before

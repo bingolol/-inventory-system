@@ -190,7 +190,7 @@ def update_purchase_items(db, account_id, operator, order_id, items, supplier_id
     if any(item.tax_amount_l1 is not None or item.amount_with_tax_l1 is not None for item in order.items):
         raise BusinessError(
             code=ErrorCode.VALIDATION_ERROR,
-            data={"details": "采购单已有票面行税额，不能直接修改明细；请通过发票行更正（#102）"},
+            data={"details": "采购单已有票面行税额，不能直接修改明细；行税额以发票行为真相源，请更正发票或红冲重录后重新生成采购单。"},
             ai_instruction="STOP_RETRYING. 发票驱动的采购行税额是真相源，不能通过采购明细编辑清空或重写。",
         )
     if any(
@@ -200,8 +200,8 @@ def update_purchase_items(db, account_id, operator, order_id, items, supplier_id
     ):
         raise BusinessError(
             code=ErrorCode.VALIDATION_ERROR,
-            data={"details": "采购明细更新暂不接受行税额；请通过发票行更正（#102）"},
-            ai_instruction="STOP_RETRYING. 采购明细编辑不写入行税额；使用发票行更正流程。",
+            data={"details": "采购明细更新不接受行税额字段；行税额由发票行同步，不能在此填写。"},
+            ai_instruction="STOP_RETRYING. 采购明细编辑不写入行税额；行税额只能来自发票行。",
         )
 
     from finance_orchestrator import FinanceOrchestrator

@@ -16,6 +16,7 @@ from typing import Optional, Dict, Any
 from enum import Enum
 from errors import BusinessError, ErrorCode
 from utils import _d, Q2
+from utils.price import line_tax_fallback_allowed
 # split removed — tax is external input (BR-27)
 
 
@@ -259,7 +260,7 @@ class AccountingEngine:
             line_tax_raw = line.get('tax_amount')
             line_gross_raw = line.get('amount_with_tax')
             if line_tax_raw is None:
-                if len(lines) > 1 and header_tax != 0:
+                if not line_tax_fallback_allowed(len(lines), header_tax):
                     raise BusinessError(
                         code=ErrorCode.INVOICE_LINE_TAX_DETAIL_REQUIRED,
                         data={'line': index},
