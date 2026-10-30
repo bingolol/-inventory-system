@@ -3,13 +3,15 @@
 - 新付款（payment_method=private_advance）在付款凭证之外生成一条垫付明细，
   明细不单独过账，避免 2241 重复挂账。
 - 旧付款可通过补建入口挂接明细，但必须先核对原付款凭证确实贷记 2241。
+- 个人垫付采购（发票 quick 接口 payment_method=private_advance）同样生成明细，
+  挂接到采购单；冲红/取消采购单时同步关账。
 """
-from datetime import date
+from datetime import date, datetime
 from decimal import Decimal
 from typing import Optional
 
 import models
-from enums import PERSONAL_ADVANCE_DEBIT_ACCOUNTS
+from enums import PERSONAL_ADVANCE_DEBIT_ACCOUNTS, OrderStatus, PaymentMethod
 from errors import BusinessError, ErrorCode
 from finance_integration import get_or_create_ledger_id
 from models_finance import AccountMove, AccountMoveLine, LedgerAccount
@@ -18,6 +20,7 @@ from utils.sequencer import next_advance_no
 
 LINKED_ENTITY_TYPE = "payment"
 LINKED_EXPENSE_TYPE = "expense_direct"
+LINKED_PURCHASE_TYPE = "purchase_order"
 
 
 def get_linked_expense_advance(db, account_id: int, expense_id: int):
@@ -101,12 +104,13 @@ def create_linked_advance(db, account_id: int, payment, *, advancer_name: str,
     return advance
 
 
-def _payment_journal_rows(db, account_id: int, payment_id: int):
+def _posted_journal_rows(db, account_id: int, source_model: str, source_id: int):
+    """读取已过账凭证行：(科目编码, 借方, 贷方)。补建/生成明细前核对凭证用。"""
     ledger_id = get_or_create_ledger_id(db, account_id)
     move = db.query(AccountMove).filter(
         AccountMove.ledger_id == ledger_id,
-        AccountMove.source_model == "payment",
-        AccountMove.source_id == payment_id,
+        AccountMove.source_model == source_model,
+        AccountMove.source_id == source_id,
         AccountMove.is_reversal == False,
         AccountMove.state == "posted",
     ).order_by(AccountMove.id.desc()).first()
@@ -119,6 +123,10 @@ def _payment_journal_rows(db, account_id: int, payment_id: int):
         (account.code, _d(line.debit_l2), _d(line.credit_l2))
         for line, account in rows
     ]
+
+
+def _payment_journal_rows(db, account_id: int, payment_id: int):
+    return _posted_journal_rows(db, account_id, "payment", payment_id)
 
 
 def _advance_debit_code(rows) -> Optional[str]:
@@ -194,3 +202,165 @@ def link_existing_payment(db, account_id: int, payment, *, advancer_name: str,
         advancer_name=advancer_name, debit_account_code=debit_code,
         description=description or f"由付款单 #{payment.id} 补建垫付明细",
     )
+
+
+# ═══════════════════════════════════════════════════════════
+# 个人垫付采购 — 明细与采购单的关联
+# ═══════════════════════════════════════════════════════════
+
+def _advance_date_to_datetime(value) -> datetime:
+    if isinstance(value, datetime):
+        return value
+    if isinstance(value, date):
+        return datetime.combine(value, datetime.min.time())
+    return datetime.fromisoformat(str(value))
+
+
+def get_linked_purchase_advance(db, account_id: int, purchase_order_id: int):
+    return db.query(models.PersonalAdvance).filter(
+        models.PersonalAdvance.account_id == account_id,
+        models.PersonalAdvance.settled_entity_type == LINKED_PURCHASE_TYPE,
+        models.PersonalAdvance.settled_entity_id == purchase_order_id,
+    ).first()
+
+
+def create_linked_purchase_advance(db, account_id: int, order, *, advancer_name: str,
+                                   advance_date, description: str = ""):
+    """为个人垫付采购单生成垫付明细。
+
+    明细不单独过账：2241 负债由采购凭证（贷 2241 价税合计）承载，
+    明细只负责按人追溯与偿还台账。生成前核对凭证确已贷记 2241。
+    """
+    if getattr(order, "payment_method", None) != PaymentMethod.PRIVATE_ADVANCE:
+        raise BusinessError(
+            code=ErrorCode.VALIDATION_ERROR,
+            data={"details": f"采购单 #{order.id} 不是个人垫付采购，不能生成垫付明细"},
+        )
+    existing = get_linked_purchase_advance(db, account_id, order.id)
+    if existing:
+        raise BusinessError(
+            code=ErrorCode.DUPLICATE_ENTRY,
+            data={"details": f"采购单 #{order.id} 已有垫付明细 #{existing.id}（{existing.advance_no}），不能重复建单",
+                  "purchase_order_id": order.id, "advance_id": existing.id},
+            ai_instruction="STOP_RETRYING. 该采购已关联垫付明细，请直接偿还或冲红原记录。",
+        )
+    name = (advancer_name or "").strip()
+    if not name:
+        raise BusinessError(
+            code=ErrorCode.VALIDATION_ERROR,
+            data={"details": "个人垫付采购必须明确填写实际垫付人姓名"},
+            ai_instruction="STOP_RETRYING. 请由用户提供实际垫付人，不得使用默认姓名。",
+        )
+    if order.total_price_l1 is None or _d(order.total_price_l1) <= 0:
+        raise BusinessError(
+            code=ErrorCode.VALIDATION_ERROR,
+            data={"details": f"采购单 #{order.id} 价税合计无效，不能生成垫付明细"},
+        )
+    order_date = order.purchase_date_l1.date() if isinstance(order.purchase_date_l1, datetime) else order.purchase_date_l1
+    advance_dt = _advance_date_to_datetime(advance_date)
+    if advance_dt.date() < order_date:
+        raise BusinessError(
+            code=ErrorCode.VALIDATION_ERROR,
+            data={"details": f"垫付日期 {advance_dt.date()} 早于采购日期 {order_date}，属于预付场景；请分别核对并记录预付款"},
+        )
+    rows = _posted_journal_rows(db, account_id, LINKED_PURCHASE_TYPE, order.id)
+    if not rows:
+        raise BusinessError(
+            code=ErrorCode.VALIDATION_ERROR,
+            data={"details": f"未找到采购单 #{order.id} 的已过账凭证，不能生成垫付明细"},
+        )
+    credit_2241 = sum((credit for code, _, credit in rows if code.startswith("2241")), Decimal("0"))
+    credit_cash = sum((credit for code, _, credit in rows if code.startswith(("1001", "1002"))), Decimal("0"))
+    if credit_2241.quantize(Q2) != _d(order.total_price_l1).quantize(Q2) or credit_cash != 0:
+        raise BusinessError(
+            code=ErrorCode.VALIDATION_ERROR,
+            data={"details": f"采购单 #{order.id} 的凭证未按个人垫付贷记 2241（2241 贷方 {credit_2241}，现金/银行贷方 {credit_cash}），不能生成垫付明细",
+                  "purchase_order_id": order.id},
+        )
+    debit_code = _advance_debit_code(rows) or (order.inventory_account_code_l3 or "1405")
+    advance = models.PersonalAdvance(
+        account_id=account_id,
+        advance_no=next_advance_no(db, account_id),
+        advancer_name=name[:100],
+        amount_l1=_d(order.total_price_l1).quantize(Q2),
+        advance_date_l1=advance_dt,
+        debit_account_code=debit_code,
+        settled_entity_type=LINKED_PURCHASE_TYPE,
+        settled_entity_id=order.id,
+        description=(description or f"由采购单 #{order.id} 生成")[:500],
+        image_url="",
+        repayment_status="unpaid",
+        paid_amount_l4=Decimal("0"),
+        is_reversed=False,
+    )
+    db.add(advance)
+    db.flush()
+    return advance
+
+
+def link_existing_purchase(db, account_id: int, order, *, advancer_name: str,
+                           amount, advance_date, description: str = ""):
+    """为旧数据中已贷记 2241 却没有垫付明细的采购单补建明细（不重复过账）。"""
+    if getattr(order, "payment_method", None) != PaymentMethod.PRIVATE_ADVANCE:
+        raise BusinessError(
+            code=ErrorCode.VALIDATION_ERROR,
+            data={"details": f"采购单 #{order.id} 不是个人垫付采购，不能补建垫付明细"},
+        )
+    if order.status == OrderStatus.CANCELLED:
+        raise BusinessError(
+            code=ErrorCode.VALIDATION_ERROR,
+            data={"details": f"采购单 #{order.id} 已取消，不能补建垫付明细"},
+        )
+    if _d(order.total_price_l1).quantize(Q2) != _d(amount).quantize(Q2):
+        raise BusinessError(
+            code=ErrorCode.VALIDATION_ERROR,
+            data={"details": f"补建金额 {amount} 与采购单价税合计 {order.total_price_l1} 不一致"},
+        )
+    return create_linked_purchase_advance(
+        db, account_id, order,
+        advancer_name=advancer_name, advance_date=advance_date,
+        description=description or f"由采购单 #{order.id} 补建垫付明细",
+    )
+
+
+def get_active_purchase_advance_repayments(db, account_id: int, advance_id: int) -> int:
+    return db.query(models.PersonalAdvanceRepayment).filter(
+        models.PersonalAdvanceRepayment.advance_id == advance_id,
+        models.PersonalAdvanceRepayment.is_reversed == False,
+    ).count()
+
+
+def ensure_purchase_advance_can_reverse(db, account_id: int, order) -> None:
+    """冲红/取消个人垫付采购前：有未冲红偿还记录时阻止，避免 2241 被双重借记。
+
+    只管 2241 口径（payment_method=private_advance）的采购；
+    收件入口的公司采购垫付（代付 2202）生命周期独立于采购单，不在此关账。
+    """
+    if getattr(order, "payment_method", None) != PaymentMethod.PRIVATE_ADVANCE:
+        return
+    advance = get_linked_purchase_advance(db, account_id, order.id)
+    if not advance or advance.is_reversed:
+        return
+    active_repayments = get_active_purchase_advance_repayments(db, account_id, advance.id)
+    if active_repayments > 0:
+        raise BusinessError(
+            code=ErrorCode.VALIDATION_ERROR,
+            data={"details": f"采购单 #{order.id} 关联的垫付明细 {advance.advance_no} 有 {active_repayments} 笔未冲红偿还，请先冲红偿还记录再冲红采购",
+                  "purchase_order_id": order.id, "advance_id": advance.id},
+            ai_instruction=f"STOP_RETRYING. 先冲红垫付单 #{advance.id} 的全部偿还记录，再冲红或取消采购单 #{order.id}。",
+        )
+
+
+def close_purchase_advance(db, account_id: int, order) -> Optional[models.PersonalAdvance]:
+    """采购凭证已冲红时同步关账垫付明细，保持 2241 余额与按人欠款一致。
+
+    只管 2241 口径（payment_method=private_advance）的采购；收件代付 2202 的垫付不适用。
+    """
+    if getattr(order, "payment_method", None) != PaymentMethod.PRIVATE_ADVANCE:
+        return None
+    advance = get_linked_purchase_advance(db, account_id, order.id)
+    if advance and not advance.is_reversed:
+        advance.is_reversed = True
+        advance.reversed_at = datetime.now()
+        return advance
+    return None

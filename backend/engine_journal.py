@@ -331,8 +331,13 @@ class JournalEngine:
             lines.append({"account_code": "6601", "debit": service_cost, "credit": Decimal("0")})
         if enable_vat_deduction and tax_amount > 0:
             lines.append({"account_code": "222102", "debit": tax_amount, "credit": Decimal("0")})
-        lines.append({"account_code": ap_account, "debit": Decimal("0"), "credit": total_with_tax,
-                      "partner_id": source["partner_id"], "partner_type": "supplier"})
+        if payment_method == "private_advance":
+            # 个人垫付贷 2241，往来维度是垫付人而非供应商（与 _build_payment/_build_asset_purchase 一致）
+            lines.append({"account_code": ap_account, "debit": Decimal("0"), "credit": total_with_tax,
+                          "partner_type": "advancer"})
+        else:
+            lines.append({"account_code": ap_account, "debit": Decimal("0"), "credit": total_with_tax,
+                          "partner_id": source["partner_id"], "partner_type": "supplier"})
 
         return lines, "PURCHASE", {"balance_check": True}
 

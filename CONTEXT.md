@@ -425,6 +425,7 @@ BS 利润公式：`收入 - 成本 - 期间费用 - 税金及附加 - 所得税 
 4. **红冲单笔偿还** `POST /api/personal-advances/{id}/repayments/{rid}/reverse`：冲红总账凭证 + 反向银行流水（如有）+ 累减 paid_amount + 重算 repayment_status。
 5. **付款单直接使用个人垫付** `POST /api/payments`（`payment_method=private_advance`）：必须显式提供实际垫付人 `advancer_name`，不得使用系统默认姓名。付款凭证贷 2241，同时生成关联垫付明细（`settled_entity_type=payment`、`settled_entity_id=付款ID`），明细不另过账；响应返回 `personal_advance_id`，偿还走垫付偿还接口，冲红走付款冲红。旧付款可用 `POST /api/personal-advances` 带 `payment_id` 补建明细，补建前必须核对原付款凭证确实贷记 2241。
 6. **费用直接使用个人垫付** `POST /api/expenses`：必须提供实际垫付人 `advancer_name` 与垫付日期 `advance_date`，且垫付日期与费用日期相同；日期不同时先登记公司应付费用，再按实际付款日期登记个人垫付款。直接垫付费用生成一张费用凭证及一条关联垫付明细（`settled_entity_type=expense_direct`），明细不另过账；偿还走垫付偿还接口，冲红原费用前须先冲红所有偿还。
+7. **快捷发票采购使用个人垫付** `POST /api/invoices/quick`（进项 `payment_method=private_advance` + `purchase_order_action=auto_create`）：必须显式提供实际采购日期 `business_date`、垫付人 `advancer_name`、垫付日期 `advance_date`，日期不明时不得默认为发票日期；垫付日期早于采购日期属预付场景，拒绝按采购后付款处理。采购凭证贷 2241 价税合计、采购单日期取 `business_date`，同时生成关联垫付明细（`settled_entity_type=purchase_order`、`settled_entity_id=采购单ID`），明细不另过账，不产生银行流水；偿还走垫付偿还接口，冲红/取消采购单时同步关账垫付明细（有未冲红偿还时先阻止）。旧采购可用 `POST /api/personal-advances` 带 `purchase_order_id` 补建明细，补建前必须核对原采购凭证确实贷记 2241；个人垫付采购暂不支持部分退货冲减，需整单冲红后重录。
 
 **关键规则**：
 

@@ -100,6 +100,48 @@ class CreatePersonalAdvanceHandler(CommandHandler):
                 },
             ).to_dict()
 
+        if data.purchase_order_id is not None:
+            from schemas import PersonalAdvanceOut
+            from services.personal_advance_link import link_existing_purchase
+
+            order = db.query(models.PurchaseOrder).filter(
+                models.PurchaseOrder.id == data.purchase_order_id,
+                models.PurchaseOrder.account_id == account_id,
+            ).first()
+            if not order:
+                raise BusinessError(
+                    code=ErrorCode.ORDER_NOT_FOUND,
+                    data={"order_type": "采购单", "order_id": data.purchase_order_id},
+                )
+            advance = link_existing_purchase(
+                db, account_id, order,
+                advancer_name=data.advancer_name,
+                amount=data.amount,
+                advance_date=data.advance_date,
+                description=data.description,
+            )
+            log_op(db, account_id, "create", "personal_advance", advance.id,
+                   f"补建个人垫付明细 {advance.advance_no} ← 采购单 #{order.id}",
+                   operator=cmd.operator)
+            db.refresh(advance)
+            out = PersonalAdvanceOut.model_validate(advance).model_dump()
+            return OperationResult(
+                operation=OperationType.CREATE,
+                entity_type=EntityType.PERSONAL_ADVANCE,
+                entity_id=advance.id,
+                summary=f"已为采购单 #{order.id} 补建垫付明细 {advance.advance_no}",
+                ai_hint=(f"垫付明细已关联采购单 #{order.id}，未重复过账；"
+                         f"偿还走 POST /api/personal-advances/{advance.id}/repay，"
+                         f"冲红请先录红字进项发票再冲红原采购发票或取消采购单。"),
+                data=out,
+                changes={
+                    "advance_id": advance.id,
+                    "advance_no": advance.advance_no,
+                    "linked_purchase_order_id": order.id,
+                    "note": "补建明细未新增凭证，2241 余额不变",
+                },
+            ).to_dict()
+
         if data.debit_account_code.startswith("222"):
             raise BusinessError(code=ErrorCode.VALIDATION_ERROR,
                 data={"details": "税款垫付请通过缴税付款登记税种及所属期，不能直接新增垫付凭证"},
@@ -354,6 +396,28 @@ class ReversePersonalAdvanceHandler(CommandHandler):
             raise BusinessError(code=ErrorCode.VALIDATION_ERROR,
                 data={"details": f"该垫付明细属于费用 #{advance.settled_entity_id}，请冲红原费用"},
                 ai_instruction=f"STOP_RETRYING. 请通过 POST /api/expenses/{advance.settled_entity_id}/reverse 冲红费用。")
+        if advance.settled_entity_type == "purchase_order" and advance.settled_entity_id:
+            source_order = db.query(models.PurchaseOrder).filter(
+                models.PurchaseOrder.id == advance.settled_entity_id,
+                models.PurchaseOrder.account_id == account_id,
+            ).first()
+            # 只有 2241 口径（个人垫付采购）的明细才引导去冲红采购；
+            # 收件入口的公司采购垫付（代付 2202）保留原有的直接红冲行为。
+            if source_order is not None and source_order.payment_method == "private_advance":
+                linked_invoice = db.query(models.Invoice).filter(
+                    models.Invoice.account_id == account_id,
+                    models.Invoice.related_order_type == "purchase_order",
+                    models.Invoice.related_order_id == advance.settled_entity_id,
+                    models.Invoice.direction == "in",
+                ).first()
+                invoice_hint = f"（发票 {linked_invoice.invoice_no}）" if linked_invoice else ""
+                raise BusinessError(
+                    code=ErrorCode.VALIDATION_ERROR,
+                    data={"details": f"垫付单 {advance.advance_no} 由个人垫付采购单 #{advance.settled_entity_id} 自动生成，"
+                          f"凭证属于采购单{invoice_hint}；请先录入红字进项发票，再冲红原采购发票或取消采购单",
+                          "purchase_order_id": advance.settled_entity_id, "advance_id": advance_id},
+                    ai_instruction="STOP_RETRYING. 请冲红原采购发票或取消采购单，系统会同步标记该垫付明细。",
+                )
 
         reverse_journal(db, account_id, "personal_advance", advance_id)
 

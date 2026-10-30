@@ -85,7 +85,7 @@ AI_CAPABILITIES: list[Capability] = [
     Capability(
         "POST", "/api/invoices/quick", "AI 快捷录发票（规范入口，支持 fixed_asset 嵌套对象）",
         replaces=["POST /api/invoices", "POST /api/invoices/with-fixed-asset"],
-        params_hint="invoice_no,direction,invoice_type,amount_with_tax,tax_rate,counterparty_name,seller_name,buyer_name,issue_date,items[]; 可选 fixed_asset{},sale_order_action,purchase_order_action,related_order_id",
+        params_hint="invoice_no,direction,invoice_type,amount_with_tax,tax_rate,counterparty_name,seller_name,buyer_name,issue_date,items[]; 可选 fixed_asset{},sale_order_action,purchase_order_action,related_order_id; 进项采购 personal_advance 时必填 business_date(实际采购日期),advancer_name(实际垫付人),advance_date(垫付日期)，系统自动生成垫付明细且不扣公司银行，日期不明时先问用户",
     ),
     Capability("PUT",    "/api/invoices/{id}",       "更新发票（字段级 patch）"),
     Capability("POST",   "/api/invoices/{id}/certify", "认证进项专票"),
