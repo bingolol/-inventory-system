@@ -275,7 +275,7 @@ async def upload_pdf(
     invoice_type: str = Form(...),
     amount_with_tax: Decimal = Form(...),
     tax_amount: Decimal = Form(...),
-    tax_rate: Decimal = Form(...),
+    tax_rate: Optional[Decimal] = Form(None),
     counterparty_name: str = Form(...),
     issue_date: str = Form(...),
     notes: str = Form(None),

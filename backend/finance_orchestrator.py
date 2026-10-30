@@ -71,6 +71,7 @@ class FinanceOrchestrator:
 
     def record_purchase_order_completed(self, order: models.PurchaseOrder, operator: str):
         """采购单完成入账：库存入库 + 采购凭证（成本口径与凭证一致）"""
+        self.finance.require_known_line_tax_allocation(order)
         enable_vat = self.finance.input_vat_deductible(order)
         ordered_items = sorted(order.items, key=lambda item: item.id)
         costs = (None if enable_vat else

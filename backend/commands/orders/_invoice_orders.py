@@ -33,7 +33,11 @@ def _auto_generate_sale_order(db: Any, account_id: int, operator: str,
     customer_id = customer.id if customer else None
     if confirmed_business is not None:
         customer_id = confirmed_business['partner_id']
-    order_items = [SaleItemCreate(**it).to_orm_kwargs() for it in items]
+    order_items = [
+        SaleItemCreate(**{k: it[k] for k in ('product_id', 'quantity', 'unit_price', 'tax_rate')})
+        .to_orm_kwargs()
+        for it in items
+    ]
     return OrderLifecycle.create_sale_order(
         db=db, account_id=account_id, operator=operator,
         items=order_items, sale_date=business_date or invoice.issue_date_l1,
@@ -63,7 +67,15 @@ def _auto_generate_purchase_order(db: Any, account_id: int, operator: str,
         supplier_id = supplier.id
     if confirmed_business is not None:
         supplier_id = confirmed_business['partner_id']
-    order_items = [PurchaseItemCreate(**it).to_orm_kwargs() for it in items]
+    order_items = [
+        PurchaseItemCreate(**{
+            k: it[k] for k in (
+                'product_id', 'quantity', 'unit_price', 'tax_rate',
+                'tax_amount', 'amount_with_tax',
+            ) if k in it
+        }).to_orm_kwargs()
+        for it in items
+    ]
     return OrderLifecycle.create_purchase_order(
         db=db, account_id=account_id, operator=operator,
         items=order_items, purchase_date=business_date or invoice.issue_date_l1,

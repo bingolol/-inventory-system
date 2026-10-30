@@ -11,7 +11,7 @@
       <el-form label-position="top" :disabled="loading || Boolean(busy) || locked" class="business-form">
         <template v-for="field in fields" :key="field.key">
           <fieldset v-if="field.key === 'items'" class="business-items">
-            <legend>产品明细（含税单价）</legend>
+            <legend>产品明细（含税单价与票面税额）</legend>
             <div v-for="(item, index) in form.items" :key="index" class="business-item">
               <el-form-item :label="`产品${index + 1}`" :for="`business-product-${index}`">
                 <el-select :id="`business-product-${index}`" v-model="item.product_id" filterable placeholder="请选择产品">
@@ -21,9 +21,10 @@
               <el-form-item label="数量" :for="`business-quantity-${index}`"><el-input :id="`business-quantity-${index}`" v-model="item.quantity" inputmode="numeric" /></el-form-item>
               <el-form-item label="含税单价" :for="`business-price-${index}`"><el-input :id="`business-price-${index}`" v-model="item.unit_price" inputmode="decimal" placeholder="与票面一致，如1130表示含税1130元" /></el-form-item>
               <el-form-item label="税率" :for="`business-tax-${index}`"><el-input :id="`business-tax-${index}`" v-model="item.tax_rate" placeholder="例如0.13表示13%" inputmode="decimal" /></el-form-item>
+              <el-form-item label="票面税额" :for="`business-line-tax-${index}`"><el-input :id="`business-line-tax-${index}`" v-model="item.tax_amount" inputmode="decimal" placeholder="多行含税票必填；单行可留空" /></el-form-item>
               <el-button :aria-label="`移除产品${index + 1}`" @click="form.items.splice(index, 1)">移除</el-button>
             </div>
-            <el-button @click="form.items.push({ product_id: null, quantity: '', unit_price: '', tax_rate: '' })">添加产品明细</el-button>
+            <el-button @click="form.items.push({ product_id: null, quantity: '', unit_price: '', tax_rate: '', tax_amount: '' })">添加产品明细</el-button>
           </fieldset>
           <el-form-item v-else :label="record.field_labels[field.key]" :for="`business-${field.key}`">
             <el-select v-if="field.options" :id="`business-${field.key}`" v-model="form[field.key]" clearable filterable placeholder="尚未确认">
@@ -117,7 +118,14 @@ const fields = computed(() => {
 })
 const locked = computed(() => props.intake.status !== 'pending' || record.value?.status === 'executed')
 function changes() {
-  return Object.fromEntries(fields.value.map(({ key }) => [key, form[key] === '' || form[key] == null ? null : form[key]]))
+  const result = Object.fromEntries(fields.value.map(({ key }) => [key, form[key] === '' || form[key] == null ? null : form[key]]))
+  if (Array.isArray(result.items)) {
+    result.items = result.items.map(item => ({
+      ...item,
+      tax_amount: item.tax_amount === '' || item.tax_amount == null ? null : item.tax_amount,
+    }))
+  }
+  return result
 }
 const dirty = computed(() => JSON.stringify(changes()) !== initial.value)
 const canExecute = computed(() => active && !loading.value && !loadError.value && !locked.value && !busy.value && !dirty.value && record.value?.status === 'previewed' && Boolean(record.value.preview_token))
@@ -167,7 +175,9 @@ function applySuggestions() {
       const gross = (Number(item.amount_without_tax) || 0) + (Number(item.tax_amount) || 0)
       return { product_id: null, quantity,
         unit_price: quantity ? Math.round(gross / quantity * 100) / 100 : '',
-        tax_rate: Number(item.tax_rate) || 0 }
+        tax_rate: Number(item.tax_rate) || 0,
+        tax_amount: item.tax_amount === null || item.tax_amount === undefined || item.tax_amount === ''
+          ? '' : Number(item.tax_amount) }
     })
     suggestionApplied.value = true
   }
@@ -208,8 +218,18 @@ async function perform(action, request) {
   } catch (error) { handleError(error, { defaultMsg: '操作未完成，请重新读取并核对后再继续' }) }
   finally { busy.value = '' }
 }
+function lineTaxError() {
+  if (!['purchase', 'sale'].includes(form.business_kind) || !Array.isArray(form.items) || form.items.length <= 1) return ''
+  if (!Number(form.tax_amount)) return ''
+  const index = form.items.findIndex(item => item.tax_amount === '' || item.tax_amount === null || item.tax_amount === undefined)
+  return index >= 0 ? `第 ${index + 1} 行缺少票面税额；多行含税票必须逐行填写，单行票可用整票税额。` : ''
+}
 function save() { return perform('save', () => intakeApi.saveBusinessFacts(props.intake.id, { expected_revision: record.value.revision, changes: changes() })) }
-function preview() { return perform('preview', () => intakeApi.previewBusiness(props.intake.id)) }
+function preview() {
+  const error = lineTaxError()
+  if (error) { ElMessage.error(error); return }
+  return perform('preview', () => intakeApi.previewBusiness(props.intake.id))
+}
 async function execute() {
   if (!canExecute.value) return
   const accountId = accountStore.currentAccountId

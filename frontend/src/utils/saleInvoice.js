@@ -17,8 +17,9 @@ const round = (v, dp) => {
 const round2 = (v) => round(v, 2)
 
 function buildAmounts(form, items) {
-  const defaultRate = Number(form.tax_rate)
-  const hasDefaultRate = Number.isFinite(defaultRate)
+  const rawRate = form.tax_rate
+  const hasDefaultRate = rawRate !== null && rawRate !== undefined && rawRate !== '' && Number.isFinite(Number(rawRate))
+  const defaultRate = hasDefaultRate ? Number(rawRate) : null
 
   let amountWithoutTax = 0
   let taxAmount = 0
@@ -33,12 +34,14 @@ function buildAmounts(form, items) {
       quantity: it.quantity,
       unit_price: round2(it.unit_price),
       tax_rate: rate,
+      tax_amount: lineTax,
+      amount_with_tax: round2(lineAmount + lineTax),
     }
   })
 
   return {
     hasDefaultRate,
-    defaultRate: hasDefaultRate ? defaultRate : 0,
+    defaultRate,
     amountWithoutTax: round2(amountWithoutTax),
     taxAmount: round2(taxAmount),
     invoiceItems,
@@ -54,7 +57,7 @@ export function buildSaleInvoicePayload({ form, accountName, items }) {
     amount_with_tax: round2(amountWithoutTax + taxAmount),
     amount_without_tax: amountWithoutTax,
     tax_amount: taxAmount,
-    tax_rate: hasDefaultRate ? defaultRate : 0,
+    tax_rate: hasDefaultRate ? defaultRate : null,
     counterparty_name: form.customer_name,
     seller_name: accountName || '',
     buyer_name: form.customer_name,
@@ -74,7 +77,7 @@ export function buildPurchaseInvoicePayload({ form, accountName, supplierName, i
     amount_with_tax: round2(amountWithoutTax + taxAmount),
     amount_without_tax: amountWithoutTax,
     tax_amount: taxAmount,
-    tax_rate: defaultRate,
+    tax_rate: Number.isFinite(defaultRate) ? defaultRate : null,
     counterparty_name: supplierName || '',
     seller_name: supplierName || '',
     buyer_name: accountName || '',

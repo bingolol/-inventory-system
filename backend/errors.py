@@ -36,7 +36,7 @@ class ErrorCode(str, Enum):
     ORDER_INVALID_STATE = "ORDER_INVALID_STATE"
     ORDER_EMPTY_ITEMS = "ORDER_EMPTY_ITEMS"
     ORDER_DUPLICATE_PRODUCT = "ORDER_DUPLICATE_PRODUCT"
-    ORDER_MIXED_TAX_DETAIL_REQUIRED = "ORDER_MIXED_TAX_DETAIL_REQUIRED"
+    ORDER_LINE_TAX_DETAIL_REQUIRED = "ORDER_LINE_TAX_DETAIL_REQUIRED"
 
     # 发票 (3xxx)
     INVOICE_NOT_FOUND = "INVOICE_NOT_FOUND"
@@ -44,6 +44,7 @@ class ErrorCode(str, Enum):
     INVOICE_INVALID_DATE = "INVOICE_INVALID_DATE"
     INVOICE_PDF_NOT_FOUND = "INVOICE_PDF_NOT_FOUND"
     INVOICE_TAX_REQUIRED = 'INVOICE_TAX_REQUIRED'
+    INVOICE_LINE_TAX_DETAIL_REQUIRED = 'INVOICE_LINE_TAX_DETAIL_REQUIRED'
     INVOICE_FACE_INVALID = 'INVOICE_FACE_INVALID'
     INTAKE_NOT_FOUND = "INTAKE_NOT_FOUND"
     INTAKE_ORIGINAL_REQUIRED = 'INTAKE_ORIGINAL_REQUIRED'
@@ -231,9 +232,9 @@ ERROR_REGISTRY: dict[ErrorCode, tuple[int, ActionType, str, str]] = {
         "{order_type}至少包含1个商品",
         "STOP_RETRYING. 订单为空，请向用户确认要添加哪些商品。"
     ),
-    ErrorCode.ORDER_MIXED_TAX_DETAIL_REQUIRED: (
+    ErrorCode.ORDER_LINE_TAX_DETAIL_REQUIRED: (
         422, ActionType.USER_INPUT,
-        "采购单包含不同税率，系统尚未保存票面逐行税额，无法准确计算成本或退货，请保留原始发票并等待支持逐行税额后处理。",
+        "采购单包含多行含税商品或不同税率，系统尚未保存票面逐行税额，无法准确计算成本或退货，请保留原始发票并等待支持逐行税额后处理。",
         "STOP_RETRYING. 不要按税率推算票面税额或将整票税额按金额比例分摊；需要票面逐行税额及系统支持。"
     ),
     ErrorCode.ORDER_DUPLICATE_PRODUCT: (
@@ -262,6 +263,11 @@ ERROR_REGISTRY: dict[ErrorCode, tuple[int, ActionType, str, str]] = {
         404, ActionType.USER_INPUT,
         "发票PDF文件不存在，请先上传原件后再下载",
         "STOP_RETRYING. 发票记录存在但PDF原件缺失，请重新上传原件或核对票面信息，不要声称已取得PDF。"
+    ),
+    ErrorCode.INVOICE_LINE_TAX_DETAIL_REQUIRED: (
+        422, ActionType.USER_INPUT,
+        "发票第 {line} 行缺少票面税额；多行含税发票必须提供逐行税额，单行发票可用整票税额。",
+        "STOP_RETRYING. 请从发票明细录入每行税额，不要按税率推导或按整票比例分摊。"
     ),
     ErrorCode.INTAKE_NOT_FOUND: (
         404, ActionType.NONE,

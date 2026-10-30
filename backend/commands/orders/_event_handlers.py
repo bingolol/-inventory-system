@@ -75,6 +75,7 @@ def handle_purchase_order_created_inventory(
     """采购单创建：库存入库（成本口径与采购凭证一致）"""
     eng = InventoryEngine(db)
     finance = FinanceEngine(db, account_id)
+    finance.require_known_line_tax_allocation(order)
     enable_vat = finance.input_vat_deductible(order)
     ordered_items = sorted(order.items, key=lambda item: item.id)
     costs = (None if enable_vat else

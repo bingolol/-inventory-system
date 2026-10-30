@@ -137,26 +137,26 @@ class TestOrdinaryInvoiceCannotDeduct:
         assert amounts["2202"] == (Decimal("0"), Decimal("101.00"))
 
     def test_multi_line_cost_matches_inventory(self, client, db):
-        """多行普通发票：凭证存货金额与库存流水合计必须一致"""
+        """零税额多行普通发票：凭证存货金额与库存流水合计必须一致"""
         _switch_to_general(client)
         product_a, _ = api_create_product(client, _headers())
         product_b, _ = api_create_product(client, _headers())
 
         data = _quick_purchase(
-            client, product_a, invoice_type="ordinary", tax_rate="0.01",
-            amount_with_tax="202.01", tax_amount="2.00", unit_price="100.00",
+            client, product_a, invoice_type="ordinary", tax_rate="0.00",
+            amount_with_tax="200.01", tax_amount="0.00", unit_price="100.00",
             items=[
                 {"product_id": product_a, "quantity": 1,
-                 "unit_price": "100.00", "tax_rate": "0.01"},
+                 "unit_price": "100.00", "tax_rate": "0.00"},
                 {"product_id": product_b, "quantity": 1,
-                 "unit_price": "100.01", "tax_rate": "0.01"},
+                 "unit_price": "100.01", "tax_rate": "0.00"},
             ],
         )
         order = db.query(PurchaseOrder).filter(
             PurchaseOrder.id == data["related_order_id"]).one()
         amounts = _amounts(db, order.id)
         assert "222102" not in amounts
-        assert amounts["1405"] == (Decimal("202.01"), Decimal("0"))
+        assert amounts["1405"] == (Decimal("200.01"), Decimal("0"))
 
         moves = db.query(StockMove).filter(
             StockMove.source_type == "purchase_order",

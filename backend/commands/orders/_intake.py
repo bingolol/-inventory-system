@@ -32,6 +32,8 @@ from utils import _d, Q2
 class OrderIntakeAdapter(ABC):
     """销售/采购 intake 适配器接口。"""
 
+    line_tax_fields = False
+
     @property
     @abstractmethod
     def order_type_label(self) -> str: ...
@@ -127,6 +129,7 @@ class SaleIntakeAdapter(OrderIntakeAdapter):
 class PurchaseIntakeAdapter(OrderIntakeAdapter):
     """采购单 intake 适配器。"""
 
+    line_tax_fields = True
     order_type_label = "采购单"
     order_prefix = "PO"
     order_model = models.PurchaseOrder
@@ -247,22 +250,37 @@ class OrderIntake:
             _distribute_total_price(items_data, total_price)
 
         for it in items_data:
-            item = self.adapter.item_model(
-                order_id=order.id,
-                product_id=it["product_id"],
-                quantity_l1=it["quantity_l1"],
-                unit_price_l1=it["unit_price_l1"],
-                tax_rate_l1=it["tax_rate_l1"],
-                total_price_l1=it["total_price_l1"],
-            )
+            item_kwargs = {
+                "order_id": order.id,
+                "product_id": it["product_id"],
+                "quantity_l1": it["quantity_l1"],
+                "unit_price_l1": it["unit_price_l1"],
+                "tax_rate_l1": it["tax_rate_l1"],
+                "total_price_l1": it["total_price_l1"],
+            }
+            if self.adapter.line_tax_fields:
+                item_kwargs["tax_amount_l1"] = it["tax_amount_l1"]
+                item_kwargs["amount_with_tax_l1"] = it["amount_with_tax_l1"]
+            item = self.adapter.item_model(**item_kwargs)
             db.add(item)
 
         final_total = sum(_d(it["total_price_l1"]) for it in items_data)
-        # total_price_l1 必须与 tax_amount_l1 用同一税额源，避免口径不一致
-        # （小规模纳税人 _calculate_items 的 total_tax=0，但发票传入的 tax_amount=30）
-        resolved_tax = _d(tax_amount) if tax_amount is not None else total_tax
-        order.total_price_l1 = (_d(total_price) if total_price is not None else (final_total + resolved_tax)).quantize(Q2)
-        order.tax_amount_l1 = resolved_tax.quantize(Q2)
+        line_taxes = [it.get("tax_amount_l1") for it in items_data]
+        line_grosses = [it.get("amount_with_tax_l1") for it in items_data]
+        all_line_tax = bool(items_data) and all(value is not None for value in line_taxes)
+        all_line_gross = bool(items_data) and all(value is not None for value in line_grosses)
+        # 行税额齐备时以行为准；否则沿用整票税额，避免新旧口径混用。
+        if all_line_tax:
+            resolved_tax = sum(line_taxes, Decimal("0")).quantize(Q2)
+        else:
+            resolved_tax = _d(tax_amount).quantize(Q2) if tax_amount is not None else total_tax.quantize(Q2)
+        if total_price is not None:
+            order.total_price_l1 = _d(total_price).quantize(Q2)
+        elif all_line_gross:
+            order.total_price_l1 = sum(line_grosses, Decimal("0")).quantize(Q2)
+        else:
+            order.total_price_l1 = (final_total + resolved_tax).quantize(Q2)
+        order.tax_amount_l1 = resolved_tax
         db.flush()
 
         self.adapter.apply_status_transition(order)
@@ -307,6 +325,11 @@ class OrderIntake:
                         code=ErrorCode.VALIDATION_ERROR,
                         data={"details": f"商品明细缺少字段 {key}，请通过 Schema.to_orm_kwargs() 生成"},
                     )
+            if it.get("tax_amount_l1") is not None and it.get("amount_with_tax_l1") is None:
+                raise BusinessError(
+                    code=ErrorCode.VALIDATION_ERROR,
+                    data={"details": "行税额必须同时提供行含税金额"},
+                )
 
     def _parse_date(self, business_date: Any) -> datetime:
         if not business_date:
@@ -336,12 +359,30 @@ class OrderIntake:
             line_total = (_d(it["quantity_l1"]) * _d(it["unit_price_l1"])).quantize(Q2)
             tax_rate = it["tax_rate_l1"]
             item_tax = (line_total * _d(tax_rate)).quantize(Q2) if enable_vat else Decimal("0")
+            line_tax = it.get("tax_amount_l1")
+            line_gross = it.get("amount_with_tax_l1")
+            if line_tax is not None:
+                line_tax = _d(line_tax).quantize(Q2)
+                if line_gross is None:
+                    line_gross = (line_total + line_tax).quantize(Q2)
+                else:
+                    line_gross = _d(line_gross).quantize(Q2)
+                    if (line_total + line_tax).quantize(Q2) != line_gross:
+                        raise BusinessError(
+                            code=ErrorCode.VALIDATION_ERROR,
+                            data={"details": (
+                                f"商品 {it['product_id']} 行不含税 {line_total} + 行税额 "
+                                f"{line_tax} ≠ 行含税 {line_gross}"
+                            )},
+                        )
             items_data.append({
                 "product_id": it["product_id"],
                 "quantity_l1": it["quantity_l1"],
                 "unit_price_l1": it["unit_price_l1"],
                 "tax_rate_l1": tax_rate,
                 "total_price_l1": line_total,
+                "tax_amount_l1": line_tax,
+                "amount_with_tax_l1": line_gross,
             })
-            total_tax += item_tax
+            total_tax += line_tax if line_tax is not None else item_tax
         return items_data, total_tax

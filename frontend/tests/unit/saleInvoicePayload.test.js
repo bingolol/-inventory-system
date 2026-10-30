@@ -36,6 +36,8 @@ describe('buildSaleInvoicePayload（不含税口径）', () => {
       quantity: 1,
       unit_price: 495.05,
       tax_rate: 0.01,
+      tax_amount: 4.95,
+      amount_with_tax: 500,
     })
   })
 
@@ -73,7 +75,9 @@ describe('buildSaleInvoicePayload（不含税口径）', () => {
       accountName,
       items: [{ product_id: 1, quantity: 1, unit_price: 10 }],
     })
+    expect(payload.tax_rate).toBeNull()
     expect(payload.items[0].tax_rate).toBe(0)
+    expect(payload.items[0].tax_amount).toBe(0)
     expect(payload.tax_amount).toBe(0)
     expect(payload.amount_with_tax).toBe(10)
   })

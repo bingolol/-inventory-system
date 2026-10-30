@@ -13,6 +13,8 @@ _item_to_orm_mapper = SchemaMapper([
     FieldMap("quantity", "quantity_l1"),
     FieldMap("unit_price", "unit_price_l1"),
     FieldMap("tax_rate", "tax_rate_l1"),
+    FieldMap("tax_amount", "tax_amount_l1"),
+    FieldMap("amount_with_tax", "amount_with_tax_l1"),
 ])
 
 
@@ -24,6 +26,10 @@ class PurchaseItemCreate(BaseModel):
     unit_price: Decimal = Field(..., ge=0, max_digits=12, decimal_places=6,
         description="不含税单价。行金额 = quantity × unit_price，税额另计。")
     tax_rate: Decimal = Field(..., ge=0, le=1, max_digits=12, decimal_places=3)
+    tax_amount: Optional[Decimal] = Field(None, max_digits=12, decimal_places=2,
+        description="票面行税额；旧单为空")
+    amount_with_tax: Optional[Decimal] = Field(None, max_digits=12, decimal_places=2,
+        description="票面行含税金额；旧单为空")
 
     def to_orm_kwargs(self) -> dict:
         return _item_to_orm_mapper.map(self.model_dump())
@@ -37,6 +43,8 @@ class PurchaseItemOut(BaseModel):
     unit_price: Decimal
     tax_rate: Decimal
     total_price: Decimal
+    tax_amount: Optional[Decimal] = None
+    amount_with_tax: Optional[Decimal] = None
     notes: Optional[str] = ""
 
     model_config = {"from_attributes": True}

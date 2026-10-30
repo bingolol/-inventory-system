@@ -100,6 +100,13 @@ class CreateInvoiceHandler(CommandHandler):
             tax_amount=cmd.tax_amount,
             amount_with_tax=cmd.amount_with_tax
         )
+        normalized_lines = _engine.validate_invoice_line_amounts(
+            cmd.items,
+            amount_without_tax=cmd.amount_without_tax,
+            tax_amount=cmd.tax_amount,
+            amount_with_tax=cmd.amount_with_tax,
+            is_normal_invoice=cmd.is_normal_invoice,
+        )
         issue_date = cmd.issue_date
         if isinstance(issue_date, str):
             try:
@@ -136,8 +143,9 @@ class CreateInvoiceHandler(CommandHandler):
         db.add(db_invoice)
         db.flush()
 
-        for it in cmd.items:
+        for index, it in enumerate(cmd.items):
             line_total = (Decimal(str(it['quantity'])) * to_decimal(it['unit_price'])).quantize(Q2)
+            line_amounts = normalized_lines[index] if normalized_lines else {}
             inv_item = models.InvoiceItem(
                 invoice_id=db_invoice.id,
                 product_id=it['product_id'],
@@ -145,6 +153,8 @@ class CreateInvoiceHandler(CommandHandler):
                 unit_price_l1=it['unit_price'],
                 tax_rate_l1=it['tax_rate'],
                 total_price_l1=line_total,
+                tax_amount_l1=line_amounts.get('line_tax', it.get('tax_amount')),
+                amount_with_tax_l1=line_amounts.get('line_gross', it.get('amount_with_tax')),
             )
             db.add(inv_item)
 
@@ -265,6 +275,23 @@ class UpdateInvoiceHandler(CommandHandler):
         for k, v in field_map.items():
             if v is not None:
                 setattr(invoice, k, v)
+        if invoice.is_normal_invoice and invoice.items and (
+            cmd.amount_without_tax is not None
+            or cmd.tax_amount is not None
+            or cmd.amount_with_tax is not None
+        ):
+            _engine.validate_invoice_line_amounts(
+                [{
+                    'quantity': item.quantity_l1,
+                    'unit_price': item.unit_price_l1,
+                    'tax_amount': item.tax_amount_l1,
+                    'amount_with_tax': item.amount_with_tax_l1,
+                } for item in invoice.items],
+                amount_without_tax=invoice.amount_without_tax_l1,
+                tax_amount=invoice.tax_amount_l1,
+                amount_with_tax=invoice.amount_with_tax_l1,
+                is_normal_invoice=invoice.is_normal_invoice,
+            )
         log_op(db, cmd.account_id, "update", "invoice", cmd.invoice_id,
              f"更新发票: {invoice.invoice_no}", operator=cmd.operator)
         db.flush()
@@ -387,6 +414,8 @@ class CreateInvoiceWithFixedAssetHandler(CommandHandler):
             tax_amount=tax_amount,
             amount_with_tax=amount_with_tax,
         )
+        # 固定资产票面可能只有一行占位明细，原值以整票金额为准，不做行合计校验。
+        normalized_lines = []
 
         issue_date = datetime.strptime(cmd.issue_date, "%Y-%m-%d").date()
         start_date = datetime.strptime(cmd.start_date, "%Y-%m-%d").date()
@@ -420,8 +449,9 @@ class CreateInvoiceWithFixedAssetHandler(CommandHandler):
         db.add(db_invoice)
         db.flush()
 
-        for it in cmd.items:
+        for index, it in enumerate(cmd.items):
             line_total = (Decimal(str(it['quantity'])) * to_decimal(it['unit_price'])).quantize(Q2)
+            line_amounts = normalized_lines[index] if normalized_lines else {}
             inv_item = models.InvoiceItem(
                 invoice_id=db_invoice.id,
                 product_id=it['product_id'],
@@ -429,6 +459,8 @@ class CreateInvoiceWithFixedAssetHandler(CommandHandler):
                 unit_price_l1=it['unit_price'],
                 tax_rate_l1=it['tax_rate'],
                 total_price_l1=line_total,
+                tax_amount_l1=line_amounts.get('line_tax', it.get('tax_amount')),
+                amount_with_tax_l1=line_amounts.get('line_gross', it.get('amount_with_tax')),
             )
             db.add(inv_item)
 

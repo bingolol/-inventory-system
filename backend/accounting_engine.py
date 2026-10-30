@@ -14,6 +14,7 @@ from datetime import date
 from decimal import Decimal, ROUND_HALF_UP
 from typing import Optional, Dict, Any
 from enum import Enum
+from errors import BusinessError, ErrorCode
 from utils import _d, Q2
 # split removed — tax is external input (BR-27)
 
@@ -229,6 +230,75 @@ class AccountingEngine:
                     "diff": float(diff)
                 }
             )
+
+    def validate_invoice_line_amounts(
+        self,
+        lines: list[dict],
+        *,
+        amount_without_tax: Decimal,
+        tax_amount: Decimal,
+        amount_with_tax: Decimal,
+        is_normal_invoice: bool = True,
+    ) -> list[dict]:
+        """校验行金额与整票三项逐分相等，返回归一化行金额。
+
+        多行含税票必须有行税额；单行票可用整票税额兜底；零税额多行按 0 行税额。
+        红字发票暂沿用既有口径，不做行合计校验。
+        """
+        if not lines or not is_normal_invoice:
+            return []
+
+        header_net = _d(amount_without_tax).quantize(Q2)
+        header_tax = _d(tax_amount).quantize(Q2)
+        header_gross = _d(amount_with_tax).quantize(Q2)
+        normalized = []
+        for index, line in enumerate(lines, start=1):
+            quantity = _d(line['quantity'])
+            unit_price = _d(line['unit_price'])
+            line_net = (quantity * unit_price).quantize(Q2)
+            line_tax_raw = line.get('tax_amount')
+            line_gross_raw = line.get('amount_with_tax')
+            if line_tax_raw is None:
+                if len(lines) > 1 and header_tax != 0:
+                    raise BusinessError(
+                        code=ErrorCode.INVOICE_LINE_TAX_DETAIL_REQUIRED,
+                        data={'line': index},
+                    )
+                line_tax = header_tax if len(lines) == 1 else Decimal('0')
+                line_gross = header_gross if len(lines) == 1 else line_net
+            else:
+                line_tax = _d(line_tax_raw).quantize(Q2)
+                if line_gross_raw is None:
+                    line_gross = (line_net + line_tax).quantize(Q2)
+                else:
+                    line_gross = _d(line_gross_raw).quantize(Q2)
+                    if (line_net + line_tax).quantize(Q2) != line_gross:
+                        raise BusinessError(
+                            code=ErrorCode.VALIDATION_ERROR,
+                            data={'details': (
+                                f'发票第 {index} 行：不含税 {line_net} + 行税额 {line_tax} '
+                                f'≠ 行含税 {line_gross}'
+                            )},
+                        )
+            normalized.append({
+                'line_net': line_net,
+                'line_tax': line_tax,
+                'line_gross': line_gross,
+            })
+
+        sum_net = sum((row['line_net'] for row in normalized), Decimal('0')).quantize(Q2)
+        sum_tax = sum((row['line_tax'] for row in normalized), Decimal('0')).quantize(Q2)
+        sum_gross = sum((row['line_gross'] for row in normalized), Decimal('0')).quantize(Q2)
+        if (sum_net, sum_tax, sum_gross) != (header_net, header_tax, header_gross):
+            raise BusinessError(
+                code=ErrorCode.VALIDATION_ERROR,
+                data={'details': (
+                    f'发票行合计与整票不平：行不含税 {sum_net} / 整票 {header_net}，'
+                    f'行税额 {sum_tax} / 整票 {header_tax}，'
+                    f'行含税 {sum_gross} / 整票 {header_gross}'
+                )},
+            )
+        return normalized
 
     # ═══════════════════════════════════════════════════════════
     # 固定资产折旧

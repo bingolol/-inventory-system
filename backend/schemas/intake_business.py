@@ -25,6 +25,8 @@ class BusinessItem(BaseModel):
     unit_price: Decimal = Field(gt=0, max_digits=12, decimal_places=6,
         description='含税单价。行含税金额 = quantity × unit_price，各行含税合计须等于价税合计。')
     tax_rate: Decimal = Field(ge=0, le=1, max_digits=5, decimal_places=3)
+    tax_amount: Optional[Decimal] = Field(None, ge=0, max_digits=12, decimal_places=2,
+        description='票面行税额。多行含税票必填；单行可留空用整票税额兜底；各行为 0 合法。')
 
 
 class BusinessFacts(BaseModel):
