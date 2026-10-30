@@ -394,19 +394,13 @@ def _normalize_test_body(node: ast.AST) -> str:
         and isinstance(body[0].value.value, str)
     ):
         body = body[1:]
-    try:
-        source = "\n".join(ast.unparse(stmt) for stmt in body)
-    except Exception:
-        return ""
+    source = "\n".join(ast.unparse(stmt) for stmt in body)
     return re.sub(r"\s+", " ", source).strip()
 
 
 def _test_body_entries(rel: str, source: str):
     """产出 (相对路径, 行号, 用例名, 规范化正文)。"""
-    try:
-        tree = ast.parse(source)
-    except SyntaxError:
-        return []
+    tree = ast.parse(source)
     entries: list[tuple[str, int, str, str]] = []
 
     def visit(nodes) -> None:
