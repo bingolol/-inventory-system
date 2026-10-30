@@ -535,6 +535,9 @@ class TaxDeclarationStatusOut(BaseModel):
     debit_lines: list[TaxDebitLineOut] = []
     unattributed_payment_count: int = 0
     unattributed_payment_amount: Decimal = Decimal("0")
+    period_start: Optional[date] = None
+    period_end: Optional[date] = None
+    taxpayer_type: Optional[str] = None
 
 
 class DeclaredPeriodOut(BaseModel):

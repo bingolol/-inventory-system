@@ -14,7 +14,8 @@ from crud.finance._profit import (
     compute_cumulative_profit,
 )
 from lineage import reads, TIER_L2, TIER_L3
-from policy.entity_profile import build_profile, resolve_taxpayer_type_by_date, refine_small_micro
+from policy.entity_profile import build_profile, refine_small_micro
+from services.taxpayer_history import resolve_identity_for_period
 from policy.policy_engine import calculate_income_tax as policy_income_tax
 from policy.income_tax_facts import load_income_tax_facts
 from utils import Q2
@@ -41,14 +42,17 @@ class IncomeTaxEngine:
 
     @reads("AccountMoveLine.debit_l2", tier=TIER_L2, source="engine")
     @reads("AccountMoveLine.credit_l2", tier=TIER_L2, source="engine")
-    @reads("Account.taxpayer_type_l3", tier=TIER_L3, source="policy")
+    @reads("TaxpayerTypeHistory.taxpayer_type_l3", tier=TIER_L3, source="policy")
+    @reads("Account.surcharge_halved_l3", tier=TIER_L3, source="policy")
     def calculate(self, account_id: int, period: str) -> IncomeTaxResult:
         period_start, close_dt = parse_period(period)
         year_start = datetime(period_start.year, 1, 1)
 
         import models
         account = self.db.query(models.Account).filter(models.Account.id == account_id).first()
-        vat_ov = resolve_taxpayer_type_by_date(account, self.db, period_start.date()) if account else None
+        identity = resolve_identity_for_period(
+            self.db, account, period_start.date(), close_dt.date()) if account else None
+        vat_ov = identity["taxpayer_type_l3"] if identity else None
         profile = build_profile(account, period_start.date(), vat_type_override=vat_ov,
                                 surcharge_halved_l3=account.surcharge_halved_l3 if account else None)
 

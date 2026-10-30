@@ -70,15 +70,21 @@ class FinanceOrchestrator:
         return self.finance.reverse_sale(order.id, force=force)
 
     def record_purchase_order_completed(self, order: models.PurchaseOrder, operator: str):
-        """采购单完成入账：库存入库 + 采购凭证"""
-        for item in order.items:
+        """采购单完成入账：库存入库 + 采购凭证（成本口径与凭证一致）"""
+        from utils.price import allocate_amount
+        enable_vat = self.finance.input_vat_deductible(order)
+        ordered_items = sorted(order.items, key=lambda item: item.id)
+        costs = (None if enable_vat else
+                 allocate_amount([item.total_price_l1 for item in ordered_items], order.total_price_l1))
+        for index, item in enumerate(ordered_items):
             product = self._product(item.product_id)
             if product and product.track_inventory_l3:
+                unit_price = item.unit_price_l1 if costs is None else costs[index] / item.quantity_l1
                 self.inventory.force_inbound(
                     account_id=self.account_id,
                     product_id=item.product_id,
                     quantity=item.quantity_l1,
-                    unit_price=item.unit_price_l1,
+                    unit_price=unit_price,
                     source_type="purchase_order",
                     source_id=order.id,
                     tax_rate=item.tax_rate_l1,

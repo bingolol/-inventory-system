@@ -25,6 +25,12 @@ class AccountCreate(BaseModel):
     type: str = "company"
     code: str = ""
     taxpayer_type: str = "small_scale"
-    # 身份历史基线：定稿口径是 2025-12-01（早于此日的业务无身份依据）。
+    # L3 政策配置，不是 L1 外部事实；定稿基线是 2025-12-01（早于此日的业务无身份依据）。
     # 默认取基线而非建账当天，否则新账本连一条早于建账日的历史业务都录不进去。
     initial_effective_date: date | None = Field(default_factory=lambda: date(2025, 12, 1))
+
+
+class TaxpayerIdentityCorrectionCreate(BaseModel):
+    effective_date: date
+    taxpayer_type: str
+    basis: str

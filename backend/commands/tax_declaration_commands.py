@@ -21,6 +21,8 @@ from finance_integration import post_journal, get_or_create_ledger_id
 from errors import BusinessError, ErrorCode
 from utils import _d, Q2
 from utils.period import quarter_bounds
+from policy.entity_profile import build_profile
+from services.taxpayer_history import resolve_identity_for_period_by_account
 
 logger = logging.getLogger("inventory")
 from utils.period import period_hash
@@ -38,8 +40,9 @@ class DeclareVAT(Command):
 class DeclareVATHandler(CommandHandler):
     def handle(self, cmd: DeclareVAT, db: Any) -> Any:
         from crud.finance import aggregate_vat_invoices
-        from crud.finance.tax_declarations import compute_carry_forward, resolve_vat_period
+        from crud.finance.tax_declarations import compute_carry_forward
         from policy.policy_engine import calculate_vat as policy_vat
+        from services.vat_periods import resolve_vat_period
 
         # 类型与区间由身份历史决定；季度/月度格式只表达申报节奏。
         resolved = resolve_vat_period(
@@ -245,7 +248,13 @@ class DeclareIncomeTaxHandler(CommandHandler):
 
         system = generate_income_tax_prepayment(db, cmd.account_id, year, quarter)
         # 预缴口径按所属期画像，主体类型变更后回溯历史季度不失真。
-        profile = load_profile(db, cmd.account_id, ref_date=period_start)
+        import models
+        account = db.query(models.Account).filter(models.Account.id == cmd.account_id).first()
+        identity = resolve_identity_for_period_by_account(
+            db, cmd.account_id, period_start, period_end)
+        profile = build_profile(
+            account, period_start, vat_type_override=identity["taxpayer_type_l3"],
+            surcharge_halved_l3=account.surcharge_halved_l3 if account else None)
 
         declared_prepaid = (system["prepaid_tax"] if cmd.declared_prepaid_cumulative is None
                             else _d(cmd.declared_prepaid_cumulative)).quantize(Q2)

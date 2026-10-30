@@ -7,8 +7,9 @@ import pytest
 import models
 import models_finance
 from crud.finance.tax_declarations import (
-    compute_carry_forward, declaration_legacy_period, resolve_vat_period,
+    compute_carry_forward, load_declared_values, resolve_declaration_periods,
 )
+from services.vat_periods import is_legacy_period, resolve_vat_period
 from errors import BusinessError, ErrorCode
 from policy.entity_profile import build_profile
 from services.taxpayer_history import record_type_change
@@ -21,10 +22,11 @@ def _switch_to_general(db, account, effective_date=date(2026, 6, 17)):
     db.flush()
 
 
-def _declaration(db, account_id, period, taxpayer_type, start, end):
+def _declaration(db, account_id, period, taxpayer_type, start, end,
+                 revenue=Decimal("100.00")):
     row = models_finance.VATDeclaration(
         account_id=account_id, period=period, taxpayer_type=taxpayer_type,
-        total_revenue_l1=Decimal("100.00"), output_tax_l1=Decimal("1.00"),
+        total_revenue_l1=revenue, output_tax_l1=Decimal("1.00"),
         input_tax_l1=Decimal("0.00"), vat_payable_l1=Decimal("1.00"),
         carry_forward_l1=Decimal("0.00"), period_start=start, period_end=end,
         snapshot_at=datetime(2026, 7, 1, 9, 0),
@@ -119,7 +121,7 @@ class TestLegacyDeclaration:
         row = _declaration(db, account.id, "2026-Q2", "small_scale",
                            date(2026, 4, 1), date(2026, 5, 31))
 
-        assert declaration_legacy_period(db, account.id, row) is True
+        assert is_legacy_period(db, account.id, row) is True
 
     def test_saved_range_matching_current_boundary_is_not_legacy(self, db):
         account = ensure_default_account(db)
@@ -127,7 +129,7 @@ class TestLegacyDeclaration:
         row = _declaration(db, account.id, "2026-Q2", "small_scale",
                            date(2026, 4, 1), date(2026, 6, 16))
 
-        assert declaration_legacy_period(db, account.id, row) is False
+        assert is_legacy_period(db, account.id, row) is False
 
     def test_saved_type_conflicting_with_boundary_is_legacy(self, db):
         account = ensure_default_account(db)
@@ -135,7 +137,7 @@ class TestLegacyDeclaration:
         row = _declaration(db, account.id, "2026-06", "small_scale",
                            date(2026, 6, 17), date(2026, 6, 30))
 
-        assert declaration_legacy_period(db, account.id, row) is True
+        assert is_legacy_period(db, account.id, row) is True
 
     def test_unknown_identity_cannot_be_judged(self, db):
         account = models.Account(name="无身份账本", code="no-identity",
@@ -145,7 +147,33 @@ class TestLegacyDeclaration:
         row = _declaration(db, account.id, "2026-Q2", "small_scale",
                            date(2026, 4, 1), date(2026, 5, 31))
 
-        assert declaration_legacy_period(db, account.id, row) is None
+        assert is_legacy_period(db, account.id, row) is None
+
+
+class TestDeclarationSnapshotAnchor:
+    """核对月按覆盖该期的身份选快照，切换月不读季度快照。"""
+
+    def test_switch_month_loads_its_own_snapshot(self, db):
+        account = ensure_default_account(db)
+        _switch_to_general(db, account)
+        _declaration(db, account.id, "2026-Q2", "small_scale",
+                     date(2026, 4, 1), date(2026, 6, 16), revenue=Decimal("100.00"))
+        _declaration(db, account.id, "2026-06", "general",
+                     date(2026, 6, 17), date(2026, 6, 30), revenue=Decimal("300.00"))
+
+        vat_period, income_period = resolve_declaration_periods(db, account.id, "2026-06")
+        assert (vat_period, income_period) == ("2026-06", "2026-Q2")
+        assert load_declared_values(db, account.id, "2026-06")["sales"] == Decimal("300.00")
+
+    def test_month_in_small_segment_loads_quarter_snapshot(self, db):
+        account = ensure_default_account(db)
+        _switch_to_general(db, account)
+        _declaration(db, account.id, "2026-Q2", "small_scale",
+                     date(2026, 4, 1), date(2026, 6, 16), revenue=Decimal("100.00"))
+
+        vat_period, _ = resolve_declaration_periods(db, account.id, "2026-05")
+        assert vat_period == "2026-Q2"
+        assert load_declared_values(db, account.id, "2026-05")["sales"] == Decimal("100.00")
 
 
 class TestCarryForwardCutoff:

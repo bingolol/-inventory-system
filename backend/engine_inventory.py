@@ -79,7 +79,6 @@ class InventoryEngine:
         return product
 
     @reads("Product.track_inventory_l3", tier=TIER_L3, source="policy")
-    @reads("Account.taxpayer_type_l3", tier=TIER_L3, source="policy")
     @writes("StockMove.quantity_l1", tier=TIER_L1, source="external")
     @writes("StockMove.unit_cost_l2", tier=TIER_L2, source="engine")
     @writes("StockMove.total_cost_l2", tier=TIER_L2, source="engine")

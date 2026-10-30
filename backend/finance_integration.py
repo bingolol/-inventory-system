@@ -251,6 +251,11 @@ def reverse_journal(
     if not original:
         return None
 
+    # 先撤销原凭证参与的核销：冲红后由新分录重新对冲，
+    # 收款退款才能把原发票恢复为未结，而不是留下孤立贷方行。
+    from engine_receivable import ReceivableEngine
+    ReceivableEngine(db).unreconcile_move(original.ledger_id, original.id)
+
     engine = JournalEngine(db)
 
     # D-8 / BR-21: 默认用原凭证日期作为冲红日期，与 InventoryEngine.reverse 的 StockMove

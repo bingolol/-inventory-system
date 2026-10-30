@@ -511,7 +511,7 @@ class ReverseInvoice(Command):
 
 @register(ReverseInvoice)
 class ReverseInvoiceHandler(CommandHandler):
-    @reads("Account.taxpayer_type_l3", tier=TIER_L3, source="policy")
+    @reads("TaxpayerTypeHistory.taxpayer_type_l3", tier=TIER_L3, source="policy")
     @reads("Product.track_inventory_l3", tier=TIER_L3, source="policy")
     def handle(self, cmd: ReverseInvoice, db: Any) -> Any:
         invoice = db.query(models.Invoice).filter(

@@ -411,6 +411,48 @@ class CreatePaymentHandler(CommandHandler):
         else:
             debit_lines = None
 
+        private_advance = data.payment_method == "private_advance"
+        if private_advance and data.bank_account_id is not None:
+            raise BusinessError(
+                code=ErrorCode.VALIDATION_ERROR,
+                data={"details": "个人垫付付款由个人资金支付，不能指定公司银行账户；请清空 bank_account_id 或改选公司付款"},
+                ai_instruction="STOP_RETRYING. payment_method=private_advance 时不得传 bank_account_id。",
+            )
+
+        expense = purchase_order = None
+        if data.related_entity_type == "expense":
+            expense = db.query(Expense).filter(
+                Expense.id == data.related_entity_id,
+                Expense.account_id == account_id,
+            ).first()
+            if private_advance and expense and expense.payment_method == "private_advance":
+                raise BusinessError(
+                    code=ErrorCode.VALIDATION_ERROR,
+                    data={"details": "该费用已按个人垫付挂账其他应付款(2241)，不能再次以个人垫付付款；公司偿还时请选择 payment_method=company"},
+                    ai_instruction="STOP_RETRYING. 个人垫付形成的 2241 负债应由公司账户偿还，不能再用 private_advance 付款。",
+                )
+        elif data.related_entity_type == "purchase_order":
+            purchase_order = db.query(PurchaseOrder).filter(
+                PurchaseOrder.id == data.related_entity_id,
+                PurchaseOrder.account_id == account_id,
+            ).first()
+            if private_advance and purchase_order and purchase_order.payment_method == "private_advance":
+                raise BusinessError(
+                    code=ErrorCode.VALIDATION_ERROR,
+                    data={"details": "该采购单已按个人垫付挂账其他应付款(2241)，不能再次以个人垫付付款；公司偿还时请选择 payment_method=company"},
+                    ai_instruction="STOP_RETRYING. 个人垫付形成的 2241 负债应由公司账户偿还，不能再用 private_advance 付款。",
+                )
+
+        bank_account_id = None
+        if not private_advance:
+            bank_account_id = data.bank_account_id
+            if not bank_account_id:
+                default_bank = db.query(BankAccount).filter(
+                    BankAccount.account_id == account_id,
+                ).first()
+                if default_bank:
+                    bank_account_id = default_bank.id
+
         payment = Payment(
             account_id=account_id,
             payment_type=data.payment_type,
@@ -422,23 +464,16 @@ class CreatePaymentHandler(CommandHandler):
             payment_date_l1=data.payment_date,
             tax_type=data.tax_type if data.payment_type == "tax" else None,
             tax_period=data.tax_period if data.payment_type == "tax" else None,
-            bank_account_id=data.bank_account_id,
+            bank_account_id=bank_account_id,
             description=data.description,
         )
         db.add(payment)
         db.flush()
 
-        if not data.bank_account_id:
-            default_bank = db.query(BankAccount).filter(
-                BankAccount.account_id == account_id,
-            ).first()
-            if default_bank:
-                data.bank_account_id = default_bank.id
-
-        if data.bank_account_id:
+        if bank_account_id:
             # 经 BankEngine.record_transaction 统一入口写入（含行锁、透支校验、余额同步）
             bank_transaction = BankEngine(db, account_id).record_transaction(
-                bank_account_id=data.bank_account_id,
+                bank_account_id=bank_account_id,
                 transaction_type="outflow",
                 amount=data.amount,
                 transaction_date=data.payment_date,
@@ -449,71 +484,80 @@ class CreatePaymentHandler(CommandHandler):
             )
             payment.bank_transaction_id = bank_transaction.id
 
-        if data.related_entity_type == "expense":
-            expense = db.query(Expense).filter(
-                Expense.id == data.related_entity_id,
-                Expense.account_id == account_id,
-            ).first()
-            if expense:
-                expense.payment_status = "paid"
-                expense.payment_id = payment.id
+        if expense:
+            expense.payment_status = "paid"
+            expense.payment_id = payment.id
 
-        if data.related_entity_type == "purchase_order":
-            purchase_order = db.query(PurchaseOrder).filter(
-                PurchaseOrder.id == data.related_entity_id,
-                PurchaseOrder.account_id == account_id,
-            ).first()
-            if purchase_order:
-                purchase_order.payment_status = "paid"
+        if purchase_order:
+            purchase_order.payment_status = "paid"
 
         if data.payment_type == "salary":
             debit_code = "2211"
         elif data.payment_type == "tax":
             debit_code = None
-        elif data.payment_type == "expense" and data.related_entity_type == "expense":
-            adv = db.query(Expense).filter(Expense.id == data.related_entity_id).first()
-            debit_code = "2241" if adv and adv.payment_method == "private_advance" else "2202"
+        elif data.payment_type == "expense" and expense:
+            debit_code = "2241" if expense.payment_method == "private_advance" else "2202"
+        elif data.payment_type == "purchase" and purchase_order:
+            debit_code = "2241" if purchase_order.payment_method == "private_advance" else "2202"
         else:
             debit_code = "2202"
 
         partner_id = None if data.payment_type == "tax" else data.related_entity_id
-        if debit_code == '2202' and data.related_entity_type in ('purchase_order', 'expense', 'fixed_asset'):
+        partner_type = "supplier"
+        if debit_code == "2241":
+            partner_id, partner_type = None, "advancer"
+        elif debit_code == '2202' and data.related_entity_type in ('purchase_order', 'expense', 'fixed_asset'):
             from crud.business_settlement import payable_partner
             partner_id, _ = payable_partner(db, account_id, data.related_entity_type, data.related_entity_id)
-        post_journal(db, account_id, "payment", {
+        journal_source = {
             "amount": to_decimal(data.amount),
             "withholding_tax_amount": to_decimal(data.withholding_tax_amount),
             "date": data.payment_date.strftime("%Y-%m-%d"),
             "debit_account_code": debit_code,
             "debit_lines": debit_lines,
             "partner_id": partner_id,
-            "partner_type": "supplier",
-            "bank_account_id": data.bank_account_id,
+            "partner_type": partner_type,
+            "payment_method": data.payment_method,
+            "bank_account_id": bank_account_id,
             # BR-REV: 补 source_model/source_id，使 reverse_journal("payment", payment.id) 能定位原凭证
             "source_model": "payment",
             "source_id": payment.id,
-        })
+        }
+        post_journal(db, account_id, "payment", journal_source)
 
         db.flush()
         log_op(db, account_id, "create", "payment", payment.id,
              f"创建付款: {data.payment_type} {data.amount}", operator=cmd.operator)
         db.refresh(payment)
 
-        changes = {"cash": {"amount": f"-{data.amount}"}}
-        if data.related_entity_type == "expense":
-            changes["payable"] = {"amount": f"-{data.amount}"}
-        elif data.related_entity_type == "purchase_order":
-            changes["payable"] = {"amount": f"-{data.amount}"}
+        changes = {}
+        if private_advance:
+            changes["other_payable"] = {"amount": f"+{data.amount}"}
+        else:
+            changes["cash"] = {"amount": f"-{data.amount}"}
+        if expense:
+            if expense.payment_method == "private_advance":
+                changes["other_payable"] = {"amount": f"-{data.amount}"}
+            else:
+                changes["payable"] = {"amount": f"-{data.amount}"}
+        elif purchase_order:
+            if purchase_order.payment_method == "private_advance":
+                changes["other_payable"] = {"amount": f"-{data.amount}"}
+            else:
+                changes["payable"] = {"amount": f"-{data.amount}"}
         elif data.related_entity_type == "tax_payable":
             changes["tax_payable"] = {"amount": f"-{data.amount}"}
-            changes["note"] = "缴税:借应交税费,贷银行存款,清负债不碰利润表"
+            changes["note"] = ("缴税:借应交税费,贷其他应付款(个人垫付),清负债不碰利润表"
+                               if private_advance
+                               else "缴税:借应交税费,贷银行存款,清负债不碰利润表")
 
         return OperationResult(
             operation=OperationType.CREATE,
             entity_type=EntityType.PAYMENT,
             entity_id=payment.id,
             summary=f"付款成功，金额 {data.amount}，类型 {data.payment_type}",
-            ai_hint="付款已完成，银行余额已减少。",
+            ai_hint=("个人垫付付款已完成，形成其他应付款，不扣公司银行账户。"
+                     if private_advance else "付款已完成，银行余额已减少。"),
             data=PaymentOut.model_validate(payment).model_dump(),
             changes=changes,
         ).to_dict()
@@ -599,7 +643,7 @@ class CreateReceiptHandler(CommandHandler):
             if sale_order:
                 sale_order.payment_status = "paid"
 
-        post_journal(db, account_id, "receipt", {
+        journal_source = {
             "amount": to_decimal(data.amount),
             "date": data.receipt_date.strftime("%Y-%m-%d"),
             "partner_id": sale_order.customer_id if sale_order else None,
@@ -607,7 +651,8 @@ class CreateReceiptHandler(CommandHandler):
             # BR-REV: 补 source_model/source_id，使 reverse_journal("receipt", receipt.id) 能定位原凭证
             "source_model": "receipt",
             "source_id": receipt.id,
-        })
+        }
+        post_journal(db, account_id, "receipt", journal_source)
 
         db.flush()
         log_op(db, account_id, "create", "receipt", receipt.id,

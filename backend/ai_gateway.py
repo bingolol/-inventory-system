@@ -72,6 +72,9 @@ AI_CAPABILITIES: list[Capability] = [
     Capability("POST",   "/api/customers",           "创建客户"),
     Capability("PUT",    "/api/suppliers/{id}",      "更新供应商"),
     Capability("PUT",    "/api/customers/{id}",      "更新客户"),
+    # ── 资料收件：上传只生成草稿，不自动记账 ──
+    Capability("POST",   "/api/intakes/upload",      "上传发票原件并创建收件草稿", params_hint="multipart/form-data: file"),
+    Capability("PATCH",  "/api/intakes/{id}",        "补全收件票面草稿或关联已有发票，不自动记账"),
     # ── 采购 / 销售 ──
     Capability("POST",   "/api/purchases",           "创建采购单（自动入库）", params_hint="supplier_id,items[]"),
     Capability("PUT",    "/api/purchases/{id}",      "更新采购单（含付款状态）"),
@@ -97,6 +100,7 @@ AI_CAPABILITIES: list[Capability] = [
     Capability("PUT",    "/api/expenses/{id}",       "更新费用"),
     # ── 其他应付款/个人垫付 ──
     Capability("POST",   "/api/personal-advances",   "创建个人垫付（其他应付款 2241）", params_hint="advancer_name,amount,advance_date,debit_account_code,default=6601"),
+    Capability("POST", "/api/historical-tax-evidence", "登记历史税务证据（仅存事实，不申报或过账）"),
     Capability("POST",   "/api/personal-advances/{id}/repay", "偿还个人垫付（支持部分偿还，自动扣银行/现金）", params_hint="amount,repayment_date,bank_account_id?"),
     Capability("POST",   "/api/personal-advances/{id}/reverse", "红冲垫付单（须先红冲所有偿还记录）"),
     Capability("POST",   "/api/personal-advances/{id}/repayments/{repayment_id}/reverse", "红冲单笔偿还记录"),

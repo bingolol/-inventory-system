@@ -83,7 +83,12 @@ def test_missing_required_fields_use_validation_error(call, expected_field):
     with pytest.raises(BusinessError) as exc:
         getattr(tools, call)({})
     assert exc.value.code is ErrorCode.VALIDATION_ERROR
-    assert expected_field in exc.value.message
+    if call == "switch_taxpayer_type":
+        # 用户可见消息只留中文，英文字段名放 data。
+        assert "纳税人类型必填" in exc.value.message
+        assert exc.value.data["field"] == expected_field
+    else:
+        assert expected_field in exc.value.message
 
 
 def test_switch_taxpayer_type_schema_uses_effective_date_only():

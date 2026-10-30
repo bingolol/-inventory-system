@@ -209,7 +209,7 @@ def get_journal_move(
             credit=line.credit_l2,
             partner_id=line.partner_id,
             partner_type=line.partner_type,
-            amount_residual=line.amount_residual_l2,
+            amount_residual_l2=line.amount_residual_l2,
             reconciled=line.reconciled,
         )
         for line in move.line_ids

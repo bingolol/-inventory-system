@@ -17,6 +17,7 @@ from utils import _d, Q2
 from utils.price import without_tax_from
 from errors import BusinessError, ErrorCode
 from engine_inventory import InventoryEngine
+from services.taxpayer_history import resolve_identity_record
 from lineage import reads, writes, TIER_L1, TIER_L2, TIER_L3
 from policy.vat_facts import VAT_SMALL_SCALE_REDUCED_RATE
 
@@ -106,7 +107,7 @@ def return_sale_order(db, account_id, operator, order_id, return_date, reason, i
             )
 
     account = db.query(models.Account).filter(models.Account.id == account_id).first()
-    taxpayer_type = account.taxpayer_type_l3 if account else "general"
+    taxpayer_type = resolve_identity_record(db, account, return_date)["taxpayer_type_l3"]
 
     total_with_tax_ret = Decimal("0")
     total_without_tax_ret = Decimal("0")
