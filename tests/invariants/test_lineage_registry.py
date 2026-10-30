@@ -53,10 +53,8 @@ def loaded_registry():
         "routers.personal_advances",
     ]
     for mod_name in modules:
-        try:
-            importlib.import_module(mod_name)
-        except Exception as e:
-            pytest.skip(f"无法导入 {mod_name}: {e}")
+        # 核心命令模块导入失败就该让整组用例红掉（L1 编译检查的同口径），不做运行期跳过（G-28）
+        importlib.import_module(mod_name)
 
     return REGISTRY
 

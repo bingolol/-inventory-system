@@ -140,13 +140,25 @@ class TestSurchargeDeclaration:
         assert data["data"]["posted"] in ("new", "no_change"), f"expected new or no_change, got {data['data']['posted']}"
 
     def test_pending_shows_surcharge_declared(self, client):
-        """录入附加税后，待办状态验证"""
+        """录入附加税后，待办状态验证（本用例自行补齐前置声明，不依赖用例顺序）"""
+        vat = client.post("/api/tax/declare?force=true", json={
+            "period": "2026-Q2",
+            "taxpayer_type": "small_scale",
+        }, headers=HEADERS)
+        assert vat.status_code in (200, 201), f"提交 VAT 申报失败: {vat.text}"
+        sur = client.post("/api/tax/surcharge-declaration", json={
+            "period": "2026-Q2",
+            "urban_construction_tax_l1": 15.89,
+            "education_surcharge_l1": 6.81,
+            "local_education_surcharge_l1": 4.54,
+        }, headers=HEADERS)
+        assert sur.status_code in (200, 201), f"录入附加税失败: {sur.text}"
+
         resp = client.get("/api/tax/pending-declarations", headers=HEADERS)
         assert resp.status_code == 200
         items = resp.json()
         q2 = next((it for it in items if it["period"] == "2026-Q2"), None)
-        if q2 is None:
-            pytest.skip("2026-Q2 not in pending list (may be completed)")
+        assert q2 is not None, "2026-Q2 应在待办清单中"
         assert q2["surcharge_declared"] is True
         assert q2["status"] == "surcharge_declared"
 
