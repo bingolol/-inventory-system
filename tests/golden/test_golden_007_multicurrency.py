@@ -46,8 +46,8 @@ class TestGolden007MultiCurrency:
         Base.metadata.drop_all(bind=_engine)
         app.dependency_overrides.clear()
 
+    @pytest.mark.skip(reason="多币种业务暂时不涵盖，避免假绿灯（原测试用 if r.status_code==200 吞失败且独立引擎未覆盖多币种费用）")
     def test_multi_currency(self, client):
-        pytest.skip("多币种业务暂时不涵盖，避免假绿灯（原测试用 if r.status_code==200 吞失败且独立引擎未覆盖多币种费用）")
 
         # ── 期初建账 §84 ──
         r = c.post("/api/bank-accounts", json={

@@ -34,7 +34,9 @@
 from __future__ import annotations
 
 import ast
+import copy
 import hashlib
+import itertools
 import re
 from dataclasses import dataclass
 from functools import lru_cache
@@ -384,8 +386,60 @@ def _detect_g26(rel: str, tree: ast.Module):
 _DUPLICATE_BODY_MIN_CHARS = 80
 
 
+def _alpha_rename(node: ast.AST, body: list[ast.stmt]) -> list[ast.stmt]:
+    """把参数与体内标识符按首次出现顺序替换成 v1、v2…，只改变量名不改语义的复制也能同哈希。
+
+    参数名先于正文收集，保证结构相同的两个函数得到同一映射；属性名、关键字参数名、
+    字符串常量是 API 表面，保留原名（client.get 与 db.get 算不同正文）。
+    """
+    counter = itertools.count(1)
+    mapping: dict[str, str] = {}
+
+    def bind(name: str) -> str:
+        if name not in mapping:
+            mapping[name] = f"v{next(counter)}"
+        return mapping[name]
+
+    args = node.args
+    for arg in (*args.posonlyargs, *args.args, *args.kwonlyargs, args.vararg, args.kwarg):
+        if arg is not None:
+            bind(arg.arg)
+
+    class _Renamer(ast.NodeTransformer):
+        def visit_Name(self, node: ast.Name) -> ast.Name:
+            node.id = bind(node.id)
+            return node
+
+        def visit_arg(self, node: ast.arg) -> ast.arg:
+            node.arg = bind(node.arg)
+            return node
+
+        def visit_FunctionDef(self, node: ast.FunctionDef) -> ast.FunctionDef:
+            node.name = bind(node.name)
+            self.generic_visit(node)
+            return node
+
+        visit_AsyncFunctionDef = visit_FunctionDef
+
+        def visit_ClassDef(self, node: ast.ClassDef) -> ast.ClassDef:
+            node.name = bind(node.name)
+            self.generic_visit(node)
+            return node
+
+        def visit_Global(self, node: ast.Global) -> ast.Global:
+            node.names = [bind(name) for name in node.names]
+            return node
+
+        visit_Nonlocal = visit_Global
+
+        # ast.Attribute.attr 与 ast.keyword.arg 不改写：调用目标与关键字名是 API 表面。
+
+    renamer = _Renamer()
+    return [renamer.visit(copy.deepcopy(stmt)) for stmt in body]
+
+
 def _normalize_test_body(node: ast.AST) -> str:
-    """函数体去掉文档字符串后规范化；只改文档的复制也要能被识别。"""
+    """函数体去掉文档字符串并做标识符规范化；只改文档或只改变量名的复制都要能被识别。"""
     body = list(node.body)
     if (
         body
@@ -394,7 +448,7 @@ def _normalize_test_body(node: ast.AST) -> str:
         and isinstance(body[0].value.value, str)
     ):
         body = body[1:]
-    source = "\n".join(ast.unparse(stmt) for stmt in body)
+    source = "\n".join(ast.unparse(stmt) for stmt in _alpha_rename(node, body))
     return re.sub(r"\s+", " ", source).strip()
 
 
@@ -433,6 +487,45 @@ def _duplicate_body_violations(entries) -> list[Violation]:
                 Violation(
                     "G-27", rel, line,
                     f"测试正文与 {', '.join(others)} 完全相同（{name}）：抽公共辅助或删除重复用例",
+                )
+            )
+    return problems
+
+
+# ---------- 运行期条件跳过（G-28） ----------
+
+
+def _pytest_skip_call_names(tree: ast.Module) -> frozenset[str]:
+    """收集等价于 pytest.skip(...) 调用的 `_attr_chain` 形态。
+
+    覆盖三种写法：`import pytest`（含 as 别名）、`from pytest import skip`（含 as 别名）、
+    以及不经过别名的直写 `pytest.skip`。属性调用目标（如 pytest.mark.skip）不在其中。
+    """
+    pytest_aliases = {"pytest"}
+    skip_names: set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                if alias.name == "pytest":
+                    pytest_aliases.add(alias.asname or "pytest")
+        elif isinstance(node, ast.ImportFrom) and node.module == "pytest":
+            for alias in node.names:
+                if alias.name == "skip":
+                    skip_names.add(alias.asname or "skip")
+    return frozenset({"pytest.skip", *(f"{name}.skip" for name in pytest_aliases), *skip_names})
+
+
+def _detect_g28(rel: str, tree: ast.Module) -> list[Violation]:
+    """运行期 pytest.skip(...) 调用一律报红；显式 skip/skipif 标记是声明，不在检测范围。"""
+    call_names = _pytest_skip_call_names(tree)
+    problems: list[Violation] = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call) and _attr_chain(node.func) in call_names:
+            problems.append(
+                Violation(
+                    "G-28", rel, node.lineno,
+                    "运行期条件跳过（pytest.skip 调用）：环境预置保证数据、"
+                    "@pytest.mark.skip/skipif 显式标记，或删除用例",
                 )
             )
     return problems
@@ -554,6 +647,7 @@ PYTHON_DETECTORS = {
     "G-15": _detect_g15,
     "G-16": _detect_g16,
     "G-26": _detect_g26,
+    "G-28": _detect_g28,
 }
 
 JS_DETECTORS = {
@@ -600,6 +694,7 @@ RULE_META = {
         RuleMeta("G-21", "前端测试 console.log/debug/info/warn/error/trace/assert/table（console 捕获器白名单）", "error"),
         RuleMeta("G-26", "引擎直读账本当前纳税人类型（engine_finance/engine_tax_check）", "error"),
         RuleMeta("G-27", "跨文件测试正文完全相同（抽公共辅助或删除重复用例）", "error"),
+        RuleMeta("G-28", "运行期条件跳过（pytest.skip 调用，含别名/from 导入/辅助函数内）", "error"),
     )
 }
 
@@ -682,7 +777,7 @@ SCOPES = {
 
 # 每个范围跑哪些规则（Python 范围用 PYTHON_DETECTORS，JS 范围用 JS_DETECTORS）
 SCOPED_RULES = {
-    "python_tests": ("G-01", "G-02", "G-03", "G-04", "G-05"),
+    "python_tests": ("G-01", "G-02", "G-03", "G-04", "G-05", "G-28"),
     "python_tests_non_unit": ("G-06",),
     "python_backend": ("G-10", "G-11", "G-12", "G-13"),
     "python_business_date": ("G-15",),

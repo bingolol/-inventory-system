@@ -303,6 +303,23 @@ SAMPLES: dict[str, tuple[list[tuple[str, str]], list[tuple[str, str]]]] = {
             ),
         ],
     ),
+    "G-28": (
+        [
+            # 测试体内直调
+            ("tests/integration/test_demo.py", "import pytest\n\ndef test_demo(db):\n    if db is None:\n        pytest.skip(\"没有数据\")\n    assert db is not None\n"),
+            # 辅助函数内间接调用（cwbb 模板目录的既有写法）
+            ("tests/integration/test_demo.py", "import os\nimport pytest\n\ndef _need_template():\n    if not os.path.isdir(\"x\"):\n        pytest.skip(\"缺目录\")\n"),
+            # 模块级整段跳过
+            ("tests/integration/test_demo.py", "import pytest\n\npytest.skip(\"整模块跳过\", allow_module_level=True)\n"),
+            # from pytest import skip 的裸调用
+            ("tests/integration/test_demo.py", "from pytest import skip\n\ndef test_demo():\n    skip(\"缺数据\")\n"),
+        ],
+        [
+            # 显式标记是声明，不是运行期跳过。
+            ("tests/integration/test_demo.py", "import pytest\n\n@pytest.mark.skip(reason=\"等 #50\")\ndef test_demo():\n    assert 1 + 1 == 2\n"),
+            ("tests/integration/test_demo.py", "import os\nimport pytest\n\n@pytest.mark.skipif(not os.path.isdir(\"x\"), reason=\"缺模板目录\")\ndef test_demo():\n    assert 1 + 1 == 2\n"),
+        ],
+    ),
 }
 
 
@@ -331,6 +348,23 @@ CROSS_FILE_SAMPLES: dict[str, tuple[list[list[tuple[str, str]]], list[list[tuple
                     '    response = client.post("/api/products", json=payload)\n'
                     '    assert response.status_code == 200\n'
                     '    assert response.json()["name"] == "测试商品"\n',
+                ),
+            ],
+            # 只改名变量的复制也要能识别（参数名、局部变量名不同，正文同体）
+            [
+                (
+                    "tests/unit/test_demo_g.py",
+                    'def test_create_product(session):\n    payload = {"name": "测试商品", "quantity": 2}\n'
+                    '    response = session.post("/api/products", json=payload)\n'
+                    '    assert response.status_code == 200\n'
+                    '    assert response.json()["name"] == "测试商品"\n',
+                ),
+                (
+                    "tests/integration/test_demo_h.py",
+                    'def test_create_product(db):\n    body = {"name": "测试商品", "quantity": 2}\n'
+                    '    resp = db.post("/api/products", json=body)\n'
+                    '    assert resp.status_code == 200\n'
+                    '    assert resp.json()["name"] == "测试商品"\n',
                 ),
             ],
         ],
@@ -372,11 +406,11 @@ def _scan_cross_rule(rule_id: str, sources: list[tuple[str, str]]) -> list[rules
 
 
 def test_g27_identical_bodies_across_files_are_flagged():
-    (sources,) = CROSS_FILE_SAMPLES["G-27"][0]
-    problems = _scan_cross_rule("G-27", sources)
-    assert {violation.path for violation in problems} == {sources[0][0], sources[1][0]}, (
-        "同体测试必须在两个文件都报红（含只改文档字符串的复制）"
-    )
+    for sources in CROSS_FILE_SAMPLES["G-27"][0]:
+        problems = _scan_cross_rule("G-27", sources)
+        assert {violation.path for violation in problems} == {rel for rel, _ in sources}, (
+            f"同体测试必须在组内每个文件都报红（含只改文档字符串、只改变量名的复制）：{sources}"
+        )
 
 
 def test_g27_distinct_short_or_single_file_bodies_are_clean():

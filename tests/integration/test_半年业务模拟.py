@@ -777,12 +777,24 @@ class TestConcurrency:
     def test_concurrent_sales(self, client, created_data):
         """测试并发销售（模拟多用户同时操作，发票驱动）"""
         pid = created_data["product_track_id"]
-        
-        # 获取当前库存
+
+        # 库存由本用例兜底补足，不依赖前面月份的剩余量；补货失败直接红（G-28：不做运行期跳过）
         qty = get_stock(client, pid)
         if qty < 10:
-            pytest.skip("库存不足，跳过并发测试")
-        
+            resp = client.post("/api/invoices/quick", json={
+                "invoice_no": f"INV-IN-CONC-TOPUP-{UNIQUE}",
+                "direction": "in", "invoice_type": "ordinary",
+                "amount_with_tax": "200.00", "tax_rate": "0", "tax_amount": "0.00",
+                "counterparty_name": "模拟供应商", "seller_name": "模拟供应商", "buyer_name": "本公司",
+                "issue_date": "2026-06-30", "purchase_order_action": "auto_create",
+                "items": [
+                    {"product_id": pid, "quantity": 20, "unit_price": "10.00", "tax_rate": "0"}
+                ],
+            }, headers=HEADERS)
+            assert resp.status_code in (200, 201), f"并发测试补货失败: {resp.text}"
+            qty = get_stock(client, pid)
+        assert qty >= 10, f"补货后库存仍不足 10：{qty}"
+
         # 尝试同时销售5个（发票驱动：小规模纳税人 tax_rate=0, tax_amount=0）
         # 不含税合计 = 2*20 = 40
         results = []

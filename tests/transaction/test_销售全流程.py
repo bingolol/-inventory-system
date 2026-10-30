@@ -246,8 +246,8 @@ class Test创建销售单:
         inv = db.query(Inventory).filter(
             Inventory.product_id == ids["pid"], Inventory.account_id == 1
         ).first()
-        if inv is None or inv.quantity_l4 == 0:
-            pytest.skip("无库存，跳过加权平均检查")
+        assert inv is not None and inv.quantity_l4 != 0, \
+            "前置采购流程应留有非零库存，加权平均检查缺少前置数据（G-28：不做运行期跳过）"
         avg_cost = Decimal(str(inv.average_cost_l4))
         assert Decimal("9.50") <= avg_cost <= Decimal("10.50"), \
             f"加权平均成本{avg_cost}不在 [9.50, 10.50]"
@@ -292,8 +292,7 @@ class Test创建销售单:
         resp = client.get("/api/financial-reports/income-statement",
                           params={"start_date": "2026-01-01", "end_date": "2026-12-31"},
                           headers=HEADERS)
-        if resp.status_code != 200:
-            pytest.skip("利润表接口暂不可用")
+        assert resp.status_code == 200, f"利润表接口失败: {resp.text}"
         reported_cogs = round2(Decimal(str(resp.json().get("cost_of_goods_sold", 0))))
         assert abs(reported_cogs - expected_cogs) <= Decimal("0.01"), \
             f"利润表 COGS({reported_cogs}) ≠ SaleItem 合计({expected_cogs})"
@@ -316,8 +315,7 @@ class Test创建销售单:
         """应收账款（仅检查BS正确性，不跨源比对）"""
         resp = client.get("/api/financial-reports/balance-sheet",
                           params={"date": "2026-12-31"}, headers=HEADERS)
-        if resp.status_code != 200:
-            pytest.skip("资产负债表接口暂不可用")
+        assert resp.status_code == 200, f"资产负债表接口失败: {resp.text}"
         ar_reported = round2(Decimal(str(resp.json().get("accounts_receivable", 0))))
         # BS AR >= 0 作为基本合理性检查
         assert ar_reported >= Decimal("0"), f"AR为负数: {ar_reported}"
@@ -358,8 +356,8 @@ class Test创建销售单:
         resp_bs = client.get("/api/financial-reports/balance-sheet",
                              params={"date": end_date, "source_mode": "ledger"},
                              headers=HEADERS)
-        if resp_is.status_code != 200 or resp_bs.status_code != 200:
-            pytest.skip("财报接口暂不可用")
+        assert resp_is.status_code == 200, f"利润表接口失败: {resp_is.text}"
+        assert resp_bs.status_code == 200, f"资产负债表接口失败: {resp_bs.text}"
 
         net_profit = round2(Decimal(str(resp_is.json().get("net_profit", 0))))
         opening_re = round2(Decimal(str(resp_bs_open.json().get("retained_earnings", 0)))) \

@@ -111,11 +111,16 @@ class TestJournalMoves:
         assert len(resp.json()["items"]) <= 5
 
     def test_move_detail_has_lines_with_account_codes(self, client):
+        # 前置数据由本用例自造，不再依赖其他用例留下的 sale_order 凭证（G-28：不做运行期跳过）
+        pid = ensure_test_product(1)
+        cid = _get_cid(client, "JMDetail")
+        _create_sale(client, pid, cid)
+
         resp = client.get("/api/finance/journal/moves",
                           params={"move_type": "sale_order", "page_size": 1},
                           headers=HEADERS)
-        if resp.json()["total"] == 0:
-            pytest.skip("No sale moves to test detail")
+        assert resp.status_code == 200
+        assert resp.json()["total"] >= 1, "创建销售后应有 sale_order 凭证"
         move_id = resp.json()["items"][0]["id"]
 
         resp = client.get(f"/api/finance/journal/moves/{move_id}", headers=HEADERS)
