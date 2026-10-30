@@ -194,6 +194,25 @@ class TestPrivateAdvanceTaxPayment:
         assert Decimal(str(body["other_payable"])) == Decimal("1.00")
 
 
+class TestPrivateAdvanceTaxPaymentWithSmallBalance:
+    def test_100_yuan_bank_stays_untouched(self, client, db):
+        bank_id = _seed_bank(client, Decimal("100"))
+        _seed_vat(db, Decimal("1"))
+
+        response = _tax_payment(client, Decimal("1"), payment_method="private_advance")
+        assert response.status_code == 200, response.text
+        payment = _payment_row(db, _entity_id(response))
+
+        assert payment.bank_account_id is None
+        assert payment.bank_transaction_id is None
+        _assert_no_bank_transactions(db)
+        assert _bank_balance(client, bank_id) == Decimal("100.00")
+        lines = _payment_lines(db, payment.id)
+        assert ("222103", Decimal("1.00"), Decimal("0.00")) in lines
+        assert ("2241", Decimal("0.00"), Decimal("1.00")) in lines
+        assert _tax_status(db)["status"] == "已缴清"
+
+
 class TestCompanyTaxPayment:
     def test_company_tax_payment_still_uses_company_bank(self, client, db):
         bank_id = _seed_bank(client, Decimal("200"))
