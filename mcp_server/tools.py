@@ -653,12 +653,16 @@ def _invoice_face_data(arguments: dict) -> dict:
         if item.get("tax_rate") is None:
             raise invoice_input_error(f"items[{index}].tax_rate", "请填写该行票面税率", item_index=index)
         line_total += (Decimal(str(item["quantity"])) * Decimal(str(item["unit_price"]))).quantize(Q2)
-        invoice_items.append({
+        line_item = {
             "product_id": item["product_id"],
             "quantity": item["quantity"],
             "unit_price": str(item["unit_price"]),
             "tax_rate": str(item["tax_rate"]),
-        })
+        }
+        if item.get("tax_amount") is not None:
+            # 行税额契约（#92）：多行含税票逐行必填；单行/零税额可省略，由收件执行层兜底
+            line_item["tax_amount"] = str(item["tax_amount"])
+        invoice_items.append(line_item)
     if abs(line_total - amount_without_tax) > Decimal("0.01"):
         raise invoice_input_error('items', '明细不含税合计与票面不含税金额不一致，请按票面核对',
                                   line_total=str(line_total), amount_without_tax=str(amount_without_tax))
@@ -687,7 +691,7 @@ def create_sale_order_with_invoice(arguments: dict) -> dict:
         invoice_no: str  真实票号
         amount_with_tax: number  票面价税合计
         tax_amount: number  票面税额
-        items: list  [{product_id, quantity, unit_price(不含税), tax_rate, notes?}]
+        items: list  [{product_id, quantity, unit_price(不含税), tax_rate, tax_amount?(多行含税票必填), notes?}]
         invoice_type: str  发票类型 (ordinary/special, 按票面必填)
         payment_method: str  收款方式 (company/private_advance, 默认 company)
         notes: str  备注
@@ -793,7 +797,7 @@ def create_purchase_order_with_invoice(arguments: dict) -> dict:
         invoice_no: str  真实票号
         amount_with_tax: number  票面价税合计
         tax_amount: number  票面税额
-        items: list  [{product_id, quantity, unit_price(不含税), tax_rate, notes?}]
+        items: list  [{product_id, quantity, unit_price(不含税), tax_rate, tax_amount?(多行含税票必填), notes?}]
         invoice_type: str  发票类型 (ordinary/special, 按票面必填)
         payment_method: str  付款方式 (company/private_advance, 默认 company)
         notes: str  备注
@@ -3264,6 +3268,7 @@ TOOL_TEMPLATES = [
                             "quantity": {"type": "number", "description": "数量"},
                             "unit_price": {"type": "number", "description": "不含税单价 (票面单价)"},
                             "tax_rate": {"type": "number", "description": "该行税率数字 (如 0.01 / 0.06 / 0.13), 必填"},
+                            "tax_amount": {"type": "number", "description": "该行票面税额；多行含税票必填，单行可省略由整票税额兜底 (行税额契约 #92)"},
                             "notes": {"type": "string"},
                         },
                     },
@@ -3378,6 +3383,7 @@ TOOL_TEMPLATES = [
                             "quantity": {"type": "number"},
                             "unit_price": {"type": "number", "description": "不含税单价 (票面单价)"},
                             "tax_rate": {"type": "number", "description": "该行税率数字 (如 0.01 / 0.06 / 0.13), 必填"},
+                            "tax_amount": {"type": "number", "description": "该行票面税额；多行含税票必填，单行可省略由整票税额兜底 (行税额契约 #92)"},
                             "notes": {"type": "string"},
                         },
                     },

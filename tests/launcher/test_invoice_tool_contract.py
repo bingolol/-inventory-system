@@ -173,8 +173,8 @@ result = tools.create_sale_order_with_invoice({
     'invoice_no': 'REAL-0003', 'invoice_type': 'special',
     'amount_with_tax': '1070.00', 'tax_amount': '70.00',
     'items': [
-        {'product_id': product_ids[0], 'quantity': 1, 'unit_price': '500.00', 'tax_rate': '0.13'},
-        {'product_id': product_ids[1], 'quantity': 1, 'unit_price': '500.00', 'tax_rate': '0.01'},
+        {'product_id': product_ids[0], 'quantity': 1, 'unit_price': '500.00', 'tax_rate': '0.13', 'tax_amount': '65.00'},
+        {'product_id': product_ids[1], 'quantity': 1, 'unit_price': '500.00', 'tax_rate': '0.01', 'tax_amount': '5.00'},
     ],
 })
 assert result['ok'] is True, result

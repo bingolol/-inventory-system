@@ -99,11 +99,14 @@ def test_mixed_line_rates_keep_explicit_total_tax_without_recalculating_from_hea
     assert changed.status_code == 200, changed.text
     base = f'/api/intakes/{intake_id}/business'
     # 明细单价为含税口径（各行含税合计=价税合计）：113×1 + 106×1 = 219，
-    # 税额 13（13%）+ 6（6%）= 19，与票面头字段一致
+    # 税额 13（13%）+ 6（6%）= 19，与票面头字段一致；
+    # 行税额契约（#92）：多行含税票必须逐行给 tax_amount，不能只写整票头字段
     changed = client.patch(base + '/facts', json={'expected_revision': 1, 'changes': {
         'amount_with_tax': '219.00', 'tax_amount': '19.00', 'settlement': 'unpaid',
-        'items': [{'product_id': product_id, 'quantity': 1, 'unit_price': '113.00', 'tax_rate': '0.13'},
-                  {'product_id': second_product, 'quantity': 1, 'unit_price': '106.00', 'tax_rate': '0.06'}]}}, headers=headers())
+        'items': [{'product_id': product_id, 'quantity': 1, 'unit_price': '113.00', 'tax_rate': '0.13',
+                   'tax_amount': '13.00'},
+                  {'product_id': second_product, 'quantity': 1, 'unit_price': '106.00', 'tax_rate': '0.06',
+                   'tax_amount': '6.00'}]}}, headers=headers())
     assert changed.status_code == 200, changed.text
     preview = client.post(base + '/preview', headers=headers()).json()
     assert preview['status'] == 'previewed', preview
