@@ -53,6 +53,44 @@ class FinanceEngine:
             "vat_rate": self._vat_rate(taxpayer_type),
         }
 
+    def _purchase_invoice(self, order):
+        """查找采购单对应的进项发票（票种与税额的真相源）"""
+        from enums import InvoiceDirection
+        if order.auto_generated_from:
+            found = self.db.query(models.Invoice).filter(
+                models.Invoice.account_id == self.account_id,
+                models.Invoice.invoice_no == order.auto_generated_from,
+                models.Invoice.is_reversed == False,
+            ).first()
+            if found:
+                return found
+        return self.db.query(models.Invoice).filter(
+            models.Invoice.account_id == self.account_id,
+            models.Invoice.related_order_type == "purchase_order",
+            models.Invoice.related_order_id == order.id,
+            models.Invoice.direction == InvoiceDirection.IN,
+            models.Invoice.is_reversed == False,
+        ).first()
+
+    def input_vat_deductible(self, order, config=None) -> bool:
+        """进项税是否可抵扣（决定借 222102 还是并入存货成本）
+
+        - 一般纳税人 + 专票：可抵扣；未勾选专票仍挂 222102，申报层只计已认证。
+        - 普通发票、小规模纳税人：一律不可抵扣。
+        - 发票缺失时票种未知，不得推断可抵扣；仅用户明确确认已抵扣时按可抵扣处理。
+        """
+        from enums import InvoiceType
+        if config is None:
+            config = self._account_config(order.purchase_date_l1)
+        if not config["enable_vat_deduction"]:
+            return False
+        invoice = self._purchase_invoice(order)
+        if invoice is None:
+            return order.input_tax_deducted_l1 is True
+        if invoice.invoice_type == InvoiceType.ORDINARY:
+            return False
+        return order.input_tax_deducted_l1 is not False
+
     def record_purchase(self, order, *, force=False):
         if not order or not order.items:
             raise BusinessError(
@@ -61,30 +99,8 @@ class FinanceEngine:
             )
 
         config = self._account_config(order.purchase_date_l1)
-
-        # 进项税可抵扣 = 一般纳税人 + 专票（普票不可抵扣，即使一般纳税人）
-        from enums import InvoiceDirection, InvoiceType
-        purchase_invoice = None
-        if order.auto_generated_from:
-            purchase_invoice = self.db.query(models.Invoice).filter(
-                models.Invoice.account_id == self.account_id,
-                models.Invoice.invoice_no == order.auto_generated_from,
-                models.Invoice.is_reversed == False,
-            ).first()
-        if not purchase_invoice:
-            purchase_invoice = self.db.query(models.Invoice).filter(
-                models.Invoice.account_id == self.account_id,
-                models.Invoice.related_order_type == "purchase_order",
-                models.Invoice.related_order_id == order.id,
-                models.Invoice.direction == InvoiceDirection.IN,
-                models.Invoice.is_reversed == False,
-            ).first()
-        if purchase_invoice and purchase_invoice.invoice_type == InvoiceType.ORDINARY:
-            config["enable_vat_deduction"] = False
-        if order.input_tax_deducted_l1 is not None:
-            config['enable_vat_deduction'] = config['enable_vat_deduction'] and order.input_tax_deducted_l1
-
-        enable_vat = config["enable_vat_deduction"]
+        enable_vat = self.input_vat_deductible(order, config)
+        config["enable_vat_deduction"] = enable_vat
 
         if order.total_price_l1 is None:
             raise BusinessError(code=ErrorCode.VALIDATION_ERROR,
@@ -99,8 +115,8 @@ class FinanceEngine:
         items = []
         from utils.price import allocate_amount
         ordered_items = sorted(order.items, key=lambda item: item.id)
-        gross_costs = (allocate_amount([item.total_price_l1 for item in ordered_items], total_with_tax)
-                       if order.input_tax_deducted_l1 is False else None)
+        gross_costs = (None if enable_vat else
+                       allocate_amount([item.total_price_l1 for item in ordered_items], total_with_tax))
         for index, item in enumerate(ordered_items):
             product = self.db.query(models.Product).filter(
                 models.Product.id == item.product_id,
