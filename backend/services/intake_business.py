@@ -48,7 +48,7 @@ def validate_business(db, account_id, intake, facts):
             line_tax_sum = sum((value or Decimal('0') for value in line_tax_values), Decimal('0')).quantize(Q2)
             if line_tax_sum != f.tax_amount.quantize(Q2):
                 raise BusinessError(
-                    code=ErrorCode.INTAKE_AMOUNT_CONFLICT,
+                    code=ErrorCode.INTAKE_LINE_TAX_CONFLICT,
                     data={'reason': '行税额合计与整票税额不一致，请核对票面逐行税额'},
                 )
     if f.business_kind != 'expense':

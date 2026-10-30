@@ -246,6 +246,12 @@ class OrderIntake:
         items_data, total_tax = self._calculate_items(db, account_id, items, enable_vat)
 
         if total_price is not None:
+            if any(it.get("tax_amount_l1") is not None or it.get("amount_with_tax_l1") is not None
+                   for it in items_data):
+                raise BusinessError(
+                    code=ErrorCode.VALIDATION_ERROR,
+                    data={"details": "已有票面行税额的订单不能同时指定整单总价"},
+                )
             from crud.orders import _distribute_total_price
             _distribute_total_price(items_data, total_price)
 
@@ -363,18 +369,15 @@ class OrderIntake:
             line_gross = it.get("amount_with_tax_l1")
             if line_tax is not None:
                 line_tax = _d(line_tax).quantize(Q2)
-                if line_gross is None:
-                    line_gross = (line_total + line_tax).quantize(Q2)
-                else:
-                    line_gross = _d(line_gross).quantize(Q2)
-                    if (line_total + line_tax).quantize(Q2) != line_gross:
-                        raise BusinessError(
-                            code=ErrorCode.VALIDATION_ERROR,
-                            data={"details": (
-                                f"商品 {it['product_id']} 行不含税 {line_total} + 行税额 "
-                                f"{line_tax} ≠ 行含税 {line_gross}"
-                            )},
-                        )
+                line_gross = _d(line_gross).quantize(Q2)
+                if (line_total + line_tax).quantize(Q2) != line_gross:
+                    raise BusinessError(
+                        code=ErrorCode.VALIDATION_ERROR,
+                        data={"details": (
+                            f"商品 {it['product_id']} 行不含税 {line_total} + 行税额 "
+                            f"{line_tax} ≠ 行含税 {line_gross}"
+                        )},
+                    )
             items_data.append({
                 "product_id": it["product_id"],
                 "quantity_l1": it["quantity_l1"],

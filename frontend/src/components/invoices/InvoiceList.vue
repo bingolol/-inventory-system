@@ -21,7 +21,7 @@
       </el-table-column>
       <el-table-column prop="tax_rate" label="税率" min-width="80" align="center">
         <template #default="{ row }">
-          {{ Number(row.tax_rate * 100).toFixed(0) }}%
+          {{ taxRateText(row) }}
         </template>
       </el-table-column>
       <el-table-column prop="amount_without_tax" label="不含税金额" min-width="120" align="right">
@@ -102,6 +102,10 @@ function certificationClass(status) {
     case 'n_a': return 'info'
     default: return 'default'
   }
+}
+
+function taxRateText(row) {
+  return row.tax_rate == null ? '多税率' : `${Number(row.tax_rate * 100).toFixed(0)}%`
 }
 
 function certificationText(status) {

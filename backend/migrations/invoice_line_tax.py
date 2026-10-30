@@ -3,6 +3,9 @@
 SQLite 不支持 ALTER COLUMN，必须重建表：新建 invoices_new、复制数据、
 删除旧表、改名，再恢复索引。invoice_items / invoice_intakes 的外键仍指向
 invoices 这个名字；重建期间关闭外键并在结束后用 foreign_key_check 验证。
+
+没有迁移版本表，保留为幂等启动检查：这是 schema 演进，不是一次性数据修复
+（开发规范 P4 只限定数据修复脚本）。旧库升级后列已可空，后续启动自然跳过。
 """
 from sqlalchemy import Column, Integer, MetaData, Table, inspect
 from sqlalchemy.schema import CreateTable
@@ -16,6 +19,7 @@ INDEXES = (
 
 
 def run(engine, Base):
+    """把 invoices.tax_rate_l1 从 NOT NULL 重建为可空；幂等，非 SQLite 跳过。"""
     if engine.dialect.name != "sqlite":
         return
     inspector = inspect(engine)

@@ -2,7 +2,7 @@
 
 所有涉及含税/不含税转换的业务代码必须通过此模块。
 """
-from decimal import Decimal, ROUND_HALF_UP, ROUND_DOWN
+from decimal import Decimal, ROUND_HALF_UP
 from utils import Q2
 
 
@@ -37,15 +37,3 @@ def split_amounts(amount_with_tax: Decimal, tax_rate: Decimal):
     amount_without_tax = (a / (Decimal("1") + r)).quantize(Q2, rounding=ROUND_HALF_UP)
     tax_amount = (a - amount_without_tax).quantize(Q2, rounding=ROUND_HALF_UP)
     return amount_without_tax, tax_amount
-
-
-def allocate_amount(line_amounts, total):
-    """正数金额按占比分摊，余分按小数余数分配，保证合计及各行非负。"""
-    base = sum(line_amounts)
-    exact = [amount / base * total for amount in line_amounts]
-    allocated = [amount.quantize(Q2, rounding=ROUND_DOWN) for amount in exact]
-    cents = int((quantize(total) - sum(allocated)) / Q2)
-    ranked = sorted(range(len(exact)), key=lambda index: (-(exact[index] - allocated[index]), index))
-    for index in ranked[:cents]:
-        allocated[index] += Q2
-    return allocated

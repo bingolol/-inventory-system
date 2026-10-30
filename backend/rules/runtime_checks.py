@@ -171,9 +171,7 @@ def check_as02(db: Session, context: dict) -> List[RuleViolation]:
         sum_net = sum(Decimal(str(item.total_price_l1 or 0)) for item in items)
         sum_tax = sum(Decimal(str(item.tax_amount_l1 or 0)) for item in items)
         sum_gross = sum(Decimal(str(item.amount_with_tax_l1 or 0)) for item in items)
-        if (abs(sum_net - without_tax) > TOLERANCE
-                or abs(sum_tax - tax_amount) > TOLERANCE
-                or abs(sum_gross - with_tax) > TOLERANCE):
+        if (sum_net != without_tax or sum_tax != tax_amount or sum_gross != with_tax):
             violations.append(_make_violation(
                 "AS-02",
                 f"发票 {invoice_id} 行合计与整票不平：不含税 {sum_net}/{without_tax}，"
@@ -186,7 +184,7 @@ def check_as02(db: Session, context: dict) -> List[RuleViolation]:
             line_diff = (Decimal(str(item.total_price_l1 or 0))
                          + Decimal(str(item.tax_amount_l1 or 0))
                          - Decimal(str(item.amount_with_tax_l1 or 0)))
-            if abs(line_diff) > TOLERANCE:
+            if line_diff != 0:
                 violations.append(_make_violation(
                     "AS-02",
                     f"发票 {invoice_id} 第 {item.id} 行不含税+行税额≠行含税（差 {line_diff}）",

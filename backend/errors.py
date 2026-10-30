@@ -58,6 +58,7 @@ class ErrorCode(str, Enum):
     INTAKE_DELIVERY_PENDING = 'INTAKE_DELIVERY_PENDING'
     INTAKE_PURPOSE_INVALID = 'INTAKE_PURPOSE_INVALID'
     INTAKE_AMOUNT_CONFLICT = 'INTAKE_AMOUNT_CONFLICT'
+    INTAKE_LINE_TAX_CONFLICT = 'INTAKE_LINE_TAX_CONFLICT'
     INTAKE_PARTNER_INVALID = 'INTAKE_PARTNER_INVALID'
     INTAKE_PRODUCT_INVALID = 'INTAKE_PRODUCT_INVALID'
     INTAKE_VAT_INVALID = 'INTAKE_VAT_INVALID'
@@ -239,8 +240,8 @@ ERROR_REGISTRY: dict[ErrorCode, tuple[int, ActionType, str, str]] = {
     ),
     ErrorCode.ORDER_DUPLICATE_PRODUCT: (
         422, ActionType.USER_INPUT,
-        "同一商品不可重复添加，重复商品ID: {product_ids}",
-        "STOP_RETRYING. 存在重复商品，请向用户确认是否合并数量，或移除重复项。"
+        "同一商品不可重复添加，重复商品ID: {product_ids}；请按票面拆票，或合并同商品行后再录入。",
+        "STOP_RETRYING. 同一商品多行属于票据异常，请向用户确认拆票或合并；不要静默合并。"
     ),
 
     # 发票
@@ -302,6 +303,7 @@ ERROR_REGISTRY: dict[ErrorCode, tuple[int, ActionType, str, str]] = {
     ErrorCode.INTAKE_DELIVERY_PENDING: (422, ActionType.USER_INPUT, '交付或服务尚未完成，请保留草稿，实际完成后再确认入账', 'STOP_RETRYING. 尚未交付不等于已实现业务。'),
     ErrorCode.INTAKE_PURPOSE_INVALID: (422, ActionType.USER_INPUT, '业务类型、用途或发票方向不匹配，请核对后保存', 'STOP_RETRYING. 采购选材料或转售，销售选商品或服务，自用设备选固定资产。'),
     ErrorCode.INTAKE_AMOUNT_CONFLICT: (422, ActionType.USER_INPUT, '业务金额、税额或明细合计不一致，请核对原件和已确认金额', 'STOP_RETRYING. 不自动拆算或分摊金额差异。'),
+    ErrorCode.INTAKE_LINE_TAX_CONFLICT: (422, ActionType.USER_INPUT, '票面行税额与整票税额不一致：{reason}', 'STOP_RETRYING. 核对票面逐行税额与整票税额，不按比例分摊或按税率推导。'),
     ErrorCode.INTAKE_PARTNER_INVALID: (422, ActionType.USER_SELECT, '交易方不属于当前账本或与票面交易方不一致，请核对选择', 'STOP_RETRYING. 读取当前账本真实交易方，不要猜测编号。'),
     ErrorCode.INTAKE_PRODUCT_INVALID: (422, ActionType.USER_SELECT, '请选择当前账本的产品；库存产品用于材料或商品，不管理库存的产品用于服务', 'STOP_RETRYING. 核对产品归属及库存管理设置。'),
     ErrorCode.INTAKE_VAT_INVALID: (422, ActionType.USER_INPUT, '纳税人类型、发票类型或抵扣事实不支持本次处理，请核对实际情况', 'STOP_RETRYING. 不将取得专票视为已抵扣。'),

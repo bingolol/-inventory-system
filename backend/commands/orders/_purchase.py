@@ -78,7 +78,8 @@ def return_purchase_order(db, account_id, operator, order_id, return_date, reaso
         qty_ret = Decimal(str(ret['quantity']))
         orig_item = next((it for it in order.items if it.product_id == pid), None)
         if not orig_item:
-            continue
+            raise BusinessError(code=ErrorCode.PRODUCT_NOT_FOUND,
+                                data={"product_id": pid, "details": "商品不在原采购单中"})
 
         product = db.query(models.Product).filter(
             models.Product.id == pid,
@@ -111,7 +112,8 @@ def return_purchase_order(db, account_id, operator, order_id, return_date, reaso
         qty_ret = Decimal(str(ret['quantity']))
         orig_item = next((it for it in order.items if it.product_id == pid), None)
         if not orig_item:
-            continue
+            raise BusinessError(code=ErrorCode.PRODUCT_NOT_FOUND,
+                                data={"product_id": pid, "details": "商品不在原采购单中"})
         orig_qty = Decimal(str(orig_item.quantity_l1))
         if orig_qty <= 0:
             raise BusinessError(code=ErrorCode.VALIDATION_ERROR,
@@ -184,6 +186,23 @@ def update_purchase_items(db, account_id, operator, order_id, items, supplier_id
         dup_pids = [pid for pid, cnt in Counter(product_ids).items() if cnt > 1]
         if dup_pids:
             raise BusinessError(code=ErrorCode.ORDER_DUPLICATE_PRODUCT, data={"product_ids": dup_pids})
+
+    if any(item.tax_amount_l1 is not None or item.amount_with_tax_l1 is not None for item in order.items):
+        raise BusinessError(
+            code=ErrorCode.VALIDATION_ERROR,
+            data={"details": "采购单已有票面行税额，不能直接修改明细；请通过发票行更正（#102）"},
+            ai_instruction="STOP_RETRYING. 发票驱动的采购行税额是真相源，不能通过采购明细编辑清空或重写。",
+        )
+    if any(
+        it.get('tax_amount_l1') is not None or it.get('amount_with_tax_l1') is not None
+        or it.get('tax_amount') is not None or it.get('amount_with_tax') is not None
+        for it in items
+    ):
+        raise BusinessError(
+            code=ErrorCode.VALIDATION_ERROR,
+            data={"details": "采购明细更新暂不接受行税额；请通过发票行更正（#102）"},
+            ai_instruction="STOP_RETRYING. 采购明细编辑不写入行税额；使用发票行更正流程。",
+        )
 
     from finance_orchestrator import FinanceOrchestrator
     orch = FinanceOrchestrator(db, account_id)

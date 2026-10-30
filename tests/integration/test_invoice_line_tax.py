@@ -236,6 +236,64 @@ def test_multi_line_partial_return_uses_original_line_amounts(client, db):
     assert inv_b.total_value_l4 == Decimal('50.00')
 
 
+def test_three_line_mixed_rate_purchase_reconciles(client, db):
+    _switch_to_general(client)
+    products = [api_create_product(client, _headers())[0] for _ in range(3)]
+    payload = {
+        'invoice_no': f'LINE-3-{uuid.uuid4().hex[:10]}',
+        'direction': 'in', 'invoice_type': 'special',
+        'amount_with_tax': '327.00', 'tax_amount': '27.00', 'tax_rate': None,
+        'counterparty_name': '虚构供应商', 'seller_name': '虚构供应商',
+        'buyer_name': '本账本', 'issue_date': '2026-06-15',
+        'purchase_order_action': 'auto_create', 'payment_method': 'company',
+        'items': [
+            {'product_id': products[0], 'quantity': 1, 'unit_price': '100.00',
+             'tax_rate': '0.13', 'tax_amount': '13.00', 'amount_with_tax': '113.00'},
+            {'product_id': products[1], 'quantity': 1, 'unit_price': '100.00',
+             'tax_rate': '0.01', 'tax_amount': '1.00', 'amount_with_tax': '101.00'},
+            {'product_id': products[2], 'quantity': 1, 'unit_price': '100.00',
+             'tax_rate': '0.13', 'tax_amount': '13.00', 'amount_with_tax': '113.00'},
+        ],
+    }
+    response = _post_quick(client, payload)
+    assert response.status_code == 200, response.text
+    invoice = db.query(Invoice).filter(Invoice.invoice_no == payload['invoice_no']).one()
+    order = db.query(PurchaseOrder).filter(PurchaseOrder.id == invoice.related_order_id).one()
+    assert order.total_price_l1 == Decimal('327.00')
+    assert order.tax_amount_l1 == Decimal('27.00')
+    assert [(item.tax_amount_l1, item.amount_with_tax_l1) for item in sorted(order.items, key=lambda item: item.id)] == [
+        (Decimal('13.00'), Decimal('113.00')),
+        (Decimal('1.00'), Decimal('101.00')),
+        (Decimal('13.00'), Decimal('113.00')),
+    ]
+    amounts = _amounts(db, order.id)
+    assert amounts['1405'] == (Decimal('300.00'), Decimal('0.00'))
+    assert amounts['222102'] == (Decimal('27.00'), Decimal('0.00'))
+    assert amounts['2202'] == (Decimal('0.00'), Decimal('327.00'))
+
+
+def test_multi_line_sale_missing_line_tax_is_rejected(client):
+    _switch_to_general(client)
+    product_a, _ = api_create_product(client, _headers())
+    product_b, _ = api_create_product(client, _headers())
+    before = client.get('/api/invoices', headers=_headers()).json()['total']
+    response = _post_quick(client, {
+        'invoice_no': f'LINE-SALE-BAD-{uuid.uuid4().hex[:10]}',
+        'direction': 'out', 'invoice_type': 'ordinary',
+        'amount_with_tax': '226.00', 'tax_amount': '26.00', 'tax_rate': '0.13',
+        'counterparty_name': '虚构客户', 'seller_name': '本账本', 'buyer_name': '虚构客户',
+        'issue_date': '2026-06-15', 'sale_order_action': 'auto_create',
+        'items': [
+            {'product_id': product_a, 'quantity': 1, 'unit_price': '100.00', 'tax_rate': '0.13'},
+            {'product_id': product_b, 'quantity': 1, 'unit_price': '100.00', 'tax_rate': '0.13'},
+        ],
+    })
+    assert response.status_code == 422, response.text
+    assert response.json()['error']['code'] == 'INVOICE_LINE_TAX_DETAIL_REQUIRED'
+    assert '逐行税额' in response.text
+    assert client.get('/api/invoices', headers=_headers()).json()['total'] == before
+
+
 def test_single_line_line_tax_mismatch_is_rejected(client):
     _switch_to_general(client)
     product_id, _ = api_create_product(client, _headers())

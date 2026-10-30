@@ -21,7 +21,7 @@ def _upload(client, name):
     return response.json()['id']
 
 
-def test_multi_line_intake_purchase_with_line_tax_executes(client, db):
+def _prepare_multi_line_purchase(client, line_tax_b='6.00'):
     intake_id = _upload(client, '多行行税额.pdf')
     supplier_id, _ = api_create_supplier(client, headers(), name='虚构多行供应商')
     product_a, _ = api_create_product(client, headers())
@@ -43,11 +43,16 @@ def test_multi_line_intake_purchase_with_line_tax_executes(client, db):
             {'product_id': product_a, 'quantity': 1, 'unit_price': '113.00',
              'tax_rate': '0.13', 'tax_amount': '13.00'},
             {'product_id': product_b, 'quantity': 2, 'unit_price': '53.00',
-             'tax_rate': '0.06', 'tax_amount': '6.00'},
+             'tax_rate': '0.06', 'tax_amount': line_tax_b},
         ],
     }}, headers=headers())
     assert saved.status_code == 200, saved.text
+    return intake_id, invoice_no, product_a, product_b
 
+
+def test_multi_line_intake_purchase_with_line_tax_executes(client, db):
+    intake_id, invoice_no, product_a, product_b = _prepare_multi_line_purchase(client)
+    base = f'/api/intakes/{intake_id}/business'
     preview = client.post(base + '/preview', headers=headers()).json()
     assert preview['status'] == 'previewed', preview.get('last_error')
     assert [line['value'] for line in preview['preview']['inventory_changes']] == ['113.00', '106.00']
@@ -79,3 +84,13 @@ def test_multi_line_intake_purchase_with_line_tax_executes(client, db):
         ).all()
     }
     assert moves == {product_a: Decimal('113.00'), product_b: Decimal('106.00')}
+
+
+def test_line_tax_sum_mismatch_is_rejected_before_posting(client):
+    intake_id, _, _, _ = _prepare_multi_line_purchase(client, line_tax_b='5.00')
+    preview = client.post(f'/api/intakes/{intake_id}/business/preview', headers=headers()).json()
+    assert preview['status'] == 'failed', preview
+    assert preview['last_error']['code'] == 'INTAKE_LINE_TAX_CONFLICT'
+    assert '行税额' in preview['last_error']['message']
+    assert client.get('/api/invoices', headers=headers()).json()['total'] == 0
+    assert client.get('/api/purchases', headers=headers()).json()['total'] == 0

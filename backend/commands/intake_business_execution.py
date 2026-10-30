@@ -61,7 +61,7 @@ def run_business(db: Session, account_id: int, operator: str, intake: models.Inv
             line_net = (line_gross - line_tax).quantize(Q2)
             if line_net < 0:
                 raise BusinessError(
-                    code=ErrorCode.INTAKE_AMOUNT_CONFLICT,
+                    code=ErrorCode.INTAKE_LINE_TAX_CONFLICT,
                     data={'reason': f'第 {index} 行税额大于行含税金额'},
                 )
             unit_net = (line_net / it.quantity).quantize(Decimal('0.000001'))

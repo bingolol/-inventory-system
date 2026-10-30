@@ -34,7 +34,7 @@ def _auto_generate_sale_order(db: Any, account_id: int, operator: str,
     if confirmed_business is not None:
         customer_id = confirmed_business['partner_id']
     order_items = [
-        SaleItemCreate(**{k: it[k] for k in ('product_id', 'quantity', 'unit_price', 'tax_rate')})
+        SaleItemCreate(**{k: it[k] for k in ('product_id', 'quantity', 'unit_price', 'tax_rate') if k in it})
         .to_orm_kwargs()
         for it in items
     ]
