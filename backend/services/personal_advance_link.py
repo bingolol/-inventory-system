@@ -13,7 +13,7 @@ from typing import Optional
 import models
 from enums import PERSONAL_ADVANCE_DEBIT_ACCOUNTS, OrderStatus, PaymentMethod
 from errors import BusinessError, ErrorCode
-from finance_integration import get_or_create_ledger_id
+from finance_integration import get_or_create_ledger_id, reverse_journal
 from models_finance import AccountMove, AccountMoveLine, LedgerAccount
 from utils import Q2, _d
 from utils.sequencer import next_advance_no
@@ -331,13 +331,12 @@ def get_active_purchase_advance_repayments(db, account_id: int, advance_id: int)
 
 
 def ensure_purchase_advance_can_reverse(db, account_id: int, order) -> None:
-    """冲红/取消个人垫付采购前：有未冲红偿还记录时阻止，避免 2241 被双重借记。
+    """冲红/取消个人垫付采购前：有未冲红偿还记录时阻止。
 
-    只管 2241 口径（payment_method=private_advance）的采购；
-    收件入口的公司采购垫付（代付 2202）生命周期独立于采购单，不在此关账。
+    2241 口径（快捷采购）防偿还凭证与采购冲红冲突导致 2241 双重借记；
+    2202 口径（收件代付）防偿还凭证与其"借 2202 / 贷 2241"凭证红冲冲突。
+    两种口径共用同一关联类型（purchase_order），取消/冲红语义保持对称。
     """
-    if getattr(order, "payment_method", None) != PaymentMethod.PRIVATE_ADVANCE:
-        return
     advance = get_linked_purchase_advance(db, account_id, order.id)
     if not advance or advance.is_reversed:
         return
@@ -352,14 +351,15 @@ def ensure_purchase_advance_can_reverse(db, account_id: int, order) -> None:
 
 
 def close_purchase_advance(db, account_id: int, order) -> Optional[models.PersonalAdvance]:
-    """采购凭证已冲红时同步关账垫付明细，保持 2241 余额与按人欠款一致。
+    """采购单终结时同步关账垫付明细，保持 2241/2202 余额与按人欠款一致。
 
-    只管 2241 口径（payment_method=private_advance）的采购；收件代付 2202 的垫付不适用。
+    2241 口径（快捷采购）明细不过账，关账即可；
+    2202 口径（收件代付）另有"借 2202 / 贷 2241"凭证，关账同时红冲该凭证，
+    无自有凭证的明细经 reverse_journal 幂等跳过。
     """
-    if getattr(order, "payment_method", None) != PaymentMethod.PRIVATE_ADVANCE:
-        return None
     advance = get_linked_purchase_advance(db, account_id, order.id)
     if advance and not advance.is_reversed:
+        reverse_journal(db, account_id, "personal_advance", advance.id)
         advance.is_reversed = True
         advance.reversed_at = datetime.now()
         return advance

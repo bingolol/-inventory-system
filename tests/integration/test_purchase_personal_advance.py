@@ -240,3 +240,93 @@ def test_backfill_rejects_company_purchase(client):
     }, headers=H)
     assert backfill.status_code >= 400, backfill.text
     assert "不是个人垫付采购" in backfill.text, backfill.text
+
+
+def _intake_company_purchase_with_personal_settlement(client, invoice_no="FICT-INTAKE-ADV.pdf"):
+    """走真实收件业务入口生成公司采购（贷 2202）+ 个人代付垫付明细。"""
+    response = client.post("/api/intakes/upload", files={
+        "file": (invoice_no, b"%PDF-fictional-intake-advance", "application/pdf")}, headers=HU)
+    assert response.status_code == 200, response.text
+    intake_id = response.json()["id"]
+    supplier_id, _ = api_create_supplier(client, H, name="虚构收件供应商")
+    product_id, _ = api_create_product(client, H, name="虚构收件商品")
+    draft = client.patch(f"/api/intakes/{intake_id}", json={
+        "invoice_no": invoice_no, "direction": "in", "invoice_type": "special",
+        "counterparty_name": "虚构收件供应商", "issue_date": "2026-10-02",
+        "tax_rate": "0.13", "amount_with_tax": "113.00", "tax_amount": "13.00",
+    }, headers=H)
+    assert draft.status_code == 200, draft.text
+    facts = {"business_kind": "purchase", "purpose": "materials", "actual_date": "2026-09-28",
+             "delivery_completed": True, "partner_id": supplier_id, "amount_with_tax": "113.00",
+             "tax_amount": "13.00", "input_tax_deducted": False,
+             "items": [{"product_id": product_id, "quantity": 2, "unit_price": "56.50", "tax_rate": "0.13"}],
+             "settlement": "personal", "settlement_date": "2026-09-29", "settlement_amount": "113.00",
+             "advancer_name": "虚构垫付人"}
+    saved = client.patch(f"/api/intakes/{intake_id}/business/facts",
+                         json={"expected_revision": 0, "changes": facts}, headers=HU)
+    assert saved.status_code == 200, saved.text
+    preview = client.post(f"/api/intakes/{intake_id}/business/preview", headers=HU)
+    assert preview.status_code == 200, preview.text
+    result = client.post(f"/api/intakes/{intake_id}/business/execute",
+                         json={"preview_token": preview.json()["preview_token"]}, headers=HU)
+    assert result.status_code == 200, result.text
+    body = result.json()
+    assert body["status"] == "executed", body
+    return body["result"]["business_id"], body["result"]["personal_advance_id"]
+
+
+def test_intake_company_purchase_cancel_cascades_2202_advance(client, db):
+    """取消收件确认的公司采购单：2202 垫付明细关账且其"借 2202 / 贷 2241"凭证被红冲。"""
+    order_id, advance_id = _intake_company_purchase_with_personal_settlement(client)
+    advance = client.get(f"/api/personal-advances/{advance_id}", headers=H).json()
+    assert advance["debit_account_code"] == "2202"
+    assert advance["is_reversed"] is False
+    advance_move = db.query(AccountMove).filter(
+        AccountMove.source_model == "personal_advance",
+        AccountMove.source_id == advance_id,
+        AccountMove.is_reversal == False,
+    ).first()
+    assert advance_move is not None, "收件代付垫付凭证未生成"
+
+    response = client.post(f"/api/purchases/{order_id}/cancel", headers=HU)
+    assert response.status_code == 200, response.text
+
+    row = client.get(f"/api/personal-advances/{advance_id}", headers=H).json()
+    assert row["is_reversed"] is True
+    db.expire_all()
+    assert db.query(AccountMove).filter(
+        AccountMove.source_model == "personal_advance",
+        AccountMove.source_id == advance_id,
+        AccountMove.is_reversal == True,
+    ).first() is not None, "垫付凭证未被红冲，2241 会悬挂"
+    totals = client.get("/api/personal-advances/totals", headers=H).json()
+    assert Decimal(str(totals["remaining_amount"])) == Decimal("0.00")
+
+
+def test_intake_company_purchase_cancel_blocked_with_active_repayment(client, db):
+    """有未冲红偿还时取消收件公司采购被阻断；冲红偿还后可取消并级联关账。"""
+    bank_id = _seed_bank(client, Decimal("500"))
+    order_id, advance_id = _intake_company_purchase_with_personal_settlement(client)
+    repaid = client.post(f"/api/personal-advances/{advance_id}/repay", json={
+        "amount": "113.00", "repayment_date": "2026-10-05", "bank_account_id": bank_id,
+    }, headers=H)
+    assert repaid.status_code == 200, repaid.text
+
+    blocked = client.post(f"/api/purchases/{order_id}/cancel", headers=HU)
+    assert blocked.status_code >= 400, blocked.text
+    assert "偿还" in blocked.text, blocked.text
+    row = client.get(f"/api/personal-advances/{advance_id}", headers=H).json()
+    assert row["is_reversed"] is False
+
+    repayment = db.query(models.PersonalAdvanceRepayment).filter(
+        models.PersonalAdvanceRepayment.advance_id == advance_id,
+        models.PersonalAdvanceRepayment.is_reversed == False,
+    ).first()
+    reversed_repayment = client.post(
+        f"/api/personal-advances/{advance_id}/repayments/{repayment.id}/reverse", headers=HU)
+    assert reversed_repayment.status_code == 200, reversed_repayment.text
+
+    ok = client.post(f"/api/purchases/{order_id}/cancel", headers=HU)
+    assert ok.status_code == 200, ok.text
+    final = client.get(f"/api/personal-advances/{advance_id}", headers=H).json()
+    assert final["is_reversed"] is True

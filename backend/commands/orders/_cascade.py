@@ -212,7 +212,7 @@ def _cascade_purchase(db, account_id, operator, invoice, red_invoice, reason) ->
 
     linked_advance = (
         get_linked_purchase_advance(db, account_id, purchase_order.id)
-        if purchase_order and purchase_order.payment_method == "private_advance" else None
+        if purchase_order else None
     )
 
     if purchase_order and purchase_order.status == OrderStatus.CANCELLED:
@@ -220,7 +220,7 @@ def _cascade_purchase(db, account_id, operator, invoice, red_invoice, reason) ->
         return lines
 
     if purchase_order and purchase_order.status == OrderStatus.COMPLETED:
-        # 个人垫付采购：有未冲红偿还时先阻止，防止 2241 被双重借记
+        # 个人垫付采购（2241 快捷采购 / 2202 收件代付）：有未冲红偿还时先阻止
         if linked_advance and not linked_advance.is_reversed:
             ensure_purchase_advance_can_reverse(db, account_id, purchase_order)
         # 统计已部分退货数量（与 _cascade_sale 对称）
