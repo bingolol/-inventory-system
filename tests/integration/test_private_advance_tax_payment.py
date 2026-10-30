@@ -45,11 +45,14 @@ def _seed_vat(db, payable, period="2026-Q3"):
 
 
 def _create_expense(client, amount, payment_method="company"):
-    response = client.post("/api/expenses", json={
+    payload = {
         "category": "办公用品", "functional_category": "管理费用",
         "amount": str(amount), "expense_date": "2026-10-01",
         "payment_method": payment_method, "description": "虚构费用",
-    }, headers=HEADERS)
+    }
+    if payment_method == "private_advance":
+        payload.update(advancer_name="虚构垫付人甲", advance_date="2026-10-01")
+    response = client.post("/api/expenses", json=payload, headers=HEADERS)
     assert response.status_code == 200, response.text
     return get_entity_id(response.json())
 
@@ -787,17 +790,19 @@ class TestReimburseExpenseAdvance:
         bank_id = _seed_bank(client, Decimal("200"))
         expense_id = _create_expense(client, Decimal("50"), "private_advance")
 
-        response = _payment(client, {
-            "payment_type": "expense", "related_entity_type": "expense",
-            "related_entity_id": expense_id, "amount": "50",
-            "payment_method": "company", "payment_date": "2026-10-05",
-            "bank_account_id": bank_id, "description": "虚构偿还个人垫付",
-        })
+        advance = client.get('/api/personal-advances', headers=HEADERS).json()['items'][0]
+        assert advance['settled_entity_id'] == expense_id
+        response = _repay(client, advance['id'], 50, '2026-10-05', bank_id)
         assert response.status_code == 200, response.text
-        payment = _payment_row(db, _entity_id(response))
+        repayment_id = response.json()['entity']['data']['repayment']['id']
 
         assert _bank_balance(client, bank_id) == Decimal("150.00")
-        lines = _payment_lines(db, payment.id)
+        move = db.query(AccountMove).filter(
+            AccountMove.source_model == 'personal_advance_repay',
+            AccountMove.source_id == repayment_id,
+            AccountMove.is_reversal == False,
+        ).one()
+        lines = _move_lines(db, move.id)
         assert ("2241", Decimal("50.00"), Decimal("0.00")) in lines
         assert ("1002", Decimal("0.00"), Decimal("50.00")) in lines
         assert not any(code == "2202" for code, _, _ in lines)

@@ -87,7 +87,7 @@
           <FormField label="垫付日期" label-width="90px" prop="advance_date"><el-date-picker v-model="createForm.advance_date" type="date" value-format="YYYY-MM-DD" style="width:100%;" /></FormField>
           <FormField label="用途（借方科目）" label-width="90px">
             <el-select v-model="createForm.debit_account_code" style="width:100%;">
-              <el-option v-for="o in debitAccountOptions" :key="o.value" :label="o.label" :value="o.value" />
+              <el-option v-for="o in debitAccountOptions.filter(o => !o.value.startsWith('222'))" :key="o.value" :label="o.label" :value="o.value" />
             </el-select>
           </FormField>
           <FormField label="说明" label-width="90px"><el-input v-model="createForm.description" type="textarea" :rows="2" placeholder="用途说明（可选）" /></FormField>
@@ -199,6 +199,7 @@ const sourceLabel = (row) => {
     purchase_order: '采购单',
     sale_order: '销售单',
     expense: '费用单',
+    expense_direct: '费用单',
     fixed_asset: '固定资产',
   }
   return `${labels[row.settled_entity_type] || '关联单据'} #${row.settled_entity_id}`

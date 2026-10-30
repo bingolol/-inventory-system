@@ -100,6 +100,11 @@ class CreatePersonalAdvanceHandler(CommandHandler):
                 },
             ).to_dict()
 
+        if data.debit_account_code.startswith("222"):
+            raise BusinessError(code=ErrorCode.VALIDATION_ERROR,
+                data={"details": "税款垫付请通过缴税付款登记税种及所属期，不能直接新增垫付凭证"},
+                ai_instruction="STOP_RETRYING. 请通过 POST /api/payments 登记税款及所属期。")
+
         debit_partner_id, debit_partner_type = None, 'advancer'
         if data.debit_account_code == '2202':
             from crud.business_settlement import payable_partner
@@ -345,6 +350,10 @@ class ReversePersonalAdvanceHandler(CommandHandler):
                       "payment_id": advance.settled_entity_id, "advance_id": advance_id},
                 ai_instruction=f"STOP_RETRYING. 请冲红付款单 #{advance.settled_entity_id}，系统会同步标记该垫付明细。",
             )
+        if advance.settled_entity_type == "expense_direct" and advance.settled_entity_id:
+            raise BusinessError(code=ErrorCode.VALIDATION_ERROR,
+                data={"details": f"该垫付明细属于费用 #{advance.settled_entity_id}，请冲红原费用"},
+                ai_instruction=f"STOP_RETRYING. 请通过 POST /api/expenses/{advance.settled_entity_id}/reverse 冲红费用。")
 
         reverse_journal(db, account_id, "personal_advance", advance_id)
 

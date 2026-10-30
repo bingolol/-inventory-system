@@ -17,6 +17,32 @@ from utils import Q2, _d
 from utils.sequencer import next_advance_no
 
 LINKED_ENTITY_TYPE = "payment"
+LINKED_EXPENSE_TYPE = "expense_direct"
+
+
+def get_linked_expense_advance(db, account_id: int, expense_id: int):
+    return db.query(models.PersonalAdvance).filter(
+        models.PersonalAdvance.account_id == account_id,
+        models.PersonalAdvance.settled_entity_type == LINKED_EXPENSE_TYPE,
+        models.PersonalAdvance.settled_entity_id == expense_id,
+    ).first()
+
+
+def create_linked_expense_advance(db, account_id: int, expense, advancer_name: str, debit_account_code: str):
+    if get_linked_expense_advance(db, account_id, expense.id):
+        raise BusinessError(code=ErrorCode.DUPLICATE_ENTRY,
+            data={"details": f"费用 #{expense.id} 已关联个人垫付明细"})
+    advance = models.PersonalAdvance(
+        account_id=account_id, advance_no=next_advance_no(db, account_id),
+        advancer_name=advancer_name.strip(), amount_l1=_d(expense.amount_l1).quantize(Q2),
+        advance_date_l1=expense.expense_date_l1, debit_account_code=debit_account_code,
+        settled_entity_type=LINKED_EXPENSE_TYPE, settled_entity_id=expense.id,
+        description=f"由个人垫付费用 #{expense.id} 生成", image_url="",
+        repayment_status="unpaid", paid_amount_l4=Decimal("0"), is_reversed=False,
+    )
+    db.add(advance)
+    db.flush()
+    return advance
 
 
 def get_linked_advance(db, account_id: int, payment_id: int):

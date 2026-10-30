@@ -1,6 +1,6 @@
 from pydantic import BaseModel, Field
 from typing import Optional
-from datetime import datetime
+from datetime import datetime, date
 from decimal import Decimal
 
 
@@ -18,7 +18,8 @@ class ExpenseBase(BaseModel):
 
 
 class ExpenseCreate(ExpenseBase):
-    pass
+    advancer_name: Optional[str] = Field(None, max_length=100)
+    advance_date: Optional[date] = None
 
 
 class ExpenseUpdate(BaseModel):
