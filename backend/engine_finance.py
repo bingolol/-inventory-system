@@ -91,6 +91,20 @@ class FinanceEngine:
             return False
         return order.input_tax_deducted_l1 is not False
 
+    @staticmethod
+    def require_known_line_tax_allocation(order):
+        """缺少票面逐行税额时，不猜测不同税率商品各自的成本。"""
+        rates = {item.tax_rate_l1 for item in order.items}
+        if len(rates) > 1:
+            raise BusinessError(code=ErrorCode.ORDER_MIXED_TAX_DETAIL_REQUIRED)
+
+    def non_deductible_purchase_costs(self, order):
+        """分配不可抵扣采购金额；混合税率需先支持票面逐行税额。"""
+        from utils.price import allocate_amount
+        self.require_known_line_tax_allocation(order)
+        items = sorted(order.items, key=lambda item: item.id)
+        return allocate_amount([item.total_price_l1 for item in items], order.total_price_l1)
+
     def record_purchase(self, order, *, force=False):
         if not order or not order.items:
             raise BusinessError(
@@ -113,10 +127,9 @@ class FinanceEngine:
         total_without_tax = (total_with_tax - tax_amount).quantize(Q2)
 
         items = []
-        from utils.price import allocate_amount
         ordered_items = sorted(order.items, key=lambda item: item.id)
         gross_costs = (None if enable_vat else
-                       allocate_amount([item.total_price_l1 for item in ordered_items], total_with_tax))
+                       self.non_deductible_purchase_costs(order))
         for index, item in enumerate(ordered_items):
             product = self.db.query(models.Product).filter(
                 models.Product.id == item.product_id,

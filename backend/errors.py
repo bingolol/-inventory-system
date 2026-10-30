@@ -36,6 +36,7 @@ class ErrorCode(str, Enum):
     ORDER_INVALID_STATE = "ORDER_INVALID_STATE"
     ORDER_EMPTY_ITEMS = "ORDER_EMPTY_ITEMS"
     ORDER_DUPLICATE_PRODUCT = "ORDER_DUPLICATE_PRODUCT"
+    ORDER_MIXED_TAX_DETAIL_REQUIRED = "ORDER_MIXED_TAX_DETAIL_REQUIRED"
 
     # 发票 (3xxx)
     INVOICE_NOT_FOUND = "INVOICE_NOT_FOUND"
@@ -229,6 +230,11 @@ ERROR_REGISTRY: dict[ErrorCode, tuple[int, ActionType, str, str]] = {
         422, ActionType.USER_INPUT,
         "{order_type}至少包含1个商品",
         "STOP_RETRYING. 订单为空，请向用户确认要添加哪些商品。"
+    ),
+    ErrorCode.ORDER_MIXED_TAX_DETAIL_REQUIRED: (
+        422, ActionType.USER_INPUT,
+        "采购单包含不同税率，系统尚未保存票面逐行税额，无法准确计算成本或退货，请保留原始发票并等待支持逐行税额后处理。",
+        "STOP_RETRYING. 不要按税率推算票面税额或将整票税额按金额比例分摊；需要票面逐行税额及系统支持。"
     ),
     ErrorCode.ORDER_DUPLICATE_PRODUCT: (
         422, ActionType.USER_INPUT,

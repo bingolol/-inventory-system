@@ -74,11 +74,11 @@ def handle_purchase_order_created_inventory(
 ):
     """采购单创建：库存入库（成本口径与采购凭证一致）"""
     eng = InventoryEngine(db)
-    from utils.price import allocate_amount
-    enable_vat = FinanceEngine(db, account_id).input_vat_deductible(order)
+    finance = FinanceEngine(db, account_id)
+    enable_vat = finance.input_vat_deductible(order)
     ordered_items = sorted(order.items, key=lambda item: item.id)
     costs = (None if enable_vat else
-             allocate_amount([item.total_price_l1 for item in ordered_items], order.total_price_l1))
+             finance.non_deductible_purchase_costs(order))
     for index, item in enumerate(ordered_items):
         product = get_product(db, account_id, item.product_id)
         if product and product.track_inventory_l3:

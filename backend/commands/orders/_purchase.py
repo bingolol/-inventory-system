@@ -67,6 +67,9 @@ def return_purchase_order(db, account_id, operator, order_id, return_date, reaso
     # 与采购入账同一口径：普票/小规模/未确认抵扣时不转出进项税
     enable_vat_deduction = FinanceEngine(db, account_id).input_vat_deductible(order)
 
+    # 退货会分配整票税额；缺少逐行税额时，混合税率不能可靠处理。
+    FinanceEngine.require_known_line_tax_allocation(order)
+
     eng = InventoryEngine(db)
     return_id = int(time.time() * 1000)
 
