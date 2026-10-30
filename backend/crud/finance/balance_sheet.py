@@ -128,6 +128,7 @@ def generate_balance_sheet(db: Session, account_id: int, date: str):
         else:
             total_payments = _d(db.query(sqlfunc.sum(models.Payment.amount_l1)).filter(
                 models.Payment.account_id == account_id,
+                models.Payment.payment_method != "private_advance",
                 models.Payment.payment_date_l1 >= opening_date,
                 models.Payment.payment_date_l1 <= query_end,
             ).scalar())

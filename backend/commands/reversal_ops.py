@@ -158,8 +158,19 @@ def reverse_single_payment(db, account_id: int, payment_id: int, call_reverse_jo
         )
         reversal.bank_transaction_id = reversal_tx.id
 
-        if call_reverse_journal:
-            reverse_journal(db, account_id, EntityType.PAYMENT, payment.id)
+    # 无银行账户的公司现金付款、个人垫付付款同样有付款凭证，必须冲红总账；
+    # 只在有银行流水时才冲账会把 2241/1001 的凭证留在账上。
+    if call_reverse_journal:
+        reverse_journal(db, account_id, EntityType.PAYMENT, payment.id)
+
+    if payment.related_entity_type == EntityType.EXPENSE:
+        expense = db.query(models.Expense).filter(
+            models.Expense.id == payment.related_entity_id,
+            models.Expense.account_id == account_id,
+        ).first()
+        if expense and expense.payment_id == payment.id:
+            expense.payment_status = PaymentStatus.UNPAID
+            expense.payment_id = None
 
     if payment.related_entity_type == EntityType.PURCHASE_ORDER:
         po = db.query(models.PurchaseOrder).filter(
