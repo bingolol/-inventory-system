@@ -294,6 +294,34 @@ def test_multi_line_sale_missing_line_tax_is_rejected(client):
     assert client.get('/api/invoices', headers=_headers()).json()['total'] == before
 
 
+def test_purchase_item_update_cannot_drop_line_tax(client, db):
+    _switch_to_general(client)
+    product_a, _ = api_create_product(client, _headers())
+    product_b, _ = api_create_product(client, _headers())
+    payload = _multi_line_purchase_payload(product_a, product_b)
+    response = _post_quick(client, payload)
+    assert response.status_code == 200, response.text
+    order_id = response.json()['data']['related_order_id']
+    before = {
+        path: client.get(path, headers=_headers()).json()
+        for path in ('/api/invoices', '/api/purchases', '/api/inventory', '/api/finance/journal/moves')
+    }
+    updated = client.put(f'/api/purchases/{order_id}', headers=_headers(), json={
+        'items': [
+            {'product_id': product_a, 'quantity': 1, 'unit_price': '100.00', 'tax_rate': '0.13'},
+            {'product_id': product_b, 'quantity': 2, 'unit_price': '50.00', 'tax_rate': '0.06'},
+        ],
+    })
+    assert updated.status_code == 422, updated.text
+    assert '行税额' in updated.text
+    assert before == {
+        path: client.get(path, headers=_headers()).json()
+        for path in ('/api/invoices', '/api/purchases', '/api/inventory', '/api/finance/journal/moves')
+    }
+    order = db.query(PurchaseOrder).filter(PurchaseOrder.id == order_id).one()
+    assert all(item.tax_amount_l1 is not None for item in order.items)
+
+
 def test_single_line_line_tax_mismatch_is_rejected(client):
     _switch_to_general(client)
     product_id, _ = api_create_product(client, _headers())

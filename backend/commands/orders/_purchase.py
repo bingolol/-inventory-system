@@ -46,8 +46,8 @@ def return_purchase_order(db, account_id, operator, order_id, return_date, reaso
     for ret in items:
         pid = ret['product_id']
         if pid not in original_qty_map:
-            raise BusinessError(code=ErrorCode.PRODUCT_NOT_FOUND,
-                                data={"product_id": pid, "details": "商品不在原采购单中"})
+            raise BusinessError(code=ErrorCode.VALIDATION_ERROR,
+                                data={"details": f"商品 {pid} 不在原采购单中"})
         if ret['quantity'] > original_qty_map[pid]:
             raise BusinessError(
                 code=ErrorCode.VALIDATION_ERROR,
@@ -76,10 +76,6 @@ def return_purchase_order(db, account_id, operator, order_id, return_date, reaso
     for ret in items:
         pid = ret['product_id']
         qty_ret = Decimal(str(ret['quantity']))
-        orig_item = next((it for it in order.items if it.product_id == pid), None)
-        if not orig_item:
-            raise BusinessError(code=ErrorCode.PRODUCT_NOT_FOUND,
-                                data={"product_id": pid, "details": "商品不在原采购单中"})
 
         product = db.query(models.Product).filter(
             models.Product.id == pid,
@@ -110,10 +106,7 @@ def return_purchase_order(db, account_id, operator, order_id, return_date, reaso
     for ret in items:
         pid = ret['product_id']
         qty_ret = Decimal(str(ret['quantity']))
-        orig_item = next((it for it in order.items if it.product_id == pid), None)
-        if not orig_item:
-            raise BusinessError(code=ErrorCode.PRODUCT_NOT_FOUND,
-                                data={"product_id": pid, "details": "商品不在原采购单中"})
+        orig_item = next(it for it in order.items if it.product_id == pid)
         orig_qty = Decimal(str(orig_item.quantity_l1))
         if orig_qty <= 0:
             raise BusinessError(code=ErrorCode.VALIDATION_ERROR,

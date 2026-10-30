@@ -165,9 +165,11 @@ def check_as02(db: Session, context: dict) -> List[RuleViolation]:
                 detail={"invoice_id": invoice_id, "item_id": item.id},
             ))
 
-    # 行税额已落库时，校验行合计与整票三项逐分一致
-    if items and all(item.tax_amount_l1 is not None and item.amount_with_tax_l1 is not None
-                     for item in items):
+    # 行税额已落库时，校验行合计与整票三项逐分一致。
+    # 固定资产票的占位明细不参与行合计，原值以整票金额为准（ADR-0004 边界）。
+    if (inv.related_order_type != 'fixed_asset' and items
+            and all(item.tax_amount_l1 is not None and item.amount_with_tax_l1 is not None
+                    for item in items)):
         sum_net = sum(Decimal(str(item.total_price_l1 or 0)) for item in items)
         sum_tax = sum(Decimal(str(item.tax_amount_l1 or 0)) for item in items)
         sum_gross = sum(Decimal(str(item.amount_with_tax_l1 or 0)) for item in items)
