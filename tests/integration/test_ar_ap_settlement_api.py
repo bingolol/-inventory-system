@@ -272,6 +272,87 @@ class TestCustomerAging:
         assert Decimal(str(data["balance"])) == Decimal("101.00")
         assert _bucket(data, "0-30") == Decimal("101.00")
 
+    def test_historical_as_of_keeps_pre_payment_aging(self, client):
+        """3/14 应收 101、5/20 全额收款：3/31 的余额和账龄都必须是 101"""
+        cid, name = _customer(client, "跨期")
+        pid = _service(client, "跨期")
+        sale_id = _sale(client, name, pid, issue_date="2026-03-14")
+        _receipt(client, sale_id, "101.00", "2026-05-20")
+
+        before = _aging(client, cid, as_of="2026-03-31")
+        assert Decimal(str(before["balance"])) == Decimal("101.00")
+        assert _bucket(before, "0-30") == Decimal("101.00")
+        assert _sum_aging(before) == Decimal("101.00")
+
+        middle = _aging(client, cid, as_of="2026-05-01")
+        assert Decimal(str(middle["balance"])) == Decimal("101.00")
+        assert _bucket(middle, "31-60") == Decimal("101.00")
+        assert _sum_aging(middle) == Decimal("101.00")
+
+        after = _aging(client, cid, as_of="2026-05-31")
+        assert Decimal(str(after["balance"])) == ZERO
+        assert _sum_aging(after) == ZERO
+
+    def test_historical_as_of_with_partial_payments(self, client):
+        cid, name = _customer(client, "跨期部分")
+        pid = _service(client, "跨期部分")
+        sale_id = _sale(client, name, pid, issue_date="2026-03-14")
+        _receipt(client, sale_id, "40.00", "2026-04-10")
+        _receipt(client, sale_id, "61.00", "2026-05-20")
+
+        before = _aging(client, cid, as_of="2026-04-05")
+        assert Decimal(str(before["balance"])) == Decimal("101.00")
+        assert _bucket(before, "0-30") == Decimal("101.00")
+
+        middle = _aging(client, cid, as_of="2026-04-30")
+        assert Decimal(str(middle["balance"])) == Decimal("61.00")
+        assert _bucket(middle, "31-60") == Decimal("61.00")
+        assert _sum_aging(middle) == Decimal("61.00")
+
+        after = _aging(client, cid, as_of="2026-05-31")
+        assert Decimal(str(after["balance"])) == ZERO
+        assert _sum_aging(after) == ZERO
+
+    def test_historical_as_of_with_refund(self, client):
+        """红冲收款按原收款日期回溯，历史截止日前后都要与余额一致"""
+        cid, name = _customer(client, "跨期退款")
+        pid = _service(client, "跨期退款")
+        sale_id = _sale(client, name, pid, issue_date="2026-03-14")
+        receipt_id = _receipt(client, sale_id, "101.00", "2026-05-20")
+
+        resp = client.post(f"/api/receipts/{receipt_id}/reverse", headers=HEADERS)
+        assert resp.status_code in (200, 201), resp.text
+
+        before = _aging(client, cid, as_of="2026-04-30")
+        assert Decimal(str(before["balance"])) == Decimal("101.00")
+        assert _bucket(before, "31-60") == Decimal("101.00")
+        assert _sum_aging(before) == Decimal("101.00")
+
+        after = _aging(client, cid, as_of="2026-05-31")
+        assert Decimal(str(after["balance"])) == Decimal("101.00")
+        assert _bucket(after, "61-90") == Decimal("101.00")
+        assert _sum_aging(after) == Decimal("101.00")
+
+    def test_historical_as_of_with_multiple_invoices(self, client):
+        cid, name = _customer(client, "跨期多笔")
+        pid = _service(client, "跨期多笔")
+        older = _sale(client, name, pid, issue_date="2026-03-01")
+        _sale(client, name, pid, gross="202.00", tax="2.00", issue_date="2026-04-15",
+              quantity=2, unit_price="100.00")
+        _receipt(client, older, "150.00", "2026-05-20")
+
+        before = _aging(client, cid, as_of="2026-04-30")
+        assert Decimal(str(before["balance"])) == Decimal("303.00")
+        assert _bucket(before, "31-60") == Decimal("101.00")
+        assert _bucket(before, "0-30") == Decimal("202.00")
+        assert _sum_aging(before) == Decimal("303.00")
+
+        after = _aging(client, cid, as_of="2026-05-31")
+        assert Decimal(str(after["balance"])) == Decimal("153.00")
+        assert _bucket(after, "31-60") == Decimal("153.00")
+        assert _bucket(after, "0-30") == ZERO
+        assert _sum_aging(after) == Decimal("153.00")
+
     def test_payment_does_not_cross_customers(self, client):
         """只核销同一往来对象的未结行，不影响其他客户"""
         cid_a, name_a = _customer(client, "隔离A")
@@ -314,6 +395,42 @@ class TestSupplierAging:
         assert Decimal(str(data["balance"])) == Decimal("-61.00")
         assert _bucket(data, "0-30") == Decimal("61.00")
         assert _sum_aging(data) == Decimal("61.00")
+
+    def test_historical_as_of_keeps_pre_payment_payable(self, client):
+        sid, name = _supplier(client, "跨期")
+        pid = _service(client, "采购跨期")
+        bank = _bank_account(client)
+        purchase_id = _purchase(client, name, pid, issue_date="2026-03-14")
+        _payment(client, purchase_id, "101.00", "2026-05-20", bank_account_id=bank)
+
+        before = _aging(client, sid, "supplier", as_of="2026-03-31")
+        assert Decimal(str(before["balance"])) == Decimal("-101.00")
+        assert _bucket(before, "0-30") == Decimal("101.00")
+        assert _sum_aging(before) == Decimal("101.00")
+
+        middle = _aging(client, sid, "supplier", as_of="2026-05-01")
+        assert Decimal(str(middle["balance"])) == Decimal("-101.00")
+        assert _bucket(middle, "31-60") == Decimal("101.00")
+
+        after = _aging(client, sid, "supplier", as_of="2026-05-31")
+        assert Decimal(str(after["balance"])) == ZERO
+        assert _sum_aging(after) == ZERO
+
+    def test_historical_as_of_with_partial_payable_payment(self, client):
+        sid, name = _supplier(client, "跨期部分")
+        pid = _service(client, "采购跨期部分")
+        bank = _bank_account(client)
+        purchase_id = _purchase(client, name, pid, issue_date="2026-03-14")
+        _payment(client, purchase_id, "40.00", "2026-04-10", bank_account_id=bank)
+
+        middle = _aging(client, sid, "supplier", as_of="2026-04-30")
+        assert Decimal(str(middle["balance"])) == Decimal("-61.00")
+        assert _bucket(middle, "31-60") == Decimal("61.00")
+        assert _sum_aging(middle) == Decimal("61.00")
+
+        after = _aging(client, sid, "supplier", as_of="2026-05-31")
+        assert Decimal(str(after["balance"])) == Decimal("-61.00")
+        assert _sum_aging(after) == Decimal("61.00")
 
     def test_multiple_purchases_fifo_and_priority(self, client):
         sid, name = _supplier(client, "多笔")

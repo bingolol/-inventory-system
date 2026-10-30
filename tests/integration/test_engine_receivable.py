@@ -453,6 +453,111 @@ class TestAutoReconcile:
         assert sum(aging.values()) == Decimal("0")
 
 
+def make_move_on(db, ledger, move_date):
+    """创建指定业务日期的凭证（跨期账龄场景使用）"""
+    m = AccountMove(
+        ledger_id=ledger.id,
+        move_type="test",
+        date_l1=move_date,
+        state="posted",
+    )
+    db.add(m)
+    db.flush()
+    return m
+
+
+class TestHistoricalAging:
+    """截止日账龄必须按当日状态重建，不受之后核销影响"""
+
+    def test_payment_after_as_of_not_applied(self, db, ledger, accounts):
+        engine = ReceivableEngine(db)
+        inv_move = make_move_on(db, ledger, date_obj(2026, 3, 14))
+        invoice = make_line(db, inv_move, accounts["1122"].id, debit=Decimal("101"),
+                            partner_id=1, partner_type="customer")
+        rcpt_move = make_move_on(db, ledger, date_obj(2026, 5, 20))
+        receipt = make_line(db, rcpt_move, accounts["1122"].id, credit=Decimal("101"),
+                            partner_id=1, partner_type="customer")
+        engine.auto_reconcile(rcpt_move)
+        db.flush()
+
+        # 截止日早于收款：发票尚未核销
+        aging = engine.get_aging_report(1, "customer", as_of_date="2026-03-31")
+        assert aging["0-30"] == Decimal("101")
+        assert sum(aging.values()) == engine.get_partner_balance(
+            1, "customer", as_of="2026-03-31") == Decimal("101")
+
+        # 截止日晚于收款：两边核销后为 0
+        aging = engine.get_aging_report(1, "customer", as_of_date="2026-05-31")
+        assert sum(aging.values()) == Decimal("0")
+        assert invoice.amount_residual_l2 == Decimal("0")
+        assert receipt.amount_residual_l2 == Decimal("0")
+
+    def test_partial_payments_before_and_after_as_of(self, db, ledger, accounts):
+        engine = ReceivableEngine(db)
+        inv_move = make_move_on(db, ledger, date_obj(2026, 3, 14))
+        make_line(db, inv_move, accounts["1122"].id, debit=Decimal("101"),
+                  partner_id=1, partner_type="customer")
+        pay1 = make_move_on(db, ledger, date_obj(2026, 4, 10))
+        make_line(db, pay1, accounts["1122"].id, credit=Decimal("40"),
+                  partner_id=1, partner_type="customer")
+        engine.auto_reconcile(pay1)
+        pay2 = make_move_on(db, ledger, date_obj(2026, 5, 20))
+        make_line(db, pay2, accounts["1122"].id, credit=Decimal("61"),
+                  partner_id=1, partner_type="customer")
+        engine.auto_reconcile(pay2)
+        db.flush()
+
+        before = engine.get_aging_report(1, "customer", as_of_date="2026-04-05")
+        assert before["0-30"] == Decimal("101")
+
+        middle = engine.get_aging_report(1, "customer", as_of_date="2026-04-30")
+        assert middle["31-60"] == Decimal("61")
+        assert sum(middle.values()) == Decimal("61")
+
+        after = engine.get_aging_report(1, "customer", as_of_date="2026-05-31")
+        assert sum(after.values()) == Decimal("0")
+
+    def test_prepayment_effective_at_invoice_date(self, db, ledger, accounts):
+        engine = ReceivableEngine(db)
+        rcpt_move = make_move_on(db, ledger, date_obj(2026, 3, 1))
+        make_line(db, rcpt_move, accounts["1122"].id, credit=Decimal("101"),
+                  partner_id=1, partner_type="customer")
+        inv_move = make_move_on(db, ledger, date_obj(2026, 4, 1))
+        make_line(db, inv_move, accounts["1122"].id, debit=Decimal("101"),
+                  partner_id=1, partner_type="customer")
+        engine.auto_reconcile(inv_move)
+        db.flush()
+
+        # 发票尚未出现时，预收作为负账龄，与当日余额一致
+        before = engine.get_aging_report(1, "customer", as_of_date="2026-03-15")
+        assert sum(before.values()) == engine.get_partner_balance(
+            1, "customer", as_of="2026-03-15") == Decimal("-101")
+
+        after = engine.get_aging_report(1, "customer", as_of_date="2026-04-15")
+        assert sum(after.values()) == Decimal("0")
+
+    def test_payable_historical_aging(self, db, ledger, accounts):
+        engine = ReceivableEngine(db)
+        inv_move = make_move_on(db, ledger, date_obj(2026, 3, 14))
+        make_line(db, inv_move, accounts["2202"].id, credit=Decimal("101"),
+                  partner_id=2, partner_type="supplier")
+        pay_move = make_move_on(db, ledger, date_obj(2026, 5, 20))
+        make_line(db, pay_move, accounts["2202"].id, debit=Decimal("101"),
+                  partner_id=2, partner_type="supplier")
+        engine.auto_reconcile(pay_move)
+        db.flush()
+
+        before = engine.get_aging_report(2, "supplier", as_of_date="2026-03-31",
+                                         account_type="liability_payable")
+        assert before["0-30"] == Decimal("101")
+        assert sum(before.values()) == -engine.get_partner_balance(
+            2, "supplier", account_type="liability_payable", as_of="2026-03-31")
+
+        after = engine.get_aging_report(2, "supplier", as_of_date="2026-05-31",
+                                        account_type="liability_payable")
+        assert sum(after.values()) == Decimal("0")
+
+
 class TestUnreconcileMove:
     """红冲前撤销核销"""
 

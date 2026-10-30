@@ -1,7 +1,7 @@
 """应收应付引擎"""
 from datetime import datetime, timedelta
 from decimal import Decimal
-from sqlalchemy import func, case, or_
+from sqlalchemy import func, case, or_, select
 from sqlalchemy.orm import Session
 from models_finance import (
     LedgerAccount, AccountMove, AccountMoveLine, AccountPartialReconcile,
@@ -171,47 +171,29 @@ class ReceivableEngine:
         debit, credit = query.first()
         return Decimal(str(debit)) - Decimal(str(credit))
 
+    def _line_move_dates(self, line_ids) -> dict:
+        """批量取分录所属凭证的业务日期（SQLite 单语句参数上限内分批）。"""
+        dates = {}
+        ids = list(line_ids)
+        for start in range(0, len(ids), 900):
+            chunk = ids[start:start + 900]
+            rows = self.db.query(AccountMoveLine.id, AccountMove.date_l1).join(
+                AccountMove, AccountMove.id == AccountMoveLine.move_id,
+            ).filter(AccountMoveLine.id.in_(chunk)).all()
+            dates.update({row.id: row.date_l1 for row in rows})
+        return dates
+
     def get_aging_report(self, partner_id: int, partner_type: str,
                          as_of_date: str, account_type: str = "asset_receivable") -> dict:
+        """按截止日重建账龄：只采用截止日前已发生的核销，不读当前核销结果。
+
+        核销的业务生效日取两条分录所属凭证日期的较晚者；晚于截止日的付款
+        不得冲减历史账龄，否则会出现“3 月余额 101、3 月账龄全为 0”。
+        """
         as_of = datetime.strptime(as_of_date, "%Y-%m-%d").date()
         d30 = as_of - timedelta(days=30)
         d60 = as_of - timedelta(days=60)
         d90 = as_of - timedelta(days=90)
-
-        bucket = case(
-            (AccountMove.date_l1 >= d30, "0-30"),
-            (AccountMove.date_l1 >= d60, "31-60"),
-            (AccountMove.date_l1 >= d90, "61-90"),
-            else_="90+",
-        )
-
-        # 应收借方/应付贷方为欠款增加，反向分录应冲减所在区间，
-        # 否则未核销的收款会与发票同向相加（101+101=202）。
-        if account_type == "liability_payable":
-            signed = case(
-                (AccountMoveLine.credit_l2 > 0, AccountMoveLine.amount_residual_l2),
-                else_=-AccountMoveLine.amount_residual_l2,
-            )
-        else:
-            signed = case(
-                (AccountMoveLine.debit_l2 > 0, AccountMoveLine.amount_residual_l2),
-                else_=-AccountMoveLine.amount_residual_l2,
-            )
-
-        rows = self.db.query(
-            bucket.label("bucket"),
-            func.coalesce(func.sum(signed), 0).label("total"),
-        ).join(
-            AccountMove, AccountMove.id == AccountMoveLine.move_id,
-        ).join(
-            LedgerAccount, LedgerAccount.id == AccountMoveLine.ledger_account_id,
-        ).filter(
-            AccountMoveLine.partner_id == partner_id,
-            AccountMoveLine.partner_type == partner_type,
-            LedgerAccount.account_type == account_type,
-            AccountMoveLine.reconciled == False,
-            AccountMove.date_l1 <= as_of,
-        ).group_by("bucket").all()
 
         aging = {
             "0-30": Decimal("0"),
@@ -219,7 +201,83 @@ class ReceivableEngine:
             "61-90": Decimal("0"),
             "90+": Decimal("0"),
         }
+
+        filters = (
+            AccountMoveLine.partner_id == partner_id,
+            AccountMoveLine.partner_type == partner_type,
+            LedgerAccount.account_type == account_type,
+            AccountMove.date_l1 <= as_of,
+        )
+        rows = self.db.query(
+            AccountMoveLine.id,
+            AccountMoveLine.debit_l2,
+            AccountMoveLine.credit_l2,
+            AccountMove.date_l1,
+        ).join(
+            AccountMove, AccountMove.id == AccountMoveLine.move_id,
+        ).join(
+            LedgerAccount, LedgerAccount.id == AccountMoveLine.ledger_account_id,
+        ).filter(*filters).all()
+        if not rows:
+            return aging
+
+        candidate_ids = select(AccountMoveLine.id).join(
+            AccountMove, AccountMove.id == AccountMoveLine.move_id,
+        ).join(
+            LedgerAccount, LedgerAccount.id == AccountMoveLine.ledger_account_id,
+        ).where(*filters)
+
+        records = self.db.query(AccountPartialReconcile).filter(
+            or_(
+                AccountPartialReconcile.debit_move_id.in_(candidate_ids),
+                AccountPartialReconcile.credit_move_id.in_(candidate_ids),
+            ),
+        ).all()
+
+        involved = {row.id for row in rows}
+        for record in records:
+            involved.add(record.debit_move_id)
+            involved.add(record.credit_move_id)
+        move_dates = self._line_move_dates(involved)
+
+        applied = {row.id: Decimal("0") for row in rows}
+        for record in records:
+            debit_date = move_dates.get(record.debit_move_id)
+            credit_date = move_dates.get(record.credit_move_id)
+            if debit_date is None or credit_date is None:
+                continue
+            if max(debit_date, credit_date) > as_of:
+                continue
+            amount = Decimal(str(record.amount_l2))
+            if record.debit_move_id in applied:
+                applied[record.debit_move_id] += amount
+            if record.credit_move_id in applied:
+                applied[record.credit_move_id] += amount
+
+        # 应收借方/应付贷方为欠款增加，反向分录冲减所在区间；
+        # 剩余额按“原始金额 - 截止日前核销”重建，而不是当前剩余额。
         for row in rows:
-            aging[row.bucket] = Decimal(str(row.total))
+            debit = Decimal(str(row.debit_l2 or 0))
+            credit = Decimal(str(row.credit_l2 or 0))
+            initial = debit if debit > 0 else credit
+            residual = initial - applied[row.id]
+            if residual == 0:
+                continue
+
+            is_debit = debit > 0
+            if account_type == "liability_payable":
+                signed = residual if not is_debit else -residual
+            else:
+                signed = residual if is_debit else -residual
+
+            if row.date_l1 >= d30:
+                bucket = "0-30"
+            elif row.date_l1 >= d60:
+                bucket = "31-60"
+            elif row.date_l1 >= d90:
+                bucket = "61-90"
+            else:
+                bucket = "90+"
+            aging[bucket] += signed
 
         return aging
