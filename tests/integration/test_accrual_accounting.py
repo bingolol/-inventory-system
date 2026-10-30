@@ -596,6 +596,53 @@ def test_receive_sale(client):
     assert bank_account["balance"] == "62000.00"  # 50000 + 12000
 
 
+def test_receive_sale_without_bank_uses_default_and_reverses_bank(client):
+    """未指定银行账户时使用默认账户，红冲必须退回同一银行。"""
+    _setup_opening_balance(client, 50000)
+    bank_id = client.get("/api/bank-accounts", headers={"X-Account-ID": "1"}).json()["items"][0]["id"]
+
+    client.post("/api/suppliers", json={"name": "默认银行供应商"}, headers={"X-Account-ID": "1"})
+    client.post("/api/customers", json={"name": "默认银行客户"}, headers={"X-Account-ID": "1"})
+    product = client.post("/api/products", json={
+        "name": "默认银行商品", "purchase_price": 80, "sale_price": 100,
+    }, headers={"X-Account-ID": "1"})
+    product_id = get_entity_id(product.json())
+
+    purchase = client.post("/api/invoices/quick", json={
+        "invoice_no": "INV-IN-DEFAULT-BANK", "direction": "in", "invoice_type": "ordinary",
+        "amount_with_tax": "16000.00", "tax_rate": "0", "tax_amount": "0.00",
+        "counterparty_name": "默认银行供应商", "seller_name": "默认银行供应商", "buyer_name": "本公司",
+        "issue_date": "2026-06-18", "purchase_order_action": "auto_create",
+        "items": [{"product_id": product_id, "quantity": 200, "unit_price": "80.00", "tax_rate": "0"}],
+    }, headers={"X-Account-ID": "1"})
+    assert purchase.status_code == 200
+
+    sale = client.post("/api/invoices/quick", json={
+        "invoice_no": "INV-OUT-DEFAULT-BANK", "direction": "out", "invoice_type": "ordinary",
+        "amount_with_tax": "100.00", "tax_rate": "0", "tax_amount": "0.00",
+        "counterparty_name": "默认银行客户", "seller_name": "本公司", "buyer_name": "默认银行客户",
+        "issue_date": "2026-06-19", "sale_order_action": "auto_create",
+        "items": [{"product_id": product_id, "quantity": 1, "unit_price": "100.00", "tax_rate": "0"}],
+    }, headers={"X-Account-ID": "1"})
+    assert sale.status_code == 200
+    sale_id = _extract_related_order_id(sale.json())
+
+    receipt = client.post("/api/receipts", json={
+        "sale_order_id": sale_id, "amount": "100.00", "receipt_date": "2026-06-20T00:00:00",
+        "receipt_method": "company", "description": "默认银行收款测试",
+    }, headers={"X-Account-ID": "1"})
+    assert receipt.status_code == 200
+    receipt_id = get_entity_id(receipt.json())
+    saved = client.get(f"/api/receipts/{receipt_id}", headers={"X-Account-ID": "1"}).json()
+    assert saved["bank_account_id"] == bank_id
+    assert saved["bank_transaction_id"] is not None
+    assert client.get("/api/bank-accounts", headers={"X-Account-ID": "1"}).json()["items"][0]["balance"] == "50100.00"
+
+    reversed_receipt = client.post(f"/api/receipts/{receipt_id}/reverse", headers={"X-Account-ID": "1"})
+    assert reversed_receipt.status_code == 200
+    assert client.get("/api/bank-accounts", headers={"X-Account-ID": "1"}).json()["items"][0]["balance"] == "50000.00"
+
+
 # ═══════════════════════════════════════════════════════════
 # Behavior 9: 资产负债表改造（Medium）
 # ═══════════════════════════════════════════════════════════

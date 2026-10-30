@@ -619,6 +619,8 @@ class CreateReceiptHandler(CommandHandler):
             ).first()
             if default_bank:
                 data.bank_account_id = default_bank.id
+        # 回填到收款单，红冲时才能按同一银行账户退回资金
+        receipt.bank_account_id = data.bank_account_id
 
         if data.bank_account_id:
             # 经 BankEngine.record_transaction 统一入口写入（含行锁、余额同步）
