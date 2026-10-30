@@ -14,7 +14,7 @@ from commands.orders import (
 from errors import BusinessError
 from models import PurchaseOrder, StockMove
 from tests.factories import make_product, make_supplier, api_create_product, api_create_supplier
-from tests.helpers import get_entity_id, uniq
+from tests.helpers import uniq
 
 HEADERS = {"X-Account-ID": "1", "X-Operator": "user"}
 

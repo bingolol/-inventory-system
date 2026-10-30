@@ -5,7 +5,6 @@ from decimal import Decimal
 pytestmark = pytest.mark.usefixtures("bootstrap_db")
 
 from tests.helpers import uniq
-from models import Invoice, FixedAsset
 
 HEADERS = {"X-Account-ID": "1", "X-Operator": "user"}
 
