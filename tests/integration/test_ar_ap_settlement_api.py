@@ -215,6 +215,61 @@ class TestCustomerAging:
         assert Decimal(str(data["balance"])) == ZERO
         assert _sum_aging(data) == ZERO
 
+    def test_linked_newer_invoice_settled_before_older_with_leftover(self, client):
+        """关联新单先核销，余款再按业务日期冲旧单（业务入口）"""
+        cid, name = _customer(client, "先新后旧")
+        pid = _service(client, "先新后旧")
+        _sale(client, name, pid, issue_date="2026-05-01")
+        newer = _sale(client, name, pid, gross="202.00", tax="2.00",
+                      issue_date="2026-06-20", quantity=2, unit_price="100.00")
+        _receipt(client, newer, "250.00", "2026-06-25")
+
+        data = _aging(client, cid)
+        assert Decimal(str(data["balance"])) == Decimal("53.00")
+        assert _bucket(data, "31-60") == Decimal("53.00")
+        assert _bucket(data, "0-30") == ZERO
+        assert _sum_aging(data) == Decimal("53.00")
+
+    def test_receipt_for_cancelled_sale_is_rejected(self, client):
+        """已取消销售单不能收款，更不能静默冲抵其他未结发票"""
+        cid, name = _customer(client, "取消单收款")
+        pid = _service(client, "取消单收款")
+        _sale(client, name, pid, issue_date="2026-05-01")
+        cancelled = _sale(client, name, pid, issue_date="2026-06-15")
+        resp = client.post(f"/api/sales/{cancelled}/cancel", headers=HEADERS)
+        assert resp.status_code in (200, 201), resp.text
+
+        resp = client.post("/api/receipts", json={
+            "sale_order_id": cancelled,
+            "amount": "101.00",
+            "receipt_date": "2026-06-20T00:00:00",
+            "receipt_method": "company",
+            "description": "虚构：给已取消销售单收款",
+        }, headers=HEADERS)
+        assert resp.status_code == 409, resp.text
+        assert resp.json()["entity"]["error"]["code"] == "ORDER_INVALID_STATE"
+
+        data = _aging(client, cid)
+        assert Decimal(str(data["balance"])) == Decimal("101.00")
+        assert _bucket(data, "31-60") == Decimal("101.00")
+        assert _sum_aging(data) == Decimal("101.00")
+
+    def test_second_receipt_on_settled_linked_invoice_stays_unapplied(self, client):
+        """关联单已结清时，新收款保留为未分摊预收，不改冲其他发票"""
+        cid, name = _customer(client, "重复关联收款")
+        pid = _service(client, "重复关联收款")
+        _sale(client, name, pid, issue_date="2026-05-01")
+        newer = _sale(client, name, pid, gross="202.00", tax="2.00",
+                      issue_date="2026-06-20", quantity=2, unit_price="100.00")
+        _receipt(client, newer, "202.00", "2026-06-21")
+        _receipt(client, newer, "101.00", "2026-06-22")
+
+        data = _aging(client, cid)
+        assert Decimal(str(data["balance"])) == ZERO
+        assert _bucket(data, "31-60") == Decimal("101.00")
+        assert _bucket(data, "0-30") == Decimal("-101.00")
+        assert _sum_aging(data) == ZERO
+
     def test_overpayment_keeps_aging_equal_balance(self, client):
         """超额收款形成预收：账龄合计必须等于余额（允许负数区间）"""
         cid, name = _customer(client, "超额")
@@ -608,3 +663,30 @@ class TestSupplierAging:
         assert Decimal(str(data_a["balance"])) == ZERO
         assert Decimal(str(data_b["balance"])) == Decimal("-202.00")
         assert _bucket(data_b, "0-30") == Decimal("202.00")
+
+    def test_payment_for_cancelled_purchase_is_rejected(self, client):
+        """已取消采购单不能付款，也不能静默冲抵其他未结应付"""
+        sid, name = _supplier(client, "取消单付款")
+        pid = _service(client, "采购取消单付款")
+        bank = _bank_account(client)
+        _purchase(client, name, pid, issue_date="2026-05-01")
+        cancelled = _purchase(client, name, pid, issue_date="2026-06-15")
+        resp = client.post(f"/api/purchases/{cancelled}/cancel", headers=HEADERS)
+        assert resp.status_code in (200, 201), resp.text
+
+        resp = client.post("/api/payments", json={
+            "payment_type": "purchase",
+            "related_entity_type": "purchase_order",
+            "related_entity_id": cancelled,
+            "amount": "101.00",
+            "payment_date": "2026-06-20T00:00:00",
+            "bank_account_id": bank,
+            "description": "虚构：给已取消采购单付款",
+        }, headers=HEADERS)
+        assert resp.status_code == 409, resp.text
+        assert resp.json()["entity"]["error"]["code"] == "ORDER_INVALID_STATE"
+
+        data = _aging(client, sid, "supplier")
+        assert Decimal(str(data["balance"])) == Decimal("-101.00")
+        assert _bucket(data, "31-60") == Decimal("101.00")
+        assert _sum_aging(data) == Decimal("101.00")

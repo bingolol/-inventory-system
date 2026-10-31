@@ -14,7 +14,7 @@ from crud.base import log_op
 from crud.invoice_linkage import has_invoice as linkage_has_invoice
 from commands.reversal_ops import reverse_single_payment, reverse_single_receipt
 from engine_bank import BankEngine
-from enums import EXPENSE_CATEGORIES
+from enums import EXPENSE_CATEGORIES, OrderStatus
 from errors import BusinessError, ErrorCode
 from finance_integration import (
     post_journal, reverse_journal, EXPENSE_ACCOUNT_CODE_MAP, get_or_create_ledger_id,
@@ -436,6 +436,12 @@ class CreatePaymentHandler(CommandHandler):
                 PurchaseOrder.id == data.related_entity_id,
                 PurchaseOrder.account_id == account_id,
             ).first()
+            if purchase_order and purchase_order.status == OrderStatus.CANCELLED:
+                raise BusinessError(
+                    code=ErrorCode.ORDER_INVALID_STATE,
+                    data={"status": "已取消", "action": "付款"},
+                    ai_instruction="STOP_RETRYING. 已取消的采购单不能付款；请确认对应的有效采购单。",
+                )
             if private_advance and purchase_order and purchase_order.payment_method == "private_advance":
                 raise BusinessError(
                     code=ErrorCode.VALIDATION_ERROR,
@@ -599,6 +605,19 @@ class CreateReceiptHandler(CommandHandler):
         account_id = cmd.account_id
         data = cmd.data
 
+        sale_order = None
+        if data.related_entity_type == "sale_order":
+            sale_order = db.query(SaleOrder).filter(
+                SaleOrder.id == data.related_entity_id,
+                SaleOrder.account_id == account_id,
+            ).first()
+            if sale_order and sale_order.status == OrderStatus.CANCELLED:
+                raise BusinessError(
+                    code=ErrorCode.ORDER_INVALID_STATE,
+                    data={"status": "已取消", "action": "收款"},
+                    ai_instruction="STOP_RETRYING. 已取消的销售单不能收款；请确认对应的有效销售单或作为预收处理。",
+                )
+
         receipt = Receipt(
             account_id=account_id,
             receipt_type=data.receipt_type,
@@ -636,14 +655,8 @@ class CreateReceiptHandler(CommandHandler):
             )
             receipt.bank_transaction_id = bank_transaction.id
 
-        sale_order = None
-        if data.related_entity_type == "sale_order":
-            sale_order = db.query(SaleOrder).filter(
-                SaleOrder.id == data.related_entity_id,
-                SaleOrder.account_id == account_id,
-            ).first()
-            if sale_order:
-                sale_order.payment_status = "paid"
+        if data.related_entity_type == "sale_order" and sale_order:
+            sale_order.payment_status = "paid"
 
         journal_source = {
             "amount": to_decimal(data.amount),
