@@ -105,7 +105,9 @@ class ReceivableEngine:
                 keys[row.id] = ("purchase_order", row.source_id)
             elif row.source_model == "expense":
                 keys[row.id] = ("expense", row.source_id)
-            elif row.source_model == "fixed_asset_purchase":
+            elif row.source_model in (EntityType.FIXED_ASSET.value,
+                                      EntityType.FIXED_ASSET_PURCHASE.value):
+                # 直接路由与采购路径并存两种来源，业务键统一为 ("fixed_asset", id)
                 keys[row.id] = ("fixed_asset", row.source_id)
             elif row.source_model == "receipt":
                 keys[row.id] = receipt_links.get(row.source_id)
@@ -197,7 +199,8 @@ class ReceivableEngine:
                 keys[row.id] = {("purchase_order", row.source_id)}
             elif row.source_model == "expense":
                 keys[row.id] = {("expense", row.source_id)}
-            elif row.source_model == "fixed_asset_purchase":
+            elif row.source_model in (EntityType.FIXED_ASSET.value,
+                                      EntityType.FIXED_ASSET_PURCHASE.value):
                 keys[row.id] = {("fixed_asset", row.source_id)}
             elif row.source_model == "receipt":
                 keys[row.id] = receipt_keys.get(row.source_id, set())

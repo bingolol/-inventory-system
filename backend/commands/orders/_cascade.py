@@ -349,7 +349,7 @@ def _cascade_purchase(db, account_id, operator, invoice, red_invoice, reason) ->
 @register_cascade_strategy("fixed_asset")
 def _cascade_fixed_asset(db, account_id, operator, invoice, red_invoice, reason) -> List[str]:
     """固定资产发票冲红 — 冲红总账凭证 + 资产卡片标记已冲红"""
-    from finance_integration import reverse_journal
+    from finance_integration import reverse_fixed_asset_purchase_journal
 
     lines = []
     asset_id = invoice.related_order_id
@@ -361,7 +361,8 @@ def _cascade_fixed_asset(db, account_id, operator, invoice, red_invoice, reason)
         if asset.status == "已冲红":
             lines.append("资产卡片已冲红，跳过")
         else:
-            reverse_journal(db, account_id, "fixed_asset_purchase", asset_id, force=True)
+            # 原凭证可能是直接路由（fixed_asset）来源，逐一尝试冲红
+            reverse_fixed_asset_purchase_journal(db, account_id, asset_id, force=True)
             asset.status = "已冲红"
             lines.append(f"冲红固定资产凭证 + 资产卡片 #{asset_id} 标记已冲红")
     else:

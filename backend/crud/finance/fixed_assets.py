@@ -62,6 +62,11 @@ def delete_fixed_asset(db: Session, account_id: int, asset_id: int, operator: st
     if not asset:
         return False
 
+    # 个人垫付建卡资产的垫付明细随资产关账；有未冲红偿还时先拦下
+    from services.personal_advance_link import close_asset_advance, ensure_asset_advance_can_delete
+    ensure_asset_advance_can_delete(db, account_id, asset_id)
+    closed_advance = close_asset_advance(db, account_id, asset_id)
+
     # 清空关联发票的引用
     invoices = db.query(models.Invoice).filter(
         models.Invoice.related_order_id == asset_id,
@@ -72,7 +77,10 @@ def delete_fixed_asset(db: Session, account_id: int, asset_id: int, operator: st
         inv.related_order_id = None
         inv.related_order_type = None
 
-    log_op(db, account_id, "delete", "fixed_asset", asset_id, f"删除固定资产: {asset.name}", operator=operator)
+    log_note = f"删除固定资产: {asset.name}"
+    if closed_advance:
+        log_note += f"（同步关账垫付明细 {closed_advance.advance_no}）"
+    log_op(db, account_id, "delete", "fixed_asset", asset_id, log_note, operator=operator)
     db.delete(asset)
     db.flush()
     return True

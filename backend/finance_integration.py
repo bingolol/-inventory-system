@@ -278,6 +278,23 @@ def reverse_journal(
     return move
 
 
+def reverse_fixed_asset_purchase_journal(
+    db: Session,
+    account_id: int,
+    asset_id: int,
+    force: bool = False,
+) -> Optional[AccountMove]:
+    """冲红固定资产采购凭证：直接路由（fixed_asset）与采购路径
+    （fixed_asset_purchase）两种来源并存，逐一尝试；都无则返回 None。
+    """
+    from operation_result import EntityType
+    for source_model in (EntityType.FIXED_ASSET_PURCHASE.value, EntityType.FIXED_ASSET.value):
+        move = reverse_journal(db, account_id, source_model, asset_id, force=force)
+        if move is not None:
+            return move
+    return None
+
+
 def post_bank_fee_journal(
     db: Session,
     account_id: int,

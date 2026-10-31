@@ -401,6 +401,14 @@ class ReversePersonalAdvanceHandler(CommandHandler):
                       "payment_id": advance.settled_entity_id, "advance_id": advance_id},
                 ai_instruction=f"STOP_RETRYING. 请冲红付款单 #{advance.settled_entity_id}，系统会同步标记该垫付明细。",
             )
+        if advance.settled_entity_type == "fixed_asset" and advance.settled_entity_id:
+            raise BusinessError(
+                code=ErrorCode.VALIDATION_ERROR,
+                data={"details": f"垫付单 {advance.advance_no} 由个人垫付建卡的固定资产 #{advance.settled_entity_id} 生成，"
+                      f"2241 负债由资产采购凭证承载，明细无自有凭证；请删除该固定资产同步关账",
+                      "fixed_asset_id": advance.settled_entity_id, "advance_id": advance_id},
+                ai_instruction=f"STOP_RETRYING. 请删除固定资产 #{advance.settled_entity_id}，系统会同步关账该垫付明细。",
+            )
         if advance.settled_entity_type == "expense_direct" and advance.settled_entity_id:
             raise BusinessError(code=ErrorCode.VALIDATION_ERROR,
                 data={"details": f"该垫付明细属于费用 #{advance.settled_entity_id}，请冲红原费用"},

@@ -45,7 +45,7 @@ def test_facts_execution_and_deferral_follow_actual_business_without_posting(cli
 def test_depreciation_detects_missing_periods_and_clears_after_formal_posting(client):
     asset = client.post('/api/fixed-assets', json={'asset_code': 'FICTIONAL-TODO-ASSET', 'name': '虚构折旧设备',
         'original_value': '1200', 'salvage_rate': '0', 'useful_life': 12, 'start_date': '2026-06-01',
-        'payment_method': 'private_advance', 'tax_rate': '0'}, headers=headers())
+        'payment_method': 'private_advance', 'advancer_name': '虚构垫付人', 'tax_rate': '0'}, headers=headers())
     assert asset.status_code == 200, asset.text
     task = next(row for row in listing(client, as_of='2026-09-30')['items'] if row['kind'] == 'missing_depreciation')
     assert task['source']['periods'] == ['2026-07', '2026-08', '2026-09']

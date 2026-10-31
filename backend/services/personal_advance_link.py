@@ -5,6 +5,8 @@
 - 旧付款可通过补建入口挂接明细，但必须先核对原付款凭证确实贷记 2241。
 - 个人垫付采购（发票 quick 接口 payment_method=private_advance）同样生成明细，
   挂接到采购单；冲红/取消采购单时同步关账。
+- 直接路由个人垫付建卡的固定资产同样生成明细，挂接到资产；
+  资产删除时同步关账。
 """
 from datetime import date, datetime
 from decimal import Decimal
@@ -14,6 +16,7 @@ import models
 from enums import PERSONAL_ADVANCE_DEBIT_ACCOUNTS, OrderStatus, PaymentMethod
 from errors import BusinessError, ErrorCode
 from models_finance import AccountMove, AccountMoveLine, LedgerAccount
+from operation_result import EntityType
 from services.payable_status import recalculate_payment_status
 from utils import Q2, _d
 from utils.sequencer import next_advance_no
@@ -21,6 +24,7 @@ from utils.sequencer import next_advance_no
 LINKED_ENTITY_TYPE = "payment"
 LINKED_EXPENSE_TYPE = "expense_direct"
 LINKED_PURCHASE_TYPE = "purchase_order"
+LINKED_ASSET_TYPE = "fixed_asset"
 
 
 def get_linked_expense_advance(db, account_id: int, expense_id: int):
@@ -364,6 +368,119 @@ def close_purchase_advance(db, account_id: int, order) -> Optional[models.Person
     advance = get_linked_purchase_advance(db, account_id, order.id)
     if advance and not advance.is_reversed:
         reverse_journal(db, account_id, "personal_advance", advance.id)
+        advance.is_reversed = True
+        advance.reversed_at = datetime.now()
+        return advance
+    return None
+
+
+# ═══════════════════════════════════════════════════════════
+# 个人垫付固定资产 — 明细与资产的关联
+# ═══════════════════════════════════════════════════════════
+
+def get_linked_asset_advance(db, account_id: int, asset_id: int):
+    return db.query(models.PersonalAdvance).filter(
+        models.PersonalAdvance.account_id == account_id,
+        models.PersonalAdvance.settled_entity_type == LINKED_ASSET_TYPE,
+        models.PersonalAdvance.settled_entity_id == asset_id,
+    ).first()
+
+
+def _asset_journal_rows(db, account_id: int, asset_id: int):
+    """读取资产采购凭证行；直接路由与采购路径两种来源逐一尝试。"""
+    for source_model in (EntityType.FIXED_ASSET.value, EntityType.FIXED_ASSET_PURCHASE.value):
+        rows = _posted_journal_rows(db, account_id, source_model, asset_id)
+        if rows:
+            return rows
+    return None
+
+
+def create_linked_asset_advance(db, account_id: int, asset, *, advancer_name: str,
+                                description: str = ""):
+    """为个人垫付建卡的固定资产生成垫付明细。
+
+    明细不单独过账：2241 负债由资产采购凭证（贷 2241 价税合计）承载，
+    明细只负责按人追溯与偿还台账。生成前核对凭证确已贷记 2241。
+    """
+    existing = get_linked_asset_advance(db, account_id, asset.id)
+    if existing:
+        raise BusinessError(
+            code=ErrorCode.DUPLICATE_ENTRY,
+            data={"details": f"固定资产 #{asset.id} 已有垫付明细 #{existing.id}（{existing.advance_no}），不能重复建单",
+                  "fixed_asset_id": asset.id, "advance_id": existing.id},
+            ai_instruction="STOP_RETRYING. 该资产已关联垫付明细，请直接偿还或删除资产同步关账。",
+        )
+    name = (advancer_name or "").strip()
+    if not name:
+        raise BusinessError(
+            code=ErrorCode.VALIDATION_ERROR,
+            data={"details": "个人垫付建卡必须明确填写实际垫付人姓名"},
+            ai_instruction="STOP_RETRYING. 请由用户提供实际垫付人，不得使用默认姓名。",
+        )
+    rows = _asset_journal_rows(db, account_id, asset.id)
+    if not rows:
+        raise BusinessError(
+            code=ErrorCode.VALIDATION_ERROR,
+            data={"details": f"未找到固定资产 #{asset.id} 的已过账凭证，不能生成垫付明细"},
+        )
+    credit_2241 = sum((credit for code, _, credit in rows if code.startswith("2241")), Decimal("0"))
+    credit_cash = sum((credit for code, _, credit in rows if code.startswith(("1001", "1002"))), Decimal("0"))
+    if credit_2241 <= 0 or credit_cash != 0:
+        raise BusinessError(
+            code=ErrorCode.VALIDATION_ERROR,
+            data={"details": f"固定资产 #{asset.id} 的凭证未按个人垫付贷记 2241（2241 贷方 {credit_2241}），不能生成垫付明细",
+                  "fixed_asset_id": asset.id},
+        )
+    debit_code = _advance_debit_code(rows) or "1601"
+    advance = models.PersonalAdvance(
+        account_id=account_id,
+        advance_no=next_advance_no(db, account_id),
+        advancer_name=name[:100],
+        amount_l1=_d(credit_2241).quantize(Q2),
+        advance_date_l1=datetime.combine(asset.start_date_l1, datetime.min.time()),
+        debit_account_code=debit_code,
+        settled_entity_type=LINKED_ASSET_TYPE,
+        settled_entity_id=asset.id,
+        description=(description or f"由固定资产 #{asset.id} 生成")[:500],
+        image_url="",
+        repayment_status="unpaid",
+        paid_amount_l4=Decimal("0"),
+        is_reversed=False,
+    )
+    db.add(advance)
+    db.flush()
+    return advance
+
+
+def ensure_asset_advance_can_delete(db, account_id: int, asset_id: int) -> None:
+    """删除个人垫付建卡的固定资产前：有未冲红偿还记录时阻止。
+
+    偿还凭证借记 2241，资产删除关账明细后 2241 贷方仍在，先冲偿还再删资产。
+    """
+    advance = get_linked_asset_advance(db, account_id, asset_id)
+    if not advance or advance.is_reversed:
+        return
+    active_repayments = db.query(models.PersonalAdvanceRepayment).filter(
+        models.PersonalAdvanceRepayment.advance_id == advance.id,
+        models.PersonalAdvanceRepayment.is_reversed == False,
+    ).count()
+    if active_repayments > 0:
+        raise BusinessError(
+            code=ErrorCode.VALIDATION_ERROR,
+            data={"details": f"固定资产 #{asset_id} 关联的垫付明细 {advance.advance_no} 有 {active_repayments} 笔未冲红偿还，请先冲红偿还记录再删除资产",
+                  "fixed_asset_id": asset_id, "advance_id": advance.id},
+            ai_instruction=f"STOP_RETRYING. 先冲红垫付单 #{advance.id} 的全部偿还记录，再删除固定资产 #{asset_id}。",
+        )
+
+
+def close_asset_advance(db, account_id: int, asset_id: int) -> Optional[models.PersonalAdvance]:
+    """删除固定资产时同步关账垫付明细。
+
+    明细无自有凭证（2241 由资产凭证承载），关账仅做台账标记；
+    资产凭证本身的冲红仍由资产生命周期负责。
+    """
+    advance = get_linked_asset_advance(db, account_id, asset_id)
+    if advance and not advance.is_reversed:
         advance.is_reversed = True
         advance.reversed_at = datetime.now()
         return advance

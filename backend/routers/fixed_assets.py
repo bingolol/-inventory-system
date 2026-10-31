@@ -69,6 +69,16 @@ def create_fixed_asset(
     db: Session = Depends(get_db),
 ):
     """创建固定资产"""
+    from services.personal_advance_link import create_linked_asset_advance
+
+    advancer_name = (data.advancer_name or "").strip()
+    if data.payment_method == "private_advance" and not advancer_name:
+        raise BusinessError(code=ErrorCode.VALIDATION_ERROR,
+            data={"details": "个人垫付建卡必须明确填写 advancer_name（实际垫付人），不得使用系统默认姓名"},
+            ai_instruction="STOP_RETRYING. 请先向用户确认实际垫付人姓名，再提交建卡；不得猜测或使用默认姓名。")
+    if data.payment_method != "private_advance" and advancer_name:
+        raise BusinessError(code=ErrorCode.VALIDATION_ERROR,
+            data={"details": "advancer_name 只在 payment_method=private_advance 时填写"})
     with unit_of_work(db):
         asset = crud.create_fixed_asset(db, account_id, data, operator=operator)
         # 价税分离：一般纳税人传 tax_rate > 0 时，engine_journal 会拆出 222102 进项税
@@ -81,11 +91,20 @@ def create_fixed_asset(
             "source_id": asset.id,
             "payment_method": data.payment_method,
         }
+        if data.payment_method == "private_advance":
+            journal_source["amount_with_tax"] = with_tax_from(data.original_value, tax_amount)
+        else:
+            # 无供应商字段的直接路由按资产本身挂往来，付款结算沿同资产往来核销
+            journal_source["partner_id"] = asset.id
+            journal_source["partner_type"] = "fixed_asset"
         if tax_amount > 0:
             journal_source["tax_amount"] = tax_amount
-            journal_source["amount_with_tax"] = with_tax_from(data.original_value, tax_amount)
+            journal_source.setdefault("amount_with_tax", with_tax_from(data.original_value, tax_amount))
             journal_source["account_config"] = {"enable_vat_deduction": True}
         post_journal(db, account_id, "fixed_asset_purchase", journal_source)
+        if data.payment_method == "private_advance":
+            # 明细不单独过账：2241 负债由资产凭证承载，明细负责按人偿还台账
+            create_linked_asset_advance(db, account_id, asset, advancer_name=advancer_name)
     db.refresh(asset)
     return _to_out(asset)
 
