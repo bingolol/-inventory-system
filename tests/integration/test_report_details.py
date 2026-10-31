@@ -197,7 +197,7 @@ def test_cash_flow_period_opening_rolls_forward_pre_period_activity(client):
 
 
 def test_company_fixed_asset_payment_is_investing_cash_flow(client):
-    from tests.helpers import complete_purchase
+    from tests.factories import complete_purchase
     intake_id, _ = complete_purchase(client, '虚构公司设备.pdf')
     bank = client.post('/api/bank-accounts', json={'bank_name': '虚构银行', 'account_number': 'ASSET-REPORT'}, headers=headers())
     assert bank.status_code == 200, bank.text

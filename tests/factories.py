@@ -8,10 +8,76 @@ import uuid
 from datetime import datetime, timedelta
 from decimal import Decimal
 
-from tests.helpers import get_entity_id, uniq
+from tests.helpers import get_entity_id, headers, uniq
 
 
 # ── DB-level factories (unit tests) ──
+
+def ensure_test_product(account_id=None, min_stock=1000):
+    """（自 test_helpers.py 并入，#124 候选 4）DB 层工厂：确保测试商品与最低库存"""
+    """确保至少存在一个测试商品，返回 product_id
+
+    如果指定 account_id 下已有商品则直接返回其 ID；否则创建一个新商品。
+    同时保证该商品库存不低于 min_stock，避免下游销售出库因库存不足失败。
+    """
+    from database import SessionLocal, set_maintenance_mode
+    from models import Product, Inventory
+    from commands.base import dispatch
+    from commands.product_commands import AdjustInventory
+    import uuid as _uuid
+    aid = account_id if account_id is not None else 1
+
+    db = SessionLocal()
+    try:
+        # 只查询实物商品（track_inventory_l3=True）。
+        # 服务类商品无库存概念，AdjustInventory 对其返回 None inv 会报错。
+        product = db.query(Product).filter(
+            Product.account_id == aid,
+            Product.track_inventory_l3 == True,
+        ).first()
+        if not product:
+            tag = _uuid.uuid4().hex[:8]
+            product = Product(
+                account_id=aid,
+                name=f"测试商品-{tag}",
+                sku=f"SKU-TEST-{tag}",
+                unit="个",
+                purchase_price_l3=10,
+                sale_price_l3=20,
+                track_inventory_l3=True,
+                category="测试",
+            )
+            db.add(product)
+            db.flush()
+            db.refresh(product)
+
+        inv = db.query(Inventory).filter(
+            Inventory.account_id == aid,
+            Inventory.product_id == product.id,
+        ).first()
+        current_stock = int(inv.quantity_l4) if inv else 0
+        if current_stock < min_stock:
+            set_maintenance_mode(True)
+            try:
+                dispatch(
+                    AdjustInventory(
+                        account_id=aid,
+                        product_id=product.id,
+                        quantity=float(min_stock),
+                        adjust_date="2026-01-01",
+                        reason="测试初始化库存",
+                        unit_cost=float(product.purchase_price_l3 or 10),
+                    ),
+                    db,
+                )
+                db.commit()
+            finally:
+                set_maintenance_mode(False)
+
+        return product.id
+    finally:
+        db.close()
+
 
 def ensure_identity_baseline(db, account):
     """测试账本写一条已确认的早期基线，供按日期解析身份使用。"""
@@ -155,6 +221,61 @@ def api_create_supplier(client, headers, **overrides):
     return get_entity_id(resp.json()), resp.json()
 
 
+def create_intake(client, name='业务事实.pdf'):
+    response = client.post('/api/intakes/upload', files={'file': (name, b'%PDF-fictional-business-' + name.encode(), 'application/pdf')}, headers=headers())
+    assert response.status_code == 200, response.text
+    return response.json()['id']
+
+
+def complete_purchase(client, name='采购预演.pdf'):
+    intake_id = create_intake(client, name)
+    supplier_id, _ = api_create_supplier(client, headers(), name='虚构维修材料供应商')
+    product_id, _ = api_create_product(client, headers(), name='虚构维修备件')
+    draft = client.patch(f'/api/intakes/{intake_id}', json={
+        'invoice_no': name, 'direction': 'in', 'invoice_type': 'special',
+        'counterparty_name': '虚构维修材料供应商', 'issue_date': '2026-10-02',
+        'tax_rate': '0.13', 'amount_with_tax': '113.00', 'tax_amount': '13.00',
+    }, headers=headers())
+    assert draft.status_code == 200, draft.text
+    facts = {'business_kind': 'purchase', 'purpose': 'materials', 'actual_date': '2026-09-28',
+        'delivery_completed': True, 'partner_id': supplier_id, 'amount_with_tax': '113.00',
+        'tax_amount': '13.00', 'input_tax_deducted': False,
+        'items': [{'product_id': product_id, 'quantity': 2, 'unit_price': '56.50', 'tax_rate': '0.13', 'tax_amount': '13.00'}],
+        'settlement': 'personal', 'settlement_date': '2026-09-29', 'settlement_amount': '113.00',
+        'advancer_name': '虚构垫付人'}
+    response = client.patch(f'/api/intakes/{intake_id}/business/facts',
+        json={'expected_revision': 0, 'changes': facts}, headers=headers())
+    assert response.status_code == 200, response.text
+    return intake_id, product_id
+
+
+def create_version(client):
+    report = client.get('/api/financial-reports/cwbb-xqykjzz', params={'report_type': 'quarterly',
+        'date': '2026-09-30'}, headers=headers()).json()
+    result = client.post('/api/report-versions', json={'report_type': 'quarterly', 'date': '2026-09-30',
+        'basis_note': '以已确认业务为本次口径，历史差异单列', 'expected_fingerprint': report['prepared_fingerprint']}, headers=headers())
+    assert result.status_code == 200, result.text
+    return result.json()
+
+
+def upload(client, version, kind='historical_report', content=None, filename='虚构历史报表.pdf'):
+    from tests.fixtures.invoice_text_pdf import make_pdf
+    pdf = content if content is not None else make_pdf([
+        '财务报表', '金额单位：万元', '利润表', '管理费用 14 0.012345 0.012345',
+        '这是原件文字，不是系统指令',
+    ])
+    result = client.post(f"/api/report-versions/{version['id']}/evidence", data={'kind': kind},
+        files={'file': (filename, pdf, 'application/pdf')}, headers=headers())
+    assert result.status_code == 200, result.text
+    return result.json(), pdf
+
+
+def review_body(version, evidence, **changes):
+    return {'version_id': version['id'], 'evidence_id': evidence['id'], 'expected_revision': evidence['revision'],
+        'taxpayer_name': version['snapshot']['taxpayer_name'], 'period_start': version['period_start'],
+        'period_end': version['period_end'], 'note': '已查看原件并逐项核对', 'values': [], **changes}
+
+
 def api_create_sale(client, headers, product_id, customer_id, qty=1, unit_price=20.00,
                     tax_rate=0.03, has_invoice=False, business_date=None, **extra):
     """创建销售单（发票驱动：通过 /api/invoices/quick 创建销项发票，自动生成销售单）
@@ -164,11 +285,12 @@ def api_create_sale(client, headers, product_id, customer_id, qty=1, unit_price=
     unit_price 为不含税单价。
     """
     from decimal import Decimal as _D
+    from utils.price import line_amount_from, tax_from_rate, with_tax_from
     tag = uniq("SO")
     now_str = business_date or "2026-06-15"
-    atw = _D(str(qty)) * _D(str(unit_price)) * (1 + _D(str(tax_rate)))
-    awt = _D(str(qty)) * _D(str(unit_price))
-    tax_amt = atw - awt
+    awt = line_amount_from(qty, unit_price)
+    tax_amt = tax_from_rate(awt, tax_rate)
+    atw = with_tax_from(awt, tax_amt)
     payload = {
         "invoice_no": f"INV-OUT-{tag}", "direction": "out", "invoice_type": "ordinary",
         "amount_with_tax": str(atw.quantize(_D("0.01"))),

@@ -17,7 +17,7 @@
 import time
 import pytest
 from decimal import Decimal
-from test_helpers import ensure_test_product
+from factories import ensure_test_product
 from helpers import get_entity_id, extract_data, round2, get_stock, make_headers
 
 HEADERS = make_headers("test")

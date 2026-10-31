@@ -13,7 +13,7 @@ from datetime import datetime
 from decimal import Decimal
 from database import SessionLocal
 from models import Account, Invoice
-from test_helpers import ensure_test_product
+from factories import ensure_test_product
 from helpers import get_account_id, uniq
 
 
