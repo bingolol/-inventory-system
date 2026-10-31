@@ -431,6 +431,10 @@ class ReversePersonalAdvanceHandler(CommandHandler):
 
         advance.is_reversed = True
         advance.reversed_at = datetime.now()
+        if advance.settled_entity_type in ("expense", "purchase_order") and advance.settled_entity_id:
+            db.flush()
+            recalculate_payment_status(
+                db, account_id, advance.settled_entity_type, advance.settled_entity_id)
 
         log_op(db, account_id, "reverse", "personal_advance", advance_id,
                f"红冲个人垫付 {advance.advance_no}", operator=cmd.operator)

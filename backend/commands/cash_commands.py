@@ -21,7 +21,7 @@ from finance_integration import (
 )
 from image_utils import delete_old_image
 from lineage import writes, TIER_L1, TIER_L2
-from models import Account, BankAccount, Expense, Payment, PurchaseOrder, Receipt, SaleOrder
+from models import Account, BankAccount, Expense, FixedAsset, Invoice, Payment, PurchaseOrder, Receipt, SaleOrder
 from models_finance import AccountMove, SurchargeDeclaration, VATDeclaration
 from operation_result import EntityType, OperationResult, OperationType
 from schemas import ExpenseCreate, ExpenseUpdate
@@ -500,6 +500,19 @@ class CreatePaymentHandler(CommandHandler):
         else:
             debit_lines = None
 
+        if data.payment_type == "expense" and data.related_entity_type != "expense":
+            raise BusinessError(
+                code=ErrorCode.VALIDATION_ERROR,
+                data={"details": f"expense 付款必须关联费用单，收到 {data.related_entity_type}"},
+                ai_instruction="STOP_RETRYING. 费用付款的 related_entity_type 必须是 expense。",
+            )
+        if data.payment_type == "purchase" and data.related_entity_type not in ("purchase_order", "fixed_asset"):
+            raise BusinessError(
+                code=ErrorCode.VALIDATION_ERROR,
+                data={"details": f"purchase 付款必须关联采购单或固定资产，收到 {data.related_entity_type}"},
+                ai_instruction="STOP_RETRYING. 采购付款的 related_entity_type 只能是 purchase_order 或 fixed_asset。",
+            )
+
         private_advance = data.payment_method == "private_advance"
         advancer_name = (data.advancer_name or "").strip()
         if private_advance and not advancer_name:
@@ -520,7 +533,7 @@ class CreatePaymentHandler(CommandHandler):
                 ai_instruction="STOP_RETRYING. payment_method=private_advance 时不得传 bank_account_id。",
             )
 
-        expense = purchase_order = None
+        expense = purchase_order = fixed_asset = None
         if data.related_entity_type == "expense":
             expense = db.query(Expense).filter(
                 Expense.id == data.related_entity_id,
@@ -531,6 +544,48 @@ class CreatePaymentHandler(CommandHandler):
                 PurchaseOrder.id == data.related_entity_id,
                 PurchaseOrder.account_id == account_id,
             ).first()
+        elif data.related_entity_type == "fixed_asset":
+            if data.payment_type != "purchase":
+                raise BusinessError(
+                    code=ErrorCode.VALIDATION_ERROR,
+                    data={"details": "固定资产付款必须使用 payment_type=purchase"},
+                    ai_instruction="STOP_RETRYING. 固定资产付款只能按采购付款登记。",
+                )
+            fixed_asset = db.query(FixedAsset).filter(
+                FixedAsset.id == data.related_entity_id,
+                FixedAsset.account_id == account_id,
+            ).first()
+            if not fixed_asset:
+                raise BusinessError(code=ErrorCode.ORDER_NOT_FOUND,
+                    data={"order_type": "固定资产", "order_id": data.related_entity_id})
+            existing_payment = db.query(Payment.id).filter(
+                Payment.account_id == account_id,
+                Payment.payment_type == "purchase",
+                Payment.related_entity_type == "fixed_asset",
+                Payment.related_entity_id == fixed_asset.id,
+            ).first()
+            if existing_payment:
+                raise BusinessError(
+                    code=ErrorCode.VALIDATION_ERROR,
+                    data={"details": "固定资产付款暂不支持分期或重复付款；请核对原付款或冲红后重录",
+                          "fixed_asset_id": fixed_asset.id, "payment_id": existing_payment[0]},
+                    ai_instruction="STOP_RETRYING. 固定资产只支持单次付款，不要重复登记。",
+                )
+            asset_invoice = db.query(Invoice).filter(
+                Invoice.account_id == account_id,
+                Invoice.direction == "in",
+                Invoice.related_order_type == "fixed_asset",
+                Invoice.related_order_id == fixed_asset.id,
+                Invoice.is_normal_invoice == True,
+            ).order_by(Invoice.id.desc()).first()
+            if (asset_invoice and to_decimal(asset_invoice.amount_with_tax_l1) > 0
+                    and to_decimal(data.amount) > to_decimal(asset_invoice.amount_with_tax_l1)):
+                raise BusinessError(
+                    code=ErrorCode.VALIDATION_ERROR,
+                    data={"details": f"付款金额 {to_decimal(data.amount)} 超过固定资产发票价税合计 {to_decimal(asset_invoice.amount_with_tax_l1)}；请核实其他单据、预付款或重复付款",
+                          "fixed_asset_id": fixed_asset.id, "invoice_id": asset_invoice.id},
+                    ai_instruction="STOP_RETRYING. 先核实固定资产发票金额和付款归属。",
+                )
 
         if data.payment_type == "expense":
             if not expense:

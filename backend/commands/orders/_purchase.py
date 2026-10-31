@@ -268,6 +268,25 @@ def update_purchase_fields(db, account_id, operator, order_id, **fields):
         raise BusinessError(code=ErrorCode.ORDER_NOT_FOUND, data={"order_type": "采购单", "order_id": order_id})
 
     old_status = order.status
+    requested_method = fields.get('payment_method')
+    if requested_method is not None and requested_method != order.payment_method:
+        has_payment = db.query(models.Payment.id).filter(
+            models.Payment.account_id == account_id,
+            models.Payment.related_entity_type == "purchase_order",
+            models.Payment.related_entity_id == order.id,
+        ).first()
+        has_advance = db.query(models.PersonalAdvance.id).filter(
+            models.PersonalAdvance.account_id == account_id,
+            models.PersonalAdvance.settled_entity_type == "purchase_order",
+            models.PersonalAdvance.settled_entity_id == order.id,
+        ).first()
+        if has_payment or has_advance:
+            raise BusinessError(
+                code=ErrorCode.VALIDATION_ERROR,
+                data={"details": "该采购单已有付款或垫付记录，不能直接修改付款方式；请先冲红付款/取消采购后重录",
+                      "order_id": order.id},
+                ai_instruction="STOP_RETRYING. 已发生付款的采购单不能换付款方式，先冲红或取消后重录。",
+            )
     requested_payment_status = fields.get('payment_status')
     if requested_payment_status is not None:
         snap = payable_snapshot(db, account_id, "purchase_order", order.id)

@@ -4,7 +4,7 @@ import ordersApi from '../api/orders'
 import productsApi from '../api/products'
 import expensesApi from '../api/expenses'
 import invoicesApi from '../api/invoices'
-import { getMonthRange, currentQuarter } from '../utils/date'
+import { getMonthRange, currentQuarter, today } from '../utils/date'
 
 export function useDashboardData() {
   const loading = ref(false)
@@ -59,9 +59,10 @@ export function useDashboardData() {
   }
 
   async function loadReceivable() {
-    const [salesRes, purchRes] = await Promise.all([
+    const [salesRes, purchRes, balance] = await Promise.all([
       ordersApi.getSales({ page: 1, page_size: 1000 }).catch(() => { errors.value.receivable = true; return null }),
-      ordersApi.getPurchases({ page: 1, page_size: 1000 }).catch(() => { errors.value.receivable = true; return null })
+      ordersApi.getPurchases({ page: 1, page_size: 1000 }).catch(() => { errors.value.receivable = true; return null }),
+      financeApi.getBalanceSheet(today()).catch(() => { errors.value.receivable = true; return null })
     ])
     const saleItems = Array.isArray(salesRes?.items) ? salesRes.items : []
     const purchItems = Array.isArray(purchRes?.items) ? purchRes.items : []
@@ -72,7 +73,8 @@ export function useDashboardData() {
     receivable.value = {
       total_receivable: unpaidSales.reduce((s, o) => s + Number(o.total_price || 0), 0),
       unpaid_customer_count: customerNames.size,
-      total_payable: unpaidPurchases.reduce((s, o) => s + Number(o.total_price || 0), 0),
+      // 应付余额取总账 2202，不按订单整单金额累加，避免部分付款高估
+      total_payable: Number(balance?.accounts_payable ?? 0),
       unpaid_supplier_count: supplierNames.size
     }
   }
@@ -134,6 +136,7 @@ export function useDashboardData() {
     trendDays,
     errors,
     loadAll,
+    loadReceivable,
     loadTrend,
     reload
   }

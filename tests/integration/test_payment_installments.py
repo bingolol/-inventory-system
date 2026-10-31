@@ -3,6 +3,7 @@ from decimal import Decimal
 
 from factories import api_create_product, api_create_supplier
 from helpers import get_entity_id, make_headers
+from test_intake_business import complete_purchase, create_intake
 from test_purchase_personal_advance import _intake_company_purchase_with_personal_settlement
 
 H = make_headers(operator="user", account_id=1)
@@ -339,6 +340,105 @@ def test_purchase_payment_status_cannot_be_set_manually(client, db):
                           json={"payment_status": "unpaid"}, headers=H)
     assert response.status_code == 422, response.text
     assert _purchase(client, order_id)["payment_status"] == "paid"
+
+
+def test_payment_type_and_related_entity_mismatch_is_blocked(client, db):
+    bank_id = _seed_bank(client)
+    expense_id = _create_expense(client, "100.00")
+    order_id = _create_company_purchase(client, "100.00")
+    payments_before = client.get("/api/payments?page=1&page_size=100", headers=H).json()["total"]
+
+    purchase_as_expense = client.post("/api/payments", json={
+        "payment_type": "purchase", "related_entity_type": "expense",
+        "related_entity_id": expense_id, "amount": "10.00",
+        "payment_method": "company", "payment_date": "2026-10-05",
+        "bank_account_id": bank_id,
+    }, headers=H)
+    assert purchase_as_expense.status_code == 422, purchase_as_expense.text
+    assert "purchase 付款必须关联采购单或固定资产" in purchase_as_expense.text, purchase_as_expense.text
+
+    expense_as_purchase = client.post("/api/payments", json={
+        "payment_type": "expense", "related_entity_type": "purchase_order",
+        "related_entity_id": order_id, "amount": "10.00",
+        "payment_method": "company", "payment_date": "2026-10-05",
+        "bank_account_id": bank_id,
+    }, headers=H)
+    assert expense_as_purchase.status_code == 422, expense_as_purchase.text
+    assert "expense 付款必须关联费用单" in expense_as_purchase.text, expense_as_purchase.text
+    assert client.get("/api/payments?page=1&page_size=100", headers=H).json()["total"] == payments_before
+
+
+def test_purchase_payment_method_cannot_change_after_payment(client, db):
+    bank_id = _seed_bank(client)
+    order_id = _create_company_purchase(client, "100.00")
+    assert _pay_purchase(client, order_id, "60.00", bank_id=bank_id).status_code == 200
+
+    response = client.put(f"/api/purchases/{order_id}",
+                          json={"payment_method": "private_advance"}, headers=H)
+    assert response.status_code == 422, response.text
+    assert "不能直接修改付款方式" in response.text, response.text
+    assert _purchase(client, order_id)["payment_method"] == "company"
+
+
+def test_fixed_asset_payment_allows_one_payment_and_blocks_repeat(client, db):
+    bank_id = _seed_bank(client)
+    intake_id, _ = complete_purchase(client, "虚构固定资产_付款边界.pdf")
+    base = f"/api/intakes/{intake_id}/business"
+    saved = client.patch(base + "/facts", json={"expected_revision": 1, "changes": {
+        "business_kind": "fixed_asset", "purpose": "self_use",
+        "asset_code": "FA-PAY-BOUNDARY", "asset_name": "虚构边界资产",
+        "asset_start_date": "2026-10-01", "useful_life": 36,
+        "salvage_rate": "0.05", "settlement": "unpaid",
+    }}, headers=H)
+    assert saved.status_code == 200, saved.text
+    preview = client.post(base + "/preview", headers=H)
+    assert preview.status_code == 200, preview.text
+    executed = client.post(base + "/execute", json={
+        "preview_token": preview.json()["preview_token"]}, headers=H)
+    assert executed.status_code == 200, executed.text
+    asset_id = executed.json()["result"]["business_id"]
+
+    payload = {
+        "payment_type": "purchase", "related_entity_type": "fixed_asset",
+        "related_entity_id": asset_id, "amount": "113.00",
+        "payment_method": "company", "payment_date": "2026-10-05",
+        "bank_account_id": bank_id, "description": "固定资产单次付款",
+    }
+    first = client.post("/api/payments", json=payload, headers=H)
+    assert first.status_code == 200, first.text
+    payments_before = client.get("/api/payments?page=1&page_size=100", headers=H).json()["total"]
+
+    second = client.post("/api/payments", json=payload, headers=H)
+    assert second.status_code == 422, second.text
+    assert "固定资产付款暂不支持分期或重复付款" in second.text, second.text
+    assert client.get("/api/payments?page=1&page_size=100", headers=H).json()["total"] == payments_before
+
+
+def test_intake_expense_advance_reversal_recalculates_expense_status(client, db):
+    intake_id = create_intake(client, "虚构房租收据_红冲.pdf")
+    base = f"/api/intakes/{intake_id}/business"
+    saved = client.patch(base + "/facts", json={"expected_revision": 0, "changes": {
+        "business_kind": "expense", "purpose": "expense", "actual_date": "2026-09-01",
+        "delivery_completed": True, "amount_with_tax": "1300.00", "tax_amount": "0.00",
+        "has_invoice": False, "expense_category": "房租", "functional_category": "管理费用",
+        "settlement": "personal", "settlement_date": "2026-09-01",
+        "settlement_amount": "1300.00", "advancer_name": "虚构垫付人",
+    }}, headers=H)
+    assert saved.status_code == 200, saved.text
+    preview = client.post(base + "/preview", headers=H)
+    assert preview.status_code == 200, preview.text
+    executed = client.post(base + "/execute", json={
+        "preview_token": preview.json()["preview_token"]}, headers=H)
+    assert executed.status_code == 200, executed.text
+    expense_id = executed.json()["result"]["business_id"]
+    advance_id = executed.json()["result"]["personal_advance_id"]
+    assert _expense(client, expense_id)["payment_status"] == "paid"
+
+    reversed_advance = client.post(f"/api/personal-advances/{advance_id}/reverse", headers=H)
+    assert reversed_advance.status_code == 200, reversed_advance.text
+    assert _expense(client, expense_id)["payment_status"] == "unpaid"
+    assert Decimal(str(_balance_sheet(client)["accounts_payable"])) == Decimal("1300.00")
+    assert Decimal(str(_balance_sheet(client)["other_payable"])) == Decimal("0.00")
 
 
 def test_partially_paid_expense_cannot_be_edited(client, db):
