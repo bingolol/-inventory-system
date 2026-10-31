@@ -8,14 +8,16 @@
 """
 import json
 import uuid
+from datetime import datetime
 from decimal import Decimal
 
 from sqlalchemy import func
 
 from helpers import make_headers
 from factories import api_create_customer, api_create_product, api_create_supplier
+from engine_journal import JournalEngine
 from engine_receivable import ReceivableEngine
-from models import BankTransaction, OperationLog, Receipt
+from models import BankTransaction, OperationLog, Payment, Receipt
 from models_finance import (
     AccountMove, AccountMoveLine, AccountPartialReconcile, LedgerAccount,
 )
@@ -130,6 +132,19 @@ def _bank_account(client, opening="5000.00"):
     }, headers=USER_HEADERS)
     assert resp.status_code in (200, 201), resp.text
     return bank_id
+
+
+def _receivable_line(db, source_model, source_id):
+    return db.query(AccountMoveLine).join(
+        AccountMove, AccountMove.id == AccountMoveLine.move_id,
+    ).join(
+        LedgerAccount, LedgerAccount.id == AccountMoveLine.ledger_account_id,
+    ).filter(
+        AccountMove.source_model == source_model,
+        AccountMove.source_id == source_id,
+        AccountMove.is_reversal == False,
+        LedgerAccount.code.in_(("1122", "2202")),
+    ).order_by(AccountMoveLine.id.desc()).first()
 
 
 def _aging(client, partner_id, partner_type="customer", as_of=AS_OF):
@@ -384,7 +399,11 @@ class TestCustomerAging:
         assert _sum_aging(before_invoice) == Decimal("-101.00")
 
     def test_receipt_first_then_backfilled_invoice(self, client):
-        """先录 5/20 收款，再补录 3/14 销售（收款先于销售入账）"""
+        """先录 5/20 收款（关联已取消的临时单），再补录 3/14 销售。
+
+        新口径：收款已关联其他销售单（即使已取消）时不得自动改冲新单，
+        只能保留为未分摊预收，等待人工确认归属。
+        """
         cid, name = _customer(client, "先收后卖")
         pid = _service(client, "先收后卖")
 
@@ -398,8 +417,9 @@ class TestCustomerAging:
 
         current = _aging(client, cid, as_of="2026-05-31")
         assert Decimal(str(current["balance"])) == ZERO
+        assert _bucket(current, "61-90") == Decimal("101.00")
+        assert _bucket(current, "0-30") == Decimal("-101.00")
         assert _sum_aging(current) == ZERO
-        assert all(_bucket(current, b) == ZERO for b in ("0-30", "31-60", "61-90", "90+"))
 
         before_receipt = _aging(client, cid, as_of="2026-05-01")
         assert Decimal(str(before_receipt["balance"])) == Decimal("101.00")
@@ -578,7 +598,11 @@ class TestSupplierAging:
         assert _sum_aging(after) == ZERO
 
     def test_payment_first_then_backfilled_purchase(self, client):
-        """先录 5/20 付款，再补录 3/14 采购（付款先于采购入账）"""
+        """先录 5/20 付款（关联已取消的临时单），再补录 3/14 采购。
+
+        新口径：付款已关联其他采购单（即使已取消）时不得自动改冲新单，
+        只能保留为未分摊预付，等待人工确认归属。
+        """
         sid, name = _supplier(client, "先付后买")
         pid = _service(client, "采购先付后买")
         bank = _bank_account(client)
@@ -590,10 +614,11 @@ class TestSupplierAging:
 
         _purchase(client, name, pid, issue_date="2026-03-14")
 
-        current = _aging(client, sid, "supplier", as_of="2026-06-30")
+        current = _aging(client, sid, "supplier", as_of="2026-05-31")
         assert Decimal(str(current["balance"])) == ZERO
+        assert _bucket(current, "61-90") == Decimal("101.00")
+        assert _bucket(current, "0-30") == Decimal("-101.00")
         assert _sum_aging(current) == ZERO
-        assert all(_bucket(current, b) == ZERO for b in ("0-30", "31-60", "61-90", "90+"))
 
         before_payment = _aging(client, sid, "supplier", as_of="2026-05-01")
         assert Decimal(str(before_payment["balance"])) == Decimal("-101.00")
@@ -737,6 +762,82 @@ class TestSupplierAging:
         assert Decimal(str(data["balance"])) == Decimal("-101.00")
         assert _bucket(data, "31-60") == Decimal("101.00")
         assert _sum_aging(data) == Decimal("101.00")
+
+
+class TestLinkedDocumentIsolation:
+    """新单据不得按 FIFO 抢占其他单据已关联的收付款（2026-10-21 事件回归）"""
+
+    def test_new_sale_does_not_take_receipt_linked_to_older_sale(self, client, db):
+        cid, name = _customer(client, "新单不抢旧收款")
+        pid = _service(client, "新单不抢旧收款")
+        older = _sale(client, name, pid, issue_date="2026-05-01")
+        _receipt(client, older, "101.00", "2026-05-02")
+        leftover = _receipt(client, older, "101.00", "2026-05-20")
+        newer = _sale(client, name, pid, issue_date="2026-06-10")
+
+        db.expire_all()
+        leftover_line = _receivable_line(db, "receipt", leftover)
+        newer_line = _receivable_line(db, "sale_order", newer)
+        assert Decimal(str(leftover_line.amount_residual_l2)) == Decimal("101.00")
+        assert Decimal(str(newer_line.amount_residual_l2)) == Decimal("101.00")
+        assert db.query(AccountPartialReconcile).filter(
+            AccountPartialReconcile.debit_move_id == newer_line.id,
+            AccountPartialReconcile.credit_move_id == leftover_line.id,
+        ).count() == 0
+
+        data = _aging(client, cid)
+        assert Decimal(str(data["balance"])) == ZERO
+        assert _bucket(data, "0-30") == Decimal("101.00")
+        assert _bucket(data, "31-60") == Decimal("-101.00")
+        assert _sum_aging(data) == ZERO
+
+    def test_new_purchase_does_not_take_payment_linked_to_older_purchase(self, client, db):
+        sid, name = _supplier(client, "新单不抢旧付款")
+        pid = _service(client, "新单不抢旧付款")
+        bank = _bank_account(client)
+        older = _purchase(client, name, pid, issue_date="2026-05-01")
+        settled_payment = _payment(client, older, "101.00", "2026-05-02",
+                                   bank_account_id=bank)
+
+        ledger_id = db.query(AccountMove.ledger_id).filter(
+            AccountMove.source_model == "payment",
+            AccountMove.source_id == settled_payment,
+            AccountMove.is_reversal == False,
+        ).scalar()
+        historical = Payment(
+            account_id=1, payment_type="purchase",
+            related_entity_type="purchase_order", related_entity_id=older,
+            amount_l1=Decimal("101.00"), payment_method="company",
+            payment_date_l1=datetime(2026, 5, 20),
+            description="虚构历史未结付款",
+        )
+        db.add(historical)
+        db.flush()
+        JournalEngine(db).post(ledger_id, "payment", {
+            "amount": Decimal("101.00"), "date": "2026-05-20",
+            "debit_account_code": "2202", "partner_id": sid,
+            "partner_type": "supplier", "bank_account_id": None,
+            "source_model": "payment", "source_id": historical.id,
+        })
+        db.commit()
+
+        newer = _purchase(client, name, pid, issue_date="2026-06-10")
+
+        db.expire_all()
+        payment_line = _receivable_line(db, "payment", historical.id)
+        newer_line = _receivable_line(db, "purchase_order", newer)
+        assert Decimal(str(payment_line.amount_residual_l2)) == Decimal("101.00")
+        assert Decimal(str(newer_line.amount_residual_l2)) == Decimal("101.00")
+        assert db.query(AccountPartialReconcile).filter(
+            AccountPartialReconcile.debit_move_id == payment_line.id,
+            AccountPartialReconcile.credit_move_id == newer_line.id,
+        ).count() == 0
+
+        data = _aging(client, sid, "supplier")
+        assert Decimal(str(data["balance"])) == ZERO
+        assert _bucket(data, "0-30") == Decimal("101.00")
+        assert _bucket(data, "31-60") == Decimal("-101.00")
+        assert _sum_aging(data) == ZERO
 
 
 def _plan_payload(client):

@@ -108,7 +108,8 @@ class ReceivableEngine:
                         account_type: str):
         """返回同账本、同往来、方向相反的未结分录，按业务日期排序。
 
-        只做候选查询，不修改任何分录；预演与自动核销共用同一筛选口径。
+        只做候选查询，不修改任何分录；预演与自动核销共用同一候选查询，
+        自动核销另按关联单据资格过滤（见 _linked_to_other_document）。
         """
         is_debit = Decimal(str(line.debit_l2 or 0)) > 0
         query = self.db.query(AccountMoveLine, AccountMove.date_l1).join(
@@ -133,9 +134,21 @@ class ReceivableEngine:
             AccountMove.date_l1.asc(), AccountMoveLine.id.asc(),
         ).all()
 
+    @staticmethod
+    def _linked_to_other_document(candidate: AccountMoveLine, link_keys: dict,
+                                  new_key) -> bool:
+        """收付款候选是否已明确关联到与本凭证不同的销售/采购单。"""
+        key = link_keys.get(candidate.move_id)
+        if key is None or key == new_key:
+            return False
+        return candidate.move.source_model in (EntityType.RECEIPT.value,
+                                               EntityType.PAYMENT.value)
+
     def auto_reconcile(self, move: AccountMove, priority_move_ids=None) -> int:
         """按“同一业务单据优先、其余业务日期先发生先核销”对冲未核销往来行。
 
+        收付款一旦明确关联某张销售/采购单，只能被该单消费；其他单据不得按
+        FIFO 占用，避免新单据把历史收付款改冲到自己的未结额上。
         关联键来自销售/采购单，不依赖录入先后；跨客户/跨账本仍严格隔离。
         priority_move_ids 可额外指定优先凭证；常规过账由关联键自动确定。
         返回建立的核销笔数。
@@ -161,6 +174,11 @@ class ReceivableEngine:
             link_keys = self.link_keys_for_moves(
                 {candidate.move_id for candidate, _ in rows}
             )
+            rows = [
+                row for row in rows
+                if not self._linked_to_other_document(
+                    row[0], link_keys, new_key)
+            ]
             linked_rows = [
                 row for row in rows
                 if new_key is not None
