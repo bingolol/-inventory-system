@@ -25,6 +25,7 @@ from decimal import Decimal
 from sqlalchemy.orm import Session
 from .dsl import RuleViolation
 from .validator import get_rule_by_id
+from domain.line_tax import LineTax, summarize_lines
 from errors import BusinessError, ErrorCode
 from policy.vat_facts import get_legal_rate_values
 from utils import Q2
@@ -127,8 +128,9 @@ def check_as02(db: Session, context: dict) -> List[RuleViolation]:
     with_tax = inv.amount_with_tax_l1 or Decimal("0")
 
     # 校验三段平衡
-    diff = (without_tax + tax_amount) - with_tax
-    if abs(diff) > TOLERANCE:
+    header = LineTax(net=without_tax, tax=tax_amount, gross=with_tax)
+    diff = (header.net + header.tax) - header.gross
+    if not header.is_balanced() and abs(diff) > TOLERANCE:
         violations.append(_make_violation(
             "AS-02",
             f"发票 {invoice_id} 三段不平:不含税 {without_tax} + 税额 {tax_amount} ≠ 价税合计 {with_tax} (差 {diff})",
@@ -170,9 +172,15 @@ def check_as02(db: Session, context: dict) -> List[RuleViolation]:
     if (inv.related_order_type != 'fixed_asset' and items
             and all(item.tax_amount_l1 is not None and item.amount_with_tax_l1 is not None
                     for item in items)):
-        sum_net = sum(Decimal(str(item.total_price_l1 or 0)) for item in items)
-        sum_tax = sum(Decimal(str(item.tax_amount_l1 or 0)) for item in items)
-        sum_gross = sum(Decimal(str(item.amount_with_tax_l1 or 0)) for item in items)
+        values = [
+            LineTax(
+                net=Decimal(str(item.total_price_l1 or 0)),
+                tax=Decimal(str(item.tax_amount_l1 or 0)),
+                gross=Decimal(str(item.amount_with_tax_l1 or 0)),
+            )
+            for item in items
+        ]
+        sum_net, sum_tax, sum_gross = summarize_lines(values)
         if (sum_net != without_tax or sum_tax != tax_amount or sum_gross != with_tax):
             violations.append(_make_violation(
                 "AS-02",
@@ -182,11 +190,9 @@ def check_as02(db: Session, context: dict) -> List[RuleViolation]:
                 field="InvoiceItem.amount_with_tax_l1",
                 detail={"invoice_id": invoice_id},
             ))
-        for item in items:
-            line_diff = (Decimal(str(item.total_price_l1 or 0))
-                         + Decimal(str(item.tax_amount_l1 or 0))
-                         - Decimal(str(item.amount_with_tax_l1 or 0)))
-            if line_diff != 0:
+        for item, value in zip(items, values):
+            line_diff = (value.net + value.tax - value.gross)
+            if not value.is_balanced():
                 violations.append(_make_violation(
                     "AS-02",
                     f"发票 {invoice_id} 第 {item.id} 行不含税+行税额≠行含税（差 {line_diff}）",

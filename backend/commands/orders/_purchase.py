@@ -7,6 +7,7 @@ from decimal import Decimal
 from typing import Any, List, Optional
 
 import models
+from domain.line_tax import resolve_line_tax
 from enums import OrderStatus, InvoiceDirection
 from events import emit
 from commands.base import Command, CommandHandler
@@ -134,10 +135,14 @@ def return_purchase_order(db, account_id, operator, order_id, return_date, reaso
             inventory_cost_ret = (Decimal(str(orig_item.total_price_l1)) * ratio).quantize(Q2)
 
         if enable_vat_deduction:
-            line_tax = orig_item.tax_amount_l1
-            if line_tax is None:
-                line_tax = order.tax_amount_l1 if len(order.items) == 1 else Decimal("0")
-            tax_ret = (Decimal(str(line_tax or 0)) * ratio).quantize(Q2)
+            line_tax = resolve_line_tax(
+                orig_item.tax_amount_l1,
+                line_count=len(order.items),
+                header_tax=(order.tax_amount_l1
+                            if order.tax_amount_l1 is not None
+                            else Decimal("0")),
+            )
+            tax_ret = (line_tax * ratio).quantize(Q2)
         else:
             tax_ret = Decimal("0")
         gross_ret = (inventory_cost_ret + tax_ret).quantize(Q2)

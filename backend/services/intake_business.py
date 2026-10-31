@@ -7,10 +7,10 @@ import models
 from models_finance import AccountMove, AccountPeriod, Ledger, LedgerAccount
 from schemas.intake_business import BusinessFacts, missing_fact_fields, FACT_LABELS
 from commands.intake_commands import missing_posting_fields
+from domain.line_tax import resolve_line_tax
 from errors import BusinessError, ErrorCode
 from services.taxpayer_history import resolve_identity_record
 from utils import Q2
-from utils.price import line_tax_fallback_allowed
 
 
 def validate_business(db, account_id, intake, facts):
@@ -37,16 +37,18 @@ def validate_business(db, account_id, intake, facts):
     if f.business_kind in ('purchase', 'sale') and sum((it.unit_price * it.quantity).quantize(Q2) for it in f.items) != f.amount_with_tax:
         raise BusinessError(code=ErrorCode.INTAKE_AMOUNT_CONFLICT)
     if f.business_kind in ('purchase', 'sale') and f.items:
-        if not line_tax_fallback_allowed(len(f.items), f.tax_amount):
-            for index, item in enumerate(f.items, start=1):
-                if item.tax_amount is None:
-                    raise BusinessError(
-                        code=ErrorCode.INVOICE_LINE_TAX_DETAIL_REQUIRED,
-                        data={'line': index},
-                    )
-        line_tax_values = [item.tax_amount for item in f.items]
-        if any(value is not None for value in line_tax_values):
-            line_tax_sum = sum((value or Decimal('0') for value in line_tax_values), Decimal('0')).quantize(Q2)
+        raw_line_taxes = [item.tax_amount for item in f.items]
+        resolved_line_taxes = [
+            resolve_line_tax(
+                item.tax_amount,
+                line_count=len(f.items),
+                header_tax=f.tax_amount,
+                line_index=index,
+            )
+            for index, item in enumerate(f.items, start=1)
+        ]
+        if any(value is not None for value in raw_line_taxes):
+            line_tax_sum = sum(resolved_line_taxes, Decimal('0')).quantize(Q2)
             if line_tax_sum != f.tax_amount.quantize(Q2):
                 raise BusinessError(
                     code=ErrorCode.INTAKE_LINE_TAX_CONFLICT,
