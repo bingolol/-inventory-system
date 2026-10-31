@@ -14,6 +14,7 @@ from database import get_db
 from schemas import FixedAssetCreate, FixedAssetUpdate, FixedAssetOut, FixedAssetWithInvoiceUpdate, PaginatedResponse
 from account_dep import get_account_id, get_operator
 from dependencies import Pagination
+from utils.price import tax_from_rate, with_tax_from
 import crud
 from uow import unit_of_work
 from commands.base import dispatch, dispatch_safe
@@ -71,7 +72,7 @@ def create_fixed_asset(
     with unit_of_work(db):
         asset = crud.create_fixed_asset(db, account_id, data, operator=operator)
         # 价税分离：一般纳税人传 tax_rate > 0 时，engine_journal 会拆出 222102 进项税
-        tax_amount = (data.original_value * data.tax_rate).quantize(Decimal("0.01"))
+        tax_amount = tax_from_rate(data.original_value, data.tax_rate)
         journal_source = {
             "asset_id": asset.id,
             "original_value": data.original_value,
@@ -82,7 +83,7 @@ def create_fixed_asset(
         }
         if tax_amount > 0:
             journal_source["tax_amount"] = tax_amount
-            journal_source["amount_with_tax"] = data.original_value + tax_amount
+            journal_source["amount_with_tax"] = with_tax_from(data.original_value, tax_amount)
             journal_source["account_config"] = {"enable_vat_deduction": True}
         post_journal(db, account_id, "fixed_asset_purchase", journal_source)
     db.refresh(asset)

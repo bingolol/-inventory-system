@@ -1,62 +1,88 @@
 /**
- * 销售单 → 销项发票 payload 构造（POST /api/invoices/quick）
+ * 销售单/采购单 → 发票 payload 构造（POST /api/invoices/quick）
  *
  * 口径（全链路不含税，与后端 SaleItemCreate/InvoiceItemCreate 一致）：
  * - 表单行单价 = 不含税单价（Product.sale_price_l3 即不含税售价，自动带出即用）
- * - 行税额 = round2(quantity × unit_price × tax_rate)
- * - amount_without_tax = Σ round2(行金额)
- * - tax_amount = Σ 行税额（边界侧一次算定，之后不再推导，BR-27）
- * - amount_with_tax = amount_without_tax + tax_amount
+ * - 行金额 = round2(quantity × unit_price)（结构性明细合计，两端同式，后端校验兜底）
+ * - 行税额、行含税、整票三件套 → 后端唯一真相源 utils/price.py（T3/#115，
+ *   开票边界一次算定，ADR 0004）
  */
+import { deriveAmounts } from '../api/invoices'
 
-const round = (v, dp) => {
-  const f = Math.pow(10, dp)
-  return Math.round((Number(v) + Number.EPSILON) * f) / f
-}
+// 结构性明细舍入（数量×单价、Σ 求和），不属于价税分离口径域——见规则归属表
+const round2 = (v) => Math.round((Number(v) + Number.EPSILON) * 100) / 100
 
-const round2 = (v) => round(v, 2)
+const toNum = (result) => ({
+  amount_without_tax: Number(result.amount_without_tax),
+  tax_amount: Number(result.tax_amount),
+  amount_with_tax: Number(result.amount_with_tax),
+})
 
-function buildAmounts(form, items) {
+async function buildAmounts(form, items) {
   const rawRate = form.tax_rate
   const hasDefaultRate = rawRate !== null && rawRate !== undefined && rawRate !== '' && Number.isFinite(Number(rawRate))
   const defaultRate = hasDefaultRate ? Number(rawRate) : null
 
-  let amountWithoutTax = 0
-  let taxAmount = 0
-  const invoiceItems = (items || []).map((it) => {
+  const prepared = (items || []).map((it) => {
     const rate = it.tax_rate != null && it.tax_rate !== '' ? Number(it.tax_rate) : (hasDefaultRate ? defaultRate : 0)
     const lineAmount = round2(it.quantity * it.unit_price)
-    const lineTax = round2(lineAmount * rate)
-    amountWithoutTax += lineAmount
-    taxAmount += lineTax
     return {
       product_id: it.product_id,
       quantity: it.quantity,
       unit_price: round2(it.unit_price),
-      tax_rate: rate,
-      tax_amount: lineTax,
-      amount_with_tax: round2(lineAmount + lineTax),
+      rate,
+      lineAmount,
     }
   })
+
+  // 行税额与行含税：批量走后端唯一真相源
+  const { data: lineDerived } = await deriveAmounts(
+    prepared.map((p) => ({ mode: '不含税金额', amount_without_tax: p.lineAmount, tax_rate: p.rate }))
+  )
+
+  let amountWithoutTax = 0
+  let taxAmount = 0
+  const invoiceItems = prepared.map((p, i) => {
+    const line = toNum(lineDerived.results[i])
+    amountWithoutTax += line.amount_without_tax
+    taxAmount += line.tax_amount
+    return {
+      product_id: p.product_id,
+      quantity: p.quantity,
+      unit_price: p.unit_price,
+      tax_rate: p.rate,
+      tax_amount: line.tax_amount,
+      amount_with_tax: line.amount_with_tax,
+    }
+  })
+
+  // 整票含税合成：同一真相源
+  amountWithoutTax = round2(amountWithoutTax)
+  taxAmount = round2(taxAmount)
+  const { data: compose } = await deriveAmounts([
+    { mode: '含税合成', amount_without_tax: amountWithoutTax, tax_amount: taxAmount },
+  ])
+  const amountWithTax = Number(compose.results[0].amount_with_tax)
 
   const rates = [...new Set(invoiceItems.map(it => it.tax_rate))]
   return {
     hasDefaultRate,
     defaultRate,
     summaryRate: rates.length === 1 ? rates[0] : null,
-    amountWithoutTax: round2(amountWithoutTax),
-    taxAmount: round2(taxAmount),
+    amountWithoutTax,
+    taxAmount,
+    amountWithTax,
     invoiceItems,
   }
 }
 
-export function buildSaleInvoicePayload({ form, accountName, items }) {
-  const { summaryRate, amountWithoutTax, taxAmount, invoiceItems } = buildAmounts(form, items)
+export async function buildSaleInvoicePayload({ form, accountName, items }) {
+  const { summaryRate, amountWithoutTax, taxAmount, amountWithTax, invoiceItems } = await buildAmounts(form, items)
   return {
     invoice_no: form.invoice_no,
     direction: 'out',
     invoice_type: form.invoice_type || 'ordinary',
-    amount_with_tax: round2(amountWithoutTax + taxAmount),
+    amount_with_tax: amountWithTax,
     amount_without_tax: amountWithoutTax,
     tax_amount: taxAmount,
     tax_rate: summaryRate,
@@ -70,13 +96,13 @@ export function buildSaleInvoicePayload({ form, accountName, items }) {
   }
 }
 
-export function buildPurchaseInvoicePayload({ form, accountName, supplierName, items }) {
-  const { summaryRate, amountWithoutTax, taxAmount, invoiceItems } = buildAmounts(form, items)
+export async function buildPurchaseInvoicePayload({ form, accountName, supplierName, items }) {
+  const { summaryRate, amountWithoutTax, taxAmount, amountWithTax, invoiceItems } = await buildAmounts(form, items)
   return {
     invoice_no: form.invoice_no,
     direction: 'in',
     invoice_type: form.invoice_type || 'ordinary',
-    amount_with_tax: round2(amountWithoutTax + taxAmount),
+    amount_with_tax: amountWithTax,
     amount_without_tax: amountWithoutTax,
     tax_amount: taxAmount,
     tax_rate: summaryRate,

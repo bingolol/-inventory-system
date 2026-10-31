@@ -4,13 +4,14 @@ StockMove 是所有库存数据的单一真相源，Inventory 表仅为性能缓
 一旦写入 StockMove，严禁修改或删除，错误修正必须通过冲红调整单。
 """
 from datetime import datetime
-from decimal import Decimal
+from decimal import Decimal, ROUND_HALF_UP
 from typing import Optional
 from sqlalchemy.orm import Session
 import models
 from errors import BusinessError, ErrorCode
 from operation_result import EntityType
 from utils import Q2
+from utils.price import line_amount_from
 # price tools moved to command layer — engines read pre-computed amounts
 from lineage import writes, derives, reads, TIER_L1, TIER_L2, TIER_L3, TIER_L4
 from rules import enforce_rules
@@ -112,7 +113,7 @@ class InventoryEngine:
                                 data={"details": f"账本不存在: account_id={account_id}"})
 
         new_qty = Decimal(str(quantity))
-        total_cost = (new_qty * Decimal(str(unit_price))).quantize(Q2)
+        total_cost = line_amount_from(new_qty, unit_price)
         total_amount = total_cost
         tax_amount = Decimal("0")
 
@@ -222,7 +223,7 @@ class InventoryEngine:
                                 data={"details": f"商品 {product.name} 库存平均成本未初始化，无法计算出库成本"})
         unit_cost = inv.average_cost_l4
         out_qty = Decimal(str(quantity))
-        out_cost = (out_qty * unit_cost).quantize(Q2)
+        out_cost = line_amount_from(out_qty, unit_cost)
 
         move = models.StockMove(
             product_id=product_id,
@@ -337,13 +338,13 @@ class InventoryEngine:
             orig_qty = Decimal(str(original.quantity_l1))
             orig_total_cost = Decimal(str(original.total_cost_l2))
             if orig_qty != 0:
-                effective_unit_cost = (orig_total_cost / orig_qty).quantize(Decimal("0.000001"))
+                effective_unit_cost = (orig_total_cost / orig_qty).quantize(Decimal("0.000001"), rounding=ROUND_HALF_UP)
             else:
                 effective_unit_cost = Decimal(str(unit_cost))
         else:
             effective_unit_cost = Decimal(str(unit_cost))
         rev_qty = Decimal(str(quantity))
-        rev_cost = (rev_qty * effective_unit_cost).quantize(Q2)
+        rev_cost = line_amount_from(rev_qty, effective_unit_cost)
 
         # 反转方向：原始正→冲销负，原始负→冲销正
         # 修复 #6：original 为 None 时抛异常，而非默认按入库红冲

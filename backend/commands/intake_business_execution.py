@@ -16,8 +16,8 @@ from schemas.personal_advance import PersonalAdvanceCreate
 from services.intake_business import validate_business, last_move_id, voucher_summary
 from services.payable_status import recalculate_payment_status
 from utils import Q2
-from utils.price import line_tax_fallback_allowed
-from decimal import Decimal
+from utils.price import line_tax_fallback_allowed, line_amount_from
+from decimal import Decimal, ROUND_HALF_UP
 
 def run_business(db: Session, account_id: int, operator: str, intake: models.InvoiceIntake,
                  facts: dict, *, preview: bool = False) -> dict:
@@ -51,7 +51,7 @@ def run_business(db: Session, account_id: int, operator: str, intake: models.Inv
         # 多行含税票缺行税额时由事实校验拒绝；单行票用整票税额兜底。
         items = []
         for index, it in enumerate(f.items, start=1):
-            line_gross = (it.unit_price * it.quantity).quantize(Q2)
+            line_gross = line_amount_from(it.quantity, it.unit_price)
             if it.tax_amount is None:
                 if not line_tax_fallback_allowed(len(f.items), f.tax_amount):
                     raise BusinessError(
@@ -67,7 +67,7 @@ def run_business(db: Session, account_id: int, operator: str, intake: models.Inv
                     code=ErrorCode.INTAKE_LINE_TAX_CONFLICT,
                     data={'reason': f'第 {index} 行税额大于行含税金额'},
                 )
-            unit_net = (line_net / it.quantity).quantize(Decimal('0.000001'))
+            unit_net = (line_net / it.quantity).quantize(Decimal('0.000001'), rounding=ROUND_HALF_UP)
             items.append({
                 'product_id': it.product_id,
                 'quantity': it.quantity,

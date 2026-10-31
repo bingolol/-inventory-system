@@ -18,6 +18,7 @@ from .base import Command, CommandHandler, register
 from crud.base import log_op, get_or_create_inventory
 from errors import BusinessError, ErrorCode
 from utils import Q2
+from utils.price import line_amount_from
 from engine_inventory import InventoryEngine
 from lineage import writes, reads, TIER_L3
 
@@ -332,7 +333,7 @@ class AdjustInventoryHandler(CommandHandler):
                 )
 
             # 3a. 过账：未审批先挂 1901 待处理财产损溢（#72）
-            value = (abs(delta) * unit_cost).quantize(Q2)
+            value = line_amount_from(abs(delta), unit_cost)
             if value > 0:
                 from finance_integration import post_journal
                 journal_date = cmd.adjust_date

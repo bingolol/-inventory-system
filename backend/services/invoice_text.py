@@ -263,7 +263,7 @@ def _parse_detail_rows(lines, page_no, box):
                 'tax_amount': _money(buckets['tax_amount'][0][1]),
                 'page': page_no, 'text': line.text(),
             }
-            product = (Decimal(row['quantity']) * Decimal(row['unit_price'])).quantize(Decimal('0.01'))
+            product = line_amount_from(row['quantity'], row['unit_price'])
             if abs(product - Decimal(row['amount_without_tax'])) > Decimal('0.02'):
                 raise InvalidOperation
         except (KeyError, IndexError, InvalidOperation, ValueError, TypeError):

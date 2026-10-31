@@ -23,6 +23,7 @@ from events import emit
 from policy.entity_profile import vat_deduction_enabled
 from rules import enforce_rules
 from utils import _d, Q2
+from utils.price import tax_from_rate, line_amount_from
 
 
 # ═══════════════════════════════════════════════════════════
@@ -362,9 +363,9 @@ class OrderIntake:
             if not product:
                 raise BusinessError(code=ErrorCode.PRODUCT_NOT_FOUND,
                                     data={"product_id": it["product_id"]})
-            line_total = (_d(it["quantity_l1"]) * _d(it["unit_price_l1"])).quantize(Q2)
+            line_total = line_amount_from(it["quantity_l1"], it["unit_price_l1"])
             tax_rate = it["tax_rate_l1"]
-            item_tax = (line_total * _d(tax_rate)).quantize(Q2) if enable_vat else Decimal("0")
+            item_tax = tax_from_rate(line_total, tax_rate) if enable_vat else Decimal("0")
             line_tax = it.get("tax_amount_l1")
             line_gross = it.get("amount_with_tax_l1")
             if line_tax is not None:

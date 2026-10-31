@@ -5,13 +5,14 @@ resolve_reversal 通过策略注册表分发，新增级联类型无需修改 di
 """
 
 import time as _time
-from decimal import Decimal
+from decimal import Decimal, ROUND_HALF_UP
 from typing import Any, Callable, Dict, List
 
 import models
 from enums import OrderStatus, InvoiceType
 from operation_result import EntityType
 from utils import to_decimal, Q2
+from utils.price import line_amount_from
 from errors import BusinessError, ErrorCode
 from ._sale import locked_reverse_cost
 from services.taxpayer_history import resolve_identity_record
@@ -143,7 +144,7 @@ def _cascade_sale(db, account_id, operator, invoice, red_invoice, reason) -> Lis
                             source_type="sale_order", source_id=sale_order.id,
                             operator=operator, source_id_override=red_return_id,
                         )
-                        cost_ret += (Decimal(str(rem_qty)) * uc).quantize(Q2)
+                        cost_ret += line_amount_from(rem_qty, uc)
                     line_total = to_decimal(item.total_price_l1)
                     denom = to_decimal(item.quantity_l1)
                     if denom <= 0:
@@ -157,7 +158,7 @@ def _cascade_sale(db, account_id, operator, invoice, red_invoice, reason) -> Lis
                 order_total = Decimal(str(sale_order.total_price_l1 or 0))
                 if order_tax and order_total and order_total != Decimal('0'):
                     cascade_ratio = total_wt_ret / order_total
-                    cascade_tax = (order_tax * cascade_ratio).quantize(Q2)
+                    cascade_tax = (order_tax * cascade_ratio).quantize(Q2, rounding=ROUND_HALF_UP)
                 else:
                     cascade_tax = Decimal('0')
                 cascade_wot = (total_wt_ret - cascade_tax).quantize(Q2)
@@ -288,7 +289,7 @@ def _cascade_purchase(db, account_id, operator, invoice, red_invoice, reason) ->
                             source_type="purchase_order", source_id=purchase_order.id,
                             operator=operator, source_id_override=red_return_id,
                         )
-                        cost_ret += (Decimal(str(rem_qty)) * uc).quantize(Q2)
+                        cost_ret += line_amount_from(rem_qty, uc)
                     line_total = to_decimal(item.total_price_l1)
                     denom = to_decimal(item.quantity_l1)
                     if denom <= 0:
@@ -302,7 +303,7 @@ def _cascade_purchase(db, account_id, operator, invoice, red_invoice, reason) ->
                 order_total = Decimal(str(purchase_order.total_price_l1 or 0))
                 if order_tax and order_total and order_total != Decimal('0'):
                     cascade_ratio = total_wt_ret / order_total
-                    cascade_tax = (order_tax * cascade_ratio).quantize(Q2)
+                    cascade_tax = (order_tax * cascade_ratio).quantize(Q2, rounding=ROUND_HALF_UP)
                 else:
                     cascade_tax = Decimal('0')
                 cascade_wot = (total_wt_ret - cascade_tax).quantize(Q2)
