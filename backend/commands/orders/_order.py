@@ -130,6 +130,7 @@ class ReturnOrder(Command):
     return_date: str = ""
     reason: str = ""
     items: List[dict] = field(default_factory=list)
+    red_invoice_id: Optional[int] = None
 
 
 @register(ReturnOrder)
@@ -142,6 +143,7 @@ class ReturnOrderHandler(CommandHandler):
                 db=db, account_id=cmd.account_id, operator=cmd.operator,
                 order_id=cmd.order_id, return_date=cmd.return_date,
                 reason=cmd.reason, items=cmd.items,
+                red_invoice_id=cmd.red_invoice_id,
             )
         elif cmd.order_type == "purchase":
             return _purchase.return_purchase_order(

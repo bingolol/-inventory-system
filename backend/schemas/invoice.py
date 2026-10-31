@@ -87,6 +87,7 @@ class InvoiceUpdate(BaseModel):
 class InvoiceItemOut(BaseModel):
     id: int
     product_id: int
+    product_name: Optional[str] = None
     quantity: int
     unit_price: Decimal
     tax_rate: Decimal
@@ -94,6 +95,14 @@ class InvoiceItemOut(BaseModel):
     tax_amount: Optional[Decimal] = None
     amount_with_tax: Optional[Decimal] = None
     original_invoice_item_id: Optional[int] = None
+    red_applied_quantity: Optional[Decimal] = None
+    red_applied_without_tax: Optional[Decimal] = None
+    red_applied_tax: Optional[Decimal] = None
+    red_applied_with_tax: Optional[Decimal] = None
+    remaining_quantity: Optional[Decimal] = None
+    remaining_without_tax: Optional[Decimal] = None
+    remaining_tax: Optional[Decimal] = None
+    remaining_with_tax: Optional[Decimal] = None
 
     model_config = {"from_attributes": True}
 
@@ -102,6 +111,15 @@ class InvoiceOut(InvoiceBase):
     id: int
     created_at: datetime
     booked_date: Optional[datetime] = None
+    original_invoice_no: Optional[str] = None
+    red_status: Optional[str] = None
+    red_applied_without_tax: Optional[Decimal] = None
+    red_applied_tax: Optional[Decimal] = None
+    red_applied_with_tax: Optional[Decimal] = None
+    remaining_without_tax: Optional[Decimal] = None
+    remaining_tax: Optional[Decimal] = None
+    remaining_with_tax: Optional[Decimal] = None
+    red_pending_count: int = 0
     items: List[InvoiceItemOut] = []
 
     model_config = {"from_attributes": True}

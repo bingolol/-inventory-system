@@ -2,9 +2,12 @@
 import os
 import tempfile
 import uuid
+from datetime import datetime
+from decimal import Decimal
 
 from sqlalchemy import create_engine, inspect, text
 
+from migrations.invoice_red_backfill import run as run_backfill
 from migrations.invoice_red_lines import run
 
 
@@ -52,3 +55,34 @@ def test_migrates_old_invoice_items_table():
     assert tuple(row) == (10, 20, 2, 100, None)
     engine.dispose()
     os.remove(path)
+
+
+def test_backfill_only_marks_legacy_red_invoices(db):
+    from models import Invoice
+
+    account_id = 1
+    old = Invoice(
+        account_id=account_id, invoice_no=f'OLD-RED-{uuid.uuid4().hex[:6]}',
+        direction='out', invoice_type='ordinary',
+        amount_without_tax_l1=Decimal('-100.00'),
+        tax_amount_l1=Decimal('-13.00'), amount_with_tax_l1=Decimal('-113.00'),
+        counterparty_name='历史客户', issue_date_l1=datetime(2026, 1, 10),
+        is_normal_invoice=False, related_original_invoice_id=999,
+        change_type_l1='normal', review_status_l1='not_required',
+    )
+    new_draft = Invoice(
+        account_id=account_id, invoice_no=f'NEW-RED-{uuid.uuid4().hex[:6]}',
+        direction='out', invoice_type='ordinary',
+        amount_without_tax_l1=Decimal('-100.00'),
+        tax_amount_l1=Decimal('-13.00'), amount_with_tax_l1=Decimal('-113.00'),
+        counterparty_name='新客户', issue_date_l1=datetime(2026, 2, 10),
+        is_normal_invoice=False, related_original_invoice_id=999,
+        change_type_l1='return', review_status_l1='confirmed',
+    )
+    db.add_all([old, new_draft])
+    db.commit()
+
+    run_backfill(db.get_bind(), None)
+    db.expire_all()
+    assert db.get(Invoice, old.id).booked_date_l1 is not None
+    assert db.get(Invoice, new_draft.id).booked_date_l1 is None

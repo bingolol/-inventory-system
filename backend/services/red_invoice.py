@@ -71,6 +71,90 @@ def prior_red_totals(db: Session, account_id: int, original_invoice_id: int,
     }
 
 
+def item_red_summary(db: Session, item) -> dict:
+    reds = db.query(models.InvoiceItem).join(
+        models.Invoice, models.InvoiceItem.invoice_id == models.Invoice.id
+    ).filter(
+        models.InvoiceItem.original_invoice_item_id == item.id,
+        models.Invoice.booked_date_l1.isnot(None),
+    ).all()
+    applied_qty = sum((abs(_d(row.quantity_l1)) for row in reds), Decimal("0"))
+    applied_net = sum((abs(_d(row.total_price_l1)) for row in reds), Decimal("0"))
+    applied_tax = sum((abs(_d(row.tax_amount_l1)) for row in reds), Decimal("0"))
+    applied_gross = sum((abs(_d(row.amount_with_tax_l1)) for row in reds), Decimal("0"))
+    return {
+        "red_applied_quantity": applied_qty,
+        "red_applied_without_tax": applied_net.quantize(Q2),
+        "red_applied_tax": applied_tax.quantize(Q2),
+        "red_applied_with_tax": applied_gross.quantize(Q2),
+        "remaining_quantity": max(_d(item.quantity_l1) - applied_qty, Decimal("0")),
+        "remaining_without_tax": max(
+            abs(_d(item.total_price_l1)) - applied_net, Decimal("0")).quantize(Q2),
+        "remaining_tax": max(
+            abs(_d(item.tax_amount_l1 or 0)) - applied_tax, Decimal("0")).quantize(Q2),
+        "remaining_with_tax": max(
+            abs(_d(item.amount_with_tax_l1 or 0)) - applied_gross, Decimal("0")).quantize(Q2),
+    }
+
+
+def invoice_red_summary(db: Session, invoice) -> dict:
+    """发票列表红冲汇总：只统计已入账红票；草稿单独计数。"""
+    is_red = (not invoice.is_normal_invoice) or invoice.related_original_invoice_id is not None
+    if is_red:
+        original_no = None
+        if invoice.related_original_invoice_id:
+            original = db.get(models.Invoice, invoice.related_original_invoice_id)
+            original_no = original.invoice_no if original else None
+        return {
+            "red_status": "effective" if invoice.booked_date_l1 else "draft",
+            "original_invoice_id": invoice.related_original_invoice_id,
+            "original_invoice_no": original_no,
+            "red_applied_without_tax": None,
+            "red_applied_tax": None,
+            "red_applied_with_tax": None,
+            "remaining_without_tax": None,
+            "remaining_tax": None,
+            "remaining_with_tax": None,
+            "red_pending_count": 0,
+        }
+
+    reds = db.query(models.Invoice).filter(
+        models.Invoice.account_id == invoice.account_id,
+        models.Invoice.related_original_invoice_id == invoice.id,
+        models.Invoice.is_normal_invoice == False,
+    ).all()
+    effective = [red for red in reds if red.booked_date_l1 is not None]
+    pending_count = len(reds) - len(effective)
+    applied_net = sum((abs(_d(red.amount_without_tax_l1)) for red in effective), Decimal("0"))
+    applied_tax = sum((abs(_d(red.tax_amount_l1)) for red in effective), Decimal("0"))
+    applied_gross = sum((abs(_d(red.amount_with_tax_l1)) for red in effective), Decimal("0"))
+    original_net = abs(_d(invoice.amount_without_tax_l1))
+    original_tax = abs(_d(invoice.tax_amount_l1))
+    original_gross = abs(_d(invoice.amount_with_tax_l1))
+    remaining_net = max(original_net - applied_net, Decimal("0"))
+    remaining_tax = max(original_tax - applied_tax, Decimal("0"))
+    remaining_gross = max(original_gross - applied_gross, Decimal("0"))
+    if not effective:
+        status = "none"
+    elif (remaining_net <= Decimal("0.01") and remaining_tax <= Decimal("0.01")
+          and remaining_gross <= Decimal("0.01")):
+        status = "full"
+    else:
+        status = "partial"
+    return {
+        "red_status": status,
+        "original_invoice_id": None,
+        "original_invoice_no": None,
+        "red_applied_without_tax": applied_net.quantize(Q2),
+        "red_applied_tax": applied_tax.quantize(Q2),
+        "red_applied_with_tax": applied_gross.quantize(Q2),
+        "remaining_without_tax": remaining_net.quantize(Q2),
+        "remaining_tax": remaining_tax.quantize(Q2),
+        "remaining_with_tax": remaining_gross.quantize(Q2),
+        "red_pending_count": pending_count,
+    }
+
+
 def red_covers_original(db: Session, original_invoice) -> bool:
     """累计红冲是否覆盖原票全部行；无行明细的旧票按整票累计口径判断。"""
     original_items = list(original_invoice.items)
@@ -390,6 +474,13 @@ def prepare_red_invoice(
             db, account_id, change_date):
         pending_reasons.append(
             f"实际退货/折让期间 {period_label(change_date)} 已月结")
+    if (original_invoice.related_order_type == "purchase_order"
+            and change_type == "allowance"):
+        net_total = sum((abs(row["line_net"]) for row in normalized), Decimal("0"))
+        if net_total > Decimal("0.005"):
+            pending_reasons.append(
+                f"采购折让含不含税净额 {net_total.quantize(Q2)}，"
+                "需按原采购行、库存和出库记录分配，待处理、尚未入账")
 
     return {
         "change_type": change_type,

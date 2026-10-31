@@ -3,7 +3,7 @@
 from datetime import datetime, timedelta
 from decimal import Decimal
 from sqlalchemy.orm import Session
-from sqlalchemy import func as sqlfunc
+from sqlalchemy import and_, func as sqlfunc, or_
 
 import models
 from enums import (InvoiceDirection, InvoiceType,
@@ -103,11 +103,19 @@ def _aggregate_identity(db: Session, account_id: int, start_date: datetime,
     if not account:
         raise BusinessError(code=ErrorCode.ACCOUNT_NOT_FOUND)
 
+    effective_invoice = or_(
+        models.Invoice.is_normal_invoice == True,
+        and_(
+            models.Invoice.is_normal_invoice == False,
+            models.Invoice.booked_date_l1.isnot(None),
+        ),
+    )
     out_invoices = db.query(models.Invoice).filter(
         models.Invoice.account_id == account_id,
         models.Invoice.direction == InvoiceDirection.OUT,
         models.Invoice.issue_date_l1 >= start_date,
         models.Invoice.issue_date_l1 < end_date_exclusive,
+        effective_invoice,
     ).all()
 
     output_total = Decimal('0')
@@ -157,6 +165,7 @@ def _aggregate_identity(db: Session, account_id: int, start_date: datetime,
             models.Invoice.direction == InvoiceDirection.IN,
             models.Invoice.issue_date_l1 >= start_date,
             models.Invoice.issue_date_l1 < end_date_exclusive,
+            effective_invoice,
         ).all()
         for inv in in_invoices:
             # 进项抵扣：仅已认证的增值税专用发票

@@ -8,8 +8,10 @@ from commands.product_commands import AdjustInventory
 from database import SessionLocal, set_maintenance_mode
 from factories import api_create_product
 from helpers import get_account_id
-from models import Invoice, InvoiceItem, StockMove
-from models_finance import AccountMove, AccountPeriod, Ledger
+from models import Invoice, InvoiceItem, ReturnAllocation, StockMove
+from models_finance import (
+    AccountMove, AccountMoveLine, AccountPeriod, Ledger, LedgerAccount,
+)
 from test_helpers import ensure_test_product
 from test_purchase_invoice_vat import _headers, _switch_to_general
 
@@ -319,6 +321,133 @@ def test_certified_input_invoice_red_is_pending(client, db):
     response = _reverse(client, original.id, red.id)
     assert response.status_code == 409, response.text
     assert response.json()['error']['code'] == 'RED_INVOICE_REVIEW_REQUIRED'
+
+
+def test_invoice_list_shows_partial_red_and_ignores_draft(client, db):
+    _switch_to_general(client)
+    original, _ = _purchase_invoice(client, db)
+    items = _red_items(original, [(0, 1, '-100.00', '-13.00', '-113.00')])
+    created = _post_red(client, original, items)
+    assert created.status_code == 200, created.text
+    red_id = created.json()['data']['id']
+
+    listed = client.get('/api/invoices?page_size=100', headers=_headers()).json()['items']
+    original_row = next(row for row in listed if row['id'] == original.id)
+    assert original_row['red_status'] == 'none'
+    assert original_row['red_pending_count'] == 1
+    assert Decimal(str(original_row['red_applied_with_tax'])) == Decimal('0.00')
+
+    assert _reverse(client, original.id, red_id).status_code == 200
+    listed = client.get('/api/invoices?page_size=100', headers=_headers()).json()['items']
+    original_row = next(row for row in listed if row['id'] == original.id)
+    red_row = next(row for row in listed if row['id'] == red_id)
+    assert original_row['red_status'] == 'partial'
+    assert Decimal(str(original_row['red_applied_with_tax'])) == Decimal('113.00')
+    assert Decimal(str(original_row['remaining_with_tax'])) == Decimal('226.00')
+    assert red_row['red_status'] == 'effective'
+    assert red_row['original_invoice_no'] == original.invoice_no
+
+
+def test_draft_red_not_counted_in_tax_aggregate(client, db):
+    _switch_to_general(client)
+    original, _ = _sale_invoice(client, db, quantity=3, invoice_date='2031-06-15')
+    items = _red_items(original, [(0, 1, '-100.23', '-12.77', '-113.00')])
+    created = _post_red(
+        client, original, items, change_date='2031-06-20')
+    assert created.status_code == 200, created.text
+
+    from crud.finance.tax_declarations import aggregate_vat_invoices
+    agg = aggregate_vat_invoices(
+        db, 1, datetime(2031, 6, 1), datetime(2031, 7, 1))
+    assert agg['output_tax_l1'] == Decimal('39.00')
+
+
+def test_purchase_allowance_with_net_is_pending_and_blocked(client, db):
+    _switch_to_general(client)
+    original, _ = _purchase_invoice(client, db)
+    original_item = sorted(original.items, key=lambda item: item.id)[0]
+    items = [{
+        'product_id': original_item.product_id, 'quantity': 0,
+        'unit_price': str(original_item.unit_price_l1),
+        'tax_rate': str(original_item.tax_rate_l1),
+        'amount_without_tax': '-10.00', 'tax_amount': '-1.30',
+        'amount_with_tax': '-11.30',
+        'original_invoice_item_id': original_item.id,
+    }]
+    created = _post_red(client, original, items, change_type='allowance')
+    assert created.status_code == 200, created.text
+    red = db.get(Invoice, created.json()['data']['id'])
+    assert red.review_status_l1 == 'pending'
+    assert '采购折让' in red.review_reason_l1
+
+    response = _reverse(client, original.id, red.id)
+    assert response.status_code == 409, response.text
+    assert response.json()['error']['code'] == 'RED_INVOICE_REVIEW_REQUIRED'
+
+
+def test_sale_return_uses_actual_red_invoice_tax(client, db):
+    _switch_to_general(client)
+    original, product = _sale_invoice(client, db, quantity=3)
+    original_item = original.items[0]
+    red_items = [{
+        'product_id': product, 'quantity': 1,
+        'unit_price': str(original_item.unit_price_l1),
+        'tax_rate': str(original_item.tax_rate_l1),
+        'amount_without_tax': '-100.23', 'tax_amount': '-12.77',
+        'amount_with_tax': '-113.00',
+        'original_invoice_item_id': original_item.id,
+    }]
+    created = _post_red(client, original, red_items, change_type='return')
+    assert created.status_code == 200, created.text
+    red_id = created.json()['data']['id']
+    order_id = original.related_order_id
+
+    response = client.post(
+        f'/api/sales/{order_id}/return', headers=_headers(),
+        json={'return_date': '2026-06-20', 'reason': '实际红票退货',
+              'red_invoice_id': red_id,
+              'items': [{'product_id': product, 'quantity': 1}]})
+    assert response.status_code == 200, response.text
+    info = response.json()['data']['return_tax_info']
+    assert info['tax_source'] == 'red_invoice'
+    assert Decimal(info['actual_tax']) == Decimal('12.77')
+    assert Decimal(info['tax_difference']) == Decimal('-0.23')
+    db.expire_all()
+    move = db.query(AccountMove).filter(
+        AccountMove.source_model == 'sale_return').order_by(AccountMove.id.desc()).first()
+    rows = db.query(
+        LedgerAccount.code, AccountMoveLine.debit_l2, AccountMoveLine.credit_l2,
+    ).join(AccountMoveLine, AccountMoveLine.ledger_account_id == LedgerAccount.id).filter(
+        AccountMoveLine.move_id == move.id).all()
+    amounts = {
+        code: (Decimal(str(debit or 0)), Decimal(str(credit or 0)))
+        for code, debit, credit in rows
+    }
+    assert amounts['6001'] == (Decimal('100.23'), Decimal('0.00'))
+    assert amounts['222101'] == (Decimal('12.77'), Decimal('0.00'))
+    assert amounts['1122'] == (Decimal('0.00'), Decimal('113.00'))
+    assert db.get(Invoice, red_id).booked_date_l1 == date(2026, 6, 20)
+
+
+def test_sale_return_without_red_marks_red_invoice_pending(client, db):
+    _switch_to_general(client)
+    original, product = _sale_invoice(client, db, quantity=3)
+    order_id = original.related_order_id
+
+    response = client.post(
+        f'/api/sales/{order_id}/return', headers=_headers(),
+        json={'return_date': '2026-06-20', 'reason': '红票未取得',
+              'items': [{'product_id': product, 'quantity': 1}]})
+    assert response.status_code == 200, response.text
+    info = response.json()['data']['return_tax_info']
+    assert info['red_invoice_pending'] is True
+    assert info['tax_source'] == 'estimated'
+    db.expire_all()
+    allocation = db.query(ReturnAllocation).filter(
+        ReturnAllocation.order_type == 'sale_order',
+        ReturnAllocation.order_id == order_id,
+    ).order_by(ReturnAllocation.id.desc()).first()
+    assert allocation.basis_json['red_invoice_pending'] is True
 
 
 def test_same_product_multiple_blue_lines_need_explicit_mapping(client, db):

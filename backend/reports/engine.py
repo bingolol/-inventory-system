@@ -343,6 +343,9 @@ class ReportEngine:
         invoice_ids = []
 
         for inv in snapshot.invoices():
+            is_red = (not inv.is_normal_invoice) or inv.related_original_invoice_id is not None
+            if is_red and inv.booked_date_l1 is None:
+                continue
             if inv.direction == InvoiceDirection.OUT:
                 output_tax_l1 += _d(inv.tax_amount_l1)
                 invoice_ids.append(inv.id)

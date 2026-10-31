@@ -28,6 +28,7 @@ from utils import _d, Q2
 from workspace import get_pdfs_dir as _get_pdfs_dir
 from errors import BusinessError, ErrorCode
 from operation_result import OperationResult, EntityType, OperationType
+from services.red_invoice import invoice_red_summary, item_red_summary
 
 router = APIRouter()
 
@@ -37,8 +38,9 @@ if not os.path.exists(PDF_DIR):
     os.makedirs(PDF_DIR)
 
 
-def _invoice_to_out(inv: Invoice) -> InvoiceOut:
+def _invoice_to_out(inv: Invoice, db: Session = None) -> InvoiceOut:
     """Invoice ORM 对象 → InvoiceOut 响应模型"""
+    summary = invoice_red_summary(db, inv) if db is not None else {}
     return InvoiceOut(
         id=inv.id,
         invoice_no=inv.invoice_no,
@@ -63,10 +65,20 @@ def _invoice_to_out(inv: Invoice) -> InvoiceOut:
         booked_date=inv.booked_date_l1,
         review_status=inv.review_status_l1,
         review_reason=inv.review_reason_l1 or "",
+        original_invoice_no=summary.get("original_invoice_no"),
+        red_status=summary.get("red_status"),
+        red_applied_without_tax=summary.get("red_applied_without_tax"),
+        red_applied_tax=summary.get("red_applied_tax"),
+        red_applied_with_tax=summary.get("red_applied_with_tax"),
+        remaining_without_tax=summary.get("remaining_without_tax"),
+        remaining_tax=summary.get("remaining_tax"),
+        remaining_with_tax=summary.get("remaining_with_tax"),
+        red_pending_count=summary.get("red_pending_count", 0),
         items=[
             InvoiceItemOut(
                 id=item.id,
                 product_id=item.product_id,
+                product_name=item.product.name if item.product else None,
                 quantity=item.quantity_l1,
                 unit_price=item.unit_price_l1,
                 tax_rate=item.tax_rate_l1,
@@ -74,6 +86,9 @@ def _invoice_to_out(inv: Invoice) -> InvoiceOut:
                 tax_amount=item.tax_amount_l1,
                 amount_with_tax=item.amount_with_tax_l1,
                 original_invoice_item_id=item.original_invoice_item_id,
+                **(item_red_summary(db, item) if db is not None and not (
+                    (not inv.is_normal_invoice)
+                    or inv.related_original_invoice_id is not None) else {}),
             )
             for item in inv.items
         ],
@@ -125,7 +140,7 @@ async def get_invoices(
     skip = (page - 1) * page_size
     invoices = query.offset(skip).limit(page_size).all()
     
-    invoice_outs = [_invoice_to_out(inv) for inv in invoices]
+    invoice_outs = [_invoice_to_out(inv, db) for inv in invoices]
     return PaginatedResponse(total=total, items=invoice_outs)
 
 
@@ -179,7 +194,7 @@ async def create_invoice(
         entity_id=db_invoice.id,
         summary=f"发票 {db_invoice.invoice_no} 创建成功，金额 {db_invoice.amount_with_tax_l1}",
         ai_hint="发票已创建。",
-        data=_invoice_to_out(db_invoice).model_dump()
+        data=_invoice_to_out(db_invoice, db).model_dump()
     )
     return result.to_dict()
 
@@ -285,7 +300,7 @@ async def quick_create_invoice(
         entity_id=db_invoice.id,
         summary=f"发票 {db_invoice.invoice_no} 创建成功，金额 {db_invoice.amount_with_tax_l1}",
         ai_hint="发票 + 固定资产已原子创建并关联。" if db_asset else "发票已创建。",
-        data=_invoice_to_out(db_invoice).model_dump(),
+        data=_invoice_to_out(db_invoice, db).model_dump(),
     )
     out = op.to_dict()
     if db_invoice.related_order_id and db_invoice.related_order_type == "sale_order":
@@ -351,7 +366,23 @@ async def upload_pdf(
     except IntegrityError:
         raise BusinessError(code=ErrorCode.INVOICE_DUPLICATE_NUMBER, data={"invoice_number": invoice_no})
     db.refresh(db_invoice)
-    return _invoice_to_out(db_invoice)
+    return _invoice_to_out(db_invoice, db)
+
+
+@router.get("/{invoice_id}", response_model=InvoiceOut)
+async def get_invoice(
+    invoice_id: int,
+    db: Session = Depends(get_db),
+    account_id: int = Depends(get_account_id)
+):
+    """发票详情：含逐行明细、已红冲/剩余额度，用于红票录入选择原行。"""
+    invoice = db.query(Invoice).filter(
+        Invoice.id == invoice_id,
+        Invoice.account_id == account_id,
+    ).first()
+    if not invoice:
+        raise BusinessError(code=ErrorCode.INVOICE_NOT_FOUND, data={"invoice_id": invoice_id})
+    return _invoice_to_out(invoice, db)
 
 
 @router.get("/{invoice_id}/pdf")
@@ -513,7 +544,7 @@ async def update_invoice(
         entity_id=invoice.id,
         summary=f"发票 {invoice.invoice_no} 更新成功",
         ai_hint="发票已更新。",
-        data=_invoice_to_out(invoice).model_dump()
+        data=_invoice_to_out(invoice, db).model_dump()
     )
     return result.to_dict()
 
