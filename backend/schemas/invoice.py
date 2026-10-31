@@ -1,5 +1,5 @@
 from pydantic import BaseModel, Field, model_validator
-from typing import Optional, List
+from typing import Optional, List, Literal
 from datetime import datetime
 from decimal import Decimal
 from enums import ASSET_STATUS_PATTERN, DEPRECIATION_METHOD_PATTERN
@@ -76,6 +76,33 @@ class FixedAssetBlock(BaseModel):
     start_date: str  # YYYY-MM-DD
     accumulated_depreciation: Decimal = Field(default=Decimal('0'), ge=0)
     asset_status: str = Field(default="在用", pattern=ASSET_STATUS_PATTERN)
+
+
+# ── 金额推导预填（唯一真相源 utils/price.py 的 HTTP 出口）──
+
+DeriveMode = Literal["价税合计", "不含税金额", "票面税额", "含税合成"]
+
+
+class DeriveAmountsLineInput(BaseModel):
+    mode: DeriveMode
+    amount_with_tax: Optional[Decimal] = None
+    amount_without_tax: Optional[Decimal] = None
+    tax_amount: Optional[Decimal] = None
+    tax_rate: Optional[Decimal] = Field(None, ge=0, le=1)
+
+
+class DeriveAmountsRequest(BaseModel):
+    lines: List[DeriveAmountsLineInput] = Field(..., min_length=1, max_length=200)
+
+
+class DeriveAmountsLineResult(BaseModel):
+    amount_without_tax: Decimal = Field(max_digits=12, decimal_places=2)
+    tax_amount: Decimal = Field(max_digits=12, decimal_places=2)
+    amount_with_tax: Decimal = Field(max_digits=12, decimal_places=2)
+
+
+class DeriveAmountsResponse(BaseModel):
+    results: List[DeriveAmountsLineResult]
 
 
 class InvoiceItemCreate(BaseModel):

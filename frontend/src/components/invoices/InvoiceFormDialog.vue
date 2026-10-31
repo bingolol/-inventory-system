@@ -170,14 +170,14 @@ function close() {
 }
 
 async function save() {
-  const payload = buildPayload()
+  const payload = await buildPayload()
   emit('submit', { id: props.invoice?.id, payload })
 }
 
-function buildPayload() {
+async function buildPayload() {
   const form = { ...invoiceForm.value }
   if (!isEdit.value) {
-    const result = calculateInvoiceAmounts(
+    const result = await calculateInvoiceAmounts(
       form.amount_with_tax,
       form.amount_without_tax,
       form.tax_rate,
