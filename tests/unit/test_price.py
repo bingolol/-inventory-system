@@ -9,11 +9,27 @@ from decimal import Decimal
 import pytest
 
 from utils.price import (
+    line_amount_from,
     split_amounts,
     tax_from_rate,
     with_tax_from,
     without_tax_from,
 )
+
+
+class TestLineAmountFrom:
+    def test_basic_line_amount(self):
+        assert line_amount_from("3", "33.33") == Decimal("99.99")
+
+    def test_half_boundary_rounds_up(self):
+        # 2 × 5.005 = 10.01（HALF_UP）；HALF_EVEN 会是 10.00
+        assert line_amount_from("2", "5.005") == Decimal("10.01")
+
+    def test_none_is_zero(self):
+        assert line_amount_from(None, "10") == Decimal("0.00")
+
+    def test_negative_quantity(self):
+        assert line_amount_from("-2", "10.50") == Decimal("-21.00")
 
 
 class TestTaxFromRate:
