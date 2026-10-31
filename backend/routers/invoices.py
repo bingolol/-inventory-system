@@ -445,7 +445,7 @@ async def update_invoice(
     try:
         with unit_of_work(db):
             update_kwargs = {}
-            for k in ('invoice_no', 'direction', 'invoice_type', 'tax_rate',
+            for k in ('invoice_no', 'direction', 'invoice_type',
                       'amount_without_tax', 'tax_amount', 'amount_with_tax',
                       'counterparty_name', 'issue_date', 'pdf_path',
                       'certification_status', 'certification_date',
@@ -454,6 +454,9 @@ async def update_invoice(
                 v = getattr(invoice_update, k, None)
                 if v is not None:
                     update_kwargs[k] = v
+            if 'tax_rate' in invoice_update.model_fields_set:
+                update_kwargs['tax_rate'] = invoice_update.tax_rate
+                update_kwargs['tax_rate_provided'] = True
             cmd = UpdateInvoice(
                 account_id=account_id,
                 operator=operator,

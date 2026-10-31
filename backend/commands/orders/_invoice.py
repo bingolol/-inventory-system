@@ -220,6 +220,7 @@ class UpdateInvoice(Command):
     direction: Optional[str] = None
     invoice_type: Optional[str] = None
     tax_rate: Any = None
+    tax_rate_provided: bool = False
     amount_without_tax: Any = None
     tax_amount: Any = None
     amount_with_tax: Any = None
@@ -263,7 +264,6 @@ class UpdateInvoiceHandler(CommandHandler):
             'invoice_no': cmd.invoice_no,
             'direction': cmd.direction,
             'invoice_type': cmd.invoice_type,
-            'tax_rate_l1': cmd.tax_rate,
             'amount_without_tax_l1': cmd.amount_without_tax,
             'tax_amount_l1': cmd.tax_amount,
             'amount_with_tax_l1': cmd.amount_with_tax,
@@ -280,6 +280,8 @@ class UpdateInvoiceHandler(CommandHandler):
         for k, v in field_map.items():
             if v is not None:
                 setattr(invoice, k, v)
+        if cmd.tax_rate_provided:
+            invoice.tax_rate_l1 = cmd.tax_rate
         if invoice.is_normal_invoice and invoice.items and (
             cmd.amount_without_tax is not None
             or cmd.tax_amount is not None

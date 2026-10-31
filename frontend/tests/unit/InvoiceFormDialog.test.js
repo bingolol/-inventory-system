@@ -48,6 +48,32 @@ describe('InvoiceFormDialog', () => {
     expect(wrapper.vm.isEdit).toBe(true)
   })
 
+  it('新增模式整票税率默认为空，多税率可直接留空', () => {
+    const wrapper = createWrapper()
+    expect(wrapper.vm.invoiceForm.tax_rate).toBeNull()
+    expect(wrapper.vm.isMultiRate).toBe(true)
+  })
+
+  it('编辑多税率发票时保留空税率，不回落为 0', () => {
+    const wrapper = createWrapper({
+      invoice: {
+        id: 1,
+        invoice_no: 'A',
+        direction: 'out',
+        invoice_type: 'ordinary',
+        tax_rate: null,
+        amount_without_tax: '200',
+        tax_amount: '19',
+        amount_with_tax: '219',
+        counterparty_name: 'B',
+        issue_date: '2026-07-01',
+        certification_status: 'n_a'
+      }
+    })
+    expect(wrapper.vm.invoiceForm.tax_rate).toBeNull()
+    expect(wrapper.vm.isMultiRate).toBe(true)
+  })
+
   it('编辑时把字符串税率转为 Number', () => {
     const wrapper = createWrapper({
       invoice: {
@@ -87,5 +113,58 @@ describe('InvoiceFormDialog', () => {
     const payload = wrapper.emitted('submit')[0][0].payload
     expect(payload.amount_with_tax).toBe(113)
     expect(payload.tax_rate).toBe(0.13)
+    expect(payload.amount_without_tax).toBe(100)
+    expect(payload.tax_amount).toBe(13)
+  })
+
+  it('多税率新增按整票税额计算不含税金额并保存空税率', async () => {
+    const wrapper = createWrapper()
+    wrapper.vm.invoiceForm.amount_with_tax = 219
+    wrapper.vm.invoiceForm.tax_rate = null
+    wrapper.vm.invoiceForm.tax_amount = 19
+    wrapper.vm.save()
+    await wrapper.vm.$nextTick()
+
+    expect(wrapper.emitted('submit')).toBeTruthy()
+    const payload = wrapper.emitted('submit')[0][0].payload
+    expect(payload.amount_with_tax).toBe(219)
+    expect(payload.tax_amount).toBe(19)
+    expect(payload.amount_without_tax).toBe(200)
+    expect(payload.tax_rate).toBeNull()
+  })
+
+  it('多税率新增缺少整票税额时不提交', async () => {
+    const wrapper = createWrapper()
+    wrapper.vm.invoiceForm.amount_with_tax = 219
+    wrapper.vm.invoiceForm.tax_rate = null
+    wrapper.vm.invoiceForm.tax_amount = null
+    wrapper.vm.save()
+    await wrapper.vm.$nextTick()
+
+    expect(wrapper.emitted('submit')).toBeFalsy()
+  })
+
+  it('编辑清空税率时 payload 发送 null', async () => {
+    const wrapper = createWrapper({
+      invoice: {
+        id: 1,
+        invoice_no: 'A',
+        direction: 'out',
+        invoice_type: 'ordinary',
+        tax_rate: '0.13',
+        amount_without_tax: '100',
+        tax_amount: '13',
+        amount_with_tax: '113',
+        counterparty_name: 'B',
+        issue_date: '2026-07-01',
+        certification_status: 'n_a'
+      }
+    })
+    wrapper.vm.invoiceForm.tax_rate = null
+    wrapper.vm.save()
+    await wrapper.vm.$nextTick()
+
+    expect(wrapper.emitted('submit')).toBeTruthy()
+    expect(wrapper.emitted('submit')[0][0].payload.tax_rate).toBeNull()
   })
 })

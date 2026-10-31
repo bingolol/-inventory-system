@@ -39,10 +39,14 @@
       <el-form-item v-else label="不含税金额" required>
         <el-input v-model.number="invoiceForm.amount_without_tax" placeholder="请输入不含税金额" />
       </el-form-item>
-      <el-form-item label="税率" required>
-        <el-select v-model.number="invoiceForm.tax_rate" placeholder="请选择税率">
+      <el-form-item label="税率">
+        <el-select v-model.number="invoiceForm.tax_rate" placeholder="单税率填写；多税率可留空" clearable>
           <el-option v-for="opt in TAX_RATE_OPTIONS" :key="opt.value" :label="opt.label" :value="opt.value" />
         </el-select>
+        <span v-if="isMultiRate" class="multi-rate-hint">多税率</span>
+      </el-form-item>
+      <el-form-item v-if="isMultiRate" label="整票税额" required>
+        <el-input v-model.number="invoiceForm.tax_amount" placeholder="多税率票请按票面填写整票税额" />
       </el-form-item>
       <el-form-item label="PDF上传">
         <el-upload
@@ -109,9 +113,9 @@ const defaultForm = () => ({
   invoice_no: '',
   direction: 'out',
   invoice_type: 'ordinary',
-  tax_rate: 0.01,
+  tax_rate: null,
   amount_without_tax: 0,
-  tax_amount: 0,
+  tax_amount: null,
   amount_with_tax: 0,
   counterparty_name: '',
   issue_date: '',
@@ -122,6 +126,12 @@ const defaultForm = () => ({
 })
 
 const invoiceForm = ref(defaultForm())
+
+const isMultiRate = computed(() =>
+  invoiceForm.value.tax_rate === null
+  || invoiceForm.value.tax_rate === undefined
+  || invoiceForm.value.tax_rate === ''
+)
 
 watch(() => props.modelValue, (visible) => {
   if (visible) {
@@ -147,7 +157,7 @@ function resetForm() {
       invoice_no: props.invoice.invoice_no,
       direction: props.invoice.direction,
       invoice_type: props.invoice.invoice_type,
-      tax_rate: Number(props.invoice.tax_rate) || 0,
+      tax_rate: props.invoice.tax_rate == null ? null : Number(props.invoice.tax_rate),
       amount_without_tax: Number(props.invoice.amount_without_tax) || 0,
       tax_amount: Number(props.invoice.tax_amount) || 0,
       amount_with_tax: Number(props.invoice.amount_with_tax) || 0,
@@ -171,23 +181,66 @@ function close() {
 
 async function save() {
   const payload = buildPayload()
+  if (!payload) return
   emit('submit', { id: props.invoice?.id, payload })
 }
 
 function buildPayload() {
   const form = { ...invoiceForm.value }
   if (!isEdit.value) {
-    const result = calculateInvoiceAmounts(
-      form.amount_with_tax,
-      form.amount_without_tax,
-      form.tax_rate,
-      amountInputType.value
-    )
-    form.amount_without_tax = result.amount_without_tax
-    form.tax_amount = result.tax_amount
-    form.amount_with_tax = result.amount_with_tax
+    if (isMultiRate.value) {
+      const result = calculateMultiRateAmounts(form, amountInputType.value)
+      if (!result) return null
+      Object.assign(form, result)
+      form.tax_rate = null
+    } else {
+      const result = calculateInvoiceAmounts(
+        form.amount_with_tax,
+        form.amount_without_tax,
+        form.tax_rate,
+        amountInputType.value
+      )
+      form.amount_without_tax = result.amount_without_tax
+      form.tax_amount = result.tax_amount
+      form.amount_with_tax = result.amount_with_tax
+    }
   }
   return form
+}
+
+function calculateMultiRateAmounts(form, mode) {
+  const taxAmount = form.tax_amount
+  if (taxAmount === '' || taxAmount === null || taxAmount === undefined) {
+    ElMessage.warning('多税率发票请填写整票税额')
+    return null
+  }
+  const tax = Number(taxAmount)
+  if (!Number.isFinite(tax) || tax < 0) {
+    ElMessage.warning('整票税额不能为负数')
+    return null
+  }
+  if (mode === '价税合计') {
+    const gross = Number(form.amount_with_tax)
+    if (!Number.isFinite(gross) || gross <= 0 || tax > gross) {
+      ElMessage.warning('请填写正确的价税合计与整票税额')
+      return null
+    }
+    return {
+      amount_with_tax: gross,
+      tax_amount: tax,
+      amount_without_tax: Number((gross - tax).toFixed(2)),
+    }
+  }
+  const net = Number(form.amount_without_tax)
+  if (!Number.isFinite(net) || net <= 0) {
+    ElMessage.warning('请填写正确的不含税金额')
+    return null
+  }
+  return {
+    amount_without_tax: net,
+    tax_amount: tax,
+    amount_with_tax: Number((net + tax).toFixed(2)),
+  }
 }
 
 function handleUploadSuccess(response) {
@@ -206,3 +259,11 @@ function beforeUpload(file) {
   return isPDF
 }
 </script>
+
+<style scoped>
+.multi-rate-hint {
+  margin-left: 8px;
+  color: var(--text-secondary);
+  font-size: 12px;
+}
+</style>
