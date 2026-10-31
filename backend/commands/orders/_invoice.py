@@ -13,7 +13,7 @@ from typing import Any, Optional, List
 import models
 from enums import InvoiceDirection, InvoiceType
 from utils import to_decimal, Q2
-from utils.price import without_tax_from
+from utils.price import without_tax_from, line_amount_from
 from errors import BusinessError, ErrorCode
 
 from commands.base import Command, CommandHandler, register
@@ -148,7 +148,7 @@ class CreateInvoiceHandler(CommandHandler):
         db.flush()
 
         for index, it in enumerate(cmd.items):
-            line_total = (Decimal(str(it['quantity'])) * to_decimal(it['unit_price'])).quantize(Q2)
+            line_total = line_amount_from(it['quantity'], it['unit_price'])
             line_amounts = normalized_lines[index] if normalized_lines else {}
             inv_item = models.InvoiceItem(
                 invoice_id=db_invoice.id,
@@ -453,7 +453,7 @@ class CreateInvoiceWithFixedAssetHandler(CommandHandler):
         db.flush()
 
         for it in cmd.items:
-            line_total = (Decimal(str(it['quantity'])) * to_decimal(it['unit_price'])).quantize(Q2)
+            line_total = line_amount_from(it['quantity'], it['unit_price'])
             inv_item = models.InvoiceItem(
                 invoice_id=db_invoice.id,
                 product_id=it['product_id'],

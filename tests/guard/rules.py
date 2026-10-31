@@ -26,8 +26,9 @@
     G-26 引擎直读当前纳税人类型（engine_finance/engine_tax_check；#80）
     G-27 跨文件测试正文完全相同（tests/**/*.py；#99 测试去重）
     G-29 金额/税额推导唯一入口（backend 生产 + mcp_server + frontend/src；
-         手写 /(1+税率) 分离公式、乘税率后 quantize 无 rounding、前端推导
-         公式一律拦截，只准走 utils/price.py 与 derive-amounts；#117）
+         手写 /(1+税率) 分离公式、乘除结果 quantize 无 rounding（#118 扩展到
+         任意乘除）、前端推导公式一律拦截，只准走 utils/price.py 与
+         derive-amounts；#117/#118）
 
 清理期豁免登记入口见 allowlist.py 的 CLEANUP_ENTRIES（当前为空；条目带票号+原因，
 规则 ID 必须是本文件 RULE_META 中已定义的规则）。
@@ -565,15 +566,6 @@ def _is_one_literal(node: ast.AST) -> bool:
     return isinstance(node, ast.Constant) and isinstance(node.value, (int, float)) and node.value == 1
 
 
-def _contains_tax_rate(node: ast.AST) -> bool:
-    for sub in ast.walk(node):
-        if (isinstance(sub, ast.Name) and "tax_rate" in sub.id) or (
-            isinstance(sub, ast.Attribute) and "tax_rate" in sub.attr
-        ):
-            return True
-    return False
-
-
 def _detect_g29_py(rel: str, tree: ast.Module):
     """金额/税额推导只准走 utils/price.py（真相源自身在扫描范围外）。"""
     for node in ast.walk(tree):
@@ -585,16 +577,17 @@ def _detect_g29_py(rel: str, tree: ast.Module):
                 "G-29", rel, node.lineno,
                 "价税分离公式不得手写，改用 utils.price.split_amounts / without_tax_from",
             )
-        # 乘税率后 quantize 未指定 rounding：默认 ROUND_HALF_EVEN，与真相源 HALF_UP 漂移
-        # （#116 fixed_assets/_intake 真实 bug 形态）
+        # 乘/除结果直接 quantize 且未指定 rounding：默认 ROUND_HALF_EVEN，与真相源
+        # HALF_UP 在半分界值漂移（#116 fixed_assets/_intake 真实 bug 形态；#118 扩展
+        # 到任意乘除，含成本、分摊、折旧、报表换算）
         elif (isinstance(node, ast.Call) and _attr_chain(node.func) == "quantize"
               and not node.keywords
-              and isinstance(node.func.value, ast.BinOp) and isinstance(node.func.value.op, ast.Mult)
-              and (_contains_tax_rate(node.func.value.left) or _contains_tax_rate(node.func.value.right))):
+              and isinstance(node.func.value, ast.BinOp)
+              and isinstance(node.func.value.op, (ast.Mult, ast.Div))):
             yield Violation(
                 "G-29", rel, node.lineno,
-                "行税额 = 金额×税率 必须经 utils.price.tax_from_rate（HALF_UP）；"
-                "quantize 不带 rounding 是 ROUND_HALF_EVEN 口径漂移",
+                "乘/除结果的 quantize 必须显式 rounding=ROUND_HALF_UP（默认 HALF_EVEN 口径漂移）；"
+                "数量×单价走 utils.price.line_amount_from，金额×税率走 tax_from_rate",
             )
 
 
@@ -754,7 +747,7 @@ RULE_META = {
         RuleMeta("G-26", "引擎直读账本当前纳税人类型（engine_finance/engine_tax_check）", "error"),
         RuleMeta("G-27", "跨文件测试正文完全相同（抽公共辅助或删除重复用例）", "error"),
         RuleMeta("G-28", "运行期条件跳过（pytest.skip 调用，含别名/from 导入/辅助函数内）", "error"),
-        RuleMeta("G-29", "金额/税额推导唯一入口：手写 /(1+税率)、乘税率 quantize 无 rounding、前端推导公式", "error"),
+        RuleMeta("G-29", "金额/税额推导唯一入口：手写 /(1+税率)、乘除结果 quantize 无 rounding（#118 扩展到任意乘除）、前端推导公式", "error"),
     )
 }
 

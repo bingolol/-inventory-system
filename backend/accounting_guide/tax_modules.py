@@ -1,5 +1,5 @@
 from datetime import datetime, timedelta
-from decimal import Decimal
+from decimal import Decimal, ROUND_HALF_UP
 
 from sqlalchemy.orm import Session
 
@@ -126,10 +126,10 @@ def build_module_surcharge(vat_payable_l1: float, surcharge_halved_l3: bool):
     effective_rate = full_rate * halving
 
     base = Decimal(str(vat_payable_l1 or 0))
-    total = (base * effective_rate).quantize(Q2)
+    total = (base * effective_rate).quantize(Q2, rounding=ROUND_HALF_UP)
 
     def _item(name: str, rate: Decimal, law: str) -> dict:
-        amount = (base * rate * halving).quantize(Q2)
+        amount = (base * rate * halving).quantize(Q2, rounding=ROUND_HALF_UP)
         return {"name": name, "rate": f"{float(rate) * 100:.0f}%", "amount": float(amount), "law": law}
 
     breakdown = [

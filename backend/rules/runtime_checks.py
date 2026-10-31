@@ -21,7 +21,7 @@ context 字段说明(按规则):
     AS-07: asset_id(校验处置凭证用了6301/6701)
 """
 from typing import List, Dict, Any
-from decimal import Decimal
+from decimal import Decimal, ROUND_HALF_UP
 from sqlalchemy.orm import Session
 from .dsl import RuleViolation
 from .validator import get_rule_by_id
@@ -343,7 +343,7 @@ def check_as05(db: Session, context: dict) -> List[RuleViolation]:
 
             # 月折旧额公式校验(若 useful_life > 0)
             if useful_life > 0:
-                expected_monthly = (original * (Decimal("1") - salvage_rate) / Decimal(str(useful_life))).quantize(Q2)
+                expected_monthly = (original * (Decimal("1") - salvage_rate) / Decimal(str(useful_life))).quantize(Q2, rounding=ROUND_HALF_UP)
                 from models import FixedAssetDepreciation
                 latest = db.query(FixedAssetDepreciation).filter(
                     FixedAssetDepreciation.asset_id == asset_id
@@ -384,7 +384,7 @@ def check_as05(db: Session, context: dict) -> List[RuleViolation]:
 
             # 月摊销额公式校验
             if useful_life > 0:
-                expected_monthly = (original / Decimal(str(useful_life))).quantize(Q2)
+                expected_monthly = (original / Decimal(str(useful_life))).quantize(Q2, rounding=ROUND_HALF_UP)
                 from models import IntangibleAssetAmortization
                 latest = db.query(IntangibleAssetAmortization).filter(
                     IntangibleAssetAmortization.asset_id == intangible_asset_id

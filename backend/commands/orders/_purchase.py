@@ -3,7 +3,7 @@
 import time
 from collections import Counter
 from datetime import datetime
-from decimal import Decimal
+from decimal import Decimal, ROUND_HALF_UP
 from typing import Any, List, Optional
 
 import models
@@ -14,6 +14,7 @@ from crud.base import gen_order_no as _generate_order_no
 from crud.products import get_product
 from crud.orders import get_purchase_order
 from utils import _d
+from utils.price import line_amount_from
 from errors import BusinessError, ErrorCode
 from utils import Q2
 from engine_inventory import InventoryEngine
@@ -121,23 +122,23 @@ def return_purchase_order(db, account_id, operator, order_id, return_date, reaso
         ).order_by(StockMove.id).first()
         if original_move and Decimal(str(original_move.quantity_l1)) > 0:
             unit_cost = (Decimal(str(original_move.total_cost_l2))
-                         / Decimal(str(original_move.quantity_l1))).quantize(Decimal("0.000001"))
-            inventory_cost_ret = (qty_ret * unit_cost).quantize(Q2)
+                         / Decimal(str(original_move.quantity_l1))).quantize(Decimal("0.000001"), rounding=ROUND_HALF_UP)
+            inventory_cost_ret = line_amount_from(qty_ret, unit_cost)
         elif enable_vat_deduction:
-            inventory_cost_ret = (Decimal(str(orig_item.total_price_l1)) * ratio).quantize(Q2)
+            inventory_cost_ret = (Decimal(str(orig_item.total_price_l1)) * ratio).quantize(Q2, rounding=ROUND_HALF_UP)
         elif orig_item.amount_with_tax_l1 is not None:
-            inventory_cost_ret = (Decimal(str(orig_item.amount_with_tax_l1)) * ratio).quantize(Q2)
+            inventory_cost_ret = (Decimal(str(orig_item.amount_with_tax_l1)) * ratio).quantize(Q2, rounding=ROUND_HALF_UP)
         elif len(order.items) == 1:
             inventory_cost_ret = ((Decimal(str(orig_item.total_price_l1))
-                                   + Decimal(str(order.tax_amount_l1 or 0))) * ratio).quantize(Q2)
+                                   + Decimal(str(order.tax_amount_l1 or 0))) * ratio).quantize(Q2, rounding=ROUND_HALF_UP)
         else:
-            inventory_cost_ret = (Decimal(str(orig_item.total_price_l1)) * ratio).quantize(Q2)
+            inventory_cost_ret = (Decimal(str(orig_item.total_price_l1)) * ratio).quantize(Q2, rounding=ROUND_HALF_UP)
 
         if enable_vat_deduction:
             line_tax = orig_item.tax_amount_l1
             if line_tax is None:
                 line_tax = order.tax_amount_l1 if len(order.items) == 1 else Decimal("0")
-            tax_ret = (Decimal(str(line_tax or 0)) * ratio).quantize(Q2)
+            tax_ret = (Decimal(str(line_tax or 0)) * ratio).quantize(Q2, rounding=ROUND_HALF_UP)
         else:
             tax_ret = Decimal("0")
         gross_ret = (inventory_cost_ret + tax_ret).quantize(Q2)
@@ -235,7 +236,7 @@ def update_purchase_items(db, account_id, operator, order_id, items, supplier_id
         product = get_product(db, account_id, it['product_id'])
         if not product:
             raise BusinessError(code=ErrorCode.PRODUCT_NOT_FOUND, data={"product_id": it['product_id']})
-        line_total = (Decimal(str(it['quantity_l1'])) * _d(it['unit_price_l1'])).quantize(Q2)
+        line_total = (Decimal(str(it['quantity_l1'])) * _d(it['unit_price_l1'])).quantize(Q2, rounding=ROUND_HALF_UP)
         new_item = models.PurchaseItem(
             order_id=order.id,
             product_id=it['product_id'],
