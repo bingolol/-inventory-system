@@ -16,17 +16,11 @@ def db():
 
 @pytest.fixture(scope="module")
 def bootstrap_db(db):
-    """Ensure Account+Ledger exist for all tests in module"""
-    from models import Account
-    if db.query(Account).filter(Account.id == 1).first():
-        return
-    account = Account(name="测试账本", type="company", code="company", taxpayer_type_l3="small_scale")
-    db.add(account)
-    db.flush()
-    from factories import ensure_identity_baseline
-    ensure_identity_baseline(db, account)
+    """Ensure Account+Ledger exist for all tests in module（#124 参数化调用）"""
+    from factories import ensure_default_account
     from finance_integration import get_or_create_ledger_id
-    get_or_create_ledger_id(db, account.id)
+    ensure_default_account(db, name="测试账本", code="company", taxpayer_type="small_scale")
+    get_or_create_ledger_id(db, 1)
     db.commit()
 
 

@@ -24,13 +24,10 @@ from factories import ensure_identity_baseline
 
 @pytest.fixture(autouse=True)
 def setup_db(monkeypatch):
-    path = os.path.join(tempfile.gettempdir(), f"test_xw_{uuid.uuid4().hex[:8]}.db")
-    url = f"sqlite:///{path}"
-    eng = create_engine(url, connect_args={"check_same_thread": False})
-    sess = sessionmaker(autocommit=False, autoflush=False, bind=eng)
+    from test_support.db_builder import make_temp_file_db
+    eng, sess, _db_cleanup = make_temp_file_db("xw_")
     monkeypatch.setattr(database, '_engine', eng)
     monkeypatch.setattr(database, 'SessionLocal', sess)
-    Base.metadata.create_all(bind=eng)
     init_db()
 
     def _get_db():

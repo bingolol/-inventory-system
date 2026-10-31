@@ -23,9 +23,8 @@ import models
 
 
 # 测试数据库
-TEST_DB_FILE = os.path.join(tempfile.gettempdir(), f"test_error_guidance_{uuid.uuid4().hex[:8]}.db")
-TEST_DATABASE_URL = f"sqlite:///{TEST_DB_FILE}"
-test_engine = create_engine(TEST_DATABASE_URL, connect_args={"check_same_thread": False})
+from test_support.db_builder import make_temp_file_db
+test_engine, TestingSessionLocal, _db_cleanup = make_temp_file_db("errguide_")
 TestingSessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=test_engine)
 
 

@@ -41,9 +41,8 @@ def _extract_related_order_id(resp_json):
 
 
 # 测试数据库
-TEST_DB_FILE = os.path.join(tempfile.gettempdir(), f"test_accrual_{uuid.uuid4().hex[:8]}.db")
-TEST_DATABASE_URL = f"sqlite:///{TEST_DB_FILE}"
-test_engine = create_engine(TEST_DATABASE_URL, connect_args={"check_same_thread": False})
+from test_support.db_builder import make_temp_file_db
+test_engine, TestingSessionLocal, _db_cleanup = make_temp_file_db("accrual_")
 TestingSessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=test_engine)
 
 

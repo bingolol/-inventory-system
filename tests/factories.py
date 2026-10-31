@@ -106,8 +106,15 @@ def add_confirmed_identity_baseline(db, account_id, taxpayer_type="general"):
     db.flush()
 
 
-def ensure_default_account(db, account_id=1):
-    """确保默认账本 Account + Ledger + LedgerAccount 存在（临时数据库 setup 后调用）"""
+def ensure_default_account(db, account_id=1, name="测试账本", code="test",
+                           taxpayer_type="small_scale", identity="baseline"):
+    """确保账本 Account + Ledger + LedgerAccount 存在（临时数据库 setup 后调用）。
+
+    #124 候选 3 参数化：name/code/taxpayer_type/identity 可配，吸收
+    transaction（small_scale+ensure_identity_baseline）与 invariants
+    （general+add_confirmed_identity_baseline）两个 conftest 的 bootstrap 变体。
+    identity="baseline"→ensure_identity_baseline；"confirmed"→add_confirmed_identity_baseline。
+    """
     import models
     import models_finance
     import models_bank
@@ -121,11 +128,16 @@ def ensure_default_account(db, account_id=1):
 
     acc = db.query(Account).filter(Account.id == account_id).first()
     if not acc:
-        acc = Account(id=account_id, name="测试账本", code="test",
-                      type="company", taxpayer_type_l3="small_scale")
+        acc = Account(id=account_id, name=name, code=code,
+                      type="company", taxpayer_type_l3=taxpayer_type)
         db.add(acc)
         db.flush()
-    ensure_identity_baseline(db, acc)
+    acc.taxpayer_type_l3 = taxpayer_type
+    # 两个 identity 函数签名不同：confirmed 收 account_id，baseline 收 Account 对象
+    if identity == "confirmed":
+        add_confirmed_identity_baseline(db, acc.id, taxpayer_type)
+    else:
+        ensure_identity_baseline(db, acc)
     ledger = db.query(Ledger).filter(Ledger.code == acc.code).first()
     if not ledger:
         ledger = Ledger(code=acc.code, name=acc.name, type=acc.type or "company",

@@ -14,16 +14,10 @@ def db():
 
 @pytest.fixture(scope="function")
 def bootstrap_db(db):
-    """建账本+总账+标准科目（一般纳税人）"""
-    from models import Account
-    if db.query(Account).filter(Account.id == 1).first():
-        return
-    account = Account(name="不变量测试账本", type="company", code="invariants", taxpayer_type_l3="general")
-    db.add(account)
-    db.flush()
-    from factories import add_confirmed_identity_baseline
-    add_confirmed_identity_baseline(db, account.id, "general")
+    """建账本+总账+标准科目（一般纳税人，#124 参数化调用）"""
+    from factories import ensure_default_account
     from finance_integration import get_or_create_ledger_id
-    ledger_id = get_or_create_ledger_id(db, account.id)
-    # get_or_create_ledger_id 已自动建好标准科目（1001/1002/1405/2202/222102 等）
+    ensure_default_account(db, name="不变量测试账本", code="invariants",
+                           taxpayer_type="general", identity="confirmed")
+    get_or_create_ledger_id(db, 1)
     db.commit()
