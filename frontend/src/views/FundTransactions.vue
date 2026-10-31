@@ -167,6 +167,7 @@ import expensesApi from '../api/expenses'
 import partnersApi from '../api/partners'
 import { getDeclarationStatus } from '../api/taxDeclaration'
 import { formatMoney, formatDate, formatDateTime } from '../utils/format'
+import { newRequestId } from '../utils/requestId'
 import { useAccountAwareData } from '../composables/useAccountAwareData'
 import { useCrudDialog } from '../composables/useCrudDialog'
 import { usePagination } from '../composables/usePagination'
@@ -177,6 +178,7 @@ import { nowLocal } from '../utils/date'
 
 const route = useRoute()
 const mode = ref(route.query.tab === 'payment' ? 'payment' : 'receipt')
+const paymentRequestId = ref('')
 const items = ref([])
 const saleReferences = ref([])
 const purchaseReferences = ref([])
@@ -381,8 +383,8 @@ const loadReferences = async () => {
         ordersApi.getPurchases({ limit: 200, status: 'completed' }),
         expensesApi.getExpenses({ limit: 200 })
       ])
-      purchaseReferences.value = (poR?.items || []).filter(o => o.payment_status === 'unpaid').map(o => ({ id: o.id, key: `purchase-${o.id}`, label: `${o.order_no} - ¥${o.total_price}` }))
-      expenseReferences.value = (expR?.items || []).filter(e => e.payment_status === 'unpaid').map(e => ({ id: e.id, key: `expense-${e.id}`, label: `${e.category} - ¥${e.amount}` }))
+      purchaseReferences.value = (poR?.items || []).filter(o => o.payment_status !== 'paid').map(o => ({ id: o.id, key: `purchase-${o.id}`, label: `${o.order_no} - ¥${o.total_price}` }))
+      expenseReferences.value = (expR?.items || []).filter(e => e.payment_status !== 'paid').map(e => ({ id: e.id, key: `expense-${e.id}`, label: `${e.category} - ¥${e.amount}` }))
     }
   } catch (e) { ElMessage.warning('关联单据加载失败，部分参考选项不可用') }
   loadBankAccounts()
@@ -426,6 +428,7 @@ const buildPayload = (f) => {
     payload.related_entity_type = 'sale_order'
     payload.related_entity_id = f.related_entity_id
   } else {
+    payload.client_request_id = paymentRequestId.value || newRequestId()
     if (f.method === 'private_advance') {
       payload.advancer_name = String(f.advancer_name || '').trim()
     }
@@ -527,6 +530,10 @@ watch(
   }
 )
 
+watch(form, () => {
+  if (mode.value === 'payment') paymentRequestId.value = newRequestId()
+}, { deep: true })
+
 watch(
   () => [form.value.entity_type, form.value.tax_type, form.value.tax_period],
   () => {
@@ -554,6 +561,7 @@ const onModeChange = () => {
 
 const openCreateDialog = () => {
   openCreate()
+  paymentRequestId.value = newRequestId()
   customerFilter.value = null
   resetDeclarationStatus()
   loadReferences()

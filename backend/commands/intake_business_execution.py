@@ -14,6 +14,7 @@ from schemas.payment import PaymentCreate
 from schemas.receipt import ReceiptCreate
 from schemas.personal_advance import PersonalAdvanceCreate
 from services.intake_business import validate_business, last_move_id, voucher_summary
+from services.payable_status import recalculate_payment_status
 from utils import Q2
 from utils.price import line_tax_fallback_allowed
 from decimal import Decimal
@@ -105,15 +106,18 @@ def run_business(db: Session, account_id: int, operator: str, intake: models.Inv
             result = dispatch(CreatePayment(account_id=account_id, operator=operator,
                 data=PaymentCreate(payment_type='expense' if kind == 'expense' else 'purchase', payment_date=when, **common)), db)
             refs['payment_id'] = result['entity_id']
-    if f.settlement != 'unpaid' and kind in ('purchase_order', 'sale_order', 'expense'):
+    if f.settlement != 'unpaid' and kind in ('purchase_order', 'expense'):
+        snap = recalculate_payment_status(db, account_id, kind, order.id)
+        order.payment_status = snap['status']
+        db.flush()
+        detail = f'资料收件#{intake.id}确认结算状态：{order.payment_status}'
+        log_op(db, account_id, 'update', kind, order.id, detail, operator=operator)
+    elif f.settlement != 'unpaid' and kind == 'sale_order':
         order.payment_status = 'paid' if f.settlement_amount == f.amount_with_tax else 'partial'
         db.flush()
         detail = f'资料收件#{intake.id}确认结算状态：{order.payment_status}'
-        if kind == 'expense':
-            log_op(db, account_id, 'update', kind, order.id, detail, operator=operator)
-        else:
-            event = 'purchase_order.updated' if kind == 'purchase_order' else 'sale_order.fields_updated'
-            emit(event, db=db, account_id=account_id, order=order, operator=operator, log_detail=detail)
+        event = 'sale_order.fields_updated'
+        emit(event, db=db, account_id=account_id, order=order, operator=operator, log_detail=detail)
 
     db.flush()
     # 采购引擎已生成库存流水，预演和实际执行读取同一结果。

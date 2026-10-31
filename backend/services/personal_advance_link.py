@@ -15,6 +15,7 @@ from enums import PERSONAL_ADVANCE_DEBIT_ACCOUNTS, OrderStatus, PaymentMethod
 from errors import BusinessError, ErrorCode
 from finance_integration import get_or_create_ledger_id, reverse_journal
 from models_finance import AccountMove, AccountMoveLine, LedgerAccount
+from services.payable_status import recalculate_payment_status
 from utils import Q2, _d
 from utils.sequencer import next_advance_no
 
@@ -45,6 +46,7 @@ def create_linked_expense_advance(db, account_id: int, expense, advancer_name: s
     )
     db.add(advance)
     db.flush()
+    recalculate_payment_status(db, account_id, "expense", expense.id)
     return advance
 
 
@@ -295,6 +297,7 @@ def create_linked_purchase_advance(db, account_id: int, order, *, advancer_name:
     )
     db.add(advance)
     db.flush()
+    recalculate_payment_status(db, account_id, "purchase_order", order.id)
     return advance
 
 

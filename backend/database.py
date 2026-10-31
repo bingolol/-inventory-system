@@ -140,7 +140,7 @@ def init_db():
     import models_knowledge
     from migrations import (
         auto_migrate, immutable_triggers, invoice_line_tax, knowledge_rules_v2,
-        pending_confirms,
+        payment_idempotency, pending_confirms,
     )
 
     set_maintenance_mode(True)
@@ -149,6 +149,7 @@ def init_db():
         Base.metadata.create_all(bind=_engine)
         auto_migrate.run(_engine, Base)
         invoice_line_tax.run(_engine, Base)
+        payment_idempotency.run(_engine, Base)
         immutable_triggers.run(_engine)
         pending_confirms.run(_engine)
     finally:

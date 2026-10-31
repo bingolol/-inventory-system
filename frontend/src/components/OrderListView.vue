@@ -119,7 +119,7 @@
       :show-payment-method="term.showPaymentMethod"
       :use-enums-for-payment="term.showPaymentMethod"
       :show-invoice-fields="true"
-      :hide-payment-status="orderType==='sale'"
+      :hide-payment-status="true"
       :business-type="term.businessType"
       :confirm-text="term.confirmText"
       :update-api="(id, data) => api.update(id, data)"
@@ -147,6 +147,7 @@
       :show-custom-price="term.showCustomPrice"
       :show-payment-method="term.showPaymentMethod"
       :use-enums-for-payment="term.showPaymentMethod"
+      :hide-payment-status="term.showPaymentMethod"
       :business-type="term.businessType"
       :update-api="(id, data) => api.update(id, data)"
       @save="handleEditSave"
@@ -233,7 +234,7 @@ function showCreate() {
 function showEdit(row) {
   const defaults = props.orderType === 'sale'
     ? { customer_name: row[term.value.partnerPropName] || '', has_invoice: row.has_invoice, payment_status: row.payment_status, notes: row.notes || '', image_url: row.image_url || '', total_price: Number(row.total_price) || null }
-    : { supplier_id: row.supplier_id, tax_rate: row.tax_rate != null ? Number(row.tax_rate) : undefined, has_invoice: row.has_invoice, payment_method: row.payment_method, payment_status: row.payment_status || 'unpaid', notes: row.notes || '', image_url: row.image_url || '' }
+    : { supplier_id: row.supplier_id, tax_rate: row.tax_rate != null ? Number(row.tax_rate) : undefined, has_invoice: row.has_invoice, payment_method: row.payment_method, notes: row.notes || '', image_url: row.image_url || '' }
   orderForm.setEditForm(row, defaults)
   orderForm.editDialogVisible.value = true
   loadPartnerOptions()

@@ -104,9 +104,11 @@ export function buildOrderPayload({ orderType, form, items, partnerId, includeDa
   const itemsWithTax = (items || []).map(i => ({ ...i, tax_rate: i.tax_rate ?? form.tax_rate }))
   const base = {
     has_invoice: form.has_invoice,
-    payment_status: form.payment_status,
     notes: form.notes,
     items: itemsWithTax,
+  }
+  if (orderType === 'sale') {
+    base.payment_status = form.payment_status
   }
 
   if (orderType === 'sale') {

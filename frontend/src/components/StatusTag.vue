@@ -24,7 +24,7 @@ const colorMap = {
   payment: { pending: 'warning', partial: 'warning', completed: 'success' },
   source: { sale_order: 'success', manual: 'info' },
   order: { pending: 'warning', completed: 'success', cancelled: 'danger' },
-  payment_status: { unpaid: 'warning', paid: 'success' },
+  payment_status: { unpaid: 'warning', partial: 'warning', paid: 'success' },
   invoice: { '已开': 'success', '未开': 'warning', '不需开': 'info' },
   receipt_method: { company: 'primary', private_advance: 'warning' },
   payment_method: { company: 'primary', private_advance: 'warning', cash: 'info' },

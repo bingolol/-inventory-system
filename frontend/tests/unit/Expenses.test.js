@@ -123,6 +123,20 @@ describe('费用页付款状态', () => {
     wrapper.unmount()
   })
 
+  it('直接打开页面把部分支付显示为中文', async () => {
+    commonApi.getEnums.mockResolvedValue({
+      values: { payment_status: ['paid', 'partial', 'unpaid'] },
+      labels: { payment_status: { paid: '已支付', partial: '部分支付', unpaid: '未支付' } }
+    })
+    expensesApi.getExpenses.mockResolvedValue({ items: [expense('partial')] })
+    const wrapper = await mountExpenses()
+    await flushPromises()
+
+    expect(paymentStatusCell(wrapper)?.text()).toContain('部分支付')
+    expect(wrapper.text()).not.toMatch(/\bpartial\b/)
+    wrapper.unmount()
+  })
+
   it('枚举未返回时不显示 unpaid，返回后再显示中文', async () => {
     expensesApi.getExpenses.mockResolvedValue({ items: [expense('unpaid')] })
     const pendingEnums = {}

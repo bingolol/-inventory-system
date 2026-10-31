@@ -854,24 +854,39 @@ class TestPurchaseOrderPaymentBoundaries:
 
 
 class TestPurchaseOrderAdvanceReimbursement:
-    def test_company_payment_clears_purchase_order_advance(self, client, db):
+    def test_company_repays_purchase_advance_via_advance_endpoint(self, client, db):
         bank_id = _seed_bank(client, Decimal("200"))
         order_id = _create_purchase_order(db, Decimal("80"), "private_advance")
+        created = client.post("/api/personal-advances", json={
+            "purchase_order_id": order_id, "advancer_name": "虚构垫付人甲",
+            "amount": "80", "advance_date": "2026-10-06",
+            "debit_account_code": "6601", "description": "补建采购垫付明细",
+        }, headers=HEADERS)
+        assert created.status_code == 200, created.text
+        advance_id = _entity_id(created)
 
-        response = _payment(client, {
+        db.expire_all()
+        order = db.query(models.PurchaseOrder).filter(models.PurchaseOrder.id == order_id).one()
+        assert order.payment_status == "paid"
+        payments_before = db.query(models.Payment).count()
+
+        blocked = _payment(client, {
             "payment_type": "purchase", "related_entity_type": "purchase_order",
             "related_entity_id": order_id, "amount": "80",
             "payment_method": "company", "payment_date": "2026-10-06",
             "bank_account_id": bank_id,
         })
-        assert response.status_code == 200, response.text
-        payment = _payment_row(db, _entity_id(response))
+        assert blocked.status_code == 422, blocked.text
+        assert "该单据已付清，剩余应付 0 元" in blocked.text, blocked.text
+        assert "personal-advances" in blocked.text, blocked.text
+        db.expire_all()
+        assert db.query(models.Payment).count() == payments_before
 
+        repaid = _repay(client, advance_id, Decimal("80"), "2026-10-10", bank_id)
+        assert repaid.status_code == 200, repaid.text
         assert _bank_balance(client, bank_id) == Decimal("120.00")
-        lines = _payment_lines(db, payment.id)
-        assert ("2241", Decimal("80.00"), Decimal("0.00")) in lines
-        assert ("1002", Decimal("0.00"), Decimal("80.00")) in lines
-        assert not any(code == "2202" for code, _, _ in lines)
+        db.expire_all()
+        assert db.query(models.Payment).count() == payments_before
 
 
 class TestSalaryPrivateAdvance:

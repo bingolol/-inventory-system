@@ -27,7 +27,8 @@ from operation_result import EntityType, OperationResult, OperationType
 from schemas import ExpenseCreate, ExpenseUpdate
 from schemas.payment import PaymentCreate, PaymentOut
 from schemas.receipt import ReceiptCreate, ReceiptOut
-from services.personal_advance_link import create_linked_advance, create_linked_expense_advance, get_linked_expense_advance
+from services.personal_advance_link import create_linked_advance, create_linked_expense_advance, get_linked_advance, get_linked_expense_advance
+from services.payable_status import ensure_payment_within_remaining, recalculate_payment_status
 from utils import to_decimal, Q2
 from utils.period import period_hash
 
@@ -154,11 +155,12 @@ class UpdateExpenseHandler(CommandHandler):
         if not expense:
             raise BusinessError(code=ErrorCode.EXPENSE_NOT_FOUND, data={"expense_id": expense_id})
 
-        if expense.payment_status == "paid":
+        if expense.payment_status in ("paid", "partial"):
             raise BusinessError(
                 code=ErrorCode.VALIDATION_ERROR,
-                data={"details": "已付款费用禁止修改"},
-                ai_instruction="STOP_RETRYING. 该费用已付款，禁止修改。如需调整，请创建新的费用记录。",
+                data={"details": "已付款费用禁止修改；部分付款费用同样禁止修改，请先冲红付款后再调整",
+                      "payment_status": expense.payment_status},
+                ai_instruction="STOP_RETRYING. 该费用已有付款凭证，禁止直接改金额或类别；先冲红付款。",
             )
 
         if expense_update.payment_method is not None and expense_update.payment_method != expense.payment_method:
@@ -409,6 +411,40 @@ def _resolve_tax_payment(db: Any, account_id: int, data: PaymentCreate) -> list:
     )
 
 
+def _payment_idempotent_replay(db, account_id: int, data, existing: Payment, key: str) -> dict:
+    same_payment = (
+        existing.payment_type == data.payment_type
+        and existing.related_entity_type == data.related_entity_type
+        and existing.related_entity_id == data.related_entity_id
+        and existing.payment_method == data.payment_method
+        and to_decimal(existing.amount_l1) == to_decimal(data.amount)
+    )
+    if not same_payment:
+        raise BusinessError(
+            code=ErrorCode.VALIDATION_ERROR,
+            data={"details": f"付款唯一标识 {key} 已被另一笔付款使用；如为新付款请生成新的唯一标识",
+                  "client_request_id": key, "payment_id": existing.id},
+            ai_instruction="STOP_RETRYING. 幂等键只能重放同一笔付款；新付款必须使用新的唯一标识。",
+        )
+    linked = get_linked_advance(db, account_id, existing.id)
+    out = PaymentOut.model_validate(existing).model_dump()
+    if linked:
+        out["personal_advance_id"] = linked.id
+        out["advancer_name"] = linked.advancer_name
+    changes = {"idempotent_replay": True, "payment_id": existing.id}
+    if linked:
+        changes.update({"advance_id": linked.id, "advance_no": linked.advance_no})
+    return OperationResult(
+        operation=OperationType.CREATE,
+        entity_type=EntityType.PAYMENT,
+        entity_id=existing.id,
+        summary=f"付款重复提交，已返回原付款记录 #{existing.id}",
+        ai_hint="检测到同一付款唯一标识的重复提交，未新增付款、凭证或垫付明细。",
+        data=out,
+        changes=changes,
+    ).to_dict()
+
+
 @register(CreatePayment)
 class CreatePaymentHandler(CommandHandler):
     @writes("Payment.amount_l1", tier=TIER_L1, source="external")
@@ -419,6 +455,16 @@ class CreatePaymentHandler(CommandHandler):
     def handle(self, cmd: CreatePayment, db: Any) -> Any:
         account_id = cmd.account_id
         data = cmd.data
+
+        client_request_id = (data.client_request_id or "").strip() or None
+        if client_request_id:
+            existing = db.query(Payment).filter(
+                Payment.account_id == account_id,
+                Payment.client_request_id == client_request_id,
+            ).first()
+            if existing:
+                return _payment_idempotent_replay(db, account_id, data, existing, client_request_id)
+
 
         if data.withholding_tax_amount > 0 and data.payment_type != "salary":
             raise BusinessError(
@@ -474,28 +520,25 @@ class CreatePaymentHandler(CommandHandler):
                 Expense.id == data.related_entity_id,
                 Expense.account_id == account_id,
             ).first()
-            direct_advance = get_linked_expense_advance(db, account_id, expense.id) if expense else None
-            if direct_advance:
-                raise BusinessError(code=ErrorCode.VALIDATION_ERROR,
-                    data={"details": f"该费用已关联个人垫付明细 #{direct_advance.id}，请通过垫付明细登记偿还"},
-                    ai_instruction=f"STOP_RETRYING. 请使用 POST /api/personal-advances/{direct_advance.id}/repay。")
-            if private_advance and expense and expense.payment_method == "private_advance":
-                raise BusinessError(
-                    code=ErrorCode.VALIDATION_ERROR,
-                    data={"details": "该费用已按个人垫付挂账其他应付款(2241)，不能再次以个人垫付付款；公司偿还时请选择 payment_method=company"},
-                    ai_instruction="STOP_RETRYING. 个人垫付形成的 2241 负债应由公司账户偿还，不能再用 private_advance 付款。",
-                )
         elif data.related_entity_type == "purchase_order":
             purchase_order = db.query(PurchaseOrder).filter(
                 PurchaseOrder.id == data.related_entity_id,
                 PurchaseOrder.account_id == account_id,
             ).first()
-            if private_advance and purchase_order and purchase_order.payment_method == "private_advance":
-                raise BusinessError(
-                    code=ErrorCode.VALIDATION_ERROR,
-                    data={"details": "该采购单已按个人垫付挂账其他应付款(2241)，不能再次以个人垫付付款；公司偿还时请选择 payment_method=company"},
-                    ai_instruction="STOP_RETRYING. 个人垫付形成的 2241 负债应由公司账户偿还，不能再用 private_advance 付款。",
-                )
+
+        if data.payment_type == "expense":
+            if not expense:
+                raise BusinessError(code=ErrorCode.ORDER_NOT_FOUND,
+                    data={"order_type": "费用", "order_id": data.related_entity_id})
+            ensure_payment_within_remaining(
+                db, account_id, "expense", expense.id, data.amount, entity=expense)
+        elif data.payment_type == "purchase" and data.related_entity_type == "purchase_order":
+            if not purchase_order:
+                raise BusinessError(code=ErrorCode.ORDER_NOT_FOUND,
+                    data={"order_type": "采购单", "order_id": data.related_entity_id})
+            ensure_payment_within_remaining(
+                db, account_id, "purchase_order", purchase_order.id, data.amount,
+                entity=purchase_order)
 
         bank_account_id = None
         if not private_advance:
@@ -515,6 +558,7 @@ class CreatePaymentHandler(CommandHandler):
             amount_l1=to_decimal(data.amount),
             withholding_tax_amount_l1=to_decimal(data.withholding_tax_amount),
             payment_method=data.payment_method,
+            client_request_id=client_request_id,
             payment_date_l1=data.payment_date,
             tax_type=data.tax_type if data.payment_type == "tax" else None,
             tax_period=data.tax_period if data.payment_type == "tax" else None,
@@ -538,12 +582,11 @@ class CreatePaymentHandler(CommandHandler):
             )
             payment.bank_transaction_id = bank_transaction.id
 
-        if expense:
-            expense.payment_status = "paid"
-            expense.payment_id = payment.id
+        if expense and data.payment_type == "expense":
+            recalculate_payment_status(db, account_id, "expense", expense.id)
 
-        if purchase_order:
-            purchase_order.payment_status = "paid"
+        if purchase_order and data.payment_type == "purchase":
+            recalculate_payment_status(db, account_id, "purchase_order", purchase_order.id)
 
         if data.payment_type == "salary":
             debit_code = "2211"

@@ -1,4 +1,4 @@
-from sqlalchemy import Column, Integer, String, Float, Numeric, DateTime, ForeignKey, Boolean, Text, UniqueConstraint, CheckConstraint, Date, and_, event, JSON
+from sqlalchemy import Column, Integer, String, Float, Numeric, DateTime, ForeignKey, Boolean, Text, UniqueConstraint, CheckConstraint, Date, and_, event, JSON, Index, text
 from sqlalchemy.orm import relationship
 from decimal import Decimal
 from datetime import datetime
@@ -256,7 +256,7 @@ class PurchaseOrder(Base):
     total_price_l1 = Column(Numeric(12, 2), default=Decimal('0'), comment="[L1-外部] 订单总额（价税合计）", info={"tier":"L1","source":"external"})
     tax_amount_l1 = Column(Numeric(12, 2), default=Decimal('0'), comment="[L1-外部] 增值税额", info={"tier":"L1","source":"external"})
     payment_method = Column(String(20), nullable=False, default=PaymentMethod.COMPANY, comment="支付方式: company / private_advance")
-    payment_status = Column(String(20), nullable=False, default=PaymentStatus.UNPAID, comment="付款状态: paid / unpaid")
+    payment_status = Column(String(20), nullable=False, default=PaymentStatus.UNPAID, comment="付款状态: unpaid/partial/paid")
     status = Column(String(20), default=OrderStatus.COMPLETED, comment="状态: pending/completed/cancelled")
     auto_generated_from = Column(String(50), nullable=True, default=None, comment="关联发票号 (发票驱动创建订单时填入)")
     notes = Column(Text, default="", comment="备注")
@@ -558,7 +558,7 @@ class Expense(Base):
     amount_l1 = Column(Numeric(12, 2), nullable=False, comment="[L1-外部] 金额", info={"tier":"L1","source":"external"})
     expense_date_l1 = Column(DateTime, nullable=False, comment="[L1-外部] 支出日期", info={"tier":"L1","source":"external"})
     payment_method = Column(String(20), nullable=False, default=PaymentMethod.COMPANY, comment="支付方式: company / private_advance")
-    payment_status = Column(String(20), nullable=False, default="unpaid", comment="付款状态: unpaid/paid")
+    payment_status = Column(String(20), nullable=False, default="unpaid", comment="付款状态: unpaid/partial/paid")
     payment_id = Column(Integer, ForeignKey("payments.id"), nullable=True, comment="付款记录ID")
     description = Column(String(500), default="", comment="描述")
     image_url = Column(String(500), default="", comment="附件图片URL")
@@ -634,6 +634,10 @@ class BankTransaction(Base):
 class Payment(Base):
     """付款记录"""
     __tablename__ = "payments"
+    __table_args__ = (
+        Index("uq_payments_account_client_request", "account_id", "client_request_id",
+              unique=True, sqlite_where=text("client_request_id IS NOT NULL")),
+    )
 
     id = Column(Integer, primary_key=True, index=True)
     account_id = Column(Integer, ForeignKey("accounts.id"), nullable=False, index=True, comment="所属账本")
@@ -645,6 +649,9 @@ class Payment(Base):
         comment="[L1-外部] 代扣个人所得税(工资场景,非工资为0)",
         info={"tier":"L1","source":"external"})
     payment_method = Column(String(20), nullable=False, default="company", comment="付款方式: company/private_advance")
+    client_request_id = Column(String(100), nullable=True,
+        comment="[L1-外部] 付款业务唯一标识（幂等键）；同一账本内重复提交只落一笔",
+        info={"tier":"L1","source":"external"})
     payment_date_l1 = Column(DateTime, nullable=False, comment="[L1-外部] 付款日期", info={"tier":"L1","source":"external"})
     tax_type = Column(String(20), nullable=True, comment="[L1-外部] 缴款税种: vat/surcharge/income_tax/iit；历史缴款为空表示未归属", info={"tier":"L1","source":"external"})
     tax_period = Column(String(10), nullable=True, comment="[L1-外部] 缴款属期: YYYY-MM 或 YYYY-Qn，与申报快照一致", info={"tier":"L1","source":"external"})

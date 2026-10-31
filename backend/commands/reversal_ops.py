@@ -28,6 +28,7 @@ from enums import PaymentStatus, TransactionType
 from errors import BusinessError, ErrorCode
 from finance_integration import reverse_journal
 from operation_result import EntityType
+from services.payable_status import recalculate_payment_status
 from services.personal_advance_link import get_linked_advance
 from utils import _d
 
@@ -195,22 +196,11 @@ def reverse_single_payment(db, account_id: int, payment_id: int, call_reverse_jo
         linked_advance.is_reversed = True
         linked_advance.reversed_at = datetime.now()
 
-    if payment.related_entity_type == EntityType.EXPENSE:
-        expense = db.query(models.Expense).filter(
-            models.Expense.id == payment.related_entity_id,
-            models.Expense.account_id == account_id,
-        ).first()
-        if expense and expense.payment_id == payment.id:
-            expense.payment_status = PaymentStatus.UNPAID
-            expense.payment_id = None
+    if payment.related_entity_type == EntityType.EXPENSE and payment.payment_type == "expense":
+        recalculate_payment_status(db, account_id, "expense", payment.related_entity_id)
 
-    if payment.related_entity_type == EntityType.PURCHASE_ORDER:
-        po = db.query(models.PurchaseOrder).filter(
-            models.PurchaseOrder.id == payment.related_entity_id,
-            models.PurchaseOrder.account_id == account_id,
-        ).first()
-        if po:
-            po.payment_status = PaymentStatus.UNPAID
+    if payment.related_entity_type == EntityType.PURCHASE_ORDER and payment.payment_type == "purchase":
+        recalculate_payment_status(db, account_id, "purchase_order", payment.related_entity_id)
 
     db.flush()
     return reversal

@@ -994,6 +994,7 @@ def create_payment(arguments: dict) -> dict:
         bank_account_id: int  银行账户 ID (可选, 默认取首个)
         withholding_tax_amount: float  代扣个税 (仅 salary, 默认 0)
         description: str  描述
+        client_request_id: str  付款业务唯一标识（幂等键）；同一标识重试只落一笔
         dry_run: bool  仅预演, 不写库
     """
     from commands.cash_commands import CreatePayment
@@ -1031,6 +1032,7 @@ def create_payment(arguments: dict) -> dict:
     dry_run = bool(arguments.get("dry_run", False))
     amt = Decimal(str(amount))
     withholding = Decimal(str(arguments.get("withholding_tax_amount", 0) or 0))
+    client_request_id = (arguments.get("client_request_id") or "").strip() or None
 
     # salary 才能用 withholding_tax_amount
     if withholding > 0 and payment_type != "salary":
@@ -1064,6 +1066,7 @@ def create_payment(arguments: dict) -> dict:
                 "tax_period": tax_period,
                 "bank_account_id": arguments.get("bank_account_id"),
                 "withholding_tax_amount": float(withholding),
+                "client_request_id": client_request_id,
                 "warnings": date_warnings,
             },
             accounting_hint=hint,
@@ -1081,6 +1084,7 @@ def create_payment(arguments: dict) -> dict:
         tax_period=tax_period,
         bank_account_id=arguments.get("bank_account_id"),
         description=arguments.get("description", ""),
+        client_request_id=client_request_id,
     )
 
     result = tool_dispatcher.execute_command(CreatePayment, data=data)
@@ -3347,6 +3351,10 @@ TOOL_TEMPLATES = [
                     "description": "缴款属期 (仅 payment_type=tax 必填), 必须与申报快照 period 完全一致",
                 },
                 "description": {"type": "string"},
+                "client_request_id": {
+                    "type": "string",
+                    "description": "付款业务唯一标识（幂等键）；同一标识重试只落一笔，不同标识的同额分期正常放行",
+                },
                 "dry_run": {"type": "boolean", "default": False},
             },
             "required": ["payment_type", "related_entity_type", "related_entity_id", "amount", "payment_date"],

@@ -23,6 +23,7 @@ from schemas import (
     PersonalAdvanceRepaymentCreate,
 )
 from services.personal_advance_link import link_existing_payment
+from services.payable_status import recalculate_payment_status
 from utils import _d, Q2
 
 
@@ -78,6 +79,9 @@ class CreatePersonalAdvanceHandler(CommandHandler):
                 advance_date=data.advance_date,
                 description=data.description,
             )
+            if payment.related_entity_type in ("expense", "purchase_order"):
+                recalculate_payment_status(
+                    db, account_id, payment.related_entity_type, payment.related_entity_id)
             log_op(db, account_id, "create", "personal_advance", advance.id,
                    f"补建个人垫付明细 {advance.advance_no} ← 付款单 #{payment.id}",
                    operator=cmd.operator)
@@ -183,6 +187,10 @@ class CreatePersonalAdvanceHandler(CommandHandler):
             "source_model": "personal_advance",
             "source_id": advance.id,
         })
+
+        if advance.settled_entity_type in ("purchase_order", "expense") and advance.settled_entity_id:
+            recalculate_payment_status(
+                db, account_id, advance.settled_entity_type, advance.settled_entity_id)
 
         log_op(db, account_id, "create", "personal_advance", advance.id,
                f"创建个人垫付:{advance.advance_no} {advance.advancer_name} {advance.amount_l1}",

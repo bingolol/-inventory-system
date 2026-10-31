@@ -19,6 +19,7 @@ from utils import Q2
 from engine_inventory import InventoryEngine
 from engine_finance import FinanceEngine
 from lineage import reads, writes, TIER_L1, TIER_L3
+from services.payable_status import snapshot as payable_snapshot
 
 
 def return_purchase_order(db, account_id, operator, order_id, return_date, reason, items):
@@ -267,10 +268,20 @@ def update_purchase_fields(db, account_id, operator, order_id, **fields):
         raise BusinessError(code=ErrorCode.ORDER_NOT_FOUND, data={"order_type": "采购单", "order_id": order_id})
 
     old_status = order.status
+    requested_payment_status = fields.get('payment_status')
+    if requested_payment_status is not None:
+        snap = payable_snapshot(db, account_id, "purchase_order", order.id)
+        if snap and requested_payment_status != snap["status"]:
+            raise BusinessError(
+                code=ErrorCode.VALIDATION_ERROR,
+                data={"details": f"采购单付款状态由累计付款自动计算（当前 {snap['status']}，剩余应付 {snap['remaining']} 元），不能手工修改；请通过付款或冲红调整",
+                      "order_id": order.id, "payment_status": snap["status"],
+                      "remaining": str(snap["remaining"])},
+                ai_instruction="STOP_RETRYING. 不要手工改付款状态；付款走 POST /api/payments，冲红走冲红入口。",
+            )
     field_map = {
         'supplier_id': fields.get('supplier_id'),
         'payment_method': fields.get('payment_method'),
-        'payment_status': fields.get('payment_status'),
         'notes': fields.get('notes'),
         'image_url': fields.get('image_url'),
         'status': fields.get('status'),

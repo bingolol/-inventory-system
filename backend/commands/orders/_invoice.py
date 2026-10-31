@@ -17,6 +17,7 @@ from utils.price import without_tax_from
 from errors import BusinessError, ErrorCode
 from schemas.invoice import validate_private_advance_purchase
 from services.personal_advance_link import create_linked_purchase_advance
+from services.payable_status import recalculate_payment_status
 
 from commands.base import Command, CommandHandler, register
 from crud.base import log_op
@@ -239,6 +240,8 @@ class CreateInvoiceHandler(CommandHandler):
                            f"发票 {db_invoice.invoice_no} 个人垫付采购生成垫付明细 {advance.advance_no}"
                            f"（垫付人 {advance.advancer_name}，垫付日期 {advance.advance_date_l1:%Y-%m-%d}）",
                            operator=cmd.operator)
+                    recalculate_payment_status(
+                        db, cmd.account_id, "purchase_order", purchase_order.id)
 
         db.flush()
         enforce_rules(db, ["AS-02"], {"invoice_id": db_invoice.id})

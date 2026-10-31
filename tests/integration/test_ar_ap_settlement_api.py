@@ -564,17 +564,19 @@ class TestSupplierAging:
         pid = _service(client, "采购多笔")
         bank = _bank_account(client)
         older = _purchase(client, name, pid, issue_date="2026-05-01")
-        _purchase(client, name, pid, gross="202.00", tax="2.00",
-                  issue_date="2026-06-20", quantity=2)
+        newer = _purchase(client, name, pid, gross="202.00", tax="2.00",
+                          issue_date="2026-06-20", quantity=2)
 
-        _payment(client, older, "150.00", "2026-06-25", bank_account_id=bank)
+        # 超额部分属于另一张采购单，必须分别登记，不能挂到已付清单据
+        _payment(client, older, "101.00", "2026-06-25", bank_account_id=bank)
+        _payment(client, newer, "49.00", "2026-06-25", bank_account_id=bank)
 
         data = _aging(client, sid, "supplier")
         assert Decimal(str(data["balance"])) == Decimal("-153.00")
         assert _bucket(data, "0-30") == Decimal("153.00")
         assert _bucket(data, "31-60") == ZERO
 
-        _payment(client, older, "153.00", "2026-06-26", bank_account_id=bank)
+        _payment(client, newer, "153.00", "2026-06-26", bank_account_id=bank)
         data = _aging(client, sid, "supplier")
         assert Decimal(str(data["balance"])) == ZERO
         assert _sum_aging(data) == ZERO

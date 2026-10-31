@@ -66,7 +66,7 @@ export function useDashboardData() {
     const saleItems = Array.isArray(salesRes?.items) ? salesRes.items : []
     const purchItems = Array.isArray(purchRes?.items) ? purchRes.items : []
     const unpaidSales = saleItems.filter(o => o.payment_status === 'unpaid')
-    const unpaidPurchases = purchItems.filter(o => o.payment_status === 'unpaid')
+    const unpaidPurchases = purchItems.filter(o => o.payment_status !== 'paid')
     const customerNames = new Set(unpaidSales.map(o => o.customer_name).filter(Boolean))
     const supplierNames = new Set(unpaidPurchases.map(o => o.supplier_name).filter(Boolean))
     receivable.value = {

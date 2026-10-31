@@ -55,7 +55,7 @@
           <template #default="{ row }">
             <ActionColumn :actions="[
               { key: 'edit', label: '编辑', type: 'primary' },
-              { key: 'pay', label: '付款', type: 'danger', show: row.payment_status === 'unpaid' },
+              { key: 'pay', label: '付款', type: 'danger', show: row.payment_status !== 'paid' },
               { key: 'reverse', label: '冲红', type: 'danger', confirm: '确定冲红此费用？' }
             ]" @click="(key) => {
               if (key === 'edit') editExpense(row)
@@ -110,6 +110,7 @@ import { useMonthTotal } from '../composables/useMonthTotal'
 import { useEnumsStore } from '../stores/enums'
 import { handleError } from '../utils/errorHandler'
 import { generateYears, nowLocal } from '../utils/date'
+import { newRequestId } from '../utils/requestId'
 import StatCards from '../components/StatCards.vue'
 import PageHeader from '../components/PageHeader.vue'
 import FilterBar from '../components/FilterBar.vue'
@@ -130,6 +131,7 @@ const { bankAccounts, loadBankAccounts } = useBankAccounts()
 const paymentDialogVisible = ref(false)
 const paymentTarget = ref(null)
 const paymentForm = ref({ amount: 0, payment_date: '', payment_method: 'company', advancer_name: '', bank_account_id: null, description: '' })
+const paymentRequestId = ref('')
 const paymentFormRef = ref(null)
 const paymentSubmitting = ref(false)
 const paymentRules = {
@@ -155,6 +157,8 @@ watch(
     if (method === 'private_advance') paymentForm.value.bank_account_id = null
   }
 )
+
+watch(paymentForm, () => { paymentRequestId.value = newRequestId() }, { deep: true })
 
 years.value = generateYears(-2, 0)
 
@@ -216,6 +220,7 @@ const openPaymentDialog = async (row) => {
     bank_account_id: null,
     description: `费用 ${row.category} 付款`
   }
+  paymentRequestId.value = newRequestId()
   await loadBankAccounts()
   paymentFormRef.value?.clearValidate?.()
   paymentDialogVisible.value = true
@@ -234,6 +239,7 @@ const confirmPayment = async () => {
     await paymentsApi.createPayment({
       payment_type: 'expense', related_entity_type: 'expense',
       related_entity_id: paymentTarget.value.id,
+      client_request_id: paymentRequestId.value || newRequestId(),
       ...payload
     })
     ElMessage.success('付款成功')

@@ -122,7 +122,7 @@ AI_CAPABILITIES: list[Capability] = [
     Capability("POST",   "/api/personal",            "创建个人流水记录"),
     Capability("PUT",    "/api/personal/{tx_id}",    "更新个人流水记录"),
     # ── 付款 / 收款 ──
-    Capability("POST",   "/api/payments",            "创建付款", params_hint="payment_method=private_advance 时必须提供 advancer_name（实际垫付人），系统自动生成垫付明细且不扣公司银行"),
+    Capability("POST",   "/api/payments",            "创建付款（按该费用/采购单累计剩余应付核对；已付清或超额阻断；client_request_id 为付款唯一标识，重试只落一笔）", params_hint="payment_method=private_advance 时必须提供 advancer_name（实际垫付人），系统自动生成垫付明细且不扣公司银行；client_request_id 可选，用于重试去重"),
     Capability("POST",   "/api/receipts",            "创建收款"),
     Capability("POST",   "/api/receipts/{id}/reverse", "红冲收款"),
     Capability("POST",   "/api/payments/{id}/reverse", "红冲付款"),
