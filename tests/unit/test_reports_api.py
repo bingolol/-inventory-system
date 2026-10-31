@@ -104,6 +104,9 @@ def test_bs_no_trace_returns_flat(api_test_db):
 
     assert isinstance(result["total_assets"], float)
     assert isinstance(result["accounts_receivable"], float)
+    # 种子精确值回归（#122）：1002 借 50000 + 1122 借 11300
+    assert result["total_assets"] == 61300
+    assert result["accounts_receivable"] == 11300
 
 
 def test_bs_trace_returns_nested(api_test_db):
@@ -121,6 +124,10 @@ def test_bs_trace_returns_nested(api_test_db):
     assert isinstance(result["accounts_receivable"], dict)
     assert "value" in result["accounts_receivable"]
     assert "contributions" in result["accounts_receivable"]
+    # value 精确值 + 贡献归属（#122）：AR 唯一来源是 SALE-001 的 1122 借方
+    assert result["accounts_receivable"]["value"] == 11300
+    assert len(result["accounts_receivable"]["contributions"]) == 1
+    assert result["accounts_receivable"]["contributions"][0]["move_name"] == "SALE-001"
 
 
 def test_is_trace_returns_nested(api_test_db):
@@ -139,6 +146,8 @@ def test_is_trace_returns_nested(api_test_db):
     assert isinstance(result["revenue"], dict)
     assert "contributions" in result["revenue"]
     assert len(result["revenue"]["contributions"]) > 0
+    # 种子期间收入 = 6001 贷方 10000（#122 精确值）
+    assert result["revenue"]["value"] == 10000
 
 
 def test_bs_balanced(api_test_db):

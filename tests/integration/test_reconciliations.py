@@ -52,6 +52,8 @@ class TestReconciliationDetail:
         assert data["party_type"] == "supplier"
         assert "items" in data
         assert "opening_balance" in data
+        # 新建往来无发生额（#122）
+        assert data["opening_balance"] == 0
 
     def test_customer_detail_found(self, client):
         cid, _ = api_create_customer(client, HEADERS)
@@ -59,6 +61,8 @@ class TestReconciliationDetail:
         assert resp.status_code == 200
         data = resp.json()
         assert data["party_type"] == "customer"
+        # 新建往来无发生额（#122）
+        assert data["opening_balance"] == 0
 
     def test_detail_invalid_dates(self, client):
         resp = client.get("/api/reconciliations/detail?party_type=supplier&partner_id=1&start_date=abc&end_date=def", headers=HEADERS)

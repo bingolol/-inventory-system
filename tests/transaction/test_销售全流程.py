@@ -299,26 +299,34 @@ class Test创建销售单:
 
     def test_t3_truth_source_multiple_products(self, client, db, ids):
         """多商品 StockMove 与 Inventory 一致"""
+        checked = 0
         for label, pid in [("商品A", ids["pid"]), ("商品B", ids["pid2"])]:
             inv = db.query(Inventory).filter(
                 Inventory.product_id == pid, Inventory.account_id == 1
             ).first()
             if inv is None:
                 continue
+            checked += 1
             sm_sum = db.query(sqlfunc.sum(StockMove.quantity_l1)).filter(
                 StockMove.product_id == pid, StockMove.account_id == 1
             ).scalar() or 0
             assert sm_sum == Decimal(str(inv.quantity_l4)), \
                 f"{label}: StockMove({sm_sum}) ≠ Inventory({inv.quantity_l4})"
+        assert checked > 0, "两个商品均无库存记录，真相源校验空转（#122 H-5）"
 
     def test_t5_ar_equals_unpaid_orders(self, client, db, ids):
-        """应收账款（仅检查BS正确性，不跨源比对）"""
+        """应收账款 = 未收销售单合计（跨源精确比对）"""
         resp = client.get("/api/financial-reports/balance-sheet",
                           params={"date": "2026-12-31"}, headers=HEADERS)
         assert resp.status_code == 200, f"资产负债表接口失败: {resp.text}"
         ar_reported = round2(Decimal(str(resp.json().get("accounts_receivable", 0))))
-        # BS AR >= 0 作为基本合理性检查
-        assert ar_reported >= Decimal("0"), f"AR为负数: {ar_reported}"
+        # 从 SaleOrder 表算未收合计（未取消且未收款的单）
+        unpaid = Decimal("0")
+        for o in db.query(SaleOrder).filter(SaleOrder.status != OrderStatus.CANCELLED).all():
+            if o.payment_status != "paid":
+                unpaid += Decimal(str(o.total_price_l1))
+        assert ar_reported == round2(unpaid), \
+            f"报表 AR({ar_reported}) ≠ 未收销售单合计({round2(unpaid)})"
 
     @pytest.mark.golden
     def test_t1_net_profit_equals_retained_earnings_delta(self, client, db, ids):
@@ -401,8 +409,11 @@ class Test取消恢复销售单:
         order = db.query(SaleOrder).filter(SaleOrder.id == sale_id).first()
         assert order.status == OrderStatus.COMPLETED
 
-    def test_cancel_already_cancelled_blocked(self, client, db, ids):
-        """重复取消已取消的销售单 → 422"""
+    def test_repeat_cancel_is_idempotent(self, client, db, ids):
+        """重复 PUT cancelled 幂等返回 200（changes 空），且不二次回补库存
+
+        注意与命令层显式 CancelOrder 的重复取消（BusinessError → 422）不同路径。
+        """
         _purchase_stock(client, ids)
         resp = client.post("/api/invoices/quick", json={
             "invoice_no": uniq("INV-OUT-CNL2"), "direction": "out", "invoice_type": "ordinary",
@@ -417,8 +428,16 @@ class Test取消恢复销售单:
         resp = client.put(f"/api/sales/{sale_id}", json={"status": "cancelled"}, headers=HEADERS)
         assert resp.status_code == 200
 
+        stock_before = db.query(Inventory).filter(
+            Inventory.product_id == ids["pid"]).first().quantity_l4
         resp = client.put(f"/api/sales/{sale_id}", json={"status": "cancelled"}, headers=HEADERS)
-        assert resp.status_code in (200, 422), f"重复取消应报错: {resp.text}"
+        # 产品口径（实测确认）：API 层重复置 cancelled 幂等返回 200
+        assert resp.status_code == 200, f"重复取消应幂等: {resp.text}"
+        # 状态机回归：幂等不得二次回补库存（#122 高 1）
+        db.expire_all()
+        stock_after = db.query(Inventory).filter(
+            Inventory.product_id == ids["pid"]).first().quantity_l4
+        assert stock_after == stock_before, "重复取消不应二次回补库存"
 
     def test_cancel_restores_inventory(self, client, db, ids):
         """取消→库存回补，恢复→重新扣减"""

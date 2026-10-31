@@ -241,6 +241,10 @@ class Test业务入口拦截:
             assert "AS-05" in base_src, "record_depreciation 委托链缺失 AS-05 守卫"
             # 同时确认 record_depreciation 确实委托给了 _record_depreciation
             assert "_record_depreciation" in dep_src, "record_depreciation 未委托给 _record_depreciation"
+        else:
+            # 直接实现路径：守卫已在子类源码（#120 H-5 双分支断言）
+            assert "enforce_rules" in dep_src
+            assert "AS-05" in dep_src
 
         disposal_src = inspect.getsource(engine_fixed_asset.FixedAssetEngine.record_disposal)
         assert "enforce_rules" in disposal_src

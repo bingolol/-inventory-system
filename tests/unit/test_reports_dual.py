@@ -88,9 +88,9 @@ def test_dual_source_both_mode(both_db):
     # secondary = 总账口径（222103 credit=1300）
     assert "_vat_net" in result
     assert "verification" in result["_vat_net"]
-    # primary 值随源模式
-    if result["_vat_net"]["value"] == 0:
-        assert result["_vat_net"]["verification"]["ledger_value"] == 1300
+    # primary 值随源模式（前提显式断言，#120 H-5）
+    assert result["_vat_net"]["value"] == 0, "both 模式无发票数据时 primary 应为 0"
+    assert result["_vat_net"]["verification"]["ledger_value"] == 1300
     assert abs(result["_vat_net"]["verification"]["diff"]) > 0  # 发票口径≠总账口径（无发票数据时）
 
 

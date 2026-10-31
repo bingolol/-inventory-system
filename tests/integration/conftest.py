@@ -60,14 +60,14 @@ def _reset_db():
     Base.metadata.create_all(bind=_temp_engine)
     init_db()
 
-    # 每次函数都创建默认账本
+    # 每个测试类都创建默认账本
     db = database.SessionLocal()
     try:
         ensure_default_account(db)
     finally:
         db.close()
 
-    # 每次函数重新覆盖依赖注入
+    # 每个测试类重新覆盖依赖注入
     def _get_db():
         db = database.SessionLocal()
         try:

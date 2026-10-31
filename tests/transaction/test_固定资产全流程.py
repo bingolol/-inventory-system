@@ -64,6 +64,10 @@ class Test创建固定资产:
         asset_id = r.json().get("entity_id") or r.json().get("data", {}).get("id") or r.json().get("id")
         r2 = client.post(f"/api/fixed-assets/{asset_id}/dispose?disposal_date=2026-12-31&disposal_price=0", headers=HEADERS)
         assert r2.status_code == 200, r2.text
+        # 状态联动回读（#122）：处置后资产应转"报废"（无单条端点，列表过滤）
+        listing = client.get("/api/fixed-assets", headers=HEADERS).json()["items"]
+        target = next(a for a in listing if a["id"] == asset_id)
+        assert target["status"] == "报废"
 
     def test_dispose_nonexistent_returns_404(self, client):
         r = client.post("/api/fixed-assets/999999/dispose?disposal_date=2026-12-31", headers=HEADERS)

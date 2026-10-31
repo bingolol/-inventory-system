@@ -24,3 +24,15 @@ def db():
         yield session
     finally:
         session.close()
+
+
+@pytest.fixture(scope="session")
+def catalog():
+    """默认知识目录：全 quick 层共享一次加载（只读对象）。
+
+    load_default_catalog 单次 ~1.2s，function 级 fixture 让 knowledge 域
+    60+ 条用例重复加载 70-90s（#121 quick 瘦身）。
+    """
+    from knowledge.catalog import load_default_catalog
+
+    return load_default_catalog()
