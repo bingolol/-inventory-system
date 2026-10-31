@@ -19,6 +19,7 @@ from engine_finance import FinanceEngine
 from engine_inventory import InventoryEngine
 from enums import OrderStatus
 from events import on
+from operation_result import EntityType
 
 
 PRIORITY_INVENTORY = 10
@@ -48,7 +49,7 @@ def handle_sale_order_created_inventory(
                 account_id=account_id,
                 product_id=item.product_id,
                 quantity=item.quantity_l1,
-                source_type="sale_order",
+                source_type=EntityType.SALE_ORDER.value,
                 source_id=order.id,
                 operator=operator,
                 move_date=order.sale_date_l1,
@@ -89,7 +90,7 @@ def handle_purchase_order_created_inventory(
                 product_id=item.product_id,
                 quantity=item.quantity_l1,
                 unit_price=unit_cost,
-                source_type="purchase_order",
+                source_type=EntityType.PURCHASE_ORDER.value,
                 source_id=order.id,
                 tax_rate=item.tax_rate_l1,
                 operator=operator,
@@ -122,7 +123,7 @@ def handle_sale_order_cancel_inventory(
             product_id=item.product_id,
             quantity=item.quantity_l1,
             unit_cost=item.unit_cost_l2 or Decimal("0"),
-            source_type="sale_order",
+            source_type=EntityType.SALE_ORDER.value,
             source_id=order.id,
             operator=operator,
             force=True,
@@ -166,7 +167,7 @@ def handle_purchase_order_cancel_inventory(
                 product_id=item.product_id,
                 quantity=item.quantity_l1,
                 unit_cost=Decimal("0"),
-                source_type="purchase_order",
+                source_type=EntityType.PURCHASE_ORDER.value,
                 source_id=order.id,
                 operator=operator,
                 force=True,
@@ -219,7 +220,7 @@ def handle_sale_order_restored_inventory(
                 account_id=account_id,
                 product_id=item.product_id,
                 quantity=item.quantity_l1,
-                source_type="sale_order",
+                source_type=EntityType.SALE_ORDER.value,
                 source_id=order.id,
                 operator=operator,
                 move_date=order.sale_date_l1,

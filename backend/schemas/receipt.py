@@ -4,6 +4,7 @@ from pydantic import BaseModel, Field, ConfigDict, model_validator
 from typing import Optional
 from datetime import datetime
 from decimal import Decimal
+from operation_result import EntityType
 
 
 class ReceiptBase(BaseModel):
@@ -25,7 +26,7 @@ class ReceiptBase(BaseModel):
     def _apply_sale_order_shortcut(self):
         if self.sale_order_id is not None:
             self.receipt_type = "sale"
-            self.related_entity_type = "sale_order"
+            self.related_entity_type = EntityType.SALE_ORDER.value
             self.related_entity_id = self.sale_order_id
         else:
             if not self.receipt_type or not self.related_entity_type or self.related_entity_id is None:

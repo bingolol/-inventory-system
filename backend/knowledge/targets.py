@@ -1,5 +1,6 @@
 """知识规则可关联的目标：报表行、科目、税种、业务场景、交易场景。"""
 from knowledge.report_rows import TEMPLATE_REPORT_ROWS
+from operation_result import EntityType
 
 TAX_TYPES = ('vat', 'surcharge', 'cit', 'iit')
 BUSINESS_SCENES = ('small_scale', 'general', 'wage', 'export_or_exempt')
@@ -10,10 +11,10 @@ TRANSACTION_SCENES = (
     ('sales_return', '退货'),
     ('discount', '折扣'),
     ('wage', '工资'),
-    ('fixed_asset', '固定资产'),
+    (EntityType.FIXED_ASSET.value, '固定资产'),
     ('intangible_asset', '无形资产'),
-    ('expense', '费用'),
-    ('personal_advance', '个人垫付'),
+    (EntityType.EXPENSE.value, '费用'),
+    (EntityType.PERSONAL_ADVANCE.value, '个人垫付'),
     ('asset_impairment', '资产减值'),
     ('non_operating', '营业外'),
     ('deemed_sale', '视同销售'),

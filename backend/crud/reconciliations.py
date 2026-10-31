@@ -17,6 +17,7 @@ from services.payable_status import paid_amount as payable_paid_amount
 from utils import _d, Q2
 from errors import BusinessError, ErrorCode
 from crud.invoice_linkage import has_invoice as linkage_has_invoice
+from operation_result import EntityType
 
 _PARTY_CONFIG = {
     "supplier": {
@@ -59,7 +60,7 @@ def _order_paid(db: Session, account_id: int, cfg: dict, order) -> Decimal:
     """供应商按累计净付款；客户沿用原整单状态口径。"""
     total = _d(order.total_price_l1)
     if _is_supplier(cfg):
-        return min(payable_paid_amount(db, account_id, "purchase_order", order.id), total)
+        return min(payable_paid_amount(db, account_id, EntityType.PURCHASE_ORDER.value, order.id), total)
     return total if order.payment_status == PaymentStatus.PAID else Decimal("0")
 
 
@@ -225,7 +226,7 @@ def get_reconciliation_detail(db: Session, account_id: int, party_type: str, par
             "date": i.issue_date_l1.strftime("%Y-%m-%d") if i.issue_date_l1 else "",
             "description": f"发票 {i.invoice_no}",
             "amount": i.amount_with_tax_l1,
-            "payment_status": "invoice",
+            "payment_status": EntityType.INVOICE.value,
             "has_invoice": True,
             "notes": i.notes or ""
         })

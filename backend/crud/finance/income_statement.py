@@ -15,6 +15,7 @@ from ._snapshot import LedgerSnapshot
 from ._profit import compute_cumulative_profit
 from ._non_operating import classify_non_operating_expense, serialize_lines
 from account_codes import ACCUMULATED_DEPRECIATION, ADMINISTRATIVE_EXPENSES, ASSET_DISPOSAL_GAINS, FINANCIAL_EXPENSES, INCOME_TAX_EXPENSE, MAIN_BUSINESS_COST, MAIN_BUSINESS_INCOME, NON_OPERATING_EXPENSES, NON_OPERATING_INCOME, OTHER_BUSINESS_INCOME, SELLING_EXPENSES, TAXES_AND_SURCHARGES_EXPENSE, TAX_LATE_FEE_EXPENSE, TAX_SURCHARGE_CITY_CONSTRUCTION, TAX_SURCHARGE_CONSUMPTION, TAX_SURCHARGE_EDUCATION, TAX_SURCHARGE_ENVIRONMENTAL, TAX_SURCHARGE_LAND_VALUE_ADDED, TAX_SURCHARGE_LOCAL_EDUCATION, TAX_SURCHARGE_PROPERTY, TAX_SURCHARGE_RESOURCE, TAX_SURCHARGE_STAMP_DUTY, TAX_SURCHARGE_URBAN_LAND_USE, TAX_SURCHARGE_VEHICLE_AND_VESSEL
+from operation_result import EntityType
 
 # 损益类科目清单（与 _profit.py 保持一致，用于独立总账直查校验）
 _REVENUE_CODES = [MAIN_BUSINESS_INCOME, OTHER_BUSINESS_INCOME]
@@ -49,7 +50,7 @@ def _confirmed_expense_details(db: Session, account_id: int, ledger: Ledger,
         AccountMove, AccountMoveLine.move_id == AccountMove.id).join(
         LedgerAccount, AccountMoveLine.ledger_account_id == LedgerAccount.id).join(
         origin, origin.id == case((AccountMove.is_reversal == True, AccountMove.reversed_entry_id), else_=AccountMove.id)).outerjoin(
-        models.Expense, (origin.source_model == 'expense') & (models.Expense.id == origin.source_id)
+        models.Expense, (origin.source_model == EntityType.EXPENSE.value) & (models.Expense.id == origin.source_id)
         & (models.Expense.account_id == account_id)).filter(
         AccountMove.ledger_id == ledger.id, origin.ledger_id == ledger.id, LedgerAccount.ledger_id == ledger.id,
         LedgerAccount.code.in_([ADMINISTRATIVE_EXPENSES, SELLING_EXPENSES]), AccountMove.date_l1 >= start_dt.date(),
@@ -63,7 +64,7 @@ def _confirmed_expense_details(db: Session, account_id: int, ledger: Ledger,
         detail = categories.get(category)
         if detail and detail[0] == code:
             totals[detail[1]] += amount
-        elif (source_model == 'expense' and category in other_categories) or source_model in {
+        elif (source_model == EntityType.EXPENSE.value and category in other_categories) or source_model in {
             'fixed_asset_depreciation', 'intangible_asset_amortization'}:
             continue
         else:

@@ -17,6 +17,7 @@ from decimal import Decimal
 from typing import Any, Dict, List, Optional, Tuple
 
 from .dsl import Field, Source, Formula, Bucket, Part
+from operation_result import EntityType
 
 
 # ═══════════════════════════════════════════════════════════════
@@ -280,7 +281,7 @@ class ReportReconciliation:
         self._period_end = snapshot._period_end
 
     def reconcile(self, fields: List[Field], engine_values: Dict[str, Decimal],
-                  source_mode: str = "invoice") -> ReconciliationResult:
+                  source_mode: str = EntityType.INVOICE.value) -> ReconciliationResult:
         """对账主入口
 
         Args:

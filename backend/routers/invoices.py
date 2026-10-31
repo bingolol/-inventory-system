@@ -255,7 +255,7 @@ async def quick_create_invoice(
                     asset_status=fa.asset_status,
                 )
                 result = dispatch(cmd, db)
-                db_invoice = result["invoice"]
+                db_invoice = result[EntityType.INVOICE.value]
                 db_asset = result["asset"]
             else:
                 cmd = CreateInvoice(
@@ -315,10 +315,10 @@ async def quick_create_invoice(
         data=_invoice_to_out(db_invoice, db).model_dump(),
     )
     out = op.to_dict()
-    if db_invoice.related_order_id and db_invoice.related_order_type == "sale_order":
+    if db_invoice.related_order_id and db_invoice.related_order_type == EntityType.SALE_ORDER.value:
         out["sale_order_id"] = db_invoice.related_order_id
     if db_asset is not None:
-        out["data"]["fixed_asset"] = {
+        out["data"][EntityType.FIXED_ASSET.value] = {
             "id": db_asset.id,
             "asset_code": db_asset.asset_code,
             "name": db_asset.name,

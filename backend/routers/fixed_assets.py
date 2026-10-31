@@ -24,6 +24,7 @@ from commands.fixed_asset_commands import (
     DisposeFixedAsset,
 )
 from finance_integration import post_journal
+from operation_result import EntityType
 
 router = APIRouter()
 
@@ -87,7 +88,7 @@ def create_fixed_asset(
             "asset_id": asset.id,
             "original_value": data.original_value,
             "date": data.start_date,
-            "source_model": "fixed_asset",
+            "source_model": EntityType.FIXED_ASSET.value,
             "source_id": asset.id,
             "payment_method": data.payment_method,
         }
@@ -96,12 +97,12 @@ def create_fixed_asset(
         else:
             # 无供应商字段的直接路由按资产本身挂往来，付款结算沿同资产往来核销
             journal_source["partner_id"] = asset.id
-            journal_source["partner_type"] = "fixed_asset"
+            journal_source["partner_type"] = EntityType.FIXED_ASSET.value
         if tax_amount > 0:
             journal_source["tax_amount"] = tax_amount
             journal_source.setdefault("amount_with_tax", with_tax_from(data.original_value, tax_amount))
             journal_source["account_config"] = {"enable_vat_deduction": True}
-        post_journal(db, account_id, "fixed_asset_purchase", journal_source)
+        post_journal(db, account_id, EntityType.FIXED_ASSET_PURCHASE.value, journal_source)
         if data.payment_method == "private_advance":
             # 明细不单独过账：2241 负债由资产凭证承载，明细负责按人偿还台账
             create_linked_asset_advance(db, account_id, asset, advancer_name=advancer_name)
@@ -226,7 +227,7 @@ def update_asset_with_invoice(
         result = dispatch_safe(cmd, db, "更新固定资产失败，请检查输入数据")
 
     asset = result["asset"]
-    invoice = result["invoice"]
+    invoice = result[EntityType.INVOICE.value]
     db.refresh(asset)
     if invoice:
         db.refresh(invoice)
@@ -234,7 +235,7 @@ def update_asset_with_invoice(
     return {
         "message": "固定资产更新成功",
         "asset": _to_out(asset).model_dump(),
-        "invoice": {
+        EntityType.INVOICE.value: {
             "id": invoice.id,
             "invoice_no": invoice.invoice_no,
             "amount_without_tax": float(invoice.amount_without_tax_l1),

@@ -96,15 +96,15 @@ class CreateExpenseHandler(CommandHandler):
         # 2202 应付用费用单自身做稳定往来键，付款才能按分摊逐条定向核销；
         # 2241/2211 由垫付明细、工资流程跟踪，不挂费用往来键。
         payable_key = credit_code == ACCOUNTS_PAYABLE
-        post_journal(db, account_id, "expense", {
+        post_journal(db, account_id, EntityType.EXPENSE.value, {
             "amount": db_expense.amount_l1,
             "date": db_expense.expense_date_l1.strftime("%Y-%m-%d") if db_expense.expense_date_l1 else "",
             "expense_account_code": expense_code,
             "credit_account_code": credit_code,
             "bank_account_id": None,
             "partner_id": db_expense.id if payable_key else None,
-            "partner_type": "expense" if payable_key else None,
-            "source_model": "expense",
+            "partner_type": EntityType.EXPENSE.value if payable_key else None,
+            "source_model": EntityType.EXPENSE.value,
             "source_id": db_expense.id,
         })
 
@@ -112,7 +112,7 @@ class CreateExpenseHandler(CommandHandler):
         if private_advance:
             linked_advance = create_linked_expense_advance(db, account_id, db_expense, expense.advancer_name, expense_code)
 
-        log_op(db, account_id, "create", "expense", db_expense.id,
+        log_op(db, account_id, "create", EntityType.EXPENSE.value, db_expense.id,
              f"创建费用:{db_expense.category} {db_expense.amount_l1}", operator=cmd.operator)
 
         db.refresh(db_expense)
@@ -130,7 +130,7 @@ class CreateExpenseHandler(CommandHandler):
                 "functional_category": db_expense.functional_category,
                 "amount": float(db_expense.amount_l1),
                 "expense_date": db_expense.expense_date_l1.isoformat() if db_expense.expense_date_l1 else None,
-                "has_invoice": linkage_has_invoice(db, account_id, "expense", db_expense.id),
+                "has_invoice": linkage_has_invoice(db, account_id, EntityType.EXPENSE.value, db_expense.id),
                 "payment_method": db_expense.payment_method,
                 "payment_status": db_expense.payment_status,
                 "description": db_expense.description,
@@ -185,7 +185,7 @@ class UpdateExpenseHandler(CommandHandler):
         for field_name, value in update_data.items():
             setattr(expense, field_name, value)
 
-        log_op(db, account_id, "update", "expense", expense.id,
+        log_op(db, account_id, "update", EntityType.EXPENSE.value, expense.id,
              f"更新费用:{expense.category} {expense.amount_l1}", operator=cmd.operator)
         db.refresh(expense)
 
@@ -245,14 +245,14 @@ class ReverseExpenseHandler(CommandHandler):
                     data={"details": "该费用关联的垫付明细存在未冲红偿还，请先冲红偿还记录"},
                     ai_instruction=f"STOP_RETRYING. 请先冲红垫付明细 #{advance.id} 的全部偿还记录。")
 
-        reverse_journal(db, account_id, "expense", expense_id)
+        reverse_journal(db, account_id, EntityType.EXPENSE.value, expense_id)
         if advance:
             advance.is_reversed = True
             advance.reversed_at = datetime.now()
         expense.is_reversed = True
         expense.reversed_at = datetime.now()
 
-        log_op(db, account_id, "reverse", "expense", expense_id,
+        log_op(db, account_id, "reverse", EntityType.EXPENSE.value, expense_id,
              f"红冲费用: {expense.category} {expense.amount_l1}", operator=cmd.operator)
 
         return OperationResult(
@@ -298,7 +298,7 @@ class DeleteExpenseHandler(CommandHandler):
             delete_old_image(expense.image_url)
 
         db.delete(expense)
-        log_op(db, account_id, "delete", "expense", expense.id,
+        log_op(db, account_id, "delete", EntityType.EXPENSE.value, expense.id,
              f"删除费用:{expense.category} {expense.amount_l1}", operator=cmd.operator)
 
         return OperationResult(
@@ -379,14 +379,14 @@ def _payment_idempotency_key(data: PaymentCreate) -> str:
     # 只在确实带分摊时追加：无分摊请求保持原自动键，旧付款重试不会算成新键。
     if data.expense_allocations:
         fields += (tuple(_allocation_key(data)),)
-    return _fingerprint("payment", fields)
+    return _fingerprint(EntityType.PAYMENT.value, fields)
 
 
 def _receipt_idempotency_key(data: ReceiptCreate) -> str:
     explicit = (data.idempotency_key or "").strip()
     if explicit:
         return f"key:{explicit}"
-    return _fingerprint("receipt", (
+    return _fingerprint(EntityType.RECEIPT.value, (
         data.receipt_type,
         data.related_entity_type,
         data.related_entity_id,
@@ -660,7 +660,7 @@ def _expense_allocation_plan(db: Any, account_id: int, data: PaymentCreate):
     items = data.expense_allocations
     if not items:
         return None
-    if data.payment_type != "expense" or data.related_entity_type != "expense":
+    if data.payment_type != EntityType.EXPENSE.value or data.related_entity_type != EntityType.EXPENSE.value:
         raise BusinessError(
             code=ErrorCode.VALIDATION_ERROR,
             data={"details": "expense_allocations 只用于费用付款（payment_type=expense 且关联费用单）"},
@@ -761,13 +761,13 @@ class CreatePaymentHandler(CommandHandler):
         else:
             debit_lines = None
 
-        if data.payment_type == "expense" and data.related_entity_type != "expense":
+        if data.payment_type == EntityType.EXPENSE.value and data.related_entity_type != EntityType.EXPENSE.value:
             raise BusinessError(
                 code=ErrorCode.VALIDATION_ERROR,
                 data={"details": f"expense 付款必须关联费用单，收到 {data.related_entity_type}"},
                 ai_instruction="STOP_RETRYING. 费用付款的 related_entity_type 必须是 expense。",
             )
-        if data.payment_type == "purchase" and data.related_entity_type not in ("purchase_order", "fixed_asset"):
+        if data.payment_type == "purchase" and data.related_entity_type not in (EntityType.PURCHASE_ORDER.value, EntityType.FIXED_ASSET.value):
             raise BusinessError(
                 code=ErrorCode.VALIDATION_ERROR,
                 data={"details": f"purchase 付款必须关联采购单或固定资产，收到 {data.related_entity_type}"},
@@ -795,12 +795,12 @@ class CreatePaymentHandler(CommandHandler):
             )
 
         expense = purchase_order = fixed_asset = None
-        if data.related_entity_type == "expense":
+        if data.related_entity_type == EntityType.EXPENSE.value:
             expense = db.query(Expense).filter(
                 Expense.id == data.related_entity_id,
                 Expense.account_id == account_id,
             ).first()
-        elif data.related_entity_type == "purchase_order":
+        elif data.related_entity_type == EntityType.PURCHASE_ORDER.value:
             purchase_order = db.query(PurchaseOrder).filter(
                 PurchaseOrder.id == data.related_entity_id,
                 PurchaseOrder.account_id == account_id,
@@ -811,7 +811,7 @@ class CreatePaymentHandler(CommandHandler):
                     data={"status": "已取消", "action": "付款"},
                     ai_instruction="STOP_RETRYING. 已取消的采购单不能付款；请确认对应的有效采购单。",
                 )
-        elif data.related_entity_type == "fixed_asset":
+        elif data.related_entity_type == EntityType.FIXED_ASSET.value:
             if data.payment_type != "purchase":
                 raise BusinessError(
                     code=ErrorCode.VALIDATION_ERROR,
@@ -828,7 +828,7 @@ class CreatePaymentHandler(CommandHandler):
             existing_payment = db.query(Payment.id).filter(
                 Payment.account_id == account_id,
                 Payment.payment_type == "purchase",
-                Payment.related_entity_type == "fixed_asset",
+                Payment.related_entity_type == EntityType.FIXED_ASSET.value,
                 Payment.related_entity_id == fixed_asset.id,
             ).first()
             if existing_payment:
@@ -841,7 +841,7 @@ class CreatePaymentHandler(CommandHandler):
             asset_invoice = db.query(Invoice).filter(
                 Invoice.account_id == account_id,
                 Invoice.direction == "in",
-                Invoice.related_order_type == "fixed_asset",
+                Invoice.related_order_type == EntityType.FIXED_ASSET.value,
                 Invoice.related_order_id == fixed_asset.id,
                 Invoice.is_normal_invoice == True,
             ).order_by(Invoice.id.desc()).first()
@@ -875,7 +875,7 @@ class CreatePaymentHandler(CommandHandler):
 
         allocation_plan = _expense_allocation_plan(db, account_id, data)
 
-        if data.payment_type == "expense":
+        if data.payment_type == EntityType.EXPENSE.value:
             if not expense:
                 raise BusinessError(code=ErrorCode.ORDER_NOT_FOUND,
                     data={"order_type": "费用", "order_id": data.related_entity_id})
@@ -884,17 +884,17 @@ class CreatePaymentHandler(CommandHandler):
                 # 不用付款总额去撞单张费用的剩余额。
                 for allocation_expense, allocation_amount in allocation_plan:
                     ensure_payment_within_remaining(
-                        db, account_id, "expense", allocation_expense.id,
+                        db, account_id, EntityType.EXPENSE.value, allocation_expense.id,
                         allocation_amount, entity=allocation_expense)
             else:
                 ensure_payment_within_remaining(
-                    db, account_id, "expense", expense.id, data.amount, entity=expense)
-        elif data.payment_type == "purchase" and data.related_entity_type == "purchase_order":
+                    db, account_id, EntityType.EXPENSE.value, expense.id, data.amount, entity=expense)
+        elif data.payment_type == "purchase" and data.related_entity_type == EntityType.PURCHASE_ORDER.value:
             if not purchase_order:
                 raise BusinessError(code=ErrorCode.ORDER_NOT_FOUND,
                     data={"order_type": "采购单", "order_id": data.related_entity_id})
             ensure_payment_within_remaining(
-                db, account_id, "purchase_order", purchase_order.id, data.amount,
+                db, account_id, EntityType.PURCHASE_ORDER.value, purchase_order.id, data.amount,
                 entity=purchase_order)
 
         bank_account_id = None
@@ -938,25 +938,25 @@ class CreatePaymentHandler(CommandHandler):
                 transaction_date=data.payment_date,
                 description=f"付款: {data.description}",
                 flow_category="operating",
-                related_entity_type="payment",
+                related_entity_type=EntityType.PAYMENT.value,
                 related_entity_id=payment.id,
             )
             payment.bank_transaction_id = bank_transaction.id
 
-        if data.payment_type == "expense" and allocation_plan:
+        if data.payment_type == EntityType.EXPENSE.value and allocation_plan:
             for allocation_expense, _allocation_amount in allocation_plan:
-                recalculate_payment_status(db, account_id, "expense", allocation_expense.id)
-        elif expense and data.payment_type == "expense":
-            recalculate_payment_status(db, account_id, "expense", expense.id)
+                recalculate_payment_status(db, account_id, EntityType.EXPENSE.value, allocation_expense.id)
+        elif expense and data.payment_type == EntityType.EXPENSE.value:
+            recalculate_payment_status(db, account_id, EntityType.EXPENSE.value, expense.id)
 
         if purchase_order and data.payment_type == "purchase":
-            recalculate_payment_status(db, account_id, "purchase_order", purchase_order.id)
+            recalculate_payment_status(db, account_id, EntityType.PURCHASE_ORDER.value, purchase_order.id)
 
         if allocation_plan:
             # 每条分摊一条 2202 借方行，各自挂费用往来键，逐条定向核销。
             debit_lines = [
                 {"account_code": ACCOUNTS_PAYABLE, "amount": allocation_amount,
-                 "partner_id": allocation_expense.id, "partner_type": "expense"}
+                 "partner_id": allocation_expense.id, "partner_type": EntityType.EXPENSE.value}
                 for allocation_expense, allocation_amount in allocation_plan
             ]
             debit_code = ACCOUNTS_PAYABLE
@@ -964,7 +964,7 @@ class CreatePaymentHandler(CommandHandler):
             debit_code = PAYROLL_PAYABLE
         elif data.payment_type == "tax":
             debit_code = None
-        elif data.payment_type == "expense" and expense:
+        elif data.payment_type == EntityType.EXPENSE.value and expense:
             debit_code = OTHER_PAYABLES if expense.payment_method == "private_advance" else ACCOUNTS_PAYABLE
         elif data.payment_type == "purchase" and purchase_order:
             debit_code = OTHER_PAYABLES if purchase_order.payment_method == "private_advance" else ACCOUNTS_PAYABLE
@@ -975,7 +975,7 @@ class CreatePaymentHandler(CommandHandler):
         partner_type = "supplier"
         if debit_code == OTHER_PAYABLES:
             partner_id, partner_type = None, "advancer"
-        elif debit_code == ACCOUNTS_PAYABLE and data.related_entity_type in ('purchase_order', 'expense', 'fixed_asset'):
+        elif debit_code == ACCOUNTS_PAYABLE and data.related_entity_type in (EntityType.PURCHASE_ORDER.value, EntityType.EXPENSE.value, EntityType.FIXED_ASSET.value):
             from crud.business_settlement import payable_partner
             # 往来类型与应付贷方行保持一致：费用是 expense+费用ID，采购是 supplier。
             partner_id, partner_type = payable_partner(db, account_id, data.related_entity_type, data.related_entity_id)
@@ -990,7 +990,7 @@ class CreatePaymentHandler(CommandHandler):
             "payment_method": data.payment_method,
             "bank_account_id": bank_account_id,
             # BR-REV: 补 source_model/source_id，使 reverse_journal("payment", payment.id) 能定位原凭证
-            "source_model": "payment",
+            "source_model": EntityType.PAYMENT.value,
             "source_id": payment.id,
         }
 
@@ -1009,13 +1009,13 @@ class CreatePaymentHandler(CommandHandler):
                 description=advance_desc,
             )
 
-        post_journal(db, account_id, "payment", journal_source)
+        post_journal(db, account_id, EntityType.PAYMENT.value, journal_source)
 
         db.flush()
         log_note = f"创建付款: {data.payment_type} {data.amount}"
         if linked_advance:
             log_note += f"（垫付人 {linked_advance.advancer_name}，垫付明细 {linked_advance.advance_no}）"
-        log_op(db, account_id, "create", "payment", payment.id,
+        log_op(db, account_id, "create", EntityType.PAYMENT.value, payment.id,
              log_note, operator=cmd.operator)
         db.refresh(payment)
 
@@ -1024,7 +1024,7 @@ class CreatePaymentHandler(CommandHandler):
             changes["other_payable"] = {"amount": f"+{data.amount}"}
         else:
             changes["cash"] = {"amount": f"-{data.amount}"}
-        if expense and data.payment_type == "expense":
+        if expense and data.payment_type == EntityType.EXPENSE.value:
             if expense.payment_method == "private_advance":
                 changes["other_payable"] = {"amount": f"-{data.amount}"}
             else:
@@ -1086,7 +1086,7 @@ class ReversePaymentHandler(CommandHandler):
         reversal = reverse_single_payment(db, account_id, payment_id)
         if not reversal:
             raise BusinessError(code=ErrorCode.ORDER_NOT_FOUND, data={"order_type": "付款记录", "order_id": payment_id})
-        log_op(db, account_id, "reverse", "payment", payment_id,
+        log_op(db, account_id, "reverse", EntityType.PAYMENT.value, payment_id,
              f"红冲付款: {reversal.amount_l1}", operator=cmd.operator)
         return {"status": "reversed", "reversal_id": reversal.id}
 
@@ -1115,7 +1115,7 @@ class CreateReceiptHandler(CommandHandler):
             return _duplicate_receipt_result(existing_receipt, data)
 
         sale_order = None
-        if data.related_entity_type == "sale_order":
+        if data.related_entity_type == EntityType.SALE_ORDER.value:
             sale_order = db.query(SaleOrder).filter(
                 SaleOrder.id == data.related_entity_id,
                 SaleOrder.account_id == account_id,
@@ -1160,12 +1160,12 @@ class CreateReceiptHandler(CommandHandler):
                 transaction_date=data.receipt_date,
                 description=f"收款: {data.description}",
                 flow_category="operating",
-                related_entity_type="receipt",
+                related_entity_type=EntityType.RECEIPT.value,
                 related_entity_id=receipt.id,
             )
             receipt.bank_transaction_id = bank_transaction.id
 
-        if data.related_entity_type == "sale_order" and sale_order:
+        if data.related_entity_type == EntityType.SALE_ORDER.value and sale_order:
             sale_order.payment_status = "paid"
 
         journal_source = {
@@ -1174,13 +1174,13 @@ class CreateReceiptHandler(CommandHandler):
             "partner_id": sale_order.customer_id if sale_order else None,
             "bank_account_id": data.bank_account_id,
             # BR-REV: 补 source_model/source_id，使 reverse_journal("receipt", receipt.id) 能定位原凭证
-            "source_model": "receipt",
+            "source_model": EntityType.RECEIPT.value,
             "source_id": receipt.id,
         }
-        post_journal(db, account_id, "receipt", journal_source)
+        post_journal(db, account_id, EntityType.RECEIPT.value, journal_source)
 
         db.flush()
-        log_op(db, account_id, "create", "receipt", receipt.id,
+        log_op(db, account_id, "create", EntityType.RECEIPT.value, receipt.id,
              f"创建收款: {data.receipt_type} {data.amount}", operator=cmd.operator)
         db.refresh(receipt)
 
@@ -1209,6 +1209,6 @@ class ReverseReceiptHandler(CommandHandler):
         reversal = reverse_single_receipt(db, account_id, receipt_id)
         if not reversal:
             raise BusinessError(code=ErrorCode.ORDER_NOT_FOUND, data={"order_type": "收款记录", "order_id": receipt_id})
-        log_op(db, account_id, "reverse", "receipt", receipt_id,
+        log_op(db, account_id, "reverse", EntityType.RECEIPT.value, receipt_id,
              f"红冲收款: {reversal.amount_l1}", operator=cmd.operator)
         return {"status": "reversed", "reversal_id": reversal.id}

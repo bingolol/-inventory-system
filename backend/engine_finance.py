@@ -75,7 +75,7 @@ class FinanceEngine:
                 return found
         return self.db.query(models.Invoice).filter(
             models.Invoice.account_id == self.account_id,
-            models.Invoice.related_order_type == "purchase_order",
+            models.Invoice.related_order_type == EntityType.PURCHASE_ORDER.value,
             models.Invoice.related_order_id == order.id,
             models.Invoice.direction == InvoiceDirection.IN,
             models.Invoice.is_reversed == False,

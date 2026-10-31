@@ -7,6 +7,7 @@ import models, schemas
 from ..base import log_op
 from utils import get_or_404
 from lineage import writes, TIER_L3
+from operation_result import EntityType
 
 @writes("FixedAsset.salvage_rate_l3", tier=TIER_L3, source="policy")
 @writes("FixedAsset.useful_life_l3", tier=TIER_L3, source="policy")
@@ -28,7 +29,7 @@ def create_fixed_asset(db: Session, account_id: int, data: schemas.FixedAssetCre
     )
     db.add(asset)
     db.flush()
-    log_op(db, account_id, "create", "fixed_asset", asset.id, f"创建固定资产: {data.name}", operator=operator)
+    log_op(db, account_id, "create", EntityType.FIXED_ASSET.value, asset.id, f"创建固定资产: {data.name}", operator=operator)
     return asset
 
 
@@ -53,7 +54,7 @@ def update_fixed_asset(db: Session, account_id: int, asset_id: int, data: schema
             value = datetime.strptime(value, "%Y-%m-%d").date()
         setattr(asset, key, value)
     db.flush()
-    log_op(db, account_id, "update", "fixed_asset", asset_id, f"更新固定资产: {asset.name}", operator=operator)
+    log_op(db, account_id, "update", EntityType.FIXED_ASSET.value, asset_id, f"更新固定资产: {asset.name}", operator=operator)
     return asset
 
 
@@ -70,7 +71,7 @@ def delete_fixed_asset(db: Session, account_id: int, asset_id: int, operator: st
     # 清空关联发票的引用
     invoices = db.query(models.Invoice).filter(
         models.Invoice.related_order_id == asset_id,
-        models.Invoice.related_order_type == "fixed_asset",
+        models.Invoice.related_order_type == EntityType.FIXED_ASSET.value,
         models.Invoice.account_id == account_id,
     ).all()
     for inv in invoices:
@@ -80,7 +81,7 @@ def delete_fixed_asset(db: Session, account_id: int, asset_id: int, operator: st
     log_note = f"删除固定资产: {asset.name}"
     if closed_advance:
         log_note += f"（同步关账垫付明细 {closed_advance.advance_no}）"
-    log_op(db, account_id, "delete", "fixed_asset", asset_id, log_note, operator=operator)
+    log_op(db, account_id, "delete", EntityType.FIXED_ASSET.value, asset_id, log_note, operator=operator)
     db.delete(asset)
     db.flush()
     return True

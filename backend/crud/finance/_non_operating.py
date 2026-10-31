@@ -24,6 +24,7 @@ from utils import Q2, _d
 
 from ._ledger_helpers import PNL_CLOSE_MODELS
 from account_codes import NON_OPERATING_EXPENSES, TAX_LATE_FEE_EXPENSE
+from operation_result import EntityType
 
 TAX_LATE_FEE_NATURE = "tax_late_fee"
 KNOWN_OTHER_SOURCES = frozenset({"fixed_asset_disposal", "inventory_adjustment_approval"})
@@ -135,7 +136,7 @@ def classify_non_operating_expense(
     ).order_by(AccountMove.date_l1, AccountMove.id, AccountMoveLine.id).all()
 
     advance_ids = sorted({row.source_id for row in rows
-                          if (row.source_model or "") == "personal_advance" and row.source_id})
+                          if (row.source_model or "") == EntityType.PERSONAL_ADVANCE.value and row.source_id})
     advances = {}
     if advance_ids:
         advances = {
@@ -149,7 +150,7 @@ def classify_non_operating_expense(
     lines = []
     for row in rows:
         source_model = (row.source_model or "").strip()
-        advance = advances.get(row.source_id) if source_model == "personal_advance" else None
+        advance = advances.get(row.source_id) if source_model == EntityType.PERSONAL_ADVANCE.value else None
         classification, reason = _classify(row.code, source_model, advance)
         lines.append(NonOperatingLine(
             aml_id=row.aml_id,
@@ -177,7 +178,7 @@ def _classify(code: str, source_model: str, advance) -> tuple[str, str]:
     if code == TAX_LATE_FEE_EXPENSE:
         if source_model == "tax_late_fee":
             return CLASSIFIED_LATE_FEE, "专用税收滞纳金业务来源"
-        if source_model != "personal_advance":
+        if source_model != EntityType.PERSONAL_ADVANCE.value:
             return UNCLASSIFIED, "6711 不是个人垫付税收滞纳金来源"
         if advance is None:
             return UNCLASSIFIED, "个人垫付来源找不到对应垫付单"

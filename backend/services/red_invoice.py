@@ -10,10 +10,11 @@ from domain.line_tax import LineTax, summarize_lines
 from errors import BusinessError, ErrorCode
 from services.accounting_periods import is_period_closed, period_label
 from utils import Q2
+from operation_result import EntityType
 
 
 CHANGE_TYPES = ("correction", "return", "allowance")
-RED_LINE_EXEMPT_ORDER_TYPES = ("fixed_asset", "expense")
+RED_LINE_EXEMPT_ORDER_TYPES = (EntityType.FIXED_ASSET.value, EntityType.EXPENSE.value)
 
 
 def _d(value) -> Decimal:
@@ -37,12 +38,12 @@ def _as_date(value):
 
 
 def related_order(db: Session, account_id: int, invoice):
-    if invoice.related_order_type == "purchase_order" and invoice.related_order_id:
+    if invoice.related_order_type == EntityType.PURCHASE_ORDER.value and invoice.related_order_id:
         return db.query(models.PurchaseOrder).filter(
             models.PurchaseOrder.id == invoice.related_order_id,
             models.PurchaseOrder.account_id == account_id,
         ).first()
-    if invoice.related_order_type == "sale_order" and invoice.related_order_id:
+    if invoice.related_order_type == EntityType.SALE_ORDER.value and invoice.related_order_id:
         return db.query(models.SaleOrder).filter(
             models.SaleOrder.id == invoice.related_order_id,
             models.SaleOrder.account_id == account_id,
@@ -429,7 +430,7 @@ def prepare_red_invoice(
                         f"累计{label} {prior_amount + current_amount} > 原行{label} {original_amount}"
                     )},
                 )
-        if (original_invoice.related_order_type == "purchase_order"
+        if (original_invoice.related_order_type == EntityType.PURCHASE_ORDER.value
                 and change_type in ("return", "correction")):
             orig_qty = _d(original_item.quantity_l1)
             cumulative_qty = prior["quantity"] + quantity
@@ -474,7 +475,7 @@ def prepare_red_invoice(
             db, account_id, change_date):
         pending_reasons.append(
             f"实际退货/折让期间 {period_label(change_date)} 已月结")
-    if (original_invoice.related_order_type == "purchase_order"
+    if (original_invoice.related_order_type == EntityType.PURCHASE_ORDER.value
             and change_type == "allowance"):
         net_total = sum((abs(row["line_net"]) for row in normalized), Decimal("0"))
         if net_total > Decimal("0.005"):

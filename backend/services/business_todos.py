@@ -18,6 +18,7 @@ from errors import BusinessError, ErrorCode
 from utils import Q2
 from utils.period import parse_period_bounds, period_bounds
 from account_codes import ACCOUNTS_PAYABLE, ACCOUNTS_RECEIVABLE, OTHER_RECEIVABLES
+from operation_result import EntityType
 
 
 def _task(key, kind, title, reason, route, source, period_start, period_end, tax_kind='none', status='pending_confirmation'):
@@ -37,7 +38,7 @@ def _intakes(db, account_id, as_of):
             continue
         facts = business.facts if business else {}
         missing = missing_fact_fields(facts)
-        face = missing_posting_fields(intake) if facts.get('business_kind') != 'expense' or facts.get('has_invoice') else []
+        face = missing_posting_fields(intake) if facts.get('business_kind') != EntityType.EXPENSE.value or facts.get('has_invoice') else []
         kind = 'missing_facts' if missing or face or facts.get('delivery_completed') is False else 'unposted'
         status = 'execution_failed' if business and business.status == 'failed' else (
             'executing' if business and business.status == 'executing' else
@@ -133,7 +134,7 @@ def _settlements(db, account_id, as_of):
             AccountMoveLine.move_id == AccountMove.id).join(Ledger, AccountMove.ledger_id == Ledger.id).join(
             models.Account, models.Account.code == Ledger.code).join(LedgerAccount,
             AccountMoveLine.ledger_account_id == LedgerAccount.id).filter(models.Account.id == account_id,
-            AccountMove.state == 'posted', AccountMove.source_model.in_(('payment', 'receipt')),
+            AccountMove.state == 'posted', AccountMove.source_model.in_((EntityType.PAYMENT.value, EntityType.RECEIPT.value)),
             AccountMove.date_l1 <= as_of, AccountMoveLine.reconciled == False,
             AccountMoveLine.amount_residual_l2 > 0, LedgerAccount.code.in_((ACCOUNTS_RECEIVABLE, ACCOUNTS_PAYABLE, OTHER_RECEIVABLES))):
             # 2241 个人垫付不按往来核销跟踪，避免每笔垫付都报“未核销收付款”；

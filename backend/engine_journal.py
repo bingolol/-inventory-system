@@ -282,7 +282,7 @@ class JournalEngine:
             # 禁止用 Product.purchase_price 兜底（主数据静态字段，不反映实际采购成本）
             if unit_cost is None or Decimal(str(unit_cost)) == 0:
                 move = self.db.query(StockMove).filter(
-                    StockMove.source_type == "sale_order",
+                    StockMove.source_type == EntityType.SALE_ORDER.value,
                     StockMove.source_id == source.get("source_id", 0),
                     StockMove.product_id == item["product_id"],
                 ).first()

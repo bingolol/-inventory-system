@@ -15,6 +15,7 @@ from crud.invoice_linkage import bulk_has_invoice
 from uow import unit_of_work
 from commands.base import dispatch
 from commands.cash_commands import CreateExpense, UpdateExpense, ReverseExpense, DeleteExpense
+from operation_result import EntityType
 
 router = APIRouter()
 
@@ -41,7 +42,7 @@ async def get_expenses(
     expenses = query.offset(pag.skip).limit(pag.limit).all()
     
     # 批量派生查询:哪些费用有发票关联(单一真相源,取代 ORM has_invoice 列)
-    invoiced_ids = bulk_has_invoice(db, account_id, "expense", [e.id for e in expenses])
+    invoiced_ids = bulk_has_invoice(db, account_id, EntityType.EXPENSE.value, [e.id for e in expenses])
 
     # 转换为响应模型
     expense_outs = []

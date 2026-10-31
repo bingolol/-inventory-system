@@ -12,6 +12,7 @@ import models, schemas
 
 from accounting_engine import _d
 from utils import Q2
+from operation_result import EntityType
 
 
 def list_personal_transactions(db: Session, account_id: int, skip: int = 0, limit: int = 100, type: str = None, category: str = None, start_date: str = None, end_date: str = None):
@@ -30,7 +31,7 @@ def list_personal_transactions(db: Session, account_id: int, skip: int = 0, limi
     total = q.count()
     sum_income = q.filter(models.PersonalTransaction.type == "income").with_entities(sqlfunc.sum(models.PersonalTransaction.amount_l1)).scalar()
     sum_income = sum_income if sum_income is not None else 0
-    sum_expense = q.filter(models.PersonalTransaction.type == "expense").with_entities(sqlfunc.sum(models.PersonalTransaction.amount_l1)).scalar()
+    sum_expense = q.filter(models.PersonalTransaction.type == EntityType.EXPENSE.value).with_entities(sqlfunc.sum(models.PersonalTransaction.amount_l1)).scalar()
     sum_expense = sum_expense if sum_expense is not None else 0
     items = q.order_by(models.PersonalTransaction.date_l1.desc()).offset(skip).limit(limit).all()
     return total, items, _d(sum_income).quantize(Q2), _d(sum_expense).quantize(Q2)
@@ -104,7 +105,7 @@ def get_personal_summary(db: Session, account_id: int):
 
     month_expense = db.query(sqlfunc.sum(models.PersonalTransaction.amount_l1)).filter(
         models.PersonalTransaction.account_id == account_id,
-        models.PersonalTransaction.type == "expense",
+        models.PersonalTransaction.type == EntityType.EXPENSE.value,
         models.PersonalTransaction.date_l1 >= month_start,
         models.PersonalTransaction.is_reversed == False,
     ).scalar()
@@ -119,7 +120,7 @@ def get_personal_summary(db: Session, account_id: int):
 
     total_expense = db.query(sqlfunc.sum(models.PersonalTransaction.amount_l1)).filter(
         models.PersonalTransaction.account_id == account_id,
-        models.PersonalTransaction.type == "expense",
+        models.PersonalTransaction.type == EntityType.EXPENSE.value,
         models.PersonalTransaction.is_reversed == False,
     ).scalar()
     total_expense = total_expense if total_expense is not None else 0

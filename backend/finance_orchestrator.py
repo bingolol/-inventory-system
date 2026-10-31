@@ -15,6 +15,7 @@ from engine_finance import FinanceEngine
 from engine_fixed_asset import FixedAssetEngine
 from engine_intangible_asset import IntangibleAssetEngine
 from engine_period_close import PeriodCloseEngine
+from operation_result import EntityType
 
 
 class FinanceOrchestrator:
@@ -42,7 +43,7 @@ class FinanceOrchestrator:
                     account_id=self.account_id,
                     product_id=item.product_id,
                     quantity=item.quantity_l1,
-                    source_type="sale_order",
+                    source_type=EntityType.SALE_ORDER.value,
                     source_id=order.id,
                     operator=operator,
                     move_date=order.sale_date_l1,
@@ -62,7 +63,7 @@ class FinanceOrchestrator:
                     product_id=item.product_id,
                     quantity=item.quantity_l1,
                     unit_cost=Decimal(str(item.unit_cost_l2 or 0)),
-                    source_type="sale_order",
+                    source_type=EntityType.SALE_ORDER.value,
                     source_id=order.id,
                     operator=operator,
                     force=force,
@@ -82,7 +83,7 @@ class FinanceOrchestrator:
                     product_id=item.product_id,
                     quantity=item.quantity_l1,
                     unit_price=unit_price,
-                    source_type="purchase_order",
+                    source_type=EntityType.PURCHASE_ORDER.value,
                     source_id=order.id,
                     tax_rate=item.tax_rate_l1,
                     operator=operator,
@@ -100,7 +101,7 @@ class FinanceOrchestrator:
                     product_id=item.product_id,
                     quantity=item.quantity_l1,
                     unit_cost=Decimal("0"),
-                    source_type="purchase_order",
+                    source_type=EntityType.PURCHASE_ORDER.value,
                     source_id=order.id,
                     operator=operator,
                     force=force,

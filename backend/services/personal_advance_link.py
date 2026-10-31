@@ -22,10 +22,10 @@ from utils import Q2, _d
 from utils.sequencer import next_advance_no
 from account_codes import BANK_DEPOSITS, CASH_ON_HAND, FIXED_ASSETS, INVENTORY_GOODS, OTHER_PAYABLES
 
-LINKED_ENTITY_TYPE = "payment"
+LINKED_ENTITY_TYPE = EntityType.PAYMENT.value
 LINKED_EXPENSE_TYPE = "expense_direct"
-LINKED_PURCHASE_TYPE = "purchase_order"
-LINKED_ASSET_TYPE = "fixed_asset"
+LINKED_PURCHASE_TYPE = EntityType.PURCHASE_ORDER.value
+LINKED_ASSET_TYPE = EntityType.FIXED_ASSET.value
 
 
 def get_linked_expense_advance(db, account_id: int, expense_id: int):
@@ -50,7 +50,7 @@ def create_linked_expense_advance(db, account_id: int, expense, advancer_name: s
     )
     db.add(advance)
     db.flush()
-    recalculate_payment_status(db, account_id, "expense", expense.id)
+    recalculate_payment_status(db, account_id, EntityType.EXPENSE.value, expense.id)
     return advance
 
 
@@ -133,7 +133,7 @@ def _posted_journal_rows(db, account_id: int, source_model: str, source_id: int)
 
 
 def _payment_journal_rows(db, account_id: int, payment_id: int):
-    return _posted_journal_rows(db, account_id, "payment", payment_id)
+    return _posted_journal_rows(db, account_id, EntityType.PAYMENT.value, payment_id)
 
 
 def _advance_debit_code(rows) -> Optional[str]:
@@ -302,7 +302,7 @@ def create_linked_purchase_advance(db, account_id: int, order, *, advancer_name:
     )
     db.add(advance)
     db.flush()
-    recalculate_payment_status(db, account_id, "purchase_order", order.id)
+    recalculate_payment_status(db, account_id, EntityType.PURCHASE_ORDER.value, order.id)
     return advance
 
 
@@ -368,7 +368,7 @@ def close_purchase_advance(db, account_id: int, order) -> Optional[models.Person
     from finance_integration import reverse_journal
     advance = get_linked_purchase_advance(db, account_id, order.id)
     if advance and not advance.is_reversed:
-        reverse_journal(db, account_id, "personal_advance", advance.id)
+        reverse_journal(db, account_id, EntityType.PERSONAL_ADVANCE.value, advance.id)
         advance.is_reversed = True
         advance.reversed_at = datetime.now()
         return advance

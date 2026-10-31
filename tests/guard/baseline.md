@@ -1,4 +1,4 @@
-# 护栏基线（#47，2026-10-27；#51 追加 G-10/G-15/G-16，#57 落地 G-08，#58 收口，#99 追加 G-27，#120 增补 G-03 条件断言 + 新增 G-30，#128 新增 G-31）
+# 护栏基线（#47，2026-10-27；#51 追加 G-10/G-15/G-16，#57 落地 G-08，#58 收口，#99 追加 G-27，#120 增补 G-03 条件断言 + 新增 G-30，#128 新增 G-31，#129 新增 G-32）
 
 > 本文件只作清理前的证据存档，不作为长期豁免依据。本轮清理已完成：当前没有生效的
 > allowlist 条目，规则全部为永久 error；新增例外按 `allowlist.py` 的票号 + 原因规则评审。
@@ -29,6 +29,7 @@
 | G-21 | 前端测试 `console.log`/`debug`/`info`/`warn`/`error`/`trace`/`assert`/`table`（console 捕获器白名单） | frontend/tests/**/*.js（排除 qiaoyou-*，含 support/） | 0（#48 落地 error） |
 | G-27 | 跨文件测试正文完全相同（去文档字符串后规范化比对，正文短于 80 字符不报） | tests/**/*.py（排除 tests/fixtures/） | 0（#99 先删 50 条重复用例；落地扫描又发现 `test_audit_fixes.py` 与 `test_period_utils.py` 1 条只改文档字符串的复制，当场删除） |
 | G-31 | 散写科目字面量（值 ∈ `account_codes.CHART_OF_ACCOUNTS` 的字符串常量；编码集合从真相源 AST 解析，文档字符串与 f-string 片段豁免） | backend/**（排除 migrations/scripts/ARCHIVE/account_codes.py） | 0（#128 落地时存量 796 处/46 文件，同票用 `scripts/burn_g31_literals.py` AST 定位替换为命名常量；根因教训：ast 的 col_offset 是 UTF-8 字节偏移，含中文行必须按字节操作） |
+| G-32 | 散写实体类型字符串（口径 A：结算/核销/垫付消费的 11 个业务键；键集合从 `operation_result.EntityType` AST 解析；文档字符串、f-string、`Literal[...]` 标注、account_type 命名空间豁免） | backend/**（排除 migrations/scripts/ARCHIVE/operation_result.py/account_codes.py） | 0（#129 落地时存量 315 处/49 文件，同票用 `scripts/burn_g32_literals.py` 替换为 `EntityType.X.value`；豁免掉的 26 处含 Literal 标注 5 处与账套分类学同名值） |
 
 ## 尚未落地为 guard 规则的检查
 

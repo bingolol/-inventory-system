@@ -280,7 +280,7 @@ class ApplyReceiptReconciliationHandler(CommandHandler):
                 "reconcile_record_id": record.id,
             }
             log_op(
-                db, cmd.account_id, "reconcile", "receipt", allocation.receipt_id,
+                db, cmd.account_id, "reconcile", EntityType.RECEIPT.value, allocation.receipt_id,
                 detail=json.dumps(detail, ensure_ascii=False, sort_keys=True),
                 operator=cmd.operator,
                 business_source={
@@ -379,7 +379,7 @@ class RevertReceiptReconciliationHandler(CommandHandler):
                 "plan_hash": cmd.plan_hash or None,
             }
             log_op(
-                db, cmd.account_id, "unreconcile", "receipt", row["receipt_id"],
+                db, cmd.account_id, "unreconcile", EntityType.RECEIPT.value, row["receipt_id"],
                 detail=json.dumps(detail, ensure_ascii=False, sort_keys=True),
                 operator=cmd.operator,
                 business_source={

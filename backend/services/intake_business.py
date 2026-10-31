@@ -12,13 +12,14 @@ from errors import BusinessError, ErrorCode
 from services.taxpayer_history import resolve_identity_record
 from utils import Q2
 from utils.price import line_amount_from
+from operation_result import EntityType
 
 
 def validate_business(db, account_id, intake, facts):
     missing = missing_fact_fields(facts)
     if missing:
         raise BusinessError(code=ErrorCode.INTAKE_FACTS_INCOMPLETE, data={'fields': '、'.join(FACT_LABELS[key] for key in missing), 'missing_fields': missing})
-    has_invoice = facts.get('business_kind') != 'expense' or facts.get('has_invoice')
+    has_invoice = facts.get('business_kind') != EntityType.EXPENSE.value or facts.get('has_invoice')
     if has_invoice and missing_posting_fields(intake):
         raise BusinessError(code=ErrorCode.INTAKE_FACE_INCOMPLETE)
     f = BusinessFacts.model_validate(facts)
@@ -28,7 +29,7 @@ def validate_business(db, account_id, intake, facts):
         raise BusinessError(code=ErrorCode.INTAKE_PURPOSE_INVALID)
     if f.business_kind == 'sale' and (intake.direction != 'out' or f.purpose not in ('resale', 'service')):
         raise BusinessError(code=ErrorCode.INTAKE_PURPOSE_INVALID)
-    if f.business_kind == 'fixed_asset' and (intake.direction != 'in' or f.purpose != 'self_use'):
+    if f.business_kind == EntityType.FIXED_ASSET.value and (intake.direction != 'in' or f.purpose != 'self_use'):
         raise BusinessError(code=ErrorCode.INTAKE_PURPOSE_INVALID)
     if has_invoice and (f.amount_with_tax != intake.amount_with_tax or f.tax_amount != intake.tax_amount):
         raise BusinessError(code=ErrorCode.INTAKE_AMOUNT_CONFLICT)
@@ -55,12 +56,12 @@ def validate_business(db, account_id, intake, facts):
                     code=ErrorCode.INTAKE_LINE_TAX_CONFLICT,
                     data={'reason': '行税额合计与整票税额不一致，请核对票面逐行税额'},
                 )
-    if f.business_kind != 'expense':
+    if f.business_kind != EntityType.EXPENSE.value:
         partner_model = models.Customer if f.business_kind == 'sale' else models.Supplier
         partner = db.query(partner_model).filter_by(id=f.partner_id, account_id=account_id).first()
         if not partner or partner.name != intake.counterparty_name:
             raise BusinessError(code=ErrorCode.INTAKE_PARTNER_INVALID)
-    elif (f.purpose != 'expense' or (has_invoice and f.input_tax_deducted) or
+    elif (f.purpose != EntityType.EXPENSE.value or (has_invoice and f.input_tax_deducted) or
           f.expense_category in ('工资', '税金及附加', '所得税') or
           (has_invoice and intake.direction != 'in') or (not has_invoice and f.tax_amount != 0)):
         raise BusinessError(code=ErrorCode.INTAKE_PURPOSE_INVALID)
@@ -70,10 +71,10 @@ def validate_business(db, account_id, intake, facts):
             raise BusinessError(code=ErrorCode.INTAKE_PRODUCT_INVALID)
     account = db.get(models.Account, account_id)
     identity = (resolve_identity_record(db, account, f.actual_date)
-                if f.business_kind in ('sale', 'purchase', 'fixed_asset') else None)
-    if f.business_kind in ('purchase', 'fixed_asset') and f.input_tax_deducted and (identity['taxpayer_type_l3'] != 'general' or intake.invoice_type != 'special'):
+                if f.business_kind in ('sale', 'purchase', EntityType.FIXED_ASSET.value) else None)
+    if f.business_kind in ('purchase', EntityType.FIXED_ASSET.value) and f.input_tax_deducted and (identity['taxpayer_type_l3'] != 'general' or intake.invoice_type != 'special'):
         raise BusinessError(code=ErrorCode.INTAKE_VAT_INVALID)
-    if f.business_kind in ('purchase', 'fixed_asset') and f.input_tax_deducted and f.input_tax_deduction_date < intake.issue_date.date():
+    if f.business_kind in ('purchase', EntityType.FIXED_ASSET.value) and f.input_tax_deducted and f.input_tax_deduction_date < intake.issue_date.date():
         raise BusinessError(code=ErrorCode.INTAKE_VAT_INVALID)
     if f.settlement != 'unpaid':
         if f.business_kind == 'sale' and f.settlement == 'personal':

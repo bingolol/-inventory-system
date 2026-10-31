@@ -11,6 +11,7 @@ from finance_integration import post_journal
 from services.return_allocation import allocate_return
 from services.taxpayer_history import resolve_identity_record
 from utils import Q2
+from operation_result import EntityType
 
 
 def _d(value) -> Decimal:
@@ -40,7 +41,7 @@ def _original_every_item(db, invoice, original_item_id):
 def _purchase_original_cost(db, account_id, order, item, enable_vat):
     move = db.query(models.StockMove).filter(
         models.StockMove.account_id == account_id,
-        models.StockMove.source_type == "purchase_order",
+        models.StockMove.source_type == EntityType.PURCHASE_ORDER.value,
         models.StockMove.source_id == order.id,
         models.StockMove.product_id == item.product_id,
         models.StockMove.quantity_l1 > 0,
@@ -55,7 +56,7 @@ def _purchase_original_cost(db, account_id, order, item, enable_vat):
 def _sale_original_cost(db, account_id, order, item):
     move = db.query(models.StockMove).filter(
         models.StockMove.account_id == account_id,
-        models.StockMove.source_type == "sale_order",
+        models.StockMove.source_type == EntityType.SALE_ORDER.value,
         models.StockMove.source_id == order.id,
         models.StockMove.product_id == item.product_id,
         models.StockMove.quantity_l1 < 0,
@@ -147,7 +148,7 @@ def _cascade_purchase(db, account_id, operator, invoice, red_invoice):
         allocation = allocate_return(
             db,
             account_id=account_id,
-            order_type="purchase_order",
+            order_type=EntityType.PURCHASE_ORDER.value,
             order_id=order.id,
             product_id=red_item.product_id,
             return_id=red_invoice.id,
@@ -173,7 +174,7 @@ def _cascade_purchase(db, account_id, operator, invoice, red_invoice):
             product_id=red_item.product_id,
             quantity=int(quantity),
             unit_cost=_d(order_item.unit_price_l1),
-            source_type="purchase_order",
+            source_type=EntityType.PURCHASE_ORDER.value,
             source_id=order.id,
             operator=operator,
             source_id_override=red_invoice.id,
@@ -265,7 +266,7 @@ def _cascade_sale(db, account_id, operator, invoice, red_invoice):
         allocation = allocate_return(
             db,
             account_id=account_id,
-            order_type="sale_order",
+            order_type=EntityType.SALE_ORDER.value,
             order_id=order.id,
             product_id=red_item.product_id,
             return_id=red_invoice.id,
@@ -284,7 +285,7 @@ def _cascade_sale(db, account_id, operator, invoice, red_invoice):
             product_id=red_item.product_id,
             quantity=int(quantity),
             unit_cost=_d(order_item.unit_cost_l2),
-            source_type="sale_order",
+            source_type=EntityType.SALE_ORDER.value,
             source_id=order.id,
             operator=operator,
             source_id_override=red_invoice.id,
@@ -311,8 +312,8 @@ def _cascade_sale(db, account_id, operator, invoice, red_invoice):
 
 
 def cascade_red_lines(db, account_id, operator, invoice, red_invoice, reason="") -> List[str]:
-    if invoice.related_order_type == "purchase_order":
+    if invoice.related_order_type == EntityType.PURCHASE_ORDER.value:
         return _cascade_purchase(db, account_id, operator, invoice, red_invoice)
-    if invoice.related_order_type == "sale_order":
+    if invoice.related_order_type == EntityType.SALE_ORDER.value:
         return _cascade_sale(db, account_id, operator, invoice, red_invoice)
     return []

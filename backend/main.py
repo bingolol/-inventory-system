@@ -555,11 +555,12 @@ def _run_truth_source_hard_constraints():
 # ── 图片上传API ──
 
 from fastapi import UploadFile, File
+from operation_result import EntityType
 
 @app.post("/api/upload/image")
 async def upload_image(
     file: UploadFile = File(...),
-    business_type: str = "expense",
+    business_type: str = EntityType.EXPENSE.value,
     record_id: int = 0
 ):
     """上传图片，文件名: {business_type}_{record_id}_{6位随机码}.{ext}"""
@@ -582,7 +583,7 @@ async def upload_image(
 @app.put("/api/upload/image")
 async def replace_image(
     file: UploadFile = File(...),
-    business_type: str = "expense",
+    business_type: str = EntityType.EXPENSE.value,
     record_id: int = 0,
     old_image_url: str = ""
 ):

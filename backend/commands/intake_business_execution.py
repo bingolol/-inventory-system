@@ -20,6 +20,7 @@ from utils import Q2
 from utils.price import line_amount_from
 from decimal import Decimal, ROUND_HALF_UP
 from account_codes import ACCOUNTS_PAYABLE
+from operation_result import EntityType
 
 def run_business(db: Session, account_id: int, operator: str, intake: models.InvoiceIntake,
                  facts: dict, *, preview: bool = False) -> dict:
@@ -32,22 +33,22 @@ def run_business(db: Session, account_id: int, operator: str, intake: models.Inv
         tax_amount=intake.tax_amount, amount_with_tax=intake.amount_with_tax,
         counterparty_name=intake.counterparty_name, seller_name=intake.seller_name or '',
         buyer_name=intake.buyer_name or '', pdf_path=intake.file_path)
-    if f.business_kind == 'expense':
+    if f.business_kind == EntityType.EXPENSE.value:
         created = dispatch(CreateExpense(account_id=account_id, operator=operator,
             expense=ExpenseCreate(category=f.expense_category, functional_category=f.functional_category,
                 amount=f.amount_with_tax, expense_date=datetime.combine(f.actual_date, datetime.min.time()),
                 payment_method='company', description=f.description or f'资料收件#{intake.id}')), db)
-        order, kind, invoice = db.get(models.Expense, created['entity_id']), 'expense', None
+        order, kind, invoice = db.get(models.Expense, created['entity_id']), EntityType.EXPENSE.value, None
         if f.has_invoice:
             invoice = dispatch(CreateInvoice(**common_invoice, amount_without_tax=intake.amount_without_tax,
                 issue_date=intake.issue_date.date(), related_order_type=kind, related_order_id=order.id,
                 certification_status='pending' if intake.invoice_type == 'special' else 'n_a'), db)
-    elif f.business_kind == 'fixed_asset':
+    elif f.business_kind == EntityType.FIXED_ASSET.value:
         created = dispatch(CreateInvoiceWithFixedAsset(**common_invoice,
             issue_date=intake.issue_date.date().isoformat(), confirmed_business=facts,
             asset_code=f.asset_code, asset_name=f.asset_name, start_date=f.asset_start_date.isoformat(),
             useful_life=f.useful_life, salvage_rate=f.salvage_rate), db)
-        invoice, order, kind = created['invoice'], created['asset'], 'fixed_asset'
+        invoice, order, kind = created[EntityType.INVOICE.value], created['asset'], EntityType.FIXED_ASSET.value
     else:
         # 明细单价为含税口径；行税额来自票面或用户录入，净额 = 行含税 − 行税额。
         # 多行含税票缺行税额时由事实校验拒绝；单行票用整票税额兜底。
@@ -82,7 +83,7 @@ def run_business(db: Session, account_id: int, operator: str, intake: models.Inv
         sale_order_action='auto_create' if f.business_kind == 'sale' else None, confirmed_business=facts,
         certification_status=('certified' if f.input_tax_deducted else 'pending') if f.business_kind == 'purchase' and intake.invoice_type == 'special' else 'n_a',
         certification_date=f.input_tax_deduction_date if f.business_kind == 'purchase' else None), db)
-        kind = 'purchase_order' if f.business_kind == 'purchase' else 'sale_order'
+        kind = EntityType.PURCHASE_ORDER.value if f.business_kind == 'purchase' else EntityType.SALE_ORDER.value
         order = db.get(models.PurchaseOrder if f.business_kind == 'purchase' else models.SaleOrder, invoice.related_order_id)
     refs = {'invoice_id': invoice.id if invoice else None, 'business_type': kind, 'business_id': order.id}
     if f.settlement == 'personal':
@@ -103,15 +104,15 @@ def run_business(db: Session, account_id: int, operator: str, intake: models.Inv
             refs['receipt_id'] = result['entity_id']
         else:
             result = dispatch(CreatePayment(account_id=account_id, operator=operator,
-                data=PaymentCreate(payment_type='expense' if kind == 'expense' else 'purchase', payment_date=when, **common)), db)
+                data=PaymentCreate(payment_type=EntityType.EXPENSE.value if kind == EntityType.EXPENSE.value else 'purchase', payment_date=when, **common)), db)
             refs['payment_id'] = result['entity_id']
-    if f.settlement != 'unpaid' and kind in ('purchase_order', 'expense'):
+    if f.settlement != 'unpaid' and kind in (EntityType.PURCHASE_ORDER.value, EntityType.EXPENSE.value):
         snap = recalculate_payment_status(db, account_id, kind, order.id)
         order.payment_status = snap['status']
         db.flush()
         detail = f'资料收件#{intake.id}确认结算状态：{order.payment_status}'
         log_op(db, account_id, 'update', kind, order.id, detail, operator=operator)
-    elif f.settlement != 'unpaid' and kind == 'sale_order':
+    elif f.settlement != 'unpaid' and kind == EntityType.SALE_ORDER.value:
         order.payment_status = 'paid' if f.settlement_amount == f.amount_with_tax else 'partial'
         db.flush()
         detail = f'资料收件#{intake.id}确认结算状态：{order.payment_status}'
