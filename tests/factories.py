@@ -76,33 +76,8 @@ def ensure_default_account(db, account_id=1):
     db.commit()
     return acc
 
-def make_account(db, name="测试账本"):
-    from models import Account
-    tag = uuid.uuid4().hex[:8]
-    acc = Account(name=name, code=f"TEST-{tag}", taxpayer_type_l3="small_scale")
-    db.add(acc)
-    db.flush()
-    ensure_identity_baseline(db, acc)
-    return acc
 
-def make_ledger(db, name="测试账本", type="company"):
-    from models_finance import Ledger
-    tag = uuid.uuid4().hex[:8]
-    l = Ledger(name=name, type=type, code=f"ledger-{tag}")
-    db.add(l)
-    db.flush()
-    return l
 
-def make_ledger_account(db, ledger, code=None, name=None, account_type="asset"):
-    from models_finance import LedgerAccount
-    tag = uuid.uuid4().hex[:8]
-    la = LedgerAccount(
-        ledger_id=ledger.id, code=code or f"1{tag[:4]}",
-        name=name or f"科目-{tag}", type=account_type,
-    )
-    db.add(la)
-    db.flush()
-    return la
 
 def make_product(db, account_id, name=None, track_inventory=True, purchase_price=Decimal("10"), sale_price=Decimal("20")):
     from models import Product
@@ -144,16 +119,6 @@ def make_supplier(db, account_id, name=None):
     db.add(p)
     db.flush()
     return p
-
-def make_stock_move(db, product_id, qty, unit_cost, move_type="inbound", source_type="purchase", ref_id=None):
-    from models import StockMove
-    sm = StockMove(
-        product_id=product_id, quantity_l1=qty, unit_cost_l2=unit_cost,
-        move_type=move_type, source_type=source_type, reference_id=ref_id,
-    )
-    db.add(sm)
-    db.flush()
-    return sm
 
 
 def api_create_product(client, headers, **overrides):
@@ -220,34 +185,6 @@ def api_create_sale(client, headers, product_id, customer_id, qty=1, unit_price=
     return order_id, rj
 
 
-def api_create_purchase(client, headers, product_id, supplier_id, qty=1, unit_price=10.00,
-                        tax_rate=0.03, business_date=None, **extra):
-    """创建采购单（发票驱动：通过 /api/invoices/quick 创建进项发票，自动生成采购单）
-
-    架构改造后 POST /api/purchases 已停用，所有采购单必须由发票驱动创建。
-    unit_price 为不含税单价。
-    """
-    from decimal import Decimal as _D
-    tag = uniq("PO")
-    now_str = business_date or "2026-06-15"
-    atw = _D(str(qty)) * _D(str(unit_price)) * (1 + _D(str(tax_rate)))
-    awt = _D(str(qty)) * _D(str(unit_price))
-    tax_amt = atw - awt
-    payload = {
-        "invoice_no": f"INV-IN-{tag}", "direction": "in", "invoice_type": "ordinary",
-        "amount_with_tax": str(atw.quantize(_D("0.01"))),
-        "tax_rate": str(tax_rate), "tax_amount": str(tax_amt.quantize(_D("0.01"))),
-        "counterparty_name": "测试供应商", "seller_name": "测试供应商", "buyer_name": "本公司",
-        "issue_date": now_str, "purchase_order_action": "auto_create",
-        "items": [{"product_id": product_id, "quantity": qty, "unit_price": str(unit_price), "tax_rate": str(tax_rate)}],
-    }
-    payload.update(extra)
-    resp = client.post("/api/invoices/quick", json=payload, headers=headers)
-    assert resp.status_code in (200, 201), f"创建采购单(发票驱动)失败: {resp.text}"
-    rj = resp.json()
-    order_id = _extract_related_order_id(rj)
-    return order_id, rj
-
 
 def _extract_related_order_id(resp_json):
     """从发票 API 响应中提取 related_order_id（兼容多种响应格式）"""
@@ -264,27 +201,3 @@ def _extract_related_order_id(resp_json):
         return data["related_order_id"]
     # fallback: get_entity_id
     return get_entity_id(resp_json)
-
-
-def api_create_invoice_quick(client, headers, product_id, invoice_no=None, direction="in",
-                             invoice_type="ordinary", amount_with_tax="113.00", tax_rate="0.03",
-                             tax_amount=None, issue_date="2026-06-15", items=None, **extra):
-    inv_no = invoice_no or uniq("INV")
-    default_items = items or [
-        {"product_id": product_id, "quantity": 1, "unit_price": "100.00", "tax_rate": tax_rate}
-    ]
-    if tax_amount is None and "tax_amount" not in extra:
-        atw = Decimal(str(amount_with_tax))
-        tr = Decimal(str(tax_rate))
-        tax_amount = str(round2(atw - (atw / (Decimal("1") + tr))))
-    payload = {
-        "invoice_no": inv_no, "direction": direction, "invoice_type": invoice_type,
-        "amount_with_tax": amount_with_tax, "tax_rate": tax_rate,
-        "tax_amount": tax_amount,
-        "counterparty_name": "测试往来方", "seller_name": "本公司", "buyer_name": "测试往来方",
-        "issue_date": issue_date, "items": default_items,
-    }
-    payload.update(extra)
-    resp = client.post("/api/invoices/quick", json=payload, headers=headers)
-    assert resp.status_code in (200, 201), f"创建发票失败: {resp.text}"
-    return get_entity_id(resp.json()), resp.json()
