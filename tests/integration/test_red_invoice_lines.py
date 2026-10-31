@@ -6,13 +6,12 @@ from decimal import Decimal
 from commands.base import dispatch
 from commands.product_commands import AdjustInventory
 from database import SessionLocal, set_maintenance_mode
-from factories import api_create_product
+from factories import api_create_product, ensure_test_product
 from helpers import get_account_id
 from models import Invoice, InvoiceItem, ReturnAllocation, StockMove
 from models_finance import (
     AccountMove, AccountMoveLine, AccountPeriod, Ledger, LedgerAccount,
 )
-from test_helpers import ensure_test_product
 from test_purchase_invoice_vat import _headers, _switch_to_general
 
 
