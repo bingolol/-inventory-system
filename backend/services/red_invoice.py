@@ -314,10 +314,14 @@ def prepare_red_invoice(
         original_tax = original_item.tax_amount_l1
         original_gross = original_item.amount_with_tax_l1
         if original_tax is None or original_gross is None:
-            raise BusinessError(
-                code=ErrorCode.INVOICE_LINE_TAX_DETAIL_REQUIRED,
-                data={"line": index},
-            )
+            if len(original_items) == 1:
+                original_tax = original_invoice.tax_amount_l1
+                original_gross = original_invoice.amount_with_tax_l1
+            else:
+                raise BusinessError(
+                    code=ErrorCode.INVOICE_LINE_TAX_DETAIL_REQUIRED,
+                    data={"line": index},
+                )
         prior = prior_red_totals(
             db, account_id, original_invoice.id, original_item.id,
             exclude_invoice_id=exclude_invoice_id,
