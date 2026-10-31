@@ -1,0 +1,100 @@
+"""合并前干净 checkout 冒烟检查（#119 任务 2）。
+
+背景：#118 合并时 worktree 测试全绿但主目录抓到 mcp_server/tools.py 漏提交——
+worktree 测试扫的是工作区（含未提交修复），而提交进 master 的还是旧代码。
+本脚本把指定 ref 的**干净 checkout**（git archive，不含任何未提交/未跟踪内容）
+导出到临时目录做护栏全扫："改了没提交/漏 add"的文件在 HEAD 里是旧版，
+违规立即暴露，不再依赖人工抽验。
+
+用法：
+    python scripts/merge_smoke_check.py           # 冒烟当前 HEAD
+    python scripts/merge_smoke_check.py <ref>     # 冒烟指定提交/分支
+
+退出码：0 = 通过；1 = 有违规或执行失败。
+可随时回退删除本文件；不影响 pre-commit hook（#58，只查暂存区）。
+"""
+from __future__ import annotations
+
+import argparse
+import io
+import subprocess
+import sys
+import tarfile
+import tempfile
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def _git(*args: str, cwd: Path = ROOT) -> subprocess.CompletedProcess:
+    return subprocess.run(["git", *args], cwd=cwd, capture_output=True)
+
+
+def _text(data: bytes) -> str:
+    return data.decode("utf-8", errors="replace")
+
+
+def export_tree(repo: Path, ref: str, dest: Path) -> None:
+    """把 repo 中 ref 的树导出到 dest（干净 checkout，不含工作区与未跟踪内容）。"""
+    result = _git("archive", "--format=tar", ref, cwd=repo)
+    if result.returncode != 0:
+        raise RuntimeError(f"git archive {ref} 失败：{_text(result.stderr).strip()}")
+    with tarfile.open(fileobj=io.BytesIO(result.stdout)) as tar:
+        tar.extractall(dest, filter="data")
+
+
+def smoke(repo: Path, ref: str) -> tuple[bool, str]:
+    """对 repo 中 ref 的干净 checkout 做护栏全扫，返回 (是否通过, 报告文本)。
+
+    护栏规则从脚本所在仓库加载（与被冒烟的仓库同源时即真实规则）。
+    """
+    sys.path.insert(0, str(ROOT))
+    try:
+        from tests.guard import allowlist, rules
+    except Exception as error:  # noqa: BLE001 - 导入失败必须按检查失败处理
+        return False, f"无法加载护栏规则：{error}"
+
+    with tempfile.TemporaryDirectory(prefix="merge-smoke-") as tmp:
+        dest = Path(tmp) / "checkout"
+        dest.mkdir()
+        try:
+            export_tree(repo, ref, dest)
+        except RuntimeError as error:
+            return False, str(error)
+        violations = rules.scan_repo(dest)
+
+    kept, stale = allowlist.apply_allowlist(violations, allowlist.CLEANUP_ENTRIES)
+    details = [violation.render() for violation in kept]
+    details.extend(
+        f"[allowlist] 过期条目：{entry.rule} {entry.path}（违规已消失，请删除）"
+        for entry in stale
+    )
+    if details:
+        return False, "\n".join(details)
+    return True, f"HEAD({ref}) 干净 checkout 护栏全扫 0 违规（{len(rules.RULE_META)} 条 error 规则）"
+
+
+def _worktree_dirty_hint() -> str:
+    result = _git("status", "--porcelain")
+    count = len([line for line in _text(result.stdout).splitlines() if line.strip()])
+    if count:
+        return f"提示：当前 worktree 有 {count} 项未提交/未跟踪内容，本次冒烟只覆盖已提交的 HEAD。"
+    return ""
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="合并前干净 checkout 护栏冒烟")
+    parser.add_argument("ref", nargs="?", default="HEAD", help="要冒烟的提交（默认 HEAD）")
+    args = parser.parse_args()
+
+    ok, report = smoke(ROOT, args.ref)
+    print("== 合并前冒烟（干净 checkout）==")
+    print(report)
+    hint = _worktree_dirty_hint()
+    if hint:
+        print(hint)
+    return 0 if ok else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

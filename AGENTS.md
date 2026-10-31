@@ -29,7 +29,8 @@
 
 - **一任务一 worktree**：写代码的会话先开独立 worktree（同级目录 `inventory-system-<任务>`）和独立分支；主目录只做 master 集成与验收，不在主目录写代码。
 - **同一工作区同一时间只有一个写者**：其他会话只读；不替别人执行 `git add/commit/stash/reset/checkout`，也不还原别人的改动。
-- **跨会话不共享暂存区**：提交前看目标文件完整 diff，提交后用 `git show --stat` 核对文件数；审查/对比基点用具体 SHA，不用 `HEAD`。
+- **跨会话不共享暂存区**：提交前看目标文件完整 diff，提交后用 `git show --stat` 核对文件数（跨顶层目录改动逐目录核对覆盖）；审查/对比基点用具体 SHA，不用 `HEAD`。
+- **合并前冒烟**：把分支并进 master 前先跑 `python scripts/merge_smoke_check.py <分支>`（干净 checkout 护栏全扫，抓"改了没提交/漏 add"）；pre-commit 钩子已在 `.git/hooks`（#58/#119，只查暂存区，拦不住漏 add）。
 - **破坏性操作先授权**：`git clean`、`reset --hard`、`push --force` 等先问 bigboss；dry-run 与预览细则见 `docs/规范/开发规范.md` AP-18。
 - **长输出不接管道截取**：测试、构建等长命令后禁止接 `| tail` 等截取（管道缓冲会把长任务卡死、截掉现场）；等输出完整接收后手动截取末尾报告；细则见 `docs/规范/开发规范.md` AP-26。
 - **运行实例隔离**：worktree 里启动服务时用 `INVENTORY_WORKSPACE` 指到独立数据目录，避免抢 `backend/inventory.db` 和 8000 端口。
