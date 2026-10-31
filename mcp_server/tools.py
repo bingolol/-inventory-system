@@ -25,7 +25,7 @@ from decimal import Decimal, ROUND_HALF_UP
 from typing import Any
 
 from errors import BusinessError, ErrorCode, invoice_input_error
-from utils.price import without_tax_from
+from utils.price import without_tax_from, line_amount_from
 
 from . import tool_dispatcher
 from . import account_context
@@ -652,7 +652,7 @@ def _invoice_face_data(arguments: dict) -> dict:
                 raise invoice_input_error(f'items[{index}].{field}', f'请填写明细{label}', item_index=index)
         if item.get("tax_rate") is None:
             raise invoice_input_error(f"items[{index}].tax_rate", "请填写该行票面税率", item_index=index)
-        line_total += (Decimal(str(item["quantity"])) * Decimal(str(item["unit_price"]))).quantize(Q2)
+        line_total += line_amount_from(item["quantity"], item["unit_price"])
         line_item = {
             "product_id": item["product_id"],
             "quantity": item["quantity"],
