@@ -25,6 +25,7 @@ from decimal import Decimal, ROUND_HALF_UP
 from typing import Any
 
 from errors import BusinessError, ErrorCode, invoice_input_error
+from domain.purchase_purpose import resolve_inventory_account_code
 from utils.price import without_tax_from, line_amount_from
 
 from . import tool_dispatcher
@@ -800,6 +801,7 @@ def create_purchase_order_with_invoice(arguments: dict) -> dict:
         items: list  [{product_id, quantity, unit_price(不含税), tax_rate, tax_amount?(多行含税票必填), notes?}]
         invoice_type: str  发票类型 (ordinary/special, 按票面必填)
         payment_method: str  付款方式 (company/private_advance, 默认 company)
+        purpose: str  采购用途 (materials 材料→1403 / resale 商品→1405；维修材料必须显式传 materials，未填按 resale)
         notes: str  备注
     """
     supplier_name = arguments.get("supplier_name")
@@ -822,6 +824,9 @@ def create_purchase_order_with_invoice(arguments: dict) -> dict:
     face = _invoice_face_data(arguments)
     purchase_date = _parse_date(purchase_date_str)
     dry_run = bool(arguments.get("dry_run", False))
+    purpose = arguments.get("purpose") or "resale"
+    inventory_account_code = resolve_inventory_account_code(purpose)
+    inventory_label = "1403 原材料" if inventory_account_code == "1403" else "1405 库存商品"
 
     # 跨期 / 已月结校验（按业务日期，不按开票日期）
     is_closed, date_warnings = _check_business_date(purchase_date, "create_purchase_order_with_invoice")
@@ -841,10 +846,12 @@ def create_purchase_order_with_invoice(arguments: dict) -> dict:
                 "invoice_no": face["invoice_no"],
                 "items_count": len(face["invoice_items"]),
                 "invoice_type": face["invoice_type"],
+                "purpose": purpose,
+                "inventory_account_code": inventory_account_code,
                 "warnings": date_warnings,
             },
             accounting_hint=(
-                "会计影响: 借:库存商品 借:应交税费-进项税额 贷:应付账款。"
+                f"会计影响: 借:{inventory_label} 借:应交税费-进项税额 贷:应付账款。"
                 "小规模纳税人进项税不可抵扣, 含税全额入库存成本。"
             ),
         )
@@ -875,6 +882,7 @@ def create_purchase_order_with_invoice(arguments: dict) -> dict:
         items=face["invoice_items"],
         purchase_order_action="auto_create",
         payment_method=arguments.get("payment_method", "company"),
+        purpose=purpose,
     )
     invoice = posted["invoice"]
     return {
@@ -887,10 +895,12 @@ def create_purchase_order_with_invoice(arguments: dict) -> dict:
         "amount_with_tax": float(face["amount_with_tax"]),
         "amount_without_tax": float(face["amount_without_tax"]),
         "tax_amount": float(face["tax_amount"]),
+        "purpose": purpose,
+        "inventory_account_code": inventory_account_code,
         "warnings": date_warnings,
         "accounting_hint": (
             "发票驱动: 先登记收件草稿再正式入账, 自动生成采购单。"
-            "会计影响: 借:库存商品 借:应交税费-进项税额 贷:应付账款。"
+            f"会计影响: 借:{inventory_label} 借:应交税费-进项税额 贷:应付账款。"
             "小规模纳税人进项税不可抵扣, 含税全额入库存成本。"
         ),
     }
@@ -3359,7 +3369,9 @@ TOOL_TEMPLATES = [
             "用户说「我进了一批货」「采购」「录入采购单」时用本 tool。"
             "真实发票驱动: 票号、开票日期、税额必须来自票面; 系统不生成票号、不推导税额。"
             "先登记资料收件草稿, 再正式入账并自动生成采购单。"
-            "会计影响: 借:库存商品+进项税额 贷:应付账款。"
+            "会计影响: 借:库存商品/原材料 借:进项税额 贷:应付账款。"
+            "purpose: 维修/生产材料必须显式传 materials (借1403原材料); 可销售商品传 resale (借1405库存商品); "
+            "不确定用途时先问用户, 不要按商品名称猜; 未填按 resale 保留旧行为。"
             "小规模纳税人进项税不可抵扣, 含税全额入库存成本。"
             "必填参数 supplier_name 从 list_suppliers 查, product_id 从 list_products 查。"
             "票面信息未知时先向用户询问, 不要猜; 支持 dry_run 预演。"
@@ -3390,6 +3402,7 @@ TOOL_TEMPLATES = [
                 },
                 "invoice_type": {"type": "string", "enum": ["ordinary", "special"], "description": "按票面填写：ordinary 普票 / special 专票"},
                 "payment_method": {"type": "string", "enum": ["company", "private_advance"], "default": "company", "description": "company=公司付款(贷2202应付账款) / private_advance=个人垫付(贷2241其他应付款)"},
+                "purpose": {"type": "string", "enum": ["materials", "resale"], "default": "resale", "description": "采购用途: materials=维修/生产材料(借1403原材料) / resale=转售商品(借1405库存商品)。维修材料必须显式选 materials，不能默认当商品；不确定时先问用户"},
                 "notes": {"type": "string"},
                 "dry_run": {"type": "boolean", "default": False},
             },

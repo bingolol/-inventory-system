@@ -233,6 +233,7 @@ async def quick_create_invoice(
                     sale_order_action=invoice.sale_order_action,
                     purchase_order_action=invoice.purchase_order_action,
                     payment_method=invoice.payment_method or "company",
+                    purpose=invoice.purpose,
                     related_order_id=invoice.related_order_id,
                     related_order_type=invoice.related_order_type,
                     related_original_invoice_id=invoice.related_original_invoice_id,

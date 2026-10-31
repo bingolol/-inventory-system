@@ -140,6 +140,9 @@ class InvoiceQuickCreate(BaseModel):
         description="进项发票必填：link_existing=关联已有采购单, auto_create=自动生成采购单")
     payment_method: Optional[str] = Field(None, pattern="^(company|private_advance)$",
         description="进项发票自动生成采购单的付款方式：company=公司采购(贷2202), private_advance=个人垫付(贷2241)。默认 company")
+    purpose: Optional[str] = Field(None,
+        description="进项发票自动生成采购单的用途：materials=维修/生产材料(借1403原材料), resale=转售商品(借1405库存商品)。"
+                    "维修材料必须显式传 materials；未填写按 resale 保留旧入口行为（1405）；其他用途不支持并拒绝")
     related_order_id: Optional[int] = Field(None, description="关联订单ID（link_existing时必填）")
     related_order_type: Optional[str] = Field(None, pattern="^(sale_order|purchase_order|expense|fixed_asset)$")
     related_original_invoice_id: Optional[int] = Field(None, description="红字发票关联的原发票ID")

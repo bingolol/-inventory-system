@@ -11,6 +11,7 @@ from decimal import Decimal
 from typing import Any, Optional, List
 
 import models
+from domain.purchase_purpose import resolve_inventory_account_code
 from enums import InvoiceDirection, InvoiceType
 from utils import to_decimal, Q2
 from utils.price import without_tax_from, line_amount_from
@@ -73,6 +74,8 @@ class CreateInvoice(Command):
     purchase_order_action: Optional[str] = None
     # 进项发票自动生成采购单的付款方式：company（公司采购，贷 2202）或 private_advance（个人垫付，贷 2241）
     payment_method: str = "company"
+    # 进项发票自动生成采购单的用途：materials（材料，借 1403）或 resale（商品，借 1405）
+    purpose: Optional[str] = None
     confirmed_business: Optional[dict] = None
 
 
@@ -120,6 +123,10 @@ class CreateInvoiceHandler(CommandHandler):
                     code=ErrorCode.INVOICE_INVALID_DATE,
                     data={"date": issue_date}
                 )
+
+        # 采购用途：materials→1403、resale→1405；未填保持旧入口 1405，未知值明确拒绝
+        if cmd.purpose not in (None, ""):
+            resolve_inventory_account_code(cmd.purpose)
 
         db_invoice = models.Invoice(
             account_id=cmd.account_id,
@@ -196,6 +203,7 @@ class CreateInvoiceHandler(CommandHandler):
                     payment_method=cmd.payment_method,
                     business_date=cmd.business_date,
                     confirmed_business=cmd.confirmed_business,
+                    purpose=cmd.purpose,
                 )
                 db_invoice.related_order_type = "purchase_order"
                 db_invoice.related_order_id = purchase_order.id

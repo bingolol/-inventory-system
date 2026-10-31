@@ -7,6 +7,7 @@
 from typing import Any, List
 
 import models
+from domain.purchase_purpose import resolve_inventory_account_code
 from schemas.order import PurchaseItemCreate, SaleItemCreate
 
 from ._lifecycle import OrderLifecycle
@@ -52,11 +53,13 @@ def _auto_generate_sale_order(db: Any, account_id: int, operator: str,
 def _auto_generate_purchase_order(db: Any, account_id: int, operator: str,
                                   invoice: models.Invoice, items: List[dict],
                                   payment_method: str = "company",
-                                  business_date: Any = None, confirmed_business=None) -> models.PurchaseOrder:
+                                  business_date: Any = None, confirmed_business=None,
+                                  purpose: str = None) -> models.PurchaseOrder:
     """根据进项发票自动生成采购单。
 
     payment_method: company（公司采购，贷 2202）或 private_advance（个人垫付，贷 2241）。
     business_date 为确认后的实际采购日期；未提供时沿用开票日期（既有行为）。
+    purpose: 用户确认的采购用途（materials→1403、resale→1405）；收件事实优先。
     """
     supplier_id = None
     supplier = db.query(models.Supplier).filter(
@@ -67,6 +70,9 @@ def _auto_generate_purchase_order(db: Any, account_id: int, operator: str,
         supplier_id = supplier.id
     if confirmed_business is not None:
         supplier_id = confirmed_business['partner_id']
+    inventory_account_code = resolve_inventory_account_code(
+        confirmed_business['purpose'] if confirmed_business is not None else purpose
+    )
     invoice_items = db.query(models.InvoiceItem).filter(
         models.InvoiceItem.invoice_id == invoice.id,
     ).order_by(models.InvoiceItem.id).all()
@@ -86,8 +92,7 @@ def _auto_generate_purchase_order(db: Any, account_id: int, operator: str,
         items=order_items, purchase_date=business_date or invoice.issue_date_l1,
         supplier_id=supplier_id,
         tax_amount=confirmed_business['tax_amount'] if confirmed_business else invoice.tax_amount_l1,
-        inventory_account_code=(('1403' if confirmed_business['purpose'] == 'materials' else '1405')
-                                if confirmed_business else None),
+        inventory_account_code=inventory_account_code,
         input_tax_deducted=confirmed_business['input_tax_deducted'] if confirmed_business else None,
         payment_method=payment_method,
         notes=f"由发票 {invoice.invoice_no} 自动生成",
