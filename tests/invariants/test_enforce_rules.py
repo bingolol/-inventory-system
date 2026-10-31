@@ -15,6 +15,7 @@ from pathlib import Path
 from unittest.mock import patch, MagicMock
 
 BACKEND_DIR = Path(__file__).resolve().parents[2] / "backend"
+from errors import BusinessError, ErrorCode  # noqa: E402
 if str(BACKEND_DIR) not in sys.path:
     sys.path.insert(0, str(BACKEND_DIR))
 
@@ -261,3 +262,102 @@ class Test业务入口拦截:
         assert hasattr(engine_journal, "enforce_rules")
         assert hasattr(engine_inventory, "enforce_rules")
         assert hasattr(engine_fixed_asset, "enforce_rules")
+
+
+# ═══════════════════════════════════════════════════════════
+# journal_rules 科目结构拦截（#123 覆盖缺口 2）
+# ═══════════════════════════════════════════════════════════
+
+class TestJournalRules科目结构:
+    """凭证科目结构规则：合规放行、科目错配拦截。
+
+    之前 journal_rules 的"错配拒绝"路径在全部测试文本零断言（#121 第二轮审计
+    覆盖率真缺口），只有合法凭证经 engine 正路径被动跑过。本类补齐拒绝路径。
+    """
+
+    def _mk_ledger_with_accounts(self, db):
+        from models_finance import Ledger, LedgerAccount
+        ledger = Ledger(id=90, name="JR测试账本", type="company", code="jr-test",
+                        taxpayer_type_l3="small_scale")
+        db.add(ledger)
+        db.flush()
+        la = {}
+        for code, name, atype in [
+            ("1002", "银行存款", "asset"),
+            ("1122", "应收账款", "asset"),
+            ("6001", "主营业务收入", "income"),
+            ("222103", "应交税费-销项", "liability"),
+            ("6601", "管理费用", "expense"),
+        ]:
+            x = LedgerAccount(ledger_id=ledger.id, code=code, name=name,
+                              account_type=atype, is_leaf=True)
+            db.add(x)
+            db.flush()
+            la[code] = x
+        db.commit()
+        return ledger, la
+
+    def _mk_move(self, db, ledger, la, lines):
+        """lines: [(科目代码, 借, 贷)]，构造 move_type=sale_order 的未过账凭证"""
+        from models_finance import AccountMove, AccountMoveLine
+        mv = AccountMove(
+            ledger_id=ledger.id, move_type="sale_order",
+            date_l1=datetime(2026, 6, 15).date(),
+            source_model="test", source_id=0, name="JR-TEST",
+        )
+        db.add(mv)
+        db.flush()
+        for code, debit, credit in lines:
+            db.add(AccountMoveLine(
+                move_id=mv.id, ledger_account_id=la[code].id,
+                debit_l2=Decimal(debit), credit_l2=Decimal(credit),
+            ))
+        db.commit()
+        return mv
+
+    def test_合规销售凭证校验通过(self, db):
+        """借应收(1122) 贷收入(6001)+销项(222103) → check 空且 enforce 不抛"""
+        from rules.journal_rules import check_journal_rule, enforce_journal_rules
+        ledger, la = self._mk_ledger_with_accounts(db)
+        mv = self._mk_move(db, ledger, la,
+                           [("1122", "113.00", "0"), ("6001", "0", "100.00"), ("222103", "0", "13.00")])
+
+        assert check_journal_rule(db, mv.id) == []
+        assert enforce_journal_rules(db, mv.id) is None
+
+    def test_科目错配被拦截(self, db):
+        """费用凭证（6601/1002）冒充 sale_order → check 报违规、enforce 抛 RULE_VIOLATION"""
+        from rules.journal_rules import check_journal_rule, enforce_journal_rules
+        ledger, la = self._mk_ledger_with_accounts(db)
+        mv = self._mk_move(db, ledger, la,
+                           [("6601", "100.00", "0"), ("1002", "0", "100.00")])
+
+        violations = check_journal_rule(db, mv.id)
+        assert violations, "科目错配必须产生违规（#123 拒绝路径断言）"
+
+        with pytest.raises(BusinessError) as exc_info:
+            enforce_journal_rules(db, mv.id)
+        assert exc_info.value.code == ErrorCode.RULE_VIOLATION
+        assert "violations" in exc_info.value.data
+
+    def test_无规则类型跳过(self, db):
+        """move_type 不在注册规则内（如 period_close）→ check 空、enforce 不抛"""
+        from rules.journal_rules import check_journal_rule, enforce_journal_rules
+        ledger, la = self._mk_ledger_with_accounts(db)
+        from models_finance import AccountMove, AccountMoveLine
+        mv = AccountMove(
+            ledger_id=ledger.id, move_type="period_close",
+            date_l1=datetime(2026, 6, 30).date(),
+            source_model="test", source_id=0, name="JR-TEST-PC",
+        )
+        db.add(mv)
+        db.flush()
+        for code, debit, credit in [("6001", "100.00", "0"), ("1002", "0", "100.00")]:
+            db.add(AccountMoveLine(
+                move_id=mv.id, ledger_account_id=la[code].id,
+                debit_l2=Decimal(debit), credit_l2=Decimal(credit),
+            ))
+        db.commit()
+
+        assert check_journal_rule(db, mv.id) == []
+        assert enforce_journal_rules(db, mv.id) is None

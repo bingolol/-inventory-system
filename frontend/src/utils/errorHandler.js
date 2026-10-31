@@ -74,7 +74,7 @@ const ACTION_HANDLERS = {
 /**
  * 解析后端错误响应，提取结构化信息
  */
-function parseError(error) {
+export function parseError(error) {
   // 新格式：{ error: { code, message, action, action_data, data, ai_instruction } }
   if (error.response?.data?.error) {
     const { code, message, action, action_data, data, ai_instruction } = error.response.data.error
