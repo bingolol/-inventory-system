@@ -1,36 +1,5 @@
 import { describe, it, expect } from 'vitest'
-
-// 提取 parseError 逻辑进行单元测试（不依赖 Element Plus）
-function parseError(error) {
-  if (error.response?.data?.error) {
-    const { code, message, action, action_data, data, ai_instruction } = error.response.data.error
-    return {
-      code: code || 'UNKNOWN',
-      message: message || '操作失败',
-      action: action || 'none',
-      action_data: action_data || {},
-      data: data || {},
-      ai_instruction: ai_instruction || '',
-      status: error.response.status,
-    }
-  }
-
-  if (error.response?.data?.detail) {
-    const detail = error.response.data.detail
-    const message = typeof detail === 'string'
-      ? detail
-      : Array.isArray(detail)
-        ? detail.map(d => `${d.loc?.join('.')}: ${d.msg}`).join('; ')
-        : String(detail)
-    return { code: 'UNKNOWN', message, action: 'none', action_data: {}, data: {}, ai_instruction: '', status: error.response.status }
-  }
-
-  if (!error.response) {
-    return { code: 'NETWORK_ERROR', message: '网络连接失败，请检查网络', action: 'retry', action_data: {}, data: {}, ai_instruction: 'STOP_RETRYING. 网络连接失败，请检查网络后重试。', status: 0 }
-  }
-
-  return { code: 'UNKNOWN', message: error.message || '未知错误', action: 'none', action_data: {}, data: {}, ai_instruction: '', status: error.response?.status }
-}
+import { parseError } from '../../src/utils/errorHandler'
 
 describe('parseError', () => {
   it('parses new error format', () => {
