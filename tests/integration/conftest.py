@@ -43,7 +43,7 @@ atexit.register(_cleanup_temp_db)
 
 # ═══ fixtures ═══
 import pytest
-from test_support.http_client import IsolatedTestClient as TestClient
+from test_support.http_client import IsolatedTestClient
 from main import app
 from factories import ensure_default_account
 
@@ -93,6 +93,6 @@ def db():
 
 @pytest.fixture(scope="module")
 def client():
-    with TestClient(app) as c:
+    with IsolatedTestClient(app) as c:
         c.headers.update({"X-Operator": "user"})
         yield c

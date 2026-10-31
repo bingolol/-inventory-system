@@ -17,12 +17,12 @@ if _GOLDEN not in sys.path:
     sys.path.insert(0, _GOLDEN)
 
 import pytest
-from test_support.http_client import IsolatedTestClient as TestClient
+from test_support.http_client import IsolatedTestClient
 from main import app
 
 # ═══ 共享 client fixture ═══
 @pytest.fixture
 def client():
-    with TestClient(app) as c:
+    with IsolatedTestClient(app) as c:
         c.headers.update({"X-Operator": "user"})
         yield c

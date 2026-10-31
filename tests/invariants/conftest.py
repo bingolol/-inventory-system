@@ -1,29 +1,15 @@
 """不变量测试共享基础设施 — 每个文件独立 temp DB"""
 import pytest
-import os
-import uuid
-import tempfile
-import contextlib
-from fastapi.testclient import TestClient
-from sqlalchemy import create_engine
-from sqlalchemy.orm import sessionmaker
-from database import Base, get_db
+from test_support.db_builder import make_temp_file_db
 
 
 @pytest.fixture(scope="function")
 def db():
-    import models  # noqa: F401
-    import models_finance  # noqa: F401
-    db_path = os.path.join(tempfile.gettempdir(), f"inv_{uuid.uuid4().hex[:12]}.db")
-    engine = create_engine(f"sqlite:///{db_path}", connect_args={"check_same_thread": False})
-    Base.metadata.create_all(bind=engine)
-    Session = sessionmaker(autocommit=False, autoflush=False, bind=engine)
+    _engine, Session, cleanup = make_temp_file_db("inv_")
     session = Session()
     yield session
     session.close()
-    engine.dispose()
-    with contextlib.suppress(OSError):
-        os.unlink(db_path)
+    cleanup()
 
 
 @pytest.fixture(scope="function")
