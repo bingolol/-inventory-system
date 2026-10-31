@@ -1,9 +1,43 @@
-import { describe, it, expect } from 'vitest'
-import { buildSaleInvoicePayload } from '../../src/utils/saleInvoice'
+import { describe, it, expect, vi } from 'vitest'
+import { buildSaleInvoicePayload, buildPurchaseInvoicePayload } from '../../src/utils/saleInvoice'
 
 // 口径：表单行单价 = 不含税单价（与 Product.sale_price_l3、后端 SaleItemCreate 一致）。
 // 黄金参照：巧游真实发票——线切割维修 sale_price 495.05，1% 税率票面总额 500。
-describe('buildSaleInvoicePayload（不含税口径）', () => {
+// 计算权已上收后端唯一真相源 utils/price.py（T3/#115）：口径真值由后端
+// tests/unit/test_price.py 的黄金向量用 Decimal 锁定；本文件 mock 端点，
+// 验证 payload 组装与行/整票两级分派正确。mock 按后端 HALF_UP 口径近似。
+const halfUp2 = (v) => Math.round((v + Number.EPSILON) * 100) / 100
+
+vi.mock('../../src/api/invoices', () => ({
+  deriveAmounts: vi.fn(async (lines) => ({
+    data: {
+      results: lines.map((line) => {
+        if (line.mode === '不含税金额') {
+          const b = Number(line.amount_without_tax)
+          const r = Number(line.tax_rate)
+          const tax = halfUp2(b * r)
+          return {
+            amount_without_tax: b.toFixed(2),
+            tax_amount: tax.toFixed(2),
+            amount_with_tax: halfUp2(b + tax).toFixed(2),
+          }
+        }
+        if (line.mode === '含税合成') {
+          const b = Number(line.amount_without_tax)
+          const t = Number(line.tax_amount)
+          return {
+            amount_without_tax: b.toFixed(2),
+            tax_amount: t.toFixed(2),
+            amount_with_tax: halfUp2(b + t).toFixed(2),
+          }
+        }
+        throw new Error(`mock 未实现的 mode: ${line.mode}`)
+      }),
+    },
+  })),
+}))
+
+describe('buildSaleInvoicePayload（不含税口径，计算权上收后端）', () => {
   const baseForm = {
     customer_name: '四川南山射钉紧固器材有限公司',
     invoice_no: 'INV-OUT-001',
@@ -14,8 +48,8 @@ describe('buildSaleInvoicePayload（不含税口径）', () => {
   }
   const accountName = '巧游电子'
 
-  it('黄金用例：495.05 × 1% → 票面 500.00（复刻线切割维修真实发票）', () => {
-    const payload = buildSaleInvoicePayload({
+  it('黄金用例：495.05 × 1% → 票面 500.00（复刻线切割维修真实发票）', async () => {
+    const payload = await buildSaleInvoicePayload({
       form: baseForm,
       accountName,
       items: [{ product_id: 40, quantity: 1, unit_price: 495.05 }],
@@ -41,8 +75,8 @@ describe('buildSaleInvoicePayload（不含税口径）', () => {
     })
   })
 
-  it('多行混合税率：逐行计税后聚合', () => {
-    const payload = buildSaleInvoicePayload({
+  it('多行混合税率：逐行计税后聚合', async () => {
+    const payload = await buildSaleInvoicePayload({
       form: baseForm,
       accountName,
       items: [
@@ -57,21 +91,21 @@ describe('buildSaleInvoicePayload（不含税口径）', () => {
     expect(payload.tax_rate).toBeNull()
   })
 
-  it('除不尽时按行四舍五入，税额闭合', () => {
-    const payload = buildSaleInvoicePayload({
+  it('除不尽时按行四舍五入，税额闭合', async () => {
+    const payload = await buildSaleInvoicePayload({
       form: baseForm,
       accountName,
       items: [{ product_id: 1, quantity: 3, unit_price: 33.33 }],
     })
-    // 行金额 99.99，行税 round2(99.99×0.01)=1.00
+    // 行金额 99.99，行税 halfUp2(99.99×0.01)=1.00
     expect(payload.amount_without_tax).toBe(99.99)
     expect(payload.tax_amount).toBe(1.0)
     expect(payload.amount_with_tax).toBeCloseTo(100.99, 2)
     expect(payload.amount_with_tax - payload.amount_without_tax).toBeCloseTo(payload.tax_amount, 2)
   })
 
-  it('表单税率缺省且行无税率时按 0 处理，不猜默认值', () => {
-    const payload = buildSaleInvoicePayload({
+  it('表单税率缺省且行无税率时按 0 处理，不猜默认值', async () => {
+    const payload = await buildSaleInvoicePayload({
       form: { ...baseForm, tax_rate: undefined },
       accountName,
       items: [{ product_id: 1, quantity: 1, unit_price: 10 }],
@@ -81,5 +115,21 @@ describe('buildSaleInvoicePayload（不含税口径）', () => {
     expect(payload.items[0].tax_amount).toBe(0)
     expect(payload.tax_amount).toBe(0)
     expect(payload.amount_with_tax).toBe(10)
+  })
+})
+
+describe('buildPurchaseInvoicePayload（与销售同构）', () => {
+  it('方向与采购动作正确', async () => {
+    const payload = await buildPurchaseInvoicePayload({
+      form: { invoice_no: 'INV-IN-001', invoice_type: 'special', tax_rate: 0.13, business_date: '2026-08-01', payment_method: 'company' },
+      accountName: '巧游电子',
+      supplierName: '供应商甲',
+      items: [{ product_id: 1, quantity: 1, unit_price: 100 }],
+    })
+    expect(payload.direction).toBe('in')
+    expect(payload.purchase_order_action).toBe('auto_create')
+    expect(payload.counterparty_name).toBe('供应商甲')
+    expect(payload.payment_method).toBe('company')
+    expect(payload.amount_with_tax).toBe(113)
   })
 })

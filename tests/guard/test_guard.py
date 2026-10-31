@@ -320,6 +320,27 @@ SAMPLES: dict[str, tuple[list[tuple[str, str]], list[tuple[str, str]]]] = {
             ("tests/integration/test_demo.py", "import os\nimport pytest\n\n@pytest.mark.skipif(not os.path.isdir(\"x\"), reason=\"缺模板目录\")\ndef test_demo():\n    assert 1 + 1 == 2\n"),
         ],
     ),
+    "G-29": (
+        [
+            # 手写价税分离公式（backend）
+            ("backend/routers/demo.py", "def split(a, r):\n    return a / (1 + r)\n"),
+            # 乘税率后 quantize 无 rounding（HALF_EVEN 漂移，#116 真实 bug 形态）
+            ("backend/routers/demo.py", "from utils import Q2\n\ndef tax(x, tax_rate):\n    return (x * tax_rate).quantize(Q2)\n"),
+            # 前端手写推导公式
+            ("frontend/src/utils/demo.js", "export const split = (a, r) => a / (1 + r)\n"),
+            ("frontend/src/utils/demo.js", "export const lineTax = (b, taxRate) => b * taxRate\n"),
+        ],
+        [
+            # 消费真相源（backend）
+            ("backend/routers/demo.py", "from utils.price import split_amounts\n\ndef split(a, r):\n    return split_amounts(a, r)\n"),
+            # quantize 显式带 rounding 的乘税率不算口径漂移（仍建议走 tax_from_rate）
+            ("backend/routers/demo.py", "from decimal import ROUND_HALF_UP\nfrom utils import Q2\n\ndef tax(x, tax_rate):\n    return (x * tax_rate).quantize(Q2, rounding=ROUND_HALF_UP)\n"),
+            # 结构性明细合计（数量×单价）不是推导公式
+            ("frontend/src/utils/demo.js", "export const lineAmount = (row) => row.quantity * row.unit_price\n"),
+            # 走推导端点
+            ("frontend/src/utils/demo.js", "import { deriveAmounts } from '../api/invoices'\n\nexport async function calc(a, r) {\n  const { data } = await deriveAmounts([{ mode: '价税合计', amount_with_tax: a, tax_rate: r }])\n  return data.results[0]\n}\n"),
+        ],
+    ),
 }
 
 
