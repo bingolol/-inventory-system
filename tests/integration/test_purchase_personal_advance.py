@@ -170,13 +170,19 @@ def test_purchase_redflush_closes_advance(client):
     product, _ = api_create_product(client, H, name="红冲商品")
     result = _create_advance_purchase(client, product, invoice_no="FICT-PURCHASE-RED")
     original_invoice_id = result["entity"]["entity_id"]
+    original_body = client.get(f"/api/invoices/{original_invoice_id}", headers=H).json()
+    original_invoice = original_body.get("entity", original_body)
+    original_item_id = original_invoice["items"][0]["id"]
     red = client.post("/api/invoices/quick", json={
         "invoice_no": "FICT-PURCHASE-RED-R1", "direction": "in", "invoice_type": "ordinary",
         "tax_rate": "0.01", "amount_with_tax": "-101.00", "tax_amount": "-1.00",
         "counterparty_name": "虚构供应商", "seller_name": "虚构供应商", "buyer_name": "虚构公司",
         "issue_date": "2026-10-08", "is_normal_invoice": False,
         "related_original_invoice_id": original_invoice_id,
-        "items": [{"product_id": product, "quantity": 1, "unit_price": "100.00", "tax_rate": "0.01"}],
+        "items": [{"product_id": product, "quantity": 1, "unit_price": "100.00",
+                   "tax_rate": "0.01", "amount_without_tax": "-100.00",
+                   "tax_amount": "-1.00", "amount_with_tax": "-101.00",
+                   "original_invoice_item_id": original_item_id}],
     }, headers=H)
     assert red.status_code == 200, red.text
     red_invoice_id = red.json()["entity"]["entity_id"]

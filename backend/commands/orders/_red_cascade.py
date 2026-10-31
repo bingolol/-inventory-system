@@ -79,6 +79,14 @@ def _cascade_purchase(db, account_id, operator, invoice, red_invoice):
     if not order:
         raise BusinessError(code=ErrorCode.ORDER_NOT_FOUND,
                             data={"order_type": "采购单", "order_id": invoice.related_order_id})
+    from services.personal_advance_link import (
+        close_purchase_advance,
+        ensure_purchase_advance_can_reverse,
+        get_linked_purchase_advance,
+    )
+    linked_advance = get_linked_purchase_advance(db, account_id, order.id)
+    if linked_advance and not linked_advance.is_reversed:
+        ensure_purchase_advance_can_reverse(db, account_id, order)
     finance = FinanceEngine(db, account_id)
     enable_vat = finance.input_vat_deductible(order)
     posting_dt = _dt(red_invoice.booked_date_l1)
@@ -189,6 +197,18 @@ def _cascade_purchase(db, account_id, operator, invoice, red_invoice):
             "source_id": red_invoice.id,
             "date": posting_dt,
         })
+    if linked_advance and not linked_advance.is_reversed:
+        from services.red_invoice import red_covers_original
+        if not red_covers_original(db, invoice):
+            raise BusinessError(
+                code=ErrorCode.VALIDATION_ERROR,
+                data={"details": f"采购单 #{order.id} 存在个人垫付明细 {linked_advance.advance_no}，"
+                      f"部分退货的垫付冲减需整单处理：请先冲红偿还记录，再整单冲红采购后重录",
+                      "purchase_order_id": order.id, "advance_id": linked_advance.id},
+                ai_instruction="STOP_RETRYING. 个人垫付采购暂不支持部分退货冲减，请整单冲红后重新录入。",
+            )
+        close_purchase_advance(db, account_id, order)
+        lines.append("个人垫付明细已随采购整单冲红关账")
     return lines or ["红字采购行无金额"]
 
 

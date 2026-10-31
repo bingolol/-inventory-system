@@ -428,7 +428,7 @@ const buildPayload = (f) => {
     payload.related_entity_type = 'sale_order'
     payload.related_entity_id = f.related_entity_id
   } else {
-    payload.client_request_id = paymentRequestId.value || newRequestId()
+    payload.idempotency_key = paymentRequestId.value || newRequestId()
     if (f.method === 'private_advance') {
       payload.advancer_name = String(f.advancer_name || '').trim()
     }

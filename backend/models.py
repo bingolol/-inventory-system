@@ -675,6 +675,8 @@ class Payment(Base):
     __table_args__ = (
         Index("uq_payments_account_client_request", "account_id", "client_request_id",
               unique=True, sqlite_where=text("client_request_id IS NOT NULL")),
+        Index("uq_payments_account_idempotency", "account_id", "idempotency_key",
+              unique=True, sqlite_where=text("idempotency_key IS NOT NULL")),
     )
 
     id = Column(Integer, primary_key=True, index=True)
@@ -702,11 +704,6 @@ class Payment(Base):
     account = relationship("Account", backref="payments")
     bank_account = relationship("BankAccount", backref="payments")
     bank_transaction = relationship("BankTransaction", backref="payment")
-
-    __table_args__ = (
-        Index("uq_payments_account_idempotency", "account_id", "idempotency_key",
-              unique=True, sqlite_where=text("idempotency_key IS NOT NULL")),
-    )
 
 
 class Receipt(Base):

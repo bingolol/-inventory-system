@@ -239,7 +239,7 @@ const confirmPayment = async () => {
     await paymentsApi.createPayment({
       payment_type: 'expense', related_entity_type: 'expense',
       related_entity_id: paymentTarget.value.id,
-      client_request_id: paymentRequestId.value || newRequestId(),
+      idempotency_key: paymentRequestId.value || newRequestId(),
       ...payload
     })
     ElMessage.success('付款成功')
