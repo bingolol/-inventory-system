@@ -3,12 +3,10 @@ import uuid
 from decimal import Decimal
 
 from factories import api_create_product, api_create_supplier
-from helpers import get_account_id, make_headers
+from tests.helpers import headers
 from models import Inventory, Invoice, PurchaseOrder, StockMove
 
 
-def headers():
-    return make_headers(operator='user', account_id=get_account_id())
 
 
 def _upload(client, name):

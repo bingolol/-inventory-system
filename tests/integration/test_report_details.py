@@ -2,12 +2,11 @@
 from decimal import Decimal
 
 from helpers import make_headers, get_account_id
+from tests.helpers import headers
 from factories import api_create_product, api_create_supplier
 import pytest
 
 
-def headers():
-    return make_headers(operator='user', account_id=get_account_id())
 
 
 def test_month_first_day_expense_is_included_in_quarter_and_year_to_date(client):

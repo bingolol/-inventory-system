@@ -1,11 +1,10 @@
 """从隔离上传/读取入口验证文字提取，不查询数据库内部。"""
 from tests.fixtures.invoice_text_pdf import make_pdf, SAMPLE_LINES
 from helpers import make_headers, get_account_id
+from tests.helpers import headers
 import pytest
 
 
-def headers():
-    return make_headers(operator='user', account_id=get_account_id())
 
 
 def upload(client, content, name='虚构发票.pdf'):
