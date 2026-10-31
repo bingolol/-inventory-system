@@ -8,7 +8,7 @@ from typing import Callable, Optional, Sequence
 
 from errors import BusinessError, ErrorCode
 from utils import Q2
-from utils.price import line_tax_fallback_allowed
+from utils.price import line_amount_from, line_tax_fallback_allowed
 
 
 def _d(value) -> Decimal:
@@ -63,7 +63,7 @@ def build_line(
     missing_code: ErrorCode = ErrorCode.INVOICE_LINE_TAX_DETAIL_REQUIRED,
     missing_data: Optional[dict] = None,
 ) -> LineTax:
-    net = (_d(quantity) * _d(unit_price)).quantize(Q2)
+    net = line_amount_from(quantity, unit_price)
     tax = resolve_line_tax(
         tax_amount,
         line_count=line_count,

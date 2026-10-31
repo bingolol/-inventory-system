@@ -3,7 +3,7 @@
 import time
 from collections import Counter
 from datetime import datetime
-from decimal import Decimal
+from decimal import Decimal, ROUND_HALF_UP
 from typing import Any, List, Optional
 
 import models
@@ -15,7 +15,7 @@ from crud.base import gen_order_no as _generate_order_no
 from crud.products import get_product
 from crud.orders import get_sale_order, _distribute_total_price
 from utils import _d, Q2
-from utils.price import without_tax_from
+from utils.price import without_tax_from, line_amount_from
 from errors import BusinessError, ErrorCode
 from engine_inventory import InventoryEngine
 from services.accounting_periods import is_period_closed, period_label
@@ -247,7 +247,7 @@ def return_sale_order(db, account_id, operator, order_id, return_date, reason, i
     order_revenue = order_total - order_tax  # 不含税营收
     if order_tax and order_revenue and order_revenue != Decimal('0'):
         tax_ratio = total_revenue_ret / order_revenue
-        expected_tax = (order_tax * tax_ratio).quantize(Q2)
+        expected_tax = (order_tax * tax_ratio).quantize(Q2, rounding=ROUND_HALF_UP)
     else:
         expected_tax = Decimal('0')
     tax_amount_ret = expected_tax
@@ -390,7 +390,7 @@ def update_sale_items(db, account_id, operator, order_id, items, total_price=Non
         product = get_product(db, account_id, it['product_id'])
         if not product:
             raise BusinessError(code=ErrorCode.PRODUCT_NOT_FOUND, data={"product_id": it['product_id']})
-        line_total = (Decimal(str(it['quantity_l1'])) * _d(it['unit_price_l1'])).quantize(Q2)
+        line_total = line_amount_from(it['quantity_l1'], it['unit_price_l1'])
         items_data.append({
             'product_id': it['product_id'],
             'quantity_l1': it['quantity_l1'],

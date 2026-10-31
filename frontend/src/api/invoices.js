@@ -7,6 +7,8 @@ export const updateInvoice = (id, data) => api.put(`/invoices/${id}`, data)
 export const certifyInvoice = (id) => api.post(`/invoices/${id}/certify`)
 export const reverseInvoice = (id, reason) => api.post(`/invoices/${id}/reverse`, null, { params: { reason } })
 export const quickCreateInvoice = (data) => api.post('/invoices/quick', data)
+// 金额推导预填：计算权在后端唯一真相源 utils/price.py，前端不自带公式
+export const deriveAmounts = (lines) => api.post('/invoices/derive-amounts', { lines })
 // Tax Report
 export const getTaxReport = (year, quarter) => api.get('/tax-report', { params: { year, quarter } })
 export const getIncomeTaxReport = (year, quarter) => api.get('/income-tax-report', { params: { year, quarter } })
@@ -14,6 +16,6 @@ export const getTaxReportMonthly = (year, month) => api.get('/tax-report/monthly
 export const taxCheck = (params) => api.get('/tax/check', { params })
 export default {
   getInvoices, getInvoice, createInvoice, updateInvoice, certifyInvoice, reverseInvoice,
-  quickCreateInvoice,
+  quickCreateInvoice, deriveAmounts,
   getTaxReport, getIncomeTaxReport, getTaxReportMonthly, taxCheck,
 }

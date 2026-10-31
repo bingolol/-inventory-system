@@ -1,6 +1,6 @@
 """红字发票按行级联：实物退货/折让/错误更正共用一套取数。"""
 from datetime import date, datetime, time
-from decimal import Decimal
+from decimal import Decimal, ROUND_HALF_UP
 from typing import List
 
 import models
@@ -64,7 +64,7 @@ def _sale_original_cost(db, account_id, order, item):
         return abs(_d(move.total_cost_l2))
     order_item = next((it for it in order.items if it.product_id == item.product_id), None)
     if order_item and order_item.unit_cost_l2 is not None:
-        return (abs(_d(order_item.unit_cost_l2)) * abs(_d(order_item.quantity_l1))).quantize(Q2)
+        return (abs(_d(order_item.unit_cost_l2)) * abs(_d(order_item.quantity_l1))).quantize(Q2, rounding=ROUND_HALF_UP)
     raise BusinessError(
         code=ErrorCode.VALIDATION_ERROR,
         data={"details": f"找不到原销售锁定成本: 商品 {item.product_id}"},

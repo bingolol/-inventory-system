@@ -3,7 +3,7 @@
 import time
 from collections import Counter
 from datetime import datetime
-from decimal import Decimal
+from decimal import Decimal, ROUND_HALF_UP
 from typing import Any, List, Optional
 
 import models
@@ -271,7 +271,7 @@ def update_purchase_items(db, account_id, operator, order_id, items, supplier_id
         product = get_product(db, account_id, it['product_id'])
         if not product:
             raise BusinessError(code=ErrorCode.PRODUCT_NOT_FOUND, data={"product_id": it['product_id']})
-        line_total = (Decimal(str(it['quantity_l1'])) * _d(it['unit_price_l1'])).quantize(Q2)
+        line_total = (Decimal(str(it['quantity_l1'])) * _d(it['unit_price_l1'])).quantize(Q2, rounding=ROUND_HALF_UP)
         new_item = models.PurchaseItem(
             order_id=order.id,
             product_id=it['product_id'],

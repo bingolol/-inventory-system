@@ -10,8 +10,9 @@ import os
 from database import get_db
 from models import Invoice
 from schemas import (
-    InvoiceCreate, InvoiceUpdate, InvoiceItemOut, InvoiceOut, InvoiceQuickCreate,
-    PaginatedResponse,
+    DeriveAmountsLineInput, DeriveAmountsLineResult, DeriveAmountsRequest,
+    DeriveAmountsResponse, InvoiceCreate, InvoiceItemOut, InvoiceOut,
+    InvoiceQuickCreate, InvoiceUpdate, PaginatedResponse,
 )
 from account_dep import get_account_id, get_operator
 from enums import InvoiceDirection, InvoiceType
@@ -25,6 +26,13 @@ from commands.orders import (
 # BR-27: tax_amount 为外部输入，发票税额不再内部推导
 
 from utils import _d, Q2
+from utils.price import (
+    split_amounts,
+    tax_from_rate,
+    with_tax_from,
+    without_tax_from,
+    quantize as price_quantize,
+)
 from workspace import get_pdfs_dir as _get_pdfs_dir
 from errors import BusinessError, ErrorCode
 from operation_result import OperationResult, EntityType, OperationType
@@ -574,3 +582,62 @@ async def delete_invoice(
         data={"invoice_id": invoice_id, "invoice_no": invoice_id}
     )
     return result.to_dict()
+
+
+# ── 金额推导预填（T2/#114）：本端点不做任何算术，计算只经 utils/price.py ──
+
+def _derive_line(line: DeriveAmountsLineInput) -> DeriveAmountsLineResult:
+    """单行推导。三种模式对应真相源的三个入口，缺参/越界走统一校验错误。"""
+    if line.mode == "价税合计":
+        if line.amount_with_tax is None or line.tax_rate is None:
+            raise BusinessError(code=ErrorCode.VALIDATION_ERROR, data={"details": "价税合计模式需要 amount_with_tax 与 tax_rate"})
+        without_tax, tax_amount = split_amounts(line.amount_with_tax, line.tax_rate)
+        return DeriveAmountsLineResult(
+            amount_without_tax=without_tax,
+            tax_amount=tax_amount,
+            amount_with_tax=price_quantize(line.amount_with_tax),
+        )
+    if line.mode == "不含税金额":
+        if line.amount_without_tax is None or line.tax_rate is None:
+            raise BusinessError(code=ErrorCode.VALIDATION_ERROR, data={"details": "不含税金额模式需要 amount_without_tax 与 tax_rate"})
+        tax_amount = tax_from_rate(line.amount_without_tax, line.tax_rate)
+        return DeriveAmountsLineResult(
+            amount_without_tax=price_quantize(line.amount_without_tax),
+            tax_amount=tax_amount,
+            amount_with_tax=with_tax_from(line.amount_without_tax, tax_amount),
+        )
+    # 票面税额（BR-27：外部进项票只认票面，系统只做减法拆分）
+    if line.mode == "票面税额":
+        if line.amount_with_tax is None or line.tax_amount is None:
+            raise BusinessError(code=ErrorCode.VALIDATION_ERROR, data={"details": "票面税额模式需要 amount_with_tax 与 tax_amount"})
+        gross = _d(line.amount_with_tax)
+        tax = _d(line.tax_amount)
+        if abs(tax) > abs(gross):
+            raise BusinessError(code=ErrorCode.VALIDATION_ERROR, data={"details": "税额不能大于价税合计"})
+        return DeriveAmountsLineResult(
+            amount_without_tax=without_tax_from(gross, tax),
+            tax_amount=price_quantize(tax),
+            amount_with_tax=price_quantize(gross),
+        )
+    # 含税合成（开票边界整票汇总：不含税 + 税额 → 价税合计）
+    if line.amount_without_tax is None or line.tax_amount is None:
+        raise BusinessError(code=ErrorCode.VALIDATION_ERROR, data={"details": "含税合成模式需要 amount_without_tax 与 tax_amount"})
+    without = _d(line.amount_without_tax)
+    tax = _d(line.tax_amount)
+    return DeriveAmountsLineResult(
+        amount_without_tax=price_quantize(without),
+        tax_amount=price_quantize(tax),
+        amount_with_tax=with_tax_from(without, tax),
+    )
+
+
+@router.post("/derive-amounts", response_model=DeriveAmountsResponse)
+def derive_amounts(
+    payload: DeriveAmountsRequest,
+    account_id: int = Depends(get_account_id),
+):
+    """发票录入预填的推导出口，支持批量（开票边界整票一次算定）。
+
+    与 MCP 工具的分工：本端点服务前端预填（用户可改）；MCP 只收票面税额。
+    """
+    return DeriveAmountsResponse(results=[_derive_line(line) for line in payload.lines])

@@ -29,6 +29,8 @@ from .invoice import (
     InvoiceBase, InvoiceCreate, InvoiceUpdate, InvoiceItemOut, InvoiceOut,
     InvoiceQuickCreate, InvoiceList, InvoiceWithFixedAssetCreate,
     FixedAssetBlock,
+    DeriveAmountsLineInput, DeriveAmountsRequest,
+    DeriveAmountsLineResult, DeriveAmountsResponse,
 )
 
 from .expense import ExpenseBase, ExpenseCreate, ExpenseUpdate, ExpenseOut
@@ -82,6 +84,8 @@ __all__ = [
     # invoice
     "InvoiceBase", "InvoiceCreate", "InvoiceUpdate", "InvoiceItemOut", "InvoiceOut",
     "InvoiceQuickCreate", "InvoiceList", "InvoiceWithFixedAssetCreate",
+    "DeriveAmountsLineInput", "DeriveAmountsRequest",
+    "DeriveAmountsLineResult", "DeriveAmountsResponse",
     "FixedAssetBlock",
     # expense
     "ExpenseBase", "ExpenseCreate", "ExpenseUpdate", "ExpenseOut",

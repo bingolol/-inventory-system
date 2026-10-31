@@ -1,6 +1,6 @@
 """红字发票行级校验：逐行金额、原蓝票行关联、累计红冲上限、待核状态。"""
 from datetime import date, datetime
-from decimal import Decimal
+from decimal import Decimal, ROUND_HALF_UP
 from typing import Optional
 
 from sqlalchemy.orm import Session
@@ -434,7 +434,7 @@ def prepare_red_invoice(
             orig_qty = _d(original_item.quantity_l1)
             cumulative_qty = prior["quantity"] + quantity
             expected_gross = (
-                abs(_d(original_gross)) * cumulative_qty / orig_qty).quantize(Q2)
+                abs(_d(original_gross)) * cumulative_qty / orig_qty).quantize(Q2, rounding=ROUND_HALF_UP)
             expected_current_gross = (expected_gross - prior["gross"]).quantize(Q2)
             if (abs(value.gross) - expected_current_gross).copy_abs() > Decimal("0.01"):
                 pending_reasons.append(

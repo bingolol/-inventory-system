@@ -154,7 +154,7 @@ def _warning_difference(row: ReportWarning) -> Decimal | None:
     if row.current_value is None or row.expected_value is None:
         return None
     factor = Decimal('10000') if row.unit == '万元' else Decimal('1')
-    return ((_d(row.current_value) - _d(row.expected_value)) * factor).quantize(Q2)
+    return ((_d(row.current_value) - _d(row.expected_value)) * factor).quantize(Q2, rounding=ROUND_HALF_UP)
 
 
 def _rounding_source(row: ReportWarning) -> str | None:

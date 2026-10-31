@@ -2,7 +2,7 @@
 import logging
 from collections import defaultdict
 from datetime import date, datetime, timedelta
-from decimal import Decimal
+from decimal import Decimal, ROUND_HALF_UP
 
 from sqlalchemy.orm import Session
 
@@ -230,7 +230,7 @@ def _adjustment_component(label: str, amount: Decimal, account_code: str = '') -
 
 def _scale_amounts(amounts: dict, scale: Decimal, expected: Decimal) -> dict:
     """把一个字段的金额按字段真值定号；只分配四舍五入尾差，不跨字段凑平。"""
-    scaled = {aml_id: (amount * scale).quantize(Q2) for aml_id, amount in amounts.items()}
+    scaled = {aml_id: (amount * scale).quantize(Q2, rounding=ROUND_HALF_UP) for aml_id, amount in amounts.items()}
     residual = expected.quantize(Q2) - sum(scaled.values(), Decimal('0'))
     if residual and scaled:
         target = max(scaled, key=lambda aml_id: abs(scaled[aml_id]))

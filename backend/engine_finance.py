@@ -3,7 +3,7 @@
 所有业务操作（采购入库、销售出库）通过此引擎生成会计凭证，
 业务代码不再手写 JournalEngine source dict。
 """
-from decimal import Decimal
+from decimal import Decimal, ROUND_HALF_UP
 from typing import Optional, List
 from sqlalchemy.orm import Session
 import models
@@ -210,7 +210,7 @@ class FinanceEngine:
             elif item.amount_with_tax_l1 is not None:
                 total_with_tax_per_item = Decimal(str(item.amount_with_tax_l1)).quantize(Q2)
             else:
-                total_with_tax_per_item = (item.total_price_l1 / total_without_tax * total_with_tax).quantize(Q2) if total_without_tax and total_without_tax != 0 else Decimal("0")
+                total_with_tax_per_item = (item.total_price_l1 / total_without_tax * total_with_tax).quantize(Q2, rounding=ROUND_HALF_UP) if total_without_tax and total_without_tax != 0 else Decimal("0")
             items.append({
                 "product_id": item.product_id,
                 "total_price": item.total_price_l1,

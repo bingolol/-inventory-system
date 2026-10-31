@@ -81,7 +81,7 @@
 <script setup>
 import { ref, computed, watch, onMounted } from 'vue'
 import { ElMessage } from 'element-plus'
-import invoicesApi from '../../api/invoices'
+import invoicesApi, { deriveAmounts } from '../../api/invoices'
 import api from '../../api/index'
 import { calculateInvoiceAmounts } from '../../utils/invoiceCalc'
 import { handleError } from '../../utils/errorHandler'
@@ -180,21 +180,21 @@ function close() {
 }
 
 async function save() {
-  const payload = buildPayload()
+  const payload = await buildPayload()
   if (!payload) return
   emit('submit', { id: props.invoice?.id, payload })
 }
 
-function buildPayload() {
+async function buildPayload() {
   const form = { ...invoiceForm.value }
   if (!isEdit.value) {
     if (isMultiRate.value) {
-      const result = calculateMultiRateAmounts(form, amountInputType.value)
+      const result = await calculateMultiRateAmounts(form, amountInputType.value)
       if (!result) return null
       Object.assign(form, result)
       form.tax_rate = null
     } else {
-      const result = calculateInvoiceAmounts(
+      const result = await calculateInvoiceAmounts(
         form.amount_with_tax,
         form.amount_without_tax,
         form.tax_rate,
@@ -208,7 +208,7 @@ function buildPayload() {
   return form
 }
 
-function calculateMultiRateAmounts(form, mode) {
+async function calculateMultiRateAmounts(form, mode) {
   const taxAmount = form.tax_amount
   if (taxAmount === '' || taxAmount === null || taxAmount === undefined) {
     ElMessage.warning('多税率发票请填写整票税额')
@@ -219,27 +219,37 @@ function calculateMultiRateAmounts(form, mode) {
     ElMessage.warning('整票税额不能为负数')
     return null
   }
+  let line
   if (mode === '价税合计') {
     const gross = Number(form.amount_with_tax)
     if (!Number.isFinite(gross) || gross <= 0 || tax > gross) {
       ElMessage.warning('请填写正确的价税合计与整票税额')
       return null
     }
-    return {
-      amount_with_tax: gross,
-      tax_amount: tax,
-      amount_without_tax: Number((gross - tax).toFixed(2)),
+    line = { mode: '票面税额', amount_with_tax: gross, tax_amount: tax }
+  } else {
+    const net = Number(form.amount_without_tax)
+    if (!Number.isFinite(net) || net <= 0) {
+      ElMessage.warning('请填写正确的不含税金额')
+      return null
     }
+    line = { mode: '含税合成', amount_without_tax: net, tax_amount: tax }
   }
-  const net = Number(form.amount_without_tax)
-  if (!Number.isFinite(net) || net <= 0) {
-    ElMessage.warning('请填写正确的不含税金额')
+  try {
+    const response = await deriveAmounts([line])
+    const result = response.results?.[0] || response.data?.results?.[0]
+    if (!result) {
+      ElMessage.warning('金额推导失败，请检查票面金额和税额')
+      return null
+    }
+    return {
+      amount_without_tax: Number(result.amount_without_tax),
+      tax_amount: Number(result.tax_amount),
+      amount_with_tax: Number(result.amount_with_tax),
+    }
+  } catch (error) {
+    handleError(error, { defaultMsg: '金额推导失败，请检查票面金额和税额' })
     return null
-  }
-  return {
-    amount_without_tax: net,
-    tax_amount: tax,
-    amount_with_tax: Number((net + tax).toFixed(2)),
   }
 }
 

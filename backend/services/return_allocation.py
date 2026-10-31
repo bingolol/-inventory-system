@@ -1,5 +1,5 @@
 """退货累计分摊（#104）：每次金额 = 累计应冲回 − 以前已冲回。"""
-from decimal import Decimal
+from decimal import Decimal, ROUND_HALF_UP
 from typing import Optional
 
 from sqlalchemy.orm import Session
@@ -21,7 +21,7 @@ def cumulative_target(original_total, original_quantity, cumulative_quantity) ->
     cumulative_quantity = _d(cumulative_quantity)
     if original_quantity <= 0:
         return Decimal("0.00")
-    return (original_total * cumulative_quantity / original_quantity).quantize(Q2)
+    return (original_total * cumulative_quantity / original_quantity).quantize(Q2, rounding=ROUND_HALF_UP)
 
 
 def _prior_from_reversal_moves(db: Session, account_id: int, order_type: str,

@@ -1,7 +1,43 @@
-import { describe, it, expect, beforeEach } from 'vitest'
+import { describe, it, expect, beforeEach, vi } from 'vitest'
 import { mount } from '@vue/test-utils'
 import { setActivePinia, createPinia } from 'pinia'
 import InvoiceFormDialog from '../../src/components/invoices/InvoiceFormDialog.vue'
+
+// 计算权上收后端（T3/#115）：mock 推导端点，按 HALF_UP 近似
+vi.mock('../../src/api/invoices', () => ({
+  deriveAmounts: vi.fn(async (lines) => ({
+    data: {
+      results: lines.map((line) => {
+        if (line.mode === '票面税额') {
+          const gross = Number(line.amount_with_tax)
+          const tax = Number(line.tax_amount)
+          return {
+            amount_without_tax: (gross - tax).toFixed(2),
+            tax_amount: tax.toFixed(2),
+            amount_with_tax: gross.toFixed(2),
+          }
+        }
+        if (line.mode === '含税合成') {
+          const net = Number(line.amount_without_tax)
+          const tax = Number(line.tax_amount)
+          return {
+            amount_without_tax: net.toFixed(2),
+            tax_amount: tax.toFixed(2),
+            amount_with_tax: (net + tax).toFixed(2),
+          }
+        }
+        const a = Number(line.amount_with_tax)
+        const r = Number(line.tax_rate)
+        const without = Math.round((a / (1 + r)) * 100) / 100
+        return {
+          amount_without_tax: without.toFixed(2),
+          tax_amount: (a - without).toFixed(2),
+          amount_with_tax: a.toFixed(2),
+        }
+      }),
+    },
+  })),
+}))
 
 beforeEach(() => {
   setActivePinia(createPinia())
@@ -106,7 +142,7 @@ describe('InvoiceFormDialog', () => {
     const wrapper = createWrapper()
     wrapper.vm.invoiceForm.amount_with_tax = 113
     wrapper.vm.invoiceForm.tax_rate = 0.13
-    wrapper.vm.save()
+    await wrapper.vm.save()
     await wrapper.vm.$nextTick()
 
     expect(wrapper.emitted('submit')).toBeTruthy()
@@ -122,7 +158,7 @@ describe('InvoiceFormDialog', () => {
     wrapper.vm.invoiceForm.amount_with_tax = 219
     wrapper.vm.invoiceForm.tax_rate = null
     wrapper.vm.invoiceForm.tax_amount = 19
-    wrapper.vm.save()
+    await wrapper.vm.save()
     await wrapper.vm.$nextTick()
 
     expect(wrapper.emitted('submit')).toBeTruthy()
@@ -138,7 +174,7 @@ describe('InvoiceFormDialog', () => {
     wrapper.vm.invoiceForm.amount_with_tax = 219
     wrapper.vm.invoiceForm.tax_rate = null
     wrapper.vm.invoiceForm.tax_amount = null
-    wrapper.vm.save()
+    await wrapper.vm.save()
     await wrapper.vm.$nextTick()
 
     expect(wrapper.emitted('submit')).toBeFalsy()
@@ -161,7 +197,7 @@ describe('InvoiceFormDialog', () => {
       }
     })
     wrapper.vm.invoiceForm.tax_rate = null
-    wrapper.vm.save()
+    await wrapper.vm.save()
     await wrapper.vm.$nextTick()
 
     expect(wrapper.emitted('submit')).toBeTruthy()

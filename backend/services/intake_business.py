@@ -11,6 +11,7 @@ from domain.line_tax import resolve_line_tax
 from errors import BusinessError, ErrorCode
 from services.taxpayer_history import resolve_identity_record
 from utils import Q2
+from utils.price import line_amount_from
 
 
 def validate_business(db, account_id, intake, facts):
@@ -34,7 +35,7 @@ def validate_business(db, account_id, intake, facts):
     if f.tax_amount >= f.amount_with_tax:
         raise BusinessError(code=ErrorCode.INTAKE_AMOUNT_CONFLICT)
     # 明细单价为含税口径：各行含税合计必须等于价税合计，与票面习惯一致
-    if f.business_kind in ('purchase', 'sale') and sum((it.unit_price * it.quantity).quantize(Q2) for it in f.items) != f.amount_with_tax:
+    if f.business_kind in ('purchase', 'sale') and sum(line_amount_from(it.quantity, it.unit_price) for it in f.items) != f.amount_with_tax:
         raise BusinessError(code=ErrorCode.INTAKE_AMOUNT_CONFLICT)
     if f.business_kind in ('purchase', 'sale') and f.items:
         raw_line_taxes = [item.tax_amount for item in f.items]
