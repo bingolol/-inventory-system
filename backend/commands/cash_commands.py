@@ -9,6 +9,8 @@ from datetime import datetime
 from decimal import Decimal
 from typing import Any, Optional
 
+import hashlib
+
 from commands.base import Command, CommandHandler, register
 from crud.base import log_op
 from crud.invoice_linkage import has_invoice as linkage_has_invoice
@@ -273,6 +275,179 @@ TAX_TYPE_LABELS = {
 }
 
 
+def _money(value: Any) -> Decimal:
+    return to_decimal(value).quantize(Q2)
+
+
+def _business_date(value: Any):
+    return value.date() if hasattr(value, "date") else value
+
+
+def _fingerprint(prefix: str, fields) -> str:
+    raw = "|".join(str(field) for field in fields)
+    return f"auto:{prefix}:" + hashlib.sha256(raw.encode("utf-8")).hexdigest()
+
+
+def _payment_idempotency_key(data: PaymentCreate) -> str:
+    explicit = (data.idempotency_key or "").strip()
+    if explicit:
+        return f"key:{explicit}"
+    return _fingerprint("payment", (
+        data.payment_type,
+        data.related_entity_type,
+        data.related_entity_id,
+        _business_date(data.payment_date).isoformat(),
+        _money(data.amount),
+        _money(data.withholding_tax_amount),
+        data.payment_method,
+        data.bank_account_id or "",
+        data.tax_type or "",
+        data.tax_period or "",
+    ))
+
+
+def _receipt_idempotency_key(data: ReceiptCreate) -> str:
+    explicit = (data.idempotency_key or "").strip()
+    if explicit:
+        return f"key:{explicit}"
+    return _fingerprint("receipt", (
+        data.receipt_type,
+        data.related_entity_type,
+        data.related_entity_id,
+        _business_date(data.receipt_date).isoformat(),
+        _money(data.amount),
+        data.receipt_method,
+        data.bank_account_id or "",
+    ))
+
+
+def _payment_payload_matches(payment: Payment, data: PaymentCreate) -> bool:
+    expected_tax_type = data.tax_type if data.payment_type == "tax" else None
+    expected_tax_period = data.tax_period if data.payment_type == "tax" else None
+    return (
+        payment.payment_type == data.payment_type
+        and payment.related_entity_type == data.related_entity_type
+        and payment.related_entity_id == data.related_entity_id
+        and _money(payment.amount_l1) == _money(data.amount)
+        and _business_date(payment.payment_date_l1) == _business_date(data.payment_date)
+        and payment.payment_method == data.payment_method
+        and _money(payment.withholding_tax_amount_l1) == _money(data.withholding_tax_amount)
+        and (payment.tax_type or None) == expected_tax_type
+        and (payment.tax_period or None) == expected_tax_period
+    )
+
+
+def _receipt_payload_matches(receipt: Receipt, data: ReceiptCreate) -> bool:
+    return (
+        receipt.receipt_type == data.receipt_type
+        and receipt.related_entity_type == data.related_entity_type
+        and receipt.related_entity_id == data.related_entity_id
+        and _money(receipt.amount_l1) == _money(data.amount)
+        and _business_date(receipt.receipt_date_l1) == _business_date(data.receipt_date)
+        and receipt.receipt_method == data.receipt_method
+    )
+
+
+def _payment_is_reversed(db: Any, payment: Payment) -> bool:
+    return db.query(Payment.id).filter(
+        Payment.account_id == payment.account_id,
+        Payment.amount_l1 < 0,
+        Payment.description == f"冲销付款 #{payment.id}",
+    ).first() is not None
+
+
+def _receipt_is_reversed(db: Any, receipt: Receipt) -> bool:
+    return db.query(Receipt.id).filter(
+        Receipt.account_id == receipt.account_id,
+        Receipt.amount_l1 < 0,
+        Receipt.description == f"冲销收款 #{receipt.id}",
+    ).first() is not None
+
+
+def _key_family(rows, base_key: str):
+    return [
+        row for row in rows
+        if row.idempotency_key == base_key
+        or row.idempotency_key.startswith(base_key + "#")
+    ]
+
+
+def _next_key(base_key: str, family) -> str:
+    if not family:
+        return base_key
+    generations = []
+    for row in family:
+        key = row.idempotency_key
+        if key == base_key:
+            continue
+        suffix = key[len(base_key) + 1:]
+        if suffix.isdigit():
+            generations.append(int(suffix))
+    return f"{base_key}#{max(generations, default=0) + 1}"
+
+
+def _resolve_payment_idempotency(db: Any, account_id: int, data: PaymentCreate):
+    base_key = _payment_idempotency_key(data)
+    rows = db.query(Payment).filter(
+        Payment.account_id == account_id,
+        Payment.idempotency_key.isnot(None),
+    ).order_by(Payment.id.asc()).all()
+    family = _key_family(rows, base_key)
+    active = [row for row in family if not _payment_is_reversed(db, row)]
+    if active:
+        return active[-1], active[-1].idempotency_key
+    return None, _next_key(base_key, family)
+
+
+def _resolve_receipt_idempotency(db: Any, account_id: int, data: ReceiptCreate):
+    base_key = _receipt_idempotency_key(data)
+    rows = db.query(Receipt).filter(
+        Receipt.account_id == account_id,
+        Receipt.idempotency_key.isnot(None),
+    ).order_by(Receipt.id.asc()).all()
+    family = _key_family(rows, base_key)
+    active = [row for row in family if not _receipt_is_reversed(db, row)]
+    if active:
+        return active[-1], active[-1].idempotency_key
+    return None, _next_key(base_key, family)
+
+
+def _duplicate_payment_result(payment: Payment, data: PaymentCreate):
+    if not _payment_payload_matches(payment, data):
+        raise BusinessError(
+            code=ErrorCode.DUPLICATE_ENTRY,
+            data={"details": f"幂等键已用于另一笔付款 #{payment.id}，请使用新的幂等键"},
+        )
+    result = OperationResult(
+        operation=OperationType.CREATE,
+        entity_type=EntityType.PAYMENT,
+        entity_id=payment.id,
+        summary=f"重复提交已识别，返回原付款 #{payment.id}",
+        ai_hint="该付款已存在，未重复创建付款、凭证或银行流水。",
+        data=PaymentOut.model_validate(payment).model_dump(),
+    ).to_dict()
+    result["_idempotent"] = True
+    return result
+
+
+def _duplicate_receipt_result(receipt: Receipt, data: ReceiptCreate):
+    if not _receipt_payload_matches(receipt, data):
+        raise BusinessError(
+            code=ErrorCode.DUPLICATE_ENTRY,
+            data={"details": f"幂等键已用于另一笔收款 #{receipt.id}，请使用新的幂等键"},
+        )
+    result = OperationResult(
+        operation=OperationType.CREATE,
+        entity_type=EntityType.RECEIPT,
+        entity_id=receipt.id,
+        summary=f"重复提交已识别，返回原收款 #{receipt.id}",
+        ai_hint="该收款已存在，未重复创建收款、凭证或银行流水。",
+        data=ReceiptOut.model_validate(receipt).model_dump(),
+    ).to_dict()
+    result["_idempotent"] = True
+    return result
+
+
 def _resolve_tax_payment(db: Any, account_id: int, data: PaymentCreate) -> list:
     """按税种/属期解析申报快照，返回派生借方行；远程不可用则报可读错误。"""
     from crud.finance.tax_declarations import declared_amount_for, tax_paid_amount
@@ -383,6 +558,12 @@ class CreatePaymentHandler(CommandHandler):
         account_id = cmd.account_id
         data = cmd.data
 
+        existing_payment, idempotency_key = _resolve_payment_idempotency(
+            db, account_id, data,
+        )
+        if existing_payment is not None:
+            return _duplicate_payment_result(existing_payment, data)
+
         if data.withholding_tax_amount > 0 and data.payment_type != "salary":
             raise BusinessError(
                 code=ErrorCode.VALIDATION_ERROR,
@@ -472,6 +653,7 @@ class CreatePaymentHandler(CommandHandler):
             tax_period=data.tax_period if data.payment_type == "tax" else None,
             bank_account_id=bank_account_id,
             description=data.description,
+            idempotency_key=idempotency_key,
         )
         db.add(payment)
         db.flush()
@@ -605,6 +787,12 @@ class CreateReceiptHandler(CommandHandler):
         account_id = cmd.account_id
         data = cmd.data
 
+        existing_receipt, idempotency_key = _resolve_receipt_idempotency(
+            db, account_id, data,
+        )
+        if existing_receipt is not None:
+            return _duplicate_receipt_result(existing_receipt, data)
+
         sale_order = None
         if data.related_entity_type == "sale_order":
             sale_order = db.query(SaleOrder).filter(
@@ -628,6 +816,7 @@ class CreateReceiptHandler(CommandHandler):
             receipt_date_l1=data.receipt_date,
             bank_account_id=data.bank_account_id,
             description=data.description,
+            idempotency_key=idempotency_key,
         )
         db.add(receipt)
         db.flush()

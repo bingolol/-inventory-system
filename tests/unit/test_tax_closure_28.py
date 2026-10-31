@@ -97,10 +97,10 @@ def _surcharge_declaration(db, period="2026-Q3", urban=Decimal("7"), education=D
     return decl
 
 
-def _tax_payment(db, amount, tax_type, tax_period):
+def _tax_payment(db, amount, tax_type, tax_period, payment_date=None):
     data = PaymentCreate(
         payment_type="tax", related_entity_type="tax_payable", related_entity_id=0,
-        amount=amount, payment_date=datetime(2026, 10, 10),
+        amount=amount, payment_date=payment_date or datetime(2026, 10, 10),
         tax_type=tax_type, tax_period=tax_period,
     )
     return dispatch(CreatePayment(account_id=1, operator="test", data=data), db)
@@ -333,8 +333,19 @@ class TestTaxPaymentAttribution:
         _vat_declaration(db, payable=Decimal("100"))
         _tax_payment(db, Decimal("100"), "vat", "2026-Q3")
         with pytest.raises(BusinessError) as failure:
-            _tax_payment(db, Decimal("100"), "vat", "2026-Q3")
+            _tax_payment(
+                db, Decimal("100"), "vat", "2026-Q3",
+                payment_date=datetime(2026, 10, 11),
+            )
         assert failure.value.code is ErrorCode.DUPLICATE_TAX_PAYMENT
+
+    def test_identical_tax_payment_replay_is_idempotent(self, db, ledger):
+        _vat_declaration(db, payable=Decimal("100"))
+        first = _tax_payment(db, Decimal("100"), "vat", "2026-Q3")
+        replay = _tax_payment(db, Decimal("100"), "vat", "2026-Q3")
+        assert replay["_idempotent"] is True
+        assert replay["entity_id"] == first["entity_id"]
+        assert db.query(models.Payment).count() == 1
 
     def test_surcharge_split_mismatch_rejected(self, db, ledger):
         declaration = _surcharge_declaration(db)
