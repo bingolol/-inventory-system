@@ -291,7 +291,9 @@ class InventoryEngine:
                 unit_cost: Decimal, source_type: str, source_id: int,
                 operator: str = "user",
                 source_id_override: Optional[int] = None,
-                force: bool = False) -> None:
+                force: bool = False,
+                move_date: Optional[datetime] = None,
+                total_cost_override: Optional[Decimal] = None) -> None:
         """红冲库存移动（用于取消订单 / 部分退货 / 明细更新冲红）
 
         写一条方向相反的 StockMove，更新缓存。
@@ -356,6 +358,12 @@ class InventoryEngine:
             )
         is_inbound = original.quantity_l1 > 0
         sign = Decimal("-1") if is_inbound else Decimal("1")
+        if total_cost_override is not None:
+            rev_cost = abs(Decimal(str(total_cost_override))).quantize(Q2)
+            if not is_inbound:
+                rev_cost = -rev_cost
+            if rev_qty != 0:
+                effective_unit_cost = (rev_cost / rev_qty).quantize(Decimal("0.000001"))
         move = models.StockMove(
             product_id=product_id,
             account_id=account_id,
@@ -365,7 +373,7 @@ class InventoryEngine:
             source_type=rev_source_type,
             source_id=actual_sid,
             ref_source_id=source_id if source_id_override is not None else None,
-            move_date_l1=self._get_move_date(source_type, source_id),
+            move_date_l1=move_date or self._get_move_date(source_type, source_id),
         )
         self.db.add(move)
 

@@ -9,7 +9,10 @@ import os
 
 from database import get_db
 from models import Invoice
-from schemas import InvoiceCreate, InvoiceUpdate, InvoiceOut, InvoiceQuickCreate, PaginatedResponse
+from schemas import (
+    InvoiceCreate, InvoiceUpdate, InvoiceItemOut, InvoiceOut, InvoiceQuickCreate,
+    PaginatedResponse,
+)
 from account_dep import get_account_id, get_operator
 from enums import InvoiceDirection, InvoiceType
 from image_utils import delete_old_image
@@ -53,6 +56,27 @@ def _invoice_to_out(inv: Invoice) -> InvoiceOut:
         related_order_id=inv.related_order_id,
         related_order_type=inv.related_order_type,
         related_original_invoice_id=inv.related_original_invoice_id,
+        is_normal_invoice=inv.is_normal_invoice,
+        change_type=inv.change_type_l1,
+        original_business_date=inv.original_business_date_l1,
+        change_date=inv.change_date_l1,
+        booked_date=inv.booked_date_l1,
+        review_status=inv.review_status_l1,
+        review_reason=inv.review_reason_l1 or "",
+        items=[
+            InvoiceItemOut(
+                id=item.id,
+                product_id=item.product_id,
+                quantity=item.quantity_l1,
+                unit_price=item.unit_price_l1,
+                tax_rate=item.tax_rate_l1,
+                total_price=item.total_price_l1,
+                tax_amount=item.tax_amount_l1,
+                amount_with_tax=item.amount_with_tax_l1,
+                original_invoice_item_id=item.original_invoice_item_id,
+            )
+            for item in inv.items
+        ],
         notes=inv.notes,
         image_url=inv.image_url or "",
         created_at=inv.created_at
@@ -134,6 +158,11 @@ async def create_invoice(
                 related_order_type=invoice.related_order_type,
                 related_original_invoice_id=invoice.related_original_invoice_id,
                 is_normal_invoice=invoice.is_normal_invoice,
+                change_type=invoice.change_type,
+                original_business_date=invoice.original_business_date,
+                change_date=invoice.change_date,
+                review_status=invoice.review_status,
+                review_reason=invoice.review_reason,
                 notes=invoice.notes,
             )
             db_invoice = dispatch(cmd, db)
@@ -230,6 +259,11 @@ async def quick_create_invoice(
                     related_order_type=invoice.related_order_type,
                     related_original_invoice_id=invoice.related_original_invoice_id,
                     is_normal_invoice=invoice.is_normal_invoice,
+                    change_type=invoice.change_type,
+                    original_business_date=invoice.original_business_date,
+                    change_date=invoice.change_date,
+                    review_status=invoice.review_status,
+                    review_reason=invoice.review_reason,
                 )
                 db_invoice = dispatch(cmd, db)
                 db_asset = None
@@ -450,6 +484,8 @@ async def update_invoice(
                       'counterparty_name', 'issue_date', 'pdf_path',
                       'certification_status', 'certification_date',
                       'related_order_id', 'related_order_type',
+                      'change_type', 'original_business_date', 'change_date',
+                      'review_status', 'review_reason',
                       'notes', 'image_url'):
                 v = getattr(invoice_update, k, None)
                 if v is not None:

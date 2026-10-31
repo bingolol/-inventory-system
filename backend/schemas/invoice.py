@@ -27,6 +27,12 @@ class InvoiceBase(BaseModel):
     related_order_type: Optional[str] = Field(None, pattern="^(sale_order|purchase_order|expense|fixed_asset)$")
     related_original_invoice_id: Optional[int] = None
     is_normal_invoice: bool = Field(default=True, description="真=普通发票，假=红冲发票")
+    change_type: Optional[str] = Field(None, pattern="^(normal|correction|return|allowance)$",
+        description="normal=蓝票；correction=开票错误/撤销错误凭证；return=实物退货；allowance=销售折让")
+    original_business_date: Optional[datetime] = None
+    change_date: Optional[datetime] = None
+    review_status: Optional[str] = Field(None, pattern="^(not_required|pending|confirmed)$")
+    review_reason: Optional[str] = Field(None, max_length=500)
     notes: str = ""
 
 
@@ -40,15 +46,18 @@ class InvoiceCreate(InvoiceBase):
 class InvoiceItemCreate(BaseModel):
     """发票商品明细行"""
     product_id: int
-    quantity: int = Field(..., gt=0)
+    quantity: int = Field(..., ge=0, description="普通发票必须 >0；销售折让红字行可为 0")
     unit_price: Decimal = Field(..., ge=0, max_digits=12, decimal_places=6,
-        description="不含税单价。发票行金额 = quantity × unit_price（不含税）")
+        description="不含税单价。普通发票行金额 = quantity × unit_price（不含税）")
     tax_rate: Decimal = Field(..., ge=0, le=1, max_digits=12, decimal_places=3,
         description="行项税率，必填。一般纳税人13%/9%/6%，小规模1%，出口0%")
+    amount_without_tax: Optional[Decimal] = Field(None, max_digits=12, decimal_places=2,
+        description="红字行票面不含税金额（负数）；折让/无数量行必填")
     tax_amount: Optional[Decimal] = Field(None, max_digits=12, decimal_places=2,
-        description="票面行税额；多行含税票必填，单行票可留空用整票税额兜底")
+        description="票面行税额；多行含税票必填，单行票可留空用整票税额兜底；红字为零也要显式 0.00")
     amount_with_tax: Optional[Decimal] = Field(None, max_digits=12, decimal_places=2,
-        description="票面行含税金额；须等于数量×不含税单价+行税额")
+        description="票面行含税金额；须等于行不含税+行税额")
+    original_invoice_item_id: Optional[int] = Field(None, description="红字行对应的原蓝票行ID")
 
 
 class InvoiceUpdate(BaseModel):
@@ -65,14 +74,35 @@ class InvoiceUpdate(BaseModel):
     related_order_id: Optional[int] = None
     related_order_type: Optional[str] = None
     related_original_invoice_id: Optional[int] = None
+    change_type: Optional[str] = Field(None, pattern="^(normal|correction|return|allowance)$")
+    original_business_date: Optional[datetime] = None
+    change_date: Optional[datetime] = None
+    review_status: Optional[str] = Field(None, pattern="^(not_required|pending|confirmed)$")
+    review_reason: Optional[str] = Field(None, max_length=500)
     notes: Optional[str] = None
     items: Optional[List[InvoiceItemCreate]] = Field(
-        None, min_length=1, description="行明细更正；仅未关联业务且未冲红的普通发票可改")
+        None, min_length=1, description="行明细更正；普通票仅未关联业务且未冲红可改，待核红票可确认原行")
+
+
+class InvoiceItemOut(BaseModel):
+    id: int
+    product_id: int
+    quantity: int
+    unit_price: Decimal
+    tax_rate: Decimal
+    total_price: Decimal
+    tax_amount: Optional[Decimal] = None
+    amount_with_tax: Optional[Decimal] = None
+    original_invoice_item_id: Optional[int] = None
+
+    model_config = {"from_attributes": True}
 
 
 class InvoiceOut(InvoiceBase):
     id: int
     created_at: datetime
+    booked_date: Optional[datetime] = None
+    items: List[InvoiceItemOut] = []
 
     model_config = {"from_attributes": True}
 
@@ -119,6 +149,12 @@ class InvoiceQuickCreate(BaseModel):
     related_order_type: Optional[str] = Field(None, pattern="^(sale_order|purchase_order|expense|fixed_asset)$")
     related_original_invoice_id: Optional[int] = Field(None, description="红字发票关联的原发票ID")
     is_normal_invoice: bool = Field(default=True, description="真=普通发票，假=红冲发票")
+    change_type: Optional[str] = Field(None, pattern="^(normal|correction|return|allowance)$",
+        description="红字必填语义：correction=开票错误；return=实物退货；allowance=销售折让")
+    original_business_date: Optional[str] = None
+    change_date: Optional[str] = Field(None, description="实际退货/折让日期；return/allowance 必填")
+    review_status: Optional[str] = Field(None, pattern="^(not_required|pending|confirmed)$")
+    review_reason: Optional[str] = Field(None, max_length=500)
     image_url: Optional[str] = None
     notes: str = ""
     # 可选：发票同时入账固定资产（合并自原 POST /with-fixed-asset）
@@ -154,6 +190,26 @@ class InvoiceQuickCreate(BaseModel):
                                      "或携带 fixed_asset 块走固定资产过账分支，或设置 is_normal_invoice=false 作为红冲发票"})
                 if self.purchase_order_action == "link_existing" and not self.related_order_id:
                     raise BusinessError(code=ErrorCode.VALIDATION_ERROR, data={"details": "purchase_order_action=link_existing 时必填 related_order_id"})
+        return self
+
+    @model_validator(mode="after")
+    def validate_change_type(self):
+        if self.is_normal_invoice:
+            if self.change_type in ("correction", "return", "allowance"):
+                raise BusinessError(code=ErrorCode.VALIDATION_ERROR,
+                    data={"details": "普通发票的 change_type 只能为 normal"})
+            return self
+        if self.change_type is None:
+            self.change_type = "correction"
+        if self.change_type in ("return", "allowance") and not self.change_date:
+            raise BusinessError(code=ErrorCode.VALIDATION_ERROR,
+                data={"details": "实物退货/销售折让必须填写实际退货或折让日期 change_date"})
+        if self.change_type == "allowance" and any(it.quantity != 0 for it in self.items):
+            raise BusinessError(code=ErrorCode.VALIDATION_ERROR,
+                data={"details": "销售折让不退货，行数量必须为 0"})
+        if self.change_type == "return" and any(it.quantity <= 0 for it in self.items):
+            raise BusinessError(code=ErrorCode.VALIDATION_ERROR,
+                data={"details": "实物退货行数量必须大于 0"})
         return self
 
     @model_validator(mode="after")

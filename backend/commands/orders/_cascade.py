@@ -43,6 +43,12 @@ def resolve_reversal(db, account_id, operator, invoice, red_invoice, reason) -> 
     related_type = invoice.related_order_type
     related_id = invoice.related_order_id
 
+    if (related_type in ("sale_order", "purchase_order")
+            and red_invoice.items):
+        from ._red_cascade import cascade_red_lines
+        return cascade_red_lines(
+            db, account_id, operator, invoice, red_invoice, reason)
+
     if related_type and related_id and related_type in _reversal_strategies:
         return _reversal_strategies[related_type](
             db, account_id, operator, invoice, red_invoice, reason

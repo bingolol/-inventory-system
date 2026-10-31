@@ -139,14 +139,15 @@ def init_db():
     import models_bank
     import models_knowledge
     from migrations import (
-        auto_migrate, immutable_triggers, invoice_line_tax, knowledge_rules_v2,
-        pending_confirms,
+        auto_migrate, immutable_triggers, invoice_line_tax, invoice_red_lines,
+        knowledge_rules_v2, pending_confirms,
     )
 
     set_maintenance_mode(True)
     try:
         knowledge_rules_v2.run(_engine, Base)
         Base.metadata.create_all(bind=_engine)
+        invoice_red_lines.run(_engine, Base)
         auto_migrate.run(_engine, Base)
         invoice_line_tax.run(_engine, Base)
         immutable_triggers.run(_engine)

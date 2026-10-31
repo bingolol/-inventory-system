@@ -437,18 +437,18 @@ def check_as06(db: Session, context: dict) -> List[RuleViolation]:
 
     if is_red:
         # 红字发票金额必须为负
-        if (inv.amount_without_tax_l1 or 0) >= 0:
+        if (inv.amount_without_tax_l1 or 0) > 0:
             violations.append(_make_violation(
                 "AS-06",
-                f"红字发票 {invoice_id} 不含税金额 {inv.amount_without_tax_l1} 应为负数",
+                f"红字发票 {invoice_id} 不含税金额 {inv.amount_without_tax_l1} 不能为正数",
                 fix_hint="检查红字发票创建逻辑",
                 field="Invoice.amount_without_tax_l1",
                 detail={"invoice_id": invoice_id},
             ))
-        if (inv.tax_amount_l1 or 0) >= 0:
+        if (inv.tax_amount_l1 or 0) > 0:
             violations.append(_make_violation(
                 "AS-06",
-                f"红字发票 {invoice_id} 税额 {inv.tax_amount_l1} 应为负数",
+                f"红字发票 {invoice_id} 税额 {inv.tax_amount_l1} 不能为正数",
                 fix_hint="检查红字发票创建逻辑",
                 field="Invoice.tax_amount_l1",
                 detail={"invoice_id": invoice_id},

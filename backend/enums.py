@@ -74,6 +74,19 @@ class CertificationStatus:
     N_A = "n_a"
 
 
+class InvoiceChangeType:
+    NORMAL = "normal"              # 普通蓝票
+    CORRECTION = "correction"      # 开票错误/撤销错误凭证
+    RETURN = "return"              # 实物退货
+    ALLOWANCE = "allowance"        # 销售折让/金额调整，不退货
+
+
+class InvoiceReviewStatus:
+    NOT_REQUIRED = "not_required"
+    PENDING = "pending"
+    CONFIRMED = "confirmed"
+
+
 class InvoiceStatus:
     INVOICED = "已开"
     NOT_INVOICED = "未开"
