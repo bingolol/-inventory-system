@@ -17,6 +17,7 @@ tables = [
     "bank_reconciliations",
     "bank_statement_lines",
     "receipts",
+    "expense_payment_allocations",
     "payments",
     "expenses",
     "personal_advances",
