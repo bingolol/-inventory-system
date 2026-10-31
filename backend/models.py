@@ -607,6 +607,29 @@ class Expense(Base):
     payment = relationship("Payment", backref="expense", foreign_keys=[payment_id])
 
 
+class ExpensePaymentAllocation(Base):
+    """一笔真实付款分摊到多张费用单的分摊关系。
+
+    付款凭证按每条分摊生成 2202 借方行并逐条核销对应费用；冲红付款时
+    镜像负数行，使“累计已付”可以直接求和而不必回看付款是否冲红。
+    """
+    __tablename__ = "expense_payment_allocations"
+    __table_args__ = (
+        UniqueConstraint("payment_id", "expense_id",
+                         name="uq_expense_payment_allocations_payment_expense"),
+        Index("ix_expense_payment_allocations_account_expense", "account_id", "expense_id"),
+    )
+
+    id = Column(Integer, primary_key=True, index=True)
+    account_id = Column(Integer, ForeignKey("accounts.id"), nullable=False, index=True, comment="所属账本")
+    payment_id = Column(Integer, ForeignKey("payments.id"), nullable=False, index=True, comment="付款记录ID")
+    expense_id = Column(Integer, ForeignKey("expenses.id"), nullable=False, index=True, comment="费用ID")
+    amount_l1 = Column(Numeric(12, 2), nullable=False,
+                       comment="[L1-外部] 分摊到该费用的付款金额；冲红付款镜像为负数",
+                       info={"tier": "L1", "source": "external"})
+    created_at = Column(DateTime, default=datetime.now, comment="创建时间")
+
+
 class CashFlowTransaction(Base):
     __tablename__ = "cash_flow_transactions"
 

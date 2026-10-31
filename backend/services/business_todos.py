@@ -134,7 +134,9 @@ def _settlements(db, account_id, as_of):
             AccountMoveLine.ledger_account_id == LedgerAccount.id).filter(models.Account.id == account_id,
             AccountMove.state == 'posted', AccountMove.source_model.in_(('payment', 'receipt')),
             AccountMove.date_l1 <= as_of, AccountMoveLine.reconciled == False,
-            AccountMoveLine.amount_residual_l2 > 0, LedgerAccount.code.in_(('1122', '2202', '1221', '2241'))):
+            AccountMoveLine.amount_residual_l2 > 0, LedgerAccount.code.in_(('1122', '2202', '1221'))):
+            # 2241 个人垫付不按往来核销跟踪，避免每笔垫付都报“未核销收付款”；
+            # 偿还进度由个人垫付明细与按人欠款负责。
         tasks.append(_task(f'settlement:{line.id}', 'unreconciled', f'收付款凭证 {move.name} · 未核销',
             '正式往来分录仍有未核销余额，请核对原业务，不能重复收付', '/funds/transactions',
             {'move_id': move.id, 'line_id': line.id, 'entity_type': move.source_model, 'entity_id': move.source_id,

@@ -10,6 +10,7 @@ from sqlalchemy import func
 import models
 from enums import PaymentMethod, PaymentStatus
 from errors import BusinessError, ErrorCode
+from services import expense_payment_allocations
 from utils import _d, Q2
 
 EXPENSE = "expense"
@@ -46,13 +47,28 @@ def total_amount(entity, entity_type: str) -> Decimal:
 
 
 def paid_amount(db, account_id: int, entity_type: str, entity_id: int) -> Decimal:
-    """净付款额：本类型付款记录（含冲红负数）加未冲红的关联垫付明细。"""
-    payments = db.query(func.coalesce(func.sum(models.Payment.amount_l1), 0)).filter(
-        models.Payment.account_id == account_id,
-        models.Payment.payment_type == _PAYMENT_TYPES[entity_type],
-        models.Payment.related_entity_type == entity_type,
-        models.Payment.related_entity_id == entity_id,
-    ).scalar()
+    """净付款额：本类型付款记录（含冲红负数）加未冲红的关联垫付明细。
+
+    费用付款若带分摊行，由分摊行逐张计入（含冲红镜像负数），主费用不再重复相加；
+    没有分摊行的历史付款仍按 related_entity_id 计入。
+    """
+    if entity_type == EXPENSE:
+        direct = db.query(func.coalesce(func.sum(models.Payment.amount_l1), 0)).filter(
+            models.Payment.account_id == account_id,
+            models.Payment.payment_type == _PAYMENT_TYPES[EXPENSE],
+            models.Payment.related_entity_type == EXPENSE,
+            models.Payment.related_entity_id == entity_id,
+            ~models.Payment.id.in_(expense_payment_allocations.payment_ids_with_allocations(account_id)),
+        ).scalar()
+        payments = (_d(direct)
+                    + expense_payment_allocations.allocated_amount(db, account_id, entity_id))
+    else:
+        payments = db.query(func.coalesce(func.sum(models.Payment.amount_l1), 0)).filter(
+            models.Payment.account_id == account_id,
+            models.Payment.payment_type == _PAYMENT_TYPES[entity_type],
+            models.Payment.related_entity_type == entity_type,
+            models.Payment.related_entity_id == entity_id,
+        ).scalar()
     settled_types = _ADVANCE_SETTLED_TYPES.get(entity_type, ())
     advances = Decimal("0")
     if settled_types:
@@ -93,13 +109,23 @@ def recalculate_payment_status(db, account_id: int, entity_type: str, entity_id:
         return None
     entity.payment_status = snap["status"]
     if entity_type == EXPENSE:
+        payment_ids = expense_payment_allocations.allocated_payment_ids(db, account_id, entity_id)
+        direct_ids = [
+            payment_id for (payment_id,) in db.query(models.Payment.id).filter(
+                models.Payment.account_id == account_id,
+                models.Payment.payment_type == _PAYMENT_TYPES[EXPENSE],
+                models.Payment.related_entity_type == EXPENSE,
+                models.Payment.related_entity_id == entity_id,
+                models.Payment.amount_l1 > 0,
+                ~models.Payment.id.in_(
+                    expense_payment_allocations.payment_ids_with_allocations(account_id)),
+            ).all()
+        ]
+        payment_ids = list(dict.fromkeys(payment_ids + direct_ids))
         positives = db.query(models.Payment).filter(
-            models.Payment.account_id == account_id,
-            models.Payment.payment_type == _PAYMENT_TYPES[EXPENSE],
-            models.Payment.related_entity_type == EXPENSE,
-            models.Payment.related_entity_id == entity_id,
+            models.Payment.id.in_(payment_ids),
             models.Payment.amount_l1 > 0,
-        ).order_by(models.Payment.id.desc()).all()
+        ).order_by(models.Payment.id.desc()).all() if payment_ids else []
         latest = None
         for candidate in positives:
             reversed_row = db.query(models.Payment.id).filter(
@@ -134,6 +160,10 @@ def active_advance_for_entity(db, account_id: int, entity_type: str, entity_id: 
             models.Payment.related_entity_id == entity_id,
         ).all()
     ]
+    if entity_type == EXPENSE:
+        payment_ids = list(dict.fromkeys(
+            expense_payment_allocations.allocated_payment_ids(db, account_id, entity_id)
+            + payment_ids))
     if not payment_ids:
         return None
     return db.query(models.PersonalAdvance).filter(

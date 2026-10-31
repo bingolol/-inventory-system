@@ -28,6 +28,9 @@ from enums import PaymentStatus, TransactionType
 from errors import BusinessError, ErrorCode
 from finance_integration import reverse_journal
 from operation_result import EntityType
+from services.expense_payment_allocations import (
+    allocated_expense_ids, mirror_reversal_allocations,
+)
 from services.payable_status import recalculate_payment_status
 from services.personal_advance_link import get_linked_advance
 from utils import _d
@@ -196,8 +199,17 @@ def reverse_single_payment(db, account_id: int, payment_id: int, call_reverse_jo
         linked_advance.is_reversed = True
         linked_advance.reversed_at = datetime.now()
 
-    if payment.related_entity_type == EntityType.EXPENSE and payment.payment_type == "expense":
-        recalculate_payment_status(db, account_id, "expense", payment.related_entity_id)
+    expense_ids = []
+    if payment.payment_type == "expense":
+        expense_ids = allocated_expense_ids(db, account_id, payment.id)
+        if expense_ids:
+            # 冲红发票凭证已按原分摊重建 2202 贷方行；镜像负数分摊行后
+            # 每张费用的累计已付、状态和 payment_id 才能逐张回落。
+            mirror_reversal_allocations(db, account_id, payment.id, reversal.id)
+        if payment.related_entity_type == EntityType.EXPENSE:
+            expense_ids.append(payment.related_entity_id)
+    for expense_id in dict.fromkeys(expense_ids):
+        recalculate_payment_status(db, account_id, "expense", expense_id)
 
     if payment.related_entity_type == EntityType.PURCHASE_ORDER and payment.payment_type == "purchase":
         recalculate_payment_status(db, account_id, "purchase_order", payment.related_entity_id)

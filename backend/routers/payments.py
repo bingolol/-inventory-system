@@ -5,7 +5,7 @@ from sqlalchemy.orm import Session
 
 from database import get_db
 from models import Payment
-from schemas.payment import PaymentCreate, PaymentOut
+from schemas.payment import ExpenseAllocationOut, PaymentCreate, PaymentOut
 from schemas import PaginatedResponse
 from account_dep import get_account_id, get_operator
 from dependencies import Pagination
@@ -16,20 +16,27 @@ from crud.personal_advances import (
     get_linked_advance,
     linked_advances_by_payment_ids,
 )
+from services.expense_payment_allocations import (
+    allocation_rows,
+    allocations_by_payment_ids,
+)
 from commands.base import dispatch
 from commands.cash_commands import CreatePayment, ReversePayment
 
 router = APIRouter()
 
 
-def _payment_out(payment, advance=None):
+def _payment_out(payment, advance=None, allocations=None):
     out = PaymentOut.model_validate(payment)
+    update = {}
     if advance is not None:
-        out = out.model_copy(update={
-            "personal_advance_id": advance.id,
-            "advancer_name": advance.advancer_name,
-        })
-    return out
+        update["personal_advance_id"] = advance.id
+        update["advancer_name"] = advance.advancer_name
+    if allocations:
+        update["expense_allocations"] = [
+            ExpenseAllocationOut.model_validate(row) for row in allocations
+        ]
+    return out.model_copy(update=update) if update else out
 
 
 @router.get("", response_model=PaginatedResponse)
@@ -41,9 +48,11 @@ def get_payments(
     """获取付款记录列表"""
     items = list_payments(db, account_id, skip=pag.skip, limit=pag.limit)
     total = count_payments(db, account_id)
-    advances = linked_advances_by_payment_ids(db, account_id, [p.id for p in items])
+    payment_ids = [p.id for p in items]
+    advances = linked_advances_by_payment_ids(db, account_id, payment_ids)
+    allocations = allocations_by_payment_ids(db, account_id, payment_ids)
     return PaginatedResponse(total=total, items=[
-        _payment_out(p, advances.get(p.id)) for p in items
+        _payment_out(p, advances.get(p.id), allocations.get(p.id)) for p in items
     ])
 
 
@@ -55,7 +64,11 @@ def get_payment_by_id(
 ):
     """获取单条付款记录"""
     payment = get_payment(db, account_id, payment_id)
-    return _payment_out(payment, get_linked_advance(db, account_id, payment_id))
+    return _payment_out(
+        payment,
+        get_linked_advance(db, account_id, payment_id),
+        allocation_rows(db, account_id, payment_id),
+    )
 
 
 @router.post("")

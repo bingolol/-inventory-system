@@ -30,6 +30,7 @@ from schemas import ExpenseCreate, ExpenseUpdate
 from schemas.payment import PaymentCreate, PaymentOut
 from schemas.receipt import ReceiptCreate, ReceiptOut
 from services.personal_advance_link import create_linked_advance, create_linked_expense_advance, get_linked_advance, get_linked_expense_advance
+from services.expense_payment_allocations import allocation_rows, create_payment_allocations
 from services.payable_status import ensure_payment_within_remaining, recalculate_payment_status
 from utils import to_decimal, Q2
 from utils.period import period_hash
@@ -91,14 +92,17 @@ class CreateExpenseHandler(CommandHandler):
                             db_expense.category, db_expense.functional_category, db_expense.id)
             expense_code = "6601"
         credit_code = "2241" if db_expense.payment_method == "private_advance" else "2211" if db_expense.category == "工资" else "2202"
+        # 2202 应付用费用单自身做稳定往来键，付款才能按分摊逐条定向核销；
+        # 2241/2211 由垫付明细、工资流程跟踪，不挂费用往来键。
+        payable_key = credit_code == "2202"
         post_journal(db, account_id, "expense", {
             "amount": db_expense.amount_l1,
             "date": db_expense.expense_date_l1.strftime("%Y-%m-%d") if db_expense.expense_date_l1 else "",
             "expense_account_code": expense_code,
             "credit_account_code": credit_code,
             "bank_account_id": None,
-            "partner_id": None,
-            "partner_type": None,
+            "partner_id": db_expense.id if payable_key else None,
+            "partner_type": "expense" if payable_key else None,
             "source_model": "expense",
             "source_id": db_expense.id,
         })
@@ -217,6 +221,15 @@ class ReverseExpenseHandler(CommandHandler):
                 code=ErrorCode.VALIDATION_ERROR,
                 data={"details": f"费用 #{expense_id} 已被冲红，不可重复操作"},
                 ai_instruction="STOP_RETRYING. 该费用已冲红。",
+            )
+
+        from services.expense_payment_allocations import allocated_amount
+        if allocated_amount(db, account_id, expense_id) > 0:
+            raise BusinessError(
+                code=ErrorCode.VALIDATION_ERROR,
+                data={"details": f"费用 #{expense_id} 已通过分摊付款结清或部分结清，请先冲红对应付款再冲红费用",
+                      "expense_id": expense_id},
+                ai_instruction="STOP_RETRYING. 该费用的 2202 已被分摊付款核销，先冲红付款再冲费用。",
             )
 
         advance = get_linked_expense_advance(db, account_id, expense_id)
@@ -338,11 +351,18 @@ def _explicit_idempotency_key(data: Any) -> Optional[str]:
     return None
 
 
+def _allocation_key(data: PaymentCreate) -> list:
+    return sorted(
+        (item.expense_id, str(_money(item.amount)))
+        for item in (data.expense_allocations or [])
+    )
+
+
 def _payment_idempotency_key(data: PaymentCreate) -> str:
     explicit = _explicit_idempotency_key(data)
     if explicit:
         return explicit
-    return _fingerprint("payment", (
+    fields = (
         data.payment_type,
         data.related_entity_type,
         data.related_entity_id,
@@ -354,7 +374,11 @@ def _payment_idempotency_key(data: PaymentCreate) -> str:
         data.bank_account_id or "",
         data.tax_type or "",
         data.tax_period or "",
-    ))
+    )
+    # 只在确实带分摊时追加：无分摊请求保持原自动键，旧付款重试不会算成新键。
+    if data.expense_allocations:
+        fields += (tuple(_allocation_key(data)),)
+    return _fingerprint("payment", fields)
 
 
 def _receipt_idempotency_key(data: ReceiptCreate) -> str:
@@ -387,6 +411,12 @@ def _payment_payload_matches(db: Any, account_id: int, payment: Payment, data: P
         and (payment.tax_period or None) == expected_tax_period
     )
     if not fields_match:
+        return False
+    stored_allocations = sorted(
+        (row.expense_id, str(_money(row.amount_l1)))
+        for row in allocation_rows(db, account_id, payment.id)
+    )
+    if stored_allocations != _allocation_key(data):
         return False
     linked = get_linked_advance(db, account_id, payment.id)
     expected_name = (data.advancer_name or "").strip() or None
@@ -480,6 +510,10 @@ def _duplicate_payment_result(db: Any, account_id: int, payment: Payment, data: 
         )
     linked = get_linked_advance(db, account_id, payment.id)
     payment_out = PaymentOut.model_validate(payment).model_dump()
+    payment_out["expense_allocations"] = [
+        {"expense_id": row.expense_id, "amount": row.amount_l1}
+        for row in allocation_rows(db, account_id, payment.id)
+    ]
     changes = {"idempotent_replay": True, "payment_id": payment.id}
     if linked:
         payment_out["personal_advance_id"] = linked.id
@@ -613,6 +647,72 @@ def _resolve_tax_payment(db: Any, account_id: int, data: PaymentCreate) -> list:
         code=ErrorCode.TAX_PAYMENT_UNSUPPORTED,
         data={"tax_type_label": label},
     )
+
+
+def _expense_allocation_plan(db: Any, account_id: int, data: PaymentCreate):
+    """校验费用分摊，返回按费用ID排序的 [(费用, 金额)]；未提供分摊返回 None。
+
+    一张真实付款可覆盖多张费用单（如季度房租一次个人垫付），但必须：
+    只用于费用付款、主费用在分摊内、费用同账本未冲红、合计等于付款金额、
+    无重复费用、每张费用走原来的剩余应付校验。
+    """
+    items = data.expense_allocations
+    if not items:
+        return None
+    if data.payment_type != "expense" or data.related_entity_type != "expense":
+        raise BusinessError(
+            code=ErrorCode.VALIDATION_ERROR,
+            data={"details": "expense_allocations 只用于费用付款（payment_type=expense 且关联费用单）"},
+            ai_instruction="STOP_RETRYING. 采购/工资/缴税付款不能分摊到费用单。",
+        )
+    ids = [item.expense_id for item in items]
+    if len(ids) != len(set(ids)):
+        raise BusinessError(
+            code=ErrorCode.VALIDATION_ERROR,
+            data={"details": "分摊明细存在重复费用ID；同一费用只能分摊一次"},
+        )
+    total = sum((_money(item.amount) for item in items), Decimal("0")).quantize(Q2)
+    amount = _money(data.amount)
+    if total != amount:
+        raise BusinessError(
+            code=ErrorCode.VALIDATION_ERROR,
+            data={"details": f"分摊总额 {total} 与付款金额 {amount} 不一致",
+                  "allocated_total": str(total), "amount": str(amount)},
+            ai_instruction="STOP_RETRYING. 请让分摊合计等于实际付款金额。",
+        )
+    if data.related_entity_id not in ids:
+        raise BusinessError(
+            code=ErrorCode.VALIDATION_ERROR,
+            data={"details": f"分摊明细必须包含 related_entity_id={data.related_entity_id} 指向的主费用"},
+            ai_instruction="STOP_RETRYING. 请把主费用也列入分摊明细，或改用对应的费用ID。",
+        )
+    expenses = db.query(Expense).filter(
+        Expense.account_id == account_id,
+        Expense.id.in_(ids),
+    ).all()
+    by_id = {expense.id: expense for expense in expenses}
+    missing = [expense_id for expense_id in ids if expense_id not in by_id]
+    if missing:
+        raise BusinessError(code=ErrorCode.ORDER_NOT_FOUND,
+                            data={"order_type": "费用", "order_ids": missing})
+    plan = []
+    for item in sorted(items, key=lambda row: row.expense_id):
+        expense = by_id[item.expense_id]
+        if getattr(expense, "is_reversed", False):
+            raise BusinessError(
+                code=ErrorCode.VALIDATION_ERROR,
+                data={"details": f"费用 #{expense.id} 已冲红，不能分摊付款",
+                      "expense_id": expense.id},
+                ai_instruction="STOP_RETRYING. 请核对费用是否应重新登记后再付款。",
+            )
+        if expense.payment_method == "private_advance" or expense.category == "工资":
+            raise BusinessError(
+                code=ErrorCode.VALIDATION_ERROR,
+                data={"details": f"费用 #{expense.id} 不是 2202 应付账款费用（{expense.category}/{expense.payment_method}），不能按分摊付款"},
+                ai_instruction="STOP_RETRYING. 分摊付款只用于普通应付费用；个人垫付费用和工资类费用请走原入口。",
+            )
+        plan.append((expense, _money(item.amount)))
+    return plan
 
 
 @register(CreatePayment)
@@ -753,12 +853,22 @@ class CreatePaymentHandler(CommandHandler):
                     ai_instruction="STOP_RETRYING. 先核实固定资产发票金额和付款归属。",
                 )
 
+        allocation_plan = _expense_allocation_plan(db, account_id, data)
+
         if data.payment_type == "expense":
             if not expense:
                 raise BusinessError(code=ErrorCode.ORDER_NOT_FOUND,
                     data={"order_type": "费用", "order_id": data.related_entity_id})
-            ensure_payment_within_remaining(
-                db, account_id, "expense", expense.id, data.amount, entity=expense)
+            if allocation_plan:
+                # 一张付款覆盖多张费用时按分摊逐张核对剩余应付，
+                # 不用付款总额去撞单张费用的剩余额。
+                for allocation_expense, allocation_amount in allocation_plan:
+                    ensure_payment_within_remaining(
+                        db, account_id, "expense", allocation_expense.id,
+                        allocation_amount, entity=allocation_expense)
+            else:
+                ensure_payment_within_remaining(
+                    db, account_id, "expense", expense.id, data.amount, entity=expense)
         elif data.payment_type == "purchase" and data.related_entity_type == "purchase_order":
             if not purchase_order:
                 raise BusinessError(code=ErrorCode.ORDER_NOT_FOUND,
@@ -795,6 +905,10 @@ class CreatePaymentHandler(CommandHandler):
         db.add(payment)
         db.flush()
 
+        if allocation_plan:
+            # 先写分摊行：过账时自动核销按分摊解析出每个费用往来键。
+            create_payment_allocations(db, account_id, payment, data.expense_allocations)
+
         if bank_account_id:
             # 经 BankEngine.record_transaction 统一入口写入（含行锁、透支校验、余额同步）
             bank_transaction = BankEngine(db, account_id).record_transaction(
@@ -809,13 +923,24 @@ class CreatePaymentHandler(CommandHandler):
             )
             payment.bank_transaction_id = bank_transaction.id
 
-        if expense and data.payment_type == "expense":
+        if data.payment_type == "expense" and allocation_plan:
+            for allocation_expense, _allocation_amount in allocation_plan:
+                recalculate_payment_status(db, account_id, "expense", allocation_expense.id)
+        elif expense and data.payment_type == "expense":
             recalculate_payment_status(db, account_id, "expense", expense.id)
 
         if purchase_order and data.payment_type == "purchase":
             recalculate_payment_status(db, account_id, "purchase_order", purchase_order.id)
 
-        if data.payment_type == "salary":
+        if allocation_plan:
+            # 每条分摊一条 2202 借方行，各自挂费用往来键，逐条定向核销。
+            debit_lines = [
+                {"account_code": "2202", "amount": allocation_amount,
+                 "partner_id": allocation_expense.id, "partner_type": "expense"}
+                for allocation_expense, allocation_amount in allocation_plan
+            ]
+            debit_code = "2202"
+        elif data.payment_type == "salary":
             debit_code = "2211"
         elif data.payment_type == "tax":
             debit_code = None
@@ -832,7 +957,8 @@ class CreatePaymentHandler(CommandHandler):
             partner_id, partner_type = None, "advancer"
         elif debit_code == '2202' and data.related_entity_type in ('purchase_order', 'expense', 'fixed_asset'):
             from crud.business_settlement import payable_partner
-            partner_id, _ = payable_partner(db, account_id, data.related_entity_type, data.related_entity_id)
+            # 往来类型与应付贷方行保持一致：费用是 expense+费用ID，采购是 supplier。
+            partner_id, partner_type = payable_partner(db, account_id, data.related_entity_type, data.related_entity_id)
         journal_source = {
             "amount": to_decimal(data.amount),
             "withholding_tax_amount": to_decimal(data.withholding_tax_amount),
@@ -901,12 +1027,19 @@ class CreatePaymentHandler(CommandHandler):
         if linked_advance:
             payment_out["personal_advance_id"] = linked_advance.id
             payment_out["advancer_name"] = linked_advance.advancer_name
+        if allocation_plan:
+            payment_out["expense_allocations"] = [
+                {"expense_id": allocation_expense.id, "amount": allocation_amount}
+                for allocation_expense, allocation_amount in allocation_plan
+            ]
 
         ai_hint = "付款已完成，银行余额已减少。"
         if private_advance and linked_advance:
             ai_hint = (f"个人垫付付款已完成，形成其他应付款，不扣公司银行账户；"
                        f"垫付明细 {linked_advance.advance_no}（#{linked_advance.id}），"
                        f"偿还走 POST /api/personal-advances/{linked_advance.id}/repay。")
+        if allocation_plan:
+            ai_hint += f"已按分摊结清 {len(allocation_plan)} 张费用并逐条核销应付。"
 
         return OperationResult(
             operation=OperationType.CREATE,

@@ -6,6 +6,20 @@ from datetime import datetime
 from decimal import Decimal
 
 
+class ExpenseAllocationIn(BaseModel):
+    """一笔付款分摊到单张费用单的金额（外部输入）。"""
+    expense_id: int = Field(..., gt=0, description="费用ID")
+    amount: Decimal = Field(..., gt=0, max_digits=12, decimal_places=2,
+                            description="分摊到该费用的付款金额")
+
+
+class ExpenseAllocationOut(BaseModel):
+    expense_id: int
+    amount: Decimal = Field(..., validation_alias="amount_l1")
+
+    model_config = ConfigDict(from_attributes=True, populate_by_name=True)
+
+
 class PaymentBase(BaseModel):
     payment_type: str = Field(..., pattern="^(expense|purchase|salary|tax)$", description="付款类型: expense/purchase/salary/tax(缴税清负债)")
     related_entity_type: str = Field(..., description="关联实体类型: expense/purchase_order/tax_payable")
@@ -53,6 +67,12 @@ class PaymentCreate(PaymentBase):
     amount: Decimal = Field(..., gt=0, max_digits=12, decimal_places=2, description="付款金额")
     payment_method: str = Field(default="company", pattern="^(company|private_advance)$",
         description="付款方式: company=公司付款 | private_advance=个人垫付")
+    expense_allocations: Optional[list[ExpenseAllocationIn]] = Field(
+        None,
+        description="一笔真实付款分摊到多张费用（仅 payment_type=expense）；"
+                    "分摊合计必须等于付款金额，每条不超过该费用剩余应付；"
+                    "不传时保持原单费用付款行为",
+    )
 
 
 class PaymentOut(PaymentBase):
@@ -63,6 +83,7 @@ class PaymentOut(PaymentBase):
     payment_date: datetime = Field(validation_alias="payment_date_l1")
     bank_transaction_id: Optional[int] = None
     personal_advance_id: Optional[int] = None
+    expense_allocations: list[ExpenseAllocationOut] = Field(default_factory=list)
     created_at: datetime
 
     model_config = ConfigDict(from_attributes=True, populate_by_name=True)

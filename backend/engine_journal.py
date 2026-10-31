@@ -402,9 +402,12 @@ class JournalEngine:
                         f"缴款借方行必须包含 account_code 和正数金额，收到 {row}")
                 debit_total += row_amount
                 line = {"account_code": code, "debit": row_amount, "credit": Decimal("0")}
-                if partner_id is not None:
-                    line["partner_id"] = partner_id
-                    line["partner_type"] = partner_type
+                # 费用分摊付款一行一个往来键（expense+费用ID），逐条定向核销；
+                # 缴税等未给行级往来键时沿用 source 级往来对象。
+                line_partner_id = row.get("partner_id", partner_id)
+                if line_partner_id is not None:
+                    line["partner_id"] = line_partner_id
+                    line["partner_type"] = row.get("partner_type", partner_type)
                 lines.append(line)
             if debit_total != amount:
                 raise AccountingError(AccountingErrorCode.VALIDATION_ERROR,

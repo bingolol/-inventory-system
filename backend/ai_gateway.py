@@ -122,7 +122,7 @@ AI_CAPABILITIES: list[Capability] = [
     Capability("POST",   "/api/personal",            "创建个人流水记录"),
     Capability("PUT",    "/api/personal/{tx_id}",    "更新个人流水记录"),
     # ── 付款 / 收款 ──
-    Capability("POST",   "/api/payments",            "创建付款（按该费用/采购单累计剩余应付核对；已付清或超额阻断；idempotency_key 为付款唯一标识，重试只落一笔）", params_hint="payment_method=private_advance 时必须提供 advancer_name（实际垫付人），系统自动生成垫付明细且不扣公司银行；idempotency_key 可选，用于重试去重；旧字段 client_request_id 仍接收并映射为 client:<值>"),
+    Capability("POST",   "/api/payments",            "创建付款（按该费用/采购单累计剩余应付核对；已付清或超额阻断；idempotency_key 为付款唯一标识，重试只落一笔）", params_hint="payment_method=private_advance 时必须提供 advancer_name（实际垫付人），系统自动生成垫付明细且不扣公司银行；idempotency_key 可选，用于重试去重；旧字段 client_request_id 仍接收并映射为 client:<值>；一笔付款覆盖多张费用时传 expense_allocations=[{expense_id,amount}]（合计=付款金额，逐张不超过剩余应付，主费用须在分摊内），系统按分摊逐条核销并逐张重算费用状态"),
     Capability("POST",   "/api/receipts",            "创建收款"),
     Capability("POST",   "/api/finance/receivable-reconciliation/apply", "执行已逐笔确认的应收核销（重复执行幂等）", params_hint="as_of,plan_hash,confirmations[]"),
     Capability("POST",   "/api/finance/receivable-reconciliation/revert", "按核销记录ID回退应收核销", params_hint="record_ids[],reason,plan_hash?"),

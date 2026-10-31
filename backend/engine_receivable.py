@@ -145,18 +145,80 @@ class ReceivableEngine:
             AccountMove.date_l1.asc(), AccountMoveLine.id.asc(),
         ).all()
 
+    def linked_key_sets_for_moves(self, move_ids) -> dict:
+        """按凭证来源解析关联业务单据键集合，供自动核销做资格判断。
+
+        与 link_keys_for_moves 的单键语义分开：一笔付款可分摊多张费用，
+        付款凭证的关联键是多个 (“expense”, 费用ID) 的集合。
+        """
+        ids = list({int(move_id) for move_id in move_ids})
+        if not ids:
+            return {}
+
+        rows = self.db.query(
+            AccountMove.id, AccountMove.source_model, AccountMove.source_id,
+        ).filter(AccountMove.id.in_(ids)).all()
+
+        receipt_ids = {row.source_id for row in rows
+                       if row.source_model == "receipt" and row.source_id is not None}
+        payment_ids = {row.source_id for row in rows
+                       if row.source_model == "payment" and row.source_id is not None}
+
+        from models import ExpensePaymentAllocation, Payment, Receipt
+
+        receipt_keys = {}
+        if receipt_ids:
+            for receipt in self.db.query(
+                Receipt.id, Receipt.related_entity_type, Receipt.related_entity_id,
+            ).filter(Receipt.id.in_(receipt_ids)).all():
+                key = self._document_key(receipt.related_entity_type, receipt.related_entity_id)
+                receipt_keys[receipt.id] = {key} if key else set()
+
+        payment_keys = {}
+        if payment_ids:
+            for payment in self.db.query(
+                Payment.id, Payment.related_entity_type, Payment.related_entity_id,
+            ).filter(Payment.id.in_(payment_ids)).all():
+                key = self._document_key(payment.related_entity_type, payment.related_entity_id)
+                payment_keys[payment.id] = {key} if key else set()
+            for row in self.db.query(
+                ExpensePaymentAllocation.payment_id, ExpensePaymentAllocation.expense_id,
+            ).filter(ExpensePaymentAllocation.payment_id.in_(payment_ids)).all():
+                payment_keys.setdefault(row.payment_id, set()).add(
+                    ("expense", row.expense_id))
+
+        keys = {}
+        for row in rows:
+            if row.source_id is None:
+                keys[row.id] = set()
+            elif row.source_model == "sale_order":
+                keys[row.id] = {("sale_order", row.source_id)}
+            elif row.source_model == "purchase_order":
+                keys[row.id] = {("purchase_order", row.source_id)}
+            elif row.source_model == "expense":
+                keys[row.id] = {("expense", row.source_id)}
+            elif row.source_model == "fixed_asset_purchase":
+                keys[row.id] = {("fixed_asset", row.source_id)}
+            elif row.source_model == "receipt":
+                keys[row.id] = receipt_keys.get(row.source_id, set())
+            elif row.source_model == "payment":
+                keys[row.id] = payment_keys.get(row.source_id, set())
+            else:
+                keys[row.id] = set()
+        return keys
+
     @staticmethod
-    def _candidate_allowed(candidate: AccountMoveLine, link_keys: dict,
-                           new_key, only_linked_target: bool) -> bool:
-        """候选消费资格。
+    def _candidate_allowed(candidate: AccountMoveLine, link_key_sets: dict,
+                           new_keys: set, only_linked_target: bool) -> bool:
+        """候选消费资格（按业务单据键集合判断）。
 
         only_linked_target=True：本凭证是已关联收付款，只能冲关联单据；
         False：收付款只能被其关联单据消费，其他凭证不得抢占。
         """
-        key = link_keys.get(candidate.move_id)
+        keys = link_key_sets.get(candidate.move_id) or set()
         if only_linked_target:
-            return key == new_key
-        if key is None or key == new_key:
+            return bool(keys & new_keys)
+        if not keys or (keys & new_keys):
             return True
         return candidate.move.source_model not in (EntityType.RECEIPT.value,
                                                    EntityType.PAYMENT.value)
@@ -173,7 +235,7 @@ class ReceivableEngine:
         """
         explicit_ids = {int(move_id) for move_id in (priority_move_ids or [])}
         explicit_ids.discard(move.id)
-        new_key = self.link_keys_for_moves({move.id}).get(move.id)
+        new_keys = self.linked_key_sets_for_moves({move.id}).get(move.id) or set()
 
         applied = 0
         for line in move.line_ids:
@@ -189,24 +251,24 @@ class ReceivableEngine:
 
             is_debit = Decimal(str(line.debit_l2 or 0)) > 0
             rows = self.candidate_lines(move, line, account.account_type)
-            link_keys = self.link_keys_for_moves(
+            link_key_sets = self.linked_key_sets_for_moves(
                 {candidate.move_id for candidate, _ in rows}
             )
             # 已关联的收付款只冲本单：超额部分保留为未分摊预收/预付/待核，
             # 不再 FIFO 改冲其他单据；其他单据也不得抢占已关联收付款。
             only_linked_target = (
-                new_key is not None
+                bool(new_keys)
                 and move.source_model in (EntityType.RECEIPT.value,
                                           EntityType.PAYMENT.value))
             rows = [
                 row for row in rows
                 if self._candidate_allowed(
-                    row[0], link_keys, new_key, only_linked_target)
+                    row[0], link_key_sets, new_keys, only_linked_target)
             ]
 
             rows.sort(key=lambda row: (
                 0 if (row[0].move_id in explicit_ids
-                      or (new_key is not None and link_keys.get(row[0].move_id) == new_key))
+                      or (new_keys and (link_key_sets.get(row[0].move_id) or set()) & new_keys))
                 else 1,
                 row[1],
                 row[0].id,
