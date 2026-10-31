@@ -3,8 +3,8 @@
 背景：服务销售不含税 100 + 税 1 = 价税 101，全额收款 101 后，
 应收余额为 0 但客户账龄 0-30 天曾虚高为 202。
 
-覆盖边界：全额、部分、多笔（先发生先核销 / 指定单据优先）、超额收款、
-红冲退款、销售退货，以及应付账款同类场景。
+覆盖边界：全额、部分、多笔（关联单优先 / 未关联按业务日期）、超额收款
+保留未分摊、跨单不占用已关联收付款、红冲退款、销售退货，以及应付账款同类场景。
 """
 import json
 import uuid
@@ -217,40 +217,66 @@ class TestCustomerAging:
         assert _bucket(data, "31-60") == Decimal("101.00")
         assert _bucket(data, "0-30") == ZERO
 
-    def test_multiple_invoices_fifo_after_priority(self, client):
-        """优先单核销完毕后，剩余收款按先发生先核销冲老单"""
+    def test_linked_receipt_leftover_stays_unapplied(self, client, db):
+        """关联老单的收款先冲本单，超额 49 不再 FIFO 冲其他销售单"""
         cid, name = _customer(client, "多笔")
         pid = _service(client, "多笔")
         older = _sale(client, name, pid, issue_date="2026-05-01")
-        _sale(client, name, pid, gross="202.00", tax="2.00", issue_date="2026-06-20",
-              quantity=2, unit_price="100.00")
+        newer = _sale(client, name, pid, gross="202.00", tax="2.00",
+                      issue_date="2026-06-20", quantity=2, unit_price="100.00")
 
-        # 150 = 老单 101 + 新单 49
-        _receipt(client, older, "150.00", "2026-06-25")
+        receipt = _receipt(client, older, "150.00", "2026-06-25")
+
+        db.expire_all()
+        older_line = _receivable_line(db, "sale_order", older)
+        newer_line = _receivable_line(db, "sale_order", newer)
+        receipt_line = _receivable_line(db, "receipt", receipt)
+        assert Decimal(str(older_line.amount_residual_l2)) == ZERO
+        assert Decimal(str(newer_line.amount_residual_l2)) == Decimal("202.00")
+        assert Decimal(str(receipt_line.amount_residual_l2)) == Decimal("49.00")
+        assert db.query(AccountPartialReconcile).filter(
+            AccountPartialReconcile.debit_move_id == newer_line.id,
+            AccountPartialReconcile.credit_move_id == receipt_line.id,
+        ).count() == 0
 
         data = _aging(client, cid)
         assert Decimal(str(data["balance"])) == Decimal("153.00")
         assert _bucket(data, "0-30") == Decimal("153.00")
         assert _bucket(data, "31-60") == ZERO
 
-        _receipt(client, older, "153.00", "2026-06-26")
+        second = _receipt(client, older, "153.00", "2026-06-26")
+        db.expire_all()
+        second_line = _receivable_line(db, "receipt", second)
+        assert Decimal(str(second_line.amount_residual_l2)) == Decimal("153.00")
         data = _aging(client, cid)
         assert Decimal(str(data["balance"])) == ZERO
         assert _sum_aging(data) == ZERO
 
-    def test_linked_newer_invoice_settled_before_older_with_leftover(self, client):
-        """关联新单先核销，余款再按业务日期冲旧单（业务入口）"""
+    def test_linked_newer_invoice_settled_before_older_with_leftover(self, client, db):
+        """关联新单先核销，超额 48 保留待核，不改冲旧单"""
         cid, name = _customer(client, "先新后旧")
         pid = _service(client, "先新后旧")
-        _sale(client, name, pid, issue_date="2026-05-01")
+        older = _sale(client, name, pid, issue_date="2026-05-01")
         newer = _sale(client, name, pid, gross="202.00", tax="2.00",
                       issue_date="2026-06-20", quantity=2, unit_price="100.00")
-        _receipt(client, newer, "250.00", "2026-06-25")
+        receipt = _receipt(client, newer, "250.00", "2026-06-25")
+
+        db.expire_all()
+        older_line = _receivable_line(db, "sale_order", older)
+        newer_line = _receivable_line(db, "sale_order", newer)
+        receipt_line = _receivable_line(db, "receipt", receipt)
+        assert Decimal(str(older_line.amount_residual_l2)) == Decimal("101.00")
+        assert Decimal(str(newer_line.amount_residual_l2)) == ZERO
+        assert Decimal(str(receipt_line.amount_residual_l2)) == Decimal("48.00")
+        assert db.query(AccountPartialReconcile).filter(
+            AccountPartialReconcile.debit_move_id == older_line.id,
+            AccountPartialReconcile.credit_move_id == receipt_line.id,
+        ).count() == 0
 
         data = _aging(client, cid)
         assert Decimal(str(data["balance"])) == Decimal("53.00")
-        assert _bucket(data, "31-60") == Decimal("53.00")
-        assert _bucket(data, "0-30") == ZERO
+        assert _bucket(data, "31-60") == Decimal("101.00")
+        assert _bucket(data, "0-30") == Decimal("-48.00")
         assert _sum_aging(data) == Decimal("53.00")
 
     def test_receipt_for_cancelled_sale_is_rejected(self, client):
@@ -530,8 +556,8 @@ class TestCustomerAging:
 
         after = _aging(client, cid, as_of="2026-05-31")
         assert Decimal(str(after["balance"])) == Decimal("153.00")
-        assert _bucket(after, "31-60") == Decimal("153.00")
-        assert _bucket(after, "0-30") == ZERO
+        assert _bucket(after, "31-60") == Decimal("202.00")
+        assert _bucket(after, "0-30") == Decimal("-49.00")
         assert _sum_aging(after) == Decimal("153.00")
 
     def test_payment_does_not_cross_customers(self, client):

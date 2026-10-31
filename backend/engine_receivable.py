@@ -57,8 +57,15 @@ class ReceivableEngine:
         if credit_line.amount_residual_l2 <= 0:
             credit_line.reconciled = True
 
+    @staticmethod
+    def _document_key(entity_type, entity_id):
+        """关联单据键；other/空类型表示没有可识别的业务单据。"""
+        if not entity_type or entity_type == "other" or entity_id is None:
+            return None
+        return (entity_type, entity_id)
+
     def link_keys_for_moves(self, move_ids) -> dict:
-        """按凭证来源解析关联业务单据键，用于同单优先排序。"""
+        """按凭证来源解析关联业务单据键，用于同单优先排序与消费资格。"""
         ids = list({int(move_id) for move_id in move_ids})
         if not ids:
             return {}
@@ -79,16 +86,16 @@ class ReceivableEngine:
             for receipt in self.db.query(
                 Receipt.id, Receipt.related_entity_type, Receipt.related_entity_id,
             ).filter(Receipt.id.in_(receipt_ids)).all():
-                if receipt.related_entity_type == "sale_order":
-                    receipt_links[receipt.id] = ("sale_order", receipt.related_entity_id)
+                receipt_links[receipt.id] = self._document_key(
+                    receipt.related_entity_type, receipt.related_entity_id)
 
         payment_links = {}
         if payment_ids:
             for payment in self.db.query(
                 Payment.id, Payment.related_entity_type, Payment.related_entity_id,
             ).filter(Payment.id.in_(payment_ids)).all():
-                if payment.related_entity_type == "purchase_order":
-                    payment_links[payment.id] = ("purchase_order", payment.related_entity_id)
+                payment_links[payment.id] = self._document_key(
+                    payment.related_entity_type, payment.related_entity_id)
 
         keys = {}
         for row in rows:
@@ -96,6 +103,10 @@ class ReceivableEngine:
                 keys[row.id] = ("sale_order", row.source_id)
             elif row.source_model == "purchase_order":
                 keys[row.id] = ("purchase_order", row.source_id)
+            elif row.source_model == "expense":
+                keys[row.id] = ("expense", row.source_id)
+            elif row.source_model == "fixed_asset_purchase":
+                keys[row.id] = ("fixed_asset", row.source_id)
             elif row.source_model == "receipt":
                 keys[row.id] = receipt_links.get(row.source_id)
             elif row.source_model == "payment":
@@ -109,7 +120,7 @@ class ReceivableEngine:
         """返回同账本、同往来、方向相反的未结分录，按业务日期排序。
 
         只做候选查询，不修改任何分录；预演与自动核销共用同一候选查询，
-        自动核销另按关联单据资格过滤（见 _linked_to_other_document）。
+        自动核销另按关联单据资格过滤（见 _candidate_allowed）。
         """
         is_debit = Decimal(str(line.debit_l2 or 0)) > 0
         query = self.db.query(AccountMoveLine, AccountMove.date_l1).join(
@@ -135,21 +146,28 @@ class ReceivableEngine:
         ).all()
 
     @staticmethod
-    def _linked_to_other_document(candidate: AccountMoveLine, link_keys: dict,
-                                  new_key) -> bool:
-        """收付款候选是否已明确关联到与本凭证不同的销售/采购单。"""
+    def _candidate_allowed(candidate: AccountMoveLine, link_keys: dict,
+                           new_key, only_linked_target: bool) -> bool:
+        """候选消费资格。
+
+        only_linked_target=True：本凭证是已关联收付款，只能冲关联单据；
+        False：收付款只能被其关联单据消费，其他凭证不得抢占。
+        """
         key = link_keys.get(candidate.move_id)
+        if only_linked_target:
+            return key == new_key
         if key is None or key == new_key:
-            return False
-        return candidate.move.source_model in (EntityType.RECEIPT.value,
-                                               EntityType.PAYMENT.value)
+            return True
+        return candidate.move.source_model not in (EntityType.RECEIPT.value,
+                                                   EntityType.PAYMENT.value)
 
     def auto_reconcile(self, move: AccountMove, priority_move_ids=None) -> int:
         """按“同一业务单据优先、其余业务日期先发生先核销”对冲未核销往来行。
 
-        收付款一旦明确关联某张销售/采购单，只能被该单消费；其他单据不得按
-        FIFO 占用，避免新单据把历史收付款改冲到自己的未结额上。
-        关联键来自销售/采购单，不依赖录入先后；跨客户/跨账本仍严格隔离。
+        收付款一旦明确关联某张业务单据，只能被该单消费；其他单据不得按
+        FIFO 占用，避免新单据把历史收付款改冲到自己的未结额上。收付款自身
+        过账时，超出关联单据剩余额的部分保留为未分摊预收/预付/待核。
+        关联键来自业务单据，不依赖录入先后；跨客户/跨账本仍严格隔离。
         priority_move_ids 可额外指定优先凭证；常规过账由关联键自动确定。
         返回建立的核销笔数。
         """
@@ -174,23 +192,17 @@ class ReceivableEngine:
             link_keys = self.link_keys_for_moves(
                 {candidate.move_id for candidate, _ in rows}
             )
+            # 已关联的收付款只冲本单：超额部分保留为未分摊预收/预付/待核，
+            # 不再 FIFO 改冲其他单据；其他单据也不得抢占已关联收付款。
+            only_linked_target = (
+                new_key is not None
+                and move.source_model in (EntityType.RECEIPT.value,
+                                          EntityType.PAYMENT.value))
             rows = [
                 row for row in rows
-                if not self._linked_to_other_document(
-                    row[0], link_keys, new_key)
+                if self._candidate_allowed(
+                    row[0], link_keys, new_key, only_linked_target)
             ]
-            linked_rows = [
-                row for row in rows
-                if new_key is not None
-                and link_keys.get(row[0].move_id) == new_key
-            ]
-            # 收付款已明确关联某张单据时，不能因该单据已结清就改冲其他单据；
-            # 否则取消单/重复收款会静默占用无关发票的未结额。
-            if (new_key is not None
-                    and move.source_model in (EntityType.RECEIPT.value,
-                                              EntityType.PAYMENT.value)
-                    and not linked_rows):
-                continue
 
             rows.sort(key=lambda row: (
                 0 if (row[0].move_id in explicit_ids

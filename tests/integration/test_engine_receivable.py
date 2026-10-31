@@ -1005,3 +1005,250 @@ class TestLinkedDocumentIsolation:
         assert receipt_line.amount_residual_l2 == Decimal("50")
         assert manual_line.amount_residual_l2 == Decimal("50")
         assert db.query(AccountPartialReconcile).count() == 0
+
+    def _linked_receipt(self, db, ledger, accounts, sale_order_id, day, amount):
+        receipt = Receipt(
+            account_id=1, receipt_type="sale", related_entity_type="sale_order",
+            related_entity_id=sale_order_id, amount_l1=Decimal(str(amount)),
+            receipt_method="company", receipt_date_l1=datetime.combine(
+                day, datetime.min.time()),
+        )
+        db.add(receipt)
+        db.flush()
+        return self._receipt_move(db, ledger, accounts, receipt, day, amount)
+
+    def _linked_payment(self, db, ledger, accounts, related_type, related_id,
+                        day, amount):
+        payment = Payment(
+            account_id=1, payment_type="purchase",
+            related_entity_type=related_type, related_entity_id=related_id,
+            amount_l1=Decimal(str(amount)), payment_method="company",
+            payment_date_l1=datetime.combine(day, datetime.min.time()),
+        )
+        db.add(payment)
+        db.flush()
+        return self._payment_move(db, ledger, accounts, payment, day, amount)
+
+    def test_linked_receipt_overpayment_stays_unapplied(self, db, ledger, accounts):
+        """关联收款先冲本单，超额部分不再 FIFO 冲其他销售单"""
+        self._ensure_account(db)
+        first = AccountMove(
+            ledger_id=ledger.id, move_type="sale_order", name="SALE-OVER-A",
+            date_l1=date_obj(2026, 6, 1), state="posted",
+            source_model="sale_order", source_id=611,
+        )
+        second = AccountMove(
+            ledger_id=ledger.id, move_type="sale_order", name="SALE-OVER-B",
+            date_l1=date_obj(2026, 6, 2), state="posted",
+            source_model="sale_order", source_id=612,
+        )
+        db.add(first)
+        db.add(second)
+        db.flush()
+        first_line = make_line(db, first, accounts["1122"].id,
+                               debit=Decimal("101"), partner_id=1,
+                               partner_type="customer")
+        second_line = make_line(db, second, accounts["1122"].id,
+                                debit=Decimal("101"), partner_id=1,
+                                partner_type="customer")
+
+        receipt_move, receipt_line = self._linked_receipt(
+            db, ledger, accounts, 611, date_obj(2026, 6, 5), 150)
+
+        assert ReceivableEngine(db).auto_reconcile(receipt_move) == 1
+        db.flush()
+
+        assert first_line.amount_residual_l2 == Decimal("0")
+        assert receipt_line.amount_residual_l2 == Decimal("49")
+        assert second_line.amount_residual_l2 == Decimal("101")
+        assert db.query(AccountPartialReconcile).count() == 1
+
+    def test_linked_payment_overpayment_stays_unapplied(self, db, ledger, accounts):
+        """关联付款先冲本单，超额部分不再 FIFO 冲其他采购单"""
+        self._ensure_account(db)
+        first = AccountMove(
+            ledger_id=ledger.id, move_type="purchase_order", name="PUR-OVER-A",
+            date_l1=date_obj(2026, 6, 1), state="posted",
+            source_model="purchase_order", source_id=711,
+        )
+        second = AccountMove(
+            ledger_id=ledger.id, move_type="purchase_order", name="PUR-OVER-B",
+            date_l1=date_obj(2026, 6, 2), state="posted",
+            source_model="purchase_order", source_id=712,
+        )
+        db.add(first)
+        db.add(second)
+        db.flush()
+        first_line = make_line(db, first, accounts["2202"].id,
+                               credit=Decimal("101"), partner_id=2,
+                               partner_type="supplier")
+        second_line = make_line(db, second, accounts["2202"].id,
+                                credit=Decimal("101"), partner_id=2,
+                                partner_type="supplier")
+
+        payment_move, payment_line = self._linked_payment(
+            db, ledger, accounts, "purchase_order", 711,
+            date_obj(2026, 6, 5), 150)
+
+        assert ReceivableEngine(db).auto_reconcile(payment_move) == 1
+        db.flush()
+
+        assert first_line.amount_residual_l2 == Decimal("0")
+        assert payment_line.amount_residual_l2 == Decimal("49")
+        assert second_line.amount_residual_l2 == Decimal("101")
+        assert db.query(AccountPartialReconcile).count() == 1
+
+    def test_new_purchase_skips_expense_linked_payment(self, db, ledger, accounts):
+        """付款明确关联费用单时，新采购单不得占用"""
+        self._ensure_account(db)
+        expense = AccountMove(
+            ledger_id=ledger.id, move_type="expense", name="EXP-OLD",
+            date_l1=date_obj(2026, 6, 1), state="posted",
+            source_model="expense", source_id=1001,
+        )
+        db.add(expense)
+        db.flush()
+        expense_line = make_line(db, expense, accounts["2202"].id,
+                                 credit=Decimal("50"), partner_id=2,
+                                 partner_type="supplier")
+        expense_line.amount_residual_l2 = Decimal("0")
+        expense_line.reconciled = True
+
+        _payment_move, payment_line = self._linked_payment(
+            db, ledger, accounts, "expense", 1001,
+            date_obj(2026, 6, 5), 50)
+
+        purchase = AccountMove(
+            ledger_id=ledger.id, move_type="purchase_order", name="PUR-AFTER-EXP",
+            date_l1=date_obj(2026, 6, 10), state="posted",
+            source_model="purchase_order", source_id=1002,
+        )
+        db.add(purchase)
+        db.flush()
+        purchase_line = make_line(db, purchase, accounts["2202"].id,
+                                  credit=Decimal("101"), partner_id=2,
+                                  partner_type="supplier")
+
+        assert ReceivableEngine(db).auto_reconcile(purchase) == 0
+        db.flush()
+
+        assert payment_line.amount_residual_l2 == Decimal("50")
+        assert purchase_line.amount_residual_l2 == Decimal("101")
+        assert db.query(AccountPartialReconcile).count() == 0
+
+    def test_new_purchase_skips_fixed_asset_linked_payment(self, db, ledger, accounts):
+        """付款明确关联固定资产时，新采购单不得占用"""
+        self._ensure_account(db)
+        _payment_move, payment_line = self._linked_payment(
+            db, ledger, accounts, "fixed_asset", 2001,
+            date_obj(2026, 6, 5), 50)
+
+        purchase = AccountMove(
+            ledger_id=ledger.id, move_type="purchase_order", name="PUR-AFTER-FA",
+            date_l1=date_obj(2026, 6, 10), state="posted",
+            source_model="purchase_order", source_id=2002,
+        )
+        db.add(purchase)
+        db.flush()
+        purchase_line = make_line(db, purchase, accounts["2202"].id,
+                                  credit=Decimal("101"), partner_id=2,
+                                  partner_type="supplier")
+
+        assert ReceivableEngine(db).auto_reconcile(purchase) == 0
+        db.flush()
+
+        assert payment_line.amount_residual_l2 == Decimal("50")
+        assert purchase_line.amount_residual_l2 == Decimal("101")
+        assert db.query(AccountPartialReconcile).count() == 0
+
+    def test_fixed_asset_payment_settles_own_asset(self, db, ledger, accounts):
+        """付款关联固定资产时仍能核销该资产自身的应付"""
+        self._ensure_account(db)
+        asset = AccountMove(
+            ledger_id=ledger.id, move_type="fixed_asset_purchase", name="FA-OWN",
+            date_l1=date_obj(2026, 6, 1), state="posted",
+            source_model="fixed_asset_purchase", source_id=2101,
+        )
+        db.add(asset)
+        db.flush()
+        asset_line = make_line(db, asset, accounts["2202"].id,
+                               credit=Decimal("100"), partner_id=2,
+                               partner_type="supplier")
+
+        payment_move, payment_line = self._linked_payment(
+            db, ledger, accounts, "fixed_asset", 2101,
+            date_obj(2026, 6, 5), 100)
+
+        assert ReceivableEngine(db).auto_reconcile(payment_move) == 1
+        db.flush()
+
+        assert asset_line.amount_residual_l2 == Decimal("0")
+        assert payment_line.amount_residual_l2 == Decimal("0")
+
+    def test_unlinked_payment_still_settles_new_purchase(self, db, ledger, accounts):
+        """无其他单据关联的预付仍可被新采购单自动核销"""
+        engine = ReceivableEngine(db)
+        payment_move = make_move_on(db, ledger, date_obj(2026, 6, 1))
+        payment_line = make_line(db, payment_move, accounts["2202"].id,
+                                 debit=Decimal("100"), partner_id=2,
+                                 partner_type="supplier")
+
+        purchase = AccountMove(
+            ledger_id=ledger.id, move_type="purchase_order", name="PUR-PREPAID",
+            date_l1=date_obj(2026, 6, 10), state="posted",
+            source_model="purchase_order", source_id=2102,
+        )
+        db.add(purchase)
+        db.flush()
+        purchase_line = make_line(db, purchase, accounts["2202"].id,
+                                  credit=Decimal("100"), partner_id=2,
+                                  partner_type="supplier")
+
+        assert engine.auto_reconcile(purchase) == 1
+        db.flush()
+
+        assert purchase_line.amount_residual_l2 == Decimal("0")
+        assert payment_line.amount_residual_l2 == Decimal("0")
+
+    def test_same_purchase_payment_still_settles(self, db, ledger, accounts):
+        """付款与采购单是同一业务单据时仍按显式关联优先核销"""
+        self._ensure_account(db)
+        purchase = AccountMove(
+            ledger_id=ledger.id, move_type="purchase_order", name="PUR-SAME",
+            date_l1=date_obj(2026, 6, 1), state="posted",
+            source_model="purchase_order", source_id=2103,
+        )
+        db.add(purchase)
+        db.flush()
+        purchase_line = make_line(db, purchase, accounts["2202"].id,
+                                  credit=Decimal("101"), partner_id=2,
+                                  partner_type="supplier")
+
+        payment_move, payment_line = self._linked_payment(
+            db, ledger, accounts, "purchase_order", 2103,
+            date_obj(2026, 6, 5), 101)
+
+        assert ReceivableEngine(db).auto_reconcile(payment_move) == 1
+        db.flush()
+
+        assert purchase_line.amount_residual_l2 == Decimal("0")
+        assert payment_line.amount_residual_l2 == Decimal("0")
+
+    def test_source_less_move_cannot_take_linked_payment(self, db, ledger, accounts):
+        """无来源余额不得擅自分配已关联单据的付款"""
+        self._ensure_account(db)
+        _payment_move, payment_line = self._linked_payment(
+            db, ledger, accounts, "purchase_order", 2104,
+            date_obj(2026, 6, 1), 50)
+
+        manual = make_move_on(db, ledger, date_obj(2026, 6, 10))
+        manual_line = make_line(db, manual, accounts["2202"].id,
+                                credit=Decimal("50"), partner_id=2,
+                                partner_type="supplier")
+
+        assert ReceivableEngine(db).auto_reconcile(manual) == 0
+        db.flush()
+
+        assert payment_line.amount_residual_l2 == Decimal("50")
+        assert manual_line.amount_residual_l2 == Decimal("50")
+        assert db.query(AccountPartialReconcile).count() == 0
