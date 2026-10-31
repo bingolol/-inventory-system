@@ -2,7 +2,7 @@
 
 import time
 from collections import Counter
-from decimal import Decimal
+from decimal import Decimal, ROUND_HALF_UP
 from typing import Any, List, Optional
 
 import models
@@ -14,7 +14,7 @@ from crud.base import gen_order_no as _generate_order_no
 from crud.products import get_product
 from crud.orders import get_sale_order, _distribute_total_price
 from utils import _d, Q2
-from utils.price import without_tax_from
+from utils.price import without_tax_from, line_amount_from
 from errors import BusinessError, ErrorCode
 from engine_inventory import InventoryEngine
 from services.taxpayer_history import resolve_identity_record
@@ -146,7 +146,7 @@ def return_sale_order(db, account_id, operator, order_id, return_date, reason, i
                 operator=operator,
                 source_id_override=return_id,
             )
-            cost_return += (qty_ret * unit_cost).quantize(Q2)
+            cost_return += line_amount_from(qty_ret, unit_cost)
 
         line_total = _d(orig_item.total_price_l1)
         denom = _d(orig_item.quantity_l1)
@@ -163,7 +163,7 @@ def return_sale_order(db, account_id, operator, order_id, return_date, reason, i
     order_revenue = order_total - order_tax  # 不含税营收
     if order_tax and order_revenue and order_revenue != Decimal('0'):
         tax_ratio = total_revenue_ret / order_revenue
-        tax_amount_ret = (order_tax * tax_ratio).quantize(Q2)
+        tax_amount_ret = (order_tax * tax_ratio).quantize(Q2, rounding=ROUND_HALF_UP)
     else:
         tax_amount_ret = Decimal('0')
     total_with_tax_ret = total_revenue_ret + tax_amount_ret
@@ -254,7 +254,7 @@ def update_sale_items(db, account_id, operator, order_id, items, total_price=Non
         product = get_product(db, account_id, it['product_id'])
         if not product:
             raise BusinessError(code=ErrorCode.PRODUCT_NOT_FOUND, data={"product_id": it['product_id']})
-        line_total = (Decimal(str(it['quantity_l1'])) * _d(it['unit_price_l1'])).quantize(Q2)
+        line_total = line_amount_from(it['quantity_l1'], it['unit_price_l1'])
         items_data.append({
             'product_id': it['product_id'],
             'quantity_l1': it['quantity_l1'],

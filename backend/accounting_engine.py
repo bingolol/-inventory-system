@@ -16,7 +16,7 @@ from typing import Optional, Dict, Any
 from enum import Enum
 from errors import BusinessError, ErrorCode
 from utils import _d, Q2
-from utils.price import line_tax_fallback_allowed
+from utils.price import line_tax_fallback_allowed, line_amount_from
 # split removed — tax is external input (BR-27)
 
 
@@ -256,7 +256,7 @@ class AccountingEngine:
         for index, line in enumerate(lines, start=1):
             quantity = _d(line['quantity'])
             unit_price = _d(line['unit_price'])
-            line_net = (quantity * unit_price).quantize(Q2)
+            line_net = line_amount_from(quantity, unit_price)
             line_tax_raw = line.get('tax_amount')
             line_gross_raw = line.get('amount_with_tax')
             if line_tax_raw is None:

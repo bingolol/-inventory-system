@@ -5,7 +5,7 @@
 
 追溯链: Invoice(L1) → StockMove(L2) → CostEngine(L2) → AccountMove COGS
 """
-from decimal import Decimal
+from decimal import Decimal, ROUND_HALF_UP
 
 
 def weighted_average(total_qty: Decimal, total_value: Decimal, precision: int = 6) -> Decimal:
@@ -24,7 +24,7 @@ def weighted_average(total_qty: Decimal, total_value: Decimal, precision: int = 
     """
     if total_qty <= 0:
         return Decimal("0")
-    return (total_value / total_qty).quantize(Decimal("0." + "0" * (precision - 1) + "1"))
+    return (total_value / total_qty).quantize(Decimal("0." + "0" * (precision - 1) + "1"), rounding=ROUND_HALF_UP)
 
 
 def straight_line_depreciation(original: Decimal, useful_life: int,
@@ -39,9 +39,9 @@ def straight_line_depreciation(original: Decimal, useful_life: int,
     """
     if useful_life <= 0:
         return Decimal("0")
-    depreciable = (original * (Decimal("1") - salvage_rate)).quantize(Decimal("0.01"))
+    depreciable = (original * (Decimal("1") - salvage_rate)).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
     months = useful_life
-    monthly = (depreciable / months).quantize(Decimal("0.01"))
+    monthly = (depreciable / months).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
     remaining = depreciable - accumulated
     if remaining <= 0:
         return Decimal("0")
