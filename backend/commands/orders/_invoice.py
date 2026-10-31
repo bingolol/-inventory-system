@@ -233,6 +233,45 @@ class UpdateInvoice(Command):
     related_order_type: Optional[str] = None
     notes: Optional[str] = None
     image_url: Optional[str] = None
+    items: Optional[List[dict]] = None
+
+
+def _require_invoice_line_edit_allowed(invoice):
+    if (invoice.is_reversed
+            or invoice.related_order_id is not None
+            or not invoice.is_normal_invoice
+            or invoice.related_original_invoice_id is not None):
+        raise BusinessError(
+            code=ErrorCode.INVOICE_LINE_EDIT_LOCKED,
+            data={"invoice_no": invoice.invoice_no},
+        )
+
+
+def _line_audit_text(rows):
+    if not rows:
+        return "空"
+    return "；".join(
+        f"商品{row['product_id']}:税额{row['tax_amount']},含税{row['amount_with_tax']}"
+        for row in rows
+    )
+
+
+def _replace_invoice_items(db, invoice, requested_items, normalized_lines):
+    for item in list(invoice.items):
+        db.delete(item)
+    db.flush()
+    for source, normalized in zip(requested_items, normalized_lines):
+        db.add(models.InvoiceItem(
+            invoice_id=invoice.id,
+            product_id=source['product_id'],
+            quantity_l1=source['quantity'],
+            unit_price_l1=source['unit_price'],
+            tax_rate_l1=source['tax_rate'],
+            total_price_l1=normalized['line_net'],
+            tax_amount_l1=normalized['line_tax'],
+            amount_with_tax_l1=normalized['line_gross'],
+        ))
+    db.flush()
 
 
 @register(UpdateInvoice)
@@ -260,6 +299,42 @@ class UpdateInvoiceHandler(CommandHandler):
                     code=ErrorCode.INVOICE_DUPLICATE_NUMBER,
                     data={"invoice_number": cmd.invoice_no}
                 )
+        normalized_lines = None
+        before_lines = []
+        if cmd.items is not None:
+            _require_invoice_line_edit_allowed(invoice)
+            dup_pids = [
+                pid for pid, cnt in Counter(it['product_id'] for it in cmd.items).items()
+                if cnt > 1
+            ]
+            if dup_pids:
+                raise BusinessError(
+                    code=ErrorCode.ORDER_DUPLICATE_PRODUCT,
+                    data={"product_ids": dup_pids},
+                )
+            header_net = (cmd.amount_without_tax
+                          if cmd.amount_without_tax is not None
+                          else invoice.amount_without_tax_l1)
+            header_tax = (cmd.tax_amount
+                          if cmd.tax_amount is not None
+                          else invoice.tax_amount_l1)
+            header_gross = (cmd.amount_with_tax
+                            if cmd.amount_with_tax is not None
+                            else invoice.amount_with_tax_l1)
+            normalized_lines = _engine.validate_invoice_line_amounts(
+                cmd.items,
+                amount_without_tax=header_net,
+                tax_amount=header_tax,
+                amount_with_tax=header_gross,
+                is_normal_invoice=invoice.is_normal_invoice,
+            )
+            before_lines = [{
+                'product_id': item.product_id,
+                'tax_amount': item.tax_amount_l1 if item.tax_amount_l1 is not None else '-',
+                'amount_with_tax': (item.amount_with_tax_l1
+                                    if item.amount_with_tax_l1 is not None else '-'),
+            } for item in invoice.items]
+
         field_map = {
             'invoice_no': cmd.invoice_no,
             'direction': cmd.direction,
@@ -282,7 +357,19 @@ class UpdateInvoiceHandler(CommandHandler):
                 setattr(invoice, k, v)
         if cmd.tax_rate_provided:
             invoice.tax_rate_l1 = cmd.tax_rate
-        if invoice.is_normal_invoice and invoice.items and (
+        if normalized_lines is not None:
+            _replace_invoice_items(db, invoice, cmd.items, normalized_lines)
+            after_lines = [{
+                'product_id': source['product_id'],
+                'tax_amount': normalized['line_tax'],
+                'amount_with_tax': normalized['line_gross'],
+            } for source, normalized in zip(cmd.items, normalized_lines)]
+            detail = (
+                f"更新发票: {invoice.invoice_no}; 行明细更正 {len(cmd.items)} 行；"
+                f"原明细[{_line_audit_text(before_lines)}]；"
+                f"新明细[{_line_audit_text(after_lines)}]"
+            )
+        elif invoice.is_normal_invoice and invoice.items and (
             cmd.amount_without_tax is not None
             or cmd.tax_amount is not None
             or cmd.amount_with_tax is not None
@@ -299,8 +386,11 @@ class UpdateInvoiceHandler(CommandHandler):
                 amount_with_tax=invoice.amount_with_tax_l1,
                 is_normal_invoice=invoice.is_normal_invoice,
             )
+            detail = f"更新发票: {invoice.invoice_no}"
+        else:
+            detail = f"更新发票: {invoice.invoice_no}"
         log_op(db, cmd.account_id, "update", "invoice", cmd.invoice_id,
-             f"更新发票: {invoice.invoice_no}", operator=cmd.operator)
+             detail, operator=cmd.operator)
         db.flush()
         return invoice
 

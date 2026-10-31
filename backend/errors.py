@@ -45,6 +45,7 @@ class ErrorCode(str, Enum):
     INVOICE_PDF_NOT_FOUND = "INVOICE_PDF_NOT_FOUND"
     INVOICE_TAX_REQUIRED = 'INVOICE_TAX_REQUIRED'
     INVOICE_LINE_TAX_DETAIL_REQUIRED = 'INVOICE_LINE_TAX_DETAIL_REQUIRED'
+    INVOICE_LINE_EDIT_LOCKED = 'INVOICE_LINE_EDIT_LOCKED'
     INVOICE_FACE_INVALID = 'INVOICE_FACE_INVALID'
     INTAKE_NOT_FOUND = "INTAKE_NOT_FOUND"
     INTAKE_ORIGINAL_REQUIRED = 'INTAKE_ORIGINAL_REQUIRED'
@@ -269,6 +270,11 @@ ERROR_REGISTRY: dict[ErrorCode, tuple[int, ActionType, str, str]] = {
         422, ActionType.USER_INPUT,
         "发票第 {line} 行缺少票面税额；多行含税发票必须提供逐行税额，单行发票可用整票税额。",
         "STOP_RETRYING. 请从发票明细录入每行税额，不要按税率推导或按整票比例分摊。"
+    ),
+    ErrorCode.INVOICE_LINE_EDIT_LOCKED: (
+        409, ActionType.USER_INPUT,
+        "发票 {invoice_no} 已入账或已冲红，行明细不可直接更正；请先冲红原发票后重新录入。",
+        "STOP_RETRYING. 不允许改写已过账或已冲红发票的行金额；保留审计轨迹，先冲红再重录。"
     ),
     ErrorCode.INTAKE_NOT_FOUND: (
         404, ActionType.NONE,

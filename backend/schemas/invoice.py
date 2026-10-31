@@ -37,6 +37,20 @@ class InvoiceCreate(InvoiceBase):
     amount_with_tax: Decimal = Field(..., max_digits=12, decimal_places=2)
 
 
+class InvoiceItemCreate(BaseModel):
+    """发票商品明细行"""
+    product_id: int
+    quantity: int = Field(..., gt=0)
+    unit_price: Decimal = Field(..., ge=0, max_digits=12, decimal_places=6,
+        description="不含税单价。发票行金额 = quantity × unit_price（不含税）")
+    tax_rate: Decimal = Field(..., ge=0, le=1, max_digits=12, decimal_places=3,
+        description="行项税率，必填。一般纳税人13%/9%/6%，小规模1%，出口0%")
+    tax_amount: Optional[Decimal] = Field(None, max_digits=12, decimal_places=2,
+        description="票面行税额；多行含税票必填，单行票可留空用整票税额兜底")
+    amount_with_tax: Optional[Decimal] = Field(None, max_digits=12, decimal_places=2,
+        description="票面行含税金额；须等于数量×不含税单价+行税额")
+
+
 class InvoiceUpdate(BaseModel):
     invoice_no: Optional[str] = None
     direction: Optional[str] = None
@@ -52,6 +66,8 @@ class InvoiceUpdate(BaseModel):
     related_order_type: Optional[str] = None
     related_original_invoice_id: Optional[int] = None
     notes: Optional[str] = None
+    items: Optional[List[InvoiceItemCreate]] = Field(
+        None, min_length=1, description="行明细更正；仅未关联业务且未冲红的普通发票可改")
 
 
 class InvoiceOut(InvoiceBase):
@@ -76,20 +92,6 @@ class FixedAssetBlock(BaseModel):
     start_date: str  # YYYY-MM-DD
     accumulated_depreciation: Decimal = Field(default=Decimal('0'), ge=0)
     asset_status: str = Field(default="在用", pattern=ASSET_STATUS_PATTERN)
-
-
-class InvoiceItemCreate(BaseModel):
-    """发票商品明细行"""
-    product_id: int
-    quantity: int = Field(..., gt=0)
-    unit_price: Decimal = Field(..., ge=0, max_digits=12, decimal_places=6,
-        description="不含税单价。发票行金额 = quantity × unit_price（不含税）")
-    tax_rate: Decimal = Field(..., ge=0, le=1, max_digits=12, decimal_places=3,
-        description="行项税率，必填。一般纳税人13%/9%/6%，小规模1%，出口0%")
-    tax_amount: Optional[Decimal] = Field(None, max_digits=12, decimal_places=2,
-        description="票面行税额；多行含税票必填，单行票可留空用整票税额兜底")
-    amount_with_tax: Optional[Decimal] = Field(None, max_digits=12, decimal_places=2,
-        description="票面行含税金额；须等于数量×不含税单价+行税额")
 
 
 class InvoiceQuickCreate(BaseModel):

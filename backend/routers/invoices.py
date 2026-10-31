@@ -457,6 +457,8 @@ async def update_invoice(
             if 'tax_rate' in invoice_update.model_fields_set:
                 update_kwargs['tax_rate'] = invoice_update.tax_rate
                 update_kwargs['tax_rate_provided'] = True
+            if 'items' in invoice_update.model_fields_set and invoice_update.items is not None:
+                update_kwargs['items'] = [it.model_dump() for it in invoice_update.items]
             cmd = UpdateInvoice(
                 account_id=account_id,
                 operator=operator,
