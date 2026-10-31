@@ -58,6 +58,11 @@ from .cash_commands import (
     CreateReceipt,
     ReverseReceipt,
 )
+from . import receivable_reconciliation_commands  # noqa: F401
+from .receivable_reconciliation_commands import (
+    ApplyReceiptReconciliation,
+    RevertReceiptReconciliation,
+)
 from .personal_advance_commands import (
     CreatePersonalAdvance,
     RepayPersonalAdvance,

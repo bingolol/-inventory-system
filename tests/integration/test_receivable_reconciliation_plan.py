@@ -189,6 +189,24 @@ class TestReconciliationPlan:
         assert item.allocations[0].status == ALLOCATION_CONFIRMED
         assert item.allocations[0].confirmation["confirmed_by"] == "bigboss"
 
+    def test_confirmation_without_evidence_is_not_applied(self, db, plan_env):
+        _sale, _invoice, _move, _line = _add_sale(
+            db, plan_env, key="no-evidence", day=date(2026, 6, 15), amount="101.00",
+        )
+        receipt, _rmove, _rline = _add_receipt(
+            db, plan_env, key="no-evidence", day=date(2026, 6, 20), amount="101.00",
+            sale_order_id=_sale.id,
+        )
+        plan = _plan(db, plan_env, confirmations=[{
+            "receipt_id": receipt.id, "sale_order_id": _sale.id,
+            "amount": "101.00", "action": "confirm",
+            "confirmed_by": "bigboss", "confirmed_at": "2026-10-31T00:00:00Z",
+        }])
+        item = _one(plan, receipt.id)
+        assert item.status == PLAN_PROPOSED
+        assert item.allocations[0].status == ALLOCATION_PROPOSED
+        assert "确认缺少依据" in " ".join(item.notes)
+
     def test_confirmed_plan_builds_audit_entries(self, db, plan_env):
         _sale, _invoice, _move, sale_line = _add_sale(
             db, plan_env, key="audit", day=date(2026, 6, 15), amount="101.00",

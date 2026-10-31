@@ -21,7 +21,7 @@ from decimal import Decimal
 from typing import Any, Optional
 
 from sqlalchemy import func, or_
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, load_only
 
 from engine_receivable import ReceivableEngine
 from models import Customer, Invoice, Receipt, SaleOrder
@@ -502,6 +502,9 @@ def _apply_confirmations(item: ReceiptPlan, decisions: list[dict],
             if not decision.get("confirmed_by") or not decision.get("confirmed_at"):
                 item.notes.append("确认缺少确认人或确认时间，未生效")
                 continue
+            if not decision.get("evidence"):
+                item.notes.append("确认缺少依据，未生效")
+                continue
             allocation.status = ALLOCATION_CONFIRMED
             allocation.confirmation = {
                 "confirmed_by": decision.get("confirmed_by"),
@@ -521,7 +524,16 @@ def _apply_confirmations(item: ReceiptPlan, decisions: list[dict],
 def _plan_for_move(db: Session, engine: ReceivableEngine, move: AccountMove,
                    as_of: date, decisions: list[dict], plan_notes: list[str],
                    identity_cache: dict) -> ReceiptPlan:
-    receipt = db.get(Receipt, move.source_id) if move.source_id is not None else None
+    receipt = None
+    if move.source_id is not None:
+        receipt = db.query(Receipt).options(load_only(
+            Receipt.id,
+            Receipt.account_id,
+            Receipt.related_entity_type,
+            Receipt.related_entity_id,
+            Receipt.amount_l1,
+            Receipt.receipt_date_l1,
+        )).filter(Receipt.id == move.source_id).first()
     receipt_amount = _money(receipt.amount_l1) if receipt else Decimal("0.00")
     item = ReceiptPlan(
         receipt_id=receipt.id if receipt else 0,

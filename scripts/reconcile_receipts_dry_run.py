@@ -138,6 +138,8 @@ def load_confirmations(path: str | None) -> list[dict]:
         if action == "confirm":
             if not decision.get("confirmed_by") or not decision.get("confirmed_at"):
                 raise SystemExit(f"确认清单第 {index} 条缺少确认人或确认时间")
+            if not decision.get("evidence"):
+                raise SystemExit(f"确认清单第 {index} 条缺少依据")
         if decision.get("amount") is not None:
             try:
                 amount = Decimal(str(decision["amount"]))

@@ -6,11 +6,19 @@
 覆盖边界：全额、部分、多笔（先发生先核销 / 指定单据优先）、超额收款、
 红冲退款、销售退货，以及应付账款同类场景。
 """
+import json
 import uuid
 from decimal import Decimal
 
+from sqlalchemy import func
+
 from helpers import make_headers
 from factories import api_create_customer, api_create_product, api_create_supplier
+from engine_receivable import ReceivableEngine
+from models import BankTransaction, OperationLog, Receipt
+from models_finance import (
+    AccountMove, AccountMoveLine, AccountPartialReconcile, LedgerAccount,
+)
 
 HEADERS = make_headers()
 USER_HEADERS = make_headers(operator="user")
@@ -262,13 +270,23 @@ class TestCustomerAging:
         newer = _sale(client, name, pid, gross="202.00", tax="2.00",
                       issue_date="2026-06-20", quantity=2, unit_price="100.00")
         _receipt(client, newer, "202.00", "2026-06-21")
-        _receipt(client, newer, "101.00", "2026-06-22")
+        second_receipt = _receipt(client, newer, "101.00", "2026-06-22")
 
         data = _aging(client, cid)
         assert Decimal(str(data["balance"])) == ZERO
         assert _bucket(data, "31-60") == Decimal("101.00")
         assert _bucket(data, "0-30") == Decimal("-101.00")
         assert _sum_aging(data) == ZERO
+
+        todos = client.get("/api/business-todos", params={
+            "as_of": AS_OF,
+        }, headers=HEADERS).json()["items"]
+        assert any(
+            task["kind"] == "unreconciled"
+            and task["source"]["entity_type"] == "receipt"
+            and task["source"]["entity_id"] == second_receipt
+            for task in todos
+        )
 
     def test_overpayment_keeps_aging_equal_balance(self, client):
         """超额收款形成预收：账龄合计必须等于余额（允许负数区间）"""
@@ -664,6 +682,32 @@ class TestSupplierAging:
         assert Decimal(str(data_b["balance"])) == Decimal("-202.00")
         assert _bucket(data_b, "0-30") == Decimal("202.00")
 
+    def test_second_payment_on_settled_linked_purchase_stays_unapplied(self, client):
+        """关联采购单已结清时，新付款保留为未分摊预付，不改冲其他应付"""
+        sid, name = _supplier(client, "重复关联付款")
+        pid = _service(client, "采购重复关联付款")
+        bank = _bank_account(client)
+        _purchase(client, name, pid, issue_date="2026-05-01")
+        newer = _purchase(client, name, pid, issue_date="2026-06-20")
+        _payment(client, newer, "101.00", "2026-06-21", bank_account_id=bank)
+        second_payment = _payment(client, newer, "50.00", "2026-06-22", bank_account_id=bank)
+
+        data = _aging(client, sid, "supplier")
+        assert Decimal(str(data["balance"])) == Decimal("-51.00")
+        assert _bucket(data, "31-60") == Decimal("101.00")
+        assert _bucket(data, "0-30") == Decimal("-50.00")
+        assert _sum_aging(data) == Decimal("51.00")
+
+        todos = client.get("/api/business-todos", params={
+            "as_of": AS_OF,
+        }, headers=HEADERS).json()["items"]
+        assert any(
+            task["kind"] == "unreconciled"
+            and task["source"]["entity_type"] == "payment"
+            and task["source"]["entity_id"] == second_payment
+            for task in todos
+        )
+
     def test_payment_for_cancelled_purchase_is_rejected(self, client):
         """已取消采购单不能付款，也不能静默冲抵其他未结应付"""
         sid, name = _supplier(client, "取消单付款")
@@ -690,3 +734,199 @@ class TestSupplierAging:
         assert Decimal(str(data["balance"])) == Decimal("-101.00")
         assert _bucket(data, "31-60") == Decimal("101.00")
         assert _sum_aging(data) == Decimal("101.00")
+
+
+def _plan_payload(client):
+    resp = client.get("/api/finance/receivable-reconciliation/plan", params={
+        "as_of": AS_OF,
+    }, headers=HEADERS)
+    assert resp.status_code == 200, resp.text
+    return resp.json()
+
+
+def _response_entity(resp):
+    body = resp.json()
+    entity = body.get("entity", body)
+    idempotent = body.get("_idempotent", body.get("idempotent"))
+    return entity, idempotent
+
+
+def _confirmation(row, **overrides):
+    allocation = row["allocations"][0]
+    data = {
+        "receipt_id": row["receipt_id"],
+        "sale_order_id": allocation["sale_order_id"],
+        "amount": allocation["amount"],
+        "action": "confirm",
+        "confirmed_by": "bigboss",
+        "confirmed_at": "2026-10-31T00:00:00Z",
+        "evidence": "虚构回归：银行回单与发票金额一致",
+    }
+    data.update(overrides)
+    return data
+
+
+def _book_snapshot(db):
+    return (
+        db.query(AccountMove).count(),
+        db.query(AccountMoveLine).count(),
+        db.query(func.coalesce(func.sum(AccountMoveLine.debit_l2), 0)).scalar(),
+        db.query(func.coalesce(func.sum(AccountMoveLine.credit_l2), 0)).scalar(),
+        db.query(Receipt).count(),
+        db.query(BankTransaction).count(),
+    )
+
+
+def _make_historic_unreconciled(db, receipt_id):
+    """新收款会被引擎立即自动核销；测试先撤销核销，构造草稿历史收款状态。"""
+    move = db.query(AccountMove).filter_by(
+        source_model="receipt", source_id=receipt_id, is_reversal=False,
+    ).one()
+    ReceivableEngine(db).unreconcile_move(move.ledger_id, move.id)
+    db.commit()
+
+
+class TestReconciliationApplyApi:
+    def test_apply_replay_revert_keeps_books_unchanged(self, client, db):
+        cid, name = _customer(client, "核销执行")
+        pid = _service(client, "核销执行")
+        bank = _bank_account(client)
+        sale_id = _sale(client, name, pid, issue_date="2026-05-01")
+        receipt_id = _receipt(client, sale_id, "101.00", "2026-06-20",
+                              bank_account_id=bank)
+        _make_historic_unreconciled(db, receipt_id)
+
+        plan = _plan_payload(client)
+        row = next(item for item in plan["receipts"]
+                   if item["receipt_id"] == receipt_id)
+        assert row["allocations"]
+        payload = {
+            "as_of": AS_OF,
+            "plan_hash": plan["plan_hash"],
+            "confirmations": [_confirmation(row)],
+        }
+        before_books = _book_snapshot(db)
+        before_records = db.query(AccountPartialReconcile).count()
+        before_logs = db.query(OperationLog).count()
+
+        applied = client.post("/api/finance/receivable-reconciliation/apply",
+                              json=payload, headers=HEADERS)
+        assert applied.status_code in (200, 201), applied.text
+        entity, idempotent = _response_entity(applied)
+        assert idempotent is False
+        data = entity["data"]
+        assert data["created_count"] == 1
+        record_id = data["created_record_ids"][0]
+        assert db.query(AccountPartialReconcile).filter_by(id=record_id).count() == 1
+        assert db.query(AccountPartialReconcile).count() == before_records + 1
+        assert _book_snapshot(db) == before_books
+
+        log = db.query(OperationLog).filter_by(
+            operation="reconcile", entity_type="receipt", entity_id=receipt_id,
+        ).order_by(OperationLog.id.desc()).first()
+        detail = json.loads(log.detail)
+        assert detail["plan_hash"] == plan["plan_hash"]
+        assert detail["receipt_line_id"] == row["allocations"][0]["receipt_line_id"]
+        assert detail["candidate_line_id"] == row["allocations"][0]["candidate_line_id"]
+        assert detail["confirmation"]["confirmed_by"] == "bigboss"
+        assert detail["reconcile_record_id"] == record_id
+
+        aging = _aging(client, cid)
+        assert Decimal(str(aging["balance"])) == ZERO
+        assert _sum_aging(aging) == ZERO
+
+        replay = client.post("/api/finance/receivable-reconciliation/apply",
+                             json=payload, headers=HEADERS)
+        assert replay.status_code in (200, 201), replay.text
+        replay_entity, replay_idempotent = _response_entity(replay)
+        assert replay_idempotent is True
+        assert replay_entity["data"]["created_count"] == 0
+        assert db.query(AccountPartialReconcile).count() == before_records + 1
+        assert db.query(OperationLog).count() == before_logs + 1
+        assert _book_snapshot(db) == before_books
+
+        reverted = client.post("/api/finance/receivable-reconciliation/revert", json={
+            "record_ids": [record_id],
+            "reason": "虚构回归：回退核销",
+            "plan_hash": plan["plan_hash"],
+        }, headers=HEADERS)
+        assert reverted.status_code in (200, 201), reverted.text
+        revert_entity, _ = _response_entity(reverted)
+        assert revert_entity["data"]["reverted_count"] == 1
+        assert db.query(AccountPartialReconcile).filter_by(id=record_id).count() == 0
+        assert _book_snapshot(db) == before_books
+        assert db.query(OperationLog).filter_by(
+            operation="unreconcile", entity_type="receipt", entity_id=receipt_id,
+        ).count() == 1
+
+        replayed_revert = client.post(
+            "/api/finance/receivable-reconciliation/revert", json={
+                "record_ids": [record_id],
+                "reason": "虚构回归：重复回退",
+                "plan_hash": plan["plan_hash"],
+            }, headers=HEADERS)
+        assert replayed_revert.status_code in (200, 201), replayed_revert.text
+        replay_revert_entity, replay_revert_idempotent = _response_entity(replayed_revert)
+        assert replay_revert_idempotent is True
+        assert replay_revert_entity["data"]["reverted_count"] == 0
+
+        sale_line = db.query(AccountMoveLine).join(AccountMove).join(
+            LedgerAccount, LedgerAccount.id == AccountMoveLine.ledger_account_id,
+        ).filter(
+            AccountMove.source_model == "sale_order",
+            AccountMove.source_id == sale_id,
+            LedgerAccount.code == "1122",
+        ).one()
+        receipt_line = db.query(AccountMoveLine).join(AccountMove).join(
+            LedgerAccount, LedgerAccount.id == AccountMoveLine.ledger_account_id,
+        ).filter(
+            AccountMove.source_model == "receipt",
+            AccountMove.source_id == receipt_id,
+            LedgerAccount.code == "1122",
+        ).one()
+        assert sale_line.amount_residual_l2 == Decimal("101.00")
+        assert receipt_line.amount_residual_l2 == Decimal("101.00")
+
+        restored = _aging(client, cid)
+        assert Decimal(str(restored["balance"])) == ZERO
+        assert _bucket(restored, "31-60") == Decimal("101.00")
+        assert _bucket(restored, "0-30") == Decimal("-101.00")
+        assert _sum_aging(restored) == ZERO
+
+
+class TestReconciliationApplyValidation:
+    def test_wrong_hash_and_partial_confirmation_are_rejected(self, client, db):
+        cid, name = _customer(client, "核销拒绝")
+        pid = _service(client, "核销拒绝")
+        bank = _bank_account(client)
+        sale_a = _sale(client, name, pid, issue_date="2026-06-01")
+        receipt_a = _receipt(client, sale_a, "101.00", "2026-06-05",
+                             bank_account_id=bank)
+        sale_b = _sale(client, name, pid, issue_date="2026-06-10")
+        receipt_b = _receipt(client, sale_b, "101.00", "2026-06-12",
+                             bank_account_id=bank)
+        _make_historic_unreconciled(db, receipt_a)
+        _make_historic_unreconciled(db, receipt_b)
+
+        plan = _plan_payload(client)
+        row_a = next(item for item in plan["receipts"]
+                     if item["receipt_id"] == receipt_a)
+        row_b = next(item for item in plan["receipts"]
+                     if item["receipt_id"] == receipt_b)
+        confirmations = [_confirmation(row_a), _confirmation(row_b)]
+
+        wrong_hash = client.post("/api/finance/receivable-reconciliation/apply", json={
+            "as_of": AS_OF,
+            "plan_hash": "0" * 64,
+            "confirmations": confirmations,
+        }, headers=HEADERS)
+        assert wrong_hash.status_code in (409, 422), wrong_hash.text
+        assert db.query(AccountPartialReconcile).count() == 0
+
+        partial = client.post("/api/finance/receivable-reconciliation/apply", json={
+            "as_of": AS_OF,
+            "plan_hash": plan["plan_hash"],
+            "confirmations": [_confirmation(row_a)],
+        }, headers=HEADERS)
+        assert partial.status_code == 422, partial.text
+        assert db.query(AccountPartialReconcile).count() == 0

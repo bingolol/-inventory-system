@@ -124,6 +124,8 @@ AI_CAPABILITIES: list[Capability] = [
     # ── 付款 / 收款 ──
     Capability("POST",   "/api/payments",            "创建付款"),
     Capability("POST",   "/api/receipts",            "创建收款"),
+    Capability("POST",   "/api/finance/receivable-reconciliation/apply", "执行已逐笔确认的应收核销（重复执行幂等）", params_hint="as_of,plan_hash,confirmations[]"),
+    Capability("POST",   "/api/finance/receivable-reconciliation/revert", "按核销记录ID回退应收核销", params_hint="record_ids[],reason,plan_hash?"),
     Capability("POST",   "/api/receipts/{id}/reverse", "红冲收款"),
     Capability("POST",   "/api/payments/{id}/reverse", "红冲付款"),
     # ── 冲红（危险操作，放行后由 ConfirmMiddleware 二次确认）──
