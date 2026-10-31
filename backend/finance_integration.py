@@ -10,6 +10,11 @@ from sqlalchemy.orm import Session
 
 from crud.base import get_account
 from accounting_engine import AccountingError
+from account_codes import (
+    CHART_OF_ACCOUNTS,  # 科目代码唯一真相源；转出保持旧引用可用
+    SELLING_EXPENSES, ADMINISTRATIVE_EXPENSES, FINANCIAL_EXPENSES,
+    TAXES_AND_SURCHARGES_EXPENSE, INCOME_TAX_EXPENSE,
+)
 from models_finance import (
     Ledger, LedgerAccount, LedgerAccountBalance, AccountMove,
 )
@@ -21,87 +26,12 @@ from rules import enforce_rules
 
 
 EXPENSE_ACCOUNT_CODE_MAP = {
-    "销售费用": "6602",
-    "管理费用": "6601",
-    "财务费用": "6603",
-    "税金及附加": "6403",
-    "所得税": "6801",
+    "销售费用": SELLING_EXPENSES,
+    "管理费用": ADMINISTRATIVE_EXPENSES,
+    "财务费用": FINANCIAL_EXPENSES,
+    "税金及附加": TAXES_AND_SURCHARGES_EXPENSE,
+    "所得税": INCOME_TAX_EXPENSE,
 }
-
-
-CHART_OF_ACCOUNTS = [
-    # 资产类
-    ("1001", "库存现金", "asset"),
-    ("1002", "银行存款", "asset"),
-    ("1122", "应收账款", "asset_receivable"),
-    ("1123", "预付账款", "asset_prepaid"),
-    ("1221", "其他应收款", "asset"),
-    ("1403", "原材料", "asset"),
-    ("1405", "库存商品", "asset"),
-    ("1601", "固定资产", "asset"),
-    ("1602", "累计折旧", "asset_contra"),
-    ("1701", "无形资产", "asset"),
-    ("1702", "累计摊销", "asset_contra"),
-    ("1901", "待处理财产损溢", "asset"),  # 盘盈盘亏中转科目（修复 #8）
-    # 负债类
-    ("2001", "短期借款", "liability"),
-    ("2202", "应付账款", "liability_payable"),
-    ("2203", "预收账款", "liability_advance"),
-    ("2211", "应付职工薪酬", "liability"),
-    ("2221", "应交税费", "liability"),
-    ("222101", "应交增值税-销项税额", "liability"),
-    ("222102", "应交增值税-进项税额", "liability"),
-    ("222103", "应交增值税-小规模", "liability"),
-    ("222106", "应交增值税-转出未交增值税", "liability"),
-    ("222107", "未交增值税", "liability"),
-    ("222105", "应交所得税", "liability"),
-    ("222108", "应交个人所得税", "liability"),  # 代扣员工个税(业务因果链 E)
-    ("222110", "应交城市维护建设税", "liability"),
-    ("222111", "应交教育费附加", "liability"),
-    ("222112", "应交地方教育附加", "liability"),
-    ("222113", "应交消费税", "liability"),
-    ("222114", "应交资源税", "liability"),
-    ("222115", "应交土地增值税", "liability"),
-    ("222116", "应交房产税", "liability"),
-    ("222117", "应交城镇土地使用税", "liability"),
-    ("222118", "应交车船税", "liability"),
-    ("222119", "应交印花税", "liability"),
-    ("222120", "应交环境保护税", "liability"),
-    ("2241", "其他应付款", "liability"),
-    ("2501", "长期借款", "liability"),
-    # 权益类
-    ("3001", "实收资本", "equity"),
-    ("3004", "利润分配—未分配利润", "equity"),  # 以前年度损益调整结转（#71）
-    ("4001", "资本公积", "equity"),
-    ("4101", "盈余公积", "equity"),
-    ("4103", "本年利润", "equity"),
-    ("4104", "利润分配", "equity"),
-    # 损益类
-    ("6001", "主营业务收入", "income"),
-    ("6051", "其他业务收入", "income"),
-    ("6111", "资产处置收益", "income"),
-    ("6401", "主营业务成本", "expense"),
-    ("6403", "税金及附加", "expense"),
-    ("640301", "税金及附加-消费税", "expense"),
-    ("640302", "税金及附加-城市维护建设税", "expense"),
-    ("640303", "税金及附加-教育费附加", "expense"),
-    ("640304", "税金及附加-地方教育附加", "expense"),
-    ("640305", "税金及附加-资源税", "expense"),
-    ("640306", "税金及附加-土地增值税", "expense"),
-    ("640307", "税金及附加-房产税", "expense"),
-    ("640308", "税金及附加-城镇土地使用税", "expense"),
-    ("640309", "税金及附加-车船税", "expense"),
-    ("640310", "税金及附加-印花税", "expense"),
-    ("640311", "税金及附加-环境保护税", "expense"),
-    ("6601", "管理费用", "expense"),
-    ("6602", "销售费用", "expense"),
-    ("6603", "财务费用", "expense"),
-    ("6701", "营业外支出", "expense"),
-    ("6301", "营业外收入-税收减免", "income"),  # 增值税减免转入（财税〔2008〕151号）
-    ("6711", "营业外支出—税收滞纳金", "expense"),
-    ("6801", "所得税费用", "expense"),
-    ("6901", "以前年度损益调整", "expense"),  # 跨年补提所得税过渡科目（#71）
-]
 
 
 @reads("Account.taxpayer_type_l3", tier=TIER_L3, source="policy")

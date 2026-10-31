@@ -1,0 +1,167 @@
+"""科目代码唯一真相源（账套常量）。
+
+本文件是全仓科目代码的唯一权威：
+- ``CHART_OF_ACCOUNTS``：账套播种清单（科目编码、名称、账户类型），由
+  ``finance_integration.get_or_create_ledger_id`` 播种 LedgerAccount，禁止在
+  其他模块另写平行账套。
+- 模块级命名常量：业务代码引用科目一律 ``from account_codes import ACCOUNTS_PAYABLE``
+  这样写，不再散写字面量（"2202"）；漂移由 tests/unit/test_account_codes.py
+  双向一致性测试拦截。
+
+规则归属见 docs/架构/单一真相源原则.md §2.6；护栏 G-31（散写科目字面量拦截）
+为规划中的后期改造，落地前存量代码暂按原样保留。
+"""
+from __future__ import annotations
+
+# ── 账套播种清单（科目编码、名称、账户类型）──
+
+CHART_OF_ACCOUNTS = [
+    # 资产类
+    ("1001", "库存现金", "asset"),
+    ("1002", "银行存款", "asset"),
+    ("1122", "应收账款", "asset_receivable"),
+    ("1123", "预付账款", "asset_prepaid"),
+    ("1221", "其他应收款", "asset"),
+    ("1403", "原材料", "asset"),
+    ("1405", "库存商品", "asset"),
+    ("1601", "固定资产", "asset"),
+    ("1602", "累计折旧", "asset_contra"),
+    ("1701", "无形资产", "asset"),
+    ("1702", "累计摊销", "asset_contra"),
+    ("1901", "待处理财产损溢", "asset"),  # 盘盈盘亏中转科目（修复 #8）
+    # 负债类
+    ("2001", "短期借款", "liability"),
+    ("2202", "应付账款", "liability_payable"),
+    ("2203", "预收账款", "liability_advance"),
+    ("2211", "应付职工薪酬", "liability"),
+    ("2221", "应交税费", "liability"),
+    ("222101", "应交增值税-销项税额", "liability"),
+    ("222102", "应交增值税-进项税额", "liability"),
+    ("222103", "应交增值税-小规模", "liability"),
+    ("222106", "应交增值税-转出未交增值税", "liability"),
+    ("222107", "未交增值税", "liability"),
+    ("222105", "应交所得税", "liability"),
+    ("222108", "应交个人所得税", "liability"),  # 代扣员工个税(业务因果链 E)
+    ("222110", "应交城市维护建设税", "liability"),
+    ("222111", "应交教育费附加", "liability"),
+    ("222112", "应交地方教育附加", "liability"),
+    ("222113", "应交消费税", "liability"),
+    ("222114", "应交资源税", "liability"),
+    ("222115", "应交土地增值税", "liability"),
+    ("222116", "应交房产税", "liability"),
+    ("222117", "应交城镇土地使用税", "liability"),
+    ("222118", "应交车船税", "liability"),
+    ("222119", "应交印花税", "liability"),
+    ("222120", "应交环境保护税", "liability"),
+    ("2241", "其他应付款", "liability"),
+    ("2501", "长期借款", "liability"),
+    # 权益类
+    ("3001", "实收资本", "equity"),
+    ("3004", "利润分配—未分配利润", "equity"),  # 以前年度损益调整结转（#71）
+    ("4001", "资本公积", "equity"),
+    ("4101", "盈余公积", "equity"),
+    ("4103", "本年利润", "equity"),
+    ("4104", "利润分配", "equity"),
+    # 损益类
+    ("6001", "主营业务收入", "income"),
+    ("6051", "其他业务收入", "income"),
+    ("6111", "资产处置收益", "income"),
+    ("6401", "主营业务成本", "expense"),
+    ("6403", "税金及附加", "expense"),
+    ("640301", "税金及附加-消费税", "expense"),
+    ("640302", "税金及附加-城市维护建设税", "expense"),
+    ("640303", "税金及附加-教育费附加", "expense"),
+    ("640304", "税金及附加-地方教育附加", "expense"),
+    ("640305", "税金及附加-资源税", "expense"),
+    ("640306", "税金及附加-土地增值税", "expense"),
+    ("640307", "税金及附加-房产税", "expense"),
+    ("640308", "税金及附加-城镇土地使用税", "expense"),
+    ("640309", "税金及附加-车船税", "expense"),
+    ("640310", "税金及附加-印花税", "expense"),
+    ("640311", "税金及附加-环境保护税", "expense"),
+    ("6601", "管理费用", "expense"),
+    ("6602", "销售费用", "expense"),
+    ("6603", "财务费用", "expense"),
+    ("6701", "营业外支出", "expense"),
+    ("6301", "营业外收入-税收减免", "income"),  # 增值税减免转入（财税〔2008〕151号）
+    ("6711", "营业外支出—税收滞纳金", "expense"),
+    ("6801", "所得税费用", "expense"),
+    ("6901", "以前年度损益调整", "expense"),  # 跨年补提所得税过渡科目（#71）
+]
+
+# ── 命名常量（与 CHART_OF_ACCOUNTS 一一对应，双向一致性测试强制同步）──
+
+# 资产类
+CASH_ON_HAND = "1001"  # 库存现金
+BANK_DEPOSITS = "1002"  # 银行存款
+ACCOUNTS_RECEIVABLE = "1122"  # 应收账款
+PREPAYMENTS = "1123"  # 预付账款
+OTHER_RECEIVABLES = "1221"  # 其他应收款
+RAW_MATERIALS = "1403"  # 原材料
+INVENTORY_GOODS = "1405"  # 库存商品
+FIXED_ASSETS = "1601"  # 固定资产
+ACCUMULATED_DEPRECIATION = "1602"  # 累计折旧
+INTANGIBLE_ASSETS = "1701"  # 无形资产
+ACCUMULATED_AMORTIZATION = "1702"  # 累计摊销
+PENDING_PROPERTY_GAINS_LOSSES = "1901"  # 待处理财产损溢
+
+# 负债类
+SHORT_TERM_LOANS = "2001"  # 短期借款
+ACCOUNTS_PAYABLE = "2202"  # 应付账款
+ADVANCES_FROM_CUSTOMERS = "2203"  # 预收账款
+PAYROLL_PAYABLE = "2211"  # 应付职工薪酬
+TAXES_PAYABLE = "2221"  # 应交税费（父科目，不直接入账）
+VAT_OUTPUT = "222101"  # 应交增值税-销项税额
+VAT_INPUT = "222102"  # 应交增值税-进项税额
+VAT_SMALL_SCALE = "222103"  # 应交增值税-小规模
+INCOME_TAX_PAYABLE = "222105"  # 应交所得税
+VAT_UNPAID_TRANSFER = "222106"  # 应交增值税-转出未交增值税
+VAT_UNPAID = "222107"  # 未交增值税
+IIT_PAYABLE = "222108"  # 应交个人所得税
+CITY_CONSTRUCTION_TAX_PAYABLE = "222110"  # 应交城市维护建设税
+EDUCATION_SURCHARGE_PAYABLE = "222111"  # 应交教育费附加
+LOCAL_EDUCATION_SURCHARGE_PAYABLE = "222112"  # 应交地方教育附加
+CONSUMPTION_TAX_PAYABLE = "222113"  # 应交消费税
+RESOURCE_TAX_PAYABLE = "222114"  # 应交资源税
+LAND_VALUE_ADDED_TAX_PAYABLE = "222115"  # 应交土地增值税
+PROPERTY_TAX_PAYABLE = "222116"  # 应交房产税
+URBAN_LAND_USE_TAX_PAYABLE = "222117"  # 应交城镇土地使用税
+VEHICLE_AND_VESSEL_TAX_PAYABLE = "222118"  # 应交车船税
+STAMP_DUTY_PAYABLE = "222119"  # 应交印花税
+ENVIRONMENTAL_PROTECTION_TAX_PAYABLE = "222120"  # 应交环境保护税
+OTHER_PAYABLES = "2241"  # 其他应付款
+LONG_TERM_LOANS = "2501"  # 长期借款
+
+# 权益类
+PAID_IN_CAPITAL = "3001"  # 实收资本
+RETAINED_EARNINGS = "3004"  # 利润分配—未分配利润（以前年度损益调整结转）
+CAPITAL_RESERVE = "4001"  # 资本公积
+SURPLUS_RESERVE = "4101"  # 盈余公积
+PROFIT_FOR_YEAR = "4103"  # 本年利润
+PROFIT_DISTRIBUTION = "4104"  # 利润分配
+
+# 损益类
+MAIN_BUSINESS_INCOME = "6001"  # 主营业务收入
+OTHER_BUSINESS_INCOME = "6051"  # 其他业务收入
+ASSET_DISPOSAL_GAINS = "6111"  # 资产处置收益
+MAIN_BUSINESS_COST = "6401"  # 主营业务成本
+TAXES_AND_SURCHARGES_EXPENSE = "6403"  # 税金及附加
+TAX_SURCHARGE_CONSUMPTION = "640301"  # 税金及附加-消费税
+TAX_SURCHARGE_CITY_CONSTRUCTION = "640302"  # 税金及附加-城市维护建设税
+TAX_SURCHARGE_EDUCATION = "640303"  # 税金及附加-教育费附加
+TAX_SURCHARGE_LOCAL_EDUCATION = "640304"  # 税金及附加-地方教育附加
+TAX_SURCHARGE_RESOURCE = "640305"  # 税金及附加-资源税
+TAX_SURCHARGE_LAND_VALUE_ADDED = "640306"  # 税金及附加-土地增值税
+TAX_SURCHARGE_PROPERTY = "640307"  # 税金及附加-房产税
+TAX_SURCHARGE_URBAN_LAND_USE = "640308"  # 税金及附加-城镇土地使用税
+TAX_SURCHARGE_VEHICLE_AND_VESSEL = "640309"  # 税金及附加-车船税
+TAX_SURCHARGE_STAMP_DUTY = "640310"  # 税金及附加-印花税
+TAX_SURCHARGE_ENVIRONMENTAL = "640311"  # 税金及附加-环境保护税
+ADMINISTRATIVE_EXPENSES = "6601"  # 管理费用
+SELLING_EXPENSES = "6602"  # 销售费用
+FINANCIAL_EXPENSES = "6603"  # 财务费用
+NON_OPERATING_INCOME = "6301"  # 营业外收入-税收减免（资产处置净收益/减免转入共用）
+NON_OPERATING_EXPENSES = "6701"  # 营业外支出
+TAX_LATE_FEE_EXPENSE = "6711"  # 营业外支出—税收滞纳金
+INCOME_TAX_EXPENSE = "6801"  # 所得税费用
+PRIOR_YEAR_INCOME_TAX_ADJUSTMENT = "6901"  # 以前年度损益调整
