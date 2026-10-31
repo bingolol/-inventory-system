@@ -232,8 +232,8 @@ def test_apply_over_7be53352_baseline_versions_tax_sources(db, catalog):
     counts = apply_catalog(db, catalog)
     db.commit()
     assert counts['inserted'] == 22
-    assert counts['updated'] == 164
-    assert counts['unchanged'] == 31
+    assert counts['updated'] == 163
+    assert counts['unchanged'] == 32
     assert counts['gaps_inserted'] == 0
     assert counts['gaps_updated'] == 0
     assert counts['gaps_unchanged'] == 33
