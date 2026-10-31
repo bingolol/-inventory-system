@@ -132,7 +132,10 @@ def _cascade_purchase(db, account_id, operator, invoice, red_invoice):
             )
         original_cost = _purchase_original_cost(
             db, account_id, order, order_item, enable_vat)
-        original_tax = abs(_d(original_item.tax_amount_l1)) if enable_vat else Decimal("0")
+        original_tax_value = original_item.tax_amount_l1
+        if original_tax_value is None and len(invoice.items) == 1:
+            original_tax_value = invoice.tax_amount_l1
+        original_tax = abs(_d(original_tax_value)) if enable_vat else Decimal("0")
         allocation = allocate_return(
             db,
             account_id=account_id,
