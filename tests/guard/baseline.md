@@ -1,4 +1,4 @@
-# 护栏基线（#47，2026-10-27；#51 追加 G-10/G-15/G-16，#57 落地 G-08，#58 收口，#99 追加 G-27）
+# 护栏基线（#47，2026-10-27；#51 追加 G-10/G-15/G-16，#57 落地 G-08，#58 收口，#99 追加 G-27，#120 增补 G-03 条件断言 + 新增 G-30）
 
 > 本文件只作清理前的证据存档，不作为长期豁免依据。本轮清理已完成：当前没有生效的
 > allowlist 条目，规则全部为永久 error；新增例外按 `allowlist.py` 的票号 + 原因规则评审。
@@ -10,7 +10,7 @@
 |------|------|------|--------------|
 | G-01 | 测试内 `print` | tests/**/*.py（排除 tests/fixtures 生成脚本），含 e2e | 0（#49 清理 integration 74、invariants 15、e2e 12、launcher 2、golden 1） |
 | G-02 | `time.sleep` | tests/**/*.py | 0 |
-| G-03 | `assert True` / 空测试 | tests/**/*.py | 0 |
+| G-03 | `assert True` / 空测试 / 条件分支内断言（#120 H-5 增补） | tests/**/*.py | 增补时存量 40 处（13 文件），已登记 CLEANUP_ENTRIES 烧毁计划 |
 | G-04 | `try/except: pass` / `suppress(Exception|BaseException)` | tests/**/*.py | 0（落地过程发现 6 处，当场改为窄化 `contextlib.suppress`：integration/conftest.py、integration/test_bank_reconcile.py、invariants/conftest.py、transaction/conftest.py、transaction/test_salary_iit_withholding.py、transaction/test_security_middleware.py；2026-10-28 起检测器同时拦截 `suppress(Exception|BaseException)`） |
 | G-05 | skip 无 reason / xfail（pytest + e2e `test.skip()` 无参） | tests/**/*.py、frontend/tests/e2e/*.spec.js | 0（#48 已补 reason） |
 | G-06 | 非单元测试无显式断言（`assert`、`pytest.raises/warns/fail`、`self.assert*`） | tests/**（排除 tests/unit） | 0（#50 补齐 launcher 12、invariants 3、transaction 4、integration 1；单元测试由 test_test_spec_guard.py 负责） |

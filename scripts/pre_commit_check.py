@@ -212,13 +212,23 @@ def check_guard(staged: bool, paths: list[str]) -> tuple[bool, str]:
         return False, f"护栏扫描无法完成：{error}"
     kept, stale = allowlist.apply_allowlist(
         violations, allowlist.CLEANUP_ENTRIES, stale_scope=stale_scope)
-    details = [violation.render() for violation in kept]
+    # review 级（如 G-30 跨文件同名）不阻塞提交，显示提示交由人工判断；
+    # 显式确认登记在 allowlist.REVIEW_ACKNOWLEDGED，全量确认在 test_guard 真实扫描中把关。
+    review_notes = []
+    blocking = []
+    for violation in kept:
+        severity = rules.RULE_META[violation.rule].severity
+        (review_notes if severity == "review" else blocking).append(violation.render())
+    details = blocking
     details.extend(
         f"[allowlist] 过期条目：{entry.rule} {entry.path}（违规已消失，请删除）"
         for entry in stale
     )
+    details.extend(f"[review] {note}（不阻塞，人工判断）" for note in review_notes)
     if details:
-        return False, "\n".join(details)
+        if blocking or stale:
+            return False, "\n".join(details)
+        return True, "\n".join(details)
     return True, f"0 处违规（{len(rules.RULE_META)} 条 error 规则）"
 
 
