@@ -13,7 +13,7 @@ import time
 import uuid
 import pytest
 from ai_gateway import _match, AI_CAPABILITIES
-from test_helpers import ensure_test_product
+from factories import ensure_test_product
 
 
 def _uniq(prefix, i):

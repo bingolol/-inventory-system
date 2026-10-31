@@ -15,13 +15,12 @@ import models
 from engine_tax import TaxAccrualEngine
 from finance_integration import post_journal
 from helpers import make_headers
+from tests.helpers import headers
 from models_finance import AccountMove, AccountMoveLine, LedgerAccount
 from services.taxpayer_history import record_type_change
 from utils import _d
 
 
-def headers():
-    return make_headers(operator="user", account_id="1")
 
 
 def _switch_identity(db):

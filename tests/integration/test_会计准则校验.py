@@ -22,7 +22,7 @@ import uuid
 from decimal import Decimal
 from database import SessionLocal, set_maintenance_mode
 from models import Account, OpeningBalance, BankAccount, Product, Inventory, StockMove
-from test_helpers import ensure_test_product
+from factories import ensure_test_product
 from helpers import extract_data, make_headers
 
 ACCOUNT_ID = 1

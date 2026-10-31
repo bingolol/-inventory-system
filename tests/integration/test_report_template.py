@@ -4,12 +4,11 @@ import xlrd
 import pytest
 from xlutils.copy import copy
 
-from helpers import make_headers, get_account_id
+from helpers import make_headers
+from tests.helpers import headers
 from tests.fixtures.report_xls_template import build_template
 
 
-def headers():
-    return make_headers(operator='user', account_id=get_account_id())
 
 
 def test_selected_template_preview_and_export_preserve_columns_negative_amounts_and_styles(client):

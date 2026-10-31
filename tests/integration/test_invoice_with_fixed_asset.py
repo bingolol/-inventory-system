@@ -44,9 +44,8 @@ from accounting_engine import AccountingEngine
 
 
 # 测试数据库（文件 SQLite，唯一路径）
-TEST_DB_FILE = os.path.join(tempfile.gettempdir(), f"test_invoice_asset_{uuid.uuid4().hex[:8]}.db")
-TEST_DATABASE_URL = f"sqlite:///{TEST_DB_FILE}"
-test_engine = create_engine(TEST_DATABASE_URL, connect_args={"check_same_thread": False})
+from test_support.db_builder import make_temp_file_db
+test_engine, TestingSessionLocal, _db_cleanup = make_temp_file_db("invasset_")
 TestingSessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=test_engine)
 
 
@@ -96,10 +95,10 @@ def test_database_isolation():
     """验证测试数据库与生产数据库完全隔离"""
     # 测试 engine 应该指向临时数据库
     test_url = str(test_engine.url)
-    assert "test_invoice_asset_" in test_url, f"测试 engine 未指向测试数据库: {test_url}"
+    assert "invasset_" in test_url, f"测试 engine 未指向测试数据库: {test_url}"
 
     # 生产 engine URL 应该指向原始数据库
-    assert "test_invoice_asset_" not in ORIGINAL_PROD_DB_URL, f"生产 engine 被污染: {ORIGINAL_PROD_DB_URL}"
+    assert "invasset_" not in ORIGINAL_PROD_DB_URL, f"生产 engine 被污染: {ORIGINAL_PROD_DB_URL}"
 
     # 两者应该不同
     assert test_url != ORIGINAL_PROD_DB_URL, "测试数据库与生产数据库路径相同"

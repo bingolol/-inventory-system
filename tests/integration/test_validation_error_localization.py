@@ -2,13 +2,11 @@
 import pytest
 from pydantic import ValidationError
 
-from helpers import make_headers, get_account_id
+from tests.helpers import headers
 from schemas.finance import FixedAssetOut
 from schemas.invoice import FixedAssetBlock
 
 
-def headers():
-    return make_headers(operator='user', account_id=get_account_id())
 
 
 def asset_payload(**overrides):

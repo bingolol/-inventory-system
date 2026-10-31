@@ -13,7 +13,7 @@ from helpers import get_account_id, make_headers
 from models import Account, Invoice, PurchaseOrder, SaleOrder, TaxpayerTypeHistory
 from models_finance import AccountMove, AccountMoveLine, LedgerAccount
 from services.taxpayer_history import record_type_change
-from test_helpers import ensure_test_product
+from factories import ensure_test_product
 
 SWITCH_DATE = date(2026, 6, 17)
 ZERO_DECLARED = {

@@ -13,10 +13,8 @@ from database import get_db, Base, init_db
 import database
 
 # ── 每个测试文件使用独立的临时数据库 ──
-TEST_DB = os.path.join(tempfile.gettempdir(), f"test_acct_{uuid.uuid4().hex[:8]}.db")
-TEST_DB_URL = f"sqlite:///{TEST_DB}"
-_engine = create_engine(TEST_DB_URL, connect_args={"check_same_thread": False})
-_SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=_engine)
+from test_support.db_builder import make_temp_file_db
+_engine, _SessionLocal, _db_cleanup = make_temp_file_db("acct_")
 
 
 @pytest.fixture(autouse=True)

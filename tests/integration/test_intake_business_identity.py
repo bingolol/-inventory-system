@@ -4,13 +4,12 @@ from datetime import date, datetime
 from sqlalchemy import update
 
 from factories import api_create_customer, api_create_product, api_create_supplier
-from helpers import get_account_id, make_headers
+from helpers import get_account_id
+from tests.helpers import headers
 from models import Account, TaxpayerTypeHistory
 from services.taxpayer_history import correct_identity_record, record_type_change
 
 
-def headers(account_id=None):
-    return make_headers(operator='user', account_id=account_id or get_account_id())
 
 
 def create_intake(client, name, account_id=None):

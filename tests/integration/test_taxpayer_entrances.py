@@ -5,12 +5,11 @@ import pytest
 
 import models
 from errors import BusinessError, ErrorCode
-from helpers import make_headers, get_account_id
+from helpers import get_account_id
+from tests.helpers import headers
 from services.taxpayer_history import resolve_identity_record
 
 
-def headers():
-    return make_headers(operator='user', account_id=get_account_id())
 
 
 def _history(db, account_id):

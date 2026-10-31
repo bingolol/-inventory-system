@@ -9,7 +9,7 @@ from factories import api_create_product
 from helpers import get_account_id
 from models import Invoice, PurchaseOrder
 from models_finance import AccountMove, AccountMoveLine, LedgerAccount
-from test_helpers import ensure_test_product
+from factories import ensure_test_product
 from test_purchase_invoice_vat import _amounts, _headers, _stock, _switch_to_general
 
 

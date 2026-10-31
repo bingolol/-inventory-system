@@ -3,7 +3,7 @@ from decimal import Decimal
 import pytest
 
 from helpers import get_account_id
-from tests.helpers import complete_purchase, headers, create_intake
+from tests.factories import complete_purchase, headers, create_intake
 
 
 @pytest.mark.parametrize('field,value', [('seller_name', '另一销方'), ('buyer_name', '另一买方'), ('tax_rate', '0.06')])

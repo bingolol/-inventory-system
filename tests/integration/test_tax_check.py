@@ -3,6 +3,7 @@ from datetime import date, datetime
 from decimal import Decimal
 
 from helpers import make_headers, get_account_id
+from tests.helpers import headers
 import pytest
 
 import models
@@ -10,8 +11,6 @@ import models_finance
 from services.taxpayer_history import record_type_change
 
 
-def headers():
-    return make_headers(operator='user', account_id=get_account_id())
 
 
 def test_missing_external_amount_is_explained_and_explicit_zero_is_comparable(client):

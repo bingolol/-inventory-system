@@ -10,7 +10,7 @@ import pytest
 from datetime import datetime
 from database import SessionLocal
 from models import Account, Invoice, FixedAsset
-from test_helpers import ensure_test_product
+from factories import ensure_test_product
 from helpers import uniq
 
 

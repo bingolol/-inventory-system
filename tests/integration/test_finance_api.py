@@ -3,7 +3,7 @@ import time
 import pytest
 from decimal import Decimal
 
-from test_helpers import ensure_test_product
+from factories import ensure_test_product
 from helpers import get_entity_id, make_headers
 from factories import api_create_customer, api_create_supplier
 

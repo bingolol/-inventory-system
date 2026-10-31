@@ -43,9 +43,8 @@ from rules import enforce_rules
 from services.taxpayer_history import record_type_change
 
 
-TEST_DB = os.path.join(tempfile.gettempdir(), f"test_general_tax_{uuid.uuid4().hex[:8]}.db")
-_engine = create_engine(f"sqlite:///{TEST_DB}", connect_args={"check_same_thread": False})
-_SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=_engine)
+from test_support.db_builder import make_temp_file_db
+_engine, _SessionLocal, _db_cleanup = make_temp_file_db("gtax_")
 
 
 @pytest.fixture(autouse=True)
