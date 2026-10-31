@@ -5,6 +5,11 @@
 - full 合并层：业务票进 master 后跑一次，删除/重构/护栏票合并前跑（纪律 6），红了当天修；
 - last 修 bug 循环：只重跑上次失败的用例。
 
+quick/full 走 pytest-xdist 多进程并行（last 用例少不并行）：quick 用默认 load
+分发；full 用 loadscope 按类分组分发，保住类内场景链（如税场景 test_01→test_04）
+的建数顺序。每进程有独立 OwnedTestWorkspace 工作区，互不串扰；默认值写在透传
+参数之前，`quick -n 0` / `full -n 0` 可强制串行。
+
 输出直接流到终端（不落盘、不接管道），失败时能立刻看到卡在哪条用例。
 """
 
@@ -64,9 +69,9 @@ def parse_layer_args(argv: list[str]) -> tuple[str, list[str]]:
 def main() -> int:
     layer, pytest_args = parse_layer_args(sys.argv[1:])
     if layer == "quick":
-        return run_pytest("日常层 quick", [*QUICK_TARGETS, *pytest_args])
+        return run_pytest("日常层 quick", [*QUICK_TARGETS, "-n", "auto", *pytest_args])
     if layer == "full":
-        return run_pytest("合并层 full", [*pytest_args])
+        return run_pytest("合并层 full", ["-n", "auto", "--dist", "loadscope", *pytest_args])
     # last：--lf 只认上次失败的用例；没有记录时直说，避免意外跑成全量
     if not has_last_failed():
         print("没有上次失败的记录（.pytest_cache 无 lastfailed）——没有可重跑的用例。", flush=True)
