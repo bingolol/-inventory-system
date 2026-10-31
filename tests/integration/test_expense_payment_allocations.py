@@ -127,6 +127,11 @@ def test_quarterly_rent_personal_advance_settles_each_month(client, db):
     returned = _allocations(client, payment_id)
     assert [(row["expense_id"], Decimal(str(row["amount"]))) for row in returned] == [
         (eid, Decimal("1300.00")) for eid in expense_ids]
+    assert db.query(AccountMove).filter(
+        AccountMove.source_model == "payment",
+        AccountMove.source_id == payment_id,
+        AccountMove.is_reversal == False,
+    ).count() == 1
 
     for expense_id in expense_ids:
         row = _expense(client, expense_id)
