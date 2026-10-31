@@ -195,7 +195,7 @@ def build_module_income_tax(db: Session, account_id: int, start_date: datetime, 
                       "explain": "非日常经营带来的收入，如小规模增值税免税转入。科目 6301 + 6111", "cls": "positive"})
     if non_op_expense > 0:
         steps.append({"label": "减：营业外支出", "value": float(-non_op_expense),
-                      "explain": "非日常经营的支出，如资产报废损失。科目 6701 + 6711", "cls": "negative"})
+                      "explain": "非日常经营的支出：6701 其他营业外支出 + 6711 税收滞纳金明细", "cls": "negative"})
 
     steps.append({"label": "应纳税所得额", "value": float(taxable_income),
                   "explain": f"利润 = 收入 {float(revenue)} - 成本 {float(cost)} - 费用 {float(total_opex)} - 税金 {float(tax_surcharge)} + 营业外 {float(non_op_income - non_op_expense)} = {float(taxable_income)}",

@@ -137,7 +137,7 @@ def test_all_rows_without_data_keys_return_unknown_with_reason(db, report):
         for line_no, _name, keys in rows
         if not keys and not TEMPLATE_EXTRA_KEYS.get((statement, line_no))
     ]
-    assert len(no_key_rows) == 28
+    assert len(no_key_rows) == 27
     for statement, line_no in no_key_rows:
         trace = _trace(db, statement, line_no)
         assert trace['components'] == []

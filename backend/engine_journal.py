@@ -80,7 +80,7 @@ TWO_LINE_VOUCHERS = {
     EntityType.INVENTORY_LOSS: TwoLineVoucher("amount", "1901", "1405", "GEN"),
     # 库存盘盈过渡：借 1405 库存商品，贷 1901 待处理财产损溢
     EntityType.INVENTORY_GAIN: TwoLineVoucher("amount", "1405", "1901", "GEN"),
-    # 盘亏审批转销：借 6601/1221/6711，贷 1901
+    # 盘亏审批转销：借 6601/1221/6701，贷 1901
     EntityType.INVENTORY_LOSS_APPROVED: TwoLineVoucher(
         "amount", lambda s: s["loss_account_code"], "1901", "GEN",
         required=("loss_account_code",)),

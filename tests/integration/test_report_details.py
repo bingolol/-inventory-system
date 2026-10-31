@@ -221,18 +221,6 @@ def test_company_fixed_asset_payment_is_investing_cash_flow(client):
     assert cash[12]['period_amount'] == 113.00
 
 
-def test_non_operating_expense_without_detail_is_pending_not_fixed_zero(client):
-    result = client.post('/api/personal-advances', json={'advancer_name': '虚构垫付人', 'amount': '3.98',
-        'advance_date': '2026-07-10', 'debit_account_code': '6711', 'description': '尚缺正式明细分类'}, headers=headers())
-    assert result.status_code == 200, result.text
-    report = client.get('/api/financial-reports/cwbb-xqykjzz', params={'report_type': 'quarterly',
-        'date': '2026-09-30'}, headers=headers()).json()
-    rows = {row['line_no']: row for row in report['income_statement']}
-    assert rows[24]['period_amount'] == 3.98
-    assert rows[29]['period_amount'] is None
-    assert report['precheck']['ready'] is False
-
-
 def test_cash_refunds_keep_negative_sign_in_payment_and_receipt_rows(client):
     for direction, code, amount in [('inflow', '1403', '20.00'), ('outflow', '6001', '5.00')]:
         result = client.post('/api/cash-flows/transactions', json={'type': direction, 'amount': amount,

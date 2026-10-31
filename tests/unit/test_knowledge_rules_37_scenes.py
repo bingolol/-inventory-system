@@ -35,6 +35,7 @@ T8B_SCENE_RULE_IDS = {SCENE_RULES[key] for key in T8B_SCENE_KEYS}
 SCENE_EFFECTIVE_FROM = {
     'deemed_sale': '2026-01-01',
     'bank_reconciliation': '2024-07-01',
+    'non_operating': '2026-10-31',
 }
 VAT_SCENES = {
     'sales', 'purchase', 'sales_return', 'discount', 'fixed_asset',
@@ -73,7 +74,7 @@ def test_each_scene_has_evidence_backed_active_rule(catalog):
         rule = rules[rule_id]
         assert rule.status == 'active', rule_id
         assert rule.domain == 'accounting', rule_id
-        assert rule.version == 1, rule_id
+        assert rule.version >= 1, rule_id
         assert rule.effective_from == SCENE_EFFECTIVE_FROM.get(
             scene_key, '2013-01-01'), rule_id
         assert rule.verification_status == 'verified', rule_id
@@ -111,7 +112,7 @@ def test_scene_rules_link_accounts_and_tax_types_without_iit(catalog):
         if scene_key in VAT_SCENES:
             assert ('tax_type', 'vat') in links, rule_id
     scene_ids = [rule.rule_id for rule in catalog.rules
-                 if rule.rule_id.startswith('ACC-TS-')]
+                 if rule.rule_id.startswith('ACC-TS-') and rule.status == 'active']
     assert len(scene_ids) == len(set(scene_ids)) == 15
     assert set(scene_ids) == SCENE_RULE_IDS
 
@@ -156,7 +157,7 @@ def test_coverage_adds_transaction_scene_group_without_missing(seeded):
     assert group['missing'] == 0
     assert group['conflicts'] == 0
     assert coverage['summary'] == {
-        'total': 199, 'active': 165, 'gaps': 34, 'gap': 34, 'waived': 34,
+        'total': 199, 'active': 166, 'gaps': 33, 'gap': 33, 'waived': 33,
         'pending': 0, 'pending_rules': 3, 'pending_targets': 1,
         'missing': 0, 'conflicts': 0,
     }
@@ -228,12 +229,12 @@ def test_seed_replaces_t8a_pending_scene_gaps(db, catalog):
     )
     first = apply_catalog(db, t8a)
     db.commit()
-    assert first['inserted'] == 207
-    assert first['gaps_inserted'] == 41
+    assert first['inserted'] == 210
+    assert first['gaps_inserted'] == 40
 
     upgrade = apply_catalog(db, catalog)
     db.commit()
-    assert upgrade['inserted'] == 7
+    assert upgrade['inserted'] == 8
     assert upgrade['updated'] == 0
     assert upgrade['gaps_inserted'] == 0
     assert upgrade['gaps_deleted'] == 7

@@ -2537,18 +2537,13 @@ rules:
   body: 核算资产处置损失。与AS-07一致；固定资产处置亏损也可走6701；不得与6111重复。
   conditions: {}
   effective_from: '2013-01-01'
-  status: active
+  effective_to: '2026-10-30'
+  status: superseded
   verification_status: verified
   verification_note: ''
   examples: []
   common_errors:
   - 同一处置同时记6111和6711
-  learning_card:
-    definition: 资产处置损失科目 6711 的核算规则：核算资产处置损失，与 AS-07 一致。
-    judge_points: 发生资产处置损失时适用；固定资产处置亏损也可走 6701；不得与 6111 重复。
-    common_errors:
-    - 同一处置同时记6111和6711
-    impact: 影响利润表「营业外支出」中的资产处置损失和利润总额；同一处置重复记账会双重计入损失。
   sources:
   - source_type: regulation
     title: 《小企业会计准则》（财会〔2011〕17号）附录 会计科目和主要账务处理
@@ -2565,6 +2560,50 @@ rules:
     publish_date: '2011-11-07'
     review_date: '2026-10-27'
     excerpt: 系统科目表 6711 资产处置损失（backend/finance_integration.py CHART_OF_ACCOUNTS）
+    is_primary: false
+  links:
+  - target_type: account
+    target_key: '6711'
+- rule_id: ACC-GL-6711
+  version: 2
+  domain: accounting
+  scope: global
+  title: 科目6711 营业外支出—税收滞纳金
+  body: 系统内部明细编码 6711，核算税收滞纳金；不是财政部 5711 科目编号，也未建立与 6701 的父子科目关系。个人垫付代缴滞纳金必须带明确业务性质 tax_late_fee 和属期/缴款书号；不得把 6711 全部余额当作滞纳金，来源不清待确认。
+  conditions: {}
+  effective_from: '2026-10-31'
+  supersedes_version: 1
+  status: active
+  verification_status: verified
+  verification_note: ''
+  examples:
+  - 个人垫付 Q1 所得税滞纳金 3.98 元：借 6711、贷 2241；报表第29行累计 3.98。
+  common_errors:
+  - 把 6711 全部余额当作税收滞纳金
+  - 把 6711 重新当作资产处置损失
+  learning_card:
+    definition: 科目 6711 是系统内部“营业外支出—税收滞纳金”明细编码，不是准则 5711，也不是 6701 的正式子科目；核算税收滞纳金。
+    judge_points: 发生税收滞纳金时适用；必须结合个人垫付/付款单据、业务性质和历史分类；来源不清显示待确认，不能按余额猜。
+    common_errors:
+    - 把 6711 全部余额当作税收滞纳金
+    - 把 6711 重新当作资产处置损失
+    impact: 影响利润表第29行「税收滞纳金」和营业外支出明细核对；错误归类会掩盖其他营业外支出或虚增滞纳金。
+  sources:
+  - source_type: regulation
+    title: 《小企业会计准则》（财会〔2011〕17号）附录 会计科目和主要账务处理
+    document_no: 财会〔2011〕17号
+    url: https://kjs.mof.gov.cn/zhengcefabu/201111/t20111107_605525.htm
+    publish_date: '2011-11-07'
+    review_date: '2026-10-31'
+    excerpt: 附录 5711 营业外支出要求按支出项目明细核算；第七十条列示税收滞纳金；系统内部用 6711 作为税收滞纳金明细编码，不是准则 5711。
+    is_primary: true
+  - source_type: regulation
+    title: docs/业务/小企业会计准则.md §2.1 系统科目映射
+    document_no: ''
+    url: https://kjs.mof.gov.cn/zhengcefabu/201111/t20111107_605525.htm
+    publish_date: '2011-11-07'
+    review_date: '2026-10-31'
+    excerpt: 系统科目表 6711 营业外支出—税收滞纳金（系统内部编码，非准则 5711）
     is_primary: false
   links:
   - target_type: account

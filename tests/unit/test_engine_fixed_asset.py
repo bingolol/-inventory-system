@@ -161,7 +161,7 @@ class TestBatchDepreciate:
 class TestRecordDisposal:
 
     def test_disposal_scrap(self, db, account, accts):
-        """报废（处置价格=0）→ 借:6711 营业外支出"""
+        """报废（处置价格=0）→ 借:6701 营业外支出"""
         asset = _create_asset(db, accumulated_depreciation_l4=Decimal("100000"))
         eng = FixedAssetEngine(db, account_id=1)
         eng.record_disposal(asset.id, disposal_price=Decimal("0"),

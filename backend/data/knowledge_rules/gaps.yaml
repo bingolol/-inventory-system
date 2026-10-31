@@ -161,12 +161,6 @@ gaps:
   scope: global
   status: waived
   source_note: 《小企业会计准则》（财会〔2011〕17号） / 附录 会小企02表 第28行「自然灾害等不可抗力因素造成的损失」；backend/reports/definitions/income_statement.py 当前无对应 Field
-- target_type: report_line
-  target_key: income_statement:29
-  reason: 会小企02表第29行「税收滞纳金」当前没有对应的报表 Field 或业务科目取数，系统按模板留空；不按名称猜填，也不以 0 冒充已知金额。
-  scope: global
-  status: waived
-  source_note: 《小企业会计准则》（财会〔2011〕17号） / 附录 会小企02表 第29行「税收滞纳金」；backend/reports/definitions/income_statement.py 当前无对应 Field
 - target_type: account
   target_key: '1402'
   reason: 科目1402 在产品：三张报表定义引用该科目，但系统科目表未配置，当前无法取数；列显式缺口，不按名称猜填。

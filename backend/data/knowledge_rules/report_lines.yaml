@@ -1725,18 +1725,13 @@ rules:
   body: 营业外支出=6701+6711借方净额，核算罚款、捐赠、坏账核销、资产处置损失等非日常经营支出。不得把期间费用混入。
   conditions: {}
   effective_from: '2013-01-01'
-  status: active
+  effective_to: '2026-10-30'
+  status: superseded
   verification_status: verified
   verification_note: ''
   examples: []
   common_errors:
   - 把期间费用混入营业外支出
-  learning_card:
-    definition: 营业外支出=6701+6711 借方净额，核算罚款、捐赠、坏账核销、资产处置损失等非日常经营支出。
-    judge_points: 不得把期间费用混入营业外支出。
-    common_errors:
-    - 把期间费用混入营业外支出
-    impact: 影响利润表第24行「营业外支出」和利润总额。
   sources:
   - source_type: regulation
     title: 《小企业会计准则》（财会〔2011〕17号）
@@ -1749,6 +1744,82 @@ rules:
   links:
   - target_type: report_line
     target_key: income_statement:24
+- rule_id: ACC-IS-024
+  version: 2
+  domain: accounting
+  scope: global
+  title: 会小企02表第24行 减：营业外支出
+  body: 营业外支出=6701+6711借-贷净额；6701核算罚款、捐赠、坏账核销、盘亏毁损报废、非流动资产处置净损失等，6711核算税收滞纳金明细。冲红凭证的贷方要扣减。不得把期间费用混入，也不得把 6711 全部余额当作滞纳金。
+  conditions: {}
+  effective_from: '2026-10-31'
+  supersedes_version: 1
+  status: active
+  verification_status: verified
+  verification_note: ''
+  examples: []
+  common_errors:
+  - 把期间费用混入营业外支出
+  - 只取借方不扣冲红贷方
+  - 把 6711 全部余额当作税收滞纳金
+  learning_card:
+    definition: 营业外支出=6701+6711 借-贷净额；6701为其他营业外支出，6711为税收滞纳金明细；冲红贷方要扣减。
+    judge_points: 不得把期间费用混入；不得只取借方；不得把 6711 全部余额当作税收滞纳金。
+    common_errors:
+    - 把期间费用混入营业外支出
+    - 只取借方不扣冲红贷方
+    - 把 6711 全部余额当作税收滞纳金
+    impact: 影响利润表第24行「营业外支出」和第29行明细，以及利润总额；只取借方会让冲红后金额虚增。
+  sources:
+  - source_type: regulation
+    title: 《小企业会计准则》（财会〔2011〕17号）
+    document_no: 财会〔2011〕17号
+    url: https://kjs.mof.gov.cn/zhengcefabu/201111/t20111107_605525.htm
+    publish_date: '2011-11-07'
+    review_date: '2026-10-31'
+    excerpt: 附录 会小企02表 第24行「减：营业外支出」；第七十条列示税收滞纳金；系统报表定义 backend/reports/definitions/income_statement.py
+    is_primary: true
+  links:
+  - target_type: report_line
+    target_key: income_statement:24
+- rule_id: ACC-IS-029
+  version: 1
+  domain: accounting
+  scope: global
+  title: 会小企02表第29行 其中：税收滞纳金
+  body: 第29行=6711借-贷净额，仅统计已确认税收滞纳金来源；需结合个人垫付/付款单据、业务性质（settled_entity_type=tax_late_fee）和历史分类。来源不清显示待确认，不得把6701或其他营业外支出并入，也不得把6711全部余额当作滞纳金。净额为零时仍要核对来源和冲红关系。
+  conditions: {}
+  effective_from: '2013-01-01'
+  status: active
+  verification_status: verified
+  verification_note: ''
+  examples:
+  - 2026-06 个人垫付 Q1 所得税滞纳金 3.98 元，2026-09 季报第29行本年累计 3.98、本期 0.00。
+  common_errors:
+  - 把6711全部余额当作税收滞纳金
+  - 把6701其他营业外支出并入第29行
+  - 净额为零就跳过来源检查
+  learning_card:
+    definition: 第29行税收滞纳金=已确认的6711借-贷净额，按个人垫付/付款单据和业务性质追溯；6711是系统内部明细编码，不是准则5711科目。
+    judge_points: 先核对来源和冲红关系；净额为零也要检查未分类业务；来源不清填待确认，不填0。
+    common_errors:
+    - 把6711全部余额当作税收滞纳金
+    - 把6701其他营业外支出并入第29行
+    - 净额为零就跳过来源检查
+    impact: 影响利润表第29行明细和营业外支出核对；错误归类会掩盖其他营业外支出或虚增滞纳金。
+  sources:
+  - source_type: regulation
+    title: 《小企业会计准则》（财会〔2011〕17号）第七十条及附录 会小企02表第29行
+    document_no: 财会〔2011〕17号
+    url: https://kjs.mof.gov.cn/zhengcefabu/201111/t20111107_605525.htm
+    publish_date: '2011-11-07'
+    review_date: '2026-10-31'
+    excerpt: 第七十条 营业外支出包括税收滞纳金等；附录 会小企02表第29行「其中：税收滞纳金」；附录 5711 要求按支出项目明细核算。
+    is_primary: true
+  links:
+  - target_type: report_line
+    target_key: income_statement:29
+  - target_type: account
+    target_key: '6711'
 - rule_id: ACC-IS-030
   version: 1
   domain: accounting

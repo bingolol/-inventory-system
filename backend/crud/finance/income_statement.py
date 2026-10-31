@@ -13,6 +13,7 @@ from lineage import reads, TIER_L1, TIER_L2, TIER_L4
 
 from ._snapshot import LedgerSnapshot
 from ._profit import compute_cumulative_profit
+from ._non_operating import classify_non_operating_expense, serialize_lines
 
 # 损益类科目清单（与 _profit.py 保持一致，用于独立总账直查校验）
 _REVENUE_CODES = ["6001", "6051"]
@@ -213,10 +214,14 @@ def generate_income_statement(db: Session, account_id: int, start_date: str, end
     # ── 营业外收支 ──
     noi_d, noi_c = sn.pnl_dc("6301", start_dt, end_dt)
     ado_d, ado_c = sn.pnl_dc("6111", start_dt, end_dt)
-    non_operating_income = (noi_c + ado_c).quantize(Q2)
+    non_operating_income = ((noi_c - noi_d) + (ado_c - ado_d)).quantize(Q2)
     noe_d, noe_c = sn.pnl_dc("6701", start_dt, end_dt)
     adl_d, adl_c = sn.pnl_dc("6711", start_dt, end_dt)
-    non_operating_expense = (noe_d + adl_d).quantize(Q2)
+    non_operating_expense_other = (noe_d - noe_c).quantize(Q2)
+    tax_late_fee = (adl_d - adl_c).quantize(Q2)
+    non_operating_expense = (non_operating_expense_other + tax_late_fee).quantize(Q2)
+    non_op_classification = classify_non_operating_expense(
+        db, sn.ledger, account_id, start_dt, end_dt)
 
     # ── 利润总额（复用统一损益汇总）──
     gross_profit_total = compute_cumulative_profit(sn, start_dt, end_dt)
@@ -264,7 +269,13 @@ def generate_income_statement(db: Session, account_id: int, start_date: str, end
         "total_operating_expenses": total_operating_expenses.quantize(Q2),
         "operating_profit": operating_profit.quantize(Q2),
         "non_operating_income": non_operating_income.quantize(Q2),
-        "non_operating_expense": non_operating_expense.quantize(Q2),
+        "non_operating_expense": non_operating_expense,
+        "non_operating_expense_other": non_operating_expense_other,
+        "tax_late_fee": tax_late_fee,
+        "tax_late_fee_unclassified": serialize_lines(
+            non_op_classification.tax_late_fee_unclassified),
+        "non_operating_expense_unclassified": serialize_lines(
+            non_op_classification.unclassified),
         "gross_profit_total": gross_profit_total.quantize(Q2),
         "income_tax_expense": income_tax_expense.quantize(Q2),
         "net_profit": net_profit.quantize(Q2)
