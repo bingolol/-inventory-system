@@ -25,6 +25,9 @@
     G-20 debug-*.spec.js       （frontend/tests/e2e，按路径）
     G-26 引擎直读当前纳税人类型（engine_finance/engine_tax_check；#80）
     G-27 跨文件测试正文完全相同（tests/**/*.py；#99 测试去重）
+    G-29 金额/税额推导唯一入口（backend 生产 + mcp_server + frontend/src；
+         手写 /(1+税率) 分离公式、乘税率后 quantize 无 rounding、前端推导
+         公式一律拦截，只准走 utils/price.py 与 derive-amounts；#117）
 
 清理期豁免登记入口见 allowlist.py 的 CLEANUP_ENTRIES（当前为空；条目带票号+原因，
 规则 ID 必须是本文件 RULE_META 中已定义的规则）。
@@ -549,6 +552,60 @@ _SET_TIMEOUT_ALIAS = re.compile(
     r"\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*(?:window\.)?setTimeout\s*(?=[;\n]|$)"
 )
 _G18 = (re.compile(r"\bconsole\.log\s*\("), re.compile(r"\bdebugger\b"))
+
+# ---------- 金额推导唯一入口（G-29，#117） ----------
+
+_G29_JS = (
+    re.compile(r"/\s*\(\s*1\s*\+"),  # 价税分离：/ (1+税率)，含 /(1+ 与 / (1 +
+    re.compile(r"\*\s*tax_?rate\b", re.IGNORECASE),  # 乘税率出税额（tax_rate/taxRate）
+)
+
+
+def _is_one_literal(node: ast.AST) -> bool:
+    return isinstance(node, ast.Constant) and isinstance(node.value, (int, float)) and node.value == 1
+
+
+def _contains_tax_rate(node: ast.AST) -> bool:
+    for sub in ast.walk(node):
+        if (isinstance(sub, ast.Name) and "tax_rate" in sub.id) or (
+            isinstance(sub, ast.Attribute) and "tax_rate" in sub.attr
+        ):
+            return True
+    return False
+
+
+def _detect_g29_py(rel: str, tree: ast.Module):
+    """金额/税额推导只准走 utils/price.py（真相源自身在扫描范围外）。"""
+    for node in ast.walk(tree):
+        # 价税分离公式：x / (1 + r) 或 x / (r + 1)
+        if (isinstance(node, ast.BinOp) and isinstance(node.op, ast.Div)
+                and isinstance(node.right, ast.BinOp) and isinstance(node.right.op, ast.Add)
+                and (_is_one_literal(node.right.left) or _is_one_literal(node.right.right))):
+            yield Violation(
+                "G-29", rel, node.lineno,
+                "价税分离公式不得手写，改用 utils.price.split_amounts / without_tax_from",
+            )
+        # 乘税率后 quantize 未指定 rounding：默认 ROUND_HALF_EVEN，与真相源 HALF_UP 漂移
+        # （#116 fixed_assets/_intake 真实 bug 形态）
+        elif (isinstance(node, ast.Call) and _attr_chain(node.func) == "quantize"
+              and not node.keywords
+              and isinstance(node.func.value, ast.BinOp) and isinstance(node.func.value.op, ast.Mult)
+              and (_contains_tax_rate(node.func.value.left) or _contains_tax_rate(node.func.value.right))):
+            yield Violation(
+                "G-29", rel, node.lineno,
+                "行税额 = 金额×税率 必须经 utils.price.tax_from_rate（HALF_UP）；"
+                "quantize 不带 rounding 是 ROUND_HALF_EVEN 口径漂移",
+            )
+
+
+def _detect_g29_js(rel: str, source: str):
+    for pattern in _G29_JS:
+        for match in pattern.finditer(source):
+            line = source.count("\n", 0, match.start()) + 1
+            yield Violation(
+                "G-29", rel, line,
+                "金额/税额推导禁止前端手写，改调 /api/invoices/derive-amounts",
+            )
 _G19 = (re.compile(r"\binnerHTML\s*="), re.compile(r"\bv-html\b"))
 _G09 = (re.compile(r"\bconsole\.log\s*\("), re.compile(r"\bdebugger\b"))
 _G21 = re.compile(
@@ -648,6 +705,7 @@ PYTHON_DETECTORS = {
     "G-16": _detect_g16,
     "G-26": _detect_g26,
     "G-28": _detect_g28,
+    "G-29": _detect_g29_py,
 }
 
 JS_DETECTORS = {
@@ -658,6 +716,7 @@ JS_DETECTORS = {
     "G-19": _detect_g19,
     "G-20": _detect_g20,
     "G-21": _detect_g21,
+    "G-29": _detect_g29_js,
 }
 
 # ---------- 规则元数据 ----------
@@ -695,6 +754,7 @@ RULE_META = {
         RuleMeta("G-26", "引擎直读账本当前纳税人类型（engine_finance/engine_tax_check）", "error"),
         RuleMeta("G-27", "跨文件测试正文完全相同（抽公共辅助或删除重复用例）", "error"),
         RuleMeta("G-28", "运行期条件跳过（pytest.skip 调用，含别名/from 导入/辅助函数内）", "error"),
+        RuleMeta("G-29", "金额/税额推导唯一入口：手写 /(1+税率)、乘税率 quantize 无 rounding、前端推导公式", "error"),
     )
 }
 
@@ -760,6 +820,14 @@ SCOPES = {
         includes=(("backend", "engine_finance.py"), ("backend", "engine_tax_check.py")),
     ),
     "js_e2e": FileScope(includes=(("frontend/tests/e2e", "**/*.spec.js"),)),
+    # G-29 只拦真相源之外的推导副本；utils/price.py 是唯一合法实现处。
+    "python_price_derivation": FileScope(
+        includes=(("backend", "**/*.py"), ("mcp_server", "**/*.py")),
+        excludes=(
+            "backend/migrations/", "backend/scripts/", "backend/ARCHIVE/",
+            "backend/utils/price.py",
+        ),
+    ),
     "js_frontend_tests": FileScope(
         includes=(("frontend/tests", "**/*.js"),),
         excludes=("frontend/tests/e2e/qiaoyou-",),
@@ -784,9 +852,10 @@ SCOPED_RULES = {
     "python_money": ("G-16",),
     "python_handlers": ("G-14",),
     "python_identity_engines": ("G-26",),
+    "python_price_derivation": ("G-29",),
     "js_e2e": ("G-05", "G-08", "G-20"),
     "js_frontend_tests": ("G-09", "G-21"),
-    "js_src": ("G-18", "G-19"),
+    "js_src": ("G-18", "G-19", "G-29"),
 }
 
 
