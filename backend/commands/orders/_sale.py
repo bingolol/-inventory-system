@@ -2,6 +2,7 @@
 
 import time
 from collections import Counter
+from datetime import datetime
 from decimal import Decimal
 from typing import Any, List, Optional
 
@@ -17,6 +18,8 @@ from utils import _d, Q2
 from utils.price import without_tax_from
 from errors import BusinessError, ErrorCode
 from engine_inventory import InventoryEngine
+from services.accounting_periods import is_period_closed, period_label
+from services.return_allocation import allocate_return
 from services.taxpayer_history import resolve_identity_record
 from lineage import reads, writes, TIER_L1, TIER_L2, TIER_L3
 from policy.vat_facts import VAT_SMALL_SCALE_REDUCED_RATE
@@ -89,6 +92,11 @@ def return_sale_order(db, account_id, operator, order_id, return_date, reason, i
         raise BusinessError(code=ErrorCode.VALIDATION_ERROR,
                             data={"details": "退货日期不能为空，请提供业务发生日期"},
                             ai_instruction="STOP_RETRYING. return_date 字段必填。")
+    if is_period_closed(db, account_id, return_date):
+        raise BusinessError(
+            code=ErrorCode.PERIOD_CLOSED,
+            data={"period": period_label(return_date), "action": "在已月结期间退货"},
+        )
     if not items:
         raise BusinessError(code=ErrorCode.ORDER_EMPTY_ITEMS,
                             data={"order_type": "销售退货单"})
@@ -115,11 +123,20 @@ def return_sale_order(db, account_id, operator, order_id, return_date, reason, i
     cost_return = Decimal("0")
     eng = InventoryEngine(db)
     return_id = int(time.time() * 1000)
+    return_dt = (datetime.fromisoformat(return_date)
+                 if isinstance(return_date, str) else return_date)
+    if not isinstance(return_dt, datetime):
+        return_dt = datetime.combine(return_dt, datetime.min.time())
     total_revenue_ret = Decimal("0")
 
     for ret in items:
         pid = ret['product_id']
         qty_ret = _d(ret['quantity'])
+        if qty_ret <= 0:
+            raise BusinessError(
+                code=ErrorCode.VALIDATION_ERROR,
+                data={"details": "退货数量必须大于 0", "product_id": pid},
+            )
         orig_item = next((it for it in order.items if it.product_id == pid), None)
         if not orig_item:
             continue
@@ -134,8 +151,25 @@ def return_sale_order(db, account_id, operator, order_id, return_date, reason, i
                 StockMove.source_id == order.id,
                 StockMove.product_id == pid,
             ).first()
-            # 校验放在 reverse() 之前，避免报错时已写入反向流水
             unit_cost = locked_reverse_cost(move, "sale_order", order.id, pid)
+            original_cost = _d(move.total_cost_l2).copy_abs()
+            allocation = allocate_return(
+                db,
+                account_id=account_id,
+                order_type="sale_order",
+                order_id=order.id,
+                product_id=pid,
+                return_id=return_id,
+                return_date=return_dt.date(),
+                quantity=qty_ret,
+                original_quantity=orig_item.quantity_l1,
+                original_cost=original_cost,
+                original_tax=Decimal("0"),
+                basis={"source": "return_sale_order",
+                       "original_move_id": move.id if move else None,
+                       "cost_source": "locked_sale_cost"},
+            )
+            current_cost = allocation.current_cost
             eng.reverse(
                 account_id=account_id,
                 product_id=pid,
@@ -145,8 +179,10 @@ def return_sale_order(db, account_id, operator, order_id, return_date, reason, i
                 source_id=order.id,
                 operator=operator,
                 source_id_override=return_id,
+                move_date=return_dt,
+                total_cost_override=current_cost,
             )
-            cost_return += (qty_ret * unit_cost).quantize(Q2)
+            cost_return += current_cost
 
         line_total = _d(orig_item.total_price_l1)
         denom = _d(orig_item.quantity_l1)

@@ -20,6 +20,8 @@ from utils import Q2
 from engine_inventory import InventoryEngine
 from engine_finance import FinanceEngine
 from lineage import reads, writes, TIER_L1, TIER_L3
+from services.accounting_periods import is_period_closed, period_label
+from services.return_allocation import allocate_return
 
 
 def return_purchase_order(db, account_id, operator, order_id, return_date, reason, items):
@@ -39,6 +41,11 @@ def return_purchase_order(db, account_id, operator, order_id, return_date, reaso
         raise BusinessError(code=ErrorCode.VALIDATION_ERROR,
                             data={"details": "退货日期不能为空，请提供业务发生日期"},
                             ai_instruction="STOP_RETRYING. return_date 字段必填。")
+    if is_period_closed(db, account_id, return_date):
+        raise BusinessError(
+            code=ErrorCode.PERIOD_CLOSED,
+            data={"period": period_label(return_date), "action": "在已月结期间退货"},
+        )
     if not items:
         raise BusinessError(code=ErrorCode.ORDER_EMPTY_ITEMS,
                             data={"order_type": "采购退货单"})
@@ -73,10 +80,83 @@ def return_purchase_order(db, account_id, operator, order_id, return_date, reaso
 
     eng = InventoryEngine(db)
     return_id = int(time.time() * 1000)
+    return_dt = (datetime.fromisoformat(return_date)
+                 if isinstance(return_date, str) else return_date)
+    if not isinstance(return_dt, datetime):
+        return_dt = datetime.combine(return_dt, datetime.min.time())
 
+    if enable_vat_deduction and not original_invoice:
+        raise BusinessError(
+            code=ErrorCode.VALIDATION_ERROR,
+            data={"details": f"采购退货未找到原始进项发票，无法计算税额。请先为采购单 {order.order_no} 录入进项发票后再退货，或联系管理员处理。"},
+            ai_instruction="STOP_RETRYING. 必须创建进项发票后才能退货（一般纳税人需发票税额做进项转出）。"
+        )
+
+    total_inventory_cost = Decimal("0")
+    total_tax_ret = Decimal("0")
+    total_gross_ret = Decimal("0")
     for ret in items:
         pid = ret['product_id']
         qty_ret = Decimal(str(ret['quantity']))
+        if qty_ret <= 0:
+            raise BusinessError(
+                code=ErrorCode.VALIDATION_ERROR,
+                data={"details": "退货数量必须大于 0", "product_id": pid},
+            )
+        orig_item = next(it for it in order.items if it.product_id == pid)
+        orig_qty = Decimal(str(orig_item.quantity_l1))
+        if orig_qty <= 0:
+            raise BusinessError(code=ErrorCode.VALIDATION_ERROR,
+                data={"details": "退货时商品数量为0或负数", "product_id": pid, "quantity": str(orig_qty)})
+
+        original_move = db.query(StockMove).filter(
+            StockMove.account_id == account_id,
+            StockMove.source_type == "purchase_order",
+            StockMove.source_id == order.id,
+            StockMove.product_id == pid,
+            StockMove.quantity_l1 > 0,
+        ).order_by(StockMove.id).first()
+        if original_move and Decimal(str(original_move.quantity_l1)) > 0:
+            original_cost = Decimal(str(original_move.total_cost_l2)).copy_abs()
+        elif enable_vat_deduction:
+            original_cost = Decimal(str(orig_item.total_price_l1)).copy_abs()
+        elif orig_item.amount_with_tax_l1 is not None:
+            original_cost = Decimal(str(orig_item.amount_with_tax_l1)).copy_abs()
+        elif len(order.items) == 1:
+            original_cost = (Decimal(str(orig_item.total_price_l1))
+                             + Decimal(str(order.tax_amount_l1 or 0))).copy_abs()
+        else:
+            original_cost = Decimal(str(orig_item.total_price_l1)).copy_abs()
+
+        if enable_vat_deduction:
+            line_tax = resolve_line_tax(
+                orig_item.tax_amount_l1,
+                line_count=len(order.items),
+                header_tax=(order.tax_amount_l1
+                            if order.tax_amount_l1 is not None
+                            else Decimal("0")),
+            )
+            original_tax = line_tax.copy_abs()
+        else:
+            original_tax = Decimal("0")
+
+        allocation = allocate_return(
+            db,
+            account_id=account_id,
+            order_type="purchase_order",
+            order_id=order.id,
+            product_id=pid,
+            return_id=return_id,
+            return_date=return_dt.date(),
+            quantity=qty_ret,
+            original_quantity=orig_qty,
+            original_cost=original_cost,
+            original_tax=original_tax,
+            basis={"source": "return_purchase_order",
+                   "original_move_id": original_move.id if original_move else None},
+        )
+        inventory_cost_ret = allocation.current_cost
+        tax_ret = allocation.current_tax if enable_vat_deduction else Decimal("0")
 
         product = db.query(models.Product).filter(
             models.Product.id == pid,
@@ -92,59 +172,10 @@ def return_purchase_order(db, account_id, operator, order_id, return_date, reaso
                 source_id=order.id,
                 operator=operator,
                 source_id_override=return_id,
+                move_date=return_dt,
+                total_cost_override=inventory_cost_ret,
             )
 
-    if enable_vat_deduction and not original_invoice:
-        raise BusinessError(
-            code=ErrorCode.VALIDATION_ERROR,
-            data={"details": f"采购退货未找到原始进项发票，无法计算税额。请先为采购单 {order.order_no} 录入进项发票后再退货，或联系管理员处理。"},
-            ai_instruction="STOP_RETRYING. 必须创建进项发票后才能退货（一般纳税人需发票税额做进项转出）。"
-        )
-
-    total_inventory_cost = Decimal("0")
-    total_tax_ret = Decimal("0")
-    total_gross_ret = Decimal("0")
-    for ret in items:
-        pid = ret['product_id']
-        qty_ret = Decimal(str(ret['quantity']))
-        orig_item = next(it for it in order.items if it.product_id == pid)
-        orig_qty = Decimal(str(orig_item.quantity_l1))
-        if orig_qty <= 0:
-            raise BusinessError(code=ErrorCode.VALIDATION_ERROR,
-                data={"details": "退货时商品数量为0或负数", "product_id": pid, "quantity": str(orig_qty)})
-        ratio = qty_ret / orig_qty
-
-        original_move = db.query(StockMove).filter(
-            StockMove.source_type == "purchase_order",
-            StockMove.source_id == order.id,
-            StockMove.product_id == pid,
-            StockMove.quantity_l1 > 0,
-        ).order_by(StockMove.id).first()
-        if original_move and Decimal(str(original_move.quantity_l1)) > 0:
-            unit_cost = (Decimal(str(original_move.total_cost_l2))
-                         / Decimal(str(original_move.quantity_l1))).quantize(Decimal("0.000001"))
-            inventory_cost_ret = (qty_ret * unit_cost).quantize(Q2)
-        elif enable_vat_deduction:
-            inventory_cost_ret = (Decimal(str(orig_item.total_price_l1)) * ratio).quantize(Q2)
-        elif orig_item.amount_with_tax_l1 is not None:
-            inventory_cost_ret = (Decimal(str(orig_item.amount_with_tax_l1)) * ratio).quantize(Q2)
-        elif len(order.items) == 1:
-            inventory_cost_ret = ((Decimal(str(orig_item.total_price_l1))
-                                   + Decimal(str(order.tax_amount_l1 or 0))) * ratio).quantize(Q2)
-        else:
-            inventory_cost_ret = (Decimal(str(orig_item.total_price_l1)) * ratio).quantize(Q2)
-
-        if enable_vat_deduction:
-            line_tax = resolve_line_tax(
-                orig_item.tax_amount_l1,
-                line_count=len(order.items),
-                header_tax=(order.tax_amount_l1
-                            if order.tax_amount_l1 is not None
-                            else Decimal("0")),
-            )
-            tax_ret = (line_tax * ratio).quantize(Q2)
-        else:
-            tax_ret = Decimal("0")
         gross_ret = (inventory_cost_ret + tax_ret).quantize(Q2)
         total_inventory_cost += inventory_cost_ret
         total_tax_ret += tax_ret
