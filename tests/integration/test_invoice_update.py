@@ -202,6 +202,23 @@ def test_line_edit_allows_zero_tax_multi_line_without_line_tax(client, db):
     ]
 
 
+def test_line_edit_rejects_illegal_line_tax_rate(client, db):
+    invoice_id = _create_manual_invoice(
+        client, tax_rate=None, net='200.00', tax='19.00', gross='219.00')
+    product_a, _ = api_create_product(client, _headers())
+    product_b, _ = api_create_product(client, _headers())
+    items = _line_items(product_a, product_b)
+    items[1]['tax_rate'] = '0.05'
+
+    response = client.put(
+        f'/api/invoices/{invoice_id}', json={'items': items}, headers=_headers())
+
+    assert response.status_code == 422, response.text
+    assert response.json()['error']['code'] == 'RULE_VIOLATION'
+    db.expire_all()
+    assert db.get(Invoice, invoice_id).items == []
+
+
 def test_line_edit_rejects_duplicate_product_lines(client):
     invoice_id = _create_manual_invoice(
         client, tax_rate=None, net='200.00', tax='19.00', gross='219.00')

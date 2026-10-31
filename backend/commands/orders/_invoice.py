@@ -257,12 +257,10 @@ def _line_audit_text(rows):
 
 
 def _replace_invoice_items(db, invoice, requested_items, normalized_lines):
-    for item in list(invoice.items):
-        db.delete(item)
+    invoice.items.clear()
     db.flush()
     for source, normalized in zip(requested_items, normalized_lines):
-        db.add(models.InvoiceItem(
-            invoice_id=invoice.id,
+        invoice.items.append(models.InvoiceItem(
             product_id=source['product_id'],
             quantity_l1=source['quantity'],
             unit_price_l1=source['unit_price'],
@@ -359,6 +357,7 @@ class UpdateInvoiceHandler(CommandHandler):
             invoice.tax_rate_l1 = cmd.tax_rate
         if normalized_lines is not None:
             _replace_invoice_items(db, invoice, cmd.items, normalized_lines)
+            enforce_rules(db, ["AS-02"], {"invoice_id": invoice.id})
             after_lines = [{
                 'product_id': source['product_id'],
                 'tax_amount': normalized['line_tax'],
