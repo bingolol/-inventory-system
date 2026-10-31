@@ -56,6 +56,19 @@ class TestWithTaxFrom:
         assert with_tax_from("-88.50", "-11.50") == Decimal("-100.00")
 
 
+class TestGoldenVectors:
+    """黄金向量：与前端 vitest 用例同源的真实票面（巧游线切割维修发票）。
+
+    前端 saleInvoicePayload.test.js 以 mocked 分派验证组装，口径真值由本文件
+    用 Decimal 锁定：495.05 × 1% → 行税额 4.95、票面 500.00。
+    """
+
+    def test_qiaoyou_495_05_at_1pct(self):
+        tax_amount = tax_from_rate("495.05", "0.01")
+        assert tax_amount == Decimal("4.95")
+        assert with_tax_from("495.05", tax_amount) == Decimal("500.00")
+
+
 class TestConsistencyWithSplit:
     def test_with_tax_inverts_split(self):
         without_tax, tax_amount = split_amounts("113", "0.13")

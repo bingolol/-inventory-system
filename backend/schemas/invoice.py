@@ -80,7 +80,7 @@ class FixedAssetBlock(BaseModel):
 
 # ── 金额推导预填（唯一真相源 utils/price.py 的 HTTP 出口）──
 
-DeriveMode = Literal["价税合计", "不含税金额", "票面税额"]
+DeriveMode = Literal["价税合计", "不含税金额", "票面税额", "含税合成"]
 
 
 class DeriveAmountsLineInput(BaseModel):

@@ -64,6 +64,16 @@ class TestModeFaceTax:
             _derive_line(DeriveAmountsLineInput(mode="票面税额", tax_amount=Decimal("11.50")))
 
 
+class TestModeCompose:
+    def test_compose_via_price(self):
+        result = _derive_line(DeriveAmountsLineInput(mode="含税合成", amount_without_tax=Decimal("495.05"), tax_amount=Decimal("4.95")))
+        assert result.amount_with_tax == Decimal("500.00")
+
+    def test_missing_params_rejected(self):
+        with pytest.raises(BusinessError):
+            _derive_line(DeriveAmountsLineInput(mode="含税合成", amount_without_tax=Decimal("100")))
+
+
 class TestBatch:
     def test_batch_mixed_modes(self):
         request = DeriveAmountsRequest(lines=[

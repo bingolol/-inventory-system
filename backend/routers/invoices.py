@@ -534,16 +534,27 @@ def _derive_line(line: DeriveAmountsLineInput) -> DeriveAmountsLineResult:
             amount_with_tax=with_tax_from(line.amount_without_tax, tax_amount),
         )
     # 票面税额（BR-27：外部进项票只认票面，系统只做减法拆分）
-    if line.amount_with_tax is None or line.tax_amount is None:
-        raise BusinessError(code=ErrorCode.VALIDATION_ERROR, data={"details": "票面税额模式需要 amount_with_tax 与 tax_amount"})
-    gross = _d(line.amount_with_tax)
+    if line.mode == "票面税额":
+        if line.amount_with_tax is None or line.tax_amount is None:
+            raise BusinessError(code=ErrorCode.VALIDATION_ERROR, data={"details": "票面税额模式需要 amount_with_tax 与 tax_amount"})
+        gross = _d(line.amount_with_tax)
+        tax = _d(line.tax_amount)
+        if abs(tax) > abs(gross):
+            raise BusinessError(code=ErrorCode.VALIDATION_ERROR, data={"details": "税额不能大于价税合计"})
+        return DeriveAmountsLineResult(
+            amount_without_tax=without_tax_from(gross, tax),
+            tax_amount=price_quantize(tax),
+            amount_with_tax=price_quantize(gross),
+        )
+    # 含税合成（开票边界整票汇总：不含税 + 税额 → 价税合计）
+    if line.amount_without_tax is None or line.tax_amount is None:
+        raise BusinessError(code=ErrorCode.VALIDATION_ERROR, data={"details": "含税合成模式需要 amount_without_tax 与 tax_amount"})
+    without = _d(line.amount_without_tax)
     tax = _d(line.tax_amount)
-    if abs(tax) > abs(gross):
-        raise BusinessError(code=ErrorCode.VALIDATION_ERROR, data={"details": "税额不能大于价税合计"})
     return DeriveAmountsLineResult(
-        amount_without_tax=without_tax_from(gross, tax),
+        amount_without_tax=price_quantize(without),
         tax_amount=price_quantize(tax),
-        amount_with_tax=price_quantize(gross),
+        amount_with_tax=with_tax_from(without, tax),
     )
 
 
