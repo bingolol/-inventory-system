@@ -50,29 +50,27 @@ class CleanupEntry:
 
 
 # 清理期豁免登记入口；当前为空，所有规则永久 error。
-# H-5 空转断言存量（#120）：G-03 增补上线时的 40 处存量，burn-down 清零后删除条目。
-CLEANUP_ENTRIES: tuple[CleanupEntry, ...] = (
-    CleanupEntry(rule="G-03", path="tests/integration/test_business_todos.py", ticket="#120", reason="H-5 空转断言存量，待新票逐处改显式前置断言", max_count=4),
-    CleanupEntry(rule="G-03", path="tests/integration/test_product_acceptance.py", ticket="#120", reason="H-5 空转断言存量，待新票逐处改显式前置断言", max_count=1),
-    CleanupEntry(rule="G-03", path="tests/integration/test_report_template.py", ticket="#120", reason="H-5 空转断言存量，待新票逐处改显式前置断言", max_count=1),
-    CleanupEntry(rule="G-03", path="tests/integration/test_review_asset_tax.py", ticket="#120", reason="H-5 空转断言存量，待新票逐处改显式前置断言", max_count=3),
-    CleanupEntry(rule="G-03", path="tests/integration/test_xingwang_scenario.py", ticket="#120", reason="H-5 空转断言存量，待新票逐处改显式前置断言", max_count=3),
-    CleanupEntry(rule="G-03", path="tests/integration/test_会计准则校验.py", ticket="#120", reason="H-5 空转断言存量，待新票逐处改显式前置断言", max_count=10),
-    CleanupEntry(rule="G-03", path="tests/integration/test_全面硬编码验证.py", ticket="#120", reason="H-5 空转断言存量，待新票逐处改显式前置断言", max_count=8),
-    CleanupEntry(rule="G-03", path="tests/integration/test_半年业务模拟.py", ticket="#120", reason="H-5 空转断言存量，待新票逐处改显式前置断言", max_count=1),
-    CleanupEntry(rule="G-03", path="tests/invariants/test_enforce_rules.py", ticket="#120", reason="H-5 空转断言存量，待新票逐处改显式前置断言", max_count=3),
-    CleanupEntry(rule="G-03", path="tests/isolation/test_bootstrap_probe.py", ticket="#120", reason="H-5 空转断言存量，待新票逐处改显式前置断言", max_count=1),
-    CleanupEntry(rule="G-03", path="tests/unit/test_inventory_classification_truth.py", ticket="#120", reason="H-5 空转断言存量，待新票逐处改显式前置断言", max_count=1),
-    CleanupEntry(rule="G-03", path="tests/unit/test_mcp_error_codes.py", ticket="#120", reason="H-5 空转断言存量，待新票逐处改显式前置断言", max_count=3),
-    CleanupEntry(rule="G-03", path="tests/unit/test_reports_dual.py", ticket="#120", reason="H-5 空转断言存量，待新票逐处改显式前置断言", max_count=1),
-)
+# H-5 空转断言存量（#120/#121）已全部消化：11 处改显式断言（过期条目删除），
+# 6 处合法形态转 REVIEW_ACKNOWLEDGED 显式确认，不再走临时豁免。
+CLEANUP_ENTRIES: tuple[CleanupEntry, ...] = ()
 
 
-# review 级规则的显式确认登记（#120）：violation.path 原样登记。
+# review 级规则的显式确认登记（#120/#121）：violation.path 原样登记。
 # 未登记的 review 级违规在 test_guard.py 中会红（显式确认制，不做静默警告）。
-# 语义：确认"该形态合法"（如命令层/引擎层与 API 层的分层镜像同名测试）。
-# 当前为空：G-30 上线即 0 命中（audit R-1 已收敛同名对，合法镜像均为类内方法）。
-REVIEW_ACKNOWLEDGED: frozenset[tuple[str, str]] = frozenset()
+# 语义：确认"该形态合法"，逐条附原因。
+REVIEW_ACKNOWLEDGED: frozenset[tuple[str, str]] = frozenset({
+    # 环境门控：仅在外层验证进程注入变量时校验工作区标记，普通执行合理跳过
+    ("G-03", "tests/integration/test_product_acceptance.py"),
+    ("G-03", "tests/isolation/test_bootstrap_probe.py"),
+    # 参数路径选择性准备：general=False 时不做身份切换（无对应操作即无断言）
+    ("G-03", "tests/integration/test_review_asset_tax.py"),
+    # else 分支靠 require_inventory_classification 无异常通过（隐式校验，无返回值可断言）
+    ("G-03", "tests/unit/test_inventory_classification_truth.py"),
+    # 条件性补货是测试准备步骤（库存不足才触发，补货响应有断言）
+    ("G-03", "tests/integration/test_半年业务模拟.py"),
+    # 参数分支：changed=report/template/date 各改一种输入，主断言（409）在分支外
+    ("G-03", "tests/integration/test_report_template.py"),
+})
 
 
 def acknowledged(violations) -> tuple[list, list]:

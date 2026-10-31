@@ -376,27 +376,23 @@ def test_vat(client):
 def test_balance_sheet(client):
     """验证资产负债表恒等式"""
     resp = client.get("/api/financial-reports/balance-sheet", params={"date": "2026-03-31"}, headers=HEADERS)
-    assert resp.status_code in (200, 422)
-    
-    if resp.status_code == 200:
-        data = resp.json()
-        assets = round2(Decimal(str(data.get("total_assets", 0))))
-        liabilities = round2(Decimal(str(data.get("total_liabilities", 0))))
-        equity = round2(Decimal(str(data.get("total_equity", 0))))
-        total_l_e = round2(Decimal(str(data.get("total_liabilities_and_equity", liabilities + equity))))
+    assert resp.status_code == 200, resp.text
+    data = resp.json()
+    assets = round2(Decimal(str(data.get("total_assets", 0))))
+    liabilities = round2(Decimal(str(data.get("total_liabilities", 0))))
+    equity = round2(Decimal(str(data.get("total_equity", 0))))
+    total_l_e = round2(Decimal(str(data.get("total_liabilities_and_equity", liabilities + equity))))
 
-        # 系统未月结前，应交增值税可能未计入负债，允许存在缺口
-        diff = abs(assets - total_l_e)
+    # 系统未月结前，应交增值税可能未计入负债，允许存在缺口
+    diff = abs(assets - total_l_e)
 
-        # 验证
-
-        # 至少验证关键字段存在且非负
-        assert "total_assets" in data
-        assert "total_liabilities" in data
-        assert "total_equity" in data
-        assert assets >= 0
-        assert liabilities >= 0
-        assert equity >= 0
+    # 至少验证关键字段存在且非负
+    assert "total_assets" in data
+    assert "total_liabilities" in data
+    assert "total_equity" in data
+    assert assets >= 0
+    assert liabilities >= 0
+    assert equity >= 0
 
 
 # ═══════════════════════════════════════════════════════════════
@@ -405,24 +401,20 @@ def test_balance_sheet(client):
 def test_income_statement(client):
     """验证利润表恒等式"""
     resp = client.get("/api/financial-reports/income-statement", params={"start_date": "2026-03-01", "end_date": "2026-03-31"}, headers=HEADERS)
-    assert resp.status_code in (200, 422)
-    
-    if resp.status_code == 200:
-        data = resp.json()
-        revenue = round2(Decimal(str(data.get("revenue", data.get("total_revenue_l1", 0)))))
-        cost = round2(Decimal(str(data.get("cost_of_goods_sold", data.get("cost", data.get("total_cost", 0))))))
-        expenses = round2(Decimal(str(data.get("total_operating_expenses", 0))))
-        gross_profit = round2(Decimal(str(data.get("gross_profit", 0))))
-        net_profit = round2(Decimal(str(data.get("net_profit", 0))))
+    assert resp.status_code == 200, resp.text
+    data = resp.json()
+    revenue = round2(Decimal(str(data.get("revenue", data.get("total_revenue_l1", 0)))))
+    cost = round2(Decimal(str(data.get("cost_of_goods_sold", data.get("cost", data.get("total_cost", 0))))))
+    expenses = round2(Decimal(str(data.get("total_operating_expenses", 0))))
+    gross_profit = round2(Decimal(str(data.get("gross_profit", 0))))
+    net_profit = round2(Decimal(str(data.get("net_profit", 0))))
 
-        # 硬编码计算公式
-        expected_gross_profit = round2(revenue - cost)
-        expected_net_profit = round2(expected_gross_profit - expenses)
+    # 硬编码计算公式
+    expected_gross_profit = round2(revenue - cost)
+    expected_net_profit = round2(expected_gross_profit - expenses)
 
-        # 验证
-
-        assert gross_profit == expected_gross_profit, f"毛利错误: {expected_gross_profit} != {gross_profit}"
-        assert net_profit == expected_net_profit, f"净利润错误: {expected_net_profit} != {net_profit}"
+    assert gross_profit == expected_gross_profit, f"毛利错误: {expected_gross_profit} != {gross_profit}"
+    assert net_profit == expected_net_profit, f"净利润错误: {expected_net_profit} != {net_profit}"
 
 
 # ═══════════════════════════════════════════════════════════════

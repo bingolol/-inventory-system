@@ -107,23 +107,58 @@ def _detect_g02(rel: str, tree: ast.Module):
                 yield Violation("G-02", rel, node.lineno, "tests 内禁止 time.sleep，改用 fixture/mock 控制时间")
 
 
-def _asserts_under_if(stmts, found):
-    """递归收集 If 分支内的 Assert（#120 H-5：条件包裹的断言可能永不执行）。
-
-    只拦 If（含嵌套 If 与 If 内 With 体）；For/While 体不进入——循环内的
-    assert 是合法参数化写法，每轮都会执行。
-    """
+def _has_direct_assert(stmts):
+    """分支内是否直接（不穿 If 链与嵌套函数）包含 Assert。"""
     for stmt in stmts:
         if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
             continue
+        if isinstance(stmt, ast.Assert):
+            return True
+        if isinstance(stmt, ast.With):
+            if _has_direct_assert(stmt.body):
+                return True
+    return False
+
+
+def _if_chain_branches(stmts):
+    """收集语句块中的 If/elif/else 链。返回 [(行号, 分支列表)]，末元素为缺省分支（可能空）。"""
+    chains = []
+    for stmt in stmts:
         if isinstance(stmt, ast.If):
-            for branch in (*stmt.body, *stmt.orelse):
-                if isinstance(branch, ast.Assert):
-                    found.append(branch)
-                else:
-                    _asserts_under_if([branch], found)
-        elif isinstance(stmt, ast.With):
-            _asserts_under_if(stmt.body, found)
+            branches = [stmt.body]
+            tail = stmt.orelse
+            node = stmt
+            while len(tail) == 1 and isinstance(tail[0], ast.If):
+                node = tail[0]
+                branches.append(node.body)
+                tail = node.orelse
+            branches.append(tail)
+            chains.append((node.lineno, branches))
+    return chains
+
+
+def _conditional_assert_violations(func_name: str, rel: str, body, problems):
+    """报告 If 分支链上"有断言的分支可能不执行"的空转形态（#120 H-5）。
+
+    豁免：链上每个分支（含缺省分支）都直接含 Assert——双分支断言的
+    参数化辅助是合法形态（如 if general/else 两支皆断言）。
+    For/While 体不进入（循环 assert 是合法参数化写法）。
+    分支体内的嵌套 If 链递归独立分析（TestFix4 的两层 if 形态靠内层链抓出）。
+    """
+    for lineno, branches in _if_chain_branches(body):
+        has_assert = [bool(branch) and _has_direct_assert(branch) for branch in branches]
+        if any(has_assert) and not all(has_assert):
+            problems.append(
+                Violation(
+                    "G-03", rel, lineno,
+                    f"{func_name} 的 If 分支链存在无断言分支，走该分支时测试空转通过、"
+                    "零校验（#120 H-5）：分支前提改成显式 assert/pytest.fail，"
+                    "或双分支都断言；环境门控改 pytest.mark.skipif",
+                )
+            )
+        for branch in branches:
+            if branch:
+                _conditional_assert_violations(func_name, rel, branch, problems)
 
 
 def _detect_g03(rel: str, tree: ast.Module):
@@ -144,14 +179,9 @@ def _detect_g03(rel: str, tree: ast.Module):
             ):
                 yield Violation("G-03", rel, node.lineno, f"空测试：{node.name}（只有 pass/常量/文档字符串，没有行为）")
                 continue
-            conditional = []
-            _asserts_under_if(node.body, conditional)
-            for assert_node in conditional:
-                yield Violation(
-                    "G-03", rel, assert_node.lineno,
-                    f"断言位于条件分支内，条件不满足时 {node.name} 会空转通过、零校验"
-                    "（#120 H-5）：把前置条件改成显式 assert 或 pytest.fail",
-                )
+            problems: list[Violation] = []
+            _conditional_assert_violations(node.name, rel, body, problems)
+            yield from problems
 
 
 def _is_broad_exception(node: ast.AST) -> bool:

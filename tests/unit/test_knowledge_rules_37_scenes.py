@@ -1,7 +1,6 @@
 """#37 交易场景目标、规则证据、缺口与覆盖统计（T8-A 前 8 类 + T8-B 后 7 类）。"""
 import pytest
 
-from knowledge.catalog import load_default_catalog
 from knowledge.coverage import gap_items
 from knowledge.seed import apply_catalog, check_catalog
 from knowledge.spec import Catalog, GapSpec, OFFICIAL_HOSTS
@@ -43,11 +42,6 @@ VAT_SCENES = {
 }
 # 银行对账和报表是会计场景，规则不硬挂税种目标；其他场景按业务关联 vat。
 ACCOUNT_ONLY_SCENES = {'bank_reconciliation', 'reports'}
-
-
-@pytest.fixture
-def catalog():
-    return load_default_catalog()
 
 
 @pytest.fixture
