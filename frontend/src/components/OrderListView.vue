@@ -284,7 +284,7 @@ async function _createSaleViaInvoice(keepOpen) {
   const validItems = f.items.filter(i => i.product_id && i.quantity > 0)
   if (validItems.length === 0) { ElMessage.warning('请至少添加一个有效商品'); return }
 
-  const payload = buildSaleInvoicePayload({ form: f, accountName: accountName.value, items: validItems })
+  const payload = await buildSaleInvoicePayload({ form: f, accountName: accountName.value, items: validItems })
   await invoicesApi.quickCreateInvoice(payload)
 
   if (f.customer_name?.trim()) {
@@ -313,7 +313,7 @@ async function _createPurchase(keepOpen) {
 
   try {
     // 采购与销售同走发票驱动（POST /api/purchases 已停用）
-    const payload = buildPurchaseInvoicePayload({
+    const payload = await buildPurchaseInvoicePayload({
       form: f,
       accountName: accountName.value,
       supplierName: supplier.name,
