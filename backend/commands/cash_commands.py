@@ -417,6 +417,12 @@ def _payment_idempotent_replay(db, account_id: int, data, existing: Payment, key
         and existing.related_entity_type == data.related_entity_type
         and existing.related_entity_id == data.related_entity_id
         and existing.payment_method == data.payment_method
+        and existing.tax_type == data.tax_type
+        and existing.tax_period == data.tax_period
+        and existing.payment_date_l1 == data.payment_date
+        and (existing.bank_account_id == data.bank_account_id
+             or data.bank_account_id is None)
+        and to_decimal(existing.withholding_tax_amount_l1 or 0) == to_decimal(data.withholding_tax_amount or 0)
         and to_decimal(existing.amount_l1) == to_decimal(data.amount)
     )
     if not same_payment:
@@ -651,12 +657,12 @@ class CreatePaymentHandler(CommandHandler):
             changes["other_payable"] = {"amount": f"+{data.amount}"}
         else:
             changes["cash"] = {"amount": f"-{data.amount}"}
-        if expense:
+        if expense and data.payment_type == "expense":
             if expense.payment_method == "private_advance":
                 changes["other_payable"] = {"amount": f"-{data.amount}"}
             else:
                 changes["payable"] = {"amount": f"-{data.amount}"}
-        elif purchase_order:
+        elif purchase_order and data.payment_type == "purchase":
             if purchase_order.payment_method == "private_advance":
                 changes["other_payable"] = {"amount": f"-{data.amount}"}
             else:

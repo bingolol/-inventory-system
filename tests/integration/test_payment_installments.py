@@ -362,6 +362,11 @@ def test_same_client_request_id_with_different_amount_is_rejected(client, db):
                     client_request_id="fictitious-request-conflict")
     assert conflict.status_code == 422, conflict.text
     assert "已被另一笔付款使用" in conflict.text, conflict.text
+    date_conflict = _pay(client, expense_id, "30.00", bank_id=bank_id,
+                         client_request_id="fictitious-request-conflict",
+                         payment_date="2026-10-06")
+    assert date_conflict.status_code == 422, date_conflict.text
+    assert "已被另一笔付款使用" in date_conflict.text, date_conflict.text
     assert client.get("/api/payments?page=1&page_size=100", headers=H).json()["total"] == 1
     assert _expense(client, expense_id)["payment_status"] == "partial"
 
@@ -392,6 +397,7 @@ def test_salary_payment_linked_to_expense_does_not_consume_expense_payable(clien
     salary = _pay(client, expense_id, "100.00", method="private_advance",
                   advancer_name="虚构工资垫付人", payment_type="salary")
     assert salary.status_code == 200, salary.text
+    assert "payable" not in salary.json()["changes"], salary.json()["changes"]
     assert _expense(client, expense_id)["payment_status"] == "unpaid"
 
     expense_payment = _pay(client, expense_id, "100.00", bank_id=bank_id)
