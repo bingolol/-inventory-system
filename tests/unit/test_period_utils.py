@@ -4,7 +4,8 @@ from datetime import date, datetime
 import pytest
 
 from errors import BusinessError
-from utils.period import parse_period, parse_period_bounds, period_bounds, period_end_date
+from models_finance import AccountMove
+from utils.period import parse_period, parse_period_bounds, period_bounds, period_end_date, period_hash
 
 
 class TestParsePeriodValid:
@@ -61,3 +62,43 @@ class TestPeriodHelpersValid:
     def test_parse_period_bounds_invalid(self):
         with pytest.raises(BusinessError):
             parse_period_bounds("2026-Q5")
+
+
+# ── 自 test_audit_fixes.py 拆分（#120 S-1）──
+# 闰年 2 月边界已由上方 test_feb_leap_year/test_feb_non_leap_year 覆盖，不重复搬入。
+
+class TestFix3PeriodHash:
+    """验证哈希空间扩展到 63 位"""
+
+    def test_hash_within_63bit_range(self):
+        """哈希值应在 63 位范围内（< 2^63）"""
+        h = period_hash("2026-06", "income")
+        assert h < 2**63
+        assert h >= 0
+
+    def test_hash_deterministic(self):
+        """相同输入应产生相同哈希"""
+        h1 = period_hash("2026-06", "surcharge")
+        h2 = period_hash("2026-06", "surcharge")
+        assert h1 == h2
+
+    def test_different_tags_different_hash(self):
+        """不同 tag 应产生不同哈希"""
+        h1 = period_hash("2026-06", "income")
+        h2 = period_hash("2026-06", "surcharge")
+        assert h1 != h2
+
+    def test_different_periods_different_hash(self):
+        """不同期间应产生不同哈希"""
+        h1 = period_hash("2026-06", "income")
+        h2 = period_hash("2026-05", "income")
+        assert h1 != h2
+
+
+class TestRegression2NoOffByOne:
+    """回归：AccountMove.date 列类型应为 Date（#2 off-by-one 防误改）"""
+
+    def test_account_move_date_is_date_type(self):
+        from sqlalchemy import Date as SQLDate
+        col = AccountMove.__table__.c.date_l1
+        assert isinstance(col.type, SQLDate)

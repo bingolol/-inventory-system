@@ -29,6 +29,8 @@
          手写 /(1+税率) 分离公式、乘除结果 quantize 无 rounding（#118 扩展到
          任意乘除）、前端推导公式一律拦截，只准走 utils/price.py 与
          derive-amounts；#117/#118）
+    G-03 增补：断言位于 If 分支内可能空转（#120 H-5）
+    G-30 跨文件同名模块级测试（review 级，#120；须登记 allowlist.REVIEW_ACKNOWLEDGED）
 
 清理期豁免登记入口见 allowlist.py 的 CLEANUP_ENTRIES（当前为空；条目带票号+原因，
 规则 ID 必须是本文件 RULE_META 中已定义的规则）。
@@ -105,6 +107,25 @@ def _detect_g02(rel: str, tree: ast.Module):
                 yield Violation("G-02", rel, node.lineno, "tests 内禁止 time.sleep，改用 fixture/mock 控制时间")
 
 
+def _asserts_under_if(stmts, found):
+    """递归收集 If 分支内的 Assert（#120 H-5：条件包裹的断言可能永不执行）。
+
+    只拦 If（含嵌套 If 与 If 内 With 体）；For/While 体不进入——循环内的
+    assert 是合法参数化写法，每轮都会执行。
+    """
+    for stmt in stmts:
+        if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            continue
+        if isinstance(stmt, ast.If):
+            for branch in (*stmt.body, *stmt.orelse):
+                if isinstance(branch, ast.Assert):
+                    found.append(branch)
+                else:
+                    _asserts_under_if([branch], found)
+        elif isinstance(stmt, ast.With):
+            _asserts_under_if(stmt.body, found)
+
+
 def _detect_g03(rel: str, tree: ast.Module):
     for node in ast.walk(tree):
         if isinstance(node, ast.Assert) and isinstance(node.test, ast.Constant) and node.test.value is True:
@@ -122,6 +143,15 @@ def _detect_g03(rel: str, tree: ast.Module):
                 for stmt in body
             ):
                 yield Violation("G-03", rel, node.lineno, f"空测试：{node.name}（只有 pass/常量/文档字符串，没有行为）")
+                continue
+            conditional = []
+            _asserts_under_if(node.body, conditional)
+            for assert_node in conditional:
+                yield Violation(
+                    "G-03", rel, assert_node.lineno,
+                    f"断言位于条件分支内，条件不满足时 {node.name} 会空转通过、零校验"
+                    "（#120 H-5）：把前置条件改成显式 assert 或 pytest.fail",
+                )
 
 
 def _is_broad_exception(node: ast.AST) -> bool:
@@ -496,6 +526,45 @@ def _duplicate_body_violations(entries) -> list[Violation]:
     return problems
 
 
+# ---------- 跨文件同名测试（G-30，review 级） ----------
+
+
+def _test_name_entries(rel: str, source: str):
+    """产出模块级 test_* 函数的 (相对路径, 行号, 函数名)。类内方法不在此列。"""
+    tree = ast.parse(source)
+    entries: list[tuple[str, int, str]] = []
+    for node in tree.body:
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name.startswith("test"):
+            entries.append((rel, node.lineno, node.name))
+    return entries
+
+
+def _duplicate_name_violations(entries) -> list[Violation]:
+    """同名模块级测试出现在 ≥2 个文件 → 每对文件一条 review 级违规。
+
+    review 级：不阻塞提交与真实目录扫描的 error 断言，但必须登记进
+    allowlist.REVIEW_ACKNOWLEDGED 才算显式确认（分层镜像等合法同名）。
+    """
+    grouped: dict[str, set[str]] = {}
+    for rel, _line, name in entries:
+        grouped.setdefault(name, set()).add(rel)
+    problems: list[Violation] = []
+    for name, files in grouped.items():
+        if len(files) < 2:
+            continue
+        ordered = sorted(files)
+        for i, first in enumerate(ordered):
+            for second in ordered[i + 1:]:
+                problems.append(
+                    Violation(
+                        "G-30", f"{first} vs {second}", 0,
+                        f"跨文件同名测试 {name}：近似重复的高危信号（流程相同、数据微调即漏网），"
+                        "确认合法（分层镜像）须登记 allowlist.REVIEW_ACKNOWLEDGED",
+                    )
+                )
+    return problems
+
+
 # ---------- 运行期条件跳过（G-28） ----------
 
 
@@ -748,6 +817,8 @@ RULE_META = {
         RuleMeta("G-27", "跨文件测试正文完全相同（抽公共辅助或删除重复用例）", "error"),
         RuleMeta("G-28", "运行期条件跳过（pytest.skip 调用，含别名/from 导入/辅助函数内）", "error"),
         RuleMeta("G-29", "金额/税额推导唯一入口：手写 /(1+税率)、乘除结果 quantize 无 rounding（#118 扩展到任意乘除）、前端推导公式", "error"),
+        RuleMeta("G-03", "断言位于条件分支内可能空转（#120 H-5 增补）", "error"),
+        RuleMeta("G-30", "跨文件同名模块级测试：近似重复高危信号（review 级，须登记 allowlist.REVIEW_ACKNOWLEDGED）", "review"),
     )
 }
 
@@ -959,6 +1030,11 @@ def scan_sources(sources) -> list[Violation]:
         if scope_matches(rel, test_scope):
             entries.extend(_test_body_entries(rel, source))
     problems.extend(_duplicate_body_violations(entries))
+    name_entries = []
+    for rel, source in source_list:
+        if scope_matches(rel, test_scope):
+            name_entries.extend(_test_name_entries(rel, source))
+    problems.extend(_duplicate_name_violations(name_entries))
     return problems
 
 
@@ -977,4 +1053,8 @@ def scan_repo(repo_root: Path) -> list[Violation]:
     for rel, source in iter_scope_files(repo_root, SCOPES["python_tests"]):
         entries.extend(_test_body_entries(rel, source))
     problems.extend(_duplicate_body_violations(entries))
+    name_entries = []
+    for rel, source in iter_scope_files(repo_root, SCOPES["python_tests"]):
+        name_entries.extend(_test_name_entries(rel, source))
+    problems.extend(_duplicate_name_violations(name_entries))
     return problems

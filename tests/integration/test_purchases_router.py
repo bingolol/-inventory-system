@@ -99,8 +99,10 @@ class TestCreatePurchase:
         pid, _ = api_create_product(client, HEADERS)
         _, resp_json = _create_purchase_via_invoice(
             client, HEADERS, _supplier_name(sjson), pid, qty=3, unit_price=15, tax_rate=0.13)
-        data = resp_json
-        assert get_entity_id(data) is not None
+        data = extract_data(resp_json)
+        # 自 transaction/test_采购全流程.py 收敛而来的强断言（R-1 合并保留并集）
+        assert data["related_order_type"] == "purchase_order"
+        assert get_entity_id(resp_json) is not None
 
 
 class TestUpdatePurchase:

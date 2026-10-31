@@ -63,12 +63,11 @@ def smoke(repo: Path, ref: str) -> tuple[bool, str]:
             return False, str(error)
         violations = rules.scan_repo(dest)
 
-    kept, stale = allowlist.apply_allowlist(violations, allowlist.CLEANUP_ENTRIES)
+    # burn-down 条目（CLEANUP_ENTRIES）登记的是主仓库工作树的存量路径；被冒烟的
+    # HEAD 若不含这些文件会全部误判为"条目过期"。条目过期与否由 test_guard 的
+    # 真实扫描把关，冒烟只关心 HEAD 本身有没有未豁免违规，故忽略 stale。
+    kept, _stale = allowlist.apply_allowlist(violations, allowlist.CLEANUP_ENTRIES)
     details = [violation.render() for violation in kept]
-    details.extend(
-        f"[allowlist] 过期条目：{entry.rule} {entry.path}（违规已消失，请删除）"
-        for entry in stale
-    )
     if details:
         return False, "\n".join(details)
     return True, f"HEAD({ref}) 干净 checkout 护栏全扫 0 违规（{len(rules.RULE_META)} 条 error 规则）"

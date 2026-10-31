@@ -50,7 +50,40 @@ class CleanupEntry:
 
 
 # 清理期豁免登记入口；当前为空，所有规则永久 error。
-CLEANUP_ENTRIES: tuple[CleanupEntry, ...] = ()
+# H-5 空转断言存量（#120）：G-03 增补上线时的 40 处存量，burn-down 清零后删除条目。
+CLEANUP_ENTRIES: tuple[CleanupEntry, ...] = (
+    CleanupEntry(rule="G-03", path="tests/integration/test_business_todos.py", ticket="#120", reason="H-5 空转断言存量，待新票逐处改显式前置断言", max_count=4),
+    CleanupEntry(rule="G-03", path="tests/integration/test_product_acceptance.py", ticket="#120", reason="H-5 空转断言存量，待新票逐处改显式前置断言", max_count=1),
+    CleanupEntry(rule="G-03", path="tests/integration/test_report_template.py", ticket="#120", reason="H-5 空转断言存量，待新票逐处改显式前置断言", max_count=1),
+    CleanupEntry(rule="G-03", path="tests/integration/test_review_asset_tax.py", ticket="#120", reason="H-5 空转断言存量，待新票逐处改显式前置断言", max_count=3),
+    CleanupEntry(rule="G-03", path="tests/integration/test_xingwang_scenario.py", ticket="#120", reason="H-5 空转断言存量，待新票逐处改显式前置断言", max_count=3),
+    CleanupEntry(rule="G-03", path="tests/integration/test_会计准则校验.py", ticket="#120", reason="H-5 空转断言存量，待新票逐处改显式前置断言", max_count=10),
+    CleanupEntry(rule="G-03", path="tests/integration/test_全面硬编码验证.py", ticket="#120", reason="H-5 空转断言存量，待新票逐处改显式前置断言", max_count=8),
+    CleanupEntry(rule="G-03", path="tests/integration/test_半年业务模拟.py", ticket="#120", reason="H-5 空转断言存量，待新票逐处改显式前置断言", max_count=1),
+    CleanupEntry(rule="G-03", path="tests/invariants/test_enforce_rules.py", ticket="#120", reason="H-5 空转断言存量，待新票逐处改显式前置断言", max_count=3),
+    CleanupEntry(rule="G-03", path="tests/isolation/test_bootstrap_probe.py", ticket="#120", reason="H-5 空转断言存量，待新票逐处改显式前置断言", max_count=1),
+    CleanupEntry(rule="G-03", path="tests/unit/test_inventory_classification_truth.py", ticket="#120", reason="H-5 空转断言存量，待新票逐处改显式前置断言", max_count=1),
+    CleanupEntry(rule="G-03", path="tests/unit/test_mcp_error_codes.py", ticket="#120", reason="H-5 空转断言存量，待新票逐处改显式前置断言", max_count=3),
+    CleanupEntry(rule="G-03", path="tests/unit/test_reports_dual.py", ticket="#120", reason="H-5 空转断言存量，待新票逐处改显式前置断言", max_count=1),
+)
+
+
+# review 级规则的显式确认登记（#120）：violation.path 原样登记。
+# 未登记的 review 级违规在 test_guard.py 中会红（显式确认制，不做静默警告）。
+# 语义：确认"该形态合法"（如命令层/引擎层与 API 层的分层镜像同名测试）。
+# 当前为空：G-30 上线即 0 命中（audit R-1 已收敛同名对，合法镜像均为类内方法）。
+REVIEW_ACKNOWLEDGED: frozenset[tuple[str, str]] = frozenset()
+
+
+def acknowledged(violations) -> tuple[list, list]:
+    """返回 (未确认的 review 违规, 已确认的 review 违规)。error 级不在处理范围。"""
+    unack, acked = [], []
+    for violation in violations:
+        if (violation.rule, violation.path) in REVIEW_ACKNOWLEDGED:
+            acked.append(violation)
+        else:
+            unack.append(violation)
+    return unack, acked
 
 
 def apply_allowlist(violations, entries, stale_scope=None):

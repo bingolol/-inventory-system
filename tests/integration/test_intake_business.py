@@ -1,38 +1,7 @@
 """从网页业务入口验证共享事实与实际执行，不操作真实工作区。"""
 from helpers import make_headers, get_account_id
+from tests.helpers import create_intake, complete_purchase, headers
 from factories import api_create_product, api_create_supplier, api_create_customer
-
-
-def headers():
-    return make_headers(operator='user', account_id=get_account_id())
-
-
-def create_intake(client, name='业务事实.pdf'):
-    response = client.post('/api/intakes/upload', files={'file': (name, b'%PDF-fictional-business-' + name.encode(), 'application/pdf')}, headers=headers())
-    assert response.status_code == 200, response.text
-    return response.json()['id']
-
-
-def complete_purchase(client, name='采购预演.pdf'):
-    intake_id = create_intake(client, name)
-    supplier_id, _ = api_create_supplier(client, headers(), name='虚构维修材料供应商')
-    product_id, _ = api_create_product(client, headers(), name='虚构维修备件')
-    draft = client.patch(f'/api/intakes/{intake_id}', json={
-        'invoice_no': name, 'direction': 'in', 'invoice_type': 'special',
-        'counterparty_name': '虚构维修材料供应商', 'issue_date': '2026-10-02',
-        'tax_rate': '0.13', 'amount_with_tax': '113.00', 'tax_amount': '13.00',
-    }, headers=headers())
-    assert draft.status_code == 200, draft.text
-    facts = {'business_kind': 'purchase', 'purpose': 'materials', 'actual_date': '2026-09-28',
-        'delivery_completed': True, 'partner_id': supplier_id, 'amount_with_tax': '113.00',
-        'tax_amount': '13.00', 'input_tax_deducted': False,
-        'items': [{'product_id': product_id, 'quantity': 2, 'unit_price': '56.50', 'tax_rate': '0.13', 'tax_amount': '13.00'}],
-        'settlement': 'personal', 'settlement_date': '2026-09-29', 'settlement_amount': '113.00',
-        'advancer_name': '虚构垫付人'}
-    response = client.patch(f'/api/intakes/{intake_id}/business/facts',
-        json={'expected_revision': 0, 'changes': facts}, headers=headers())
-    assert response.status_code == 200, response.text
-    return intake_id, product_id
 
 
 class TestSharedBusinessFacts:
