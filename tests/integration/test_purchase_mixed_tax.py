@@ -90,6 +90,6 @@ def test_legacy_multi_line_taxed_return_is_rejected_atomically(client, db):
         json={'return_date': '2026-06-20', 'reason': '虚构退货',
               'items': [{'product_id': a, 'quantity': 1}]})
     assert response.status_code == 422, response.text
-    assert response.json()['error']['code'] == 'ORDER_LINE_TAX_DETAIL_REQUIRED'
+    assert response.json()['error']['code'] == 'PURCHASE_LINE_TAX_DETAIL_REQUIRED'
     assert '逐行税额' in response.text
     assert before == _snapshot(client, before)

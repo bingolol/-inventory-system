@@ -130,9 +130,9 @@ class FinanceEngine:
                 )
             return
         if header_tax_value is None:
-            raise BusinessError(code=ErrorCode.ORDER_LINE_TAX_DETAIL_REQUIRED)
+            raise BusinessError(code=ErrorCode.PURCHASE_LINE_TAX_DETAIL_REQUIRED)
         if not line_tax_fallback_allowed(len(items), header_tax_value):
-            raise BusinessError(code=ErrorCode.ORDER_LINE_TAX_DETAIL_REQUIRED)
+            raise BusinessError(code=ErrorCode.PURCHASE_LINE_TAX_DETAIL_REQUIRED)
 
     def non_deductible_purchase_costs(self, order):
         """按票面行含税额取不可抵扣成本；缺行税额时仅单行/零税额多行可兜底。"""
