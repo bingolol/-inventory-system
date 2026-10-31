@@ -368,6 +368,7 @@ class PostInvoiceIntake(Command):
     sale_order_action: Optional[str] = None
     purchase_order_action: Optional[str] = None
     payment_method: str = "company"
+    purpose: Optional[str] = None
 
 
 @register(PostInvoiceIntake)
@@ -440,6 +441,7 @@ class PostInvoiceIntakeHandler(CommandHandler):
                 sale_order_action=cmd.sale_order_action,
                 purchase_order_action=cmd.purchase_order_action,
                 payment_method=cmd.payment_method,
+                purpose=cmd.purpose,
             ),
             db,
         )

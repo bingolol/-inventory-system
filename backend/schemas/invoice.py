@@ -217,6 +217,9 @@ class InvoiceQuickCreate(BaseModel):
     business_date: Optional[date] = Field(None, description="实际采购日期；个人垫付采购必须明确提供")
     advancer_name: Optional[str] = Field(None, max_length=100, description="实际垫付人；个人垫付采购必填")
     advance_date: Optional[date] = Field(None, description="个人实际垫付日期；个人垫付采购必填")
+    purpose: Optional[str] = Field(None,
+        description="进项发票自动生成采购单的用途：materials=维修/生产材料(借1403原材料), resale=转售商品(借1405库存商品)。"
+                    "维修材料必须显式传 materials；未填写按 resale 保留旧入口行为（1405）；其他用途不支持并拒绝")
     related_order_id: Optional[int] = Field(None, description="关联订单ID（link_existing时必填）")
     related_order_type: Optional[str] = Field(None, pattern="^(sale_order|purchase_order|expense|fixed_asset)$")
     related_original_invoice_id: Optional[int] = Field(None, description="红字发票关联的原发票ID")

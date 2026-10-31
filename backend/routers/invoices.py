@@ -281,6 +281,7 @@ async def quick_create_invoice(
                     business_date=invoice.business_date,
                     advancer_name=invoice.advancer_name,
                     advance_date=invoice.advance_date,
+                    purpose=invoice.purpose,
                     related_order_id=invoice.related_order_id,
                     related_order_type=invoice.related_order_type,
                     related_original_invoice_id=invoice.related_original_invoice_id,
