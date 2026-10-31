@@ -14,6 +14,7 @@ from reports.dsl import (
     SubaccountFallback,
 )
 from crud.finance._profit import SURCHARGE_SUB_CODES
+from account_codes import ACCUMULATED_DEPRECIATION, ADMINISTRATIVE_EXPENSES, ASSET_DISPOSAL_GAINS, FINANCIAL_EXPENSES, INCOME_TAX_EXPENSE, MAIN_BUSINESS_COST, MAIN_BUSINESS_INCOME, NON_OPERATING_EXPENSES, NON_OPERATING_INCOME, OTHER_BUSINESS_INCOME, SELLING_EXPENSES, TAXES_AND_SURCHARGES_EXPENSE, TAX_LATE_FEE_EXPENSE, TAX_SURCHARGE_CITY_CONSTRUCTION, TAX_SURCHARGE_CONSUMPTION, TAX_SURCHARGE_EDUCATION, TAX_SURCHARGE_LOCAL_EDUCATION
 
 
 def _resolve_cumulative_profit(snapshot):
@@ -28,72 +29,72 @@ INCOME_STATEMENT = [
     # ── 叶子字段：直接从总账取数 ──
     Field("revenue", "营业收入",
         source=LEDGER_COMPOSITE(parts=[
-            Part(codes=["6001", "6051"], side="credit", sign=+1),
-            Part(codes=["6001", "6051"], side="debit", sign=-1),
+            Part(codes=[MAIN_BUSINESS_INCOME, OTHER_BUSINESS_INCOME], side="credit", sign=+1),
+            Part(codes=[MAIN_BUSINESS_INCOME, OTHER_BUSINESS_INCOME], side="debit", sign=-1),
         ], bucket=Bucket.PNL_EXCLUDED),
     ),
 
     Field("cost_of_goods_sold", "营业成本",
-        source=LEDGER_PERIOD(["6401"], bucket=Bucket.PNL_EXCLUDED),
+        source=LEDGER_PERIOD([MAIN_BUSINESS_COST], bucket=Bucket.PNL_EXCLUDED),
     ),
 
     Field("selling_expenses", "销售费用",
-        source=LEDGER_PERIOD(["6602"], bucket=Bucket.PNL_EXCLUDED),
+        source=LEDGER_PERIOD([SELLING_EXPENSES], bucket=Bucket.PNL_EXCLUDED),
     ),
 
     Field("administrative_expenses", "管理费用",
-        source=LEDGER_PERIOD(["6601"], bucket=Bucket.PNL_EXCLUDED),
+        source=LEDGER_PERIOD([ADMINISTRATIVE_EXPENSES], bucket=Bucket.PNL_EXCLUDED),
     ),
 
     Field("financial_expenses", "财务费用",
-        source=LEDGER_PERIOD(["6603"], bucket=Bucket.PNL_EXCLUDED),
+        source=LEDGER_PERIOD([FINANCIAL_EXPENSES], bucket=Bucket.PNL_EXCLUDED),
     ),
 
     # 6403 主科目余额为 0 时回退到子科目（与 _profit.py SURCHARGE_SUB_CODES 同源，11 个子科目）
     Field("tax_surcharges", "税金及附加",
-        source=LEDGER_PERIOD(["6403"], bucket=Bucket.PNL_EXCLUDED),
+        source=LEDGER_PERIOD([TAXES_AND_SURCHARGES_EXPENSE], bucket=Bucket.PNL_EXCLUDED),
         transform=SubaccountFallback(SURCHARGE_SUB_CODES),
     ),
 
     # ── 附加税明细 ──
     Field("consumption_tax", "消费税",
-        source=LEDGER_PERIOD(["640301"], bucket=Bucket.PNL_EXCLUDED),
+        source=LEDGER_PERIOD([TAX_SURCHARGE_CONSUMPTION], bucket=Bucket.PNL_EXCLUDED),
     ),
     Field("urban_construction_tax_l1", "城建税",
-        source=LEDGER_PERIOD(["640302"], bucket=Bucket.PNL_EXCLUDED),
+        source=LEDGER_PERIOD([TAX_SURCHARGE_CITY_CONSTRUCTION], bucket=Bucket.PNL_EXCLUDED),
     ),
     Field("education_surcharge_l1", "教育费附加",
-        source=LEDGER_PERIOD(["640303"], bucket=Bucket.PNL_EXCLUDED),
+        source=LEDGER_PERIOD([TAX_SURCHARGE_EDUCATION], bucket=Bucket.PNL_EXCLUDED),
     ),
     Field("local_education_surcharge_l1", "地方教育附加",
-        source=LEDGER_PERIOD(["640304"], bucket=Bucket.PNL_EXCLUDED),
+        source=LEDGER_PERIOD([TAX_SURCHARGE_LOCAL_EDUCATION], bucket=Bucket.PNL_EXCLUDED),
     ),
     Field("depreciation_expense", "折旧费用",
-        source=LEDGER_PERIOD(["1602"], bucket=Bucket.PNL_EXCLUDED),
+        source=LEDGER_PERIOD([ACCUMULATED_DEPRECIATION], bucket=Bucket.PNL_EXCLUDED),
     ),
 
     Field("non_operating_income", "营业外收入",
         source=LEDGER_COMPOSITE(parts=[
-            Part(codes=["6301", "6111"], side="credit", sign=+1),
-            Part(codes=["6301", "6111"], side="debit", sign=-1),
+            Part(codes=[NON_OPERATING_INCOME, ASSET_DISPOSAL_GAINS], side="credit", sign=+1),
+            Part(codes=[NON_OPERATING_INCOME, ASSET_DISPOSAL_GAINS], side="debit", sign=-1),
         ], bucket=Bucket.PNL_EXCLUDED),
     ),
 
     Field("non_operating_expense", "营业外支出",
         source=LEDGER_COMPOSITE(parts=[
-            Part(codes=["6701", "6711"], side="debit", sign=+1),
-            Part(codes=["6701", "6711"], side="credit", sign=-1),
+            Part(codes=[NON_OPERATING_EXPENSES, TAX_LATE_FEE_EXPENSE], side="debit", sign=+1),
+            Part(codes=[NON_OPERATING_EXPENSES, TAX_LATE_FEE_EXPENSE], side="credit", sign=-1),
         ], bucket=Bucket.PNL_EXCLUDED),
     ),
 
     # 会小企02表第29行“其中：税收滞纳金”，只作其中项，不加入利润总额。
     # 6711 是系统内部明细编码；报表生成器还会按来源分类决定是否待确认。
     Field("tax_late_fee", "税收滞纳金",
-        source=LEDGER_PERIOD(["6711"], bucket=Bucket.PNL_EXCLUDED),
+        source=LEDGER_PERIOD([TAX_LATE_FEE_EXPENSE], bucket=Bucket.PNL_EXCLUDED),
     ),
 
     Field("income_tax_expense", "所得税费用",
-        source=LEDGER_PERIOD(["6801"], bucket=Bucket.PNL_EXCLUDED),
+        source=LEDGER_PERIOD([INCOME_TAX_EXPENSE], bucket=Bucket.PNL_EXCLUDED),
     ),
 
     # ── 汇总字段：只引用子字段，禁止重新写科目公式 ──

@@ -21,6 +21,7 @@ from lineage import writes, derives, reads, TIER_L2, TIER_L3, TIER_L4
 from rules import enforce_rules
 from engine_asset_base import BaseAssetEngine
 from utils.period import period_bounds
+from account_codes import ACCUMULATED_AMORTIZATION, INTANGIBLE_ASSETS
 
 
 class IntangibleAssetEngine(BaseAssetEngine):
@@ -28,7 +29,7 @@ class IntangibleAssetEngine(BaseAssetEngine):
     asset_model = models.IntangibleAsset
     depreciation_model = models.IntangibleAssetAmortization
     accumulated_attr = "accumulated_amortization_l4"
-    contra_account_code = "1702"
+    contra_account_code = ACCUMULATED_AMORTIZATION
     depreciation_source_model = "intangible_asset_amortization"
     depreciation_move_name = "无形资产摊销"
 
@@ -106,7 +107,7 @@ class IntangibleAssetEngine(BaseAssetEngine):
             "source_id": asset_id,
             "date": disposal_date,
             "description": f"无形资产处置: {asset.name}",
-            "asset_account_code": "1701",
-            "contra_account_code": "1702",
+            "asset_account_code": INTANGIBLE_ASSETS,
+            "contra_account_code": ACCUMULATED_AMORTIZATION,
         }
         post_journal(self.db, self.account_id, "asset_disposal", source)

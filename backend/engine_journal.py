@@ -13,21 +13,22 @@ from lineage import writes, reads, derives, TIER_L1, TIER_L2
 from operation_result import EntityType
 from rules import enforce_rules, enforce_journal_rules
 from errors import BusinessError, ErrorCode
+from account_codes import ACCOUNTS_PAYABLE, ACCOUNTS_RECEIVABLE, ACCUMULATED_DEPRECIATION, ADMINISTRATIVE_EXPENSES, BANK_DEPOSITS, CASH_ON_HAND, CITY_CONSTRUCTION_TAX_PAYABLE, CONSUMPTION_TAX_PAYABLE, EDUCATION_SURCHARGE_PAYABLE, ENVIRONMENTAL_PROTECTION_TAX_PAYABLE, FINANCIAL_EXPENSES, FIXED_ASSETS, IIT_PAYABLE, INCOME_TAX_EXPENSE, INCOME_TAX_PAYABLE, INTANGIBLE_ASSETS, INVENTORY_GOODS, LAND_VALUE_ADDED_TAX_PAYABLE, LOCAL_EDUCATION_SURCHARGE_PAYABLE, MAIN_BUSINESS_COST, MAIN_BUSINESS_INCOME, NON_OPERATING_EXPENSES, NON_OPERATING_INCOME, OTHER_PAYABLES, PENDING_PROPERTY_GAINS_LOSSES, PRIOR_YEAR_INCOME_TAX_ADJUSTMENT, PROPERTY_TAX_PAYABLE, RESOURCE_TAX_PAYABLE, RETAINED_EARNINGS, STAMP_DUTY_PAYABLE, TAX_SURCHARGE_CITY_CONSTRUCTION, TAX_SURCHARGE_CONSUMPTION, TAX_SURCHARGE_EDUCATION, TAX_SURCHARGE_ENVIRONMENTAL, TAX_SURCHARGE_LAND_VALUE_ADDED, TAX_SURCHARGE_LOCAL_EDUCATION, TAX_SURCHARGE_PROPERTY, TAX_SURCHARGE_RESOURCE, TAX_SURCHARGE_STAMP_DUTY, TAX_SURCHARGE_URBAN_LAND_USE, TAX_SURCHARGE_VEHICLE_AND_VESSEL, URBAN_LAND_USE_TAX_PAYABLE, VAT_INPUT, VAT_OUTPUT, VAT_SMALL_SCALE, VAT_UNPAID, VAT_UNPAID_TRANSFER, VEHICLE_AND_VESSEL_TAX_PAYABLE
 
 
 # 税金及附加明细科目 -> 应交税费对应科目
 TAX_SURCHARGE_EXPENSE_TO_PAYABLE = {
-    "640301": "222113",  # 消费税
-    "640302": "222110",  # 城市维护建设税
-    "640303": "222111",  # 教育费附加
-    "640304": "222112",  # 地方教育附加
-    "640305": "222114",  # 资源税
-    "640306": "222115",  # 土地增值税
-    "640307": "222116",  # 房产税
-    "640308": "222117",  # 城镇土地使用税
-    "640309": "222118",  # 车船税
-    "640310": "222119",  # 印花税
-    "640311": "222120",  # 环境保护税
+    TAX_SURCHARGE_CONSUMPTION: CONSUMPTION_TAX_PAYABLE,  # 消费税
+    TAX_SURCHARGE_CITY_CONSTRUCTION: CITY_CONSTRUCTION_TAX_PAYABLE,  # 城市维护建设税
+    TAX_SURCHARGE_EDUCATION: EDUCATION_SURCHARGE_PAYABLE,  # 教育费附加
+    TAX_SURCHARGE_LOCAL_EDUCATION: LOCAL_EDUCATION_SURCHARGE_PAYABLE,  # 地方教育附加
+    TAX_SURCHARGE_RESOURCE: RESOURCE_TAX_PAYABLE,  # 资源税
+    TAX_SURCHARGE_LAND_VALUE_ADDED: LAND_VALUE_ADDED_TAX_PAYABLE,  # 土地增值税
+    TAX_SURCHARGE_PROPERTY: PROPERTY_TAX_PAYABLE,  # 房产税
+    TAX_SURCHARGE_URBAN_LAND_USE: URBAN_LAND_USE_TAX_PAYABLE,  # 城镇土地使用税
+    TAX_SURCHARGE_VEHICLE_AND_VESSEL: VEHICLE_AND_VESSEL_TAX_PAYABLE,  # 车船税
+    TAX_SURCHARGE_STAMP_DUTY: STAMP_DUTY_PAYABLE,  # 印花税
+    TAX_SURCHARGE_ENVIRONMENTAL: ENVIRONMENTAL_PROTECTION_TAX_PAYABLE,  # 环境保护税
 }
 
 
@@ -60,51 +61,51 @@ class TwoLineVoucher:
 
 def _cash_credit_code(source: dict) -> str:
     """带银行账户 → 1002 银行存款；否则 1001 库存现金"""
-    return "1002" if source.get("bank_account_id") is not None else "1001"
+    return BANK_DEPOSITS if source.get("bank_account_id") is not None else CASH_ON_HAND
 
 
 TWO_LINE_VOUCHERS = {
     # 计提所得税：借 6801 所得税费用，贷 222105 应交所得税
-    EntityType.TAX_INCOME: TwoLineVoucher("amount", "6801", "222105", "TAX"),
+    EntityType.TAX_INCOME: TwoLineVoucher("amount", INCOME_TAX_EXPENSE, INCOME_TAX_PAYABLE, "TAX"),
     # 冲回所得税：借贷互换
-    EntityType.TAX_INCOME_REVERSAL: TwoLineVoucher("amount", "222105", "6801", "TAX"),
+    EntityType.TAX_INCOME_REVERSAL: TwoLineVoucher("amount", INCOME_TAX_PAYABLE, INCOME_TAX_EXPENSE, "TAX"),
     # 以前年度补提所得税：借 6901 以前年度损益调整，贷 222105 应交所得税
-    EntityType.TAX_INCOME_PRIOR_YEAR: TwoLineVoucher("amount", "6901", "222105", "TAX"),
+    EntityType.TAX_INCOME_PRIOR_YEAR: TwoLineVoucher("amount", PRIOR_YEAR_INCOME_TAX_ADJUSTMENT, INCOME_TAX_PAYABLE, "TAX"),
     # 以前年度冲回所得税：借贷互换
-    EntityType.TAX_INCOME_PRIOR_YEAR_REVERSAL: TwoLineVoucher("amount", "222105", "6901", "TAX"),
+    EntityType.TAX_INCOME_PRIOR_YEAR_REVERSAL: TwoLineVoucher("amount", INCOME_TAX_PAYABLE, PRIOR_YEAR_INCOME_TAX_ADJUSTMENT, "TAX"),
     # 以前年度损益调整结转未分配利润：借 3004，贷 6901
-    EntityType.TAX_INCOME_PRIOR_YEAR_CLOSE: TwoLineVoucher("amount", "3004", "6901", "GEN"),
+    EntityType.TAX_INCOME_PRIOR_YEAR_CLOSE: TwoLineVoucher("amount", RETAINED_EARNINGS, PRIOR_YEAR_INCOME_TAX_ADJUSTMENT, "GEN"),
     # 以前年度冲回后结转：借 6901，贷 3004
-    EntityType.TAX_INCOME_PRIOR_YEAR_CLOSE_REVERSAL: TwoLineVoucher("amount", "6901", "3004", "GEN"),
+    EntityType.TAX_INCOME_PRIOR_YEAR_CLOSE_REVERSAL: TwoLineVoucher("amount", PRIOR_YEAR_INCOME_TAX_ADJUSTMENT, RETAINED_EARNINGS, "GEN"),
     # 库存盘亏过渡：借 1901 待处理财产损溢，贷 1405 库存商品
-    EntityType.INVENTORY_LOSS: TwoLineVoucher("amount", "1901", "1405", "GEN"),
+    EntityType.INVENTORY_LOSS: TwoLineVoucher("amount", PENDING_PROPERTY_GAINS_LOSSES, INVENTORY_GOODS, "GEN"),
     # 库存盘盈过渡：借 1405 库存商品，贷 1901 待处理财产损溢
-    EntityType.INVENTORY_GAIN: TwoLineVoucher("amount", "1405", "1901", "GEN"),
+    EntityType.INVENTORY_GAIN: TwoLineVoucher("amount", INVENTORY_GOODS, PENDING_PROPERTY_GAINS_LOSSES, "GEN"),
     # 盘亏审批转销：借 6601/1221/6701，贷 1901
     EntityType.INVENTORY_LOSS_APPROVED: TwoLineVoucher(
-        "amount", lambda s: s["loss_account_code"], "1901", "GEN",
+        "amount", lambda s: s["loss_account_code"], PENDING_PROPERTY_GAINS_LOSSES, "GEN",
         required=("loss_account_code",)),
     # 盘盈审批转销：借 1901，贷 6601/6301
     EntityType.INVENTORY_GAIN_APPROVED: TwoLineVoucher(
-        "amount", "1901", lambda s: s["gain_account_code"], "GEN",
+        "amount", PENDING_PROPERTY_GAINS_LOSSES, lambda s: s["gain_account_code"], "GEN",
         required=("gain_account_code",)),
     # 转出未交增值税（一般纳税人月结，手册 §12.3）：
     #   借 222106 转出未交增值税，贷 222107 未交增值税。
     #   222101/222102 为明细台账月结不清零；BS 应交税费 = (222101贷+222107贷)-(222102借+222106借)
-    EntityType.VAT_TRANSFER_OUT: TwoLineVoucher("amount", "222106", "222107", "VAT"),
+    EntityType.VAT_TRANSFER_OUT: TwoLineVoucher("amount", VAT_UNPAID_TRANSFER, VAT_UNPAID, "VAT"),
     # 增值税减免结转（财税〔2008〕151号，减免额计入应税收入）：
     #   借 222103 应交增值税-小规模，贷 6301 营业外收入-税收减免
-    EntityType.VAT_EXEMPTION: TwoLineVoucher("amount", "222103", "6301", "VAT"),
+    EntityType.VAT_EXEMPTION: TwoLineVoucher("amount", VAT_SMALL_SCALE, NON_OPERATING_INCOME, "VAT"),
     # 折旧/摊销：借 6601 管理费用，贷 1602 累计折旧（无形资产 1702 由 contra_account_code 指定）
     EntityType.DEPRECIATION: TwoLineVoucher(
-        "amount", "6601", lambda s: s.get("contra_account_code", "1602"), "FA"),
+        "amount", ADMINISTRATIVE_EXPENSES, lambda s: s.get("contra_account_code", ACCUMULATED_DEPRECIATION), "FA"),
     # 银行手续费/利息：out → 借 6603 财务费用 贷 1002；in → 借贷互换
     EntityType.BANK_FEE_ENTRY: TwoLineVoucher(
-        "amount", "6603", "1002", "BNK",
+        "amount", FINANCIAL_EXPENSES, BANK_DEPOSITS, "BNK",
         required=("direction",), swap_when=("direction", "in", ("in", "out"))),
     # 个人垫付（其他应付款）：借 debit_account_code（费用/存货/资产），贷 2241
     EntityType.PERSONAL_ADVANCE: TwoLineVoucher(
-        "amount", lambda s: s["debit_account_code"], "2241", "GEN",
+        "amount", lambda s: s["debit_account_code"], OTHER_PAYABLES, "GEN",
         required=("debit_account_code",),
         extras={
             0: {"partner_id": ("partner_id", None), "partner_type": ("partner_type", "advancer")},
@@ -112,7 +113,7 @@ TWO_LINE_VOUCHERS = {
         }),
     # 偿还个人垫付：借 2241（挂 partner），贷 1002/1001（按银行账户有无）
     EntityType.PERSONAL_ADVANCE_REPAYMENT: TwoLineVoucher(
-        "amount", "2241", _cash_credit_code, "BNK",
+        "amount", OTHER_PAYABLES, _cash_credit_code, "BNK",
         extras={0: {"partner_id": ("partner_id", None), "partner_type": ("partner_type", "advancer")}}),
 }
 
@@ -208,8 +209,8 @@ class JournalEngine:
             EntityType.PAYMENT:                 self._build_payment,
             EntityType.EXPENSE:                 self._build_expense,
             EntityType.ASSET_DISPOSAL:          self._build_asset_disposal,
-            EntityType.FIXED_ASSET_PURCHASE:    lambda s: self._build_asset_purchase(s, "1601"),
-            EntityType.INTANGIBLE_ASSET_PURCHASE: lambda s: self._build_asset_purchase(s, "1701"),
+            EntityType.FIXED_ASSET_PURCHASE:    lambda s: self._build_asset_purchase(s, FIXED_ASSETS),
+            EntityType.INTANGIBLE_ASSET_PURCHASE: lambda s: self._build_asset_purchase(s, INTANGIBLE_ASSETS),
             EntityType.OPENING_BALANCE:         self._build_opening_balance,
             EntityType.CASH_FLOW:               self._build_cash_flow,
             EntityType.SALE_RETURN:             self._build_sale_return,
@@ -264,12 +265,12 @@ class JournalEngine:
 
         acct_conf = source.get("account_config", {})
         taxpayer_type = acct_conf.get("taxpayer_type") if "account_config" in source else "general"
-        tax_code = "222103" if taxpayer_type == "small_scale" else "222101"
+        tax_code = VAT_SMALL_SCALE if taxpayer_type == "small_scale" else VAT_OUTPUT
 
         lines = [
-            {"account_code": "1122", "debit": total_with_tax, "credit": Decimal("0"),
+            {"account_code": ACCOUNTS_RECEIVABLE, "debit": total_with_tax, "credit": Decimal("0"),
              "partner_id": source["partner_id"], "partner_type": "customer"},
-            {"account_code": "6001", "debit": Decimal("0"), "credit": total_without_tax},
+            {"account_code": MAIN_BUSINESS_INCOME, "debit": Decimal("0"), "credit": total_without_tax},
             {"account_code": tax_code, "debit": Decimal("0"), "credit": tax_amount},
         ]
 
@@ -293,8 +294,8 @@ class JournalEngine:
             total_cost += quantity * Decimal(str(unit_cost))
 
         if total_cost > 0:
-            lines.append({"account_code": "6401", "debit": total_cost, "credit": Decimal("0")})
-            lines.append({"account_code": "1405", "debit": Decimal("0"), "credit": total_cost})
+            lines.append({"account_code": MAIN_BUSINESS_COST, "debit": total_cost, "credit": Decimal("0")})
+            lines.append({"account_code": INVENTORY_GOODS, "debit": Decimal("0"), "credit": total_cost})
 
         return lines, "SALE", {"balance_check": True}
 
@@ -330,15 +331,15 @@ class JournalEngine:
                                   "采购凭证 items 金额拆分结果均为 0")
 
         payment_method = source.get("payment_method", "company")
-        ap_account = "2241" if payment_method == "private_advance" else "2202"
+        ap_account = OTHER_PAYABLES if payment_method == "private_advance" else ACCOUNTS_PAYABLE
 
         lines = []
         if inventory_cost > 0:
-            lines.append({"account_code": source.get('inventory_account_code', '1405'), "debit": inventory_cost, "credit": Decimal("0")})
+            lines.append({"account_code": source.get('inventory_account_code', INVENTORY_GOODS), "debit": inventory_cost, "credit": Decimal("0")})
         if service_cost > 0:
-            lines.append({"account_code": "6601", "debit": service_cost, "credit": Decimal("0")})
+            lines.append({"account_code": ADMINISTRATIVE_EXPENSES, "debit": service_cost, "credit": Decimal("0")})
         if enable_vat_deduction and tax_amount > 0:
-            lines.append({"account_code": "222102", "debit": tax_amount, "credit": Decimal("0")})
+            lines.append({"account_code": VAT_INPUT, "debit": tax_amount, "credit": Decimal("0")})
         if payment_method == "private_advance":
             # 个人垫付贷 2241，往来维度是垫付人而非供应商（与 _build_payment/_build_asset_purchase 一致）
             lines.append({"account_code": ap_account, "debit": Decimal("0"), "credit": total_with_tax,
@@ -354,16 +355,16 @@ class JournalEngine:
 
         amount = Decimal(str(source["amount"]))
         partner_id = source.get("partner_id")
-        cr_line = {"account_code": "1122", "debit": Decimal("0"), "credit": amount}
+        cr_line = {"account_code": ACCOUNTS_RECEIVABLE, "debit": Decimal("0"), "credit": amount}
         if partner_id is not None:
             cr_line["partner_id"] = partner_id
             cr_line["partner_type"] = "customer"
 
         bank_account_id = source.get("bank_account_id")
         if bank_account_id is not None:
-            dr_line = {"account_code": "1002", "debit": amount, "credit": Decimal("0")}
+            dr_line = {"account_code": BANK_DEPOSITS, "debit": amount, "credit": Decimal("0")}
         else:
-            dr_line = {"account_code": "1001", "debit": amount, "credit": Decimal("0")}
+            dr_line = {"account_code": CASH_ON_HAND, "debit": amount, "credit": Decimal("0")}
 
         return [
             dr_line,
@@ -377,16 +378,16 @@ class JournalEngine:
         withholding_tax = Decimal(str(source.get("withholding_tax_amount", 0) or 0))
         partner_id = source.get("partner_id")
         partner_type = source.get("partner_type", "supplier")
-        debit_account = source.get("debit_account_code", "2202")
+        debit_account = source.get("debit_account_code", ACCOUNTS_PAYABLE)
         payment_method = source.get("payment_method", "company")
         private_advance = payment_method == "private_advance"
         bank_account_id = source.get("bank_account_id")
 
         def credit_line(value):
             if private_advance:
-                return {"account_code": "2241", "debit": Decimal("0"), "credit": value,
+                return {"account_code": OTHER_PAYABLES, "debit": Decimal("0"), "credit": value,
                         "partner_type": "advancer"}
-            cash_code = "1002" if bank_account_id is not None else "1001"
+            cash_code = BANK_DEPOSITS if bank_account_id is not None else CASH_ON_HAND
             return {"account_code": cash_code, "debit": Decimal("0"), "credit": value}
 
         # 缴税等场景可由申报快照派生多个借方科目（如附加税三税种一张缴款书）
@@ -428,7 +429,7 @@ class JournalEngine:
         # 贷方2:应交个人所得税(代扣金额) — 仅工资场景有值
         # 业务因果链 E:发放工资时借2211(应发)、贷1002(实发)、贷222108(代扣个税)
         if withholding_tax > 0:
-            withholding_account = source.get("withholding_tax_account_code", "222108")
+            withholding_account = source.get("withholding_tax_account_code", IIT_PAYABLE)
             lines.append({"account_code": withholding_account, "debit": Decimal("0"), "credit": withholding_tax})
 
         return lines, "BNK", {"balance_check": True}
@@ -438,12 +439,12 @@ class JournalEngine:
 
         amount = Decimal(str(source["amount"]))
         bank_account_id = source.get("bank_account_id")
-        credit_account = source.get("credit_account_code", "2202")
+        credit_account = source.get("credit_account_code", ACCOUNTS_PAYABLE)
 
         if bank_account_id is not None:
             lines = [
                 {"account_code": source["expense_account_code"], "debit": amount, "credit": Decimal("0")},
-                {"account_code": "1002", "debit": Decimal("0"), "credit": amount},
+                {"account_code": BANK_DEPOSITS, "debit": Decimal("0"), "credit": amount},
             ]
         else:
             lines = [
@@ -470,8 +471,8 @@ class JournalEngine:
         net_value = Decimal(str(source["net_value"]))
         disposal_price = Decimal(str(source.get("disposal_price", 0)))
         diff = Decimal(str(source.get("diff", disposal_price - net_value)))
-        asset_account_code = source.get("asset_account_code", "1601")
-        contra_account_code = source.get("contra_account_code", "1602")
+        asset_account_code = source.get("asset_account_code", FIXED_ASSETS)
+        contra_account_code = source.get("contra_account_code", ACCUMULATED_DEPRECIATION)
 
         lines = [
             {"account_code": contra_account_code, "debit": accumulated, "credit": Decimal("0")},
@@ -480,14 +481,14 @@ class JournalEngine:
 
         # 收到的处置款 → 借:银行存款
         if disposal_price > 0:
-            lines.append({"account_code": "1002", "debit": disposal_price, "credit": Decimal("0")})
+            lines.append({"account_code": BANK_DEPOSITS, "debit": disposal_price, "credit": Decimal("0")})
 
         if diff > 0:
             # 赚了：贷:6301（营业外收入）— 小企业准则不计入资产处置损益
-            lines.append({"account_code": "6301", "debit": Decimal("0"), "credit": diff})
+            lines.append({"account_code": NON_OPERATING_INCOME, "debit": Decimal("0"), "credit": diff})
         elif diff < 0:
             # 亏了：借:6701（营业外支出）
-            lines.append({"account_code": "6701", "debit": abs(diff), "credit": Decimal("0")})
+            lines.append({"account_code": NON_OPERATING_EXPENSES, "debit": abs(diff), "credit": Decimal("0")})
 
         return lines, "FA", {"balance_check": True}
 
@@ -520,10 +521,10 @@ class JournalEngine:
 
         # 贷方科目：个人垫付贷 2241 其他应付款，公司采购贷 2202 应付账款
         if payment_method == "private_advance":
-            credit_code = "2241"
+            credit_code = OTHER_PAYABLES
             partner_type = "advancer"
         else:
-            credit_code = "2202"
+            credit_code = ACCOUNTS_PAYABLE
             # 无供应商名称的资产采购按资产本身挂往来（同费用挂 expense 的惯例），
             # 由调用方显式传入；未传时保持 supplier 口径。
             partner_type = source.get("partner_type") or "supplier"
@@ -534,7 +535,7 @@ class JournalEngine:
              "partner_id": partner_id, "partner_type": partner_type},
         ]
         if enable_vat_deduction and tax_amount > 0:
-            lines.insert(1, {"account_code": "222102", "debit": tax_amount, "credit": Decimal("0")})
+            lines.insert(1, {"account_code": VAT_INPUT, "debit": tax_amount, "credit": Decimal("0")})
 
         return lines, "GEN", {"balance_check": True}
 
@@ -568,13 +569,13 @@ class JournalEngine:
         direction = source["direction"]
         if direction == "inflow":
             return [
-                {"account_code": "1002", "debit": amount, "credit": Decimal("0")},
+                {"account_code": BANK_DEPOSITS, "debit": amount, "credit": Decimal("0")},
                 {"account_code": source["counter_account"], "debit": Decimal("0"), "credit": amount},
             ], "GEN", {"balance_check": True}
         else:
             return [
                 {"account_code": source["counter_account"], "debit": amount, "credit": Decimal("0")},
-                {"account_code": "1002", "debit": Decimal("0"), "credit": amount},
+                {"account_code": BANK_DEPOSITS, "debit": Decimal("0"), "credit": amount},
             ], "GEN", {"balance_check": True}
 
     def _build_tax_surcharge(self, source):
@@ -619,21 +620,21 @@ class JournalEngine:
         tax_amount = Decimal(str(source["tax_amount"]))
         cost_return = Decimal(str(source["cost_return"]))
         taxpayer_type = source.get("taxpayer_type", "general")
-        tax_code = "222103" if taxpayer_type == "small_scale" else "222101"
+        tax_code = VAT_SMALL_SCALE if taxpayer_type == "small_scale" else VAT_OUTPUT
 
         lines = [
             # 冲减收入：借 6001
-            {"account_code": "6001", "debit": total_without_tax, "credit": Decimal("0")},
+            {"account_code": MAIN_BUSINESS_INCOME, "debit": total_without_tax, "credit": Decimal("0")},
             # 冲减销项税：借 222101/222103
             {"account_code": tax_code, "debit": tax_amount, "credit": Decimal("0")},
             # 冲减应收：贷 1122
-            {"account_code": "1122", "debit": Decimal("0"), "credit": total_with_tax,
+            {"account_code": ACCOUNTS_RECEIVABLE, "debit": Decimal("0"), "credit": total_with_tax,
              "partner_id": source["partner_id"], "partner_type": "customer"},
         ]
         # 库存回补 + 冲减成本
         if cost_return > 0:
-            lines.append({"account_code": "1405", "debit": cost_return, "credit": Decimal("0")})
-            lines.append({"account_code": "6401", "debit": Decimal("0"), "credit": cost_return})
+            lines.append({"account_code": INVENTORY_GOODS, "debit": cost_return, "credit": Decimal("0")})
+            lines.append({"account_code": MAIN_BUSINESS_COST, "debit": Decimal("0"), "credit": cost_return})
 
         return lines, "SRET", {"balance_check": True}
 
@@ -665,14 +666,14 @@ class JournalEngine:
 
         lines = [
             # 冲减应付：借 2202
-            {"account_code": "2202", "debit": total_with_tax, "credit": Decimal("0"),
+            {"account_code": ACCOUNTS_PAYABLE, "debit": total_with_tax, "credit": Decimal("0"),
              "partner_id": source["partner_id"], "partner_type": "supplier"},
             # 库存退回：贷 1405
-            {"account_code": "1405", "debit": Decimal("0"), "credit": inventory_cost_return},
+            {"account_code": INVENTORY_GOODS, "debit": Decimal("0"), "credit": inventory_cost_return},
         ]
         # 进项税额转出（仅一般纳税人）
         if enable_vat_deduction and tax_return > 0:
-            lines.append({"account_code": "222102", "debit": Decimal("0"), "credit": tax_return})
+            lines.append({"account_code": VAT_INPUT, "debit": Decimal("0"), "credit": tax_return})
 
         return lines, "PRET", {"balance_check": True}
 

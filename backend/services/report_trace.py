@@ -34,6 +34,7 @@ from services.knowledge_rules import describe_rule_refs
 from services.report_metrics import review_history_rows
 from services.report_versions import current_report
 from utils import _d, Q2, end_of_day
+from account_codes import ACCUMULATED_DEPRECIATION, ADMINISTRATIVE_EXPENSES, ASSET_DISPOSAL_GAINS, CITY_CONSTRUCTION_TAX_PAYABLE, CONSUMPTION_TAX_PAYABLE, EDUCATION_SURCHARGE_PAYABLE, ENVIRONMENTAL_PROTECTION_TAX_PAYABLE, FINANCIAL_EXPENSES, IIT_PAYABLE, INCOME_TAX_EXPENSE, INCOME_TAX_PAYABLE, INVENTORY_GOODS, LAND_VALUE_ADDED_TAX_PAYABLE, LOCAL_EDUCATION_SURCHARGE_PAYABLE, MAIN_BUSINESS_COST, MAIN_BUSINESS_INCOME, NON_OPERATING_EXPENSES, NON_OPERATING_INCOME, OTHER_BUSINESS_INCOME, OTHER_PAYABLES, PROFIT_DISTRIBUTION, PROFIT_FOR_YEAR, PROPERTY_TAX_PAYABLE, RAW_MATERIALS, RESOURCE_TAX_PAYABLE, RETAINED_EARNINGS, SELLING_EXPENSES, STAMP_DUTY_PAYABLE, TAXES_AND_SURCHARGES_EXPENSE, TAX_LATE_FEE_EXPENSE, TAX_SURCHARGE_CITY_CONSTRUCTION, TAX_SURCHARGE_CONSUMPTION, TAX_SURCHARGE_EDUCATION, TAX_SURCHARGE_ENVIRONMENTAL, TAX_SURCHARGE_LAND_VALUE_ADDED, TAX_SURCHARGE_LOCAL_EDUCATION, TAX_SURCHARGE_PROPERTY, TAX_SURCHARGE_RESOURCE, TAX_SURCHARGE_STAMP_DUTY, TAX_SURCHARGE_URBAN_LAND_USE, TAX_SURCHARGE_VEHICLE_AND_VESSEL, URBAN_LAND_USE_TAX_PAYABLE, VAT_INPUT, VAT_OUTPUT, VAT_SMALL_SCALE, VAT_UNPAID, VAT_UNPAID_TRANSFER, VEHICLE_AND_VESSEL_TAX_PAYABLE
 
 logger = logging.getLogger('inventory')
 
@@ -53,10 +54,10 @@ BALANCE_SHEET_FIELDS = {field.key: field for field in BALANCE_SHEET}
 # 应交税费明细科目到税种目标的映射；只覆盖 #36 已有税种规则的核心税种。
 # 消费税、资源税等科目只取科目规则，不硬套到增值税/附加税目标。
 ACCOUNT_TAX_TYPES = {
-    '222101': 'vat', '222102': 'vat', '222103': 'vat',
-    '222106': 'vat', '222107': 'vat',
-    '222105': 'cit', '222108': 'iit',
-    '222110': 'surcharge', '222111': 'surcharge', '222112': 'surcharge',
+    VAT_OUTPUT: 'vat', VAT_INPUT: 'vat', VAT_SMALL_SCALE: 'vat',
+    VAT_UNPAID_TRANSFER: 'vat', VAT_UNPAID: 'vat',
+    INCOME_TAX_PAYABLE: 'cit', IIT_PAYABLE: 'iit',
+    CITY_CONSTRUCTION_TAX_PAYABLE: 'surcharge', EDUCATION_SURCHARGE_PAYABLE: 'surcharge', LOCAL_EDUCATION_SURCHARGE_PAYABLE: 'surcharge',
 }
 # 利润表行到税种目标：金额没有税种明细科目时仍能引用对应税种规则。
 LINE_TAX_TYPES = {
@@ -323,40 +324,40 @@ def _components_balance_sheet(db: Session, sn: LedgerSnapshot, statement: str, l
 
 # 利润表取数键 → 科目和正常方向；与 income_statement.py 的取数口径一致。
 IS_SIMPLE_SOURCES = {
-    'revenue': (('6001', 'credit'), ('6051', 'credit')),
-    'cost_of_goods_sold': (('6401', 'debit'),),
-    'tax_surcharges': (('6403', 'debit'),),
-    'consumption_tax': (('640301', 'debit'),),
-    'urban_construction_tax_l1': (('640302', 'debit'),),
-    'education_surcharge_l1': (('640303', 'debit'),),
-    'local_education_surcharge_l1': (('640304', 'debit'),),
-    'resource_tax': (('640305', 'debit'),),
-    'land_appreciation_tax': (('640306', 'debit'),),
-    'property_tax': (('640307', 'debit'),),
-    'land_use_tax': (('640308', 'debit'),),
-    'vehicle_vessel_tax': (('640309', 'debit'),),
-    'stamp_tax': (('640310', 'debit'),),
-    'environmental_tax': (('640311', 'debit'),),
-    'selling_expenses': (('6602', 'debit'),),
-    'administrative_expenses': (('6601', 'debit'),),
-    'financial_expenses': (('6603', 'debit'),),
-    'non_operating_income': (('6301', 'credit_net'), ('6111', 'credit_net')),
-    'non_operating_expense': (('6701', 'net'), ('6711', 'net')),
-    'tax_late_fee': (('6711', 'net'),),
-    'income_tax_expense': (('6801', 'debit'),),
+    'revenue': ((MAIN_BUSINESS_INCOME, 'credit'), (OTHER_BUSINESS_INCOME, 'credit')),
+    'cost_of_goods_sold': ((MAIN_BUSINESS_COST, 'debit'),),
+    'tax_surcharges': ((TAXES_AND_SURCHARGES_EXPENSE, 'debit'),),
+    'consumption_tax': ((TAX_SURCHARGE_CONSUMPTION, 'debit'),),
+    'urban_construction_tax_l1': ((TAX_SURCHARGE_CITY_CONSTRUCTION, 'debit'),),
+    'education_surcharge_l1': ((TAX_SURCHARGE_EDUCATION, 'debit'),),
+    'local_education_surcharge_l1': ((TAX_SURCHARGE_LOCAL_EDUCATION, 'debit'),),
+    'resource_tax': ((TAX_SURCHARGE_RESOURCE, 'debit'),),
+    'land_appreciation_tax': ((TAX_SURCHARGE_LAND_VALUE_ADDED, 'debit'),),
+    'property_tax': ((TAX_SURCHARGE_PROPERTY, 'debit'),),
+    'land_use_tax': ((TAX_SURCHARGE_URBAN_LAND_USE, 'debit'),),
+    'vehicle_vessel_tax': ((TAX_SURCHARGE_VEHICLE_AND_VESSEL, 'debit'),),
+    'stamp_tax': ((TAX_SURCHARGE_STAMP_DUTY, 'debit'),),
+    'environmental_tax': ((TAX_SURCHARGE_ENVIRONMENTAL, 'debit'),),
+    'selling_expenses': ((SELLING_EXPENSES, 'debit'),),
+    'administrative_expenses': ((ADMINISTRATIVE_EXPENSES, 'debit'),),
+    'financial_expenses': ((FINANCIAL_EXPENSES, 'debit'),),
+    'non_operating_income': ((NON_OPERATING_INCOME, 'credit_net'), (ASSET_DISPOSAL_GAINS, 'credit_net')),
+    'non_operating_expense': ((NON_OPERATING_EXPENSES, 'net'), (TAX_LATE_FEE_EXPENSE, 'net')),
+    'tax_late_fee': ((TAX_LATE_FEE_EXPENSE, 'net'),),
+    'income_tax_expense': ((INCOME_TAX_EXPENSE, 'debit'),),
 }
 IS_SURCHARGE_SUB_CODES = (
-    '640301', '640302', '640303', '640304', '640305', '640306',
-    '640307', '640308', '640309', '640310', '640311',
+    TAX_SURCHARGE_CONSUMPTION, TAX_SURCHARGE_CITY_CONSTRUCTION, TAX_SURCHARGE_EDUCATION, TAX_SURCHARGE_LOCAL_EDUCATION, TAX_SURCHARGE_RESOURCE, TAX_SURCHARGE_LAND_VALUE_ADDED,
+    TAX_SURCHARGE_PROPERTY, TAX_SURCHARGE_URBAN_LAND_USE, TAX_SURCHARGE_VEHICLE_AND_VESSEL, TAX_SURCHARGE_STAMP_DUTY, TAX_SURCHARGE_ENVIRONMENTAL,
 )
 IS_EXPENSE_DETAILS = {
     # 只认“商品维修费”，与生成器 _confirmed_expense_details 的类别映射一致；
     # “维修”类费用生成器不计入第 12 行，这里多算会触发缩放虚构金额。
-    'goods_repair': (('6602',), {'商品维修费'}),
-    'advertising': (('6602',), {'广告费', '业务宣传费', '广告费和业务宣传费'}),
-    'startup': (('6601',), {'开办费'}),
-    'entertainment': (('6601',), {'业务招待费'}),
-    'research': (('6601',), {'研究费用', '研发费'}),
+    'goods_repair': ((SELLING_EXPENSES,), {'商品维修费'}),
+    'advertising': ((SELLING_EXPENSES,), {'广告费', '业务宣传费', '广告费和业务宣传费'}),
+    'startup': ((ADMINISTRATIVE_EXPENSES,), {'开办费'}),
+    'entertainment': ((ADMINISTRATIVE_EXPENSES,), {'业务招待费'}),
+    'research': ((ADMINISTRATIVE_EXPENSES,), {'研究费用', '研发费'}),
 }
 IS_COMPOSITE_KEYS = {
     'operating_profit': ('revenue', 'cost_of_goods_sold', 'tax_surcharges',
@@ -456,7 +457,7 @@ def _interest_net_amounts(db: Session, sn: LedgerSnapshot, start, end) -> dict:
 
     行金额只含 inflow 利息；把手续费等 6603 全额算进来会触发缩放虚构金额。
     """
-    _debit, _credit, ids = sn.trace_pnl_dc('6603', start, end)
+    _debit, _credit, ids = sn.trace_pnl_dc(FINANCIAL_EXPENSES, start, end)
     rows = _aml_rows(db, ids)
     keep = _bank_interest_move_ids(db, [move.id for _line, move, _account in rows])
     amounts = {}
@@ -700,7 +701,7 @@ def _stock_components(snapshot):
             continue
         components.append({
             'label': f'库存商品 #{product_id}', 'amount': format_amount(value),
-            'period': None, 'account_code': '1405', 'rule_ids': [],
+            'period': None, 'account_code': INVENTORY_GOODS, 'rule_ids': [],
             'sources': [{'source_type': 'business_fact', 'source_id': str(product_id),
                          'verification': 'system_query', 'amount': format_amount(value),
                          'period': None, 'note': '库存流水按商品汇总'}],
@@ -710,13 +711,13 @@ def _stock_components(snapshot):
 
 
 def _components_other_payable(db: Session, sn: LedgerSnapshot):
-    _value, ids = sn.trace_crd('2241')
+    _value, ids = sn.trace_crd(OTHER_PAYABLES)
     return _group_components(db, ids, 'credit', group_by_source=True)
 
 
 def _components_inventory(db: Session, sn: LedgerSnapshot):
     ids = []
-    for code in ('1403', '1405', '1402', '1411'):
+    for code in (RAW_MATERIALS, INVENTORY_GOODS, '1402', '1411'):
         _dbt, _crd, line_ids = sn.trace_cum_dc(code)
         ids.extend(line_ids)
     if ids:
@@ -729,23 +730,23 @@ def _components_tax_payable(db: Session, sn: LedgerSnapshot):
     vat_credit = Decimal('0')
     vat_debit = Decimal('0')
     vat_ids = []
-    for code in ('222101', '222103', '222107'):
+    for code in (VAT_OUTPUT, VAT_SMALL_SCALE, VAT_UNPAID):
         d, c, ids = sn.trace_cum_dc(code)
         vat_credit += c - d
         vat_ids.extend(ids)
-    for code in ('222102', '222106'):
+    for code in (VAT_INPUT, VAT_UNPAID_TRANSFER):
         d, c, ids = sn.trace_cum_dc(code)
         vat_debit += d - c
         vat_ids.extend(ids)
     if vat_credit - vat_debit != 0:
         components.extend(_group_components(db, vat_ids, 'credit'))
     surcharge_ids = []
-    for code in ('222110', '222111', '222112', '222113', '222114', '222115',
-                 '222116', '222117', '222118', '222119', '222120'):
+    for code in (CITY_CONSTRUCTION_TAX_PAYABLE, EDUCATION_SURCHARGE_PAYABLE, LOCAL_EDUCATION_SURCHARGE_PAYABLE, CONSUMPTION_TAX_PAYABLE, RESOURCE_TAX_PAYABLE, LAND_VALUE_ADDED_TAX_PAYABLE,
+                 PROPERTY_TAX_PAYABLE, URBAN_LAND_USE_TAX_PAYABLE, VEHICLE_AND_VESSEL_TAX_PAYABLE, STAMP_DUTY_PAYABLE, ENVIRONMENTAL_PROTECTION_TAX_PAYABLE):
         _dbt, _crd, ids = sn.trace_cum_dc(code)
         surcharge_ids.extend(ids)
     components.extend(_group_components(db, surcharge_ids, 'credit'))
-    for code in ('222105', '222108'):
+    for code in (INCOME_TAX_PAYABLE, IIT_PAYABLE):
         _dbt, _crd, ids = sn.trace_cum_dc(code)
         components.extend(_group_components(db, ids, 'credit'))
     return components
@@ -755,13 +756,13 @@ def _components_pl(db: Session, sn: LedgerSnapshot):
     """未月结时当期净利润的组成项：收入取贷方，成本费用取借方并转负。"""
     components = []
     revenue_ids = []
-    for code in ('6001', '6051', '6301', '6111'):
+    for code in (MAIN_BUSINESS_INCOME, OTHER_BUSINESS_INCOME, NON_OPERATING_INCOME, ASSET_DISPOSAL_GAINS):
         _dbt, _crd, ids = sn.trace_cum_dc(code)
         revenue_ids.extend(ids)
     components.extend(_group_components(db, revenue_ids, 'credit'))
     expense_ids = []
-    for code in ('6401', '6403', '6601', '6602', '6603', '6801', '6701', '6711'):
-        if code == '6403':
+    for code in (MAIN_BUSINESS_COST, TAXES_AND_SURCHARGES_EXPENSE, ADMINISTRATIVE_EXPENSES, SELLING_EXPENSES, FINANCIAL_EXPENSES, INCOME_TAX_EXPENSE, NON_OPERATING_EXPENSES, TAX_LATE_FEE_EXPENSE):
+        if code == TAXES_AND_SURCHARGES_EXPENSE:
             _dbt, _crd, ids = sn.trace_cum_dc_prefix(code)
         else:
             _dbt, _crd, ids = sn.trace_cum_dc(code)
@@ -782,7 +783,7 @@ def _components_retained(db: Session, sn: LedgerSnapshot):
         components.append(opening)
     current_year_ids = []
     current_year_profit = Decimal('0')
-    for code in ('4103', '4104', '3004'):
+    for code in (PROFIT_FOR_YEAR, PROFIT_DISTRIBUTION, RETAINED_EARNINGS):
         d, c, ids = sn.trace_cum_dc(code)
         current_year_profit += c - d
         current_year_ids.extend(ids)
@@ -793,7 +794,7 @@ def _components_retained(db: Session, sn: LedgerSnapshot):
 
 
 def _components_income_tax_expense(db: Session, sn: LedgerSnapshot, start, end):
-    _dbt, _crd, ids = sn.trace_pnl_dc('6801', start, end)
+    _dbt, _crd, ids = sn.trace_pnl_dc(INCOME_TAX_EXPENSE, start, end)
     return _group_components(db, ids, 'debit', group_by_source=True)
 
 
@@ -812,7 +813,7 @@ def _components_non_operating(db: Session, sn: LedgerSnapshot, start, end) -> li
         db, sn.ledger, sn._account_id, start, end)
     groups = {}
     for line in classification.lines:
-        label = '营业外支出—税收滞纳金' if line.code == '6711' else '营业外支出—其他'
+        label = '营业外支出—税收滞纳金' if line.code == TAX_LATE_FEE_EXPENSE else '营业外支出—其他'
         group = groups.setdefault(line.code, {
             'label': label, 'account_code': line.code, 'amount': Decimal('0'),
             'sources': [], 'dates': [],
@@ -842,7 +843,7 @@ def _components_tax_late_fee(db: Session, sn: LedgerSnapshot, start, end) -> lis
         db, sn.ledger, sn._account_id, start, end)
     groups = {}
     for line in classification.lines:
-        if line.code != '6711':
+        if line.code != TAX_LATE_FEE_EXPENSE:
             continue
         if line.advance_id:
             key = ('advance', line.advance_id)
@@ -876,7 +877,7 @@ def _components_tax_late_fee(db: Session, sn: LedgerSnapshot, start, end) -> lis
         components.append({
             'label': group['label'], 'amount': format_amount(group['amount']),
             'period': max((item for item in group['dates'] if item), default=None),
-            'account_code': '6711', 'rule_ids': [],
+            'account_code': TAX_LATE_FEE_EXPENSE, 'rule_ids': [],
             'sources': group['sources'], 'note': group['note'],
         })
     return components
@@ -1574,7 +1575,7 @@ def _synthetic_components(db: Session, warning: ReportWarning) -> list[dict]:
         'label': f"{row.get('asset_name') or label or '固定资产'} 缺折旧",
         'amount': '待确认',
         'period': '、'.join(row.get('periods') or []),
-        'account_code': '1602',
+        'account_code': ACCUMULATED_DEPRECIATION,
         'rule_ids': ['ACC-GL-1602'],
         'tax_rule_ids': [],
         'gap_reason': '',

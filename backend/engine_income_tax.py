@@ -20,6 +20,7 @@ from policy.policy_engine import calculate_income_tax as policy_income_tax
 from policy.income_tax_facts import load_income_tax_facts
 from utils import Q2
 from utils.period import parse_period
+from account_codes import INCOME_TAX_PAYABLE, TAXES_AND_SURCHARGES_EXPENSE
 
 
 @dataclass
@@ -70,7 +71,7 @@ class IncomeTaxEngine:
         for code in EXPENSE_CODES:
             d, c, _ = sn.trace_pnl_dc(code, year_start, close_dt)
             net = d - c
-            if code == "6403" and net == Decimal("0"):
+            if code == TAXES_AND_SURCHARGES_EXPENSE and net == Decimal("0"):
                 for sub in SURCHARGE_SUB_CODES:
                     sd, sc, _ = sn.trace_pnl_dc(sub, year_start, close_dt)
                     net += sd - sc
@@ -85,7 +86,7 @@ class IncomeTaxEngine:
         cumulative_profit = compute_cumulative_profit(sn, year_start, close_dt)
 
         # ── 2. 已计提 ──
-        posted_d, posted_c, move_ids = sn.trace_per_dc("222105", year_start, close_dt)
+        posted_d, posted_c, move_ids = sn.trace_per_dc(INCOME_TAX_PAYABLE, year_start, close_dt)
         posted = (posted_c - posted_d).quantize(Q2)
         posted_trace = {
             "科目": "222105 应交所得税",

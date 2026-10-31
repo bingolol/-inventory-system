@@ -18,6 +18,7 @@ from dataclasses import dataclass, field
 from typing import Dict, List, Optional
 
 from .dsl import RuleViolation
+from account_codes import ACCOUNTS_PAYABLE, ACCOUNTS_RECEIVABLE, ACCUMULATED_AMORTIZATION, ACCUMULATED_DEPRECIATION, ADMINISTRATIVE_EXPENSES, BANK_DEPOSITS, CASH_ON_HAND, CITY_CONSTRUCTION_TAX_PAYABLE, EDUCATION_SURCHARGE_PAYABLE, FINANCIAL_EXPENSES, FIXED_ASSETS, INCOME_TAX_EXPENSE, INCOME_TAX_PAYABLE, INTANGIBLE_ASSETS, INVENTORY_GOODS, LOCAL_EDUCATION_SURCHARGE_PAYABLE, MAIN_BUSINESS_INCOME, NON_OPERATING_EXPENSES, NON_OPERATING_INCOME, OTHER_BUSINESS_INCOME, OTHER_PAYABLES, OTHER_RECEIVABLES, PAYROLL_PAYABLE, PENDING_PROPERTY_GAINS_LOSSES, PRIOR_YEAR_INCOME_TAX_ADJUSTMENT, RAW_MATERIALS, RETAINED_EARNINGS, SELLING_EXPENSES, TAXES_AND_SURCHARGES_EXPENSE, TAX_LATE_FEE_EXPENSE, VAT_OUTPUT, VAT_SMALL_SCALE, VAT_UNPAID, VAT_UNPAID_TRANSFER
 
 
 # ═══════════════════════════════════════════════════════════════
@@ -241,8 +242,8 @@ def _register_default_rules():
         move_type=ET.SALE_ORDER, name="销售订单",
         patterns=[
             AccountPattern(
-                must_have_debit=["1122"],  # 应收账款
-                must_have_credit=["6001", "6051"],  # 营业收入
+                must_have_debit=[ACCOUNTS_RECEIVABLE],  # 应收账款
+                must_have_credit=[MAIN_BUSINESS_INCOME, OTHER_BUSINESS_INCOME],  # 营业收入
                 condition="一般纳税人/小规模销售",
             ),
         ],
@@ -254,13 +255,13 @@ def _register_default_rules():
         move_type=ET.PURCHASE_ORDER, name="采购订单",
         patterns=[
             AccountPattern(
-                must_have_debit=["1403", "1405"],  # 原材料或库存商品
-                must_have_credit=["2202", "2241"],  # 应付账款 或 其他应付款（个人垫付）
+                must_have_debit=[RAW_MATERIALS, INVENTORY_GOODS],  # 原材料或库存商品
+                must_have_credit=[ACCOUNTS_PAYABLE, OTHER_PAYABLES],  # 应付账款 或 其他应付款（个人垫付）
                 condition="采购入库",
             ),
             AccountPattern(
-                must_have_debit=["6601"],  # 主体费用（服务类商品直接费用化）
-                must_have_credit=["2202", "2241"],
+                must_have_debit=[ADMINISTRATIVE_EXPENSES],  # 主体费用（服务类商品直接费用化）
+                must_have_credit=[ACCOUNTS_PAYABLE, OTHER_PAYABLES],
                 condition="采购服务",
             ),
         ],
@@ -272,8 +273,8 @@ def _register_default_rules():
         move_type=ET.SALE_RETURN, name="销售退货",
         patterns=[
             AccountPattern(
-                must_have_debit=["6001", "6051"],  # 红字收入
-                must_have_credit=["1122"],  # 红字应收
+                must_have_debit=[MAIN_BUSINESS_INCOME, OTHER_BUSINESS_INCOME],  # 红字收入
+                must_have_credit=[ACCOUNTS_RECEIVABLE],  # 红字应收
                 condition="销售退货",
             ),
         ],
@@ -285,8 +286,8 @@ def _register_default_rules():
         move_type=ET.PURCHASE_RETURN, name="采购退货",
         patterns=[
             AccountPattern(
-                must_have_debit=["2202"],  # 红字应付
-                must_have_credit=["1405"],  # 红字库存
+                must_have_debit=[ACCOUNTS_PAYABLE],  # 红字应付
+                must_have_credit=[INVENTORY_GOODS],  # 红字库存
                 condition="采购退货",
             ),
         ],
@@ -298,8 +299,8 @@ def _register_default_rules():
         move_type=ET.RECEIPT, name="收款",
         patterns=[
             AccountPattern(
-                must_have_debit=["1001", "1002"],  # 库存现金/银行存款
-                must_have_credit=["1122"],  # 应收账款
+                must_have_debit=[CASH_ON_HAND, BANK_DEPOSITS],  # 库存现金/银行存款
+                must_have_credit=[ACCOUNTS_RECEIVABLE],  # 应收账款
                 condition="客户收款",
             ),
         ],
@@ -311,13 +312,13 @@ def _register_default_rules():
         move_type=ET.PAYMENT, name="付款",
         patterns=[
             AccountPattern(
-                must_have_debit=["2202", "2211", "222", "2241"],  # 应付账款/应付职工薪酬/应交税费/其他应付款
-                must_have_credit=["1001", "1002"],  # 库存现金/银行存款
+                must_have_debit=[ACCOUNTS_PAYABLE, PAYROLL_PAYABLE, "222", OTHER_PAYABLES],  # 应付账款/应付职工薪酬/应交税费/其他应付款
+                must_have_credit=[CASH_ON_HAND, BANK_DEPOSITS],  # 库存现金/银行存款
                 condition="公司账户付款/工资发放/缴税/偿还个人垫付",
             ),
             AccountPattern(
-                must_have_debit=["2202", "2211", "222"],  # 个人垫付不偿还 2241 自身
-                must_have_credit=["2241"],  # 其他应付款（个人垫付）
+                must_have_debit=[ACCOUNTS_PAYABLE, PAYROLL_PAYABLE, "222"],  # 个人垫付不偿还 2241 自身
+                must_have_credit=[OTHER_PAYABLES],  # 其他应付款（个人垫付）
                 condition="个人垫付付款",
             ),
         ],
@@ -330,8 +331,8 @@ def _register_default_rules():
         move_type=ET.EXPENSE, name="费用报销",
         patterns=[
             AccountPattern(
-                must_have_debit=["6601", "6602", "6603", "6403", "6801"],  # 管理/销售/财务/税金及附加/所得税
-                must_have_credit=["1001", "1002", "2202", "2211", "2241"],
+                must_have_debit=[ADMINISTRATIVE_EXPENSES, SELLING_EXPENSES, FINANCIAL_EXPENSES, TAXES_AND_SURCHARGES_EXPENSE, INCOME_TAX_EXPENSE],  # 管理/销售/财务/税金及附加/所得税
+                must_have_credit=[CASH_ON_HAND, BANK_DEPOSITS, ACCOUNTS_PAYABLE, PAYROLL_PAYABLE, OTHER_PAYABLES],
                 condition="费用报销",
             ),
         ],
@@ -343,8 +344,8 @@ def _register_default_rules():
         move_type=ET.DEPRECIATION, name="折旧摊销",
         patterns=[
             AccountPattern(
-                must_have_debit=["6601"],  # 管理费用
-                must_have_credit=["1602", "1702"],  # 累计折旧/累计摊销
+                must_have_debit=[ADMINISTRATIVE_EXPENSES],  # 管理费用
+                must_have_credit=[ACCUMULATED_DEPRECIATION, ACCUMULATED_AMORTIZATION],  # 累计折旧/累计摊销
                 condition="月度折旧摊销",
             ),
         ],
@@ -356,13 +357,13 @@ def _register_default_rules():
         move_type=ET.FIXED_ASSET_PURCHASE, name="固定资产采购",
         patterns=[
             AccountPattern(
-                must_have_debit=["1601"],  # 固定资产
-                must_have_credit=["1001", "1002", "2202"],  # 现金/银行/应付（公司采购）
+                must_have_debit=[FIXED_ASSETS],  # 固定资产
+                must_have_credit=[CASH_ON_HAND, BANK_DEPOSITS, ACCOUNTS_PAYABLE],  # 现金/银行/应付（公司采购）
                 condition="固定资产采购-公司付款",
             ),
             AccountPattern(
-                must_have_debit=["1601"],  # 固定资产
-                must_have_credit=["2241"],  # 其他应付款（个人垫付）
+                must_have_debit=[FIXED_ASSETS],  # 固定资产
+                must_have_credit=[OTHER_PAYABLES],  # 其他应付款（个人垫付）
                 condition="固定资产采购-个人垫付",
             ),
         ],
@@ -374,13 +375,13 @@ def _register_default_rules():
         move_type=ET.INTANGIBLE_ASSET_PURCHASE, name="无形资产采购",
         patterns=[
             AccountPattern(
-                must_have_debit=["1701"],  # 无形资产
-                must_have_credit=["1001", "1002", "2202"],  # 现金/银行/应付（公司采购）
+                must_have_debit=[INTANGIBLE_ASSETS],  # 无形资产
+                must_have_credit=[CASH_ON_HAND, BANK_DEPOSITS, ACCOUNTS_PAYABLE],  # 现金/银行/应付（公司采购）
                 condition="无形资产采购-公司付款",
             ),
             AccountPattern(
-                must_have_debit=["1701"],  # 无形资产
-                must_have_credit=["2241"],  # 其他应付款（个人垫付）
+                must_have_debit=[INTANGIBLE_ASSETS],  # 无形资产
+                must_have_credit=[OTHER_PAYABLES],  # 其他应付款（个人垫付）
                 condition="无形资产采购-个人垫付",
             ),
         ],
@@ -392,7 +393,7 @@ def _register_default_rules():
         move_type=ET.TAX_SURCHARGE, name="附加税计提",
         patterns=[
             AccountPattern(
-                must_have_debit=["6403"],  # 税金及附加
+                must_have_debit=[TAXES_AND_SURCHARGES_EXPENSE],  # 税金及附加
                 must_have_credit=["222"],  # 应交税费（222110/222111/222112等）
                 condition="月度附加税计提",
             ),
@@ -405,8 +406,8 @@ def _register_default_rules():
         move_type=ET.TAX_INCOME, name="所得税计提",
         patterns=[
             AccountPattern(
-                must_have_debit=["6801"],  # 所得税费用
-                must_have_credit=["222105"],  # 应交所得税
+                must_have_debit=[INCOME_TAX_EXPENSE],  # 所得税费用
+                must_have_credit=[INCOME_TAX_PAYABLE],  # 应交所得税
                 condition="所得税计提",
             ),
         ],
@@ -418,8 +419,8 @@ def _register_default_rules():
         move_type=ET.TAX_INCOME_REVERSAL, name="所得税冲回",
         patterns=[
             AccountPattern(
-                must_have_debit=["222105"],  # 应交所得税
-                must_have_credit=["6801"],  # 所得税费用
+                must_have_debit=[INCOME_TAX_PAYABLE],  # 应交所得税
+                must_have_credit=[INCOME_TAX_EXPENSE],  # 所得税费用
                 condition="所得税冲回",
             ),
         ],
@@ -430,7 +431,7 @@ def _register_default_rules():
     register_journal_rule(JournalRule(
         move_type=ET.TAX_INCOME_PRIOR_YEAR, name="以前年度所得税补提",
         patterns=[
-            AccountPattern(must_have_debit=["6901"], must_have_credit=["222105"],
+            AccountPattern(must_have_debit=[PRIOR_YEAR_INCOME_TAX_ADJUSTMENT], must_have_credit=[INCOME_TAX_PAYABLE],
                            condition="以前年度补提"),
         ],
         description="以前年度补提所得税必须借以前年度损益调整(6901)、贷应交所得税(222105)",
@@ -438,7 +439,7 @@ def _register_default_rules():
     register_journal_rule(JournalRule(
         move_type=ET.TAX_INCOME_PRIOR_YEAR_REVERSAL, name="以前年度所得税冲回",
         patterns=[
-            AccountPattern(must_have_debit=["222105"], must_have_credit=["6901"],
+            AccountPattern(must_have_debit=[INCOME_TAX_PAYABLE], must_have_credit=[PRIOR_YEAR_INCOME_TAX_ADJUSTMENT],
                            condition="以前年度冲回"),
         ],
         description="以前年度冲回所得税必须借应交所得税(222105)、贷以前年度损益调整(6901)",
@@ -446,7 +447,7 @@ def _register_default_rules():
     register_journal_rule(JournalRule(
         move_type=ET.TAX_INCOME_PRIOR_YEAR_CLOSE, name="以前年度损益结转",
         patterns=[
-            AccountPattern(must_have_debit=["3004"], must_have_credit=["6901"],
+            AccountPattern(must_have_debit=[RETAINED_EARNINGS], must_have_credit=[PRIOR_YEAR_INCOME_TAX_ADJUSTMENT],
                            condition="以前年度损益调整结转未分配利润"),
         ],
         description="以前年度损益调整结转必须借未分配利润(3004)、贷以前年度损益调整(6901)",
@@ -454,7 +455,7 @@ def _register_default_rules():
     register_journal_rule(JournalRule(
         move_type=ET.TAX_INCOME_PRIOR_YEAR_CLOSE_REVERSAL, name="以前年度损益结转冲回",
         patterns=[
-            AccountPattern(must_have_debit=["6901"], must_have_credit=["3004"],
+            AccountPattern(must_have_debit=[PRIOR_YEAR_INCOME_TAX_ADJUSTMENT], must_have_credit=[RETAINED_EARNINGS],
                            condition="以前年度冲回后结转"),
         ],
         description="以前年度冲回后结转必须借以前年度损益调整(6901)、贷未分配利润(3004)",
@@ -464,7 +465,7 @@ def _register_default_rules():
     register_journal_rule(JournalRule(
         move_type=ET.INVENTORY_LOSS, name="库存盘亏过渡",
         patterns=[
-            AccountPattern(must_have_debit=["1901"], must_have_credit=["1405"],
+            AccountPattern(must_have_debit=[PENDING_PROPERTY_GAINS_LOSSES], must_have_credit=[INVENTORY_GOODS],
                            condition="盘亏待审批"),
         ],
         description="盘亏过渡必须借待处理财产损溢(1901)、贷库存商品(1405)",
@@ -472,7 +473,7 @@ def _register_default_rules():
     register_journal_rule(JournalRule(
         move_type=ET.INVENTORY_GAIN, name="库存盘盈过渡",
         patterns=[
-            AccountPattern(must_have_debit=["1405"], must_have_credit=["1901"],
+            AccountPattern(must_have_debit=[INVENTORY_GOODS], must_have_credit=[PENDING_PROPERTY_GAINS_LOSSES],
                            condition="盘盈待审批"),
         ],
         description="盘盈过渡必须借库存商品(1405)、贷待处理财产损溢(1901)",
@@ -480,7 +481,7 @@ def _register_default_rules():
     register_journal_rule(JournalRule(
         move_type=ET.INVENTORY_LOSS_APPROVED, name="库存盘亏审批转销",
         patterns=[
-            AccountPattern(must_have_debit=["6601", "1221", "6701"], must_have_credit=["1901"],
+            AccountPattern(must_have_debit=[ADMINISTRATIVE_EXPENSES, OTHER_RECEIVABLES, NON_OPERATING_EXPENSES], must_have_credit=[PENDING_PROPERTY_GAINS_LOSSES],
                            condition="管理责任/赔偿/非常损失"),
         ],
         description="盘亏审批转销必须借费用(6601)/其他应收款(1221)/营业外支出(6701)、贷待处理财产损溢(1901)",
@@ -488,7 +489,7 @@ def _register_default_rules():
     register_journal_rule(JournalRule(
         move_type=ET.INVENTORY_GAIN_APPROVED, name="库存盘盈审批转销",
         patterns=[
-            AccountPattern(must_have_debit=["1901"], must_have_credit=["6601", "6301"],
+            AccountPattern(must_have_debit=[PENDING_PROPERTY_GAINS_LOSSES], must_have_credit=[ADMINISTRATIVE_EXPENSES, NON_OPERATING_INCOME],
                            condition="盘盈转销"),
         ],
         description="盘盈审批转销必须借待处理财产损溢(1901)、贷管理费用(6601)/营业外收入(6301)",
@@ -499,8 +500,8 @@ def _register_default_rules():
         move_type=ET.VAT_TRANSFER_OUT, name="VAT转出",
         patterns=[
             AccountPattern(
-                must_have_debit=["222106"],  # 转出未交增值税
-                must_have_credit=["222107"],  # 未交增值税
+                must_have_debit=[VAT_UNPAID_TRANSFER],  # 转出未交增值税
+                must_have_credit=[VAT_UNPAID],  # 未交增值税
                 condition="月末VAT转出",
             ),
         ],
@@ -512,8 +513,8 @@ def _register_default_rules():
         move_type=ET.VAT_EXEMPTION, name="VAT免税",
         patterns=[
             AccountPattern(
-                must_have_debit=["222101", "222103"],  # 应交增值税
-                must_have_credit=["6101", "6051", "6001", "6301"],  # 营业外收入/其他业务收入/营业收入/税收减免
+                must_have_debit=[VAT_OUTPUT, VAT_SMALL_SCALE],  # 应交增值税
+                must_have_credit=["6101", OTHER_BUSINESS_INCOME, MAIN_BUSINESS_INCOME, NON_OPERATING_INCOME],  # 营业外收入/其他业务收入/营业收入/税收减免
                 condition="小规模免税",
             ),
         ],
@@ -528,20 +529,20 @@ def _register_default_rules():
         patterns=[
             # 完整处置（有折旧）：借累计折旧/摊销
             AccountPattern(
-                must_have_debit=["1602", "1702"],
-                must_have_credit=["1601", "1701"],
+                must_have_debit=[ACCUMULATED_DEPRECIATION, ACCUMULATED_AMORTIZATION],
+                must_have_credit=[FIXED_ASSETS, INTANGIBLE_ASSETS],
                 condition="有折旧处置",
             ),
             # 无折旧亏损（disposal_price=0, diff<0）：借营业外支出
             AccountPattern(
-                must_have_debit=["6701"],
-                must_have_credit=["1601", "1701"],
+                must_have_debit=[NON_OPERATING_EXPENSES],
+                must_have_credit=[FIXED_ASSETS, INTANGIBLE_ASSETS],
                 condition="无折旧亏损处置",
             ),
             # 无折旧有收款（disposal_price>0）：借银行存款
             AccountPattern(
-                must_have_debit=["1002"],
-                must_have_credit=["1601", "1701"],
+                must_have_debit=[BANK_DEPOSITS],
+                must_have_credit=[FIXED_ASSETS, INTANGIBLE_ASSETS],
                 condition="无折旧有收款处置",
             ),
         ],
@@ -553,13 +554,13 @@ def _register_default_rules():
         move_type=ET.BANK_FEE_ENTRY, name="银行手续费/利息",
         patterns=[
             AccountPattern(
-                must_have_debit=["6603", "6601"],  # 财务费用/管理费用
-                must_have_credit=["1002"],  # 银行存款
+                must_have_debit=[FINANCIAL_EXPENSES, ADMINISTRATIVE_EXPENSES],  # 财务费用/管理费用
+                must_have_credit=[BANK_DEPOSITS],  # 银行存款
                 condition="银行手续费",
             ),
             AccountPattern(
-                must_have_debit=["1002"],  # 银行存款
-                must_have_credit=["6603", "6601"],  # 财务费用/管理费用（红字或冲减）
+                must_have_debit=[BANK_DEPOSITS],  # 银行存款
+                must_have_credit=[FINANCIAL_EXPENSES, ADMINISTRATIVE_EXPENSES],  # 财务费用/管理费用（红字或冲减）
                 condition="银行利息收入",
             ),
         ],
@@ -572,37 +573,37 @@ def _register_default_rules():
         move_type=ET.PERSONAL_ADVANCE, name="个人垫付",
         patterns=[
             AccountPattern(
-                must_have_debit=['2202'], must_have_credit=['2241'],
+                must_have_debit=[ACCOUNTS_PAYABLE], must_have_credit=[OTHER_PAYABLES],
                 condition='个人代付已确认应付账款',
             ),
             AccountPattern(
-                must_have_debit=["6601", "6602", "6603", "6403"],  # 费用类
-                must_have_credit=["2241"],  # 其他应付款
+                must_have_debit=[ADMINISTRATIVE_EXPENSES, SELLING_EXPENSES, FINANCIAL_EXPENSES, TAXES_AND_SURCHARGES_EXPENSE],  # 费用类
+                must_have_credit=[OTHER_PAYABLES],  # 其他应付款
                 condition="个人垫付费用",
             ),
             AccountPattern(
-                must_have_debit=["1405", "1601", "1701"],  # 资产类（垫付采购货款/固定资产/无形资产）
-                must_have_credit=["2241"],
+                must_have_debit=[INVENTORY_GOODS, FIXED_ASSETS, INTANGIBLE_ASSETS],  # 资产类（垫付采购货款/固定资产/无形资产）
+                must_have_credit=[OTHER_PAYABLES],
                 condition="个人垫付资产",
             ),
             AccountPattern(
-                must_have_debit=["2211"],  # 应付职工薪酬（个人垫付代发工资）
-                must_have_credit=["2241"],
+                must_have_debit=[PAYROLL_PAYABLE],  # 应付职工薪酬（个人垫付代发工资）
+                must_have_credit=[OTHER_PAYABLES],
                 condition="个人垫付代发工资",
             ),
             AccountPattern(
-                must_have_debit=["222103", "222105", "222107", "222110", "222111", "222112"],  # 应交税费（个人垫付代缴税: 小规模增值税/所得税/未交增值税/城建税/教育费附加/地方教育附加）
-                must_have_credit=["2241"],
+                must_have_debit=[VAT_SMALL_SCALE, INCOME_TAX_PAYABLE, VAT_UNPAID, CITY_CONSTRUCTION_TAX_PAYABLE, EDUCATION_SURCHARGE_PAYABLE, LOCAL_EDUCATION_SURCHARGE_PAYABLE],  # 应交税费（个人垫付代缴税: 小规模增值税/所得税/未交增值税/城建税/教育费附加/地方教育附加）
+                must_have_credit=[OTHER_PAYABLES],
                 condition="个人垫付代缴税",
             ),
             AccountPattern(
-                must_have_debit=["1221"],  # 其他应收款（多缴所得税挂账）
-                must_have_credit=["2241"],
+                must_have_debit=[OTHER_RECEIVABLES],  # 其他应收款（多缴所得税挂账）
+                must_have_credit=[OTHER_PAYABLES],
                 condition="个人垫付-多缴所得税挂账",
             ),
             AccountPattern(
-                must_have_debit=["6711"],  # 营业外支出-税收滞纳金
-                must_have_credit=["2241"],
+                must_have_debit=[TAX_LATE_FEE_EXPENSE],  # 营业外支出-税收滞纳金
+                must_have_credit=[OTHER_PAYABLES],
                 condition="个人垫付-税收滞纳金",
             ),
         ],
@@ -614,8 +615,8 @@ def _register_default_rules():
         move_type=ET.PERSONAL_ADVANCE_REPAYMENT, name="个人垫付还款",
         patterns=[
             AccountPattern(
-                must_have_debit=["2241"],  # 其他应付款
-                must_have_credit=["1001", "1002"],  # 现金/银行
+                must_have_debit=[OTHER_PAYABLES],  # 其他应付款
+                must_have_credit=[CASH_ON_HAND, BANK_DEPOSITS],  # 现金/银行
                 condition="个人垫付还款",
             ),
         ],

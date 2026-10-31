@@ -23,6 +23,7 @@ from models_finance import AccountMove, AccountMoveLine, Ledger, LedgerAccount
 from utils import Q2, _d
 
 from ._ledger_helpers import PNL_CLOSE_MODELS
+from account_codes import NON_OPERATING_EXPENSES, TAX_LATE_FEE_EXPENSE
 
 TAX_LATE_FEE_NATURE = "tax_late_fee"
 KNOWN_OTHER_SOURCES = frozenset({"fixed_asset_disposal", "inventory_adjustment_approval"})
@@ -60,17 +61,17 @@ class NonOperatingClassification:
     def tax_late_fee_net(self) -> Decimal:
         """只统计已确认滞纳金的 6711 净额。"""
         return sum((line.amount for line in self.lines
-                    if line.code == "6711" and line.classification == CLASSIFIED_LATE_FEE),
+                    if line.code == TAX_LATE_FEE_EXPENSE and line.classification == CLASSIFIED_LATE_FEE),
                    Decimal("0"))
 
     @property
     def tax_late_fee_raw_net(self) -> Decimal:
         """6711 全部净额；未分类时只能用于展示组成，不能直接填第 29 行。"""
-        return sum((line.amount for line in self.lines if line.code == "6711"), Decimal("0"))
+        return sum((line.amount for line in self.lines if line.code == TAX_LATE_FEE_EXPENSE), Decimal("0"))
 
     @property
     def other_net(self) -> Decimal:
-        return sum((line.amount for line in self.lines if line.code == "6701"), Decimal("0"))
+        return sum((line.amount for line in self.lines if line.code == NON_OPERATING_EXPENSES), Decimal("0"))
 
     @property
     def total_net(self) -> Decimal:
@@ -79,12 +80,12 @@ class NonOperatingClassification:
     @property
     def tax_late_fee_unclassified(self) -> list[NonOperatingLine]:
         return [line for line in self.lines
-                if line.code == "6711" and line.classification == UNCLASSIFIED]
+                if line.code == TAX_LATE_FEE_EXPENSE and line.classification == UNCLASSIFIED]
 
     @property
     def other_unclassified(self) -> list[NonOperatingLine]:
         return [line for line in self.lines
-                if line.code == "6701" and line.classification == UNCLASSIFIED]
+                if line.code == NON_OPERATING_EXPENSES and line.classification == UNCLASSIFIED]
 
     @property
     def unclassified(self) -> list[NonOperatingLine]:
@@ -126,7 +127,7 @@ def classify_non_operating_expense(
         LedgerAccount, AccountMoveLine.ledger_account_id == LedgerAccount.id
     ).filter(
         LedgerAccount.ledger_id == ledger.id,
-        LedgerAccount.code.in_(("6701", "6711")),
+        LedgerAccount.code.in_((NON_OPERATING_EXPENSES, TAX_LATE_FEE_EXPENSE)),
         AccountMove.date_l1 >= start,
         AccountMove.date_l1 <= end,
         or_(AccountMove.source_model.is_(None),
@@ -173,19 +174,19 @@ def classify_non_operating_expense(
 
 
 def _classify(code: str, source_model: str, advance) -> tuple[str, str]:
-    if code == "6711":
+    if code == TAX_LATE_FEE_EXPENSE:
         if source_model == "tax_late_fee":
             return CLASSIFIED_LATE_FEE, "专用税收滞纳金业务来源"
         if source_model != "personal_advance":
             return UNCLASSIFIED, "6711 不是个人垫付税收滞纳金来源"
         if advance is None:
             return UNCLASSIFIED, "个人垫付来源找不到对应垫付单"
-        if advance.debit_account_code != "6711":
+        if advance.debit_account_code != TAX_LATE_FEE_EXPENSE:
             return UNCLASSIFIED, f"垫付单借方科目为 {advance.debit_account_code}，不是 6711"
         if advance.settled_entity_type != TAX_LATE_FEE_NATURE:
             return UNCLASSIFIED, "垫付单未明确税收滞纳金业务性质"
         return CLASSIFIED_LATE_FEE, "垫付单已明确税收滞纳金业务性质"
-    if code == "6701":
+    if code == NON_OPERATING_EXPENSES:
         if source_model in KNOWN_OTHER_SOURCES:
             return KNOWN_OTHER, f"已知非滞纳金来源：{source_model}"
         return UNCLASSIFIED, "6701 来源不能排除税收滞纳金"

@@ -13,6 +13,7 @@ from sqlalchemy.orm import Session
 from finance_integration import post_journal
 from rules import enforce_rules
 from utils.period import period_end_date
+from account_codes import ADMINISTRATIVE_EXPENSES
 
 
 class BaseAssetEngine:
@@ -25,7 +26,7 @@ class BaseAssetEngine:
     contra_account_code: str = ""
     depreciation_source_model: str = ""
     depreciation_move_name: str = "折旧/摊销"
-    expense_account_code: str = "6601"
+    expense_account_code: str = ADMINISTRATIVE_EXPENSES
 
     def __init__(self, db: Session, account_id: int):
         self.db = db

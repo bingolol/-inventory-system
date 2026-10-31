@@ -7,6 +7,7 @@ from reports.dsl import (
     PositivePart, NegativePart, OpeningFallback, SubaccountFallback, Negate,
 )
 from reports.inventory import inventory_value
+from account_codes import ACCOUNTS_PAYABLE, ACCOUNTS_RECEIVABLE, ACCUMULATED_AMORTIZATION, ACCUMULATED_DEPRECIATION, ADMINISTRATIVE_EXPENSES, ADVANCES_FROM_CUSTOMERS, ASSET_DISPOSAL_GAINS, BANK_DEPOSITS, CAPITAL_RESERVE, CASH_ON_HAND, CITY_CONSTRUCTION_TAX_PAYABLE, CONSUMPTION_TAX_PAYABLE, EDUCATION_SURCHARGE_PAYABLE, ENVIRONMENTAL_PROTECTION_TAX_PAYABLE, FINANCIAL_EXPENSES, FIXED_ASSETS, IIT_PAYABLE, INCOME_TAX_EXPENSE, INCOME_TAX_PAYABLE, INTANGIBLE_ASSETS, INVENTORY_GOODS, LAND_VALUE_ADDED_TAX_PAYABLE, LOCAL_EDUCATION_SURCHARGE_PAYABLE, LONG_TERM_LOANS, MAIN_BUSINESS_COST, MAIN_BUSINESS_INCOME, NON_OPERATING_EXPENSES, NON_OPERATING_INCOME, OTHER_BUSINESS_INCOME, OTHER_PAYABLES, OTHER_RECEIVABLES, PAID_IN_CAPITAL, PAYROLL_PAYABLE, PENDING_PROPERTY_GAINS_LOSSES, PREPAYMENTS, PROFIT_DISTRIBUTION, PROFIT_FOR_YEAR, PROPERTY_TAX_PAYABLE, RAW_MATERIALS, RESOURCE_TAX_PAYABLE, RETAINED_EARNINGS, SELLING_EXPENSES, SHORT_TERM_LOANS, STAMP_DUTY_PAYABLE, SURPLUS_RESERVE, TAXES_AND_SURCHARGES_EXPENSE, TAX_LATE_FEE_EXPENSE, URBAN_LAND_USE_TAX_PAYABLE, VAT_INPUT, VAT_OUTPUT, VAT_SMALL_SCALE, VAT_UNPAID, VAT_UNPAID_TRANSFER, VEHICLE_AND_VESSEL_TAX_PAYABLE
 
 
 # ── ESCAPE_HATCH: ending_cash 三级回退 ──
@@ -15,7 +16,7 @@ def _resolve_ending_cash(snapshot):
     from utils import _d
     import models as m
 
-    cash_bal, ids = snapshot.trace_bal("1001")
+    cash_bal, ids = snapshot.trace_bal(CASH_ON_HAND)
     if cash_bal != 0 or (snapshot._ledger and any(snapshot._trace_rows_by_code.values())):
         return cash_bal, ids
 
@@ -46,7 +47,7 @@ def _resolve_ending_bank(snapshot):
     from utils import _d
     import models as m
 
-    bank_bal, ids = snapshot.trace_bal("1002")
+    bank_bal, ids = snapshot.trace_bal(BANK_DEPOSITS)
     if bank_bal != 0 or (snapshot._ledger and any(snapshot._trace_rows_by_code.values())):
         return bank_bal, ids
 
@@ -86,7 +87,7 @@ BALANCE_SHEET = [
     ),
 
     Field("accounts_receivable", "应收账款",
-        source=LEDGER_BALANCE(["1122"]),
+        source=LEDGER_BALANCE([ACCOUNTS_RECEIVABLE]),
         transform=OpeningFallback("accounts_receivable_l1"),
     ),
 
@@ -94,13 +95,13 @@ BALANCE_SHEET = [
     # 小企业会计准则要求供应商债权分类为预付账款（资产），
     # 而非应付账款借方余额（负债为负）。此处自动重分类。
     Field("_ap_debit_reclassified", "应付账款借方重分类",
-        source=LEDGER_CREDIT(["2202"]),
+        source=LEDGER_CREDIT([ACCOUNTS_PAYABLE]),
         transform=NegativePart(abs=True),
         visible=False,
     ),
 
     Field("_prepaid_1123", "预付账款科目余额",
-        source=LEDGER_BALANCE(["1123"]),
+        source=LEDGER_BALANCE([PREPAYMENTS]),
         visible=False,
     ),
 
@@ -113,9 +114,9 @@ BALANCE_SHEET = [
         transform=OpeningFallback("inventory_value_l1"),
     ),
     # 存货其中项只展示分类，不重复加入资产合计。
-    Field("raw_materials", "原材料", source=LEDGER_BALANCE(["1403"])),
+    Field("raw_materials", "原材料", source=LEDGER_BALANCE([RAW_MATERIALS])),
     Field("work_in_progress", "在产品", source=LEDGER_BALANCE(["1402"])),
-    Field("inventory_goods", "库存商品", source=LEDGER_BALANCE(["1405"])),
+    Field("inventory_goods", "库存商品", source=LEDGER_BALANCE([INVENTORY_GOODS])),
     Field("turnover_materials", "周转材料", source=LEDGER_BALANCE(["1411"])),
 
     Field("prepaid_tax", "预付税款",
@@ -125,18 +126,18 @@ BALANCE_SHEET = [
 
     # 其他应收款（1221）：核算多缴所得税挂账等债权
     Field("other_receivable", "其他应收款",
-        source=LEDGER_BALANCE(["1221"]),
+        source=LEDGER_BALANCE([OTHER_RECEIVABLES]),
     ),
 
     # 多缴所得税重分类：222105 借方余额（多缴）应作为资产列示，不应显示为负数负债
     Field("_income_tax_overpaid", "多缴所得税重分类",
-        source=LEDGER_CREDIT(["222105"]),
+        source=LEDGER_CREDIT([INCOME_TAX_PAYABLE]),
         transform=NegativePart(abs=True),
         visible=False,
     ),
 
     Field("deferred_assets", "其他流动资产",
-        source=LEDGER_BALANCE(["1901"]),
+        source=LEDGER_BALANCE([PENDING_PROPERTY_GAINS_LOSSES]),
     ),
 
     Field("total_current_assets", "流动资产合计",
@@ -148,10 +149,10 @@ BALANCE_SHEET = [
 
     # ── 非流动资产 ──
     Field("fixed_assets_original", "固定资产原值",
-        source=LEDGER_BALANCE(["1601"]),
+        source=LEDGER_BALANCE([FIXED_ASSETS]),
     ),
     Field("accumulated_depreciation", "累计折旧",
-        source=LEDGER_CREDIT(["1602"]),
+        source=LEDGER_CREDIT([ACCUMULATED_DEPRECIATION]),
         transform=Negate(),
     ),
     Field("fixed_assets_net", "固定资产净值",
@@ -159,10 +160,10 @@ BALANCE_SHEET = [
     ),
 
     Field("intangible_assets_original", "无形资产原值",
-        source=LEDGER_BALANCE(["1701"]),
+        source=LEDGER_BALANCE([INTANGIBLE_ASSETS]),
     ),
     Field("accumulated_amortization", "累计摊销",
-        source=LEDGER_CREDIT(["1702"]),
+        source=LEDGER_CREDIT([ACCUMULATED_AMORTIZATION]),
         transform=Negate(),
     ),
     Field("intangible_assets_net", "无形资产净值",
@@ -178,11 +179,11 @@ BALANCE_SHEET = [
     ),
 
     # ── 流动负债 ──
-    Field("short_term_borrowings", "短期借款", source=LEDGER_CREDIT(["2001"])),
-    Field("advance_receipts", "预收账款", source=LEDGER_CREDIT(["2203"])),
+    Field("short_term_borrowings", "短期借款", source=LEDGER_CREDIT([SHORT_TERM_LOANS])),
+    Field("advance_receipts", "预收账款", source=LEDGER_CREDIT([ADVANCES_FROM_CUSTOMERS])),
     # 内部字段：2202 贷方余额（正常应付），借方余额已重分类到 prepayments
     Field("_ap_credit_part", "应付账款贷方部分",
-        source=LEDGER_CREDIT(["2202"]),
+        source=LEDGER_CREDIT([ACCOUNTS_PAYABLE]),
         transform=PositivePart(),
         visible=False,
     ),
@@ -193,11 +194,11 @@ BALANCE_SHEET = [
     ),
 
     Field("salaries_payable", "应付职工薪酬",
-        source=LEDGER_CREDIT(["2211"]),
+        source=LEDGER_CREDIT([PAYROLL_PAYABLE]),
     ),
 
     Field("other_payable", "其他应付款",
-        source=LEDGER_CREDIT(["2241"]),
+        source=LEDGER_CREDIT([OTHER_PAYABLES]),
     ),
 
     # ── 应交税费 ──
@@ -209,9 +210,9 @@ BALANCE_SHEET = [
     Field("_vat_net", None,
         source=LEDGER_COMPOSITE(parts=[
             # 销项税等：净贷方余额 = c-d = -(d-c)
-            Part(codes=["222101", "222103", "222107"], side=None, sign=-1),
+            Part(codes=[VAT_OUTPUT, VAT_SMALL_SCALE, VAT_UNPAID], side=None, sign=-1),
             # 进项税等：净借方余额取负 = -(d-c)
-            Part(codes=["222102", "222106"], side=None, sign=-1),
+            Part(codes=[VAT_INPUT, VAT_UNPAID_TRANSFER], side=None, sign=-1),
         ]),
     ),
     Field("vat_payable_l1", "应交增值税",
@@ -220,16 +221,16 @@ BALANCE_SHEET = [
     ),
 
     Field("surcharge_liability", "附加税负债",
-        source=LEDGER_CREDIT(["222110", "222111", "222112",
-                              "222113", "222114", "222115", "222116",
-                              "222117", "222118", "222119", "222120"]),
+        source=LEDGER_CREDIT([CITY_CONSTRUCTION_TAX_PAYABLE, EDUCATION_SURCHARGE_PAYABLE, LOCAL_EDUCATION_SURCHARGE_PAYABLE,
+                              CONSUMPTION_TAX_PAYABLE, RESOURCE_TAX_PAYABLE, LAND_VALUE_ADDED_TAX_PAYABLE, PROPERTY_TAX_PAYABLE,
+                              URBAN_LAND_USE_TAX_PAYABLE, VEHICLE_AND_VESSEL_TAX_PAYABLE, STAMP_DUTY_PAYABLE, ENVIRONMENTAL_PROTECTION_TAX_PAYABLE]),
     ),
     Field("income_tax_liability", "应交所得税",
-        source=LEDGER_CREDIT(["222105"]),
+        source=LEDGER_CREDIT([INCOME_TAX_PAYABLE]),
         transform=PositivePart(),  # 借方余额(多缴)不显示为负债，已重分类到 _income_tax_overpaid 资产
     ),
     Field("personal_income_tax_liability", "应交个人所得税",
-        source=LEDGER_CREDIT(["222108"]),
+        source=LEDGER_CREDIT([IIT_PAYABLE]),
     ),
 
     Field("tax_payable", "应交税费合计",
@@ -244,7 +245,7 @@ BALANCE_SHEET = [
 
     # ── 非流动负债 ──
     Field("long_term_borrowings", "长期借款",
-        source=LEDGER_CREDIT(["2501"]),
+        source=LEDGER_CREDIT([LONG_TERM_LOANS]),
     ),
 
     Field("total_non_current_liabilities", "非流动负债合计",
@@ -256,16 +257,16 @@ BALANCE_SHEET = [
     ),
 
     # ── 所有者权益 ──
-    Field("capital_reserve", "资本公积", source=LEDGER_CREDIT(["4001"])),
-    Field("surplus_reserve", "盈余公积", source=LEDGER_CREDIT(["4101"])),
+    Field("capital_reserve", "资本公积", source=LEDGER_CREDIT([CAPITAL_RESERVE])),
+    Field("surplus_reserve", "盈余公积", source=LEDGER_CREDIT([SURPLUS_RESERVE])),
     Field("paid_in_capital", "实收资本",
-        source=LEDGER_CREDIT(["3001"]),
+        source=LEDGER_CREDIT([PAID_IN_CAPITAL]),
     ),
     Field("current_year_profit", "本年利润",
-        source=LEDGER_CREDIT(["4103"]),
+        source=LEDGER_CREDIT([PROFIT_FOR_YEAR]),
     ),
     Field("retained_earnings_prev", "利润分配",
-        source=LEDGER_CREDIT(["4104", "3004"]),
+        source=LEDGER_CREDIT([PROFIT_DISTRIBUTION, RETAINED_EARNINGS]),
     ),
 
     # 当期净利润（状态机设计，避免与 retained_earnings 双重计算）
@@ -287,8 +288,8 @@ BALANCE_SHEET = [
     Field("period_profit", "当期净利润",
         source=LEDGER_COMPOSITE(
             parts=[
-                Part(codes=["6001", "6051", "6301", "6111", "6401", "6403",
-                            "6601", "6602", "6603", "6801", "6701", "6711"],
+                Part(codes=[MAIN_BUSINESS_INCOME, OTHER_BUSINESS_INCOME, NON_OPERATING_INCOME, ASSET_DISPOSAL_GAINS, MAIN_BUSINESS_COST, TAXES_AND_SURCHARGES_EXPENSE,
+                            ADMINISTRATIVE_EXPENSES, SELLING_EXPENSES, FINANCIAL_EXPENSES, INCOME_TAX_EXPENSE, NON_OPERATING_EXPENSES, TAX_LATE_FEE_EXPENSE],
                      side=None, sign=-1, prefix_match=True),
             ],
             bucket=Bucket.ALL,

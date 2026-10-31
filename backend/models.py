@@ -4,6 +4,7 @@ from decimal import Decimal
 from datetime import datetime
 from database import Base
 from enums import OrderStatus, PaymentStatus, PaymentMethod, CertificationStatus, InvoiceStatus, FlowCategory, OrderType
+from account_codes import ADMINISTRATIVE_EXPENSES  # 科目代码真相源
 from models_reporting import ReportVersion, ReportEvidence, ReportEvidenceReview, ReportReceiptClaim  # 注册独立报表记录
 from models_todos import TodoDecision  # 注册待办决定，不写会计余额
 from models_facts import BusinessFactRecord  # 注册业务事实人工记录，与推导状态分开
@@ -776,7 +777,7 @@ class PersonalAdvance(Base):
 
     # 借方科目编码：默认 6601 管理费用，可选 1405 库存商品 / 1601 固定资产 / 6602 销售费用 等
     # 由 PERSONAL_ADVANCE_DEBIT_ACCOUNTS 白名单校验（enums.py 单一真相源）
-    debit_account_code = Column(String(20), nullable=False, default="6601", comment="借方科目编码")
+    debit_account_code = Column(String(20), nullable=False, default=ADMINISTRATIVE_EXPENSES, comment="借方科目编码")
     settled_entity_type = Column(String(30), nullable=True, comment="代付的原业务类型；6711 税收滞纳金固定为 tax_late_fee")
     settled_entity_id = Column(Integer, nullable=True, comment="代付的原业务编号")
 

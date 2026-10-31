@@ -22,6 +22,7 @@ from models_finance import (
     VATDeclaration, SurchargeDeclaration, IncomeTaxDeclaration,
 )
 from lineage import reads, TIER_L1, TIER_L2, TIER_L3, TIER_L4
+from account_codes import CITY_CONSTRUCTION_TAX_PAYABLE, EDUCATION_SURCHARGE_PAYABLE, LOCAL_EDUCATION_SURCHARGE_PAYABLE, VAT_INPUT, VAT_OUTPUT
 
 _engine = AccountingEngine()
 
@@ -59,8 +60,8 @@ def compute_carry_forward(db, account, start_date, profile=None):
             LedgerAccount.ledger_id == ledger.id, LedgerAccount.code == code,
             AccountMove.date_l1 <= cutoff).scalar()
         return _d(r)
-    prev_input = _deb("222102", prev_end) - _crd("222102", prev_end)
-    prev_output = _crd("222101", prev_end) - _deb("222101", prev_end)
+    prev_input = _deb(VAT_INPUT, prev_end) - _crd(VAT_INPUT, prev_end)
+    prev_output = _crd(VAT_OUTPUT, prev_end) - _deb(VAT_OUTPUT, prev_end)
     return max(prev_input - prev_output, Decimal("0")).quantize(Q2)
 
 
@@ -402,9 +403,9 @@ def _tax_debit_lines(db: Session, account_id: int, tax_type: str, period: str,
         if not row:
             return []
         components = [
-            ("222110", row.urban_construction_tax_l1),
-            ("222111", row.education_surcharge_l1),
-            ("222112", row.local_education_surcharge_l1),
+            (CITY_CONSTRUCTION_TAX_PAYABLE, row.urban_construction_tax_l1),
+            (EDUCATION_SURCHARGE_PAYABLE, row.education_surcharge_l1),
+            (LOCAL_EDUCATION_SURCHARGE_PAYABLE, row.local_education_surcharge_l1),
         ]
         return derive_tax_debit_lines(
             "surcharge", declared, surcharge_components=components)

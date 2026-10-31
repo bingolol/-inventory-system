@@ -25,6 +25,7 @@ from schemas import (
 from services.personal_advance_link import link_existing_payment
 from services.payable_status import recalculate_payment_status
 from utils import _d, Q2
+from account_codes import ACCOUNTS_PAYABLE, TAX_LATE_FEE_EXPENSE
 
 
 def _compute_status(amount: Decimal, paid: Decimal) -> str:
@@ -152,13 +153,13 @@ class CreatePersonalAdvanceHandler(CommandHandler):
                 ai_instruction="STOP_RETRYING. 请通过 POST /api/payments 登记税款及所属期。")
 
         debit_partner_id, debit_partner_type = None, 'advancer'
-        if data.debit_account_code == '2202':
+        if data.debit_account_code == ACCOUNTS_PAYABLE:
             from crud.business_settlement import payable_partner
             debit_partner_id, debit_partner_type = payable_partner(db, account_id,
                 cmd.settled_entity_type, cmd.settled_entity_id)
         advance_no = generate_advance_no(db, account_id)
 
-        late_fee = data.debit_account_code == "6711" and data.business_nature == "tax_late_fee"
+        late_fee = data.debit_account_code == TAX_LATE_FEE_EXPENSE and data.business_nature == "tax_late_fee"
         advance = models.PersonalAdvance(
             account_id=account_id,
             advance_no=advance_no,

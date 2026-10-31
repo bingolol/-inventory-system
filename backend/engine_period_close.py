@@ -35,14 +35,15 @@ from models_finance import AccountMove, AccountMoveLine, Ledger, LedgerAccount
 from finance_integration import post_journal, reverse_journal
 from utils import _d, Q2
 from utils.period import parse_period, period_hash
+from account_codes import ADMINISTRATIVE_EXPENSES, FINANCIAL_EXPENSES, INCOME_TAX_EXPENSE, MAIN_BUSINESS_COST, MAIN_BUSINESS_INCOME, NON_OPERATING_EXPENSES, NON_OPERATING_INCOME, OTHER_BUSINESS_INCOME, PROFIT_DISTRIBUTION, PROFIT_FOR_YEAR, SELLING_EXPENSES, TAXES_AND_SURCHARGES_EXPENSE, TAX_LATE_FEE_EXPENSE
 
 logger = logging.getLogger("inventory")
 
 
 class PeriodCloseEngine:
 
-    INCOME_CODES = ["6001", "6051", "6301"]
-    EXPENSE_CODES = ["6401", "6403", "6601", "6602", "6603", "6701", "6711", "6801"]
+    INCOME_CODES = [MAIN_BUSINESS_INCOME, OTHER_BUSINESS_INCOME, NON_OPERATING_INCOME]
+    EXPENSE_CODES = [MAIN_BUSINESS_COST, TAXES_AND_SURCHARGES_EXPENSE, ADMINISTRATIVE_EXPENSES, SELLING_EXPENSES, FINANCIAL_EXPENSES, NON_OPERATING_EXPENSES, TAX_LATE_FEE_EXPENSE, INCOME_TAX_EXPENSE]
 
     def __init__(self, db: Session):
         self.db = db
@@ -144,11 +145,11 @@ class PeriodCloseEngine:
         net_profit = total_revenue_l1 - total_expense
         if abs(net_profit) >= Decimal("0.01"):
             if net_profit > 0:
-                lines.append({"account_code": "4103",
+                lines.append({"account_code": PROFIT_FOR_YEAR,
                               "debit": Decimal("0"),
                               "credit": net_profit.quantize(Q2)})
             else:
-                lines.append({"account_code": "4103",
+                lines.append({"account_code": PROFIT_FOR_YEAR,
                               "debit": abs(net_profit).quantize(Q2),
                               "credit": Decimal("0")})
 
@@ -186,7 +187,7 @@ class PeriodCloseEngine:
 
         # 4103 无子科目，但用 _list_subaccount_balances 保持口径一致
         # 取列表第一项（4103 自身）；列表为空表示无 4103 科目
-        rows = self._list_subaccount_balances(ledger, "4103", close_dt)
+        rows = self._list_subaccount_balances(ledger, PROFIT_FOR_YEAR, close_dt)
         if rows:
             _, d, c = rows[0]
         else:
@@ -198,17 +199,17 @@ class PeriodCloseEngine:
 
         if balance_4103 > 0:
             year_lines = [
-                {"account_code": "4103", "debit": balance_4103,
+                {"account_code": PROFIT_FOR_YEAR, "debit": balance_4103,
                  "credit": Decimal("0")},
-                {"account_code": "4104", "debit": Decimal("0"),
+                {"account_code": PROFIT_DISTRIBUTION, "debit": Decimal("0"),
                  "credit": balance_4103},
             ]
         else:
             bal = abs(balance_4103)
             year_lines = [
-                {"account_code": "4104", "debit": bal,
+                {"account_code": PROFIT_DISTRIBUTION, "debit": bal,
                  "credit": Decimal("0")},
-                {"account_code": "4103", "debit": Decimal("0"),
+                {"account_code": PROFIT_FOR_YEAR, "debit": Decimal("0"),
                  "credit": bal},
             ]
 

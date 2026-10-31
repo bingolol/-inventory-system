@@ -19,6 +19,7 @@ from services.payable_status import recalculate_payment_status
 from utils import Q2
 from utils.price import line_amount_from
 from decimal import Decimal, ROUND_HALF_UP
+from account_codes import ACCOUNTS_PAYABLE
 
 def run_business(db: Session, account_id: int, operator: str, intake: models.InvoiceIntake,
                  facts: dict, *, preview: bool = False) -> dict:
@@ -88,7 +89,7 @@ def run_business(db: Session, account_id: int, operator: str, intake: models.Inv
         result = dispatch(CreatePersonalAdvance(account_id=account_id, operator=operator,
             settled_entity_type=kind, settled_entity_id=order.id,
             data=PersonalAdvanceCreate(advancer_name=f.advancer_name, amount=f.settlement_amount,
-                advance_date=f.settlement_date, debit_account_code='2202',
+                advance_date=f.settlement_date, debit_account_code=ACCOUNTS_PAYABLE,
                 description=f'资料收件#{intake.id}：代付供应商采购款')), db)
         refs['personal_advance_id'] = result['entity_id']
     elif f.settlement == 'company':

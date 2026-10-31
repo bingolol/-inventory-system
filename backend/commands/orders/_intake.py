@@ -25,6 +25,7 @@ from policy.entity_profile import vat_deduction_enabled
 from rules import enforce_rules
 from utils import _d, Q2
 from utils.price import tax_from_rate, line_amount_from
+from account_codes import INVENTORY_GOODS
 
 
 def _raise_order_line_mismatch(product_id, line):
@@ -232,7 +233,7 @@ class OrderIntake:
         from crud.inventory_classification import inventory_classification_state
         from domain.inventory_classification import require_inventory_classification
         codes, quantities = inventory_classification_state(db, account_id, [item['product_id'] for item in items])
-        require_inventory_classification(codes, quantities, type_kwargs.get('inventory_account_code') or '1405')
+        require_inventory_classification(codes, quantities, type_kwargs.get('inventory_account_code') or INVENTORY_GOODS)
         date_value = self._parse_date(business_date)
         if order_no is None:
             order_no = gen_order_no(db, self.adapter.order_prefix, date_value)

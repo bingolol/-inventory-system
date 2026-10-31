@@ -26,6 +26,7 @@ from crud.finance.tax_declarations import (
 from services.vat_periods import resolve_vat_period, is_legacy_period
 from utils import _d, Q2
 from utils.period import parse_period
+from account_codes import INCOME_TAX_EXPENSE, TAXES_AND_SURCHARGES_EXPENSE, VAT_UNPAID, VAT_UNPAID_TRANSFER
 
 logger = logging.getLogger("inventory")
 
@@ -99,23 +100,23 @@ class TaxCheckEngine:
 
         # ── 4. 未交增值税: 申报"应补税额" vs 222107 贷方余额 ──
         # 资产负债表科目，月结不结转，总账余额是正确数据源
-        b4 = sn.crd("222107")
+        b4 = sn.crd(VAT_UNPAID)
         checks.append(self._ck("unpaid_vat", "未交增值税", declared.get("unpaid_vat"),
                                b4, start_dt, end_dt,
                                "截至月末222107贷方余额；是累计余额，不直接等同于本期应补税额", needs_ledger=True))
 
         # ── 5. 所得税: 申报 vs 6801 借方发生额（排除月结结转）──
         # pnl_dc 排除 period_close/year_close，避免结转分录抵消实际计提额
-        b5, b5c = sn.pnl_dc("6801", start_dt, end_dt)
+        b5, b5c = sn.pnl_dc(INCOME_TAX_EXPENSE, start_dt, end_dt)
         checks.append(self._ck("income_tax", "所得税费用", declared.get("income_tax"),
                                b5 - b5c, start_dt, end_dt,
                                "本月6801净借方发生额，排除损益结转；不是累计所得税、已预缴税额或本期应补税额", needs_ledger=True))
 
         # ── 6. 附加税: 申报计税依据 vs 222106借方, 申报附加税 vs 6403借方 ──
         # 222106 是资产负债表科目（转出未交增值税），月结不结转，用 per_dc
-        b6a, _ = sn.per_dc("222106", start_dt, end_dt)
+        b6a, _ = sn.per_dc(VAT_UNPAID_TRANSFER, start_dt, end_dt)
         # 6403 是损益类科目，月结会结转，用 pnl_dc 排除结转分录
-        b6b, b6c = sn.pnl_dc("6403", start_dt, end_dt)
+        b6b, b6c = sn.pnl_dc(TAXES_AND_SURCHARGES_EXPENSE, start_dt, end_dt)
         checks.append(self._ck("vat_payable_l1", "附加税-计税依据(转出未交增值税)",
                                declared.get("vat_payable_l1"),
                                b6a, start_dt, end_dt,

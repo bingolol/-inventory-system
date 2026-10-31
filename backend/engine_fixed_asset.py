@@ -16,6 +16,7 @@ from cost_engine import straight_line_depreciation
 from lineage import writes, derives, reads, TIER_L2, TIER_L3, TIER_L4
 from rules import enforce_rules
 from engine_asset_base import BaseAssetEngine
+from account_codes import ACCUMULATED_DEPRECIATION
 
 
 class FixedAssetEngine(BaseAssetEngine):
@@ -23,7 +24,7 @@ class FixedAssetEngine(BaseAssetEngine):
     asset_model = models.FixedAsset
     depreciation_model = models.FixedAssetDepreciation
     accumulated_attr = "accumulated_depreciation_l4"
-    contra_account_code = "1602"
+    contra_account_code = ACCUMULATED_DEPRECIATION
     depreciation_source_model = "fixed_asset_depreciation"
     depreciation_move_name = "固定资产折旧"
 

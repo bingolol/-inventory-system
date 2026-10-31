@@ -16,6 +16,7 @@ from crud.base import log_op
 from errors import BusinessError, ErrorCode
 from lineage import writes, TIER_L1, TIER_L2, TIER_L4
 from utils import to_decimal
+from account_codes import ACCOUNTS_PAYABLE, ACCOUNTS_RECEIVABLE, ACCUMULATED_AMORTIZATION, ACCUMULATED_DEPRECIATION, ASSET_DISPOSAL_GAINS, BANK_DEPOSITS, CASH_ON_HAND, FIXED_ASSETS, INTANGIBLE_ASSETS, INVENTORY_GOODS, LONG_TERM_LOANS, MAIN_BUSINESS_INCOME, PAID_IN_CAPITAL, PROFIT_DISTRIBUTION, SELLING_EXPENSES, SHORT_TERM_LOANS, TAXES_PAYABLE
 
 
 # ═══════════════════════════════════════════════════════════
@@ -103,16 +104,16 @@ class CreateOpeningBalanceHandler(CommandHandler):
 
         # 4. 过账到总账
         lines = []
-        for code, field in [("1001", "cash_balance"), ("1002", "bank_balance"),
-                            ("1122", "accounts_receivable"), ("1405", "inventory_value"),
-                            ("1601", "fixed_assets_original"), ("1701", "intangible_assets_original")]:
+        for code, field in [(CASH_ON_HAND, "cash_balance"), (BANK_DEPOSITS, "bank_balance"),
+                            (ACCOUNTS_RECEIVABLE, "accounts_receivable"), (INVENTORY_GOODS, "inventory_value"),
+                            (FIXED_ASSETS, "fixed_assets_original"), (INTANGIBLE_ASSETS, "intangible_assets_original")]:
             val = to_decimal(getattr(cmd, field, 0))
             if val > 0:
                 lines.append({"account_code": code, "debit": val, "credit": Decimal("0")})
-        for code, field in [("1602", "accumulated_depreciation"), ("1702", "accumulated_amortization"),
-                            ("2202", "accounts_payable"), ("2221", "tax_payable"),
-                            ("2501", "long_term_borrowings"), ("3001", "paid_in_capital"),
-                            ("4104", "retained_earnings")]:
+        for code, field in [(ACCUMULATED_DEPRECIATION, "accumulated_depreciation"), (ACCUMULATED_AMORTIZATION, "accumulated_amortization"),
+                            (ACCOUNTS_PAYABLE, "accounts_payable"), (TAXES_PAYABLE, "tax_payable"),
+                            (LONG_TERM_LOANS, "long_term_borrowings"), (PAID_IN_CAPITAL, "paid_in_capital"),
+                            (PROFIT_DISTRIBUTION, "retained_earnings")]:
             val = to_decimal(getattr(cmd, field, 0))
             if val > 0:
                 lines.append({"account_code": code, "debit": Decimal("0"), "credit": val})
@@ -262,14 +263,14 @@ class UpdateOpeningBalanceHandler(CommandHandler):
 
         # 7. 重新过账
         lines = []
-        for code, field in [("1001", new_cash), ("1002", new_bank), ("1122", new_ar),
-                            ("1405", new_inv), ("1601", new_fa), ("1701", new_ia)]:
+        for code, field in [(CASH_ON_HAND, new_cash), (BANK_DEPOSITS, new_bank), (ACCOUNTS_RECEIVABLE, new_ar),
+                            (INVENTORY_GOODS, new_inv), (FIXED_ASSETS, new_fa), (INTANGIBLE_ASSETS, new_ia)]:
             val = to_decimal(field)
             if val > 0:
                 lines.append({"account_code": code, "debit": val, "credit": Decimal("0")})
-        for code, field in [("1602", new_dep), ("1702", new_amort), ("2202", new_ap),
-                            ("2221", new_tax), ("2501", new_ltb), ("3001", new_pic),
-                            ("4104", new_re)]:
+        for code, field in [(ACCUMULATED_DEPRECIATION, new_dep), (ACCUMULATED_AMORTIZATION, new_amort), (ACCOUNTS_PAYABLE, new_ap),
+                            (TAXES_PAYABLE, new_tax), (LONG_TERM_LOANS, new_ltb), (PAID_IN_CAPITAL, new_pic),
+                            (PROFIT_DISTRIBUTION, new_re)]:
             val = to_decimal(field)
             if val > 0:
                 lines.append({"account_code": code, "debit": Decimal("0"), "credit": val})
@@ -352,7 +353,7 @@ class CreateCashFlowTransaction(Command):
     flow_category: str = "operating"        # operating / investing / financing
     description: str = ""
     transaction_date: str = ""              # YYYY-MM-DD
-    counter_account_code: str = "2202"      # 对方科目编码
+    counter_account_code: str = ACCOUNTS_PAYABLE      # 对方科目编码
     related_entity_type: Optional[str] = None
     related_entity_id: Optional[int] = None
 
@@ -380,17 +381,17 @@ class CreateCashFlowTransactionHandler(CommandHandler):
         # 2. 过账到总账
         from finance_integration import post_journal
         counter_account = cmd.counter_account_code
-        if not counter_account or counter_account == "2202":
+        if not counter_account or counter_account == ACCOUNTS_PAYABLE:
             # 按 flow_category 映射默认对方科目
             mapping = {
-                ("operating", "inflow"): "6001",
-                ("operating", "outflow"): "6602",
-                ("investing", "inflow"): "6111",
-                ("investing", "outflow"): "1601",
-                ("financing", "inflow"): "2001",
-                ("financing", "outflow"): "2501",
+                ("operating", "inflow"): MAIN_BUSINESS_INCOME,
+                ("operating", "outflow"): SELLING_EXPENSES,
+                ("investing", "inflow"): ASSET_DISPOSAL_GAINS,
+                ("investing", "outflow"): FIXED_ASSETS,
+                ("financing", "inflow"): SHORT_TERM_LOANS,
+                ("financing", "outflow"): LONG_TERM_LOANS,
             }
-            counter_account = mapping.get((cmd.flow_category, cmd.type), "2202")
+            counter_account = mapping.get((cmd.flow_category, cmd.type), ACCOUNTS_PAYABLE)
         post_journal(db, cmd.account_id, "cash_flow", {
             "amount": cmd.amount,
             "direction": cmd.type,
@@ -468,17 +469,17 @@ class UpdateCashFlowTransactionHandler(CommandHandler):
         # 4. 重新生成总账凭证
         counter_account = getattr(cmd, "counter_account_code", None)
         if not counter_account:
-            counter_account = "2202"
-        if not counter_account or counter_account == "2202":
+            counter_account = ACCOUNTS_PAYABLE
+        if not counter_account or counter_account == ACCOUNTS_PAYABLE:
             mapping = {
-                ("operating", "inflow"): "6001",
-                ("operating", "outflow"): "6602",
-                ("investing", "inflow"): "6111",
-                ("investing", "outflow"): "1601",
-                ("financing", "inflow"): "2001",
-                ("financing", "outflow"): "2501",
+                ("operating", "inflow"): MAIN_BUSINESS_INCOME,
+                ("operating", "outflow"): SELLING_EXPENSES,
+                ("investing", "inflow"): ASSET_DISPOSAL_GAINS,
+                ("investing", "outflow"): FIXED_ASSETS,
+                ("financing", "inflow"): SHORT_TERM_LOANS,
+                ("financing", "outflow"): LONG_TERM_LOANS,
             }
-            counter_account = mapping.get((transaction.flow_category_l2, transaction.type), "2202")
+            counter_account = mapping.get((transaction.flow_category_l2, transaction.type), ACCOUNTS_PAYABLE)
         post_journal(db, cmd.account_id, "cash_flow", {
             "amount": transaction.amount_l2,
             "direction": transaction.type,

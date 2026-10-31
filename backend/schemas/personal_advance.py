@@ -7,13 +7,14 @@ from decimal import Decimal
 
 from enums import PERSONAL_ADVANCE_DEBIT_ACCOUNTS
 from errors import BusinessError, ErrorCode
+from account_codes import ADMINISTRATIVE_EXPENSES, TAX_LATE_FEE_EXPENSE
 
 
 class PersonalAdvanceBase(BaseModel):
     advancer_name: str = Field(..., min_length=1, max_length=100, description="垫付人姓名")
     amount: Decimal = Field(..., gt=0, max_digits=12, decimal_places=2, description="垫付金额")
     advance_date: date = Field(..., description="垫付日期 YYYY-MM-DD")
-    debit_account_code: str = Field(default="6601", description="借方科目编码")
+    debit_account_code: str = Field(default=ADMINISTRATIVE_EXPENSES, description="借方科目编码")
     business_nature: Optional[str] = Field(
         default=None,
         description="6711 必填：tax_late_fee（税收滞纳金）；其他科目不要填",
@@ -25,7 +26,7 @@ class PersonalAdvanceBase(BaseModel):
     def _validate_debit_account(self):
         if self.debit_account_code not in PERSONAL_ADVANCE_DEBIT_ACCOUNTS:
             raise BusinessError(code=ErrorCode.VALIDATION_ERROR, data={"details": f"debit_account_code '{self.debit_account_code}' 不合法，合法值: {PERSONAL_ADVANCE_DEBIT_ACCOUNTS}"})
-        if self.debit_account_code == "6711":
+        if self.debit_account_code == TAX_LATE_FEE_EXPENSE:
             if self.business_nature != "tax_late_fee":
                 raise BusinessError(
                     code=ErrorCode.VALIDATION_ERROR,

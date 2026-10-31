@@ -9,6 +9,7 @@ from sqlalchemy.orm import Session
 
 import models
 from enums import FlowCategory
+from account_codes import ACCOUNTS_PAYABLE, ACCOUNTS_RECEIVABLE, ADMINISTRATIVE_EXPENSES, ADVANCES_FROM_CUSTOMERS, BANK_DEPOSITS, CAPITAL_RESERVE, CASH_ON_HAND, FIXED_ASSETS, INTANGIBLE_ASSETS, INVENTORY_GOODS, LONG_TERM_LOANS, MAIN_BUSINESS_INCOME, NON_OPERATING_EXPENSES, OTHER_BUSINESS_INCOME, PAID_IN_CAPITAL, PAYROLL_PAYABLE, RAW_MATERIALS, SELLING_EXPENSES, SHORT_TERM_LOANS, SURPLUS_RESERVE, TAXES_PAYABLE, TAX_LATE_FEE_EXPENSE
 
 # 现金流量表项目代码 -> 申报模板行次
 CF_LINE_MAP = {
@@ -150,17 +151,17 @@ def classify_confirmed_cash_flow(snapshot, tx) -> str | None:
     """按手工现金流水已入账的对方科目分类，缺细分时不按摘要猜测。"""
     if tx.cash_flow_item_code_l2:
         return tx.cash_flow_item_code_l2
-    codes = snapshot.source_account_codes('cash_flow', tx.id) - {'1001', '1002'}
+    codes = snapshot.source_account_codes('cash_flow', tx.id) - {CASH_ON_HAND, BANK_DEPOSITS}
     mapping = {
-        'inflow': {'6001': 'CF01', '6051': 'CF01', '1122': 'CF01', '2203': 'CF01',
-                   '2001': 'CF14', '2501': 'CF14', '3001': 'CF15', '4001': 'CF15', '4101': 'CF15',
-                   '1601': 'CF10', '1701': 'CF10', '1403': 'CF03', '1405': 'CF03', '2202': 'CF03'},
-        'outflow': {'1403': 'CF03', '1405': 'CF03', '2202': 'CF03', '2211': 'CF04',
-                    '6601': 'CF06', '6602': 'CF06', '6701': 'CF06', '6711': 'CF06',
-                    '1601': 'CF12', '1701': 'CF12', '2001': 'CF16', '2501': 'CF16',
-                    '6001': 'CF01', '6051': 'CF01', '1122': 'CF01', '2203': 'CF01'},
+        'inflow': {MAIN_BUSINESS_INCOME: 'CF01', OTHER_BUSINESS_INCOME: 'CF01', ACCOUNTS_RECEIVABLE: 'CF01', ADVANCES_FROM_CUSTOMERS: 'CF01',
+                   SHORT_TERM_LOANS: 'CF14', LONG_TERM_LOANS: 'CF14', PAID_IN_CAPITAL: 'CF15', CAPITAL_RESERVE: 'CF15', SURPLUS_RESERVE: 'CF15',
+                   FIXED_ASSETS: 'CF10', INTANGIBLE_ASSETS: 'CF10', RAW_MATERIALS: 'CF03', INVENTORY_GOODS: 'CF03', ACCOUNTS_PAYABLE: 'CF03'},
+        'outflow': {RAW_MATERIALS: 'CF03', INVENTORY_GOODS: 'CF03', ACCOUNTS_PAYABLE: 'CF03', PAYROLL_PAYABLE: 'CF04',
+                    ADMINISTRATIVE_EXPENSES: 'CF06', SELLING_EXPENSES: 'CF06', NON_OPERATING_EXPENSES: 'CF06', TAX_LATE_FEE_EXPENSE: 'CF06',
+                    FIXED_ASSETS: 'CF12', INTANGIBLE_ASSETS: 'CF12', SHORT_TERM_LOANS: 'CF16', LONG_TERM_LOANS: 'CF16',
+                    MAIN_BUSINESS_INCOME: 'CF01', OTHER_BUSINESS_INCOME: 'CF01', ACCOUNTS_RECEIVABLE: 'CF01', ADVANCES_FROM_CUSTOMERS: 'CF01'},
     }[tx.type]
     matches = {mapping[code] for code in codes if code in mapping}
-    if tx.type == 'outflow' and any(code.startswith('2221') for code in codes):
+    if tx.type == 'outflow' and any(code.startswith(TAXES_PAYABLE) for code in codes):
         matches.add('CF05')
     return matches.pop() if len(matches) == 1 else None

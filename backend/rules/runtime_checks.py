@@ -29,6 +29,7 @@ from domain.line_tax import LineTax, summarize_lines
 from errors import BusinessError, ErrorCode
 from policy.vat_facts import get_legal_rate_values
 from utils import Q2
+from account_codes import ASSET_DISPOSAL_GAINS, MAIN_BUSINESS_INCOME, TAX_LATE_FEE_EXPENSE
 
 TOLERANCE = Decimal("0.01")  # 误差容忍
 
@@ -278,7 +279,7 @@ def check_as04(db: Session, context: dict) -> List[RuleViolation]:
 
     la_6001 = db.query(LedgerAccount).filter(
         LedgerAccount.ledger_id == ledger.id,
-        LedgerAccount.code == "6001",
+        LedgerAccount.code == MAIN_BUSINESS_INCOME,
     ).first()
     if not la_6001:
         return violations
@@ -499,21 +500,21 @@ def check_as07(db: Session, context: dict) -> List[RuleViolation]:
     la_codes = {row[0] for row in la_codes}
 
     # 禁止 6111/6711
-    if "6111" in la_codes:
+    if ASSET_DISPOSAL_GAINS in la_codes:
         violations.append(_make_violation(
             "AS-07",
             f"资产 {asset_id} 处置凭证用了 6111 资产处置收益,小企业准则应入 6301 营业外收入",
             fix_hint="改 engine_fixed_asset.record_disposal 用 6301/6701",
             field="LedgerAccount.code",
-            detail={"asset_id": asset_id, "wrong_code": "6111"},
+            detail={"asset_id": asset_id, "wrong_code": ASSET_DISPOSAL_GAINS},
         ))
-    if "6711" in la_codes:
+    if TAX_LATE_FEE_EXPENSE in la_codes:
         violations.append(_make_violation(
             "AS-07",
             f"资产 {asset_id} 处置凭证用了 6711（税收滞纳金明细）,小企业准则应入 6701 营业外支出",
             fix_hint="改 engine_fixed_asset.record_disposal 用 6301/6701",
             field="LedgerAccount.code",
-            detail={"asset_id": asset_id, "wrong_code": "6711"},
+            detail={"asset_id": asset_id, "wrong_code": TAX_LATE_FEE_EXPENSE},
         ))
 
     return violations

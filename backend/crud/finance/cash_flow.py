@@ -18,6 +18,7 @@ from .cash_flow_classifier import (
     classify_confirmed_cash_flow,
     CF_LINE_MAP,
 )
+from account_codes import BANK_DEPOSITS, FINANCIAL_EXPENSES
 
 @reads("CashFlowTransaction.flow_category_l2", tier=TIER_L2, source="engine")
 def list_cash_flow_transactions(db: Session, account_id: int, skip: int = 0, limit: int = 100,
@@ -73,7 +74,7 @@ def generate_cash_flow_statement(db: Session, account_id: int, start_date: str, 
     # 从银行流水表读取数据
     for tx in sn.bank_transactions():
         code = classify_bank_transaction(db, tx, confirmed_only=True)
-        if code is None and sn.source_account_codes('bank_entry', tx.id) == {'1002', '6603'}:
+        if code is None and sn.source_account_codes('bank_entry', tx.id) == {BANK_DEPOSITS, FINANCIAL_EXPENSES}:
             code = 'CF02' if tx.transaction_type == 'inflow' else 'CF06'
         if code is None:
             classification_issues.append({'source_type': 'bank_transaction', 'source_id': tx.id, 'amount': str(tx.amount_l2)})
