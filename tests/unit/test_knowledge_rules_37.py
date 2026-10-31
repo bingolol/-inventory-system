@@ -120,7 +120,7 @@ def test_seed_copies_learning_card_and_stays_idempotent(db, catalog):
 
     counts = apply_catalog(db, catalog)
     db.commit()
-    assert counts['unchanged'] == 214
+    assert counts['unchanged'] == 218
     assert counts['updated'] == 0
     assert check_catalog(db, catalog) == []
 
@@ -168,8 +168,8 @@ def test_api_exposes_learning_card_and_searches_card_text(knowledge_client):
     assert coverage.status_code == 200
     gaps = knowledge_client.get('/api/knowledge/gaps')
     assert gaps.status_code == 200
-    assert gaps.json()['total'] == coverage.json()['summary']['gaps'] == 34
-    assert coverage.json()['summary']['active'] == 165
+    assert gaps.json()['total'] == coverage.json()['summary']['gaps'] == 33
+    assert coverage.json()['summary']['active'] == 166
     assert coverage.json()['summary']['missing'] == 0
     assert coverage.json()['summary']['conflicts'] == 0
 

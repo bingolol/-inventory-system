@@ -124,7 +124,7 @@ const ADVANCES_UI = [
   { subject: '销售费用', amount: 3500.00, date: '2026-06-17', desc: '联通项目销售佣金(白条)' },
 ];
 
-// 垫付缴税（API 降级：前端科目下拉缺应交税费/1221/6711）
+// 垫付缴税（API 降级：前端科目下拉仍缺应交税费/1221；6711 已加入前端）
 const ADVANCES_TAX = [
   { code: '222103', amount: 19.80, date: '2026-01-07', desc: '缴Q4增值税' },
   { code: '222110', amount: 0.69, date: '2026-01-07', desc: '缴Q4城建税' },
@@ -327,10 +327,12 @@ async function uiAdvance(page, { subject, amount, date, desc }) {
 
 /** API：个人垫付缴税/挂账（前端科目下拉缺口降级） */
 async function apiAdvanceTax(request, { code, amount, date, desc }) {
-  return apiPost(request, '/api/personal-advances', {
+  const payload = {
     advancer_name: ADVANCER, amount, advance_date: date,
     debit_account_code: code, description: desc,
-  });
+  };
+  if (code === '6711') payload.business_nature = 'tax_late_fee';
+  return apiPost(request, '/api/personal-advances', payload);
 }
 
 /** API：附加税申报（缺口 #7：申报页只列当年期间，2025-Q4 跨年无 UI 入口） */

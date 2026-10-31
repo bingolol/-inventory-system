@@ -249,10 +249,10 @@ def generate_balance_sheet(db: Session, account_id: int, date: str):
     amortization_expense = Decimal("0")
     noi_d, noi_c = sn.pnl_dc("6301", op_open, op_end)
     ado_d, ado_c = sn.pnl_dc("6111", op_open, op_end)
-    non_operating_income = (noi_c + ado_c).quantize(Q2)
+    non_operating_income = ((noi_c - noi_d) + (ado_c - ado_d)).quantize(Q2)
     noe_d, noe_c = sn.pnl_dc("6701", op_open, op_end)
     adl_d, adl_c = sn.pnl_dc("6711", op_open, op_end)
-    non_operating_expense = (noe_d + adl_d).quantize(Q2)
+    non_operating_expense = ((noe_d - noe_c) + (adl_d - adl_c)).quantize(Q2)
     # 6403 税金及附加：互斥回退（与 _profit.py compute_cumulative_profit 一致）
     # 主科目余额非0时直接用主科目，为0时才汇总子科目，避免主+子双重计算
     from ._profit import SURCHARGE_SUB_CODES

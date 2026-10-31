@@ -456,7 +456,7 @@ def check_as06(db: Session, context: dict) -> List[RuleViolation]:
 # ═══════════════════════════════════════════════════════════════
 
 def check_as07(db: Session, context: dict) -> List[RuleViolation]:
-    """AS-07 校验:处置凭证用了 6301/6701 而非 6111/6711
+    """AS-07 校验:处置凭证必须用 6301/6701，禁止 6111/6711
 
     context:
     - asset_id: 固定资产ID(已处置) → 校验处置凭证科目
@@ -504,7 +504,7 @@ def check_as07(db: Session, context: dict) -> List[RuleViolation]:
     if "6711" in la_codes:
         violations.append(_make_violation(
             "AS-07",
-            f"资产 {asset_id} 处置凭证用了 6711 资产处置损失,小企业准则应入 6701 营业外支出",
+            f"资产 {asset_id} 处置凭证用了 6711（税收滞纳金明细）,小企业准则应入 6701 营业外支出",
             fix_hint="改 engine_fixed_asset.record_disposal 用 6301/6701",
             field="LedgerAccount.code",
             detail={"asset_id": asset_id, "wrong_code": "6711"},

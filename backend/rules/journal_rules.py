@@ -480,10 +480,10 @@ def _register_default_rules():
     register_journal_rule(JournalRule(
         move_type=ET.INVENTORY_LOSS_APPROVED, name="库存盘亏审批转销",
         patterns=[
-            AccountPattern(must_have_debit=["6601", "1221", "6711"], must_have_credit=["1901"],
+            AccountPattern(must_have_debit=["6601", "1221", "6701"], must_have_credit=["1901"],
                            condition="管理责任/赔偿/非常损失"),
         ],
-        description="盘亏审批转销必须借费用(6601)/其他应收款(1221)/营业外支出(6711)、贷待处理财产损溢(1901)",
+        description="盘亏审批转销必须借费用(6601)/其他应收款(1221)/营业外支出(6701)、贷待处理财产损溢(1901)",
     ))
     register_journal_rule(JournalRule(
         move_type=ET.INVENTORY_GAIN_APPROVED, name="库存盘盈审批转销",

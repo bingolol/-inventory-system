@@ -124,7 +124,7 @@ class TestApprovalTransferOut:
     @pytest.mark.parametrize("disposition,account_code", [
         ("management", "6601"),
         ("compensation", "1221"),
-        ("abnormal", "6711"),
+        ("abnormal", "6701"),
     ])
     def test_loss_approval_moves_1901_to_disposition_account(
         self, db, ledger, full_accts, product, disposition, account_code

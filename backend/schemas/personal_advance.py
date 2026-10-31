@@ -14,6 +14,10 @@ class PersonalAdvanceBase(BaseModel):
     amount: Decimal = Field(..., gt=0, max_digits=12, decimal_places=2, description="垫付金额")
     advance_date: date = Field(..., description="垫付日期 YYYY-MM-DD")
     debit_account_code: str = Field(default="6601", description="借方科目编码")
+    business_nature: Optional[str] = Field(
+        default=None,
+        description="6711 必填：tax_late_fee（税收滞纳金）；其他科目不要填",
+    )
     description: str = Field(default="", max_length=500)
     image_url: str = Field(default="", max_length=500)
 
@@ -21,6 +25,24 @@ class PersonalAdvanceBase(BaseModel):
     def _validate_debit_account(self):
         if self.debit_account_code not in PERSONAL_ADVANCE_DEBIT_ACCOUNTS:
             raise BusinessError(code=ErrorCode.VALIDATION_ERROR, data={"details": f"debit_account_code '{self.debit_account_code}' 不合法，合法值: {PERSONAL_ADVANCE_DEBIT_ACCOUNTS}"})
+        if self.debit_account_code == "6711":
+            if self.business_nature != "tax_late_fee":
+                raise BusinessError(
+                    code=ErrorCode.VALIDATION_ERROR,
+                    data={"details": "使用 6711 时必须明确 business_nature='tax_late_fee'（税收滞纳金）；其他营业外支出请使用 6701"},
+                    ai_instruction="STOP_RETRYING. 6711 只用于税收滞纳金，必须显式选择业务性质并写清属期/缴款书号；其他营业外支出不要记 6711。",
+                )
+            if not self.description.strip():
+                raise BusinessError(
+                    code=ErrorCode.VALIDATION_ERROR,
+                    data={"details": "6711 税收滞纳金必须填写说明（属期/缴款书号/事由），便于报表追溯"},
+                    ai_instruction="STOP_RETRYING. 请补充税收滞纳金的属期、缴款书号或事由后再创建。",
+                )
+        elif self.business_nature is not None:
+            raise BusinessError(
+                code=ErrorCode.VALIDATION_ERROR,
+                data={"details": "business_nature 仅用于 6711 税收滞纳金；其他借方科目不要填写"},
+            )
         return self
 
 

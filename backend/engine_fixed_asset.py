@@ -121,7 +121,7 @@ class FixedAssetEngine(BaseAssetEngine):
         }
         post_journal(self.db, self.account_id, "asset_disposal", source)
 
-        # AS-07 处置凭证科目校验(必须用 6301/6701 营业外收支,非 6111/6711 资产处置损益)
+        # AS-07 处置凭证科目校验(必须用 6301/6701 营业外收支；禁止 6111；6711 仅用于税收滞纳金)
         enforce_rules(self.db, ["AS-07"], {"asset_id": asset_id})
 
         # 处置价格 > 0 → 银行收到处置款，同步创建银行流水（与 1002 总账科目保持一致）

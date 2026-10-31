@@ -83,11 +83,16 @@
           <FormField label="金额" label-width="90px" prop="amount"><el-input v-model.number="createForm.amount" type="number" /></FormField>
           <FormField label="垫付日期" label-width="90px" prop="advance_date"><el-date-picker v-model="createForm.advance_date" type="date" value-format="YYYY-MM-DD" style="width:100%;" /></FormField>
           <FormField label="用途（借方科目）" label-width="90px">
-            <el-select v-model="createForm.debit_account_code" style="width:100%;">
+            <el-select v-model="createForm.debit_account_code" style="width:100%;" @change="onDebitChange">
               <el-option v-for="o in debitAccountOptions" :key="o.value" :label="o.label" :value="o.value" />
             </el-select>
           </FormField>
-          <FormField label="说明" label-width="90px"><el-input v-model="createForm.description" type="textarea" :rows="2" placeholder="用途说明（可选）" /></FormField>
+          <FormField v-if="createForm.debit_account_code === '6711'" label="业务性质" label-width="90px" prop="business_nature">
+            <el-select v-model="createForm.business_nature" placeholder="请选择业务性质" style="width:100%;">
+              <el-option label="税收滞纳金" value="tax_late_fee" />
+            </el-select>
+          </FormField>
+          <FormField label="说明" label-width="90px" prop="description"><el-input v-model="createForm.description" type="textarea" :rows="2" :placeholder="createForm.debit_account_code === '6711' ? '必填：属期/缴款书号/事由' : '用途说明（可选）'" /></FormField>
         </FormGroup>
       </el-form>
       <template #footer>
@@ -174,6 +179,7 @@ const debitAccountOptions = [
   { value: '1405', label: '1405 库存商品' },
   { value: '1601', label: '1601 固定资产' },
   { value: '1701', label: '1701 无形资产' },
+  { value: '6711', label: '6711 营业外支出—税收滞纳金' },
 ]
 const debitAccountLabel = (code) => {
   if (code === '2202') return '代付原业务应付款'
@@ -194,18 +200,29 @@ const {
   save: saveCreate
 } = useCrudDialog({
   api: { create: advancesApi.createPersonalAdvance },
-  createEmptyForm: () => ({ advancer_name: '', amount: 0, advance_date: today(), debit_account_code: '6601', description: '' }),
+  createEmptyForm: () => ({ advancer_name: '', amount: 0, advance_date: today(), debit_account_code: '6601', business_nature: null, description: '' }),
   rules: {
     advancer_name: [{ required: true, message: '请填写垫付人', trigger: 'blur' }],
     amount: [
       { required: true, message: '请输入金额', trigger: 'blur' },
       { validator: (r, v, cb) => (Number(v) > 0 ? cb() : cb(new Error('金额必须大于 0'))), trigger: 'blur' }
     ],
-    advance_date: [{ required: true, message: '请选择垫付日期', trigger: 'change' }]
+    advance_date: [{ required: true, message: '请选择垫付日期', trigger: 'change' }],
+    business_nature: [{ validator: (r, v, cb) => (createForm.value.debit_account_code !== '6711' || v === 'tax_late_fee' ? cb() : cb(new Error('请选择业务性质：税收滞纳金'))), trigger: 'change' }],
+    description: [{ validator: (r, v, cb) => (createForm.value.debit_account_code !== '6711' || String(v || '').trim() ? cb() : cb(new Error('6711 税收滞纳金必须填写说明（属期/缴款书号/事由）'))), trigger: 'blur' }]
+  },
+  beforeSubmit: (form) => {
+    const payload = { ...form }
+    if (payload.debit_account_code !== '6711') delete payload.business_nature
+    return payload
   },
   createText: '垫付单已创建',
   onSuccess: () => loadList()
 })
+
+const onDebitChange = (value) => {
+  if (value !== '6711') createForm.value.business_nature = null
+}
 
 // 偿还（非标准 CRUD 形状：独立 repay API，保持手写骨架但校验走 rules）
 const repayDialogVisible = ref(false)

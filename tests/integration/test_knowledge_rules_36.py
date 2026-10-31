@@ -23,7 +23,7 @@ def test_knowledge_api_through_main(client, db):
     coverage = client.get('/api/knowledge/coverage')
     assert coverage.status_code == 200, coverage.text
     assert coverage.json()['summary']['missing'] == 0
-    assert coverage.json()['summary']['active'] == 165
+    assert coverage.json()['summary']['active'] == 166
 
     missing = client.get('/api/knowledge/rules/NO-SUCH-RULE')
     assert missing.status_code == 404

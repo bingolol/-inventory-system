@@ -66,7 +66,7 @@ def compute_cumulative_profit(
         d, c = snapshot.pnl_dc(code, start_dt, end_dt)
         non_op_income += c - d
 
-    # 营业外支出 = 营业外支出(6701) + 资产处置损失(6711)，借方 - 贷方
+    # 营业外支出 = 营业外支出(6701) + 税收滞纳金明细(6711)，借方 - 贷方
     non_op_expense = Decimal("0")
     for code in NON_OP_EXPENSE_CODES:
         d, c = snapshot.pnl_dc(code, start_dt, end_dt)

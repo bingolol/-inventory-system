@@ -2903,7 +2903,8 @@ def create_personal_advance(arguments: dict) -> dict:
         advance_date: str  垫付日期 (YYYY-MM-DD)
         debit_account_code: str  借方科目 (默认 6601 管理费用)
             白名单: 6601, 6602, 1405, 1601, 1701, 222103, 222105, 222107, 222110, 1221, 6711
-        description: str  描述
+        business_nature: str  6711 必填 tax_late_fee；其他科目不要填
+        description: str  描述；6711 必须写属期/缴款书号/事由
     """
     from commands.personal_advance_commands import CreatePersonalAdvance
     from schemas.personal_advance import PersonalAdvanceCreate
@@ -2923,6 +2924,15 @@ def create_personal_advance(arguments: dict) -> dict:
     dry_run = bool(arguments.get("dry_run", False))
     amt = Decimal(str(amount))
     debit_code = arguments.get("debit_account_code", "6601")
+    business_nature = arguments.get("business_nature")
+
+    if debit_code == "6711":
+        if business_nature != "tax_late_fee":
+            raise BusinessError(code=ErrorCode.VALIDATION_ERROR,
+                                data={'details': "使用 6711 时必须传 business_nature='tax_late_fee'（税收滞纳金）；其他营业外支出请使用 6701"})
+        if not str(arguments.get("description", "")).strip():
+            raise BusinessError(code=ErrorCode.VALIDATION_ERROR,
+                                data={'details': '6711 税收滞纳金必须填写说明（属期/缴款书号/事由）'})
 
     is_closed, date_warnings = _check_business_date(advance_date_str, "create_personal_advance")
     if is_closed and not dry_run:
@@ -2936,6 +2946,7 @@ def create_personal_advance(arguments: dict) -> dict:
                 "advancer_name": advancer_name,
                 "advance_date": advance_date_str,
                 "debit_account_code": debit_code,
+                "business_nature": business_nature,
                 "description": arguments.get("description", ""),
                 "warnings": date_warnings,
             },
@@ -2947,6 +2958,7 @@ def create_personal_advance(arguments: dict) -> dict:
         amount=amt,
         advance_date=advance_date.date(),
         debit_account_code=debit_code,
+        business_nature=business_nature,
         description=arguments.get("description", ""),
     )
 
@@ -3844,7 +3856,8 @@ TOOL_TEMPLATES = [
             "创建个人垫付单（老板/员工替公司垫付费用/缴税）。"
             "会计影响: 借:debit_account_code 贷:2241 其他应付款。"
             "debit_account_code 白名单: 6601 管理费用, 6602 销售费用, 1405 库存商品, 1601 固定资产, 1701 无形资产, "
-            "222103/222107 应交增值税, 222105 应交所得税, 222110 城建税, 1221 其他应收款, 6711 营业外支出。"
+            "222103/222107 应交增值税, 222105 应交所得税, 222110 城建税, 1221 其他应收款, 6711 营业外支出—税收滞纳金。"
+            "使用 6711 时必须传 business_nature=tax_late_fee，并写清属期/缴款书号。"
         ),
         "inputSchema": {
             "type": "object",
@@ -3857,7 +3870,11 @@ TOOL_TEMPLATES = [
                     "default": "6601",
                     "description": "借方科目编码（默认6601管理费用）",
                 },
-                "description": {"type": "string", "description": "描述"},
+                "business_nature": {
+                    "type": "string",
+                    "description": "6711 必填 tax_late_fee（税收滞纳金）；其他科目不要填",
+                },
+                "description": {"type": "string", "description": "描述；6711 必须写属期/缴款书号/事由"},
                 "dry_run": {"type": "boolean", "default": False},
             },
             "required": ["advancer_name", "amount", "advance_date"],

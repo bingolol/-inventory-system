@@ -8,6 +8,9 @@ from sqlalchemy.orm import Session
 
 import models
 from crud.finance._snapshot import LedgerSnapshot
+from crud.finance._non_operating import (
+    CLASSIFIED_LATE_FEE, UNCLASSIFIED, classify_non_operating_expense,
+)
 from errors import BusinessError, ErrorCode
 from knowledge.case_judgement import CaseContext, attach_case_judgements
 from knowledge.report_rows import TEMPLATE_REPORT_ROWS, data_keys
@@ -175,6 +178,10 @@ def _signed_aml_amount(line, account_type: str | None) -> Decimal:
 
 def _signed_by_side(line, side: str) -> Decimal:
     debit, credit = _d(line.debit_l2), _d(line.credit_l2)
+    if side == 'net':
+        return debit - credit
+    if side == 'credit_net':
+        return credit - debit
     return debit - credit if side == 'debit' else credit - debit
 
 
@@ -333,8 +340,9 @@ IS_SIMPLE_SOURCES = {
     'selling_expenses': (('6602', 'debit'),),
     'administrative_expenses': (('6601', 'debit'),),
     'financial_expenses': (('6603', 'debit'),),
-    'non_operating_income': (('6301', 'credit'), ('6111', 'credit')),
-    'non_operating_expense': (('6701', 'debit'), ('6711', 'debit')),
+    'non_operating_income': (('6301', 'credit_net'), ('6111', 'credit_net')),
+    'non_operating_expense': (('6701', 'net'), ('6711', 'net')),
+    'tax_late_fee': (('6711', 'net'),),
     'income_tax_expense': (('6801', 'debit'),),
 }
 IS_SURCHARGE_SUB_CODES = (
@@ -789,6 +797,91 @@ def _components_income_tax_expense(db: Session, sn: LedgerSnapshot, start, end):
     return _group_components(db, ids, 'debit', group_by_source=True)
 
 
+def _account_move_source(line) -> dict:
+    period = str(line.move_date)[:10] if line.move_date else None
+    return {
+        'source_type': 'account_move', 'source_id': str(line.move_id),
+        'verification': 'system_query', 'amount': format_amount(line.amount),
+        'period': period, 'note': line.move_name,
+    }
+
+
+def _components_non_operating(db: Session, sn: LedgerSnapshot, start, end) -> list[dict]:
+    """第 24 行：6701/6711 借-贷净额，冲红行以负数保留在组成项里。"""
+    classification = classify_non_operating_expense(
+        db, sn.ledger, sn._account_id, start, end)
+    groups = {}
+    for line in classification.lines:
+        label = '营业外支出—税收滞纳金' if line.code == '6711' else '营业外支出—其他'
+        group = groups.setdefault(line.code, {
+            'label': label, 'account_code': line.code, 'amount': Decimal('0'),
+            'sources': [], 'dates': [],
+        })
+        group['amount'] += line.amount
+        group['dates'].append(str(line.move_date)[:10] if line.move_date else None)
+        group['sources'].append(_account_move_source(line))
+    components = []
+    for group in groups.values():
+        if not group['sources']:
+            continue
+        components.append({
+            'label': group['label'], 'amount': format_amount(group['amount']),
+            'period': max((item for item in group['dates'] if item), default=None),
+            'account_code': group['account_code'], 'rule_ids': [],
+            'sources': group['sources'], 'note': '',
+        })
+    return components
+
+
+def _components_tax_late_fee(db: Session, sn: LedgerSnapshot, start, end) -> list[dict]:
+    """第 29 行：按个人垫付单/来源分组，保留凭证和业务单据双层来源。
+
+    净额为零的冲红对也会保留组成项，避免“金额为零就看不到来源”。
+    """
+    classification = classify_non_operating_expense(
+        db, sn.ledger, sn._account_id, start, end)
+    groups = {}
+    for line in classification.lines:
+        if line.code != '6711':
+            continue
+        if line.advance_id:
+            key = ('advance', line.advance_id)
+            label = f'个人垫付 {line.advance_no}（{line.advancer_name}）'
+        elif line.classification == CLASSIFIED_LATE_FEE:
+            key = ('source', line.source_model, line.source_id)
+            label = f'凭证来源 {line.source_model}'
+        else:
+            key = ('unclassified',)
+            label = '税收滞纳金来源待确认'
+        group = groups.setdefault(key, {
+            'label': label, 'amount': Decimal('0'), 'sources': [], 'dates': [],
+            'note': '',
+        })
+        group['amount'] += line.amount
+        group['dates'].append(str(line.move_date)[:10] if line.move_date else None)
+        group['sources'].append(_account_move_source(line))
+        if line.advance_id:
+            group['sources'].append({
+                'source_type': 'personal_advance', 'source_id': str(line.advance_id),
+                'verification': 'system_query', 'amount': format_amount(line.amount),
+                'period': str(line.move_date)[:10] if line.move_date else None,
+                'note': f'{line.advance_no} {line.advancer_name}：{line.advance_description}',
+            })
+        if line.classification == UNCLASSIFIED:
+            group['note'] = line.reason
+    components = []
+    for group in groups.values():
+        if not group['sources']:
+            continue
+        components.append({
+            'label': group['label'], 'amount': format_amount(group['amount']),
+            'period': max((item for item in group['dates'] if item), default=None),
+            'account_code': '6711', 'rule_ids': [],
+            'sources': group['sources'], 'note': group['note'],
+        })
+    return components
+
+
 def _components_for(db: Session, report: dict, sn: LedgerSnapshot, statement: str,
                     row: dict, column: str, start, end, row_amount=None, *,
                     account_id: int | None = None):
@@ -808,6 +901,10 @@ def _components_for(db: Session, report: dict, sn: LedgerSnapshot, statement: st
             return _components_retained(db, sn)
         return _components_balance_sheet(db, sn, statement, line_no, column)
     if statement == 'income_statement':
+        if line_no == 24:
+            return _components_non_operating(db, sn, start, end)
+        if line_no == 29:
+            return _components_tax_late_fee(db, sn, start, end)
         if line_no == 31:
             return _components_income_tax_expense(db, sn, start, end)
         return _components_income_statement(db, sn, statement, line_no, row, column,

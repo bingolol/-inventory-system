@@ -82,7 +82,14 @@ INCOME_STATEMENT = [
     Field("non_operating_expense", "营业外支出",
         source=LEDGER_COMPOSITE(parts=[
             Part(codes=["6701", "6711"], side="debit", sign=+1),
+            Part(codes=["6701", "6711"], side="credit", sign=-1),
         ], bucket=Bucket.PNL_EXCLUDED),
+    ),
+
+    # 会小企02表第29行“其中：税收滞纳金”，只作其中项，不加入利润总额。
+    # 6711 是系统内部明细编码；报表生成器还会按来源分类决定是否待确认。
+    Field("tax_late_fee", "税收滞纳金",
+        source=LEDGER_PERIOD(["6711"], bucket=Bucket.PNL_EXCLUDED),
     ),
 
     Field("income_tax_expense", "所得税费用",

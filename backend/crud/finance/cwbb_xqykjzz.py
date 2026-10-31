@@ -271,7 +271,7 @@ def generate_cwbb_xqykjzz(
         is_item(26, "无法收回的长期债券投资损失", None, None, None),
         is_item(27, "无法收回的长期股权投资损失", None, None, None),
         is_item(28, "自然灾害等不可抗力因素造成的损失", None, None, None),
-        is_item(29, "税收滞纳金", None, None, None),
+        is_item(29, "税收滞纳金", "tax_late_fee", "tax_late_fee", "tax_late_fee"),
         is_item(30, "三、利润总额（亏损总额以“-”号填列）", "gross_profit_total", "gross_profit_total", "gross_profit_total"),
         is_item(31, "减：所得税费用", "income_tax_expense", "income_tax_expense", "income_tax_expense"),
         is_item(32, "四、净利润（净亏损以“-”号填列）", "net_profit", "net_profit", "net_profit"),
@@ -338,16 +338,36 @@ def generate_cwbb_xqykjzz(
             interest[column + '_status'] = 'pending'
             if interest[column + '_amount'] == 0:
                 interest[column + '_amount'] = None
-        # 旧账只给营业外总科目，不能从摘要猜滞纳金等明细。
-        for parent_key, lines, title in [('non_operating_expense', (25, 26, 27, 28, 29), '营业外支出'),
-                                         ('non_operating_income', (23,), '营业外收入')]:
-            if source.get(parent_key):
-                issues.append({'code': 'income_detail_classification_missing', 'item': label + title + '明细',
-                    'amount': str(source[parent_key]), 'message': f'{label}{title}只有汇总来源，明细待确认，不能填0或根据摘要猜分类'})
-                for row in income_statement:
-                    if row['line_no'] in lines:
-                        row[column + '_amount'] = None
-                        row[column + '_status'] = 'pending'
+        # 营业外收入明细（23）：只有汇总来源时待确认。
+        if source.get('non_operating_income'):
+            issues.append({'code': 'income_detail_classification_missing', 'item': label + '营业外收入明细',
+                'amount': str(source['non_operating_income']), 'message': f'{label}营业外收入只有汇总来源，明细待确认，不能填0或根据摘要猜分类'})
+            for row in income_statement:
+                if row['line_no'] == 23:
+                    row[column + '_amount'] = None
+                    row[column + '_status'] = 'pending'
+
+        # 营业外支出明细（25-28）：6701 的细分仍未确认；第29行走独立分类，不跟着一起清零。
+        unclassified = source.get('non_operating_expense_unclassified') or []
+        other = _d(source.get('non_operating_expense_other', 0))
+        if other or unclassified:
+            issues.append({'code': 'income_detail_classification_missing', 'item': label + '营业外支出明细',
+                'amount': str(source.get('non_operating_expense_other', 0)),
+                'sources': unclassified,
+                'message': f'{label}营业外支出其他项目无法细分到坏账/自然灾害等其中项，明细待确认；税收滞纳金单独按 6711 来源判断'})
+            for row in income_statement:
+                if row['line_no'] in (25, 26, 27, 28):
+                    row[column + '_amount'] = None
+                    row[column + '_status'] = 'pending'
+        late_fee_row = next(row for row in income_statement if row['line_no'] == 29)
+        if unclassified:
+            issues.append({'code': 'income_detail_classification_missing', 'item': label + '税收滞纳金',
+                'amount': None, 'sources': unclassified,
+                'message': f'{label}营业外支出含未分类来源，不能把 6711 全部余额当滞纳金；请核对凭证来源、个人垫付业务性质和历史分类，来源不清显示待确认'})
+            late_fee_row[column + '_amount'] = None
+            late_fee_row[column + '_status'] = 'pending'
+        else:
+            late_fee_row[column + '_status'] = 'known'
     for column, label, source in [('period', '本期', cf_period), ('cumulative', '本年累计', cf_cumulative), ('prior', '上年', cf_prior)]:
         if (report_type == 'annual' and column == 'period') or (report_type != 'annual' and column == 'prior'):
             continue

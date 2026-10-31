@@ -384,7 +384,7 @@ class AdjustInventoryHandler(CommandHandler):
 LOSS_DISPOSITION_ACCOUNTS = {
     "management": "6601",
     "compensation": "1221",
-    "abnormal": "6711",
+    "abnormal": "6701",
 }
 # 盘盈转销默认冲减管理费用，也可按性质计入营业外收入（6301）
 GAIN_DISPOSITION = "gain"

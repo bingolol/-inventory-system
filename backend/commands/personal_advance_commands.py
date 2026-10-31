@@ -64,6 +64,7 @@ class CreatePersonalAdvanceHandler(CommandHandler):
                 cmd.settled_entity_type, cmd.settled_entity_id)
         advance_no = generate_advance_no(db, account_id)
 
+        late_fee = data.debit_account_code == "6711" and data.business_nature == "tax_late_fee"
         advance = models.PersonalAdvance(
             account_id=account_id,
             advance_no=advance_no,
@@ -71,8 +72,8 @@ class CreatePersonalAdvanceHandler(CommandHandler):
             amount_l1=_d(data.amount).quantize(Q2),
             advance_date_l1=datetime.combine(data.advance_date, datetime.min.time()),
             debit_account_code=data.debit_account_code,
-            settled_entity_type=cmd.settled_entity_type,
-            settled_entity_id=cmd.settled_entity_id,
+            settled_entity_type="tax_late_fee" if late_fee else cmd.settled_entity_type,
+            settled_entity_id=None if late_fee else cmd.settled_entity_id,
             description=data.description,
             image_url=data.image_url or "",
             repayment_status=PersonalAdvanceStatus.UNPAID,
