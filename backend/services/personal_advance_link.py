@@ -13,7 +13,6 @@ from typing import Optional
 import models
 from enums import PERSONAL_ADVANCE_DEBIT_ACCOUNTS, OrderStatus, PaymentMethod
 from errors import BusinessError, ErrorCode
-from finance_integration import get_or_create_ledger_id, reverse_journal
 from models_finance import AccountMove, AccountMoveLine, LedgerAccount
 from services.payable_status import recalculate_payment_status
 from utils import Q2, _d
@@ -108,6 +107,7 @@ def create_linked_advance(db, account_id: int, payment, *, advancer_name: str,
 
 def _posted_journal_rows(db, account_id: int, source_model: str, source_id: int):
     """读取已过账凭证行：(科目编码, 借方, 贷方)。补建/生成明细前核对凭证用。"""
+    from finance_integration import get_or_create_ledger_id
     ledger_id = get_or_create_ledger_id(db, account_id)
     move = db.query(AccountMove).filter(
         AccountMove.ledger_id == ledger_id,
@@ -360,6 +360,7 @@ def close_purchase_advance(db, account_id: int, order) -> Optional[models.Person
     2202 口径（收件代付）另有"借 2202 / 贷 2241"凭证，关账同时红冲该凭证，
     无自有凭证的明细经 reverse_journal 幂等跳过。
     """
+    from finance_integration import reverse_journal
     advance = get_linked_purchase_advance(db, account_id, order.id)
     if advance and not advance.is_reversed:
         reverse_journal(db, account_id, "personal_advance", advance.id)
