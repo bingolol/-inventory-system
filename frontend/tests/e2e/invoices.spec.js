@@ -246,6 +246,40 @@ test.describe('发票管理', () => {
     });
   });
 
+  // ========== 红字发票 ==========
+  test.describe('红字发票', () => {
+    test('选择原票后展示逐行已红冲/剩余并可选具体原行', async ({ page }) => {
+      await page.locator('button:has-text("红字发票")').click();
+      const dialog = page.locator('.el-dialog').filter({ hasText: '红字发票录入' }).first();
+      await expect(dialog).toBeVisible();
+
+      const originalSelect = dialog.locator('.el-form-item', { hasText: '原蓝票' }).locator('.el-select');
+      await originalSelect.click();
+      const options = page.locator('.el-select-dropdown:visible li');
+      await expect(options.first()).toBeVisible();
+      const [detailResponse] = await Promise.all([
+        page.waitForResponse(response =>
+          /\/api\/invoices\/\d+$/.test(new URL(response.url()).pathname)
+          && response.request().method() === 'GET'),
+        options.first().click(),
+      ]);
+      expect(detailResponse.ok(), await detailResponse.text()).toBe(true);
+
+      await expect(dialog.locator('.red-summary')).toContainText('已入账红冲');
+      await expect(dialog.locator('.red-summary')).toContainText('未红冲');
+      const linesTable = dialog.locator('.red-lines');
+      await expect(linesTable.locator('th:has-text("已红冲")')).toBeVisible();
+      await expect(linesTable.locator('th:has-text("剩余可冲")')).toBeVisible();
+      const rows = linesTable.locator('.el-table__row');
+      await expect(rows.first()).toBeVisible();
+      await expect(rows.first()).toContainText('件 / ¥');
+      const qtyInput = rows.first().locator('.el-input__inner').first();
+      await expect(qtyInput).toBeDisabled();
+      await rows.first().locator('.el-checkbox').first().click();
+      await expect(qtyInput).not.toBeDisabled();
+    });
+  });
+
   // ========== 编辑发票 ==========
   test.describe('编辑发票', () => {
     test('编辑第一行发票回显数据', async ({ page }) => {

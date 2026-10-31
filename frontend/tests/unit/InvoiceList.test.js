@@ -65,16 +65,48 @@ describe('InvoiceList', () => {
       direction: 'in',
       invoice_type: 'special',
       certification_status: 'pending',
-      is_reversed: false
+      is_reversed: false,
+      is_normal_invoice: true,
+      items: [{ id: 1 }]
     })
     const visible = actions.filter(a => a.show !== false)
     const keys = visible.map(a => a.key)
     expect(keys).toContain('preview')
     expect(keys).toContain('image')
     expect(keys).toContain('edit')
-    expect(keys).toContain('reverse')
+    expect(keys).toContain('red')
+    expect(keys).not.toContain('reverse')
     expect(keys).toContain('certify')
     expect(keys).not.toContain('uncertify')
+  })
+
+  it('红冲状态按累计结果展示，草稿单独标记', () => {
+    const wrapper = createWrapper()
+    expect(wrapper.vm.redStatusText({ red_status: 'partial' })).toBe('部分红冲')
+    expect(wrapper.vm.redStatusText({ red_status: 'full' })).toBe('全部红冲')
+    expect(wrapper.vm.redStatusText({ red_status: 'draft' })).toBe('红票草稿')
+    expect(wrapper.vm.redStatusText({ red_status: 'effective' })).toBe('红票已入账')
+    expect(wrapper.vm.redStatusText({ red_status: 'none' })).toBe('')
+  })
+
+  it('红字发票行显示原票，不显示编辑和开红票', () => {
+    const wrapper = createWrapper()
+    const actions = wrapper.vm.buildActions({
+      direction: 'out',
+      invoice_type: 'ordinary',
+      certification_status: 'n_a',
+      is_reversed: false,
+      is_normal_invoice: false,
+      related_original_invoice_id: 9,
+      related_order_id: 3,
+      items: [{ id: 1 }]
+    })
+    const visible = actions.filter(a => a.show !== false)
+    const keys = visible.map(a => a.key)
+    expect(keys).toContain('original')
+    expect(keys).not.toContain('edit')
+    expect(keys).not.toContain('red')
+    expect(keys).not.toContain('reverse')
   })
 
   it('已认证进项专票显示取消认证', () => {

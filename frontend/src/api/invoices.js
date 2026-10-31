@@ -1,6 +1,7 @@
 import api from './index'
 // Invoices
 export const getInvoices = (params) => api.get('/invoices', { params })
+export const getInvoice = (id) => api.get(`/invoices/${id}`)
 export const createInvoice = (data) => api.post('/invoices', data)
 export const updateInvoice = (id, data) => api.put(`/invoices/${id}`, data)
 export const certifyInvoice = (id) => api.post(`/invoices/${id}/certify`)
@@ -12,7 +13,7 @@ export const getIncomeTaxReport = (year, quarter) => api.get('/income-tax-report
 export const getTaxReportMonthly = (year, month) => api.get('/tax-report/monthly', { params: { year, month } })
 export const taxCheck = (params) => api.get('/tax/check', { params })
 export default {
-  getInvoices, createInvoice, updateInvoice, certifyInvoice, reverseInvoice,
+  getInvoices, getInvoice, createInvoice, updateInvoice, certifyInvoice, reverseInvoice,
   quickCreateInvoice,
   getTaxReport, getIncomeTaxReport, getTaxReportMonthly, taxCheck,
 }

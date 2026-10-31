@@ -4,7 +4,14 @@
       <template #empty>
         <el-empty description="暂无发票记录" />
       </template>
-      <el-table-column prop="invoice_no" label="发票号码" min-width="150" />
+      <el-table-column label="发票号码" min-width="170">
+        <template #default="{ row }">
+          <div>{{ row.invoice_no }}</div>
+          <div v-if="isRedRow(row) && row.original_invoice_no" class="invoice-sub">
+            原票 {{ row.original_invoice_no }}
+          </div>
+        </template>
+      </el-table-column>
       <el-table-column prop="direction" label="方向" min-width="80" align="center">
         <template #default="{ row }">
           <span class="status-badge" :class="row.direction === 'out' ? 'primary' : 'success'">
@@ -22,6 +29,20 @@
       <el-table-column prop="tax_rate" label="税率" min-width="80" align="center">
         <template #default="{ row }">
           {{ taxRateText(row) }}
+        </template>
+      </el-table-column>
+      <el-table-column label="红冲状态" min-width="170">
+        <template #default="{ row }">
+          <el-tag v-if="redStatusText(row)" :type="redStatusType(row)" size="small">
+            {{ redStatusText(row) }}
+          </el-tag>
+          <span v-else>—</span>
+          <div v-if="row.red_status === 'partial' || row.red_status === 'full'" class="invoice-sub">
+            已红冲 {{ formatMoney(row.red_applied_with_tax) }} / 未红冲 {{ formatMoney(row.remaining_with_tax) }}
+          </div>
+          <div v-if="row.red_pending_count" class="invoice-sub">
+            另有 {{ row.red_pending_count }} 张草稿不计入
+          </div>
         </template>
       </el-table-column>
       <el-table-column prop="amount_without_tax" label="不含税金额" min-width="120" align="right">
@@ -78,7 +99,9 @@ const emit = defineEmits([
   'edit',
   'reverse',
   'certify',
-  'uncertify'
+  'uncertify',
+  'create-red',
+  'view-original'
 ])
 
 const enumsStore = useEnumsStore()
@@ -108,6 +131,30 @@ function taxRateText(row) {
   return row.tax_rate == null ? '多税率' : `${Number(row.tax_rate * 100).toFixed(0)}%`
 }
 
+function isRedRow(row) {
+  return row?.is_normal_invoice === false || !!row?.related_original_invoice_id
+}
+
+function redStatusText(row) {
+  switch (row?.red_status) {
+    case 'partial': return '部分红冲'
+    case 'full': return '全部红冲'
+    case 'draft': return '红票草稿'
+    case 'effective': return '红票已入账'
+    default: return ''
+  }
+}
+
+function redStatusType(row) {
+  switch (row?.red_status) {
+    case 'partial': return 'warning'
+    case 'full': return 'danger'
+    case 'draft': return 'info'
+    case 'effective': return 'success'
+    default: return 'info'
+  }
+}
+
 function certificationText(status) {
   switch (status) {
     case 'pending': return '未认证'
@@ -121,13 +168,18 @@ function buildActions(row) {
   return [
     { key: 'preview', label: '预览', type: 'info', show: !!row.pdf_path },
     { key: 'image', label: '图片', type: 'info', show: !!row.image_url },
-    { key: 'edit', label: '编辑', type: 'primary' },
+    { key: 'edit', label: '编辑', type: 'primary', show: !isRedRow(row) },
     {
-      key: 'reverse',
-      label: '红冲',
-      type: 'warning',
-      confirm: '确定红冲此发票？（关联订单将自动取消）',
-      show: !row.is_reversed
+      key: 'red',
+      label: '开红票',
+      type: 'danger',
+      show: !isRedRow(row) && row.red_status !== 'full' && (row.items || []).length > 0
+    },
+    {
+      key: 'original',
+      label: '原票',
+      type: 'info',
+      show: isRedRow(row) && !!row.related_original_invoice_id
     },
     {
       key: 'certify',
@@ -155,8 +207,11 @@ function handleAction(key, row) {
     case 'edit':
       emit('edit', row)
       break
-    case 'reverse':
-      emit('reverse', row)
+    case 'red':
+      emit('create-red', row)
+      break
+    case 'original':
+      emit('view-original', row.related_original_invoice_id)
       break
     case 'certify':
       emit('certify', row.id)
@@ -187,5 +242,10 @@ function handleAction(key, row) {
 .inv-total-highlight {
   font-weight: 700;
   color: var(--primary);
+}
+.invoice-sub {
+  margin-top: 2px;
+  color: var(--text-secondary);
+  font-size: 12px;
 }
 </style>
