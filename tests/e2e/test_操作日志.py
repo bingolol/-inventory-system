@@ -522,9 +522,6 @@ class TestE2EAISaleLifecycle:
         # 5. 验证：Emit-as-Log 单一写入点，恰好 1 条日志
         assert len(logs) == 1, f"预期恰好 1 条日志（Emit-as-Log 单写），实际 {len(logs)}"
 
-        for log in logs:
-            diff = (log.created_at - request_time).total_seconds()
-
         # 6. 验证 operator 全部是 ai
         for log in logs:
             assert log.operator == "ai", \

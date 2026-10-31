@@ -94,10 +94,9 @@ class TestFullTaxScenario:
         report = r.json()
         assert report["year"] == 2026
         assert report["quarter"] == 2
-        # 销项税额至少含本场景的 100.00
-        assert float(report["output_tax_l1"]) >= 100.00
-        # 销项不含税收入至少 10000
-        assert float(report["output_total"]) >= 10000.00
+        # 类内 DB 受控，场景外无其他数据源：精确值断言（#122）
+        assert float(report["output_tax_l1"]) == 100.00
+        assert float(report["output_total"]) == 10000.00
 
     def test_05_vat_check_endpoint_consistent(self, client):
         """会计预检查:增值税计算与引擎一致"""

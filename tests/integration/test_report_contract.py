@@ -62,7 +62,8 @@ class TestReportContractAPI:
         assert data['anchor_key'] == ANCHOR
         assert any(item['id'] == warning_id for item in data['warnings'])
         assert any(item['id'] == draft_id for item in data['explanation_drafts'])
-        assert data['coverage_status'] in ('complete', 'partial', 'unknown')
+        # 场景实测 coverage 为 unknown（warning+draft 不足以判定 partial，#122 钉实测值）
+        assert data['coverage_status'] == 'unknown'
 
     def test_target_only_explanation_saved_listed_and_confirmed(self, client):
         created = client.post('/api/report-explanations', json={

@@ -133,10 +133,11 @@ def test_bs_self_balanced(bs_test_db):
     diff = abs(ta - (tl + te))
     assert diff < 0.02, f"不平衡: assets={ta}, liab={tl}, equity={te}, diff={diff}"
 
-    # 核心字段正数校验
-    assert new["monetary_funds"] >= 0
-    assert new["accounts_receivable"] >= 0
-    assert new["paid_in_capital"] >= 0
+    # 科目映射精确值回归：种子已知（银行存款 100000 / 应收 11300 / 实收资本 100000），
+    # 映射写错产出 0 值时这里立即红（#122 高 2）
+    assert new["monetary_funds"] == 100000
+    assert new["accounts_receivable"] == 11300
+    assert new["paid_in_capital"] == 100000
     assert new["vat_payable_l1"] >= 0
     assert float(new["tax_payable"]) > 0
 
@@ -158,3 +159,5 @@ def test_bs_trace_returns_contributions(bs_test_db):
     assert "value" in result["accounts_receivable"]
     assert "contributions" in result["accounts_receivable"]
     assert len(result["accounts_receivable"]["contributions"]) > 0
+    # 种子精确值回归（#122）：AR 唯一来源 1122 借 11300
+    assert result["accounts_receivable"]["value"] == 11300

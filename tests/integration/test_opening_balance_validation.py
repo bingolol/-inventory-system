@@ -35,6 +35,7 @@ class TestCreateOpeningBalanceValidation:
         )
         result = dispatch(cmd, db)
         assert result is not None
+        assert result.cash_balance_l1 == Decimal("100"), "期初现金未落库"
 
     def test_with_fixed_assets_validates_total(self, db, account):
         """总资产(100+50-10=140) = 负债(60) + 权益(80) → 通过"""
@@ -58,6 +59,7 @@ class TestCreateOpeningBalanceValidation:
         )
         result = dispatch(cmd, db)
         assert result is not None
+        assert result.cash_balance_l1 == Decimal("100"), "期初现金未落库"
 
     def test_with_intangible_assets_validates_total(self, db, account):
         """总资产(100+30-5=125) = 负债(50+20=70) + 权益(55) → 通过"""
@@ -81,6 +83,7 @@ class TestCreateOpeningBalanceValidation:
         )
         result = dispatch(cmd, db)
         assert result is not None
+        assert result.cash_balance_l1 == Decimal("100"), "期初现金未落库"
 
     def test_unbalanced_raises_error(self, db, account):
         """总资产(100) ≠ 负债(60) + 权益(30) → 报错"""

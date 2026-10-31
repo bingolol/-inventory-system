@@ -13,7 +13,6 @@ import models_finance  # noqa: F401
 import models_reporting  # noqa: F401
 from database import Base, get_db
 from errors import ERROR_STATUS_MAP, BusinessError
-from knowledge.catalog import load_default_catalog
 from knowledge.seed import apply_catalog, check_catalog
 from knowledge.spec import LEARNING_CARD_FIELDS, Catalog, CatalogError, validate_rule
 from migrations import auto_migrate
@@ -34,11 +33,6 @@ CARD_GAP_RULE_IDS = {
     'ACC-CF-004', 'ACC-CF-006',
     'TAX-SUR-004', 'TAX-CIT-002', 'TAX-CIT-004',
 }
-
-
-@pytest.fixture
-def catalog():
-    return load_default_catalog()
 
 
 @pytest.fixture

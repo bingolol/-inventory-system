@@ -682,8 +682,8 @@ def test_balance_sheet_includes_unpaid_expenses(client):
     assert response.status_code == 200
     data = response.json()
 
-    # 验证：应付账款包含未付费用
-    assert data["accounts_payable"] >= 10000.0  # 未付费用应计入应付账款
+    # 验证：应付账款恰为未付费用（#122 种子精确值）
+    assert data["accounts_payable"] == 10000.0
 
 
 # ═══════════════════════════════════════════════════════════
@@ -707,8 +707,8 @@ def test_income_statement_includes_unpaid_expenses(client):
     assert response.status_code == 200
     data = response.json()
 
-    # 验证：管理费用包含未付费用
-    assert data["administrative_expenses"] >= 5000.0  # 未付费用应计入利润表
+    # 验证：管理费用恰为未付费用（#122 种子精确值）
+    assert data["administrative_expenses"] == 5000.0
 
 
 # ═══════════════════════════════════════════════════════════
@@ -749,10 +749,9 @@ def test_cash_flow_statement_from_bank_transactions(client):
     assert response.status_code == 200
     data = response.json()
 
-    # 验证：经营活动现金流入
-    assert data["operating_activities"]["inflows"] >= 50000.0
-    # 验证：经营活动现金流出
-    assert data["operating_activities"]["outflows"] >= 30000.0
+    # 验证：经营活动现金流入/流出（#122 种子精确值）
+    assert data["operating_activities"]["inflows"] == 50000.0
+    assert data["operating_activities"]["outflows"] == 30000.0
 
 
 # ═══════════════════════════════════════════════════════════
@@ -1157,11 +1156,11 @@ def test_full_business_flow(client):
     assert cash_flow_resp.status_code == 200
     cash_flow = cash_flow_resp.json()
 
-    # 验证：经营活动现金流入 >= 7500（销售收款）
-    assert cash_flow["operating_activities"]["inflows"] >= 7500.0
+    # 验证：经营活动现金流入（#122 种子精确值：销售收款）
+    assert cash_flow["operating_activities"]["inflows"] == 7500.0
 
-    # 验证：经营活动现金流出 >= 15000（采购付款 + 费用付款）
-    assert cash_flow["operating_activities"]["outflows"] >= 15000.0
+    # 验证：经营活动现金流出（#122 种子精确值：采购付款 + 费用付款）
+    assert cash_flow["operating_activities"]["outflows"] == 15000.0
 
     # ── 14. 查询银行余额 ──
     bank_list_resp = client.get("/api/bank-accounts", headers={"X-Account-ID": "1"})

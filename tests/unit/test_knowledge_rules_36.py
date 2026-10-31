@@ -8,7 +8,6 @@ from fastapi.testclient import TestClient
 import database
 from database import get_db
 from errors import ERROR_STATUS_MAP, BusinessError, ErrorCode
-from knowledge.catalog import load_default_catalog
 from knowledge.registry import POLICY_FACT_KEYS
 from knowledge.seed import apply_catalog, check_catalog
 from knowledge.spec import Catalog, CatalogError
@@ -17,11 +16,6 @@ from models_knowledge import (
 )
 from routers import knowledge_rules as knowledge_router
 from services import knowledge_rules as knowledge_service
-
-
-@pytest.fixture
-def catalog():
-    return load_default_catalog()
 
 
 @pytest.fixture

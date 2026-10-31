@@ -128,52 +128,48 @@ class TestBalanceSheetEquation:
     def test_balance_sheet_equation_2026_q1(self, client):
         """Q1资产负债表恒等式校验"""
         resp = client.get("/api/financial-reports/balance-sheet",
-                         params={"year": 2026, "month": 3},
+                         params={"date": "2026-03-31"},
                          headers=HEADERS)
-        assert resp.status_code in (200, 422), f"资产负债表接口失败: {resp.status_code}"
-        
-        if resp.status_code == 200:
-            data = resp.json()
-            # 验证恒等式
-            total_assets = Decimal(str(data.get("total_assets", 0)))
-            total_liabilities = Decimal(str(data.get("total_liabilities", 0)))
-            total_equity = Decimal(str(data.get("total_equity", 0)))
-            
-            # 允许±0.01的容差（浮点数精度问题）
-            diff = abs(total_assets - (total_liabilities + total_equity))
-            assert diff <= Decimal('0.01'), \
-                f"资产负债表不平衡: 资产({total_assets}) ≠ 负债({total_liabilities}) + 权益({total_equity}), 差异: {diff}"
+        assert resp.status_code == 200, f"资产负债表接口失败: {resp.text}"
+        data = resp.json()
+        # 验证恒等式
+        total_assets = Decimal(str(data.get("total_assets", 0)))
+        total_liabilities = Decimal(str(data.get("total_liabilities", 0)))
+        total_equity = Decimal(str(data.get("total_equity", 0)))
+
+        # 允许±0.01的容差（浮点数精度问题）
+        diff = abs(total_assets - (total_liabilities + total_equity))
+        assert diff <= Decimal('0.01'), \
+            f"资产负债表不平衡: 资产({total_assets}) ≠ 负债({total_liabilities}) + 权益({total_equity}), 差异: {diff}"
 
     def test_balance_sheet_equation_2026_q2(self, client):
         """Q2资产负债表恒等式校验"""
         resp = client.get("/api/financial-reports/balance-sheet",
-                         params={"year": 2026, "month": 6},
+                         params={"date": "2026-06-30"},
                          headers=HEADERS)
-        assert resp.status_code in (200, 422), f"资产负债表接口失败: {resp.status_code}"
-        
-        if resp.status_code == 200:
-            data = resp.json()
-            total_assets = Decimal(str(data.get("total_assets", 0)))
-            total_liabilities = Decimal(str(data.get("total_liabilities", 0)))
-            total_equity = Decimal(str(data.get("total_equity", 0)))
-            
-            diff = abs(total_assets - (total_liabilities + total_equity))
-            assert diff <= Decimal('0.01'), \
-                f"资产负债表不平衡: 资产({total_assets}) ≠ 负债({total_liabilities}) + 权益({total_equity}), 差异: {diff}"
+        assert resp.status_code == 200, f"资产负债表接口失败: {resp.text}"
+        data = resp.json()
+        total_assets = Decimal(str(data.get("total_assets", 0)))
+        total_liabilities = Decimal(str(data.get("total_liabilities", 0)))
+        total_equity = Decimal(str(data.get("total_equity", 0)))
+
+        diff = abs(total_assets - (total_liabilities + total_equity))
+        assert diff <= Decimal('0.01'), \
+            f"资产负债表不平衡: 资产({total_assets}) ≠ 负债({total_liabilities}) + 权益({total_equity}), 差异: {diff}"
 
     def test_balance_sheet_detail_structure(self, client):
         """验证资产负债表明细结构"""
         resp = client.get("/api/financial-reports/balance-sheet",
-                         params={"year": 2026, "month": 6},
+                         params={"date": "2026-06-30"},
                          headers=HEADERS)
         assert resp.status_code in (200, 422), f"资产负债表接口失败: {resp.status_code}"
         
-        if resp.status_code == 200:
-            data = resp.json()
-            # 验证资产类科目存在
-            assert "total_assets" in data, "资产负债表缺少资产总计"
-            assert "total_liabilities" in data, "资产负债表缺少负债总计"
-            assert "total_equity" in data, "资产负债表缺少权益总计"
+        assert resp.status_code == 200, f"资产负债表接口失败: {resp.text}"
+        data = resp.json()
+        # 验证资产类科目存在
+        assert "total_assets" in data, "资产负债表缺少资产总计"
+        assert "total_liabilities" in data, "资产负债表缺少负债总计"
+        assert "total_equity" in data, "资产负债表缺少权益总计"
 
     def test_balance_sheet_no_double_count_fixed_assets(self, client):
         """应付账款不含固定资产双重计算（单一真相源：应付账款=采购单未付款+费用未付款）"""
@@ -250,29 +246,27 @@ class TestIncomeStatementCalculation:
     def test_income_statement_equation(self, client):
         """利润表恒等式校验"""
         resp = client.get("/api/financial-reports/income-statement",
-                         params={"year": 2026, "month": 6},
+                         params={"start_date": "2026-04-01", "end_date": "2026-06-30"},
                          headers=HEADERS)
         assert resp.status_code in (200, 422), f"利润表接口失败: {resp.status_code}"
         
-        if resp.status_code == 200:
-            data = resp.json()
-            # 验证利润表结构
-            assert "revenue" in data or "total_revenue_l1" in data, "利润表缺少营业收入"
-            assert "net_profit" in data or "total_revenue_l1" in data, "利润表缺少净利润"
+        assert resp.status_code == 200, f"利润表接口失败: {resp.text}"
+        data = resp.json()
+        # 验证利润表结构（#122 钉键）
+        assert "revenue" in data, "利润表缺少营业收入"
+        assert "net_profit" in data, "利润表缺少净利润"
 
     def test_income_statement_detail(self, client):
         """利润表明细计算验证"""
         resp = client.get("/api/financial-reports/income-statement",
-                         params={"year": 2026, "month": 6},
+                         params={"start_date": "2026-04-01", "end_date": "2026-06-30"},
                          headers=HEADERS)
-        assert resp.status_code in (200, 422), f"利润表接口失败: {resp.status_code}"
-        
-        if resp.status_code == 200:
-            data = resp.json()
-            # 验证关键字段
-            expected_fields = ["revenue", "cost", "gross_profit", "net_profit"]
-            for field in expected_fields:
-                assert field in data, f"利润表缺少{field}字段"
+        assert resp.status_code == 200, f"利润表接口失败: {resp.text}"
+        data = resp.json()
+        # 验证关键字段（#122 钉真实键：成本键为 cost_of_goods_sold）
+        expected_fields = ["revenue", "cost_of_goods_sold", "gross_profit", "net_profit"]
+        for field in expected_fields:
+            assert field in data, f"利润表缺少{field}字段"
 
 
 # ═══════════════════════════════════════════════════════════════
@@ -313,10 +307,15 @@ class TestVATCalculation:
         _tacc = _tdb.query(Account).first()
         _tp = _tacc.taxpayer_type_l3 if _tacc else "small_scale"
         _tdb.close()
+        # 双身份分别校验（分支断言全覆盖，见 #120 H-5）
         if _tp == "general":
             expected_payable = max(output_tax_l1 - input_tax_l1, Decimal('0'))
             assert abs(payable - expected_payable) <= Decimal('0.01'), \
                 f"增值税计算错误: 预期{expected_payable}, 实际{payable}"
+        else:
+            # 小规模无进项抵扣：应纳税额应等于销项税额
+            assert abs(payable - output_tax_l1) <= Decimal('0.01'), \
+                f"小规模增值税计算错误: 预期{output_tax_l1}, 实际{payable}"
 
     def test_vat_report_structure(self, client):
         """增值税报表结构验证"""
@@ -505,23 +504,23 @@ class TestFixedAssetDepreciation:
         assets = data.get("items", data) if isinstance(data, dict) else data
         test_asset = None
         for asset in (assets if isinstance(assets, list) else []):
-            if asset.get("asset_code") == "FA-DEPR-TEST":
+            if asset.get("asset_code", "").startswith("FA-DEPR-TEST"):
                 test_asset = asset
                 break
         
-        if test_asset:
-            original_value = Decimal(str(test_asset.get("original_value", 0)))
-            salvage_rate = Decimal(str(test_asset.get("salvage_rate", 0.05)))
-            useful_life = int(test_asset.get("useful_life", 36))
-            
-            # 计算预期折旧
-            salvage_value = original_value * salvage_rate
-            depreciable_value = original_value - salvage_value
-            monthly_depreciation = depreciable_value / useful_life
-            
-            # 验证残值率合理
-            assert salvage_rate >= Decimal('0') and salvage_rate <= Decimal('0.10'), \
-                f"残值率不合理: {salvage_rate}"
+        assert test_asset, "折旧测试场景应存在资产数据"
+        original_value = Decimal(str(test_asset.get("original_value", 0)))
+        salvage_rate = Decimal(str(test_asset.get("salvage_rate", 0.05)))
+        useful_life = int(test_asset.get("useful_life", 36))
+
+        # 计算预期折旧
+        salvage_value = original_value * salvage_rate
+        depreciable_value = original_value - salvage_value
+        monthly_depreciation = depreciable_value / useful_life
+
+        # 验证残值率合理
+        assert salvage_rate >= Decimal('0') and salvage_rate <= Decimal('0.10'), \
+            f"残值率不合理: {salvage_rate}"
 
 
 # ═══════════════════════════════════════════════════════════════
@@ -554,23 +553,26 @@ class TestAccountingEquations:
     def test_balance_sheet_accessible(self, client):
         """资产负债表可访问"""
         resp = client.get("/api/financial-reports/balance-sheet",
-                         params={"year": 2026, "month": 6},
+                         params={"date": "2026-06-30"},
                          headers=HEADERS)
-        assert resp.status_code in (200, 422), f"资产负债表接口异常: {resp.status_code}"
+        assert resp.status_code == 200, f"资产负债表接口异常: {resp.text}"
+        assert "total_assets" in resp.json()
 
     def test_income_statement_accessible(self, client):
         """利润表可访问"""
         resp = client.get("/api/financial-reports/income-statement",
-                         params={"year": 2026, "month": 6},
+                         params={"start_date": "2026-04-01", "end_date": "2026-06-30"},
                          headers=HEADERS)
-        assert resp.status_code in (200, 422), f"利润表接口异常: {resp.status_code}"
+        assert resp.status_code == 200, f"利润表接口异常: {resp.text}"
+        assert "revenue" in resp.json()
 
     def test_cash_flow_accessible(self, client):
         """现金流量表可访问"""
         resp = client.get("/api/cash-flows/statement",
                          params={"start_date": "2026-01-01", "end_date": "2026-06-30"},
                          headers=HEADERS)
-        assert resp.status_code in (200, 500), f"现金流量表接口异常: {resp.status_code}"
+        assert resp.status_code == 200, f"现金流量表接口异常: {resp.text}"
+        assert "operating_activities" in resp.json()
 
     def test_accounting_check_endpoints(self, client):
         """会计校验接口可达性"""
@@ -610,12 +612,12 @@ class TestAccountBalanceReasonableness:
     def test_no_negative_accounts_receivable(self, client):
         """应收账款不应为负数"""
         resp = client.get("/api/financial-reports/balance-sheet",
-                         params={"year": 2026, "month": 6},
+                         params={"date": "2026-06-30"},
                          headers=HEADERS)
-        if resp.status_code == 200:
-            data = resp.json()
-            ar = Decimal(str(data.get("accounts_receivable", 0)))
-            assert ar >= 0, f"应收账款为负数: {ar}"
+        assert resp.status_code == 200, f"资产负债表接口失败: {resp.text}"
+        data = resp.json()
+        ar = Decimal(str(data.get("accounts_receivable", 0)))
+        assert ar >= 0, f"应收账款为负数: {ar}"
 
     def test_fixed_assets_net_value(self, client):
         """固定资产净值不应为负数"""

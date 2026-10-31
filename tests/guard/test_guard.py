@@ -529,18 +529,17 @@ def test_violation_render_contains_rule_id_and_location():
 def test_real_directory_error_rules_have_no_unexcused_violations():
     found = rules.scan_repo(REPO_ROOT)
     kept, stale = apply_allowlist(found, CLEANUP_ENTRIES)
+    # 显式确认合法的形态（REVIEW_ACKNOWLEDGED，#121）先分流——确认跨 error/review 通用。
+    unack, _acked = acknowledged(kept)
     # error 级：一律阻塞（原有语义不变）。
-    error_kept = [v for v in kept if rules.RULE_META[v.rule].severity == "error"]
+    error_kept = [v for v in unack if rules.RULE_META[v.rule].severity == "error"]
     assert not error_kept, "真实目录存在未豁免违规：\n" + "\n".join(v.render() for v in error_kept)
-    # review 级（#120 G-30）：不阻塞，但必须显式登记 allowlist.REVIEW_ACKNOWLEDGED。
-    review = [v for v in kept if rules.RULE_META[v.rule].severity == "review"]
-    unack, _acked = acknowledged(review)
-    assert not unack, (
-        "存在未确认的 review 级违规（合法同名请登记 allowlist.REVIEW_ACKNOWLEDGED）：\n"
-        + "\n".join(v.render() for v in unack)
+    # review 级（#120 G-30）：同样须显式确认。
+    review_unack = [v for v in unack if rules.RULE_META[v.rule].severity == "review"]
+    assert not review_unack, (
+        "存在未确认的 review 级违规（合法形态请登记 allowlist.REVIEW_ACKNOWLEDGED）：\n"
+        + "\n".join(v.render() for v in review_unack)
     )
-    stale_review = [v for v in review if (v.rule, v.path) not in REVIEW_ACKNOWLEDGED]
-    assert not stale_review
     assert not stale, "存在过期豁免条目（违规已消失，请删除）：\n" + "\n".join(
         f"{entry.rule} {entry.path}" for entry in stale
     )

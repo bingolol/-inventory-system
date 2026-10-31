@@ -212,11 +212,13 @@ def check_guard(staged: bool, paths: list[str]) -> tuple[bool, str]:
         return False, f"护栏扫描无法完成：{error}"
     kept, stale = allowlist.apply_allowlist(
         violations, allowlist.CLEANUP_ENTRIES, stale_scope=stale_scope)
-    # review 级（如 G-30 跨文件同名）不阻塞提交，显示提示交由人工判断；
-    # 显式确认登记在 allowlist.REVIEW_ACKNOWLEDGED，全量确认在 test_guard 真实扫描中把关。
+    # 显式确认合法的形态（REVIEW_ACKNOWLEDGED，#121/#122）先分流——与 test_guard
+    # 的真实目录扫描同一语义：已确认的形态即使 error 级也不阻塞提交。
+    unack, acked = allowlist.acknowledged(kept)
+    # review 级（如 G-30 跨文件同名）不阻塞提交，显示提示交由人工判断。
     review_notes = []
     blocking = []
-    for violation in kept:
+    for violation in unack:
         severity = rules.RULE_META[violation.rule].severity
         (review_notes if severity == "review" else blocking).append(violation.render())
     details = blocking

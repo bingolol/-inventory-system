@@ -188,3 +188,5 @@ class TestAccountingGuideIdentitySegments:
         income = client.get("/api/income-tax-report", params={
             "year": today.year, "quarter": quarter}, headers=account_headers)
         assert income.status_code == 200, income.text
+        # 内容断言（#122）：返回 quarter 与请求推导一致
+        assert income.json().get("quarter") == quarter

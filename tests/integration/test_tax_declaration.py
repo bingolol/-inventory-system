@@ -78,6 +78,9 @@ class TestVATDeclaration:
         assert "data" in data
         assert data["data"]["period"] == "2026-Q2"
         assert isinstance(data["data"]["vat_payable_l1"], float)
+        # 实测钉值（#122）：该场景 Q2 小规模无销项发票，应纳税额为 0；
+        # 若种子变化使应纳税额非 0，此处应改为断言具体金额而非类型
+        assert data["data"]["vat_payable_l1"] == 0.0
 
     def test_declare_duplicate_period_fails(self, client):
         """同一期间重复提交 VAT 申报 → 409"""
