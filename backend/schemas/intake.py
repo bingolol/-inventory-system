@@ -40,6 +40,15 @@ class IntakeDraftUpdate(BaseModel):
     notes: Optional[str] = None
 
 
+class IntakeNotesUpdate(BaseModel):
+    """只允许更正备注；原因必填，其他票面与关联字段不能经此入口修改"""
+
+    model_config = {"extra": "forbid"}
+
+    notes: str = Field(..., max_length=2000)
+    reason: str = Field(..., min_length=1, max_length=500)
+
+
 class IntakeOut(BaseModel):
     """收件记录输出；missing_fields 由当前草稿即时计算"""
 

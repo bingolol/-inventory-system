@@ -68,6 +68,7 @@ class ErrorCode(str, Enum):
     INTAKE_CLASSIFICATION_CONFLICT = 'INTAKE_CLASSIFICATION_CONFLICT'
     SOURCE_PAYABLE_NOT_FOUND = 'SOURCE_PAYABLE_NOT_FOUND'
     INTAKE_BUSINESS_LOCKED = 'INTAKE_BUSINESS_LOCKED'
+    INTAKE_NOTE_REASON_REQUIRED = 'INTAKE_NOTE_REASON_REQUIRED'
 
     # 财务 (4xxx)
     BALANCE_ALREADY_EXISTS = "BALANCE_ALREADY_EXISTS"
@@ -377,6 +378,10 @@ ERROR_REGISTRY: dict[ErrorCode, tuple[int, ActionType, str, str]] = {
     ErrorCode.INTAKE_BUSINESS_LOCKED: (
         422, ActionType.USER_INPUT, '资料收件{intake_id}已关联或入账，请使用正式更正流程。',
         'STOP_RETRYING. 不得覆盖或重复创建正式记录，应先读取现有业务及凭证。'
+    ),
+    ErrorCode.INTAKE_NOTE_REASON_REQUIRED: (
+        422, ActionType.USER_INPUT, '更正资料收件{intake_id}的备注必须填写更正原因。',
+        'STOP_RETRYING. 先向用户询问真实更正原因，不得编造或留空。'
     ),
 
     # 财务

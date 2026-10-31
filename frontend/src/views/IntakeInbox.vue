@@ -74,10 +74,17 @@
         <el-table-column label="关联发票" width="110">
           <template #default="{ row }">{{ row.invoice_id ? `#${row.invoice_id}` : '—' }}</template>
         </el-table-column>
-        <el-table-column label="操作" width="230" fixed="right">
+        <el-table-column label="操作" width="320" fixed="right">
           <template #default="{ row }">
             <el-button link :disabled="!row.file_path" @click="previewFile(row)">原件</el-button>
             <el-button link :disabled="row.status !== 'pending'" @click="openDraft(row)">补全</el-button>
+            <el-button
+              link
+              type="primary"
+              data-testid="intake-note-btn"
+              :disabled="row.status === 'posted'"
+              @click="openNote(row)"
+            >更正备注</el-button>
             <el-button link type="danger" :disabled="row.status !== 'pending'" @click="removeIntake(row)">删除</el-button>
             <el-button link type="primary" @click="businessRow = row">业务确认</el-button>
           </template>
@@ -153,6 +160,36 @@
       </template>
     </el-dialog>
 
+    <el-dialog v-model="noteVisible" title="更正备注" width="min(560px, calc(100vw - 32px))" data-testid="intake-note-dialog">
+      <el-form :model="noteForm" label-width="100px">
+        <el-form-item label="当前备注">
+          <span data-testid="intake-note-current">{{ noteRow?.notes || '（无）' }}</span>
+        </el-form-item>
+        <el-form-item label="更正后备注" required>
+          <el-input
+            v-model="noteForm.notes"
+            data-testid="intake-note-input"
+            type="textarea"
+            :rows="3"
+            placeholder="可清空；保存后以此内容为准"
+          />
+        </el-form-item>
+        <el-form-item label="更正原因" required>
+          <el-input
+            v-model="noteForm.reason"
+            data-testid="intake-note-reason"
+            type="textarea"
+            :rows="3"
+            placeholder="说明为什么更正，例如：关联后旧提示已不适用"
+          />
+        </el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button @click="noteVisible = false">取消</el-button>
+        <el-button type="primary" :loading="savingNote" data-testid="intake-note-submit" @click="submitNote">保存更正</el-button>
+      </template>
+    </el-dialog>
+
     <el-dialog v-model="previewVisible" title="原件预览" width="820px">
       <iframe v-if="previewUrl" :src="previewUrl" width="100%" height="520px" frameborder="0" />
     </el-dialog>
@@ -198,6 +235,10 @@ const extracting = ref(false)
 const previewVisible = ref(false)
 const previewUrl = ref('')
 const businessRow = ref(null)
+const noteVisible = ref(false)
+const noteRow = ref(null)
+const noteForm = reactive({ notes: '', reason: '' })
+const savingNote = ref(false)
 
 const MISSING_LABELS = {
   invoice_no: '票号',
@@ -257,6 +298,10 @@ useAccountAwareData(() => {
   draftVisible.value = false
   draftRowId.value = null
   draftExtraction.value = null
+  noteVisible.value = false
+  noteRow.value = null
+  noteForm.notes = ''
+  noteForm.reason = ''
   previewVisible.value = false
   if (previewUrl.value) URL.revokeObjectURL(previewUrl.value)
   previewUrl.value = ''
@@ -324,6 +369,32 @@ function openDraft(row) {
     notes: row.notes || '',
   })
   draftVisible.value = true
+}
+
+function openNote(row) {
+  noteRow.value = row
+  noteForm.notes = row.notes || ''
+  noteForm.reason = ''
+  noteVisible.value = true
+}
+
+async function submitNote() {
+  const reason = noteForm.reason.trim()
+  if (!reason) {
+    ElMessage.warning('请填写更正原因')
+    return
+  }
+  savingNote.value = true
+  try {
+    await intakeApi.updateIntakeNotes(noteRow.value.id, { notes: noteForm.notes, reason })
+    ElMessage.success('备注已更正并记录审计')
+    noteVisible.value = false
+    await loadIntakes()
+  } catch (error) {
+    handleError(error, { defaultMsg: '更正备注失败' })
+  } finally {
+    savingNote.value = false
+  }
 }
 
 async function removeIntake(row) {

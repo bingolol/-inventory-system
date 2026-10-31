@@ -6,6 +6,7 @@
 
 from dataclasses import dataclass, field
 from datetime import date, datetime
+import json
 from typing import Any, List, Optional
 
 import models
@@ -311,7 +312,53 @@ class UpdateInvoiceIntakeHandler(CommandHandler):
 
 
 # ═══════════════════════════════════════════════════════════
-# 3. PostInvoiceIntake — 确认后正式入账
+# 3. UpdateIntakeNotes — 只更正备注，保留前后值、原因和操作者审计
+# ═══════════════════════════════════════════════════════════
+
+@dataclass
+class UpdateIntakeNotes(Command):
+    intake_id: int = 0
+    notes: str = ""
+    reason: str = ""
+
+
+@register(UpdateIntakeNotes)
+class UpdateIntakeNotesHandler(CommandHandler):
+    """只改备注，不触碰票面、关联、发票、单据、库存、凭证和银行流水"""
+
+    def handle(self, cmd: UpdateIntakeNotes, db: Any) -> models.InvoiceIntake:
+        intake = _load_intake(db, cmd.account_id, cmd.intake_id)
+        if intake.status == IntakeStatus.POSTED:
+            raise BusinessError(
+                code=ErrorCode.INTAKE_BUSINESS_LOCKED,
+                data={"intake_id": intake.id, "status": intake.status},
+            )
+        reason = (cmd.reason or "").strip()
+        if not reason:
+            raise BusinessError(
+                code=ErrorCode.INTAKE_NOTE_REASON_REQUIRED,
+                data={"intake_id": intake.id},
+            )
+
+        before = intake.notes or ""
+        after = cmd.notes or ""
+        intake.notes = after
+        db.flush()
+
+        log_op(
+            db, cmd.account_id, "update_notes", "invoice_intake", intake.id,
+            "更正资料收件备注；原因：{}；更正前：{}；更正后：{}".format(
+                reason,
+                json.dumps(before, ensure_ascii=False),
+                json.dumps(after, ensure_ascii=False),
+            ),
+            operator=cmd.operator,
+        )
+        return intake
+
+
+# ═══════════════════════════════════════════════════════════
+# 4. PostInvoiceIntake — 确认后正式入账
 # ═══════════════════════════════════════════════════════════
 
 @dataclass
@@ -410,7 +457,7 @@ class PostInvoiceIntakeHandler(CommandHandler):
 
 
 # ═══════════════════════════════════════════════════════════
-# 4. DeleteInvoiceIntake — 删除未入账资料收件
+# 5. DeleteInvoiceIntake — 删除未入账资料收件
 # ═══════════════════════════════════════════════════════════
 
 @dataclass

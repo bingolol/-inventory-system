@@ -8,6 +8,7 @@ const withNotify = (promise) => promise.then((value) => { notifyIntakeChanged();
 export const listIntakes = (params) => api.get('/intakes', { params })
 export const uploadIntake = (formData) => withNotify(api.post('/intakes/upload', formData))
 export const updateIntake = (id, data) => withNotify(api.patch(`/intakes/${id}`, data))
+export const updateIntakeNotes = (id, data) => withNotify(api.patch(`/intakes/${id}/notes`, data))
 export const extractIntake = (id) => withNotify(api.post(`/intakes/${id}/extract`))
 export const deleteIntake = (id) => withNotify(api.delete(`/intakes/${id}`))
 export const fetchIntakeFile = (id) => api.get(`/intakes/${id}/file`, { responseType: 'blob' })
@@ -19,6 +20,7 @@ export default {
   listIntakes,
   uploadIntake,
   updateIntake,
+  updateIntakeNotes,
   extractIntake, deleteIntake,
   fetchIntakeFile,
   getBusiness, saveBusinessFacts, previewBusiness, executeBusiness,
