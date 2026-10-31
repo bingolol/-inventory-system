@@ -10,6 +10,7 @@ from sqlalchemy.orm import Session
 import models
 from enums import FlowCategory
 from account_codes import ACCOUNTS_PAYABLE, ACCOUNTS_RECEIVABLE, ADMINISTRATIVE_EXPENSES, ADVANCES_FROM_CUSTOMERS, BANK_DEPOSITS, CAPITAL_RESERVE, CASH_ON_HAND, FIXED_ASSETS, INTANGIBLE_ASSETS, INVENTORY_GOODS, LONG_TERM_LOANS, MAIN_BUSINESS_INCOME, NON_OPERATING_EXPENSES, OTHER_BUSINESS_INCOME, PAID_IN_CAPITAL, PAYROLL_PAYABLE, RAW_MATERIALS, SELLING_EXPENSES, SHORT_TERM_LOANS, SURPLUS_RESERVE, TAXES_PAYABLE, TAX_LATE_FEE_EXPENSE
+from operation_result import EntityType
 
 # 现金流量表项目代码 -> 申报模板行次
 CF_LINE_MAP = {
@@ -54,13 +55,13 @@ def classify_bank_transaction(db: Session, tx, *, confirmed_only: bool = False) 
     related_id = tx.related_entity_id
 
     # 优先根据关联实体类型判断
-    if related_type == "payment" and related_id:
+    if related_type == EntityType.PAYMENT.value and related_id:
         payment = db.query(models.Payment).filter(
             models.Payment.id == related_id,
             models.Payment.account_id == tx.account_id,
         ).first()
         if payment:
-            if payment.related_entity_type in ('fixed_asset', 'intangible_asset'):
+            if payment.related_entity_type in (EntityType.FIXED_ASSET.value, 'intangible_asset'):
                 return 'CF12'
             ptype = payment.payment_type
             if ptype == "purchase":
@@ -72,7 +73,7 @@ def classify_bank_transaction(db: Session, tx, *, confirmed_only: bool = False) 
             # expense / other 归为其他经营活动付现
             return "CF06"
 
-    if related_type == "receipt" and related_id:
+    if related_type == EntityType.RECEIPT.value and related_id:
         receipt = db.query(models.Receipt).filter(
             models.Receipt.id == related_id,
             models.Receipt.account_id == tx.account_id,
@@ -83,10 +84,10 @@ def classify_bank_transaction(db: Session, tx, *, confirmed_only: bool = False) 
                 return "CF01"
             return "CF02"
 
-    if related_type == "fixed_asset":
+    if related_type == EntityType.FIXED_ASSET.value:
         return "CF12" if not is_inflow else "CF10"
 
-    if related_type in ("personal_advance", "personal_advance_repayment"):
+    if related_type in (EntityType.PERSONAL_ADVANCE.value, EntityType.PERSONAL_ADVANCE_REPAYMENT.value):
         # 个人垫付/还款属于经营活动其他
         return "CF02" if is_inflow else "CF06"
 

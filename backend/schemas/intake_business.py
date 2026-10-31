@@ -3,6 +3,7 @@ from datetime import date
 from decimal import Decimal
 from typing import Literal, Optional
 from pydantic import BaseModel, ConfigDict, Field, computed_field
+from operation_result import EntityType
 
 FACT_LABELS = {
     'business_kind': '业务类型', 'purpose': '用途', 'actual_date': '实际交付或服务日期',
@@ -61,16 +62,16 @@ def missing_fact_fields(facts):
     required = ['business_kind', 'purpose', 'actual_date', 'delivery_completed', 'amount_with_tax', 'tax_amount', 'settlement']
     if facts.get('business_kind') in ('purchase', 'sale'):
         required += ['partner_id', 'items']
-    if facts.get('business_kind') in ('purchase', 'fixed_asset'):
+    if facts.get('business_kind') in ('purchase', EntityType.FIXED_ASSET.value):
         required += ['input_tax_deducted']
-    if facts.get('business_kind') == 'fixed_asset':
+    if facts.get('business_kind') == EntityType.FIXED_ASSET.value:
         required += ['partner_id', 'asset_code', 'asset_name', 'asset_start_date', 'useful_life', 'salvage_rate']
-    if facts.get('business_kind') == 'expense':
+    if facts.get('business_kind') == EntityType.EXPENSE.value:
         required += ['has_invoice', 'expense_category', 'functional_category']
         if facts.get('has_invoice'):
             required += ['input_tax_deducted']
-    if facts.get('input_tax_deducted') and (facts.get('business_kind') in ('purchase', 'fixed_asset') or
-                                           (facts.get('business_kind') == 'expense' and facts.get('has_invoice'))):
+    if facts.get('input_tax_deducted') and (facts.get('business_kind') in ('purchase', EntityType.FIXED_ASSET.value) or
+                                           (facts.get('business_kind') == EntityType.EXPENSE.value and facts.get('has_invoice'))):
         required += ['input_tax_deduction_date']
     if facts.get('settlement') in ('company', 'personal'):
         required += ['settlement_date', 'settlement_amount']

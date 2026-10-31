@@ -10,6 +10,7 @@ from typing import Any, Dict, List, Set
 
 from .dsl import Field, Source, Formula, Bucket
 from errors import BusinessError, ErrorCode
+from operation_result import EntityType
 
 
 class ReportEngine:
@@ -18,7 +19,7 @@ class ReportEngine:
         self._classified_cache = None
 
     def execute(self, fields: List[Field], snapshot, trace: bool = False,
-                source_mode: str = "invoice") -> Dict[str, Any]:
+                source_mode: str = EntityType.INVOICE.value) -> Dict[str, Any]:
         """执行报表定义
 
         source_mode: "invoice" (默认, 走 DualSource.primary)

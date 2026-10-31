@@ -11,6 +11,7 @@ from reports.engine import ReportEngine
 from reports.reconcile import ReportReconciliation
 from reports.definitions.balance_sheet import BALANCE_SHEET
 from reports.definitions.income_statement import INCOME_STATEMENT
+from operation_result import EntityType
 
 router = APIRouter()
 
@@ -37,7 +38,7 @@ def get_balance_sheet(
     date: str = Query(..., description="报表日期 (YYYY-MM-DD)"),
     trace: bool = Query(False, description="是否返回追溯链"),
     reconcile: bool = Query(False, description="是否返回双路径对账结果"),
-    source_mode: str = Query("invoice", description="取数口径: invoice/ledger/both"),
+    source_mode: str = Query(EntityType.INVOICE.value, description="取数口径: invoice/ledger/both"),
     account_id: int = Depends(get_account_id),
     db: Session = Depends(get_db)
 ):
@@ -52,10 +53,10 @@ def get_balance_sheet(
     if reconcile:
         # 对账用 invoice 口径（避免 source_mode=both 导致 engine_values 嵌套）
         recon_values = _extract_values_for_reconcile(result)
-        if source_mode != "invoice":
-            recon_values = _extract_values_for_reconcile(engine.execute(BALANCE_SHEET, sn, source_mode="invoice"))
+        if source_mode != EntityType.INVOICE.value:
+            recon_values = _extract_values_for_reconcile(engine.execute(BALANCE_SHEET, sn, source_mode=EntityType.INVOICE.value))
         recon = ReportReconciliation(db, sn, report_type="balance_sheet")
-        result["_reconciliation"] = recon.reconcile(BALANCE_SHEET, recon_values, source_mode="invoice").to_dict()
+        result["_reconciliation"] = recon.reconcile(BALANCE_SHEET, recon_values, source_mode=EntityType.INVOICE.value).to_dict()
     return result
 
 

@@ -10,6 +10,7 @@
 
 from events import on
 from crud.base import log_op
+from operation_result import EntityType
 
 
 def _emit_log(order, default_action: str, entity_type: str, default_detail: str, **kw):
@@ -25,18 +26,18 @@ def _emit_log(order, default_action: str, entity_type: str, default_detail: str,
 
 
 EVENT_LOG_RULES = [
-    ("sale_order.created",        "create", "sale_order",     "销售单创建"),
-    ("sale_order.cancelled",      "update", "sale_order",     "销售单取消"),
-    ("sale_order.returned",       "return", "sale_order",     "销售退货"),
-    ("sale_order.restored",       "update", "sale_order",     "销售单恢复"),
-    ("sale_order.deleted",        "delete", "sale_order",     "销售单删除"),
-    ("sale_order.items_updated",  "update", "sale_order",     "更新销售单明细"),
-    ("sale_order.fields_updated", "update", "sale_order",     "更新销售单字段"),
-    ("purchase_order.created",    "create", "purchase_order", "采购单创建"),
-    ("purchase_order.cancelled",  "update", "purchase_order", "采购单取消"),
-    ("purchase_order.updated",    "update", "purchase_order", "采购单更新"),
-    ("purchase_order.returned",   "return", "purchase_order", "采购退货"),
-    ("purchase_order.deleted",    "delete", "purchase_order", "采购单删除"),
+    ("sale_order.created",        "create", EntityType.SALE_ORDER.value,     "销售单创建"),
+    ("sale_order.cancelled",      "update", EntityType.SALE_ORDER.value,     "销售单取消"),
+    ("sale_order.returned",       "return", EntityType.SALE_ORDER.value,     "销售退货"),
+    ("sale_order.restored",       "update", EntityType.SALE_ORDER.value,     "销售单恢复"),
+    ("sale_order.deleted",        "delete", EntityType.SALE_ORDER.value,     "销售单删除"),
+    ("sale_order.items_updated",  "update", EntityType.SALE_ORDER.value,     "更新销售单明细"),
+    ("sale_order.fields_updated", "update", EntityType.SALE_ORDER.value,     "更新销售单字段"),
+    ("purchase_order.created",    "create", EntityType.PURCHASE_ORDER.value, "采购单创建"),
+    ("purchase_order.cancelled",  "update", EntityType.PURCHASE_ORDER.value, "采购单取消"),
+    ("purchase_order.updated",    "update", EntityType.PURCHASE_ORDER.value, "采购单更新"),
+    ("purchase_order.returned",   "return", EntityType.PURCHASE_ORDER.value, "采购退货"),
+    ("purchase_order.deleted",    "delete", EntityType.PURCHASE_ORDER.value, "采购单删除"),
 ]
 
 

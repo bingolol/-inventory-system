@@ -35,6 +35,7 @@ from services.report_metrics import review_history_rows
 from services.report_versions import current_report
 from utils import _d, Q2, end_of_day
 from account_codes import ACCUMULATED_DEPRECIATION, ADMINISTRATIVE_EXPENSES, ASSET_DISPOSAL_GAINS, CITY_CONSTRUCTION_TAX_PAYABLE, CONSUMPTION_TAX_PAYABLE, EDUCATION_SURCHARGE_PAYABLE, ENVIRONMENTAL_PROTECTION_TAX_PAYABLE, FINANCIAL_EXPENSES, IIT_PAYABLE, INCOME_TAX_EXPENSE, INCOME_TAX_PAYABLE, INVENTORY_GOODS, LAND_VALUE_ADDED_TAX_PAYABLE, LOCAL_EDUCATION_SURCHARGE_PAYABLE, MAIN_BUSINESS_COST, MAIN_BUSINESS_INCOME, NON_OPERATING_EXPENSES, NON_OPERATING_INCOME, OTHER_BUSINESS_INCOME, OTHER_PAYABLES, PROFIT_DISTRIBUTION, PROFIT_FOR_YEAR, PROPERTY_TAX_PAYABLE, RAW_MATERIALS, RESOURCE_TAX_PAYABLE, RETAINED_EARNINGS, SELLING_EXPENSES, STAMP_DUTY_PAYABLE, TAXES_AND_SURCHARGES_EXPENSE, TAX_LATE_FEE_EXPENSE, TAX_SURCHARGE_CITY_CONSTRUCTION, TAX_SURCHARGE_CONSUMPTION, TAX_SURCHARGE_EDUCATION, TAX_SURCHARGE_ENVIRONMENTAL, TAX_SURCHARGE_LAND_VALUE_ADDED, TAX_SURCHARGE_LOCAL_EDUCATION, TAX_SURCHARGE_PROPERTY, TAX_SURCHARGE_RESOURCE, TAX_SURCHARGE_STAMP_DUTY, TAX_SURCHARGE_URBAN_LAND_USE, TAX_SURCHARGE_VEHICLE_AND_VESSEL, URBAN_LAND_USE_TAX_PAYABLE, VAT_INPUT, VAT_OUTPUT, VAT_SMALL_SCALE, VAT_UNPAID, VAT_UNPAID_TRANSFER, VEHICLE_AND_VESSEL_TAX_PAYABLE
+from operation_result import EntityType
 
 logger = logging.getLogger('inventory')
 
@@ -400,7 +401,7 @@ def _expense_detail_amounts(db: Session, sn: LedgerSnapshot, codes, categories,
         _debit, _credit, ids = sn.trace_pnl_dc(code, start, end)
         rows = _aml_rows(db, ids)
         source_ids = {move.source_id for _line, move, _account in rows
-                      if move.source_model == 'expense' and move.source_id}
+                      if move.source_model == EntityType.EXPENSE.value and move.source_id}
         if not source_ids:
             continue
         expenses = db.query(models.Expense).filter(
@@ -409,7 +410,7 @@ def _expense_detail_amounts(db: Session, sn: LedgerSnapshot, codes, categories,
         ).all()
         by_id = {expense.id: expense.category for expense in expenses}
         for line, move, _account in rows:
-            if move.source_model != 'expense' or by_id.get(move.source_id) not in categories:
+            if move.source_model != EntityType.EXPENSE.value or by_id.get(move.source_id) not in categories:
                 continue
             amount = _signed_by_side(line, 'debit')
             if amount:
@@ -863,7 +864,7 @@ def _components_tax_late_fee(db: Session, sn: LedgerSnapshot, start, end) -> lis
         group['sources'].append(_account_move_source(line))
         if line.advance_id:
             group['sources'].append({
-                'source_type': 'personal_advance', 'source_id': str(line.advance_id),
+                'source_type': EntityType.PERSONAL_ADVANCE.value, 'source_id': str(line.advance_id),
                 'verification': 'system_query', 'amount': format_amount(line.amount),
                 'period': str(line.move_date)[:10] if line.move_date else None,
                 'note': f'{line.advance_no} {line.advancer_name}：{line.advance_description}',

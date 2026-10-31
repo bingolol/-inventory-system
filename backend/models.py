@@ -9,6 +9,7 @@ from models_reporting import ReportVersion, ReportEvidence, ReportEvidenceReview
 from models_todos import TodoDecision  # 注册待办决定，不写会计余额
 from models_facts import BusinessFactRecord  # 注册业务事实人工记录，与推导状态分开
 from models_tax_evidence import HistoricalTaxEvidence  # 注册历史税务证据模型
+from operation_result import EntityType
 
 
 # 用户表：支持登录认证
@@ -486,7 +487,7 @@ class Invoice(Base):
     notes = Column(Text, default="", comment="备注")
     created_at = Column(DateTime, default=datetime.now)
 
-    items = relationship("InvoiceItem", back_populates="invoice", cascade="all, delete-orphan")
+    items = relationship("InvoiceItem", back_populates=EntityType.INVOICE.value, cascade="all, delete-orphan")
 
     __table_args__ = (
         UniqueConstraint('account_id', 'invoice_no', name='uix_account_invoice_no'),
@@ -605,7 +606,7 @@ class Expense(Base):
     reversed_at = Column(DateTime, nullable=True, comment="冲红时间")
     created_at = Column(DateTime, default=datetime.now, comment="创建时间")
 
-    payment = relationship("Payment", backref="expense", foreign_keys=[payment_id])
+    payment = relationship("Payment", backref=EntityType.EXPENSE.value, foreign_keys=[payment_id])
 
 
 class ExpensePaymentAllocation(Base):
@@ -727,7 +728,7 @@ class Payment(Base):
 
     account = relationship("Account", backref="payments")
     bank_account = relationship("BankAccount", backref="payments")
-    bank_transaction = relationship("BankTransaction", backref="payment")
+    bank_transaction = relationship("BankTransaction", backref=EntityType.PAYMENT.value)
 
 
 class Receipt(Base):
@@ -750,7 +751,7 @@ class Receipt(Base):
 
     account = relationship("Account", backref="receipts")
     bank_account = relationship("BankAccount", backref="receipts")
-    bank_transaction = relationship("BankTransaction", backref="receipt")
+    bank_transaction = relationship("BankTransaction", backref=EntityType.RECEIPT.value)
 
     __table_args__ = (
         Index("uq_receipts_account_idempotency", "account_id", "idempotency_key",

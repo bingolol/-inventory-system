@@ -12,16 +12,17 @@ from enums import PaymentMethod, PaymentStatus
 from errors import BusinessError, ErrorCode
 from services import expense_payment_allocations
 from utils import _d, Q2
+from operation_result import EntityType
 
-EXPENSE = "expense"
-PURCHASE_ORDER = "purchase_order"
+EXPENSE = EntityType.EXPENSE.value
+PURCHASE_ORDER = EntityType.PURCHASE_ORDER.value
 
 _ADVANCE_SETTLED_TYPES = {
-    EXPENSE: ("expense_direct", "expense"),
-    PURCHASE_ORDER: ("purchase_order",),
+    EXPENSE: ("expense_direct", EntityType.EXPENSE.value),
+    PURCHASE_ORDER: (EntityType.PURCHASE_ORDER.value,),
 }
 _PAYMENT_TYPES = {
-    EXPENSE: "expense",
+    EXPENSE: EntityType.EXPENSE.value,
     PURCHASE_ORDER: "purchase",
 }
 
@@ -168,7 +169,7 @@ def active_advance_for_entity(db, account_id: int, entity_type: str, entity_id: 
         return None
     return db.query(models.PersonalAdvance).filter(
         models.PersonalAdvance.account_id == account_id,
-        models.PersonalAdvance.settled_entity_type == "payment",
+        models.PersonalAdvance.settled_entity_type == EntityType.PAYMENT.value,
         models.PersonalAdvance.settled_entity_id.in_(payment_ids),
         models.PersonalAdvance.is_reversed == False,
     ).order_by(models.PersonalAdvance.id.desc()).first()

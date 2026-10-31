@@ -375,6 +375,26 @@ SAMPLES: dict[str, tuple[list[tuple[str, str]], list[tuple[str, str]]]] = {
             ("backend/engine_journal.py", "def label():\n    return \"2229\"\n"),
         ],
     ),
+    "G-32": (
+        [
+            # 业务代码散写实体类型字符串（比较/字典键/赋值都是结算与核销消费的业务键）
+            ("backend/services/demo.py", "def check(payment):\n    return payment.related_entity_type == \"fixed_asset\"\n"),
+            ("backend/crud/demo.py", "keys = {\"purchase_order\": 1}\n"),
+            ("backend/commands/demo.py", "TYPE = \"personal_advance\"\n"),
+        ],
+        [
+            # 消费真相源枚举成员
+            ("backend/services/demo.py", "from operation_result import EntityType\n\ndef check(payment):\n    return payment.related_entity_type == EntityType.FIXED_ASSET.value\n"),
+            # 文档字符串提及实体名不是散写
+            ("backend/crud/demo.py", "def doc():\n    \"\"\"purchase_order 的付款状态由付款记录与垫付明细决定。\"\"\"\n    return None\n"),
+            # Literal[...] 类型标注元素是类型系统表面，豁免
+            ("backend/schemas/demo.py", "from typing import Literal\n\nSETTLED = Literal[\"personal_advance\", \"payment\"]\n"),
+            # 枚举值存在但不在业务关键子集（口径 A）不拦
+            ("backend/commands/demo.py", "def kind(row):\n    return row.kind == \"sale_return\"\n"),
+            # 账户类型分类（asset/expense/income）与实体键在 "expense" 上同名，属另一命名空间
+            ("backend/engine_ledger.py", "def check(account):\n    return account.account_type.startswith(\"expense\")\n"),
+        ],
+    ),
 }
 
 

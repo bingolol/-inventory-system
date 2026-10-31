@@ -75,9 +75,9 @@ class ReceivableEngine:
         ).filter(AccountMove.id.in_(ids)).all()
 
         receipt_ids = {row.source_id for row in rows
-                       if row.source_model == "receipt" and row.source_id is not None}
+                       if row.source_model == EntityType.RECEIPT.value and row.source_id is not None}
         payment_ids = {row.source_id for row in rows
-                       if row.source_model == "payment" and row.source_id is not None}
+                       if row.source_model == EntityType.PAYMENT.value and row.source_id is not None}
 
         from models import Receipt, Payment
 
@@ -99,19 +99,19 @@ class ReceivableEngine:
 
         keys = {}
         for row in rows:
-            if row.source_model == "sale_order":
-                keys[row.id] = ("sale_order", row.source_id)
-            elif row.source_model == "purchase_order":
-                keys[row.id] = ("purchase_order", row.source_id)
-            elif row.source_model == "expense":
-                keys[row.id] = ("expense", row.source_id)
+            if row.source_model == EntityType.SALE_ORDER.value:
+                keys[row.id] = (EntityType.SALE_ORDER.value, row.source_id)
+            elif row.source_model == EntityType.PURCHASE_ORDER.value:
+                keys[row.id] = (EntityType.PURCHASE_ORDER.value, row.source_id)
+            elif row.source_model == EntityType.EXPENSE.value:
+                keys[row.id] = (EntityType.EXPENSE.value, row.source_id)
             elif row.source_model in (EntityType.FIXED_ASSET.value,
                                       EntityType.FIXED_ASSET_PURCHASE.value):
                 # 直接路由与采购路径并存两种来源，业务键统一为 ("fixed_asset", id)
-                keys[row.id] = ("fixed_asset", row.source_id)
-            elif row.source_model == "receipt":
+                keys[row.id] = (EntityType.FIXED_ASSET.value, row.source_id)
+            elif row.source_model == EntityType.RECEIPT.value:
                 keys[row.id] = receipt_links.get(row.source_id)
-            elif row.source_model == "payment":
+            elif row.source_model == EntityType.PAYMENT.value:
                 keys[row.id] = payment_links.get(row.source_id)
             else:
                 keys[row.id] = None
@@ -162,9 +162,9 @@ class ReceivableEngine:
         ).filter(AccountMove.id.in_(ids)).all()
 
         receipt_ids = {row.source_id for row in rows
-                       if row.source_model == "receipt" and row.source_id is not None}
+                       if row.source_model == EntityType.RECEIPT.value and row.source_id is not None}
         payment_ids = {row.source_id for row in rows
-                       if row.source_model == "payment" and row.source_id is not None}
+                       if row.source_model == EntityType.PAYMENT.value and row.source_id is not None}
 
         from models import ExpensePaymentAllocation, Payment, Receipt
 
@@ -187,24 +187,24 @@ class ReceivableEngine:
                 ExpensePaymentAllocation.payment_id, ExpensePaymentAllocation.expense_id,
             ).filter(ExpensePaymentAllocation.payment_id.in_(payment_ids)).all():
                 payment_keys.setdefault(row.payment_id, set()).add(
-                    ("expense", row.expense_id))
+                    (EntityType.EXPENSE.value, row.expense_id))
 
         keys = {}
         for row in rows:
             if row.source_id is None:
                 keys[row.id] = set()
-            elif row.source_model == "sale_order":
-                keys[row.id] = {("sale_order", row.source_id)}
-            elif row.source_model == "purchase_order":
-                keys[row.id] = {("purchase_order", row.source_id)}
-            elif row.source_model == "expense":
-                keys[row.id] = {("expense", row.source_id)}
+            elif row.source_model == EntityType.SALE_ORDER.value:
+                keys[row.id] = {(EntityType.SALE_ORDER.value, row.source_id)}
+            elif row.source_model == EntityType.PURCHASE_ORDER.value:
+                keys[row.id] = {(EntityType.PURCHASE_ORDER.value, row.source_id)}
+            elif row.source_model == EntityType.EXPENSE.value:
+                keys[row.id] = {(EntityType.EXPENSE.value, row.source_id)}
             elif row.source_model in (EntityType.FIXED_ASSET.value,
                                       EntityType.FIXED_ASSET_PURCHASE.value):
-                keys[row.id] = {("fixed_asset", row.source_id)}
-            elif row.source_model == "receipt":
+                keys[row.id] = {(EntityType.FIXED_ASSET.value, row.source_id)}
+            elif row.source_model == EntityType.RECEIPT.value:
                 keys[row.id] = receipt_keys.get(row.source_id, set())
-            elif row.source_model == "payment":
+            elif row.source_model == EntityType.PAYMENT.value:
                 keys[row.id] = payment_keys.get(row.source_id, set())
             else:
                 keys[row.id] = set()

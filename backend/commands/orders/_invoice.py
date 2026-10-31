@@ -34,6 +34,7 @@ from services.red_invoice import prepare_red_invoice, red_covers_original
 
 from . import _cascade
 from . import _invoice_orders
+from operation_result import EntityType
 
 _engine = AccountingEngine()
 
@@ -279,7 +280,7 @@ class CreateInvoiceHandler(CommandHandler):
                         code=ErrorCode.VALIDATION_ERROR,
                         data={"details": "sale_order_action=link_existing 时必填 related_order_id"}
                     )
-                db_invoice.related_order_type = "sale_order"
+                db_invoice.related_order_type = EntityType.SALE_ORDER.value
                 db_invoice.related_order_id = cmd.related_order_id
             elif cmd.sale_order_action == "auto_create":
                 sale_order = _invoice_orders._auto_generate_sale_order(
@@ -287,7 +288,7 @@ class CreateInvoiceHandler(CommandHandler):
                     business_date=cmd.business_date,
                     confirmed_business=cmd.confirmed_business,
                 )
-                db_invoice.related_order_type = "sale_order"
+                db_invoice.related_order_type = EntityType.SALE_ORDER.value
                 db_invoice.related_order_id = sale_order.id
 
         if cmd.direction == InvoiceDirection.IN:
@@ -297,7 +298,7 @@ class CreateInvoiceHandler(CommandHandler):
                         code=ErrorCode.VALIDATION_ERROR,
                         data={"details": "purchase_order_action=link_existing 时必填 related_order_id"}
                     )
-                db_invoice.related_order_type = "purchase_order"
+                db_invoice.related_order_type = EntityType.PURCHASE_ORDER.value
                 db_invoice.related_order_id = cmd.related_order_id
             elif cmd.purchase_order_action == "auto_create":
                 purchase_order = _invoice_orders._auto_generate_purchase_order(
@@ -307,7 +308,7 @@ class CreateInvoiceHandler(CommandHandler):
                     confirmed_business=cmd.confirmed_business,
                     purpose=cmd.purpose,
                 )
-                db_invoice.related_order_type = "purchase_order"
+                db_invoice.related_order_type = EntityType.PURCHASE_ORDER.value
                 db_invoice.related_order_id = purchase_order.id
                 if cmd.payment_method == PaymentMethod.PRIVATE_ADVANCE:
                     advance = create_linked_purchase_advance(
@@ -315,12 +316,12 @@ class CreateInvoiceHandler(CommandHandler):
                         advancer_name=cmd.advancer_name, advance_date=advance_date_value,
                         description=f"由发票 {db_invoice.invoice_no} 个人垫付采购生成",
                     )
-                    log_op(db, cmd.account_id, "create", "personal_advance", advance.id,
+                    log_op(db, cmd.account_id, "create", EntityType.PERSONAL_ADVANCE.value, advance.id,
                            f"发票 {db_invoice.invoice_no} 个人垫付采购生成垫付明细 {advance.advance_no}"
                            f"（垫付人 {advance.advancer_name}，垫付日期 {advance.advance_date_l1:%Y-%m-%d}）",
                            operator=cmd.operator)
                     recalculate_payment_status(
-                        db, cmd.account_id, "purchase_order", purchase_order.id)
+                        db, cmd.account_id, EntityType.PURCHASE_ORDER.value, purchase_order.id)
 
         db.flush()
         enforce_rules(db, ["AS-02"], {"invoice_id": db_invoice.id})
@@ -330,7 +331,7 @@ class CreateInvoiceHandler(CommandHandler):
             f"创建红字发票: {db_invoice.invoice_no} (change_type={db_invoice.change_type_l1}, "
             f"review={db_invoice.review_status_l1}, 原票={cmd.related_original_invoice_id})"
         )
-        log_op(db, cmd.account_id, "create", "invoice", db_invoice.id,
+        log_op(db, cmd.account_id, "create", EntityType.INVOICE.value, db_invoice.id,
              log_detail, operator=cmd.operator)
         db.flush()
         return db_invoice
@@ -584,7 +585,7 @@ class UpdateInvoiceHandler(CommandHandler):
             detail = f"更新发票: {invoice.invoice_no}"
         else:
             detail = f"更新发票: {invoice.invoice_no}"
-        log_op(db, cmd.account_id, "update", "invoice", cmd.invoice_id,
+        log_op(db, cmd.account_id, "update", EntityType.INVOICE.value, cmd.invoice_id,
              detail, operator=cmd.operator)
         db.flush()
         return invoice
@@ -643,7 +644,7 @@ class CertifyInvoiceHandler(CommandHandler):
                 )
         invoice.certification_status_l3 = "certified"
         invoice.certification_date_l3 = issue_date
-        log_op(db, cmd.account_id, "update", "invoice", cmd.invoice_id,
+        log_op(db, cmd.account_id, "update", EntityType.INVOICE.value, cmd.invoice_id,
              f"认证发票: {invoice.invoice_no}", operator=cmd.operator)
         db.flush()
         return invoice
@@ -731,7 +732,7 @@ class CreateInvoiceWithFixedAssetHandler(CommandHandler):
             buyer_name=cmd.buyer_name,
             issue_date_l1=issue_date,
             notes=cmd.notes,
-            related_order_type="fixed_asset",
+            related_order_type=EntityType.FIXED_ASSET.value,
             pdf_path=cmd.pdf_path,
             **certification,
             related_original_invoice_id=cmd.related_original_invoice_id,
@@ -806,22 +807,22 @@ class CreateInvoiceWithFixedAssetHandler(CommandHandler):
             "asset_id": db_asset.id,
             "partner_id": supplier_id,
             "date": _date_iso(business_date),
-            "source_model": "fixed_asset_purchase",
+            "source_model": EntityType.FIXED_ASSET_PURCHASE.value,
             "source_id": db_asset.id,
             "account_config": acct_conf,
         }
         if supplier_id is None:
             # 无供应商名称时按资产本身挂往来，付款结算沿同资产往来核销
             asset_journal["partner_id"] = db_asset.id
-            asset_journal["partner_type"] = "fixed_asset"
-        post_journal(db, cmd.account_id, "fixed_asset_purchase", asset_journal)
+            asset_journal["partner_type"] = EntityType.FIXED_ASSET.value
+        post_journal(db, cmd.account_id, EntityType.FIXED_ASSET_PURCHASE.value, asset_journal)
 
-        log_op(db, cmd.account_id, "create", "invoice", db_invoice.id,
+        log_op(db, cmd.account_id, "create", EntityType.INVOICE.value, db_invoice.id,
              f"创建固定资产发票: {db_invoice.invoice_no}", operator=cmd.operator)
-        log_op(db, cmd.account_id, "create", "fixed_asset", db_asset.id,
+        log_op(db, cmd.account_id, "create", EntityType.FIXED_ASSET.value, db_asset.id,
              f"创建固定资产: {db_asset.name}", operator=cmd.operator)
 
-        return {"invoice": db_invoice, "asset": db_asset}
+        return {EntityType.INVOICE.value: db_invoice, "asset": db_asset}
 
 
 # ═══════════════════════════════════════════════════════════
@@ -949,7 +950,7 @@ class ReverseInvoiceHandler(CommandHandler):
             invoice.is_reversed = False
             invoice.reversed_at = None
 
-        log_op(db, cmd.account_id, "reverse", "invoice", invoice.id,
+        log_op(db, cmd.account_id, "reverse", EntityType.INVOICE.value, invoice.id,
              f"红字发票冲减: {invoice.invoice_no} → {red_invoice.invoice_no} "
              f"({change_type}, 记账日 {posting_date}), 级联: {', '.join(cascade_result)}",
              operator=cmd.operator)
@@ -991,7 +992,7 @@ class UpdateAssetWithInvoiceHandler(CommandHandler):
             raise BusinessError(code=ErrorCode.FIXED_ASSET_NOT_FOUND, data={"asset_id": cmd.asset_id})
         invoice = db.query(models.Invoice).filter(
             models.Invoice.related_order_id == cmd.asset_id,
-            models.Invoice.related_order_type == "fixed_asset",
+            models.Invoice.related_order_type == EntityType.FIXED_ASSET.value,
             models.Invoice.account_id == cmd.account_id,
         ).first()
 
@@ -1055,14 +1056,14 @@ class UpdateAssetWithInvoiceHandler(CommandHandler):
                         "asset_id": asset.id,
                         "partner_id": supplier_id,
                         "date": _date_iso(business_date),
-                        "source_model": "fixed_asset_purchase",
+                        "source_model": EntityType.FIXED_ASSET_PURCHASE.value,
                         "source_id": asset.id,
                         "account_config": acct_conf,
                     }
                     if supplier_id is None:
                         asset_journal["partner_id"] = asset.id
-                        asset_journal["partner_type"] = "fixed_asset"
-                    post_journal(db, cmd.account_id, "fixed_asset_purchase", asset_journal, force=True)
+                        asset_journal["partner_type"] = EntityType.FIXED_ASSET.value
+                    post_journal(db, cmd.account_id, EntityType.FIXED_ASSET_PURCHASE.value, asset_journal, force=True)
 
         if cmd.name is not None:
             asset.name = cmd.name
@@ -1080,10 +1081,10 @@ class UpdateAssetWithInvoiceHandler(CommandHandler):
             asset.status = cmd.status
 
         db.flush()
-        log_op(db, cmd.account_id, "update", "fixed_asset", asset.id,
+        log_op(db, cmd.account_id, "update", EntityType.FIXED_ASSET.value, asset.id,
              f"更新资产: {asset.name}", operator=cmd.operator)
         if invoice:
-            log_op(db, cmd.account_id, "update", "invoice", invoice.id,
+            log_op(db, cmd.account_id, "update", EntityType.INVOICE.value, invoice.id,
                  f"联动更新发票: {invoice.invoice_no}", operator=cmd.operator)
-        return {"asset": asset, "invoice": invoice}
+        return {"asset": asset, EntityType.INVOICE.value: invoice}
 

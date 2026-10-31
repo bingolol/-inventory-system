@@ -60,7 +60,7 @@ def _build_purchase_out(order, invoiced: bool = False):
 def list_purchases(pag: Pagination = Depends(), date_range: DateRange = Depends(), status: str = None, keyword: str = None, order_type: str = None, account_id: int = Depends(get_account_id), db: Session = Depends(get_db)):
     total, orders = crud.list_purchase_orders(db, account_id, skip=pag.skip, limit=pag.limit, start_date=date_range.start, end_date=date_range.end, status=status, keyword=keyword, order_type=order_type)
     # 批量派生查询:哪些采购单有发票关联(单一真相源)
-    invoiced_ids = bulk_has_invoice(db, account_id, "purchase_order", [o.id for o in orders])
+    invoiced_ids = bulk_has_invoice(db, account_id, EntityType.PURCHASE_ORDER.value, [o.id for o in orders])
     result = []
     for order in orders:
         result.append(_build_purchase_out(order, invoiced=(order.id in invoiced_ids)))
@@ -92,7 +92,7 @@ def get_purchase(purchase_id: int, account_id: int = Depends(get_account_id), db
     order = crud.get_purchase_order(db, account_id, purchase_id)
     if not order:
         raise BusinessError(code=ErrorCode.ORDER_NOT_FOUND, data={"order_type": "采购单", "order_id": purchase_id})
-    return _build_purchase_out(order, invoiced=linkage_has_invoice(db, account_id, "purchase_order", order.id))
+    return _build_purchase_out(order, invoiced=linkage_has_invoice(db, account_id, EntityType.PURCHASE_ORDER.value, order.id))
 
 
 @router.put("/{purchase_id}")
@@ -164,7 +164,7 @@ def update_purchase(purchase_id: int, data: schemas.PurchaseOrderUpdate, account
         entity_id=order.id,
         summary=f"采购单 {order.order_no} 更新成功",
         ai_hint="采购单已更新。",
-        data=_build_purchase_out(order, invoiced=linkage_has_invoice(db, account_id, "purchase_order", order.id)).model_dump()
+        data=_build_purchase_out(order, invoiced=linkage_has_invoice(db, account_id, EntityType.PURCHASE_ORDER.value, order.id)).model_dump()
     )
     return result.to_dict()
 
@@ -202,7 +202,7 @@ def cancel_purchase(
         entity_id=order.id,
         summary=f"采购单 {order.order_no} 已取消（冲红凭证+回退库存）",
         ai_hint="采购单已取消，关联凭证和库存已冲红/回退，记录保留以备审计。",
-        data=_build_purchase_out(order, invoiced=linkage_has_invoice(db, account_id, "purchase_order", order.id)).model_dump(),
+        data=_build_purchase_out(order, invoiced=linkage_has_invoice(db, account_id, EntityType.PURCHASE_ORDER.value, order.id)).model_dump(),
     )
     return result.to_dict()
 
@@ -245,7 +245,7 @@ def return_purchase(
         entity_id=order.id,
         summary=f"采购单 {order.order_no} 部分退货 {len(items)} 项",
         ai_hint="采购退货已记账，原单状态保留。库存退回 + 应付冲减 + 进项税额转出已生成。",
-        data=_build_purchase_out(order, invoiced=linkage_has_invoice(db, account_id, "purchase_order", order.id)).model_dump(),
+        data=_build_purchase_out(order, invoiced=linkage_has_invoice(db, account_id, EntityType.PURCHASE_ORDER.value, order.id)).model_dump(),
     )
     return result.to_dict()
 

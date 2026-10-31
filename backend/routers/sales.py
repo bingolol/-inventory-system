@@ -58,7 +58,7 @@ def _build_sale_out(order, invoiced: bool = False):
 def list_sales(pag: Pagination = Depends(), date_range: DateRange = Depends(), status: str = None, order_type: str = None, customer_name: str = None, payment_status: str = None, account_id: int = Depends(get_account_id), db: Session = Depends(get_db)):
     total, orders = crud.list_sale_orders(db, account_id, skip=pag.skip, limit=pag.limit, start_date=date_range.start, end_date=date_range.end, status=status, order_type=order_type, customer_name=customer_name, payment_status=payment_status)
     # 批量派生查询:哪些销售单有发票关联(单一真相源)
-    invoiced_ids = bulk_has_invoice(db, account_id, "sale_order", [o.id for o in orders])
+    invoiced_ids = bulk_has_invoice(db, account_id, EntityType.SALE_ORDER.value, [o.id for o in orders])
     result = []
     for order in orders:
         result.append(_build_sale_out(order, invoiced=(order.id in invoiced_ids)))
@@ -90,7 +90,7 @@ def get_sale(sale_id: int, account_id: int = Depends(get_account_id), db: Sessio
     order = crud.get_sale_order(db, account_id, sale_id)
     if not order:
         raise BusinessError(code=ErrorCode.ORDER_NOT_FOUND, data={"order_type": "销售单", "order_id": sale_id})
-    return _build_sale_out(order, invoiced=linkage_has_invoice(db, account_id, "sale_order", order.id))
+    return _build_sale_out(order, invoiced=linkage_has_invoice(db, account_id, EntityType.SALE_ORDER.value, order.id))
 
 
 @router.put("/{sale_id}")
@@ -160,7 +160,7 @@ def update_sale(sale_id: int, data: schemas.SaleOrderUpdate, account_id: int = D
         entity_id=order.id,
         summary=f"销售单 {order.order_no} 更新成功",
         ai_hint="销售单已更新。",
-        data=_build_sale_out(order, invoiced=linkage_has_invoice(db, account_id, "sale_order", order.id)).model_dump()
+        data=_build_sale_out(order, invoiced=linkage_has_invoice(db, account_id, EntityType.SALE_ORDER.value, order.id)).model_dump()
     )
     return result.to_dict()
 
@@ -198,7 +198,7 @@ def cancel_sale(
         entity_id=order.id,
         summary=f"销售单 {order.order_no} 已取消（冲红凭证+回退库存）",
         ai_hint="销售单已取消，关联凭证和库存已冲红/回退，记录保留以备审计。",
-        data=_build_sale_out(order, invoiced=linkage_has_invoice(db, account_id, "sale_order", order.id)).model_dump(),
+        data=_build_sale_out(order, invoiced=linkage_has_invoice(db, account_id, EntityType.SALE_ORDER.value, order.id)).model_dump(),
     )
     return result.to_dict()
 
@@ -239,7 +239,7 @@ def return_sale(
 
     tax_info = getattr(order, "return_tax_info", {})
     data = _build_sale_out(
-        order, invoiced=linkage_has_invoice(db, account_id, "sale_order", order.id)
+        order, invoiced=linkage_has_invoice(db, account_id, EntityType.SALE_ORDER.value, order.id)
     ).model_dump()
     data["return_tax_info"] = tax_info
     pending_hint = (

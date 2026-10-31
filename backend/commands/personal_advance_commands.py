@@ -80,10 +80,10 @@ class CreatePersonalAdvanceHandler(CommandHandler):
                 advance_date=data.advance_date,
                 description=data.description,
             )
-            if payment.related_entity_type in ("expense", "purchase_order"):
+            if payment.related_entity_type in (EntityType.EXPENSE.value, EntityType.PURCHASE_ORDER.value):
                 recalculate_payment_status(
                     db, account_id, payment.related_entity_type, payment.related_entity_id)
-            log_op(db, account_id, "create", "personal_advance", advance.id,
+            log_op(db, account_id, "create", EntityType.PERSONAL_ADVANCE.value, advance.id,
                    f"补建个人垫付明细 {advance.advance_no} ← 付款单 #{payment.id}",
                    operator=cmd.operator)
             db.refresh(advance)
@@ -125,7 +125,7 @@ class CreatePersonalAdvanceHandler(CommandHandler):
                 advance_date=data.advance_date,
                 description=data.description,
             )
-            log_op(db, account_id, "create", "personal_advance", advance.id,
+            log_op(db, account_id, "create", EntityType.PERSONAL_ADVANCE.value, advance.id,
                    f"补建个人垫付明细 {advance.advance_no} ← 采购单 #{order.id}",
                    operator=cmd.operator)
             db.refresh(advance)
@@ -178,7 +178,7 @@ class CreatePersonalAdvanceHandler(CommandHandler):
         db.add(advance)
         db.flush()
 
-        post_journal(db, account_id, "personal_advance", {
+        post_journal(db, account_id, EntityType.PERSONAL_ADVANCE.value, {
             "amount": advance.amount_l1,
             "debit_account_code": advance.debit_account_code,
             "date": data.advance_date.isoformat(),
@@ -186,15 +186,15 @@ class CreatePersonalAdvanceHandler(CommandHandler):
             "partner_type": "advancer",
             'debit_partner_id': debit_partner_id,
             'debit_partner_type': debit_partner_type,
-            "source_model": "personal_advance",
+            "source_model": EntityType.PERSONAL_ADVANCE.value,
             "source_id": advance.id,
         })
 
-        if advance.settled_entity_type in ("purchase_order", "expense") and advance.settled_entity_id:
+        if advance.settled_entity_type in (EntityType.PURCHASE_ORDER.value, EntityType.EXPENSE.value) and advance.settled_entity_id:
             recalculate_payment_status(
                 db, account_id, advance.settled_entity_type, advance.settled_entity_id)
 
-        log_op(db, account_id, "create", "personal_advance", advance.id,
+        log_op(db, account_id, "create", EntityType.PERSONAL_ADVANCE.value, advance.id,
                f"创建个人垫付:{advance.advance_no} {advance.advancer_name} {advance.amount_l1}",
                operator=cmd.operator)
 
@@ -298,7 +298,7 @@ class RepayPersonalAdvanceHandler(CommandHandler):
                 transaction_date=datetime.combine(data.repayment_date, datetime.min.time()),
                 description=f"偿还个人垫付: {advance.advancer_name} {advance.advance_no} {data.description}".strip(),
                 flow_category="operating",
-                related_entity_type="personal_advance_repayment",
+                related_entity_type=EntityType.PERSONAL_ADVANCE_REPAYMENT.value,
                 related_entity_id=repayment.id,
             )
             repayment.bank_transaction_id = bank_tx.id
@@ -316,7 +316,7 @@ class RepayPersonalAdvanceHandler(CommandHandler):
         advance.paid_amount_l4 = (_d(advance.paid_amount_l4) + repay_amount).quantize(Q2)
         advance.repayment_status = _compute_status(advance.amount_l1, advance.paid_amount_l4)
 
-        log_op(db, account_id, "create", "personal_advance_repayment", repayment.id,
+        log_op(db, account_id, "create", EntityType.PERSONAL_ADVANCE_REPAYMENT.value, repayment.id,
                f"偿还个人垫付 {advance.advance_no}: {repay_amount}", operator=cmd.operator)
 
         db.refresh(repayment)
@@ -395,14 +395,14 @@ class ReversePersonalAdvanceHandler(CommandHandler):
                     f"红冲所有偿还记录，再红冲垫付单。"
                 ),
             )
-        if advance.settled_entity_type == "payment" and advance.settled_entity_id:
+        if advance.settled_entity_type == EntityType.PAYMENT.value and advance.settled_entity_id:
             raise BusinessError(
                 code=ErrorCode.VALIDATION_ERROR,
                 data={"details": f"垫付单 {advance.advance_no} 由付款单 #{advance.settled_entity_id} 自动生成，凭证属于付款单；请调用 POST /api/payments/{advance.settled_entity_id}/reverse",
                       "payment_id": advance.settled_entity_id, "advance_id": advance_id},
                 ai_instruction=f"STOP_RETRYING. 请冲红付款单 #{advance.settled_entity_id}，系统会同步标记该垫付明细。",
             )
-        if advance.settled_entity_type == "fixed_asset" and advance.settled_entity_id:
+        if advance.settled_entity_type == EntityType.FIXED_ASSET.value and advance.settled_entity_id:
             raise BusinessError(
                 code=ErrorCode.VALIDATION_ERROR,
                 data={"details": f"垫付单 {advance.advance_no} 由个人垫付建卡的固定资产 #{advance.settled_entity_id} 生成，"
@@ -414,7 +414,7 @@ class ReversePersonalAdvanceHandler(CommandHandler):
             raise BusinessError(code=ErrorCode.VALIDATION_ERROR,
                 data={"details": f"该垫付明细属于费用 #{advance.settled_entity_id}，请冲红原费用"},
                 ai_instruction=f"STOP_RETRYING. 请通过 POST /api/expenses/{advance.settled_entity_id}/reverse 冲红费用。")
-        if advance.settled_entity_type == "purchase_order" and advance.settled_entity_id:
+        if advance.settled_entity_type == EntityType.PURCHASE_ORDER.value and advance.settled_entity_id:
             source_order = db.query(models.PurchaseOrder).filter(
                 models.PurchaseOrder.id == advance.settled_entity_id,
                 models.PurchaseOrder.account_id == account_id,
@@ -424,7 +424,7 @@ class ReversePersonalAdvanceHandler(CommandHandler):
             if source_order is not None and source_order.payment_method == "private_advance":
                 linked_invoice = db.query(models.Invoice).filter(
                     models.Invoice.account_id == account_id,
-                    models.Invoice.related_order_type == "purchase_order",
+                    models.Invoice.related_order_type == EntityType.PURCHASE_ORDER.value,
                     models.Invoice.related_order_id == advance.settled_entity_id,
                     models.Invoice.direction == "in",
                 ).first()
@@ -437,16 +437,16 @@ class ReversePersonalAdvanceHandler(CommandHandler):
                     ai_instruction="STOP_RETRYING. 请冲红原采购发票或取消采购单，系统会同步标记该垫付明细。",
                 )
 
-        reverse_journal(db, account_id, "personal_advance", advance_id)
+        reverse_journal(db, account_id, EntityType.PERSONAL_ADVANCE.value, advance_id)
 
         advance.is_reversed = True
         advance.reversed_at = datetime.now()
-        if advance.settled_entity_type in ("expense", "purchase_order") and advance.settled_entity_id:
+        if advance.settled_entity_type in (EntityType.EXPENSE.value, EntityType.PURCHASE_ORDER.value) and advance.settled_entity_id:
             db.flush()
             recalculate_payment_status(
                 db, account_id, advance.settled_entity_type, advance.settled_entity_id)
 
-        log_op(db, account_id, "reverse", "personal_advance", advance_id,
+        log_op(db, account_id, "reverse", EntityType.PERSONAL_ADVANCE.value, advance_id,
                f"红冲个人垫付 {advance.advance_no}", operator=cmd.operator)
 
         db.refresh(advance)
@@ -531,7 +531,7 @@ class ReversePersonalAdvanceRepaymentHandler(CommandHandler):
         advance.paid_amount_l4 = new_paid.quantize(Q2)
         advance.repayment_status = _compute_status(advance.amount_l1, advance.paid_amount_l4)
 
-        log_op(db, account_id, "reverse", "personal_advance_repayment", repayment_id,
+        log_op(db, account_id, "reverse", EntityType.PERSONAL_ADVANCE_REPAYMENT.value, repayment_id,
                f"红冲偿还记录 #{repayment_id}: {repay_amount}", operator=cmd.operator)
 
         db.refresh(advance)

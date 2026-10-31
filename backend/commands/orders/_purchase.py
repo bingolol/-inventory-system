@@ -23,6 +23,7 @@ from lineage import reads, writes, TIER_L1, TIER_L3
 from services.accounting_periods import is_period_closed, period_label
 from services.payable_status import snapshot as payable_snapshot
 from services.return_allocation import allocate_return
+from operation_result import EntityType
 
 
 def return_purchase_order(db, account_id, operator, order_id, return_date, reason, items):
@@ -67,7 +68,7 @@ def return_purchase_order(db, account_id, operator, order_id, return_date, reaso
     # 先找原始发票（真相源）
     original_invoice = db.query(models.Invoice).filter(
         models.Invoice.account_id == account_id,
-        models.Invoice.related_order_type == "purchase_order",
+        models.Invoice.related_order_type == EntityType.PURCHASE_ORDER.value,
         models.Invoice.related_order_id == order.id,
         models.Invoice.direction == InvoiceDirection.IN,
         models.Invoice.is_reversed == False,
@@ -112,7 +113,7 @@ def return_purchase_order(db, account_id, operator, order_id, return_date, reaso
 
         original_move = db.query(StockMove).filter(
             StockMove.account_id == account_id,
-            StockMove.source_type == "purchase_order",
+            StockMove.source_type == EntityType.PURCHASE_ORDER.value,
             StockMove.source_id == order.id,
             StockMove.product_id == pid,
             StockMove.quantity_l1 > 0,
@@ -144,7 +145,7 @@ def return_purchase_order(db, account_id, operator, order_id, return_date, reaso
         allocation = allocate_return(
             db,
             account_id=account_id,
-            order_type="purchase_order",
+            order_type=EntityType.PURCHASE_ORDER.value,
             order_id=order.id,
             product_id=pid,
             return_id=return_id,
@@ -169,7 +170,7 @@ def return_purchase_order(db, account_id, operator, order_id, return_date, reaso
                 product_id=pid,
                 quantity=int(qty_ret),
                 unit_cost=Decimal("0"),
-                source_type="purchase_order",
+                source_type=EntityType.PURCHASE_ORDER.value,
                 source_id=order.id,
                 operator=operator,
                 source_id_override=return_id,
@@ -308,12 +309,12 @@ def update_purchase_fields(db, account_id, operator, order_id, **fields):
     if requested_method is not None and requested_method != order.payment_method:
         has_payment = db.query(models.Payment.id).filter(
             models.Payment.account_id == account_id,
-            models.Payment.related_entity_type == "purchase_order",
+            models.Payment.related_entity_type == EntityType.PURCHASE_ORDER.value,
             models.Payment.related_entity_id == order.id,
         ).first()
         has_advance = db.query(models.PersonalAdvance.id).filter(
             models.PersonalAdvance.account_id == account_id,
-            models.PersonalAdvance.settled_entity_type == "purchase_order",
+            models.PersonalAdvance.settled_entity_type == EntityType.PURCHASE_ORDER.value,
             models.PersonalAdvance.settled_entity_id == order.id,
         ).first()
         if has_payment or has_advance:
@@ -325,7 +326,7 @@ def update_purchase_fields(db, account_id, operator, order_id, **fields):
             )
     requested_payment_status = fields.get('payment_status')
     if requested_payment_status is not None:
-        snap = payable_snapshot(db, account_id, "purchase_order", order.id)
+        snap = payable_snapshot(db, account_id, EntityType.PURCHASE_ORDER.value, order.id)
         if snap and requested_payment_status != snap["status"]:
             raise BusinessError(
                 code=ErrorCode.VALIDATION_ERROR,

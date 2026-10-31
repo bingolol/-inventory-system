@@ -16,6 +16,7 @@ from models_facts import BusinessFactRecord
 from errors import BusinessError, ErrorCode
 from schemas.business_fact import FACT_VALUES
 from utils import Q2, end_of_day
+from operation_result import EntityType
 
 SOURCE_TYPES = {
     'user_statement': '用户口述',
@@ -29,7 +30,7 @@ FACT_KINDS = {
 }
 SUBJECT_TYPES = {
     'product': '商品/材料',
-    'personal_advance': '个人垫付',
+    EntityType.PERSONAL_ADVANCE.value: '个人垫付',
 }
 DERIVED_SOURCE = 'derived'
 RECORDED_SOURCE = 'recorded'
@@ -45,7 +46,7 @@ def _subject(db, account_id, subject_type, subject_id):
     if subject_type == 'product':
         row = db.query(models.Product).filter_by(account_id=account_id, id=subject_id).first()
         return row, (f'{row.name}（{row.sku}）' if row and row.sku else row.name if row else None)
-    if subject_type == 'personal_advance':
+    if subject_type == EntityType.PERSONAL_ADVANCE.value:
         row = db.query(models.PersonalAdvance).filter_by(account_id=account_id, id=subject_id).first()
         return row, (f'垫付单 {row.advance_no} · {row.advancer_name}' if row else None)
     return None, None
@@ -90,7 +91,7 @@ def derived_reimbursement(db, account_id, advance, as_of):
 def _derive(db, account_id, subject_type, subject_id, fact_kind, as_of):
     if fact_kind == 'usage' and subject_type == 'product':
         return derived_usage(db, account_id, subject_id, as_of)
-    if fact_kind == 'reimbursement' and subject_type == 'personal_advance':
+    if fact_kind == 'reimbursement' and subject_type == EntityType.PERSONAL_ADVANCE.value:
         advance = db.query(models.PersonalAdvance).filter_by(account_id=account_id, id=subject_id).first()
         return derived_reimbursement(db, account_id, advance, as_of) if advance else None
     return None
@@ -168,12 +169,12 @@ def list_business_facts(db, account_id, as_of):
             models.PersonalAdvance.advance_date_l1 <= _cutoff(as_of),
         ).order_by(models.PersonalAdvance.id).all()
         for advance in advances:
-            if ('personal_advance', advance.id, 'reimbursement') in recorded_keys:
+            if (EntityType.PERSONAL_ADVANCE.value, advance.id, 'reimbursement') in recorded_keys:
                 continue
             derived = derived_reimbursement(db, account_id, advance, as_of)
             item = resolve_fact('reimbursement', derived, None)
             if item:
-                items.append(_with_subject(db, account_id, item, 'personal_advance', advance.id))
+                items.append(_with_subject(db, account_id, item, EntityType.PERSONAL_ADVANCE.value, advance.id))
         usage_rows = db.query(
             models.StockMove.product_id,
             models.Product.name,
@@ -222,7 +223,7 @@ def record_fact(db, account_id, operator, *, subject_type, subject_id, fact_kind
     """写入或更正人工记录；同一事实只保留一个当前记录。"""
     if subject_type not in SUBJECT_TYPES or fact_kind not in FACT_KINDS:
         raise BusinessError(code=ErrorCode.FACT_INPUT_INVALID, data={'details': '对象类型或事实类型不在允许范围'})
-    expected_subject = 'personal_advance' if fact_kind == 'reimbursement' else 'product'
+    expected_subject = EntityType.PERSONAL_ADVANCE.value if fact_kind == 'reimbursement' else 'product'
     if subject_type != expected_subject:
         raise BusinessError(code=ErrorCode.FACT_INPUT_INVALID, data={
             'details': f'{FACT_KINDS[fact_kind][0]}只能记录在{SUBJECT_TYPES[expected_subject]}上'})

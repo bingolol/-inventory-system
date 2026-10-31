@@ -200,7 +200,7 @@ def reverse_single_payment(db, account_id: int, payment_id: int, call_reverse_jo
         linked_advance.reversed_at = datetime.now()
 
     expense_ids = []
-    if payment.payment_type == "expense":
+    if payment.payment_type == EntityType.EXPENSE.value:
         expense_ids = allocated_expense_ids(db, account_id, payment.id)
         if expense_ids:
             # 冲红发票凭证已按原分摊重建 2202 贷方行；镜像负数分摊行后
@@ -209,10 +209,10 @@ def reverse_single_payment(db, account_id: int, payment_id: int, call_reverse_jo
         if payment.related_entity_type == EntityType.EXPENSE:
             expense_ids.append(payment.related_entity_id)
     for expense_id in dict.fromkeys(expense_ids):
-        recalculate_payment_status(db, account_id, "expense", expense_id)
+        recalculate_payment_status(db, account_id, EntityType.EXPENSE.value, expense_id)
 
     if payment.related_entity_type == EntityType.PURCHASE_ORDER and payment.payment_type == "purchase":
-        recalculate_payment_status(db, account_id, "purchase_order", payment.related_entity_id)
+        recalculate_payment_status(db, account_id, EntityType.PURCHASE_ORDER.value, payment.related_entity_id)
 
     db.flush()
     return reversal

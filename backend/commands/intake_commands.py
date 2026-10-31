@@ -17,6 +17,7 @@ from errors import BusinessError, ErrorCode, invoice_input_error
 from schemas.intake import REQUIRED_POSTING_FIELDS, missing_posting_fields
 from utils import Q2, to_decimal
 from utils.price import without_tax_from
+from operation_result import EntityType
 
 # 入账前必须齐备的票面字段（唯一定义在 schemas/intake.py）
 _TEXT_FIELDS = (
@@ -386,7 +387,7 @@ class PostInvoiceIntakeHandler(CommandHandler):
                 models.Invoice.account_id == cmd.account_id,
             ).first()
             if invoice:
-                return {"intake": intake, "invoice": invoice, "already_posted": True}
+                return {"intake": intake, EntityType.INVOICE.value: invoice, "already_posted": True}
 
         # 已进入事实确认流程的资料必须使用对应预演标识执行；旧接口不能绕过。
         if db.query(models.IntakeBusiness).filter_by(intake_id=intake.id).first():
@@ -409,7 +410,7 @@ class PostInvoiceIntakeHandler(CommandHandler):
                     f"资料收件关联既有发票: {existing_invoice.invoice_no}",
                     operator=cmd.operator,
                 )
-                return {"intake": intake, "invoice": existing_invoice, "already_posted": True}
+                return {"intake": intake, EntityType.INVOICE.value: existing_invoice, "already_posted": True}
 
         missing = missing_posting_fields(intake)
         if missing:
@@ -455,7 +456,7 @@ class PostInvoiceIntakeHandler(CommandHandler):
             f"资料收件正式入账: {invoice.invoice_no}",
             operator=cmd.operator,
         )
-        return {"intake": intake, "invoice": invoice, "already_posted": False}
+        return {"intake": intake, EntityType.INVOICE.value: invoice, "already_posted": False}
 
 
 # ═══════════════════════════════════════════════════════════

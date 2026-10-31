@@ -23,6 +23,7 @@ from services.return_allocation import allocate_return
 from services.taxpayer_history import resolve_identity_record
 from lineage import reads, writes, TIER_L1, TIER_L2, TIER_L3
 from policy.vat_facts import VAT_SMALL_SCALE_REDUCED_RATE
+from operation_result import EntityType
 
 
 
@@ -48,7 +49,7 @@ def locked_reverse_cost(move, source_type: str, source_id: int, product_id: int)
     禁止回退 `Inventory.average_cost_l4`：期间若有新采购/新销售，会产生
     无会计意义的"退货差异"并污染利润表。
     """
-    label = "销售出库" if source_type == "sale_order" else "采购入库"
+    label = "销售出库" if source_type == EntityType.SALE_ORDER.value else "采购入库"
     base = {"source_type": source_type, "source_id": source_id, "product_id": product_id}
     if move is None:
         raise BusinessError(
@@ -118,7 +119,7 @@ def return_sale_order(db, account_id, operator, order_id, return_date, reason, i
     original_invoice = db.query(models.Invoice).filter(
         models.Invoice.account_id == account_id,
         models.Invoice.direction == "out",
-        models.Invoice.related_order_type == "sale_order",
+        models.Invoice.related_order_type == EntityType.SALE_ORDER.value,
         models.Invoice.related_order_id == order.id,
         models.Invoice.is_reversed == False,
     ).order_by(models.Invoice.id.desc()).first()
@@ -194,16 +195,16 @@ def return_sale_order(db, account_id, operator, order_id, return_date, reason, i
         ).first()
         if product and product.track_inventory_l3:
             move = db.query(StockMove).filter(
-                StockMove.source_type == "sale_order",
+                StockMove.source_type == EntityType.SALE_ORDER.value,
                 StockMove.source_id == order.id,
                 StockMove.product_id == pid,
             ).first()
-            unit_cost = locked_reverse_cost(move, "sale_order", order.id, pid)
+            unit_cost = locked_reverse_cost(move, EntityType.SALE_ORDER.value, order.id, pid)
             original_cost = _d(move.total_cost_l2).copy_abs()
             allocation = allocate_return(
                 db,
                 account_id=account_id,
-                order_type="sale_order",
+                order_type=EntityType.SALE_ORDER.value,
                 order_id=order.id,
                 product_id=pid,
                 return_id=return_id,
@@ -223,7 +224,7 @@ def return_sale_order(db, account_id, operator, order_id, return_date, reason, i
                 product_id=pid,
                 quantity=int(qty_ret),
                 unit_cost=unit_cost,
-                source_type="sale_order",
+                source_type=EntityType.SALE_ORDER.value,
                 source_id=order.id,
                 operator=operator,
                 source_id_override=return_id,

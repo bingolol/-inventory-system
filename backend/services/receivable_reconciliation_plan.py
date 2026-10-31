@@ -29,6 +29,7 @@ from models_finance import (
     AccountMove, AccountMoveLine, AccountPartialReconcile, LedgerAccount,
 )
 from utils import Q2
+from operation_result import EntityType
 
 
 PLAN_PROPOSED = "proposed"
@@ -267,7 +268,7 @@ def _index_confirmations(confirmations: Optional[list[dict]]):
 
 
 def _linked_target(db: Session, receipt: Receipt):
-    if receipt.related_entity_type != "sale_order" or not receipt.related_entity_id:
+    if receipt.related_entity_type != EntityType.SALE_ORDER.value or not receipt.related_entity_id:
         return None, None
     sale_order = db.query(SaleOrder).filter(
         SaleOrder.id == receipt.related_entity_id,
@@ -277,7 +278,7 @@ def _linked_target(db: Session, receipt: Receipt):
         return None, None
     invoice = db.query(Invoice).filter(
         Invoice.account_id == receipt.account_id,
-        Invoice.related_order_type == "sale_order",
+        Invoice.related_order_type == EntityType.SALE_ORDER.value,
         Invoice.related_order_id == sale_order.id,
         Invoice.direction == "out",
     ).order_by(Invoice.id.desc()).first()
@@ -290,12 +291,12 @@ def _candidate_identity(db: Session, move: AccountMove, cache: dict):
         return cache[key]
     sale_order = None
     invoice = None
-    if move.source_model == "sale_order" and move.source_id is not None:
+    if move.source_model == EntityType.SALE_ORDER.value and move.source_id is not None:
         sale_order = db.get(SaleOrder, move.source_id)
         if sale_order is not None:
             invoice = db.query(Invoice).filter(
                 Invoice.account_id == sale_order.account_id,
-                Invoice.related_order_type == "sale_order",
+                Invoice.related_order_type == EntityType.SALE_ORDER.value,
                 Invoice.related_order_id == sale_order.id,
                 Invoice.direction == "out",
             ).order_by(Invoice.id.desc()).first()
@@ -318,7 +319,7 @@ def _candidate_views(db: Session, engine: ReceivableEngine, move: AccountMove,
     views = []
     for candidate, candidate_date in rows:
         candidate_move = candidate.move
-        if candidate_move.source_model != "sale_order":
+        if candidate_move.source_model != EntityType.SALE_ORDER.value:
             continue
         sale_order, invoice = _candidate_identity(db, candidate_move, cache)
         views.append(CandidateView(
@@ -700,7 +701,7 @@ def build_receipt_reconciliation_plan(
     )
     moves = db.query(AccountMove).filter(
         AccountMove.ledger_id == ledger_id,
-        AccountMove.source_model == "receipt",
+        AccountMove.source_model == EntityType.RECEIPT.value,
         AccountMove.date_l1 <= as_of,
     ).order_by(AccountMove.date_l1.asc(), AccountMove.id.asc()).all()
 
@@ -745,7 +746,7 @@ def build_audit_entries(plan: ReconciliationPlan) -> list[dict]:
                 continue
             entries.append({
                 "operation": "reconcile",
-                "entity_type": "receipt",
+                "entity_type": EntityType.RECEIPT.value,
                 "entity_id": allocation.receipt_id,
                 "detail": {
                     "plan_hash": plan.plan_hash,

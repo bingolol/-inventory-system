@@ -11,10 +11,11 @@ from models_reporting import ReportEvidence, ReportEvidenceReview, ReportVersion
 from utils import _d, Q2
 from utils.period import parse_period, quarter_bounds
 from errors import BusinessError, ErrorCode
+from operation_result import EntityType
 
 # 已入账只认账内未冲红凭证；导出文件、回执和缴款凭证都不是入账依据。
-POSTING_SOURCE_MODELS = ('payment', 'vat_transfer_out', 'tax_surcharge', 'tax_income')
-POSTING_SOURCE_LABELS = {'payment': '税款缴款', 'vat_transfer_out': '增值税结转',
+POSTING_SOURCE_MODELS = (EntityType.PAYMENT.value, 'vat_transfer_out', 'tax_surcharge', 'tax_income')
+POSTING_SOURCE_LABELS = {EntityType.PAYMENT.value: '税款缴款', 'vat_transfer_out': '增值税结转',
     'tax_surcharge': '附加税计提', 'tax_income': '企业所得税计提'}
 ARCHIVE_KIND = 'archive_record'
 SUBMISSION_CHAIN_STATES = {'receipt_confirmed': 'confirmed', 'receipt_failed': 'failed',
@@ -180,7 +181,7 @@ def tax_posting(db: Session, account_id: int, version: ReportVersion, confirmed_
         candidates = db.query(AccountMove).filter(
             AccountMove.ledger_id == ledger.id,
             AccountMove.date_l1 >= start, AccountMove.date_l1 <= end,
-            AccountMove.source_model.in_([model for model in POSTING_SOURCE_MODELS if model != 'payment']),
+            AccountMove.source_model.in_([model for model in POSTING_SOURCE_MODELS if model != EntityType.PAYMENT.value]),
             AccountMove.state == 'posted',
             AccountMove.is_reversal == False,
         ).order_by(AccountMove.date_l1, AccountMove.id).all()
@@ -188,7 +189,7 @@ def tax_posting(db: Session, account_id: int, version: ReportVersion, confirmed_
         # 缴款可能发生在版本期末之后，按缴款的税款属期归属到本版本，而不是按付款日期。
         paid_rows = db.query(AccountMove, Payment).join(
             Payment, Payment.id == AccountMove.source_id).filter(
-            AccountMove.ledger_id == ledger.id, AccountMove.source_model == 'payment',
+            AccountMove.ledger_id == ledger.id, AccountMove.source_model == EntityType.PAYMENT.value,
             AccountMove.state == 'posted', AccountMove.is_reversal == False,
             Payment.account_id == account_id,
             Payment.payment_type == 'tax').order_by(AccountMove.date_l1, AccountMove.id).all()
@@ -264,7 +265,7 @@ def status_chain(results: dict, posting: dict, archive: dict) -> list[dict]:
         {'key': 'submitted', 'label': '已申报',
          'state': SUBMISSION_CHAIN_STATES.get(submission, 'none'),
          'detail': {'evidence_status': submission, 'declarations': results['declarations']}},
-        {'key': 'receipt', 'label': '有回执', 'state': receipt_state,
+        {'key': EntityType.RECEIPT.value, 'label': '有回执', 'state': receipt_state,
          'detail': {'receipts': results['receipt_events']}},
         {'key': 'paid', 'label': '已缴款',
          'state': PAYMENT_CHAIN_STATES.get(results['payment_status'], 'none'),

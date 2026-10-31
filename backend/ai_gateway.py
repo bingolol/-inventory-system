@@ -32,6 +32,7 @@ import logging
 from dataclasses import dataclass, field
 from typing import Optional
 import models
+from operation_result import EntityType
 
 logger = logging.getLogger("inventory")
 
@@ -236,9 +237,9 @@ def _build_snapshot(inner: dict) -> dict:
     try:
         snapshot = {}
 
-        if entity_type in ("sale_order", "purchase_order"):
+        if entity_type in (EntityType.SALE_ORDER.value, EntityType.PURCHASE_ORDER.value):
             # 查订单详情
-            if entity_type == "sale_order":
+            if entity_type == EntityType.SALE_ORDER.value:
                 order = db.query(models.SaleOrder).filter(models.SaleOrder.id == entity_id).first()
             else:
                 order = db.query(models.PurchaseOrder).filter(models.PurchaseOrder.id == entity_id).first()

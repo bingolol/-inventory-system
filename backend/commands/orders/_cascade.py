@@ -44,7 +44,7 @@ def resolve_reversal(db, account_id, operator, invoice, red_invoice, reason) -> 
     related_type = invoice.related_order_type
     related_id = invoice.related_order_id
 
-    if (related_type in ("sale_order", "purchase_order")
+    if (related_type in (EntityType.SALE_ORDER.value, EntityType.PURCHASE_ORDER.value)
             and red_invoice.items):
         from ._red_cascade import cascade_red_lines
         return cascade_red_lines(
@@ -58,7 +58,7 @@ def resolve_reversal(db, account_id, operator, invoice, red_invoice, reason) -> 
     return ["独立发票（无级联冲红）"]
 
 
-@register_cascade_strategy("sale_order")
+@register_cascade_strategy(EntityType.SALE_ORDER.value)
 def _cascade_sale(db, account_id, operator, invoice, red_invoice, reason) -> List[str]:
     """销项发票冲红级联 — 销售凭证冲红 + 库存回退（支持部分退货）
 
@@ -137,17 +137,17 @@ def _cascade_sale(db, account_id, operator, invoice, red_invoice, reason) -> Lis
                     ).first()
                     if product and product.track_inventory_l3:
                         move = db.query(models.StockMove).filter(
-                            models.StockMove.source_type == "sale_order",
+                            models.StockMove.source_type == EntityType.SALE_ORDER.value,
                             models.StockMove.source_id == sale_order.id,
                             models.StockMove.product_id == item.product_id,
                         ).first()
                         # 校验放在 reverse() 之前，避免报错时已写入反向流水
-                        uc = locked_reverse_cost(move, "sale_order", sale_order.id,
+                        uc = locked_reverse_cost(move, EntityType.SALE_ORDER.value, sale_order.id,
                                                  item.product_id)
                         eng_inv.reverse(
                             account_id=account_id, product_id=item.product_id,
                             quantity=rem_qty, unit_cost=uc,
-                            source_type="sale_order", source_id=sale_order.id,
+                            source_type=EntityType.SALE_ORDER.value, source_id=sale_order.id,
                             operator=operator, source_id_override=red_return_id,
                         )
                         cost_ret += line_amount_from(rem_qty, uc)
@@ -189,7 +189,7 @@ def _cascade_sale(db, account_id, operator, invoice, red_invoice, reason) -> Lis
                     eng_inv.reverse(
                         account_id=account_id, product_id=item.product_id,
                         quantity=item.quantity_l1, unit_cost=unit_cost,
-                        source_type="sale_order", source_id=sale_order.id,
+                        source_type=EntityType.SALE_ORDER.value, source_id=sale_order.id,
                         operator=operator,
                     )
                 lines.append(f"库存回退({len(sale_order.items)}项)")
@@ -199,7 +199,7 @@ def _cascade_sale(db, account_id, operator, invoice, red_invoice, reason) -> Lis
     return lines
 
 
-@register_cascade_strategy("purchase_order")
+@register_cascade_strategy(EntityType.PURCHASE_ORDER.value)
 def _cascade_purchase(db, account_id, operator, invoice, red_invoice, reason) -> List[str]:
     """进项发票冲红级联 — 采购凭证冲红 + 库存退回（支持部分退货，与 _cascade_sale 对称）"""
     from engine_finance import FinanceEngine
@@ -282,17 +282,17 @@ def _cascade_purchase(db, account_id, operator, invoice, red_invoice, reason) ->
                     ).first()
                     if product and product.track_inventory_l3:
                         move = db.query(models.StockMove).filter(
-                            models.StockMove.source_type == "purchase_order",
+                            models.StockMove.source_type == EntityType.PURCHASE_ORDER.value,
                             models.StockMove.source_id == purchase_order.id,
                             models.StockMove.product_id == item.product_id,
                         ).first()
                         # 校验放在 reverse() 之前，避免报错时已写入反向流水
-                        uc = locked_reverse_cost(move, "purchase_order", purchase_order.id,
+                        uc = locked_reverse_cost(move, EntityType.PURCHASE_ORDER.value, purchase_order.id,
                                                  item.product_id)
                         eng_inv.reverse(
                             account_id=account_id, product_id=item.product_id,
                             quantity=rem_qty, unit_cost=uc,
-                            source_type="purchase_order", source_id=purchase_order.id,
+                            source_type=EntityType.PURCHASE_ORDER.value, source_id=purchase_order.id,
                             operator=operator, source_id_override=red_return_id,
                         )
                         cost_ret += line_amount_from(rem_qty, uc)
@@ -336,7 +336,7 @@ def _cascade_purchase(db, account_id, operator, invoice, red_invoice, reason) ->
                     eng_inv.reverse(
                         account_id=account_id, product_id=item.product_id,
                         quantity=item.quantity_l1, unit_cost=unit_cost,
-                        source_type="purchase_order", source_id=purchase_order.id,
+                        source_type=EntityType.PURCHASE_ORDER.value, source_id=purchase_order.id,
                         operator=operator,
                     )
                 lines.append(f"库存退回({len(purchase_order.items)}项)")
@@ -346,7 +346,7 @@ def _cascade_purchase(db, account_id, operator, invoice, red_invoice, reason) ->
     return lines
 
 
-@register_cascade_strategy("fixed_asset")
+@register_cascade_strategy(EntityType.FIXED_ASSET.value)
 def _cascade_fixed_asset(db, account_id, operator, invoice, red_invoice, reason) -> List[str]:
     """固定资产发票冲红 — 冲红总账凭证 + 资产卡片标记已冲红"""
     from finance_integration import reverse_fixed_asset_purchase_journal
@@ -370,7 +370,7 @@ def _cascade_fixed_asset(db, account_id, operator, invoice, red_invoice, reason)
     return lines
 
 
-@register_cascade_strategy("expense")
+@register_cascade_strategy(EntityType.EXPENSE.value)
 def _cascade_expense(db, account_id, operator, invoice, red_invoice, reason) -> List[str]:
     """费用发票冲红 — 冲红费用凭证 + 标记 Expense.is_reversed=True
 
@@ -389,7 +389,7 @@ def _cascade_expense(db, account_id, operator, invoice, red_invoice, reason) -> 
         if expense.is_reversed:
             lines.append(f"费用 #{expense_id} 已冲红，跳过")
         else:
-            reverse_journal(db, account_id, "expense", expense_id, force=True)
+            reverse_journal(db, account_id, EntityType.EXPENSE.value, expense_id, force=True)
             expense.is_reversed = True
             expense.reversed_at = datetime.now()
             lines.append(f"冲红费用凭证 + Expense #{expense_id} 标记已冲红")

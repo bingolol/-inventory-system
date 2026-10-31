@@ -30,6 +30,7 @@ from errors import BusinessError, ErrorCode
 from policy.vat_facts import get_legal_rate_values
 from utils import Q2
 from account_codes import ASSET_DISPOSAL_GAINS, MAIN_BUSINESS_INCOME, TAX_LATE_FEE_EXPENSE
+from operation_result import EntityType
 
 TOLERANCE = Decimal("0.01")  # 误差容忍
 
@@ -170,7 +171,7 @@ def check_as02(db: Session, context: dict) -> List[RuleViolation]:
 
     # 行税额已落库时，校验行合计与整票三项逐分一致。
     # 固定资产票的占位明细不参与行合计，原值以整票金额为准（ADR-0004 边界）。
-    if (inv.related_order_type != 'fixed_asset' and items
+    if (inv.related_order_type != EntityType.FIXED_ASSET.value and items
             and all(item.tax_amount_l1 is not None and item.amount_with_tax_l1 is not None
                     for item in items)):
         values = [
@@ -709,7 +710,7 @@ def check_accounting_equation(db: Session, context: dict) -> List[RuleViolation]
                    + net("liability_advance", "credit"))
     equity = net("equity", "credit")
     income = net("income", "credit")
-    expense = net("expense", "debit")
+    expense = net(EntityType.EXPENSE.value, "debit")
     profit = income - expense  # 当期损益净额（年结前；年结后归零转到 4103）
 
     # 会计方程式：资产 = 负债 + 权益 + 当期损益净额
@@ -726,7 +727,7 @@ def check_accounting_equation(db: Session, context: dict) -> List[RuleViolation]
                 "ledger_id": ledger_id, "report_date": str(report_date),
                 "assets": float(assets), "liabilities": float(liabilities),
                 "equity": float(equity), "income": float(income),
-                "expense": float(expense), "profit": float(profit), "diff": float(diff),
+                EntityType.EXPENSE.value: float(expense), "profit": float(profit), "diff": float(diff),
                 "type_breakdown": {k: {"debit": float(v[0]), "credit": float(v[1])} for k, v in totals.items()},
             },
         ))

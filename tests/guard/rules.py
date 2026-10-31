@@ -33,6 +33,8 @@
     G-30 跨文件同名模块级测试（review 级，#120；须登记 allowlist.REVIEW_ACKNOWLEDGED）
     G-31 散写科目字面量（backend 生产，排除 account_codes.py 本体；编码集合从
          account_codes.py 的 CHART_OF_ACCOUNTS 解析，#128）
+    G-32 散写实体类型字符串（业务关键子集 11 键，口径 A；集合从 operation_result.py
+         的 EntityType 解析，Literal/f-string/文档字符串豁免，#129）
 
 清理期豁免登记入口见 allowlist.py 的 CLEANUP_ENTRIES（当前为空；条目带票号+原因，
 规则 ID 必须是本文件 RULE_META 中已定义的规则）。
@@ -508,6 +510,101 @@ def _detect_g31(rel: str, tree: ast.Module):
             )
 
 
+# ---------- 散写实体类型字符串（G-32） ----------
+
+# 业务关键子集（口径 A，#129）：结算/核销/垫付链路真正消费的实体键。
+# 全量 40 个枚举值中 product/supplier/customer 等可能是 JSON 字段名或标签，
+# 语义歧义不纳入；键名在 _entity_key_values 里从真相源解析出对应值。
+_G32_ENTITY_KEY_NAMES = (
+    "PURCHASE_ORDER", "SALE_ORDER", "EXPENSE", "PAYMENT", "RECEIPT",
+    "FIXED_ASSET", "FIXED_ASSET_PURCHASE", "PERSONAL_ADVANCE",
+    "PERSONAL_ADVANCE_REPAYMENT", "INTANGIBLE_ASSET_PURCHASE", "INVOICE",
+)
+
+
+@lru_cache(maxsize=None)
+def _entity_key_values() -> frozenset[str]:
+    """从实体类型真相源 backend/operation_result.py 的 EntityType 解析业务键值集合。"""
+    truth_source = Path(__file__).resolve().parents[2] / "backend" / "operation_result.py"
+    tree = ast.parse(truth_source.read_text(encoding="utf-8"))
+    values: dict[str, str] = {}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ClassDef) and node.name == "EntityType":
+            for stmt in node.body:
+                if isinstance(stmt, ast.Assign) and isinstance(stmt.targets[0], ast.Name) \
+                        and isinstance(stmt.value, ast.Constant) and isinstance(stmt.value.value, str):
+                    values[stmt.targets[0].id] = stmt.value.value
+            break
+    missing = [name for name in _G32_ENTITY_KEY_NAMES if name not in values]
+    if missing:
+        raise RuntimeError(f"operation_result.py EntityType 缺少业务键 {missing}，真相源被破坏")
+    return frozenset(values[name] for name in _G32_ENTITY_KEY_NAMES)
+
+
+def _literal_element_node_ids(tree: ast.Module) -> set[int]:
+    """Literal[...] 下标里的字符串节点 id：类型系统表面，G-32 不拦（替换会破坏类型标注）。"""
+    ids: set[int] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Subscript) and isinstance(node.value, ast.Name) and node.value.id == "Literal":
+            for sub in ast.walk(node.slice):
+                if isinstance(sub, ast.Constant) and isinstance(sub.value, str):
+                    ids.add(id(sub))
+    return ids
+
+
+_ACCOUNT_TYPE_NAMES = frozenset({"account_type", "atype"})
+
+
+def _is_account_type_expr(node: ast.AST) -> bool:
+    """表达式是否指向账户类型（account_type 列/参数、种子循环的 atype）。
+
+    账户类型分类（asset/expense/income…）与实体键在 "expense" 上同名，
+    属另一命名空间，G-32 不拦。
+    """
+    if isinstance(node, ast.Attribute) and node.attr in _ACCOUNT_TYPE_NAMES:
+        return True
+    return isinstance(node, ast.Name) and node.id in _ACCOUNT_TYPE_NAMES
+
+
+def _account_type_context_node_ids(tree: ast.Module) -> set[int]:
+    """与 account_type 比较或对其调用 startswith 的字符串节点 id。"""
+    ids: set[int] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Compare):
+            operands = [node.left] + list(node.comparators)
+            if any(_is_account_type_expr(op) for op in operands):
+                for cmp in node.comparators:
+                    for sub in ast.walk(cmp):
+                        if isinstance(sub, ast.Constant) and isinstance(sub.value, str):
+                            ids.add(id(sub))
+                for sub in ast.walk(node.left):
+                    if isinstance(sub, ast.Constant) and isinstance(sub.value, str):
+                        ids.add(id(sub))
+        elif isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) \
+                and node.func.attr == "startswith" and _is_account_type_expr(node.func.value):
+            for arg in node.args:
+                for sub in ast.walk(arg):
+                    if isinstance(sub, ast.Constant) and isinstance(sub.value, str):
+                        ids.add(id(sub))
+    return ids
+
+
+def _detect_g32(rel: str, tree: ast.Module):
+    """业务代码禁止散写实体类型字符串，改用 EntityType.X.value（#129）。"""
+    if rel in ("backend/operation_result.py", "backend/account_codes.py"):
+        return
+    keys = _entity_key_values()
+    skip = (_docstring_node_ids(tree) | _fstring_part_node_ids(tree)
+            | _literal_element_node_ids(tree) | _account_type_context_node_ids(tree))
+    for node in ast.walk(tree):
+        if (isinstance(node, ast.Constant) and isinstance(node.value, str)
+                and id(node) not in skip and node.value in keys):
+            yield Violation(
+                "G-32", rel, node.lineno,
+                f'实体类型 "{node.value}" 散写，改用 EntityType 对应成员 .value（真相源唯一）',
+            )
+
+
 # ---------- 跨文件重复正文（G-27） ----------
 
 # 一行断言（如 assert 1 + 1 == 2）天然会重复，不纳入判定。
@@ -863,6 +960,7 @@ PYTHON_DETECTORS = {
     "G-28": _detect_g28,
     "G-29": _detect_g29_py,
     "G-31": _detect_g31,
+    "G-32": _detect_g32,
 }
 
 JS_DETECTORS = {
@@ -915,6 +1013,7 @@ RULE_META = {
         RuleMeta("G-03", "断言位于条件分支内可能空转（#120 H-5 增补）", "error"),
         RuleMeta("G-30", "跨文件同名模块级测试：近似重复高危信号（review 级，须登记 allowlist.REVIEW_ACKNOWLEDGED）", "review"),
         RuleMeta("G-31", "backend 散写科目字面量，改用 account_codes 命名常量（#128）", "error"),
+        RuleMeta("G-32", "backend 散写实体类型字符串（业务关键子集），改用 EntityType.X.value（#129）", "error"),
     )
 }
 
@@ -996,6 +1095,16 @@ SCOPES = {
             "backend/account_codes.py",
         ),
     ),
+    # G-32 拦散写实体类型字符串（业务关键子集）；operation_result.py 是真相源本体；
+    # account_codes.py 的账户类型分类（asset/expense/income…）与实体键在 "expense"
+    # 上同名但属另一命名空间，一并排除。
+    "python_entity_types": FileScope(
+        includes=(("backend", "**/*.py"),),
+        excludes=(
+            "backend/migrations/", "backend/scripts/", "backend/ARCHIVE/",
+            "backend/operation_result.py", "backend/account_codes.py",
+        ),
+    ),
     "js_frontend_tests": FileScope(
         includes=(("frontend/tests", "**/*.js"),),
         excludes=("frontend/tests/e2e/qiaoyou-",),
@@ -1022,6 +1131,7 @@ SCOPED_RULES = {
     "python_identity_engines": ("G-26",),
     "python_price_derivation": ("G-29",),
     "python_account_codes": ("G-31",),
+    "python_entity_types": ("G-32",),
     "js_e2e": ("G-05", "G-08", "G-20"),
     "js_frontend_tests": ("G-09", "G-21"),
     "js_src": ("G-18", "G-19", "G-29"),

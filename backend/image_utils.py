@@ -4,6 +4,7 @@ import uuid
 import logging
 
 from workspace import get_uploads_dir as _get_uploads_dir
+from operation_result import EntityType
 
 logger = logging.getLogger("inventory")
 
@@ -12,7 +13,7 @@ if not os.path.exists(UPLOAD_DIR):
     os.makedirs(UPLOAD_DIR)
 
 IMAGE_BASE_URL = "/uploads/images"
-BUSINESS_TYPES = {"expense", "personal", "purchase", "sale", "invoice"}
+BUSINESS_TYPES = {EntityType.EXPENSE.value, "personal", "purchase", "sale", EntityType.INVOICE.value}
 ALLOWED_TYPES = {"image/jpeg": "jpg", "image/png": "png", "image/gif": "gif", "image/webp": "webp"}
 MAX_SIZE = 5 * 1024 * 1024  # 5MB
 
