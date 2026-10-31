@@ -25,6 +25,10 @@ class PaymentBase(BaseModel):
     )
     bank_account_id: Optional[int] = Field(None, description="银行账户ID")
     description: str = Field(default="", description="描述")
+    idempotency_key: Optional[str] = Field(
+        None, max_length=80,
+        description="业务幂等键；同一账本内相同键只创建一笔付款，重复提交返回原记录",
+    )
 
 
 class PaymentCreate(PaymentBase):

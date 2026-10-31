@@ -557,6 +557,57 @@ class TestAutoReconcile:
                                         account_type="liability_payable")
         assert sum(aging.values()) == Decimal("0")
 
+    def test_linked_receipt_without_open_target_does_not_settle_other_invoice(
+            self, db, ledger, accounts):
+        """关联销售单已结清时，收款不得改冲另一张未结发票"""
+        engine = ReceivableEngine(db)
+        linked_sale = AccountMove(
+            ledger_id=ledger.id, move_type="sale_order", name="SALE-LINKED",
+            date_l1=date_obj(2026, 6, 1), state="posted",
+            source_model="sale_order", source_id=777,
+        )
+        db.add(linked_sale)
+        db.flush()
+        linked_line = make_line(db, linked_sale, accounts["1122"].id,
+                                debit=Decimal("202"), partner_id=1,
+                                partner_type="customer")
+        linked_line.amount_residual_l2 = Decimal("0")
+        linked_line.reconciled = True
+        other_move = AccountMove(
+            ledger_id=ledger.id, move_type="sale_order", name="SALE-OTHER",
+            date_l1=date_obj(2026, 6, 2), state="posted",
+            source_model="sale_order", source_id=888,
+        )
+        db.add(other_move)
+        db.flush()
+        other_line = make_line(db, other_move, accounts["1122"].id,
+                               debit=Decimal("101"), partner_id=1,
+                               partner_type="customer")
+        receipt = Receipt(
+            account_id=1, receipt_type="sale", related_entity_type="sale_order",
+            related_entity_id=777, amount_l1=Decimal("50"),
+            receipt_method="company", receipt_date_l1=datetime(2026, 6, 10),
+        )
+        db.add(receipt)
+        db.flush()
+        receipt_move = AccountMove(
+            ledger_id=ledger.id, move_type="receipt", name="BNK-LINKED",
+            date_l1=date_obj(2026, 6, 10), state="posted",
+            source_model="receipt", source_id=receipt.id,
+        )
+        db.add(receipt_move)
+        db.flush()
+        receipt_line = make_line(db, receipt_move, accounts["1122"].id,
+                                 credit=Decimal("50"), partner_id=1,
+                                 partner_type="customer")
+
+        assert engine.auto_reconcile(receipt_move) == 0
+        db.flush()
+
+        assert other_line.amount_residual_l2 == Decimal("101")
+        assert receipt_line.amount_residual_l2 == Decimal("50")
+        assert db.query(AccountPartialReconcile).count() == 0
+
 
 def make_move_on(db, ledger, move_date):
     """创建指定业务日期的凭证（跨期账龄场景使用）"""

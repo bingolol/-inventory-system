@@ -1,4 +1,4 @@
-from sqlalchemy import Column, Integer, String, Float, Numeric, DateTime, ForeignKey, Boolean, Text, UniqueConstraint, CheckConstraint, Date, and_, event, JSON
+from sqlalchemy import Column, Integer, String, Float, Numeric, DateTime, ForeignKey, Boolean, Text, UniqueConstraint, CheckConstraint, Date, and_, event, JSON, Index, text
 from sqlalchemy.orm import relationship
 from decimal import Decimal
 from datetime import datetime
@@ -651,11 +651,17 @@ class Payment(Base):
     bank_account_id = Column(Integer, ForeignKey("bank_accounts.id"), nullable=True, comment="银行账户")
     bank_transaction_id = Column(Integer, ForeignKey("bank_transactions.id"), nullable=True, comment="银行流水")
     description = Column(String(500), default="", comment="描述")
+    idempotency_key = Column(String(120), nullable=True, comment="业务幂等键；同账本唯一，重复提交返回原记录")
     created_at = Column(DateTime, default=datetime.now, comment="创建时间")
 
     account = relationship("Account", backref="payments")
     bank_account = relationship("BankAccount", backref="payments")
     bank_transaction = relationship("BankTransaction", backref="payment")
+
+    __table_args__ = (
+        Index("uq_payments_account_idempotency", "account_id", "idempotency_key",
+              unique=True, sqlite_where=text("idempotency_key IS NOT NULL")),
+    )
 
 
 class Receipt(Base):
@@ -673,11 +679,17 @@ class Receipt(Base):
     bank_account_id = Column(Integer, ForeignKey("bank_accounts.id"), nullable=True, comment="银行账户")
     bank_transaction_id = Column(Integer, ForeignKey("bank_transactions.id"), nullable=True, comment="银行流水")
     description = Column(String(500), default="", comment="描述")
+    idempotency_key = Column(String(120), nullable=True, comment="业务幂等键；同账本唯一，重复提交返回原记录")
     created_at = Column(DateTime, default=datetime.now, comment="创建时间")
 
     account = relationship("Account", backref="receipts")
     bank_account = relationship("BankAccount", backref="receipts")
     bank_transaction = relationship("BankTransaction", backref="receipt")
+
+    __table_args__ = (
+        Index("uq_receipts_account_idempotency", "account_id", "idempotency_key",
+              unique=True, sqlite_where=text("idempotency_key IS NOT NULL")),
+    )
 
 
 # 其他应付款/个人垫付（公司账本专用，与 personal_transactions 个人流水不同）
