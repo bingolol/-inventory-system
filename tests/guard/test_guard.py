@@ -357,6 +357,24 @@ SAMPLES: dict[str, tuple[list[tuple[str, str]], list[tuple[str, str]]]] = {
             ("frontend/src/utils/demo.js", "import { deriveAmounts } from '../api/invoices'\n\nexport async function calc(a, r) {\n  const { data } = await deriveAmounts([{ mode: '价税合计', amount_with_tax: a, tax_rate: r }])\n  return data.results[0]\n}\n"),
         ],
     ),
+    "G-31": (
+        [
+            # 业务代码散写科目字面量（字典值/字符串前缀判断/常量赋值都是账套编码）
+            ("backend/engine_journal.py", "def lines():\n    return [{\"account_code\": \"2202\", \"credit\": 1}]\n"),
+            ("backend/services/demo.py", "def check(code):\n    return code.startswith(\"2241\")\n"),
+            ("backend/crud/demo.py", "PAYABLE = \"2202\"\n"),
+        ],
+        [
+            # 消费真相源命名常量
+            ("backend/engine_journal.py", "from account_codes import ACCOUNTS_PAYABLE\n\ndef lines():\n    return [{\"account_code\": ACCOUNTS_PAYABLE, \"credit\": 1}]\n"),
+            # 文档字符串提及编码不是散写
+            ("backend/services/demo.py", "def doc():\n    \"\"\"2202 是应付账款，见 account_codes。\"\"\"\n    return None\n"),
+            # 科目家族前缀（如 "222" 匹配 2221xx）不是账套编码，不拦
+            ("backend/rules/journal_rules.py", "def rules():\n    return {\"must_have_debit\": [\"222\"]}\n"),
+            # 完整编码不在账套清单（如父科目下未开子科目的其他段位）不拦
+            ("backend/engine_journal.py", "def label():\n    return \"2229\"\n"),
+        ],
+    ),
 }
 
 

@@ -34,6 +34,7 @@ from services.expense_payment_allocations import allocation_rows, create_payment
 from services.payable_status import ensure_payment_within_remaining, recalculate_payment_status
 from utils import to_decimal, Q2
 from utils.period import period_hash
+from account_codes import ACCOUNTS_PAYABLE, ADMINISTRATIVE_EXPENSES, CITY_CONSTRUCTION_TAX_PAYABLE, EDUCATION_SURCHARGE_PAYABLE, LOCAL_EDUCATION_SURCHARGE_PAYABLE, OTHER_PAYABLES, PAYROLL_PAYABLE
 
 
 # ═══════════════════════════════════════════════════════════
@@ -90,11 +91,11 @@ class CreateExpenseHandler(CommandHandler):
         if expense_code is None:
             _logger.warning("费用类别/功能分类 '%s/%s' 未在映射表中找到，回退到 6601 管理费用。费用ID=%d",
                             db_expense.category, db_expense.functional_category, db_expense.id)
-            expense_code = "6601"
-        credit_code = "2241" if db_expense.payment_method == "private_advance" else "2211" if db_expense.category == "工资" else "2202"
+            expense_code = ADMINISTRATIVE_EXPENSES
+        credit_code = OTHER_PAYABLES if db_expense.payment_method == "private_advance" else PAYROLL_PAYABLE if db_expense.category == "工资" else ACCOUNTS_PAYABLE
         # 2202 应付用费用单自身做稳定往来键，付款才能按分摊逐条定向核销；
         # 2241/2211 由垫付明细、工资流程跟踪，不挂费用往来键。
-        payable_key = credit_code == "2202"
+        payable_key = credit_code == ACCOUNTS_PAYABLE
         post_journal(db, account_id, "expense", {
             "amount": db_expense.amount_l1,
             "date": db_expense.expense_date_l1.strftime("%Y-%m-%d") if db_expense.expense_date_l1 else "",
@@ -627,9 +628,9 @@ def _resolve_tax_payment(db: Any, account_id: int, data: PaymentCreate) -> list:
             SurchargeDeclaration.period == tax_period,
         ).one()
         components = [
-            ("222110", row.urban_construction_tax_l1),
-            ("222111", row.education_surcharge_l1),
-            ("222112", row.local_education_surcharge_l1),
+            (CITY_CONSTRUCTION_TAX_PAYABLE, row.urban_construction_tax_l1),
+            (EDUCATION_SURCHARGE_PAYABLE, row.education_surcharge_l1),
+            (LOCAL_EDUCATION_SURCHARGE_PAYABLE, row.local_education_surcharge_l1),
         ]
         debit_lines = derive_tax_debit_lines(
             "surcharge", declared, surcharge_components=components)
@@ -954,27 +955,27 @@ class CreatePaymentHandler(CommandHandler):
         if allocation_plan:
             # 每条分摊一条 2202 借方行，各自挂费用往来键，逐条定向核销。
             debit_lines = [
-                {"account_code": "2202", "amount": allocation_amount,
+                {"account_code": ACCOUNTS_PAYABLE, "amount": allocation_amount,
                  "partner_id": allocation_expense.id, "partner_type": "expense"}
                 for allocation_expense, allocation_amount in allocation_plan
             ]
-            debit_code = "2202"
+            debit_code = ACCOUNTS_PAYABLE
         elif data.payment_type == "salary":
-            debit_code = "2211"
+            debit_code = PAYROLL_PAYABLE
         elif data.payment_type == "tax":
             debit_code = None
         elif data.payment_type == "expense" and expense:
-            debit_code = "2241" if expense.payment_method == "private_advance" else "2202"
+            debit_code = OTHER_PAYABLES if expense.payment_method == "private_advance" else ACCOUNTS_PAYABLE
         elif data.payment_type == "purchase" and purchase_order:
-            debit_code = "2241" if purchase_order.payment_method == "private_advance" else "2202"
+            debit_code = OTHER_PAYABLES if purchase_order.payment_method == "private_advance" else ACCOUNTS_PAYABLE
         else:
-            debit_code = "2202"
+            debit_code = ACCOUNTS_PAYABLE
 
         partner_id = None if data.payment_type == "tax" else data.related_entity_id
         partner_type = "supplier"
-        if debit_code == "2241":
+        if debit_code == OTHER_PAYABLES:
             partner_id, partner_type = None, "advancer"
-        elif debit_code == '2202' and data.related_entity_type in ('purchase_order', 'expense', 'fixed_asset'):
+        elif debit_code == ACCOUNTS_PAYABLE and data.related_entity_type in ('purchase_order', 'expense', 'fixed_asset'):
             from crud.business_settlement import payable_partner
             # 往来类型与应付贷方行保持一致：费用是 expense+费用ID，采购是 supplier。
             partner_id, partner_type = payable_partner(db, account_id, data.related_entity_type, data.related_entity_id)

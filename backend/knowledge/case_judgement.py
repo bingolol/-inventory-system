@@ -10,6 +10,7 @@ from datetime import datetime
 from decimal import Decimal
 
 from utils import Q2, _d
+from account_codes import ADMINISTRATIVE_EXPENSES, ASSET_DISPOSAL_GAINS, CITY_CONSTRUCTION_TAX_PAYABLE, EDUCATION_SURCHARGE_PAYABLE, FINANCIAL_EXPENSES, IIT_PAYABLE, INCOME_TAX_EXPENSE, INCOME_TAX_PAYABLE, INVENTORY_GOODS, LOCAL_EDUCATION_SURCHARGE_PAYABLE, MAIN_BUSINESS_COST, MAIN_BUSINESS_INCOME, NON_OPERATING_EXPENSES, NON_OPERATING_INCOME, OTHER_BUSINESS_INCOME, OTHER_PAYABLES, PROFIT_DISTRIBUTION, PROFIT_FOR_YEAR, RAW_MATERIALS, RETAINED_EARNINGS, SELLING_EXPENSES, TAXES_AND_SURCHARGES_EXPENSE, TAXES_PAYABLE, TAX_LATE_FEE_EXPENSE, VAT_INPUT, VAT_OUTPUT, VAT_SMALL_SCALE, VAT_UNPAID, VAT_UNPAID_TRANSFER
 
 logger = logging.getLogger('inventory')
 
@@ -17,23 +18,23 @@ APPLICABLE = 'applicable'
 MANUAL = 'manual'
 UNKNOWN = 'unknown'
 
-VAT_DETAIL_CODES = ('222101', '222102', '222103', '222106', '222107')
+VAT_DETAIL_CODES = (VAT_OUTPUT, VAT_INPUT, VAT_SMALL_SCALE, VAT_UNPAID_TRANSFER, VAT_UNPAID)
 # 附加税只覆盖城建税、教育费附加、地方教育附加；222113-222120 是规则未覆盖的
 # 其他税费明细，不能并入附加税负债。
-SURCHARGE_CODES = ('222110', '222111', '222112')
-CIT_CODE = '222105'
-IIT_CODE = '222108'
+SURCHARGE_CODES = (CITY_CONSTRUCTION_TAX_PAYABLE, EDUCATION_SURCHARGE_PAYABLE, LOCAL_EDUCATION_SURCHARGE_PAYABLE)
+CIT_CODE = INCOME_TAX_PAYABLE
+IIT_CODE = IIT_PAYABLE
 KNOWN_TAX_CODES = set(VAT_DETAIL_CODES) | set(SURCHARGE_CODES) | {CIT_CODE, IIT_CODE}
 
-INVENTORY_CODES = ('1403', '1402', '1405', '1411')
+INVENTORY_CODES = (RAW_MATERIALS, '1402', INVENTORY_GOODS, '1411')
 INVENTORY_DETAIL_LINES = (
-    ('1403', 10, '原材料'),
+    (RAW_MATERIALS, 10, '原材料'),
     ('1402', 11, '在产品'),
-    ('1405', 12, '库存商品'),
+    (INVENTORY_GOODS, 12, '库存商品'),
     ('1411', 13, '周转材料'),
 )
-PL_CODES = ('6001', '6051', '6301', '6111', '6401', '6601', '6602', '6603',
-            '6801', '6701', '6711')
+PL_CODES = (MAIN_BUSINESS_INCOME, OTHER_BUSINESS_INCOME, NON_OPERATING_INCOME, ASSET_DISPOSAL_GAINS, MAIN_BUSINESS_COST, ADMINISTRATIVE_EXPENSES, SELLING_EXPENSES, FINANCIAL_EXPENSES,
+            INCOME_TAX_EXPENSE, NON_OPERATING_EXPENSES, TAX_LATE_FEE_EXPENSE)
 SKIP_RULE_IDS = ('RULE-PENDING', 'RULE-CONFLICT')
 
 
@@ -97,7 +98,7 @@ def _sum_codes(by_code: dict[str, Decimal], codes) -> Decimal:
 
 def _unlisted_tax_balance(snapshot) -> Decimal:
     """2221 总科目及其未覆盖明细的贷方余额，报表第 36 行不会列示这部分。"""
-    total = snapshot.crd_prefix('2221')
+    total = snapshot.crd_prefix(TAXES_PAYABLE)
     listed = sum((snapshot.crd(code) for code in KNOWN_TAX_CODES), Decimal('0'))
     return (total - listed).quantize(Q2)
 
@@ -118,7 +119,7 @@ def _balance_period_label(context: CaseContext) -> str:
 def _pl_net(by_code: dict[str, Decimal]) -> Decimal:
     return sum(
         (amount for code, amount in by_code.items()
-         if code in PL_CODES or code.startswith('6403')),
+         if code in PL_CODES or code.startswith(TAXES_AND_SURCHARGES_EXPENSE)),
         Decimal('0'),
     ).quantize(Q2)
 
@@ -140,9 +141,9 @@ def _judge_other_payable(context: CaseContext, rule_id: str) -> dict:
         return blocked
     by_code = _amount_by_code(context.components)
     total = _component_total(context.components)
-    balance = context.snapshot.crd('2241').quantize(Q2)
+    balance = context.snapshot.crd(OTHER_PAYABLES).quantize(Q2)
     codes = sorted(by_code)
-    if any(code != '2241' for code in codes):
+    if any(code != OTHER_PAYABLES for code in codes):
         return _manual(
             rule_id,
             f'组成项包含非 2241 科目（{"、".join(codes)}），规则要求只列 2241 贷方余额，需人工判断。',
@@ -238,7 +239,7 @@ def _judge_tax_payable(context: CaseContext, rule_id: str) -> dict:
         return blocked
     by_code = _amount_by_code(context.components)
     total = _component_total(context.components)
-    if '2221' in by_code:
+    if TAXES_PAYABLE in by_code:
         return _manual(rule_id, '组成项使用了 2221 总科目；规则要求按增值税等明细科目列示，需人工判断。')
     other_tax = sorted(set(by_code) - KNOWN_TAX_CODES)
     if other_tax:
@@ -292,8 +293,8 @@ def _judge_retained_earnings(context: CaseContext, rule_id: str) -> dict:
     total = _component_total(context.components)
     opening = context.snapshot.opening_balance
     opening_retained = _d(opening.retained_earnings_l1) if opening else Decimal('0')
-    current_year_profit = context.snapshot.crd('4103').quantize(Q2)
-    distribution = (context.snapshot.crd('4104') + context.snapshot.crd('3004')).quantize(Q2)
+    current_year_profit = context.snapshot.crd(PROFIT_FOR_YEAR).quantize(Q2)
+    distribution = (context.snapshot.crd(PROFIT_DISTRIBUTION) + context.snapshot.crd(RETAINED_EARNINGS)).quantize(Q2)
     pl_net = _pl_net(by_code)
     if not context.components and context.amount != 0:
         return _manual(
@@ -345,7 +346,7 @@ def _judge_income_tax(context: CaseContext, rule_id: str) -> dict:
             '账本类型为个人，个人所得税/经营所得不在企业所得税规则内，需人工判断。',
         )
     total = _component_total(context.components)
-    debit, credit, _ids = context.snapshot.trace_pnl_dc('6801', context.start, context.end)
+    debit, credit, _ids = context.snapshot.trace_pnl_dc(INCOME_TAX_EXPENSE, context.start, context.end)
     expense_net = (debit - credit).quantize(Q2)
     _accrual_debit, accrual_credit = context.snapshot.per_dc(
         CIT_CODE, context.start, context.end)

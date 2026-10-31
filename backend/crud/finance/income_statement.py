@@ -14,18 +14,19 @@ from lineage import reads, TIER_L1, TIER_L2, TIER_L4
 from ._snapshot import LedgerSnapshot
 from ._profit import compute_cumulative_profit
 from ._non_operating import classify_non_operating_expense, serialize_lines
+from account_codes import ACCUMULATED_DEPRECIATION, ADMINISTRATIVE_EXPENSES, ASSET_DISPOSAL_GAINS, FINANCIAL_EXPENSES, INCOME_TAX_EXPENSE, MAIN_BUSINESS_COST, MAIN_BUSINESS_INCOME, NON_OPERATING_EXPENSES, NON_OPERATING_INCOME, OTHER_BUSINESS_INCOME, SELLING_EXPENSES, TAXES_AND_SURCHARGES_EXPENSE, TAX_LATE_FEE_EXPENSE, TAX_SURCHARGE_CITY_CONSTRUCTION, TAX_SURCHARGE_CONSUMPTION, TAX_SURCHARGE_EDUCATION, TAX_SURCHARGE_ENVIRONMENTAL, TAX_SURCHARGE_LAND_VALUE_ADDED, TAX_SURCHARGE_LOCAL_EDUCATION, TAX_SURCHARGE_PROPERTY, TAX_SURCHARGE_RESOURCE, TAX_SURCHARGE_STAMP_DUTY, TAX_SURCHARGE_URBAN_LAND_USE, TAX_SURCHARGE_VEHICLE_AND_VESSEL
 
 # 损益类科目清单（与 _profit.py 保持一致，用于独立总账直查校验）
-_REVENUE_CODES = ["6001", "6051"]
-_COST_CODES = ["6401"]
-_EXPENSE_CODES = ["6601", "6602", "6603", "6403"]
+_REVENUE_CODES = [MAIN_BUSINESS_INCOME, OTHER_BUSINESS_INCOME]
+_COST_CODES = [MAIN_BUSINESS_COST]
+_EXPENSE_CODES = [ADMINISTRATIVE_EXPENSES, SELLING_EXPENSES, FINANCIAL_EXPENSES, TAXES_AND_SURCHARGES_EXPENSE]
 # 6403 税金及附加明细子科目（主科目余额为 0 时回退，与 _profit.py SURCHARGE_SUB_CODES 一致）
 _SURCHARGE_SUB_CODES = [
-    "640301", "640302", "640303", "640304", "640305",
-    "640306", "640307", "640308", "640309", "640310", "640311",
+    TAX_SURCHARGE_CONSUMPTION, TAX_SURCHARGE_CITY_CONSTRUCTION, TAX_SURCHARGE_EDUCATION, TAX_SURCHARGE_LOCAL_EDUCATION, TAX_SURCHARGE_RESOURCE,
+    TAX_SURCHARGE_LAND_VALUE_ADDED, TAX_SURCHARGE_PROPERTY, TAX_SURCHARGE_URBAN_LAND_USE, TAX_SURCHARGE_VEHICLE_AND_VESSEL, TAX_SURCHARGE_STAMP_DUTY, TAX_SURCHARGE_ENVIRONMENTAL,
 ]
-_NON_OP_INCOME_CODES = ["6301", "6111"]
-_NON_OP_EXPENSE_CODES = ["6701", "6711"]
+_NON_OP_INCOME_CODES = [NON_OPERATING_INCOME, ASSET_DISPOSAL_GAINS]
+_NON_OP_EXPENSE_CODES = [NON_OPERATING_EXPENSES, TAX_LATE_FEE_EXPENSE]
 # 月结结转凭证不计入损益发生额（避免收入/费用被结平后双重计数）
 _CLOSE_SOURCE_MODELS = {"period_close", "year_close"}
 
@@ -34,13 +35,13 @@ def _confirmed_expense_details(db: Session, account_id: int, ledger: Ledger,
                                start_dt: datetime, end_dt: datetime) -> dict:
     """按费用单明确类别细分；只有总科目或未知类别时保留待确认来源。"""
     totals = dict.fromkeys(['goods_repair', 'advertising', 'startup', 'entertainment', 'research'], Decimal('0'))
-    unknown = {'6601': [], '6602': []}
+    unknown = {ADMINISTRATIVE_EXPENSES: [], SELLING_EXPENSES: []}
     if ledger is None:
         return {'amounts': totals, 'unknown': unknown}
-    categories = {'商品维修费': ('6602', 'goods_repair'), '广告费': ('6602', 'advertising'),
-        '业务宣传费': ('6602', 'advertising'), '广告费和业务宣传费': ('6602', 'advertising'),
-        '开办费': ('6601', 'startup'), '业务招待费': ('6601', 'entertainment'),
-        '研究费用': ('6601', 'research'), '研发费': ('6601', 'research')}
+    categories = {'商品维修费': (SELLING_EXPENSES, 'goods_repair'), '广告费': (SELLING_EXPENSES, 'advertising'),
+        '业务宣传费': (SELLING_EXPENSES, 'advertising'), '广告费和业务宣传费': (SELLING_EXPENSES, 'advertising'),
+        '开办费': (ADMINISTRATIVE_EXPENSES, 'startup'), '业务招待费': (ADMINISTRATIVE_EXPENSES, 'entertainment'),
+        '研究费用': (ADMINISTRATIVE_EXPENSES, 'research'), '研发费': (ADMINISTRATIVE_EXPENSES, 'research')}
     other_categories = {'房租', '水电', '工资', '材料', '办公用品', '运费'}
     origin = aliased(AccountMove)
     rows = db.query(LedgerAccount.code, AccountMoveLine.debit_l2, AccountMoveLine.credit_l2,
@@ -51,7 +52,7 @@ def _confirmed_expense_details(db: Session, account_id: int, ledger: Ledger,
         models.Expense, (origin.source_model == 'expense') & (models.Expense.id == origin.source_id)
         & (models.Expense.account_id == account_id)).filter(
         AccountMove.ledger_id == ledger.id, origin.ledger_id == ledger.id, LedgerAccount.ledger_id == ledger.id,
-        LedgerAccount.code.in_(['6601', '6602']), AccountMove.date_l1 >= start_dt.date(),
+        LedgerAccount.code.in_([ADMINISTRATIVE_EXPENSES, SELLING_EXPENSES]), AccountMove.date_l1 >= start_dt.date(),
         AccountMove.date_l1 <= end_dt.date(),
         or_(AccountMove.source_model.is_(None), ~AccountMove.source_model.in_(_CLOSE_SOURCE_MODELS)),
     ).all()
@@ -82,7 +83,7 @@ def _bank_financial_details(db, account_id, ledger, start_dt, end_dt):
         origin, origin.id == case((AccountMove.is_reversal == True, AccountMove.reversed_entry_id), else_=AccountMove.id)).join(
         models.BankTransaction, models.BankTransaction.id == origin.source_id).filter(
         AccountMove.ledger_id == ledger.id, origin.ledger_id == ledger.id,
-        LedgerAccount.ledger_id == ledger.id, LedgerAccount.code == '6603',
+        LedgerAccount.ledger_id == ledger.id, LedgerAccount.code == FINANCIAL_EXPENSES,
         origin.source_model == 'bank_entry', models.BankTransaction.account_id == account_id,
         AccountMove.date_l1 >= start_dt.date(), AccountMove.date_l1 <= end_dt.date(),
     ).all()
@@ -138,10 +139,10 @@ def _ledger_independent_profit(db: Session, ledger: Ledger, start_dt: datetime, 
     revenue = _net(_REVENUE_CODES, debit_positive=False)
     cogs = _net(_COST_CODES, debit_positive=True)
     # 6403 子科目回退：主科目余额为 0 时汇总明细科目（与 _profit.py 逻辑一致）
-    main_6403 = _net(["6403"], debit_positive=True)
+    main_6403 = _net([TAXES_AND_SURCHARGES_EXPENSE], debit_positive=True)
     if main_6403 == Decimal("0"):
         surcharge_sub = _net(_SURCHARGE_SUB_CODES, debit_positive=True)
-        expenses = _net(["6601", "6602", "6603"], debit_positive=True) + surcharge_sub
+        expenses = _net([ADMINISTRATIVE_EXPENSES, SELLING_EXPENSES, FINANCIAL_EXPENSES], debit_positive=True) + surcharge_sub
     else:
         expenses = _net(_EXPENSE_CODES, debit_positive=True)
     non_op_income = _net(_NON_OP_INCOME_CODES, debit_positive=False)
@@ -159,21 +160,21 @@ def generate_income_statement(db: Session, account_id: int, start_date: str, end
     sn = LedgerSnapshot(db, account_id, bs_cutoff=end_dt, period_start=start_dt, period_end=end_dt)
 
     # 营业收入
-    rev_d, rev_c = sn.pnl_dc("6001", start_dt, end_dt)
-    other_rev_d, other_rev_c = sn.pnl_dc("6051", start_dt, end_dt)
+    rev_d, rev_c = sn.pnl_dc(MAIN_BUSINESS_INCOME, start_dt, end_dt)
+    other_rev_d, other_rev_c = sn.pnl_dc(OTHER_BUSINESS_INCOME, start_dt, end_dt)
     revenue = (rev_c - rev_d + other_rev_c - other_rev_d).quantize(Q2)
-    cogs_d, cgs_c = sn.pnl_dc("6401", start_dt, end_dt)
+    cogs_d, cgs_c = sn.pnl_dc(MAIN_BUSINESS_COST, start_dt, end_dt)
     cost_of_goods_sold = (cogs_d - cgs_c).quantize(Q2)
     # 费用科目取净额（借方 - 贷方），处理贷方冲减
-    _adm_d, _adm_c = sn.pnl_dc("6601", start_dt, end_dt)
+    _adm_d, _adm_c = sn.pnl_dc(ADMINISTRATIVE_EXPENSES, start_dt, end_dt)
     administrative_expenses = (_adm_d - _adm_c).quantize(Q2)
-    _sell_d, _sell_c = sn.pnl_dc("6602", start_dt, end_dt)
+    _sell_d, _sell_c = sn.pnl_dc(SELLING_EXPENSES, start_dt, end_dt)
     selling_expenses = (_sell_d - _sell_c).quantize(Q2)
-    fin_d, fin_c = sn.pnl_dc("6603", start_dt, end_dt)
+    fin_d, fin_c = sn.pnl_dc(FINANCIAL_EXPENSES, start_dt, end_dt)
     financial_expenses = (fin_d - fin_c).quantize(Q2)
     financial_details = _bank_financial_details(db, account_id, sn._ledger, start_dt, end_dt)
     expense_details = _confirmed_expense_details(db, account_id, sn.ledger, start_dt, end_dt)
-    depr_d, depr_c = sn.pnl_dc("1602", start_dt, end_dt)
+    depr_d, depr_c = sn.pnl_dc(ACCUMULATED_DEPRECIATION, start_dt, end_dt)
     depreciation_expense = depr_c.quantize(Q2)
     total_operating_expenses = (selling_expenses + administrative_expenses + financial_expenses).quantize(Q2)
 
@@ -184,21 +185,21 @@ def generate_income_statement(db: Session, account_id: int, start_date: str, end
     operating_profit = gross_profit - total_operating_expenses
 
     # ── 税金及附加 + 所得税 ──
-    sur_d, sur_c = sn.pnl_dc("6403", start_dt, end_dt)
+    sur_d, sur_c = sn.pnl_dc(TAXES_AND_SURCHARGES_EXPENSE, start_dt, end_dt)
     tax_surcharges = (sur_d - sur_c).quantize(Q2)
     # 明细科目
     surcharge_detail_codes = {
-        "consumption_tax": "640301",
-        "urban_construction_tax_l1": "640302",
-        "education_surcharge_l1": "640303",
-        "local_education_surcharge_l1": "640304",
-        "resource_tax": "640305",
-        "land_appreciation_tax": "640306",
-        "property_tax": "640307",
-        "land_use_tax": "640308",
-        "vehicle_vessel_tax": "640309",
-        "stamp_tax": "640310",
-        "environmental_tax": "640311",
+        "consumption_tax": TAX_SURCHARGE_CONSUMPTION,
+        "urban_construction_tax_l1": TAX_SURCHARGE_CITY_CONSTRUCTION,
+        "education_surcharge_l1": TAX_SURCHARGE_EDUCATION,
+        "local_education_surcharge_l1": TAX_SURCHARGE_LOCAL_EDUCATION,
+        "resource_tax": TAX_SURCHARGE_RESOURCE,
+        "land_appreciation_tax": TAX_SURCHARGE_LAND_VALUE_ADDED,
+        "property_tax": TAX_SURCHARGE_PROPERTY,
+        "land_use_tax": TAX_SURCHARGE_URBAN_LAND_USE,
+        "vehicle_vessel_tax": TAX_SURCHARGE_VEHICLE_AND_VESSEL,
+        "stamp_tax": TAX_SURCHARGE_STAMP_DUTY,
+        "environmental_tax": TAX_SURCHARGE_ENVIRONMENTAL,
     }
     surcharge_details = {}
     for key, code in surcharge_detail_codes.items():
@@ -212,11 +213,11 @@ def generate_income_statement(db: Session, account_id: int, start_date: str, end
     operating_profit = gross_profit - total_operating_expenses
 
     # ── 营业外收支 ──
-    noi_d, noi_c = sn.pnl_dc("6301", start_dt, end_dt)
-    ado_d, ado_c = sn.pnl_dc("6111", start_dt, end_dt)
+    noi_d, noi_c = sn.pnl_dc(NON_OPERATING_INCOME, start_dt, end_dt)
+    ado_d, ado_c = sn.pnl_dc(ASSET_DISPOSAL_GAINS, start_dt, end_dt)
     non_operating_income = ((noi_c - noi_d) + (ado_c - ado_d)).quantize(Q2)
-    noe_d, noe_c = sn.pnl_dc("6701", start_dt, end_dt)
-    adl_d, adl_c = sn.pnl_dc("6711", start_dt, end_dt)
+    noe_d, noe_c = sn.pnl_dc(NON_OPERATING_EXPENSES, start_dt, end_dt)
+    adl_d, adl_c = sn.pnl_dc(TAX_LATE_FEE_EXPENSE, start_dt, end_dt)
     non_operating_expense_other = (noe_d - noe_c).quantize(Q2)
     tax_late_fee = (adl_d - adl_c).quantize(Q2)
     non_operating_expense = (non_operating_expense_other + tax_late_fee).quantize(Q2)
@@ -227,7 +228,7 @@ def generate_income_statement(db: Session, account_id: int, start_date: str, end
     gross_profit_total = compute_cumulative_profit(sn, start_dt, end_dt)
 
     # ── 所得税 ──
-    it_d, it_c = sn.pnl_dc("6801", start_dt, end_dt)
+    it_d, it_c = sn.pnl_dc(INCOME_TAX_EXPENSE, start_dt, end_dt)
     income_tax_expense = (it_d - it_c).quantize(Q2)
 
     # ── 净利润 ──

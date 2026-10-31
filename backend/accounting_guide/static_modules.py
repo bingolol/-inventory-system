@@ -2,6 +2,7 @@
 模块 5（月末结账）、6（费用分类）、7（库存成本）、8（红冲/冲销）
 零依赖，可独立测试。
 """
+from account_codes import ADMINISTRATIVE_EXPENSES, FINANCIAL_EXPENSES, INCOME_TAX_EXPENSE, SELLING_EXPENSES, TAXES_AND_SURCHARGES_EXPENSE
 
 
 def build_module_month_close():
@@ -68,23 +69,23 @@ def build_module_month_close():
 
 def build_module_expenses():
     categories = [
-        {"code": "6601", "name": "管理费用",
+        {"code": ADMINISTRATIVE_EXPENSES, "name": "管理费用",
          "what": "公司日常运营的开销，和产品生产/销售不直接相关的支出。",
          "examples": ["房租", "水电费", "办公用品", "员工工资", "物业费", "差旅费", "快递费", "电话费/网费", "维修费"],
          "tip": "这是最常见的费用类型，大部分日常支出都属于管理费用"},
-        {"code": "6602", "name": "销售费用",
+        {"code": SELLING_EXPENSES, "name": "销售费用",
          "what": "为了把产品卖出去而花的钱，和销售直接相关的支出。",
          "examples": ["广告宣传费", "运输/物流费", "包装费", "业务招待费", "销售佣金"],
          "tip": "如果是为了推广产品、送货产生的费用，归到这里"},
-        {"code": "6603", "name": "财务费用",
+        {"code": FINANCIAL_EXPENSES, "name": "财务费用",
          "what": "和钱本身相关的支出，不是买东西花出去，而是资金占用/周转产生的成本。",
          "examples": ["银行转账手续费", "贷款利息", "汇兑损失", "现金折扣"],
          "tip": "银行卡转账时扣的那几块钱手续费就属于财务费用"},
-        {"code": "6403", "name": "税金及附加",
+        {"code": TAXES_AND_SURCHARGES_EXPENSE, "name": "税金及附加",
          "what": "企业经营过程中产生的税费（但不包括增值税和企业所得税）。",
          "examples": ["城建税", "教育费附加", "地方教育附加", "印花税", "房产税"],
          "tip": "增值税不允许列入费用！增值税是你替税务局代收的负债，不是费用"},
-        {"code": "6801", "name": "所得税费用",
+        {"code": INCOME_TAX_EXPENSE, "name": "所得税费用",
          "what": "公司有利润就要交企业所得税，这笔税本身就是一项费用。",
          "examples": ["企业所得税（按季度计提）"],
          "tip": "注意：增值税不是费用，但企业所得税是费用！两者性质完全不同"},

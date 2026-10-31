@@ -24,6 +24,7 @@ from lineage import reads, TIER_L3
 from policy.entity_profile import build_profile
 from policy.policy_engine import calculate_vat as policy_vat
 from policy.vat_facts import resolve_small_scale_vat_policy
+from account_codes import VAT_INPUT, VAT_OUTPUT
 
 logger = logging.getLogger("inventory")
 
@@ -173,11 +174,11 @@ class TaxAccrualEngine:
                              end_exclusive: datetime) -> Decimal:
         """一般纳税人段内增值税：段内销项 − 期初留抵 − 段内进项，不跨身份取数。"""
         end = end_exclusive - timedelta(seconds=1)
-        out_d, out_c = sn.biz_dc("222101", start, end)
-        in_d, in_c = sn.biz_dc("222102", start, end)
+        out_d, out_c = sn.biz_dc(VAT_OUTPUT, start, end)
+        in_d, in_c = sn.biz_dc(VAT_INPUT, start, end)
         prev_end = start - timedelta(seconds=1)
         carry_forward = max(
-            sn.bal_at("222102", prev_end) - sn.crd_at("222101", prev_end),
+            sn.bal_at(VAT_INPUT, prev_end) - sn.crd_at(VAT_OUTPUT, prev_end),
             Decimal("0"),
         )
         return max((out_c - out_d) - carry_forward - (in_d - in_c), Decimal("0"))

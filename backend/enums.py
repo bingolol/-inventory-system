@@ -1,3 +1,4 @@
+from account_codes import ACCOUNTS_PAYABLE, ADMINISTRATIVE_EXPENSES, CITY_CONSTRUCTION_TAX_PAYABLE, EDUCATION_SURCHARGE_PAYABLE, FIXED_ASSETS, INCOME_TAX_PAYABLE, INTANGIBLE_ASSETS, INVENTORY_GOODS, LOCAL_EDUCATION_SURCHARGE_PAYABLE, OTHER_RECEIVABLES, PAYROLL_PAYABLE, RAW_MATERIALS, SELLING_EXPENSES, TAX_LATE_FEE_EXPENSE, VAT_SMALL_SCALE, VAT_UNPAID
 # 枚举单一真相源：所有分类枚举在此定义，前后端共享
 
 # ── 分类枚举（已有）──
@@ -145,12 +146,12 @@ class PersonalAdvanceStatus:
 #   1221 其他应收款 — 多缴所得税挂账（待退税/抵扣，贷2241其他应付款）
 #   6711 营业外支出—税收滞纳金 — 个人垫付代缴滞纳金（贷2241其他应付款）；必须明确业务性质
 PERSONAL_ADVANCE_DEBIT_ACCOUNTS = [
-    "2202",  # 个人代付已确认的供应商应付款，清应付、不重复计入成本
-    "2211",  # 个人代发工资
-    "6601", "6602", "1403", "1405", "1601", "1701",  # 费用/资产（1403 原材料：个人垫付采购）
-    "222103", "222105", "222107", "222110",  # 应交税费（个人垫付代缴税: 小规模增值税/所得税/未交增值税/城建税）
-    "222111", "222112",                      # 教育费附加/地方教育附加
-    "1221", "6711",                          # 其他应收款(多缴税挂账)/营业外支出(滞纳金)
+    ACCOUNTS_PAYABLE,  # 个人代付已确认的供应商应付款，清应付、不重复计入成本
+    PAYROLL_PAYABLE,  # 个人代发工资
+    ADMINISTRATIVE_EXPENSES, SELLING_EXPENSES, RAW_MATERIALS, INVENTORY_GOODS, FIXED_ASSETS, INTANGIBLE_ASSETS,  # 费用/资产（1403 原材料：个人垫付采购）
+    VAT_SMALL_SCALE, INCOME_TAX_PAYABLE, VAT_UNPAID, CITY_CONSTRUCTION_TAX_PAYABLE,  # 应交税费（个人垫付代缴税: 小规模增值税/所得税/未交增值税/城建税）
+    EDUCATION_SURCHARGE_PAYABLE, LOCAL_EDUCATION_SURCHARGE_PAYABLE,                      # 教育费附加/地方教育附加
+    OTHER_RECEIVABLES, TAX_LATE_FEE_EXPENSE,                          # 其他应收款(多缴税挂账)/营业外支出(滞纳金)
 ]
 
 

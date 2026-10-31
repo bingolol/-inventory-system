@@ -8,6 +8,7 @@ from sqlalchemy.orm import Session
 
 from utils import to_decimal, Q2
 from errors import BusinessError, ErrorCode
+from account_codes import BANK_DEPOSITS
 
 logger = logging.getLogger("inventory")
 
@@ -478,11 +479,11 @@ class BankReconcileEngine:
         d = to_decimal(self.db.query(sqlfunc.coalesce(sqlfunc.sum(AccountMoveLine.debit_l2), 0)).join(
             LedgerAccount, AccountMoveLine.ledger_account_id == LedgerAccount.id
         ).join(AccountMove, AccountMoveLine.move_id == AccountMove.id).filter(
-            LedgerAccount.ledger_id == ledger.id, LedgerAccount.code == "1002",
+            LedgerAccount.ledger_id == ledger.id, LedgerAccount.code == BANK_DEPOSITS,
             AccountMove.date_l1 <= cutoff).scalar())
         c = to_decimal(self.db.query(sqlfunc.coalesce(sqlfunc.sum(AccountMoveLine.credit_l2), 0)).join(
             LedgerAccount, AccountMoveLine.ledger_account_id == LedgerAccount.id
         ).join(AccountMove, AccountMoveLine.move_id == AccountMove.id).filter(
-            LedgerAccount.ledger_id == ledger.id, LedgerAccount.code == "1002",
+            LedgerAccount.ledger_id == ledger.id, LedgerAccount.code == BANK_DEPOSITS,
             AccountMove.date_l1 <= cutoff).scalar())
         return (d - c).quantize(Q2)

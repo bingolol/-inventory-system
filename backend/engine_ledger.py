@@ -6,6 +6,7 @@ from models_finance import (
 )
 from accounting_engine import AccountingError, AccountingErrorCode
 from lineage import derives, TIER_L2, TIER_L4
+from account_codes import CASH_ON_HAND
 
 
 class LedgerEngine:
@@ -76,7 +77,7 @@ class LedgerEngine:
         balance_row = self._ensure_balance_row(account.id)
         delta = Decimal(str(line.debit_l2)) - Decimal(str(line.credit_l2))
 
-        if account.code == "1001" and balance_row.balance_l4 + delta < 0:
+        if account.code == CASH_ON_HAND and balance_row.balance_l4 + delta < 0:
             raise AccountingError(AccountingErrorCode.INSUFFICIENT_BALANCE,
                 f"库存现金余额不足。当前余额: {balance_row.balance_l4}，"
                 f"扣减: {abs(delta) if delta < 0 else delta}")

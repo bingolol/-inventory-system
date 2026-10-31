@@ -17,6 +17,7 @@ from services.report_versions import version_detail
 from errors import BusinessError, ErrorCode
 from utils import Q2
 from utils.period import parse_period_bounds, period_bounds
+from account_codes import ACCOUNTS_PAYABLE, ACCOUNTS_RECEIVABLE, OTHER_RECEIVABLES
 
 
 def _task(key, kind, title, reason, route, source, period_start, period_end, tax_kind='none', status='pending_confirmation'):
@@ -134,7 +135,7 @@ def _settlements(db, account_id, as_of):
             AccountMoveLine.ledger_account_id == LedgerAccount.id).filter(models.Account.id == account_id,
             AccountMove.state == 'posted', AccountMove.source_model.in_(('payment', 'receipt')),
             AccountMove.date_l1 <= as_of, AccountMoveLine.reconciled == False,
-            AccountMoveLine.amount_residual_l2 > 0, LedgerAccount.code.in_(('1122', '2202', '1221'))):
+            AccountMoveLine.amount_residual_l2 > 0, LedgerAccount.code.in_((ACCOUNTS_RECEIVABLE, ACCOUNTS_PAYABLE, OTHER_RECEIVABLES))):
             # 2241 个人垫付不按往来核销跟踪，避免每笔垫付都报“未核销收付款”；
             # 偿还进度由个人垫付明细与按人欠款负责。
         tasks.append(_task(f'settlement:{line.id}', 'unreconciled', f'收付款凭证 {move.name} · 未核销',

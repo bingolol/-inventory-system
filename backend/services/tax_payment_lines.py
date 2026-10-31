@@ -2,6 +2,7 @@
 from decimal import Decimal
 
 from utils import Q2, _d
+from account_codes import INCOME_TAX_PAYABLE, VAT_SMALL_SCALE, VAT_UNPAID
 
 _ACCOUNT_NAMES = None
 
@@ -27,7 +28,7 @@ def derive_tax_debit_lines(tax_type: str, declared, *, vat_type: str | None = No
     """按申报快照派生借方行；不在此处做可缴性校验。"""
     declared = _d(declared).quantize(Q2)
     if tax_type == "vat":
-        code = "222107" if vat_type == "general" else "222103"
+        code = VAT_UNPAID if vat_type == "general" else VAT_SMALL_SCALE
         return [_line(code, declared)]
     if tax_type == "surcharge":
         lines = []
@@ -37,5 +38,5 @@ def derive_tax_debit_lines(tax_type: str, declared, *, vat_type: str | None = No
                 lines.append(_line(code, value))
         return lines
     if tax_type == "income_tax":
-        return [_line("222105", declared)]
+        return [_line(INCOME_TAX_PAYABLE, declared)]
     return []

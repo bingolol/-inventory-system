@@ -13,6 +13,7 @@ from lineage import reads, TIER_L1, TIER_L2
 
 from .opening_balances import get_latest_opening_balance
 from ._snapshot import LedgerSnapshot
+from account_codes import ACCOUNTS_PAYABLE, ACCOUNTS_RECEIVABLE, ACCUMULATED_AMORTIZATION, ACCUMULATED_DEPRECIATION, ADMINISTRATIVE_EXPENSES, ASSET_DISPOSAL_GAINS, BANK_DEPOSITS, CASH_ON_HAND, CITY_CONSTRUCTION_TAX_PAYABLE, CONSUMPTION_TAX_PAYABLE, EDUCATION_SURCHARGE_PAYABLE, ENVIRONMENTAL_PROTECTION_TAX_PAYABLE, FINANCIAL_EXPENSES, FIXED_ASSETS, IIT_PAYABLE, INCOME_TAX_EXPENSE, INCOME_TAX_PAYABLE, INTANGIBLE_ASSETS, LAND_VALUE_ADDED_TAX_PAYABLE, LOCAL_EDUCATION_SURCHARGE_PAYABLE, LONG_TERM_LOANS, MAIN_BUSINESS_COST, MAIN_BUSINESS_INCOME, NON_OPERATING_EXPENSES, NON_OPERATING_INCOME, OTHER_BUSINESS_INCOME, OTHER_PAYABLES, OTHER_RECEIVABLES, PAID_IN_CAPITAL, PAYROLL_PAYABLE, PENDING_PROPERTY_GAINS_LOSSES, PREPAYMENTS, PROFIT_DISTRIBUTION, PROFIT_FOR_YEAR, PROPERTY_TAX_PAYABLE, RESOURCE_TAX_PAYABLE, RETAINED_EARNINGS, SELLING_EXPENSES, STAMP_DUTY_PAYABLE, TAXES_AND_SURCHARGES_EXPENSE, TAX_LATE_FEE_EXPENSE, URBAN_LAND_USE_TAX_PAYABLE, VAT_INPUT, VAT_OUTPUT, VAT_SMALL_SCALE, VAT_UNPAID, VAT_UNPAID_TRANSFER, VEHICLE_AND_VESSEL_TAX_PAYABLE
 
 
 @reads("OpeningBalance.cash_balance_l1", tier=TIER_L1, source="external")
@@ -99,8 +100,8 @@ def generate_balance_sheet(db: Session, account_id: int, date: str):
     ).scalar())
 
     # 货币资金计算：单一真相源-从总账取数（通过 snapshot）
-    cash_from_ledger = sn.bal("1001")
-    bank_from_ledger = sn.bal("1002")
+    cash_from_ledger = sn.bal(CASH_ON_HAND)
+    bank_from_ledger = sn.bal(BANK_DEPOSITS)
 
     if sn._ledger and (cash_from_ledger != 0 or bank_from_ledger != 0):
         ending_cash = cash_from_ledger
@@ -141,7 +142,7 @@ def generate_balance_sheet(db: Session, account_id: int, date: str):
             ending_bank = Decimal('0')
 
     # 应收账款 = 总账 1122
-    accounts_receivable = sn.bal("1122").quantize(Q2)
+    accounts_receivable = sn.bal(ACCOUNTS_RECEIVABLE).quantize(Q2)
     opening_accounts_receivable = _d(opening_balance.accounts_receivable_l1) if opening_balance else Decimal('0')
     if accounts_receivable == 0 and opening_accounts_receivable > 0:
         accounts_receivable = opening_accounts_receivable
@@ -166,34 +167,34 @@ def generate_balance_sheet(db: Session, account_id: int, date: str):
     if inventory_value == 0 and opening_inventory_value > 0:
         inventory_value = opening_inventory_value
 
-    prepayments = sn.bal("1123").quantize(Q2)
+    prepayments = sn.bal(PREPAYMENTS).quantize(Q2)
 
     # 其他应收款 = 总账 1221
-    other_receivable = sn.bal("1221").quantize(Q2)
+    other_receivable = sn.bal(OTHER_RECEIVABLES).quantize(Q2)
 
     # ── 非流动资产 ──
-    fixed_assets_original = sn.bal("1601").quantize(Q2)
-    accumulated_depreciation = sn.crd("1602").quantize(Q2)
+    fixed_assets_original = sn.bal(FIXED_ASSETS).quantize(Q2)
+    accumulated_depreciation = sn.crd(ACCUMULATED_DEPRECIATION).quantize(Q2)
     fixed_assets_net = fixed_assets_original - accumulated_depreciation
 
-    intangible_assets_original = sn.bal("1701").quantize(Q2)
-    accumulated_amortization = sn.crd("1702").quantize(Q2)
+    intangible_assets_original = sn.bal(INTANGIBLE_ASSETS).quantize(Q2)
+    accumulated_amortization = sn.crd(ACCUMULATED_AMORTIZATION).quantize(Q2)
     intangible_assets_net = intangible_assets_original - accumulated_amortization
 
     total_non_current_assets = fixed_assets_net + intangible_assets_net
 
     # ── 流动负债 ──
-    accounts_payable = sn.crd("2202").quantize(Q2)
+    accounts_payable = sn.crd(ACCOUNTS_PAYABLE).quantize(Q2)
     opening_accounts_payable = _d(opening_balance.accounts_payable_l1) if opening_balance else Decimal('0')
     if accounts_payable == 0 and opening_accounts_payable > 0:
         accounts_payable = opening_accounts_payable
 
-    salaries_payable = sn.crd("2211").quantize(Q2)
-    other_payable = sn.crd("2241").quantize(Q2)
+    salaries_payable = sn.crd(PAYROLL_PAYABLE).quantize(Q2)
+    other_payable = sn.crd(OTHER_PAYABLES).quantize(Q2)
 
     # ── 应交税费 ──
-    vat_credit = (sn.crd("222101") + sn.crd("222107") + sn.crd("222103")).quantize(Q2)
-    vat_debit_balance = (sn.bal("222102") + sn.bal("222106")).quantize(Q2)
+    vat_credit = (sn.crd(VAT_OUTPUT) + sn.crd(VAT_UNPAID) + sn.crd(VAT_SMALL_SCALE)).quantize(Q2)
+    vat_debit_balance = (sn.bal(VAT_INPUT) + sn.bal(VAT_UNPAID_TRANSFER)).quantize(Q2)
     vat_net = vat_credit - vat_debit_balance
     if vat_net > 0:
         vat_payable_l1 = vat_net
@@ -202,16 +203,16 @@ def generate_balance_sheet(db: Session, account_id: int, date: str):
         vat_payable_l1 = Decimal("0")
         prepaid_tax = (-vat_net).quantize(Q2)
 
-    surcharge_liability = (sn.crd("222110") + sn.crd("222111")
-                           + sn.crd("222112") + sn.crd("222113") + sn.crd("222114")
-                           + sn.crd("222115") + sn.crd("222116") + sn.crd("222117")
-                           + sn.crd("222118") + sn.crd("222119") + sn.crd("222120")).quantize(Q2)
-    income_tax_liability = sn.crd("222105").quantize(Q2)
-    personal_income_tax_liability = sn.crd("222108").quantize(Q2)
+    surcharge_liability = (sn.crd(CITY_CONSTRUCTION_TAX_PAYABLE) + sn.crd(EDUCATION_SURCHARGE_PAYABLE)
+                           + sn.crd(LOCAL_EDUCATION_SURCHARGE_PAYABLE) + sn.crd(CONSUMPTION_TAX_PAYABLE) + sn.crd(RESOURCE_TAX_PAYABLE)
+                           + sn.crd(LAND_VALUE_ADDED_TAX_PAYABLE) + sn.crd(PROPERTY_TAX_PAYABLE) + sn.crd(URBAN_LAND_USE_TAX_PAYABLE)
+                           + sn.crd(VEHICLE_AND_VESSEL_TAX_PAYABLE) + sn.crd(STAMP_DUTY_PAYABLE) + sn.crd(ENVIRONMENTAL_PROTECTION_TAX_PAYABLE)).quantize(Q2)
+    income_tax_liability = sn.crd(INCOME_TAX_PAYABLE).quantize(Q2)
+    personal_income_tax_liability = sn.crd(IIT_PAYABLE).quantize(Q2)
     tax_payable = (vat_payable_l1 + surcharge_liability + income_tax_liability + personal_income_tax_liability).quantize(Q2)
 
     # ── 非流动负债 ──
-    long_term_borrowings = sn.crd("2501").quantize(Q2)
+    long_term_borrowings = sn.crd(LONG_TERM_LOANS).quantize(Q2)
 
     # ── 利润构成 ──
     # 复用 _profit.compute_cumulative_profit 统一损益计算（单一真相源），
@@ -221,7 +222,7 @@ def generate_balance_sheet(db: Session, account_id: int, date: str):
     op_end = query_end
     from ._profit import compute_cumulative_profit
     profit_before_tax = compute_cumulative_profit(sn, op_open, op_end)
-    it_d, it_c = sn.pnl_dc("6801", op_open, op_end)
+    it_d, it_c = sn.pnl_dc(INCOME_TAX_EXPENSE, op_open, op_end)
     income_tax_expense = (it_d - it_c).quantize(Q2)
     period_profit = (profit_before_tax - income_tax_expense).quantize(Q2)
 
@@ -230,33 +231,33 @@ def generate_balance_sheet(db: Session, account_id: int, date: str):
     #   未月结 → 4103 余额=0，period_profit 是利润唯一来源
     #   已月结 → 4103 余额=本年累计利润，period_profit 必须置 0（利润已结转到 4103，不能再算一遍）
     # 否则 total_equity = retained_earnings(含4103) + period_profit(仍=利润) 会双重计算
-    current_year_profit_check = sn.crd("4103").quantize(Q2)
+    current_year_profit_check = sn.crd(PROFIT_FOR_YEAR).quantize(Q2)
     if current_year_profit_check != 0:
         period_profit = Decimal("0")
 
     # 附注展示字段（从 snapshot 取数，与 compute_cumulative_profit 同源）
-    rev_d, rev_c = sn.pnl_dc("6001", op_open, op_end)
-    other_rev_d, other_rev_c = sn.pnl_dc("6051", op_open, op_end)
+    rev_d, rev_c = sn.pnl_dc(MAIN_BUSINESS_INCOME, op_open, op_end)
+    other_rev_d, other_rev_c = sn.pnl_dc(OTHER_BUSINESS_INCOME, op_open, op_end)
     period_revenue = (rev_c - rev_d + other_rev_c - other_rev_d).quantize(Q2)
-    cogs_d, cogs_c = sn.pnl_dc("6401", op_open, op_end)
+    cogs_d, cogs_c = sn.pnl_dc(MAIN_BUSINESS_COST, op_open, op_end)
     period_cogs = (cogs_d - cogs_c).quantize(Q2)
-    _e1_d, _e1_c = sn.pnl_dc("6601", op_open, op_end)
-    _e2_d, _e2_c = sn.pnl_dc("6602", op_open, op_end)
-    _e3_d, _e3_c = sn.pnl_dc("6603", op_open, op_end)
+    _e1_d, _e1_c = sn.pnl_dc(ADMINISTRATIVE_EXPENSES, op_open, op_end)
+    _e2_d, _e2_c = sn.pnl_dc(SELLING_EXPENSES, op_open, op_end)
+    _e3_d, _e3_c = sn.pnl_dc(FINANCIAL_EXPENSES, op_open, op_end)
     period_expenses = ((_e1_d - _e1_c) + (_e2_d - _e2_c) + (_e3_d - _e3_c)).quantize(Q2)
-    dep_d, dep_c = sn.pnl_dc("1602", op_open, op_end)
+    dep_d, dep_c = sn.pnl_dc(ACCUMULATED_DEPRECIATION, op_open, op_end)
     depreciation_expense = dep_c.quantize(Q2)
     amortization_expense = Decimal("0")
-    noi_d, noi_c = sn.pnl_dc("6301", op_open, op_end)
-    ado_d, ado_c = sn.pnl_dc("6111", op_open, op_end)
+    noi_d, noi_c = sn.pnl_dc(NON_OPERATING_INCOME, op_open, op_end)
+    ado_d, ado_c = sn.pnl_dc(ASSET_DISPOSAL_GAINS, op_open, op_end)
     non_operating_income = ((noi_c - noi_d) + (ado_c - ado_d)).quantize(Q2)
-    noe_d, noe_c = sn.pnl_dc("6701", op_open, op_end)
-    adl_d, adl_c = sn.pnl_dc("6711", op_open, op_end)
+    noe_d, noe_c = sn.pnl_dc(NON_OPERATING_EXPENSES, op_open, op_end)
+    adl_d, adl_c = sn.pnl_dc(TAX_LATE_FEE_EXPENSE, op_open, op_end)
     non_operating_expense = ((noe_d - noe_c) + (adl_d - adl_c)).quantize(Q2)
     # 6403 税金及附加：互斥回退（与 _profit.py compute_cumulative_profit 一致）
     # 主科目余额非0时直接用主科目，为0时才汇总子科目，避免主+子双重计算
     from ._profit import SURCHARGE_SUB_CODES
-    sur_main_d, sur_main_c = sn.pnl_dc("6403", op_open, op_end)
+    sur_main_d, sur_main_c = sn.pnl_dc(TAXES_AND_SURCHARGES_EXPENSE, op_open, op_end)
     surcharge_expense = (sur_main_d - sur_main_c).quantize(Q2)
     if surcharge_expense == Decimal("0"):
         sur_sub_total = Decimal("0")
@@ -265,10 +266,10 @@ def generate_balance_sheet(db: Session, account_id: int, date: str):
             sur_sub_total += sd - sc_v
         surcharge_expense = sur_sub_total.quantize(Q2)
 
-    paid_in_capital = sn.crd("3001").quantize(Q2)
-    current_year_profit = sn.crd("4103").quantize(Q2)
+    paid_in_capital = sn.crd(PAID_IN_CAPITAL).quantize(Q2)
+    current_year_profit = sn.crd(PROFIT_FOR_YEAR).quantize(Q2)
     # 4104 为年结转入的利润分配；3004 为以前年度损益调整结转的未分配利润（#71）
-    retained_earnings_prev = (sn.crd("4104") + sn.crd("3004")).quantize(Q2)
+    retained_earnings_prev = (sn.crd(PROFIT_DISTRIBUTION) + sn.crd(RETAINED_EARNINGS)).quantize(Q2)
     retained_earnings = (opening_retained_earnings
                          + current_year_profit
                          + retained_earnings_prev).quantize(Q2)
@@ -278,7 +279,7 @@ def generate_balance_sheet(db: Session, account_id: int, date: str):
     total_current_assets = (ending_cash + ending_bank + accounts_receivable
                             + prepayments + inventory_value + prepaid_tax
                             + other_receivable
-                            + sn.bal("1901").quantize(Q2))
+                            + sn.bal(PENDING_PROPERTY_GAINS_LOSSES).quantize(Q2))
     total_assets = total_current_assets + total_non_current_assets
     total_non_current_liabilities = long_term_borrowings
     total_current_liabilities = accounts_payable + salaries_payable + tax_payable + other_payable

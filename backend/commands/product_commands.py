@@ -21,6 +21,7 @@ from utils import Q2
 from utils.price import line_amount_from
 from engine_inventory import InventoryEngine
 from lineage import writes, reads, TIER_L3
+from account_codes import ADMINISTRATIVE_EXPENSES, NON_OPERATING_EXPENSES, NON_OPERATING_INCOME, OTHER_RECEIVABLES, PENDING_PROPERTY_GAINS_LOSSES
 
 
 # ═══════════════════════════════════════════════════════════
@@ -224,7 +225,7 @@ class AdjustInventory(Command):
     # approved=True 为小企业简化路径，同一事务内完成“过渡 + 转销”。
     approved: bool = False
     disposition: Optional[str] = None  # 省略时盘亏按 management、盘盈按 gain
-    gain_account_code: str = "6601"
+    gain_account_code: str = ADMINISTRATIVE_EXPENSES
 
 
 @register(AdjustInventory)
@@ -383,13 +384,13 @@ class AdjustInventoryHandler(CommandHandler):
 
 # 盘亏查明原因后的转销科目：管理责任/正常损耗、责任人或保险赔偿、非常损失
 LOSS_DISPOSITION_ACCOUNTS = {
-    "management": "6601",
-    "compensation": "1221",
-    "abnormal": "6701",
+    "management": ADMINISTRATIVE_EXPENSES,
+    "compensation": OTHER_RECEIVABLES,
+    "abnormal": NON_OPERATING_EXPENSES,
 }
 # 盘盈转销默认冲减管理费用，也可按性质计入营业外收入（6301）
 GAIN_DISPOSITION = "gain"
-GAIN_ACCOUNT_CODES = ("6601", "6301")
+GAIN_ACCOUNT_CODES = (ADMINISTRATIVE_EXPENSES, NON_OPERATING_INCOME)
 
 APPROVAL_SOURCE_MODEL = "inventory_adjustment_approval"
 
@@ -418,7 +419,7 @@ def _adjustment_direction_amount(db: Any, move: AccountMove) -> tuple:
         LedgerAccount, AccountMoveLine.ledger_account_id == LedgerAccount.id,
     ).filter(AccountMoveLine.move_id == move.id).all()
     for code, debit, credit in rows:
-        if code != "1901":
+        if code != PENDING_PROPERTY_GAINS_LOSSES:
             continue
         if (debit or Decimal("0")) > 0:
             return "loss", Decimal(str(debit))
@@ -433,7 +434,7 @@ def _adjustment_direction_amount(db: Any, move: AccountMove) -> tuple:
 def _post_approval_voucher(db: Any, account_id: int, *, adj_id: int,
                            direction: str, amount: Decimal, disposition: str,
                            approve_date: str,
-                           gain_account_code: str = "6601") -> AccountMove:
+                           gain_account_code: str = ADMINISTRATIVE_EXPENSES) -> AccountMove:
     """生成审批转销凭证：1901 → 损益/应收（盘亏），或 1901 → 收入（盘盈）。"""
     from finance_integration import post_journal
 
@@ -506,7 +507,7 @@ class ApproveInventoryAdjustment(Command):
     adj_id: int = 0
     disposition: str = ""       # loss: management/compensation/abnormal；gain: gain
     approve_date: str = ""      # 必填，YYYY-MM-DD
-    gain_account_code: str = "6601"  # 仅盘盈生效：6601 或 6301
+    gain_account_code: str = ADMINISTRATIVE_EXPENSES  # 仅盘盈生效：6601 或 6301
 
 
 @register(ApproveInventoryAdjustment)

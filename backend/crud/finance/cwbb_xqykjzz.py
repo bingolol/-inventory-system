@@ -17,6 +17,7 @@ from .income_statement import generate_income_statement
 from .cash_flow import generate_cash_flow_statement
 from schemas.financial_report import parse_report_selection
 from services.report_identity import report_fingerprint
+from account_codes import ADMINISTRATIVE_EXPENSES, INVENTORY_GOODS, RAW_MATERIALS, SELLING_EXPENSES
 
 
 ReportType = Literal["monthly", "quarterly", "annual"]
@@ -105,7 +106,7 @@ def generate_cwbb_xqykjzz(
     inventory_gaps = {}
     for label, snapshot, values in [('期末', sn_end, bs_end), ('年初', sn_start, bs_start)]:
         classified = Decimal('0')
-        for key, code in [('raw_materials', '1403'), ('inventory_goods', '1405'), ('work_in_progress', '1402'), ('turnover_materials', '1411')]:
+        for key, code in [('raw_materials', RAW_MATERIALS), ('inventory_goods', INVENTORY_GOODS), ('work_in_progress', '1402'), ('turnover_materials', '1411')]:
             d, c = snapshot.per_dc(code, datetime.min, snapshot.cutoff, exclude=frozenset({'opening_balance'}))
             values[key] = d - c
             classified += d - c
@@ -321,7 +322,7 @@ def generate_cwbb_xqykjzz(
     for column, label, source in [('period', '本期', is_period), ('cumulative', '本年累计', is_cumulative), ('prior', '上年', is_prior)]:
         if (report_type == 'annual' and column == 'period') or (report_type != 'annual' and column == 'prior'):
             continue
-        for code, lines, title in [('6601', (15, 16, 17), '管理费用'), ('6602', (12, 13), '销售费用')]:
+        for code, lines, title in [(ADMINISTRATIVE_EXPENSES, (15, 16, 17), '管理费用'), (SELLING_EXPENSES, (12, 13), '销售费用')]:
             unknown = source['expense_details']['unknown'][code]
             if unknown:
                 issues.append({'code': 'expense_detail_classification_missing', 'item': label + title + '明细',

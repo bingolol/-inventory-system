@@ -26,6 +26,7 @@ from services.taxpayer_history import resolve_identity_for_period_by_account
 
 logger = logging.getLogger("inventory")
 from utils.period import period_hash
+from account_codes import TAX_SURCHARGE_CITY_CONSTRUCTION, TAX_SURCHARGE_EDUCATION, TAX_SURCHARGE_LOCAL_EDUCATION
 
 
 # ── VAT 声明 ──
@@ -468,11 +469,11 @@ def _post_surcharge_journal(db: Session, account_id: int, period: str,
     """过账附加税分录（dr 6403xx cr 2221xx）"""
     taxes = {}
     if urban > 0:
-        taxes["640302"] = urban
+        taxes[TAX_SURCHARGE_CITY_CONSTRUCTION] = urban
     if education > 0:
-        taxes["640303"] = education
+        taxes[TAX_SURCHARGE_EDUCATION] = education
     if local_education > 0:
-        taxes["640304"] = local_education
+        taxes[TAX_SURCHARGE_LOCAL_EDUCATION] = local_education
     if not taxes:
         return
 

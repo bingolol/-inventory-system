@@ -31,6 +31,8 @@
          derive-amounts；#117/#118）
     G-03 增补：断言位于 If 分支内可能空转（#120 H-5）
     G-30 跨文件同名模块级测试（review 级，#120；须登记 allowlist.REVIEW_ACKNOWLEDGED）
+    G-31 散写科目字面量（backend 生产，排除 account_codes.py 本体；编码集合从
+         account_codes.py 的 CHART_OF_ACCOUNTS 解析，#128）
 
 清理期豁免登记入口见 allowlist.py 的 CLEANUP_ENTRIES（当前为空；条目带票号+原因，
 规则 ID 必须是本文件 RULE_META 中已定义的规则）。
@@ -444,6 +446,68 @@ def _detect_g26(rel: str, tree: ast.Module):
             )
 
 
+# ---------- 散写科目字面量（G-31） ----------
+
+
+@lru_cache(maxsize=None)
+def _account_chart_codes() -> frozenset[str]:
+    """从科目真相源 backend/account_codes.py 解析 CHART_OF_ACCOUNTS 编码集合。
+
+    不复制副本、不导入后端模块（tests.guard 需在无 backend sys.path 的场景运行），
+    直接 AST 解析真相源清单，保证护栏与真相源零漂移。
+    """
+    truth_source = Path(__file__).resolve().parents[2] / "backend" / "account_codes.py"
+    tree = ast.parse(truth_source.read_text(encoding="utf-8"))
+    for node in tree.body:
+        if isinstance(node, ast.Assign) and any(
+                isinstance(target, ast.Name) and target.id == "CHART_OF_ACCOUNTS"
+                for target in node.targets):
+            return frozenset(
+                element.elts[0].value for element in node.value.elts
+                if isinstance(element, ast.Tuple) and element.elts
+                and isinstance(element.elts[0], ast.Constant))
+    raise RuntimeError("backend/account_codes.py 未找到 CHART_OF_ACCOUNTS，科目真相源被破坏")
+
+
+def _docstring_node_ids(tree: ast.Module) -> set[int]:
+    """模块/类/函数的首个字符串表达式（文档字符串）节点 id，G-31 不拦文档。"""
+    ids: set[int] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)):
+            body = node.body
+            if (body and isinstance(body[0], ast.Expr)
+                    and isinstance(body[0].value, ast.Constant)
+                    and isinstance(body[0].value.value, str)):
+                ids.add(id(body[0].value))
+    return ids
+
+
+def _fstring_part_node_ids(tree: ast.Module) -> set[int]:
+    """f-string 内的静态片段节点 id（替换会破坏语法，G-31 不拦）。"""
+    ids: set[int] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.JoinedStr):
+            for sub in ast.walk(node):
+                if isinstance(sub, ast.Constant) and isinstance(sub.value, str):
+                    ids.add(id(sub))
+    return ids
+
+
+def _detect_g31(rel: str, tree: ast.Module):
+    """业务代码禁止散写科目字面量，改用 account_codes 命名常量（#128）。"""
+    if rel == "backend/account_codes.py":
+        return
+    codes = _account_chart_codes()
+    skip = _docstring_node_ids(tree) | _fstring_part_node_ids(tree)
+    for node in ast.walk(tree):
+        if (isinstance(node, ast.Constant) and isinstance(node.value, str)
+                and id(node) not in skip and node.value in codes):
+            yield Violation(
+                "G-31", rel, node.lineno,
+                f'科目字面量 "{node.value}" 散写，改用 account_codes 命名常量（真相源唯一）',
+            )
+
+
 # ---------- 跨文件重复正文（G-27） ----------
 
 # 一行断言（如 assert 1 + 1 == 2）天然会重复，不纳入判定。
@@ -798,6 +862,7 @@ PYTHON_DETECTORS = {
     "G-26": _detect_g26,
     "G-28": _detect_g28,
     "G-29": _detect_g29_py,
+    "G-31": _detect_g31,
 }
 
 JS_DETECTORS = {
@@ -849,6 +914,7 @@ RULE_META = {
         RuleMeta("G-29", "金额/税额推导唯一入口：手写 /(1+税率)、乘除结果 quantize 无 rounding（#118 扩展到任意乘除）、前端推导公式", "error"),
         RuleMeta("G-03", "断言位于条件分支内可能空转（#120 H-5 增补）", "error"),
         RuleMeta("G-30", "跨文件同名模块级测试：近似重复高危信号（review 级，须登记 allowlist.REVIEW_ACKNOWLEDGED）", "review"),
+        RuleMeta("G-31", "backend 散写科目字面量，改用 account_codes 命名常量（#128）", "error"),
     )
 }
 
@@ -922,6 +988,14 @@ SCOPES = {
             "backend/utils/price.py",
         ),
     ),
+    # G-31 拦散写科目字面量；account_codes.py 是真相源本体（常量定义处）。
+    "python_account_codes": FileScope(
+        includes=(("backend", "**/*.py"),),
+        excludes=(
+            "backend/migrations/", "backend/scripts/", "backend/ARCHIVE/",
+            "backend/account_codes.py",
+        ),
+    ),
     "js_frontend_tests": FileScope(
         includes=(("frontend/tests", "**/*.js"),),
         excludes=("frontend/tests/e2e/qiaoyou-",),
@@ -947,6 +1021,7 @@ SCOPED_RULES = {
     "python_handlers": ("G-14",),
     "python_identity_engines": ("G-26",),
     "python_price_derivation": ("G-29",),
+    "python_account_codes": ("G-31",),
     "js_e2e": ("G-05", "G-08", "G-20"),
     "js_frontend_tests": ("G-09", "G-21"),
     "js_src": ("G-18", "G-19", "G-29"),

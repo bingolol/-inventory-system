@@ -20,6 +20,7 @@ from operation_result import EntityType
 from services.payable_status import recalculate_payment_status
 from utils import Q2, _d
 from utils.sequencer import next_advance_no
+from account_codes import BANK_DEPOSITS, CASH_ON_HAND, FIXED_ASSETS, INVENTORY_GOODS, OTHER_PAYABLES
 
 LINKED_ENTITY_TYPE = "payment"
 LINKED_EXPENSE_TYPE = "expense_direct"
@@ -188,8 +189,8 @@ def link_existing_payment(db, account_id: int, payment, *, advancer_name: str,
             code=ErrorCode.VALIDATION_ERROR,
             data={"details": f"未找到付款单 #{payment.id} 的已过账凭证，不能补建垫付明细"},
         )
-    credit_2241 = sum((credit for code, _, credit in rows if code.startswith("2241")), Decimal("0"))
-    credit_cash = sum((credit for code, _, credit in rows if code.startswith(("1001", "1002"))), Decimal("0"))
+    credit_2241 = sum((credit for code, _, credit in rows if code.startswith(OTHER_PAYABLES)), Decimal("0"))
+    credit_cash = sum((credit for code, _, credit in rows if code.startswith((CASH_ON_HAND, BANK_DEPOSITS))), Decimal("0"))
     if credit_2241.quantize(Q2) != _d(payment.amount_l1).quantize(Q2) or credit_cash != 0:
         raise BusinessError(
             code=ErrorCode.VALIDATION_ERROR,
@@ -275,15 +276,15 @@ def create_linked_purchase_advance(db, account_id: int, order, *, advancer_name:
             code=ErrorCode.VALIDATION_ERROR,
             data={"details": f"未找到采购单 #{order.id} 的已过账凭证，不能生成垫付明细"},
         )
-    credit_2241 = sum((credit for code, _, credit in rows if code.startswith("2241")), Decimal("0"))
-    credit_cash = sum((credit for code, _, credit in rows if code.startswith(("1001", "1002"))), Decimal("0"))
+    credit_2241 = sum((credit for code, _, credit in rows if code.startswith(OTHER_PAYABLES)), Decimal("0"))
+    credit_cash = sum((credit for code, _, credit in rows if code.startswith((CASH_ON_HAND, BANK_DEPOSITS))), Decimal("0"))
     if credit_2241.quantize(Q2) != _d(order.total_price_l1).quantize(Q2) or credit_cash != 0:
         raise BusinessError(
             code=ErrorCode.VALIDATION_ERROR,
             data={"details": f"采购单 #{order.id} 的凭证未按个人垫付贷记 2241（2241 贷方 {credit_2241}，现金/银行贷方 {credit_cash}），不能生成垫付明细",
                   "purchase_order_id": order.id},
         )
-    debit_code = _advance_debit_code(rows) or (order.inventory_account_code_l3 or "1405")
+    debit_code = _advance_debit_code(rows) or (order.inventory_account_code_l3 or INVENTORY_GOODS)
     advance = models.PersonalAdvance(
         account_id=account_id,
         advance_no=next_advance_no(db, account_id),
@@ -423,15 +424,15 @@ def create_linked_asset_advance(db, account_id: int, asset, *, advancer_name: st
             code=ErrorCode.VALIDATION_ERROR,
             data={"details": f"未找到固定资产 #{asset.id} 的已过账凭证，不能生成垫付明细"},
         )
-    credit_2241 = sum((credit for code, _, credit in rows if code.startswith("2241")), Decimal("0"))
-    credit_cash = sum((credit for code, _, credit in rows if code.startswith(("1001", "1002"))), Decimal("0"))
+    credit_2241 = sum((credit for code, _, credit in rows if code.startswith(OTHER_PAYABLES)), Decimal("0"))
+    credit_cash = sum((credit for code, _, credit in rows if code.startswith((CASH_ON_HAND, BANK_DEPOSITS))), Decimal("0"))
     if credit_2241 <= 0 or credit_cash != 0:
         raise BusinessError(
             code=ErrorCode.VALIDATION_ERROR,
             data={"details": f"固定资产 #{asset.id} 的凭证未按个人垫付贷记 2241（2241 贷方 {credit_2241}），不能生成垫付明细",
                   "fixed_asset_id": asset.id},
         )
-    debit_code = _advance_debit_code(rows) or "1601"
+    debit_code = _advance_debit_code(rows) or FIXED_ASSETS
     advance = models.PersonalAdvance(
         account_id=account_id,
         advance_no=next_advance_no(db, account_id),

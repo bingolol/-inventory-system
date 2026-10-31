@@ -7,6 +7,7 @@
 
 from decimal import Decimal
 from typing import Protocol
+from account_codes import ADMINISTRATIVE_EXPENSES, INVENTORY_GOODS
 
 
 class ProductLike(Protocol):
@@ -23,7 +24,7 @@ def should_track_inventory(product):
 
 
 def purchase_account_code(product):
-    return "1405" if should_track_inventory(product) else "6601"
+    return INVENTORY_GOODS if should_track_inventory(product) else ADMINISTRATIVE_EXPENSES
 
 
 def sale_cogs_amount(product):

@@ -7,6 +7,7 @@ from schemas.invoice import InvoiceOut
 from enums import ASSET_STATUS_PATTERN, DEPRECIATION_METHOD_PATTERN
 from policy.vat_facts import VAT_SMALL_SCALE_SYNDICATED_RATE
 from policy.income_tax_facts import INCOME_TAX_STATUTORY_RATE
+from account_codes import ACCOUNTS_PAYABLE
 
 
 # ── Opening Balance (期初余额) ──
@@ -378,7 +379,7 @@ class CashFlowTransactionCreate(BaseModel):
     flow_category: str = Field("operating", pattern="^(operating|investing|financing)$")
     description: str = ""
     transaction_date: str
-    counter_account_code: str = Field("2202", description="对方科目编码（按 flow_category 默认映射）")
+    counter_account_code: str = Field(ACCOUNTS_PAYABLE, description="对方科目编码（按 flow_category 默认映射）")
     related_entity_type: Optional[str] = None
     related_entity_id: Optional[int] = None
 

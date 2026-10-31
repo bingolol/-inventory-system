@@ -5,6 +5,7 @@ import models
 from models_finance import AccountMove, AccountMoveLine, Ledger, LedgerAccount
 from operation_result import EntityType
 from errors import BusinessError, ErrorCode
+from account_codes import ACCOUNTS_PAYABLE, OTHER_PAYABLES
 
 # 固定资产采购凭证并存两种来源：直接路由（fixed_asset）与采购/收件路径
 # （fixed_asset_purchase）；历史凭证不改，定位时同时兼容。
@@ -27,7 +28,7 @@ def payable_partner(db, account_id, entity_type, entity_id):
         LedgerAccount, LedgerAccount.id == AccountMoveLine.ledger_account_id).filter(
         Ledger.code == account.code, AccountMove.source_model.in_(source_models),
         AccountMove.source_id == entity_id, AccountMove.state == 'posted',
-        AccountMove.is_reversal == False, LedgerAccount.code == '2202', AccountMoveLine.credit_l2 > 0).first()
+        AccountMove.is_reversal == False, LedgerAccount.code == ACCOUNTS_PAYABLE, AccountMoveLine.credit_l2 > 0).first()
     if line is None:
         raise BusinessError(code=ErrorCode.SOURCE_PAYABLE_NOT_FOUND, data={'entity_type': entity_type, 'entity_id': entity_id})
     return line.partner_id, line.partner_type
@@ -47,11 +48,11 @@ def fixed_asset_purchase_payable(db, account_id, asset_id):
         Ledger, Ledger.id == AccountMove.ledger_id).filter(
         Ledger.code == account.code, AccountMove.source_model.in_(_FIXED_ASSET_SOURCES),
         AccountMove.source_id == asset_id, AccountMove.state == 'posted',
-        LedgerAccount.code.in_(('2202', '2241'))).all()
+        LedgerAccount.code.in_((ACCOUNTS_PAYABLE, OTHER_PAYABLES))).all()
     company = private = Decimal("0")
     for code, credit, debit, is_reversal in rows:
         amount = Decimal(str(credit if not is_reversal else debit))
-        if code == '2202':
+        if code == ACCOUNTS_PAYABLE:
             company += amount
         else:
             private += amount
