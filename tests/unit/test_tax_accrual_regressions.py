@@ -1,0 +1,223 @@
+"""税计提回归 — 自 test_audit_fixes.py 拆分（#120 S-1）
+
+覆盖：
+  #1  月结所得税补提失效 (P1)
+  #4  小规模免税规则错乱 (P1，含 H-5 空转断言修复)
+"""
+import pytest
+from datetime import datetime, date
+from decimal import Decimal
+
+from models import Account, Product, Invoice
+from models_finance import Ledger, LedgerAccount, AccountMove
+from tests.factories import ensure_identity_baseline
+from engine_finance import FinanceEngine
+from engine_tax import TaxAccrualEngine
+from finance_integration import CHART_OF_ACCOUNTS
+from enums import InvoiceDirection, InvoiceType, OrderType, PaymentStatus, OrderStatus
+
+
+# ═══════════════════════════════════════════════════════════
+# 公共 fixture 与辅助
+# ═══════════════════════════════════════════════════════════
+
+@pytest.fixture
+def small_scale_account(db):
+    """小规模纳税人账本"""
+    a = Account(id=1, name="小规模测试", type="company", code="ss-test",
+                taxpayer_type_l3="small_scale")
+    db.add(a)
+    db.flush()
+    ensure_identity_baseline(db, a)
+    db.commit()
+    return a
+
+
+@pytest.fixture
+def ledger(db, small_scale_account):
+    l = Ledger(id=1, name="小规模账本", type="company", code="ss-test",
+               taxpayer_type_l3="small_scale")
+    db.add(l)
+    db.commit()
+    return l
+
+
+@pytest.fixture
+def full_accts(db, ledger):
+    """创建全部科目（含 1901 待处理财产损溢）"""
+    result = {}
+    for code, name, atype in CHART_OF_ACCOUNTS:
+        la = LedgerAccount(ledger_id=ledger.id, code=code, name=name,
+                           account_type=atype, is_leaf=True)
+        db.add(la)
+        db.flush()
+        result[code] = la
+    db.commit()
+    return result
+
+
+@pytest.fixture
+def product(db, small_scale_account):
+    p = Product(id=1, account_id=1, name="测试商品", sku="T-001",
+                purchase_price_l3=Decimal("100"), sale_price_l3=Decimal("200"),
+                track_inventory_l3=True)
+    db.add(p)
+    db.flush()
+    db.commit()
+    return p
+
+
+def _make_sale_order(db, account_id=1, customer_id=1, order_id=1,
+                     tax_rate=Decimal("0.01"), unit_price=Decimal("200"),
+                     quantity=10, unit_cost=Decimal("100")):
+    """快速创建已完成的销售单"""
+    line_total = (unit_price * quantity).quantize(Decimal("0.01"))
+    tax_amount = (line_total * tax_rate).quantize(Decimal("0.01"))
+    from models import SaleOrder, SaleItem
+    so = SaleOrder(
+        id=order_id, account_id=account_id, order_no=f"SO-TEST-{order_id}",
+        customer_id=customer_id, order_type=OrderType.RETAIL,
+        payment_status=PaymentStatus.UNPAID, status=OrderStatus.COMPLETED,
+        total_price_l1=line_total + tax_amount,
+        tax_amount_l1=tax_amount,
+        sale_date_l1=datetime(2026, 6, 15),
+    )
+    db.add(so)
+    db.flush()
+    si = SaleItem(
+        order_id=so.id, product_id=1, quantity_l1=quantity,
+        unit_price_l1=unit_price, tax_rate_l1=tax_rate,
+        total_price_l1=(unit_price * quantity).quantize(Decimal("0.01")),
+    )
+    si.set_calculated_cost(unit_cost)
+    db.add(si)
+    db.commit()
+    return so
+
+
+# ═══════════════════════════════════════════════════════════
+# #1: 月结所得税补提失效 (P1)
+# ═══════════════════════════════════════════════════════════
+
+class TestFix1MonthlyCloseSupplement:
+    """验证月结可以补提所得税差额"""
+
+    def test_income_tax_supplement_after_initial_close(
+        self, db, small_scale_account, ledger, full_accts, product
+    ):
+        """首次月结后利润变动，第二次月结应补提差额"""
+        # 先创建一笔销售（有利润）
+        so = _make_sale_order(
+            db, tax_rate=Decimal("0.01"),
+            unit_price=Decimal("200"), quantity=10,
+        )
+        fin = FinanceEngine(db, account_id=1)
+        fin.record_sale(so)
+        db.flush()
+
+        # 第一次月结
+        engine = TaxAccrualEngine(db)
+        result1 = engine.execute(account_id=1, period="2026-06",
+                                 taxpayer_type="small_scale")
+        db.flush()
+
+        # 首次应计提所得税
+        assert result1["status"] == "ok"
+        assert result1["target_income_tax"] > 0
+
+        # 再创建一笔销售（增加利润）
+        from models import SaleOrder, SaleItem
+        so2 = SaleOrder(
+            id=2, account_id=1, order_no="SO-TEST-002", customer_id=1,
+            order_type=OrderType.RETAIL, payment_status=PaymentStatus.UNPAID,
+            status=OrderStatus.COMPLETED, total_price_l1=Decimal("5000.00"),
+            sale_date_l1=datetime(2026, 6, 20),
+        )
+        db.add(so2)
+        db.flush()
+        si2 = SaleItem(
+            order_id=so2.id, product_id=1, quantity_l1=25,
+            unit_price_l1=Decimal("200"), tax_rate_l1=Decimal("0.01"),
+            total_price_l1=Decimal("5000.00"),
+        )
+        si2.set_calculated_cost(Decimal("100"))
+        db.add(si2)
+        db.commit()
+        fin.record_sale(so2)
+        db.flush()
+
+        # 第二次月结 — 应补提差额（修复后）
+        result2 = engine.execute(account_id=1, period="2026-06",
+                                 taxpayer_type="small_scale")
+        db.flush()
+
+        # 修复后：第二次也应成功，补提差额
+        assert result2["status"] == "ok"
+        # target 应该比第一次大（利润增加了）
+        assert result2["target_income_tax"] >= result1["target_income_tax"]
+
+
+# ═══════════════════════════════════════════════════════════
+# #4: 小规模免税规则错乱 (P1)
+# ═══════════════════════════════════════════════════════════
+
+class TestFix4SmallScaleExemption:
+    """验证小规模免税区分普票和专票"""
+
+    def test_exemption_separates_ordinary_and_special(
+        self, db, small_scale_account, ledger, full_accts, product
+    ):
+        """季度≤30万：普票1%销项税转出免税，专票1%留缴"""
+        # 创建销售（产生销项税，按1%记账）
+        so = _make_sale_order(
+            db, tax_rate=Decimal("0.01"),
+            unit_price=Decimal("200"), quantity=10,
+        )
+        fin = FinanceEngine(db, account_id=1)
+        fin.record_sale(so)
+        db.flush()
+
+        # 创建发票记录（普票 + 专票）
+        ordinary_inv = Invoice(
+            account_id=1, invoice_no="INV-ORD-001",
+            direction=InvoiceDirection.OUT, invoice_type=InvoiceType.ORDINARY,
+            tax_rate_l1=Decimal("0.01"), amount_without_tax_l1=Decimal("1500"),
+            tax_amount_l1=Decimal("15"), amount_with_tax_l1=Decimal("1515"),
+            issue_date_l1=date(2026, 6, 10), counterparty_name="客户A",
+        )
+        special_inv = Invoice(
+            account_id=1, invoice_no="INV-SPC-001",
+            direction=InvoiceDirection.OUT, invoice_type=InvoiceType.SPECIAL,
+            tax_rate_l1=Decimal("0.01"), amount_without_tax_l1=Decimal("500"),
+            tax_amount_l1=Decimal("5"), amount_with_tax_l1=Decimal("505"),
+            issue_date_l1=date(2026, 6, 15), counterparty_name="客户B",
+        )
+        db.add(ordinary_inv)
+        db.add(special_inv)
+        db.commit()
+
+        # 月结（6月是季度末月）
+        engine = TaxAccrualEngine(db)
+        result = engine.execute(account_id=1, period="2026-06",
+                                taxpayer_type="small_scale")
+        db.flush()
+
+        assert result["status"] == "ok"
+        # 验证减免凭证存在（H-5 修复：原两层 if 使断言可能空转通过、零校验）
+        exemption_moves = db.query(AccountMove).filter(
+            AccountMove.ledger_id == ledger.id,
+            AccountMove.source_model == "vat_exemption",
+        ).all()
+        assert exemption_moves, "季度末应产生减免结转凭证（vat_exemption）"
+        lines_map = {}
+        from models_finance import LedgerAccount as LA, AccountMoveLine as AML
+        for line in db.query(AML).filter(AML.move_id == exemption_moves[0].id).all():
+            la = db.query(LA).filter(LA.id == line.ledger_account_id).first()
+            if la:
+                lines_map[la.code] = line
+        assert "222103" in lines_map, "减免凭证应包含 222103 销项税额转出分录"
+        exemption_amt = Decimal(str(lines_map["222103"].debit_l2))
+        # 减免额应 > 0（普票1%部分 = 1500 × 1% = 15）
+        assert exemption_amt > 0
+        # 减免额不应超过 222103 贷方余额（防止科目穿负）= 2000 × 1% = 20
+        assert exemption_amt <= Decimal("20")

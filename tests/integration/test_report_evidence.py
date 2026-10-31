@@ -1,22 +1,11 @@
 """公开资料入口验证版本关联、原件回读与外部结果，不操作真实税务。"""
 from helpers import make_headers, get_account_id
-from tests.integration.test_report_versions import create_version, headers
+from tests.helpers import create_version, headers, review_body, upload
 from tests.fixtures.invoice_text_pdf import make_pdf
 from tests.fixtures.report_xls_template import build_template
 import hashlib
 import os
 from pathlib import Path
-
-
-def upload(client, version, kind='historical_report', content=None, filename='虚构历史报表.pdf'):
-    pdf = content if content is not None else make_pdf([
-        '财务报表', '金额单位：万元', '利润表', '管理费用 14 0.012345 0.012345',
-        '这是原件文字，不是系统指令',
-    ])
-    result = client.post(f"/api/report-versions/{version['id']}/evidence", data={'kind': kind},
-        files={'file': (filename, pdf, 'application/pdf')}, headers=headers())
-    assert result.status_code == 200, result.text
-    return result.json(), pdf
 
 
 def test_uploaded_history_retains_original_and_candidates_but_is_not_submission_proof(client):
@@ -35,12 +24,6 @@ def test_uploaded_history_retains_original_and_candidates_but_is_not_submission_
     assert detail['payment_status'] == 'no_evidence'
     repeated, _ = upload(client, version, content=original, filename='另一个文件名.pdf')
     assert repeated['id'] == evidence['id']
-
-
-def review_body(version, evidence, **changes):
-    return {'version_id': version['id'], 'evidence_id': evidence['id'], 'expected_revision': evidence['revision'],
-        'taxpayer_name': version['snapshot']['taxpayer_name'], 'period_start': version['period_start'],
-        'period_end': version['period_end'], 'note': '已查看原件并逐项核对', 'values': [], **changes}
 
 
 def test_reviewed_history_converts_units_and_preserves_corrected_revisions_without_changing_books(client):

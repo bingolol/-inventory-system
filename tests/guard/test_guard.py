@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 
 from tests.guard import rules
-from tests.guard.allowlist import CLEANUP_ENTRIES, CleanupEntry, apply_allowlist
+from tests.guard.allowlist import CLEANUP_ENTRIES, CleanupEntry, REVIEW_ACKNOWLEDGED, acknowledged, apply_allowlist
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
@@ -34,11 +34,22 @@ SAMPLES: dict[str, tuple[list[tuple[str, str]], list[tuple[str, str]]]] = {
             ("tests/unit/test_demo.py", "def test_demo():\n    assert True\n"),
             ("tests/unit/test_demo.py", "def test_demo():\n    pass\n"),
             ("tests/unit/test_demo.py", 'def test_demo():\n    """只有文档字符串"""\n'),
+            # 条件分支内的断言可能永不执行（#120 H-5 空转形态）
+            ("tests/unit/test_demo.py",
+             'def test_demo(db):\n    rows = db.query().all()\n    if rows:\n        assert rows[0].name\n'),
+            ("tests/unit/test_demo.py",
+             'def test_demo(db):\n    rows = db.query().all()\n    if rows:\n        if rows[0].name:\n            assert rows[0].value > 0\n'),
         ],
         [
             ("tests/unit/test_demo.py", "def test_demo():\n    assert 1 + 1 == 2\n"),
             # 显式跳过的用例不要求断言，避免把 skip 误判为空测试。
             ("tests/unit/test_demo.py", 'import pytest\n\n@pytest.mark.skip(reason="等 #50")\ndef test_demo():\n    """待实现"""\n'),
+            # For/While 体内的 assert 是合法参数化写法，每轮都会执行，不在拦截范围。
+            ("tests/unit/test_demo.py",
+             'def test_demo():\n    for case in [(1, 2), (2, 4)]:\n        assert case[0] * 2 == case[1]\n'),
+            # 前置条件用显式 assert 表达（修复 H-5 的正确姿势）
+            ("tests/unit/test_demo.py",
+             'def test_demo(db):\n    rows = db.query().all()\n    assert rows, "应存在数据"\n    assert rows[0].name\n'),
         ],
     ),
     "G-04": (
@@ -424,6 +435,27 @@ CROSS_FILE_SAMPLES: dict[str, tuple[list[list[tuple[str, str]]], list[list[tuple
             ],
         ],
     ),
+    "G-30": (
+        [
+            # 跨文件同名模块级测试：近似重复高危信号（#120 R-1 的 7 对同名形态）
+            [
+                ("tests/unit/test_demo_a.py", "def test_create_success(client):\n    resp = client.post('/api/x', json={'qty': 3})\n    assert resp.status_code == 200\n"),
+                ("tests/transaction/test_demo_b.py", "def test_create_success(client):\n    resp = client.post('/api/x', json={'qty': 5})\n    assert resp.status_code == 200\n"),
+            ],
+        ],
+        [
+            # 不同名不报
+            [
+                ("tests/unit/test_demo_a.py", "def test_create_success(client):\n    resp = client.post('/api/x', json={'qty': 3})\n    assert resp.status_code == 200\n"),
+                ("tests/transaction/test_demo_b.py", "def test_create_via_api(client):\n    resp = client.post('/api/x', json={'qty': 5})\n    assert resp.status_code == 200\n"),
+            ],
+            # 类内同名方法是正常组织，不在检测范围
+            [
+                ("tests/unit/test_demo_a.py", "class TestX:\n    def test_run(self):\n        assert 1 + 1 == 2\n"),
+                ("tests/transaction/test_demo_b.py", "class TestY:\n    def test_run(self):\n        assert 2 + 2 == 4\n"),
+            ],
+        ],
+    ),
 }
 
 
@@ -442,6 +474,20 @@ def test_g27_identical_bodies_across_files_are_flagged():
 def test_g27_distinct_short_or_single_file_bodies_are_clean():
     for sources in CROSS_FILE_SAMPLES["G-27"][1]:
         assert not _scan_cross_rule("G-27", sources), f"G-27 好样例误报：{sources}"
+
+
+def test_g30_cross_file_duplicate_names_are_flagged():
+    for sources in CROSS_FILE_SAMPLES["G-30"][0]:
+        problems = _scan_cross_rule("G-30", sources)
+        paths = {violation.path for violation in problems}
+        assert paths == {" vs ".join(sorted(rel for rel, _ in sources))}, (
+            f"跨文件同名测试必须成对报红：{sources}\n实际：{paths}"
+        )
+
+
+def test_g30_distinct_or_class_scoped_names_are_clean():
+    for sources in CROSS_FILE_SAMPLES["G-30"][1]:
+        assert not _scan_cross_rule("G-30", sources), f"G-30 好样例误报：{sources}"
 
 
 def test_every_meta_rule_has_samples():
@@ -483,7 +529,18 @@ def test_violation_render_contains_rule_id_and_location():
 def test_real_directory_error_rules_have_no_unexcused_violations():
     found = rules.scan_repo(REPO_ROOT)
     kept, stale = apply_allowlist(found, CLEANUP_ENTRIES)
-    assert not kept, "真实目录存在未豁免违规：\n" + "\n".join(v.render() for v in kept)
+    # error 级：一律阻塞（原有语义不变）。
+    error_kept = [v for v in kept if rules.RULE_META[v.rule].severity == "error"]
+    assert not error_kept, "真实目录存在未豁免违规：\n" + "\n".join(v.render() for v in error_kept)
+    # review 级（#120 G-30）：不阻塞，但必须显式登记 allowlist.REVIEW_ACKNOWLEDGED。
+    review = [v for v in kept if rules.RULE_META[v.rule].severity == "review"]
+    unack, _acked = acknowledged(review)
+    assert not unack, (
+        "存在未确认的 review 级违规（合法同名请登记 allowlist.REVIEW_ACKNOWLEDGED）：\n"
+        + "\n".join(v.render() for v in unack)
+    )
+    stale_review = [v for v in review if (v.rule, v.path) not in REVIEW_ACKNOWLEDGED]
+    assert not stale_review
     assert not stale, "存在过期豁免条目（违规已消失，请删除）：\n" + "\n".join(
         f"{entry.rule} {entry.path}" for entry in stale
     )

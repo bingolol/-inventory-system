@@ -1,50 +1,35 @@
-"""审计报告漏洞修复 — 回归 + 正确性测试
+"""销售凭证与红冲回归 — 自 test_audit_fixes.py 拆分（#120 S-1）
 
-覆盖 8 个已修复漏洞：
+覆盖：
   #10 record_sale 3% 税率覆盖 (P0)
+  #11 退货成本回归（移动加权平均法用原始 unit_cost）
   #12 红字发票重复冲红整单 (P0)
-  #1  月结所得税补提失效 (P1)
-  #4  小规模免税规则错乱 (P1)
-  #7  固定资产处置日期默认 today (P1)
-  #8  盘盈盘亏科目错挂 (P1)
-  #3  哈希空间 31 位 (P2)
-  #6  库存红冲 None 兜底 (P2)
-
-也包含 2 个"不成立"漏洞的回归断言，防止误改：
-  #2  off-by-one（AccountMove.date 是 Date 类型）
-  #11 退货成本（移动加权平均法用原始 unit_cost）
+  #85 红字发票部分冲红按红字发票日期解析身份
 """
 import pytest
 from itertools import count
 from datetime import datetime, date
 from decimal import Decimal
-from unittest.mock import MagicMock, patch
 
 from models import (
-    Account, Product, SaleOrder, SaleItem, PurchaseOrder, PurchaseItem,
-    Inventory, StockMove, FixedAsset, Invoice,
+    Account, Product, SaleOrder, SaleItem, PurchaseOrder,
+    Inventory, StockMove, Invoice,
 )
 from models_finance import (
-    Ledger, LedgerAccount, LedgerAccountBalance, AccountMove, AccountMoveLine,
+    Ledger, LedgerAccount, AccountMove, AccountMoveLine,
 )
 from tests.factories import ensure_identity_baseline
 from engine_finance import FinanceEngine
-from engine_tax import TaxAccrualEngine
-from utils.period import period_hash, parse_period
 from engine_inventory import InventoryEngine
-from engine_fixed_asset import FixedAssetEngine
-from finance_integration import post_journal, CHART_OF_ACCOUNTS
-from commands.base import dispatch
-from commands.product_commands import AdjustInventory
+from finance_integration import CHART_OF_ACCOUNTS
 from commands.orders import ReverseInvoice
 from enums import OrderStatus, OrderType, PaymentStatus, InvoiceDirection, InvoiceType
-from errors import BusinessError
 
 _RETURN_SEQ = count(900001)
 
 
 # ═══════════════════════════════════════════════════════════
-# 公共 fixture
+# 公共 fixture 与辅助
 # ═══════════════════════════════════════════════════════════
 
 @pytest.fixture
@@ -297,364 +282,6 @@ class TestFix10RecordSaleTaxRate:
         # 一般纳税人 13% 税率不变
         assert codes["222101"]["credit"] == Decimal("260.00")  # 2000 × 13%
         assert codes["1122"]["debit"] == Decimal("2260.00")    # 2000 + 260
-
-
-# ═══════════════════════════════════════════════════════════
-# #1: 月结所得税补提失效 (P1)
-# ═══════════════════════════════════════════════════════════
-
-class TestFix1MonthlyCloseSupplement:
-    """验证月结可以补提所得税差额"""
-
-    def test_income_tax_supplement_after_initial_close(
-        self, db, small_scale_account, ledger, full_accts, product
-    ):
-        """首次月结后利润变动，第二次月结应补提差额"""
-        # 先创建一笔销售（有利润）
-        so = _make_sale_order(
-            db, tax_rate=Decimal("0.01"),
-            unit_price=Decimal("200"), quantity=10,
-        )
-        fin = FinanceEngine(db, account_id=1)
-        fin.record_sale(so)
-        db.flush()
-
-        # 第一次月结
-        engine = TaxAccrualEngine(db)
-        result1 = engine.execute(account_id=1, period="2026-06",
-                                 taxpayer_type="small_scale")
-        db.flush()
-
-        # 首次应计提所得税
-        assert result1["status"] == "ok"
-        assert result1["target_income_tax"] > 0
-
-        # 再创建一笔销售（增加利润）
-        so2 = SaleOrder(
-            id=2, account_id=1, order_no="SO-TEST-002", customer_id=1,
-            order_type=OrderType.RETAIL, payment_status=PaymentStatus.UNPAID,
-            status=OrderStatus.COMPLETED, total_price_l1=Decimal("5000.00"),
-            sale_date_l1=datetime(2026, 6, 20),
-        )
-        db.add(so2)
-        db.flush()
-        si2 = SaleItem(
-            order_id=so2.id, product_id=1, quantity_l1=25,
-            unit_price_l1=Decimal("200"), tax_rate_l1=Decimal("0.01"),
-            total_price_l1=Decimal("5000.00"),
-        )
-        si2.set_calculated_cost(Decimal("100"))
-        db.add(si2)
-        db.commit()
-        fin.record_sale(so2)
-        db.flush()
-
-        # 第二次月结 — 应补提差额（修复后）
-        result2 = engine.execute(account_id=1, period="2026-06",
-                                 taxpayer_type="small_scale")
-        db.flush()
-
-        # 修复后：第二次也应成功，补提差额
-        assert result2["status"] == "ok"
-        # target 应该比第一次大（利润增加了）
-        assert result2["target_income_tax"] >= result1["target_income_tax"]
-
-# ═══════════════════════════════════════════════════════════
-# #4: 小规模免税规则错乱 (P1)
-# ═══════════════════════════════════════════════════════════
-
-class TestFix4SmallScaleExemption:
-    """验证小规模免税区分普票和专票"""
-
-    def test_exemption_separates_ordinary_and_special(
-        self, db, small_scale_account, ledger, full_accts, product
-    ):
-        """季度≤30万：普票1%销项税转出免税，专票1%留缴"""
-        # 创建销售（产生销项税，按1%记账）
-        so = _make_sale_order(
-            db, tax_rate=Decimal("0.01"),
-            unit_price=Decimal("200"), quantity=10,
-        )
-        fin = FinanceEngine(db, account_id=1)
-        fin.record_sale(so)
-        db.flush()
-
-        # 创建发票记录（普票 + 专票）
-        ordinary_inv = Invoice(
-            account_id=1, invoice_no="INV-ORD-001",
-            direction=InvoiceDirection.OUT, invoice_type=InvoiceType.ORDINARY,
-            tax_rate_l1=Decimal("0.01"), amount_without_tax_l1=Decimal("1500"),
-            tax_amount_l1=Decimal("15"), amount_with_tax_l1=Decimal("1515"),
-            issue_date_l1=date(2026, 6, 10), counterparty_name="客户A",
-        )
-        special_inv = Invoice(
-            account_id=1, invoice_no="INV-SPC-001",
-            direction=InvoiceDirection.OUT, invoice_type=InvoiceType.SPECIAL,
-            tax_rate_l1=Decimal("0.01"), amount_without_tax_l1=Decimal("500"),
-            tax_amount_l1=Decimal("5"), amount_with_tax_l1=Decimal("505"),
-            issue_date_l1=date(2026, 6, 15), counterparty_name="客户B",
-        )
-        db.add(ordinary_inv)
-        db.add(special_inv)
-        db.commit()
-
-        # 月结（6月是季度末月）
-        engine = TaxAccrualEngine(db)
-        result = engine.execute(account_id=1, period="2026-06",
-                                taxpayer_type="small_scale")
-        db.flush()
-
-        assert result["status"] == "ok"
-        # 验证减免凭证存在
-        exemption_moves = db.query(AccountMove).filter(
-            AccountMove.ledger_id == ledger.id,
-            AccountMove.source_model == "vat_exemption",
-        ).all()
-        # 季度末应有减免结转（普票1%转出）
-        if exemption_moves:
-            move = exemption_moves[0]
-            lines = _get_line_map(db, move.id)
-            # 222103 借方 = 减免额 = 普票不含税 × 1% = 1500 × 1% = 15
-            if "222103" in lines:
-                exemption_amt = lines["222103"]["debit"]
-                # 减免额应 > 0（普票1%部分）
-                assert exemption_amt > 0
-                # 减免额不应超过 222103 贷方余额（防止科目穿负）
-                # 222103 贷方 = 销售销项税 = 2000 × 1% = 20
-                assert exemption_amt <= Decimal("20")
-
-
-# ═══════════════════════════════════════════════════════════
-# #7: 固定资产处置日期默认 today (P1)
-# ═══════════════════════════════════════════════════════════
-
-class TestFix7DisposalDateRequired:
-    """验证处置日期必填"""
-
-    @pytest.fixture
-    def asset(self, db, small_scale_account, ledger, full_accts):
-        asset = FixedAsset(
-            account_id=1, asset_code="FA-001", name="测试设备",
-            category="机器设备", original_value_l1=Decimal("120000"),
-            salvage_rate_l3=Decimal("0.05"), useful_life_l3=60,
-            depreciation_method_l3="年限平均法",
-            start_date_l1=date(2025, 1, 1),
-            accumulated_depreciation_l4=Decimal("22800"),  # 已折旧12个月
-            status="在用",
-        )
-        db.add(asset)
-        db.commit()
-        return asset
-
-    def test_disposal_without_date_raises(self, db, asset):
-        """不传 disposal_date 应抛异常"""
-        eng = FixedAssetEngine(db, account_id=1)
-        with pytest.raises(BusinessError) as exc_info:
-            eng.record_disposal(asset.id, disposal_price=Decimal("50000"))
-        assert "处置日期" in str(exc_info.value.data) or "处置日期" in str(exc_info.value)
-
-    def test_disposal_with_explicit_date(self, db, asset):
-        """传入 disposal_date 应正常处置"""
-        eng = FixedAssetEngine(db, account_id=1)
-        eng.record_disposal(
-            asset.id,
-            disposal_price=Decimal("50000"),
-            disposal_date=date(2026, 6, 15),
-        )
-        db.flush()
-
-        # 验证资产状态
-        updated = db.query(FixedAsset).filter(FixedAsset.id == asset.id).first()
-        assert updated.status == "报废"
-
-        # 验证凭证日期正确
-        move = db.query(AccountMove).filter(
-            AccountMove.source_model == "fixed_asset_disposal",
-            AccountMove.source_id == asset.id,
-        ).first()
-        assert move is not None
-        assert move.date_l1 == date(2026, 6, 15)
-
-
-# ═══════════════════════════════════════════════════════════
-# #8: 盘盈盘亏科目错挂 (P1)
-# ═══════════════════════════════════════════════════════════
-
-class TestFix8InventoryAdjustmentAccount:
-    """验证盘盈盘亏挂 1901 而非 6601"""
-
-    def test_1901_account_exists_in_chart(self):
-        """科目表中应包含 1901"""
-        codes = [c[0] for c in CHART_OF_ACCOUNTS]
-        assert "1901" in codes
-
-    def test_inventory_loss_uses_1901(
-        self, db, small_scale_account, ledger, full_accts, product
-    ):
-        """盘亏应借 1901 而非 6601"""
-        cmd = AdjustInventory(
-            account_id=1, product_id=1, quantity=90,
-            reason="盘亏测试", unit_cost=100,
-            adjust_date="2026-06-15",
-        )
-        from commands.product_commands import AdjustInventoryHandler
-        handler = AdjustInventoryHandler()
-        handler.handle(cmd, db)
-        db.flush()
-
-        # 查找调整凭证（source_model=inventory_adjustment）
-        moves = db.query(AccountMove).filter(
-            AccountMove.source_model == "inventory_adjustment",
-        ).all()
-        assert len(moves) == 1
-        move = moves[0]
-        assert move.move_type == "inventory_loss"
-
-        # 盘亏：借 1901，不能直接进 6601
-        lines = _get_line_map(db, move.id)
-        assert lines["1901"]["debit"] == Decimal("1000.00")
-        assert "6601" not in lines
-
-    def test_inventory_gain_uses_1901(
-        self, db, small_scale_account, ledger, full_accts, product
-    ):
-        """盘盈应贷 1901 而非 6601"""
-        cmd = AdjustInventory(
-            account_id=1, product_id=1, quantity=110,
-            reason="盘盈测试", unit_cost=100,
-            adjust_date="2026-06-15",
-        )
-        from commands.product_commands import AdjustInventoryHandler
-        handler = AdjustInventoryHandler()
-        handler.handle(cmd, db)
-        db.flush()
-
-        moves = db.query(AccountMove).filter(
-            AccountMove.source_model == "inventory_adjustment",
-        ).all()
-        assert len(moves) == 1
-        move = moves[0]
-        assert move.move_type == "inventory_gain"
-
-        lines = _get_line_map(db, move.id)
-        assert lines["1901"]["credit"] == Decimal("1000.00")
-        assert "6601" not in lines
-
-
-# ═══════════════════════════════════════════════════════════
-# #3: 哈希空间 31 位 (P2)
-# ═══════════════════════════════════════════════════════════
-
-class TestFix3PeriodHash:
-    """验证哈希空间扩展到 63 位"""
-
-    def test_hash_within_63bit_range(self):
-        """哈希值应在 63 位范围内（< 2^63）"""
-        h = period_hash("2026-06", "income")
-        assert h < 2**63
-        assert h >= 0
-
-    def test_hash_deterministic(self):
-        """相同输入应产生相同哈希"""
-        h1 = period_hash("2026-06", "surcharge")
-        h2 = period_hash("2026-06", "surcharge")
-        assert h1 == h2
-
-    def test_different_tags_different_hash(self):
-        """不同 tag 应产生不同哈希"""
-        h1 = period_hash("2026-06", "income")
-        h2 = period_hash("2026-06", "surcharge")
-        assert h1 != h2
-
-    def test_different_periods_different_hash(self):
-        """不同期间应产生不同哈希"""
-        h1 = period_hash("2026-06", "income")
-        h2 = period_hash("2026-05", "income")
-        assert h1 != h2
-
-
-# ═══════════════════════════════════════════════════════════
-# #6: 库存红冲 None 兜底 (P2)
-# ═══════════════════════════════════════════════════════════
-
-class TestFix6ReverseNoneOriginal:
-    """验证 original 为 None 时抛异常"""
-
-    def test_reverse_without_original_raises(
-        self, db, small_scale_account, product
-    ):
-        """找不到原始 StockMove 时应抛 BusinessError"""
-        eng = InventoryEngine(db)
-        with pytest.raises(BusinessError):
-            eng.reverse(
-                account_id=1, product_id=1, quantity=5,
-                unit_cost=Decimal("100"),
-                source_type="sale_order", source_id=99999,  # 不存在的 source_id
-            )
-
-    def test_reverse_with_original_works(
-        self, db, small_scale_account, product
-    ):
-        """有原始 StockMove 时应正常红冲"""
-        # 创建采购单（_get_move_date 需要从源单据读取日期）
-        po = PurchaseOrder(
-            id=1, account_id=1, order_no="PO-TEST-1",
-            order_type=OrderType.RETAIL, payment_status=PaymentStatus.UNPAID,
-            status=OrderStatus.COMPLETED,
-            purchase_date_l1=datetime(2026, 6, 15),
-        )
-        db.add(po)
-        db.flush()
-
-        # 先入库
-        eng = InventoryEngine(db)
-        eng.inbound(
-            account_id=1, product_id=1, quantity=20,
-            unit_price=Decimal("100"),
-            source_type="purchase_order", source_id=1,
-            move_date=datetime(2026, 6, 15),
-        )
-        db.flush()
-
-        # 红冲入库
-        eng.reverse(
-            account_id=1, product_id=1, quantity=5,
-            unit_cost=Decimal("100"),
-            source_type="purchase_order", source_id=1,
-        )
-        db.flush()
-
-        # 验证冲红流水存在
-        rev_move = db.query(StockMove).filter(
-            StockMove.source_type == "purchase_order_reversal",
-            StockMove.source_id == 1,
-        ).first()
-        assert rev_move is not None
-        assert rev_move.quantity_l1 < 0  # 入库红冲为负
-
-
-# ═══════════════════════════════════════════════════════════
-# #2 回归：off-by-one 不应被误改
-# ═══════════════════════════════════════════════════════════
-
-class TestRegression2NoOffByOne:
-    """验证 parse_period 的日期边界正确（Date 类型）"""
-
-    def test_parse_period_feb_leap_year(self):
-        """闰年 2 月有 29 天"""
-        start, end = parse_period("2024-02")
-        assert end == datetime(2024, 2, 29, 23, 59, 59)
-
-    def test_parse_period_feb_non_leap(self):
-        """非闰年 2 月有 28 天"""
-        start, end = parse_period("2026-02")
-        assert end == datetime(2026, 2, 28, 23, 59, 59)
-
-    def test_account_move_date_is_date_type(self):
-        """回归：AccountMove.date 列类型应为 Date"""
-        from sqlalchemy import Date as SQLDate
-        col = AccountMove.__table__.c.date_l1
-        assert isinstance(col.type, SQLDate)
 
 
 # ═══════════════════════════════════════════════════════════

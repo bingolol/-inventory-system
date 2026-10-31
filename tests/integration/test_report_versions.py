@@ -1,19 +1,7 @@
 """从公开业务入口验证报表快照与当前账本的差异，不调整真实数据。"""
-from helpers import make_headers, get_account_id
+from helpers import get_account_id
+from tests.helpers import create_version, headers
 import pytest
-
-
-def headers(account_id=None):
-    return make_headers(operator='user', account_id=account_id or get_account_id())
-
-
-def create_version(client):
-    report = client.get('/api/financial-reports/cwbb-xqykjzz', params={'report_type': 'quarterly',
-        'date': '2026-09-30'}, headers=headers()).json()
-    result = client.post('/api/report-versions', json={'report_type': 'quarterly', 'date': '2026-09-30',
-        'basis_note': '以已确认业务为本次口径，历史差异单列', 'expected_fingerprint': report['prepared_fingerprint']}, headers=headers())
-    assert result.status_code == 200, result.text
-    return result.json()
 
 
 def test_saved_report_is_immutable_and_change_marks_old_version_stale_with_amounts(client):

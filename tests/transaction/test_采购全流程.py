@@ -1,4 +1,4 @@
-"""采购全流程事务测试 — 覆盖命令层与 API 层的所有场景"""
+"""采购全流程事务测试 — 覆盖命令层的所有场景（API 层权威测试见 integration/test_purchases_router.py）"""
 import pytest
 from datetime import datetime
 from decimal import Decimal
@@ -13,10 +13,7 @@ from commands.orders import (
 )
 from errors import BusinessError
 from models import PurchaseOrder, StockMove
-from tests.factories import make_product, make_supplier, api_create_product, api_create_supplier
-from tests.helpers import uniq
-
-HEADERS = {"X-Account-ID": "1", "X-Operator": "user"}
+from tests.factories import make_product, make_supplier
 
 
 def make_purchase_order(db, items, supplier_id=None, operator="test"):
@@ -62,51 +59,13 @@ class Test创建采购单:
         moves = db.query(StockMove).filter(StockMove.source_id == order.id).all()
         assert len(moves) > 0
 
-    def test_api_create_success(self, client):
-        sid, _ = api_create_supplier(client, HEADERS)
-        pid, _ = api_create_product(client, HEADERS)
-        amount = 3 * 15  # 不含税合计
-        resp = client.post("/api/invoices/quick", json={
-            "invoice_no": uniq("INV-IN-API"), "direction": "in", "invoice_type": "ordinary",
-            "amount_with_tax": str(amount), "tax_rate": "0", "tax_amount": "0",
-            "counterparty_name": "测试供应商", "seller_name": "测试供应商", "buyer_name": "本公司",
-            "issue_date": "2026-06-01", "purchase_order_action": "auto_create",
-            "items": [{"product_id": pid, "quantity": 3, "unit_price": "15", "tax_rate": "0"}],
-        }, headers=HEADERS)
-        assert resp.status_code in (200, 201), f"采购失败: {resp.text}"
-        data = resp.json()["data"]
-        assert data["related_order_type"] == "purchase_order"
-        assert data["related_order_id"] is not None
-
-
-class Test查询采购单:
-    """查询采购单 — 列表与详情"""
-
-    def test_get_created_purchase(self, client):
-        sid, _ = api_create_supplier(client, HEADERS)
-        pid, _ = api_create_product(client, HEADERS)
-        amount = 5 * 10  # 不含税合计
-        resp = client.post("/api/invoices/quick", json={
-            "invoice_no": uniq("INV-IN-GET"), "direction": "in", "invoice_type": "ordinary",
-            "amount_with_tax": str(amount), "tax_rate": "0", "tax_amount": "0",
-            "counterparty_name": "测试供应商", "seller_name": "测试供应商", "buyer_name": "本公司",
-            "issue_date": "2026-06-01", "purchase_order_action": "auto_create",
-            "items": [{"product_id": pid, "quantity": 5, "unit_price": "10", "tax_rate": "0"}],
-        }, headers=HEADERS)
-        assert resp.status_code in (200, 201), f"采购失败: {resp.text}"
-        purchase_id = resp.json()["data"]["related_order_id"]
-        resp2 = client.get(f"/api/purchases/{purchase_id}", headers=HEADERS)
-        assert resp2.status_code == 200
-
 
 class Test取消采购单:
     """取消采购单 — 成功与错误路径"""
 
-    def test_cancel_not_found(self, db, client):
+    def test_cancel_not_found(self, db):
         with pytest.raises(BusinessError, match="ORDER_NOT_FOUND|不存在"):
             dispatch(CancelOrder(order_type="purchase", account_id=1, operator="test", order_id=99999), db)
-        resp = client.put("/api/purchases/99999", json={"status": "cancelled"}, headers=HEADERS)
-        assert resp.status_code in (400, 404)
 
     def test_cancel_already_cancelled(self, db):
         p = make_product(db, 1, track_inventory=False)
@@ -117,7 +76,7 @@ class Test取消采购单:
         with pytest.raises(BusinessError):
             dispatch(CancelOrder(order_type="purchase", account_id=1, operator="test", order_id=order.id), db)
 
-    def test_cancel_success(self, db, client):
+    def test_cancel_success(self, db):
         p = make_product(db, 1, track_inventory=False, purchase_price=Decimal("10"))
         s = make_supplier(db, 1)
         items = [{"product_id": p.id, "quantity_l1": 3, "unit_price_l1": 10, "tax_rate_l1": 0.13}]
@@ -125,29 +84,13 @@ class Test取消采购单:
         result = dispatch(CancelOrder(order_type="purchase", account_id=1, operator="test", order_id=order.id), db)
         assert result.status == "cancelled"
 
-        sid, _ = api_create_supplier(client, HEADERS)
-        pid, _ = api_create_product(client, HEADERS)
-        amount = 1 * 10  # 不含税合计
-        resp = client.post("/api/invoices/quick", json={
-            "invoice_no": uniq("INV-IN-CNL"), "direction": "in", "invoice_type": "ordinary",
-            "amount_with_tax": str(amount), "tax_rate": "0", "tax_amount": "0",
-            "counterparty_name": "测试供应商", "seller_name": "测试供应商", "buyer_name": "本公司",
-            "issue_date": "2026-06-01", "purchase_order_action": "auto_create",
-            "items": [{"product_id": pid, "quantity": 1, "unit_price": "10", "tax_rate": "0"}],
-        }, headers=HEADERS)
-        purchase_id = resp.json()["data"]["related_order_id"]
-        resp2 = client.put(f"/api/purchases/{purchase_id}", json={"status": "cancelled"}, headers=HEADERS)
-        assert resp2.status_code == 200
-
 
 class Test删除采购单:
     """删除采购单 — 成功与错误路径"""
 
-    def test_delete_not_found(self, db, client):
+    def test_delete_not_found(self, db):
         with pytest.raises(BusinessError, match="ORDER_NOT_FOUND|不存在"):
             dispatch(DeleteOrder(order_type="purchase", account_id=1, operator="test", order_id=99999), db)
-        resp = client.delete("/api/purchases/99999", headers=HEADERS)
-        assert resp.status_code in (400, 403, 404)
 
     def test_delete_success(self, db):
         p = make_product(db, 1, track_inventory=False)
@@ -157,32 +100,15 @@ class Test删除采购单:
         result = dispatch(DeleteOrder(order_type="purchase", account_id=1, operator="test", order_id=order.id), db)
         assert result is True
 
-    def test_delete_with_items_blocked(self, client):
-        sid, _ = api_create_supplier(client, HEADERS)
-        pid, _ = api_create_product(client, HEADERS)
-        amount = 1 * 10  # 不含税合计
-        resp = client.post("/api/invoices/quick", json={
-            "invoice_no": uniq("INV-IN-DL"), "direction": "in", "invoice_type": "ordinary",
-            "amount_with_tax": str(amount), "tax_rate": "0", "tax_amount": "0",
-            "counterparty_name": "测试供应商", "seller_name": "测试供应商", "buyer_name": "本公司",
-            "issue_date": "2026-06-01", "purchase_order_action": "auto_create",
-            "items": [{"product_id": pid, "quantity": 1, "unit_price": "10", "tax_rate": "0"}],
-        }, headers=HEADERS)
-        purchase_id = resp.json()["data"]["related_order_id"]
-        resp2 = client.post(f"/api/purchases/{purchase_id}/cancel", headers=HEADERS)
-        assert resp2.status_code == 200
-
 
 class Test更新采购单:
     """更新采购单 — 商品变更与字段变更"""
 
-    def test_update_not_found(self, db, client):
+    def test_update_not_found(self, db):
         with pytest.raises(BusinessError, match="ORDER_NOT_FOUND|不存在"):
             dispatch(UpdateOrderItems(order_type="purchase", account_id=1, operator="test", order_id=99999, items=[]), db)
         with pytest.raises(BusinessError, match="ORDER_NOT_FOUND|不存在"):
             dispatch(UpdateOrderFields(order_type="purchase", account_id=1, operator="test", order_id=99999, notes="test"), db)
-        resp = client.put("/api/purchases/99999", json={"notes": "测试"}, headers=HEADERS)
-        assert resp.status_code in (400, 404)
 
     def test_update_duplicate_products(self, db):
         p = make_product(db, 1, track_inventory=False)
@@ -228,18 +154,3 @@ class Test更新采购单:
         ), db)
         assert result.notes == "更新备注"
         assert result.payment_status == "unpaid"
-
-    def test_update_status_to_cancelled(self, client):
-        sid, _ = api_create_supplier(client, HEADERS)
-        pid, _ = api_create_product(client, HEADERS)
-        amount = 2 * 10  # 不含税合计
-        resp = client.post("/api/invoices/quick", json={
-            "invoice_no": uniq("INV-IN-UPD"), "direction": "in", "invoice_type": "ordinary",
-            "amount_with_tax": str(amount), "tax_rate": "0", "tax_amount": "0",
-            "counterparty_name": "测试供应商", "seller_name": "测试供应商", "buyer_name": "本公司",
-            "issue_date": "2026-06-01", "purchase_order_action": "auto_create",
-            "items": [{"product_id": pid, "quantity": 2, "unit_price": "10", "tax_rate": "0"}],
-        }, headers=HEADERS)
-        purchase_id = resp.json()["data"]["related_order_id"]
-        resp2 = client.put(f"/api/purchases/{purchase_id}", json={"status": "cancelled"}, headers=HEADERS)
-        assert resp2.status_code == 200

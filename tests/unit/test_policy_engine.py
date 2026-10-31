@@ -116,19 +116,6 @@ def test_calculate_vat_general_taxpayer_zero_input():
 
 
 @pytest.mark.golden
-def test_calculate_vat_general_taxpayer_surcharge():
-    """一般纳税人：增值税计算（附加税已由 SurchargeDeclaration L1 录入替代）"""
-    result = calculate_vat(
-        profile=_general_profile(),
-        total_revenue_l1=Decimal('100000'),
-        input_tax_l1=Decimal('8000'),
-        output_tax_l1=Decimal('13000'),
-    )
-    # 应纳税额 = 5000
-    assert result.tax_payable == Decimal('5000.00')
-
-
-@pytest.mark.golden
 def test_calculate_vat_general_taxpayer_carry_forward():
     """一般纳税人：结转到下期抵扣"""
     result = calculate_vat(

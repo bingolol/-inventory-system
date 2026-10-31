@@ -200,14 +200,13 @@ def _register_cleanup_entry(repo: Path) -> Path:
     """在临时仓库登记一条存量豁免，并提交一个仍带违规的登记文件。"""
     allowlist_path = repo / "tests" / "guard" / "allowlist.py"
     text = allowlist_path.read_text(encoding="utf-8")
-    marker = "CLEANUP_ENTRIES: tuple[CleanupEntry, ...] = ()"
+    marker = "CLEANUP_ENTRIES: tuple[CleanupEntry, ...] = ("
     assert marker in text
     allowlist_path.write_text(text.replace(
         marker,
         "CLEANUP_ENTRIES: tuple[CleanupEntry, ...] = (\n"
         "    CleanupEntry(rule='G-01', path='tests/e2e/legacy_demo.py',\n"
-        "                 ticket='#58', reason='存量豁免', max_count=1),\n"
-        ")",
+        "                 ticket='#58', reason='存量豁免', max_count=1),",
     ), encoding="utf-8", newline="\n")
     legacy = repo / "tests" / "e2e" / "legacy_demo.py"
     legacy.parent.mkdir(parents=True, exist_ok=True)
