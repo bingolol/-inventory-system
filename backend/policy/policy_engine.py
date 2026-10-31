@@ -72,7 +72,7 @@ def calculate_vat(
 
         tax_payable_gross = _d(output_tax_l1).quantize(Q2, rounding=ROUND_HALF_UP)
         tax_rate = (
-            (tax_payable_gross / total_revenue_l1).quantize(Decimal("0.01"))
+            (tax_payable_gross / total_revenue_l1).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
             if total_revenue_l1 != 0
             else Decimal("0")
         )

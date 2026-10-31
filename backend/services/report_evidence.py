@@ -1,6 +1,6 @@
 """版本资料的读取与状态；上传原件不等于成功回执或缴款。"""
 from datetime import date, timedelta
-from decimal import Decimal
+from decimal import Decimal, ROUND_HALF_UP
 
 from sqlalchemy.orm import Session
 
@@ -82,7 +82,7 @@ def external_results(evidence: list[dict]) -> dict:
         if item['kind'] == 'payment_receipt':
             if facts['outcome'] == 'success':
                 paid.append({'evidence_id': item['id'], 'tax_kind': facts['tax_kind'], 'receipt_no': facts['receipt_no'],
-                    'paid_on': facts['occurred_on'], 'amount': str((_d(facts['amount']) * (10000 if facts['amount_unit'] == '万元' else 1)).quantize(Q2))})
+                    'paid_on': facts['occurred_on'], 'amount': str((_d(facts['amount']) * (10000 if facts['amount_unit'] == '万元' else 1)).quantize(Q2, rounding=ROUND_HALF_UP))})
             else:
                 failed_payments = True
     for scope, events in receipt_events.items():

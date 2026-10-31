@@ -1,7 +1,7 @@
 """固定报表版本的季度资产及四类所得税金额对照，不推定纳税资格。"""
 import calendar
 from datetime import datetime
-from decimal import Decimal
+from decimal import Decimal, ROUND_HALF_UP
 from sqlalchemy.orm import Session
 
 from crud.finance._snapshot import LedgerSnapshot
@@ -31,7 +31,7 @@ def asset_quarter_metrics(db: Session, account_id: int, report_end: str) -> list
 
 
 def _rmb(value, unit: str) -> Decimal | None:
-    return (_d(value) * (10000 if unit == '万元' else 1)).quantize(Q2) if value is not None else None
+    return (_d(value) * (10000 if unit == '万元' else 1)).quantize(Q2, rounding=ROUND_HALF_UP) if value is not None else None
 
 
 def review_history_rows(version_snapshot: dict, current: dict, review: dict) -> list[dict]:

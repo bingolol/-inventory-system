@@ -37,6 +37,15 @@ def tax_from_rate(amount, tax_rate) -> Decimal:
     return (_d(amount) * _d(tax_rate)).quantize(Q2, rounding=ROUND_HALF_UP)
 
 
+def line_amount_from(quantity, unit_price) -> Decimal:
+    """明细行金额：行金额 = 数量 × 单价，ROUND_HALF_UP。
+
+    全系统唯一实现：会计引擎行规范化、订单 intake、库存成本等
+    数量×单价形态一律经此函数，不得自带无 rounding 的 quantize。
+    """
+    return (_d(quantity) * _d(unit_price)).quantize(Q2, rounding=ROUND_HALF_UP)
+
+
 def with_tax_from(amount_without_tax, tax_amount) -> Decimal:
     """含税合成：含税金额 = 不含税金额 + 税额，ROUND_HALF_UP。"""
     return (_d(amount_without_tax) + _d(tax_amount)).quantize(Q2, rounding=ROUND_HALF_UP)
