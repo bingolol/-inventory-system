@@ -250,6 +250,8 @@ class SaleReturnCreate(BaseModel):
     return_date: str = Field(..., description="退货业务日期 YYYY-MM-DD")
     reason: str = Field(default="", max_length=500, description="退货原因")
     items: List[ReturnItemCreate] = Field(..., min_length=1)
+    red_invoice_id: Optional[int] = Field(
+        None, description="已取得的红字发票ID；提供时税额以红票行税额为准")
 
 
 class PurchaseReturnCreate(BaseModel):

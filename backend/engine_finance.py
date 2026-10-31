@@ -10,13 +10,20 @@ import models
 from finance_integration import post_journal, reverse_journal
 from operation_result import EntityType
 from utils import Q2
-from utils.price import line_tax_fallback_allowed
 # BR-27: 税额是实体字段，引擎只读不推导
+from domain.line_tax import LineTax, require_balanced, resolve_line_tax, summarize_lines
 from errors import BusinessError, ErrorCode
 from enums import OrderStatus
 from lineage import reads, TIER_L3
 from policy.vat_facts import VAT_GENERAL_DEFAULT_RATE, VAT_SMALL_SCALE_SYNDICATED_RATE
 from services.taxpayer_history import resolve_identity_record
+
+
+def _raise_purchase_line_mismatch(item):
+    raise BusinessError(
+        code=ErrorCode.VALIDATION_ERROR,
+        data={"details": f"商品 {item.product_id} 行不含税+行税额≠行含税"},
+    )
 
 
 class FinanceEngine:
@@ -105,21 +112,19 @@ class FinanceEngine:
             for item in items
         )
         if has_evidence:
-            line_tax = sum(
-                (Decimal(str(item.tax_amount_l1)) for item in items), Decimal("0")
-            ).quantize(Q2)
-            line_gross = sum(
-                (Decimal(str(item.amount_with_tax_l1)) for item in items), Decimal("0")
-            ).quantize(Q2)
+            values = []
             for item in items:
-                line_net = Decimal(str(item.total_price_l1))
-                line_tax_item = Decimal(str(item.tax_amount_l1))
-                line_gross_item = Decimal(str(item.amount_with_tax_l1))
-                if (line_net + line_tax_item).quantize(Q2) != line_gross_item.quantize(Q2):
-                    raise BusinessError(
-                        code=ErrorCode.VALIDATION_ERROR,
-                        data={"details": f"商品 {item.product_id} 行不含税+行税额≠行含税"},
-                    )
+                value = LineTax(
+                    net=Decimal(str(item.total_price_l1)),
+                    tax=Decimal(str(item.tax_amount_l1)),
+                    gross=Decimal(str(item.amount_with_tax_l1)),
+                )
+                require_balanced(
+                    value,
+                    on_mismatch=lambda line, it=item: _raise_purchase_line_mismatch(it),
+                )
+                values.append(value)
+            line_tax, line_gross = summarize_lines(values)[1:]
             if line_tax != header_tax or line_gross != Decimal(str(order.total_price_l1)).quantize(Q2):
                 raise BusinessError(
                     code=ErrorCode.VALIDATION_ERROR,
@@ -129,14 +134,29 @@ class FinanceEngine:
                     )},
                 )
             return
-        if header_tax_value is None:
-            raise BusinessError(code=ErrorCode.ORDER_LINE_TAX_DETAIL_REQUIRED)
-        if not line_tax_fallback_allowed(len(items), header_tax_value):
-            raise BusinessError(code=ErrorCode.ORDER_LINE_TAX_DETAIL_REQUIRED)
+        resolve_line_tax(
+            None,
+            line_count=len(items),
+            header_tax=header_tax_value,
+            missing_code=ErrorCode.PURCHASE_LINE_TAX_DETAIL_REQUIRED,
+            missing_data={},
+        )
+
+    def purchase_cost_basis(self, order, config=None):
+        """采购成本前置的唯一入口：行税额证据、抵扣判定与成本口径一次取齐。"""
+        self.require_known_line_tax_allocation(order)
+        if config is None:
+            config = self._account_config(order.purchase_date_l1)
+        enable_vat = self.input_vat_deductible(order, config)
+        costs = None if enable_vat else self._non_deductible_purchase_costs(order)
+        return enable_vat, costs
 
     def non_deductible_purchase_costs(self, order):
         """按票面行含税额取不可抵扣成本；缺行税额时仅单行/零税额多行可兜底。"""
         self.require_known_line_tax_allocation(order)
+        return self._non_deductible_purchase_costs(order)
+
+    def _non_deductible_purchase_costs(self, order):
         items = sorted(order.items, key=lambda item: item.id)
         if all(item.amount_with_tax_l1 is not None for item in items):
             costs = [Decimal(str(item.amount_with_tax_l1)).quantize(Q2) for item in items]
@@ -158,10 +178,8 @@ class FinanceEngine:
                 code=ErrorCode.VALIDATION_ERROR,
                 data={"details": "采购单无明细，无法生成凭证"}
             )
-        self.require_known_line_tax_allocation(order)
-
         config = self._account_config(order.purchase_date_l1)
-        enable_vat = self.input_vat_deductible(order, config)
+        enable_vat, gross_costs = self.purchase_cost_basis(order, config)
         config["enable_vat_deduction"] = enable_vat
 
         if order.total_price_l1 is None:
@@ -176,8 +194,6 @@ class FinanceEngine:
 
         items = []
         ordered_items = sorted(order.items, key=lambda item: item.id)
-        gross_costs = (None if enable_vat else
-                       self.non_deductible_purchase_costs(order))
         for index, item in enumerate(ordered_items):
             product = self.db.query(models.Product).filter(
                 models.Product.id == item.product_id,

@@ -1,0 +1,259 @@
+"""发票更新：整票税率摘要可清空（#103）、行明细更正（#102）。"""
+import uuid
+from decimal import Decimal
+
+from factories import api_create_product
+from models import Invoice, OperationLog
+from test_purchase_invoice_vat import _headers, _switch_to_general
+
+
+def _create_manual_invoice(client, *, tax_rate='0.13', net='100.00',
+                           tax='13.00', gross='113.00'):
+    response = client.post('/api/invoices', headers=_headers(), json={
+        'invoice_no': f'UPD-{uuid.uuid4().hex[:10]}',
+        'direction': 'in',
+        'invoice_type': 'ordinary',
+        'tax_rate': tax_rate,
+        'amount_without_tax': net,
+        'tax_amount': tax,
+        'amount_with_tax': gross,
+        'counterparty_name': '虚构供应商',
+        'issue_date': '2026-06-15',
+    })
+    assert response.status_code == 200, response.text
+    return response.json()['data']['id']
+
+
+def _line_items(product_a, product_b, *, tax_b='6.00', gross_b='106.00'):
+    return [
+        {'product_id': product_a, 'quantity': 1, 'unit_price': '100.00',
+         'tax_rate': '0.13', 'tax_amount': '13.00', 'amount_with_tax': '113.00'},
+        {'product_id': product_b, 'quantity': 2, 'unit_price': '50.00',
+         'tax_rate': '0.06', 'tax_amount': tax_b, 'amount_with_tax': gross_b},
+    ]
+
+
+def _posted_purchase_invoice(client):
+    _switch_to_general(client)
+    product_a, _ = api_create_product(client, _headers())
+    product_b, _ = api_create_product(client, _headers())
+    payload = {
+        'invoice_no': f'UPD-POSTED-{uuid.uuid4().hex[:10]}',
+        'direction': 'in', 'invoice_type': 'special',
+        'amount_with_tax': '219.00', 'tax_amount': '19.00', 'tax_rate': None,
+        'counterparty_name': '虚构供应商', 'seller_name': '虚构供应商',
+        'buyer_name': '本账本', 'issue_date': '2026-06-15',
+        'purchase_order_action': 'auto_create', 'payment_method': 'company',
+        'items': _line_items(product_a, product_b),
+    }
+    response = client.post('/api/invoices/quick', json=payload, headers=_headers())
+    assert response.status_code == 200, response.text
+    return response.json()['data']['id'], product_a, product_b
+
+
+# ── #103 整票税率摘要 ──────────────────────────────────────
+
+def test_tax_rate_summary_can_be_cleared_to_null(client, db):
+    invoice_id = _create_manual_invoice(client)
+
+    response = client.put(
+        f'/api/invoices/{invoice_id}', json={'tax_rate': None}, headers=_headers())
+
+    assert response.status_code == 200, response.text
+    assert response.json()['data']['tax_rate'] is None
+    db.expire_all()
+    assert db.get(Invoice, invoice_id).tax_rate_l1 is None
+
+
+def test_tax_rate_summary_can_be_set_again(client, db):
+    invoice_id = _create_manual_invoice(client, tax_rate=None)
+
+    response = client.put(
+        f'/api/invoices/{invoice_id}', json={'tax_rate': '0.06'}, headers=_headers())
+
+    assert response.status_code == 200, response.text
+    db.expire_all()
+    assert db.get(Invoice, invoice_id).tax_rate_l1 == Decimal('0.060')
+
+
+# ── #102 行明细更正 ────────────────────────────────────────
+
+def test_line_edit_replaces_lines_keeps_header_and_writes_audit(client, db):
+    invoice_id = _create_manual_invoice(
+        client, tax_rate=None, net='200.00', tax='19.00', gross='219.00')
+    product_a, _ = api_create_product(client, _headers())
+    product_b, _ = api_create_product(client, _headers())
+
+    response = client.put(
+        f'/api/invoices/{invoice_id}',
+        json={'items': _line_items(product_a, product_b)},
+        headers=_headers(),
+    )
+
+    assert response.status_code == 200, response.text
+    db.expire_all()
+    invoice = db.get(Invoice, invoice_id)
+    assert invoice.amount_without_tax_l1 == Decimal('200.00')
+    assert invoice.tax_amount_l1 == Decimal('19.00')
+    assert invoice.amount_with_tax_l1 == Decimal('219.00')
+    items = sorted(invoice.items, key=lambda item: item.id)
+    assert [(item.tax_amount_l1, item.amount_with_tax_l1) for item in items] == [
+        (Decimal('13.00'), Decimal('113.00')),
+        (Decimal('6.00'), Decimal('106.00')),
+    ]
+    log = db.query(OperationLog).filter(
+        OperationLog.entity_type == 'invoice',
+        OperationLog.entity_id == invoice_id,
+        OperationLog.operation == 'update',
+    ).order_by(OperationLog.id.desc()).first()
+    assert log is not None
+    assert '行明细' in log.detail
+    assert '2 行' in log.detail
+
+
+def test_line_edit_with_header_correction_validates_both_together(client, db):
+    invoice_id = _create_manual_invoice(
+        client, tax_rate=None, net='200.00', tax='19.00', gross='219.00')
+    product_a, _ = api_create_product(client, _headers())
+    product_b, _ = api_create_product(client, _headers())
+    items = _line_items(product_a, product_b)
+    items[1]['tax_amount'] = '1.00'
+    items[1]['amount_with_tax'] = '101.00'
+
+    response = client.put(
+        f'/api/invoices/{invoice_id}',
+        json={
+            'items': items,
+            'amount_without_tax': '200.00',
+            'tax_amount': '14.00',
+            'amount_with_tax': '214.00',
+        },
+        headers=_headers(),
+    )
+
+    assert response.status_code == 200, response.text
+    db.expire_all()
+    invoice = db.get(Invoice, invoice_id)
+    assert invoice.tax_amount_l1 == Decimal('14.00')
+    assert invoice.amount_with_tax_l1 == Decimal('214.00')
+    assert sorted(item.tax_amount_l1 for item in invoice.items) == [
+        Decimal('1.00'), Decimal('13.00')]
+
+
+def test_line_edit_rejects_header_line_mismatch_atomically(client, db):
+    invoice_id = _create_manual_invoice(
+        client, tax_rate=None, net='200.00', tax='19.00', gross='219.00')
+    product_a, _ = api_create_product(client, _headers())
+    product_b, _ = api_create_product(client, _headers())
+
+    response = client.put(
+        f'/api/invoices/{invoice_id}',
+        json={'items': _line_items(
+            product_a, product_b, tax_b='5.00', gross_b='105.00')},
+        headers=_headers(),
+    )
+
+    assert response.status_code == 422, response.text
+    assert '不平' in response.text
+    db.expire_all()
+    invoice = db.get(Invoice, invoice_id)
+    assert invoice.tax_amount_l1 == Decimal('19.00')
+    assert invoice.items == []
+
+
+def test_line_edit_rejects_missing_line_tax(client, db):
+    invoice_id = _create_manual_invoice(
+        client, tax_rate=None, net='200.00', tax='19.00', gross='219.00')
+    product_a, _ = api_create_product(client, _headers())
+    product_b, _ = api_create_product(client, _headers())
+    items = _line_items(product_a, product_b)
+    items[1].pop('tax_amount')
+
+    response = client.put(
+        f'/api/invoices/{invoice_id}', json={'items': items}, headers=_headers())
+
+    assert response.status_code == 422, response.text
+    assert response.json()['error']['code'] == 'INVOICE_LINE_TAX_DETAIL_REQUIRED'
+    db.expire_all()
+    assert db.get(Invoice, invoice_id).items == []
+
+
+def test_line_edit_allows_zero_tax_multi_line_without_line_tax(client, db):
+    invoice_id = _create_manual_invoice(
+        client, tax_rate=None, net='200.00', tax='0.00', gross='200.00')
+    product_a, _ = api_create_product(client, _headers())
+    product_b, _ = api_create_product(client, _headers())
+    items = [
+        {'product_id': product_a, 'quantity': 1, 'unit_price': '100.00',
+         'tax_rate': '0.00'},
+        {'product_id': product_b, 'quantity': 1, 'unit_price': '100.00',
+         'tax_rate': '0.00'},
+    ]
+
+    response = client.put(
+        f'/api/invoices/{invoice_id}', json={'items': items}, headers=_headers())
+
+    assert response.status_code == 200, response.text
+    db.expire_all()
+    items = sorted(db.get(Invoice, invoice_id).items, key=lambda item: item.id)
+    assert [(item.tax_amount_l1, item.amount_with_tax_l1) for item in items] == [
+        (Decimal('0.00'), Decimal('100.00')),
+        (Decimal('0.00'), Decimal('100.00')),
+    ]
+
+
+def test_line_edit_rejects_illegal_line_tax_rate(client, db):
+    invoice_id = _create_manual_invoice(
+        client, tax_rate=None, net='200.00', tax='19.00', gross='219.00')
+    product_a, _ = api_create_product(client, _headers())
+    product_b, _ = api_create_product(client, _headers())
+    items = _line_items(product_a, product_b)
+    items[1]['tax_rate'] = '0.05'
+
+    response = client.put(
+        f'/api/invoices/{invoice_id}', json={'items': items}, headers=_headers())
+
+    assert response.status_code == 422, response.text
+    assert response.json()['error']['code'] == 'RULE_VIOLATION'
+    db.expire_all()
+    assert db.get(Invoice, invoice_id).items == []
+
+
+def test_line_edit_rejects_duplicate_product_lines(client):
+    invoice_id = _create_manual_invoice(
+        client, tax_rate=None, net='200.00', tax='19.00', gross='219.00')
+    product_id, _ = api_create_product(client, _headers())
+    items = [
+        {'product_id': product_id, 'quantity': 1, 'unit_price': '100.00',
+         'tax_rate': '0.13', 'tax_amount': '13.00', 'amount_with_tax': '113.00'},
+        {'product_id': product_id, 'quantity': 1, 'unit_price': '100.00',
+         'tax_rate': '0.06', 'tax_amount': '6.00', 'amount_with_tax': '106.00'},
+    ]
+
+    response = client.put(
+        f'/api/invoices/{invoice_id}', json={'items': items}, headers=_headers())
+
+    assert response.status_code == 422, response.text
+    assert response.json()['error']['code'] == 'ORDER_DUPLICATE_PRODUCT'
+
+
+def test_line_edit_rejects_posted_invoice(client, db):
+    invoice_id, product_a, _ = _posted_purchase_invoice(client)
+    before = [(item.tax_amount_l1, item.amount_with_tax_l1)
+              for item in sorted(db.get(Invoice, invoice_id).items, key=lambda it: it.id)]
+
+    response = client.put(
+        f'/api/invoices/{invoice_id}',
+        json={'items': [{
+            'product_id': product_a, 'quantity': 1, 'unit_price': '100.00',
+            'tax_rate': '0.13', 'tax_amount': '13.00', 'amount_with_tax': '113.00',
+        }]},
+        headers=_headers(),
+    )
+
+    assert response.status_code == 409, response.text
+    assert response.json()['error']['code'] == 'INVOICE_LINE_EDIT_LOCKED'
+    db.expire_all()
+    after = [(item.tax_amount_l1, item.amount_with_tax_l1)
+             for item in sorted(db.get(Invoice, invoice_id).items, key=lambda it: it.id)]
+    assert after == before

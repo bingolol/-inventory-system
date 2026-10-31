@@ -217,6 +217,67 @@ test.describe('发票管理', () => {
       await page.locator('.el-overlay').first().click({ position: { x: 10, y: 10 } });
       await expect(dialog).not.toBeVisible();
     });
+
+    test('多税率发票留空税率并按整票税额保存', async ({ page }) => {
+      const invoiceNo = `E2E-MULTI-${Date.now()}`;
+      await page.locator('button:has-text("新增发票")').click();
+
+      const dialog = page.locator('.el-dialog').filter({ hasText: '新增发票' }).first();
+      await dialog.locator('.el-form-item', { hasText: '发票号码' }).locator('input').fill(invoiceNo);
+      await dialog.locator('.el-form-item', { hasText: '对方名称' }).locator('input').fill('虚构多税率客户');
+      const dateInput = dialog.locator('.el-form-item', { hasText: '开票日期' }).locator('input');
+      await dateInput.fill('2026-10-20');
+      await dateInput.press('Enter');
+
+      await expect(dialog.locator('.multi-rate-hint')).toHaveText('多税率');
+      await dialog.locator('.el-form-item', { hasText: '价税合计' }).locator('.el-input__inner').fill('219.00');
+      await dialog.locator('.el-form-item', { hasText: '整票税额' }).locator('.el-input__inner').fill('19.00');
+
+      const [saveResponse] = await Promise.all([
+        page.waitForResponse(response =>
+          response.url().endsWith('/api/invoices') && response.request().method() === 'POST'),
+        dialog.getByRole('button', { name: '保存' }).click(),
+      ]);
+      expect(saveResponse.ok(), await saveResponse.text()).toBe(true);
+      const saved = (await saveResponse.json()).data;
+      expect(saved.tax_rate).toBeNull();
+      expect(saved.amount_with_tax).toBe(219);
+      await expect(dialog).toBeHidden();
+    });
+  });
+
+  // ========== 红字发票 ==========
+  test.describe('红字发票', () => {
+    test('选择原票后展示逐行已红冲/剩余并可选具体原行', async ({ page }) => {
+      await page.locator('button:has-text("红字发票")').click();
+      const dialog = page.locator('.el-dialog').filter({ hasText: '红字发票录入' }).first();
+      await expect(dialog).toBeVisible();
+
+      const originalSelect = dialog.locator('.el-form-item', { hasText: '原蓝票' }).locator('.el-select');
+      await originalSelect.click();
+      const options = page.locator('.el-select-dropdown:visible li');
+      await expect(options.first()).toBeVisible();
+      const [detailResponse] = await Promise.all([
+        page.waitForResponse(response =>
+          /\/api\/invoices\/\d+$/.test(new URL(response.url()).pathname)
+          && response.request().method() === 'GET'),
+        options.first().click(),
+      ]);
+      expect(detailResponse.ok(), await detailResponse.text()).toBe(true);
+
+      await expect(dialog.locator('.red-summary')).toContainText('已入账红冲');
+      await expect(dialog.locator('.red-summary')).toContainText('未红冲');
+      const linesTable = dialog.locator('.red-lines');
+      await expect(linesTable.locator('th:has-text("已红冲")')).toBeVisible();
+      await expect(linesTable.locator('th:has-text("剩余可冲")')).toBeVisible();
+      const rows = linesTable.locator('.el-table__row');
+      await expect(rows.first()).toBeVisible();
+      await expect(rows.first()).toContainText('件 / ¥');
+      const qtyInput = rows.first().locator('.el-input__inner').first();
+      await expect(qtyInput).toBeDisabled();
+      await rows.first().locator('.el-checkbox').first().click();
+      await expect(qtyInput).not.toBeDisabled();
+    });
   });
 
   // ========== 编辑发票 ==========

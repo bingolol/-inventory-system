@@ -26,7 +26,7 @@ from .order import (
 )
 
 from .invoice import (
-    InvoiceBase, InvoiceCreate, InvoiceUpdate, InvoiceOut,
+    InvoiceBase, InvoiceCreate, InvoiceUpdate, InvoiceItemOut, InvoiceOut,
     InvoiceQuickCreate, InvoiceList, InvoiceWithFixedAssetCreate,
     FixedAssetBlock,
     DeriveAmountsLineInput, DeriveAmountsRequest,
@@ -82,7 +82,7 @@ __all__ = [
     "InventoryOut", "InventoryAdjust", "InventoryApprove",
     "ReturnItemCreate", "SaleReturnCreate", "PurchaseReturnCreate",
     # invoice
-    "InvoiceBase", "InvoiceCreate", "InvoiceUpdate", "InvoiceOut",
+    "InvoiceBase", "InvoiceCreate", "InvoiceUpdate", "InvoiceItemOut", "InvoiceOut",
     "InvoiceQuickCreate", "InvoiceList", "InvoiceWithFixedAssetCreate",
     "DeriveAmountsLineInput", "DeriveAmountsRequest",
     "DeriveAmountsLineResult", "DeriveAmountsResponse",

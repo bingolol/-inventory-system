@@ -15,6 +15,7 @@ from typing import Any, Dict, List, Optional, Tuple
 import models
 from crud.base import gen_order_no
 from crud.products import get_product
+from domain.line_tax import LineTax, require_balanced
 from domain.sale_order import SaleOrderDomain
 from engine_finance import FinanceEngine
 from enums import OrderStatus, OrderType, PaymentMethod, PaymentStatus
@@ -24,6 +25,16 @@ from policy.entity_profile import vat_deduction_enabled
 from rules import enforce_rules
 from utils import _d, Q2
 from utils.price import tax_from_rate, line_amount_from
+
+
+def _raise_order_line_mismatch(product_id, line):
+    raise BusinessError(
+        code=ErrorCode.VALIDATION_ERROR,
+        data={"details": (
+            f"商品 {product_id} 行不含税 {line.net} + 行税额 "
+            f"{line.tax} ≠ 行含税 {line.gross}"
+        )},
+    )
 
 
 # ═══════════════════════════════════════════════════════════
@@ -369,16 +380,17 @@ class OrderIntake:
             line_tax = it.get("tax_amount_l1")
             line_gross = it.get("amount_with_tax_l1")
             if line_tax is not None:
-                line_tax = _d(line_tax).quantize(Q2)
-                line_gross = _d(line_gross).quantize(Q2)
-                if (line_total + line_tax).quantize(Q2) != line_gross:
-                    raise BusinessError(
-                        code=ErrorCode.VALIDATION_ERROR,
-                        data={"details": (
-                            f"商品 {it['product_id']} 行不含税 {line_total} + 行税额 "
-                            f"{line_tax} ≠ 行含税 {line_gross}"
-                        )},
-                    )
+                value = LineTax(
+                    net=line_total,
+                    tax=_d(line_tax).quantize(Q2),
+                    gross=_d(line_gross).quantize(Q2),
+                )
+                require_balanced(
+                    value,
+                    on_mismatch=lambda line, pid=it['product_id']: _raise_order_line_mismatch(pid, line),
+                )
+                line_tax = value.tax
+                line_gross = value.gross
             items_data.append({
                 "product_id": it["product_id"],
                 "quantity_l1": it["quantity_l1"],

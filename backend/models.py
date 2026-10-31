@@ -374,6 +374,35 @@ class StockMove(Base):
     created_at = Column(DateTime, default=datetime.now, comment="创建时间")
 
 
+class ReturnAllocation(Base):
+    """退货累计分摊依据与结果（#104）；每次退货一行，可追溯、可幂等。"""
+    __tablename__ = "return_allocations"
+
+    id = Column(Integer, primary_key=True)
+    account_id = Column(Integer, ForeignKey("accounts.id"), nullable=False, index=True)
+    order_type = Column(String(20), nullable=False, comment="purchase_order/sale_order")
+    order_id = Column(Integer, nullable=False, index=True)
+    product_id = Column(Integer, nullable=False, index=True)
+    return_id = Column(Integer, nullable=False, comment="本次退货/红冲的来源ID")
+    return_date = Column(Date, nullable=False)
+    quantity = Column(Numeric(12, 0), nullable=False, default=Decimal("0"))
+    original_quantity = Column(Numeric(12, 0), nullable=False, default=Decimal("0"))
+    cumulative_quantity = Column(Numeric(12, 0), nullable=False, default=Decimal("0"))
+    original_cost = Column(Numeric(14, 2), nullable=False, default=Decimal("0"))
+    prior_cost = Column(Numeric(14, 2), nullable=False, default=Decimal("0"))
+    current_cost = Column(Numeric(14, 2), nullable=False, default=Decimal("0"))
+    original_tax = Column(Numeric(14, 2), nullable=False, default=Decimal("0"))
+    prior_tax = Column(Numeric(14, 2), nullable=False, default=Decimal("0"))
+    current_tax = Column(Numeric(14, 2), nullable=False, default=Decimal("0"))
+    basis_json = Column(JSON, nullable=True, comment="分摊依据：比例、舍入、原流水/原票行")
+    created_at = Column(DateTime, default=datetime.now)
+
+    __table_args__ = (
+        UniqueConstraint('account_id', 'order_type', 'order_id', 'product_id', 'return_id',
+                         name='uix_return_allocation_source'),
+    )
+
+
 class OperationLog(Base):
     __tablename__ = "operation_logs"
 
@@ -445,6 +474,12 @@ class Invoice(Base):
     related_order_type = Column(String(20), nullable=True, comment="关联订单类型: sale_order/purchase_order/expense/fixed_asset")
     related_original_invoice_id = Column(Integer, nullable=True, comment="红字发票关联的原发票ID")
     is_normal_invoice = Column(Boolean, default=True, nullable=False, comment="真=普通发票，假=红冲发票")
+    change_type_l1 = Column(String(20), nullable=False, default="normal", info={"tier": "L1", "source": "external"}, comment="[L1-外部] 变更类型: normal/correction/return/allowance")
+    original_business_date_l1 = Column(Date, nullable=True, info={"tier": "L1", "source": "external"}, comment="[L1-外部] 原业务发生日期")
+    change_date_l1 = Column(Date, nullable=True, info={"tier": "L1", "source": "external"}, comment="[L1-外部] 实际退货/折让日期")
+    booked_date_l1 = Column(Date, nullable=True, info={"tier": "L2", "source": "engine"}, comment="[L2-计算] 红冲实际记账日期")
+    review_status_l1 = Column(String(20), nullable=False, default="not_required", info={"tier": "L2", "source": "engine"}, comment="[L2-计算] 红票复核状态: not_required/pending/confirmed")
+    review_reason_l1 = Column(Text, default="", info={"tier": "L2", "source": "engine"}, comment="[L2-计算] 待核原因")
     is_reversed = Column(Boolean, default=False, comment="是否已被冲红")
     reversed_at = Column(DateTime, nullable=True, comment="冲红时间")
     notes = Column(Text, default="", comment="备注")
@@ -474,12 +509,15 @@ class InvoiceItem(Base):
     total_price_l1 = Column(Numeric(12, 2), nullable=False, comment="[L1-外部] 不含税小计", info={"tier":"L1","source":"external"})
     tax_amount_l1 = Column(Numeric(12, 2), nullable=True, comment="[L1-外部] 票面行税额；旧票为空", info={"tier":"L1","source":"external"})
     amount_with_tax_l1 = Column(Numeric(12, 2), nullable=True, comment="[L1-外部] 票面行含税金额；旧票为空", info={"tier":"L1","source":"external"})
+    original_invoice_item_id = Column(Integer, ForeignKey("invoice_items.id"), nullable=True, index=True, comment="红字行对应的原蓝票行ID")
 
     invoice = relationship("Invoice", back_populates="items")
     product = relationship("Product")
+    original_item = relationship("InvoiceItem", remote_side=[id], foreign_keys=[original_invoice_item_id])
 
     __table_args__ = (
-        UniqueConstraint('invoice_id', 'product_id', name='uix_invoice_item_product'),
+        # 红票同一原行每张票只允许一行；普通票全为空不受影响
+        UniqueConstraint('invoice_id', 'original_invoice_item_id', name='uix_invoice_item_original'),
     )
 
 

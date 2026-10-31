@@ -13,10 +13,11 @@ from schemas.expense import ExpenseCreate
 from schemas.payment import PaymentCreate
 from schemas.receipt import ReceiptCreate
 from schemas.personal_advance import PersonalAdvanceCreate
+from domain.line_tax import resolve_line_tax
 from services.intake_business import validate_business, last_move_id, voucher_summary
 from services.payable_status import recalculate_payment_status
 from utils import Q2
-from utils.price import line_tax_fallback_allowed, line_amount_from
+from utils.price import line_amount_from
 from decimal import Decimal, ROUND_HALF_UP
 
 def run_business(db: Session, account_id: int, operator: str, intake: models.InvoiceIntake,
@@ -52,16 +53,13 @@ def run_business(db: Session, account_id: int, operator: str, intake: models.Inv
         items = []
         for index, it in enumerate(f.items, start=1):
             line_gross = line_amount_from(it.quantity, it.unit_price)
-            if it.tax_amount is None:
-                if not line_tax_fallback_allowed(len(f.items), f.tax_amount):
-                    raise BusinessError(
-                        code=ErrorCode.INVOICE_LINE_TAX_DETAIL_REQUIRED,
-                        data={'line': index},
-                    )
-                line_tax = f.tax_amount.quantize(Q2)
-            else:
-                line_tax = it.tax_amount.quantize(Q2)
-            line_net = (line_gross - line_tax).quantize(Q2)
+            line_tax = resolve_line_tax(
+                it.tax_amount,
+                line_count=len(f.items),
+                header_tax=f.tax_amount,
+                line_index=index,
+            )
+            line_net = (line_gross - line_tax).quantize(Q2, rounding=ROUND_HALF_UP)
             if line_net < 0:
                 raise BusinessError(
                     code=ErrorCode.INTAKE_LINE_TAX_CONFLICT,

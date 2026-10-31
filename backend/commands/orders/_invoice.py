@@ -28,6 +28,8 @@ from lineage import reads, writes, TIER_L1, TIER_L3
 from policy.entity_profile import build_profile
 from crud.invoice_linkage import validate_link_target
 from rules import enforce_rules
+from services.accounting_periods import is_period_closed, period_label
+from services.red_invoice import prepare_red_invoice, red_covers_original
 
 from . import _cascade
 from . import _invoice_orders
@@ -85,6 +87,11 @@ class CreateInvoice(Command):
     related_order_type: Optional[str] = None
     related_original_invoice_id: Optional[int] = None
     is_normal_invoice: bool = True
+    change_type: Optional[str] = None
+    original_business_date: Any = None
+    change_date: Any = None
+    review_status: Optional[str] = None
+    review_reason: Optional[str] = None
     notes: str = ""
     items: List[dict] = field(default_factory=list)
     sale_order_action: Optional[str] = None
@@ -116,22 +123,76 @@ class CreateInvoiceHandler(CommandHandler):
                 code=ErrorCode.INVOICE_DUPLICATE_NUMBER,
                 data={"invoice_number": cmd.invoice_no}
             )
-        dup_pids = [pid for pid, cnt in Counter(it['product_id'] for it in cmd.items).items() if cnt > 1]
-        if dup_pids:
-            raise BusinessError(code=ErrorCode.ORDER_DUPLICATE_PRODUCT, data={"product_ids": dup_pids})
+        is_red = (not cmd.is_normal_invoice) or cmd.related_original_invoice_id is not None
+        if not is_red:
+            dup_pids = [pid for pid, cnt in Counter(it['product_id'] for it in cmd.items).items() if cnt > 1]
+            if dup_pids:
+                raise BusinessError(code=ErrorCode.ORDER_DUPLICATE_PRODUCT, data={"product_ids": dup_pids})
+            if any(it['quantity'] <= 0 for it in cmd.items):
+                raise BusinessError(
+                    code=ErrorCode.VALIDATION_ERROR,
+                    data={"details": "普通发票行数量必须大于 0"},
+                )
+        else:
+            linked_ids = [it.get('original_invoice_item_id') for it in cmd.items]
+            duplicated = [oid for oid, cnt in Counter(
+                oid for oid in linked_ids if oid is not None).items() if cnt > 1]
+            if duplicated:
+                raise BusinessError(
+                    code=ErrorCode.VALIDATION_ERROR,
+                    data={"details": f"红字发票重复关联同一原票行: {duplicated}"},
+                )
         validate_link_target(db, cmd.account_id, cmd.related_order_type, cmd.related_order_id)
         _engine.validate_invoice_amounts(
             amount_without_tax=cmd.amount_without_tax,
             tax_amount=cmd.tax_amount,
             amount_with_tax=cmd.amount_with_tax
         )
-        normalized_lines = _engine.validate_invoice_line_amounts(
-            cmd.items,
-            amount_without_tax=cmd.amount_without_tax,
-            tax_amount=cmd.tax_amount,
-            amount_with_tax=cmd.amount_with_tax,
-            is_normal_invoice=cmd.is_normal_invoice,
-        )
+        red_prepared = None
+        if not is_red:
+            normalized_lines = _engine.validate_invoice_line_amounts(
+                cmd.items,
+                amount_without_tax=cmd.amount_without_tax,
+                tax_amount=cmd.tax_amount,
+                amount_with_tax=cmd.amount_with_tax,
+                is_normal_invoice=True,
+            )
+        else:
+            if not cmd.related_original_invoice_id:
+                raise BusinessError(
+                    code=ErrorCode.VALIDATION_ERROR,
+                    data={"details": "红字发票必须关联原蓝票 related_original_invoice_id"},
+                )
+            original_invoice = db.query(models.Invoice).filter(
+                models.Invoice.id == cmd.related_original_invoice_id,
+                models.Invoice.account_id == cmd.account_id,
+            ).first()
+            if not original_invoice:
+                raise BusinessError(
+                    code=ErrorCode.INVOICE_NOT_FOUND,
+                    data={"invoice_id": cmd.related_original_invoice_id},
+                )
+            if original_invoice.is_reversed:
+                raise BusinessError(
+                    code=ErrorCode.VALIDATION_ERROR,
+                    data={"details": f"原发票 {original_invoice.invoice_no} 已冲红，不能再次生成红字发票"},
+                )
+            red_prepared = prepare_red_invoice(
+                db,
+                account_id=cmd.account_id,
+                original_invoice=original_invoice,
+                items=cmd.items,
+                header_net=cmd.amount_without_tax,
+                header_tax=cmd.tax_amount,
+                header_gross=cmd.amount_with_tax,
+                change_type=cmd.change_type,
+                change_date=cmd.change_date,
+                original_business_date=cmd.original_business_date,
+                review_status=cmd.review_status,
+                review_reason=cmd.review_reason,
+                exclude_invoice_id=None,
+            )
+            normalized_lines = red_prepared['normalized_lines']
         issue_date = cmd.issue_date
         if isinstance(issue_date, str):
             try:
@@ -172,15 +233,24 @@ class CreateInvoiceHandler(CommandHandler):
             related_order_id=cmd.related_order_id,
             related_order_type=cmd.related_order_type,
             related_original_invoice_id=cmd.related_original_invoice_id,
-            is_normal_invoice=cmd.is_normal_invoice,
+            is_normal_invoice=not is_red,
+            change_type_l1=('normal' if not is_red else red_prepared['change_type']),
+            original_business_date_l1=(None if not is_red
+                                       else red_prepared['original_business_date']),
+            change_date_l1=(None if not is_red else red_prepared['change_date']),
+            review_status_l1=('not_required' if not is_red
+                              else red_prepared['review_status']),
+            review_reason_l1=('' if not is_red else red_prepared['review_reason']),
             notes=cmd.notes,
         )
         db.add(db_invoice)
         db.flush()
 
         for index, it in enumerate(cmd.items):
-            line_total = line_amount_from(it['quantity'], it['unit_price'])
             line_amounts = normalized_lines[index] if normalized_lines else {}
+            is_red_line = bool(line_amounts)
+            line_total = (line_amounts['line_net'] if is_red_line
+                          else line_amount_from(it['quantity'], it['unit_price']))
             inv_item = models.InvoiceItem(
                 invoice_id=db_invoice.id,
                 product_id=it['product_id'],
@@ -190,6 +260,8 @@ class CreateInvoiceHandler(CommandHandler):
                 total_price_l1=line_total,
                 tax_amount_l1=line_amounts.get('line_tax', it.get('tax_amount')),
                 amount_with_tax_l1=line_amounts.get('line_gross', it.get('amount_with_tax')),
+                original_invoice_item_id=line_amounts.get(
+                    'original_invoice_item_id', it.get('original_invoice_item_id')),
             )
             db.add(inv_item)
         db.flush()
@@ -245,9 +317,14 @@ class CreateInvoiceHandler(CommandHandler):
 
         db.flush()
         enforce_rules(db, ["AS-02"], {"invoice_id": db_invoice.id})
+        log_detail = (
+            f"创建发票: {db_invoice.invoice_no} ({db_invoice.direction}/{db_invoice.invoice_type})"
+            if not is_red else
+            f"创建红字发票: {db_invoice.invoice_no} (change_type={db_invoice.change_type_l1}, "
+            f"review={db_invoice.review_status_l1}, 原票={cmd.related_original_invoice_id})"
+        )
         log_op(db, cmd.account_id, "create", "invoice", db_invoice.id,
-             f"创建发票: {db_invoice.invoice_no} ({db_invoice.direction}/{db_invoice.invoice_type})",
-             operator=cmd.operator)
+             log_detail, operator=cmd.operator)
         db.flush()
         return db_invoice
 
@@ -263,6 +340,7 @@ class UpdateInvoice(Command):
     direction: Optional[str] = None
     invoice_type: Optional[str] = None
     tax_rate: Any = None
+    tax_rate_provided: bool = False
     amount_without_tax: Any = None
     tax_amount: Any = None
     amount_with_tax: Any = None
@@ -273,8 +351,64 @@ class UpdateInvoice(Command):
     certification_date: Any = None
     related_order_id: Optional[int] = None
     related_order_type: Optional[str] = None
+    change_type: Optional[str] = None
+    original_business_date: Any = None
+    change_date: Any = None
+    review_status: Optional[str] = None
+    review_reason: Optional[str] = None
     notes: Optional[str] = None
     image_url: Optional[str] = None
+    items: Optional[List[dict]] = None
+
+
+def _invoice_is_red(invoice) -> bool:
+    return (not invoice.is_normal_invoice) or invoice.related_original_invoice_id is not None
+
+
+def _require_invoice_line_edit_allowed(invoice):
+    if invoice.is_reversed or invoice.booked_date_l1 is not None:
+        raise BusinessError(
+            code=ErrorCode.INVOICE_LINE_EDIT_LOCKED,
+            data={"invoice_no": invoice.invoice_no},
+        )
+    if _invoice_is_red(invoice):
+        if invoice.review_status_l1 == "pending" and invoice.related_original_invoice_id:
+            return
+        raise BusinessError(
+            code=ErrorCode.INVOICE_LINE_EDIT_LOCKED,
+            data={"invoice_no": invoice.invoice_no},
+        )
+    if invoice.related_order_id is not None or invoice.related_original_invoice_id is not None:
+        raise BusinessError(
+            code=ErrorCode.INVOICE_LINE_EDIT_LOCKED,
+            data={"invoice_no": invoice.invoice_no},
+        )
+
+
+def _line_audit_text(rows):
+    if not rows:
+        return "空"
+    return "；".join(
+        f"商品{row['product_id']}:税额{row['tax_amount']},含税{row['amount_with_tax']}"
+        for row in rows
+    )
+
+
+def _replace_invoice_items(db, invoice, requested_items, normalized_lines):
+    invoice.items.clear()
+    db.flush()
+    for source, normalized in zip(requested_items, normalized_lines):
+        invoice.items.append(models.InvoiceItem(
+            product_id=source['product_id'],
+            quantity_l1=source['quantity'],
+            unit_price_l1=source['unit_price'],
+            tax_rate_l1=source['tax_rate'],
+            total_price_l1=normalized['line_net'],
+            tax_amount_l1=normalized['line_tax'],
+            amount_with_tax_l1=normalized['line_gross'],
+            original_invoice_item_id=source.get('original_invoice_item_id'),
+        ))
+    db.flush()
 
 
 @register(UpdateInvoice)
@@ -302,11 +436,88 @@ class UpdateInvoiceHandler(CommandHandler):
                     code=ErrorCode.INVOICE_DUPLICATE_NUMBER,
                     data={"invoice_number": cmd.invoice_no}
                 )
+        normalized_lines = None
+        red_prepared = None
+        before_lines = []
+        if cmd.items is not None:
+            _require_invoice_line_edit_allowed(invoice)
+            header_net = (cmd.amount_without_tax
+                          if cmd.amount_without_tax is not None
+                          else invoice.amount_without_tax_l1)
+            header_tax = (cmd.tax_amount
+                          if cmd.tax_amount is not None
+                          else invoice.tax_amount_l1)
+            header_gross = (cmd.amount_with_tax
+                            if cmd.amount_with_tax is not None
+                            else invoice.amount_with_tax_l1)
+            if not _invoice_is_red(invoice):
+                dup_pids = [
+                    pid for pid, cnt in Counter(it['product_id'] for it in cmd.items).items()
+                    if cnt > 1
+                ]
+                if dup_pids:
+                    raise BusinessError(
+                        code=ErrorCode.ORDER_DUPLICATE_PRODUCT,
+                        data={"product_ids": dup_pids},
+                    )
+                normalized_lines = _engine.validate_invoice_line_amounts(
+                    cmd.items,
+                    amount_without_tax=header_net,
+                    tax_amount=header_tax,
+                    amount_with_tax=header_gross,
+                    is_normal_invoice=True,
+                )
+            else:
+                original_invoice = db.query(models.Invoice).filter(
+                    models.Invoice.id == invoice.related_original_invoice_id,
+                    models.Invoice.account_id == cmd.account_id,
+                ).first()
+                if not original_invoice:
+                    raise BusinessError(
+                        code=ErrorCode.INVOICE_NOT_FOUND,
+                        data={"invoice_id": invoice.related_original_invoice_id},
+                    )
+                linked_ids = [it.get('original_invoice_item_id') for it in cmd.items]
+                duplicated = [oid for oid, cnt in Counter(
+                    oid for oid in linked_ids if oid is not None).items() if cnt > 1]
+                if duplicated:
+                    raise BusinessError(
+                        code=ErrorCode.VALIDATION_ERROR,
+                        data={"details": f"红字发票重复关联同一原票行: {duplicated}"},
+                    )
+                red_prepared = prepare_red_invoice(
+                    db,
+                    account_id=cmd.account_id,
+                    original_invoice=original_invoice,
+                    items=cmd.items,
+                    header_net=header_net,
+                    header_tax=header_tax,
+                    header_gross=header_gross,
+                    change_type=cmd.change_type or invoice.change_type_l1,
+                    change_date=cmd.change_date or invoice.change_date_l1,
+                    original_business_date=(
+                        cmd.original_business_date or invoice.original_business_date_l1),
+                    review_status=cmd.review_status,
+                    review_reason=cmd.review_reason,
+                    exclude_invoice_id=invoice.id,
+                )
+                normalized_lines = red_prepared['normalized_lines']
+                if not normalized_lines:
+                    raise BusinessError(
+                        code=ErrorCode.VALIDATION_ERROR,
+                        data={"details": "待核红票必须按原票行补录逐行明细后才能确认"},
+                    )
+            before_lines = [{
+                'product_id': item.product_id,
+                'tax_amount': item.tax_amount_l1 if item.tax_amount_l1 is not None else '-',
+                'amount_with_tax': (item.amount_with_tax_l1
+                                    if item.amount_with_tax_l1 is not None else '-'),
+            } for item in invoice.items]
+
         field_map = {
             'invoice_no': cmd.invoice_no,
             'direction': cmd.direction,
             'invoice_type': cmd.invoice_type,
-            'tax_rate_l1': cmd.tax_rate,
             'amount_without_tax_l1': cmd.amount_without_tax,
             'tax_amount_l1': cmd.tax_amount,
             'amount_with_tax_l1': cmd.amount_with_tax,
@@ -323,7 +534,30 @@ class UpdateInvoiceHandler(CommandHandler):
         for k, v in field_map.items():
             if v is not None:
                 setattr(invoice, k, v)
-        if invoice.is_normal_invoice and invoice.items and (
+        if cmd.tax_rate_provided:
+            invoice.tax_rate_l1 = cmd.tax_rate
+        if red_prepared is not None:
+            invoice.change_type_l1 = red_prepared['change_type']
+            invoice.original_business_date_l1 = red_prepared['original_business_date']
+            invoice.change_date_l1 = red_prepared['change_date']
+            invoice.review_status_l1 = red_prepared['review_status']
+            invoice.review_reason_l1 = red_prepared['review_reason']
+        if normalized_lines is not None:
+            _replace_invoice_items(db, invoice, cmd.items, normalized_lines)
+            enforce_rules(db, ["AS-02"], {"invoice_id": invoice.id})
+            after_lines = [{
+                'product_id': source['product_id'],
+                'tax_amount': normalized['line_tax'],
+                'amount_with_tax': normalized['line_gross'],
+            } for source, normalized in zip(cmd.items, normalized_lines)]
+            detail = (
+                f"更新发票: {invoice.invoice_no}; "
+                f"{'红字行确认' if red_prepared is not None else '行明细更正'} "
+                f"{len(cmd.items)} 行；"
+                f"原明细[{_line_audit_text(before_lines)}]；"
+                f"新明细[{_line_audit_text(after_lines)}]"
+            )
+        elif not _invoice_is_red(invoice) and invoice.items and (
             cmd.amount_without_tax is not None
             or cmd.tax_amount is not None
             or cmd.amount_with_tax is not None
@@ -340,8 +574,11 @@ class UpdateInvoiceHandler(CommandHandler):
                 amount_with_tax=invoice.amount_with_tax_l1,
                 is_normal_invoice=invoice.is_normal_invoice,
             )
+            detail = f"更新发票: {invoice.invoice_no}"
+        else:
+            detail = f"更新发票: {invoice.invoice_no}"
         log_op(db, cmd.account_id, "update", "invoice", cmd.invoice_id,
-             f"更新发票: {invoice.invoice_no}", operator=cmd.operator)
+             detail, operator=cmd.operator)
         db.flush()
         return invoice
 
@@ -636,10 +873,52 @@ class ReverseInvoiceHandler(CommandHandler):
                 data={"details": "红字发票价税合计必须为负数"},
                 ai_instruction="STOP_RETRYING. 红字发票的 amount_with_tax 必须小于 0。"
             )
+        if red_invoice.booked_date_l1 is not None:
+            raise BusinessError(
+                code=ErrorCode.VALIDATION_ERROR,
+                data={"details": f"红字发票 {red_invoice.invoice_no} 已入账，不可重复冲红"},
+                ai_instruction="STOP_RETRYING. 同一红字发票只能入账一次。"
+            )
+        if red_invoice.review_status_l1 == "pending":
+            raise BusinessError(
+                code=ErrorCode.RED_INVOICE_REVIEW_REQUIRED,
+                data={
+                    "invoice_no": red_invoice.invoice_no,
+                    "reason": red_invoice.review_reason_l1 or "待人工确认",
+                },
+            )
 
-        invoice.is_reversed = True
-        invoice.reversed_at = datetime.now()
+        change_type = red_invoice.change_type_l1
+        if change_type in (None, "normal"):
+            change_type = "correction"
+        original_date = red_invoice.original_business_date_l1 or invoice.issue_date_l1
+        if change_type == "correction":
+            if is_period_closed(db, cmd.account_id, original_date):
+                raise BusinessError(
+                    code=ErrorCode.PERIOD_CLOSED,
+                    data={
+                        "period": period_label(original_date),
+                        "action": "按原凭证日期冲红",
+                    },
+                )
+            posting_date = original_date
+        else:
+            if red_invoice.change_date_l1 is None:
+                raise BusinessError(
+                    code=ErrorCode.VALIDATION_ERROR,
+                    data={"details": "实物退货/销售折让红票缺少实际发生日期"},
+                )
+            if is_period_closed(db, cmd.account_id, red_invoice.change_date_l1):
+                raise BusinessError(
+                    code=ErrorCode.PERIOD_CLOSED,
+                    data={
+                        "period": period_label(red_invoice.change_date_l1),
+                        "action": "在已月结期间退货/折让",
+                    },
+                )
+            posting_date = red_invoice.change_date_l1
 
+        red_invoice.booked_date_l1 = posting_date
         enforce_rules(db, ["AS-06"], {"invoice_id": red_invoice.id})
 
         cascade_result = _cascade.resolve_reversal(
@@ -651,8 +930,16 @@ class ReverseInvoiceHandler(CommandHandler):
             reason=cmd.reason,
         )
 
+        if red_covers_original(db, invoice):
+            invoice.is_reversed = True
+            invoice.reversed_at = datetime.now()
+        else:
+            invoice.is_reversed = False
+            invoice.reversed_at = None
+
         log_op(db, cmd.account_id, "reverse", "invoice", invoice.id,
-             f"红字发票冲红: {invoice.invoice_no} → {red_invoice.invoice_no}, 级联: {', '.join(cascade_result)}",
+             f"红字发票冲减: {invoice.invoice_no} → {red_invoice.invoice_no} "
+             f"({change_type}, 记账日 {posting_date}), 级联: {', '.join(cascade_result)}",
              operator=cmd.operator)
         db.flush()
 

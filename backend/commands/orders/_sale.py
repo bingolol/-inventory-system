@@ -2,6 +2,7 @@
 
 import time
 from collections import Counter
+from datetime import datetime
 from decimal import Decimal, ROUND_HALF_UP
 from typing import Any, List, Optional
 
@@ -17,6 +18,8 @@ from utils import _d, Q2
 from utils.price import without_tax_from, line_amount_from
 from errors import BusinessError, ErrorCode
 from engine_inventory import InventoryEngine
+from services.accounting_periods import is_period_closed, period_label
+from services.return_allocation import allocate_return
 from services.taxpayer_history import resolve_identity_record
 from lineage import reads, writes, TIER_L1, TIER_L2, TIER_L3
 from policy.vat_facts import VAT_SMALL_SCALE_REDUCED_RATE
@@ -72,7 +75,8 @@ def locked_reverse_cost(move, source_type: str, source_id: int, product_id: int)
     return unit_cost
 
 
-def return_sale_order(db, account_id, operator, order_id, return_date, reason, items):
+def return_sale_order(db, account_id, operator, order_id, return_date, reason, items,
+                      red_invoice_id=None):
     """销售退货 — 提取自 ReturnSaleOrderHandler"""
     from finance_integration import post_journal
     StockMove = models.StockMove
@@ -89,6 +93,11 @@ def return_sale_order(db, account_id, operator, order_id, return_date, reason, i
         raise BusinessError(code=ErrorCode.VALIDATION_ERROR,
                             data={"details": "退货日期不能为空，请提供业务发生日期"},
                             ai_instruction="STOP_RETRYING. return_date 字段必填。")
+    if is_period_closed(db, account_id, return_date):
+        raise BusinessError(
+            code=ErrorCode.PERIOD_CLOSED,
+            data={"period": period_label(return_date), "action": "在已月结期间退货"},
+        )
     if not items:
         raise BusinessError(code=ErrorCode.ORDER_EMPTY_ITEMS,
                             data={"order_type": "销售退货单"})
@@ -106,6 +115,51 @@ def return_sale_order(db, account_id, operator, order_id, return_date, reason, i
                 ai_instruction=f"STOP_RETRYING. 商品 ID={pid} 原销售 {original_qty_map[pid]} 件，退货不能超过此数量。"
             )
 
+    original_invoice = db.query(models.Invoice).filter(
+        models.Invoice.account_id == account_id,
+        models.Invoice.direction == "out",
+        models.Invoice.related_order_type == "sale_order",
+        models.Invoice.related_order_id == order.id,
+        models.Invoice.is_reversed == False,
+    ).order_by(models.Invoice.id.desc()).first()
+    red_invoice = None
+    if red_invoice_id:
+        from services.red_invoice import red_covers_original
+        red_invoice = db.query(models.Invoice).filter(
+            models.Invoice.id == red_invoice_id,
+            models.Invoice.account_id == account_id,
+        ).first()
+        if not red_invoice:
+            raise BusinessError(code=ErrorCode.INVOICE_NOT_FOUND,
+                                data={"invoice_id": red_invoice_id})
+        if (original_invoice is None
+                or red_invoice.related_original_invoice_id != original_invoice.id):
+            raise BusinessError(
+                code=ErrorCode.VALIDATION_ERROR,
+                data={"details": "红字发票未关联本销售单对应的原蓝票"},
+            )
+        if red_invoice.booked_date_l1 is not None:
+            raise BusinessError(
+                code=ErrorCode.VALIDATION_ERROR,
+                data={"details": f"红字发票 {red_invoice.invoice_no} 已入账，不能重复使用"},
+            )
+        if red_invoice.review_status_l1 == "pending":
+            raise BusinessError(
+                code=ErrorCode.RED_INVOICE_REVIEW_REQUIRED,
+                data={"invoice_no": red_invoice.invoice_no,
+                      "reason": red_invoice.review_reason_l1 or "待人工确认"},
+            )
+        red_qty = {}
+        for red_item in red_invoice.items:
+            red_qty[red_item.product_id] = (
+                red_qty.get(red_item.product_id, 0) + abs(int(red_item.quantity_l1)))
+        return_qty = {row["product_id"]: int(row["quantity"]) for row in items}
+        if red_qty and red_qty != return_qty:
+            raise BusinessError(
+                code=ErrorCode.VALIDATION_ERROR,
+                data={"details": "红字发票行数量与本次退货数量不一致，不能直接使用"},
+            )
+
     account = db.query(models.Account).filter(models.Account.id == account_id).first()
     taxpayer_type = resolve_identity_record(db, account, return_date)["taxpayer_type_l3"]
 
@@ -115,11 +169,21 @@ def return_sale_order(db, account_id, operator, order_id, return_date, reason, i
     cost_return = Decimal("0")
     eng = InventoryEngine(db)
     return_id = int(time.time() * 1000)
+    return_dt = (datetime.fromisoformat(return_date)
+                 if isinstance(return_date, str) else return_date)
+    if not isinstance(return_dt, datetime):
+        return_dt = datetime.combine(return_dt, datetime.min.time())
     total_revenue_ret = Decimal("0")
+    allocations = []
 
     for ret in items:
         pid = ret['product_id']
         qty_ret = _d(ret['quantity'])
+        if qty_ret <= 0:
+            raise BusinessError(
+                code=ErrorCode.VALIDATION_ERROR,
+                data={"details": "退货数量必须大于 0", "product_id": pid},
+            )
         orig_item = next((it for it in order.items if it.product_id == pid), None)
         if not orig_item:
             continue
@@ -134,8 +198,26 @@ def return_sale_order(db, account_id, operator, order_id, return_date, reason, i
                 StockMove.source_id == order.id,
                 StockMove.product_id == pid,
             ).first()
-            # 校验放在 reverse() 之前，避免报错时已写入反向流水
             unit_cost = locked_reverse_cost(move, "sale_order", order.id, pid)
+            original_cost = _d(move.total_cost_l2).copy_abs()
+            allocation = allocate_return(
+                db,
+                account_id=account_id,
+                order_type="sale_order",
+                order_id=order.id,
+                product_id=pid,
+                return_id=return_id,
+                return_date=return_dt.date(),
+                quantity=qty_ret,
+                original_quantity=orig_item.quantity_l1,
+                original_cost=original_cost,
+                original_tax=Decimal("0"),
+                basis={"source": "return_sale_order",
+                       "original_move_id": move.id if move else None,
+                       "cost_source": "locked_sale_cost"},
+            )
+            allocations.append(allocation)
+            current_cost = allocation.current_cost
             eng.reverse(
                 account_id=account_id,
                 product_id=pid,
@@ -145,8 +227,10 @@ def return_sale_order(db, account_id, operator, order_id, return_date, reason, i
                 source_id=order.id,
                 operator=operator,
                 source_id_override=return_id,
+                move_date=return_dt,
+                total_cost_override=current_cost,
             )
-            cost_return += line_amount_from(qty_ret, unit_cost)
+            cost_return += current_cost
 
         line_total = _d(orig_item.total_price_l1)
         denom = _d(orig_item.quantity_l1)
@@ -163,10 +247,57 @@ def return_sale_order(db, account_id, operator, order_id, return_date, reason, i
     order_revenue = order_total - order_tax  # 不含税营收
     if order_tax and order_revenue and order_revenue != Decimal('0'):
         tax_ratio = total_revenue_ret / order_revenue
-        tax_amount_ret = (order_tax * tax_ratio).quantize(Q2, rounding=ROUND_HALF_UP)
+        expected_tax = (order_tax * tax_ratio).quantize(Q2, rounding=ROUND_HALF_UP)
     else:
-        tax_amount_ret = Decimal('0')
-    total_with_tax_ret = total_revenue_ret + tax_amount_ret
+        expected_tax = Decimal('0')
+    tax_amount_ret = expected_tax
+    actual_tax = None
+    tax_difference = None
+    if red_invoice is not None:
+        if red_invoice.items:
+            actual_net = sum(
+                (abs(_d(item.total_price_l1)) for item in red_invoice.items),
+                Decimal("0"),
+            ).quantize(Q2)
+            actual_tax = sum(
+                (abs(_d(item.tax_amount_l1)) for item in red_invoice.items),
+                Decimal("0"),
+            ).quantize(Q2)
+            actual_gross = sum(
+                (abs(_d(item.amount_with_tax_l1)) for item in red_invoice.items),
+                Decimal("0"),
+            ).quantize(Q2)
+        else:
+            actual_net = abs(_d(red_invoice.amount_without_tax_l1)).quantize(Q2)
+            actual_tax = abs(_d(red_invoice.tax_amount_l1)).quantize(Q2)
+            actual_gross = abs(_d(red_invoice.amount_with_tax_l1)).quantize(Q2)
+        total_revenue_ret = actual_net
+        tax_amount_ret = actual_tax
+        total_with_tax_ret = actual_gross
+        tax_difference = (actual_tax - expected_tax).quantize(Q2)
+        red_invoice.booked_date_l1 = return_dt.date()
+        if original_invoice is not None:
+            from services.red_invoice import red_covers_original
+            if red_covers_original(db, original_invoice):
+                original_invoice.is_reversed = True
+                original_invoice.reversed_at = datetime.now()
+
+    tax_info = {
+        "tax_source": "red_invoice" if red_invoice is not None else "estimated",
+        "red_invoice_id": red_invoice.id if red_invoice is not None else None,
+        "expected_tax": str(expected_tax),
+        "actual_tax": str(actual_tax) if actual_tax is not None else None,
+        "tax_difference": str(tax_difference) if tax_difference is not None else None,
+        "red_invoice_pending": red_invoice is None,
+    }
+    for allocation in allocations:
+        allocation.basis_json = {
+            **(allocation.basis_json or {}),
+            **tax_info,
+        }
+    order.return_tax_info = tax_info
+    if red_invoice is None:
+        total_with_tax_ret = total_revenue_ret + tax_amount_ret
     total_without_tax_ret = total_revenue_ret
     cost_return = cost_return.quantize(Q2)
 
@@ -185,7 +316,12 @@ def return_sale_order(db, account_id, operator, order_id, return_date, reason, i
     emit("sale_order.returned", db=db, account_id=account_id, order=order,
          operator=operator, return_amount=total_with_tax_ret,
          log_action="return",
-         log_detail=f"销售退货 {order.order_no}: 退货金额={total_with_tax_ret}, 原因={reason or '未提供'}")
+         log_detail=(
+             f"销售退货 {order.order_no}: 退货金额={total_with_tax_ret}, "
+             f"税额来源={'红票' if red_invoice is not None else '预计（红票待取得）'}, "
+             f"预计税额={expected_tax}, 实际红票税额={actual_tax}, "
+             f"差异={tax_difference}, 原因={reason or '未提供'}"
+         ))
     db.flush()
     return order
 

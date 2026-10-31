@@ -269,39 +269,51 @@ class TestXingWangQ1:
         # ═══════════════════════════════════════════
 
         # 5a. 红冲发票（用户先独立录入红字发票）
-        # 小规模纳税人：amount_with_tax=不含税合计(负数), tax_amount=0.00
-        # NOTE: AS-06 规则要求红字发票税额为负数，但 0% 税率发票税额为 0.00，
-        # 因此 0% 税率红冲发票会触发 AS-06 违规。待后端修复 AS-06 后恢复严格断言。
+        # 小规模纳税人：amount_with_tax=不含税合计(负数), tax_amount=0.00。
+        # 多行票必须逐行关联原蓝票行，税额 0 也显式保存 0.00。
         if s["invoice_id"]:
-            r = c.post("/api/invoices", json={
+            from database import SessionLocal
+            session = SessionLocal()
+            try:
+                original = session.query(models.Invoice).filter(
+                    models.Invoice.id == s["invoice_id"]).one()
+                red_items = [{
+                    "product_id": item.product_id,
+                    "quantity": item.quantity_l1,
+                    "unit_price": str(item.unit_price_l1),
+                    "tax_rate": str(item.tax_rate_l1),
+                    "amount_without_tax": str(-item.total_price_l1),
+                    "tax_amount": str(-(item.tax_amount_l1 or 0)),
+                    "amount_with_tax": str(-(item.amount_with_tax_l1 or 0)),
+                    "original_invoice_item_id": item.id,
+                } for item in original.items]
+            finally:
+                session.close()
+            red_net = sum(Decimal(item["amount_without_tax"]) for item in red_items)
+            red_tax = sum(Decimal(item["tax_amount"]) for item in red_items)
+            red_gross = sum(Decimal(item["amount_with_tax"]) for item in red_items)
+            r = c.post("/api/invoices/quick", json={
                 "invoice_no": "INV-2026-001-RED",
                 "direction": "out",
                 "invoice_type": "ordinary",
-                "amount_without_tax": -18600,
-                "tax_amount": 0.00,
-                "amount_with_tax": -18600,
-                "tax_rate": 0.01,
+                "amount_with_tax": str(red_gross),
+                "tax_amount": str(red_tax),
+                "tax_rate": None,
                 "counterparty_name": "北京中关村科技",
                 "seller_name": "兴旺电子贸易公司",
                 "buyer_name": "北京中关村科技",
                 "issue_date": "2026-03-31",
-                "related_order_id": s["orders"]["sale1"],
-                "related_order_type": "sale_order",
+                "is_normal_invoice": False,
                 "related_original_invoice_id": s["invoice_id"],
-                "certification_status": "n_a",
+                "change_type": "correction",
+                "items": red_items,
             }, headers=HEADERS)
-            if r.status_code in (200, 201):
-                red_invoice_id = r.json().get("entity_id") or r.json().get("data", {}).get("id")
-                r = c.post(f"/api/invoices/{s['invoice_id']}/reverse",
-                           json={"red_invoice_id": red_invoice_id, "reason": "开票信息错误"},
-                           headers=HEADERS)
-            if r.status_code == 422:
-                # 0% 税率红字发票会被 AS-06 拒绝（税额应为负数）；断言拒绝原因，避免静默跳过。
-                error = r.json()["error"]
-                assert error["code"] == "RULE_VIOLATION", error
-                assert "AS-06" in error["message"], error
-            else:
-                assert r.status_code == 200, r.text
+            assert r.status_code == 200, r.text
+            red_invoice_id = r.json().get("entity_id") or r.json().get("data", {}).get("id")
+            r = c.post(f"/api/invoices/{s['invoice_id']}/reverse",
+                       json={"red_invoice_id": red_invoice_id, "reason": "开票信息错误"},
+                       headers=HEADERS)
+            assert r.status_code == 200, r.text
 
         # 5b. Q1 资产负债表（接口正常响应且平衡）
         r = c.get("/api/financial-reports/balance-sheet?date=2026-03-31", headers=HEADERS)

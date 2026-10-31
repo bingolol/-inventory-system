@@ -4,6 +4,7 @@
       <template #header>
         <PageHeader title="发票管理">
           <template #actions>
+            <el-button @click="openRedDialog()">红字发票</el-button>
             <el-button type="primary" @click="openCreateDialog">
               <el-icon><Plus /></el-icon> 新增发票
             </el-button>
@@ -56,7 +57,8 @@
         @preview-pdf="previewPdf"
         @preview-image="previewImage"
         @edit="openEditDialog"
-        @reverse="handleReverse"
+        @create-red="openRedDialog"
+        @view-original="openOriginal"
         @certify="handleCertify"
         @uncertify="handleUncertify"
       />
@@ -80,6 +82,53 @@
       @submit="handleSubmit"
     />
 
+    <RedInvoiceDialog
+      v-model="redDialogVisible"
+      :invoice="redSourceInvoice"
+      @saved="handleRedSaved"
+    />
+
+    <el-dialog v-model="originalVisible" title="原发票详情" width="1000px">
+      <div v-if="originalInvoice">
+        <div class="original-summary">
+          <span>发票号码：{{ originalInvoice.invoice_no }}</span>
+          <span>对方：{{ originalInvoice.counterparty_name }}</span>
+          <span>开票日期：{{ formatDate(originalInvoice.issue_date) }}</span>
+        </div>
+        <div class="original-summary">
+          <span>已红冲：¥{{ formatMoney(originalInvoice.red_applied_with_tax ?? 0) }}</span>
+          <span>未红冲：¥{{ formatMoney(originalInvoice.remaining_with_tax ?? 0) }}</span>
+          <span v-if="originalInvoice.red_pending_count">
+            另有 {{ originalInvoice.red_pending_count }} 张草稿红票不计入
+          </span>
+        </div>
+        <el-table :data="originalInvoice.items" size="small" border>
+          <el-table-column label="行号" width="60" align="center">
+            <template #default="{ $index }">{{ $index + 1 }}</template>
+          </el-table-column>
+          <el-table-column label="商品" min-width="140">
+            <template #default="{ row }">{{ row.product_name || `商品#${row.product_id}` }}</template>
+          </el-table-column>
+          <el-table-column prop="quantity" label="数量" width="70" align="right" />
+          <el-table-column label="不含税" width="110" align="right">
+            <template #default="{ row }">{{ formatMoney(row.total_price) }}</template>
+          </el-table-column>
+          <el-table-column label="税额" width="100" align="right">
+            <template #default="{ row }">{{ formatMoney(row.tax_amount) }}</template>
+          </el-table-column>
+          <el-table-column label="含税" width="110" align="right">
+            <template #default="{ row }">{{ formatMoney(row.amount_with_tax) }}</template>
+          </el-table-column>
+          <el-table-column label="已红冲" width="120" align="right">
+            <template #default="{ row }">{{ formatMoney(row.red_applied_with_tax ?? 0) }}</template>
+          </el-table-column>
+          <el-table-column label="剩余可冲" width="120" align="right">
+            <template #default="{ row }">{{ formatMoney(row.remaining_with_tax ?? 0) }}</template>
+          </el-table-column>
+        </el-table>
+      </div>
+    </el-dialog>
+
     <el-dialog v-model="pdfVisible" title="PDF预览" width="800px" height="600px">
       <iframe :src="pdfUrl" width="100%" height="500px" frameborder="0"></iframe>
     </el-dialog>
@@ -98,6 +147,7 @@ import { ElMessage, ElMessageBox } from 'element-plus'
 import { Plus } from '@element-plus/icons-vue'
 import invoicesApi from '../api/invoices'
 import { resolveImageUrl, handleError, baseURL } from '../api/index'
+import { formatMoney, formatDate } from '../utils/format'
 import { currentYear, currentQuarter, generateYears } from '../utils/date'
 import { useEnumsStore } from '../stores/enums'
 import { useAccountAwareData } from '../composables/useAccountAwareData'
@@ -107,6 +157,7 @@ import FilterBar from '../components/FilterBar.vue'
 import InvoiceTaxStats from '../components/invoices/InvoiceTaxStats.vue'
 import InvoiceList from '../components/invoices/InvoiceList.vue'
 import InvoiceFormDialog from '../components/invoices/InvoiceFormDialog.vue'
+import RedInvoiceDialog from '../components/invoices/RedInvoiceDialog.vue'
 
 const enumsStore = useEnumsStore()
 const route = useRoute()
@@ -204,13 +255,28 @@ async function handleSubmit({ id, payload }) {
   }
 }
 
-async function handleReverse(row) {
+const redDialogVisible = ref(false)
+const redSourceInvoice = ref(null)
+
+function openRedDialog(row = null) {
+  redSourceInvoice.value = row && row.id ? row : null
+  redDialogVisible.value = true
+}
+
+function handleRedSaved() {
+  loadInvoices()
+}
+
+const originalVisible = ref(false)
+const originalInvoice = ref(null)
+
+async function openOriginal(invoiceId) {
+  if (!invoiceId) return
   try {
-    await invoicesApi.reverseInvoice(row.id, '前端红冲')
-    ElMessage.success('发票已红冲')
-    loadInvoices()
+    originalInvoice.value = await invoicesApi.getInvoice(invoiceId)
+    originalVisible.value = true
   } catch (error) {
-    handleError(error, { defaultMsg: '红冲发票失败，请检查该发票是否允许红冲' })
+    handleError(error, { defaultMsg: '加载原发票详情失败' })
   }
 }
 
@@ -266,5 +332,11 @@ onMounted(() => {
   margin-top: 16px;
   display: flex;
   justify-content: flex-end;
+}
+.original-summary {
+  display: flex;
+  gap: 24px;
+  margin-bottom: 12px;
+  color: var(--text-secondary);
 }
 </style>

@@ -36,7 +36,7 @@ class ErrorCode(str, Enum):
     ORDER_INVALID_STATE = "ORDER_INVALID_STATE"
     ORDER_EMPTY_ITEMS = "ORDER_EMPTY_ITEMS"
     ORDER_DUPLICATE_PRODUCT = "ORDER_DUPLICATE_PRODUCT"
-    ORDER_LINE_TAX_DETAIL_REQUIRED = "ORDER_LINE_TAX_DETAIL_REQUIRED"
+    PURCHASE_LINE_TAX_DETAIL_REQUIRED = "PURCHASE_LINE_TAX_DETAIL_REQUIRED"
 
     # 发票 (3xxx)
     INVOICE_NOT_FOUND = "INVOICE_NOT_FOUND"
@@ -45,6 +45,13 @@ class ErrorCode(str, Enum):
     INVOICE_PDF_NOT_FOUND = "INVOICE_PDF_NOT_FOUND"
     INVOICE_TAX_REQUIRED = 'INVOICE_TAX_REQUIRED'
     INVOICE_LINE_TAX_DETAIL_REQUIRED = 'INVOICE_LINE_TAX_DETAIL_REQUIRED'
+    INVOICE_LINE_EDIT_LOCKED = 'INVOICE_LINE_EDIT_LOCKED'
+    RED_INVOICE_LINE_LINK_REQUIRED = 'RED_INVOICE_LINE_LINK_REQUIRED'
+    RED_INVOICE_EXCEEDS_ORIGINAL = 'RED_INVOICE_EXCEEDS_ORIGINAL'
+    RED_INVOICE_REVIEW_REQUIRED = 'RED_INVOICE_REVIEW_REQUIRED'
+    RED_INVOICE_PERIOD_AMBIGUOUS = 'RED_INVOICE_PERIOD_AMBIGUOUS'
+    RED_INVOICE_PURCHASE_ALLOWANCE_UNSUPPORTED = 'RED_INVOICE_PURCHASE_ALLOWANCE_UNSUPPORTED'
+    RED_INVOICE_AMOUNT_MISMATCH = 'RED_INVOICE_AMOUNT_MISMATCH'
     INVOICE_FACE_INVALID = 'INVOICE_FACE_INVALID'
     INTAKE_NOT_FOUND = "INTAKE_NOT_FOUND"
     INTAKE_ORIGINAL_REQUIRED = 'INTAKE_ORIGINAL_REQUIRED'
@@ -233,7 +240,7 @@ ERROR_REGISTRY: dict[ErrorCode, tuple[int, ActionType, str, str]] = {
         "{order_type}至少包含1个商品",
         "STOP_RETRYING. 订单为空，请向用户确认要添加哪些商品。"
     ),
-    ErrorCode.ORDER_LINE_TAX_DETAIL_REQUIRED: (
+    ErrorCode.PURCHASE_LINE_TAX_DETAIL_REQUIRED: (
         422, ActionType.USER_INPUT,
         "采购单多行缺少票面行税额，无法准确计算成本或退货；请按票面逐行补录税额，或从带行税额的发票重新生成采购单（整票税额为 0 的多行可不填）。",
         "STOP_RETRYING. 不要按税率推算票面税额或将整票税额按金额比例分摊；请向用户索取票面逐行税额。"
@@ -269,6 +276,41 @@ ERROR_REGISTRY: dict[ErrorCode, tuple[int, ActionType, str, str]] = {
         422, ActionType.USER_INPUT,
         "发票第 {line} 行缺少票面税额；多行含税发票必须提供逐行税额，单行发票可用整票税额。",
         "STOP_RETRYING. 请从发票明细录入每行税额，不要按税率推导或按整票比例分摊。"
+    ),
+    ErrorCode.INVOICE_LINE_EDIT_LOCKED: (
+        409, ActionType.USER_INPUT,
+        "发票 {invoice_no} 已入账或已冲红，行明细不可直接更正；请先冲红原发票后重新录入。",
+        "STOP_RETRYING. 不允许改写已过账或已冲红发票的行金额；保留审计轨迹，先冲红再重录。"
+    ),
+    ErrorCode.RED_INVOICE_LINE_LINK_REQUIRED: (
+        422, ActionType.USER_INPUT,
+        "红字发票第 {line} 行必须关联具体蓝票行；同一商品多行时不能按商品名称或型号自动匹配，请人工确认原行。",
+        "STOP_RETRYING. 请向用户核对每条红字行对应的原蓝票行，不要按商品或金额自动匹配。"
+    ),
+    ErrorCode.RED_INVOICE_EXCEEDS_ORIGINAL: (
+        409, ActionType.USER_INPUT,
+        "红字发票第 {line} 行超过原蓝票行可红冲范围：{detail}；请核对原行已红冲数量和金额。",
+        "STOP_RETRYING. 累计红冲不得超过原行；请核对已红冲记录，不要重复冲销。"
+    ),
+    ErrorCode.RED_INVOICE_REVIEW_REQUIRED: (
+        409, ActionType.USER_INPUT,
+        "红字发票 {invoice_no} 处于待核状态：{reason}；请核对原件、原行映射或税务状态后再入账。",
+        "STOP_RETRYING. 待核红票不得自动生成采购、库存或会计凭证；先人工确认并更新红票。"
+    ),
+    ErrorCode.RED_INVOICE_PERIOD_AMBIGUOUS: (
+        409, ActionType.USER_INPUT,
+        "原业务期间 {period} 已月结，且本次变更类型未明确；请区分开票错误、实物退货或销售折让后再处理。",
+        "STOP_RETRYING. 已月结期间不能按旧凭证日期覆盖；真实退货/折让请使用对应变更类型和实际发生日期。"
+    ),
+    ErrorCode.RED_INVOICE_PURCHASE_ALLOWANCE_UNSUPPORTED: (
+        409, ActionType.USER_INPUT,
+        "采购折让含不含税净额 {amount}，系统无法自动判断应冲存货还是成本；请人工确认后处理。",
+        "STOP_RETRYING. 不要猜测采购折让的存货/成本归属；保留红票原文并转人工核对。"
+    ),
+    ErrorCode.RED_INVOICE_AMOUNT_MISMATCH: (
+        409, ActionType.USER_INPUT,
+        "红字发票 {invoice_no} 的票面金额与原行成本/税额不一致（差异 {diff}）；请核对票面并标记待核，不要修改红票数字迎合分摊。",
+        "STOP_RETRYING. 红票金额是票面真相；差异应进入待核，不得自动调整。"
     ),
     ErrorCode.INTAKE_NOT_FOUND: (
         404, ActionType.NONE,

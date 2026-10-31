@@ -9,7 +9,11 @@ import os
 
 from database import get_db
 from models import Invoice
-from schemas import InvoiceCreate, InvoiceUpdate, InvoiceOut, InvoiceQuickCreate, PaginatedResponse, DeriveAmountsRequest, DeriveAmountsResponse, DeriveAmountsLineInput, DeriveAmountsLineResult
+from schemas import (
+    DeriveAmountsLineInput, DeriveAmountsLineResult, DeriveAmountsRequest,
+    DeriveAmountsResponse, InvoiceCreate, InvoiceItemOut, InvoiceOut,
+    InvoiceQuickCreate, InvoiceUpdate, PaginatedResponse,
+)
 from account_dep import get_account_id, get_operator
 from enums import InvoiceDirection, InvoiceType
 from image_utils import delete_old_image
@@ -32,6 +36,7 @@ from utils.price import (
 from workspace import get_pdfs_dir as _get_pdfs_dir
 from errors import BusinessError, ErrorCode
 from operation_result import OperationResult, EntityType, OperationType
+from services.red_invoice import invoice_red_summary, item_red_summary
 
 router = APIRouter()
 
@@ -41,8 +46,9 @@ if not os.path.exists(PDF_DIR):
     os.makedirs(PDF_DIR)
 
 
-def _invoice_to_out(inv: Invoice) -> InvoiceOut:
+def _invoice_to_out(inv: Invoice, db: Session = None) -> InvoiceOut:
     """Invoice ORM 对象 → InvoiceOut 响应模型"""
+    summary = invoice_red_summary(db, inv) if db is not None else {}
     return InvoiceOut(
         id=inv.id,
         invoice_no=inv.invoice_no,
@@ -60,6 +66,40 @@ def _invoice_to_out(inv: Invoice) -> InvoiceOut:
         related_order_id=inv.related_order_id,
         related_order_type=inv.related_order_type,
         related_original_invoice_id=inv.related_original_invoice_id,
+        is_normal_invoice=inv.is_normal_invoice,
+        change_type=inv.change_type_l1,
+        original_business_date=inv.original_business_date_l1,
+        change_date=inv.change_date_l1,
+        booked_date=inv.booked_date_l1,
+        review_status=inv.review_status_l1,
+        review_reason=inv.review_reason_l1 or "",
+        original_invoice_no=summary.get("original_invoice_no"),
+        red_status=summary.get("red_status"),
+        red_applied_without_tax=summary.get("red_applied_without_tax"),
+        red_applied_tax=summary.get("red_applied_tax"),
+        red_applied_with_tax=summary.get("red_applied_with_tax"),
+        remaining_without_tax=summary.get("remaining_without_tax"),
+        remaining_tax=summary.get("remaining_tax"),
+        remaining_with_tax=summary.get("remaining_with_tax"),
+        red_pending_count=summary.get("red_pending_count", 0),
+        items=[
+            InvoiceItemOut(
+                id=item.id,
+                product_id=item.product_id,
+                product_name=item.product.name if item.product else None,
+                quantity=item.quantity_l1,
+                unit_price=item.unit_price_l1,
+                tax_rate=item.tax_rate_l1,
+                total_price=item.total_price_l1,
+                tax_amount=item.tax_amount_l1,
+                amount_with_tax=item.amount_with_tax_l1,
+                original_invoice_item_id=item.original_invoice_item_id,
+                **(item_red_summary(db, item) if db is not None and not (
+                    (not inv.is_normal_invoice)
+                    or inv.related_original_invoice_id is not None) else {}),
+            )
+            for item in inv.items
+        ],
         notes=inv.notes,
         image_url=inv.image_url or "",
         created_at=inv.created_at
@@ -108,7 +148,7 @@ async def get_invoices(
     skip = (page - 1) * page_size
     invoices = query.offset(skip).limit(page_size).all()
     
-    invoice_outs = [_invoice_to_out(inv) for inv in invoices]
+    invoice_outs = [_invoice_to_out(inv, db) for inv in invoices]
     return PaginatedResponse(total=total, items=invoice_outs)
 
 
@@ -141,6 +181,11 @@ async def create_invoice(
                 related_order_type=invoice.related_order_type,
                 related_original_invoice_id=invoice.related_original_invoice_id,
                 is_normal_invoice=invoice.is_normal_invoice,
+                change_type=invoice.change_type,
+                original_business_date=invoice.original_business_date,
+                change_date=invoice.change_date,
+                review_status=invoice.review_status,
+                review_reason=invoice.review_reason,
                 notes=invoice.notes,
             )
             db_invoice = dispatch(cmd, db)
@@ -157,7 +202,7 @@ async def create_invoice(
         entity_id=db_invoice.id,
         summary=f"发票 {db_invoice.invoice_no} 创建成功，金额 {db_invoice.amount_with_tax_l1}",
         ai_hint="发票已创建。",
-        data=_invoice_to_out(db_invoice).model_dump()
+        data=_invoice_to_out(db_invoice, db).model_dump()
     )
     return result.to_dict()
 
@@ -240,6 +285,11 @@ async def quick_create_invoice(
                     related_order_type=invoice.related_order_type,
                     related_original_invoice_id=invoice.related_original_invoice_id,
                     is_normal_invoice=invoice.is_normal_invoice,
+                    change_type=invoice.change_type,
+                    original_business_date=invoice.original_business_date,
+                    change_date=invoice.change_date,
+                    review_status=invoice.review_status,
+                    review_reason=invoice.review_reason,
                 )
                 db_invoice = dispatch(cmd, db)
                 db_asset = None
@@ -261,7 +311,7 @@ async def quick_create_invoice(
         entity_id=db_invoice.id,
         summary=f"发票 {db_invoice.invoice_no} 创建成功，金额 {db_invoice.amount_with_tax_l1}",
         ai_hint="发票 + 固定资产已原子创建并关联。" if db_asset else "发票已创建。",
-        data=_invoice_to_out(db_invoice).model_dump(),
+        data=_invoice_to_out(db_invoice, db).model_dump(),
     )
     out = op.to_dict()
     if db_invoice.related_order_id and db_invoice.related_order_type == "sale_order":
@@ -327,7 +377,23 @@ async def upload_pdf(
     except IntegrityError:
         raise BusinessError(code=ErrorCode.INVOICE_DUPLICATE_NUMBER, data={"invoice_number": invoice_no})
     db.refresh(db_invoice)
-    return _invoice_to_out(db_invoice)
+    return _invoice_to_out(db_invoice, db)
+
+
+@router.get("/{invoice_id}", response_model=InvoiceOut)
+async def get_invoice(
+    invoice_id: int,
+    db: Session = Depends(get_db),
+    account_id: int = Depends(get_account_id)
+):
+    """发票详情：含逐行明细、已红冲/剩余额度，用于红票录入选择原行。"""
+    invoice = db.query(Invoice).filter(
+        Invoice.id == invoice_id,
+        Invoice.account_id == account_id,
+    ).first()
+    if not invoice:
+        raise BusinessError(code=ErrorCode.INVOICE_NOT_FOUND, data={"invoice_id": invoice_id})
+    return _invoice_to_out(invoice, db)
 
 
 @router.get("/{invoice_id}/pdf")
@@ -455,15 +521,22 @@ async def update_invoice(
     try:
         with unit_of_work(db):
             update_kwargs = {}
-            for k in ('invoice_no', 'direction', 'invoice_type', 'tax_rate',
+            for k in ('invoice_no', 'direction', 'invoice_type',
                       'amount_without_tax', 'tax_amount', 'amount_with_tax',
                       'counterparty_name', 'issue_date', 'pdf_path',
                       'certification_status', 'certification_date',
                       'related_order_id', 'related_order_type',
+                      'change_type', 'original_business_date', 'change_date',
+                      'review_status', 'review_reason',
                       'notes', 'image_url'):
                 v = getattr(invoice_update, k, None)
                 if v is not None:
                     update_kwargs[k] = v
+            if 'tax_rate' in invoice_update.model_fields_set:
+                update_kwargs['tax_rate'] = invoice_update.tax_rate
+                update_kwargs['tax_rate_provided'] = True
+            if 'items' in invoice_update.model_fields_set and invoice_update.items is not None:
+                update_kwargs['items'] = [it.model_dump() for it in invoice_update.items]
             cmd = UpdateInvoice(
                 account_id=account_id,
                 operator=operator,
@@ -482,7 +555,7 @@ async def update_invoice(
         entity_id=invoice.id,
         summary=f"发票 {invoice.invoice_no} 更新成功",
         ai_hint="发票已更新。",
-        data=_invoice_to_out(invoice).model_dump()
+        data=_invoice_to_out(invoice, db).model_dump()
     )
     return result.to_dict()
 

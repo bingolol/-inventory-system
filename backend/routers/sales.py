@@ -230,19 +230,32 @@ def return_sale(
             return_date=data.return_date,
             reason=data.reason,
             items=items,
+            red_invoice_id=data.red_invoice_id,
         ), db)
 
     if not order:
         raise BusinessError(code=ErrorCode.ORDER_NOT_FOUND, data={"order_type": "销售单", "order_id": sale_id})
     db.refresh(order)
 
+    tax_info = getattr(order, "return_tax_info", {})
+    data = _build_sale_out(
+        order, invoiced=linkage_has_invoice(db, account_id, "sale_order", order.id)
+    ).model_dump()
+    data["return_tax_info"] = tax_info
+    pending_hint = (
+        "；红票待取得：本次税额为预计数，不能当作已开红票"
+        if tax_info.get("red_invoice_pending") else ""
+    )
     result = OperationResult(
         operation=OperationType.UPDATE,
         entity_type=EntityType.SALE_ORDER,
         entity_id=order.id,
         summary=f"销售单 {order.order_no} 部分退货 {len(items)} 项",
-        ai_hint="销售退货已记账，原单状态保留。库存回补 + 收入/成本冲红已生成。",
-        data=_build_sale_out(order, invoiced=linkage_has_invoice(db, account_id, "sale_order", order.id)).model_dump(),
+        ai_hint=(
+            "销售退货已记账，原单状态保留。库存回补 + 收入/成本冲红已生成"
+            f"{pending_hint}。"
+        ),
+        data=data,
     )
     return result.to_dict()
 
