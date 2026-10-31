@@ -80,6 +80,7 @@ def red_covers_original(db: Session, original_invoice) -> bool:
         models.Invoice.account_id == original_invoice.account_id,
         models.Invoice.related_original_invoice_id == original_invoice.id,
         models.Invoice.is_normal_invoice == False,
+        models.Invoice.booked_date_l1.isnot(None),
     ).all()
     totals = {}
     item_count = 0
