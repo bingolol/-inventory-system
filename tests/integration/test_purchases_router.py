@@ -70,8 +70,15 @@ class TestListPurchases:
         assert "items" in data
 
     def test_list_with_filters(self, client):
+        sid, sjson = api_create_supplier(client, HEADERS)
+        pid, _ = api_create_product(client, HEADERS)
+        purchase_id, _ = _create_purchase_via_invoice(
+            client, HEADERS, _supplier_name(sjson), pid, qty=3, unit_price=10, tax_rate=0.13)
         resp = client.get("/api/purchases?status=completed&start_date=2026-01-01&end_date=2026-12-31", headers=HEADERS)
         assert resp.status_code == 200
+        # 过滤效果断言（#122）：新建的 completed 单必须命中
+        item_ids = {item["id"] for item in resp.json()["items"]}
+        assert purchase_id in item_ids
 
     def test_list_pagination(self, client):
         resp = client.get("/api/purchases?page=1&page_size=10", headers=HEADERS)
@@ -91,6 +98,10 @@ class TestGetPurchase:
             client, HEADERS, _supplier_name(sjson), pid, qty=5, unit_price=10, tax_rate=0.13)
         resp2 = client.get(f"/api/purchases/{purchase_id}", headers=HEADERS)
         assert resp2.status_code == 200
+        # 详情与创建参数比对（#122）：价税合计 56.50（50 + 6.50，采购单 L1 含税口径）
+        data = resp2.json()
+        assert data["total_price"] == "56.50"
+        assert data["supplier_name"] == _supplier_name(sjson)
 
 
 class TestCreatePurchase:
@@ -113,6 +124,8 @@ class TestUpdatePurchase:
             client, HEADERS, _supplier_name(sjson), pid, qty=2, unit_price=10, tax_rate=0.13)
         resp2 = client.put(f"/api/purchases/{purchase_id}", json={"status": "cancelled"}, headers=HEADERS)
         assert resp2.status_code == 200
+        # 状态生效回读（#122）
+        assert client.get(f"/api/purchases/{purchase_id}", headers=HEADERS).json()["status"] == "cancelled"
 
     def test_update_not_found(self, client):
         resp = client.put("/api/purchases/99999", json={"notes": "测试"}, headers=HEADERS)
@@ -131,6 +144,8 @@ class TestCancelPurchase:
             client, HEADERS, _supplier_name(sjson), pid, qty=1, unit_price=10, tax_rate=0.13)
         resp2 = client.post(f"/api/purchases/{purchase_id}/cancel", headers=HEADERS)
         assert resp2.status_code == 200
+        # 状态生效回读（#122）
+        assert client.get(f"/api/purchases/{purchase_id}", headers=HEADERS).json()["status"] == "cancelled"
 
 
 class TestDeletePurchase:

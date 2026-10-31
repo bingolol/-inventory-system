@@ -128,7 +128,7 @@ class TestBalanceSheetEquation:
     def test_balance_sheet_equation_2026_q1(self, client):
         """Q1资产负债表恒等式校验"""
         resp = client.get("/api/financial-reports/balance-sheet",
-                         params={"year": 2026, "month": 3},
+                         params={"date": "2026-03-31"},
                          headers=HEADERS)
         assert resp.status_code == 200, f"资产负债表接口失败: {resp.text}"
         data = resp.json()
@@ -145,7 +145,7 @@ class TestBalanceSheetEquation:
     def test_balance_sheet_equation_2026_q2(self, client):
         """Q2资产负债表恒等式校验"""
         resp = client.get("/api/financial-reports/balance-sheet",
-                         params={"year": 2026, "month": 6},
+                         params={"date": "2026-06-30"},
                          headers=HEADERS)
         assert resp.status_code == 200, f"资产负债表接口失败: {resp.text}"
         data = resp.json()
@@ -160,7 +160,7 @@ class TestBalanceSheetEquation:
     def test_balance_sheet_detail_structure(self, client):
         """验证资产负债表明细结构"""
         resp = client.get("/api/financial-reports/balance-sheet",
-                         params={"year": 2026, "month": 6},
+                         params={"date": "2026-06-30"},
                          headers=HEADERS)
         assert resp.status_code in (200, 422), f"资产负债表接口失败: {resp.status_code}"
         
@@ -246,29 +246,27 @@ class TestIncomeStatementCalculation:
     def test_income_statement_equation(self, client):
         """利润表恒等式校验"""
         resp = client.get("/api/financial-reports/income-statement",
-                         params={"year": 2026, "month": 6},
+                         params={"start_date": "2026-04-01", "end_date": "2026-06-30"},
                          headers=HEADERS)
         assert resp.status_code in (200, 422), f"利润表接口失败: {resp.status_code}"
         
         assert resp.status_code == 200, f"利润表接口失败: {resp.text}"
         data = resp.json()
-        # 验证利润表结构
-        assert "revenue" in data or "total_revenue_l1" in data, "利润表缺少营业收入"
-        assert "net_profit" in data or "total_revenue_l1" in data, "利润表缺少净利润"
+        # 验证利润表结构（#122 钉键）
+        assert "revenue" in data, "利润表缺少营业收入"
+        assert "net_profit" in data, "利润表缺少净利润"
 
     def test_income_statement_detail(self, client):
         """利润表明细计算验证"""
         resp = client.get("/api/financial-reports/income-statement",
-                         params={"year": 2026, "month": 6},
+                         params={"start_date": "2026-04-01", "end_date": "2026-06-30"},
                          headers=HEADERS)
-        assert resp.status_code in (200, 422), f"利润表接口失败: {resp.status_code}"
-        
-        if resp.status_code == 200:
-            data = resp.json()
-            # 验证关键字段
-            expected_fields = ["revenue", "cost", "gross_profit", "net_profit"]
-            for field in expected_fields:
-                assert field in data, f"利润表缺少{field}字段"
+        assert resp.status_code == 200, f"利润表接口失败: {resp.text}"
+        data = resp.json()
+        # 验证关键字段（#122 钉真实键：成本键为 cost_of_goods_sold）
+        expected_fields = ["revenue", "cost_of_goods_sold", "gross_profit", "net_profit"]
+        for field in expected_fields:
+            assert field in data, f"利润表缺少{field}字段"
 
 
 # ═══════════════════════════════════════════════════════════════
@@ -506,7 +504,7 @@ class TestFixedAssetDepreciation:
         assets = data.get("items", data) if isinstance(data, dict) else data
         test_asset = None
         for asset in (assets if isinstance(assets, list) else []):
-            if asset.get("asset_code") == "FA-DEPR-TEST":
+            if asset.get("asset_code", "").startswith("FA-DEPR-TEST"):
                 test_asset = asset
                 break
         
@@ -555,23 +553,26 @@ class TestAccountingEquations:
     def test_balance_sheet_accessible(self, client):
         """资产负债表可访问"""
         resp = client.get("/api/financial-reports/balance-sheet",
-                         params={"year": 2026, "month": 6},
+                         params={"date": "2026-06-30"},
                          headers=HEADERS)
-        assert resp.status_code in (200, 422), f"资产负债表接口异常: {resp.status_code}"
+        assert resp.status_code == 200, f"资产负债表接口异常: {resp.text}"
+        assert "total_assets" in resp.json()
 
     def test_income_statement_accessible(self, client):
         """利润表可访问"""
         resp = client.get("/api/financial-reports/income-statement",
-                         params={"year": 2026, "month": 6},
+                         params={"start_date": "2026-04-01", "end_date": "2026-06-30"},
                          headers=HEADERS)
-        assert resp.status_code in (200, 422), f"利润表接口异常: {resp.status_code}"
+        assert resp.status_code == 200, f"利润表接口异常: {resp.text}"
+        assert "revenue" in resp.json()
 
     def test_cash_flow_accessible(self, client):
         """现金流量表可访问"""
         resp = client.get("/api/cash-flows/statement",
                          params={"start_date": "2026-01-01", "end_date": "2026-06-30"},
                          headers=HEADERS)
-        assert resp.status_code in (200, 500), f"现金流量表接口异常: {resp.status_code}"
+        assert resp.status_code == 200, f"现金流量表接口异常: {resp.text}"
+        assert "operating_activities" in resp.json()
 
     def test_accounting_check_endpoints(self, client):
         """会计校验接口可达性"""
@@ -611,7 +612,7 @@ class TestAccountBalanceReasonableness:
     def test_no_negative_accounts_receivable(self, client):
         """应收账款不应为负数"""
         resp = client.get("/api/financial-reports/balance-sheet",
-                         params={"year": 2026, "month": 6},
+                         params={"date": "2026-06-30"},
                          headers=HEADERS)
         assert resp.status_code == 200, f"资产负债表接口失败: {resp.text}"
         data = resp.json()

@@ -93,6 +93,12 @@ class TestProductCommands:
         ), command_db)
         command_db.commit()
         assert result is not None
+        from models import StockMove as SM
+        move = command_db.query(SM).filter(SM.product_id == product.id).first()
+        assert move is not None and move.quantity_l1 == 100, "调整未落 StockMove"
+        from models import Inventory as Inv
+        inv = command_db.query(Inv).filter(Inv.product_id == product.id).first()
+        assert inv is not None and inv.quantity_l4 == 100, "调整未更新 Inventory"
 
     def test_create_product_initial_stock_records_given_date(self, command_db):
         """期初库存流水日期取调用方显式传入的业务日期，而不是系统当前时间"""

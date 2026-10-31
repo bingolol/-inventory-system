@@ -87,6 +87,10 @@ def test_assistant_surcharge_preview_can_read_existing_vat_declaration(client):
     tools.set_current_account({'account_id': get_account_id(), 'instance_id': identity['instance_id']})
     result = tools.declare_surcharge({'period': '2026-Q3', 'dry_run': True})
     assert result['suggested_amounts'] is not None, result
+    # 种子精确值（#122）：专票税额 1.00，城建税 7%（未减半）= 0.07；小规模教育附加豁免为 0
+    assert result['suggested_amounts']['urban'] == 0.07
+    assert result['suggested_amounts']['edu'] == 0.0
+    assert result['suggested_amounts']['local_edu'] == 0.0
 
 
 def test_mixed_line_rates_keep_explicit_total_tax_without_recalculating_from_header(client):

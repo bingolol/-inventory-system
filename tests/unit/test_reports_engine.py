@@ -142,3 +142,5 @@ def test_trace_mode_returns_contributions(is_test_db):
 
     assert "contributions" in result["revenue"]
     assert len(result["revenue"]["contributions"]) > 0
+    # 种子精确值回归（#122）：收入 6001 贷方 1000
+    assert result["revenue"]["value"] == 1000

@@ -102,6 +102,9 @@ class TestJournalMoves:
                           params={"date_from": "2026-01-01", "date_to": "2026-12-31"},
                           headers=HEADERS)
         assert resp.status_code == 200
+        # 过滤效果断言（#122）：同文件 test_filter_by_move_type 的既有标准
+        for m in resp.json()["items"]:
+            assert "2026-01-01" <= m["date"][:10] <= "2026-12-31"
 
     def test_pagination(self, client):
         resp = client.get("/api/finance/journal/moves",

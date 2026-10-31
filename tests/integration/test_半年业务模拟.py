@@ -540,7 +540,7 @@ class TestTaxReporting:
         assert resp.status_code == 200, f"Q1增值税报表失败: {resp.text}"
         data = resp.json()
         # 验证报表结构
-        assert "sales_tax" in data or "output_tax_l1" in data, "Q1增值税报表缺少销项税数据"
+        assert "output_tax_l1" in data, "Q1增值税报表缺少销项税数据"
 
     def test_q1_income_tax_report(self, client):
         """Q1企业所得税报表"""
@@ -555,7 +555,7 @@ class TestTaxReporting:
         assert resp.status_code == 200, f"Q2增值税报表失败: {resp.text}"
         data = resp.json()
         # 验证报表结构
-        assert "sales_tax" in data or "output_tax_l1" in data, "Q2增值税报表缺少销项税数据"
+        assert "output_tax_l1" in data, "Q2增值税报表缺少销项税数据"
 
     def test_q2_income_tax_report(self, client):
         """Q2企业所得税报表"""

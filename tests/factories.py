@@ -155,34 +155,6 @@ def make_stock_move(db, product_id, qty, unit_cost, move_type="inbound", source_
     db.flush()
     return sm
 
-def make_bank_account(db, account_id, name=None, balance=Decimal("100000")):
-    tag = uuid.uuid4().hex[:8]
-    from models import BankAccount, BankTransaction
-    from datetime import date
-    ba = BankAccount(
-        account_id=account_id,
-        name=name or f"银行账户-{tag}",
-        account_number=f"6222{tag[:12]}",
-        balance_l4=balance,
-    )
-    db.add(ba)
-    db.flush()
-    if balance > 0:
-        db.add(BankTransaction(
-            account_id=account_id,
-            bank_account_id=ba.id,
-            transaction_type="inflow",
-            amount_l2=balance,
-            balance_after_l4=balance,
-            transaction_date_l1=date.today(),
-            description="期初余额",
-            flow_category="operating",
-        ))
-        db.flush()
-    return ba
-
-
-# ── API-level factories (integration / e2e tests) ──
 
 def api_create_product(client, headers, **overrides):
     """通过 API 创建商品，返回 (id, json)"""
@@ -217,23 +189,6 @@ def api_create_supplier(client, headers, **overrides):
     assert resp.status_code in (200, 201), f"创建供应商失败: {resp.text}"
     return get_entity_id(resp.json()), resp.json()
 
-def api_create_product_and_purchase(client, headers, product_id, qty=10, unit_price=10.00,
-                                    tax_rate=0.13):
-    """创建采购单并完成入库"""
-    tag = uniq("PO")
-    now_str = datetime.now().strftime("%Y-%m-%d")
-    resp = client.post("/api/purchases", json={
-        "order_no": f"PO-{tag}", "supplier_id": 1,
-        "items": [{"product_id": product_id, "quantity": qty, "unit_price": unit_price, "tax_rate": tax_rate}],
-        "business_date": now_str,
-    }, headers=headers)
-    assert resp.status_code in (200, 201), f"创建采购单失败: {resp.text}"
-    purchase_id = get_entity_id(resp.json())
-
-    # 入库
-    resp = client.post(f"/api/purchases/{purchase_id}/receive", json={}, headers=headers)
-    assert resp.status_code in (200, 201), f"采购入库失败: {resp.text}"
-    return purchase_id
 
 def api_create_sale(client, headers, product_id, customer_id, qty=1, unit_price=20.00,
                     tax_rate=0.03, has_invoice=False, business_date=None, **extra):
@@ -245,7 +200,7 @@ def api_create_sale(client, headers, product_id, customer_id, qty=1, unit_price=
     """
     from decimal import Decimal as _D
     tag = uniq("SO")
-    now_str = business_date or datetime.now().strftime("%Y-%m-%d")
+    now_str = business_date or "2026-06-15"
     atw = _D(str(qty)) * _D(str(unit_price)) * (1 + _D(str(tax_rate)))
     awt = _D(str(qty)) * _D(str(unit_price))
     tax_amt = atw - awt
@@ -274,7 +229,7 @@ def api_create_purchase(client, headers, product_id, supplier_id, qty=1, unit_pr
     """
     from decimal import Decimal as _D
     tag = uniq("PO")
-    now_str = business_date or datetime.now().strftime("%Y-%m-%d")
+    now_str = business_date or "2026-06-15"
     atw = _D(str(qty)) * _D(str(unit_price)) * (1 + _D(str(tax_rate)))
     awt = _D(str(qty)) * _D(str(unit_price))
     tax_amt = atw - awt
