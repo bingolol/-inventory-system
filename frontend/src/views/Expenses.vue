@@ -55,7 +55,7 @@
           <template #default="{ row }">
             <ActionColumn :actions="[
               { key: 'edit', label: '编辑', type: 'primary' },
-              { key: 'pay', label: '付款', type: 'danger', show: row.payment_status === 'unpaid' },
+              { key: 'pay', label: '付款', type: 'danger', show: row.payment_status !== 'paid' },
               { key: 'reverse', label: '冲红', type: 'danger', confirm: '确定冲红此费用？' }
             ]" @click="(key) => {
               if (key === 'edit') editExpense(row)
@@ -86,7 +86,8 @@
           <FormField label="付款金额" prop="amount"><el-input v-model.number="paymentForm.amount" /></FormField>
           <FormField label="付款日期" prop="payment_date"><el-date-picker v-model="paymentForm.payment_date" type="date" value-format="YYYY-MM-DDTHH:mm:ss" style="width:100%;" /></FormField>
           <FormField label="方式"><el-select v-model="paymentForm.payment_method" style="width:100%"><el-option label="公司账户" value="company" /><el-option label="个人垫付" value="private_advance" /></el-select></FormField>
-          <FormField label="银行账户"><el-select v-model="paymentForm.bank_account_id" clearable style="width:100%" placeholder="选填"><el-option v-for="ba in bankAccounts" :key="ba.id" :label="ba.bank_name" :value="ba.id" /></el-select></FormField>
+          <FormField v-if="paymentForm.payment_method==='private_advance'" label="实际垫付人" prop="advancer_name"><el-input v-model="paymentForm.advancer_name" placeholder="必须填写真实垫付人姓名" /></FormField>
+          <FormField v-if="paymentForm.payment_method!=='private_advance'" label="银行账户"><el-select v-model="paymentForm.bank_account_id" clearable style="width:100%" placeholder="选填"><el-option v-for="ba in bankAccounts" :key="ba.id" :label="ba.bank_name" :value="ba.id" /></el-select></FormField>
           <FormField label="描述"><el-input v-model="paymentForm.description" /></FormField>
         </FormGroup>
       </el-form>
@@ -96,7 +97,7 @@
 </template>
 
 <script setup>
-import { ref, computed } from 'vue'
+import { ref, computed, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import { Plus } from '@element-plus/icons-vue'
 import expensesApi from '../api/expenses'
@@ -109,6 +110,7 @@ import { useMonthTotal } from '../composables/useMonthTotal'
 import { useEnumsStore } from '../stores/enums'
 import { handleError } from '../utils/errorHandler'
 import { generateYears, nowLocal } from '../utils/date'
+import { newRequestId } from '../utils/requestId'
 import StatCards from '../components/StatCards.vue'
 import PageHeader from '../components/PageHeader.vue'
 import FilterBar from '../components/FilterBar.vue'
@@ -128,7 +130,8 @@ const filterForm = ref({ year: '' })
 const { bankAccounts, loadBankAccounts } = useBankAccounts()
 const paymentDialogVisible = ref(false)
 const paymentTarget = ref(null)
-const paymentForm = ref({ amount: 0, payment_date: '', payment_method: 'company', bank_account_id: null, description: '' })
+const paymentForm = ref({ amount: 0, payment_date: '', payment_method: 'company', advancer_name: '', bank_account_id: null, description: '' })
+const paymentRequestId = ref('')
 const paymentFormRef = ref(null)
 const paymentSubmitting = ref(false)
 const paymentRules = {
@@ -136,8 +139,26 @@ const paymentRules = {
     { required: true, message: '请输入付款金额', trigger: 'blur' },
     { validator: (r, v, cb) => (Number(v) > 0 ? cb() : cb(new Error('付款金额必须大于 0'))), trigger: 'blur' }
   ],
-  payment_date: [{ required: true, message: '请选择付款日期', trigger: 'change' }]
+  payment_date: [{ required: true, message: '请选择付款日期', trigger: 'change' }],
+  advancer_name: [{
+    validator: (r, v, cb) => {
+      if (paymentForm.value.payment_method === 'private_advance' && !String(v || '').trim()) {
+        return cb(new Error('请填写实际垫付人'))
+      }
+      cb()
+    },
+    trigger: 'blur'
+  }]
 }
+
+watch(
+  () => paymentForm.value.payment_method,
+  (method) => {
+    if (method === 'private_advance') paymentForm.value.bank_account_id = null
+  }
+)
+
+watch(paymentForm, () => { paymentRequestId.value = newRequestId() }, { deep: true })
 
 years.value = generateYears(-2, 0)
 
@@ -195,9 +216,11 @@ const openPaymentDialog = async (row) => {
     amount: Number(row.amount) || 0,
     payment_date: nowLocal(),
     payment_method: 'company',
+    advancer_name: '',
     bank_account_id: null,
     description: `费用 ${row.category} 付款`
   }
+  paymentRequestId.value = newRequestId()
   await loadBankAccounts()
   paymentFormRef.value?.clearValidate?.()
   paymentDialogVisible.value = true
@@ -211,10 +234,13 @@ const confirmPayment = async () => {
   }
   paymentSubmitting.value = true
   try {
+    const payload = { ...paymentForm.value }
+    if (payload.payment_method !== 'private_advance') delete payload.advancer_name
     await paymentsApi.createPayment({
       payment_type: 'expense', related_entity_type: 'expense',
       related_entity_id: paymentTarget.value.id,
-      ...paymentForm.value
+      client_request_id: paymentRequestId.value || newRequestId(),
+      ...payload
     })
     ElMessage.success('付款成功')
     paymentDialogVisible.value = false

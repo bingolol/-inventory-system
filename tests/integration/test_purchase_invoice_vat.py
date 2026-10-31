@@ -55,6 +55,13 @@ def _quick_purchase(client, product_id, *, invoice_type, tax_rate,
             "tax_rate": tax_rate,
         }],
     }
+    if payment_method == "private_advance":
+        # 垫付链合并后的必填口径：实际采购日期、垫付日期、垫付人缺一不可
+        payload.update({
+            "business_date": "2026-06-14",
+            "advance_date": "2026-06-16",
+            "advancer_name": "虚构垫付人",
+        })
     response = client.post("/api/invoices/quick", json=payload, headers=_headers())
     assert response.status_code == 200, response.text
     return response.json()["data"]

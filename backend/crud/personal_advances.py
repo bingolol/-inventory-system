@@ -14,6 +14,7 @@ import models
 import schemas
 
 from accounting_engine import _d
+from services.personal_advance_link import get_linked_advance, linked_advances_by_payment_ids
 from utils import Q2, get_or_404
 from utils.sequencer import next_advance_no
 

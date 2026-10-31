@@ -788,7 +788,7 @@ def test_expense_amount_negative(client):
 
 
 def test_payment_exceeds_expense_amount(client):
-    """付款金额超过费用金额 → 应该被拒绝或警告"""
+    """付款金额超过费用金额 → 阻断并提示核实归属"""
     # 通过期初余额创建银行账户
     _setup_opening_balance(client, 100000)
     bank_list = client.get("/api/bank-accounts", headers={"X-Account-ID": "1"})
@@ -817,13 +817,13 @@ def test_payment_exceeds_expense_amount(client):
         "description": "超额付款"
     }, headers={"X-Account-ID": "1"})
 
-    # 当前实现允许超额付款，验证银行余额正确减少
-    assert payment_resp.status_code == 200
+    assert payment_resp.status_code == 422, payment_resp.text
+    assert "超过剩余应付" in payment_resp.text, payment_resp.text
 
-    # 验证：银行余额减少的是付款金额（2000），不是费用金额（1000）
+    # 超额付款不得落账，银行余额不变
     bank_list = client.get("/api/bank-accounts", headers={"X-Account-ID": "1"})
     bank_account = bank_list.json()["items"][0]
-    assert bank_account["balance"] == "98000.00"  # 100000 - 2000
+    assert bank_account["balance"] == "100000.00"
 
 
 def test_bank_account_not_found(client):

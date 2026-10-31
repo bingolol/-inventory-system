@@ -25,8 +25,11 @@ from typing import Optional
 import models
 from engine_bank import BankEngine
 from enums import PaymentStatus, TransactionType
+from errors import BusinessError, ErrorCode
 from finance_integration import reverse_journal
 from operation_result import EntityType
+from services.payable_status import recalculate_payment_status
+from services.personal_advance_link import get_linked_advance
 from utils import _d
 
 
@@ -129,6 +132,20 @@ def reverse_single_payment(db, account_id: int, payment_id: int, call_reverse_jo
     if existing_reversal:
         return existing_reversal
 
+    linked_advance = get_linked_advance(db, account_id, payment.id)
+    if linked_advance:
+        active_repayments = db.query(models.PersonalAdvanceRepayment).filter(
+            models.PersonalAdvanceRepayment.advance_id == linked_advance.id,
+            models.PersonalAdvanceRepayment.is_reversed == False,
+        ).count()
+        if active_repayments > 0:
+            raise BusinessError(
+                code=ErrorCode.VALIDATION_ERROR,
+                data={"details": f"付款单 #{payment.id} 关联的垫付明细 {linked_advance.advance_no} 有 {active_repayments} 笔未冲红偿还，请先冲红偿还记录再冲红付款",
+                      "payment_id": payment.id, "advance_id": linked_advance.id},
+                ai_instruction=f"STOP_RETRYING. 先冲红垫付单 #{linked_advance.id} 的全部偿还记录，再冲红付款单 #{payment.id}。",
+            )
+
     # 旧版个人垫付付款可能已生成银行流水却未回填 Payment.bank_account_id，
     # 冲红时从原流水反查账户，确保错误扣款也能退回。
     bank_account_id = payment.bank_account_id
@@ -175,22 +192,15 @@ def reverse_single_payment(db, account_id: int, payment_id: int, call_reverse_jo
     if call_reverse_journal:
         reverse_journal(db, account_id, EntityType.PAYMENT, payment.id)
 
-    if payment.related_entity_type == EntityType.EXPENSE:
-        expense = db.query(models.Expense).filter(
-            models.Expense.id == payment.related_entity_id,
-            models.Expense.account_id == account_id,
-        ).first()
-        if expense and expense.payment_id == payment.id:
-            expense.payment_status = PaymentStatus.UNPAID
-            expense.payment_id = None
+    if linked_advance and not linked_advance.is_reversed:
+        linked_advance.is_reversed = True
+        linked_advance.reversed_at = datetime.now()
 
-    if payment.related_entity_type == EntityType.PURCHASE_ORDER:
-        po = db.query(models.PurchaseOrder).filter(
-            models.PurchaseOrder.id == payment.related_entity_id,
-            models.PurchaseOrder.account_id == account_id,
-        ).first()
-        if po:
-            po.payment_status = PaymentStatus.UNPAID
+    if payment.related_entity_type == EntityType.EXPENSE and payment.payment_type == "expense":
+        recalculate_payment_status(db, account_id, "expense", payment.related_entity_id)
+
+    if payment.related_entity_type == EntityType.PURCHASE_ORDER and payment.payment_type == "purchase":
+        recalculate_payment_status(db, account_id, "purchase_order", payment.related_entity_id)
 
     db.flush()
     return reversal

@@ -20,6 +20,7 @@ from utils import Q2
 from engine_inventory import InventoryEngine
 from engine_finance import FinanceEngine
 from lineage import reads, writes, TIER_L1, TIER_L3
+from services.payable_status import snapshot as payable_snapshot
 
 
 def return_purchase_order(db, account_id, operator, order_id, return_date, reason, items):
@@ -268,10 +269,39 @@ def update_purchase_fields(db, account_id, operator, order_id, **fields):
         raise BusinessError(code=ErrorCode.ORDER_NOT_FOUND, data={"order_type": "采购单", "order_id": order_id})
 
     old_status = order.status
+    requested_method = fields.get('payment_method')
+    if requested_method is not None and requested_method != order.payment_method:
+        has_payment = db.query(models.Payment.id).filter(
+            models.Payment.account_id == account_id,
+            models.Payment.related_entity_type == "purchase_order",
+            models.Payment.related_entity_id == order.id,
+        ).first()
+        has_advance = db.query(models.PersonalAdvance.id).filter(
+            models.PersonalAdvance.account_id == account_id,
+            models.PersonalAdvance.settled_entity_type == "purchase_order",
+            models.PersonalAdvance.settled_entity_id == order.id,
+        ).first()
+        if has_payment or has_advance:
+            raise BusinessError(
+                code=ErrorCode.VALIDATION_ERROR,
+                data={"details": "该采购单已有付款或垫付记录，不能直接修改付款方式；请先冲红付款/取消采购后重录",
+                      "order_id": order.id},
+                ai_instruction="STOP_RETRYING. 已发生付款的采购单不能换付款方式，先冲红或取消后重录。",
+            )
+    requested_payment_status = fields.get('payment_status')
+    if requested_payment_status is not None:
+        snap = payable_snapshot(db, account_id, "purchase_order", order.id)
+        if snap and requested_payment_status != snap["status"]:
+            raise BusinessError(
+                code=ErrorCode.VALIDATION_ERROR,
+                data={"details": f"采购单付款状态由累计付款自动计算（当前 {snap['status']}，剩余应付 {snap['remaining']} 元），不能手工修改；请通过付款或冲红调整",
+                      "order_id": order.id, "payment_status": snap["status"],
+                      "remaining": str(snap["remaining"])},
+                ai_instruction="STOP_RETRYING. 不要手工改付款状态；付款走 POST /api/payments，冲红走冲红入口。",
+            )
     field_map = {
         'supplier_id': fields.get('supplier_id'),
         'payment_method': fields.get('payment_method'),
-        'payment_status': fields.get('payment_status'),
         'notes': fields.get('notes'),
         'image_url': fields.get('image_url'),
         'status': fields.get('status'),

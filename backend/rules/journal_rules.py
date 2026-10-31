@@ -586,7 +586,12 @@ def _register_default_rules():
                 condition="个人垫付资产",
             ),
             AccountPattern(
-                must_have_debit=["222103", "222105", "222107", "222110"],  # 应交税费（个人垫付代缴税: 小规模增值税/所得税/未交增值税/城建税）
+                must_have_debit=["2211"],  # 应付职工薪酬（个人垫付代发工资）
+                must_have_credit=["2241"],
+                condition="个人垫付代发工资",
+            ),
+            AccountPattern(
+                must_have_debit=["222103", "222105", "222107", "222110", "222111", "222112"],  # 应交税费（个人垫付代缴税: 小规模增值税/所得税/未交增值税/城建税/教育费附加/地方教育附加）
                 must_have_credit=["2241"],
                 condition="个人垫付代缴税",
             ),

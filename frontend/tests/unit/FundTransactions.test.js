@@ -280,4 +280,41 @@ describe('资金流水缴税表单', () => {
     expect(Number(fieldByLabel(wrapper, '付款金额').find('input').element.value)).toBe(0)
     wrapper.unmount()
   })
+
+  it('个人垫付必须填写实际垫付人且不携带公司银行账户', async () => {
+    getDeclarationStatus.mockResolvedValue([{
+      tax_type: 'vat',
+      period: '2026-Q3',
+      status: '已申报未缴',
+      declared_amount: '1.00',
+      paid_amount: '0.00',
+      remaining_amount: '1.00',
+      snapshot_id: 6,
+      debit_lines: [{
+        account_code: '222103',
+        account_name: '应交增值税-小规模',
+        amount: '1.00'
+      }],
+      unattributed_payment_count: 0,
+      unattributed_payment_amount: '0.00'
+    }])
+
+    const wrapper = await openPaymentDialog()
+    await chooseTaxAndPeriod(wrapper, '2026-Q3')
+    await fieldByLabel(wrapper, '结算方式').find('select').setValue('private_advance')
+    await flushPromises()
+
+    const advancerField = fieldByLabel(wrapper, '实际垫付人')
+    expect(advancerField).toBeTruthy()
+    await advancerField.find('input').setValue('虚构垫付人甲')
+    await wrapper.findAll('button').find(button => button.text() === '保存').trigger('click')
+    await flushPromises()
+
+    expect(paymentsApi.createPayment).toHaveBeenCalledWith(expect.objectContaining({
+      payment_method: 'private_advance',
+      advancer_name: '虚构垫付人甲',
+      bank_account_id: null,
+    }))
+    wrapper.unmount()
+  })
 })

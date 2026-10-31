@@ -6,15 +6,18 @@
 
 from collections import Counter
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import date, datetime
 from decimal import Decimal
 from typing import Any, Optional, List
 
 import models
-from enums import InvoiceDirection, InvoiceType
+from enums import InvoiceDirection, InvoiceType, PaymentMethod
 from utils import to_decimal, Q2
 from utils.price import without_tax_from, line_amount_from
 from errors import BusinessError, ErrorCode
+from schemas.invoice import validate_private_advance_purchase
+from services.personal_advance_link import create_linked_purchase_advance
+from services.payable_status import recalculate_payment_status
 
 from commands.base import Command, CommandHandler, register
 from crud.base import log_op
@@ -39,6 +42,21 @@ def _date_iso(value) -> str:
     if hasattr(value, "strftime"):
         return value.strftime("%Y-%m-%d")
     return str(value)[:10]
+
+
+def _as_date(value) -> Optional[date]:
+    """垫付/业务日期归一化为 date；无法解析时报错而不是猜测。"""
+    if value is None:
+        return None
+    if isinstance(value, datetime):
+        return value.date()
+    if hasattr(value, "year"):
+        return value
+    try:
+        return datetime.strptime(str(value)[:10], "%Y-%m-%d").date()
+    except ValueError:
+        raise BusinessError(code=ErrorCode.VALIDATION_ERROR,
+            data={"details": f"日期格式无效: {value}，应为 YYYY-MM-DD"})
 
 
 # ═══════════════════════════════════════════════════════════
@@ -73,6 +91,9 @@ class CreateInvoice(Command):
     purchase_order_action: Optional[str] = None
     # 进项发票自动生成采购单的付款方式：company（公司采购，贷 2202）或 private_advance（个人垫付，贷 2241）
     payment_method: str = "company"
+    # 个人垫付采购：实际采购日期/垫付人/垫付日期必须显式提供，不得默认为发票日期
+    advancer_name: Optional[str] = None
+    advance_date: Any = None
     confirmed_business: Optional[dict] = None
 
 
@@ -120,6 +141,16 @@ class CreateInvoiceHandler(CommandHandler):
                     code=ErrorCode.INVOICE_INVALID_DATE,
                     data={"date": issue_date}
                 )
+
+        # 个人垫付采购校验（命令层深度防御，schema 层已有同一校验）
+        advance_date_value = _as_date(cmd.advance_date)
+        validate_private_advance_purchase(
+            payment_method=cmd.payment_method or "company", direction=cmd.direction,
+            purchase_order_action=cmd.purchase_order_action,
+            has_fixed_asset=False, is_normal_invoice=cmd.is_normal_invoice,
+            business_date=_as_date(cmd.business_date), advance_date=advance_date_value,
+            advancer_name=cmd.advancer_name,
+        )
 
         db_invoice = models.Invoice(
             account_id=cmd.account_id,
@@ -199,6 +230,18 @@ class CreateInvoiceHandler(CommandHandler):
                 )
                 db_invoice.related_order_type = "purchase_order"
                 db_invoice.related_order_id = purchase_order.id
+                if cmd.payment_method == PaymentMethod.PRIVATE_ADVANCE:
+                    advance = create_linked_purchase_advance(
+                        db, cmd.account_id, purchase_order,
+                        advancer_name=cmd.advancer_name, advance_date=advance_date_value,
+                        description=f"由发票 {db_invoice.invoice_no} 个人垫付采购生成",
+                    )
+                    log_op(db, cmd.account_id, "create", "personal_advance", advance.id,
+                           f"发票 {db_invoice.invoice_no} 个人垫付采购生成垫付明细 {advance.advance_no}"
+                           f"（垫付人 {advance.advancer_name}，垫付日期 {advance.advance_date_l1:%Y-%m-%d}）",
+                           operator=cmd.operator)
+                    recalculate_payment_status(
+                        db, cmd.account_id, "purchase_order", purchase_order.id)
 
         db.flush()
         enforce_rules(db, ["AS-02"], {"invoice_id": db_invoice.id})

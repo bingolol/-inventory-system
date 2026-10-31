@@ -224,10 +224,10 @@ class Test更新采购单:
         order = make_purchase_order(db, items, supplier_id=s.id)
         result = dispatch(UpdateOrderFields(order_type="purchase", 
             account_id=1, operator="test", order_id=order.id,
-            notes="更新备注", payment_status="paid",
+            notes="更新备注",
         ), db)
         assert result.notes == "更新备注"
-        assert result.payment_status == "paid"
+        assert result.payment_status == "unpaid"
 
     def test_update_status_to_cancelled(self, client):
         sid, _ = api_create_supplier(client, HEADERS)

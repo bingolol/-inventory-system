@@ -13,6 +13,7 @@ from sqlalchemy.orm import Session
 
 from models import PurchaseOrder, SaleOrder, Invoice, Supplier, Customer
 from enums import OrderStatus, PaymentStatus, InvoiceDirection
+from services.payable_status import paid_amount as payable_paid_amount
 from utils import _d, Q2
 from errors import BusinessError, ErrorCode
 from crud.invoice_linkage import has_invoice as linkage_has_invoice
@@ -50,11 +51,39 @@ def get_partner(db: Session, account_id: int, party_type: str, partner_id: int):
     ).first()
 
 
+def _is_supplier(cfg: dict) -> bool:
+    return cfg["order_model"] is PurchaseOrder
+
+
+def _order_paid(db: Session, account_id: int, cfg: dict, order) -> Decimal:
+    """供应商按累计净付款；客户沿用原整单状态口径。"""
+    total = _d(order.total_price_l1)
+    if _is_supplier(cfg):
+        return min(payable_paid_amount(db, account_id, "purchase_order", order.id), total)
+    return total if order.payment_status == PaymentStatus.PAID else Decimal("0")
+
+
+def _order_remaining(db: Session, account_id: int, cfg: dict, order) -> Decimal:
+    total = _d(order.total_price_l1)
+    if _is_supplier(cfg):
+        return max(total - _order_paid(db, account_id, cfg, order), Decimal("0")).quantize(Q2)
+    return total if order.payment_status == PaymentStatus.UNPAID else Decimal("0")
+
+
 def _opening_unpaid(db: Session, account_id: int, cfg: dict, partner_id: int, start_dt) -> Decimal:
     """期初余额：start_dt 前已完成且未付清的订单合计"""
     order_model = cfg["order_model"]
     partner_fk = getattr(order_model, cfg["partner_key"])
     order_date = getattr(order_model, cfg["order_date_attr"])
+    if _is_supplier(cfg):
+        orders = db.query(order_model).filter(
+            order_model.account_id == account_id,
+            partner_fk == partner_id,
+            order_date < start_dt,
+            order_model.status == OrderStatus.COMPLETED,
+        ).all()
+        return sum((_order_remaining(db, account_id, cfg, order) for order in orders),
+                   Decimal("0")).quantize(Q2)
     return _d(db.query(func.coalesce(func.sum(order_model.total_price_l1), 0)).filter(
         order_model.account_id == account_id,
         partner_fk == partner_id,
@@ -102,7 +131,12 @@ def calc_partner_reconciliation(db: Session, account_id: int, party_type: str, p
     invs = _period_invoices(db, account_id, cfg, partner.name, start_dt, end_dt)
 
     current = sum((_d(o.total_price_l1) for o in orders), Decimal('0'))
-    paid = sum((_d(o.total_price_l1) for o in orders if o.payment_status == PaymentStatus.PAID), Decimal('0'))
+    if _is_supplier(cfg):
+        paid = sum((_order_paid(db, account_id, cfg, o) for o in orders), Decimal('0'))
+        unpaid_orders = len([o for o in orders if _order_remaining(db, account_id, cfg, o) > 0])
+    else:
+        paid = sum((_d(o.total_price_l1) for o in orders if o.payment_status == PaymentStatus.PAID), Decimal('0'))
+        unpaid_orders = len([o for o in orders if o.payment_status == PaymentStatus.UNPAID])
     inv_amount = sum((_d(i.amount_with_tax_l1) for i in invs), Decimal('0'))
 
     closing = opening + current - paid
@@ -115,7 +149,7 @@ def calc_partner_reconciliation(db: Session, account_id: int, party_type: str, p
         "closing_balance": closing.quantize(Q2),
         "invoice_amount": inv_amount.quantize(Q2),
         "order_count": len(orders),
-        "unpaid_orders": len([o for o in orders if o.payment_status == PaymentStatus.UNPAID])
+        "unpaid_orders": unpaid_orders
     }
 
 
@@ -198,7 +232,10 @@ def get_reconciliation_detail(db: Session, account_id: int, party_type: str, par
 
     items.sort(key=lambda x: x["date"])
     current = sum((_d(o.total_price_l1) for o in orders), Decimal('0'))
-    paid = sum((_d(o.total_price_l1) for o in orders if o.payment_status == PaymentStatus.PAID), Decimal('0'))
+    if _is_supplier(cfg):
+        paid = sum((_order_paid(db, account_id, cfg, o) for o in orders), Decimal('0'))
+    else:
+        paid = sum((_d(o.total_price_l1) for o in orders if o.payment_status == PaymentStatus.PAID), Decimal('0'))
     closing = opening + current - paid
     inv_amount = sum((_d(i.amount_with_tax_l1) for i in invs), Decimal('0'))
 

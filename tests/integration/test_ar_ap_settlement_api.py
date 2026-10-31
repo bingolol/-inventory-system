@@ -637,17 +637,19 @@ class TestSupplierAging:
         pid = _service(client, "采购多笔")
         bank = _bank_account(client)
         older = _purchase(client, name, pid, issue_date="2026-05-01")
-        _purchase(client, name, pid, gross="202.00", tax="2.00",
-                  issue_date="2026-06-20", quantity=2)
+        newer = _purchase(client, name, pid, gross="202.00", tax="2.00",
+                          issue_date="2026-06-20", quantity=2)
 
-        _payment(client, older, "150.00", "2026-06-25", bank_account_id=bank)
+        # 超额部分属于另一张采购单，必须分别登记，不能挂到已付清单据
+        _payment(client, older, "101.00", "2026-06-25", bank_account_id=bank)
+        _payment(client, newer, "49.00", "2026-06-25", bank_account_id=bank)
 
         data = _aging(client, sid, "supplier")
         assert Decimal(str(data["balance"])) == Decimal("-153.00")
         assert _bucket(data, "0-30") == Decimal("153.00")
         assert _bucket(data, "31-60") == ZERO
 
-        _payment(client, older, "153.00", "2026-06-26", bank_account_id=bank)
+        _payment(client, newer, "153.00", "2026-06-26", bank_account_id=bank)
         data = _aging(client, sid, "supplier")
         assert Decimal(str(data["balance"])) == ZERO
         assert _sum_aging(data) == ZERO
@@ -682,31 +684,32 @@ class TestSupplierAging:
         assert Decimal(str(data_b["balance"])) == Decimal("-202.00")
         assert _bucket(data_b, "0-30") == Decimal("202.00")
 
-    def test_second_payment_on_settled_linked_purchase_stays_unapplied(self, client):
-        """关联采购单已结清时，新付款保留为未分摊预付，不改冲其他应付"""
+    def test_second_payment_on_settled_linked_purchase_is_blocked(self, client):
+        """关联采购单已结清时，再付款被累计应付阻断，不产生未分摊预付"""
         sid, name = _supplier(client, "重复关联付款")
         pid = _service(client, "采购重复关联付款")
         bank = _bank_account(client)
         _purchase(client, name, pid, issue_date="2026-05-01")
         newer = _purchase(client, name, pid, issue_date="2026-06-20")
         _payment(client, newer, "101.00", "2026-06-21", bank_account_id=bank)
-        second_payment = _payment(client, newer, "50.00", "2026-06-22", bank_account_id=bank)
+
+        second = client.post("/api/payments", json={
+            "payment_type": "purchase",
+            "related_entity_type": "purchase_order",
+            "related_entity_id": newer,
+            "amount": "50.00",
+            "payment_date": "2026-06-22T00:00:00",
+            "bank_account_id": bank,
+            "description": "虚构：已结清后重复付款",
+        }, headers=HEADERS)
+        assert second.status_code == 422, second.text
+        assert "该单据已付清，剩余应付 0 元" in second.text, second.text
 
         data = _aging(client, sid, "supplier")
-        assert Decimal(str(data["balance"])) == Decimal("-51.00")
+        assert Decimal(str(data["balance"])) == Decimal("-101.00")
         assert _bucket(data, "31-60") == Decimal("101.00")
-        assert _bucket(data, "0-30") == Decimal("-50.00")
-        assert _sum_aging(data) == Decimal("51.00")
-
-        todos = client.get("/api/business-todos", params={
-            "as_of": AS_OF,
-        }, headers=HEADERS).json()["items"]
-        assert any(
-            task["kind"] == "unreconciled"
-            and task["source"]["entity_type"] == "payment"
-            and task["source"]["entity_id"] == second_payment
-            for task in todos
-        )
+        assert _bucket(data, "0-30") == ZERO
+        assert _sum_aging(data) == Decimal("101.00")
 
     def test_payment_for_cancelled_purchase_is_rejected(self, client):
         """已取消采购单不能付款，也不能静默冲抵其他未结应付"""

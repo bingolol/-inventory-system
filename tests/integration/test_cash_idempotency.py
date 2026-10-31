@@ -4,7 +4,7 @@ from decimal import Decimal
 
 from helpers import make_headers
 from factories import api_create_customer, api_create_product, api_create_supplier
-from models import BankTransaction, Payment, Receipt
+from models import BankTransaction, Payment, PersonalAdvance, Receipt
 from models_finance import AccountMove
 
 HEADERS = make_headers()
@@ -249,3 +249,78 @@ class TestReceiptIdempotency:
             "partner_type": "customer", "as_of_date": "2026-06-30",
         }, headers=HEADERS).json()
         assert Decimal(str(aging["balance"])) == Decimal("0.00")
+
+class TestIdempotencyUnification:
+    def test_client_request_id_alias_maps_to_idempotency_key(self, client, db):
+        sid, supplier_name = _supplier(client)
+        pid = _service(client)
+        bank = _bank_account(client)
+        purchase_id = _purchase(client, supplier_name, pid)
+        payload = _payment_payload(purchase_id, "40.00", bank)
+        payload["client_request_id"] = "legacy-alias-001"
+
+        first = client.post("/api/payments", json=payload, headers=HEADERS)
+        second = client.post("/api/payments", json=payload, headers=HEADERS)
+
+        assert first.status_code in (200, 201), first.text
+        assert second.status_code in (200, 201), second.text
+        assert second.json()["entity"]["entity_id"] == first.json()["entity"]["entity_id"]
+        assert second.json()["idempotent"] is True
+
+        row = db.query(Payment).filter(
+            Payment.related_entity_id == purchase_id,
+            Payment.related_entity_type == "purchase_order",
+        ).one()
+        assert row.idempotency_key == "client:legacy-alias-001"
+
+    def test_conflicting_idempotency_alias_is_rejected(self, client, db):
+        sid, supplier_name = _supplier(client)
+        pid = _service(client)
+        bank = _bank_account(client)
+        purchase_id = _purchase(client, supplier_name, pid)
+        payload = _payment_payload(purchase_id, "40.00", bank, key="PAY-ALIAS-A")
+        payload["client_request_id"] = "PAY-ALIAS-B"
+
+        response = client.post("/api/payments", json=payload, headers=HEADERS)
+
+        assert response.status_code == 422, response.text
+        assert db.query(Payment).filter(
+            Payment.related_entity_id == purchase_id,
+        ).count() == 0
+
+    def test_private_advance_replay_does_not_duplicate_linked_advance(self, client, db):
+        expense_response = client.post("/api/expenses", json={
+            "category": "办公用品", "functional_category": "管理费用",
+            "amount": "100.00", "expense_date": "2026-06-15",
+            "payment_method": "company", "description": "虚构垫付幂等费用",
+        }, headers=HEADERS)
+        assert expense_response.status_code in (200, 201), expense_response.text
+        payload = {
+            "payment_type": "expense",
+            "related_entity_type": "expense",
+            "related_entity_id": expense_response.json()["entity"]["entity_id"],
+            "amount": "40.00",
+            "payment_method": "private_advance",
+            "advancer_name": "虚构垫付人甲",
+            "payment_date": "2026-06-15T00:00:00",
+            "description": "虚构垫付付款",
+            "idempotency_key": "PAY-ADVANCE-IDEM-001",
+        }
+
+        first = client.post("/api/payments", json=payload, headers=HEADERS)
+        second = client.post("/api/payments", json=payload, headers=HEADERS)
+
+        assert first.status_code in (200, 201), first.text
+        assert second.status_code in (200, 201), second.text
+        first_id = first.json()["entity"]["entity_id"]
+        assert second.json()["entity"]["entity_id"] == first_id
+        assert second.json()["idempotent"] is True
+        assert second.json()["entity"]["data"]["advancer_name"] == "虚构垫付人甲"
+        assert (second.json()["entity"]["data"]["personal_advance_id"]
+                == first.json()["entity"]["data"]["personal_advance_id"])
+        advances = db.query(PersonalAdvance).filter(
+            PersonalAdvance.settled_entity_type == "payment",
+            PersonalAdvance.settled_entity_id == first_id,
+        ).all()
+        assert len(advances) == 1
+        assert advances[0].advancer_name == "虚构垫付人甲"

@@ -139,8 +139,9 @@ def init_db():
     import models_bank
     import models_knowledge
     from migrations import (
-        auto_migrate, idempotency_keys, immutable_triggers, invoice_line_tax,
-        knowledge_rules_v2, pending_confirms,
+        auto_migrate, idempotency_alias, idempotency_keys, immutable_triggers,
+        invoice_line_tax, knowledge_rules_v2, payment_idempotency,
+        pending_confirms,
     )
 
     set_maintenance_mode(True)
@@ -150,6 +151,8 @@ def init_db():
         auto_migrate.run(_engine, Base)
         idempotency_keys.run(_engine, Base)
         invoice_line_tax.run(_engine, Base)
+        payment_idempotency.run(_engine, Base)
+        idempotency_alias.run(_engine, Base)
         immutable_triggers.run(_engine)
         pending_confirms.run(_engine)
     finally:

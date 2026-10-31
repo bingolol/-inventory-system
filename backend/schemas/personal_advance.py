@@ -47,7 +47,19 @@ class PersonalAdvanceBase(BaseModel):
 
 
 class PersonalAdvanceCreate(PersonalAdvanceBase):
-    pass
+    payment_id: Optional[int] = Field(
+        None, description="为既有个人垫付付款补建明细；提供时不重复过账",
+    )
+    purchase_order_id: Optional[int] = Field(
+        None, description="为既有个人垫付采购单补建明细；提供时不重复过账",
+    )
+
+    @model_validator(mode="after")
+    def _validate_single_source(self):
+        if self.payment_id is not None and self.purchase_order_id is not None:
+            raise BusinessError(code=ErrorCode.VALIDATION_ERROR,
+                data={"details": "payment_id 与 purchase_order_id 只能二选一，一笔垫付只挂接一个来源单据"})
+        return self
 
 
 class PersonalAdvanceOut(BaseModel):

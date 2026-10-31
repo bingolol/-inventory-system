@@ -295,6 +295,7 @@ def test_report_page_trace_returns_components_for_key_rows_and_unknown_for_no_ke
     expense = client.post('/api/expenses', json={
         'category': '房租', 'amount': '200.00', 'expense_date': '2026-09-10',
         'payment_method': 'private_advance', 'payment_status': 'unpaid',
+        'advancer_name': '虚构垫付人', 'advance_date': '2026-09-10',
     }, headers=headers())
     assert expense.status_code == 200, expense.text
     report = client.get('/api/financial-reports/cwbb-xqykjzz',
@@ -391,6 +392,7 @@ def test_report_trace_case_judgement_applicable_and_unknown_for_sample_line(clie
     expense = client.post('/api/expenses', json={
         'category': '房租', 'amount': '200.00', 'expense_date': '2026-09-10',
         'payment_method': 'private_advance', 'payment_status': 'unpaid',
+        'advancer_name': '虚构垫付人', 'advance_date': '2026-09-10',
     }, headers=headers())
     assert expense.status_code == 200, expense.text
     report = client.get('/api/financial-reports/cwbb-xqykjzz',

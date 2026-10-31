@@ -41,6 +41,9 @@
         <el-table-column :prop="mode==='receipt'?'receipt_method':'payment_method'" label="方式" min-width="80" align="center">
           <template #default="{ row }"><StatusTag :status="mode==='receipt'?row.receipt_method:row.payment_method" :type="mode==='receipt'?'receipt_method':'payment_method'" /></template>
         </el-table-column>
+        <el-table-column v-if="mode==='payment'" label="垫付人" min-width="100">
+          <template #default="{ row }">{{ row.advancer_name || '—' }}</template>
+        </el-table-column>
         <el-table-column prop="description" label="描述" min-width="200" />
         <el-table-column prop="created_at" label="创建时间" min-width="130">
           <template #default="{ row }">{{ formatDateTime(row.created_at) }}</template>
@@ -136,7 +139,8 @@
             </div>
           </template>
           <FormField label="结算方式" label-width="80px"><el-select v-model="form.method" style="width:100%"><el-option label="公司账户" value="company" /><el-option label="个人垫付" value="private_advance" /></el-select></FormField>
-          <FormField label="银行账户" label-width="80px"><el-select v-model="form.bank_account_id" clearable style="width:100%" placeholder="选择银行账户（可选）"><el-option v-for="ba in bankAccounts" :key="ba.id" :label="ba.bank_name" :value="ba.id" /></el-select></FormField>
+          <FormField v-if="mode==='payment' && form.method==='private_advance'" label="实际垫付人" label-width="80px" prop="advancer_name"><el-input v-model="form.advancer_name" placeholder="必须填写真实垫付人姓名" /></FormField>
+          <FormField v-if="mode!=='payment' || form.method!=='private_advance'" label="银行账户" label-width="80px"><el-select v-model="form.bank_account_id" clearable style="width:100%" placeholder="选择银行账户（可选）"><el-option v-for="ba in bankAccounts" :key="ba.id" :label="ba.bank_name" :value="ba.id" /></el-select></FormField>
           <FormField label="描述" label-width="80px"><el-input v-model="form.description" /></FormField>
         </FormGroup>
       </el-form>
@@ -163,6 +167,7 @@ import expensesApi from '../api/expenses'
 import partnersApi from '../api/partners'
 import { getDeclarationStatus } from '../api/taxDeclaration'
 import { formatMoney, formatDate, formatDateTime } from '../utils/format'
+import { newRequestId } from '../utils/requestId'
 import { useAccountAwareData } from '../composables/useAccountAwareData'
 import { useCrudDialog } from '../composables/useCrudDialog'
 import { usePagination } from '../composables/usePagination'
@@ -173,6 +178,7 @@ import { nowLocal } from '../utils/date'
 
 const route = useRoute()
 const mode = ref(route.query.tab === 'payment' ? 'payment' : 'receipt')
+const paymentRequestId = ref('')
 const items = ref([])
 const saleReferences = ref([])
 const purchaseReferences = ref([])
@@ -189,6 +195,7 @@ function createEmptyForm() {
     entity_type: mode.value === 'receipt' ? 'sale' : 'purchase',
     related_entity_id: null,
     method: 'company',
+    advancer_name: '',
     bank_account_id: null,
     tax_type: 'vat',
     tax_period: '',
@@ -376,8 +383,8 @@ const loadReferences = async () => {
         ordersApi.getPurchases({ limit: 200, status: 'completed' }),
         expensesApi.getExpenses({ limit: 200 })
       ])
-      purchaseReferences.value = (poR?.items || []).filter(o => o.payment_status === 'unpaid').map(o => ({ id: o.id, key: `purchase-${o.id}`, label: `${o.order_no} - ¥${o.total_price}` }))
-      expenseReferences.value = (expR?.items || []).filter(e => e.payment_status === 'unpaid').map(e => ({ id: e.id, key: `expense-${e.id}`, label: `${e.category} - ¥${e.amount}` }))
+      purchaseReferences.value = (poR?.items || []).filter(o => o.payment_status !== 'paid').map(o => ({ id: o.id, key: `purchase-${o.id}`, label: `${o.order_no} - ¥${o.total_price}` }))
+      expenseReferences.value = (expR?.items || []).filter(e => e.payment_status !== 'paid').map(e => ({ id: e.id, key: `expense-${e.id}`, label: `${e.category} - ¥${e.amount}` }))
     }
   } catch (e) { ElMessage.warning('关联单据加载失败，部分参考选项不可用') }
   loadBankAccounts()
@@ -421,6 +428,10 @@ const buildPayload = (f) => {
     payload.related_entity_type = 'sale_order'
     payload.related_entity_id = f.related_entity_id
   } else {
+    payload.client_request_id = paymentRequestId.value || newRequestId()
+    if (f.method === 'private_advance') {
+      payload.advancer_name = String(f.advancer_name || '').trim()
+    }
     if (f.entity_type === 'purchase') {
       payload.related_entity_type = 'purchase_order'
       payload.related_entity_id = f.related_entity_id
@@ -485,6 +496,15 @@ const {
       },
       trigger: 'change'
     }],
+    advancer_name: [{
+      validator: (r, v, cb) => {
+        if (mode.value === 'payment' && form.value.method === 'private_advance' && !String(v || '').trim()) {
+          return cb(new Error('请填写实际垫付人'))
+        }
+        cb()
+      },
+      trigger: 'blur'
+    }],
     tax_period: [{
       validator: (r, v, cb) => {
         if (mode.value === 'payment' && form.value.entity_type === 'tax') {
@@ -500,6 +520,19 @@ const {
   createText: '创建成功',
   onSuccess: () => loadItems()
 })
+
+watch(
+  () => form.value.method,
+  (method) => {
+    if (mode.value === 'payment' && method === 'private_advance') {
+      form.value.bank_account_id = null
+    }
+  }
+)
+
+watch(form, () => {
+  if (mode.value === 'payment') paymentRequestId.value = newRequestId()
+}, { deep: true })
 
 watch(
   () => [form.value.entity_type, form.value.tax_type, form.value.tax_period],
@@ -528,6 +561,7 @@ const onModeChange = () => {
 
 const openCreateDialog = () => {
   openCreate()
+  paymentRequestId.value = newRequestId()
   customerFilter.value = null
   resetDeclarationStatus()
   loadReferences()
