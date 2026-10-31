@@ -167,7 +167,12 @@ class TestSurchargeDeclaration:
 
 
 class TestIncomeTaxDeclaration:
-    """企业所得税预缴申报快照 + 缴款归属状态"""
+    """企业所得税预缴申报快照 + 缴款归属状态
+
+    类内用例按序构成场景链：第一条建 2026-Q3 申报，后续用例（重复 409、
+    列表、缴款状态）断言都建立在该申报已存在之上；full 层以 loadscope
+    分发保证类内顺序，单独抽跑某条会因缺前置数据而红。
+    """
 
     def test_declare_income_tax_creates_snapshot(self, client):
         resp = client.post("/api/tax/income-tax-declaration", json={
