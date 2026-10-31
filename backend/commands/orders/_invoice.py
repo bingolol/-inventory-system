@@ -799,7 +799,7 @@ class CreateInvoiceWithFixedAssetHandler(CommandHandler):
             if supplier:
                 supplier_id = supplier.id
 
-        post_journal(db, cmd.account_id, "fixed_asset_purchase", {
+        asset_journal = {
             "original_value": asset_original_value,
             "tax_amount": (to_decimal(cmd.confirmed_business['tax_amount']) if cmd.confirmed_business else tax_amount) if enable_vat_deduction else Decimal("0"),
             "amount_with_tax": to_decimal(cmd.confirmed_business['amount_with_tax']) if cmd.confirmed_business else amount_with_tax,
@@ -809,7 +809,12 @@ class CreateInvoiceWithFixedAssetHandler(CommandHandler):
             "source_model": "fixed_asset_purchase",
             "source_id": db_asset.id,
             "account_config": acct_conf,
-        })
+        }
+        if supplier_id is None:
+            # 无供应商名称时按资产本身挂往来，付款结算沿同资产往来核销
+            asset_journal["partner_id"] = db_asset.id
+            asset_journal["partner_type"] = "fixed_asset"
+        post_journal(db, cmd.account_id, "fixed_asset_purchase", asset_journal)
 
         log_op(db, cmd.account_id, "create", "invoice", db_invoice.id,
              f"创建固定资产发票: {db_invoice.invoice_no}", operator=cmd.operator)
@@ -1032,7 +1037,9 @@ class UpdateAssetWithInvoiceHandler(CommandHandler):
                 new_asset_value = amount_with_tax if not enable_vat_deduction else amount_without_tax
                 asset.original_value_l1 = new_asset_value
                 if amount_with_tax != old_amount_with_tax or tax_amount != old_tax_amount:
-                    reverse_journal(db, cmd.account_id, "fixed_asset_purchase", asset.id, force=True)
+                    from finance_integration import reverse_fixed_asset_purchase_journal
+                    # 原凭证可能是直接路由（fixed_asset）来源，逐一尝试冲红
+                    reverse_fixed_asset_purchase_journal(db, cmd.account_id, asset.id, force=True)
                     supplier_id = None
                     if invoice.counterparty_name:
                         supplier = db.query(models.Supplier).filter(
@@ -1041,7 +1048,7 @@ class UpdateAssetWithInvoiceHandler(CommandHandler):
                         ).first()
                         if supplier:
                             supplier_id = supplier.id
-                    post_journal(db, cmd.account_id, "fixed_asset_purchase", {
+                    asset_journal = {
                         "original_value": new_asset_value,
                         "tax_amount": tax_amount if enable_vat_deduction else Decimal("0"),
                         "amount_with_tax": amount_with_tax,
@@ -1051,7 +1058,11 @@ class UpdateAssetWithInvoiceHandler(CommandHandler):
                         "source_model": "fixed_asset_purchase",
                         "source_id": asset.id,
                         "account_config": acct_conf,
-                    }, force=True)
+                    }
+                    if supplier_id is None:
+                        asset_journal["partner_id"] = asset.id
+                        asset_journal["partner_type"] = "fixed_asset"
+                    post_journal(db, cmd.account_id, "fixed_asset_purchase", asset_journal, force=True)
 
         if cmd.name is not None:
             asset.name = cmd.name

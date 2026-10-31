@@ -92,6 +92,8 @@ class FixedAssetCreate(FixedAssetBase):
         description="增值税税率（一般纳税人价税分离用，0=不分离）")
     payment_method: str = Field(default="company", pattern="^(company|private_advance)$",
         description="付款方式: company=公司付款(贷2202应付账款) | private_advance=个人垫付(贷2241其他应付款)")
+    advancer_name: Optional[str] = Field(default=None, max_length=100,
+        description="实际垫付人姓名，仅 payment_method=private_advance 时必填")
 
 
 class FixedAssetUpdate(BaseModel):

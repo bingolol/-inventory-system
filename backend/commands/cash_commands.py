@@ -852,6 +852,25 @@ class CreatePaymentHandler(CommandHandler):
                           "fixed_asset_id": fixed_asset.id, "invoice_id": asset_invoice.id},
                     ai_instruction="STOP_RETRYING. 先核实固定资产发票金额和付款归属。",
                 )
+            # 应付入账护栏按凭证口径（兼容两种来源）：个人垫付口径的 2241 由垫付明细偿还，
+            # 公司应付口径的付款不得超过已入账 2202，防止无票资产虚增付款。
+            from crud.business_settlement import fixed_asset_purchase_payable
+            company_payable, private_payable = fixed_asset_purchase_payable(db, account_id, fixed_asset.id)
+            if private_payable > 0 and company_payable <= 0:
+                raise BusinessError(
+                    code=ErrorCode.VALIDATION_ERROR,
+                    data={"details": f"固定资产 #{fixed_asset.id} 按个人垫付入账（贷 2241 {private_payable}），不能再用付款接口结算；请通过垫付明细偿还",
+                          "fixed_asset_id": fixed_asset.id, "private_payable": str(private_payable)},
+                    ai_instruction="STOP_RETRYING. 查询该资产的垫付明细，走 POST /api/personal-advances/{垫付明细ID}/repay 偿还。",
+                )
+            if to_decimal(data.amount) > company_payable:
+                raise BusinessError(
+                    code=ErrorCode.VALIDATION_ERROR,
+                    data={"details": f"付款金额 {to_decimal(data.amount)} 超过固定资产已入账应付 {company_payable}；请核实其他单据、预付款或重复付款",
+                          "fixed_asset_id": fixed_asset.id, "payable": str(company_payable),
+                          "amount": str(to_decimal(data.amount))},
+                    ai_instruction="STOP_RETRYING. 不得把其他单据、预付款或重复付款直接挂到本资产；先与用户核实归属。",
+                )
 
         allocation_plan = _expense_allocation_plan(db, account_id, data)
 

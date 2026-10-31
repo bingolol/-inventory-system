@@ -135,7 +135,7 @@ def test_full_fictional_invoice_to_report_and_external_results(client, tmp_path)
     assert report() == before
     record('A07', '未勾选专票暂缓核对', '未登记抵扣；暂缓持久保存且报表不变', {'task_key': task['key'], 'status': 'deferred'})
     asset = request('POST', '/api/fixed-assets', json={'asset_code': 'FICTIONAL-ACCEPTANCE-ASSET', 'name': '虚构自用折旧设备',
-        'original_value': '1200', 'salvage_rate': '0', 'useful_life': 12, 'start_date': '2026-06-01', 'payment_method': 'private_advance', 'tax_rate': '0'})
+        'original_value': '1200', 'salvage_rate': '0', 'useful_life': 12, 'start_date': '2026-06-01', 'payment_method': 'private_advance', 'advancer_name': '虚构垫付人', 'tax_rate': '0'})
     dep = next(t for t in todos() if t['kind'] == 'missing_depreciation')
     assert dep['source']['periods'][:3] == ['2026-07', '2026-08', '2026-09']
     check = report()['precheck']
