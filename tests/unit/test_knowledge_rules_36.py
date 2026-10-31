@@ -40,12 +40,12 @@ def knowledge_client(seeded):
 
 
 def test_catalog_counts_and_metadata(catalog):
-    assert len(catalog.rules) == 218
+    assert len(catalog.rules) == 217
     assert len(catalog.gaps) == 33
-    assert sum(1 for rule in catalog.rules if rule.domain == 'accounting') == 166
+    assert sum(1 for rule in catalog.rules if rule.domain == 'accounting') == 165
     assert sum(1 for rule in catalog.rules if rule.domain == 'tax') == 52
     assert sum(1 for rule in catalog.rules if rule.status == 'active') == 187
-    assert sum(1 for rule in catalog.rules if rule.status == 'superseded') == 30
+    assert sum(1 for rule in catalog.rules if rule.status == 'superseded') == 29
     assert sum(1 for rule in catalog.rules if rule.status == 'retired') == 1
     assert {rule.rule_id for rule in catalog.rules
             if rule.verification_status == 'pending'} == {
@@ -63,15 +63,26 @@ def test_catalog_counts_and_metadata(catalog):
         assert set(facts) <= POLICY_FACT_KEYS, rule.rule_id
 
 
+def test_acc_gl_6711_rule_is_single_new_definition(catalog):
+    rules = [rule for rule in catalog.rules if rule.rule_id == 'ACC-GL-6711']
+    assert len(rules) == 1
+    rule = rules[0]
+    assert rule.version == 1
+    assert '税收滞纳金' in rule.title
+    assert '资产处置损失' not in rule.title
+    keys = [(item.rule_id, item.version) for item in catalog.rules]
+    assert len(keys) == len(set(keys))
+
+
 def test_seed_is_idempotent_and_check_passes(db, catalog):
     first = apply_catalog(db, catalog)
     db.commit()
-    assert first['inserted'] == 218
+    assert first['inserted'] == 217
     assert first['gaps_inserted'] == 33
     second = apply_catalog(db, catalog)
     db.commit()
     assert second == {
-        'inserted': 0, 'updated': 0, 'unchanged': 218,
+        'inserted': 0, 'updated': 0, 'unchanged': 217,
         'gaps_inserted': 0, 'gaps_updated': 0, 'gaps_unchanged': 33,
         'gaps_deleted': 0,
     }
@@ -82,7 +93,7 @@ def test_seed_import_is_order_independent(db, catalog):
     reversed_catalog = Catalog(rules=list(reversed(catalog.rules)), gaps=catalog.gaps)
     counts = apply_catalog(db, reversed_catalog)
     db.commit()
-    assert counts['inserted'] == 218
+    assert counts['inserted'] == 217
     assert check_catalog(db, catalog) == []
     spec = next(rule for rule in catalog.rules if rule.supersedes_version is not None)
     current = db.query(KnowledgeRule).filter_by(
@@ -201,7 +212,13 @@ def test_apply_over_7be53352_baseline_versions_tax_sources(db, catalog):
                 "  status: waived\n"
                 "  source_note: 历史基线 fixture\n")
         baseline = load_catalog(target)
-    assert len(baseline.rules) == 196
+        # 旧基线里的 ACC-GL-6711 v1 已被新规则替换并删除；模拟升级前清理旧重复规则。
+        baseline = Catalog(
+            rules=[rule for rule in baseline.rules
+                   if not (rule.rule_id == 'ACC-GL-6711' and rule.version == 1)],
+            gaps=baseline.gaps,
+        )
+    assert len(baseline.rules) == 195
     assert sum(1 for rule in baseline.rules if rule.learning_card) == 20
     assert len(baseline.gaps) == 34
 
@@ -216,7 +233,7 @@ def test_apply_over_7be53352_baseline_versions_tax_sources(db, catalog):
     db.commit()
     assert counts['inserted'] == 22
     assert counts['updated'] == 164
-    assert counts['unchanged'] == 32
+    assert counts['unchanged'] == 31
     assert counts['gaps_inserted'] == 0
     assert counts['gaps_updated'] == 0
     assert counts['gaps_unchanged'] == 33
@@ -237,7 +254,7 @@ def test_apply_over_7be53352_baseline_versions_tax_sources(db, catalog):
     again = apply_catalog(db, catalog)
     db.commit()
     assert again == {
-        'inserted': 0, 'updated': 0, 'unchanged': 218,
+        'inserted': 0, 'updated': 0, 'unchanged': 217,
         'gaps_inserted': 0, 'gaps_updated': 0, 'gaps_unchanged': 33,
         'gaps_deleted': 0,
     }
