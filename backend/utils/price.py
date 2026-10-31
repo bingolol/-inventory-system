@@ -28,6 +28,20 @@ def line_tax_fallback_allowed(line_count: int, total_tax) -> bool:
     return line_count == 1 or _d(total_tax) == 0
 
 
+def tax_from_rate(amount, tax_rate) -> Decimal:
+    """正向计税：税额 = 金额 × 税率，ROUND_HALF_UP。
+
+    全系统唯一实现：fixed_assets 行税额、orders intake 行税额兜底、
+    开票边界行税额一律经此函数，不得自带 quantize。
+    """
+    return (_d(amount) * _d(tax_rate)).quantize(Q2, rounding=ROUND_HALF_UP)
+
+
+def with_tax_from(amount_without_tax, tax_amount) -> Decimal:
+    """含税合成：含税金额 = 不含税金额 + 税额，ROUND_HALF_UP。"""
+    return (_d(amount_without_tax) + _d(tax_amount)).quantize(Q2, rounding=ROUND_HALF_UP)
+
+
 def without_tax_from(amount_with_tax: Decimal, tax_amount: Decimal) -> Decimal:
     """含税金额 - 税额 → 不含税金额（BR-27 合规）"""
     a = _d(amount_with_tax)
