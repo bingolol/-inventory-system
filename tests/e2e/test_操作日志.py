@@ -465,7 +465,8 @@ class TestE2EAISaleLifecycle:
         # 记录创建前最大 id
         db = database.SessionLocal()
         try:
-            max_id_before = db.query(OperationLog).order_by(OperationLog.id.desc()).first().id
+            last_log = db.query(OperationLog).order_by(OperationLog.id.desc()).first()
+            max_id_before = last_log.id if last_log else 0
         finally:
             db.close()
 
@@ -622,7 +623,8 @@ class TestE2EAISaleLifecycle:
         # 记录取消前最大 id
         db = database.SessionLocal()
         try:
-            max_id_before = db.query(OperationLog).order_by(OperationLog.id.desc()).first().id
+            last_log = db.query(OperationLog).order_by(OperationLog.id.desc()).first()
+            max_id_before = last_log.id if last_log else 0
         finally:
             db.close()
 
