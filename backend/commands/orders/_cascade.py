@@ -198,6 +198,11 @@ def _cascade_purchase(db, account_id, operator, invoice, red_invoice, reason) ->
     from engine_finance import FinanceEngine
     from engine_inventory import InventoryEngine
     from finance_integration import post_journal as _pj
+    from services.personal_advance_link import (
+        close_purchase_advance,
+        ensure_purchase_advance_can_reverse,
+        get_linked_purchase_advance,
+    )
 
     lines = []
     purchase_order = db.query(models.PurchaseOrder).filter(
@@ -205,11 +210,19 @@ def _cascade_purchase(db, account_id, operator, invoice, red_invoice, reason) ->
         models.PurchaseOrder.account_id == account_id,
     ).first()
 
+    linked_advance = (
+        get_linked_purchase_advance(db, account_id, purchase_order.id)
+        if purchase_order and purchase_order.payment_method == "private_advance" else None
+    )
+
     if purchase_order and purchase_order.status == OrderStatus.CANCELLED:
         lines.append("采购单已取消（凭证库存已冲红，跳过）")
         return lines
 
     if purchase_order and purchase_order.status == OrderStatus.COMPLETED:
+        # 个人垫付采购：有未冲红偿还时先阻止，防止 2241 被双重借记
+        if linked_advance and not linked_advance.is_reversed:
+            ensure_purchase_advance_can_reverse(db, account_id, purchase_order)
         # 统计已部分退货数量（与 _cascade_sale 对称）
         reversed_qty_map = {}
         reversal_moves = db.query(
@@ -234,11 +247,20 @@ def _cascade_purchase(db, account_id, operator, invoice, red_invoice, reason) ->
         if not remaining_items:
             # 已全部退货：直接冲红采购凭证
             FinanceEngine(db, account_id).reverse_purchase(purchase_order.id)
+            close_purchase_advance(db, account_id, purchase_order)
             lines.append("冲红采购凭证（库存已全部退货）")
         else:
             has_partial_return = any(v > 0 for v in reversed_qty_map.values())
             if has_partial_return:
                 # 部分退货场景：冲红剩余部分，与 _cascade_sale 对称
+                if linked_advance and not linked_advance.is_reversed:
+                    raise BusinessError(
+                        code=ErrorCode.VALIDATION_ERROR,
+                        data={"details": f"采购单 #{purchase_order.id} 存在个人垫付明细 {linked_advance.advance_no}，"
+                            f"部分退货的垫付冲减需整单处理：请先冲红偿还记录，再整单冲红采购后重录",
+                            "purchase_order_id": purchase_order.id, "advance_id": linked_advance.id},
+                        ai_instruction="STOP_RETRYING. 个人垫付采购暂不支持部分退货冲减，请整单冲红后重新录入。",
+                    )
                 account = db.query(models.Account).filter(models.Account.id == account_id).first()
                 taxpayer_type = resolve_identity_record(
                     db, account, red_invoice.issue_date_l1)["taxpayer_type_l3"]
@@ -299,6 +321,7 @@ def _cascade_purchase(db, account_id, operator, invoice, red_invoice, reason) ->
             else:
                 # 无部分退货：全额冲红
                 FinanceEngine(db, account_id).reverse_purchase(purchase_order.id)
+                close_purchase_advance(db, account_id, purchase_order)
                 lines.append("冲红采购凭证")
                 eng_inv = InventoryEngine(db)
                 for item in purchase_order.items:

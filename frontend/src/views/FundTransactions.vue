@@ -41,6 +41,9 @@
         <el-table-column :prop="mode==='receipt'?'receipt_method':'payment_method'" label="方式" min-width="80" align="center">
           <template #default="{ row }"><StatusTag :status="mode==='receipt'?row.receipt_method:row.payment_method" :type="mode==='receipt'?'receipt_method':'payment_method'" /></template>
         </el-table-column>
+        <el-table-column v-if="mode==='payment'" label="垫付人" min-width="100">
+          <template #default="{ row }">{{ row.advancer_name || '—' }}</template>
+        </el-table-column>
         <el-table-column prop="description" label="描述" min-width="200" />
         <el-table-column prop="created_at" label="创建时间" min-width="130">
           <template #default="{ row }">{{ formatDateTime(row.created_at) }}</template>
@@ -136,7 +139,8 @@
             </div>
           </template>
           <FormField label="结算方式" label-width="80px"><el-select v-model="form.method" style="width:100%"><el-option label="公司账户" value="company" /><el-option label="个人垫付" value="private_advance" /></el-select></FormField>
-          <FormField label="银行账户" label-width="80px"><el-select v-model="form.bank_account_id" clearable style="width:100%" placeholder="选择银行账户（可选）"><el-option v-for="ba in bankAccounts" :key="ba.id" :label="ba.bank_name" :value="ba.id" /></el-select></FormField>
+          <FormField v-if="mode==='payment' && form.method==='private_advance'" label="实际垫付人" label-width="80px" prop="advancer_name"><el-input v-model="form.advancer_name" placeholder="必须填写真实垫付人姓名" /></FormField>
+          <FormField v-if="mode!=='payment' || form.method!=='private_advance'" label="银行账户" label-width="80px"><el-select v-model="form.bank_account_id" clearable style="width:100%" placeholder="选择银行账户（可选）"><el-option v-for="ba in bankAccounts" :key="ba.id" :label="ba.bank_name" :value="ba.id" /></el-select></FormField>
           <FormField label="描述" label-width="80px"><el-input v-model="form.description" /></FormField>
         </FormGroup>
       </el-form>
@@ -189,6 +193,7 @@ function createEmptyForm() {
     entity_type: mode.value === 'receipt' ? 'sale' : 'purchase',
     related_entity_id: null,
     method: 'company',
+    advancer_name: '',
     bank_account_id: null,
     tax_type: 'vat',
     tax_period: '',
@@ -421,6 +426,9 @@ const buildPayload = (f) => {
     payload.related_entity_type = 'sale_order'
     payload.related_entity_id = f.related_entity_id
   } else {
+    if (f.method === 'private_advance') {
+      payload.advancer_name = String(f.advancer_name || '').trim()
+    }
     if (f.entity_type === 'purchase') {
       payload.related_entity_type = 'purchase_order'
       payload.related_entity_id = f.related_entity_id
@@ -485,6 +493,15 @@ const {
       },
       trigger: 'change'
     }],
+    advancer_name: [{
+      validator: (r, v, cb) => {
+        if (mode.value === 'payment' && form.value.method === 'private_advance' && !String(v || '').trim()) {
+          return cb(new Error('请填写实际垫付人'))
+        }
+        cb()
+      },
+      trigger: 'blur'
+    }],
     tax_period: [{
       validator: (r, v, cb) => {
         if (mode.value === 'payment' && form.value.entity_type === 'tax') {
@@ -500,6 +517,15 @@ const {
   createText: '创建成功',
   onSuccess: () => loadItems()
 })
+
+watch(
+  () => form.value.method,
+  (method) => {
+    if (mode.value === 'payment' && method === 'private_advance') {
+      form.value.bank_account_id = null
+    }
+  }
+)
 
 watch(
   () => [form.value.entity_type, form.value.tax_type, form.value.tax_period],

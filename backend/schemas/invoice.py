@@ -1,9 +1,33 @@
 from pydantic import BaseModel, Field, model_validator
 from typing import Optional, List
-from datetime import datetime
+from datetime import date, datetime
 from decimal import Decimal
 from enums import ASSET_STATUS_PATTERN, DEPRECIATION_METHOD_PATTERN
 from errors import BusinessError, ErrorCode
+
+
+def validate_private_advance_purchase(*, payment_method, direction, purchase_order_action,
+                                      has_fixed_asset, is_normal_invoice,
+                                      business_date, advance_date, advancer_name) -> None:
+    """个人垫付采购的统一校验（schema 与命令层共用，单一真相源）。
+
+    实际采购日期、垫付日期、垫付人必须显式提供；日期不明时不得默认为发票日期。
+    """
+    if payment_method == "private_advance":
+        if (direction != "in" or purchase_order_action != "auto_create"
+                or has_fixed_asset or not is_normal_invoice):
+            raise BusinessError(code=ErrorCode.VALIDATION_ERROR,
+                data={"details": "个人垫付仅支持正向进项发票自动生成采购单；其他业务请分别记录采购和付款"})
+        if not business_date or not advance_date or not (advancer_name or "").strip():
+            raise BusinessError(code=ErrorCode.VALIDATION_ERROR,
+                data={"details": "个人垫付采购必须明确填写实际采购日期、垫付日期和垫付人"},
+                ai_instruction="STOP_RETRYING. 请提供 business_date、advance_date 和 advancer_name，不得猜测。")
+        if advance_date < business_date:
+            raise BusinessError(code=ErrorCode.VALIDATION_ERROR,
+                data={"details": "个人付款早于采购，属于预付场景；请分别核对并记录预付款，不能按采购后付款处理"})
+    elif advancer_name or advance_date:
+        raise BusinessError(code=ErrorCode.VALIDATION_ERROR,
+            data={"details": "垫付人和垫付日期只用于个人垫付采购"})
 
 
 # ── Invoice ──
@@ -113,6 +137,9 @@ class InvoiceQuickCreate(BaseModel):
         description="进项发票必填：link_existing=关联已有采购单, auto_create=自动生成采购单")
     payment_method: Optional[str] = Field(None, pattern="^(company|private_advance)$",
         description="进项发票自动生成采购单的付款方式：company=公司采购(贷2202), private_advance=个人垫付(贷2241)。默认 company")
+    business_date: Optional[date] = Field(None, description="实际采购日期；个人垫付采购必须明确提供")
+    advancer_name: Optional[str] = Field(None, max_length=100, description="实际垫付人；个人垫付采购必填")
+    advance_date: Optional[date] = Field(None, description="个人实际垫付日期；个人垫付采购必填")
     related_order_id: Optional[int] = Field(None, description="关联订单ID（link_existing时必填）")
     related_order_type: Optional[str] = Field(None, pattern="^(sale_order|purchase_order|expense|fixed_asset)$")
     related_original_invoice_id: Optional[int] = Field(None, description="红字发票关联的原发票ID")
@@ -129,6 +156,14 @@ class InvoiceQuickCreate(BaseModel):
         例外：携带 fixed_asset 块的进项发票走固定资产过账分支（dr 1601/222102 / cr 2202），
         不再生成采购单，因此 purchase_order_action 可留空。
         """
+        validate_private_advance_purchase(
+            payment_method=self.payment_method, direction=self.direction,
+            purchase_order_action=self.purchase_order_action,
+            has_fixed_asset=self.fixed_asset is not None,
+            is_normal_invoice=self.is_normal_invoice,
+            business_date=self.business_date, advance_date=self.advance_date,
+            advancer_name=self.advancer_name,
+        )
         if self.direction == "out":
             # 红冲发票：必须关联原发票，且不参与销售单 action 校验
             if not self.is_normal_invoice:

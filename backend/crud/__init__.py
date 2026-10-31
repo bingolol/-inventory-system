@@ -33,6 +33,7 @@ from .personal_advances import (
     list_personal_advances, get_personal_advance,
     list_repayments_by_advance, get_repayment,
     get_personal_advance_summary, get_personal_advance_totals,
+    get_linked_advance, linked_advances_by_payment_ids,
 )
 from .finance import (
     get_opening_balance, get_opening_balance_by_date,

@@ -14,6 +14,10 @@ class PaymentBase(BaseModel):
     withholding_tax_amount: Decimal = Field(default=Decimal("0"), ge=0, max_digits=12, decimal_places=2,
         description="代扣个人所得税(仅 payment_type=salary 时使用,实发=amount,代扣=withholding_tax_amount,应发=amount+withholding_tax_amount)")
     payment_method: str = Field(default="company", description="付款方式: company/private_advance")
+    advancer_name: Optional[str] = Field(
+        None, max_length=100,
+        description="实际垫付人姓名；payment_method=private_advance 时必填，不得使用系统默认姓名",
+    )
     payment_date: datetime = Field(..., description="付款日期")
     tax_type: Optional[str] = Field(
         None, pattern="^(vat|surcharge|income_tax|iit)$",
@@ -40,6 +44,7 @@ class PaymentOut(PaymentBase):
     withholding_tax_amount: Decimal = Field(default=Decimal("0"), validation_alias="withholding_tax_amount_l1")
     payment_date: datetime = Field(validation_alias="payment_date_l1")
     bank_transaction_id: Optional[int] = None
+    personal_advance_id: Optional[int] = None
     created_at: datetime
 
     model_config = ConfigDict(from_attributes=True, populate_by_name=True)

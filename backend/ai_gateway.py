@@ -88,7 +88,7 @@ AI_CAPABILITIES: list[Capability] = [
     Capability(
         "POST", "/api/invoices/quick", "AI 快捷录发票（规范入口，支持 fixed_asset 嵌套对象）",
         replaces=["POST /api/invoices", "POST /api/invoices/with-fixed-asset"],
-        params_hint="invoice_no,direction,invoice_type,amount_with_tax,tax_rate,counterparty_name,seller_name,buyer_name,issue_date,items[]; 可选 fixed_asset{},sale_order_action,purchase_order_action,related_order_id",
+        params_hint="invoice_no,direction,invoice_type,amount_with_tax,tax_rate,counterparty_name,seller_name,buyer_name,issue_date,items[]; 可选 fixed_asset{},sale_order_action,purchase_order_action,related_order_id; 进项采购 personal_advance 时必填 business_date(实际采购日期),advancer_name(实际垫付人),advance_date(垫付日期)，系统自动生成垫付明细且不扣公司银行，日期不明时先问用户",
     ),
     Capability("PUT",    "/api/invoices/{id}",       "更新发票（字段级 patch）"),
     Capability("POST",   "/api/invoices/{id}/certify", "认证进项专票"),
@@ -99,7 +99,7 @@ AI_CAPABILITIES: list[Capability] = [
     Capability("POST",   "/api/expenses",            "创建费用"),
     Capability("PUT",    "/api/expenses/{id}",       "更新费用"),
     # ── 其他应付款/个人垫付 ──
-    Capability("POST",   "/api/personal-advances",   "创建个人垫付（其他应付款 2241）", params_hint="advancer_name,amount,advance_date,debit_account_code,default=6601"),
+    Capability("POST",   "/api/personal-advances",   "创建个人垫付（其他应付款 2241）；payment_id 用于给既有付款补建明细，不重复过账", params_hint="advancer_name,amount,advance_date,debit_account_code,default=6601; 补建旧付款时 payment_id+advancer_name+amount+advance_date"),
     Capability("POST", "/api/historical-tax-evidence", "登记历史税务证据（仅存事实，不申报或过账）"),
     Capability("POST",   "/api/personal-advances/{id}/repay", "偿还个人垫付（支持部分偿还，自动扣银行/现金）", params_hint="amount,repayment_date,bank_account_id?"),
     Capability("POST",   "/api/personal-advances/{id}/reverse", "红冲垫付单（须先红冲所有偿还记录）"),
@@ -122,7 +122,7 @@ AI_CAPABILITIES: list[Capability] = [
     Capability("POST",   "/api/personal",            "创建个人流水记录"),
     Capability("PUT",    "/api/personal/{tx_id}",    "更新个人流水记录"),
     # ── 付款 / 收款 ──
-    Capability("POST",   "/api/payments",            "创建付款"),
+    Capability("POST",   "/api/payments",            "创建付款", params_hint="payment_method=private_advance 时必须提供 advancer_name（实际垫付人），系统自动生成垫付明细且不扣公司银行"),
     Capability("POST",   "/api/receipts",            "创建收款"),
     Capability("POST",   "/api/receipts/{id}/reverse", "红冲收款"),
     Capability("POST",   "/api/payments/{id}/reverse", "红冲付款"),

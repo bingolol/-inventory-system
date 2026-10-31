@@ -1,0 +1,66 @@
+from decimal import Decimal
+
+H = {'X-Account-ID': '1', 'X-Operator': 'ai'}
+USER = {'X-Account-ID': '1', 'X-Operator': 'user'}
+
+def _confirmed(client, response):
+    if response.status_code == 202:
+        return client.post('/api/confirm/' + response.json()['entity']['confirm_token'], headers=USER)
+    return response
+
+def _create(client, **extra):
+    return client.post('/api/expenses', headers=H, json={
+        'category': '房租', 'amount': '100.00', 'expense_date': '2026-09-10',
+        'payment_method': 'private_advance', **extra,
+    })
+
+def test_direct_expense_requires_actual_advancer_and_payment_date(client):
+    assert _create(client).status_code >= 400
+    assert _create(client, advancer_name='虚构甲').status_code >= 400
+    assert _create(client, advancer_name='虚构甲', advance_date='2026-09-11').status_code >= 400
+    assert client.get('/api/expenses', headers=H).json()['total'] == 0
+
+def test_direct_expense_has_one_voucher_one_advance_and_reversal_guard(client):
+    opening=client.post('/api/opening-balances',headers=H,json={
+        'date':'2026-01-01','cash_balance':'100.00','paid_in_capital':'100.00'})
+    assert opening.status_code == 200, opening.text
+    before=client.get('/api/finance/journal/moves',headers=H).json()['total']
+    created = _create(client, advancer_name='虚构甲', advance_date='2026-09-10')
+    assert created.status_code == 200, created.text
+    expense_id=created.json()['entity']['entity_id']
+    advances=client.get('/api/personal-advances',headers=H).json()['items']
+    assert len(advances)==1
+    advance=advances[0]
+    assert advance['advancer_name']=='虚构甲' and Decimal(str(advance['remaining_amount']))==100
+    assert advance['settled_entity_type']=='expense_direct' and advance['settled_entity_id']==expense_id
+    assert client.get('/api/finance/journal/moves',headers=H).json()['total']==before+1
+    duplicate=client.post('/api/payments',headers=H,json={'payment_type':'expense',
+        'related_entity_type':'expense','related_entity_id':expense_id,'amount':'25.00',
+        'payment_method':'company','payment_date':'2026-10-01','description':'虚构偿还'})
+    assert duplicate.status_code>=400, duplicate.text
+    repay=client.post(f"/api/personal-advances/{advance['id']}/repay",headers=H,json={'amount':'25','repayment_date':'2026-10-01'})
+    assert repay.status_code==200, repay.text
+    rejected=_confirmed(client,client.post(f'/api/expenses/{expense_id}/reverse',headers=H))
+    assert rejected.status_code>=400, rejected.text
+    repayment_id=repay.json()['entity']['data']['repayment']['id']
+    undone=_confirmed(client,client.post(f"/api/personal-advances/{advance['id']}/repayments/{repayment_id}/reverse",headers=H))
+    assert undone.status_code==200, undone.text
+    reversed_expense=_confirmed(client,client.post(f'/api/expenses/{expense_id}/reverse',headers=H))
+    assert reversed_expense.status_code==200, reversed_expense.text
+    advance=client.get(f"/api/personal-advances/{advance['id']}",headers=H).json()
+    assert advance['is_reversed'] is True
+    assert Decimal(str(client.get('/api/personal-advances/totals',headers=H).json()['remaining_amount']))==0
+
+def test_new_standalone_tax_advance_cannot_skip_tax_period_checks(client):
+    r=client.post('/api/personal-advances',headers=H,json={'advancer_name':'虚构甲','amount':'100.00',
+       'advance_date':'2026-10-15','debit_account_code':'222105','description':'虚构所得税'})
+    assert r.status_code>=400, r.text
+    assert client.get('/api/personal-advances/totals',headers=H).json()['remaining_amount']==0
+
+def test_edit_cannot_turn_posted_company_expense_into_private_advance(client):
+    created=client.post('/api/expenses',headers=H,json={'category':'房租','amount':'100',
+        'expense_date':'2026-09-10','payment_method':'company'})
+    expense_id=created.json()['entity']['entity_id']
+    changed=client.put(f'/api/expenses/{expense_id}',headers=H,json={'payment_method':'private_advance'})
+    assert changed.status_code>=400, changed.text
+    assert client.get('/api/personal-advances/totals',headers=H).json()['remaining_amount']==0

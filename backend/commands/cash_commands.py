@@ -27,6 +27,7 @@ from operation_result import EntityType, OperationResult, OperationType
 from schemas import ExpenseCreate, ExpenseUpdate
 from schemas.payment import PaymentCreate, PaymentOut
 from schemas.receipt import ReceiptCreate, ReceiptOut
+from services.personal_advance_link import create_linked_advance, create_linked_expense_advance, get_linked_expense_advance
 from utils import to_decimal, Q2
 from utils.period import period_hash
 
@@ -48,6 +49,16 @@ class CreateExpenseHandler(CommandHandler):
         account_id = cmd.account_id
         expense = cmd.expense
 
+        private_advance = expense.payment_method == "private_advance"
+        if private_advance and (not (expense.advancer_name or "").strip() or expense.advance_date is None):
+            raise BusinessError(code=ErrorCode.VALIDATION_ERROR,
+                data={"details": "个人垫付费用须填写实际垫付人及垫付日期"},
+                ai_instruction="STOP_RETRYING. 请确认垫付人和实际垫付日期，不得猜测。")
+        if private_advance and expense.advance_date != expense.expense_date.date():
+            raise BusinessError(code=ErrorCode.VALIDATION_ERROR,
+                data={"details": "费用日期与垫付日期不同，请先登记公司应付费用，再按实际日期登记个人垫付款"},
+                ai_instruction="STOP_RETRYING. 请分开登记费用和付款，分别使用真实发生日期。")
+
         if expense.category not in EXPENSE_CATEGORIES:
             raise BusinessError(
                 code=ErrorCode.VALIDATION_ERROR,
@@ -61,7 +72,7 @@ class CreateExpenseHandler(CommandHandler):
             amount_l1=expense.amount,
             expense_date_l1=expense.expense_date,
             payment_method=expense.payment_method,
-            payment_status="unpaid",
+            payment_status="paid" if private_advance else "unpaid",
             description=expense.description,
             image_url=expense.image_url or "",
         )
@@ -89,6 +100,10 @@ class CreateExpenseHandler(CommandHandler):
             "source_id": db_expense.id,
         })
 
+        linked_advance = None
+        if private_advance:
+            linked_advance = create_linked_expense_advance(db, account_id, db_expense, expense.advancer_name, expense_code)
+
         log_op(db, account_id, "create", "expense", db_expense.id,
              f"创建费用:{db_expense.category} {db_expense.amount_l1}", operator=cmd.operator)
 
@@ -98,7 +113,8 @@ class CreateExpenseHandler(CommandHandler):
             entity_type=EntityType.EXPENSE,
             entity_id=db_expense.id,
             summary=f"费用创建成功，类别：{db_expense.category}，金额 {db_expense.amount_l1}",
-            ai_hint="费用已创建，状态为未付款。如需付款，请调用 POST /api/payments。",
+            ai_hint=(f"个人垫付费用已创建并关联垫付明细 #{linked_advance.id}；无需重复付款。"
+                     if linked_advance else "费用已创建，状态为未付款。如需付款，请调用 POST /api/payments。"),
             data={
                 "id": db_expense.id,
                 "account_id": db_expense.account_id,
@@ -113,7 +129,8 @@ class CreateExpenseHandler(CommandHandler):
                 "image_url": db_expense.image_url or "",
                 "created_at": db_expense.created_at.isoformat() if db_expense.created_at else None,
             },
-            changes={"payable": {"amount": f"+{db_expense.amount_l1}"}},
+            changes=({"advance_id": linked_advance.id, "other_payable": {"amount": f"+{db_expense.amount_l1}"}}
+                     if linked_advance else {"payable": {"amount": f"+{db_expense.amount_l1}"}}),
         ).to_dict()
 
 
@@ -143,6 +160,11 @@ class UpdateExpenseHandler(CommandHandler):
                 data={"details": "已付款费用禁止修改"},
                 ai_instruction="STOP_RETRYING. 该费用已付款，禁止修改。如需调整，请创建新的费用记录。",
             )
+
+        if expense_update.payment_method is not None and expense_update.payment_method != expense.payment_method:
+            raise BusinessError(code=ErrorCode.VALIDATION_ERROR,
+                data={"details": "不能直接修改已过账费用的付款方式，请按原单冲红后重新登记"},
+                ai_instruction="STOP_RETRYING. 请按原业务记录冲红并重新登记，不能直接改付款方式。")
 
         update_data = expense_update.model_dump(exclude_unset=True)
         if expense_update.category is not None and expense_update.category not in EXPENSE_CATEGORIES:
@@ -193,7 +215,22 @@ class ReverseExpenseHandler(CommandHandler):
                 ai_instruction="STOP_RETRYING. 该费用已冲红。",
             )
 
+        advance = get_linked_expense_advance(db, account_id, expense_id)
+        if advance:
+            import models
+            active_repayments = db.query(models.PersonalAdvanceRepayment).filter(
+                models.PersonalAdvanceRepayment.advance_id == advance.id,
+                models.PersonalAdvanceRepayment.is_reversed == False,
+            ).count()
+            if active_repayments:
+                raise BusinessError(code=ErrorCode.VALIDATION_ERROR,
+                    data={"details": "该费用关联的垫付明细存在未冲红偿还，请先冲红偿还记录"},
+                    ai_instruction=f"STOP_RETRYING. 请先冲红垫付明细 #{advance.id} 的全部偿还记录。")
+
         reverse_journal(db, account_id, "expense", expense_id)
+        if advance:
+            advance.is_reversed = True
+            advance.reversed_at = datetime.now()
         expense.is_reversed = True
         expense.reversed_at = datetime.now()
 
@@ -412,6 +449,18 @@ class CreatePaymentHandler(CommandHandler):
             debit_lines = None
 
         private_advance = data.payment_method == "private_advance"
+        advancer_name = (data.advancer_name or "").strip()
+        if private_advance and not advancer_name:
+            raise BusinessError(
+                code=ErrorCode.VALIDATION_ERROR,
+                data={"details": "个人垫付付款必须明确填写 advancer_name（实际垫付人），不得使用系统默认姓名"},
+                ai_instruction="STOP_RETRYING. 请先向用户确认实际垫付人姓名，再提交付款；不得猜测或使用默认姓名。",
+            )
+        if not private_advance and advancer_name:
+            raise BusinessError(
+                code=ErrorCode.VALIDATION_ERROR,
+                data={"details": "advancer_name 只在 payment_method=private_advance 时填写"},
+            )
         if private_advance and data.bank_account_id is not None:
             raise BusinessError(
                 code=ErrorCode.VALIDATION_ERROR,
@@ -425,6 +474,11 @@ class CreatePaymentHandler(CommandHandler):
                 Expense.id == data.related_entity_id,
                 Expense.account_id == account_id,
             ).first()
+            direct_advance = get_linked_expense_advance(db, account_id, expense.id) if expense else None
+            if direct_advance:
+                raise BusinessError(code=ErrorCode.VALIDATION_ERROR,
+                    data={"details": f"该费用已关联个人垫付明细 #{direct_advance.id}，请通过垫付明细登记偿还"},
+                    ai_instruction=f"STOP_RETRYING. 请使用 POST /api/personal-advances/{direct_advance.id}/repay。")
             if private_advance and expense and expense.payment_method == "private_advance":
                 raise BusinessError(
                     code=ErrorCode.VALIDATION_ERROR,
@@ -523,11 +577,30 @@ class CreatePaymentHandler(CommandHandler):
             "source_model": "payment",
             "source_id": payment.id,
         }
+
+        linked_advance = None
+        if private_advance:
+            advance_debit_code = debit_lines[0]["account_code"] if debit_lines else debit_code
+            advance_desc = f"由付款单 #{payment.id} 生成"
+            if data.payment_type == "tax":
+                advance_desc += f"：{TAX_TYPE_LABELS.get(data.tax_type, data.tax_type)} {data.tax_period}"
+            if data.description:
+                advance_desc += f"（{data.description}）"
+            linked_advance = create_linked_advance(
+                db, account_id, payment,
+                advancer_name=advancer_name,
+                debit_account_code=advance_debit_code,
+                description=advance_desc,
+            )
+
         post_journal(db, account_id, "payment", journal_source)
 
         db.flush()
+        log_note = f"创建付款: {data.payment_type} {data.amount}"
+        if linked_advance:
+            log_note += f"（垫付人 {linked_advance.advancer_name}，垫付明细 {linked_advance.advance_no}）"
         log_op(db, account_id, "create", "payment", payment.id,
-             f"创建付款: {data.payment_type} {data.amount}", operator=cmd.operator)
+             log_note, operator=cmd.operator)
         db.refresh(payment)
 
         changes = {}
@@ -550,15 +623,28 @@ class CreatePaymentHandler(CommandHandler):
             changes["note"] = ("缴税:借应交税费,贷其他应付款(个人垫付),清负债不碰利润表"
                                if private_advance
                                else "缴税:借应交税费,贷银行存款,清负债不碰利润表")
+        if linked_advance:
+            changes["advance_id"] = linked_advance.id
+            changes["advance_no"] = linked_advance.advance_no
+
+        payment_out = PaymentOut.model_validate(payment).model_dump()
+        if linked_advance:
+            payment_out["personal_advance_id"] = linked_advance.id
+            payment_out["advancer_name"] = linked_advance.advancer_name
+
+        ai_hint = "付款已完成，银行余额已减少。"
+        if private_advance and linked_advance:
+            ai_hint = (f"个人垫付付款已完成，形成其他应付款，不扣公司银行账户；"
+                       f"垫付明细 {linked_advance.advance_no}（#{linked_advance.id}），"
+                       f"偿还走 POST /api/personal-advances/{linked_advance.id}/repay。")
 
         return OperationResult(
             operation=OperationType.CREATE,
             entity_type=EntityType.PAYMENT,
             entity_id=payment.id,
             summary=f"付款成功，金额 {data.amount}，类型 {data.payment_type}",
-            ai_hint=("个人垫付付款已完成，形成其他应付款，不扣公司银行账户。"
-                     if private_advance else "付款已完成，银行余额已减少。"),
-            data=PaymentOut.model_validate(payment).model_dump(),
+            ai_hint=ai_hint,
+            data=payment_out,
             changes=changes,
         ).to_dict()
 

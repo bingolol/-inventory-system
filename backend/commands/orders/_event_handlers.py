@@ -183,6 +183,15 @@ def handle_purchase_order_cancel_payments(*, db, account_id, order, **kwargs):
     reverse_payments(db, account_id, order.id)
 
 
+@on("purchase_order.cancelled", priority=PRIORITY_RECEIPT)
+@on("purchase_order.deleted", priority=PRIORITY_RECEIPT)
+def handle_purchase_order_cancel_advance(*, db, account_id, order, **kwargs):
+    """采购单取消/删除：关账个人垫付明细（有未冲红偿还时阻止，防止 2241 双重借记）"""
+    from services.personal_advance_link import close_purchase_advance, ensure_purchase_advance_can_reverse
+    ensure_purchase_advance_can_reverse(db, account_id, order)
+    close_purchase_advance(db, account_id, order)
+
+
 @on("purchase_order.cancelled", priority=PRIORITY_FINANCE)
 @on("purchase_order.deleted", priority=PRIORITY_FINANCE)
 def handle_purchase_order_cancel_finance(*, db, account_id, order, old_status, **kwargs):

@@ -421,13 +421,18 @@ BS 利润公式：`收入 - 成本 - 期间费用 - 税金及附加 - 所得税 
 
 1. **创建垫付单** `POST /api/personal-advances`：借 debit_account_code（默认 6601 管理费用）贷 2241 其他应付款。
 2. **偿还** `POST /api/personal-advances/{id}/repay`：支持部分偿还，多次累计。借 2241 贷 1002 银行存款（或 1001 库存现金）。带 `bank_account_id` 时自动生成 BankTransaction 并扣减银行余额。
-3. **红冲垫付单** `POST /api/personal-advances/{id}/reverse`：冲红总账凭证 + 标记 `is_reversed=True`。**前置约束**：必须先红冲所有未冲红的偿还记录。
+3. **红冲垫付单** `POST /api/personal-advances/{id}/reverse`：冲红总账凭证 + 标记 `is_reversed=True`。**前置约束**：必须先红冲所有未冲红的偿还记录。由付款单自动生成的垫付明细不单独过账，必须通过 `POST /api/payments/{id}/reverse` 冲红付款。
 4. **红冲单笔偿还** `POST /api/personal-advances/{id}/repayments/{rid}/reverse`：冲红总账凭证 + 反向银行流水（如有）+ 累减 paid_amount + 重算 repayment_status。
+5. **付款单直接使用个人垫付** `POST /api/payments`（`payment_method=private_advance`）：必须显式提供实际垫付人 `advancer_name`，不得使用系统默认姓名。付款凭证贷 2241，同时生成关联垫付明细（`settled_entity_type=payment`、`settled_entity_id=付款ID`），明细不另过账；响应返回 `personal_advance_id`，偿还走垫付偿还接口，冲红走付款冲红。旧付款可用 `POST /api/personal-advances` 带 `payment_id` 补建明细，补建前必须核对原付款凭证确实贷记 2241。
+6. **费用直接使用个人垫付** `POST /api/expenses`：必须提供实际垫付人 `advancer_name` 与垫付日期 `advance_date`，且垫付日期与费用日期相同；日期不同时先登记公司应付费用，再按实际付款日期登记个人垫付款。直接垫付费用生成一张费用凭证及一条关联垫付明细（`settled_entity_type=expense_direct`），明细不另过账；偿还走垫付偿还接口，冲红原费用前须先冲红所有偿还。
+7. **快捷发票采购使用个人垫付** `POST /api/invoices/quick`（进项 `payment_method=private_advance` + `purchase_order_action=auto_create`）：必须显式提供实际采购日期 `business_date`、垫付人 `advancer_name`、垫付日期 `advance_date`，日期不明时不得默认为发票日期；垫付日期早于采购日期属预付场景，拒绝按采购后付款处理。采购凭证贷 2241 价税合计、采购单日期取 `business_date`，同时生成关联垫付明细（`settled_entity_type=purchase_order`、`settled_entity_id=采购单ID`），明细不另过账，不产生银行流水；偿还走垫付偿还接口，冲红/取消采购单时同步关账垫付明细（有未冲红偿还时先阻止）。旧采购可用 `POST /api/personal-advances` 带 `purchase_order_id` 补建明细，补建前必须核对原采购凭证确实贷记 2241；个人垫付采购暂不支持部分退货冲减，需整单冲红后重录。
 
 **关键规则**：
 
-- 借方科目白名单（`enums.PERSONAL_ADVANCE_DEBIT_ACCOUNTS`）：`6601 管理费用` / `6602 销售费用` / `1405 库存商品` / `1601 固定资产` / `1701 无形资产`。由 schemas 层校验。
-- 垫付人（债权人）按人名自由填写（`advancer_name`），不维护独立的人员表。
+- 借方科目白名单（`enums.PERSONAL_ADVANCE_DEBIT_ACCOUNTS`）：费用、资产、应交税费、应付职工薪酬、其他应收款等；由 schemas 层校验。
+- 垫付人（债权人）按人名自由填写（`advancer_name`），不维护独立的人员表；付款自动生成明细时必须由调用方显式提供。
+- 一笔付款最多关联一条垫付明细；补建明细不生成第二张凭证，2241 余额不变。
+- 税款缴付应通过带税种及所属期的缴税付款登记，不能以直接新增税款垫付凭证替代。
 - 垫付单号格式：`PA-YYYY-NNNN`（账本内年度递增），与采购/销售单号格式不同。
 - 偿还金额 ≤ `remaining_amount`（amount - paid_amount），禁止超额偿还。
 - BS 报表 `total_current_liabilities` 必须包含 `other_payable`（2241 余额），否则资产与权益错配不平。
