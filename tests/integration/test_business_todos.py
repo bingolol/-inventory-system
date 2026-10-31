@@ -1,10 +1,9 @@
 """公开接口验证待办随业务变化，测试全局引导先建立隔离工作区。"""
-from helpers import make_headers, get_account_id
+from helpers import get_account_id
+from tests.helpers import headers
 from test_intake_business import create_intake, complete_purchase
 
 
-def headers(account_id=None):
-    return make_headers(operator='user', account_id=account_id or get_account_id())
 
 
 def listing(client, **params):

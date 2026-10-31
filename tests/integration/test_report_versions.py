@@ -1,6 +1,6 @@
 """从公开业务入口验证报表快照与当前账本的差异，不调整真实数据。"""
 from helpers import get_account_id
-from tests.helpers import create_version, headers
+from tests.factories import create_version, headers
 import pytest
 
 

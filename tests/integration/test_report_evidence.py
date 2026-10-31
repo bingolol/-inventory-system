@@ -1,6 +1,6 @@
 """公开资料入口验证版本关联、原件回读与外部结果，不操作真实税务。"""
 from helpers import make_headers, get_account_id
-from tests.helpers import create_version, headers, review_body, upload
+from tests.factories import create_version, headers, review_body, upload
 from tests.fixtures.invoice_text_pdf import make_pdf
 from tests.fixtures.report_xls_template import build_template
 import hashlib

@@ -1,12 +1,10 @@
 """#31 业务事实来源、领用/报销状态与新增待办的公开接口验收（独立工作区）。"""
-from helpers import make_headers, get_account_id
+from tests.helpers import headers
 from factories import api_create_product, api_create_supplier, add_confirmed_identity_baseline
 
 AS_OF = '2026-10-24'
 
 
-def headers(account_id=None):
-    return make_headers(operator='user', account_id=account_id or get_account_id())
 
 
 def personal_purchase(client, request_headers, name='虚构设备垫付.pdf'):
