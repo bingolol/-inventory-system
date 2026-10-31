@@ -22,13 +22,14 @@ from commands.intake_commands import (
     ExtractInvoiceIntake,
     PostInvoiceIntake,
     UpdateInvoiceIntake,
+    UpdateIntakeNotes,
 )
 import crud.intake as intake_crud
 from database import get_db
 from enums import IntakeSource
 from errors import BusinessError, ErrorCode
 from models import InvoiceIntake
-from schemas.intake import IntakeDraftUpdate, IntakeList, IntakeOut
+from schemas.intake import IntakeDraftUpdate, IntakeList, IntakeNotesUpdate, IntakeOut
 from uow import unit_of_work
 from workspace import get_pdfs_dir
 from commands.intake_business_commands import SaveIntakeBusinessFacts, PreviewIntakeBusiness, ExecuteIntakeBusiness
@@ -148,6 +149,30 @@ def update_intake(
                 operator=operator,
                 intake_id=intake_id,
                 changes=changes,
+            ),
+            db,
+        )
+    db.refresh(intake)
+    return _intake_out(intake)
+
+
+@router.patch("/{intake_id}/notes", response_model=IntakeOut)
+def update_intake_notes(
+    intake_id: int,
+    data: IntakeNotesUpdate,
+    db: Session = Depends(get_db),
+    account_id: int = Depends(get_account_id),
+    operator: str = Depends(get_operator),
+):
+    """只更正备注并记录原因；已关联收件可改，已入账收件仍锁定"""
+    with unit_of_work(db):
+        intake = dispatch(
+            UpdateIntakeNotes(
+                account_id=account_id,
+                operator=operator,
+                intake_id=intake_id,
+                notes=data.notes,
+                reason=data.reason,
             ),
             db,
         )

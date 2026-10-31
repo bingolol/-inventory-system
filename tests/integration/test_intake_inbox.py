@@ -9,7 +9,16 @@ import uuid
 import pytest
 
 from database import SessionLocal
-from models import Invoice, InvoiceIntake
+from models import (
+    BankTransaction,
+    Inventory,
+    Invoice,
+    InvoiceIntake,
+    OperationLog,
+    PurchaseOrder,
+    StockMove,
+)
+from models_finance import AccountMove
 from helpers import get_account_id, get_entity_id, make_headers
 
 PDF_A = b"%PDF-1.4\nintake sample A\n%%EOF"
@@ -37,6 +46,47 @@ def _patch(client, intake_id, payload):
 
 def _post(client, intake_id):
     return client.post(f"/api/intakes/{intake_id}/post", headers=_headers())
+
+
+def _notes(client, intake_id, payload):
+    return client.patch(f"/api/intakes/{intake_id}/notes", json=payload, headers=_headers())
+
+
+def _create_invoice(client, invoice_no):
+    response = client.post("/api/invoices", json={
+        "invoice_no": invoice_no,
+        "direction": "in",
+        "invoice_type": "ordinary",
+        "tax_rate": "0.01",
+        "amount_without_tax": "100.00",
+        "tax_amount": "1.00",
+        "amount_with_tax": "101.00",
+        "counterparty_name": "虚构供应商",
+        "issue_date": "2026-09-20",
+    }, headers=_headers())
+    assert response.status_code == 200, response.text
+    return get_entity_id(response.json())
+
+
+def _accounting_snapshot(db):
+    """备注更正前后必须完全一致的账务相关快照"""
+    invoice = db.query(Invoice).order_by(Invoice.id).first()
+    return {
+        "invoice_count": db.query(Invoice).count(),
+        "invoice": None if invoice is None else (
+            invoice.id,
+            invoice.invoice_no,
+            str(invoice.amount_without_tax_l1),
+            str(invoice.tax_amount_l1),
+            str(invoice.amount_with_tax_l1),
+            invoice.notes or "",
+        ),
+        "purchase_orders": db.query(PurchaseOrder).count(),
+        "inventories": db.query(Inventory).count(),
+        "stock_moves": db.query(StockMove).count(),
+        "account_moves": db.query(AccountMove).count(),
+        "bank_transactions": db.query(BankTransaction).count(),
+    }
 
 
 def _full_draft(invoice_no):
@@ -297,3 +347,133 @@ class TestDeleteIntake:
         assert response.status_code == 422, response.text
         assert response.json()["error"]["code"] == "INTAKE_BUSINESS_LOCKED"
         assert client.get(f"/api/intakes/{intake_id}", headers=_headers()).status_code == 200
+
+
+@pytest.mark.integration
+class TestIntakeNoteCorrection:
+    """已关联收件只更正备注：记录前后值、原因和操作者，不触碰任何账务实体"""
+
+    def test_linked_intake_note_correction_is_audited_without_touching_accounting(self, client):
+        invoice_id = _create_invoice(client, "NOTE-LINK-0001")
+        intake_id = _upload(client).json()["id"]
+        linked = _patch(client, intake_id, {
+            "invoice_no": "NOTE-LINK-0001",
+            "notes": "关联前旧提示",
+        })
+        assert linked.status_code == 200, linked.text
+        assert linked.json()["status"] == "linked"
+
+        db = SessionLocal()
+        try:
+            before = _accounting_snapshot(db)
+        finally:
+            db.close()
+
+        response = _notes(client, intake_id, {
+            "notes": "已关联设备发票，旧提示作废",
+            "reason": "关联后旧提示容易误导",
+        })
+        assert response.status_code == 200, response.text
+        data = response.json()
+        assert data["notes"] == "已关联设备发票，旧提示作废"
+        assert data["status"] == "linked"
+        assert data["invoice_id"] == invoice_id
+
+        db = SessionLocal()
+        try:
+            intake = db.query(InvoiceIntake).filter(InvoiceIntake.id == intake_id).first()
+            assert intake.notes == "已关联设备发票，旧提示作废"
+            log = db.query(OperationLog).filter(
+                OperationLog.account_id == get_account_id(),
+                OperationLog.operation == "update_notes",
+                OperationLog.entity_type == "invoice_intake",
+                OperationLog.entity_id == intake_id,
+            ).order_by(OperationLog.id.desc()).first()
+            assert log is not None
+            assert "关联前旧提示" in log.detail
+            assert "已关联设备发票，旧提示作废" in log.detail
+            assert "关联后旧提示容易误导" in log.detail
+            assert log.operator == "user"
+            assert log.created_at is not None
+            after = _accounting_snapshot(db)
+        finally:
+            db.close()
+
+        assert after == before
+
+    def test_linked_intake_face_and_link_fields_stay_locked(self, client):
+        _create_invoice(client, "NOTE-LOCK-0001")
+        intake_id = _upload(client).json()["id"]
+        assert _patch(client, intake_id, {"invoice_no": "NOTE-LOCK-0001"}).status_code == 200
+
+        face_update = _patch(client, intake_id, {"counterparty_name": "另一个名称"})
+        assert face_update.status_code == 422, face_update.text
+        assert face_update.json()["error"]["code"] == "INTAKE_BUSINESS_LOCKED"
+
+        extra_field = _notes(client, intake_id, {
+            "notes": "只改备注",
+            "reason": "核对关联说明",
+            "invoice_no": "NOTE-HACK-0001",
+        })
+        assert extra_field.status_code == 422, extra_field.text
+        assert extra_field.json()["error"]["code"] == "VALIDATION_ERROR"
+
+        db = SessionLocal()
+        try:
+            intake = db.query(InvoiceIntake).filter(InvoiceIntake.id == intake_id).first()
+            assert intake.invoice_no == "NOTE-LOCK-0001"
+            assert intake.counterparty_name is None
+            assert intake.status == "linked"
+        finally:
+            db.close()
+
+    def test_pending_intake_legacy_patch_keeps_updating_notes_without_reason(self, client):
+        """待补全收件仍走原补全入口，无需更正原因，行为不变"""
+        intake_id = _upload(client).json()["id"]
+
+        response = _patch(client, intake_id, {"notes": "待补全草稿备注"})
+        assert response.status_code == 200, response.text
+        assert response.json()["status"] == "pending"
+        assert response.json()["notes"] == "待补全草稿备注"
+
+    def test_note_correction_requires_non_blank_reason(self, client):
+        intake_id = _upload(client).json()["id"]
+        assert _patch(client, intake_id, {"notes": "原备注"}).status_code == 200
+
+        rejected = _notes(client, intake_id, {"notes": "新备注", "reason": "   "})
+        assert rejected.status_code == 422, rejected.text
+        assert rejected.json()["error"]["code"] == "INTAKE_NOTE_REASON_REQUIRED"
+
+        db = SessionLocal()
+        try:
+            assert db.query(InvoiceIntake).filter(
+                InvoiceIntake.id == intake_id
+            ).first().notes == "原备注"
+        finally:
+            db.close()
+
+        accepted = _notes(client, intake_id, {"notes": "新备注", "reason": "补充关联说明"})
+        assert accepted.status_code == 200, accepted.text
+        assert accepted.json()["notes"] == "新备注"
+
+    def test_posted_intake_note_correction_is_refused(self, client):
+        intake_id = _upload(client).json()["id"]
+        _patch(client, intake_id, _full_draft("NOTE-POST-0001"))
+        assert _post(client, intake_id).status_code == 200
+
+        response = _notes(client, intake_id, {"notes": "入账后改备注", "reason": "尝试更正"})
+        assert response.status_code == 422, response.text
+        assert response.json()["error"]["code"] == "INTAKE_BUSINESS_LOCKED"
+
+        db = SessionLocal()
+        try:
+            intake = db.query(InvoiceIntake).filter(InvoiceIntake.id == intake_id).first()
+            assert intake.status == "posted"
+            assert (intake.notes or "") == ""
+            assert db.query(OperationLog).filter(
+                OperationLog.account_id == get_account_id(),
+                OperationLog.operation == "update_notes",
+                OperationLog.entity_id == intake_id,
+            ).count() == 0
+        finally:
+            db.close()
