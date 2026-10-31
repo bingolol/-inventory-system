@@ -67,10 +67,17 @@ def smoke(repo: Path, ref: str) -> tuple[bool, str]:
     # HEAD 若不含这些文件会全部误判为"条目过期"。条目过期与否由 test_guard 的
     # 真实扫描把关，冒烟只关心 HEAD 本身有没有未豁免违规，故忽略 stale。
     kept, _stale = allowlist.apply_allowlist(violations, allowlist.CLEANUP_ENTRIES)
-    details = [violation.render() for violation in kept]
+    # 与 pre_commit_check / test_guard 同一语义：REVIEW_ACKNOWLEDGED 是逐条显式
+    # 确认的合法形态，未确认的（含 review 级 G-30）一律阻塞合并。
+    unack, acked = allowlist.acknowledged(kept)
+    details = [violation.render() for violation in unack]
     if details:
         return False, "\n".join(details)
-    return True, f"HEAD({ref}) 干净 checkout 护栏全扫 0 违规（{len(rules.RULE_META)} 条 error 规则）"
+    note = f"，{len(acked)} 处已显式确认" if acked else ""
+    return True, (
+        f"HEAD({ref}) 干净 checkout 护栏全扫 0 违规"
+        f"（{len(rules.RULE_META)} 条规则{note}）"
+    )
 
 
 def _worktree_dirty_hint() -> str:
