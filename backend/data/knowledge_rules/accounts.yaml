@@ -2533,46 +2533,10 @@ rules:
   version: 1
   domain: accounting
   scope: global
-  title: 科目6711 资产处置损失
-  body: 核算资产处置损失。与AS-07一致；固定资产处置亏损也可走6701；不得与6111重复。
-  conditions: {}
-  effective_from: '2013-01-01'
-  effective_to: '2026-10-30'
-  status: superseded
-  verification_status: verified
-  verification_note: ''
-  examples: []
-  common_errors:
-  - 同一处置同时记6111和6711
-  sources:
-  - source_type: regulation
-    title: 《小企业会计准则》（财会〔2011〕17号）附录 会计科目和主要账务处理
-    document_no: 财会〔2011〕17号
-    url: https://kjs.mof.gov.cn/zhengcefabu/201111/t20111107_605525.htm
-    publish_date: '2011-11-07'
-    review_date: '2026-10-27'
-    excerpt: 系统科目表 6711 资产处置损失（backend/finance_integration.py CHART_OF_ACCOUNTS）
-    is_primary: true
-  - source_type: regulation
-    title: docs/业务/小企业会计准则.md §2.1 系统科目映射
-    document_no: ''
-    url: https://kjs.mof.gov.cn/zhengcefabu/201111/t20111107_605525.htm
-    publish_date: '2011-11-07'
-    review_date: '2026-10-27'
-    excerpt: 系统科目表 6711 资产处置损失（backend/finance_integration.py CHART_OF_ACCOUNTS）
-    is_primary: false
-  links:
-  - target_type: account
-    target_key: '6711'
-- rule_id: ACC-GL-6711
-  version: 2
-  domain: accounting
-  scope: global
   title: 科目6711 营业外支出—税收滞纳金
   body: 系统内部明细编码 6711，核算税收滞纳金；不是财政部 5711 科目编号，也未建立与 6701 的父子科目关系。个人垫付代缴滞纳金必须带明确业务性质 tax_late_fee 和属期/缴款书号；不得把 6711 全部余额当作滞纳金，来源不清待确认。
   conditions: {}
-  effective_from: '2026-10-31'
-  supersedes_version: 1
+  effective_from: '2013-01-01'
   status: active
   verification_status: verified
   verification_note: ''

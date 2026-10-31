@@ -229,7 +229,7 @@ def test_seed_replaces_t8a_pending_scene_gaps(db, catalog):
     )
     first = apply_catalog(db, t8a)
     db.commit()
-    assert first['inserted'] == 210
+    assert first['inserted'] == 209
     assert first['gaps_inserted'] == 40
 
     upgrade = apply_catalog(db, catalog)
