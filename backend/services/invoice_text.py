@@ -13,6 +13,7 @@ from pathlib import Path
 import re
 
 from pypdf import PdfReader
+from utils.price import line_amount_from
 
 MONEY = r'[+-]?\d[\d,]*(?:\.\d+)?'
 FIELD_LABELS = {
