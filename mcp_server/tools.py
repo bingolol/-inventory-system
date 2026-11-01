@@ -142,7 +142,7 @@ def _check_business_date(biz_date, tool_name: str) -> tuple[bool, list]:
 
         cnt = db.query(AccountMove).filter(
             AccountMove.ledger_id == ledger.id,
-            AccountMove.source_model == "period_close",
+            AccountMove.source_model == EntityType.PERIOD_CLOSE.value,
             AccountMove.state == "posted",
             extract("year", AccountMove.date_l1) == biz_date.year,
             extract("month", AccountMove.date_l1) == biz_date.month,
@@ -1419,7 +1419,7 @@ def batch_depreciate(arguments: dict) -> dict:
         year_part, month_part = period.split("-")
         cnt = db.query(AccountMove).filter(
             AccountMove.ledger_id == ledger.id,
-            AccountMove.source_model == "period_close",
+            AccountMove.source_model == EntityType.PERIOD_CLOSE.value,
             AccountMove.state == "posted",
             extract("year", AccountMove.date_l1) == int(year_part),
             extract("month", AccountMove.date_l1) == int(month_part),
@@ -1861,7 +1861,7 @@ def month_end_close(arguments: dict) -> dict:
         year_part, month_part = period.split("-")
         cnt = db.query(AccountMove).filter(
             AccountMove.ledger_id == ledger.id,
-            AccountMove.source_model == "period_close",
+            AccountMove.source_model == EntityType.PERIOD_CLOSE.value,
             AccountMove.state == "posted",
             extract("year", AccountMove.date_l1) == int(year_part),
             extract("month", AccountMove.date_l1) == int(month_part),
@@ -2487,7 +2487,7 @@ def _check_reverse_status(entity_type: str, entity_id: int) -> dict:
                     if ledger:
                         cnt = db.query(AccountMove).filter(
                             AccountMove.ledger_id == ledger.id,
-                            AccountMove.source_model == "period_close",
+                            AccountMove.source_model == EntityType.PERIOD_CLOSE.value,
                             AccountMove.state == "posted",
                             extract("year", AccountMove.date_l1) == original_date.year,
                             extract("month", AccountMove.date_l1) == original_date.month,
