@@ -89,6 +89,10 @@ CHART_OF_ACCOUNTS = [
     ("6901", "以前年度损益调整", "expense"),  # 跨年补提所得税过渡科目（#71）
 ]
 
+# 科目编码 → 科目名称（由 CHART_OF_ACCOUNTS 派生，需要"1403 原材料"这类展示文案时用它，
+# 不要在调用点抄名称）
+ACCOUNT_NAME_BY_CODE = {code: name for code, name, _atype in CHART_OF_ACCOUNTS}
+
 # ── 命名常量（与 CHART_OF_ACCOUNTS 一一对应，双向一致性测试强制同步）──
 
 # 资产类

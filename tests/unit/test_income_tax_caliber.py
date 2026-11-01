@@ -123,3 +123,22 @@ class TestIncomeTaxCaliber:
         assert result["operating_expenses"] == Decimal("2000.00")
         # 税金及附加 = 300
         assert result["tax_and_surcharge"] == Decimal("300.00")
+
+
+class TestMissingAccountNoGuess:
+    """#161：账本行取不到时不得编造主体画像。
+
+    利润表内部的 LedgerSnapshot 会先抛 ACCOUNT_NOT_FOUND，掩盖本函数自己的兜底
+    分支；这里打桩利润表，单独验证"账本缺失即报错"不依赖上游副作用。
+    """
+
+    def test_missing_account_raises_even_when_statement_is_available(self, db, monkeypatch):
+        from errors import BusinessError, ErrorCode
+        import crud.finance.income_statement as income_statement_module
+
+        monkeypatch.setattr(income_statement_module, "generate_income_statement",
+                            lambda *args, **kwargs: {})
+
+        with pytest.raises(BusinessError) as exc:
+            generate_income_tax_prepayment(db, 999, 2026, 1)
+        assert exc.value.code == ErrorCode.ACCOUNT_NOT_FOUND

@@ -20,6 +20,7 @@ from enums import EXPENSE_CATEGORIES, EXPENSE_FUNCTIONAL_CATEGORIES, OrderStatus
 from errors import BusinessError, ErrorCode, legal_values_text
 from finance_integration import (
     post_journal, reverse_journal, EXPENSE_ACCOUNT_CODE_MAP, get_or_create_ledger_id,
+    resolve_payment_debit_account,
 )
 from image_utils import delete_old_image
 from lineage import writes, TIER_L1, TIER_L2
@@ -973,17 +974,10 @@ class CreatePaymentHandler(CommandHandler):
                  "partner_id": allocation_expense.id, "partner_type": EntityType.EXPENSE.value}
                 for allocation_expense, allocation_amount in allocation_plan
             ]
-            debit_code = ACCOUNTS_PAYABLE
-        elif data.payment_type == "salary":
-            debit_code = PAYROLL_PAYABLE
-        elif data.payment_type == "tax":
-            debit_code = None
-        elif data.payment_type == EntityType.EXPENSE.value and expense:
-            debit_code = OTHER_PAYABLES if expense.payment_method == "private_advance" else ACCOUNTS_PAYABLE
-        elif data.payment_type == "purchase" and purchase_order:
-            debit_code = OTHER_PAYABLES if purchase_order.payment_method == "private_advance" else ACCOUNTS_PAYABLE
-        else:
-            debit_code = ACCOUNTS_PAYABLE
+        debit_code = resolve_payment_debit_account(
+            data.payment_type, has_allocations=bool(allocation_plan),
+            expense=expense, purchase_order=purchase_order,
+        )
 
         partner_id = None if data.payment_type == "tax" else data.related_entity_id
         partner_type = "supplier"
