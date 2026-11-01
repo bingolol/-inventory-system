@@ -425,6 +425,11 @@ class VATDeclarationCreate(BaseModel):
     period: str                    # "2026-Q2" | "2026-07"
     # 空则按身份历史判定；提供时只用于校验是否与解析结果一致
     taxpayer_type: str = ""
+    declared_vat_l1: Optional[Decimal] = Field(
+        None, description="实际申报应缴数（申报表口径）；不传=缺证，缴款基准回落计算建议值 vat_payable_l1")
+    declared_at: Optional[datetime] = Field(
+        None, description="实际申报日期；不传=缺证待核")
+    source_evidence: str = Field(default="", description="申报查询页/回执等来源证据")
 
 
 class VATDeclarationOut(BaseModel):
@@ -439,6 +444,13 @@ class VATDeclarationOut(BaseModel):
     period_start: str
     period_end: str
     snapshot_at: datetime
+    declared_vat_l1: Optional[Decimal] = Field(
+        None, description="实际申报应缴数；NULL=缺证，缴款基准用 vat_payable_l1")
+    declared_at: Optional[datetime] = Field(
+        None, description="实际申报日期；NULL=缺证待核")
+    source_evidence: str = ""
+    verification_status: str = "pending"
+    created_at: datetime = Field(description="录入时间（系统时间，与实际申报日可区分）")
 
     model_config = ConfigDict(from_attributes=True)
 
@@ -539,6 +551,8 @@ class TaxDeclarationStatusOut(BaseModel):
     period: str
     status: str
     declared_amount: Optional[Decimal] = None
+    # 建议值（系统计算）：vat=快照 vat_payable_l1；有实际申报数时与 declared_amount 并列展示差异
+    suggested_amount: Optional[Decimal] = None
     paid_amount: Decimal = Decimal("0")
     remaining_amount: Optional[Decimal] = None
     snapshot_id: Optional[int] = None
