@@ -106,6 +106,13 @@ def mixed_ledger(seeded):
 
 def test_全部流水成本非负且单价可按数量反算(mixed_ledger):
     db, _pid, _eng = mixed_ledger
+    rows = _rows(db)
+    assert rows, "样本账本必须有库存流水，否则约定锁形同空转"
+    for move in rows:
+        assert move.total_cost_l2 >= 0, (
+            f"StockMove#{move.id}（{move.source_type}#{move.source_id}）成本为负，"
+            "方向应只由 quantity_l1 表达")
+        assert move.unit_cost_l2 >= 0, f"StockMove#{move.id} 单价为负"
     _assert_cost_sign_convention(db)
 
 
