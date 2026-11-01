@@ -10,23 +10,24 @@
       <div class="d-c">
         <div class="d-ct">
           <span class="d-cl">本月净利润</span>
-          <span class="d-bdg" :class="profitLoss.net_profit > 0 ? 'd-bdg-su' : 'd-bdg-da'" v-if="profitLoss.net_profit !== 0">
+          <span class="d-bdg" :class="profitLoss.net_profit > 0 ? 'd-bdg-su' : 'd-bdg-da'" v-if="profitLoss.net_profit !== null && profitLoss.net_profit !== 0">
             {{ profitLoss.net_profit > 0 ? '盈利' : '亏损' }}
           </span>
         </div>
-        <div class="d-cv" :style="{ color: profitLoss.net_profit >= 0 ? 'var(--success)' : 'var(--danger)' }">{{ formatMoney(profitLoss.net_profit) }}</div>
+        <div class="d-cv" data-field="net_profit" :style="{ color: profitLoss.net_profit === null ? 'var(--text-secondary)' : profitLoss.net_profit >= 0 ? 'var(--success)' : 'var(--danger)' }">{{ moneyText(profitLoss.net_profit) }}</div>
         <div class="d-divider"></div>
-        <div class="d-ci"><span class="d-cil">收入</span><span class="d-civ">{{ formatMoney(profitLoss.total_revenue) }}</span></div>
-        <div class="d-ci"><span class="d-cil">成本</span><span class="d-civ">{{ formatMoney(profitLoss.total_cost) }}</span></div>
-        <div class="d-ci"><span class="d-cil">费用</span><span class="d-civ">{{ formatMoney(profitLoss.total_expenses) }}</span></div>
-        <div class="d-ci"><span class="d-cil">毛利</span><span class="d-civ">{{ formatMoney(profitLoss.total_revenue - profitLoss.total_cost) }}</span></div>
+        <div class="d-ci"><span class="d-cil">收入</span><span class="d-civ" data-field="total_revenue">{{ moneyText(profitLoss.total_revenue) }}</span></div>
+        <div class="d-ci"><span class="d-cil">成本</span><span class="d-civ" data-field="total_cost">{{ moneyText(profitLoss.total_cost) }}</span></div>
+        <div class="d-ci"><span class="d-cil">费用</span><span class="d-civ" data-field="total_expenses">{{ moneyText(profitLoss.total_expenses) }}</span></div>
+        <div class="d-ci"><span class="d-cil">毛利</span><span class="d-civ" data-field="gross_profit">{{ moneyText(profitLoss.gross_profit) }}</span></div>
+        <div class="d-cp">{{ profitLoss.period }} · 金额取自利润表（申报口径）</div>
       </div>
       <div class="d-c">
         <div class="d-cl">别人欠我</div>
         <div class="d-cv" style="color:var(--primary);">{{ formatMoney(receivable.total_receivable) }}</div>
         <div class="d-divider"></div>
         <div class="d-ci"><span class="d-cil">未回款客户</span><span class="d-civ">{{ receivable.unpaid_customer_count }} 家</span></div>
-        <div class="d-ci"><span class="d-cil">销售笔数</span><span class="d-civ">{{ profitLoss.sale_count }}</span></div>
+        <div class="d-ci"><span class="d-cil">销售笔数<span class="d-csrc">（订单计数）</span></span><span class="d-civ">{{ countText(profitLoss.sale_count) }}</span></div>
       </div>
       <div class="d-c">
         <div class="d-cl">我欠别人</div>
@@ -53,10 +54,10 @@
         <div class="d-box">
           <div class="d-bh"><span class="d-bt">业务概要</span></div>
           <div class="d-summary">
-            <div class="d-si"><span class="d-sil">本月收入</span><span class="d-siv">{{ formatMoney(profitLoss.total_revenue) }}</span></div>
-            <div class="d-si"><span class="d-sil">本月成本</span><span class="d-siv">{{ formatMoney(profitLoss.total_cost) }}</span></div>
-            <div class="d-si"><span class="d-sil">本月费用</span><span class="d-siv">{{ formatMoney(profitLoss.total_expenses) }}</span></div>
-            <div class="d-si"><span class="d-sil">销售笔数</span><span class="d-siv">{{ profitLoss.sale_count }}</span></div>
+            <div class="d-si"><span class="d-sil">本月收入</span><span class="d-siv">{{ moneyText(profitLoss.total_revenue) }}</span></div>
+            <div class="d-si"><span class="d-sil">本月成本</span><span class="d-siv">{{ moneyText(profitLoss.total_cost) }}</span></div>
+            <div class="d-si"><span class="d-sil">本月费用</span><span class="d-siv">{{ moneyText(profitLoss.total_expenses) }}</span></div>
+            <div class="d-si"><span class="d-sil">销售笔数<span class="d-csrc">（订单计数）</span></span><span class="d-siv">{{ countText(profitLoss.sale_count) }}</span></div>
             <div class="d-si"><span class="d-sil">商品种类</span><span class="d-siv">{{ inventory.product_count }}</span></div>
             <div class="d-si"><span class="d-sil">库存总量</span><span class="d-siv">{{ inventory.total_quantity }}</span></div>
           </div>
@@ -141,6 +142,10 @@ use([LineChart, GridComponent, TooltipComponent, CanvasRenderer])
 const router = useRouter()
 const { loading, profitLoss, inventory, receivable, alerts, trendData, errors, loadAll } = useDashboardData()
 
+// null 表示这条金额没取到数（请求失败或响应缺键），不能折叠成 0.00 冒充真实数据
+const moneyText = (value) => (value === null ? '取数失败' : formatMoney(value))
+const countText = (value) => (value === null ? '取数失败' : value)
+
 const trendOption = computed(() => {
   const d = trendData.value
   if (!d?.length) return {}
@@ -175,6 +180,8 @@ useAccountAwareData(loadAll)
 .d-ci { display: flex; justify-content: space-between; align-items: center; padding: 2px 0; font-size: 13px; line-height: 1.6; }
 .d-cil { color: var(--text-secondary); }
 .d-civ { font-weight: 600; color: var(--text-regular); font-family: var(--font-mono); }
+.d-csrc { color: var(--text-placeholder); font-weight: 400; }
+.d-cp { font-size: 11px; color: var(--text-placeholder); margin-top: 6px; }
 
 .d-main { flex: 1; display: flex; flex-direction: column; gap: 12px; }
 .d-side { flex: 0 0 360px; }

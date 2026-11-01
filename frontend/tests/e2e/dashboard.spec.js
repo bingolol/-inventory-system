@@ -1,4 +1,17 @@
 import { test, expect } from '@playwright/test';
+import { formatMoney } from '../../src/utils/format.js';
+import { loadIsolatedRuntime } from '../support/isolated-runtime.js';
+
+// 看板金额字段（data-field）→ 申报口径利润表响应键。
+// 与 src/composables/useDashboardData.js 的 DASHBOARD_PROFIT_FIELD_KEYS 一致，
+// 该表由 tests/e2e/test_dashboard_filing_caliber.py 与利润表真实响应对照（#169）。
+const PROFIT_FIELD_KEYS = [
+  ['total_revenue', 'revenue'],
+  ['total_cost', 'cost_of_goods_sold'],
+  ['total_expenses', 'total_operating_expenses'],
+  ['gross_profit', 'gross_profit'],
+  ['net_profit', 'net_profit'],
+];
 
 test.describe('仪表盘', () => {
   test.beforeEach(async ({ page }) => {
@@ -108,5 +121,109 @@ test.describe('仪表盘', () => {
         expect(text).toMatch(/^-?[\d,]+\.\d{2}$/);
       }
     });
+  });
+});
+
+// ========== 看板金额取申报口径（#169） ==========
+test.describe('看板金额取申报口径', () => {
+  const incomeStatementRoute = url => url.pathname.endsWith('/api/financial-reports/income-statement');
+
+  async function loadDashboard(page) {
+    const statementLoaded = page.waitForResponse(res => res.url().includes('/api/financial-reports/income-statement'));
+    const salesLoaded = page.waitForResponse(res => res.url().includes('/api/sales') && res.url().includes('status=completed'));
+    await page.goto('/dashboard');
+    const response = await statementLoaded;
+    const query = new URL(response.url()).searchParams;
+    const salesResponse = await salesLoaded;
+    const salesParams = new URL(salesResponse.url()).searchParams;
+    return {
+      statement: await response.json(),
+      startDate: query.get('start_date'),
+      endDate: query.get('end_date'),
+      saleOrders: await salesResponse.json(),
+      saleCountParams: {
+        startDate: salesParams.get('start_date'),
+        endDate: salesParams.get('end_date'),
+        status: salesParams.get('status'),
+      },
+    };
+  }
+
+  test('看板五项金额与利润表页同期数值逐项相等', async ({ page }) => {
+    const { statement, startDate, endDate, saleOrders, saleCountParams } = await loadDashboard(page);
+    // 门槛：隔离环境本月已预置销售单，金额为 0 说明这条断言在空库上空转
+    expect(statement.revenue).toBeGreaterThan(0);
+    test.info().annotations.push({
+      type: '看板同期数值（申报口径利润表）',
+      description: JSON.stringify({
+        period: [startDate, endDate],
+        revenue: statement.revenue,
+        cost_of_goods_sold: statement.cost_of_goods_sold,
+        total_operating_expenses: statement.total_operating_expenses,
+        gross_profit: statement.gross_profit,
+        net_profit: statement.net_profit,
+        sale_count: saleOrders.total,
+      }),
+    });
+    expect(saleCountParams).toEqual({ startDate, endDate, status: 'completed' });
+
+    const card = page.locator('.d-c').filter({ hasText: '本月净利润' });
+    for (const [field, key] of PROFIT_FIELD_KEYS) {
+      await expect(card.locator(`[data-field="${field}"]`)).toHaveText(formatMoney(statement[key]));
+    }
+    const runtime = loadIsolatedRuntime();
+    // 只等本页自己的遮罩（.d 的直接子节点），嵌套卡片各自还有 v-loading
+    await expect(page.locator('.d > .el-loading-mask')).toBeHidden({ timeout: 15000 });
+    await page.screenshot({ path: `${runtime.output_dir}/dashboard-profit-card.png`, animations: 'disabled' });
+
+    // 利润表页切到同一区间，逐项与看板比对同一批响应键
+    await page.goto('/financial-reports');
+    await page.waitForSelector('.is-top input');
+    await page.locator('.is-top input').nth(0).fill(startDate);
+    await page.keyboard.press('Enter');
+    await page.locator('.is-top input').nth(1).fill(endDate);
+    await page.keyboard.press('Enter');
+    const reportLoaded = page.waitForResponse(res => res.url().includes('/api/financial-reports/income-statement'));
+    await page.locator('.is-top button').click();
+    const reportResponse = await reportLoaded;
+    const reportQuery = new URL(reportResponse.url()).searchParams;
+    expect(reportQuery.get('start_date')).toBe(startDate);
+    expect(reportQuery.get('end_date')).toBe(endDate);
+
+    // 「营业收入/营业成本」在毛利润卡的公式说明里也出现，取 first 即卡片自身顺序
+    const isCardValue = title => page.locator('.is-card').filter({ hasText: title }).locator('.is-card-value').first();
+    await expect(isCardValue('营业收入')).toHaveText(formatMoney(statement.revenue));
+    await expect(isCardValue('营业成本')).toHaveText(formatMoney(statement.cost_of_goods_sold));
+    await expect(isCardValue('毛利润')).toHaveText(formatMoney(statement.gross_profit));
+    await expect(page.locator('.is-bd-total .is-bd-value')).toHaveText(formatMoney(statement.total_operating_expenses));
+    await expect(page.locator('.is-hero-value')).toHaveText(formatMoney(statement.net_profit));
+    await page.screenshot({ path: `${runtime.output_dir}/income-statement-same-period.png`, fullPage: true, animations: 'disabled' });
+  });
+
+  test('看板明示统计区间，销售笔数取订单计数并与金额分开标注', async ({ page }) => {
+    const { saleOrders } = await loadDashboard(page);
+    expect(saleOrders.total).toBeGreaterThan(0);
+
+    const cardRow = page.locator('.d-ci').filter({ hasText: '销售笔数' });
+    await expect(cardRow.locator('.d-civ')).toHaveText(String(saleOrders.total));
+    await expect(cardRow.locator('.d-csrc')).toContainText('订单计数');
+    const summaryItem = page.locator('.d-si').filter({ hasText: '销售笔数' });
+    await expect(summaryItem.locator('.d-siv')).toHaveText(String(saleOrders.total));
+
+    const card = page.locator('.d-c').filter({ hasText: '本月净利润' });
+    await expect(card.locator('.d-cp')).toContainText(/\d{4}-\d{2}/);
+    await expect(card.locator('.d-cp')).toContainText('金额取自利润表');
+  });
+
+  test('利润表接口失败时看板显示取数失败而不是 0', async ({ page }) => {
+    await page.route(incomeStatementRoute, route => route.abort());
+    await page.goto('/dashboard');
+
+    const card = page.locator('.d-c').filter({ hasText: '本月净利润' });
+    for (const [field] of PROFIT_FIELD_KEYS) {
+      await expect(card.locator(`[data-field="${field}"]`)).toHaveText('取数失败');
+    }
+    await expect(card.locator('[data-field="total_revenue"]')).not.toContainText('0.00');
+    await expect(page.locator('.el-alert')).toBeVisible();
   });
 });
