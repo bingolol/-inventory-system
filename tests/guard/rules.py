@@ -870,10 +870,94 @@ def _g40_money_truth_field(node: ast.AST) -> str | None:
     return None
 
 
+# G-40 第二批（#177）：缺值时猜一个硬编码业务值。业务键集从 models 字段派生，
+# 特许位按（文件，键）登记：凭证模板按凭证类型固定的科目/往来默认值与
+# 「未指定付款方式=公司付款」的系统既定口径；新增位置必须在 §2.9 登记理由。
+_G40_DEFAULT_SANCTIONS = frozenset({
+    ("backend/engine_journal.py", "contra_account_code"),
+    ("backend/engine_journal.py", "payment_method"),
+    ("backend/engine_journal.py", "inventory_account_code"),
+    ("backend/engine_journal.py", "partner_type"),
+    ("backend/engine_journal.py", "debit_account_code"),
+    ("backend/engine_journal.py", "credit_account_code"),
+    ("backend/engine_journal.py", "withholding_tax_account_code"),
+    ("backend/engine_journal.py", "asset_account_code"),
+    ("backend/commands/orders/_intake.py", "has_invoice"),
+    ("mcp_server/tools.py", "category"),
+    ("mcp_server/tools.py", "unit"),
+    ("mcp_server/tools.py", "track_inventory"),
+})
+_G40_ACCOUNT_KEY_SUFFIX = "_account_code"
+# F3 只看写入链路；展示/提示词/中间件/路由参数解析不扫（位置判据，见 §2.9）
+_G40_WRITE_PATH_PREFIXES = (
+    "backend/engine_", "backend/commands/", "backend/crud/", "backend/services/",
+    "mcp_server/tools.py",
+)
+
+
+def _g40_in_write_path(rel: str) -> bool:
+    return any(rel.startswith(prefix) for prefix in _G40_WRITE_PATH_PREFIXES)
+
+
+@lru_cache(maxsize=None)
+def _g40_business_keys() -> frozenset[str]:
+    """从 backend/models*.py 的列名派生「业务字段键」集合（去掉 _l1–_l4 后缀）。
+
+    键集不手抄：新增业务字段自动进入判据；`*_account_code` 视作业务键
+    （科目是业务语义值，模型里可能只在分录行出现）。
+    """
+    backend = Path(__file__).resolve().parents[2] / "backend"
+    keys: set[str] = set()
+    for model_file in sorted(backend.glob("models*.py")):
+        tree = ast.parse(model_file.read_text(encoding="utf-8"))
+        for node in ast.walk(tree):
+            if not isinstance(node, (ast.Assign, ast.AnnAssign)):
+                continue
+            targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+            for target in targets:
+                if not isinstance(target, ast.Name) or node.value is None:
+                    continue
+                calls = [n for n in ast.walk(node.value) if isinstance(n, ast.Call)]
+                if not any(getattr(c.func, "attr", None) in ("Column", "mapped_column")
+                           or getattr(c.func, "id", None) in ("Column", "mapped_column")
+                           for c in calls):
+                    continue
+                name = _G40_TRUTH_SUFFIX.sub("", target.id)
+                keys.add(name)
+                if name.endswith(_G40_ACCOUNT_KEY_SUFFIX):
+                    keys.add(name)
+    keys.add("account_code")
+    return frozenset(keys)
+
+
+def _g40_local_names(tree: ast.Module) -> frozenset[str]:
+    """文件内被赋值过的名字：默认值是这些名字时属于「同值自默认」，不是业务猜测。"""
+    names: set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Name) and isinstance(node.ctx, (ast.Store, ast.Del)):
+            names.add(node.id)
+        elif isinstance(node, ast.arg):
+            names.add(node.arg)
+    return frozenset(names)
+
+
+def _g40_business_default(node: ast.AST, locals_: frozenset[str]) -> str | None:
+    """缺省值是否是硬编码业务值：非空常量，或引用模块级命名常量（非本文件局部名）。"""
+    if isinstance(node, ast.Constant):
+        if node.value in (None, "", 0, 0.0, False):
+            return None
+        return ast.unparse(node)
+    if isinstance(node, ast.Name) and node.id not in locals_:
+        return node.id
+    return None
+
+
 def _detect_g40(rel: str, tree: ast.Module):
-    """兜底分支禁令（#173）：缺值不得用另一真相源字段或推算值顶替，缺即抛错。"""
+    """兜底分支禁令（#173/#177）：缺值不得用另一真相源字段、推算值或硬编码业务值顶替。"""
     if rel == "backend/utils/price.py":
         return  # 口径11 行税额兜底的唯一实现本体（特许位置）
+    business_keys = _g40_business_keys()
+    local_names = _g40_local_names(tree)
     for node in ast.walk(tree):
         if (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
                 and node.func.attr == "get" and len(node.args) == 2
@@ -884,12 +968,25 @@ def _detect_g40(rel: str, tree: ast.Module):
             if (not _G40_MONEY_STEM.search(key)
                     or _G40_EMPTY_DEFAULTS.match(rendered)
                     or not isinstance(default, (ast.Attribute, ast.Subscript, ast.Call))):
+                business_default = None
+            else:
+                business_default = rendered
+                yield Violation(
+                    "G-40", rel, node.lineno,
+                    f"缺 {key} 时用 {business_default} 顶替，属兜底分支；缺值请抛 "
+                    f"BusinessError(ErrorCode.TRUTH_SOURCE_FIELD_MISSING)",
+                )
                 continue
-            yield Violation(
-                "G-40", rel, node.lineno,
-                f"缺 {key} 时用 {rendered} 顶替，属兜底分支；缺值请抛 "
-                f"BusinessError(ErrorCode.TRUTH_SOURCE_FIELD_MISSING)",
-            )
+            guessed = _g40_business_default(default, local_names)
+            if (guessed is not None
+                    and (key in business_keys or key.endswith(_G40_ACCOUNT_KEY_SUFFIX))
+                    and (rel, key) not in _G40_DEFAULT_SANCTIONS
+                    and _g40_in_write_path(rel)):
+                yield Violation(
+                    "G-40", rel, node.lineno,
+                    f"缺 {key} 时猜业务值 {guessed}，属兜底分支；缺值请显式要求或抛 "
+                    f"BusinessError(ErrorCode.TRUTH_SOURCE_FIELD_MISSING)",
+                )
         if isinstance(node, ast.BoolOp) and isinstance(node.op, ast.Or):
             for left, right in zip(node.values, node.values[1:]):
                 lf, rf = _g40_money_truth_field(left), _g40_money_truth_field(right)

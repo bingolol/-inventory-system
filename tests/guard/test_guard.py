@@ -365,6 +365,11 @@ SAMPLES: dict[str, tuple[list[tuple[str, str]], list[tuple[str, str]]]] = {
             # 缺行含税额时改用行不含税额（跨金额真相源字段互顶）
             ("backend/commands/orders/_red_cascade.py",
              "def cost(item):\n    return abs(_d(item.amount_with_tax_l1 or item.total_price_l1))\n"),
+            # 缺值猜一个硬编码业务值（科目/残值率），业务键集从 models 列名派生
+            ("backend/commands/orders/_purchase.py",
+             "def build(source):\n    return {'payment_method': source.get('payment_method', 'company')}\n"),
+            ("mcp_server/tools.py",
+             "def run(arguments):\n    return arguments.get('salvage_rate', 0.05)\n"),
         ],
         [
             # 缺值直接拒绝，不造替代值
@@ -386,6 +391,17 @@ SAMPLES: dict[str, tuple[list[tuple[str, str]], list[tuple[str, str]]]] = {
             # 特许位置：口径11 行税额兜底的唯一实现本体不拦
             ("backend/utils/price.py",
              "def ok(line_amounts, it):\n    return line_amounts.get('line_tax', it.get('tax_amount'))\n"),
+            # 显式必填：缺值拒绝而不是猜默认
+            ("mcp_server/tools.py",
+             "def run(arguments):\n    value = arguments.get('salvage_rate')\n"
+             "    if value is None:\n        raise BusinessError(code=ErrorCode.TRUTH_SOURCE_FIELD_MISSING, data={})\n"
+             "    return value\n"),
+            # 特许位：凭证模板按凭证类型固定的付款方式默认值（§2.9）
+            ("backend/engine_journal.py",
+             "def build(source):\n    return source.get('payment_method', 'company')\n"),
+            # 同值自默认：默认值是本函数形参，不是业务猜测
+            ("backend/engine_journal.py",
+             "def build(source, partner_id):\n    row = {}\n    return row.get('partner_id', partner_id)\n"),
         ],
     ),
     "G-31": (
