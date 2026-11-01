@@ -32,6 +32,7 @@ from domain.purchase_purpose import resolve_inventory_account_code
 from finance_integration import (
     PAYMENT_TYPE_SALARY, PAYMENT_TYPE_TAX, PAYMENT_TYPE_VALUES, resolve_payment_debit_account,
 )
+from operation_result import EntityType
 from policy.surcharge_facts import (EDU_SURCHARGE_QUARTERLY_EXEMPTION, is_edu_surcharge_exempt,
                                     load_surcharge_facts)
 from utils import Q2
@@ -968,7 +969,7 @@ def create_receipt(arguments: dict) -> dict:
 
     data = ReceiptCreate(
         receipt_type="sale",
-        related_entity_type="sale_order",
+        related_entity_type=EntityType.SALE_ORDER.value,
         related_entity_id=sale_order_id,
         amount=amt,
         receipt_method="company",
@@ -2019,7 +2020,7 @@ def get_balance_sheet(arguments: dict) -> dict:
     try:
         sn = LedgerSnapshot(db, account_id, bs_cutoff=qd)
         engine = ReportEngine()
-        result = engine.execute(BALANCE_SHEET, sn, trace=True, source_mode="invoice")
+        result = engine.execute(BALANCE_SHEET, sn, trace=True, source_mode=EntityType.INVOICE.value)
         # summary: 挑 6-8 个关键数字给 agent 讲给用户
         values = _extract_values(result)
         summary_keys = [
@@ -2036,7 +2037,7 @@ def get_balance_sheet(arguments: dict) -> dict:
             recon = ReportReconciliation(db, sn, report_type="balance_sheet")
             recon_values = _extract_values(result)
             out["reconciliation"] = recon.reconcile(
-                BALANCE_SHEET, recon_values, source_mode="invoice"
+                BALANCE_SHEET, recon_values, source_mode=EntityType.INVOICE.value
             ).to_dict()
         return out
     finally:
@@ -2198,7 +2199,7 @@ def get_sale_order(arguments: dict) -> dict:
         # 关联发票
         invoices = db.query(models.Invoice).filter(
             models.Invoice.related_order_id == order.id,
-            models.Invoice.related_order_type == "sale_order",
+            models.Invoice.related_order_type == EntityType.SALE_ORDER.value,
             models.Invoice.account_id == aid,
         ).all()
         inv_data = [{
@@ -2211,7 +2212,7 @@ def get_sale_order(arguments: dict) -> dict:
 
         # 收款记录
         receipts = db.query(models.Receipt).filter(
-            models.Receipt.related_entity_type == "sale_order",
+            models.Receipt.related_entity_type == EntityType.SALE_ORDER.value,
             models.Receipt.related_entity_id == order.id,
             models.Receipt.account_id == aid,
         ).all()
@@ -2270,7 +2271,7 @@ def get_purchase_order(arguments: dict) -> dict:
 
         invoices = db.query(models.Invoice).filter(
             models.Invoice.related_order_id == order.id,
-            models.Invoice.related_order_type == "purchase_order",
+            models.Invoice.related_order_type == EntityType.PURCHASE_ORDER.value,
             models.Invoice.account_id == aid,
         ).all()
         inv_data = [{
@@ -2385,7 +2386,7 @@ def _check_reverse_status(entity_type: str, entity_id: int) -> dict:
         original = {}
         original_date = None  # 原单业务日期, 用于月结检查
 
-        if entity_type == "invoice":
+        if entity_type == EntityType.INVOICE.value:
             inv = db.query(models.Invoice).filter(
                 models.Invoice.id == entity_id
             ).first()
@@ -2405,7 +2406,7 @@ def _check_reverse_status(entity_type: str, entity_id: int) -> dict:
             # 检查关联收款 (sale_order 的 receipts)
             if inv.direction == "out" and inv.related_order_id:
                 receipts = db.query(models.Receipt).filter(
-                    models.Receipt.related_entity_type == "sale_order",
+                    models.Receipt.related_entity_type == EntityType.SALE_ORDER.value,
                     models.Receipt.related_entity_id == inv.related_order_id,
                     models.Receipt.amount_l1 > 0,
                 ).all()
@@ -2439,7 +2440,7 @@ def _check_reverse_status(entity_type: str, entity_id: int) -> dict:
                         f"红冲后需重新申报 VAT。"
                     )
 
-        elif entity_type == "expense":
+        elif entity_type == EntityType.EXPENSE.value:
             exp = db.query(models.Expense).filter(
                 models.Expense.id == entity_id
             ).first()
@@ -2456,12 +2457,12 @@ def _check_reverse_status(entity_type: str, entity_id: int) -> dict:
             if already_reversed:
                 warnings.append(f"费用 id={entity_id} 已红冲过, 重复红冲无效。")
 
-        elif entity_type in ("receipt", "payment"):
-            cls = models.Receipt if entity_type == "receipt" else models.Payment
-            date_field = "receipt_date_l1" if entity_type == "receipt" else "payment_date_l1"
+        elif entity_type in (EntityType.RECEIPT.value, EntityType.PAYMENT.value):
+            cls = models.Receipt if entity_type == EntityType.RECEIPT.value else models.Payment
+            date_field = "receipt_date_l1" if entity_type == EntityType.RECEIPT.value else "payment_date_l1"
             obj = db.query(cls).filter(cls.id == entity_id).first()
             if not obj:
-                if entity_type == "receipt":
+                if entity_type == EntityType.RECEIPT.value:
                     raise BusinessError(code=ErrorCode.RECEIPT_NOT_FOUND,
                                         data={'receipt_id': entity_id})
                 raise BusinessError(code=ErrorCode.PAYMENT_NOT_FOUND,
@@ -2528,7 +2529,7 @@ def reverse_invoice(arguments: dict) -> dict:
     dry_run = bool(arguments.get("dry_run", False))
 
     # 原单状态校验
-    status = _check_reverse_status("invoice", invoice_id)
+    status = _check_reverse_status(EntityType.INVOICE.value, invoice_id)
     if status["already_reversed"] and not dry_run:
         raise BusinessError(code=ErrorCode.REVERSAL_ALREADY_DONE, data={'original': status['original'], 'user_message': '这张发票已经红冲过了, 不能重复红冲。', 'entity_label': '发票', 'entity_id': invoice_id})
 
@@ -2584,7 +2585,7 @@ def reverse_expense(arguments: dict) -> dict:
         raise BusinessError(code=ErrorCode.VALIDATION_ERROR, data={'details': 'expense_id 必填'})
     dry_run = bool(arguments.get("dry_run", False))
 
-    status = _check_reverse_status("expense", expense_id)
+    status = _check_reverse_status(EntityType.EXPENSE.value, expense_id)
     if status["already_reversed"] and not dry_run:
         raise BusinessError(code=ErrorCode.REVERSAL_ALREADY_DONE, data={'original': status['original'], 'user_message': '这笔费用已经红冲过了, 不能重复红冲。', 'entity_label': '费用', 'entity_id': expense_id})
 
@@ -2630,7 +2631,7 @@ def reverse_receipt(arguments: dict) -> dict:
         raise BusinessError(code=ErrorCode.VALIDATION_ERROR, data={'details': 'receipt_id 必填'})
     dry_run = bool(arguments.get("dry_run", False))
 
-    status = _check_reverse_status("receipt", receipt_id)
+    status = _check_reverse_status(EntityType.RECEIPT.value, receipt_id)
     if status["already_reversed"] and not dry_run:
         raise BusinessError(code=ErrorCode.REVERSAL_ALREADY_DONE, data={'original': status['original'], 'user_message': '这笔收款已经红冲过了, 不能重复红冲。', 'entity_label': '收款', 'entity_id': receipt_id})
 
@@ -2677,7 +2678,7 @@ def reverse_payment(arguments: dict) -> dict:
         raise BusinessError(code=ErrorCode.VALIDATION_ERROR, data={'details': 'payment_id 必填'})
     dry_run = bool(arguments.get("dry_run", False))
 
-    status = _check_reverse_status("payment", payment_id)
+    status = _check_reverse_status(EntityType.PAYMENT.value, payment_id)
     if status["already_reversed"] and not dry_run:
         raise BusinessError(code=ErrorCode.REVERSAL_ALREADY_DONE, data={'original': status['original'], 'user_message': '这笔付款已经红冲过了, 不能重复红冲。', 'entity_label': '付款', 'entity_id': payment_id})
 
@@ -2817,14 +2818,14 @@ def list_recent_operations(arguments: dict) -> dict:
         results = []
 
         # 发票 (销项+进项)
-        if not operation_type or operation_type == "invoice":
+        if not operation_type or operation_type == EntityType.INVOICE.value:
             invs = db.query(models.Invoice).filter(
                 models.Invoice.account_id == aid,
                 models.Invoice.is_reversed == False,
             ).order_by(models.Invoice.id.desc()).limit(limit).all()
             for inv in invs:
                 results.append({
-                    "type": "invoice",
+                    "type": EntityType.INVOICE.value,
                     "id": inv.id,
                     "direction": inv.direction,
                     "amount_with_tax": float(inv.amount_with_tax_l1 or 0),
@@ -2836,14 +2837,14 @@ def list_recent_operations(arguments: dict) -> dict:
                 })
 
         # 收款
-        if not operation_type or operation_type == "receipt":
+        if not operation_type or operation_type == EntityType.RECEIPT.value:
             receipts = db.query(models.Receipt).filter(
                 models.Receipt.account_id == aid,
                 models.Receipt.amount_l1 > 0,
             ).order_by(models.Receipt.id.desc()).limit(limit).all()
             for r in receipts:
                 results.append({
-                    "type": "receipt",
+                    "type": EntityType.RECEIPT.value,
                     "id": r.id,
                     "amount": float(r.amount_l1 or 0),
                     "date": r.receipt_date_l1.isoformat() if r.receipt_date_l1 else None,
@@ -2853,14 +2854,14 @@ def list_recent_operations(arguments: dict) -> dict:
                 })
 
         # 付款
-        if not operation_type or operation_type == "payment":
+        if not operation_type or operation_type == EntityType.PAYMENT.value:
             payments = db.query(models.Payment).filter(
                 models.Payment.account_id == aid,
                 models.Payment.amount_l1 > 0,
             ).order_by(models.Payment.id.desc()).limit(limit).all()
             for p in payments:
                 results.append({
-                    "type": "payment",
+                    "type": EntityType.PAYMENT.value,
                     "id": p.id,
                     "amount": float(p.amount_l1) if p.amount_l1 is not None else 0,
                     "payment_type": getattr(p, "payment_type", None),
@@ -2871,7 +2872,7 @@ def list_recent_operations(arguments: dict) -> dict:
                 })
 
         # 费用
-        if not operation_type or operation_type == "expense":
+        if not operation_type or operation_type == EntityType.EXPENSE.value:
             exps = db.query(models.Expense).filter(
                 models.Expense.account_id == aid,
                 models.Expense.is_reversed == False,
@@ -2880,7 +2881,7 @@ def list_recent_operations(arguments: dict) -> dict:
                 amt = float(e.amount_l1 or 0)
                 exp_date = getattr(e, "expense_date_l1", None) or getattr(e, "expense_date", None)
                 results.append({
-                    "type": "expense",
+                    "type": EntityType.EXPENSE.value,
                     "id": e.id,
                     "amount": amt,
                     "category": e.category,
@@ -3880,7 +3881,7 @@ TOOL_TEMPLATES = [
                 "limit": {"type": "integer", "default": 10, "description": "返回条数, 最大 50"},
                 "operation_type": {
                     "type": "string",
-                    "enum": ["invoice", "receipt", "payment", "expense"],
+                    "enum": [EntityType.INVOICE.value, EntityType.RECEIPT.value, EntityType.PAYMENT.value, EntityType.EXPENSE.value],
                     "description": "可选, 只列指定类型的操作",
                 },
             },
