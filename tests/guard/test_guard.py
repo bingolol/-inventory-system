@@ -357,6 +357,37 @@ SAMPLES: dict[str, tuple[list[tuple[str, str]], list[tuple[str, str]]]] = {
             ("frontend/src/utils/demo.js", "import { deriveAmounts } from '../api/invoices'\n\nexport async function calc(a, r) {\n  const { data } = await deriveAmounts([{ mode: '价税合计', amount_with_tax: a, tax_rate: r }])\n  return data.results[0]\n}\n"),
         ],
     ),
+    "G-40": (
+        [
+            # 缺行税额时用同一行的另一来源顶替（字典默认值自带替代）
+            ("backend/commands/orders/_invoice.py",
+             "def build(line_amounts, it):\n    return line_amounts.get('line_tax', it.get('tax_amount'))\n"),
+            # 缺行含税额时改用行不含税额（跨金额真相源字段互顶）
+            ("backend/commands/orders/_red_cascade.py",
+             "def cost(item):\n    return abs(_d(item.amount_with_tax_l1 or item.total_price_l1))\n"),
+        ],
+        [
+            # 缺值直接拒绝，不造替代值
+            ("backend/commands/orders/_red_cascade.py",
+             'def cost(item):\n    if item.amount_with_tax_l1 is None:\n        raise BusinessError(\n'
+             '            code=ErrorCode.TRUTH_SOURCE_FIELD_MISSING,\n'
+             '            data={"field_label": "采购行含税额"})\n    return abs(_d(item.amount_with_tax_l1))\n'),
+            # 幂等空值默认（#153 已定不拦不改）
+            ("backend/engine_journal.py",
+             'def build(source):\n    return Decimal(str(source.get("tax_amount", 0)))\n'),
+            ("backend/crud/finance/cash_flow.py",
+             'def row(cf_items):\n    return cf_items.get("CF01", Decimal("0"))\n'),
+            # 更新沿用：命令未提供则保留原值（PATCH 语义，非兜底）
+            ("backend/commands/orders/_invoice.py",
+             "def apply(cmd, invoice):\n    return cmd.change_date or invoice.change_date_l1\n"),
+            # 业务日期从原单据确定性继承（非金额域，冲红同期规则）
+            ("backend/commands/reversal_ops.py",
+             "def reverse(date, receipt):\n    return date or receipt.receipt_date_l1\n"),
+            # 特许位置：口径11 行税额兜底的唯一实现本体不拦
+            ("backend/utils/price.py",
+             "def ok(line_amounts, it):\n    return line_amounts.get('line_tax', it.get('tax_amount'))\n"),
+        ],
+    ),
     "G-31": (
         [
             # 业务代码散写科目字面量（字典值/字符串前缀判断/常量赋值都是账套编码）
