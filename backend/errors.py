@@ -104,6 +104,7 @@ class ErrorCode(str, Enum):
     TAX_DECLARATION_SPLIT_MISMATCH = 'TAX_DECLARATION_SPLIT_MISMATCH'
     TAX_PAYMENT_ZERO = 'TAX_PAYMENT_ZERO'
     TAX_PAYMENT_UNSUPPORTED = 'TAX_PAYMENT_UNSUPPORTED'
+    VAT_POLICY_REF_DATE_REQUIRED = 'VAT_POLICY_REF_DATE_REQUIRED'
     VAT_POLICY_PERIOD_UNSUPPORTED = 'VAT_POLICY_PERIOD_UNSUPPORTED'
     VAT_POLICY_EXPIRED = 'VAT_POLICY_EXPIRED'
     VAT_INVOICE_RATE_UNSUPPORTED = 'VAT_INVOICE_RATE_UNSUPPORTED'
@@ -381,6 +382,7 @@ ERROR_REGISTRY: dict[ErrorCode, tuple[int, ActionType, str, str]] = {
     ErrorCode.TAX_DECLARATION_SPLIT_MISMATCH: (422, ActionType.USER_INPUT, '附加税申报快照分项合计与合计数 {declared} 不一致，请重新申报', 'STOP_RETRYING. 核对附加税三个分项与合计，不强行缴款。'),
     ErrorCode.TAX_PAYMENT_ZERO: (422, ActionType.USER_INPUT, '属期 {period} 的{tax_type_label}应缴额为 0，无需缴款', 'STOP_RETRYING. 应缴额为 0 不需要缴款，核对申报快照。'),
     ErrorCode.TAX_PAYMENT_UNSUPPORTED: (422, ActionType.USER_INPUT, '当前税种不支持缴款：{tax_type_label}', 'STOP_RETRYING. 核对税种；个人所得税代扣仍通过工资付款处理。'),
+    ErrorCode.VAT_POLICY_REF_DATE_REQUIRED: (422, ActionType.USER_INPUT, '查询增值税政策必须显式指定所属期参考日 ref_date（YYYY-MM-DD）；政策按所属期分档，系统不用当前日期猜测历史属期的政策', 'STOP_RETRYING. 先向用户确认要查的所属期，在 URI 上带 ref_date=YYYY-MM-DD 重新读取；不得用当前日期的政策解释历史申报口径。'),
     ErrorCode.VAT_POLICY_PERIOD_UNSUPPORTED: (422, ActionType.USER_INPUT, '小规模纳税人 {ref_date} 所属期早于 2023-01-01：系统未自动支持 2022 年及以前口径，请按所属期政策人工确认后再处理。', 'STOP_RETRYING. 不自动回填 2022 及以前；请人工确认所属期政策。'),
     ErrorCode.VAT_POLICY_EXPIRED: (422, ActionType.CONTACT_ADMIN, '政策 {fact_name} 已于 {effective_to} 到期，当前日期 {ref_date} 超出有效期。请更新政策事实或确认是否延续。', 'STOP_RETRYING. 不沿用过期政策；请联系维护者更新政策事实。'),
     ErrorCode.VAT_INVOICE_RATE_UNSUPPORTED: (422, ActionType.USER_INPUT, '小规模纳税人{invoice_type_label} {invoice_no} 税率 {rate} 不在系统自动支持范围（{allowed}）；{hint}，其他税率请按所属期政策人工确认。', 'STOP_RETRYING. 核对发票类型和税率；3% 放弃减税应开专票，其他税率人工确认。'),
