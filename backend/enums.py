@@ -286,6 +286,7 @@ ALL_ENUMS = {
     "certification_status": CERTIFICATION_STATUS_VALUES,
     "invoice_status": INVOICE_STATUS_VALUES,
     "flow_category": FLOW_CATEGORY_VALUES,
+    "transaction_type": TRANSACTION_TYPE_VALUES,
     "personal_transaction_type": PERSONAL_TRANSACTION_TYPES,
     "taxpayer_type": TAXPAYER_TYPE_VALUES,
     "order_type": ORDER_TYPE_VALUES,
