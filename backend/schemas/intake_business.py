@@ -4,6 +4,7 @@ from decimal import Decimal
 from typing import Literal, Optional
 from pydantic import BaseModel, ConfigDict, Field, computed_field
 from operation_result import EntityType
+from enums import EXPENSE_FUNCTIONAL_CATEGORIES
 
 FACT_LABELS = {
     'business_kind': '业务类型', 'purpose': '用途', 'actual_date': '实际交付或服务日期',
@@ -54,7 +55,7 @@ class BusinessFacts(BaseModel):
     useful_life: Optional[int] = Field(None, gt=0)
     salvage_rate: Optional[Decimal] = Field(None, ge=0, le=1)
     expense_category: Optional[str] = Field(None, min_length=1)
-    functional_category: Optional[Literal['管理费用', '销售费用', '财务费用', '税金及附加']] = None
+    functional_category: Optional[Literal[*EXPENSE_FUNCTIONAL_CATEGORIES]] = None
     description: Optional[str] = Field(None, max_length=500)
 
 

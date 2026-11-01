@@ -12,7 +12,7 @@ from typing import Any, List, Optional
 import models
 from commands.base import Command, CommandHandler, register
 from crud.base import log_op
-from enums import IntakeSource, IntakeStatus
+from enums import INVOICE_DIRECTION_VALUES, INVOICE_TYPE_VALUES, IntakeSource, IntakeStatus
 from errors import BusinessError, ErrorCode, invoice_input_error
 from schemas.intake import REQUIRED_POSTING_FIELDS, missing_posting_fields
 from utils import Q2, to_decimal
@@ -29,8 +29,8 @@ _TEXT_FIELDS = (
     "buyer_name",
 )
 _DECIMAL_FIELDS = ("tax_rate", "amount_with_tax", "tax_amount")
-_VALID_DIRECTIONS = ("in", "out")
-_VALID_INVOICE_TYPES = ("ordinary", "special")
+_VALID_DIRECTIONS = INVOICE_DIRECTION_VALUES
+_VALID_INVOICE_TYPES = INVOICE_TYPE_VALUES
 
 _FACE_LABELS = {'direction': '进销方向', 'invoice_type': '发票类型', 'counterparty_name': '交易对方',
                 'seller_name': '销方名称', 'buyer_name': '买方名称', 'issue_date': '开票日期',

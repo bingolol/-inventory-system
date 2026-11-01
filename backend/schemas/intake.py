@@ -6,6 +6,8 @@ from typing import List, Optional
 
 from pydantic import AliasPath, BaseModel, Field, computed_field
 
+from enums import INVOICE_DIRECTION_PATTERN, INVOICE_TYPE_PATTERN
+
 # 正式入账前必须齐备的票面字段（与任务03方案一致）
 REQUIRED_POSTING_FIELDS = ("invoice_no",
     "direction",
@@ -27,8 +29,8 @@ class IntakeDraftUpdate(BaseModel):
     """补全/修正票面草稿；未提供的字段保持不变"""
 
     invoice_no: Optional[str] = Field(None, max_length=50)
-    direction: Optional[str] = Field(None, pattern="^(in|out)$")
-    invoice_type: Optional[str] = Field(None, pattern="^(ordinary|special)$")
+    direction: Optional[str] = Field(None, pattern=INVOICE_DIRECTION_PATTERN)
+    invoice_type: Optional[str] = Field(None, pattern=INVOICE_TYPE_PATTERN)
     counterparty_name: Optional[str] = Field(None, max_length=200)
     seller_name: Optional[str] = Field(None, max_length=200)
     buyer_name: Optional[str] = Field(None, max_length=200)

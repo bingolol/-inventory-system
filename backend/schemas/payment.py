@@ -5,6 +5,8 @@ from typing import Optional
 from datetime import datetime
 from decimal import Decimal
 
+from enums import PAYMENT_METHOD_PATTERN
+
 
 class ExpenseAllocationIn(BaseModel):
     """一笔付款分摊到单张费用单的金额（外部输入）。"""
@@ -65,7 +67,7 @@ class PaymentBase(BaseModel):
 
 class PaymentCreate(PaymentBase):
     amount: Decimal = Field(..., gt=0, max_digits=12, decimal_places=2, description="付款金额")
-    payment_method: str = Field(default="company", pattern="^(company|private_advance)$",
+    payment_method: str = Field(default="company", pattern=PAYMENT_METHOD_PATTERN,
         description="付款方式: company=公司付款 | private_advance=个人垫付")
     expense_allocations: Optional[list[ExpenseAllocationIn]] = Field(
         None,

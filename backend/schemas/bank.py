@@ -5,6 +5,8 @@ from typing import Optional, List
 from datetime import datetime
 from decimal import Decimal
 
+from enums import TRANSACTION_TYPE_PATTERN
+
 
 class BankAccountBase(BaseModel):
     bank_name: str = Field(..., max_length=100, description="银行名称")
@@ -42,7 +44,7 @@ class BankAccountList(BaseModel):
 
 class BankTransactionBase(BaseModel):
     bank_account_id: int = Field(..., description="银行账户ID")
-    transaction_type: str = Field(..., pattern="^(inflow|outflow)$", description="类型: inflow/outflow")
+    transaction_type: str = Field(..., pattern=TRANSACTION_TYPE_PATTERN, description="类型: inflow/outflow")
     amount: Decimal = Field(..., gt=0, max_digits=12, decimal_places=2, description="金额")
     transaction_date: datetime = Field(..., description="交易日期")
     description: str = Field(default="", max_length=500, description="描述")
