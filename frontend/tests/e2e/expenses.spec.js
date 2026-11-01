@@ -147,6 +147,21 @@ test.describe('费用管理', () => {
       await page.locator('.el-dialog__footer button:has-text("取消")').click();
       await expect(page.locator('.el-dialog')).not.toBeVisible();
     });
+
+    test('功能分类下拉给出 4 个功能分类', async ({ page }) => {
+      await page.locator('button:has-text("新增费用")').click();
+      const dialog = page.locator('.el-dialog');
+      await expect(dialog).toBeVisible();
+
+      // 选项来自 /api/enums，缺「税金及附加」即为前端自维护列表漂移
+      await dialog.locator('.ff:has(> .fl:text-is("功能分类")) .el-select').click();
+      const dropdown = page.locator('.el-select-dropdown:visible').last();
+      const options = dropdown.locator('.el-select-dropdown__item');
+      await expect(options.first()).toBeVisible();
+      expect((await options.allTextContents()).map(t => t.trim())).toEqual(
+        ['销售费用', '管理费用', '财务费用', '税金及附加']);
+      await page.locator('.el-dialog__footer button:has-text("取消")').click();
+    });
   });
 
   // ========== 编辑费用 ==========

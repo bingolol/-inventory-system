@@ -151,6 +151,7 @@ class ErrorCode(str, Enum):
 
     # 费用 (8xxx)
     EXPENSE_NOT_FOUND = "EXPENSE_NOT_FOUND"
+    EXPENSE_FUNCTIONAL_CATEGORY_INVALID = "EXPENSE_FUNCTIONAL_CATEGORY_INVALID"
 
     # 固定资产 (8.5xxx)
     FIXED_ASSET_NOT_FOUND = "FIXED_ASSET_NOT_FOUND"
@@ -501,6 +502,12 @@ ERROR_REGISTRY: dict[ErrorCode, tuple[int, ActionType, str, str]] = {
         404, ActionType.NONE,
         "费用不存在: ID={expense_id}",
         "STOP_RETRYING. 费用记录不存在，请检查ID是否正确。"
+    ),
+    ErrorCode.EXPENSE_FUNCTIONAL_CATEGORY_INVALID: (
+        422, ActionType.USER_SELECT,
+        "费用功能分类“{functional_category}”不合法，合法值：{valid_values_text}",
+        "STOP_RETRYING. 费用功能分类只能取 4 个合法值之一，请按费用用途选择，不要自造分类。"
+        "“营业成本”由存货结转产生、“所得税费用”由申报流程产生，都不作为费用功能分类录入。"
     ),
 
     # 固定资产

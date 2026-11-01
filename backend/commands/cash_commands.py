@@ -16,7 +16,7 @@ from crud.base import log_op
 from crud.invoice_linkage import has_invoice as linkage_has_invoice
 from commands.reversal_ops import reverse_single_payment, reverse_single_receipt
 from engine_bank import BankEngine
-from enums import EXPENSE_CATEGORIES, OrderStatus
+from enums import EXPENSE_CATEGORIES, EXPENSE_FUNCTIONAL_CATEGORIES, OrderStatus
 from errors import BusinessError, ErrorCode
 from finance_integration import (
     post_journal, reverse_journal, EXPENSE_ACCOUNT_CODE_MAP, get_or_create_ledger_id,
@@ -68,6 +68,18 @@ class CreateExpenseHandler(CommandHandler):
             raise BusinessError(
                 code=ErrorCode.VALIDATION_ERROR,
                 data={"details": f"费用类别 '{expense.category}' 不合法，合法值: {EXPENSE_CATEGORIES}"},
+            )
+
+        # 未填时沿用默认值；填了就必须是 4 个合法功能分类之一（成本/所得税不走这里）
+        if expense.functional_category and expense.functional_category not in EXPENSE_FUNCTIONAL_CATEGORIES:
+            raise BusinessError(
+                code=ErrorCode.EXPENSE_FUNCTIONAL_CATEGORY_INVALID,
+                action_data={"options": list(EXPENSE_FUNCTIONAL_CATEGORIES)},
+                data={
+                    "functional_category": expense.functional_category,
+                    "valid_values": EXPENSE_FUNCTIONAL_CATEGORIES,
+                    "valid_values_text": "、".join(EXPENSE_FUNCTIONAL_CATEGORIES),
+                },
             )
 
         db_expense = Expense(

@@ -594,7 +594,7 @@ class Expense(Base):
     id = Column(Integer, primary_key=True, index=True)
     account_id = Column(Integer, ForeignKey("accounts.id"), nullable=False, index=True, comment="所属账本")
     category = Column(String(50), nullable=False, comment="类别: 房租/水电/工资/材料/办公用品/运费/维修/其他")
-    functional_category = Column(String(20), nullable=False, default="管理费用", comment="功能分类: 销售费用/管理费用/财务费用")
+    functional_category = Column(String(20), nullable=False, default="管理费用", comment="功能分类: 销售费用/管理费用/财务费用/税金及附加（真相源 enums.EXPENSE_FUNCTIONAL_CATEGORIES）")
     amount_l1 = Column(Numeric(12, 2), nullable=False, comment="[L1-外部] 金额", info={"tier":"L1","source":"external"})
     expense_date_l1 = Column(DateTime, nullable=False, comment="[L1-外部] 支出日期", info={"tier":"L1","source":"external"})
     payment_method = Column(String(20), nullable=False, default=PaymentMethod.COMPANY, comment="支付方式: company / private_advance")

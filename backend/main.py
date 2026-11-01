@@ -128,6 +128,7 @@ FIELD_ENUM_MAP = {
     "payment_status": "payment_status",
     "flow_category": "flow_category",
     "category": "expense_categories",
+    "functional_category": "expense_functional_categories",
     "depreciation_method": "depreciation_methods",
     "asset_status": "asset_status",
 }

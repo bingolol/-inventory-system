@@ -25,6 +25,7 @@ from decimal import Decimal, ROUND_HALF_UP
 from typing import Any
 
 from errors import BusinessError, ErrorCode, invoice_input_error
+from enums import EXPENSE_FUNCTIONAL_CATEGORIES
 from domain.purchase_purpose import resolve_inventory_account_code
 from utils.price import without_tax_from, line_amount_from
 
@@ -1127,7 +1128,7 @@ def create_expense(arguments: dict) -> dict:
         amount: float  金额
         expense_date: str  费用日期 (YYYY-MM-DD)
         description: str  描述
-        functional_category: str  功能分类 (管理费用/销售费用/财务费用, 默认管理费用)
+        functional_category: str  功能分类 (销售费用/管理费用/财务费用/税金及附加, 默认管理费用)
         payment_method: str  付款方式 (company/private_advance, 默认 company)
     """
     from commands.cash_commands import CreateExpense
@@ -3454,7 +3455,7 @@ TOOL_TEMPLATES = [
                 "amount": {"type": "number"},
                 "expense_date": {"type": "string", "description": "YYYY-MM-DD"},
                 "description": {"type": "string"},
-                "functional_category": {"type": "string", "enum": ["管理费用", "销售费用", "财务费用"], "default": "管理费用"},
+                "functional_category": {"type": "string", "enum": EXPENSE_FUNCTIONAL_CATEGORIES, "default": "管理费用"},
                 "payment_method": {"type": "string", "enum": ["company", "private_advance"], "default": "company", "description": "company=公司付款(贷2202) / private_advance=个人垫付(贷2241其他应付款)"},
                 "dry_run": {"type": "boolean", "default": False},
             },
