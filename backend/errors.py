@@ -6,6 +6,11 @@ from typing import Any
 from decimal import Decimal
 
 
+def legal_values_text(values) -> str:
+    """合法值的用户可读形态：顿号连接，不把 Python 集合字面量吐给界面和助手（#144）。"""
+    return "、".join(values)
+
+
 class ActionType(str, Enum):
     """错误响应中的 action 指令，告诉前端/agent 该做什么"""
     NONE = "none"                    # 无特殊操作，默认
@@ -46,6 +51,7 @@ class ErrorCode(str, Enum):
     INVOICE_TAX_REQUIRED = 'INVOICE_TAX_REQUIRED'
     INVOICE_LINE_TAX_DETAIL_REQUIRED = 'INVOICE_LINE_TAX_DETAIL_REQUIRED'
     INVOICE_LINE_EDIT_LOCKED = 'INVOICE_LINE_EDIT_LOCKED'
+    INVOICE_LINK_ORDER_TYPE_INVALID = 'INVOICE_LINK_ORDER_TYPE_INVALID'
     RED_INVOICE_LINE_LINK_REQUIRED = 'RED_INVOICE_LINE_LINK_REQUIRED'
     RED_INVOICE_EXCEEDS_ORIGINAL = 'RED_INVOICE_EXCEEDS_ORIGINAL'
     RED_INVOICE_REVIEW_REQUIRED = 'RED_INVOICE_REVIEW_REQUIRED'
@@ -151,6 +157,7 @@ class ErrorCode(str, Enum):
 
     # 费用 (8xxx)
     EXPENSE_NOT_FOUND = "EXPENSE_NOT_FOUND"
+    EXPENSE_CATEGORY_INVALID = "EXPENSE_CATEGORY_INVALID"
     EXPENSE_FUNCTIONAL_CATEGORY_INVALID = "EXPENSE_FUNCTIONAL_CATEGORY_INVALID"
 
     # 固定资产 (8.5xxx)
@@ -158,6 +165,10 @@ class ErrorCode(str, Enum):
 
     # 银行账户 (9xxx)
     BANK_ACCOUNT_NOT_FOUND = "BANK_ACCOUNT_NOT_FOUND"
+
+    # 个人流水与个人垫付 (9.5xxx)
+    PERSONAL_CATEGORY_INVALID = "PERSONAL_CATEGORY_INVALID"
+    PERSONAL_ADVANCE_DEBIT_ACCOUNT_INVALID = "PERSONAL_ADVANCE_DEBIT_ACCOUNT_INVALID"
 
     # 会计准则违规 (10xxx)
     RULE_VIOLATION = "RULE_VIOLATION"
@@ -503,6 +514,11 @@ ERROR_REGISTRY: dict[ErrorCode, tuple[int, ActionType, str, str]] = {
         "费用不存在: ID={expense_id}",
         "STOP_RETRYING. 费用记录不存在，请检查ID是否正确。"
     ),
+    ErrorCode.EXPENSE_CATEGORY_INVALID: (
+        422, ActionType.USER_SELECT,
+        "费用类别“{category}”不合法，合法值：{valid_values_text}",
+        "STOP_RETRYING. 费用类别只能取系统登记的类别之一，不要自造；类别决定费用在利润表的归集，录错需作废重录。"
+    ),
     ErrorCode.EXPENSE_FUNCTIONAL_CATEGORY_INVALID: (
         422, ActionType.USER_SELECT,
         "费用功能分类“{functional_category}”不合法，合法值：{valid_values_text}",
@@ -522,6 +538,25 @@ ERROR_REGISTRY: dict[ErrorCode, tuple[int, ActionType, str, str]] = {
         404, ActionType.NONE,
         "银行账户不存在: ID={bank_account_id}",
         "STOP_RETRYING. 银行账户不存在，请检查账户ID是否正确。"
+    ),
+
+    # 个人流水与个人垫付
+    ErrorCode.PERSONAL_CATEGORY_INVALID: (
+        422, ActionType.USER_SELECT,
+        "个人流水类别“{category}”不合法，“{type_label}”的合法值：{valid_values_text}",
+        "STOP_RETRYING. 个人流水类别按收支方向二选一：收入用收入类别清单，支出用支出类别清单，不要混用或自造。"
+    ),
+    ErrorCode.PERSONAL_ADVANCE_DEBIT_ACCOUNT_INVALID: (
+        422, ActionType.USER_SELECT,
+        "垫付借方科目“{debit_account_code}”不合法，合法值：{valid_values_text}",
+        "STOP_RETRYING. 个人垫付只能挂到已登记的借方科目；6711 专用于税收滞纳金且必须显式业务性质，其他营业外支出用 6701。"
+    ),
+
+    # 发票关联单据
+    ErrorCode.INVOICE_LINK_ORDER_TYPE_INVALID: (
+        422, ActionType.USER_SELECT,
+        "发票关联单据类型“{order_type_label}”不合法，合法值：{valid_values_text}",
+        "STOP_RETRYING. 发票只能关联销售订单、采购订单、费用记录或固定资产；不确定类型时先查原单据，不要盲试。"
     ),
 
     # 会计准则违规

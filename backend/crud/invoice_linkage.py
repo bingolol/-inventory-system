@@ -16,7 +16,7 @@ from sqlalchemy.orm import Session
 from sqlalchemy import exists as sa_exists
 
 import models
-from errors import BusinessError, ErrorCode
+from errors import BusinessError, ErrorCode, legal_values_text
 from operation_result import EntityType
 
 VALID_ORDER_TYPES = (EntityType.SALE_ORDER, EntityType.PURCHASE_ORDER, EntityType.EXPENSE, EntityType.FIXED_ASSET)
@@ -26,6 +26,14 @@ _TARGET_MODEL = {
     EntityType.PURCHASE_ORDER: models.PurchaseOrder,
     EntityType.EXPENSE: models.Expense,
     EntityType.FIXED_ASSET: models.FixedAsset,
+}
+
+# 面向用户的错误消息只报中文单据名，内部键留在 data 里给程序判断（#144）
+_TARGET_LABEL = {
+    EntityType.SALE_ORDER: "销售订单",
+    EntityType.PURCHASE_ORDER: "采购订单",
+    EntityType.EXPENSE: "费用记录",
+    EntityType.FIXED_ASSET: "固定资产",
 }
 
 
@@ -88,9 +96,13 @@ def validate_link_target(db: Session, account_id: int, order_type: str, order_id
         return
     if order_type not in VALID_ORDER_TYPES:
         raise BusinessError(
-            code=ErrorCode.VALIDATION_ERROR,
-            
-            data={**{"order_type": order_type, "valid_types": list(VALID_ORDER_TYPES)}, "details": f"非法的关联类型: {order_type},合法值: {list(VALID_ORDER_TYPES)}",},
+            code=ErrorCode.INVOICE_LINK_ORDER_TYPE_INVALID,
+            action_data={"options": [_TARGET_LABEL[t] for t in VALID_ORDER_TYPES]},
+            data={
+                "order_type": order_type,
+                "order_type_label": _TARGET_LABEL.get(order_type, order_type),
+                "valid_values_text": legal_values_text(_TARGET_LABEL[t] for t in VALID_ORDER_TYPES),
+            },
         )
     model_cls = _TARGET_MODEL[order_type]
     found = db.query(model_cls.id).filter(

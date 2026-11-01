@@ -1125,7 +1125,7 @@ def create_expense(arguments: dict) -> dict:
     会计影响: 借:6601 管理费用 (或 6602 销售/6603 财务) 贷:2202 应付账款/2241 其他应付款。
 
     参数:
-        category: str  费用类别 (房租/水电/工资/材料/办公用品/运费/维修/税金及附加/所得税/其他)
+        category: str  费用类别 (完整合法值见工具 schema 的 enum，真相源 enums.EXPENSE_CATEGORIES)
         amount: float  金额
         expense_date: str  费用日期 (YYYY-MM-DD)
         description: str  描述

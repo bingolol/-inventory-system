@@ -204,10 +204,10 @@ def _move_lines(db, move_id):
     return [(account.code, line.debit_l2, line.credit_l2) for line, account in rows]
 
 
-def _tax_status(db, period="2026-Q3"):
+def _tax_status(db, kind="vat", period="2026-Q3"):
     from crud.finance.tax_declarations import derive_tax_status
     db.expire_all()
-    return derive_tax_status(db, 1, "vat", period)
+    return derive_tax_status(db, 1, kind, period)
 
 
 def _assert_no_bank_transactions(db):
@@ -380,8 +380,7 @@ class TestPrivateAdvanceSurchargePayment:
         assert ("222112", Decimal("2.00"), Decimal("0.00")) in lines
         assert ("2241", Decimal("0.00"), Decimal("12.00")) in lines
 
-        from crud.finance.tax_declarations import derive_tax_status
-        assert derive_tax_status(db, 1, "surcharge", "2026-Q3")["status"] == "已缴清"
+        assert _tax_status(db, kind="surcharge")["status"] == "已缴清"
 
 
 class TestLinkedAdvanceRepayment:
