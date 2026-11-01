@@ -153,7 +153,7 @@ class FinanceEngine:
         return enable_vat, costs
 
     def non_deductible_purchase_costs(self, order):
-        """按票面行含税额取不可抵扣成本；缺行税额时仅单行/零税额多行可兜底。"""
+        """按票面行含税额取不可抵扣成本；单行票沿用整票价税合计（口径11），多行缺行含税额直接拒绝。"""
         self.require_known_line_tax_allocation(order)
         return self._non_deductible_purchase_costs(order)
 
@@ -164,7 +164,15 @@ class FinanceEngine:
         elif len(items) == 1:
             costs = [Decimal(str(order.total_price_l1)).quantize(Q2)]
         else:
-            costs = [Decimal(str(item.total_price_l1)).quantize(Q2) for item in items]
+            raise BusinessError(
+                code=ErrorCode.TRUTH_SOURCE_FIELD_MISSING,
+                data={
+                    "field": "PurchaseItem.amount_with_tax_l1",
+                    "field_label": "采购行含税额",
+                    "product_ids": [item.product_id for item in items
+                                    if item.amount_with_tax_l1 is None],
+                },
+            )
         total = sum(costs, Decimal("0")).quantize(Q2)
         if total != Decimal(str(order.total_price_l1)).quantize(Q2):
             raise BusinessError(

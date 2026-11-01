@@ -11,6 +11,7 @@ from decimal import Decimal
 from typing import Any, Optional, List
 
 import models
+from domain.line_tax import resolve_line_tax
 from domain.purchase_purpose import resolve_inventory_account_code
 from enums import InvoiceDirection, InvoiceType, PaymentMethod
 from utils import to_decimal, Q2
@@ -258,6 +259,16 @@ class CreateInvoiceHandler(CommandHandler):
             is_red_line = bool(line_amounts)
             line_total = (line_amounts['line_net'] if is_red_line
                           else line_amount_from(it['quantity'], it['unit_price']))
+            line_tax_value = (line_amounts.get('line_tax') if is_red_line
+                              else it.get('tax_amount'))
+            if line_tax_value is None and cmd.tax_amount is not None:
+                # 整票有税额时行税额不留空：是否可沿用整票税额由 domain.line_tax 判定（口径11）
+                line_tax_value = resolve_line_tax(
+                    None,
+                    line_count=len(cmd.items),
+                    header_tax=cmd.tax_amount,
+                    line_index=index + 1,
+                )
             inv_item = models.InvoiceItem(
                 invoice_id=db_invoice.id,
                 product_id=it['product_id'],
@@ -265,8 +276,9 @@ class CreateInvoiceHandler(CommandHandler):
                 unit_price_l1=it['unit_price'],
                 tax_rate_l1=it['tax_rate'],
                 total_price_l1=line_total,
-                tax_amount_l1=line_amounts.get('line_tax', it.get('tax_amount')),
-                amount_with_tax_l1=line_amounts.get('line_gross', it.get('amount_with_tax')),
+                tax_amount_l1=line_tax_value,
+                amount_with_tax_l1=(line_amounts.get('line_gross') if is_red_line
+                                    else it.get('amount_with_tax')),
                 original_invoice_item_id=line_amounts.get(
                     'original_invoice_item_id', it.get('original_invoice_item_id')),
             )

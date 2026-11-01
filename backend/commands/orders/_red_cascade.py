@@ -7,6 +7,7 @@ import models
 from engine_finance import FinanceEngine
 from engine_inventory import InventoryEngine
 from errors import BusinessError, ErrorCode
+from domain.line_tax import resolve_line_tax
 from finance_integration import post_journal
 from services.return_allocation import allocate_return
 from services.taxpayer_history import resolve_identity_record
@@ -51,7 +52,14 @@ def _purchase_original_cost(db, account_id, order, item, enable_vat):
         return abs(_d(move.total_cost_l2))
     if enable_vat:
         return abs(_d(item.total_price_l1))
-    return abs(_d(item.amount_with_tax_l1 or item.total_price_l1))
+    if item.amount_with_tax_l1 is None:
+        raise BusinessError(
+            code=ErrorCode.TRUTH_SOURCE_FIELD_MISSING,
+            data={"field": "PurchaseItem.amount_with_tax_l1",
+                  "field_label": "采购行含税额",
+                  "product_id": item.product_id},
+        )
+    return abs(_d(item.amount_with_tax_l1))
 
 
 def _sale_original_cost(db, account_id, order, item):
@@ -142,10 +150,14 @@ def _cascade_purchase(db, account_id, operator, invoice, red_invoice):
             )
         original_cost = _purchase_original_cost(
             db, account_id, order, order_item, enable_vat)
-        original_tax_value = original_item.tax_amount_l1
-        if original_tax_value is None and len(invoice.items) == 1:
-            original_tax_value = invoice.tax_amount_l1
-        original_tax = abs(_d(original_tax_value)) if enable_vat else Decimal("0")
+        original_tax = (abs(resolve_line_tax(
+            original_item.tax_amount_l1,
+            line_count=len(invoice.items),
+            header_tax=invoice.tax_amount_l1,
+            missing_code=ErrorCode.PURCHASE_LINE_TAX_DETAIL_REQUIRED,
+            missing_data={"field": "InvoiceItem.tax_amount_l1",
+                          "product_id": red_item.product_id},
+        )) if enable_vat else Decimal("0"))
         allocation = allocate_return(
             db,
             account_id=account_id,

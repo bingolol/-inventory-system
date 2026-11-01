@@ -44,6 +44,12 @@
          errors.legal_values_text()；消息句子里写死「合法值：甲、乙、丙」= 真相源
          抄本，G-33 只看集合字面量拦不到句子内副本；消息 f-string 内插集合常量或
          list(...)/sorted(...) = 把 Python 字面量吐给界面和助手，#144）
+    G-40 兜底分支（backend 生产 + mcp_server，排除 utils/price.py 本体；#173）：
+         缺值时用「另一个金额真相源字段」或「另一对象/推算值」顶替真相源一律拦截，
+         缺值请抛 TRUTH_SOURCE_FIELD_MISSING。幂等空值默认（Decimal("0")、set()、
+         []、""、0、None）不判（#153 已定）；更新沿用 cmd.x or record.x_l1、业务
+         日期从原单据确定性继承、同一凭证内的恒等式正算不判；特许三处见
+         docs/架构/单一真相源原则.md §2.9（口径11 行税额、盘盈估价、报表 DSL 期初回退）。
 
 清理期豁免登记入口见 allowlist.py 的 CLEANUP_ENTRIES（当前为空；条目带票号+原因，
 规则 ID 必须是本文件 RULE_META 中已定义的规则）。
@@ -838,6 +844,63 @@ def _detect_g34(rel: str, tree: ast.Module):
                     )
 
 
+# ---------- 兜底分支（G-40，#173）----------
+# 判据：缺值时用「另一个金额真相源字段」或「另一来源/推算值」顶替才违规。
+# 不判的形态（口径见 docs/架构/单一真相源原则.md §2.9）：
+#   - 幂等空值默认（Decimal("0")/set()/[]/""/0/None）——#153 已定不拦不改；
+#   - 更新沿用（cmd.x or record.x_l1，PATCH 语义）——两侧不同为 `_lN` 金额字段，判据碰不到；
+#   - 业务日期从原单据确定性继承（冲红同期规则，取不到即抛）——非金额域；
+#   - 恒等式正算（同一凭证内必填字段推出的派生量）——属计算规则归属，由 G-29 管。
+_G40_MONEY_STEM = re.compile(
+    r"amount|tax|price|cost|value|balance|total|paid|qty|quantity|gross|net|diff|rate",
+    re.IGNORECASE,
+)
+_G40_TRUTH_SUFFIX = re.compile(r"_l[1-4]$", re.IGNORECASE)
+_G40_EMPTY_DEFAULTS = re.compile(
+    r'^(?:Decimal\(\s*["\']0(?:\.0+)?["\']\s*\)|set\(\)|\[\]|\{\}|list\(\)|dict\(\)'
+    r'|tuple\(\)|frozenset\(\)|0|0\.0|""|None)$'
+)
+
+
+def _g40_money_truth_field(node: ast.AST) -> str | None:
+    """`obj.<金额字段>_lN` 形态返回字段名，其他一律 None（更新沿用与日期字段落到这里）。"""
+    if isinstance(node, ast.Attribute) and _G40_TRUTH_SUFFIX.search(node.attr) \
+            and _G40_MONEY_STEM.search(node.attr):
+        return node.attr
+    return None
+
+
+def _detect_g40(rel: str, tree: ast.Module):
+    """兜底分支禁令（#173）：缺值不得用另一真相源字段或推算值顶替，缺即抛错。"""
+    if rel == "backend/utils/price.py":
+        return  # 口径11 行税额兜底的唯一实现本体（特许位置）
+    for node in ast.walk(tree):
+        if (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+                and node.func.attr == "get" and len(node.args) == 2
+                and isinstance(node.args[0], ast.Constant)
+                and isinstance(node.args[0].value, str)):
+            key, default = node.args[0].value, node.args[1]
+            rendered = ast.unparse(default)
+            if (not _G40_MONEY_STEM.search(key)
+                    or _G40_EMPTY_DEFAULTS.match(rendered)
+                    or not isinstance(default, (ast.Attribute, ast.Subscript, ast.Call))):
+                continue
+            yield Violation(
+                "G-40", rel, node.lineno,
+                f"缺 {key} 时用 {rendered} 顶替，属兜底分支；缺值请抛 "
+                f"BusinessError(ErrorCode.TRUTH_SOURCE_FIELD_MISSING)",
+            )
+        if isinstance(node, ast.BoolOp) and isinstance(node.op, ast.Or):
+            for left, right in zip(node.values, node.values[1:]):
+                lf, rf = _g40_money_truth_field(left), _g40_money_truth_field(right)
+                if lf and rf and _G40_TRUTH_SUFFIX.sub("", lf) != _G40_TRUTH_SUFFIX.sub("", rf):
+                    yield Violation(
+                        "G-40", rel, node.lineno,
+                        f"{ast.unparse(left)} 缺失时改用 {rf} 顶替，跨金额字段兜底；"
+                        f"缺值请抛 BusinessError(ErrorCode.TRUTH_SOURCE_FIELD_MISSING)",
+                    )
+
+
 # ---------- 跨文件重复正文（G-27） ----------
 # 一行断言（如 assert 1 + 1 == 2）天然会重复，不纳入判定。
 _DUPLICATE_BODY_MIN_CHARS = 80
@@ -1230,6 +1293,7 @@ PYTHON_DETECTORS = {
     "G-32": _detect_g32,
     "G-33": _detect_g33,
     "G-34": _detect_g34,
+    "G-40": _detect_g40,
 }
 
 JS_DETECTORS = {
@@ -1286,6 +1350,7 @@ RULE_META = {
         RuleMeta("G-32", "backend 散写实体类型字符串（业务关键子集），改用 EntityType.X.value（#129）", "error"),
     RuleMeta("G-33", "散写枚举集合抄本：≥2 项且全部来自同一 enums.py 集合的 list/tuple/set、校验正则候选集、前端下拉选项（#139）", "error"),
     RuleMeta("G-34", "合法值提示渲染：details 手拼合法值、消息里写死顿号清单抄本、f-string 内插集合常量（#144）", "error"),
+    RuleMeta("G-40", "兜底分支：缺值用另一金额真相源字段或推算值顶替，改抛 TRUTH_SOURCE_FIELD_MISSING（#173）", "error"),
     )
 }
 
@@ -1395,6 +1460,15 @@ SCOPES = {
             "backend/errors.py",
         ),
     ),
+    # G-40 拦兜底分支；utils/price.py 是口径11 行税额兜底的唯一实现本体（特许位置，
+    # 其余两处特许——盘盈估价与报表 DSL 期初回退——现有判据碰不到，见 _detect_g40 注释）。
+    "python_no_fallback": FileScope(
+        includes=(("backend", "**/*.py"), ("mcp_server", "**/*.py")),
+        excludes=(
+            "backend/migrations/", "backend/scripts/", "backend/ARCHIVE/",
+            "backend/utils/price.py",
+        ),
+    ),
     "js_frontend_tests": FileScope(
         includes=(("frontend/tests", "**/*.js"),),
         excludes=("frontend/tests/e2e/qiaoyou-",),
@@ -1424,6 +1498,7 @@ SCOPED_RULES = {
     "python_entity_types": ("G-32",),
     "python_enum_copies": ("G-33",),
     "python_user_messages": ("G-34",),
+    "python_no_fallback": ("G-40",),
     "js_e2e": ("G-05", "G-08", "G-20"),
     "js_frontend_tests": ("G-09", "G-21"),
     "js_src": ("G-18", "G-19", "G-29", "G-33"),
