@@ -10,6 +10,7 @@ from typing import Literal
 from sqlalchemy.orm import Session
 
 from utils import _d, Q2, end_of_day
+from utils.period import quarter_end_date, quarter_of_date, quarter_start_date
 from reports.engine import ReportEngine
 from reports.definitions.balance_sheet import BALANCE_SHEET
 from ._snapshot import LedgerSnapshot
@@ -31,10 +32,11 @@ def _last_day_of_month(d: datetime) -> datetime:
 
 
 def _quarter_start_end(d: datetime):
-    quarter = (d.month - 1) // 3 + 1
-    start = d.replace(month=(quarter - 1) * 3 + 1, day=1)
-    end = _last_day_of_month(start.replace(month=start.month + 2))
-    return start, end
+    """所在季度的起止；沿用入参时间分量，与原实现逐值一致。"""
+    quarter = quarter_of_date(d)
+    start = d.replace(month=quarter_start_date(d.year, quarter).month, day=1)
+    end_date = quarter_end_date(d.year, quarter)
+    return start, d.replace(month=end_date.month, day=end_date.day)
 
 
 def _derive_periods(report_type: ReportType, date_str: str):

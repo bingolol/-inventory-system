@@ -74,32 +74,8 @@ CLEANUP_ENTRIES: tuple[CleanupEntry, ...] = (
         max_count=3,
     ),
     CleanupEntry(
-        rule="G-39", path="backend/crud/finance/cwbb_xqykjzz.py", ticket="#152",
-        reason="季度序号/季初手算，收归 period.quarter_of_month/quarter_start",
-        max_count=2,
-    ),
-    CleanupEntry(
-        rule="G-39", path="backend/crud/invoices.py", ticket="#152",
-        reason="季初/季末手算，收归 period.quarter_start/quarter_end",
-        max_count=2,
-    ),
-    CleanupEntry(
-        rule="G-39", path="backend/engine_tax.py", ticket="#152",
-        reason="季度序号/季末月手算，收归 period.quarter_of_month/is_quarter_end_month",
-        max_count=2,
-    ),
-    CleanupEntry(
         rule="G-39", path="backend/engine_tax_check.py", ticket="#152",
         reason="季度序号手算，收归 period.quarter_of_month",
-    ),
-    CleanupEntry(
-        rule="G-39", path="backend/routers/invoices.py", ticket="#152",
-        reason="季初月手算，收归 period.quarter_start",
-    ),
-    CleanupEntry(
-        rule="G-39", path="backend/routers/tax.py", ticket="#152",
-        reason="季初/季末日手算，收归 period.quarter_start/quarter_end",
-        max_count=2,
     ),
     CleanupEntry(
         rule="G-39", path="backend/routers/tax_declaration.py", ticket="#152",

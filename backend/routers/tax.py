@@ -11,6 +11,7 @@ from schemas import TaxReport, TaxReportMonth, InvoiceOut, InvoiceDisplaySummary
 from account_dep import get_account_id
 from decimal import Decimal
 from utils import Q2, _d
+from utils.period import quarter_bounds
 from errors import BusinessError, ErrorCode
 from crud.finance import aggregate_vat_invoices
 from crud.finance.tax_declarations import compute_carry_forward
@@ -120,12 +121,7 @@ async def get_tax_report(
     if quarter < 1 or quarter > 4:
         raise BusinessError(code=ErrorCode.VALIDATION_ERROR, data={"details": "季度必须在 1-4 之间"})
 
-    start_month = (quarter - 1) * 3 + 1
-    start_date = datetime(year, start_month, 1)
-    if quarter == 4:
-        end_date = datetime(year + 1, 1, 1)
-    else:
-        end_date = datetime(year, quarter * 3 + 1, 1)
+    start_date, end_date = quarter_bounds(year, quarter)
 
     data = _calculate_tax_data(db, account_id, start_date, end_date)
 
