@@ -5,14 +5,15 @@
 """
 
 from datetime import datetime
+from sqlalchemy import or_
 from sqlalchemy.orm import Session
 
 
 def next_order_no(db: Session, prefix: str, business_date: datetime) -> str:
     """生成采购/销售订单号
 
-    格式: {中文前缀}{年}—{月}-{日}-{时}:{分}-{序号}
-    例: CG2026—2-17-20:01-01
+    格式: {中文前缀}{年}—{月}-{日}-{时}:{分}-{序号}（月、日补零）
+    例: CG2026—02-17-20:01-01
     """
     import models
 
@@ -20,12 +21,17 @@ def next_order_no(db: Session, prefix: str, business_date: datetime) -> str:
     cn_prefix = prefix_map.get(prefix, prefix)
 
     dt = business_date
-    date_part = f"{dt.year}—{dt.month}-{dt.day}"
-    time_part = f"{dt.hour:02d}:{dt.minute:02d}"
-    pattern = f"{cn_prefix}{dt.year}—{dt.month}-{dt.day}-{dt.hour:02d}:{dt.minute:02d}-%"
+    day_padded = f"{dt.year}—{dt.month:02d}-{dt.day:02d}"
+    # 历史单号月/日未补零（CG2026—2-17-20:01-01）且已落库不回改；序号统计必须
+    # 同时吃两种写法，否则补零后 LIKE 匹配不到旧单号，同一营业日会从 01 重新起号。
+    day_unpadded = f"{dt.year}—{dt.month}-{dt.day}"
     model = models.PurchaseOrder if prefix in ("PO", "PL") else models.SaleOrder
-    count = db.query(model).filter(model.order_no.like(pattern)).count()
-    return f"{cn_prefix}{date_part}-{time_part}-{count + 1:02d}"
+    count = db.query(model).filter(or_(
+        model.order_no.like(f"{cn_prefix}{day_padded}-%"),
+        model.order_no.like(f"{cn_prefix}{day_unpadded}-%"),
+    )).count()
+    time_part = f"{dt.hour:02d}:{dt.minute:02d}"
+    return f"{cn_prefix}{day_padded}-{time_part}-{count + 1:02d}"
 
 
 def next_advance_no(db: Session, account_id: int) -> str:
