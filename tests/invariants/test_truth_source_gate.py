@@ -20,7 +20,8 @@ scripts/run_test_layers.py 的 QUICK_TARGETS）、pre-commit
 绿灯的边界（后来人别把绿灯当「读侧已安全」）
 --------------------------------------------
 判据读的是**装饰器声明表**，不是函数体实际读了什么。所以这条门禁只能证明
-「已声明的部分自洽」，证明不了「报表层没绕过引擎」。两处已核实的落差：
+「已声明的部分自洽」，证明不了「报表层没绕过引擎」。三处落差（#155 开工实测行号；
+报表侧 6 处直读与 balance_sheet 的声明清理归 #159，落地后以那边为准）：
 - 声明了但判据看不出绕过：crud/finance/balance_sheet.py:30-32 把 §2.3 的三个
   禁令字段（SaleOrder.total_price_l1 / PurchaseOrder.total_price_l1 /
   Expense.amount_l1，即用单据合计代替总账）声明成合法 @reads；
@@ -30,9 +31,9 @@ scripts/run_test_layers.py 的 QUICK_TARGETS）、pre-commit
   0 条 @reads。今天 TS02 是 0 违规，部分原因正是「没人声明」而不是「没人读」。
 - TS02 现判据（registry.py:312-319）是「@reads 碰 L4 一律 ERROR」，不区分
   计算输入与报表查询。这是 2026-11-01 已定的地基口径：**保持严格，不收窄、
-  不加 role="report_output" 免死金牌**；报表侧 6 处直读 L4 的整改归 #159，
-  读取侧静态护栏归 #150。所以本票不动 registry.py 一行，也**不要顺手给报表
-  函数补 @reads**——在 #159 落地前补声明会立刻红 12+ 处。
+  不加 role="report_output" 免死金牌**。所以本票不动 registry.py 一行，也**不要
+  顺手给报表函数补 @reads**——#159 落地前补声明会立刻红 12+ 处；真被 TS02 拦住时，
+  出口是改读 L2 聚合/引擎入口（提示文案里已列具体函数），删声明或改 tier 不算修复。
 
 运行：pytest tests/invariants/test_truth_source_gate.py -v
 """

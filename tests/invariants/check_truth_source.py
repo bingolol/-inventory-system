@@ -134,13 +134,22 @@ def registry_loaded() -> bool:
 
 
 def _fix_hint_for(code: str, field: str | None) -> str:
-    """根据违规代码给出修复提示"""
+    """根据违规代码给出修复提示
+
+    口径（2026-11-01 拍板，L4 不许当真相源）：提示里的出口只能是 L2 聚合或引擎
+    函数，不得把写者往 L4 指；改 tier 声明、删声明都算绕过判据，不是修数据流。
+    """
     hints = {
         "TS01": f"确保字段 {field} 只有一个 writer；合并重复的 @writes 或拆分为不同字段",
-        "TS02": f"字段 {field} 是 L4 派生缓存，不可作为下游真相源；改读其源 L2 字段",
-        "TS03": f"字段 {field} 存在层级回写；检查 writer/reader 的 tier 声明是否正确",
-        "TS04": f"字段 {field} 从 L1 直接派生 L4，缺少 L2 计算环节",
-        "TS05": f"字段 {field} 的 @writes/@reads tier 声明与字段名后缀不一致",
+        "TS02": f"字段 {field} 是 L4 派生缓存，不可作为下游输入；改读 L2 真相源或走已命名"
+                f"入口（crud/finance/_snapshot.py 的 LedgerSnapshot.bal/crd/pnl_dc、"
+                f"reports/inventory.py 的 inventory_value、engine_bank_reconcile.py 的 "
+                f"_read_book_balance）；删声明或改 tier 不修数据流，不算修复",
+        "TS03": f"字段 {field} 存在层级回写：低层 writer 又在读高层结果；把写入改成读 L2 源"
+                f"字段或改走上面的已命名入口，不要靠改 @reads/@writes 的 tier 声明消红",
+        "TS04": f"字段 {field} 从 L1 直接派生 L4，缺少 L2 计算环节；补 L2 计算层再派生",
+        "TS05": f"字段 {field} 的 @writes/@reads tier 声明与字段名后缀不一致；按真实层级"
+                f"改声明或改字段名，两者都要跟数据流一致",
     }
     return hints.get(code, "检查装饰器声明")
 
