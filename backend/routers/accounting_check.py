@@ -9,12 +9,13 @@ from typing import Optional
 from database import get_db
 from account_dep import get_account_id
 from errors import BusinessError, ErrorCode
+import crud
 import models
 from accounting_engine import AccountingEngine, AccountingError, AccountingErrorCode
 from utils import _d
-from policy.entity_profile import EntityProfile, load_profile
+from policy.entity_profile import EntityProfile, build_profile, load_profile
 from policy.policy_engine import calculate_vat as policy_vat, calculate_income_tax as policy_income_tax
-from enums import TaxpayerType, VAT_FILING_TAXPAYER_TYPES
+from enums import SMALL_MICRO_INCOME_TAX_TYPES, VAT_FILING_TAXPAYER_TYPES
 
 router = APIRouter()
 _engine = AccountingEngine()
@@ -257,12 +258,10 @@ def check_vat(
                 message=f"无效的纳税人类型：{taxpayer_type}",
                 ai_instruction="STOP_RETRYING. 纳税人类型只能是 small_scale（小规模）或 general（一般）"
             )
-        profile = EntityProfile(
-            vat_type=taxpayer_type,
-            income_type="small_micro" if taxpayer_type == "small_scale" else "general",
-            surcharge_halved_l3=taxpayer_type == "small_scale",
-            effective_date=effective_date,
-        )
+        # 画像统一由 build_profile 生成：小规模↔小型微利映射在解析器里，
+        # 附加税减半读 Account.surcharge_halved_l3，不从纳税人类型推导（BR-25）。
+        profile = build_profile(crud.get_account(db, account_id), effective_date,
+                                vat_type_override=taxpayer_type)
         result = policy_vat(
             profile, total_revenue_l1, input_tax_l1, output_tax_l1,
             ordinary_revenue=ordinary_revenue,
@@ -283,6 +282,7 @@ def check_vat(
                 "special_tax_3pct": float(result.special_tax_3pct),
                 "is_at_or_above_threshold": result.is_at_or_above_threshold,
                 "reduction_item": result.reduction_item,
+                "surcharge_halved_l3": bool(profile.surcharge_halved_l3),
             },
             "rules": [
                 f"纳税人类型：{taxpayer_type}",
@@ -315,23 +315,22 @@ def check_income_tax(
 ):
     """检查所得税计算是否正确"""
     try:
-        # 纳税人类型默认从 L3 政策配置读取
         if taxpayer_type is None:
-            account = db.query(models.Account).filter(models.Account.id == account_id).first()
-            if account:
-                taxpayer_type = "small_micro" if account.taxpayer_type_l3 == "small_scale" else "general"
-                if account.type == "personal":
-                    taxpayer_type = "personal"
-            else:
-                taxpayer_type = "small_micro"
-        profile = EntityProfile(
-            vat_type="" if taxpayer_type == "personal" else "general",
-            income_type="personal" if taxpayer_type == "personal"
-                else ("small_micro" if taxpayer_type in (TaxpayerType.SMALL_SCALE, TaxpayerType.SMALL_MICRO) else "general"),
-            surcharge_halved_l3=taxpayer_type in ("small_scale", "small_micro", "personal"),
-            # BR-21：政策所属期由调用方显式传入，禁止 date.today() 兜底。
-            effective_date=ref_date,
-        )
+            # G-36：与 VAT 端点同一解析器按所属期取身份；身份无法判定时由解析器抛
+            # TAXPAYER_IDENTITY_UNCONFIRMED，禁止用账本当前 taxpayer_type_l3 兜底猜测。
+            profile = load_profile(db, account_id, ref_date=ref_date)
+            taxpayer_type = profile.income_type
+        else:
+            account = crud.get_account(db, account_id)
+            profile = EntityProfile(
+                vat_type="" if taxpayer_type == "personal" else "general",
+                income_type="personal" if taxpayer_type == "personal"
+                    else ("small_micro" if taxpayer_type in SMALL_MICRO_INCOME_TAX_TYPES else "general"),
+                # BR-25：附加税减半读 Account.surcharge_halved_l3，不从纳税人类型推导。
+                surcharge_halved_l3=account.surcharge_halved_l3 if account else False,
+                # BR-21：政策所属期由调用方显式传入，禁止 date.today() 兜底。
+                effective_date=ref_date,
+            )
         result = policy_income_tax(profile, profit, ref_date=ref_date)
 
         return {
@@ -341,6 +340,7 @@ def check_income_tax(
                 "tax_rate": float(result.tax_rate),
                 "tax_payable": float(result.tax_payable),
                 "reduction_item": result.reduction_item,
+                "surcharge_halved_l3": bool(profile.surcharge_halved_l3),
             },
             "rules": [
                 f"纳税人类型：{taxpayer_type}",
@@ -353,6 +353,8 @@ def check_income_tax(
         }
     except AccountingError:
         raise  # 会计错误冒泡到全局 handler,保留 code/accounting_rule/calculation_detail
+    except BusinessError:
+        raise  # 身份无法判定等结构化错误按既有错误通道返回，不降级为 violations 文本
     except Exception as e:
         return {
             "valid": False,
