@@ -85,7 +85,7 @@ class TestIsolationTests(unittest.TestCase):
         result = subprocess.run(
             ["node", "node_modules/@playwright/test/cli.js", "test", "--list"],
             cwd=ROOT / "frontend", env=environment,
-            capture_output=True, text=True, encoding="utf-8",
+            capture_output=True, text=True, encoding="utf-8", timeout=60,
         )
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("缺少隔离运行清单", result.stdout + result.stderr)
@@ -100,7 +100,7 @@ class TestIsolationTests(unittest.TestCase):
                 env={**os.environ, "INVENTORY_WORKSPACE": directory, "INVENTORY_TEST_MODE": "1",
                      "INVENTORY_TEST_RUN_ID": "unowned", "PYTHONPATH": str(ROOT / "backend"),
                      "PYTHONIOENCODING": "utf-8"},
-                capture_output=True, text=True, encoding="utf-8",
+                capture_output=True, text=True, encoding="utf-8", timeout=60,
             )
             self.assertNotEqual(result.returncode, 0)
             self.assertIn("测试工作区", result.stderr)
@@ -116,7 +116,7 @@ class TestIsolationTests(unittest.TestCase):
                 [sys.executable, "-m", "pytest", "tests/isolation/test_bootstrap_probe.py", "-q", "-p", "no:cacheprovider"],
                 cwd=ROOT, env={**os.environ, "INVENTORY_WORKSPACE": str(control),
                                "ISOLATION_CONTROL_DIRECTORY": str(control), "PYTHONIOENCODING": "utf-8"},
-                capture_output=True, text=True, encoding="utf-8",
+                capture_output=True, text=True, encoding="utf-8", timeout=120,
             )
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             self.assertEqual(sorted(path.name for path in control.iterdir()), ["inventory.db"])
@@ -131,7 +131,7 @@ from backend import workspace
 sys.stdout.write(json.dumps([workspace.get_db_path(), workspace.get_uploads_dir(), workspace.get_pdfs_dir(), workspace.get_log_path(), workspace.get_backup_dir()]))
 """], cwd=ROOT, env={**os.environ, "INVENTORY_WORKSPACE": directory,
                         "INVENTORY_TEST_MODE": "0", "INVENTORY_TEST_RUN_ID": ""},
-                capture_output=True, text=True, check=True,
+                capture_output=True, text=True, check=True, timeout=60,
             )
             for name in json.loads(result.stdout):
                 self.assertTrue(Path(name).is_relative_to(directory), name)

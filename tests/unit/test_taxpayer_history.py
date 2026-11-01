@@ -340,6 +340,43 @@ class TestHistoricalResolution:
         failure = _identity_error(db, account, date(2026, 6, 17))
         assert failure.data["reason"] == "unconfirmed"
 
+    def test_inferred_baseline_is_not_usable_for_resolution(self, db):
+        """首次变更回填的推断基线只留痕，不参与身份判定。
+
+        覆盖推断区间内的多个日期、画像取数和身份段切分三个接缝：
+        任何一处把未确认的推断基线当成小规模身份用，本用例就红。
+        """
+        account = _account(db)
+        record_type_change(db, account, "general",
+                           effective_date=date(2026, 2, 10), basis="变更登记通知书")
+        rows = _history(db, account.id)
+        assert len(rows) == 2, f"推断基线 + 变更应共两条记录: {rows}"
+        inferred, change = rows
+        assert (inferred.effective_date, inferred.confirmation_status) == \
+            (date(2025, 1, 15), "unconfirmed")
+
+        blocked = []
+        for ref_date in (date(2025, 1, 15), date(2025, 7, 1), date(2026, 1, 20), date(2026, 2, 9)):
+            blocked.append(_identity_error(db, account, ref_date).data["reason"])
+        assert blocked == ["unconfirmed"] * 4, blocked
+
+        with pytest.raises(BusinessError) as profile_failure:
+            load_profile(db, account.id, ref_date=date(2025, 7, 1))
+        assert profile_failure.value.code is ErrorCode.TAXPAYER_IDENTITY_UNCONFIRMED
+        assert profile_failure.value.data["reason"] == "unconfirmed"
+
+        with pytest.raises(BusinessError) as segment_failure:
+            identity_segments(db, account, date(2025, 1, 1), date(2026, 3, 1))
+        assert segment_failure.value.data["reason"] == "unconfirmed"
+
+        # 确认后同一条记录才可参与判定：段切分变成推断段 + 已确认变更段两段
+        confirm_identity_record(db, inferred.id, account_id=account.id)
+        segments = identity_segments(db, account, date(2025, 1, 1), date(2026, 3, 1))
+        assert len(segments) == 2, segments
+        assert [(seg.taxpayer_type, seg.start) for seg in segments] == [
+            ("small_scale", date(2025, 1, 15)), ("general", date(2026, 2, 10))]
+        assert change.confirmation_status == "confirmed"
+
     def test_superseded_record_is_ignored(self, db):
         account = _account(db)
         baseline = _row(db, account.id, "small_scale", date(2025, 12, 1), is_initial=True)

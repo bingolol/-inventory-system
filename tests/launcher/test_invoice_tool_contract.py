@@ -67,7 +67,7 @@ class InvoiceToolContractTests(unittest.TestCase):
                 env={**runtime.environment(),
                      "PYTHONPATH": str(root / "backend"), "PYTHONIOENCODING": "utf-8",
                      "MCP_ACCOUNT_ID": "", "MCP_INSTANCE_ID": ""},
-                capture_output=True, text=True, encoding="utf-8",
+                capture_output=True, text=True, encoding="utf-8", timeout=120,
             )
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             marker = "RESULT:"

@@ -99,3 +99,55 @@ def test_switch_taxpayer_type_schema_uses_effective_date_only():
     properties = template["inputSchema"]["properties"]
     assert "effective_date" in properties
     assert "effective_period" not in properties
+
+
+@pytest.mark.parametrize("arguments,expected_detail", [
+    ({"taxpayer_type": "general"}, "生效日期必填"),
+    ({"taxpayer_type": "general", "effective_date": ""}, "生效日期必填"),
+    ({"taxpayer_type": "general", "effective_date": "2026-06"}, "不接受仅月份"),
+    ({"taxpayer_type": "general", "effective_period": "2026-06"}, "已废弃按月份指定生效期间"),
+])
+def test_switch_taxpayer_type_requires_day_level_effective_date(arguments, expected_detail):
+    """助手切换身份只接受日级生效日：缺日期、空串、只给月份、走废弃期间字段都在写库前拒绝。
+
+    单元层不选账本：校验必须先于 require_account_id，否则下列子集会换成
+    ACCOUNT_SELECTION_REQUIRED 抛出（那就是"校验被账本上下文挡住"的回归）。
+    """
+    from mcp_server import tools
+
+    with pytest.raises(BusinessError) as failure:
+        tools.switch_taxpayer_type(arguments)
+    assert failure.value.code is ErrorCode.VALIDATION_ERROR
+    assert expected_detail in failure.value.message
+    assert failure.value.data.get("deprecated_field", failure.value.data.get("field")) == \
+        ("effective_period" if "effective_period" in arguments else "effective_date")
+
+
+def test_switch_taxpayer_type_dry_run_echoes_effective_date():
+    """预演只回显日级生效日，不碰数据库：未选账本也能跑通，且不带写库结果键。"""
+    from mcp_server import tools
+
+    result = tools.switch_taxpayer_type({
+        "taxpayer_type": "general", "effective_date": "2026-06-17", "dry_run": True,
+    })
+    assert result["dry_run"] is True
+    assert result["operation"] == "switch_taxpayer_type"
+    assert result["effective_date"] == "2026-06-17"
+    assert result["taxpayer_type"] == "general"
+    assert "effective_period" not in result
+    # 写库分支才会返回的键，预演必须没有（少了这行，预演退化成真写入不会被发现）
+    assert "result" not in result
+    assert "2026-06-17" in result["accounting_hint"]
+
+
+def test_switch_taxpayer_type_schema_requires_effective_date():
+    """工具模板必须把 effective_date 声明成必填，且不再暴露按月份的生效期间。"""
+    from mcp_server import tools
+
+    template = next(item for item in tools.TOOL_TEMPLATES
+                    if item["name"] == "switch_taxpayer_type")
+    schema = template["inputSchema"]
+    assert sorted(schema["required"]) == ["effective_date", "taxpayer_type"]
+    assert set(schema["properties"]) == {"taxpayer_type", "effective_date", "dry_run"}
+    assert "必须具体到日" in schema["properties"]["effective_date"]["description"]
+    assert "不接受仅月份" in template["description"]

@@ -130,11 +130,22 @@ class TestJournalMoves:
         assert resp.status_code == 200
         detail = resp.json()
         assert detail["id"] == move_id
-        assert len(detail["lines"]) >= 2
+        # 行数门槛：应收/收入/小规模销项三条必有（成本两行随商品成本出现，不作门槛）
+        assert len(detail["lines"]) >= 3, f"分录行数不足: {len(detail['lines'])}"
 
         codes = {ln["account_code"] for ln in detail["lines"]}
         assert "1122" in codes, "缺少应收账款科目"
-        assert "6001" in codes or "222101" in codes
+        # 宽容断言钉值（#126 补充）：场景是普票 + tax_rate=0 + tax_amount=0 的小规模销售，
+        # 收入科目与小规模销项科目都是必有项，不接受"二选一"（旧的 `6001 or 222101`
+        # 在引擎错挂一般纳税人销项科目 222101 时仍会放行）。
+        assert "6001" in codes, "缺少主营业务收入科目"
+        assert "222103" in codes, "缺少应交增值税-小规模科目"
+        # 金额同样钉死：借 1122 = 贷 6001 = 200.00，小规模销项按税额 0 入账
+        amounts = {ln["account_code"]: (Decimal(str(ln["debit"])), Decimal(str(ln["credit"])))
+                   for ln in detail["lines"]}
+        assert amounts["1122"] == (Decimal("200.00"), Decimal("0")), amounts["1122"]
+        assert amounts["6001"] == (Decimal("0"), Decimal("200.00")), amounts["6001"]
+        assert amounts["222103"] == (Decimal("0"), Decimal("0.00")), amounts["222103"]
 
 
 class TestTrialBalance:

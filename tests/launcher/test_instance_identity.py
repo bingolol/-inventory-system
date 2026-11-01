@@ -35,7 +35,7 @@ class InstanceIdentityTests(unittest.TestCase):
             result = subprocess.run(
                 [sys.executable, "-c", "import json, sys; from backend.instance_identity import get_runtime_identity; sys.stdout.write(json.dumps(get_runtime_identity()))"],
                 cwd=Path(__file__).resolve().parents[2], env=environment,
-                capture_output=True, text=True, check=True,
+                capture_output=True, text=True, check=True, timeout=60,
             )
             require_matching_identity(
                 build_identity(Path(__file__).resolve().parents[2], workspace),

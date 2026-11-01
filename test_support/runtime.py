@@ -7,6 +7,31 @@ import tempfile
 import uuid
 import shutil
 
+# 跨测试工作区共享的字节码缓存目录名（#127-A）。
+PYCACHE_MARKER = "inventory-test-pycache"
+# 在模块导入时求值一次：tests/conftest.py 随后会把 tempfile.tempdir 指向工作区内的
+# tmp，晚求值会让缓存目录退化成"每个工作区一份"，等于没共享。
+_SYSTEM_TEMP_ROOT = Path(tempfile.gettempdir()).resolve()
+
+
+def shared_pycache_dir() -> str:
+    """返回可跨工作区复用的 pyc 目录；不需要共享时返回空串。
+
+    - 缓存不放在工作区内：工作区结束时被 rmtree，缓存活不过一次测试就毫无收益。
+    - 不同 worktree 的源码绝对路径不同，CPython 按源码路径镜像存放 pyc，互不覆盖。
+    - 失效判据仍是 CPython 的「源码 mtime（秒级）+ size」校验，与仓库里 __pycache__
+      同一套语义；同一秒内改动且字节数不变的编辑不会被识别，排查这类可疑现象时设
+      INVENTORY_TEST_PYCACHE_SHARED=0 退回每工作区独立缓存（每个重子进程多约 4 秒冷编译）。
+    """
+    if os.environ.get("INVENTORY_TEST_PYCACHE_SHARED", "1") == "0":
+        return ""
+    inherited = os.environ.get("PYTHONPYCACHEPREFIX", "")
+    if Path(inherited).name == PYCACHE_MARKER:
+        # 嵌套测试进程（launcher 层会再跑一个 pytest 子进程）沿用父进程已设的前缀：
+        # 子进程的 TMP 已指向父工作区，重新求值得会把缓存算进父工作区里、随父工作区被删。
+        return inherited
+    return str(_SYSTEM_TEMP_ROOT / PYCACHE_MARKER)
+
 
 class OwnedTestWorkspace:
     def __init__(self):
@@ -23,7 +48,7 @@ class OwnedTestWorkspace:
                 "INVENTORY_TEST_MODE": "1", "INVENTORY_TEST_RUN_ID": self.run_id,
                 "SKIP_HARD_CONSTRAINTS": "1", "PYTHONIOENCODING": "utf-8",
                 "MCP_ACCOUNT_ID": "", "MCP_INSTANCE_ID": "",
-                "PYTHONPYCACHEPREFIX": str(self.root / "pycache"),
+                "PYTHONPYCACHEPREFIX": shared_pycache_dir() or str(self.root / "pycache"),
                 "COVERAGE_FILE": str(self.root / ".coverage"),
                 "NO_PROXY": "127.0.0.1,localhost",
                 "HYPOTHESIS_STORAGE_DIRECTORY": str(self.root / "hypothesis"),

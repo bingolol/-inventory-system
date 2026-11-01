@@ -33,7 +33,7 @@ assert identity['protocol_version'] == 1
                 env={**runtime.environment(),
                      "PYTHONPATH": str(Path(__file__).resolve().parents[2] / "backend"),
                      "PYTHONIOENCODING": "utf-8"},
-                capture_output=True, text=True, encoding="utf-8",
+                capture_output=True, text=True, encoding="utf-8", timeout=120,
             )
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
