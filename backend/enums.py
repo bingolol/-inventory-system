@@ -170,6 +170,7 @@ INVOICE_CHANGE_TYPE_PATTERN = _enum_pattern(INVOICE_CHANGE_TYPE_VALUES)
 INVOICE_REVIEW_STATUS_PATTERN = _enum_pattern(INVOICE_REVIEW_STATUS_VALUES)
 FLOW_CATEGORY_PATTERN = _enum_pattern(FLOW_CATEGORY_VALUES)
 TRANSACTION_TYPE_PATTERN = _enum_pattern(TRANSACTION_TYPE_VALUES)
+PERSONAL_TRANSACTION_TYPE_PATTERN = _enum_pattern(PERSONAL_TRANSACTION_TYPES)
 
 # 红字发票变更类型：蓝票之外的三类，都必须关联原蓝票/原订单
 RED_INVOICE_CHANGE_TYPES = tuple(
@@ -258,6 +259,10 @@ ENUM_LABELS = {
     },
     "order_type": {
         OrderType.RETAIL: "零售",
+    },
+    "personal_transaction_type": {
+        "income": "收入",
+        EntityType.EXPENSE.value: "支出",
     },
     "personal_advance_status": {
         PersonalAdvanceStatus.UNPAID: "未偿还",

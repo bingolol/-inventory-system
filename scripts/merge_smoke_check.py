@@ -43,6 +43,33 @@ def export_tree(repo: Path, ref: str, dest: Path) -> None:
         tar.extractall(dest, filter="data")
 
 
+def _ruff_f821_gate(dest: Path) -> str | None:
+    """与 backend/main.py 启动硬约束同款的 Ruff F821 检查（含语法解析）。
+
+    测试层若在 Python 3.11 下运行，3.11 专用语法不会被 pytest 拦；服务启动按
+    py310 目标跑同一命令会拒绝启动。把门禁前置到合并冒烟，消除两层口径分叉。
+    返回 None=通过；返回字符串=失败原因。
+    """
+    if not (dest / "backend").is_dir():
+        return None
+    try:
+        result = subprocess.run(
+            ["ruff", "check", "backend/", "--select", "F821", "--no-cache",
+             "--output-format", "concise"],
+            cwd=dest, capture_output=True, text=True, timeout=60,
+        )
+    except FileNotFoundError:
+        return "ruff 不可用：后端启动守卫依赖它，请先安装（pip install ruff）"
+    except subprocess.TimeoutExpired:
+        return "Ruff F821 检查超时（>60s），按失败处理"
+    if result.returncode != 0:
+        return (
+            "Ruff F821/语法检查未通过（与后端启动守卫同款，测试层全绿也拦）：\n"
+            + result.stdout.strip()
+        )
+    return None
+
+
 def smoke(repo: Path, ref: str) -> tuple[bool, str]:
     """对 repo 中 ref 的干净 checkout 做护栏全扫，返回 (是否通过, 报告文本)。
 
@@ -62,6 +89,9 @@ def smoke(repo: Path, ref: str) -> tuple[bool, str]:
         except RuntimeError as error:
             return False, str(error)
         violations = rules.scan_repo(dest)
+        ruff_failure = _ruff_f821_gate(dest)
+        if ruff_failure:
+            return False, ruff_failure
 
     # burn-down 条目（CLEANUP_ENTRIES）登记的是主仓库工作树的存量路径；被冒烟的
     # HEAD 若不含这些文件会全部误判为"条目过期"。条目过期与否由 test_guard 的

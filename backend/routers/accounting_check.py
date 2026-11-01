@@ -8,17 +8,22 @@ from typing import Optional
 
 from database import get_db
 from account_dep import get_account_id
-from errors import BusinessError, ErrorCode
+from errors import BusinessError, ErrorCode, legal_values_text
 import crud
 import models
 from accounting_engine import AccountingEngine, AccountingError, AccountingErrorCode
 from utils import _d
 from policy.entity_profile import EntityProfile, build_profile, load_profile
 from policy.policy_engine import calculate_vat as policy_vat, calculate_income_tax as policy_income_tax
-from enums import SMALL_MICRO_INCOME_TAX_TYPES, VAT_FILING_TAXPAYER_TYPES
+from enums import DEPRECIATION_METHODS, SMALL_MICRO_INCOME_TAX_TYPES, VAT_FILING_TAXPAYER_TYPES
 
 router = APIRouter()
 _engine = AccountingEngine()
+
+# 折旧方法名取自分类真相源：接口曾自写「直线法」，与 enums 的「年限平均法」漂移，
+# 导致按枚举值调用被自己的提示判非法（#144）
+STRAIGHT_LINE, DOUBLE_DECLINING, SUM_OF_YEARS = DEPRECIATION_METHODS
+_DEPRECIATION_METHOD_TEXT = legal_values_text(DEPRECIATION_METHODS)
 
 
 @router.get("/invoice-amounts")
@@ -58,7 +63,7 @@ def check_invoice_amounts(
 
 @router.get("/depreciation")
 def check_depreciation(
-    method: str = Query(..., description="折旧方法: 直线法/双倍余额递减法/年数总和法"),
+    method: str = Query(..., description=f"折旧方法：{_DEPRECIATION_METHOD_TEXT}"),
     original_value: Decimal = Query(..., description="原值"),
     salvage_rate: Optional[Decimal] = Query(default=None, description="残值率（不传则从账本固定资产配置读取）"),
     useful_life: int = Query(..., gt=0, description="使用寿命(月)"),
@@ -100,17 +105,17 @@ def check_depreciation(
             "accounting_rule": "《小企业会计准则》第三十条：固定资产折旧采用年限平均法"
         }
 
-    if method == "直线法":
+    if method == STRAIGHT_LINE:
         result = _engine.calculate_depreciation_straight_line(original_value, salvage_rate, useful_life, months_used)
-    elif method == "双倍余额递减法":
+    elif method == DOUBLE_DECLINING:
         result = _engine.calculate_depreciation_double_declining(original_value, useful_life, months_used)
-    elif method == "年数总和法":
+    elif method == SUM_OF_YEARS:
         result = _engine.calculate_depreciation_sum_of_years(original_value, salvage_rate, useful_life, months_used)
     else:
         return {
             "valid": False,
-            "violations": [f"不支持的折旧方法: {method}，合法值：直线法、双倍余额递减法、年数总和法"],
-            "ai_instruction": f"STOP_RETRYING. 折旧方法不合法，请使用：直线法、双倍余额递减法、年数总和法。",
+            "violations": [f"不支持的折旧方法：{method}，合法值：{_DEPRECIATION_METHOD_TEXT}"],
+            "ai_instruction": f"STOP_RETRYING. 折旧方法不合法，请使用：{_DEPRECIATION_METHOD_TEXT}。",
             "accounting_rule": "《小企业会计准则》第三十条"
         }
 
