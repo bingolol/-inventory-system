@@ -3,7 +3,7 @@
 agent 通过 URI 读取系统数据, 用于讲解、对账、自检。
 
 阶段 1 提供 3 个 resource:
-- accounting://policy/vat?ref_date=YYYY-MM-DD  增值税政策快照
+- accounting://policy/vat?ref_date=YYYY-MM-DD  增值税政策快照 (ref_date 必填)
 - accounting://report/balance-sheet?date=YYYY-MM-DD  资产负债表 + trace
 - accounting://ledger/accounts  会计科目表
 """
@@ -12,6 +12,7 @@ from urllib.parse import urlparse, parse_qs
 from typing import Any
 
 from database import SessionLocal
+from errors import BusinessError, ErrorCode
 from policy.vat_facts import (
     load_vat_facts,
     PolicyExpiredError,
@@ -35,9 +36,9 @@ def read_resource(uri: str) -> dict:
     urlparse 会把 scheme 后第一段当作 netloc (如 accounting://policy/vat 中 netloc=policy, path=/vat),
     所以这里用 netloc + path 拼接得到完整路径。
 
-    :raises ValueError: URI 不支持或参数缺失
+    :raises ValueError: URI 不支持或缺少 period 参数
     :raises PolicyExpiredError: 政策已到期
-    :raises BusinessError: 2022 年及以前的小规模口径未自动支持
+    :raises BusinessError: 未指定 ref_date、或 2022 年及以前的小规模口径未自动支持
     """
     parsed = urlparse(uri)
     full_path = parsed.netloc + parsed.path
@@ -58,9 +59,15 @@ def read_resource(uri: str) -> dict:
 
 
 def _read_vat_policy(query: dict) -> dict:
-    """增值税政策快照。"""
+    """增值税政策快照。
+
+    ref_date 必填：政策按所属期分档（见 policy/vat_facts），缺参时不能用当前日期
+    猜历史属期的政策，口径同 accounting_check.py 的 BR-21。
+    """
     ref_date_str = query.get("ref_date", [None])[0]
-    ref_date = date.fromisoformat(ref_date_str) if ref_date_str else date.today()
+    if not ref_date_str:
+        raise BusinessError(code=ErrorCode.VAT_POLICY_REF_DATE_REQUIRED)
+    ref_date = date.fromisoformat(ref_date_str)
 
     facts = load_vat_facts(ref_date)
     # legal_rates 的 value 是 PolicyFact 对象, 只取 .value
@@ -300,6 +307,8 @@ RESOURCE_TEMPLATES = [
         "description": (
             "返回指定日期有效的增值税政策 (税率、起征点、边界是否含本数、法规文号与官方链接)。"
             "用于讲解增值税适用政策、判断小规模季度起征点。"
+            "ref_date 必填 (YYYY-MM-DD 所属期参考日)：政策按所属期分档，不传将被拒绝，"
+            "系统不会用当前日期代替历史属期。"
         ),
         "mimeType": "application/json",
     },

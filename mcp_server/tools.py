@@ -1070,7 +1070,9 @@ def create_payment(arguments: dict) -> dict:
     else:
         hint = f"付款: 借:{debit_code} 贷:1002 银行存款。"
     if payment_type == PAYMENT_TYPE_SALARY and withholding > 0:
-        hint += f" 代扣个税 {float(withholding)} (应发={float(amt)+float(withholding)}, 实发={float(amt)})。"
+        net_pay = amt.quantize(Q2, rounding=ROUND_HALF_UP)
+        withheld = withholding.quantize(Q2, rounding=ROUND_HALF_UP)
+        hint += f" 代扣个税 {withheld} (应发={net_pay + withheld}, 实发={net_pay})。"
 
     if dry_run:
         return _make_dry_run_result(
