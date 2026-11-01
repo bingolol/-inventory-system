@@ -1,14 +1,17 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import financeApi from '../../src/api/finance'
 import ordersApi from '../../src/api/orders'
-import { useDashboardData } from '../../src/composables/useDashboardData'
+import expensesApi from '../../src/api/expenses'
+import { useDashboardData, DASHBOARD_PROFIT_FIELD_KEYS } from '../../src/composables/useDashboardData'
+import { getMonthRange } from '../../src/utils/date'
 
 vi.mock('../../src/api/finance', () => ({
-  default: { getBalanceSheet: vi.fn() }
+  default: {
+    getBalanceSheet: vi.fn(), getIncomeStatement: vi.fn(), getProfitReport: vi.fn(),
+    getOverview: vi.fn(), getTrend: vi.fn()
+  }
 }))
-vi.mock('../../src/api/orders', () => ({
-  default: { getSales: vi.fn(), getPurchases: vi.fn() }
-}))
+vi.mock('../../src/api/orders', () => ({ default: { getSales: vi.fn(), getPurchases: vi.fn() } }))
 vi.mock('../../src/api/products', () => ({ default: { getAlerts: vi.fn() } }))
 vi.mock('../../src/api/expenses', () => ({ default: { getExpenses: vi.fn() } }))
 vi.mock('../../src/api/invoices', () => ({
@@ -17,6 +20,125 @@ vi.mock('../../src/api/invoices', () => ({
 
 beforeEach(() => {
   vi.clearAllMocks()
+})
+
+// 故意让 gross_profit ≠ revenue − cost、net_profit ≠ revenue − cost − 费用合计：
+// 前端只要还自己加减，取到的就不是这两个数（#169 的原始故障形态）
+const STATEMENT = {
+  revenue: 1000,
+  cost_of_goods_sold: 600,
+  gross_profit: 380,
+  selling_expenses: 50,
+  administrative_expenses: 100,
+  financial_expenses: 10,
+  tax_surcharges: 20,
+  total_operating_expenses: 180,
+  operating_profit: 200,
+  non_operating_income: 0,
+  non_operating_expense: 5,
+  gross_profit_total: 195,
+  income_tax_expense: 40,
+  net_profit: 155
+}
+
+describe('看板金额取申报口径', () => {
+  it('五个金额字段逐项等于利润表响应值，不由前端加减得出', async () => {
+    financeApi.getIncomeStatement.mockResolvedValue(STATEMENT)
+    ordersApi.getSales.mockResolvedValue({ total: 7, items: [] })
+
+    const { profitLoss, errors, loadProfit } = useDashboardData()
+    await loadProfit()
+
+    for (const [field, responseKey] of Object.entries(DASHBOARD_PROFIT_FIELD_KEYS)) {
+      expect(profitLoss.value[field]).toBe(STATEMENT[responseKey])
+    }
+    expect(profitLoss.value.gross_profit).toBe(380)
+    expect(profitLoss.value.net_profit).toBe(155)
+    expect(profitLoss.value.total_expenses).toBe(180)
+    expect(errors.value.profit).toBe(false)
+  })
+
+  it('费用不再由前端按月份 filter + reduce 求和', async () => {
+    financeApi.getIncomeStatement.mockResolvedValue(STATEMENT)
+    ordersApi.getSales.mockResolvedValue({ total: 7, items: [] })
+
+    const { loadProfit } = useDashboardData()
+    await loadProfit()
+
+    expect(expensesApi.getExpenses).not.toHaveBeenCalled()
+  })
+
+  it('销售笔数取销售订单计数，且看板不再调用业务利润接口', async () => {
+    financeApi.getIncomeStatement.mockResolvedValue(STATEMENT)
+    ordersApi.getSales.mockResolvedValue({ total: 7, items: [] })
+
+    const range = getMonthRange()
+    const { profitLoss, loadProfit } = useDashboardData()
+    await loadProfit()
+
+    expect(profitLoss.value.sale_count).toBe(7)
+    expect(ordersApi.getSales).toHaveBeenCalledWith(
+      expect.objectContaining({ start_date: range.start, end_date: range.end, status: 'completed' })
+    )
+    expect(financeApi.getProfitReport).not.toHaveBeenCalled()
+  })
+
+  it('利润表入参用看板月份的起止日，不塞年度或季度累计', async () => {
+    financeApi.getIncomeStatement.mockResolvedValue(STATEMENT)
+    ordersApi.getSales.mockResolvedValue({ total: 0, items: [] })
+
+    const range = getMonthRange()
+    const { profitLoss, loadProfit } = useDashboardData()
+    await loadProfit()
+
+    expect(financeApi.getIncomeStatement).toHaveBeenCalledWith(range.start, range.end)
+    expect(profitLoss.value.period).toBe(`${range.year}-${String(range.month).padStart(2, '0')}`)
+  })
+})
+
+describe('看板取数失败不得显示 0', () => {
+  it('利润表请求失败时金额全为 null 并置错误态', async () => {
+    financeApi.getIncomeStatement.mockRejectedValue(new Error('500 Internal Server Error'))
+    ordersApi.getSales.mockResolvedValue({ total: 7, items: [] })
+
+    const { profitLoss, errors, loadProfit } = useDashboardData()
+    await loadProfit()
+
+    for (const field of Object.keys(DASHBOARD_PROFIT_FIELD_KEYS)) {
+      expect(profitLoss.value[field]).toBeNull()
+    }
+    expect(profitLoss.value.sale_count).toBe(7)
+    expect(errors.value.profit).toBe(true)
+  })
+
+  it('响应缺键同样置错误态，不静默折算成 0（字段名漂移防线）', async () => {
+    const drifted = { ...STATEMENT }
+    delete drifted.revenue
+    financeApi.getIncomeStatement.mockResolvedValue(drifted)
+    ordersApi.getSales.mockResolvedValue({ total: 7, items: [] })
+
+    const { profitLoss, errors, loadProfit } = useDashboardData()
+    await loadProfit()
+
+    expect(profitLoss.value.total_revenue).toBeNull()
+    expect(profitLoss.value.total_cost).toBe(600)
+    expect(errors.value.profit).toBe(true)
+  })
+
+  it('重试成功后错误态清除', async () => {
+    financeApi.getIncomeStatement.mockRejectedValueOnce(new Error('500'))
+    ordersApi.getSales.mockResolvedValue({ total: 7, items: [] })
+
+    const { profitLoss, errors, loadProfit } = useDashboardData()
+    await loadProfit()
+    expect(errors.value.profit).toBe(true)
+
+    financeApi.getIncomeStatement.mockResolvedValue(STATEMENT)
+    await loadProfit()
+
+    expect(errors.value.profit).toBe(false)
+    expect(profitLoss.value.net_profit).toBe(155)
+  })
 })
 
 describe('看板应付余额', () => {
