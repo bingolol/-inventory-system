@@ -36,6 +36,7 @@
 - **运行实例隔离**：worktree 里启动服务时用 `INVENTORY_WORKSPACE` 指到独立数据目录，避免抢 `backend/inventory.db` 和 8000 端口。
 - **前端产物**：`frontend/dist` 提交进仓库，谁改前端谁负责重新构建并提交 dist。
 - **残留清理**：`git worktree list` 里状态为 prunable 的目录，确认无未提交改动后移除。
+- **移除 worktree 先摘 node_modules 链接**：worktree 里的 `frontend/node_modules` 常是指向主目录同名目录的 Windows junction，`git worktree remove` 会穿进链接递归删，把主目录依赖一起删掉（`.bin`、`@babel`、`@ctrl`、`@element-plus`）。顺序必须是：找齐 reparse point → 逐个 `cmd /c rmdir` 只摘链接 → 再 `git worktree remove`；摘完立刻验 `frontend/node_modules/.bin` 还在。补救：`cd frontend && npm install --prefer-offline`（约 6 秒）。
 
 ## 2. 记忆与事件规则
 
