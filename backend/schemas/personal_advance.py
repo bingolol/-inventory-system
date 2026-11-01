@@ -6,7 +6,7 @@ from datetime import datetime, date
 from decimal import Decimal
 
 from enums import PERSONAL_ADVANCE_DEBIT_ACCOUNTS
-from errors import BusinessError, ErrorCode
+from errors import BusinessError, ErrorCode, legal_values_text
 from account_codes import ADMINISTRATIVE_EXPENSES, TAX_LATE_FEE_EXPENSE
 
 
@@ -25,7 +25,14 @@ class PersonalAdvanceBase(BaseModel):
     @model_validator(mode="after")
     def _validate_debit_account(self):
         if self.debit_account_code not in PERSONAL_ADVANCE_DEBIT_ACCOUNTS:
-            raise BusinessError(code=ErrorCode.VALIDATION_ERROR, data={"details": f"debit_account_code '{self.debit_account_code}' 不合法，合法值: {PERSONAL_ADVANCE_DEBIT_ACCOUNTS}"})
+            raise BusinessError(
+                code=ErrorCode.PERSONAL_ADVANCE_DEBIT_ACCOUNT_INVALID,
+                action_data={"options": list(PERSONAL_ADVANCE_DEBIT_ACCOUNTS)},
+                data={
+                    "debit_account_code": self.debit_account_code,
+                    "valid_values_text": legal_values_text(PERSONAL_ADVANCE_DEBIT_ACCOUNTS),
+                },
+            )
         if self.debit_account_code == TAX_LATE_FEE_EXPENSE:
             if self.business_nature != "tax_late_fee":
                 raise BusinessError(

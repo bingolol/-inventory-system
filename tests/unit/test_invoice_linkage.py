@@ -134,7 +134,10 @@ class TestValidateLinkTarget:
     def test_invalid_type_raises(self, db, seed_data):
         with pytest.raises(BusinessError) as exc:
             validate_link_target(db, 1, "invalid_type", 100)
-        assert exc.value.code.name == "VALIDATION_ERROR"
+        # 专用错误码 + 中文单据名清单，不再吐 Python 集合字面量（#144）
+        assert exc.value.code.name == "INVOICE_LINK_ORDER_TYPE_INVALID"
+        assert "销售订单、采购订单、费用记录、固定资产" in exc.value.message
+        assert "[" not in exc.value.message
 
     def test_none_type_skips(self, db, seed_data):
         assert validate_link_target(db, 1, None, None) is None

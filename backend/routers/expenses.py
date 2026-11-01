@@ -1,6 +1,6 @@
 from datetime import datetime
 from fastapi import APIRouter, Depends, Query
-from errors import BusinessError, ErrorCode
+from errors import BusinessError, ErrorCode, legal_values_text
 from sqlalchemy.orm import Session
 from typing import Optional
 
@@ -74,7 +74,11 @@ async def create_expense(
 ):
     """创建费用"""
     if expense.category not in EXPENSE_CATEGORIES:
-        raise BusinessError(code=ErrorCode.VALIDATION_ERROR, data={"details": f"费用类别 '{expense.category}' 不合法，合法值: {EXPENSE_CATEGORIES}"})
+        raise BusinessError(
+            code=ErrorCode.EXPENSE_CATEGORY_INVALID,
+            action_data={"options": list(EXPENSE_CATEGORIES)},
+            data={"category": expense.category, "valid_values_text": legal_values_text(EXPENSE_CATEGORIES)},
+        )
 
     with unit_of_work(db):
         result = dispatch(CreateExpense(account_id=account_id, operator=operator, expense=expense), db)
@@ -91,7 +95,11 @@ async def update_expense(
 ):
     """更新费用（已付款费用禁止修改）"""
     if expense_update.category is not None and expense_update.category not in EXPENSE_CATEGORIES:
-        raise BusinessError(code=ErrorCode.VALIDATION_ERROR, data={"details": f"费用类别 '{expense_update.category}' 不合法，合法值: {EXPENSE_CATEGORIES}"})
+        raise BusinessError(
+            code=ErrorCode.EXPENSE_CATEGORY_INVALID,
+            action_data={"options": list(EXPENSE_CATEGORIES)},
+            data={"category": expense_update.category, "valid_values_text": legal_values_text(EXPENSE_CATEGORIES)},
+        )
 
     with unit_of_work(db):
         result = dispatch(UpdateExpense(account_id=account_id, operator=operator, expense_id=expense_id, expense_update=expense_update), db)

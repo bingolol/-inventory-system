@@ -1,6 +1,8 @@
 """#131 费用功能分类四处口径一致性：枚举真相源 = 收件 schema = MCP 工具 schema = 422 映射 = 前端下拉。"""
 from pathlib import Path
-from typing import Literal, get_args, get_origin
+
+import pytest
+from pydantic import ValidationError
 
 from enums import ALL_ENUMS, EXPENSE_FUNCTIONAL_CATEGORIES
 from main import FIELD_ENUM_MAP
@@ -13,16 +15,13 @@ FRONTEND_DROPDOWNS = ('frontend/src/views/Expenses.vue',
 HARDCODED_OPTION_MARKERS = ('<el-option label="管理费用"', "options([['管理费用'")
 
 
-def _literal_values(annotation) -> set:
-    for arg in get_args(annotation):
-        if get_origin(arg) is Literal:
-            return set(get_args(arg))
-    return set()
-
-
-def test_intake_fact_schema_literal_matches_enum():
-    assert _literal_values(BusinessFacts.model_fields['functional_category'].annotation) == set(
-        EXPENSE_FUNCTIONAL_CATEGORIES)
+def test_intake_fact_schema_validator_enforces_enum():
+    """py310 兼容：functional_category 不用 Literal[*…]（3.11 语法），由引用枚举真相源的校验器约束。"""
+    valid = EXPENSE_FUNCTIONAL_CATEGORIES[0]
+    assert BusinessFacts.model_validate(
+        {"functional_category": valid}).functional_category == valid
+    with pytest.raises(ValidationError):
+        BusinessFacts.model_validate({"functional_category": "营业成本"})
 
 
 def test_mcp_create_expense_tool_schema_matches_enum():
