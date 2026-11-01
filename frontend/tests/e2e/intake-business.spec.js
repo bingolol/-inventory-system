@@ -79,8 +79,12 @@ test('费用归属下拉给出 4 个功能分类', async ({ page }) => {
     ['销售费用', '管理费用', '财务费用', '税金及附加'])
 
   // 费用类别下拉的排除表同样来自 /api/enums（intake_excluded_expense_categories）
+  // 两个 popper 会同时留在 DOM：先关掉上一个下拉，保证读到的只有当前这一个
+  await drawer.getByText('保存事实不会入账').click()
+  await expect(page.locator('.el-select-dropdown:visible')).toHaveCount(0)
   await drawer.getByLabel('费用类别', { exact: true }).press('ArrowDown')
-  const categoryOptions = page.locator('.el-select-dropdown:visible').last().locator('.el-select-dropdown__item')
+  await expect(page.locator('.el-select-dropdown:visible')).toHaveCount(1)
+  const categoryOptions = page.locator('.el-select-dropdown:visible .el-select-dropdown__item')
   await expect(categoryOptions.first()).toBeVisible()
   const categoryTexts = (await categoryOptions.allTextContents()).map(t => t.trim())
   await expect(categoryTexts).toContain('房租')
