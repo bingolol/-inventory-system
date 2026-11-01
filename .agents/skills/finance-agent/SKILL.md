@@ -393,7 +393,7 @@ PUT /api/inventory/{product_id}
 **unit_cost 优先级**（系统自动判定）：
 1. `cmd.unit_cost`（显式估值，优先）
 2. `inv.average_cost`（已有库存的移动加权平均）
-3. `product.purchase_price`（兜底）
+3. `product.purchase_price`（盘盈估价特许位，G-40 三处特许之一；盘亏禁止用它顶替）
 
 三者均为 0 时抛 `VALIDATION_ERROR`，提示先建采购单或显式提供 unit_cost。服务类商品（`track_inventory=False`）不走此分支，不受影响。
 
