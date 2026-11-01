@@ -17,11 +17,25 @@ export const DASHBOARD_PROFIT_FIELD_KEYS = {
   net_profit: 'net_profit'
 }
 
+// 看板应收/应付字段 → 资产负债表响应键：
+// accounts_receivable = 总账 1122 借方余额，accounts_payable = 总账 2202 贷方余额。
+// 改键名必须同步 tests/e2e/test_看板总账往来取数.py 的对照表，漂移要显式失败而不是折算成 0。
+export const DASHBOARD_LEDGER_FIELD_KEYS = {
+  total_receivable: 'accounts_receivable',
+  total_payable: 'accounts_payable'
+}
+
+function readNumber(raw) {
+  if (raw === null || raw === undefined || raw === '') return null
+  const value = Number(raw)
+  return Number.isFinite(value) ? value : null
+}
+
 export function useDashboardData() {
   const loading = ref(false)
   const profitLoss = ref({ total_revenue: null, total_cost: null, gross_profit: null, total_expenses: null, net_profit: null, sale_count: null, period: '' })
   const inventory = ref({ total_stock_value: 0, total_quantity: 0, product_count: 0, low_stock_count: 0, negative_stock_count: 0 })
-  const receivable = ref({ total_receivable: 0, unpaid_customer_count: 0, total_payable: 0, unpaid_supplier_count: 0 })
+  const receivable = ref({ total_receivable: null, total_payable: null })
   const tax = ref({ vat_payable: 0, income_tax_payable: 0, total_tax: 0, period_label: '' })
   const trendData = ref([])
   const alerts = ref([])
@@ -37,10 +51,6 @@ export function useDashboardData() {
       financeApi.getIncomeStatement(range.start, range.end).catch(() => null),
       ordersApi.getSales({ start_date: range.start, end_date: range.end, status: 'completed', page: 1, page_size: 1 }).catch(() => null)
     ])
-    const readNumber = (raw) => {
-      const value = Number(raw)
-      return raw === null || raw === undefined || !Number.isFinite(value) ? null : value
-    }
     const amounts = {}
     for (const [field, responseKey] of Object.entries(DASHBOARD_PROFIT_FIELD_KEYS)) {
       amounts[field] = readNumber(statement ? statement[responseKey] : null)
@@ -71,24 +81,18 @@ export function useDashboardData() {
   }
 
   async function loadReceivable() {
-    const [salesRes, purchRes, balance] = await Promise.all([
-      ordersApi.getSales({ page: 1, page_size: 1000 }).catch(() => { errors.value.receivable = true; return null }),
-      ordersApi.getPurchases({ page: 1, page_size: 1000 }).catch(() => { errors.value.receivable = true; return null }),
-      financeApi.getBalanceSheet(today()).catch(() => { errors.value.receivable = true; return null })
-    ])
-    const saleItems = Array.isArray(salesRes?.items) ? salesRes.items : []
-    const purchItems = Array.isArray(purchRes?.items) ? purchRes.items : []
-    const unpaidSales = saleItems.filter(o => o.payment_status === 'unpaid')
-    const unpaidPurchases = purchItems.filter(o => o.payment_status !== 'paid')
-    const customerNames = new Set(unpaidSales.map(o => o.customer_name).filter(Boolean))
-    const supplierNames = new Set(unpaidPurchases.map(o => o.supplier_name).filter(Boolean))
-    receivable.value = {
-      total_receivable: unpaidSales.reduce((s, o) => s + Number(o.total_price || 0), 0),
-      unpaid_customer_count: customerNames.size,
-      // 应付余额取总账 2202，不按订单整单金额累加，避免部分付款高估
-      total_payable: Number(balance?.accounts_payable ?? 0),
-      unpaid_supplier_count: supplierNames.size
+    errors.value.receivable = false
+    // 应收/应付只读总账余额，走资产负债表端点：1122 借方（未开票销售同样挂 1122，
+    // 见 engine_journal._build_sale_order）与 2202 贷方。
+    // 不再拉销售单/采购单列表在前端筛未结单求和 —— 订单含税合计不是总账口径，
+    // 而且列表分页会静默截断（#174）。
+    const balance = await financeApi.getBalanceSheet(today()).catch(() => null)
+    const amounts = {}
+    for (const [field, responseKey] of Object.entries(DASHBOARD_LEDGER_FIELD_KEYS)) {
+      amounts[field] = readNumber(balance ? balance[responseKey] : null)
+      if (amounts[field] === null) errors.value.receivable = true
     }
+    receivable.value = amounts
   }
 
   async function loadTax() {

@@ -1,9 +1,9 @@
 <template>
   <div>
     <StatCards :items="[
-      { label: '本月费用', value: formatMoney(monthTotal), color: 'danger' },
-      { label: '筛选合计', value: formatMoney(totalAmount), color: 'primary' },
-      { label: '记录数', value: expenses.length + ' 笔', color: 'success' }
+      { label: '本月费用（利润表口径）', value: monthTotalText, color: 'danger' },
+      { label: '筛选合计（不含已冲红）', value: filteredTotalText, color: 'primary' },
+      { label: '记录数', value: pagination.total.value + ' 笔', color: 'success' }
     ]" />
 
     <el-card shadow="never">
@@ -16,7 +16,7 @@
           </template>
         </PageHeader>
       </template>
-      <FilterBar @search="getExpenses" @reset="resetFilter">
+      <FilterBar @search="searchExpenses" @reset="resetFilter">
         <el-select v-model="filterForm.year" placeholder="年份" clearable style="width:120px;">
           <el-option v-for="y in years" :key="y" :label="y" :value="y" />
         </el-select>
@@ -65,6 +65,18 @@
           </template>
         </el-table-column>
       </el-table>
+
+      <div class="pagination-bar">
+        <el-pagination
+          v-model:current-page="pagination.page.value"
+          v-model:page-size="pagination.pageSize.value"
+          :total="pagination.total.value"
+          :page-sizes="[10, 20, 50, 100]"
+          layout="total, sizes, prev, pager, next"
+          @current-change="getExpenses"
+          @size-change="pagination.onSizeChange"
+        />
+      </div>
     </el-card>
 
     <el-dialog v-model="dialogVisible" :title="currentExpenseId?'编辑费用':'新增费用'" width="500px">
@@ -101,15 +113,16 @@ import { ref, computed, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import { Plus } from '@element-plus/icons-vue'
 import expensesApi from '../api/expenses'
+import financeApi from '../api/finance'
 import paymentsApi from '../api/payments'
 import { formatMoney, formatDate } from '../utils/format'
 import { useAccountAwareData } from '../composables/useAccountAwareData'
 import { useCrudDialog } from '../composables/useCrudDialog'
 import { useBankAccounts } from '../composables/useBankAccounts'
-import { useMonthTotal } from '../composables/useMonthTotal'
+import { usePagination } from '../composables/usePagination'
 import { useEnumsStore } from '../stores/enums'
 import { handleError } from '../utils/errorHandler'
-import { generateYears, nowLocal } from '../utils/date'
+import { generateYears, getMonthRange, nowLocal } from '../utils/date'
 import { newRequestId } from '../utils/requestId'
 import StatCards from '../components/StatCards.vue'
 import PageHeader from '../components/PageHeader.vue'
@@ -162,21 +175,45 @@ watch(paymentForm, () => { paymentRequestId.value = newRequestId() }, { deep: tr
 
 years.value = generateYears(-2, 0)
 
-const totalAmount = computed(() => expenses.value.reduce((s,e) => s+(Number(e.amount)||0), 0))
-const monthTotal = useMonthTotal(expenses, 'expense_date')
+// 本月费用取申报口径利润表的营业费用合计（总账费用科目借方发生额），与首页看板
+// 「费用」同一端点、同一区间；冲红费用在总账里已被反向凭证抵掉，因此这张卡自动净额。
+// 筛选合计与记录数由 /api/expenses 按整个筛选集返回，不再对当前页 reduce（#174）。
+const monthTotal = ref(null)
+const filteredTotal = ref(null)
+const monthTotalText = computed(() => (monthTotal.value === null ? '取数失败' : formatMoney(monthTotal.value)))
+const filteredTotalText = computed(() => (filteredTotal.value === null ? '取数失败' : formatMoney(filteredTotal.value)))
+
+const pagination = usePagination({ onPageChange: () => getExpenses() })
+
+async function loadMonthExpense() {
+  const range = getMonthRange()
+  try {
+    const statement = await financeApi.getIncomeStatement(range.start, range.end)
+    const value = Number(statement?.total_operating_expenses)
+    monthTotal.value = Number.isFinite(value) ? value : null
+  } catch (e) {
+    handleError(e, { defaultMsg: '获取本月费用失败' })
+    monthTotal.value = null
+  }
+}
 
 const getExpenses = async () => {
   loading.value = true
   try {
-    const params = {}
+    const params = { page: pagination.page.value, page_size: pagination.pageSize.value }
     if (filterForm.value.year) params.year = filterForm.value.year
     const r = await expensesApi.getExpenses(params)
     expenses.value = r?.items || []
-  } catch (e) { handleError(e, { defaultMsg:'获取费用列表失败' }); expenses.value = [] }
+    pagination.setTotal(Number(r?.total) || 0)
+    const total = Number(r?.amount_total)
+    filteredTotal.value = Number.isFinite(total) ? total : null
+  } catch (e) { handleError(e, { defaultMsg:'获取费用列表失败' }); expenses.value = []; filteredTotal.value = null }
   finally { loading.value = false }
 }
 
-const resetFilter = () => { filterForm.value = { year: '' }; getExpenses() }
+const searchExpenses = () => { pagination.resetPage(); getExpenses() }
+const reloadAll = () => { getExpenses(); loadMonthExpense() }
+const resetFilter = () => { filterForm.value = { year: '' }; pagination.resetPage(); getExpenses() }
 
 const {
   dialogVisible,
@@ -202,11 +239,11 @@ const {
   mapEdit: (e) => ({ category:e.category, functional_category:e.functional_category||'管理费用', amount:e.amount, expense_date:e.expense_date, description:e.description||'' }),
   createText: '创建成功',
   editText: '更新成功',
-  onSuccess: () => getExpenses()
+  onSuccess: () => reloadAll()
 })
 
 const handleReverse = async (row) => {
-  try { await expensesApi.reverseExpense(row.id); ElMessage.success('费用已冲红'); getExpenses() }
+  try { await expensesApi.reverseExpense(row.id); ElMessage.success('费用已冲红'); reloadAll() }
   catch (e) { handleError(e, { defaultMsg:'冲红失败' }) }
 }
 
@@ -249,7 +286,7 @@ const confirmPayment = async () => {
   finally { paymentSubmitting.value = false }
 }
 
-useAccountAwareData(getExpenses)
+useAccountAwareData(getExpenses, loadMonthExpense)
 // 深链/刷新直接打开本页时也要有枚举，付款状态才能显示中文（不依赖先访问发票页）
 enumsStore.fetchEnums()
 </script>

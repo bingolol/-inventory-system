@@ -3,6 +3,8 @@ from typing import Optional
 from datetime import datetime, date
 from decimal import Decimal
 
+from .common import PaginatedResponse
+
 
 # ── Expense ──
 
@@ -37,3 +39,14 @@ class ExpenseOut(ExpenseBase):
     created_at: datetime
 
     model_config = {"from_attributes": True}
+
+
+class ExpenseListResponse(PaginatedResponse[dict]):
+    """费用台账分页响应。
+
+    amount_total 是整个筛选集（不含已冲红）的金额合计，不是当前页之和；
+    前端不得再对 items 求和，否则会被默认 20 条的分页静默截断（#174）。
+    items 保持本接口原有的行结构（含派生字段 has_invoice、amount 为数值），
+    不套用 ExpenseOut，以免改动既有响应格式。
+    """
+    amount_total: Decimal = Decimal("0")

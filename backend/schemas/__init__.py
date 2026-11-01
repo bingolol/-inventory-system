@@ -33,7 +33,7 @@ from .invoice import (
     DeriveAmountsLineResult, DeriveAmountsResponse,
 )
 
-from .expense import ExpenseBase, ExpenseCreate, ExpenseUpdate, ExpenseOut
+from .expense import ExpenseBase, ExpenseCreate, ExpenseUpdate, ExpenseOut, ExpenseListResponse
 
 from .personal import (
     OperationLogOut,
@@ -88,7 +88,7 @@ __all__ = [
     "DeriveAmountsLineResult", "DeriveAmountsResponse",
     "FixedAssetBlock",
     # expense
-    "ExpenseBase", "ExpenseCreate", "ExpenseUpdate", "ExpenseOut",
+    "ExpenseBase", "ExpenseCreate", "ExpenseUpdate", "ExpenseOut", "ExpenseListResponse",
     # personal
     "OperationLogOut",
     "PersonalTransactionCreate", "PersonalTransactionUpdate", "PersonalTransactionOut",

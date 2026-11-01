@@ -1,0 +1,237 @@
+"""专项测试：看板应收/应付接总账（#174）
+
+原始故障：看板「别人欠我 / 我欠别人」在前端拉销售单与采购单列表
+（`page_size: 1000`），筛未结单后 `reduce` 求和。两个错同时犯：
+订单含税合计不是总账发生额，且订单数超过 1000 就静默少算。
+
+票面要求应收再加 `1131`（未开票销售）。开工核实后端，该前提不成立：
+- `1131` 不在 `CHART_OF_ACCOUNTS`，全仓 `backend/**/*.py` 零命中；
+- 销售凭证无条件借 1122（`engine_journal._build_sale_order`），不看是否开票；
+- `POST /api/sales` 已停用，销售只能由发票驱动（不存在无票收入兜底）。
+
+所以判据**从账套派生**而不是照抄文档：应收真相源 = 账套里 `asset_receivable`
+类型的全部科目借方余额之和。将来若真新增 1131，判据自动扩成两项，
+看板或资产负债表少读一个就会红 —— 而不是把一个不存在的科目写成死断言。
+"""
+import re
+from datetime import date, datetime
+from decimal import Decimal
+from pathlib import Path
+
+import pytest
+
+from account_codes import ACCOUNTS_PAYABLE, CHART_OF_ACCOUNTS
+from database import SessionLocal
+from helpers import extract_data, get_entity_id
+from utils import end_of_day
+from crud.finance._snapshot import LedgerSnapshot
+
+FRONTEND_ROOT = Path(__file__).resolve().parents[2] / "frontend"
+DASHBOARD_SOURCE = FRONTEND_ROOT / "src" / "composables" / "useDashboardData.js"
+DASHBOARD_VIEW = FRONTEND_ROOT / "src" / "views" / "Dashboard.vue"
+DASHBOARD_CHAIN_FILES = (DASHBOARD_SOURCE, DASHBOARD_VIEW)
+
+# 票面归一表：看板往来字段 → 资产负债表响应键（1122 借方 / 2202 贷方）
+EXPECTED_LEDGER_FIELD_KEYS = {
+    "total_receivable": "accounts_receivable",
+    "total_payable": "accounts_payable",
+}
+
+# 造一笔未收款销售（借 1122）与一笔挂账费用（贷 2202）的金额，
+# 用来保证相等断言不是「空库两边都是 0」的永真
+SALE_AMOUNT = Decimal("2345.67")
+EXPENSE_AMOUNT = Decimal("456.78")
+# 部分收款金额：收款后这张单不再出现在 unpaid 集合里（cash_commands 收款后
+# 无条件置 paid），旧口径会把剩余欠款整单漏掉，新口径按总账余额仍然计到
+PARTIAL_RECEIPT = Decimal("1000.00")
+
+_MAPPING_RE = re.compile(
+    r"export const DASHBOARD_LEDGER_FIELD_KEYS\s*=\s*\{(?P<body>.*?)\n\}", re.S
+)
+_ENTRY_RE = re.compile(r"(?P<field>[\w]+)\s*:\s*['\"](?P<key>[^'\"]+)['\"]")
+
+
+def _dashboard_ledger_field_keys():
+    source = DASHBOARD_SOURCE.read_text(encoding="utf-8")
+    match = _MAPPING_RE.search(source)
+    assert match, (
+        "看板取数映射 DASHBOARD_LEDGER_FIELD_KEYS 不在了：改看板往来来源时必须同步维护这张表，"
+        "否则键名漂移又会被静默折算成 0（#169 的原始故障形态）"
+    )
+    return {m.group("field"): m.group("key") for m in _ENTRY_RE.finditer(match.group("body"))}
+
+
+def _receivable_account_codes():
+    """应收科目从账套派生，不从文档抄。"""
+    return [code for code, _name, kind in CHART_OF_ACCOUNTS if kind == "asset_receivable"]
+
+
+def _ledger_balances(db, account_id, query_date):
+    """独立复算总账余额：应收 = 全部应收科目借方之和，应付 = 应付科目贷方余额。
+
+    截止口径与 generate_balance_sheet 一致（当日 end_of_day）。
+    """
+    cutoff = end_of_day(datetime.combine(query_date, datetime.min.time()))
+    sn = LedgerSnapshot(db, account_id, bs_cutoff=cutoff)
+    receivable = sum((sn.bal(code) for code in _receivable_account_codes()), Decimal("0"))
+    payable = sn.crd(ACCOUNTS_PAYABLE)
+    return receivable, payable
+
+
+@pytest.fixture(scope="module")
+def ar_ap_activity(client, account_id):
+    """造出非零的应收与应付，返回 (query_date, 总账应收, 总账应付, 销售单ID)。"""
+    tag = date.today().strftime("%Y%m%d%H%M%S")
+    product = client.post("/api/products", json={
+        "name": f"看板往来服务{tag}", "sku": f"DSH-SVC-{tag}",
+        "unit": "次", "sale_price": "100.00", "track_inventory": False, "category": "服务",
+    })
+    assert product.status_code in (200, 201), product.text
+    product_id = get_entity_id(product.json())
+
+    sale = client.post("/api/invoices/quick", json={
+        "invoice_no": f"DSH-OUT-{tag}",
+        "direction": "out", "invoice_type": "ordinary",
+        "amount_with_tax": str(SALE_AMOUNT), "tax_rate": "0", "tax_amount": "0.00",
+        "counterparty_name": f"看板往来客户{tag}", "seller_name": "本公司",
+        "buyer_name": f"看板往来客户{tag}",
+        "issue_date": date.today().isoformat(), "sale_order_action": "auto_create",
+        "items": [{"product_id": product_id, "quantity": 1,
+                   "unit_price": str(SALE_AMOUNT), "tax_rate": "0"}],
+    })
+    assert sale.status_code in (200, 201), sale.text
+    sale_data = extract_data(sale.json())
+    sale_order_id = sale_data.get("related_order_id") or get_entity_id(sale.json())
+    assert sale_order_id, f"未取到自动生成销售单ID：{sale.json()}"
+
+    receipt = client.post("/api/receipts", json={
+        "sale_order_id": sale_order_id,
+        "amount": float(PARTIAL_RECEIPT),
+        "receipt_date": date.today().isoformat(),
+        "description": f"看板往来部分收款{tag}",
+    })
+    assert receipt.status_code in (200, 201), receipt.text
+
+    expense = client.post("/api/expenses", json={
+        "category": "办公用品", "functional_category": "管理费用",
+        "amount": float(EXPENSE_AMOUNT), "expense_date": date.today().isoformat(),
+        "description": f"看板往来挂账费用{tag}",
+    })
+    assert expense.status_code in (200, 201), expense.text
+
+    db = SessionLocal()
+    try:
+        receivable, payable = _ledger_balances(db, account_id, date.today())
+    finally:
+        db.close()
+    return date.today(), receivable, payable, sale_order_id
+
+
+def test_receivable_codes_derived_from_chart():
+    """应收科目就是账套里的 asset_receivable 集合（当前只有 1122，1131 不存在）"""
+    assert _receivable_account_codes(), "账套里没有任何 asset_receivable 科目，判据失去来源"
+    chart_codes = [code for code, _name, _kind in CHART_OF_ACCOUNTS]
+    assert "1131" not in chart_codes, (
+        "1131 已进账套：docs/架构/单一真相源原则.md §2.3 那一行不再是空口径，"
+        "必须同步扩资产负债表与看板取数（#159 与本票）"
+    )
+
+
+def test_dashboard_receivable_mapping_matches_ledger_columns():
+    """看板往来字段映射逐字段等于票面归一表（总账 1122 借方 / 2202 贷方）"""
+    assert _dashboard_ledger_field_keys() == EXPECTED_LEDGER_FIELD_KEYS
+
+
+def test_dashboard_ledger_keys_exist_in_balance_sheet_response(client):
+    """键对照：看板实际所读的每个键都在资产负债表真实响应里，缺一个就红"""
+    response = client.get(
+        "/api/financial-reports/balance-sheet",
+        params={"date": date.today().isoformat()},
+    )
+    assert response.status_code == 200, response.text
+    payload = response.json()
+
+    read_keys = set(_dashboard_ledger_field_keys().values())
+    missing = sorted(read_keys - set(payload))
+    assert not missing, f"看板取数键 {missing} 不在资产负债表响应里；实际返回键：{sorted(payload)}"
+
+    # 家数两行原本从被截断的订单列表里去重得来，删掉列表调用后不得再有残留
+    for stale_key in ("unpaid_customer_count", "unpaid_supplier_count"):
+        assert stale_key not in read_keys
+
+
+def test_dashboard_receivable_equals_ledger_balance(client, ar_ap_activity):
+    """看板「别人欠我」== 总账应收科目借方余额（独立查 AccountMoveLine 复算）"""
+    query_date, receivable, _payable, _sale_id = ar_ap_activity
+    assert receivable != 0, "造数失败：应收为 0 会让相等断言变成空库永真"
+
+    response = client.get(
+        "/api/financial-reports/balance-sheet", params={"date": query_date.isoformat()}
+    )
+    assert response.status_code == 200, response.text
+    displayed = Decimal(str(response.json()["accounts_receivable"]))
+    assert displayed == receivable.quantize(Decimal("0.01")), (
+        f"看板应收 {displayed} 不等于总账应收余额 {receivable}"
+    )
+
+
+def test_dashboard_payable_equals_ledger_2202_credit(client, ar_ap_activity):
+    """看板「我欠别人」== 总账 2202 贷方余额，不再是未付清采购单整单金额之和"""
+    query_date, _receivable, payable, _sale_id = ar_ap_activity
+    assert payable != 0, "造数失败：应付为 0 会让相等断言变成空库永真"
+
+    response = client.get(
+        "/api/financial-reports/balance-sheet", params={"date": query_date.isoformat()}
+    )
+    assert response.status_code == 200, response.text
+    displayed = Decimal(str(response.json()["accounts_payable"]))
+    assert displayed == payable.quantize(Decimal("0.01")), (
+        f"看板应付 {displayed} 不等于总账 2202 贷方余额 {payable}"
+    )
+
+
+def test_receivable_differs_from_unpaid_order_sum_after_partial_receipt(client, ar_ap_activity):
+    """口径差证：收过部分款的销售单，旧口径会整单漏掉剩余欠款。
+
+    这条不是为了断言旧算法等于某个数，而是为了让「看板应收 == 未结单合计」这种
+    巧合相等的实现永远红 —— 全单未付时两个口径数值相同，只有收过款才能区分开。
+    """
+    query_date, receivable, _payable, sale_order_id = ar_ap_activity
+    orders = client.get("/api/sales", params={"page": 1, "page_size": 1000}).json()["items"]
+    target = next((o for o in orders if o["id"] == sale_order_id), None)
+    assert target, f"未找到自动生成的销售单 {sale_order_id}"
+
+    remaining = (SALE_AMOUNT - PARTIAL_RECEIPT).quantize(Decimal("0.01"))
+    assert target["payment_status"] != "unpaid", (
+        f"该单仍标记未收款（{target['payment_status']}），两个口径会恰好相等，判据退化成永真。"
+        "注：cash_commands 收款后无条件置 paid，见本票报告的同类发现"
+    )
+
+    legacy = sum(
+        (Decimal(str(o["total_price"])) for o in orders if o["payment_status"] == "unpaid"),
+        Decimal("0"),
+    ).quantize(Decimal("0.01"))
+    ledger = receivable.quantize(Decimal("0.01"))
+    assert ledger - legacy >= remaining, (
+        f"总账应收 {ledger} 比旧口径未结单合计 {legacy} 少的不足 {remaining}，"
+        "说明旧口径整单漏掉剩余欠款这一前提没被构造出来"
+    )
+
+    displayed = Decimal(str(client.get(
+        "/api/financial-reports/balance-sheet", params={"date": query_date.isoformat()}
+    ).json()["accounts_receivable"]))
+    assert displayed == ledger, f"看板应收 {displayed} 应等于总账 {ledger}，而不是旧口径 {legacy}"
+
+
+def test_dashboard_chain_has_no_order_list_amount_aggregation():
+    """形态封锁：看板链路上不得再出现订单列表金额聚合与被截断的 page_size"""
+    for path in DASHBOARD_CHAIN_FILES:
+        source = path.read_text(encoding="utf-8")
+        name = path.name
+        assert "page_size: 1000" not in source, f"{name} 仍在用 page_size:1000 拉全量列表"
+        assert "unpaid_customer_count" not in source, f"{name} 仍输出未回款客户家数"
+        assert "unpaid_supplier_count" not in source, f"{name} 仍输出未付供应商家数"
+
+    source = DASHBOARD_SOURCE.read_text(encoding="utf-8")
+    assert "getPurchases" not in source, "useDashboardData.js 仍在拉采购单列表算金额"
+    assert ".reduce(" not in source, "useDashboardData.js 仍有前端金额求和"

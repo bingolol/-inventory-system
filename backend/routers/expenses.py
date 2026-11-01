@@ -1,18 +1,20 @@
 from datetime import datetime
 from fastapi import APIRouter, Depends, Query
 from errors import BusinessError, ErrorCode, legal_values_text
+from sqlalchemy import func as sqlfunc
 from sqlalchemy.orm import Session
 from typing import Optional
 
 from database import get_db
 from models import Expense
-from schemas import ExpenseCreate, ExpenseUpdate, PaginatedResponse
+from schemas import ExpenseCreate, ExpenseUpdate, ExpenseListResponse
 from account_dep import get_account_id, get_operator
 from dependencies import Pagination
 from enums import EXPENSE_CATEGORIES
 import crud
 from crud.invoice_linkage import bulk_has_invoice
 from uow import unit_of_work
+from utils import _d, Q2
 from commands.base import dispatch
 from commands.cash_commands import CreateExpense, UpdateExpense, ReverseExpense, DeleteExpense
 from operation_result import EntityType
@@ -20,7 +22,7 @@ from operation_result import EntityType
 router = APIRouter()
 
 
-@router.get("", response_model=PaginatedResponse)
+@router.get("", response_model=ExpenseListResponse)
 async def get_expenses(
     category: Optional[str] = None,
     year: Optional[int] = None,
@@ -28,17 +30,22 @@ async def get_expenses(
     db: Session = Depends(get_db),
     account_id: int = Depends(get_account_id)
 ):
-    """获取费用列表，支持筛选"""
-    query = db.query(Expense).filter(Expense.account_id == account_id)
-    
+    """获取费用列表，支持筛选；合计与计数按整个筛选集算，不受分页影响"""
+    filters = [Expense.account_id == account_id]
+
     if category:
-        query = query.filter(Expense.category == category)
+        filters.append(Expense.category == category)
     if year:
         start_date = datetime(year, 1, 1)
         end_date = datetime(year + 1, 1, 1)
-        query = query.filter(Expense.expense_date_l1 >= start_date, Expense.expense_date_l1 < end_date)
-    
+        filters += [Expense.expense_date_l1 >= start_date, Expense.expense_date_l1 < end_date]
+
+    query = db.query(Expense).filter(*filters)
     total = query.count()
+    # 冲红费用仍留在列表里（审计可追溯），但不是已发生的费用，合计要排除。
+    amount_total = _d(db.query(
+        sqlfunc.coalesce(sqlfunc.sum(Expense.amount_l1), 0)
+    ).filter(*filters, Expense.is_reversed == False).scalar())
     expenses = query.offset(pag.skip).limit(pag.limit).all()
     
     # 批量派生查询:哪些费用有发票关联(单一真相源,取代 ORM has_invoice 列)
@@ -62,7 +69,7 @@ async def get_expenses(
             "created_at": expense.created_at.isoformat() if expense.created_at else None,
         })
     
-    return PaginatedResponse(total=total, items=expense_outs)
+    return ExpenseListResponse(total=total, items=expense_outs, amount_total=amount_total.quantize(Q2))
 
 
 @router.post("")

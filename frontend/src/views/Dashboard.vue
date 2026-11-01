@@ -24,16 +24,16 @@
       </div>
       <div class="d-c">
         <div class="d-cl">别人欠我</div>
-        <div class="d-cv" style="color:var(--primary);">{{ formatMoney(receivable.total_receivable) }}</div>
+        <div class="d-cv" data-field="total_receivable" style="color:var(--primary);">{{ moneyText(receivable.total_receivable) }}</div>
         <div class="d-divider"></div>
-        <div class="d-ci"><span class="d-cil">未回款客户</span><span class="d-civ">{{ receivable.unpaid_customer_count }} 家</span></div>
         <div class="d-ci"><span class="d-cil">销售笔数<span class="d-csrc">（订单计数）</span></span><span class="d-civ">{{ countText(profitLoss.sale_count) }}</span></div>
+        <div class="d-cp">金额取总账应收账款余额</div>
       </div>
       <div class="d-c">
         <div class="d-cl">我欠别人</div>
-        <div class="d-cv" style="color:var(--danger);">{{ formatMoney(receivable.total_payable) }}</div>
+        <div class="d-cv" data-field="total_payable" style="color:var(--danger);">{{ moneyText(receivable.total_payable) }}</div>
         <div class="d-divider"></div>
-        <div class="d-ci"><span class="d-cil">未付供应商</span><span class="d-civ">{{ receivable.unpaid_supplier_count }} 家</span></div>
+        <div class="d-cp">金额取总账应付账款余额</div>
       </div>
       <div class="d-c">
         <div class="d-cl">库存资金</div>

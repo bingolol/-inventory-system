@@ -124,6 +124,97 @@ test.describe('仪表盘', () => {
   });
 });
 
+// ========== 看板往来接总账（#174） ==========
+test.describe('看板应收应付接总账', () => {
+  // 看板往来字段（data-field）→ 资产负债表响应键（总账 1122 借方 / 2202 贷方）。
+  // 与 src/composables/useDashboardData.js 的 DASHBOARD_LEDGER_FIELD_KEYS 一致，
+  // 该表由 tests/e2e/test_看板总账往来取数.py 与资产负债表真实响应对照。
+  const LEDGER_FIELD_KEYS = [
+    ['total_receivable', 'accounts_receivable'],
+    ['total_payable', 'accounts_payable'],
+  ];
+  const balanceSheetPath = url => url.pathname.endsWith('/api/financial-reports/balance-sheet');
+
+  async function loadDashboardBalance(page) {
+    const balanceLoaded = page.waitForResponse(res => balanceSheetPath(new URL(res.url())));
+    await page.goto('/dashboard');
+    const response = await balanceLoaded;
+    return {
+      balance: await response.json(),
+      asOfDate: new URL(response.url()).searchParams.get('date'),
+    };
+  }
+
+  test('看板应收/应付与资产负债表页同期数值逐项相等', async ({ page }) => {
+    const { balance, asOfDate } = await loadDashboardBalance(page);
+    // 门槛：隔离环境已预置销售单与挂账费用，两个余额若为 0，这条断言就在空库上空转
+    expect(Number(balance.accounts_receivable), '总账应收余额应为非零').toBeGreaterThan(0);
+    expect(Number(balance.accounts_payable), '总账应付余额应为非零').toBeGreaterThan(0);
+
+    test.info().annotations.push({
+      type: '看板往来（总账余额）',
+      description: JSON.stringify({
+        as_of: asOfDate,
+        accounts_receivable: balance.accounts_receivable,
+        accounts_payable: balance.accounts_payable,
+      }),
+    });
+
+    const receivableCard = page.locator('.d-c').filter({ hasText: '别人欠我' });
+    const payableCard = page.locator('.d-c').filter({ hasText: '我欠别人' });
+    await expect(receivableCard.locator('[data-field="total_receivable"]'))
+      .toHaveText(formatMoney(Number(balance.accounts_receivable)));
+    await expect(payableCard.locator('[data-field="total_payable"]'))
+      .toHaveText(formatMoney(Number(balance.accounts_payable)));
+    // 往来金额来自总账，卡片要标出口径，否则界面文案与取数口径不符（#175 形态）
+    await expect(receivableCard.locator('.d-cp')).toContainText('总账');
+    await expect(payableCard.locator('.d-cp')).toContainText('总账');
+
+    const runtime = loadIsolatedRuntime();
+    await page.screenshot({ path: `${runtime.output_dir}/dashboard-receivable.png`, fullPage: true, animations: 'disabled' });
+
+    // 家数两行原本从被截断的订单列表里去重得来，必须已经不在界面上
+    await expect(receivableCard.locator('.d-cil:has-text("未回款客户")')).toHaveCount(0);
+    await expect(payableCard.locator('.d-cil:has-text("未付供应商")')).toHaveCount(0);
+
+    // 资产负债表页切到同一天，逐项与看板比对
+    await page.goto('/financial-reports');
+    const reportLoaded = page.waitForResponse(res => balanceSheetPath(new URL(res.url())));
+    await page.locator('[role="tab"]:has-text("资产负债表")').first().click();
+    const reportResponse = await reportLoaded;
+    expect(new URL(reportResponse.url()).searchParams.get('date')).toBe(asOfDate);
+
+    const bsValue = label => page.locator('.bs-row').filter({ hasText: label }).locator('.bs-val').first();
+    await expect(bsValue('应收账款')).toHaveText(formatMoney(Number(balance.accounts_receivable)));
+    await expect(bsValue('应付账款')).toHaveText(formatMoney(Number(balance.accounts_payable)));
+    await page.screenshot({ path: `${runtime.output_dir}/balance-sheet-same-date.png`, fullPage: true, animations: 'disabled' });
+  });
+
+  test('看板不再为往来金额拉全量订单列表', async ({ page }) => {
+    const wideRequests = [];
+    page.on('request', request => {
+      const url = new URL(request.url());
+      if (url.pathname.startsWith('/api/sales') || url.pathname.startsWith('/api/purchases')) {
+        if (Number(url.searchParams.get('page_size') || 0) > 50) wideRequests.push(url.search);
+      }
+    });
+    const { balance } = await loadDashboardBalance(page);
+    expect(Number(balance.accounts_receivable)).toBeGreaterThan(0);
+    expect(wideRequests, `看板仍在拉大页订单列表算往来：${wideRequests.join(' | ')}`).toEqual([]);
+  });
+
+  test('资产负债表失败时看板往来显示取数失败而不是 0', async ({ page }) => {
+    await page.route(url => balanceSheetPath(new URL(url)), route => route.abort());
+    await page.goto('/dashboard');
+
+    for (const [field] of LEDGER_FIELD_KEYS) {
+      await expect(page.locator(`[data-field="${field}"]`)).toHaveText('取数失败');
+    }
+    await expect(page.locator('.d-c').filter({ hasText: '别人欠我' }).locator('[data-field="total_receivable"]'))
+      .not.toContainText('0.00');
+    await expect(page.locator('.el-alert')).toBeVisible();
+  });
+});
 // ========== 看板金额取申报口径（#169） ==========
 test.describe('看板金额取申报口径', () => {
   const incomeStatementRoute = url => url.pathname.endsWith('/api/financial-reports/income-statement');
