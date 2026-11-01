@@ -82,6 +82,7 @@ args = {
     'customer_name': '客户甲', 'sale_date': '2026-09-30', 'issue_date': '2026-10-08',
     'amount_with_tax': '1010.00', 'tax_amount': '10.00',
     'items': [{'product_id': product_id, 'quantity': 1, 'unit_price': '1000.00', 'tax_rate': '0.01'}],
+    'payment_method': 'company',
 }
 try:
     tools.create_sale_order_with_invoice(args)
@@ -104,6 +105,7 @@ result = tools.create_sale_order_with_invoice({
     'invoice_no': 'REAL-0001', 'invoice_type': 'ordinary',
     'amount_with_tax': '1010.00', 'tax_amount': '10.00',
     'items': [{'product_id': product_id, 'quantity': 1, 'unit_price': '1000.00', 'tax_rate': '0.01'}],
+    'payment_method': 'company',
 })
 assert result['ok'] is True, result
 assert result['invoice_id'], result
@@ -145,6 +147,7 @@ args = {
     'invoice_no': 'REAL-0002', 'invoice_type': 'ordinary',
     'amount_with_tax': '1010.00', 'tax_amount': '10.00',
     'items': [{'product_id': product_id, 'quantity': 1, 'unit_price': '1000.00', 'tax_rate': '0.01'}],
+    'payment_method': 'company',
 }
 first = tools.create_sale_order_with_invoice(args)
 second = tools.create_sale_order_with_invoice(args)
@@ -172,6 +175,7 @@ result = tools.create_sale_order_with_invoice({
     'customer_name': '客户甲', 'sale_date': '2026-09-30', 'issue_date': '2026-10-09',
     'invoice_no': 'REAL-0003', 'invoice_type': 'special',
     'amount_with_tax': '1070.00', 'tax_amount': '70.00',
+    'payment_method': 'company',
     'items': [
         {'product_id': product_ids[0], 'quantity': 1, 'unit_price': '500.00', 'tax_rate': '0.13', 'tax_amount': '65.00'},
         {'product_id': product_ids[1], 'quantity': 1, 'unit_price': '500.00', 'tax_rate': '0.01', 'tax_amount': '5.00'},
@@ -202,6 +206,7 @@ try:
         'invoice_no': 'REAL-0004', 'invoice_type': 'ordinary',
         'amount_with_tax': '1010.00', 'tax_amount': '10.00',
         'items': [{'product_id': product_id, 'quantity': 1, 'unit_price': '900.00', 'tax_rate': '0.01'}],
+        'payment_method': 'company',
     })
 except Exception as error:
     assert '不一致' in str(error), str(error)
@@ -220,6 +225,7 @@ result = tools.create_sale_order_with_invoice({
     'invoice_no': 'REAL-0005', 'invoice_type': 'ordinary',
     'amount_with_tax': '1010.00', 'tax_amount': '10.00',
     'items': [{'product_id': product_id, 'quantity': 1, 'unit_price': '1000.00', 'tax_rate': '0.01'}],
+    'payment_method': 'company',
     'dry_run': True,
 })
 assert result.get('dry_run') is True, result
@@ -246,6 +252,7 @@ result = tools.create_purchase_order_with_invoice({
     'invoice_no': 'REAL-IN-0001', 'invoice_type': 'ordinary',
     'amount_with_tax': '505.00', 'tax_amount': '5.00',
     'items': [{'product_id': product_id, 'quantity': 1, 'unit_price': '500.00', 'tax_rate': '0.01'}],
+    'payment_method': 'company',
     'payment_method': 'company',
 })
 assert result['ok'] is True, result

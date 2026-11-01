@@ -133,7 +133,8 @@ def test_mcp_create_expense_raises_the_readable_message(client):
     identity = tools.get_connection_context({})["identity"]
     tools.set_current_account({"account_id": get_account_id(), "instance_id": identity["instance_id"]})
     with pytest.raises(BusinessError) as caught:
-        tools.create_expense({"category": "类别随手写", "amount": 100, "expense_date": "2026-06-24"})
+        tools.create_expense({"category": "类别随手写", "amount": 100, "expense_date": "2026-06-24",
+                              "functional_category": "管理费用", "payment_method": "company"})
     error = caught.value
     assert error.code == ErrorCode.EXPENSE_CATEGORY_INVALID
     _assert_readable(error.message, EXPENSE_CATEGORIES)
