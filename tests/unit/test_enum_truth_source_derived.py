@@ -42,6 +42,8 @@ PATTERN_CASES = [
     (enums.ASSET_STATUS_PATTERN, enums.ASSET_STATUS),
     (enums.DEPRECIATION_METHOD_PATTERN, enums.DEPRECIATION_METHODS),
     (enums.INTANGIBLE_ASSET_STATUS_PATTERN, enums.INTANGIBLE_ASSET_STATUS),
+    # 集合由 ["income", EntityType.EXPENSE.value] 引用拼成，派生 pattern 才能挡住散写候选集
+    (enums.PERSONAL_TRANSACTION_TYPE_PATTERN, enums.PERSONAL_TRANSACTION_TYPES),
 ]
 
 
@@ -59,6 +61,16 @@ def test_pattern_matches_every_value_and_nothing_else(pattern, values):
         assert compiled.match(value), (pattern, value)
     assert not compiled.match("not-a-valid-value")
     assert not compiled.match(values[0] + "后缀")
+
+
+def test_legal_values_text_is_the_only_readable_render():
+    """真相源 → 用户可读清单的唯一入口：顿号连接，不吐 Python 集合字面量（#144）。"""
+    from errors import legal_values_text
+
+    rendered = legal_values_text(enums.DEPRECIATION_METHODS)
+    assert rendered == "年限平均法、双倍余额递减法、年数总和法"
+    for marker in ("[", "]", "'", '"', "{", "}"):
+        assert marker not in rendered
 
 
 def test_change_type_subsets_derived_from_the_enum():

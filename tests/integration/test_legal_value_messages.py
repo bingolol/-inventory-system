@@ -1,0 +1,121 @@
+"""#144 合法值提示的渲染口径：全中文、顿号清单、不吐 Python 集合字面量与英文内部字段名。"""
+import re
+
+import pytest
+from helpers import make_headers
+
+from errors import BusinessError, ErrorCode, legal_values_text
+from enums import (DEPRECIATION_METHODS, EXPENSE_CATEGORIES, PERSONAL_ADVANCE_DEBIT_ACCOUNTS,
+                   PERSONAL_EXPENSE_CATEGORIES)
+
+HEADERS = make_headers()
+# 消息里出现这些形态就是把内部实现吐给了用户（Error-AP4）
+_INTERNAL_MARKERS = ("[", "]", "'", "\"", "{", "}")
+
+
+def _assert_readable(message: str, values) -> None:
+    assert legal_values_text(values) in message, message
+    assert "合法值：" in message, message
+    leaked = [marker for marker in _INTERNAL_MARKERS if marker in message]
+    assert not leaked, f"消息里出现内部实现形态 {leaked}：{message}"
+
+
+def _error_payload(resp) -> dict:
+    payload = resp.json()
+    assert resp.status_code == 422, resp.text
+    if "error" in payload:
+        return payload["error"]
+    # 走 operation_result 信封的入口（费用/个人流水）把 BusinessError 塞在 entity 里
+    entity = payload.get("entity") or {}
+    assert "error" in entity, f"错误响应结构变化：{payload}"
+    return entity["error"]
+
+
+def test_expense_category_message_is_plain_text(client):
+    resp = client.post("/api/expenses", json={
+        "category": "类别随手写", "amount": 100,
+        "expense_date": "2026-06-24", "payment_method": "company",
+    }, headers=HEADERS)
+    error = _error_payload(resp)
+    assert error["code"] == ErrorCode.EXPENSE_CATEGORY_INVALID.value
+    _assert_readable(error["message"], EXPENSE_CATEGORIES)
+    assert "类别随手写" in error["message"]
+    assert error["action"] == "user_select"
+    assert set(error["action_data"]["options"]) == set(EXPENSE_CATEGORIES)
+
+
+def test_expense_update_category_message_shares_the_template(client):
+    resp = client.put("/api/expenses/1", json={"category": "类别随手写"}, headers=HEADERS)
+    error = _error_payload(resp)
+    assert error["code"] == ErrorCode.EXPENSE_CATEGORY_INVALID.value
+    _assert_readable(error["message"], EXPENSE_CATEGORIES)
+
+
+def test_personal_category_message_names_the_direction_in_chinese(client):
+    resp = client.post("/api/personal", json={
+        "type": "expense", "category": "类别随手写", "amount": 88, "date": "2026-06-24",
+    }, headers=HEADERS)
+    error = _error_payload(resp)
+    assert error["code"] == ErrorCode.PERSONAL_CATEGORY_INVALID.value
+    _assert_readable(error["message"], PERSONAL_EXPENSE_CATEGORIES)
+    # 收支方向与字段名都要说人话：出现 income/expense/category 判失败
+    assert "支出" in error["message"], error["message"]
+    assert not re.search(r"\b(category|type|income|expense)\b", error["message"]), error["message"]
+
+
+def test_personal_advance_debit_account_message_lists_codes():
+    from schemas.personal_advance import PersonalAdvanceCreate
+
+    with pytest.raises(BusinessError) as caught:
+        PersonalAdvanceCreate(
+            advancer_name="张三", amount=100, advance_date="2026-06-24",
+            debit_account_code="9999",
+        )
+    error = caught.value
+    assert error.code == ErrorCode.PERSONAL_ADVANCE_DEBIT_ACCOUNT_INVALID
+    assert error.action.value == "user_select"
+    _assert_readable(error.message, PERSONAL_ADVANCE_DEBIT_ACCOUNTS)
+    assert not re.search(r"\bdebit_account_code\b", error.message), error.message
+
+
+def test_invoice_link_order_type_message_uses_chinese_document_names():
+    from crud.invoice_linkage import validate_link_target
+
+    with pytest.raises(BusinessError) as caught:
+        validate_link_target(None, 1, "banana", 1)
+    message = caught.value.message
+    assert caught.value.code == ErrorCode.INVOICE_LINK_ORDER_TYPE_INVALID
+    assert "销售订单、采购订单、费用记录、固定资产" in message, message
+    assert not re.search(r"\b(sale_order|purchase_order|fixed_asset|order_type)\b", message), message
+
+
+def test_mcp_create_expense_raises_the_readable_message(client):
+    """记账助手拿到的就是这条消息：走命令层，也必须已切到注册模板（#144）。"""
+    from helpers import get_account_id
+    from mcp_server import tools
+
+    identity = tools.get_connection_context({})["identity"]
+    tools.set_current_account({"account_id": get_account_id(), "instance_id": identity["instance_id"]})
+    with pytest.raises(BusinessError) as caught:
+        tools.create_expense({"category": "类别随手写", "amount": 100, "expense_date": "2026-06-24"})
+    error = caught.value
+    assert error.code == ErrorCode.EXPENSE_CATEGORY_INVALID
+    _assert_readable(error.message, EXPENSE_CATEGORIES)
+
+
+def test_depreciation_preview_accepts_the_truth_source_method(client):
+    """全系统真相源是「年限平均法」，接口曾只认「直线法」，按枚举值调用会被自己判非法。"""
+    resp = client.get(
+        "/api/accounting/depreciation?method=年限平均法&original_value=12000"
+        "&salvage_rate=0.05&useful_life=12&months_used=3", headers=HEADERS)
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["valid"] is True, resp.text
+
+
+def test_depreciation_preview_message_derives_from_the_enum(client):
+    resp = client.get(
+        "/api/accounting/depreciation?method=直线法&original_value=12000"
+        "&salvage_rate=0.05&useful_life=12&months_used=3", headers=HEADERS)
+    violations = resp.json()["violations"]
+    _assert_readable(violations[0], DEPRECIATION_METHODS)
+    assert "直线法" not in violations[0].split("合法值：")[1], violations
