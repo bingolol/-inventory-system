@@ -2,6 +2,8 @@
 
 StockMove 是所有库存数据的单一真相源，Inventory 表仅为性能缓存。
 一旦写入 StockMove，严禁修改或删除，错误修正必须通过冲红调整单。
+符号约定：unit_cost_l2 / total_cost_l2 恒为金额绝对值，方向唯一由
+quantity_l1 的符号表达（入库为正、出库为负），红冲不靠成本取负表意。
 """
 from datetime import datetime
 from decimal import Decimal, ROUND_HALF_UP
@@ -332,15 +334,16 @@ class InventoryEngine:
             original = orig_query.order_by(models.StockMove.id.desc()).first()
         else:
             original = orig_query.first()
-        # ⚠️ 反向冲销用原流水的实际单价（total_cost / quantity），
+        # ⚠️ 反向冲销用原流水的实际单价（total_cost / |quantity|），
         # 不用派生的 unit_cost（移动加权平均）——避免采购退货借贷不同源。
-        # 采购入库：total_cost/qty = 发票不含税单价（真相源）
-        # 销售出库：total_cost/qty = avg_cost（与 unit_cost 等价，无副作用）
+        # 采购入库：total_cost/|qty| = 发票不含税单价（真相源）
+        # 销售出库：total_cost/|qty| = avg_cost（与 unit_cost 等价，无副作用）
+        # 分母取绝对值：total_cost_l2 恒为金额绝对值，方向只由 quantity_l1 表达（#162）。
         if original:
             orig_qty = Decimal(str(original.quantity_l1))
             orig_total_cost = Decimal(str(original.total_cost_l2))
             if orig_qty != 0:
-                effective_unit_cost = (orig_total_cost / orig_qty).quantize(Decimal("0.000001"), rounding=ROUND_HALF_UP)
+                effective_unit_cost = (orig_total_cost / abs(orig_qty)).quantize(Decimal("0.000001"), rounding=ROUND_HALF_UP)
             else:
                 effective_unit_cost = Decimal(str(unit_cost))
         else:
@@ -361,8 +364,6 @@ class InventoryEngine:
         sign = Decimal("-1") if is_inbound else Decimal("1")
         if total_cost_override is not None:
             rev_cost = abs(Decimal(str(total_cost_override))).quantize(Q2)
-            if not is_inbound:
-                rev_cost = -rev_cost
             if rev_qty != 0:
                 effective_unit_cost = (rev_cost / rev_qty).quantize(Decimal("0.000001"), rounding=ROUND_HALF_UP)
         move = models.StockMove(
@@ -398,10 +399,10 @@ class InventoryEngine:
                     data={"required": float(rev_qty), "current": float(old_qty)},
                 )
             inv.quantity_l4 -= quantity
-            inv.total_value_l4 = (old_value - rev_cost).quantize(Q2)
         else:
             inv.quantity_l4 += quantity
-            inv.total_value_l4 = (old_value - rev_cost).quantize(Q2)
+        # rev_cost 为金额绝对值，账面价值的增减同样用 sign（与 quantity_l1 同向）表达
+        inv.total_value_l4 = (old_value + rev_cost * sign).quantize(Q2)
         new_qty = Decimal(str(inv.quantity_l4))
         inv.average_cost_l4 = weighted_average(new_qty, Decimal(str(inv.total_value_l4)))
         self.db.flush()
