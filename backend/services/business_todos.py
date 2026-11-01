@@ -18,6 +18,7 @@ from errors import BusinessError, ErrorCode
 from utils import Q2
 from utils.period import parse_period_bounds, period_bounds
 from account_codes import ACCOUNTS_PAYABLE, ACCOUNTS_RECEIVABLE, OTHER_RECEIVABLES
+from enums import IntakeStatus
 from operation_result import EntityType
 
 
@@ -34,7 +35,7 @@ def _intakes(db, account_id, as_of):
         models.IntakeBusiness.intake_id == models.InvoiceIntake.id).filter(models.InvoiceIntake.account_id == account_id).all()
     tasks = []
     for intake, business in rows:
-        if (business and business.status == 'executed') or intake.status in ('posted', 'linked'):
+        if (business and business.status == 'executed') or intake.status in (IntakeStatus.POSTED, IntakeStatus.LINKED):
             continue
         facts = business.facts if business else {}
         missing = missing_fact_fields(facts)

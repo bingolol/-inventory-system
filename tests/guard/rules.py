@@ -35,6 +35,10 @@
          account_codes.py 的 CHART_OF_ACCOUNTS 解析，#128）
     G-32 散写实体类型字符串（业务关键子集 11 键，口径 A；集合从 operation_result.py
          的 EntityType 解析，Literal/f-string/文档字符串豁免，#129）
+    G-33 散写枚举集合抄本（backend 生产 + mcp_server + frontend/src；判据固定在
+         「≥2 项且全部来自 backend/enums.py 同一集合」的抄本上——list/tuple/set
+         字面量、^(a|b|c)$ 校验正则候选集、前端下拉选项数组与 <el-option> 字面量组。
+         散值不判：in/out、pending、company 在多个命名空间同名，逐值拦必误报，#139）
 
 清理期豁免登记入口见 allowlist.py 的 CLEANUP_ENTRIES（当前为空；条目带票号+原因，
 规则 ID 必须是本文件 RULE_META 中已定义的规则）。
@@ -605,6 +609,101 @@ def _detect_g32(rel: str, tree: ast.Module):
             )
 
 
+# ---------- 散写枚举集合抄本（G-33） ----------
+
+
+@lru_cache(maxsize=None)
+def _enum_truth_sets() -> dict[str, frozenset[str]]:
+    """从分类真相源 backend/enums.py 解析「名字 -> 值集合」。
+
+    模块级 list/tuple/set 常量与 Enum 类的字符串成员都算真相源。不导入后端模块
+    （tests.guard 要在没有 backend sys.path 的环境里运行），直接 AST 解析，
+    保证护栏与真相源零漂移（#139）。
+    """
+    truth_source = Path(__file__).resolve().parents[2] / "backend" / "enums.py"
+    tree = ast.parse(truth_source.read_text(encoding="utf-8"))
+    sets: dict[str, frozenset[str]] = {}
+    for node in tree.body:
+        if (isinstance(node, ast.Assign) and isinstance(node.targets[0], ast.Name)
+                and isinstance(node.value, (ast.List, ast.Tuple, ast.Set))):
+            values = [element.value for element in node.value.elts
+                      if isinstance(element, ast.Constant) and isinstance(element.value, str)]
+            if len(values) >= 2:
+                sets[node.targets[0].id] = frozenset(values)
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ClassDef):
+            values = [stmt.value.value for stmt in node.body
+                      if isinstance(stmt, ast.Assign) and isinstance(stmt.value, ast.Constant)
+                      and isinstance(stmt.value.value, str)]
+            if len(values) >= 2:
+                sets[node.name] = frozenset(values)
+    if not sets:
+        raise RuntimeError("backend/enums.py 未解析出任何枚举集合，分类真相源被破坏")
+    return sets
+
+
+def _copies_of_truth_set(values) -> tuple[str, ...]:
+    """≥2 个成员且全部落在同一真相源集合内时返回候选集合名（按集合大小升序），否则空元组。
+
+    多个集合同时容纳这组值时全部列出：{"paid","partial"} 既是 PaymentStatus 也是
+    PersonalAdvanceStatus 的子集，只报一个名字会把修复方向带偏。
+    """
+    distinct = frozenset(values)
+    if len(distinct) < 2:
+        return ()
+    truth_sets = _enum_truth_sets()
+    candidates = [name for name, truth in truth_sets.items() if distinct <= truth]
+    return tuple(sorted(candidates, key=lambda name: (len(truth_sets[name]), name)))
+
+
+def _g33_hint(names: tuple[str, ...], count: int) -> str:
+    return f"枚举集合抄本（{count} 值，属 {'/'.join(names)}），改引用 enums.{names[0]} 或在 enums.py 命名子集后引用"
+
+
+_G33_ALTERNATIVES = re.compile(r"^\^?\(([^|()]+(?:\|[^|()]+)+)\)\$?$")
+
+
+def _regex_alternatives(text: str) -> list[str]:
+    """取 ^(a|b|c)$ 形态校验正则里的候选值；不是这个形态返回空列表。"""
+    match = _G33_ALTERNATIVES.match(text)
+    return [part for part in match.group(1).split("|") if part] if match else []
+
+
+def _detect_g33(rel: str, tree: ast.Module):
+    """业务代码禁止抄写枚举集合（列表/元组/集合字面量与正则候选集），改引用 enums 常量（#139）。
+
+    判据固定在「≥2 成员且全部来自同一真相源集合」的抄本上：单个值在 in/out、
+    pending、company 这类跨命名空间同名词上必然误报，散值不在本规则射程内
+    （G-31 科目码、G-32 实体键没有同名词，才做得成逐值拦截）。
+    """
+    if rel == "backend/enums.py":
+        return
+    skip = _docstring_node_ids(tree) | _fstring_part_node_ids(tree)
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.List, ast.Tuple, ast.Set)):
+            values = [element.value for element in node.elts
+                      if isinstance(element, ast.Constant) and isinstance(element.value, str)]
+            if len(values) < 2 or len(values) != len(node.elts):
+                continue
+            names = _copies_of_truth_set(values)
+            if names:
+                yield Violation(
+                    "G-33", rel, node.lineno,
+                    _g33_hint(names, len(set(values))),
+                )
+        elif (isinstance(node, ast.Constant) and isinstance(node.value, str)
+                and id(node) not in skip):
+            alternatives = _regex_alternatives(node.value)
+            if len(alternatives) < 2:
+                continue
+            names = _copies_of_truth_set(alternatives)
+            if names:
+                yield Violation(
+                    "G-33", rel, node.lineno,
+                    f"校验正则抄写枚举候选集（{'/'.join(names)}），pattern 改由 enums.py 派生常量",
+                )
+
+
 # ---------- 跨文件重复正文（G-27） ----------
 
 # 一行断言（如 assert 1 + 1 == 2）天然会重复，不纳入判定。
@@ -942,6 +1041,41 @@ def _detect_g21(rel: str, source: str):
         )
 
 
+# ---------- 前端枚举下拉抄本（G-33 JS 侧） ----------
+
+_G33_JS_ARRAY = re.compile(r"\[([^\[\]{}<>]{2,400}?)\]")
+_G33_JS_QUOTED = re.compile(r"""['"]([^'"\n]{1,24})['"]""")
+_G33_JS_OPTION_LABEL = re.compile(r"""<el-option\b[^>]*?label=["']([^"']+)["']""")
+
+
+def _detect_g33_js(rel: str, source: str):
+    """前端禁止抄写枚举下拉集合：选项数组与 <el-option> 字面量组一律改接 /api/enums（#139）。
+
+    与 Python 侧同一判据——必须≥2 项且全部来自同一真相源集合，散值不判。
+    """
+    for match in _G33_JS_ARRAY.finditer(source):
+        values = _G33_JS_QUOTED.findall(match.group(1))
+        if len(values) < 2:
+            continue
+        names = _copies_of_truth_set(values)
+        if names:
+            line = source.count("\n", 0, match.start()) + 1
+            yield Violation(
+                "G-33", rel, line,
+                f"下拉选项抄写枚举集合（{'/'.join(names)} 的 {len(set(values))} 值），改接 /api/enums 真相源",
+            )
+    first = _G33_JS_OPTION_LABEL.search(source)
+    if first is not None:
+        labels = [m.group(1) for m in _G33_JS_OPTION_LABEL.finditer(source)]
+        names = _copies_of_truth_set(labels)
+        if names:
+            line = source.count("\n", 0, first.start()) + 1
+            yield Violation(
+                "G-33", rel, line,
+                f"<el-option> 硬编码枚举选项（{'/'.join(names)}），改 v-for 接 /api/enums 真相源",
+            )
+
+
 PYTHON_DETECTORS = {
     "G-01": _detect_g01,
     "G-02": _detect_g02,
@@ -961,6 +1095,7 @@ PYTHON_DETECTORS = {
     "G-29": _detect_g29_py,
     "G-31": _detect_g31,
     "G-32": _detect_g32,
+    "G-33": _detect_g33,
 }
 
 JS_DETECTORS = {
@@ -972,6 +1107,7 @@ JS_DETECTORS = {
     "G-20": _detect_g20,
     "G-21": _detect_g21,
     "G-29": _detect_g29_js,
+    "G-33": _detect_g33_js,
 }
 
 # ---------- 规则元数据 ----------
@@ -1014,6 +1150,7 @@ RULE_META = {
         RuleMeta("G-30", "跨文件同名模块级测试：近似重复高危信号（review 级，须登记 allowlist.REVIEW_ACKNOWLEDGED）", "review"),
         RuleMeta("G-31", "backend 散写科目字面量，改用 account_codes 命名常量（#128）", "error"),
         RuleMeta("G-32", "backend 散写实体类型字符串（业务关键子集），改用 EntityType.X.value（#129）", "error"),
+    RuleMeta("G-33", "散写枚举集合抄本：≥2 项且全部来自同一 enums.py 集合的 list/tuple/set、校验正则候选集、前端下拉选项（#139）", "error"),
     )
 }
 
@@ -1105,6 +1242,15 @@ SCOPES = {
             "backend/operation_result.py", "backend/account_codes.py",
         ),
     ),
+    # G-33 拦枚举集合抄本；enums.py 是真相源本体。mcp_server 的入参模板同样
+    # 是抄本高发区（#139 实测 tools.py 11 处），与 backend 共用一个 Python 范围。
+    "python_enum_copies": FileScope(
+        includes=(("backend", "**/*.py"), ("mcp_server", "**/*.py")),
+        excludes=(
+            "backend/migrations/", "backend/scripts/", "backend/ARCHIVE/",
+            "backend/enums.py",
+        ),
+    ),
     "js_frontend_tests": FileScope(
         includes=(("frontend/tests", "**/*.js"),),
         excludes=("frontend/tests/e2e/qiaoyou-",),
@@ -1132,9 +1278,10 @@ SCOPED_RULES = {
     "python_price_derivation": ("G-29",),
     "python_account_codes": ("G-31",),
     "python_entity_types": ("G-32",),
+    "python_enum_copies": ("G-33",),
     "js_e2e": ("G-05", "G-08", "G-20"),
     "js_frontend_tests": ("G-09", "G-21"),
-    "js_src": ("G-18", "G-19", "G-29"),
+    "js_src": ("G-18", "G-19", "G-29", "G-33"),
 }
 
 

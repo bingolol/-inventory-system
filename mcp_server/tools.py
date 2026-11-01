@@ -25,7 +25,8 @@ from decimal import Decimal, ROUND_HALF_UP
 from typing import Any
 
 from errors import BusinessError, ErrorCode, invoice_input_error
-from enums import EXPENSE_FUNCTIONAL_CATEGORIES
+from enums import (EXPENSE_CATEGORIES, EXPENSE_FUNCTIONAL_CATEGORIES, INVOICE_DIRECTION_VALUES,
+                   INVOICE_TYPE_VALUES, PAYMENT_METHOD_VALUES, VAT_FILING_TAXPAYER_TYPES)
 from domain.purchase_purpose import resolve_inventory_account_code
 from utils.price import without_tax_from, line_amount_from
 
@@ -623,7 +624,7 @@ def _invoice_face_data(arguments: dict) -> dict:
     if not invoice_no:
         raise invoice_input_error("invoice_no", "请填写真实票面票号，系统不自动生成")
     invoice_type = arguments.get("invoice_type")
-    if invoice_type not in ("ordinary", "special"):
+    if invoice_type not in INVOICE_TYPE_VALUES:
         raise invoice_input_error("invoice_type", "请按票面选择普通发票或专用发票")
     issue_date_str = arguments.get("issue_date")
     if not issue_date_str:
@@ -2108,7 +2109,7 @@ def list_invoices(arguments: dict) -> dict:
         import models
         from datetime import timedelta
         q = db.query(models.Invoice).filter(models.Invoice.account_id == aid)
-        if direction in ("out", "in"):
+        if direction in INVOICE_DIRECTION_VALUES:
             q = q.filter(models.Invoice.direction == direction)
         if date_from:
             q = q.filter(models.Invoice.issue_date_l1 >= _parse_date(date_from))
@@ -3304,8 +3305,8 @@ TOOL_TEMPLATES = [
                         },
                     },
                 },
-                "invoice_type": {"type": "string", "enum": ["ordinary", "special"], "description": "按票面填写：ordinary 普票 / special 专票"},
-                "payment_method": {"type": "string", "enum": ["company", "private_advance"], "default": "company", "description": "company=公司收款(借1002) / private_advance=个人垫付(借2241其他应付款)"},
+                "invoice_type": {"type": "string", "enum": list(INVOICE_TYPE_VALUES), "description": "按票面填写：ordinary 普票 / special 专票"},
+                "payment_method": {"type": "string", "enum": list(PAYMENT_METHOD_VALUES), "default": "company", "description": "company=公司收款(借1002) / private_advance=个人垫付(借2241其他应付款)"},
                 "notes": {"type": "string"},
                 "dry_run": {"type": "boolean", "default": False, "description": "True 仅预演金额, 不写库"},
             },
@@ -3429,8 +3430,8 @@ TOOL_TEMPLATES = [
                         },
                     },
                 },
-                "invoice_type": {"type": "string", "enum": ["ordinary", "special"], "description": "按票面填写：ordinary 普票 / special 专票"},
-                "payment_method": {"type": "string", "enum": ["company", "private_advance"], "default": "company", "description": "company=公司付款(贷2202应付账款) / private_advance=个人垫付(贷2241其他应付款)"},
+                "invoice_type": {"type": "string", "enum": list(INVOICE_TYPE_VALUES), "description": "按票面填写：ordinary 普票 / special 专票"},
+                "payment_method": {"type": "string", "enum": list(PAYMENT_METHOD_VALUES), "default": "company", "description": "company=公司付款(贷2202应付账款) / private_advance=个人垫付(贷2241其他应付款)"},
                 "purpose": {"type": "string", "enum": ["materials", "resale"], "default": "resale", "description": "采购用途: materials=维修/生产材料(借1403原材料) / resale=转售商品(借1405库存商品)。维修材料必须显式选 materials，不能默认当商品；不确定时先问用户"},
                 "notes": {"type": "string"},
                 "dry_run": {"type": "boolean", "default": False},
@@ -3451,12 +3452,12 @@ TOOL_TEMPLATES = [
         "inputSchema": {
             "type": "object",
             "properties": {
-                "category": {"type": "string", "enum": ["房租", "水电", "工资", "材料", "办公用品", "运费", "维修", "税金及附加", "所得税", "其他"]},
+                "category": {"type": "string", "enum": EXPENSE_CATEGORIES},
                 "amount": {"type": "number"},
                 "expense_date": {"type": "string", "description": "YYYY-MM-DD"},
                 "description": {"type": "string"},
                 "functional_category": {"type": "string", "enum": EXPENSE_FUNCTIONAL_CATEGORIES, "default": "管理费用"},
-                "payment_method": {"type": "string", "enum": ["company", "private_advance"], "default": "company", "description": "company=公司付款(贷2202) / private_advance=个人垫付(贷2241其他应付款)"},
+                "payment_method": {"type": "string", "enum": list(PAYMENT_METHOD_VALUES), "default": "company", "description": "company=公司付款(贷2202) / private_advance=个人垫付(贷2241其他应付款)"},
                 "dry_run": {"type": "boolean", "default": False},
             },
             "required": ["category", "amount", "expense_date"],
@@ -3541,7 +3542,7 @@ TOOL_TEMPLATES = [
             "type": "object",
             "properties": {
                 "period": {"type": "string", "description": "小规模 YYYY-QQ / 一般纳税人 YYYY-MM"},
-                "taxpayer_type": {"type": "string", "enum": ["small_scale", "general"], "description": "空则按期间格式解析（季度=小规模，月度=一般纳税人）"},
+                "taxpayer_type": {"type": "string", "enum": list(VAT_FILING_TAXPAYER_TYPES), "description": "空则按期间格式解析（季度=小规模，月度=一般纳税人）"},
                 "dry_run": {"type": "boolean", "default": False},
             },
             "required": ["period"],
@@ -3663,7 +3664,7 @@ TOOL_TEMPLATES = [
         "inputSchema": {
             "type": "object",
             "properties": {
-                "direction": {"type": "string", "enum": ["out", "in"], "description": "out 销项 / in 进项"},
+                "direction": {"type": "string", "enum": list(INVOICE_DIRECTION_VALUES), "description": "out 销项 / in 进项"},
                 "date_from": {"type": "string", "description": "YYYY-MM-DD (含)"},
                 "date_to": {"type": "string", "description": "YYYY-MM-DD (含)"},
                 "counterparty_name": {"type": "string", "description": "购销方名称模糊匹配"},
@@ -3938,7 +3939,7 @@ TOOL_TEMPLATES = [
             "properties": {
                 "taxpayer_type": {
                     "type": "string",
-                    "enum": ["small_scale", "general"],
+                    "enum": list(VAT_FILING_TAXPAYER_TYPES),
                     "description": "目标纳税人类型",
                 },
                 "effective_date": {
