@@ -26,6 +26,19 @@
             <el-tag :type="row.status_tag" size="small">{{ row.status_label }}</el-tag>
           </template>
         </el-table-column>
+        <el-table-column label="增值税（建议/实际）" width="170" align="right">
+          <template #default="{ row }">
+            <template v-if="row.status !== 'pending'">
+              <div>建议 {{ formatMoney(row.vat_suggested) }}</div>
+              <div v-if="row.vat_declared != null">
+                实际 {{ formatMoney(row.vat_declared) }}
+                <el-tag v-if="row.vat_diff !== '0.00'" type="warning" size="small">差 {{ row.vat_diff }}</el-tag>
+              </div>
+              <el-tag v-else type="warning" size="small">缺证待核</el-tag>
+            </template>
+            <span v-else>—</span>
+          </template>
+        </el-table-column>
         <el-table-column label="城建税" width="120" align="right">
           <template #default="{ row }">{{ formatMoney(row.urban_construction_tax) }}</template>
         </el-table-column>
@@ -45,8 +58,10 @@
             <span v-else>—</span>
           </template>
         </el-table-column>
-        <el-table-column label="操作" width="140" align="center">
+        <el-table-column label="操作" width="240" align="center">
           <template #default="{ row }">
+            <el-button v-if="row.status === 'pending'" size="small" type="primary" plain @click="openVatDeclare(row)">申报增值税</el-button>
+            <el-button v-else size="small" plain @click="openVatDeclare(row)">增值税订正</el-button>
             <el-button v-if="row.status === 'surcharge_declared'" size="small" plain disabled>已申报</el-button>
             <el-button v-else size="small" type="primary" plain @click="openEdit(row)">录入附加税</el-button>
           </template>
@@ -76,6 +91,33 @@
         <el-button type="primary" @click="handleSave" :loading="saving">确认录入</el-button>
       </template>
     </el-dialog>
+
+    <el-dialog v-model="vatDialogVisible" :title="vatForm.force ? '增值税订正（覆盖重建）' : '申报增值税'" width="540px" :close-on-click-modal="false">
+      <p class="vat-hint">
+        提交后系统锁定本期计算值作为建议值；如有实际申报数请直接录入，缴款将按实际申报数等额校验。
+        建议值与实际数的差异只展示、不自动调平。{{ vatForm.force ? '订正会覆盖重建本期申报快照。' : '' }}
+      </p>
+      <el-form :model="vatForm" label-width="0">
+        <FormGroup title="申报事实（可选录入，缺证留空）" color="primary">
+          <FormField label="所属期间" label-width="100px"><el-input :model-value="vatForm.period" disabled /></FormField>
+          <FormField label="实际申报应缴数" label-width="100px">
+            <el-input-number v-model="vatForm.declared_vat_l1" :precision="2" :min="0" :step="0.01"
+                             style="width:100%;" controls-position="right" placeholder="留空＝缺证" />
+          </FormField>
+          <FormField label="实际申报日期" label-width="100px">
+            <el-date-picker v-model="vatForm.declared_at" type="date" value-format="YYYY-MM-DD"
+                            placeholder="可留空" clearable style="width:100%;" />
+          </FormField>
+          <FormField label="证据来源" label-width="100px">
+            <el-input v-model="vatForm.source_evidence" placeholder="如：申报及缴款查询页（电子税务局）" clearable />
+          </FormField>
+        </FormGroup>
+      </el-form>
+      <template #footer>
+        <el-button @click="vatDialogVisible = false">取消</el-button>
+        <el-button type="primary" @click="handleVatSave" :loading="savingVat">{{ vatForm.force ? '确认订正' : '确认申报' }}</el-button>
+      </template>
+    </el-dialog>
   </div>
 </template>
 
@@ -85,7 +127,7 @@ import { ElMessage } from 'element-plus'
 import { formatMoney } from '../utils/format'
 import { handleError } from '../utils/errorHandler'
 import { useAccountAwareData } from '../composables/useAccountAwareData'
-import { getPendingDeclarations, getDeclarations, declareSurcharge } from '../api/taxDeclaration'
+import { getPendingDeclarations, getDeclarations, declareSurcharge, declareVAT } from '../api/taxDeclaration'
 import AccountingTip from '../components/AccountingTip.vue'
 import FormGroup from '../components/FormGroup.vue'
 import FormField from '../components/FormField.vue'
@@ -120,10 +162,16 @@ const tableData = computed(() => {
     if (p.status === 'vat_declared') { status_label = '待录入附加税'; status_tag = 'warning' }
     else if (p.status === 'surcharge_declared') { status_label = '已申报'; status_tag = 'success' }
     else { status_label = '待申报增值税'; status_tag = 'danger' }
+    // 增值税双轨：vat_payable_l1=系统建议，declared_vat_l1=实际申报数（差 0.01 类差异只展示）
+    const vat_suggested = d ? +(d.vat_payable_l1 ?? 0) : 0
+    const vat_declared = d && d.declared_vat_l1 != null ? +d.declared_vat_l1 : null
     return {
       period: p.period,
       period_range: `${(p.period_start || '').slice(0, 10)} ~ ${(p.period_end || '').slice(0, 10)}`,
       status: p.status, status_label, status_tag,
+      vat_suggested,
+      vat_declared,
+      vat_diff: vat_declared != null ? (vat_suggested - vat_declared).toFixed(2) : null,
       urban_construction_tax: d ? (+(d.urban_construction_tax_l1 ?? d.urban_construction_tax ?? d.surcharge_urban_construction_tax ?? 0)) : 0,
       education_surcharge: d ? (+(d.education_surcharge_l1 ?? d.education_surcharge ?? d.surcharge_education_surcharge ?? 0)) : 0,
       local_education_surcharge: d ? (+(d.local_education_surcharge_l1 ?? d.local_education_surcharge ?? d.surcharge_local_education_surcharge ?? 0)) : 0,
@@ -136,6 +184,40 @@ const tableData = computed(() => {
 const openEdit = (row) => {
   editForm.value = { period: row.period, urban_construction_tax: 0, education_surcharge: 0, local_education_surcharge: 0, notes: '', declared_at: null, source_evidence: '' }
   dialogVisible.value = true
+}
+
+// ── 增值税申报/订正（#133 双轨）──
+const vatDialogVisible = ref(false)
+const savingVat = ref(false)
+const vatForm = ref({ period: '', declared_vat_l1: null, declared_at: null, source_evidence: '', force: false })
+
+const openVatDeclare = (row) => {
+  vatForm.value = {
+    period: row.period,
+    declared_vat_l1: row.vat_declared != null ? row.vat_declared : null,
+    declared_at: null,
+    source_evidence: '',
+    force: row.status !== 'pending',
+  }
+  vatDialogVisible.value = true
+}
+
+const handleVatSave = async () => {
+  const f = vatForm.value
+  savingVat.value = true
+  try {
+    await declareVAT(f.period, {
+      declared_vat_l1: f.declared_vat_l1,
+      declared_at: f.declared_at,
+      source_evidence: f.source_evidence,
+    }, f.force)
+    ElMessage.success(f.declared_vat_l1 != null
+      ? `增值税申报成功（实际申报 ${f.declared_vat_l1.toFixed(2)} 元，已核实）`
+      : '增值税申报成功（未录入实际申报数，已标待核；缴款按系统建议值）')
+    vatDialogVisible.value = false
+    await refresh()
+  } catch (e) { handleError(e, { defaultMsg: '增值税申报失败' }) }
+  finally { savingVat.value = false }
 }
 
 const handleSave = async () => {
@@ -179,5 +261,10 @@ useAccountAwareData(fetchData)
 </script>
 
 <style scoped>
-/* 样式已集中到 global.css */
+.vat-hint {
+  color: var(--el-text-color-regular);
+  line-height: 1.6;
+  margin: 0 0 12px;
+  font-size: 13px;
+}
 </style>

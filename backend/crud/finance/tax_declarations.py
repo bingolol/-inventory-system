@@ -350,13 +350,21 @@ def load_declared_values(db: Session, account_id: int, period: str) -> dict:
 
 
 def declared_amount_for(db: Session, account_id: int, tax_type: str, period: str):
-    """返回 (申报快照 ID, 应缴金额)；未申报返回 (None, None)。"""
+    """返回 (申报快照 ID, 缴款基准金额)；未申报返回 (None, None)。
+
+    vat 双轨基准：有实际申报数（declared_vat_l1）按实际数等额校验；
+    缺证回落计算建议 vat_payable_l1，行为与引入前一致。
+    """
     if tax_type == "vat":
         row = db.query(VATDeclaration).filter(
             VATDeclaration.account_id == account_id,
             VATDeclaration.period == period,
         ).first()
-        return (row.id, _d(row.vat_payable_l1)) if row else (None, None)
+        if row is None:
+            return None, None
+        if row.declared_vat_l1 is not None:
+            return (row.id, _d(row.declared_vat_l1))
+        return (row.id, _d(row.vat_payable_l1))
     if tax_type == "surcharge":
         row = db.query(SurchargeDeclaration).filter(
             SurchargeDeclaration.account_id == account_id,
@@ -415,8 +423,20 @@ def _tax_debit_lines(db: Session, account_id: int, tax_type: str, period: str,
 
 
 def derive_tax_status(db: Session, account_id: int, tax_type: str, period: str) -> dict:
-    """申报状态由「快照 + 归属缴款」派生，不建状态表。"""
+    """申报状态由「快照 + 归属缴款」派生，不建状态表。
+
+    vat 并列建议与实际：declared_amount=缴款基准（实际优先），suggested_amount=计算建议
+    vat_payable_l1（差额可见、不自动调平）；其他税种无双轨事实，suggested_amount=None。
+    """
     snapshot_id, declared = declared_amount_for(db, account_id, tax_type, period)
+    suggested = None
+    if tax_type == "vat" and snapshot_id is not None:
+        row = db.query(VATDeclaration).filter(
+            VATDeclaration.account_id == account_id,
+            VATDeclaration.period == period,
+        ).first()
+        if row is not None:
+            suggested = _d(row.vat_payable_l1).quantize(Q2)
     paid = tax_paid_amount(db, account_id, tax_type, period)
     if snapshot_id is None:
         status = "未申报"
@@ -443,6 +463,7 @@ def derive_tax_status(db: Session, account_id: int, tax_type: str, period: str) 
         "period": period,
         "status": status,
         "declared_amount": declared,
+        "suggested_amount": suggested,
         "paid_amount": paid,
         "remaining_amount": remaining,
         "snapshot_id": snapshot_id,

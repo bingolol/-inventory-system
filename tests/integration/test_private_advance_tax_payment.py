@@ -204,10 +204,10 @@ def _move_lines(db, move_id):
     return [(account.code, line.debit_l2, line.credit_l2) for line, account in rows]
 
 
-def _tax_status(db):
+def _tax_status(db, period="2026-Q3"):
     from crud.finance.tax_declarations import derive_tax_status
     db.expire_all()
-    return derive_tax_status(db, 1, "vat", "2026-Q3")
+    return derive_tax_status(db, 1, "vat", period)
 
 
 def _assert_no_bank_transactions(db):
@@ -911,3 +911,72 @@ class TestSalaryPrivateAdvance:
         lines = _payment_lines(db, payment.id)
         assert ("2211", Decimal("100.00"), Decimal("0.00")) in lines
         assert ("2241", Decimal("0.00"), Decimal("100.00")) in lines
+
+
+class TestVATPaymentWithoutDeclaredAmount:
+    """#133 缺证回归：快照无实际申报数 → 缴款基准维持建议值 vat_payable_l1。"""
+
+    def test_payment_without_declared_amount_uses_suggestion(self, client, db):
+        """缺证回归：快照无实际申报数 → 仍按建议 71.29 校验，71.28 被拒。"""
+        bank_id = _seed_bank(client, Decimal("200"))
+        db.add(VATDeclaration(
+            account_id=1, period="2026-Q3", taxpayer_type="small_scale",
+            total_revenue_l1=Decimal("7128.72"), output_tax_l1=Decimal("71.28"),
+            input_tax_l1=Decimal("0"), vat_payable_l1=Decimal("71.29"),
+            carry_forward_l1=Decimal("0"),
+            period_start=date(2026, 7, 1), period_end=date(2026, 9, 30),
+        ))
+        db.commit()
+
+        wrong = _tax_payment(client, Decimal("71.28"), tax_period="2026-Q3")
+        assert wrong.status_code == 422, wrong.text
+        assert _error_code(wrong) == "TAX_PAYMENT_AMOUNT_MISMATCH", \
+            "无实际申报数时仍按建议值 71.29 等额校验"
+
+        ok = _tax_payment(client, Decimal("71.29"), tax_period="2026-Q3")
+        assert ok.status_code == 200, ok.text
+        assert _bank_balance(client, bank_id) == Decimal("128.71")
+
+        status = _tax_status(db)
+        assert status["status"] == "已缴清"
+        assert status["declared_amount"] == Decimal("71.29")
+        assert status["suggested_amount"] == Decimal("71.29")
+
+class TestVATPaymentWithDeclaredAmount:
+    """#133 缴款基准切换：有实际申报数（declared_vat_l1）→ 按实际数等额校验。"""
+
+    def test_payment_with_declared_amount_uses_actual(self, client, db):
+        """Golden：建议 71.29 vs 实际申报 71.28 → 按 71.28 等额通过，71.29 被拒；
+        缴清后重复缴款仍拦（一属期一笔不变）。"""
+        bank_id = _seed_bank(client, Decimal("200"))
+        db.add(VATDeclaration(
+            account_id=1, period="2026-Q1", taxpayer_type="small_scale",
+            total_revenue_l1=Decimal("7128.72"), output_tax_l1=Decimal("71.28"),
+            declared_vat_l1=Decimal("71.28"),
+            input_tax_l1=Decimal("0"), vat_payable_l1=Decimal("71.29"),
+            carry_forward_l1=Decimal("0"),
+            period_start=date(2026, 1, 1), period_end=date(2026, 3, 31),
+        ))
+        db.commit()
+
+        wrong = _tax_payment(client, Decimal("71.29"), tax_period="2026-Q1")
+        assert wrong.status_code == 422, wrong.text
+        assert _error_code(wrong) == "TAX_PAYMENT_AMOUNT_MISMATCH"
+        error_data = wrong.json().get("error", {}) or wrong.json().get("entity", {}).get("error", {})
+        assert Decimal(str(error_data["data"]["remaining"])) == Decimal("71.28"), \
+            "缴款基准应切换为实际申报数，差额不自动调平"
+
+        ok = _tax_payment(client, Decimal("71.28"), tax_period="2026-Q1")
+        assert ok.status_code == 200, ok.text
+        assert _bank_balance(client, bank_id) == Decimal("128.72")
+
+        status = _tax_status(db, period="2026-Q1")
+        assert status["status"] == "已缴清"
+        assert status["declared_amount"] == Decimal("71.28")
+        assert status["suggested_amount"] == Decimal("71.29")
+
+        # 同 payload 重放会命中自动幂等键返回原付款；换新幂等键的新缴款请求才走重复校验
+        duplicate = _tax_payment(client, Decimal("0.01"), tax_period="2026-Q1",
+                                 description="虚构增值税重复缴款尝试")
+        assert duplicate.status_code == 409, duplicate.text
+        assert _error_code(duplicate) == "DUPLICATE_TAX_PAYMENT"

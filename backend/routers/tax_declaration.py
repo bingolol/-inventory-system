@@ -43,7 +43,11 @@ def declare_vat(
     operator: str = Depends(get_operator),
     db: Session = Depends(get_db),
 ):
-    """提交 VAT 申报声明（锁定快照）"""
+    """提交 VAT 申报声明（锁定快照）
+
+    declared_vat_l1/declared_at/source_evidence 可选：实际申报数 + 证据来源 + 实际申报日期；
+    不传=缺证（declared_vat_l1 留空标待核），缴款基准回落计算建议值。传 force 覆盖重建。
+    """
     if force:
         existing = get_vat_declaration(db, account_id, body.period)
         if existing:
@@ -55,7 +59,10 @@ def declare_vat(
                 period_hash(body.period, "vat_xfer"), force=True,
             )
             log_op(db, account_id, "delete", "vat_declaration", existing.id,
-                 f"VAT 申报覆盖删除: 期间={body.period}", operator=operator)
+                 f"VAT 申报覆盖删除: 期间={body.period}, "
+                 f"旧建议={existing.vat_payable_l1}, "
+                 f"旧实际申报={existing.declared_vat_l1 if existing.declared_vat_l1 is not None else '未提供'}",
+                 operator=operator)
             db.delete(existing)
             db.flush()
 
@@ -65,6 +72,9 @@ def declare_vat(
             operator=operator,
             period=body.period,
             taxpayer_type=body.taxpayer_type,
+            declared_vat_l1=body.declared_vat_l1,
+            declared_at=body.declared_at,
+            source_evidence=body.source_evidence,
         ), db)
     return {"ok": True, "data": result}
 
@@ -365,6 +375,10 @@ def list_declarations(
             "period_end": d.period_end.isoformat() if d.period_end else None,
             "legacy_period": is_legacy_period(db, account_id, d),
             "vat_payable_l1": float(d.vat_payable_l1),
+            "declared_vat_l1": float(d.declared_vat_l1) if d.declared_vat_l1 is not None else None,
+            "vat_declared_at": d.declared_at.isoformat() if d.declared_at else None,
+            "vat_verification_status": d.verification_status,
+            "vat_source_evidence": d.source_evidence,
             "total_revenue_l1": float(d.total_revenue_l1),
             "snapshot_at": d.snapshot_at.isoformat() if d.snapshot_at else None,
             "surcharge_declared": sur is not None,

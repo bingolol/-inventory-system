@@ -593,6 +593,152 @@ class TestIdentityUnknownBlocks:
         assert "补录" in task["title"] + task["reason"]
 
 
+def _special_invoice(db, invoice_no, issue_date, revenue, rate, tax):
+    db.add(models.Invoice(
+        account_id=1, invoice_no=invoice_no, direction="out",
+        invoice_type="special", tax_rate_l1=rate,
+        amount_without_tax_l1=revenue, tax_amount_l1=tax,
+        amount_with_tax_l1=revenue + tax,
+        issue_date_l1=datetime.combine(issue_date, datetime.min.time()),
+        counterparty_name="虚构客户", seller_name="测试账本", buyer_name="虚构客户",
+    ))
+    db.commit()
+
+
+# Golden 案例（#133）：3 张 1% 专票，票面税额合计 71.28；
+# 小规模分段重算 7128.72×1%=71.2872 → ROUND_HALF_UP → 71.29，与票面合计差 0.01。
+GOLDEN_INVOICE_REVENUE = Decimal("2376.24")
+GOLDEN_INVOICE_TAX = Decimal("23.76")
+GOLDEN_TAX_TOTAL = Decimal("71.28")
+GOLDEN_SUGGESTED = Decimal("71.29")
+GOLDEN_DECLARED = Decimal("71.28")
+
+
+def _seed_golden_invoices(db):
+    for i in range(3):
+        _special_invoice(db, f"SPEC-GOLDEN-{i}", date(2026, 1, 10),
+                         GOLDEN_INVOICE_REVENUE, Decimal("0.01"), GOLDEN_INVOICE_TAX)
+
+
+class TestVATDeclaredFacts:
+    """#133 增值税申报事实双轨：实际申报数 + 来源 + 申报日期。
+
+    申报/重建入口可选录入实际申报数（declared_vat_l1）；系统计算值
+    vat_payable_l1 保留为建议值、不被覆盖。verified 按 declared_vat_l1
+    有无判定（缴款基准由它切换）；declared_at/source_evidence 是辅助证据。
+    """
+
+    def test_declare_with_actual_amount_keeps_suggestion(self, client, fresh_db):
+        """Golden：录入实际申报数 71.28 → 建议 71.29 不被覆盖，两值并列、已核实。"""
+        _seed_golden_invoices(fresh_db)
+        resp = client.post("/api/tax/declare?force=true", json={
+            "period": "2026-Q1", "taxpayer_type": "small_scale",
+            "declared_vat_l1": 71.28,
+            "declared_at": "2026-04-15",
+            "source_evidence": "申报及缴款查询页",
+        }, headers=HEADERS)
+        assert resp.status_code in (200, 201), resp.text
+        data = resp.json()["data"]
+        assert Decimal(str(data["vat_payable_l1"])) == GOLDEN_SUGGESTED, "系统计算值保留为建议值"
+        assert Decimal(str(data["declared_vat_l1"])) == GOLDEN_DECLARED, "实际申报数独立落库"
+        assert Decimal(str(data["output_tax_l1"])) == GOLDEN_TAX_TOTAL
+        assert data["verification_status"] == "verified"
+        assert data["declared_at"] == "2026-04-15T00:00:00"
+        assert data["source_evidence"] == "申报及缴款查询页"
+
+        rows = client.get("/api/tax/declarations", headers=HEADERS).json()
+        row = next(r for r in rows if r["period"] == "2026-Q1")
+        assert Decimal(str(row["vat_payable_l1"])) == GOLDEN_SUGGESTED
+        assert Decimal(str(row["declared_vat_l1"])) == GOLDEN_DECLARED
+        assert row["vat_declared_at"] == "2026-04-15T00:00:00"
+        assert row["vat_verification_status"] == "verified"
+        assert row["vat_source_evidence"] == "申报及缴款查询页"
+
+    def test_declare_without_actual_amount_stays_pending_and_legacy(self, client, fresh_db):
+        """缺证：declared_vat_l1 留空 + 待核，建议值照常锁定（现状回归）。"""
+        _seed_golden_invoices(fresh_db)
+        resp = client.post("/api/tax/declare?force=true", json={
+            "period": "2026-Q1", "taxpayer_type": "small_scale",
+        }, headers=HEADERS)
+        assert resp.status_code in (200, 201), resp.text
+        data = resp.json()["data"]
+        assert data["declared_vat_l1"] is None
+        assert data["verification_status"] == "pending"
+        assert data["declared_at"] is None
+        assert data["source_evidence"] == ""
+        assert Decimal(str(data["vat_payable_l1"])) == GOLDEN_SUGGESTED
+
+        row = fresh_db.query(models_finance.VATDeclaration).filter_by(
+            account_id=1, period="2026-Q1").one()
+        assert row.declared_vat_l1 is None
+        assert row.verification_status == "pending"
+        assert row.created_at is not None, "录入时间由 created_at 独立保留"
+
+    def test_declared_at_optional_when_amount_present(self, client, fresh_db):
+        """只填实际申报数：核实对象是数（verified），申报日期可空另行补录。"""
+        _seed_golden_invoices(fresh_db)
+        resp = client.post("/api/tax/declare?force=true", json={
+            "period": "2026-Q1", "taxpayer_type": "small_scale",
+            "declared_vat_l1": 71.28,
+            "source_evidence": "申报及缴款查询页",
+        }, headers=HEADERS)
+        assert resp.status_code in (200, 201), resp.text
+        data = resp.json()["data"]
+        assert data["verification_status"] == "verified"
+        assert data["declared_at"] is None
+        assert Decimal(str(data["declared_vat_l1"])) == GOLDEN_DECLARED
+
+    def test_status_row_pairs_suggestion_with_declared(self, client, fresh_db):
+        """申报状态并列建议与实际：declared_amount=实际（缴款基准），suggested_amount=建议。"""
+        _seed_golden_invoices(fresh_db)
+        client.post("/api/tax/declare?force=true", json={
+            "period": "2026-Q1", "taxpayer_type": "small_scale",
+            "declared_vat_l1": 71.28,
+        }, headers=HEADERS)
+        resp = client.get("/api/tax/declaration-status", params={
+            "period": "2026-Q1", "tax_type": "vat"}, headers=HEADERS)
+        assert resp.status_code == 200, resp.text
+        row = resp.json()[0]
+        assert Decimal(str(row["declared_amount"])) == GOLDEN_DECLARED
+        assert Decimal(str(row["suggested_amount"])) == GOLDEN_SUGGESTED
+        assert Decimal(str(row["remaining_amount"])) == GOLDEN_DECLARED
+        assert row["status"] == "已申报未缴"
+
+    def test_correction_legacy_q1_row_via_force_redeclare(self, client, fresh_db):
+        """存量订正路径（隔离库镜像真实行 71.29/缺证）：force 重发带实际数 71.28+来源，
+        重建后建议 71.29 与实际 71.28 并列、差异可见、不自动调平。"""
+        _seed_golden_invoices(fresh_db)
+        fresh_db.add(models_finance.VATDeclaration(
+            account_id=1, period="2026-Q1", taxpayer_type="small_scale",
+            total_revenue_l1=Decimal("7128.72"), output_tax_l1=Decimal("71.28"),
+            output_tax_semantics="invoice_tax_total",
+            input_tax_l1=Decimal("0.00"), vat_payable_l1=Decimal("71.29"),
+            carry_forward_l1=Decimal("0.00"),
+            period_start=date(2026, 1, 1), period_end=date(2026, 3, 31),
+            snapshot_at=datetime(2026, 4, 7, 9, 0), created_at=datetime(2026, 4, 7, 9, 0),
+        ))
+        fresh_db.commit()
+
+        resp = client.post("/api/tax/declare?force=true", json={
+            "period": "2026-Q1", "taxpayer_type": "small_scale",
+            "declared_vat_l1": 71.28,
+            "declared_at": "2026-04-15",
+            "source_evidence": "申报及缴款查询页",
+        }, headers=HEADERS)
+        assert resp.status_code in (200, 201), resp.text
+        data = resp.json()["data"]
+        assert Decimal(str(data["vat_payable_l1"])) == GOLDEN_SUGGESTED
+        assert Decimal(str(data["declared_vat_l1"])) == GOLDEN_DECLARED
+        assert data["verification_status"] == "verified"
+
+        fresh_db.expire_all()
+        rows = fresh_db.query(models_finance.VATDeclaration).filter_by(
+            account_id=1, period="2026-Q1").all()
+        assert len(rows) == 1, "force 重发替换存量行，不新增"
+        assert rows[0].declared_vat_l1 == GOLDEN_DECLARED
+        assert rows[0].vat_payable_l1 == GOLDEN_SUGGESTED
+
+
 def _declare_surcharge(client, period="2026-Q2", **extra):
     body = {
         "period": period,
