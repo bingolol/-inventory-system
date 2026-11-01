@@ -21,8 +21,8 @@ from crud.finance.tax_declarations import derive_tax_status
 from services.taxpayer_history import identity_segments
 from services.vat_periods import declaration_periods_for_window, is_legacy_period
 from utils.period import (
-    month_period_to_quarter, month_start, next_month_start, next_quarter_start,
-    parse_period_bounds, quarter_start,
+    month_period_of, month_period_to_quarter, month_start, next_month_start,
+    next_quarter_start, parse_period_bounds, quarter_period_of, quarter_start,
 )
 from models_finance import IncomeTaxDeclaration, SurchargeDeclaration
 from schemas.finance import (
@@ -264,8 +264,7 @@ def _year_periods(db: Session, account_id: int, today: date):
             overlap_start = max(segment_start, cursor)
             overlap_end = min(segment_end, boundary)
             if overlap_start < overlap_end and overlap_start <= today:
-                label = (f"{cursor.year}-Q{(cursor.month - 1) // 3 + 1}" if is_small
-                         else f"{cursor.year}-{cursor.month:02d}")
+                label = (quarter_period_of(cursor) if is_small else month_period_of(cursor))
                 item = {
                     "period": label,
                     "period_start": overlap_start,

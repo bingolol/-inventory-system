@@ -26,6 +26,8 @@ from reports.definitions.balance_sheet import BALANCE_SHEET
 from crud.finance._snapshot import LedgerSnapshot
 from operation_result import EntityType
 from utils import end_of_day
+from utils.period import (parse_quarter, quarter_month_periods, quarter_of_month,
+                          quarter_period, quarter_start_date, validate_period)
 import models_finance
 
 
@@ -121,14 +123,12 @@ def _read_vat_applicable(query: dict) -> dict:
         # 主体类型变更后回溯历史期间时不能沿用当前账本类型。
         is_quarterly = "Q" in period
         if is_quarterly:  # 2026-Q2
-            year_str, q_str = period.split("-")
-            q_num = int(q_str[1:])
-            ref_date = date(int(year_str), (q_num - 1) * 3 + 1, 1)
+            year, q_num = parse_quarter(period)
+            ref_date = quarter_start_date(year, q_num)
         else:  # 2026-06
-            year_str, m_str = period.split("-")
-            month = int(m_str)
-            q_num = (month - 1) // 3 + 1
-            ref_date = date(int(year_str), month, 1)
+            year, month = validate_period(period)
+            q_num = quarter_of_month(month)
+            ref_date = date(year, month, 1)
 
         profile = load_profile(db, account_id, ref_date=ref_date)
         taxpayer_type = profile.vat_type
@@ -137,9 +137,9 @@ def _read_vat_applicable(query: dict) -> dict:
         if is_quarterly:
             q_periods = [period]
         elif taxpayer_type == "small_scale":
-            q_periods = [f"{year_str}-Q{q_num}"]
+            q_periods = [quarter_period(year, q_num)]
         else:
-            q_periods = [f"{year_str}-{m:02d}" for m in range((q_num-1)*3+1, q_num*3+1)]
+            q_periods = quarter_month_periods(year, q_num)
         facts = load_vat_facts(ref_date)
         policy = resolve_small_scale_vat_policy(ref_date) if taxpayer_type == "small_scale" else None
 

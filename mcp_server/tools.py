@@ -39,6 +39,8 @@ from operation_result import EntityType
 from policy.surcharge_facts import (EDU_SURCHARGE_QUARTERLY_EXEMPTION, is_edu_surcharge_exempt,
                                     load_surcharge_facts)
 from utils import Q2
+from utils.period import (month_period_of, month_period_to_quarter, parse_quarter,
+                          quarter_period_of, quarter_start_date, validate_period)
 from utils.price import MONEY_TOLERANCE, without_tax_from, line_amount_from
 
 from . import tool_dispatcher
@@ -1673,11 +1675,11 @@ def declare_surcharge(arguments: dict) -> dict:
         from policy.entity_profile import load_profile
         # 建议值按所属期画像取身份，主体类型变更后回溯历史期间不失真。
         if "Q" in period:
-            year_str, q_str = period.split("-")
-            ref_date = date(int(year_str), (int(q_str[1:]) - 1) * 3 + 1, 1)
+            year, q_num = parse_quarter(period)
+            ref_date = quarter_start_date(year, q_num)
         else:
-            year_str, m_str = period.split("-")
-            ref_date = date(int(year_str), int(m_str), 1)
+            year, month = validate_period(period)
+            ref_date = date(year, month, 1)
         profile = load_profile(db, aid, ref_date=ref_date)
         surcharge_halved_l3 = bool(profile.surcharge_halved_l3)
         # 查当期 VAT 申报的 vat_payable_l1
@@ -1696,10 +1698,8 @@ def declare_surcharge(arguments: dict) -> dict:
         if "Q" in period:
             q_periods = [period]
         else:
-            year_str, m_str = period.split("-")
-            month = int(m_str)
-            q_num = (month - 1) // 3 + 1
-            q_periods = [f"{year_str}-Q{q_num}"] if taxpayer_type == "small_scale" else [period]
+            q_periods = ([month_period_to_quarter(period)]
+                         if taxpayer_type == "small_scale" else [period])
         q_vats = db.query(VATDeclaration).filter(
             VATDeclaration.account_id == aid,
             VATDeclaration.period.in_(q_periods),
@@ -2488,15 +2488,12 @@ def _check_reverse_status(entity_type: str, entity_id: int) -> dict:
             # 检查是否已申报 VAT
             issue_period = None
             if inv.issue_date_l1:
-                m = inv.issue_date_l1.month
-                y = inv.issue_date_l1.year
                 # 推算申报 period (小规模按季, 一般按月)
                 acc = db.query(models.Account).filter(models.Account.id == aid).first()
                 if acc and acc.taxpayer_type_l3 == "small_scale":
-                    q = (m - 1) // 3 + 1
-                    issue_period = f"{y}-Q{q}"
+                    issue_period = quarter_period_of(inv.issue_date_l1)
                 else:
-                    issue_period = f"{y}-{m:02d}"
+                    issue_period = month_period_of(inv.issue_date_l1)
             if issue_period:
                 vat_decl = db.query(VATDeclaration).filter(
                     VATDeclaration.account_id == aid,

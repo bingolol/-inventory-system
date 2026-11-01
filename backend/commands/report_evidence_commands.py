@@ -12,6 +12,7 @@ from services.report_versions import load_version
 from services.report_evidence import evidence_detail, load_evidence
 from services.report_evidence_reader import read_evidence
 from errors import BusinessError, ErrorCode
+from utils.period import quarter_of_date
 from events import emit
 from schemas.report_evidence import ArchiveRecordInput, ReviewReportEvidence, DeclareReportSubmission, parse_evidence_input
 from sqlalchemy.exc import IntegrityError
@@ -95,7 +96,7 @@ class ReviewReportEvidenceHandler(CommandHandler):
         else:
             invalid('该资料类型不支持外部回执核对')
         quarters = [row.quarter for row in data.asset_quarters]
-        if len(quarters) != len(set(quarters)) or any(quarter > (int(version.period_end[5:7]) - 1) // 3 + 1 for quarter in quarters):
+        if len(quarters) != len(set(quarters)) or any(quarter > quarter_of_date(date.fromisoformat(version.period_end)) for quarter in quarters):
             invalid('季度重复或超出所选版本所属期')
         if evidence.kind != 'historical_report' and (data.asset_quarters or data.tax_metrics is not None):
             invalid('资产和所得税报表金额须在历史报表资料中核对，不混入回执结果')

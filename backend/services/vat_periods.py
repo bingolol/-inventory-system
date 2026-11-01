@@ -7,7 +7,8 @@ import models
 from enums import TaxpayerType
 from errors import BusinessError, ErrorCode
 from services.taxpayer_history import identity_segments
-from utils.period import month_start, next_month_start, vat_calendar_window
+from utils.period import (month_period_of, month_start, next_month_start,
+                          quarter_period_of, vat_calendar_window)
 
 _VAT_IDENTITY_TYPES = (TaxpayerType.SMALL_SCALE, TaxpayerType.GENERAL)
 
@@ -81,11 +82,11 @@ def declaration_periods_for_window(db: Session, account_id: int,
     for segment_start, segment_end, taxpayer_type, _record in identity_segments(
             db, account, start, end_exclusive):
         if taxpayer_type == TaxpayerType.SMALL_SCALE:
-            labels.append(f"{segment_start.year}-Q{(segment_start.month - 1) // 3 + 1}")
+            labels.append(quarter_period_of(segment_start))
             continue
         cursor = month_start(segment_start)
         while cursor < segment_end:
-            labels.append(f"{cursor.year}-{cursor.month:02d}")
+            labels.append(month_period_of(cursor))
             cursor = next_month_start(cursor)
     periods: dict[str, dict] = {}
     for label in dict.fromkeys(labels):
