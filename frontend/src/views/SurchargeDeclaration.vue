@@ -38,6 +38,13 @@
         <el-table-column label="合计" width="120" align="right">
           <template #default="{ row }"><span style="font-weight:700;">{{ formatMoney(row.total) }}</span></template>
         </el-table-column>
+        <el-table-column label="申报日期" width="130">
+          <template #default="{ row }">
+            <template v-if="row.declared_at">{{ row.declared_at.slice(0, 10) }}</template>
+            <el-tag v-else-if="row.status === 'surcharge_declared'" type="warning" size="small">待核</el-tag>
+            <span v-else>—</span>
+          </template>
+        </el-table-column>
         <el-table-column label="操作" width="140" align="center">
           <template #default="{ row }">
             <el-button v-if="row.status === 'surcharge_declared'" size="small" plain disabled>已申报</el-button>
@@ -55,6 +62,13 @@
           <FormField label="教育费附加" label-width="100px"><el-input-number v-model="editForm.education_surcharge" :precision="2" :min="0" :step="0.01" style="width:100%;" controls-position="right" /></FormField>
           <FormField label="地方教育附加" label-width="100px"><el-input-number v-model="editForm.local_education_surcharge" :precision="2" :min="0" :step="0.01" style="width:100%;" controls-position="right" /></FormField>
           <FormField label="备注" label-width="100px"><el-input v-model="editForm.notes" type="textarea" :rows="2" /></FormField>
+          <FormField label="实际申报日期" label-width="100px">
+            <el-date-picker v-model="editForm.declared_at" type="date" value-format="YYYY-MM-DD"
+                            placeholder="缺证可留空，将标为待核" clearable style="width:100%;" />
+          </FormField>
+          <FormField label="证据来源" label-width="100px">
+            <el-input v-model="editForm.source_evidence" placeholder="如：申报查询页（电子税务局）" clearable />
+          </FormField>
         </FormGroup>
       </el-form>
       <template #footer>
@@ -89,6 +103,8 @@ const editForm = ref({
   education_surcharge: 0,
   local_education_surcharge: 0,
   notes: '',
+  declared_at: null,
+  source_evidence: '',
 })
 
 const pendingCount = computed(() => pending.value.filter(p => !p.surcharge_declared).length)
@@ -112,12 +128,13 @@ const tableData = computed(() => {
       education_surcharge: d ? (+(d.education_surcharge_l1 ?? d.education_surcharge ?? d.surcharge_education_surcharge ?? 0)) : 0,
       local_education_surcharge: d ? (+(d.local_education_surcharge_l1 ?? d.local_education_surcharge ?? d.surcharge_local_education_surcharge ?? 0)) : 0,
       total: d ? (+(d.total || d.surcharge_total || 0)) : 0,
+      declared_at: d ? (d.surcharge_declared_at || null) : null,
     }
   })
 })
 
 const openEdit = (row) => {
-  editForm.value = { period: row.period, urban_construction_tax: 0, education_surcharge: 0, local_education_surcharge: 0, notes: '' }
+  editForm.value = { period: row.period, urban_construction_tax: 0, education_surcharge: 0, local_education_surcharge: 0, notes: '', declared_at: null, source_evidence: '' }
   dialogVisible.value = true
 }
 
@@ -136,8 +153,10 @@ const handleSave = async () => {
       education_surcharge_l1: f.education_surcharge,
       local_education_surcharge_l1: f.local_education_surcharge,
       notes: f.notes,
+      declared_at: f.declared_at,
+      source_evidence: f.source_evidence,
     })
-    ElMessage.success('附加税录入成功')
+    ElMessage.success(f.declared_at ? '附加税录入成功（已核实）' : '附加税录入成功（未提供申报日期，已标待核）')
     dialogVisible.value = false
     await refresh()
   } catch (e) { handleError(e, { defaultMsg: '附加税录入失败' }) }

@@ -12,6 +12,9 @@ export const declareSurcharge = (period, data) => api.post('/tax/surcharge-decla
   education_surcharge_l1: data.education_surcharge_l1,
   local_education_surcharge_l1: data.local_education_surcharge_l1,
   notes: data.notes || '',
+  // 实际申报日期（可空=缺证，后端留空并标待核）与证据来源（#132）
+  declared_at: data.declared_at || null,
+  source_evidence: data.source_evidence || '',
 })
 export const declareIncomeTax = (period, data) => api.post('/tax/income-tax-declaration', {
   period,
