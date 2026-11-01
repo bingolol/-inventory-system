@@ -10,6 +10,8 @@ from decimal import Decimal
 from enum import Enum, auto
 from typing import Callable, Dict, List, Optional
 
+from utils.price import MONEY_TOLERANCE
+
 # ═══════════════════════════════════════════════════════════════
 # 公式类型
 # ═══════════════════════════════════════════════════════════════
@@ -97,7 +99,7 @@ class Check:
     op: str            # "==" | "!="
     right: List[str]
     desc: str = ""
-    tolerance: Decimal = Decimal("0.01")
+    tolerance: Decimal = MONEY_TOLERANCE
 
 
 # ═══════════════════════════════════════════════════════════════

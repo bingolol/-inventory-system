@@ -34,6 +34,7 @@ from services.knowledge_rules import describe_rule_refs
 from services.report_metrics import review_history_rows
 from services.report_versions import current_report
 from utils import _d, Q2, end_of_day
+from utils.price import MONEY_TOLERANCE
 from account_codes import ACCUMULATED_DEPRECIATION, ADMINISTRATIVE_EXPENSES, ASSET_DISPOSAL_GAINS, CITY_CONSTRUCTION_TAX_PAYABLE, CONSUMPTION_TAX_PAYABLE, EDUCATION_SURCHARGE_PAYABLE, ENVIRONMENTAL_PROTECTION_TAX_PAYABLE, FINANCIAL_EXPENSES, IIT_PAYABLE, INCOME_TAX_EXPENSE, INCOME_TAX_PAYABLE, INVENTORY_GOODS, LAND_VALUE_ADDED_TAX_PAYABLE, LOCAL_EDUCATION_SURCHARGE_PAYABLE, MAIN_BUSINESS_COST, MAIN_BUSINESS_INCOME, NON_OPERATING_EXPENSES, NON_OPERATING_INCOME, OTHER_BUSINESS_INCOME, OTHER_PAYABLES, PROFIT_DISTRIBUTION, PROFIT_FOR_YEAR, PROPERTY_TAX_PAYABLE, RAW_MATERIALS, RESOURCE_TAX_PAYABLE, RETAINED_EARNINGS, SELLING_EXPENSES, STAMP_DUTY_PAYABLE, TAXES_AND_SURCHARGES_EXPENSE, TAX_LATE_FEE_EXPENSE, TAX_SURCHARGE_CITY_CONSTRUCTION, TAX_SURCHARGE_CONSUMPTION, TAX_SURCHARGE_EDUCATION, TAX_SURCHARGE_ENVIRONMENTAL, TAX_SURCHARGE_LAND_VALUE_ADDED, TAX_SURCHARGE_LOCAL_EDUCATION, TAX_SURCHARGE_PROPERTY, TAX_SURCHARGE_RESOURCE, TAX_SURCHARGE_STAMP_DUTY, TAX_SURCHARGE_URBAN_LAND_USE, TAX_SURCHARGE_VEHICLE_AND_VESSEL, URBAN_LAND_USE_TAX_PAYABLE, VAT_INPUT, VAT_OUTPUT, VAT_SMALL_SCALE, VAT_UNPAID, VAT_UNPAID_TRANSFER, VEHICLE_AND_VESSEL_TAX_PAYABLE
 from operation_result import EntityType
 
@@ -312,7 +313,7 @@ def _components_balance_sheet(db: Session, sn: LedgerSnapshot, statement: str, l
             continue
         gap = (raw - value).quantize(Q2)
         # 只兜四舍五入尾差；超过分位的口径差按原样展示，不按比例虚构金额。
-        if abs(gap) <= Decimal('0.01'):
+        if abs(gap) <= MONEY_TOLERANCE:
             scale = Decimal('1') if gap == 0 else value / raw
             for aml_id, amount in _scale_amounts(field_amounts, scale, value).items():
                 amounts[aml_id] += amount
@@ -524,7 +525,7 @@ def _components_income_statement(db: Session, sn: LedgerSnapshot, statement: str
                 gap = (raw - row_amount).quantize(Q2)
                 # 只兜四舍五入尾差；超过分位的口径差按原样展示，
                 # 覆盖率标 partial 并给出未解释差额，不按比例虚构金额。
-                if abs(gap) <= Decimal('0.01'):
+                if abs(gap) <= MONEY_TOLERANCE:
                     key_amounts = _scale_amounts(key_amounts, row_amount / raw, row_amount)
         _merge_amounts(amounts, key_amounts)
     return _group_amounts(db, amounts)

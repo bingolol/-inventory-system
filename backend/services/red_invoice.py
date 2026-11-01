@@ -10,6 +10,7 @@ from domain.line_tax import LineTax, summarize_lines
 from errors import BusinessError, ErrorCode
 from services.accounting_periods import is_period_closed, period_label
 from utils import Q2
+from utils.price import HALF_CENT_THRESHOLD, MONEY_TOLERANCE
 from operation_result import EntityType
 from enums import (CHANGE_TYPES_NEEDING_CHANGE_DATE, InvoiceChangeType, RED_INVOICE_CHANGE_TYPES)
 
@@ -137,8 +138,8 @@ def invoice_red_summary(db: Session, invoice) -> dict:
     remaining_gross = max(original_gross - applied_gross, Decimal("0"))
     if not effective:
         status = "none"
-    elif (remaining_net <= Decimal("0.01") and remaining_tax <= Decimal("0.01")
-          and remaining_gross <= Decimal("0.01")):
+    elif (remaining_net <= MONEY_TOLERANCE and remaining_tax <= MONEY_TOLERANCE
+          and remaining_gross <= MONEY_TOLERANCE):
         status = "full"
     else:
         status = "partial"
@@ -187,9 +188,9 @@ def red_covers_original(db: Session, original_invoice) -> bool:
         red_tax = sum((abs(_d(red.tax_amount_l1)) for red in reds), Decimal("0"))
         red_net = sum((abs(_d(red.amount_without_tax_l1)) for red in reds), Decimal("0"))
         return (
-            red_gross + Decimal("0.01") >= abs(_d(original_invoice.amount_with_tax_l1))
-            and red_tax + Decimal("0.01") >= abs(_d(original_invoice.tax_amount_l1))
-            and red_net + Decimal("0.01") >= abs(_d(original_invoice.amount_without_tax_l1))
+            red_gross + MONEY_TOLERANCE >= abs(_d(original_invoice.amount_with_tax_l1))
+            and red_tax + MONEY_TOLERANCE >= abs(_d(original_invoice.tax_amount_l1))
+            and red_net + MONEY_TOLERANCE >= abs(_d(original_invoice.amount_without_tax_l1))
         )
     for item in original_items:
         current = totals.get(item.id, {})
@@ -201,7 +202,7 @@ def red_covers_original(db: Session, original_invoice) -> bool:
             ("gross", item.amount_with_tax_l1),
         ):
             if original_value is not None and (
-                    _d(current.get(key)) + Decimal("0.01") < abs(_d(original_value))):
+                    _d(current.get(key)) + MONEY_TOLERANCE < abs(_d(original_value))):
                 return False
     return True
 
@@ -423,7 +424,7 @@ def prepare_red_invoice(
             ("税额", prior["tax"], abs(value.tax), abs(_d(original_tax))),
             ("含税", prior["gross"], abs(value.gross), abs(_d(original_gross))),
         ):
-            if prior_amount + current_amount > original_amount + Decimal("0.01"):
+            if prior_amount + current_amount > original_amount + MONEY_TOLERANCE:
                 raise BusinessError(
                     code=ErrorCode.RED_INVOICE_EXCEEDS_ORIGINAL,
                     data={"line": index, "detail": (
@@ -437,7 +438,7 @@ def prepare_red_invoice(
             expected_gross = (
                 abs(_d(original_gross)) * cumulative_qty / orig_qty).quantize(Q2, rounding=ROUND_HALF_UP)
             expected_current_gross = (expected_gross - prior["gross"]).quantize(Q2)
-            if (abs(value.gross) - expected_current_gross).copy_abs() > Decimal("0.01"):
+            if (abs(value.gross) - expected_current_gross).copy_abs() > MONEY_TOLERANCE:
                 pending_reasons.append(
                     f"红字发票第 {index} 行金额 {abs(value.gross)} 与原行累计含税 "
                     f"{expected_current_gross} 差异待核，不修改红票数字")
@@ -478,7 +479,7 @@ def prepare_red_invoice(
     if (original_invoice.related_order_type == EntityType.PURCHASE_ORDER.value
             and change_type == "allowance"):
         net_total = sum((abs(row["line_net"]) for row in normalized), Decimal("0"))
-        if net_total > Decimal("0.005"):
+        if net_total > HALF_CENT_THRESHOLD:
             pending_reasons.append(
                 f"采购折让含不含税净额 {net_total.quantize(Q2)}，"
                 "需按原采购行、库存和出库记录分配，待处理、尚未入账")

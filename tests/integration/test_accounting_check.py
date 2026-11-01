@@ -1,8 +1,15 @@
 """集成测试：会计准则检查 (routers/accounting_check.py)"""
 from datetime import date, datetime
+from decimal import Decimal
 
 import pytest
 
+import models
+import models_finance
+from crud.finance.tax_declarations import (
+    declared_amount_for, load_declared_values, resolve_declaration_periods,
+)
+from engine_tax_check import TaxCheckEngine
 from helpers import make_headers
 
 HEADERS = make_headers()
@@ -263,3 +270,136 @@ class TestCheckCashFlow:
         assert resp.status_code == 200
         data = resp.json()
         assert "valid" in data
+
+
+# ═══ #157 税务核对外部对照基准跟随增值税实际申报数 ═══
+# Golden（与 #133 同源）：3 张 1% 专票票面税额合计 71.28；
+# 小规模分段重算 7128.72×1%=71.2872 → ROUND_HALF_UP → 71.29（建议值）。
+# 真实 2026-Q1 快照：建议 71.29 / 实际申报 71.28（verified）。
+# 核对装载（load_declared_values）必须跟随实际申报数，
+# 与缴款基准（declared_amount_for）同口径，否则外部填 71.28 会报 0.01 差异。
+GOLDEN_SUGGESTED = Decimal("71.29")
+GOLDEN_DECLARED = Decimal("71.28")
+
+
+def _seed_golden_vat_row(db, declared_vat_l1):
+    """隔离库镜像真实 2026-Q1 增值税快照行（declared_vat_l1=None 表示缺证）。"""
+    row = db.query(models_finance.VATDeclaration).filter_by(
+        account_id=1, period="2026-Q1").one_or_none()
+    if row is None:
+        row = models_finance.VATDeclaration(
+            account_id=1, period="2026-Q1", taxpayer_type="small_scale",
+            total_revenue_l1=Decimal("7128.72"), output_tax_l1=Decimal("71.28"),
+            input_tax_l1=Decimal("0"), vat_payable_l1=GOLDEN_SUGGESTED,
+            declared_vat_l1=declared_vat_l1,
+            carry_forward_l1=Decimal("0"),
+            period_start=date(2026, 1, 1), period_end=date(2026, 3, 31),
+            verification_status="verified" if declared_vat_l1 is not None else "pending",
+            snapshot_at=datetime(2026, 4, 7, 9, 0), created_at=datetime(2026, 4, 7, 9, 0),
+        )
+        db.add(row)
+        db.commit()
+    return row
+
+
+def _seed_golden_invoices(db):
+    """3 张 1% 专票：销售额合计 7128.72、票面税额合计 71.28。"""
+    for i in range(3):
+        db.add(models.Invoice(
+            account_id=1, invoice_no=f"SPEC-GOLDEN-{i}", direction="out",
+            invoice_type="special", tax_rate_l1=Decimal("0.01"),
+            amount_without_tax_l1=Decimal("2376.24"), tax_amount_l1=Decimal("23.76"),
+            amount_with_tax_l1=Decimal("2400.00"),
+            issue_date_l1=datetime(2026, 1, 10),
+            counterparty_name="虚构客户", seller_name="测试账本", buyer_name="虚构客户",
+        ))
+    db.commit()
+
+
+def _ledger_line(db, code, day, debit=None, credit=None):
+    """在测试账簿记一笔最简分录行（与 tests/unit/test_tax_declaration_periods.py 同款）。"""
+    ledger = db.query(models_finance.Ledger).filter_by(code="test").one()
+    account = db.query(models_finance.LedgerAccount).filter_by(
+        ledger_id=ledger.id, code=code).one()
+    move = models_finance.AccountMove(
+        ledger_id=ledger.id, name=f"TEST-157-{day.isoformat()}-{code}",
+        move_type="test", date_l1=day, state="posted",
+    )
+    db.add(move)
+    db.flush()
+    db.add(models_finance.AccountMoveLine(
+        move_id=move.id, ledger_account_id=account.id,
+        debit_l2=debit or Decimal("0"), credit_l2=credit or Decimal("0"),
+        amount_residual_l2=debit or credit or Decimal("0"),
+    ))
+    db.commit()
+
+
+def _check(result, key):
+    return next(c for c in result["checks"] if c["key"] == key)
+
+
+class TestVatCheckBaselinePrefersDeclared:
+    """#157：核对装载 vat 双轨——有实际申报数（declared_vat_l1）取实际数。"""
+
+    def test_load_declared_values_prefers_actual(self, db):
+        _seed_golden_vat_row(db, GOLDEN_DECLARED)
+
+        declared = load_declared_values(db, 1, "2026-03")
+
+        assert declared["unpaid_vat"] == GOLDEN_DECLARED
+        assert declared["vat_payable_l1"] == GOLDEN_DECLARED
+
+    def test_baseline_matches_payment_basis(self, db):
+        """一致性断言：同一快照下核对装载值 == 缴款基准（declared_amount_for）。"""
+        _seed_golden_vat_row(db, GOLDEN_DECLARED)
+
+        vat_period, _ = resolve_declaration_periods(db, 1, "2026-03")
+        loaded = load_declared_values(db, 1, "2026-03")["vat_payable_l1"]
+        _, basis = declared_amount_for(db, 1, "vat", vat_period)
+
+        assert loaded == basis == GOLDEN_DECLARED
+
+    def test_check_uses_actual_declared_amount(self, db):
+        """2026-Q1 场景：快照镜像真实行，账面按实际数 71.28 转出未交增值税
+        → snapshot 核对装载 71.28、增值税两项 diff=0 通过（外部填 71.28 核对通过）。"""
+        _seed_golden_vat_row(db, GOLDEN_DECLARED)
+        _seed_golden_invoices(db)
+        _ledger_line(db, "222107", date(2026, 3, 15), credit=GOLDEN_DECLARED)
+        _ledger_line(db, "222106", date(2026, 3, 15), debit=GOLDEN_DECLARED)
+
+        result = TaxCheckEngine(db, 1).execute("2026-03")
+
+        unpaid = _check(result, "unpaid_vat")
+        assert unpaid["declared_exact"] == "71.28", "外部对照基准应装载实际申报数，不是建议值"
+        assert unpaid["diff_exact"] == "0.00"
+        assert unpaid["passed"] is True
+        transfer = _check(result, "vat_payable_l1")
+        assert transfer["declared_exact"] == "71.28"
+        assert transfer["diff_exact"] == "0.00"
+        assert transfer["passed"] is True
+        # 发票侧（销售额/销项税额）与快照对齐，确认场景无其他噪声
+        assert _check(result, "sales")["passed"] is True
+        assert _check(result, "output_vat")["passed"] is True
+
+
+class TestVatCheckBaselineFallbackRegression:
+    """#157 回归：缺证（declared_vat_l1 为 NULL）回落计算建议值，行为不变。"""
+
+    def test_load_falls_back_to_suggestion(self, db):
+        _seed_golden_vat_row(db, None)
+
+        declared = load_declared_values(db, 1, "2026-03")
+
+        assert declared["unpaid_vat"] == GOLDEN_SUGGESTED
+        assert declared["vat_payable_l1"] == GOLDEN_SUGGESTED
+
+    def test_baseline_matches_payment_basis_without_evidence(self, db):
+        """一致性断言（缺证侧）：回落值与缴款基准回落值相同。"""
+        _seed_golden_vat_row(db, None)
+
+        vat_period, _ = resolve_declaration_periods(db, 1, "2026-03")
+        loaded = load_declared_values(db, 1, "2026-03")["vat_payable_l1"]
+        _, basis = declared_amount_for(db, 1, "vat", vat_period)
+
+        assert loaded == basis == GOLDEN_SUGGESTED

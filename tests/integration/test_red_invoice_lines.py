@@ -574,3 +574,24 @@ def test_cross_period_return_posts_at_change_date(client, db):
         StockMove.source_type == 'purchase_order_reversal',
     ).one()
     assert stock.move_date_l1.date() == date(2026, 1, 10)
+
+
+def test_red_line_tail_diff_one_cent_accepted_two_cents_rejected(client, db):
+    """红冲累计金额尾差边界（#145）：超原行一分内放行，二分即拒。
+
+    expected 判定取自替换前 `Decimal("0.01")` 字面量的行为，
+    换命名常量不得让原本可开的红票翻成超范围，也不得放行真实超冲。
+    """
+    _switch_to_general(client)
+    original, _ = _purchase_invoice(client, db)
+
+    tail = _red_items(original, [(0, 2, '-200.00', '-26.01', '-226.01')])
+    created = _post_red(client, original, tail, change_type='return')
+    assert created.status_code == 200, created.text
+    red = db.get(Invoice, created.json()['data']['id'])
+    assert red.review_status_l1 == 'confirmed'
+
+    over = _red_items(original, [(1, 1, '-100.00', '-13.02', '-113.02')])
+    rejected = _post_red(client, original, over, change_type='return')
+    assert rejected.status_code == 409, rejected.text
+    assert rejected.json()['error']['code'] == 'RED_INVOICE_EXCEEDS_ORIGINAL'

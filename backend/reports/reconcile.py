@@ -18,6 +18,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from .dsl import Field, Source, Formula, Bucket, Part
 from operation_result import EntityType
+from utils.price import RECONCILE_TOLERANCE
 
 
 # ═══════════════════════════════════════════════════════════════
@@ -310,8 +311,8 @@ class ReportReconciliation:
                 ))
             else:
                 diff = eng_val - sql_val
-                # 容忍 0.02 误差（精度边界）
-                matched = abs(diff) < Decimal("0.02")
+                # 两条独立取数路径各有舍入，容忍带见 RECONCILE_TOLERANCE
+                matched = abs(diff) < RECONCILE_TOLERANCE
                 result.fields.append(FieldReconciliation(
                     key=f.key, label=f.label,
                     engine_value=eng_val, sql_value=sql_val,
