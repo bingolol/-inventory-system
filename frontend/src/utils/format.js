@@ -31,27 +31,28 @@ function parseChinaDate(str) {
   return { y, M, d }
 }
 
+const pad2 = (n) => String(n).padStart(2, '0')
+
 /**
  * 格式化日期时间（含时分，无秒）
  * @param {string|null} str - ISO datetime 字符串
- * @returns {string} 如 "2026-6-28-11:08"
+ * @returns {string} 如 "2026-05-07-13:24"
  */
 export const formatDateTime = (str) => {
   const p = parseChinaDate(str)
   if (!p) return '-'
-  const min = String(p.m).padStart(2, '0')
-  return `${p.y}-${p.M}-${p.d}-${p.h}:${min}`
+  return `${p.y}-${pad2(p.M)}-${pad2(p.d)}-${pad2(p.h)}:${pad2(p.m)}`
 }
 
 /**
  * 格式化日期（仅年月日）
  * @param {string|null} str - ISO datetime 或 date 字符串
- * @returns {string} 如 "2026-6-28"
+ * @returns {string} 如 "2026-05-07"
  */
 export const formatDate = (str) => {
   const p = parseChinaDate(str)
   if (!p) return '-'
-  return `${p.y}-${p.M}-${p.d}`
+  return `${p.y}-${pad2(p.M)}-${pad2(p.d)}`
 }
 
 /**
