@@ -8,16 +8,46 @@
 - explain_report  报表项目讲解
 """
 from datetime import date
-from typing import Any
+from typing import Any, Optional
 
 from database import SessionLocal
+from errors import BusinessError
 from policy.vat_facts import load_vat_facts, describe_small_scale_vat_policy
 from policy.entity_profile import build_profile
+from utils.period import parse_period_bounds
 import models
 
 
-def _load_context(account_id: int) -> dict:
-    """加载 prompt 注入上下文 (主体画像 + 政策快照)。"""
+# 政策按所属期分档（policy/vat_facts），所属期未确认时不给政策口径，只给取数指引。
+POLICY_PERIOD_UNCONFIRMED = (
+    "未确认所属期：增值税政策按所属期分档，系统不用当前日期猜历史属期的政策。"
+    "先向用户确认目标期间（小规模 YYYY-QQ / 一般纳税人 YYYY-MM），"
+    "再读 accounting://policy/vat?ref_date=YYYY-MM-DD 取该所属期口径。"
+)
+
+
+def _period_ref_date(period: Any) -> Optional[date]:
+    """prompt 参数 period → 所属期首日；缺省或格式非法返回 None，不退回今天。"""
+    if not isinstance(period, str) or not period.strip():
+        return None
+    try:
+        return parse_period_bounds(period.strip())[0]
+    except (BusinessError, ValueError):
+        return None
+
+
+def _policy_line(ctx: dict) -> str:
+    """所属期政策口径文本；未确认所属期时返回取数指引，不回落政策字面量。"""
+    facts = ctx.get("vat_facts")
+    return facts["policy_description"] if facts else POLICY_PERIOD_UNCONFIRMED
+
+
+def _load_context(account_id: int, ref_date: Optional[date] = None) -> dict:
+    """加载 prompt 注入上下文 (主体画像 + 指定所属期的政策快照)。
+
+    ref_date 为 None 时不注入政策快照：缺少所属期就按今天的日期取档，
+    会把 2026—2027 口径灌进历史属期的引导里。
+    """
     db = SessionLocal()
     try:
         account = db.query(models.Account).filter(
@@ -26,27 +56,30 @@ def _load_context(account_id: int) -> dict:
         if not account:
             return {"account_id": account_id, "error": "账本不存在"}
 
-        profile = build_profile(account)
-        facts = load_vat_facts(date.today())
-
-        return {
+        profile = build_profile(account, ref_date)
+        ctx = {
             "account_id": account_id,
             "account_name": account.name,
             "taxpayer_type": getattr(account, "taxpayer_type_l3", None),
+            "policy_ref_date": ref_date.isoformat() if ref_date else None,
             "entity_profile": {
                 "vat_type": getattr(profile, "vat_type", None),
                 "income_type": getattr(profile, "income_type", None),
                 "surcharge_halved_l3": getattr(profile, "surcharge_halved_l3", None),
             },
-            "vat_facts": {
+            "vat_facts": None,
+        }
+        if ref_date is not None:
+            facts = load_vat_facts(ref_date)
+            ctx["vat_facts"] = {
                 "small_scale_policy_period": facts.small_scale_policy_period,
                 "small_scale_threshold_inclusive": facts.small_scale_threshold_inclusive,
                 "small_scale_reduced_rate": str(facts.small_scale_reduced_rate),
                 "quarterly_exemption": str(facts.small_scale_quarterly_exemption),
                 "general_default_rate": str(facts.general_default_rate),
-                "policy_description": describe_small_scale_vat_policy(date.today()),
-            },
-        }
+                "policy_description": describe_small_scale_vat_policy(ref_date),
+            }
+        return ctx
     finally:
         db.close()
 
@@ -61,7 +94,10 @@ def get_prompt(name: str, arguments: dict) -> dict:
     from .account_context import get_current_account_id
 
     account_id = get_current_account_id()
-    ctx = _load_context(account_id) if account_id else {"account_id": 0}
+    ctx = (
+        _load_context(account_id, _period_ref_date(arguments.get("period")))
+        if account_id else {"account_id": 0}
+    )
 
     if name == "system_overview":
         return _system_overview(ctx, arguments)
@@ -197,9 +233,7 @@ def _guide_month_close(ctx: dict, arguments: dict) -> dict:
     profile = ctx.get("entity_profile", {})
     taxpayer = ctx.get("taxpayer_type", "未知")
     vat_type = profile.get("vat_type", "未知")
-    policy_description = ctx.get("vat_facts", {}).get(
-        "policy_description", "一般纳税人 13%/9%/6%/0%"
-    )
+    policy_description = _policy_line(ctx)
 
     system_prompt = f"""你是会计助手, 正在引导用户完成月结操作。
 
@@ -351,9 +385,17 @@ def _guide_tax_declaration(ctx: dict, arguments: dict) -> dict:
     profile = ctx.get("entity_profile", {})
     vat_type = profile.get("vat_type", "未知")
     taxpayer = ctx.get("taxpayer_type", "未知")
-    policy_description = ctx.get("vat_facts", {}).get(
-        "policy_description", "一般纳税人 13%/9%/6%/0%"
-    )
+    facts = ctx.get("vat_facts")
+    if facts:
+        policy_section = (
+            f"政策要点 (所属期 {ctx.get('policy_ref_date')} 的口径, 从 policy.vat_facts 取, 不硬编码):\n"
+            f"- 小规模所属期口径: {facts['policy_description']}\n"
+            "- 城建税享受六税两费减半\n"
+            "- 教育费附加/地方教育附加：季度销售额不超过 30 万元(含本数)免征 (财税〔2016〕12号)，"
+            "与增值税起征点不是同一规则"
+        )
+    else:
+        policy_section = POLICY_PERIOD_UNCONFIRMED
 
     # 根据纳税人类型确定期间格式
     if taxpayer == "small_scale":
@@ -378,10 +420,7 @@ def _guide_tax_declaration(ctx: dict, arguments: dict) -> dict:
    - 地方教育附加 = VAT 应纳税额 × 2% ({surcharge_note})
 4. **税务核对** — 申报完成后用 get_balance_sheet 检查应交税费科目余额
 
-政策要点 (从 policy.vat_facts 取, 不硬编码):
-- 小规模所属期口径: {policy_description}
-- 城建税享受六税两费减半
-- 教育费附加/地方教育附加：季度销售额不超过 30 万元(含本数)免征 (财税〔2016〕12号)，与增值税起征点不是同一规则
+{policy_section}
 
 铁律:
 - VAT 申报删除前必须先通过对应的 API 端点冲红 (后端内部操作, Agent 不可直接调用)
@@ -488,7 +527,8 @@ PROMPT_TEMPLATES = [
             "注入当前主体画像和政策快照, 引导用户按顺序执行。"
         ),
         "arguments": [
-            {"name": "period", "required": False, "description": "目标月份 (YYYY-MM), 不传则询问"},
+            {"name": "period", "required": False,
+             "description": "目标月份 (YYYY-MM), 不传则询问；适用政策按该月份所属期取档, 不传时不给政策口径"},
             {"name": "question", "required": False, "description": "用户的具体问题"},
         ],
     },
@@ -520,10 +560,13 @@ PROMPT_TEMPLATES = [
         "name": "guide_tax_declaration",
         "description": (
             "税务申报引导 (VAT + 附加税): 月结→VAT 申报→附加税申报→税务核对。"
-            "根据纳税人类型自动确定期间格式 (小规模按季 / 一般纳税人按月)。"
+            "根据纳税人类型自动确定期间格式 (小规模按季 / 一般纳税人按月)；"
+            "政策要点按 period 所属期取档, 缺 period 时不注入政策口径。"
         ),
         "arguments": [
-            {"name": "period", "required": False, "description": "申报期间 (小规模 YYYY-QQ / 一般纳税人 YYYY-MM), 不传则询问"},
+            {"name": "period", "required": False,
+             "description": "申报期间 (小规模 YYYY-QQ / 一般纳税人 YYYY-MM), 不传则询问；"
+                            "政策口径按该所属期取档, 不传时不给政策"},
             {"name": "question", "required": False, "description": "用户的具体问题"},
         ],
     },

@@ -153,6 +153,10 @@ async def read_resource(uri) -> str:
     try:
         result = resources_mod.read_resource(uri_str)
         return json.dumps(result, ensure_ascii=False, default=str)
+    except BusinessError as e:
+        # 与 call_tool 同构: BusinessError 走 6 字段结构, 不能拍平成一句话
+        err = tool_dispatcher.format_business_error(e)
+        return json.dumps({"error": err}, ensure_ascii=False, default=str)
     except Exception as e:
         logger.exception(f"read_resource {uri_str} 失败")
         return f'{{"error": "{type(e).__name__}: {str(e)}"}}'
@@ -195,6 +199,18 @@ async def get_prompt(name: str, arguments: dict) -> GetPromptResult:
                     content=TextContent(type="text", text=str(content)),
                 ))
         return GetPromptResult(messages=messages)
+    except BusinessError as e:
+        # 属期政策无法判定等结构化错误: 6 字段与 ai_instruction 原样给到 agent
+        err = tool_dispatcher.format_business_error(e)
+        return GetPromptResult(
+            messages=[PromptMessage(
+                role="assistant",
+                content=TextContent(
+                    type="text",
+                    text=json.dumps({"ok": False, "error": err}, ensure_ascii=False, default=str),
+                ),
+            )]
+        )
     except Exception as e:
         logger.exception(f"get_prompt {name} 失败")
         return GetPromptResult(
