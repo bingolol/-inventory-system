@@ -506,10 +506,10 @@ class JournalEngine:
           company（默认）→ 贷 2202 应付账款（partner_type=supplier）
           private_advance → 贷 2241 其他应付款（partner_type=advancer）
         """
-        self._check_required(source, ["original_value", "asset_id"])
+        self._check_required(source, ["original_value", "asset_id", "amount_with_tax"])
         original = Decimal(str(source["original_value"]))
         tax_amount = Decimal(str(source.get("tax_amount", 0)))
-        total_with_tax = Decimal(str(source.get("amount_with_tax", original + tax_amount)))
+        total_with_tax = Decimal(str(source["amount_with_tax"]))
         partner_id = source.get("partner_id")
         payment_method = source.get("payment_method", "company")
 

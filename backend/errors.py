@@ -175,6 +175,8 @@ class ErrorCode(str, Enum):
 
     # 通用 (9xxx)
     VALIDATION_ERROR = "VALIDATION_ERROR"
+    # 兜底分支禁令（G-40）：缺值不得用另一字段、静态主数据或推算值顶替
+    TRUTH_SOURCE_FIELD_MISSING = "TRUTH_SOURCE_FIELD_MISSING"
     DUPLICATE_ENTRY = "DUPLICATE_ENTRY"
     DATA_INTEGRITY_ERROR = "DATA_INTEGRITY_ERROR"
     READONLY_DATA = "READONLY_DATA"
@@ -576,6 +578,11 @@ ERROR_REGISTRY: dict[ErrorCode, tuple[int, ActionType, str, str]] = {
         409, ActionType.USER_INPUT,
         "数据冲突: {details}",
         "STOP_RETRYING. 数据重复，请检查输入是否与已有数据冲突。"
+    ),
+    ErrorCode.TRUTH_SOURCE_FIELD_MISSING: (
+        422, ActionType.USER_INPUT,
+        "{field_label}缺少取值，系统不按其他字段或推算值兜底；请补齐{field_label}后重试。",
+        "STOP_RETRYING. 不得用其他来源、静态主数据或反推值代替缺失的 {field}；向用户核对票面/单据真实值后重新提交。"
     ),
     ErrorCode.DATA_INTEGRITY_ERROR: (
         409, ActionType.CONTACT_ADMIN,
