@@ -179,6 +179,9 @@ RED_INVOICE_CHANGE_TYPES = tuple(
 CHANGE_TYPES_NEEDING_CHANGE_DATE = (InvoiceChangeType.RETURN, InvoiceChangeType.ALLOWANCE)
 # 可申报增值税的身份；small_micro 是所得税优惠资格，不是增值税申报身份
 VAT_FILING_TAXPAYER_TYPES = (TaxpayerType.SMALL_SCALE, TaxpayerType.GENERAL)
+# 按小型微利企业口径计企业所得税的身份；VAT 口径 small_scale 默认同时也是小型微利
+# （单一真相源原则 §五 映射规则），所得税检查端点用它在两种口径间归一。
+SMALL_MICRO_INCOME_TAX_TYPES = (TaxpayerType.SMALL_SCALE, TaxpayerType.SMALL_MICRO)
 # 利润表按 6601/6602 总科目归集、没有独立税前扣除明细的费用类别
 EXPENSE_CATEGORIES_WITHOUT_TAX_DETAIL = ["房租", "水电", "工资", "材料", "办公用品", "运费"]
 # 不走「费用支出」收件通道的类别：工资与税金由各自入口入账
