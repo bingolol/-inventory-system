@@ -39,6 +39,11 @@
          「≥2 项且全部来自 backend/enums.py 同一集合」的抄本上——list/tuple/set
          字面量、^(a|b|c)$ 校验正则候选集、前端下拉选项数组与 <el-option> 字面量组。
          散值不判：in/out、pending、company 在多个命名空间同名，逐值拦必误报，#139）
+    G-34 合法值提示渲染（backend 生产 + mcp_server，排除 errors.py 模板注册处）：
+         BusinessError 的 details 里出现「合法值」= 手拼，必须改注册模板配
+         errors.legal_values_text()；消息句子里写死「合法值：甲、乙、丙」= 真相源
+         抄本，G-33 只看集合字面量拦不到句子内副本；消息 f-string 内插集合常量或
+         list(...)/sorted(...) = 把 Python 字面量吐给界面和助手，#144）
 
 清理期豁免登记入口见 allowlist.py 的 CLEANUP_ENTRIES（当前为空；条目带票号+原因，
 规则 ID 必须是本文件 RULE_META 中已定义的规则）。
@@ -611,23 +616,60 @@ def _detect_g32(rel: str, tree: ast.Module):
 
 # ---------- 散写枚举集合抄本（G-33） ----------
 
+# enums.py 里的集合偶尔由别的真相源模块的成员引用拼出（如
+# `PERSONAL_TRANSACTION_TYPES = ["income", EntityType.EXPENSE.value]`），
+# 只看字符串字面量会把这类集合解析成残缺集合，抄本因此逃过判定（#144 补）。
+_REFERENCE_ENUM_HOSTS = ("backend/operation_result.py",)
+
+
+def _string_enum_classes(relative_path: str) -> dict[str, dict[str, str]]:
+    """解析某模块里「类名 -> {成员名: 字符串值}」。"""
+    path = Path(__file__).resolve().parents[2] / relative_path
+    if not path.is_file():
+        return {}
+    classes: dict[str, dict[str, str]] = {}
+    for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+        if not isinstance(node, ast.ClassDef):
+            continue
+        members = {stmt.targets[0].id: stmt.value.value for stmt in node.body
+                   if isinstance(stmt, ast.Assign) and isinstance(stmt.value, ast.Constant)
+                   and isinstance(stmt.value.value, str) and isinstance(stmt.targets[0], ast.Name)}
+        if len(members) >= 2:
+            classes[node.name] = members
+    return classes
+
+
+def _element_enum_value(element, external: dict[str, dict[str, str]]) -> str | None:
+    """取集合元素代表的字符串：字面量，或 `<类>.<成员>.value` 引用。"""
+    if isinstance(element, ast.Constant) and isinstance(element.value, str):
+        return element.value
+    if (isinstance(element, ast.Attribute) and element.attr == "value"
+            and isinstance(element.value, ast.Attribute)
+            and isinstance(element.value.value, ast.Name)):
+        return external.get(element.value.value.id, {}).get(element.value.attr)
+    return None
+
 
 @lru_cache(maxsize=None)
 def _enum_truth_sets() -> dict[str, frozenset[str]]:
     """从分类真相源 backend/enums.py 解析「名字 -> 值集合」。
 
-    模块级 list/tuple/set 常量与 Enum 类的字符串成员都算真相源。不导入后端模块
-    （tests.guard 要在没有 backend sys.path 的环境里运行），直接 AST 解析，
-    保证护栏与真相源零漂移（#139）。
+    模块级 list/tuple/set 常量与 Enum 类的字符串成员都算真相源；由外部枚举成员引用
+    拼出的元素按引用解析。不导入后端模块（tests.guard 要在没有 backend sys.path 的
+    环境里运行），直接 AST 解析，保证护栏与真相源零漂移（#139、#144）。
     """
     truth_source = Path(__file__).resolve().parents[2] / "backend" / "enums.py"
     tree = ast.parse(truth_source.read_text(encoding="utf-8"))
+    external: dict[str, dict[str, str]] = {}
+    for host in _REFERENCE_ENUM_HOSTS:
+        for class_name, members in _string_enum_classes(host).items():
+            external.setdefault(class_name, members)
     sets: dict[str, frozenset[str]] = {}
     for node in tree.body:
         if (isinstance(node, ast.Assign) and isinstance(node.targets[0], ast.Name)
                 and isinstance(node.value, (ast.List, ast.Tuple, ast.Set))):
-            values = [element.value for element in node.value.elts
-                      if isinstance(element, ast.Constant) and isinstance(element.value, str)]
+            values = [resolved for element in node.value.elts
+                      if (resolved := _element_enum_value(element, external)) is not None]
             if len(values) >= 2:
                 sets[node.targets[0].id] = frozenset(values)
     for node in ast.walk(tree):
@@ -704,8 +746,99 @@ def _detect_g33(rel: str, tree: ast.Module):
                 )
 
 
-# ---------- 跨文件重复正文（G-27） ----------
+# ---------- 合法值提示的渲染（G-34） ----------
 
+_G34_LEGAL_HINT = "合法值"
+_G34_MESSAGE_HINTS = ("合法值", "必须是")
+_G34_COLLECTION_FUNCS = {"list", "sorted", "set", "tuple", "frozenset"}
+_G34_CONST_NAME = re.compile(r"^[A-Z][A-Z0-9_]{2,}$")
+# 「合法值：甲、乙、丙」：冒号后不接占位符，直接写死顿号清单（≥2 项，看第二个顿号）
+_G34_INLINE_LIST = re.compile(r"合法值[:：][^{}\[]*、[^{}\[]*、")
+
+
+def _message_shape(node: ast.AST) -> str:
+    """取消息节点的可见文本：f-string 保留字面部分、内插换成占位符，普通字符串原样。"""
+    if isinstance(node, ast.JoinedStr):
+        return "".join(value.value if isinstance(value, ast.Constant) and isinstance(value.value, str)
+                       else "{}" for value in node.values)
+    if isinstance(node, ast.Constant) and isinstance(node.value, str):
+        return node.value
+    return ""
+
+
+def _interpolated_collection(node: ast.JoinedStr) -> str | None:
+    """消息 f-string 里直接内插集合常量或 list(...)/sorted(...) 时，返回该表达式写法。"""
+    for value in node.values:
+        if not isinstance(value, ast.FormattedValue):
+            continue
+        expr = value.value
+        if isinstance(expr, ast.Name) and _G34_CONST_NAME.match(expr.id):
+            return expr.id
+        if (isinstance(expr, ast.Call) and isinstance(expr.func, ast.Name)
+                and expr.func.id in _G34_COLLECTION_FUNCS):
+            return f"{expr.func.id}(...)"
+    return None
+
+
+def _uses_sanctioned_render(node: ast.AST) -> bool:
+    """消息里的合法值槽位若由 legal_values_text() 或 *_TEXT 常量渲染，视为已接真相源。"""
+    if not isinstance(node, ast.JoinedStr):
+        return False
+    for value in node.values:
+        if not isinstance(value, ast.FormattedValue):
+            continue
+        expr = value.value
+        if isinstance(expr, ast.Call) and isinstance(expr.func, ast.Name) and expr.func.id == "legal_values_text":
+            return True
+        if isinstance(expr, ast.Name) and expr.id.endswith("_TEXT"):
+            return True
+    return False
+
+
+def _detect_g34(rel: str, tree: ast.Module):
+    """合法值提示统一走注册模板与 legal_values_text()，不拼集合也不抄清单（#144）。
+
+    三条判据：BusinessError 的 details 里出现「合法值」且没用 sanctioned 渲染器 = 手拼，
+    注册模板才是首选写法（一条错误码只服务一种校验时用 `{valid_values_text}`，多用途错误码
+    在 details 里也必须走 `errors.legal_values_text()`）；消息文本里「合法值：」后直接写死
+    顿号清单 = 真相源的句子内抄本（G-33 只看集合字面量拦不到，实测 accounting_check 的折旧
+    方法抄本已和 enums 漂移成「直线法」）；消息 f-string 内插集合常量或 list(...)/sorted(...)
+    = 把 Python 字面量吐给界面和助手（pydantic 校验器里的 ValueError 同样会被包进 422 消息）。
+    """
+    skip = _docstring_node_ids(tree)
+    # f-string 的内插与字面片段会被 ast.walk 再走一遍，只按整条消息判一次，避免同一行报两条
+    fragment_ids = {id(value) for node in ast.walk(tree) if isinstance(node, ast.JoinedStr)
+                    for value in node.values}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Dict):
+            for key, value in zip(node.keys, node.values):
+                if (isinstance(key, ast.Constant) and key.value == "details"
+                        and _G34_LEGAL_HINT in _message_shape(value)
+                        and not _uses_sanctioned_render(value)):
+                    yield Violation(
+                        "G-34", rel, getattr(value, "lineno", node.lineno),
+                        "details 里手拼合法值提示，改用 ERROR_REGISTRY 模板 + errors.legal_values_text()",
+                    )
+                    fragment_ids.add(id(value))
+        elif id(node) not in skip and id(node) not in fragment_ids:
+            text = _message_shape(node)
+            if not text:
+                continue
+            if _G34_INLINE_LIST.search(text):
+                yield Violation(
+                    "G-34", rel, node.lineno,
+                    "合法值清单抄在消息句子里，改由 enums 真相源派生后拼入",
+                )
+            elif isinstance(node, ast.JoinedStr) and any(hint in text for hint in _G34_MESSAGE_HINTS):
+                leaked = _interpolated_collection(node)
+                if leaked:
+                    yield Violation(
+                        "G-34", rel, node.lineno,
+                        f"把集合 {leaked} 直接格式化进用户可见消息，改用 errors.legal_values_text() 渲染",
+                    )
+
+
+# ---------- 跨文件重复正文（G-27） ----------
 # 一行断言（如 assert 1 + 1 == 2）天然会重复，不纳入判定。
 _DUPLICATE_BODY_MIN_CHARS = 80
 
@@ -1096,6 +1229,7 @@ PYTHON_DETECTORS = {
     "G-31": _detect_g31,
     "G-32": _detect_g32,
     "G-33": _detect_g33,
+    "G-34": _detect_g34,
 }
 
 JS_DETECTORS = {
@@ -1151,6 +1285,7 @@ RULE_META = {
         RuleMeta("G-31", "backend 散写科目字面量，改用 account_codes 命名常量（#128）", "error"),
         RuleMeta("G-32", "backend 散写实体类型字符串（业务关键子集），改用 EntityType.X.value（#129）", "error"),
     RuleMeta("G-33", "散写枚举集合抄本：≥2 项且全部来自同一 enums.py 集合的 list/tuple/set、校验正则候选集、前端下拉选项（#139）", "error"),
+    RuleMeta("G-34", "合法值提示渲染：details 手拼合法值、消息里写死顿号清单抄本、f-string 内插集合常量（#144）", "error"),
     )
 }
 
@@ -1251,6 +1386,15 @@ SCOPES = {
             "backend/enums.py",
         ),
     ),
+    # G-34 只管面向用户的错误消息怎么渲染合法值；errors.py 是模板注册处本身，
+    # migrations/scripts/ARCHIVE 属历史与工具脚本，不进现役消息口径。
+    "python_user_messages": FileScope(
+        includes=(("backend", "**/*.py"), ("mcp_server", "**/*.py")),
+        excludes=(
+            "backend/migrations/", "backend/scripts/", "backend/ARCHIVE/",
+            "backend/errors.py",
+        ),
+    ),
     "js_frontend_tests": FileScope(
         includes=(("frontend/tests", "**/*.js"),),
         excludes=("frontend/tests/e2e/qiaoyou-",),
@@ -1279,6 +1423,7 @@ SCOPED_RULES = {
     "python_account_codes": ("G-31",),
     "python_entity_types": ("G-32",),
     "python_enum_copies": ("G-33",),
+    "python_user_messages": ("G-34",),
     "js_e2e": ("G-05", "G-08", "G-20"),
     "js_frontend_tests": ("G-09", "G-21"),
     "js_src": ("G-18", "G-19", "G-29", "G-33"),

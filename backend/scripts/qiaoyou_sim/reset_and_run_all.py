@@ -115,9 +115,10 @@ def run_simulation():
         # 月结（附加税/所得税/损益结转）不涉及 1002，所以现在读 = 2025-12-31 期末余额
         from models_finance import Ledger
         from crud.finance._ledger_helpers import _bal
+        from account_codes import BANK_DEPOSITS
         acc = db.query(models.Account).filter(models.Account.id == ACCOUNT_ID).first()
         ledger = db.query(Ledger).filter(Ledger.code == acc.code).first()
-        bank_bal = _bal(db, ledger, "1002", datetime(2025, 12, 31, 23, 59, 59))
+        bank_bal = _bal(db, ledger, BANK_DEPOSITS, datetime(2025, 12, 31, 23, 59, 59))
         ob = models.OpeningBalance(
             account_id=ACCOUNT_ID,
             date_l1=date(2025, 12, 31),

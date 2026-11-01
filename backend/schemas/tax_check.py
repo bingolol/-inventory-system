@@ -2,9 +2,9 @@
 from decimal import Decimal
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 
-from errors import BusinessError, ErrorCode
+from errors import BusinessError, ErrorCode, legal_values_text
 from enums import INVOICE_DIRECTION_VALUES
 
 Amount = Annotated[Decimal, Field(max_digits=16, decimal_places=2, allow_inf_nan=False)]
@@ -51,12 +51,20 @@ class TaxCheckItem(BaseModel):
 
 class TaxCheckInvoiceLine(BaseModel):
     """核对属期内的发票明细：销项全部、进项仅已认证专票，与汇总口径一致。"""
-    direction: Literal[*INVOICE_DIRECTION_VALUES]
+    direction: str
     invoice_no: str | None
     issue_date: str
     invoice_type: str
     amount_without_tax_exact: str
     tax_amount_exact: str
+
+    @field_validator("direction")
+    @classmethod
+    def _direction_from_enum(cls, value: str) -> str:
+        if value not in INVOICE_DIRECTION_VALUES:
+            raise ValueError(
+                f"发票方向“{value}”不合法，合法值：{legal_values_text(INVOICE_DIRECTION_VALUES)}")
+        return value
 
 
 class IncomeTaxSummary(BaseModel):

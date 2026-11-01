@@ -3,6 +3,8 @@ from typing import Optional
 from datetime import datetime
 from decimal import Decimal
 
+from enums import PERSONAL_TRANSACTION_TYPE_PATTERN
+
 
 # ── Operation Log ──
 
@@ -21,7 +23,7 @@ class OperationLogOut(BaseModel):
 # ── Personal Transaction (个人流水账) ──
 
 class PersonalTransactionCreate(BaseModel):
-    type: str = Field(..., pattern="^(income|expense)$")
+    type: str = Field(..., pattern=PERSONAL_TRANSACTION_TYPE_PATTERN)
     amount: Decimal = Field(..., gt=0, max_digits=12, decimal_places=2)
     category: str = ""
     description: str = ""
