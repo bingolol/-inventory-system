@@ -2,7 +2,7 @@
 from datetime import date
 from decimal import Decimal
 from typing import Literal, Optional
-from pydantic import BaseModel, ConfigDict, Field, computed_field
+from pydantic import BaseModel, ConfigDict, Field, computed_field, field_validator
 from operation_result import EntityType
 from enums import EXPENSE_FUNCTIONAL_CATEGORIES
 
@@ -55,8 +55,15 @@ class BusinessFacts(BaseModel):
     useful_life: Optional[int] = Field(None, gt=0)
     salvage_rate: Optional[Decimal] = Field(None, ge=0, le=1)
     expense_category: Optional[str] = Field(None, min_length=1)
-    functional_category: Optional[Literal[*EXPENSE_FUNCTIONAL_CATEGORIES]] = None
+    functional_category: Optional[str] = Field(None, min_length=1)
     description: Optional[str] = Field(None, max_length=500)
+
+    @field_validator("functional_category")
+    @classmethod
+    def _functional_category_from_enum(cls, value: Optional[str]) -> Optional[str]:
+        if value is not None and value not in EXPENSE_FUNCTIONAL_CATEGORIES:
+            raise ValueError(f"functional_category 必须是 {EXPENSE_FUNCTIONAL_CATEGORIES} 之一")
+        return value
 
 
 def missing_fact_fields(facts):
