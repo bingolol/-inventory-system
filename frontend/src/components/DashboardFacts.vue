@@ -20,11 +20,11 @@
             <span class="status-badge info">{{ item.fact_label }}</span>
             <span class="status-badge" :class="item.conflict ? 'danger' : 'info'">{{ item.value }}</span>
           </div>
-          <p>来源：{{ item.source_label }}<template v-if="item.updated_at"> · 更新时间 {{ item.updated_at }}</template></p>
+          <p>来源：{{ item.source_label }}<template v-if="item.updated_at"> · 更新时间 {{ formatDateTime(item.updated_at) }}</template></p>
           <p>{{ item.source_detail }}</p>
           <p v-if="item.basis && item.source !== 'derived'">推导依据：{{ item.basis }}</p>
           <details v-if="item.conflict"><summary>查看冲突双方依据</summary>
-            <p>人工记录：{{ item.recorded.value }}（{{ item.recorded.source_label }} · {{ item.recorded.updated_at }}）；{{ item.recorded.source_detail }}</p>
+            <p>人工记录：{{ item.recorded.value }}（{{ item.recorded.source_label }} · {{ formatDateTime(item.recorded.updated_at) }}）；{{ item.recorded.source_detail }}</p>
             <p>系统推导：{{ item.derived.value }}；{{ item.derived.basis }}</p>
             <p>请核对原件或重新登记人工状态；系统不会自动选用其中一方。</p>
           </details>
@@ -63,6 +63,7 @@ import { getBusinessFacts, recordBusinessFact } from '../api/businessFacts'
 import { useAccountAwareData } from '../composables/useAccountAwareData'
 import { useAccountStore } from '../stores/account'
 import { handleError } from '../utils/errorHandler'
+import { formatDateTime } from '../utils/format'
 import { today } from '../utils/date'
 
 const store = useAccountStore()
