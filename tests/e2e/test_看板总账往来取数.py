@@ -78,10 +78,31 @@ def _ledger_balances(db, account_id, query_date):
     return receivable, payable
 
 
+def _unpaid_orders(client):
+    """旧口径的原料：看板曾经把这张「未结单」列表在前端 reduce 求和。"""
+    orders = client.get("/api/sales", params={"page": 1, "page_size": 1000}).json()["items"]
+    return {o["id"]: o for o in orders}, sum(
+        (Decimal(str(o["total_price"])) for o in orders if o["payment_status"] == "unpaid"),
+        Decimal("0"),
+    ).quantize(Decimal("0.01"))
+
+
 @pytest.fixture(scope="module")
 def ar_ap_activity(client, account_id):
-    """造出非零的应收与应付，返回 (query_date, 总账应收, 总账应付, 销售单ID)。"""
+    """造出非零的应收与应付，并记录造数前后的两套口径。
+
+    取数一律按「本次造数带来的增量」而不是绝对值：e2e 目录共用同一个测试库，
+    同批别的模块（如 test_操作日志.py）也会留下未结销售单，绝对值比较会把它们的
+    钱算进来，判据就随执行顺序漂。增量只含本票造的这张单，前后差才是可复现的。
+    """
     tag = date.today().strftime("%Y%m%d%H%M%S")
+    db = SessionLocal()
+    try:
+        receivable_before, _payable_before = _ledger_balances(db, account_id, date.today())
+    finally:
+        db.close()
+    _orders_before, legacy_before = _unpaid_orders(client)
+
     product = client.post("/api/products", json={
         "name": f"看板往来服务{tag}", "sku": f"DSH-SVC-{tag}",
         "unit": "次", "sale_price": "100.00", "track_inventory": False, "category": "服务",
@@ -124,7 +145,17 @@ def ar_ap_activity(client, account_id):
         receivable, payable = _ledger_balances(db, account_id, date.today())
     finally:
         db.close()
-    return date.today(), receivable, payable, sale_order_id
+    _orders_after, legacy_after = _unpaid_orders(client)
+    return {
+        "query_date": date.today(),
+        "receivable": receivable,
+        "payable": payable,
+        "sale_order_id": sale_order_id,
+        "receivable_before": receivable_before,
+        "legacy_before": legacy_before,
+        "legacy_after": legacy_after,
+        "orders_after": _orders_after,
+    }
 
 
 def test_receivable_codes_derived_from_chart():
@@ -162,7 +193,8 @@ def test_dashboard_ledger_keys_exist_in_balance_sheet_response(client):
 
 def test_dashboard_receivable_equals_ledger_balance(client, ar_ap_activity):
     """看板「别人欠我」== 总账应收科目借方余额（独立查 AccountMoveLine 复算）"""
-    query_date, receivable, _payable, _sale_id = ar_ap_activity
+    activity = ar_ap_activity
+    query_date, receivable = activity["query_date"], activity["receivable"]
     assert receivable != 0, "造数失败：应收为 0 会让相等断言变成空库永真"
 
     response = client.get(
@@ -177,7 +209,8 @@ def test_dashboard_receivable_equals_ledger_balance(client, ar_ap_activity):
 
 def test_dashboard_payable_equals_ledger_2202_credit(client, ar_ap_activity):
     """看板「我欠别人」== 总账 2202 贷方余额，不再是未付清采购单整单金额之和"""
-    query_date, _receivable, payable, _sale_id = ar_ap_activity
+    activity = ar_ap_activity
+    query_date, payable = activity["query_date"], activity["payable"]
     assert payable != 0, "造数失败：应付为 0 会让相等断言变成空库永真"
 
     response = client.get(
@@ -195,32 +228,39 @@ def test_receivable_differs_from_unpaid_order_sum_after_partial_receipt(client, 
 
     这条不是为了断言旧算法等于某个数，而是为了让「看板应收 == 未结单合计」这种
     巧合相等的实现永远红 —— 全单未付时两个口径数值相同，只有收过款才能区分开。
+    用增量（本次造数带来的差）而不是绝对值比较：同库别的模块也留未结单，绝对值
+    会把它们的钱混进两边，判据随执行顺序漂。
     """
-    query_date, receivable, _payable, sale_order_id = ar_ap_activity
-    orders = client.get("/api/sales", params={"page": 1, "page_size": 1000}).json()["items"]
-    target = next((o for o in orders if o["id"] == sale_order_id), None)
+    activity = ar_ap_activity
+    query_date, receivable, sale_order_id = (
+        activity["query_date"], activity["receivable"], activity["sale_order_id"])
+    target = activity["orders_after"].get(sale_order_id)
     assert target, f"未找到自动生成的销售单 {sale_order_id}"
-
-    remaining = (SALE_AMOUNT - PARTIAL_RECEIPT).quantize(Decimal("0.01"))
     assert target["payment_status"] != "unpaid", (
         f"该单仍标记未收款（{target['payment_status']}），两个口径会恰好相等，判据退化成永真。"
         "注：cash_commands 收款后无条件置 paid，见本票报告的同类发现"
     )
 
-    legacy = sum(
-        (Decimal(str(o["total_price"])) for o in orders if o["payment_status"] == "unpaid"),
-        Decimal("0"),
-    ).quantize(Decimal("0.01"))
-    ledger = receivable.quantize(Decimal("0.01"))
-    assert ledger - legacy >= remaining, (
-        f"总账应收 {ledger} 比旧口径未结单合计 {legacy} 少的不足 {remaining}，"
-        "说明旧口径整单漏掉剩余欠款这一前提没被构造出来"
+    remaining = (SALE_AMOUNT - PARTIAL_RECEIPT).quantize(Decimal("0.01"))
+    ledger_delta = (receivable - activity["receivable_before"]).quantize(Decimal("0.01"))
+    legacy_delta = (activity["legacy_after"] - activity["legacy_before"]).quantize(Decimal("0.01"))
+
+    # 新口径：这张单的剩余欠款全额进总账应收
+    assert ledger_delta == remaining, (
+        f"总账应收增量 {ledger_delta} 应等于剩余欠款 {remaining}（借 1122 {SALE_AMOUNT}，收款 {PARTIAL_RECEIPT}）"
+    )
+    # 旧口径：同一张单在未结单集合里一分钱都不剩
+    assert legacy_delta == Decimal("0"), (
+        f"旧口径的未结单合计增量 {legacy_delta} 应为 0 —— 一旦它开始计到部分收款的单，"
+        "本判据的前提就变了，要重新核对收款后 payment_status 的写法"
     )
 
     displayed = Decimal(str(client.get(
         "/api/financial-reports/balance-sheet", params={"date": query_date.isoformat()}
     ).json()["accounts_receivable"]))
-    assert displayed == ledger, f"看板应收 {displayed} 应等于总账 {ledger}，而不是旧口径 {legacy}"
+    assert displayed == receivable.quantize(Decimal("0.01")), (
+        f"看板应收 {displayed} 应等于总账 {receivable}，而不是未结单口径"
+    )
 
 
 def test_dashboard_chain_has_no_order_list_amount_aggregation():
