@@ -2,6 +2,14 @@ import api from './index'
 
 export const getPendingDeclarations = () => api.get('/tax/pending-declarations')
 export const getDeclarations = () => api.get('/tax/declarations')
+// VAT 申报/订正（force=true 覆盖重建，用于补录实际申报数；#133）
+export const declareVAT = (period, data, force = false) => api.post('/tax/declare', {
+  period,
+  // 实际申报应缴数（可空=缺证，缴款按系统建议值）+ 申报日期 + 证据来源
+  declared_vat_l1: data.declared_vat_l1 ?? null,
+  declared_at: data.declared_at || null,
+  source_evidence: data.source_evidence || '',
+}, { params: { force } })
 export const getIncomeTaxDeclarations = () => api.get('/tax/income-tax-declarations')
 export const getDeclarationStatus = (period, taxType) => api.get('/tax/declaration-status', {
   params: taxType ? { period, tax_type: taxType } : { period },

@@ -400,6 +400,9 @@ SAMPLES: dict[str, tuple[list[tuple[str, str]], list[tuple[str, str]]]] = {
             # 抄写枚举集合：≥2 项全部来自同一真相源集合（子集同样算抄本）
             ("backend/services/demo.py", "def allowed():\n    return [\"在用\", \"停用\"]\n"),
             ("backend/commands/demo.py", "LOCKED = (\"paid\", \"partial\")\n"),
+            # 真相源集合用外部枚举成员引用拼出（["income", EntityType.EXPENSE.value]）时，
+            # 抄本同样要命中（#144 补的解析口）
+            ("backend/services/demo.py", "TYPES = [\"income\", \"expense\"]\n"),
             # 校验正则抄写候选集
             ("backend/schemas/demo.py", "DIRECTION = Field(..., pattern=\"^(in|out)$\")\n"),
             # 前端下拉选项数组与 el-option 字面量组
@@ -419,6 +422,49 @@ SAMPLES: dict[str, tuple[list[tuple[str, str]], list[tuple[str, str]]]] = {
             ("backend/services/demo.py", "def doc():\n    \"\"\"在用与停用资产都参与折旧，报废不参与。\"\"\"\n    return None\n"),
             # 前端由真相源渲染下拉，不写死选项
             ("frontend/src/views/demo.vue", "<template>\n  <el-option v-for=\"opt in store.assetStatusOptions\" :key=\"opt.value\" :label=\"opt.label\" :value=\"opt.value\" />\n</template>\n"),
+        ],
+    ),
+    "G-34": (
+        [
+            # details 里拼集合字面量：用户看到的是 ['房租', ...] 而不是顿号清单
+            ("backend/routers/demo.py",
+             'raise BusinessError(data={"details": f"费用类别 \'{c}\' 不合法，合法值: {EXPENSE_CATEGORIES}"})\n'),
+            # details 拼局部变量同样拦：判据在「details 里出现合法值」，不看变量名大小写
+            ("backend/routers/demo.py",
+             'raise BusinessError(data={"details": f"category \'{c}\' 不合法，\'{t}\' 的合法值: {allowed}"})\n'),
+            # details 写死清单
+            ("backend/services/demo.py",
+             'raise BusinessError(data={"details": "合法值：在用、停用、报废"})\n'),
+            # 句子内抄本：不在 details 里也拦（G-33 只看集合字面量，够不到这里）
+            ("backend/routers/demo.py",
+             'return {"violations": [f"不支持的折旧方法: {m}，合法值：直线法、双倍余额递减法、年数总和法"]}\n'),
+            # mcp_server 的助手侧消息同口径
+            ("mcp_server/demo.py",
+             'raise BusinessError(data={"details": f"类型不合法，合法值: {VALID_ORDER_TYPES}"})\n'),
+        ],
+        [
+            # 注册模板 + 真相源派生文本：唯一正确写法
+            ("backend/routers/demo.py",
+             'from errors import legal_values_text\n\n'
+             'raise BusinessError(code=ErrorCode.EXPENSE_CATEGORY_INVALID,\n'
+             '    data={"category": c, "valid_values_text": legal_values_text(EXPENSE_CATEGORIES)})\n'),
+            # 422 处理器：合法值来自运行时 join，字面文本里不写清单
+            ("backend/main.py",
+             'return f"字段“{label}”的值“{value}”不合法，合法值：{\'、\'.join(allowed)}"\n'),
+            # 折旧方法提示由真相源派生的常量拼入
+            ("backend/routers/demo.py",
+             'return {"violations": [f"不支持的折旧方法：{m}，合法值：{_DEPRECIATION_METHOD_TEXT}"]}\n'),
+            # details 里没有合法值：普通中文业务提示不受约束
+            ("backend/commands/demo.py",
+             'raise BusinessError(data={"details": "费用日期与垫付日期不同，请先登记公司应付费用"})\n'),
+            # 注册模板用占位符，不算抄本
+            ("backend/errors.py",
+             'ERROR_REGISTRY = {\n    ErrorCode.X: (422, ActionType.USER_SELECT,\n'
+             '        "费用类别“{category}”不合法，合法值：{valid_values_text}",\n'
+             '        "STOP_RETRYING."),\n}\n'),
+            # 文档字符串里的口径说明不算抄本
+            ("backend/services/demo.py",
+             'def doc():\n    """合法值：在用、停用、报废，三者参与折旧口径不同。"""\n    return None\n'),
         ],
     ),
 }

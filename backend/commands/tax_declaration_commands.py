@@ -35,6 +35,10 @@ from account_codes import TAX_SURCHARGE_CITY_CONSTRUCTION, TAX_SURCHARGE_EDUCATI
 class DeclareVAT(Command):
     period: str = ""
     taxpayer_type: str = ""
+    # 申报事实（双轨）：实际申报数是缴款基准开关；计算值一律保留为建议值不覆盖
+    declared_vat_l1: Optional[Decimal] = None
+    declared_at: Optional[datetime] = None
+    source_evidence: str = ""
 
 
 @register(DeclareVAT)
@@ -100,9 +104,13 @@ class DeclareVATHandler(CommandHandler):
             output_tax_semantics=OUTPUT_TAX_SEMANTICS_INVOICE_TAX_TOTAL,
             input_tax_l1=agg["input_tax_l1"].quantize(Q2),
             vat_payable_l1=vat_result.tax_payable.quantize(Q2),
+            declared_vat_l1=_d(cmd.declared_vat_l1).quantize(Q2) if cmd.declared_vat_l1 is not None else None,
             carry_forward_l1=carry_forward_l1.quantize(Q2),
             period_start=resolved["period_start"],
             period_end=resolved["period_end"],
+            declared_at=cmd.declared_at,
+            source_evidence=cmd.source_evidence,
+            verification_status="verified" if cmd.declared_vat_l1 is not None else "pending",
             snapshot_at=datetime.now(),
         )
         db.add(declaration)
@@ -128,7 +136,9 @@ class DeclareVATHandler(CommandHandler):
                 })
 
         log_op(db, cmd.account_id, "create", "vat_declaration", declaration.id,
-             f"VAT 申报声明: 期间={cmd.period}, 应缴={vat_result.tax_payable}", operator=cmd.operator)
+             f"VAT 申报声明: 期间={cmd.period}, 建议={vat_result.tax_payable.quantize(Q2)}, "
+             f"实际申报={declaration.declared_vat_l1 if declaration.declared_vat_l1 is not None else '未提供'}, "
+             f"核实状态={declaration.verification_status}", operator=cmd.operator)
         db.flush()
 
         # 未认证进项发票提示：列出可抵扣但未认证的专票
@@ -164,6 +174,10 @@ class DeclareVATHandler(CommandHandler):
             "special_tax_1pct": float(vat_result.special_tax_1pct.quantize(Q2)),
             "special_tax_3pct": float(vat_result.special_tax_3pct.quantize(Q2)),
             "reduction_item": vat_result.reduction_item,
+            "declared_vat_l1": float(declaration.declared_vat_l1) if declaration.declared_vat_l1 is not None else None,
+            "declared_at": declaration.declared_at.isoformat() if declaration.declared_at else None,
+            "source_evidence": declaration.source_evidence,
+            "verification_status": declaration.verification_status,
             "snapshot_at": declaration.snapshot_at.isoformat(),
             "uncertified_invoices": uncertified,
         }

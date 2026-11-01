@@ -349,9 +349,16 @@ class VATDeclaration(Base):
                                   comment="output_tax_l1 口径：invoice_tax_total=票面税额合计；NULL=旧口径待回填")
     input_tax_l1        = Column(Numeric(14, 2), default=Decimal("0"), info={"tier":"L1","source":"external"})
     vat_payable_l1      = Column(Numeric(14, 2), default=Decimal("0"), info={"tier":"L1","source":"external"})
+    declared_vat_l1     = Column(Numeric(14, 2), nullable=True,
+                                 comment="实际申报应缴数（申报表口径）；NULL=缺证，缴款基准回落计算建议 vat_payable_l1")
     carry_forward_l1    = Column(Numeric(14, 2), default=Decimal("0"), info={"tier":"L1","source":"external"})
     period_start        = Column(Date, nullable=False)
     period_end          = Column(Date, nullable=False)
+    declared_at         = Column(DateTime, nullable=True,
+                                 comment="实际申报日期；缺证时为 NULL，录入时间由 created_at/snapshot_at 承担")
+    source_evidence     = Column(Text, default="", comment="申报查询页/回执等来源证据")
+    verification_status = Column(String(20), nullable=False, default="pending",
+                                 comment="证据核实状态：verified=已核实 / pending=待核（按 declared_vat_l1 有无判定）")
     snapshot_at         = Column(DateTime, default=datetime.now)
     created_at          = Column(DateTime, default=datetime.now)
 
