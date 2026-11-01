@@ -18,6 +18,12 @@
 
 运行：python tests/invariants/check_truth_source.py
 退出码：0 通过，1 发现违规
+自动门禁：pytest tests/invariants/test_truth_source_gate.py（quick 层）
+          scripts/pre_commit_check.py（暂存区链路）
+          backend/main.py 启动硬约束
+绿灯边界：注册表/DSL 两层判的是**装饰器声明表**，未声明的读取看不见；
+          「0 违规」不等于「报表层没绕过引擎」，落差清单见
+          tests/invariants/test_truth_source_gate.py 模块文档串。
 """
 import logging
 import re
@@ -115,6 +121,16 @@ def scan_registry() -> list:
         })
 
     return violations
+
+
+def registry_loaded() -> bool:
+    """装饰器注册表是否拿到了声明。
+
+    空表意味着引擎模块没导入成功，此时 validate_invariants() 也返回空——
+    门禁会全绿但形同失效，调用方必须把这种情况当失败。
+    """
+    REGISTRY, _ = _load_lineage_registry()
+    return bool(REGISTRY.writes)
 
 
 def _fix_hint_for(code: str, field: str | None) -> str:
@@ -279,35 +295,63 @@ def scan_rules() -> list:
     return violations
 
 
+def error_violations(violations: list) -> list:
+    """筛出阻塞门禁的 ERROR 级违规；severity 取值只有 ERROR/WARNING 两种。"""
+    return [v for v in violations if v["severity"] == "ERROR"]
+
+
+def format_violation(v: dict) -> list:
+    """把一条违规渲染成日志行（规则头 + 位置/字段 + 问题 + 修复）。
+
+    CLI、pytest 门禁与 pre_commit_check 共用本函数，违规输出格式只有一份。
+    注册表/DSL 层的违规没有源码位置，改打字段与 writer/reader 限定名。
+    """
+    lines = [f"[{v['severity']}] {v['rule_id']} {v.get('rule_name', '')}".rstrip()]
+    if v.get("file") and v.get("line"):
+        lines.append(f"  位置: {v['file']}:{v['line']}")
+        lines.append(f"  代码: {v['code']}")
+    elif v.get("field"):
+        lines.append(f"  字段: {v['field']}")
+        if v.get("writers"):
+            lines.append(f"  writers: {', '.join(v['writers'])}")
+        if v.get("readers"):
+            lines.append(f"  readers: {', '.join(v['readers'])}")
+        if v.get("detail"):
+            lines.append(f"  详情: {v['detail']}")
+    lines.append(f"  问题: {v['message']}")
+    lines.append(f"  修复: {v['fix_hint']}")
+    return lines
+
+
+def render_violations(violations: list) -> str:
+    """多条违规的统一渲染，供断言消息与钩子日志直接复用。"""
+    blocks = ["\n".join(format_violation(v)) for v in violations]
+    return "\n\n".join(blocks)
+
+
 def main():
+    # Windows 重定向 stdout 时 sys.stdout.encoding 为 GBK，emoji 在 logging emit
+    # 阶段抛 UnicodeEncodeError（扫描本身是通的，却每次附赠一段栈）。显式切 UTF-8，
+    # 让 print 与 logging 同一编码，与 scripts/ 下同类脚本一致。
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(encoding="utf-8")
     logging.basicConfig(level=logging.INFO, stream=sys.stdout, format="%(message)s")
     all_violations = scan()
 
     if not all_violations:
-        logger.info("✅ 通过：未检测到 Truth Source 违规（装饰器注册表 + 正则扫描）")
+        logger.info("通过：未检测到 Truth Source 违规（装饰器注册表 + DSL 规则 + 正则扫描）")
         return 0
 
     # 按严重程度分组
-    errors = [v for v in all_violations if v["severity"] == "ERROR"]
-    warnings = [v for v in all_violations if v["severity"] == "WARNING"]
+    errors = error_violations(all_violations)
+    warnings = [v for v in all_violations if v["severity"] != "ERROR"]
 
-    logger.error("❌ 发现 %s 处违规（%s ERROR, %s WARNING）:\n", len(all_violations), len(errors), len(warnings))
+    logger.error("发现 %s 处违规（%s ERROR, %s WARNING）:\n",
+                 len(all_violations), len(errors), len(warnings))
 
     for v in all_violations:
-        logger.error("[%s] %s %s", v["severity"], v["rule_id"], v["rule_name"])
-        if v.get("file") and v.get("line"):
-            logger.error("  位置: %s:%s", v["file"], v["line"])
-            logger.error("  代码: %s", v["code"])
-        elif v.get("field"):
-            logger.error("  字段: %s", v["field"])
-            if v.get("writers"):
-                logger.error("  writers: %s", v["writers"])
-            if v.get("readers"):
-                logger.error("  readers: %s", v["readers"])
-            if v.get("detail"):
-                logger.error("  详情: %s", v["detail"])
-        logger.error("  问题: %s", v["message"])
-        logger.error("  修复: %s", v["fix_hint"])
+        for line_text in format_violation(v):
+            logger.error(line_text)
         logger.error("")
 
     # 只有 ERROR 才返回 1
