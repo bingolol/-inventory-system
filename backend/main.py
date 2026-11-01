@@ -118,23 +118,25 @@ from middleware.instance_binding import InstanceBindingMiddleware
 app.add_middleware(InstanceBindingMiddleware, identity=app.state.instance_identity)
 
 # ── 422 校验错误处理器：枚举值写错时返回字段名+非法值+合法值列表 ──
-# 字段名 → ALL_ENUMS key 的映射
+# 字段名 → ALL_ENUMS key 的映射；只放跨接口含义唯一的字段，同名字段一律走 FIELD_ENUM_MAP_BY_PATH
 FIELD_ENUM_MAP = {
     "direction": "invoice_direction",
     "invoice_type": "invoice_type",
     "certification_status": "certification_status",
-    "type": "personal_transaction_type",
     "payment_method": "payment_method",
     "payment_status": "payment_status",
     "flow_category": "flow_category",
-    "category": "expense_categories",
     "functional_category": "expense_functional_categories",
     "depreciation_method": "depreciation_methods",
     "asset_status": "asset_status",
 }
 
-# status 在订单/申报等接口含义不同，只对固定资产接口映射为资产状态
+# 同名字段跨接口含义不同，按路径前缀覆盖全局表（前缀内未列出的字段仍走全局表）。
+# type：个人流水 income/expense ≠ 现金流量 inflow/outflow
+# category 不入表：各接口的 category 都无枚举校验器，非法值由 router 手写 BusinessError 拦截
 FIELD_ENUM_MAP_BY_PATH = {
+    "/api/personal": {"type": "personal_transaction_type"},
+    "/api/cash-flows": {"type": "transaction_type"},
     "/api/fixed-assets": {"status": "asset_status"},
 }
 
@@ -185,11 +187,32 @@ VALIDATION_FIELD_LABELS = {
     "tax_amount": "税额",
     "tax_rate": "税率",
     "track_inventory": "是否管理库存",
+    "type": "类型",
     "unit": "单位",
     "unit_price": "单价",
     "useful_life": "使用寿命",
     "username": "用户名",
 }
+
+# 同名字段在各接口的中文叫法，按路径覆盖 VALIDATION_FIELD_LABELS
+VALIDATION_FIELD_LABELS_BY_PATH = {
+    "/api/personal": {"type": "个人流水类型"},
+    "/api/cash-flows": {"type": "收支方向"},
+    "/api/fixed-assets": {"status": "资产状态"},
+}
+
+
+def _path_matches(path: str, prefix: str) -> bool:
+    """按路径段匹配前缀，避免 /api/personal 命中 /api/personal-advances。"""
+    return path == prefix or path.startswith(prefix + "/")
+
+
+def _path_scoped(table_by_path: dict, field: str, path: str):
+    """取该接口自己的字段口径；未命中前缀或前缀内没这个字段时返回 None，由调用方回退全局表。"""
+    for prefix, mapping in table_by_path.items():
+        if _path_matches(path, prefix) and field in mapping:
+            return mapping[field]
+    return None
 
 
 def _validation_field(err: dict) -> str:
@@ -214,21 +237,18 @@ def _display_value(value):
 
 def _validation_detail(err: dict, path: str) -> str:
     field = _validation_field(err)
-    label = "输入内容" if field == "?" else VALIDATION_FIELD_LABELS.get(field, field)
-    if field == "status" and path.startswith("/api/fixed-assets"):
-        label = "资产状态"
+    label = _path_scoped(VALIDATION_FIELD_LABELS_BY_PATH, field, path)
+    if label is None:
+        label = "输入内容" if field == "?" else VALIDATION_FIELD_LABELS.get(field, field)
     value = err.get("input")
     ctx = err.get("ctx") or {}
     kind = err.get("type", "")
     msg = err.get("msg", "")
     current = f"（当前值：{_display_value(value)}）"
 
-    enum_key = FIELD_ENUM_MAP.get(field)
+    enum_key = _path_scoped(FIELD_ENUM_MAP_BY_PATH, field, path)
     if enum_key is None:
-        for prefix, mapping in FIELD_ENUM_MAP_BY_PATH.items():
-            if path.startswith(prefix):
-                enum_key = mapping.get(field)
-                break
+        enum_key = FIELD_ENUM_MAP.get(field)
     allowed = ALL_ENUMS.get(enum_key, []) if enum_key else []
     if allowed and (kind == "string_pattern_mismatch" or "pattern" in msg or "match" in msg.lower()):
         return f"字段“{label}”的值“{_display_value(value)}”不合法，合法值：{'、'.join(allowed)}"

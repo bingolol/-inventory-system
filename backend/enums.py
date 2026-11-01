@@ -228,6 +228,7 @@ ALL_ENUMS = {
     "certification_status": [CertificationStatus.PENDING, CertificationStatus.CERTIFIED, CertificationStatus.N_A],
     "invoice_status": [InvoiceStatus.INVOICED, InvoiceStatus.NOT_INVOICED, InvoiceStatus.NOT_NEEDED],
     "flow_category": [FlowCategory.OPERATING, FlowCategory.INVESTING, FlowCategory.FINANCING],
+    "transaction_type": [TransactionType.INFLOW, TransactionType.OUTFLOW],
     "personal_transaction_type": PERSONAL_TRANSACTION_TYPES,
     "taxpayer_type": [TaxpayerType.SMALL_SCALE, TaxpayerType.GENERAL, TaxpayerType.SMALL_MICRO],
     "order_type": [OrderType.RETAIL],
