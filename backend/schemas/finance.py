@@ -449,6 +449,9 @@ class SurchargeDeclarationCreate(BaseModel):
     education_surcharge_l1: Decimal = Decimal("0")
     local_education_surcharge_l1: Decimal = Decimal("0")
     notes: str = ""
+    declared_at: Optional[datetime] = Field(
+        None, description="实际申报日期；不传=缺证，declared_at 留空并标待核")
+    source_evidence: str = Field(default="", description="申报查询页/回执等来源证据")
 
 
 class SurchargeDeclarationOut(BaseModel):
@@ -460,7 +463,11 @@ class SurchargeDeclarationOut(BaseModel):
     local_education_surcharge_l1: Decimal
     total_l1: Decimal
     status: str
-    declared_at: datetime
+    declared_at: Optional[datetime] = Field(
+        None, description="实际申报日期；NULL=缺证待核")
+    created_at: datetime = Field(description="录入时间（系统时间，与实际申报日可区分）")
+    source_evidence: str = ""
+    verification_status: str = "pending"
 
     model_config = ConfigDict(from_attributes=True)
 

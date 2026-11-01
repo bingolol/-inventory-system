@@ -24,7 +24,7 @@ from utils.period import (
     month_period_to_quarter, month_start, next_month_start, next_quarter_start,
     parse_period_bounds, quarter_start,
 )
-from models_finance import IncomeTaxDeclaration
+from models_finance import IncomeTaxDeclaration, SurchargeDeclaration
 from schemas.finance import (
     VATDeclarationCreate, VATDeclarationOut,
     SurchargeDeclarationCreate, SurchargeDeclarationOut,
@@ -76,7 +76,10 @@ def declare_surcharge(
     operator: str = Depends(get_operator),
     db: Session = Depends(get_db),
 ):
-    """录入附加税声明（录入即过账 + 级联修正）"""
+    """录入附加税声明（录入即过账 + 级联修正）
+
+    declared_at 可选：实际申报日期；不传=缺证，declared_at 留空并标待核。
+    """
     with unit_of_work(db):
         result = dispatch(DeclareSurcharge(
             account_id=account_id,
@@ -86,8 +89,22 @@ def declare_surcharge(
             education_surcharge_l1=body.education_surcharge_l1,
             local_education_surcharge_l1=body.local_education_surcharge_l1,
             notes=body.notes,
+            declared_at=body.declared_at,
+            source_evidence=body.source_evidence,
         ), db)
     return {"ok": True, "data": result}
+
+
+@router.get("/surcharge-declarations", response_model=list[SurchargeDeclarationOut])
+def list_surcharge_declarations(
+    account_id: int = Depends(get_account_id),
+    db: Session = Depends(get_db),
+):
+    """列出附加税申报声明（declared_at=实际申报日可空，created_at=录入时间）"""
+    rows = db.query(SurchargeDeclaration).filter(
+        SurchargeDeclaration.account_id == account_id,
+    ).order_by(SurchargeDeclaration.id.desc()).all()
+    return [SurchargeDeclarationOut.model_validate(row) for row in rows]
 
 
 @router.post("/income-tax-declaration", response_model=dict)
@@ -355,5 +372,7 @@ def list_declarations(
             "urban_construction_tax_l1": float(sur.urban_construction_tax_l1) if sur else 0,
             "education_surcharge_l1": float(sur.education_surcharge_l1) if sur else 0,
             "local_education_surcharge_l1": float(sur.local_education_surcharge_l1) if sur else 0,
+            "surcharge_declared_at": sur.declared_at.isoformat() if sur and sur.declared_at else None,
+            "surcharge_verification_status": sur.verification_status if sur else None,
         })
     return results

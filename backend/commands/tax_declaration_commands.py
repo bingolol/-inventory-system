@@ -359,6 +359,8 @@ class DeclareSurcharge(Command):
     education_surcharge_l1: Decimal = Decimal("0")
     local_education_surcharge_l1: Decimal = Decimal("0")
     notes: str = ""
+    declared_at: Optional[datetime] = None
+    source_evidence: str = ""
 
 
 @register(DeclareSurcharge)
@@ -389,14 +391,26 @@ class DeclareSurchargeHandler(CommandHandler):
 
         if existing:
             # 已有 → 冲红旧凭证 + 重建（BR-REV: 替代旧 delta 模式，避免凭证累计叠加）
+            # 证据字段（declared_at/来源/待核）随本次申报全量更新，与金额是否变化无关——
+            # 存量订正（金额不变、只补申报事实）也走这里。
+            existing.declared_at = cmd.declared_at
+            existing.source_evidence = cmd.source_evidence
+            existing.verification_status = "verified" if cmd.declared_at else "pending"
             old_total = existing.total_l1
             delta = total - old_total
             if delta == 0:
+                log_op(db, cmd.account_id, "update", "surcharge_declaration", existing.id,
+                     f"附加税证据订正(金额不变): 期间={cmd.period}, "
+                     f"申报日={cmd.declared_at.isoformat() if cmd.declared_at else '未提供'}, "
+                     f"核实状态={existing.verification_status}", operator=cmd.operator)
                 return {
                     "id": existing.id,
                     "period": cmd.period,
                     "total": float(total),
                     "posted": "no_change",
+                    "declared_at": existing.declared_at.isoformat() if existing.declared_at else None,
+                    "source_evidence": existing.source_evidence,
+                    "verification_status": existing.verification_status,
                 }
             # 冲红原 tax_surcharge 凭证
             from finance_integration import reverse_journal
@@ -421,6 +435,9 @@ class DeclareSurchargeHandler(CommandHandler):
                 "period": cmd.period,
                 "total": float(total),
                 "posted": "reverse_and_rebuild",
+                "declared_at": existing.declared_at.isoformat() if existing.declared_at else None,
+                "source_evidence": existing.source_evidence,
+                "verification_status": existing.verification_status,
             }
 
         # 新建
@@ -433,6 +450,9 @@ class DeclareSurchargeHandler(CommandHandler):
             education_surcharge_l1=cmd.education_surcharge_l1,
             local_education_surcharge_l1=cmd.local_education_surcharge_l1,
             total_l1=total,
+            declared_at=cmd.declared_at,
+            source_evidence=cmd.source_evidence,
+            verification_status="verified" if cmd.declared_at else "pending",
             notes=cmd.notes,
             status="posted",
         )
@@ -458,6 +478,9 @@ class DeclareSurchargeHandler(CommandHandler):
             "education_surcharge_l1": float(cmd.education_surcharge_l1),
             "local_education_surcharge_l1": float(cmd.local_education_surcharge_l1),
             "total": float(total),
+            "declared_at": declaration.declared_at.isoformat() if declaration.declared_at else None,
+            "source_evidence": declaration.source_evidence,
+            "verification_status": declaration.verification_status,
             "posted": "new",
             "cascade": fix_result,
         }

@@ -591,3 +591,264 @@ class TestIdentityUnknownBlocks:
         task = next(item for item in resp.json()["items"]
                     if item["kind"] == "taxpayer_identity")
         assert "补录" in task["title"] + task["reason"]
+
+
+def _declare_surcharge(client, period="2026-Q2", **extra):
+    body = {
+        "period": period,
+        "urban_construction_tax_l1": 15.89,
+        "education_surcharge_l1": 6.81,
+        "local_education_surcharge_l1": 4.54,
+    }
+    body.update(extra)
+    return client.post("/api/tax/surcharge-declaration", json=body, headers=HEADERS)
+
+
+def _surcharge_rows(client):
+    resp = client.get("/api/tax/surcharge-declarations", headers=HEADERS)
+    assert resp.status_code == 200, resp.text
+    return {row["period"]: row for row in resp.json()}
+
+
+@pytest.fixture
+def fresh_db():
+    """函数级重置隔离库。
+
+    conftest 的 _reset_db 是 class scope，类内共享数据；本组用例各自构成
+    完整申报场景（同属期会撞唯一约束），需要每条用例独立空库。
+    重置逻辑与 tests/integration/conftest.py 的类级重置一致。
+    """
+    import database
+    from database import Base, get_db, init_db
+    from factories import ensure_default_account
+    from main import app
+
+    Base.metadata.drop_all(bind=database._engine)
+    Base.metadata.create_all(bind=database._engine)
+    init_db()
+    session = database.SessionLocal()
+    try:
+        ensure_default_account(session)
+    except Exception:
+        session.close()
+        raise
+
+    def _get_db():
+        db = database.SessionLocal()
+        try:
+            yield db
+        finally:
+            db.close()
+    app.dependency_overrides[get_db] = _get_db
+    try:
+        yield session
+    finally:
+        session.close()
+        app.dependency_overrides.clear()
+
+
+class TestSurchargeDeclaredAtEvidence:
+    """#132 附加税实际申报日期（declared_at）与证据来源。
+
+    declared_at 可空：缺证留空并标待核（pending）；传了则用传入值（verified）。
+    created_at 始终是录入时间，与实际申报日可区分。
+    凭证日期维持属期期末口径不变。
+    """
+
+    def test_declare_with_declared_at_and_evidence_is_verified(self, client, fresh_db):
+        """传 declared_at + 来源 → 申报日落库、已核实，且 ≠ 录入时间。"""
+        vat = client.post("/api/tax/declare?force=true", json={
+            "period": "2026-Q2", "taxpayer_type": "small_scale"}, headers=HEADERS)
+        assert vat.status_code in (200, 201), vat.text
+
+        resp = _declare_surcharge(client, declared_at="2026-01-07",
+                                  source_evidence="申报查询页，状态=已核实")
+        assert resp.status_code in (200, 201), resp.text
+        data = resp.json()["data"]
+        assert data["declared_at"] == "2026-01-07T00:00:00"
+        assert data["verification_status"] == "verified"
+        assert data["source_evidence"] == "申报查询页，状态=已核实"
+
+        row = _surcharge_rows(client)["2026-Q2"]
+        assert row["declared_at"] == "2026-01-07T00:00:00"
+        assert row["verification_status"] == "verified"
+        assert row["created_at"][:10] != "2026-01-07", "created_at 是录入时间，不能被 declared_at 顶掉"
+
+    def test_declare_without_evidence_stays_null_and_pending(self, client, fresh_db):
+        """缺证：declared_at 留空 + 待核，不再回填录入时间伪值。"""
+        vat = client.post("/api/tax/declare?force=true", json={
+            "period": "2026-Q2", "taxpayer_type": "small_scale"}, headers=HEADERS)
+        assert vat.status_code in (200, 201), vat.text
+
+        resp = _declare_surcharge(client)
+        assert resp.status_code in (200, 201), resp.text
+        data = resp.json()["data"]
+        assert data["declared_at"] is None
+        assert data["verification_status"] == "pending"
+
+        row = _surcharge_rows(client)["2026-Q2"]
+        assert row["declared_at"] is None
+        assert row["verification_status"] == "pending"
+        assert row["source_evidence"] == ""
+        assert row["created_at"] is not None, "录入时间由 created_at 独立保留"
+
+    def test_voucher_date_stays_period_end_regardless_of_declared_at(self, client, fresh_db):
+        """凭证日期维持属期期末口径，declared_at 只落在声明行，不挪凭证。"""
+        vat = client.post("/api/tax/declare?force=true", json={
+            "period": "2026-Q2", "taxpayer_type": "small_scale"}, headers=HEADERS)
+        assert vat.status_code in (200, 201), vat.text
+
+        resp = _declare_surcharge(client, declared_at="2026-01-07")
+        assert resp.status_code in (200, 201), resp.text
+
+        from models_finance import AccountMove, VATDeclaration
+        vat_row = fresh_db.query(VATDeclaration).filter_by(
+            account_id=1, period="2026-Q2").one()
+        moves = fresh_db.query(AccountMove).filter(
+            AccountMove.source_model == "tax_surcharge",
+            AccountMove.is_reversal == False,
+        ).all()
+        assert moves, "附加税凭证应已过账"
+        # 默认账本 2026 全年小规模：Q2 属期期末 = 06-30（日历季末）
+        assert vat_row.period_end == date(2026, 6, 30)
+        assert {m.date_l1 for m in moves} == {vat_row.period_end}, \
+            f"凭证日期应维持属期期末 {vat_row.period_end}，实际 {[str(m.date_l1) for m in moves]}"
+        assert date(2026, 1, 7) not in {m.date_l1 for m in moves}, \
+            "declared_at 只是申报事实，不得挪动凭证日期"
+
+    def test_redeclare_reverse_rebuild_updates_evidence_and_audit(self, client, fresh_db):
+        """重复录入：金额变 → 冲红+重建；证据字段随最新申报全量更新；审计留痕。"""
+        vat = client.post("/api/tax/declare?force=true", json={
+            "period": "2026-Q2", "taxpayer_type": "small_scale"}, headers=HEADERS)
+        assert vat.status_code in (200, 201), vat.text
+
+        first = _declare_surcharge(client, declared_at="2026-01-07",
+                                   source_evidence="申报查询页")
+        assert first.status_code in (200, 201), first.text
+
+        second = _declare_surcharge(client, urban_construction_tax_l1=16.00,
+                                    education_surcharge_l1=6.81,
+                                    local_education_surcharge_l1=4.54)
+        assert second.status_code in (200, 201), second.text
+        assert second.json()["data"]["posted"] == "reverse_and_rebuild"
+        data = second.json()["data"]
+        assert data["declared_at"] is None, "重建时未传 declared_at → 清空 + 待核"
+        assert data["verification_status"] == "pending"
+
+        row = _surcharge_rows(client)["2026-Q2"]
+        assert row["declared_at"] is None
+        assert row["verification_status"] == "pending"
+        assert row["source_evidence"] == ""
+        assert Decimal(str(row["urban_construction_tax_l1"])) == Decimal("16.00")
+
+        from models_finance import AccountMove, SurchargeDeclaration
+        fresh_db.expire_all()
+        declared = fresh_db.query(SurchargeDeclaration).filter_by(
+            account_id=1, period="2026-Q2").one()
+        assert declared.declared_at is None
+        assert declared.created_at is not None
+
+        reversals = fresh_db.query(AccountMove).filter(
+            AccountMove.source_model == "tax_surcharge",
+            AccountMove.is_reversal == True,
+        ).all()
+        assert reversals, "金额变更应冲红旧凭证"
+        latest_live = fresh_db.query(AccountMove).filter(
+            AccountMove.source_model == "tax_surcharge",
+            AccountMove.is_reversal == False,
+        ).order_by(AccountMove.id.desc()).first()
+        assert Decimal(str(latest_live.amount_total_l2)) == Decimal("27.35"), \
+            "重建后的最新正向凭证应等于新申报总额 16.00+6.81+4.54"
+
+        logs = fresh_db.query(models.OperationLog).filter(
+            models.OperationLog.entity_type == "surcharge_declaration",
+            models.OperationLog.operation == "update",
+        ).all()
+        assert logs, "冲红+重建应留审计日志"
+
+    def test_declaration_status_driven_by_amounts_not_declared_at(self, client, fresh_db):
+        """申报日/待核字段不改变申报-缴款状态机，状态仍由金额与缴款派生。"""
+        vat = client.post("/api/tax/declare?force=true", json={
+            "period": "2026-Q2", "taxpayer_type": "small_scale"}, headers=HEADERS)
+        assert vat.status_code in (200, 201), vat.text
+
+        resp = _declare_surcharge(client, declared_at="2026-01-07")
+        assert resp.status_code in (200, 201), resp.text
+
+        status = _status(client, "2026-Q2", "surcharge")
+        assert status.status_code == 200, status.text
+        row = status.json()[0]
+        assert row["status"] == "已申报未缴"
+        assert Decimal(str(row["declared_amount"])) == Decimal("27.24")
+
+    def test_backfill_legacy_rows_via_rebuild_entry(self, client, fresh_db):
+        """存量 4 行订正（镜像真实库 declared_at==created_at 伪值）走重建入口，不直改库。
+
+        2025-Q4 带申报日+来源（金额不变 → no_change 但证据更新）；
+        其余 3 期不带申报日 → 清掉伪值 + 待核；created_at 原值保留。
+        """
+        legacy_rows = [
+            ("2025-Q4", date(2025, 12, 31), Decimal("15.89"), Decimal("6.81"),
+             Decimal("4.54"), datetime(2026, 1, 8, 10, 30)),
+            ("2026-Q1", date(2026, 3, 31), Decimal("0.00"), Decimal("0.00"),
+             Decimal("0.00"), datetime(2026, 4, 7, 9, 0)),
+            ("2026-Q2", date(2026, 6, 16), Decimal("15.89"), Decimal("6.81"),
+             Decimal("4.54"), datetime(2026, 7, 6, 9, 0)),
+            ("2026-06", date(2026, 6, 30), Decimal("3.20"), Decimal("1.40"),
+             Decimal("0.90"), datetime(2026, 7, 6, 9, 30)),
+        ]
+        for period, period_end, urban, edu, local, fake_time in legacy_rows:
+            fresh_db.add(models_finance.VATDeclaration(
+                account_id=1, period=period, taxpayer_type="small_scale",
+                total_revenue_l1=Decimal("1000.00"), output_tax_l1=Decimal("10.00"),
+                input_tax_l1=Decimal("0.00"), vat_payable_l1=Decimal("0.00"),
+                carry_forward_l1=Decimal("0.00"),
+                period_start=period_end.replace(day=1), period_end=period_end,
+                snapshot_at=fake_time,
+            ))
+            fresh_db.add(models_finance.SurchargeDeclaration(
+                account_id=1, period=period, vat_declaration_id=0,
+                vat_payable_l1=Decimal("0.00"),
+                urban_construction_tax_l1=urban, education_surcharge_l1=edu,
+                local_education_surcharge_l1=local,
+                total_l1=urban + edu + local,
+                declared_at=fake_time, created_at=fake_time,
+                notes=f"城建税 {urban}", status="posted",
+            ))
+        fresh_db.commit()
+
+        # 2025-Q4：带申报日+来源，金额与存量一致 → no_change 分支也要更新证据
+        resp = _declare_surcharge(client, period="2025-Q4", declared_at="2026-01-07",
+                                  source_evidence="申报查询页，状态=已核实")
+        assert resp.status_code in (200, 201), resp.text
+        assert resp.json()["data"]["posted"] == "no_change"
+
+        # 其余 3 期：不带申报日 → 清伪值 + 待核
+        for period in ("2026-Q1", "2026-Q2", "2026-06"):
+            resp = _declare_surcharge(client, period=period)
+            assert resp.status_code in (200, 201), resp.text
+
+        fresh_db.expire_all()
+        rows = {r.period: r for r in fresh_db.query(models_finance.SurchargeDeclaration).filter_by(
+            account_id=1).all()}
+        assert set(rows) == {"2025-Q4", "2026-Q1", "2026-Q2", "2026-06"}
+
+        q4 = rows["2025-Q4"]
+        assert q4.declared_at == datetime(2026, 1, 7)
+        assert q4.source_evidence == "申报查询页，状态=已核实"
+        assert q4.verification_status == "verified"
+        assert q4.created_at == datetime(2026, 1, 8, 10, 30), "订正只改申报事实，不动录入时间"
+
+        for period, fake_time in (("2026-Q1", datetime(2026, 4, 7, 9, 0)),
+                                  ("2026-Q2", datetime(2026, 7, 6, 9, 0)),
+                                  ("2026-06", datetime(2026, 7, 6, 9, 30))):
+            row = rows[period]
+            assert row.declared_at is None, f"{period} 应清掉录入时间伪值"
+            assert row.verification_status == "pending"
+            assert row.created_at == fake_time
+
+        # 查询输出同样可区分申报日与录入时间
+        api_rows = _surcharge_rows(client)
+        assert api_rows["2025-Q4"]["declared_at"] == "2026-01-07T00:00:00"
+        assert api_rows["2026-Q1"]["declared_at"] is None
+        assert api_rows["2026-Q1"]["verification_status"] == "pending"

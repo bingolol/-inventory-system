@@ -373,7 +373,11 @@ class SurchargeDeclaration(Base):
     education_surcharge_l1       = Column(Numeric(14, 2), default=Decimal("0"), info={"tier":"L1","source":"external"})
     local_education_surcharge_l1 = Column(Numeric(14, 2), default=Decimal("0"), info={"tier":"L1","source":"external"})
     total_l1                     = Column(Numeric(14, 2), default=Decimal("0"), info={"tier":"L1","source":"external"})
-    declared_at               = Column(DateTime, default=datetime.now)
+    declared_at               = Column(DateTime, nullable=True,
+                                        comment="实际申报日期；缺证时为 NULL 并标待核，录入时间由 created_at 承担")
+    source_evidence           = Column(Text, default="", comment="申报查询页/回执等来源证据")
+    verification_status       = Column(String(20), nullable=False, default="pending",
+                                        comment="证据核实状态：verified=已核实 / pending=待核")
     notes                     = Column(Text, default="")
     status                    = Column(String(20), default="posted")
     created_at                = Column(DateTime, default=datetime.now)
