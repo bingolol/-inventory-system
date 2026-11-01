@@ -78,7 +78,7 @@ class TestErrorChannelMigrationT3:
 
     def test_depreciation_check_salvage_undetermined(self, client):
         r = client.get("/api/accounting/depreciation",
-                       params={"method": "直线法", "original_value": 10000,
+                       params={"method": "年限平均法", "original_value": 10000,
                                "useful_life": 60, "months_used": 12},
                        headers={"X-Account-ID": "1"})
         assert r.status_code == 422
