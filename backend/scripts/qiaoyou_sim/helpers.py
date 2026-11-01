@@ -20,6 +20,7 @@ from schemas.expense import ExpenseCreate
 from schemas.receipt import ReceiptCreate
 from schemas.finance import FixedAssetCreate
 from crud.finance.fixed_assets import create_fixed_asset
+from operation_result import EntityType
 from uow import unit_of_work
 from utils import Q2
 from utils.price import split_amounts as _split_amounts
@@ -275,7 +276,7 @@ def create_customer_payment(db, account_id: int, customer_name: str,
             operator="sim",
             data=ReceiptCreate(
                 receipt_type="sale",
-                related_entity_type="sale_order",
+                related_entity_type=EntityType.SALE_ORDER.value,
                 related_entity_id=sale_order_id,
                 amount=Decimal(str(amount)),
                 receipt_method="company",

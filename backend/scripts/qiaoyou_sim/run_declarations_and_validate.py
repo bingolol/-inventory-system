@@ -9,6 +9,7 @@ from database import SessionLocal, set_maintenance_mode
 import models
 from account_codes import PROFIT_DISTRIBUTION, PROFIT_FOR_YEAR
 from models_finance import Ledger, AccountMove
+from operation_result import EntityType
 from uow import unit_of_work
 from commands.base import dispatch
 from commands.tax_declaration_commands import DeclareVAT, DeclareSurcharge
@@ -114,11 +115,11 @@ def run_validation():
         qd = datetime(2026, 6, 30) + timedelta(days=1) - timedelta(seconds=1)
         sn = LedgerSnapshot(db, ACCOUNT_ID, bs_cutoff=qd)
         engine = ReportEngine()
-        result = engine.execute(BALANCE_SHEET, sn, source_mode="invoice")
+        result = engine.execute(BALANCE_SHEET, sn, source_mode=EntityType.INVOICE.value)
         recon_values = {k: v for k, v in result.items()
                         if not k.startswith("_") and isinstance(v, (int, float))}
         recon = ReportReconciliation(db, sn, report_type="balance_sheet")
-        r = recon.reconcile(BALANCE_SHEET, recon_values, source_mode="invoice")
+        r = recon.reconcile(BALANCE_SHEET, recon_values, source_mode=EntityType.INVOICE.value)
         bs_s = r.to_dict()["summary"]
         dprint(f"[P2] BS: total={bs_s['total']} matched={bs_s['matched']} mismatched={bs_s['mismatched']}")
 
