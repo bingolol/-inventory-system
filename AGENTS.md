@@ -67,6 +67,7 @@
 - **文档边界**：每类内容只有一个权威文档，对应关系见 `docs/INDEX.md`「文档边界」表；写新内容先查表找权威，别处只放一句话 + 指针，找不到权威的新主题先登记归属再动笔。
 - **金额/税额推导**：唯一入口 `backend/utils/price.py`，前端只调 `derive-amounts`；先读 `docs/规范/开发规范.md` AP-7.2 与 `docs/架构/单一真相源原则.md` §2.5（规则归属表），护栏 G-29 自动拦截手写副本。
 - **分类枚举取值**：唯一入口 `backend/enums.py`，业务子集也要在这里命名，前端下拉只接 `/api/enums`；归属表见 `docs/架构/单一真相源原则.md` §2.8，护栏 G-33 拦截散写的枚举集合抄本。
+- **科目增删与编号**：唯一入口 `backend/account_codes.py`（`CHART_OF_ACCOUNTS` + 命名常量）。改一个编号要同时走四步：#36 知识规则库补 active 规则或显式缺口（catalog 按账套派生期望目标，漏了就整库加载失败）、真实账本用审计/迁移脚本（默认 dry-run，形如 `scripts/migrate_account_renumber.py`）、`docs/业务/小企业会计准则.md` §2.1 编号口径、退役编号登记进 `RETIRED_ACCOUNT_CODES`；护栏 G-31 拦截散写字面量（#164）。
 - **合法值提示**：面向用户的合法值清单只走 `ERROR_REGISTRY` 模板 + `errors.legal_values_text()`，不得手拼集合或在句子里抄清单；口径见 `docs/规范/错误信息规范.md` Error-AP8，护栏 G-34 拦截。
 - **兜底分支**：明确不允许——真相源字段缺值一律抛 `TRUTH_SOURCE_FIELD_MISSING`，不得用另一个金额字段、静态主数据或推算值顶替。判据、幂等空值/PATCH 沿用/恒等式正算的豁免与三处特许见 `docs/架构/单一真相源原则.md` §2.9；编码红线 `docs/规范/开发规范.md` AP-7.3；护栏 G-40 拦截（#173）。
 - 全部文档见 `docs/INDEX.md`（含代码百科、架构、术语表、历史文档、任务/标签/领域配置、决策记录 `docs/adr/`）；本地规格不进仓库，在 `.scratch/`。

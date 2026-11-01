@@ -1535,18 +1535,13 @@ rules:
   body: 核算资本溢价等。小企业准则下不得用于弥补亏损。
   conditions: {}
   effective_from: '2013-01-01'
-  status: active
+  effective_to: '2026-11-01'
+  status: superseded
   verification_status: verified
   verification_note: ''
   examples: []
   common_errors:
   - 用资本公积弥补亏损
-  learning_card:
-    definition: 资本公积科目 4001 的核算规则：核算资本溢价等。
-    judge_points: 发生资本溢价等权益变动时适用；小企业准则下不得用于弥补亏损。
-    common_errors:
-    - 用资本公积弥补亏损
-    impact: 影响资产负债表「资本公积」（会小企01表第49行）和所有者权益合计；违规弥补亏损会错列权益结构。
   sources:
   - source_type: regulation
     title: 《小企业会计准则》（财会〔2011〕17号）附录 会计科目和主要账务处理
@@ -1567,6 +1562,46 @@ rules:
   links:
   - target_type: account
     target_key: '4001'
+- rule_id: ACC-GL-3002
+  version: 1
+  domain: accounting
+  scope: global
+  title: 科目3002 资本公积
+  body: 核算资本溢价等。小企业准则下不得用于弥补亏损。
+  conditions: {}
+  effective_from: '2013-01-01'
+  status: active
+  verification_status: verified
+  verification_note: ''
+  examples: []
+  common_errors:
+  - 用资本公积弥补亏损
+  learning_card:
+    definition: 资本公积科目 3002 的核算规则：核算资本溢价等。
+    judge_points: 发生资本溢价等权益变动时适用；小企业准则下不得用于弥补亏损。
+    common_errors:
+    - 用资本公积弥补亏损
+    impact: 影响资产负债表「资本公积」（会小企01表第49行）和所有者权益合计；违规弥补亏损会错列权益结构。
+  sources:
+  - source_type: regulation
+    title: 《小企业会计准则》（财会〔2011〕17号）附录 会计科目和主要账务处理
+    document_no: 财会〔2011〕17号
+    url: https://kjs.mof.gov.cn/zhengcefabu/201111/t20111107_605525.htm
+    publish_date: '2011-11-07'
+    review_date: '2026-11-02'
+    excerpt: 附录 所有者权益类科目表列示 3002 资本公积；系统账套 backend/account_codes.py CHART_OF_ACCOUNTS
+    is_primary: true
+  - source_type: regulation
+    title: docs/业务/小企业会计准则.md §2.1 系统科目映射
+    document_no: ''
+    url: https://kjs.mof.gov.cn/zhengcefabu/201111/t20111107_605525.htm
+    publish_date: '2011-11-07'
+    review_date: '2026-11-02'
+    excerpt: 系统科目表 3002 资本公积（backend/account_codes.py CHART_OF_ACCOUNTS）
+    is_primary: false
+  links:
+  - target_type: account
+    target_key: '3002'
 - rule_id: ACC-GL-4101
   version: 1
   domain: accounting
@@ -1575,18 +1610,13 @@ rules:
   body: 核算法定/任意盈余公积。提取和减少按准则及股东决议，不得随意冲减。
   conditions: {}
   effective_from: '2013-01-01'
-  status: active
+  effective_to: '2026-11-01'
+  status: superseded
   verification_status: verified
   verification_note: ''
   examples: []
   common_errors:
   - 随意冲减盈余公积
-  learning_card:
-    definition: 盈余公积科目 4101 的核算规则：核算法定和任意盈余公积。
-    judge_points: 提取、减少盈余公积时适用；按准则及股东决议，不得随意冲减。
-    common_errors:
-    - 随意冲减盈余公积
-    impact: 影响资产负债表「盈余公积」（会小企01表第50行）和所有者权益合计；随意冲减会扭曲留存收益结构。
   sources:
   - source_type: regulation
     title: 《小企业会计准则》（财会〔2011〕17号）附录 会计科目和主要账务处理
@@ -1607,6 +1637,46 @@ rules:
   links:
   - target_type: account
     target_key: '4101'
+- rule_id: ACC-GL-3101
+  version: 1
+  domain: accounting
+  scope: global
+  title: 科目3101 盈余公积
+  body: 核算法定/任意盈余公积。提取和减少按准则及股东决议，不得随意冲减。
+  conditions: {}
+  effective_from: '2013-01-01'
+  status: active
+  verification_status: verified
+  verification_note: ''
+  examples: []
+  common_errors:
+  - 随意冲减盈余公积
+  learning_card:
+    definition: 盈余公积科目 3101 的核算规则：核算法定和任意盈余公积。
+    judge_points: 提取、减少盈余公积时适用；按准则及股东决议，不得随意冲减。
+    common_errors:
+    - 随意冲减盈余公积
+    impact: 影响资产负债表「盈余公积」（会小企01表第50行）和所有者权益合计；随意冲减会扭曲留存收益结构。
+  sources:
+  - source_type: regulation
+    title: 《小企业会计准则》（财会〔2011〕17号）附录 会计科目和主要账务处理
+    document_no: 财会〔2011〕17号
+    url: https://kjs.mof.gov.cn/zhengcefabu/201111/t20111107_605525.htm
+    publish_date: '2011-11-07'
+    review_date: '2026-11-02'
+    excerpt: 附录 所有者权益类科目表列示 3101 盈余公积；系统账套 backend/account_codes.py CHART_OF_ACCOUNTS
+    is_primary: true
+  - source_type: regulation
+    title: docs/业务/小企业会计准则.md §2.1 系统科目映射
+    document_no: ''
+    url: https://kjs.mof.gov.cn/zhengcefabu/201111/t20111107_605525.htm
+    publish_date: '2011-11-07'
+    review_date: '2026-11-02'
+    excerpt: 系统科目表 3101 盈余公积（backend/account_codes.py CHART_OF_ACCOUNTS）
+    is_primary: false
+  links:
+  - target_type: account
+    target_key: '3101'
 - rule_id: ACC-GL-4103
   version: 1
   domain: accounting

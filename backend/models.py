@@ -3,7 +3,7 @@ from sqlalchemy.orm import relationship
 from decimal import Decimal
 from datetime import datetime
 from database import Base
-from enums import OrderStatus, PaymentStatus, PaymentMethod, CertificationStatus, InvoiceStatus, FlowCategory, OrderType
+from enums import OrderStatus, PaymentStatus, PaymentMethod, CertificationStatus, InvoiceStatus, FlowCategory, OrderType, ProjectStatus
 from account_codes import ADMINISTRATIVE_EXPENSES  # 科目代码真相源
 from models_reporting import ReportVersion, ReportEvidence, ReportEvidenceReview, ReportReceiptClaim  # 注册独立报表记录
 from models_todos import TodoDecision  # 注册待办决定，不写会计余额
@@ -832,6 +832,63 @@ class PersonalAdvanceRepayment(Base):
                            foreign_keys=[advance_id])
     bank_account = relationship("BankAccount", foreign_keys=[bank_account_id])
     bank_transaction = relationship("BankTransaction", foreign_keys=[bank_transaction_id])
+
+
+# ═══════════════════════════════════════════════════════════
+# 项目成本归集（ADR-0007 方案 B：独立两表，不改 StockMove/Expense）
+# ═══════════════════════════════════════════════════════════
+
+class Project(Base):
+    """项目主档（成本归集对象）"""
+    __tablename__ = "projects"
+
+    id = Column(Integer, primary_key=True, index=True)
+    account_id = Column(Integer, ForeignKey("accounts.id"), nullable=False, index=True, comment="所属账本")
+    name = Column(String(100), nullable=False, comment="项目名称")
+    status = Column(String(20), nullable=False, default=ProjectStatus.ACTIVE,
+                    comment="状态: active 进行中 / closed 已关闭（真相源 enums.ProjectStatus）")
+    created_at = Column(DateTime, default=datetime.now)
+
+    account = relationship("Account", backref="projects")
+    cost_entries = relationship("ProjectCostEntry", back_populates="project")
+
+    __table_args__ = (
+        UniqueConstraint('account_id', 'name', name='uix_project_account_name'),
+        CheckConstraint(
+            "status IN ('active','closed')",
+            name='ck_project_status',
+        ),
+    )
+
+
+class ProjectCostEntry(Base):
+    """项目成本归集行 — 项目成本明细的唯一台账
+
+    硬件：项目领用命令 借 4001 生产成本/贷 1403 或 1405（存货出库流水为来源）；
+    外包/人工：不进存货，付款即挂行（借 4001）。项目完工结转 借 6401/贷 4001。
+    防双重结转：source_type/source_id 是来源互斥护栏的挂点——sale_order 流水
+    （销售出库自动结转）禁止被归集行引用；取值须用 EntityType 成员 .value（G-32）。
+    """
+    __tablename__ = "project_cost_entries"
+
+    id = Column(Integer, primary_key=True, index=True)
+    account_id = Column(Integer, ForeignKey("accounts.id"), nullable=False, index=True, comment="所属账本")
+    project_id = Column(Integer, ForeignKey("projects.id"), nullable=False, comment="所属项目")
+    entry_type = Column(String(30), nullable=False,
+                        comment="归集行类型: issue_materials/outsource_services/labor（真相源 enums.ProjectCostEntryType）")
+    amount_l1 = Column(Numeric(12, 2), nullable=False, comment="[L1-外部] 归集金额（领用取移动加权，禁手写推导）", info={"tier": "L1", "source": "external"})
+    source_type = Column(String(50), nullable=True, comment="来源实体类型（EntityType 成员值；sale_order 流水禁止引用）")
+    source_id = Column(Integer, nullable=True, index=True, comment="来源单据ID（与 source_type 成对）")
+    voucher_ref = Column(Integer, ForeignKey("account_moves.id"), nullable=True, comment="关联过账凭证 account_moves.id")
+    notes = Column(Text, default="", comment="备注")
+    created_at = Column(DateTime, default=datetime.now)
+
+    project = relationship("Project", back_populates="cost_entries")
+
+    __table_args__ = (
+        Index("ix_project_cost_entries_account_project", "account_id", "project_id"),
+        Index("ix_project_cost_entries_source", "source_type", "source_id"),
+    )
 
 
 # ═══════════════════════════════════════════════════════════

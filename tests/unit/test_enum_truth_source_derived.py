@@ -27,6 +27,8 @@ VALUE_CASES = [
     (enums.TAXPAYER_TYPE_VALUES, enums.TaxpayerType),
     (enums.ORDER_TYPE_VALUES, enums.OrderType),
     (enums.PERSONAL_ADVANCE_STATUS_VALUES, enums.PersonalAdvanceStatus),
+    (enums.PROJECT_STATUS_VALUES, enums.ProjectStatus),
+    (enums.PROJECT_COST_ENTRY_TYPE_VALUES, enums.ProjectCostEntryType),
 ]
 
 PATTERN_CASES = [
@@ -45,6 +47,8 @@ PATTERN_CASES = [
     (enums.INTANGIBLE_ASSET_STATUS_PATTERN, enums.INTANGIBLE_ASSET_STATUS),
     # 集合由 ["income", EntityType.EXPENSE.value] 引用拼成，派生 pattern 才能挡住散写候选集
     (enums.PERSONAL_TRANSACTION_TYPE_PATTERN, enums.PERSONAL_TRANSACTION_TYPES),
+    (enums.PROJECT_STATUS_PATTERN, enums.PROJECT_STATUS_VALUES),
+    (enums.PROJECT_COST_ENTRY_TYPE_PATTERN, enums.PROJECT_COST_ENTRY_TYPE_VALUES),
 ]
 
 

@@ -62,6 +62,8 @@ class EntityType(str, Enum):
     INVENTORY_GAIN = "inventory_gain"
     INVENTORY_LOSS_APPROVED = "inventory_loss_approved"
     INVENTORY_GAIN_APPROVED = "inventory_gain_approved"
+    PROJECT = "project"
+    PROJECT_COST_ENTRY = "project_cost_entry"
 
 
 @dataclass

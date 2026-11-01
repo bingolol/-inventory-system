@@ -151,7 +151,7 @@ def test_coverage_adds_transaction_scene_group_without_missing(seeded):
     assert group['missing'] == 0
     assert group['conflicts'] == 0
     assert coverage['summary'] == {
-        'total': 199, 'active': 166, 'gaps': 33, 'gap': 33, 'waived': 33,
+        'total': 200, 'active': 166, 'gaps': 34, 'gap': 34, 'waived': 34,
         'pending': 0, 'pending_rules': 3, 'pending_targets': 1,
         'missing': 0, 'conflicts': 0,
     }
@@ -223,8 +223,8 @@ def test_seed_replaces_t8a_pending_scene_gaps(db, catalog):
     )
     first = apply_catalog(db, t8a)
     db.commit()
-    assert first['inserted'] == 209
-    assert first['gaps_inserted'] == 40
+    assert first['inserted'] == 213
+    assert first['gaps_inserted'] == 41
 
     upgrade = apply_catalog(db, catalog)
     db.commit()

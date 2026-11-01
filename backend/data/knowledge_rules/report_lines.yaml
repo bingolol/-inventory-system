@@ -923,18 +923,13 @@ rules:
   body: 资本公积取4001贷方余额，核算资本溢价等。小企业准则下不得用于弥补亏损。
   conditions: {}
   effective_from: '2013-01-01'
-  status: active
+  effective_to: '2026-11-01'
+  status: superseded
   verification_status: verified
   verification_note: ''
   examples: []
   common_errors:
   - 用资本公积弥补亏损
-  learning_card:
-    definition: 资本公积取 4001 贷方余额，核算资本溢价等。
-    judge_points: 看 4001 贷方余额；小企业准则下不得用于弥补亏损。
-    common_errors:
-    - 用资本公积弥补亏损
-    impact: 影响资产负债表第49行「资本公积」和所有者权益合计；用于弥补亏损会掩盖真实亏损。
   sources:
   - source_type: regulation
     title: 《小企业会计准则》（财会〔2011〕17号）
@@ -947,6 +942,39 @@ rules:
   links:
   - target_type: report_line
     target_key: balance_sheet:49
+- rule_id: ACC-BS-049
+  version: 2
+  domain: accounting
+  scope: global
+  title: 会小企01表第49行 资本公积
+  body: 资本公积取3002贷方余额，核算资本溢价等。小企业准则下不得用于弥补亏损。
+  conditions: {}
+  effective_from: '2026-11-02'
+  status: active
+  supersedes_version: 1
+  verification_status: verified
+  verification_note: ''
+  examples: []
+  common_errors:
+  - 用资本公积弥补亏损
+  learning_card:
+    definition: 资本公积取 3002 贷方余额，核算资本溢价等。
+    judge_points: 看 3002 贷方余额；小企业准则下不得用于弥补亏损。
+    common_errors:
+    - 用资本公积弥补亏损
+    impact: 影响资产负债表第49行「资本公积」和所有者权益合计；用于弥补亏损会掩盖真实亏损。
+  sources:
+  - source_type: regulation
+    title: 《小企业会计准则》（财会〔2011〕17号）
+    document_no: 财会〔2011〕17号
+    url: https://kjs.mof.gov.cn/zhengcefabu/201111/t20111107_605525.htm
+    publish_date: '2011-11-07'
+    review_date: '2026-11-02'
+    excerpt: 附录 会小企01表 第49行「资本公积」，科目表列示 3002 资本公积；系统报表定义 backend/reports/definitions/balance_sheet.py
+    is_primary: true
+  links:
+  - target_type: report_line
+    target_key: balance_sheet:49
 - rule_id: ACC-BS-050
   version: 1
   domain: accounting
@@ -955,15 +983,43 @@ rules:
   body: 盈余公积取4101贷方余额，核算法定盈余公积和任意盈余公积。提取和减少需按准则及股东决议，不得随意冲减。
   conditions: {}
   effective_from: '2013-01-01'
+  effective_to: '2026-11-01'
+  status: superseded
+  verification_status: verified
+  verification_note: ''
+  examples: []
+  common_errors:
+  - 随意冲减盈余公积
+  sources:
+  - source_type: regulation
+    title: 《小企业会计准则》（财会〔2011〕17号）
+    document_no: 财会〔2011〕17号
+    url: https://kjs.mof.gov.cn/zhengcefabu/201111/t20111107_605525.htm
+    publish_date: '2011-11-07'
+    review_date: '2026-10-27'
+    excerpt: 附录 会小企01表 第50行「盈余公积」；系统报表定义 backend/reports/definitions/balance_sheet.py
+    is_primary: true
+  links:
+  - target_type: report_line
+    target_key: balance_sheet:50
+- rule_id: ACC-BS-050
+  version: 2
+  domain: accounting
+  scope: global
+  title: 会小企01表第50行 盈余公积
+  body: 盈余公积取3101贷方余额，核算法定盈余公积和任意盈余公积。提取和减少需按准则及股东决议，不得随意冲减。
+  conditions: {}
+  effective_from: '2026-11-02'
   status: active
+  supersedes_version: 1
   verification_status: verified
   verification_note: ''
   examples: []
   common_errors:
   - 随意冲减盈余公积
   learning_card:
-    definition: 盈余公积取 4101 贷方余额，核算法定盈余公积和任意盈余公积。
-    judge_points: 看 4101 贷方余额；提取和减少按准则及股东决议，不得随意冲减。
+    definition: 盈余公积取 3101 贷方余额，核算法定盈余公积和任意盈余公积。
+    judge_points: 看 3101 贷方余额；提取和减少按准则及股东决议，不得随意冲减。
     common_errors:
     - 随意冲减盈余公积
     impact: 影响资产负债表第50行「盈余公积」和所有者权益合计；随意冲减会让留存结构失真。
@@ -973,8 +1029,8 @@ rules:
     document_no: 财会〔2011〕17号
     url: https://kjs.mof.gov.cn/zhengcefabu/201111/t20111107_605525.htm
     publish_date: '2011-11-07'
-    review_date: '2026-10-27'
-    excerpt: 附录 会小企01表 第50行「盈余公积」；系统报表定义 backend/reports/definitions/balance_sheet.py
+    review_date: '2026-11-02'
+    excerpt: 附录 会小企01表 第50行「盈余公积」，科目表列示 3101 盈余公积；系统报表定义 backend/reports/definitions/balance_sheet.py
     is_primary: true
   links:
   - target_type: report_line

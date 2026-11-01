@@ -34,8 +34,9 @@
     G-31 散写科目字面量（backend 生产，排除 account_codes.py 本体；编码集合从
          account_codes.py 的 CHART_OF_ACCOUNTS 解析；pattern="^(6601|6301)$"
          形态的科目候选集同样拦截，#128）
-    G-32 散写实体类型字符串（业务关键子集 11 键，口径 A；集合从 operation_result.py
-         的 EntityType 解析；pattern 候选集同样拦截；Literal/f-string/文档字符串豁免，#129）
+    G-32 散写实体类型字符串（业务关键子集 12 键，口径 A；集合从 operation_result.py
+         的 EntityType 解析；pattern 候选集同样拦截；Literal/f-string/文档字符串豁免，
+         #129；#164 纳入 project_cost_entry——C2/C3 归集命令引用归集行的高频消费键）
     G-33 散写枚举集合抄本（backend 生产 + mcp_server + frontend/src；判据固定在
          「≥2 项且全部来自 backend/enums.py 同一集合」的抄本上——list/tuple/set
          字面量、^(a|b|c)$ 校验正则候选集、前端下拉选项数组与 <el-option> 字面量组。
@@ -540,12 +541,15 @@ def _detect_g31(rel: str, tree: ast.Module):
 # ---------- 散写实体类型字符串（G-32） ----------
 
 # 业务关键子集（口径 A，#129）：结算/核销/垫付链路真正消费的实体键。
-# 全量 40 个枚举值中 product/supplier/customer 等可能是 JSON 字段名或标签，
-# 语义歧义不纳入；键名在 _entity_key_values 里从真相源解析出对应值。
+# 全量枚举值中 product/supplier/customer 等可能是 JSON 字段名或标签，
+# 语义歧义不纳入；project_cost_entry 是归集台账的引用键（#164，C2/C3 消费）；
+# project 本身是常用词（JSON 字段名风险），暂不纳入，扩展口径需逐值甄别；
+# 键名在 _entity_key_values 里从真相源解析出对应值。
 _G32_ENTITY_KEY_NAMES = (
     "PURCHASE_ORDER", "SALE_ORDER", "EXPENSE", "PAYMENT", "RECEIPT",
     "FIXED_ASSET", "FIXED_ASSET_PURCHASE", "PERSONAL_ADVANCE",
     "PERSONAL_ADVANCE_REPAYMENT", "INTANGIBLE_ASSET_PURCHASE", "INVOICE",
+    "PROJECT_COST_ENTRY",
 )
 
 
