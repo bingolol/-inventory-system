@@ -54,3 +54,27 @@ test('保存已确认事实后重新打开仍存在，预演后才可明确执�
   await expect(drawer).toContainText('凭证编号')
   await expect(drawer.getByRole('button', { name: '确认执行入账', exact: true })).toBeDisabled()
 })
+
+test('费用归属下拉给出 4 个功能分类', async ({ page }) => {
+  await page.goto('/intake')
+  await page.locator('.side-acct .el-select').click()
+  await page.getByRole('option', { name: '隔离测试公司', exact: true }).click()
+  await page.locator('.intake-container input[type=file]').setInputFiles({
+    name: '虚构功能归属收据.pdf', mimeType: 'application/pdf', buffer: Buffer.from('%PDF-fictional-functional'),
+  })
+  const row = page.getByTestId('intake-table').locator('.el-table__body-wrapper .el-table__row').filter({ hasText: '虚构功能归属收据.pdf' }).first()
+  await row.getByRole('button', { name: '业务确认' }).click()
+  const drawer = page.getByRole('dialog', { name: '确认业务与入账' })
+  await expect(drawer).toContainText('保存事实不会入账')
+  await drawer.getByLabel('业务类型', { exact: true }).press('ArrowDown')
+  await page.getByRole('option', { name: '费用支出', exact: true }).click()
+  await drawer.getByLabel('用途', { exact: true }).press('ArrowDown')
+  await page.getByRole('option', { name: '已经发生的费用', exact: true }).click()
+
+  // 选项来自 /api/enums；此前收件抽屉硬编码 3 项，缺「税金及附加」
+  await drawer.getByLabel('费用归属', { exact: true }).press('ArrowDown')
+  const options = page.locator('.el-select-dropdown:visible').last().locator('.el-select-dropdown__item')
+  await expect(options.first()).toBeVisible()
+  expect((await options.allTextContents()).map(t => t.trim())).toEqual(
+    ['销售费用', '管理费用', '财务费用', '税金及附加'])
+})
