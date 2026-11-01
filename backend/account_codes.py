@@ -29,6 +29,8 @@ CHART_OF_ACCOUNTS = [
     ("1701", "无形资产", "asset"),
     ("1702", "累计摊销", "asset_contra"),
     ("1901", "待处理财产损溢", "asset"),  # 盘盈盘亏中转科目（修复 #8）
+    # 成本类（对象化归集，BS 存货类列示；不在月结损益结转清单，见 docs/adr/0007）
+    ("5001", "生产成本", "asset"),
     # 负债类
     ("2001", "短期借款", "liability"),
     ("2202", "应付账款", "liability_payable"),
@@ -108,6 +110,9 @@ ACCUMULATED_DEPRECIATION = "1602"  # 累计折旧
 INTANGIBLE_ASSETS = "1701"  # 无形资产
 ACCUMULATED_AMORTIZATION = "1702"  # 累计摊销
 PENDING_PROPERTY_GAINS_LOSSES = "1901"  # 待处理财产损溢
+
+# 成本类
+PRODUCTION_COST = "5001"  # 生产成本（项目归集中转：借 5001/贷 1403 或 1405 领用；借 6401/贷 5001 结转）
 
 # 负债类
 SHORT_TERM_LOANS = "2001"  # 短期借款

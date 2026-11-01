@@ -428,10 +428,14 @@ SAMPLES: dict[str, tuple[list[tuple[str, str]], list[tuple[str, str]]]] = {
             ("backend/services/demo.py", "def check(payment):\n    return payment.related_entity_type == \"fixed_asset\"\n"),
             ("backend/crud/demo.py", "keys = {\"purchase_order\": 1}\n"),
             ("backend/commands/demo.py", "TYPE = \"personal_advance\"\n"),
+            # 归集台账引用键同样受拦（#164）
+            ("backend/services/demo.py", "def rows(entries):\n    return [e for e in entries if e.source_type == \"project_cost_entry\"]\n"),
         ],
         [
             # 消费真相源枚举成员
             ("backend/services/demo.py", "from operation_result import EntityType\n\ndef check(payment):\n    return payment.related_entity_type == EntityType.FIXED_ASSET.value\n"),
+            # 归集台账引用走枚举成员（#164）
+            ("backend/services/demo.py", "from operation_result import EntityType\n\ndef rows(entries):\n    return [e for e in entries if e.source_type == EntityType.PROJECT_COST_ENTRY.value]\n"),
             # 文档字符串提及实体名不是散写
             ("backend/crud/demo.py", "def doc():\n    \"\"\"purchase_order 的付款状态由付款记录与垫付明细决定。\"\"\"\n    return None\n"),
             # Literal[...] 类型标注元素是类型系统表面，豁免

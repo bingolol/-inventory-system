@@ -1,4 +1,4 @@
-from account_codes import ACCOUNTS_PAYABLE, ADMINISTRATIVE_EXPENSES, CITY_CONSTRUCTION_TAX_PAYABLE, EDUCATION_SURCHARGE_PAYABLE, FIXED_ASSETS, INCOME_TAX_PAYABLE, INTANGIBLE_ASSETS, INVENTORY_GOODS, LOCAL_EDUCATION_SURCHARGE_PAYABLE, OTHER_RECEIVABLES, PAYROLL_PAYABLE, RAW_MATERIALS, SELLING_EXPENSES, TAX_LATE_FEE_EXPENSE, VAT_SMALL_SCALE, VAT_UNPAID
+from account_codes import ACCOUNTS_PAYABLE, ADMINISTRATIVE_EXPENSES, CITY_CONSTRUCTION_TAX_PAYABLE, EDUCATION_SURCHARGE_PAYABLE, FIXED_ASSETS, INCOME_TAX_PAYABLE, INTANGIBLE_ASSETS, INVENTORY_GOODS, LOCAL_EDUCATION_SURCHARGE_PAYABLE, OTHER_RECEIVABLES, PAYROLL_PAYABLE, PRODUCTION_COST, RAW_MATERIALS, SELLING_EXPENSES, TAX_LATE_FEE_EXPENSE, VAT_SMALL_SCALE, VAT_UNPAID
 from operation_result import EntityType
 # 枚举单一真相源：所有分类枚举在此定义，前后端共享
 
@@ -131,6 +131,23 @@ class PersonalAdvanceStatus:
     PAID = "paid"              # 已还清
 
 
+class ProjectStatus:
+    """项目状态（Project 主档）"""
+    ACTIVE = "active"          # 进行中（可挂归集行）
+    CLOSED = "closed"          # 已关闭（完工结转或废弃，禁止再挂行）
+
+
+class ProjectCostEntryType:
+    """项目成本归集行类型（ProjectCostEntry.entry_type，ADR-0007）
+
+    硬件领用走"项目领用"命令（借5001/贷1403或1405，来源为存货出库流水）；
+    外包/人工不进存货，付款即挂行。
+    """
+    ISSUE_MATERIALS = "issue_materials"          # 领用材料/硬件（存货出库转归集）
+    OUTSOURCE_SERVICES = "outsource_services"    # 外包服务（按实际对手方逐笔登记）
+    LABOR = "labor"                              # 直接人工（一次性临时工默认劳务费）
+
+
 # ── 派生：枚举值序列与校验正则 ──
 # schema pattern、MCP inputSchema、命令层校验、前端下拉都引用这里；
 # 在别处抄写值集合会被护栏 G-33 拦截（#139）。
@@ -160,6 +177,8 @@ TRANSACTION_TYPE_VALUES = _enum_values(TransactionType)
 TAXPAYER_TYPE_VALUES = _enum_values(TaxpayerType)
 ORDER_TYPE_VALUES = _enum_values(OrderType)
 PERSONAL_ADVANCE_STATUS_VALUES = _enum_values(PersonalAdvanceStatus)
+PROJECT_STATUS_VALUES = _enum_values(ProjectStatus)
+PROJECT_COST_ENTRY_TYPE_VALUES = _enum_values(ProjectCostEntryType)
 
 ORDER_STATUS_PATTERN = _enum_pattern(ORDER_STATUS_VALUES)
 PAYMENT_STATUS_PATTERN = _enum_pattern(PAYMENT_STATUS_VALUES)
@@ -171,6 +190,8 @@ INVOICE_REVIEW_STATUS_PATTERN = _enum_pattern(INVOICE_REVIEW_STATUS_VALUES)
 FLOW_CATEGORY_PATTERN = _enum_pattern(FLOW_CATEGORY_VALUES)
 TRANSACTION_TYPE_PATTERN = _enum_pattern(TRANSACTION_TYPE_VALUES)
 PERSONAL_TRANSACTION_TYPE_PATTERN = _enum_pattern(PERSONAL_TRANSACTION_TYPES)
+PROJECT_STATUS_PATTERN = _enum_pattern(PROJECT_STATUS_VALUES)
+PROJECT_COST_ENTRY_TYPE_PATTERN = _enum_pattern(PROJECT_COST_ENTRY_TYPE_VALUES)
 
 # 红字发票变更类型：蓝票之外的三类，都必须关联原蓝票/原订单
 RED_INVOICE_CHANGE_TYPES = tuple(
@@ -202,10 +223,14 @@ INTAKE_EXCLUDED_EXPENSE_CATEGORIES = ["工资", "税金及附加", "所得税"]
 #   2211 应付职工薪酬 — 个人垫付代发工资（贷2241其他应付款）
 #   1221 其他应收款 — 多缴所得税挂账（待退税/抵扣，贷2241其他应付款）
 #   6711 营业外支出—税收滞纳金 — 个人垫付代缴滞纳金（贷2241其他应付款）；必须明确业务性质
+#   5001 生产成本 — 个人垫付项目成本归集（外包安装费/临时工人工等不进存货的支出，
+#         借5001挂 ProjectCostEntry 归集行、贷2241；ADR-0007：垫付通道借力。
+#         硬件不走此入口——先垫付采购入存货（1403/1405），再由"项目领用"命令借5001）
 PERSONAL_ADVANCE_DEBIT_ACCOUNTS = [
     ACCOUNTS_PAYABLE,  # 个人代付已确认的供应商应付款，清应付、不重复计入成本
     PAYROLL_PAYABLE,  # 个人代发工资
     ADMINISTRATIVE_EXPENSES, SELLING_EXPENSES, RAW_MATERIALS, INVENTORY_GOODS, FIXED_ASSETS, INTANGIBLE_ASSETS,  # 费用/资产（1403 原材料：个人垫付采购）
+    PRODUCTION_COST,                                                                  # 项目成本归集（外包/人工挂行，不进存货）
     VAT_SMALL_SCALE, INCOME_TAX_PAYABLE, VAT_UNPAID, CITY_CONSTRUCTION_TAX_PAYABLE,  # 应交税费（个人垫付代缴税: 小规模增值税/所得税/未交增值税/城建税）
     EDUCATION_SURCHARGE_PAYABLE, LOCAL_EDUCATION_SURCHARGE_PAYABLE,                      # 教育费附加/地方教育附加
     OTHER_RECEIVABLES, TAX_LATE_FEE_EXPENSE,                          # 其他应收款(多缴税挂账)/营业外支出(滞纳金)
@@ -269,6 +294,15 @@ ENUM_LABELS = {
         PersonalAdvanceStatus.PARTIAL: "部分偿还",
         PersonalAdvanceStatus.PAID: "已还清",
     },
+    "project_status": {
+        ProjectStatus.ACTIVE: "进行中",
+        ProjectStatus.CLOSED: "已关闭",
+    },
+    "project_cost_entry_type": {
+        ProjectCostEntryType.ISSUE_MATERIALS: "领用材料",
+        ProjectCostEntryType.OUTSOURCE_SERVICES: "外包服务",
+        ProjectCostEntryType.LABOR: "人工",
+    },
 }
 
 # ── 枚举导出映射（供 /api/enums 使用）──
@@ -295,4 +329,6 @@ ALL_ENUMS = {
     "order_type": ORDER_TYPE_VALUES,
     "personal_advance_status": PERSONAL_ADVANCE_STATUS_VALUES,
     "personal_advance_debit_accounts": PERSONAL_ADVANCE_DEBIT_ACCOUNTS,
+    "project_status": PROJECT_STATUS_VALUES,
+    "project_cost_entry_type": PROJECT_COST_ENTRY_TYPE_VALUES,
 }
