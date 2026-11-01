@@ -624,7 +624,7 @@ class JournalEngine:
         total_without_tax = Decimal(str(source["total_without_tax"]))
         tax_amount = Decimal(str(source["tax_amount"]))
         cost_return = Decimal(str(source["cost_return"]))
-        taxpayer_type = source.get("taxpayer_type", "general")
+        taxpayer_type = source["taxpayer_type"]
         tax_code = VAT_SMALL_SCALE if taxpayer_type == "small_scale" else VAT_OUTPUT
 
         lines = [

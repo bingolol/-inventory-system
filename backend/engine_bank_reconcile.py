@@ -8,12 +8,25 @@ from sqlalchemy.orm import Session
 
 from utils import to_decimal, Q2
 from utils.price import MONEY_TOLERANCE
+from enums import INVOICE_DIRECTION_VALUES
 from errors import BusinessError, ErrorCode
 from account_codes import BANK_DEPOSITS
 
 logger = logging.getLogger("inventory")
 
 FEE_KEYWORDS = ["手续费", "管理费", "service charge", "fee", "利息", "interest", "结息"]
+
+
+def _seed_direction(seed_item: Dict) -> str:
+    """对账项方向必须由调用方显式给出：缺值拒绝，不按流入猜测（G-40，#177）。"""
+    direction = seed_item.get("direction")
+    if direction not in INVOICE_DIRECTION_VALUES:
+        raise BusinessError(
+            code=ErrorCode.TRUTH_SOURCE_FIELD_MISSING,
+            data={"field": "direction", "field_label": "对账项方向",
+                  "value": direction},
+        )
+    return direction
 
 
 class BankReconcileEngine:
@@ -67,7 +80,8 @@ class BankReconcileEngine:
         for s in seed:
             self.db.add(mb.ReconciliationItem(
                 reconciliation_id=rec.id, item_type=s["item_type"],
-                amount_l2=Decimal(str(s["amount"])), direction=s.get("direction","in"),
+                amount_l2=Decimal(str(s["amount"])),
+                direction=_seed_direction(s),
                 source_dates=s.get("source_dates", []), notes=s.get("notes",""),
                 resolved=False,
             ))

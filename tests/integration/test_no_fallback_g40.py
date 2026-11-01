@@ -71,3 +71,22 @@ def test_asset_purchase_journal_derives_gross_via_price_module(db):
     assert with_tax_from(Decimal("1000.00"), Decimal("30.00")) == Decimal("1030.00")
     assert move_type == "GEN" and meta["balance_check"] is True
     assert sum(line["debit"] for line in lines) == sum(line["credit"] for line in lines) == Decimal("1030.00")
+
+
+def test_seed_direction_and_decision_action_require_explicit_values():
+    """对账项方向与核销决策动作缺值必须拒绝，不按 in/confirm 猜（#177）。"""
+    from engine_bank_reconcile import _seed_direction
+    from commands.receivable_reconciliation_commands import _decision_action
+    from mcp_server.tools import _require_argument
+
+    with pytest.raises(BusinessError) as seed:
+        _seed_direction({"amount": "10.00"})
+    assert seed.value.code.value == "TRUTH_SOURCE_FIELD_MISSING"
+    with pytest.raises(BusinessError) as decision:
+        _decision_action({})
+    assert decision.value.code.value == "TRUTH_SOURCE_FIELD_MISSING"
+    with pytest.raises(BusinessError) as arg:
+        _require_argument({}, "payment_method", "付款方式")
+    assert arg.value.code.value == "TRUTH_SOURCE_FIELD_MISSING"
+    assert _seed_direction({"direction": "in", "amount": "1"}) == "in"
+    assert _decision_action({"action": "confirm"}) == "confirm"

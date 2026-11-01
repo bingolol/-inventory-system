@@ -102,6 +102,17 @@ def _to_datetime(d, end_of_day=False):
 # ──────────────────────────────────────────────────────────────
 # 辅助: dry_run / 跨期警告 / 已月结校验 (批次 1 共享)
 # ──────────────────────────────────────────────────────────────
+def _require_argument(arguments: dict, name: str, label: str):
+    """取必填参数：缺值时明确拒绝，不按业务默认值猜（G-40，#177）。"""
+    value = arguments.get(name)
+    if value is None or value == "":
+        raise BusinessError(
+            code=ErrorCode.TRUTH_SOURCE_FIELD_MISSING,
+            data={"field": name, "field_label": label},
+        )
+    return value
+
+
 def _check_business_date(biz_date, tool_name: str) -> tuple[bool, list]:
     """检查业务日期是否跨期或所在月份已月结。
 
@@ -768,7 +779,7 @@ def create_sale_order_with_invoice(arguments: dict) -> dict:
         intake_id=intake.id,
         items=face["invoice_items"],
         sale_order_action="auto_create",
-        payment_method=arguments.get("payment_method", "company"),
+        payment_method=_require_argument(arguments, "payment_method", "付款方式"),
     )
     invoice = posted["invoice"]
     return {
@@ -889,7 +900,7 @@ def create_purchase_order_with_invoice(arguments: dict) -> dict:
         intake_id=intake.id,
         items=face["invoice_items"],
         purchase_order_action="auto_create",
-        payment_method=arguments.get("payment_method", "company"),
+        payment_method=_require_argument(arguments, "payment_method", "付款方式"),
         purpose=purpose,
     )
     invoice = posted["invoice"]
@@ -1169,8 +1180,8 @@ def create_expense(arguments: dict) -> dict:
             extra={
                 "category": category,
                 "expense_date": expense_date_str,
-                "functional_category": arguments.get("functional_category", "管理费用"),
-                "payment_method": arguments.get("payment_method", "company"),
+                "functional_category": _require_argument(arguments, "functional_category", "费用功能分类"),
+                "payment_method": _require_argument(arguments, "payment_method", "付款方式"),
                 "warnings": date_warnings,
             },
             accounting_hint=(
@@ -1181,10 +1192,10 @@ def create_expense(arguments: dict) -> dict:
 
     expense = ExpenseCreate(
         category=category,
-        functional_category=arguments.get("functional_category", "管理费用"),
+        functional_category=_require_argument(arguments, "functional_category", "费用功能分类"),
         amount=amt,
         expense_date=expense_date,
-        payment_method=arguments.get("payment_method", "company"),
+        payment_method=_require_argument(arguments, "payment_method", "付款方式"),
         description=arguments.get("description", ""),
     )
 
@@ -1313,8 +1324,8 @@ def create_fixed_asset(arguments: dict) -> dict:
     asset_code = f"FA-{purchase_date.strftime('%Y%m%d')}-{name[:6]}"
     dry_run = bool(arguments.get("dry_run", False))
     cost_dec = Decimal(str(cost))
-    salvage_rate = Decimal(str(arguments.get("salvage_rate", 0.05)))
-    useful_life = arguments.get("useful_life", 60)
+    salvage_rate = Decimal(str(_require_argument(arguments, "salvage_rate", "残值率")))
+    useful_life = _require_argument(arguments, "useful_life", "使用寿命（月）")
 
     # 跨期 / 已月结校验 (固定资产采购日期影响应付账款, 不直接结转损益, 但仍需警告)
     is_closed, date_warnings = _check_business_date(purchase_date_str, "create_fixed_asset")
@@ -2551,7 +2562,7 @@ def reverse_invoice(arguments: dict) -> dict:
         ReverseInvoice,
         original_invoice_id=invoice_id,
         red_invoice_id=red_invoice_id,
-        reason=arguments.get("reason", "MCP agent 发起冲红"),
+        reason=_require_argument(arguments, "reason", "冲红原因"),
     )
     return {
         "ok": True,
@@ -2971,7 +2982,7 @@ def create_personal_advance(arguments: dict) -> dict:
     advance_date = _to_datetime(advance_date_str)
     dry_run = bool(arguments.get("dry_run", False))
     amt = Decimal(str(amount))
-    debit_code = arguments.get("debit_account_code", ADMINISTRATIVE_EXPENSES)
+    debit_code = _require_argument(arguments, "debit_account_code", "垫付借方科目")
     business_nature = arguments.get("business_nature")
 
     if debit_code == TAX_LATE_FEE_EXPENSE:
@@ -3334,12 +3345,12 @@ TOOL_TEMPLATES = [
                     },
                 },
                 "invoice_type": {"type": "string", "enum": list(INVOICE_TYPE_VALUES), "description": "按票面填写：ordinary 普票 / special 专票"},
-                "payment_method": {"type": "string", "enum": list(PAYMENT_METHOD_VALUES), "default": "company", "description": "company=公司收款(借1002) / private_advance=个人垫付(借2241其他应付款)"},
+                "payment_method": {"type": "string", "enum": list(PAYMENT_METHOD_VALUES), "description": "company=公司收款(借1002) / private_advance=个人垫付(借2241其他应付款)；必须按用户实际结算方式显式传"},
                 "notes": {"type": "string"},
                 "dry_run": {"type": "boolean", "default": False, "description": "True 仅预演金额, 不写库"},
             },
             "required": ["customer_name", "sale_date", "issue_date", "invoice_no", "invoice_type",
-                         "amount_with_tax", "tax_amount", "items"],
+                         "amount_with_tax", "tax_amount", "items", "payment_method"],
         },
     },
     {
@@ -3459,13 +3470,13 @@ TOOL_TEMPLATES = [
                     },
                 },
                 "invoice_type": {"type": "string", "enum": list(INVOICE_TYPE_VALUES), "description": "按票面填写：ordinary 普票 / special 专票"},
-                "payment_method": {"type": "string", "enum": list(PAYMENT_METHOD_VALUES), "default": "company", "description": "company=公司付款(贷2202应付账款) / private_advance=个人垫付(贷2241其他应付款)"},
+                "payment_method": {"type": "string", "enum": list(PAYMENT_METHOD_VALUES), "description": "company=公司付款(贷2202应付账款) / private_advance=个人垫付(贷2241其他应付款)；必须按用户实际结算方式显式传"},
                 "purpose": {"type": "string", "enum": ["materials", "resale"], "default": "resale", "description": "采购用途: materials=维修/生产材料(借1403原材料) / resale=转售商品(借1405库存商品)。维修材料必须显式选 materials，不能默认当商品；不确定时先问用户"},
                 "notes": {"type": "string"},
                 "dry_run": {"type": "boolean", "default": False},
             },
             "required": ["supplier_name", "purchase_date", "issue_date", "invoice_no", "invoice_type",
-                         "amount_with_tax", "tax_amount", "items"],
+                         "amount_with_tax", "tax_amount", "items", "payment_method"],
         },
     },
     # ── 5. 费用 ──
@@ -3484,11 +3495,11 @@ TOOL_TEMPLATES = [
                 "amount": {"type": "number"},
                 "expense_date": {"type": "string", "description": "YYYY-MM-DD"},
                 "description": {"type": "string"},
-                "functional_category": {"type": "string", "enum": EXPENSE_FUNCTIONAL_CATEGORIES, "default": "管理费用"},
-                "payment_method": {"type": "string", "enum": list(PAYMENT_METHOD_VALUES), "default": "company", "description": "company=公司付款(贷2202) / private_advance=个人垫付(贷2241其他应付款)"},
+                "functional_category": {"type": "string", "enum": EXPENSE_FUNCTIONAL_CATEGORIES, "description": "费用功能分类决定 6601/6602/6603，必须按用户语义显式传"},
+                "payment_method": {"type": "string", "enum": list(PAYMENT_METHOD_VALUES), "description": "company=公司付款(贷2202) / private_advance=个人垫付(贷2241其他应付款)；必须显式传"},
                 "dry_run": {"type": "boolean", "default": False},
             },
-            "required": ["category", "amount", "expense_date"],
+            "required": ["category", "amount", "expense_date", "functional_category", "payment_method"],
         },
     },
     # ── 6. 银行 ──
@@ -3528,13 +3539,13 @@ TOOL_TEMPLATES = [
                 "name": {"type": "string", "description": "资产名称"},
                 "cost": {"type": "number", "description": "原值"},
                 "purchase_date": {"type": "string", "description": "YYYY-MM-DD"},
-                "useful_life": {"type": "integer", "default": 60, "description": "使用寿命(月), 电脑默认 60"},
-                "salvage_rate": {"type": "number", "default": 0.05, "description": "残值率 5%"},
+                "useful_life": {"type": "integer", "description": "使用寿命(月)，必须按资产类别与用户约定显式传"},
+                "salvage_rate": {"type": "number", "description": "残值率（如 0.05），必须显式传"},
                 "category": {"type": "string", "default": "电子设备"},
                 "notes": {"type": "string"},
                 "dry_run": {"type": "boolean", "default": False},
             },
-            "required": ["name", "cost", "purchase_date"],
+            "required": ["name", "cost", "purchase_date", "useful_life", "salvage_rate"],
         },
     },
     {
@@ -3764,7 +3775,7 @@ TOOL_TEMPLATES = [
                 "reason": {"type": "string", "description": "冲红原因 (记入审计日志)"},
                 "dry_run": {"type": "boolean", "default": False, "description": "True 仅检查原单状态, 不实际红冲"},
             },
-            "required": ["invoice_id", "red_invoice_id"],
+            "required": ["invoice_id", "red_invoice_id", "reason"],
         },
     },
     {
@@ -3926,8 +3937,7 @@ TOOL_TEMPLATES = [
                 "advance_date": {"type": "string", "description": "垫付日期 YYYY-MM-DD"},
                 "debit_account_code": {
                     "type": "string",
-                    "default": ADMINISTRATIVE_EXPENSES,
-                    "description": "借方科目编码（默认6601管理费用）",
+                    "description": "借方科目编码（费用/存货/资产的实际科目），必须显式传",
                 },
                 "business_nature": {
                     "type": "string",
@@ -3936,7 +3946,7 @@ TOOL_TEMPLATES = [
                 "description": {"type": "string", "description": "描述；6711 必须写属期/缴款书号/事由"},
                 "dry_run": {"type": "boolean", "default": False},
             },
-            "required": ["advancer_name", "amount", "advance_date"],
+            "required": ["advancer_name", "amount", "advance_date", "debit_account_code"],
         },
     },
     {

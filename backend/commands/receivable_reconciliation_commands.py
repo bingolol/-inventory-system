@@ -103,11 +103,22 @@ def _record_for_confirmation(db: Any, ledger_id: int, decision: dict):
     return None
 
 
+def _decision_action(decision: dict) -> str:
+    """核销决策动作必须显式给出：缺值拒绝，不按 confirm 猜测（G-40，#177）。"""
+    action = decision.get("action")
+    if not action:
+        raise BusinessError(
+            code=ErrorCode.TRUTH_SOURCE_FIELD_MISSING,
+            data={"field": "action", "field_label": "核销决策动作"},
+        )
+    return action
+
+
 def _confirmations_already_applied(db: Any, ledger_id: int,
                                    confirmations: list[dict]):
     record_ids = []
     for decision in confirmations:
-        if decision.get("action", "confirm") != "confirm":
+        if _decision_action(decision) != "confirm":
             return False, []
         record = _record_for_confirmation(db, ledger_id, decision)
         if record is None:
