@@ -29,10 +29,11 @@ from domain.line_tax import LineTax, summarize_lines
 from errors import BusinessError, ErrorCode
 from policy.vat_facts import get_legal_rate_values
 from utils import Q2
+from utils.price import MONEY_TOLERANCE
 from account_codes import ASSET_DISPOSAL_GAINS, MAIN_BUSINESS_INCOME, TAX_LATE_FEE_EXPENSE
 from operation_result import EntityType
 
-TOLERANCE = Decimal("0.01")  # 误差容忍
+TOLERANCE = MONEY_TOLERANCE  # 误差容忍，分档真相源见 utils/price.py
 
 
 def _make_violation(rule_id: str, message: str, fix_hint: str = "", field: str = None, detail: Any = None) -> RuleViolation:

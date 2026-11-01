@@ -7,6 +7,7 @@ from typing import List, Dict, Optional
 from sqlalchemy.orm import Session
 
 from utils import to_decimal, Q2
+from utils.price import MONEY_TOLERANCE
 from errors import BusinessError, ErrorCode
 from account_codes import BANK_DEPOSITS
 
@@ -122,7 +123,7 @@ class BankReconcileEngine:
                 tx_amount = Decimal(str(tx.amount_l2))
                 tx_dir = "in" if tx.transaction_type == "inflow" else "out"
                 if sl_dir != tx_dir: continue
-                if abs(abs(sl_amount) - abs(tx_amount)) > Decimal("0.01"): continue
+                if abs(abs(sl_amount) - abs(tx_amount)) > MONEY_TOLERANCE: continue
                 sl_d = sl.transaction_date_l1; tx_d = tx.transaction_date_l1
                 sl_date = sl_d.date() if hasattr(sl_d, 'hour') else sl_d
                 tx_date = tx_d.date() if hasattr(tx_d, 'hour') else tx_d
@@ -192,7 +193,7 @@ class BankReconcileEngine:
             if any(tx.id in matched_tx_ids for tx in combo):
                 continue
             total = sum(abs(Decimal(str(tx.amount_l2))) for tx in combo)
-            if abs(total - target) > Decimal("0.01"):
+            if abs(total - target) > MONEY_TOLERANCE:
                 continue
             dates = []
             for tx in combo:
@@ -310,7 +311,7 @@ class BankReconcileEngine:
                 sl_amt = abs(Decimal(str(sl.amount_l1)))
                 sl_dir = "in" if Decimal(str(sl.amount_l1)) >= 0 else "out"
                 if pi.direction != sl_dir: continue
-                if abs(sl_amt - pi.amount_l2) > Decimal("0.01"): continue
+                if abs(sl_amt - pi.amount_l2) > MONEY_TOLERANCE: continue
                 sl_date = sl.transaction_date_l1.date() if hasattr(sl.transaction_date_l1, 'hour') else sl.transaction_date_l1
                 prev_dates = pi.source_dates or []
                 if prev_dates:
@@ -352,7 +353,7 @@ class BankReconcileEngine:
                     adj_book -= amt
         rec.adjusted_book_l4 = adj_book
         rec.adjusted_statement_l4 = adj_stmt
-        rec.balanced = abs(adj_book - adj_stmt) <= Decimal("0.01")
+        rec.balanced = abs(adj_book - adj_stmt) <= MONEY_TOLERANCE
 
     # ═══════════════════════════════════════════════════
     # force_match — 手动强制匹配
@@ -372,7 +373,7 @@ class BankReconcileEngine:
 
         sl_total = sum(abs(Decimal(str(sl.amount_l1))) for sl in stmt_lines)
         tx_total = sum(abs(Decimal(str(tx.amount_l2))) for tx in txs)
-        if abs(sl_total - tx_total) > Decimal("0.01"):
+        if abs(sl_total - tx_total) > MONEY_TOLERANCE:
             raise BusinessError(code=ErrorCode.VALIDATION_ERROR,
                 data={"details": f"金额不匹配: 对账单 {sl_total} vs 系统 {tx_total}"})
 

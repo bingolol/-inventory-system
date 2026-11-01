@@ -161,3 +161,73 @@ def test_bs_trace_returns_contributions(bs_test_db):
     assert len(result["accounts_receivable"]["contributions"]) > 0
     # 种子精确值回归（#122）：AR 唯一来源 1122 借 11300
     assert result["accounts_receivable"]["value"] == 11300
+
+
+def _one_sided_asset_line(db, la, ledger, amount, name):
+    """直写单腿资产分录制造 BS 差额（只用于布置不平场景，绕过 AS-01）"""
+    mv = AccountMove(ledger_id=ledger.id, move_type="entry",
+                     date_l1=datetime(2025, 4, 30).date(),
+                     source_model="test", source_id=0, name=name)
+    db.add(mv)
+    db.flush()
+    db.add(AccountMoveLine(move_id=mv.id, ledger_account_id=la["1002"].id,
+                           debit_l2=Decimal(amount), credit_l2=Decimal("0")))
+    db.commit()
+
+
+def test_bs_balanced_gate_one_cent_balanced_two_cents_not(bs_test_db):
+    """BS 平衡判据边界（#145）：资产-负债-权益 差一分仍判平，差二分即不平。
+
+    期望值取替换前 `Decimal('0.01')` 字面量的判定结果：crud 侧是 `<=`，
+    accounting_check 侧是 `>`，两侧各锁一次，防止换常量翻判。
+    """
+    from crud.finance.balance_sheet import generate_balance_sheet
+    from routers.accounting_check import check_balance_sheet
+
+    db, la, ledger = bs_test_db
+
+    def verdicts():
+        bs = generate_balance_sheet(db, 1, "2025-06-30")
+        check = check_balance_sheet(date="2025-06-30", account_id=1, db=db)
+        return bs["balanced"], check["valid"], check.get("violations") or []
+
+    assert verdicts()[:2] == (True, True)
+
+    _one_sided_asset_line(db, la, ledger, "0.01", "IMB-ONE-CENT")
+    balanced, valid, _ = verdicts()
+    assert balanced is True
+    assert valid is True
+
+    _one_sided_asset_line(db, la, ledger, "0.01", "IMB-TWO-CENTS")
+    balanced, valid, violations = verdicts()
+    assert balanced is False
+    assert valid is False
+    assert any("资产负债表不平衡" in text for text in violations)
+
+
+def test_bs_router_balanced_is_exact_decimal_verdict(bs_test_db):
+    """报表接口 balanced 改 Decimal 后：平衡场景不变，真差一分即判不平（#145）。
+
+    原表达式 `abs(float(ta) - float(tle)) < 0.01` 在 100000.01/0.03-0.02 这类
+    量级上被 float 噪声压成 0.0099999…，会把真差一分的 BS 误判为平；
+    换 Decimal 后按 MONEY_TOLERANCE 严格小于判定，一分差即为不平。
+    """
+    from routers.financial_reports import get_balance_sheet
+    from utils.price import MONEY_TOLERANCE
+
+    db, la, ledger = bs_test_db
+
+    def totals():
+        result = get_balance_sheet(date="2025-06-30", trace=False, reconcile=False,
+                                   source_mode="invoice", account_id=1, db=db)
+        return (result, Decimal(str(result["total_assets"])),
+                Decimal(str(result["total_liabilities_and_equity"])))
+
+    result, ta, tle = totals()
+    assert ta - tle == Decimal("0")
+    assert result["balanced"] is True
+
+    _one_sided_asset_line(db, la, ledger, "0.01", "IMB-ROUTER")
+    result, ta, tle = totals()
+    assert abs(ta - tle) == MONEY_TOLERANCE
+    assert result["balanced"] is False

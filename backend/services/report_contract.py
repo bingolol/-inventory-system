@@ -25,6 +25,7 @@ from services.report_identity import report_fingerprint
 from services.report_versions import current_report, load_version
 from services.todo_decisions import append_decision, current_revision
 from utils import Q2, _d
+from utils.price import MONEY_TOLERANCE
 
 SOURCE_VALUES = {'external_tax_page', 'internal_check', 'user_note'}
 CATEGORY_VALUES = {'pending_confirm', 'must_fix', 'verify', 'explainable'}
@@ -114,7 +115,7 @@ def internal_warning_fingerprint(account_id: int, anchor: str, report_type: str,
     return hashlib.sha256(raw.encode('utf-8')).hexdigest()
 
 
-CENT = Decimal('0.01')
+CENT = MONEY_TOLERANCE  # 对外核对尾差档，引用金额容差真相源
 
 
 def classify_difference(difference, *, scope: str, rounding_source: str | None = None) -> dict:

@@ -1,9 +1,30 @@
 """统一价税分离 + ROUND_HALF_UP 舍入工具
 
 所有涉及含税/不含税转换的业务代码必须通过此模块。
+金额校验容差阈值同样在此登记（见下方三档常量），比较语境不得再写 Decimal 字面量。
 """
 from decimal import Decimal, ROUND_HALF_UP
 from utils import Q2
+
+# ── 金额校验容差分档（G-35 真相源）────────────────────────────────
+# 一档：一分。两侧都是已落库、quantize(Q2) 后的金额，差值超过一分即真实口径差，
+# 不是舍入尾差。使用方：三段平衡（不含税+税额=价税合计）、行票一致、
+# 借贷平衡（AS-01）、银行流水与收付款金额匹配、报表双取数路径互校、
+# 红冲累计与原票的覆盖判断。
+MONEY_TOLERANCE = Decimal("0.01")
+
+# 二档：两分。报表对账与票面反算链路允许多笔独立舍入叠加的带宽，
+# 刻意不收敛成一档：收窄会让原本 matched 的对账行翻未匹配、
+# 报表契约 explainable 判定翻红。使用方：报表双源/引擎-SQL 对账
+# （reports/engine.py、reports/reconcile.py）、OCR 票面行「数量×单价
+# vs 票面不含税」反算（services/invoice_text.py）。
+RECONCILE_TOLERANCE = Decimal("0.02")
+
+# 三档：半分界。判「舍入后仍剩实际金额」的下界——严格大于半分才算非零，
+# 等于半分是 HALF_UP 舍入的边界值本身，不算金额。使用方：采购折让红冲
+# 净额是否需按原采购行/库存/出库分配（services/red_invoice.py、
+# commands/orders/_red_cascade.py）。
+HALF_CENT_THRESHOLD = Decimal("0.005")
 
 
 def _d(v):

@@ -5,7 +5,8 @@ from account_dep import get_account_id
 import crud, models
 
 from datetime import datetime
-from utils import end_of_day
+from utils import end_of_day, to_decimal
+from utils.price import MONEY_TOLERANCE
 from crud.finance._snapshot import LedgerSnapshot
 from reports.engine import ReportEngine
 from reports.reconcile import ReportReconciliation
@@ -49,7 +50,7 @@ def get_balance_sheet(
     result = engine.execute(BALANCE_SHEET, sn, trace=trace, source_mode=source_mode)
     ta = result.get("total_assets", 0) if not trace else result["total_assets"]["value"]
     tle = result.get("total_liabilities_and_equity", 0) if not trace else result["total_liabilities_and_equity"]["value"]
-    result["balanced"] = abs(float(ta) - float(tle)) < 0.01
+    result["balanced"] = abs(to_decimal(ta) - to_decimal(tle)) < MONEY_TOLERANCE
     if reconcile:
         # 对账用 invoice 口径（避免 source_mode=both 导致 engine_values 嵌套）
         recon_values = _extract_values_for_reconcile(result)

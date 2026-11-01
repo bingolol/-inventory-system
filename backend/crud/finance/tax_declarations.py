@@ -316,6 +316,10 @@ def load_declared_values(db: Session, account_id: int, period: str) -> dict:
 
     只返回确实存在的申报项；缺失的键交给 TaxCheckEngine 记为 no_data，
     不能用 0 猜测未申报。
+
+    vat 外部对照基准双轨（#157）：有实际申报数（declared_vat_l1）按实际数，
+    缺证回落计算建议 vat_payable_l1，与缴款基准 declared_amount_for 同口径；
+    建议值仍经 declaration_status（derive_tax_status.suggested_amount）并列可见。
     """
     vat_period, income_period = resolve_declaration_periods(db, account_id, period)
     declared = {}
@@ -328,8 +332,10 @@ def load_declared_values(db: Session, account_id: int, period: str) -> dict:
         declared["sales"] = _d(vat.total_revenue_l1)
         declared["output_vat"] = _d(vat.output_tax_l1)
         declared["input_vat"] = _d(vat.input_tax_l1)
-        declared["unpaid_vat"] = _d(vat.vat_payable_l1)
-        declared["vat_payable_l1"] = _d(vat.vat_payable_l1)
+        payable = (_d(vat.declared_vat_l1) if vat.declared_vat_l1 is not None
+                   else _d(vat.vat_payable_l1))
+        declared["unpaid_vat"] = payable
+        declared["vat_payable_l1"] = payable
 
     surcharge = db.query(SurchargeDeclaration).filter(
         SurchargeDeclaration.account_id == account_id,
