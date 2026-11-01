@@ -53,7 +53,11 @@ describe('formatDateTime', () => {
 
   it('formats ISO datetime string', () => {
     const result = formatDateTime('2026-05-07T13:24:04')
-    expect(result).toBe('2026-5-7-13:24')
+    expect(result).toBe('2026-05-07-13:24')
+  })
+
+  it('pads single digit month, day and hour', () => {
+    expect(formatDateTime('2026-01-09T09:05:00')).toBe('2026-01-09-09:05')
   })
 
   it('formats with invalid date returns dash', () => {
@@ -75,12 +79,17 @@ describe('formatDate', () => {
 
   it('formats ISO date string', () => {
     const result = formatDate('2026-05-07')
-    expect(result).toBe('2026-5-7')
+    expect(result).toBe('2026-05-07')
+  })
+
+  it('pads single digit month and day', () => {
+    expect(formatDate('2026-01-01')).toBe('2026-01-01')
+    expect(formatDate('2026-11-1')).toBe('2026-11-01')
   })
 
   it('formats from ISO datetime', () => {
     const result = formatDate('2026-05-07T13:24:04')
-    expect(result).toBe('2026-5-7')
+    expect(result).toBe('2026-05-07')
   })
 })
 
