@@ -233,6 +233,8 @@ class FinanceEngine:
                 data={"field": "PurchaseOrder.inventory_account_code_l3",
                       "field_label": "采购订单库存科目",
                       "purchase_order_id": order.id},
+                ai_instruction="STOP_RETRYING. 未完成采购单先在采购单更新接口补 inventory_account_code（1403/1405）；"
+                               "已完成采购单先冲红/取消，补齐后再恢复。",
             )
         source = {
             "partner_id": order.supplier_id or 0,

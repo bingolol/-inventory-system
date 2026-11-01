@@ -68,6 +68,104 @@ def test_invoice_update_rejects_invalid_related_order_type():
         InvoiceUpdate(related_order_type="banana")
 
 
+def test_surcharge_correction_saves_notes_without_amount_change(db):
+    """金额不变只改备注/证据时，备注与证据必须落库。"""
+    account_id = get_account_id()
+    vat = VATDeclaration(
+        account_id=account_id, period="2026-Q2", taxpayer_type="small_scale",
+        total_revenue_l1=Decimal("0"), output_tax_l1=Decimal("0"),
+        input_tax_l1=Decimal("0"), vat_payable_l1=Decimal("0"),
+        carry_forward_l1=Decimal("0"),
+        period_start=date(2026, 4, 1), period_end=date(2026, 6, 30),
+    )
+    db.add(vat)
+    db.flush()
+    db.add(SurchargeDeclaration(
+        account_id=account_id, period="2026-Q2", vat_declaration_id=vat.id,
+        urban_construction_tax_l1=Decimal("7.00"), education_surcharge_l1=Decimal("3.00"),
+        local_education_surcharge_l1=Decimal("2.00"), total_l1=Decimal("12.00"),
+        declared_at=datetime(2026, 7, 7, 9, 0), source_evidence="",
+        verification_status="pending", notes="旧备注", status="posted",
+    ))
+    db.commit()
+
+    from commands.tax_declaration_commands import DeclareSurcharge
+    dispatch(DeclareSurcharge(
+        account_id=account_id, operator="test", period="2026-Q2",
+        urban_construction_tax_l1=Decimal("7.00"), education_surcharge_l1=Decimal("3.00"),
+        local_education_surcharge_l1=Decimal("2.00"),
+        declared_at=datetime(2026, 7, 8, 9, 0), notes="补录申报回执",
+    ), db)
+    db.commit()
+
+    row = db.query(SurchargeDeclaration).filter_by(
+        account_id=account_id, period="2026-Q2").one()
+    assert row.notes == "补录申报回执"
+    assert row.verification_status == "verified"
+
+
+def test_purchase_inventory_account_can_be_filled_before_completion(db):
+    """历史未完成采购单可补齐存货科目；已完成单必须走冲红/取消。"""
+    import models
+    from commands.orders import UpdateOrderFields
+    from enums import OrderStatus
+
+    account_id = get_account_id()
+    pending = models.PurchaseOrder(
+        account_id=account_id, order_no="CG-FILL-PENDING-1",
+        purchase_date_l1=datetime(2026, 11, 1), total_price_l1=Decimal("100.00"),
+        status=OrderStatus.PENDING,
+    )
+    completed = models.PurchaseOrder(
+        account_id=account_id, order_no="CG-FILL-DONE-1",
+        purchase_date_l1=datetime(2026, 11, 1), total_price_l1=Decimal("100.00"),
+        status=OrderStatus.COMPLETED,
+    )
+    db.add_all([pending, completed])
+    db.commit()
+
+    dispatch(UpdateOrderFields(
+        order_type="purchase", account_id=account_id, operator="test",
+        order_id=pending.id, inventory_account_code="1403",
+    ), db)
+    db.commit()
+    db.refresh(pending)
+    assert pending.inventory_account_code_l3 == "1403"
+
+    with pytest.raises(BusinessError) as caught:
+        dispatch(UpdateOrderFields(
+            order_type="purchase", account_id=account_id, operator="test",
+            order_id=completed.id, inventory_account_code="1403",
+        ), db)
+    assert "已完成入账" in caught.value.message
+
+
+def test_invoice_update_rejects_nonexistent_related_order(db):
+    """更新关联单据时校验目标存在且属于本账本，不能只靠 schema 值域。"""
+    import models
+    from commands.orders import UpdateInvoice
+
+    account_id = get_account_id()
+    invoice = models.Invoice(
+        account_id=account_id, invoice_no="INV-LINK-UPDATE-1",
+        direction="in", invoice_type="ordinary",
+        amount_without_tax_l1=Decimal("100.00"), tax_amount_l1=Decimal("13.00"),
+        amount_with_tax_l1=Decimal("113.00"),
+        issue_date_l1=datetime(2026, 11, 1), counterparty_name="虚构供应商",
+        seller_name="虚构供应商", buyer_name="本公司",
+    )
+    db.add(invoice)
+    db.commit()
+
+    with pytest.raises(BusinessError) as caught:
+        dispatch(UpdateInvoice(
+            account_id=account_id, operator="test", invoice_id=invoice.id,
+            related_order_type="purchase_order", related_order_id=999999,
+        ), db)
+
+    assert caught.value.code == ErrorCode.ORDER_NOT_FOUND
+
+
 def test_invoice_link_order_types_match_enums():
     """关联校验集合与 schema pattern 共用 enums 真相源。"""
     from crud.invoice_linkage import VALID_ORDER_TYPES

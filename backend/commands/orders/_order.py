@@ -262,6 +262,7 @@ class UpdateOrderFields(Command):
     # purchase fields
     supplier_id: Optional[int] = None
     payment_method: Optional[str] = None
+    inventory_account_code: Optional[str] = None
     # common fields
     notes: Optional[str] = None
     image_url: Optional[str] = None
@@ -284,6 +285,7 @@ class UpdateOrderFieldsHandler(CommandHandler):
                 db=db, account_id=cmd.account_id, operator=cmd.operator,
                 order_id=cmd.order_id,
                 supplier_id=cmd.supplier_id, payment_method=cmd.payment_method,
+                inventory_account_code=cmd.inventory_account_code,
                 payment_status=cmd.payment_status,
                 notes=cmd.notes, image_url=cmd.image_url, status=cmd.status,
             )

@@ -442,7 +442,7 @@ def create_linked_asset_advance(db, account_id: int, asset, *, advancer_name: st
     if debit_code is None:
         raise BusinessError(
             code=ErrorCode.TRUTH_SOURCE_FIELD_MISSING,
-            data={"field": "AccountMoveLine.account_code",
+            data={"field": "LedgerAccount.code",
                   "field_label": "固定资产采购借方科目", "fixed_asset_id": asset.id},
         )
     advance = models.PersonalAdvance(

@@ -409,6 +409,8 @@ class DeclareSurchargeHandler(CommandHandler):
             # 存量订正（金额不变、只补申报事实）也走这里；前端订正弹窗负责预填旧证据。
             existing.declared_at = cmd.declared_at
             existing.source_evidence = cmd.source_evidence
+            if cmd.notes:
+                existing.notes = cmd.notes
             existing.verification_status = "verified" if cmd.declared_at else "pending"
             old_total = existing.total_l1
             delta = total - old_total

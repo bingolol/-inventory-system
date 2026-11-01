@@ -15,7 +15,8 @@ from crud.base import gen_order_no as _generate_order_no
 from crud.products import get_product
 from crud.orders import get_purchase_order
 from utils import _d
-from errors import BusinessError, ErrorCode
+from errors import BusinessError, ErrorCode, legal_values_text
+from account_codes import INVENTORY_ACCOUNT_CODES
 from utils import Q2
 from engine_inventory import InventoryEngine
 from engine_finance import FinanceEngine
@@ -335,6 +336,25 @@ def update_purchase_fields(db, account_id, operator, order_id, **fields):
                       "remaining": str(snap["remaining"])},
                 ai_instruction="STOP_RETRYING. 不要手工改付款状态；付款走 POST /api/payments，冲红走冲红入口。",
             )
+    inventory_code = fields.get('inventory_account_code')
+    if inventory_code is not None and inventory_code not in INVENTORY_ACCOUNT_CODES:
+        raise BusinessError(
+            code=ErrorCode.VALIDATION_ERROR,
+            data={"details": f"采购存货科目“{inventory_code}”不合法，"
+                             f"合法值：{legal_values_text(INVENTORY_ACCOUNT_CODES)}"},
+        )
+    if inventory_code is not None and inventory_code != order.inventory_account_code_l3:
+        if order.status == OrderStatus.COMPLETED:
+            raise BusinessError(
+                code=ErrorCode.VALIDATION_ERROR,
+                data={"details": f"采购单 {order.order_no} 已完成入账，不能直接改存货科目；"
+                                 f"请先冲红或取消，补齐后再恢复",
+                      "order_id": order.id, "current": order.inventory_account_code_l3,
+                      "requested": inventory_code},
+                ai_instruction="STOP_RETRYING. 已完成采购单先冲红/取消，补齐 inventory_account_code 后再恢复。",
+            )
+        order.inventory_account_code_l3 = inventory_code
+
     field_map = {
         'supplier_id': fields.get('supplier_id'),
         'payment_method': fields.get('payment_method'),

@@ -4,7 +4,8 @@ from datetime import datetime
 from decimal import Decimal
 
 from .mappers import FieldMap, SchemaMapper
-from account_codes import ADMINISTRATIVE_EXPENSES, GAIN_ACCOUNT_PATTERN
+from account_codes import (ADMINISTRATIVE_EXPENSES, GAIN_ACCOUNT_PATTERN,
+                           INVENTORY_ACCOUNT_PATTERN)
 from enums import ORDER_STATUS_PATTERN, PAYMENT_METHOD_PATTERN, PAYMENT_STATUS_PATTERN
 
 
@@ -79,6 +80,8 @@ class PurchaseOrderUpdate(BaseModel):
     payment_method: Optional[str] = Field(None, pattern=PAYMENT_METHOD_PATTERN)
     payment_status: Optional[str] = Field(None, pattern=PAYMENT_STATUS_PATTERN)
     status: Optional[str] = Field(None, pattern=ORDER_STATUS_PATTERN)
+    inventory_account_code: Optional[str] = Field(None, pattern=INVENTORY_ACCOUNT_PATTERN,
+                                                  description="补齐历史采购单的存货科目（1403/1405）")
     notes: Optional[str] = None
     image_url: Optional[str] = None
     items: Optional[List[PurchaseItemCreate]] = None

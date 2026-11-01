@@ -968,12 +968,15 @@ def _account_code_constants() -> dict[str, str]:
 
 def _g40_account_default(node: ast.AST, constants: dict[str, str],
                          locals_: frozenset[str]) -> str | None:
-    """`x or 科目常量` 的右侧：科目字面量或 account_codes 命名常量时返回其写法。"""
+    """`x or 科目常量` 的右侧：科目字面量、命名常量或模块限定常量时返回其写法。"""
     if (isinstance(node, ast.Constant) and isinstance(node.value, str)
             and node.value in constants.values()):
         return ast.unparse(node)
     if isinstance(node, ast.Name) and node.id in constants and node.id not in locals_:
         return node.id
+    if (isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name)
+            and node.attr in constants and node.value.id not in locals_):
+        return ast.unparse(node)
     return None
 
 

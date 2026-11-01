@@ -27,7 +27,8 @@ from typing import Any
 from account_codes import ACCOUNT_NAME_BY_CODE, ADMINISTRATIVE_EXPENSES, TAX_LATE_FEE_EXPENSE
 from errors import BusinessError, ErrorCode, invoice_input_error
 from enums import (EXPENSE_CATEGORIES, EXPENSE_FUNCTIONAL_CATEGORIES, INVOICE_DIRECTION_VALUES,
-                   INVOICE_TYPE_VALUES, PAYMENT_METHOD_VALUES, VAT_FILING_TAXPAYER_TYPES)
+                   INVOICE_TYPE_VALUES, PAYMENT_METHOD_VALUES, PERSONAL_ADVANCE_DEBIT_ACCOUNTS,
+                   VAT_FILING_TAXPAYER_TYPES)
 from domain.purchase_purpose import resolve_inventory_account_code
 from finance_integration import (
     PAYMENT_TYPE_PURCHASE, PAYMENT_TYPE_SALARY, PAYMENT_TYPE_TAX, PAYMENT_TYPE_VALUES,
@@ -3399,7 +3400,7 @@ TOOL_TEMPLATES = [
         "name": "create_payment",
         "description": (
             "用户说「付了供应商款」「付钱」「发工资」「缴税」时用本 tool。"
-            "银行流出: 借:应付账款/应付职工薪酬/应交税费 贷:银行存款。"
+            "银行流出: 借:应付账款(公司采购/费用)/其他应付款(个人垫付)/应付职工薪酬(工资)/应交税费明细(缴税) 贷:银行存款。"
             "payment_type=expense 付费用 (related_entity_type=expense); "
             "payment_type=purchase 付采购款 (related_entity_type=purchase_order); "
             "payment_type=salary 发工资 (related_entity_type=expense, 可带 withholding_tax_amount 代扣个税); "
@@ -3946,8 +3947,7 @@ TOOL_TEMPLATES = [
         "description": (
             "创建个人垫付单（老板/员工替公司垫付费用/缴税）。"
             "会计影响: 借:debit_account_code 贷:2241 其他应付款。"
-            "debit_account_code 白名单: 6601 管理费用, 6602 销售费用, 1405 库存商品, 1601 固定资产, 1701 无形资产, "
-            "222103/222107 应交增值税, 222105 应交所得税, 222110 城建税, 1221 其他应收款, 6711 营业外支出—税收滞纳金。"
+            "debit_account_code 只能取工具 schema enum 中的科目（真相源 enums.PERSONAL_ADVANCE_DEBIT_ACCOUNTS）。"
             "使用 6711 时必须传 business_nature=tax_late_fee，并写清属期/缴款书号。"
         ),
         "inputSchema": {
@@ -3958,6 +3958,7 @@ TOOL_TEMPLATES = [
                 "advance_date": {"type": "string", "description": "垫付日期 YYYY-MM-DD"},
                 "debit_account_code": {
                     "type": "string",
+                    "enum": list(PERSONAL_ADVANCE_DEBIT_ACCOUNTS),
                     "description": "借方科目编码（费用/存货/资产的实际科目），必须显式传",
                 },
                 "business_nature": {

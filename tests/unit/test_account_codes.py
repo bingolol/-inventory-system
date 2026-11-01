@@ -34,6 +34,10 @@ def test_derived_patterns_match_their_truth_sets():
         "^(?:" + "|".join(account_codes.GAIN_ACCOUNT_CODES) + ")$")
     for code in account_codes.GAIN_ACCOUNT_CODES:
         assert re.fullmatch(account_codes.GAIN_ACCOUNT_PATTERN, code), code
+    assert account_codes.INVENTORY_ACCOUNT_PATTERN == (
+        "^(?:" + "|".join(account_codes.INVENTORY_ACCOUNT_CODES) + ")$")
+    for code in account_codes.INVENTORY_ACCOUNT_CODES:
+        assert re.fullmatch(account_codes.INVENTORY_ACCOUNT_PATTERN, code), code
 
 
 def test_every_constant_exists_in_chart():

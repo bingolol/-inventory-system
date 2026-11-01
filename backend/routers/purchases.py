@@ -131,7 +131,8 @@ def update_purchase(purchase_id: int, data: schemas.PurchaseOrderUpdate, account
 
             # 3) 普通字段 → UpdatePurchaseOrderFields
             field_kwargs = {}
-            for k in ('supplier_id', 'payment_method', 'payment_status', 'notes', 'image_url'):
+            for k in ('supplier_id', 'payment_method', 'payment_status', 'notes', 'image_url',
+                      'inventory_account_code'):
                 v = getattr(data, k, None)
                 if v is not None:
                     field_kwargs[k] = v

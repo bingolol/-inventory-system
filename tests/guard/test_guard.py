@@ -373,6 +373,10 @@ SAMPLES: dict[str, tuple[list[tuple[str, str]], list[tuple[str, str]]]] = {
             # 缺库存科目时猜一个科目继续记账（or 科目常量形态）
             ("backend/services/demo.py",
              "def pick(order):\n    return order.inventory_account_code_l3 or INVENTORY_GOODS\n"),
+            # 模块限定常量形态同样拦
+            ("backend/services/demo.py",
+             "import account_codes\n\ndef pick(order):\n"
+             "    return order.inventory_account_code_l3 or account_codes.INVENTORY_GOODS\n"),
         ],
         [
             # 缺值直接拒绝，不造替代值

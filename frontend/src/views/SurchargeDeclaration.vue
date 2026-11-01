@@ -182,6 +182,7 @@ const tableData = computed(() => {
       notes: d ? (d.surcharge_notes || '') : '',
       vat_declared_at: d ? (d.vat_declared_at || null) : null,
       vat_source_evidence: d ? (d.vat_source_evidence || '') : '',
+      vat_verification_status: d ? (d.vat_verification_status || null) : null,
     }
   })
 })
@@ -197,8 +198,10 @@ const openEdit = (row) => {
     education_surcharge: row.education_surcharge,
     local_education_surcharge: row.local_education_surcharge,
     notes: row.notes || '',
-    declared_at: row.declared_at || null,
-    source_evidence: row.source_evidence || '',
+    // 只有已核实记录才预填日期/证据：旧记录 declared_at 可能只是录入时间，
+    // 预填回传会让后端把它当成实际申报日并翻成已核实
+    declared_at: row.verification_status === 'verified' ? row.declared_at : null,
+    source_evidence: row.verification_status === 'verified' ? row.source_evidence : '',
   }
   dialogVisible.value = true
 }
@@ -212,9 +215,9 @@ const openVatDeclare = (row) => {
   vatForm.value = {
     period: row.period,
     declared_vat_l1: row.vat_declared != null ? row.vat_declared : null,
-    // 订正预填已登记证据：只改金额时随表单回传，避免整表提交把证据静默清空
-    declared_at: row.vat_declared_at || null,
-    source_evidence: row.vat_source_evidence || '',
+    // 订正预填已核实证据；待核行留空，避免把缺证时的占位日期重新存成实际申报日
+    declared_at: row.vat_verification_status === 'verified' ? row.vat_declared_at : null,
+    source_evidence: row.vat_verification_status === 'verified' ? row.vat_source_evidence : '',
     force: row.status !== 'pending',
   }
   vatDialogVisible.value = true

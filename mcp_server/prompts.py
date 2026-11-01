@@ -128,7 +128,7 @@ def _system_overview(ctx: dict, arguments: dict) -> dict:
 纳税人类型: {taxpayer} (增值税: {vat_type})
 
 ## 选工具速查表（先对号入座，再填参数）
-- 录销售 → create_sale_order_with_invoice(customer_name, sale_date, issue_date, invoice_no, amount_with_tax, tax_amount, items)
+- 录销售 → create_sale_order_with_invoice(customer_name, sale_date, issue_date, invoice_no, amount_with_tax, tax_amount, items, payment_method)
 - 录采购 → create_purchase_order_with_invoice(supplier_name, purchase_date, issue_date, invoice_no, amount_with_tax, tax_amount, items, payment_method)
 - 录收款 → create_receipt(receipt_type, amount, receipt_date, related_entity_type, related_entity_id, [bank_account_id])
 - 录付款 → create_payment(payment_type, amount, payment_date, related_entity_type, related_entity_id, [bank_account_id, withholding_tax_amount, tax_type, tax_period])
@@ -170,7 +170,7 @@ def _system_overview(ctx: dict, arguments: dict) -> dict:
 - create_sale_order_with_invoice: 销售单+销项发票 (先登记收件草稿, 确认后入账; 借:应收账款 贷:收入+销项税)
 - create_purchase_order_with_invoice: 采购单+进项发票 (先登记收件草稿, 确认后入账; 借:库存+进项税 贷:应付账款)
 - create_receipt: 客户收款 (借:银行存款 贷:应收账款)
-- create_payment: 付款给供应商 (借:应付账款 贷:银行存款)
+- create_payment: 付款给供应商/费用/工资/缴税 (公司付款清应付账款, 个人垫付清其他应付款; 借:对应负债 贷:银行存款)
 - create_expense: 费用录入 (借:管理费用 贷:应付/其他应付)
 - create_bank_entry: 银行扣款/利息 (借:财务费用 贷:银行存款)
 - create_fixed_asset: 固定资产入账 (借:固定资产 贷:应付账款)
