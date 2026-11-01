@@ -1,4 +1,5 @@
 """知识规则可关联的目标：报表行、科目、税种、业务场景、交易场景。"""
+from account_codes import RETIRED_ACCOUNT_CODES
 from knowledge.report_rows import TEMPLATE_REPORT_ROWS
 from operation_result import EntityType
 
@@ -25,9 +26,10 @@ TRANSACTION_SCENES = (
 TRANSACTION_SCENE_LABELS = dict(TRANSACTION_SCENES)
 
 # 已退役的科目编号：编号被让给别的科目或彻底停用后，历史规则版本仍要能校验自己的
-# 关联目标（#164 账套编号改造：4101 盈余公积迁至附录编号 3101）。
-# 只进关联校验集，不进期望覆盖集——现役报表期不为已停用编号造覆盖要求。
-RETIRED_ACCOUNT_TARGET_KEYS = frozenset({'4101'})
+# 关联目标（#164 账套编号改造：4101 盈余公积迁至附录编号 3101）。编号登记在
+# account_codes.RETIRED_ACCOUNT_CODES；只进关联校验集，不进期望覆盖集——现役报表期
+# 不为已停用编号造覆盖要求。
+RETIRED_ACCOUNT_TARGET_KEYS = frozenset(RETIRED_ACCOUNT_CODES)
 
 _ACCOUNT_LABELS = None
 
