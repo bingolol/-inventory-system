@@ -5,6 +5,7 @@ from typing import Annotated, Literal
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from errors import BusinessError, ErrorCode
+from enums import INVOICE_DIRECTION_VALUES
 
 Amount = Annotated[Decimal, Field(max_digits=16, decimal_places=2, allow_inf_nan=False)]
 
@@ -50,7 +51,7 @@ class TaxCheckItem(BaseModel):
 
 class TaxCheckInvoiceLine(BaseModel):
     """核对属期内的发票明细：销项全部、进项仅已认证专票，与汇总口径一致。"""
-    direction: Literal['out', 'in']
+    direction: Literal[*INVOICE_DIRECTION_VALUES]
     invoice_no: str | None
     issue_date: str
     invoice_type: str

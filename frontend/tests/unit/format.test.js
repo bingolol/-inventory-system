@@ -106,6 +106,12 @@ describe('splitOrderNo', () => {
     expect(result.line2).toBe('01')
   })
 
+  it('splits zero-padded format at third dash', () => {
+    const result = splitOrderNo('CG2026—11-01-09:05-03')
+    expect(result.line1).toBe('CG2026—11-01-09:05')
+    expect(result.line2).toBe('03')
+  })
+
   it('handles empty/null input', () => {
     const result = splitOrderNo('')
     expect(result.line1).toBe('-')

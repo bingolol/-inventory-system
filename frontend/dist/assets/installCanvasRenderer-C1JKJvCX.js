@@ -1,4 +1,8 @@
+<<<<<<<< HEAD:frontend/dist/assets/installCanvasRenderer-C1JKJvCX.js
 import{a3 as Eg,a4 as Rg,a5 as Og,a6 as kg,K as va,a7 as oc,f as Bg,N as Ng,$ as To,x as Kr,a2 as Fg,a8 as ca,z as zg,v as Hg}from"./index-ByU115U8.js";/*! *****************************************************************************
+========
+import{a3 as Eg,a4 as Rg,a5 as Og,a6 as kg,K as va,a7 as oc,f as Bg,N as Ng,$ as To,x as Kr,a2 as Fg,a8 as ca,z as zg,v as Hg}from"./index-CZVayQN9.js";/*! *****************************************************************************
+>>>>>>>> master:frontend/dist/assets/installCanvasRenderer-aShtv4Fo.js
 Copyright (c) Microsoft Corporation.
 
 Permission to use, copy, modify, and/or distribute this software for any

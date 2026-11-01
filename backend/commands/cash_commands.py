@@ -16,7 +16,7 @@ from crud.base import log_op
 from crud.invoice_linkage import has_invoice as linkage_has_invoice
 from commands.reversal_ops import reverse_single_payment, reverse_single_receipt
 from engine_bank import BankEngine
-from enums import EXPENSE_CATEGORIES, EXPENSE_FUNCTIONAL_CATEGORIES, OrderStatus
+from enums import EXPENSE_CATEGORIES, EXPENSE_FUNCTIONAL_CATEGORIES, OrderStatus, PaymentStatus
 from errors import BusinessError, ErrorCode
 from finance_integration import (
     post_journal, reverse_journal, EXPENSE_ACCOUNT_CODE_MAP, get_or_create_ledger_id,
@@ -174,7 +174,7 @@ class UpdateExpenseHandler(CommandHandler):
         if not expense:
             raise BusinessError(code=ErrorCode.EXPENSE_NOT_FOUND, data={"expense_id": expense_id})
 
-        if expense.payment_status in ("paid", "partial"):
+        if expense.payment_status in (PaymentStatus.PAID, PaymentStatus.PARTIAL):
             raise BusinessError(
                 code=ErrorCode.VALIDATION_ERROR,
                 data={"details": "已付款费用禁止修改；部分付款费用同样禁止修改，请先冲红付款后再调整",

@@ -395,6 +395,32 @@ SAMPLES: dict[str, tuple[list[tuple[str, str]], list[tuple[str, str]]]] = {
             ("backend/engine_ledger.py", "def check(account):\n    return account.account_type.startswith(\"expense\")\n"),
         ],
     ),
+    "G-33": (
+        [
+            # 抄写枚举集合：≥2 项全部来自同一真相源集合（子集同样算抄本）
+            ("backend/services/demo.py", "def allowed():\n    return [\"在用\", \"停用\"]\n"),
+            ("backend/commands/demo.py", "LOCKED = (\"paid\", \"partial\")\n"),
+            # 校验正则抄写候选集
+            ("backend/schemas/demo.py", "DIRECTION = Field(..., pattern=\"^(in|out)$\")\n"),
+            # 前端下拉选项数组与 el-option 字面量组
+            ("frontend/src/views/demo.vue", "<script setup>\nconst options = [\"在用\", \"停用\", \"报废\", \"已冲红\"]\n</script>\n"),
+            ("frontend/src/views/demo.vue", "<template>\n  <el-option label=\"在用\" value=\"在用\" />\n  <el-option label=\"停用\" value=\"停用\" />\n</template>\n"),
+        ],
+        [
+            # 引用真相源常量
+            ("backend/services/demo.py", "from enums import ASSET_STATUS\n\n\ndef allowed():\n    return list(ASSET_STATUS)\n"),
+            # 散值不判：单个枚举值在 in/out、pending 这类跨命名空间同名词上必然误报
+            ("backend/services/demo.py", "def status():\n    return \"在用\"\n"),
+            # 候选值不属于同一集合（跨命名空间）不判
+            ("backend/services/demo.py", "def mixed():\n    return [\"在用\", \"income\"]\n"),
+            # 正则候选不是枚举值
+            ("backend/schemas/demo.py", "CODE = Field(..., pattern=\"^(A1|B2)$\")\n"),
+            # 文档字符串里的枚举名提及
+            ("backend/services/demo.py", "def doc():\n    \"\"\"在用与停用资产都参与折旧，报废不参与。\"\"\"\n    return None\n"),
+            # 前端由真相源渲染下拉，不写死选项
+            ("frontend/src/views/demo.vue", "<template>\n  <el-option v-for=\"opt in store.assetStatusOptions\" :key=\"opt.value\" :label=\"opt.label\" :value=\"opt.value\" />\n</template>\n"),
+        ],
+    ),
 }
 
 

@@ -4,7 +4,8 @@ from datetime import date, datetime
 from decimal import Decimal
 
 from schemas.invoice import InvoiceOut
-from enums import ASSET_STATUS_PATTERN, DEPRECIATION_METHOD_PATTERN
+from enums import (ASSET_STATUS_PATTERN, DEPRECIATION_METHOD_PATTERN, FLOW_CATEGORY_PATTERN,
+                   INTANGIBLE_ASSET_STATUS_PATTERN, PAYMENT_METHOD_PATTERN, TRANSACTION_TYPE_PATTERN)
 from policy.vat_facts import VAT_SMALL_SCALE_SYNDICATED_RATE
 from policy.income_tax_facts import INCOME_TAX_STATUTORY_RATE
 from account_codes import ACCOUNTS_PAYABLE
@@ -91,7 +92,7 @@ class FixedAssetCreate(FixedAssetBase):
     status: str = Field(default="在用", pattern=ASSET_STATUS_PATTERN, description="在用/停用/报废/已冲红")
     tax_rate: Decimal = Field(default=Decimal("0"), ge=0, le=1, max_digits=5, decimal_places=2,
         description="增值税税率（一般纳税人价税分离用，0=不分离）")
-    payment_method: str = Field(default="company", pattern="^(company|private_advance)$",
+    payment_method: str = Field(default="company", pattern=PAYMENT_METHOD_PATTERN,
         description="付款方式: company=公司付款(贷2202应付账款) | private_advance=个人垫付(贷2241其他应付款)")
     advancer_name: Optional[str] = Field(default=None, max_length=100,
         description="实际垫付人姓名，仅 payment_method=private_advance 时必填")
@@ -150,7 +151,7 @@ class IntangibleAssetBase(BaseModel):
     useful_life: int = Field(..., gt=0, description="使用寿命(月)")
     start_date: str = Field(..., description="开始摊销日期(YYYY-MM-DD)")
     accumulated_amortization: Decimal = Field(default=Decimal('0'), ge=0, max_digits=12, decimal_places=2, description="累计摊销")
-    status: str = Field(default="使用中", description="使用中/已报废")
+    status: str = Field(default="使用中", pattern=INTANGIBLE_ASSET_STATUS_PATTERN, description="使用中/已报废")
 
 
 class IntangibleAssetCreate(IntangibleAssetBase):
@@ -165,7 +166,7 @@ class IntangibleAssetUpdate(BaseModel):
     useful_life: Optional[int] = None
     start_date: Optional[str] = None
     accumulated_amortization: Optional[Decimal] = None
-    status: Optional[str] = None
+    status: Optional[str] = Field(None, pattern=INTANGIBLE_ASSET_STATUS_PATTERN)
 
 
 class IntangibleAssetOut(IntangibleAssetBase):
@@ -374,9 +375,9 @@ class IncomeStatement(BaseModel):
 # ── Cash Flow (现金流) ──
 
 class CashFlowTransactionCreate(BaseModel):
-    type: str = Field(..., pattern="^(inflow|outflow)$")
+    type: str = Field(..., pattern=TRANSACTION_TYPE_PATTERN)
     amount: Decimal = Field(..., gt=0, max_digits=12, decimal_places=2)
-    flow_category: str = Field("operating", pattern="^(operating|investing|financing)$")
+    flow_category: str = Field("operating", pattern=FLOW_CATEGORY_PATTERN)
     description: str = ""
     transaction_date: str
     counter_account_code: str = Field(ACCOUNTS_PAYABLE, description="对方科目编码（按 flow_category 默认映射）")
@@ -385,9 +386,9 @@ class CashFlowTransactionCreate(BaseModel):
 
 
 class CashFlowTransactionUpdate(BaseModel):
-    type: Optional[str] = Field(None, pattern="^(inflow|outflow)$")
+    type: Optional[str] = Field(None, pattern=TRANSACTION_TYPE_PATTERN)
     amount: Optional[Decimal] = Field(None, gt=0, max_digits=12, decimal_places=2)
-    flow_category: Optional[str] = Field(None, pattern="^(operating|investing|financing)$")
+    flow_category: Optional[str] = Field(None, pattern=FLOW_CATEGORY_PATTERN)
     description: Optional[str] = None
     transaction_date: Optional[str] = None
     related_entity_type: Optional[str] = None

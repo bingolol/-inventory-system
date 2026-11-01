@@ -131,6 +131,58 @@ class PersonalAdvanceStatus:
     PAID = "paid"              # 已还清
 
 
+# ── 派生：枚举值序列与校验正则 ──
+# schema pattern、MCP inputSchema、命令层校验、前端下拉都引用这里；
+# 在别处抄写值集合会被护栏 G-33 拦截（#139）。
+
+
+def _enum_values(enum_cls) -> tuple[str, ...]:
+    """按定义顺序取出枚举类的字符串成员值。"""
+    return tuple(value for key, value in vars(enum_cls).items()
+                 if not key.startswith("_") and isinstance(value, str))
+
+
+def _enum_pattern(values) -> str:
+    return "^(?:" + "|".join(values) + ")$"
+
+
+ORDER_STATUS_VALUES = _enum_values(OrderStatus)
+PAYMENT_STATUS_VALUES = _enum_values(PaymentStatus)
+PAYMENT_METHOD_VALUES = _enum_values(PaymentMethod)
+INVOICE_DIRECTION_VALUES = _enum_values(InvoiceDirection)
+INVOICE_TYPE_VALUES = _enum_values(InvoiceType)
+CERTIFICATION_STATUS_VALUES = _enum_values(CertificationStatus)
+INVOICE_CHANGE_TYPE_VALUES = _enum_values(InvoiceChangeType)
+INVOICE_REVIEW_STATUS_VALUES = _enum_values(InvoiceReviewStatus)
+INVOICE_STATUS_VALUES = _enum_values(InvoiceStatus)
+FLOW_CATEGORY_VALUES = _enum_values(FlowCategory)
+TRANSACTION_TYPE_VALUES = _enum_values(TransactionType)
+TAXPAYER_TYPE_VALUES = _enum_values(TaxpayerType)
+ORDER_TYPE_VALUES = _enum_values(OrderType)
+PERSONAL_ADVANCE_STATUS_VALUES = _enum_values(PersonalAdvanceStatus)
+
+ORDER_STATUS_PATTERN = _enum_pattern(ORDER_STATUS_VALUES)
+PAYMENT_STATUS_PATTERN = _enum_pattern(PAYMENT_STATUS_VALUES)
+PAYMENT_METHOD_PATTERN = _enum_pattern(PAYMENT_METHOD_VALUES)
+INVOICE_DIRECTION_PATTERN = _enum_pattern(INVOICE_DIRECTION_VALUES)
+INVOICE_TYPE_PATTERN = _enum_pattern(INVOICE_TYPE_VALUES)
+INVOICE_CHANGE_TYPE_PATTERN = _enum_pattern(INVOICE_CHANGE_TYPE_VALUES)
+INVOICE_REVIEW_STATUS_PATTERN = _enum_pattern(INVOICE_REVIEW_STATUS_VALUES)
+FLOW_CATEGORY_PATTERN = _enum_pattern(FLOW_CATEGORY_VALUES)
+TRANSACTION_TYPE_PATTERN = _enum_pattern(TRANSACTION_TYPE_VALUES)
+
+# 红字发票变更类型：蓝票之外的三类，都必须关联原蓝票/原订单
+RED_INVOICE_CHANGE_TYPES = tuple(
+    value for value in INVOICE_CHANGE_TYPE_VALUES if value != InvoiceChangeType.NORMAL)
+# 退货与折让改变了已开票的数量或金额，必须给出实际发生日期
+CHANGE_TYPES_NEEDING_CHANGE_DATE = (InvoiceChangeType.RETURN, InvoiceChangeType.ALLOWANCE)
+# 可申报增值税的身份；small_micro 是所得税优惠资格，不是增值税申报身份
+VAT_FILING_TAXPAYER_TYPES = (TaxpayerType.SMALL_SCALE, TaxpayerType.GENERAL)
+# 利润表按 6601/6602 总科目归集、没有独立税前扣除明细的费用类别
+EXPENSE_CATEGORIES_WITHOUT_TAX_DETAIL = ["房租", "水电", "工资", "材料", "办公用品", "运费"]
+# 不走「费用支出」收件通道的类别：工资与税金由各自入口入账
+INTAKE_EXCLUDED_EXPENSE_CATEGORIES = ["工资", "税金及附加", "所得税"]
+
 # 个人垫付借方科目白名单（创建垫付时 debit_account_code 只能取这里）
 # 含义：垫付的资金被用于什么用途 → 决定借方科目
 #   6601 管理费用 — 日常零星费用（默认，最常见）
@@ -215,22 +267,23 @@ ENUM_LABELS = {
 ALL_ENUMS = {
     "expense_categories": EXPENSE_CATEGORIES,
     "expense_functional_categories": EXPENSE_FUNCTIONAL_CATEGORIES,
+    "intake_excluded_expense_categories": INTAKE_EXCLUDED_EXPENSE_CATEGORIES,
     "depreciation_methods": DEPRECIATION_METHODS,
     "asset_status": ASSET_STATUS,
     "intangible_asset_status": INTANGIBLE_ASSET_STATUS,
     "personal_expense_categories": PERSONAL_EXPENSE_CATEGORIES,
     "personal_income_categories": PERSONAL_INCOME_CATEGORIES,
-    "order_status": [OrderStatus.PENDING, OrderStatus.COMPLETED, OrderStatus.CANCELLED],
-    "payment_status": [PaymentStatus.PAID, PaymentStatus.UNPAID, PaymentStatus.PENDING, PaymentStatus.PARTIAL],
-    "payment_method": [PaymentMethod.COMPANY, PaymentMethod.PRIVATE_ADVANCE],
-    "invoice_direction": [InvoiceDirection.IN, InvoiceDirection.OUT],
-    "invoice_type": [InvoiceType.ORDINARY, InvoiceType.SPECIAL],
-    "certification_status": [CertificationStatus.PENDING, CertificationStatus.CERTIFIED, CertificationStatus.N_A],
-    "invoice_status": [InvoiceStatus.INVOICED, InvoiceStatus.NOT_INVOICED, InvoiceStatus.NOT_NEEDED],
-    "flow_category": [FlowCategory.OPERATING, FlowCategory.INVESTING, FlowCategory.FINANCING],
+    "order_status": ORDER_STATUS_VALUES,
+    "payment_status": PAYMENT_STATUS_VALUES,
+    "payment_method": PAYMENT_METHOD_VALUES,
+    "invoice_direction": INVOICE_DIRECTION_VALUES,
+    "invoice_type": INVOICE_TYPE_VALUES,
+    "certification_status": CERTIFICATION_STATUS_VALUES,
+    "invoice_status": INVOICE_STATUS_VALUES,
+    "flow_category": FLOW_CATEGORY_VALUES,
     "personal_transaction_type": PERSONAL_TRANSACTION_TYPES,
-    "taxpayer_type": [TaxpayerType.SMALL_SCALE, TaxpayerType.GENERAL, TaxpayerType.SMALL_MICRO],
-    "order_type": [OrderType.RETAIL],
-    "personal_advance_status": [PersonalAdvanceStatus.UNPAID, PersonalAdvanceStatus.PARTIAL, PersonalAdvanceStatus.PAID],
+    "taxpayer_type": TAXPAYER_TYPE_VALUES,
+    "order_type": ORDER_TYPE_VALUES,
+    "personal_advance_status": PERSONAL_ADVANCE_STATUS_VALUES,
     "personal_advance_debit_accounts": PERSONAL_ADVANCE_DEBIT_ACCOUNTS,
 }

@@ -1,0 +1,112 @@
+"""#139 枚举真相源派生一致性：值序列、校验正则、MCP 工具 schema 与写入校验不得各抄一份。"""
+import re
+from pathlib import Path
+
+import pytest
+from pydantic import ValidationError
+
+import enums
+from enums import (ALL_ENUMS, CHANGE_TYPES_NEEDING_CHANGE_DATE, EXPENSE_CATEGORIES,
+                   INVOICE_CHANGE_TYPE_VALUES, INTAKE_EXCLUDED_EXPENSE_CATEGORIES,
+                   InvoiceChangeType, RED_INVOICE_CHANGE_TYPES, VAT_FILING_TAXPAYER_TYPES)
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+
+VALUE_CASES = [
+    (enums.ORDER_STATUS_VALUES, enums.OrderStatus),
+    (enums.PAYMENT_STATUS_VALUES, enums.PaymentStatus),
+    (enums.PAYMENT_METHOD_VALUES, enums.PaymentMethod),
+    (enums.INVOICE_DIRECTION_VALUES, enums.InvoiceDirection),
+    (enums.INVOICE_TYPE_VALUES, enums.InvoiceType),
+    (enums.CERTIFICATION_STATUS_VALUES, enums.CertificationStatus),
+    (enums.INVOICE_CHANGE_TYPE_VALUES, enums.InvoiceChangeType),
+    (enums.INVOICE_REVIEW_STATUS_VALUES, enums.InvoiceReviewStatus),
+    (enums.INVOICE_STATUS_VALUES, enums.InvoiceStatus),
+    (enums.FLOW_CATEGORY_VALUES, enums.FlowCategory),
+    (enums.TRANSACTION_TYPE_VALUES, enums.TransactionType),
+    (enums.TAXPAYER_TYPE_VALUES, enums.TaxpayerType),
+    (enums.ORDER_TYPE_VALUES, enums.OrderType),
+    (enums.PERSONAL_ADVANCE_STATUS_VALUES, enums.PersonalAdvanceStatus),
+]
+
+PATTERN_CASES = [
+    (enums.ORDER_STATUS_PATTERN, enums.ORDER_STATUS_VALUES),
+    (enums.PAYMENT_STATUS_PATTERN, enums.PAYMENT_STATUS_VALUES),
+    (enums.PAYMENT_METHOD_PATTERN, enums.PAYMENT_METHOD_VALUES),
+    (enums.INVOICE_DIRECTION_PATTERN, enums.INVOICE_DIRECTION_VALUES),
+    (enums.INVOICE_TYPE_PATTERN, enums.INVOICE_TYPE_VALUES),
+    (enums.INVOICE_CHANGE_TYPE_PATTERN, enums.INVOICE_CHANGE_TYPE_VALUES),
+    (enums.INVOICE_REVIEW_STATUS_PATTERN, enums.INVOICE_REVIEW_STATUS_VALUES),
+    (enums.FLOW_CATEGORY_PATTERN, enums.FLOW_CATEGORY_VALUES),
+    (enums.TRANSACTION_TYPE_PATTERN, enums.TRANSACTION_TYPE_VALUES),
+    (enums.ASSET_STATUS_PATTERN, enums.ASSET_STATUS),
+    (enums.DEPRECIATION_METHOD_PATTERN, enums.DEPRECIATION_METHODS),
+    (enums.INTANGIBLE_ASSET_STATUS_PATTERN, enums.INTANGIBLE_ASSET_STATUS),
+]
+
+
+@pytest.mark.parametrize("values, enum_cls", VALUE_CASES)
+def test_derived_values_cover_every_class_member(values, enum_cls):
+    members = {value for key, value in vars(enum_cls).items()
+               if not key.startswith("_") and isinstance(value, str)}
+    assert set(values) == members
+
+
+@pytest.mark.parametrize("pattern, values", PATTERN_CASES)
+def test_pattern_matches_every_value_and_nothing_else(pattern, values):
+    compiled = re.compile(pattern)
+    for value in values:
+        assert compiled.match(value), (pattern, value)
+    assert not compiled.match("not-a-valid-value")
+    assert not compiled.match(values[0] + "后缀")
+
+
+def test_change_type_subsets_derived_from_the_enum():
+    assert set(RED_INVOICE_CHANGE_TYPES) | {InvoiceChangeType.NORMAL} == set(INVOICE_CHANGE_TYPE_VALUES)
+    assert set(CHANGE_TYPES_NEEDING_CHANGE_DATE) < set(RED_INVOICE_CHANGE_TYPES)
+
+
+def test_vat_filing_types_exclude_income_tax_only_status():
+    """small_micro 是所得税优惠资格，不能作为增值税申报身份。"""
+    assert set(VAT_FILING_TAXPAYER_TYPES) == {enums.TaxpayerType.SMALL_SCALE, enums.TaxpayerType.GENERAL}
+
+
+def test_mcp_expense_category_enum_matches_truth_source():
+    """MCP create_expense 曾只列 10/16 类别，导致合法类别在助手侧被拒。"""
+    from mcp_server.tools import TOOL_TEMPLATES
+    template = next(t for t in TOOL_TEMPLATES if t["name"] == "create_expense")
+    assert template["inputSchema"]["properties"]["category"]["enum"] == EXPENSE_CATEGORIES
+
+
+def test_intangible_asset_status_is_validated_on_create_and_update():
+    """INTANGIBLE_ASSET_STATUS_PATTERN 曾零引用，任意状态字串都能写库。"""
+    from schemas.finance import IntangibleAssetCreate, IntangibleAssetUpdate
+    base = dict(asset_code="WX1", name="软件", original_value=100, useful_life=12, start_date="2026-01-01")
+    with pytest.raises(ValidationError):
+        IntangibleAssetCreate(**base, status="丢失")
+    with pytest.raises(ValidationError):
+        IntangibleAssetUpdate(status="丢失")
+    assert IntangibleAssetCreate(**base, status="已报废").status == "已报废"
+    assert IntangibleAssetUpdate(status=None).status is None
+
+
+def test_order_status_fields_are_validated():
+    from schemas.order import PurchaseOrderUpdate, SaleOrderUpdate
+    for schema in (PurchaseOrderUpdate, SaleOrderUpdate):
+        with pytest.raises(ValidationError):
+            schema(status="refunded")
+        with pytest.raises(ValidationError):
+            schema(payment_status="refunded")
+    with pytest.raises(ValidationError):
+        PurchaseOrderUpdate(payment_method="cash")
+    assert SaleOrderUpdate(status="cancelled", payment_status="paid").status == "cancelled"
+
+
+def test_intake_expense_exclusions_shared_by_backend_and_frontend():
+    """费用收件的类别排除表：后端拒绝 + 前端下拉过滤，两边必须同源。"""
+    assert set(INTAKE_EXCLUDED_EXPENSE_CATEGORIES) < set(EXPENSE_CATEGORIES)
+    assert ALL_ENUMS["intake_excluded_expense_categories"] == INTAKE_EXCLUDED_EXPENSE_CATEGORIES
+    source = (REPO_ROOT / "frontend/src/components/IntakeBusiness.vue").read_text(encoding="utf-8")
+    assert "intake_excluded_expense_categories" in source
+    assert not [value for value in INTAKE_EXCLUDED_EXPENSE_CATEGORIES
+                if value in source]
