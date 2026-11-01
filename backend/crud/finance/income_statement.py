@@ -10,6 +10,7 @@ from utils import _d, Q2, end_of_day
 from errors import BusinessError, ErrorCode
 from models_finance import Ledger, LedgerAccount, AccountMove, AccountMoveLine
 from lineage import reads, TIER_L1, TIER_L2, TIER_L4
+from enums import EXPENSE_CATEGORIES_WITHOUT_TAX_DETAIL
 
 from ._snapshot import LedgerSnapshot
 from ._profit import compute_cumulative_profit
@@ -43,7 +44,7 @@ def _confirmed_expense_details(db: Session, account_id: int, ledger: Ledger,
         '业务宣传费': (SELLING_EXPENSES, 'advertising'), '广告费和业务宣传费': (SELLING_EXPENSES, 'advertising'),
         '开办费': (ADMINISTRATIVE_EXPENSES, 'startup'), '业务招待费': (ADMINISTRATIVE_EXPENSES, 'entertainment'),
         '研究费用': (ADMINISTRATIVE_EXPENSES, 'research'), '研发费': (ADMINISTRATIVE_EXPENSES, 'research')}
-    other_categories = {'房租', '水电', '工资', '材料', '办公用品', '运费'}
+    other_categories = set(EXPENSE_CATEGORIES_WITHOUT_TAX_DETAIL)
     origin = aliased(AccountMove)
     rows = db.query(LedgerAccount.code, AccountMoveLine.debit_l2, AccountMoveLine.credit_l2,
         origin.source_model, models.Expense.category, AccountMove.id).join(

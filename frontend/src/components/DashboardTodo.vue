@@ -23,7 +23,7 @@
           <p v-for="row in item.source.assets || []" :key="`${row.quarter}-${row.column}`">第{{ row.quarter }}季度资产：外部 {{ row.external_amount }} 元，账内 {{ row.saved_amount ?? '未知' }} 元；差额 {{ row.difference ?? '待核实' }} 元；{{ row.source }}</p>
           <p v-for="row in item.source.taxes || []" :key="row.key">{{ row.label }}：外部 {{ row.external_amount ?? '未知' }} 元；差额 {{ row.difference ?? '待核实' }} 元；{{ row.basis }}</p>
           <p v-if="item.source.missing_quarters?.length">缺少季度：{{ item.source.missing_quarters.join('、') }}</p>
-          <p v-for="entry in item.decision_history" :key="entry.revision">记录 {{ entry.revision }}：{{ actionLabels[entry.action] }} · {{ entry.reason }} · {{ entry.created_at }}</p>
+          <p v-for="entry in item.decision_history" :key="entry.revision">记录 {{ entry.revision }}：{{ actionLabels[entry.action] }} · {{ entry.reason }} · {{ formatDateTime(entry.created_at) }}</p>
         </details>
         <div class="todo-actions">
           <el-button @click="$router.push(item.route)">去核对</el-button>
@@ -53,6 +53,7 @@ import { getBusinessTodos, saveTodoDecision } from '../api/businessTodos'
 import { useAccountAwareData } from '../composables/useAccountAwareData'
 import { useAccountStore } from '../stores/account'
 import { handleError } from '../utils/errorHandler'
+import { formatDateTime } from '../utils/format'
 import { today } from '../utils/date'
 const store = useAccountStore()
 const asOf = ref(today()), items = ref([]), activeCount = ref(0), loading = ref(false), saving = ref(false), error = ref('')

@@ -11,9 +11,9 @@ from errors import BusinessError, ErrorCode
 from services.accounting_periods import is_period_closed, period_label
 from utils import Q2
 from operation_result import EntityType
+from enums import (CHANGE_TYPES_NEEDING_CHANGE_DATE, InvoiceChangeType, RED_INVOICE_CHANGE_TYPES)
 
 
-CHANGE_TYPES = ("correction", "return", "allowance")
 RED_LINE_EXEMPT_ORDER_TYPES = (EntityType.FIXED_ASSET.value, EntityType.EXPENSE.value)
 
 
@@ -271,8 +271,8 @@ def prepare_red_invoice(
     exclude_invoice_id: Optional[int] = None,
 ) -> dict:
     """返回红票归一化结果；不能可靠入账的原因写入 review_status/reason。"""
-    change_type = change_type or "correction"
-    if change_type not in CHANGE_TYPES:
+    change_type = change_type or InvoiceChangeType.CORRECTION
+    if change_type not in RED_INVOICE_CHANGE_TYPES:
         raise BusinessError(
             code=ErrorCode.VALIDATION_ERROR,
             data={"details": "红字发票 change_type 只能是 correction/return/allowance"},
@@ -300,7 +300,7 @@ def prepare_red_invoice(
         or _as_date(original_invoice.issue_date_l1)
     )
     change_date = _as_date(change_date)
-    if change_type in ("return", "allowance") and change_date is None:
+    if change_type in CHANGE_TYPES_NEEDING_CHANGE_DATE and change_date is None:
         raise BusinessError(
             code=ErrorCode.VALIDATION_ERROR,
             data={"details": "实物退货/销售折让必须填写实际退货或折让日期"},
@@ -328,7 +328,7 @@ def prepare_red_invoice(
             "normalized_lines": [],
         }
 
-    if change_type in ("return", "allowance") and not items:
+    if change_type in CHANGE_TYPES_NEEDING_CHANGE_DATE and not items:
         raise BusinessError(
             code=ErrorCode.VALIDATION_ERROR,
             data={"details": "实物退货/销售折让红票必须提供逐行明细"},
@@ -431,7 +431,7 @@ def prepare_red_invoice(
                     )},
                 )
         if (original_invoice.related_order_type == EntityType.PURCHASE_ORDER.value
-                and change_type in ("return", "correction")):
+                and change_type in (InvoiceChangeType.RETURN, InvoiceChangeType.CORRECTION)):
             orig_qty = _d(original_item.quantity_l1)
             cumulative_qty = prior["quantity"] + quantity
             expected_gross = (
@@ -471,7 +471,7 @@ def prepare_red_invoice(
     if is_period_closed(db, account_id, original_date) and change_type == "correction":
         pending_reasons.append(
             f"原业务期间 {period_label(original_date)} 已月结且变更类型不明确")
-    if change_type in ("return", "allowance") and is_period_closed(
+    if change_type in CHANGE_TYPES_NEEDING_CHANGE_DATE and is_period_closed(
             db, account_id, change_date):
         pending_reasons.append(
             f"实际退货/折让期间 {period_label(change_date)} 已月结")

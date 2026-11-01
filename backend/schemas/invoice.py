@@ -2,7 +2,10 @@ from pydantic import BaseModel, Field, model_validator
 from typing import Optional, List, Literal
 from datetime import date, datetime
 from decimal import Decimal
-from enums import ASSET_STATUS_PATTERN, DEPRECIATION_METHOD_PATTERN
+from enums import (ASSET_STATUS_PATTERN, DEPRECIATION_METHOD_PATTERN, INVOICE_CHANGE_TYPE_PATTERN,
+                   INVOICE_DIRECTION_PATTERN, INVOICE_REVIEW_STATUS_PATTERN, INVOICE_TYPE_PATTERN,
+                   PAYMENT_METHOD_PATTERN, CHANGE_TYPES_NEEDING_CHANGE_DATE, InvoiceChangeType,
+                   RED_INVOICE_CHANGE_TYPES)
 from errors import BusinessError, ErrorCode
 
 
@@ -34,8 +37,8 @@ def validate_private_advance_purchase(*, payment_method, direction, purchase_ord
 
 class InvoiceBase(BaseModel):
     invoice_no: str = Field(..., max_length=50)
-    direction: str = Field(..., pattern="^(in|out)$")
-    invoice_type: str = Field(..., pattern="^(ordinary|special)$")
+    direction: str = Field(..., pattern=INVOICE_DIRECTION_PATTERN)
+    invoice_type: str = Field(..., pattern=INVOICE_TYPE_PATTERN)
     tax_rate: Optional[Decimal] = Field(None, ge=0, le=1, max_digits=12, decimal_places=3,
         description="整票税率摘要；单税率票填写，多税率票可留空")
     amount_without_tax: Decimal = Field(..., max_digits=12, decimal_places=2)
@@ -51,11 +54,11 @@ class InvoiceBase(BaseModel):
     related_order_type: Optional[str] = Field(None, pattern="^(sale_order|purchase_order|expense|fixed_asset)$")
     related_original_invoice_id: Optional[int] = None
     is_normal_invoice: bool = Field(default=True, description="真=普通发票，假=红冲发票")
-    change_type: Optional[str] = Field(None, pattern="^(normal|correction|return|allowance)$",
+    change_type: Optional[str] = Field(None, pattern=INVOICE_CHANGE_TYPE_PATTERN,
         description="normal=蓝票；correction=开票错误/撤销错误凭证；return=实物退货；allowance=销售折让")
     original_business_date: Optional[datetime] = None
     change_date: Optional[datetime] = None
-    review_status: Optional[str] = Field(None, pattern="^(not_required|pending|confirmed)$")
+    review_status: Optional[str] = Field(None, pattern=INVOICE_REVIEW_STATUS_PATTERN)
     review_reason: Optional[str] = Field(None, max_length=500)
     notes: str = ""
 
@@ -98,10 +101,10 @@ class InvoiceUpdate(BaseModel):
     related_order_id: Optional[int] = None
     related_order_type: Optional[str] = None
     related_original_invoice_id: Optional[int] = None
-    change_type: Optional[str] = Field(None, pattern="^(normal|correction|return|allowance)$")
+    change_type: Optional[str] = Field(None, pattern=INVOICE_CHANGE_TYPE_PATTERN)
     original_business_date: Optional[datetime] = None
     change_date: Optional[datetime] = None
-    review_status: Optional[str] = Field(None, pattern="^(not_required|pending|confirmed)$")
+    review_status: Optional[str] = Field(None, pattern=INVOICE_REVIEW_STATUS_PATTERN)
     review_reason: Optional[str] = Field(None, max_length=500)
     notes: Optional[str] = None
     items: Optional[List[InvoiceItemCreate]] = Field(
@@ -195,8 +198,8 @@ class DeriveAmountsResponse(BaseModel):
 
 class InvoiceQuickCreate(BaseModel):
     invoice_no: str = Field(..., max_length=50)
-    direction: str = Field(..., pattern="^(in|out)$")
-    invoice_type: str = Field(..., pattern="^(ordinary|special)$")
+    direction: str = Field(..., pattern=INVOICE_DIRECTION_PATTERN)
+    invoice_type: str = Field(..., pattern=INVOICE_TYPE_PATTERN)
     amount_with_tax: Decimal = Field(..., max_digits=12, decimal_places=2,
         description="价税合计。红字发票为负数。")
     tax_amount: Decimal = Field(..., max_digits=12, decimal_places=2,
@@ -212,7 +215,7 @@ class InvoiceQuickCreate(BaseModel):
         description="销项发票必填：link_existing=关联已有销售单, auto_create=自动生成销售单")
     purchase_order_action: Optional[str] = Field(None, pattern="^(link_existing|auto_create)$",
         description="进项发票必填：link_existing=关联已有采购单, auto_create=自动生成采购单")
-    payment_method: Optional[str] = Field(None, pattern="^(company|private_advance)$",
+    payment_method: Optional[str] = Field(None, pattern=PAYMENT_METHOD_PATTERN,
         description="进项发票自动生成采购单的付款方式：company=公司采购(贷2202), private_advance=个人垫付(贷2241)。默认 company")
     business_date: Optional[date] = Field(None, description="实际采购日期；个人垫付采购必须明确提供")
     advancer_name: Optional[str] = Field(None, max_length=100, description="实际垫付人；个人垫付采购必填")
@@ -224,11 +227,11 @@ class InvoiceQuickCreate(BaseModel):
     related_order_type: Optional[str] = Field(None, pattern="^(sale_order|purchase_order|expense|fixed_asset)$")
     related_original_invoice_id: Optional[int] = Field(None, description="红字发票关联的原发票ID")
     is_normal_invoice: bool = Field(default=True, description="真=普通发票，假=红冲发票")
-    change_type: Optional[str] = Field(None, pattern="^(normal|correction|return|allowance)$",
+    change_type: Optional[str] = Field(None, pattern=INVOICE_CHANGE_TYPE_PATTERN,
         description="红字必填语义：correction=开票错误；return=实物退货；allowance=销售折让")
     original_business_date: Optional[str] = None
     change_date: Optional[str] = Field(None, description="实际退货/折让日期；return/allowance 必填")
-    review_status: Optional[str] = Field(None, pattern="^(not_required|pending|confirmed)$")
+    review_status: Optional[str] = Field(None, pattern=INVOICE_REVIEW_STATUS_PATTERN)
     review_reason: Optional[str] = Field(None, max_length=500)
     image_url: Optional[str] = None
     notes: str = ""
@@ -278,13 +281,13 @@ class InvoiceQuickCreate(BaseModel):
     @model_validator(mode="after")
     def validate_change_type(self):
         if self.is_normal_invoice:
-            if self.change_type in ("correction", "return", "allowance"):
+            if self.change_type in RED_INVOICE_CHANGE_TYPES:
                 raise BusinessError(code=ErrorCode.VALIDATION_ERROR,
                     data={"details": "普通发票的 change_type 只能为 normal"})
             return self
         if self.change_type is None:
-            self.change_type = "correction"
-        if self.change_type in ("return", "allowance") and not self.change_date:
+            self.change_type = InvoiceChangeType.CORRECTION
+        if self.change_type in CHANGE_TYPES_NEEDING_CHANGE_DATE and not self.change_date:
             raise BusinessError(code=ErrorCode.VALIDATION_ERROR,
                 data={"details": "实物退货/销售折让必须填写实际退货或折让日期 change_date"})
         if self.change_type == "allowance" and any(it.quantity != 0 for it in self.items):
@@ -317,8 +320,8 @@ class InvoiceWithFixedAssetCreate(BaseModel):
     """发票 + 固定资产联合创建"""
     # 发票字段
     invoice_no: str = Field(..., max_length=50)
-    direction: str = Field(default="in", pattern="^(in|out)$")
-    invoice_type: str = Field(default="ordinary", pattern="^(ordinary|special)$")
+    direction: str = Field(default="in", pattern=INVOICE_DIRECTION_PATTERN)
+    invoice_type: str = Field(default="ordinary", pattern=INVOICE_TYPE_PATTERN)
     tax_rate: Decimal = Field(..., ge=0, le=1, max_digits=12, decimal_places=3)
     amount_with_tax: Decimal = Field(..., ge=0, max_digits=12, decimal_places=2)
     counterparty_name: str = Field(..., max_length=200)

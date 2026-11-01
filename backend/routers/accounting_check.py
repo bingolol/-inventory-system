@@ -14,6 +14,7 @@ from accounting_engine import AccountingEngine, AccountingError, AccountingError
 from utils import _d
 from policy.entity_profile import EntityProfile, load_profile
 from policy.policy_engine import calculate_vat as policy_vat, calculate_income_tax as policy_income_tax
+from enums import TaxpayerType, VAT_FILING_TAXPAYER_TYPES
 
 router = APIRouter()
 _engine = AccountingEngine()
@@ -250,7 +251,7 @@ def check_vat(
         # 纳税人类型默认按所属期画像解析；主体类型变更后回溯历史期间不沿用当前身份。
         if taxpayer_type is None:
             taxpayer_type = load_profile(db, account_id, ref_date=effective_date).vat_type
-        if taxpayer_type not in ("small_scale", "general"):
+        if taxpayer_type not in VAT_FILING_TAXPAYER_TYPES:
             raise AccountingError(
                 code=AccountingErrorCode.VAT_TAXPAYER_TYPE_INVALID,
                 message=f"无效的纳税人类型：{taxpayer_type}",
@@ -326,7 +327,7 @@ def check_income_tax(
         profile = EntityProfile(
             vat_type="" if taxpayer_type == "personal" else "general",
             income_type="personal" if taxpayer_type == "personal"
-                else ("small_micro" if taxpayer_type in ("small_scale", "small_micro") else "general"),
+                else ("small_micro" if taxpayer_type in (TaxpayerType.SMALL_SCALE, TaxpayerType.SMALL_MICRO) else "general"),
             surcharge_halved_l3=taxpayer_type in ("small_scale", "small_micro", "personal"),
             # BR-21：政策所属期由调用方显式传入，禁止 date.today() 兜底。
             effective_date=ref_date,

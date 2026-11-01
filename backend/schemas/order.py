@@ -5,6 +5,7 @@ from decimal import Decimal
 
 from .mappers import FieldMap, SchemaMapper
 from account_codes import ADMINISTRATIVE_EXPENSES
+from enums import ORDER_STATUS_PATTERN, PAYMENT_METHOD_PATTERN, PAYMENT_STATUS_PATTERN
 
 
 # ── 共享映射器 ──
@@ -64,7 +65,7 @@ _purchase_order_lifecycle_mapper = SchemaMapper([
 class PurchaseOrderCreate(BaseModel):
     supplier_id: Optional[int] = None
     business_date: datetime
-    payment_method: str = "company"
+    payment_method: str = Field(default="company", pattern=PAYMENT_METHOD_PATTERN)
     image_url: Optional[str] = ""
     notes: str = ""
     items: List[PurchaseItemCreate]
@@ -75,9 +76,9 @@ class PurchaseOrderCreate(BaseModel):
 
 class PurchaseOrderUpdate(BaseModel):
     supplier_id: Optional[int] = None
-    payment_method: Optional[str] = None
-    payment_status: Optional[str] = None
-    status: Optional[str] = None
+    payment_method: Optional[str] = Field(None, pattern=PAYMENT_METHOD_PATTERN)
+    payment_status: Optional[str] = Field(None, pattern=PAYMENT_STATUS_PATTERN)
+    status: Optional[str] = Field(None, pattern=ORDER_STATUS_PATTERN)
     notes: Optional[str] = None
     image_url: Optional[str] = None
     items: Optional[List[PurchaseItemCreate]] = None
@@ -144,7 +145,7 @@ _sale_order_lifecycle_mapper = SchemaMapper([
 class SaleOrderCreate(BaseModel):
     customer_id: Optional[int] = None
     deduct_inventory: bool = True
-    payment_status: str = "unpaid"
+    payment_status: str = Field(default="unpaid", pattern=PAYMENT_STATUS_PATTERN)
     has_invoice: bool  # 散客现金销售不开发票时传 False
     image_url: Optional[str] = ""
     notes: str = ""
@@ -158,8 +159,8 @@ class SaleOrderCreate(BaseModel):
 
 class SaleOrderUpdate(BaseModel):
     customer_id: Optional[int] = None
-    payment_status: Optional[str] = None
-    status: Optional[str] = None
+    payment_status: Optional[str] = Field(None, pattern=PAYMENT_STATUS_PATTERN)
+    status: Optional[str] = Field(None, pattern=ORDER_STATUS_PATTERN)
     notes: Optional[str] = None
     image_url: Optional[str] = None
     total_price: Optional[Decimal] = None

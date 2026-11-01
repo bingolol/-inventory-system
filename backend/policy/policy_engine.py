@@ -14,6 +14,7 @@ from policy.vat_facts import resolve_small_scale_vat_policy
 from policy.income_tax_facts import load_income_tax_facts
 from policy.entity_profile import EntityProfile
 from errors import BusinessError, ErrorCode
+from enums import VAT_FILING_TAXPAYER_TYPES
 from utils import _d, Q2
 
 logger = logging.getLogger("inventory")
@@ -63,7 +64,7 @@ def calculate_vat(
     total_revenue_l1 = _d(total_revenue_l1)
     input_tax_l1 = _d(input_tax_l1)
 
-    if profile.vat_type not in ("small_scale", "general"):
+    if profile.vat_type not in VAT_FILING_TAXPAYER_TYPES:
         raise BusinessError(code=ErrorCode.VALIDATION_ERROR, data={"details": f"无效的增值税纳税人类型: {profile.vat_type}"})
 
     if profile.vat_type == "general":

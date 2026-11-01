@@ -12,6 +12,7 @@ from errors import BusinessError, ErrorCode
 from services.taxpayer_history import resolve_identity_record
 from utils import Q2
 from utils.price import line_amount_from
+from enums import INTAKE_EXCLUDED_EXPENSE_CATEGORIES
 from operation_result import EntityType
 
 
@@ -62,7 +63,7 @@ def validate_business(db, account_id, intake, facts):
         if not partner or partner.name != intake.counterparty_name:
             raise BusinessError(code=ErrorCode.INTAKE_PARTNER_INVALID)
     elif (f.purpose != EntityType.EXPENSE.value or (has_invoice and f.input_tax_deducted) or
-          f.expense_category in ('工资', '税金及附加', '所得税') or
+          f.expense_category in INTAKE_EXCLUDED_EXPENSE_CATEGORIES or
           (has_invoice and intake.direction != 'in') or (not has_invoice and f.tax_amount != 0)):
         raise BusinessError(code=ErrorCode.INTAKE_PURPOSE_INVALID)
     for item in (f.items or []) if f.business_kind in ('purchase', 'sale') else []:
