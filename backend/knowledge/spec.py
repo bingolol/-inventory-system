@@ -247,8 +247,12 @@ def validate_gap(gap: GapSpec) -> None:
         _require(gap.account_id is None, 'global gap 不能带 account_id')
 
 
-def validate_catalog(catalog: Catalog) -> Catalog:
-    """校验整份目录：唯一性、版本冲突与覆盖完整性。"""
+def validate_catalog(catalog: Catalog, require_coverage: bool = True) -> Catalog:
+    """校验整份目录：唯一性、版本冲突与覆盖完整性。
+
+    require_coverage=False 只用于历史快照（如 #36 的 baseline fixture）：这类目录
+    记录的是当时的科目表现状，拿现役账套要求它补规则会把审计凭证当缺口报错。
+    """
     rule_keys = set()
     targets = set()
     for rule in catalog.rules:
@@ -277,10 +281,11 @@ def validate_catalog(catalog: Catalog) -> Catalog:
                  f'{rule.rule_id}: 同一天开始多个 active 版本，无法唯一解析')
         active_starts[key] = rule.version
 
-    for target_type, target_key in expected_target_map():
-        if (target_type, target_key) not in targets:
-            _require((target_type, target_key, 'global') in gap_keys,
-                     f'目标缺少规则或显式缺口: {target_type}:{target_key}')
+    if require_coverage:
+        for target_type, target_key in expected_target_map():
+            if (target_type, target_key) not in targets:
+                _require((target_type, target_key, 'global') in gap_keys,
+                         f'目标缺少规则或显式缺口: {target_type}:{target_key}')
     return catalog
 
 
@@ -331,7 +336,7 @@ def _gap_from_dict(data: Mapping) -> GapSpec:
     return GapSpec(**data)
 
 
-def load_catalog(directory: Path) -> Catalog:
+def load_catalog(directory: Path, require_coverage: bool = True) -> Catalog:
     """加载目录下所有 YAML；每个文件可有 rules/gaps 两个列表。"""
     rules = []
     gaps = []
@@ -342,4 +347,4 @@ def load_catalog(directory: Path) -> Catalog:
         _require(not unknown, f'{path}: 未知顶层字段 {unknown}')
         rules.extend(_rule_from_dict(item) for item in data.get('rules', []))
         gaps.extend(_gap_from_dict(item) for item in data.get('gaps', []))
-    return validate_catalog(Catalog(rules=rules, gaps=gaps))
+    return validate_catalog(Catalog(rules=rules, gaps=gaps), require_coverage=require_coverage)

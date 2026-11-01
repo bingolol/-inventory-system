@@ -197,4 +197,10 @@ gaps:
   scope: global
   status: waived
   source_note: 《中华人民共和国个人所得税法》；国家税务总局公告2018年第61号 / 工资薪金累计预扣法
+- target_type: account
+  target_key: '4001'
+  reason: 科目4001 生产成本（#164 项目成本归集中转）：账套已配置并使用，知识规则正文待补充；先列显式缺口，不按名称猜填。
+  scope: global
+  status: waived
+  source_note: 《小企业会计准则》（财会〔2011〕17号）附录 成本类 4001 生产成本；backend/account_codes.py CHART_OF_ACCOUNTS 已配置
 # T8-B 完成后，15 个交易场景均有 active 规则，不再保留交易场景 pending 缺口。

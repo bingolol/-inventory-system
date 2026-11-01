@@ -1,4 +1,4 @@
-"""C1 成本归集地基（#164）：5001 科目真相源、垫付白名单/JR 规则同步、
+"""C1 成本归集地基（#164）：4001 科目真相源、垫付白名单/JR 规则同步、
 Project / ProjectCostEntry 模型、EntityType 扩展、存量库平滑补表。
 
 决策依据：docs/adr/0007-项目成本归集两条线.md。
@@ -19,17 +19,31 @@ from models import Account, Project, ProjectCostEntry
 from operation_result import EntityType
 
 
-# ── 科目 5001：真相源与派生 ──
+# ── 科目 4001：真相源与派生 ──
 
 def test_production_cost_in_truth_source():
-    """5001 生产成本只进 account_codes.py 一处，命名常量双向锁定。"""
+    """4001 生产成本只进 account_codes.py 一处，命名常量双向锁定。"""
     chart = {code: (name, atype) for code, name, atype in CHART_OF_ACCOUNTS}
     assert chart[PRODUCTION_COST] == ("生产成本", "asset")
-    assert account_codes.PRODUCTION_COST == "5001"
+    assert account_codes.PRODUCTION_COST == "4001"
+
+
+def test_equity_accounts_moved_to_appendix_codes():
+    """编号改造回归（ADR-0007）：4001/4101 按《小企业会计准则》附录归还成本类，
+    资本公积/盈余公积改用附录权益编号，避免同一编码在两套体系里指向不同科目。"""
+    chart = {code: name for code, name, _atype in CHART_OF_ACCOUNTS}
+    assert chart[account_codes.CAPITAL_RESERVE] == "资本公积"
+    assert chart[account_codes.SURPLUS_RESERVE] == "盈余公积"
+    assert account_codes.CAPITAL_RESERVE == "3002"
+    assert account_codes.SURPLUS_RESERVE == "3101"
+    assert "4001" not in (account_codes.CAPITAL_RESERVE, account_codes.SURPLUS_RESERVE)
+    assert chart["4001"] == "生产成本"
+    # 附录成本类 4101 制造费用未被权益占用（本账套暂未启用该科目）
+    assert "4101" not in chart
 
 
 def test_personal_advance_whitelist_includes_production_cost():
-    """垫付通道借力（ADR-0007/设计 §6）：个人垫付付外包/人工直接借 5001 归集。
+    """垫付通道借力（ADR-0007/设计 §6）：个人垫付付外包/人工直接借 4001 归集。
 
     白名单是 /api/enums 的 personal_advance_debit_accounts 真相源，
     纳入后前端下拉自动带出，无需另写副本。
@@ -39,7 +53,7 @@ def test_personal_advance_whitelist_includes_production_cost():
 
 
 def test_personal_advance_journal_rule_accepts_production_cost():
-    """JR-01 凭证结构规则与白名单同步：借 5001 / 贷 2241 必须是合法垫付凭证形态，
+    """JR-01 凭证结构规则与白名单同步：借 4001 / 贷 2241 必须是合法垫付凭证形态，
     否则垫付单过得了 schema 校验却过不了凭证结构（规则脱同步）。"""
     from rules.journal_rules import _match_pattern, all_journal_rules
 
@@ -49,7 +63,7 @@ def test_personal_advance_journal_rule_accepts_production_cost():
                        all_codes=[PRODUCTION_COST, OTHER_PAYABLES], pattern_idx=i) is None
         for i, p in enumerate(rule.patterns)
     )
-    assert matched, "个人垫付规则缺少 借5001/贷2241 模式"
+    assert matched, "个人垫付规则缺少 借4001/贷2241 模式"
 
 
 def test_project_entity_types_registered():
@@ -120,12 +134,14 @@ def _make_session(engine):
     return Session()
 
 
-def test_legacy_db_upgrade_creates_new_tables_and_columns(tmp_path):
-    """旧库（无 projects/project_cost_entries 两表）升级后：
-    create_all 自动建新表、auto_migrate 给旧形态表补缺失列，存量数据不丢。"""
-    db_file = tmp_path / "legacy.db"
+def test_legacy_db_upgrade_creates_new_tables_and_columns():
+    """旧库升级：create_all 补两表、auto_migrate 补旧表缺失列，存量数据不丢。
+
+    表结构升级必须自建引擎（共享 db fixture 按现役模型建表，模拟不出旧库），
+    用 :memory: + StaticPool 不落盘，不碰真实库（AP-10）。
+    """
     engine = create_engine(
-        f"sqlite:///{db_file}",
+        "sqlite:///:memory:",
         connect_args={"check_same_thread": False},
         poolclass=StaticPool,
     )

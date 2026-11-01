@@ -5,7 +5,7 @@
   2. 幂等：无 force 重跑 → skipped
   3. force 重跑不重复计提（4103 余额不翻倍）
   4. 12 月额外年结 4103→4104
-  5. 5001 生产成本不在损益结转清单（ADR-0007：未完工项目成本滞留 BS 存货类）
+  5. 4001 生产成本不在损益结转清单（ADR-0007：未完工项目成本滞留 BS 存货类）
 """
 from datetime import datetime
 from decimal import Decimal
@@ -121,12 +121,12 @@ class TestPeriodClose:
         assert net_balance(db, ledger.id, "4104") == Decimal("-500")
 
     def test_production_cost_not_in_pnl_close_lists(self):
-        """静态断言：5001 不在月结损益结转清单（防误结转，ADR-0007 边界）。"""
+        """静态断言：4001 不在月结损益结转清单（防误结转，ADR-0007 边界）。"""
         assert PRODUCTION_COST not in PeriodCloseEngine.INCOME_CODES
         assert PRODUCTION_COST not in PeriodCloseEngine.EXPENSE_CODES
 
     def test_production_cost_balance_survives_period_close(self, db, ledger):
-        """行为断言：5001 有余额时月结不动它，也不进净利润（BS 存货类列示）。"""
+        """行为断言：4001 有余额时月结不动它，也不进净利润（BS 存货类列示）。"""
         post_manual_move(db, ledger.id, [
             (PRODUCTION_COST, Decimal("700"), Decimal("0")),  # 未完工项目成本
             ("6001", Decimal("0"), Decimal("300")),
@@ -135,6 +135,6 @@ class TestPeriodClose:
         result = PeriodCloseEngine(db).execute(1, "2026-06")
 
         assert result["status"] == "ok"
-        assert result["net_profit"] == 300.0  # 5001 余额不计入当期损益
+        assert result["net_profit"] == 300.0  # 4001 余额不计入当期损益
         assert net_balance(db, ledger.id, PRODUCTION_COST) == Decimal("700")
         assert net_balance(db, ledger.id, "4103") == Decimal("-300")

@@ -29,8 +29,6 @@ CHART_OF_ACCOUNTS = [
     ("1701", "无形资产", "asset"),
     ("1702", "累计摊销", "asset_contra"),
     ("1901", "待处理财产损溢", "asset"),  # 盘盈盘亏中转科目（修复 #8）
-    # 成本类（对象化归集，BS 存货类列示；不在月结损益结转清单，见 docs/adr/0007）
-    ("5001", "生产成本", "asset"),
     # 负债类
     ("2001", "短期借款", "liability"),
     ("2202", "应付账款", "liability_payable"),
@@ -59,11 +57,13 @@ CHART_OF_ACCOUNTS = [
     ("2501", "长期借款", "liability"),
     # 权益类
     ("3001", "实收资本", "equity"),
+    ("3002", "资本公积", "equity"),
     ("3004", "利润分配—未分配利润", "equity"),  # 以前年度损益调整结转（#71）
-    ("4001", "资本公积", "equity"),
-    ("4101", "盈余公积", "equity"),
+    ("3101", "盈余公积", "equity"),
     ("4103", "本年利润", "equity"),
     ("4104", "利润分配", "equity"),
+    # 成本类（对象化归集中转，BS 存货类列示；不在月结损益结转清单，见 docs/adr/0007）
+    ("4001", "生产成本", "asset"),
     # 损益类
     ("6001", "主营业务收入", "income"),
     ("6051", "其他业务收入", "income"),
@@ -111,9 +111,6 @@ INTANGIBLE_ASSETS = "1701"  # 无形资产
 ACCUMULATED_AMORTIZATION = "1702"  # 累计摊销
 PENDING_PROPERTY_GAINS_LOSSES = "1901"  # 待处理财产损溢
 
-# 成本类
-PRODUCTION_COST = "5001"  # 生产成本（项目归集中转：借 5001/贷 1403 或 1405 领用；借 6401/贷 5001 结转）
-
 # 负债类
 SHORT_TERM_LOANS = "2001"  # 短期借款
 ACCOUNTS_PAYABLE = "2202"  # 应付账款
@@ -144,10 +141,13 @@ LONG_TERM_LOANS = "2501"  # 长期借款
 # 权益类
 PAID_IN_CAPITAL = "3001"  # 实收资本
 RETAINED_EARNINGS = "3004"  # 利润分配—未分配利润（以前年度损益调整结转）
-CAPITAL_RESERVE = "4001"  # 资本公积
-SURPLUS_RESERVE = "4101"  # 盈余公积
+CAPITAL_RESERVE = "3002"  # 资本公积（《小企业会计准则》附录编号；原账套用 4001，4001 已让位给生产成本）
+SURPLUS_RESERVE = "3101"  # 盈余公积（《小企业会计准则》附录编号；原账套用 4101，4101 留给附录成本类 制造费用）
 PROFIT_FOR_YEAR = "4103"  # 本年利润
 PROFIT_DISTRIBUTION = "4104"  # 利润分配
+
+# 成本类
+PRODUCTION_COST = "4001"  # 生产成本（项目归集中转：借 4001/贷 1403 或 1405 领用；借 6401/贷 4001 结转）
 
 # 损益类
 MAIN_BUSINESS_INCOME = "6001"  # 主营业务收入

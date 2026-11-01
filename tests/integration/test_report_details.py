@@ -142,7 +142,7 @@ def test_assistant_reads_same_report_and_pending_issues_as_software(client):
 
 
 def test_formal_borrowings_advances_and_reserves_are_not_overwritten_by_zero(client):
-    for code, amount in [('2001', '100.01'), ('2203', '20.02'), ('4001', '30.03'), ('4101', '40.04')]:
+    for code, amount in [('2001', '100.01'), ('2203', '20.02'), ('3002', '30.03'), ('3101', '40.04')]:
         result = client.post('/api/cash-flows/transactions', json={'type': 'inflow', 'amount': amount,
             'flow_category': 'financing', 'transaction_date': '2026-07-10', 'counter_account_code': code}, headers=headers())
         assert result.status_code == 200, result.text

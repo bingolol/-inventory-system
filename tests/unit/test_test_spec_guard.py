@@ -60,6 +60,8 @@ ALLOWED_ENGINE_FILES = {
     "test_reports_engine.py",
     "test_snapshot_trace.py",
     "test_security.py",
+    # 存量库表结构升级要自建 :memory: 引擎：共享 db fixture 按现役模型建表，模拟不出旧库
+    "test_c1_cost_foundation.py",
 }
 
 ALLOWED_FRONTEND_FILES = {}

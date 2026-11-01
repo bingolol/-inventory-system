@@ -24,6 +24,11 @@ TRANSACTION_SCENES = (
 )
 TRANSACTION_SCENE_LABELS = dict(TRANSACTION_SCENES)
 
+# 已退役的科目编号：编号被让给别的科目或彻底停用后，历史规则版本仍要能校验自己的
+# 关联目标（#164 账套编号改造：4101 盈余公积迁至附录编号 3101）。
+# 只进关联校验集，不进期望覆盖集——现役报表期不为已停用编号造覆盖要求。
+RETIRED_ACCOUNT_TARGET_KEYS = frozenset({'4101'})
+
 _ACCOUNT_LABELS = None
 
 
@@ -76,7 +81,8 @@ def validate_target(target_type: str, target_key: str) -> None:
     """目标必须存在；不存在直接报错，不静默写入孤儿规则。"""
     valid = {
         'report_line': {key for (kind, key) in expected_target_map() if kind == 'report_line'},
-        'account': {key for (kind, key) in expected_target_map() if kind == 'account'},
+        'account': {key for (kind, key) in expected_target_map() if kind == 'account'}
+                   | RETIRED_ACCOUNT_TARGET_KEYS,
         'tax_type': set(TAX_TYPES),
         'business_scene': set(BUSINESS_SCENES),
         'transaction_scene': set(TRANSACTION_SCENE_LABELS),
