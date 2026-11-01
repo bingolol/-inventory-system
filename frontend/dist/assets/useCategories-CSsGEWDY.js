@@ -1,0 +1,1 @@
+import{p as t}from"./products-B5W8TT93.js";import{r as a}from"./index-5MVOQSAr.js";function c(){const e=a([]);async function r(){try{e.value=await t.getCategories()}catch(o){e.value=[],console.error("[useCategories] 加载分类失败",o)}}return{categories:e,loadCategories:r}}export{c as u};
