@@ -12,6 +12,7 @@ from engine_journal import JournalEngine
 from reports.dsl import Check, Field, LEDGER_PERIOD
 from reports.reconcile import ReportReconciliation
 from rules import runtime_checks
+from services import report_contract
 from utils import Q2
 from utils.price import HALF_CENT_THRESHOLD, MONEY_TOLERANCE, RECONCILE_TOLERANCE
 
@@ -66,7 +67,7 @@ class TestTierMeaning:
 
 
 class TestNamedPointsAliasTruthSource:
-    """两处既有命名点必须再导出同一常量，不得各留副本。"""
+    """既有命名点必须再导出同一常量，不得各留副本。"""
 
     def test_runtime_checks_tolerance_is_money_tolerance(self):
         assert runtime_checks.TOLERANCE is MONEY_TOLERANCE
@@ -74,6 +75,37 @@ class TestNamedPointsAliasTruthSource:
     def test_dsl_check_default_tolerance_is_money_tolerance(self):
         check = Check(left=["total_assets"], op="==", right=["total_liabilities"])
         assert check.tolerance is MONEY_TOLERANCE
+
+    def test_report_contract_cent_is_money_tolerance(self):
+        assert report_contract.CENT is MONEY_TOLERANCE
+
+
+class TestReportContractDifferenceTiers:
+    """报表契约差额分级（#38）换引用后分级不变，锁 explainable/must_fix 边界。
+
+    期望值即替换前 `CENT = Decimal('0.01')` 的判定结果：对外核对一分内且有
+    换算来源才是 pending_confirm，二分即 must_fix；账内任何非零都要修正。
+    """
+
+    @pytest.mark.parametrize("difference, scope, rounding_source, level, category", [
+        ("0.00", "ledger", None, "passed", None),
+        ("0", "external", None, "passed", None),
+        ("0.01", "ledger", None, "must_fix", "must_fix"),
+        ("0.01", "external", "external_tax_page", "pending", "pending_confirm"),
+        ("-0.01", "external", "internal_check", "pending", "pending_confirm"),
+        ("0.01", "external", None, "must_fix", "must_fix"),
+        ("0.02", "external", "external_tax_page", "must_fix", "must_fix"),
+        ("-0.02", "ledger", None, "must_fix", "must_fix"),
+    ])
+    def test_classify_difference_tiers(self, difference, scope, rounding_source,
+                                       level, category):
+        verdict = report_contract.classify_difference(
+            Decimal(difference), scope=scope, rounding_source=rounding_source)
+        assert (verdict["level"], verdict["category"]) == (level, category)
+
+    def test_unknown_difference_stays_pending(self):
+        verdict = report_contract.classify_difference(None, scope="external")
+        assert verdict["level"] == "pending"
 
 
 class TestJournalBalanceBoundary:

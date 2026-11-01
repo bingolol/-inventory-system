@@ -8,6 +8,7 @@ from sqlalchemy import func as sqlfunc
 import models
 from enums import OrderStatus, PaymentStatus, PaymentMethod
 from utils import _d, Q2, end_of_day
+from utils.price import MONEY_TOLERANCE
 from models_finance import Ledger
 from lineage import reads, TIER_L1, TIER_L2
 
@@ -286,7 +287,7 @@ def generate_balance_sheet(db: Session, account_id: int, date: str):
     total_liabilities = total_current_liabilities + total_non_current_liabilities
 
     diff = total_assets - (total_liabilities + total_equity)
-    balanced = abs(diff) <= Decimal('0.01')
+    balanced = abs(diff) <= MONEY_TOLERANCE
 
     return {
         "balanced": balanced,

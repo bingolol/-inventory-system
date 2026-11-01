@@ -13,6 +13,7 @@ import crud
 import models
 from accounting_engine import AccountingEngine, AccountingError, AccountingErrorCode
 from utils import _d
+from utils.price import MONEY_TOLERANCE
 from policy.entity_profile import EntityProfile, build_profile, load_profile
 from policy.policy_engine import calculate_vat as policy_vat, calculate_income_tax as policy_income_tax
 from enums import DEPRECIATION_METHODS, SMALL_MICRO_INCOME_TAX_TYPES, VAT_FILING_TAXPAYER_TYPES
@@ -203,7 +204,7 @@ def check_balance_sheet(
 
         diff = abs(Decimal(str(total_assets)) - Decimal(str(total_liabilities)) - Decimal(str(total_equity)))
 
-        if diff > Decimal("0.01"):
+        if diff > MONEY_TOLERANCE:
             return {
                 "valid": False,
                 "violations": [
@@ -397,9 +398,9 @@ def check_income_statement(
         operating_diff = abs(Decimal(str(operating_profit)) - expected_operating_profit)
 
         violations = []
-        if gross_diff > Decimal("0.01"):
+        if gross_diff > MONEY_TOLERANCE:
             violations.append(f"毛利计算错误：收入{revenue} - 成本{cost_of_goods_sold} = {expected_gross_profit}，但报表显示{gross_profit}")
-        if operating_diff > Decimal("0.01"):
+        if operating_diff > MONEY_TOLERANCE:
             violations.append(f"营业利润计算错误：毛利{gross_profit} - 费用{total_operating_expenses} = {expected_operating_profit}，但报表显示{operating_profit}")
 
         if violations:
@@ -455,7 +456,7 @@ def check_cash_flow_statement(
         expected_net = Decimal(str(net_operating)) + Decimal(str(net_investing)) + Decimal(str(net_financing))
         diff = abs(Decimal(str(net_cash_flow)) - expected_net)
 
-        if diff > Decimal("0.01"):
+        if diff > MONEY_TOLERANCE:
             return {
                 "valid": False,
                 "violations": [f"净现金流计算错误：经营{net_operating} + 投资{net_investing} + 筹资{net_financing} = {expected_net}，但报表显示{net_cash_flow}"],
