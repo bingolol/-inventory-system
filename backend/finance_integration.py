@@ -12,9 +12,12 @@ from crud.base import get_account
 from accounting_engine import AccountingError
 from account_codes import (
     CHART_OF_ACCOUNTS,  # 科目代码唯一真相源；转出保持旧引用可用
+    ACCOUNTS_PAYABLE, OTHER_PAYABLES, PAYROLL_PAYABLE,
     SELLING_EXPENSES, ADMINISTRATIVE_EXPENSES, FINANCIAL_EXPENSES,
     TAXES_AND_SURCHARGES_EXPENSE, INCOME_TAX_EXPENSE,
 )
+from enums import PaymentMethod
+from operation_result import EntityType
 from models_finance import (
     Ledger, LedgerAccount, LedgerAccountBalance, AccountMove,
 )
@@ -32,6 +35,42 @@ EXPENSE_ACCOUNT_CODE_MAP = {
     "税金及附加": TAXES_AND_SURCHARGES_EXPENSE,
     "所得税": INCOME_TAX_EXPENSE,
 }
+
+
+# 付款类型词汇与借方科目映射（过账引擎与 MCP 会计提示共用同一判定，禁止两处各抄一份）。
+# purchase/salary/tax 是付款业务自己的词汇，不在实体类型真相源里；expense 沿用实体键。
+# 落点暂在本模块：enums.py 一出现 "expense" 字面量就撞 G-32（见 #148 收口报告），
+# 待护栏口径定了再整体上收 backend/enums.py。
+PAYMENT_TYPE_PURCHASE = "purchase"
+PAYMENT_TYPE_SALARY = "salary"
+PAYMENT_TYPE_TAX = "tax"
+PAYMENT_TYPE_VALUES = (EntityType.EXPENSE.value, PAYMENT_TYPE_PURCHASE,
+                       PAYMENT_TYPE_SALARY, PAYMENT_TYPE_TAX)
+
+PAYMENT_TYPE_DEBIT_ACCOUNT_MAP = {
+    EntityType.EXPENSE.value: ACCOUNTS_PAYABLE,
+    PAYMENT_TYPE_PURCHASE: ACCOUNTS_PAYABLE,
+    PAYMENT_TYPE_SALARY: PAYROLL_PAYABLE,
+}
+PAYMENT_DEBIT_ACCOUNT_DEFAULT = ACCOUNTS_PAYABLE
+
+
+def resolve_payment_debit_account(payment_type: str, *, has_allocations: bool = False,
+                                  expense=None, purchase_order=None):
+    """付款借方科目。
+
+    缴税（tax）的借方按申报快照派生应交税费明细行，本函数返回 None；一笔付款分摊到
+    多张费用时逐张挂 2202 应付；费用/采购单若已记个人垫付，付款清的是 2241 其他应付款。
+    """
+    if has_allocations:
+        return ACCOUNTS_PAYABLE
+    if payment_type == PAYMENT_TYPE_TAX:
+        return None
+    related = expense if payment_type == EntityType.EXPENSE.value else (
+        purchase_order if payment_type == PAYMENT_TYPE_PURCHASE else None)
+    if related is not None and related.payment_method == PaymentMethod.PRIVATE_ADVANCE:
+        return OTHER_PAYABLES
+    return PAYMENT_TYPE_DEBIT_ACCOUNT_MAP.get(payment_type, PAYMENT_DEBIT_ACCOUNT_DEFAULT)
 
 
 @reads("Account.taxpayer_type_l3", tier=TIER_L3, source="policy")
