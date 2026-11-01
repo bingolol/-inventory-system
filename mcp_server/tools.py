@@ -27,10 +27,12 @@ from typing import Any
 from account_codes import ACCOUNT_NAME_BY_CODE, ADMINISTRATIVE_EXPENSES, TAX_LATE_FEE_EXPENSE
 from errors import BusinessError, ErrorCode, invoice_input_error
 from enums import (EXPENSE_CATEGORIES, EXPENSE_FUNCTIONAL_CATEGORIES, INVOICE_DIRECTION_VALUES,
-                   INVOICE_TYPE_VALUES, PAYMENT_METHOD_VALUES, VAT_FILING_TAXPAYER_TYPES)
+                   INVOICE_TYPE_VALUES, PAYMENT_METHOD_VALUES, PERSONAL_ADVANCE_DEBIT_ACCOUNTS,
+                   VAT_FILING_TAXPAYER_TYPES)
 from domain.purchase_purpose import resolve_inventory_account_code
 from finance_integration import (
-    PAYMENT_TYPE_SALARY, PAYMENT_TYPE_TAX, PAYMENT_TYPE_VALUES, resolve_payment_debit_account,
+    PAYMENT_TYPE_PURCHASE, PAYMENT_TYPE_SALARY, PAYMENT_TYPE_TAX, PAYMENT_TYPE_VALUES,
+    resolve_payment_debit_account,
 )
 from operation_result import EntityType
 from policy.surcharge_facts import (EDU_SURCHARGE_QUARTERLY_EXEMPTION, is_edu_surcharge_exempt,
@@ -713,7 +715,7 @@ def create_sale_order_with_invoice(arguments: dict) -> dict:
         tax_amount: number  票面税额
         items: list  [{product_id, quantity, unit_price(不含税), tax_rate, tax_amount?(多行含税票必填), notes?}]
         invoice_type: str  发票类型 (ordinary/special, 按票面必填)
-        payment_method: str  收款方式 (company/private_advance, 默认 company)
+        payment_method: str  收款方式 (company/private_advance)，必须显式传
         notes: str  备注
     """
     customer_name = arguments.get("customer_name")
@@ -819,7 +821,7 @@ def create_purchase_order_with_invoice(arguments: dict) -> dict:
         tax_amount: number  票面税额
         items: list  [{product_id, quantity, unit_price(不含税), tax_rate, tax_amount?(多行含税票必填), notes?}]
         invoice_type: str  发票类型 (ordinary/special, 按票面必填)
-        payment_method: str  付款方式 (company/private_advance, 默认 company)
+        payment_method: str  付款方式 (company/private_advance)，必须显式传
         purpose: str  采购用途 (materials 材料→1403 / resale 商品→1405；维修材料必须显式传 materials，未填按 resale)
         notes: str  备注
     """
@@ -1007,8 +1009,8 @@ def create_payment(arguments: dict) -> dict:
     """付款给供应商 / 发工资 / 缴税 (银行流出)。
 
     对应 commands.cash_commands.CreatePayment。
-    会计影响: 借:2202 应付账款(采购/费用) / 2211 应付职工薪酬(工资) / 应交税费明细(缴税)
-              贷:1002 银行存款。
+    会计影响: 借:2202 应付账款(公司采购/费用) / 2241 其他应付款(个人垫付)
+              / 2211 应付职工薪酬(工资) / 应交税费明细(缴税)；贷:1002 银行存款。
     缴税必须传 tax_type + tax_period, 借方科目和金额由申报快照派生。
     发工资时 withholding_tax_amount 为代扣个税, 实发=amount, 应发=amount+withholding_tax_amount。
 
@@ -1074,12 +1076,32 @@ def create_payment(arguments: dict) -> dict:
     if is_closed and not dry_run:
         raise BusinessError(code=ErrorCode.PERIOD_CLOSED, data={'warnings': date_warnings, 'user_message': '这个月份已经月结了, 不能直接补录。', 'period': payment_date_str[:7], 'action': '直接补录'})
 
-    # 借方科目由过账引擎同一判定给出；缴税由申报快照派生应交税费明细，不用父科目 2221
-    debit_code = resolve_payment_debit_account(payment_type)
+    # 借方科目由过账引擎同一判定给出；缴税由申报快照派生应交税费明细，不用父科目 2221。
+    # 个人垫付的费用/采购付款实际清 2241，提示必须带关联单据口径，不能只看 payment_type。
+    related_expense = related_purchase = None
+    account_id = account_context.get_current_account_id()
+    if account_id and payment_type in (EntityType.EXPENSE.value, PAYMENT_TYPE_PURCHASE):
+        import models
+        from database import SessionLocal
+        with SessionLocal() as lookup_db:
+            if payment_type == EntityType.EXPENSE.value and related_entity_type == EntityType.EXPENSE.value:
+                related_expense = lookup_db.query(models.Expense).filter(
+                    models.Expense.id == related_entity_id,
+                    models.Expense.account_id == account_id,
+                ).first()
+            elif payment_type == PAYMENT_TYPE_PURCHASE and related_entity_type == EntityType.PURCHASE_ORDER.value:
+                related_purchase = lookup_db.query(models.PurchaseOrder).filter(
+                    models.PurchaseOrder.id == related_entity_id,
+                    models.PurchaseOrder.account_id == account_id,
+                ).first()
+    debit_code = resolve_payment_debit_account(
+        payment_type, expense=related_expense, purchase_order=related_purchase)
     if payment_type == PAYMENT_TYPE_TAX:
         hint = f"缴税: 借:按 {tax_period} {tax_type} 申报快照派生应交税费明细 贷:1002 银行存款。"
     else:
         hint = f"付款: 借:{debit_code} 贷:1002 银行存款。"
+        if related_entity_type == EntityType.FIXED_ASSET.value:
+            hint += "（固定资产：公司采购清 2202；个人垫付资产请走偿还，不在此处付款）"
     if payment_type == PAYMENT_TYPE_SALARY and withholding > 0:
         net_pay = amt.quantize(Q2, rounding=ROUND_HALF_UP)
         withheld = withholding.quantize(Q2, rounding=ROUND_HALF_UP)
@@ -1147,8 +1169,8 @@ def create_expense(arguments: dict) -> dict:
         amount: float  金额
         expense_date: str  费用日期 (YYYY-MM-DD)
         description: str  描述
-        functional_category: str  功能分类 (销售费用/管理费用/财务费用/税金及附加, 默认管理费用)
-        payment_method: str  付款方式 (company/private_advance, 默认 company)
+        functional_category: str  功能分类 (销售费用/管理费用/财务费用/税金及附加)，必须显式传
+        payment_method: str  付款方式 (company/private_advance)，必须显式传
     """
     from commands.cash_commands import CreateExpense
     from schemas.expense import ExpenseCreate
@@ -1301,8 +1323,8 @@ def create_fixed_asset(arguments: dict) -> dict:
         name: str  资产名称
         cost: float  原值
         purchase_date: str  采购日期 (YYYY-MM-DD)
-        useful_life: int  使用寿命 (月, 默认 60)
-        salvage_rate: float  残值率 (默认 0.05)
+        useful_life: int  使用寿命 (月)，必须显式传
+        salvage_rate: float  残值率，必须显式传
         category: str  资产类别 (默认电子设备)
         notes: str  备注 (用于生成 asset_code)
     """
@@ -2011,7 +2033,7 @@ def get_balance_sheet(arguments: dict) -> dict:
 
     参数:
         date: str  报表日期 (YYYY-MM-DD)
-        reconcile: bool  是否返回双路径对账结果 (默认 false)
+        reconcile: bool  是否返回双路径对账结果 (默认 true)
     """
     from database import SessionLocal
     from crud.finance._snapshot import LedgerSnapshot
@@ -2066,7 +2088,7 @@ def get_income_statement(arguments: dict) -> dict:
     参数:
         start_date: str  开始日期 (YYYY-MM-DD)
         end_date: str  结束日期 (YYYY-MM-DD)
-        reconcile: bool  是否返回对账结果 (默认 false)
+        reconcile: bool  是否返回对账结果 (默认 true)
     """
     from database import SessionLocal
     from crud.finance._snapshot import LedgerSnapshot
@@ -2960,8 +2982,7 @@ def create_personal_advance(arguments: dict) -> dict:
         advancer_name: str  垫付人姓名
         amount: float  垫付金额
         advance_date: str  垫付日期 (YYYY-MM-DD)
-        debit_account_code: str  借方科目 (默认 6601 管理费用)
-            白名单: 6601, 6602, 1405, 1601, 1701, 222103, 222105, 222107, 222110, 1221, 6711
+        debit_account_code: str  借方科目，必须显式传；白名单见 enums.PERSONAL_ADVANCE_DEBIT_ACCOUNTS
         business_nature: str  6711 必填 tax_late_fee；其他科目不要填
         description: str  描述；6711 必须写属期/缴款书号/事由
     """
@@ -3379,7 +3400,7 @@ TOOL_TEMPLATES = [
         "name": "create_payment",
         "description": (
             "用户说「付了供应商款」「付钱」「发工资」「缴税」时用本 tool。"
-            "银行流出: 借:应付账款/应付职工薪酬/应交税费 贷:银行存款。"
+            "银行流出: 借:应付账款(公司采购/费用)/其他应付款(个人垫付)/应付职工薪酬(工资)/应交税费明细(缴税) 贷:银行存款。"
             "payment_type=expense 付费用 (related_entity_type=expense); "
             "payment_type=purchase 付采购款 (related_entity_type=purchase_order); "
             "payment_type=salary 发工资 (related_entity_type=expense, 可带 withholding_tax_amount 代扣个税); "
@@ -3397,7 +3418,8 @@ TOOL_TEMPLATES = [
                 },
                 "related_entity_type": {
                     "type": "string",
-                    "description": "关联实体类型: expense / purchase_order / tax_payable",
+                    "description": "关联实体类型: expense / purchase_order / fixed_asset / tax_payable；"
+                                   "个人垫付资产请走偿还，不在此处付款",
                 },
                 "related_entity_id": {"type": "integer", "description": "关联实体 ID；缴税可填 0"},
                 "amount": {"type": "number", "description": "付款金额 (实发, >0)"},
@@ -3529,7 +3551,7 @@ TOOL_TEMPLATES = [
         "name": "create_fixed_asset",
         "description": (
             "用户说「买了一台电脑」「录入固定资产」「设备入账」时用本 tool。"
-            "会计影响: 借:固定资产 贷:应付账款。"
+            "会计影响: 借:固定资产 贷:应付账款(公司采购)/其他应付款(个人垫付)。"
             "次月起按月计提折旧: 借:管理费用 贷:累计折旧 (每月金额 = 原值×(1-残值率)÷使用寿命)。"
             "支持 dry_run 预演 (会返回 monthly_depreciation 字段)。"
         ),
@@ -3925,8 +3947,7 @@ TOOL_TEMPLATES = [
         "description": (
             "创建个人垫付单（老板/员工替公司垫付费用/缴税）。"
             "会计影响: 借:debit_account_code 贷:2241 其他应付款。"
-            "debit_account_code 白名单: 6601 管理费用, 6602 销售费用, 1405 库存商品, 1601 固定资产, 1701 无形资产, "
-            "222103/222107 应交增值税, 222105 应交所得税, 222110 城建税, 1221 其他应收款, 6711 营业外支出—税收滞纳金。"
+            "debit_account_code 只能取工具 schema enum 中的科目（真相源 enums.PERSONAL_ADVANCE_DEBIT_ACCOUNTS）。"
             "使用 6711 时必须传 business_nature=tax_late_fee，并写清属期/缴款书号。"
         ),
         "inputSchema": {
@@ -3937,6 +3958,7 @@ TOOL_TEMPLATES = [
                 "advance_date": {"type": "string", "description": "垫付日期 YYYY-MM-DD"},
                 "debit_account_code": {
                     "type": "string",
+                    "enum": list(PERSONAL_ADVANCE_DEBIT_ACCOUNTS),
                     "description": "借方科目编码（费用/存货/资产的实际科目），必须显式传",
                 },
                 "business_nature": {

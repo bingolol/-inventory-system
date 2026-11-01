@@ -16,10 +16,12 @@ from sqlalchemy.orm import Session
 from sqlalchemy import exists as sa_exists
 
 import models
+from enums import INVOICE_LINK_ORDER_TYPE_VALUES
 from errors import BusinessError, ErrorCode, legal_values_text
 from operation_result import EntityType
 
-VALID_ORDER_TYPES = (EntityType.SALE_ORDER, EntityType.PURCHASE_ORDER, EntityType.EXPENSE, EntityType.FIXED_ASSET)
+# 与 schema pattern、422 合法值提示共用同一真相源集合，避免两套清单漂移
+VALID_ORDER_TYPES = tuple(EntityType(value) for value in INVOICE_LINK_ORDER_TYPE_VALUES)
 
 _TARGET_MODEL = {
     EntityType.SALE_ORDER: models.SaleOrder,

@@ -27,6 +27,7 @@ def make_purchase_order(db, items, supplier_id=None, operator="test"):
         items=items, supplier_id=supplier_id,
         business_date=datetime(2026, 6, 18, 10, 0, 0),
         auto_generated_from="INV-FIXTURE",
+        inventory_account_code="1405",
     ), db)
 
 

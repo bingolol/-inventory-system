@@ -104,7 +104,7 @@ def process(rel_path, codes, name_by_code, apply):
 
     names = sorted({name for _, _, name, _ in edits})
     import_line = f"from account_codes import {', '.join(names)}\n"
-    first_usage = min(node.lineno for node in edits_nodes)
+    first_usage = min(node.lineno for node in edit_nodes)
     tree2 = ast.parse(data.decode("utf-8"))
     insert_at = insertion_line(tree2, first_usage)
     new_source = data.decode("utf-8")

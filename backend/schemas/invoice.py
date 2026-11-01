@@ -3,7 +3,8 @@ from typing import Optional, List, Literal
 from datetime import date, datetime
 from decimal import Decimal
 from enums import (ASSET_STATUS_PATTERN, DEPRECIATION_METHOD_PATTERN, INVOICE_CHANGE_TYPE_PATTERN,
-                   INVOICE_DIRECTION_PATTERN, INVOICE_REVIEW_STATUS_PATTERN, INVOICE_TYPE_PATTERN,
+                   INVOICE_DIRECTION_PATTERN, INVOICE_LINK_ORDER_TYPE_PATTERN,
+                   INVOICE_REVIEW_STATUS_PATTERN, INVOICE_TYPE_PATTERN,
                    PAYMENT_METHOD_PATTERN, CHANGE_TYPES_NEEDING_CHANGE_DATE, InvoiceChangeType,
                    RED_INVOICE_CHANGE_TYPES)
 from errors import BusinessError, ErrorCode
@@ -51,7 +52,7 @@ class InvoiceBase(BaseModel):
     certification_status: str = "n_a"
     certification_date: Optional[datetime] = None
     related_order_id: Optional[int] = None
-    related_order_type: Optional[str] = Field(None, pattern="^(sale_order|purchase_order|expense|fixed_asset)$")
+    related_order_type: Optional[str] = Field(None, pattern=INVOICE_LINK_ORDER_TYPE_PATTERN)
     related_original_invoice_id: Optional[int] = None
     is_normal_invoice: bool = Field(default=True, description="真=普通发票，假=红冲发票")
     change_type: Optional[str] = Field(None, pattern=INVOICE_CHANGE_TYPE_PATTERN,
@@ -99,7 +100,7 @@ class InvoiceUpdate(BaseModel):
     issue_date: Optional[datetime] = None
     pdf_path: Optional[str] = None
     related_order_id: Optional[int] = None
-    related_order_type: Optional[str] = None
+    related_order_type: Optional[str] = Field(None, pattern=INVOICE_LINK_ORDER_TYPE_PATTERN)
     related_original_invoice_id: Optional[int] = None
     change_type: Optional[str] = Field(None, pattern=INVOICE_CHANGE_TYPE_PATTERN)
     original_business_date: Optional[datetime] = None
@@ -224,7 +225,7 @@ class InvoiceQuickCreate(BaseModel):
         description="进项发票自动生成采购单的用途：materials=维修/生产材料(借1403原材料), resale=转售商品(借1405库存商品)。"
                     "维修材料必须显式传 materials；未填写按 resale 保留旧入口行为（1405）；其他用途不支持并拒绝")
     related_order_id: Optional[int] = Field(None, description="关联订单ID（link_existing时必填）")
-    related_order_type: Optional[str] = Field(None, pattern="^(sale_order|purchase_order|expense|fixed_asset)$")
+    related_order_type: Optional[str] = Field(None, pattern=INVOICE_LINK_ORDER_TYPE_PATTERN)
     related_original_invoice_id: Optional[int] = Field(None, description="红字发票关联的原发票ID")
     is_normal_invoice: bool = Field(default=True, description="真=普通发票，假=红冲发票")
     change_type: Optional[str] = Field(None, pattern=INVOICE_CHANGE_TYPE_PATTERN,

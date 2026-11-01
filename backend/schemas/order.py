@@ -4,7 +4,8 @@ from datetime import datetime
 from decimal import Decimal
 
 from .mappers import FieldMap, SchemaMapper
-from account_codes import ADMINISTRATIVE_EXPENSES
+from account_codes import (ADMINISTRATIVE_EXPENSES, GAIN_ACCOUNT_PATTERN,
+                           INVENTORY_ACCOUNT_PATTERN)
 from enums import ORDER_STATUS_PATTERN, PAYMENT_METHOD_PATTERN, PAYMENT_STATUS_PATTERN
 
 
@@ -79,6 +80,8 @@ class PurchaseOrderUpdate(BaseModel):
     payment_method: Optional[str] = Field(None, pattern=PAYMENT_METHOD_PATTERN)
     payment_status: Optional[str] = Field(None, pattern=PAYMENT_STATUS_PATTERN)
     status: Optional[str] = Field(None, pattern=ORDER_STATUS_PATTERN)
+    inventory_account_code: Optional[str] = Field(None, pattern=INVENTORY_ACCOUNT_PATTERN,
+                                                  description="补齐历史采购单的存货科目（1403/1405）")
     notes: Optional[str] = None
     image_url: Optional[str] = None
     items: Optional[List[PurchaseItemCreate]] = None
@@ -221,7 +224,7 @@ class InventoryAdjust(BaseModel):
         default=None, pattern=r"^(management|compensation|abnormal|gain)$",
         description="盘亏 management/compensation/abnormal；盘盈 gain；省略时按默认处置",
     )
-    gain_account_code: str = Field(default=ADMINISTRATIVE_EXPENSES, pattern=r"^(6601|6301)$",
+    gain_account_code: str = Field(default=ADMINISTRATIVE_EXPENSES, pattern=GAIN_ACCOUNT_PATTERN,
                                    description="盘盈转销贷方科目")
 
 
@@ -234,7 +237,7 @@ class InventoryApprove(BaseModel):
     )
     approve_date: str = Field(..., description="审批日期 YYYY-MM-DD")
     gain_account_code: str = Field(
-        default=ADMINISTRATIVE_EXPENSES, pattern=r"^(6601|6301)$",
+        default=ADMINISTRATIVE_EXPENSES, pattern=GAIN_ACCOUNT_PATTERN,
         description="盘盈转销贷方科目：6601 管理费用或 6301 营业外收入",
     )
 

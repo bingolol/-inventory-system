@@ -534,6 +534,20 @@ class UpdateInvoiceHandler(CommandHandler):
                                     if item.amount_with_tax_l1 is not None else '-'),
             } for item in invoice.items]
 
+        # 更新关联单据时同样校验目标存在且属于本账本，不能只靠 schema 值域放行
+        if cmd.related_order_type is not None or cmd.related_order_id is not None:
+            target_type = (cmd.related_order_type if cmd.related_order_type is not None
+                           else invoice.related_order_type)
+            target_id = (cmd.related_order_id if cmd.related_order_id is not None
+                         else invoice.related_order_id)
+            if (target_type is None) != (target_id is None):
+                raise BusinessError(
+                    code=ErrorCode.VALIDATION_ERROR,
+                    data={"details": "关联单据类型和 ID 必须同时提供；不能只更新其中一项"},
+                )
+            if target_type is not None and target_id is not None:
+                validate_link_target(db, cmd.account_id, target_type, target_id)
+
         field_map = {
             'invoice_no': cmd.invoice_no,
             'direction': cmd.direction,

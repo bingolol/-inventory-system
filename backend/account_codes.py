@@ -177,3 +177,13 @@ NON_OPERATING_EXPENSES = "6701"  # 营业外支出
 TAX_LATE_FEE_EXPENSE = "6711"  # 营业外支出—税收滞纳金
 INCOME_TAX_EXPENSE = "6801"  # 所得税费用
 PRIOR_YEAR_INCOME_TAX_ADJUSTMENT = "6901"  # 以前年度损益调整
+
+# ── 业务子集与派生校验正则（schema pattern 从这里生成，不在各接口手写科目集合）──
+
+# 盘盈审批转销的贷方科目：冲减管理费用或计入营业外收入
+GAIN_ACCOUNT_CODES = (ADMINISTRATIVE_EXPENSES, NON_OPERATING_INCOME)
+GAIN_ACCOUNT_PATTERN = "^(?:" + "|".join(GAIN_ACCOUNT_CODES) + ")$"
+
+# 采购单可选的存货科目：维修材料入原材料、转售商品入库存商品
+INVENTORY_ACCOUNT_CODES = (RAW_MATERIALS, INVENTORY_GOODS)
+INVENTORY_ACCOUNT_PATTERN = "^(?:" + "|".join(INVENTORY_ACCOUNT_CODES) + ")$"

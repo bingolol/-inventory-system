@@ -20,7 +20,7 @@ from operation_result import EntityType
 from services.payable_status import recalculate_payment_status
 from utils import Q2, _d
 from utils.sequencer import next_advance_no
-from account_codes import BANK_DEPOSITS, CASH_ON_HAND, FIXED_ASSETS, INVENTORY_GOODS, OTHER_PAYABLES
+from account_codes import BANK_DEPOSITS, CASH_ON_HAND, OTHER_PAYABLES
 
 LINKED_ENTITY_TYPE = EntityType.PAYMENT.value
 LINKED_EXPENSE_TYPE = "expense_direct"
@@ -284,7 +284,13 @@ def create_linked_purchase_advance(db, account_id: int, order, *, advancer_name:
             data={"details": f"采购单 #{order.id} 的凭证未按个人垫付贷记 2241（2241 贷方 {credit_2241}，现金/银行贷方 {credit_cash}），不能生成垫付明细",
                   "purchase_order_id": order.id},
         )
-    debit_code = _advance_debit_code(rows) or (order.inventory_account_code_l3 or INVENTORY_GOODS)
+    debit_code = _advance_debit_code(rows) or order.inventory_account_code_l3
+    if debit_code is None:
+        raise BusinessError(
+            code=ErrorCode.TRUTH_SOURCE_FIELD_MISSING,
+            data={"field": "PurchaseOrder.inventory_account_code_l3",
+                  "field_label": "采购订单库存科目", "purchase_order_id": order.id},
+        )
     advance = models.PersonalAdvance(
         account_id=account_id,
         advance_no=next_advance_no(db, account_id),
@@ -432,7 +438,13 @@ def create_linked_asset_advance(db, account_id: int, asset, *, advancer_name: st
             data={"details": f"固定资产 #{asset.id} 的凭证未按个人垫付贷记 2241（2241 贷方 {credit_2241}），不能生成垫付明细",
                   "fixed_asset_id": asset.id},
         )
-    debit_code = _advance_debit_code(rows) or FIXED_ASSETS
+    debit_code = _advance_debit_code(rows)
+    if debit_code is None:
+        raise BusinessError(
+            code=ErrorCode.TRUTH_SOURCE_FIELD_MISSING,
+            data={"field": "LedgerAccount.code",
+                  "field_label": "固定资产采购借方科目", "fixed_asset_id": asset.id},
+        )
     advance = models.PersonalAdvance(
         account_id=account_id,
         advance_no=next_advance_no(db, account_id),

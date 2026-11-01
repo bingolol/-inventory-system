@@ -53,7 +53,7 @@
         </el-table-column>
         <el-table-column label="申报日期" width="130">
           <template #default="{ row }">
-            <template v-if="row.declared_at">{{ row.declared_at.slice(0, 10) }}</template>
+            <template v-if="row.verification_status === 'verified' && row.declared_at">{{ row.declared_at.slice(0, 10) }}</template>
             <el-tag v-else-if="row.status === 'surcharge_declared'" type="warning" size="small">待核</el-tag>
             <span v-else>—</span>
           </template>
@@ -62,14 +62,14 @@
           <template #default="{ row }">
             <el-button v-if="row.status === 'pending'" size="small" type="primary" plain @click="openVatDeclare(row)">申报增值税</el-button>
             <el-button v-else size="small" plain @click="openVatDeclare(row)">增值税订正</el-button>
-            <el-button v-if="row.status === 'surcharge_declared'" size="small" plain disabled>已申报</el-button>
+            <el-button v-if="row.status === 'surcharge_declared'" size="small" plain @click="openEdit(row)">附加税订正</el-button>
             <el-button v-else size="small" type="primary" plain @click="openEdit(row)">录入附加税</el-button>
           </template>
         </el-table-column>
       </el-table>
     </el-card>
 
-    <el-dialog v-model="dialogVisible" title="录入附加税" width="540px" :close-on-click-modal="false">
+    <el-dialog v-model="dialogVisible" :title="editingExisting ? '附加税订正（覆盖重建）' : '录入附加税'" width="540px" :close-on-click-modal="false">
       <el-form :model="editForm" label-width="0">
         <FormGroup title="附加税信息" color="primary">
           <FormField label="所属期间" label-width="100px"><el-input :model-value="editForm.period" disabled /></FormField>
@@ -177,12 +177,32 @@ const tableData = computed(() => {
       local_education_surcharge: d ? (+(d.local_education_surcharge_l1 ?? d.local_education_surcharge ?? d.surcharge_local_education_surcharge ?? 0)) : 0,
       total: d ? (+(d.total || d.surcharge_total || 0)) : 0,
       declared_at: d ? (d.surcharge_declared_at || null) : null,
+      verification_status: d ? (d.surcharge_verification_status || null) : null,
+      source_evidence: d ? (d.surcharge_source_evidence || '') : '',
+      notes: d ? (d.surcharge_notes || '') : '',
+      vat_declared_at: d ? (d.vat_declared_at || null) : null,
+      vat_source_evidence: d ? (d.vat_source_evidence || '') : '',
+      vat_verification_status: d ? (d.vat_verification_status || null) : null,
     }
   })
 })
 
+const editingExisting = ref(false)
+
 const openEdit = (row) => {
-  editForm.value = { period: row.period, urban_construction_tax: 0, education_surcharge: 0, local_education_surcharge: 0, notes: '', declared_at: null, source_evidence: '' }
+  editingExisting.value = row.status === 'surcharge_declared'
+  editForm.value = {
+    period: row.period,
+    // 订正预填本期金额：后端按「本次提交即完整事实」整表更新，留 0 会把金额冲掉
+    urban_construction_tax: row.urban_construction_tax,
+    education_surcharge: row.education_surcharge,
+    local_education_surcharge: row.local_education_surcharge,
+    notes: row.notes || '',
+    // 只有已核实记录才预填日期/证据：旧记录 declared_at 可能只是录入时间，
+    // 预填回传会让后端把它当成实际申报日并翻成已核实
+    declared_at: row.verification_status === 'verified' ? row.declared_at : null,
+    source_evidence: row.verification_status === 'verified' ? row.source_evidence : '',
+  }
   dialogVisible.value = true
 }
 
@@ -195,8 +215,9 @@ const openVatDeclare = (row) => {
   vatForm.value = {
     period: row.period,
     declared_vat_l1: row.vat_declared != null ? row.vat_declared : null,
-    declared_at: null,
-    source_evidence: '',
+    // 订正预填已核实证据；待核行留空，避免把缺证时的占位日期重新存成实际申报日
+    declared_at: row.vat_verification_status === 'verified' ? row.vat_declared_at : null,
+    source_evidence: row.vat_verification_status === 'verified' ? row.vat_source_evidence : '',
     force: row.status !== 'pending',
   }
   vatDialogVisible.value = true

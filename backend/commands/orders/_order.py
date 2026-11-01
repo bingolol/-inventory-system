@@ -10,6 +10,7 @@ from decimal import Decimal
 from typing import Any, List, Optional
 
 from commands.base import Command, CommandHandler, register
+from crud.orders import get_purchase_order
 from enums import OrderStatus, PaymentStatus
 from errors import BusinessError, ErrorCode
 from lineage import reads, writes, TIER_L1, TIER_L3
@@ -33,6 +34,7 @@ class CreateOrder(Command):
     # purchase fields
     supplier_id: Optional[int] = None
     payment_method: str = "company"
+    inventory_account_code: str = ""  # 采购必填：库存科目（1403/1405），缺值由 lifecycle 拒绝
     # common fields
     business_date: Optional[datetime] = None
     notes: str = ""
@@ -82,6 +84,7 @@ class CreateOrderHandler(CommandHandler):
                 items=cmd.items, purchase_date=cmd.business_date,
                 supplier_id=cmd.supplier_id, total_price=cmd.total_price,
                 tax_amount=cmd.tax_amount, payment_method=cmd.payment_method,
+                inventory_account_code=cmd.inventory_account_code or None,
                 notes=cmd.notes, image_url=cmd.image_url,
                 auto_generated_from=cmd.auto_generated_from,
             )
@@ -260,6 +263,7 @@ class UpdateOrderFields(Command):
     # purchase fields
     supplier_id: Optional[int] = None
     payment_method: Optional[str] = None
+    inventory_account_code: Optional[str] = None
     # common fields
     notes: Optional[str] = None
     image_url: Optional[str] = None
@@ -269,6 +273,7 @@ class UpdateOrderFields(Command):
 @register(UpdateOrderFields)
 class UpdateOrderFieldsHandler(CommandHandler):
     @reads("Product.track_inventory_l3", tier=TIER_L3, source="policy")
+    @writes("PurchaseOrder.inventory_account_code_l3", tier=TIER_L3, source="policy")
     def handle(self, cmd: UpdateOrderFields, db: Any) -> Any:
         if cmd.order_type == "sale":
             return _sale.update_sale_fields(
@@ -282,6 +287,7 @@ class UpdateOrderFieldsHandler(CommandHandler):
                 db=db, account_id=cmd.account_id, operator=cmd.operator,
                 order_id=cmd.order_id,
                 supplier_id=cmd.supplier_id, payment_method=cmd.payment_method,
+                inventory_account_code=cmd.inventory_account_code,
                 payment_status=cmd.payment_status,
                 notes=cmd.notes, image_url=cmd.image_url, status=cmd.status,
             )
@@ -307,6 +313,21 @@ class RestoreOrderHandler(CommandHandler):
             return _sale.restore_sale_order(
                 db=db, account_id=cmd.account_id, operator=cmd.operator,
                 order_id=cmd.order_id,
+            )
+        elif cmd.order_type == "purchase":
+            order = get_purchase_order(db, cmd.account_id, cmd.order_id)
+            if not order:
+                raise BusinessError(code=ErrorCode.ORDER_NOT_FOUND,
+                                    data={"order_type": "采购单", "order_id": cmd.order_id})
+            if order.status != OrderStatus.CANCELLED:
+                raise BusinessError(
+                    code=ErrorCode.VALIDATION_ERROR,
+                    data={"details": f"只有已取消的采购单可以恢复，当前状态 {order.status}",
+                          "order_id": cmd.order_id, "status": order.status},
+                )
+            return _purchase.update_purchase_fields(
+                db=db, account_id=cmd.account_id, operator=cmd.operator,
+                order_id=cmd.order_id, status=OrderStatus.COMPLETED,
             )
         else:
             raise BusinessError(code=ErrorCode.VALIDATION_ERROR,

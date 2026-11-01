@@ -8,8 +8,9 @@ from typing import Any
 
 import models
 from crud.orders import get_purchase_order, get_sale_order
+from account_codes import INVENTORY_ACCOUNT_CODES
 from enums import OrderStatus
-from errors import BusinessError, ErrorCode
+from errors import BusinessError, ErrorCode, legal_values_text
 from events import emit
 from lineage import reads, writes, TIER_L1, TIER_L2, TIER_L3
 
@@ -103,6 +104,18 @@ class OrderLifecycle:
         input_tax_deducted: bool = None,
     ) -> models.PurchaseOrder:
         """创建采购单并触发库存入库、采购凭证生成事件。"""
+        if inventory_account_code is None:
+            raise BusinessError(
+                code=ErrorCode.TRUTH_SOURCE_FIELD_MISSING,
+                data={"field": "PurchaseOrder.inventory_account_code_l3",
+                      "field_label": "采购订单库存科目"},
+            )
+        if inventory_account_code not in INVENTORY_ACCOUNT_CODES:
+            raise BusinessError(
+                code=ErrorCode.VALIDATION_ERROR,
+                data={"details": f"采购存货科目“{inventory_account_code}”不合法，"
+                                 f"合法值：{legal_values_text(INVENTORY_ACCOUNT_CODES)}"},
+            )
         return OrderLifecycle._purchase_intake.create_order(
             db=db, account_id=account_id, operator=operator,
             items=items, business_date=purchase_date, partner_id=supplier_id,

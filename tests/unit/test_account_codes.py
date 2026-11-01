@@ -5,11 +5,12 @@ import account_codes
 
 
 def _module_code_constants():
-    """收集模块内 UPPER_SNAKE 字符串常量（排除 CHART_OF_ACCOUNTS 本体）。"""
+    """收集模块内 UPPER_SNAKE 科目码常量（排除 CHART_OF_ACCOUNTS 与派生 pattern）。"""
     return {
         name: value for name, value in vars(account_codes).items()
         if re.fullmatch(r"[A-Z][A-Z0-9_]*", name)
         and isinstance(value, str)
+        and not name.endswith("_PATTERN")
         and name != "__doc__"
     }
 
@@ -25,6 +26,18 @@ def test_every_chart_entry_has_a_constant_with_matching_code():
     chart_codes = {code for code, _name, _atype in account_codes.CHART_OF_ACCOUNTS}
     missing = chart_codes - constant_codes
     assert not missing, f"账套科目缺命名常量: {sorted(missing)}"
+
+
+def test_derived_patterns_match_their_truth_sets():
+    """派生 pattern 必须与对应业务子集同步，防止常量与校验口径漂移。"""
+    assert account_codes.GAIN_ACCOUNT_PATTERN == (
+        "^(?:" + "|".join(account_codes.GAIN_ACCOUNT_CODES) + ")$")
+    for code in account_codes.GAIN_ACCOUNT_CODES:
+        assert re.fullmatch(account_codes.GAIN_ACCOUNT_PATTERN, code), code
+    assert account_codes.INVENTORY_ACCOUNT_PATTERN == (
+        "^(?:" + "|".join(account_codes.INVENTORY_ACCOUNT_CODES) + ")$")
+    for code in account_codes.INVENTORY_ACCOUNT_CODES:
+        assert re.fullmatch(account_codes.INVENTORY_ACCOUNT_PATTERN, code), code
 
 
 def test_every_constant_exists_in_chart():

@@ -69,6 +69,7 @@ class TestEmitAsLogSingleWrite:
             supplier_id=s.id, business_date=datetime(2026,6,29,10,0,0),
             items=[{"product_id": p.id, "quantity_l1": 3, "unit_price_l1": 10, "tax_rate_l1": 0.13}],
             auto_generated_from="INV-FIXTURE",
+            inventory_account_code="1405",
         ), db)
 
         logs = _logs_since(db, before, "purchase_order", order.id)
@@ -108,6 +109,7 @@ class TestEmitAsLogSingleWrite:
             supplier_id=s.id, business_date=datetime(2026,6,29,10,0,0),
             items=[{"product_id": p.id, "quantity_l1": 1, "unit_price_l1": 10, "tax_rate_l1": 0.13}],
             auto_generated_from="INV-FIXTURE",
+            inventory_account_code="1405",
         ), db)
         before = _max_log_id(db)
 

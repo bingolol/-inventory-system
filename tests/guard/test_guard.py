@@ -370,6 +370,13 @@ SAMPLES: dict[str, tuple[list[tuple[str, str]], list[tuple[str, str]]]] = {
              "def build(source):\n    return {'payment_method': source.get('payment_method', 'company')}\n"),
             ("mcp_server/tools.py",
              "def run(arguments):\n    return arguments.get('salvage_rate', 0.05)\n"),
+            # 缺库存科目时猜一个科目继续记账（or 科目常量形态）
+            ("backend/services/demo.py",
+             "def pick(order):\n    return order.inventory_account_code_l3 or INVENTORY_GOODS\n"),
+            # 模块限定常量形态同样拦
+            ("backend/services/demo.py",
+             "import account_codes\n\ndef pick(order):\n"
+             "    return order.inventory_account_code_l3 or account_codes.INVENTORY_GOODS\n"),
         ],
         [
             # 缺值直接拒绝，不造替代值
@@ -402,6 +409,16 @@ SAMPLES: dict[str, tuple[list[tuple[str, str]], list[tuple[str, str]]]] = {
             # 同值自默认：默认值是本函数形参，不是业务猜测
             ("backend/engine_journal.py",
              "def build(source, partner_id):\n    row = {}\n    return row.get('partner_id', partner_id)\n"),
+            # or 右侧是形参（调用方给的兜底值），不是硬编码科目猜测
+            ("backend/services/demo.py",
+             "def pick(code, fallback):\n    return code or fallback\n"),
+            # 左侧是函数调用（调用方口径），不在 or 科目判据射程；见 §2.9 未覆盖形态
+            ("backend/services/demo.py",
+             "def pick(rows):\n    return load_code(rows) or FIXED_ASSETS\n"),
+            # 其它模块的同名属性不是 account_codes 科目常量，不能误报
+            ("backend/services/demo.py",
+             "import settings\n\ndef pick(order):\n"
+             "    return order.inventory_account_code_l3 or settings.INVENTORY_GOODS\n"),
         ],
     ),
     "G-31": (
@@ -410,6 +427,11 @@ SAMPLES: dict[str, tuple[list[tuple[str, str]], list[tuple[str, str]]]] = {
             ("backend/engine_journal.py", "def lines():\n    return [{\"account_code\": \"2202\", \"credit\": 1}]\n"),
             ("backend/services/demo.py", "def check(code):\n    return code.startswith(\"2241\")\n"),
             ("backend/crud/demo.py", "PAYABLE = \"2202\"\n"),
+            # 校验正则抄写科目候选集（含真相源派生 pattern 的标准 (?:...) 形态）
+            ("backend/schemas/demo.py",
+             "from pydantic import Field\n\nGAIN = Field(default=None, pattern=r\"^(6601|6301)$\")\n"),
+            ("backend/schemas/demo.py",
+             "from pydantic import Field\n\nGAIN = Field(default=None, pattern=r\"^(?:6601|6301)$\")\n"),
         ],
         [
             # 消费真相源命名常量
@@ -420,6 +442,10 @@ SAMPLES: dict[str, tuple[list[tuple[str, str]], list[tuple[str, str]]]] = {
             ("backend/rules/journal_rules.py", "def rules():\n    return {\"must_have_debit\": [\"222\"]}\n"),
             # 完整编码不在账套清单（如父科目下未开子科目的其他段位）不拦
             ("backend/engine_journal.py", "def label():\n    return \"2229\"\n"),
+            # pattern 由真相源派生常量传入，不手写候选集
+            ("backend/schemas/demo.py",
+             "from pydantic import Field\nfrom account_codes import GAIN_ACCOUNT_PATTERN\n\n"
+             "GAIN = Field(default=None, pattern=GAIN_ACCOUNT_PATTERN)\n"),
         ],
     ),
     "G-32": (
@@ -428,6 +454,11 @@ SAMPLES: dict[str, tuple[list[tuple[str, str]], list[tuple[str, str]]]] = {
             ("backend/services/demo.py", "def check(payment):\n    return payment.related_entity_type == \"fixed_asset\"\n"),
             ("backend/crud/demo.py", "keys = {\"purchase_order\": 1}\n"),
             ("backend/commands/demo.py", "TYPE = \"personal_advance\"\n"),
+            # 校验正则抄写实体候选集（含真相源派生 pattern 的标准 (?:...) 形态）
+            ("backend/schemas/demo.py",
+             "from pydantic import Field\n\nORDER = Field(default=None, pattern=r\"^(sale_order|purchase_order)$\")\n"),
+            ("backend/schemas/demo.py",
+             "from pydantic import Field\n\nORDER = Field(default=None, pattern=r\"^(?:sale_order|purchase_order)$\")\n"),
             # 归集台账引用键同样受拦（#164）
             ("backend/services/demo.py", "def rows(entries):\n    return [e for e in entries if e.source_type == \"project_cost_entry\"]\n"),
         ],
@@ -444,6 +475,10 @@ SAMPLES: dict[str, tuple[list[tuple[str, str]], list[tuple[str, str]]]] = {
             ("backend/commands/demo.py", "def kind(row):\n    return row.kind == \"sale_return\"\n"),
             # 账户类型分类（asset/expense/income）与实体键在 "expense" 上同名，属另一命名空间
             ("backend/engine_ledger.py", "def check(account):\n    return account.account_type.startswith(\"expense\")\n"),
+            # pattern 由真相源派生常量传入，不手写候选集
+            ("backend/schemas/demo.py",
+             "from pydantic import Field\nfrom enums import INVOICE_LINK_ORDER_TYPE_PATTERN\n\n"
+             "ORDER = Field(default=None, pattern=INVOICE_LINK_ORDER_TYPE_PATTERN)\n"),
         ],
     ),
     "G-33": (
@@ -454,8 +489,9 @@ SAMPLES: dict[str, tuple[list[tuple[str, str]], list[tuple[str, str]]]] = {
             # 真相源集合用外部枚举成员引用拼出（["income", EntityType.EXPENSE.value]）时，
             # 抄本同样要命中（#144 补的解析口）
             ("backend/services/demo.py", "TYPES = [\"income\", \"expense\"]\n"),
-            # 校验正则抄写候选集
+            # 校验正则抄写候选集（含真相源派生 pattern 的标准 (?:...) 形态）
             ("backend/schemas/demo.py", "DIRECTION = Field(..., pattern=\"^(in|out)$\")\n"),
+            ("backend/schemas/demo.py", "DIRECTION = Field(..., pattern=\"^(?:in|out)$\")\n"),
             # 前端下拉选项数组与 el-option 字面量组
             ("frontend/src/views/demo.vue", "<script setup>\nconst options = [\"在用\", \"停用\", \"报废\", \"已冲红\"]\n</script>\n"),
             ("frontend/src/views/demo.vue", "<template>\n  <el-option label=\"在用\" value=\"在用\" />\n  <el-option label=\"停用\" value=\"停用\" />\n</template>\n"),
