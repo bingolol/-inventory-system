@@ -98,7 +98,7 @@ const fields = computed(() => {
   if (form.business_kind === 'expense') result.push(
     { key: 'has_invoice', options: options([[true, '已取得发票'], [false, '未取得发票']]) },
     { key: 'expense_category', options: enums.expenseCategoryOptions.filter(item => !['工资', '税金及附加', '所得税'].includes(item.value)) },
-    { key: 'functional_category', options: options([['管理费用', '管理费用'], ['销售费用', '销售费用'], ['财务费用', '财务费用']]) },
+    { key: 'functional_category', options: enums.expenseFunctionCategoryOptions },
   )
   if (['purchase', 'fixed_asset'].includes(form.business_kind) || (form.business_kind === 'expense' && form.has_invoice === true)) {
     result.push({ key: 'input_tax_deducted', options: options([[false, '尚未抵扣'], [true, '已实际抵扣']]) })

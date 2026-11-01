@@ -72,7 +72,7 @@
         <FormGroup title="费用信息" color="primary">
           <FormField label="日期" prop="expense_date"><el-date-picker v-model="expenseForm.expense_date" type="date" value-format="YYYY-MM-DD" style="width:100%;" /></FormField>
           <FormField label="类别" prop="category"><el-input v-model="expenseForm.category" placeholder="如 办公用品" /></FormField>
-          <FormField label="功能分类"><el-select v-model="expenseForm.functional_category" style="width:100%"><el-option label="管理费用" value="管理费用" /><el-option label="销售费用" value="销售费用" /><el-option label="财务费用" value="财务费用" /><el-option label="税金及附加" value="税金及附加" /></el-select></FormField>
+          <FormField label="功能分类"><el-select v-model="expenseForm.functional_category" style="width:100%"><el-option v-for="opt in enumsStore.expenseFunctionCategoryOptions" :key="opt.value" :label="opt.label" :value="opt.value" /></el-select></FormField>
           <FormField label="金额" prop="amount"><el-input v-model.number="expenseForm.amount" /></FormField>
           <FormField label="描述"><el-input v-model="expenseForm.description" type="textarea" :rows="2" /></FormField>
         </FormGroup>
