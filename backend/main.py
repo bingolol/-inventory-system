@@ -22,7 +22,7 @@ from uow import unit_of_work
 import models, schemas, crud
 from image_utils import UPLOAD_DIR, BUSINESS_TYPES, ALLOWED_TYPES, MAX_SIZE, generate_filename, save_image_file, delete_old_image
 from enums import ALL_ENUMS, ENUM_LABELS
-from errors import BusinessError, ErrorCode, ERROR_STATUS_MAP
+from errors import BusinessError, ErrorCode, ERROR_STATUS_MAP, legal_values_text
 from accounting_engine import AccountingError
 from routers import products, suppliers, customers, purchases, sales, inventory, reports, export, logs, personal, invoices, tax, income_tax, expenses, opening_balances, financial_reports, cash_flows, backup, reconciliations, confirm, fixed_assets, bank_accounts, bank_transactions, payments, receipts, check, accounting_check, ai_capabilities, auth, bootstrap, finance, month_end, tax_check, bank_reconcile, personal_advances, accounting_guide, tax_declaration, intakes, knowledge_rules, receivable_reconciliation
 
@@ -251,7 +251,7 @@ def _validation_detail(err: dict, path: str) -> str:
         enum_key = FIELD_ENUM_MAP.get(field)
     allowed = ALL_ENUMS.get(enum_key, []) if enum_key else []
     if allowed and (kind == "string_pattern_mismatch" or "pattern" in msg or "match" in msg.lower()):
-        return f"字段“{label}”的值“{_display_value(value)}”不合法，合法值：{'、'.join(allowed)}"
+        return f"字段“{label}”的值“{_display_value(value)}”不合法，合法值：{legal_values_text(allowed)}"
 
     if kind == "missing":
         return f"字段“{label}”为必填项"
