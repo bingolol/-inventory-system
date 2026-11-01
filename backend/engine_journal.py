@@ -13,7 +13,7 @@ from lineage import writes, reads, derives, TIER_L1, TIER_L2
 from operation_result import EntityType
 from rules import enforce_rules, enforce_journal_rules
 from errors import BusinessError, ErrorCode
-from utils.price import MONEY_TOLERANCE
+from utils.price import MONEY_TOLERANCE, with_tax_from
 from enums import INVOICE_DIRECTION_VALUES, InvoiceDirection
 from account_codes import ACCOUNTS_PAYABLE, ACCOUNTS_RECEIVABLE, ACCUMULATED_DEPRECIATION, ADMINISTRATIVE_EXPENSES, BANK_DEPOSITS, CASH_ON_HAND, CITY_CONSTRUCTION_TAX_PAYABLE, CONSUMPTION_TAX_PAYABLE, EDUCATION_SURCHARGE_PAYABLE, ENVIRONMENTAL_PROTECTION_TAX_PAYABLE, FINANCIAL_EXPENSES, FIXED_ASSETS, IIT_PAYABLE, INCOME_TAX_EXPENSE, INCOME_TAX_PAYABLE, INTANGIBLE_ASSETS, INVENTORY_GOODS, LAND_VALUE_ADDED_TAX_PAYABLE, LOCAL_EDUCATION_SURCHARGE_PAYABLE, MAIN_BUSINESS_COST, MAIN_BUSINESS_INCOME, NON_OPERATING_EXPENSES, NON_OPERATING_INCOME, OTHER_PAYABLES, PENDING_PROPERTY_GAINS_LOSSES, PRIOR_YEAR_INCOME_TAX_ADJUSTMENT, PROPERTY_TAX_PAYABLE, RESOURCE_TAX_PAYABLE, RETAINED_EARNINGS, STAMP_DUTY_PAYABLE, TAX_SURCHARGE_CITY_CONSTRUCTION, TAX_SURCHARGE_CONSUMPTION, TAX_SURCHARGE_EDUCATION, TAX_SURCHARGE_ENVIRONMENTAL, TAX_SURCHARGE_LAND_VALUE_ADDED, TAX_SURCHARGE_LOCAL_EDUCATION, TAX_SURCHARGE_PROPERTY, TAX_SURCHARGE_RESOURCE, TAX_SURCHARGE_STAMP_DUTY, TAX_SURCHARGE_URBAN_LAND_USE, TAX_SURCHARGE_VEHICLE_AND_VESSEL, URBAN_LAND_USE_TAX_PAYABLE, VAT_INPUT, VAT_OUTPUT, VAT_SMALL_SCALE, VAT_UNPAID, VAT_UNPAID_TRANSFER, VEHICLE_AND_VESSEL_TAX_PAYABLE
 
@@ -506,10 +506,13 @@ class JournalEngine:
           company（默认）→ 贷 2202 应付账款（partner_type=supplier）
           private_advance → 贷 2241 其他应付款（partner_type=advancer）
         """
-        self._check_required(source, ["original_value", "asset_id", "amount_with_tax"])
+        self._check_required(source, ["original_value", "asset_id"])
         original = Decimal(str(source["original_value"]))
         tax_amount = Decimal(str(source.get("tax_amount", 0)))
-        total_with_tax = Decimal(str(source["amount_with_tax"]))
+        # 缺含税额时按恒等式经 utils.price.with_tax_from 合成（§2.5 唯一实现），不在引擎里手写加法
+        total_with_tax = (Decimal(str(source["amount_with_tax"]))
+                          if source.get("amount_with_tax") is not None
+                          else with_tax_from(original, tax_amount))
         partner_id = source.get("partner_id")
         payment_method = source.get("payment_method", "company")
 

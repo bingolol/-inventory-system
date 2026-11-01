@@ -62,6 +62,8 @@ def business_precheck(db, account_id, as_of):
             models.StockMove.source_id == source['id'],
             models.StockMove.source_type.in_(('inventory_adjustment', 'inventory_adjustment_reversal')),
             models.StockMove.move_date_l1 <= end_of_day(datetime.combine(as_of, datetime.min.time()))).scalar()
+        # SQLite 的 SUM 对整数金额返回 int，不裹 Decimal 会在下面 quantize 处崩（SSoT §4.1）
+        amount = None if amount is None else Decimal(str(amount))
         if amount is not None and amount != 0:
             issues.append({'code': 'suspicious_source', 'item': '疑似测试库存来源', 'amount': str(amount.quantize(Q2)),
                 'sources': {'log_id': log.id, 'product_id': log.entity_id, 'detail': log.detail, 'business_source': source},

@@ -56,9 +56,10 @@ def test_red_return_without_line_gross_is_rejected(db):
     assert excinfo.value.data["field"] == "PurchaseItem.amount_with_tax_l1"
 
 
-def test_asset_purchase_journal_requires_amount_with_tax(db):
-    """资产采购凭证：缺 amount_with_tax 直接拒绝，不由引擎 不含税+税额 合成。"""
+def test_asset_purchase_journal_derives_gross_via_price_module(db):
+    """资产凭证缺 amount_with_tax：只准按恒等式经 utils.price.with_tax_from 合成，不得引擎手写加法。"""
     from engine_journal import JournalEngine
+    from utils.price import with_tax_from
 
     source = {
         "original_value": Decimal("1000.00"),
@@ -66,6 +67,7 @@ def test_asset_purchase_journal_requires_amount_with_tax(db):
         "asset_id": 1,
         "date": "2026-06-15",
     }
-    with pytest.raises(Exception) as excinfo:
-        JournalEngine(db)._build_asset_purchase(source, "1601")
-    assert "amount_with_tax" in str(excinfo.value)
+    lines, move_type, meta = JournalEngine(db)._build_asset_purchase(source, "1601")
+    assert with_tax_from(Decimal("1000.00"), Decimal("30.00")) == Decimal("1030.00")
+    assert move_type == "GEN" and meta["balance_check"] is True
+    assert sum(line["debit"] for line in lines) == sum(line["credit"] for line in lines) == Decimal("1030.00")
