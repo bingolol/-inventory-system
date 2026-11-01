@@ -61,7 +61,7 @@
     <FormField label="核对说明"><el-input v-model="form.note" aria-label="核对说明" type="textarea" required maxlength="2000" /></FormField>
     <el-button native-type="submit" type="primary" :loading="busy" :disabled="busy">保存核对记录</el-button>
     <p>当前核对第{{ evidence.revision }}版；更正将追加新版，原件与旧核对记录继续保留。</p>
-    <details v-if="evidence.reviews.length"><summary>查看历次核对记录</summary><div v-for="entry in evidence.reviews" :key="entry.revision"><p>第{{ entry.revision }}版 · {{ entry.created_at }} · {{ entry.payload.note }}</p><pre class="evidence-review-text">{{ describeReview(entry.payload) }}</pre></div></details>
+    <details v-if="evidence.reviews.length"><summary>查看历次核对记录</summary><div v-for="entry in evidence.reviews" :key="entry.revision"><p>第{{ entry.revision }}版 · {{ formatDateTime(entry.created_at) }} · {{ entry.payload.note }}</p><pre class="evidence-review-text">{{ describeReview(entry.payload) }}</pre></div></details>
   </form>
 </template>
 
@@ -69,6 +69,7 @@
 import { reactive, ref } from 'vue'
 import FormField from './FormField.vue'
 import FormGroup from './FormGroup.vue'
+import { formatDateTime } from '../utils/format'
 const props = defineProps({ evidence: { type: Object, required: true }, version: { type: Object, required: true }, busy: Boolean })
 const emit = defineEmits(['review', 'invalid'])
 const statements = { balance_sheet: '资产负债表', income_statement: '利润表', cash_flow_statement: '现金流量表' }
