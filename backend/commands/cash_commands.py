@@ -17,7 +17,7 @@ from crud.invoice_linkage import has_invoice as linkage_has_invoice
 from commands.reversal_ops import reverse_single_payment, reverse_single_receipt
 from engine_bank import BankEngine
 from enums import EXPENSE_CATEGORIES, EXPENSE_FUNCTIONAL_CATEGORIES, OrderStatus, PaymentStatus
-from errors import BusinessError, ErrorCode
+from errors import BusinessError, ErrorCode, legal_values_text
 from finance_integration import (
     post_journal, reverse_journal, EXPENSE_ACCOUNT_CODE_MAP, get_or_create_ledger_id,
     resolve_payment_debit_account,
@@ -67,8 +67,9 @@ class CreateExpenseHandler(CommandHandler):
 
         if expense.category not in EXPENSE_CATEGORIES:
             raise BusinessError(
-                code=ErrorCode.VALIDATION_ERROR,
-                data={"details": f"费用类别 '{expense.category}' 不合法，合法值: {EXPENSE_CATEGORIES}"},
+                code=ErrorCode.EXPENSE_CATEGORY_INVALID,
+                action_data={"options": list(EXPENSE_CATEGORIES)},
+                data={"category": expense.category, "valid_values_text": legal_values_text(EXPENSE_CATEGORIES)},
             )
 
         # 未填时沿用默认值；填了就必须是 4 个合法功能分类之一（成本/所得税不走这里）
@@ -79,7 +80,7 @@ class CreateExpenseHandler(CommandHandler):
                 data={
                     "functional_category": expense.functional_category,
                     "valid_values": EXPENSE_FUNCTIONAL_CATEGORIES,
-                    "valid_values_text": "、".join(EXPENSE_FUNCTIONAL_CATEGORIES),
+                    "valid_values_text": legal_values_text(EXPENSE_FUNCTIONAL_CATEGORIES),
                 },
             )
 
@@ -191,8 +192,9 @@ class UpdateExpenseHandler(CommandHandler):
         update_data = expense_update.model_dump(exclude_unset=True)
         if expense_update.category is not None and expense_update.category not in EXPENSE_CATEGORIES:
             raise BusinessError(
-                code=ErrorCode.VALIDATION_ERROR,
-                data={"details": f"费用类别 '{expense_update.category}' 不合法，合法值: {EXPENSE_CATEGORIES}"},
+                code=ErrorCode.EXPENSE_CATEGORY_INVALID,
+                action_data={"options": list(EXPENSE_CATEGORIES)},
+                data={"category": expense_update.category, "valid_values_text": legal_values_text(EXPENSE_CATEGORIES)},
             )
 
         for field_name, value in update_data.items():

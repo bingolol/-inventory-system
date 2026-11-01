@@ -140,8 +140,8 @@ class TestFullTaxScenario:
         assert float(data["result"]["tax_amount"]) == 13.00
 
     def test_09_depreciation_straight_line(self, client):
-        """会计预检查:直线法折旧(原值10000,残值5%,60月)"""
-        r = client.get("/api/accounting/depreciation?method=直线法&original_value=10000"
+        """会计预检查:年限平均法折旧(原值10000,残值5%,60月)"""
+        r = client.get("/api/accounting/depreciation?method=年限平均法&original_value=10000"
                        "&salvage_rate=0.05&useful_life=60&months_used=12",
                        headers={"X-Account-ID": str(get_account_id())})
         assert r.status_code == 200

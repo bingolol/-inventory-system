@@ -9,8 +9,10 @@
 
 不依赖 pre-commit / husky，不联网。检查内容：
 1. 元测试护栏：tests/guard/rules.py 的全部 error 规则对真实目录 0 违规；
-2. git diff --check：行尾空白、冲突标记等；
-3. 密钥/工件扫描：私钥、常见 Token、疑似密钥赋值，以及数据库/测试报告/日志等不该入库的文件。
+2. 真相源判据：backend/lineage 的 TS01~TS05 + DSL 交叉 + 正则兜底（#155），
+   仅在 backend/、扫描器或本脚本被改动时跑（判据要 import 引擎模块，约 2.5 秒）；
+3. git diff --check：行尾空白、冲突标记等；
+4. 密钥/工件扫描：私钥、常见 Token、疑似密钥赋值，以及数据库/测试报告/日志等不该入库的文件。
 
 安装 hook 后每次提交约 10–20 秒；`--uninstall` 或删除 `.git/hooks/pre-commit`
 即可回退。hook 文件位于 Git 公共 hooks 目录，同一仓库的多个 worktree 共用；
@@ -32,6 +34,13 @@ if str(ROOT) not in sys.path:
 
 HOOK_MARKER = "# inventory-system pre-commit check"
 MAX_SECRET_SCAN_BYTES = 1_000_000
+
+# 真相源判据的触发范围：判据声明都在 backend/，扫描器与本接线自身改动也要复跑。
+_TRUTH_SOURCE_SCOPES = (
+    "backend/",
+    "tests/invariants/check_truth_source.py",
+    "scripts/pre_commit_check.py",
+)
 
 # 不该进入版本库的运行产物；只拦本次暂存/工作区改动，历史文件不在本脚本清理范围。
 _ARTIFACT_PATTERNS = (
@@ -234,6 +243,40 @@ def check_guard(staged: bool, paths: list[str]) -> tuple[bool, str]:
     return True, f"0 处违规（{len(rules.RULE_META)} 条 error 规则）"
 
 
+def check_truth_source(paths: list[str]) -> tuple[bool, str]:
+    """真相源判据门禁（#155）：TS01~TS05 注册表 + DSL 交叉 + 正则兜底三层。
+
+    判据靠 import 引擎模块读装饰器注册表，只能看工作区文件、拿不到索引快照，
+    与护栏扫描的 staged 语义不同；因此只在真相源相关文件被改动时跑一次全量扫描
+    （约 2.5 秒），其余提交由 quick 层与合并前冒烟兜底。
+    """
+    touched = [path for path in paths if path.startswith(_TRUTH_SOURCE_SCOPES)]
+    if not touched:
+        return True, "未改动真相源相关文件，跳过"
+    try:
+        from tests.invariants import check_truth_source as scanner
+    except Exception as error:  # noqa: BLE001 - 加载失败必须按检查失败处理
+        return False, f"无法加载真相源扫描器：{error}"
+    try:
+        violations = scanner.scan()
+    except Exception as error:  # noqa: BLE001 - 扫描异常必须按检查失败处理
+        return False, f"真相源扫描无法完成：{error}"
+    if not scanner.registry_loaded():
+        # 空注册表会让判据一律返回「无违规」，等于门禁没上膛，不能当通过。
+        return False, "装饰器注册表为空：引擎模块未导入成功，真相源判据形同失效"
+
+    blocking = scanner.error_violations(violations)
+    advisory = [v for v in violations if v["severity"] != "ERROR"]
+    if blocking:
+        return False, scanner.render_violations(blocking)
+    if advisory:
+        return True, "\n".join(
+            f"[{v['severity']}] {v['rule_id']} {v['message']}（不阻塞，人工判断）"
+            for v in advisory
+        )
+    return True, f"0 处 ERROR 违规（TS01~TS05 + DSL 交叉 + 正则兜底，相关改动 {len(touched)} 个文件）"
+
+
 def check_diff(staged: bool) -> tuple[bool, str]:
     commands = [["diff", "--cached", "--check"]]
     if not staged:
@@ -316,6 +359,12 @@ def run_checks(staged: bool) -> int:
     failures = 0
     ok, detail = check_guard(staged, paths)
     print(f"\n[护栏扫描] {'通过' if ok else '失败'}")
+    if detail:
+        print(detail)
+    failures += 0 if ok else 1
+
+    ok, detail = check_truth_source(paths)
+    print(f"\n[真相源判据] {'通过' if ok else '失败'}")
     if detail:
         print(detail)
     failures += 0 if ok else 1

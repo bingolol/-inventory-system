@@ -10,6 +10,14 @@ from datetime import datetime
 from decimal import Decimal
 from database import SessionLocal, set_maintenance_mode
 import models
+from account_codes import (
+    INCOME_TAX_PAYABLE,
+    TAX_SURCHARGE_CITY_CONSTRUCTION,
+    TAX_SURCHARGE_EDUCATION,
+    TAX_SURCHARGE_LOCAL_EDUCATION,
+    VAT_OUTPUT,
+    VAT_SMALL_SCALE,
+)
 from models_finance import Ledger, AccountMove
 from crud.finance._ledger_helpers import _lp, _crd, business_lp, pnl_lp
 from utils.period import parse_period
@@ -96,23 +104,23 @@ def get_system_values(db, account_id: int, period: str):
     # 6月是一般纳税人，其他月份小规模
     # 用 business_lp 排除所有内部结转（vat_transfer_out 等），避免污染
     if period >= "2026-06":
-        out_d, out_c = business_lp(db, ledger, "222101", period_start, close_dt)
+        out_d, out_c = business_lp(db, ledger, VAT_OUTPUT, period_start, close_dt)
         output_vat = out_c - out_d
     else:
-        _, output_vat = business_lp(db, ledger, "222103", period_start, close_dt)
+        _, output_vat = business_lp(db, ledger, VAT_SMALL_SCALE, period_start, close_dt)
 
     # 附加税：640302+640303+640304 期间发生额
     # 用 pnl_lp 排除 period_close（损益结转分录会写入这些科目的贷方，与计提的借方抵消）
     # period_close 后 640302/303/304 余额归零，但 _lp 取的是期间发生额会被抵消
     surcharge = Decimal("0")
-    for code in ["640302", "640303", "640304"]:
+    for code in [TAX_SURCHARGE_CITY_CONSTRUCTION, TAX_SURCHARGE_EDUCATION, TAX_SURCHARGE_LOCAL_EDUCATION]:
         d, c = pnl_lp(db, ledger, code, period_start, close_dt)
         surcharge += d - c
 
     # 所得税 delta：222105 期间发生额（贷方计提 - 借方冲回）
     # 用 pnl_lp 排除 period_close/year_close，但保留 tax_income/tax_income_reversal
     # （所得税计提通过 source_model=tax_income 写入 222105 贷方）
-    inc_d, inc_c = pnl_lp(db, ledger, "222105", period_start, close_dt)
+    inc_d, inc_c = pnl_lp(db, ledger, INCOME_TAX_PAYABLE, period_start, close_dt)
     income_tax_delta = inc_c - inc_d
 
     return output_vat, surcharge, income_tax_delta
