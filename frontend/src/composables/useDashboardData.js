@@ -2,13 +2,24 @@ import { ref } from 'vue'
 import financeApi from '../api/finance'
 import ordersApi from '../api/orders'
 import productsApi from '../api/products'
-import expensesApi from '../api/expenses'
 import invoicesApi from '../api/invoices'
 import { getMonthRange, currentQuarter, today } from '../utils/date'
 
+// 看板金额字段 → 申报口径利润表响应键。金额唯一取数入口是
+// GET /api/financial-reports/income-statement（总账发生额），不再读订单/费用表求和。
+// 本表由 tests/e2e/test_看板申报口径取数.py 与该端点真实响应对照，改键名必须同步改这里，
+// 否则漂移会被折算成 0（#169 的原始故障形态）。
+export const DASHBOARD_PROFIT_FIELD_KEYS = {
+  total_revenue: 'revenue',
+  total_cost: 'cost_of_goods_sold',
+  total_expenses: 'total_operating_expenses',
+  gross_profit: 'gross_profit',
+  net_profit: 'net_profit'
+}
+
 export function useDashboardData() {
   const loading = ref(false)
-  const profitLoss = ref({ total_revenue: 0, total_cost: 0, gross_profit: 0, total_expenses: 0, net_profit: 0, sale_count: 0 })
+  const profitLoss = ref({ total_revenue: null, total_cost: null, gross_profit: null, total_expenses: null, net_profit: null, sale_count: null, period: '' })
   const inventory = ref({ total_stock_value: 0, total_quantity: 0, product_count: 0, low_stock_count: 0, negative_stock_count: 0 })
   const receivable = ref({ total_receivable: 0, unpaid_customer_count: 0, total_payable: 0, unpaid_supplier_count: 0 })
   const tax = ref({ vat_payable: 0, income_tax_payable: 0, total_tax: 0, period_label: '' })
@@ -19,27 +30,28 @@ export function useDashboardData() {
 
   async function loadProfit() {
     const range = getMonthRange()
-    const [profitRes, expRes] = await Promise.all([
-      financeApi.getProfitReport({ start_date: range.start, end_date: range.end }).catch(() => { errors.value.profit = true; return null }),
-      expensesApi.getExpenses({ year: range.year, limit: 99999 }).catch(() => { errors.value.profit = true; return null })
+    errors.value.profit = false
+    // 金额一律取申报口径利润表；销售笔数取销售订单计数（总账没有笔数，属业务统计而非金额口径），
+    // 两条链分开取数、合并成一个错误态，避免后来人以为金额也来自订单。
+    const [statement, salesPage] = await Promise.all([
+      financeApi.getIncomeStatement(range.start, range.end).catch(() => null),
+      ordersApi.getSales({ start_date: range.start, end_date: range.end, status: 'completed', page: 1, page_size: 1 }).catch(() => null)
     ])
-    const rev = Number(profitRes?.total_revenue ?? 0)
-    const cost = Number(profitRes?.total_cost ?? 0)
-    const totalExpenses = Array.isArray(expRes?.items)
-      ? expRes.items
-          .filter(e => {
-            const d = new Date(e.expense_date)
-            return d.getMonth() + 1 === range.month && d.getFullYear() === range.year
-          })
-          .reduce((s, e) => s + Number(e.amount || 0), 0)
-      : 0
+    const readNumber = (raw) => {
+      const value = Number(raw)
+      return raw === null || raw === undefined || !Number.isFinite(value) ? null : value
+    }
+    const amounts = {}
+    for (const [field, responseKey] of Object.entries(DASHBOARD_PROFIT_FIELD_KEYS)) {
+      amounts[field] = readNumber(statement ? statement[responseKey] : null)
+      if (amounts[field] === null) errors.value.profit = true
+    }
+    const saleCount = readNumber(salesPage ? salesPage.total : null)
+    if (saleCount === null) errors.value.profit = true
     profitLoss.value = {
-      total_revenue: rev,
-      total_cost: cost,
-      gross_profit: rev - cost,
-      total_expenses: totalExpenses,
-      net_profit: rev - cost - totalExpenses,
-      sale_count: profitRes?.sale_count ?? 0
+      ...amounts,
+      sale_count: saleCount,
+      period: `${range.year}-${String(range.month).padStart(2, '0')}`
     }
   }
 
@@ -136,6 +148,7 @@ export function useDashboardData() {
     trendDays,
     errors,
     loadAll,
+    loadProfit,
     loadReceivable,
     loadTrend,
     reload
