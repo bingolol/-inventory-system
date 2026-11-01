@@ -11,6 +11,7 @@ from finance_integration import post_journal
 from services.return_allocation import allocate_return
 from services.taxpayer_history import resolve_identity_record
 from utils import Q2
+from utils.price import HALF_CENT_THRESHOLD, MONEY_TOLERANCE
 from operation_result import EntityType
 
 
@@ -112,18 +113,18 @@ def _cascade_purchase(db, account_id, operator, invoice, red_invoice):
         red_gross = abs(_d(red_item.amount_with_tax_l1))
 
         if red_invoice.change_type_l1 == "allowance":
-            if red_net > Decimal("0.005"):
+            if red_net > HALF_CENT_THRESHOLD:
                 raise BusinessError(
                     code=ErrorCode.RED_INVOICE_PURCHASE_ALLOWANCE_UNSUPPORTED,
                     data={"amount": red_net},
                 )
-            if not enable_vat and red_tax > Decimal("0.01"):
+            if not enable_vat and red_tax > MONEY_TOLERANCE:
                 raise BusinessError(
                     code=ErrorCode.RED_INVOICE_AMOUNT_MISMATCH,
                     data={"invoice_no": red_invoice.invoice_no,
                           "diff": str(red_tax)},
                 )
-            if (red_gross - red_tax).copy_abs() > Decimal("0.01"):
+            if (red_gross - red_tax).copy_abs() > MONEY_TOLERANCE:
                 raise BusinessError(
                     code=ErrorCode.RED_INVOICE_AMOUNT_MISMATCH,
                     data={"invoice_no": red_invoice.invoice_no,
@@ -163,7 +164,7 @@ def _cascade_purchase(db, account_id, operator, invoice, red_invoice):
         cost = allocation.current_cost
         tax = red_tax if enable_vat else Decimal("0")
         gross = (cost + tax).quantize(Q2)
-        if (gross - red_gross).copy_abs() > Decimal("0.01"):
+        if (gross - red_gross).copy_abs() > MONEY_TOLERANCE:
             raise BusinessError(
                 code=ErrorCode.RED_INVOICE_AMOUNT_MISMATCH,
                 data={"invoice_no": red_invoice.invoice_no,

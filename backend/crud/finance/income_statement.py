@@ -7,6 +7,7 @@ from sqlalchemy import func as sqlfunc, or_, case
 
 import models
 from utils import _d, Q2, end_of_day
+from utils.price import MONEY_TOLERANCE
 from errors import BusinessError, ErrorCode
 from models_finance import Ledger, LedgerAccount, AccountMove, AccountMoveLine
 from lineage import reads, TIER_L1, TIER_L2, TIER_L4
@@ -241,7 +242,7 @@ def generate_income_statement(db: Session, account_id: int, start_date: str, end
     # 之前用同源公式自我校验恒等不报错，现改为对比两条独立路径。
     if sn._ledger is not None:
         independent_profit = _ledger_independent_profit(db, sn._ledger, start_dt, end_dt)
-        if abs(gross_profit_total - independent_profit) > Decimal('0.01'):
+        if abs(gross_profit_total - independent_profit) > MONEY_TOLERANCE:
             raise BusinessError(
                 code=ErrorCode.INCOME_STATEMENT_INVALID,
                 

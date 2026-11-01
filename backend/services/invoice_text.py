@@ -13,7 +13,7 @@ from pathlib import Path
 import re
 
 from pypdf import PdfReader
-from utils.price import line_amount_from
+from utils.price import line_amount_from, RECONCILE_TOLERANCE
 
 MONEY = r'[+-]?\d[\d,]*(?:\.\d+)?'
 FIELD_LABELS = {
@@ -265,7 +265,7 @@ def _parse_detail_rows(lines, page_no, box):
                 'page': page_no, 'text': line.text(),
             }
             product = line_amount_from(row['quantity'], row['unit_price'])
-            if abs(product - Decimal(row['amount_without_tax'])) > Decimal('0.02'):
+            if abs(product - Decimal(row['amount_without_tax'])) > RECONCILE_TOLERANCE:
                 raise InvalidOperation
         except (KeyError, IndexError, InvalidOperation, ValueError, TypeError):
             _unparsed(box.result)

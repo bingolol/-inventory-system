@@ -11,6 +11,7 @@ from typing import Any, Dict, List, Set
 from .dsl import Field, Source, Formula, Bucket
 from errors import BusinessError, ErrorCode
 from operation_result import EntityType
+from utils.price import RECONCILE_TOLERANCE
 
 
 class ReportEngine:
@@ -81,7 +82,7 @@ class ReportEngine:
             entry["verification"] = {
                 "ledger_value": float(sec_val),
                 "diff": round(float(prim_val - sec_val), 2),
-                "matched": abs(prim_val - sec_val) < Decimal("0.02"),
+                "matched": abs(prim_val - sec_val) < RECONCILE_TOLERANCE,
             }
 
     def _merge_classified(self, bank: dict, cash: dict) -> dict:

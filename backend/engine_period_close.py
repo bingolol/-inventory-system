@@ -118,7 +118,7 @@ class PeriodCloseEngine:
             for sub_code, d, c in self._list_subaccount_balances(ledger, code, close_dt):
                 balance = c - d
                 amt = balance.quantize(Q2)
-                if abs(amt) >= Decimal("0.01"):
+                if abs(amt) >= Q2:
                     if balance > 0:
                         lines.append({"account_code": sub_code,
                                       "debit": amt, "credit": Decimal("0")})
@@ -132,7 +132,7 @@ class PeriodCloseEngine:
             for sub_code, d, c in self._list_subaccount_balances(ledger, code, close_dt):
                 balance = d - c
                 amt = balance.quantize(Q2)
-                if abs(amt) >= Decimal("0.01"):
+                if abs(amt) >= Q2:
                     if balance > 0:
                         lines.append({"account_code": sub_code,
                                       "debit": Decimal("0"), "credit": amt})
@@ -143,7 +143,7 @@ class PeriodCloseEngine:
 
         # ── 第 4 步：差额进 4103 ──
         net_profit = total_revenue_l1 - total_expense
-        if abs(net_profit) >= Decimal("0.01"):
+        if abs(net_profit) >= Q2:
             if net_profit > 0:
                 lines.append({"account_code": PROFIT_FOR_YEAR,
                               "debit": Decimal("0"),
