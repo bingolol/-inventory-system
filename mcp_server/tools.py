@@ -24,18 +24,23 @@ from datetime import datetime, date
 from decimal import Decimal, ROUND_HALF_UP
 from typing import Any
 
+from account_codes import ACCOUNT_NAME_BY_CODE, ADMINISTRATIVE_EXPENSES, TAX_LATE_FEE_EXPENSE
 from errors import BusinessError, ErrorCode, invoice_input_error
 from enums import (EXPENSE_CATEGORIES, EXPENSE_FUNCTIONAL_CATEGORIES, INVOICE_DIRECTION_VALUES,
                    INVOICE_TYPE_VALUES, PAYMENT_METHOD_VALUES, VAT_FILING_TAXPAYER_TYPES)
 from domain.purchase_purpose import resolve_inventory_account_code
+from finance_integration import (
+    PAYMENT_TYPE_SALARY, PAYMENT_TYPE_TAX, PAYMENT_TYPE_VALUES, resolve_payment_debit_account,
+)
+from policy.surcharge_facts import (EDU_SURCHARGE_QUARTERLY_EXEMPTION, is_edu_surcharge_exempt,
+                                    load_surcharge_facts)
+from utils import Q2
 from utils.price import without_tax_from, line_amount_from
 
 from . import tool_dispatcher
 from . import account_context
 
 logger = logging.getLogger("mcp_server.tools")
-
-Q2 = Decimal("0.01")
 
 
 def _parse_date(d):
@@ -828,7 +833,7 @@ def create_purchase_order_with_invoice(arguments: dict) -> dict:
     dry_run = bool(arguments.get("dry_run", False))
     purpose = arguments.get("purpose") or "resale"
     inventory_account_code = resolve_inventory_account_code(purpose)
-    inventory_label = "1403 原材料" if inventory_account_code == "1403" else "1405 库存商品"
+    inventory_label = f"{inventory_account_code} {ACCOUNT_NAME_BY_CODE[inventory_account_code]}"
 
     # 跨期 / 已月结校验（按业务日期，不按开票日期）
     is_closed, date_warnings = _check_business_date(purchase_date, "create_purchase_order_with_invoice")
@@ -1021,9 +1026,9 @@ def create_payment(arguments: dict) -> dict:
     tax_type = arguments.get("tax_type")
     tax_period = arguments.get("tax_period")
 
-    if not payment_type or payment_type not in ("expense", "purchase", "salary", "tax"):
+    if not payment_type or payment_type not in PAYMENT_TYPE_VALUES:
         raise BusinessError(code=ErrorCode.VALIDATION_ERROR, data={'details': 'payment_type 必填且必须是 expense/purchase/salary/tax'})
-    if payment_type == "tax":
+    if payment_type == PAYMENT_TYPE_TAX:
         # 缴税由税种+属期定位申报快照，不依赖具体应付单据
         related_entity_type = related_entity_type or "tax_payable"
         related_entity_id = related_entity_id or 0
@@ -1036,9 +1041,9 @@ def create_payment(arguments: dict) -> dict:
         raise BusinessError(code=ErrorCode.VALIDATION_ERROR, data={'details': 'amount 必填且必须 > 0'})
     if not payment_date_str:
         raise BusinessError(code=ErrorCode.VALIDATION_ERROR, data={'details': 'payment_date 必填 (YYYY-MM-DD)'})
-    if payment_type == "tax" and (not tax_type or not tax_period):
+    if payment_type == PAYMENT_TYPE_TAX and (not tax_type or not tax_period):
         raise BusinessError(code=ErrorCode.VALIDATION_ERROR, data={'details': '缴税必须传 tax_type (vat/surcharge/income_tax) 和 tax_period (与申报快照一致)。'})
-    if payment_type != "tax" and (tax_type or tax_period):
+    if payment_type != PAYMENT_TYPE_TAX and (tax_type or tax_period):
         raise BusinessError(code=ErrorCode.VALIDATION_ERROR, data={'details': 'tax_type/tax_period 只在 payment_type=tax 时填写'})
 
     payment_date = _to_datetime(payment_date_str)
@@ -1049,7 +1054,7 @@ def create_payment(arguments: dict) -> dict:
     client_request_id = (arguments.get("client_request_id") or "").strip() or None
 
     # salary 才能用 withholding_tax_amount
-    if withholding > 0 and payment_type != "salary":
+    if withholding > 0 and payment_type != PAYMENT_TYPE_SALARY:
         raise BusinessError(code=ErrorCode.VALIDATION_ERROR, data={'details': f'withholding_tax_amount 仅 payment_type=salary 可用, 当前 payment_type={payment_type}'})
 
     # 跨期 / 已月结校验
@@ -1057,14 +1062,13 @@ def create_payment(arguments: dict) -> dict:
     if is_closed and not dry_run:
         raise BusinessError(code=ErrorCode.PERIOD_CLOSED, data={'warnings': date_warnings, 'user_message': '这个月份已经月结了, 不能直接补录。', 'period': payment_date_str[:7], 'action': '直接补录'})
 
-    # 会计科目映射 (借方)；缴税由申报快照派生，不能用父科目 2221
-    debit_code_map = {"expense": "2202", "purchase": "2202", "salary": "2211"}
-    debit_code = debit_code_map.get(payment_type, "2202")
-    if payment_type == "tax":
+    # 借方科目由过账引擎同一判定给出；缴税由申报快照派生应交税费明细，不用父科目 2221
+    debit_code = resolve_payment_debit_account(payment_type)
+    if payment_type == PAYMENT_TYPE_TAX:
         hint = f"缴税: 借:按 {tax_period} {tax_type} 申报快照派生应交税费明细 贷:1002 银行存款。"
     else:
         hint = f"付款: 借:{debit_code} 贷:1002 银行存款。"
-    if payment_type == "salary" and withholding > 0:
+    if payment_type == PAYMENT_TYPE_SALARY and withholding > 0:
         hint += f" 代扣个税 {float(withholding)} (应发={float(amt)+float(withholding)}, 实发={float(amt)})。"
 
     if dry_run:
@@ -1443,7 +1447,7 @@ def batch_depreciate(arguments: dict) -> dict:
             total = Decimal("0")
             for a in assets:
                 monthly = (Decimal(str(a.original_value_l1)) * (Decimal("1") - Decimal(str(a.salvage_rate_l3)))
-                           / Decimal(str(a.useful_life_l3))).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+                           / Decimal(str(a.useful_life_l3))).quantize(Q2, rounding=ROUND_HALF_UP)
                 preview.append({
                     "id": a.id, "name": a.name,
                     "original_value": float(a.original_value_l1),
@@ -1550,6 +1554,29 @@ def declare_vat(arguments: dict) -> dict:
     }
 
 
+def _surcharge_suggested_amounts(vat_payable_l1: Decimal, ref_date: date,
+                                 surcharge_halved_l3: bool, edu_exempt: bool,
+                                 urban_rate=None) -> dict:
+    """附加税三项参考金额，税率全部取自 policy/surcharge_facts 事实源，禁止在此抄数值。
+
+    与 accounting_guide/tax_modules.build_module_surcharge 同式（基准 × 税率 × 减半因子，
+    ROUND_HALF_UP 到分），六税两费减半含城建税、教育费附加与地方教育附加。
+    urban_rate 传 URBAN_CONSTRUCTION_TAX_RATE_COUNTY / _OTHER 切档；不传用事实源默认档（市区 7%）。
+    """
+    facts = load_surcharge_facts(ref_date=ref_date, urban_rate=urban_rate)
+    halving = facts.halving_factor if (surcharge_halved_l3 and facts.halving_factor) else Decimal("1")
+    zero = Decimal("0")
+    rates = {
+        "urban": facts.urban_construction_tax_rate,
+        "edu": zero if edu_exempt else facts.education_surcharge_rate,
+        "local_edu": zero if edu_exempt else facts.local_education_surcharge_rate,
+    }
+    return {
+        key: (vat_payable_l1 * rate * halving).quantize(Q2, rounding=ROUND_HALF_UP)
+        for key, rate in rates.items()
+    }
+
+
 def declare_surcharge(arguments: dict) -> dict:
     """提交附加税申报 (城建税/教育费附加/地方教育附加)。
 
@@ -1605,7 +1632,6 @@ def declare_surcharge(arguments: dict) -> dict:
     def _calc_suggested(db, aid):
         from models_finance import VATDeclaration
         from policy.entity_profile import load_profile
-        from policy.surcharge_facts import EDU_SURCHARGE_QUARTERLY_EXEMPTION, is_edu_surcharge_exempt
         # 建议值按所属期画像取身份，主体类型变更后回溯历史期间不失真。
         if "Q" in period:
             year_str, q_str = period.split("-")
@@ -1624,7 +1650,6 @@ def declare_surcharge(arguments: dict) -> dict:
         if vat_payable_l1 <= 0:
             return {"urban": 0, "edu": 0, "local_edu": 0, "vat_payable_l1": float(vat_payable_l1),
                     "note": "VAT 应纳为 0 或负数 (留抵), 无附加税可计提。"}
-        urban_rate = Decimal("0.07") * (Decimal("0.5") if surcharge_halved_l3 else Decimal("1"))
         # 教育附加/地方教育附加: 财税〔2016〕12号，季度销售额不超过 30 万元(含本数)免征；
         # 这是附加税免征规则，不能改用增值税起征点函数（2026 年正好 30 万增值税要全额计税，但教育附加仍免征）。
         taxpayer_type = profile.vat_type
@@ -1643,12 +1668,12 @@ def declare_surcharge(arguments: dict) -> dict:
         quarterly_revenue = sum((Decimal(str(v.total_revenue_l1 or 0)) for v in q_vats), Decimal("0"))
         exempt_threshold = Decimal(str(EDU_SURCHARGE_QUARTERLY_EXEMPTION.value))
         edu_exempt = (taxpayer_type == "small_scale" and is_edu_surcharge_exempt(quarterly_revenue))
-        edu_rate = Decimal("0") if edu_exempt else Decimal("0.03")
-        local_edu_rate = Decimal("0") if edu_exempt else Decimal("0.02")
+        amounts = _surcharge_suggested_amounts(
+            vat_payable_l1, ref_date, surcharge_halved_l3, edu_exempt)
         return {
-            "urban": float((vat_payable_l1 * urban_rate).quantize(Q2, rounding=ROUND_HALF_UP)),
-            "edu": float((vat_payable_l1 * edu_rate).quantize(Q2, rounding=ROUND_HALF_UP)),
-            "local_edu": float((vat_payable_l1 * local_edu_rate).quantize(Q2, rounding=ROUND_HALF_UP)),
+            "urban": float(amounts["urban"]),
+            "edu": float(amounts["edu"]),
+            "local_edu": float(amounts["local_edu"]),
             "vat_payable_l1": float(vat_payable_l1),
             "quarterly_revenue": float(quarterly_revenue),
             "edu_exempt": edu_exempt,
@@ -2943,10 +2968,10 @@ def create_personal_advance(arguments: dict) -> dict:
     advance_date = _to_datetime(advance_date_str)
     dry_run = bool(arguments.get("dry_run", False))
     amt = Decimal(str(amount))
-    debit_code = arguments.get("debit_account_code", "6601")
+    debit_code = arguments.get("debit_account_code", ADMINISTRATIVE_EXPENSES)
     business_nature = arguments.get("business_nature")
 
-    if debit_code == "6711":
+    if debit_code == TAX_LATE_FEE_EXPENSE:
         if business_nature != "tax_late_fee":
             raise BusinessError(code=ErrorCode.VALIDATION_ERROR,
                                 data={'details': "使用 6711 时必须传 business_nature='tax_late_fee'（税收滞纳金）；其他营业外支出请使用 6701"})
@@ -3353,7 +3378,7 @@ TOOL_TEMPLATES = [
             "properties": {
                 "payment_type": {
                     "type": "string",
-                    "enum": ["expense", "purchase", "salary", "tax"],
+                    "enum": list(PAYMENT_TYPE_VALUES),
                     "description": "expense 付费用 / purchase 付采购 / salary 发工资 / tax 缴税",
                 },
                 "related_entity_type": {
@@ -3898,7 +3923,7 @@ TOOL_TEMPLATES = [
                 "advance_date": {"type": "string", "description": "垫付日期 YYYY-MM-DD"},
                 "debit_account_code": {
                     "type": "string",
-                    "default": "6601",
+                    "default": ADMINISTRATIVE_EXPENSES,
                     "description": "借方科目编码（默认6601管理费用）",
                 },
                 "business_nature": {
