@@ -289,7 +289,8 @@ def update_purchase_items(db, account_id, operator, order_id, items, supplier_id
     order.total_price_l1 = total.quantize(Q2)
 
     if new_status == OrderStatus.COMPLETED:
-        orch.record_purchase_order_completed(order, operator)
+        # 已完成单改明细会先冲红，重建必须绕过原正向凭证的幂等防御
+        orch.record_purchase_order_completed(order, operator, force=True)
 
     emit("purchase_order.updated", db=db, account_id=account_id, order=order, operator=operator,
          log_action="update",
@@ -373,8 +374,8 @@ def update_purchase_fields(db, account_id, operator, order_id, **fields):
     if old_status == OrderStatus.COMPLETED and new_status == OrderStatus.CANCELLED:
         orch.reverse_purchase_order(order, operator, force=True)
     elif new_status == OrderStatus.COMPLETED and old_status != OrderStatus.COMPLETED:
-        # 未完成单（含取消后恢复）置完成必须入账，不能只改状态不生成凭证
-        orch.record_purchase_order_completed(order, operator)
+        # 未完成单（含取消后恢复）置完成必须入账；恢复场景需 force 绕过原正向凭证幂等
+        orch.record_purchase_order_completed(order, operator, force=True)
 
     emit("purchase_order.updated", db=db, account_id=account_id, order=order, operator=operator,
          log_action="update",

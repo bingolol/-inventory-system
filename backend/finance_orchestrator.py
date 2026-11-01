@@ -70,8 +70,13 @@ class FinanceOrchestrator:
                 )
         return self.finance.reverse_sale(order.id, force=force)
 
-    def record_purchase_order_completed(self, order: models.PurchaseOrder, operator: str):
-        """采购单完成入账：库存入库 + 采购凭证（成本口径与凭证一致）"""
+    def record_purchase_order_completed(self, order: models.PurchaseOrder, operator: str,
+                                        force: bool = False):
+        """采购单完成入账：库存入库 + 采购凭证（成本口径与凭证一致）
+
+        force=True 用于取消/冲红后的恢复：原正向凭证仍在库，幂等防御会直接返回它，
+        必须绕过才能重建新的正向凭证。
+        """
         _, costs = self.finance.purchase_cost_basis(order)
         ordered_items = sorted(order.items, key=lambda item: item.id)
         for index, item in enumerate(ordered_items):
@@ -89,7 +94,7 @@ class FinanceOrchestrator:
                     operator=operator,
                     move_date=order.purchase_date_l1,
                 )
-        return self.finance.record_purchase(order)
+        return self.finance.record_purchase(order, force=force)
 
     def reverse_purchase_order(self, order: models.PurchaseOrder, operator: str, force: bool = False):
         """冲销采购单：库存回退 + 冲销凭证"""

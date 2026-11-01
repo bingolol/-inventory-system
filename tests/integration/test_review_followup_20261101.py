@@ -59,6 +59,14 @@ def test_create_purchase_order_requires_inventory_account(db):
     assert caught.value.code == ErrorCode.TRUTH_SOURCE_FIELD_MISSING
     assert caught.value.data["field"] == "PurchaseOrder.inventory_account_code_l3"
 
+    with pytest.raises(BusinessError) as invalid:
+        dispatch(CreateOrder(
+            order_type="purchase", account_id=get_account_id(), operator="test",
+            items=[], business_date=datetime(2026, 11, 1),
+            auto_generated_from="INV-FIXTURE", inventory_account_code="9999",
+        ), db)
+    assert invalid.value.code == ErrorCode.VALIDATION_ERROR
+
 
 def test_invoice_update_rejects_invalid_related_order_type():
     """发票更新接口的关联单据类型也接同一 pattern，不能绕过校验。"""
@@ -139,6 +147,14 @@ def test_purchase_inventory_account_can_be_filled_before_completion(db):
         ), db)
     assert "已完成入账" in caught.value.message
 
+    from commands.orders import RestoreOrder
+    with pytest.raises(BusinessError) as restore:
+        dispatch(RestoreOrder(
+            order_type="purchase", account_id=account_id, operator="test",
+            order_id=pending.id,
+        ), db)
+    assert "只有已取消" in restore.value.message
+
 
 def test_pending_purchase_completed_posts_journal_with_filled_account(db):
     """补齐存货科目后把未完成单置完成，必须真正入账且用补齐后的科目。"""
@@ -179,6 +195,47 @@ def test_pending_purchase_completed_posts_journal_with_filled_account(db):
     ).filter(models_finance.AccountMoveLine.move_id == move.id).all()
     assert ("1403", Decimal("100.00")) in [
         (code, Decimal(str(debit))) for code, debit in rows]
+
+
+def test_cancelled_purchase_restore_generates_new_positive_entry(db):
+    """真实链路：完成入账→取消冲红→恢复必须新增正向凭证，不能被幂等挡住。"""
+    import models_finance
+    from commands.orders import CancelOrder, CreateOrder, RestoreOrder
+    from factories import make_product, make_supplier
+
+    account_id = get_account_id()
+    product = make_product(db, account_id, purchase_price=Decimal("100"))
+    supplier = make_supplier(db, account_id)
+    order = dispatch(CreateOrder(
+        order_type="purchase", account_id=account_id, operator="test",
+        supplier_id=supplier.id, business_date=datetime(2026, 11, 1),
+        items=[{"product_id": product.id, "quantity_l1": 1,
+                "unit_price_l1": Decimal("100.00"), "tax_rate_l1": Decimal("0")}],
+        auto_generated_from="INV-TEST", inventory_account_code="1405",
+    ), db)
+    db.commit()
+
+    def moves():
+        return db.query(models_finance.AccountMove).filter_by(
+            source_model="purchase_order", source_id=order.id
+        ).order_by(models_finance.AccountMove.id).all()
+
+    assert len([m for m in moves() if not m.is_reversal]) == 1
+
+    dispatch(CancelOrder(
+        order_type="purchase", account_id=account_id, operator="test", order_id=order.id,
+    ), db)
+    db.commit()
+    assert any(m.is_reversal for m in moves())
+
+    dispatch(RestoreOrder(
+        order_type="purchase", account_id=account_id, operator="test", order_id=order.id,
+    ), db)
+    db.commit()
+
+    positives = [m for m in moves() if not m.is_reversal]
+    assert len(positives) == 2, [
+        (m.id, m.is_reversal, m.state) for m in moves()]
 
 
 def test_restore_purchase_order_rebuilds_completed_entry(db):
@@ -234,14 +291,14 @@ def test_invoice_update_rejects_half_related_link(db):
     db.add(invoice)
     db.commit()
 
-    with pytest.raises(BusinessError) as caught:
-        dispatch(UpdateInvoice(
-            account_id=account_id, operator="test", invoice_id=invoice.id,
-            related_order_id=123,
-        ), db)
-
-    assert caught.value.code == ErrorCode.VALIDATION_ERROR
-    assert "必须同时提供" in caught.value.message
+    for half_link in ({"related_order_id": 123}, {"related_order_type": "purchase_order"}):
+        with pytest.raises(BusinessError) as caught:
+            dispatch(UpdateInvoice(
+                account_id=account_id, operator="test", invoice_id=invoice.id,
+                **half_link,
+            ), db)
+        assert caught.value.code == ErrorCode.VALIDATION_ERROR
+        assert "必须同时提供" in caught.value.message
 
 
 def test_invoice_update_rejects_nonexistent_related_order(db):
@@ -275,6 +332,8 @@ def test_invoice_link_order_types_match_enums():
     from crud.invoice_linkage import VALID_ORDER_TYPES
 
     assert tuple(item.value for item in VALID_ORDER_TYPES) == INVOICE_LINK_ORDER_TYPE_VALUES
+
+
 
 
 def test_mcp_payment_hint_uses_other_payables_for_private_advance(client, db):

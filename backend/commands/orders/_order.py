@@ -10,6 +10,7 @@ from decimal import Decimal
 from typing import Any, List, Optional
 
 from commands.base import Command, CommandHandler, register
+from crud.orders import get_purchase_order
 from enums import OrderStatus, PaymentStatus
 from errors import BusinessError, ErrorCode
 from lineage import reads, writes, TIER_L1, TIER_L3
@@ -314,6 +315,16 @@ class RestoreOrderHandler(CommandHandler):
                 order_id=cmd.order_id,
             )
         elif cmd.order_type == "purchase":
+            order = get_purchase_order(db, cmd.account_id, cmd.order_id)
+            if not order:
+                raise BusinessError(code=ErrorCode.ORDER_NOT_FOUND,
+                                    data={"order_type": "采购单", "order_id": cmd.order_id})
+            if order.status != OrderStatus.CANCELLED:
+                raise BusinessError(
+                    code=ErrorCode.VALIDATION_ERROR,
+                    data={"details": f"只有已取消的采购单可以恢复，当前状态 {order.status}",
+                          "order_id": cmd.order_id, "status": order.status},
+                )
             return _purchase.update_purchase_fields(
                 db=db, account_id=cmd.account_id, operator=cmd.operator,
                 order_id=cmd.order_id, status=OrderStatus.COMPLETED,
