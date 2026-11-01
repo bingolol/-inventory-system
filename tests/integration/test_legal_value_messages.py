@@ -5,7 +5,8 @@ import pytest
 from helpers import make_headers
 
 from errors import BusinessError, ErrorCode, legal_values_text
-from enums import (DEPRECIATION_METHODS, EXPENSE_CATEGORIES, PERSONAL_ADVANCE_DEBIT_ACCOUNTS,
+from enums import (DEPRECIATION_METHODS, EXPENSE_CATEGORIES, EXPENSE_FUNCTIONAL_CATEGORIES,
+                   INVOICE_DIRECTION_VALUES, PERSONAL_ADVANCE_DEBIT_ACCOUNTS,
                    PERSONAL_EXPENSE_CATEGORIES)
 
 HEADERS = make_headers()
@@ -87,6 +88,41 @@ def test_invoice_link_order_type_message_uses_chinese_document_names():
     assert caught.value.code == ErrorCode.INVOICE_LINK_ORDER_TYPE_INVALID
     assert "销售订单、采购订单、费用记录、固定资产" in message, message
     assert not re.search(r"\b(sale_order|purchase_order|fixed_asset|order_type)\b", message), message
+
+
+def test_schema_validator_messages_are_readable():
+    """py310 兼容改写引入的 ValueError 也会被包进 422 消息：同样不得吐集合字面量（#144 第 9、10 处）。"""
+    from pydantic import ValidationError
+
+    from schemas.intake_business import BusinessFacts
+    from schemas.tax_check import TaxCheckInvoiceLine
+
+    with pytest.raises(ValidationError) as intake:
+        BusinessFacts.model_validate({"functional_category": "营业成本"})
+    message = intake.value.errors()[0]["msg"]
+    _assert_readable(message, EXPENSE_FUNCTIONAL_CATEGORIES)
+    assert not re.search(r"\bfunctional_category\b", message), message
+
+    with pytest.raises(ValidationError) as check:
+        TaxCheckInvoiceLine.model_validate({
+            "direction": "sideways", "invoice_no": "x", "issue_date": "2026-06-01",
+            "invoice_type": "ordinary", "amount_without_tax_exact": "1", "tax_amount_exact": "0",
+        })
+    message = check.value.errors()[0]["msg"]
+    _assert_readable(message, INVOICE_DIRECTION_VALUES)
+    assert not re.search(r"\bdirection\b", message), message
+
+
+def test_knowledge_rule_filter_messages_are_readable():
+    """一条错误码服务四种过滤参数：details 允许带合法值，但必须已渲染成顿号清单。"""
+    from knowledge.spec import DOMAINS
+    from services.knowledge_rules import _validate_filters
+
+    with pytest.raises(BusinessError) as caught:
+        _validate_filters("banana", None, None, None, None, None)
+    message = caught.value.message
+    _assert_readable(message, DOMAINS)
+    assert "规则领域" in message, message
 
 
 def test_mcp_create_expense_raises_the_readable_message(client):

@@ -3,6 +3,7 @@ from datetime import date
 from decimal import Decimal
 from typing import Literal, Optional
 from pydantic import BaseModel, ConfigDict, Field, computed_field, field_validator
+from errors import legal_values_text
 from operation_result import EntityType
 from enums import EXPENSE_FUNCTIONAL_CATEGORIES
 
@@ -62,7 +63,8 @@ class BusinessFacts(BaseModel):
     @classmethod
     def _functional_category_from_enum(cls, value: Optional[str]) -> Optional[str]:
         if value is not None and value not in EXPENSE_FUNCTIONAL_CATEGORIES:
-            raise ValueError(f"functional_category 必须是 {EXPENSE_FUNCTIONAL_CATEGORIES} 之一")
+            raise ValueError(
+                f"费用功能分类“{value}”不合法，合法值：{legal_values_text(EXPENSE_FUNCTIONAL_CATEGORIES)}")
         return value
 
 

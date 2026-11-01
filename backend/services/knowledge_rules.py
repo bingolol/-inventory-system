@@ -3,7 +3,7 @@ from datetime import date
 
 from sqlalchemy.orm import Session
 
-from errors import BusinessError, ErrorCode
+from errors import BusinessError, ErrorCode, legal_values_text
 from knowledge.coverage import build_coverage, gap_items, pending_rule_items
 from knowledge.resolver import (
     RuleVersionConflict, in_scope, load_records, matches_version_query,
@@ -95,16 +95,16 @@ def _validate_filters(domain, scope, status, target_type, target_key,
     """校验规则过滤参数。"""
     if domain is not None and domain not in DOMAINS:
         raise BusinessError(code=ErrorCode.KNOWLEDGE_RULE_INVALID,
-                            data={'details': f'domain 必须是 {DOMAINS}'})
+                            data={'details': f'规则领域“{domain}”不合法，合法值：{legal_values_text(DOMAINS)}'})
     if scope is not None and scope not in SCOPES:
         raise BusinessError(code=ErrorCode.KNOWLEDGE_RULE_INVALID,
-                            data={'details': f'scope 必须是 {SCOPES}'})
+                            data={'details': f'适用范围“{scope}”不合法，合法值：{legal_values_text(SCOPES)}'})
     if status is not None and status not in STATUSES:
         raise BusinessError(code=ErrorCode.KNOWLEDGE_RULE_INVALID,
-                            data={'details': f'status 必须是 {STATUSES}'})
+                            data={'details': f'规则状态“{status}”不合法，合法值：{legal_values_text(STATUSES)}'})
     if target_type is not None and target_type not in TARGET_TYPES:
         raise BusinessError(code=ErrorCode.KNOWLEDGE_RULE_INVALID,
-                            data={'details': f'target_type 必须是 {TARGET_TYPES}'})
+                            data={'details': f'目标类型“{target_type}”不合法，合法值：{legal_values_text(TARGET_TYPES)}'})
     if target_type is not None and not target_key:
         raise BusinessError(code=ErrorCode.KNOWLEDGE_RULE_INVALID,
                             data={'details': 'target_key 不能为空'})
