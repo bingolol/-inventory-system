@@ -549,6 +549,12 @@ def generate_vat_declaration(db: Session, account_id: int, year: int, quarter: i
 @reads("Expense.amount_l1", tier=TIER_L1, source="external")
 def generate_income_tax_prepayment(db: Session, account_id: int, year: int, quarter: int):
     """生成企业所得税预缴申报表（会计准则口径）"""
+    # BR-25：附加税减半唯一读点是 Account.surcharge_halved_l3。取不到账本就属于
+    # 不可判定，必须报错，不得兜底造一张画像静默出数（身份/所得税/减半三项都会被猜）。
+    account = db.query(models.Account).filter(models.Account.id == account_id).first()
+    if account is None:
+        raise BusinessError(code=ErrorCode.ACCOUNT_NOT_FOUND)
+
     # 确定季度日期范围（左闭右开，与 VAT 申报一致）
     start_date, end_date_exclusive = _quarter_range(year, quarter)
     end_date_str = (end_date_exclusive - timedelta(days=1)).strftime("%Y-%m-%d")
@@ -571,18 +577,11 @@ def generate_income_tax_prepayment(db: Session, account_id: int, year: int, quar
     actual_profit = gross_profit
 
     # 使用 policy_engine 计算企业所得税
-    account = db.query(models.Account).filter(models.Account.id == account_id).first()
-    if account:
-        identity = resolve_identity_for_period_by_account(
-            db, account_id, start_date, end_date_exclusive - timedelta(days=1))
-        profile = build_profile(
-            account, start_date.date(), vat_type_override=identity["taxpayer_type_l3"],
-            surcharge_halved_l3=account.surcharge_halved_l3)
-    else:
-        profile = None
-    if profile is None:
-        from policy.entity_profile import EntityProfile
-        profile = EntityProfile(vat_type="small_scale", income_type="small_micro", surcharge_halved_l3=True, effective_date=start_date.date())
+    identity = resolve_identity_for_period_by_account(
+        db, account_id, start_date, end_date_exclusive - timedelta(days=1))
+    profile = build_profile(
+        account, start_date.date(), vat_type_override=identity["taxpayer_type_l3"],
+        surcharge_halved_l3=account.surcharge_halved_l3)
     tax_result = policy_income_tax(
         profile=profile,
         profit=actual_profit,
