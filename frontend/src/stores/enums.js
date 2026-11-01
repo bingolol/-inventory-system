@@ -96,13 +96,6 @@ export const useEnumsStore = defineStore('enums', {
       return values.map(v => ({ label: v, value: v }))
     },
 
-    // 成本类型选项
-    costTypeOptions(state) {
-      if (!state.enums) return []
-      const values = state.enums.values.cost_types || []
-      return values.map(v => ({ label: v, value: v }))
-    },
-
     // 个人支出类别选项
     personalExpenseCategoryOptions(state) {
       if (!state.enums) return []
