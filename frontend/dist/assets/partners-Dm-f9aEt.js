@@ -1,5 +1,0 @@
-<<<<<<<< HEAD:frontend/dist/assets/partners-Dm-f9aEt.js
-import{e as s}from"./index-ByU115U8.js";const p=e=>s.get("/suppliers",{params:e}),r=e=>s.post("/suppliers",e),o=(e,t)=>s.put(`/suppliers/${e}`,t),u=e=>s.delete(`/suppliers/${e}`),c=e=>s.get("/customers",{params:e}),l=e=>s.post("/customers",e),a=(e,t)=>s.put(`/customers/${e}`,t),i=e=>s.delete(`/customers/${e}`),n={getSuppliers:p,createSupplier:r,updateSupplier:o,deleteSupplier:u,getCustomers:c,createCustomer:l,updateCustomer:a,deleteCustomer:i};export{p as a,c as g,n as p};
-========
-import{e as s}from"./index-CZVayQN9.js";const p=e=>s.get("/suppliers",{params:e}),r=e=>s.post("/suppliers",e),o=(e,t)=>s.put(`/suppliers/${e}`,t),u=e=>s.delete(`/suppliers/${e}`),c=e=>s.get("/customers",{params:e}),l=e=>s.post("/customers",e),a=(e,t)=>s.put(`/customers/${e}`,t),i=e=>s.delete(`/customers/${e}`),n={getSuppliers:p,createSupplier:r,updateSupplier:o,deleteSupplier:u,getCustomers:c,createCustomer:l,updateCustomer:a,deleteCustomer:i};export{p as a,c as g,n as p};
->>>>>>>> master:frontend/dist/assets/partners-hHb4LAw3.js
