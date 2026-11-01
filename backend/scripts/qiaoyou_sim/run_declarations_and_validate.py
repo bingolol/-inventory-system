@@ -7,6 +7,7 @@ from decimal import Decimal
 
 from database import SessionLocal, set_maintenance_mode
 import models
+from account_codes import PROFIT_DISTRIBUTION, PROFIT_FOR_YEAR
 from models_finance import Ledger, AccountMove
 from uow import unit_of_work
 from commands.base import dispatch
@@ -158,9 +159,9 @@ def run_validation():
 
         acc = db.query(models.Account).filter(models.Account.id == ACCOUNT_ID).first()
         ledger = db.query(Ledger).filter(Ledger.code == acc.code).first()
-        re_end = (Decimal(str(_bal(db, ledger, "4104", datetime(2026, 6, 30, 23, 59, 59))))
-                  + Decimal(str(_bal(db, ledger, "4103", datetime(2026, 6, 30, 23, 59, 59)))))
-        re_begin = Decimal(str(_bal(db, ledger, "4104", datetime(2025, 12, 31, 23, 59, 59))))
+        re_end = (Decimal(str(_bal(db, ledger, PROFIT_DISTRIBUTION, datetime(2026, 6, 30, 23, 59, 59))))
+                  + Decimal(str(_bal(db, ledger, PROFIT_FOR_YEAR, datetime(2026, 6, 30, 23, 59, 59)))))
+        re_begin = Decimal(str(_bal(db, ledger, PROFIT_DISTRIBUTION, datetime(2025, 12, 31, 23, 59, 59))))
         dprint(f"[Cross] re_end={re_end:.2f} re_begin={re_begin:.2f} delta={re_end-re_begin:.2f} np={np:.2f} match={abs(re_end-re_begin-np)<Decimal('0.01')}")
     finally:
         db.close()

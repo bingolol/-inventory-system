@@ -21,9 +21,8 @@ from schemas.receipt import ReceiptCreate
 from schemas.finance import FixedAssetCreate
 from crud.finance.fixed_assets import create_fixed_asset
 from uow import unit_of_work
+from utils import Q2
 from utils.price import split_amounts as _split_amounts
-
-Q2 = Decimal("0.01")
 
 
 # ── 基础数据 ──
