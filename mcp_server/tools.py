@@ -36,7 +36,7 @@ from operation_result import EntityType
 from policy.surcharge_facts import (EDU_SURCHARGE_QUARTERLY_EXEMPTION, is_edu_surcharge_exempt,
                                     load_surcharge_facts)
 from utils import Q2
-from utils.price import without_tax_from, line_amount_from
+from utils.price import MONEY_TOLERANCE, without_tax_from, line_amount_from
 
 from . import tool_dispatcher
 from . import account_context
@@ -672,7 +672,7 @@ def _invoice_face_data(arguments: dict) -> dict:
             # 行税额契约（#92）：多行含税票逐行必填；单行/零税额可省略，由收件执行层兜底
             line_item["tax_amount"] = str(item["tax_amount"])
         invoice_items.append(line_item)
-    if abs(line_total - amount_without_tax) > Decimal("0.01"):
+    if abs(line_total - amount_without_tax) > MONEY_TOLERANCE:
         raise invoice_input_error('items', '明细不含税合计与票面不含税金额不一致，请按票面核对',
                                   line_total=str(line_total), amount_without_tax=str(amount_without_tax))
 
