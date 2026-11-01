@@ -23,6 +23,7 @@ from policy.entity_profile import load_profile
 from reports.engine import ReportEngine
 from reports.definitions.balance_sheet import BALANCE_SHEET
 from crud.finance._snapshot import LedgerSnapshot
+from operation_result import EntityType
 from utils import end_of_day
 import models_finance
 
@@ -208,7 +209,7 @@ def _read_balance_sheet(query: dict) -> dict:
     try:
         sn = LedgerSnapshot(db, account_id, bs_cutoff=qd)
         engine = ReportEngine()
-        result = engine.execute(BALANCE_SHEET, sn, trace=True, source_mode="invoice")
+        result = engine.execute(BALANCE_SHEET, sn, trace=True, source_mode=EntityType.INVOICE.value)
         return {
             "date": date_str,
             "account_id": account_id,

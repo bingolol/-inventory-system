@@ -7,7 +7,9 @@ from decimal import Decimal
 
 from database import SessionLocal, set_maintenance_mode
 import models
+from account_codes import PROFIT_DISTRIBUTION, PROFIT_FOR_YEAR
 from models_finance import Ledger, AccountMove
+from operation_result import EntityType
 from uow import unit_of_work
 from commands.base import dispatch
 from commands.tax_declaration_commands import DeclareVAT, DeclareSurcharge
@@ -113,11 +115,11 @@ def run_validation():
         qd = datetime(2026, 6, 30) + timedelta(days=1) - timedelta(seconds=1)
         sn = LedgerSnapshot(db, ACCOUNT_ID, bs_cutoff=qd)
         engine = ReportEngine()
-        result = engine.execute(BALANCE_SHEET, sn, source_mode="invoice")
+        result = engine.execute(BALANCE_SHEET, sn, source_mode=EntityType.INVOICE.value)
         recon_values = {k: v for k, v in result.items()
                         if not k.startswith("_") and isinstance(v, (int, float))}
         recon = ReportReconciliation(db, sn, report_type="balance_sheet")
-        r = recon.reconcile(BALANCE_SHEET, recon_values, source_mode="invoice")
+        r = recon.reconcile(BALANCE_SHEET, recon_values, source_mode=EntityType.INVOICE.value)
         bs_s = r.to_dict()["summary"]
         dprint(f"[P2] BS: total={bs_s['total']} matched={bs_s['matched']} mismatched={bs_s['mismatched']}")
 
@@ -158,9 +160,9 @@ def run_validation():
 
         acc = db.query(models.Account).filter(models.Account.id == ACCOUNT_ID).first()
         ledger = db.query(Ledger).filter(Ledger.code == acc.code).first()
-        re_end = (Decimal(str(_bal(db, ledger, "4104", datetime(2026, 6, 30, 23, 59, 59))))
-                  + Decimal(str(_bal(db, ledger, "4103", datetime(2026, 6, 30, 23, 59, 59)))))
-        re_begin = Decimal(str(_bal(db, ledger, "4104", datetime(2025, 12, 31, 23, 59, 59))))
+        re_end = (Decimal(str(_bal(db, ledger, PROFIT_DISTRIBUTION, datetime(2026, 6, 30, 23, 59, 59))))
+                  + Decimal(str(_bal(db, ledger, PROFIT_FOR_YEAR, datetime(2026, 6, 30, 23, 59, 59)))))
+        re_begin = Decimal(str(_bal(db, ledger, PROFIT_DISTRIBUTION, datetime(2025, 12, 31, 23, 59, 59))))
         dprint(f"[Cross] re_end={re_end:.2f} re_begin={re_begin:.2f} delta={re_end-re_begin:.2f} np={np:.2f} match={abs(re_end-re_begin-np)<Decimal('0.01')}")
     finally:
         db.close()
