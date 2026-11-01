@@ -39,7 +39,6 @@ from policy.entity_profile import (
     build_profile,
     resolve_taxpayer_type_by_date,
     refine_small_micro,
-    SURCHARGE_HALVED_TYPES,
 )
 from policy.policy_engine import (
     PolicyEngine,
@@ -80,7 +79,7 @@ __all__ = [
     "INCOME_TAX_SMALL_MICRO_EFFECTIVE_RATE", "INCOME_TAX_SMALL_MICRO_THRESHOLD",
     "load_income_tax_facts",
     # Entity profile
-    "EntityProfile", "build_profile", "resolve_taxpayer_type_by_date", "refine_small_micro", "SURCHARGE_HALVED_TYPES",
+    "EntityProfile", "build_profile", "resolve_taxpayer_type_by_date", "refine_small_micro",
     # Policy engine
     "PolicyEngine", "calculate_vat", "calculate_income_tax",
     "VATResult", "IncomeTaxResult",

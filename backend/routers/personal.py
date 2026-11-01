@@ -5,10 +5,10 @@ from database import get_db
 from account_dep import get_account_id, get_operator
 from dependencies import Pagination, DateRange
 from models import PersonalTransaction
-from errors import BusinessError, ErrorCode
+from errors import BusinessError, ErrorCode, legal_values_text
 from utils import get_or_404
 from image_utils import delete_old_image
-from enums import PERSONAL_EXPENSE_CATEGORIES, PERSONAL_INCOME_CATEGORIES
+from enums import ENUM_LABELS, PERSONAL_EXPENSE_CATEGORIES, PERSONAL_INCOME_CATEGORIES
 import schemas, crud
 from commands import dispatch, CreatePersonalTransaction, UpdatePersonalTransaction, DeletePersonalTransaction
 from uow import unit_of_work
@@ -23,7 +23,15 @@ def _validate_personal_category(type: str, category: str):
         return
     allowed = PERSONAL_INCOME_CATEGORIES if type == "income" else PERSONAL_EXPENSE_CATEGORIES
     if category not in allowed:
-        raise BusinessError(code=ErrorCode.VALIDATION_ERROR, data={"details": f"category '{category}' 不合法，'{type}' 的合法值: {allowed}"})
+        raise BusinessError(
+            code=ErrorCode.PERSONAL_CATEGORY_INVALID,
+            action_data={"options": list(allowed)},
+            data={
+                "category": category,
+                "type_label": ENUM_LABELS["personal_transaction_type"].get(type, type),
+                "valid_values_text": legal_values_text(allowed),
+            },
+        )
 
 
 @router.get("/category_summary")
