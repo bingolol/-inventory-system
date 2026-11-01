@@ -233,6 +233,8 @@ class OrderIntake:
         from crud.inventory_classification import inventory_classification_state
         from domain.inventory_classification import require_inventory_classification
         codes, quantities = inventory_classification_state(db, account_id, [item['product_id'] for item in items])
+        # 采购按订单库存科目校验；销售出库没有库存科目，按库存商品口径校验——
+        # 材料必须先重分类为库存商品才能销售，不能用销售绕过分类护栏。
         require_inventory_classification(codes, quantities, type_kwargs.get('inventory_account_code') or INVENTORY_GOODS)
         date_value = self._parse_date(business_date)
         if order_no is None:

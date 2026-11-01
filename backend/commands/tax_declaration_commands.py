@@ -406,7 +406,7 @@ class DeclareSurchargeHandler(CommandHandler):
         if existing:
             # 已有 → 冲红旧凭证 + 重建（BR-REV: 替代旧 delta 模式，避免凭证累计叠加）
             # 证据字段（declared_at/来源/待核）随本次申报全量更新，与金额是否变化无关——
-            # 存量订正（金额不变、只补申报事实）也走这里。
+            # 存量订正（金额不变、只补申报事实）也走这里；前端订正弹窗负责预填旧证据。
             existing.declared_at = cmd.declared_at
             existing.source_evidence = cmd.source_evidence
             existing.verification_status = "verified" if cmd.declared_at else "pending"

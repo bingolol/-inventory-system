@@ -129,6 +129,7 @@ FIELD_ENUM_MAP = {
     "functional_category": "expense_functional_categories",
     "depreciation_method": "depreciation_methods",
     "asset_status": "asset_status",
+    "gain_account_code": "gain_account_codes",
 }
 
 # 同名字段跨接口含义不同，按路径前缀覆盖全局表（前缀内未列出的字段仍走全局表）。
@@ -138,6 +139,7 @@ FIELD_ENUM_MAP_BY_PATH = {
     "/api/personal": {"type": "personal_transaction_type"},
     "/api/cash-flows": {"type": "transaction_type"},
     "/api/fixed-assets": {"status": "asset_status"},
+    "/api/invoices": {"related_order_type": "invoice_link_order_types"},
 }
 
 # 校验错误中的字段名统一显示中文；未列出的字段保留原键名便于排查
@@ -178,6 +180,8 @@ VALIDATION_FIELD_LABELS = {
     "purchase_price": "进价",
     "quantity": "数量",
     "ref_date": "所属期参考日",
+    "related_order_type": "关联单据类型",
+    "gain_account_code": "盘盈转销科目",
     "salvage_rate": "残值率",
     "sale_price": "售价",
     "sku": "商品编码",

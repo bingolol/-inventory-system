@@ -17,7 +17,6 @@ from enums import OrderStatus
 from lineage import reads, TIER_L3
 from policy.vat_facts import VAT_GENERAL_DEFAULT_RATE, VAT_SMALL_SCALE_SYNDICATED_RATE
 from services.taxpayer_history import resolve_identity_record
-from account_codes import INVENTORY_GOODS
 
 
 def _raise_purchase_line_mismatch(item):
@@ -227,6 +226,14 @@ class FinanceEngine:
                 "track_inventory": track_inv,
             })
 
+        inventory_account_code = order.inventory_account_code_l3
+        if inventory_account_code is None:
+            raise BusinessError(
+                code=ErrorCode.TRUTH_SOURCE_FIELD_MISSING,
+                data={"field": "PurchaseOrder.inventory_account_code_l3",
+                      "field_label": "采购订单库存科目",
+                      "purchase_order_id": order.id},
+            )
         source = {
             "partner_id": order.supplier_id or 0,
             "total_with_tax": total_with_tax,
@@ -238,7 +245,7 @@ class FinanceEngine:
             "date": order.purchase_date_l1,
             "account_config": config,
             "payment_method": getattr(order, "payment_method", "company"),
-            "inventory_account_code": order.inventory_account_code_l3 or INVENTORY_GOODS,
+            "inventory_account_code": inventory_account_code,
         }
         return post_journal(self.db, self.account_id, EntityType.PURCHASE_ORDER, source, force=force)
 

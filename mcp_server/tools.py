@@ -713,7 +713,7 @@ def create_sale_order_with_invoice(arguments: dict) -> dict:
         tax_amount: number  票面税额
         items: list  [{product_id, quantity, unit_price(不含税), tax_rate, tax_amount?(多行含税票必填), notes?}]
         invoice_type: str  发票类型 (ordinary/special, 按票面必填)
-        payment_method: str  收款方式 (company/private_advance, 默认 company)
+        payment_method: str  收款方式 (company/private_advance)，必须显式传
         notes: str  备注
     """
     customer_name = arguments.get("customer_name")
@@ -819,7 +819,7 @@ def create_purchase_order_with_invoice(arguments: dict) -> dict:
         tax_amount: number  票面税额
         items: list  [{product_id, quantity, unit_price(不含税), tax_rate, tax_amount?(多行含税票必填), notes?}]
         invoice_type: str  发票类型 (ordinary/special, 按票面必填)
-        payment_method: str  付款方式 (company/private_advance, 默认 company)
+        payment_method: str  付款方式 (company/private_advance)，必须显式传
         purpose: str  采购用途 (materials 材料→1403 / resale 商品→1405；维修材料必须显式传 materials，未填按 resale)
         notes: str  备注
     """
@@ -1074,8 +1074,26 @@ def create_payment(arguments: dict) -> dict:
     if is_closed and not dry_run:
         raise BusinessError(code=ErrorCode.PERIOD_CLOSED, data={'warnings': date_warnings, 'user_message': '这个月份已经月结了, 不能直接补录。', 'period': payment_date_str[:7], 'action': '直接补录'})
 
-    # 借方科目由过账引擎同一判定给出；缴税由申报快照派生应交税费明细，不用父科目 2221
-    debit_code = resolve_payment_debit_account(payment_type)
+    # 借方科目由过账引擎同一判定给出；缴税由申报快照派生应交税费明细，不用父科目 2221。
+    # 个人垫付的费用/采购付款实际清 2241，提示必须带关联单据口径，不能只看 payment_type。
+    related_expense = related_purchase = None
+    account_id = account_context.get_current_account_id()
+    if account_id and payment_type in (EntityType.EXPENSE.value, "purchase"):
+        import models
+        from database import SessionLocal
+        with SessionLocal() as lookup_db:
+            if payment_type == EntityType.EXPENSE.value and related_entity_type == EntityType.EXPENSE.value:
+                related_expense = lookup_db.query(models.Expense).filter(
+                    models.Expense.id == related_entity_id,
+                    models.Expense.account_id == account_id,
+                ).first()
+            elif payment_type == "purchase" and related_entity_type == EntityType.PURCHASE_ORDER.value:
+                related_purchase = lookup_db.query(models.PurchaseOrder).filter(
+                    models.PurchaseOrder.id == related_entity_id,
+                    models.PurchaseOrder.account_id == account_id,
+                ).first()
+    debit_code = resolve_payment_debit_account(
+        payment_type, expense=related_expense, purchase_order=related_purchase)
     if payment_type == PAYMENT_TYPE_TAX:
         hint = f"缴税: 借:按 {tax_period} {tax_type} 申报快照派生应交税费明细 贷:1002 银行存款。"
     else:
@@ -1147,8 +1165,8 @@ def create_expense(arguments: dict) -> dict:
         amount: float  金额
         expense_date: str  费用日期 (YYYY-MM-DD)
         description: str  描述
-        functional_category: str  功能分类 (销售费用/管理费用/财务费用/税金及附加, 默认管理费用)
-        payment_method: str  付款方式 (company/private_advance, 默认 company)
+        functional_category: str  功能分类 (销售费用/管理费用/财务费用/税金及附加)，必须显式传
+        payment_method: str  付款方式 (company/private_advance)，必须显式传
     """
     from commands.cash_commands import CreateExpense
     from schemas.expense import ExpenseCreate

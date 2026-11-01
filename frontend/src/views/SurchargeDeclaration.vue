@@ -53,7 +53,7 @@
         </el-table-column>
         <el-table-column label="申报日期" width="130">
           <template #default="{ row }">
-            <template v-if="row.declared_at">{{ row.declared_at.slice(0, 10) }}</template>
+            <template v-if="row.verification_status === 'verified' && row.declared_at">{{ row.declared_at.slice(0, 10) }}</template>
             <el-tag v-else-if="row.status === 'surcharge_declared'" type="warning" size="small">待核</el-tag>
             <span v-else>—</span>
           </template>
@@ -177,12 +177,21 @@ const tableData = computed(() => {
       local_education_surcharge: d ? (+(d.local_education_surcharge_l1 ?? d.local_education_surcharge ?? d.surcharge_local_education_surcharge ?? 0)) : 0,
       total: d ? (+(d.total || d.surcharge_total || 0)) : 0,
       declared_at: d ? (d.surcharge_declared_at || null) : null,
+      verification_status: d ? (d.surcharge_verification_status || null) : null,
+      source_evidence: d ? (d.surcharge_source_evidence || '') : '',
+      vat_declared_at: d ? (d.vat_declared_at || null) : null,
+      vat_source_evidence: d ? (d.vat_source_evidence || '') : '',
     }
   })
 })
 
 const openEdit = (row) => {
-  editForm.value = { period: row.period, urban_construction_tax: 0, education_surcharge: 0, local_education_surcharge: 0, notes: '', declared_at: null, source_evidence: '' }
+  editForm.value = {
+    period: row.period, urban_construction_tax: 0, education_surcharge: 0,
+    local_education_surcharge: 0, notes: '',
+    declared_at: row.declared_at || null,
+    source_evidence: row.source_evidence || '',
+  }
   dialogVisible.value = true
 }
 
@@ -195,8 +204,9 @@ const openVatDeclare = (row) => {
   vatForm.value = {
     period: row.period,
     declared_vat_l1: row.vat_declared != null ? row.vat_declared : null,
-    declared_at: null,
-    source_evidence: '',
+    // 订正预填已登记证据：只改金额时随表单回传，避免整表提交把证据静默清空
+    declared_at: row.vat_declared_at || null,
+    source_evidence: row.vat_source_evidence || '',
     force: row.status !== 'pending',
   }
   vatDialogVisible.value = true

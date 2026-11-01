@@ -5,11 +5,12 @@ import account_codes
 
 
 def _module_code_constants():
-    """收集模块内 UPPER_SNAKE 字符串常量（排除 CHART_OF_ACCOUNTS 本体）。"""
+    """收集模块内 UPPER_SNAKE 科目码常量（排除 CHART_OF_ACCOUNTS 与派生 pattern）。"""
     return {
         name: value for name, value in vars(account_codes).items()
         if re.fullmatch(r"[A-Z][A-Z0-9_]*", name)
         and isinstance(value, str)
+        and not name.endswith("_PATTERN")
         and name != "__doc__"
     }
 

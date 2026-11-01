@@ -32,9 +32,10 @@
     G-03 增补：断言位于 If 分支内可能空转（#120 H-5）
     G-30 跨文件同名模块级测试（review 级，#120；须登记 allowlist.REVIEW_ACKNOWLEDGED）
     G-31 散写科目字面量（backend 生产，排除 account_codes.py 本体；编码集合从
-         account_codes.py 的 CHART_OF_ACCOUNTS 解析，#128）
+         account_codes.py 的 CHART_OF_ACCOUNTS 解析；pattern="^(6601|6301)$"
+         形态的科目候选集同样拦截，#128）
     G-32 散写实体类型字符串（业务关键子集 11 键，口径 A；集合从 operation_result.py
-         的 EntityType 解析，Literal/f-string/文档字符串豁免，#129）
+         的 EntityType 解析；pattern 候选集同样拦截；Literal/f-string/文档字符串豁免，#129）
     G-33 散写枚举集合抄本（backend 生产 + mcp_server + frontend/src；判据固定在
          「≥2 项且全部来自 backend/enums.py 同一集合」的抄本上——list/tuple/set
          字面量、^(a|b|c)$ 校验正则候选集、前端下拉选项数组与 <el-option> 字面量组。
@@ -48,8 +49,10 @@
          缺值时用「另一个金额真相源字段」或「另一对象/推算值」顶替真相源一律拦截，
          缺值请抛 TRUTH_SOURCE_FIELD_MISSING。幂等空值默认（Decimal("0")、set()、
          []、""、0、None）不判（#153 已定）；更新沿用 cmd.x or record.x_l1、业务
-         日期从原单据确定性继承、同一凭证内的恒等式正算不判；特许三处见
-         docs/架构/单一真相源原则.md §2.9（口径11 行税额、盘盈估价、报表 DSL 期初回退）。
+         日期从原单据确定性继承、同一凭证内的恒等式正算不判。缺值猜科目
+         （`order.inventory_account_code_l3 or INVENTORY_GOODS`）按兜底拦截。
+         特许三处见 docs/架构/单一真相源原则.md §2.9（口径11 行税额、盘盈估价、
+         报表 DSL 期初回退）。
 
 清理期豁免登记入口见 allowlist.py 的 CLEANUP_ENTRIES（当前为空；条目带票号+原因，
 规则 ID 必须是本文件 RULE_META 中已定义的规则）。
@@ -517,11 +520,20 @@ def _detect_g31(rel: str, tree: ast.Module):
     codes = _account_chart_codes()
     skip = _docstring_node_ids(tree) | _fstring_part_node_ids(tree)
     for node in ast.walk(tree):
-        if (isinstance(node, ast.Constant) and isinstance(node.value, str)
-                and id(node) not in skip and node.value in codes):
+        if not isinstance(node, ast.Constant) or not isinstance(node.value, str) or id(node) in skip:
+            continue
+        if node.value in codes:
             yield Violation(
                 "G-31", rel, node.lineno,
                 f'科目字面量 "{node.value}" 散写，改用 account_codes 命名常量（真相源唯一）',
+            )
+            continue
+        # 校验正则抄写科目候选集（pattern="^(6601|6301)$"）同样是散写
+        alternatives = _regex_alternatives(node.value)
+        if len(alternatives) >= 2 and set(alternatives) <= codes:
+            yield Violation(
+                "G-31", rel, node.lineno,
+                f'校验正则抄写科目候选集 {node.value}，pattern 改由 account_codes 派生常量',
             )
 
 
@@ -612,11 +624,20 @@ def _detect_g32(rel: str, tree: ast.Module):
     skip = (_docstring_node_ids(tree) | _fstring_part_node_ids(tree)
             | _literal_element_node_ids(tree) | _account_type_context_node_ids(tree))
     for node in ast.walk(tree):
-        if (isinstance(node, ast.Constant) and isinstance(node.value, str)
-                and id(node) not in skip and node.value in keys):
+        if not isinstance(node, ast.Constant) or not isinstance(node.value, str) or id(node) in skip:
+            continue
+        if node.value in keys:
             yield Violation(
                 "G-32", rel, node.lineno,
                 f'实体类型 "{node.value}" 散写，改用 EntityType 对应成员 .value（真相源唯一）',
+            )
+            continue
+        # 校验正则抄写实体候选集（pattern="^(sale_order|purchase_order)$"）同样是散写
+        alternatives = _regex_alternatives(node.value)
+        if len(alternatives) >= 2 and set(alternatives) <= keys:
+            yield Violation(
+                "G-32", rel, node.lineno,
+                f'校验正则抄写实体候选集 {node.value}，pattern 改由 EntityType 派生常量',
             )
 
 
@@ -708,7 +729,7 @@ def _g33_hint(names: tuple[str, ...], count: int) -> str:
     return f"枚举集合抄本（{count} 值，属 {'/'.join(names)}），改引用 enums.{names[0]} 或在 enums.py 命名子集后引用"
 
 
-_G33_ALTERNATIVES = re.compile(r"^\^?\(([^|()]+(?:\|[^|()]+)+)\)\$?$")
+_G33_ALTERNATIVES = re.compile(r"^\^?\((?:\\?:)?([^|()]+(?:\|[^|()]+)+)\)\$?$")
 
 
 def _regex_alternatives(text: str) -> list[str]:
@@ -924,10 +945,36 @@ def _g40_business_keys() -> frozenset[str]:
                     continue
                 name = _G40_TRUTH_SUFFIX.sub("", target.id)
                 keys.add(name)
-                if name.endswith(_G40_ACCOUNT_KEY_SUFFIX):
-                    keys.add(name)
     keys.add("account_code")
     return frozenset(keys)
+
+
+@lru_cache(maxsize=None)
+def _account_code_constants() -> dict[str, str]:
+    """从 backend/account_codes.py 解析「常量名 -> 科目码」，用于识别 `x or 科目常量`。"""
+    truth = Path(__file__).resolve().parents[2] / "backend" / "account_codes.py"
+    tree = ast.parse(truth.read_text(encoding="utf-8"))
+    constants: dict[str, str] = {}
+    for node in tree.body:
+        if (isinstance(node, ast.Assign) and len(node.targets) == 1
+                and isinstance(node.targets[0], ast.Name)
+                and isinstance(node.value, ast.Constant)
+                and isinstance(node.value.value, str)):
+            constants[node.targets[0].id] = node.value.value
+    if not constants:
+        raise RuntimeError("backend/account_codes.py 未解析出命名常量，科目真相源被破坏")
+    return constants
+
+
+def _g40_account_default(node: ast.AST, constants: dict[str, str],
+                         locals_: frozenset[str]) -> str | None:
+    """`x or 科目常量` 的右侧：科目字面量或 account_codes 命名常量时返回其写法。"""
+    if (isinstance(node, ast.Constant) and isinstance(node.value, str)
+            and node.value in constants.values()):
+        return ast.unparse(node)
+    if isinstance(node, ast.Name) and node.id in constants and node.id not in locals_:
+        return node.id
+    return None
 
 
 def _g40_local_names(tree: ast.Module) -> frozenset[str]:
@@ -957,6 +1004,7 @@ def _detect_g40(rel: str, tree: ast.Module):
     if rel == "backend/utils/price.py":
         return  # 口径11 行税额兜底的唯一实现本体（特许位置）
     business_keys = _g40_business_keys()
+    account_constants = _account_code_constants()
     local_names = _g40_local_names(tree)
     for node in ast.walk(tree):
         if (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
@@ -994,6 +1042,19 @@ def _detect_g40(rel: str, tree: ast.Module):
                     yield Violation(
                         "G-40", rel, node.lineno,
                         f"{ast.unparse(left)} 缺失时改用 {rf} 顶替，跨金额字段兜底；"
+                        f"缺值请抛 BusinessError(ErrorCode.TRUTH_SOURCE_FIELD_MISSING)",
+                    )
+                    continue
+                # 缺值猜科目：`order.inventory_account_code_l3 or INVENTORY_GOODS`。
+                # 只判字段/下标取值；左侧是函数/`.get()` 调用的形态属调用方口径，
+                # 见 §2.9「判据未覆盖的形态」。
+                guessed_account = _g40_account_default(right, account_constants, local_names)
+                if (guessed_account is not None
+                        and isinstance(left, (ast.Attribute, ast.Subscript))
+                        and _g40_in_write_path(rel)):
+                    yield Violation(
+                        "G-40", rel, node.lineno,
+                        f"{ast.unparse(left)} 缺失时改用科目 {guessed_account} 顶替，属兜底分支；"
                         f"缺值请抛 BusinessError(ErrorCode.TRUTH_SOURCE_FIELD_MISSING)",
                     )
 
@@ -1443,11 +1504,11 @@ RULE_META = {
         RuleMeta("G-29", "金额/税额推导唯一入口：手写 /(1+税率)、乘除结果 quantize 无 rounding（#118 扩展到任意乘除）、前端推导公式", "error"),
         RuleMeta("G-03", "断言位于条件分支内可能空转（#120 H-5 增补）", "error"),
         RuleMeta("G-30", "跨文件同名模块级测试：近似重复高危信号（review 级，须登记 allowlist.REVIEW_ACKNOWLEDGED）", "review"),
-        RuleMeta("G-31", "backend 散写科目字面量，改用 account_codes 命名常量（#128）", "error"),
-        RuleMeta("G-32", "backend 散写实体类型字符串（业务关键子集），改用 EntityType.X.value（#129）", "error"),
+        RuleMeta("G-31", "backend 散写科目字面量与科目正则候选集，改用 account_codes 命名常量/派生 pattern（#128）", "error"),
+        RuleMeta("G-32", "backend 散写实体类型字符串与实体正则候选集（业务关键子集），改用 EntityType.X.value/派生 pattern（#129）", "error"),
     RuleMeta("G-33", "散写枚举集合抄本：≥2 项且全部来自同一 enums.py 集合的 list/tuple/set、校验正则候选集、前端下拉选项（#139）", "error"),
     RuleMeta("G-34", "合法值提示渲染：details 手拼合法值、消息里写死顿号清单抄本、f-string 内插集合常量（#144）", "error"),
-    RuleMeta("G-40", "兜底分支：缺值用另一金额真相源字段或推算值顶替，改抛 TRUTH_SOURCE_FIELD_MISSING（#173）", "error"),
+    RuleMeta("G-40", "兜底分支：缺值用另一金额真相源字段、推算值或科目常量顶替，改抛 TRUTH_SOURCE_FIELD_MISSING（#173）", "error"),
     )
 }
 

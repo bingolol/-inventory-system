@@ -514,7 +514,7 @@ def _register_default_rules():
         patterns=[
             AccountPattern(
                 must_have_debit=[VAT_OUTPUT, VAT_SMALL_SCALE],  # 应交增值税
-                must_have_credit=["6101", OTHER_BUSINESS_INCOME, MAIN_BUSINESS_INCOME, NON_OPERATING_INCOME],  # 营业外收入/其他业务收入/营业收入/税收减免
+                must_have_credit=[OTHER_BUSINESS_INCOME, MAIN_BUSINESS_INCOME, NON_OPERATING_INCOME],  # 其他业务收入/营业收入/税收减免
                 condition="小规模免税",
             ),
         ],

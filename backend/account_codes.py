@@ -164,8 +164,14 @@ TAX_SURCHARGE_ENVIRONMENTAL = "640311"  # 税金及附加-环境保护税
 ADMINISTRATIVE_EXPENSES = "6601"  # 管理费用
 SELLING_EXPENSES = "6602"  # 销售费用
 FINANCIAL_EXPENSES = "6603"  # 财务费用
-NON_OPERATING_INCOME = "6301"  # 营业外收入-税收减免（资产处置净收益/减免转入共用）
+NON_OPERATING_INCOME = "6301"  # 营业外收入-税收减免（减免转入；资产处置净收益用 6111）
 NON_OPERATING_EXPENSES = "6701"  # 营业外支出
 TAX_LATE_FEE_EXPENSE = "6711"  # 营业外支出—税收滞纳金
 INCOME_TAX_EXPENSE = "6801"  # 所得税费用
 PRIOR_YEAR_INCOME_TAX_ADJUSTMENT = "6901"  # 以前年度损益调整
+
+# ── 业务子集与派生校验正则（schema pattern 从这里生成，不在各接口手写科目集合）──
+
+# 盘盈审批转销的贷方科目：冲减管理费用或计入营业外收入
+GAIN_ACCOUNT_CODES = (ADMINISTRATIVE_EXPENSES, NON_OPERATING_INCOME)
+GAIN_ACCOUNT_PATTERN = "^(?:" + "|".join(GAIN_ACCOUNT_CODES) + ")$"

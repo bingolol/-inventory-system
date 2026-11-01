@@ -72,6 +72,7 @@ class TestRecordPurchase:
             status=OrderStatus.COMPLETED,
             payment_method=PaymentMethod.COMPANY,
             purchase_date_l1=FIXED_DATE,
+            inventory_account_code_l3="1405",
         )
         db.add(po)
         db.flush()
@@ -118,6 +119,7 @@ class TestRecordPurchase:
             status=OrderStatus.COMPLETED,
             payment_method=PaymentMethod.COMPANY,
             purchase_date_l1=FIXED_DATE,
+            inventory_account_code_l3="1405",
         )
         db.add(po)
         db.flush()
@@ -199,6 +201,7 @@ class TestReverse:
             status=OrderStatus.COMPLETED,
             payment_method=PaymentMethod.COMPANY,
             purchase_date_l1=FIXED_DATE,
+            inventory_account_code_l3="1405",
         )
         db.add(po)
         db.flush()
