@@ -372,7 +372,8 @@ def update_purchase_fields(db, account_id, operator, order_id, **fields):
     new_status = order.status
     if old_status == OrderStatus.COMPLETED and new_status == OrderStatus.CANCELLED:
         orch.reverse_purchase_order(order, operator, force=True)
-    elif old_status == OrderStatus.CANCELLED and new_status == OrderStatus.COMPLETED:
+    elif new_status == OrderStatus.COMPLETED and old_status != OrderStatus.COMPLETED:
+        # 未完成单（含取消后恢复）置完成必须入账，不能只改状态不生成凭证
         orch.record_purchase_order_completed(order, operator)
 
     emit("purchase_order.updated", db=db, account_id=account_id, order=order, operator=operator,

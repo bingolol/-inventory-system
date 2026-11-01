@@ -272,6 +272,7 @@ class UpdateOrderFields(Command):
 @register(UpdateOrderFields)
 class UpdateOrderFieldsHandler(CommandHandler):
     @reads("Product.track_inventory_l3", tier=TIER_L3, source="policy")
+    @writes("PurchaseOrder.inventory_account_code_l3", tier=TIER_L3, source="policy")
     def handle(self, cmd: UpdateOrderFields, db: Any) -> Any:
         if cmd.order_type == "sale":
             return _sale.update_sale_fields(
@@ -311,6 +312,11 @@ class RestoreOrderHandler(CommandHandler):
             return _sale.restore_sale_order(
                 db=db, account_id=cmd.account_id, operator=cmd.operator,
                 order_id=cmd.order_id,
+            )
+        elif cmd.order_type == "purchase":
+            return _purchase.update_purchase_fields(
+                db=db, account_id=cmd.account_id, operator=cmd.operator,
+                order_id=cmd.order_id, status=OrderStatus.COMPLETED,
             )
         else:
             raise BusinessError(code=ErrorCode.VALIDATION_ERROR,

@@ -415,6 +415,10 @@ SAMPLES: dict[str, tuple[list[tuple[str, str]], list[tuple[str, str]]]] = {
             # 左侧是函数调用（调用方口径），不在 or 科目判据射程；见 §2.9 未覆盖形态
             ("backend/services/demo.py",
              "def pick(rows):\n    return load_code(rows) or FIXED_ASSETS\n"),
+            # 其它模块的同名属性不是 account_codes 科目常量，不能误报
+            ("backend/services/demo.py",
+             "import settings\n\ndef pick(order):\n"
+             "    return order.inventory_account_code_l3 or settings.INVENTORY_GOODS\n"),
         ],
     ),
     "G-31": (

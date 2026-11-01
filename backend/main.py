@@ -130,6 +130,7 @@ FIELD_ENUM_MAP = {
     "depreciation_method": "depreciation_methods",
     "asset_status": "asset_status",
     "gain_account_code": "gain_account_codes",
+    "inventory_account_code": "inventory_account_codes",
 }
 
 # 同名字段跨接口含义不同，按路径前缀覆盖全局表（前缀内未列出的字段仍走全局表）。
@@ -182,6 +183,7 @@ VALIDATION_FIELD_LABELS = {
     "ref_date": "所属期参考日",
     "related_order_type": "关联单据类型",
     "gain_account_code": "盘盈转销科目",
+    "inventory_account_code": "存货科目",
     "salvage_rate": "残值率",
     "sale_price": "售价",
     "sku": "商品编码",

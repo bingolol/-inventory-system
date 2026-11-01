@@ -975,7 +975,7 @@ def _g40_account_default(node: ast.AST, constants: dict[str, str],
     if isinstance(node, ast.Name) and node.id in constants and node.id not in locals_:
         return node.id
     if (isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name)
-            and node.attr in constants and node.value.id not in locals_):
+            and node.value.id == "account_codes" and node.attr in constants):
         return ast.unparse(node)
     return None
 

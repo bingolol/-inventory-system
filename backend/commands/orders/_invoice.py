@@ -540,6 +540,11 @@ class UpdateInvoiceHandler(CommandHandler):
                            else invoice.related_order_type)
             target_id = (cmd.related_order_id if cmd.related_order_id is not None
                          else invoice.related_order_id)
+            if (target_type is None) != (target_id is None):
+                raise BusinessError(
+                    code=ErrorCode.VALIDATION_ERROR,
+                    data={"details": "关联单据类型和 ID 必须同时提供；不能只更新其中一项"},
+                )
             if target_type is not None and target_id is not None:
                 validate_link_target(db, cmd.account_id, target_type, target_id)
 

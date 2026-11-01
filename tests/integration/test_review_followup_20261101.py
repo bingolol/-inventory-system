@@ -140,6 +140,110 @@ def test_purchase_inventory_account_can_be_filled_before_completion(db):
     assert "已完成入账" in caught.value.message
 
 
+def test_pending_purchase_completed_posts_journal_with_filled_account(db):
+    """补齐存货科目后把未完成单置完成，必须真正入账且用补齐后的科目。"""
+    import models
+    import models_finance
+    from commands.orders import UpdateOrderFields
+    from enums import OrderStatus
+    from factories import make_product
+
+    account_id = get_account_id()
+    product = make_product(db, account_id, purchase_price=Decimal("100"))
+    order = models.PurchaseOrder(
+        account_id=account_id, order_no="CG-FILL-POST-1",
+        purchase_date_l1=datetime(2026, 11, 1), total_price_l1=Decimal("100.00"),
+        tax_amount_l1=Decimal("0"), status=OrderStatus.PENDING,
+    )
+    db.add(order)
+    db.flush()
+    db.add(models.PurchaseItem(
+        order_id=order.id, product_id=product.id, quantity_l1=1,
+        unit_price_l1=Decimal("100.00"), tax_rate_l1=Decimal("0"),
+        total_price_l1=Decimal("100.00"),
+    ))
+    db.commit()
+
+    dispatch(UpdateOrderFields(
+        order_type="purchase", account_id=account_id, operator="test",
+        order_id=order.id, inventory_account_code="1403", status=OrderStatus.COMPLETED,
+    ), db)
+    db.commit()
+
+    move = db.query(models_finance.AccountMove).filter_by(
+        source_model="purchase_order", source_id=order.id).one()
+    rows = db.query(models_finance.LedgerAccount.code,
+                    models_finance.AccountMoveLine.debit_l2).join(
+        models_finance.AccountMoveLine,
+        models_finance.AccountMoveLine.ledger_account_id == models_finance.LedgerAccount.id,
+    ).filter(models_finance.AccountMoveLine.move_id == move.id).all()
+    assert ("1403", Decimal("100.00")) in [
+        (code, Decimal(str(debit))) for code, debit in rows]
+
+
+def test_restore_purchase_order_rebuilds_completed_entry(db):
+    """RestoreOrder 支持采购单：取消后恢复会重新入账。"""
+    import models
+    import models_finance
+    from commands.orders import RestoreOrder
+    from enums import OrderStatus
+    from factories import make_product
+
+    account_id = get_account_id()
+    product = make_product(db, account_id, purchase_price=Decimal("100"))
+    order = models.PurchaseOrder(
+        account_id=account_id, order_no="CG-RESTORE-1",
+        purchase_date_l1=datetime(2026, 11, 1), total_price_l1=Decimal("100.00"),
+        tax_amount_l1=Decimal("0"), status=OrderStatus.CANCELLED,
+        inventory_account_code_l3="1405",
+    )
+    db.add(order)
+    db.flush()
+    db.add(models.PurchaseItem(
+        order_id=order.id, product_id=product.id, quantity_l1=1,
+        unit_price_l1=Decimal("100.00"), tax_rate_l1=Decimal("0"),
+        total_price_l1=Decimal("100.00"),
+    ))
+    db.commit()
+
+    dispatch(RestoreOrder(
+        order_type="purchase", account_id=account_id, operator="test", order_id=order.id,
+    ), db)
+    db.commit()
+    db.refresh(order)
+
+    assert order.status == OrderStatus.COMPLETED
+    assert db.query(models_finance.AccountMove).filter_by(
+        source_model="purchase_order", source_id=order.id).count() == 1
+
+
+def test_invoice_update_rejects_half_related_link(db):
+    """关联类型与 ID 必须同时更新，不能只落半条关联。"""
+    import models
+    from commands.orders import UpdateInvoice
+
+    account_id = get_account_id()
+    invoice = models.Invoice(
+        account_id=account_id, invoice_no="INV-HALF-LINK-1",
+        direction="in", invoice_type="ordinary",
+        amount_without_tax_l1=Decimal("100.00"), tax_amount_l1=Decimal("13.00"),
+        amount_with_tax_l1=Decimal("113.00"),
+        issue_date_l1=datetime(2026, 11, 1), counterparty_name="虚构供应商",
+        seller_name="虚构供应商", buyer_name="本公司",
+    )
+    db.add(invoice)
+    db.commit()
+
+    with pytest.raises(BusinessError) as caught:
+        dispatch(UpdateInvoice(
+            account_id=account_id, operator="test", invoice_id=invoice.id,
+            related_order_id=123,
+        ), db)
+
+    assert caught.value.code == ErrorCode.VALIDATION_ERROR
+    assert "必须同时提供" in caught.value.message
+
+
 def test_invoice_update_rejects_nonexistent_related_order(db):
     """更新关联单据时校验目标存在且属于本账本，不能只靠 schema 值域。"""
     import models
