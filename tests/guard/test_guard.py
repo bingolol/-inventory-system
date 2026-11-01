@@ -441,6 +441,12 @@ SAMPLES: dict[str, tuple[list[tuple[str, str]], list[tuple[str, str]]]] = {
             # mcp_server 的助手侧消息同口径
             ("mcp_server/demo.py",
              'raise BusinessError(data={"details": f"类型不合法，合法值: {VALID_ORDER_TYPES}"})\n'),
+            # pydantic 校验器的 ValueError 会被包进 422 消息，同样是用户可见文本
+            ("backend/schemas/demo.py",
+             'def check(cls, value):\n    raise ValueError(f"functional_category 必须是 {EXPENSE_FUNCTIONAL_CATEGORIES} 之一")\n'),
+            # list(...) 包装也算内插集合
+            ("backend/schemas/demo.py",
+             'def check(cls, value):\n    raise ValueError(f"方向必须是 {list(INVOICE_DIRECTION_VALUES)} 之一")\n'),
         ],
         [
             # 注册模板 + 真相源派生文本：唯一正确写法
@@ -454,6 +460,14 @@ SAMPLES: dict[str, tuple[list[tuple[str, str]], list[tuple[str, str]]]] = {
             # 折旧方法提示由真相源派生的常量拼入
             ("backend/routers/demo.py",
              'return {"violations": [f"不支持的折旧方法：{m}，合法值：{_DEPRECIATION_METHOD_TEXT}"]}\n'),
+            # 校验器里也用 legal_values_text 渲染，并给中文标签而不是英文字段名
+            ("backend/schemas/demo.py",
+             'def check(cls, value):\n    raise ValueError(\n'
+             '        f"费用功能分类“{value}”不合法，合法值：{legal_values_text(EXPENSE_FUNCTIONAL_CATEGORIES)}")\n'),
+            # 一条错误码服务多种校验时，details 里也允许合法值，但必须走 sanctioned 渲染器
+            ("backend/services/demo.py",
+             "raise BusinessError(code=ErrorCode.KNOWLEDGE_RULE_INVALID,\n"
+             "    data={'details': f'规则领域“{domain}”不合法，合法值：{legal_values_text(DOMAINS)}'})\n"),
             # details 里没有合法值：普通中文业务提示不受约束
             ("backend/commands/demo.py",
              'raise BusinessError(data={"details": "费用日期与垫付日期不同，请先登记公司应付费用"})\n'),

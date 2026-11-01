@@ -42,7 +42,8 @@
     G-34 合法值提示渲染（backend 生产 + mcp_server，排除 errors.py 模板注册处）：
          BusinessError 的 details 里出现「合法值」= 手拼，必须改注册模板配
          errors.legal_values_text()；消息句子里写死「合法值：甲、乙、丙」= 真相源
-         抄本，G-33 只看集合字面量拦不到句子内副本，#144）
+         抄本，G-33 只看集合字面量拦不到句子内副本；消息 f-string 内插集合常量或
+         list(...)/sorted(...) = 把 Python 字面量吐给界面和助手，#144）
 
 清理期豁免登记入口见 allowlist.py 的 CLEANUP_ENTRIES（当前为空；条目带票号+原因，
 规则 ID 必须是本文件 RULE_META 中已定义的规则）。
@@ -748,6 +749,9 @@ def _detect_g33(rel: str, tree: ast.Module):
 # ---------- 合法值提示的渲染（G-34） ----------
 
 _G34_LEGAL_HINT = "合法值"
+_G34_MESSAGE_HINTS = ("合法值", "必须是")
+_G34_COLLECTION_FUNCS = {"list", "sorted", "set", "tuple", "frozenset"}
+_G34_CONST_NAME = re.compile(r"^[A-Z][A-Z0-9_]{2,}$")
 # 「合法值：甲、乙、丙」：冒号后不接占位符，直接写死顿号清单（≥2 项，看第二个顿号）
 _G34_INLINE_LIST = re.compile(r"合法值[:：][^{}\[]*、[^{}\[]*、")
 
@@ -762,13 +766,44 @@ def _message_shape(node: ast.AST) -> str:
     return ""
 
 
-def _detect_g34(rel: str, tree: ast.Module):
-    """合法值提示统一走 ERROR_REGISTRY 模板，不在消息里拼集合、也不把清单抄进句子（#144）。
+def _interpolated_collection(node: ast.JoinedStr) -> str | None:
+    """消息 f-string 里直接内插集合常量或 list(...)/sorted(...) 时，返回该表达式写法。"""
+    for value in node.values:
+        if not isinstance(value, ast.FormattedValue):
+            continue
+        expr = value.value
+        if isinstance(expr, ast.Name) and _G34_CONST_NAME.match(expr.id):
+            return expr.id
+        if (isinstance(expr, ast.Call) and isinstance(expr.func, ast.Name)
+                and expr.func.id in _G34_COLLECTION_FUNCS):
+            return f"{expr.func.id}(...)"
+    return None
 
-    两条判据：BusinessError 的 details 里出现「合法值」——手拼出来的必然带 Python 集合
-    字面量或英文内部字段名，注册模板配 errors.legal_values_text() 才是唯一写法；以及
-    任何消息文本里「合法值：」后直接写死顿号清单——那是真相源的句子内抄本，G-33 只看
-    集合字面量拦不到它（实测 accounting_check 的折旧方法抄本已和 enums 漂移成「直线法」）。
+
+def _uses_sanctioned_render(node: ast.AST) -> bool:
+    """消息里的合法值槽位若由 legal_values_text() 或 *_TEXT 常量渲染，视为已接真相源。"""
+    if not isinstance(node, ast.JoinedStr):
+        return False
+    for value in node.values:
+        if not isinstance(value, ast.FormattedValue):
+            continue
+        expr = value.value
+        if isinstance(expr, ast.Call) and isinstance(expr.func, ast.Name) and expr.func.id == "legal_values_text":
+            return True
+        if isinstance(expr, ast.Name) and expr.id.endswith("_TEXT"):
+            return True
+    return False
+
+
+def _detect_g34(rel: str, tree: ast.Module):
+    """合法值提示统一走注册模板与 legal_values_text()，不拼集合也不抄清单（#144）。
+
+    三条判据：BusinessError 的 details 里出现「合法值」且没用 sanctioned 渲染器 = 手拼，
+    注册模板才是首选写法（一条错误码只服务一种校验时用 `{valid_values_text}`，多用途错误码
+    在 details 里也必须走 `errors.legal_values_text()`）；消息文本里「合法值：」后直接写死
+    顿号清单 = 真相源的句子内抄本（G-33 只看集合字面量拦不到，实测 accounting_check 的折旧
+    方法抄本已和 enums 漂移成「直线法」）；消息 f-string 内插集合常量或 list(...)/sorted(...)
+    = 把 Python 字面量吐给界面和助手（pydantic 校验器里的 ValueError 同样会被包进 422 消息）。
     """
     skip = _docstring_node_ids(tree)
     # f-string 的内插与字面片段会被 ast.walk 再走一遍，只按整条消息判一次，避免同一行报两条
@@ -778,7 +813,8 @@ def _detect_g34(rel: str, tree: ast.Module):
         if isinstance(node, ast.Dict):
             for key, value in zip(node.keys, node.values):
                 if (isinstance(key, ast.Constant) and key.value == "details"
-                        and _G34_LEGAL_HINT in _message_shape(value)):
+                        and _G34_LEGAL_HINT in _message_shape(value)
+                        and not _uses_sanctioned_render(value)):
                     yield Violation(
                         "G-34", rel, getattr(value, "lineno", node.lineno),
                         "details 里手拼合法值提示，改用 ERROR_REGISTRY 模板 + errors.legal_values_text()",
@@ -786,11 +822,20 @@ def _detect_g34(rel: str, tree: ast.Module):
                     fragment_ids.add(id(value))
         elif id(node) not in skip and id(node) not in fragment_ids:
             text = _message_shape(node)
-            if text and _G34_INLINE_LIST.search(text):
+            if not text:
+                continue
+            if _G34_INLINE_LIST.search(text):
                 yield Violation(
                     "G-34", rel, node.lineno,
                     "合法值清单抄在消息句子里，改由 enums 真相源派生后拼入",
                 )
+            elif isinstance(node, ast.JoinedStr) and any(hint in text for hint in _G34_MESSAGE_HINTS):
+                leaked = _interpolated_collection(node)
+                if leaked:
+                    yield Violation(
+                        "G-34", rel, node.lineno,
+                        f"把集合 {leaked} 直接格式化进用户可见消息，改用 errors.legal_values_text() 渲染",
+                    )
 
 
 # ---------- 跨文件重复正文（G-27） ----------
@@ -1240,7 +1285,7 @@ RULE_META = {
         RuleMeta("G-31", "backend 散写科目字面量，改用 account_codes 命名常量（#128）", "error"),
         RuleMeta("G-32", "backend 散写实体类型字符串（业务关键子集），改用 EntityType.X.value（#129）", "error"),
     RuleMeta("G-33", "散写枚举集合抄本：≥2 项且全部来自同一 enums.py 集合的 list/tuple/set、校验正则候选集、前端下拉选项（#139）", "error"),
-    RuleMeta("G-34", "合法值提示渲染：BusinessError details 手拼合法值，或消息句子里写死顿号清单抄本（#144）", "error"),
+    RuleMeta("G-34", "合法值提示渲染：details 手拼合法值、消息里写死顿号清单抄本、f-string 内插集合常量（#144）", "error"),
     )
 }
 

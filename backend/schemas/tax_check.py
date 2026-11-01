@@ -4,7 +4,7 @@ from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 
-from errors import BusinessError, ErrorCode
+from errors import BusinessError, ErrorCode, legal_values_text
 from enums import INVOICE_DIRECTION_VALUES
 
 Amount = Annotated[Decimal, Field(max_digits=16, decimal_places=2, allow_inf_nan=False)]
@@ -62,7 +62,8 @@ class TaxCheckInvoiceLine(BaseModel):
     @classmethod
     def _direction_from_enum(cls, value: str) -> str:
         if value not in INVOICE_DIRECTION_VALUES:
-            raise ValueError(f"direction 必须是 {INVOICE_DIRECTION_VALUES} 之一")
+            raise ValueError(
+                f"发票方向“{value}”不合法，合法值：{legal_values_text(INVOICE_DIRECTION_VALUES)}")
         return value
 
 
