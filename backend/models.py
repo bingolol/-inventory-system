@@ -252,7 +252,7 @@ class PurchaseOrder(Base):
     account_id = Column(Integer, ForeignKey("accounts.id"), nullable=False, index=True, comment="所属账本")
     order_no = Column(String(30), index=True, comment="采购单号")
     supplier_id = Column(Integer, ForeignKey("suppliers.id"), comment="供应商ID")
-    inventory_account_code_l3 = Column(String(10), nullable=True, info={"tier": "L3", "source": "policy"}, comment="确认用途后的存货科目；旧单为空沿用库存商品")
+    inventory_account_code_l3 = Column(String(10), nullable=True, info={"tier": "L3", "source": "policy"}, comment="确认用途后的存货科目；旧单为空时凭证重过账会拒绝，需显式补齐")
     input_tax_deducted_l1 = Column(Boolean, nullable=True, info={"tier": "L1", "source": "external"}, comment="用户确认的实际进项抵扣状态；旧单为空")
     order_type = Column(String(20), nullable=False, default=OrderType.RETAIL, comment="单据类型: retail/purchase_labor")
     total_price_l1 = Column(Numeric(12, 2), default=Decimal('0'), comment="[L1-外部] 订单总额（价税合计）", info={"tier":"L1","source":"external"})

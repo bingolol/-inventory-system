@@ -729,7 +729,7 @@ def _g33_hint(names: tuple[str, ...], count: int) -> str:
     return f"枚举集合抄本（{count} 值，属 {'/'.join(names)}），改引用 enums.{names[0]} 或在 enums.py 命名子集后引用"
 
 
-_G33_ALTERNATIVES = re.compile(r"^\^?\((?:\\?:)?([^|()]+(?:\|[^|()]+)+)\)\$?$")
+_G33_ALTERNATIVES = re.compile(r"^\^?\((?:\?:)?([^|()]+(?:\|[^|()]+)+)\)\$?$")
 
 
 def _regex_alternatives(text: str) -> list[str]:

@@ -419,9 +419,11 @@ SAMPLES: dict[str, tuple[list[tuple[str, str]], list[tuple[str, str]]]] = {
             ("backend/engine_journal.py", "def lines():\n    return [{\"account_code\": \"2202\", \"credit\": 1}]\n"),
             ("backend/services/demo.py", "def check(code):\n    return code.startswith(\"2241\")\n"),
             ("backend/crud/demo.py", "PAYABLE = \"2202\"\n"),
-            # 校验正则抄写科目候选集
+            # 校验正则抄写科目候选集（含真相源派生 pattern 的标准 (?:...) 形态）
             ("backend/schemas/demo.py",
              "from pydantic import Field\n\nGAIN = Field(default=None, pattern=r\"^(6601|6301)$\")\n"),
+            ("backend/schemas/demo.py",
+             "from pydantic import Field\n\nGAIN = Field(default=None, pattern=r\"^(?:6601|6301)$\")\n"),
         ],
         [
             # 消费真相源命名常量
@@ -444,9 +446,11 @@ SAMPLES: dict[str, tuple[list[tuple[str, str]], list[tuple[str, str]]]] = {
             ("backend/services/demo.py", "def check(payment):\n    return payment.related_entity_type == \"fixed_asset\"\n"),
             ("backend/crud/demo.py", "keys = {\"purchase_order\": 1}\n"),
             ("backend/commands/demo.py", "TYPE = \"personal_advance\"\n"),
-            # 校验正则抄写实体候选集
+            # 校验正则抄写实体候选集（含真相源派生 pattern 的标准 (?:...) 形态）
             ("backend/schemas/demo.py",
              "from pydantic import Field\n\nORDER = Field(default=None, pattern=r\"^(sale_order|purchase_order)$\")\n"),
+            ("backend/schemas/demo.py",
+             "from pydantic import Field\n\nORDER = Field(default=None, pattern=r\"^(?:sale_order|purchase_order)$\")\n"),
         ],
         [
             # 消费真相源枚举成员
@@ -473,8 +477,9 @@ SAMPLES: dict[str, tuple[list[tuple[str, str]], list[tuple[str, str]]]] = {
             # 真相源集合用外部枚举成员引用拼出（["income", EntityType.EXPENSE.value]）时，
             # 抄本同样要命中（#144 补的解析口）
             ("backend/services/demo.py", "TYPES = [\"income\", \"expense\"]\n"),
-            # 校验正则抄写候选集
+            # 校验正则抄写候选集（含真相源派生 pattern 的标准 (?:...) 形态）
             ("backend/schemas/demo.py", "DIRECTION = Field(..., pattern=\"^(in|out)$\")\n"),
+            ("backend/schemas/demo.py", "DIRECTION = Field(..., pattern=\"^(?:in|out)$\")\n"),
             # 前端下拉选项数组与 el-option 字面量组
             ("frontend/src/views/demo.vue", "<script setup>\nconst options = [\"在用\", \"停用\", \"报废\", \"已冲红\"]\n</script>\n"),
             ("frontend/src/views/demo.vue", "<template>\n  <el-option label=\"在用\" value=\"在用\" />\n  <el-option label=\"停用\" value=\"停用\" />\n</template>\n"),

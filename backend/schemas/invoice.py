@@ -100,7 +100,7 @@ class InvoiceUpdate(BaseModel):
     issue_date: Optional[datetime] = None
     pdf_path: Optional[str] = None
     related_order_id: Optional[int] = None
-    related_order_type: Optional[str] = None
+    related_order_type: Optional[str] = Field(None, pattern=INVOICE_LINK_ORDER_TYPE_PATTERN)
     related_original_invoice_id: Optional[int] = None
     change_type: Optional[str] = Field(None, pattern=INVOICE_CHANGE_TYPE_PATTERN)
     original_business_date: Optional[datetime] = None

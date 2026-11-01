@@ -33,6 +33,7 @@ class CreateOrder(Command):
     # purchase fields
     supplier_id: Optional[int] = None
     payment_method: str = "company"
+    inventory_account_code: str = ""  # 采购必填：库存科目（1403/1405），缺值由 lifecycle 拒绝
     # common fields
     business_date: Optional[datetime] = None
     notes: str = ""
@@ -82,6 +83,7 @@ class CreateOrderHandler(CommandHandler):
                 items=cmd.items, purchase_date=cmd.business_date,
                 supplier_id=cmd.supplier_id, total_price=cmd.total_price,
                 tax_amount=cmd.tax_amount, payment_method=cmd.payment_method,
+                inventory_account_code=cmd.inventory_account_code or None,
                 notes=cmd.notes, image_url=cmd.image_url,
                 auto_generated_from=cmd.auto_generated_from,
             )

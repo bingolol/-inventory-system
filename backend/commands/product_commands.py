@@ -16,12 +16,13 @@ from models_finance import AccountMove, AccountMoveLine, LedgerAccount
 
 from .base import Command, CommandHandler, register
 from crud.base import log_op, get_or_create_inventory
-from errors import BusinessError, ErrorCode
+from errors import BusinessError, ErrorCode, legal_values_text
 from utils import Q2
 from utils.price import line_amount_from
 from engine_inventory import InventoryEngine
 from lineage import writes, reads, TIER_L3
-from account_codes import ADMINISTRATIVE_EXPENSES, NON_OPERATING_EXPENSES, NON_OPERATING_INCOME, OTHER_RECEIVABLES, PENDING_PROPERTY_GAINS_LOSSES
+from account_codes import (ADMINISTRATIVE_EXPENSES, GAIN_ACCOUNT_CODES, NON_OPERATING_EXPENSES,
+                           OTHER_RECEIVABLES, PENDING_PROPERTY_GAINS_LOSSES)
 
 
 # ═══════════════════════════════════════════════════════════
@@ -388,9 +389,8 @@ LOSS_DISPOSITION_ACCOUNTS = {
     "compensation": OTHER_RECEIVABLES,
     "abnormal": NON_OPERATING_EXPENSES,
 }
-# 盘盈转销默认冲减管理费用，也可按性质计入营业外收入（6301）
+# 盘盈转销默认冲减管理费用，也可按性质计入营业外收入（6301）；可选项集合在 account_codes
 GAIN_DISPOSITION = "gain"
-GAIN_ACCOUNT_CODES = (ADMINISTRATIVE_EXPENSES, NON_OPERATING_INCOME)
 
 APPROVAL_SOURCE_MODEL = "inventory_adjustment_approval"
 
@@ -488,7 +488,8 @@ def _post_approval_voucher(db: Any, account_id: int, *, adj_id: int,
         if gain_account_code not in GAIN_ACCOUNT_CODES:
             raise BusinessError(
                 code=ErrorCode.VALIDATION_ERROR,
-                data={"details": f"盘盈转销科目必须是 {'/'.join(GAIN_ACCOUNT_CODES)}"},
+                data={"details": f"盘盈转销科目“{gain_account_code}”不合法，"
+                                 f"合法值：{legal_values_text(GAIN_ACCOUNT_CODES)}"},
             )
         source["gain_account_code"] = gain_account_code
         move_type = "inventory_gain_approved"

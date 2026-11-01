@@ -28,6 +28,14 @@ def test_every_chart_entry_has_a_constant_with_matching_code():
     assert not missing, f"账套科目缺命名常量: {sorted(missing)}"
 
 
+def test_derived_patterns_match_their_truth_sets():
+    """派生 pattern 必须与对应业务子集同步，防止常量与校验口径漂移。"""
+    assert account_codes.GAIN_ACCOUNT_PATTERN == (
+        "^(?:" + "|".join(account_codes.GAIN_ACCOUNT_CODES) + ")$")
+    for code in account_codes.GAIN_ACCOUNT_CODES:
+        assert re.fullmatch(account_codes.GAIN_ACCOUNT_PATTERN, code), code
+
+
 def test_every_constant_exists_in_chart():
     chart = {code: (name, atype) for code, name, atype in account_codes.CHART_OF_ACCOUNTS}
     for name, value in _module_code_constants().items():

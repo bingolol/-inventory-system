@@ -103,6 +103,12 @@ class OrderLifecycle:
         input_tax_deducted: bool = None,
     ) -> models.PurchaseOrder:
         """创建采购单并触发库存入库、采购凭证生成事件。"""
+        if inventory_account_code is None:
+            raise BusinessError(
+                code=ErrorCode.TRUTH_SOURCE_FIELD_MISSING,
+                data={"field": "PurchaseOrder.inventory_account_code_l3",
+                      "field_label": "采购订单库存科目"},
+            )
         return OrderLifecycle._purchase_intake.create_order(
             db=db, account_id=account_id, operator=operator,
             items=items, business_date=purchase_date, partner_id=supplier_id,

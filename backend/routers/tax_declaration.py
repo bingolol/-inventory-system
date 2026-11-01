@@ -389,5 +389,6 @@ def list_declarations(
             "surcharge_declared_at": sur.declared_at.isoformat() if sur and sur.declared_at else None,
             "surcharge_verification_status": sur.verification_status if sur else None,
             "surcharge_source_evidence": sur.source_evidence if sur else "",
+            "surcharge_notes": sur.notes if sur else "",
         })
     return results

@@ -62,14 +62,14 @@
           <template #default="{ row }">
             <el-button v-if="row.status === 'pending'" size="small" type="primary" plain @click="openVatDeclare(row)">申报增值税</el-button>
             <el-button v-else size="small" plain @click="openVatDeclare(row)">增值税订正</el-button>
-            <el-button v-if="row.status === 'surcharge_declared'" size="small" plain disabled>已申报</el-button>
+            <el-button v-if="row.status === 'surcharge_declared'" size="small" plain @click="openEdit(row)">附加税订正</el-button>
             <el-button v-else size="small" type="primary" plain @click="openEdit(row)">录入附加税</el-button>
           </template>
         </el-table-column>
       </el-table>
     </el-card>
 
-    <el-dialog v-model="dialogVisible" title="录入附加税" width="540px" :close-on-click-modal="false">
+    <el-dialog v-model="dialogVisible" :title="editingExisting ? '附加税订正（覆盖重建）' : '录入附加税'" width="540px" :close-on-click-modal="false">
       <el-form :model="editForm" label-width="0">
         <FormGroup title="附加税信息" color="primary">
           <FormField label="所属期间" label-width="100px"><el-input :model-value="editForm.period" disabled /></FormField>
@@ -179,16 +179,24 @@ const tableData = computed(() => {
       declared_at: d ? (d.surcharge_declared_at || null) : null,
       verification_status: d ? (d.surcharge_verification_status || null) : null,
       source_evidence: d ? (d.surcharge_source_evidence || '') : '',
+      notes: d ? (d.surcharge_notes || '') : '',
       vat_declared_at: d ? (d.vat_declared_at || null) : null,
       vat_source_evidence: d ? (d.vat_source_evidence || '') : '',
     }
   })
 })
 
+const editingExisting = ref(false)
+
 const openEdit = (row) => {
+  editingExisting.value = row.status === 'surcharge_declared'
   editForm.value = {
-    period: row.period, urban_construction_tax: 0, education_surcharge: 0,
-    local_education_surcharge: 0, notes: '',
+    period: row.period,
+    // 订正预填本期金额：后端按「本次提交即完整事实」整表更新，留 0 会把金额冲掉
+    urban_construction_tax: row.urban_construction_tax,
+    education_surcharge: row.education_surcharge,
+    local_education_surcharge: row.local_education_surcharge,
+    notes: row.notes || '',
     declared_at: row.declared_at || null,
     source_evidence: row.source_evidence || '',
   }

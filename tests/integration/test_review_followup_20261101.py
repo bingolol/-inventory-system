@@ -2,6 +2,13 @@
 from datetime import date, datetime
 from decimal import Decimal
 
+import pytest
+from pydantic import ValidationError
+
+from commands.base import dispatch
+from commands.orders import CreateOrder
+from enums import INVOICE_LINK_ORDER_TYPE_VALUES
+from errors import BusinessError, ErrorCode
 from helpers import get_account_id
 from models_finance import SurchargeDeclaration, VATDeclaration
 from routers.tax_declaration import list_declarations
@@ -37,6 +44,35 @@ def test_declaration_list_returns_evidence_for_correction_prefill(db):
     assert rows[0]["vat_declared_at"] == "2026-04-07T09:00:00"
     assert rows[0]["surcharge_source_evidence"] == ""
     assert rows[0]["surcharge_verification_status"] == "pending"
+    assert rows[0]["surcharge_notes"] == ""
+
+
+def test_create_purchase_order_requires_inventory_account(db):
+    """采购建单缺库存科目时显式拒绝，不再由凭证层猜 1405。"""
+    with pytest.raises(BusinessError) as caught:
+        dispatch(CreateOrder(
+            order_type="purchase", account_id=get_account_id(), operator="test",
+            items=[], business_date=datetime(2026, 11, 1),
+            auto_generated_from="INV-FIXTURE",
+        ), db)
+
+    assert caught.value.code == ErrorCode.TRUTH_SOURCE_FIELD_MISSING
+    assert caught.value.data["field"] == "PurchaseOrder.inventory_account_code_l3"
+
+
+def test_invoice_update_rejects_invalid_related_order_type():
+    """发票更新接口的关联单据类型也接同一 pattern，不能绕过校验。"""
+    from schemas.invoice import InvoiceUpdate
+
+    with pytest.raises(ValidationError):
+        InvoiceUpdate(related_order_type="banana")
+
+
+def test_invoice_link_order_types_match_enums():
+    """关联校验集合与 schema pattern 共用 enums 真相源。"""
+    from crud.invoice_linkage import VALID_ORDER_TYPES
+
+    assert tuple(item.value for item in VALID_ORDER_TYPES) == INVOICE_LINK_ORDER_TYPE_VALUES
 
 
 def test_mcp_payment_hint_uses_other_payables_for_private_advance(client, db):
