@@ -2,7 +2,7 @@
 from decimal import Decimal
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 
 from errors import BusinessError, ErrorCode
 from enums import INVOICE_DIRECTION_VALUES
@@ -51,12 +51,19 @@ class TaxCheckItem(BaseModel):
 
 class TaxCheckInvoiceLine(BaseModel):
     """核对属期内的发票明细：销项全部、进项仅已认证专票，与汇总口径一致。"""
-    direction: Literal[*INVOICE_DIRECTION_VALUES]
+    direction: str
     invoice_no: str | None
     issue_date: str
     invoice_type: str
     amount_without_tax_exact: str
     tax_amount_exact: str
+
+    @field_validator("direction")
+    @classmethod
+    def _direction_from_enum(cls, value: str) -> str:
+        if value not in INVOICE_DIRECTION_VALUES:
+            raise ValueError(f"direction 必须是 {INVOICE_DIRECTION_VALUES} 之一")
+        return value
 
 
 class IncomeTaxSummary(BaseModel):
