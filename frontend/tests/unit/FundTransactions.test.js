@@ -27,6 +27,7 @@ vi.mock('../../src/api/taxDeclaration', () => ({
 }))
 
 import paymentsApi from '../../src/api/payments'
+import receiptsApi from '../../src/api/receipts'
 import ordersApi from '../../src/api/orders'
 import expensesApi from '../../src/api/expenses'
 import bankAccountsApi from '../../src/api/bankAccounts'
@@ -316,5 +317,49 @@ describe('资金流水缴税表单', () => {
       bank_account_id: null,
     }))
     wrapper.unmount()
+  })
+})
+
+describe('资金流水合计卡（#180）', () => {
+  // StatCards 渲染出 label/value/subtitle，才能断言页面显示的是后端全量合计
+  const StatCardsSpy = {
+    props: ['items'],
+    template: '<div class="stat-cards-spy"><span v-for="(it, i) in items" :key="i" class="card">{{ it.label }}={{ it.value }}/{{ it.subtitle }}</span></div>'
+  }
+
+  async function mountWithBackendSummary(summary) {
+    const pinia = createPinia()
+    const router = createRouter({
+      history: createMemoryHistory(),
+      routes: [{ path: '/fund-transactions', component: FundTransactions }]
+    })
+    await router.push('/fund-transactions')
+    // 造「超过一页」：后端说共 21 笔，本页只回 3 行（每行 5.00，本页之和 15.00）
+    receiptsApi.getReceipts.mockResolvedValue({
+      total: 21,
+      items: [{ id: 1, amount: '5.00' }, { id: 2, amount: '5.00' }, { id: 3, amount: '5.00' }],
+      summary
+    })
+    const wrapper = mount(FundTransactions, {
+      global: { plugins: [pinia, router], stubs: { ...stubs, StatCards: StatCardsSpy }, directives: { loading: {} } }
+    })
+    await flushPromises()
+    return wrapper.find('.stat-cards-spy').text()
+  }
+
+  it('本月/合计卡显示后端 summary，不是本页 15.00 之和', async () => {
+    const text = await mountWithBackendSummary({ amount_total: '9999.00', month_total: '8888.00' })
+    expect(text).toContain('本月收款=8,888.00')
+    expect(text).toContain('收款合计=9,999.00')
+    expect(text).not.toContain('=15.00')
+    // 记录数取后端 total，不是已加载行数
+    expect(text).toContain('记录数=21 笔')
+  })
+
+  it('后端没给 summary 时显示占位符，绝不回退成本页之和', async () => {
+    const text = await mountWithBackendSummary(undefined)
+    expect(text).toContain('本月收款=—')
+    expect(text).toContain('收款合计=—')
+    expect(text).not.toContain('15.00')
   })
 })

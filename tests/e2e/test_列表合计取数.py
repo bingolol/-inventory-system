@@ -14,7 +14,22 @@ VATReportSection / FixedAssetsTab / sales·purchases 合计行）：
 
 判据形态照抄 `test_看板总账往来取数.py`（源码扫描）与 `test_费用页合计取数.py`
 （后端合计与页面显示一致 + 增量断言防空库永真）。
+
+票面 8 处的分页事实结论（默认 page_size=20，后端 total 为整个筛选集条数）：
+
+| 位置 | 结论 | 本文件的判据 |
+|------|------|--------------|
+| `InvoiceList.vue` 三项合计 | 确认会少算（发票列表分页） | `test_invoice_list_summary_covers_whole_filter_not_the_page` + `frontend/tests/unit/useListSummary.test.js` |
+| `useList.js` 通用合计行 | 确认会少算（销售/采购列表分页） | 上面两条 + `test_sales/purchases_list_summary_total_price_covers_all_orders` |
+| `useMonthTotal.js` 本月合计 | 确认会少算（对已加载页 filter 后求和） | 已删除，`test_use_month_total_composable_is_gone` + 收/付款 `month_total` 用例 |
+| `FundTransactions.vue` | 确认会少算（收支流水分页） | `test_receipts/payments_summary_amount_and_month_totals` |
+| `BankAccounts.vue` 流入/流出 | 确认会少算，且旧参数 `limit` 后端不识别，实际只加载 20 条 | `test_bank_transactions_summary_covers_account_not_the_page` |
+| `VATReportSection.vue` 涉及发票 | 全量集合内求和，条数不会少算，但口径与申报表无锁 | `test_tax_report_invoice_summary_caliber_locks` + 口径相等用例 |
+| `FixedAssetsTab.vue` 原值/折旧 | 确认会少算（资产列表默认 20 条一页） | `test_fixed_assets_summary_covers_whole_filter_not_the_page` |
+| `OrderListView.vue` 数量合计 | **明确安全区**：`validItems` 来自录入表单行明细，不是分页响应 | `test_order_list_view_quantity_reduce_stays_on_entry_form_lines` 锁死边界，防改成对列表求和 |
 """
+import ast
+import re
 from datetime import date, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
@@ -23,7 +38,8 @@ import pytest
 
 from helpers import extract_data, get_entity_id
 
-FRONTEND_ROOT = Path(__file__).resolve().parents[2] / "frontend"
+REPO_ROOT = Path(__file__).resolve().parents[2]
+FRONTEND_ROOT = REPO_ROOT / "frontend"
 Q2 = Decimal("0.01")
 
 # ── 造数规模：全部 > 默认 page_size=20，"本页之和 ≠ 全量之和"必然成立 ──
@@ -47,8 +63,23 @@ AGGREGATION_BANNED_FILES = (
     "src/components/invoices/InvoiceList.vue",
     "src/views/FundTransactions.vue",
     "src/views/BankAccounts.vue",
+    "src/views/Invoices.vue",
     "src/components/VATReportSection.vue",
     "src/components/FixedAssetsTab.vue",
+)
+
+# 同一清单的后端一侧：#180 改动过的列表/报表端点与 crud。
+# 判据是"合计表达式不得引用被分页切片出来的名字"，用 AST 取，不看注释。
+BACKEND_SUMMARY_FILES = (
+    "backend/crud/orders.py",
+    "backend/routers/bank_transactions.py",
+    "backend/routers/fixed_assets.py",
+    "backend/routers/invoices.py",
+    "backend/routers/payments.py",
+    "backend/routers/purchases.py",
+    "backend/routers/receipts.py",
+    "backend/routers/sales.py",
+    "backend/routers/tax.py",
 )
 
 MONTH_FIRST = date.today().replace(day=1)
@@ -250,8 +281,15 @@ def over_page_fixture(client, account_id):
 
 
 def _assert_pagination_acted(payload, expect_rows):
-    """快照参数固定 page_size=1：后端合计覆盖整个筛选集、页面只回 1 行。"""
+    """快照参数固定 page_size=1：后端合计覆盖整个筛选集、页面只回 1 行。
+
+    两个方向都要钉：只回 1 行证明"截断"场景真的成立（否则合计=全量=本页，
+    断言退化成永真）；total >= expect_rows 证明数据量确实超过一页。
+    """
     assert len(payload["items"]) == 1, "分页本身应只返回 1 行，截断场景没成立"
+    assert payload["total"] >= expect_rows, (
+        f"筛选集应至少 {expect_rows} 条（超过默认 20 的一页），实际 {payload['total']}"
+    )
 
 
 # ── 1) 发票列表（InvoiceList.vue 的「筛选合计」）──
@@ -301,6 +339,8 @@ def test_purchases_list_summary_total_price_covers_all_orders(over_page_fixture)
     expected = (IN_UNIT * OVER_PAGE_COUNT).quantize(Q2)
     delta = _money(after["summary"]["total_price"]) - _money(before["summary"]["total_price"])
     assert delta == expected, f"采购列表全量合计应加 {expected}，实际加 {delta}"
+    page_sum = sum(_money(o["total_price"]) for o in after["items"])
+    assert page_sum != delta, "第一页之和等于全量合计，说明分页判据没构造出来"
 
 
 # ── 3+4) 收/付款列表（FundTransactions.vue：本月合计与全量合计）──
@@ -325,11 +365,14 @@ def test_payments_summary_amount_and_month_totals(over_page_fixture):
     before = over_page_fixture["before"]["payments"]
     after = over_page_fixture["after"]["payments"]
     assert after["total"] - before["total"] == OVER_PAGE_COUNT + 1
+    _assert_pagination_acted(after, OVER_PAGE_COUNT)
     all_delta = _money(after["summary"]["amount_total"]) - _money(before["summary"]["amount_total"])
     month_delta = _money(after["summary"]["month_total"]) - _money(before["summary"]["month_total"])
     assert all_delta == (PAYMENT_UNIT * OVER_PAGE_COUNT + PAYMENT_PREV).quantize(Q2)
     assert month_delta == (PAYMENT_UNIT * OVER_PAGE_COUNT).quantize(Q2)
     assert all_delta != month_delta
+    page_sum = sum(_money(p["amount"]) for p in after["items"])
+    assert page_sum != all_delta, "本页之和等于全量合计，说明分页判据没构造出来"
 
 
 # ── 5) 银行流水（BankAccounts.vue 累计流入/流出）──
@@ -491,3 +534,113 @@ def test_frontend_total_pages_read_backend_summary_fields():
     assert "invoice_summary" in vat, "VATReportSection.vue 不再读后端涉及发票合计"
     use_list = (FRONTEND_ROOT / "src" / "composables" / "useList.js").read_text(encoding="utf-8")
     assert "summary.value" in use_list, "useList.js 合计行不再读后端 summary"
+    invoices_view = (FRONTEND_ROOT / "src" / "views" / "Invoices.vue").read_text(encoding="utf-8")
+    assert ":summary=\"summary\"" in invoices_view, (
+        "Invoices.vue 没把后端 summary 传给 InvoiceList，发票页合计会显示成占位符"
+    )
+    assert "summary, loadData" in invoices_view, "Invoices.vue 不再从 useList 取 summary"
+
+
+# ── 11) 后端侧扫描：合计表达式不得引用被分页切片出来的名字（同一清单的另一半）──
+
+def _page_slice_names(value: ast.AST, already_paged: set[str]) -> bool:
+    """赋值右值是否"只拿到一页"：下标切片 / offset().limit().all() / 带 skip|limit 的 crud 调用。"""
+    if isinstance(value, ast.Subscript) and isinstance(value.slice, ast.Slice):
+        return True
+    if isinstance(value, ast.Call):
+        calls = [node for node in ast.walk(value) if isinstance(node, ast.Call)]
+        if any(_attr_tail(node.func) == "all" for node in calls) and any(
+                _attr_tail(node.func) in ("offset", "limit") for node in calls):
+            return True
+        if any(kw.arg in ("skip", "limit", "page_size") for kw in value.keywords):
+            return True
+        if isinstance(value.func, ast.Name) and value.func.id in ("list", "sorted"):
+            if any(isinstance(arg, ast.Name) and arg.id in already_paged for arg in value.args):
+                return True
+    return False
+
+
+def _attr_tail(func: ast.AST) -> str | None:
+    if isinstance(func, ast.Attribute):
+        return func.attr
+    if isinstance(func, ast.Name):
+        return func.id
+    return None
+
+
+def _paged_bindings(tree: ast.Module) -> set[str]:
+    """按源码顺序收集"被分页截断后"绑定的变量名（含 `total, orders = crud.list_...` 元组解包）。"""
+    paged: set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Assign):
+            targets, value = node.targets, node.value
+        elif isinstance(node, ast.AnnAssign) and node.value is not None:
+            targets, value = [node.target], node.value
+        else:
+            continue
+        if value is not None and _page_slice_names(value, paged):
+            for target in targets:
+                if isinstance(target, ast.Name):
+                    paged.add(target.id)
+                elif isinstance(target, (ast.Tuple, ast.List)):
+                    paged.update(el.id for el in target.elts if isinstance(el, ast.Name))
+    return paged
+
+
+def _sum_over_names(node: ast.AST) -> set[str]:
+    """sum(...)/fsum(...) 调用里被引用的变量名（含生成式、推导式里的迭代源）。"""
+    return {sub.id for sub in ast.walk(node) if isinstance(sub, ast.Name)}
+
+
+def test_backend_summary_chain_never_aggregates_a_page_slice():
+    """#180 改动过的后端取数链路：合计必须由 SQL 聚合或全量集合得出。
+
+    判据用文件清单 + AST，不看注释：把这些文件里"被分页截断出来的变量"再喂给
+    sum()/fsum() 就是原始故障的后端形态（合计=第一页之和）。
+    """
+    files_with_pages = 0
+    for rel in BACKEND_SUMMARY_FILES:
+        path = REPO_ROOT / rel
+        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+        paged = _paged_bindings(tree)
+        if paged:
+            files_with_pages += 1
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.Call):
+                continue
+            if _attr_tail(node.func) not in ("sum", "fsum"):
+                continue
+            if isinstance(node.func, ast.Attribute) and _attr_tail(node.func.value) in (
+                    "func", "sqlfunc", "sql", "sqlalchemy"):
+                continue  # SQL 侧聚合正是正确形态
+            referenced = _sum_over_names(node) & paged
+            assert not referenced, (
+                f"{rel}:{node.lineno} 用 sum() 对分页结果 {sorted(referenced)} 求合计（#180 回归），"
+                f"合计要按整个筛选集聚合"
+            )
+    # 防空转：清单里若识别不到分页绑定的文件数掉下 6，说明分页写法变了，扫描已失去意义
+    assert files_with_pages >= 6, (
+        f"只识别到 {files_with_pages} 个文件有分页绑定（清单 {len(BACKEND_SUMMARY_FILES)} 个）："
+        "后端分页写法已变，本扫描判据需人工更新，不能留着空跑")
+
+
+# ── 12) 票面第 8 处 OrderListView.vue：确认安全区并锁死边界 ──
+
+def test_order_list_view_quantity_reduce_stays_on_entry_form_lines():
+    """OrderListView.vue 的 reduce 只对**本次录入明细行**求数量，属票面明确安全区。
+
+    一旦有人把它改成对已加载订单列表求和（`list.value.reduce` / `rows.reduce`），
+    就是 #180 的第 8 处复发，本用例红。
+    """
+    source = (FRONTEND_ROOT / "src" / "components" / "OrderListView.vue").read_text(encoding="utf-8")
+    reduced_targets = re.findall(r"([A-Za-z_$][\w$]*)\.reduce\(", source)
+    assert reduced_targets, "OrderListView.vue 已没有 reduce，判据需随实现更新（安全区也要有人守）"
+    assert set(reduced_targets) == {"validItems"}, (
+        f"OrderListView.vue 出现对列表数据 reduce 的合计：{sorted(set(reduced_targets))}（#180 第 8 处复发）"
+    )
+    # validItems 必须来自录入表单的行明细，而不是分页响应
+    assert re.search(r"validItems = (orderForm\.)?editForm\.value\.items\.filter", source) \
+        or "validItems = f.items.filter" in source, (
+        "validItems 不再来自表单行明细，安全区结论失效")
+    assert not re.search(r"(list|items|rows)\.value\.reduce\(", source), \
+        "OrderListView.vue 对已加载列表 ref 求和（#180 第 8 处复发）"
