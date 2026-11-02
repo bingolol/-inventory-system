@@ -4,6 +4,8 @@
 本文件补上缺的那一层：整条业务链（采购入存货 → 项目领用 → 外包归集 → 完工结转）
 在一张测试里跑通，断的是公开报表入口
 `GET /api/financial-reports/cwbb-xqykjzz`（会小企01/02表）渲染出来的行金额。
+覆盖：结转前/结转后、红冲回落、跨期属期、部分批次、月结不误结转 4001，
+并逐条钉住 BS 恒等式与"归集台账 = 总账 4001 = 报表行"三处逐分相等。
 
 口径来自 docs/adr/0007-项目成本归集两条线.md：
 - 采购：小规模纳税人含税全额入 1403 原材料（借 1403 / 贷 2202）；
@@ -308,6 +310,33 @@ def test_partial_batch_transfer_reports_only_transferred_amount(client, db):
     assert _exact(july_income[IS_COST_OF_GOODS_SOLD]['cumulative_amount']) == COLLECTED_TOTAL
     assert _exact(july_sheet[BS_WORK_IN_PROGRESS]['end_amount']) == Decimal('0.00')
     assert _assert_balance_identity(july_sheet) == RAW_MATERIALS_LEFT
+
+
+def test_reversed_transfer_report_returns_cost_to_work_in_progress(client, db):
+    """红冲结转后报表回落：营业成本回到 0，「在产品」重新等于归集合计，BS 仍平衡。"""
+    project_id, _issue_id, _outsource_id = _seed_chain(client, db)
+
+    batch = _transfer(client, project_id, '2026-06-30')
+    posted_sheet, posted_income, _data = _report(client, JUNE)
+    assert _exact(posted_income[IS_COST_OF_GOODS_SOLD]['period_amount']) == COLLECTED_TOTAL
+    assert _exact(posted_sheet[BS_WORK_IN_PROGRESS]['end_amount']) == Decimal('0.00')
+
+    reversal = client.post('/api/projects/transfers/reverse',
+                           json={'transfer_id': batch['entity_id']}, headers=headers())
+    assert reversal.status_code == 200, reversal.text
+    assert reversal.json()['data']['status'] == 'reversed'
+
+    after_sheet, after_income, _data = _report(client, JUNE)
+    assert _exact(after_income[IS_COST_OF_GOODS_SOLD]['period_amount']) == Decimal('0.00')
+    assert _exact(after_income[IS_COST_OF_GOODS_SOLD]['cumulative_amount']) == Decimal('0.00')
+    assert _exact(after_income[IS_NET_PROFIT]['period_amount']) == Decimal('0.00')
+    assert _exact(after_sheet[BS_WORK_IN_PROGRESS]['end_amount']) == COLLECTED_TOTAL
+    assert _exact(after_sheet[BS_INVENTORY]['end_amount']) == INVENTORY_WHILE_UNCLOSED
+    assert _assert_balance_identity(after_sheet) == INVENTORY_WHILE_UNCLOSED
+
+    # 红冲凭证在原凭证之上追加，总账回到归集状态：4001 借方净额恢复、6401 归 0
+    assert _ledger_balance(db, PRODUCTION_COST) == COLLECTED_TOTAL
+    assert _ledger_balance(db, MAIN_BUSINESS_COST) == Decimal('0.00')
 
 
 def test_month_close_leaves_unclosed_production_cost_in_work_in_progress(client, db):
