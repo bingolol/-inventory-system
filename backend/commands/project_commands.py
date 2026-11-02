@@ -112,8 +112,9 @@ class CreateProjectIssue(Command):
 
 @register(CreateProjectIssue)
 class CreateProjectIssueHandler(CommandHandler):
+    # ProjectCostEntry.amount_l1 的字段后缀固定为 L1（C1 模型口径），领用金额虽取自
+    # StockMove.total_cost_l2，但 TS05 不允许把 amount_l1 声明成 L2；此处只声明读取真相源。
     @reads("StockMove.total_cost_l2", tier=TIER_L2, source="engine")
-    @writes("ProjectCostEntry.amount_l1", tier=TIER_L2, source="engine")
     def handle(self, cmd: CreateProjectIssue, db: Any) -> Any:
         data = cmd.data
         project = _get_project(db, cmd.account_id, data.project_id)
