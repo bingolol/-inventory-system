@@ -340,6 +340,8 @@ SAMPLES: dict[str, tuple[list[tuple[str, str]], list[tuple[str, str]]]] = {
             # 任意乘除结果 quantize 无 rounding 同样拦截（#118：成本/分摊/折旧/报表换算）
             ("backend/cost_engine/demo.py", "from utils import Q2\n\ndef share(total, ratio):\n    return (total * ratio).quantize(Q2)\n"),
             ("backend/services/demo.py", "def unit(value, qty):\n    return (value / qty).quantize(Q2)\n"),
+            # 乘常数后 quantize：接收者是 BinOp 的正常命中路径，任何改动后仍必须报红
+            ("backend/crud/finance/demo.py", "def f(y, q):\n    return (q * 2).quantize(y)\n"),
             # 前端手写推导公式
             ("frontend/src/utils/demo.js", "export const split = (a, r) => a / (1 + r)\n"),
             ("frontend/src/utils/demo.js", "export const lineTax = (b, taxRate) => b * taxRate\n"),
@@ -347,6 +349,13 @@ SAMPLES: dict[str, tuple[list[tuple[str, str]], list[tuple[str, str]]]] = {
         [
             # 消费真相源（backend）
             ("backend/routers/demo.py", "from utils.price import split_amounts\n\ndef split(a, r):\n    return split_amounts(a, r)\n"),
+            # 裸名 quantize(...)：_attr_chain 也把它还原成 "quantize"，但接收者是
+            # ast.Name（没有 .value）——检测器必须不崩，且不因为还原同名就误报
+            # （护栏自身缺陷回归：曾直接 node.func.value 取属性抛 AttributeError）
+            ("backend/crud/finance/demo.py", "def f(y, q):\n    return quantize(y)\n"),
+            # 接收者是下标/调用结果时同样不在命中范围（不是乘除结果）
+            ("backend/crud/finance/demo.py", "from utils import Q2\n\ndef f(y, qs):\n    return qs[0].quantize(Q2)\n"),
+            ("backend/crud/finance/demo.py", "from utils import Q2\n\ndef f(y, get_q):\n    return get_q().quantize(Q2)\n"),
             # quantize 显式带 rounding 的乘税率不算口径漂移（仍建议走 tax_from_rate）
             ("backend/routers/demo.py", "from decimal import ROUND_HALF_UP\nfrom utils import Q2\n\ndef tax(x, tax_rate):\n    return (x * tax_rate).quantize(Q2, rounding=ROUND_HALF_UP)\n"),
             # 乘除结果显式 rounding 合规（#118）
@@ -912,7 +921,70 @@ def test_scan_sources_scans_provided_content_without_worktree_files():
 
 
 def test_rules_have_unique_ids_and_known_severities():
-    assert len(rules.RULE_META) == len(set(rules.RULE_META)), "规则 ID 重复"
+    """唯一性必须查在索引前的声明元组上。
+
+    旧断言 `len(RULE_META) == len(set(RULE_META))` 是同义反复：RULE_META 已经是
+    dict，重复的 rule_id 在 dict 推导阶段就折叠成一条，任何时候两条都相等，
+    抓不到「同一个 ID 注册两次、后一条静默覆盖描述」（G-03 实际发生过）。
+    """
+    declared = [meta.rule_id for meta in rules.RULE_META_ENTRIES]
+    duplicated = sorted({rule_id for rule_id in declared if declared.count(rule_id) > 1})
+    assert not duplicated, f"RULE_META 重复注册（dict 会静默保留最后一条描述）：{duplicated}"
+    assert len(rules.RULE_META) == len(declared), "索引后的规则目录与声明条目不一致"
     for meta in rules.RULE_META.values():
         assert meta.severity in {"error", "cleanup", "review"}
         assert meta.description.strip()
+
+
+def test_rule_meta_indexing_rejects_duplicated_rule_id():
+    """重复注册在索引阶段就报错，而不是等下游用到错误描述（#120 G-03 增补的缺陷形态）。"""
+    duplicated = (
+        rules.RuleMeta("G-77", "合成规则：第一条描述", "error"),
+        rules.RuleMeta("G-77", "合成规则：后写的描述会静默顶掉第一条", "error"),
+    )
+    with pytest.raises(ValueError, match="重复注册"):
+        rules._index_rule_meta(duplicated)
+
+
+def test_g03_meta_description_covers_all_declared_forms():
+    """_detect_g03 三处 yield 都报 G-03，注册描述必须同时覆盖三种形态。
+
+    历史上 G-03 注册了两次（assert True/空测试 + 条件分支空转），dict 推导留下后者，
+    护栏报出的描述与实际判据脱节。
+    """
+    description = rules.RULE_META["G-03"].description
+    for form in ("assert True", "空测试", "If 分支"):
+        assert form in description, f"G-03 描述缺形态「{form}」：{description}"
+
+
+def test_python_detector_crash_is_raised_with_rule_and_path(monkeypatch):
+    """检测器崩溃必须带规则 ID 与文件定位上抛，绝不吞成「0 违规」（G-40 红线不许兜底）。
+
+    生成器检测器在 yield 中途崩溃同样要被抓到——扫描器显式消费完整生成器。
+    """
+    def _crash_midway(rel, tree):
+        yield rules.Violation("G-01", rel, 1, "合成违规")
+        raise AttributeError("'Name' object has no attribute 'value'")
+
+    monkeypatch.setitem(rules.PYTHON_DETECTORS, "G-01", _crash_midway)
+    with pytest.raises(rules.GuardDetectorError) as excinfo:
+        rules.scan_python_source("backend/crud/finance/demo.py", "x = 1\n", ["G-01"])
+    message = str(excinfo.value)
+    assert "G-01" in message, f"崩溃信息缺规则 ID：{message}"
+    assert "backend/crud/finance/demo.py" in message, f"崩溃信息缺文件路径：{message}"
+    assert isinstance(excinfo.value.__cause__, AttributeError), "原始异常必须保留在 __cause__"
+
+
+def test_bare_quantize_call_does_not_crash_g29_detector():
+    """裸名 quantize(...) 曾让 G-29 检测器崩栈（护栏自身缺陷，全部门禁一起挂）。
+
+    修复只保证不崩，语义不变：这种写法不是乘除结果，仍然不在命中范围。
+    """
+    problems = rules.scan_python_source(
+        "backend/crud/finance/demo.py", "def f(y, q):\n    return quantize(y)\n", ["G-29"]
+    )
+    assert problems == [], f"裸 quantize(...) 不该命中 G-29：{[v.render() for v in problems]}"
+    hit = rules.scan_python_source(
+        "backend/crud/finance/demo.py", "def f(y, q):\n    return (q * 2).quantize(y)\n", ["G-29"]
+    )
+    assert [v.rule for v in hit] == ["G-29"], "乘除结果 quantize 无 rounding 必须仍报红"
