@@ -15,8 +15,7 @@ from domain.line_tax import LineTax, require_balanced, resolve_line_tax, summari
 from errors import BusinessError, ErrorCode
 from enums import OrderStatus
 from lineage import reads, TIER_L3
-from policy.vat_facts import VAT_GENERAL_DEFAULT_RATE, VAT_SMALL_SCALE_SYNDICATED_RATE
-from services.taxpayer_history import resolve_identity_record
+from policy.taxpayer_context import context_for_date, context_for_taxpayer_type
 
 
 def _raise_purchase_line_mismatch(item):
@@ -43,22 +42,21 @@ class FinanceEngine:
     def _vat_rate(taxpayer_type: str) -> Decimal:
         """按业务日期解析出的身份返回默认增值税率
 
-        注意：此方法仅提供默认税率，用于小规模纳税人销售价税分离的兜底场景。
+        身份段→税率的对应集中定义在 policy.taxpayer_context，
+        本方法不再自带 general/小规模分支（#83）。
         - 一般纳税人：默认 13%，但实际销售时以行项 item.tax_rate_l1 为准（支持 13%/9%/6% 多税率商品）
         - 小规模纳税人：法定征收率 3%（减按 1% 征收的优惠在 AccountingEngine.calculate_vat 中处理）
         """
-        return (VAT_GENERAL_DEFAULT_RATE.value if taxpayer_type == "general"
-                else VAT_SMALL_SCALE_SYNDICATED_RATE.value)
+        return context_for_taxpayer_type(taxpayer_type).default_vat_rate
 
     @reads("TaxpayerTypeHistory.taxpayer_type_l3", tier=TIER_L3, source="policy")
     def _account_config(self, business_date) -> dict:
         """按业务日期解析纳税人身份；无法判定时抛错，调用方不得生成凭证。"""
-        identity = resolve_identity_record(self.db, self.account, business_date)
-        taxpayer_type = identity["taxpayer_type_l3"]
+        context = context_for_date(self.db, self.account, business_date)
         return {
-            "enable_vat_deduction": taxpayer_type == "general",
-            "taxpayer_type": taxpayer_type,
-            "vat_rate": self._vat_rate(taxpayer_type),
+            "enable_vat_deduction": context.enable_vat_deduction,
+            "taxpayer_type": context.taxpayer_type,
+            "vat_rate": context.default_vat_rate,
         }
 
     def _purchase_invoice(self, order):

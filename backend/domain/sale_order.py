@@ -17,6 +17,8 @@ VALID_TRANSITIONS: dict[str, set[str]] = {
     OrderStatus.PENDING:   {OrderStatus.COMPLETED, OrderStatus.CANCELLED},
     OrderStatus.COMPLETED: {OrderStatus.CANCELLED},
     OrderStatus.CANCELLED: {OrderStatus.COMPLETED},  # 恢复操作：cancelled → completed
+    # #83：未来日期挂起单据到期确认后 completes，或到期前放弃（取消）。
+    OrderStatus.SUSPENDED: {OrderStatus.COMPLETED, OrderStatus.CANCELLED},
 }
 
 # ── 行项值对象 ──────────────────────────────────────────────

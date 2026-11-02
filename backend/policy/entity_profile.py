@@ -10,6 +10,7 @@ from typing import Optional, TYPE_CHECKING
 
 from errors import BusinessError, ErrorCode
 from lineage import reads, TIER_L3
+from policy.taxpayer_context import context_for_taxpayer_type
 from services.taxpayer_history import resolve_historical_taxpayer_type
 
 if TYPE_CHECKING:
@@ -33,11 +34,18 @@ def resolve_taxpayer_type_by_date(account: "Account", db: "Session", ref_date: d
 
 @reads("Account.taxpayer_type_l3", tier=TIER_L3, source="policy")
 def vat_deduction_enabled(account: "Account") -> bool:
-    """下单前按账本当前身份判断进项抵扣资格；凭证过账仍按业务日期解析。"""
+    """下单前按账本当前身份判断进项抵扣资格；凭证过账仍按业务日期解析。
+
+    身份段与抵扣口径的对应关系集中定义在 policy.taxpayer_context，
+    本函数只做取数，不在调用点另写 `== "general"`（#83）。
+    """
     if account is None:
         raise BusinessError(code=ErrorCode.VALIDATION_ERROR,
                             data={"details": "账本信息缺失，无法判断进项税抵扣资格"})
-    return account.taxpayer_type_l3 == "general"
+    from enums import TaxpayerType
+    return context_for_taxpayer_type(
+        account.taxpayer_type_l3 or TaxpayerType.SMALL_SCALE
+    ).enable_vat_deduction
 
 
 def build_profile(account: "Account", ref_date: Optional[date] = None,

@@ -659,9 +659,13 @@ def update_account(account_id: int, body: schemas.AccountUpdate, db: Session = D
     return account
 
 
+# 身份维护接口的账号作用域策略：本系统为本地单用户部署，路径 {account_id}
+# 即被操作的账本本身，不在路由层校验“调用者身份与路径账本一致”。数据隔离靠
+# 每个服务调用显式传 account_id（查询与写入都带 account_id 过滤）。若将来支持
+# 多用户，跨账号拒绝必须加在这一层，不能只依赖前端传参。
 @app.get("/api/accounts/{account_id}/taxpayer-identities")
 def list_taxpayer_identities(account_id: int, db: Session = Depends(get_db)):
-    """列出账本全部身份记录（含未确认与已被更正）。"""
+    """列出账本全部身份记录（含未确认与已被更正）。作用域：路径 account_id 即账本。"""
     from services.taxpayer_history import list_identity_records
     return list_identity_records(db, account_id)
 
@@ -669,7 +673,7 @@ def list_taxpayer_identities(account_id: int, db: Session = Depends(get_db)):
 @app.post("/api/accounts/{account_id}/taxpayer-identities/{record_id}/confirm")
 def confirm_taxpayer_identity(account_id: int, record_id: int,
                               db: Session = Depends(get_db)):
-    """确认未确认的身份记录，并按今天重算账本当前纳税人类型。"""
+    """确认未确认的身份记录，并按今天重算账本当前纳税人类型。作用域：路径 account_id 即账本。"""
     from services.taxpayer_history import confirm_identity_record
     with unit_of_work(db):
         record = confirm_identity_record(db, record_id, account_id=account_id)
@@ -693,7 +697,7 @@ def confirm_taxpayer_identity(account_id: int, record_id: int,
 def correct_taxpayer_identity(account_id: int, record_id: int,
                               body: schemas.TaxpayerIdentityCorrectionCreate,
                               db: Session = Depends(get_db)):
-    """更正身份记录：追加已确认记录并标记旧记录被取代，不改旧记录内容。"""
+    """更正身份记录：追加已确认记录并标记旧记录被取代，不改旧记录内容。作用域：路径 account_id 即账本。"""
     from services.taxpayer_history import correct_identity_record
     with unit_of_work(db):
         record = correct_identity_record(
