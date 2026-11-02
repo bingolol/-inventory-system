@@ -99,8 +99,8 @@ def test_apply_over_74be3b76_baseline_closes_cards_without_rewriting_history(db,
     counts = apply_catalog(db, catalog)
     db.commit()
     assert counts == {
-        'inserted': 10, 'updated': 9, 'unchanged': 205,
-        'gaps_inserted': 1, 'gaps_updated': 0, 'gaps_unchanged': 32,
+        'inserted': 11, 'updated': 9, 'unchanged': 205,
+        'gaps_inserted': 0, 'gaps_updated': 0, 'gaps_unchanged': 32,
         'gaps_deleted': 3,
     }
     assert check_catalog(db, catalog) == []
@@ -129,10 +129,17 @@ def test_apply_over_74be3b76_baseline_closes_cards_without_rewriting_history(db,
         assert (closed.status, closed.effective_to, closed.learning_card) == (
             'superseded', '2026-11-01', None)
 
+    v2_4001 = rows[('ACC-GL-4001', 2)]
+    assert (v2_4001.status, v2_4001.effective_from) == ('active', '2026-11-02')
+    assert v2_4001.supersedes_id == rows[('ACC-GL-4001', 1)].id
+    assert '生产成本' in v2_4001.body
+    assert '资本公积' not in v2_4001.title
+    assert v2_4001.learning_card
+
     again = apply_catalog(db, catalog)
     db.commit()
     assert again == {
-        'inserted': 0, 'updated': 0, 'unchanged': 224,
-        'gaps_inserted': 0, 'gaps_updated': 0, 'gaps_unchanged': 33,
+        'inserted': 0, 'updated': 0, 'unchanged': 225,
+        'gaps_inserted': 0, 'gaps_updated': 0, 'gaps_unchanged': 32,
         'gaps_deleted': 0,
     }

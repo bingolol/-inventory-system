@@ -1562,6 +1562,79 @@ rules:
   links:
   - target_type: account
     target_key: '4001'
+- rule_id: ACC-GL-4001
+  version: 2
+  domain: accounting
+  scope: global
+  title: 科目4001 生产成本
+  body: >-
+    本系统使用科目 4001（account_codes.PRODUCTION_COST）核算项目成本归集中转，
+    不是原账套"4001 资本公积"的延续（同号不同义让号，#164 将资本公积迁至附录编号 3002 后释放）。
+    工业性生产成本按《小企业会计准则》附录核算；按基本生产成本/辅助生产成本明细核算。
+    项目领用：借 4001 / 贷 1403（原材料）或 1405（库存商品），领用成本取移动加权（见 docs/adr/0007）。
+    完工结转：借 6401（主营业务成本）/ 贷 4001，项目完工一次结转，幂等+冲红对称。
+    外包安装费与一次性临时工人工不进存货，直接挂 ProjectCostEntry，借 4001。
+    4001 不在月结损益结转清单（INCOME_CODES/EXPENSE_CODES），月结不会误结转。
+    未完工借方余额在资产负债表存货类列示：「存货」行（会小企01表第9行）与「在产品」行（第9.1行）均取 4001 期末借方余额。
+  conditions: {}
+  effective_from: '2026-11-02'
+  supersedes_version: 1
+  status: active
+  verification_status: verified
+  verification_note: >-
+    同号不同义让号：v1「科目4001 资本公积」是旧账套对 4001 的用法，#164 将资本公积迁至附录编号 3002 后 v1 关闭；
+    v2「科目4001 生产成本」是附录成本类 4001 的原始编号，两者科目性质完全不同，不是同一科目改口径。
+    原文核实：2026-11-02 经 policy.mofcom.gov.cn clawContent?id=2909 核对《小企业会计准则》附录
+    "一、本科目核算小企业进行工业性生产发生的各项生产成本"；
+    "二、本科目可按照基本生产成本和辅助生产成本进行明细核算"；
+    "四、本科目期末借方余额，反映小企业尚未加工完成的在产品成本"；
+    与主链接 kjs.mof.gov.cn/zhengcefabu/201111/t20111107_605525.htm 同属财会〔2011〕17号附录。
+  examples:
+  - 项目领用原材料：借 4001 生产成本 / 贷 1403 原材料，金额取 InventoryEngine 移动加权成本。
+  - 项目完工结转：借 6401 主营业务成本 / 贷 4001 生产成本，幂等，已结转不重复。
+  common_errors:
+  - 将 4001 当作旧账套的资本公积（同号不同义让号，资本公积已迁至 3002）
+  - 月结损益结转时误将 4001 加入 EXPENSE_CODES 清单（4001 不在结转清单，未完工项目余额应保留）
+  - 完工结转时不检查 4001 余额，导致结转为 0 或结转过后还有余额
+  learning_card:
+    definition: >-
+      科目 4001 生产成本（PRODUCTION_COST）核算小企业工业性生产发生的各项生产成本；
+      本系统兼作项目成本归集中转，项目领用先进 4001，完工后结转 6401。
+    judge_points: >-
+      项目硬件领用时适用：借 4001 / 贷 1403 或 1405；
+      外包安装费或临时工人工直接挂 ProjectCostEntry 时借 4001；
+      完工结转时借 6401 / 贷 4001，须先核实 4001 余额与归集行合计一致；
+      期末 4001 借方余额反映未完工在产品成本，在 BS 存货类列示，不参与月结损益结转。
+    common_errors:
+    - 将 4001 误当作资本公积（旧账套同号不同义，资本公积已迁至 3002）
+    - 月结时误将 4001 纳入损益结转清单，把未完工项目成本清零
+    - 完工结转时绕过 4001，直接借 6401 / 贷 1403，导致项目成本归集记录断链
+    impact: >-
+      影响资产负债表「存货」行（会小企01表第9行）和「在产品」明细；
+      结转时影响利润表「主营业务成本」（会小企02表第3行）；
+      错误清零未完工项目余额会低估存货资产、虚增当期成本。
+  sources:
+  - source_type: regulation
+    title: 《小企业会计准则》（财会〔2011〕17号）附录 会计科目和主要账务处理 · 成本类 4001 生产成本
+    document_no: 财会〔2011〕17号
+    url: https://kjs.mof.gov.cn/zhengcefabu/201111/t20111107_605525.htm
+    publish_date: '2011-11-07'
+    review_date: '2026-11-02'
+    excerpt: >-
+      一、本科目核算小企业进行工业性生产发生的各项生产成本。二、本科目可按照基本生产成本和辅助生产成本进行明细核算。
+      四、本科目期末借方余额，反映小企业尚未加工完成的在产品成本。（经 policy.mofcom.gov.cn clawContent?id=2909 核对原文）
+    is_primary: true
+  - source_type: regulation
+    title: docs/adr/0007-项目成本归集两条线.md
+    document_no: ''
+    url: ''
+    publish_date: '2026-11-01'
+    review_date: '2026-11-02'
+    excerpt: 项目领用 借4001/贷1403或1405；完工结转 借6401/贷4001；4001不在月结损益结转清单；BS 存货类行取 4001 借方余额。
+    is_primary: false
+  links:
+  - target_type: account
+    target_key: '4001'
 - rule_id: ACC-GL-3002
   version: 1
   domain: accounting
