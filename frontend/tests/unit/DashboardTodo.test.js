@@ -57,3 +57,28 @@ it('切换事项时清空前一事项原因及期限确认', async () => {
   expect(wrapper.get('input[type="checkbox"]').element.checked).toBe(false)
   wrapper.unmount()
 })
+
+it('内容漂移导致确认期限失效时，界面明确写出决定已失效', async () => {
+  getBusinessTodos.mockResolvedValue({ items: [
+    { key: 'intake:7', title: '资料 #7 · 虚构发票.pdf', reason: '缺少：确认的含税金额',
+      status: 'pending_confirmation', base_status: 'pending_confirmation', decision_stale: true,
+      source: {}, taxpayer_identity: { type: 'unverified' },
+      deadline: { status: 'unverified', due_on: null, source: '期限来源待核实', overdue: null },
+      decision_history: [{ revision: 1, action: 'set_deadline', reason: '按通知核对期限' }],
+    },
+    { key: 'intake:8', title: '资料 #8 · 暂缓未失效.pdf', reason: '缺少：产品明细',
+      status: 'deferred', base_status: 'pending_confirmation', decision_stale: false,
+      source: {}, taxpayer_identity: { type: 'unverified' },
+      deadline: { status: 'unverified', due_on: null, source: '期限来源待核实', overdue: null },
+      decision_history: [{ revision: 1, action: 'defer', reason: '等资料' }],
+    },
+  ], active_count: 1 })
+  const { wrapper } = render()
+  await flushPromises()
+  const staleRow = wrapper.find('[data-task-key="intake:7"]')
+  expect(staleRow.text()).toContain('该决定因内容变化失效')
+  expect(staleRow.find('[role="alert"]').attributes('class')).toContain('todo-stale')
+  // 暂缓被正常认领时不得出现失效提示（#74 的另一种情形）
+  expect(wrapper.find('[data-task-key="intake:8"]').text()).not.toContain('该决定因内容变化失效')
+  wrapper.unmount()
+})

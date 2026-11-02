@@ -272,6 +272,10 @@ SMALL_MICRO_INCOME_TAX_TYPES = (TaxpayerType.SMALL_SCALE, TaxpayerType.SMALL_MIC
 EXPENSE_CATEGORIES_WITHOUT_TAX_DETAIL = ["房租", "水电", "工资", "材料", "办公用品", "运费"]
 # 不走「费用支出」收件通道的类别：工资与税金由各自入口入账
 INTAKE_EXCLUDED_EXPENSE_CATEGORIES = ["工资", "税金及附加", "所得税"]
+# 待办决定里"低后果意图"子集（#74）：暂缓/恢复只表达用户当下的处理顺序，
+# 不改变任何业务事实，所以按稳定身份 task_key 认领；确认期限等高后果决定继续按内容
+# 指纹相等认领。业务代码不得再散写 ('defer', 'resume')（护栏 G-33，单一真相源原则 §2.8）。
+TODO_INTENT_ACTIONS = ('defer', 'resume')
 
 # 个人垫付借方科目白名单（创建垫付时 debit_account_code 只能取这里）
 # 含义：垫付的资金被用于什么用途 → 决定借方科目

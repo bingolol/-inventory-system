@@ -2,6 +2,61 @@ import { test, expect } from '@playwright/test'
 import { loadIsolatedRuntime } from '../support/isolated-runtime.js'
 const runtime = loadIsolatedRuntime()
 
+test('待办分层认领：暂缓扛住内容漂移，已确认期限漂移后明确失效', async ({ page }) => {
+  await page.goto('/')
+  const token = await page.evaluate(() => localStorage.getItem('auth_access_token'))
+  const base = { 'X-Instance-ID': runtime.identity.instance_id, 'X-Account-ID': String(runtime.account_id),
+    'X-Operator': 'user', Authorization: `Bearer ${token}` }
+  const uploaded = await page.request.post(`${runtime.backend_url}/api/intakes/upload`, { headers: base,
+    multipart: { file: { name: '虚构分层认领.pdf', mimeType: 'application/pdf', buffer: Buffer.from('%PDF-fictional-claim-layering') } } })
+  expect(uploaded.status()).toBe(200)
+  const intakeId = (await uploaded.json()).id
+  const factsUrl = `${runtime.backend_url}/api/intakes/${intakeId}/business/facts`
+  const saveFacts = async (changes, revision) => page.request.patch(factsUrl, { headers: base,
+    data: { expected_revision: revision, changes } })
+  expect((await saveFacts({ business_kind: 'purchase', purpose: 'materials', actual_date: '2026-09-28',
+    delivery_completed: true }, 0)).status()).toBe(200)
+
+  const task = async () => {
+    const listing = await page.request.get(`${runtime.backend_url}/api/business-todos?as_of=2026-10-24`, { headers: base })
+    expect(listing.status()).toBe(200)
+    return (await listing.json()).items.find(row => row.key === `intake:${intakeId}`)
+  }
+  const row = page.getByTestId('business-todos').locator(`[data-task-key="intake:${intakeId}"]`)
+  await page.reload()
+  await expect(row).toContainText('待确认')
+
+  // 低后果：暂缓之后继续补事实，决定必须还在（#74 的原始故障形态）
+  let current = await task()
+  expect((await page.request.post(`${runtime.backend_url}/api/business-todos/decision`, { headers: base,
+    data: { key: current.key, as_of: '2026-10-24', expected_fingerprint: current.fingerprint,
+      expected_revision: current.decision_revision, action: 'defer', reason: '虚构：等资料回话' } })).status()).toBe(200)
+  expect((await saveFacts({ description: '虚构：供应商回话后再核' }, 1)).status()).toBe(200)
+  await page.reload()
+  await expect(row).toContainText('暂缓处理')
+  await expect(row).not.toContainText('该决定因内容变化失效')
+
+  // 高后果：已确认的缴款期限在内容漂移后必须失效并可见，不能被一起放宽
+  current = await task()
+  expect((await page.request.post(`${runtime.backend_url}/api/business-todos/decision`, { headers: base,
+    data: { key: current.key, as_of: '2026-10-24', expected_fingerprint: current.fingerprint,
+      expected_revision: current.decision_revision, action: 'resume', reason: '虚构：恢复后确认期限' } })).status()).toBe(200)
+  current = await task()
+  expect((await page.request.post(`${runtime.backend_url}/api/business-todos/decision`, { headers: base,
+    data: { key: current.key, as_of: '2026-10-24', expected_fingerprint: current.fingerprint,
+      expected_revision: current.decision_revision, action: 'set_deadline', reason: '虚构：按通知核对期限',
+      deadline: { due_on: '2026-10-26', source: '虚构缴款通知第1页；用户明确确认', confirmed: true,
+        tax_kind: current.tax_kind, period_start: current.period_start, period_end: current.period_end,
+        taxpayer_type: current.taxpayer_identity.type } } })).status()).toBe(200)
+  await page.reload()
+  await expect(row).toContainText('2026-10-26')
+  expect((await saveFacts({ description: '虚构：补一句说明，金额与期限未变' }, 2)).status()).toBe(200)
+  await page.reload()
+  await expect(row).toContainText('该决定因内容变化失效')
+  await expect(row).toContainText('期限：待核实')
+  await page.getByTestId('business-todos').screenshot({ path: `${runtime.output_dir}/business-todos-stale.png`, animations: 'disabled' })
+})
+
 test('待办支持暂缓、刷新、可信来源展示与查询失败重试', async ({ page }) => {
   await page.goto('/')
   const token = await page.evaluate(() => localStorage.getItem('auth_access_token'))
