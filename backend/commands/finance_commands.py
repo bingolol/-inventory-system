@@ -122,7 +122,7 @@ class CreateOpeningBalanceHandler(CommandHandler):
         post_journal(db, cmd.account_id, EntityType.OPENING_BALANCE.value, {
             "lines": lines,
             "date": cmd.date,
-            "source_model": "opening_balance",
+            "source_model": EntityType.OPENING_BALANCE.value,
             "source_id": opening_balance.id,
         })
 
@@ -279,7 +279,7 @@ class UpdateOpeningBalanceHandler(CommandHandler):
         post_journal(db, cmd.account_id, EntityType.OPENING_BALANCE.value, {
             "lines": lines,
             "date": new_date,
-            "source_model": "opening_balance",
+            "source_model": EntityType.OPENING_BALANCE.value,
             "source_id": new_ob.id,
         })
 
@@ -399,7 +399,7 @@ class CreateCashFlowTransactionHandler(CommandHandler):
             "flow_category": cmd.flow_category,
             "counter_account": counter_account,
             "date": cmd.transaction_date,
-            "source_model": "cash_flow",
+            "source_model": EntityType.CASH_FLOW.value,
             "source_id": transaction.id,
         })
 
@@ -487,7 +487,7 @@ class UpdateCashFlowTransactionHandler(CommandHandler):
             "flow_category": transaction.flow_category_l2,
             "counter_account": counter_account,
             "date": transaction.transaction_date_l1.strftime("%Y-%m-%d"),
-            "source_model": "cash_flow",
+            "source_model": EntityType.CASH_FLOW.value,
             "source_id": transaction.id,
         })
 

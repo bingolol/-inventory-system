@@ -33,9 +33,10 @@
     G-31 散写科目字面量（backend 生产，排除 account_codes.py 本体；编码集合从
          account_codes.py 的 CHART_OF_ACCOUNTS 解析；pattern="^(6601|6301)$"
          形态的科目候选集同样拦截，#128）
-    G-32 散写实体类型字符串（业务关键子集 12 键，口径 A；集合从 operation_result.py
-         的 EntityType 解析；pattern 候选集同样拦截；Literal/f-string/文档字符串豁免，
-         #129；#164 纳入 project_cost_entry——C2/C3 归集命令引用归集行的高频消费键）
+    G-32 散写实体类型字符串（值集合从 operation_result.py 的 EntityType 全成员派生，口径 A；
+          实体字段清单见 _G32_ENTITY_FIELDS；pattern 候选集同样拦截；
+          Literal/f-string/文档字符串豁免，#129；#164 纳入 project_cost_entry——
+          C2/C3 归集命令引用归集行的高频消费键；related_entity_type 同属实体字段）
     G-33 散写枚举集合抄本（backend 生产 + mcp_server + frontend/src；判据固定在
          「≥2 项且全部来自 backend/enums.py 同一集合」的抄本上——list/tuple/set
          字面量、^(a|b|c)$ 校验正则候选集、前端下拉选项数组与 <el-option> 字面量组。
@@ -542,12 +543,23 @@ def _detect_g31(rel: str, tree: ast.Module):
 
 # 口径 A（#149）：值集合从 EntityType 全成员 AST 派生，不再维护手写业务键子集。
 # 全量派生会包含 product/supplier/customer 等常见词，所以判据必须带上下文：
-# 字典键/下标（posted["invoice"]）、非实体字段的关键字参数、目标不含实体字段的
-# 赋值都不算实体类型散写；比较、实体字段关键字参数、集合/列表、聚合调用里的
-# 字符串才按实体键拦。
+# 下标（posted["invoice"]）、非实体字段的关键字参数、目标不含实体字段的
+# 赋值都不算实体类型散写；比较、实体字段关键字参数、字典里实体字段的值、
+# 集合/列表、聚合调用里的字符串才按实体键拦。
+#
+# related_entity_type 与 source_type 同属 EntityType 的消费字段（models 里
+# Receipt/Payment/BankTransaction 都用它挂实体），bank 引擎、冲红、项目归集与
+# 垫付命令都以关键字参数传它；漏登记时该形态零命中（OCR 审查 M2，2026-11-02）。
+# move_type（凭证类型，models_finance.AccountMove 列）与 subject_type（业务事实
+# 挂载对象）同理，是 EntityType 值的另一处消费字段（OCR 审查同族，2026-11-03）。
 _G32_ENTITY_FIELDS = frozenset({
     "source_model", "source_type", "business_kind", "entity_type", "entity", "source",
+    "related_entity_type", "move_type", "subject_type",
 })
+
+# 字典键：实体字段本身，以及 OperationLog.business_source 约定的 'model' 键
+# （product_commands 用它记来源实体，值是 EntityType 成员值）。
+_G32_ENTITY_DICT_KEYS = _G32_ENTITY_FIELDS | {"model"}
 
 
 @lru_cache(maxsize=None)
@@ -569,11 +581,19 @@ def _entity_key_values() -> frozenset[str]:
 
 
 def _g32_context_exempt(node: ast.Constant, holder: ast.AST | None) -> bool:
-    """字典键/下标、非实体字段关键字、目标不含实体字段的赋值不是实体类型散写。"""
+    """下标、非实体字段关键字、非实体字段的字典值、目标不含实体字段的赋值不是散写。
+
+    字典只豁免**键**：`{"entity_type": "invoice"}` 的键是 API/存储表面，
+    值是实体类型散写（OCR 审查 M3，2026-11-02）。
+    """
     if isinstance(holder, ast.Subscript) and holder.slice is node:
         return True
     if isinstance(holder, ast.Dict):
-        return True
+        if node in holder.keys:
+            return True
+        key = next((key for key, value in zip(holder.keys, holder.values) if value is node), None)
+        return not (isinstance(key, ast.Constant) and isinstance(key.value, str)
+                    and key.value in _G32_ENTITY_DICT_KEYS)
     if isinstance(holder, ast.keyword) and holder.arg not in _G32_ENTITY_FIELDS:
         return True
     if isinstance(holder, ast.Assign):
@@ -1905,7 +1925,7 @@ RULE_META_ENTRIES: tuple[RuleMeta, ...] = (
     RuleMeta("G-29", "金额/税额推导唯一入口：手写 /(1+税率)、乘除结果 quantize 无 rounding（#118 扩展到任意乘除）、前端推导公式", "error"),
     RuleMeta("G-30", "跨文件同名模块级测试：近似重复高危信号（review 级，须登记 allowlist.REVIEW_ACKNOWLEDGED）", "review"),
     RuleMeta("G-31", "backend 散写科目字面量与科目正则候选集，改用 account_codes 命名常量/派生 pattern（#128）", "error"),
-    RuleMeta("G-32", "backend 散写实体类型字符串与实体正则候选集（业务关键子集），改用 EntityType.X.value/派生 pattern（#129；#164 project_cost_entry；#165 project_issue；#166 project_transfer）", "error"),
+    RuleMeta("G-32", "backend 散写实体类型字符串与实体正则候选集（值集合从 EntityType 全成员派生），改用 EntityType.X.value/派生 pattern（#129；#164 project_cost_entry；#165 project_issue；#166 project_transfer；2026-11-02 审查补 related_entity_type 关键字参数与字典值形态、move_type/subject_type）", "error"),
     RuleMeta("G-33", "散写枚举集合抄本：≥2 项且全部来自同一 enums.py 集合的 list/tuple/set、校验正则候选集、前端下拉选项（#139）", "error"),
     RuleMeta("G-34", "合法值提示渲染：details 手拼合法值、消息里写死顿号清单抄本、f-string 内插集合常量（#144）", "error"),
     RuleMeta("G-35", "比较语境写死金额容差：abs(...) 与 Decimal 容差字面量比较，改用 utils.price 三档命名常量（#149）", "error"),
@@ -2020,7 +2040,7 @@ SCOPES = {
             "backend/ARCHIVE/", "backend/account_codes.py",
         ),
     ),
-    # G-32 拦散写实体类型字符串（业务关键子集）；operation_result.py 是真相源本体；
+    # G-32 拦散写实体类型字符串（值集合从 EntityType 全成员派生）；operation_result.py 是真相源本体；
     # account_codes.py 的账户类型分类（asset/expense/income…）与实体键在 "expense"
     # 上同名但属另一命名空间，一并排除。
     "python_entity_types": FileScope(

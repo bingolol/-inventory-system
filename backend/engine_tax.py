@@ -110,7 +110,7 @@ class TaxAccrualEngine:
                 post_journal(self.db, account_id, EntityType.VAT_TRANSFER_OUT.value, {
                     "amount": general_vat,
                     "date": close_dt,
-                    "source_model": "vat_transfer_out",
+                    "source_model": EntityType.VAT_TRANSFER_OUT.value,
                     "source_id": period_hash(period, "vat_xfer"),
                 })
                 logger.info(f"月结 {period} 转出未交增值税: {general_vat}")
@@ -145,7 +145,7 @@ class TaxAccrualEngine:
                 post_journal(self.db, account_id, EntityType.TAX_INCOME.value, {
                     "amount": r.delta_l2,
                     "date": close_dt,
-                    "source_model": "tax_income",
+                    "source_model": EntityType.TAX_INCOME.value,
                     "source_id": period_hash(period, "income"),
                 })
                 result_lines.append(f"所得税: +{r.delta_l2}")
@@ -154,7 +154,7 @@ class TaxAccrualEngine:
                 post_journal(self.db, account_id, EntityType.TAX_INCOME_REVERSAL.value, {
                     "amount": abs(r.delta_l2),
                     "date": close_dt,
-                    "source_model": "tax_income_reversal",
+                    "source_model": EntityType.TAX_INCOME_REVERSAL.value,
                     "source_id": period_hash(period, "income_rev"),
                 })
                 result_lines.append(f"所得税: -{abs(r.delta_l2)} (冲回)")
@@ -222,7 +222,7 @@ class TaxAccrualEngine:
                     post_journal(self.db, account_id, EntityType.VAT_EXEMPTION.value, {
                         "amount": exemption_amt,
                         "date": close_dt,
-                        "source_model": "vat_exemption",
+                        "source_model": EntityType.VAT_EXEMPTION.value,
                         "source_id": period_hash(period, "exemption"),
                     })
                     result_lines.append(f"增值税减免结转: {exemption_amt} → 营业外收入")

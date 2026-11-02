@@ -593,12 +593,27 @@ SAMPLES: dict[str, tuple[list[tuple[str, str]], list[tuple[str, str]]]] = {
              "from pydantic import Field\n\nORDER = Field(default=None, pattern=r\"^(?:sale_order|purchase_order)$\")\n"),
             # 归集台账引用键同样受拦（#164）
             ("backend/services/demo.py", "def rows(entries):\n    return [e for e in entries if e.source_type == \"project_cost_entry\"]\n"),
+            # related_entity_type 是 EntityType 的消费字段，关键字参数形态必须拦
+            # （OCR 审查 M2：漏登记时该形态零命中，backend 的 bank/冲红/归集调用点失防）
+            ("backend/commands/demo.py", "def bank(engine):\n    return engine.record_transaction(related_entity_type=\"invoice\")\n"),
+            # 字典里实体字段的**值**是散写；键（API/存储表面）才是豁免对象
+            # （OCR 审查 M3：整条 Dict 一刀切豁免，最自然的散写形态整类逃逸）
+            ("backend/commands/demo.py", "def voucher():\n    return {\"source_model\": \"year_close\", \"source_id\": 1}\n"),
+            # business_source 的 'model' 键按约定承载来源实体
+            ("backend/commands/demo.py", "def log():\n    return {\"model\": \"inventory_adjustment\", \"status\": \"posted\"}\n"),
+            # move_type（凭证类型）与 subject_type（业务事实挂载对象）同属消费字段
+            ("backend/commands/demo.py", "def approval():\n    move_type = \"inventory_loss_approved\"\n    return move_type\n"),
+            ("backend/services/demo.py", "def subject(subject_type):\n    return subject_type == \"product\"\n"),
         ],
         [
             # 消费真相源枚举成员
             ("backend/services/demo.py", "from operation_result import EntityType\n\ndef check(payment):\n    return payment.related_entity_type == EntityType.FIXED_ASSET.value\n"),
             # 归集台账引用走枚举成员（#164）
             ("backend/services/demo.py", "from operation_result import EntityType\n\ndef rows(entries):\n    return [e for e in entries if e.source_type == EntityType.PROJECT_COST_ENTRY.value]\n"),
+            # 关键字参数形态同样消费枚举成员，不拦
+            ("backend/commands/demo.py",
+             "from operation_result import EntityType\n\n"
+             "def bank(engine):\n    return engine.record_transaction(related_entity_type=EntityType.INVOICE.value)\n"),
             # 文档字符串提及实体名不是散写
             ("backend/crud/demo.py", "def doc():\n    \"\"\"purchase_order 的付款状态由付款记录与垫付明细决定。\"\"\"\n    return None\n"),
             # Literal[...] 类型标注元素是类型系统表面，豁免
@@ -607,6 +622,10 @@ SAMPLES: dict[str, tuple[list[tuple[str, str]], list[tuple[str, str]]]] = {
             ("backend/commands/demo.py", "def kind(row):\n    return row.kind == \"sale_return\"\n"),
             # 命令返回字典的键是 API 表面，不是实体类型散写（posted["invoice"]）
             ("backend/commands/demo.py", "def get(posted):\n    return posted[\"invoice\"]\n"),
+            # 字典的键是 API/存储表面，豁免；只有值受判
+            ("backend/commands/demo.py", "def keys():\n    return {\"invoice\": 1, \"payment\": 2}\n"),
+            # 非实体字段的字典值不拦（partner_type 是合作伙伴命名空间）
+            ("backend/commands/demo.py", "def row():\n    return {\"partner_type\": \"customer\", \"amount\": 1}\n"),
             # 账户类型分类（asset/expense/income）与实体键在 "expense" 上同名，属另一命名空间
             ("backend/engine_ledger.py", "def check(account):\n    return account.account_type.startswith(\"expense\")\n"),
             # pattern 由真相源派生常量传入，不手写候选集

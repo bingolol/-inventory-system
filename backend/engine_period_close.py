@@ -159,7 +159,7 @@ class PeriodCloseEngine:
             post_journal(self.db, account_id, EntityType.PERIOD_CLOSE.value, {
                 "lines": lines,
                 "date": close_dt,
-                "source_model": "period_close",
+                "source_model": EntityType.PERIOD_CLOSE.value,
                 "source_id": period_hash(period, EntityType.PERIOD_CLOSE.value),
             }, force=force)
             logger.info(f"损益结转 {period}: 收入={total_revenue_l1:.2f} 费用={total_expense:.2f} 净利润={net_profit:.2f}")
@@ -217,7 +217,7 @@ class PeriodCloseEngine:
         post_journal(self.db, account_id, EntityType.YEAR_CLOSE.value, {
             "lines": year_lines,
             "date": close_dt,
-            "source_model": "year_close",
+            "source_model": EntityType.YEAR_CLOSE.value,
             "source_id": period_hash(period, EntityType.YEAR_CLOSE.value),
         }, force=force)
 

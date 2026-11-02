@@ -310,7 +310,7 @@ def return_sale_order(db, account_id, operator, order_id, return_date, reason, i
         "tax_amount": tax_amount_ret,
         "cost_return": cost_return,
         "taxpayer_type": taxpayer_type,
-        "source_model": "sale_return",
+        "source_model": EntityType.SALE_RETURN.value,
         "source_id": return_id,
         "date": return_date,
     })
