@@ -13,11 +13,13 @@ from events import emit
 from commands.base import Command, CommandHandler
 from crud.base import gen_order_no as _generate_order_no
 from crud.products import get_product
-from crud.orders import get_purchase_order
+from crud.orders import get_purchase_order, get_first_purchase_stock_move
+from accounting_engine import AccountingEngine
 from utils import _d
 from errors import BusinessError, ErrorCode, legal_values_text
 from account_codes import INVENTORY_ACCOUNT_CODES
 from utils import Q2
+from utils.price import with_tax_from
 from engine_inventory import InventoryEngine
 from engine_finance import FinanceEngine
 from lineage import reads, writes, TIER_L1, TIER_L3
@@ -26,11 +28,12 @@ from services.payable_status import snapshot as payable_snapshot
 from services.return_allocation import allocate_return
 from operation_result import EntityType
 
+_accounting = AccountingEngine()
+
 
 def return_purchase_order(db, account_id, operator, order_id, return_date, reason, items):
     """采购退货 — 提取自 ReturnPurchaseOrderHandler"""
     from finance_integration import post_journal
-    StockMove = models.StockMove
 
     order = get_purchase_order(db, account_id, order_id)
     if not order:
@@ -112,32 +115,22 @@ def return_purchase_order(db, account_id, operator, order_id, return_date, reaso
             raise BusinessError(code=ErrorCode.VALIDATION_ERROR,
                 data={"details": "退货时商品数量为0或负数", "product_id": pid, "quantity": str(orig_qty)})
 
-        original_move = db.query(StockMove).filter(
-            StockMove.account_id == account_id,
-            StockMove.source_type == EntityType.PURCHASE_ORDER.value,
-            StockMove.source_id == order.id,
-            StockMove.product_id == pid,
-            StockMove.quantity_l1 > 0,
-        ).order_by(StockMove.id).first()
-        if original_move and Decimal(str(original_move.quantity_l1)) > 0:
-            original_cost = Decimal(str(original_move.total_cost_l2)).copy_abs()
-        elif enable_vat_deduction:
-            original_cost = Decimal(str(orig_item.total_price_l1)).copy_abs()
-        elif orig_item.amount_with_tax_l1 is not None:
-            original_cost = Decimal(str(orig_item.amount_with_tax_l1)).copy_abs()
-        elif len(order.items) == 1:
-            original_cost = (Decimal(str(orig_item.total_price_l1))
-                             + Decimal(str(order.tax_amount_l1 or 0))).copy_abs()
-        else:
-            original_cost = Decimal(str(orig_item.total_price_l1)).copy_abs()
+        original_move = get_first_purchase_stock_move(db, account_id, order.id, pid)
+        original_cost = _accounting.purchase_original_line_cost(
+            movement_cost=(original_move.total_cost_l2 if original_move else None),
+            line_net=orig_item.total_price_l1,
+            line_gross=orig_item.amount_with_tax_l1,
+            header_gross=order.total_price_l1,
+            line_count=len(order.items),
+            enable_vat_deduction=enable_vat_deduction,
+            product_id=pid,
+        )
 
         if enable_vat_deduction:
             line_tax = resolve_line_tax(
                 orig_item.tax_amount_l1,
                 line_count=len(order.items),
-                header_tax=(order.tax_amount_l1
-                            if order.tax_amount_l1 is not None
-                            else Decimal("0")),
+                header_tax=order.tax_amount_l1,
             )
             original_tax = line_tax.copy_abs()
         else:
@@ -179,7 +172,7 @@ def return_purchase_order(db, account_id, operator, order_id, return_date, reaso
                 total_cost_override=inventory_cost_ret,
             )
 
-        gross_ret = (inventory_cost_ret + tax_ret).quantize(Q2)
+        gross_ret = with_tax_from(inventory_cost_ret, tax_ret)
         total_inventory_cost += inventory_cost_ret
         total_tax_ret += tax_ret
         total_gross_ret += gross_ret

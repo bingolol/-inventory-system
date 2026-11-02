@@ -309,11 +309,11 @@ Rule(
     name="报税数据源单一(发票汇总,禁硬编码)",
     source="BR-1;BR-4;单一真相源原则 §2.2",
     trigger="增值税申报(calculate_vat, generate_vat_declaration)",
-    expected_chain="L1(Invoice.tax_amount_l1, InvoiceItem.tax_rate_l1) + L3(Account.taxpayer_type_l3) → L2(AccountingEngine.calculate_vat 输出)",
+    expected_chain="L1(Invoice.tax_amount_l1, InvoiceItem.tax_rate_l1) + L3(TaxpayerTypeHistory 按业务日期解析的身份) → L2(AccountingEngine.calculate_vat 输出)",
     invariants=[
         "销项税额 = Σ(Invoice.tax_amount_l1 WHERE direction=OUT)",
         "进项税额 = Σ(Invoice.tax_amount_l1 WHERE direction=IN AND certified AND special)",
-        "税率从 Account.taxpayer_type_l3 推导或 InvoiceItem.tax_rate_l1 读取",
+        "身份段按业务日期由 TaxpayerTypeHistory 解析，不读 Account.taxpayer_type_l3 当前快照；税率另从 InvoiceItem.tax_rate_l1 读取",
     ],
     prohibited=[
         "total_revenue_l1 × Decimal('0.13') 硬编码估算销项税",
@@ -324,7 +324,7 @@ Rule(
     related_fields=[
         "Invoice.tax_amount_l1",
         "InvoiceItem.tax_rate_l1",
-        "Account.taxpayer_type_l3",
+        "TaxpayerTypeHistory.taxpayer_type_l3",
     ],
 )
 

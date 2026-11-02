@@ -117,7 +117,8 @@ class TestAccountTypeUpdate:
         before = _history(db, account_id)
         response = client.put(f'/api/accounts/{account_id}', json={
             'name': '虚构改名', 'taxpayer_type': current_type,
-            'effective_date': '2027-01-01', 'basis': '未变更'}, headers=headers())
+            'effective_date': (date.today() + timedelta(days=30)).isoformat(),
+            'basis': '未变更'}, headers=headers())
         assert response.status_code == 200, response.text
         assert len(_history(db, account_id)) == len(before)
 

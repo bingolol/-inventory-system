@@ -21,6 +21,7 @@ from engine_finance import FinanceEngine
 from enums import OrderStatus, OrderType, PaymentMethod, PaymentStatus
 from errors import BusinessError, ErrorCode
 from events import emit
+from policy.business_date import is_future_business_date
 from policy.entity_profile import vat_deduction_enabled
 from rules import enforce_rules
 from utils import _d, Q2
@@ -104,7 +105,7 @@ class SaleIntakeAdapter(OrderIntakeAdapter):
             "order_type": OrderType.RETAIL,
             "payment_status": kwargs.get("payment_status", PaymentStatus.UNPAID),
             "has_invoice_l1": kwargs.get("has_invoice", True),
-            "status": self.initial_status,
+            "status": kwargs.get("initial_status", self.initial_status),
             "notes": notes,
             "image_url": image_url,
             "auto_generated_from": kwargs.get("auto_generated_from"),
@@ -157,7 +158,7 @@ class PurchaseIntakeAdapter(OrderIntakeAdapter):
             "input_tax_deducted_l1": kwargs.get('input_tax_deducted'),
             "order_type": OrderType.RETAIL,
             "payment_method": kwargs.get("payment_method", PaymentMethod.COMPANY),
-            "status": self.initial_status,
+            "status": kwargs.get("initial_status", self.initial_status),
             "notes": notes,
             "image_url": image_url,
             "auto_generated_from": kwargs.get("auto_generated_from"),
@@ -237,6 +238,8 @@ class OrderIntake:
         # 材料必须先重分类为库存商品才能销售，不能用销售绕过分类护栏。
         require_inventory_classification(codes, quantities, type_kwargs.get('inventory_account_code') or INVENTORY_GOODS)
         date_value = self._parse_date(business_date)
+        # #83：未来业务日期允许录入，但单据挂起；不得静默把日期改成今天。
+        suspended = is_future_business_date(date_value)
         if order_no is None:
             order_no = gen_order_no(db, self.adapter.order_prefix, date_value)
 
@@ -250,6 +253,8 @@ class OrderIntake:
                 image_url=image_url,
                 tax_amount=tax_amount,
                 auto_generated_from=auto_generated_from,
+                initial_status=(OrderStatus.SUSPENDED if suspended
+                                else self.adapter.initial_status),
                 **type_kwargs,
             ),
         )
@@ -304,14 +309,22 @@ class OrderIntake:
         order.tax_amount_l1 = resolved_tax
         db.flush()
 
-        self.adapter.apply_status_transition(order)
-        db.flush()
-
-        log_detail = (
-            f"创建{self.adapter.order_type_label} {order_no}: {len(items)}项商品, 总价={order.total_price_l1}"
-            if not auto_generated_from
-            else f"发票 {auto_generated_from} 自动生成{self.adapter.order_type_label} {order_no}: 价税合计={order.total_price_l1}, 税额={order.tax_amount_l1}"
-        )
+        if suspended:
+            # 挂起单据不转完成态：库存/凭证 handler 会据 status 早退，
+            # 后置准则校验也不执行（本期没有该单据的凭证，执行会误报）。
+            log_detail = (
+                f"发票 {auto_generated_from} 自动生成{self.adapter.order_type_label} {order_no}: "
+                f"业务日期 {date_value.date()} 为未来日期，单据挂起，不参与本期出数，"
+                f"到期后需人工确认"
+            )
+        else:
+            self.adapter.apply_status_transition(order)
+            db.flush()
+            log_detail = (
+                f"创建{self.adapter.order_type_label} {order_no}: {len(items)}项商品, 总价={order.total_price_l1}"
+                if not auto_generated_from
+                else f"发票 {auto_generated_from} 自动生成{self.adapter.order_type_label} {order_no}: 价税合计={order.total_price_l1}, 税额={order.tax_amount_l1}"
+            )
 
         # adapter 决定是否扣减库存（销售单专用）
         deduct_inventory = type_kwargs.get("deduct_inventory", True)
@@ -321,7 +334,8 @@ class OrderIntake:
             log_action="create", log_detail=log_detail,
         )
 
-        self.adapter.post_create_checks(db=db, account_id=account_id, order=order, date_value=date_value)
+        if not suspended:
+            self.adapter.post_create_checks(db=db, account_id=account_id, order=order, date_value=date_value)
 
         db.flush()
         return order

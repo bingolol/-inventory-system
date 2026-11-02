@@ -1,27 +1,21 @@
-"""退货累计分摊（#104）：每次金额 = 累计应冲回 − 以前已冲回。"""
-from decimal import Decimal, ROUND_HALF_UP
+"""退货累计分摊（#104）：每次金额 = 累计应冲回 − 以前已冲回。
+
+金额计算统一走 AccountingEngine；本模块只负责取历史分摊、幂等和落库。
+"""
+from decimal import Decimal
 from typing import Optional
 
 from sqlalchemy.orm import Session
 
 import models
+from accounting_engine import AccountingEngine
 from errors import BusinessError, ErrorCode
-from utils import Q2
 
 
 def _d(value) -> Decimal:
     if value is None:
         return Decimal("0")
     return value if isinstance(value, Decimal) else Decimal(str(value))
-
-
-def cumulative_target(original_total, original_quantity, cumulative_quantity) -> Decimal:
-    original_total = _d(original_total)
-    original_quantity = _d(original_quantity)
-    cumulative_quantity = _d(cumulative_quantity)
-    if original_quantity <= 0:
-        return Decimal("0.00")
-    return (original_total * cumulative_quantity / original_quantity).quantize(Q2, rounding=ROUND_HALF_UP)
 
 
 def _prior_from_reversal_moves(db: Session, account_id: int, order_type: str,
@@ -103,9 +97,23 @@ def allocate_return(
             )},
         )
 
-    target_cost = cumulative_target(original_cost, original_quantity, cumulative_quantity)
+    engine = AccountingEngine()
     prior_cost = _d(prior["cost"])
-    current_cost = (target_cost - prior_cost).quantize(Q2)
+    if prior["tax"] is None:
+        prior_tax = engine.cumulative_return_target(
+            original_tax, original_quantity, _d(prior["quantity"]))
+    else:
+        prior_tax = _d(prior["tax"])
+    amounts = engine.calculate_return_amounts(
+        original_cost=original_cost,
+        original_tax=original_tax,
+        original_quantity=original_quantity,
+        cumulative_quantity=cumulative_quantity,
+        prior_cost=prior_cost,
+        prior_tax=prior_tax,
+    )
+    target_cost = amounts.target_cost
+    current_cost = amounts.current_cost
     if current_cost < 0:
         raise BusinessError(
             code=ErrorCode.VALIDATION_ERROR,
@@ -115,13 +123,8 @@ def allocate_return(
             )},
         )
 
-    if prior["tax"] is None:
-        prior_tax = cumulative_target(
-            original_tax, original_quantity, _d(prior["quantity"]))
-    else:
-        prior_tax = _d(prior["tax"])
-    target_tax = cumulative_target(original_tax, original_quantity, cumulative_quantity)
-    current_tax = (target_tax - prior_tax).quantize(Q2)
+    target_tax = amounts.target_tax
+    current_tax = amounts.current_tax
     if current_tax < 0:
         raise BusinessError(
             code=ErrorCode.VALIDATION_ERROR,

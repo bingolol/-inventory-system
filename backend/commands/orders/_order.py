@@ -10,13 +10,57 @@ from decimal import Decimal
 from typing import Any, List, Optional
 
 from commands.base import Command, CommandHandler, register
-from crud.orders import get_purchase_order
-from enums import OrderStatus, PaymentStatus
-from errors import BusinessError, ErrorCode
+from crud.orders import get_purchase_order, get_sale_order
+from enums import OrderStatus, PaymentStatus, ORDER_STATUS_VALUES
+from errors import BusinessError, ErrorCode, legal_values_text
 from lineage import reads, writes, TIER_L1, TIER_L3
 
 from ._lifecycle import OrderLifecycle
 from . import _sale, _purchase
+
+
+def _load_order(db, account_id, order_type, order_id):
+    """按订单类型取单据；不存在时抛 ORDER_NOT_FOUND（比价 guard 共用）。"""
+    if order_type == "sale":
+        order, label = get_sale_order(db, account_id, order_id), "销售单"
+    elif order_type == "purchase":
+        order, label = get_purchase_order(db, account_id, order_id), "采购单"
+    else:
+        raise BusinessError(code=ErrorCode.VALIDATION_ERROR,
+                            data={"details": f"未知订单类型: {order_type}"})
+    if not order:
+        raise BusinessError(code=ErrorCode.ORDER_NOT_FOUND,
+                            data={"order_type": label, "order_id": order_id})
+    return order, label
+
+
+def _guard_manual_status_write(order, amount_status):
+    """#83：挂起状态只能由系统按未来业务日期判定，恢复只能走到期确认命令。
+
+    - 不能手工把单据标成 suspended；
+    - 挂起单据不能通过普通字段更新/明细更新改成别的状态，避免绕过库存与凭证联动。
+    """
+    if amount_status is None:
+        return
+    if amount_status == OrderStatus.SUSPENDED:
+        raise BusinessError(
+            code=ErrorCode.VALIDATION_ERROR,
+            data={"details": "挂起状态由系统按未来业务日期自动判定，不能手工设置",
+                  "order_id": order.id},
+        )
+    if order.status == OrderStatus.SUSPENDED:
+        raise BusinessError(
+            code=ErrorCode.VALIDATION_ERROR,
+            data={"details": "挂起单据只能通过到期确认接口恢复为已完成；"
+                             "普通更新不能改状态，避免跳过库存与凭证联动",
+                  "order_id": order.id, "status": order.status},
+            ai_instruction="STOP_RETRYING. 请调用 POST /api/sales|purchases/{id}/confirm-suspension。",
+        )
+    if amount_status not in ORDER_STATUS_VALUES:
+        raise BusinessError(
+            code=ErrorCode.VALIDATION_ERROR,
+            data={"details": f"未知订单状态: {amount_status}，合法值：{legal_values_text(ORDER_STATUS_VALUES)}"},
+        )
 
 
 # ═══════════════════════════════════════════════════════════
@@ -190,6 +234,11 @@ class DeleteOrderHandler(CommandHandler):
                 order_id=cmd.order_id, delete=True,
             )
         elif cmd.order_type == "purchase":
+            order, _ = _load_order(db, cmd.account_id, cmd.order_type, cmd.order_id)
+            if order.status == OrderStatus.SUSPENDED:
+                # #83：挂起单据从未入账，删除会丢掉审计轨迹；只能取消或到期确认。
+                raise BusinessError(code=ErrorCode.ORDER_INVALID_STATE,
+                                    data={"status": order.status, "action": "删除"})
             return OrderLifecycle.cancel_or_delete_purchase_order(
                 db=db, account_id=cmd.account_id, operator=cmd.operator,
                 order_id=cmd.order_id, delete=True,
@@ -232,6 +281,8 @@ class UpdateOrderItemsHandler(CommandHandler):
     @writes("PurchaseOrder.total_price_l1", tier=TIER_L1, source="external")
     @writes("PurchaseOrder.tax_amount_l1", tier=TIER_L1, source="external")
     def handle(self, cmd: UpdateOrderItems, db: Any) -> Any:
+        order, _ = _load_order(db, cmd.account_id, cmd.order_type, cmd.order_id)
+        _guard_manual_status_write(order, cmd.status)
         if cmd.order_type == "sale":
             return _sale.update_sale_items(
                 db=db, account_id=cmd.account_id, operator=cmd.operator,
@@ -275,6 +326,8 @@ class UpdateOrderFieldsHandler(CommandHandler):
     @reads("Product.track_inventory_l3", tier=TIER_L3, source="policy")
     @writes("PurchaseOrder.inventory_account_code_l3", tier=TIER_L3, source="policy")
     def handle(self, cmd: UpdateOrderFields, db: Any) -> Any:
+        order, _ = _load_order(db, cmd.account_id, cmd.order_type, cmd.order_id)
+        _guard_manual_status_write(order, cmd.status)
         if cmd.order_type == "sale":
             return _sale.update_sale_fields(
                 db=db, account_id=cmd.account_id, operator=cmd.operator,
@@ -332,6 +385,28 @@ class RestoreOrderHandler(CommandHandler):
         else:
             raise BusinessError(code=ErrorCode.VALIDATION_ERROR,
                                 data={"details": f"订单类型不支持恢复: {cmd.order_type}"})
+
+
+# ═══════════════════════════════════════════════════════════
+# 8. ConfirmSuspendedOrder — 挂起单据到期确认（#83）
+# ═══════════════════════════════════════════════════════════
+
+@dataclass
+class ConfirmSuspendedOrder(Command):
+    order_type: str = "sale"
+    order_id: int = 0
+
+
+@register(ConfirmSuspendedOrder)
+class ConfirmSuspendedOrderHandler(CommandHandler):
+    @reads("Product.track_inventory_l3", tier=TIER_L3, source="policy")
+    @writes("SaleOrder.status", tier=TIER_L1, source="external")
+    @writes("PurchaseOrder.status", tier=TIER_L1, source="external")
+    def handle(self, cmd: ConfirmSuspendedOrder, db: Any) -> Any:
+        return OrderLifecycle.confirm_suspended_order(
+            db=db, account_id=cmd.account_id, operator=cmd.operator,
+            order_id=cmd.order_id, order_type=cmd.order_type,
+        )
 
 
 # 运行时导入避免循环

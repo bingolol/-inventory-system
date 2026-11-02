@@ -17,6 +17,7 @@ from enum import Enum
 from domain.line_tax import (
     LineTax, require_balanced, require_header_totals, resolve_line_tax,
 )
+from errors import BusinessError, ErrorCode
 from utils import _d, Q2
 from utils.price import line_amount_from
 # split removed — tax is external input (BR-27)
@@ -164,6 +165,15 @@ class AmortizationResult:
     monthly_amortization: Decimal
     accumulated_amortization: Decimal
     net_value: Decimal
+
+
+@dataclass
+class ReturnAllocationAmounts:
+    """退货累计分摊结果：本次金额 = 累计应冲回 − 以前已冲回。"""
+    target_cost: Decimal
+    current_cost: Decimal
+    target_tax: Decimal
+    current_tax: Decimal
 
 
 class AccountingEngine:
@@ -363,6 +373,81 @@ class AccountingEngine:
                 'sum_tax': float(sum_tax), 'header_tax': float(header_tax),
                 'sum_gross': float(sum_gross), 'header_gross': float(header_gross),
             },
+        )
+
+    # ═══════════════════════════════════════════════════════════
+    # 采购退货
+    # ═══════════════════════════════════════════════════════════
+
+    def purchase_original_line_cost(
+        self,
+        *,
+        movement_cost,
+        line_net,
+        line_gross,
+        header_gross,
+        line_count: int,
+        enable_vat_deduction: bool,
+        product_id: int,
+    ) -> Decimal:
+        """采购退货「原行成本」唯一实现：与原采购入账同一口径。
+
+        取数顺序（不可同时兼容其他写法）：
+        1. 原入库 StockMove.total_cost_l2：已过账的实际成本，库存冲回与凭证同源；
+        2. 可抵扣：票面行不含税金额；
+        3. 不可抵扣：票面行含税金额；
+        4. 不可抵扣单行票：整票价税合计（口径11 特许，与采购入账
+           `FinanceEngine._non_deductible_purchase_costs` 一致）；
+        5. 其余缺值一律拒绝，不得改用另一金额字段顶替（AP-7.3 / G-40）。
+        """
+        if movement_cost is not None:
+            return _d(movement_cost).copy_abs().quantize(Q2, rounding=ROUND_HALF_UP)
+        if enable_vat_deduction:
+            return _d(line_net).copy_abs().quantize(Q2, rounding=ROUND_HALF_UP)
+        if line_gross is not None:
+            return _d(line_gross).copy_abs().quantize(Q2, rounding=ROUND_HALF_UP)
+        if line_count == 1 and header_gross is not None:
+            return _d(header_gross).copy_abs().quantize(Q2, rounding=ROUND_HALF_UP)
+        raise BusinessError(
+            code=ErrorCode.TRUTH_SOURCE_FIELD_MISSING,
+            data={"field": "PurchaseItem.amount_with_tax_l1",
+                  "field_label": "采购行含税额",
+                  "product_id": product_id},
+        )
+
+    def cumulative_return_target(
+        self, original_total, original_quantity, cumulative_quantity
+    ) -> Decimal:
+        """累计应冲回金额 = 原行金额 × 累计退货数量 ÷ 原数量，ROUND_HALF_UP。"""
+        total = _d(original_total)
+        quantity = _d(original_quantity)
+        cumulative = _d(cumulative_quantity)
+        if quantity <= 0:
+            return Decimal("0.00")
+        return (total * cumulative / quantity).quantize(Q2, rounding=ROUND_HALF_UP)
+
+    def calculate_return_amounts(
+        self,
+        *,
+        original_cost,
+        original_tax,
+        original_quantity,
+        cumulative_quantity,
+        prior_cost,
+        prior_tax,
+    ) -> ReturnAllocationAmounts:
+        """按累计差额算本次应冲回的成本与税额，尾差在退满时自动闭合。"""
+        target_cost = self.cumulative_return_target(
+            original_cost, original_quantity, cumulative_quantity)
+        target_tax = self.cumulative_return_target(
+            original_tax, original_quantity, cumulative_quantity)
+        return ReturnAllocationAmounts(
+            target_cost=target_cost,
+            current_cost=(target_cost - _d(prior_cost)).quantize(
+                Q2, rounding=ROUND_HALF_UP),
+            target_tax=target_tax,
+            current_tax=(target_tax - _d(prior_tax)).quantize(
+                Q2, rounding=ROUND_HALF_UP),
         )
 
     # ═══════════════════════════════════════════════════════════

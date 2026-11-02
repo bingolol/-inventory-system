@@ -4,6 +4,8 @@ from decimal import Decimal, ROUND_HALF_UP
 from typing import List
 
 import models
+from accounting_engine import AccountingEngine
+from crud.orders import get_first_purchase_stock_move
 from engine_finance import FinanceEngine
 from engine_inventory import InventoryEngine
 from errors import BusinessError, ErrorCode
@@ -12,8 +14,10 @@ from finance_integration import post_journal
 from services.return_allocation import allocate_return
 from services.taxpayer_history import resolve_identity_record
 from utils import Q2
-from utils.price import HALF_CENT_THRESHOLD, MONEY_TOLERANCE
+from utils.price import HALF_CENT_THRESHOLD, MONEY_TOLERANCE, with_tax_from
 from operation_result import EntityType
+
+_accounting = AccountingEngine()
 
 
 def _d(value) -> Decimal:
@@ -38,28 +42,6 @@ def _original_every_item(db, invoice, original_item_id):
             data={"line": original_item_id},
         )
     return item
-
-
-def _purchase_original_cost(db, account_id, order, item, enable_vat):
-    move = db.query(models.StockMove).filter(
-        models.StockMove.account_id == account_id,
-        models.StockMove.source_type == EntityType.PURCHASE_ORDER.value,
-        models.StockMove.source_id == order.id,
-        models.StockMove.product_id == item.product_id,
-        models.StockMove.quantity_l1 > 0,
-    ).order_by(models.StockMove.id).first()
-    if move:
-        return abs(_d(move.total_cost_l2))
-    if enable_vat:
-        return abs(_d(item.total_price_l1))
-    if item.amount_with_tax_l1 is None:
-        raise BusinessError(
-            code=ErrorCode.TRUTH_SOURCE_FIELD_MISSING,
-            data={"field": "PurchaseItem.amount_with_tax_l1",
-                  "field_label": "采购行含税额",
-                  "product_id": item.product_id},
-        )
-    return abs(_d(item.amount_with_tax_l1))
 
 
 def _sale_original_cost(db, account_id, order, item):
@@ -148,8 +130,17 @@ def _cascade_purchase(db, account_id, operator, invoice, red_invoice):
                 code=ErrorCode.VALIDATION_ERROR,
                 data={"details": f"采购退货行数量必须大于 0: 商品 {red_item.product_id}"},
             )
-        original_cost = _purchase_original_cost(
-            db, account_id, order, order_item, enable_vat)
+        original_move = get_first_purchase_stock_move(
+            db, account_id, order.id, order_item.product_id)
+        original_cost = _accounting.purchase_original_line_cost(
+            movement_cost=(original_move.total_cost_l2 if original_move else None),
+            line_net=order_item.total_price_l1,
+            line_gross=order_item.amount_with_tax_l1,
+            header_gross=order.total_price_l1,
+            line_count=len(order.items),
+            enable_vat_deduction=enable_vat,
+            product_id=order_item.product_id,
+        )
         original_tax = (abs(resolve_line_tax(
             original_item.tax_amount_l1,
             line_count=len(invoice.items),
@@ -175,7 +166,7 @@ def _cascade_purchase(db, account_id, operator, invoice, red_invoice):
         )
         cost = allocation.current_cost
         tax = red_tax if enable_vat else Decimal("0")
-        gross = (cost + tax).quantize(Q2)
+        gross = with_tax_from(cost, tax)
         if (gross - red_gross).copy_abs() > MONEY_TOLERANCE:
             raise BusinessError(
                 code=ErrorCode.RED_INVOICE_AMOUNT_MISMATCH,

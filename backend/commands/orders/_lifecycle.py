@@ -215,3 +215,86 @@ class OrderLifecycle:
             db.delete(order)
         db.flush()
         return True if delete else order
+
+    # ═══════════════════════════════════════════════════════════
+    # 挂起单据到期确认（#83）
+    # ═══════════════════════════════════════════════════════════
+
+    @staticmethod
+    @reads("Product.track_inventory_l3", tier=TIER_L3, source="policy")
+    @writes("SaleOrder.status", tier=TIER_L1, source="external")
+    @writes("PurchaseOrder.status", tier=TIER_L1, source="external")
+    def confirm_suspended_order(
+        db: Any,
+        account_id: int,
+        operator: str,
+        order_id: int,
+        order_type: str = "sale",
+    ) -> Any:
+        """把到期的挂起单据转完成并入账（库存+凭证），按原业务日期过账。
+
+        - 只有 suspended 可确认；重复确认因状态不符被拒绝（幂等）。
+        - 业务日期未到拒绝确认，不改日期。
+        - 源发票已冲红时拒绝确认，避免用失效发票入账。
+        - 跨月/跨年确认按原业务日期过账；已申报期间的更正按更正申报处理（见文档）。
+        """
+        from policy.business_date import as_business_date, require_business_date_reached
+
+        if order_type == "sale":
+            order = get_sale_order(db, account_id, order_id)
+            intake = OrderLifecycle._sale_intake
+            date_field = "sale_date_l1"
+            label = "销售单"
+        elif order_type == "purchase":
+            order = get_purchase_order(db, account_id, order_id)
+            intake = OrderLifecycle._purchase_intake
+            date_field = "purchase_date_l1"
+            label = "采购单"
+        else:
+            raise BusinessError(code=ErrorCode.VALIDATION_ERROR,
+                                data={"details": f"未知订单类型: {order_type}"})
+        if not order:
+            raise BusinessError(code=ErrorCode.ORDER_NOT_FOUND,
+                                data={"order_type": label, "order_id": order_id})
+        if order.status != OrderStatus.SUSPENDED:
+            raise BusinessError(
+                code=ErrorCode.ORDER_INVALID_STATE,
+                data={"status": order.status, "action": "确认挂起单据"},
+                ai_instruction="STOP_RETRYING. 只有挂起状态才能确认；已确认或已取消的单据不能重复确认。",
+            )
+
+        business_date = getattr(order, date_field)
+        require_business_date_reached(business_date)
+        day = as_business_date(business_date)
+
+        invoice_no = order.auto_generated_from
+        if invoice_no:
+            invoice = db.query(models.Invoice).filter(
+                models.Invoice.account_id == account_id,
+                models.Invoice.invoice_no == invoice_no,
+                models.Invoice.is_reversed == False,
+            ).first()
+            if invoice is None:
+                raise BusinessError(
+                    code=ErrorCode.VALIDATION_ERROR,
+                    data={"details": (
+                        f"挂起{label} {order.order_no} 的源发票 {invoice_no} 已冲红或不存在，"
+                        "不能确认入账；请先核对发票"
+                    ), "order_id": order_id, "invoice_no": invoice_no},
+                    ai_instruction="STOP_RETRYING. 源发票已失效，禁止确认挂起单据。",
+                )
+
+        old_status = order.status
+        order.status = OrderStatus.COMPLETED
+        db.flush()
+
+        adapter = intake.adapter
+        adapter.emit_created_event(
+            db=db, account_id=account_id, order=order, operator=operator,
+            deduct_inventory=True, log_action="update",
+            log_detail=(f"挂起{label} {order.order_no} 到期确认: 业务日期={day.isoformat()}, "
+                        f"状态={old_status}->completed"),
+        )
+        adapter.post_create_checks(db=db, account_id=account_id, order=order, date_value=business_date)
+        db.flush()
+        return order

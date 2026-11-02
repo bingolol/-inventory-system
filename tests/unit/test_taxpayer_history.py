@@ -1,5 +1,5 @@
 """纳税人身份历史：日级解析、变更、更正与区间切分。"""
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 
 import pytest
 from sqlalchemy import inspect, text
@@ -12,12 +12,14 @@ from crud.finance.tax_declarations import resolve_declaration_periods
 from database import Base
 from errors import BusinessError, ErrorCode
 from migrations import auto_migrate
+from policy import business_date
 from policy.entity_profile import load_profile
 from routers.auth import auto_login, register
 from routers.bootstrap import bootstrap_init
 from schemas.user import LoginRequest
 from services.business_todos import taxpayer_identity
 from services.taxpayer_history import (
+    _period_of,
     confirm_identity_record, correct_identity_record,
     historical_taxpayer_type_record, identity_segments, list_identity_records,
     record_initial_history, record_type_change,
@@ -26,6 +28,8 @@ from services.taxpayer_history import (
 )
 
 CONFIRMED_AT = datetime(2026, 1, 1, 9, 0, 0)
+# 测试时钟基准：通过 policy/business_date._today 注入，不读系统当前日期。
+BASE_TODAY = date(2026, 6, 16)
 
 
 def _account(db, code="legacy", taxpayer_type="small_scale", created_at=None):
@@ -241,12 +245,13 @@ class TestInitialHistory:
         assert resolve_identity_record(
             db, account, date(2026, 6, 17))["taxpayer_type_l3"] == "general"
 
-    def test_future_change_is_rejected(self, db):
+    def test_future_change_is_rejected(self, db, monkeypatch):
         account, _, _ = _switch_account(db)
+        monkeypatch.setattr(business_date, "_today", lambda: BASE_TODAY)
         with pytest.raises(BusinessError) as failure:
             record_type_change(
                 db, account, "small_scale",
-                effective_date=date(2027, 1, 1), basis="未来转回小规模")
+                effective_date=BASE_TODAY + timedelta(days=1), basis="未来转回小规模")
         assert failure.value.code is ErrorCode.VALIDATION_ERROR
 
     def test_backdated_change_does_not_drift_current_type(self, db):
@@ -263,6 +268,32 @@ class TestInitialHistory:
         with pytest.raises(BusinessError) as failure:
             record_initial_history(db, account)
         assert failure.value.code is ErrorCode.VALIDATION_ERROR
+
+    def test_initial_history_rejects_future_effective_date(self, db, monkeypatch):
+        # 基线写未来会把整本账落进 before_baseline；服务层与 schema 共用同一判定。
+        account = _account(db)
+        monkeypatch.setattr(business_date, "_today", lambda: BASE_TODAY)
+        with pytest.raises(BusinessError) as failure:
+            record_initial_history(
+                db, account, "small_scale",
+                effective_date=BASE_TODAY + timedelta(days=1))
+        assert failure.value.code is ErrorCode.VALIDATION_ERROR
+        assert "初始身份生效日期不能晚于今天" in failure.value.data["details"]
+        assert _history(db, account.id) == []
+
+
+class TestPeriodParsing:
+    """期间解析：非法输入显式报错，不用“今天”静默顶替。"""
+
+    def test_period_of_non_date_value_raises_explicit_error(self):
+        with pytest.raises(BusinessError) as failure:
+            _period_of(123)
+        assert failure.value.code is ErrorCode.VALIDATION_ERROR
+        assert "期间必须为 YYYY-MM" in failure.value.data["details"]
+
+    def test_period_of_accepts_date_and_period_string(self):
+        assert _period_of(date(2026, 6, 15)) == "2026-06"
+        assert _period_of("2026-06") == "2026-06"
 
 
 class TestHistoricalResolution:
@@ -513,11 +544,12 @@ class TestCorrection:
                 taxpayer_type="general", basis="跨账本更正")
         assert failure.value.code is ErrorCode.VALIDATION_ERROR
 
-    def test_future_correction_is_rejected(self, db):
+    def test_future_correction_is_rejected(self, db, monkeypatch):
         _, _, change = _switch_account(db, code="switch-b")
+        monkeypatch.setattr(business_date, "_today", lambda: BASE_TODAY)
         with pytest.raises(BusinessError) as failure:
             correct_identity_record(
-                db, change.id, effective_date=date(2027, 1, 1),
+                db, change.id, effective_date=BASE_TODAY + timedelta(days=1),
                 taxpayer_type="small_scale", basis="未来更正")
         assert failure.value.code is ErrorCode.VALIDATION_ERROR
 

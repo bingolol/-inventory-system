@@ -46,6 +46,9 @@ class OrderStatus:
     PENDING = "pending"
     COMPLETED = "completed"
     CANCELLED = "cancelled"
+    # 未来业务日期单据：已录入但挂起，不进库存、不生成凭证、不参与本期出数；
+    # 业务日期到期后必须由人确认才转为 completed（#83）。
+    SUSPENDED = "suspended"
 
 
 class PaymentStatus:
@@ -347,6 +350,7 @@ ENUM_LABELS = {
         OrderStatus.PENDING: "待处理",
         OrderStatus.COMPLETED: "已完成",
         OrderStatus.CANCELLED: "已取消",
+        OrderStatus.SUSPENDED: "挂起（未来日期）",
     },
     "payment_status": {
         PaymentStatus.PAID: "已支付",

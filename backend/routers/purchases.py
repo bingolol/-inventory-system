@@ -14,6 +14,7 @@ from commands.orders import (
     CancelOrder,
     DeleteOrder, UpdateOrderItems,
     UpdateOrderFields, ReturnOrder,
+    ConfirmSuspendedOrder,
 )
 from enums import OrderStatus, OrderType
 from operation_result import OperationResult, EntityType, OperationType
@@ -209,6 +210,41 @@ def cancel_purchase(
         entity_id=order.id,
         summary=f"采购单 {order.order_no} 已取消（冲红凭证+回退库存）",
         ai_hint="采购单已取消，关联凭证和库存已冲红/回退，记录保留以备审计。",
+        data=_build_purchase_out(order, invoiced=linkage_has_invoice(db, account_id, EntityType.PURCHASE_ORDER.value, order.id)).model_dump(),
+    )
+    return result.to_dict()
+
+
+@router.post("/{purchase_id}/confirm-suspension")
+def confirm_suspended_purchase(
+    purchase_id: int,
+    account_id: int = Depends(get_account_id),
+    operator: str = Depends(get_operator),
+    db: Session = Depends(get_db),
+):
+    """到期确认未来日期挂起的采购单（#83）
+
+    只有业务日期已到的挂起单据能确认；确认后转已完成并补记入库与凭证。
+    重复确认会因状态不是 suspended 被拒绝，不会二次入账。
+    """
+    with unit_of_work(db):
+        order = dispatch(ConfirmSuspendedOrder(
+            order_type="purchase",
+            account_id=account_id,
+            operator=operator,
+            order_id=purchase_id,
+        ), db)
+
+    if not order:
+        raise BusinessError(code=ErrorCode.ORDER_NOT_FOUND, data={"order_type": "采购单", "order_id": purchase_id})
+    db.refresh(order)
+
+    result = OperationResult(
+        operation=OperationType.UPDATE,
+        entity_type=EntityType.PURCHASE_ORDER,
+        entity_id=order.id,
+        summary=f"采购单 {order.order_no} 挂起到期确认完成",
+        ai_hint="挂起单据已按原业务日期入账；入库与采购凭证已补记。",
         data=_build_purchase_out(order, invoiced=linkage_has_invoice(db, account_id, EntityType.PURCHASE_ORDER.value, order.id)).model_dump(),
     )
     return result.to_dict()
