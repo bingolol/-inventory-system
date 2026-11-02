@@ -16,6 +16,7 @@ from schemas.personal_advance import PersonalAdvanceCreate
 from domain.line_tax import resolve_line_tax
 from services.intake_business import validate_business, last_move_id, voucher_summary
 from services.payable_status import recalculate_payment_status
+from services.receivable_status import recalculate_sale_order_status
 from utils import Q2
 from utils.price import line_amount_from
 from decimal import Decimal, ROUND_HALF_UP
@@ -113,7 +114,13 @@ def run_business(db: Session, account_id: int, operator: str, intake: models.Inv
         detail = f'资料收件#{intake.id}确认结算状态：{order.payment_status}'
         log_op(db, account_id, 'update', kind, order.id, detail, operator=operator)
     elif f.settlement != 'unpaid' and kind == EntityType.SALE_ORDER.value:
-        order.payment_status = 'paid' if f.settlement_amount == f.amount_with_tax else 'partial'
+        # 状态一律按该单**累计净收款**派生（#179 唯一判据）。上面 company 分支的
+        # CreateReceipt 已经在 cash_commands 里派生过一次，这里绝不能再拿
+        # "本次结算额 vs 票面含税额"覆盖：分两期收款时第二笔收满也会被写回 partial，
+        # 与同文件采购/费用分支（:110 用累计快照）自相矛盾。
+        # personal + 销售这条不产生收款事实，派生结果就是 unpaid —— 这是真话；
+        # 该组合本身是否该允许，另票处理，不在这里用状态字段替它圆场。
+        recalculate_sale_order_status(db, account_id, order.id)
         db.flush()
         detail = f'资料收件#{intake.id}确认结算状态：{order.payment_status}'
         event = 'sale_order.fields_updated'
