@@ -1,7 +1,7 @@
 # 护栏基线（#47，2026-10-27；#51 追加 G-10/G-15/G-16，#57 落地 G-08，#58 收口，#99 追加 G-27，#120 增补 G-03 条件断言 + 新增 G-30，#128 新增 G-31，#129 新增 G-32，#149 扩展 G-32/作用域 + 新增 G-35/G-36/G-37/G-38A/G-38B/G-39，#173 新增 G-40，#160 REVIEW_ACKNOWLEDGED 收紧为仅 review 级）
 
 > 本文件只作清理前的证据存档，不作为长期豁免依据。当前 `REVIEW_ACKNOWLEDGED` 为空；
-> `CLEANUP_ENTRIES` 仅有 #149 登记的 G-37/G-38B/G-39 存量（#153/#159/#152），
+> `CLEANUP_ENTRIES` 已烧尽为空（原 G-37/G-38B/G-39 存量分别由 #153/#159/#152 清理完毕），
 > 其余规则永久 error；新增例外按 `allowlist.py` 的票号 + 原因规则评审。
 > 各票清理完成后由对应票更新本文件或直接删除。
 
@@ -36,10 +36,10 @@
 | G-32（2026-11-02 审查补口） | 实体字段清单补 `related_entity_type`（关键字参数形态此前零命中）、`move_type`（凭证类型）、`subject_type`（业务事实挂载对象）；`ast.Dict` 不再整条豁免，只豁免键，实体字段与 `business_source` 约定的 `model` 键的值受判 | 同上 | 0（30 处存量同批烧尽：期初/月结/税务计提/红冲/归集/费用/现金流来源键，全部改为 `EntityType.X.value`） |
 | G-35 | 比较语境写死金额容差：`abs(...)` 与 `Decimal("0.01"/"0.02"/"0.005")` 比较；容差值集合从 `utils/price.py` 三档常量 AST 解析 | backend/**、mcp_server/**（排除 migrations/scripts/ARCHIVE/policy/utils/price.py） | 0 |
 | G-36 | 身份解析绕过：直读 `Account.taxpayer_type_l3`、`getattr` 绕行、从 `taxpayer_type` 推导 `surcharge_halved_l3`；白名单为解析器/policy/初始化播种/展示层 | backend/routers、services、crud、commands + engine_*.py（排除 scripts） | 0 |
-| G-37 | 政策税率/因子字面量：值集合从 `policy/*_facts.py` 的 `Decimal` AST 解析（0<v<1）；排除 quantize 精度参数与全大写命名常量定义 | backend/**、mcp_server/**（排除 migrations/scripts/ARCHIVE/policy/utils/price.py/domain/money.py/services/report_contract.py） | 1（models.py:119 残值率默认值 0.05，CLEANUP_ENTRIES 归 #153） |
+| G-37 | 政策税率/因子字面量：值集合从 `policy/*_facts.py` 的 `Decimal` AST 解析（0<v<1）；排除 quantize 精度参数与全大写命名常量定义 | backend/**、mcp_server/**（排除 migrations/scripts/ARCHIVE/policy/utils/price.py/domain/money.py/services/report_contract.py） | 0（落地时 1 处：models.py:119 残值率默认值 0.05，已由 #153 烧尽） |
 | G-38A | 主数据静态价禁读：`Product.purchase_price_l3`/`sale_price_l3`/`surcharge_stamp` 的 Attribute、`getattr`、全等字符串；特许位置从 `@writes`/`@derives`/`@reads` 声明 AST 派生 | backend/**、mcp_server/**（排除 migrations/scripts/ARCHIVE/models.py/utils/price.py） | 0（24 处展示点由 `routers/products.py`、`routers/inventory.py`、`routers/export.py`、`mcp_server/tools.py` 的 `@reads` 声明特许） |
-| G-38B | 单据合计代替总账：`Σ(SaleOrder/PurchaseOrder/Expense)` 的 `func.sum`/`sqlfunc.sum`/内置 `sum`；写侧赋值同名字段特判 | 申报口径取数层（reports、crud/finance、services/report_*.py、engine_journal/income_tax/ledger/accounting_engine） | 3（balance_sheet.py:79/87/96，CLEANUP_ENTRIES 归 #159） |
-| G-39 | 季度/期间公式重算：季度序号、季初季末、`YYYY-Qn`/中文季度标签；排除 `utils/period.py` 本体 | backend/**、mcp_server/**（排除 migrations/scripts/ARCHIVE/utils/period.py） | 24（CLEANUP_ENTRIES 归 #152） |
+| G-38B | 单据合计代替总账：`Σ(SaleOrder/PurchaseOrder/Expense)` 的 `func.sum`/`sqlfunc.sum`/内置 `sum`；写侧赋值同名字段特判 | 申报口径取数层（reports、crud/finance、services/report_*.py、engine_journal/income_tax/ledger/accounting_engine） | 0（落地时 3 处：balance_sheet.py:79/87/96，已由 #159 烧尽） |
+| G-39 | 季度/期间公式重算：季度序号、季初季末、`YYYY-Qn`/中文季度标签；排除 `utils/period.py` 本体 | backend/**、mcp_server/**（排除 migrations/scripts/ARCHIVE/utils/period.py） | 0（落地时 24 处，已由 #152 烧尽） |
 
 ## #149 作用域扩展（2026-11-02）
 
