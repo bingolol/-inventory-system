@@ -1113,6 +1113,58 @@ def _detect_g40(rel: str, tree: ast.Module):
                     )
 
 
+# ---------- 宽容状态码断言（G-41） ----------
+
+
+def _status_code_memberships(node: ast.Assert):
+    """yield 该断言表达式里每处 `x.status_code in <整数字面量容器>` 的容器节点。
+
+    遍历 test 内所有 Compare（不止最外层），因此 all()/any() 包裹的批量断言
+    （并发用例常见 `assert all(r.status_code in (200, 422) for r in ...)`）同样
+    纳入——每个响应要么成功要么校验失败，真实结果仍未知，属同一形态的假绿。
+    跳过 msg 部分。容器含非整数字面量（变量/表达式）时无法判定，保守放过。
+    """
+    for cmp in ast.walk(node.test):
+        if not isinstance(cmp, ast.Compare) or not isinstance(cmp.left, ast.Attribute):
+            continue
+        if cmp.left.attr != "status_code" or len(cmp.ops) != 1:
+            continue
+        if not isinstance(cmp.ops[0], ast.In) or len(cmp.comparators) != 1:
+            continue
+        container = cmp.comparators[0]
+        if not isinstance(container, (ast.Tuple, ast.List, ast.Set)):
+            continue
+        codes = [element.value for element in container.elts
+                 if isinstance(element, ast.Constant)
+                 and isinstance(element.value, int) and not isinstance(element.value, bool)]
+        if len(codes) == len(container.elts) and codes:
+            yield container, codes
+
+
+def _detect_g41(rel: str, tree: ast.Module):
+    """宽容状态码断言（#201）：同一个 `status_code in (...)` 里既放成功码又放错误码。
+
+    这种断言无论接口返回 200 还是 4xx/5xx 都通过，等于「我不知道它到底该成功
+    还是该失败」，是结构性假绿的主要来源（半年业务模拟 / 会计准则校验里对
+    资产负债表、折旧接口就是这么写的，参数早已失效却常年绿）。
+
+    豁免：409（POST/execute 幂等与并发冲突的正常结果，(200, 409) 合法）；
+    纯错误码家族（(400, 422)「任一校验错误都算拦截成功」不含成功码，不拦）。
+    """
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Assert):
+            continue
+        for container, codes in _status_code_memberships(node):
+            has_success = any(code < 400 for code in codes)
+            has_error = any(code >= 400 and code != 409 for code in codes)
+            if has_success and has_error:
+                yield Violation(
+                    "G-41", rel, node.lineno,
+                    f"status_code in {ast.unparse(container)} 同时放行成功码与"
+                    f"错误码（409 除外），接口真实结果未知即假绿；钉死到单一状态码",
+                )
+
+
 # ---------- 金额容差字面量（G-35） ----------
 
 
@@ -1873,6 +1925,7 @@ PYTHON_DETECTORS = {
     "G-38B": _detect_g38b,
     "G-39": _detect_g39,
     "G-40": _detect_g40,
+    "G-41": _detect_g41,
 }
 
 JS_DETECTORS = {
@@ -1935,6 +1988,7 @@ RULE_META_ENTRIES: tuple[RuleMeta, ...] = (
     RuleMeta("G-38B", "单据合计代替总账：报表/凭证层 Σ(SaleOrder/PurchaseOrder/Expense)，改读 LedgerSnapshot 聚合（#149/#150）", "error"),
     RuleMeta("G-39", "季度/期间公式重算：调用点实现季度序号/季初季末/标签，改用 backend/utils/period.py 唯一实现（#149/#152）", "error"),
     RuleMeta("G-40", "兜底分支：缺值用另一金额真相源字段、推算值或科目常量顶替，改抛 TRUTH_SOURCE_FIELD_MISSING（#173）", "error"),
+    RuleMeta("G-41", "宽容状态码断言：`status_code in (...)` 同时放行成功码与错误码（409 豁免），接口真实结果未知即假绿；钉死单一状态码（#201）", "error"),
 )
 
 
@@ -2151,7 +2205,7 @@ SCOPES = {
 
 # 每个范围跑哪些规则（Python 范围用 PYTHON_DETECTORS，JS 范围用 JS_DETECTORS）
 SCOPED_RULES = {
-    "python_tests": ("G-01", "G-02", "G-03", "G-04", "G-05", "G-28"),
+    "python_tests": ("G-01", "G-02", "G-03", "G-04", "G-05", "G-28", "G-41"),
     "python_tests_non_unit": ("G-06",),
     "python_backend": ("G-10", "G-11", "G-12", "G-13"),
     "python_business_date": ("G-15",),

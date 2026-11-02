@@ -551,6 +551,52 @@ SAMPLES: dict[str, tuple[list[tuple[str, str]], list[tuple[str, str]]]] = {
              "    return order.inventory_account_code_l3 or settings.INVENTORY_GOODS\n"),
         ],
     ),
+    "G-41": (
+        [
+            # 成功码与校验错误码并列：接口返回 200 还是 422 都算过，真实结果未知
+            ("tests/integration/demo.py",
+             "def test_report(client):\n    resp = client.get('/api/reports/balance')\n"
+             "    assert resp.status_code in (200, 422)\n"),
+            # 成功码与 5xx 并列（router 吞异常时尤其危险）
+            ("tests/integration/demo.py",
+             "def test_cf(client):\n    resp = client.get('/api/reports/cash-flow')\n"
+             "    assert resp.status_code in (200, 500)\n"),
+            # 成功码与 404 并列（多半是路由写错却常年绿）
+            ("tests/integration/demo.py",
+             "def test_depr(client):\n    resp = client.get('/api/assets/depreciation')\n"
+             "    assert resp.status_code in (200, 404)\n"),
+            # 三码混合含成功码 + 非 409 错误码
+            ("tests/integration/demo.py",
+             "def test_boundary(client):\n    resp = client.post('/api/sales')\n"
+             "    assert resp.status_code in (200, 201, 400, 422)\n"),
+            # all() 包裹的批量断言同样拦：每个响应仍可能任一成功/失败
+            ("tests/integration/demo.py",
+             "def test_many(client):\n    resp = [client.get('/api/x')]\n"
+             "    assert all(r.status_code in (200, 422) for r in resp)\n"),
+        ],
+        [
+            # 同族 2xx：POST 幂等（新建 201 / 已存在 200）是合法语义
+            ("tests/integration/demo.py",
+             "def test_create(client):\n    resp = client.post('/api/products')\n"
+             "    assert resp.status_code in (200, 201)\n"),
+            # 409 豁免：并发/重复提交的正常冲突结果
+            ("tests/integration/demo.py",
+             "def test_repeat(client):\n    resp = client.post('/api/intakes/1/execute')\n"
+             "    assert resp.status_code in (200, 409)\n"),
+            # 纯错误码家族：任一校验错误都算「拦截成功」，不含成功码
+            ("tests/integration/demo.py",
+             "def test_bad_input(client):\n    resp = client.post('/api/sales', json={})\n"
+             "    assert resp.status_code in (400, 422)\n"),
+            # 直接相等断言，非成员判断
+            ("tests/integration/demo.py",
+             "def test_ok(client):\n    resp = client.get('/api/health')\n"
+             "    assert resp.status_code == 200\n"),
+            # 容器是变量，无法判定取值，保守放过
+            ("tests/integration/demo.py",
+             "ALLOWED = (200, 422)\n\ndef test_dyn(client):\n    resp = client.get('/api/x')\n"
+             "    assert resp.status_code in ALLOWED\n"),
+        ],
+    ),
     "G-31": (
         [
             # 业务代码散写科目字面量（字典值/字符串前缀判断/常量赋值都是账套编码）
