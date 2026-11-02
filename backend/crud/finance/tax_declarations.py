@@ -23,6 +23,7 @@ from models_finance import (
 )
 from lineage import reads, TIER_L1, TIER_L2, TIER_L3, TIER_L4
 from account_codes import CITY_CONSTRUCTION_TAX_PAYABLE, EDUCATION_SURCHARGE_PAYABLE, LOCAL_EDUCATION_SURCHARGE_PAYABLE, VAT_INPUT, VAT_OUTPUT
+from operation_result import EntityType
 
 _engine = AccountingEngine()
 
@@ -81,7 +82,7 @@ def compute_vat_prepaid(db, account_id, year, quarter):
         AccountMove, AccountMoveLine.move_id == AccountMove.id
     ).filter(
         AccountMove.ledger_id == ledger.id,
-        AccountMove.source_model == "vat_transfer_out",
+        AccountMove.source_model == EntityType.VAT_TRANSFER_OUT.value,
         AccountMove.date_l1 >= year_start,
         AccountMove.date_l1 <= prev_q_end,
     ).scalar())

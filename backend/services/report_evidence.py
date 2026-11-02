@@ -14,7 +14,7 @@ from errors import BusinessError, ErrorCode
 from operation_result import EntityType
 
 # 已入账只认账内未冲红凭证；导出文件、回执和缴款凭证都不是入账依据。
-POSTING_SOURCE_MODELS = (EntityType.PAYMENT.value, 'vat_transfer_out', 'tax_surcharge', 'tax_income')
+POSTING_SOURCE_MODELS = (EntityType.PAYMENT.value, EntityType.VAT_TRANSFER_OUT.value, EntityType.TAX_SURCHARGE.value, EntityType.TAX_INCOME.value)
 POSTING_SOURCE_LABELS = {EntityType.PAYMENT.value: '税款缴款', 'vat_transfer_out': '增值税结转',
     'tax_surcharge': '附加税计提', 'tax_income': '企业所得税计提'}
 ARCHIVE_KIND = 'archive_record'

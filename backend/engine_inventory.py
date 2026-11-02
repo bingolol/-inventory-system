@@ -51,7 +51,7 @@ class InventoryEngine:
         if source_type.endswith("_reversal"):
             base_type = source_type.replace("_reversal", "")
             return self._get_move_date(base_type, source_id)
-        if source_type == "inventory_adjustment":
+        if source_type == EntityType.INVENTORY_ADJUSTMENT.value:
             # 盘点调整没有独立单据表，业务日期取原 StockMove（BR-21，禁止 now() 兜底）
             original = self.db.query(models.StockMove).filter(
                 models.StockMove.source_type == source_type,

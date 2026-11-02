@@ -67,6 +67,7 @@ import hashlib
 import itertools
 import re
 from dataclasses import dataclass
+from decimal import Decimal, InvalidOperation
 from functools import lru_cache
 from pathlib import Path
 
@@ -539,38 +540,54 @@ def _detect_g31(rel: str, tree: ast.Module):
 
 # ---------- 散写实体类型字符串（G-32） ----------
 
-# 业务关键子集（口径 A，#129）：结算/核销/垫付链路真正消费的实体键。
-# 全量枚举值中 product/supplier/customer 等可能是 JSON 字段名或标签，
-# 语义歧义不纳入；project_cost_entry 是归集台账的引用键（#164，C2/C3 消费）；
-# project_issue 是项目领用出库流水与归集凭证的 source 键（#165，防双重结转护栏二消费）；
-# project_transfer 是完工结转凭证的 source_model 键（#166，幂等/红冲对称消费）；
-# project 本身是常用词（JSON 字段名风险），暂不纳入，扩展口径需逐值甄别；
-# 键名在 _entity_key_values 里从真相源解析出对应值。
-_G32_ENTITY_KEY_NAMES = (
-    "PURCHASE_ORDER", "SALE_ORDER", "EXPENSE", "PAYMENT", "RECEIPT",
-    "FIXED_ASSET", "FIXED_ASSET_PURCHASE", "PERSONAL_ADVANCE",
-    "PERSONAL_ADVANCE_REPAYMENT", "INTANGIBLE_ASSET_PURCHASE", "INVOICE",
-    "PROJECT_COST_ENTRY", "PROJECT_ISSUE", "PROJECT_TRANSFER",
-)
+# 口径 A（#149）：值集合从 EntityType 全成员 AST 派生，不再维护手写业务键子集。
+# 全量派生会包含 product/supplier/customer 等常见词，所以判据必须带上下文：
+# 字典键/下标（posted["invoice"]）、非实体字段的关键字参数、目标不含实体字段的
+# 赋值都不算实体类型散写；比较、实体字段关键字参数、集合/列表、聚合调用里的
+# 字符串才按实体键拦。
+_G32_ENTITY_FIELDS = frozenset({
+    "source_model", "source_type", "business_kind", "entity_type", "entity", "source",
+})
 
 
 @lru_cache(maxsize=None)
 def _entity_key_values() -> frozenset[str]:
-    """从实体类型真相源 backend/operation_result.py 的 EntityType 解析业务键值集合。"""
+    """从实体类型真相源 backend/operation_result.py 的 EntityType 全成员解析值集合。"""
     truth_source = Path(__file__).resolve().parents[2] / "backend" / "operation_result.py"
     tree = ast.parse(truth_source.read_text(encoding="utf-8"))
-    values: dict[str, str] = {}
+    values: set[str] = set()
     for node in ast.walk(tree):
         if isinstance(node, ast.ClassDef) and node.name == "EntityType":
             for stmt in node.body:
                 if isinstance(stmt, ast.Assign) and isinstance(stmt.targets[0], ast.Name) \
                         and isinstance(stmt.value, ast.Constant) and isinstance(stmt.value.value, str):
-                    values[stmt.targets[0].id] = stmt.value.value
+                    values.add(stmt.value.value)
             break
-    missing = [name for name in _G32_ENTITY_KEY_NAMES if name not in values]
-    if missing:
-        raise RuntimeError(f"operation_result.py EntityType 缺少业务键 {missing}，真相源被破坏")
-    return frozenset(values[name] for name in _G32_ENTITY_KEY_NAMES)
+    if not values:
+        raise RuntimeError("operation_result.py EntityType 未解析到任何成员，实体类型真相源被破坏")
+    return frozenset(values)
+
+
+def _g32_context_exempt(node: ast.Constant, holder: ast.AST | None) -> bool:
+    """字典键/下标、非实体字段关键字、目标不含实体字段的赋值不是实体类型散写。"""
+    if isinstance(holder, ast.Subscript) and holder.slice is node:
+        return True
+    if isinstance(holder, ast.Dict):
+        return True
+    if isinstance(holder, ast.keyword) and holder.arg not in _G32_ENTITY_FIELDS:
+        return True
+    if isinstance(holder, ast.Assign):
+        targets = [ast.unparse(target) for target in holder.targets]
+        return not any(field in target for target in targets for field in _G32_ENTITY_FIELDS)
+    if isinstance(holder, ast.Compare):
+        return not any(field in ast.unparse(holder) for field in _G32_ENTITY_FIELDS)
+    # source.get("partner_type", "supplier") 的缺省值是合作伙伴类型，不是实体类型。
+    if isinstance(holder, ast.Call) and len(holder.args) >= 2 and holder.args[1] is node:
+        key = holder.args[0]
+        if isinstance(key, ast.Constant) and isinstance(key.value, str) \
+                and key.value not in _G32_ENTITY_FIELDS:
+            return True
+    return False
 
 
 def _literal_element_node_ids(tree: ast.Module) -> set[int]:
@@ -622,24 +639,33 @@ def _account_type_context_node_ids(tree: ast.Module) -> set[int]:
 
 
 def _detect_g32(rel: str, tree: ast.Module):
-    """业务代码禁止散写实体类型字符串，改用 EntityType.X.value（#129）。"""
+    """业务代码禁止散写实体类型字符串，改用 EntityType.X.value（#129/#149）。"""
     if rel in ("backend/operation_result.py", "backend/account_codes.py"):
         return
     keys = _entity_key_values()
     skip = (_docstring_node_ids(tree) | _fstring_part_node_ids(tree)
-            | _literal_element_node_ids(tree) | _account_type_context_node_ids(tree))
+            | _literal_element_node_ids(tree) | _account_type_context_node_ids(tree)
+            | _lineage_decorator_node_ids(tree))
+    parent: dict = {}
+    for node in ast.walk(tree):
+        for child in ast.iter_child_nodes(node):
+            parent[child] = node
     for node in ast.walk(tree):
         if not isinstance(node, ast.Constant) or not isinstance(node.value, str) or id(node) in skip:
             continue
         if node.value in keys:
+            if _g32_context_exempt(node, parent.get(node)):
+                continue
             yield Violation(
                 "G-32", rel, node.lineno,
                 f'实体类型 "{node.value}" 散写，改用 EntityType 对应成员 .value（真相源唯一）',
             )
             continue
-        # 校验正则抄写实体候选集（pattern="^(sale_order|purchase_order)$"）同样是散写
+        # 校验正则抄写实体候选集（pattern="^(sale_order|purchase_order)$"）同样是散写；
+        # 合作伙伴类型（customer/supplier）是另一命名空间，不属实体类型候选集。
         alternatives = _regex_alternatives(node.value)
-        if len(alternatives) >= 2 and set(alternatives) <= keys:
+        if len(alternatives) >= 2 and set(alternatives) <= keys \
+                and not set(alternatives) <= {"customer", "supplier"}:
             yield Violation(
                 "G-32", rel, node.lineno,
                 f'校验正则抄写实体候选集 {node.value}，pattern 改由 EntityType 派生常量',
@@ -1067,6 +1093,362 @@ def _detect_g40(rel: str, tree: ast.Module):
                     )
 
 
+# ---------- 金额容差字面量（G-35） ----------
+
+
+@lru_cache(maxsize=None)
+def _money_tolerance_values() -> frozenset[str]:
+    """从金额容差真相源 backend/utils/price.py 解析三档常量数值。"""
+    truth_source = Path(__file__).resolve().parents[2] / "backend" / "utils" / "price.py"
+    tree = ast.parse(truth_source.read_text(encoding="utf-8"))
+    names = {"MONEY_TOLERANCE", "RECONCILE_TOLERANCE", "HALF_CENT_THRESHOLD"}
+    values: dict[str, str] = {}
+    for node in tree.body:
+        if not isinstance(node, ast.Assign):
+            continue
+        targets = {target.id for target in node.targets if isinstance(target, ast.Name)}
+        matched = names.intersection(targets)
+        if not matched:
+            continue
+        value = node.value
+        if (isinstance(value, ast.Call) and isinstance(value.func, ast.Name)
+                and value.func.id == "Decimal" and value.args
+                and isinstance(value.args[0], ast.Constant)
+                and isinstance(value.args[0].value, str)):
+            for name in matched:
+                values[name] = value.args[0].value
+    missing = names - set(values)
+    if missing:
+        raise RuntimeError(f"backend/utils/price.py 缺少容差常量 {sorted(missing)}，容差真相源被破坏")
+    return frozenset(values.values())
+
+
+def _detect_g35(rel: str, tree: ast.Module):
+    """比较语境的容差字面量必须改读 utils.price 的三档命名常量（#149）。"""
+    tolerances = _money_tolerance_values()
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Compare):
+            continue
+        operands = [node.left, *node.comparators]
+        if not any(isinstance(op, ast.Call) and _attr_chain(op.func) == "abs" for op in operands):
+            continue
+        for op in operands:
+            if not (isinstance(op, ast.Call) and isinstance(op.func, ast.Name)
+                    and op.func.id == "Decimal" and op.args
+                    and isinstance(op.args[0], ast.Constant)
+                    and op.args[0].value in tolerances):
+                continue
+            yield Violation(
+                "G-35", rel, node.lineno,
+                "比较语境写死金额容差；改用 utils.price 的 MONEY_TOLERANCE（一分）/"
+                "RECONCILE_TOLERANCE（两分）/HALF_CENT_THRESHOLD（半分界），"
+                "非零结转判据用 utils.Q2，不要在调用点抄数值",
+            )
+            break
+
+
+# ---------- 身份解析绕过（G-36） ----------
+
+_G36_PRIVILEGED_PREFIXES = (
+    "backend/services/taxpayer_history.py",
+    "backend/policy/",
+    "backend/accounting_guide/",
+    "backend/routers/auth.py",
+    "backend/routers/bootstrap.py",
+    "backend/services/accounts.py",
+    "backend/commands/account_commands.py",
+)
+
+
+def _g36_surcharge_derivation(node: ast.AST) -> bool:
+    """值是否从 taxpayer_type/vat_type 推导附加税减半标志。"""
+    if not isinstance(node, (ast.Compare, ast.IfExp, ast.BoolOp)):
+        return False
+    text = ast.unparse(node)
+    return "taxpayer_type" in text or "vat_type" in text
+
+
+def _detect_g36(rel: str, tree: ast.Module):
+    """禁止绕过身份解析器直读当前纳税人类型或推导附加税减半（#149）。"""
+    if rel.startswith(_G36_PRIVILEGED_PREFIXES):
+        return
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Attribute) and node.attr == "taxpayer_type_l3":
+            yield Violation(
+                "G-36", rel, node.lineno,
+                "禁止直读账本当前纳税人类型；改用 services.taxpayer_history.resolve_identity_record "
+                "按业务日期解析，历史属期不得拿当前身份回算",
+            )
+        elif (isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
+              and node.func.id == "getattr" and len(node.args) >= 2
+              and isinstance(node.args[1], ast.Constant)
+              and node.args[1].value == "taxpayer_type_l3"):
+            yield Violation(
+                "G-36", rel, node.lineno,
+                "禁止用 getattr 绕过身份解析器；改用 resolve_identity_record 按业务日期取身份",
+            )
+        elif isinstance(node, ast.Assign):
+            targets = [ast.unparse(target) for target in node.targets]
+            if any(target.endswith("surcharge_halved_l3") for target in targets) \
+                    and _g36_surcharge_derivation(node.value):
+                yield Violation(
+                    "G-36", rel, node.lineno,
+                    "附加税减半标志不得从 taxpayer_type 推导；改读 Account.surcharge_halved_l3（BR-25）",
+                )
+        elif isinstance(node, ast.keyword) and node.arg == "surcharge_halved_l3" \
+                and _g36_surcharge_derivation(node.value):
+            yield Violation(
+                "G-36", rel, node.lineno,
+                "附加税减半标志不得从 taxpayer_type 推导；改读 Account.surcharge_halved_l3（BR-25）",
+            )
+
+
+# ---------- 政策税率/因子字面量（G-37） ----------
+
+_POLICY_FACT_FILES = (
+    "backend/policy/surcharge_facts.py",
+    "backend/policy/vat_facts.py",
+    "backend/policy/income_tax_facts.py",
+)
+
+
+@lru_cache(maxsize=None)
+def _policy_rate_values() -> frozenset[str]:
+    """从政策事实真相源 AST 解析 0<税率/因子<1 的数值（阈值与零值不是税率）。"""
+    values: set[str] = set()
+    for relative in _POLICY_FACT_FILES:
+        tree = ast.parse((Path(__file__).resolve().parents[2] / relative).read_text(encoding="utf-8"))
+        for node in ast.walk(tree):
+            if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
+                    and node.func.id == "Decimal" and node.args
+                    and isinstance(node.args[0], ast.Constant)
+                    and isinstance(node.args[0].value, str)):
+                continue
+            try:
+                value = Decimal(node.args[0].value)
+            except InvalidOperation:
+                continue
+            if 0 < value < 1:
+                values.add(node.args[0].value)
+    if not values:
+        raise RuntimeError("policy/*_facts.py 未解析到任何税率/因子，政策真相源被破坏")
+    return frozenset(values)
+
+
+def _g37_constant_definition(node: ast.Call, parent: dict) -> bool:
+    """命名常量定义（全大写目标）是真相源本体，不是业务抄本。"""
+    holder = parent.get(node)
+    if isinstance(holder, ast.Dict):
+        holder = parent.get(holder)
+    if isinstance(holder, ast.Assign):
+        return all(isinstance(target, ast.Name) and target.id.isupper() for target in holder.targets)
+    if isinstance(holder, ast.AnnAssign):
+        return isinstance(holder.target, ast.Name) and holder.target.id.isupper()
+    return False
+
+
+def _detect_g37(rel: str, tree: ast.Module):
+    """业务代码禁止硬写政策税率/因子，必须读 policy facts（#149）。"""
+    rates = _policy_rate_values()
+    parent: dict = {}
+    for node in ast.walk(tree):
+        for child in ast.iter_child_nodes(node):
+            parent[child] = node
+    for node in ast.walk(tree):
+        if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
+                and node.func.id == "Decimal" and node.args
+                and isinstance(node.args[0], ast.Constant)
+                and isinstance(node.args[0].value, str)):
+            continue
+        value = node.args[0].value
+        if value not in rates:
+            continue
+        holder = parent.get(node)
+        if isinstance(holder, ast.Call) and _attr_chain(holder.func).endswith("quantize"):
+            continue
+        if _g37_constant_definition(node, parent):
+            continue
+        yield Violation(
+            "G-37", rel, node.lineno,
+            f"政策税率/因子 {value} 不得硬写；改读 backend/policy 的 PolicyFact"
+            "（附加税读 surcharge_facts、增值税读 vat_facts、所得税读 income_tax_facts）",
+        )
+
+
+# ---------- 读取侧禁令（G-38A / G-38B，#150 v2） ----------
+
+_FORBIDDEN_STATIC_PRICE = frozenset({"purchase_price_l3", "sale_price_l3", "surcharge_stamp"})
+_FORBIDDEN_STATIC_PRICE_FULL = frozenset({
+    "Product.purchase_price_l3", "Product.sale_price_l3", "surcharge_stamp",
+})
+_LINEAGE_DECLARATIONS = ("writes", "derives", "reads")
+
+
+@lru_cache(maxsize=None)
+def _lineage_modules(kinds: tuple[str, ...]) -> dict[str, frozenset[str]]:
+    """从 @writes/@derives/@reads 声明 AST 派生字段 -> 声明模块集合，不手写路径。"""
+    root = Path(__file__).resolve().parents[2]
+    privileged: dict[str, set[str]] = {}
+    for base in ("backend", "mcp_server"):
+        for path in sorted((root / base).rglob("*.py")):
+            rel = path.relative_to(root).as_posix()
+            if rel.startswith(("backend/migrations/", "backend/scripts/", "backend/ARCHIVE/")):
+                continue
+            tree = ast.parse(path.read_text(encoding="utf-8"))
+            for node in ast.walk(tree):
+                if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                    continue
+                for decorator in node.decorator_list:
+                    if not isinstance(decorator, ast.Call):
+                        continue
+                    chain = _attr_chain(decorator.func)
+                    if chain.rsplit(".", 1)[-1] not in kinds or not decorator.args:
+                        continue
+                    first = decorator.args[0]
+                    if isinstance(first, ast.Constant) and isinstance(first.value, str):
+                        privileged.setdefault(first.value, set()).add(rel)
+    if not privileged:
+        raise RuntimeError(f"未解析到任何 @{'/@'.join(kinds)} 声明，lineage 特许派生被破坏")
+    return {field: frozenset(paths) for field, paths in privileged.items()}
+
+
+def _lineage_decorator_node_ids(tree: ast.Module) -> set[int]:
+    """收集 @writes/@derives/@reads 首参字符串节点 id（声明不是读取）。"""
+    ids: set[int] = set()
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call):
+            continue
+        chain = _attr_chain(node.func)
+        if chain.rsplit(".", 1)[-1] not in _LINEAGE_DECLARATIONS or not node.args:
+            continue
+        first = node.args[0]
+        if isinstance(first, ast.Constant) and isinstance(first.value, str):
+            ids.add(id(first))
+    return ids
+
+
+def _detect_g38a(rel: str, tree: ast.Module):
+    """报表/凭证层禁止读主数据静态价（#149；G-38A/#150）。"""
+    privileged = _lineage_modules(("writes", "derives", "reads"))
+    skip = (_lineage_decorator_node_ids(tree) | _docstring_node_ids(tree)
+            | _fstring_part_node_ids(tree))
+    for node in ast.walk(tree):
+        field = None
+        if isinstance(node, ast.Attribute) and node.attr in _FORBIDDEN_STATIC_PRICE:
+            field = "surcharge_stamp" if node.attr == "surcharge_stamp" else f"Product.{node.attr}"
+        elif (isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
+              and node.func.id == "getattr" and len(node.args) >= 2
+              and isinstance(node.args[1], ast.Constant)
+              and node.args[1].value in _FORBIDDEN_STATIC_PRICE):
+            attr = node.args[1].value
+            field = "surcharge_stamp" if attr == "surcharge_stamp" else f"Product.{attr}"
+        elif (isinstance(node, ast.Constant) and isinstance(node.value, str)
+              and node.value in _FORBIDDEN_STATIC_PRICE_FULL and id(node) not in skip):
+            field = node.value
+        if field is None or rel in privileged.get(field, frozenset()):
+            continue
+        yield Violation(
+            "G-38A", rel, node.lineno,
+            f"报表/凭证层读 {field}（主数据静态价，不反映实际采购成本）。"
+            "库存价值改调 reports.inventory.inventory_value(snapshot)；出库成本读 SaleItem.unit_cost_l2；"
+            "总账口径用 crud.finance._snapshot.LedgerSnapshot.bal()/crd()/pnl_dc()。"
+            "主数据展示点请显式加 @reads 声明（注册表派生特许位置，#150）",
+        )
+
+
+_FORBIDDEN_DOC_MODELS = frozenset({"SaleOrder", "PurchaseOrder", "Expense"})
+_FORBIDDEN_DOC_FIELDS = frozenset({"total_price_l1", "amount_l1"})
+_AGGREGATE_CALLS = frozenset({"sum", "func.sum", "sqlfunc.sum", "func.coalesce", "sqlfunc.coalesce"})
+
+
+def _doc_sum_field(node: ast.AST) -> str | None:
+    chain = _attr_chain(node)
+    for model in _FORBIDDEN_DOC_MODELS:
+        for field in _FORBIDDEN_DOC_FIELDS:
+            if chain.endswith(f"{model}.{field}"):
+                return f"{model}.{field}"
+    return None
+
+
+def _detect_g38b(rel: str, tree: ast.Module):
+    """报表/凭证层禁止用 Σ(单据合计) 代替总账取数（#149；G-38B/#150）。"""
+    privileged = _lineage_modules(("writes", "derives"))
+    parent: dict = {}
+    for node in ast.walk(tree):
+        for child in ast.iter_child_nodes(node):
+            parent[child] = node
+    seen_lines: set[int] = set()
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call):
+            continue
+        chain = _attr_chain(node.func)
+        if chain not in _AGGREGATE_CALLS and not chain.endswith((".sum", ".coalesce")):
+            continue
+        fields = sorted({
+            field for sub in ast.walk(node) if isinstance(sub, ast.Attribute)
+            for field in [_doc_sum_field(sub)] if field
+        })
+        if not fields:
+            continue
+        holder = parent.get(node)
+        if (isinstance(holder, ast.Assign)
+                and any(_attr_chain(target).endswith(tuple(f.rsplit(".", 1)[-1] for f in fields))
+                        for target in holder.targets)):
+            continue
+        if any(rel in privileged.get(field, frozenset()) for field in fields):
+            continue
+        if node.lineno in seen_lines:
+            continue
+        seen_lines.add(node.lineno)
+        yield Violation(
+            "G-38B", rel, node.lineno,
+            f"用 Σ({fields[0]}) 代替总账取数。期间收入用 "
+            "LedgerSnapshot.pnl_dc(MAIN_BUSINESS_INCOME, start, end)；"
+            "应收/应付余额用 .bal(ACCOUNTS_RECEIVABLE)/.crd(ACCOUNTS_PAYABLE)；"
+            "需追溯行的用 trace_pnl_dc()/trace_bal()。看板口径请在 enums.py 命名并登记豁免原因（#150）",
+        )
+
+
+# ---------- 季度/期间公式（G-39） ----------
+
+_QUARTER_FORMULA_PATTERNS = (
+    re.compile(r"\(\s*[A-Za-z_.]*month\s*-\s*1\s*\)\s*//\s*3"),
+    re.compile(r"\(\s*[A-Za-z_.]*[qQ][A-Za-z_]*\s*-\s*1\s*\)\s*\*\s*3"),
+    re.compile(r"\b[qQ][A-Za-z_]*\s*\*\s*3\s*[-+]\s*[12]\b"),
+    re.compile(r"\(\s*3\s*,\s*6\s*,\s*9\s*,\s*12\s*\)"),
+)
+
+
+def _is_quarter_label_fstring(node: ast.JoinedStr) -> bool:
+    text = ast.unparse(node)
+    return ("-Q" in text or "年第" in text) and any(
+        isinstance(sub, ast.FormattedValue) for sub in ast.walk(node)
+    )
+
+
+def _detect_g39(rel: str, tree: ast.Module):
+    """季度/期间公式只允许 utils/period.py 实现（#149；G-39/#152）。"""
+    seen_lines: set[int] = set()
+    for node in ast.walk(tree):
+        text = None
+        if isinstance(node, ast.JoinedStr):
+            if _is_quarter_label_fstring(node):
+                text = ast.unparse(node)
+        elif isinstance(node, (ast.BinOp, ast.Compare, ast.Tuple)):
+            text = ast.unparse(node)
+        if text is None or node.lineno in seen_lines:
+            continue
+        if not any(pattern.search(text) for pattern in _QUARTER_FORMULA_PATTERNS):
+            continue
+        seen_lines.add(node.lineno)
+        yield Violation(
+            "G-39", rel, node.lineno,
+            "季度/期间公式不得在调用点重算；改用 backend/utils/period.py 的 "
+            "quarter_of_month/quarter_bounds/quarter_start/quarter_end/"
+            "quarter_period/quarter_label 等唯一实现",
+        )
+
+
 # ---------- 跨文件重复正文（G-27） ----------
 # 一行断言（如 assert 1 + 1 == 2）天然会重复，不纳入判定。
 _DUPLICATE_BODY_MIN_CHARS = 80
@@ -1464,6 +1846,12 @@ PYTHON_DETECTORS = {
     "G-32": _detect_g32,
     "G-33": _detect_g33,
     "G-34": _detect_g34,
+    "G-35": _detect_g35,
+    "G-36": _detect_g36,
+    "G-37": _detect_g37,
+    "G-38A": _detect_g38a,
+    "G-38B": _detect_g38b,
+    "G-39": _detect_g39,
     "G-40": _detect_g40,
 }
 
@@ -1520,6 +1908,12 @@ RULE_META_ENTRIES: tuple[RuleMeta, ...] = (
     RuleMeta("G-32", "backend 散写实体类型字符串与实体正则候选集（业务关键子集），改用 EntityType.X.value/派生 pattern（#129；#164 project_cost_entry；#165 project_issue；#166 project_transfer）", "error"),
     RuleMeta("G-33", "散写枚举集合抄本：≥2 项且全部来自同一 enums.py 集合的 list/tuple/set、校验正则候选集、前端下拉选项（#139）", "error"),
     RuleMeta("G-34", "合法值提示渲染：details 手拼合法值、消息里写死顿号清单抄本、f-string 内插集合常量（#144）", "error"),
+    RuleMeta("G-35", "比较语境写死金额容差：abs(...) 与 Decimal 容差字面量比较，改用 utils.price 三档命名常量（#149）", "error"),
+    RuleMeta("G-36", "身份解析绕过：直读 Account.taxpayer_type_l3 或从 taxpayer_type 推导附加税减半，改用 resolve_identity_record / Account.surcharge_halved_l3（#149）", "error"),
+    RuleMeta("G-37", "政策税率/因子字面量硬写：业务代码写 Decimal 政策值，改读 backend/policy 的 PolicyFact（#149）", "error"),
+    RuleMeta("G-38A", "主数据静态价禁读：报表/凭证层读 Product.purchase_price_l3/sale_price_l3/surcharge_stamp，改读实际成本/总账（#149/#150）", "error"),
+    RuleMeta("G-38B", "单据合计代替总账：报表/凭证层 Σ(SaleOrder/PurchaseOrder/Expense)，改读 LedgerSnapshot 聚合（#149/#150）", "error"),
+    RuleMeta("G-39", "季度/期间公式重算：调用点实现季度序号/季初季末/标签，改用 backend/utils/period.py 唯一实现（#149/#152）", "error"),
     RuleMeta("G-40", "兜底分支：缺值用另一金额真相源字段、推算值或科目常量顶替，改抛 TRUTH_SOURCE_FIELD_MISSING（#173）", "error"),
 )
 
@@ -1583,11 +1977,13 @@ SCOPES = {
         ),
     ),
     # G-16 只覆盖金额计算与报表聚合模块；其他位置的 float() 多为 JSON 序列化。
+    # #149 扩到 routers：端点层同样有金额运算，扩前探针基线为 0。
     "python_money": FileScope(
         includes=(
             ("backend/crud/finance", "**/*.py"),
             ("backend/reports", "**/*.py"),
             ("backend/crud", "reports.py"),
+            ("backend/routers", "**/*.py"),
             ("backend", "accounting_engine.py"),
             ("backend", "cost_engine.py"),
         ),
@@ -1611,23 +2007,24 @@ SCOPES = {
     "python_price_derivation": FileScope(
         includes=(("backend", "**/*.py"), ("mcp_server", "**/*.py")),
         excludes=(
-            "backend/migrations/", "backend/scripts/", "backend/ARCHIVE/",
-            "backend/utils/price.py",
+            "backend/migrations/", "backend/scripts/ARCHIVE/", "backend/scripts/DANGEROUS/",
+            "backend/ARCHIVE/", "backend/utils/price.py",
         ),
     ),
     # G-31 拦散写科目字面量；account_codes.py 是真相源本体（常量定义处）。
+    # #149：mcp_server 与 backend/scripts（除 ARCHIVE/DANGEROUS）同属生产码。
     "python_account_codes": FileScope(
-        includes=(("backend", "**/*.py"),),
+        includes=(("backend", "**/*.py"), ("mcp_server", "**/*.py")),
         excludes=(
-            "backend/migrations/", "backend/scripts/", "backend/ARCHIVE/",
-            "backend/account_codes.py",
+            "backend/migrations/", "backend/scripts/ARCHIVE/", "backend/scripts/DANGEROUS/",
+            "backend/ARCHIVE/", "backend/account_codes.py",
         ),
     ),
     # G-32 拦散写实体类型字符串（业务关键子集）；operation_result.py 是真相源本体；
     # account_codes.py 的账户类型分类（asset/expense/income…）与实体键在 "expense"
     # 上同名但属另一命名空间，一并排除。
     "python_entity_types": FileScope(
-        includes=(("backend", "**/*.py"),),
+        includes=(("backend", "**/*.py"), ("mcp_server", "**/*.py")),
         excludes=(
             "backend/migrations/", "backend/scripts/", "backend/ARCHIVE/",
             "backend/operation_result.py", "backend/account_codes.py",
@@ -1638,8 +2035,8 @@ SCOPES = {
     "python_enum_copies": FileScope(
         includes=(("backend", "**/*.py"), ("mcp_server", "**/*.py")),
         excludes=(
-            "backend/migrations/", "backend/scripts/", "backend/ARCHIVE/",
-            "backend/enums.py",
+            "backend/migrations/", "backend/scripts/ARCHIVE/", "backend/scripts/DANGEROUS/",
+            "backend/ARCHIVE/", "backend/enums.py",
         ),
     ),
     # G-34 只管面向用户的错误消息怎么渲染合法值；errors.py 是模板注册处本身，
@@ -1658,6 +2055,63 @@ SCOPES = {
         excludes=(
             "backend/migrations/", "backend/scripts/", "backend/ARCHIVE/",
             "backend/utils/price.py",
+        ),
+    ),
+    # G-35 容差字面量：政策目录与容差真相源本体不扫。
+    "python_tolerance_literals": FileScope(
+        includes=(("backend", "**/*.py"), ("mcp_server", "**/*.py")),
+        excludes=(
+            "backend/migrations/", "backend/scripts/", "backend/ARCHIVE/",
+            "backend/policy/", "backend/utils/price.py",
+        ),
+    ),
+    # G-36 身份直读：只扫生产代码的读方；解析器/政策/展示层由检测器白名单豁免。
+    "python_identity_reads": FileScope(
+        includes=(
+            ("backend/routers", "**/*.py"),
+            ("backend/services", "**/*.py"),
+            ("backend/crud", "**/*.py"),
+            ("backend/commands", "**/*.py"),
+            ("backend", "engine_*.py"),
+        ),
+        excludes=("backend/scripts/",),
+    ),
+    # G-37 政策数值字面量：政策本体与精度真相源不扫。
+    "python_policy_literals": FileScope(
+        includes=(("backend", "**/*.py"), ("mcp_server", "**/*.py")),
+        excludes=(
+            "backend/migrations/", "backend/scripts/", "backend/ARCHIVE/",
+            "backend/policy/", "backend/utils/price.py", "backend/domain/money.py",
+            "backend/services/report_contract.py",
+        ),
+    ),
+    # G-38A 静态价读方身份：models 列定义与金额推导本体不扫。
+    "python_static_price_reads": FileScope(
+        includes=(("backend", "**/*.py"), ("mcp_server", "**/*.py")),
+        excludes=(
+            "backend/migrations/", "backend/scripts/", "backend/ARCHIVE/",
+            "backend/models.py", "backend/utils/price.py",
+        ),
+    ),
+    # G-38B 单据合计读方身份：只扫申报口径取数层（#150 v2 §6）。
+    "python_statement_readers": FileScope(
+        includes=(
+            ("backend/reports", "**/*.py"),
+            ("backend/crud/finance", "**/*.py"),
+            ("backend/services", "report_*.py"),
+            ("backend", "engine_journal.py"),
+            ("backend", "engine_income_tax.py"),
+            ("backend", "accounting_engine.py"),
+            ("backend", "engine_ledger.py"),
+        ),
+        excludes=("backend/ARCHIVE/",),
+    ),
+    # G-39 期间公式：period 真相源本体不扫。
+    "python_period_formulas": FileScope(
+        includes=(("backend", "**/*.py"), ("mcp_server", "**/*.py")),
+        excludes=(
+            "backend/migrations/", "backend/scripts/", "backend/ARCHIVE/",
+            "backend/utils/period.py",
         ),
     ),
     "js_frontend_tests": FileScope(
@@ -1690,6 +2144,12 @@ SCOPED_RULES = {
     "python_enum_copies": ("G-33",),
     "python_user_messages": ("G-34",),
     "python_no_fallback": ("G-40",),
+    "python_tolerance_literals": ("G-35",),
+    "python_identity_reads": ("G-36",),
+    "python_policy_literals": ("G-37",),
+    "python_static_price_reads": ("G-38A",),
+    "python_statement_readers": ("G-38B",),
+    "python_period_formulas": ("G-39",),
     "js_e2e": ("G-05", "G-08", "G-20"),
     "js_frontend_tests": ("G-09", "G-21"),
     "js_src": ("G-18", "G-19", "G-29", "G-33"),

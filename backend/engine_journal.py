@@ -578,7 +578,7 @@ class JournalEngine:
             credit_code = ACCOUNTS_PAYABLE
             # 无供应商名称的资产采购按资产本身挂往来（同费用挂 expense 的惯例），
             # 由调用方显式传入；未传时保持 supplier 口径。
-            partner_type = source.get("partner_type") or "supplier"
+            partner_type = source.get("partner_type") or EntityType.SUPPLIER.value
 
         lines = [
             {"account_code": asset_account_code, "debit": asset_cost, "credit": Decimal("0")},

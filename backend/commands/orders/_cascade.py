@@ -175,7 +175,7 @@ def _cascade_sale(db, account_id, operator, invoice, red_invoice, reason) -> Lis
                 else:
                     cascade_tax = Decimal('0')
                 cascade_wot = (total_wt_ret - cascade_tax).quantize(Q2)
-                _pj(db, account_id, "sale_return", {
+                _pj(db, account_id, EntityType.SALE_RETURN.value, {
                     "partner_id": sale_order.customer_id or 0,
                     "total_with_tax": total_wt_ret,
                     "total_without_tax": cascade_wot,
@@ -345,7 +345,7 @@ def _cascade_purchase(db, account_id, operator, invoice, red_invoice, reason) ->
                     total_tax_ret += tax
                 inventory_cost_return = total_cost_ret.quantize(Q2)
                 tax_return = total_tax_ret.quantize(Q2) if enable_vat else Decimal("0")
-                _pj(db, account_id, "purchase_return", {
+                _pj(db, account_id, EntityType.PURCHASE_RETURN.value, {
                     "partner_id": purchase_order.supplier_id or 0,
                     # 恒等式正算（§2.9 豁免）：价税合计 = 实际冲回成本 + 进项税转出，
                     # 与 _purchase / _red_cascade 两条既有采购退货路径一致

@@ -25,6 +25,7 @@ from policy.entity_profile import build_profile
 from policy.policy_engine import calculate_vat as policy_vat
 from policy.vat_facts import resolve_small_scale_vat_policy
 from account_codes import VAT_INPUT, VAT_OUTPUT
+from operation_result import EntityType
 
 logger = logging.getLogger("inventory")
 
@@ -103,9 +104,9 @@ class TaxAccrualEngine:
                 small_parts, result_lines)
 
         if general_vat > Decimal("0"):
-            vat_xfer_exists = sn.move_exists("vat_transfer_out", period_start, close_dt)
+            vat_xfer_exists = sn.move_exists(EntityType.VAT_TRANSFER_OUT.value, period_start, close_dt)
             if not vat_xfer_exists:
-                post_journal(self.db, account_id, "vat_transfer_out", {
+                post_journal(self.db, account_id, EntityType.VAT_TRANSFER_OUT.value, {
                     "amount": general_vat,
                     "date": close_dt,
                     "source_model": "vat_transfer_out",
@@ -140,7 +141,7 @@ class TaxAccrualEngine:
                     result_lines.append(f"以前年度所得税: -{abs(r.delta_l2)} (冲回)")
                     logger.info(f"月结 {period} 冲回以前年度所得税: {abs(r.delta_l2)}")
             elif r.delta_l2 > Decimal("0"):
-                post_journal(self.db, account_id, "tax_income", {
+                post_journal(self.db, account_id, EntityType.TAX_INCOME.value, {
                     "amount": r.delta_l2,
                     "date": close_dt,
                     "source_model": "tax_income",
@@ -149,7 +150,7 @@ class TaxAccrualEngine:
                 result_lines.append(f"所得税: +{r.delta_l2}")
                 logger.info(f"月结 {period} 计提所得税: +{r.delta_l2}")
             else:
-                post_journal(self.db, account_id, "tax_income_reversal", {
+                post_journal(self.db, account_id, EntityType.TAX_INCOME_REVERSAL.value, {
                     "amount": abs(r.delta_l2),
                     "date": close_dt,
                     "source_model": "tax_income_reversal",
@@ -208,7 +209,7 @@ class TaxAccrualEngine:
         )
 
         if period_start.month in (3, 6, 9, 12):
-            exemption_closed = sn.move_exists("vat_exemption", period_start, close_dt)
+            exemption_closed = sn.move_exists(EntityType.VAT_EXEMPTION.value, period_start, close_dt)
             if not exemption_closed and not vat_result.is_at_or_above_threshold:
                 # 只转出普票实际入账税额，且不超过普票收入×1%，防止科目穿负
                 ordinary_tax_booked = _d(totals["ordinary_tax_l1"]).quantize(Q2)
@@ -217,7 +218,7 @@ class TaxAccrualEngine:
                 ).quantize(Q2, rounding=ROUND_HALF_UP)
                 exemption_amt = min(ordinary_tax_booked, ordinary_tax_reduced)
                 if exemption_amt > 0:
-                    post_journal(self.db, account_id, "vat_exemption", {
+                    post_journal(self.db, account_id, EntityType.VAT_EXEMPTION.value, {
                         "amount": exemption_amt,
                         "date": close_dt,
                         "source_model": "vat_exemption",
@@ -245,8 +246,8 @@ class TaxAccrualEngine:
         period_start, _ = parse_period(period)
         sequence = self.db.query(AccountMove).filter(
             AccountMove.ledger_id == ledger_id,
-            AccountMove.source_model == ('tax_income_prior_year_reversal' if reverse
-                                         else 'tax_income_prior_year'),
+            AccountMove.source_model == (EntityType.TAX_INCOME_PRIOR_YEAR_REVERSAL.value if reverse
+                                         else EntityType.TAX_INCOME_PRIOR_YEAR.value),
             AccountMove.date_l1 >= period_start.date(),
             AccountMove.date_l1 <= close_dt,
         ).count()

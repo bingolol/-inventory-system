@@ -152,7 +152,7 @@ def classify_confirmed_cash_flow(snapshot, tx) -> str | None:
     """按手工现金流水已入账的对方科目分类，缺细分时不按摘要猜测。"""
     if tx.cash_flow_item_code_l2:
         return tx.cash_flow_item_code_l2
-    codes = snapshot.source_account_codes('cash_flow', tx.id) - {CASH_ON_HAND, BANK_DEPOSITS}
+    codes = snapshot.source_account_codes(EntityType.CASH_FLOW.value, tx.id) - {CASH_ON_HAND, BANK_DEPOSITS}
     mapping = {
         'inflow': {MAIN_BUSINESS_INCOME: 'CF01', OTHER_BUSINESS_INCOME: 'CF01', ACCOUNTS_RECEIVABLE: 'CF01', ADVANCES_FROM_CUSTOMERS: 'CF01',
                    SHORT_TERM_LOANS: 'CF14', LONG_TERM_LOANS: 'CF14', PAID_IN_CAPITAL: 'CF15', CAPITAL_RESERVE: 'CF15', SURPLUS_RESERVE: 'CF15',

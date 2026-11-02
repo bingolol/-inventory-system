@@ -18,6 +18,7 @@ from .cash_flow import generate_cash_flow_statement
 from schemas.financial_report import parse_report_selection
 from services.report_identity import report_fingerprint
 from account_codes import ADMINISTRATIVE_EXPENSES, INVENTORY_GOODS, PRODUCTION_COST, RAW_MATERIALS, SELLING_EXPENSES
+from operation_result import EntityType
 
 
 ReportType = Literal["monthly", "quarterly", "annual"]
@@ -107,7 +108,7 @@ def generate_cwbb_xqykjzz(
     for label, snapshot, values in [('期末', sn_end, bs_end), ('年初', sn_start, bs_start)]:
         classified = Decimal('0')
         for key, code in [('raw_materials', RAW_MATERIALS), ('inventory_goods', INVENTORY_GOODS), ('work_in_progress', PRODUCTION_COST), ('turnover_materials', '1411')]:
-            d, c = snapshot.per_dc(code, datetime.min, snapshot.cutoff, exclude=frozenset({'opening_balance'}))
+            d, c = snapshot.per_dc(code, datetime.min, snapshot.cutoff, exclude=frozenset({EntityType.OPENING_BALANCE.value}))
             values[key] = d - c
             classified += d - c
         gap = (_d(values['inventory']) - classified).quantize(Q2)
@@ -133,7 +134,7 @@ def generate_cwbb_xqykjzz(
         def sources(trace, key):
             keys = key if isinstance(key, (tuple, list)) else [key]
             entries = [entry for field in keys for entry in trace.get(field, {}).get('contributions', [])
-                       if line_no not in (10, 11, 12, 13) or entry.get('source_model') != 'opening_balance']
+                       if line_no not in (10, 11, 12, 13) or entry.get('source_model') != EntityType.OPENING_BALANCE.value]
             return [entry for index, entry in enumerate(entries) if entry not in entries[:index]]
         return {
             "line_no": line_no,

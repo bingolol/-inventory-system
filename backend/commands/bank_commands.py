@@ -237,11 +237,11 @@ class CreateBankEntryHandler(CommandHandler):
 
         post_bank_fee_journal(
             db, cmd.account_id, amt, direction, cmd.transaction_date,
-            "bank_entry", tx.id,
+            EntityType.BANK_ENTRY.value, tx.id,
         )
 
         entry_label = "利息收入" if cmd.entry_type == "interest_income" else "手续费"
-        log_op(db, cmd.account_id, "create", "bank_entry", tx.id,
+        log_op(db, cmd.account_id, "create", EntityType.BANK_ENTRY.value, tx.id,
                f"{entry_label}: {cmd.amount}", operator=cmd.operator)
 
         changes = {"cash": {"amount": f"+{cmd.amount}" if direction == "in" else f"-{cmd.amount}"}}

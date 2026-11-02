@@ -8,11 +8,14 @@ import schemas, crud
 from commands import dispatch, AdjustInventory, ApproveInventoryAdjustment
 from uow import unit_of_work
 from errors import BusinessError, ErrorCode
+from lineage import reads, TIER_L3
 
 router = APIRouter()
 
 
 @router.get("")
+@reads("Product.purchase_price_l3", tier=TIER_L3, source="policy")
+@reads("Product.sale_price_l3", tier=TIER_L3, source="policy")
 def list_inventory(pag: Pagination = Depends(), alert_only: bool = False, search: str = None, category: str = None, account_id: int = Depends(get_account_id), db: Session = Depends(get_db)):
     total, items = crud.list_inventory(db, account_id, skip=pag.skip, limit=pag.limit, alert_only=alert_only, search=search, category=category)
     result = []

@@ -446,7 +446,7 @@ def _bank_interest_move_ids(db: Session, move_ids: list[int]) -> set[int]:
             models.BankTransaction, models.BankTransaction.id == AccountMove.source_id,
         ).filter(
             AccountMove.id.in_(origin_ids),
-            AccountMove.source_model == 'bank_entry',
+            AccountMove.source_model == EntityType.BANK_ENTRY.value,
             models.BankTransaction.transaction_type == 'inflow',
         ).all()
     }
@@ -584,7 +584,7 @@ def _cf_flow_components(db: Session, account_id: int, generated: dict,
         for source in sources.get(code, []):
             if source.get('source_type') == 'bank_transaction':
                 bank_ids.add(source.get('source_id'))
-            elif source.get('source_type') == 'cash_flow':
+            elif source.get('source_type') == EntityType.CASH_FLOW.value:
                 cash_ids.add(source.get('source_id'))
     bank_rows = db.query(models.BankTransaction).filter(
         models.BankTransaction.account_id == account_id,
@@ -609,7 +609,7 @@ def _cf_flow_components(db: Session, account_id: int, generated: dict,
                 signed = _d(txn.amount_l2) if txn.transaction_type == 'inflow' else -_d(txn.amount_l2)
                 group_key, label, normalized = 'bank_txn', '银行流水（bank_txn）', 'bank_txn'
                 note = txn.description or '银行流水'
-            elif source_type == 'cash_flow':
+            elif source_type == EntityType.CASH_FLOW.value:
                 txn = cash_map.get(source.get('source_id'))
                 if txn is None:
                     continue

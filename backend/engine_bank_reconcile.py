@@ -11,6 +11,7 @@ from utils.price import MONEY_TOLERANCE
 from enums import INVOICE_DIRECTION_VALUES
 from errors import BusinessError, ErrorCode
 from account_codes import BANK_DEPOSITS
+from operation_result import EntityType
 
 logger = logging.getLogger("inventory")
 
@@ -465,7 +466,7 @@ class BankReconcileEngine:
             direction = "out" if it.item_type == "bank_paid_not_book" else "in"
             post_bank_fee_journal(
                 self.db, self.account_id, abs(it.amount_l2), direction,
-                self.period + "-15", "bank_fee_entry", it.id,
+                self.period + "-15", EntityType.BANK_FEE_ENTRY.value, it.id,
             )
             it.resolved = True
             generated.append(it.id)

@@ -122,13 +122,13 @@ def reverse_cash_transaction(
             )
 
         # 冲红总账凭证（reverse_journal 自带幂等）
-        reverse_journal(db, account_id, "cash_flow", transaction_id)
+        reverse_journal(db, account_id, EntityType.CASH_FLOW.value, transaction_id)
 
         # 标记已冲红
         transaction.is_reversed = True
         transaction.reversed_at = datetime.now()
 
-        crud.log_op(db, account_id, "reverse", "cash_flow", transaction_id,
+        crud.log_op(db, account_id, "reverse", EntityType.CASH_FLOW.value, transaction_id,
                   f"红冲现金流水: {transaction.type} {transaction.amount_l2}", operator=operator)
 
     op = OperationResult(

@@ -26,6 +26,7 @@ from typing import Any
 
 from account_codes import ACCOUNT_NAME_BY_CODE, ADMINISTRATIVE_EXPENSES, TAX_LATE_FEE_EXPENSE
 from errors import BusinessError, ErrorCode, invoice_input_error
+from lineage import reads, TIER_L3
 from enums import (EXPENSE_CATEGORIES, EXPENSE_FUNCTIONAL_CATEGORIES, INVOICE_DIRECTION_VALUES,
                    INVOICE_TYPE_VALUES, PAYMENT_METHOD_VALUES, PERSONAL_ADVANCE_DEBIT_ACCOUNTS,
                    VAT_FILING_TAXPAYER_TYPES)
@@ -579,6 +580,8 @@ def setup_basic_data(arguments: dict) -> dict:
         db.close()
 
 
+@reads("Product.purchase_price_l3", tier=TIER_L3, source="policy")
+@reads("Product.sale_price_l3", tier=TIER_L3, source="policy")
 def list_products(arguments: dict) -> dict:
     """列出当前账本所有商品, 支持名称模糊搜索。"""
     name_like = arguments.get("name_like")
@@ -2819,7 +2822,7 @@ def add_product(arguments: dict) -> dict:
             "unit": args.get("unit", "个"),
             "track_inventory_l3": args.get("track_inventory", True),
         }
-    return _add_single_entity(models.Product, arguments, "product", _build)
+    return _add_single_entity(models.Product, arguments, EntityType.PRODUCT.value, _build)
 
 
 def add_customer(arguments: dict) -> dict:
@@ -2832,7 +2835,7 @@ def add_customer(arguments: dict) -> dict:
     name = arguments.get("name")
     if not name:
         raise BusinessError(code=ErrorCode.VALIDATION_ERROR, data={'details': 'name 必填'})
-    return _add_single_entity(models.Customer, arguments, "customer", lambda a: {"name": name})
+    return _add_single_entity(models.Customer, arguments, EntityType.CUSTOMER.value, lambda a: {"name": name})
 
 
 def add_supplier(arguments: dict) -> dict:
@@ -2845,7 +2848,7 @@ def add_supplier(arguments: dict) -> dict:
     name = arguments.get("name")
     if not name:
         raise BusinessError(code=ErrorCode.VALIDATION_ERROR, data={'details': 'name 必填'})
-    return _add_single_entity(models.Supplier, arguments, "supplier", lambda a: {"name": name})
+    return _add_single_entity(models.Supplier, arguments, EntityType.SUPPLIER.value, lambda a: {"name": name})
 
 
 def add_bank_account(arguments: dict) -> dict:

@@ -192,7 +192,7 @@ class Test业务入口拦截:
         func_start = src.find("def reverse_journal(")
         func_src = src[func_start:src.find("\ndef ", func_start + 1)]
         assert "engine.post" in func_src
-        assert "reverse_entry" in func_src
+        assert "EntityType.REVERSE_ENTRY.value" in func_src
         assert "AccountMove(" not in func_src
 
     def test_invoice_commands引用enforce_rules(self):
