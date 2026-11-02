@@ -6,9 +6,113 @@ from typing import Any, Optional
 
 from .base import Command, CommandHandler, register
 from crud.base import log_op
+from engine_period_close import PeriodCloseEngine
 from engine_tax import TaxAccrualEngine
 from engine_tax_check import TaxCheckEngine
 from errors import BusinessError, ErrorCode
+
+
+def collect_unclosed_project_costs(db: Any, account_id: int, period: str) -> Optional[dict]:
+    """月结前置检查（#168 第二片）：存在尚未结转到 6401 的项目归集成本时给出提示项。
+
+    拍板口径（ADR-0007，设计 §8/§11 BR-12）：月结**不做**自动项目结转，只提示；
+    用户确认后月结照常完成，4001 也不进损益结转清单。
+
+    判据来源（全部真相源，不估算、不顶替，G-40）：
+      - Project：本账本 status ∈ active/closed 的项目（enums.ProjectStatus 真相源）；
+      - ProjectCostEntry：项目归集行。「未结转 = 尚未被结转凭证消费的行」——本切片
+        结转命令（TransferProjectCost，#166 下一片）尚未落地，台账中不存在任何
+        消费归集行的结转凭证，故全部归集行都是未结转行；结转命令落地给归集行
+        补已结转标记后，本函数按行标记过滤（改动点集中在本函数，别处不复制判据）。
+      - 科目 4001 生产成本期末借方余额（含子科目）：余额留存的书证，口径复用
+        PeriodCloseEngine._list_subaccount_balances（与损益结转同一余额读法）。
+        借方余额不足一分钱即视为无未结转成本，不再提示（防止空库/已结转永真提示）。
+
+    返回 None 表示无需提示；否则返回
+    {"items": [{"project_id", "project_name", "entry_count", "unclosed_amount"}, ...],
+     "total_unclosed": float, "production_cost_balance": float,
+     "warnings": [str, ...]}（warnings 沿用月结既有 warning 形态：字符串清单）。
+    """
+    from utils import _d, Q2
+    from utils.period import parse_period
+    import models
+    from models_finance import Ledger
+    from account_codes import MAIN_BUSINESS_COST, PRODUCTION_COST
+    from enums import ProjectStatus
+
+    _, close_dt = parse_period(period)
+
+    # ── 判据 1：4001 期末借方余额（余额为 0 → 无未结转留存，直接不提示）──
+    ledger = db.query(Ledger).join(
+        models.Account, Ledger.code == models.Account.code
+    ).filter(models.Account.id == account_id).first()
+    # ledger 缺失时 _list_subaccount_balances 返回空列表；无总账即无归集凭证，
+    # 月结本身会在后续步骤拒绝（"总账未初始化"），此处不提示也不猜测。
+    balances = PeriodCloseEngine(db)._list_subaccount_balances(
+        ledger, PRODUCTION_COST, close_dt)
+    balance = sum((d - c for _, d, c in balances), Decimal("0")).quantize(Q2)
+    if balance < Q2:
+        return None
+
+    # ── 判据 2：active/closed 项目的归集行（未结转行，见 docstring 口径）──
+    entries = (
+        db.query(models.ProjectCostEntry, models.Project)
+        .join(models.Project, models.ProjectCostEntry.project_id == models.Project.id)
+        .filter(
+            models.ProjectCostEntry.account_id == account_id,
+            models.Project.status.in_([ProjectStatus.ACTIVE, ProjectStatus.CLOSED]),
+        )
+        .order_by(models.ProjectCostEntry.project_id, models.ProjectCostEntry.id)
+        .all()
+    )
+
+    grouped: dict[int, dict] = {}
+    for entry, project in entries:
+        if entry.amount_l1 is None:
+            raise BusinessError(
+                code=ErrorCode.TRUTH_SOURCE_FIELD_MISSING,
+                data={"field": "project_cost_entry.amount_l1",
+                      "field_label": f"项目「{project.name}」归集行 ID={entry.id} 的归集金额"},
+            )
+        if project.name is None:
+            raise BusinessError(
+                code=ErrorCode.TRUTH_SOURCE_FIELD_MISSING,
+                data={"field": "project.name",
+                      "field_label": f"项目 ID={project.id} 的项目名称"},
+            )
+        item = grouped.setdefault(project.id, {
+            "project_id": project.id,
+            "project_name": project.name,
+            "entry_count": 0,
+            "unclosed_amount": Decimal("0"),
+        })
+        item["entry_count"] += 1
+        item["unclosed_amount"] += _d(entry.amount_l1)
+
+    items = [g for g in grouped.values() if g["unclosed_amount"].quantize(Q2) >= Q2]
+    if not items:
+        return None
+
+    total = sum((g["unclosed_amount"] for g in items), Decimal("0")).quantize(Q2)
+
+    # ── 提示文案：可核对的数字来自真相源（行金额合计 + 总账 4001 余额）──
+    warnings = [
+        f"项目「{g['project_name']}」有 {g['entry_count']} 笔归集成本 "
+        f"{g['unclosed_amount'].quantize(Q2):,.2f} 元尚未结转到 {MAIN_BUSINESS_COST} 主营业务成本"
+        for g in items
+    ]
+    warnings.append(
+        f"未结转项目成本合计 {total:,.2f} 元，{PRODUCTION_COST} 生产成本期末借方余额 "
+        f"{balance:,.2f} 元；月结不自动结转项目成本（ADR-0007），确认可继续后月结照常完成"
+    )
+
+    return {
+        "items": [{**g, "unclosed_amount": float(g["unclosed_amount"].quantize(Q2))}
+                  for g in items],
+        "total_unclosed": float(total),
+        "production_cost_balance": float(balance),
+        "warnings": warnings,
+    }
 
 
 @dataclass
@@ -16,6 +120,7 @@ class MonthEndClose(Command):
     period: str = ""                   # YYYY-MM
     taxpayer_type: str = ""            # 空则从 Account 读取
     force: bool = False                # 强制重跑 period_close(冲红旧凭证后重做)
+    require_confirm: bool = True       # #168：存在未结转项目时阻断在"需确认"步；确认后传 False 重跑
 
 
 @register(MonthEndClose)
@@ -39,6 +144,24 @@ class MonthEndCloseHandler(CommandHandler):
                             f"调节表状态为 {rec.status}，请先完成银行对账并确认"}
                 )
 
+        # ── 前置: #168 未结转项目提示（只提示不自动结转）──
+        # 存在尚未结转到 6401 的项目归集成本时，月结被阻断在"需确认"这一步，
+        # 提示项挂在既有确认通道 MONTH_END_CONFIRM_REQUIRED(409, USER_CONFIRM) 上；
+        # 用户确认后重传 require_confirm=False，月结照常完成且不做任何自动结转。
+        unclosed = collect_unclosed_project_costs(db, cmd.account_id, cmd.period)
+        if unclosed and cmd.require_confirm:
+            raise BusinessError(
+                code=ErrorCode.MONTH_END_CONFIRM_REQUIRED,
+                data={
+                    "user_message": "月结前置提示——" + "；".join(unclosed["warnings"])
+                                    + f"。月结 {cmd.period} 不会自动结转项目成本，"
+                                      "请用户明确确认后重传 require_confirm=False 继续月结。",
+                    "require_confirm": True,
+                    "period": cmd.period,
+                    "unclosed_projects": unclosed,
+                },
+            )
+
         from finance_orchestrator import FinanceOrchestrator
         orch = FinanceOrchestrator(db, cmd.account_id)
 
@@ -53,6 +176,8 @@ class MonthEndCloseHandler(CommandHandler):
 
         result["depreciation_count"] = len(depreciations)
         result["amortization_count"] = len(amortizations)
+        # #168：确认后的月结结果同样携带提示项，前端/助手按既有 warnings 字符串清单消费
+        result["unclosed_projects"] = unclosed
 
         # ── 损益结转（月结最后一步，在税务计提之后）──
         # 将收入/费用科目余额结转到 4103（本年利润），12月额外年结 4103→4104

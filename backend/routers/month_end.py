@@ -16,6 +16,10 @@ router = APIRouter()
 class MonthEndCloseRequest(BaseModel):
     period: str  # YYYY-MM
     force: bool = False  # 强制重跑:冲红旧 period_close/year_close 凭证后重做
+    # #168 未结转项目确认通道：True 时存在未结转项目会被阻断在"需确认"（409
+    # MONTH_END_CONFIRM_REQUIRED），确认后重传 require_confirm=False 照常完成。
+    # 默认 False 保持现有直连调用"提示不阻断"（提示项在响应 unclosed_projects）。
+    require_confirm: bool = False
 
     @field_validator("period")
     @classmethod
@@ -39,5 +43,6 @@ def month_end_close(
             operator=operator,
             period=body.period,
             force=body.force,
+            require_confirm=body.require_confirm,
         ), db)
     return result
