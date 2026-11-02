@@ -73,16 +73,15 @@
     </el-table>
 
     <div v-if="showTotal" class="inv-total">
-      <span>筛选合计：</span>
-      <span class="inv-total-item">不含税 ¥{{ formatMoney(totalAmountWithoutTax) }}</span>
-      <span class="inv-total-item">税额 ¥{{ formatMoney(totalTaxAmount) }}</span>
-      <span class="inv-total-highlight">价税合计 ¥{{ formatMoney(totalAmountWithTax) }}</span>
+      <span>筛选合计（整个筛选集，非本页）：</span>
+      <span class="inv-total-item">不含税 {{ moneyText(summary && summary.amount_without_tax) }}</span>
+      <span class="inv-total-item">税额 {{ moneyText(summary && summary.tax_amount) }}</span>
+      <span class="inv-total-highlight">价税合计 {{ moneyText(summary && summary.amount_with_tax) }}</span>
     </div>
   </div>
 </template>
 
 <script setup>
-import { computed } from 'vue'
 import { formatMoney, formatDate } from '../../utils/format'
 import { useEnumsStore } from '../../stores/enums'
 import ActionColumn from '../ActionColumn.vue'
@@ -90,7 +89,10 @@ import ActionColumn from '../ActionColumn.vue'
 const props = defineProps({
   invoices: { type: Array, default: () => [] },
   loading: { type: Boolean, default: false },
-  showTotal: { type: Boolean, default: true }
+  showTotal: { type: Boolean, default: true },
+  // 后端按整个筛选集聚合的合计（/api/invoices 响应的 summary 字段，#180）。
+  // 前端不得对 invoices（当前页）求和冒充筛选合计。
+  summary: { type: Object, default: null }
 })
 
 const emit = defineEmits([
@@ -106,17 +108,11 @@ const emit = defineEmits([
 
 const enumsStore = useEnumsStore()
 
-const totalAmountWithoutTax = computed(() =>
-  props.invoices.reduce((sum, item) => sum + (Number(item.amount_without_tax) || 0), 0)
-)
-
-const totalTaxAmount = computed(() =>
-  props.invoices.reduce((sum, item) => sum + (Number(item.tax_amount) || 0), 0)
-)
-
-const totalAmountWithTax = computed(() =>
-  props.invoices.reduce((sum, item) => sum + (Number(item.amount_with_tax) || 0), 0)
-)
+function moneyText(value) {
+  if (value === null || value === undefined || value === '') return '—'
+  const numeric = Number(value)
+  return Number.isNaN(numeric) ? '—' : `¥${formatMoney(numeric)}`
+}
 
 function certificationClass(status) {
   switch (status) {

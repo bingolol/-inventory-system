@@ -1,6 +1,8 @@
 from fastapi import APIRouter, Depends, UploadFile, File, Form, Query
 from sqlalchemy.orm import Session
 from sqlalchemy.exc import IntegrityError
+from sqlalchemy import and_, or_
+from sqlalchemy import func as sqlfunc
 from typing import Optional
 from datetime import datetime
 from fastapi.responses import FileResponse
@@ -12,7 +14,8 @@ from models import Invoice
 from schemas import (
     DeriveAmountsLineInput, DeriveAmountsLineResult, DeriveAmountsRequest,
     DeriveAmountsResponse, InvoiceCreate, InvoiceItemOut, InvoiceOut,
-    InvoiceQuickCreate, InvoiceUpdate, PaginatedResponse,
+    InvoiceQuickCreate, InvoiceUpdate,
+    InvoiceListResponse, InvoiceListSummary,
 )
 from account_dep import get_account_id, get_operator
 from enums import InvoiceDirection, InvoiceType
@@ -106,7 +109,7 @@ def _invoice_to_out(inv: Invoice, db: Session = None) -> InvoiceOut:
     )
 
 
-@router.get("", response_model=PaginatedResponse)
+@router.get("", response_model=InvoiceListResponse)
 async def get_invoices(
     direction: Optional[str] = None,
     invoice_type: Optional[str] = None,
@@ -118,7 +121,7 @@ async def get_invoices(
     db: Session = Depends(get_db),
     account_id: int = Depends(get_account_id)
 ):
-    """获取发票列表，支持筛选"""
+    """获取发票列表，支持筛选；「筛选合计」按整个筛选集聚合返回（#180）"""
     query = db.query(Invoice).filter(Invoice.account_id == account_id)
     
     if direction:
@@ -147,9 +150,30 @@ async def get_invoices(
     total = query.count()
     skip = (page - 1) * page_size
     invoices = query.offset(skip).limit(page_size).all()
-    
+
+    # 合计由查询侧对全筛选集聚合（#180）：口径与 crud.finance.tax_declarations
+    # ._aggregate_identity 的 effective_invoice 一致——正常蓝票 + 已入账红票，
+    # 未入账红字草稿不计入；红票金额为负、天然净额。两处必须同步（回归用例
+    # test_invoice_list_summary_matches_tax_report_output_caliber 锁相等）。
+    effective_invoice = or_(
+        Invoice.is_normal_invoice == True,
+        and_(Invoice.is_normal_invoice == False, Invoice.booked_date_l1.isnot(None)),
+    )
+    agg = query.filter(effective_invoice).with_entities(
+        sqlfunc.coalesce(sqlfunc.sum(Invoice.amount_without_tax_l1), 0),
+        sqlfunc.coalesce(sqlfunc.sum(Invoice.tax_amount_l1), 0),
+        sqlfunc.coalesce(sqlfunc.sum(Invoice.amount_with_tax_l1), 0),
+    ).one()
+
     invoice_outs = [_invoice_to_out(inv, db) for inv in invoices]
-    return PaginatedResponse(total=total, items=invoice_outs)
+    return InvoiceListResponse(
+        total=total, items=invoice_outs,
+        summary=InvoiceListSummary(
+            amount_without_tax=_d(agg[0]).quantize(Q2),
+            tax_amount=_d(agg[1]).quantize(Q2),
+            amount_with_tax=_d(agg[2]).quantize(Q2),
+        ),
+    )
 
 
 @router.post("")

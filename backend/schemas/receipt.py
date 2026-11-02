@@ -47,3 +47,21 @@ class ReceiptOut(ReceiptBase):
     created_at: datetime
 
     model_config = ConfigDict(from_attributes=True, populate_by_name=True)
+
+
+from .common import PaginatedResponse
+
+
+class ReceiptListSummary(BaseModel):
+    """收款列表合计（#180）：由后端按整个账套聚合，前端只显示。
+
+    amount_total 是全量净额合计（冲红为负记录天然抵掉）；
+    month_total 是本自然月（服务器日历月，左闭右开）净额合计。
+    前端不得对 items（当前页，默认 20 条）filter+reduce 推算。
+    """
+    amount_total: Decimal = Field(..., description="全部收款净额合计")
+    month_total: Decimal = Field(..., description="本自然月收款净额合计")
+
+
+class ReceiptListResponse(PaginatedResponse[ReceiptOut]):
+    summary: ReceiptListSummary

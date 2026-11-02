@@ -5,10 +5,9 @@ from models import PurchaseOrder
 from errors import BusinessError, ErrorCode
 from account_dep import get_account_id, get_operator
 from dependencies import Pagination, DateRange
-from utils import get_or_404
+from utils import get_or_404, Q2
 from image_utils import delete_old_image
 import schemas, crud
-from schemas import PaginatedResponse
 from uow import unit_of_work
 from commands.base import dispatch
 from commands.orders import (
@@ -56,15 +55,22 @@ def _build_purchase_out(order, invoiced: bool = False):
     )
 
 
-@router.get("")
+@router.get("", response_model=schemas.PurchaseOrderListResponse)
 def list_purchases(pag: Pagination = Depends(), date_range: DateRange = Depends(), status: str = None, keyword: str = None, order_type: str = None, account_id: int = Depends(get_account_id), db: Session = Depends(get_db)):
     total, orders = crud.list_purchase_orders(db, account_id, skip=pag.skip, limit=pag.limit, start_date=date_range.start, end_date=date_range.end, status=status, keyword=keyword, order_type=order_type)
+    # 合计由查询侧聚合整个筛选集（#180）：前端不得再对 items（当前页）求和
+    total_price_sum = crud.sum_purchase_order_total_price(
+        db, account_id, start_date=date_range.start, end_date=date_range.end,
+        status=status, keyword=keyword, order_type=order_type)
     # 批量派生查询:哪些采购单有发票关联(单一真相源)
     invoiced_ids = bulk_has_invoice(db, account_id, EntityType.PURCHASE_ORDER.value, [o.id for o in orders])
     result = []
     for order in orders:
         result.append(_build_purchase_out(order, invoiced=(order.id in invoiced_ids)))
-    return PaginatedResponse(total=total, items=result)
+    return schemas.PurchaseOrderListResponse(
+        total=total, items=result,
+        summary=schemas.OrderListSummary(total_price=total_price_sum.quantize(Q2)),
+    )
 
 
 @router.post("")

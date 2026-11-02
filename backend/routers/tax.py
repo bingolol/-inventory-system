@@ -7,10 +7,10 @@ from typing import Optional
 from datetime import datetime, timedelta
 
 from database import get_db
-from schemas import TaxReport, TaxReportMonth, InvoiceOut
+from schemas import TaxReport, TaxReportMonth, InvoiceOut, InvoiceDisplaySummary
 from account_dep import get_account_id
 from decimal import Decimal
-from utils import Q2
+from utils import Q2, _d
 from errors import BusinessError, ErrorCode
 from crud.finance import aggregate_vat_invoices
 from crud.finance.tax_declarations import compute_carry_forward
@@ -93,6 +93,17 @@ def _calculate_tax_data(db: Session, account_id: int, start_date: datetime, end_
         "reduction_item": reduction_item,
         "carry_forward_l1": carry_forward_l1.quantize(Q2),
         "invoice_list": invoice_outs,
+        "invoice_summary": InvoiceDisplaySummary(
+            # 报表页「涉及发票」卡片的后端合计（#180）：与 invoice_list 同一批
+            # 全量对象直接聚合，前端不得再 filter+reduce；销项不含税合计与
+            # 申报表口径（output_total）同数
+            out_count=len(agg["out_invoices"]),
+            out_amount_without_tax=agg["output_total"].quantize(Q2),
+            in_count=len(agg["in_invoices"]),
+            in_amount_without_tax=sum(
+                (_d(inv.amount_without_tax_l1) for inv in agg["in_invoices"]), Decimal("0")
+            ).quantize(Q2),
+        ),
         "period_start": start_date.strftime("%Y-%m-%d"),
         "period_end": (end_date - timedelta(days=1)).strftime("%Y-%m-%d"),
     }
@@ -129,7 +140,8 @@ async def get_tax_report(
         input_total=data["input_total"],
         input_tax_l1=data["input_tax_l1"],
         tax_payable=data["tax_payable"],
-        invoice_list=data["invoice_list"]
+        invoice_list=data["invoice_list"],
+        invoice_summary=data["invoice_summary"]
     )
 
 
@@ -163,5 +175,6 @@ async def get_tax_report_monthly(
         input_total=data["input_total"],
         input_tax_l1=data["input_tax_l1"],
         tax_payable=data["tax_payable"],
-        invoice_list=data["invoice_list"]
+        invoice_list=data["invoice_list"],
+        invoice_summary=data["invoice_summary"]
     )

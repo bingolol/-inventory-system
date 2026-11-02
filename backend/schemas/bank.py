@@ -6,6 +6,7 @@ from datetime import datetime
 from decimal import Decimal
 
 from enums import TRANSACTION_TYPE_PATTERN
+from .common import PaginatedResponse
 
 
 class BankAccountBase(BaseModel):
@@ -66,3 +67,17 @@ class BankTransactionOut(BankTransactionBase):
     created_at: datetime
 
     model_config = ConfigDict(from_attributes=True, populate_by_name=True)
+
+
+class BankTransactionListSummary(BaseModel):
+    """银行流水合计（#180）：该账户全部流水的后端聚合，不受分页影响。
+
+    inflow_total/outflow_total 是整个账户按流水类型分别求和；
+    前端不得对已加载流水 filter+reduce，否则超过一页就静默少算。
+    """
+    inflow_total: Decimal = Field(..., description="全部流入合计")
+    outflow_total: Decimal = Field(..., description="全部流出合计")
+
+
+class BankTransactionListResponse(PaginatedResponse[BankTransactionOut]):
+    summary: BankTransactionListSummary

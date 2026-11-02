@@ -65,7 +65,9 @@ def _distribute_total_price(items_data: list, target_total):
 
 # ── 采购单（只读） ──
 
-def list_purchase_orders(db: Session, account_id: int, skip: int = 0, limit: int = 100, start_date: str = None, end_date: str = None, status: str = None, keyword: str = None, order_type: str = None):
+def _purchase_order_query(db: Session, account_id: int, start_date: str = None, end_date: str = None,
+                          status: str = None, keyword: str = None, order_type: str = None):
+    """采购单筛选的唯一入口：列表分页与合计聚合同用一套条件（#180，防口径漂移）。"""
     q = db.query(models.PurchaseOrder).filter(models.PurchaseOrder.account_id == account_id)
     if order_type:
         q = q.filter(models.PurchaseOrder.order_type == order_type)
@@ -80,9 +82,24 @@ def list_purchase_orders(db: Session, account_id: int, skip: int = 0, limit: int
             models.PurchaseOrder.order_no.contains(keyword) |
             models.PurchaseOrder.supplier.has(models.Supplier.name.contains(keyword))
         )
+    return q
+
+
+def list_purchase_orders(db: Session, account_id: int, skip: int = 0, limit: int = 100, start_date: str = None, end_date: str = None, status: str = None, keyword: str = None, order_type: str = None):
+    q = _purchase_order_query(db, account_id, start_date=start_date, end_date=end_date,
+                              status=status, keyword=keyword, order_type=order_type)
     total = q.count()
     items = q.order_by(models.PurchaseOrder.purchase_date_l1.desc()).offset(skip).limit(limit).all()
     return total, items
+
+
+def sum_purchase_order_total_price(db: Session, account_id: int, start_date: str = None, end_date: str = None,
+                                   status: str = None, keyword: str = None, order_type: str = None) -> Decimal:
+    """整个筛选集的订单总额（含税）合计；SQL 聚合，不取分页切片（#180）。"""
+    from sqlalchemy import func as sqlfunc
+    q = _purchase_order_query(db, account_id, start_date=start_date, end_date=end_date,
+                              status=status, keyword=keyword, order_type=order_type)
+    return to_decimal(q.with_entities(sqlfunc.coalesce(sqlfunc.sum(models.PurchaseOrder.total_price_l1), 0)).scalar())
 
 
 def get_purchase_order(db: Session, account_id: int, order_id: int):
@@ -91,7 +108,10 @@ def get_purchase_order(db: Session, account_id: int, order_id: int):
 
 # ── 销售单（只读） ──
 
-def list_sale_orders(db: Session, account_id: int, skip: int = 0, limit: int = 100, start_date: str = None, end_date: str = None, status: str = None, order_type: str = None, customer_name: str = None, payment_status: str = None):
+def _sale_order_query(db: Session, account_id: int, start_date: str = None, end_date: str = None,
+                      status: str = None, order_type: str = None, customer_name: str = None,
+                      payment_status: str = None):
+    """销售单筛选的唯一入口：列表分页与合计聚合同用一套条件（#180，防口径漂移）。"""
     q = db.query(models.SaleOrder).filter(models.SaleOrder.account_id == account_id)
     if order_type:
         q = q.filter(models.SaleOrder.order_type == order_type)
@@ -108,9 +128,25 @@ def list_sale_orders(db: Session, account_id: int, skip: int = 0, limit: int = 1
         )
     if payment_status:
         q = q.filter(models.SaleOrder.payment_status == payment_status)
+    return q
+
+
+def list_sale_orders(db: Session, account_id: int, skip: int = 0, limit: int = 100, start_date: str = None, end_date: str = None, status: str = None, order_type: str = None, customer_name: str = None, payment_status: str = None):
+    q = _sale_order_query(db, account_id, start_date=start_date, end_date=end_date, status=status,
+                          order_type=order_type, customer_name=customer_name, payment_status=payment_status)
     total = q.count()
     items = q.order_by(models.SaleOrder.sale_date_l1.desc()).offset(skip).limit(limit).all()
     return total, items
+
+
+def sum_sale_order_total_price(db: Session, account_id: int, start_date: str = None, end_date: str = None,
+                               status: str = None, order_type: str = None, customer_name: str = None,
+                               payment_status: str = None) -> Decimal:
+    """整个筛选集的订单总额（含税）合计；SQL 聚合，不取分页切片（#180）。"""
+    from sqlalchemy import func as sqlfunc
+    q = _sale_order_query(db, account_id, start_date=start_date, end_date=end_date, status=status,
+                          order_type=order_type, customer_name=customer_name, payment_status=payment_status)
+    return to_decimal(q.with_entities(sqlfunc.coalesce(sqlfunc.sum(models.SaleOrder.total_price_l1), 0)).scalar())
 
 
 def get_sale_order(db: Session, account_id: int, order_id: int):

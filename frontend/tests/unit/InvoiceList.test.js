@@ -32,16 +32,34 @@ describe('InvoiceList', () => {
     expect(wrapper.find('el-empty-stub').exists()).toBe(true)
   })
 
-  it('正确计算筛选合计', () => {
+  it('筛选合计显示后端 summary 的全量数字，不再对当前页求和（#180）', () => {
+    const wrapper = createWrapper({
+      // 本页只有 2 行（超过一页的场景）：本页之和 300/39/339 绝不能出现在合计里
+      invoices: [
+        { amount_without_tax: 100, tax_amount: 13, amount_with_tax: 113 },
+        { amount_without_tax: 200, tax_amount: 26, amount_with_tax: 226 }
+      ],
+      summary: { amount_without_tax: 12345.67, tax_amount: 1604.94, amount_with_tax: 13950.61 }
+    })
+    const text = wrapper.find('.inv-total').text()
+    expect(text).toContain('12,345.67')
+    expect(text).toContain('1,604.94')
+    expect(text).toContain('13,950.61')
+    expect(text).not.toContain('300.00')
+    expect(text).not.toContain('339.00')
+  })
+
+  it('后端没给 summary 时显示占位符，不回退成本页之和（#180）', () => {
     const wrapper = createWrapper({
       invoices: [
         { amount_without_tax: 100, tax_amount: 13, amount_with_tax: 113 },
         { amount_without_tax: 200, tax_amount: 26, amount_with_tax: 226 }
-      ]
+      ],
+      summary: null
     })
-    expect(wrapper.vm.totalAmountWithoutTax).toBe(300)
-    expect(wrapper.vm.totalTaxAmount).toBe(39)
-    expect(wrapper.vm.totalAmountWithTax).toBe(339)
+    const text = wrapper.find('.inv-total').text()
+    expect(text).toContain('—')
+    expect(text).not.toContain('300.00')
   })
 
   it('整票税率可空时显示多税率', () => {

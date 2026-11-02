@@ -4,6 +4,7 @@ from datetime import date, datetime
 from decimal import Decimal
 
 from schemas.invoice import InvoiceOut
+from .common import PaginatedResponse
 from enums import (ASSET_STATUS_PATTERN, DEPRECIATION_METHOD_PATTERN, FLOW_CATEGORY_PATTERN,
                    INTANGIBLE_ASSET_STATUS_PATTERN, PAYMENT_METHOD_PATTERN, TRANSACTION_TYPE_PATTERN)
 from policy.vat_facts import VAT_SMALL_SCALE_SYNDICATED_RATE
@@ -141,6 +142,19 @@ class FixedAssetOut(FixedAssetBase):
         return super().model_validate(obj)
 
 
+class FixedAssetListSummary(BaseModel):
+    """固定资产列表合计（#180）：整个筛选集的原值/累计折旧，不受分页影响。
+
+    前端不得对 items（当前页）reduce；净值显示由两项合计相减派生。
+    """
+    original_value_total: Decimal = Field(..., description="原值合计")
+    accumulated_depreciation_total: Decimal = Field(..., description="累计折旧合计")
+
+
+class FixedAssetListResponse(PaginatedResponse[FixedAssetOut]):
+    summary: FixedAssetListSummary
+
+
 # ── Intangible Asset (无形资产) ──
 
 class IntangibleAssetBase(BaseModel):
@@ -187,6 +201,20 @@ class IntangibleAssetOut(IntangibleAssetBase):
 
 # ── TaxReport (增值税季度报表) ──
 
+class InvoiceDisplaySummary(BaseModel):
+    """报表页「涉及发票」卡片的后端合计（#180）。
+
+    口径与页面展示的 invoice_list 完全同源（out=全部有效销项票，
+    in=全部进项票），out_amount_without_tax 与申报表 output_total 同数；
+    与 input_total（仅已认证专票的抵扣口径）不同口径，故单列字段而非复用。
+    前端不得对 invoice_list 在前端 filter+reduce。
+    """
+    out_count: int = Field(..., description="销项发票张数")
+    out_amount_without_tax: Decimal = Field(..., description="销项发票不含税合计")
+    in_count: int = Field(..., description="进项发票张数")
+    in_amount_without_tax: Decimal = Field(..., description="进项发票不含税合计")
+
+
 class TaxReport(BaseModel):
     year: int
     quarter: int
@@ -199,6 +227,7 @@ class TaxReport(BaseModel):
     input_tax_l1: Decimal
     tax_payable: Decimal
     invoice_list: List[InvoiceOut]
+    invoice_summary: InvoiceDisplaySummary
 
 
 class TaxReportMonth(BaseModel):
@@ -213,6 +242,7 @@ class TaxReportMonth(BaseModel):
     input_tax_l1: Decimal
     tax_payable: Decimal
     invoice_list: List[InvoiceOut]
+    invoice_summary: InvoiceDisplaySummary
 
 
 # ── VAT Declaration (增值税纳税申报表 - 小规模纳税人) ──

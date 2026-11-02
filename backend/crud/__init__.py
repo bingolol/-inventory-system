@@ -18,6 +18,7 @@ from .partners import (
 from .orders import (
     list_purchase_orders, get_purchase_order,
     list_sale_orders, get_sale_order,
+    sum_purchase_order_total_price, sum_sale_order_total_price,
     _distribute_total_price,
 )
 from .invoices import (
