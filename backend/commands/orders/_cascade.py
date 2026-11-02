@@ -278,9 +278,10 @@ def _cascade_purchase(db, account_id, operator, invoice, red_invoice, reason) ->
                 from ._red_cascade import _purchase_original_cost
 
                 enable_vat = FinanceEngine(db, account_id).input_vat_deductible(purchase_order)
-                header_tax = (purchase_order.tax_amount_l1
-                              if purchase_order.tax_amount_l1 is not None
-                              else Decimal("0"))
+                # 整票税额原样透传：缺值由 resolve_line_tax 按口径11 判定（单行沿用、
+                # 多行无票面税额一律拒绝），不在这里替它补 0——补 0 会把"真相源缺值"
+                # 伪装成"税额就是 0"，冲红税额静默少冲（AP-7.3 / G-40）。
+                header_tax = purchase_order.tax_amount_l1
                 line_count = len(purchase_order.items)
                 total_cost_ret = Decimal("0")
                 total_tax_ret = Decimal("0")
