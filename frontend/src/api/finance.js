@@ -1,7 +1,6 @@
 import api from './index'
 // Reports (业务报表)
 export const getOverview = () => api.get('/reports/overview')
-export const getProfitReport = (params) => api.get('/reports/profit', { params })
 export const getTrend = (params) => api.get('/reports/trend', { params })
 // Financial Reports (财务报表)
 export const getBalanceSheet = (date) => api.get('/financial-reports/balance-sheet', { params: { date } })
@@ -26,7 +25,7 @@ export const getJournalMoves = (params) => api.get('/finance/journal/moves', { p
 export const getJournalMove = (id) => api.get(`/finance/journal/moves/${id}`)
 export const getPartnerReceivable = (partnerId, params) => api.get(`/finance/receivable/partner/${partnerId}`, { params })
 export default {
-  getOverview, getProfitReport, getTrend,
+  getOverview, getTrend,
   getBalanceSheet, getIncomeStatement, getFinancialSummary, getCWBBXQYKJZZ,
   getCashFlowStatement, getCashFlowTransactions, createCashFlowTransaction,
   getOpeningBalances, createOpeningBalance, updateOpeningBalance, deleteOpeningBalance,
