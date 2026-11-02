@@ -28,7 +28,10 @@ import invoicesApi from '../../src/api/invoices'
 import expensesApi from '../../src/api/expenses'
 
 const stubs = {
-  KpiCard: { template: '<div class="kpi-card"><slot /><slot name="default" /></div>' },
+  KpiCard: {
+    props: ['value'],
+    template: '<div class="kpi-card">{{ value }}<slot /><slot name="default" /></div>'
+  },
   'el-alert': { template: '<div><slot name="title" /></div>' },
   'el-empty': { props: ['description'], template: '<div class="el-empty-stub">{{ description }}</div>' },
   'el-button': { template: '<button><slot /></button>' }
@@ -66,6 +69,24 @@ beforeEach(() => {
   invoicesApi.getTaxReportMonthly.mockResolvedValue({ tax_payable: 0 })
   invoicesApi.getIncomeTaxReport.mockResolvedValue({ tax_amount: 0 })
   expensesApi.getExpenses.mockResolvedValue({ items: [] })
+})
+
+describe('财务总览取数失败', () => {
+  it('金额接口失败时显示取数失败，不把失败伪装成 0.00', async () => {
+    financeApi.getFinancialSummary.mockRejectedValue(new Error('summary 不可用'))
+    financeApi.getIncomeStatement.mockRejectedValue(new Error('income 不可用'))
+    financeApi.getCashFlowStatement.mockRejectedValue(new Error('cashflow 不可用'))
+    financeApi.getOverview.mockRejectedValue(new Error('overview 不可用'))
+    invoicesApi.getTaxReportMonthly.mockRejectedValue(new Error('vat 不可用'))
+    invoicesApi.getIncomeTaxReport.mockRejectedValue(new Error('income tax 不可用'))
+    const wrapper = await mountOverview()
+
+    expect(wrapper.text()).toContain('取数失败')
+    expect(wrapper.text()).not.toContain('0.00')
+    expect(wrapper.find('[data-field="accounts_receivable"]').exists()).toBe(true)
+    expect(wrapper.find('[data-field="net_profit"]').exists()).toBe(true)
+    wrapper.unmount()
+  })
 })
 
 describe('财务总览近期费用', () => {
