@@ -10,7 +10,7 @@ def run(engine, Base):
 
     inspector = inspect(engine)
     statements = []
-    for table in ("payments", "receipts"):
+    for table in ("payments", "receipts", "project_cost_entries"):
         if not inspector.has_table(table):
             continue
         columns = {column["name"] for column in inspector.get_columns(table)}

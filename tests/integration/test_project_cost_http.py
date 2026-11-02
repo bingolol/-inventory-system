@@ -197,3 +197,30 @@ class TestProjectCostHttp:
         assert f"销售单 #{sale.id}" in error["message"]
         db.expire_all()
         assert db.query(ProjectCostEntry).count() == entries_before
+
+    def test_duplicate_issue_idempotency_key_does_not_double_outbound(self, db, client):
+        """#165 隐患：HTTP 重发同一 idempotency_key 不得二次出库，只返回首次结果。"""
+        product, project = _seed(db, stock_quantity=10)
+        payload = {
+            "project_id": project.id,
+            "product_id": product.id,
+            "quantity": 3,
+            "issue_date": "2026-06-05",
+            "idempotency_key": "http-issue-retry",
+        }
+
+        first = client.post('/api/projects/issues', json=payload, headers=HEADERS)
+        assert first.status_code == 200, first.text
+        second = client.post('/api/projects/issues', json=payload, headers=HEADERS)
+        assert second.status_code == 200, second.text
+        assert second.json()["entity_id"] == first.json()["entity_id"]
+        assert second.json()["data"]["idempotent_replay"] is True
+
+        db.expire_all()
+        entry_id = first.json()["entity_id"]
+        assert db.query(ProjectCostEntry).filter_by(
+            idempotency_key="http-issue-retry").count() == 1
+        moves = db.query(StockMove).filter_by(
+            source_type=EntityType.PROJECT_ISSUE.value, source_id=entry_id).all()
+        assert len(moves) == 1
+        assert moves[0].total_cost_l2 == Decimal("30.00")

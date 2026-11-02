@@ -881,6 +881,8 @@ class ProjectCostEntry(Base):
     source_id = Column(Integer, nullable=True, index=True, comment="来源单据ID（与 source_type 成对）")
     voucher_ref = Column(Integer, ForeignKey("account_moves.id"), nullable=True, comment="关联过账凭证 account_moves.id")
     notes = Column(Text, default="", comment="备注")
+    idempotency_key = Column(String(120), nullable=True,
+                             comment="业务幂等键（#165）；同账本唯一，HTTP 重发同一 key 返回首次结果，不产生第二张归集行与第二次出库")
     created_at = Column(DateTime, default=datetime.now)
 
     project = relationship("Project", back_populates="cost_entries")
@@ -888,6 +890,8 @@ class ProjectCostEntry(Base):
     __table_args__ = (
         Index("ix_project_cost_entries_account_project", "account_id", "project_id"),
         Index("ix_project_cost_entries_source", "source_type", "source_id"),
+        Index("uq_project_cost_entries_account_idempotency", "account_id", "idempotency_key",
+              unique=True, sqlite_where=text("idempotency_key IS NOT NULL")),
     )
 
 

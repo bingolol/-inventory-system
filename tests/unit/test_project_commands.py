@@ -365,3 +365,65 @@ def test_repeated_source_returns_collected_error_without_double_posting(db):
     assert db.query(ProjectCostEntry).count() == 1
     assert db.query(AccountMove).filter_by(
         source_model=EntityType.PROJECT_COST_ENTRY.value).count() == 1
+
+
+# ── #165 幂等键：HTTP/命令重发不产生第二张归集行、第二次出库、第二次过账 ──
+
+def test_issue_idempotency_key_replays_without_second_outbound(db):
+    """同一 idempotency_key 重发领用：返回首次结果，只落一张归集行、一次出库、一张凭证。"""
+    product, project = _setup_issue(db, quantity=10)
+    payload = dict(project_id=project.id, product_id=product.id, quantity=3,
+                   issue_date=date(2026, 6, 5), idempotency_key="issue-retry-1")
+
+    first = dispatch(CreateProjectIssue(
+        account_id=1, data=ProjectIssueCreate(**payload)), db)
+    db.commit()
+    second = dispatch(CreateProjectIssue(
+        account_id=1, data=ProjectIssueCreate(**payload)), db)
+    db.commit()
+
+    assert second["entity_id"] == first["entity_id"]
+    assert second["data"]["idempotent_replay"] is True
+    assert second["data"]["amount"] == 30.0
+
+    assert db.query(ProjectCostEntry).count() == 1
+    assert db.query(StockMove).filter(
+        StockMove.source_type == EntityType.PROJECT_ISSUE.value).count() == 1
+    assert db.query(AccountMove).filter_by(
+        source_model=EntityType.PROJECT_ISSUE.value).count() == 1
+
+    inventory = db.query(Inventory).filter(Inventory.product_id == product.id).one()
+    assert inventory.quantity_l4 == Decimal("7")
+
+
+def test_cost_entry_idempotency_key_replays_without_double_posting(db):
+    """同一 idempotency_key 重发归集行：只落一张归集行、一张过账凭证，无第二笔付款。"""
+    ensure_default_account(db, account_id=1)
+    project = _make_project(db)
+    db.commit()
+
+    overrides = dict(idempotency_key="cost-retry-1")
+    first = _collect(db, project, **overrides)
+    db.commit()
+    second = _collect(db, project, **overrides)
+    db.commit()
+
+    assert second["entity_id"] == first["entity_id"]
+    assert second["data"]["idempotent_replay"] is True
+    assert db.query(ProjectCostEntry).count() == 1
+    assert db.query(AccountMove).filter_by(
+        source_model=EntityType.PROJECT_COST_ENTRY.value).count() == 1
+
+
+def test_blank_idempotency_key_is_not_treated_as_duplicate(db):
+    """空白/未提供的幂等键各自新建，不参与唯一约束（只有真实 key 才去重）。"""
+    ensure_default_account(db, account_id=1)
+    project = _make_project(db)
+    db.commit()
+
+    _collect(db, project, idempotency_key="   ")
+    db.commit()
+    _collect(db, project, idempotency_key="   ")
+    db.commit()
+
+    assert db.query(ProjectCostEntry).count() == 2

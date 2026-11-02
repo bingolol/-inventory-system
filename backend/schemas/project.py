@@ -21,6 +21,10 @@ class ProjectIssueCreate(BaseModel):
     product_id: int = Field(..., gt=0, description="领用商品 ID")
     quantity: int = Field(..., gt=0, description="领用数量（整数，库存数量账口径）")
     issue_date: date = Field(..., description="领用日期 YYYY-MM-DD")
+    idempotency_key: Optional[str] = Field(
+        None, max_length=120,
+        description="业务幂等键（#165）；同一账本内重发同一 key 返回首次结果，不产生第二笔出库",
+    )
     notes: str = Field(default="", max_length=500)
 
 
@@ -51,10 +55,16 @@ class ProjectCostEntryCreate(BaseModel):
     )
     source_type: Optional[str] = Field(None, max_length=50, description="来源实体类型（与 source_id 成对）")
     source_id: Optional[int] = Field(None, gt=0, description="来源单据 ID（与 source_type 成对）")
+    idempotency_key: Optional[str] = Field(
+        None, max_length=120,
+        description="业务幂等键（#165）；同一账本内重发同一 key 返回首次结果，不产生第二张归集行与第二次过账",
+    )
     notes: str = Field(default="", max_length=500)
 
     @model_validator(mode="after")
     def _validate_values(self):
+        if self.idempotency_key is not None:
+            self.idempotency_key = self.idempotency_key.strip() or None
         if self.entry_type not in PROJECT_COST_ENTRY_TYPE_VALUES:
             raise BusinessError(
                 code=ErrorCode.VALIDATION_ERROR,
