@@ -18,7 +18,7 @@ from dataclasses import dataclass, field
 from typing import Dict, List, Optional
 
 from .dsl import RuleViolation
-from account_codes import ACCOUNTS_PAYABLE, ACCOUNTS_RECEIVABLE, ACCUMULATED_AMORTIZATION, ACCUMULATED_DEPRECIATION, ADMINISTRATIVE_EXPENSES, BANK_DEPOSITS, CASH_ON_HAND, CITY_CONSTRUCTION_TAX_PAYABLE, EDUCATION_SURCHARGE_PAYABLE, FINANCIAL_EXPENSES, FIXED_ASSETS, INCOME_TAX_EXPENSE, INCOME_TAX_PAYABLE, INTANGIBLE_ASSETS, INVENTORY_GOODS, LOCAL_EDUCATION_SURCHARGE_PAYABLE, MAIN_BUSINESS_INCOME, NON_OPERATING_EXPENSES, NON_OPERATING_INCOME, OTHER_BUSINESS_INCOME, OTHER_PAYABLES, OTHER_RECEIVABLES, PAYROLL_PAYABLE, PENDING_PROPERTY_GAINS_LOSSES, PRIOR_YEAR_INCOME_TAX_ADJUSTMENT, PRODUCTION_COST, RAW_MATERIALS, RETAINED_EARNINGS, SELLING_EXPENSES, TAXES_AND_SURCHARGES_EXPENSE, TAX_LATE_FEE_EXPENSE, VAT_OUTPUT, VAT_SMALL_SCALE, VAT_UNPAID, VAT_UNPAID_TRANSFER
+from account_codes import ACCOUNTS_PAYABLE, ACCOUNTS_RECEIVABLE, ACCUMULATED_AMORTIZATION, ACCUMULATED_DEPRECIATION, ADMINISTRATIVE_EXPENSES, BANK_DEPOSITS, CASH_ON_HAND, CITY_CONSTRUCTION_TAX_PAYABLE, EDUCATION_SURCHARGE_PAYABLE, FINANCIAL_EXPENSES, FIXED_ASSETS, INCOME_TAX_EXPENSE, INCOME_TAX_PAYABLE, INTANGIBLE_ASSETS, INVENTORY_GOODS, LOCAL_EDUCATION_SURCHARGE_PAYABLE, MAIN_BUSINESS_COST, MAIN_BUSINESS_INCOME, NON_OPERATING_EXPENSES, NON_OPERATING_INCOME, OTHER_BUSINESS_INCOME, OTHER_PAYABLES, OTHER_RECEIVABLES, PAYROLL_PAYABLE, PENDING_PROPERTY_GAINS_LOSSES, PRIOR_YEAR_INCOME_TAX_ADJUSTMENT, PRODUCTION_COST, RAW_MATERIALS, RETAINED_EARNINGS, SELLING_EXPENSES, TAXES_AND_SURCHARGES_EXPENSE, TAX_LATE_FEE_EXPENSE, VAT_OUTPUT, VAT_SMALL_SCALE, VAT_UNPAID, VAT_UNPAID_TRANSFER
 
 
 # ═══════════════════════════════════════════════════════════════
@@ -613,6 +613,38 @@ def _register_default_rules():
             ),
         ],
         description="个人垫付必须贷其他应付款(2241)；借方按用途：费用(6601/6602/6603/6403/6711)/资产(1405/1601/1701/1221)/应交税费(222103/222105/222110)/生产成本(4001项目归集)",
+    ))
+
+    # 项目领用出库（#165，ADR-0007 主链路时点 2a）：借生产成本 4001，
+    # 贷方必须是出库流水所在存货科目（1403 原材料 / 1405 库存商品），
+    # 贷 6401 或贷费用科目都由 must_not_have 拦掉——销售线与项目线不能混在一张凭证上。
+    register_journal_rule(JournalRule(
+        move_type=ET.PROJECT_ISSUE, name="项目领用出库",
+        patterns=[
+            AccountPattern(
+                must_have_debit=[PRODUCTION_COST],  # 生产成本
+                must_have_credit=[RAW_MATERIALS, INVENTORY_GOODS],  # 原材料/库存商品
+                must_not_have=[MAIN_BUSINESS_COST, ADMINISTRATIVE_EXPENSES, SELLING_EXPENSES],
+                condition="项目领用（成本取移动加权）",
+            ),
+        ],
+        description="项目领用必须借生产成本(4001)、贷原材料(1403)或库存商品(1405)，不得出现主营业务成本或期间费用科目",
+    ))
+
+    # 外包/人工归集行（#165，时点 2b/2c）：借 4001，贷既有付款通道科目；
+    # 超起征点代扣时另起一行贷 222108（起征点判定归主管税务机关口径，系统只记录）。
+    register_journal_rule(JournalRule(
+        move_type=ET.PROJECT_COST_ENTRY, name="项目外包/人工归集",
+        patterns=[
+            AccountPattern(
+                must_have_debit=[PRODUCTION_COST],  # 生产成本
+                must_have_credit=[ACCOUNTS_PAYABLE, BANK_DEPOSITS, CASH_ON_HAND, PAYROLL_PAYABLE],
+                must_not_have=[MAIN_BUSINESS_COST, ADMINISTRATIVE_EXPENSES, SELLING_EXPENSES, OTHER_PAYABLES],
+                condition="外包安装费/临时工人工直接归集",
+            ),
+        ],
+        description="外包/人工归集必须借生产成本(4001)、贷应付账款(2202)/银行存款(1002)/库存现金(1001)/应付职工薪酬(2211)；"
+                    "个人垫付走垫付单通道(2241)由垫付凭证承载，代扣走应交个人所得税(222108)不加进本凭证贷方主行",
     ))
 
     # 个人垫付还款：借其他应付款 贷银行/现金

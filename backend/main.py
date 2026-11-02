@@ -24,7 +24,7 @@ from image_utils import UPLOAD_DIR, BUSINESS_TYPES, ALLOWED_TYPES, MAX_SIZE, gen
 from enums import ALL_ENUMS, ENUM_LABELS
 from errors import BusinessError, ErrorCode, ERROR_STATUS_MAP, legal_values_text
 from accounting_engine import AccountingError
-from routers import products, suppliers, customers, purchases, sales, inventory, reports, export, logs, personal, invoices, tax, income_tax, expenses, opening_balances, financial_reports, cash_flows, backup, reconciliations, confirm, fixed_assets, bank_accounts, bank_transactions, payments, receipts, check, accounting_check, ai_capabilities, auth, bootstrap, finance, month_end, tax_check, bank_reconcile, personal_advances, accounting_guide, tax_declaration, intakes, knowledge_rules, receivable_reconciliation
+from routers import products, suppliers, customers, purchases, sales, inventory, reports, export, logs, personal, invoices, tax, income_tax, expenses, opening_balances, financial_reports, cash_flows, backup, reconciliations, confirm, fixed_assets, bank_accounts, bank_transactions, payments, receipts, check, accounting_check, ai_capabilities, auth, bootstrap, finance, month_end, tax_check, bank_reconcile, personal_advances, accounting_guide, tax_declaration, intakes, knowledge_rules, receivable_reconciliation, projects
 
 # Windows 重定向 stdout/stderr 时 sys.stdout.encoding 为 GBK，
 # 导致 StreamHandler 输出中文乱码。强制 UTF-8 输出流。
@@ -395,6 +395,7 @@ app.include_router(export.router, prefix="/api/export", tags=["数据导出"])
 app.include_router(logs.router, prefix="/api/logs", tags=["操作日志"])
 app.include_router(personal.router, prefix="/api/personal", tags=["个人流水账"])
 app.include_router(personal_advances.router, prefix="/api/personal-advances", tags=["其他应付款/个人垫付"])
+app.include_router(projects.router, prefix="/api/projects", tags=["项目成本归集"])
 app.include_router(opening_balances.router, prefix="/api/opening-balances", tags=["期初余额"])
 app.include_router(financial_reports.router, prefix="/api/financial-reports", tags=["财务报表"])
 app.include_router(cash_flows.router, prefix="/api/cash-flows", tags=["现金流量"])

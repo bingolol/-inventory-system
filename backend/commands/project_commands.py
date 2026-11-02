@@ -1,0 +1,389 @@
+"""项目领用与成本归集命令（#165 / ADR-0007 主链路时点 2a/2b/2c）。
+
+- 硬件领用：InventoryEngine.outbound 出库，成本取 StockMove.total_cost_l2 移动加权（BR-7），
+  凭证 借 4001 生产成本 / 贷出库存货科目（1403/1405，取自采购分类真相源）。
+- 外包/人工：不经过存货，付款即挂 ProjectCostEntry 并过 借 4001 / 贷付款通道；
+  代扣劳务报酬个税另起一行贷 222108，起征点由用户按主管税务机关口径给出。
+- 防双重结转护栏二：sale_order/费用来源禁止被归集引用；同一来源重复归集返回原记录错误。
+"""
+
+from dataclasses import dataclass
+from datetime import datetime, time
+from decimal import Decimal
+from typing import Any
+
+import models
+from account_codes import INVENTORY_ACCOUNT_CODES
+from commands.base import Command, CommandHandler, register
+from crud.base import log_op
+from engine_bank import BankEngine
+from engine_inventory import InventoryEngine
+from enums import (
+    LABOR_ENGAGEMENT_VALUES,
+    OrderStatus,
+    PROJECT_COST_CHANNEL_CREDIT_ACCOUNTS,
+    PROJECT_COST_CHANNEL_VALUES,
+    PROJECT_COST_FORBIDDEN_SOURCE_TYPES,
+    LaborEngagement,
+    ProjectCostChannel,
+    ProjectCostEntryType,
+    ProjectStatus,
+)
+from errors import BusinessError, ErrorCode, legal_values_text
+from finance_integration import post_journal
+from lineage import reads, writes, TIER_L1, TIER_L2
+from operation_result import EntityType, OperationResult, OperationType
+from schemas.project import ProjectCostEntryCreate, ProjectIssueCreate
+from services.business_facts import record_fact
+from utils import Q2, _d
+
+_SOURCE_LABELS = {
+    EntityType.SALE_ORDER.value: "销售单",
+    f"{EntityType.SALE_ORDER.value}_reversal": "销售单冲红",
+    EntityType.SALE_RETURN.value: "销售退货单",
+    EntityType.EXPENSE.value: "费用单",
+}
+
+
+def _source_label(source_type: str, source_id: int) -> str:
+    return f"{_SOURCE_LABELS.get(source_type, source_type)} #{source_id}"
+
+
+def _get_project(db: Any, account_id: int, project_id: int) -> models.Project:
+    project = db.query(models.Project).filter(
+        models.Project.id == project_id,
+        models.Project.account_id == account_id,
+    ).first()
+    if project is None:
+        raise BusinessError(code=ErrorCode.PROJECT_NOT_FOUND,
+                            data={"project_id": project_id})
+    if project.status != ProjectStatus.ACTIVE:
+        raise BusinessError(code=ErrorCode.PROJECT_CLOSED_FOR_ISSUE,
+                            data={"project_name": project.name, "status": project.status})
+    return project
+
+
+def _issue_inventory_account_code(db: Any, account_id: int, product_id: int) -> str:
+    """从采购分类真相源取该商品入库时使用的存货科目；缺失就拒绝，不猜 1405。"""
+    codes = {
+        row[0] for row in db.query(models.PurchaseOrder.inventory_account_code_l3).join(
+            models.PurchaseItem, models.PurchaseItem.order_id == models.PurchaseOrder.id,
+        ).filter(
+            models.PurchaseOrder.account_id == account_id,
+            models.PurchaseItem.product_id == product_id,
+            models.PurchaseOrder.status != OrderStatus.CANCELLED,
+            models.PurchaseOrder.inventory_account_code_l3.isnot(None),
+        ).distinct().all()
+    }
+    if not codes:
+        raise BusinessError(
+            code=ErrorCode.TRUTH_SOURCE_FIELD_MISSING,
+            data={
+                "field": "PurchaseOrder.inventory_account_code_l3",
+                "field_label": "采购存货科目",
+                "product_id": product_id,
+            },
+            ai_instruction=(
+                "STOP_RETRYING. 该商品没有可用的采购分类（1403/1405），不得默认按 1405 记账；"
+                "请先核对并补齐采购单的 inventory_account_code 后再领用。"
+            ),
+        )
+    if len(codes) > 1 or next(iter(codes)) not in INVENTORY_ACCOUNT_CODES:
+        raise BusinessError(code=ErrorCode.INTAKE_CLASSIFICATION_CONFLICT)
+    return next(iter(codes))
+
+
+def _production_cost_changes(amount: Decimal, credit_code: str, voucher_id: int) -> dict:
+    return {
+        "production_cost": {"amount": f"+{amount}"},
+        "credit_account_code": credit_code,
+        "voucher_ref": voucher_id,
+    }
+
+
+# ═══════════════════════════════════════════════════════════
+# 1. CreateProjectIssue — 硬件领用出库（时点 2a）
+# ═══════════════════════════════════════════════════════════
+
+@dataclass
+class CreateProjectIssue(Command):
+    data: ProjectIssueCreate = None
+
+
+@register(CreateProjectIssue)
+class CreateProjectIssueHandler(CommandHandler):
+    # ProjectCostEntry.amount_l1 的字段后缀固定为 L1（C1 模型口径），领用金额虽取自
+    # StockMove.total_cost_l2，但 TS05 不允许把 amount_l1 声明成 L2；此处只声明读取真相源。
+    @reads("StockMove.total_cost_l2", tier=TIER_L2, source="engine")
+    def handle(self, cmd: CreateProjectIssue, db: Any) -> Any:
+        data = cmd.data
+        project = _get_project(db, cmd.account_id, data.project_id)
+
+        product = db.query(models.Product).filter(
+            models.Product.id == data.product_id,
+            models.Product.account_id == cmd.account_id,
+        ).first()
+        if product is None:
+            raise BusinessError(code=ErrorCode.PRODUCT_NOT_FOUND,
+                                data={"product_id": data.product_id})
+        if not product.track_inventory_l3:
+            raise BusinessError(
+                code=ErrorCode.PROJECT_ISSUE_PRODUCT_INVALID,
+                data={"product_name": product.name,
+                      "reason_label": "track_inventory=False，无数量账与移动加权成本"},
+            )
+
+        inventory_account_code = _issue_inventory_account_code(
+            db, cmd.account_id, product.id)
+
+        entry = models.ProjectCostEntry(
+            account_id=cmd.account_id,
+            project_id=project.id,
+            entry_type=ProjectCostEntryType.ISSUE_MATERIALS,
+            amount_l1=Decimal("0"),
+            source_type=EntityType.PROJECT_ISSUE.value,
+            notes=data.notes,
+        )
+        db.add(entry)
+        db.flush()
+
+        InventoryEngine(db).outbound(
+            account_id=cmd.account_id,
+            product_id=product.id,
+            quantity=data.quantity,
+            source_type=EntityType.PROJECT_ISSUE.value,
+            source_id=entry.id,
+            operator=cmd.operator,
+            move_date=datetime.combine(data.issue_date, time.min),
+        )
+
+        move = db.query(models.StockMove).filter(
+            models.StockMove.account_id == cmd.account_id,
+            models.StockMove.product_id == product.id,
+            models.StockMove.source_type == EntityType.PROJECT_ISSUE.value,
+            models.StockMove.source_id == entry.id,
+        ).first()
+        if move is None or move.total_cost_l2 is None:
+            raise BusinessError(
+                code=ErrorCode.TRUTH_SOURCE_FIELD_MISSING,
+                data={"field": "StockMove.total_cost_l2",
+                      "field_label": "项目领用出库移动加权成本",
+                      "stock_move_id": move.id if move else None},
+            )
+
+        amount = Decimal(str(move.total_cost_l2)).quantize(Q2)
+        entry.amount_l1 = amount
+        entry.source_type = EntityType.PROJECT_ISSUE.value
+        entry.source_id = move.id
+
+        voucher = post_journal(db, cmd.account_id, EntityType.PROJECT_ISSUE, {
+            "amount": amount,
+            "inventory_account_code": inventory_account_code,
+            "date": data.issue_date.isoformat(),
+            "source_model": EntityType.PROJECT_ISSUE.value,
+            "source_id": entry.id,
+        })
+        entry.voucher_ref = voucher.id
+
+        log_op(
+            db, cmd.account_id, "create", EntityType.PROJECT_COST_ENTRY.value, entry.id,
+            f"项目领用：项目「{project.name}」领用 {product.name} × {data.quantity}，"
+            f"移动加权成本 {amount}，贷方存货科目 {inventory_account_code}",
+            operator=cmd.operator,
+        )
+
+        return OperationResult(
+            operation=OperationType.CREATE,
+            entity_type=EntityType.PROJECT_COST_ENTRY,
+            entity_id=entry.id,
+            summary=(
+                f"项目「{project.name}」领用 {product.name} × {data.quantity} 成功，"
+                f"归集成本 {amount}"
+            ),
+            ai_hint=(
+                f"已出库并计入 4001 生产成本 {amount}，库存数量同步扣减；"
+                f"领用成本取自 StockMove.total_cost_l2，不读 purchase_price。"
+            ),
+            data={
+                "entry_id": entry.id,
+                "project_id": project.id,
+                "product_id": product.id,
+                "quantity": data.quantity,
+                "amount": amount,
+                "inventory_account_code": inventory_account_code,
+                "stock_move_id": move.id,
+                "voucher_ref": voucher.id,
+            },
+            changes=_production_cost_changes(amount, inventory_account_code, voucher.id),
+        ).to_dict()
+
+
+# ═══════════════════════════════════════════════════════════
+# 2. CreateProjectCostEntry — 外包/人工无票归集行（时点 2b/2c）
+# ═══════════════════════════════════════════════════════════
+
+@dataclass
+class CreateProjectCostEntry(Command):
+    data: ProjectCostEntryCreate = None
+
+
+@register(CreateProjectCostEntry)
+class CreateProjectCostEntryHandler(CommandHandler):
+    @writes("ProjectCostEntry.amount_l1", tier=TIER_L1, source="external")
+    def handle(self, cmd: CreateProjectCostEntry, db: Any) -> Any:
+        data = cmd.data
+        project = _get_project(db, cmd.account_id, data.project_id)
+
+        if data.entry_type == ProjectCostEntryType.ISSUE_MATERIALS:
+            raise BusinessError(
+                code=ErrorCode.VALIDATION_ERROR,
+                data={"details": "硬件领用必须走出库命令 POST /api/projects/issues，不能直接挂归集行"},
+            )
+
+        credit_code = PROJECT_COST_CHANNEL_CREDIT_ACCOUNTS[data.channel]
+        if data.channel == ProjectCostChannel.BANK and data.bank_account_id is None:
+            raise BusinessError(
+                code=ErrorCode.VALIDATION_ERROR,
+                data={"details": "银行现结通道必须提供 bank_account_id"},
+            )
+        if data.entry_type == ProjectCostEntryType.OUTSOURCE_SERVICES \
+                and data.channel == ProjectCostChannel.PAYROLL:
+            raise BusinessError(
+                code=ErrorCode.PROJECT_COST_CHANNEL_INVALID,
+                data={"credit_account_code": data.channel,
+                      "valid_values_text": legal_values_text(PROJECT_COST_CHANNEL_VALUES)},
+            )
+
+        labor_engagement = data.labor_engagement
+        if data.entry_type == ProjectCostEntryType.LABOR:
+            if labor_engagement is None:
+                raise BusinessError(
+                    code=ErrorCode.PROJECT_LABOR_ENGAGEMENT_INVALID,
+                    data={"labor_engagement": None, "credit_account_code": data.channel,
+                          "valid_values_text": legal_values_text(LABOR_ENGAGEMENT_VALUES)},
+                )
+            is_payroll = data.channel == ProjectCostChannel.PAYROLL
+            if (labor_engagement == LaborEngagement.LONG_TERM) != is_payroll:
+                raise BusinessError(
+                    code=ErrorCode.PROJECT_LABOR_ENGAGEMENT_INVALID,
+                    data={"labor_engagement": labor_engagement,
+                          "credit_account_code": data.channel,
+                          "valid_values_text": legal_values_text(LABOR_ENGAGEMENT_VALUES)},
+                )
+        else:
+            labor_engagement = None
+
+        amount = _d(data.amount).quantize(Q2)
+        withholding = _d(data.withholding_tax_amount).quantize(Q2)
+        if withholding >= amount or (
+                data.channel == ProjectCostChannel.PAYROLL and withholding > 0):
+            raise BusinessError(
+                code=ErrorCode.PROJECT_LABOR_WITHHOLDING_INVALID,
+                data={"withholding_tax_amount": withholding, "amount": amount},
+            )
+
+        if data.partner_id is not None and not data.partner_type:
+            raise BusinessError(
+                code=ErrorCode.VALIDATION_ERROR,
+                data={"details": "提供 partner_id 时必须同时提供 partner_type"},
+            )
+
+        if data.source_type is not None:
+            if data.source_type in PROJECT_COST_FORBIDDEN_SOURCE_TYPES:
+                raise BusinessError(
+                    code=ErrorCode.PROJECT_COST_SOURCE_FORBIDDEN,
+                    data={"source_label": _source_label(data.source_type, data.source_id)},
+                )
+            existing = db.query(models.ProjectCostEntry).filter(
+                models.ProjectCostEntry.account_id == cmd.account_id,
+                models.ProjectCostEntry.source_type == data.source_type,
+                models.ProjectCostEntry.source_id == data.source_id,
+            ).first()
+            if existing is not None:
+                raise BusinessError(
+                    code=ErrorCode.PROJECT_COST_SOURCE_COLLECTED,
+                    data={
+                        "source_label": _source_label(data.source_type, data.source_id),
+                        "project_name": project.name,
+                        "entry_id": existing.id,
+                    },
+                )
+
+        entry = models.ProjectCostEntry(
+            account_id=cmd.account_id,
+            project_id=project.id,
+            entry_type=data.entry_type,
+            amount_l1=amount,
+            source_type=data.source_type,
+            source_id=data.source_id,
+            notes=data.notes,
+        )
+        db.add(entry)
+        db.flush()
+
+        if data.entry_type == ProjectCostEntryType.LABOR:
+            record_fact(
+                db, cmd.account_id, cmd.operator,
+                subject_type=EntityType.PROJECT_COST_ENTRY.value,
+                subject_id=entry.id,
+                fact_kind="labor_engagement",
+                value=labor_engagement,
+                source_type=data.labor_evidence_source,
+                source_detail=data.labor_evidence_detail,
+            )
+
+        if data.channel == ProjectCostChannel.BANK:
+            BankEngine(db, cmd.account_id).record_transaction(
+                bank_account_id=data.bank_account_id,
+                transaction_type="outflow",
+                amount=amount,
+                transaction_date=datetime.combine(data.entry_date, time.min),
+                description=f"项目成本归集: {project.name} {data.entry_type}",
+                flow_category="operating",
+                related_entity_type=EntityType.PROJECT_COST_ENTRY.value,
+                related_entity_id=entry.id,
+            )
+
+        voucher = post_journal(db, cmd.account_id, EntityType.PROJECT_COST_ENTRY, {
+            "amount": amount,
+            "credit_account_code": credit_code,
+            "withholding_tax_amount": withholding,
+            "date": data.entry_date.isoformat(),
+            "partner_id": data.partner_id,
+            "partner_type": data.partner_type,
+            "source_model": EntityType.PROJECT_COST_ENTRY.value,
+            "source_id": entry.id,
+        })
+        entry.voucher_ref = voucher.id
+
+        log_op(
+            db, cmd.account_id, "create", EntityType.PROJECT_COST_ENTRY.value, entry.id,
+            f"项目归集（{data.entry_type}）：项目「{project.name}」金额 {amount}，"
+            f"贷方 {credit_code}，代扣个税 {withholding}",
+            operator=cmd.operator,
+        )
+
+        return OperationResult(
+            operation=OperationType.CREATE,
+            entity_type=EntityType.PROJECT_COST_ENTRY,
+            entity_id=entry.id,
+            summary=(
+                f"项目「{project.name}」归集 {data.entry_type} {amount} 成功"
+                + (f"，代扣个税 {withholding}" if withholding > 0 else "")
+            ),
+            ai_hint=(
+                f"已计入 4001 生产成本 {amount}，贷方 {credit_code}；"
+                "一次性劳务与长期雇佣的判定依据已随业务事实记录保存。"
+            ),
+            data={
+                "entry_id": entry.id,
+                "project_id": project.id,
+                "entry_type": data.entry_type,
+                "amount": amount,
+                "credit_account_code": credit_code,
+                "withholding_tax_amount": withholding,
+                "labor_engagement": labor_engagement,
+                "voucher_ref": voucher.id,
+            },
+            changes=_production_cost_changes(amount, credit_code, voucher.id),
+        ).to_dict()

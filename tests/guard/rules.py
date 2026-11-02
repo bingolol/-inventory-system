@@ -542,13 +542,14 @@ def _detect_g31(rel: str, tree: ast.Module):
 # 业务关键子集（口径 A，#129）：结算/核销/垫付链路真正消费的实体键。
 # 全量枚举值中 product/supplier/customer 等可能是 JSON 字段名或标签，
 # 语义歧义不纳入；project_cost_entry 是归集台账的引用键（#164，C2/C3 消费）；
+# project_issue 是项目领用出库流水与归集凭证的 source 键（#165，防双重结转护栏二消费）；
 # project 本身是常用词（JSON 字段名风险），暂不纳入，扩展口径需逐值甄别；
 # 键名在 _entity_key_values 里从真相源解析出对应值。
 _G32_ENTITY_KEY_NAMES = (
     "PURCHASE_ORDER", "SALE_ORDER", "EXPENSE", "PAYMENT", "RECEIPT",
     "FIXED_ASSET", "FIXED_ASSET_PURCHASE", "PERSONAL_ADVANCE",
     "PERSONAL_ADVANCE_REPAYMENT", "INTANGIBLE_ASSET_PURCHASE", "INVOICE",
-    "PROJECT_COST_ENTRY",
+    "PROJECT_COST_ENTRY", "PROJECT_ISSUE",
 )
 
 
@@ -1515,7 +1516,7 @@ RULE_META_ENTRIES: tuple[RuleMeta, ...] = (
     RuleMeta("G-29", "金额/税额推导唯一入口：手写 /(1+税率)、乘除结果 quantize 无 rounding（#118 扩展到任意乘除）、前端推导公式", "error"),
     RuleMeta("G-30", "跨文件同名模块级测试：近似重复高危信号（review 级，须登记 allowlist.REVIEW_ACKNOWLEDGED）", "review"),
     RuleMeta("G-31", "backend 散写科目字面量与科目正则候选集，改用 account_codes 命名常量/派生 pattern（#128）", "error"),
-    RuleMeta("G-32", "backend 散写实体类型字符串与实体正则候选集（业务关键子集），改用 EntityType.X.value/派生 pattern（#129）", "error"),
+    RuleMeta("G-32", "backend 散写实体类型字符串与实体正则候选集（业务关键子集），改用 EntityType.X.value/派生 pattern（#129；#164 project_cost_entry；#165 project_issue）", "error"),
     RuleMeta("G-33", "散写枚举集合抄本：≥2 项且全部来自同一 enums.py 集合的 list/tuple/set、校验正则候选集、前端下拉选项（#139）", "error"),
     RuleMeta("G-34", "合法值提示渲染：details 手拼合法值、消息里写死顿号清单抄本、f-string 内插集合常量（#144）", "error"),
     RuleMeta("G-40", "兜底分支：缺值用另一金额真相源字段、推算值或科目常量顶替，改抛 TRUTH_SOURCE_FIELD_MISSING（#173）", "error"),

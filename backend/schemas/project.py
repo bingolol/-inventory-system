@@ -1,0 +1,82 @@
+"""项目领用与成本归集 — Pydantic 模式（#165 / ADR-0007）"""
+
+from datetime import date
+from decimal import Decimal
+from typing import Optional
+
+from pydantic import BaseModel, Field, model_validator
+
+from enums import (
+    LABOR_ENGAGEMENT_VALUES,
+    PROJECT_COST_CHANNEL_VALUES,
+    PROJECT_COST_ENTRY_TYPE_VALUES,
+)
+from errors import BusinessError, ErrorCode, legal_values_text
+
+
+class ProjectIssueCreate(BaseModel):
+    """硬件领用出库：存货 → 4001 生产成本。"""
+
+    project_id: int = Field(..., gt=0, description="项目 ID")
+    product_id: int = Field(..., gt=0, description="领用商品 ID")
+    quantity: int = Field(..., gt=0, description="领用数量（整数，库存数量账口径）")
+    issue_date: date = Field(..., description="领用日期 YYYY-MM-DD")
+    notes: str = Field(default="", max_length=500)
+
+
+class ProjectCostEntryCreate(BaseModel):
+    """外包/人工归集行：付款即挂行，不经过存货。"""
+
+    project_id: int = Field(..., gt=0, description="项目 ID")
+    entry_type: str = Field(..., description="归集行类型：outsource_services 或 labor")
+    amount: Decimal = Field(..., gt=0, max_digits=12, decimal_places=2, description="归集金额（L1 外部值）")
+    entry_date: date = Field(..., description="业务日期 YYYY-MM-DD")
+    channel: str = Field(..., description="贷方付款通道：payable/cash/bank/payroll")
+    withholding_tax_amount: Decimal = Field(
+        default=Decimal("0"), ge=0, max_digits=12, decimal_places=2,
+        description="代扣个人所得税（用户按主管税务机关口径给出，系统不判定起征点）",
+    )
+    bank_account_id: Optional[int] = Field(None, gt=0, description="bank 通道必填")
+    partner_id: Optional[int] = Field(None, gt=0, description="对手方 ID（挂账/付款对象）")
+    partner_type: Optional[str] = Field(None, max_length=50, description="对手方类型：supplier/advancer 等")
+    labor_engagement: Optional[str] = Field(
+        None, description="用工性质（labor 行必填）：一次性劳务 / 长期雇佣",
+    )
+    labor_evidence_source: str = Field(
+        default="", max_length=50,
+        description="用工性质判定依据来源：user_statement/screenshot/system_query/file_recognition",
+    )
+    labor_evidence_detail: str = Field(
+        default="", max_length=2000, description="用工性质判定依据（labor 行必填，写明谁、何时、如何确认）",
+    )
+    source_type: Optional[str] = Field(None, max_length=50, description="来源实体类型（与 source_id 成对）")
+    source_id: Optional[int] = Field(None, gt=0, description="来源单据 ID（与 source_type 成对）")
+    notes: str = Field(default="", max_length=500)
+
+    @model_validator(mode="after")
+    def _validate_values(self):
+        if self.entry_type not in PROJECT_COST_ENTRY_TYPE_VALUES:
+            raise BusinessError(
+                code=ErrorCode.VALIDATION_ERROR,
+                data={"details": "归集行类型只能是："
+                      + legal_values_text(PROJECT_COST_ENTRY_TYPE_VALUES)},
+            )
+        if self.channel not in PROJECT_COST_CHANNEL_VALUES:
+            raise BusinessError(
+                code=ErrorCode.PROJECT_COST_CHANNEL_INVALID,
+                data={"credit_account_code": self.channel,
+                      "valid_values_text": legal_values_text(PROJECT_COST_CHANNEL_VALUES)},
+            )
+        if self.labor_engagement is not None and self.labor_engagement not in LABOR_ENGAGEMENT_VALUES:
+            raise BusinessError(
+                code=ErrorCode.PROJECT_LABOR_ENGAGEMENT_INVALID,
+                data={"labor_engagement": self.labor_engagement,
+                      "credit_account_code": self.channel,
+                      "valid_values_text": legal_values_text(LABOR_ENGAGEMENT_VALUES)},
+            )
+        if (self.source_type is None) != (self.source_id is None):
+            raise BusinessError(
+                code=ErrorCode.VALIDATION_ERROR,
+                data={"details": "source_type 与 source_id 必须成对提供"},
+            )
+        return self
