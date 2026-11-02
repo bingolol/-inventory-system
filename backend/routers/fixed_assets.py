@@ -6,14 +6,20 @@ router 只负责 HTTP 解析 + dispatch。
 
 from fastapi import APIRouter, Depends, Query
 from errors import BusinessError, ErrorCode, ActionType
+from sqlalchemy import func as sqlfunc
 from sqlalchemy.orm import Session
 from typing import Optional
 from decimal import Decimal
 
 from database import get_db
-from schemas import FixedAssetCreate, FixedAssetUpdate, FixedAssetOut, FixedAssetWithInvoiceUpdate, PaginatedResponse
+import models
+from schemas import (
+    FixedAssetCreate, FixedAssetUpdate, FixedAssetOut, FixedAssetWithInvoiceUpdate,
+    FixedAssetListResponse, FixedAssetListSummary,
+)
 from account_dep import get_account_id, get_operator
 from dependencies import Pagination
+from utils import Q2, _d
 from utils.price import tax_from_rate, with_tax_from
 import crud
 from uow import unit_of_work
@@ -48,18 +54,37 @@ def _to_out(asset) -> FixedAssetOut:
     )
 
 
-@router.get("", response_model=PaginatedResponse)
+@router.get("", response_model=FixedAssetListResponse)
 def list_fixed_assets(
     status: Optional[str] = None,
     pag: Pagination = Depends(),
     account_id: int = Depends(get_account_id),
     db: Session = Depends(get_db),
 ):
-    """获取固定资产列表，支持按状态筛选"""
+    """获取固定资产列表，支持按状态筛选；原值/累计折旧合计按整个筛选集聚合（#180）"""
     assets = crud.list_fixed_assets(db, account_id, status=status)
     total = len(assets)
     paged = assets[pag.skip: pag.skip + pag.limit]
-    return PaginatedResponse(total=total, items=[_to_out(a) for a in paged])
+
+    # 合计由查询侧 SQL 聚合同一筛选条件（与 crud.list_fixed_assets 同口径），
+    # 前端不得对 paged（当前页）reduce
+    filters = [models.FixedAsset.account_id == account_id]
+    if status:
+        filters.append(models.FixedAsset.status == status)
+    original_total = _d(db.query(
+        sqlfunc.coalesce(sqlfunc.sum(models.FixedAsset.original_value_l1), 0)
+    ).filter(*filters).scalar()).quantize(Q2)
+    depreciation_total = _d(db.query(
+        sqlfunc.coalesce(sqlfunc.sum(models.FixedAsset.accumulated_depreciation_l4), 0)
+    ).filter(*filters).scalar()).quantize(Q2)
+
+    return FixedAssetListResponse(
+        total=total, items=[_to_out(a) for a in paged],
+        summary=FixedAssetListSummary(
+            original_value_total=original_total,
+            accumulated_depreciation_total=depreciation_total,
+        ),
+    )
 
 
 @router.post("", response_model=FixedAssetOut)

@@ -2,9 +2,9 @@
   <div class="fixed-assets-tab">
     <AccountingTip page="assets" />
     <div class="row" style="margin-bottom:12px;">
-      <div class="c4"><div class="stat-mini"><span class="stat-mini-label">资产原值</span><span class="stat-mini-value" style="color:var(--primary);">¥{{ formatMoney(totalOriginal) }}</span></div></div>
-      <div class="c4"><div class="stat-mini"><span class="stat-mini-label">累计折旧</span><span class="stat-mini-value" style="color:var(--warning);">¥{{ formatMoney(totalDepreciation) }}</span></div></div>
-      <div class="c4"><div class="stat-mini"><span class="stat-mini-label">资产净值</span><span class="stat-mini-value" style="color:var(--success);">¥{{ formatMoney(totalNet) }}</span></div></div>
+      <div class="c4"><div class="stat-mini"><span class="stat-mini-label">资产原值</span><span class="stat-mini-value" style="color:var(--primary);">{{ moneyText(totalOriginal) }}</span></div></div>
+      <div class="c4"><div class="stat-mini"><span class="stat-mini-label">累计折旧</span><span class="stat-mini-value" style="color:var(--warning);">{{ moneyText(totalDepreciation) }}</span></div></div>
+      <div class="c4"><div class="stat-mini"><span class="stat-mini-label">资产净值</span><span class="stat-mini-value" style="color:var(--success);">{{ moneyText(totalNet) }}</span></div></div>
     </div>
     <el-card shadow="never">
       <template #header>
@@ -139,9 +139,26 @@ const defaultForm = () => ({
 })
 const form = ref(defaultForm())
 
-const totalOriginal = computed(() => list.value.reduce((s, a) => s + (Number(a.original_value) || 0), 0))
-const totalDepreciation = computed(() => list.value.reduce((s, a) => s + (Number(a.accumulated_depreciation) || 0), 0))
-const totalNet = computed(() => totalOriginal.value - totalDepreciation.value)
+// #180：原值/累计折旧合计读后端 /api/fixed-assets 的 summary（整个筛选集聚合），
+// 前端不得对 list（当前页，默认 20 条）reduce
+const summary = ref(null)
+const totalOriginal = computed(() => {
+  const raw = summary.value && summary.value.original_value_total
+  return raw === null || raw === undefined ? null : Number(raw)
+})
+const totalDepreciation = computed(() => {
+  const raw = summary.value && summary.value.accumulated_depreciation_total
+  return raw === null || raw === undefined ? null : Number(raw)
+})
+const totalNet = computed(() => {
+  if (totalOriginal.value === null || totalDepreciation.value === null) return null
+  return totalOriginal.value - totalDepreciation.value
+})
+
+function moneyText(value) {
+  if (value === null || value === undefined || Number.isNaN(value)) return '—'
+  return `¥${formatMoney(value)}`
+}
 
 async function loadData() {
   loading.value = true
@@ -150,7 +167,9 @@ async function loadData() {
     if (statusFilter.value) params.status = statusFilter.value
     const res = await fixedAssetsApi.getFixedAssets(params)
     list.value = res.items || res
+    summary.value = res.summary ?? null
   } catch (e) {
+    summary.value = null
     handleError(e, { defaultMsg: '加载固定资产列表失败，请检查网络连接' })
   } finally {
     loading.value = false

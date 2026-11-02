@@ -3,6 +3,7 @@ from typing import Optional, List
 from datetime import datetime
 from decimal import Decimal
 
+from .common import PaginatedResponse
 from .mappers import FieldMap, SchemaMapper
 from account_codes import (ADMINISTRATIVE_EXPENSES, GAIN_ACCOUNT_PATTERN,
                            INVENTORY_ACCOUNT_PATTERN)
@@ -264,3 +265,22 @@ class PurchaseReturnCreate(BaseModel):
     return_date: str = Field(..., description="退货业务日期 YYYY-MM-DD")
     reason: str = Field(default="", max_length=500, description="退货原因")
     items: List[ReturnItemCreate] = Field(..., min_length=1)
+
+
+# ── 列表合计（#180：合计一律后端聚合，前端只显示）──
+
+class OrderListSummary(BaseModel):
+    """销售/采购列表合计：整个筛选集的 total_price 之和（含税口径）。
+
+    summary 键名与前端 useList 的 summaryColumn 同名，前端不得再对
+    items（当前页）求和，否则会被默认 20 条分页静默截断（#174 同形态）。
+    """
+    total_price: Decimal
+
+
+class SaleOrderListResponse(PaginatedResponse[SaleOrderOut]):
+    summary: OrderListSummary
+
+
+class PurchaseOrderListResponse(PaginatedResponse[PurchaseOrderOut]):
+    summary: OrderListSummary

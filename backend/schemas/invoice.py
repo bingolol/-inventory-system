@@ -8,6 +8,7 @@ from enums import (ASSET_STATUS_PATTERN, DEPRECIATION_METHOD_PATTERN, INVOICE_CH
                    PAYMENT_METHOD_PATTERN, CHANGE_TYPES_NEEDING_CHANGE_DATE, InvoiceChangeType,
                    RED_INVOICE_CHANGE_TYPES)
 from errors import BusinessError, ErrorCode
+from .common import PaginatedResponse
 
 
 def validate_private_advance_purchase(*, payment_method, direction, purchase_order_action,
@@ -339,3 +340,21 @@ class InvoiceWithFixedAssetCreate(BaseModel):
     start_date: str  # YYYY-MM-DD
     accumulated_depreciation: Decimal = Field(default=Decimal('0'), ge=0)
     asset_status: str = Field(default="在用", pattern=ASSET_STATUS_PATTERN)
+
+
+# ── 发票列表合计（#180：合计由后端聚合，前端只显示）──
+
+class InvoiceListSummary(BaseModel):
+    """发票列表「筛选合计」：整个筛选集的三项票面金额合计。
+
+    口径与增值税报表 aggregate_vat_invoices 一致：只计有效发票
+    （正常蓝票 + 已入账红票），未入账红字草稿（冲抵额）不计入；
+    红票金额为负数，合计天然净额。前端不得对 items（当前页）求和。
+    """
+    amount_without_tax: Decimal = Field(..., description="不含税金额合计")
+    tax_amount: Decimal = Field(..., description="税额合计")
+    amount_with_tax: Decimal = Field(..., description="价税合计")
+
+
+class InvoiceListResponse(PaginatedResponse[InvoiceOut]):
+    summary: InvoiceListSummary

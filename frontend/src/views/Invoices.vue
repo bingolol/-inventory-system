@@ -54,6 +54,7 @@
       <InvoiceList
         :invoices="list"
         :loading="loading"
+        :summary="summary"
         @preview-pdf="previewPdf"
         @preview-image="previewImage"
         @edit="openEditDialog"
@@ -171,7 +172,7 @@ const defaultFilters = {
   certification_status: ''
 }
 
-const { list, loading, filters, pagination, loadData } = useList({
+const { list, loading, filters, pagination, summary, loadData } = useList({
   api: invoicesApi,
   method: 'getInvoices',
   defaultFilters,

@@ -60,21 +60,21 @@
       </el-table>
 
       <div class="vat-invoice-summary">
-        <div class="vat-inv-title">涉及发票</div>
+        <div class="vat-inv-title">涉及发票（后端按属期全部发票聚合）</div>
         <div class="vat-inv-row">
           <div class="vat-inv-card">
             <span class="vat-inv-label">销项发票</span>
-            <span class="vat-inv-count">{{ invoiceStats.outCount }} 张</span>
-            <span class="vat-inv-amount">不含税 {{ formatMoney(invoiceStats.outAmount) }}</span>
+            <span class="vat-inv-count">{{ countText(invoiceStats.outCount) }} 张</span>
+            <span class="vat-inv-amount">不含税 {{ moneyText(invoiceStats.outAmount) }}</span>
           </div>
           <div class="vat-inv-card">
             <span class="vat-inv-label">进项发票</span>
-            <span class="vat-inv-count">{{ invoiceStats.inCount }} 张</span>
-            <span class="vat-inv-amount">不含税 {{ formatMoney(invoiceStats.inAmount) }}</span>
+            <span class="vat-inv-count">{{ countText(invoiceStats.inCount) }} 张</span>
+            <span class="vat-inv-amount">不含税 {{ moneyText(invoiceStats.inAmount) }}</span>
           </div>
           <div class="vat-inv-card vat-inv-link" @click="goToInvoices">
             <span class="vat-inv-label">查看全部发票 →</span>
-            <span class="vat-inv-count">共 {{ invoiceStats.total }} 张</span>
+            <span class="vat-inv-count">共 {{ countText(invoiceStats.total) }} 张</span>
           </div>
         </div>
       </div>
@@ -130,18 +130,29 @@ const tableData = computed(() => {
   ]
 })
 
+// #180：「涉及发票」卡片只显示后端 invoice_summary 聚合结果
+// （out/in 张数与不含税合计，与 invoice_list 同一批数据、销项与申报表 output_total 同口径）；
+// 前端不得再对 invoice_list filter+reduce
 const invoiceStats = computed(() => {
-  const list = taxReport.value?.invoice_list || []
-  const out = list.filter(i => i.direction === 'out')
-  const inn = list.filter(i => i.direction === 'in')
+  const s = taxReport.value?.invoice_summary
   return {
-    total: list.length,
-    outCount: out.length,
-    inCount: inn.length,
-    outAmount: out.reduce((s, i) => s + Number(i.amount_without_tax || 0), 0),
-    inAmount: inn.reduce((s, i) => s + Number(i.amount_without_tax || 0), 0),
+    outCount: s ? s.out_count : null,
+    inCount: s ? s.in_count : null,
+    total: s ? s.out_count + s.in_count : null,
+    outAmount: s ? s.out_amount_without_tax : null,
+    inAmount: s ? s.in_amount_without_tax : null,
   }
 })
+
+function moneyText(value) {
+  if (value === null || value === undefined || value === '') return '—'
+  const numeric = Number(value)
+  return Number.isNaN(numeric) ? '—' : formatMoney(numeric)
+}
+
+function countText(value) {
+  return value === null || value === undefined ? '—' : value
+}
 
 const goToInvoices = () => router.push('/invoices')
 

@@ -17,7 +17,7 @@
       <el-button size="small" @click="$router.push('/bank-reconcile')">银行对账</el-button>
     </div>
     <div class="box">
-      <div class="bh"><span class="bt">银行流水</span><span style="font-size:11px;color:var(--text-placeholder);">由业务自动生成</span></div>
+      <div class="bh"><span class="bt">银行流水</span><span style="font-size:11px;color:var(--text-placeholder);">由业务自动生成<span v-if="txTotal > transactions.length">；列表仅显示最近 {{ transactions.length }} 条（共 {{ txTotal }} 条），上方合计按全部流水计算</span></span></div>
       <table class="tbl" v-if="transactions.length">
         <tr><th>日期</th><th>流水号</th><th style="width:60px;">类型</th><th style="width:120px;">金额</th><th style="width:120px;">余额</th><th>描述</th><th style="width:60px;">操作</th></tr>
         <tr v-for="t in transactions" :key="t.id">
@@ -85,12 +85,19 @@ const currentAccountId = ref(null)
 const showManageAccounts = ref(false)
 
 const currentAccount = computed(() => accounts.value.find(a => a.id === currentAccountId.value))
-const periodInflow = computed(() => transactions.value.filter(t => t.transaction_type==='inflow').reduce((s,t) => s+Number(t.amount||0),0))
-const periodOutflow = computed(() => transactions.value.filter(t => t.transaction_type==='outflow').reduce((s,t) => s+Number(t.amount||0),0))
+// #180：流入/流出合计读后端对整个账户聚合的 summary，不是已加载流水之和；
+// 前端不得 filter+reduce 当前页流水冒充"期间合计"
+const txSummary = ref(null)
+const txTotal = ref(0)
+function moneyText(value) {
+  if (value === null || value === undefined || value === '') return '—'
+  const numeric = Number(value)
+  return Number.isNaN(numeric) ? '—' : formatMoney(numeric)
+}
 const statItems = computed(() => currentAccount.value ? [
   { label: currentAccount.value.bank_name, value: formatMoney(currentAccount.value.balance), subtitle: '当前余额' },
-  { label: '本期收入', value: formatMoney(periodInflow.value), color: 'success', subtitle: '期间内收款合计' },
-  { label: '本期支出', value: formatMoney(periodOutflow.value), color: 'danger', subtitle: '期间内付款合计' }
+  { label: '累计收入', value: moneyText(txSummary.value && txSummary.value.inflow_total), color: 'success', subtitle: '该账户全部流水收入合计' },
+  { label: '累计支出', value: moneyText(txSummary.value && txSummary.value.outflow_total), color: 'danger', subtitle: '该账户全部流水支出合计' }
 ] : [])
 const maskAccount = (num) => {
   const s = String(num ?? '')
@@ -125,10 +132,16 @@ const loadAccounts = async () => {
   catch (e) { handleError(e, { defaultMsg:'加载银行账户失败' }) }
 }
 const loadTransactions = async () => {
-  if (!currentAccountId.value) { transactions.value=[]; return }
+  if (!currentAccountId.value) { transactions.value=[]; txSummary.value = null; txTotal.value = 0; return }
   loading.value = true
-  try { const r = await bankTxApi.getBankTransactions(currentAccountId.value, {limit:100}); transactions.value = r.items||[] }
-  catch (e) { handleError(e, { defaultMsg:'加载流水失败' }) }
+  try {
+    // 旧参数名 limit 后端不识别（契约是 page_size），实际一直只加载了默认 20 条（#180 顺带修正）
+    const r = await bankTxApi.getBankTransactions(currentAccountId.value, { page_size: 100 })
+    transactions.value = r.items || []
+    txSummary.value = r.summary ?? null
+    txTotal.value = r.total || 0
+  }
+  catch (e) { handleError(e, { defaultMsg:'加载流水失败' }); txSummary.value = null }
   finally { loading.value = false }
 }
 const onAccountChange = () => { loadTransactions() }

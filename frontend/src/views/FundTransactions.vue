@@ -1,9 +1,9 @@
 <template>
   <div>
     <StatCards :items="[
-      { label: mode==='receipt'?'本月收款':'本月付款', value: formatMoney(monthTotal), color: mode==='receipt'?'success':'danger' },
-      { label: '筛选合计', value: formatMoney(totalAmount), color: 'primary' },
-      { label: '记录数', value: items.length + ' 笔' }
+      { label: mode==='receipt'?'本月收款':'本月付款', value: moneyText(monthTotal), color: mode==='receipt'?'success':'danger' },
+      { label: mode==='receipt'?'收款合计':'付款合计', value: moneyText(totalAmount), color: 'primary', subtitle: '全账套净额·后端聚合' },
+      { label: '记录数', value: total + ' 笔' }
     ]" />
 
     <el-card shadow="never">
@@ -172,7 +172,6 @@ import { useAccountAwareData } from '../composables/useAccountAwareData'
 import { useCrudDialog } from '../composables/useCrudDialog'
 import { usePagination } from '../composables/usePagination'
 import { useBankAccounts } from '../composables/useBankAccounts'
-import { useMonthTotal } from '../composables/useMonthTotal'
 import { handleError } from '../utils/errorHandler'
 import { nowLocal } from '../utils/date'
 
@@ -180,6 +179,8 @@ const route = useRoute()
 const mode = ref(route.query.tab === 'payment' ? 'payment' : 'receipt')
 const paymentRequestId = ref('')
 const items = ref([])
+// 后端聚合的列表合计（#180）：amount_total 全量净额、month_total 本自然月净额
+const summary = ref(null)
 const saleReferences = ref([])
 const purchaseReferences = ref([])
 const expenseReferences = ref([])
@@ -356,8 +357,27 @@ const relatedLabel = computed(() => {
   return ''
 })
 
-const totalAmount = computed(() => items.value.reduce((s, e) => s + (Number(e.amount) || 0), 0))
-const monthTotal = useMonthTotal(items, (e) => mode.value === 'receipt' ? e.receipt_date : e.payment_date)
+const totalAmount = computed(() => {
+  const raw = summary.value && summary.value.amount_total
+  if (raw === null || raw === undefined || raw === '') return null
+  const value = Number(raw)
+  return Number.isFinite(value) ? value : null
+})
+const monthTotal = computed(() => {
+  const raw = summary.value && summary.value.month_total
+  if (raw === null || raw === undefined || raw === '') return null
+  const value = Number(raw)
+  return Number.isFinite(value) ? value : null
+})
+
+// #180：合计一律读后端按整个账套聚合的 summary（amount_total 全量净额、
+// month_total 本自然月净额，冲红为负记录天然抵减）；前端不得对 items
+// （当前页，默认 20 条）filter+reduce 推算期间合计。缺值显示占位符。
+function moneyText(value) {
+  if (value === null || value === undefined || value === '') return '—'
+  const numeric = Number(value)
+  return Number.isNaN(numeric) ? '—' : formatMoney(numeric)
+}
 
 const loadItems = async () => {
   loading.value = true
@@ -365,8 +385,9 @@ const loadItems = async () => {
     const apiFn = mode.value === 'receipt' ? receiptsApi.getReceipts : paymentsApi.getPayments
     const r = await apiFn({ page: page.value, page_size: pageSize.value })
     items.value = r?.items || []
+    summary.value = r?.summary ?? null
     setTotal(r?.total || 0)
-  } catch (e) { handleError(e, { defaultMsg: `获取${mode.value==='receipt'?'收款':'付款'}列表失败` }); items.value = []; setTotal(0) }
+  } catch (e) { handleError(e, { defaultMsg: `获取${mode.value==='receipt'?'收款':'付款'}列表失败` }); items.value = []; summary.value = null; setTotal(0) }
   finally { loading.value = false }
 }
 
