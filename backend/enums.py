@@ -313,6 +313,29 @@ PROJECT_COST_FORBIDDEN_SOURCE_TYPES = (
     EntityType.EXPENSE.value,
 )
 
+# ── 资料收件「业务类型 × 收付款方式」组合规则（#184）──
+# 个人垫付是"老板替公司垫钱付给供应商"，落 2241 其他应付款；销售回款是"客户把钱给公司"。
+# 两者方向相反：销售单标成个人垫付结算时不建收款单、不进银行，钱在系统里没有归属。
+# 判据唯一入口——保存事实、预演校验、前端下拉三处都引用这里，新增限制只改本表。
+INTAKE_BUSINESS_KIND_LABELS = {
+    'purchase': '购入材料或商品',
+    'sale': '销售商品或服务',
+    EntityType.FIXED_ASSET.value: '购入自用设备',
+    EntityType.EXPENSE.value: '费用支出',
+}
+INTAKE_SETTLEMENT_LABELS = {
+    'unpaid': '尚未收付款',
+    'company': '公司账户收付款',
+    'personal': '个人垫付',
+}
+INTAKE_FORBIDDEN_SETTLEMENT_COMBINATIONS = frozenset({('sale', 'personal')})
+# 每种业务类型可选的收付款方式（顺序沿用 INTAKE_SETTLEMENT_LABELS 的声明顺序）
+INTAKE_SETTLEMENT_BY_BUSINESS_KIND = {
+    kind: tuple(value for value in INTAKE_SETTLEMENT_LABELS
+                if (kind, value) not in INTAKE_FORBIDDEN_SETTLEMENT_COMBINATIONS)
+    for kind in INTAKE_BUSINESS_KIND_LABELS
+}
+
 
 # ── 中文标签映射（前端展示用）──
 ENUM_LABELS = {
@@ -394,6 +417,8 @@ ENUM_LABELS = {
         LaborEngagement.ONE_OFF: "一次性劳务",
         LaborEngagement.LONG_TERM: "长期雇佣",
     },
+    "intake_business_kind": INTAKE_BUSINESS_KIND_LABELS,
+    "intake_settlement": INTAKE_SETTLEMENT_LABELS,
 }
 
 # ── 枚举导出映射（供 /api/enums 使用）──
@@ -431,4 +456,7 @@ ALL_ENUMS = {
     "project_cost_transfer_status": PROJECT_COST_TRANSFER_STATUS_VALUES,
     "labor_engagement": LABOR_ENGAGEMENT_VALUES,
     "project_cost_credit_accounts": tuple(PROJECT_COST_CHANNEL_CREDIT_ACCOUNTS.values()),
+    # 资料收件下拉：按业务类型给出可选收付款方式（#184，前端不抄组合规则）
+    "intake_settlement_by_business_kind": {
+        kind: list(values) for kind, values in INTAKE_SETTLEMENT_BY_BUSINESS_KIND.items()},
 }

@@ -3,9 +3,10 @@ from datetime import date
 from decimal import Decimal
 from typing import Literal, Optional
 from pydantic import BaseModel, ConfigDict, Field, computed_field, field_validator
-from errors import legal_values_text
+from errors import BusinessError, ErrorCode, legal_values_text
 from operation_result import EntityType
-from enums import EXPENSE_FUNCTIONAL_CATEGORIES
+from enums import (EXPENSE_FUNCTIONAL_CATEGORIES, INTAKE_BUSINESS_KIND_LABELS,
+                   INTAKE_SETTLEMENT_BY_BUSINESS_KIND, INTAKE_SETTLEMENT_LABELS)
 
 FACT_LABELS = {
     'business_kind': '业务类型', 'purpose': '用途', 'actual_date': '实际交付或服务日期',
@@ -87,6 +88,25 @@ def missing_fact_fields(facts):
         required += ['settlement_date', 'settlement_amount']
         required += ['bank_account_id'] if facts['settlement'] == 'company' else ['advancer_name']
     return [key for key in required if facts.get(key) is None or facts.get(key) == '' or facts.get(key) == []]
+
+
+def assert_settlement_matches_kind(facts):
+    """收付款方式与业务类型的组合判据：保存事实与预演共用一条规则（#184）。
+
+    业务类型或收付款方式还没确认时不参与判定——两个字段都齐了才谈组合，
+    缺值由 missing_fact_fields 单独报，这里不替它兜底。
+    """
+    kind = facts.get('business_kind')
+    settlement = facts.get('settlement')
+    if kind is None or settlement is None:
+        return
+    allowed = INTAKE_SETTLEMENT_BY_BUSINESS_KIND[kind]
+    if settlement in allowed:
+        return
+    raise BusinessError(code=ErrorCode.INTAKE_SETTLEMENT_INVALID, data={'reason':
+        f'“{INTAKE_BUSINESS_KIND_LABELS[kind]}”不支持“{INTAKE_SETTLEMENT_LABELS[settlement]}”结算：'
+        f'个人垫付只用于代付公司应付的款项，销售回款必须留下收款事实。'
+        f'该业务类型的收付款方式合法值：{legal_values_text(INTAKE_SETTLEMENT_LABELS[value] for value in allowed)}'})
 
 
 class SaveFactsInput(BaseModel):
