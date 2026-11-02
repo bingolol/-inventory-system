@@ -33,6 +33,7 @@ CHART = [
     ("2241", "其他应付款", "liability"),
     ("2501", "长期借款", "liability"),
     ("3001", "实收资本", "equity"),
+    ("4001", "生产成本", "asset"),
     ("4103", "本年利润", "equity"),
     ("4104", "利润分配", "equity"),
     ("6001", "主营业务收入", "income"),
@@ -140,6 +141,38 @@ def test_bs_self_balanced(bs_test_db):
     assert new["paid_in_capital"] == 100000
     assert new["vat_payable_l1"] >= 0
     assert float(new["tax_payable"]) > 0
+
+
+def test_bs_work_in_progress_reads_production_cost(bs_test_db):
+    """「在产品」行取 4001 生产成本期末借方余额（#168/C5）。
+
+    附录体系不设「在产品」总账科目：4001 生产成本的期末借方余额就是在产品成本；
+    本用例走外包安装费挂归集的真实形态（借 4001 / 贷 2202），断言第11行取到该金额
+    且存货合计含它。旧实现借用 1402（附录里是在途物资）时，这两项都会是 0。
+    """
+    from reports.engine import ReportEngine
+    from reports.definitions.balance_sheet import BALANCE_SHEET
+
+    db, la, ledger = bs_test_db
+    mv = AccountMove(ledger_id=ledger.id, move_type="entry",
+                     date_l1=datetime(2025, 4, 30).date(),
+                     source_model="project_cost_entry", source_id=1, name="PROJECT-COST-001")
+    db.add(mv)
+    db.flush()
+    db.add_all([
+        AccountMoveLine(move_id=mv.id, ledger_account_id=la["4001"].id,
+                        debit_l2=Decimal("1500.00"), credit_l2=Decimal("0")),
+        AccountMoveLine(move_id=mv.id, ledger_account_id=la["2202"].id,
+                        debit_l2=Decimal("0"), credit_l2=Decimal("1500.00")),
+    ])
+    db.commit()
+
+    snapshot = LedgerSnapshot(db, account_id=1,
+                              bs_cutoff=datetime(2025, 6, 30, 23, 59, 59))
+    result = ReportEngine().execute(BALANCE_SHEET, snapshot)
+
+    assert result["work_in_progress"] == 1500
+    assert result["inventory"] == 1500
 
 
 def test_bs_trace_returns_contributions(bs_test_db):

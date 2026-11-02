@@ -35,12 +35,16 @@ _ACCOUNT_LABELS = None
 
 
 def account_labels() -> dict:
-    """系统科目表 + 报表引用但未配置的 1402/1411。"""
+    """系统科目表 + 报表引用但未配置的 1411。"""
     global _ACCOUNT_LABELS
     if _ACCOUNT_LABELS is None:
         from finance_integration import CHART_OF_ACCOUNTS
         _ACCOUNT_LABELS = {code: name for code, name, _atype in CHART_OF_ACCOUNTS}
-        _ACCOUNT_LABELS.update({'1402': '在产品', '1411': '周转材料'})
+        # 1411 周转材料：附录有此科目、本账套未配置，但资产负债表「存货-周转材料」
+        # 其中项仍引用它，留作期望目标逼规则库保持显式缺口。
+        # 在产品不再是缺口：附录体系没有「在产品」总账科目，由 4001 生产成本的期末
+        # 借方余额反映（附录原文：本科目期末借方余额反映小企业尚未加工完成的在产品成本）。
+        _ACCOUNT_LABELS.update({'1411': '周转材料'})
     return _ACCOUNT_LABELS
 
 
