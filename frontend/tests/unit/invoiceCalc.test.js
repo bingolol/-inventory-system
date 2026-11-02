@@ -8,8 +8,7 @@ const halfUp2 = (v) => Math.round((v + Number.EPSILON) * 100) / 100
 
 vi.mock('../../src/api/invoices', () => ({
   deriveAmounts: vi.fn(async (lines) => ({
-    data: {
-      results: lines.map((line) => {
+    results: lines.map((line) => {
         if (line.mode === '价税合计') {
           const a = Number(line.amount_with_tax)
           const r = Number(line.tax_rate)
@@ -32,8 +31,7 @@ vi.mock('../../src/api/invoices', () => ({
           }
         }
         throw new Error(`mock 未实现的 mode: ${line.mode}`)
-      }),
-    },
+    }),
   })),
 }))
 

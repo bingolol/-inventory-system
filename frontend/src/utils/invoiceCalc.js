@@ -28,12 +28,12 @@ export async function calculateInvoiceAmounts(amountWithTax, amountWithoutTax, t
   const r = toNumber(taxRate)
 
   if (mode === '价税合计' && a > 0) {
-    const { data } = await deriveAmounts([{ mode: '价税合计', amount_with_tax: a, tax_rate: r }])
-    return toNumbers(data.results[0])
+    const { results } = await deriveAmounts([{ mode: '价税合计', amount_with_tax: a, tax_rate: r }])
+    return toNumbers(results[0])
   }
   if (mode === '不含税金额' && b > 0) {
-    const { data } = await deriveAmounts([{ mode: '不含税金额', amount_without_tax: b, tax_rate: r }])
-    return toNumbers(data.results[0])
+    const { results } = await deriveAmounts([{ mode: '不含税金额', amount_without_tax: b, tax_rate: r }])
+    return toNumbers(results[0])
   }
   return { ...ZEROS }
 }

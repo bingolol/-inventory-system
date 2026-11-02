@@ -36,14 +36,14 @@ async function buildAmounts(form, items) {
   })
 
   // 行税额与行含税：批量走后端唯一真相源
-  const { data: lineDerived } = await deriveAmounts(
+  const { results: lineDerived } = await deriveAmounts(
     prepared.map((p) => ({ mode: '不含税金额', amount_without_tax: p.lineAmount, tax_rate: p.rate }))
   )
 
   let amountWithoutTax = 0
   let taxAmount = 0
   const invoiceItems = prepared.map((p, i) => {
-    const line = toNum(lineDerived.results[i])
+    const line = toNum(lineDerived[i])
     amountWithoutTax += line.amount_without_tax
     taxAmount += line.tax_amount
     return {
@@ -59,10 +59,10 @@ async function buildAmounts(form, items) {
   // 整票含税合成：同一真相源
   amountWithoutTax = round2(amountWithoutTax)
   taxAmount = round2(taxAmount)
-  const { data: compose } = await deriveAmounts([
+  const { results: compose } = await deriveAmounts([
     { mode: '含税合成', amount_without_tax: amountWithoutTax, tax_amount: taxAmount },
   ])
-  const amountWithTax = Number(compose.results[0].amount_with_tax)
+  const amountWithTax = Number(compose[0].amount_with_tax)
 
   const rates = [...new Set(invoiceItems.map(it => it.tax_rate))]
   return {

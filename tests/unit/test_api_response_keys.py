@@ -66,18 +66,12 @@ KNOWN_MISMATCHES: frozenset[tuple[str, str, str]] = frozenset({
     ('frontend/src/components/ReportVersionPanel.vue:76', ('GET', '/api/report-versions'), 'id'),
     ('frontend/src/components/invoices/RedInvoiceDialog.vue:262', ('GET', '/api/invoices'), 'data'),
     ('frontend/src/components/invoices/RedInvoiceDialog.vue:281', ('GET', '/api/invoices/{}'), 'data'),
-    ('frontend/src/utils/invoiceCalc.js:31', ('POST', '/api/invoices/derive-amounts'), 'data'),
-    ('frontend/src/utils/invoiceCalc.js:35', ('POST', '/api/invoices/derive-amounts'), 'data'),
-    ('frontend/src/utils/saleInvoice.js:39', ('POST', '/api/invoices/derive-amounts'), 'data'),
-    ('frontend/src/utils/saleInvoice.js:62', ('POST', '/api/invoices/derive-amounts'), 'data'),
     ('frontend/src/views/Backup.vue:79', ('POST', '/api/backup/hot'), 'detail'),
     ('frontend/src/views/BankAccounts.vue:131', ('GET', '/api/bank-accounts'), 'summary'),
     ('frontend/src/views/CashFlow.vue:126', ('GET', '/api/cash-flows/transactions'), 'beginning_cash_balance'),
     ('frontend/src/views/CashFlow.vue:126', ('GET', '/api/cash-flows/transactions'), 'ending_cash_balance'),
     ('frontend/src/views/CashFlow.vue:126', ('GET', '/api/cash-flows/transactions'), 'net_cash_flow'),
     ('frontend/src/views/FundTransactions.vue:446', ('GET', '/api/customers'), 'summary'),
-    ('frontend/src/views/Invoices.vue:203', ('GET', '/api/tax-report'), 'input_tax'),
-    ('frontend/src/views/Invoices.vue:203', ('GET', '/api/tax-report'), 'output_tax'),
 })
 KNOWN_UNRESOLVED_CALLS: frozenset[str] = frozenset({
     'frontend/src/components/IntakeBusiness.vue:208 getBusiness -> GET /api/intakes/{}/business',
