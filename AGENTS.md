@@ -2,7 +2,7 @@
 
 > 本文件是项目地图：只放稳定规则和入口，不放流水账、报告细节或会变的状态。
 > 细节在 `docs/` 和 Mnemon。
-> 地图版本：v1.16
+> 地图版本：v1.17
 
 ## 0. 身份与偏好
 
@@ -35,6 +35,9 @@
 - **长输出不接管道截取**：测试、构建等长命令后禁止接 `| tail` 等截取（管道缓冲会把长任务卡死、截掉现场）；等输出完整接收后手动截取末尾报告；细则见 `docs/规范/开发规范.md` AP-26。
 - **运行实例隔离**：worktree 里启动服务时用 `INVENTORY_WORKSPACE` 指到独立数据目录，避免抢 `backend/inventory.db` 和 8000 端口。
 - **前端产物**：`frontend/dist` 提交进仓库，谁改前端谁负责重新构建并提交 dist。
+- **子代理不跑全量测试**：委派给子代理的任务只许跑目标文件与日常层 `quick`；合并层 `full`（约 4 分钟机时）和"整目录 e2e + integration 混跑"这类接近全量的组合，只由主会话在 master 合并门禁执行。多代理并发跑大套件会抢资源造出大面积假红（实测：上百条散在多文件的解释器内部错与启动期 `cannot commit transaction`，同靶集串行复跑即绿），脏了门禁数字后的归因成本远高于子代理省下的机时。
+- **中断即存盘再接手**：子代理撞到轮次上限中断时，先去它的 worktree 把现场 `git add -A && git commit` 存成标了"勿合"的 WIP，再派接手代理并写明"保留什么、重做什么、丢弃什么"、基线选**已对账到当前 master** 的那个提交。大票先拆片：一片一个代理，一片能独立验收。
+- **改契约必须同轮升级钉旧契约的断言**：返回结构从单条变成多条时，旧用例里 `next(...)` 取第一条会随排序漂（今天绿、换 worker 分布就红）；计数 pin 要全仓扫旧数字而不是只改已知位置，漏钉的那处往往只在合并门禁现形，因为 `quick` 不覆盖 integration。
 - **残留清理**：`git worktree list` 里状态为 prunable 的目录，确认无未提交改动后移除。
 - **移除 worktree 先摘 node_modules 链接**：worktree 里的 `frontend/node_modules` 常是指向主目录同名目录的 Windows junction，`git worktree remove` 会穿进链接递归删，把主目录依赖一起删掉（`.bin`、`@babel`、`@ctrl`、`@element-plus`）。顺序必须是：找齐 reparse point → 逐个 `cmd /c rmdir` 只摘链接 → 再 `git worktree remove`；摘完立刻验 `frontend/node_modules/.bin` 还在。补救：`cd frontend && npm install --prefer-offline`（约 6 秒）。
 
