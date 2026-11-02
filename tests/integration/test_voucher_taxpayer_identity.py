@@ -385,21 +385,34 @@ class TestUnknownIdentityBlocksVoucher:
 
 
 class TestTaxCheckIdentityByPeriodEnd:
-    """税务核对按核对期末日的身份决定按月/按季取发票。"""
+    """税务核对按**身份段**取窗（#88）：切换月两段各返回一组，不再按月末身份二选一。
 
-    def _sales_check(self, db, period):
+    账本 2026-06-17 起登记为一般纳税人，此前是小规模。核对响应里的 `checks` 是各段
+    结果的并集，每行自带 `taxpayer_type` 与该段窗口，所以按身份取行而不是取第一条。
+    """
+
+    def _sales_checks(self, db, period):
         result = TaxCheckEngine(db, get_account_id()).execute(
             period, declared=ZERO_DECLARED)
-        return next(c for c in result["checks"] if c["key"] == "sales")
+        return {c["taxpayer_type"]: c for c in result["checks"] if c["key"] == "sales"}
 
     def test_may_period_stays_quarterly_even_when_current_type_is_general(self, db):
         _switch_to_general(db)
-        sales = self._sales_check(db, "2026-05")
+        checks = self._sales_checks(db, "2026-05")
+        assert list(checks) == ["small_scale"], "5 月内没有身份段边界，应只有小规模季度段一行"
+        sales = checks["small_scale"]
         assert sales["period_start"] == "2026-04-01"
         assert sales["period_end"] == "2026-06-16"
 
-    def test_june_period_switches_to_monthly(self, db):
+    def test_june_period_returns_both_segments(self, db):
+        """切换月返回两段：小规模段仍按季（4/1–6/16），一般纳税人段按月（6/17–6/30）。
+
+        旧行为是按月末身份只返回 6/17–6/30 一段，会漏掉同月里小规模段的销项。
+        """
         _switch_to_general(db)
-        sales = self._sales_check(db, "2026-06")
-        assert sales["period_start"] == "2026-06-17"
-        assert sales["period_end"] == "2026-06-30"
+        checks = self._sales_checks(db, "2026-06")
+        assert sorted(checks) == ["general", "small_scale"], sorted(checks)
+        assert (checks["small_scale"]["period_start"],
+                checks["small_scale"]["period_end"]) == ("2026-04-01", "2026-06-16")
+        assert (checks["general"]["period_start"],
+                checks["general"]["period_end"]) == ("2026-06-17", "2026-06-30")
