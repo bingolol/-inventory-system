@@ -171,6 +171,16 @@ class ErrorCode(str, Enum):
     PERSONAL_CATEGORY_INVALID = "PERSONAL_CATEGORY_INVALID"
     PERSONAL_ADVANCE_DEBIT_ACCOUNT_INVALID = "PERSONAL_ADVANCE_DEBIT_ACCOUNT_INVALID"
 
+    # 项目成本归集 (9.6xxx)
+    PROJECT_NOT_FOUND = "PROJECT_NOT_FOUND"
+    PROJECT_CLOSED_FOR_ISSUE = "PROJECT_CLOSED_FOR_ISSUE"
+    PROJECT_COST_SOURCE_FORBIDDEN = "PROJECT_COST_SOURCE_FORBIDDEN"
+    PROJECT_COST_SOURCE_COLLECTED = "PROJECT_COST_SOURCE_COLLECTED"
+    PROJECT_COST_CHANNEL_INVALID = "PROJECT_COST_CHANNEL_INVALID"
+    PROJECT_LABOR_ENGAGEMENT_INVALID = "PROJECT_LABOR_ENGAGEMENT_INVALID"
+    PROJECT_LABOR_WITHHOLDING_INVALID = "PROJECT_LABOR_WITHHOLDING_INVALID"
+    PROJECT_ISSUE_PRODUCT_INVALID = "PROJECT_ISSUE_PRODUCT_INVALID"
+
     # 会计准则违规 (10xxx)
     RULE_VIOLATION = "RULE_VIOLATION"
 
@@ -554,6 +564,50 @@ ERROR_REGISTRY: dict[ErrorCode, tuple[int, ActionType, str, str]] = {
         422, ActionType.USER_SELECT,
         "垫付借方科目“{debit_account_code}”不合法，合法值：{valid_values_text}",
         "STOP_RETRYING. 个人垫付只能挂到已登记的借方科目；6711 专用于税收滞纳金且必须显式业务性质，其他营业外支出用 6701。"
+    ),
+
+    # 项目成本归集（ADR-0007/#165）
+    ErrorCode.PROJECT_NOT_FOUND: (
+        404, ActionType.NONE,
+        "项目不存在: project_id={project_id}",
+        "STOP_RETRYING. 项目不存在，请先核对项目主档 ID，不要跨账本引用或自建项目。"
+    ),
+    ErrorCode.PROJECT_CLOSED_FOR_ISSUE: (
+        409, ActionType.NONE,
+        "项目“{project_name}”状态为 {status}，已关闭的项目不能再挂成本归集行",
+        "STOP_RETRYING. 项目已关闭（完工结转或废弃），不能再挂成本；如需继续归集请先与用户确认是否重开项目。"
+    ),
+    ErrorCode.PROJECT_COST_SOURCE_FORBIDDEN: (
+        409, ActionType.USER_INPUT,
+        "来源单据 {source_label} 已走费用/销售结转线，禁止再被项目归集引用（防双重计成本）",
+        "STOP_RETRYING. 同一笔支出或同一批货物只能走一条线：销售出库的成本已由销售结转进 6401，费用单据已进期间费用；"
+        "要归集到项目请先冲红原单据，不要重复挂归集行。"
+    ),
+    ErrorCode.PROJECT_COST_SOURCE_COLLECTED: (
+        409, ActionType.NONE,
+        "来源单据 {source_label} 已挂在项目“{project_name}”的归集行 #{entry_id}，重复提交沿用原记录",
+        "STOP_RETRYING. 归集行已存在，未重复过账、未重复出库；如需更正请先冲红原凭证（保留审计轨迹），不要改写已入账金额。"
+    ),
+    ErrorCode.PROJECT_COST_CHANNEL_INVALID: (
+        422, ActionType.USER_SELECT,
+        "外包/人工归集行缺少贷方付款通道或通道不合法（收到 {credit_account_code}），合法值：{valid_values_text}",
+        "STOP_RETRYING. 归集行必须显式给出贷方通道：挂应付、银行现结、现金现结或计提工资四选一；个人垫付请走垫付单入口（借方 4001），不要猜默认值。"
+    ),
+    ErrorCode.PROJECT_LABOR_ENGAGEMENT_INVALID: (
+        422, ActionType.USER_SELECT,
+        "人工归集行必须显式判定用工性质，且用工性质与贷方通道要一致（收到 {labor_engagement} / {credit_account_code}），合法值：{valid_values_text}",
+        "STOP_RETRYING. 一次性劳务与长期雇佣是业务事实：一次性劳务走劳务费通道（可代扣 222108），长期雇佣走计提工资；"
+        "判定依据要随人工事实记录（business-facts），系统不猜也不给默认值。"
+    ),
+    ErrorCode.PROJECT_LABOR_WITHHOLDING_INVALID: (
+        422, ActionType.USER_INPUT,
+        "代扣个人所得税 {withholding_tax_amount} 与归集金额 {amount} 不匹配，或计提工资通道不允许代扣",
+        "STOP_RETRYING. 代扣额由用户按主管税务机关口径给出（0 ≤ 代扣额 < 归集金额）；长期雇佣的工资个税在发放环节代扣，计提凭证不带 222108。"
+    ),
+    ErrorCode.PROJECT_ISSUE_PRODUCT_INVALID: (
+        422, ActionType.USER_INPUT,
+        "项目领用的商品“{product_name}”不参与库存核算（{reason_label}），不能走领用出库",
+        "STOP_RETRYING. 硬件领用必须有数量账与移动加权成本；服务类/非追踪商品请直接挂外包或人工归集行，不要伪造出库。"
     ),
 
     # 发票关联单据

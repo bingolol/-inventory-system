@@ -15,7 +15,7 @@ from rules import enforce_rules, enforce_journal_rules
 from errors import BusinessError, ErrorCode
 from utils.price import MONEY_TOLERANCE, with_tax_from
 from enums import INVOICE_DIRECTION_VALUES, InvoiceDirection
-from account_codes import ACCOUNTS_PAYABLE, ACCOUNTS_RECEIVABLE, ACCUMULATED_DEPRECIATION, ADMINISTRATIVE_EXPENSES, BANK_DEPOSITS, CASH_ON_HAND, CITY_CONSTRUCTION_TAX_PAYABLE, CONSUMPTION_TAX_PAYABLE, EDUCATION_SURCHARGE_PAYABLE, ENVIRONMENTAL_PROTECTION_TAX_PAYABLE, FINANCIAL_EXPENSES, FIXED_ASSETS, IIT_PAYABLE, INCOME_TAX_EXPENSE, INCOME_TAX_PAYABLE, INTANGIBLE_ASSETS, INVENTORY_GOODS, LAND_VALUE_ADDED_TAX_PAYABLE, LOCAL_EDUCATION_SURCHARGE_PAYABLE, MAIN_BUSINESS_COST, MAIN_BUSINESS_INCOME, NON_OPERATING_EXPENSES, NON_OPERATING_INCOME, OTHER_PAYABLES, PENDING_PROPERTY_GAINS_LOSSES, PRIOR_YEAR_INCOME_TAX_ADJUSTMENT, PROPERTY_TAX_PAYABLE, RESOURCE_TAX_PAYABLE, RETAINED_EARNINGS, STAMP_DUTY_PAYABLE, TAX_SURCHARGE_CITY_CONSTRUCTION, TAX_SURCHARGE_CONSUMPTION, TAX_SURCHARGE_EDUCATION, TAX_SURCHARGE_ENVIRONMENTAL, TAX_SURCHARGE_LAND_VALUE_ADDED, TAX_SURCHARGE_LOCAL_EDUCATION, TAX_SURCHARGE_PROPERTY, TAX_SURCHARGE_RESOURCE, TAX_SURCHARGE_STAMP_DUTY, TAX_SURCHARGE_URBAN_LAND_USE, TAX_SURCHARGE_VEHICLE_AND_VESSEL, URBAN_LAND_USE_TAX_PAYABLE, VAT_INPUT, VAT_OUTPUT, VAT_SMALL_SCALE, VAT_UNPAID, VAT_UNPAID_TRANSFER, VEHICLE_AND_VESSEL_TAX_PAYABLE
+from account_codes import ACCOUNTS_PAYABLE, ACCOUNTS_RECEIVABLE, ACCUMULATED_DEPRECIATION, ADMINISTRATIVE_EXPENSES, BANK_DEPOSITS, CASH_ON_HAND, CITY_CONSTRUCTION_TAX_PAYABLE, CONSUMPTION_TAX_PAYABLE, EDUCATION_SURCHARGE_PAYABLE, ENVIRONMENTAL_PROTECTION_TAX_PAYABLE, FINANCIAL_EXPENSES, FIXED_ASSETS, IIT_PAYABLE, INCOME_TAX_EXPENSE, INCOME_TAX_PAYABLE, INTANGIBLE_ASSETS, INVENTORY_GOODS, LAND_VALUE_ADDED_TAX_PAYABLE, LOCAL_EDUCATION_SURCHARGE_PAYABLE, MAIN_BUSINESS_COST, MAIN_BUSINESS_INCOME, NON_OPERATING_EXPENSES, NON_OPERATING_INCOME, OTHER_PAYABLES, PENDING_PROPERTY_GAINS_LOSSES, PRIOR_YEAR_INCOME_TAX_ADJUSTMENT, PRODUCTION_COST, PROPERTY_TAX_PAYABLE, RESOURCE_TAX_PAYABLE, RETAINED_EARNINGS, STAMP_DUTY_PAYABLE, TAX_SURCHARGE_CITY_CONSTRUCTION, TAX_SURCHARGE_CONSUMPTION, TAX_SURCHARGE_EDUCATION, TAX_SURCHARGE_ENVIRONMENTAL, TAX_SURCHARGE_LAND_VALUE_ADDED, TAX_SURCHARGE_LOCAL_EDUCATION, TAX_SURCHARGE_PROPERTY, TAX_SURCHARGE_RESOURCE, TAX_SURCHARGE_STAMP_DUTY, TAX_SURCHARGE_URBAN_LAND_USE, TAX_SURCHARGE_VEHICLE_AND_VESSEL, URBAN_LAND_USE_TAX_PAYABLE, VAT_INPUT, VAT_OUTPUT, VAT_SMALL_SCALE, VAT_UNPAID, VAT_UNPAID_TRANSFER, VEHICLE_AND_VESSEL_TAX_PAYABLE
 
 
 # 税金及附加明细科目 -> 应交税费对应科目
@@ -117,6 +117,12 @@ TWO_LINE_VOUCHERS = {
     EntityType.PERSONAL_ADVANCE_REPAYMENT: TwoLineVoucher(
         "amount", OTHER_PAYABLES, _cash_credit_code, "BNK",
         extras={0: {"partner_id": ("partner_id", None), "partner_type": ("partner_type", "advancer")}}),
+    # 项目领用出库（#165，ADR-0007 主链路时点 2a）：借 4001 生产成本，
+    # 贷方按出库流水所在存货科目（1403 原材料/1405 库存商品）——由命令层从采购分类
+    # 真相源取，不在模板里猜默认值（G-40）；金额 = StockMove.total_cost_l2 移动加权成本（BR-7）。
+    EntityType.PROJECT_ISSUE: TwoLineVoucher(
+        "amount", PRODUCTION_COST, lambda s: s["inventory_account_code"], "GEN",
+        required=("inventory_account_code",)),
 }
 
 
@@ -210,6 +216,7 @@ class JournalEngine:
             EntityType.RECEIPT:                 self._build_receipt,
             EntityType.PAYMENT:                 self._build_payment,
             EntityType.EXPENSE:                 self._build_expense,
+            EntityType.PROJECT_COST_ENTRY:      self._build_project_cost_entry,
             EntityType.ASSET_DISPOSAL:          self._build_asset_disposal,
             EntityType.FIXED_ASSET_PURCHASE:    lambda s: self._build_asset_purchase(s, FIXED_ASSETS),
             EntityType.INTANGIBLE_ASSET_PURCHASE: lambda s: self._build_asset_purchase(s, INTANGIBLE_ASSETS),
@@ -435,6 +442,40 @@ class JournalEngine:
             lines.append({"account_code": withholding_account, "debit": Decimal("0"), "credit": withholding_tax})
 
         return lines, "BNK", {"balance_check": True}
+
+    def _build_project_cost_entry(self, source):
+        """外包/人工归集行凭证（#165，ADR-0007 主链路时点 2b/2c）
+
+            借 4001 生产成本       × 归集金额（调用方给的 L1 外部值，引擎不推导）
+            贷 付款通道科目         × 归集金额 − 代扣额（2202 挂账 / 1001 现金 / 1002 银行 / 2211 计提工资）
+            贷 222108 应交个人所得税 × 代扣额（可选；起征点由用户按主管税务机关口径判定，系统不判定）
+
+        个人垫付（贷 2241）不在此处过账：那条线由垫付单自己过 借 4001/贷 2241，
+        归集行只引用那张凭证，同一笔支出不得过两遍。
+        """
+        self._check_required(source, ["amount", "credit_account_code"])
+
+        amount = Decimal(str(source["amount"]))
+        withholding_tax = Decimal(str(source.get("withholding_tax_amount", 0)))
+        credit_code = source["credit_account_code"]
+        if withholding_tax < 0 or withholding_tax >= amount:
+            raise AccountingError(AccountingErrorCode.VALIDATION_ERROR,
+                f"代扣个税 {withholding_tax} 必须满足 0 ≤ 代扣额 < 归集金额 {amount}")
+
+        lines = [{"account_code": PRODUCTION_COST, "debit": amount, "credit": Decimal("0")}]
+        credit_line = {"account_code": credit_code, "debit": Decimal("0"),
+                       "credit": amount - withholding_tax}
+        partner_id = source.get("partner_id")
+        if partner_id is not None:
+            credit_line["partner_id"] = partner_id
+            credit_line["partner_type"] = source["partner_type"]
+        lines.append(credit_line)
+
+        # 业务因果链 E 的项目版：发放/现结时借 4001（应发）、贷 通道（实付）、贷 222108（代扣）
+        if withholding_tax > 0:
+            lines.append({"account_code": IIT_PAYABLE, "debit": Decimal("0"), "credit": withholding_tax})
+
+        return lines, "GEN", {"balance_check": True}
 
     def _build_expense(self, source):
         self._check_required(source, ["amount", "expense_account_code"])

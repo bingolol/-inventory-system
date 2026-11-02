@@ -27,10 +27,20 @@ SOURCE_TYPES = {
 FACT_KINDS = {
     'usage': ('领用状态', FACT_VALUES['usage']),
     'reimbursement': ('报销状态', FACT_VALUES['reimbursement']),
+    'labor_engagement': ('用工性质', FACT_VALUES['labor_engagement']),
 }
 SUBJECT_TYPES = {
     'product': '商品/材料',
     EntityType.PERSONAL_ADVANCE.value: '个人垫付',
+    EntityType.PROJECT_COST_ENTRY.value: '项目成本归集行',
+}
+# 事实类型 → 允许挂载的对象类型；人工记录只能挂在被指定的对象上。
+# 用工性质（labor_engagement）是人工事实：一次性劳务还是长期雇佣由人判定，
+# 系统不推导也不给默认值（ADR-0007/#165 拍板③），判定依据随记录写入来源与证据。
+FACT_SUBJECT_TYPES = {
+    'usage': 'product',
+    'reimbursement': EntityType.PERSONAL_ADVANCE.value,
+    'labor_engagement': EntityType.PROJECT_COST_ENTRY.value,
 }
 DERIVED_SOURCE = 'derived'
 RECORDED_SOURCE = 'recorded'
@@ -49,6 +59,9 @@ def _subject(db, account_id, subject_type, subject_id):
     if subject_type == EntityType.PERSONAL_ADVANCE.value:
         row = db.query(models.PersonalAdvance).filter_by(account_id=account_id, id=subject_id).first()
         return row, (f'垫付单 {row.advance_no} · {row.advancer_name}' if row else None)
+    if subject_type == EntityType.PROJECT_COST_ENTRY.value:
+        row = db.query(models.ProjectCostEntry).filter_by(account_id=account_id, id=subject_id).first()
+        return row, (f'项目成本归集行 #{row.id}（{row.notes or "无备注"}）' if row else None)
     return None, None
 
 
