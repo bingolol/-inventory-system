@@ -10,7 +10,7 @@ from crud.base import log_op
 from crud.intake_business import get_business, require_intake
 from errors import BusinessError, ErrorCode
 from models import IntakeBusiness
-from schemas.intake_business import BusinessFacts
+from schemas.intake_business import BusinessFacts, assert_settlement_matches_kind
 from services.intake_business import fingerprint
 from commands.intake_business_execution import run_business
 
@@ -33,6 +33,7 @@ class SaveIntakeBusinessFactsHandler(CommandHandler):
             raise BusinessError(code=ErrorCode.INTAKE_FACTS_STALE, data={'intake_id': intake.id})
         changes = BusinessFacts.model_validate(cmd.changes).model_dump(mode='json', exclude_unset=True)
         facts = {**(row.facts if row else {}), **changes}
+        assert_settlement_matches_kind(facts)
         history = [*(row.history if row else []), {'revision': cmd.expected_revision + 1,
             'operator': cmd.operator, 'confirmed_at': datetime.now(timezone.utc).isoformat(), 'changes': changes}]
         if row is None:

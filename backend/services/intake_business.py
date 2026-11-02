@@ -5,7 +5,8 @@ from decimal import Decimal
 from sqlalchemy import func
 import models
 from models_finance import AccountMove, AccountPeriod, Ledger, LedgerAccount
-from schemas.intake_business import BusinessFacts, missing_fact_fields, FACT_LABELS
+from schemas.intake_business import (BusinessFacts, assert_settlement_matches_kind,
+                                     missing_fact_fields, FACT_LABELS)
 from commands.intake_commands import missing_posting_fields
 from domain.line_tax import resolve_line_tax
 from errors import BusinessError, ErrorCode
@@ -77,9 +78,8 @@ def validate_business(db, account_id, intake, facts):
         raise BusinessError(code=ErrorCode.INTAKE_VAT_INVALID)
     if f.business_kind in ('purchase', EntityType.FIXED_ASSET.value) and f.input_tax_deducted and f.input_tax_deduction_date < intake.issue_date.date():
         raise BusinessError(code=ErrorCode.INTAKE_VAT_INVALID)
+    assert_settlement_matches_kind(facts)
     if f.settlement != 'unpaid':
-        if f.business_kind == 'sale' and f.settlement == 'personal':
-            raise BusinessError(code=ErrorCode.INTAKE_SETTLEMENT_INVALID, data={'reason': '个人收取销售款涉及其他应收往来，不能作为个人垫付款，请走对应专用业务'})
         if f.settlement_date < f.actual_date:
             raise BusinessError(code=ErrorCode.INTAKE_SETTLEMENT_INVALID, data={'reason': '付款早于交付，涉及预付款，请保留事实并单独核对预付业务'})
         if f.settlement_amount > f.amount_with_tax:

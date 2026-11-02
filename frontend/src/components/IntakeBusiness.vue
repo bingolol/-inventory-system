@@ -59,7 +59,7 @@
 </template>
 
 <script setup>
-import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import intakeApi from '../api/intake'
 import partnerApi from '../api/partners'
@@ -85,6 +85,15 @@ const purposeOptions = computed(() => ({
   sale: options([['resale', '销售商品'], ['service', '维修等服务']]),
   fixed_asset: options([['self_use', '公司自用固定资产']]), expense: options([['expense', '已经发生的费用']]),
 }[form.business_kind] || []))
+// 收付款方式按业务类型取合法组合（判据在 backend/enums.py，界面不抄规则）：
+// 销售回款不能选个人垫付——个人代收客户货款不产生任何收款事实。
+const settlementChoices = computed(() => enums.getValues('intake_settlement_by_business_kind')[form.business_kind] || [])
+const settlementOptions = computed(() => settlementChoices.value.map(
+  value => ({ value, label: enums.getLabel('intake_settlement', value) })))
+watch(() => form.business_kind, () => {
+  if (!settlementChoices.value.length) return   // 枚举没加载好时不动用户已确认的事实
+  if (form.settlement && !settlementChoices.value.includes(form.settlement)) form.settlement = ''
+})
 const fields = computed(() => {
   const result = [
     { key: 'business_kind', options: options([['purchase', '购入材料或商品'], ['sale', '销售商品或服务'], ['fixed_asset', '购入自用设备'], ['expense', '费用支出']]) },
@@ -106,7 +115,7 @@ const fields = computed(() => {
   }
   if (form.business_kind === 'fixed_asset') result.push({ key: 'asset_code' }, { key: 'asset_name' },
     { key: 'asset_start_date', type: 'date' }, { key: 'useful_life' }, { key: 'salvage_rate', placeholder: '例如0.05表示5%' })
-  result.push({ key: 'settlement', options: options([['unpaid', '尚未收付款'], ['company', '公司账户收付款'], ['personal', '个人垫付']]) })
+  result.push({ key: 'settlement', options: settlementOptions.value })
   if (['company', 'personal'].includes(form.settlement)) {
     result.push({ key: 'settlement_date', type: 'date' }, { key: 'settlement_amount' })
     result.push(form.settlement === 'company'
