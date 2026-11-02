@@ -30,7 +30,7 @@ def test_sale_with_personal_advance_is_rejected_with_chinese_legal_values():
 @pytest.mark.parametrize('kind', sorted(enums.INTAKE_BUSINESS_KIND_LABELS))
 def test_every_allowed_combination_passes(kind):
     for settlement in enums.INTAKE_SETTLEMENT_BY_BUSINESS_KIND[kind]:
-        assert_settlement_matches_kind({'business_kind': kind, 'settlement': settlement})
+        assert assert_settlement_matches_kind({'business_kind': kind, 'settlement': settlement}) is None
 
 
 @pytest.mark.parametrize('facts', [

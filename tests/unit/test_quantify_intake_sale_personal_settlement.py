@@ -86,7 +86,7 @@ def test_report_text_is_chinese_and_counts_booked_rows(ledger_db_file):
     assert "business_kind" not in report                    # 播报里不出现英文内部标识
 
 
-def test_script_connection_is_read_only(ledger_db_file):
+def test_intake_scan_connection_is_read_only(ledger_db_file):
     """真实账本只能读：脚本打开的连接必须写不进任何一行（红线）。"""
     script = _load_script()
     connection = script.open_readonly(ledger_db_file)
@@ -99,12 +99,12 @@ def test_script_connection_is_read_only(ledger_db_file):
     assert script.scan(ledger_db_file)["count"] == 3
 
 
-def test_missing_ledger_file_is_rejected(tmp_path):
+def test_intake_scan_missing_ledger_rejected(tmp_path):
     with pytest.raises(SystemExit):
         _load_script().open_readonly(tmp_path / "不存在的账本.sqlite3")
 
 
-def test_missing_table_is_rejected(tmp_path):
+def test_intake_scan_missing_table_rejected(tmp_path):
     path = tmp_path / "空账本.sqlite3"
     sqlite3.connect(str(path)).close()
 
