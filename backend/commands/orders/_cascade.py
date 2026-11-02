@@ -179,7 +179,7 @@ def _cascade_sale(db, account_id, operator, invoice, red_invoice, reason) -> Lis
                     "tax_amount": tax_ret,
                     "cost_return": cost_ret.quantize(Q2),
                     "taxpayer_type": taxpayer_type,
-                    "source_model": "sale_return",
+                    "source_model": EntityType.SALE_RETURN.value,
                     "source_id": red_return_id,
                     "date": red_invoice.booked_date_l1,
                 })
@@ -351,7 +351,7 @@ def _cascade_purchase(db, account_id, operator, invoice, red_invoice, reason) ->
                     "inventory_cost_return": inventory_cost_return,
                     "tax_return": tax_return,
                     "enable_vat_deduction": enable_vat,
-                    "source_model": "purchase_return",
+                    "source_model": EntityType.PURCHASE_RETURN.value,
                     "source_id": red_invoice.id,
                     "date": red_invoice.issue_date_l1,
                 })

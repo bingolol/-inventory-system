@@ -53,7 +53,7 @@ def _cutoff(as_of):
 
 
 def _subject(db, account_id, subject_type, subject_id):
-    if subject_type == 'product':
+    if subject_type == EntityType.PRODUCT.value:
         row = db.query(models.Product).filter_by(account_id=account_id, id=subject_id).first()
         return row, (f'{row.name}（{row.sku}）' if row and row.sku else row.name if row else None)
     if subject_type == EntityType.PERSONAL_ADVANCE.value:
@@ -102,7 +102,7 @@ def derived_reimbursement(db, account_id, advance, as_of):
 
 
 def _derive(db, account_id, subject_type, subject_id, fact_kind, as_of):
-    if fact_kind == 'usage' and subject_type == 'product':
+    if fact_kind == 'usage' and subject_type == EntityType.PRODUCT.value:
         return derived_usage(db, account_id, subject_id, as_of)
     if fact_kind == 'reimbursement' and subject_type == EntityType.PERSONAL_ADVANCE.value:
         advance = db.query(models.PersonalAdvance).filter_by(account_id=account_id, id=subject_id).first()
@@ -211,7 +211,7 @@ def list_business_facts(db, account_id, as_of):
                        'quantity': net, 'move_count': int(move_count)}
             item = resolve_fact('usage', derived, None)
             if item:
-                item.update(subject_type='product', subject_id=product_id,
+                item.update(subject_type=EntityType.PRODUCT.value, subject_id=product_id,
                             subject_name=f'{name}（{sku}）' if sku else name,
                             subject_label=SUBJECT_TYPES['product'])
                 items.append(item)

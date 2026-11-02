@@ -66,11 +66,11 @@ def generate_cash_flow_statement(db: Session, account_id: int, start_date: str, 
     for tx in sn.cash_flow_transactions():
         code = classify_confirmed_cash_flow(sn, tx)
         if code is None:
-            classification_issues.append({'source_type': 'cash_flow', 'source_id': tx.id, 'amount': str(tx.amount_l2)})
+            classification_issues.append({'source_type': EntityType.CASH_FLOW.value, 'source_id': tx.id, 'amount': str(tx.amount_l2)})
             code = classify_cash_flow_transaction(tx)
         sign = Decimal("1") if tx.type == "inflow" else Decimal("-1")
         cf_items[code] += sign * _d(tx.amount_l2)
-        sources[code].append({'source_type': 'cash_flow', 'source_id': tx.id})
+        sources[code].append({'source_type': EntityType.CASH_FLOW.value, 'source_id': tx.id})
 
     # 从银行流水表读取数据
     for tx in sn.bank_transactions():

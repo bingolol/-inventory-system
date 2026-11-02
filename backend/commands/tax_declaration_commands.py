@@ -133,7 +133,7 @@ class DeclareVATHandler(CommandHandler):
                 post_journal(db, cmd.account_id, EntityType.VAT_TRANSFER_OUT.value, {
                     "amount": vat_result.tax_payable,
                     "date": period_end,
-                    "source_model": "vat_transfer_out",
+                    "source_model": EntityType.VAT_TRANSFER_OUT.value,
                     "source_id": period_hash(cmd.period, "vat_xfer"),
                 })
 
@@ -521,7 +521,7 @@ def _post_surcharge_journal(db: Session, account_id: int, period: str,
     post_journal(db, account_id, EntityType.TAX_SURCHARGE.value, {
         "taxes": taxes,
         "date": period_end,
-        "source_model": "tax_surcharge",
+        "source_model": EntityType.TAX_SURCHARGE.value,
         "source_id": period_hash(period, "surcharge"),
     }, force=True)
 
@@ -570,13 +570,13 @@ def _cascade_fix(db: Session, account_id: int, period: str) -> dict:
                 elif r.delta_l2 > 0:
                     post_journal(db, account_id, EntityType.TAX_INCOME.value, {
                         "amount": r.delta_l2, "date": close_dt,
-                        "source_model": "tax_income",
+                        "source_model": EntityType.TAX_INCOME.value,
                         "source_id": period_hash(monthly_period, "income"),
                     }, force=True)
                 else:
                     post_journal(db, account_id, EntityType.TAX_INCOME_REVERSAL.value, {
                         "amount": abs(r.delta_l2), "date": close_dt,
-                        "source_model": "tax_income_reversal",
+                        "source_model": EntityType.TAX_INCOME_REVERSAL.value,
                         "source_id": period_hash(monthly_period, "income_rev"),
                     }, force=True)
                 result["income_tax_adjusted"] = float(r.delta_l2)

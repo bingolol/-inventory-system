@@ -188,7 +188,7 @@ def return_purchase_order(db, account_id, operator, order_id, return_date, reaso
         "inventory_cost_return": inventory_cost_ret,
         "tax_return": tax_amount_ret if enable_vat_deduction else Decimal("0"),
         "enable_vat_deduction": enable_vat_deduction,
-        "source_model": "purchase_return",
+        "source_model": EntityType.PURCHASE_RETURN.value,
         "source_id": return_id,
         "date": return_date,
     })

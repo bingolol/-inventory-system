@@ -345,7 +345,7 @@ class AdjustInventoryHandler(CommandHandler):
                     "date": journal_date,
                     "amount": value,
                     # BR-REV: 补 source_model/source_id，使 ReverseInventoryAdjustment 能定位原凭证冲红
-                    "source_model": "inventory_adjustment",
+                    "source_model": EntityType.INVENTORY_ADJUSTMENT.value,
                     "source_id": adj_id,
                 })
                 if cmd.approved:
@@ -366,12 +366,12 @@ class AdjustInventoryHandler(CommandHandler):
         log_detail = f"库存盘点: {old_qty}->{cmd.quantity}（原因: {cmd.reason}）"
         if delta != 0 and product and product.track_inventory_l3:
             business_source = {
-                'model': 'inventory_adjustment', 'status': 'posted',
+                'model': EntityType.INVENTORY_ADJUSTMENT.value, 'status': 'posted',
                 'id': adj_id, 'date': move_date.date().isoformat(),
             }
         elif '测试' in (cmd.reason or ''):
             # 新的无流水操作与历史上缺来源的日志不同，不应冒充未核实库存来源。
-            business_source = {'model': 'inventory_adjustment', 'status': 'no_ledger_movement'}
+            business_source = {'model': EntityType.INVENTORY_ADJUSTMENT.value, 'status': 'no_ledger_movement'}
         else:
             business_source = None
         log_op(db, cmd.account_id, "adjust", "inventory", cmd.product_id,
@@ -479,7 +479,7 @@ def _post_approval_voucher(db: Any, account_id: int, *, adj_id: int,
                 data={"details": "盘亏审批 disposition 必须是 management/compensation/abnormal"},
             )
         source["loss_account_code"] = account_code
-        move_type = "inventory_loss_approved"
+        move_type = EntityType.INVENTORY_LOSS_APPROVED.value
     elif direction == "gain":
         if disposition != GAIN_DISPOSITION:
             raise BusinessError(
@@ -493,7 +493,7 @@ def _post_approval_voucher(db: Any, account_id: int, *, adj_id: int,
                                  f"合法值：{legal_values_text(GAIN_ACCOUNT_CODES)}"},
             )
         source["gain_account_code"] = gain_account_code
-        move_type = "inventory_gain_approved"
+        move_type = EntityType.INVENTORY_GAIN_APPROVED.value
     else:
         raise BusinessError(
             code=ErrorCode.VALIDATION_ERROR,
