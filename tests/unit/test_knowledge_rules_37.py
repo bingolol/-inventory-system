@@ -114,7 +114,7 @@ def test_seed_copies_learning_card_and_stays_idempotent(db, catalog):
 
     counts = apply_catalog(db, catalog)
     db.commit()
-    assert counts['unchanged'] == 224
+    assert counts['unchanged'] == 225
     assert counts['updated'] == 0
     assert check_catalog(db, catalog) == []
 
@@ -162,8 +162,8 @@ def test_api_exposes_learning_card_and_searches_card_text(knowledge_client):
     assert coverage.status_code == 200
     gaps = knowledge_client.get('/api/knowledge/gaps')
     assert gaps.status_code == 200
-    assert gaps.json()['total'] == coverage.json()['summary']['gaps'] == 33
-    assert coverage.json()['summary']['active'] == 166
+    assert gaps.json()['total'] == coverage.json()['summary']['gaps'] == 32
+    assert coverage.json()['summary']['active'] == 167
     assert coverage.json()['summary']['missing'] == 0
     assert coverage.json()['summary']['conflicts'] == 0
 
@@ -171,6 +171,7 @@ def test_api_exposes_learning_card_and_searches_card_text(knowledge_client):
 @pytest.mark.parametrize('target_type,target_key,expected_rule_id', [
     ('report_line', 'balance_sheet:39', 'ACC-BS-039'),
     ('account', '2241', 'ACC-GL-2241'),
+    ('account', '4001', 'ACC-GL-4001'),
 ])
 def test_search_by_report_line_and_account(seeded, target_type, target_key,
                                            expected_rule_id):
