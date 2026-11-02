@@ -22,6 +22,8 @@
 """
 from decimal import Decimal
 
+from datetime import date
+
 import pytest
 
 from factories import (
@@ -179,3 +181,83 @@ class TestSaleReport:
         line = order["items"][0]
         assert Decimal(str(line["quantity"])) == Decimal("4")
         assert Decimal(str(line["total_price"])) == Decimal("1000.00")
+
+
+class TestReportOverview:
+    """/api/reports/overview —— 看板首屏聚合。
+
+    此前全仓对该端点的唯一访问是半年业务模拟里 `assert == 200`，从不核对
+    任何数字（#201 探针：overview 零真实访问）。它由 crud.get_reports 按
+    date.today() 过滤当日单据，故本类用「今天」日期的采购/销售喂数。
+    """
+
+    @pytest.fixture(scope="class")
+    def seed(self, client):
+        """今日一张采购、今日一张销售；金额口径唯一（0 税率）。"""
+        today = date.today().strftime("%Y-%m-%d")
+        api_create_supplier(client, HEADERS, name=SUPPLIER_NAME)
+        api_create_customer(client, HEADERS, name=CUSTOMER_NAME)
+        _pid, purchase_amount = _create_purchase(
+            client, qty=5, unit_price="100.00", issue_date=today)
+        _sid, sale_amount = _create_sale(
+            client, qty=2, unit_price="50.00", issue_date=today)
+        return {"purchase_amount": purchase_amount, "sale_amount": sale_amount,
+                "today": today}
+
+    def test_today_counts_and_amounts(self, client, seed):
+        """当日采购/销售笔数与金额按 COMPLETED + date.today() 精确聚合。"""
+        body = client.get("/api/reports/overview", headers=HEADERS).json()
+
+        assert body["today_purchase_count"] == 1
+        assert Decimal(str(body["today_purchase_amount"])) == seed["purchase_amount"]
+        assert body["today_sale_count"] == 1
+        assert Decimal(str(body["today_sale_amount"])) == seed["sale_amount"]
+
+    def test_product_and_stock_totals(self, client, seed):
+        """商品总数与库存净额：本类恰建 2 个商品，采购入库 qty=5。"""
+        body = client.get("/api/reports/overview", headers=HEADERS).json()
+
+        assert body["total_products"] == 2
+        # 采购商品 track=True 入库 5；销售商品由 _create_sale 建（track=False），不占库存
+        assert body["positive_stock_count"] == 5
+        assert body["negative_stock_count"] == 0
+        assert body["total_inventory_quantity"] == 5
+
+
+class TestReportTrend:
+    """/api/reports/trend —— 近 N 日采购/销售走势。
+
+    同样此前零真实访问。契约：返回长度 == days 的数组，每格
+    {date, purchase_amount, sale_amount}，末格是今天（crud.get_trend）。
+    """
+
+    @pytest.fixture(scope="class")
+    def seed(self, client):
+        today = date.today().strftime("%Y-%m-%d")
+        api_create_supplier(client, HEADERS, name=SUPPLIER_NAME)
+        api_create_customer(client, HEADERS, name=CUSTOMER_NAME)
+        _pid, purchase_amount = _create_purchase(
+            client, qty=5, unit_price="100.00", issue_date=today)
+        _sid, sale_amount = _create_sale(
+            client, qty=2, unit_price="50.00", issue_date=today)
+        return {"purchase_amount": purchase_amount, "sale_amount": sale_amount,
+                "today": today}
+
+    def test_window_length_and_shape(self, client, seed):
+        body = client.get("/api/reports/trend", params={"days": 7},
+                          headers=HEADERS).json()
+
+        assert len(body) == 7
+        assert set(body[0]) == {"date", "purchase_amount", "sale_amount"}
+        # 末格是今天
+        assert body[-1]["date"] == seed["today"]
+
+    def test_today_amounts_land_in_last_bucket(self, client, seed):
+        """今日单据金额落在末格，其余格为 0（窗口内无其它单据）。"""
+        body = client.get("/api/reports/trend", params={"days": 7},
+                          headers=HEADERS).json()
+
+        assert Decimal(str(body[-1]["purchase_amount"])) == seed["purchase_amount"]
+        assert Decimal(str(body[-1]["sale_amount"])) == seed["sale_amount"]
+        window_purchase = sum(Decimal(str(b["purchase_amount"])) for b in body)
+        assert window_purchase == seed["purchase_amount"], "趋势合计与末格不一致"
