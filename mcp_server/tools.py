@@ -1909,17 +1909,31 @@ def month_end_close(arguments: dict) -> dict:
     except Exception:
         pass
 
+    # #168 月结前置「未结转项目」提示：判据在 commands.month_end 唯一实现，
+    # 这里只把它挂进现有 require_confirm 确认通道与 dry_run warnings 形态。
+    unclosed = None
+    def _check_unclosed(db, aid):
+        from commands.month_end import collect_unclosed_project_costs
+        return collect_unclosed_project_costs(db, aid, period)
+    try:
+        unclosed = tool_dispatcher.run_readonly(_check_unclosed)
+    except Exception:
+        logger.warning("月结前置未结转项目检查失败（不改变月结主流程）", exc_info=True)
+
     if already_closed and not dry_run and not force:
         raise BusinessError(code=ErrorCode.PERIOD_CLOSED, data={'user_message': f'{period} 已经月结过了, 不能重复月结。', 'period': period, 'action': '重复月结'})
 
     if dry_run:
+        warnings = ([f"{period} 已月结, 实际月结会被拒绝。"] if already_closed
+                    else ["月结会执行 5 步, 生成凭证不可逆。执行前请确认用户已授权。"])
+        if unclosed:
+            warnings += unclosed["warnings"]
         return _make_dry_run_result(
             operation="month_end_close",
             extra={
                 "period": period,
                 "already_closed": already_closed,
-                "warnings": ([f"{period} 已月结, 实际月结会被拒绝。"] if already_closed
-                             else ["月结会执行 5 步, 生成凭证不可逆。执行前请确认用户已授权。"]),
+                "warnings": warnings,
             },
             accounting_hint=(
                 "月结 5 步: (1) 折旧/摊销 (2) 增值税+附加税+所得税计提 "
@@ -1928,13 +1942,22 @@ def month_end_close(arguments: dict) -> dict:
         )
 
     if require_confirm:
-        raise BusinessError(code=ErrorCode.MONTH_END_CONFIRM_REQUIRED, data={'user_message': f'月结 {period} 不可撤销, 确认要执行吗? 用户确认后请重传 require_confirm=False。', 'require_confirm': True, 'period': period})
+        user_message = f'月结 {period} 不可撤销, 确认要执行吗? 用户确认后请重传 require_confirm=False。'
+        if unclosed:
+            user_message = ('月结前置提示——' + '；'.join(unclosed["warnings"])
+                            + '；月结不会自动结转项目成本。' + user_message)
+        raise BusinessError(code=ErrorCode.MONTH_END_CONFIRM_REQUIRED,
+                            data={'user_message': user_message, 'require_confirm': True,
+                                  'period': period, 'unclosed_projects': unclosed})
 
     result = tool_dispatcher.execute_command(
         MonthEndClose,
         period=period,
         taxpayer_type=arguments.get("taxpayer_type", ""),
         force=force,
+        # 走到这里说明用户已在上面的 require_confirm 通道确认过；
+        # 命令层同款确认闸门必须以 require_confirm=False 放行，避免二次拦截。
+        require_confirm=False,
     )
     return {
         "ok": True,
@@ -3668,6 +3691,8 @@ TOOL_TEMPLATES = [
             "默认 require_confirm=True 会先抛 BusinessError 让 agent 问用户确认, "
             "用户确认后重传 require_confirm=False 执行。"
             "重复月结会被拒绝 (同月份只能月结一次)。"
+            "存在尚未结转到 6401 的项目归集成本时, 确认错误的 user_message 会附带"
+            "「未结转项目」提示 (项目名 + 未结转金额); 月结不自动结转, 确认后照常完成。"
             "支持 dry_run 预演 (检查是否已月结)。"
         ),
         "inputSchema": {

@@ -1,0 +1,162 @@
+"""月结前置「未结转项目」提示单元测试（#168 第二片，ADR-0007 / 设计 §11 BR-12）
+
+拍板口径：月结**不做**自动项目结转，只做前置提示——存在尚未结转到 6401 的
+项目归集成本时，月结被阻断在"需确认"这一步（MONTH_END_CONFIRM_REQUIRED，
+复用既有确认通道）；用户确认后（require_confirm=False）月结照常完成，
+且不得生成任何 6401/4001 结转凭证。
+
+覆盖:
+  1. 有未结转归集行 → 月结返回提示（项目名 + 未结转金额合计）且阻断在"需确认"步，
+     阻断发生在任何计提写库之前
+  2. 确认后（require_confirm=False）月结照常完成，结果携带提示项，
+     且没有生成任何贷记 4001 的结转分录（拍板红线断言）
+  3. 无未结转项目（无归集行 / 归集行存在但 4001 期末借方余额为 0）→ 不出现该提示
+  4. 提示文案金额逐项目可核对（行金额合计，非估算）
+
+（4001 不进损益结转清单已由 tests/unit/test_engine_period_close.py 的
+test_production_cost_not_in_pnl_close_lists 与
+test_production_cost_balance_survives_period_close 双重锁住，此处不重复。）
+"""
+from datetime import datetime
+from decimal import Decimal
+
+import pytest
+
+import models
+from account_codes import PRODUCTION_COST
+from enums import ProjectCostEntryType, ProjectStatus
+from errors import BusinessError, ErrorCode
+from models_finance import AccountMove, AccountMoveLine, Ledger, LedgerAccount
+from commands.month_end import MonthEndClose, MonthEndCloseHandler, collect_unclosed_project_costs
+from tests.factories import ensure_default_account
+from tests.unit.test_engine_period_close import net_balance, post_manual_move
+
+
+def make_project(db, name, status=ProjectStatus.ACTIVE):
+    project = models.Project(account_id=1, name=name, status=status)
+    db.add(project)
+    db.flush()
+    return project
+
+
+def make_entry(db, project, amount):
+    entry = models.ProjectCostEntry(
+        account_id=1, project_id=project.id,
+        entry_type=ProjectCostEntryType.ISSUE_MATERIALS,
+        amount_l1=Decimal(amount),
+    )
+    db.add(entry)
+    db.flush()
+    return entry
+
+
+@pytest.fixture
+def ledger(db):
+    ensure_default_account(db, account_id=1)
+    return db.query(Ledger).filter(Ledger.code == "test").one()
+
+
+def seed_unclosed_projects(db, ledger):
+    """两个项目的归集行合计 7,087.00 元，4001 借方同额挂账，均未结转 6401。"""
+    p1 = make_project(db, "联通园区弱电柜改造")
+    make_entry(db, p1, "5000.00")
+    make_entry(db, p1, "587.00")
+    p2 = make_project(db, "厂区监控线路迁移")
+    make_entry(db, p2, "1500.00")
+    post_manual_move(db, ledger.id, [
+        (PRODUCTION_COST, Decimal("7087.00"), Decimal("0")),
+    ], datetime(2026, 6, 20))
+    db.commit()
+    return p1, p2
+
+
+class TestUnclosedProjectPrompt:
+    def test_prompt_blocks_month_end_at_confirm_step(self, db, ledger):
+        """①有未结转归集行：月结被阻断在"需确认"，提示项携带可核对数字，且未发生任何计提写库。"""
+        seed_unclosed_projects(db, ledger)
+
+        cmd = MonthEndClose(account_id=1, operator="test", period="2026-06")
+        with pytest.raises(BusinessError) as exc:
+            MonthEndCloseHandler().handle(cmd, db)
+
+        err = exc.value
+        assert err.code is ErrorCode.MONTH_END_CONFIRM_REQUIRED
+        assert err.action.value == "user_confirm"
+        msg = err.data["user_message"]
+        assert "联通园区弱电柜改造" in msg and "5,587.00" in msg
+        assert "厂区监控线路迁移" in msg and "1,500.00" in msg
+        assert "7,087.00" in msg  # 未结转合计与 4001 期末借方余额都在文案里
+        assert err.data["require_confirm"] is True
+        assert err.data["unclosed_projects"]["total_unclosed"] == 7087.0
+        assert err.data["unclosed_projects"]["production_cost_balance"] == 7087.0
+        # 阻断在任何写库之前：没有计提/折旧/结转凭证
+        assert db.query(AccountMove).count() == 1  # 仅布景用的 4001 挂账凭证
+        db.rollback()
+
+    def test_confirmed_month_end_completes_without_project_transfer(self, db, ledger):
+        """②确认后月结照常完成；结果携带提示项；未生成任何贷记 4001 的结转分录（红线）。"""
+        seed_unclosed_projects(db, ledger)
+
+        cmd = MonthEndClose(account_id=1, operator="test", period="2026-06",
+                            require_confirm=False)
+        result = MonthEndCloseHandler().handle(cmd, db)
+
+        assert result["status"] == "ok"
+        unclosed = result["unclosed_projects"]
+        assert unclosed and any("尚未结转到 6401 主营业务成本" in w for w in unclosed["warnings"])
+        # 红线：没有任何项目结转——4001 子科目累计贷方仍为 0，借方余额原样滞留 BS 存货类
+        credit_4001 = sum(
+            (ln.credit_l2 or Decimal("0"))
+            for ln in db.query(AccountMoveLine).join(
+                LedgerAccount, AccountMoveLine.ledger_account_id == LedgerAccount.id
+            ).filter(LedgerAccount.code.like(f"{PRODUCTION_COST}%")).all()
+        )
+        assert credit_4001 == Decimal("0")
+        assert net_balance(db, ledger.id, PRODUCTION_COST) == Decimal("7087.00")
+
+    def test_no_prompt_when_no_unclosed_entries(self, db, ledger):
+        """③a无归集行（空台账）：不出现该提示，require_confirm=True 也不阻断（防空库永真）。"""
+        cmd = MonthEndClose(account_id=1, operator="test", period="2026-06")
+        result = MonthEndCloseHandler().handle(cmd, db)
+        assert result["unclosed_projects"] is None
+
+    def test_no_prompt_when_production_cost_balance_zero(self, db, ledger):
+        """③b归集行存在但 4001 期末借方余额为 0：判据不成立，不出现该提示。"""
+        p = make_project(db, "已结转样例项目")
+        make_entry(db, p, "1200.00")
+        db.commit()
+        assert collect_unclosed_project_costs(db, 1, "2026-06") is None
+
+        cmd = MonthEndClose(account_id=1, operator="test", period="2026-06")
+        result = MonthEndCloseHandler().handle(cmd, db)
+        assert result["unclosed_projects"] is None
+
+
+class TestPrecheckDetails:
+    def test_warning_text_numbers_are_per_project_truth(self, db, ledger):
+        """提示金额逐项目取归集行合计（真相源），并给出 4001 期末借方余额供核对。"""
+        seed_unclosed_projects(db, ledger)
+        # 4001 再挂一笔非月结期的历史余额，验证"期末借方余额"按 close_dt 截断口径
+        post_manual_move(db, ledger.id, [
+            (PRODUCTION_COST, Decimal("300.00"), Decimal("0")),
+        ], datetime(2026, 5, 31))
+        db.commit()
+
+        unclosed = collect_unclosed_project_costs(db, 1, "2026-06")
+        assert [i["project_name"] for i in unclosed["items"]] == ["联通园区弱电柜改造", "厂区监控线路迁移"]
+        assert unclosed["items"][0]["unclosed_amount"] == 5587.00
+        assert unclosed["items"][0]["entry_count"] == 2
+        assert unclosed["items"][1]["unclosed_amount"] == 1500.00
+        assert unclosed["total_unclosed"] == 7087.00
+        assert unclosed["production_cost_balance"] == 7387.00
+        assert unclosed["warnings"][-1].startswith("未结转项目成本合计 7,087.00 元")
+
+    def test_zero_amount_project_not_listed(self, db, ledger):
+        """归集行金额为 0 的项目不进提示项（≥Q2 才算未结转），全零时整体不提示。"""
+        p = make_project(db, "零金额项目")
+        make_entry(db, p, "0.00")
+        post_manual_move(db, ledger.id, [
+            (PRODUCTION_COST, Decimal("50.00"), Decimal("0")),
+        ], datetime(2026, 6, 10))
+        db.commit()
+        assert collect_unclosed_project_costs(db, 1, "2026-06") is None
