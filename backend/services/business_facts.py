@@ -236,7 +236,7 @@ def record_fact(db, account_id, operator, *, subject_type, subject_id, fact_kind
     """写入或更正人工记录；同一事实只保留一个当前记录。"""
     if subject_type not in SUBJECT_TYPES or fact_kind not in FACT_KINDS:
         raise BusinessError(code=ErrorCode.FACT_INPUT_INVALID, data={'details': '对象类型或事实类型不在允许范围'})
-    expected_subject = EntityType.PERSONAL_ADVANCE.value if fact_kind == 'reimbursement' else 'product'
+    expected_subject = FACT_SUBJECT_TYPES[fact_kind]
     if subject_type != expected_subject:
         raise BusinessError(code=ErrorCode.FACT_INPUT_INVALID, data={
             'details': f'{FACT_KINDS[fact_kind][0]}只能记录在{SUBJECT_TYPES[expected_subject]}上'})

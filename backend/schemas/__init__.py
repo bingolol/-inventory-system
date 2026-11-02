@@ -46,6 +46,8 @@ from .personal_advance import (
     PersonalAdvanceSummary,
 )
 
+from .project import ProjectIssueCreate, ProjectCostEntryCreate
+
 from .finance import (
     OpeningBalanceBase, OpeningBalanceCreate, OpeningBalanceUpdate, OpeningBalanceOut,
     FixedAssetBase, FixedAssetCreate, FixedAssetUpdate, FixedAssetOut, FixedAssetWithInvoiceUpdate,
