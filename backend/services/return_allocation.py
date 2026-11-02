@@ -27,8 +27,9 @@ def _prior_from_reversal_moves(db: Session, account_id: int, order_type: str,
         models.StockMove.ref_source_id == order_id,
         models.StockMove.product_id == product_id,
     ).all()
+    from reports.inventory import sum_abs_cost
     quantity = sum((abs(_d(row.quantity_l1)) for row in rows), Decimal("0"))
-    cost = sum((abs(_d(row.total_cost_l2)) for row in rows), Decimal("0"))
+    cost = sum_abs_cost(rows)
     return quantity, cost
 
 

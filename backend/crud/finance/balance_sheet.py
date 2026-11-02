@@ -6,7 +6,6 @@ from sqlalchemy.orm import Session
 from sqlalchemy import func as sqlfunc
 
 import models
-from enums import OrderStatus, PaymentStatus, PaymentMethod
 from utils import _d, Q2, end_of_day
 from utils.price import MONEY_TOLERANCE
 from models_finance import Ledger
@@ -28,9 +27,6 @@ from account_codes import ACCOUNTS_PAYABLE, ACCOUNTS_RECEIVABLE, ACCUMULATED_AMO
 @reads("OpeningBalance.tax_payable_l1", tier=TIER_L1, source="external")
 @reads("OpeningBalance.long_term_borrowings_l1", tier=TIER_L1, source="external")
 @reads("OpeningBalance.paid_in_capital_l1", tier=TIER_L1, source="external")
-@reads("SaleOrder.total_price_l1", tier=TIER_L1, source="external")
-@reads("PurchaseOrder.total_price_l1", tier=TIER_L1, source="external")
-@reads("Expense.amount_l1", tier=TIER_L1, source="external")
 @reads("Payment.amount_l1", tier=TIER_L1, source="external")
 @reads("Receipt.amount_l1", tier=TIER_L1, source="external")
 @reads("StockMove.quantity_l1", tier=TIER_L1, source="external")
@@ -76,30 +72,6 @@ def generate_balance_sheet(db: Session, account_id: int, date: str):
         opening_paid_in_capital = _d(opening_balance.paid_in_capital_l1)
 
     # ── 流动资产 ──
-    sales_received = _d(db.query(sqlfunc.sum(models.SaleOrder.total_price_l1)).filter(
-        models.SaleOrder.account_id == account_id,
-        models.SaleOrder.sale_date_l1 >= opening_date,
-        models.SaleOrder.sale_date_l1 <= query_end,
-        models.SaleOrder.status == OrderStatus.COMPLETED,
-        models.SaleOrder.payment_status == PaymentStatus.PAID
-    ).scalar())
-
-    purchase_paid = _d(db.query(sqlfunc.sum(models.PurchaseOrder.total_price_l1)).filter(
-        models.PurchaseOrder.account_id == account_id,
-        models.PurchaseOrder.purchase_date_l1 >= opening_date,
-        models.PurchaseOrder.purchase_date_l1 <= query_end,
-        models.PurchaseOrder.status == OrderStatus.COMPLETED,
-        models.PurchaseOrder.payment_status == PaymentStatus.PAID,
-        models.PurchaseOrder.payment_method == PaymentMethod.COMPANY
-    ).scalar())
-
-    expense_paid = _d(db.query(sqlfunc.sum(models.Expense.amount_l1)).filter(
-        models.Expense.account_id == account_id,
-        models.Expense.expense_date_l1 >= opening_date,
-        models.Expense.expense_date_l1 <= query_end,
-        models.Expense.payment_method == PaymentMethod.COMPANY
-    ).scalar())
-
     # 货币资金计算：单一真相源-从总账取数（通过 snapshot）
     cash_from_ledger = sn.bal(CASH_ON_HAND)
     bank_from_ledger = sn.bal(BANK_DEPOSITS)
@@ -148,22 +120,9 @@ def generate_balance_sheet(db: Session, account_id: int, date: str):
     if accounts_receivable == 0 and opening_accounts_receivable > 0:
         accounts_receivable = opening_accounts_receivable
 
-    # BR-7: 库存真相源是 StockMove 流水
-    as_of_moves = sn.stock_moves()
-    inv_agg = {}
-    for m in as_of_moves:
-        pid = m.product_id
-        if pid not in inv_agg:
-            inv_agg[pid] = {"qty": Decimal("0"), "value": Decimal("0")}
-        qty = Decimal(str(m.quantity_l1))
-        cost = _d(m.total_cost_l2)
-        value_delta = abs(cost) * (Decimal("1") if qty > 0 else Decimal("-1"))
-        inv_agg[pid]["qty"] += qty
-        inv_agg[pid]["value"] += value_delta
-    inventory_value = Decimal('0')
-    for pid, agg in inv_agg.items():
-        if agg["qty"] > 0:
-            inventory_value += agg["value"]
+    # BR-7: 库存真相源是 StockMove 流水；唯一 accessor 在 reports.inventory
+    from reports.inventory import stock_value
+    inventory_value = stock_value(sn)[0]
     opening_inventory_value = _d(opening_balance.inventory_value_l1) if opening_balance else Decimal('0')
     if inventory_value == 0 and opening_inventory_value > 0:
         inventory_value = opening_inventory_value

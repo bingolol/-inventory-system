@@ -5,17 +5,31 @@ from utils import _d
 from account_codes import INVENTORY_GOODS, PRODUCTION_COST, RAW_MATERIALS
 
 
-def stock_value(snapshot):
+def stock_components(moves):
+    """按商品聚合 StockMove：返回 ({product_id: (quantity, value)}, move_ids)。
+
+    唯一 L2 聚合实现；报表、对账、资产负债表、审计检查都从这里取数。
+    """
     aggregates = {}
     move_ids = []
-    for move in snapshot.stock_moves():
+    for move in moves:
         quantity, value = aggregates.get(move.product_id, (Decimal('0'), Decimal('0')))
         delta = _d(move.quantity_l1)
         quantity += delta
         value += abs(_d(move.total_cost_l2)) * (Decimal('1') if delta > 0 else Decimal('-1'))
         aggregates[move.product_id] = quantity, value
         move_ids.append(('stock_move', move.id))
+    return aggregates, move_ids
+
+
+def stock_value(snapshot):
+    aggregates, move_ids = stock_components(snapshot.stock_moves())
     return sum((value for quantity, value in aggregates.values() if quantity > 0), Decimal('0')), move_ids
+
+
+def sum_abs_cost(moves):
+    """StockMove.total_cost_l2 的绝对值合计（退货成本等非估值场景）。"""
+    return sum((abs(_d(move.total_cost_l2)) for move in moves), Decimal('0'))
 
 
 def inventory_value(snapshot):

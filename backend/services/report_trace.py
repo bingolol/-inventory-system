@@ -691,13 +691,8 @@ def _opening_component(snapshot, key: str, label: str):
 
 
 def _stock_components(snapshot):
-    aggregates = {}
-    for move in snapshot.stock_moves():
-        quantity, value = aggregates.get(move.product_id, (Decimal('0'), Decimal('0')))
-        delta = _d(move.quantity_l1)
-        quantity += delta
-        value += abs(_d(move.total_cost_l2)) * (Decimal('1') if delta > 0 else Decimal('-1'))
-        aggregates[move.product_id] = (quantity, value)
+    from reports.inventory import stock_components
+    aggregates, _move_ids = stock_components(snapshot.stock_moves())
     components = []
     for product_id, (quantity, value) in aggregates.items():
         if quantity <= 0 or value == 0:

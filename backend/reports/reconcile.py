@@ -210,22 +210,9 @@ def _sql_stock_moves_value(db, account_id: int, bs_cutoff=None) -> Decimal:
         q = q.filter(StockMove.move_date_l1 <= bs_cutoff)
 
     rows = q.all()
-    agg: Dict[int, Dict[str, Decimal]] = {}
-    for r in rows:
-        pid = r.product_id
-        if pid not in agg:
-            agg[pid] = {"qty": Decimal("0"), "value": Decimal("0")}
-        qty = Decimal(str(r.quantity_l1 or 0))
-        cost = Decimal(str(r.total_cost_l2 or 0))
-        vd = abs(cost) * (Decimal("1") if qty > 0 else Decimal("-1"))
-        agg[pid]["qty"] += qty
-        agg[pid]["value"] += vd
-
-    value = Decimal("0")
-    for a in agg.values():
-        if a["qty"] > 0:
-            value += a["value"]
-    return value
+    from .inventory import stock_components
+    aggregates, _move_ids = stock_components(rows)
+    return sum((value for quantity, value in aggregates.values() if quantity > 0), Decimal("0"))
 
 
 def _sql_bank_txns_value(db, account_id: int, bs_cutoff=None) -> Decimal:

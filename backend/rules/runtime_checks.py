@@ -229,11 +229,9 @@ def check_as03(db: Session, context: dict) -> List[RuleViolation]:
         if not inv:
             return violations
         moves = db.query(StockMove).filter(StockMove.product_id == product_id).all()
-        sum_total = sum(
-            (abs(Decimal(str(m.total_cost_l2 or 0))) if Decimal(str(m.quantity_l1 or 0)) > 0
-             else -abs(Decimal(str(m.total_cost_l2 or 0))))
-            for m in moves
-        )
+        from reports.inventory import stock_components
+        aggregates, _move_ids = stock_components(moves)
+        sum_total = aggregates.get(product_id, (Decimal("0"), Decimal("0")))[1]
         diff = (inv.total_value_l4 or Decimal("0")) - sum_total
         if abs(diff) > TOLERANCE:
             violations.append(_make_violation(

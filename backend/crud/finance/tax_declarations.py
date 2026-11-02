@@ -560,7 +560,6 @@ def generate_vat_declaration(db: Session, account_id: int, year: int, quarter: i
 @reads("IncomeTaxDeclaration.tax_supplement_l1", tier=TIER_L1, source="external")
 @reads("SaleItem.quantity_l1", tier=TIER_L1, source="external")
 @reads("SaleItem.unit_cost_l2", tier=TIER_L2, source="engine")
-@reads("Expense.amount_l1", tier=TIER_L1, source="external")
 def generate_income_tax_prepayment(db: Session, account_id: int, year: int, quarter: int):
     """生成企业所得税预缴申报表（会计准则口径）"""
     # BR-25：附加税减半唯一读点是 Account.surcharge_halved_l3。取不到账本就属于

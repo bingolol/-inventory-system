@@ -56,16 +56,9 @@ class CleanupEntry:
 
 # 清理期豁免登记入口。
 # H-5 空转断言存量（#120/#121）已全部消化：11 处改显式断言（过期条目删除）。
-# #149 登记的存量（烧完必须删除条目，否则 apply_allowlist 报 stale）：
-# - G-38B 死求和归 #159。
-# G-37 残值率默认值已由 #153 收归 policy/defaults.py；G-39 期间公式已由 #152 烧尽。
-CLEANUP_ENTRIES: tuple[CleanupEntry, ...] = (
-    CleanupEntry(
-        rule="G-38B", path="backend/crud/finance/balance_sheet.py", ticket="#159",
-        reason="三处死求和 + 洗白 @reads，#159 改 L2 聚合后删除",
-        max_count=3,
-    ),
-)
+# #149 登记的存量已全部烧尽：G-37 归 #153、G-38B 归 #159、G-39 归 #152。
+# 当前没有生效的清理期豁免；新增例外必须带票号 + 原因 + 烧毁计划。
+CLEANUP_ENTRIES: tuple[CleanupEntry, ...] = ()
 
 
 # review 级规则的显式确认登记（#120/#121）：violation.path 原样登记。
