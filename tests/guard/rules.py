@@ -1175,8 +1175,14 @@ _G36_PRIVILEGED_PREFIXES = (
     "backend/accounting_guide/",
     "backend/routers/auth.py",
     "backend/routers/bootstrap.py",
+    # 写入链路与展示层回显：只按当前记录值回显或播种，不做身份业务决策；
+    # 业务决策读方必须走 resolve_identity_record 或 policy 唯一映射（审查 M7 起
+    # 含 backend/main.py 端点回显与 mcp_server 展示文件）。
     "backend/services/accounts.py",
     "backend/commands/account_commands.py",
+    "backend/main.py",
+    "mcp_server/account_context.py",
+    "mcp_server/prompts.py",
 )
 
 
@@ -1929,7 +1935,7 @@ RULE_META_ENTRIES: tuple[RuleMeta, ...] = (
     RuleMeta("G-33", "散写枚举集合抄本：≥2 项且全部来自同一 enums.py 集合的 list/tuple/set、校验正则候选集、前端下拉选项（#139）", "error"),
     RuleMeta("G-34", "合法值提示渲染：details 手拼合法值、消息里写死顿号清单抄本、f-string 内插集合常量（#144）", "error"),
     RuleMeta("G-35", "比较语境写死金额容差：abs(...) 与 Decimal 容差字面量比较，改用 utils.price 三档命名常量（#149）", "error"),
-    RuleMeta("G-36", "身份解析绕过：直读 Account.taxpayer_type_l3 或从 taxpayer_type 推导附加税减半，改用 resolve_identity_record / Account.surcharge_halved_l3（#149）", "error"),
+    RuleMeta("G-36", "身份解析绕过：直读 Account.taxpayer_type_l3 或从 taxpayer_type 推导附加税减半，改用 resolve_identity_record / Account.surcharge_halved_l3（#149）；作用域含 mcp_server 与 backend/main.py，展示回显整文件豁免（审查 M7）", "error"),
     RuleMeta("G-37", "政策税率/因子字面量硬写：业务代码写 Decimal 政策值，改读 backend/policy 的 PolicyFact（#149）", "error"),
     RuleMeta("G-38A", "主数据静态价禁读：报表/凭证层读 Product.purchase_price_l3/sale_price_l3/surcharge_stamp，改读实际成本/总账（#149/#150）", "error"),
     RuleMeta("G-38B", "单据合计代替总账：报表/凭证层 Σ(SaleOrder/PurchaseOrder/Expense)，改读 LedgerSnapshot 聚合（#149/#150）", "error"),
@@ -2086,13 +2092,19 @@ SCOPES = {
         ),
     ),
     # G-36 身份直读：只扫生产代码的读方；解析器/政策/展示层由检测器白名单豁免。
+    # 审查 M7：mcp_server 同为生产码（tools.py 曾以直读身份定申报期频率），
+    # backend/main.py 端点回显一并纳入；两处此前不在范围内形成作用域盲区。
+    # main.py 与 mcp_server 展示文件（account_context/prompts）的回显读由
+    # _G36_PRIVILEGED_PREFIXES 整文件豁免，tools.py 的业务读方仍可拦。
     "python_identity_reads": FileScope(
         includes=(
             ("backend/routers", "**/*.py"),
             ("backend/services", "**/*.py"),
             ("backend/crud", "**/*.py"),
             ("backend/commands", "**/*.py"),
+            ("backend", "main.py"),
             ("backend", "engine_*.py"),
+            ("mcp_server", "**/*.py"),
         ),
         excludes=("backend/scripts/",),
     ),

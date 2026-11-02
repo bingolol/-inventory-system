@@ -392,6 +392,9 @@ SAMPLES: dict[str, tuple[list[tuple[str, str]], list[tuple[str, str]]]] = {
              'def tax(account):\n    return getattr(account, "taxpayer_type_l3") == "small_scale"\n'),
             ("backend/routers/demo.py",
              'def halved(account):\n    surcharge_halved_l3 = account.taxpayer_type_l3 == "small_scale"\n    return surcharge_halved_l3\n'),
+            # 审查 M7：mcp_server 同为生产码，直读身份定申报期频率必须报红
+            ("mcp_server/tools.py",
+             'def check(acc, when):\n    return acc.taxpayer_type_l3 == "small_scale"\n'),
         ],
         [
             # 解析器返回的字典键不是直读
@@ -403,6 +406,14 @@ SAMPLES: dict[str, tuple[list[tuple[str, str]], list[tuple[str, str]]]] = {
             # @reads 声明是字符串，不是属性读取
             ("backend/routers/demo.py",
              'from lineage import reads, TIER_L3\n\n@reads("Account.taxpayer_type_l3", tier=TIER_L3, source="policy")\ndef show(account):\n    return account.name\n'),
+            # 审查 M7：申报期频率走 policy 唯一映射，不再直读身份
+            ("mcp_server/tools.py",
+             'from policy.taxpayer_context import vat_declaration_period_of\n\ndef check(acc, when):\n    return vat_declaration_period_of(acc, when)\n'),
+            # 展示层整文件豁免：main.py 端点回显与 prompts 上下文注入不报红
+            ("backend/main.py",
+             'def confirm(record, account):\n    return {"taxpayer_type": record.taxpayer_type_l3,\n            "account_taxpayer_type": account.taxpayer_type_l3}\n'),
+            ("mcp_server/prompts.py",
+             'def ctx(account):\n    return {"taxpayer_type": getattr(account, "taxpayer_type_l3", None)}\n'),
         ],
     ),
     "G-37": (
@@ -1097,6 +1108,18 @@ def test_frontend_test_scope_includes_support_helpers():
     assert rules.scope_matches("frontend/tests/unit/demo.test.js", scope)
     assert not rules.scope_matches("frontend/tests/e2e/qiaoyou-real-data.spec.js", scope)
     assert rules.is_scoped_path("frontend/tests/support/list-waits.js")
+
+
+def test_identity_reads_scope_covers_mcp_server_and_main_py():
+    """G-36 作用域锁定（审查 M7）：mcp_server 与 backend/main.py 在扫描范围内。
+
+    mcp_server/tools.py 曾以直读身份决定申报期频率（业务决策），backend/main.py
+    有端点回显读；两者此前都不在 python_identity_reads 范围内，形成作用域盲区。
+    """
+    scope = rules.SCOPES["python_identity_reads"]
+    for rel in ("mcp_server/tools.py", "mcp_server/prompts.py",
+                "mcp_server/account_context.py", "backend/main.py"):
+        assert rules.scope_matches(rel, scope), f"{rel} 必须在 G-36 扫描范围内"
 
 
 def test_scan_sources_scans_provided_content_without_worktree_files():

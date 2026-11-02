@@ -198,6 +198,17 @@ def resolve_identity_for_period_by_account(db: Session, account_id: int,
     return resolve_identity_for_period(db, account, start_date, end_date)
 
 
+def recorded_taxpayer_type(account):
+    """读账本当前记录身份的唯一出口（写入链路与回显用，取列值不按历史解析）。
+
+    列值由写入服务（record_type_change / confirm / correct）与
+    resolve_identity_record(今天) 保持同步；业务决策必须按业务日期走
+    resolve_identity_record（G-36），直读 Account.taxpayer_type_l3 只允许出现在
+    解析器等白名单位置。
+    """
+    return account.taxpayer_type_l3
+
+
 def record_initial_history(db: Session, account, taxpayer_type: Optional[str] = None,
                            effective_period: Optional[str] = None,
                            *, effective_date=None, basis: str = "账本创建"):
