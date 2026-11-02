@@ -24,6 +24,7 @@ class EntityProfile:
     income_type: str     # personal / small_micro / general（仅用于所得税）
     surcharge_halved_l3: bool  # 来自 Account.surcharge_halved_l3，独立于 income_type
     effective_date: date
+    urban_tax_rate_tier: Optional[str] = None  # 来自 Account.urban_tax_rate_tier_l3；缺值由附加税计算处报错
 
 
 def resolve_taxpayer_type_by_date(account: "Account", db: "Session", ref_date: date) -> str:
@@ -74,6 +75,7 @@ def build_profile(account: "Account", ref_date: Optional[date] = None,
         income_type=income_type,
         surcharge_halved_l3=surcharge_halved_l3,
         effective_date=effective_date,
+        urban_tax_rate_tier=getattr(account, "urban_tax_rate_tier_l3", None) if account else None,
     )
 
 
@@ -118,5 +120,6 @@ def refine_small_micro(profile: EntityProfile, profit: "Decimal", threshold: "De
             income_type="small_micro",
             surcharge_halved_l3=profile.surcharge_halved_l3,  # 保持原值，不覆盖
             effective_date=profile.effective_date,
+            urban_tax_rate_tier=profile.urban_tax_rate_tier,
         )
     return profile

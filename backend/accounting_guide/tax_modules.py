@@ -115,12 +115,13 @@ def build_module_vat(db: Session, account_id: int, start_date: datetime, end_dat
     }
 
 
-def build_module_surcharge(vat_payable_l1: float, surcharge_halved_l3: bool):
+def build_module_surcharge(vat_payable_l1: float, surcharge_halved_l3: bool, urban_tier: str):
     """附加税 = 城建税 + 教育费附加 + 地方教育附加，附在增值税之上。
 
-    税率从 policy/surcharge_facts.py 事实源读取，禁止硬编码。
+    税率从 policy/surcharge_facts.py 事实源读取，禁止硬编码；
+    urban_tier 来自账本级配置（Account.urban_tax_rate_tier_l3），缺值即报错。
     """
-    facts = load_surcharge_facts()
+    facts = load_surcharge_facts(urban_tier=urban_tier)
     full_rate = facts.total_rate
     halving = facts.halving_factor if surcharge_halved_l3 else Decimal("1")
     effective_rate = full_rate * halving

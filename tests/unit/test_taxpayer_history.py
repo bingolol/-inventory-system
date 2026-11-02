@@ -82,7 +82,8 @@ class TestInitialHistory:
     """建账初始身份与首次变更回填。"""
 
     def test_create_account_writes_confirmed_initial_history(self, db):
-        account = create_account(db, "新账本", code="new-account", taxpayer_type="small_scale")
+        account = create_account(db, "新账本", code="new-account", taxpayer_type="small_scale",
+                                 urban_tax_rate_tier="city")
         rows = _history(db, account.id)
         assert len(rows) == 1
         row = rows[0]
@@ -117,7 +118,8 @@ class TestInitialHistory:
 
     def test_create_account_honors_initial_effective_date(self, db):
         account = create_account(db, "重建账本", code="rebuild-baseline",
-                                 initial_effective_date=date(2025, 12, 1))
+                                 initial_effective_date=date(2025, 12, 1),
+                                 urban_tax_rate_tier="city")
         row = _history(db, account.id)[0]
         assert row.effective_date == date(2025, 12, 1)
         assert row.effective_period == "2025-12"
@@ -128,7 +130,8 @@ class TestInitialHistory:
         assert failure.data["reason"] == "before_baseline"
 
     def test_create_account_defaults_initial_effective_date_to_creation_day(self, db):
-        account = create_account(db, "默认账本", code="created-today")
+        account = create_account(db, "默认账本", code="created-today",
+                                 urban_tax_rate_tier="city")
         assert _history(db, account.id)[0].effective_date == account.created_at.date()
 
     def test_update_account_requires_date_and_basis_for_type_change(self, db):
@@ -166,7 +169,8 @@ class TestInitialHistory:
         assert rows[1].effective_period == "2026-02"
 
     def test_delete_account_removes_history(self, db):
-        account = create_account(db, "待删账本", code="delete-history")
+        account = create_account(db, "待删账本", code="delete-history",
+                                 urban_tax_rate_tier="city")
         assert delete_account(db, account.id) is True
         assert db.query(models.TaxpayerTypeHistory).filter_by(
             account_id=account.id).count() == 0
@@ -677,7 +681,7 @@ class TestCreationPaths:
     def test_create_account_command_writes_initial_history(self, db):
         account = CreateAccountHandler().handle(
             CreateAccount(account_id=0, name="命令账本", code="cmd-account",
-                          taxpayer_type="general"), db)
+                          taxpayer_type="general", urban_tax_rate_tier="city"), db)
         rows = _history(db, account.id)
         assert [(row.taxpayer_type_l3, row.is_initial) for row in rows] == [("general", True)]
         assert rows[0].confirmation_status == "confirmed"

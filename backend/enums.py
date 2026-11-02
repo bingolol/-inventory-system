@@ -42,6 +42,13 @@ class TaxpayerType:
     SMALL_MICRO = "small_micro"
 
 
+class UrbanTaxRateTier:
+    """城建税档次（《城市维护建设税法》第四条）：只存档次，税率映射在 policy/surcharge_facts.py。"""
+    CITY = "city"
+    COUNTY = "county"
+    OTHER = "other"
+
+
 class OrderStatus:
     PENDING = "pending"
     COMPLETED = "completed"
@@ -212,6 +219,7 @@ INVOICE_STATUS_VALUES = _enum_values(InvoiceStatus)
 FLOW_CATEGORY_VALUES = _enum_values(FlowCategory)
 TRANSACTION_TYPE_VALUES = _enum_values(TransactionType)
 TAXPAYER_TYPE_VALUES = _enum_values(TaxpayerType)
+URBAN_TAX_RATE_TIER_VALUES = _enum_values(UrbanTaxRateTier)
 ORDER_TYPE_VALUES = _enum_values(OrderType)
 PERSONAL_ADVANCE_STATUS_VALUES = _enum_values(PersonalAdvanceStatus)
 PROJECT_STATUS_VALUES = _enum_values(ProjectStatus)
@@ -229,6 +237,7 @@ INVOICE_CHANGE_TYPE_PATTERN = _enum_pattern(INVOICE_CHANGE_TYPE_VALUES)
 INVOICE_REVIEW_STATUS_PATTERN = _enum_pattern(INVOICE_REVIEW_STATUS_VALUES)
 FLOW_CATEGORY_PATTERN = _enum_pattern(FLOW_CATEGORY_VALUES)
 TRANSACTION_TYPE_PATTERN = _enum_pattern(TRANSACTION_TYPE_VALUES)
+URBAN_TAX_RATE_TIER_PATTERN = _enum_pattern(URBAN_TAX_RATE_TIER_VALUES)
 PERSONAL_TRANSACTION_TYPE_PATTERN = _enum_pattern(PERSONAL_TRANSACTION_TYPES)
 PROJECT_STATUS_PATTERN = _enum_pattern(PROJECT_STATUS_VALUES)
 PROJECT_COST_ENTRY_TYPE_PATTERN = _enum_pattern(PROJECT_COST_ENTRY_TYPE_VALUES)
@@ -382,6 +391,11 @@ ENUM_LABELS = {
         TaxpayerType.GENERAL: "一般纳税人",
         TaxpayerType.SMALL_MICRO: "小型微利企业",
     },
+    "urban_tax_rate_tier": {
+        UrbanTaxRateTier.CITY: "市区（7%）",
+        UrbanTaxRateTier.COUNTY: "县城、镇（5%）",
+        UrbanTaxRateTier.OTHER: "其他地区（1%）",
+    },
     "order_type": {
         OrderType.RETAIL: "零售",
     },
@@ -444,6 +458,7 @@ ALL_ENUMS = {
     "transaction_type": TRANSACTION_TYPE_VALUES,
     "personal_transaction_type": PERSONAL_TRANSACTION_TYPES,
     "taxpayer_type": TAXPAYER_TYPE_VALUES,
+    "urban_tax_rate_tier": URBAN_TAX_RATE_TIER_VALUES,
     "order_type": ORDER_TYPE_VALUES,
     "personal_advance_status": PERSONAL_ADVANCE_STATUS_VALUES,
     "personal_advance_debit_accounts": PERSONAL_ADVANCE_DEBIT_ACCOUNTS,

@@ -1592,14 +1592,14 @@ def declare_vat(arguments: dict) -> dict:
 
 def _surcharge_suggested_amounts(vat_payable_l1: Decimal, ref_date: date,
                                  surcharge_halved_l3: bool, edu_exempt: bool,
-                                 urban_rate=None) -> dict:
+                                 urban_tier: str) -> dict:
     """附加税三项参考金额，税率全部取自 policy/surcharge_facts 事实源，禁止在此抄数值。
 
     与 accounting_guide/tax_modules.build_module_surcharge 同式（基准 × 税率 × 减半因子，
     ROUND_HALF_UP 到分），六税两费减半含城建税、教育费附加与地方教育附加。
-    urban_rate 传 URBAN_CONSTRUCTION_TAX_RATE_COUNTY / _OTHER 切档；不传用事实源默认档（市区 7%）。
+    urban_tier 来自账本级配置（city / county / other），缺值即报错，不默认市区 7%。
     """
-    facts = load_surcharge_facts(ref_date=ref_date, urban_rate=urban_rate)
+    facts = load_surcharge_facts(ref_date=ref_date, urban_tier=urban_tier)
     halving = facts.halving_factor if (surcharge_halved_l3 and facts.halving_factor) else Decimal("1")
     zero = Decimal("0")
     rates = {
@@ -1705,7 +1705,8 @@ def declare_surcharge(arguments: dict) -> dict:
         exempt_threshold = Decimal(str(EDU_SURCHARGE_QUARTERLY_EXEMPTION.value))
         edu_exempt = (taxpayer_type == "small_scale" and is_edu_surcharge_exempt(quarterly_revenue))
         amounts = _surcharge_suggested_amounts(
-            vat_payable_l1, ref_date, surcharge_halved_l3, edu_exempt)
+            vat_payable_l1, ref_date, surcharge_halved_l3, edu_exempt,
+            profile.urban_tax_rate_tier)
         return {
             "urban": float(amounts["urban"]),
             "edu": float(amounts["edu"]),
