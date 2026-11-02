@@ -4,8 +4,28 @@ from decimal import Decimal
 
 from factories import api_create_product
 from models import ReturnAllocation
+from models_finance import AccountMove, AccountMoveLine, LedgerAccount
 from test_invoice_line_tax import _seed_stock
 from test_purchase_invoice_vat import _headers, _switch_to_general
+
+
+def _all_purchase_return_amounts(db):
+    """把该库全部 purchase_return 凭证按科目累计（三段分次退货要逐分闭合到整票）。"""
+    move_ids = [move.id for move in db.query(AccountMove).filter(
+        AccountMove.move_type == 'purchase_return').all()]
+    assert move_ids, '采购退货未生成任何凭证'
+    totals = {}
+    rows = (
+        db.query(LedgerAccount.code, AccountMoveLine.debit_l2, AccountMoveLine.credit_l2)
+        .join(AccountMoveLine, AccountMoveLine.ledger_account_id == LedgerAccount.id)
+        .filter(AccountMoveLine.move_id.in_(move_ids))
+        .all()
+    )
+    for code, debit, credit in rows:
+        debit, credit = Decimal(str(debit or 0)), Decimal(str(credit or 0))
+        prev_debit, prev_credit = totals.get(code, (Decimal('0.00'), Decimal('0.00')))
+        totals[code] = (prev_debit + debit, prev_credit + credit)
+    return totals
 
 
 def _post_quick(client, payload):
@@ -48,6 +68,13 @@ def test_purchase_return_cumulative_tail_closes_exactly(client, db):
     assert [row.current_tax for row in allocations] == [
         Decimal('4.33'), Decimal('4.34'), Decimal('4.33')]
     assert sum(row.current_tax for row in allocations) == Decimal('13.00')
+    # 含税额闭合：逐次成本+税额合计等于整票价税合计，不留 1 分尾差
+    assert sum(row.current_cost + row.current_tax for row in allocations) == Decimal('113.00')
+    # 应付/库存/进项税三条余额同样逐分退干净（#104 验收第 2 条的「应付」侧）
+    amounts = _all_purchase_return_amounts(db)
+    assert amounts['2202'] == (Decimal('113.00'), Decimal('0.00'))
+    assert amounts['1405'] == (Decimal('0.00'), Decimal('100.00'))
+    assert amounts['222102'] == (Decimal('0.00'), Decimal('13.00'))
 
 
 def test_sale_return_cost_traces_locked_cost_and_closes(client, db):
