@@ -2205,7 +2205,7 @@ SCOPES = {
 
 # 每个范围跑哪些规则（Python 范围用 PYTHON_DETECTORS，JS 范围用 JS_DETECTORS）
 SCOPED_RULES = {
-    "python_tests": ("G-01", "G-02", "G-03", "G-04", "G-05", "G-28"),
+    "python_tests": ("G-01", "G-02", "G-03", "G-04", "G-05", "G-28", "G-41"),
     "python_tests_non_unit": ("G-06",),
     "python_backend": ("G-10", "G-11", "G-12", "G-13"),
     "python_business_date": ("G-15",),
