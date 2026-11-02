@@ -65,11 +65,6 @@ def get_sale_report(start_date: str = None, end_date: str = None, account_id: in
     return {"total_amount": total.quantize(Q2), "count": len(orders), "items": result}
 
 
-@router.get("/profit")
-def get_profit_report(start_date: str = None, end_date: str = None, account_id: int = Depends(get_account_id), db: Session = Depends(get_db)):
-    return crud.get_profit_report(db, account_id, start_date, end_date)
-
-
 @router.get("/trend")
 def get_trend(days: int = 7, account_id: int = Depends(get_account_id), db: Session = Depends(get_db)):
     return crud.get_trend(db, account_id, days)

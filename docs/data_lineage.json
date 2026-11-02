@@ -1299,11 +1299,6 @@
           "func": "generate_income_tax_prepayment",
           "tier": "L1",
           "source": "external"
-        },
-        {
-          "func": "get_profit_report",
-          "tier": "L1",
-          "source": "external"
         }
       ]
     },
@@ -1317,11 +1312,6 @@
       "readers": [
         {
           "func": "generate_income_tax_prepayment",
-          "tier": "L2",
-          "source": "engine"
-        },
-        {
-          "func": "get_profit_report",
           "tier": "L2",
           "source": "engine"
         }
@@ -1357,11 +1347,6 @@
         },
         {
           "func": "get_overview",
-          "tier": "L1",
-          "source": "external"
-        },
-        {
-          "func": "get_profit_report",
           "tier": "L1",
           "source": "external"
         },
@@ -1780,11 +1765,6 @@
       "id": "get_overview",
       "type": "function",
       "label": "get_overview"
-    },
-    {
-      "id": "get_profit_report",
-      "type": "function",
-      "label": "get_profit_report"
     },
     {
       "id": "get_purchase_report",
@@ -2620,24 +2600,6 @@
       "source": "SaleOrder.sale_date_l1",
       "target": "get_sale_report",
       "func": "get_sale_report",
-      "type": "read"
-    },
-    {
-      "source": "SaleItem.unit_cost_l2",
-      "target": "get_profit_report",
-      "func": "get_profit_report",
-      "type": "read"
-    },
-    {
-      "source": "SaleItem.quantity_l1",
-      "target": "get_profit_report",
-      "func": "get_profit_report",
-      "type": "read"
-    },
-    {
-      "source": "SaleOrder.total_price_l1",
-      "target": "get_profit_report",
-      "func": "get_profit_report",
       "type": "read"
     },
     {

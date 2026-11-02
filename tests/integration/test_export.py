@@ -1,5 +1,6 @@
 """集成测试：导出功能 (routers/export.py)"""
 import pytest
+from decimal import Decimal
 from io import BytesIO
 from openpyxl import load_workbook
 from database import SessionLocal
@@ -133,3 +134,34 @@ class TestExportProfit:
         resp = client.get("/api/export/profit?format=excel&start_date=2026-01-01&end_date=2026-12-31", headers=HEADERS)
         assert resp.status_code == 200
         assert resp.headers["content-type"] == "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+
+    def test_export_profit_matches_filing_income_statement(self, client):
+        """导出利润数字必须与申报口径利润表逐项相等，订单行只作业务计数。"""
+        start, end = "2026-01-01", "2026-12-31"
+        income = client.get(
+            f"/api/financial-reports/income-statement?start_date={start}&end_date={end}",
+            headers=HEADERS,
+        )
+        assert income.status_code == 200, income.text
+        filing = income.json()
+        resp = client.get(
+            f"/api/export/profit?format=excel&start_date={start}&end_date={end}",
+            headers=HEADERS,
+        )
+        assert resp.status_code == 200, resp.text
+        wb = load_workbook(BytesIO(resp.content))
+        ws = wb.active
+        labels = {"营业收入", "营业成本", "净利润"}
+        cells = {}
+        for row in ws.iter_rows(min_row=1, max_row=12, values_only=True):
+            for index, cell in enumerate(row or ()):
+                if cell in labels and index + 1 < len(row):
+                    cells[cell] = row[index + 1]
+        assert Decimal(str(cells["营业收入"])) == Decimal(str(filing["revenue"]))
+        assert Decimal(str(cells["营业成本"])) == Decimal(str(filing["cost_of_goods_sold"]))
+        assert Decimal(str(cells["净利润"])) == Decimal(str(filing["net_profit"]))
+        assert any(
+            "业务计数" in str(cell)
+            for row in ws.iter_rows(values_only=True)
+            for cell in row if cell
+        )
