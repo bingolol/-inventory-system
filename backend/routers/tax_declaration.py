@@ -31,6 +31,7 @@ from schemas.finance import (
     IncomeTaxDeclarationCreate, IncomeTaxDeclarationOut, TaxDeclarationStatusOut,
     DeclaredPeriodOut,
 )
+from operation_result import EntityType
 
 router = APIRouter()
 
@@ -55,7 +56,7 @@ def declare_vat(
             from finance_integration import reverse_journal
             from utils.period import period_hash
             reverse_journal(
-                db, account_id, "vat_transfer_out",
+                db, account_id, EntityType.VAT_TRANSFER_OUT.value,
                 period_hash(body.period, "vat_xfer"), force=True,
             )
             log_op(db, account_id, "delete", "vat_declaration", existing.id,

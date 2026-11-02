@@ -188,7 +188,7 @@ def return_purchase_order(db, account_id, operator, order_id, return_date, reaso
     tax_amount_ret = total_tax_ret.quantize(Q2)
     total_with_tax_ret = total_gross_ret.quantize(Q2)
 
-    post_journal(db, account_id, "purchase_return", {
+    post_journal(db, account_id, EntityType.PURCHASE_RETURN.value, {
         "partner_id": order.supplier_id or 0,
         "total_with_tax": total_with_tax_ret,
         "inventory_cost_return": inventory_cost_ret,

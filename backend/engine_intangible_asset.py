@@ -22,6 +22,7 @@ from rules import enforce_rules
 from engine_asset_base import BaseAssetEngine
 from utils.period import period_bounds
 from account_codes import ACCUMULATED_AMORTIZATION, INTANGIBLE_ASSETS
+from operation_result import EntityType
 
 
 class IntangibleAssetEngine(BaseAssetEngine):
@@ -110,4 +111,4 @@ class IntangibleAssetEngine(BaseAssetEngine):
             "asset_account_code": INTANGIBLE_ASSETS,
             "contra_account_code": ACCUMULATED_AMORTIZATION,
         }
-        post_journal(self.db, self.account_id, "asset_disposal", source)
+        post_journal(self.db, self.account_id, EntityType.ASSET_DISPOSAL.value, source)

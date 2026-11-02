@@ -273,7 +273,7 @@ def _build_snapshot(inner: dict) -> dict:
                 if inventory:
                     snapshot["inventory"] = inventory
 
-        elif entity_type == "product":
+        elif entity_type == EntityType.PRODUCT.value:
             inv = db.query(models.Inventory).filter(
                 models.Inventory.product_id == entity_id,
             ).first()

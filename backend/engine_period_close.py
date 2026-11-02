@@ -36,6 +36,7 @@ from finance_integration import post_journal, reverse_journal
 from utils import _d, Q2
 from utils.period import parse_period, period_hash
 from account_codes import ADMINISTRATIVE_EXPENSES, FINANCIAL_EXPENSES, INCOME_TAX_EXPENSE, MAIN_BUSINESS_COST, MAIN_BUSINESS_INCOME, NON_OPERATING_EXPENSES, NON_OPERATING_INCOME, OTHER_BUSINESS_INCOME, PROFIT_DISTRIBUTION, PROFIT_FOR_YEAR, SELLING_EXPENSES, TAXES_AND_SURCHARGES_EXPENSE, TAX_LATE_FEE_EXPENSE
+from operation_result import EntityType
 
 logger = logging.getLogger("inventory")
 
@@ -87,7 +88,7 @@ class PeriodCloseEngine:
         if not force:
             existing = self.db.query(AccountMove).filter(
                 AccountMove.ledger_id == ledger.id,
-                AccountMove.source_model == "period_close",
+                AccountMove.source_model == EntityType.PERIOD_CLOSE.value,
                 AccountMove.date_l1 >= period_start,
                 AccountMove.date_l1 <= close_dt,
             ).first()
@@ -101,11 +102,11 @@ class PeriodCloseEngine:
         if force:
             # 12月需要先冲红 year_close，否则 4103 余额不正确
             if period_start.month == 12:
-                reverse_journal(self.db, account_id, "year_close",
-                                period_hash(period, "year_close"),
+                reverse_journal(self.db, account_id, EntityType.YEAR_CLOSE.value,
+                                period_hash(period, EntityType.YEAR_CLOSE.value),
                                 reversal_date=close_dt, force=True)
-            reverse_journal(self.db, account_id, "period_close",
-                            period_hash(period, "period_close"),
+            reverse_journal(self.db, account_id, EntityType.PERIOD_CLOSE.value,
+                            period_hash(period, EntityType.PERIOD_CLOSE.value),
                             reversal_date=close_dt, force=True)
 
         # ── 第 3 步：取损益科目余额（按子科目分别列出）──
@@ -155,11 +156,11 @@ class PeriodCloseEngine:
 
         # ── 第 5 步：过账 period_close ──
         if lines:
-            post_journal(self.db, account_id, "period_close", {
+            post_journal(self.db, account_id, EntityType.PERIOD_CLOSE.value, {
                 "lines": lines,
                 "date": close_dt,
                 "source_model": "period_close",
-                "source_id": period_hash(period, "period_close"),
+                "source_id": period_hash(period, EntityType.PERIOD_CLOSE.value),
             }, force=force)
             logger.info(f"损益结转 {period}: 收入={total_revenue_l1:.2f} 费用={total_expense:.2f} 净利润={net_profit:.2f}")
 
@@ -213,11 +214,11 @@ class PeriodCloseEngine:
                  "credit": bal},
             ]
 
-        post_journal(self.db, account_id, "year_close", {
+        post_journal(self.db, account_id, EntityType.YEAR_CLOSE.value, {
             "lines": year_lines,
             "date": close_dt,
             "source_model": "year_close",
-            "source_id": period_hash(period, "year_close"),
+            "source_id": period_hash(period, EntityType.YEAR_CLOSE.value),
         }, force=force)
 
         logger.info(f"年结 {period}: 4103→4104 结转 {balance_4103:.2f}")

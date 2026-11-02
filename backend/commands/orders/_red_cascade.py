@@ -201,7 +201,7 @@ def _cascade_purchase(db, account_id, operator, invoice, red_invoice):
             f"采购退货 商品{red_item.product_id} 数量{quantity} 成本{cost} 税额{tax}")
 
     if total_gross > 0:
-        post_journal(db, account_id, "purchase_return", {
+        post_journal(db, account_id, EntityType.PURCHASE_RETURN.value, {
             "partner_id": order.supplier_id or 0,
             "total_with_tax": total_gross.quantize(Q2),
             "inventory_cost_return": total_cost.quantize(Q2),
@@ -310,7 +310,7 @@ def _cascade_sale(db, account_id, operator, invoice, red_invoice):
             f"销售退货 商品{red_item.product_id} 数量{quantity} 成本{cost} 收入{red_net}")
 
     if total_gross > 0:
-        post_journal(db, account_id, "sale_return", {
+        post_journal(db, account_id, EntityType.SALE_RETURN.value, {
             "partner_id": order.customer_id or 0,
             "total_with_tax": total_gross.quantize(Q2),
             "total_without_tax": total_net.quantize(Q2),

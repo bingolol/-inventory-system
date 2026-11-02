@@ -303,7 +303,7 @@ def return_sale_order(db, account_id, operator, order_id, return_date, reason, i
     total_without_tax_ret = total_revenue_ret
     cost_return = cost_return.quantize(Q2)
 
-    post_journal(db, account_id, "sale_return", {
+    post_journal(db, account_id, EntityType.SALE_RETURN.value, {
         "partner_id": order.customer_id or 0,
         "total_with_tax": total_with_tax_ret,
         "total_without_tax": total_without_tax_ret,

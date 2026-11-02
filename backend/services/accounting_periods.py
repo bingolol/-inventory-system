@@ -6,6 +6,7 @@ from sqlalchemy.orm import Session
 
 import models
 from models_finance import AccountMove, AccountPeriod, Ledger
+from operation_result import EntityType
 
 
 def _as_date(value):
@@ -60,7 +61,7 @@ def is_period_closed(db: Session, account_id: int, value) -> bool:
     start, end = _month_range(value)
     move = db.query(AccountMove).filter(
         AccountMove.ledger_id == ledger.id,
-        AccountMove.source_model == "period_close",
+        AccountMove.source_model == EntityType.PERIOD_CLOSE.value,
         AccountMove.is_reversal == False,
         AccountMove.date_l1 >= start,
         AccountMove.date_l1 < end,

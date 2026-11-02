@@ -31,7 +31,7 @@ _SURCHARGE_SUB_CODES = [
 _NON_OP_INCOME_CODES = [NON_OPERATING_INCOME, ASSET_DISPOSAL_GAINS]
 _NON_OP_EXPENSE_CODES = [NON_OPERATING_EXPENSES, TAX_LATE_FEE_EXPENSE]
 # 月结结转凭证不计入损益发生额（避免收入/费用被结平后双重计数）
-_CLOSE_SOURCE_MODELS = {"period_close", "year_close"}
+_CLOSE_SOURCE_MODELS = {EntityType.PERIOD_CLOSE.value, EntityType.YEAR_CLOSE.value}
 
 
 def _confirmed_expense_details(db: Session, account_id: int, ledger: Ledger,
@@ -87,7 +87,7 @@ def _bank_financial_details(db, account_id, ledger, start_dt, end_dt):
         models.BankTransaction, models.BankTransaction.id == origin.source_id).filter(
         AccountMove.ledger_id == ledger.id, origin.ledger_id == ledger.id,
         LedgerAccount.ledger_id == ledger.id, LedgerAccount.code == FINANCIAL_EXPENSES,
-        origin.source_model == 'bank_entry', models.BankTransaction.account_id == account_id,
+        origin.source_model == EntityType.BANK_ENTRY.value, models.BankTransaction.account_id == account_id,
         AccountMove.date_l1 >= start_dt.date(), AccountMove.date_l1 <= end_dt.date(),
     ).all()
     interest = Decimal('0')

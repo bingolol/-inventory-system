@@ -5,6 +5,7 @@ from decimal import Decimal
 from sqlalchemy import func, case
 import models
 from utils import Q2, end_of_day
+from operation_result import EntityType
 
 
 def missing_depreciation(db, account_id, as_of):
@@ -60,7 +61,7 @@ def business_precheck(db, account_id, as_of):
             else_=-func.abs(models.StockMove.total_cost_l2)))).filter(models.StockMove.account_id == account_id,
             models.StockMove.product_id == log.entity_id,
             models.StockMove.source_id == source['id'],
-            models.StockMove.source_type.in_(('inventory_adjustment', 'inventory_adjustment_reversal')),
+            models.StockMove.source_type.in_((EntityType.INVENTORY_ADJUSTMENT.value, 'inventory_adjustment_reversal')),
             models.StockMove.move_date_l1 <= end_of_day(datetime.combine(as_of, datetime.min.time()))).scalar()
         # SQLite 的 SUM 对整数金额返回 int，不裹 Decimal 会在下面 quantize 处崩（SSoT §4.1）
         amount = None if amount is None else Decimal(str(amount))

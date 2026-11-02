@@ -222,12 +222,15 @@ class TestTierSuffixConsistency:
 
 
 class TestNoDualAlgorithm:
-    """TS01: 同一字段不能由不同类写入（双算法风险）"""
+    """数据血缘分层的全量不变量门禁（TS01–TS05）。
 
-    def test_L2真相源无跨类双writer(self, loaded_registry):
-        from lineage import TIER_L2, validate_invariants
-        violations = [v for v in validate_invariants()
-                      if v.code == "TS01"]
-        error_msgs = [v.message for v in violations]
-        assert not violations, \
-            "存在双算法违规:\n" + "\n".join(error_msgs)
+    旧用例只按 `v.code == "TS01"` 过滤，其余代码算完即弃；这里改为全量断言，
+    任何 TS 代码的违规都阻塞（#149 去重 #155 的窄断言）。
+    """
+
+    def test_no_lineage_invariant_violations(self, loaded_registry):
+        from lineage import validate_invariants
+        violations = validate_invariants()
+        assert not violations, "存在数据血缘不变量违规:\n" + "\n".join(
+            f"[{v.code}] {v.message}" for v in violations
+        )

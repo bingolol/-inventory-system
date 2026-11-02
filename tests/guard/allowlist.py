@@ -54,10 +54,84 @@ class CleanupEntry:
             raise ValueError(f"allowlist 条目引用了未定义的规则：{self.rule!r}")
 
 
-# 清理期豁免登记入口；当前为空，所有规则永久 error。
-# H-5 空转断言存量（#120/#121）已全部消化：11 处改显式断言（过期条目删除），
-# 6 处合法形态转 REVIEW_ACKNOWLEDGED 显式确认，不再走临时豁免。
-CLEANUP_ENTRIES: tuple[CleanupEntry, ...] = ()
+# 清理期豁免登记入口。
+# H-5 空转断言存量（#120/#121）已全部消化：11 处改显式断言（过期条目删除）。
+# #149 登记的三组存量（烧完必须删除条目，否则 apply_allowlist 报 stale）：
+# - G-37 残值率默认值归 #153；G-38B 死求和归 #159；G-39 期间公式归 #152。
+CLEANUP_ENTRIES: tuple[CleanupEntry, ...] = (
+    CleanupEntry(
+        rule="G-37", path="backend/models.py", ticket="#153",
+        reason="固定资产残值率默认值 0.05 收归政策默认值真相源（#153）",
+    ),
+    CleanupEntry(
+        rule="G-38B", path="backend/crud/finance/balance_sheet.py", ticket="#159",
+        reason="三处死求和 + 洗白 @reads，#159 改 L2 聚合后删除",
+        max_count=3,
+    ),
+    CleanupEntry(
+        rule="G-39", path="backend/accounting_guide/basics.py", ticket="#152",
+        reason="季度标签手拼，收归 period.quarter_label",
+        max_count=3,
+    ),
+    CleanupEntry(
+        rule="G-39", path="backend/crud/finance/cwbb_xqykjzz.py", ticket="#152",
+        reason="季度序号/季初手算，收归 period.quarter_of_month/quarter_start",
+        max_count=2,
+    ),
+    CleanupEntry(
+        rule="G-39", path="backend/crud/invoices.py", ticket="#152",
+        reason="季初/季末手算，收归 period.quarter_start/quarter_end",
+        max_count=2,
+    ),
+    CleanupEntry(
+        rule="G-39", path="backend/engine_tax.py", ticket="#152",
+        reason="季度序号/季末月手算，收归 period.quarter_of_month/is_quarter_end_month",
+        max_count=2,
+    ),
+    CleanupEntry(
+        rule="G-39", path="backend/engine_tax_check.py", ticket="#152",
+        reason="季度序号手算，收归 period.quarter_of_month",
+    ),
+    CleanupEntry(
+        rule="G-39", path="backend/routers/invoices.py", ticket="#152",
+        reason="季初月手算，收归 period.quarter_start",
+    ),
+    CleanupEntry(
+        rule="G-39", path="backend/routers/tax.py", ticket="#152",
+        reason="季初/季末日手算，收归 period.quarter_start/quarter_end",
+        max_count=2,
+    ),
+    CleanupEntry(
+        rule="G-39", path="backend/routers/tax_declaration.py", ticket="#152",
+        reason="季度标签手拼，收归 period.quarter_label",
+    ),
+    CleanupEntry(
+        rule="G-39", path="backend/services/report_metrics.py", ticket="#152",
+        reason="季初月反推，收归 period.quarter_start",
+    ),
+    CleanupEntry(
+        rule="G-39", path="backend/services/report_precheck.py", ticket="#152",
+        reason="季末月/标签手算，收归 period 唯一实现",
+        max_count=3,
+    ),
+    CleanupEntry(
+        rule="G-39", path="backend/services/report_trace.py", ticket="#152",
+        reason="季初月反推，收归 period.quarter_start",
+    ),
+    CleanupEntry(
+        rule="G-39", path="backend/services/vat_periods.py", ticket="#152",
+        reason="季度标签手拼，收归 period.quarter_label",
+    ),
+    CleanupEntry(
+        rule="G-39", path="mcp_server/resources.py", ticket="#152",
+        reason="季度序号/季初月/季度月份手算，收归 period 唯一实现",
+        max_count=3,
+    ),
+    CleanupEntry(
+        rule="G-39", path="mcp_server/tools.py", ticket="#152",
+        reason="季度序号手算，收归 period.quarter_of_month",
+    ),
+)
 
 
 # review 级规则的显式确认登记（#120/#121）：violation.path 原样登记。

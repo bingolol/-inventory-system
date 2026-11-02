@@ -23,6 +23,7 @@ from engine_inventory import InventoryEngine
 from lineage import writes, reads, TIER_L3
 from account_codes import (ADMINISTRATIVE_EXPENSES, GAIN_ACCOUNT_CODES, NON_OPERATING_EXPENSES,
                            OTHER_RECEIVABLES, PENDING_PROPERTY_GAINS_LOSSES)
+from operation_result import EntityType
 
 
 # ═══════════════════════════════════════════════════════════
@@ -101,7 +102,7 @@ class CreateProductHandler(CommandHandler):
             )
 
         # 3. 日志
-        log_op(db, cmd.account_id, "create", "product", product.id,
+        log_op(db, cmd.account_id, "create", EntityType.PRODUCT.value, product.id,
              f"创建商品: {product.name} (SKU:{product.sku})", operator=cmd.operator)
         db.flush()
         return product
@@ -157,7 +158,7 @@ class UpdateProductHandler(CommandHandler):
                 setattr(product, k, v)
 
         # 3. 日志
-        log_op(db, cmd.account_id, "update", "product", product.id,
+        log_op(db, cmd.account_id, "update", EntityType.PRODUCT.value, product.id,
              f"更新商品: {product.name}", operator=cmd.operator)
         db.flush()
         return product
@@ -202,7 +203,7 @@ class DeleteProductHandler(CommandHandler):
         ).delete()
 
         # 4. 删除商品
-        log_op(db, cmd.account_id, "delete", "product", product.id,
+        log_op(db, cmd.account_id, "delete", EntityType.PRODUCT.value, product.id,
              f"删除商品: {product.name}", operator=cmd.operator)
         db.delete(product)
         db.flush()
@@ -322,14 +323,14 @@ class AdjustInventoryHandler(CommandHandler):
                 engine.inbound(
                     account_id=cmd.account_id, product_id=cmd.product_id,
                     quantity=int(delta), unit_price=unit_cost,
-                    source_type="inventory_adjustment", source_id=adj_id,
+                    source_type=EntityType.INVENTORY_ADJUSTMENT.value, source_id=adj_id,
                     tax_rate=Decimal("0"), operator=cmd.operator,
                     move_date=move_date,
                 )
             else:
                 engine.outbound(
                     account_id=cmd.account_id, product_id=cmd.product_id,
-                    quantity=int(-delta), source_type="inventory_adjustment",
+                    quantity=int(-delta), source_type=EntityType.INVENTORY_ADJUSTMENT.value,
                     source_id=adj_id, operator=cmd.operator,
                     move_date=move_date,
                 )
@@ -339,7 +340,7 @@ class AdjustInventoryHandler(CommandHandler):
             if value > 0:
                 from finance_integration import post_journal
                 journal_date = cmd.adjust_date
-                move_type = "inventory_loss" if delta < 0 else "inventory_gain"
+                move_type = EntityType.INVENTORY_LOSS.value if delta < 0 else EntityType.INVENTORY_GAIN.value
                 post_journal(db, cmd.account_id, move_type, {
                     "date": journal_date,
                     "amount": value,
@@ -405,7 +406,7 @@ def _adjustment_move(db: Any, account_id: int, adj_id: int) -> Optional[AccountM
     ledger_id = _ledger_id_for(db, account_id)
     return db.query(AccountMove).filter(
         AccountMove.ledger_id == ledger_id,
-        AccountMove.source_model == "inventory_adjustment",
+        AccountMove.source_model == EntityType.INVENTORY_ADJUSTMENT.value,
         AccountMove.source_id == adj_id,
         AccountMove.is_reversal == False,
     ).order_by(AccountMove.id.desc()).first()
@@ -545,7 +546,7 @@ class ApproveInventoryAdjustmentHandler(CommandHandler):
         stock_move = db.query(models.StockMove).filter(
             models.StockMove.account_id == cmd.account_id,
             models.StockMove.product_id == cmd.product_id,
-            models.StockMove.source_type == "inventory_adjustment",
+            models.StockMove.source_type == EntityType.INVENTORY_ADJUSTMENT.value,
             models.StockMove.source_id == cmd.adj_id,
         ).first()
         if not stock_move:
@@ -555,7 +556,7 @@ class ApproveInventoryAdjustmentHandler(CommandHandler):
             )
         reversed_move = db.query(AccountMove).filter(
             AccountMove.ledger_id == move.ledger_id,
-            AccountMove.source_model == "inventory_adjustment",
+            AccountMove.source_model == EntityType.INVENTORY_ADJUSTMENT.value,
             AccountMove.source_id == cmd.adj_id,
             AccountMove.is_reversal == True,
         ).first()
@@ -573,7 +574,7 @@ class ApproveInventoryAdjustmentHandler(CommandHandler):
             gain_account_code=cmd.gain_account_code,
         )
 
-        log_op(db, cmd.account_id, "approve", "inventory_adjustment", cmd.adj_id,
+        log_op(db, cmd.account_id, "approve", EntityType.INVENTORY_ADJUSTMENT.value, cmd.adj_id,
                f"库存调整审批: 商品#{cmd.product_id} adj_id={cmd.adj_id} "
                f"{direction} {amount}（{cmd.disposition}）",
                operator=cmd.operator)
@@ -614,7 +615,7 @@ class ReverseInventoryAdjustmentHandler(CommandHandler):
         # 1. 校验原 StockMove 存在
         orig_move = db.query(models.StockMove).filter(
             models.StockMove.account_id == account_id,
-            models.StockMove.source_type == "inventory_adjustment",
+            models.StockMove.source_type == EntityType.INVENTORY_ADJUSTMENT.value,
             models.StockMove.source_id == cmd.adj_id,
         ).first()
         if not orig_move:
@@ -628,7 +629,7 @@ class ReverseInventoryAdjustmentHandler(CommandHandler):
         ledger_id = _ledger_id_for(db, account_id)
         existing_reversal = db.query(AccountMove).filter(
             AccountMove.ledger_id == ledger_id,
-            AccountMove.source_model == "inventory_adjustment",
+            AccountMove.source_model == EntityType.INVENTORY_ADJUSTMENT.value,
             AccountMove.source_id == cmd.adj_id,
             AccountMove.is_reversal == True,
         ).first()
@@ -645,7 +646,7 @@ class ReverseInventoryAdjustmentHandler(CommandHandler):
         engine.reverse(
             account_id=account_id, product_id=cmd.product_id,
             quantity=reverse_qty, unit_cost=unit_cost,
-            source_type="inventory_adjustment", source_id=cmd.adj_id,
+            source_type=EntityType.INVENTORY_ADJUSTMENT.value, source_id=cmd.adj_id,
             operator=cmd.operator, force=True,
         )
 
@@ -653,9 +654,9 @@ class ReverseInventoryAdjustmentHandler(CommandHandler):
         from finance_integration import reverse_journal
         approval_move = reverse_journal(
             db, account_id, APPROVAL_SOURCE_MODEL, cmd.adj_id, force=True)
-        move = reverse_journal(db, account_id, "inventory_adjustment", cmd.adj_id, force=True)
+        move = reverse_journal(db, account_id, EntityType.INVENTORY_ADJUSTMENT.value, cmd.adj_id, force=True)
 
-        log_op(db, account_id, "reverse", "inventory_adjustment", cmd.adj_id,
+        log_op(db, account_id, "reverse", EntityType.INVENTORY_ADJUSTMENT.value, cmd.adj_id,
                f"冲红库存调整: 商品#{cmd.product_id} adj_id={cmd.adj_id}",
                operator=cmd.operator)
 

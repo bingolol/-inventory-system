@@ -17,6 +17,7 @@ from errors import BusinessError, ErrorCode
 from lineage import writes, TIER_L1, TIER_L2, TIER_L4
 from utils import to_decimal
 from account_codes import ACCOUNTS_PAYABLE, ACCOUNTS_RECEIVABLE, ACCUMULATED_AMORTIZATION, ACCUMULATED_DEPRECIATION, ASSET_DISPOSAL_GAINS, BANK_DEPOSITS, CASH_ON_HAND, FIXED_ASSETS, INTANGIBLE_ASSETS, INVENTORY_GOODS, LONG_TERM_LOANS, MAIN_BUSINESS_INCOME, PAID_IN_CAPITAL, PROFIT_DISTRIBUTION, SELLING_EXPENSES, SHORT_TERM_LOANS, TAXES_PAYABLE
+from operation_result import EntityType
 
 
 # ═══════════════════════════════════════════════════════════
@@ -118,7 +119,7 @@ class CreateOpeningBalanceHandler(CommandHandler):
             if val > 0:
                 lines.append({"account_code": code, "debit": Decimal("0"), "credit": val})
         from finance_integration import post_journal
-        post_journal(db, cmd.account_id, "opening_balance", {
+        post_journal(db, cmd.account_id, EntityType.OPENING_BALANCE.value, {
             "lines": lines,
             "date": cmd.date,
             "source_model": "opening_balance",
@@ -145,7 +146,7 @@ class CreateOpeningBalanceHandler(CommandHandler):
                 )
 
         # 5. 日志
-        log_op(db, cmd.account_id, "create", "opening_balance", opening_balance.id,
+        log_op(db, cmd.account_id, "create", EntityType.OPENING_BALANCE.value, opening_balance.id,
              f"创建期初余额: {cmd.date}", operator=cmd.operator)
         db.flush()
         return opening_balance
@@ -234,7 +235,7 @@ class UpdateOpeningBalanceHandler(CommandHandler):
 
         # 4. 冲红旧凭证（force=True 允许同一 source_id 反复更新后重建）
         from finance_integration import reverse_journal
-        reverse_journal(db, cmd.account_id, "opening_balance", old_ob.id, force=True)
+        reverse_journal(db, cmd.account_id, EntityType.OPENING_BALANCE.value, old_ob.id, force=True)
 
         # 5. 标记旧记录作废
         old_ob.is_reversed = True
@@ -275,7 +276,7 @@ class UpdateOpeningBalanceHandler(CommandHandler):
             if val > 0:
                 lines.append({"account_code": code, "debit": Decimal("0"), "credit": val})
         from finance_integration import post_journal
-        post_journal(db, cmd.account_id, "opening_balance", {
+        post_journal(db, cmd.account_id, EntityType.OPENING_BALANCE.value, {
             "lines": lines,
             "date": new_date,
             "source_model": "opening_balance",
@@ -292,7 +293,7 @@ class UpdateOpeningBalanceHandler(CommandHandler):
             bank_account.balance_l4 = (to_decimal(bank_account.balance_l4) - old_bank_val + new_bank_val).quantize(Decimal("0.01"))
 
         # 9. 日志
-        log_op(db, cmd.account_id, "update", "opening_balance", new_ob.id,
+        log_op(db, cmd.account_id, "update", EntityType.OPENING_BALANCE.value, new_ob.id,
              f"更新期初余额: {new_date}（原记录 {old_ob.id} 已冲红）", operator=cmd.operator)
         db.flush()
         return new_ob
@@ -322,7 +323,7 @@ class DeleteOpeningBalanceHandler(CommandHandler):
 
         # 1. 冲红原凭证
         from finance_integration import reverse_journal
-        reverse_journal(db, cmd.account_id, "opening_balance", ob.id, force=True)
+        reverse_journal(db, cmd.account_id, EntityType.OPENING_BALANCE.value, ob.id, force=True)
 
         # 2. 扣回 BankAccount 已同步的银行余额
         bank_account = db.query(models.BankAccount).filter(
@@ -336,7 +337,7 @@ class DeleteOpeningBalanceHandler(CommandHandler):
         ob.is_reversed = True
         db.flush()
 
-        log_op(db, cmd.account_id, "delete", "opening_balance", ob.id,
+        log_op(db, cmd.account_id, "delete", EntityType.OPENING_BALANCE.value, ob.id,
              f"删除期初余额: {ob.date_l1}（已冲红凭证）", operator=cmd.operator)
         db.flush()
         return True
@@ -392,7 +393,7 @@ class CreateCashFlowTransactionHandler(CommandHandler):
                 ("financing", "outflow"): LONG_TERM_LOANS,
             }
             counter_account = mapping.get((cmd.flow_category, cmd.type), ACCOUNTS_PAYABLE)
-        post_journal(db, cmd.account_id, "cash_flow", {
+        post_journal(db, cmd.account_id, EntityType.CASH_FLOW.value, {
             "amount": cmd.amount,
             "direction": cmd.type,
             "flow_category": cmd.flow_category,
@@ -403,7 +404,7 @@ class CreateCashFlowTransactionHandler(CommandHandler):
         })
 
         # 3. 日志
-        log_op(db, cmd.account_id, "create", "cash_flow", transaction.id,
+        log_op(db, cmd.account_id, "create", EntityType.CASH_FLOW.value, transaction.id,
              f"创建现金流水: {cmd.type} {cmd.amount}", operator=cmd.operator)
         db.flush()
         return transaction
@@ -445,7 +446,7 @@ class UpdateCashFlowTransactionHandler(CommandHandler):
 
         # 2. 冲红原总账凭证（不修改 AccountMove，只 INSERT 反向凭证）
         from finance_integration import reverse_journal, post_journal
-        reverse_journal(db, cmd.account_id, "cash_flow", transaction.id)
+        reverse_journal(db, cmd.account_id, EntityType.CASH_FLOW.value, transaction.id)
 
         # 3. 更新业务字段
         if cmd.type is not None:
@@ -480,7 +481,7 @@ class UpdateCashFlowTransactionHandler(CommandHandler):
                 ("financing", "outflow"): LONG_TERM_LOANS,
             }
             counter_account = mapping.get((transaction.flow_category_l2, transaction.type), ACCOUNTS_PAYABLE)
-        post_journal(db, cmd.account_id, "cash_flow", {
+        post_journal(db, cmd.account_id, EntityType.CASH_FLOW.value, {
             "amount": transaction.amount_l2,
             "direction": transaction.type,
             "flow_category": transaction.flow_category_l2,
@@ -491,7 +492,7 @@ class UpdateCashFlowTransactionHandler(CommandHandler):
         })
 
         # 5. 日志
-        log_op(db, cmd.account_id, "update", "cash_flow", cmd.transaction_id,
+        log_op(db, cmd.account_id, "update", EntityType.CASH_FLOW.value, cmd.transaction_id,
              f"更新现金流水: {transaction.type} {transaction.amount_l2}", operator=cmd.operator)
         db.flush()
         return transaction
@@ -527,11 +528,11 @@ class DeleteCashFlowTransactionHandler(CommandHandler):
         # 2. 冲红总账凭证 + 标记已冲红（不物理删除，保留审计轨迹）
         from finance_integration import reverse_journal
         from datetime import datetime
-        reverse_journal(db, cmd.account_id, "cash_flow", transaction.id)
+        reverse_journal(db, cmd.account_id, EntityType.CASH_FLOW.value, transaction.id)
         transaction.is_reversed = True
         transaction.reversed_at = datetime.now()
 
-        log_op(db, cmd.account_id, "delete", "cash_flow", cmd.transaction_id,
+        log_op(db, cmd.account_id, "delete", EntityType.CASH_FLOW.value, cmd.transaction_id,
              f"删除(冲红)现金流水: {transaction.type} {transaction.amount_l2}", operator=cmd.operator)
         db.flush()
         return True

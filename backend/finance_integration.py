@@ -242,7 +242,7 @@ def reverse_journal(
     }
     # 通过 JournalEngine.post 统一 seam 生成冲红凭证，
     # 使 @writes 声明覆盖全部凭证路径，并复用 post 内部的 AS-01 校验与余额更新。
-    move = engine.post(original.ledger_id, "reverse_entry", source)
+    move = engine.post(original.ledger_id, EntityType.REVERSE_ENTRY.value, source)
     enforce_rules(db, ["AS-15"], {"move_id": move.id})
     return move
 
@@ -278,7 +278,7 @@ def post_bank_fee_journal(
     构建 bank_fee_entry 所需 dict 并调用 post_journal。
     被 CreateBankEntryHandler 和 BankReconcileEngine.generate_entries 共享。
     """
-    return post_journal(db, account_id, "bank_fee_entry", {
+    return post_journal(db, account_id, EntityType.BANK_FEE_ENTRY.value, {
         "amount": amount,
         "direction": direction,
         "date": transaction_date,

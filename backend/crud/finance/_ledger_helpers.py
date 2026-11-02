@@ -11,6 +11,7 @@ from sqlalchemy import func as sqlfunc
 import models
 from utils import _d
 from models_finance import Ledger, LedgerAccount, AccountMove, AccountMoveLine
+from operation_result import EntityType
 
 
 def _stock_moves_as_of(db: Session, account_id: int, query_end) -> list:
@@ -85,13 +86,13 @@ def _lp(db, ledger, code, start, end, exclude_source_models=None):
     return d,c
 
 # 损益结转分录（借贷抵消的会计技术性分录，不是业务真相）
-PNL_CLOSE_MODELS = frozenset({"period_close", "year_close"})
+PNL_CLOSE_MODELS = frozenset({EntityType.PERIOD_CLOSE.value, EntityType.YEAR_CLOSE.value})
 
 # 月结内部结转分录（含税金计提等，部分是业务真相）
 INTERNAL_TRANSFER_MODELS = frozenset({
-    "vat_transfer_out", "tax_surcharge", "tax_income",
-    "tax_income_reversal", "vat_exemption",
-    "period_close", "year_close",
+    EntityType.VAT_TRANSFER_OUT.value, EntityType.TAX_SURCHARGE.value, EntityType.TAX_INCOME.value,
+    EntityType.TAX_INCOME_REVERSAL.value, EntityType.VAT_EXEMPTION.value,
+    EntityType.PERIOD_CLOSE.value, EntityType.YEAR_CLOSE.value,
 })
 
 
