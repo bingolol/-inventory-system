@@ -647,6 +647,23 @@ def _register_default_rules():
                     "个人垫付走垫付单通道(2241)由垫付凭证承载，代扣走应交个人所得税(222108)不加进本凭证贷方主行",
     ))
 
+    # 项目完工结转（#166，ADR-0007 时点 3）：借 6401 主营业务成本，贷 4001 生产成本。
+    # 结转线只能出现在这两科之间，出现期间费用/存货/应付科目即结构错配（与销售出库结转、
+    # 领用出库各走各的线，防双重结转）。红冲走 reverse_entry，不落在本规则内。
+    register_journal_rule(JournalRule(
+        move_type=ET.PROJECT_TRANSFER, name="项目完工结转",
+        patterns=[
+            AccountPattern(
+                must_have_debit=[MAIN_BUSINESS_COST],  # 主营业务成本
+                must_have_credit=[PRODUCTION_COST],    # 生产成本
+                must_not_have=[ADMINISTRATIVE_EXPENSES, SELLING_EXPENSES, RAW_MATERIALS,
+                               INVENTORY_GOODS, ACCOUNTS_PAYABLE],
+                condition="完工结转（借 6401/贷 4001）",
+            ),
+        ],
+        description="项目完工结转必须借主营业务成本(6401)、贷生产成本(4001)，不得出现期间费用/存货/应付科目",
+    ))
+
     # 个人垫付还款：借其他应付款 贷银行/现金
     register_journal_rule(JournalRule(
         move_type=ET.PERSONAL_ADVANCE_REPAYMENT, name="个人垫付还款",

@@ -123,6 +123,11 @@ TWO_LINE_VOUCHERS = {
     EntityType.PROJECT_ISSUE: TwoLineVoucher(
         "amount", PRODUCTION_COST, lambda s: s["inventory_account_code"], "GEN",
         required=("inventory_account_code",)),
+    # 项目完工结转（#166，ADR-0007 主链路时点 3）：借 6401 主营业务成本，贷 4001 生产成本。
+    # 金额 = 本批次关联未结转归集行合计（命令层写库前逐分勾稽后传入），凭证模板只搬运金额，
+    # 不在这里推科目集合或算金额（G-29/G-40）。红冲由 reverse_entry 借贷互换回补 4001。
+    EntityType.PROJECT_TRANSFER: TwoLineVoucher(
+        "amount", MAIN_BUSINESS_COST, PRODUCTION_COST, "GEN"),
 }
 
 

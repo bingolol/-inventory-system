@@ -90,3 +90,49 @@ class ProjectCostEntryCreate(BaseModel):
                 data={"details": "source_type 与 source_id 必须成对提供"},
             )
         return self
+
+
+class ProjectCostTransferCreate(BaseModel):
+    """项目完工结转（#166）：借 6401 主营业务成本 / 贷 4001 生产成本。
+
+    - 整项目完工一次结转：不传 entry_ids，结转该项目全部未结转归集行。
+    - 按批次勾选部分结转：传 entry_ids（必须都属于本项目的未结转行）。
+    - expected_amount 可选：调用方主张的结转总额，命令层在写库前逐分与
+      本批次关联归集行合计勾稽，不一致拒绝（不事后对账）。缺省按台账合计自动结转。
+    """
+
+    project_id: int = Field(..., gt=0, description="结转的项目 ID")
+    transfer_date: date = Field(..., description="结转业务日期 YYYY-MM-DD（凭证日）")
+    entry_ids: Optional[list[int]] = Field(
+        None, description="勾选结转的归集行 ID 列表；缺省表示整项目全部未结转行",
+    )
+    expected_amount: Optional[Decimal] = Field(
+        None, ge=0, max_digits=12, decimal_places=2,
+        description="调用方主张的结转金额；提供时命令层写库前逐分勾稽，不一致拒绝",
+    )
+    notes: str = Field(default="", max_length=500)
+
+    @model_validator(mode="after")
+    def _validate_values(self):
+        if self.entry_ids is not None:
+            cleaned: list[int] = []
+            for entry_id in self.entry_ids:
+                if not isinstance(entry_id, int) or entry_id <= 0:
+                    raise BusinessError(
+                        code=ErrorCode.VALIDATION_ERROR,
+                        data={"details": "entry_ids 必须是正整数 ID 列表"},
+                    )
+                if entry_id not in cleaned:
+                    cleaned.append(entry_id)
+            self.entry_ids = cleaned or None
+        return self
+
+
+class ProjectCostTransferReverse(BaseModel):
+    """红冲一次完工结转（#166）：批次置 reversed，归集行重新未结转，不删凭证/明细。"""
+
+    transfer_id: int = Field(..., gt=0, description="要红冲的结转批次 ID")
+    reversal_date: Optional[date] = Field(
+        None, description="红冲凭证业务日期；缺省沿用原结转日期（与既有冲红口径一致）",
+    )
+    notes: str = Field(default="", max_length=500)
