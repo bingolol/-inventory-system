@@ -61,6 +61,7 @@ test.describe('费用管理', () => {
       await expect(mainTable.locator('th:has-text("功能分类")')).toBeVisible();
       await expect(mainTable.locator('th:has-text("金额")')).toBeVisible();
       await expect(mainTable.locator('th:has-text("付款状态")')).toBeVisible();
+      await expect(mainTable.locator('th:has-text("状态")')).toBeVisible();
       await expect(mainTable.locator('th:has-text("描述")')).toBeVisible();
       await expect(mainTable.locator('th:has-text("操作")')).toBeVisible();
     });

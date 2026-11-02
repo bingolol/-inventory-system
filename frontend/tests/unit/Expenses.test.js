@@ -101,6 +101,21 @@ beforeEach(() => {
   })
 })
 
+describe('费用页冲红状态', () => {
+  it('已冲红费用行显示已冲红标记，与筛选合计口径一致', async () => {
+    expensesApi.getExpenses.mockResolvedValue({
+      items: [{ ...expense('unpaid'), is_reversed: true }]
+    })
+    const wrapper = await mountExpenses()
+    await flushPromises()
+
+    const statusCell = wrapper.findAll('.el-table-column-stub')
+      .find(column => column.attributes('data-label') === '状态')
+    expect(statusCell?.text()).toContain('已冲红')
+    wrapper.unmount()
+  })
+})
+
 describe('费用页付款状态', () => {
   it('直接打开页面就加载枚举并把未支付显示为中文', async () => {
     expensesApi.getExpenses.mockResolvedValue({ items: [expense('unpaid')] })

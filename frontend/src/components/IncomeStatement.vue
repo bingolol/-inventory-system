@@ -23,7 +23,7 @@
         <div class="is-card">
           <div class="is-card-header c-primary">营业收入</div>
           <div class="is-card-value c-primary">{{ formatMoney(d.revenue) }}</div>
-          <div class="is-card-formula">本月已完成的销售订单金额合计</div>
+          <div class="is-card-formula">总账 6001/6051 不含税净发生额 · 区间为所选起止日期</div>
         </div>
 
         <div class="is-card">
@@ -89,7 +89,7 @@ watch(() => [props.startDate, props.endDate], ([ns, ne]) => { s.value = ns; e.va
 const load = async () => {
   loading.value = true
   try { d.value = await financeApi.getIncomeStatement(s.value, e.value) }
-  catch (err) { handleError(err, { defaultMsg: '加载利润表失败，请检查本期是否有已完成销售订单' }); d.value = null }
+  catch (err) { handleError(err, { defaultMsg: '加载利润表失败，请检查所选起止日期与总账数据' }); d.value = null }
   finally { loading.value = false }
 }
 useAccountAwareData(load)

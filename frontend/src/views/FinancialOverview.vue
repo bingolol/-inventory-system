@@ -8,12 +8,12 @@
     <!-- Row 1 -->
     <div class="fo-bh"><span class="fo-bt">核心指标</span></div>
     <div class="fo-row">
-      <KpiCard label="别人欠我" :value="formatMoney(bs?.accounts_receivable || 0)" color="var(--primary)" border-color="var(--primary)" hint="应收账款 · 查看往来 →" clickable @click="router.push('/finance/receivable/aging')" />
-      <KpiCard label="我欠别人" :value="formatMoney(bs?.accounts_payable || 0)" color="var(--danger)" border-color="var(--danger)" hint="应付账款 · 查看往来 →" clickable @click="router.push('/finance/receivable/aging')" />
-      <KpiCard label="本月净利润" :value="formatMoney(income?.net_profit || 0)" color="var(--success)" border-color="var(--success)" hint="收入 − 成本 − 费用 · 查看利润表 →" clickable @click="router.push('/financial-reports')" />
-      <KpiCard label="库存资金" :value="formatMoney(inventory?.total_stock_value || 0)" color="var(--warning)" border-color="var(--warning)" clickable @click="router.push('/inventory-goods')">
+      <KpiCard label="别人欠我" :value="displayMoney(bs?.accounts_receivable)" data-field="accounts_receivable" color="var(--primary)" border-color="var(--primary)" hint="应收账款 · 查看往来 →" clickable @click="router.push('/finance/receivable/aging')" />
+      <KpiCard label="我欠别人" :value="displayMoney(bs?.accounts_payable)" data-field="accounts_payable" color="var(--danger)" border-color="var(--danger)" hint="应付账款 · 查看往来 →" clickable @click="router.push('/finance/receivable/aging')" />
+      <KpiCard label="本月净利润" :value="displayMoney(income?.net_profit)" data-field="net_profit" color="var(--success)" border-color="var(--success)" hint="利润总额 − 所得税费用 · 查看利润表 →" clickable @click="router.push('/financial-reports')" />
+      <KpiCard label="库存资金" :value="displayMoney(inventory?.total_stock_value)" data-field="inventory_value" color="var(--warning)" border-color="var(--warning)" clickable @click="router.push('/inventory-goods')">
         <template #default>
-          <div class="fo-ms">{{ inventory?.total_quantity || 0 }} 件 · {{ alerts.length }} 项预警 · 查看库存 →</div>
+          <div class="fo-ms">{{ inventory?.total_quantity == null ? '取数失败' : inventory.total_quantity + ' 件' }} · {{ alerts.length }} 项预警 · 查看库存 →</div>
         </template>
       </KpiCard>
     </div>
@@ -35,31 +35,31 @@
     <div class="fo-bh"><span class="fo-bt">资产负债摘要</span><span class="fo-bl" @click="router.push('/financial-reports')">查看资产负债表 →</span></div>
     <div class="fo-tri">
       <div class="fo-tc"><div class="fo-th" style="color:var(--primary);">资产</div>
-        <div class="fo-tr"><span>货币资金</span><span class="fo-tv">{{ formatMoney(bs?.monetary_funds || 0) }}</span></div>
-        <div class="fo-tr"><span>应收账款</span><span class="fo-tv">{{ formatMoney(bs?.accounts_receivable || 0) }}</span></div>
-        <div class="fo-tr"><span>存货</span><span class="fo-tv">{{ formatMoney(bs?.inventory || 0) }}</span></div>
-        <div class="fo-tt"><span>资产总计</span><span>{{ formatMoney(bs?.total_assets || 0) }}</span></div>
+        <div class="fo-tr"><span>货币资金</span><span class="fo-tv" data-field="monetary_funds">{{ displayMoney(bs?.monetary_funds) }}</span></div>
+        <div class="fo-tr"><span>应收账款</span><span class="fo-tv" data-field="accounts_receivable">{{ displayMoney(bs?.accounts_receivable) }}</span></div>
+        <div class="fo-tr"><span>存货</span><span class="fo-tv" data-field="inventory">{{ displayMoney(bs?.inventory) }}</span></div>
+        <div class="fo-tt"><span>资产总计</span><span data-field="total_assets">{{ displayMoney(bs?.total_assets) }}</span></div>
       </div>
       <div class="fo-tc"><div class="fo-th" style="color:var(--warning);">负债</div>
-        <div class="fo-tr"><span>应付账款</span><span class="fo-tv">{{ formatMoney(bs?.accounts_payable || 0) }}</span></div>
-        <div class="fo-tr"><span>其他应付款</span><span class="fo-tv">{{ formatMoney(bs?.other_payable || 0) }}</span></div>
-        <div class="fo-tr"><span>应交税费</span><span class="fo-tv">{{ formatMoney(bs?.tax_payable || 0) }}</span></div>
-        <div class="fo-tt"><span>负债合计</span><span>{{ formatMoney(bs?.total_liabilities || 0) }}</span></div>
+        <div class="fo-tr"><span>应付账款</span><span class="fo-tv" data-field="accounts_payable">{{ displayMoney(bs?.accounts_payable) }}</span></div>
+        <div class="fo-tr"><span>其他应付款</span><span class="fo-tv" data-field="other_payable">{{ displayMoney(bs?.other_payable) }}</span></div>
+        <div class="fo-tr"><span>应交税费</span><span class="fo-tv" data-field="tax_payable">{{ displayMoney(bs?.tax_payable) }}</span></div>
+        <div class="fo-tt"><span>负债合计</span><span data-field="total_liabilities">{{ displayMoney(bs?.total_liabilities) }}</span></div>
       </div>
       <div class="fo-tc"><div class="fo-th" style="color:var(--success);">权益</div>
-        <div class="fo-tr"><span>实收资本</span><span class="fo-tv">{{ formatMoney(bs?.paid_in_capital || 0) }}</span></div>
-        <div class="fo-tr"><span>未分配利润</span><span class="fo-tv">{{ formatMoney(bs?.retained_earnings || 0) }}</span></div>
-        <div class="fo-tt"><span>权益合计</span><span>{{ formatMoney(bs?.total_equity || 0) }}</span></div>
+        <div class="fo-tr"><span>实收资本</span><span class="fo-tv" data-field="paid_in_capital">{{ displayMoney(bs?.paid_in_capital) }}</span></div>
+        <div class="fo-tr"><span>未分配利润</span><span class="fo-tv" data-field="retained_earnings">{{ displayMoney(bs?.retained_earnings) }}</span></div>
+        <div class="fo-tt"><span>权益合计</span><span data-field="total_equity">{{ displayMoney(bs?.total_equity) }}</span></div>
       </div>
     </div>
 
     <!-- Row 4 -->
     <div class="fo-bh"><span class="fo-bt">税务与利润</span></div>
     <div class="fo-quad">
-      <div class="fo-qb fo-clickable" @click="router.push('/period-end-tax')"><div class="fo-qh">增值税 <span class="fo-ql-link">查看税务 →</span></div><div class="fo-qr"><span class="fo-ql">应纳税额</span><span class="fo-qv c-danger">{{ formatMoney(vatTax?.tax_payable || 0) }}</span></div></div>
-      <div class="fo-qb fo-clickable" @click="router.push('/period-end-tax')"><div class="fo-qh">企业所得税 <span class="fo-ql-link">查看税务 →</span></div><div class="fo-qr"><span class="fo-ql">应纳税额</span><span class="fo-qv c-warning">{{ formatMoney(incomeTax?.tax_amount || 0) }}</span></div></div>
-      <div class="fo-qb fo-clickable" @click="router.push('/financial-reports')"><div class="fo-qh">利润速览 <span class="fo-ql-link">查看利润表 →</span></div><div class="fo-qr"><span class="fo-ql">营业收入</span><span class="fo-qv">{{ formatMoney(income?.revenue || 0) }}</span></div><div class="fo-qr"><span class="fo-ql">净利润</span><span class="fo-qv c-success">{{ formatMoney(income?.net_profit || 0) }}</span></div></div>
-      <div class="fo-qb fo-clickable" @click="router.push('/cash-flows')"><div class="fo-qh">现金流量 <span class="fo-ql-link">查看现金流量表 →</span></div><div class="fo-qr"><span class="fo-ql">净现金流</span><span class="fo-qv" :class="(cashFlow?.net_cash_flow || 0) >= 0 ? 'c-success' : 'c-danger'">{{ formatMoney(cashFlow?.net_cash_flow || 0) }}</span></div></div>
+      <div class="fo-qb fo-clickable" @click="router.push('/period-end-tax')"><div class="fo-qh">增值税 <span class="fo-ql-link">查看税务 →</span></div><div class="fo-qr"><span class="fo-ql">应纳税额</span><span class="fo-qv c-danger" data-field="vat_payable">{{ displayMoney(vatTax?.tax_payable) }}</span></div></div>
+      <div class="fo-qb fo-clickable" @click="router.push('/period-end-tax')"><div class="fo-qh">企业所得税 <span class="fo-ql-link">查看税务 →</span></div><div class="fo-qr"><span class="fo-ql">应纳税额</span><span class="fo-qv c-warning" data-field="income_tax_amount">{{ displayMoney(incomeTax?.tax_amount) }}</span></div></div>
+      <div class="fo-qb fo-clickable" @click="router.push('/financial-reports')"><div class="fo-qh">利润速览 <span class="fo-ql-link">查看利润表 →</span></div><div class="fo-qr"><span class="fo-ql">营业收入</span><span class="fo-qv" data-field="revenue">{{ displayMoney(income?.revenue) }}</span></div><div class="fo-qr"><span class="fo-ql">净利润</span><span class="fo-qv c-success" data-field="net_profit">{{ displayMoney(income?.net_profit) }}</span></div></div>
+      <div class="fo-qb fo-clickable" @click="router.push('/cash-flows')"><div class="fo-qh">现金流量 <span class="fo-ql-link">查看现金流量表 →</span></div><div class="fo-qr"><span class="fo-ql">净现金流</span><span class="fo-qv" :class="cashFlow?.net_cash_flow == null ? '' : (cashFlow.net_cash_flow >= 0 ? 'c-success' : 'c-danger')" data-field="net_cash_flow">{{ displayMoney(cashFlow?.net_cash_flow) }}</span></div></div>
     </div>
 
     <!-- Row 5: Recent expenses -->
@@ -105,11 +105,15 @@ const reportDate = ref(today())
 const summary = ref(null)
 const income = ref(null)
 const cashFlow = ref(null)
-const inventory = ref({ total_stock_value: 0, total_quantity: 0 })
+const inventory = ref(null)
 const alerts = ref([])
 const vatTax = ref(null)
 const incomeTax = ref(null)
 const expList = ref([])
+
+function displayMoney(value) {
+  return value === null || value === undefined ? '取数失败' : formatMoney(value)
+}
 
 function getRange() {
   const d = new Date()
@@ -154,7 +158,10 @@ async function loadAll() {
       expensesApi.getExpenses({ year: r.year, limit: 100 }).catch(() => { loadErrors.value = true; expensesError.value = true; return null }),
     ])
     summary.value = s; income.value = inc; cashFlow.value = cf
-    inventory.value = { total_stock_value: Number(inv?.total_stock_value ?? 0), total_quantity: Number(inv?.total_inventory_quantity ?? 0) }
+    inventory.value = inv ? {
+      total_stock_value: inv.total_stock_value ?? null,
+      total_quantity: inv.total_inventory_quantity ?? null,
+    } : null
     alerts.value = Array.isArray(al) ? al : []; vatTax.value = vat; incomeTax.value = it
     expList.value = ex?.items || []
   } catch (e) { handleError(e, { defaultMsg: '加载财务数据失败' }) }
