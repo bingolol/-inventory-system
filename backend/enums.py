@@ -148,6 +148,17 @@ class ProjectCostEntryType:
     LABOR = "labor"                              # 直接人工（一次性临时工默认劳务费）
 
 
+class ProjectCostTransferStatus:
+    """项目完工结转批次状态（ProjectCostTransfer.status，ADR-0007/#166）
+
+    posted = 已结转（该批次关联的归集行视为"已结转"，不再进月结提示/未结转查询）；
+    reversed = 已红冲（批次作废，关联归集行重新变"未结转"，可再次结转）。
+    红冲靠新凭证 + log_op 保留审计轨迹，不删除凭证/明细行（BR-8）。
+    """
+    POSTED = "posted"
+    REVERSED = "reversed"
+
+
 class ProjectCostChannel:
     """项目成本归集行（外包/人工）的贷方付款通道（ADR-0007/#165）
 
@@ -206,6 +217,7 @@ PERSONAL_ADVANCE_STATUS_VALUES = _enum_values(PersonalAdvanceStatus)
 PROJECT_STATUS_VALUES = _enum_values(ProjectStatus)
 PROJECT_COST_ENTRY_TYPE_VALUES = _enum_values(ProjectCostEntryType)
 PROJECT_COST_CHANNEL_VALUES = _enum_values(ProjectCostChannel)
+PROJECT_COST_TRANSFER_STATUS_VALUES = _enum_values(ProjectCostTransferStatus)
 LABOR_ENGAGEMENT_VALUES = _enum_values(LaborEngagement)
 
 ORDER_STATUS_PATTERN = _enum_pattern(ORDER_STATUS_VALUES)
@@ -369,6 +381,10 @@ ENUM_LABELS = {
         ProjectCostChannel.BANK: "银行转账",
         ProjectCostChannel.PAYROLL: "计提工资",
     },
+    "project_cost_transfer_status": {
+        ProjectCostTransferStatus.POSTED: "已结转",
+        ProjectCostTransferStatus.REVERSED: "已红冲",
+    },
     "labor_engagement": {
         LaborEngagement.ONE_OFF: "一次性劳务",
         LaborEngagement.LONG_TERM: "长期雇佣",
@@ -405,6 +421,7 @@ ALL_ENUMS = {
     "project_status": PROJECT_STATUS_VALUES,
     "project_cost_entry_type": PROJECT_COST_ENTRY_TYPE_VALUES,
     "project_cost_channel": PROJECT_COST_CHANNEL_VALUES,
+    "project_cost_transfer_status": PROJECT_COST_TRANSFER_STATUS_VALUES,
     "labor_engagement": LABOR_ENGAGEMENT_VALUES,
     "project_cost_credit_accounts": tuple(PROJECT_COST_CHANNEL_CREDIT_ACCOUNTS.values()),
 }

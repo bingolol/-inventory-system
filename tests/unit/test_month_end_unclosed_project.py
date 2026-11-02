@@ -17,17 +17,20 @@
 test_production_cost_not_in_pnl_close_lists 与
 test_production_cost_balance_survives_period_close 双重锁住，此处不重复。）
 """
-from datetime import datetime
+from datetime import date, datetime
 from decimal import Decimal
 
 import pytest
 
 import models
 from account_codes import PRODUCTION_COST
+from commands.base import dispatch
+from commands.project_transfer_commands import TransferProjectCost
 from enums import ProjectCostEntryType, ProjectStatus
 from errors import BusinessError, ErrorCode
 from models_finance import AccountMove, AccountMoveLine, Ledger, LedgerAccount
 from commands.month_end import MonthEndClose, MonthEndCloseHandler, collect_unclosed_project_costs
+from schemas.project import ProjectCostTransferCreate
 from tests.factories import ensure_default_account
 from tests.unit.test_engine_period_close import net_balance, post_manual_move
 
@@ -160,3 +163,79 @@ class TestPrecheckDetails:
         ], datetime(2026, 6, 10))
         db.commit()
         assert collect_unclosed_project_costs(db, 1, "2026-06") is None
+
+
+def _transfer_project(db, project_id):
+    dispatch(TransferProjectCost(account_id=1, data=ProjectCostTransferCreate(
+        project_id=project_id, transfer_date=date(2026, 6, 30))), db)
+    db.commit()
+    db.expire_all()
+
+
+class TestRowLevelTransferFilter:
+    """#166 落地后月结提示改按行级过滤：只算未结转归集行（红冲批次不计）。"""
+
+    def test_fully_transferred_project_excluded_but_in_progress_remains(self, db, ledger):
+        """一个项目整项目结转完后被剔除，另一未完工项目仍按剩余未结转行金额提示。"""
+        p1 = make_project(db, "已完工项目")
+        make_entry(db, p1, "5000.00")
+        make_entry(db, p1, "587.00")
+        p2 = make_project(db, "在建项目")
+        make_entry(db, p2, "1500.00")
+        # 4001 借方挂 p1(5587)+p2(1500)=7087
+        post_manual_move(db, ledger.id, [
+            (PRODUCTION_COST, Decimal("7087.00"), Decimal("0")),
+        ], datetime(2026, 6, 20))
+        db.commit()
+
+        before = collect_unclosed_project_costs(db, 1, "2026-06")
+        assert {i["project_id"] for i in before["items"]} == {p1.id, p2.id}
+
+        _transfer_project(db, p1.id)  # 借 6401/贷 4001 结转 p1 全部行，4001 剩 1500
+
+        after = collect_unclosed_project_costs(db, 1, "2026-06")
+        # p1 全部行已结转 → 行级过滤剔除；只剩 p2 的那一行，金额=那一行 1500
+        assert [i["project_id"] for i in after["items"]] == [p2.id]
+        assert after["items"][0]["unclosed_amount"] == 1500.00
+        assert after["items"][0]["entry_count"] == 1
+        assert after["total_unclosed"] == 1500.00
+        assert after["production_cost_balance"] == 1500.00
+
+    def test_all_entries_transferred_month_end_no_longer_blocks(self, db, ledger):
+        """全部归集行结转完：collect 返回 None，月结 require_confirm=True 不再被未结转阻断。"""
+        p = make_project(db, "唯一项目")
+        make_entry(db, p, "2000.00")
+        post_manual_move(db, ledger.id, [
+            (PRODUCTION_COST, Decimal("2000.00"), Decimal("0")),
+        ], datetime(2026, 6, 20))
+        db.commit()
+
+        _transfer_project(db, p.id)
+        assert collect_unclosed_project_costs(db, 1, "2026-06") is None
+
+    def test_reverse_transfer_restores_unclosed_prompt(self, db, ledger):
+        """红冲结转批次后归集行重新未结转，月结提示金额回到那一行（行级过滤对称）。"""
+        from commands.project_transfer_commands import ReverseProjectCostTransfer
+        from schemas.project import ProjectCostTransferReverse
+
+        p = make_project(db, "红冲样例项目")
+        make_entry(db, p, "4000.00")
+        post_manual_move(db, ledger.id, [
+            (PRODUCTION_COST, Decimal("4000.00"), Decimal("0")),
+        ], datetime(2026, 6, 20))
+        db.commit()
+
+        _transfer_project(db, p.id)
+        assert collect_unclosed_project_costs(db, 1, "2026-06") is None
+
+        from models import ProjectCostTransfer
+        batch = db.query(ProjectCostTransfer).filter_by(project_id=p.id).one()
+        dispatch(ReverseProjectCostTransfer(account_id=1, data=ProjectCostTransferReverse(
+            transfer_id=batch.id)), db)
+        db.commit()
+        db.expire_all()
+
+        restored = collect_unclosed_project_costs(db, 1, "2026-06")
+        assert restored is not None
+        assert restored["total_unclosed"] == 4000.00
+        assert restored["items"][0]["unclosed_amount"] == 4000.00

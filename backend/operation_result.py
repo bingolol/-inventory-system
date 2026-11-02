@@ -67,6 +67,9 @@ class EntityType(str, Enum):
     # 项目领用出库：StockMove.source_type 与凭证 source_model 的唯一取值（ADR-0007/#165）。
     # 与销售出库（sale_order）互斥，是防双重结转护栏二的来源标记。
     PROJECT_ISSUE = "project_issue"
+    # 项目完工结转：结转凭证 source_model 的唯一取值（ADR-0007/#166）。
+    # 借 6401 主营业务成本 / 贷 4001 生产成本，source_id 用结转批次 ID。
+    PROJECT_TRANSFER = "project_transfer"
 
 
 @dataclass

@@ -101,6 +101,55 @@ def _production_cost_changes(amount: Decimal, credit_code: str, voucher_id: int)
     }
 
 
+def _normalize_idempotency_key(raw: Any) -> str | None:
+    """空串/空白一律视为未提供幂等键（不落库、不参与唯一约束）。"""
+    key = (raw or "").strip()
+    return key or None
+
+
+def _find_idempotent_entry(db: Any, account_id: int, idempotency_key: str | None):
+    """按 (账本, 幂等键) 查已存在的归集行；命中返回首次记录，未命中返回 None。"""
+    if not idempotency_key:
+        return None
+    return db.query(models.ProjectCostEntry).filter(
+        models.ProjectCostEntry.account_id == account_id,
+        models.ProjectCostEntry.idempotency_key == idempotency_key,
+    ).first()
+
+
+def _replay_idempotent_result(db: Any, entry, project) -> dict:
+    """#165 重试护栏：同 idempotency_key 重发返回首次结果，不新增归集行、不二次出库、不二次过账。"""
+    amount = _d(entry.amount_l1)
+    return OperationResult(
+        operation=OperationType.CREATE,
+        entity_type=EntityType.PROJECT_COST_ENTRY,
+        entity_id=entry.id,
+        summary=(
+            f"项目「{project.name}」归集行 #{entry.id} 已存在（幂等键命中），"
+            f"沿用首次结果，未重复出库或过账"
+        ),
+        ai_hint=(
+            "检测到相同 idempotency_key 的归集行已入账；本次为重复提交，"
+            "系统返回首次结果，未新增归集行、未二次出库、未二次过账。"
+        ),
+        data={
+            "entry_id": entry.id,
+            "project_id": entry.project_id,
+            "entry_type": entry.entry_type,
+            "amount": amount,
+            "source_type": entry.source_type,
+            "source_id": entry.source_id,
+            "voucher_ref": entry.voucher_ref,
+            "idempotent_replay": True,
+        },
+        changes={
+            "production_cost": {"amount": f"+{amount}"},
+            "voucher_ref": entry.voucher_ref,
+            "idempotent_replay": True,
+        },
+    ).to_dict()
+
+
 # ═══════════════════════════════════════════════════════════
 # 1. CreateProjectIssue — 硬件领用出库（时点 2a）
 # ═══════════════════════════════════════════════════════════
@@ -118,6 +167,11 @@ class CreateProjectIssueHandler(CommandHandler):
     def handle(self, cmd: CreateProjectIssue, db: Any) -> Any:
         data = cmd.data
         project = _get_project(db, cmd.account_id, data.project_id)
+
+        idempotency_key = _normalize_idempotency_key(data.idempotency_key)
+        existing = _find_idempotent_entry(db, cmd.account_id, idempotency_key)
+        if existing is not None:
+            return _replay_idempotent_result(db, existing, project)
 
         product = db.query(models.Product).filter(
             models.Product.id == data.product_id,
@@ -142,6 +196,7 @@ class CreateProjectIssueHandler(CommandHandler):
             entry_type=ProjectCostEntryType.ISSUE_MATERIALS,
             amount_l1=Decimal("0"),
             source_type=EntityType.PROJECT_ISSUE.value,
+            idempotency_key=idempotency_key,
             notes=data.notes,
         )
         db.add(entry)
@@ -240,6 +295,11 @@ class CreateProjectCostEntryHandler(CommandHandler):
                 data={"details": "硬件领用必须走出库命令 POST /api/projects/issues，不能直接挂归集行"},
             )
 
+        idempotency_key = _normalize_idempotency_key(data.idempotency_key)
+        existing = _find_idempotent_entry(db, cmd.account_id, idempotency_key)
+        if existing is not None:
+            return _replay_idempotent_result(db, existing, project)
+
         credit_code = PROJECT_COST_CHANNEL_CREDIT_ACCOUNTS[data.channel]
         if data.channel == ProjectCostChannel.BANK and data.bank_account_id is None:
             raise BusinessError(
@@ -316,6 +376,7 @@ class CreateProjectCostEntryHandler(CommandHandler):
             amount_l1=amount,
             source_type=data.source_type,
             source_id=data.source_id,
+            idempotency_key=idempotency_key,
             notes=data.notes,
         )
         db.add(entry)

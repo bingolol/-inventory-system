@@ -3,7 +3,7 @@ from sqlalchemy.orm import relationship
 from decimal import Decimal
 from datetime import datetime
 from database import Base
-from enums import OrderStatus, PaymentStatus, PaymentMethod, CertificationStatus, InvoiceStatus, FlowCategory, OrderType, ProjectStatus
+from enums import OrderStatus, PaymentStatus, PaymentMethod, CertificationStatus, InvoiceStatus, FlowCategory, OrderType, ProjectStatus, ProjectCostTransferStatus
 from account_codes import ADMINISTRATIVE_EXPENSES  # 科目代码真相源
 from models_reporting import ReportVersion, ReportEvidence, ReportEvidenceReview, ReportReceiptClaim  # 注册独立报表记录
 from models_todos import TodoDecision  # 注册待办决定，不写会计余额
@@ -881,6 +881,8 @@ class ProjectCostEntry(Base):
     source_id = Column(Integer, nullable=True, index=True, comment="来源单据ID（与 source_type 成对）")
     voucher_ref = Column(Integer, ForeignKey("account_moves.id"), nullable=True, comment="关联过账凭证 account_moves.id")
     notes = Column(Text, default="", comment="备注")
+    idempotency_key = Column(String(120), nullable=True,
+                             comment="业务幂等键（#165）；同账本唯一，HTTP 重发同一 key 返回首次结果，不产生第二张归集行与第二次出库")
     created_at = Column(DateTime, default=datetime.now)
 
     project = relationship("Project", back_populates="cost_entries")
@@ -888,6 +890,78 @@ class ProjectCostEntry(Base):
     __table_args__ = (
         Index("ix_project_cost_entries_account_project", "account_id", "project_id"),
         Index("ix_project_cost_entries_source", "source_type", "source_id"),
+        Index("uq_project_cost_entries_account_idempotency", "account_id", "idempotency_key",
+              unique=True, sqlite_where=text("idempotency_key IS NOT NULL")),
+    )
+
+
+class ProjectCostTransfer(Base):
+    """项目完工结转批次（#166 / ADR-0007 主链路时点 3）
+
+    一次结转 = 一个批次：借 6401 主营业务成本 / 贷 4001 生产成本，金额取该项目
+    未结转归集行合计；逐行关联的被结转归集行走 ProjectCostTransferItem 明细表。
+    「某行是否已结转」由本表 + 明细表表达（不给 ProjectCostEntry 加 transferred_* 字段）。
+    幂等复用 post_journal 的 source_model=project_transfer + source_id=本批次 ID；
+    红冲置 status=reversed（不删凭证/明细，审计轨迹靠新凭证 + log_op 保留，BR-8）。
+    """
+    __tablename__ = "project_cost_transfers"
+
+    id = Column(Integer, primary_key=True, index=True)
+    account_id = Column(Integer, ForeignKey("accounts.id"), nullable=False, index=True, comment="所属账本")
+    project_id = Column(Integer, ForeignKey("projects.id"), nullable=False, comment="结转的项目")
+    amount_l1 = Column(Numeric(12, 2), nullable=False,
+                       comment="[L1-外部] 结转金额（=本批次关联归集行金额之和，写库前逐分勾稽）",
+                       info={"tier": "L1", "source": "engine"})
+    entry_count = Column(Integer, nullable=False, default=0, comment="本批次结转的归集行数（勾稽/展示用）")
+    status = Column(String(20), nullable=False, default=ProjectCostTransferStatus.POSTED,
+                    comment="批次状态: posted 已结转 / reversed 已红冲（真相源 enums.ProjectCostTransferStatus）")
+    transfer_date = Column(Date, nullable=False, comment="结转业务日期（凭证日）")
+    voucher_ref = Column(Integer, ForeignKey("account_moves.id"), nullable=True, comment="正向结转凭证 account_moves.id")
+    notes = Column(Text, default="", comment="备注")
+    created_at = Column(DateTime, default=datetime.now)
+
+    account = relationship("Account", backref="cost_transfers")
+    project = relationship("Project", backref="cost_transfers")
+    items = relationship("ProjectCostTransferItem", back_populates="transfer",
+                         cascade="all, delete-orphan")
+
+    __table_args__ = (
+        Index("ix_project_cost_transfers_account_project", "account_id", "project_id"),
+        Index("ix_project_cost_transfers_account_status", "account_id", "status"),
+        CheckConstraint(
+            "status IN ('posted','reversed')",
+            name='ck_project_cost_transfer_status',
+        ),
+    )
+
+
+class ProjectCostTransferItem(Base):
+    """结转明细行：逐行关联被本次批次结转的归集行（#166）
+
+    「归集行已结转」= 存在一条指向它、且父批次 status='posted' 的明细行；
+    父批次被红冲（status='reversed'）后，本行不再计入"已结转"，对应归集行重新未结转。
+    amount_l1 是结转当时的行金额快照（真相源取归集行 amount_l1，不重算）。
+    """
+    __tablename__ = "project_cost_transfer_items"
+
+    id = Column(Integer, primary_key=True, index=True)
+    account_id = Column(Integer, ForeignKey("accounts.id"), nullable=False, index=True, comment="所属账本")
+    transfer_id = Column(Integer, ForeignKey("project_cost_transfers.id"), nullable=False, index=True,
+                         comment="所属结转批次")
+    project_cost_entry_id = Column(Integer, ForeignKey("project_cost_entries.id"), nullable=False, index=True,
+                                   comment="被结转的归集行")
+    amount_l1 = Column(Numeric(12, 2), nullable=False,
+                       comment="[L1-外部] 结转时的归集行金额快照",
+                       info={"tier": "L1", "source": "engine"})
+    created_at = Column(DateTime, default=datetime.now)
+
+    transfer = relationship("ProjectCostTransfer", back_populates="items")
+    cost_entry = relationship("ProjectCostEntry", backref="transfer_items")
+
+    __table_args__ = (
+        UniqueConstraint('transfer_id', 'project_cost_entry_id',
+                         name='uq_project_cost_transfer_item_entry'),
+        Index("ix_project_cost_transfer_items_account", "account_id"),
     )
 
 

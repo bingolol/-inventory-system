@@ -180,6 +180,12 @@ class ErrorCode(str, Enum):
     PROJECT_LABOR_ENGAGEMENT_INVALID = "PROJECT_LABOR_ENGAGEMENT_INVALID"
     PROJECT_LABOR_WITHHOLDING_INVALID = "PROJECT_LABOR_WITHHOLDING_INVALID"
     PROJECT_ISSUE_PRODUCT_INVALID = "PROJECT_ISSUE_PRODUCT_INVALID"
+    # 项目完工结转 (9.6xxx，#166)
+    PROJECT_TRANSFER_NOT_FOUND = "PROJECT_TRANSFER_NOT_FOUND"
+    PROJECT_TRANSFER_NOTHING_TO_TRANSFER = "PROJECT_TRANSFER_NOTHING_TO_TRANSFER"
+    PROJECT_TRANSFER_ENTRY_ALREADY_CLOSED = "PROJECT_TRANSFER_ENTRY_ALREADY_CLOSED"
+    PROJECT_TRANSFER_ENTRY_INVALID = "PROJECT_TRANSFER_ENTRY_INVALID"
+    PROJECT_TRANSFER_LEDGER_MISMATCH = "PROJECT_TRANSFER_LEDGER_MISMATCH"
 
     # 会计准则违规 (10xxx)
     RULE_VIOLATION = "RULE_VIOLATION"
@@ -608,6 +614,31 @@ ERROR_REGISTRY: dict[ErrorCode, tuple[int, ActionType, str, str]] = {
         422, ActionType.USER_INPUT,
         "项目领用的商品“{product_name}”不参与库存核算（{reason_label}），不能走领用出库",
         "STOP_RETRYING. 硬件领用必须有数量账与移动加权成本；服务类/非追踪商品请直接挂外包或人工归集行，不要伪造出库。"
+    ),
+    ErrorCode.PROJECT_TRANSFER_NOT_FOUND: (
+        404, ActionType.NONE,
+        "结转批次不存在: transfer_id={transfer_id}",
+        "STOP_RETRYING. 结转批次不存在，请先核对批次 ID，不要跨账本引用或自行新建冲红对象。"
+    ),
+    ErrorCode.PROJECT_TRANSFER_NOTHING_TO_TRANSFER: (
+        409, ActionType.NONE,
+        "项目“{project_name}”没有可结转的未结转归集成本（可能已全部结转或尚未归集）",
+        "STOP_RETRYING. 结转只消费未结转归集行；没有未结转行时不得凭空生成结转凭证，请先核对是否重复提交或归集行缺失。"
+    ),
+    ErrorCode.PROJECT_TRANSFER_ENTRY_ALREADY_CLOSED: (
+        409, ActionType.NONE,
+        "归集行 #{entry_id} 已被结转批次 #{transfer_id} 结转，不能重复结转",
+        "STOP_RETRYING. 一行归集成本只能被一个有效批次结转一次；如需重结请先红冲原批次（保留审计轨迹），不要重复过账。"
+    ),
+    ErrorCode.PROJECT_TRANSFER_ENTRY_INVALID: (
+        422, ActionType.USER_INPUT,
+        "结转请求中的归集行 ID={entry_id} 不属于项目“{project_name}”或不在本账本",
+        "STOP_RETRYING. 勾选结转行必须属于同一项目与本账本；不要跨项目混选或引用他账归集行。"
+    ),
+    ErrorCode.PROJECT_TRANSFER_LEDGER_MISMATCH: (
+        422, ActionType.USER_INPUT,
+        "结转金额 {transfer_amount} 与未结转归集行合计 {ledger_amount} 不一致，写库前勾稽拒绝",
+        "STOP_RETRYING. 结转凭证金额必须逐分等于本批次关联归集行金额之和；不一致说明勾选与台账脱节，请核对后再结转，不得强行过账。"
     ),
 
     # 发票关联单据
