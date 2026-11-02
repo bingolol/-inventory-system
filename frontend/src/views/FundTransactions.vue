@@ -78,7 +78,7 @@
             <el-option v-for="opt in entityTypeOptions" :key="opt.value" :label="opt.label" :value="opt.value" />
           </el-select></FormField>
           <FormField v-if="mode==='receipt'" label="客户（筛选）" label-width="80px">
-            <el-select v-model="customerFilter" filterable clearable style="width:100%" placeholder="选客户后只显示其未结清销售单" @change="onCustomerFilterChange">
+            <el-select v-model="customerFilter" filterable clearable style="width:100%" placeholder="选客户后只显示其待收销售单（未收款与部分收款）" @change="onCustomerFilterChange">
               <el-option v-for="c in customers" :key="c.id" :label="c.name" :value="c.name" />
             </el-select>
           </FormField>
@@ -172,10 +172,12 @@ import { useAccountAwareData } from '../composables/useAccountAwareData'
 import { useCrudDialog } from '../composables/useCrudDialog'
 import { usePagination } from '../composables/usePagination'
 import { useBankAccounts } from '../composables/useBankAccounts'
+import { useEnumsStore } from '../stores/enums'
 import { handleError } from '../utils/errorHandler'
 import { nowLocal } from '../utils/date'
 
 const route = useRoute()
+const enumsStore = useEnumsStore()
 const mode = ref(route.query.tab === 'payment' ? 'payment' : 'receipt')
 const paymentRequestId = ref('')
 const items = ref([])
@@ -411,14 +413,25 @@ const loadReferences = async () => {
   loadBankAccounts()
 }
 
-// A3 收款找单：选客户后由后端过滤其未结清销售单（避免 200 条截断漏单）
+// #179 待收子集（未收款 + 部分收款）：取值经 /api/enums 来自 enums.py 真相源，
+// 这里不散写状态字面量清单（护栏 G-33 的判据正好会拦住注释里的抄本）。
+const pendingReceiptStatuses = computed(() => enumsStore.getValues('pending_receipt_payment_status'))
+
+// A3 收款找单：选客户后由后端过滤其待收销售单（未收 + 部分收款，避免 200 条截断漏单）
 async function loadSaleReferences(customerName) {
+  if (!pendingReceiptStatuses.value.length) await enumsStore.fetchEnums()
+  const statuses = pendingReceiptStatuses.value.join(',')
   const params = customerName
-    ? { limit: 200, status: 'completed', customer_name: customerName, payment_status: 'unpaid' }
+    ? { limit: 200, status: 'completed', customer_name: customerName, payment_status: statuses }
     : { limit: 200, status: 'completed' }
   const r = await ordersApi.getSales(params)
-  saleReferences.value = (r?.items || []).filter(o => o.payment_status === 'unpaid')
-    .map(o => ({ id: o.id, key: `sale-${o.id}`, label: `${o.order_no} - ¥${o.total_price}` }))
+  saleReferences.value = (r?.items || []).filter(o => pendingReceiptStatuses.value.includes(o.payment_status))
+    .map(o => ({
+      id: o.id,
+      key: `sale-${o.id}`,
+      // 状态只显示中文标签（ENUM_LABELS.payment_status）：partial 不外泄成英文内部标识
+      label: `${o.order_no} - ¥${o.total_price}（${enumsStore.getLabel('payment_status', o.payment_status)}）`
+    }))
 }
 
 async function onCustomerFilterChange(name) {

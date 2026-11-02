@@ -31,6 +31,8 @@ import receiptsApi from '../../src/api/receipts'
 import ordersApi from '../../src/api/orders'
 import expensesApi from '../../src/api/expenses'
 import bankAccountsApi from '../../src/api/bankAccounts'
+import partnersApi from '../../src/api/partners'
+import { useEnumsStore } from '../../src/stores/enums'
 import { getDeclarationStatus } from '../../src/api/taxDeclaration'
 
 const stubs = {
@@ -361,5 +363,79 @@ describe('资金流水合计卡（#180）', () => {
     expect(text).toContain('本月收款=—')
     expect(text).toContain('收款合计=—')
     expect(text).not.toContain('15.00')
+  })
+})
+
+describe('收款参考的待收集合（#179 续收）', () => {
+  // 待收子集（未收款 + 部分收款）由 /api/enums 下发；前端不抄 ['unpaid','partial'] 字面量。
+  const ENUM_PAYLOAD = {
+    values: {
+      payment_status: ['paid', 'unpaid', 'pending', 'partial'],
+      pending_receipt_payment_status: ['unpaid', 'partial']
+    },
+    labels: {
+      payment_status: { paid: '已支付', unpaid: '未支付', pending: '待确认', partial: '部分支付' }
+    }
+  }
+
+  async function openReceiptDialog() {
+    const pinia = createPinia()
+    const enumsStore = useEnumsStore(pinia)
+    enumsStore.enums = ENUM_PAYLOAD
+    enumsStore.loaded = true
+    enumsStore.loadedAccountId = ''
+    const router = createRouter({
+      history: createMemoryHistory(),
+      routes: [{ path: '/fund-transactions', component: FundTransactions }]
+    })
+    await router.push('/fund-transactions')
+    const wrapper = mount(FundTransactions, {
+      global: { plugins: [pinia, router], stubs, directives: { loading: {} } }
+    })
+    await flushPromises()
+    await wrapper.findAll('button').find(button => button.text().includes('新增收款')).trigger('click')
+    await flushPromises()
+    return wrapper
+  }
+
+  beforeEach(() => {
+    partnersApi.getCustomers.mockResolvedValue({ items: [{ id: 7, name: '虚构待收客户甲' }] })
+    ordersApi.getSales.mockResolvedValue({
+      items: [
+        { id: 11, order_no: 'SO-PARTIAL', total_price: '2345.67', payment_status: 'partial' },
+        { id: 12, order_no: 'SO-PAID', total_price: '2345.67', payment_status: 'paid' },
+        { id: 13, order_no: 'SO-UNPAID', total_price: '88.00', payment_status: 'unpaid' }
+      ]
+    })
+  })
+
+  it('按客户筛时把待收子集传给后端，部分收款的单仍在收款参考里', async () => {
+    const wrapper = await openReceiptDialog()
+    await fieldByLabel(wrapper, '客户（筛选）').find('select').setValue('虚构待收客户甲')
+    await flushPromises()
+
+    expect(ordersApi.getSales).toHaveBeenLastCalledWith(expect.objectContaining({
+      customer_name: '虚构待收客户甲',
+      payment_status: 'unpaid,partial'
+    }))
+
+    const related = fieldByLabel(wrapper, '关联单据').text()
+    expect(related).toContain('SO-PARTIAL')
+    expect(related).toContain('SO-UNPAID')
+    expect(related).not.toContain('SO-PAID')
+    wrapper.unmount()
+  })
+
+  it('收款参考显示枚举中文标签，不显示 partial 这类英文内部标识', async () => {
+    const wrapper = await openReceiptDialog()
+    await fieldByLabel(wrapper, '客户（筛选）').find('select').setValue('虚构待收客户甲')
+    await flushPromises()
+
+    const related = fieldByLabel(wrapper, '关联单据').text()
+    expect(related).toContain('部分支付')
+    expect(related).toContain('未支付')
+    expect(related).not.toContain('partial')
+    expect(related).not.toContain('unpaid')
+    wrapper.unmount()
   })
 })
