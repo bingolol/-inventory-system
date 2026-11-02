@@ -41,7 +41,8 @@ def _period_of(value) -> str:
         except ValueError as error:
             raise BusinessError(code=ErrorCode.VALIDATION_ERROR,
                                 data={"details": f"期间必须为 YYYY-MM：{value}"}) from error
-    return datetime.now().strftime("%Y-%m")
+    raise BusinessError(code=ErrorCode.VALIDATION_ERROR,
+                        data={"details": f"期间必须为 YYYY-MM：{value}"})
 
 
 def _as_date(value) -> date:
@@ -138,9 +139,13 @@ def ensure_effective_date_not_future(effective: date, *, field_label: str,
     """生效日期统一判定：未来生效日一律拒绝（VALIDATION_ERROR）。
 
     建账基线（schema 入口）、登记变更、更正记录共用这一判定与错误形态；
-    调用方不得自带 `> today()` 比较另写一套。
+    “今天”只从 policy/business_date 的测试时钟入口取，调用方不得自带
+    `> date.today()` 比较另写一套。
     """
-    if effective > date.today():
+    # policy 包的 __init__ 会反向导入本模块，只能在调用时局部导入以避开循环引用。
+    from policy.business_date import is_future_business_date
+
+    if is_future_business_date(effective):
         raise BusinessError(
             code=ErrorCode.VALIDATION_ERROR,
             data={"details": f"{field_label}不能晚于今天；请在生效日当天或之后{action}"},
@@ -203,6 +208,10 @@ def record_initial_history(db: Session, account, taxpayer_type: Optional[str] = 
     if existing:
         return existing
     effective = _initial_date(account, effective_period, effective_date)
+    # 初始身份生效日与变更/更正共用同一未来日判定：基线晚于今天会把整本账
+    # 落进 before_baseline，这里显式拒绝而不是留到解析时报“早于基线”。
+    ensure_effective_date_not_future(
+        effective, field_label="初始身份生效日期", action="建账")
     chosen_type = taxpayer_type or account.taxpayer_type_l3
     if chosen_type not in _IDENTITY_TYPES:
         raise BusinessError(

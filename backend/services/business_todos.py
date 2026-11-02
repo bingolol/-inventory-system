@@ -2,7 +2,7 @@
 import hashlib
 import json
 import logging
-from datetime import date
+from datetime import date, datetime
 from decimal import Decimal
 
 import models
@@ -18,7 +18,7 @@ from errors import BusinessError, ErrorCode
 from utils import Q2
 from utils.period import parse_period_bounds, period_bounds
 from account_codes import ACCOUNTS_PAYABLE, ACCOUNTS_RECEIVABLE, OTHER_RECEIVABLES
-from enums import IntakeStatus
+from enums import IntakeStatus, OrderStatus
 from operation_result import EntityType
 
 
@@ -223,6 +223,44 @@ def _reports(db, account_id, as_of):
     return tasks
 
 
+def _suspended_orders(db, account_id, as_of):
+    """未来日期挂起单据（#83）：到期未确认和未到期都列出，避免长期无人处理。
+
+    挂起单据不进库存/凭证，也不会出现在报表里；若只靠报表巡检就会永久漏看，
+    因此这里按订单状态直接枚举。到期后提示确认，未到期提示尚未生效。
+    """
+    tasks = []
+    sources = (
+        (models.SaleOrder, EntityType.SALE_ORDER.value, "sale_date_l1", "销售单", "/sales"),
+        (models.PurchaseOrder, EntityType.PURCHASE_ORDER.value, "purchase_date_l1", "采购单", "/purchases"),
+    )
+    for model, kind, date_field, label, route in sources:
+        rows = db.query(model).filter(
+            model.account_id == account_id,
+            model.status == OrderStatus.SUSPENDED,
+        ).all()
+        for order in rows:
+            raw_date = getattr(order, date_field)
+            day = raw_date.date() if isinstance(raw_date, datetime) else raw_date
+            due = day <= as_of
+            reason = (
+                f"业务日期 {day.isoformat()} 已到期，尚未确认入账；"
+                "确认后转入已完成并补记库存与凭证"
+                if due else
+                f"业务日期 {day.isoformat()} 为未来日期，单据挂起不参与本期出数；到期后需人工确认"
+            )
+            tasks.append(_task(
+                f"suspended:{kind}:{order.id}", "suspended_order",
+                f"{label} {order.order_no} · 挂起待确认", reason, route,
+                {"order_id": order.id, "order_type": kind, "status": order.status,
+                 "business_date": day.isoformat(), "due": due,
+                 "total_price": str(order.total_price_l1)},
+                day, day,
+                status="pending_execution" if due else "pending_confirmation",
+            ))
+    return tasks
+
+
 def _identity(db, account_id, as_of):
     """身份不可判定时给出补录待办；不用账本当前身份顶替历史身份。"""
     from services.taxpayer_history import resolve_identity_record
@@ -261,7 +299,8 @@ def list_business_todos(db, account_id, as_of):
     """任何来源失败时整体明确失败，避免把部分清单冒充全部完成。"""
     try:
         tasks = [task for reader in (_identity, _intakes, _depreciation, _settlements, _invoices,
-                                     _declared_unpaid, _suspicious_inventory, _reports)
+                                     _declared_unpaid, _suspicious_inventory, _suspended_orders,
+                                     _reports)
                  for task in reader(db, account_id, as_of)]
         decisions = db.query(TodoDecision).filter_by(account_id=account_id).order_by(TodoDecision.id).all()
         by_key = {}

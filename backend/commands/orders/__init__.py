@@ -18,6 +18,7 @@ from ._order import (
     UpdateOrderItems,
     UpdateOrderFields,
     RestoreOrder,
+    ConfirmSuspendedOrder,
 )
 
 # 发票专有命令
@@ -39,6 +40,7 @@ __all__ = [
     "UpdateOrderItems",
     "UpdateOrderFields",
     "RestoreOrder",
+    "ConfirmSuspendedOrder",
     # 发票命令
     "CreateInvoice",
     "UpdateInvoice",

@@ -36,6 +36,9 @@ def handle_sale_order_created_inventory(
     *, db, account_id, operator, order, deduct_inventory=True, **kwargs
 ):
     """销售单创建：库存出库并回写 unit_cost"""
+    if order.status == OrderStatus.SUSPENDED:
+        # #83：未来日期挂起单据不进库存；到期确认后会再次触发本事件。
+        return
     if not deduct_inventory:
         for item in order.items:
             item.set_calculated_cost(Decimal("0"))
@@ -62,6 +65,8 @@ def handle_sale_order_created_inventory(
 @on("sale_order.created", priority=PRIORITY_FINANCE)
 def handle_sale_order_created_finance(*, db, account_id, order, **kwargs):
     """销售单创建：生成销售凭证"""
+    if order.status == OrderStatus.SUSPENDED:
+        return
     FinanceEngine(db, account_id).record_sale(order)
 
 
@@ -74,6 +79,9 @@ def handle_purchase_order_created_inventory(
     *, db, account_id, operator, order, **kwargs
 ):
     """采购单创建：库存入库（成本口径与采购凭证一致）"""
+    if order.status == OrderStatus.SUSPENDED:
+        # #83：未来日期挂起单据不入库；到期确认后会再次触发本事件。
+        return
     eng = InventoryEngine(db)
     finance = FinanceEngine(db, account_id)
     _, costs = finance.purchase_cost_basis(order)
@@ -101,6 +109,8 @@ def handle_purchase_order_created_inventory(
 @on("purchase_order.created", priority=PRIORITY_FINANCE)
 def handle_purchase_order_created_finance(*, db, account_id, order, **kwargs):
     """采购单创建：生成采购凭证"""
+    if order.status == OrderStatus.SUSPENDED:
+        return
     FinanceEngine(db, account_id).record_purchase(order)
 
 

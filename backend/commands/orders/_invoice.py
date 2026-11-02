@@ -13,7 +13,7 @@ from typing import Any, Optional, List
 import models
 from domain.line_tax import resolve_line_tax
 from domain.purchase_purpose import resolve_inventory_account_code
-from enums import InvoiceDirection, InvoiceType, PaymentMethod
+from enums import InvoiceDirection, InvoiceType, OrderStatus, PaymentMethod
 from utils import to_decimal, Q2
 from utils.price import without_tax_from, line_amount_from
 from errors import BusinessError, ErrorCode
@@ -323,6 +323,18 @@ class CreateInvoiceHandler(CommandHandler):
                 db_invoice.related_order_type = EntityType.PURCHASE_ORDER.value
                 db_invoice.related_order_id = purchase_order.id
                 if cmd.payment_method == PaymentMethod.PRIVATE_ADVANCE:
+                    if purchase_order.status == OrderStatus.SUSPENDED:
+                        # #83：挂起单据没有采购凭证，垫付明细无法基于凭证生成；
+                        # 明确拒绝而不是静默跳过或改日期，避免留下无凭证的垫付记录。
+                        raise BusinessError(
+                            code=ErrorCode.VALIDATION_ERROR,
+                            data={"details": (
+                                f"个人垫付采购的业务日期 {purchase_order.purchase_date_l1:%Y-%m-%d} 是未来日期，"
+                                "单据会挂起且不生成采购凭证，垫付明细无法生成；"
+                                "请按实际采购/垫付日期录入，不要预填未来日期"
+                            ), "order_id": purchase_order.id},
+                            ai_instruction="STOP_RETRYING. 未来日期的个人垫付采购不能录入，请改用实际发生日期。",
+                        )
                     advance = create_linked_purchase_advance(
                         db, cmd.account_id, purchase_order,
                         advancer_name=cmd.advancer_name, advance_date=advance_date_value,
