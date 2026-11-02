@@ -793,6 +793,8 @@ class TestConcurrency:
             }, headers=HEADERS)
             assert resp.status_code in (200, 201), f"并发测试补货失败: {resp.text}"
             qty = get_stock(client, pid)
+        else:
+            assert qty >= 10, f"库存已足够：{qty}"
         assert qty >= 10, f"补货后库存仍不足 10：{qty}"
 
         # 尝试同时销售5个（发票驱动：小规模纳税人 tax_rate=0, tax_amount=0）

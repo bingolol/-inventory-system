@@ -16,11 +16,10 @@ from test_report_evidence import upload as upload_evidence, review_body
 def test_full_fictional_invoice_to_report_and_external_results(client, tmp_path):
     from mcp_server import tools
     h = make_headers(operator='user', account_id=get_account_id())
-    output = tmp_path
-    if os.environ.get('INVENTORY_ACCEPTANCE_EVIDENCE'):
-        output = Path(os.environ['INVENTORY_ACCEPTANCE_EVIDENCE']).resolve()
-        assert (output.parent / '.inventory-test-workspace.json').is_file()
-        output.mkdir(exist_ok=True)
+    evidence_dir = os.environ.get('INVENTORY_ACCEPTANCE_EVIDENCE')
+    output = Path(evidence_dir).resolve() if evidence_dir else tmp_path
+    assert not evidence_dir or (output.parent / '.inventory-test-workspace.json').is_file()
+    output.mkdir(exist_ok=True)
     evidence = []
     def record(case, operation, expected, actual):
         evidence.append({'case': case, 'operation': operation, 'expected': expected, 'actual': actual, 'result': 'passed'})
