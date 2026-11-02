@@ -64,6 +64,9 @@ class EntityType(str, Enum):
     INVENTORY_GAIN_APPROVED = "inventory_gain_approved"
     PROJECT = "project"
     PROJECT_COST_ENTRY = "project_cost_entry"
+    # 项目领用出库：StockMove.source_type 与凭证 source_model 的唯一取值（ADR-0007/#165）。
+    # 与销售出库（sale_order）互斥，是防双重结转护栏二的来源标记。
+    PROJECT_ISSUE = "project_issue"
 
 
 @dataclass

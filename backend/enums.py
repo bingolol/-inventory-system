@@ -1,4 +1,4 @@
-from account_codes import ACCOUNTS_PAYABLE, ADMINISTRATIVE_EXPENSES, CITY_CONSTRUCTION_TAX_PAYABLE, EDUCATION_SURCHARGE_PAYABLE, FIXED_ASSETS, GAIN_ACCOUNT_CODES, INCOME_TAX_PAYABLE, INTANGIBLE_ASSETS, INVENTORY_ACCOUNT_CODES, INVENTORY_GOODS, LOCAL_EDUCATION_SURCHARGE_PAYABLE, OTHER_RECEIVABLES, PAYROLL_PAYABLE, PRODUCTION_COST, RAW_MATERIALS, SELLING_EXPENSES, TAX_LATE_FEE_EXPENSE, VAT_SMALL_SCALE, VAT_UNPAID
+from account_codes import ACCOUNTS_PAYABLE, ADMINISTRATIVE_EXPENSES, BANK_DEPOSITS, CASH_ON_HAND, CITY_CONSTRUCTION_TAX_PAYABLE, EDUCATION_SURCHARGE_PAYABLE, FIXED_ASSETS, GAIN_ACCOUNT_CODES, INCOME_TAX_PAYABLE, INTANGIBLE_ASSETS, INVENTORY_ACCOUNT_CODES, INVENTORY_GOODS, LOCAL_EDUCATION_SURCHARGE_PAYABLE, OTHER_RECEIVABLES, PAYROLL_PAYABLE, PRODUCTION_COST, RAW_MATERIALS, SELLING_EXPENSES, TAX_LATE_FEE_EXPENSE, VAT_SMALL_SCALE, VAT_UNPAID
 from operation_result import EntityType
 # 枚举单一真相源：所有分类枚举在此定义，前后端共享
 
@@ -148,6 +148,32 @@ class ProjectCostEntryType:
     LABOR = "labor"                              # 直接人工（一次性临时工默认劳务费）
 
 
+class ProjectCostChannel:
+    """项目成本归集行（外包/人工）的贷方付款通道（ADR-0007/#165）
+
+    通道只决定贷方科目，不决定归集金额；归集金额一律取调用方给的 L1 外部值，
+    系统不判定税额起征点（税务口径以主管税务机关官方原文为准，BR-30 预留口径）。
+    `advance`（个人垫付）不在这里：那条线由 POST /api/personal-advances
+    自己过 借 4001/贷 2241 的凭证，归集行只引用它的凭证，不重复过账。
+    """
+    PAYABLE = "payable"        # 挂账：贷 2202 应付账款（无票付款挂行）
+    CASH = "cash"              # 现结：贷 1001 库存现金
+    BANK = "bank"              # 现结：贷 1002 银行存款（必填 bank_account_id）
+    PAYROLL = "payroll"        # 长期雇佣计提：贷 2211 应付职工薪酬
+
+
+class LaborEngagement:
+    """人工归集行的用工性质（业务事实，必须人工判定并记 business_fact_records）
+
+    系统不猜也不给默认值（ADR-0007/#165 拍板③）：一次性临时工默认按劳务费
+    （超起征点由调用方给代扣额，贷 222108）；只有长期、有考勤管理关系的雇佣
+    才走 2211 工资（代扣在发放环节，走既有付款链路）。判定依据随事实记录写入来源与证据。
+    取值同时是业务事实 labor_engagement 的合法值（schemas/business_fact.py 引用这里）。
+    """
+    ONE_OFF = "一次性劳务"      # 默认口径：劳务费，可代扣劳务报酬个税
+    LONG_TERM = "长期雇佣"      # 走 2211 应付职工薪酬计提
+
+
 # ── 派生：枚举值序列与校验正则 ──
 # schema pattern、MCP inputSchema、命令层校验、前端下拉都引用这里；
 # 在别处抄写值集合会被护栏 G-33 拦截（#139）。
@@ -179,6 +205,8 @@ ORDER_TYPE_VALUES = _enum_values(OrderType)
 PERSONAL_ADVANCE_STATUS_VALUES = _enum_values(PersonalAdvanceStatus)
 PROJECT_STATUS_VALUES = _enum_values(ProjectStatus)
 PROJECT_COST_ENTRY_TYPE_VALUES = _enum_values(ProjectCostEntryType)
+PROJECT_COST_CHANNEL_VALUES = _enum_values(ProjectCostChannel)
+LABOR_ENGAGEMENT_VALUES = _enum_values(LaborEngagement)
 
 ORDER_STATUS_PATTERN = _enum_pattern(ORDER_STATUS_VALUES)
 PAYMENT_STATUS_PATTERN = _enum_pattern(PAYMENT_STATUS_VALUES)
@@ -192,6 +220,8 @@ TRANSACTION_TYPE_PATTERN = _enum_pattern(TRANSACTION_TYPE_VALUES)
 PERSONAL_TRANSACTION_TYPE_PATTERN = _enum_pattern(PERSONAL_TRANSACTION_TYPES)
 PROJECT_STATUS_PATTERN = _enum_pattern(PROJECT_STATUS_VALUES)
 PROJECT_COST_ENTRY_TYPE_PATTERN = _enum_pattern(PROJECT_COST_ENTRY_TYPE_VALUES)
+PROJECT_COST_CHANNEL_PATTERN = _enum_pattern(PROJECT_COST_CHANNEL_VALUES)
+LABOR_ENGAGEMENT_PATTERN = _enum_pattern(LABOR_ENGAGEMENT_VALUES)
 
 # 红字发票变更类型：蓝票之外的三类，都必须关联原蓝票/原订单
 RED_INVOICE_CHANGE_TYPES = tuple(
@@ -241,6 +271,30 @@ PERSONAL_ADVANCE_DEBIT_ACCOUNTS = [
     EDUCATION_SURCHARGE_PAYABLE, LOCAL_EDUCATION_SURCHARGE_PAYABLE,                      # 教育费附加/地方教育附加
     OTHER_RECEIVABLES, TAX_LATE_FEE_EXPENSE,                          # 其他应收款(多缴税挂账)/营业外支出(滞纳金)
 ]
+
+
+# 项目成本归集行（外包/人工）的贷方通道科目——按 ProjectCostChannel 取值，
+# 不在调用点散写科目集合（ADR-0007/#165；护栏 G-31/G-33）。
+# 2241 其他应付款不在这里：个人垫付付外包/人工走 POST /api/personal-advances
+# （借方白名单已含 4001），那条线自己过 借 4001/贷 2241，归集行只引用其凭证，
+# 同一笔支出不得被过两遍。
+PROJECT_COST_CHANNEL_CREDIT_ACCOUNTS = {
+    ProjectCostChannel.PAYABLE: ACCOUNTS_PAYABLE,  # 无票付款挂账
+    ProjectCostChannel.CASH: CASH_ON_HAND,         # 现金现结
+    ProjectCostChannel.BANK: BANK_DEPOSITS,        # 银行现结（必填 bank_account_id）
+    ProjectCostChannel.PAYROLL: PAYROLL_PAYABLE,   # 长期雇佣计提工资（代扣在发放环节）
+}
+
+# 归集行禁止引用的来源单据（防双重结转护栏二，ADR-0007/#165）：
+#   sale_order / sale_order_reversal / sale_return —— 货物走销售线已由销售出库
+#   自动结转 6401，再挂项目同一笔成本就记两遍；
+#   expense —— 支出走费用线已进 6601/6602 等期间费用，同一单据只能走一条线（设计 §5.2 场景 2）。
+PROJECT_COST_FORBIDDEN_SOURCE_TYPES = (
+    EntityType.SALE_ORDER.value,
+    f"{EntityType.SALE_ORDER.value}_reversal",
+    EntityType.SALE_RETURN.value,
+    EntityType.EXPENSE.value,
+)
 
 
 # ── 中文标签映射（前端展示用）──
@@ -309,6 +363,16 @@ ENUM_LABELS = {
         ProjectCostEntryType.OUTSOURCE_SERVICES: "外包服务",
         ProjectCostEntryType.LABOR: "人工",
     },
+    "project_cost_channel": {
+        ProjectCostChannel.PAYABLE: "挂应付账款",
+        ProjectCostChannel.CASH: "现金支付",
+        ProjectCostChannel.BANK: "银行转账",
+        ProjectCostChannel.PAYROLL: "计提工资",
+    },
+    "labor_engagement": {
+        LaborEngagement.ONE_OFF: "一次性劳务",
+        LaborEngagement.LONG_TERM: "长期雇佣",
+    },
 }
 
 # ── 枚举导出映射（供 /api/enums 使用）──
@@ -340,4 +404,7 @@ ALL_ENUMS = {
     "inventory_account_codes": INVENTORY_ACCOUNT_CODES,
     "project_status": PROJECT_STATUS_VALUES,
     "project_cost_entry_type": PROJECT_COST_ENTRY_TYPE_VALUES,
+    "project_cost_channel": PROJECT_COST_CHANNEL_VALUES,
+    "labor_engagement": LABOR_ENGAGEMENT_VALUES,
+    "project_cost_credit_accounts": tuple(PROJECT_COST_CHANNEL_CREDIT_ACCOUNTS.values()),
 }

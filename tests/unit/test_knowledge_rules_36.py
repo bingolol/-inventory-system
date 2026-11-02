@@ -40,11 +40,11 @@ def knowledge_client(seeded):
 
 
 def test_catalog_counts_and_metadata(catalog):
-    assert len(catalog.rules) == 224
-    assert len(catalog.gaps) == 33
-    assert sum(1 for rule in catalog.rules if rule.domain == 'accounting') == 172
+    assert len(catalog.rules) == 225
+    assert len(catalog.gaps) == 32
+    assert sum(1 for rule in catalog.rules if rule.domain == 'accounting') == 173
     assert sum(1 for rule in catalog.rules if rule.domain == 'tax') == 52
-    assert sum(1 for rule in catalog.rules if rule.status == 'active') == 187
+    assert sum(1 for rule in catalog.rules if rule.status == 'active') == 188
     assert sum(1 for rule in catalog.rules if rule.status == 'superseded') == 36
     assert sum(1 for rule in catalog.rules if rule.status == 'retired') == 1
     assert {rule.rule_id for rule in catalog.rules
@@ -81,16 +81,32 @@ def test_acc_gl_6711_rule_is_a_versioned_chain(catalog):
     assert len(keys) == len(set(keys))
 
 
+def test_acc_gl_4001_rule_is_a_versioned_chain(catalog):
+    """4001 同号不同义让号（资本公积→生产成本）必须走版本链，不覆盖 v1 正文。"""
+    rules = sorted((rule for rule in catalog.rules if rule.rule_id == 'ACC-GL-4001'),
+                   key=lambda item: item.version)
+    assert [(rule.version, rule.status) for rule in rules] == [
+        (1, 'superseded'), (2, 'active')]
+    old, current = rules
+    assert (old.title, old.effective_from, old.effective_to) == (
+        '科目4001 资本公积', '2013-01-01', '2026-11-01')
+    assert old.learning_card is None
+    assert '生产成本' in current.title
+    assert '资本公积' not in current.title
+    assert (current.supersedes_version, current.effective_from) == (1, '2026-11-02')
+    assert current.learning_card
+
+
 def test_seed_is_idempotent_and_check_passes(db, catalog):
     first = apply_catalog(db, catalog)
     db.commit()
-    assert first['inserted'] == 224
-    assert first['gaps_inserted'] == 33
+    assert first['inserted'] == 225
+    assert first['gaps_inserted'] == 32
     second = apply_catalog(db, catalog)
     db.commit()
     assert second == {
-        'inserted': 0, 'updated': 0, 'unchanged': 224,
-        'gaps_inserted': 0, 'gaps_updated': 0, 'gaps_unchanged': 33,
+        'inserted': 0, 'updated': 0, 'unchanged': 225,
+        'gaps_inserted': 0, 'gaps_updated': 0, 'gaps_unchanged': 32,
         'gaps_deleted': 0,
     }
     assert check_catalog(db, catalog) == []
@@ -100,7 +116,7 @@ def test_seed_import_is_order_independent(db, catalog):
     reversed_catalog = Catalog(rules=list(reversed(catalog.rules)), gaps=catalog.gaps)
     counts = apply_catalog(db, reversed_catalog)
     db.commit()
-    assert counts['inserted'] == 224
+    assert counts['inserted'] == 225
     assert check_catalog(db, catalog) == []
     spec = next(rule for rule in catalog.rules if rule.supersedes_version is not None)
     current = db.query(KnowledgeRule).filter_by(
@@ -237,7 +253,7 @@ def test_apply_over_7be53352_baseline_versions_tax_sources(db, catalog):
         )
     assert len(baseline.rules) == 195
     assert sum(1 for rule in baseline.rules if rule.learning_card) == 20
-    assert len(baseline.gaps) == 36
+    assert len(baseline.gaps) == 35
 
     apply_catalog(db, baseline)
     db.commit()
@@ -248,12 +264,12 @@ def test_apply_over_7be53352_baseline_versions_tax_sources(db, catalog):
 
     counts = apply_catalog(db, catalog)
     db.commit()
-    assert counts['inserted'] == 29
+    assert counts['inserted'] == 30
     assert counts['updated'] == 164
     assert counts['unchanged'] == 31
     assert counts['gaps_inserted'] == 0
     assert counts['gaps_updated'] == 0
-    assert counts['gaps_unchanged'] == 33
+    assert counts['gaps_unchanged'] == 32
     assert counts['gaps_deleted'] == 3
     assert check_catalog(db, catalog) == []
 
@@ -271,8 +287,8 @@ def test_apply_over_7be53352_baseline_versions_tax_sources(db, catalog):
     again = apply_catalog(db, catalog)
     db.commit()
     assert again == {
-        'inserted': 0, 'updated': 0, 'unchanged': 224,
-        'gaps_inserted': 0, 'gaps_updated': 0, 'gaps_unchanged': 33,
+        'inserted': 0, 'updated': 0, 'unchanged': 225,
+        'gaps_inserted': 0, 'gaps_updated': 0, 'gaps_unchanged': 32,
         'gaps_deleted': 0,
     }
 
@@ -563,14 +579,14 @@ def test_ledger_rule_overrides_global(db, catalog):
 def test_coverage_counts_and_five_acceptance_rows(seeded):
     coverage = knowledge_service.coverage(seeded)
     assert coverage['summary'] == {
-        'total': 199, 'active': 166, 'gaps': 33, 'gap': 33, 'waived': 33,
+        'total': 199, 'active': 167, 'gaps': 32, 'gap': 32, 'waived': 32,
         'pending': 0, 'pending_rules': 3, 'pending_targets': 1,
         'missing': 0, 'conflicts': 0,
     }
     assert coverage['reports']['balance_sheet']['active'] == 33
     assert coverage['reports']['balance_sheet']['gaps'] == 20
     assert coverage['reports']['income_statement']['active'] == 25
-    assert coverage['accounts']['active'] == 65
+    assert coverage['accounts']['active'] == 66
     assert coverage['taxes']['active'] == 3
     assert coverage['business_scenes']['active'] == 3
     assert coverage['transaction_scenes']['active'] == 15
@@ -616,10 +632,10 @@ def test_api_rules_coverage_and_explicit_gap(knowledge_client):
     coverage = knowledge_client.get('/api/knowledge/coverage')
     assert coverage.status_code == 200
     assert coverage.json()['summary']['missing'] == 0
-    assert coverage.json()['summary']['active'] == 166
+    assert coverage.json()['summary']['active'] == 167
 
     gaps = knowledge_client.get('/api/knowledge/gaps')
-    assert gaps.json()['total'] == 33
+    assert gaps.json()['total'] == 32
     assert gaps.json()['summary']['pending_rules'] == 3
     assert gaps.json()['pending_rule_items'][0]['target_key'] == 'cit'
 
@@ -743,7 +759,7 @@ def test_pending_rules_are_visible_in_coverage(seeded):
 
 def test_gaps_exposes_pending_rule_items(seeded):
     result = knowledge_service.gaps(seeded)
-    assert result['total'] == 33
+    assert result['total'] == 32
     assert result['summary']['pending_rules'] == 3
     assert result['summary']['pending_targets'] == 1
     cit = next(item for item in result['pending_rule_items']

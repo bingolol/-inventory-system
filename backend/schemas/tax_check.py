@@ -47,6 +47,7 @@ class TaxCheckItem(BaseModel):
     basis: str
     period_start: str
     period_end: str
+    taxpayer_type: str = Field(description='本行所属身份段的纳税人类型；切换月按段各返回一组')
 
 
 class TaxCheckInvoiceLine(BaseModel):
@@ -55,6 +56,7 @@ class TaxCheckInvoiceLine(BaseModel):
     invoice_no: str | None
     issue_date: str
     invoice_type: str
+    taxpayer_type: str = Field(description='本票所属身份段的纳税人类型')
     amount_without_tax_exact: str
     tax_amount_exact: str
 
@@ -65,6 +67,24 @@ class TaxCheckInvoiceLine(BaseModel):
             raise ValueError(
                 f"发票方向“{value}”不合法，合法值：{legal_values_text(INVOICE_DIRECTION_VALUES)}")
         return value
+
+
+class TaxCheckSegment(BaseModel):
+    """切换月里的一个身份段：段区间、身份、该段发票/账面窗口、该段核对与发票明细。
+
+    与 #82 declaration-status 两段形态对齐：每段各自核对自己的销项/进项/账面余额，
+    账面窗口（book_period_*）= 该段窗口与核对月日历的交集，与发票窗口同基准；
+    未交增值税等累计余额取该段期末，口径差异由每行 basis 显式写明。
+    """
+    period: str = Field(description='该段的申报属期（YYYY-MM 或 YYYY-Qn）')
+    taxpayer_type: str
+    is_quarter: bool
+    invoice_period_start: str
+    invoice_period_end: str
+    book_period_start: str
+    book_period_end: str
+    checks: list[TaxCheckItem]
+    invoice_lines: list[TaxCheckInvoiceLine] = []
 
 
 class IncomeTaxSummary(BaseModel):
@@ -95,6 +115,7 @@ class TaxCheckResponse(BaseModel):
     period_start: str
     period_end: str
     declared_source: Literal['manual', 'snapshot'] = 'snapshot'
+    segments: list[TaxCheckSegment] = []
     checks: list[TaxCheckItem]
     invoice_lines: list[TaxCheckInvoiceLine] = []
     income_tax_summary: IncomeTaxSummary = IncomeTaxSummary()

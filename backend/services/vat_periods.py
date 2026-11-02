@@ -7,7 +7,7 @@ import models
 from enums import TaxpayerType
 from errors import BusinessError, ErrorCode
 from services.taxpayer_history import identity_segments
-from utils.period import vat_calendar_window
+from utils.period import month_start, next_month_start, vat_calendar_window
 
 _VAT_IDENTITY_TYPES = (TaxpayerType.SMALL_SCALE, TaxpayerType.GENERAL)
 
@@ -63,6 +63,35 @@ def resolve_vat_period(db: Session, account_id: int, period: str,
         "start_at": datetime.combine(range_start, datetime.min.time()),
         "end_at": datetime.combine(range_end_exclusive, datetime.min.time()),
     }
+
+
+def declaration_periods_for_window(db: Session, account_id: int,
+                                   start, end_exclusive) -> list[dict]:
+    """列出查询窗口（左闭右开日期）内已确认身份段适用的申报属期，按段返回。
+
+    与 #82 declaration-status 用同一套身份段解析：小规模段按季度、一般纳税人段
+    按月；每段区间取该属期的完整身份边界（resolve_vat_period），不是窗口交集。
+    属期多次切换无法用单一区间覆盖时由 resolve_vat_period 明确报错，不合并两段。
+    """
+    account = db.query(models.Account).filter(models.Account.id == account_id).first()
+    if not account:
+        raise BusinessError(code=ErrorCode.ACCOUNT_NOT_FOUND,
+                            data={"account_id": account_id})
+    labels: list[str] = []
+    for segment_start, segment_end, taxpayer_type, _record in identity_segments(
+            db, account, start, end_exclusive):
+        if taxpayer_type == TaxpayerType.SMALL_SCALE:
+            labels.append(f"{segment_start.year}-Q{(segment_start.month - 1) // 3 + 1}")
+            continue
+        cursor = month_start(segment_start)
+        while cursor < segment_end:
+            labels.append(f"{cursor.year}-{cursor.month:02d}")
+            cursor = next_month_start(cursor)
+    periods: dict[str, dict] = {}
+    for label in dict.fromkeys(labels):
+        periods[label] = resolve_vat_period(db, account_id, label)
+    return sorted(periods.values(),
+                  key=lambda item: (item["period_start"], item["period"]))
 
 
 def is_legacy_period(db: Session, account_id: int, declaration) -> bool | None:

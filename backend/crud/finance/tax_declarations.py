@@ -322,6 +322,16 @@ def load_declared_values(db: Session, account_id: int, period: str) -> dict:
     建议值仍经 declaration_status（derive_tax_status.suggested_amount）并列可见。
     """
     vat_period, income_period = resolve_declaration_periods(db, account_id, period)
+    return load_declared_values_for(db, account_id, vat_period, income_period)
+
+
+def load_declared_values_for(db: Session, account_id: int,
+                             vat_period: str, income_period: str) -> dict:
+    """按显式申报属期装载外部申报值（供分段核对逐段取各自的快照）。
+
+    与 load_declared_values 同一双轨口径，只是属期由调用方（身份段）指定，
+    不再按月末身份二选一；缺失的键不返回，交给核对引擎记为 no_data。
+    """
     declared = {}
 
     vat = db.query(VATDeclaration).filter(
