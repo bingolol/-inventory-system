@@ -114,7 +114,7 @@ def test_seed_copies_learning_card_and_stays_idempotent(db, catalog):
 
     counts = apply_catalog(db, catalog)
     db.commit()
-    assert counts['unchanged'] == 223
+    assert counts['unchanged'] == 224
     assert counts['updated'] == 0
     assert check_catalog(db, catalog) == []
 

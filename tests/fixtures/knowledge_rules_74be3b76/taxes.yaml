@@ -1,0 +1,2300 @@
+rules:
+- rule_id: TAX-VAT-001
+  version: 1
+  domain: tax
+  scope: global
+  title: 小规模纳税人法定征收率3%（2009—2025）
+  body: 2009—2025年，小规模纳税人销售货物、提供劳务的法定征收率为3%，依据《增值税暂行条例》第十二条。1%是2023—2025年的减征政策，不是法定征收率；判断税率时必须先看所属期和交易类型。
+  conditions:
+    taxpayer_type: small_scale
+    policy_fact_keys:
+    - VAT_SMALL_SCALE_SYNDICATED_RATE
+  effective_from: '2009-01-01'
+  status: superseded
+  verification_status: verified
+  verification_note: ''
+  examples:
+  - 2015年小规模纳税人销售货物，法定征收率3%。
+  common_errors:
+  - 把3%法定征收率和1%减征混为一谈
+  sources:
+  - source_type: regulation
+    title: 《中华人民共和国增值税暂行条例》第十二条
+    document_no: 国务院令第538号
+    url: https://www.gov.cn/zhengce/2008-11/14/content_2602522.htm
+    publish_date: '2008-11-14'
+    review_date: '2026-10-27'
+    excerpt: 第十二条 小规模纳税人增值税征收率为3%
+    is_primary: true
+  links:
+  - target_type: tax_type
+    target_key: vat
+  - target_type: business_scene
+    target_key: small_scale
+  effective_to: '2025-12-31'
+- rule_id: TAX-VAT-001
+  version: 2
+  domain: tax
+  scope: global
+  title: 小规模纳税人法定征收率3%（2026年起）
+  body: 2026年起，小规模纳税人销售货物、提供劳务的法定征收率为3%，依据《增值税法》第十一条。1%是2026—2027年的减征政策，不是法定征收率；判断税率时必须先看所属期和交易类型。
+  conditions:
+    taxpayer_type: small_scale
+    policy_fact_keys:
+    - VAT_SMALL_SCALE_SYNDICATED_RATE
+  effective_from: '2026-01-01'
+  supersedes_version: 1
+  status: superseded
+  verification_status: verified
+  verification_note: ''
+  examples:
+  - 2026年小规模纳税人销售货物，法定征收率3%。
+  common_errors:
+  - 把3%法定征收率和1%减征混为一谈
+  sources:
+  - source_type: law
+    title: 《中华人民共和国增值税法》第十一条
+    document_no: ''
+    url: https://fgk.chinatax.gov.cn/zcfgk/c100009/c5237365/content.html
+    publish_date: '2024-12-25'
+    review_date: '2026-10-27'
+    excerpt: 第十一条 小规模纳税人征收率为3%
+    is_primary: true
+  links:
+  - target_type: tax_type
+    target_key: vat
+  - target_type: business_scene
+    target_key: small_scale
+  effective_to: '2026-10-28'
+- rule_id: TAX-VAT-001
+  version: 3
+  domain: tax
+  scope: global
+  title: 小规模纳税人法定征收率3%（2026年起）
+  body: 2026年起，小规模纳税人销售货物、提供劳务的法定征收率为3%，依据《增值税法》第十一条。1%是2026—2027年的减征政策，不是法定征收率；判断税率时必须先看所属期和交易类型。
+  conditions:
+    taxpayer_type: small_scale
+    policy_fact_keys:
+    - VAT_SMALL_SCALE_SYNDICATED_RATE
+  effective_from: '2026-10-29'
+  supersedes_version: 2
+  status: active
+  verification_status: verified
+  verification_note: ''
+  examples:
+  - 2026年小规模纳税人销售货物，法定征收率3%。
+  common_errors:
+  - 把3%法定征收率和1%减征混为一谈
+  learning_card:
+    definition: 2026年起，小规模纳税人销售货物、提供劳务的法定征收率为3%；1%是2026—2027年的减征政策，不是法定征收率。
+    judge_points: 先看所属期和交易类型；法定征收率按3%，具体交易是否减按1%另按减征规则判断；销项税额按含税销售额÷（1+实际征收率）×实际征收率换算。
+    common_errors:
+    - 把3%法定征收率和1%减征混为一谈
+    impact: 征收率选错会算错销项税额；价税分离错误会连带影响收入或成本的不含税金额和增值税申报数据。
+  sources:
+  - source_type: law
+    title: 《中华人民共和国增值税法》第十一条
+    document_no: 中华人民共和国主席令第四十一号
+    url: https://fgk.chinatax.gov.cn/zcfgk/c100009/c5237365/content.html
+    publish_date: '2024-12-25'
+    review_date: '2026-10-29'
+    excerpt: 第十一条 小规模纳税人征收率为3%
+    is_primary: true
+  links:
+  - target_type: tax_type
+    target_key: vat
+  - target_type: business_scene
+    target_key: small_scale
+- rule_id: TAX-VAT-002
+  version: 1
+  domain: tax
+  scope: global
+  title: 小规模2023—2025起征点（30万元含本数）
+  body: 2023—2025年，小规模纳税人季度不含税销售额不超过30万元（含本数）免征增值税；超过30万元的，全部销售额计税，不是只对超出部分计税。专票按被选择的交易/金额放弃免税或减税，其他交易继续享受原优惠。
+  conditions:
+    taxpayer_type: small_scale
+    policy_period: 2023-2025
+    policy_fact_keys:
+    - SMALL_SCALE_VAT_POLICY_2023_2025
+  effective_from: '2023-01-01'
+  status: superseded
+  verification_status: verified
+  verification_note: ''
+  examples:
+  - 2024年季度不含税销售额30万元：不超过30万元（含本数），免征。
+  - 2024年季度不含税销售额30.01万元：超过30万元，全部销售额计税。
+  common_errors:
+  - 只对超过30万元的部分计税
+  - 把2026年“正好30万元全额计税”套到2023—2025年
+  sources:
+  - source_type: regulation
+    title: 财政部 税务总局公告2023年第19号
+    document_no: 财政部 税务总局公告2023年第19号
+    url: https://fgk.chinatax.gov.cn/zcfgk/c102416/c5210457/content.html
+    publish_date: '2023-08-01'
+    review_date: '2026-10-27'
+    excerpt: 2023年第1号第一条；2023年第19号第一条；税务总局2023年第1号
+    is_primary: true
+  - source_type: regulation
+    title: 财政部 税务总局公告2023年第1号
+    document_no: 财政部 税务总局公告2023年第1号
+    url: https://fgk.chinatax.gov.cn/zcfgk/c102416/c5201984/content.html
+    publish_date: '2023-01-09'
+    review_date: '2026-10-27'
+    excerpt: 2023年第1号第一条；2023年第19号第一条；税务总局2023年第1号
+    is_primary: false
+  - source_type: regulation
+    title: 国家税务总局公告2023年第1号
+    document_no: 国家税务总局公告2023年第1号
+    url: https://fgk.chinatax.gov.cn/zcfgk/c100012/c5196798/content.html
+    publish_date: '2023-01-09'
+    review_date: '2026-10-27'
+    excerpt: 2023年第1号第一条；2023年第19号第一条；税务总局2023年第1号
+    is_primary: false
+  links:
+  - target_type: tax_type
+    target_key: vat
+  - target_type: business_scene
+    target_key: small_scale
+  effective_to: '2025-12-31'
+- rule_id: TAX-VAT-002
+  version: 2
+  domain: tax
+  scope: global
+  title: 小规模2026—2027起征点（未达到30万元免征）
+  body: 2026—2027年，小规模纳税人季度不含税销售额未达到30万元免征增值税；正好30万元属于达到起征点，全部销售额计税，不是只对超出部分计税。专票按被选择的交易/金额放弃免税或减税，其他交易继续享受原优惠。
+  conditions:
+    taxpayer_type: small_scale
+    policy_period: 2026-2027
+    policy_fact_keys:
+    - SMALL_SCALE_VAT_POLICY_2026_2027
+  effective_from: '2026-01-01'
+  effective_to: '2026-10-28'
+  supersedes_version: 1
+  status: superseded
+  verification_status: verified
+  verification_note: ''
+  examples:
+  - 2026年季度不含税销售额29.99万元：未达到30万元，免征。
+  - 2026年季度不含税销售额30万元：正好达到起征点，全部销售额计税。
+  common_errors:
+  - 把正好30万元当作免征（2026年起不正确）
+  - 只对超过30万元的部分计税
+  sources:
+  - source_type: law
+    title: 《中华人民共和国增值税法》
+    document_no: ''
+    url: https://fgk.chinatax.gov.cn/zcfgk/c100009/c5237365/content.html
+    publish_date: '2024-12-25'
+    review_date: '2026-10-27'
+    excerpt: 《增值税法》第二十三条；2026年第10号；2026年第4号
+    is_primary: false
+  - source_type: regulation
+    title: 财政部 税务总局公告2026年第10号
+    document_no: 财政部 税务总局公告2026年第10号
+    url: https://fgk.chinatax.gov.cn/zcfgk/c102416/c5247434/content.html
+    publish_date: '2026-01-30'
+    review_date: '2026-10-27'
+    excerpt: 《增值税法》第二十三条；2026年第10号；2026年第4号
+    is_primary: true
+  - source_type: regulation
+    title: 国家税务总局公告2026年第4号
+    document_no: 国家税务总局公告2026年第4号
+    url: https://fgk.chinatax.gov.cn/zcfgk/c100012/c5247426/content.html
+    publish_date: '2026-01-30'
+    review_date: '2026-10-27'
+    excerpt: 《增值税法》第二十三条；2026年第10号；2026年第4号
+    is_primary: false
+  links:
+  - target_type: tax_type
+    target_key: vat
+  - target_type: business_scene
+    target_key: small_scale
+- rule_id: TAX-VAT-002
+  version: 3
+  domain: tax
+  scope: global
+  title: 小规模2026—2027起征点（未达到30万元免征）
+  body: 2026—2027年，小规模纳税人季度不含税销售额未达到30万元免征增值税；正好30万元属于达到起征点，全部销售额计税，不是只对超出部分计税。专票按被选择的交易/金额放弃免税或减税，其他交易继续享受原优惠。
+  conditions:
+    taxpayer_type: small_scale
+    policy_period: 2026-2027
+    policy_fact_keys:
+    - SMALL_SCALE_VAT_POLICY_2026_2027
+  effective_from: '2026-10-29'
+  effective_to: '2027-12-31'
+  supersedes_version: 2
+  status: active
+  verification_status: verified
+  verification_note: ''
+  examples:
+  - 2026年季度不含税销售额29.99万元：未达到30万元，免征。
+  - 2026年季度不含税销售额30万元：正好达到起征点，全部销售额计税。
+  common_errors:
+  - 把正好30万元当作免征（2026年起不正确）
+  - 只对超过30万元的部分计税
+  learning_card:
+    definition: 2026—2027年，小规模纳税人季度不含税销售额未达到30万元免征增值税；正好30万元属于达到起征点，全部销售额计税，不是只对超出部分计税。
+    judge_points: 按季度全部不含税销售额（普票+专票+未开票合计）判断；未达到30万元免征，达到（含正好30万元）全额计税；专票按被选择的交易/金额放弃免税或减税，其他交易继续享受原优惠。
+    common_errors:
+    - 把正好30万元当作免征（2026年起不正确）
+    - 只对超过30万元的部分计税
+    impact: 起征点判断错会让整季免税或计税结果反向，影响应交增值税、附加税计税依据和增值税申报数据。
+  sources:
+  - source_type: law
+    title: 《中华人民共和国增值税法》
+    document_no: 中华人民共和国主席令第四十一号
+    url: https://fgk.chinatax.gov.cn/zcfgk/c100009/c5237365/content.html
+    publish_date: '2024-12-25'
+    review_date: '2026-10-29'
+    excerpt: 《增值税法》第二十三条；2026年第10号；2026年第4号
+    is_primary: false
+  - source_type: regulation
+    title: 财政部 税务总局公告2026年第10号
+    document_no: 财政部 税务总局公告2026年第10号
+    url: https://fgk.chinatax.gov.cn/zcfgk/c102416/c5247434/content.html
+    publish_date: '2026-01-30'
+    review_date: '2026-10-27'
+    excerpt: 《增值税法》第二十三条；2026年第10号；2026年第4号
+    is_primary: true
+  - source_type: regulation
+    title: 国家税务总局公告2026年第4号
+    document_no: 国家税务总局公告2026年第4号
+    url: https://fgk.chinatax.gov.cn/zcfgk/c100012/c5247426/content.html
+    publish_date: '2026-01-30'
+    review_date: '2026-10-27'
+    excerpt: 《增值税法》第二十三条；2026年第10号；2026年第4号
+    is_primary: false
+  links:
+  - target_type: tax_type
+    target_key: vat
+  - target_type: business_scene
+    target_key: small_scale
+- rule_id: TAX-VAT-003
+  version: 1
+  domain: tax
+  scope: global
+  title: 小规模2026—2027起征点（未达到30万元免征）
+  body: 2026—2027年，小规模纳税人季度不含税销售额未达到30万元免征增值税；正好30万元属于达到起征点，全部销售额计税，不是只对超出部分计税。专票按被选择的交易/金额放弃免税或减税，其他交易继续享受原优惠。
+  conditions:
+    taxpayer_type: small_scale
+    policy_period: 2026-2027
+    policy_fact_keys:
+    - SMALL_SCALE_VAT_POLICY_2026_2027
+  effective_from: '2026-01-01'
+  status: retired
+  verification_status: verified
+  verification_note: ''
+  examples:
+  - 2026年季度不含税销售额29.99万元：未达到30万元，免征。
+  - 2026年季度不含税销售额30万元：正好达到起征点，全部销售额计税。
+  common_errors:
+  - 把正好30万元当作免征（2026年起不正确）
+  - 只对超过30万元的部分计税
+  sources:
+  - source_type: law
+    title: 《中华人民共和国增值税法》
+    document_no: ''
+    url: https://fgk.chinatax.gov.cn/zcfgk/c100009/c5237365/content.html
+    publish_date: '2024-12-25'
+    review_date: '2026-10-27'
+    excerpt: 《增值税法》第二十三条；2026年第10号；2026年第4号
+    is_primary: false
+  - source_type: regulation
+    title: 财政部 税务总局公告2026年第10号
+    document_no: 财政部 税务总局公告2026年第10号
+    url: https://fgk.chinatax.gov.cn/zcfgk/c102416/c5247434/content.html
+    publish_date: '2026-01-30'
+    review_date: '2026-10-27'
+    excerpt: 《增值税法》第二十三条；2026年第10号；2026年第4号
+    is_primary: true
+  - source_type: regulation
+    title: 国家税务总局公告2026年第4号
+    document_no: 国家税务总局公告2026年第4号
+    url: https://fgk.chinatax.gov.cn/zcfgk/c100012/c5247426/content.html
+    publish_date: '2026-01-30'
+    review_date: '2026-10-27'
+    excerpt: 《增值税法》第二十三条；2026年第10号；2026年第4号
+    is_primary: false
+  links:
+  - target_type: tax_type
+    target_key: vat
+  - target_type: business_scene
+    target_key: small_scale
+  effective_to: '2027-12-31'
+- rule_id: TAX-VAT-004
+  version: 1
+  domain: tax
+  scope: global
+  title: 小规模3%减按1%
+  body: '适用3%征收率的应税销售收入，除销售/出租不动产、转让土地使用权等外，2023—2027年减按1%征收。专票可以在1%和3%之间按交易选择；具体比较和计算统一以 #40 政策事实为准，不得另写门槛判断。'
+  conditions:
+    taxpayer_type: small_scale
+    exclude: 不动产/土地使用权等
+    policy_fact_keys:
+    - VAT_SMALL_SCALE_REDUCED_RATE
+    - SMALL_SCALE_VAT_POLICY_2023_2025
+    - SMALL_SCALE_VAT_POLICY_2026_2027
+  effective_from: '2023-01-01'
+  status: active
+  verification_status: verified
+  verification_note: ''
+  examples:
+  - 适用3%征收率的销售收入100万元，减按1%计算1万元。
+  common_errors:
+  - 对销售/出租不动产、转让土地使用权等也按1%
+  - 把1%当成所有小规模业务都适用
+  learning_card:
+    definition: 适用3%征收率的应税销售收入，除销售/出租不动产、转让土地使用权等外，2023—2027年减按1%征收。
+    judge_points: 先确认交易适用3%征收率且不属于不动产、土地使用权等排除项；专票可以在1%和3%之间按交易选择；具体比较和计算按政策事实统一判断，不另写门槛。
+    common_errors:
+    - 对销售/出租不动产、转让土地使用权等也按1%
+    - 把1%当成所有小规模业务都适用
+    impact: 误用1%会少计增值税，影响应交税费，并连带影响以实缴增值税为依据的附加税。
+  sources:
+  - source_type: regulation
+    title: 财政部 税务总局公告2023年第19号
+    document_no: 财政部 税务总局公告2023年第19号
+    url: https://fgk.chinatax.gov.cn/zcfgk/c102416/c5210457/content.html
+    publish_date: '2023-08-01'
+    review_date: '2026-10-27'
+    excerpt: 2023年第19号第二条；2026年第10号
+    is_primary: true
+  - source_type: regulation
+    title: 财政部 税务总局公告2026年第10号
+    document_no: 财政部 税务总局公告2026年第10号
+    url: https://fgk.chinatax.gov.cn/zcfgk/c102416/c5247434/content.html
+    publish_date: '2026-01-30'
+    review_date: '2026-10-27'
+    excerpt: 2023年第19号第二条；2026年第10号
+    is_primary: false
+  links:
+  - target_type: tax_type
+    target_key: vat
+  - target_type: business_scene
+    target_key: small_scale
+  effective_to: '2027-12-31'
+- rule_id: TAX-VAT-005
+  version: 1
+  domain: tax
+  scope: global
+  title: 专票按交易/金额放弃免税或减税（2023—2025）
+  body: 在2023—2025年所属期免征范围内的交易，纳税人可以全部或部分放弃免税并开具专票；适用1%减征的，还可以全部或部分放弃减税按3%开票。只有被选择放弃的交易缴税，其他普票/未开票交易继续免税；不是“有专票就整季不免税”。免征边界按2023—2025政策：季度销售额不超过30万元（含本数）免征，超过30万元全部计税。
+  conditions:
+    taxpayer_type: small_scale
+    invoice: special
+    policy_fact_keys:
+    - SMALL_SCALE_VAT_POLICY_2023_2025
+  effective_from: '2023-01-01'
+  status: superseded
+  verification_status: verified
+  verification_note: ''
+  examples:
+  - 2024年季度销售额20万元，只对一笔专票放弃免税并缴税，其他普票仍免征。
+  - 适用1%的交易选择放弃减税，按3%开专票。
+  common_errors:
+  - 有专票就整季不免税
+  - 按季度一刀切，不按交易/金额选择
+  sources:
+  - source_type: regulation
+    title: 财政部 税务总局公告2023年第19号
+    document_no: 财政部 税务总局公告2023年第19号
+    url: https://fgk.chinatax.gov.cn/zcfgk/c102416/c5210457/content.html
+    publish_date: '2023-08-01'
+    review_date: '2026-10-27'
+    excerpt: 2023年第19号第二条；2023年第1号；税务总局2023年第1号
+    is_primary: true
+  - source_type: regulation
+    title: 财政部 税务总局公告2023年第1号
+    document_no: 财政部 税务总局公告2023年第1号
+    url: https://fgk.chinatax.gov.cn/zcfgk/c102416/c5201984/content.html
+    publish_date: '2023-01-09'
+    review_date: '2026-10-27'
+    excerpt: 2023年第19号第二条；2023年第1号；税务总局2023年第1号
+    is_primary: false
+  - source_type: regulation
+    title: 国家税务总局公告2023年第1号
+    document_no: 国家税务总局公告2023年第1号
+    url: https://fgk.chinatax.gov.cn/zcfgk/c100012/c5196798/content.html
+    publish_date: '2023-01-09'
+    review_date: '2026-10-27'
+    excerpt: 2023年第19号第二条；2023年第1号；税务总局2023年第1号
+    is_primary: false
+  links:
+  - target_type: tax_type
+    target_key: vat
+  - target_type: business_scene
+    target_key: small_scale
+  effective_to: '2025-12-31'
+- rule_id: TAX-VAT-005
+  version: 2
+  domain: tax
+  scope: global
+  title: 专票按交易/金额放弃免税或减税（2026—2027）
+  body: 在2026—2027年所属期免征范围内的交易，纳税人可以全部或部分放弃免税并开具专票；适用1%减征的，还可以全部或部分放弃减税按3%开票。只有被选择放弃的交易缴税，其他普票/未开票交易继续免税；不是“有专票就整季不免税”。免征边界按2026—2027政策：季度销售额未达到30万元免征；正好30万元属于达到起征点，全部销售额计税。
+  conditions:
+    taxpayer_type: small_scale
+    invoice: special
+    policy_fact_keys:
+    - SMALL_SCALE_VAT_POLICY_2026_2027
+  effective_from: '2026-01-01'
+  effective_to: '2026-10-28'
+  supersedes_version: 1
+  status: superseded
+  verification_status: verified
+  verification_note: ''
+  examples:
+  - 2026年季度销售额20万元，只对一笔专票放弃免税并缴税，其他普票仍免征。
+  - 适用1%的交易选择放弃减税，按3%开专票。
+  common_errors:
+  - 有专票就整季不免税
+  - 按季度一刀切，不按交易/金额选择
+  sources:
+  - source_type: regulation
+    title: 国家税务总局公告2026年第4号
+    document_no: 国家税务总局公告2026年第4号
+    url: https://fgk.chinatax.gov.cn/zcfgk/c100012/c5247426/content.html
+    publish_date: '2026-01-30'
+    review_date: '2026-10-27'
+    excerpt: 2026年第4号；2026年第10号；《增值税法》第二十七条
+    is_primary: true
+  - source_type: regulation
+    title: 财政部 税务总局公告2026年第10号
+    document_no: 财政部 税务总局公告2026年第10号
+    url: https://fgk.chinatax.gov.cn/zcfgk/c102416/c5247434/content.html
+    publish_date: '2026-01-30'
+    review_date: '2026-10-27'
+    excerpt: 2026年第4号；2026年第10号；《增值税法》第二十七条
+    is_primary: false
+  - source_type: law
+    title: 《中华人民共和国增值税法》
+    document_no: ''
+    url: https://fgk.chinatax.gov.cn/zcfgk/c100009/c5237365/content.html
+    publish_date: '2024-12-25'
+    review_date: '2026-10-27'
+    excerpt: 2026年第4号；2026年第10号；《增值税法》第二十七条
+    is_primary: false
+  links:
+  - target_type: tax_type
+    target_key: vat
+  - target_type: business_scene
+    target_key: small_scale
+- rule_id: TAX-VAT-005
+  version: 3
+  domain: tax
+  scope: global
+  title: 专票按交易/金额放弃免税或减税（2026—2027）
+  body: 在2026—2027年所属期免征范围内的交易，纳税人可以全部或部分放弃免税并开具专票；适用1%减征的，还可以全部或部分放弃减税按3%开票。只有被选择放弃的交易缴税，其他普票/未开票交易继续免税；不是“有专票就整季不免税”。免征边界按2026—2027政策：季度销售额未达到30万元免征；正好30万元属于达到起征点，全部销售额计税。
+  conditions:
+    taxpayer_type: small_scale
+    invoice: special
+    policy_fact_keys:
+    - SMALL_SCALE_VAT_POLICY_2026_2027
+  effective_from: '2026-10-29'
+  effective_to: '2027-12-31'
+  supersedes_version: 2
+  status: active
+  verification_status: verified
+  verification_note: ''
+  examples:
+  - 2026年季度销售额20万元，只对一笔专票放弃免税并缴税，其他普票仍免征。
+  - 适用1%的交易选择放弃减税，按3%开专票。
+  common_errors:
+  - 有专票就整季不免税
+  - 按季度一刀切，不按交易/金额选择
+  learning_card:
+    definition: 在2026—2027年所属期免征范围内的交易，纳税人可以全部或部分放弃免税并开具专票；适用1%减征的，还可以全部或部分放弃减税按3%开票。
+    judge_points: 按交易/金额逐笔判断，只有被选择放弃的交易缴税，其他普票/未开票交易继续免税；免征边界按2026—2027政策，季度销售额未达到30万元免征，正好30万元达到起征点全部计税。
+    common_errors:
+    - 有专票就整季不免税
+    - 按季度一刀切，不按交易/金额选择
+    impact: 把专票当成整季开关会多缴或少缴增值税，并连带影响附加税计税依据。
+  sources:
+  - source_type: regulation
+    title: 国家税务总局公告2026年第4号
+    document_no: 国家税务总局公告2026年第4号
+    url: https://fgk.chinatax.gov.cn/zcfgk/c100012/c5247426/content.html
+    publish_date: '2026-01-30'
+    review_date: '2026-10-27'
+    excerpt: 2026年第4号；2026年第10号；《增值税法》第二十七条
+    is_primary: true
+  - source_type: regulation
+    title: 财政部 税务总局公告2026年第10号
+    document_no: 财政部 税务总局公告2026年第10号
+    url: https://fgk.chinatax.gov.cn/zcfgk/c102416/c5247434/content.html
+    publish_date: '2026-01-30'
+    review_date: '2026-10-27'
+    excerpt: 2026年第4号；2026年第10号；《增值税法》第二十七条
+    is_primary: false
+  - source_type: law
+    title: 《中华人民共和国增值税法》
+    document_no: 中华人民共和国主席令第四十一号
+    url: https://fgk.chinatax.gov.cn/zcfgk/c100009/c5237365/content.html
+    publish_date: '2024-12-25'
+    review_date: '2026-10-29'
+    excerpt: 2026年第4号；2026年第10号；《增值税法》第二十七条
+    is_primary: false
+  links:
+  - target_type: tax_type
+    target_key: vat
+  - target_type: business_scene
+    target_key: small_scale
+- rule_id: TAX-VAT-006
+  version: 1
+  domain: tax
+  scope: global
+  title: 放弃免税金额计入季度总额（2023—2025）
+  body: 放弃免税/减税的专票金额仍计入季度总销售额。若因此使季度销售额超过30万元（2023—2025），全部销售额计税，其他普票也不再免税；开票前应按含该笔在内的季度总额预判。
+  conditions:
+    taxpayer_type: small_scale
+    invoice: special
+    policy_fact_keys:
+    - SMALL_SCALE_VAT_POLICY_2023_2025
+  effective_from: '2023-01-01'
+  status: superseded
+  verification_status: verified
+  verification_note: ''
+  examples:
+  - 2024年放弃免税专票10万元+普票25万元=季度35万元，超过30万元，全部计税。
+  common_errors:
+  - 开票前不按含该笔的季度总额预判，导致其他普票也未免税
+  sources:
+  - source_type: regulation
+    title: 财政部 税务总局公告2023年第19号
+    document_no: 财政部 税务总局公告2023年第19号
+    url: https://fgk.chinatax.gov.cn/zcfgk/c102416/c5210457/content.html
+    publish_date: '2023-08-01'
+    review_date: '2026-10-27'
+    excerpt: 2023年第19号；2023年第1号；税务总局2023年第1号（放弃免税/减税的专票金额计入季度销售额）
+    is_primary: true
+  - source_type: regulation
+    title: 财政部 税务总局公告2023年第1号
+    document_no: 财政部 税务总局公告2023年第1号
+    url: https://fgk.chinatax.gov.cn/zcfgk/c102416/c5201984/content.html
+    publish_date: '2023-01-09'
+    review_date: '2026-10-27'
+    excerpt: 2023年第19号；2023年第1号；税务总局2023年第1号（放弃免税/减税的专票金额计入季度销售额）
+    is_primary: false
+  - source_type: regulation
+    title: 国家税务总局公告2023年第1号
+    document_no: 国家税务总局公告2023年第1号
+    url: https://fgk.chinatax.gov.cn/zcfgk/c100012/c5196798/content.html
+    publish_date: '2023-01-09'
+    review_date: '2026-10-27'
+    excerpt: 2023年第19号；2023年第1号；税务总局2023年第1号（放弃免税/减税的专票金额计入季度销售额）
+    is_primary: false
+  links:
+  - target_type: tax_type
+    target_key: vat
+  - target_type: business_scene
+    target_key: small_scale
+  effective_to: '2025-12-31'
+- rule_id: TAX-VAT-006
+  version: 2
+  domain: tax
+  scope: global
+  title: 放弃免税金额计入季度总额（2026—2027）
+  body: 放弃免税/减税的专票金额仍计入季度总销售额。若因此使季度销售额达到30万元（2026—2027），全部销售额计税，其他普票也不再免税；开票前应按含该笔在内的季度总额预判。
+  conditions:
+    taxpayer_type: small_scale
+    invoice: special
+    policy_fact_keys:
+    - SMALL_SCALE_VAT_POLICY_2026_2027
+  effective_from: '2026-01-01'
+  effective_to: '2026-10-28'
+  supersedes_version: 1
+  status: superseded
+  verification_status: verified
+  verification_note: ''
+  examples:
+  - 2026年放弃免税专票10万元+普票25万元=季度35万元，达到起征点，全部计税。
+  common_errors:
+  - 开票前不按含该笔的季度总额预判，导致其他普票也未免税
+  sources:
+  - source_type: regulation
+    title: 国家税务总局公告2026年第4号
+    document_no: 国家税务总局公告2026年第4号
+    url: https://fgk.chinatax.gov.cn/zcfgk/c100012/c5247426/content.html
+    publish_date: '2026-01-30'
+    review_date: '2026-10-27'
+    excerpt: 2026年第4号；2026年第10号；《增值税法》第二十七条
+    is_primary: true
+  - source_type: regulation
+    title: 财政部 税务总局公告2026年第10号
+    document_no: 财政部 税务总局公告2026年第10号
+    url: https://fgk.chinatax.gov.cn/zcfgk/c102416/c5247434/content.html
+    publish_date: '2026-01-30'
+    review_date: '2026-10-27'
+    excerpt: 2026年第4号；2026年第10号；《增值税法》第二十七条
+    is_primary: false
+  - source_type: law
+    title: 《中华人民共和国增值税法》
+    document_no: ''
+    url: https://fgk.chinatax.gov.cn/zcfgk/c100009/c5237365/content.html
+    publish_date: '2024-12-25'
+    review_date: '2026-10-27'
+    excerpt: 2026年第4号；2026年第10号；《增值税法》第二十七条
+    is_primary: false
+  links:
+  - target_type: tax_type
+    target_key: vat
+  - target_type: business_scene
+    target_key: small_scale
+- rule_id: TAX-VAT-006
+  version: 3
+  domain: tax
+  scope: global
+  title: 放弃免税金额计入季度总额（2026—2027）
+  body: 放弃免税/减税的专票金额仍计入季度总销售额。若因此使季度销售额达到30万元（2026—2027），全部销售额计税，其他普票也不再免税；开票前应按含该笔在内的季度总额预判。
+  conditions:
+    taxpayer_type: small_scale
+    invoice: special
+    policy_fact_keys:
+    - SMALL_SCALE_VAT_POLICY_2026_2027
+  effective_from: '2026-10-29'
+  effective_to: '2027-12-31'
+  supersedes_version: 2
+  status: active
+  verification_status: verified
+  verification_note: ''
+  examples:
+  - 2026年放弃免税专票10万元+普票25万元=季度35万元，达到起征点，全部计税。
+  common_errors:
+  - 开票前不按含该笔的季度总额预判，导致其他普票也未免税
+  learning_card:
+    definition: 放弃免税/减税的专票金额仍计入季度总销售额；若因此使季度销售额达到30万元（2026—2027），全部销售额计税，其他普票也不再免税。
+    judge_points: 开票前按含该笔在内的季度总销售额预判是否达到起征点；放弃免税的专票金额不能从季度总额中剔除。
+    common_errors:
+    - 开票前不按含该笔的季度总额预判，导致其他普票也未免税
+    impact: 漏算会让季度总额被低估，整季免税判断出错，进而少计增值税和附加税。
+  sources:
+  - source_type: regulation
+    title: 国家税务总局公告2026年第4号
+    document_no: 国家税务总局公告2026年第4号
+    url: https://fgk.chinatax.gov.cn/zcfgk/c100012/c5247426/content.html
+    publish_date: '2026-01-30'
+    review_date: '2026-10-27'
+    excerpt: 2026年第4号；2026年第10号；《增值税法》第二十七条
+    is_primary: true
+  - source_type: regulation
+    title: 财政部 税务总局公告2026年第10号
+    document_no: 财政部 税务总局公告2026年第10号
+    url: https://fgk.chinatax.gov.cn/zcfgk/c102416/c5247434/content.html
+    publish_date: '2026-01-30'
+    review_date: '2026-10-27'
+    excerpt: 2026年第4号；2026年第10号；《增值税法》第二十七条
+    is_primary: false
+  - source_type: law
+    title: 《中华人民共和国增值税法》
+    document_no: 中华人民共和国主席令第四十一号
+    url: https://fgk.chinatax.gov.cn/zcfgk/c100009/c5237365/content.html
+    publish_date: '2024-12-25'
+    review_date: '2026-10-29'
+    excerpt: 2026年第4号；2026年第10号；《增值税法》第二十七条
+    is_primary: false
+  links:
+  - target_type: tax_type
+    target_key: vat
+  - target_type: business_scene
+    target_key: small_scale
+- rule_id: TAX-VAT-007
+  version: 1
+  domain: tax
+  scope: global
+  title: 小规模不适用放弃优惠36个月限制
+  body: 小规模纳税人按交易/金额放弃免税或减税，不适用“放弃优惠后36个月不得再享受”的限制。不得把一般纳税人的限制套到小规模专票选择上。
+  conditions:
+    taxpayer_type: small_scale
+    policy_fact_keys:
+    - SMALL_SCALE_VAT_POLICY_2026_2027
+  effective_from: '2026-01-01'
+  status: superseded
+  verification_status: verified
+  verification_note: ''
+  examples:
+  - 小规模纳税人本季放弃一笔专票免税，下季仍可按政策判断免税。
+  common_errors:
+  - 把小规模按交易放弃优惠套用一般纳税人36个月限制
+  sources:
+  - source_type: law
+    title: 《中华人民共和国增值税法》
+    document_no: ''
+    url: https://fgk.chinatax.gov.cn/zcfgk/c100009/c5237365/content.html
+    publish_date: '2024-12-25'
+    review_date: '2026-10-27'
+    excerpt: 第二十七条
+    is_primary: true
+  links:
+  - target_type: tax_type
+    target_key: vat
+  - target_type: business_scene
+    target_key: small_scale
+  effective_to: '2026-10-28'
+- rule_id: TAX-VAT-007
+  version: 2
+  domain: tax
+  scope: global
+  title: 小规模不适用放弃优惠36个月限制
+  body: 小规模纳税人按交易/金额放弃免税或减税，不适用“放弃优惠后36个月不得再享受”的限制。不得把一般纳税人的限制套到小规模专票选择上。
+  conditions:
+    taxpayer_type: small_scale
+    policy_fact_keys:
+    - SMALL_SCALE_VAT_POLICY_2026_2027
+  effective_from: '2026-10-29'
+  status: active
+  verification_status: verified
+  verification_note: ''
+  examples:
+  - 小规模纳税人本季放弃一笔专票免税，下季仍可按政策判断免税。
+  common_errors:
+  - 把小规模按交易放弃优惠套用一般纳税人36个月限制
+  learning_card:
+    definition: 小规模纳税人按交易/金额放弃免税或减税，不适用“放弃优惠后36个月不得再享受”的限制。
+    judge_points: 按交易/金额判断，不按季度一刀切；放弃一笔专票后，下期仍按政策判断其他交易是否免税或减征；不得把一般纳税人的36个月限制套到小规模。
+    common_errors:
+    - 把小规模按交易放弃优惠套用一般纳税人36个月限制
+    impact: 误套限制会让后续季度错误放弃免税或减税，影响应交增值税和申报数据。
+  sources:
+  - source_type: law
+    title: 《中华人民共和国增值税法》
+    document_no: 中华人民共和国主席令第四十一号
+    url: https://fgk.chinatax.gov.cn/zcfgk/c100009/c5237365/content.html
+    publish_date: '2024-12-25'
+    review_date: '2026-10-29'
+    excerpt: 第二十七条
+    is_primary: true
+  links:
+  - target_type: tax_type
+    target_key: vat
+  - target_type: business_scene
+    target_key: small_scale
+  effective_to: '2027-12-31'
+  supersedes_version: 1
+- rule_id: TAX-VAT-008
+  version: 1
+  domain: tax
+  scope: global
+  title: 一般纳税人税率13%/9%/6%
+  body: 一般纳税人销售货物适用13%基本税率；农产品、不动产、交通运输等适用9%；现代服务、金融服务等适用6%。税率必须按交易内容和发票行项判断，不得全部按13%。
+  conditions:
+    taxpayer_type: general
+    policy_fact_keys:
+    - VAT_GENERAL_DEFAULT_RATE
+    - VAT_GENERAL_RATE_9
+    - VAT_GENERAL_RATE_6
+  effective_from: '2019-04-01'
+  status: superseded
+  verification_status: verified
+  verification_note: ''
+  examples:
+  - 货物13%，运输9%，现代服务6%。
+  common_errors:
+  - 所有业务都按13%
+  - 把9%和6%的适用范围混淆
+  sources:
+  - source_type: regulation
+    title: 财政部 税务总局 海关总署公告2019年第39号
+    document_no: 2019年第39号
+    url: https://12366.chinatax.gov.cn/bzds/010/010-5-4.html
+    publish_date: '2019-03-20'
+    review_date: '2026-10-27'
+    excerpt: 2019年第39号；财税〔2016〕36号
+    is_primary: true
+  - source_type: regulation
+    title: 财税〔2016〕36号
+    document_no: 财税〔2016〕36号
+    url: ''
+    publish_date: '2016-03-23'
+    review_date: '2026-10-27'
+    excerpt: 2019年第39号；财税〔2016〕36号
+    is_primary: false
+  links:
+  - target_type: tax_type
+    target_key: vat
+  - target_type: business_scene
+    target_key: general
+  effective_to: '2026-10-28'
+- rule_id: TAX-VAT-008
+  version: 2
+  domain: tax
+  scope: global
+  title: 一般纳税人税率13%/9%/6%
+  body: 一般纳税人销售货物适用13%基本税率；农产品、不动产、交通运输等适用9%；现代服务、金融服务等适用6%。税率必须按交易内容和发票行项判断，不得全部按13%。
+  conditions:
+    taxpayer_type: general
+    policy_fact_keys:
+    - VAT_GENERAL_DEFAULT_RATE
+    - VAT_GENERAL_RATE_9
+    - VAT_GENERAL_RATE_6
+  effective_from: '2026-10-29'
+  supersedes_version: 1
+  status: active
+  verification_status: verified
+  verification_note: ''
+  examples:
+  - 货物13%，运输9%，现代服务6%。
+  common_errors:
+  - 所有业务都按13%
+  - 把9%和6%的适用范围混淆
+  learning_card:
+    definition: 一般纳税人销售货物适用13%基本税率；农产品、不动产、交通运输等适用9%；现代服务、金融服务等适用6%。
+    judge_points: 按交易内容和发票行项逐行判断税率，不得全部按13%，也不得把9%和6%的适用范围混淆。
+    common_errors:
+    - 所有业务都按13%
+    - 把9%和6%的适用范围混淆
+    impact: 税率错配会算错销项税额和进项税额，影响应交增值税、附加税计税依据和申报数据。
+  sources:
+  - source_type: regulation
+    title: 财政部 税务总局 海关总署公告2019年第39号
+    document_no: 2019年第39号
+    url: https://12366.chinatax.gov.cn/bzds/010/010-5-4.html
+    publish_date: '2019-03-20'
+    review_date: '2026-10-27'
+    excerpt: 2019年第39号；财税〔2016〕36号
+    is_primary: true
+  - source_type: regulation
+    title: 财税〔2016〕36号
+    document_no: 财税〔2016〕36号
+    url: https://www.chinatax.gov.cn/chinatax/n810341/n810765/n1990035/201603/c2192724/content.html
+    publish_date: '2016-03-23'
+    review_date: '2026-10-29'
+    excerpt: 2019年第39号；财税〔2016〕36号
+    is_primary: false
+  links:
+  - target_type: tax_type
+    target_key: vat
+  - target_type: business_scene
+    target_key: general
+- rule_id: TAX-VAT-009
+  version: 1
+  domain: tax
+  scope: global
+  title: 一般纳税人应纳税额与转出未交（2019—2025）
+  body: 2019—2025年，一般纳税人应纳增值税=当期销项税额-当期进项税额-留抵税额；留抵下期继续抵扣，不确认收入。月末转出未交增值税：借222106转出未交增值税，贷222107未交增值税。
+  conditions:
+    taxpayer_type: general
+    policy_fact_keys:
+    - VAT_GENERAL_DEFAULT_RATE
+  effective_from: '2019-04-01'
+  status: superseded
+  verification_status: verified
+  verification_note: ''
+  examples:
+  - 2024年销项13万元、进项10万元、留抵0，应纳3万元。
+  common_errors:
+  - 把留抵税额确认为收入
+  - 月末不转出未交增值税
+  sources:
+  - source_type: regulation
+    title: 财政部 国家税务总局关于全面推开营业税改征增值税试点的通知（财税〔2016〕36号）
+    document_no: 财税〔2016〕36号
+    url: https://www.chinatax.gov.cn/chinatax/n810341/n810765/n1990035/201603/c2192724/content.html
+    publish_date: '2016-03-23'
+    review_date: '2026-10-27'
+    excerpt: 应纳税额=当期销项税额-当期进项税额；留抵下期
+    is_primary: true
+  - source_type: regulation
+    title: 《中华人民共和国增值税暂行条例》
+    document_no: 国务院令第538号
+    url: https://www.gov.cn/zhengce/2008-11/14/content_2602522.htm
+    publish_date: '2008-11-14'
+    review_date: '2026-10-27'
+    excerpt: 应纳税额=当期销项税额-当期进项税额；留抵下期
+    is_primary: false
+  links:
+  - target_type: tax_type
+    target_key: vat
+  - target_type: business_scene
+    target_key: general
+  effective_to: '2025-12-31'
+- rule_id: TAX-VAT-009
+  version: 2
+  domain: tax
+  scope: global
+  title: 一般纳税人应纳税额与转出未交（2026年起）
+  body: 2026年起，一般纳税人应纳增值税=当期销项税额-当期进项税额-留抵税额；留抵下期继续抵扣，不确认收入。月末转出未交增值税：借222106转出未交增值税，贷222107未交增值税。
+  conditions:
+    taxpayer_type: general
+    policy_fact_keys:
+    - VAT_GENERAL_DEFAULT_RATE
+  effective_from: '2026-01-01'
+  supersedes_version: 1
+  status: superseded
+  verification_status: verified
+  verification_note: ''
+  examples:
+  - 2026年销项13万元、进项10万元、留抵0，应纳3万元。
+  common_errors:
+  - 把留抵税额确认为收入
+  - 月末不转出未交增值税
+  sources:
+  - source_type: law
+    title: 《中华人民共和国增值税法》
+    document_no: ''
+    url: https://fgk.chinatax.gov.cn/zcfgk/c100009/c5237365/content.html
+    publish_date: '2024-12-25'
+    review_date: '2026-10-27'
+    excerpt: 应纳税额=当期销项税额-当期进项税额；留抵下期
+    is_primary: true
+  links:
+  - target_type: tax_type
+    target_key: vat
+  - target_type: business_scene
+    target_key: general
+  effective_to: '2026-10-28'
+- rule_id: TAX-VAT-009
+  version: 3
+  domain: tax
+  scope: global
+  title: 一般纳税人应纳税额与转出未交（2026年起）
+  body: 2026年起，一般纳税人应纳增值税=当期销项税额-当期进项税额-留抵税额；留抵下期继续抵扣，不确认收入。月末转出未交增值税：借222106转出未交增值税，贷222107未交增值税。
+  conditions:
+    taxpayer_type: general
+    policy_fact_keys:
+    - VAT_GENERAL_DEFAULT_RATE
+  effective_from: '2026-10-29'
+  supersedes_version: 2
+  status: active
+  verification_status: verified
+  verification_note: ''
+  examples:
+  - 2026年销项13万元、进项10万元、留抵0，应纳3万元。
+  common_errors:
+  - 把留抵税额确认为收入
+  - 月末不转出未交增值税
+  learning_card:
+    definition: 2026年起，一般纳税人应纳增值税=当期销项税额-当期进项税额-留抵税额；留抵下期继续抵扣，不确认收入。
+    judge_points: 月末销项大于进项时，借222106转出未交增值税、贷222107未交增值税；留抵时不做分录，自然体现在应交增值税借方余额。
+    common_errors:
+    - 把留抵税额确认为收入
+    - 月末不转出未交增值税
+    impact: 影响应交税费余额和资产负债表负债；把留抵确认收入会虚增收入，影响利润表。
+  sources:
+  - source_type: law
+    title: 《中华人民共和国增值税法》
+    document_no: 中华人民共和国主席令第四十一号
+    url: https://fgk.chinatax.gov.cn/zcfgk/c100009/c5237365/content.html
+    publish_date: '2024-12-25'
+    review_date: '2026-10-29'
+    excerpt: 应纳税额=当期销项税额-当期进项税额；留抵下期
+    is_primary: true
+  links:
+  - target_type: tax_type
+    target_key: vat
+  - target_type: business_scene
+    target_key: general
+- rule_id: TAX-VAT-010
+  version: 1
+  domain: tax
+  scope: global
+  title: 2022年及以前所属期不自动套用2023年口径
+  body: 所属期早于2023-01-01的小规模业务，系统不自动支持，必须按所属期政策人工确认；不得把2023年的30万元口径套到2022年及以前。
+  conditions:
+    taxpayer_type: small_scale
+    period: <=2022
+    policy_fact_keys:
+    - SMALL_SCALE_VAT_POLICY_2023_2025
+  effective_from: '2023-01-01'
+  status: active
+  verification_status: verified
+  verification_note: ''
+  examples:
+  - 2022年季度申报不自动套用2023年30万元口径，需人工确认。
+  common_errors:
+  - 把2023年口径套到2022年
+  learning_card:
+    definition: 所属期早于2023-01-01的小规模业务，系统不自动支持，必须按所属期政策人工确认；不得把2023年的30万元口径套到2022年及以前。
+    judge_points: 先看所属期；2022年及以前不自动判断免税或计税，需按各自所属期政策版本人工确认。
+    common_errors:
+    - 把2023年口径套到2022年
+    impact: 套错所属期会算错历史申报的免税或计税结果，影响应交增值税和报表口径。
+  sources:
+  - source_type: regulation
+    title: 财政部 税务总局公告2023年第1号
+    document_no: 财政部 税务总局公告2023年第1号
+    url: https://fgk.chinatax.gov.cn/zcfgk/c102416/c5201984/content.html
+    publish_date: '2023-01-09'
+    review_date: '2026-10-27'
+    excerpt: 2022年及以前所属期按各自政策版本，不套用2023年口径
+    is_primary: true
+  - source_type: regulation
+    title: 2023年第19号
+    document_no: 2023年第19号
+    url: https://fgk.chinatax.gov.cn/zcfgk/c102416/c5210457/content.html
+    publish_date: '2023-08-01'
+    review_date: '2026-10-27'
+    excerpt: 2022年及以前所属期按各自政策版本，不套用2023年口径
+    is_primary: false
+  links:
+  - target_type: tax_type
+    target_key: vat
+  - target_type: business_scene
+    target_key: small_scale
+- rule_id: TAX-VAT-011
+  version: 1
+  domain: tax
+  scope: global
+  title: 小规模专票1%/3%以外的税率显式报错（2023—2025）
+  body: 2023—2025年，小规模专票按1%或3%处理；出现1%/3%以外的专票税率时，系统显式报错，要求按所属期政策和交易类型人工确认，不得按1%或3%猜测。
+  conditions:
+    taxpayer_type: small_scale
+    invoice: special
+    policy_fact_keys:
+    - VAT_SMALL_SCALE_REDUCED_RATE
+    - VAT_SMALL_SCALE_SYNDICATED_RATE
+    - SMALL_SCALE_VAT_POLICY_2023_2025
+  effective_from: '2023-01-01'
+  status: superseded
+  verification_status: verified
+  verification_note: ''
+  examples:
+  - 2024年小规模专票税率5%：系统显式报错，要求人工确认。
+  common_errors:
+  - 把5%不动产征收率套到3%减按1%业务
+  sources:
+  - source_type: regulation
+    title: 财政部 税务总局公告2023年第19号
+    document_no: 财政部 税务总局公告2023年第19号
+    url: https://fgk.chinatax.gov.cn/zcfgk/c102416/c5210457/content.html
+    publish_date: '2023-08-01'
+    review_date: '2026-10-27'
+    excerpt: 小规模专票按1%或3%处理
+    is_primary: true
+  - source_type: regulation
+    title: 财政部 税务总局公告2023年第1号
+    document_no: 财政部 税务总局公告2023年第1号
+    url: https://fgk.chinatax.gov.cn/zcfgk/c102416/c5201984/content.html
+    publish_date: '2023-01-09'
+    review_date: '2026-10-27'
+    excerpt: 小规模专票按1%或3%处理
+    is_primary: false
+  - source_type: regulation
+    title: 国家税务总局公告2023年第1号
+    document_no: 国家税务总局公告2023年第1号
+    url: https://fgk.chinatax.gov.cn/zcfgk/c100012/c5196798/content.html
+    publish_date: '2023-01-09'
+    review_date: '2026-10-27'
+    excerpt: 小规模专票按1%或3%处理
+    is_primary: false
+  links:
+  - target_type: tax_type
+    target_key: vat
+  - target_type: business_scene
+    target_key: small_scale
+  effective_to: '2025-12-31'
+- rule_id: TAX-VAT-011
+  version: 2
+  domain: tax
+  scope: global
+  title: 小规模专票1%/3%以外的税率显式报错（2026—2027）
+  body: 2026—2027年，小规模专票按1%或3%处理；出现1%/3%以外的专票税率时，系统显式报错，要求按所属期政策和交易类型人工确认，不得按1%或3%猜测。
+  conditions:
+    taxpayer_type: small_scale
+    invoice: special
+    policy_fact_keys:
+    - VAT_SMALL_SCALE_REDUCED_RATE
+    - VAT_SMALL_SCALE_SYNDICATED_RATE
+    - SMALL_SCALE_VAT_POLICY_2026_2027
+  effective_from: '2026-01-01'
+  effective_to: '2026-10-28'
+  supersedes_version: 1
+  status: superseded
+  verification_status: verified
+  verification_note: ''
+  examples:
+  - 2026年小规模专票税率5%：系统显式报错，要求人工确认。
+  common_errors:
+  - 把5%不动产征收率套到3%减按1%业务
+  sources:
+  - source_type: regulation
+    title: 国家税务总局公告2026年第4号
+    document_no: 国家税务总局公告2026年第4号
+    url: https://fgk.chinatax.gov.cn/zcfgk/c100012/c5247426/content.html
+    publish_date: '2026-01-30'
+    review_date: '2026-10-27'
+    excerpt: 小规模专票按1%或3%处理
+    is_primary: true
+  - source_type: regulation
+    title: 财政部 税务总局公告2026年第10号
+    document_no: 财政部 税务总局公告2026年第10号
+    url: https://fgk.chinatax.gov.cn/zcfgk/c102416/c5247434/content.html
+    publish_date: '2026-01-30'
+    review_date: '2026-10-27'
+    excerpt: 小规模专票按1%或3%处理
+    is_primary: false
+  - source_type: law
+    title: 《中华人民共和国增值税法》
+    document_no: ''
+    url: https://fgk.chinatax.gov.cn/zcfgk/c100009/c5237365/content.html
+    publish_date: '2024-12-25'
+    review_date: '2026-10-27'
+    excerpt: 小规模专票按1%或3%处理
+    is_primary: false
+  links:
+  - target_type: tax_type
+    target_key: vat
+  - target_type: business_scene
+    target_key: small_scale
+- rule_id: TAX-VAT-011
+  version: 3
+  domain: tax
+  scope: global
+  title: 小规模专票1%/3%以外的税率显式报错（2026—2027）
+  body: 2026—2027年，小规模专票按1%或3%处理；出现1%/3%以外的专票税率时，系统显式报错，要求按所属期政策和交易类型人工确认，不得按1%或3%猜测。
+  conditions:
+    taxpayer_type: small_scale
+    invoice: special
+    policy_fact_keys:
+    - VAT_SMALL_SCALE_REDUCED_RATE
+    - VAT_SMALL_SCALE_SYNDICATED_RATE
+    - SMALL_SCALE_VAT_POLICY_2026_2027
+  effective_from: '2026-10-29'
+  effective_to: '2027-12-31'
+  supersedes_version: 2
+  status: active
+  verification_status: verified
+  verification_note: ''
+  examples:
+  - 2026年小规模专票税率5%：系统显式报错，要求人工确认。
+  common_errors:
+  - 把5%不动产征收率套到3%减按1%业务
+  learning_card:
+    definition: 2026—2027年，小规模专票按1%或3%处理；出现1%/3%以外的专票税率时，系统显式报错。
+    judge_points: 专票税率只接受1%或3%；其他税率不按1%或3%猜测，必须按所属期政策和交易类型人工确认。
+    common_errors:
+    - 把5%不动产征收率套到3%减按1%业务
+    impact: 猜测税率会算错销项税额并留下错误申报口径；显式报错可避免错误入账。
+  sources:
+  - source_type: regulation
+    title: 国家税务总局公告2026年第4号
+    document_no: 国家税务总局公告2026年第4号
+    url: https://fgk.chinatax.gov.cn/zcfgk/c100012/c5247426/content.html
+    publish_date: '2026-01-30'
+    review_date: '2026-10-27'
+    excerpt: 小规模专票按1%或3%处理
+    is_primary: true
+  - source_type: regulation
+    title: 财政部 税务总局公告2026年第10号
+    document_no: 财政部 税务总局公告2026年第10号
+    url: https://fgk.chinatax.gov.cn/zcfgk/c102416/c5247434/content.html
+    publish_date: '2026-01-30'
+    review_date: '2026-10-27'
+    excerpt: 小规模专票按1%或3%处理
+    is_primary: false
+  - source_type: law
+    title: 《中华人民共和国增值税法》
+    document_no: 中华人民共和国主席令第四十一号
+    url: https://fgk.chinatax.gov.cn/zcfgk/c100009/c5237365/content.html
+    publish_date: '2024-12-25'
+    review_date: '2026-10-29'
+    excerpt: 小规模专票按1%或3%处理
+    is_primary: false
+  links:
+  - target_type: tax_type
+    target_key: vat
+  - target_type: business_scene
+    target_key: small_scale
+- rule_id: TAX-VAT-013
+  version: 1
+  domain: tax
+  scope: global
+  title: 小规模纳税人年销售额500万元标准
+  body: 年应征增值税销售额不超过500万元的，可以登记为小规模纳税人。季度30万元是起征点，不是小规模纳税人认定标准，两者不能混用。
+  conditions:
+    taxpayer_type: small_scale
+    policy_fact_keys:
+    - VAT_SMALL_SCALE_ANNUAL_THRESHOLD
+  effective_from: '2018-05-01'
+  status: active
+  verification_status: verified
+  verification_note: ''
+  examples:
+  - 年销售额400万元，符合小规模登记标准；季度起征点另按所属期判断。
+  common_errors:
+  - 把季度30万元起征点当成小规模认定标准
+  learning_card:
+    definition: 年应征增值税销售额不超过500万元的，可以登记为小规模纳税人。
+    judge_points: 小规模认定看年销售额500万元标准；季度30万元是起征点，不是小规模纳税人认定标准，两者不能混用。
+    common_errors:
+    - 把季度30万元起征点当成小规模认定标准
+    impact: 混淆认定标准和起征点会错判纳税人身份，进而影响适用的征收率或税率和申报口径。
+  sources:
+  - source_type: regulation
+    title: 财税〔2018〕33号
+    document_no: 财税〔2018〕33号
+    url: https://www.chinatax.gov.cn/chinatax/n810341/n810765/n3359382/201804/c3545194/content.html
+    publish_date: '2018-04-04'
+    review_date: '2026-10-27'
+    excerpt: 年应征增值税销售额≤500万元
+    is_primary: true
+  links:
+  - target_type: tax_type
+    target_key: vat
+  - target_type: business_scene
+    target_key: small_scale
+- rule_id: TAX-VAT-014
+  version: 1
+  domain: tax
+  scope: global
+  title: 零税率与免税项目（1994—2025）
+  body: 1994—2025年，出口货物等适用零税率；免税项目不征增值税。免税项目对应的进项税额不得抵扣，需按规定转出；零税率和免税不是同一概念。
+  conditions:
+    business_scene: export_or_exempt
+    policy_fact_keys:
+    - VAT_ZERO_RATE
+  effective_from: '1994-01-01'
+  status: superseded
+  verification_status: verified
+  verification_note: ''
+  examples:
+  - 出口货物适用0%税率；免税项目不征增值税且进项转出。
+  common_errors:
+  - 把零税率和免税混为一谈
+  - 免税项目进项未转出
+  sources:
+  - source_type: regulation
+    title: 《中华人民共和国增值税暂行条例》第二条
+    document_no: 国务院令第538号
+    url: https://www.gov.cn/zhengce/2008-11/14/content_2602522.htm
+    publish_date: '2008-11-14'
+    review_date: '2026-10-27'
+    excerpt: 第二条 税率；零税率/免税项目
+    is_primary: true
+  links:
+  - target_type: tax_type
+    target_key: vat
+  - target_type: business_scene
+    target_key: export_or_exempt
+  effective_to: '2025-12-31'
+- rule_id: TAX-VAT-014
+  version: 2
+  domain: tax
+  scope: global
+  title: 零税率与免税项目（2026年起）
+  body: 2026年起，出口货物等适用零税率；免税项目不征增值税。免税项目对应的进项税额不得抵扣，需按规定转出；零税率和免税不是同一概念。
+  conditions:
+    business_scene: export_or_exempt
+    policy_fact_keys:
+    - VAT_ZERO_RATE
+  effective_from: '2026-01-01'
+  supersedes_version: 1
+  status: superseded
+  verification_status: verified
+  verification_note: ''
+  examples:
+  - 出口货物适用0%税率；免税项目不征增值税且进项转出。
+  common_errors:
+  - 把零税率和免税混为一谈
+  - 免税项目进项未转出
+  sources:
+  - source_type: law
+    title: 《中华人民共和国增值税法》
+    document_no: ''
+    url: https://fgk.chinatax.gov.cn/zcfgk/c100009/c5237365/content.html
+    publish_date: '2024-12-25'
+    review_date: '2026-10-27'
+    excerpt: 零税率/免税项目规定
+    is_primary: true
+  links:
+  - target_type: tax_type
+    target_key: vat
+  - target_type: business_scene
+    target_key: export_or_exempt
+  effective_to: '2026-10-28'
+- rule_id: TAX-VAT-014
+  version: 3
+  domain: tax
+  scope: global
+  title: 零税率与免税项目（2026年起）
+  body: 2026年起，出口货物等适用零税率；免税项目不征增值税。免税项目对应的进项税额不得抵扣，需按规定转出；零税率和免税不是同一概念。
+  conditions:
+    business_scene: export_or_exempt
+    policy_fact_keys:
+    - VAT_ZERO_RATE
+  effective_from: '2026-10-29'
+  supersedes_version: 2
+  status: active
+  verification_status: verified
+  verification_note: ''
+  examples:
+  - 出口货物适用0%税率；免税项目不征增值税且进项转出。
+  common_errors:
+  - 把零税率和免税混为一谈
+  - 免税项目进项未转出
+  learning_card:
+    definition: 2026年起，出口货物等适用零税率；免税项目不征增值税。零税率和免税不是同一概念。
+    judge_points: 先区分零税率（出口货物等）和免税项目；免税项目对应的进项税额不得抵扣，需按规定转出。
+    common_errors:
+    - 把零税率和免税混为一谈
+    - 免税项目进项未转出
+    impact: 混淆会错算进项转出和应纳增值税，影响应交税费和申报数据。
+  sources:
+  - source_type: law
+    title: 《中华人民共和国增值税法》
+    document_no: 中华人民共和国主席令第四十一号
+    url: https://fgk.chinatax.gov.cn/zcfgk/c100009/c5237365/content.html
+    publish_date: '2024-12-25'
+    review_date: '2026-10-29'
+    excerpt: 零税率/免税项目规定
+    is_primary: true
+  links:
+  - target_type: tax_type
+    target_key: vat
+  - target_type: business_scene
+    target_key: export_or_exempt
+- rule_id: TAX-SUR-001
+  version: 1
+  domain: tax
+  scope: global
+  title: 城建税税率与计税依据
+  body: 城建税按纳税人所在地分档：市区7%、县城/镇5%、其他1%。计税依据为依法实际缴纳的增值税、消费税，加增值税免抵税额，减直接减免的两税税额和期末留抵退税退还的增值税；不是简单按“当期应交增值税”计提。
+  conditions:
+    policy_fact_keys:
+    - URBAN_CONSTRUCTION_TAX_RATE_CITY
+    - URBAN_CONSTRUCTION_TAX_RATE_COUNTY
+    - URBAN_CONSTRUCTION_TAX_RATE_OTHER
+  effective_from: '2021-09-01'
+  status: superseded
+  verification_status: verified
+  verification_note: ''
+  examples:
+  - 市区企业实际缴纳增值税10万元，城建税7%=7000元。
+  - 计税依据=实缴两税+免抵税额-直接减免两税-期末留抵退税。
+  common_errors:
+  - 按当期应交增值税计提，未按实际缴纳两税和扣减项
+  - 所有地区都按7%
+  sources:
+  - source_type: law
+    title: 《中华人民共和国城市维护建设税法》
+    document_no: ''
+    url: http://www.npc.gov.cn/npc/c1773/c1848/c21114/cswhjsslf/
+    publish_date: '2020-08-11'
+    review_date: '2026-10-27'
+    excerpt: 城建税法第二条；2021年第28号；2021年第26号
+    is_primary: false
+  - source_type: regulation
+    title: 财政部 税务总局公告2021年第28号
+    document_no: 财政部 税务总局公告2021年第28号
+    url: https://fgk.chinatax.gov.cn/zcfgk/c102416/c5194989/content.html
+    publish_date: '2021-08-24'
+    review_date: '2026-10-27'
+    excerpt: 城建税法第二条；2021年第28号；2021年第26号
+    is_primary: true
+  - source_type: regulation
+    title: 国家税务总局公告2021年第26号
+    document_no: 国家税务总局公告2021年第26号
+    url: ''
+    publish_date: '2021-08-31'
+    review_date: '2026-10-27'
+    excerpt: 城建税法第二条；2021年第28号；2021年第26号
+    is_primary: false
+  links:
+  - target_type: tax_type
+    target_key: surcharge
+  effective_to: '2026-10-28'
+- rule_id: TAX-SUR-001
+  version: 2
+  domain: tax
+  scope: global
+  title: 城建税税率与计税依据
+  body: 城建税按纳税人所在地分档：市区7%、县城/镇5%、其他1%。计税依据为依法实际缴纳的增值税、消费税，加增值税免抵税额，减直接减免的两税税额和期末留抵退税退还的增值税；不是简单按“当期应交增值税”计提。
+  conditions:
+    policy_fact_keys:
+    - URBAN_CONSTRUCTION_TAX_RATE_CITY
+    - URBAN_CONSTRUCTION_TAX_RATE_COUNTY
+    - URBAN_CONSTRUCTION_TAX_RATE_OTHER
+  effective_from: '2026-10-29'
+  supersedes_version: 1
+  status: active
+  verification_status: verified
+  verification_note: ''
+  examples:
+  - 市区企业实际缴纳增值税10万元，城建税7%=7000元。
+  - 计税依据=实缴两税+免抵税额-直接减免两税-期末留抵退税。
+  common_errors:
+  - 按当期应交增值税计提，未按实际缴纳两税和扣减项
+  - 所有地区都按7%
+  learning_card:
+    definition: 城建税按纳税人所在地分档：市区7%、县城/镇5%、其他1%。
+    judge_points: 先确定纳税人所在地档位；计税依据为依法实际缴纳的增值税、消费税，加增值税免抵税额，减直接减免的两税税额和期末留抵退税退还的增值税；不是简单按当期应交增值税计提。
+    common_errors:
+    - 按当期应交增值税计提，未按实际缴纳两税和扣减项
+    - 所有地区都按7%
+    impact: 影响税金及附加（6403）、应交城建税（222110）和利润表；计提口径错会让附加税与实缴增值税脱节。
+  sources:
+  - source_type: law
+    title: 《中华人民共和国城市维护建设税法》
+    document_no: 中华人民共和国主席令第五十一号
+    url: https://fgk.chinatax.gov.cn/zcfgk/c100009/c5193055/content.html
+    publish_date: '2020-08-11'
+    review_date: '2026-10-29'
+    excerpt: 城建税法第二条；2021年第28号；2021年第26号
+    is_primary: false
+  - source_type: regulation
+    title: 财政部 税务总局公告2021年第28号
+    document_no: 财政部 税务总局公告2021年第28号
+    url: https://fgk.chinatax.gov.cn/zcfgk/c102416/c5194989/content.html
+    publish_date: '2021-08-24'
+    review_date: '2026-10-27'
+    excerpt: 城建税法第二条；2021年第28号；2021年第26号
+    is_primary: true
+  - source_type: regulation
+    title: 国家税务总局公告2021年第26号
+    document_no: 国家税务总局公告2021年第26号
+    url: https://fgk.chinatax.gov.cn/zcfgk/c100012/c5194992/content.html
+    publish_date: '2021-08-31'
+    review_date: '2026-10-29'
+    excerpt: 城建税法第二条；2021年第28号；2021年第26号
+    is_primary: false
+  links:
+  - target_type: tax_type
+    target_key: surcharge
+- rule_id: TAX-SUR-002
+  version: 1
+  domain: tax
+  scope: global
+  title: 教育费附加3%
+  body: 教育费附加按城建税同一计税依据的3%计算，分项计提，不用12%/6%合并率代替。
+  conditions:
+    policy_fact_keys:
+    - EDUCATION_SURCHARGE_RATE
+  effective_from: '1986-07-01'
+  status: active
+  verification_status: verified
+  verification_note: ''
+  examples:
+  - 实缴增值税10万元，教育费附加3%=3000元。
+  common_errors:
+  - 用12%合并率代替分项
+  learning_card:
+    definition: 教育费附加按城建税同一计税依据的3%计算。
+    judge_points: 与城建税共用同一计税依据，分项计提，不用12%/6%合并率代替。
+    common_errors:
+    - 用12%合并率代替分项
+    impact: 影响税金及附加和应交教育费附加（222111）；用合并率会算错分项金额。
+  sources:
+  - source_type: regulation
+    title: 《征收教育费附加的暂行规定》
+    document_no: 国发〔1986〕50号
+    url: https://www.gov.cn/gongbao/content/2011/content_1860811.htm
+    publish_date: '1986-04-28'
+    review_date: '2026-10-27'
+    excerpt: 第三条
+    is_primary: true
+  links:
+  - target_type: tax_type
+    target_key: surcharge
+- rule_id: TAX-SUR-003
+  version: 1
+  domain: tax
+  scope: global
+  title: 地方教育附加2%
+  body: 地方教育附加按城建税同一计税依据的2%计算，与教育费附加分项列示。
+  conditions:
+    policy_fact_keys:
+    - LOCAL_EDUCATION_SURCHARGE_RATE
+  effective_from: '2011-01-01'
+  status: superseded
+  verification_status: verified
+  verification_note: ''
+  examples:
+  - 实缴增值税10万元，地方教育附加2%=2000元。
+  common_errors:
+  - 漏计地方教育附加
+  sources:
+  - source_type: regulation
+    title: 财税〔2010〕103号
+    document_no: 财税〔2010〕103号
+    url: https://www.chinatax.gov.cn/chinatax/n810214/c102374/c102383/c5190456/content.html
+    publish_date: '2010-12-29'
+    review_date: '2026-10-27'
+    excerpt: 地方教育附加2%
+    is_primary: true
+  - source_type: regulation
+    title: 财税〔2011〕13号
+    document_no: 财税〔2011〕13号
+    url: ''
+    publish_date: ''
+    review_date: '2026-10-27'
+    excerpt: 地方教育附加2%
+    is_primary: false
+  links:
+  - target_type: tax_type
+    target_key: surcharge
+  effective_to: '2026-10-28'
+- rule_id: TAX-SUR-003
+  version: 2
+  domain: tax
+  scope: global
+  title: 地方教育附加2%
+  body: 地方教育附加按城建税同一计税依据的2%计算，与教育费附加分项列示。
+  conditions:
+    policy_fact_keys:
+    - LOCAL_EDUCATION_SURCHARGE_RATE
+  effective_from: '2026-10-29'
+  supersedes_version: 1
+  status: active
+  verification_status: verified
+  verification_note: ''
+  examples:
+  - 实缴增值税10万元，地方教育附加2%=2000元。
+  common_errors:
+  - 漏计地方教育附加
+  learning_card:
+    definition: 地方教育附加按城建税同一计税依据的2%计算，与教育费附加分项列示。
+    judge_points: 与城建税、教育费附加共用同一计税依据，单独按2%计提并列示。
+    common_errors:
+    - 漏计地方教育附加
+    impact: 影响税金及附加和应交地方教育附加（222112）；漏计会少计费用和负债。
+  sources:
+  - source_type: regulation
+    title: 财政部关于统一地方教育附加政策有关问题的通知
+    document_no: 财综〔2010〕98号
+    url: https://fgk.chinatax.gov.cn/zcfgk/c102416/c5194201/content.html
+    publish_date: '2010-11-07'
+    review_date: '2026-10-29'
+    excerpt: 地方教育附加征收标准统一为单位和个人（包括外商投资企业、外国企业及外籍个人）实际缴纳的增值税、营业税和消费税税额的2%
+    is_primary: true
+  - source_type: regulation
+    title: 财税〔2010〕103号
+    document_no: 财税〔2010〕103号
+    url: https://www.chinatax.gov.cn/chinatax/n810214/c102374/c102383/c5190456/content.html
+    publish_date: '2010-12-29'
+    review_date: '2026-10-27'
+    excerpt: 地方教育附加2%
+    is_primary: false
+  - source_type: regulation
+    title: 财税〔2011〕13号
+    document_no: 财税〔2011〕13号
+    url: ''
+    publish_date: ''
+    review_date: '2026-10-27'
+    excerpt: 地方教育附加2%
+    is_primary: false
+  links:
+  - target_type: tax_type
+    target_key: surcharge
+- rule_id: TAX-SUR-004
+  version: 1
+  domain: tax
+  scope: global
+  title: 六税两费减半（2022年）
+  body: 2022年，增值税小规模纳税人、小型微利企业和个体工商户，城建税、教育费附加、地方教育附加减半征收；一般纳税人中的小型微利企业也可享受。减半按分项计算后再乘0.5，不得把适用对象扩大到所有一般企业。
+  conditions:
+    taxpayer: small_scale/small_micro/individual
+    policy_fact_keys:
+    - SURCHARGE_HALVING_FACTOR
+  effective_from: '2022-01-01'
+  effective_to: '2022-12-31'
+  status: superseded
+  verification_status: verified
+  verification_note: ''
+  examples:
+  - 2022年小规模纳税人城建税7%减半按3.5%计算。
+  common_errors:
+  - 一般企业（非小型微利）也享受减半
+  - 减半后忘记按分项计算
+  sources:
+  - source_type: regulation
+    title: 财政部 税务总局公告2022年第10号
+    document_no: 财政部 税务总局公告2022年第10号
+    url: https://fgk.chinatax.gov.cn/zcfgk/c102416/c5195004/content.html
+    publish_date: '2022-03-01'
+    review_date: '2026-10-27'
+    excerpt: 2022年1月1日至2024年12月31日，六税两费减半
+    is_primary: true
+  links:
+  - target_type: tax_type
+    target_key: surcharge
+- rule_id: TAX-SUR-004
+  version: 2
+  domain: tax
+  scope: global
+  title: 六税两费减半（2023—2027）
+  body: 2023—2027年，增值税小规模纳税人、小型微利企业和个体工商户，城建税、教育费附加、地方教育附加减半征收；一般纳税人中的小型微利企业也可享受。减半按分项计算后再乘0.5，不得把适用对象扩大到所有一般企业。
+  conditions:
+    taxpayer: small_scale/small_micro/individual
+    policy_fact_keys:
+    - SURCHARGE_HALVING_FACTOR
+  effective_from: '2023-01-01'
+  effective_to: '2027-12-31'
+  supersedes_version: 1
+  status: active
+  verification_status: verified
+  verification_note: ''
+  examples:
+  - 2024年小规模纳税人城建税7%减半按3.5%计算。
+  common_errors:
+  - 一般企业（非小型微利）也享受减半
+  - 减半后忘记按分项计算
+  sources:
+  - source_type: regulation
+    title: 财政部 税务总局公告2023年第12号
+    document_no: 财政部 税务总局公告2023年第12号
+    url: https://fgk.chinatax.gov.cn/zcfgk/c102416/c5210453/content.html
+    publish_date: '2023-08-02'
+    review_date: '2026-10-27'
+    excerpt: 2023年1月1日至2027年12月31日，六税两费减半
+    is_primary: true
+  - source_type: project_doc
+    title: 2023年第18号
+    document_no: 2023年第18号
+    url: ''
+    publish_date: ''
+    review_date: '2026-10-27'
+    excerpt: 六税两费减半延期
+    is_primary: false
+  links:
+  - target_type: tax_type
+    target_key: surcharge
+- rule_id: TAX-SUR-005
+  version: 1
+  domain: tax
+  scope: global
+  title: 教育费附加/地方教育附加季度30万元免征
+  body: 月销售额不超过10万元、季度销售额不超过30万元（含本数）的缴纳义务人，免征教育费附加和地方教育附加。该口径与增值税起征点不是同一规则：2026年增值税“正好30万元”要全额计税，但教育费附加仍按含本数免征。
+  conditions:
+    policy_fact_keys:
+    - EDU_SURCHARGE_QUARTERLY_EXEMPTION
+  effective_from: '2016-02-01'
+  status: active
+  verification_status: verified
+  verification_note: ''
+  examples:
+  - 季度销售额30万元（含本数）：教育费附加、地方教育附加免征。
+  - 2026年季度销售额正好30万元：增值税达到起征点要计税，教育费附加仍免征。
+  common_errors:
+  - 把增值税2026年正好30万元全额计税套到教育费附加
+  - 把城建税也一并免征
+  learning_card:
+    definition: 月销售额不超过10万元、季度销售额不超过30万元（含本数）的缴纳义务人，免征教育费附加和地方教育附加。
+    judge_points: 该口径含本数，与增值税起征点不是同一规则；2026年增值税正好30万元要全额计税，但教育费附加仍按含本数免征。
+    common_errors:
+    - 把增值税2026年正好30万元全额计税套到教育费附加
+    - 把城建税也一并免征
+    impact: 误用会多计或少计教育费附加、地方教育附加，影响税金及附加和应交税费（222111/222112）。
+  sources:
+  - source_type: regulation
+    title: 财税〔2016〕12号
+    document_no: 财税〔2016〕12号
+    url: https://www.chinatax.gov.cn/chinatax/n810356/n3255681/c5164622/content.html
+    publish_date: '2016-01-29'
+    review_date: '2026-10-27'
+    excerpt: 月≤10万元/季度≤30万元（含本数）免征
+    is_primary: true
+  links:
+  - target_type: tax_type
+    target_key: surcharge
+- rule_id: TAX-SUR-007
+  version: 1
+  domain: tax
+  scope: global
+  title: 城建税不适用基金免征
+  body: 城建税不属于财税〔2016〕12号免征的教育费附加/地方教育附加范围；增值税直接免征时，城建税计税依据为0，因此不产生城建税，但这不是“基金免征”，不得把城建税也按季度30万元基金免征处理。
+  conditions:
+    policy_fact_keys:
+    - EDU_SURCHARGE_QUARTERLY_EXEMPTION
+    - URBAN_CONSTRUCTION_TAX_RATE_CITY
+  effective_from: '2016-02-01'
+  status: superseded
+  verification_status: verified
+  verification_note: ''
+  examples:
+  - 增值税直接免征：城建税计税依据为0；但城建税不适用基金免征。
+  common_errors:
+  - 把城建税也按季度30万元基金免征
+  - 增值税免征却仍按估算计提城建税
+  sources:
+  - source_type: regulation
+    title: 财税〔2016〕12号
+    document_no: 财税〔2016〕12号
+    url: https://www.chinatax.gov.cn/chinatax/n810356/n3255681/c5164622/content.html
+    publish_date: '2016-01-29'
+    review_date: '2026-10-27'
+    excerpt: 财税〔2016〕12号免征范围不含城建税
+    is_primary: true
+  - source_type: law
+    title: 《中华人民共和国城市维护建设税法》
+    document_no: ''
+    url: http://www.npc.gov.cn/npc/c1773/c1848/c21114/cswhjsslf/
+    publish_date: '2020-08-11'
+    review_date: '2026-10-27'
+    excerpt: 财税〔2016〕12号免征范围不含城建税
+    is_primary: false
+  links:
+  - target_type: tax_type
+    target_key: surcharge
+  effective_to: '2026-10-28'
+- rule_id: TAX-SUR-007
+  version: 2
+  domain: tax
+  scope: global
+  title: 城建税不适用基金免征
+  body: 城建税不属于财税〔2016〕12号免征的教育费附加/地方教育附加范围；增值税直接免征时，城建税计税依据为0，因此不产生城建税，但这不是“基金免征”，不得把城建税也按季度30万元基金免征处理。
+  conditions:
+    policy_fact_keys:
+    - EDU_SURCHARGE_QUARTERLY_EXEMPTION
+    - URBAN_CONSTRUCTION_TAX_RATE_CITY
+  effective_from: '2026-10-29'
+  supersedes_version: 1
+  status: active
+  verification_status: verified
+  verification_note: ''
+  examples:
+  - 增值税直接免征：城建税计税依据为0；但城建税不适用基金免征。
+  common_errors:
+  - 把城建税也按季度30万元基金免征
+  - 增值税免征却仍按估算计提城建税
+  learning_card:
+    definition: 城建税不属于财税〔2016〕12号免征的教育费附加、地方教育附加范围。
+    judge_points: 增值税直接免征时，城建税计税依据为0，因此不产生城建税；但这不是基金免征，不得把城建税也按季度30万元基金免征处理。
+    common_errors:
+    - 把城建税也按季度30万元基金免征
+    - 增值税免征却仍按估算计提城建税
+    impact: 会导致城建税多计或少计，影响税金及附加和应交城建税（222110）。
+  sources:
+  - source_type: regulation
+    title: 财税〔2016〕12号
+    document_no: 财税〔2016〕12号
+    url: https://www.chinatax.gov.cn/chinatax/n810356/n3255681/c5164622/content.html
+    publish_date: '2016-01-29'
+    review_date: '2026-10-27'
+    excerpt: 财税〔2016〕12号免征范围不含城建税
+    is_primary: true
+  - source_type: law
+    title: 《中华人民共和国城市维护建设税法》
+    document_no: 中华人民共和国主席令第五十一号
+    url: https://fgk.chinatax.gov.cn/zcfgk/c100009/c5193055/content.html
+    publish_date: '2020-08-11'
+    review_date: '2026-10-29'
+    excerpt: 财税〔2016〕12号免征范围不含城建税
+    is_primary: false
+  links:
+  - target_type: tax_type
+    target_key: surcharge
+- rule_id: TAX-CIT-001
+  version: 1
+  domain: tax
+  scope: global
+  title: 企业所得税法定税率25%
+  body: 企业所得税法定税率为25%。不符合小型微利条件的企业按25%计算；符合条件的小型微利企业按优惠税率计算。
+  conditions:
+    policy_fact_keys:
+    - INCOME_TAX_STATUTORY_RATE
+  effective_from: '2008-01-01'
+  status: superseded
+  verification_status: pending
+  verification_note: 官方来源发布日期/链接待核实，覆盖矩阵按缺口处理
+  examples:
+  - 一般企业应纳税所得额100万元，所得税25万元。
+  common_errors:
+  - 所有企业都按5%
+  sources:
+  - source_type: project_doc
+    title: 《中华人民共和国企业所得税法》
+    document_no: ''
+    url: ''
+    publish_date: ''
+    review_date: '2026-10-27'
+    excerpt: 第四条
+    is_primary: true
+  links:
+  - target_type: tax_type
+    target_key: cit
+  effective_to: '2026-10-28'
+- rule_id: TAX-CIT-001
+  version: 2
+  domain: tax
+  scope: global
+  title: 企业所得税法定税率25%
+  body: 企业所得税法定税率为25%。不符合小型微利条件的企业按25%计算；符合条件的小型微利企业按优惠税率计算。
+  conditions:
+    policy_fact_keys:
+    - INCOME_TAX_STATUTORY_RATE
+  effective_from: '2026-10-29'
+  supersedes_version: 1
+  status: active
+  verification_status: pending
+  verification_note: 官方来源发布日期/链接待核实，覆盖矩阵按缺口处理
+  examples:
+  - 一般企业应纳税所得额100万元，所得税25万元。
+  common_errors:
+  - 所有企业都按5%
+  learning_card:
+    definition: 企业所得税法定税率为25%；不符合小型微利条件的企业按25%计算，符合条件的小型微利企业按优惠税率计算。
+    judge_points: 先看企业是否符合小型微利条件；不符合按25%，符合按优惠税率，不能把所有企业都按5%。
+    common_errors:
+    - 所有企业都按5%
+    impact: 税率用错会影响所得税费用（6801）和应交所得税（222105），进而影响净利润。
+  sources:
+  - source_type: law
+    title: 《中华人民共和国企业所得税法》
+    document_no: 中华人民共和国主席令第六十三号
+    url: https://www.chinatax.gov.cn/chinatax/n810341/n810765/n812176/200703/c1194934/content.html
+    publish_date: '2007-03-16'
+    review_date: '2026-10-29'
+    excerpt: 第四条 企业所得税的税率为25%
+    is_primary: true
+  - source_type: project_doc
+    title: 《中华人民共和国企业所得税法》
+    document_no: ''
+    url: ''
+    publish_date: ''
+    review_date: '2026-10-27'
+    excerpt: 第四条
+    is_primary: false
+  links:
+  - target_type: tax_type
+    target_key: cit
+- rule_id: TAX-CIT-002
+  version: 1
+  domain: tax
+  scope: global
+  title: 小型微利企业条件
+  body: 小型微利企业需同时符合：年应纳税所得额≤300万元、从业人数≤300人、资产总额≤5000万元、从事国家非限制和禁止行业。从业人数含劳务派遣；资产总额和从业人数按全年季度平均值；预缴按截至本期预缴申报所属期末判断。
+  conditions:
+    entity_type: small_micro
+    policy_fact_keys:
+    - INCOME_TAX_SMALL_MICRO_THRESHOLD
+    - INCOME_TAX_SMALL_MICRO_EFFECTIVE_RATE
+  effective_from: '2023-01-01'
+  status: superseded
+  verification_status: verified
+  verification_note: ''
+  examples:
+  - 年应纳税所得额≤300万元、从业人数≤300人、资产总额≤5000万元、非限制行业。
+  common_errors:
+  - 只看利润≤300万元，不核对人数和资产
+  - 预缴时按全年预估而不是截至本期期末判断
+  sources:
+  - source_type: regulation
+    title: 财政部 税务总局公告2023年第12号
+    document_no: 财政部 税务总局公告2023年第12号
+    url: https://fgk.chinatax.gov.cn/zcfgk/c102416/c5210453/content.html
+    publish_date: '2023-08-02'
+    review_date: '2026-10-27'
+    excerpt: 2023年第12号；2023年第6号
+    is_primary: true
+  - source_type: regulation
+    title: 国家税务总局公告2023年第6号
+    document_no: 国家税务总局公告2023年第6号
+    url: ''
+    publish_date: '2023-03-26'
+    review_date: '2026-10-27'
+    excerpt: 2023年第12号；2023年第6号
+    is_primary: false
+  links:
+  - target_type: tax_type
+    target_key: cit
+  effective_to: '2026-10-28'
+- rule_id: TAX-CIT-002
+  version: 2
+  domain: tax
+  scope: global
+  title: 小型微利企业条件
+  body: 小型微利企业需同时符合：年应纳税所得额≤300万元、从业人数≤300人、资产总额≤5000万元、从事国家非限制和禁止行业。从业人数含劳务派遣；资产总额和从业人数按全年季度平均值；预缴按截至本期预缴申报所属期末判断。
+  conditions:
+    entity_type: small_micro
+    policy_fact_keys:
+    - INCOME_TAX_SMALL_MICRO_THRESHOLD
+    - INCOME_TAX_SMALL_MICRO_EFFECTIVE_RATE
+  effective_from: '2026-10-29'
+  status: active
+  verification_status: verified
+  verification_note: ''
+  examples:
+  - 年应纳税所得额≤300万元、从业人数≤300人、资产总额≤5000万元、非限制行业。
+  common_errors:
+  - 只看利润≤300万元，不核对人数和资产
+  - 预缴时按全年预估而不是截至本期期末判断
+  sources:
+  - source_type: regulation
+    title: 财政部 税务总局公告2023年第12号
+    document_no: 财政部 税务总局公告2023年第12号
+    url: https://fgk.chinatax.gov.cn/zcfgk/c102416/c5210453/content.html
+    publish_date: '2023-08-02'
+    review_date: '2026-10-27'
+    excerpt: 2023年第12号；2023年第6号
+    is_primary: true
+  - source_type: regulation
+    title: 国家税务总局公告2023年第6号
+    document_no: 国家税务总局公告2023年第6号
+    url: https://fgk.chinatax.gov.cn/zcfgk/c100012/c5196791/content.html
+    publish_date: '2023-03-27'
+    review_date: '2026-10-29'
+    excerpt: 2023年第12号；2023年第6号
+    is_primary: false
+  links:
+  - target_type: tax_type
+    target_key: cit
+  effective_to: '2027-12-31'
+  supersedes_version: 1
+- rule_id: TAX-CIT-003
+  version: 1
+  domain: tax
+  scope: global
+  title: 小型微利企业优惠计算（实际5%）
+  body: 2023—2027年，小型微利企业减按25%计入应纳税所得额，按20%税率缴纳，实际税负5%（25%×20%）。不得直接按20%计算，也不得把5%当成法定税率。
+  conditions:
+    entity_type: small_micro
+    policy_fact_keys:
+    - INCOME_TAX_SMALL_MICRO_DEDUCTION_RATE
+    - INCOME_TAX_SMALL_MICRO_RATE
+    - INCOME_TAX_SMALL_MICRO_EFFECTIVE_RATE
+  effective_from: '2023-01-01'
+  status: active
+  verification_status: verified
+  verification_note: ''
+  examples:
+  - 应纳税所得额100万元：100×25%×20%=5万元，实际税负5%。
+  common_errors:
+  - 直接按20%计算，忘记减按25%计入
+  - 把5%当成法定税率
+  learning_card:
+    definition: 2023—2027年，小型微利企业减按25%计入应纳税所得额，按20%税率缴纳，实际税负5%（25%×20%）。
+    judge_points: 先判断是否符合小型微利条件；计算分两步，应纳税所得额×25%×20%；不得直接按20%计算，也不得把5%当成法定税率。
+    common_errors:
+    - 直接按20%计算，忘记减按25%计入
+    - 把5%当成法定税率
+    impact: 算错会少计或多计所得税费用（6801）和应交所得税（222105），影响净利润。
+  sources:
+  - source_type: regulation
+    title: 财政部 税务总局公告2023年第12号
+    document_no: 财政部 税务总局公告2023年第12号
+    url: https://fgk.chinatax.gov.cn/zcfgk/c102416/c5210453/content.html
+    publish_date: '2023-08-02'
+    review_date: '2026-10-27'
+    excerpt: 减按25%计入应纳税所得额，按20%税率
+    is_primary: true
+  links:
+  - target_type: tax_type
+    target_key: cit
+  effective_to: '2027-12-31'
+- rule_id: TAX-CIT-004
+  version: 1
+  domain: tax
+  scope: global
+  title: 个体工商户不缴企业所得税
+  body: 账本类型为个体工商户（entity_type=personal）时，不缴纳企业所得税，系统应纳所得税为0；经营者缴纳个人所得税。本系统当前不计算工资/经营所得个税（见 knowledge_rule_gaps 的 tax_type:iit 缺口 缺口）。
+  conditions:
+    entity_type: personal
+    policy_fact_keys:
+    - INCOME_TAX_STATUTORY_RATE
+  effective_from: '2008-01-01'
+  status: superseded
+  verification_status: pending
+  verification_note: 官方来源发布日期/链接待核实，覆盖矩阵按缺口处理
+  examples:
+  - 账本类型personal：企业所得税应纳0，个税另按个人所得税处理。
+  common_errors:
+  - 个体工商户仍计提企业所得税
+  sources:
+  - source_type: project_doc
+    title: 《中华人民共和国企业所得税法》
+    document_no: ''
+    url: ''
+    publish_date: ''
+    review_date: '2026-10-27'
+    excerpt: 企业所得税法第一条；个体工商户缴纳个人所得税
+    is_primary: true
+  - source_type: project_doc
+    title: 《中华人民共和国个人所得税法》
+    document_no: ''
+    url: ''
+    publish_date: ''
+    review_date: '2026-10-27'
+    excerpt: 企业所得税法第一条；个体工商户缴纳个人所得税
+    is_primary: false
+  links:
+  - target_type: tax_type
+    target_key: cit
+  effective_to: '2026-10-28'
+- rule_id: TAX-CIT-004
+  version: 2
+  domain: tax
+  scope: global
+  title: 个体工商户不缴企业所得税
+  body: 账本类型为个体工商户（entity_type=personal）时，不缴纳企业所得税，系统应纳所得税为0；经营者缴纳个人所得税。本系统当前不计算工资/经营所得个税（见 knowledge_rule_gaps 的 tax_type:iit 缺口 缺口）。
+  conditions:
+    entity_type: personal
+    policy_fact_keys:
+    - INCOME_TAX_STATUTORY_RATE
+  effective_from: '2026-10-29'
+  supersedes_version: 1
+  status: active
+  verification_status: pending
+  verification_note: 官方来源发布日期/链接待核实，覆盖矩阵按缺口处理
+  examples:
+  - 账本类型personal：企业所得税应纳0，个税另按个人所得税处理。
+  common_errors:
+  - 个体工商户仍计提企业所得税
+  sources:
+  - source_type: law
+    title: 《中华人民共和国企业所得税法》
+    document_no: 中华人民共和国主席令第六十三号
+    url: https://www.chinatax.gov.cn/chinatax/n810341/n810765/n812176/200703/c1194934/content.html
+    publish_date: '2007-03-16'
+    review_date: '2026-10-29'
+    excerpt: 第一条 企业和其他取得收入的组织为企业所得税的纳税人；个人独资企业、合伙企业不适用本法
+    is_primary: true
+  - source_type: law
+    title: 《中华人民共和国个人所得税法》
+    document_no: 中华人民共和国主席令第九号
+    url: https://fgk.chinatax.gov.cn/zcfgk/c100009/c5193028/content.html
+    publish_date: '2018-08-31'
+    review_date: '2026-10-29'
+    excerpt: 个体工商户缴纳个人所得税（经营所得）
+    is_primary: false
+  - source_type: project_doc
+    title: 《中华人民共和国企业所得税法》
+    document_no: ''
+    url: ''
+    publish_date: ''
+    review_date: '2026-10-27'
+    excerpt: 企业所得税法第一条；个体工商户缴纳个人所得税
+    is_primary: false
+  - source_type: project_doc
+    title: 《中华人民共和国个人所得税法》
+    document_no: ''
+    url: ''
+    publish_date: ''
+    review_date: '2026-10-27'
+    excerpt: 企业所得税法第一条；个体工商户缴纳个人所得税
+    is_primary: false
+  links:
+  - target_type: tax_type
+    target_key: cit
+- rule_id: TAX-CIT-005
+  version: 1
+  domain: tax
+  scope: global
+  title: 亏损不计提企业所得税
+  body: 利润总额为负时，当期应纳企业所得税为0，不得按负数乘税率计提；亏损结转和弥补按税法规定处理，不在本系统自动计算。
+  conditions:
+    policy_fact_keys:
+    - INCOME_TAX_STATUTORY_RATE
+  effective_from: '2008-01-01'
+  status: superseded
+  verification_status: pending
+  verification_note: 官方来源发布日期/链接待核实，覆盖矩阵按缺口处理
+  examples:
+  - 利润总额-10万元：当期应纳所得税0，亏损结转按税法处理。
+  common_errors:
+  - 亏损仍按利润×税率计提
+  - 把亏损直接冲减实收资本
+  sources:
+  - source_type: project_doc
+    title: 《中华人民共和国企业所得税法》
+    document_no: ''
+    url: ''
+    publish_date: ''
+    review_date: '2026-10-27'
+    excerpt: 应纳税所得额=收入总额-不征税收入-免税收入-各项扣除-允许弥补的以前年度亏损
+    is_primary: true
+  links:
+  - target_type: tax_type
+    target_key: cit
+  effective_to: '2026-10-28'
+- rule_id: TAX-CIT-005
+  version: 2
+  domain: tax
+  scope: global
+  title: 亏损不计提企业所得税
+  body: 利润总额为负时，当期应纳企业所得税为0，不得按负数乘税率计提；亏损结转和弥补按税法规定处理，不在本系统自动计算。
+  conditions:
+    policy_fact_keys:
+    - INCOME_TAX_STATUTORY_RATE
+  effective_from: '2026-10-29'
+  supersedes_version: 1
+  status: active
+  verification_status: pending
+  verification_note: 官方来源发布日期/链接待核实，覆盖矩阵按缺口处理
+  examples:
+  - 利润总额-10万元：当期应纳所得税0，亏损结转按税法处理。
+  common_errors:
+  - 亏损仍按利润×税率计提
+  - 把亏损直接冲减实收资本
+  learning_card:
+    definition: 利润总额为负时，当期应纳企业所得税为0，不得按负数乘税率计提；亏损结转和弥补按税法规定处理，不在本系统自动计算。
+    judge_points: 先看利润总额是否为负；为负时当期按0处理，亏损结转和弥补不自动计算。
+    common_errors:
+    - 亏损仍按利润×税率计提
+    - 把亏损直接冲减实收资本
+    impact: 亏损仍计提会虚增所得税费用和应交所得税，影响净利润和资产负债表。
+  sources:
+  - source_type: law
+    title: 《中华人民共和国企业所得税法》
+    document_no: 中华人民共和国主席令第六十三号
+    url: https://www.chinatax.gov.cn/chinatax/n810341/n810765/n812176/200703/c1194934/content.html
+    publish_date: '2007-03-16'
+    review_date: '2026-10-29'
+    excerpt: 第五条 应纳税所得额=收入总额-不征税收入-免税收入-各项扣除-允许弥补的以前年度亏损
+    is_primary: true
+  - source_type: project_doc
+    title: 《中华人民共和国企业所得税法》
+    document_no: ''
+    url: ''
+    publish_date: ''
+    review_date: '2026-10-27'
+    excerpt: 应纳税所得额=收入总额-不征税收入-免税收入-各项扣除-允许弥补的以前年度亏损
+    is_primary: false
+  links:
+  - target_type: tax_type
+    target_key: cit
+- rule_id: TAX-CIT-006
+  version: 1
+  domain: tax
+  scope: global
+  title: 企业所得税预缴与申报口径
+  body: 系统按利润总额做简化估算；申报以应纳税所得额/纳税调整后的金额为准。A200000第30行已预缴按实际申报累计，第32行本期应补按申报口径，不得用会计计提数替代实际已预缴。
+  conditions:
+    entity_type: small_micro
+    policy_fact_keys:
+    - INCOME_TAX_SMALL_MICRO_THRESHOLD
+  effective_from: '2023-01-01'
+  status: superseded
+  verification_status: verified
+  verification_note: ''
+  examples:
+  - 系统估算应纳5万元；申报表已预缴3万元，则本期应补按申报口径计算。
+  common_errors:
+  - 用计提数替代实际申报已预缴
+  - 用系统估算数直接填A200000第32行
+  sources:
+  - source_type: regulation
+    title: 国家税务总局公告2023年第6号
+    document_no: 国家税务总局公告2023年第6号
+    url: https://fgk.chinatax.gov.cn/zcfgk/c100012/c5196791/content.html
+    publish_date: '2023-03-26'
+    review_date: '2026-10-27'
+    excerpt: 预缴按截至本期预缴申报所属期末判断；A200000第30/32行
+    is_primary: true
+  - source_type: official_guidance
+    title: A200000（国家税务总局公告2025年第17号）
+    document_no: 国家税务总局公告2025年第17号
+    url: ''
+    publish_date: ''
+    review_date: '2026-10-27'
+    excerpt: 预缴按截至本期预缴申报所属期末判断；A200000第30/32行
+    is_primary: false
+  links:
+  - target_type: tax_type
+    target_key: cit
+  effective_to: '2026-10-28'
+- rule_id: TAX-CIT-006
+  version: 2
+  domain: tax
+  scope: global
+  title: 企业所得税预缴与申报口径
+  body: 系统按利润总额做简化估算；申报以应纳税所得额/纳税调整后的金额为准。A200000第30行已预缴按实际申报累计，第32行本期应补按申报口径，不得用会计计提数替代实际已预缴。
+  conditions:
+    entity_type: small_micro
+    policy_fact_keys:
+    - INCOME_TAX_SMALL_MICRO_THRESHOLD
+  effective_from: '2026-10-29'
+  status: active
+  verification_status: verified
+  verification_note: ''
+  examples:
+  - 系统估算应纳5万元；申报表已预缴3万元，则本期应补按申报口径计算。
+  common_errors:
+  - 用计提数替代实际申报已预缴
+  - 用系统估算数直接填A200000第32行
+  learning_card:
+    definition: 系统按利润总额做简化估算；申报以应纳税所得额、纳税调整后的金额为准。
+    judge_points: A200000第30行已预缴按实际申报累计，第32行本期应补按申报口径；不得用会计计提数替代实际已预缴，也不得用系统估算数直接填第32行。
+    common_errors:
+    - 用计提数替代实际申报已预缴
+    - 用系统估算数直接填A200000第32行
+    impact: 会让本期应补税额算错，影响申报数据和应交所得税余额。
+  sources:
+  - source_type: regulation
+    title: 国家税务总局公告2023年第6号
+    document_no: 国家税务总局公告2023年第6号
+    url: https://fgk.chinatax.gov.cn/zcfgk/c100012/c5196791/content.html
+    publish_date: '2023-03-27'
+    review_date: '2026-10-29'
+    excerpt: 预缴按截至本期预缴申报所属期末判断；A200000第30/32行
+    is_primary: true
+  - source_type: official_guidance
+    title: A200000（国家税务总局公告2025年第17号）
+    document_no: 国家税务总局公告2025年第17号
+    url: https://fgk.chinatax.gov.cn/zcfgk/c100012/c5241820/content.html
+    publish_date: '2025-07-07'
+    review_date: '2026-10-29'
+    excerpt: 预缴按截至本期预缴申报所属期末判断；A200000第30/32行
+    is_primary: false
+  links:
+  - target_type: tax_type
+    target_key: cit
+  effective_to: '2027-12-31'
+  supersedes_version: 1
+- rule_id: TAX-CIT-007
+  version: 1
+  domain: tax
+  scope: global
+  title: 小型微利查账/核定征收均可
+  body: 小型微利企业查账征收和核定征收均可享受优惠（国家税务总局公告2023年第6号）；本系统只按查账征收口径做简化估算，核定征收申报不直接套用系统估算数。
+  conditions:
+    entity_type: small_micro
+    policy_fact_keys:
+    - INCOME_TAX_SMALL_MICRO_THRESHOLD
+  effective_from: '2023-01-01'
+  status: superseded
+  verification_status: verified
+  verification_note: ''
+  examples:
+  - 核定征收企业按小型微利条件判断，但申报按核定口径，不套查账估算。
+  common_errors:
+  - 把查账征收的估算套到核定征收申报
+  sources:
+  - source_type: regulation
+    title: 国家税务总局公告2023年第6号
+    document_no: 国家税务总局公告2023年第6号
+    url: https://fgk.chinatax.gov.cn/zcfgk/c100012/c5196791/content.html
+    publish_date: '2023-03-26'
+    review_date: '2026-10-27'
+    excerpt: 小型微利企业查账/核定征收均可享受
+    is_primary: true
+  links:
+  - target_type: tax_type
+    target_key: cit
+  effective_to: '2026-10-28'
+- rule_id: TAX-CIT-007
+  version: 2
+  domain: tax
+  scope: global
+  title: 小型微利查账/核定征收均可
+  body: 小型微利企业查账征收和核定征收均可享受优惠（国家税务总局公告2023年第6号）；本系统只按查账征收口径做简化估算，核定征收申报不直接套用系统估算数。
+  conditions:
+    entity_type: small_micro
+    policy_fact_keys:
+    - INCOME_TAX_SMALL_MICRO_THRESHOLD
+  effective_from: '2026-10-29'
+  status: active
+  verification_status: verified
+  verification_note: ''
+  examples:
+  - 核定征收企业按小型微利条件判断，但申报按核定口径，不套查账估算。
+  common_errors:
+  - 把查账征收的估算套到核定征收申报
+  learning_card:
+    definition: 小型微利企业查账征收和核定征收均可享受优惠。
+    judge_points: 核定征收企业同样按小型微利条件判断，但申报按核定口径，不套用系统的查账估算数。
+    common_errors:
+    - 把查账征收的估算套到核定征收申报
+    impact: 套错征收方式会让申报金额与核定口径不符，影响应交所得税和申报数据。
+  sources:
+  - source_type: regulation
+    title: 国家税务总局公告2023年第6号
+    document_no: 国家税务总局公告2023年第6号
+    url: https://fgk.chinatax.gov.cn/zcfgk/c100012/c5196791/content.html
+    publish_date: '2023-03-27'
+    review_date: '2026-10-29'
+    excerpt: 小型微利企业查账/核定征收均可享受
+    is_primary: true
+  links:
+  - target_type: tax_type
+    target_key: cit
+  effective_to: '2027-12-31'
+  supersedes_version: 1

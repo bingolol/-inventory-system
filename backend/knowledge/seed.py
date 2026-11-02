@@ -268,6 +268,8 @@ def apply_catalog(db, catalog: Catalog) -> dict:
                          _resolve_supersedes(db, spec))
         if problems and row.status in ('active', 'superseded', 'retired'):
             closable = {'status 不一致', 'effective_to 不一致'}
+            # 关闭 active 版本还多一项约定要求的摘卡差异（见下方分支注释）。
+            closable_with_card_removal = closable | {'learning_card 不一致'}
             if (row.status == 'active' and spec.status == 'active'
                     and set(problems) == {'来源不一致'}
                     and _only_url_source_change(existing_sources, spec.sources)):
@@ -284,9 +286,18 @@ def apply_catalog(db, catalog: Catalog) -> dict:
                 counts['updated'] += 1
                 continue
             if row.status == 'active' and spec.status in ('superseded', 'retired'):
-                if set(problems) <= closable:
+                if set(problems) <= closable or (
+                        # 关闭 active 版本时，「学习卡只挂 active 版本」的约定
+                        # （tests/unit/test_knowledge_rules_37.py）要求把该版本的学习卡
+                        # 摘掉：仅当差异只有 status/effective_to/learning_card 三项、
+                        # 且目录里这条关闭版本确实未写学习卡时才放行。正文、来源、示例
+                        # 等任何其它差异一律继续抛，摘卡不是改写版本的展示内容。
+                        spec.learning_card is None
+                        and set(problems) <= closable_with_card_removal):
                     row.status = spec.status
                     row.effective_to = spec.effective_to
+                    if spec.learning_card is None:
+                        row.learning_card = None
                     row.updated_at = datetime.now()
                     counts['updated'] += 1
                     continue

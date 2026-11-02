@@ -40,12 +40,12 @@ def knowledge_client(seeded):
 
 
 def test_catalog_counts_and_metadata(catalog):
-    assert len(catalog.rules) == 223
+    assert len(catalog.rules) == 224
     assert len(catalog.gaps) == 33
-    assert sum(1 for rule in catalog.rules if rule.domain == 'accounting') == 171
+    assert sum(1 for rule in catalog.rules if rule.domain == 'accounting') == 172
     assert sum(1 for rule in catalog.rules if rule.domain == 'tax') == 52
     assert sum(1 for rule in catalog.rules if rule.status == 'active') == 187
-    assert sum(1 for rule in catalog.rules if rule.status == 'superseded') == 35
+    assert sum(1 for rule in catalog.rules if rule.status == 'superseded') == 36
     assert sum(1 for rule in catalog.rules if rule.status == 'retired') == 1
     assert {rule.rule_id for rule in catalog.rules
             if rule.verification_status == 'pending'} == {
@@ -63,13 +63,20 @@ def test_catalog_counts_and_metadata(catalog):
         assert set(facts) <= POLICY_FACT_KEYS, rule.rule_id
 
 
-def test_acc_gl_6711_rule_is_single_new_definition(catalog):
-    rules = [rule for rule in catalog.rules if rule.rule_id == 'ACC-GL-6711']
-    assert len(rules) == 1
-    rule = rules[0]
-    assert rule.version == 1
-    assert '税收滞纳金' in rule.title
-    assert '资产处置损失' not in rule.title
+def test_acc_gl_6711_rule_is_a_versioned_chain(catalog):
+    """6711 从「资产处置损失」改成「营业外支出—税收滞纳金」必须走版本链，不覆盖 v1 正文。"""
+    rules = sorted((rule for rule in catalog.rules if rule.rule_id == 'ACC-GL-6711'),
+                   key=lambda item: item.version)
+    assert [(rule.version, rule.status) for rule in rules] == [
+        (1, 'superseded'), (2, 'active')]
+    old, current = rules
+    assert (old.title, old.effective_from, old.effective_to) == (
+        '科目6711 资产处置损失', '2013-01-01', '2026-10-30')
+    assert old.learning_card is None
+    assert '税收滞纳金' in current.title
+    assert '资产处置损失' not in current.title
+    assert (current.supersedes_version, current.effective_from) == (1, '2026-10-31')
+    assert current.learning_card
     keys = [(item.rule_id, item.version) for item in catalog.rules]
     assert len(keys) == len(set(keys))
 
@@ -77,12 +84,12 @@ def test_acc_gl_6711_rule_is_single_new_definition(catalog):
 def test_seed_is_idempotent_and_check_passes(db, catalog):
     first = apply_catalog(db, catalog)
     db.commit()
-    assert first['inserted'] == 223
+    assert first['inserted'] == 224
     assert first['gaps_inserted'] == 33
     second = apply_catalog(db, catalog)
     db.commit()
     assert second == {
-        'inserted': 0, 'updated': 0, 'unchanged': 223,
+        'inserted': 0, 'updated': 0, 'unchanged': 224,
         'gaps_inserted': 0, 'gaps_updated': 0, 'gaps_unchanged': 33,
         'gaps_deleted': 0,
     }
@@ -93,7 +100,7 @@ def test_seed_import_is_order_independent(db, catalog):
     reversed_catalog = Catalog(rules=list(reversed(catalog.rules)), gaps=catalog.gaps)
     counts = apply_catalog(db, reversed_catalog)
     db.commit()
-    assert counts['inserted'] == 223
+    assert counts['inserted'] == 224
     assert check_catalog(db, catalog) == []
     spec = next(rule for rule in catalog.rules if rule.supersedes_version is not None)
     current = db.query(KnowledgeRule).filter_by(
@@ -241,7 +248,7 @@ def test_apply_over_7be53352_baseline_versions_tax_sources(db, catalog):
 
     counts = apply_catalog(db, catalog)
     db.commit()
-    assert counts['inserted'] == 28
+    assert counts['inserted'] == 29
     assert counts['updated'] == 164
     assert counts['unchanged'] == 31
     assert counts['gaps_inserted'] == 0
@@ -264,7 +271,7 @@ def test_apply_over_7be53352_baseline_versions_tax_sources(db, catalog):
     again = apply_catalog(db, catalog)
     db.commit()
     assert again == {
-        'inserted': 0, 'updated': 0, 'unchanged': 223,
+        'inserted': 0, 'updated': 0, 'unchanged': 224,
         'gaps_inserted': 0, 'gaps_updated': 0, 'gaps_unchanged': 33,
         'gaps_deleted': 0,
     }
