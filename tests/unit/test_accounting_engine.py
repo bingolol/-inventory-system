@@ -171,3 +171,79 @@ def test_depreciation_sum_of_years_zero_life(engine):
     assert exc_info.value.code == AccountingErrorCode.DEPRECIATION_USEFUL_LIFE_ZERO
 
 
+# ═══════════════════════════════════════════════════════════
+# Behavior 6: 采购退货原行成本与累计冲回（#111）
+# ═══════════════════════════════════════════════════════════
+
+def test_purchase_original_line_cost_prefers_stock_move(engine):
+    """有原入库流水时，原行成本 = 该流水实际入账成本（不管抵扣态）。"""
+    assert engine.purchase_original_line_cost(
+        movement_cost=Decimal('123.45'),
+        line_net=Decimal('100.00'),
+        line_gross=Decimal('113.00'),
+        header_gross=Decimal('226.00'),
+        line_count=2,
+        enable_vat_deduction=True,
+        product_id=1,
+    ) == Decimal('123.45')
+
+
+def test_purchase_original_line_cost_deductible_uses_line_net(engine):
+    """无流水、可抵扣：原行成本 = 票面行不含税金额。"""
+    assert engine.purchase_original_line_cost(
+        movement_cost=None,
+        line_net=Decimal('100.00'),
+        line_gross=Decimal('13.00'),
+        header_gross=Decimal('113.00'),
+        line_count=2,
+        enable_vat_deduction=True,
+        product_id=1,
+    ) == Decimal('100.00')
+
+
+def test_purchase_original_line_cost_non_deductible_uses_line_gross(engine):
+    """无流水、不可抵扣：原行成本 = 票面行含税金额。"""
+    assert engine.purchase_original_line_cost(
+        movement_cost=None,
+        line_net=Decimal('100.00'),
+        line_gross=Decimal('113.00'),
+        header_gross=Decimal('226.00'),
+        line_count=2,
+        enable_vat_deduction=False,
+        product_id=1,
+    ) == Decimal('113.00')
+
+
+def test_purchase_original_line_cost_single_line_uses_header_gross(engine):
+    """无流水、不可抵扣、单行票：沿用整票价税合计（口径11 特许）。"""
+    assert engine.purchase_original_line_cost(
+        movement_cost=None,
+        line_net=Decimal('100.00'),
+        line_gross=None,
+        header_gross=Decimal('113.00'),
+        line_count=1,
+        enable_vat_deduction=False,
+        product_id=1,
+    ) == Decimal('113.00')
+
+
+def test_calculate_return_amounts_tail_closes_on_full_return(engine):
+    """3 件全退分两次：两次冲回合计精确到分等于原行金额。"""
+    first = engine.calculate_return_amounts(
+        original_cost=Decimal('100.00'), original_tax=Decimal('13.00'),
+        original_quantity=3, cumulative_quantity=1,
+        prior_cost=Decimal('0.00'), prior_tax=Decimal('0.00'),
+    )
+    second = engine.calculate_return_amounts(
+        original_cost=Decimal('100.00'), original_tax=Decimal('13.00'),
+        original_quantity=3, cumulative_quantity=3,
+        prior_cost=first.current_cost, prior_tax=first.current_tax,
+    )
+    assert first.target_cost == Decimal('33.33')
+    assert first.target_tax == Decimal('4.33')
+    assert second.current_cost == Decimal('66.67')
+    assert second.current_tax == Decimal('8.67')
+    assert first.current_cost + second.current_cost == Decimal('100.00')
+    assert first.current_tax + second.current_tax == Decimal('13.00')
+
+

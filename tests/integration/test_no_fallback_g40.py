@@ -47,11 +47,19 @@ def test_non_deductible_purchase_single_line_uses_order_gross(db):
 
 
 def test_red_return_without_line_gross_is_rejected(db):
-    """采购红冲取原成本：行含税额缺失不得改用不含税行价（原 `a or b` 换源）。"""
-    from commands.orders._red_cascade import _purchase_original_cost
+    """采购退货取原成本：多行不可抵扣缺行含税额不得改用不含税行价（原 `a or b` 换源）。"""
+    from accounting_engine import AccountingEngine
 
     with pytest.raises(BusinessError) as excinfo:
-        _purchase_original_cost(db, 1, SimpleNamespace(id=1), _item(product_id=7), enable_vat=False)
+        AccountingEngine().purchase_original_line_cost(
+            movement_cost=None,
+            line_net=Decimal("100.00"),
+            line_gross=None,
+            header_gross=None,
+            line_count=2,
+            enable_vat_deduction=False,
+            product_id=7,
+        )
     assert excinfo.value.code.value == "TRUTH_SOURCE_FIELD_MISSING"
     assert excinfo.value.data["field"] == "PurchaseItem.amount_with_tax_l1"
 

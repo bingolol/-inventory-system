@@ -11,6 +11,7 @@ from sqlalchemy.orm import Session
 import models
 
 from .base import gen_order_no, log_op, get_or_create_inventory
+from operation_result import EntityType
 from utils import to_decimal, Q2, get_or_404
 from enums import OrderType
 
@@ -64,6 +65,17 @@ def _distribute_total_price(items_data: list, target_total):
 
 
 # ── 采购单（只读） ──
+
+def get_first_purchase_stock_move(db: Session, account_id: int, order_id: int, product_id: int):
+    """采购退货原行成本取数：原采购入库流水（正数量、最早一条）。"""
+    return db.query(models.StockMove).filter(
+        models.StockMove.account_id == account_id,
+        models.StockMove.source_type == EntityType.PURCHASE_ORDER.value,
+        models.StockMove.source_id == order_id,
+        models.StockMove.product_id == product_id,
+        models.StockMove.quantity_l1 > 0,
+    ).order_by(models.StockMove.id).first()
+
 
 def _purchase_order_query(db: Session, account_id: int, start_date: str = None, end_date: str = None,
                           status: str = None, keyword: str = None, order_type: str = None):

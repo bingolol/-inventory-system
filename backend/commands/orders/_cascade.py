@@ -9,6 +9,8 @@ from decimal import Decimal, ROUND_HALF_UP
 from typing import Any, Callable, Dict, List
 
 import models
+from accounting_engine import AccountingEngine
+from crud.orders import get_first_purchase_stock_move
 from domain.line_tax import resolve_line_tax
 from enums import OrderStatus, InvoiceType
 from operation_result import EntityType
@@ -20,6 +22,9 @@ from ._sale import locked_reverse_cost
 from services.taxpayer_history import resolve_identity_record
 
 from sqlalchemy import func as sqlfunc
+
+
+_accounting = AccountingEngine()
 
 
 CascadeStrategy = Callable[[Any, int, str, Any, Any, str], List[str]]
@@ -275,8 +280,6 @@ def _cascade_purchase(db, account_id, operator, invoice, red_invoice, reason) ->
                             "purchase_order_id": purchase_order.id, "advance_id": linked_advance.id},
                         ai_instruction="STOP_RETRYING. 个人垫付采购暂不支持部分退货冲减，请整单冲红后重新录入。",
                     )
-                from ._red_cascade import _purchase_original_cost
-
                 enable_vat = FinanceEngine(db, account_id).input_vat_deductible(purchase_order)
                 # 整票税额原样透传：缺值由 resolve_line_tax 按口径11 判定（单行沿用、
                 # 多行无票面税额一律拒绝），不在这里替它补 0——补 0 会把"真相源缺值"
@@ -295,8 +298,17 @@ def _cascade_purchase(db, account_id, operator, invoice, red_invoice, reason) ->
                         models.Product.id == item.product_id,
                         models.Product.account_id == account_id,
                     ).first()
-                    original_cost = _purchase_original_cost(
-                        db, account_id, purchase_order, item, enable_vat)
+                    original_move = get_first_purchase_stock_move(
+                        db, account_id, purchase_order.id, item.product_id)
+                    original_cost = _accounting.purchase_original_line_cost(
+                        movement_cost=(original_move.total_cost_l2 if original_move else None),
+                        line_net=item.total_price_l1,
+                        line_gross=item.amount_with_tax_l1,
+                        header_gross=purchase_order.total_price_l1,
+                        line_count=line_count,
+                        enable_vat_deduction=enable_vat,
+                        product_id=item.product_id,
+                    )
                     original_tax = Decimal("0")
                     if enable_vat:
                         original_tax = abs(resolve_line_tax(
