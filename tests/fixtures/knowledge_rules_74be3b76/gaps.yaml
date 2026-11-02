@@ -1,0 +1,206 @@
+gaps:
+- target_type: report_line
+  target_key: balance_sheet:2
+  reason: 会小企01表第2行「短期投资」当前没有对应的报表 Field 或业务科目取数，系统按模板留空；不按名称猜填，也不以 0 冒充已知金额。
+  scope: global
+  status: waived
+  source_note: 《小企业会计准则》（财会〔2011〕17号） / 附录 会小企01表 第2行「短期投资」；backend/reports/definitions/balance_sheet.py 当前无对应 Field
+- target_type: report_line
+  target_key: balance_sheet:3
+  reason: 会小企01表第3行「应收票据」当前没有对应的报表 Field 或业务科目取数，系统按模板留空；不按名称猜填，也不以 0 冒充已知金额。
+  scope: global
+  status: waived
+  source_note: 《小企业会计准则》（财会〔2011〕17号） / 附录 会小企01表 第3行「应收票据」；backend/reports/definitions/balance_sheet.py 当前无对应 Field
+- target_type: report_line
+  target_key: balance_sheet:6
+  reason: 会小企01表第6行「应收股利」当前没有对应的报表 Field 或业务科目取数，系统按模板留空；不按名称猜填，也不以 0 冒充已知金额。
+  scope: global
+  status: waived
+  source_note: 《小企业会计准则》（财会〔2011〕17号） / 附录 会小企01表 第6行「应收股利」；backend/reports/definitions/balance_sheet.py 当前无对应 Field
+- target_type: report_line
+  target_key: balance_sheet:7
+  reason: 会小企01表第7行「应收利息」当前没有对应的报表 Field 或业务科目取数，系统按模板留空；不按名称猜填，也不以 0 冒充已知金额。
+  scope: global
+  status: waived
+  source_note: 《小企业会计准则》（财会〔2011〕17号） / 附录 会小企01表 第7行「应收利息」；backend/reports/definitions/balance_sheet.py 当前无对应 Field
+- target_type: report_line
+  target_key: balance_sheet:16
+  reason: 会小企01表第16行「长期债券投资」当前没有对应的报表 Field 或业务科目取数，系统按模板留空；不按名称猜填，也不以 0 冒充已知金额。
+  scope: global
+  status: waived
+  source_note: 《小企业会计准则》（财会〔2011〕17号） / 附录 会小企01表 第16行「长期债券投资」；backend/reports/definitions/balance_sheet.py 当前无对应 Field
+- target_type: report_line
+  target_key: balance_sheet:17
+  reason: 会小企01表第17行「长期股权投资」当前没有对应的报表 Field 或业务科目取数，系统按模板留空；不按名称猜填，也不以 0 冒充已知金额。
+  scope: global
+  status: waived
+  source_note: 《小企业会计准则》（财会〔2011〕17号） / 附录 会小企01表 第17行「长期股权投资」；backend/reports/definitions/balance_sheet.py 当前无对应 Field
+- target_type: report_line
+  target_key: balance_sheet:21
+  reason: 会小企01表第21行「在建工程」当前没有对应的报表 Field 或业务科目取数，系统按模板留空；不按名称猜填，也不以 0 冒充已知金额。
+  scope: global
+  status: waived
+  source_note: 《小企业会计准则》（财会〔2011〕17号） / 附录 会小企01表 第21行「在建工程」；backend/reports/definitions/balance_sheet.py 当前无对应 Field
+- target_type: report_line
+  target_key: balance_sheet:22
+  reason: 会小企01表第22行「工程物资」当前没有对应的报表 Field 或业务科目取数，系统按模板留空；不按名称猜填，也不以 0 冒充已知金额。
+  scope: global
+  status: waived
+  source_note: 《小企业会计准则》（财会〔2011〕17号） / 附录 会小企01表 第22行「工程物资」；backend/reports/definitions/balance_sheet.py 当前无对应 Field
+- target_type: report_line
+  target_key: balance_sheet:23
+  reason: 会小企01表第23行「固定资产清理」当前没有对应的报表 Field 或业务科目取数，系统按模板留空；不按名称猜填，也不以 0 冒充已知金额。
+  scope: global
+  status: waived
+  source_note: 《小企业会计准则》（财会〔2011〕17号） / 附录 会小企01表 第23行「固定资产清理」；backend/reports/definitions/balance_sheet.py 当前无对应 Field
+- target_type: report_line
+  target_key: balance_sheet:24
+  reason: 会小企01表第24行「生产性生物资产」当前没有对应的报表 Field 或业务科目取数，系统按模板留空；不按名称猜填，也不以 0 冒充已知金额。
+  scope: global
+  status: waived
+  source_note: 《小企业会计准则》（财会〔2011〕17号） / 附录 会小企01表 第24行「生产性生物资产」；backend/reports/definitions/balance_sheet.py 当前无对应 Field
+- target_type: report_line
+  target_key: balance_sheet:26
+  reason: 会小企01表第26行「开发支出」当前没有对应的报表 Field 或业务科目取数，系统按模板留空；不按名称猜填，也不以 0 冒充已知金额。
+  scope: global
+  status: waived
+  source_note: 《小企业会计准则》（财会〔2011〕17号） / 附录 会小企01表 第26行「开发支出」；backend/reports/definitions/balance_sheet.py 当前无对应 Field
+- target_type: report_line
+  target_key: balance_sheet:27
+  reason: 会小企01表第27行「长期待摊费用」当前没有对应的报表 Field 或业务科目取数，系统按模板留空；不按名称猜填，也不以 0 冒充已知金额。
+  scope: global
+  status: waived
+  source_note: 《小企业会计准则》（财会〔2011〕17号） / 附录 会小企01表 第27行「长期待摊费用」；backend/reports/definitions/balance_sheet.py 当前无对应 Field
+- target_type: report_line
+  target_key: balance_sheet:28
+  reason: 会小企01表第28行「其他非流动资产」当前没有对应的报表 Field 或业务科目取数，系统按模板留空；不按名称猜填，也不以 0 冒充已知金额。
+  scope: global
+  status: waived
+  source_note: 《小企业会计准则》（财会〔2011〕17号） / 附录 会小企01表 第28行「其他非流动资产」；backend/reports/definitions/balance_sheet.py 当前无对应 Field
+- target_type: report_line
+  target_key: balance_sheet:32
+  reason: 会小企01表第32行「应付票据」当前没有对应的报表 Field 或业务科目取数，系统按模板留空；不按名称猜填，也不以 0 冒充已知金额。
+  scope: global
+  status: waived
+  source_note: 《小企业会计准则》（财会〔2011〕17号） / 附录 会小企01表 第32行「应付票据」；backend/reports/definitions/balance_sheet.py 当前无对应 Field
+- target_type: report_line
+  target_key: balance_sheet:37
+  reason: 会小企01表第37行「应付利息」当前没有对应的报表 Field 或业务科目取数，系统按模板留空；不按名称猜填，也不以 0 冒充已知金额。
+  scope: global
+  status: waived
+  source_note: 《小企业会计准则》（财会〔2011〕17号） / 附录 会小企01表 第37行「应付利息」；backend/reports/definitions/balance_sheet.py 当前无对应 Field
+- target_type: report_line
+  target_key: balance_sheet:38
+  reason: 会小企01表第38行「应付利润」当前没有对应的报表 Field 或业务科目取数，系统按模板留空；不按名称猜填，也不以 0 冒充已知金额。
+  scope: global
+  status: waived
+  source_note: 《小企业会计准则》（财会〔2011〕17号） / 附录 会小企01表 第38行「应付利润」；backend/reports/definitions/balance_sheet.py 当前无对应 Field
+- target_type: report_line
+  target_key: balance_sheet:40
+  reason: 会小企01表第40行「其他流动负债」当前没有对应的报表 Field 或业务科目取数，系统按模板留空；不按名称猜填，也不以 0 冒充已知金额。
+  scope: global
+  status: waived
+  source_note: 《小企业会计准则》（财会〔2011〕17号） / 附录 会小企01表 第40行「其他流动负债」；backend/reports/definitions/balance_sheet.py 当前无对应 Field
+- target_type: report_line
+  target_key: balance_sheet:43
+  reason: 会小企01表第43行「长期应付款」当前没有对应的报表 Field 或业务科目取数，系统按模板留空；不按名称猜填，也不以 0 冒充已知金额。
+  scope: global
+  status: waived
+  source_note: 《小企业会计准则》（财会〔2011〕17号） / 附录 会小企01表 第43行「长期应付款」；backend/reports/definitions/balance_sheet.py 当前无对应 Field
+- target_type: report_line
+  target_key: balance_sheet:44
+  reason: 会小企01表第44行「递延收益」当前没有对应的报表 Field 或业务科目取数，系统按模板留空；不按名称猜填，也不以 0 冒充已知金额。
+  scope: global
+  status: waived
+  source_note: 《小企业会计准则》（财会〔2011〕17号） / 附录 会小企01表 第44行「递延收益」；backend/reports/definitions/balance_sheet.py 当前无对应 Field
+- target_type: report_line
+  target_key: balance_sheet:45
+  reason: 会小企01表第45行「其他非流动负债」当前没有对应的报表 Field 或业务科目取数，系统按模板留空；不按名称猜填，也不以 0 冒充已知金额。
+  scope: global
+  status: waived
+  source_note: 《小企业会计准则》（财会〔2011〕17号） / 附录 会小企01表 第45行「其他非流动负债」；backend/reports/definitions/balance_sheet.py 当前无对应 Field
+- target_type: report_line
+  target_key: income_statement:5
+  reason: 会小企02表第5行「营业税」当前没有对应的报表 Field 或业务科目取数，系统按模板留空；不按名称猜填，也不以 0 冒充已知金额。
+  scope: global
+  status: waived
+  source_note: 《小企业会计准则》（财会〔2011〕17号） / 附录 会小企02表 第5行「营业税」；backend/reports/definitions/income_statement.py 当前无对应 Field
+- target_type: report_line
+  target_key: income_statement:20
+  reason: 会小企02表第20行「加：投资收益（损失以“-”号填列）」当前没有对应的报表 Field 或业务科目取数，系统按模板留空；不按名称猜填，也不以 0 冒充已知金额。
+  scope: global
+  status: waived
+  source_note: 《小企业会计准则》（财会〔2011〕17号） / 附录 会小企02表 第20行「加：投资收益（损失以“-”号填列）」；backend/reports/definitions/income_statement.py 当前无对应 Field
+- target_type: report_line
+  target_key: income_statement:23
+  reason: 会小企02表第23行「其中：政府补助」当前没有对应的报表 Field 或业务科目取数，系统按模板留空；不按名称猜填，也不以 0 冒充已知金额。
+  scope: global
+  status: waived
+  source_note: 《小企业会计准则》（财会〔2011〕17号） / 附录 会小企02表 第23行「其中：政府补助」；backend/reports/definitions/income_statement.py 当前无对应 Field
+- target_type: report_line
+  target_key: income_statement:25
+  reason: 会小企02表第25行「其中：坏账损失」当前没有对应的报表 Field 或业务科目取数，系统按模板留空；不按名称猜填，也不以 0 冒充已知金额。
+  scope: global
+  status: waived
+  source_note: 《小企业会计准则》（财会〔2011〕17号） / 附录 会小企02表 第25行「其中：坏账损失」；backend/reports/definitions/income_statement.py 当前无对应 Field
+- target_type: report_line
+  target_key: income_statement:26
+  reason: 会小企02表第26行「无法收回的长期债券投资损失」当前没有对应的报表 Field 或业务科目取数，系统按模板留空；不按名称猜填，也不以 0 冒充已知金额。
+  scope: global
+  status: waived
+  source_note: 《小企业会计准则》（财会〔2011〕17号） / 附录 会小企02表 第26行「无法收回的长期债券投资损失」；backend/reports/definitions/income_statement.py 当前无对应 Field
+- target_type: report_line
+  target_key: income_statement:27
+  reason: 会小企02表第27行「无法收回的长期股权投资损失」当前没有对应的报表 Field 或业务科目取数，系统按模板留空；不按名称猜填，也不以 0 冒充已知金额。
+  scope: global
+  status: waived
+  source_note: 《小企业会计准则》（财会〔2011〕17号） / 附录 会小企02表 第27行「无法收回的长期股权投资损失」；backend/reports/definitions/income_statement.py 当前无对应 Field
+- target_type: report_line
+  target_key: income_statement:28
+  reason: 会小企02表第28行「自然灾害等不可抗力因素造成的损失」当前没有对应的报表 Field 或业务科目取数，系统按模板留空；不按名称猜填，也不以 0 冒充已知金额。
+  scope: global
+  status: waived
+  source_note: 《小企业会计准则》（财会〔2011〕17号） / 附录 会小企02表 第28行「自然灾害等不可抗力因素造成的损失」；backend/reports/definitions/income_statement.py 当前无对应 Field
+- target_type: report_line
+  target_key: income_statement:29
+  reason: 会小企02表第29行「税收滞纳金」当前没有对应的报表 Field 或业务科目取数，系统按模板留空；不按名称猜填，也不以 0 冒充已知金额。
+  scope: global
+  status: waived
+  source_note: 《小企业会计准则》（财会〔2011〕17号） / 附录 会小企02表 第29行「税收滞纳金」；backend/reports/definitions/income_statement.py 当前无对应 Field
+- target_type: account
+  target_key: '1402'
+  reason: 科目1402 在产品：三张报表定义引用该科目，但系统科目表未配置，当前无法取数；列显式缺口，不按名称猜填。
+  scope: global
+  status: waived
+  source_note: 系统报表定义与科目表现状 / 报表定义引用1402；backend/finance_integration.py CHART_OF_ACCOUNTS 未配置
+- target_type: account
+  target_key: '1411'
+  reason: 科目1411 周转材料：三张报表定义引用该科目，但系统科目表未配置，当前无法取数；列显式缺口，不按名称猜填。
+  scope: global
+  status: waived
+  source_note: 系统报表定义与科目表现状 / 报表定义引用1411；backend/finance_integration.py CHART_OF_ACCOUNTS 未配置
+- target_type: account
+  target_key: '3004'
+  reason: 科目3004 利润分配—未分配利润（#71 以前年度损益调整结转）：系统已配置并使用，知识规则正文待补充；先列显式缺口，不按名称猜填。
+  scope: global
+  status: waived
+  source_note: 系统科目表现状 / backend/finance_integration.py CHART_OF_ACCOUNTS 已配置；知识规则正文待补
+- target_type: account
+  target_key: '6901'
+  reason: 科目6901 以前年度损益调整（#71 跨年补提所得税）：系统已配置并使用，知识规则正文待补充；先列显式缺口，不按名称猜填。
+  scope: global
+  status: waived
+  source_note: 系统科目表现状 / backend/finance_integration.py CHART_OF_ACCOUNTS 已配置；知识规则正文待补
+- target_type: tax_type
+  target_key: iit
+  reason: 逐人累计预扣、专项附加扣除和年度汇算不在本票范围；当前不生成个税规则正文。
+  scope: global
+  status: waived
+  source_note: 《中华人民共和国个人所得税法》；国家税务总局公告2018年第61号 / 工资薪金累计预扣法
+- target_type: business_scene
+  target_key: wage
+  reason: 逐人累计预扣、专项附加扣除和年度汇算不在本票范围；当前不生成个税规则正文。
+  scope: global
+  status: waived
+  source_note: 《中华人民共和国个人所得税法》；国家税务总局公告2018年第61号 / 工资薪金累计预扣法
+# T8-B 完成后，15 个交易场景均有 active 规则，不再保留交易场景 pending 缺口。
