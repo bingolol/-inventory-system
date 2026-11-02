@@ -18,7 +18,7 @@ from services.intake_business import validate_business, last_move_id, voucher_su
 from services.payable_status import recalculate_payment_status
 from services.receivable_status import recalculate_sale_order_status
 from utils import Q2
-from utils.price import line_amount_from
+from utils.price import MONEY_QUANT, line_amount_from
 from decimal import Decimal, ROUND_HALF_UP
 from account_codes import ACCOUNTS_PAYABLE
 from operation_result import EntityType
@@ -68,7 +68,7 @@ def run_business(db: Session, account_id: int, operator: str, intake: models.Inv
                     code=ErrorCode.INTAKE_LINE_TAX_CONFLICT,
                     data={'reason': f'第 {index} 行税额大于行含税金额'},
                 )
-            unit_net = (line_net / it.quantity).quantize(Decimal('0.000001'), rounding=ROUND_HALF_UP)
+            unit_net = (line_net / it.quantity).quantize(MONEY_QUANT, rounding=ROUND_HALF_UP)
             items.append({
                 'product_id': it.product_id,
                 'quantity': it.quantity,

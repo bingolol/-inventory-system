@@ -5,6 +5,7 @@ from datetime import datetime
 from database import Base
 from enums import OrderStatus, PaymentStatus, PaymentMethod, CertificationStatus, InvoiceStatus, FlowCategory, OrderType, ProjectStatus, ProjectCostTransferStatus
 from account_codes import ADMINISTRATIVE_EXPENSES  # 科目代码真相源
+from policy.defaults import DEFAULT_SALVAGE_RATE, DEFAULT_SURCHARGE_HALVED_L3
 from models_reporting import ReportVersion, ReportEvidence, ReportEvidenceReview, ReportReceiptClaim  # 注册独立报表记录
 from models_todos import TodoDecision  # 注册待办决定，不写会计余额
 from models_facts import BusinessFactRecord  # 注册业务事实人工记录，与推导状态分开
@@ -48,7 +49,7 @@ class Account(Base):
     taxpayer_type_l3 = Column(String(20), nullable=False, default="small_scale", comment="[L3-政策] 纳税人类型: small_scale / general", info={"tier":"L3","source":"policy"})
     taxpayer_id_l1 = Column(String(50), nullable=True, comment="[L1-外部] 纳税人识别号（统一社会信用代码）", info={"tier":"L1","source":"external"})
     taxpayer_name_l1 = Column(String(200), nullable=True, comment="[L1-外部] 纳税人名称", info={"tier":"L1","source":"external"})
-    surcharge_halved_l3 = Column(Boolean, default=False, comment="[L3-政策] 附加税减半标志（创建账本时配置，年末评估更新）", info={"tier":"L3","source":"policy"})
+    surcharge_halved_l3 = Column(Boolean, default=DEFAULT_SURCHARGE_HALVED_L3, comment="[L3-政策] 附加税减半标志（创建账本时配置，年末评估更新）", info={"tier":"L3","source":"policy"})
     urban_tax_rate_tier_l3 = Column(String(20), nullable=False, default="city", comment="[L3-政策] 城建税档次: city(市区7%) / county(县城镇5%) / other(其他1%)", info={"tier":"L3","source":"policy"})
     created_at = Column(DateTime, default=datetime.now)
 
@@ -117,7 +118,7 @@ class FixedAsset(Base):
     name = Column(String(100), nullable=False, comment="资产名称")
     category = Column(String(50), comment="资产类别")
     original_value_l1 = Column(Numeric(12, 2), nullable=False, comment="[L1-外部] 原值", info={"tier":"L1","source":"external"})
-    salvage_rate_l3 = Column(Numeric(5, 2), default=Decimal('0.05'), comment="[L3-政策] 残值率", info={"tier":"L3","source":"policy"})
+    salvage_rate_l3 = Column(Numeric(5, 2), default=DEFAULT_SALVAGE_RATE, comment="[L3-政策] 残值率", info={"tier":"L3","source":"policy"})
     useful_life_l3 = Column(Integer, nullable=False, comment="[L3-政策] 使用寿命(月)", info={"tier":"L3","source":"policy"})
     depreciation_method_l3 = Column(String(20), default="年限平均法", comment="[L3-政策] 折旧方法", info={"tier":"L3","source":"policy"})
     start_date_l1 = Column(Date, nullable=False, comment="[L1-外部] 开始折旧日期", info={"tier":"L1","source":"external"})

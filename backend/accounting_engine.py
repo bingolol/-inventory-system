@@ -22,6 +22,11 @@ from utils import _d, Q2
 from utils.price import line_amount_from
 # split removed — tax is external input (BR-27)
 
+# 折旧算法常数：双倍余额递减法年折旧率 = 2 / 使用年限（《小企业会计准则》固定资产折旧）
+DOUBLE_DECLINING_FACTOR = Decimal("2")
+# 年→月换算（折旧/摊销按月计提）
+MONTHS_PER_YEAR = Decimal("12")
+
 
 def is_prior_year_period(period_start: date, as_of: Optional[date] = None) -> bool:
     """判断业务日期是否属于以前年度（跨年补提场景）。
@@ -543,7 +548,7 @@ class AccountingEngine:
             )
 
         # 计算月折旧率
-        monthly_rate = Decimal('2') / Decimal(str(useful_life))
+        monthly_rate = DOUBLE_DECLINING_FACTOR / Decimal(str(useful_life))
 
         # 逐月计算折旧
         net_value = original_value
@@ -625,7 +630,7 @@ class AccountingEngine:
             remaining_years = remaining_months / 12
 
             # 月折旧 = 应计折旧总额 × (剩余年限 / 年数总和) / 12
-            monthly_depreciation = (depreciable_value * Decimal(str(remaining_years)) / Decimal(str(sum_of_years)) / Decimal('12')).quantize(Q2, rounding=ROUND_HALF_UP)
+            monthly_depreciation = (depreciable_value * Decimal(str(remaining_years)) / Decimal(str(sum_of_years)) / MONTHS_PER_YEAR).quantize(Q2, rounding=ROUND_HALF_UP)
 
             current_value -= monthly_depreciation
             total_depreciation += monthly_depreciation

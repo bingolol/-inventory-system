@@ -13,7 +13,7 @@ import models
 from errors import BusinessError, ErrorCode
 from operation_result import EntityType
 from utils import Q2
-from utils.price import line_amount_from
+from utils.price import MONEY_QUANT, line_amount_from
 # price tools moved to command layer — engines read pre-computed amounts
 from lineage import writes, derives, reads, TIER_L1, TIER_L2, TIER_L3, TIER_L4
 from rules import enforce_rules
@@ -343,7 +343,7 @@ class InventoryEngine:
             orig_qty = Decimal(str(original.quantity_l1))
             orig_total_cost = Decimal(str(original.total_cost_l2))
             if orig_qty != 0:
-                effective_unit_cost = (orig_total_cost / abs(orig_qty)).quantize(Decimal("0.000001"), rounding=ROUND_HALF_UP)
+                effective_unit_cost = (orig_total_cost / abs(orig_qty)).quantize(MONEY_QUANT, rounding=ROUND_HALF_UP)
             else:
                 effective_unit_cost = Decimal(str(unit_cost))
         else:
@@ -365,7 +365,7 @@ class InventoryEngine:
         if total_cost_override is not None:
             rev_cost = abs(Decimal(str(total_cost_override))).quantize(Q2)
             if rev_qty != 0:
-                effective_unit_cost = (rev_cost / rev_qty).quantize(Decimal("0.000001"), rounding=ROUND_HALF_UP)
+                effective_unit_cost = (rev_cost / rev_qty).quantize(MONEY_QUANT, rounding=ROUND_HALF_UP)
         move = models.StockMove(
             product_id=product_id,
             account_id=account_id,

@@ -20,6 +20,7 @@ from models_finance import (
 from finance_integration import post_journal, get_or_create_ledger_id
 from errors import BusinessError, ErrorCode
 from utils import _d, Q2
+from utils.price import TAX_RATE_QUANT
 from utils.period import quarter_bounds
 from policy.entity_profile import build_profile
 from services.taxpayer_history import resolve_identity_for_period_by_account
@@ -306,7 +307,7 @@ class DeclareIncomeTaxHandler(CommandHandler):
             tax_and_surcharge_l1=system["tax_and_surcharge"],
             operating_expenses_l1=system["operating_expenses"],
             actual_profit_l1=system["actual_profit"],
-            tax_rate_l1=_d(system["tax_rate"]).quantize(Decimal("0.0001")),
+            tax_rate_l1=_d(system["tax_rate"]).quantize(TAX_RATE_QUANT),
             tax_payable_l1=(actual_tax_payable + reduction).quantize(Q2),
             reduction_amount_l1=reduction,
             actual_tax_payable_l1=actual_tax_payable,
@@ -337,7 +338,7 @@ class DeclareIncomeTaxHandler(CommandHandler):
             "tax_and_surcharge_l1": _d(declaration.tax_and_surcharge_l1).quantize(Q2),
             "operating_expenses_l1": _d(declaration.operating_expenses_l1).quantize(Q2),
             "actual_profit_l1": _d(declaration.actual_profit_l1).quantize(Q2),
-            "tax_rate_l1": _d(declaration.tax_rate_l1).quantize(Decimal("0.0001")),
+            "tax_rate_l1": _d(declaration.tax_rate_l1).quantize(TAX_RATE_QUANT),
             "tax_payable_l1": _d(declaration.tax_payable_l1).quantize(Q2),
             "reduction_amount_l1": _d(declaration.reduction_amount_l1).quantize(Q2),
             "actual_tax_payable_l1": _d(declaration.actual_tax_payable_l1).quantize(Q2),
