@@ -1,5 +1,6 @@
 """项目领用与成本归集命令（#165 / ADR-0007 主链路时点 2a/2b/2c）。
 
+- 项目主档创建（#183）：同账套 name 唯一，重名走 PROJECT_NAME_DUPLICATE 明确拒绝。
 - 硬件领用：InventoryEngine.outbound 出库，成本取 StockMove.total_cost_l2 移动加权（BR-7），
   凭证 借 4001 生产成本 / 贷出库存货科目（1403/1405，取自采购分类真相源）。
 - 外包/人工：不经过存货，付款即挂 ProjectCostEntry 并过 借 4001 / 贷付款通道；
@@ -33,7 +34,7 @@ from errors import BusinessError, ErrorCode, legal_values_text
 from finance_integration import post_journal
 from lineage import reads, writes, TIER_L1, TIER_L2
 from operation_result import EntityType, OperationResult, OperationType
-from schemas.project import ProjectCostEntryCreate, ProjectIssueCreate
+from schemas.project import ProjectCostEntryCreate, ProjectCreate, ProjectIssueCreate
 from services.business_facts import record_fact
 from utils import Q2, _d
 
@@ -148,6 +149,65 @@ def _replay_idempotent_result(db: Any, entry, project) -> dict:
             "idempotent_replay": True,
         },
     ).to_dict()
+
+
+# ═══════════════════════════════════════════════════════════
+# 0. CreateProject — 项目主档创建（#183）
+# ═══════════════════════════════════════════════════════════
+
+@dataclass
+class CreateProject(Command):
+    data: ProjectCreate = None
+
+
+@register(CreateProject)
+class CreateProjectHandler(CommandHandler):
+    def handle(self, cmd: CreateProject, db: Any) -> Any:
+        data = cmd.data
+        existing = db.query(models.Project).filter(
+            models.Project.account_id == cmd.account_id,
+            models.Project.name == data.name,
+        ).first()
+        if existing is not None:
+            # 重名明确拒绝（表上 uix_project_account_name）：不静默改名、不加后缀
+            raise BusinessError(
+                code=ErrorCode.PROJECT_NAME_DUPLICATE,
+                data={"project_name": existing.name,
+                      "existing_project_id": existing.id,
+                      "existing_status": existing.status},
+            )
+
+        project = models.Project(
+            account_id=cmd.account_id,
+            name=data.name,
+            status=data.status,
+        )
+        db.add(project)
+        db.flush()
+
+        log_op(
+            db, cmd.account_id, "create", EntityType.PROJECT.value, project.id,
+            f"创建项目：「{project.name}」（状态 {project.status}）",
+            operator=cmd.operator,
+        )
+
+        return OperationResult(
+            operation=OperationType.CREATE,
+            entity_type=EntityType.PROJECT,
+            entity_id=project.id,
+            summary=f"创建项目「{project.name}」成功（状态 {project.status}）",
+            ai_hint=(
+                "项目主档已创建，可继续走 POST /api/projects/issues 领用、"
+                "POST /api/projects/cost-entries 归集、POST /api/projects/transfers 结转；"
+                "同账套内项目名唯一，重名会被拒绝。"
+            ),
+            data={
+                "id": project.id,
+                "name": project.name,
+                "status": project.status,
+                "created_at": project.created_at.isoformat() if project.created_at else None,
+            },
+        ).to_dict()
 
 
 # ═══════════════════════════════════════════════════════════
