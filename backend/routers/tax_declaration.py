@@ -19,7 +19,7 @@ from crud.finance import (
 )
 from crud.finance.tax_declarations import derive_tax_status
 from services.taxpayer_history import identity_segments
-from services.vat_periods import is_legacy_period, resolve_vat_period
+from services.vat_periods import declaration_periods_for_window, is_legacy_period
 from utils.period import (
     month_period_to_quarter, month_start, next_month_start, next_quarter_start,
     parse_period_bounds, quarter_start,
@@ -172,41 +172,13 @@ def _status_window(period: str):
 
 def _declaration_periods_for_window(db: Session, account_id: int,
                                     start: date, end_exclusive: date):
-    """列出查询窗口内身份段适用的申报属期。
+    """列出查询窗口内身份段适用的申报属期（与核对引擎共用同一套段切分）。
 
     小规模段按季度、一般纳税人段按月；区间取完整属期（不是窗口交集），
-    例如查询 2026-06 时 Q2 小规模仍是 4/1–6/16。
+    例如查询 2026-06 时 Q2 小规模仍是 4/1–6/16。段切分唯一入口在
+    services.vat_periods.declaration_periods_for_window，这里只做薄封装。
     """
-    account = get_account(db, account_id)
-    if not account:
-        raise BusinessError(code=ErrorCode.ACCOUNT_NOT_FOUND,
-                            data={"account_id": account_id})
-    labels = []
-    for segment_start, segment_end, taxpayer_type, _record in identity_segments(
-            db, account, start, end_exclusive):
-        if taxpayer_type == TaxpayerType.SMALL_SCALE:
-            labels.append(f"{segment_start.year}-Q{(segment_start.month - 1) // 3 + 1}")
-            continue
-        cursor = month_start(segment_start)
-        while cursor < segment_end:
-            labels.append(f"{cursor.year}-{cursor.month:02d}")
-            cursor = next_month_start(cursor)
-
-    periods = {}
-    for label in dict.fromkeys(labels):
-        resolved = resolve_vat_period(db, account_id, label)
-        item = {
-            "period": resolved["period"],
-            "period_start": resolved["period_start"],
-            "period_end": resolved["period_end"],
-            "taxpayer_type": resolved["taxpayer_type"],
-        }
-        existing = periods.get(label)
-        if existing and existing != item:
-            raise BusinessError(code=ErrorCode.VALIDATION_ERROR, data={"details": (
-                f"属期 {label} 对应多个身份区间；请核对身份历史")})
-        periods[label] = item
-    return sorted(periods.values(), key=lambda item: (item["period_start"], item["period"]))
+    return declaration_periods_for_window(db, account_id, start, end_exclusive)
 
 
 def _status_row(db: Session, account_id: int, tax_type: str, declaration: dict):

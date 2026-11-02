@@ -39,37 +39,47 @@
       <div v-if="taxCheckResult" data-testid="tax-check-results" aria-live="polite">
         <p class="check-summary">{{ taxCheckResult.all_passed ? '所列金额全部匹配' : '核对未全部通过：请查看不匹配或缺失项' }}</p>
         <p class="check-help">差额＝外部金额－系统金额。匹配仅说明所列口径金额一致，不代表申报或缴款已经完成。</p>
-        <div class="check-table-scroll" tabindex="0" role="region" aria-label="税务核对明细，可横向滚动">
-          <table class="check-table">
-            <caption>核对明细（单位：元）</caption>
-            <thead><tr><th scope="col">项目及期间</th><th scope="col">系统金额</th><th scope="col">外部金额</th><th scope="col">差额</th><th scope="col">状态</th><th scope="col">原因与取数口径</th></tr></thead>
-            <tbody>
-              <tr v-for="detail in taxCheckResult.checks" :key="detail.key">
-                <th scope="row">{{ detail.name }}<small>{{ detail.period_start }} 至 {{ detail.period_end }}</small></th>
-                <td class="amount">{{ formatAmount(detail.book_exact) }}</td>
-                <td class="amount">{{ formatAmount(detail.declared_exact) }}</td>
-                <td class="amount">{{ formatAmount(detail.diff_exact) }}</td>
-                <td><span class="status-badge" :class="statusTypes[detail.status]">{{ statusLabels[detail.status] }}</span></td>
-                <td>{{ detail.reason }}<small>{{ detail.basis }}</small></td>
-              </tr>
-            </tbody>
-          </table>
-        </div>
-        <div v-if="taxCheckResult.invoice_lines?.length" class="check-table-scroll" tabindex="0" role="region" aria-label="发票明细，可横向滚动">
-          <table class="check-table">
-            <caption>发票明细（单位：元；销项全部、进项仅已认证专票，与汇总口径一致）</caption>
-            <thead><tr><th scope="col">方向</th><th scope="col">发票号码</th><th scope="col">开票日期</th><th scope="col">类型</th><th scope="col">不含税金额</th><th scope="col">税额</th></tr></thead>
-            <tbody>
-              <tr v-for="line in taxCheckResult.invoice_lines" :key="line.direction + line.invoice_no + line.issue_date">
-                <th scope="row">{{ line.direction === 'out' ? '销项' : '进项' }}</th>
-                <td>{{ line.invoice_no || '—' }}</td>
-                <td>{{ line.issue_date }}</td>
-                <td>{{ line.invoice_type === 'special' ? '专票' : '普票' }}</td>
-                <td class="amount">{{ formatAmount(line.amount_without_tax_exact) }}</td>
-                <td class="amount">{{ formatAmount(line.tax_amount_exact) }}</td>
-              </tr>
-            </tbody>
-          </table>
+        <p v-if="taxCheckResult.warnings?.length" class="check-warnings" role="alert">
+          <span v-for="(warning, index) in taxCheckResult.warnings" :key="'w' + index">⚠ {{ warning }}</span>
+        </p>
+        <!-- 切换月按身份段逐段核对；每段各自一组结果，发票侧与账面侧同用该段窗口 -->
+        <div v-for="segment in (taxCheckResult.segments?.length ? taxCheckResult.segments : [legacySegment])" :key="segment.period" class="check-segment">
+          <p class="segment-title">
+            {{ taxpayerLabel(segment.taxpayer_type) }} · 属期 {{ segment.period }}
+            <small v-if="segment.invoice_period_start">发票 {{ segment.invoice_period_start }} 至 {{ segment.invoice_period_end }}；账面 {{ segment.book_period_start }} 至 {{ segment.book_period_end }}</small>
+          </p>
+          <div class="check-table-scroll" tabindex="0" role="region" aria-label="税务核对明细，可横向滚动">
+            <table class="check-table">
+              <caption>核对明细（单位：元）</caption>
+              <thead><tr><th scope="col">项目及期间</th><th scope="col">系统金额</th><th scope="col">外部金额</th><th scope="col">差额</th><th scope="col">状态</th><th scope="col">原因与取数口径</th></tr></thead>
+              <tbody>
+                <tr v-for="detail in segment.checks" :key="detail.key">
+                  <th scope="row">{{ detail.name }}<small>{{ detail.period_start }} 至 {{ detail.period_end }}</small></th>
+                  <td class="amount">{{ formatAmount(detail.book_exact) }}</td>
+                  <td class="amount">{{ formatAmount(detail.declared_exact) }}</td>
+                  <td class="amount">{{ formatAmount(detail.diff_exact) }}</td>
+                  <td><span class="status-badge" :class="statusTypes[detail.status]">{{ statusLabels[detail.status] }}</span></td>
+                  <td>{{ detail.reason }}<small>{{ detail.basis }}</small></td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+          <div v-if="segment.invoice_lines?.length" class="check-table-scroll" tabindex="0" role="region" aria-label="发票明细，可横向滚动">
+            <table class="check-table">
+              <caption>发票明细（单位：元；销项全部、进项仅已认证专票，与汇总口径一致）</caption>
+              <thead><tr><th scope="col">方向</th><th scope="col">发票号码</th><th scope="col">开票日期</th><th scope="col">类型</th><th scope="col">不含税金额</th><th scope="col">税额</th></tr></thead>
+              <tbody>
+                <tr v-for="line in segment.invoice_lines" :key="line.direction + line.invoice_no + line.issue_date">
+                  <th scope="row">{{ line.direction === 'out' ? '销项' : '进项' }}</th>
+                  <td>{{ line.invoice_no || '—' }}</td>
+                  <td>{{ line.issue_date }}</td>
+                  <td>{{ line.invoice_type === 'special' ? '专票' : '普票' }}</td>
+                  <td class="amount">{{ formatAmount(line.amount_without_tax_exact) }}</td>
+                  <td class="amount">{{ formatAmount(line.tax_amount_exact) }}</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
         </div>
       </div>
       <template #footer><el-button @click="taxCheckDialogVisible=false">关闭</el-button><el-button type="primary" @click="handleTaxCheck" :loading="taxChecking">核对</el-button></template>
@@ -78,7 +88,7 @@
 </template>
 
 <script setup>
-import { onBeforeUnmount, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import invoicesApi from '../api/invoices'
@@ -113,6 +123,15 @@ const taxCheckError = ref('')
 const statusLabels = { ok: '匹配', mismatch: '不匹配', no_data: '数据缺失' }
 const statusTypes = { ok: 'success', mismatch: 'danger', no_data: 'warning' }
 const formatAmount = value => value == null ? '—' : value
+const taxpayerLabels = { general: '一般纳税人', small_scale: '小规模纳税人' }
+const taxpayerLabel = type => taxpayerLabels[type] || type || '身份段'
+// 兼容旧结构（无 segments 时）：把顶层 checks/invoice_lines 归成单段渲染
+const legacySegment = computed(() => ({
+  period: taxCheckResult.value?.period || '',
+  taxpayer_type: '',
+  checks: taxCheckResult.value?.checks || [],
+  invoice_lines: taxCheckResult.value?.invoice_lines || [],
+}))
 const accountStore = useAccountStore()
 let requestVersion = 0
 const invalidateCheck = () => {

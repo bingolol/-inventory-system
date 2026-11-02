@@ -118,7 +118,6 @@ def collect_unclosed_project_costs(db: Any, account_id: int, period: str) -> Opt
 @dataclass
 class MonthEndClose(Command):
     period: str = ""                   # YYYY-MM
-    taxpayer_type: str = ""            # 空则从 Account 读取
     force: bool = False                # 强制重跑 period_close(冲红旧凭证后重做)
     require_confirm: bool = True       # #168：存在未结转项目时阻断在"需确认"步；确认后传 False 重跑
 
@@ -171,8 +170,8 @@ class MonthEndCloseHandler(CommandHandler):
 
         engine = TaxAccrualEngine(db)
         # 月结凭证的记账日就是属期期末；即使次年才补结，也属于该会计年度，不能走 6901。
-        result = engine.execute(cmd.account_id, cmd.period, cmd.taxpayer_type,
-                                is_prior_year=False)
+        # 纳税人身份一律由引擎按属期身份段解析，调用方不再传 taxpayer_type（#88 死参数清理）。
+        result = engine.execute(cmd.account_id, cmd.period, is_prior_year=False)
 
         result["depreciation_count"] = len(depreciations)
         result["amortization_count"] = len(amortizations)

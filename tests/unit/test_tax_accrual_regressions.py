@@ -117,8 +117,7 @@ class TestFix1MonthlyCloseSupplement:
 
         # 第一次月结
         engine = TaxAccrualEngine(db)
-        result1 = engine.execute(account_id=1, period="2026-06",
-                                 taxpayer_type="small_scale")
+        result1 = engine.execute(account_id=1, period="2026-06")
         db.flush()
 
         # 首次应计提所得税
@@ -147,8 +146,7 @@ class TestFix1MonthlyCloseSupplement:
         db.flush()
 
         # 第二次月结 — 应补提差额（修复后）
-        result2 = engine.execute(account_id=1, period="2026-06",
-                                 taxpayer_type="small_scale")
+        result2 = engine.execute(account_id=1, period="2026-06")
         db.flush()
 
         # 修复后：第二次也应成功，补提差额
@@ -198,8 +196,7 @@ class TestFix4SmallScaleExemption:
 
         # 月结（6月是季度末月）
         engine = TaxAccrualEngine(db)
-        result = engine.execute(account_id=1, period="2026-06",
-                                taxpayer_type="small_scale")
+        result = engine.execute(account_id=1, period="2026-06")
         db.flush()
 
         assert result["status"] == "ok"
