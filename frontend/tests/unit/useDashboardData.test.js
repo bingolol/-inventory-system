@@ -142,22 +142,25 @@ describe('看板取数失败不得显示 0', () => {
 })
 
 describe('看板应付余额', () => {
-  it('使用总账剩余应付，不按部分付款订单的整单金额高估', async () => {
-    ordersApi.getSales.mockResolvedValue({ items: [] })
-    ordersApi.getPurchases.mockResolvedValue({
-      items: [
-        { payment_status: 'partial', supplier_name: '虚构供应商甲', total_price: 100 },
-        { payment_status: 'unpaid', supplier_name: '虚构供应商甲', total_price: 100 },
-        { payment_status: 'paid', supplier_name: '虚构供应商乙', total_price: 100 }
-      ]
-    })
-    financeApi.getBalanceSheet.mockResolvedValue({ accounts_payable: 140 })
+  it('应收/应付只读资产负债表响应字段，不再前端聚合订单列表（#174 当前契约）', async () => {
+    financeApi.getBalanceSheet.mockResolvedValue({ accounts_receivable: 220, accounts_payable: 140 })
 
-    const { receivable, loadReceivable } = useDashboardData()
+    const { receivable, errors, loadReceivable } = useDashboardData()
     await loadReceivable()
 
+    // 两个余额逐项等于资产负债表响应键（1122 借方 / 2202 贷方），不是前端筛订单算出来的
     expect(financeApi.getBalanceSheet).toHaveBeenCalledTimes(1)
+    expect(receivable.value.total_receivable).toBe(220)
     expect(receivable.value.total_payable).toBe(140)
-    expect(receivable.value.unpaid_supplier_count).toBe(1)
+    expect(errors.value.receivable).toBe(false)
+
+    // 家数聚合是 #174 主动删除的旧契约字段：断键不存在，防止回流
+    // （tests/e2e/test_看板总账往来取数.py 同样封锁这两个键）
+    expect(receivable.value).not.toHaveProperty('unpaid_supplier_count')
+    expect(receivable.value).not.toHaveProperty('unpaid_customer_count')
+
+    // 取数形态：订单列表调用已撤掉，再调用就退回被 e2e 禁止的前端聚合
+    expect(ordersApi.getPurchases).not.toHaveBeenCalled()
+    expect(ordersApi.getSales).not.toHaveBeenCalled()
   })
 })
