@@ -13,6 +13,7 @@
       <p v-else>待处理 {{ activeCount }} 项 · 暂缓 {{ items.length - activeCount }} 项</p>
       <article v-for="item in items" :key="item.key" class="todo-item" :data-task-key="item.key">
         <div class="todo-title"><strong>{{ item.title }}</strong><span class="status-badge info">{{ statusLabels[item.status] }}</span></div>
+        <p v-if="item.decision_stale" role="alert" class="todo-stale">该决定因内容变化失效，请按当前情况重新核对。</p>
         <p>{{ item.reason }}</p>
         <p v-if="item.source?.last_error">执行失败：{{ item.source.last_error.message }}</p>
         <p>所属期：{{ item.period_start || '待核实' }} 至 {{ item.period_end || '待核实' }} · {{ taxLabels[item.tax_kind] }}</p>

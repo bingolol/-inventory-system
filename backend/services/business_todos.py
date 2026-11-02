@@ -18,7 +18,7 @@ from errors import BusinessError, ErrorCode
 from utils import Q2
 from utils.period import parse_period_bounds, period_bounds
 from account_codes import ACCOUNTS_PAYABLE, ACCOUNTS_RECEIVABLE, OTHER_RECEIVABLES
-from enums import IntakeStatus
+from enums import IntakeStatus, TODO_INTENT_ACTIONS
 from operation_result import EntityType
 
 
@@ -274,9 +274,17 @@ def list_business_todos(db, account_id, as_of):
             task['decision_history'] = [{'revision': row.revision, 'fingerprint': row.fingerprint,
                 **row.payload, 'operator': row.operator, 'created_at': row.created_at.isoformat()} for row in history]
             same = [row for row in history if row.fingerprint == task['fingerprint']]
-            intent = [row for row in same if row.payload['action'] in ('defer', 'resume')]
+            # #74 分两层认领：暂缓/恢复是低后果意图，按稳定身份 task_key 认领——用户照待办提示
+            # 去补事实会让 kind/title/reason/base_status 一起漂，若仍要求指纹相等，暂缓会被自己
+            # 的补录动作吞掉且无提示。确认期限等高后果决定仍只认指纹相等的行（same），
+            # 内容变了就失效，不给"为修暂缓把审计口径一起放宽"留口子。
+            intents = [row for row in history if row.payload['action'] in TODO_INTENT_ACTIONS]
+            high_stakes = [row for row in history if row.payload['action'] not in TODO_INTENT_ACTIONS]
             task['decision'] = task['decision_history'][-1] if history else None
-            task['status'] = 'deferred' if intent and intent[-1].payload['action'] == 'defer' else task['base_status']
+            task['decision_stale'] = bool(high_stakes) and not any(
+                row.fingerprint == task['fingerprint'] for row in high_stakes)
+            task['status'] = (task['base_status'] if not intents else
+                'deferred' if intents[-1].payload['action'] == 'defer' else task['base_status'])
             task['taxpayer_identity'] = taxpayer_identity(db, account_id, task['period_end'])
             deadlines = [row.payload['deadline'] for row in same if row.payload.get('deadline')]
             deadline = deadlines[-1] if deadlines else None

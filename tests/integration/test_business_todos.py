@@ -171,18 +171,81 @@ def test_export_without_receipt_still_requires_receipt(client):
     assert any(row['kind'] == 'missing_receipt' for row in listing(client)['items'])
 
 
-def test_changed_facts_reactivate_deferred_task_and_keep_decision_history(client):
+def test_defer_survives_fingerprint_drift_and_keeps_history(client):
+    """#74：暂缓是低后果意图，按 task_key 认领——补事实让指纹漂了也不能吞掉用户的暂缓。
+
+    这条用例以前钉的是旧契约（补事实后回落到"待确认"），正是本缺陷被当成
+    正常行为写下的断言；口径改成分层认领后同轮升级（AGENTS §1.1）。
+    """
     intake_id = create_intake(client, '虚构事实变化.pdf')
-    task = listing(client)['items'][0]
-    saved = client.post('/api/business-todos/decision', json={'key': task['key'], 'as_of': '2026-10-24',
-        'expected_fingerprint': task['fingerprint'], 'expected_revision': 0, 'action': 'defer', 'reason': '等待资料'}, headers=headers())
+    key = f'intake:{intake_id}'
+    task = next(row for row in listing(client)['items'] if row['key'] == key)
+    saved = client.post('/api/business-todos/decision', json={'key': key, 'as_of': '2026-10-24',
+        'expected_fingerprint': task['fingerprint'], 'expected_revision': 0,
+        'action': 'defer', 'reason': '等待资料'}, headers=headers())
     assert saved.status_code == 200, saved.text
-    assert client.patch(f'/api/intakes/{intake_id}/business/facts', json={'expected_revision': 0,
-        'changes': {'purpose': 'materials'}}, headers=headers()).status_code == 200
-    changed = listing(client)['items'][0]
-    assert changed['fingerprint'] != task['fingerprint']
-    assert changed['status'] == 'pending_confirmation'
+
+    patch = client.patch(f'/api/intakes/{intake_id}/business/facts', json={'expected_revision': 0,
+        'changes': {'purpose': 'materials', 'description': '供应商回话后再核'}}, headers=headers())
+    assert patch.status_code == 200, patch.text
+
+    changed = next(row for row in listing(client)['items'] if row['key'] == key)
+    assert changed['fingerprint'] != task['fingerprint']       # 内容确实漂了
+    assert changed['status'] == 'deferred'                     # 暂缓仍然生效
     assert changed['decision_history'][0]['reason'] == '等待资料'
+    assert changed['decision_stale'] is False   # 暂缓没失效，不该出现失效提示
+
+
+def test_resume_after_defer_is_not_revived_by_later_drift(client):
+    """恢复处理同样是低后果意图：漂了之后仍然生效，不能被更早的暂缓复活。"""
+    intake_id = create_intake(client, '虚构恢复后漂移.pdf')
+    key = f'intake:{intake_id}'
+    task = next(row for row in listing(client)['items'] if row['key'] == key)
+    base = {'key': key, 'as_of': '2026-10-24', 'expected_fingerprint': task['fingerprint']}
+    assert client.post('/api/business-todos/decision', headers=headers(), json={
+        **base, 'expected_revision': 0, 'action': 'defer', 'reason': '先放一放'}).status_code == 200
+    assert client.post('/api/business-todos/decision', headers=headers(), json={
+        **base, 'expected_revision': 1, 'action': 'resume', 'reason': '现在处理'}).status_code == 200
+
+    assert client.patch(f'/api/intakes/{intake_id}/business/facts', headers=headers(), json={
+        'expected_revision': 0, 'changes': {'purpose': 'resale', 'description': '改过用途'}}).status_code == 200
+
+    after = next(row for row in listing(client)['items'] if row['key'] == key)
+    assert after['status'] == after['base_status'] != 'deferred'
+
+
+def test_confirmed_deadline_goes_stale_when_content_drifts(client):
+    """高后果决定（确认缴款期限）不能被一起放宽：内容变了就失效，并且要看得见。"""
+    intake_id = create_intake(client, '虚构期限漂移.pdf')
+    key = f'intake:{intake_id}'
+    assert client.patch(f'/api/intakes/{intake_id}/business/facts', headers=headers(), json={
+        'expected_revision': 0, 'changes': {
+            'business_kind': 'purchase', 'purpose': 'materials', 'actual_date': '2026-09-28',
+            'delivery_completed': True}}).status_code == 200
+    task = next(row for row in listing(client)['items'] if row['key'] == key)
+    assert task['period_end'] == '2026-09-28'
+    assert task['deadline']['status'] == 'unverified'
+
+    saved = client.post('/api/business-todos/decision', headers=headers(), json={
+        'key': key, 'as_of': '2026-10-24', 'expected_fingerprint': task['fingerprint'],
+        'expected_revision': 0, 'action': 'set_deadline', 'reason': '按通知核对期限',
+        'deadline': {'due_on': '2026-10-26', 'source': '虚构缴款通知第1页；用户明确确认',
+                     'confirmed': True, 'tax_kind': task['tax_kind'],
+                     'period_start': task['period_start'], 'period_end': task['period_end'],
+                     'taxpayer_type': task['taxpayer_identity']['type']}})
+    assert saved.status_code == 200, saved.text
+    confirmed = next(row for row in listing(client)['items'] if row['key'] == key)
+    assert confirmed['deadline']['status'] == 'confirmed'
+    assert confirmed['deadline']['due_on'] == '2026-10-26'
+    assert confirmed['decision_stale'] is False
+
+    assert client.patch(f'/api/intakes/{intake_id}/business/facts', headers=headers(), json={
+        'expected_revision': 1, 'changes': {'description': '补一句说明，票面金额未变'}}).status_code == 200
+
+    after = next(row for row in listing(client)['items'] if row['key'] == key)
+    assert after['fingerprint'] != confirmed['fingerprint']
+    assert after['deadline']['status'] == 'unverified'      # 期限不再冒充已确认
+    assert after['decision_stale'] is True                  # 且必须可见
 
 
 def test_historical_identity_is_resolved_by_period_not_current_type(client):
