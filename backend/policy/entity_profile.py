@@ -43,10 +43,13 @@ def vat_deduction_enabled(account: "Account") -> bool:
     if account is None:
         raise BusinessError(code=ErrorCode.VALIDATION_ERROR,
                             data={"details": "账本信息缺失，无法判断进项税抵扣资格"})
-    from enums import TaxpayerType
-    return context_for_taxpayer_type(
-        account.taxpayer_type_l3 or TaxpayerType.SMALL_SCALE
-    ).enable_vat_deduction
+    taxpayer_type = account.taxpayer_type_l3
+    if not taxpayer_type:
+        raise BusinessError(
+            code=ErrorCode.TRUTH_SOURCE_FIELD_MISSING,
+            data={"field": "Account.taxpayer_type_l3", "field_label": "纳税人类型"},
+        )
+    return context_for_taxpayer_type(taxpayer_type).enable_vat_deduction
 
 
 def build_profile(account: "Account", ref_date: Optional[date] = None,
