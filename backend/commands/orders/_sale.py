@@ -336,6 +336,9 @@ def restore_sale_order(db, account_id, operator, order_id):
     if order.status != OrderStatus.CANCELLED:
         raise BusinessError(code=ErrorCode.ORDER_INVALID_STATE, data={"status": order.status, "action": "恢复"})
 
+    from policy.business_date import require_business_date_reached
+    require_business_date_reached(order.sale_date_l1)
+
     old_status = order.status
     domain = SaleOrderDomain.from_orm(order)
     violations = domain.validate()

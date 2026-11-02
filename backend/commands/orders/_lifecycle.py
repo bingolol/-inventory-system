@@ -7,6 +7,7 @@
 from typing import Any
 
 import models
+from crud.invoices import get_active_invoice_by_no
 from crud.orders import get_purchase_order, get_sale_order
 from account_codes import INVENTORY_ACCOUNT_CODES
 from enums import OrderStatus
@@ -269,11 +270,7 @@ class OrderLifecycle:
 
         invoice_no = order.auto_generated_from
         if invoice_no:
-            invoice = db.query(models.Invoice).filter(
-                models.Invoice.account_id == account_id,
-                models.Invoice.invoice_no == invoice_no,
-                models.Invoice.is_reversed == False,
-            ).first()
+            invoice = get_active_invoice_by_no(db, account_id, invoice_no)
             if invoice is None:
                 raise BusinessError(
                     code=ErrorCode.VALIDATION_ERROR,
@@ -285,7 +282,14 @@ class OrderLifecycle:
                 )
 
         old_status = order.status
-        order.status = OrderStatus.COMPLETED
+        if order_type == "sale":
+            from domain.sale_order import SaleOrderDomain
+            domain = SaleOrderDomain.from_orm(order)
+            domain.transition_to(OrderStatus.COMPLETED)
+            order.status = domain.status
+        else:
+            # 采购侧尚无领域状态机，状态落库仍在此处完成。
+            order.status = OrderStatus.COMPLETED
         db.flush()
 
         adapter = intake.adapter

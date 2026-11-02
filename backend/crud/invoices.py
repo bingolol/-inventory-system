@@ -31,3 +31,11 @@ def list_invoices(db: Session, account_id: int, skip: int = 0, limit: int = 100,
 
 def get_invoice(db: Session, account_id: int, invoice_id: int):
     return get_or_404(db, models.Invoice, invoice_id, account_id)
+
+
+def get_active_invoice_by_no(db: Session, account_id: int, invoice_no: str):
+    return db.query(models.Invoice).filter(
+        models.Invoice.account_id == account_id,
+        models.Invoice.invoice_no == invoice_no,
+        models.Invoice.is_reversed == False,
+    ).first()

@@ -301,6 +301,11 @@ def update_purchase_fields(db, account_id, operator, order_id, **fields):
         raise BusinessError(code=ErrorCode.ORDER_NOT_FOUND, data={"order_type": "采购单", "order_id": order_id})
 
     old_status = order.status
+    requested_status = fields.get('status')
+    if requested_status == OrderStatus.COMPLETED and old_status != OrderStatus.COMPLETED:
+        from policy.business_date import require_business_date_reached
+        require_business_date_reached(order.purchase_date_l1)
+
     requested_method = fields.get('payment_method')
     if requested_method is not None and requested_method != order.payment_method:
         has_payment = db.query(models.Payment.id).filter(
