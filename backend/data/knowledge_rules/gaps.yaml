@@ -162,12 +162,6 @@ gaps:
   status: waived
   source_note: 《小企业会计准则》（财会〔2011〕17号） / 附录 会小企02表 第28行「自然灾害等不可抗力因素造成的损失」；backend/reports/definitions/income_statement.py 当前无对应 Field
 - target_type: account
-  target_key: '1402'
-  reason: 科目1402 在产品：三张报表定义引用该科目，但系统科目表未配置，当前无法取数；列显式缺口，不按名称猜填。
-  scope: global
-  status: waived
-  source_note: 系统报表定义与科目表现状 / 报表定义引用1402；backend/finance_integration.py CHART_OF_ACCOUNTS 未配置
-- target_type: account
   target_key: '1411'
   reason: 科目1411 周转材料：三张报表定义引用该科目，但系统科目表未配置，当前无法取数；列显式缺口，不按名称猜填。
   scope: global

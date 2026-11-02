@@ -40,12 +40,12 @@ def knowledge_client(seeded):
 
 
 def test_catalog_counts_and_metadata(catalog):
-    assert len(catalog.rules) == 221
-    assert len(catalog.gaps) == 34
-    assert sum(1 for rule in catalog.rules if rule.domain == 'accounting') == 169
+    assert len(catalog.rules) == 223
+    assert len(catalog.gaps) == 33
+    assert sum(1 for rule in catalog.rules if rule.domain == 'accounting') == 171
     assert sum(1 for rule in catalog.rules if rule.domain == 'tax') == 52
     assert sum(1 for rule in catalog.rules if rule.status == 'active') == 187
-    assert sum(1 for rule in catalog.rules if rule.status == 'superseded') == 33
+    assert sum(1 for rule in catalog.rules if rule.status == 'superseded') == 35
     assert sum(1 for rule in catalog.rules if rule.status == 'retired') == 1
     assert {rule.rule_id for rule in catalog.rules
             if rule.verification_status == 'pending'} == {
@@ -77,13 +77,13 @@ def test_acc_gl_6711_rule_is_single_new_definition(catalog):
 def test_seed_is_idempotent_and_check_passes(db, catalog):
     first = apply_catalog(db, catalog)
     db.commit()
-    assert first['inserted'] == 221
-    assert first['gaps_inserted'] == 34
+    assert first['inserted'] == 223
+    assert first['gaps_inserted'] == 33
     second = apply_catalog(db, catalog)
     db.commit()
     assert second == {
-        'inserted': 0, 'updated': 0, 'unchanged': 221,
-        'gaps_inserted': 0, 'gaps_updated': 0, 'gaps_unchanged': 34,
+        'inserted': 0, 'updated': 0, 'unchanged': 223,
+        'gaps_inserted': 0, 'gaps_updated': 0, 'gaps_unchanged': 33,
         'gaps_deleted': 0,
     }
     assert check_catalog(db, catalog) == []
@@ -93,7 +93,7 @@ def test_seed_import_is_order_independent(db, catalog):
     reversed_catalog = Catalog(rules=list(reversed(catalog.rules)), gaps=catalog.gaps)
     counts = apply_catalog(db, reversed_catalog)
     db.commit()
-    assert counts['inserted'] == 221
+    assert counts['inserted'] == 223
     assert check_catalog(db, catalog) == []
     spec = next(rule for rule in catalog.rules if rule.supersedes_version is not None)
     current = db.query(KnowledgeRule).filter_by(
@@ -230,7 +230,7 @@ def test_apply_over_7be53352_baseline_versions_tax_sources(db, catalog):
         )
     assert len(baseline.rules) == 195
     assert sum(1 for rule in baseline.rules if rule.learning_card) == 20
-    assert len(baseline.gaps) == 37
+    assert len(baseline.gaps) == 36
 
     apply_catalog(db, baseline)
     db.commit()
@@ -241,12 +241,12 @@ def test_apply_over_7be53352_baseline_versions_tax_sources(db, catalog):
 
     counts = apply_catalog(db, catalog)
     db.commit()
-    assert counts['inserted'] == 26
-    assert counts['updated'] == 163
-    assert counts['unchanged'] == 32
+    assert counts['inserted'] == 28
+    assert counts['updated'] == 164
+    assert counts['unchanged'] == 31
     assert counts['gaps_inserted'] == 0
     assert counts['gaps_updated'] == 0
-    assert counts['gaps_unchanged'] == 34
+    assert counts['gaps_unchanged'] == 33
     assert counts['gaps_deleted'] == 3
     assert check_catalog(db, catalog) == []
 
@@ -259,13 +259,13 @@ def test_apply_over_7be53352_baseline_versions_tax_sources(db, catalog):
         if learning_card is None and row.learning_card is not None:
             backfilled += 1
     assert rewritten == []
-    assert backfilled == 139
+    assert backfilled == 138
 
     again = apply_catalog(db, catalog)
     db.commit()
     assert again == {
-        'inserted': 0, 'updated': 0, 'unchanged': 221,
-        'gaps_inserted': 0, 'gaps_updated': 0, 'gaps_unchanged': 34,
+        'inserted': 0, 'updated': 0, 'unchanged': 223,
+        'gaps_inserted': 0, 'gaps_updated': 0, 'gaps_unchanged': 33,
         'gaps_deleted': 0,
     }
 
@@ -556,7 +556,7 @@ def test_ledger_rule_overrides_global(db, catalog):
 def test_coverage_counts_and_five_acceptance_rows(seeded):
     coverage = knowledge_service.coverage(seeded)
     assert coverage['summary'] == {
-        'total': 200, 'active': 166, 'gaps': 34, 'gap': 34, 'waived': 34,
+        'total': 199, 'active': 166, 'gaps': 33, 'gap': 33, 'waived': 33,
         'pending': 0, 'pending_rules': 3, 'pending_targets': 1,
         'missing': 0, 'conflicts': 0,
     }
@@ -612,7 +612,7 @@ def test_api_rules_coverage_and_explicit_gap(knowledge_client):
     assert coverage.json()['summary']['active'] == 166
 
     gaps = knowledge_client.get('/api/knowledge/gaps')
-    assert gaps.json()['total'] == 34
+    assert gaps.json()['total'] == 33
     assert gaps.json()['summary']['pending_rules'] == 3
     assert gaps.json()['pending_rule_items'][0]['target_key'] == 'cit'
 
@@ -736,7 +736,7 @@ def test_pending_rules_are_visible_in_coverage(seeded):
 
 def test_gaps_exposes_pending_rule_items(seeded):
     result = knowledge_service.gaps(seeded)
-    assert result['total'] == 34
+    assert result['total'] == 33
     assert result['summary']['pending_rules'] == 3
     assert result['summary']['pending_targets'] == 1
     cit = next(item for item in result['pending_rule_items']
