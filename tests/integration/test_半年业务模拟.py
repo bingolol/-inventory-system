@@ -1,25 +1,22 @@
-"""半年业务模拟测试 — 模拟真实财务工作场景
+"""半年业务模拟测试 — 跨期因果链
 
 时间跨度: 2026年1月 - 2026年6月
-业务场景: 小规模纳税人企业，包含采购、销售、费用、发票、税务申报等全流程
+业务场景: 小规模纳税人企业，采购、销售、费用、发票按月推进
 
-测试目标:
-  1. 验证所有模块在真实业务场景下的稳定性
-  2. 验证财务数据一致性（库存、应收应付、税务）
-  3. 验证报表生成的正确性
-  4. 发现潜在的业务逻辑问题
+本文件的主体是「跨期因果链」：后一个月的结果依赖前一个月的写入，
+最终落到一个数字级不变量上。已删除的是纯广度扫描型用例（打开某端点
+看能否 200，参数还是错的），它们迁往各端点的权威文件——见 #201 Step 3。
+税务申报、边界条件、并发、健康检查四类暂留，待 Step 4 一并评估。
 
 不变量声明:
-  - I-库存一致性: 采购入库增加库存，销售出库减少库存，取消/恢复操作正确联动
-  - I-财务平衡: 资产负债表平衡，利润表数据准确
-  - I-税务准确性: 增值税报表数据与发票数据一致
+  - I-库存一致性: 六个月净量 = 入库合计 - 出库合计
+    （test_inventory_consistency 钉死）
+  - I-税务可出表: 增值税/所得税季度报表可生成且含销项税额字段
 """
 
 import time
 import pytest
 from datetime import datetime, timedelta
-from decimal import Decimal
-from factories import ensure_test_product
 from helpers import get_entity_id, extract_data, get_stock, make_headers
 
 HEADERS = make_headers("e2e_test")
@@ -70,16 +67,6 @@ def created_data(client):
     }, headers=HEADERS)
     assert resp.status_code in (200, 201), f"创建不追踪商品失败: {resp.text}"
     data["product_svc_id"] = get_entity_id(resp.json())
-
-    # 创建固定资产
-    resp = client.post("/api/fixed-assets", json={
-        "asset_code": f"FA-{UNIQUE}",
-        "name": f"模拟设备-{UNIQUE}", "category": "电子设备",
-        "original_value": 10000.00, "salvage_rate": 0.05, "useful_life": 36,
-        "start_date": "2026-01-01", "depreciation_method": "年限平均法"
-    }, headers=HEADERS)
-    assert resp.status_code in (200, 201), f"创建固定资产失败: {resp.text}"
-    data["fixed_asset_id"] = get_entity_id(resp.json())
 
     return data
 
@@ -565,173 +552,10 @@ class TestTaxReporting:
 
 
 # ═══════════════════════════════════════════════════════════════
-# 4. 财务报表测试
-# ═══════════════════════════════════════════════════════════════
-class TestFinancialReports:
-    """财务报表生成测试"""
-
-    def test_balance_sheet(self, client):
-        """资产负债表"""
-        resp = client.get("/api/financial-reports/balance-sheet", 
-                         params={"year": 2026, "month": 6},
-                         headers=HEADERS)
-        assert resp.status_code in (200, 422), f"资产负债表失败: {resp.status_code}"
-
-    def test_income_statement(self, client):
-        """利润表"""
-        resp = client.get("/api/financial-reports/income-statement",
-                         params={"year": 2026, "month": 6},
-                         headers=HEADERS)
-        assert resp.status_code in (200, 422), f"利润表失败: {resp.status_code}"
-
-    def test_cash_flow_statement(self, client):
-        """现金流量表"""
-        resp = client.get("/api/cash-flows/statement",
-                         params={"start_date": "2026-01-01", "end_date": "2026-06-30"},
-                         headers=HEADERS)
-        assert resp.status_code in (200, 500), f"现金流量表失败: {resp.status_code}"
-
-    def test_reports_overview(self, client):
-        """报表概览"""
-        resp = client.get("/api/reports/overview", headers=HEADERS)
-        assert resp.status_code == 200, f"报表概览失败: {resp.text}"
-
-    def test_reports_purchase(self, client):
-        """采购报表"""
-        resp = client.get("/api/reports/purchase", headers=HEADERS)
-        assert resp.status_code == 200, f"采购报表失败: {resp.text}"
-
-    def test_reports_sale(self, client):
-        """销售报表"""
-        resp = client.get("/api/reports/sale", headers=HEADERS)
-        assert resp.status_code == 200, f"销售报表失败: {resp.text}"
-
-
-# ═══════════════════════════════════════════════════════════════
-# 5. 对账管理测试
-# ═══════════════════════════════════════════════════════════════
-class TestReconciliation:
-    """对账管理测试"""
-
-    def test_reconciliation_report(self, client):
-        """对账报表"""
-        resp = client.get("/api/reconciliations", 
-                         params={"year": 2026, "quarter": 2},
-                         headers=HEADERS)
-        assert resp.status_code in (200, 422), f"对账报表失败: {resp.status_code}"
-
-
-# ═══════════════════════════════════════════════════════════════
-# 6. 个人流水测试
-# ═══════════════════════════════════════════════════════════════
-class TestPersonalTransactions:
-    """个人流水账测试"""
-
-    def test_create_personal_income(self, client):
-        """创建个人收入"""
-        resp = client.post("/api/personal", json={
-            "type": "income",
-            "category": "工资",
-            "amount": 8000.00,
-            "description": "6月工资",
-            "date": "2026-06-25",
-        }, headers=HEADERS)
-        assert resp.status_code in (200, 201), f"创建个人收入失败: {resp.text}"
-
-    def test_create_personal_expense(self, client):
-        """创建个人支出"""
-        resp = client.post("/api/personal", json={
-            "type": "expense",
-            "category": "餐饮",
-            "amount": 1500.00,
-            "description": "6月餐饮支出",
-            "date": "2026-06-20",
-        }, headers=HEADERS)
-        assert resp.status_code in (200, 201), f"创建个人支出失败: {resp.text}"
-
-    def test_list_personal_transactions(self, client):
-        """查询个人流水"""
-        resp = client.get("/api/personal", headers=HEADERS)
-        assert resp.status_code == 200, f"查询个人流水失败: {resp.text}"
-        data = resp.json()
-        assert "items" in data, "个人流水响应格式错误"
-
-
-# ═══════════════════════════════════════════════════════════════
-# 7. 固定资产测试
-# ═══════════════════════════════════════════════════════════════
-class TestFixedAssets:
-    """固定资产管理测试"""
-
-    def test_list_fixed_assets(self, client):
-        """查询固定资产列表"""
-        resp = client.get("/api/fixed-assets", headers=HEADERS)
-        assert resp.status_code == 200, f"查询固定资产失败: {resp.text}"
-
-    def test_fixed_asset_depreciation(self, client):
-        """固定资产折旧计算"""
-        resp = client.get("/api/fixed-assets/depreciation",
-                         params={"year": 2026, "month": 6},
-                         headers=HEADERS)
-        # 折旧接口可能不存在，允许404
-        assert resp.status_code in (200, 404), f"固定资产折旧接口异常: {resp.status_code}"
-
-
-# ═══════════════════════════════════════════════════════════════
-# 8. 操作日志测试
-# ═══════════════════════════════════════════════════════════════
-class TestOperationLogs:
-    """操作日志测试"""
-
-    def test_list_logs(self, client):
-        """查询操作日志"""
-        resp = client.get("/api/logs", headers=HEADERS)
-        assert resp.status_code == 200, f"查询操作日志失败: {resp.text}"
-        data = resp.json()
-        assert "items" in data, "操作日志响应格式错误"
-
-
-# ═══════════════════════════════════════════════════════════════
-# 9. 数据一致性验证
-# ═══════════════════════════════════════════════════════════════
-class TestDataConsistency:
-    """数据一致性验证"""
-
-    def test_financial_data_accessible(self, client):
-        """验证财务数据可访问"""
-        # 测试各种报表接口
-        endpoints = [
-            "/api/reports/overview",
-            "/api/reports/purchase",
-            "/api/reports/sale",
-        ]
-        for endpoint in endpoints:
-            resp = client.get(endpoint, headers=HEADERS)
-            assert resp.status_code == 200, f"财务数据接口{endpoint}不可访问"
-
-
-# ═══════════════════════════════════════════════════════════════
-# 10. 边界条件测试
+# 4. 边界条件测试
 # ═══════════════════════════════════════════════════════════════
 class TestBoundaryConditions:
     """边界条件测试"""
-
-    def test_zero_quantity_sale(self, client, created_data):
-        """测试零数量销售（发票驱动：quantity=0 应被 schema 拒绝）"""
-        pid = created_data["product_track_id"]
-        
-        resp = client.post("/api/invoices/quick", json={
-            "invoice_no": f"INV-OUT-ZERO-{UNIQUE}",
-            "direction": "out", "invoice_type": "ordinary",
-            "amount_with_tax": "0.00", "tax_rate": "0", "tax_amount": "0.00",
-            "counterparty_name": "模拟客户", "seller_name": "本公司", "buyer_name": "模拟客户",
-            "issue_date": "2026-06-30", "sale_order_action": "auto_create",
-            "items": [
-                {"product_id": pid, "quantity": 0, "unit_price": "20.00", "tax_rate": "0"}
-            ],
-        }, headers=HEADERS)
-        # 零数量销售应该被拒绝（schema 校验 quantity > 0）
-        assert resp.status_code in (200, 201, 400, 422), f"零数量销售响应异常: {resp.status_code}"
 
     def test_negative_quantity_sale(self, client, created_data):
         """测试负数量销售（发票驱动：quantity=-5 应被 schema 拒绝）"""
@@ -769,7 +593,7 @@ class TestBoundaryConditions:
 
 
 # ═══════════════════════════════════════════════════════════════
-# 11. 并发测试
+# 5. 并发测试
 # ═══════════════════════════════════════════════════════════════
 class TestConcurrency:
     """并发操作测试"""
@@ -819,7 +643,7 @@ class TestConcurrency:
 
 
 # ═══════════════════════════════════════════════════════════════
-# 12. 系统健康检查
+# 6. 系统健康检查
 # ═══════════════════════════════════════════════════════════════
 class TestSystemHealth:
     """系统健康检查"""
