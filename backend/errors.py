@@ -180,6 +180,8 @@ class ErrorCode(str, Enum):
     PROJECT_LABOR_ENGAGEMENT_INVALID = "PROJECT_LABOR_ENGAGEMENT_INVALID"
     PROJECT_LABOR_WITHHOLDING_INVALID = "PROJECT_LABOR_WITHHOLDING_INVALID"
     PROJECT_ISSUE_PRODUCT_INVALID = "PROJECT_ISSUE_PRODUCT_INVALID"
+    # 项目主数据（#183）
+    PROJECT_NAME_DUPLICATE = "PROJECT_NAME_DUPLICATE"
     # 项目完工结转 (9.6xxx，#166)
     PROJECT_TRANSFER_NOT_FOUND = "PROJECT_TRANSFER_NOT_FOUND"
     PROJECT_TRANSFER_NOTHING_TO_TRANSFER = "PROJECT_TRANSFER_NOTHING_TO_TRANSFER"
@@ -577,6 +579,13 @@ ERROR_REGISTRY: dict[ErrorCode, tuple[int, ActionType, str, str]] = {
         404, ActionType.NONE,
         "项目不存在: project_id={project_id}",
         "STOP_RETRYING. 项目不存在，请先核对项目主档 ID，不要跨账本引用或自建项目。"
+    ),
+    ErrorCode.PROJECT_NAME_DUPLICATE: (
+        409, ActionType.NONE,
+        "项目名称冲突：本账套已存在项目“{project_name}”（ID={existing_project_id}，"
+        "状态={existing_status}），请改用其他名称或直接使用该项目；系统不会自动改名或加后缀",
+        "STOP_RETRYING. 同账套项目名唯一（uix_project_account_name），不得静默改名、加后缀"
+        "或覆盖已有项目；请与用户确认改用哪个名称。"
     ),
     ErrorCode.PROJECT_CLOSED_FOR_ISSUE: (
         409, ActionType.NONE,

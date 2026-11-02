@@ -10,8 +10,35 @@ from enums import (
     LABOR_ENGAGEMENT_VALUES,
     PROJECT_COST_CHANNEL_VALUES,
     PROJECT_COST_ENTRY_TYPE_VALUES,
+    PROJECT_STATUS_VALUES,
+    ProjectStatus,
 )
 from errors import BusinessError, ErrorCode, legal_values_text
+
+
+class ProjectCreate(BaseModel):
+    """项目主档创建（#183）：同账套内 name 唯一，重名明确拒绝，不自动改名/加后缀。"""
+
+    name: str = Field(..., min_length=1, max_length=100, description="项目名称（同账套唯一）")
+    status: str = Field(
+        default=ProjectStatus.ACTIVE,
+        description="项目状态（真相源 enums.ProjectStatus）：active 进行中 / closed 已关闭",
+    )
+
+    @model_validator(mode="after")
+    def _validate_values(self):
+        self.name = self.name.strip()
+        if not self.name:
+            raise BusinessError(
+                code=ErrorCode.VALIDATION_ERROR,
+                data={"details": "项目名称不能为空"},
+            )
+        if self.status not in PROJECT_STATUS_VALUES:
+            raise BusinessError(
+                code=ErrorCode.VALIDATION_ERROR,
+                data={"details": "项目状态只能是：" + legal_values_text(PROJECT_STATUS_VALUES)},
+            )
+        return self
 
 
 class ProjectIssueCreate(BaseModel):
