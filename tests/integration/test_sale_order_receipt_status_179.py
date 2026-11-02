@@ -153,6 +153,23 @@ def test_reversing_receipts_rolls_status_back_step_by_step(client, db):
     assert sum(Decimal(str(row["amount"])) for row in _receipt_rows(client, order_id)) == Decimal("0")
 
 
+def test_manual_payment_status_write_is_rejected_on_sale_order(client, db):
+    """#179 同类：销售单收款状态只能由累计收款派生，手工改 paid 一律拒绝（与采购侧同护栏）。"""
+    order_id, _cid, _name = _sale(client, RECEIVABLE)
+    assert _receipt(client, order_id, FIRST_PART).status_code == 200
+
+    response = client.put(f"/api/sales/{order_id}", json={"payment_status": "paid"}, headers=H)
+    assert response.status_code == 422, response.text
+    assert "累计收款" in response.text, response.text
+    assert "不能手工修改" in response.text, response.text
+    assert _order(client, order_id)["payment_status"] == "partial"
+
+    # 与累计事实一致的写入不报错（幂等沿用，不阻断正常 PATCH）
+    same = client.put(f"/api/sales/{order_id}", json={"payment_status": "partial"}, headers=H)
+    assert same.status_code == 200, same.text
+    assert _order(client, order_id)["payment_status"] == "partial"
+
+
 def test_partial_receipt_is_not_counted_as_paid_in_reconciliation(client, db):
     """对账页消费点：部分收款的单不再被整单算进「已收」。
 

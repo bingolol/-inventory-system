@@ -2720,7 +2720,7 @@ def reverse_receipt(arguments: dict) -> dict:
         "warnings": status["warnings"],
         "accounting_hint": (
             "收款冲红: 生成负数 Receipt + 反向银行流水 + 红冲 1002/1122 凭证, "
-            "关联销售单 payment_status 重置为 unpaid。"
+            "关联销售单 payment_status 按累计收款重新派生（收满后再撤一笔会回到 partial）。"
         ),
     }
 
@@ -3853,7 +3853,7 @@ TOOL_TEMPLATES = [
         "name": "reverse_receipt",
         "description": (
             "用户说「那笔收款录错了」「红冲收款」「客户退款」时用本 tool。"
-            "生成负数 Receipt + 反向银行流水 + 红冲凭证 + 销售单 payment_status 重置为 unpaid。"
+            "生成负数 Receipt + 反向银行流水 + 红冲凭证 + 销售单 payment_status 按累计收款重新派生。"
             "已红冲过的收款会被拒绝。支持 dry_run 预查。"
         ),
         "inputSchema": {

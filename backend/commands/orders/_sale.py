@@ -7,7 +7,7 @@ from decimal import Decimal, ROUND_HALF_UP
 from typing import Any, List, Optional
 
 import models
-from enums import OrderStatus
+from enums import ENUM_LABELS, OrderStatus
 from events import emit
 from domain.sale_order import SaleOrderDomain
 from commands.base import Command, CommandHandler
@@ -19,6 +19,7 @@ from utils.price import without_tax_from, line_amount_from
 from errors import BusinessError, ErrorCode
 from engine_inventory import InventoryEngine
 from services.accounting_periods import is_period_closed, period_label
+from services.receivable_status import snapshot as receivable_snapshot
 from services.return_allocation import allocate_return
 from services.taxpayer_history import resolve_identity_record
 from lineage import reads, writes, TIER_L1, TIER_L2, TIER_L3
@@ -435,6 +436,23 @@ def update_sale_fields(db, account_id, operator, order_id, **fields):
     order = get_sale_order(db, account_id, order_id)
     if not order:
         raise BusinessError(code=ErrorCode.ORDER_NOT_FOUND, data={"order_type": "销售单", "order_id": order_id})
+
+    requested_payment_status = fields.get('payment_status')
+    if requested_payment_status is not None:
+        # #179 同类：收款状态只能由累计净收款派生，手工写入会把部分收款伪造成已结清
+        # （采购侧同一护栏见 commands/orders/_purchase.py）。
+        snap = receivable_snapshot(db, account_id, order.id)
+        if snap and requested_payment_status != snap["status"]:
+            raise BusinessError(
+                code=ErrorCode.VALIDATION_ERROR,
+                data={"details": f"销售单收款状态由累计收款自动计算"
+                                 f"（当前「{ENUM_LABELS['payment_status'][snap['status']]}」，"
+                                 f"剩余应收 {snap['remaining']} 元），不能手工修改；请通过收款或冲红收款调整",
+                      "order_id": order.id, "payment_status": snap["status"],
+                      "remaining": str(snap["remaining"])},
+                ai_instruction="STOP_RETRYING. 不要手工改收款状态；收款走 POST /api/receipts，"
+                               "冲红走 POST /api/receipts/{收款ID}/reverse。",
+            )
 
     field_map = {
         'customer_id': fields.get('customer_id'),
