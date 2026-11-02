@@ -110,8 +110,11 @@ def test_report_template_or_period_change_requires_new_preview(client, changed):
             'expense_date': '2026-09-12', 'payment_method': 'company', 'payment_status': 'unpaid'}, headers=headers())
         assert expense.status_code == 200, expense.text
     elif changed == 'template':
-        template = replace_cell(template, '资产负债表', 0, 0, '资产负债表（已修订）')
+        revised = replace_cell(template, '资产负债表', 0, 0, '资产负债表（已修订）')
+        assert revised != template, "模板内容未变化"
+        template = revised
     else:
+        assert changed == 'period', changed
         form['date'] = '2026-06-30'
     response = client.post('/api/export/cwbb-xqykjzz', data={**form, 'expected_fingerprint': preview.json()['fingerprint']},
         files={'template': ('模板.xls', template)}, headers=headers())

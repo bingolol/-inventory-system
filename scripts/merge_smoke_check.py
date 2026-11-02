@@ -98,9 +98,13 @@ def smoke(repo: Path, ref: str) -> tuple[bool, str]:
     # 真实扫描把关，冒烟只关心 HEAD 本身有没有未豁免违规，故忽略 stale。
     kept, _stale = allowlist.apply_allowlist(violations, allowlist.CLEANUP_ENTRIES)
     # 与 pre_commit_check / test_guard 同一语义：REVIEW_ACKNOWLEDGED 是逐条显式
-    # 确认的合法形态，未确认的（含 review 级 G-30）一律阻塞合并。
-    unack, acked = allowlist.acknowledged(kept)
+    # 确认的合法形态，仅 review 级可确认；未确认的（含 error 级）一律阻塞合并（#160）。
+    unack, acked, stale_acked = allowlist.acknowledged(kept)
     details = [violation.render() for violation in unack]
+    details.extend(
+        f"[allowlist] 过期确认：{rule} {path}（违规已消失，请删除）"
+        for rule, path in stale_acked
+    )
     if details:
         return False, "\n".join(details)
     note = f"，{len(acked)} 处已显式确认" if acked else ""
