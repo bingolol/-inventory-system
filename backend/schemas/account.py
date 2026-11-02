@@ -1,5 +1,7 @@
-from pydantic import BaseModel, Field, ConfigDict
+from pydantic import BaseModel, Field, ConfigDict, field_validator
 from datetime import date, datetime
+
+from services.taxpayer_history import ensure_effective_date_not_future
 
 
 class AccountOut(BaseModel):
@@ -28,6 +30,16 @@ class AccountCreate(BaseModel):
     # L3 政策配置，不是 L1 外部事实；定稿基线是 2025-12-01（早于此日的业务无身份依据）。
     # 默认取基线而非建账当天，否则新账本连一条早于建账日的历史业务都录不进去。
     initial_effective_date: date | None = Field(default_factory=lambda: date(2025, 12, 1))
+
+    @field_validator("initial_effective_date")
+    @classmethod
+    def _initial_effective_date_not_future(cls, value):
+        # 与 record_type_change/correct_identity_record 同一判定入口（服务侧早已
+        # 拒未来生效日）；基线晚于今天会把整本账落进 before_baseline。
+        if value is not None:
+            ensure_effective_date_not_future(
+                value, field_label="初始身份生效日期", action="建账")
+        return value
 
 
 class TaxpayerIdentityCorrectionCreate(BaseModel):

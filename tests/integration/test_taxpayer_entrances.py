@@ -1,5 +1,5 @@
 """账本入口：创建账本写已确认基线，改类型必须带生效日期和依据。"""
-from datetime import date
+from datetime import date, timedelta
 
 import pytest
 
@@ -39,6 +39,31 @@ class TestAccountCreation:
         row = _history(db, account.id)[0]
         # 默认取身份历史基线，而不是建账当天，否则历史业务会被判早于基线
         assert row.effective_date == date(2025, 12, 1)
+        assert row.confirmation_status == 'confirmed'
+
+    def test_create_account_rejects_future_initial_effective_date(self, client, db):
+        # 基线写未来会把整本账落进 before_baseline；判定与服务侧
+        # record_type_change/correct_identity_record 同一入口、同一错误形态。
+        tomorrow = date.today() + timedelta(days=1)
+        created = client.post('/api/accounts', json={
+            'name': '虚构未来基线账本', 'code': 'FUTURE-BASELINE',
+            'initial_effective_date': tomorrow.isoformat()}, headers=headers())
+        assert created.status_code == 422, created.text
+        error = created.json()['error']
+        assert error['code'] == 'VALIDATION_ERROR'
+        assert '初始身份生效日期不能晚于今天' in error['message']
+        db.expire_all()
+        assert db.query(models.Account).filter_by(code='FUTURE-BASELINE').first() is None
+
+    def test_create_account_allows_today_initial_effective_date(self, client, db):
+        today = date.today()
+        created = client.post('/api/accounts', json={
+            'name': '虚构当日基线账本', 'code': 'TODAY-BASELINE',
+            'initial_effective_date': today.isoformat()}, headers=headers())
+        assert created.status_code == 200, created.text
+        account = db.query(models.Account).filter_by(code='TODAY-BASELINE').one()
+        row = _history(db, account.id)[0]
+        assert row.effective_date == today
         assert row.confirmation_status == 'confirmed'
 
 
