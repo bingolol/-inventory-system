@@ -21,5 +21,5 @@ def test_material_admission_uses_moves_not_cache(db, actual, cached, blocked):
             require_inventory_classification(codes, quantities, '1403')
         assert error.value.code.value == 'INTAKE_CLASSIFICATION_CONFLICT'
     else:
-        require_inventory_classification(codes, quantities, '1403')
+        assert require_inventory_classification(codes, quantities, '1403') is None
     assert quantities[1] == Decimal(actual)

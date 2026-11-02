@@ -222,8 +222,8 @@ def check_guard(staged: bool, paths: list[str]) -> tuple[bool, str]:
     kept, stale = allowlist.apply_allowlist(
         violations, allowlist.CLEANUP_ENTRIES, stale_scope=stale_scope)
     # 显式确认合法的形态（REVIEW_ACKNOWLEDGED，#121/#122）先分流——与 test_guard
-    # 的真实目录扫描同一语义：已确认的形态即使 error 级也不阻塞提交。
-    unack, acked = allowlist.acknowledged(kept)
+    # 的真实目录扫描同一语义：仅 review 级可确认，error 级一律阻塞提交（#160）。
+    unack, _acked, stale_acked = allowlist.acknowledged(kept, stale_scope=stale_scope)
     # review 级（如 G-30 跨文件同名）不阻塞提交，显示提示交由人工判断。
     review_notes = []
     blocking = []
@@ -235,9 +235,13 @@ def check_guard(staged: bool, paths: list[str]) -> tuple[bool, str]:
         f"[allowlist] 过期条目：{entry.rule} {entry.path}（违规已消失，请删除）"
         for entry in stale
     )
+    details.extend(
+        f"[allowlist] 过期确认：{rule} {path}（违规已消失，请删除）"
+        for rule, path in stale_acked
+    )
     details.extend(f"[review] {note}（不阻塞，人工判断）" for note in review_notes)
     if details:
-        if blocking or stale:
+        if blocking or stale or stale_acked:
             return False, "\n".join(details)
         return True, "\n".join(details)
     return True, f"0 处违规（{len(rules.RULE_META)} 条 error 规则）"

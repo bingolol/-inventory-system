@@ -1,4 +1,4 @@
-"""清理期豁免机制（burn-down），当前无生效条目。
+"""清理期豁免与 review 级显式确认（burn-down），当前无生效条目。
 
 规则（#46 方案 4.1）：
 - 只有明确的清理期豁免才允许登记，存量违规必须带票号 + 原因；
@@ -6,10 +6,15 @@
 - 每完成一张清理票，删除对应条目；违规已消失却留着条目也会红（防呆）；
 - 全部清零后清空 `CLEANUP_ENTRIES`，规则保持永久 error。
 
-登记入口只有 `CLEANUP_ENTRIES`：提交前检查（scripts/pre_commit_check.py）与
-test_guard.py 的真实目录扫描都显式传给 `apply_allowlist`，不设全局默认豁免。
-条目的 `rule` 必须是 rules.py 已定义的规则 ID（构造 CleanupEntry 时校验）。
+两类登记入口：
+- `CLEANUP_ENTRIES`：error 级清理期豁免，必须带票号 + 原因 + 烧毁计划；
+  提交前检查（scripts/pre_commit_check.py）与 test_guard.py 的真实目录扫描
+  都显式传给 `apply_allowlist`，不设全局默认豁免。
+- `REVIEW_ACKNOWLEDGED`：仅 review 级规则的逐条显式确认；error 级即使登记
+  也不会被 `acknowledged` 静默，只能走 `CLEANUP_ENTRIES` 或直接烧掉（#160）。
+两类登记都有过期防呆：登记的违规已消失却没删条目，调用方应报红。
 
+条目的 `rule` 必须是 rules.py 已定义的规则 ID（构造 CleanupEntry 时校验）。
 max_count 用于免疫行号漂移：条目按「规则 + 路径」匹配，允许该路径最多
 max_count 处违规；同一路径再多一处（新增违规）立即红。
 """
@@ -57,31 +62,42 @@ CLEANUP_ENTRIES: tuple[CleanupEntry, ...] = ()
 
 # review 级规则的显式确认登记（#120/#121）：violation.path 原样登记。
 # 未登记的 review 级违规在 test_guard.py 中会红（显式确认制，不做静默警告）。
-# 语义：确认"该形态合法"，逐条附原因。
-REVIEW_ACKNOWLEDGED: frozenset[tuple[str, str]] = frozenset({
-    # 环境门控：仅在外层验证进程注入变量时校验工作区标记，普通执行合理跳过
-    ("G-03", "tests/integration/test_product_acceptance.py"),
-    ("G-03", "tests/isolation/test_bootstrap_probe.py"),
-    # 参数路径选择性准备：general=False 时不做身份切换（无对应操作即无断言）
-    ("G-03", "tests/integration/test_review_asset_tax.py"),
-    # else 分支靠 require_inventory_classification 无异常通过（隐式校验，无返回值可断言）
-    ("G-03", "tests/unit/test_inventory_classification_truth.py"),
-    # 条件性补货是测试准备步骤（库存不足才触发，补货响应有断言）
-    ("G-03", "tests/integration/test_半年业务模拟.py"),
-    # 参数分支：changed=report/template/date 各改一种输入，主断言（409）在分支外
-    ("G-03", "tests/integration/test_report_template.py"),
-})
+# 语义：确认"该形态合法"，逐条附原因；仅 review 级规则可登记，error 级一律
+# 走 CLEANUP_ENTRIES（票号 + 原因 + 烧毁计划）或直接烧掉（#160）。
+# 原 G-03 六条 error 级确认已全部改成显式断言烧掉，处置记录见
+# tests/guard/baseline.md「REVIEW_ACKNOWLEDGED 存量处置」。
+REVIEW_ACKNOWLEDGED: frozenset[tuple[str, str]] = frozenset()
 
 
-def acknowledged(violations) -> tuple[list, list]:
-    """返回 (未确认的 review 违规, 已确认的 review 违规)。error 级不在处理范围。"""
+def _rule_severity(rule_id: str) -> str:
+    """延迟导入，避免 allowlist 模块加载时与 rules 形成循环依赖。"""
+    from tests.guard import rules
+
+    return rules.RULE_META[rule_id].severity
+
+
+def acknowledged(violations, stale_scope=None) -> tuple[list, list, list]:
+    """返回 (未确认违规, 已确认违规, 过期确认)。
+
+    只有 review 级规则可被 `REVIEW_ACKNOWLEDGED` 确认；error 级即使登记也一律
+    返回未确认——error 级只能走 `CLEANUP_ENTRIES` 或直接烧掉（#160）。
+    过期确认 = 登记的 (rule, path) 在本次扫描中零命中（违规已消失却没删条目），
+    调用方应报红。`stale_scope` 是本次扫描覆盖的路径集合；给出时只对这些路径上的
+    条目做过期判定，语义与 `apply_allowlist` 一致。
+    """
     unack, acked = [], []
+    matched: set[tuple[str, str]] = set()
     for violation in violations:
-        if (violation.rule, violation.path) in REVIEW_ACKNOWLEDGED:
-            acked.append(violation)
-        else:
-            unack.append(violation)
-    return unack, acked
+        key = (violation.rule, violation.path)
+        if key in REVIEW_ACKNOWLEDGED:
+            matched.add(key)
+            if _rule_severity(violation.rule) == "review":
+                acked.append(violation)
+                continue
+        unack.append(violation)
+    stale = [entry for entry in REVIEW_ACKNOWLEDGED
+             if entry not in matched and (stale_scope is None or entry[1] in stale_scope)]
+    return unack, acked, stale
 
 
 def apply_allowlist(violations, entries, stale_scope=None):

@@ -1,4 +1,4 @@
-# 护栏基线（#47，2026-10-27；#51 追加 G-10/G-15/G-16，#57 落地 G-08，#58 收口，#99 追加 G-27，#120 增补 G-03 条件断言 + 新增 G-30，#128 新增 G-31，#129 新增 G-32，#173 新增 G-40）
+# 护栏基线（#47，2026-10-27；#51 追加 G-10/G-15/G-16，#57 落地 G-08，#58 收口，#99 追加 G-27，#120 增补 G-03 条件断言 + 新增 G-30，#128 新增 G-31，#129 新增 G-32，#173 新增 G-40，#160 REVIEW_ACKNOWLEDGED 收紧为仅 review 级）
 
 > 本文件只作清理前的证据存档，不作为长期豁免依据。本轮清理已完成：当前没有生效的
 > allowlist 条目，规则全部为永久 error；新增例外按 `allowlist.py` 的票号 + 原因规则评审。
@@ -51,3 +51,16 @@
 - `frontend/tests/e2e/accountingGuide.spec.js`、`consoleErrors.spec.js` 是 console 捕获器，
   G-09/G-21 共用白名单，允许输出诊断。
 - ARCHIVE 目录当前不存在，排除前缀保留以备将来。
+
+## REVIEW_ACKNOWLEDGED 存量处置（#160）
+
+`REVIEW_ACKNOWLEDGED` 已收紧为仅 review 级规则可用；以下 6 条 error 级 G-03 确认全部改成显式断言烧掉，登记表随之清空。
+
+| 规则 | 路径 | 原确认理由 | 处置 |
+|------|------|------------|------|
+| G-03 | tests/integration/test_product_acceptance.py | 环境门控：仅在外层验证进程注入变量时校验工作区标记，普通执行合理跳过 | 断言移出 if 链：`assert not evidence_dir or ...` |
+| G-03 | tests/isolation/test_bootstrap_probe.py | 同上 | 断言移出 if：`assert not control or ...` |
+| G-03 | tests/integration/test_review_asset_tax.py | 参数路径选择性准备：general=False 时不做身份切换 | 响应状态断言移出 if 链：`assert not general or response.status_code == 200` |
+| G-03 | tests/unit/test_inventory_classification_truth.py | else 分支靠 `require_inventory_classification` 无异常通过（隐式校验） | else 分支补 `assert ... is None` |
+| G-03 | tests/integration/test_半年业务模拟.py | 条件性补货是测试准备步骤（补货响应有断言） | else 分支补库存显式断言 |
+| G-03 | tests/integration/test_report_template.py | 参数分支：changed=report/template/period 各改一种输入，主断言（409）在分支外 | template/period 分支补显式断言 |

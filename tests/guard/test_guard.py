@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from tests.guard import rules
+from tests.guard import allowlist, rules
 from tests.guard.allowlist import CLEANUP_ENTRIES, CleanupEntry, REVIEW_ACKNOWLEDGED, acknowledged, apply_allowlist
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -749,8 +749,8 @@ def test_violation_render_contains_rule_id_and_location():
 def test_real_directory_error_rules_have_no_unexcused_violations():
     found = rules.scan_repo(REPO_ROOT)
     kept, stale = apply_allowlist(found, CLEANUP_ENTRIES)
-    # 显式确认合法的形态（REVIEW_ACKNOWLEDGED，#121）先分流——确认跨 error/review 通用。
-    unack, _acked = acknowledged(kept)
+    # 显式确认合法的形态（REVIEW_ACKNOWLEDGED，#121）先分流——仅 review 级可确认。
+    unack, _acked, stale_acked = acknowledged(kept)
     # error 级：一律阻塞（原有语义不变）。
     error_kept = [v for v in unack if rules.RULE_META[v.rule].severity == "error"]
     assert not error_kept, "真实目录存在未豁免违规：\n" + "\n".join(v.render() for v in error_kept)
@@ -763,6 +763,48 @@ def test_real_directory_error_rules_have_no_unexcused_violations():
     assert not stale, "存在过期豁免条目（违规已消失，请删除）：\n" + "\n".join(
         f"{entry.rule} {entry.path}" for entry in stale
     )
+    assert not stale_acked, "存在过期确认条目（违规已消失，请删除）：\n" + "\n".join(
+        f"{rule} {path}" for rule, path in stale_acked
+    )
+
+
+def test_error_violation_cannot_be_acknowledged(monkeypatch):
+    """error 级违规不得被 REVIEW_ACKNOWLEDGED 静默（#160）。"""
+    violation = rules.Violation("G-03", "tests/fixtures/locked.py", 1, "条件分支内断言")
+    monkeypatch.setattr(
+        allowlist, "REVIEW_ACKNOWLEDGED",
+        frozenset({("G-03", "tests/fixtures/locked.py")}),
+    )
+    unack, acked, stale = allowlist.acknowledged([violation])
+    assert unack == [violation]
+    assert acked == []
+    assert stale == []
+
+
+def test_review_violation_can_still_be_acknowledged(monkeypatch):
+    """review 级规则仍可走显式确认（#160 不放宽 review 通道）。"""
+    violation = rules.Violation("G-30", "tests/unit/test_demo.py", 1, "同名模块级测试")
+    monkeypatch.setattr(
+        allowlist, "REVIEW_ACKNOWLEDGED",
+        frozenset({("G-30", "tests/unit/test_demo.py")}),
+    )
+    unack, acked, stale = allowlist.acknowledged([violation])
+    assert unack == []
+    assert acked == [violation]
+    assert stale == []
+
+
+def test_acknowledged_entry_without_violation_is_stale(monkeypatch):
+    """登记了却零命中必须报红；部分扫描看不到的路径不得误判（#160）。"""
+    monkeypatch.setattr(
+        allowlist, "REVIEW_ACKNOWLEDGED",
+        frozenset({("G-30", "tests/unit/test_demo.py")}),
+    )
+    unack, acked, stale = allowlist.acknowledged([])
+    assert unack == [] and acked == []
+    assert stale == [("G-30", "tests/unit/test_demo.py")]
+    _, _, scoped = allowlist.acknowledged([], stale_scope={"tests/other.py"})
+    assert scoped == []
 
 
 def test_new_violation_beyond_allowlist_stays_red():
