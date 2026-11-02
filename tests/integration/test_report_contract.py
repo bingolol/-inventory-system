@@ -1,10 +1,36 @@
-"""#38 共享契约 API 全链路：警告 → 决定 → 草稿 → 下钻。"""
+"""#38 共享契约 API 全链路：警告 → 决定 → 草稿 → 下钻。
+
+#171 顺序耦合已拆：每条用例需要的警告行由类级 fixture 自己造，不再依赖
+"上一条用例留下的数据 + 整文件同 worker"。单条跑与整文件跑必须同结果。
+"""
 import pytest
 from errors import BusinessError, ErrorCode
-from helpers import make_headers
+from helpers import get_account_id, make_headers
 
 HEADERS = make_headers('user')
 ANCHOR = 'monthly:2026-09-01:2026-09-30'
+
+# BS-39 警告行的导入载荷：fixture 与去重用例共用同一份，避免两处字段漂
+BS39_IMPORT = {
+    'source': 'internal_check', 'report_type': 'monthly',
+    'period_start': '2026-09-01', 'period_end': '2026-09-30',
+    'anchor_key': ANCHOR,
+    'items': [{
+        'row_code': 'BS-39', 'column_code': 'end_amount', 'field_label': '其他应付款',
+        'current_value': '200', 'expected_value': '200.00', 'unit': '元',
+        'category': 'verify',
+    }],
+}
+
+
+@pytest.fixture(scope='class')
+def bs39_warning(client):
+    """本类的前置：导入一条 BS-39 警告行并返回它（导入端按指纹去重，重复调用安全）。"""
+    created = client.post('/api/report-warnings/import', json=BS39_IMPORT, headers=HEADERS)
+    assert created.status_code == 200, created.text
+    listed = client.get('/api/report-warnings', params={'anchor_key': ANCHOR}, headers=HEADERS)
+    assert listed.status_code == 200, listed.text
+    return next(row for row in listed.json()['items'] if row['row_code'] == 'BS-39')
 
 
 class TestReportContractAPI:
@@ -25,8 +51,7 @@ class TestReportContractAPI:
 
         listed = client.get('/api/report-warnings', params={'anchor_key': ANCHOR}, headers=HEADERS)
         assert listed.status_code == 200, listed.text
-        warning = listed.json()['items'][0]
-        assert warning['id'] == warning_id
+        warning = next(row for row in listed.json()['items'] if row['id'] == warning_id)
         assert warning['status'] == 'open'
 
         decision = client.post(f'/api/report-warnings/{warning_id}/decision', json={
@@ -87,36 +112,35 @@ class TestReportContractAPI:
         assert confirmed.status_code == 200, confirmed.text
         assert confirmed.json()['status'] == 'confirmed'
 
-    def test_warning_import_dedup_and_baseline_list(self, client):
-        payload = {
-            'source': 'internal_check', 'report_type': 'monthly',
-            'period_start': '2026-09-01', 'period_end': '2026-09-30',
-            'anchor_key': ANCHOR,
-            'items': [{
-                'row_code': 'BS-39', 'column_code': 'end_amount', 'field_label': '其他应付款',
-                'current_value': '200', 'expected_value': '200.00', 'unit': '元',
-                'category': 'verify',
-            }],
-        }
-        first = client.post('/api/report-warnings/import', json=payload, headers=HEADERS)
-        assert first.status_code == 200, first.text
-        assert len(first.json()['created']) == 1
-        second = client.post('/api/report-warnings/import', json=payload, headers=HEADERS)
-        assert second.status_code == 200, second.text
-        assert second.json()['created'] == []
-        assert len(second.json()['duplicates']) == 1
+    def test_warning_import_dedup_and_baseline_list(self, client, bs39_warning):
+        """fixture 已导入一次；同一份载荷再导一次必须整条判重，不产生第二行。"""
+        assert bs39_warning['row_code'] == 'BS-39'
+
+        again = client.post('/api/report-warnings/import', json=BS39_IMPORT, headers=HEADERS)
+        assert again.status_code == 200, again.text
+        assert again.json()['created'] == []
+        assert len(again.json()['duplicates']) == 1
+
+        rows = client.get('/api/report-warnings', params={'anchor_key': ANCHOR},
+                          headers=HEADERS).json()['items']
+        assert sum(1 for row in rows if row['row_code'] == 'BS-39') == 1
 
         baselines = client.get('/api/report-baselines', headers=HEADERS)
         assert baselines.status_code == 200, baselines.text
         assert 'items' in baselines.json()
 
-    def test_mcp_reads_same_warning_and_trace(self, client):
+        baselines = client.get('/api/report-baselines', headers=HEADERS)
+        assert baselines.status_code == 200, baselines.text
+        assert 'items' in baselines.json()
+
+    def test_mcp_reads_same_warning_and_trace(self, client, bs39_warning):
         from mcp_server import tools
         identity = tools.get_connection_context({})['identity']
-        tools.set_current_account({'account_id': 1, 'instance_id': identity['instance_id']})
+        tools.set_current_account({'account_id': get_account_id(), 'instance_id': identity['instance_id']})
         listed = tools.TOOL_HANDLERS['list_report_warnings']({'anchor_key': ANCHOR})
         assert listed['items']
-        warning_id = listed['items'][0]['id']
+        warning_id = bs39_warning['id']
+        assert warning_id in [row['id'] for row in listed['items']]
         trace = tools.TOOL_HANDLERS['get_number_trace']({
             'anchor_key': ANCHOR, 'statement': 'balance_sheet', 'line': 'BS-39',
         })
@@ -132,7 +156,7 @@ class TestReportContractAPI:
     def test_mcp_write_decision_uses_same_todo_service(self, client):
         from mcp_server import tools
         identity = tools.get_connection_context({})['identity']
-        tools.set_current_account({'account_id': 1, 'instance_id': identity['instance_id']})
+        tools.set_current_account({'account_id': get_account_id(), 'instance_id': identity['instance_id']})
         created = client.post('/api/report-warnings', json={
             'source': 'user_note', 'report_type': 'monthly',
             'period_start': '2026-09-01', 'period_end': '2026-09-30',
