@@ -1,12 +1,12 @@
 """银行账户/流水 Schema"""
 
-from pydantic import BaseModel, Field, ConfigDict
+from pydantic import BaseModel, Field, ConfigDict, field_validator
 from typing import Optional, List
 from datetime import datetime
 from decimal import Decimal
 
 from enums import TRANSACTION_TYPE_PATTERN
-from .common import PaginatedResponse
+from .common import PaginatedResponse, validate_cny_currency
 
 
 class BankAccountBase(BaseModel):
@@ -17,7 +17,12 @@ class BankAccountBase(BaseModel):
 
 
 class BankAccountCreate(BankAccountBase):
-    pass
+    currency: Optional[str] = Field(None, description="币种；仅支持 CNY")
+
+    @field_validator("currency")
+    @classmethod
+    def _currency_only_cny(cls, value):
+        return validate_cny_currency(value)
 
 
 class BankAccountUpdate(BaseModel):
@@ -25,6 +30,12 @@ class BankAccountUpdate(BaseModel):
     account_number: Optional[str] = None
     balance: Optional[Decimal] = None
     description: Optional[str] = None
+    currency: Optional[str] = Field(None, description="币种；仅支持 CNY")
+
+    @field_validator("currency")
+    @classmethod
+    def _currency_only_cny(cls, value):
+        return validate_cny_currency(value)
 
 
 class BankAccountOut(BankAccountBase):

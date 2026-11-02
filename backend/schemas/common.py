@@ -30,3 +30,9 @@ class PersonalSummary(BaseModel):
     total_income: Decimal
     total_expense: Decimal
     total_balance: Decimal
+
+def validate_cny_currency(value):
+    """多币种未实现：只接受 CNY；外币输入必须明确 422，不静默忽略。"""
+    if value and str(value).upper() != "CNY":
+        raise ValueError("多币种暂未实现，仅支持 CNY")
+    return value

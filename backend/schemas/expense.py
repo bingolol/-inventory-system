@@ -1,9 +1,9 @@
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 from typing import Optional
 from datetime import datetime, date
 from decimal import Decimal
 
-from .common import PaginatedResponse
+from .common import PaginatedResponse, validate_cny_currency
 
 
 # ── Expense ──
@@ -22,6 +22,12 @@ class ExpenseBase(BaseModel):
 class ExpenseCreate(ExpenseBase):
     advancer_name: Optional[str] = Field(None, max_length=100)
     advance_date: Optional[date] = None
+    currency: Optional[str] = Field(None, description="币种；仅支持 CNY")
+
+    @field_validator("currency")
+    @classmethod
+    def _currency_only_cny(cls, value):
+        return validate_cny_currency(value)
 
 
 class ExpenseUpdate(BaseModel):
@@ -31,6 +37,12 @@ class ExpenseUpdate(BaseModel):
     payment_method: Optional[str] = None
     description: Optional[str] = None
     image_url: Optional[str] = None
+    currency: Optional[str] = Field(None, description="币种；仅支持 CNY")
+
+    @field_validator("currency")
+    @classmethod
+    def _currency_only_cny(cls, value):
+        return validate_cny_currency(value)
 
 
 class ExpenseOut(ExpenseBase):
