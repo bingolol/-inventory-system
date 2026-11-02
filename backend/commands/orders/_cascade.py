@@ -9,11 +9,13 @@ from decimal import Decimal, ROUND_HALF_UP
 from typing import Any, Callable, Dict, List
 
 import models
+from domain.line_tax import resolve_line_tax
 from enums import OrderStatus, InvoiceType
 from operation_result import EntityType
 from utils import to_decimal, Q2
-from utils.price import line_amount_from
+from utils.price import line_amount_from, with_tax_from
 from errors import BusinessError, ErrorCode
+from services.return_allocation import allocate_return
 from ._sale import locked_reverse_cost
 from services.taxpayer_history import resolve_identity_record
 
@@ -259,7 +261,12 @@ def _cascade_purchase(db, account_id, operator, invoice, red_invoice, reason) ->
         else:
             has_partial_return = any(v > 0 for v in reversed_qty_map.values())
             if has_partial_return:
-                # 部分退货场景：冲红剩余部分，与 _cascade_sale 对称
+                # 部分退货场景：冲红剩余部分（#87）。凭证字段对齐
+                # engine_journal._build_purchase_return 契约；取数与 _red_cascade /
+                # _purchase.return_purchase_order 同一口径：成本走 ReturnAllocation
+                # 分摊（真相源=原采购流水/票面行金额），税额走票面行税额（口径11
+                # 单行/零税额沿用整票税额），抵扣态按原采购日期身份段解析
+                # （FinanceEngine.input_vat_deductible），不读账本当前类型。
                 if linked_advance and not linked_advance.is_reversed:
                     raise BusinessError(
                         code=ErrorCode.VALIDATION_ERROR,
@@ -268,60 +275,73 @@ def _cascade_purchase(db, account_id, operator, invoice, red_invoice, reason) ->
                             "purchase_order_id": purchase_order.id, "advance_id": linked_advance.id},
                         ai_instruction="STOP_RETRYING. 个人垫付采购暂不支持部分退货冲减，请整单冲红后重新录入。",
                     )
-                account = db.query(models.Account).filter(models.Account.id == account_id).first()
-                taxpayer_type = resolve_identity_record(
-                    db, account, red_invoice.issue_date_l1)["taxpayer_type_l3"]
-                total_wt_ret = Decimal("0")
-                cost_ret = Decimal("0")
+                from ._red_cascade import _purchase_original_cost
+
+                enable_vat = FinanceEngine(db, account_id).input_vat_deductible(purchase_order)
+                header_tax = (purchase_order.tax_amount_l1
+                              if purchase_order.tax_amount_l1 is not None
+                              else Decimal("0"))
+                line_count = len(purchase_order.items)
+                total_cost_ret = Decimal("0")
+                total_tax_ret = Decimal("0")
                 eng_inv = InventoryEngine(db)
-                red_return_id = int(_time.time() * 1000)
                 for item, rem_qty in remaining_items:
+                    orig_qty = to_decimal(item.quantity_l1)
+                    if orig_qty <= 0:
+                        raise BusinessError(code=ErrorCode.VALIDATION_ERROR,
+                            data={"details": "冲红时商品数量为0或负数", "product_id": item.product_id})
                     product = db.query(models.Product).filter(
                         models.Product.id == item.product_id,
                         models.Product.account_id == account_id,
                     ).first()
+                    original_cost = _purchase_original_cost(
+                        db, account_id, purchase_order, item, enable_vat)
+                    original_tax = Decimal("0")
+                    if enable_vat:
+                        original_tax = abs(resolve_line_tax(
+                            item.tax_amount_l1,
+                            line_count=line_count,
+                            header_tax=header_tax,
+                        ))
+                    allocation = allocate_return(
+                        db,
+                        account_id=account_id,
+                        order_type=EntityType.PURCHASE_ORDER.value,
+                        order_id=purchase_order.id,
+                        product_id=item.product_id,
+                        return_id=red_invoice.id,
+                        return_date=red_invoice.booked_date_l1,
+                        quantity=rem_qty,
+                        original_quantity=item.quantity_l1,
+                        original_cost=original_cost,
+                        original_tax=original_tax,
+                        basis={"source": "red_invoice_no_lines",
+                               "red_invoice_no": red_invoice.invoice_no},
+                    )
+                    cost = allocation.current_cost
+                    tax = allocation.current_tax if enable_vat else Decimal("0")
                     if product and product.track_inventory_l3:
-                        move = db.query(models.StockMove).filter(
-                            models.StockMove.source_type == EntityType.PURCHASE_ORDER.value,
-                            models.StockMove.source_id == purchase_order.id,
-                            models.StockMove.product_id == item.product_id,
-                        ).first()
-                        # 校验放在 reverse() 之前，避免报错时已写入反向流水
-                        uc = locked_reverse_cost(move, EntityType.PURCHASE_ORDER.value, purchase_order.id,
-                                                 item.product_id)
                         eng_inv.reverse(
                             account_id=account_id, product_id=item.product_id,
-                            quantity=rem_qty, unit_cost=uc,
+                            quantity=rem_qty, unit_cost=to_decimal(item.unit_price_l1),
                             source_type=EntityType.PURCHASE_ORDER.value, source_id=purchase_order.id,
-                            operator=operator, source_id_override=red_return_id,
+                            operator=operator, source_id_override=red_invoice.id,
+                            total_cost_override=cost,
                         )
-                        cost_ret += line_amount_from(rem_qty, uc)
-                    line_total = to_decimal(item.total_price_l1)
-                    denom = to_decimal(item.quantity_l1)
-                    if denom <= 0:
-                        raise BusinessError(code=ErrorCode.VALIDATION_ERROR,
-                            data={"details": "冲红时商品数量为0或负数", "product_id": item.product_id})
-                    ratio = to_decimal(rem_qty) / denom
-                    rev_ret = line_total * ratio
-                    total_wt_ret += rev_ret
-                total_wt_ret = total_wt_ret.quantize(Q2)
-                order_tax = Decimal(str(purchase_order.tax_amount_l1 or 0))
-                order_total = Decimal(str(purchase_order.total_price_l1 or 0))
-                if order_tax and order_total and order_total != Decimal('0'):
-                    cascade_ratio = total_wt_ret / order_total
-                    cascade_tax = (order_tax * cascade_ratio).quantize(Q2, rounding=ROUND_HALF_UP)
-                else:
-                    cascade_tax = Decimal('0')
-                cascade_wot = (total_wt_ret - cascade_tax).quantize(Q2)
+                    total_cost_ret += cost
+                    total_tax_ret += tax
+                inventory_cost_return = total_cost_ret.quantize(Q2)
+                tax_return = total_tax_ret.quantize(Q2) if enable_vat else Decimal("0")
                 _pj(db, account_id, "purchase_return", {
                     "partner_id": purchase_order.supplier_id or 0,
-                    "total_with_tax": total_wt_ret,
-                    "total_without_tax": cascade_wot,
-                    "tax_amount": cascade_tax,
-                    "cost_return": cost_ret.quantize(Q2),
-                    "taxpayer_type": taxpayer_type,
+                    # 恒等式正算（§2.9 豁免）：价税合计 = 实际冲回成本 + 进项税转出，
+                    # 与 _purchase / _red_cascade 两条既有采购退货路径一致
+                    "total_with_tax": with_tax_from(inventory_cost_return, tax_return),
+                    "inventory_cost_return": inventory_cost_return,
+                    "tax_return": tax_return,
+                    "enable_vat_deduction": enable_vat,
                     "source_model": "purchase_return",
-                    "source_id": red_return_id,
+                    "source_id": red_invoice.id,
                     "date": red_invoice.issue_date_l1,
                 })
                 lines.append(f"冲红剩余采购部分({len(remaining_items)}项，已扣减部分退货)")
