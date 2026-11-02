@@ -133,6 +133,20 @@ def _validate_identity_type(taxpayer_type: Optional[str]) -> None:
         )
 
 
+def ensure_effective_date_not_future(effective: date, *, field_label: str,
+                                     action: str) -> None:
+    """生效日期统一判定：未来生效日一律拒绝（VALIDATION_ERROR）。
+
+    建账基线（schema 入口）、登记变更、更正记录共用这一判定与错误形态；
+    调用方不得自带 `> today()` 比较另写一套。
+    """
+    if effective > date.today():
+        raise BusinessError(
+            code=ErrorCode.VALIDATION_ERROR,
+            data={"details": f"{field_label}不能晚于今天；请在生效日当天或之后{action}"},
+        )
+
+
 def resolve_identity_record(db: Session, account, ref_date) -> dict:
     """按业务日期解析身份；记录缺生效日、未确认、早于基线或缺失时拒绝猜测。"""
     ref = _as_date(ref_date)
@@ -215,11 +229,7 @@ def record_type_change(db: Session, account, new_type: str, *,
             data={"details": "记录纳税人身份变更必须提供生效日期和依据"},
         )
     effective = _as_date(effective_date)
-    if effective > date.today():
-        raise BusinessError(
-            code=ErrorCode.VALIDATION_ERROR,
-            data={"details": "生效日期不能晚于今天；请在生效日当天或之后登记身份变更"},
-        )
+    ensure_effective_date_not_future(effective, field_label="生效日期", action="登记身份变更")
     if not _active_rows(db, account.id).first():
         if not account.taxpayer_type_l3:
             raise BusinessError(
@@ -278,11 +288,7 @@ def correct_identity_record(db: Session, record_id: int, *,
             data={"details": "更正身份记录必须提供生效日期和依据"},
         )
     effective = _as_date(effective_date)
-    if effective > date.today():
-        raise BusinessError(
-            code=ErrorCode.VALIDATION_ERROR,
-            data={"details": "更正生效日期不能晚于今天；请在生效日当天或之后更正"},
-        )
+    ensure_effective_date_not_future(effective, field_label="更正生效日期", action="更正")
     correction = _identity_row(
         record.account_id, taxpayer_type, effective, basis=basis,
         confirmation_status=_CONFIRMED, is_initial=bool(record.is_initial),
