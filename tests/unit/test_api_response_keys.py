@@ -15,7 +15,6 @@ from __future__ import annotations
 import ast
 import inspect
 import re
-import sys
 import textwrap
 from functools import lru_cache
 from pathlib import Path
@@ -225,14 +224,8 @@ def _schema_children(schema: dict, components: dict, depth: int = 0) -> dict[str
     return result
 
 
-def _ensure_backend_path():
-    if str(BACKEND_ROOT) not in sys.path:
-        sys.path.insert(0, str(BACKEND_ROOT))
-
-
 @lru_cache(maxsize=None)
 def _openapi_contract():
-    _ensure_backend_path()
     from main import app
 
     spec = app.openapi()
@@ -255,7 +248,6 @@ def _openapi_contract():
 
 @lru_cache(maxsize=None)
 def _route_endpoints():
-    _ensure_backend_path()
     from fastapi.routing import APIRoute
     from main import app
 
