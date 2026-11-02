@@ -403,3 +403,31 @@ class TestVatCheckBaselineFallbackRegression:
         _, basis = declared_amount_for(db, 1, "vat", vat_period)
 
         assert loaded == basis == GOLDEN_SUGGESTED
+
+
+class TestVatCheckBaselineAtHttpLayer:
+    """#157 第三条：对照基准的取数要在公开入口（GET /api/tax/check）钉住。
+
+    引擎直调用例只证明函数行为；软件与助手走的是这个端点，端点一旦绕过
+    load_declared_values 自己拼基准，引擎用例照样绿、界面却报错数。
+    缺证回落侧的端点用例未补：同库既有 2026-Q1 快照与发票 seed 会撞唯一键，
+    属 #171 顺序耦合同族，登记在该票，不在这里造第二套假绿。
+    """
+
+    def _checks(self, client, period="2026-03"):
+        response = client.get("/api/tax/check", params={"period": period}, headers=HEADERS)
+        assert response.status_code == 200, response.text
+        return {row["key"]: row for row in response.json()["checks"]}
+
+    def test_http_check_uses_declared_evidence_when_verified(self, client, db):
+        _seed_golden_vat_row(db, GOLDEN_DECLARED)
+        _seed_golden_invoices(db)
+        _ledger_line(db, "222107", date(2026, 3, 15), credit=GOLDEN_DECLARED)
+        _ledger_line(db, "222106", date(2026, 3, 15), debit=GOLDEN_DECLARED)
+
+        checks = self._checks(client)
+
+        for key in ("unpaid_vat", "vat_payable_l1"):
+            assert checks[key]["declared_exact"] == "71.28", key
+            assert checks[key]["diff_exact"] == "0.00", key
+            assert checks[key]["passed"] is True, key
