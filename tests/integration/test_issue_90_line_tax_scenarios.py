@@ -2,8 +2,8 @@
 
 每组都经 API 落库后回读，断言精确到分：
 1. 多行不同税率：逐行税额/含税按行税率落库，成本按行不含税，凭证三方一致。
-2. 含税金额逐行反算：行不含税 = 行含税 − 行税额（without_tax_from），
-   不是按整票税额比例反推。
+2. 含税金额逐行反算：先经 /api/invoices/derive-amounts 得到行不含税，
+   再以净额单价入账；入账接口不替调用方反算，不是按整票税额比例反推。
 3. 单行多数量：行税额缺省时按口径11 用整票税额兜底，多数量不摊错。
 4. 行金额含尾差：逐行税额各自 ROUND_HALF_UP 到分，尾差留在行内，
    不拿整票税额按未税占比反推。
@@ -167,6 +167,27 @@ def test_scenario2_gross_amount_backs_out_line_net_by_line_tax(client, db):
     assert amounts['1405'] == (Decimal('152.29'), Decimal('0.00'))
     assert amounts['222102'] == (Decimal('17.71'), Decimal('0.00'))
     assert amounts['2202'] == (Decimal('0.00'), Decimal('170.00'))
+
+
+def test_scenario2_quick_endpoint_requires_net_unit_price(client, db):
+    """入账接口要求净额单价：只给含税额/税额、缺 unit_price 时 422 且不落库。"""
+    _switch_to_general(client)
+    product_id, _ = api_create_product(client, _headers())
+    invoice_no = _invoice_no('S90-2B')
+    payload = _purchase_payload(
+        invoice_no,
+        [{'product_id': product_id, 'quantity': 1, 'tax_rate': '0.09',
+          'tax_amount': '4.71', 'amount_with_tax': '57.00'}],
+        net='52.29', tax='4.71', gross='57.00',
+    )
+    before_invoices = db.query(Invoice).count()
+    before_orders = db.query(PurchaseOrder).count()
+
+    response = _post_quick(client, payload)
+    assert response.status_code == 422, response.text
+    db.expire_all()
+    assert db.query(Invoice).count() == before_invoices
+    assert db.query(PurchaseOrder).count() == before_orders
 
 
 def test_scenario3_single_line_multi_quantity_uses_header_tax_fallback(client, db):
