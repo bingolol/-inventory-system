@@ -26,13 +26,46 @@ CIT_CODE = INCOME_TAX_PAYABLE
 IIT_CODE = IIT_PAYABLE
 KNOWN_TAX_CODES = set(VAT_DETAIL_CODES) | set(SURCHARGE_CODES) | {CIT_CODE, IIT_CODE}
 
-INVENTORY_CODES = (RAW_MATERIALS, PRODUCTION_COST, INVENTORY_GOODS, '1411')
-INVENTORY_DETAIL_LINES = (
-    (RAW_MATERIALS, 10, '原材料'),
-    (PRODUCTION_COST, 11, '在产品'),
-    (INVENTORY_GOODS, 12, '库存商品'),
-    ('1411', 13, '周转材料'),
-)
+# 存货四类构成按 (rule_id, version) 区分口径：v1 正文按旧科目表把在产品取 1402
+# （旧账套 1402 是在产品），v2 起（2026-11-02 生效）在产品改按 4001 生产成本期末
+# 借方余额列示。下钻判断按解析出的规则版本选口径，未登记的 (rule_id, version)
+# 组合在 judge_case 里返回 unknown，不跨版本混用判据。
+INVENTORY_CALIBERS = {
+    ('ACC-BS-009', 1): {
+        'codes': (RAW_MATERIALS, '1402', INVENTORY_GOODS, '1411'),
+        'detail_lines': (
+            (RAW_MATERIALS, 10, '原材料'),
+            ('1402', 11, '在产品'),
+            (INVENTORY_GOODS, 12, '库存商品'),
+            ('1411', 13, '周转材料'),
+        ),
+        'unclassified_basis': (
+            '组成项含未分类期初/回退来源，缺少 1403/1402/1405/1411 分类事实；'
+            '规则要求未分类期初不得按名称猜分拆，需人工判断。'
+        ),
+    },
+    ('ACC-BS-009', 2): {
+        'codes': (RAW_MATERIALS, PRODUCTION_COST, INVENTORY_GOODS, '1411'),
+        'detail_lines': (
+            (RAW_MATERIALS, 10, '原材料'),
+            (PRODUCTION_COST, 11, '在产品'),
+            (INVENTORY_GOODS, 12, '库存商品'),
+            ('1411', 13, '周转材料'),
+        ),
+        'unclassified_basis': (
+            '组成项含未分类期初/回退来源，缺少 1403/4001/1405/1411 分类事实；'
+            '规则要求未分类期初不得按名称猜分拆，需人工判断。'
+        ),
+    },
+}
+# 每个 (rule_id) 已接入判断的版本集合；版本升级时在这里登记新版本的口径。
+SUPPORTED_VERSIONS = {
+    'ACC-BS-039': (1,),
+    'ACC-BS-009': (1, 2),
+    'ACC-BS-036': (1,),
+    'ACC-BS-051': (1,),
+    'ACC-IS-031': (1,),
+}
 PL_CODES = (MAIN_BUSINESS_INCOME, OTHER_BUSINESS_INCOME, NON_OPERATING_INCOME, ASSET_DISPOSAL_GAINS, MAIN_BUSINESS_COST, ADMINISTRATIVE_EXPENSES, SELLING_EXPENSES, FINANCIAL_EXPENSES,
             INCOME_TAX_EXPENSE, NON_OPERATING_EXPENSES, TAX_LATE_FEE_EXPENSE)
 SKIP_RULE_IDS = ('RULE-PENDING', 'RULE-CONFLICT')
@@ -172,23 +205,22 @@ def _judge_other_payable(context: CaseContext, rule_id: str) -> dict:
     return _result(rule_id, APPLICABLE, basis, facts)
 
 
-def _judge_inventory(context: CaseContext, rule_id: str) -> dict:
+def _judge_inventory(context: CaseContext, rule_id: str, version: int) -> dict:
     blocked = _guard(context, rule_id, 'balance_sheet', 9)
     if blocked:
         return blocked
+    caliber = INVENTORY_CALIBERS[(rule_id, version)]
+    inventory_codes = caliber['codes']
+    detail_lines = caliber['detail_lines']
     by_code = _amount_by_code(context.components)
     total = _component_total(context.components)
     unclassified = [item for item in context.components
                     if not str(item.get('account_code') or '').strip()]
     if unclassified:
-        return _manual(
-            rule_id,
-            '组成项含未分类期初/回退来源，缺少 1403/4001/1405/1411 分类事实；'
-            '规则要求未分类期初不得按名称猜分拆，需人工判断。',
-        )
+        return _manual(rule_id, caliber['unclassified_basis'])
     detail = {}
     pending = []
-    for code, line_no, label in INVENTORY_DETAIL_LINES:
+    for code, line_no, label in detail_lines:
         value = _row_amount(context.report, 'balance_sheet', line_no, context.column)
         detail[code] = value
         if value is None:
@@ -199,7 +231,7 @@ def _judge_inventory(context: CaseContext, rule_id: str) -> dict:
             f'存货明细行（{"、".join(pending)}）存在待确认项，无法按四类存货核对，需人工判断。',
         )
     codes = sorted(by_code)
-    outside = [code for code in codes if code not in INVENTORY_CODES]
+    outside = [code for code in codes if code not in inventory_codes]
     if outside:
         return _manual(
             rule_id,
@@ -211,7 +243,7 @@ def _judge_inventory(context: CaseContext, rule_id: str) -> dict:
             f'本行有金额 {_money(context.amount)} 元但没有逐笔组成项，缺少存货分类来源，需人工判断。',
         )
     detail_total = sum((detail[code] or Decimal('0') for code, _line, _label
-                        in INVENTORY_DETAIL_LINES), Decimal('0')).quantize(Q2)
+                        in detail_lines), Decimal('0')).quantize(Q2)
     if total != context.amount or detail_total != context.amount:
         return _manual(
             rule_id,
@@ -219,7 +251,7 @@ def _judge_inventory(context: CaseContext, rule_id: str) -> dict:
             f'与行金额 {_money(context.amount)} 元不一致，需人工判断。',
         )
     facts = [_fact('存货行金额', context.amount)]
-    for code, _line_no, label in INVENTORY_DETAIL_LINES:
+    for code, _line_no, label in detail_lines:
         facts.append(_fact(label, detail[code]))
     facts.extend([
         _fact('四类明细合计', detail_total),
@@ -422,9 +454,13 @@ def judge_case(rule_id: str, context: CaseContext, version=None) -> dict:
     check = CHECKS.get(rule_id)
     if check is None:
         return _unknown(rule_id, '该规则未接入本例判断（首期只覆盖 5 条样例行），需人工判断。')
-    if version != 1:
+    if version not in SUPPORTED_VERSIONS.get(rule_id, ()):
         return _unknown(rule_id, f'该规则版本 v{version} 尚未接入本例判断，需人工判断。')
     try:
+        # 存货是唯一带版本口径差异的规则（v1 1402 / v2 4001），按版本选判据；
+        # 其余规则当前只有一个版本口径，不感知 version。
+        if rule_id == 'ACC-BS-009':
+            return _judge_inventory(context, rule_id, version)
         return check(context, rule_id)
     except Exception:
         logger.exception('本例判断计算失败 rule_id=%s statement=%s line=%s',
