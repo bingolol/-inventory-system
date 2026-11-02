@@ -653,3 +653,47 @@ def test_blue_invoice_quantity_exceeding_stock_rejected_with_error_code(client):
     assert '需要出库99999' in str(body['error'])
     # 拒绝后库存仍是种子的 10，没被扣成负数
     assert get_stock(client, product) == 10
+
+
+def test_blue_invoice_negative_quantity_rejected_at_schema(client):
+    """负数量发票行：schema 层 422 +「不能小于 0」，且不留痕（#201 Step 4 移植）。
+
+    与上面 qty=0 那条是**不同代码路径**：0 是 schema 有意放行（销售折让红字行
+    需要 qty=0，见 allowance 用例）由命令层 _invoice.py:136 拦；负数则在
+    schemas/invoice.py:78 的 `quantity: int = Field(..., ge=0)` 就弹回，
+    命令层根本不会执行。原来在半年业务模拟里只断 `in (400, 422)`，
+    422 与 400 都不区分来源，也不管是否落了半张票。
+    """
+    product = api_create_product(client, _headers())[0]
+    invoices_before = client.get('/api/invoices', headers=_headers()).json()['total']
+
+    response = _post_quick(client, _blue_sale_payload(product, quantity=-5, tag='NEG'))
+
+    assert response.status_code == 422, response.text
+    body = response.json()
+    assert body['error']['code'] == 'VALIDATION_ERROR'
+    assert '不能小于 0' in str(body['error'])
+    assert body['error']['data']['field'] == 'quantity'
+    # 拒绝必须无痕：一张票都没多
+    assert client.get('/api/invoices', headers=_headers()).json()['total'] == invoices_before
+
+
+def test_sale_without_stock_record_rejected(client):
+    """对没有库存记录的商品出库：422 +「无库存记录」（#201 Step 4 移植）。
+
+    这条原先注释写「库存不足」，实测消息是「无库存记录」——两个不同的分支：
+    「有记录但不够」走 engine_inventory 的扣减校验（上面 99999 那条已钉），
+    「压根没有记录」是查不到 StockRow 的另一条路径，别处没有覆盖。
+    用新建商品（从未入库）保证落在后一条；get_stock 对两种情况都返回 0，
+    所以只能靠消息文本区分，这正是本用例的价值。
+    """
+    product = api_create_product(client, _headers())[0]
+
+    response = _post_quick(
+        client, _blue_sale_payload(product, quantity=99999, tag='NOSTOCK'))
+
+    assert response.status_code == 422, response.text
+    body = response.json()
+    assert body['error']['code'] == 'VALIDATION_ERROR'
+    assert '无库存记录' in str(body['error'])
+    assert '库存不足' not in str(body['error'])

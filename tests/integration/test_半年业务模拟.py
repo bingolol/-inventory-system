@@ -6,25 +6,26 @@
 本文件的主体是「跨期因果链」：后一个月的结果依赖前一个月的写入，
 最终落到一个数字级不变量上。已删除的是纯广度扫描型用例（打开某端点
 看能否 200，参数还是错的），它们迁往各端点的权威文件——见 #201 Step 3。
-税务申报、边界条件、并发、健康检查四类暂留，待 Step 4 一并评估。
 
 不变量声明:
-  - I-库存一致性: 六个月净量 = 入库合计 - 出库合计
-    （test_inventory_consistency 钉死）
-  - I-税务可出表: 增值税/所得税季度报表可生成且含销项税额字段
+  - I-库存一致性: 六个月净量 = 入库合计 - 出库合计 = 1290
+    （test_half_year_chain 每步钉增量、收尾钉总量）
+  - I-库存非负: 并发出库不得超卖，终库存与成功单数自洽且 >= 0
+    （test_concurrent_sales_cannot_oversell）
+  - I-期初落库: 期初余额十个金额字段写入后按 API 原样读回
+    （test_opening_balance_written_and_read_back）
+
+税务报表不在本文件的不变量里：这里的季度申报用例跑在 class 级建库后的
+空账本上，从未承担跨期税务因果；真正的承载者是 test_tax_check.py（精确到分
+的销项/进项/应纳税额）与 test_会计准则校验.py（应纳 = max(销项-进项, 0) 恒等式）。
 """
 
 import time
 import pytest
-from datetime import datetime, timedelta
 from helpers import get_entity_id, extract_data, get_stock, make_headers
 
 HEADERS = make_headers("e2e_test")
 UNIQUE = str(int(time.time()))[-6:]
-
-# 时间配置: 模拟2026年1月-6月
-START_DATE = datetime(2026, 1, 1)
-END_DATE = datetime(2026, 6, 30)
 
 
 @pytest.fixture(scope="class")
@@ -71,43 +72,25 @@ def created_data(client):
     return data
 
 
-def _generate_monthly_dates(year, month):
-    """生成指定月份的业务日期列表（每周2-3个业务日）"""
-    dates = []
-    start = datetime(year, month, 1)
-    if month == 12:
-        end = datetime(year + 1, 1, 1) - timedelta(days=1)
-    else:
-        end = datetime(year, month + 1, 1) - timedelta(days=1)
-    
-    current = start
-    while current <= end:
-        # 跳过周末
-        if current.weekday() < 5:  # 0-4 是周一到周五
-            dates.append(current)
-        current += timedelta(days=1)
-    
-    # 每周选择2-3个业务日
-    selected = []
-    for i in range(0, len(dates), 7):
-        week = dates[i:i+7]
-        if len(week) >= 2:
-            selected.extend(week[:2])  # 每周前两个工作日
-        else:
-            selected.extend(week)
-    
-    return selected
-
-
 # ═══════════════════════════════════════════════════════════════
-# 1. 期初余额设置
+# 1. 期初余额写入并读回（I-期初落库）
 # ═══════════════════════════════════════════════════════════════
 class TestOpeningBalance:
-    """设置2026年期初余额"""
+    """2026 年期初余额：写入后必须原样读回。
 
-    def test_set_opening_balance(self, client):
-        """设置2026年期初余额"""
-        resp = client.post("/api/opening-balances", json={
+    原来拆成两条（POST 一条、GET 一条）且 GET 只断 `len(data) > 0`——
+    只要库里有任何一条期初记录就恒真，与本次写入的金额无关；而 POST
+    放行 409 在 class 级建库下也不可能发生（每次都是空库）。
+    合并成一条因果链并钉到数字：写进去的十个字段，读回来必须逐一对得上。
+
+    不移交给别的文件：全仓 51 处 /api/opening-balances 访问点里，别处都是
+    拿它当铺垫（写完就走），只有 golden 引擎在**模型层**校验 cash_balance_l1，
+    没有任何用例从 **API 读回**校验过大额多字段期初，这条是唯一的一处。
+    """
+
+    def test_opening_balance_written_and_read_back(self, client):
+        """POST 期初 → GET 读回，逐字段钉数字。"""
+        payload = {
             "date": "2026-01-01",
             "cash_balance": 50000.00,
             "bank_balance": 200000.00,
@@ -118,553 +101,288 @@ class TestOpeningBalance:
             "accounts_payable": 15000.00,
             "tax_payable": 5000.00,
             "paid_in_capital": 300000.00,
-            "retained_earnings": 50000.00
-        }, headers=HEADERS)
-        # 允许期初余额已存在的情况
-        assert resp.status_code in (200, 201, 409), f"设置期初余额失败: {resp.text}"
+            "retained_earnings": 50000.00,
+        }
+        resp = client.post("/api/opening-balances", json=payload, headers=HEADERS)
+        # class 级建库后此处必然是首次创建，不是 409 已存在
+        assert resp.status_code == 200, f"设置期初余额失败: {resp.status_code} {resp.text}"
 
-    def test_opening_balance_saved(self, client):
-        """验证期初余额已保存"""
-        resp = client.get("/api/opening-balances", headers=HEADERS)
-        assert resp.status_code == 200
-        data = resp.json()
-        assert len(data) > 0, "期初余额未保存"
+        rows = client.get("/api/opening-balances", headers=HEADERS).json()
+        assert len(rows) == 1, f"应只有一条期初记录，实际 {len(rows)} 条：{rows}"
+        row = rows[0]
+        assert row["date"] == "2026-01-01"
+        # 期望值与 payload 分开写：若有人裁剪 payload，这里仍会红，
+        # 而不是跟着少校验一个字段（覆盖只许变严不许变松）。
+        expected_amounts = {
+            "cash_balance": 50000.00,
+            "bank_balance": 200000.00,
+            "accounts_receivable": 30000.00,
+            "inventory_value": 10000.00,
+            "fixed_assets_original": 100000.00,
+            "accumulated_depreciation": 20000.00,
+            "accounts_payable": 15000.00,
+            "tax_payable": 5000.00,
+            "paid_in_capital": 300000.00,
+            "retained_earnings": 50000.00,
+        }
+        for field, expected in expected_amounts.items():
+            assert row[field] == pytest.approx(expected), (
+                f"期初字段 {field} 读回不符：写入 {payload[field]}，期望 {expected}，"
+                f"实际读回 {row[field]}")
 
 
 # ═══════════════════════════════════════════════════════════════
-# 2. 月度业务循环测试
+# 2. 跨期因果链：上半年逐月推进
 # ═══════════════════════════════════════════════════════════════
+# ── 上半年逐月计划：数字与原 7 个方法逐一对应，只换执行形态不换业务量 ──
+# 主商品发票单价固定：采购 10.00 / 销售 20.00（与原用例一致）
+MONTHLY_PLAN = [
+    {  # 1月：唯一一笔带服务类商品（track_inventory=False，不入库存）的采购
+        "abbr": "JAN", "purchase_date": "2026-01-05", "purchase_qty": 500,
+        "service_qty": 10,
+        "sale_date": "2026-01-10", "sale_qty": 100,
+        "expense": {"category": "房租", "amount": 5000.00,
+                    "description": "1月办公室租金", "expense_date": "2026-01-15",
+                    "has_invoice": True},
+        # 季末月补一对进销项专用发票：各 1 件，净库存影响 0
+        "special_in": {"amount": "5000.00", "issue_date": "2026-01-20"},
+        "special_out": {"amount": "2000.00", "issue_date": "2026-01-25"},
+    },
+    {
+        "abbr": "FEB", "purchase_date": "2026-02-03", "purchase_qty": 300,
+        "sale_date": "2026-02-10", "sale_qty": 150,
+        "expense": {"category": "工资", "amount": 15000.00,
+                    "description": "2月员工工资", "expense_date": "2026-02-15",
+                    "has_invoice": False},
+    },
+    {
+        "abbr": "MAR", "purchase_date": "2026-03-05", "purchase_qty": 400,
+        "sale_date": "2026-03-10", "sale_qty": 200,
+        "expense": {"category": "水电", "amount": 1500.00,
+                    "description": "3月水电费", "expense_date": "2026-03-15",
+                    "has_invoice": True},
+        "special_in": {"amount": "4000.00", "issue_date": "2026-03-20"},
+        "special_out": {"amount": "4000.00", "issue_date": "2026-03-25"},
+    },
+    {
+        "abbr": "APR", "purchase_date": "2026-04-05", "purchase_qty": 350,
+        "sale_date": "2026-04-10", "sale_qty": 180,
+        "expense": {"category": "办公用品", "amount": 800.00,
+                    "description": "4月办公用品采购", "expense_date": "2026-04-15",
+                    "has_invoice": True},
+    },
+    {
+        "abbr": "MAY", "purchase_date": "2026-05-05", "purchase_qty": 300,
+        "sale_date": "2026-05-10", "sale_qty": 160,
+        "expense": {"category": "运费", "amount": 1200.00,
+                    "description": "5月物流费用", "expense_date": "2026-05-15",
+                    "has_invoice": True},
+    },
+    {
+        "abbr": "JUN", "purchase_date": "2026-06-05", "purchase_qty": 450,
+        "sale_date": "2026-06-10", "sale_qty": 220,
+        "expense": {"category": "维修", "amount": 2000.00,
+                    "description": "6月设备维修", "expense_date": "2026-06-15",
+                    "has_invoice": True},
+        "special_in": {"amount": "5000.00", "issue_date": "2026-06-20"},
+        "special_out": {"amount": "4400.00", "issue_date": "2026-06-25"},
+    },
+]
+
+# 收尾不变量的账：入库 500+300+400+350+300+450，出库 100+150+200+180+160+220
+PLANNED_IN = sum(m["purchase_qty"] for m in MONTHLY_PLAN)
+PLANNED_OUT = sum(m["sale_qty"] for m in MONTHLY_PLAN)
+
+
+def _post_invoice(client, payload, *, label=""):
+    """发一张 quick 发票，钉状态码并返回解析后的 data。"""
+    resp = client.post("/api/invoices/quick", json=payload, headers=HEADERS)
+    assert resp.status_code in (200, 201), f"{label}失败: {resp.text}"
+    return extract_data(resp.json())
+
+
+def _assert_link_order(data, expected_type, label):
+    """发票驱动建单：响应必须回指新生成的单据类型，不能只『接口通了』。"""
+    assert data.get("related_order_type") == expected_type, (
+        f"{label}应生成{expected_type}，实际 {data.get('related_order_type')}")
+
+
 class TestMonthlyBusinessCycle:
-    """模拟1-6月的月度业务循环"""
+    """2026 上半年跨期因果链：6 个月逐月推进，落到库存净量不变量。
 
-    def test_january_business(self, client, created_data):
-        """1月业务: 采购入库、销售出库、费用支出"""
+    为什么合成 1 条而不是原来的 7 条（#201 Step 4）：
+      - 这条链只有整条跑完才有意义。原来 7 个方法靠 pytest 的方法定义顺序
+        接力，单跑任何一个都拿到空库——要么假红要么空转；合并后
+        「跑这一个 node id」=「跑整条链」，也不依赖 --dist loadscope
+        把整类钉在同一个 worker 上。
+      - 7 个方法 × 每类 0.8~1.4s 的建库成本是这套用例的耗时大头，
+        业务量不变，只把重建库次数从 7 次降到 1 次。
+
+    断言口径：每一步都是精确增量（销售前减销售后必须恰好等于出库数），
+    不再用原来「>= 500」这类松口子；收尾是半年净量的硬不变量。
+    """
+
+    def test_half_year_chain(self, client, created_data):
+        """逐月：采购入库 → 销售出库 → 费用 →（季末月）一对进销项专用发票。"""
         pid = created_data["product_track_id"]
-        cid = created_data["customer_id"]
-        sid = created_data["supplier_id"]
-        svc_id = created_data["product_svc_id"]
 
-        # 1月5日: 采购入库（发票驱动：小规模纳税人 tax_rate=0, tax_amount=0, amount_with_tax=不含税合计）
-        # 不含税合计 = 500*10 + 10*50 = 5000 + 500 = 5500
-        resp = client.post("/api/invoices/quick", json={
-            "invoice_no": f"INV-IN-JAN-PUR-{UNIQUE}",
-            "direction": "in", "invoice_type": "ordinary",
-            "amount_with_tax": "5500.00", "tax_rate": "0", "tax_amount": "0.00",
-            "counterparty_name": "模拟供应商", "seller_name": "模拟供应商", "buyer_name": "本公司",
-            "issue_date": "2026-01-05", "purchase_order_action": "auto_create",
-            "items": [
-                {"product_id": pid, "quantity": 500, "unit_price": "10.00", "tax_rate": "0"},
-                {"product_id": svc_id, "quantity": 10, "unit_price": "50.00", "tax_rate": "0"},
-            ],
-        }, headers=HEADERS)
-        assert resp.status_code in (200, 201), f"1月采购失败: {resp.text}"
-        _d = extract_data(resp.json())
-        created_data["jan_purchase_id"] = _d.get("related_order_id") or get_entity_id(resp.json())
+        # 链的锚点：本类建库后该商品没有任何出入库
+        assert get_stock(client, pid) == 0, "跨期链要求从空库存起步"
 
-        # 验证库存增加
+        for month, plan in enumerate(MONTHLY_PLAN, start=1):
+            abbr = plan["abbr"]
+
+            # ── 采购入库（小规模纳税人：tax_rate=0, tax_amount=0,
+            #    amount_with_tax=不含税合计，BR-27）
+            lines = [{"product_id": pid, "quantity": plan["purchase_qty"],
+                      "unit_price": "10.00", "tax_rate": "0"}]
+            total = plan["purchase_qty"] * 10
+            if plan.get("service_qty"):
+                # 服务类商品 track_inventory=False：买它不进库存
+                lines.append({"product_id": created_data["product_svc_id"],
+                              "quantity": plan["service_qty"],
+                              "unit_price": "50.00", "tax_rate": "0"})
+                total += plan["service_qty"] * 50
+            before = get_stock(client, pid)
+            data = _post_invoice(client, {
+                "invoice_no": f"INV-IN-{abbr}-PUR-{UNIQUE}",
+                "direction": "in", "invoice_type": "ordinary",
+                "amount_with_tax": f"{total}.00",
+                "tax_rate": "0", "tax_amount": "0.00",
+                "counterparty_name": "模拟供应商", "seller_name": "模拟供应商",
+                "buyer_name": "本公司", "issue_date": plan["purchase_date"],
+                "purchase_order_action": "auto_create", "items": lines,
+            }, label=f"{month}月采购")
+            _assert_link_order(data, "purchase_order", f"{month}月采购")
+            after = get_stock(client, pid)
+            assert after == before + plan["purchase_qty"], (
+                f"{month}月采购后库存应增 {plan['purchase_qty']}："
+                f"{before} → 期望 {before + plan['purchase_qty']}，实际 {after}")
+
+            # ── 销售出库
+            before = after
+            data = _post_invoice(client, {
+                "invoice_no": f"INV-OUT-{abbr}-SALE-{UNIQUE}",
+                "direction": "out", "invoice_type": "ordinary",
+                "amount_with_tax": f"{plan['sale_qty'] * 20}.00",
+                "tax_rate": "0", "tax_amount": "0.00",
+                "counterparty_name": "模拟客户", "seller_name": "本公司",
+                "buyer_name": "模拟客户", "issue_date": plan["sale_date"],
+                "sale_order_action": "auto_create",
+                "items": [{"product_id": pid, "quantity": plan["sale_qty"],
+                           "unit_price": "20.00", "tax_rate": "0"}],
+            }, label=f"{month}月销售")
+            _assert_link_order(data, "sale_order", f"{month}月销售")
+            after = get_stock(client, pid)
+            assert after == before - plan["sale_qty"], (
+                f"{month}月销售后库存应减 {plan['sale_qty']}："
+                f"{before} → 期望 {before - plan['sale_qty']}，实际 {after}")
+
+            # ── 费用支出
+            exp = plan["expense"]
+            resp = client.post("/api/expenses", json={
+                "category": exp["category"], "amount": exp["amount"],
+                "description": exp["description"],
+                "expense_date": exp["expense_date"],
+                "payment_method": "company",
+                "has_invoice": exp["has_invoice"],
+            }, headers=HEADERS)
+            assert resp.status_code in (200, 201), (
+                f"{month}月{exp['category']}费用失败: {resp.text}")
+
+            # ── 季末月：一对专用发票，各 1 件，净库存影响 0
+            if plan.get("special_in"):
+                for direction, action, inv_type, key, prefix, spec in (
+                    ("in", "purchase_order_action", "special", "进项", "IN", plan["special_in"]),
+                    ("out", "sale_order_action", "ordinary", "销项", "OUT", plan["special_out"]),
+                ):
+                    counterparty = "模拟供应商" if direction == "in" else "模拟客户"
+                    before = get_stock(client, pid)
+                    data = _post_invoice(client, {
+                        "invoice_no": f"{prefix}-{abbr}-{UNIQUE}",
+                        "direction": direction, "invoice_type": inv_type,
+                        "amount_with_tax": spec["amount"],
+                        "tax_rate": "0", "tax_amount": "0.00",
+                        "counterparty_name": counterparty,
+                        "seller_name": counterparty if direction == "in" else "本公司",
+                        "buyer_name": "本公司" if direction == "in" else counterparty,
+                        "issue_date": spec["issue_date"],
+                        action: "auto_create",
+                        "items": [{"product_id": pid, "quantity": 1,
+                                   "unit_price": spec["amount"],
+                                   "tax_rate": "0"}],
+                    }, label=f"{month}月{key}发票")
+                    expect_type = "purchase_order" if direction == "in" else "sale_order"
+                    _assert_link_order(data, expect_type, f"{month}月{key}发票")
+                    after = get_stock(client, pid)
+                    step = 1 if direction == "in" else -1
+                    assert after == before + step, (
+                        f"{month}月{key}发票应{'增' if step > 0 else '减'}1件库存："
+                        f"{before} → 期望 {before + step}，实际 {after}")
+
+        # ── 收尾硬不变量：净量 = 计划入库 - 计划出库（与原 test_inventory_consistency 同账）
+        assert (PLANNED_IN, PLANNED_OUT) == (2300, 1010), "计划表自身被改动过"
         qty = get_stock(client, pid)
-        assert qty >= 500, f"1月采购后库存应>=500，实际为{qty}"
-
-        # 1月10日: 销售出库（发票驱动：小规模纳税人 tax_rate=0, tax_amount=0, amount_with_tax=不含税合计）
-        # 不含税合计 = 100*20 = 2000
-        resp = client.post("/api/invoices/quick", json={
-            "invoice_no": f"INV-OUT-JAN-SALE-{UNIQUE}",
-            "direction": "out", "invoice_type": "ordinary",
-            "amount_with_tax": "2000.00", "tax_rate": "0", "tax_amount": "0.00",
-            "counterparty_name": "模拟客户", "seller_name": "本公司", "buyer_name": "模拟客户",
-            "issue_date": "2026-01-10", "sale_order_action": "auto_create",
-            "items": [
-                {"product_id": pid, "quantity": 100, "unit_price": "20.00", "tax_rate": "0"}
-            ],
-        }, headers=HEADERS)
-        assert resp.status_code in (200, 201), f"1月销售失败: {resp.text}"
-        _d = extract_data(resp.json())
-        created_data["jan_sale_id"] = _d.get("related_order_id") or get_entity_id(resp.json())
-
-        # 验证库存减少
-        qty_after = get_stock(client, pid)
-        assert qty_after == qty - 100, f"1月销售后库存应为{qty-100}，实际为{qty_after}"
-
-        # 1月15日: 费用支出
-        resp = client.post("/api/expenses", json={
-            "category": "房租",
-            "amount": 5000.00,
-            "description": "1月办公室租金",
-            "expense_date": "2026-01-15",
-            "payment_method": "company",
-            "has_invoice": True,
-        }, headers=HEADERS)
-        assert resp.status_code in (200, 201), f"1月费用失败: {resp.text}"
-
-        # 1月20日: 录入进项发票
-        # 小规模纳税人：amount_with_tax=不含税合计, tax_amount=0.00, tax_rate=0（BR-27）
-        resp = client.post("/api/invoices/quick", json={
-            "invoice_no": f"IN-JAN-{UNIQUE}", "direction": "in", "invoice_type": "special",
-            "amount_with_tax": "5000.00", "tax_rate": "0", "tax_amount": "0.00",
-            "counterparty_name": "模拟供应商", "seller_name": "模拟供应商", "buyer_name": "本公司",
-            "issue_date": "2026-01-20",
-            "purchase_order_action": "auto_create",
-            "items": [{"product_id": pid, "quantity": 1, "unit_price": "5000.00", "tax_rate": "0"}],
-        }, headers=HEADERS)
-        assert resp.status_code in (200, 201), f"1月进项发票失败: {resp.text}"
-
-        # 1月25日: 录入销项发票
-        # 小规模纳税人：amount_with_tax=不含税合计, tax_amount=0.00, tax_rate=0（BR-27）
-        resp = client.post("/api/invoices/quick", json={
-            "invoice_no": f"OUT-JAN-{UNIQUE}", "direction": "out", "invoice_type": "ordinary",
-            "amount_with_tax": "2000.00", "tax_rate": "0", "tax_amount": "0.00",
-            "counterparty_name": "模拟客户", "seller_name": "本公司", "buyer_name": "模拟客户",
-            "issue_date": "2026-01-25",
-            "sale_order_action": "auto_create",
-            "items": [{"product_id": pid, "quantity": 1, "unit_price": "2000.00", "tax_rate": "0"}],
-        }, headers=HEADERS)
-        assert resp.status_code in (200, 201), f"1月销项发票失败: {resp.text}"
-        data = extract_data(resp.json())
-        assert data["related_order_type"] == "sale_order", "1月销项发票应生成销售单"
-
-    def test_february_business(self, client, created_data):
-        """2月业务: 春节后复工，增加采购和销售"""
-        pid = created_data["product_track_id"]
-        cid = created_data["customer_id"]
-        sid = created_data["supplier_id"]
-
-        # 2月3日: 采购入库（发票驱动：小规模纳税人 tax_rate=0, tax_amount=0, amount_with_tax=不含税合计）
-        # 不含税合计 = 300*10 = 3000
-        resp = client.post("/api/invoices/quick", json={
-            "invoice_no": f"INV-IN-FEB-PUR-{UNIQUE}",
-            "direction": "in", "invoice_type": "ordinary",
-            "amount_with_tax": "3000.00", "tax_rate": "0", "tax_amount": "0.00",
-            "counterparty_name": "模拟供应商", "seller_name": "模拟供应商", "buyer_name": "本公司",
-            "issue_date": "2026-02-03", "purchase_order_action": "auto_create",
-            "items": [
-                {"product_id": pid, "quantity": 300, "unit_price": "10.00", "tax_rate": "0"}
-            ],
-        }, headers=HEADERS)
-        assert resp.status_code in (200, 201), f"2月采购失败: {resp.text}"
-
-        # 2月10日: 销售出库（发票驱动：小规模纳税人 tax_rate=0, tax_amount=0, amount_with_tax=不含税合计）
-        # 不含税合计 = 150*20 = 3000
-        resp = client.post("/api/invoices/quick", json={
-            "invoice_no": f"INV-OUT-FEB-SALE-{UNIQUE}",
-            "direction": "out", "invoice_type": "ordinary",
-            "amount_with_tax": "3000.00", "tax_rate": "0", "tax_amount": "0.00",
-            "counterparty_name": "模拟客户", "seller_name": "本公司", "buyer_name": "模拟客户",
-            "issue_date": "2026-02-10", "sale_order_action": "auto_create",
-            "items": [
-                {"product_id": pid, "quantity": 150, "unit_price": "20.00", "tax_rate": "0"}
-            ],
-        }, headers=HEADERS)
-        assert resp.status_code in (200, 201), f"2月销售失败: {resp.text}"
-
-        # 2月15日: 费用支出
-        resp = client.post("/api/expenses", json={
-            "category": "工资",
-            "amount": 15000.00,
-            "description": "2月员工工资",
-            "expense_date": "2026-02-15",
-            "payment_method": "company",
-            "has_invoice": False,
-        }, headers=HEADERS)
-        assert resp.status_code in (200, 201), f"2月工资费用失败: {resp.text}"
-
-    def test_march_business(self, client, created_data):
-        """3月业务: 季度末，准备税务申报"""
-        pid = created_data["product_track_id"]
-        cid = created_data["customer_id"]
-        sid = created_data["supplier_id"]
-
-        # 3月5日: 采购入库（发票驱动：小规模纳税人 tax_rate=0, tax_amount=0, amount_with_tax=不含税合计）
-        # 不含税合计 = 400*10 = 4000
-        resp = client.post("/api/invoices/quick", json={
-            "invoice_no": f"INV-IN-MAR-PUR-{UNIQUE}",
-            "direction": "in", "invoice_type": "ordinary",
-            "amount_with_tax": "4000.00", "tax_rate": "0", "tax_amount": "0.00",
-            "counterparty_name": "模拟供应商", "seller_name": "模拟供应商", "buyer_name": "本公司",
-            "issue_date": "2026-03-05", "purchase_order_action": "auto_create",
-            "items": [
-                {"product_id": pid, "quantity": 400, "unit_price": "10.00", "tax_rate": "0"}
-            ],
-        }, headers=HEADERS)
-        assert resp.status_code in (200, 201), f"3月采购失败: {resp.text}"
-
-        # 3月10日: 销售出库（发票驱动：小规模纳税人 tax_rate=0, tax_amount=0, amount_with_tax=不含税合计）
-        # 不含税合计 = 200*20 = 4000
-        resp = client.post("/api/invoices/quick", json={
-            "invoice_no": f"INV-OUT-MAR-SALE-{UNIQUE}",
-            "direction": "out", "invoice_type": "ordinary",
-            "amount_with_tax": "4000.00", "tax_rate": "0", "tax_amount": "0.00",
-            "counterparty_name": "模拟客户", "seller_name": "本公司", "buyer_name": "模拟客户",
-            "issue_date": "2026-03-10", "sale_order_action": "auto_create",
-            "items": [
-                {"product_id": pid, "quantity": 200, "unit_price": "20.00", "tax_rate": "0"}
-            ],
-        }, headers=HEADERS)
-        assert resp.status_code in (200, 201), f"3月销售失败: {resp.text}"
-
-        # 3月15日: 费用支出
-        resp = client.post("/api/expenses", json={
-            "category": "水电",
-            "amount": 1500.00,
-            "description": "3月水电费",
-            "expense_date": "2026-03-15",
-            "payment_method": "company",
-            "has_invoice": True,
-        }, headers=HEADERS)
-        assert resp.status_code in (200, 201), f"3月水电费失败: {resp.text}"
-
-        # 3月20日: 录入进项发票
-        # 小规模纳税人：amount_with_tax=不含税合计, tax_amount=0.00, tax_rate=0（BR-27）
-        resp = client.post("/api/invoices/quick", json={
-            "invoice_no": f"IN-MAR-{UNIQUE}", "direction": "in", "invoice_type": "special",
-            "amount_with_tax": "4000.00", "tax_rate": "0", "tax_amount": "0.00",
-            "counterparty_name": "模拟供应商", "seller_name": "模拟供应商", "buyer_name": "本公司",
-            "issue_date": "2026-03-20",
-            "purchase_order_action": "auto_create",
-            "items": [{"product_id": pid, "quantity": 1, "unit_price": "4000.00", "tax_rate": "0"}],
-        }, headers=HEADERS)
-        assert resp.status_code in (200, 201), f"3月进项发票失败: {resp.text}"
-
-        # 3月25日: 录入销项发票
-        # 小规模纳税人：amount_with_tax=不含税合计, tax_amount=0.00, tax_rate=0（BR-27）
-        resp = client.post("/api/invoices/quick", json={
-            "invoice_no": f"OUT-MAR-{UNIQUE}", "direction": "out", "invoice_type": "ordinary",
-            "amount_with_tax": "4000.00", "tax_rate": "0", "tax_amount": "0.00",
-            "counterparty_name": "模拟客户", "seller_name": "本公司", "buyer_name": "模拟客户",
-            "issue_date": "2026-03-25",
-            "sale_order_action": "auto_create",
-            "items": [{"product_id": pid, "quantity": 1, "unit_price": "4000.00", "tax_rate": "0"}],
-        }, headers=HEADERS)
-        assert resp.status_code in (200, 201), f"3月销项发票失败: {resp.text}"
-        data = extract_data(resp.json())
-        assert data["related_order_type"] == "sale_order", "3月销项发票应生成销售单"
-
-    def test_april_business(self, client, created_data):
-        """4月业务: Q2开始，正常业务"""
-        pid = created_data["product_track_id"]
-        cid = created_data["customer_id"]
-        sid = created_data["supplier_id"]
-
-        # 4月5日: 采购入库（发票驱动：小规模纳税人 tax_rate=0, tax_amount=0, amount_with_tax=不含税合计）
-        # 不含税合计 = 350*10 = 3500
-        resp = client.post("/api/invoices/quick", json={
-            "invoice_no": f"INV-IN-APR-PUR-{UNIQUE}",
-            "direction": "in", "invoice_type": "ordinary",
-            "amount_with_tax": "3500.00", "tax_rate": "0", "tax_amount": "0.00",
-            "counterparty_name": "模拟供应商", "seller_name": "模拟供应商", "buyer_name": "本公司",
-            "issue_date": "2026-04-05", "purchase_order_action": "auto_create",
-            "items": [
-                {"product_id": pid, "quantity": 350, "unit_price": "10.00", "tax_rate": "0"}
-            ],
-        }, headers=HEADERS)
-        assert resp.status_code in (200, 201), f"4月采购失败: {resp.text}"
-
-        # 4月10日: 销售出库（发票驱动：小规模纳税人 tax_rate=0, tax_amount=0, amount_with_tax=不含税合计）
-        # 不含税合计 = 180*20 = 3600
-        resp = client.post("/api/invoices/quick", json={
-            "invoice_no": f"INV-OUT-APR-SALE-{UNIQUE}",
-            "direction": "out", "invoice_type": "ordinary",
-            "amount_with_tax": "3600.00", "tax_rate": "0", "tax_amount": "0.00",
-            "counterparty_name": "模拟客户", "seller_name": "本公司", "buyer_name": "模拟客户",
-            "issue_date": "2026-04-10", "sale_order_action": "auto_create",
-            "items": [
-                {"product_id": pid, "quantity": 180, "unit_price": "20.00", "tax_rate": "0"}
-            ],
-        }, headers=HEADERS)
-        assert resp.status_code in (200, 201), f"4月销售失败: {resp.text}"
-
-        # 4月15日: 费用支出
-        resp = client.post("/api/expenses", json={
-            "category": "办公用品",
-            "amount": 800.00,
-            "description": "4月办公用品采购",
-            "expense_date": "2026-04-15",
-            "payment_method": "company",
-            "has_invoice": True,
-        }, headers=HEADERS)
-        assert resp.status_code in (200, 201), f"4月办公用品费用失败: {resp.text}"
-
-    def test_may_business(self, client, created_data):
-        """5月业务: 正常业务"""
-        pid = created_data["product_track_id"]
-        cid = created_data["customer_id"]
-        sid = created_data["supplier_id"]
-
-        # 5月5日: 采购入库（发票驱动：小规模纳税人 tax_rate=0, tax_amount=0, amount_with_tax=不含税合计）
-        # 不含税合计 = 300*10 = 3000
-        resp = client.post("/api/invoices/quick", json={
-            "invoice_no": f"INV-IN-MAY-PUR-{UNIQUE}",
-            "direction": "in", "invoice_type": "ordinary",
-            "amount_with_tax": "3000.00", "tax_rate": "0", "tax_amount": "0.00",
-            "counterparty_name": "模拟供应商", "seller_name": "模拟供应商", "buyer_name": "本公司",
-            "issue_date": "2026-05-05", "purchase_order_action": "auto_create",
-            "items": [
-                {"product_id": pid, "quantity": 300, "unit_price": "10.00", "tax_rate": "0"}
-            ],
-        }, headers=HEADERS)
-        assert resp.status_code in (200, 201), f"5月采购失败: {resp.text}"
-
-        # 5月10日: 销售出库（发票驱动：小规模纳税人 tax_rate=0, tax_amount=0, amount_with_tax=不含税合计）
-        # 不含税合计 = 160*20 = 3200
-        resp = client.post("/api/invoices/quick", json={
-            "invoice_no": f"INV-OUT-MAY-SALE-{UNIQUE}",
-            "direction": "out", "invoice_type": "ordinary",
-            "amount_with_tax": "3200.00", "tax_rate": "0", "tax_amount": "0.00",
-            "counterparty_name": "模拟客户", "seller_name": "本公司", "buyer_name": "模拟客户",
-            "issue_date": "2026-05-10", "sale_order_action": "auto_create",
-            "items": [
-                {"product_id": pid, "quantity": 160, "unit_price": "20.00", "tax_rate": "0"}
-            ],
-        }, headers=HEADERS)
-        assert resp.status_code in (200, 201), f"5月销售失败: {resp.text}"
-
-        # 5月15日: 费用支出
-        resp = client.post("/api/expenses", json={
-            "category": "运费",
-            "amount": 1200.00,
-            "description": "5月物流费用",
-            "expense_date": "2026-05-15",
-            "payment_method": "company",
-            "has_invoice": True,
-        }, headers=HEADERS)
-        assert resp.status_code in (200, 201), f"5月运费失败: {resp.text}"
-
-    def test_june_business(self, client, created_data):
-        """6月业务: 季度末，准备税务申报"""
-        pid = created_data["product_track_id"]
-        cid = created_data["customer_id"]
-        sid = created_data["supplier_id"]
-
-        # 6月5日: 采购入库（发票驱动：小规模纳税人 tax_rate=0, tax_amount=0, amount_with_tax=不含税合计）
-        # 不含税合计 = 450*10 = 4500
-        resp = client.post("/api/invoices/quick", json={
-            "invoice_no": f"INV-IN-JUN-PUR-{UNIQUE}",
-            "direction": "in", "invoice_type": "ordinary",
-            "amount_with_tax": "4500.00", "tax_rate": "0", "tax_amount": "0.00",
-            "counterparty_name": "模拟供应商", "seller_name": "模拟供应商", "buyer_name": "本公司",
-            "issue_date": "2026-06-05", "purchase_order_action": "auto_create",
-            "items": [
-                {"product_id": pid, "quantity": 450, "unit_price": "10.00", "tax_rate": "0"}
-            ],
-        }, headers=HEADERS)
-        assert resp.status_code in (200, 201), f"6月采购失败: {resp.text}"
-
-        # 6月10日: 销售出库（发票驱动：小规模纳税人 tax_rate=0, tax_amount=0, amount_with_tax=不含税合计）
-        # 不含税合计 = 220*20 = 4400
-        resp = client.post("/api/invoices/quick", json={
-            "invoice_no": f"INV-OUT-JUN-SALE-{UNIQUE}",
-            "direction": "out", "invoice_type": "ordinary",
-            "amount_with_tax": "4400.00", "tax_rate": "0", "tax_amount": "0.00",
-            "counterparty_name": "模拟客户", "seller_name": "本公司", "buyer_name": "模拟客户",
-            "issue_date": "2026-06-10", "sale_order_action": "auto_create",
-            "items": [
-                {"product_id": pid, "quantity": 220, "unit_price": "20.00", "tax_rate": "0"}
-            ],
-        }, headers=HEADERS)
-        assert resp.status_code in (200, 201), f"6月销售失败: {resp.text}"
-
-        # 6月15日: 费用支出
-        resp = client.post("/api/expenses", json={
-            "category": "维修",
-            "amount": 2000.00,
-            "description": "6月设备维修",
-            "expense_date": "2026-06-15",
-            "payment_method": "company",
-            "has_invoice": True,
-        }, headers=HEADERS)
-        assert resp.status_code in (200, 201), f"6月维修费失败: {resp.text}"
-
-        # 6月20日: 录入进项发票
-        # 小规模纳税人：amount_with_tax=不含税合计, tax_amount=0.00, tax_rate=0（BR-27）
-        resp = client.post("/api/invoices/quick", json={
-            "invoice_no": f"IN-JUN-{UNIQUE}", "direction": "in", "invoice_type": "special",
-            "amount_with_tax": "5000.00", "tax_rate": "0", "tax_amount": "0.00",
-            "counterparty_name": "模拟供应商", "seller_name": "模拟供应商", "buyer_name": "本公司",
-            "issue_date": "2026-06-20",
-            "purchase_order_action": "auto_create",
-            "items": [{"product_id": pid, "quantity": 1, "unit_price": "5000.00", "tax_rate": "0"}],
-        }, headers=HEADERS)
-        assert resp.status_code in (200, 201), f"6月进项发票失败: {resp.text}"
-
-        # 6月25日: 录入销项发票
-        # 小规模纳税人：amount_with_tax=不含税合计, tax_amount=0.00, tax_rate=0（BR-27）
-        resp = client.post("/api/invoices/quick", json={
-            "invoice_no": f"OUT-JUN-{UNIQUE}", "direction": "out", "invoice_type": "ordinary",
-            "amount_with_tax": "4400.00", "tax_rate": "0", "tax_amount": "0.00",
-            "counterparty_name": "模拟客户", "seller_name": "本公司", "buyer_name": "模拟客户",
-            "issue_date": "2026-06-25",
-            "sale_order_action": "auto_create",
-            "items": [{"product_id": pid, "quantity": 1, "unit_price": "4400.00", "tax_rate": "0"}],
-        }, headers=HEADERS)
-        assert resp.status_code in (200, 201), f"6月销项发票失败: {resp.text}"
-        data = extract_data(resp.json())
-        assert data["related_order_type"] == "sale_order", "6月销项发票应生成销售单"
-
-    def test_inventory_consistency(self, client, created_data):
-        """验证库存一致性: 采购-销售=当前库存（月度循环的收尾断言）"""
-        pid = created_data["product_track_id"]
-
-        # 获取当前库存
-        qty = get_stock(client, pid)
-
-        # 计算预期库存: 1月采购500 + 2月采购300 + 3月采购400 + 4月采购350 + 5月采购300 + 6月采购450 = 2300
-        # 销售: 1月100 + 2月150 + 3月200 + 4月180 + 5月160 + 6月220 = 1010
-        # 预期库存: 2300 - 1010 = 1290
-        expected_qty = 2300 - 1010
-
-        assert qty == expected_qty, f"库存不一致: 预期{expected_qty}，实际{qty}"
+        expected_qty = PLANNED_IN - PLANNED_OUT
+        assert qty == expected_qty == 1290, (
+            f"半年库存净量不一致: 预期{expected_qty}，实际{qty}")
 
 
 # ═══════════════════════════════════════════════════════════════
-# 3. 税务申报测试
-# ═══════════════════════════════════════════════════════════════
-class TestTaxReporting:
-    """季度税务申报测试"""
-
-    def test_q1_vat_report(self, client):
-        """Q1增值税报表"""
-        resp = client.get("/api/tax-report", params={"year": 2026, "quarter": 1},
-                         headers=HEADERS)
-        assert resp.status_code == 200, f"Q1增值税报表失败: {resp.text}"
-        data = resp.json()
-        # 验证报表结构
-        assert "output_tax_l1" in data, "Q1增值税报表缺少销项税数据"
-
-    def test_q1_income_tax_report(self, client):
-        """Q1企业所得税报表"""
-        resp = client.get("/api/income-tax-report", params={"year": 2026, "quarter": 1},
-                         headers=HEADERS)
-        assert resp.status_code == 200, f"Q1所得税报表失败: {resp.text}"
-
-    def test_q2_vat_report(self, client):
-        """Q2增值税报表"""
-        resp = client.get("/api/tax-report", params={"year": 2026, "quarter": 2},
-                         headers=HEADERS)
-        assert resp.status_code == 200, f"Q2增值税报表失败: {resp.text}"
-        data = resp.json()
-        # 验证报表结构
-        assert "output_tax_l1" in data, "Q2增值税报表缺少销项税数据"
-
-    def test_q2_income_tax_report(self, client):
-        """Q2企业所得税报表"""
-        resp = client.get("/api/income-tax-report", params={"year": 2026, "quarter": 2},
-                         headers=HEADERS)
-        assert resp.status_code == 200, f"Q2所得税报表失败: {resp.text}"
-
-
-# ═══════════════════════════════════════════════════════════════
-# 4. 边界条件测试
-# ═══════════════════════════════════════════════════════════════
-class TestBoundaryConditions:
-    """边界条件测试"""
-
-    def test_negative_quantity_sale(self, client, created_data):
-        """测试负数量销售（发票驱动：quantity=-5 应被 schema 拒绝）"""
-        pid = created_data["product_track_id"]
-        
-        resp = client.post("/api/invoices/quick", json={
-            "invoice_no": f"INV-OUT-NEG-{UNIQUE}",
-            "direction": "out", "invoice_type": "ordinary",
-            "amount_with_tax": "-100.00", "tax_rate": "0", "tax_amount": "0.00",
-            "counterparty_name": "模拟客户", "seller_name": "本公司", "buyer_name": "模拟客户",
-            "issue_date": "2026-06-30", "sale_order_action": "auto_create",
-            "items": [
-                {"product_id": pid, "quantity": -5, "unit_price": "20.00", "tax_rate": "0"}
-            ],
-        }, headers=HEADERS)
-        # 负数量销售应该被拒绝（schema 校验 quantity > 0）
-        assert resp.status_code in (400, 422), f"负数量销售应被拒绝，实际状态码: {resp.status_code}"
-
-    def test_large_quantity_sale(self, client, created_data):
-        """测试超大数量销售（超出库存，发票驱动）"""
-        pid = created_data["product_track_id"]
-        
-        resp = client.post("/api/invoices/quick", json={
-            "invoice_no": f"INV-OUT-BIG-{UNIQUE}",
-            "direction": "out", "invoice_type": "ordinary",
-            "amount_with_tax": "1999980.00", "tax_rate": "0", "tax_amount": "0.00",
-            "counterparty_name": "模拟客户", "seller_name": "本公司", "buyer_name": "模拟客户",
-            "issue_date": "2026-06-30", "sale_order_action": "auto_create",
-            "items": [
-                {"product_id": pid, "quantity": 99999, "unit_price": "20.00", "tax_rate": "0"}
-            ],
-        }, headers=HEADERS)
-        # 超大数量销售应该被拒绝（库存不足）
-        assert resp.status_code in (400, 422), f"超大数量销售应被拒绝，实际状态码: {resp.status_code}"
-
-
-# ═══════════════════════════════════════════════════════════════
-# 5. 并发测试
+# 3. 并发出库：真并发下的超卖保护
 # ═══════════════════════════════════════════════════════════════
 class TestConcurrency:
-    """并发操作测试"""
+    """同一商品并发出库不得超卖（I-库存非负）。
 
-    def test_concurrent_sales(self, client, created_data):
-        """测试并发销售（模拟多用户同时操作，发票驱动）"""
+    原来这条叫「并发」但实为 `for i in range(5)` 串行发 5 单，且只断
+    `success_count > 0`——串行下必然 5 单全成，断言恒真（假绿）。
+    改成 ThreadPoolExecutor 真并发后，它才第一次真正钉住库存竞争语义：
+    6 件库存放 4 单各 2 件，必须至多 3 成、终库存自洽且非负。
+    实测 6 轮稳定为 codes=[200,200,200,422]（失败单是「库存不足」校验拒绝），
+    不是碰运气；但断言仍写成与成功单数自洽的形式，不钉死具体分布，
+    以免变成靠调度时序撑场的假红。
+    """
+
+    def test_concurrent_sales_cannot_oversell(self, client, created_data):
+        """6 件库存并发 4 单×2 件：至多 3 单成功，库存不得为负、不得超卖。"""
+        from concurrent.futures import ThreadPoolExecutor
+
         pid = created_data["product_track_id"]
+        resp = client.post("/api/invoices/quick", json={
+            "invoice_no": f"INV-IN-CONC-{UNIQUE}",
+            "direction": "in", "invoice_type": "ordinary",
+            "amount_with_tax": "60.00", "tax_rate": "0", "tax_amount": "0.00",
+            "counterparty_name": "模拟供应商", "seller_name": "模拟供应商",
+            "buyer_name": "本公司", "issue_date": "2026-06-30",
+            "purchase_order_action": "auto_create",
+            "items": [{"product_id": pid, "quantity": 6,
+                       "unit_price": "10.00", "tax_rate": "0"}],
+        }, headers=HEADERS)
+        assert resp.status_code in (200, 201), f"并发测试备货失败: {resp.text}"
+        assert get_stock(client, pid) == 6, "并发前置：库存应为 6 件"
 
-        # 库存由本用例兜底补足，不依赖前面月份的剩余量；补货失败直接红（G-28：不做运行期跳过）
-        qty = get_stock(client, pid)
-        if qty < 10:
-            resp = client.post("/api/invoices/quick", json={
-                "invoice_no": f"INV-IN-CONC-TOPUP-{UNIQUE}",
-                "direction": "in", "invoice_type": "ordinary",
-                "amount_with_tax": "200.00", "tax_rate": "0", "tax_amount": "0.00",
-                "counterparty_name": "模拟供应商", "seller_name": "模拟供应商", "buyer_name": "本公司",
-                "issue_date": "2026-06-30", "purchase_order_action": "auto_create",
-                "items": [
-                    {"product_id": pid, "quantity": 20, "unit_price": "10.00", "tax_rate": "0"}
-                ],
-            }, headers=HEADERS)
-            assert resp.status_code in (200, 201), f"并发测试补货失败: {resp.text}"
-            qty = get_stock(client, pid)
-        else:
-            assert qty >= 10, f"库存已足够：{qty}"
-        assert qty >= 10, f"补货后库存仍不足 10：{qty}"
-
-        # 尝试同时销售5个（发票驱动：小规模纳税人 tax_rate=0, tax_amount=0）
-        # 不含税合计 = 2*20 = 40
-        results = []
-        for i in range(5):
-            resp = client.post("/api/invoices/quick", json={
-                "invoice_no": f"INV-OUT-CONC-{UNIQUE}-{i}",
+        def sell(seq):
+            return client.post("/api/invoices/quick", json={
+                "invoice_no": f"INV-OUT-CONC-{UNIQUE}-{seq}",
                 "direction": "out", "invoice_type": "ordinary",
                 "amount_with_tax": "40.00", "tax_rate": "0", "tax_amount": "0.00",
-                "counterparty_name": "模拟客户", "seller_name": "本公司", "buyer_name": "模拟客户",
-                "issue_date": "2026-06-30", "sale_order_action": "auto_create",
-                "items": [
-                    {"product_id": pid, "quantity": 2, "unit_price": "20.00", "tax_rate": "0"}
-                ],
+                "counterparty_name": "模拟客户", "seller_name": "本公司",
+                "buyer_name": "模拟客户", "issue_date": "2026-06-30",
+                "sale_order_action": "auto_create",
+                "items": [{"product_id": pid, "quantity": 2,
+                           "unit_price": "20.00", "tax_rate": "0"}],
             }, headers=HEADERS)
-            results.append(resp.status_code)
-        
-        # 至少应该有一些成功
-        success_count = sum(1 for code in results if code in (200, 201))
-        assert success_count > 0, f"并发销售全部失败: {results}"
 
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            results = list(pool.map(sell, range(4)))
+        codes = sorted(r.status_code for r in results)
+        ok = sum(1 for code in codes if code in (200, 201))
+        final = get_stock(client, pid)
 
-# ═══════════════════════════════════════════════════════════════
-# 6. 系统健康检查
-# ═══════════════════════════════════════════════════════════════
-class TestSystemHealth:
-    """系统健康检查"""
-
-    def test_health_check(self, client):
-        """健康检查接口"""
-        resp = client.get("/api/health")
-        assert resp.status_code == 200
-        assert resp.json()["status"] == "ok"
-
-    def test_enums_load(self, client):
-        """枚举加载"""
-        resp = client.get("/api/enums")
-        assert resp.status_code == 200
-        data = resp.json()
-        assert "values" in data
-        assert "labels" in data
-
-    def test_accounts_list(self, client):
-        """账本列表"""
-        resp = client.get("/api/accounts")
-        assert resp.status_code == 200
-        accounts = resp.json()
-        assert len(accounts) >= 1
+        assert ok <= 3, f"6 件库存却有 {ok} 单出库成功 → 超卖: {codes}"
+        assert final == 6 - ok * 2, f"终库存与成功单数不自洽: {final} vs {6 - ok * 2}"
+        assert final >= 0, f"库存被扣成负数: {final}"
+        for r in results:
+            if r.status_code not in (200, 201):
+                assert r.status_code == 422, (
+                    f"失败单应是校验拒绝而不是 5xx: {r.status_code} {r.text}")
