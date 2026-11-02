@@ -20,10 +20,9 @@ def collect_unclosed_project_costs(db: Any, account_id: int, period: str) -> Opt
 
     判据来源（全部真相源，不估算、不顶替，G-40）：
       - Project：本账本 status ∈ active/closed 的项目（enums.ProjectStatus 真相源）；
-      - ProjectCostEntry：项目归集行。「未结转 = 尚未被结转凭证消费的行」——本切片
-        结转命令（TransferProjectCost，#166 下一片）尚未落地，台账中不存在任何
-        消费归集行的结转凭证，故全部归集行都是未结转行；结转命令落地给归集行
-        补已结转标记后，本函数按行标记过滤（改动点集中在本函数，别处不复制判据）。
+      - ProjectCostEntry：项目归集行。「未结转 = 尚未被有效结转批次消费的行」——
+        行级过滤走 #166 结转命令落地的共用判据 consumed_entry_ids（结转批次表 +
+        明细表，status=posted 的批次才算已结转；红冲批次不计），本函数不复制判据。
       - 科目 4001 生产成本期末借方余额（含子科目）：余额留存的书证，口径复用
         PeriodCloseEngine._list_subaccount_balances（与损益结转同一余额读法）。
         借方余额不足一分钱即视为无未结转成本，不再提示（防止空库/已结转永真提示）。
@@ -54,17 +53,21 @@ def collect_unclosed_project_costs(db: Any, account_id: int, period: str) -> Opt
     if balance < Q2:
         return None
 
-    # ── 判据 2：active/closed 项目的归集行（未结转行，见 docstring 口径）──
-    entries = (
+    # ── 判据 2：active/closed 项目的未结转归集行（已被有效结转批次消费的行不计）──
+    from commands.project_transfer_commands import consumed_entry_ids
+    consumed = consumed_entry_ids(db, account_id)
+    entry_query = (
         db.query(models.ProjectCostEntry, models.Project)
         .join(models.Project, models.ProjectCostEntry.project_id == models.Project.id)
         .filter(
             models.ProjectCostEntry.account_id == account_id,
             models.Project.status.in_([ProjectStatus.ACTIVE, ProjectStatus.CLOSED]),
         )
-        .order_by(models.ProjectCostEntry.project_id, models.ProjectCostEntry.id)
-        .all()
     )
+    if consumed:
+        entry_query = entry_query.filter(models.ProjectCostEntry.id.notin_(consumed))
+    entries = entry_query.order_by(
+        models.ProjectCostEntry.project_id, models.ProjectCostEntry.id).all()
 
     grouped: dict[int, dict] = {}
     for entry, project in entries:
