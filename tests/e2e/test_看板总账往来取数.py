@@ -21,7 +21,11 @@ from pathlib import Path
 import pytest
 
 from account_codes import ACCOUNTS_PAYABLE, CHART_OF_ACCOUNTS
-from database import SessionLocal
+# 必须调用时属性查找 database.SessionLocal（与 app 的 get_db 同一解析规则）：
+# full 按字母序先收 e2e 再收 integration，后者在收集期把 database.SessionLocal
+# 全局换到临时库；模块级 `from database import SessionLocal` 会绑在换库前的
+# 工作区库上，直读断言与 HTTP 造数各看一个库（本文件 3 条并行红的根因）。
+import database
 from helpers import extract_data, get_entity_id
 from utils import end_of_day
 from crud.finance._snapshot import LedgerSnapshot
@@ -96,7 +100,7 @@ def ar_ap_activity(client, account_id):
     钱算进来，判据就随执行顺序漂。增量只含本票造的这张单，前后差才是可复现的。
     """
     tag = date.today().strftime("%Y%m%d%H%M%S")
-    db = SessionLocal()
+    db = database.SessionLocal()
     try:
         receivable_before, _payable_before = _ledger_balances(db, account_id, date.today())
     finally:
@@ -140,7 +144,7 @@ def ar_ap_activity(client, account_id):
     })
     assert expense.status_code in (200, 201), expense.text
 
-    db = SessionLocal()
+    db = database.SessionLocal()
     try:
         receivable, payable = _ledger_balances(db, account_id, date.today())
     finally:

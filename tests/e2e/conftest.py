@@ -3,6 +3,13 @@
 提供：工作区/数据库自举、账本身份基线、client fixture、account_id fixture。
 此前 _ensure_account_identity 在两个 e2e 文件字节级重复（各 ~40 行），
 本 conftest 收拢为单一来源。
+
+账本身份必须在 **fixture 装配期按调用时解析**（`database.SessionLocal` 属性查找），
+不能在 conftest 加载期快照：合并层 full 按 testpaths=tests 字母序遍历，
+tests/integration/conftest.py 会在收集期把 `database.SessionLocal` 全局换到它的
+临时库且不还原；先于它导入的 e2e 模块若快照了加载期的会话工厂/账户 ID，
+跑用例时 app 写入（调用时解析→已换库）与断言直读（加载期绑定）就落在两个库上，
+看板取数三用例在 full 下必红（#174 的并行假红，单跑/串行复现不出来）。
 """
 import pytest
 from test_support.http_client import IsolatedTestClient
@@ -55,21 +62,36 @@ finally:
 
 from main import app
 
-_db = database.SessionLocal()
-_account = _db.query(Account).first()
-ACCOUNT_ID = _account.id if _account else 1
-_db.close()
 
+def current_account_id() -> int:
+    """在「app 调用时所使用的同一份会话工厂」里确保账本身份并取其 ID。
 
-@pytest.fixture(scope="module")
-def client():
-    """全 module 共享的 TestClient（user 身份）"""
-    with IsolatedTestClient(app) as c:
-        c.headers.update({"X-Operator": "user", "X-Account-ID": str(ACCOUNT_ID)})
+    调用时属性查找 `database.SessionLocal` 与 `database.get_db()` 的解析规则一致，
+    无论本 conftest 先于还是后于 integration conftest 的全局换库被加载，
+    造数写入、身份基线与直读断言都落在同一个库。
+    """
+    set_maintenance_mode(True)
+    try:
         ensure_account_identity()
-        yield c
+    finally:
+        set_maintenance_mode(False)
+    _db = database.SessionLocal()
+    try:
+        account = _db.query(Account).first()
+        assert account, "e2e 自举失败：当前测试库里没有任何账本"
+        return account.id
+    finally:
+        _db.close()
 
 
 @pytest.fixture(scope="module")
 def account_id():
-    return ACCOUNT_ID
+    return current_account_id()
+
+
+@pytest.fixture(scope="module")
+def client(account_id):
+    """全 module 共享的 TestClient（user 身份）"""
+    with IsolatedTestClient(app) as c:
+        c.headers.update({"X-Operator": "user", "X-Account-ID": str(account_id)})
+        yield c
