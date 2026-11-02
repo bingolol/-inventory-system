@@ -45,8 +45,8 @@ EXPECTED_LEDGER_FIELD_KEYS = {
 # 用来保证相等断言不是「空库两边都是 0」的永真
 SALE_AMOUNT = Decimal("2345.67")
 EXPENSE_AMOUNT = Decimal("456.78")
-# 部分收款金额：收款后这张单不再出现在 unpaid 集合里（cash_commands 收款后
-# 无条件置 paid），旧口径会把剩余欠款整单漏掉，新口径按总账余额仍然计到
+# 部分收款金额：收款后这张单派生成 partial（#179 起状态按累计净收款算，不再收款即 paid），
+# 从 unpaid 集合里消失，旧看板口径会把剩余欠款整单漏掉，新口径按总账余额仍然计到
 PARTIAL_RECEIPT = Decimal("1000.00")
 
 _MAPPING_RE = re.compile(
