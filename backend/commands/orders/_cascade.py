@@ -353,7 +353,9 @@ def _cascade_purchase(db, account_id, operator, invoice, red_invoice, reason) ->
                     "enable_vat_deduction": enable_vat,
                     "source_model": EntityType.PURCHASE_RETURN.value,
                     "source_id": red_invoice.id,
-                    "date": red_invoice.issue_date_l1,
+                    # 凭证落记账期间（booked_date_l1），与销售分支（#181）及
+                    # _red_cascade 有行采购分支同一口径；开票日可能是跨月日期
+                    "date": red_invoice.booked_date_l1,
                 })
                 lines.append(f"冲红剩余采购部分({len(remaining_items)}项，已扣减部分退货)")
             else:

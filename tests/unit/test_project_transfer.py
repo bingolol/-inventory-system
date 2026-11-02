@@ -271,3 +271,16 @@ def test_partial_mixed_with_closed_entry_is_rejected(db):
         _transfer(db, project, entry_ids=ids[:2])  # 第一行已结转，混选拒绝
     assert exc.value.code == ErrorCode.PROJECT_TRANSFER_ENTRY_ALREADY_CLOSED
     db.rollback()
+
+
+def test_empty_entry_ids_list_is_rejected_not_treated_as_transfer_all(db):
+    """空列表必须显式拒绝：entry_ids=[] 曾被归一成 None，前端漏勾一行不选
+    会静默升级成整项目结转。要么不传字段（结转全部）、要么至少选一行。"""
+    project, _ids = _seed_project_with_costs(db, ["1000.00", "2000.00"])
+
+    with pytest.raises(BusinessError) as exc:
+        _transfer(db, project, entry_ids=[])
+    assert exc.value.code == ErrorCode.VALIDATION_ERROR
+    db.rollback()
+
+    assert len(get_unclosed_project_entries(db, 1, project.id)) == 2
