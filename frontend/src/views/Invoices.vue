@@ -202,8 +202,8 @@ async function fetchTaxStats() {
     const quarter = filters.value.quarter || currentQuarter()
     const res = await invoicesApi.getTaxReport(year, quarter)
     taxStats.value = {
-      outputTax: Number(res.output_tax) || 0,
-      inputTax: Number(res.input_tax) || 0,
+      outputTax: Number(res.output_tax_l1) || 0,
+      inputTax: Number(res.input_tax_l1) || 0,
       taxPayable: Number(res.tax_payable) || 0
     }
   } catch (e) {

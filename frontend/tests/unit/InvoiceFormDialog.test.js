@@ -6,8 +6,7 @@ import InvoiceFormDialog from '../../src/components/invoices/InvoiceFormDialog.v
 // 计算权上收后端（T3/#115）：mock 推导端点，按 HALF_UP 近似
 vi.mock('../../src/api/invoices', () => ({
   deriveAmounts: vi.fn(async (lines) => ({
-    data: {
-      results: lines.map((line) => {
+    results: lines.map((line) => {
         if (line.mode === '票面税额') {
           const gross = Number(line.amount_with_tax)
           const tax = Number(line.tax_amount)
@@ -34,8 +33,7 @@ vi.mock('../../src/api/invoices', () => ({
           tax_amount: (a - without).toFixed(2),
           amount_with_tax: a.toFixed(2),
         }
-      }),
-    },
+    }),
   })),
 }))
 
