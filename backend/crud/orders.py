@@ -13,12 +13,10 @@ import models
 from .base import gen_order_no, log_op, get_or_create_inventory
 from operation_result import EntityType
 from utils import to_decimal, Q2, get_or_404
+from utils.price import MONEY_QUANT
 from enums import OrderType
 
 logger = logging.getLogger("inventory")
-
-# Decimal 量化工具：精确到分
-Q6 = Decimal('0.000001')
 
 
 def _distribute_total_price(items_data: list, target_total):
@@ -43,12 +41,12 @@ def _distribute_total_price(items_data: list, target_total):
             for idx in zero_price_indices[:-1]:
                 qty = Decimal(str(items_data[idx]['quantity_l1']))
                 share = (diff * qty / zero_qty_sum).quantize(Q2, rounding=ROUND_HALF_UP)
-                items_data[idx]['unit_price_l1'] = (share / qty).quantize(Q6, rounding=ROUND_HALF_UP)
+                items_data[idx]['unit_price_l1'] = (share / qty).quantize(MONEY_QUANT, rounding=ROUND_HALF_UP)
                 items_data[idx]['total_price_l1'] = share
             # 尾差给最后一行
             last_idx = zero_price_indices[-1]
             last_share = (target_total - sum(to_decimal(it['total_price_l1']) for i, it in enumerate(items_data) if i != last_idx)).quantize(Q2)
-            items_data[last_idx]['unit_price_l1'] = (last_share / Decimal(str(items_data[last_idx]['quantity_l1']))).quantize(Q6, rounding=ROUND_HALF_UP)
+            items_data[last_idx]['unit_price_l1'] = (last_share / Decimal(str(items_data[last_idx]['quantity_l1']))).quantize(MONEY_QUANT, rounding=ROUND_HALF_UP)
             items_data[last_idx]['total_price_l1'] = last_share
     else:
         # 按金额比例分配（整体打折/加价）
@@ -56,11 +54,11 @@ def _distribute_total_price(items_data: list, target_total):
             for idx in range(len(items_data) - 1):
                 ratio = to_decimal(items_data[idx]['total_price_l1']) / raw_total
                 new_line = (target_total * ratio).quantize(Q2, rounding=ROUND_HALF_UP)
-                items_data[idx]['unit_price_l1'] = (new_line / Decimal(str(items_data[idx]['quantity_l1']))).quantize(Q6, rounding=ROUND_HALF_UP)
+                items_data[idx]['unit_price_l1'] = (new_line / Decimal(str(items_data[idx]['quantity_l1']))).quantize(MONEY_QUANT, rounding=ROUND_HALF_UP)
                 items_data[idx]['total_price_l1'] = new_line
             last_idx = len(items_data) - 1
             last_line = (target_total - sum(to_decimal(it['total_price_l1']) for i, it in enumerate(items_data) if i != last_idx)).quantize(Q2)
-            items_data[last_idx]['unit_price_l1'] = (last_line / Decimal(str(items_data[last_idx]['quantity_l1']))).quantize(Q6, rounding=ROUND_HALF_UP)
+            items_data[last_idx]['unit_price_l1'] = (last_line / Decimal(str(items_data[last_idx]['quantity_l1']))).quantize(MONEY_QUANT, rounding=ROUND_HALF_UP)
             items_data[last_idx]['total_price_l1'] = last_line
 
 

@@ -26,6 +26,12 @@ RECONCILE_TOLERANCE = Decimal("0.02")
 # commands/orders/_red_cascade.py）。
 HALF_CENT_THRESHOLD = Decimal("0.005")
 
+# 精度量子：单位成本/单价除法保留 6 位（库存成本分摊、退货分摊）。
+MONEY_QUANT = Decimal("0.000001")
+
+# 税率/万元展示量子：申报税率保留 4 位；报表契约万元档同值。
+TAX_RATE_QUANT = Decimal("0.0001")
+
 
 def _d(v):
     if v is None:
