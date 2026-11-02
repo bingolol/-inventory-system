@@ -4,10 +4,12 @@
 此前前端只能拉最近 200 条前端过滤，超出即漏单；过滤必须下沉到后端。
 """
 import uuid
+from decimal import Decimal
 
 import pytest
 
-from helpers import make_headers, extract_data
+from enums import PENDING_RECEIPT_PAYMENT_STATUSES
+from helpers import make_headers, extract_data, uniq
 from factories import api_create_product, api_create_customer, api_create_sale
 
 HEADERS = make_headers()
@@ -115,3 +117,97 @@ class TestSalesListFilters:
         )
         assert resp.status_code == 200, resp.text
         assert resp.json()["items"] == []
+
+
+class TestPendingReceiptSubsetFilter:
+    """#179 续收：「待收」是未收款 + 部分收款的业务子集，取值只能来自 enums 真相源。
+
+    缺陷本体：列表按状态精确匹配，前端带客户名筛 unpaid 时部分收款的单查不出来，
+    这张单从收款参考清单消失，用户没法继续收第二笔。
+    """
+
+    RECEIVABLE = Decimal("2345.67")
+    FIRST_PART = Decimal("1000.00")
+
+    def _sale(self, client, *, name, gross):
+        """开票驱动建一张零税率销售单（价税合计=应收），返回 (order_id, customer_id, name)。"""
+        product_id, _ = api_create_product(client, HEADERS, name=f"待收服务-{uniq('PR')}",
+                                           track_inventory=False)
+        customer_id, _ = api_create_customer(client, HEADERS, name=name)
+        order_id, _ = api_create_sale(
+            client, HEADERS, product_id, customer_id, qty=1, unit_price=gross, tax_rate=Decimal("0"),
+            business_date="2026-09-10", counterparty_name=name, buyer_name=name,
+        )
+        return order_id, customer_id
+
+    def _receipt(self, client, order_id, amount):
+        resp = client.post("/api/receipts", json={
+            "sale_order_id": order_id, "amount": str(amount),
+            "receipt_date": "2026-09-15T10:00:00", "receipt_method": "company",
+            "description": "待收子集回归收款",
+        }, headers=HEADERS)
+        assert resp.status_code in (200, 201), resp.text
+
+    def _ids(self, client, params):
+        resp = client.get("/api/sales", params={"page": 1, "page_size": 500, **params},
+                          headers=HEADERS)
+        assert resp.status_code == 200, resp.text
+        return {row["id"] for row in resp.json()["items"]}
+
+    def test_pending_receipt_subset_values_exposed_via_api_enums(self, client):
+        """子集经 /api/enums 下发：前端不抄 ['unpaid','partial'] 字面量（G-33）。"""
+        resp = client.get("/api/enums", headers=HEADERS)
+        assert resp.status_code == 200, resp.text
+        values = resp.json()["values"]["pending_receipt_payment_status"]
+        assert values == list(PENDING_RECEIPT_PAYMENT_STATUSES)
+        assert values == ["unpaid", "partial"]
+
+    def test_partial_order_found_by_subset_and_keeps_single_value_behaviour(self, client):
+        name = f"待收子集客户-{uniq('PR')}"
+        partial_order, _ = self._sale(client, name=name, gross=self.RECEIVABLE)
+        self._receipt(client, partial_order, self.FIRST_PART)
+        paid_name = f"待收子集结清客户-{uniq('PR')}"
+        paid_order, _ = self._sale(client, name=paid_name, gross=self.RECEIVABLE)
+        self._receipt(client, paid_order, self.RECEIVABLE)
+
+        # 状态确实是 partial（否则本用例只是钉住 unpaid 的假绿）
+        assert self._ids(client, {"payment_status": "partial"}) >= {partial_order}
+
+        subset = ",".join(str(item) for item in PENDING_RECEIPT_PAYMENT_STATUSES)
+        ids = self._ids(client, {"payment_status": subset})
+        assert partial_order in ids, "部分收款的单必须仍在待收集合里，用户才能续收"
+        assert paid_order not in ids, "已结清的单不应混进待收清单"
+
+        # 单值行为不变：paid 精确匹配仍然只回已结清的这张单
+        assert self._ids(client, {"payment_status": "paid"}) >= {paid_order}
+        assert partial_order not in self._ids(client, {"payment_status": "paid"})
+
+    def test_subset_filter_by_customer_name_finds_partial_order(self, client):
+        """收款找单口径：客户名 + 待收子集（前端就是这两个条件一起传）。"""
+        name = f"待收找单客户-{uniq('PR')}"
+        partial_order, _ = self._sale(client, name=name, gross=self.RECEIVABLE)
+        self._receipt(client, partial_order, self.FIRST_PART)
+        paid_order, _ = self._sale(client, name=name, gross=self.RECEIVABLE)
+        self._receipt(client, paid_order, self.RECEIVABLE)
+
+        subset = ",".join(str(item) for item in PENDING_RECEIPT_PAYMENT_STATUSES)
+        ids = self._ids(client, {"customer_name": name, "status": "completed",
+                                 "payment_status": subset})
+        assert ids == {partial_order}
+
+    def test_subset_total_price_agrees_with_filtered_items(self, client):
+        """合计与列表同口径（#180）：待收子集的 summary 只含未收 + 部分收款。"""
+        name = f"待收合计客户-{uniq('PR')}"
+        partial_order, _ = self._sale(client, name=name, gross=self.RECEIVABLE)
+        self._receipt(client, partial_order, self.FIRST_PART)
+        paid_order, _ = self._sale(client, name=name, gross=self.RECEIVABLE)
+        self._receipt(client, paid_order, self.RECEIVABLE)
+
+        subset = ",".join(str(item) for item in PENDING_RECEIPT_PAYMENT_STATUSES)
+        resp = client.get("/api/sales", params={
+            "page": 1, "page_size": 500, "customer_name": name, "payment_status": subset,
+        }, headers=HEADERS)
+        assert resp.status_code == 200, resp.text
+        data = resp.json()
+        assert {row["id"] for row in data["items"]} == {partial_order}
+        assert Decimal(str(data["summary"]["total_price"])) == self.RECEIVABLE

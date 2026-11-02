@@ -127,7 +127,11 @@ def _sale_order_query(db: Session, account_id: int, start_date: str = None, end_
             models.Customer.name.contains(customer_name)
         )
     if payment_status:
-        q = q.filter(models.SaleOrder.payment_status == payment_status)
+        # 收款状态筛选：单值保持既有精确匹配；逗号分隔的多值（如待收子集
+        # enums.PENDING_RECEIPT_PAYMENT_STATUSES = unpaid,partial）按集合匹配（#179 续收）。
+        # 取值集合来自 enums.py 真相源经 /api/enums 下发，调用点不抄字面量（G-33）。
+        statuses = [item.strip() for item in str(payment_status).split(",") if item.strip()]
+        q = q.filter(models.SaleOrder.payment_status.in_(statuses))
     return q
 
 
