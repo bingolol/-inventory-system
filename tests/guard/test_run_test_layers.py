@@ -9,6 +9,7 @@ unrecognized arguments，导致分层透传从来没真正生效过。
 from __future__ import annotations
 
 import importlib.util
+import io
 import sys
 from pathlib import Path
 
@@ -100,3 +101,64 @@ def test_frontend_gate_fails_loudly_without_npm(layers, monkeypatch, capsys):
     assert layers.run_frontend_unit_tests() != 0
     captured = capsys.readouterr()
     assert "补救" in captured.err
+
+# ── #112：并行分发的依赖与分组口径必须两头都认（票面/文档/脚本一致）──
+
+ISOLATION_REQUIREMENTS = Path(__file__).resolve().parents[2] / "tests" / "requirements-isolation.txt"
+TEST_SPEC_DOC = Path(__file__).resolve().parents[2] / "docs" / "规范" / "测试规范.md"
+
+
+def _captured_pytest_call(layers, monkeypatch, argv):
+    """跑一次 main()，返回真正交给 pytest 的参数（断言口径而不是凭印象）。"""
+    seen = {}
+
+    def fake_run_pytest(label, args):
+        seen["args"] = list(args)
+        return 0
+
+    monkeypatch.setattr(layers, "run_pytest", fake_run_pytest)
+    monkeypatch.setattr(layers, "run_frontend_unit_tests", lambda: 0)
+    monkeypatch.setattr(sys, "argv", argv)
+    assert layers.main() == 0
+    return seen["args"]
+
+
+def test_isolation_requirements_declare_xdist_with_exact_version():
+    """分层脚本靠 xdist 并行，依赖文件必须显式钉住它。
+
+    现状回归点：此前文件里只有裸 pytest，本机绿是环境恰好装了 pytest-xdist 3.8.0，
+    换一台干净机器 `-n auto` 会直接报未识别参数。
+    """
+    lines = [l.strip() for l in io.open(ISOLATION_REQUIREMENTS, encoding="utf-8").read().splitlines()
+             if l.strip() and not l.strip().startswith("#")]
+    pins = [l for l in lines if l.startswith("pytest-xdist")]
+
+    assert len(pins) == 1, f"pytest-xdist 必须且只能声明一次，实际：{pins}"
+    assert pins[0].startswith("pytest-xdist=="), f"必须钉死版本，实际：{pins[0]}"
+    assert any(l == "pytest" or l.startswith("pytest==") for l in lines), lines
+
+
+def test_full_layer_uses_the_grouping_documented_in_the_spec(layers, monkeypatch):
+    """脚本 full 用 loadscope 按类分组；测试规范必须写同一条口径（票面不再要求 loadfile）。"""
+    args = _captured_pytest_call(layers, monkeypatch, ["run_test_layers.py", "full"])
+
+    assert args[:4] == ["-n", "auto", "--dist", "loadscope"], args
+    spec = io.open(TEST_SPEC_DOC, encoding="utf-8").read()
+    assert "--dist loadscope" in spec, "测试规范「分层执行策略」没写 full 的分组口径"
+    assert "loadfile" not in spec, "测试规范里还留着 loadfile 口径，两头不认"
+
+
+def test_quick_layer_keeps_default_distribution(layers, monkeypatch):
+    """quick 只做进程内分摊（默认 load），不继承 full 的类分组：类内链只在场景链文件里需要。"""
+    args = _captured_pytest_call(layers, monkeypatch, ["run_test_layers.py", "quick"])
+
+    assert "-n" in args and "auto" in args
+    assert "--dist" not in args, args
+
+
+def test_serial_fallback_is_the_documented_switch_not_an_env_var(layers):
+    """串行回退口径统一为透传 `-n 0`；曾设想的 INVENTORY_TEST_SERIAL 不得复活。"""
+    source = io.open(SCRIPT, encoding="utf-8").read()
+
+    assert "-n 0" in source, "脚本 docstring 要写清怎么强制串行，否则偶发假红无法定性"
+    assert "INVENTORY_TEST_SERIAL" not in source

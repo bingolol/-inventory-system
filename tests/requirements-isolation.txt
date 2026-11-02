@@ -1,2 +1,7 @@
 -r ../backend/requirements.txt
 pytest
+# 分层脚本靠 xdist 并行（quick 默认 load、full 用 loadscope 按类分组）。
+# 这行必须固定版本：票面原先只写裸 pytest，"本机跑得绿"是环境里恰好装了
+# pytest-xdist 3.8.0 的结果，换一台干净机器 `-n auto` 直接报未识别参数（#112）。
+# 与本机实测一致：`python -m pip show pytest-xdist` → 3.8.0。
+pytest-xdist==3.8.0
