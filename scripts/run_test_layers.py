@@ -10,16 +10,24 @@ quick/full 走 pytest-xdist 多进程并行（last 用例少不并行）：quick
 的建数顺序。每进程有独立 OwnedTestWorkspace 工作区，互不串扰；默认值写在透传
 参数之前，`quick -n 0` / `full -n 0` 可强制串行。
 
+full 在 pytest 之后追加前端整套单元测试门禁（vitest，靶子由 vite.config 的
+include 限定为 tests/unit/**，不含 e2e）。缺 npm 或缺 frontend/node_modules 时
+报错退出非 0 并打印补救命令，绝不静默跳过——静默跳过正是 #174 后前端单测红
+能在 master 上活下来的根因（CI 只点名跑个别文件，quick 又不含 vitest）。
+
 输出直接流到终端（不落盘、不接管道），失败时能立刻看到卡在哪条用例。
 """
 
 import json
+import os
+import shutil
 import subprocess
 import sys
 import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+FRONTEND_ROOT = ROOT / "frontend"
 QUICK_TARGETS = ["tests/unit", "tests/guard", "tests/invariants"]
 LAST_FAILED_CACHE = ROOT / ".pytest_cache" / "v" / "cache" / "lastfailed"
 
@@ -40,6 +48,40 @@ def run_pytest(label: str, pytest_args: list[str]) -> int:
     elapsed = time.monotonic() - started
     verdict = "通过" if result.returncode == 0 else "有失败"
     print(f"\n[test_layers] {label} 耗时 {int(elapsed // 60)}分{int(elapsed % 60):02d}秒：{verdict}", flush=True)
+    return result.returncode
+
+
+def frontend_gate_fail(reason: str, fix: str) -> int:
+    """前端门禁的依赖缺失出口：报错 + 补救命令 + 非 0，绝不静默跳过（G-05 同口径）。"""
+    print(f"\n[test_layers] 前端单测门禁：{reason}", file=sys.stderr, flush=True)
+    print(f"[test_layers] 补救：{fix}", file=sys.stderr, flush=True)
+    print("[test_layers] 本门禁不允许缺依赖时装绿跳过——静默跳过就是前端单测红能在 master "
+          "活下来的根因。", file=sys.stderr, flush=True)
+    return 1
+
+
+def run_frontend_unit_tests() -> int:
+    """合并层前端单测门禁：整套 vitest（vite.config 的 include 限定 tests/unit/**，不含 e2e）。
+
+    实测约 13 秒（2026-11 本机 47 文件 257 条），只加进步骤、不改 quick 预算。
+    输出直接流到终端，不落盘不接管道（开发规范 AP-26）。
+    """
+    npm = shutil.which("npm.cmd" if os.name == "nt" else "npm")
+    if npm is None:
+        return frontend_gate_fail(
+            "找不到 npm（Node.js 未安装或不在 PATH）。",
+            "安装 Node.js LTS（如 winget install OpenJS.NodeJS.LTS）并确认 `npm --version` 可用后重跑 full",
+        )
+    if not (FRONTEND_ROOT / "node_modules" / "vitest").exists():
+        return frontend_gate_fail(
+            "frontend/node_modules 缺 vitest（新 worktree 里 node_modules 常完全不存在，不是主目录的 junction）。",
+            "cd frontend && npm install --prefer-offline（约 1–2 分钟）后重跑 full",
+        )
+    started = time.monotonic()
+    result = subprocess.run([npm, "run", "test"], cwd=FRONTEND_ROOT)
+    elapsed = time.monotonic() - started
+    verdict = "通过" if result.returncode == 0 else "有失败"
+    print(f"\n[test_layers] 合并层 前端单测 vitest 耗时 {elapsed:.0f}秒：{verdict}", flush=True)
     return result.returncode
 
 
@@ -71,7 +113,10 @@ def main() -> int:
     if layer == "quick":
         return run_pytest("日常层 quick", [*QUICK_TARGETS, "-n", "auto", *pytest_args])
     if layer == "full":
-        return run_pytest("合并层 full", ["-n", "auto", "--dist", "loadscope", *pytest_args])
+        # 两步都跑再合并退出码：pytest 红了也要看到前端单测的状态，反之亦然
+        pytest_rc = run_pytest("合并层 full", ["-n", "auto", "--dist", "loadscope", *pytest_args])
+        frontend_rc = run_frontend_unit_tests()
+        return pytest_rc or frontend_rc
     # last：--lf 只认上次失败的用例；没有记录时直说，避免意外跑成全量
     if not has_last_failed():
         print("没有上次失败的记录（.pytest_cache 无 lastfailed）——没有可重跑的用例。", flush=True)
