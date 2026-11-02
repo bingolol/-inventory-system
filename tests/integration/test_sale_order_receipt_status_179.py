@@ -8,6 +8,7 @@
 from decimal import Decimal
 from uuid import uuid4
 
+from enums import PENDING_RECEIPT_PAYMENT_STATUSES
 from factories import api_create_customer, api_create_product, api_create_sale
 from helpers import make_headers
 
@@ -70,11 +71,14 @@ def _order_ids_with_status(client, payment_status):
 
 
 def _open_order_ids(client):
-    """待收集合口径：前端收款参考用 payment_status !== 'paid' 过滤。"""
-    response = client.get("/api/sales", params={"page": 1, "page_size": 500}, headers=H)
+    """待收集合口径：GET /api/sales 按 enums 待收子集（未收 + 部分收款）筛，
+    与前端收款参考传的是同一套取值（#179 续收）。"""
+    response = client.get("/api/sales", params={
+        "page": 1, "page_size": 500,
+        "payment_status": ",".join(PENDING_RECEIPT_PAYMENT_STATUSES),
+    }, headers=H)
     assert response.status_code == 200, response.text
-    return {row["id"] for row in response.json()["items"]
-            if row["payment_status"] != "paid"}
+    return {row["id"] for row in response.json()["items"]}
 
 
 def _receipt_rows(client, order_id):
@@ -171,10 +175,12 @@ def test_manual_payment_status_write_is_rejected_on_sale_order(client, db):
 
 
 def test_partial_receipt_is_not_counted_as_paid_in_reconciliation(client, db):
-    """对账页消费点：部分收款的单不再被整单算进「已收」。
+    """对账页消费点：部分收款按累计净收款进「已收」，剩余留在期末余额（#179 累计法）。
 
-    剩余欠款的精确金额口径（customer 分支仍按状态而非累计收款算 paid/未清家数）
-    属另一处待拍板改造，见 #179 报告「需主会话决策」，本用例只钉住已修好的那一半。
+    本用例原断 `paid_amount == 0.00`——那是 customer 分支「按状态整单算」的产物：
+    partial 单在已收里记 0、待收按整单 2,345.67 虚计，与写入侧的累计口径分叉。
+    改为复用 services.receivable_status.received_amount 后，同一张单已收 1,000.00、
+    待收 1,345.67；「不是整单算进已收」这条判据仍然成立（2,345.67 ≠ 已收）。
     """
     order_id, customer_id, customer_name = _sale(client, RECEIVABLE)
     assert _receipt(client, order_id, FIRST_PART).status_code == 200
@@ -184,7 +190,9 @@ def test_partial_receipt_is_not_counted_as_paid_in_reconciliation(client, db):
     }, headers=H)
     assert response.status_code == 200, response.text
     item = next(row for row in response.json()["items"] if row["partner_name"] == customer_name)
-    assert Decimal(str(item["paid_amount"])) == Decimal("0.00")
+    assert Decimal(str(item["paid_amount"])) == FIRST_PART
+    assert Decimal(str(item["closing_balance"])) == SECOND_PART
+    assert item["unpaid_orders"] == 1
     assert item["order_count"] == 1
 
     detail = client.get("/api/reconciliations/detail", params={
@@ -192,5 +200,6 @@ def test_partial_receipt_is_not_counted_as_paid_in_reconciliation(client, db):
         "start_date": "2026-07-01", "end_date": "2026-07-31",
     }, headers=H)
     assert detail.status_code == 200, detail.text
+    assert Decimal(str(detail.json()["paid_amount"])) == FIRST_PART
     row = next(r for r in detail.json()["items"] if "销售单" in r["description"])
     assert row["payment_status"] == "partial"

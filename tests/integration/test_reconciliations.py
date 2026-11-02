@@ -3,7 +3,7 @@ import pytest
 from decimal import Decimal
 from database import SessionLocal
 from helpers import get_account_id, get_entity_id, make_headers
-from factories import api_create_customer, api_create_supplier, api_create_product
+from factories import api_create_customer, api_create_supplier, api_create_product, api_create_sale
 
 HEADERS = make_headers()
 H = make_headers(operator="user", account_id=get_account_id())
@@ -132,3 +132,80 @@ class TestSupplierPartialPaymentReconciliation:
         assert Decimal(str(item["paid_amount"])) == Decimal("100.00")
         assert Decimal(str(item["closing_balance"])) == Decimal("0.00")
         assert item["unpaid_orders"] == 0
+
+
+class TestCustomerPartialReceiptReconciliation:
+    """#179 客户分支累计法：部分收款的单按累计净收款算已收，剩余进期末余额。
+
+    改前（crud/reconciliations.py 按状态算）：已收记 0.00、待收记整单 2,345.67；
+    改后（复用 services.receivable_status.received_amount）：已收 1,000.00、待收 1,345.67。
+    """
+
+    RECEIVABLE = Decimal("2345.67")
+    FIRST_PART = Decimal("1000.00")
+    SECOND_PART = RECEIVABLE - FIRST_PART
+    PERIOD = "start_date=2026-08-01&end_date=2026-08-31"
+
+    def _open_receivable(self, client, tag):
+        """开一张 2,345.67 的销售单（零税率，价税合计=应收），返回 (order_id, customer_id, name)。"""
+        name = f"虚构累计对账客户{tag}"
+        product_id, _ = api_create_product(client, H, name=f"虚构累计对账服务{tag}",
+                                           track_inventory=False)
+        customer_id, _ = api_create_customer(client, H, name=name)
+        order_id, _ = api_create_sale(
+            client, H, product_id, customer_id, qty=1, unit_price=self.RECEIVABLE, tax_rate=Decimal("0"),
+            business_date="2026-08-10", counterparty_name=name, buyer_name=name,
+        )
+        return order_id, customer_id, name
+
+    def _receipt(self, client, order_id, amount, day):
+        resp = client.post("/api/receipts", json={
+            "sale_order_id": order_id, "amount": str(amount),
+            "receipt_date": f"2026-08-{day}T10:00:00", "receipt_method": "company",
+            "description": "虚构累计对账收款",
+        }, headers=H)
+        assert resp.status_code == 200, resp.text
+
+    def _summary_item(self, client, customer_id):
+        summary = client.get(f"/api/reconciliations?party_type=customer&{self.PERIOD}",
+                             headers=H).json()
+        return next(row for row in summary["items"] if row["partner_id"] == customer_id)
+
+    def test_partial_receipt_uses_cumulative_received(self, client):
+        order_id, customer_id, _name = self._open_receivable(client, "A")
+        self._receipt(client, order_id, self.FIRST_PART, "12")
+
+        item = self._summary_item(client, customer_id)
+        assert Decimal(str(item["current_amount"])) == self.RECEIVABLE
+        assert Decimal(str(item["paid_amount"])) == Decimal("1000.00")
+        assert Decimal(str(item["closing_balance"])) == Decimal("1345.67")
+        assert item["unpaid_orders"] == 1
+
+        detail = client.get(
+            f"/api/reconciliations/detail?party_type=customer&partner_id={customer_id}&{self.PERIOD}",
+            headers=H).json()
+        assert Decimal(str(detail["paid_amount"])) == Decimal("1000.00")
+        assert Decimal(str(detail["closing_balance"])) == Decimal("1345.67")
+        row = next(r for r in detail["items"] if "销售单" in r["description"])
+        assert row["payment_status"] == "partial"
+
+    def test_second_receipt_closes_the_receivable(self, client):
+        order_id, customer_id, _name = self._open_receivable(client, "B")
+        self._receipt(client, order_id, self.FIRST_PART, "12")
+        self._receipt(client, order_id, self.SECOND_PART, "18")
+
+        item = self._summary_item(client, customer_id)
+        assert Decimal(str(item["paid_amount"])) == self.RECEIVABLE
+        assert Decimal(str(item["closing_balance"])) == Decimal("0.00")
+        assert item["unpaid_orders"] == 0
+
+    def test_opening_balance_nets_prior_period_receipts(self, client):
+        """期初余额同样按累计：上期未收尾款 = 整单 − 上期已收，不再整单虚计。"""
+        order_id, customer_id, _name = self._open_receivable(client, "C")
+        self._receipt(client, order_id, self.FIRST_PART, "05")
+
+        resp = client.get("/api/reconciliations/detail?party_type=customer"
+                          f"&partner_id={customer_id}&start_date=2026-09-01&end_date=2026-09-30",
+                          headers=H)
+        assert resp.status_code == 200, resp.text
+        assert Decimal(str(resp.json()["opening_balance"])) == Decimal("1345.67")

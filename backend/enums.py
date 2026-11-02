@@ -235,6 +235,11 @@ PROJECT_COST_ENTRY_TYPE_PATTERN = _enum_pattern(PROJECT_COST_ENTRY_TYPE_VALUES)
 PROJECT_COST_CHANNEL_PATTERN = _enum_pattern(PROJECT_COST_CHANNEL_VALUES)
 LABOR_ENGAGEMENT_PATTERN = _enum_pattern(LABOR_ENGAGEMENT_VALUES)
 
+# 待收子集：销售单「还能继续收款」的收款状态集合 = 未收款 + 部分收款（#179）。
+# 已结清（paid）不在此集合；待确认（pending）要先走确认流程才进应收，同样不算待收。
+# GET /api/sales?payment_status= 与前端收款参考清单都引用这里，
+# 调用点不得再抄 ['unpaid', 'partial'] 字面量（护栏 G-33，单一真相源原则 §2.8）。
+PENDING_RECEIPT_PAYMENT_STATUSES = (PaymentStatus.UNPAID, PaymentStatus.PARTIAL)
 # 红字发票变更类型：蓝票之外的三类，都必须关联原蓝票/原订单
 RED_INVOICE_CHANGE_TYPES = tuple(
     value for value in INVOICE_CHANGE_TYPE_VALUES if value != InvoiceChangeType.NORMAL)
@@ -403,6 +408,8 @@ ALL_ENUMS = {
     "personal_income_categories": PERSONAL_INCOME_CATEGORIES,
     "order_status": ORDER_STATUS_VALUES,
     "payment_status": PAYMENT_STATUS_VALUES,
+    # 待收子集（未收款 + 部分收款）：前端收款参考取这里拼查询参数，不在界面抄字面量
+    "pending_receipt_payment_status": PENDING_RECEIPT_PAYMENT_STATUSES,
     "payment_method": PAYMENT_METHOD_VALUES,
     "invoice_direction": INVOICE_DIRECTION_VALUES,
     "invoice_type": INVOICE_TYPE_VALUES,

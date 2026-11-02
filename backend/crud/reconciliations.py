@@ -8,12 +8,12 @@
 from datetime import datetime
 from decimal import Decimal
 
-from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from models import PurchaseOrder, SaleOrder, Invoice, Supplier, Customer
-from enums import OrderStatus, PaymentStatus, InvoiceDirection
+from enums import OrderStatus, InvoiceDirection
 from services.payable_status import paid_amount as payable_paid_amount
+from services.receivable_status import received_amount
 from utils import _d, Q2
 from errors import BusinessError, ErrorCode
 from crud.invoice_linkage import has_invoice as linkage_has_invoice
@@ -57,41 +57,37 @@ def _is_supplier(cfg: dict) -> bool:
 
 
 def _order_paid(db: Session, account_id: int, cfg: dict, order) -> Decimal:
-    """供应商按累计净付款；客户沿用原整单状态口径。"""
+    """已收/已付都按累计净额算（#179）：供应商累计净付款，客户累计净收款。
+
+    状态字段（paid/partial/unpaid）只用于展示，不参与金额计算——
+    部分收款的单按状态算会在「已收」里记 0、期末余额按整单虚计。
+    超额收付不外溢：本单最多算到价税合计，多收部分留在预收/预付口径。
+    """
     total = _d(order.total_price_l1)
     if _is_supplier(cfg):
         return min(payable_paid_amount(db, account_id, EntityType.PURCHASE_ORDER.value, order.id), total)
-    return total if order.payment_status == PaymentStatus.PAID else Decimal("0")
+    return min(received_amount(db, account_id, order.id), total)
 
 
 def _order_remaining(db: Session, account_id: int, cfg: dict, order) -> Decimal:
+    """未收尾款 = 价税合计 − 累计净额；收满即 0，不为负（与 receivable_status.snapshot 同口径）。"""
     total = _d(order.total_price_l1)
-    if _is_supplier(cfg):
-        return max(total - _order_paid(db, account_id, cfg, order), Decimal("0")).quantize(Q2)
-    return total if order.payment_status == PaymentStatus.UNPAID else Decimal("0")
+    return max(total - _order_paid(db, account_id, cfg, order), Decimal("0")).quantize(Q2)
 
 
 def _opening_unpaid(db: Session, account_id: int, cfg: dict, partner_id: int, start_dt) -> Decimal:
-    """期初余额：start_dt 前已完成且未付清的订单合计"""
+    """期初余额：start_dt 前已完成且未付清的订单剩余合计（累计法，供应商/客户同口径）"""
     order_model = cfg["order_model"]
     partner_fk = getattr(order_model, cfg["partner_key"])
     order_date = getattr(order_model, cfg["order_date_attr"])
-    if _is_supplier(cfg):
-        orders = db.query(order_model).filter(
-            order_model.account_id == account_id,
-            partner_fk == partner_id,
-            order_date < start_dt,
-            order_model.status == OrderStatus.COMPLETED,
-        ).all()
-        return sum((_order_remaining(db, account_id, cfg, order) for order in orders),
-                   Decimal("0")).quantize(Q2)
-    return _d(db.query(func.coalesce(func.sum(order_model.total_price_l1), 0)).filter(
+    orders = db.query(order_model).filter(
         order_model.account_id == account_id,
         partner_fk == partner_id,
         order_date < start_dt,
-        order_model.payment_status == PaymentStatus.UNPAID,
-        order_model.status == OrderStatus.COMPLETED
-    ).scalar())
+        order_model.status == OrderStatus.COMPLETED,
+    ).all()
+    return sum((_order_remaining(db, account_id, cfg, order) for order in orders),
+               Decimal("0")).quantize(Q2)
 
 
 def _period_orders(db: Session, account_id: int, cfg: dict, partner_id: int, start_dt, end_dt):
@@ -132,12 +128,9 @@ def calc_partner_reconciliation(db: Session, account_id: int, party_type: str, p
     invs = _period_invoices(db, account_id, cfg, partner.name, start_dt, end_dt)
 
     current = sum((_d(o.total_price_l1) for o in orders), Decimal('0'))
-    if _is_supplier(cfg):
-        paid = sum((_order_paid(db, account_id, cfg, o) for o in orders), Decimal('0'))
-        unpaid_orders = len([o for o in orders if _order_remaining(db, account_id, cfg, o) > 0])
-    else:
-        paid = sum((_d(o.total_price_l1) for o in orders if o.payment_status == PaymentStatus.PAID), Decimal('0'))
-        unpaid_orders = len([o for o in orders if o.payment_status == PaymentStatus.UNPAID])
+    # 累计法：已收/已付按单据累计净额求和，未清家数按「还有剩余」判定，两侧同口径（#179）
+    paid = sum((_order_paid(db, account_id, cfg, o) for o in orders), Decimal('0'))
+    unpaid_orders = len([o for o in orders if _order_remaining(db, account_id, cfg, o) > 0])
     inv_amount = sum((_d(i.amount_with_tax_l1) for i in invs), Decimal('0'))
 
     closing = opening + current - paid
@@ -233,10 +226,7 @@ def get_reconciliation_detail(db: Session, account_id: int, party_type: str, par
 
     items.sort(key=lambda x: x["date"])
     current = sum((_d(o.total_price_l1) for o in orders), Decimal('0'))
-    if _is_supplier(cfg):
-        paid = sum((_order_paid(db, account_id, cfg, o) for o in orders), Decimal('0'))
-    else:
-        paid = sum((_d(o.total_price_l1) for o in orders if o.payment_status == PaymentStatus.PAID), Decimal('0'))
+    paid = sum((_order_paid(db, account_id, cfg, o) for o in orders), Decimal('0'))
     closing = opening + current - paid
     inv_amount = sum((_d(i.amount_with_tax_l1) for i in invs), Decimal('0'))
 
