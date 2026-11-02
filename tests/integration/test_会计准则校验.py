@@ -162,8 +162,6 @@ class TestBalanceSheetEquation:
         resp = client.get("/api/financial-reports/balance-sheet",
                          params={"date": "2026-06-30"},
                          headers=HEADERS)
-        assert resp.status_code in (200, 422), f"资产负债表接口失败: {resp.status_code}"
-        
         assert resp.status_code == 200, f"资产负债表接口失败: {resp.text}"
         data = resp.json()
         # 验证资产类科目存在
@@ -248,8 +246,6 @@ class TestIncomeStatementCalculation:
         resp = client.get("/api/financial-reports/income-statement",
                          params={"start_date": "2026-04-01", "end_date": "2026-06-30"},
                          headers=HEADERS)
-        assert resp.status_code in (200, 422), f"利润表接口失败: {resp.status_code}"
-        
         assert resp.status_code == 200, f"利润表接口失败: {resp.text}"
         data = resp.json()
         # 验证利润表结构（#122 钉键）
@@ -575,19 +571,26 @@ class TestAccountingEquations:
         assert "operating_activities" in resp.json()
 
     def test_accounting_check_endpoints(self, client):
-        """会计校验接口可达性"""
-        endpoints = [
-            "/api/financial-reports/balance-sheet",
-            "/api/financial-reports/income-statement",
-            "/api/tax-report",
-            "/api/income-tax-report",
+        """会计校验接口可达性。
+
+        旧版把 {year, quarter} 一组参数喂给 4 个端点再断言 in (200, 422)：
+        balance-sheet 要 date、income-statement 要 start_date/end_date，
+        这两条永远 422 被宽容断言吞掉——接口从 200 退化成 500 之外的一切
+        都测不出来（#201 假绿清理）。改为逐端点按其真实契约传参并钉 200。
+        """
+        probes = [
+            ("/api/financial-reports/balance-sheet", {"date": "2026-06-30"}),
+            ("/api/financial-reports/income-statement",
+             {"start_date": "2026-04-01", "end_date": "2026-06-30"}),
+            ("/api/tax-report", {"year": 2026, "quarter": 2}),
+            ("/api/income-tax-report", {"year": 2026}),
         ]
-        
-        for endpoint in endpoints:
-            resp = client.get(endpoint,
-                             params={"year": 2026, "quarter": 2},
-                             headers=HEADERS)
-            assert resp.status_code in (200, 422), f"会计校验接口{endpoint}不可访问: {resp.status_code}"
+
+        for endpoint, params in probes:
+            resp = client.get(endpoint, params=params, headers=HEADERS)
+            assert resp.status_code == 200, (
+                f"会计校验接口{endpoint}不可访问: {resp.status_code} {resp.text[:300]}"
+            )
 
 
 # ═══════════════════════════════════════════════════════════════
