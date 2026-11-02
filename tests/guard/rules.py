@@ -4,7 +4,7 @@
 已落地 error 级规则：
     G-01 测试内 print          （tests，含 e2e；#49）
     G-02 time.sleep            （tests）
-    G-03 assert True / 空测试  （tests）
+    G-03 assert True / 空测试 / 断言位于 If 分支内可能空转（#120 H-5）（tests）
     G-04 try/except: pass / suppress(Exception|BaseException)（tests）
     G-05 skip 无 reason / xfail（tests Python 部分 + e2e JS 部分）
     G-06 非单元测试无显式断言  （tests，排除 tests/unit；#50）
@@ -29,7 +29,6 @@
          手写 /(1+税率) 分离公式、乘除结果 quantize 无 rounding（#118 扩展到
          任意乘除）、前端推导公式一律拦截，只准走 utils/price.py 与
          derive-amounts；#117/#118）
-    G-03 增补：断言位于 If 分支内可能空转（#120 H-5）
     G-30 跨文件同名模块级测试（review 级，#120；须登记 allowlist.REVIEW_ACKNOWLEDGED）
     G-31 散写科目字面量（backend 生产，排除 account_codes.py 本体；编码集合从
          account_codes.py 的 CHART_OF_ACCOUNTS 解析；pattern="^(6601|6301)$"
@@ -1300,7 +1299,12 @@ def _detect_g29_py(rel: str, tree: ast.Module):
         # 乘/除结果直接 quantize 且未指定 rounding：默认 ROUND_HALF_EVEN，与真相源
         # HALF_UP 在半分界值漂移（#116 fixed_assets/_intake 真实 bug 形态；#118 扩展
         # 到任意乘除，含成本、分摊、折旧、报表换算）
-        elif (isinstance(node, ast.Call) and _attr_chain(node.func) == "quantize"
+        # 接收者必须先确认是 ast.Attribute 再取 .value：`_attr_chain` 把裸调用
+        # quantize(y) 也还原成 "quantize"，而 ast.Name 没有 .value，直取会 AttributeError
+        # 崩栈（护栏自身缺陷）。裸 quantize(y) 不是乘除结果，语义上不在拦截范围，
+        # 这里只保证不崩，不把它变成命中。
+        elif (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+              and _attr_chain(node.func) == "quantize"
               and not node.keywords
               and isinstance(node.func.value, ast.BinOp)
               and isinstance(node.func.value.op, (ast.Mult, ast.Div))):
@@ -1483,41 +1487,61 @@ class RuleMeta:
     severity: str  # error=阻塞；cleanup=清理期临时允许（见 allowlist）；review=人工
 
 
-RULE_META = {
-    meta.rule_id: meta
-    for meta in (
-        RuleMeta("G-01", "测试内 print", "error"),
-        RuleMeta("G-02", "tests 内 time.sleep", "error"),
-        RuleMeta("G-03", "assert True / 空测试", "error"),
-        RuleMeta("G-04", "try/except: pass / suppress(Exception|BaseException)", "error"),
-        RuleMeta("G-05", "skip 无 reason / xfail（pytest + e2e）", "error"),
-        RuleMeta("G-06", "非单元测试无显式断言", "error"),
-        RuleMeta("G-08", "e2e 固定等待（waitForTimeout/裸 setTimeout/直接赋值别名；test.setTimeout 除外）", "error"),
-        RuleMeta("G-09", "前端测试 console.log/debugger", "error"),
-        RuleMeta("G-10", "backend `== None` / `!= None`", "error"),
-        RuleMeta("G-11", "backend 裸 except:", "error"),
-        RuleMeta("G-12", "eval/exec/os.system/shell=True", "error"),
-        RuleMeta("G-13", "SQL f-string 拼接", "error"),
-        RuleMeta("G-14", "请求处理模块内 print", "error"),
-        RuleMeta("G-15", "业务日期取当前时间", "error"),
-        RuleMeta("G-16", "金额运算用 float", "error"),
-        RuleMeta("G-18", "frontend/src console.log/debugger", "error"),
-        RuleMeta("G-19", "frontend/src innerHTML/v-html", "error"),
-        RuleMeta("G-20", "frontend/tests/e2e debug-*.spec.js", "error"),
-        RuleMeta("G-21", "前端测试 console.log/debug/info/warn/error/trace/assert/table（console 捕获器白名单）", "error"),
-        RuleMeta("G-26", "引擎直读账本当前纳税人类型（engine_finance/engine_tax_check）", "error"),
-        RuleMeta("G-27", "跨文件测试正文完全相同（抽公共辅助或删除重复用例）", "error"),
-        RuleMeta("G-28", "运行期条件跳过（pytest.skip 调用，含别名/from 导入/辅助函数内）", "error"),
-        RuleMeta("G-29", "金额/税额推导唯一入口：手写 /(1+税率)、乘除结果 quantize 无 rounding（#118 扩展到任意乘除）、前端推导公式", "error"),
-        RuleMeta("G-03", "断言位于条件分支内可能空转（#120 H-5 增补）", "error"),
-        RuleMeta("G-30", "跨文件同名模块级测试：近似重复高危信号（review 级，须登记 allowlist.REVIEW_ACKNOWLEDGED）", "review"),
-        RuleMeta("G-31", "backend 散写科目字面量与科目正则候选集，改用 account_codes 命名常量/派生 pattern（#128）", "error"),
-        RuleMeta("G-32", "backend 散写实体类型字符串与实体正则候选集（业务关键子集），改用 EntityType.X.value/派生 pattern（#129）", "error"),
+RULE_META_ENTRIES: tuple[RuleMeta, ...] = (
+    RuleMeta("G-01", "测试内 print", "error"),
+    RuleMeta("G-02", "tests 内 time.sleep", "error"),
+    # 一条 G-03 覆盖三种形态（_detect_g03 的三处 yield 全用 "G-03"）：拆分或重复
+    # 注册会让 dict 推导静默保留最后一条，报出来的描述与实际判据不一致。
+    RuleMeta("G-03", "assert True / 空测试 / 断言位于 If 分支内可能空转（#120 H-5）", "error"),
+    RuleMeta("G-04", "try/except: pass / suppress(Exception|BaseException)", "error"),
+    RuleMeta("G-05", "skip 无 reason / xfail（pytest + e2e）", "error"),
+    RuleMeta("G-06", "非单元测试无显式断言", "error"),
+    RuleMeta("G-08", "e2e 固定等待（waitForTimeout/裸 setTimeout/直接赋值别名；test.setTimeout 除外）", "error"),
+    RuleMeta("G-09", "前端测试 console.log/debugger", "error"),
+    RuleMeta("G-10", "backend `== None` / `!= None`", "error"),
+    RuleMeta("G-11", "backend 裸 except:", "error"),
+    RuleMeta("G-12", "eval/exec/os.system/shell=True", "error"),
+    RuleMeta("G-13", "SQL f-string 拼接", "error"),
+    RuleMeta("G-14", "请求处理模块内 print", "error"),
+    RuleMeta("G-15", "业务日期取当前时间", "error"),
+    RuleMeta("G-16", "金额运算用 float", "error"),
+    RuleMeta("G-18", "frontend/src console.log/debugger", "error"),
+    RuleMeta("G-19", "frontend/src innerHTML/v-html", "error"),
+    RuleMeta("G-20", "frontend/tests/e2e debug-*.spec.js", "error"),
+    RuleMeta("G-21", "前端测试 console.log/debug/info/warn/error/trace/assert/table（console 捕获器白名单）", "error"),
+    RuleMeta("G-26", "引擎直读账本当前纳税人类型（engine_finance/engine_tax_check）", "error"),
+    RuleMeta("G-27", "跨文件测试正文完全相同（抽公共辅助或删除重复用例）", "error"),
+    RuleMeta("G-28", "运行期条件跳过（pytest.skip 调用，含别名/from 导入/辅助函数内）", "error"),
+    RuleMeta("G-29", "金额/税额推导唯一入口：手写 /(1+税率)、乘除结果 quantize 无 rounding（#118 扩展到任意乘除）、前端推导公式", "error"),
+    RuleMeta("G-30", "跨文件同名模块级测试：近似重复高危信号（review 级，须登记 allowlist.REVIEW_ACKNOWLEDGED）", "review"),
+    RuleMeta("G-31", "backend 散写科目字面量与科目正则候选集，改用 account_codes 命名常量/派生 pattern（#128）", "error"),
+    RuleMeta("G-32", "backend 散写实体类型字符串与实体正则候选集（业务关键子集），改用 EntityType.X.value/派生 pattern（#129）", "error"),
     RuleMeta("G-33", "散写枚举集合抄本：≥2 项且全部来自同一 enums.py 集合的 list/tuple/set、校验正则候选集、前端下拉选项（#139）", "error"),
     RuleMeta("G-34", "合法值提示渲染：details 手拼合法值、消息里写死顿号清单抄本、f-string 内插集合常量（#144）", "error"),
     RuleMeta("G-40", "兜底分支：缺值用另一金额真相源字段、推算值或科目常量顶替，改抛 TRUTH_SOURCE_FIELD_MISSING（#173）", "error"),
-    )
-}
+)
+
+
+def _index_rule_meta(entries: tuple[RuleMeta, ...]) -> dict[str, RuleMeta]:
+    """按 rule_id 索引规则元数据；重复注册立刻报错。
+
+    `{meta.rule_id: meta for meta in (...)}` 会把后写的同 ID 静默覆盖前一条，
+    护栏报出来的描述与检测器实际判据脱节，且 dict 建好后再查唯一性永远为真
+    （键已折叠），所以唯一性必须在索引前、在这一步拦住。
+    """
+    index: dict[str, RuleMeta] = {}
+    counts: dict[str, int] = {}
+    for meta in entries:
+        counts[meta.rule_id] = counts.get(meta.rule_id, 0) + 1
+    duplicated = sorted(rule_id for rule_id, count in counts.items() if count > 1)
+    if duplicated:
+        raise ValueError(f"RULE_META_ENTRIES 规则 ID 重复注册（dict 会静默覆盖描述）：{duplicated}")
+    for meta in entries:
+        index[meta.rule_id] = meta
+    return index
+
+
+RULE_META = _index_rule_meta(RULE_META_ENTRIES)
 
 ALL_RULE_IDS = frozenset(RULE_META)
 
@@ -1739,11 +1763,29 @@ def is_scoped_path(rel: str) -> bool:
 # ---------- 扫描入口 ----------
 
 
+class GuardDetectorError(RuntimeError):
+    """护栏检测器自身崩溃（护栏缺陷，不是业务违规）。
+
+    全树扫描时裸 AttributeError 不带文件与规则，定位成本极高，因此这里只补定位
+    信息（规则 ID + 相对路径）后原样上抛，绝不吞成「0 违规」——静默兜底正是
+    G-40 / 开发规范 AP-7.3 要拦的形态；崩栈本身必须让 pytest 与 pre-commit 变红。
+    """
+
+
 def scan_python_source(rel: str, source: str, rule_ids) -> list[Violation]:
     tree = ast.parse(source)
     problems: list[Violation] = []
     for rule_id in rule_ids:
-        problems.extend(PYTHON_DETECTORS[rule_id](rel, tree))
+        try:
+            # list() 显式消费生成器：检测器在 yield 中途崩溃同样要被抓到
+            problems.extend(list(PYTHON_DETECTORS[rule_id](rel, tree)))
+        except GuardDetectorError:
+            raise
+        except Exception as error:  # noqa: BLE001 - 崩溃必须上抛，只补规则与文件定位
+            raise GuardDetectorError(
+                f"护栏检测器 {rule_id} 在 {rel} 上崩溃（护栏自身缺陷，请修检测器，"
+                f"不要豁免或吞异常）：{type(error).__name__}: {error}"
+            ) from error
     return problems
 
 
