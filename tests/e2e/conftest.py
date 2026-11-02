@@ -35,7 +35,8 @@ def ensure_account_identity():
         account = _db.query(Account).first()
         if not account:
             create_account(_db, name="测试账本", code="test", type="company",
-                           initial_effective_date=date(2025, 12, 1))
+                           initial_effective_date=date(2025, 12, 1),
+                           urban_tax_rate_tier="city")
             account = _db.query(Account).first()
         baseline = _db.query(TaxpayerTypeHistory).filter(
             TaxpayerTypeHistory.account_id == account.id,

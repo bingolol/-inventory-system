@@ -46,7 +46,8 @@ async def get_accounting_guide(
     m1 = build_module_basics(db, account_id, start_date, end_date)
     m2 = build_module_vat(db, account_id, start_date, end_date, account)
     m3 = build_module_income_tax(db, account_id, start_date, end_date, profile)
-    m4 = build_module_surcharge(m2["vat_payable_l1"], profile.surcharge_halved_l3)
+    m4 = build_module_surcharge(m2["vat_payable_l1"], profile.surcharge_halved_l3,
+                                profile.urban_tax_rate_tier)
     m5 = build_module_month_close()
     m6 = build_module_expenses()
     m7 = build_module_cogs()

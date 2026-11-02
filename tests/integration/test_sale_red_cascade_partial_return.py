@@ -1,0 +1,287 @@
+"""#181 复现：销售多行红字冲减应收是否等于红字行价税合计之和。
+
+三条路径分别取证：
+
+1. test_multi_line_red_with_lines_writes_off_red_gross
+   多行红字票（带行明细，不同税率、不同行金额）→ 走 commands/orders/_red_cascade.py，
+   逐行取红票行净额/税额/含税，应收应等于 Σ价税合计。
+
+2. test_no_line_red_single_line_after_partial_return_writes_off_red_gross
+   单行蓝票 → 部分退货 → 无行红字更正票（原票只有 1 行，红票自动确认）。
+   这是生产上可真实走通的路径，走 commands/orders/_cascade.py 的 _cascade_sale
+   部分退货分支；该分支把 SaleItem.total_price_l1（不含税行金额）当价税合计贷 1122，
+   且税额分摊分母用含税订单总额，导致应收少冲一个税额。
+
+3. test_no_line_red_multi_line_original_is_blocked_by_review_gate
+   多行蓝票 + 无行红字票：services/red_invoice.prepare_red_invoice 对
+   "原票多行 + 红票无行明细" 一律置 review=pending；而更新红票确认时要求
+   "按原票行补录逐行明细"，冲红又被 pending 拦截。因此多行无行路径当前不可达，
+   只能留作证据，不能当作金额缺陷的可复现入口。
+
+数值约定：unit_price 为不含税单价；行不含税 = quantity × unit_price；税额按税率；
+价税合计 = 不含税 + 税额。
+"""
+import uuid
+from decimal import Decimal
+
+from sqlalchemy import func
+
+from commands.base import dispatch
+from commands.product_commands import AdjustInventory
+from database import SessionLocal, set_maintenance_mode
+from factories import api_create_product
+from helpers import get_account_id
+from models import Invoice
+from models_finance import AccountMove, AccountMoveLine, LedgerAccount
+from test_purchase_invoice_vat import _headers, _switch_to_general
+
+
+def _seed_stock(product_id, quantity=100, unit_cost='50.00'):
+    set_maintenance_mode(True)
+    session = SessionLocal()
+    try:
+        dispatch(AdjustInventory(
+            account_id=get_account_id(), product_id=product_id,
+            quantity=quantity, adjust_date='2026-01-01',
+            reason='测试初始化库存', unit_cost=float(unit_cost),
+        ), session)
+        session.commit()
+    finally:
+        session.close()
+        set_maintenance_mode(False)
+
+
+def _quick_sale_multi_line(client, db, lines, *, invoice_date='2026-06-15',
+                           invoice_type='special'):
+    """lines: [(product_id, quantity, unit_price, tax_rate)]"""
+    items = []
+    total_net = Decimal('0')
+    total_tax = Decimal('0')
+    for product_id, quantity, unit_price, tax_rate in lines:
+        net = (Decimal(str(unit_price)) * quantity).quantize(Decimal('0.01'))
+        tax = (net * Decimal(str(tax_rate))).quantize(Decimal('0.01'))
+        items.append({
+            'product_id': product_id, 'quantity': quantity,
+            'unit_price': str(unit_price), 'tax_rate': str(tax_rate),
+            'tax_amount': str(tax), 'amount_with_tax': str(net + tax),
+        })
+        total_net += net
+        total_tax += tax
+    invoice_no = f'S181-BLUE-{uuid.uuid4().hex[:10]}'
+    response = client.post('/api/invoices/quick', headers=_headers(), json={
+        'invoice_no': invoice_no, 'direction': 'out', 'invoice_type': invoice_type,
+        'amount_with_tax': str(total_net + total_tax),
+        'tax_rate': None, 'tax_amount': str(total_tax),
+        'counterparty_name': '虚构客户', 'seller_name': '本账本',
+        'buyer_name': '虚构客户', 'issue_date': invoice_date,
+        'sale_order_action': 'auto_create',
+        'items': items,
+    })
+    assert response.status_code == 200, response.text
+    db.expire_all()
+    invoice = db.query(Invoice).filter(Invoice.invoice_no == invoice_no).one()
+    return invoice, invoice.related_order_id
+
+
+def _partial_return(client, order_id, items, *, return_date='2026-06-18'):
+    response = client.post(f'/api/sales/{order_id}/return', headers=_headers(), json={
+        'return_date': return_date, 'reason': '部分退货（#181 前置）',
+        'items': [{'product_id': pid, 'quantity': qty} for pid, qty in items]})
+    assert response.status_code == 200, response.text
+
+
+def _multi_line_red_with_lines(client, db, original, rows, *,
+                               change_type='return', change_date='2026-06-20'):
+    """rows: [(原始蓝票行序号, 数量, 净额, 税额, 含税)]，金额为负数票面值。"""
+    original_items = sorted(original.items, key=lambda item: item.id)
+    items = []
+    for index, quantity, net, tax, gross in rows:
+        item = original_items[index]
+        items.append({
+            'product_id': item.product_id,
+            'quantity': quantity,
+            'unit_price': str(item.unit_price_l1),
+            'tax_rate': str(item.tax_rate_l1),
+            'amount_without_tax': str(net),
+            'tax_amount': str(tax),
+            'amount_with_tax': str(gross),
+            'original_invoice_item_id': item.id,
+        })
+    return _post_red(client, db, original, items, change_type=change_type,
+                     change_date=change_date)
+
+
+def _post_red(client, db, original, items, *, change_type='return',
+              change_date='2026-06-20'):
+    net = sum(Decimal(str(it.get('amount_without_tax', '0'))) for it in items)
+    tax = sum(Decimal(str(it.get('tax_amount', '0'))) for it in items)
+    gross = sum(Decimal(str(it.get('amount_with_tax', '0'))) for it in items)
+    invoice_no = f'S181-RED-{uuid.uuid4().hex[:10]}'
+    payload = {
+        'invoice_no': invoice_no,
+        'direction': original.direction, 'invoice_type': original.invoice_type,
+        'amount_with_tax': str(gross), 'amount_without_tax': str(net),
+        'tax_rate': None, 'tax_amount': str(tax),
+        'counterparty_name': original.counterparty_name,
+        'seller_name': original.seller_name or '',
+        'buyer_name': original.buyer_name or '',
+        'issue_date': change_date,
+        'is_normal_invoice': False,
+        'related_original_invoice_id': original.id,
+        'change_type': change_type,
+        'change_date': change_date,
+        'items': items,
+    }
+    # 带行明细的红票必须走 quick 入口（/api/invoices 的创建口径不接受行明细）
+    response = client.post('/api/invoices/quick', headers=_headers(), json=payload)
+    assert response.status_code == 200, response.text
+    red_id = response.json()['data']['id']
+    db.expire_all()
+    return db.get(Invoice, red_id)
+
+
+def _no_line_red_correction(client, db, original, *, net, tax, gross,
+                            issue_date='2026-06-20'):
+    invoice_no = f'S181-RED-{uuid.uuid4().hex[:10]}'
+    response = client.post('/api/invoices', headers=_headers(), json={
+        'invoice_no': invoice_no,
+        'direction': original.direction, 'invoice_type': original.invoice_type,
+        'amount_without_tax': str(-net), 'tax_amount': str(-tax),
+        'amount_with_tax': str(-gross), 'tax_rate': None,
+        'counterparty_name': original.counterparty_name,
+        'seller_name': original.seller_name or '',
+        'buyer_name': original.buyer_name or '',
+        'issue_date': issue_date,
+        'is_normal_invoice': False,
+        'related_original_invoice_id': original.id,
+        'change_type': 'correction',
+    })
+    assert response.status_code == 200, response.text
+    red_id = response.json()['data']['id']
+    db.expire_all()
+    return db.get(Invoice, red_id)
+
+
+def _reverse(client, original_id, red_id):
+    return client.post(
+        f'/api/invoices/{original_id}/reverse',
+        json={'red_invoice_id': red_id, 'reason': '剩余部分红冲'},
+        headers=_headers())
+
+
+def _max_move_id(db):
+    return db.query(func.max(AccountMove.id)).scalar() or 0
+
+
+def _sale_return_moves_after(db, move_id):
+    return db.query(AccountMove).filter(
+        AccountMove.source_model == 'sale_return',
+        AccountMove.id > move_id,
+    ).all()
+
+
+def _move_amounts(db, move):
+    rows = db.query(
+        LedgerAccount.code, AccountMoveLine.debit_l2, AccountMoveLine.credit_l2,
+    ).join(AccountMoveLine, AccountMoveLine.ledger_account_id == LedgerAccount.id).filter(
+        AccountMoveLine.move_id == move.id).all()
+    return {code: (Decimal(str(debit or 0)), Decimal(str(credit or 0)))
+            for code, debit, credit in rows}
+
+
+def _only_move(db, before):
+    moves = _sale_return_moves_after(db, before)
+    assert len(moves) == 1, [(m.id, m.source_model, m.source_id) for m in moves]
+    return moves[0]
+
+
+def test_multi_line_red_with_lines_writes_off_red_gross(client, db):
+    """路径一：多行红字票带行明细，应收冲减 = 各行价税合计之和。"""
+    _switch_to_general(client)
+    product_a, _ = api_create_product(client, _headers())
+    product_b, _ = api_create_product(client, _headers())
+    product_c, _ = api_create_product(client, _headers())
+    for pid in (product_a, product_b, product_c):
+        _seed_stock(pid)
+
+    blue, _ = _quick_sale_multi_line(client, db, [
+        (product_a, 3, '100.00', '0.13'),   # 300.00 / 39.00 / 339.00
+        (product_b, 2, '80.00', '0.06'),    # 160.00 /  9.60 / 169.60
+        (product_c, 4, '25.00', '0.09'),    # 100.00 /  9.00 / 109.00
+    ])
+    assert blue.amount_with_tax_l1 == Decimal('617.60'), blue.amount_with_tax_l1
+
+    red = _multi_line_red_with_lines(client, db, blue, [
+        (0, 1, '-100.00', '-13.00', '-113.00'),
+        (1, 1, '-80.00', '-4.80', '-84.80'),
+        (2, 2, '-50.00', '-4.50', '-54.50'),
+    ])
+    assert red.review_status_l1 == 'confirmed', red.review_status_l1
+
+    before = _max_move_id(db)
+    response = _reverse(client, blue.id, red.id)
+    assert response.status_code == 200, response.text
+    db.expire_all()
+
+    move = _only_move(db, before)
+    amounts = _move_amounts(db, move)
+
+    assert amounts['1122'] == (Decimal('0'), Decimal('252.30')), amounts['1122']
+    assert amounts['6001'] == (Decimal('230.00'), Decimal('0')), amounts['6001']
+    assert amounts['222101'] == (Decimal('22.30'), Decimal('0')), amounts['222101']
+
+
+def test_no_line_red_single_line_after_partial_return_writes_off_red_gross(client, db):
+    """路径二（生产可达）：单行蓝票部分退货后无行红字更正，应收必须冲价税合计 226。"""
+    _switch_to_general(client)
+    product_a, _ = api_create_product(client, _headers())
+    _seed_stock(product_a)
+
+    blue, order_id = _quick_sale_multi_line(client, db, [
+        (product_a, 3, '100.00', '0.13'),   # 300.00 / 39.00 / 339.00
+    ])
+    _partial_return(client, order_id, [(product_a, 1)])
+
+    red = _no_line_red_correction(
+        client, db, blue,
+        net=Decimal('200.00'), tax=Decimal('26.00'), gross=Decimal('226.00'))
+    assert red.review_status_l1 == 'confirmed', red.review_status_l1
+
+    before = _max_move_id(db)
+    response = _reverse(client, blue.id, red.id)
+    assert response.status_code == 200, response.text
+    db.expire_all()
+
+    move = _only_move(db, before)
+    amounts = _move_amounts(db, move)
+
+    assert amounts['1122'] == (Decimal('0'), Decimal('226.00')), amounts['1122']
+    assert amounts['6001'] == (Decimal('200.00'), Decimal('0')), amounts['6001']
+    assert amounts['222101'] == (Decimal('26.00'), Decimal('0')), amounts['222101']
+    assert move.date_l1 == red.booked_date_l1, (
+        f'无行级联日期应取 booked_date={red.booked_date_l1}，实际 {move.date_l1}')
+
+
+def test_no_line_red_multi_line_original_is_blocked_by_review_gate(client, db):
+    """路径三：多行原票 + 无行红字票被审核门禁拦住，当前不可达（证据）。"""
+    _switch_to_general(client)
+    product_a, _ = api_create_product(client, _headers())
+    product_b, _ = api_create_product(client, _headers())
+    for pid in (product_a, product_b):
+        _seed_stock(pid)
+
+    blue, order_id = _quick_sale_multi_line(client, db, [
+        (product_a, 3, '100.00', '0.13'),
+        (product_b, 2, '80.00', '0.06'),
+    ])
+    _partial_return(client, order_id, [(product_a, 1)])
+
+    red = _no_line_red_correction(
+        client, db, blue,
+        net=Decimal('260.00'), tax=Decimal('30.80'), gross=Decimal('290.80'))
+    assert red.review_status_l1 == 'pending', red.review_status_l1
+    assert '多行' in (red.review_reason_l1 or ''), red.review_reason_l1
+
+    response = _reverse(client, blue.id, red.id)
+    assert response.status_code in (400, 409, 422), response.text
+    assert response.json()['error']['code'] == 'RED_INVOICE_REVIEW_REQUIRED', response.text

@@ -16,7 +16,8 @@ def bootstrap_init(db: Session = Depends(get_db)):
     if existing:
         return {"status": "already", "account_id": existing.id}
 
-    account = Account(name="公司账本", type="company", code="company", taxpayer_type_l3="small_scale")
+    account = Account(name="公司账本", type="company", code="company", taxpayer_type_l3="small_scale",
+                      urban_tax_rate_tier_l3="city")
     db.add(account)
     db.flush()
     record_initial_history(db, account, account.taxpayer_type_l3)

@@ -9,6 +9,8 @@ from datetime import date
 from decimal import Decimal
 from typing import Optional
 
+from enums import UrbanTaxRateTier
+from errors import BusinessError, ErrorCode
 from policy.vat_facts import PolicyFact, PolicyExpiredError
 
 
@@ -18,7 +20,7 @@ URBAN_CONSTRUCTION_TAX_RATE_CITY = PolicyFact(
     value=Decimal("0.07"),
     effective_from=date(2021, 9, 1),
     effective_to=date(2099, 12, 31),
-    legal_basis="《城市维护建设税法》第二条第一档",
+    legal_basis="《城市维护建设税法》第四条第一档",
     note="市区城建税率 7%"
 )
 
@@ -26,7 +28,7 @@ URBAN_CONSTRUCTION_TAX_RATE_COUNTY = PolicyFact(
     value=Decimal("0.05"),
     effective_from=date(2021, 9, 1),
     effective_to=date(2099, 12, 31),
-    legal_basis="《城市维护建设税法》第二条第二档",
+    legal_basis="《城市维护建设税法》第四条第二档",
     note="县城、建制镇城建税率 5%"
 )
 
@@ -34,7 +36,7 @@ URBAN_CONSTRUCTION_TAX_RATE_OTHER = PolicyFact(
     value=Decimal("0.01"),
     effective_from=date(2021, 9, 1),
     effective_to=date(2099, 12, 31),
-    legal_basis="《城市维护建设税法》第二条第三档",
+    legal_basis="《城市维护建设税法》第四条第三档",
     note="其他地区城建税率 1%"
 )
 
@@ -92,13 +94,27 @@ SURCHARGE_HALVING_FACTOR = PolicyFact(
 )
 
 
-# ═══════════════ 合计税率 ═══════════════
+# ═══════════════ 档次 → 税率（全树唯一映射）═══════════════
 
-SURCHARGE_TOTAL_RATE = (
-    URBAN_CONSTRUCTION_TAX_RATE_CITY.value
-    + EDUCATION_SURCHARGE_RATE.value
-    + LOCAL_EDUCATION_SURCHARGE_RATE.value
-)
+URBAN_CONSTRUCTION_TAX_RATE_BY_TIER = {
+    UrbanTaxRateTier.CITY: URBAN_CONSTRUCTION_TAX_RATE_CITY,
+    UrbanTaxRateTier.COUNTY: URBAN_CONSTRUCTION_TAX_RATE_COUNTY,
+    UrbanTaxRateTier.OTHER: URBAN_CONSTRUCTION_TAX_RATE_OTHER,
+}
+
+
+def urban_construction_rate_fact(tier: str) -> PolicyFact:
+    """账本城建税档次 → 税率事实；全树只有这一处做 tier→税率 映射。
+
+    档次缺失或非法直接报错，不按市区 7% 现算兜底。
+    """
+    fact = URBAN_CONSTRUCTION_TAX_RATE_BY_TIER.get(tier)
+    if fact is None:
+        raise BusinessError(
+            code=ErrorCode.TRUTH_SOURCE_FIELD_MISSING,
+            data={"field": "Account.urban_tax_rate_tier_l3", "value": tier},
+        )
+    return fact
 
 
 @dataclass(frozen=True)
@@ -114,17 +130,18 @@ class SurchargeFacts:
 
 def load_surcharge_facts(
     ref_date: Optional[date] = None,
-    urban_rate: Optional[PolicyFact] = None,
+    *,
+    urban_tier: str,
 ) -> SurchargeFacts:
     """加载某一时点有效的附加税政策。
 
     Args:
         ref_date: 参考日期，默认今天。
-        urban_rate: 城建税档次，默认使用市区 7%。
-                    传入 URBAN_CONSTRUCTION_TAX_RATE_COUNTY / _OTHER 可切换档次。
+        urban_tier: 账本城建税档次（city / county / other），来自 Account 配置。
+                    必填；缺值或非法直接报错，不默认市区 7%。
     """
     ref = ref_date or date.today()
-    urban_fact = urban_rate or URBAN_CONSTRUCTION_TAX_RATE_CITY
+    urban_fact = urban_construction_rate_fact(urban_tier)
 
     facts = [
         ("URBAN_CONSTRUCTION_TAX_RATE", urban_fact),
