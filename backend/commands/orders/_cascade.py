@@ -5,7 +5,7 @@ resolve_reversal 通过策略注册表分发，新增级联类型无需修改 di
 """
 
 import time as _time
-from decimal import Decimal, ROUND_HALF_UP
+from decimal import Decimal
 from typing import Any, Callable, Dict, List
 
 import models
@@ -24,6 +24,17 @@ from sqlalchemy import func as sqlfunc
 
 CascadeStrategy = Callable[[Any, int, str, Any, Any, str], List[str]]
 _reversal_strategies: Dict[str, CascadeStrategy] = {}
+
+
+def _required_red_amount(red_invoice, field: str) -> Decimal:
+    """取无行红票票面金额（绝对值）；字段缺失直接报错，不做推算兜底。"""
+    value = getattr(red_invoice, field, None)
+    if value is None:
+        raise BusinessError(
+            code=ErrorCode.TRUTH_SOURCE_FIELD_MISSING,
+            data={"field": f"Invoice.{field}", "invoice_no": red_invoice.invoice_no},
+        )
+    return abs(to_decimal(value))
 
 
 def register_cascade_strategy(related_type: str) -> Callable[[CascadeStrategy], CascadeStrategy]:
@@ -125,10 +136,7 @@ def _cascade_sale(db, account_id, operator, invoice, red_invoice, reason) -> Lis
                 from finance_integration import post_journal as _pj
                 account = db.query(models.Account).filter(models.Account.id == account_id).first()
                 taxpayer_type = resolve_identity_record(
-                    db, account, red_invoice.issue_date_l1)["taxpayer_type_l3"]
-                total_wt_ret = Decimal("0")
-                total_wot_ret = Decimal("0")
-                tax_ret = Decimal("0")
+                    db, account, red_invoice.booked_date_l1)["taxpayer_type_l3"]
                 cost_ret = Decimal("0")
                 eng_inv = InventoryEngine(db)
                 red_return_id = int(_time.time() * 1000)
@@ -153,33 +161,22 @@ def _cascade_sale(db, account_id, operator, invoice, red_invoice, reason) -> Lis
                             operator=operator, source_id_override=red_return_id,
                         )
                         cost_ret += line_amount_from(rem_qty, uc)
-                    line_total = to_decimal(item.total_price_l1)
-                    denom = to_decimal(item.quantity_l1)
-                    if denom <= 0:
-                        raise BusinessError(code=ErrorCode.VALIDATION_ERROR,
-                            data={"details": "冲红时商品数量为0或负数", "product_id": item.product_id})
-                    ratio = to_decimal(rem_qty) / denom
-                    rev_ret = line_total * ratio
-                    total_wt_ret += rev_ret
-                total_wt_ret = total_wt_ret.quantize(Q2)
-                order_tax = Decimal(str(sale_order.tax_amount_l1 or 0))
-                order_total = Decimal(str(sale_order.total_price_l1 or 0))
-                if order_tax and order_total and order_total != Decimal('0'):
-                    cascade_ratio = total_wt_ret / order_total
-                    cascade_tax = (order_tax * cascade_ratio).quantize(Q2, rounding=ROUND_HALF_UP)
-                else:
-                    cascade_tax = Decimal('0')
-                cascade_wot = (total_wt_ret - cascade_tax).quantize(Q2)
+                # 冲减金额唯一真相源：无行红票票面三金额。
+                # 不能用 SaleItem.total_price_l1 推算——那是行不含税额，不是价税合计；
+                # 也不能拿含税订单总额当分摊分母（分子不含税、分母含税会少冲一个税额）。
+                total_with_tax_ret = _required_red_amount(red_invoice, "amount_with_tax_l1")
+                total_without_tax_ret = _required_red_amount(red_invoice, "amount_without_tax_l1")
+                tax_ret = _required_red_amount(red_invoice, "tax_amount_l1")
                 _pj(db, account_id, "sale_return", {
                     "partner_id": sale_order.customer_id or 0,
-                    "total_with_tax": total_wt_ret,
-                    "total_without_tax": cascade_wot,
-                    "tax_amount": cascade_tax,
+                    "total_with_tax": total_with_tax_ret,
+                    "total_without_tax": total_without_tax_ret,
+                    "tax_amount": tax_ret,
                     "cost_return": cost_ret.quantize(Q2),
                     "taxpayer_type": taxpayer_type,
                     "source_model": "sale_return",
                     "source_id": red_return_id,
-                    "date": red_invoice.issue_date_l1,
+                    "date": red_invoice.booked_date_l1,
                 })
                 lines.append(f"冲红剩余销售部分({len(remaining_items)}项，已扣减部分退货)")
             else:
