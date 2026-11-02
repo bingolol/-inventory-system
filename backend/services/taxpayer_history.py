@@ -265,11 +265,8 @@ def record_type_change(db: Session, account, new_type: str, *,
                         confirmed_at=datetime.now())
     db.add(row)
     db.flush()
-    try:
-        current = resolve_identity_record(db, account, date.today())
-        account.taxpayer_type_l3 = current["taxpayer_type_l3"]
-    except BusinessError:
-        account.taxpayer_type_l3 = new_type
+    current = resolve_identity_record(db, account, date.today())
+    account.taxpayer_type_l3 = current["taxpayer_type_l3"]
     db.flush()
     return row
 

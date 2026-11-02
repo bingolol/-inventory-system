@@ -53,6 +53,7 @@ def test_red_return_without_line_gross_is_rejected(db):
     with pytest.raises(BusinessError) as excinfo:
         AccountingEngine().purchase_original_line_cost(
             movement_cost=None,
+            movement_present=False,
             line_net=Decimal("100.00"),
             line_gross=None,
             header_gross=None,

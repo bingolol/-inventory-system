@@ -267,6 +267,22 @@ class TestInitialHistory:
         assert resolve_identity_record(
             db, account, date(2026, 10, 30))["taxpayer_type_l3"] == "general"
 
+    def test_backdated_change_does_not_guess_when_current_identity_unconfirmed(self, db):
+        """当前身份解析失败时不得直接用新类型覆盖账本类型（S3 去兜底）。"""
+        account, _, change = _switch_account(db)
+        change.confirmation_status = "unconfirmed"
+        change.confirmed_at = None
+        db.flush()
+
+        with pytest.raises(BusinessError) as failure:
+            record_type_change(
+                db, account, "small_scale",
+                effective_date=date(2026, 6, 10), basis="补录六月上旬")
+
+        assert failure.value.code is ErrorCode.TAXPAYER_IDENTITY_UNCONFIRMED
+        assert failure.value.data["reason"] == "unconfirmed"
+        assert account.taxpayer_type_l3 == "general"
+
     def test_initial_history_requires_explicit_type(self, db):
         account = _account(db, taxpayer_type="")
         with pytest.raises(BusinessError) as failure:

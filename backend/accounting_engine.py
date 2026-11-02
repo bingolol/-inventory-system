@@ -388,6 +388,7 @@ class AccountingEngine:
         self,
         *,
         movement_cost,
+        movement_present: bool,
         line_net,
         line_gross,
         header_gross,
@@ -399,13 +400,21 @@ class AccountingEngine:
 
         取数顺序（不可同时兼容其他写法）：
         1. 原入库 StockMove.total_cost_l2：已过账的实际成本，库存冲回与凭证同源；
-        2. 可抵扣：票面行不含税金额；
-        3. 不可抵扣：票面行含税金额；
-        4. 不可抵扣单行票：整票价税合计（口径11 特许，与采购入账
+        1b. 流水存在但成本为空：拒绝（历史脏数据不得改用票面金额顶替）；
+        2. 无流水、可抵扣：票面行不含税金额；
+        3. 无流水、不可抵扣：票面行含税金额；
+        4. 无流水、不可抵扣单行票：整票价税合计（口径11 特许，与采购入账
            `FinanceEngine._non_deductible_purchase_costs` 一致）；
         5. 其余缺值一律拒绝，不得改用另一金额字段顶替（AP-7.3 / G-40）。
         """
-        if movement_cost is not None:
+        if movement_present:
+            if movement_cost is None:
+                raise BusinessError(
+                    code=ErrorCode.TRUTH_SOURCE_FIELD_MISSING,
+                    data={"field": "StockMove.total_cost_l2",
+                          "field_label": "采购入库流水成本",
+                          "product_id": product_id},
+                )
             return _d(movement_cost).copy_abs().quantize(Q2, rounding=ROUND_HALF_UP)
         if enable_vat_deduction:
             return _d(line_net).copy_abs().quantize(Q2, rounding=ROUND_HALF_UP)

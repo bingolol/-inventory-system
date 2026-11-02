@@ -4,7 +4,7 @@ from decimal import Decimal
 import models
 from accounting_engine import DOUBLE_DECLINING_FACTOR, MONTHS_PER_YEAR
 from policy.defaults import DEFAULT_SALVAGE_RATE, DEFAULT_SURCHARGE_HALVED_L3
-from utils.price import MONEY_QUANT, TAX_RATE_QUANT
+from utils.price import MONEY_QUANT, TAX_RATE_QUANT, WAN_YUAN_QUANT
 
 
 def test_money_quant_is_six_places():
@@ -13,6 +13,11 @@ def test_money_quant_is_six_places():
 
 def test_tax_rate_quant_is_four_places():
     assert TAX_RATE_QUANT == Decimal("0.0001")
+
+
+def test_wan_yuan_quant_is_one_yuan_in_ten_thousand():
+    assert WAN_YUAN_QUANT == Decimal("0.0001")
+    assert WAN_YUAN_QUANT is not TAX_RATE_QUANT
 
 
 def test_double_declining_factor():

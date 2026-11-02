@@ -25,11 +25,11 @@ from services.report_identity import report_fingerprint
 from services.report_versions import current_report, load_version
 from services.todo_decisions import append_decision, current_revision
 from utils import Q2, _d
-from utils.price import MONEY_TOLERANCE, TAX_RATE_QUANT
+from utils.price import MONEY_TOLERANCE, WAN_YUAN_QUANT
 
 SOURCE_VALUES = {'external_tax_page', 'internal_check', 'user_note'}
 CATEGORY_VALUES = {'pending_confirm', 'must_fix', 'verify', 'explainable'}
-UNIT_QUANT = {'元': Decimal('0.01'), '万元': TAX_RATE_QUANT}
+UNIT_QUANT = {'元': Decimal('0.01'), '万元': WAN_YUAN_QUANT}
 STATEMENTS = ('balance_sheet', 'income_statement', 'cash_flow_statement')
 STATEMENT_LABELS = {
     'balance_sheet': '资产负债表（会小企01表）',

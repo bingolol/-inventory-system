@@ -25,6 +25,7 @@ from services.report_trace import build_number_trace
 from services.report_versions import current_report
 from tests.factories import ensure_default_account
 from utils import _d
+from utils.price import WAN_YUAN_QUANT
 
 
 ANCHOR = 'monthly:2026-09-01:2026-09-30'
@@ -148,6 +149,7 @@ class TestAmountNormalization:
         assert report_contract.normalize_amount('1,000.00', '元') == Decimal('1000.00')
         assert report_contract.normalize_amount('1', '元') == Decimal('1.00')
         assert report_contract.normalize_amount('1.0', '万元') == Decimal('1.0000')
+        assert report_contract.UNIT_QUANT['万元'] is WAN_YUAN_QUANT
         assert report_contract.normalize_amount(None, '元') is None
         assert report_contract.normalize_amount('', '元') is None
 

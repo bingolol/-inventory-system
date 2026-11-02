@@ -13,6 +13,8 @@
 import uuid
 from decimal import Decimal
 
+from sqlalchemy import text
+
 from factories import api_create_product
 from helpers import get_account_id, make_headers
 from models import Inventory, Invoice, PurchaseOrder, StockMove
@@ -225,6 +227,50 @@ class TestOrdinaryInvoiceCannotDeduct:
         ).one()
         assert inventory.quantity_l4 == 0
         assert inventory.total_value_l4 == Decimal("0")
+
+    def test_return_rejects_null_original_stock_move_cost(self, client, db):
+        """原入库流水存在但成本为空：拒绝退货，不得改用票面金额顶替。"""
+        _switch_to_general(client)
+        product_id, _ = api_create_product(client, _headers())
+
+        data = _quick_purchase(
+            client, product_id, invoice_type="ordinary", tax_rate="0.01",
+            amount_with_tax="101.00", tax_amount="1.00", unit_price="100.00",
+            payment_method="company",
+        )
+        order_id = data["related_order_id"]
+
+        move = db.query(StockMove).filter(
+            StockMove.source_type == "purchase_order",
+            StockMove.source_id == order_id,
+            StockMove.product_id == product_id,
+            StockMove.quantity_l1 > 0,
+        ).one()
+        # 模拟历史脏数据：临时摘掉真相源触发器、绕过 ORM 禁改护栏直接写库
+        import database
+        from migrations import immutable_triggers
+
+        try:
+            db.execute(text("DROP TRIGGER IF EXISTS trg_immutable_stock_moves"))
+            db.execute(text("UPDATE stock_moves SET total_cost_l2 = NULL WHERE id = :id"),
+                       {"id": move.id})
+            db.commit()
+        finally:
+            immutable_triggers.run(database._engine)
+        db.expire_all()
+
+        before_moves = db.query(AccountMove).count()
+
+        response = client.post(f"/api/purchases/{order_id}/return", json={
+            "return_date": "2026-06-20",
+            "reason": "虚构退货",
+            "items": [{"product_id": product_id, "quantity": 1}],
+        }, headers=_headers())
+        assert response.status_code == 422, response.text
+        assert "TRUTH_SOURCE_FIELD_MISSING" in response.text
+
+        db.expire_all()
+        assert db.query(AccountMove).count() == before_moves
 
 
 class TestSpecialInvoiceDeductionBoundaries:

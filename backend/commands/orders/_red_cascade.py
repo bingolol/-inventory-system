@@ -134,6 +134,7 @@ def _cascade_purchase(db, account_id, operator, invoice, red_invoice):
             db, account_id, order.id, order_item.product_id)
         original_cost = _accounting.purchase_original_line_cost(
             movement_cost=(original_move.total_cost_l2 if original_move else None),
+            movement_present=original_move is not None,
             line_net=order_item.total_price_l1,
             line_gross=order_item.amount_with_tax_l1,
             header_gross=order.total_price_l1,

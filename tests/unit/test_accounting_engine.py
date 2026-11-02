@@ -15,6 +15,7 @@ from decimal import Decimal
 from datetime import datetime, date
 
 from accounting_engine import AccountingEngine, InvoiceAmounts, AccountingError, AccountingErrorCode
+from errors import BusinessError, ErrorCode
 
 
 @pytest.fixture
@@ -179,6 +180,7 @@ def test_purchase_original_line_cost_prefers_stock_move(engine):
     """有原入库流水时，原行成本 = 该流水实际入账成本（不管抵扣态）。"""
     assert engine.purchase_original_line_cost(
         movement_cost=Decimal('123.45'),
+        movement_present=True,
         line_net=Decimal('100.00'),
         line_gross=Decimal('113.00'),
         header_gross=Decimal('226.00'),
@@ -188,10 +190,28 @@ def test_purchase_original_line_cost_prefers_stock_move(engine):
     ) == Decimal('123.45')
 
 
+def test_purchase_original_line_cost_rejects_null_stock_move_cost(engine):
+    """流水存在但成本为空：拒绝，不得改用票面金额顶替（S1 兜底禁令）。"""
+    with pytest.raises(BusinessError) as exc_info:
+        engine.purchase_original_line_cost(
+            movement_cost=None,
+            movement_present=True,
+            line_net=Decimal('100.00'),
+            line_gross=Decimal('113.00'),
+            header_gross=Decimal('226.00'),
+            line_count=2,
+            enable_vat_deduction=True,
+            product_id=1,
+        )
+    assert exc_info.value.code == ErrorCode.TRUTH_SOURCE_FIELD_MISSING
+    assert exc_info.value.data["field"] == "StockMove.total_cost_l2"
+
+
 def test_purchase_original_line_cost_deductible_uses_line_net(engine):
     """无流水、可抵扣：原行成本 = 票面行不含税金额。"""
     assert engine.purchase_original_line_cost(
         movement_cost=None,
+        movement_present=False,
         line_net=Decimal('100.00'),
         line_gross=Decimal('13.00'),
         header_gross=Decimal('113.00'),
@@ -205,6 +225,7 @@ def test_purchase_original_line_cost_non_deductible_uses_line_gross(engine):
     """无流水、不可抵扣：原行成本 = 票面行含税金额。"""
     assert engine.purchase_original_line_cost(
         movement_cost=None,
+        movement_present=False,
         line_net=Decimal('100.00'),
         line_gross=Decimal('113.00'),
         header_gross=Decimal('226.00'),
@@ -218,6 +239,7 @@ def test_purchase_original_line_cost_single_line_uses_header_gross(engine):
     """无流水、不可抵扣、单行票：沿用整票价税合计（口径11 特许）。"""
     assert engine.purchase_original_line_cost(
         movement_cost=None,
+        movement_present=False,
         line_net=Decimal('100.00'),
         line_gross=None,
         header_gross=Decimal('113.00'),
