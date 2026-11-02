@@ -29,6 +29,7 @@ from commands.orders import (
 # BR-27: tax_amount 为外部输入，发票税额不再内部推导
 
 from utils import _d, Q2
+from utils.period import quarter_bounds
 from utils.price import (
     split_amounts,
     tax_from_rate,
@@ -131,13 +132,7 @@ async def get_invoices(
     if year:
         if quarter:
             # 计算季度起止日期
-            start_month = (quarter - 1) * 3 + 1
-            end_month = quarter * 3
-            start_date = datetime(year, start_month, 1)
-            if quarter == 4:
-                end_date = datetime(year + 1, 1, 1)
-            else:
-                end_date = datetime(year, end_month + 1, 1)
+            start_date, end_date = quarter_bounds(year, quarter)
             query = query.filter(Invoice.issue_date_l1 >= start_date, Invoice.issue_date_l1 < end_date)
         else:
             # 筛选全年

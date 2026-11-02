@@ -532,20 +532,15 @@ def _cascade_fix(db: Session, account_id: int, period: str) -> dict:
     因为 PeriodCloseEngine 和所得税 source_id 都使用月度 period 格式。
     附加税凭证日期 = 季度末月末日，所以只需重跑季度末月的 period_close。
     """
-    from datetime import datetime
-    from calendar import monthrange
     from models_finance import AccountMove
+    from utils.period import month_period_of, parse_period, parse_quarter, quarter_end_date
 
     # 季度 period → 月度 period（取季度末月）
     if "Q" in period:
-        year = int(period[:4])
-        q = int(period.split("-Q")[1])
-        end_month = q * 3
-        monthly_period = f"{year}-{end_month:02d}"
+        year, q = parse_quarter(period)
+        monthly_period = month_period_of(quarter_end_date(year, q))
     else:
         monthly_period = period
-
-    from utils.period import parse_period
     period_start, close_dt = parse_period(monthly_period)
     result = {"period_close_rerun": False, "income_tax_adjusted": 0}
 

@@ -9,6 +9,7 @@ from database import get_db
 from models import Account
 from account_dep import get_account_id
 from utils import _d
+from utils.period import quarter_label
 from errors import BusinessError, ErrorCode
 from policy.entity_profile import build_profile
 from services.taxpayer_history import resolve_identity_for_period
@@ -66,7 +67,7 @@ async def get_accounting_guide(
             "surcharge_halved_l3": profile.surcharge_halved_l3,
         },
         "period": {
-            "year": year, "quarter": quarter, "label": f"{year}年第{quarter}季度",
+            "year": year, "quarter": quarter, "label": quarter_label(year, quarter),
             "start": start_date.strftime("%Y-%m-%d"),
             "end": (end_date - timedelta(days=1)).strftime("%Y-%m-%d"),
         },

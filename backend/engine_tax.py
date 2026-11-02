@@ -17,7 +17,8 @@ from models_finance import Ledger, AccountMove
 from finance_integration import post_journal
 from services.taxpayer_history import identity_segments, resolve_identity_record
 from utils import _d, Q2
-from utils.period import parse_period, period_hash, quarter_bounds
+from utils.period import (is_quarter_end_month, parse_period, period_hash, quarter_bounds,
+                          quarter_of_date)
 from crud.finance._snapshot import LedgerSnapshot
 from crud.finance.tax_declarations import aggregate_vat_invoices
 from lineage import reads, TIER_L3
@@ -59,7 +60,7 @@ class TaxAccrualEngine:
         result_lines = []
 
         # ── VAT 计算（按身份段切窗，逐段用各自身份汇总后相加）──
-        quarter = (period_start.month - 1) // 3 + 1
+        quarter = quarter_of_date(period_start)
         quarter_start, quarter_end_exclusive = quarter_bounds(period_start.year, quarter)
         quarter_to_date_end = min(quarter_end_exclusive, close_dt + timedelta(seconds=1))
         month_end_exclusive = close_dt + timedelta(seconds=1)
@@ -208,7 +209,7 @@ class TaxAccrualEngine:
             ref_date=first_start.date(),
         )
 
-        if period_start.month in (3, 6, 9, 12):
+        if is_quarter_end_month(period_start.month):
             exemption_closed = sn.move_exists(EntityType.VAT_EXEMPTION.value, period_start, close_dt)
             if not exemption_closed and not vat_result.is_at_or_above_threshold:
                 # 只转出普票实际入账税额，且不超过普票收入×1%，防止科目穿负

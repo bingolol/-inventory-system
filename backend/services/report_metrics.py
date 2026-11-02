@@ -1,6 +1,5 @@
 """固定报表版本的季度资产及四类所得税金额对照，不推定纳税资格。"""
-import calendar
-from datetime import datetime
+from datetime import date, datetime, time
 from decimal import Decimal, ROUND_HALF_UP
 from sqlalchemy.orm import Session
 
@@ -8,6 +7,7 @@ from crud.finance._snapshot import LedgerSnapshot
 from reports.engine import ReportEngine
 from reports.definitions.balance_sheet import BALANCE_SHEET
 from utils import _d, Q2, end_of_day
+from utils.period import quarter_end_date, quarter_of_date, quarter_start_date
 
 
 def asset_quarter_metrics(db: Session, account_id: int, report_end: str) -> list[dict]:
@@ -15,9 +15,8 @@ def asset_quarter_metrics(db: Session, account_id: int, report_end: str) -> list
     end = datetime.strptime(report_end, '%Y-%m-%d')
     rows = []
     for quarter in range(1, 5):
-        start = datetime(end.year, quarter * 3 - 2, 1)
-        month = quarter * 3
-        close = datetime(end.year, month, calendar.monthrange(end.year, month)[1])
+        start = datetime.combine(quarter_start_date(end.year, quarter), time.min)
+        close = datetime.combine(quarter_end_date(end.year, quarter), time.min)
         if close > end:
             continue
         opening = LedgerSnapshot(db, account_id, bs_cutoff=start, opening_at=start)
@@ -67,7 +66,7 @@ def review_history_rows(version_snapshot: dict, current: dict, review: dict) -> 
 
 def metric_comparison(snapshot: dict, current: dict, review: dict, paid: str | None) -> dict:
     """逐季、逐口径返回依据及差额，缺属期映射时不伪造账面预缴数。"""
-    required = list(range(1, (int(snapshot['period_end'][5:7]) - 1) // 3 + 2))
+    required = list(range(1, quarter_of_date(date.fromisoformat(snapshot['period_end'])) + 1))
     declared = {row['quarter']: row for row in review.get('asset_quarters', [])}
     saved = {row['quarter']: row for row in snapshot.get('asset_quarters', [])}
     now = {row['quarter']: row for row in current.get('asset_quarters', [])}

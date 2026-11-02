@@ -10,7 +10,8 @@ from enums import (InvoiceDirection, InvoiceType,
                    CertificationStatus, TaxpayerType)
 from services.taxpayer_history import identity_segments, resolve_identity_record
 from utils import _d, Q2
-from utils.period import month_period_to_quarter, period_end_date, quarter_bounds
+from utils.period import (month_period_to_quarter, period_end_date, quarter_bounds,
+                          quarter_period)
 from errors import BusinessError, ErrorCode
 from accounting_engine import AccountingEngine
 from policy.entity_profile import load_account_with_profile, load_profile, build_profile
@@ -294,10 +295,6 @@ def aggregate_vat_invoices(db: Session, account_id: int, start_date: datetime, e
     return merged
 
 
-def _quarter_period(year: int, quarter: int) -> str:
-    return f"{year}-Q{quarter}"
-
-
 def resolve_declaration_periods(db: Session, account_id: int, period: str):
     """把 YYYY-MM 核对月解析成三张申报快照各自使用的属期。
 
@@ -305,11 +302,11 @@ def resolve_declaration_periods(db: Session, account_id: int, period: str):
     增值税/附加税：一般纳税人按月（YYYY-MM），小规模按季（YYYY-Qn）；
     企业所得税预缴始终按季（YYYY-Qn）。
     """
-    quarter_period = month_period_to_quarter(period)
+    income_period = month_period_to_quarter(period)
     account = db.query(models.Account).filter(models.Account.id == account_id).first()
     identity = resolve_identity_record(db, account, period_end_date(period))
-    vat_period = period if identity["taxpayer_type_l3"] == TaxpayerType.GENERAL else quarter_period
-    return vat_period, quarter_period
+    vat_period = period if identity["taxpayer_type_l3"] == TaxpayerType.GENERAL else income_period
+    return vat_period, income_period
 
 
 def load_declared_values(db: Session, account_id: int, period: str) -> dict:
@@ -503,7 +500,7 @@ def generate_vat_declaration(db: Session, account_id: int, year: int, quarter: i
     agg = aggregate_vat_invoices(db, account_id, start_date, end_date_exclusive)
     if len(agg["segments"]) > 1:
         raise BusinessError(code=ErrorCode.VALIDATION_ERROR, data={"details": (
-            f"{year}-Q{quarter} 内身份多次变化，不能生成单一增值税申报表；"
+            f"{quarter_period(year, quarter)} 内身份多次变化，不能生成单一增值税申报表；"
             "请按身份段分别申报")})
     account = agg["account"]
     # 申报表复用发票汇总的所属期画像，避免同一请求重复查询。
@@ -610,8 +607,8 @@ def generate_income_tax_prepayment(db: Session, account_id: int, year: int, quar
     prepaid_tax = Decimal('0')
     prior_decls = db.query(IncomeTaxDeclaration).filter(
         IncomeTaxDeclaration.account_id == account_id,
-        IncomeTaxDeclaration.period >= f"{year}-Q1",
-        IncomeTaxDeclaration.period < f"{year}-Q{quarter}",
+        IncomeTaxDeclaration.period >= quarter_period(year, 1),
+        IncomeTaxDeclaration.period < quarter_period(year, quarter),
     ).order_by(IncomeTaxDeclaration.period).all()
     if prior_decls:
         latest = prior_decls[-1]
@@ -622,7 +619,7 @@ def generate_income_tax_prepayment(db: Session, account_id: int, year: int, quar
     tax_supplement = (tax_result.actual_tax - prepaid_tax).quantize(Q2)
 
     return {
-        "period": _quarter_period(year, quarter),
+        "period": quarter_period(year, quarter),
         "year": year,
         "quarter": quarter,
         "period_start": start_date.strftime("%Y-%m-%d"),

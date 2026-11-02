@@ -5,6 +5,7 @@ from sqlalchemy.orm import Session
 
 from crud.finance.income_statement import generate_income_statement
 from utils import _d, Q2
+from utils.period import quarter_label_of
 
 
 def build_module_basics(db: Session, account_id: int, start_date: datetime, end_date: datetime):
@@ -36,7 +37,7 @@ def build_module_basics(db: Session, account_id: int, start_date: datetime, end_
         "revenue": float(revenue), "cost": float(cost),
         "expenses": expense_items, "total_expenses": float(total_expenses),
         "profit": float(profit),
-        "period_label": f"{start_date.year}年第{((start_date.month - 1) // 3) + 1}季度",
+        "period_label": quarter_label_of(start_date),
     }
 
 
@@ -53,7 +54,7 @@ def build_module_statements(db: Session, account_id: int, start_date: datetime, 
 
     return {
         "net_profit": net_profit, "revenue": revenue,
-        "period_label": f"{start_date.year}年第{((start_date.month - 1) // 3) + 1}季度",
+        "period_label": quarter_label_of(start_date),
         "reports": [
             {"name": "资产负债表", "alt_name": "Balance Sheet", "code": "会小企01表",
              "purpose": "公司的「体检表」— 在某一个时间点（比如 12 月 31 日），拍一张快照，看公司有多少资产、欠多少债、股东有多少钱在里面。",
@@ -68,7 +69,7 @@ def build_module_statements(db: Session, account_id: int, start_date: datetime, 
              "link": "利润表的「净利润」最终进入资产负债表的「未分配利润」。两表勾稽：本期净利润 = 期末未分配利润 − 期初未分配利润。",
              "system_page": "财务报表 → 资产负债表/利润表"},
             {"name": "利润表", "alt_name": "Income Statement / P&L", "code": "会小企02表",
-             "purpose": f"公司的「成绩单」— 看一段时期（比如 {start_date.year}年第{((start_date.month - 1) // 3) + 1}季度）赚了还是亏了。资产负债表是快照，利润表是录像。",
+             "purpose": f"公司的「成绩单」— 看一段时期（比如 {quarter_label_of(start_date)}）赚了还是亏了。资产负债表是快照，利润表是录像。",
              "formula": "收入 − 成本 − 费用 = 净利润",
              "formula_explain": "从上到下逐层递减，每一层都代表不同类型的扣除。",
              "structure": [
