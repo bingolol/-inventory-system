@@ -32,6 +32,7 @@ from services.expense_payment_allocations import (
     allocated_expense_ids, mirror_reversal_allocations,
 )
 from services.payable_status import recalculate_payment_status
+from services.receivable_status import recalculate_sale_order_status
 from services.personal_advance_link import get_linked_advance
 from utils import _d
 
@@ -96,12 +97,9 @@ def reverse_single_receipt(db, account_id: int, receipt_id: int, call_reverse_jo
         reverse_journal(db, account_id, EntityType.RECEIPT, receipt.id)
 
     if receipt.related_entity_type == EntityType.SALE_ORDER:
-        sale = db.query(models.SaleOrder).filter(
-            models.SaleOrder.id == receipt.related_entity_id,
-            models.SaleOrder.account_id == account_id,
-        ).first()
-        if sale:
-            sale.payment_status = PaymentStatus.UNPAID
+        # #179：撤销一笔收款后按剩余累计净收款回退状态（分期收满后撤一笔应回到部分收款），
+        # 不再无条件写未收款。
+        recalculate_sale_order_status(db, account_id, receipt.related_entity_id)
 
     db.flush()
     return reversal
@@ -237,10 +235,10 @@ def reverse_receipts(db, account_id: int, sale_order_id: int) -> None:
         models.SaleOrder.account_id == account_id,
     ).first()
     if sale_order:
-        sale_order.payment_status = PaymentStatus.UNPAID
+        # #179：与单笔红冲同一套派生规则，全部收款冲掉后累计净收款归零，状态自然回 unpaid
+        recalculate_sale_order_status(db, account_id, sale_order_id)
 
     db.flush()
-
 
 def reverse_payments(db, account_id: int, purchase_order_id: int) -> None:
     """冲销采购单关联的所有付款记录，委托 reverse_single_payment 逐笔处理。"""

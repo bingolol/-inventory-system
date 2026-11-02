@@ -1,0 +1,95 @@
+"""销售单的累计收款与收款状态（#179）。
+
+收款状态一律由「该单累计净收款 vs 单据价税合计」派生，禁止按单笔收款直接标记已结清。
+与付款侧 services/payable_status.py 同构：那边是累计净付款 vs 单据金额，
+这边是累计净收款 vs SaleOrder.total_price_l1。
+
+净收款 = receipts 表按 related_entity_type=sale_order + related_entity_id 的 amount_l1 合计；
+红冲收款（reversal_ops 生成的负数行）沿用同一 related_entity_id，天然抵消，
+所以撤销一笔收款后状态会自动回退，不需要额外的标记位或第二套累加。
+
+其它调用方怎么用：
+- 收款/红冲收款后刷新状态：recalculate_sale_order_status(db, account_id, sale_order_id)
+- 只读展示「已收 / 待收 / 剩余」：snapshot(db, account_id, sale_order_id)
+
+超额收款的口径（#179 复核后沿用既有实现）：多收部分不拒绝、作为未核销预收留在应收科目，
+但不得外溢冲抵其他单据（见 tests/integration/test_ar_ap_settlement_api.py 的核销保护用例）；
+本模块只负责派生状态，received 超过 total 时状态即 paid，remaining 归零不出现负数。
+"""
+
+from decimal import Decimal
+from typing import Optional
+
+from sqlalchemy import func
+
+import models
+from enums import PaymentStatus
+from errors import BusinessError, ErrorCode
+from operation_result import EntityType
+from utils import Q2, to_decimal
+
+SALE_ORDER = EntityType.SALE_ORDER.value
+
+
+def get_sale_order(db, account_id: int, sale_order_id: int) -> Optional[models.SaleOrder]:
+    return db.query(models.SaleOrder).filter(
+        models.SaleOrder.id == sale_order_id,
+        models.SaleOrder.account_id == account_id,
+    ).first()
+
+
+def total_amount(order: models.SaleOrder) -> Decimal:
+    """应收金额就是单据价税合计；缺值一律拒绝，不用其他金额字段顶替（G-40）。"""
+    if order.total_price_l1 is None:
+        raise BusinessError(
+            code=ErrorCode.TRUTH_SOURCE_FIELD_MISSING,
+            data={"field": "SaleOrder.total_price_l1", "field_label": "销售单价税合计",
+                  "order_id": order.id, "order_no": order.order_no},
+        )
+    return to_decimal(order.total_price_l1).quantize(Q2)
+
+
+def received_amount(db, account_id: int, sale_order_id: int) -> Decimal:
+    """净收款额：该销售单全部收款记录合计（含红冲负数行）。"""
+    booked = db.query(func.coalesce(func.sum(models.Receipt.amount_l1), 0)).filter(
+        models.Receipt.account_id == account_id,
+        models.Receipt.related_entity_type == SALE_ORDER,
+        models.Receipt.related_entity_id == sale_order_id,
+    ).scalar()
+    return to_decimal(booked).quantize(Q2)
+
+
+def _status_for(total: Decimal, received: Decimal) -> str:
+    if received <= 0:
+        return PaymentStatus.UNPAID
+    if received < total:
+        return PaymentStatus.PARTIAL
+    return PaymentStatus.PAID
+
+
+def snapshot(db, account_id: int, sale_order_id: int) -> Optional[dict]:
+    """(应收 / 已收 / 剩余 / 状态) 四件套；单据不存在返回 None。"""
+    order = get_sale_order(db, account_id, sale_order_id)
+    if order is None:
+        return None
+    total = total_amount(order)
+    received = received_amount(db, account_id, sale_order_id)
+    remaining = max(total - received, Decimal("0.00")).quantize(Q2)
+    return {
+        "order_id": order.id,
+        "order_no": order.order_no,
+        "total": total,
+        "received": received,
+        "remaining": remaining,
+        "status": _status_for(total, received),
+    }
+
+
+def recalculate_sale_order_status(db, account_id: int, sale_order_id: int) -> Optional[dict]:
+    """按累计净收款回写 payment_status（unpaid/partial/paid）并返回快照。"""
+    snap = snapshot(db, account_id, sale_order_id)
+    if snap is None:
+        return None
+    order = get_sale_order(db, account_id, sale_order_id)
+    order.payment_status = snap["status"]
+    return snap

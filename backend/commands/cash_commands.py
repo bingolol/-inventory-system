@@ -16,7 +16,10 @@ from crud.base import log_op
 from crud.invoice_linkage import has_invoice as linkage_has_invoice
 from commands.reversal_ops import reverse_single_payment, reverse_single_receipt
 from engine_bank import BankEngine
-from enums import EXPENSE_CATEGORIES, EXPENSE_FUNCTIONAL_CATEGORIES, OrderStatus, PaymentStatus
+from enums import (
+    ENUM_LABELS, EXPENSE_CATEGORIES, EXPENSE_FUNCTIONAL_CATEGORIES,
+    OrderStatus, PaymentStatus,
+)
 from errors import BusinessError, ErrorCode, legal_values_text
 from finance_integration import (
     post_journal, reverse_journal, EXPENSE_ACCOUNT_CODE_MAP, get_or_create_ledger_id,
@@ -33,6 +36,7 @@ from schemas.receipt import ReceiptCreate, ReceiptOut
 from services.personal_advance_link import create_linked_advance, create_linked_expense_advance, get_linked_advance, get_linked_expense_advance
 from services.expense_payment_allocations import allocation_rows, create_payment_allocations
 from services.payable_status import ensure_payment_within_remaining, recalculate_payment_status
+from services.receivable_status import recalculate_sale_order_status
 from utils import to_decimal, Q2
 from utils.period import period_hash
 from account_codes import ACCOUNTS_PAYABLE, ADMINISTRATIVE_EXPENSES, CITY_CONSTRUCTION_TAX_PAYABLE, EDUCATION_SURCHARGE_PAYABLE, LOCAL_EDUCATION_SURCHARGE_PAYABLE, OTHER_PAYABLES, PAYROLL_PAYABLE
@@ -1123,6 +1127,7 @@ class CreateReceiptHandler(CommandHandler):
             return _duplicate_receipt_result(existing_receipt, data)
 
         sale_order = None
+        receipt_snapshot = None
         if data.related_entity_type == EntityType.SALE_ORDER.value:
             sale_order = db.query(SaleOrder).filter(
                 SaleOrder.id == data.related_entity_id,
@@ -1174,7 +1179,10 @@ class CreateReceiptHandler(CommandHandler):
             receipt.bank_transaction_id = bank_transaction.id
 
         if data.related_entity_type == EntityType.SALE_ORDER.value and sale_order:
-            sale_order.payment_status = "paid"
+            # #179：状态按该单累计净收款派生（unpaid/partial/paid），不再无条件写 paid；
+            # 红冲收款行同为负数收款事实，撤销后这里会自动回退。
+            # 超额收款沿用既有核销保护口径：允许、留作未核销预收，但不外溢冲抵其他单据。
+            receipt_snapshot = recalculate_sale_order_status(db, account_id, sale_order.id)
 
         journal_source = {
             "amount": to_decimal(data.amount),
@@ -1188,16 +1196,37 @@ class CreateReceiptHandler(CommandHandler):
         post_journal(db, account_id, EntityType.RECEIPT.value, journal_source)
 
         db.flush()
+        receipt_log_note = f"创建收款: {data.receipt_type} {data.amount}"
+        if receipt_snapshot:
+            receipt_log_note += (
+                f"（销售单 #{receipt_snapshot['order_id']} 累计已收 {receipt_snapshot['received']}，"
+                f"剩余应收 {receipt_snapshot['remaining']}）"
+            )
         log_op(db, account_id, "create", EntityType.RECEIPT.value, receipt.id,
-             f"创建收款: {data.receipt_type} {data.amount}", operator=cmd.operator)
+             receipt_log_note, operator=cmd.operator)
         db.refresh(receipt)
+
+        ai_hint = "收款已完成，银行余额已增加。"
+        if receipt_snapshot:
+            received = receipt_snapshot["received"]
+            total = receipt_snapshot["total"]
+            ai_hint += (
+                f"销售单 #{receipt_snapshot['order_id']} 累计已收 {received}，"
+                f"应收合计 {total}，剩余应收 {receipt_snapshot['remaining']}，"
+                f"收款状态：{ENUM_LABELS['payment_status'][receipt_snapshot['status']]}。"
+            )
+            if received > total:
+                ai_hint += (f"本次多收 {received - total}，按预收保留在应收科目，"
+                            "不会冲抵其他单据；请按应收核销计划继续处理。")
+            elif receipt_snapshot["remaining"] > 0:
+                ai_hint += "本单仍有剩余应收，后续收款继续挂同一销售单。"
 
         return OperationResult(
             operation=OperationType.CREATE,
             entity_type=EntityType.RECEIPT,
             entity_id=receipt.id,
             summary=f"收款成功，金额 {data.amount}，类型 {data.receipt_type}",
-            ai_hint="收款已完成，银行余额已增加。",
+            ai_hint=ai_hint,
             data=ReceiptOut.model_validate(receipt).model_dump(),
             changes={"cash": {"amount": f"+{data.amount}"}},
         ).to_dict()

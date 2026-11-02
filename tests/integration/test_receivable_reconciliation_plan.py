@@ -25,6 +25,7 @@ from services.receivable_reconciliation_plan import (
     build_audit_entries,
     build_receipt_reconciliation_plan,
 )
+from services.receivable_status import recalculate_sale_order_status
 
 
 def _dt(day: date):
@@ -271,6 +272,28 @@ class TestReconciliationPlan:
         assert "部分核销" in item.allocations[0].flags
         assert invoice_line.amount_residual_l2 == Decimal("101.00")
         assert item.unapplied_amount == Decimal("0.00")
+
+    def test_partial_receipt_linked_order_is_not_flagged_as_settled(self, db, plan_env):
+        """#179：部分收款的销售单状态派生为 partial，核销计划不再把它当「已收但应收未结」。
+
+        旧写法收款即写 paid，这里会命中 "销售单标记已收但应收未结" 标记并跳过这张单，
+        剩余欠款再也补不回来。
+        """
+        sale, _invoice, _move, _line = _add_sale(
+            db, plan_env, key="state179", day=date(2026, 6, 15), amount="2345.67",
+        )
+        receipt, _rmove, _rline = _add_receipt(
+            db, plan_env, key="state179", day=date(2026, 6, 20), amount="1000.00",
+            sale_order_id=sale.id,
+        )
+        snap = recalculate_sale_order_status(db, plan_env[2].id, sale.id)
+        assert snap["status"] == "partial"
+        assert snap["remaining"] == Decimal("1345.67")
+
+        plan = _plan(db, plan_env)
+        item = _one(plan, receipt.id)
+        assert item.linked_sale_order_id == sale.id
+        assert "销售单标记已收但应收未结" not in item.flags
 
     def test_overpayment_keeps_unapplied_credit(self, db, plan_env):
         _sale, _invoice, _move, _line = _add_sale(
