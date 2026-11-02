@@ -1,5 +1,6 @@
 import io
 import csv
+from datetime import date
 from urllib.parse import quote
 from fastapi import APIRouter, Depends, Query, UploadFile, File, Form
 from typing import Literal
@@ -9,7 +10,10 @@ from sqlalchemy.orm import Session
 from database import get_db
 from account_dep import get_account_id
 import crud, models
+from crud.finance.income_statement import generate_income_statement
+from enums import OrderStatus
 from openpyxl import Workbook
+from lineage import reads, TIER_L3
 
 router = APIRouter()
 
@@ -42,6 +46,8 @@ def _stream_csv(rows: list[list], headers: list[str], filename: str):
 
 
 @router.get("/products")
+@reads("Product.purchase_price_l3", tier=TIER_L3, source="policy")
+@reads("Product.sale_price_l3", tier=TIER_L3, source="policy")
 def export_products(format: str = "excel", search: str = None, category: str = None, account_id: int = Depends(get_account_id), db: Session = Depends(get_db)):
     _, products = crud.list_products(db, account_id, limit=10000, search=search, category=category)
     headers = ["ID", "编码", "名称", "分类", "单位", "进价", "售价", "库存", "预警线", "描述"]
@@ -208,18 +214,43 @@ def export_products_batch(
 
 @router.get("/profit")
 def export_profit(format: str = "excel", start_date: str = None, end_date: str = None, account_id: int = Depends(get_account_id), db: Session = Depends(get_db)):
-    data = crud.get_profit_report(db, account_id, start_date, end_date)
-    purchase_orders = data.get("purchase_orders", [])
-    sale_orders = data.get("sale_orders", [])
+    """导出利润报表：利润数字走申报口径利润表，订单行仅作业务计数。"""
+    start = start_date or "2000-01-01"
+    end = end_date or date.today().isoformat()
+    income = generate_income_statement(db, account_id, start, end)
+
+    q_sale = db.query(models.SaleOrder).filter(
+        models.SaleOrder.account_id == account_id,
+        models.SaleOrder.status == OrderStatus.COMPLETED,
+    )
+    if start_date:
+        q_sale = q_sale.filter(models.SaleOrder.sale_date_l1 >= start_date)
+    if end_date:
+        q_sale = q_sale.filter(models.SaleOrder.sale_date_l1 <= end_date)
+    sale_orders = q_sale.all()
+
+    q_purchase = db.query(models.PurchaseOrder).filter(
+        models.PurchaseOrder.account_id == account_id,
+        models.PurchaseOrder.status == OrderStatus.COMPLETED,
+    )
+    if start_date:
+        q_purchase = q_purchase.filter(models.PurchaseOrder.purchase_date_l1 >= start_date)
+    if end_date:
+        q_purchase = q_purchase.filter(models.PurchaseOrder.purchase_date_l1 <= end_date)
+    purchase_orders = q_purchase.all()
+
     wb = Workbook()
     ws = wb.active
     ws.title = "利润报表"
-    ws.append(["采购汇总"])
-    ws.append(["采购总金额", data.get("total_purchase_amount", 0), "采购笔数", data.get("purchase_count", 0)])
-    ws.append(["销售总金额", data.get("total_sale_amount", 0), "销售笔数", data.get("sale_count", 0)])
-    ws.append(["利润", data.get("total_profit", 0)])
+    ws.append(["业务计数（非申报口径）"])
+    ws.append(["采购笔数", len(purchase_orders), "销售笔数", len(sale_orders)])
     ws.append([])
-    ws.append(["采购明细"])
+    ws.append(["申报口径利润表", income["period"]])
+    ws.append(["营业收入", income["revenue"], "营业成本", income["cost_of_goods_sold"]])
+    ws.append(["毛利", income["gross_profit"], "营业利润", income["operating_profit"]])
+    ws.append(["利润总额", income["gross_profit_total"], "净利润", income["net_profit"]])
+    ws.append([])
+    ws.append(["采购明细（业务计数）"])
     ws.append(["单号", "订单ID", "日期", "供应商", "商品", "数量", "单价", "小计", "状态"])
     for o in purchase_orders:
         for item in o.items:
@@ -227,7 +258,7 @@ def export_profit(format: str = "excel", start_date: str = None, end_date: str =
                        o.supplier.name if o.supplier else "", item.product.name if item.product else "",
                        item.quantity_l1, item.unit_price_l1, item.total_price_l1, o.status])
     ws.append([])
-    ws.append(["销售明细"])
+    ws.append(["销售明细（业务计数）"])
     ws.append(["单号", "订单ID", "日期", "客户", "商品", "数量", "单价", "小计", "状态"])
     for o in sale_orders:
         for item in o.items:

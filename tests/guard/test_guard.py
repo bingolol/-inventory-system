@@ -366,6 +366,127 @@ SAMPLES: dict[str, tuple[list[tuple[str, str]], list[tuple[str, str]]]] = {
             ("frontend/src/utils/demo.js", "import { deriveAmounts } from '../api/invoices'\n\nexport async function calc(a, r) {\n  const { data } = await deriveAmounts([{ mode: '价税合计', amount_with_tax: a, tax_rate: r }])\n  return data.results[0]\n}\n"),
         ],
     ),
+    "G-35": (
+        [
+            ("backend/services/demo.py",
+             'from decimal import Decimal\n\ndef balanced(diff):\n    return abs(diff) > Decimal("0.01")\n'),
+            ("backend/services/demo.py",
+             'from decimal import Decimal\n\ndef matched(diff):\n    return Decimal("0.02") <= abs(diff)\n'),
+        ],
+        [
+            ("backend/services/demo.py",
+             'from utils.price import MONEY_TOLERANCE\n\ndef balanced(diff):\n    return abs(diff) > MONEY_TOLERANCE\n'),
+            # quantize 的精度参数不是比较容差
+            ("backend/services/demo.py",
+             'from decimal import Decimal\n\ndef cents(value):\n    return value.quantize(Decimal("0.01"))\n'),
+            # 非容差值的比较不拦
+            ("backend/services/demo.py",
+             'from decimal import Decimal\n\ndef threshold(diff):\n    return abs(diff) > Decimal("0.03")\n'),
+        ],
+    ),
+    "G-36": (
+        [
+            ("backend/routers/demo.py",
+             'def tax(account):\n    return account.taxpayer_type_l3 == "small_scale"\n'),
+            ("backend/routers/demo.py",
+             'def tax(account):\n    return getattr(account, "taxpayer_type_l3") == "small_scale"\n'),
+            ("backend/routers/demo.py",
+             'def halved(account):\n    surcharge_halved_l3 = account.taxpayer_type_l3 == "small_scale"\n    return surcharge_halved_l3\n'),
+        ],
+        [
+            # 解析器返回的字典键不是直读
+            ("backend/routers/demo.py",
+             'def identity(db, account, when):\n    return resolve_identity_record(db, account, when)["taxpayer_type_l3"]\n'),
+            # 附加税减半读账本配置，不推导
+            ("backend/routers/demo.py",
+             'def halved(account):\n    return account.surcharge_halved_l3\n'),
+            # @reads 声明是字符串，不是属性读取
+            ("backend/routers/demo.py",
+             'from lineage import reads, TIER_L3\n\n@reads("Account.taxpayer_type_l3", tier=TIER_L3, source="policy")\ndef show(account):\n    return account.name\n'),
+        ],
+    ),
+    "G-37": (
+        [
+            ("backend/services/demo.py",
+             'from decimal import Decimal\n\ndef surcharge(halved):\n    return Decimal("0.07") * (Decimal("0.5") if halved else Decimal("1"))\n'),
+            ("backend/services/demo.py",
+             'from decimal import Decimal\n\ndef edu(rate):\n    return rate * Decimal("0.03")\n'),
+        ],
+        [
+            # 读政策事实
+            ("backend/services/demo.py",
+             'from policy.surcharge_facts import URBAN_CONSTRUCTION_TAX_RATE_CITY\n\ndef surcharge():\n    return URBAN_CONSTRUCTION_TAX_RATE_CITY.value\n'),
+            # quantize 的精度参数不是政策税率
+            ("backend/services/demo.py",
+             'from decimal import Decimal\n\ndef cents(value):\n    return value.quantize(Decimal("0.01"))\n'),
+            # 全大写命名常量是真相源本体
+            ("backend/services/demo.py",
+             'from decimal import Decimal\n\nMONEY_TOLERANCE = Decimal("0.01")\n'),
+            # 政策阈值不是 0<v<1 的税率/因子
+            ("backend/services/demo.py",
+             'from decimal import Decimal\n\ndef threshold():\n    return Decimal("300000")\n'),
+        ],
+    ),
+    "G-38A": (
+        [
+            ("backend/reports/demo.py",
+             'def cogs(product):\n    return product.purchase_price_l3\n'),
+            ("backend/reports/demo.py",
+             'def cogs(product):\n    return getattr(product, "sale_price_l3")\n'),
+            ("backend/reports/demo.py",
+             'FIELD = "Product.purchase_price_l3"\n'),
+        ],
+        [
+            # 无 L3 后缀的主数据普通字段
+            ("backend/reports/demo.py",
+             'def name(product):\n    return product.purchase_price\n'),
+            # 写侧模块由 @writes 声明派生特许
+            ("backend/commands/product_commands.py",
+             'def cogs(product):\n    return product.purchase_price_l3\n'),
+            # 展示层 @reads 声明派生特许（真实模块已补声明）
+            ("backend/routers/products.py",
+             'def show(product):\n    return product.purchase_price_l3\n'),
+        ],
+    ),
+    "G-38B": (
+        [
+            ("backend/crud/finance/balance_sheet.py",
+             'from sqlalchemy import func\nfrom models import SaleOrder\n\ndef received(db):\n    return db.query(func.sum(SaleOrder.total_price_l1)).scalar()\n'),
+            ("backend/reports/demo.py",
+             'from models import Expense\n\ndef paid(expenses):\n    return sum([Expense.amount_l1 for e in expenses])\n'),
+        ],
+        [
+            # 库存成本正解：模型不在禁令集
+            ("backend/reports/demo.py",
+             'from sqlalchemy import func\nfrom models import StockMove\n\ndef stock_value(db):\n    return db.query(func.sum(StockMove.total_cost_l2)).scalar()\n'),
+            # 总账 accessor 不是单据合计
+            ("backend/reports/demo.py",
+             'def receivable(snapshot):\n    return snapshot.bal(ACCOUNTS_RECEIVABLE)\n'),
+            # 写侧把明细合计赋给单据 L1 字段，不是报表取数
+            ("backend/crud/finance/balance_sheet.py",
+             'def recompute(order, lines):\n    order.total_price_l1 = sum(line.amount for line in lines)\n'),
+        ],
+    ),
+    "G-39": (
+        [
+            ("backend/services/demo.py",
+             'def quarter(month):\n    return (month - 1) // 3 + 1\n'),
+            ("backend/services/demo.py",
+             'def label(year, month):\n    return f"{year}-Q{(month - 1) // 3 + 1}"\n'),
+            ("backend/services/demo.py",
+             'def quarter_end(period_start):\n    return period_start.month in (3, 6, 9, 12)\n'),
+        ],
+        [
+            # 调用期间的唯一实现
+            ("backend/services/demo.py",
+             'from utils.period import quarter_of_month\n\ndef quarter(month):\n    return quarter_of_month(month)\n'),
+            ("backend/services/demo.py",
+             'from utils.period import quarter_bounds\n\ndef bounds(period):\n    return quarter_bounds(period)\n'),
+            # 普通乘法不是季度公式
+            ("backend/services/demo.py",
+             'def total(value):\n    return value * 3 + 1\n'),
+        ],
+    ),
     "G-40": (
         [
             # 缺行税额时用同一行的另一来源顶替（字典默认值自带替代）
@@ -459,10 +580,12 @@ SAMPLES: dict[str, tuple[list[tuple[str, str]], list[tuple[str, str]]]] = {
     ),
     "G-32": (
         [
-            # 业务代码散写实体类型字符串（比较/字典键/赋值都是结算与核销消费的业务键）
+            # 业务代码散写实体类型字符串（比较/赋值都是结算与核销消费的业务键）
             ("backend/services/demo.py", "def check(payment):\n    return payment.related_entity_type == \"fixed_asset\"\n"),
-            ("backend/crud/demo.py", "keys = {\"purchase_order\": 1}\n"),
-            ("backend/commands/demo.py", "TYPE = \"personal_advance\"\n"),
+            ("backend/crud/demo.py", "def rows(items):\n    return [i for i in items if i.source_model == \"purchase_order\"]\n"),
+            ("backend/commands/demo.py", "entry.source_type = \"personal_advance\"\n"),
+            # #148 漏烧根因：period_close 已在 EntityType，但未纳入旧业务键子集
+            ("backend/crud/demo.py", "def closed(move):\n    return move.source_model == \"period_close\"\n"),
             # 校验正则抄写实体候选集（含真相源派生 pattern 的标准 (?:...) 形态）
             ("backend/schemas/demo.py",
              "from pydantic import Field\n\nORDER = Field(default=None, pattern=r\"^(sale_order|purchase_order)$\")\n"),
@@ -480,8 +603,10 @@ SAMPLES: dict[str, tuple[list[tuple[str, str]], list[tuple[str, str]]]] = {
             ("backend/crud/demo.py", "def doc():\n    \"\"\"purchase_order 的付款状态由付款记录与垫付明细决定。\"\"\"\n    return None\n"),
             # Literal[...] 类型标注元素是类型系统表面，豁免
             ("backend/schemas/demo.py", "from typing import Literal\n\nSETTLED = Literal[\"personal_advance\", \"payment\"]\n"),
-            # 枚举值存在但不在业务关键子集（口径 A）不拦
+            # 枚举值存在但比较对象不是实体字段（普通业务类型）不拦
             ("backend/commands/demo.py", "def kind(row):\n    return row.kind == \"sale_return\"\n"),
+            # 命令返回字典的键是 API 表面，不是实体类型散写（posted["invoice"]）
+            ("backend/commands/demo.py", "def get(posted):\n    return posted[\"invoice\"]\n"),
             # 账户类型分类（asset/expense/income）与实体键在 "expense" 上同名，属另一命名空间
             ("backend/engine_ledger.py", "def check(account):\n    return account.account_type.startswith(\"expense\")\n"),
             # pattern 由真相源派生常量传入，不手写候选集
@@ -926,10 +1051,11 @@ def test_backend_scopes_cover_production_and_fix_exclusions(tmp_path):
         "backend/crud/finance/demo.py",
         "backend/reports/demo.py",
         "backend/crud/reports.py",
+        "backend/routers/demo.py",
         "backend/accounting_engine.py",
         "backend/cost_engine.py",
     } <= money
-    assert "backend/routers/demo.py" not in money, "G-16 只覆盖金额计算/报表模块"
+    assert "backend/scripts/demo.py" not in money, "G-16 不扫历史脚本与迁移"
 
 
 def test_scope_path_matching_agrees_with_real_glob_enumeration():

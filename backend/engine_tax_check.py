@@ -33,7 +33,7 @@ from crud.finance.tax_declarations import (
 )
 from services.vat_periods import declaration_periods_for_window, is_legacy_period
 from utils import _d, Q2
-from utils.period import month_period_to_quarter, parse_period
+from utils.period import month_period_to_quarter, parse_period, quarter_of_month, validate_period
 from account_codes import INCOME_TAX_EXPENSE, TAXES_AND_SURCHARGES_EXPENSE, VAT_UNPAID, VAT_UNPAID_TRANSFER
 
 logger = logging.getLogger("inventory")
@@ -259,8 +259,8 @@ class TaxCheckEngine:
             "diff_system_vs_declared": None,
             "diff_declared_vs_paid": None,
         }
-        year, month = int(period[:4]), int(period[5:7])
-        quarter = (month - 1) // 3 + 1
+        year, month = validate_period(period)
+        quarter = quarter_of_month(month)
         from crud.finance.tax_declarations import (
             generate_income_tax_prepayment, resolve_declaration_periods,
             tax_paid_amount,

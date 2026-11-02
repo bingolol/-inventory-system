@@ -27,6 +27,7 @@ from services.taxpayer_history import resolve_identity_for_period_by_account
 logger = logging.getLogger("inventory")
 from utils.period import period_hash
 from account_codes import TAX_SURCHARGE_CITY_CONSTRUCTION, TAX_SURCHARGE_EDUCATION, TAX_SURCHARGE_LOCAL_EDUCATION
+from operation_result import EntityType
 
 
 # ── VAT 声明 ──
@@ -122,13 +123,13 @@ class DeclareVATHandler(CommandHandler):
             ledger_id = get_or_create_ledger_id(db, cmd.account_id)
             existing_move = db.query(_AM).filter(
                 _AM.ledger_id == ledger_id,
-                _AM.source_model == "vat_transfer_out",
+                _AM.source_model == EntityType.VAT_TRANSFER_OUT.value,
                 _AM.source_id == period_hash(cmd.period, "vat_xfer"),
                 _AM.is_reversal == False,
             ).first()
 
             if not existing_move:
-                post_journal(db, cmd.account_id, "vat_transfer_out", {
+                post_journal(db, cmd.account_id, EntityType.VAT_TRANSFER_OUT.value, {
                     "amount": vat_result.tax_payable,
                     "date": period_end,
                     "source_model": "vat_transfer_out",
@@ -430,7 +431,7 @@ class DeclareSurchargeHandler(CommandHandler):
                 }
             # 冲红原 tax_surcharge 凭证
             from finance_integration import reverse_journal
-            reverse_journal(db, cmd.account_id, "tax_surcharge",
+            reverse_journal(db, cmd.account_id, EntityType.TAX_SURCHARGE.value,
                             period_hash(cmd.period, "surcharge"), force=True)
             # 更新声明值
             existing.urban_construction_tax_l1 = cmd.urban_construction_tax_l1
@@ -516,7 +517,7 @@ def _post_surcharge_journal(db: Session, account_id: int, period: str,
     if not taxes:
         return
 
-    post_journal(db, account_id, "tax_surcharge", {
+    post_journal(db, account_id, EntityType.TAX_SURCHARGE.value, {
         "taxes": taxes,
         "date": period_end,
         "source_model": "tax_surcharge",
@@ -531,20 +532,15 @@ def _cascade_fix(db: Session, account_id: int, period: str) -> dict:
     因为 PeriodCloseEngine 和所得税 source_id 都使用月度 period 格式。
     附加税凭证日期 = 季度末月末日，所以只需重跑季度末月的 period_close。
     """
-    from datetime import datetime
-    from calendar import monthrange
     from models_finance import AccountMove
+    from utils.period import month_period_of, parse_period, parse_quarter, quarter_end_date
 
     # 季度 period → 月度 period（取季度末月）
     if "Q" in period:
-        year = int(period[:4])
-        q = int(period.split("-Q")[1])
-        end_month = q * 3
-        monthly_period = f"{year}-{end_month:02d}"
+        year, q = parse_quarter(period)
+        monthly_period = month_period_of(quarter_end_date(year, q))
     else:
         monthly_period = period
-
-    from utils.period import parse_period
     period_start, close_dt = parse_period(monthly_period)
     result = {"period_close_rerun": False, "income_tax_adjusted": 0}
 
@@ -552,7 +548,7 @@ def _cascade_fix(db: Session, account_id: int, period: str) -> dict:
     ledger_id = get_or_create_ledger_id(db, account_id)
     income_exists = db.query(AccountMove).filter(
         AccountMove.ledger_id == ledger_id,
-        AccountMove.source_model.in_(["tax_income", "tax_income_reversal"]),
+        AccountMove.source_model.in_([EntityType.TAX_INCOME.value, EntityType.TAX_INCOME_REVERSAL.value]),
         AccountMove.date_l1 >= period_start.date(),
         AccountMove.date_l1 <= close_dt.date(),
     ).first()
@@ -571,13 +567,13 @@ def _cascade_fix(db: Session, account_id: int, period: str) -> dict:
                         ledger_id=ledger_id,
                     )
                 elif r.delta_l2 > 0:
-                    post_journal(db, account_id, "tax_income", {
+                    post_journal(db, account_id, EntityType.TAX_INCOME.value, {
                         "amount": r.delta_l2, "date": close_dt,
                         "source_model": "tax_income",
                         "source_id": period_hash(monthly_period, "income"),
                     }, force=True)
                 else:
-                    post_journal(db, account_id, "tax_income_reversal", {
+                    post_journal(db, account_id, EntityType.TAX_INCOME_REVERSAL.value, {
                         "amount": abs(r.delta_l2), "date": close_dt,
                         "source_model": "tax_income_reversal",
                         "source_id": period_hash(monthly_period, "income_rev"),
@@ -592,7 +588,7 @@ def _cascade_fix(db: Session, account_id: int, period: str) -> dict:
     # ── 第 2 步：重跑 period_close（将调整后的 6701 余额结转到 4103）──
     close_exists = db.query(AccountMove).filter(
         AccountMove.ledger_id == ledger_id,
-        AccountMove.source_model == "period_close",
+        AccountMove.source_model == EntityType.PERIOD_CLOSE.value,
         AccountMove.date_l1 >= period_start.date(),
         AccountMove.date_l1 <= close_dt.date(),
     ).first()

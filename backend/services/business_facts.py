@@ -201,7 +201,7 @@ def list_business_facts(db, account_id, as_of):
             models.StockMove.move_date_l1 <= _cutoff(as_of),
         ).group_by(models.StockMove.product_id, models.Product.name, models.Product.sku).all()
         for product_id, name, sku, net, last_date, move_count in usage_rows:
-            if ('product', product_id, 'usage') in recorded_keys:
+            if (EntityType.PRODUCT.value, product_id, 'usage') in recorded_keys:
                 continue
             net = int(net or 0)
             basis = f'按库存流水推导：截至 {as_of} 净数量 {net} 件'

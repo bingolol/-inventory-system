@@ -17,6 +17,7 @@ from lineage import writes, derives, reads, TIER_L2, TIER_L3, TIER_L4
 from rules import enforce_rules
 from engine_asset_base import BaseAssetEngine
 from account_codes import ACCUMULATED_DEPRECIATION
+from operation_result import EntityType
 
 
 class FixedAssetEngine(BaseAssetEngine):
@@ -120,7 +121,7 @@ class FixedAssetEngine(BaseAssetEngine):
             "date": disposal_date,
             "description": f"固定资产处置: {asset.name}",
         }
-        post_journal(self.db, self.account_id, "asset_disposal", source)
+        post_journal(self.db, self.account_id, EntityType.ASSET_DISPOSAL.value, source)
 
         # AS-07 处置凭证科目校验(必须用 6301/6701 营业外收支；禁止 6111；6711 仅用于税收滞纳金)
         enforce_rules(self.db, ["AS-07"], {"asset_id": asset_id})

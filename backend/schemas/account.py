@@ -1,6 +1,7 @@
 from pydantic import BaseModel, Field, ConfigDict, field_validator
 from datetime import date, datetime
 
+from enums import UrbanTaxRateTier, URBAN_TAX_RATE_TIER_PATTERN
 from services.taxpayer_history import ensure_effective_date_not_future
 
 
@@ -10,6 +11,7 @@ class AccountOut(BaseModel):
     type: str
     code: str
     taxpayer_type: str = Field(validation_alias="taxpayer_type_l3")
+    urban_tax_rate_tier: str = Field(validation_alias="urban_tax_rate_tier_l3")
     created_at: datetime
 
     model_config = ConfigDict(from_attributes=True, populate_by_name=True)
@@ -20,6 +22,7 @@ class AccountUpdate(BaseModel):
     taxpayer_type: str = None
     effective_date: date | None = None
     basis: str | None = None
+    urban_tax_rate_tier: str | None = Field(default=None, pattern=URBAN_TAX_RATE_TIER_PATTERN)
 
 
 class AccountCreate(BaseModel):
@@ -27,6 +30,9 @@ class AccountCreate(BaseModel):
     type: str = "company"
     code: str = ""
     taxpayer_type: str = "small_scale"
+    # L3 政策配置：创建期落库的初始档次，可在账本设置中修改；
+    # 读取端（附加税计算）拿不到档次时报 TRUTH_SOURCE_FIELD_MISSING，不按 7% 现算。
+    urban_tax_rate_tier: str = Field(default=UrbanTaxRateTier.CITY, pattern=URBAN_TAX_RATE_TIER_PATTERN)
     # L3 政策配置，不是 L1 外部事实；定稿基线是 2025-12-01（早于此日的业务无身份依据）。
     # 默认取基线而非建账当天，否则新账本连一条早于建账日的历史业务都录不进去。
     initial_effective_date: date | None = Field(default_factory=lambda: date(2025, 12, 1))

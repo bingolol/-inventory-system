@@ -3,7 +3,7 @@
 import re
 from calendar import monthrange
 from datetime import date, datetime, timedelta
-from typing import Tuple
+from typing import List, Tuple
 
 from errors import BusinessError, ErrorCode
 
@@ -26,6 +26,16 @@ def _validate_period(period: str) -> Tuple[int, int]:
 def validate_period(period: str) -> Tuple[int, int]:
     """公开的 YYYY-MM 校验入口，复用唯一日期规则。"""
     return _validate_period(period)
+
+
+def parse_quarter(period: str) -> Tuple[int, int]:
+    """校验 "YYYY-Qn" 格式，返回 (year, quarter)；非法输入抛 VALIDATION_ERROR"""
+    if not isinstance(period, str) or not _QUARTER_PATTERN.match(period):
+        raise BusinessError(
+            code=ErrorCode.VALIDATION_ERROR,
+            data={**{"period": period}, "details": "period 必须为 YYYY-Qn 格式（如 2026-Q3）",},
+        )
+    return int(period[:4]), int(period[-1])
 
 
 def parse_period(period: str) -> Tuple[datetime, datetime]:
@@ -68,7 +78,7 @@ def quarter_of_month(month: int) -> int:
 def month_period_to_quarter(period: str) -> str:
     """YYYY-MM → 所属季度 YYYY-Qn。"""
     year, month = _validate_period(period)
-    return f"{year}-Q{quarter_of_month(month)}"
+    return quarter_period(year, quarter_of_month(month))
 
 
 def quarter_end_month(month: int) -> int:
@@ -109,6 +119,62 @@ def next_quarter_start(value: date) -> date:
     start = quarter_start(value)
     month = start.month + 3
     return date(start.year + (month - 1) // 12, (month - 1) % 12 + 1, 1)
+
+
+def quarter_start_date(year: int, quarter: int) -> date:
+    """(年, 季度) → 该季度第一天。"""
+    return quarter_bounds(year, quarter)[0].date()
+
+
+def quarter_of_date(value: date) -> int:
+    """date/datetime → 所在季度（1..4）。"""
+    return quarter_of_month(value.month)
+
+
+def quarter_start_of_date(value: date) -> date:
+    """date/datetime → 所在季度第一天。"""
+    return quarter_start_date(value.year, quarter_of_date(value))
+
+
+def quarter_end_date(year: int, quarter: int) -> date:
+    """(年, 季度) → 该季度最后一天（含）。"""
+    return (quarter_bounds(year, quarter)[1] - timedelta(days=1)).date()
+
+
+def quarter_month_periods(year: int, quarter: int) -> List[str]:
+    """(年, 季度) → 季内三个月的 YYYY-MM 属期。"""
+    start_month = quarter_start_date(year, quarter).month
+    return [f"{year}-{m:02d}" for m in range(start_month, start_month + 3)]
+
+
+def is_quarter_end_month(month: int) -> bool:
+    """该月是否为所在季度的末月（3/6/9/12）。"""
+    return month == quarter_end_month(month)
+
+
+def month_period_of(value: date) -> str:
+    """date/datetime → 所属月期 YYYY-MM。"""
+    return f"{value.year}-{value.month:02d}"
+
+
+def quarter_period(year: int, quarter: int) -> str:
+    """(年, 季度) → 申报属期 YYYY-Qn。"""
+    return f"{year}-Q{quarter}"
+
+
+def quarter_period_of(value: date) -> str:
+    """date/datetime → 所属季度申报属期 YYYY-Qn。"""
+    return quarter_period(value.year, quarter_of_date(value))
+
+
+def quarter_label(year: int, quarter: int) -> str:
+    """(年, 季度) → 中文展示标签「YYYY年第N季度」。"""
+    return f"{year}年第{quarter}季度"
+
+
+def quarter_label_of(value: date) -> str:
+    """date/datetime → 中文展示标签「YYYY年第N季度」。"""
+    return quarter_label(value.year, quarter_of_date(value))
 
 
 def vat_calendar_window(period: str) -> dict:

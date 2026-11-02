@@ -106,20 +106,20 @@ class ReconciliationResult:
 
 # Bucket → 排除的 source_model 集合
 _BUCKET_EXCLUDE = {
-    Bucket.PNL_EXCLUDED: frozenset({"period_close", "year_close"}),
+    Bucket.PNL_EXCLUDED: frozenset({EntityType.PERIOD_CLOSE.value, EntityType.YEAR_CLOSE.value}),
     Bucket.BUSINESS_ONLY: frozenset({
-        "vat_transfer_out", "tax_surcharge", "tax_income",
-        "tax_income_reversal", "vat_exemption",
-        "period_close", "year_close",
+        EntityType.VAT_TRANSFER_OUT.value, EntityType.TAX_SURCHARGE.value, EntityType.TAX_INCOME.value,
+        EntityType.TAX_INCOME_REVERSAL.value, EntityType.VAT_EXEMPTION.value,
+        EntityType.PERIOD_CLOSE.value, EntityType.YEAR_CLOSE.value,
     }),
     Bucket.INTERNAL_ONLY: None,  # 特殊处理：include 而非 exclude
     Bucket.ALL: frozenset(),
 }
 
 _INTERNAL_TRANSFER_MODELS = frozenset({
-    "vat_transfer_out", "tax_surcharge", "tax_income",
-    "tax_income_reversal", "vat_exemption",
-    "period_close", "year_close",
+    EntityType.VAT_TRANSFER_OUT.value, EntityType.TAX_SURCHARGE.value, EntityType.TAX_INCOME.value,
+    EntityType.TAX_INCOME_REVERSAL.value, EntityType.VAT_EXEMPTION.value,
+    EntityType.PERIOD_CLOSE.value, EntityType.YEAR_CLOSE.value,
 })
 
 

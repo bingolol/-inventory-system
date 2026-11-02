@@ -37,7 +37,8 @@ from services.report_contract import (
 )
 from services.report_versions import current_report
 from utils import Q2, _d, end_of_day
-from utils.period import month_start
+from utils.period import (month_period_of, month_start, next_month_start, next_quarter_start,
+                          quarter_label_of, quarter_period_of)
 
 CUMULATIVE_CHECK_CODE = 'cumulative_bridge'
 UNALLOCATED_PROFIT_CHECK_CODE = 'unallocated_profit_bridge'
@@ -100,19 +101,14 @@ def _year_start(report: dict) -> str:
 
 def _next_period_start(report_type: str, value: date) -> date:
     if report_type == 'monthly':
-        if value.month == 12:
-            return date(value.year + 1, 1, 1)
-        return date(value.year, value.month + 1, 1)
-    quarter_month = ((value.month - 1) // 3 + 1) * 3
-    if quarter_month == 12:
-        return date(value.year + 1, 1, 1)
-    return date(value.year, quarter_month + 1, 1)
+        return next_month_start(value)
+    return next_quarter_start(value)
 
 
 def _period_label(report_type: str, start: date) -> str:
     if report_type == 'monthly':
         return f'{start.year}年{start.month}月'
-    return f'{start.year}年第{(start.month - 1) // 3 + 1}季度'
+    return quarter_label_of(start)
 
 
 def _periods_between(report_type: str, start: str, end: str) -> list[dict]:
@@ -565,9 +561,9 @@ def _issue_checks(report: dict, warnings: dict) -> list[dict]:
 def _tax_period(report: dict) -> str | None:
     end = _parse_date(report['period_end'])
     if report['report_type'] == 'monthly':
-        return f'{end.year}-{end.month:02d}'
+        return month_period_of(end)
     if report['report_type'] == 'quarterly':
-        return f'{end.year}-Q{(end.month - 1) // 3 + 1}'
+        return quarter_period_of(end)
     return None
 
 

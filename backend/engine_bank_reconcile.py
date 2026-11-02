@@ -9,8 +9,10 @@ from sqlalchemy.orm import Session
 from utils import to_decimal, Q2
 from utils.price import MONEY_TOLERANCE
 from enums import INVOICE_DIRECTION_VALUES
+from utils.period import month_period_of, period_bounds
 from errors import BusinessError, ErrorCode
 from account_codes import BANK_DEPOSITS
+from operation_result import EntityType
 
 logger = logging.getLogger("inventory")
 
@@ -44,13 +46,7 @@ class BankReconcileEngine:
         self.account_id = account_id
         self.bank_account_id = bank_account_id
         self.period = period
-        self.period_start = datetime(int(period[:4]), int(period[5:7]), 1).date()
-        y, m = int(period[:4]), int(period[5:7])
-        if m == 12:
-            cd = datetime(y + 1, 1, 1) - timedelta(days=1)
-        else:
-            cd = datetime(y, m + 1, 1) - timedelta(days=1)
-        self.period_end = cd.date()
+        self.period_start, self.period_end = period_bounds(period)
         self._models = models
         self._models_bank = models_bank
         self._match_group_counter = 0
@@ -291,8 +287,8 @@ class BankReconcileEngine:
     def _cross_month_rollover(self):
         mb = self._models_bank
         # 上月
-        prev_dt = datetime(int(self.period[:4]), int(self.period[5:7]), 1) - timedelta(days=1)
-        prev_period = f"{prev_dt.year}-{prev_dt.month:02d}"
+        prev_dt = period_bounds(self.period)[0] - timedelta(days=1)
+        prev_period = month_period_of(prev_dt)
         prev_rec = self.db.query(mb.BankReconciliation).filter(
             mb.BankReconciliation.bank_account_id == self.bank_account_id,
             mb.BankReconciliation.account_id == self.account_id,
@@ -465,7 +461,7 @@ class BankReconcileEngine:
             direction = "out" if it.item_type == "bank_paid_not_book" else "in"
             post_bank_fee_journal(
                 self.db, self.account_id, abs(it.amount_l2), direction,
-                self.period + "-15", "bank_fee_entry", it.id,
+                self.period + "-15", EntityType.BANK_FEE_ENTRY.value, it.id,
             )
             it.resolved = True
             generated.append(it.id)

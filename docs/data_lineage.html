@@ -230,7 +230,6 @@ graph LR
     func_generate_vat_declaration("generate_vat_declaration"):::func
     func_get_or_create_ledger_id("get_or_create_ledger_id"):::func
     func_get_overview("get_overview"):::func
-    func_get_profit_report("get_profit_report"):::func
     func_get_purchase_report("get_purchase_report"):::func
     func_get_sale_report("get_sale_report"):::func
     func_get_stock_alerts("get_stock_alerts"):::func
@@ -376,9 +375,6 @@ graph LR
     StockMove_quantity_l1 --> func_get_overview
     PurchaseOrder_purchase_date_l1 --> func_get_purchase_report
     SaleOrder_sale_date_l1 --> func_get_sale_report
-    SaleItem_unit_cost_l2 --> func_get_profit_report
-    SaleItem_quantity_l1 --> func_get_profit_report
-    SaleOrder_total_price_l1 --> func_get_profit_report
     SaleOrder_total_price_l1 --> func_get_trend
     PurchaseOrder_total_price_l1 --> func_get_trend
     Account_taxpayer_type_l3 --> func_get_or_create_ledger_id
@@ -1738,11 +1734,6 @@ const lineageData = {
           "func": "generate_income_tax_prepayment",
           "tier": "L1",
           "source": "external"
-        },
-        {
-          "func": "get_profit_report",
-          "tier": "L1",
-          "source": "external"
         }
       ]
     },
@@ -1756,11 +1747,6 @@ const lineageData = {
       "readers": [
         {
           "func": "generate_income_tax_prepayment",
-          "tier": "L2",
-          "source": "engine"
-        },
-        {
-          "func": "get_profit_report",
           "tier": "L2",
           "source": "engine"
         }
@@ -1796,11 +1782,6 @@ const lineageData = {
         },
         {
           "func": "get_overview",
-          "tier": "L1",
-          "source": "external"
-        },
-        {
-          "func": "get_profit_report",
           "tier": "L1",
           "source": "external"
         },
@@ -2219,11 +2200,6 @@ const lineageData = {
       "id": "get_overview",
       "type": "function",
       "label": "get_overview"
-    },
-    {
-      "id": "get_profit_report",
-      "type": "function",
-      "label": "get_profit_report"
     },
     {
       "id": "get_purchase_report",
@@ -3059,24 +3035,6 @@ const lineageData = {
       "source": "SaleOrder.sale_date_l1",
       "target": "get_sale_report",
       "func": "get_sale_report",
-      "type": "read"
-    },
-    {
-      "source": "SaleItem.unit_cost_l2",
-      "target": "get_profit_report",
-      "func": "get_profit_report",
-      "type": "read"
-    },
-    {
-      "source": "SaleItem.quantity_l1",
-      "target": "get_profit_report",
-      "func": "get_profit_report",
-      "type": "read"
-    },
-    {
-      "source": "SaleOrder.total_price_l1",
-      "target": "get_profit_report",
-      "func": "get_profit_report",
       "type": "read"
     },
     {

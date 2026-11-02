@@ -1,7 +1,8 @@
-# 护栏基线（#47，2026-10-27；#51 追加 G-10/G-15/G-16，#57 落地 G-08，#58 收口，#99 追加 G-27，#120 增补 G-03 条件断言 + 新增 G-30，#128 新增 G-31，#129 新增 G-32，#173 新增 G-40，#160 REVIEW_ACKNOWLEDGED 收紧为仅 review 级）
+# 护栏基线（#47，2026-10-27；#51 追加 G-10/G-15/G-16，#57 落地 G-08，#58 收口，#99 追加 G-27，#120 增补 G-03 条件断言 + 新增 G-30，#128 新增 G-31，#129 新增 G-32，#149 扩展 G-32/作用域 + 新增 G-35/G-36/G-37/G-38A/G-38B/G-39，#173 新增 G-40，#160 REVIEW_ACKNOWLEDGED 收紧为仅 review 级）
 
-> 本文件只作清理前的证据存档，不作为长期豁免依据。本轮清理已完成：当前没有生效的
-> allowlist 条目，规则全部为永久 error；新增例外按 `allowlist.py` 的票号 + 原因规则评审。
+> 本文件只作清理前的证据存档，不作为长期豁免依据。当前 `REVIEW_ACKNOWLEDGED` 为空；
+> `CLEANUP_ENTRIES` 仅有 #149 登记的 G-37/G-38B/G-39 存量（#153/#159/#152），
+> 其余规则永久 error；新增例外按 `allowlist.py` 的票号 + 原因规则评审。
 > 各票清理完成后由对应票更新本文件或直接删除。
 
 ## 本票落地的 error 规则（扫描范围见 rules.py SCOPES）
@@ -31,6 +32,21 @@
 | G-31 | 散写科目字面量（值 ∈ `account_codes.CHART_OF_ACCOUNTS` 的字符串常量，或 `^(a|b)$` 形态的科目候选集；编码集合从真相源 AST 解析，文档字符串与 f-string 片段豁免） | backend/**（排除 migrations/scripts/ARCHIVE/account_codes.py） | 0（#128 落地时存量 796 处/46 文件，同票用 `scripts/burn_g31_literals.py` AST 定位替换为命名常量；根因教训：ast 的 col_offset 是 UTF-8 字节偏移，含中文行必须按字节操作） |
 | G-32 | 散写实体类型字符串（口径 A：结算/核销/垫付消费的 11 个业务键，或同形态正则候选集；键集合从 `operation_result.EntityType` AST 解析；文档字符串、f-string、`Literal[...]` 标注、account_type 命名空间豁免） | backend/**（排除 migrations/scripts/ARCHIVE/operation_result.py/account_codes.py） | 0（#129 落地时存量 315 处/49 文件，同票用 `scripts/burn_g32_literals.py` 替换为 `EntityType.X.value`；豁免掉的 26 处含 Literal 标注 5 处与账套分类学同名值） |
 | G-40 | 兜底分支：缺值用另一金额真相源字段、推算值或硬编码业务默认值顶替真相源。判据四条——`.get(金额键, 另一对象/计算取值)`（幂等空值默认豁免）；`A or B` 且 A/B 都是 `_lN` 金额真相源字段而词根不同；`.get(业务键, 硬编码业务值)` 且键 ∈ models 列名派生集或 `*_account_code`；`x or <科目字面量/account_codes 命名常量>`。更新沿用 `cmd.x or record.x_l1`、业务日期继承、恒等式正算、同值自默认均豁免。特许位置 = `utils/price.py`（口径11 本体）+ §2.9 业务默认值特许表 | backend/**、mcp_server/**（排除 migrations/scripts/ARCHIVE/utils/price.py；业务默认值只扫 engine_*/commands/crud/services 与 mcp_server/tools.py） | 0（#173 存量 5 处：多行采购行含税额改用不含税价、红冲含税额与行税额两处换源、发票行税额双缺落 NULL、资产凭证含税额手写合成；#177 存量 13 处：冲红 taxpayer_type 死默认、对账 direction/核销 action 缺省、MCP payment_method×4、functional_category×2、salvage_rate/useful_life、冲红 reason、垫付 debit_account_code；复审补 3 处 `or 科目常量` 改抛错：采购凭证库存科目、垫付补建的采购/固定资产借方科目；收件分类校验的调用口径形态保留并登记 §2.9） |
+| G-32（#149 扩口径） | 实体类型值集合从 `EntityType` 全成员 AST 派生；比较、实体字段关键字参数、集合/列表、聚合调用拦截；字典键/下标、非实体字段关键词、目标不含实体字段的赋值豁免 | backend/**、mcp_server/**（排除 migrations/scripts/ARCHIVE/operation_result.py/account_codes.py） | 0（全量派生新增 124 处，本票替换为 `EntityType.X.value`；3 处合作伙伴类型正则 `^(customer\|supplier)$` 按上下文豁免） |
+| G-35 | 比较语境写死金额容差：`abs(...)` 与 `Decimal("0.01"/"0.02"/"0.005")` 比较；容差值集合从 `utils/price.py` 三档常量 AST 解析 | backend/**、mcp_server/**（排除 migrations/scripts/ARCHIVE/policy/utils/price.py） | 0 |
+| G-36 | 身份解析绕过：直读 `Account.taxpayer_type_l3`、`getattr` 绕行、从 `taxpayer_type` 推导 `surcharge_halved_l3`；白名单为解析器/policy/初始化播种/展示层 | backend/routers、services、crud、commands + engine_*.py（排除 scripts） | 0 |
+| G-37 | 政策税率/因子字面量：值集合从 `policy/*_facts.py` 的 `Decimal` AST 解析（0<v<1）；排除 quantize 精度参数与全大写命名常量定义 | backend/**、mcp_server/**（排除 migrations/scripts/ARCHIVE/policy/utils/price.py/domain/money.py/services/report_contract.py） | 1（models.py:119 残值率默认值 0.05，CLEANUP_ENTRIES 归 #153） |
+| G-38A | 主数据静态价禁读：`Product.purchase_price_l3`/`sale_price_l3`/`surcharge_stamp` 的 Attribute、`getattr`、全等字符串；特许位置从 `@writes`/`@derives`/`@reads` 声明 AST 派生 | backend/**、mcp_server/**（排除 migrations/scripts/ARCHIVE/models.py/utils/price.py） | 0（24 处展示点由 `routers/products.py`、`routers/inventory.py`、`routers/export.py`、`mcp_server/tools.py` 的 `@reads` 声明特许） |
+| G-38B | 单据合计代替总账：`Σ(SaleOrder/PurchaseOrder/Expense)` 的 `func.sum`/`sqlfunc.sum`/内置 `sum`；写侧赋值同名字段特判 | 申报口径取数层（reports、crud/finance、services/report_*.py、engine_journal/income_tax/ledger/accounting_engine） | 3（balance_sheet.py:79/87/96，CLEANUP_ENTRIES 归 #159） |
+| G-39 | 季度/期间公式重算：季度序号、季初季末、`YYYY-Qn`/中文季度标签；排除 `utils/period.py` 本体 | backend/**、mcp_server/**（排除 migrations/scripts/ARCHIVE/utils/period.py） | 24（CLEANUP_ENTRIES 归 #152） |
+
+## #149 作用域扩展（2026-11-02）
+
+- G-16 加 `backend/routers/**`：扩前探针 0 违规。
+- G-29/G-31/G-33 加 `backend/scripts/**`（排除 `scripts/ARCHIVE/`、`scripts/DANGEROUS/`）：扩前探针 0 违规。
+- G-31/G-32 加 `mcp_server/**`：G-31 扩前 0；G-32 全量派生后 mcp_server 的 3 处实体键随本票一起替换。
+- G-02/G-03/G-05/G-28 等测试范围与 G-01/G-14 不扩 scripts（历史脚本的 print 存量属形态选择，不是违规）。
+- TS01 窄断言改为全量 `validate_invariants()` 门禁（覆盖 TS01–TS05；#149 去重 #155 接线）。
 
 ## 尚未落地为 guard 规则的检查
 

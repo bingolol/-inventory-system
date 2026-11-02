@@ -56,7 +56,7 @@ from policy.surcharge_facts import (
     EDU_SURCHARGE_QUARTERLY_EXEMPTION,
     is_edu_surcharge_exempt,
     SURCHARGE_HALVING_FACTOR,
-    SURCHARGE_TOTAL_RATE,
+    urban_construction_rate_fact,
     load_surcharge_facts,
 )
 from policy.declaration_mapper import (
@@ -88,7 +88,7 @@ __all__ = [
     "URBAN_CONSTRUCTION_TAX_RATE_OTHER", "EDUCATION_SURCHARGE_RATE",
     "LOCAL_EDUCATION_SURCHARGE_RATE", "EDU_SURCHARGE_QUARTERLY_EXEMPTION",
     "is_edu_surcharge_exempt", "SURCHARGE_HALVING_FACTOR",
-    "SURCHARGE_TOTAL_RATE", "load_surcharge_facts",
+    "urban_construction_rate_fact", "load_surcharge_facts",
     # Declaration mapper
     "map_vat_to_main_form", "map_income_tax_to_prepayment_form",
 ]

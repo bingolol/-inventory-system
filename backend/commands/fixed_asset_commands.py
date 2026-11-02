@@ -167,7 +167,7 @@ class ReverseDepreciationHandler(CommandHandler):
         # 4. 回退累计折旧余额（FixedAsset.accumulated_depreciation_l4 是 L4 派生字段）
         asset.accumulated_depreciation_l4 = (asset.accumulated_depreciation_l4 or 0) - dep.amount_l2
 
-        log_op(db, account_id, "reverse", "depreciation", dep.id,
+        log_op(db, account_id, "reverse", EntityType.DEPRECIATION.value, dep.id,
                f"冲红折旧: 资产#{cmd.asset_id} 期间{cmd.period} 金额{dep.amount_l2}",
                operator=cmd.operator)
 
@@ -231,7 +231,7 @@ class ReverseAssetDisposalHandler(CommandHandler):
         # 恢复资产状态（FixedAsset 模型无处置日期/价格字段，仅状态标记）
         asset.status = "在用"
 
-        log_op(db, account_id, "reverse", "asset_disposal", cmd.asset_id,
+        log_op(db, account_id, "reverse", EntityType.ASSET_DISPOSAL.value, cmd.asset_id,
                f"冲红资产处置: 资产#{cmd.asset_id} 恢复在用",
                operator=cmd.operator)
 

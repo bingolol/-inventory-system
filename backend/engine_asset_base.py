@@ -14,6 +14,7 @@ from finance_integration import post_journal
 from rules import enforce_rules
 from utils.period import period_end_date
 from account_codes import ADMINISTRATIVE_EXPENSES
+from operation_result import EntityType
 
 
 class BaseAssetEngine:
@@ -104,7 +105,7 @@ class BaseAssetEngine:
             "date": period_end_date(period),
             "description": f"{self.depreciation_move_name}: {asset.name} {period}",
         }
-        post_journal(self.db, self.account_id, "depreciation", source)
+        post_journal(self.db, self.account_id, EntityType.DEPRECIATION.value, source)
 
         enforce_rules(self.db, ["AS-05"], self._rule_param(asset_id))
 

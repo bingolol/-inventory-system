@@ -48,6 +48,12 @@
             <span v-else class="text-muted">-</span>
           </template>
         </el-table-column>
+        <el-table-column label="状态" min-width="90" align="center">
+          <template #default="{ row }">
+            <el-tag v-if="row.is_reversed" type="info" size="small">已冲红</el-tag>
+            <span v-else class="text-muted">-</span>
+          </template>
+        </el-table-column>
         <el-table-column prop="description" label="描述" min-width="160">
           <template #default="{ row }">{{ row.description || '-' }}</template>
         </el-table-column>

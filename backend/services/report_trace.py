@@ -35,6 +35,7 @@ from services.report_metrics import review_history_rows
 from services.report_versions import current_report
 from utils import _d, Q2, end_of_day
 from utils.price import MONEY_TOLERANCE
+from utils.period import quarter_start_of_date
 from account_codes import ACCUMULATED_DEPRECIATION, ADMINISTRATIVE_EXPENSES, ASSET_DISPOSAL_GAINS, CITY_CONSTRUCTION_TAX_PAYABLE, CONSUMPTION_TAX_PAYABLE, EDUCATION_SURCHARGE_PAYABLE, ENVIRONMENTAL_PROTECTION_TAX_PAYABLE, FINANCIAL_EXPENSES, IIT_PAYABLE, INCOME_TAX_EXPENSE, INCOME_TAX_PAYABLE, INVENTORY_GOODS, LAND_VALUE_ADDED_TAX_PAYABLE, LOCAL_EDUCATION_SURCHARGE_PAYABLE, MAIN_BUSINESS_COST, MAIN_BUSINESS_INCOME, NON_OPERATING_EXPENSES, NON_OPERATING_INCOME, OTHER_BUSINESS_INCOME, OTHER_PAYABLES, PROFIT_DISTRIBUTION, PROFIT_FOR_YEAR, PROPERTY_TAX_PAYABLE, RAW_MATERIALS, RESOURCE_TAX_PAYABLE, RETAINED_EARNINGS, SELLING_EXPENSES, STAMP_DUTY_PAYABLE, TAXES_AND_SURCHARGES_EXPENSE, TAX_LATE_FEE_EXPENSE, TAX_SURCHARGE_CITY_CONSTRUCTION, TAX_SURCHARGE_CONSUMPTION, TAX_SURCHARGE_EDUCATION, TAX_SURCHARGE_ENVIRONMENTAL, TAX_SURCHARGE_LAND_VALUE_ADDED, TAX_SURCHARGE_LOCAL_EDUCATION, TAX_SURCHARGE_PROPERTY, TAX_SURCHARGE_RESOURCE, TAX_SURCHARGE_STAMP_DUTY, TAX_SURCHARGE_URBAN_LAND_USE, TAX_SURCHARGE_VEHICLE_AND_VESSEL, URBAN_LAND_USE_TAX_PAYABLE, VAT_INPUT, VAT_OUTPUT, VAT_SMALL_SCALE, VAT_UNPAID, VAT_UNPAID_TRANSFER, VEHICLE_AND_VESSEL_TAX_PAYABLE
 from operation_result import EntityType
 
@@ -446,7 +447,7 @@ def _bank_interest_move_ids(db: Session, move_ids: list[int]) -> set[int]:
             models.BankTransaction, models.BankTransaction.id == AccountMove.source_id,
         ).filter(
             AccountMove.id.in_(origin_ids),
-            AccountMove.source_model == 'bank_entry',
+            AccountMove.source_model == EntityType.BANK_ENTRY.value,
             models.BankTransaction.transaction_type == 'inflow',
         ).all()
     }
@@ -584,7 +585,7 @@ def _cf_flow_components(db: Session, account_id: int, generated: dict,
         for source in sources.get(code, []):
             if source.get('source_type') == 'bank_transaction':
                 bank_ids.add(source.get('source_id'))
-            elif source.get('source_type') == 'cash_flow':
+            elif source.get('source_type') == EntityType.CASH_FLOW.value:
                 cash_ids.add(source.get('source_id'))
     bank_rows = db.query(models.BankTransaction).filter(
         models.BankTransaction.account_id == account_id,
@@ -609,7 +610,7 @@ def _cf_flow_components(db: Session, account_id: int, generated: dict,
                 signed = _d(txn.amount_l2) if txn.transaction_type == 'inflow' else -_d(txn.amount_l2)
                 group_key, label, normalized = 'bank_txn', '银行流水（bank_txn）', 'bank_txn'
                 note = txn.description or '银行流水'
-            elif source_type == 'cash_flow':
+            elif source_type == EntityType.CASH_FLOW.value:
                 txn = cash_map.get(source.get('source_id'))
                 if txn is None:
                     continue
@@ -987,7 +988,7 @@ def _previous_period(report_type: str, period_start: str) -> tuple[str, str]:
         return prior_end.replace(day=1).isoformat(), prior_end.isoformat()
     if report_type == 'quarterly':
         prior_end = start - timedelta(days=1)
-        prior_start = date(prior_end.year, ((prior_end.month - 1) // 3) * 3 + 1, 1)
+        prior_start = quarter_start_of_date(prior_end)
         return prior_start.isoformat(), prior_end.isoformat()
     return date(start.year - 1, 1, 1).isoformat(), date(start.year - 1, 12, 31).isoformat()
 

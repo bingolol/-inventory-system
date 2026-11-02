@@ -7,10 +7,10 @@
 """
 
 import logging
-from datetime import datetime
 from sqlalchemy.orm import Session
 import models
 from utils import get_or_404
+from utils.period import quarter_bounds
 
 logger = logging.getLogger("inventory")
 
@@ -22,11 +22,7 @@ def list_invoices(db: Session, account_id: int, skip: int = 0, limit: int = 100,
     if invoice_type:
         q = q.filter(models.Invoice.invoice_type == invoice_type)
     if year and quarter:
-        quarter_start = datetime(year, (quarter - 1) * 3 + 1, 1)
-        if quarter == 4:
-            quarter_end = datetime(year + 1, 1, 1)
-        else:
-            quarter_end = datetime(year, quarter * 3 + 1, 1)
+        quarter_start, quarter_end = quarter_bounds(year, quarter)
         q = q.filter(models.Invoice.issue_date_l1 >= quarter_start, models.Invoice.issue_date_l1 < quarter_end)
     total = q.count()
     items = q.order_by(models.Invoice.issue_date_l1.desc()).offset(skip).limit(limit).all()

@@ -10,6 +10,7 @@ from typing import Literal
 from sqlalchemy.orm import Session
 
 from utils import _d, Q2, end_of_day
+from utils.period import quarter_end_date, quarter_of_date, quarter_start_date
 from reports.engine import ReportEngine
 from reports.definitions.balance_sheet import BALANCE_SHEET
 from ._snapshot import LedgerSnapshot
@@ -18,6 +19,7 @@ from .cash_flow import generate_cash_flow_statement
 from schemas.financial_report import parse_report_selection
 from services.report_identity import report_fingerprint
 from account_codes import ADMINISTRATIVE_EXPENSES, INVENTORY_GOODS, PRODUCTION_COST, RAW_MATERIALS, SELLING_EXPENSES
+from operation_result import EntityType
 
 
 ReportType = Literal["monthly", "quarterly", "annual"]
@@ -30,10 +32,11 @@ def _last_day_of_month(d: datetime) -> datetime:
 
 
 def _quarter_start_end(d: datetime):
-    quarter = (d.month - 1) // 3 + 1
-    start = d.replace(month=(quarter - 1) * 3 + 1, day=1)
-    end = _last_day_of_month(start.replace(month=start.month + 2))
-    return start, end
+    """所在季度的起止；沿用入参时间分量，与原实现逐值一致。"""
+    quarter = quarter_of_date(d)
+    start = d.replace(month=quarter_start_date(d.year, quarter).month, day=1)
+    end_date = quarter_end_date(d.year, quarter)
+    return start, d.replace(month=end_date.month, day=end_date.day)
 
 
 def _derive_periods(report_type: ReportType, date_str: str):
@@ -107,7 +110,7 @@ def generate_cwbb_xqykjzz(
     for label, snapshot, values in [('期末', sn_end, bs_end), ('年初', sn_start, bs_start)]:
         classified = Decimal('0')
         for key, code in [('raw_materials', RAW_MATERIALS), ('inventory_goods', INVENTORY_GOODS), ('work_in_progress', PRODUCTION_COST), ('turnover_materials', '1411')]:
-            d, c = snapshot.per_dc(code, datetime.min, snapshot.cutoff, exclude=frozenset({'opening_balance'}))
+            d, c = snapshot.per_dc(code, datetime.min, snapshot.cutoff, exclude=frozenset({EntityType.OPENING_BALANCE.value}))
             values[key] = d - c
             classified += d - c
         gap = (_d(values['inventory']) - classified).quantize(Q2)
@@ -133,7 +136,7 @@ def generate_cwbb_xqykjzz(
         def sources(trace, key):
             keys = key if isinstance(key, (tuple, list)) else [key]
             entries = [entry for field in keys for entry in trace.get(field, {}).get('contributions', [])
-                       if line_no not in (10, 11, 12, 13) or entry.get('source_model') != 'opening_balance']
+                       if line_no not in (10, 11, 12, 13) or entry.get('source_model') != EntityType.OPENING_BALANCE.value]
             return [entry for index, entry in enumerate(entries) if entry not in entries[:index]]
         return {
             "line_no": line_no,

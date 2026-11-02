@@ -26,6 +26,7 @@ from typing import Any
 
 from account_codes import ACCOUNT_NAME_BY_CODE, ADMINISTRATIVE_EXPENSES, TAX_LATE_FEE_EXPENSE
 from errors import BusinessError, ErrorCode, invoice_input_error
+from lineage import reads, TIER_L3
 from enums import (EXPENSE_CATEGORIES, EXPENSE_FUNCTIONAL_CATEGORIES, INVOICE_DIRECTION_VALUES,
                    INVOICE_TYPE_VALUES, PAYMENT_METHOD_VALUES, PERSONAL_ADVANCE_DEBIT_ACCOUNTS,
                    VAT_FILING_TAXPAYER_TYPES)
@@ -38,6 +39,8 @@ from operation_result import EntityType
 from policy.surcharge_facts import (EDU_SURCHARGE_QUARTERLY_EXEMPTION, is_edu_surcharge_exempt,
                                     load_surcharge_facts)
 from utils import Q2
+from utils.period import (month_period_of, month_period_to_quarter, parse_quarter,
+                          quarter_period_of, quarter_start_date, validate_period)
 from utils.price import MONEY_TOLERANCE, without_tax_from, line_amount_from
 
 from . import tool_dispatcher
@@ -579,6 +582,8 @@ def setup_basic_data(arguments: dict) -> dict:
         db.close()
 
 
+@reads("Product.purchase_price_l3", tier=TIER_L3, source="policy")
+@reads("Product.sale_price_l3", tier=TIER_L3, source="policy")
 def list_products(arguments: dict) -> dict:
     """列出当前账本所有商品, 支持名称模糊搜索。"""
     name_like = arguments.get("name_like")
@@ -1592,14 +1597,14 @@ def declare_vat(arguments: dict) -> dict:
 
 def _surcharge_suggested_amounts(vat_payable_l1: Decimal, ref_date: date,
                                  surcharge_halved_l3: bool, edu_exempt: bool,
-                                 urban_rate=None) -> dict:
+                                 urban_tier: str) -> dict:
     """附加税三项参考金额，税率全部取自 policy/surcharge_facts 事实源，禁止在此抄数值。
 
     与 accounting_guide/tax_modules.build_module_surcharge 同式（基准 × 税率 × 减半因子，
     ROUND_HALF_UP 到分），六税两费减半含城建税、教育费附加与地方教育附加。
-    urban_rate 传 URBAN_CONSTRUCTION_TAX_RATE_COUNTY / _OTHER 切档；不传用事实源默认档（市区 7%）。
+    urban_tier 来自账本级配置（city / county / other），缺值即报错，不默认市区 7%。
     """
-    facts = load_surcharge_facts(ref_date=ref_date, urban_rate=urban_rate)
+    facts = load_surcharge_facts(ref_date=ref_date, urban_tier=urban_tier)
     halving = facts.halving_factor if (surcharge_halved_l3 and facts.halving_factor) else Decimal("1")
     zero = Decimal("0")
     rates = {
@@ -1670,11 +1675,11 @@ def declare_surcharge(arguments: dict) -> dict:
         from policy.entity_profile import load_profile
         # 建议值按所属期画像取身份，主体类型变更后回溯历史期间不失真。
         if "Q" in period:
-            year_str, q_str = period.split("-")
-            ref_date = date(int(year_str), (int(q_str[1:]) - 1) * 3 + 1, 1)
+            year, q_num = parse_quarter(period)
+            ref_date = quarter_start_date(year, q_num)
         else:
-            year_str, m_str = period.split("-")
-            ref_date = date(int(year_str), int(m_str), 1)
+            year, month = validate_period(period)
+            ref_date = date(year, month, 1)
         profile = load_profile(db, aid, ref_date=ref_date)
         surcharge_halved_l3 = bool(profile.surcharge_halved_l3)
         # 查当期 VAT 申报的 vat_payable_l1
@@ -1693,10 +1698,8 @@ def declare_surcharge(arguments: dict) -> dict:
         if "Q" in period:
             q_periods = [period]
         else:
-            year_str, m_str = period.split("-")
-            month = int(m_str)
-            q_num = (month - 1) // 3 + 1
-            q_periods = [f"{year_str}-Q{q_num}"] if taxpayer_type == "small_scale" else [period]
+            q_periods = ([month_period_to_quarter(period)]
+                         if taxpayer_type == "small_scale" else [period])
         q_vats = db.query(VATDeclaration).filter(
             VATDeclaration.account_id == aid,
             VATDeclaration.period.in_(q_periods),
@@ -1705,7 +1708,8 @@ def declare_surcharge(arguments: dict) -> dict:
         exempt_threshold = Decimal(str(EDU_SURCHARGE_QUARTERLY_EXEMPTION.value))
         edu_exempt = (taxpayer_type == "small_scale" and is_edu_surcharge_exempt(quarterly_revenue))
         amounts = _surcharge_suggested_amounts(
-            vat_payable_l1, ref_date, surcharge_halved_l3, edu_exempt)
+            vat_payable_l1, ref_date, surcharge_halved_l3, edu_exempt,
+            profile.urban_tax_rate_tier)
         return {
             "urban": float(amounts["urban"]),
             "edu": float(amounts["edu"]),
@@ -2485,15 +2489,12 @@ def _check_reverse_status(entity_type: str, entity_id: int) -> dict:
             # 检查是否已申报 VAT
             issue_period = None
             if inv.issue_date_l1:
-                m = inv.issue_date_l1.month
-                y = inv.issue_date_l1.year
                 # 推算申报 period (小规模按季, 一般按月)
                 acc = db.query(models.Account).filter(models.Account.id == aid).first()
                 if acc and acc.taxpayer_type_l3 == "small_scale":
-                    q = (m - 1) // 3 + 1
-                    issue_period = f"{y}-Q{q}"
+                    issue_period = quarter_period_of(inv.issue_date_l1)
                 else:
-                    issue_period = f"{y}-{m:02d}"
+                    issue_period = month_period_of(inv.issue_date_l1)
             if issue_period:
                 vat_decl = db.query(VATDeclaration).filter(
                     VATDeclaration.account_id == aid,
@@ -2819,7 +2820,7 @@ def add_product(arguments: dict) -> dict:
             "unit": args.get("unit", "个"),
             "track_inventory_l3": args.get("track_inventory", True),
         }
-    return _add_single_entity(models.Product, arguments, "product", _build)
+    return _add_single_entity(models.Product, arguments, EntityType.PRODUCT.value, _build)
 
 
 def add_customer(arguments: dict) -> dict:
@@ -2832,7 +2833,7 @@ def add_customer(arguments: dict) -> dict:
     name = arguments.get("name")
     if not name:
         raise BusinessError(code=ErrorCode.VALIDATION_ERROR, data={'details': 'name 必填'})
-    return _add_single_entity(models.Customer, arguments, "customer", lambda a: {"name": name})
+    return _add_single_entity(models.Customer, arguments, EntityType.CUSTOMER.value, lambda a: {"name": name})
 
 
 def add_supplier(arguments: dict) -> dict:
@@ -2845,7 +2846,7 @@ def add_supplier(arguments: dict) -> dict:
     name = arguments.get("name")
     if not name:
         raise BusinessError(code=ErrorCode.VALIDATION_ERROR, data={'details': 'name 必填'})
-    return _add_single_entity(models.Supplier, arguments, "supplier", lambda a: {"name": name})
+    return _add_single_entity(models.Supplier, arguments, EntityType.SUPPLIER.value, lambda a: {"name": name})
 
 
 def add_bank_account(arguments: dict) -> dict:

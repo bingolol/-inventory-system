@@ -1,7 +1,6 @@
 """统计报表"""
 
 from datetime import datetime, timedelta, date
-from decimal import Decimal
 from sqlalchemy.orm import Session
 from sqlalchemy import func as sqlfunc
 import models, schemas
@@ -97,49 +96,6 @@ def get_sale_report(db: Session, account_id: int, start_date: str = None, end_da
     if end_date:
         q = q.filter(models.SaleOrder.sale_date_l1 <= end_date)
     return q.order_by(models.SaleOrder.sale_date_l1.desc()).all()
-
-
-@reads("SaleOrder.total_price_l1", tier=TIER_L1, source="external")
-@reads("SaleItem.quantity_l1", tier=TIER_L1, source="external")
-@reads("SaleItem.unit_cost_l2", tier=TIER_L2, source="engine")
-def get_profit_report(db: Session, account_id: int, start_date: str = None, end_date: str = None):
-    """利润报表：收入=所有销售单金额，成本=销售行项的出库成本合计
-
-    成本 = Σ(SaleItem.quantity × SaleItem.unit_cost)，即移动加权平均出库成本（单一真相源）。
-    禁止用 Product.purchase_price（主数据静态字段，不反映实际采购成本）。
-    """
-    q_sale = db.query(models.SaleOrder).filter(
-        models.SaleOrder.account_id == account_id,
-        models.SaleOrder.status == OrderStatus.COMPLETED,
-    )
-    if start_date:
-        q_sale = q_sale.filter(models.SaleOrder.sale_date_l1 >= start_date)
-    if end_date:
-        q_sale = q_sale.filter(models.SaleOrder.sale_date_l1 <= end_date)
-
-    sale_orders = q_sale.all()
-
-    # 收入 = 所有已完成销售单的 total_price_l1
-    total_revenue_l1 = _d(sum(Decimal(str(o.total_price_l1 or 0)) for o in sale_orders))
-
-    # 成本 = 销售行项的 quantity_l1 × SaleItem.unit_cost_l2（移动加权平均出库成本）
-    total_cost = Decimal('0')
-    for order in sale_orders:
-        for item in order.items:
-            # 单一真相源：读 SaleItem.unit_cost_l2（出库时锁定的加权平均成本）
-            unit_cost = Decimal(str(item.unit_cost_l2)) if item.unit_cost_l2 else Decimal('0')
-            total_cost += Decimal(str(item.quantity_l1)) * unit_cost
-
-    total_profit = total_revenue_l1 - total_cost
-
-    return {
-        "total_sale_amount": round(float(total_revenue_l1), 2),
-        "total_profit": round(float(total_profit), 2),
-        "sale_count": len(sale_orders),
-        "sale_orders": sale_orders,
-        "total_revenue_l1": round(float(total_revenue_l1), 2),
-        "total_cost": round(float(total_cost), 2),
-    }
 
 
 @reads("PurchaseOrder.total_price_l1", tier=TIER_L1, source="external")

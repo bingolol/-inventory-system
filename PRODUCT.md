@@ -50,9 +50,8 @@ product
 
 > **已知局限**：
 > 1. **应收/应付汇总**：通过前端聚合未结清订单计算，不支持大数据分页。远期需加 `GET /finance/receivable/summary` 后端端点。
-> 2. **月度损益不含费用**：`GET /reports/profit` 不返回费用汇总，需额外调 expenses API 前端计算。远期建议 profit 端点内置 expense 字段。
-> 3. **税务速算需 2 请求**：增值税月报 + 所得税季报分开调用。远期建议合并为 `GET /tax-report/dashboard-summary`。
-> 4. **坏账核销端点暂未实现**：[models_finance.py](backend/models_finance.py) 已有 `BadDebt`
+> 2. **税务速算需 2 请求**：增值税月报 + 所得税季报分开调用。远期建议合并为 `GET /tax-report/dashboard-summary`。
+> 3. **坏账核销端点暂未实现**：[models_finance.py](backend/models_finance.py) 已有 `BadDebt`
 > 
 > **已实现**：
 > - 报表端点支持 `trace` 参数返回数据追溯链，`reconcile` 参数启用双路径对账验证

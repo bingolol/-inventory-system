@@ -50,4 +50,4 @@ from .finance import (
     list_payments, get_payment, list_receipts, get_receipt,
 )
 from .logs import list_operation_logs
-from .reports import get_overview, get_purchase_report, get_sale_report, get_profit_report, get_trend
+from .reports import get_overview, get_purchase_report, get_sale_report, get_trend

@@ -630,7 +630,7 @@ def _resolve_tax_payment(db: Any, account_id: int, data: PaymentCreate) -> list:
             ledger_id = get_or_create_ledger_id(db, account_id)
             transfer = db.query(AccountMove).filter(
                 AccountMove.ledger_id == ledger_id,
-                AccountMove.source_model == "vat_transfer_out",
+                AccountMove.source_model == EntityType.VAT_TRANSFER_OUT.value,
                 AccountMove.source_id == period_hash(tax_period, "vat_xfer"),
                 AccountMove.is_reversal == False,
             ).first()
