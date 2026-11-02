@@ -207,7 +207,7 @@ def test_unclosed_project_cost_sits_in_work_in_progress_not_in_cogs(client, db):
     """结转前：营业成本为 0，归集合计逐分落在「在产品」，并含在「存货」里。"""
     project_id, _issue_id, _outsource_id = _seed_chain(client, db)
 
-    balance_sheet, income_statement, _data = _report(client, JUNE)
+    balance_sheet, income_statement, data = _report(client, JUNE)
 
     # 利润表：未结转 → 营业成本本期/本年累计都是 0
     assert _exact(income_statement[IS_COST_OF_GOODS_SOLD]['period_amount']) == Decimal('0.00')
@@ -232,7 +232,7 @@ def test_unclosed_project_cost_sits_in_work_in_progress_not_in_cogs(client, db):
     # 归集额是报表已确认取值，不是"待确认"；整张报表无缺依据的行
     assert balance_sheet[BS_WORK_IN_PROGRESS]['end_status'] == 'known'
     assert balance_sheet[BS_RAW_MATERIALS]['end_status'] == 'known'
-    assert _data['precheck']['ready'] is True, _data['precheck']
+    assert data['precheck']['ready'] is True, data['precheck']
 
 
 def test_completed_transfer_moves_collected_cost_into_income_statement(client, db):
