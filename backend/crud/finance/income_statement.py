@@ -67,7 +67,7 @@ def _confirmed_expense_details(db: Session, account_id: int, ledger: Ledger,
         if detail and detail[0] == code:
             totals[detail[1]] += amount
         elif (source_model == EntityType.EXPENSE.value and category in other_categories) or source_model in {
-            'fixed_asset_depreciation', 'intangible_asset_amortization'}:
+            EntityType.FIXED_ASSET_DEPRECIATION.value, EntityType.INTANGIBLE_ASSET_AMORTIZATION.value}:
             continue
         else:
             unknown[code].append({'move_id': move_id, 'amount': str(amount)})

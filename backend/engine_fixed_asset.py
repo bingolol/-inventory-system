@@ -26,7 +26,7 @@ class FixedAssetEngine(BaseAssetEngine):
     depreciation_model = models.FixedAssetDepreciation
     accumulated_attr = "accumulated_depreciation_l4"
     contra_account_code = ACCUMULATED_DEPRECIATION
-    depreciation_source_model = "fixed_asset_depreciation"
+    depreciation_source_model = EntityType.FIXED_ASSET_DEPRECIATION.value
     depreciation_move_name = "固定资产折旧"
 
     @reads("FixedAsset.salvage_rate_l3", tier=TIER_L3, source="policy")
@@ -116,7 +116,7 @@ class FixedAssetEngine(BaseAssetEngine):
             "net_value": net_value,
             "disposal_price": disposal_price,
             "diff": diff,
-            "source_model": "fixed_asset_disposal",
+            "source_model": EntityType.FIXED_ASSET_DISPOSAL.value,
             "source_id": asset_id,
             "date": disposal_date,
             "description": f"固定资产处置: {asset.name}",
@@ -139,6 +139,6 @@ class FixedAssetEngine(BaseAssetEngine):
                 transaction_date=disposal_date,
                 description=f"固定资产处置款: {asset.name}",
                 flow_category="investing",
-                related_entity_type="fixed_asset_disposal",
+                related_entity_type=EntityType.FIXED_ASSET_DISPOSAL.value,
                 related_entity_id=asset_id,
             )

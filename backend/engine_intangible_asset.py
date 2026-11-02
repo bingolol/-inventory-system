@@ -31,7 +31,7 @@ class IntangibleAssetEngine(BaseAssetEngine):
     depreciation_model = models.IntangibleAssetAmortization
     accumulated_attr = "accumulated_amortization_l4"
     contra_account_code = ACCUMULATED_AMORTIZATION
-    depreciation_source_model = "intangible_asset_amortization"
+    depreciation_source_model = EntityType.INTANGIBLE_ASSET_AMORTIZATION.value
     depreciation_move_name = "无形资产摊销"
 
     @reads("IntangibleAsset.useful_life_l3", tier=TIER_L3, source="policy")
@@ -104,7 +104,7 @@ class IntangibleAssetEngine(BaseAssetEngine):
             "accumulated_depreciation": accumulated,
             "net_value": net_value,
             "diff": -net_value,
-            "source_model": "intangible_asset_disposal",
+            "source_model": EntityType.INTANGIBLE_ASSET_DISPOSAL.value,
             "source_id": asset_id,
             "date": disposal_date,
             "description": f"无形资产处置: {asset.name}",

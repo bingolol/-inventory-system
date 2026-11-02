@@ -482,7 +482,7 @@ def check_as07(db: Session, context: dict) -> List[RuleViolation]:
 
     # 查处置凭证
     moves = db.query(AccountMove).filter(
-        AccountMove.source_model == "fixed_asset_disposal",
+        AccountMove.source_model == EntityType.FIXED_ASSET_DISPOSAL.value,
         AccountMove.source_id == asset_id,
     ).all()
 

@@ -36,10 +36,20 @@ class EntityType(str, Enum):
     BANK_ENTRY = "bank_entry"
     PERSONAL_ADVANCE = "personal_advance"
     PERSONAL_ADVANCE_REPAYMENT = "personal_advance_repayment"
+    # 个人垫付还款凭证 source_model（post_journal/查询/冲红同用；与上面
+    # PERSONAL_ADVANCE_REPAYMENT 的 move_type 值并存，历史字面量不改）。
+    PERSONAL_ADVANCE_REPAY = "personal_advance_repay"
     DEPRECIATION = "depreciation"
     ASSET_DISPOSAL = "asset_disposal"
     FIXED_ASSET_PURCHASE = "fixed_asset_purchase"
     INTANGIBLE_ASSET_PURCHASE = "intangible_asset_purchase"
+    # 固定/无形资产折旧摊销凭证 source_model（资产引擎类属性 depreciation_source_model）。
+    FIXED_ASSET_DEPRECIATION = "fixed_asset_depreciation"
+    INTANGIBLE_ASSET_AMORTIZATION = "intangible_asset_amortization"
+    # 固定/无形资产处置凭证 source_model 与处置款银行流水 related_entity_type。
+    # 与 ASSET_DISPOSAL（post_journal 的 move_type 取值）是两个字段、两个值。
+    FIXED_ASSET_DISPOSAL = "fixed_asset_disposal"
+    INTANGIBLE_ASSET_DISPOSAL = "intangible_asset_disposal"
     CASH_FLOW = "cash_flow"
     SALE_RETURN = "sale_return"
     PURCHASE_RETURN = "purchase_return"
@@ -62,6 +72,8 @@ class EntityType(str, Enum):
     INVENTORY_GAIN = "inventory_gain"
     INVENTORY_LOSS_APPROVED = "inventory_loss_approved"
     INVENTORY_GAIN_APPROVED = "inventory_gain_approved"
+    # 存货盘点审批凭证 source_model（盘亏/盘盈转销审批，营业外支出来源白名单成员）。
+    INVENTORY_ADJUSTMENT_APPROVAL = "inventory_adjustment_approval"
     PROJECT = "project"
     PROJECT_COST_ENTRY = "project_cost_entry"
     # 项目领用出库：StockMove.source_type 与凭证 source_model 的唯一取值（ADR-0007/#165）。

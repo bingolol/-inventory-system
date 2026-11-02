@@ -393,7 +393,7 @@ LOSS_DISPOSITION_ACCOUNTS = {
 # 盘盈转销默认冲减管理费用，也可按性质计入营业外收入（6301）；可选项集合在 account_codes
 GAIN_DISPOSITION = "gain"
 
-APPROVAL_SOURCE_MODEL = "inventory_adjustment_approval"
+APPROVAL_SOURCE_MODEL = EntityType.INVENTORY_ADJUSTMENT_APPROVAL.value
 
 
 def _ledger_id_for(db: Any, account_id: int) -> int:

@@ -309,7 +309,7 @@ class RepayPersonalAdvanceHandler(CommandHandler):
             "bank_account_id": bank_account_id,
             "partner_id": None,
             "partner_type": "advancer",
-            "source_model": "personal_advance_repay",
+            "source_model": EntityType.PERSONAL_ADVANCE_REPAY.value,
             "source_id": repayment.id,
         })
 
@@ -520,7 +520,7 @@ class ReversePersonalAdvanceRepaymentHandler(CommandHandler):
             from commands.reversal_ops import reverse_bank_transaction
             reverse_bank_transaction(db, account_id, repayment.bank_transaction_id)
 
-        reverse_journal(db, account_id, "personal_advance_repay", repayment_id)
+        reverse_journal(db, account_id, EntityType.PERSONAL_ADVANCE_REPAY.value, repayment_id)
 
         repayment.is_reversed = True
         repayment.reversed_at = datetime.now()
