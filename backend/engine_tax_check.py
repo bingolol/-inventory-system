@@ -9,6 +9,14 @@
 期间粒度：按纳税人类型自动切换
   - 小规模纳税人：按季度（增值税按季申报），period=YYYY-MM → 取当季发票
   - 一般纳税人：按月，period=YYYY-MM → 取当月发票
+
+切换月分段核对（#88，与 #82 declaration-status 两段口径对齐）：
+  核对月落在身份切换月内时，按已确认身份段（services.vat_periods.
+  declaration_periods_for_window，唯一段切分入口）拆窗，每段各自核对自己的
+  销项/进项/账面余额，响应在 segments 里逐段返回一组结果；顶层 checks 与
+  invoice_lines 是各段的并集，保证任何一条发票都不被静默丢弃。每段的账面侧
+  与发票侧使用同一时间基准（该段窗口，未交增值税等累计余额取该段期末），
+  跨段/跨期口径差异由每行 basis 与 period_start/period_end 显式写明。
 """
 
 import logging
@@ -21,11 +29,11 @@ from sqlalchemy.orm import Session
 from models_finance import Ledger, VATDeclaration
 from crud.finance._snapshot import LedgerSnapshot
 from crud.finance.tax_declarations import (
-    aggregate_vat_invoices, resolve_declaration_periods,
+    aggregate_vat_invoices, load_declared_values_for,
 )
-from services.vat_periods import resolve_vat_period, is_legacy_period
+from services.vat_periods import declaration_periods_for_window, is_legacy_period
 from utils import _d, Q2
-from utils.period import parse_period
+from utils.period import month_period_to_quarter, parse_period
 from account_codes import INCOME_TAX_EXPENSE, TAXES_AND_SURCHARGES_EXPENSE, VAT_UNPAID, VAT_UNPAID_TRANSFER
 
 logger = logging.getLogger("inventory")
@@ -41,137 +49,204 @@ class TaxCheckEngine:
         self.ledger = self.account and db.query(Ledger).filter(Ledger.code == self.account.code).first()
         self.warnings: List[str] = []
 
-    def _resolve_invoice_period(self, period: str):
-        """按核对月所属申报属期的身份区间取发票范围（左闭右开）。
-
-        核对月先归入一个月度或季度申报，再取该申报的完整身份区间：
-        2026-06 一般纳税人取 [6/17, 7/1)，小规模 2026-Q2 取 [4/1, 6/17)。
-        同一属期身份多次切换时由 resolve_vat_period 明确报错，不合并两段。
-        """
-        vat_period, _ = resolve_declaration_periods(self.db, self.account_id, period)
-        resolved = resolve_vat_period(self.db, self.account_id, vat_period)
-        return resolved["start_at"], resolved["end_at"]
+    def _month_windows(self, period: str):
+        """核对月的日历窗口（左闭右开 datetime）与其包含的身份段列表。"""
+        start_dt, end_dt = parse_period(period)
+        month_end_excl = end_dt + timedelta(seconds=1)
+        segments = declaration_periods_for_window(
+            self.db, self.account_id, start_dt.date(), month_end_excl.date())
+        return start_dt, month_end_excl, segments
 
     def execute(self, period: str, declared: Optional[Dict] = None) -> Dict:
         declared_source = "manual" if declared else "snapshot"
-        if not declared:
-            from crud.finance.tax_declarations import load_declared_values
-            declared = load_declared_values(self.db, self.account_id, period)
-        declared = declared or {}
+        manual_declared = dict(declared) if declared else None
         self.warnings = []
-        if declared_source == "snapshot":
-            vat_period, _ = resolve_declaration_periods(self.db, self.account_id, period)
-            vat_snapshot = self.db.query(VATDeclaration).filter(
-                VATDeclaration.account_id == self.account_id,
-                VATDeclaration.period == vat_period,
-            ).first()
-            if vat_snapshot is not None and is_legacy_period(
-                    self.db, self.account_id, vat_snapshot):
-                self.warnings.append(
-                    "已保存的增值税申报快照区间与当前身份边界不一致；旧口径快照不参与核对")
-                for key in ("sales", "output_vat", "input_vat",
-                            "unpaid_vat", "vat_payable_l1"):
-                    declared.pop(key, None)
-        start_dt, end_dt = parse_period(period)
-        checks = []
+        start_dt, month_end_excl, segments = self._month_windows(period)
 
-        sn = LedgerSnapshot(self.db, self.account_id, bs_cutoff=end_dt, period_start=start_dt, period_end=end_dt)
+        built = [self._build_segment(start_dt, month_end_excl, resolved,
+                                     declared_source, manual_declared)
+                 for resolved in segments]
 
-        # ── 发票汇总（核对项 1/2/3 的数据源）──
-        # 发票是 L1 外部输入真相源，红字发票金额为负，汇总时自动抵消（等效于扣减退货冲红）
-        inv_start, inv_end_exclusive = self._resolve_invoice_period(period)
-        agg = aggregate_vat_invoices(self.db, self.account_id, inv_start, inv_end_exclusive)
+        # 不许静默丢数据：核对月内、按现有口径应计入的发票若没落进任何段窗口，显式提示。
+        self._assert_invoices_covered(start_dt, month_end_excl, built)
 
-        # ── 1. 销售额: 申报 vs 销项发票不含税金额合计 ──
-        # 发票真相源：红字发票金额为负，汇总时自动抵消（等效于扣减退货冲红）
-        invoice_end = inv_end_exclusive - timedelta(days=1)
-        checks.append(self._ck("sales", "销售额", declared.get("sales"),
-                               agg["output_total"], inv_start, invoice_end,
-                               "销项发票不含税金额合计；不等同于所有已交付业务的营业收入"))
-
-        # ── 2. 销项税额: 申报 vs 销项发票税额合计 ──
-        checks.append(self._ck("output_vat", "销项税额", declared.get("output_vat"),
-                               agg["output_tax_l1"], inv_start, invoice_end, "销项发票票面税额合计"))
-
-        # ── 3. 进项税额: 申报 vs 进项发票税额合计（仅一般纳税人已认证专票）──
-        checks.append(self._ck("input_vat", "进项税额", declared.get("input_vat"),
-                               agg["input_tax_l1"], inv_start, invoice_end,
-                               "现有发票汇总口径：本属期开具、已认证的专票；仅一般纳税人计入，不代表跨期开票的全部可抵扣额"))
-
-        # ── 4. 未交增值税: 申报"应补税额" vs 222107 贷方余额 ──
-        # 资产负债表科目，月结不结转，总账余额是正确数据源
-        b4 = sn.crd(VAT_UNPAID)
-        checks.append(self._ck("unpaid_vat", "未交增值税", declared.get("unpaid_vat"),
-                               b4, start_dt, end_dt,
-                               "截至月末222107贷方余额；是累计余额，不直接等同于本期应补税额", needs_ledger=True))
-
-        # ── 5. 所得税: 申报 vs 6801 借方发生额（排除月结结转）──
-        # pnl_dc 排除 period_close/year_close，避免结转分录抵消实际计提额
-        b5, b5c = sn.pnl_dc(INCOME_TAX_EXPENSE, start_dt, end_dt)
-        checks.append(self._ck("income_tax", "所得税费用", declared.get("income_tax"),
-                               b5 - b5c, start_dt, end_dt,
-                               "本月6801净借方发生额，排除损益结转；不是累计所得税、已预缴税额或本期应补税额", needs_ledger=True))
-
-        # ── 6. 附加税: 申报计税依据 vs 222106借方, 申报附加税 vs 6403借方 ──
-        # 222106 是资产负债表科目（转出未交增值税），月结不结转，用 per_dc
-        b6a, _ = sn.per_dc(VAT_UNPAID_TRANSFER, start_dt, end_dt)
-        # 6403 是损益类科目，月结会结转，用 pnl_dc 排除结转分录
-        b6b, b6c = sn.pnl_dc(TAXES_AND_SURCHARGES_EXPENSE, start_dt, end_dt)
-        checks.append(self._ck("vat_payable_l1", "附加税-计税依据(转出未交增值税)",
-                               declared.get("vat_payable_l1"),
-                               b6a, start_dt, end_dt,
-                               "本月222106借方发生额；按现有转出未交增值税口径核对", needs_ledger=True))
-        checks.append(self._ck("surcharge", "附加税-金额(税金及附加)",
-                               declared.get("surcharge"),
-                               b6b - b6c, start_dt, end_dt,
-                               "本月6403净借方发生额，排除损益结转；包括该科目记录的税金及附加", needs_ledger=True))
-
-        # ── 损益核对: 申报"利润总额" vs 利润表 ──
-        from crud.finance import generate_income_statement
-        ist = generate_income_statement(self.db, self.account_id,
-                                        start_dt.strftime("%Y-%m-%d"),
-                                        end_dt.strftime("%Y-%m-%d"))
-        checks.append(self._ck("gross_profit", "利润总额", declared.get("gross_profit"),
-                               ist["gross_profit_total"], start_dt, end_dt,
-                               "本月利润表利润总额，不是本年累计金额", needs_ledger=True))
-
-        invoice_lines = []
-        for inv in agg["out_invoices"]:
-            invoice_lines.append({
-                "direction": "out",
-                "invoice_no": inv.invoice_no,
-                "issue_date": inv.issue_date_l1.strftime("%Y-%m-%d"),
-                "invoice_type": getattr(inv.invoice_type, "value", str(inv.invoice_type)),
-                "amount_without_tax_exact": str(_d(inv.amount_without_tax_l1).quantize(Q2)),
-                "tax_amount_exact": str(_d(inv.tax_amount_l1).quantize(Q2)),
-            })
-        # 进项明细只列计入抵扣的：一般纳税人且已认证的专用发票，与汇总口径一致
-        for inv in agg["in_invoices"]:
-            if getattr(inv.invoice_type, "value", str(inv.invoice_type)) != "special":
-                continue
-            if getattr(inv.certification_status_l3, "value", str(inv.certification_status_l3)) != "certified":
-                continue
-            invoice_lines.append({
-                "direction": "in",
-                "invoice_no": inv.invoice_no,
-                "issue_date": inv.issue_date_l1.strftime("%Y-%m-%d"),
-                "invoice_type": "special",
-                "amount_without_tax_exact": str(_d(inv.amount_without_tax_l1).quantize(Q2)),
-                "tax_amount_exact": str(_d(inv.tax_amount_l1).quantize(Q2)),
-            })
+        all_checks = [row for segment in built for row in segment["checks"]]
+        all_lines = [line for segment in built for line in segment["invoice_lines"]]
 
         return {
             "period": period,
             "period_start": start_dt.strftime("%Y-%m-%d"),
-            "period_end": end_dt.strftime("%Y-%m-%d"),
+            "period_end": (month_end_excl - timedelta(days=1)).strftime("%Y-%m-%d"),
             "declared_source": declared_source,
-            "checks": checks,
-            "invoice_lines": invoice_lines,
+            "segments": built,
+            "checks": all_checks,
+            "invoice_lines": all_lines,
             "income_tax_summary": self._income_tax_summary(period),
-            "declaration_status": self._declaration_status(period),
-            "all_passed": all(c["passed"] for c in checks),
+            "declaration_status": self._declaration_status(segments),
+            "all_passed": bool(all_checks) and all(c["passed"] for c in all_checks),
             "warnings": self.warnings,
         }
+
+    def _build_segment(self, month_start: datetime, month_end_excl: datetime,
+                       resolved: Dict, declared_source: str,
+                       manual_declared: Optional[Dict]) -> Dict:
+        """把一个身份段解析成一个核对分组：发票侧与账面侧同用该段窗口。"""
+        taxpayer_type = resolved["taxpayer_type"]
+        vat_period = resolved["period"]
+        is_quarter = resolved["is_quarter"]
+        # 企业所得税预缴始终按季：季度段直接用属期，月度段折算所属季度。
+        income_period = vat_period if is_quarter else month_period_to_quarter(vat_period)
+
+        inv_start = resolved["start_at"]
+        inv_end_excl = resolved["end_at"]
+        invoice_end = inv_end_excl - timedelta(days=1)
+        # 账面侧窗口 = 该段窗口与核对月日历的交集：切换月按段拆，非切换月等价于整月/季。
+        book_start = max(inv_start, month_start)
+        book_end = min(inv_end_excl, month_end_excl) - timedelta(seconds=1)
+
+        agg = aggregate_vat_invoices(self.db, self.account_id, inv_start, inv_end_excl)
+        sn = LedgerSnapshot(self.db, self.account_id, bs_cutoff=book_end,
+                            period_start=book_start, period_end=book_end)
+
+        declared = self._segment_declared(vat_period, income_period,
+                                          declared_source, manual_declared)
+
+        checks = []
+        # ── 1/2/3 发票侧：销项不含税/销项税/进项税，取该段窗口内的发票 ──
+        checks.append(self._ck("sales", "销售额", declared.get("sales"),
+                               agg["output_total"], inv_start, invoice_end,
+                               "销项发票不含税金额合计；不等同于所有已交付业务的营业收入",
+                               taxpayer_type))
+        checks.append(self._ck("output_vat", "销项税额", declared.get("output_vat"),
+                               agg["output_tax_l1"], inv_start, invoice_end,
+                               "销项发票票面税额合计", taxpayer_type))
+        checks.append(self._ck("input_vat", "进项税额", declared.get("input_vat"),
+                               agg["input_tax_l1"], inv_start, invoice_end,
+                               "现有发票汇总口径：本属期开具、已认证的专票；仅一般纳税人计入，不代表跨期开票的全部可抵扣额",
+                               taxpayer_type))
+        # ── 4 未交增值税：222107 贷方余额（累计余额，取该段期末）──
+        checks.append(self._ck("unpaid_vat", "未交增值税", declared.get("unpaid_vat"),
+                               sn.crd(VAT_UNPAID), book_start, book_end,
+                               "截至该段期末222107贷方余额；是累计余额，不直接等同于本期应补税额",
+                               taxpayer_type, needs_ledger=True))
+        # ── 5 所得税：6801 借方净发生额（排除损益结转），取该段窗口 ──
+        b5, b5c = sn.pnl_dc(INCOME_TAX_EXPENSE, book_start, book_end)
+        checks.append(self._ck("income_tax", "所得税费用", declared.get("income_tax"),
+                               b5 - b5c, book_start, book_end,
+                               "该段6801净借方发生额，排除损益结转；不是累计所得税、已预缴税额或本期应补税额",
+                               taxpayer_type, needs_ledger=True))
+        # ── 6 附加税：计税依据取 222106 借方；金额取 6403 净借方 ──
+        b6a, _ = sn.per_dc(VAT_UNPAID_TRANSFER, book_start, book_end)
+        b6b, b6c = sn.pnl_dc(TAXES_AND_SURCHARGES_EXPENSE, book_start, book_end)
+        checks.append(self._ck("vat_payable_l1", "附加税-计税依据(转出未交增值税)",
+                               declared.get("vat_payable_l1"), b6a, book_start, book_end,
+                               "该段222106借方发生额；按现有转出未交增值税口径核对",
+                               taxpayer_type, needs_ledger=True))
+        checks.append(self._ck("surcharge", "附加税-金额(税金及附加)",
+                               declared.get("surcharge"), b6b - b6c, book_start, book_end,
+                               "该段6403净借方发生额，排除损益结转；包括该科目记录的税金及附加",
+                               taxpayer_type, needs_ledger=True))
+        # ── 损益核对：利润总额（利润表），取该段窗口 ──
+        from crud.finance import generate_income_statement
+        ist = generate_income_statement(self.db, self.account_id,
+                                        book_start.strftime("%Y-%m-%d"),
+                                        book_end.strftime("%Y-%m-%d"))
+        checks.append(self._ck("gross_profit", "利润总额", declared.get("gross_profit"),
+                               ist["gross_profit_total"], book_start, book_end,
+                               "该段利润表利润总额，不是本年累计金额",
+                               taxpayer_type, needs_ledger=True))
+
+        invoice_lines = self._segment_invoice_lines(agg, taxpayer_type)
+
+        return {
+            "period": vat_period,
+            "taxpayer_type": taxpayer_type,
+            "is_quarter": is_quarter,
+            "invoice_period_start": inv_start.strftime("%Y-%m-%d"),
+            "invoice_period_end": invoice_end.strftime("%Y-%m-%d"),
+            "book_period_start": book_start.strftime("%Y-%m-%d"),
+            "book_period_end": book_end.strftime("%Y-%m-%d"),
+            "checks": checks,
+            "invoice_lines": invoice_lines,
+        }
+
+    def _segment_declared(self, vat_period: str, income_period: str,
+                          declared_source: str, manual_declared: Optional[Dict]) -> Dict:
+        """取该段的外部对照金额：手工录入沿用整月所填；快照按该段属期各取各的。"""
+        if declared_source == "manual":
+            return dict(manual_declared or {})
+        declared = load_declared_values_for(self.db, self.account_id,
+                                            vat_period, income_period)
+        vat_snapshot = self.db.query(VATDeclaration).filter(
+            VATDeclaration.account_id == self.account_id,
+            VATDeclaration.period == vat_period,
+        ).first()
+        if vat_snapshot is not None and is_legacy_period(
+                self.db, self.account_id, vat_snapshot):
+            self.warnings.append(
+                f"{vat_period}（{vat_snapshot.taxpayer_type}）已保存的增值税申报快照区间"
+                "与当前身份边界不一致；旧口径快照不参与核对")
+            for key in ("sales", "output_vat", "input_vat",
+                        "unpaid_vat", "vat_payable_l1"):
+                    declared.pop(key, None)
+        return declared
+
+    def _segment_invoice_lines(self, agg: Dict, taxpayer_type: str) -> List[Dict]:
+        lines = []
+        for inv in agg["out_invoices"]:
+            lines.append(self._invoice_line(inv, "out", taxpayer_type,
+                                            getattr(inv.invoice_type, "value", str(inv.invoice_type))))
+        # 进项明细只列计入抵扣的：一般纳税人且已认证的专用发票，与汇总口径一致
+        for inv in agg["in_invoices"]:
+            if getattr(inv.invoice_type, "value", str(inv.invoice_type)) != "special":
+                continue
+            if getattr(inv.certification_status_l3, "value",
+                       str(inv.certification_status_l3)) != "certified":
+                continue
+            lines.append(self._invoice_line(inv, "in", taxpayer_type, "special"))
+        return lines
+
+    @staticmethod
+    def _invoice_line(inv, direction: str, taxpayer_type: str, invoice_type: str) -> Dict:
+        return {
+            "direction": direction,
+            "invoice_no": inv.invoice_no,
+            "issue_date": inv.issue_date_l1.strftime("%Y-%m-%d"),
+            "invoice_type": invoice_type,
+            "taxpayer_type": taxpayer_type,
+            "amount_without_tax_exact": str(_d(inv.amount_without_tax_l1).quantize(Q2)),
+            "tax_amount_exact": str(_d(inv.tax_amount_l1).quantize(Q2)),
+        }
+
+    def _assert_invoices_covered(self, month_start: datetime, month_end_excl: datetime,
+                                 built: List[Dict]) -> None:
+        """核对月内应计入的发票（销项全部 + 已认证专票）必须落进某一段，否则显式提示。
+
+        段窗口按身份边界天然铺满核对月；这里做确定性护栏：若因身份段解析异常
+        导致某张应计入发票没进任何段，绝不静默少算，而是点名提示（#88 判据 2）。
+        """
+        import models
+        from enums import InvoiceDirection, InvoiceType, CertificationStatus
+        counted = self.db.query(models.Invoice).filter(
+            models.Invoice.account_id == self.account_id,
+            models.Invoice.issue_date_l1 >= month_start,
+            models.Invoice.issue_date_l1 < month_end_excl,
+        ).all()
+        covered = {line["invoice_no"] for segment in built
+                   for line in segment["invoice_lines"]}
+        for inv in counted:
+            direction = getattr(inv.direction, "value", str(inv.direction))
+            itype = getattr(inv.invoice_type, "value", str(inv.invoice_type))
+            cert = getattr(inv.certification_status_l3, "value",
+                           str(inv.certification_status_l3))
+            should_count = direction == InvoiceDirection.OUT or (
+                direction == InvoiceDirection.IN and itype == InvoiceType.SPECIAL
+                and cert == CertificationStatus.CERTIFIED)
+            if should_count and inv.invoice_no not in covered:
+                self.warnings.append(
+                    f"发票 {inv.invoice_no}（开票日 "
+                    f"{inv.issue_date_l1.strftime('%Y-%m-%d')}）落在核对月内，"
+                    "但不属于任何已确认身份段窗口，未纳入核对；请核对纳税人身份历史")
 
     def _income_tax_summary(self, period: str) -> Dict:
         """所得税三额分离：系统测算 / 实际申报 / 实际缴款。"""
@@ -223,19 +298,26 @@ class TaxCheckEngine:
                 summary["declared_tax_supplement"] - summary["paid_amount"]).quantize(Q2)
         return summary
 
-    def _declaration_status(self, period: str) -> List[Dict]:
-        """派生增值税/附加税/企业所得税的申报-缴款状态。"""
-        from crud.finance.tax_declarations import derive_tax_status, resolve_declaration_periods
-        vat_period, income_period = resolve_declaration_periods(self.db, self.account_id, period)
-        rows = [
-            derive_tax_status(self.db, self.account_id, "vat", vat_period),
-            derive_tax_status(self.db, self.account_id, "surcharge", vat_period),
-            derive_tax_status(self.db, self.account_id, "income_tax", income_period),
-        ]
+    def _declaration_status(self, segments: List[Dict]) -> List[Dict]:
+        """派生增值税/附加税/企业所得税的申报-缴款状态：按身份段逐段列出。"""
+        from crud.finance.tax_declarations import derive_tax_status
+        rows = []
+        seen_income = set()
+        for resolved in segments:
+            vat_period = resolved["period"]
+            income_period = (vat_period if resolved["is_quarter"]
+                             else month_period_to_quarter(vat_period))
+            rows.append(derive_tax_status(self.db, self.account_id, "vat", vat_period))
+            rows.append(derive_tax_status(self.db, self.account_id, "surcharge", vat_period))
+            if income_period not in seen_income:
+                seen_income.add(income_period)
+                rows.append(derive_tax_status(self.db, self.account_id,
+                                              "income_tax", income_period))
         return rows
 
     def _ck(self, key: str, name: str, declared, book: Decimal,
-            start: datetime, end: datetime, basis: str, needs_ledger=False) -> dict:
+            start: datetime, end: datetime, basis: str, taxpayer_type: str,
+            needs_ledger=False) -> dict:
         book_value = None if needs_ledger and not self.ledger else _d(book).quantize(Q2)
         declared_value = None if declared is None else Decimal(str(declared)).quantize(Q2)
         diff = None if book_value is None or declared_value is None else declared_value - book_value
@@ -251,7 +333,7 @@ class TaxCheckEngine:
         if not passed:
             self.warnings.append(f"{name}：{reason}" + (f"，差额{diff}元" if diff is not None else ""))
         return {
-            "key": key, "name": name, "basis": basis,
+            "key": key, "name": name, "basis": basis, "taxpayer_type": taxpayer_type,
             "period_start": start.strftime("%Y-%m-%d"), "period_end": end.strftime("%Y-%m-%d"),
             # 旧数值字段保留兼容；展示和助手计算使用精确十进制文本，避免大金额丢分。
             "book_exact": None if book_value is None else str(book_value),

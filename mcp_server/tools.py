@@ -1863,18 +1863,26 @@ def month_end_close(arguments: dict) -> dict:
     """月结 (折旧→算税→结转损益→年结→税务核对, 5 步自动执行)。
 
     对应 sim reset_and_run_all.run_month_close。
-    调用路径: dispatch(MonthEndClose(period=..., taxpayer_type=...))
+    调用路径: dispatch(MonthEndClose(period=...))
     12 月会额外执行年结 (4103 → 4104 未分配利润)。
+    纳税人身份由引擎按属期身份段自动解析，不接受 taxpayer_type 入参（#88 死参数清理）。
 
     参数:
         period: str  目标月份 (YYYY-MM)
-        taxpayer_type: str  纳税人类型 (空则从 Account 读取)
     """
     from commands.month_end import MonthEndClose
 
     period = arguments.get("period")
     # 校验 period 格式 (月结总是 YYYY-MM)
     _validate_period_by_taxpayer(period, tool_name="month_end_close")
+    # #88 死参数清理：月结纳税人身份由引擎按属期身份段自动解析，
+    # 旧 taxpayer_type 入参不再被消费；显式拒绝而非无声忽略。
+    if arguments.get("taxpayer_type"):
+        raise BusinessError(
+            code=ErrorCode.VALIDATION_ERROR,
+            data={"details": "月结不再接受 taxpayer_type 入参；"
+                             "纳税人身份由系统按属期身份历史自动解析，请删除该参数后重试"},
+        )
     dry_run = bool(arguments.get("dry_run", False))
     # require_confirm: 月结是不可逆写操作, 默认要求用户确认 (传 require_confirm=False 可跳过)
     require_confirm = arguments.get("require_confirm", True)
@@ -1953,7 +1961,6 @@ def month_end_close(arguments: dict) -> dict:
     result = tool_dispatcher.execute_command(
         MonthEndClose,
         period=period,
-        taxpayer_type=arguments.get("taxpayer_type", ""),
         force=force,
         # 走到这里说明用户已在上面的 require_confirm 通道确认过；
         # 命令层同款确认闸门必须以 require_confirm=False 放行，避免二次拦截。
@@ -3699,7 +3706,6 @@ TOOL_TEMPLATES = [
             "type": "object",
             "properties": {
                 "period": {"type": "string", "description": "YYYY-MM"},
-                "taxpayer_type": {"type": "string"},
                 "dry_run": {"type": "boolean", "default": False},
                 "require_confirm": {"type": "boolean", "default": True, "description": "默认 True 先确认, False 直接执行"},
             },

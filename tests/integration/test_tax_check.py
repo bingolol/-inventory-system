@@ -133,6 +133,16 @@ def _switch_identity(db, effective_date=date(2026, 6, 17)):
     db.commit()
 
 
+def _reverse_switch_identity(db):
+    """反向切换：2026-04-01 起一般纳税人，2026-06-17 切回小规模。"""
+    account = db.query(models.Account).filter(models.Account.id == 1).one()
+    record_type_change(db, account, "general",
+                       effective_date=date(2026, 4, 1), basis="转正税务事项通知书")
+    record_type_change(db, account, "small_scale",
+                       effective_date=date(2026, 6, 17), basis="转回小规模通知书")
+    db.commit()
+
+
 def _out_invoice(db, invoice_no, issue_date, revenue, rate):
     tax = (revenue * rate).quantize(Decimal("0.01"))
     db.add(models.Invoice(
@@ -159,7 +169,7 @@ def _vat_snapshot(db, period, taxpayer_type, start, end, revenue):
 
 
 class TestSwitchMonthInvoiceRanges:
-    """切换月核对按申报身份段取发票区间，6/16 与 6/17 分属不同核对。"""
+    """切换月核对按申报身份段拆窗，一次返回两段（与 #82 declaration-status 对齐）。"""
 
     def test_june_and_q2_use_their_own_invoice_ranges(self, client, db):
         _switch_identity(db)
@@ -181,16 +191,29 @@ class TestSwitchMonthInvoiceRanges:
         assert may_checks['sales']['book_exact'] == '1000.00'
         assert may_checks['sales']['declared_exact'] == '1000.00'
 
+        # 前向切换月也返回两段：一般段 6/17–6/30 与小规模段（Q2，窗口 4/1–6/16）
         june = client.get('/api/tax/check', params={'period': '2026-06'}, headers=headers())
         assert june.status_code == 200, june.text
         june_data = june.json()
-        assert [line['invoice_no'] for line in june_data['invoice_lines']] == ['OUT-0617']
-        june_checks = {row['key']: row for row in june_data['checks']}
-        assert june_checks['sales']['period_start'] == '2026-06-17'
-        assert june_checks['sales']['period_end'] == '2026-06-30'
-        assert june_checks['sales']['status'] == 'ok'
-        assert june_checks['sales']['book_exact'] == '3000.00'
-        assert june_checks['sales']['declared_exact'] == '3000.00'
+        assert sorted(line['invoice_no'] for line in june_data['invoice_lines']) == [
+            'OUT-0616', 'OUT-0617']
+        june_segments = {segment['taxpayer_type']: segment for segment in june_data['segments']}
+        assert set(june_segments) == {'general', 'small_scale'}
+
+        general = {row['key']: row for row in june_segments['general']['checks']}
+        assert general['sales']['period_start'] == '2026-06-17'
+        assert general['sales']['period_end'] == '2026-06-30'
+        assert general['sales']['status'] == 'ok'
+        assert general['sales']['book_exact'] == '3000.00'
+        assert general['sales']['declared_exact'] == '3000.00'
+        assert [line['invoice_no'] for line in june_segments['general']['invoice_lines']] == ['OUT-0617']
+
+        small = {row['key']: row for row in june_segments['small_scale']['checks']}
+        assert small['sales']['period_start'] == '2026-04-01'
+        assert small['sales']['period_end'] == '2026-06-16'
+        assert small['sales']['book_exact'] == '1000.00'
+        assert small['sales']['declared_exact'] == '1000.00'
+        assert [line['invoice_no'] for line in june_segments['small_scale']['invoice_lines']] == ['OUT-0616']
 
     def test_double_switch_month_cannot_resolve_unique_period(self, client, db):
         _switch_identity(db, effective_date=date(2026, 6, 10))
@@ -257,9 +280,12 @@ class TestSwitchQuarterReportSegments:
         check = client.get('/api/tax/check', params={'period': '2026-06'}, headers=headers())
         assert check.status_code == 200, check.text
         check_data = check.json()
+        # 切换月两段都进核对：小规模段（Q2）带 OUT-0616，一般段带 OUT-0620/IN-0620
         assert sorted(line['invoice_no'] for line in check_data['invoice_lines']) == [
-            'IN-0620', 'OUT-0620']
-        check_rows = {row['key']: row for row in check_data['checks']}
+            'IN-0620', 'OUT-0616', 'OUT-0620']
+        general_segment = next(segment for segment in check_data['segments']
+                               if segment['taxpayer_type'] == 'general')
+        check_rows = {row['key']: row for row in general_segment['checks']}
         assert check_rows['sales']['period_start'] == '2026-06-17'
         assert check_rows['sales']['book_exact'] == '3000.00'
         assert check_rows['input_vat']['book_exact'] == '60.00'
@@ -315,3 +341,97 @@ def test_legacy_vat_snapshot_is_not_compared(client, db):
     assert checks['sales']['status'] == 'no_data'
     assert checks['sales']['declared'] is None
     assert any("旧口径" in warning for warning in data['warnings'])
+
+
+class TestReverseSwitchSegmentCheck:
+    """#88 反向切换（一般→小规模）核对按身份段拆窗，一次返回两段，不静默丢发票。"""
+
+    def test_both_segments_checked_no_invoice_dropped(self, client, db):
+        _reverse_switch_identity(db)
+        _out_invoice(db, "OUT-0610-GENERAL", date(2026, 6, 10),
+                     Decimal("5000.00"), Decimal("0.06"))
+        _out_invoice(db, "OUT-0620-SMALL", date(2026, 6, 20),
+                     Decimal("1000.00"), Decimal("0.01"))
+
+        response = client.get('/api/tax/check', params={'period': '2026-06'}, headers=headers())
+        assert response.status_code == 200, response.text
+        data = response.json()
+
+        # 两张票都必须出现在合并明细里（不再静默丢掉一般段的 6% 发票）
+        assert sorted(line['invoice_no'] for line in data['invoice_lines']) == [
+            'OUT-0610-GENERAL', 'OUT-0620-SMALL']
+
+        segments = {segment['taxpayer_type']: segment for segment in data['segments']}
+        assert set(segments) == {'general', 'small_scale'}
+
+        general = segments['general']
+        assert general['period'] == '2026-06'
+        assert general['is_quarter'] is False
+        assert general['invoice_period_start'] == '2026-06-01'
+        assert general['invoice_period_end'] == '2026-06-16'
+        assert [line['invoice_no'] for line in general['invoice_lines']] == ['OUT-0610-GENERAL']
+        general_checks = {row['key']: row for row in general['checks']}
+        assert general_checks['sales']['book_exact'] == '5000.00'
+        assert general_checks['sales']['taxpayer_type'] == 'general'
+        # 窗口统一：该段账面侧与发票侧同一时间基准（6/1–6/16，不再整月）
+        assert general_checks['income_tax']['period_start'] == '2026-06-01'
+        assert general_checks['income_tax']['period_end'] == '2026-06-16'
+        assert general_checks['unpaid_vat']['period_start'] == '2026-06-01'
+        assert general_checks['unpaid_vat']['period_end'] == '2026-06-16'
+
+        small = segments['small_scale']
+        assert small['period'] == '2026-Q2'
+        assert small['is_quarter'] is True
+        assert small['invoice_period_start'] == '2026-06-17'
+        assert small['invoice_period_end'] == '2026-06-30'
+        assert [line['invoice_no'] for line in small['invoice_lines']] == ['OUT-0620-SMALL']
+        small_checks = {row['key']: row for row in small['checks']}
+        assert small_checks['sales']['book_exact'] == '1000.00'
+        assert small_checks['sales']['taxpayer_type'] == 'small_scale'
+        assert small_checks['income_tax']['period_start'] == '2026-06-17'
+        assert small_checks['income_tax']['period_end'] == '2026-06-30'
+
+        # declaration_status 也覆盖两段（与 #82 两段口径对齐）
+        status_periods = {row['period'] for row in data['declaration_status']}
+        assert '2026-06' in status_periods
+        assert '2026-Q2' in status_periods
+
+        # 合并 checks 至少包含两段各自的 sales 行，且带 taxpayer_type
+        sales_rows = [row for row in data['checks'] if row['key'] == 'sales']
+        assert {row['taxpayer_type'] for row in sales_rows} == {'general', 'small_scale'}
+
+        # 判据 2：两张票都进各自段窗口，没有落空窗口的孤儿发票 → 不应有漏核提示
+        assert not any("未纳入核对" in warning for warning in data['warnings'])
+
+
+class TestReverseSwitchCoverageGuard:
+    """#88 判据 2：落不进任何身份段窗口的应计入发票必须被点名，不得悄悄少算。"""
+
+    def test_invoice_outside_all_windows_is_flagged(self, client, db):
+        from engine_tax_check import TaxCheckEngine
+        from helpers import get_account_id
+        from utils.period import parse_period
+        from datetime import timedelta
+
+        _reverse_switch_identity(db)
+        _out_invoice(db, "OUT-0610-ORPHAN", date(2026, 6, 10),
+                     Decimal("5000.00"), Decimal("0.06"))
+
+        engine = TaxCheckEngine(db, get_account_id())
+        start_dt, end_dt = parse_period("2026-06")
+        month_end_excl = end_dt + timedelta(seconds=1)
+        # 模拟段窗口解析异常：没有任何段覆盖该发票 → 护栏必须点名，不能静默少算
+        engine.warnings = []
+        engine._assert_invoices_covered(start_dt, month_end_excl, built=[])
+        assert any("OUT-0610-ORPHAN" in warning and "未纳入核对" in warning
+                   for warning in engine.warnings)
+
+
+def test_month_end_close_rejects_removed_taxpayer_type_argument():
+    """#88 死参数清理：月结 taxpayer_type 不再被消费，显式拒绝而非无声忽略。"""
+    from mcp_server import tools
+    from errors import BusinessError
+
+    with pytest.raises(BusinessError) as failure:
+        tools.TOOL_HANDLERS['month_end_close']({'period': '2026-06', 'taxpayer_type': 'general'})
+    assert failure.value.code.value == 'VALIDATION_ERROR'

@@ -35,7 +35,7 @@ class TaxAccrualEngine:
         self.db = db
 
     @reads("TaxpayerTypeHistory.taxpayer_type_l3", tier=TIER_L3, source="policy")
-    def execute(self, account_id: int, period: str, taxpayer_type: str = "",
+    def execute(self, account_id: int, period: str,
                 is_prior_year: Optional[bool] = None) -> Dict:
         period_start, close_dt = parse_period(period)
         # 直接补提历史属期时按业务日期自动判定；月结/补结账调用方必须显式传 False，
