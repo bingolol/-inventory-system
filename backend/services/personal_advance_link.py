@@ -110,13 +110,13 @@ def create_linked_advance(db, account_id: int, payment, *, advancer_name: str,
     return advance
 
 
-def _posted_journal_rows(db, account_id: int, source_model: str, source_id: int):
+def _posted_journal_rows(db, account_id: int, source_type: str, source_id: int):
     """读取已过账凭证行：(科目编码, 借方, 贷方)。补建/生成明细前核对凭证用。"""
     from finance_integration import get_or_create_ledger_id
     ledger_id = get_or_create_ledger_id(db, account_id)
     move = db.query(AccountMove).filter(
         AccountMove.ledger_id == ledger_id,
-        AccountMove.source_model == source_model,
+        AccountMove.source_type == source_type,
         AccountMove.source_id == source_id,
         AccountMove.is_reversal == False,
         AccountMove.state == "posted",
@@ -395,8 +395,8 @@ def get_linked_asset_advance(db, account_id: int, asset_id: int):
 
 def _asset_journal_rows(db, account_id: int, asset_id: int):
     """读取资产采购凭证行；直接路由与采购路径两种来源逐一尝试。"""
-    for source_model in (EntityType.FIXED_ASSET.value, EntityType.FIXED_ASSET_PURCHASE.value):
-        rows = _posted_journal_rows(db, account_id, source_model, asset_id)
+    for source_type in (EntityType.FIXED_ASSET.value, EntityType.FIXED_ASSET_PURCHASE.value):
+        rows = _posted_journal_rows(db, account_id, source_type, asset_id)
         if rows:
             return rows
     return None

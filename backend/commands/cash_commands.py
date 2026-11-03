@@ -421,8 +421,8 @@ def _payment_payload_matches(db: Any, account_id: int, payment: Payment, data: P
     expected_tax_period = data.tax_period if data.payment_type == "tax" else None
     fields_match = (
         payment.payment_type == data.payment_type
-        and payment.related_entity_type == data.related_entity_type
-        and payment.related_entity_id == data.related_entity_id
+        and payment.source_type == data.related_entity_type
+        and payment.source_id == data.related_entity_id
         and _money(payment.amount_l1) == _money(data.amount)
         and _business_date(payment.payment_date_l1) == _business_date(data.payment_date)
         and payment.payment_method == data.payment_method
@@ -448,8 +448,8 @@ def _payment_payload_matches(db: Any, account_id: int, payment: Payment, data: P
 def _receipt_payload_matches(receipt: Receipt, data: ReceiptCreate) -> bool:
     return (
         receipt.receipt_type == data.receipt_type
-        and receipt.related_entity_type == data.related_entity_type
-        and receipt.related_entity_id == data.related_entity_id
+        and receipt.source_type == data.related_entity_type
+        and receipt.source_id == data.related_entity_id
         and _money(receipt.amount_l1) == _money(data.amount)
         and _business_date(receipt.receipt_date_l1) == _business_date(data.receipt_date)
         and receipt.receipt_method == data.receipt_method
@@ -630,7 +630,7 @@ def _resolve_tax_payment(db: Any, account_id: int, data: PaymentCreate) -> list:
             ledger_id = get_or_create_ledger_id(db, account_id)
             transfer = db.query(AccountMove).filter(
                 AccountMove.ledger_id == ledger_id,
-                AccountMove.source_model == EntityType.VAT_TRANSFER_OUT.value,
+                AccountMove.source_type == EntityType.VAT_TRANSFER_OUT.value,
                 AccountMove.source_id == period_hash(tax_period, "vat_xfer"),
                 AccountMove.is_reversal == False,
             ).first()
@@ -845,8 +845,8 @@ class CreatePaymentHandler(CommandHandler):
             existing_payment = db.query(Payment.id).filter(
                 Payment.account_id == account_id,
                 Payment.payment_type == "purchase",
-                Payment.related_entity_type == EntityType.FIXED_ASSET.value,
-                Payment.related_entity_id == fixed_asset.id,
+                Payment.source_type == EntityType.FIXED_ASSET.value,
+                Payment.source_id == fixed_asset.id,
             ).first()
             if existing_payment:
                 raise BusinessError(
@@ -927,8 +927,8 @@ class CreatePaymentHandler(CommandHandler):
         payment = Payment(
             account_id=account_id,
             payment_type=data.payment_type,
-            related_entity_type=data.related_entity_type,
-            related_entity_id=data.related_entity_id,
+            source_type=data.related_entity_type,
+            source_id=data.related_entity_id,
             amount_l1=to_decimal(data.amount),
             withholding_tax_amount_l1=to_decimal(data.withholding_tax_amount),
             payment_method=data.payment_method,
@@ -955,8 +955,8 @@ class CreatePaymentHandler(CommandHandler):
                 transaction_date=data.payment_date,
                 description=f"付款: {data.description}",
                 flow_category="operating",
-                related_entity_type=EntityType.PAYMENT.value,
-                related_entity_id=payment.id,
+                source_type=EntityType.PAYMENT.value,
+                source_id=payment.id,
             )
             payment.bank_transaction_id = bank_transaction.id
 
@@ -1141,8 +1141,8 @@ class CreateReceiptHandler(CommandHandler):
         receipt = Receipt(
             account_id=account_id,
             receipt_type=data.receipt_type,
-            related_entity_type=data.related_entity_type,
-            related_entity_id=data.related_entity_id,
+            source_type=data.related_entity_type,
+            source_id=data.related_entity_id,
             amount_l1=to_decimal(data.amount),
             receipt_method=data.receipt_method,
             receipt_date_l1=data.receipt_date,
@@ -1171,8 +1171,8 @@ class CreateReceiptHandler(CommandHandler):
                 transaction_date=data.receipt_date,
                 description=f"收款: {data.description}",
                 flow_category="operating",
-                related_entity_type=EntityType.RECEIPT.value,
-                related_entity_id=receipt.id,
+                source_type=EntityType.RECEIPT.value,
+                source_id=receipt.id,
             )
             receipt.bank_transaction_id = bank_transaction.id
 

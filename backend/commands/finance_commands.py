@@ -372,8 +372,8 @@ class CreateCashFlowTransactionHandler(CommandHandler):
             flow_category_l2=cmd.flow_category,
             description=cmd.description,
             transaction_date_l1=datetime.strptime(cmd.transaction_date, "%Y-%m-%d"),
-            related_entity_type=cmd.related_entity_type,
-            related_entity_id=cmd.related_entity_id,
+            source_type=cmd.related_entity_type,
+            source_id=cmd.related_entity_id,
         )
         db.add(transaction)
         db.flush()
@@ -462,9 +462,9 @@ class UpdateCashFlowTransactionHandler(CommandHandler):
             except ValueError:
                 raise BusinessError(code=ErrorCode.INVOICE_INVALID_DATE, data={"date": cmd.transaction_date})
         if cmd.related_entity_type is not None:
-            transaction.related_entity_type = cmd.related_entity_type
+            transaction.source_type = cmd.related_entity_type
         if cmd.related_entity_id is not None:
-            transaction.related_entity_id = cmd.related_entity_id
+            transaction.source_id = cmd.related_entity_id
 
         # 4. 重新生成总账凭证
         counter_account = getattr(cmd, "counter_account_code", None)
@@ -547,11 +547,11 @@ class ReverseJournal(Command):
 
     包装 finance_integration.reverse_journal 为统一 Command 入口。
     安全约束：
-    - source_model + source_id 必填，精确定位原凭证
+    - source_type + source_id 必填，精确定位原凭证
     - 默认 reversal_date=None（用原凭证日期，见设计决策 D-8；业务日期不得用当前日期兜底的一般原则见 BR-21）
     - force=True 时跳过幂等防御（用于重建场景）
     """
-    source_model: str = ""
+    source_type: str = ""
     source_id: int = 0
     reversal_date: Optional[str] = None    # YYYY-MM-DD，默认用原凭证日期
     force: bool = False
@@ -574,23 +574,23 @@ class ReverseJournalHandler(CommandHandler):
                 )
 
         move = reverse_journal(
-            db, cmd.account_id, cmd.source_model, cmd.source_id,
+            db, cmd.account_id, cmd.source_type, cmd.source_id,
             reversal_date=reversal_date, force=cmd.force,
         )
         if not move:
             return {
                 "message": "无原凭证可冲红（可能已冲红或不存在）",
-                "source_model": cmd.source_model,
+                "source_model": cmd.source_type,
                 "source_id": cmd.source_id,
             }
 
-        log_op(db, cmd.account_id, "reverse", cmd.source_model, cmd.source_id,
-               f"冲红凭证: {cmd.source_model}#{cmd.source_id} → move#{move.id}",
+        log_op(db, cmd.account_id, "reverse", cmd.source_type, cmd.source_id,
+               f"冲红凭证: {cmd.source_type}#{cmd.source_id} → move#{move.id}",
                operator=cmd.operator)
 
         return {
             "message": "凭证冲红成功",
-            "source_model": cmd.source_model,
+            "source_model": cmd.source_type,
             "source_id": cmd.source_id,
             "reversal_move_id": move.id,
         }

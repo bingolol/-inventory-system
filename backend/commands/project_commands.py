@@ -462,8 +462,8 @@ class CreateProjectCostEntryHandler(CommandHandler):
                 transaction_date=datetime.combine(data.entry_date, time.min),
                 description=f"项目成本归集: {project.name} {data.entry_type}",
                 flow_category="operating",
-                related_entity_type=EntityType.PROJECT_COST_ENTRY.value,
-                related_entity_id=entry.id,
+                source_type=EntityType.PROJECT_COST_ENTRY.value,
+                source_id=entry.id,
             )
 
         voucher = post_journal(db, cmd.account_id, EntityType.PROJECT_COST_ENTRY, {

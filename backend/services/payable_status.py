@@ -57,8 +57,8 @@ def paid_amount(db, account_id: int, entity_type: str, entity_id: int) -> Decima
         direct = db.query(func.coalesce(func.sum(models.Payment.amount_l1), 0)).filter(
             models.Payment.account_id == account_id,
             models.Payment.payment_type == _PAYMENT_TYPES[EXPENSE],
-            models.Payment.related_entity_type == EXPENSE,
-            models.Payment.related_entity_id == entity_id,
+            models.Payment.source_type == EXPENSE,
+            models.Payment.source_id == entity_id,
             ~models.Payment.id.in_(expense_payment_allocations.payment_ids_with_allocations(account_id)),
         ).scalar()
         payments = (_d(direct)
@@ -67,8 +67,8 @@ def paid_amount(db, account_id: int, entity_type: str, entity_id: int) -> Decima
         payments = db.query(func.coalesce(func.sum(models.Payment.amount_l1), 0)).filter(
             models.Payment.account_id == account_id,
             models.Payment.payment_type == _PAYMENT_TYPES[entity_type],
-            models.Payment.related_entity_type == entity_type,
-            models.Payment.related_entity_id == entity_id,
+            models.Payment.source_type == entity_type,
+            models.Payment.source_id == entity_id,
         ).scalar()
     settled_types = _ADVANCE_SETTLED_TYPES.get(entity_type, ())
     advances = Decimal("0")
@@ -115,8 +115,8 @@ def recalculate_payment_status(db, account_id: int, entity_type: str, entity_id:
             payment_id for (payment_id,) in db.query(models.Payment.id).filter(
                 models.Payment.account_id == account_id,
                 models.Payment.payment_type == _PAYMENT_TYPES[EXPENSE],
-                models.Payment.related_entity_type == EXPENSE,
-                models.Payment.related_entity_id == entity_id,
+                models.Payment.source_type == EXPENSE,
+                models.Payment.source_id == entity_id,
                 models.Payment.amount_l1 > 0,
                 ~models.Payment.id.in_(
                     expense_payment_allocations.payment_ids_with_allocations(account_id)),
@@ -157,8 +157,8 @@ def active_advance_for_entity(db, account_id: int, entity_type: str, entity_id: 
         pid for (pid,) in db.query(models.Payment.id).filter(
             models.Payment.account_id == account_id,
             models.Payment.payment_type == _PAYMENT_TYPES[entity_type],
-            models.Payment.related_entity_type == entity_type,
-            models.Payment.related_entity_id == entity_id,
+            models.Payment.source_type == entity_type,
+            models.Payment.source_id == entity_id,
         ).all()
     ]
     if entity_type == EXPENSE:

@@ -76,11 +76,11 @@ def _lp(db, ledger, code, start, end, exclude_source_models=None):
         AccountMove.date_l1>=start,AccountMove.date_l1<=end)
     if exclude_source_models:
         q_d = q_d.filter(
-            AccountMove.source_model.is_(None) |
-            ~AccountMove.source_model.in_(exclude_source_models))
+            AccountMove.source_type.is_(None) |
+            ~AccountMove.source_type.in_(exclude_source_models))
         q_c = q_c.filter(
-            AccountMove.source_model.is_(None) |
-            ~AccountMove.source_model.in_(exclude_source_models))
+            AccountMove.source_type.is_(None) |
+            ~AccountMove.source_type.in_(exclude_source_models))
     d = _d(q_d.scalar())
     c = _d(q_c.scalar())
     return d,c
@@ -129,7 +129,7 @@ def internal_lp(db, ledger, code, start, end, source_models=None):
         LedgerAccount.code == code,
         AccountMove.date_l1 >= start,
         AccountMove.date_l1 <= end,
-        AccountMove.source_model.in_(include)
+        AccountMove.source_type.in_(include)
     )
     q_c = db.query(sqlfunc.coalesce(sqlfunc.sum(AccountMoveLine.credit_l2), 0)).join(
         LedgerAccount, AccountMoveLine.ledger_account_id == LedgerAccount.id
@@ -138,7 +138,7 @@ def internal_lp(db, ledger, code, start, end, source_models=None):
         LedgerAccount.code == code,
         AccountMove.date_l1 >= start,
         AccountMove.date_l1 <= end,
-        AccountMove.source_model.in_(include)
+        AccountMove.source_type.in_(include)
     )
     return _d(q_d.scalar()), _d(q_c.scalar())
 

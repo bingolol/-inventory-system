@@ -310,8 +310,8 @@ def update_purchase_fields(db, account_id, operator, order_id, **fields):
     if requested_method is not None and requested_method != order.payment_method:
         has_payment = db.query(models.Payment.id).filter(
             models.Payment.account_id == account_id,
-            models.Payment.related_entity_type == EntityType.PURCHASE_ORDER.value,
-            models.Payment.related_entity_id == order.id,
+            models.Payment.source_type == EntityType.PURCHASE_ORDER.value,
+            models.Payment.source_id == order.id,
         ).first()
         has_advance = db.query(models.PersonalAdvance.id).filter(
             models.PersonalAdvance.account_id == account_id,

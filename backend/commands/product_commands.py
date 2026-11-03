@@ -407,7 +407,7 @@ def _adjustment_move(db: Any, account_id: int, adj_id: int) -> Optional[AccountM
     ledger_id = _ledger_id_for(db, account_id)
     return db.query(AccountMove).filter(
         AccountMove.ledger_id == ledger_id,
-        AccountMove.source_model == EntityType.INVENTORY_ADJUSTMENT.value,
+        AccountMove.source_type == EntityType.INVENTORY_ADJUSTMENT.value,
         AccountMove.source_id == adj_id,
         AccountMove.is_reversal == False,
     ).order_by(AccountMove.id.desc()).first()
@@ -456,7 +456,7 @@ def _post_approval_voucher(db: Any, account_id: int, *, adj_id: int,
     ledger_id = _ledger_id_for(db, account_id)
     approved = db.query(AccountMove).filter(
         AccountMove.ledger_id == ledger_id,
-        AccountMove.source_model == APPROVAL_SOURCE_MODEL,
+        AccountMove.source_type == APPROVAL_SOURCE_MODEL,
         AccountMove.source_id == adj_id,
         AccountMove.is_reversal == False,
     ).first()
@@ -557,7 +557,7 @@ class ApproveInventoryAdjustmentHandler(CommandHandler):
             )
         reversed_move = db.query(AccountMove).filter(
             AccountMove.ledger_id == move.ledger_id,
-            AccountMove.source_model == EntityType.INVENTORY_ADJUSTMENT.value,
+            AccountMove.source_type == EntityType.INVENTORY_ADJUSTMENT.value,
             AccountMove.source_id == cmd.adj_id,
             AccountMove.is_reversal == True,
         ).first()
@@ -630,7 +630,7 @@ class ReverseInventoryAdjustmentHandler(CommandHandler):
         ledger_id = _ledger_id_for(db, account_id)
         existing_reversal = db.query(AccountMove).filter(
             AccountMove.ledger_id == ledger_id,
-            AccountMove.source_model == EntityType.INVENTORY_ADJUSTMENT.value,
+            AccountMove.source_type == EntityType.INVENTORY_ADJUSTMENT.value,
             AccountMove.source_id == cmd.adj_id,
             AccountMove.is_reversal == True,
         ).first()

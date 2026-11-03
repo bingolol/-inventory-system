@@ -81,9 +81,9 @@ class CreatePersonalAdvanceHandler(CommandHandler):
                 advance_date=data.advance_date,
                 description=data.description,
             )
-            if payment.related_entity_type in (EntityType.EXPENSE.value, EntityType.PURCHASE_ORDER.value):
+            if payment.source_type in (EntityType.EXPENSE.value, EntityType.PURCHASE_ORDER.value):
                 recalculate_payment_status(
-                    db, account_id, payment.related_entity_type, payment.related_entity_id)
+                    db, account_id, payment.source_type, payment.source_id)
             log_op(db, account_id, "create", EntityType.PERSONAL_ADVANCE.value, advance.id,
                    f"补建个人垫付明细 {advance.advance_no} ← 付款单 #{payment.id}",
                    operator=cmd.operator)
@@ -299,8 +299,8 @@ class RepayPersonalAdvanceHandler(CommandHandler):
                 transaction_date=datetime.combine(data.repayment_date, datetime.min.time()),
                 description=f"偿还个人垫付: {advance.advancer_name} {advance.advance_no} {data.description}".strip(),
                 flow_category="operating",
-                related_entity_type=EntityType.PERSONAL_ADVANCE_REPAYMENT.value,
-                related_entity_id=repayment.id,
+                source_type=EntityType.PERSONAL_ADVANCE_REPAYMENT.value,
+                source_id=repayment.id,
             )
             repayment.bank_transaction_id = bank_tx.id
 

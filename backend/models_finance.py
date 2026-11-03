@@ -92,8 +92,9 @@ class AccountMove(Base):
     state           = Column(String(10), default='draft')
     ref             = Column(String(200))
 
-    source_model    = Column(String(50))
-    source_id       = Column(Integer)
+    source_type     = Column(String(30), comment="来源单据类型（EntityType 成员值）；查询接口与 MCP 仍用 source_model 字段名；"
+                                                 "30 位装不下 tax_income_prior_year_close_reversal（36 位），SQLite 不强制长度，宽度定案见 #211")
+    source_id       = Column(Integer, comment="来源单据ID（与 source_type 成对）")
 
     amount_total_l2   = Column(Numeric(14, 2), default=Decimal("0"), info={"source":"engine"}, comment="[L2-计算] 价税合计")
     amount_untaxed_l2 = Column(Numeric(14, 2), default=Decimal("0"), info={"source":"engine"}, comment="[L2-计算] 不含税金额")
@@ -113,7 +114,7 @@ class AccountMove(Base):
 
     __table_args__ = (
         Index("ix_move_date", "date_l1"),
-        Index("ix_move_source", "source_model", "source_id"),
+        Index("ix_move_source", "source_type", "source_id"),
     )
 
 

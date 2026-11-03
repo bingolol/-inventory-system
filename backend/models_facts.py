@@ -20,8 +20,10 @@ class BusinessFactRecord(Base):
     subject_id = Column(Integer, nullable=False, comment='对象编号')
     fact_kind = Column(String(30), nullable=False, comment='事实类型: usage/reimbursement')
     value = Column(String(20), nullable=False, comment='人工记录的状态值')
+    # 「这条事实是怎么录进来的」，不是「来自哪张单」——与 source_ref 的来源引用是两套
+    # 词汇，不参与 #203 第 11 条的形状统一，取值也不得并入 EntityType/ReportSourceKind。
     source_type = Column(String(30), nullable=False,
-                         comment='来源: user_statement/screenshot/system_query/file_recognition')
+                         comment='录入方式（非来源引用）: user_statement/screenshot/system_query/file_recognition')
     source_detail = Column(Text, nullable=False, comment='来源依据：原件页、截图或查询时间等')
     confirmed = Column(Boolean, nullable=False, default=True, comment='人工记录是否已核对确认')
     operator = Column(String(50), nullable=False, default='user')

@@ -160,7 +160,7 @@ def post_journal(
         ledger_id = get_or_create_ledger_id(db, account_id)
         existing = db.query(AccountMove).filter(
             AccountMove.ledger_id == ledger_id,
-            AccountMove.source_model == sm,
+            AccountMove.source_type == sm,
             AccountMove.source_id == si,
             AccountMove.is_reversal == False,
         ).first()
@@ -182,7 +182,7 @@ def post_journal(
 def reverse_journal(
     db: Session,
     account_id: int,
-    source_model: str,
+    source_type: str,
     source_id: int,
     reversal_date: Optional[date] = None,
     force: bool = False,
@@ -198,7 +198,7 @@ def reverse_journal(
     ledger_id = get_or_create_ledger_id(db, account_id)
     existing_reversal = db.query(AccountMove).filter(
         AccountMove.ledger_id == ledger_id,
-        AccountMove.source_model == source_model,
+        AccountMove.source_type == source_type,
         AccountMove.source_id == source_id,
         AccountMove.is_reversal == True,
     ).order_by(AccountMove.id.desc()).first()
@@ -207,7 +207,7 @@ def reverse_journal(
 
     orig_query = db.query(AccountMove).filter(
         AccountMove.ledger_id == ledger_id,
-        AccountMove.source_model == source_model,
+        AccountMove.source_type == source_type,
         AccountMove.source_id == source_id,
         AccountMove.is_reversal == False,
     )
@@ -235,7 +235,7 @@ def reverse_journal(
     source = {
         "original_move_id": original.id,
         "date": reversal_date or original.date_l1,
-        "source_model": source_model,
+        "source_model": source_type,
         "source_id": source_id,
         "is_reversal": True,
         "reversed_entry_id": original.id,
@@ -258,8 +258,8 @@ def reverse_fixed_asset_purchase_journal(
     （fixed_asset_purchase）两种来源并存，逐一尝试；都无则返回 None。
     """
     from operation_result import EntityType
-    for source_model in (EntityType.FIXED_ASSET_PURCHASE.value, EntityType.FIXED_ASSET.value):
-        move = reverse_journal(db, account_id, source_model, asset_id, force=force)
+    for source_type in (EntityType.FIXED_ASSET_PURCHASE.value, EntityType.FIXED_ASSET.value):
+        move = reverse_journal(db, account_id, source_type, asset_id, force=force)
         if move is not None:
             return move
     return None
@@ -271,7 +271,7 @@ def post_bank_fee_journal(
     amount: Decimal,
     direction: str,
     transaction_date: str,
-    source_model: str,
+    source_type: str,
     source_id: int,
 ) -> AccountMove:
     """银行手续费/利息过账 seam
@@ -283,6 +283,6 @@ def post_bank_fee_journal(
         "amount": amount,
         "direction": direction,
         "date": transaction_date,
-        "source_model": source_model,
+        "source_model": source_type,
         "source_id": source_id,
     })

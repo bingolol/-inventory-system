@@ -41,6 +41,9 @@ class ReceiptCreate(ReceiptBase):
 class ReceiptOut(ReceiptBase):
     id: int
     account_id: int
+    # 对外字段名保持 related_entity_*，列已统一为 source_type/source_id（#211）
+    related_entity_type: Optional[str] = Field(None, validation_alias="source_type")
+    related_entity_id: Optional[int] = Field(None, validation_alias="source_id")
     amount: Decimal = Field(validation_alias="amount_l1")
     receipt_date: datetime = Field(validation_alias="receipt_date_l1")
     bank_transaction_id: Optional[int] = None

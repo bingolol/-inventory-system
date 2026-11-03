@@ -84,7 +84,7 @@ def compute_vat_prepaid(db, account_id, year, quarter):
         AccountMove, AccountMoveLine.move_id == AccountMove.id
     ).filter(
         AccountMove.ledger_id == ledger.id,
-        AccountMove.source_model == EntityType.VAT_TRANSFER_OUT.value,
+        AccountMove.source_type == EntityType.VAT_TRANSFER_OUT.value,
         AccountMove.date_l1 >= year_start,
         AccountMove.date_l1 <= prev_q_end,
     ).scalar())

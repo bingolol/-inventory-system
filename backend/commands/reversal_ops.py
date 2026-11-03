@@ -68,8 +68,8 @@ def reverse_single_receipt(db, account_id: int, receipt_id: int, call_reverse_jo
     reversal = models.Receipt(
         account_id=account_id,
         receipt_type=receipt.receipt_type,
-        related_entity_type=receipt.related_entity_type,
-        related_entity_id=receipt.related_entity_id,
+        source_type=receipt.source_type,
+        source_id=receipt.source_id,
         amount_l1=-original_amount,
         receipt_method=receipt.receipt_method,
         receipt_date_l1=date or receipt.receipt_date_l1,
@@ -86,8 +86,8 @@ def reverse_single_receipt(db, account_id: int, receipt_id: int, call_reverse_jo
             amount=original_amount,
             transaction_date=date or receipt.receipt_date_l1,
             description=f"冲销收款: {reversal.description}",
-            related_entity_type=EntityType.RECEIPT,
-            related_entity_id=reversal.id,
+            source_type=EntityType.RECEIPT,
+            source_id=reversal.id,
             allow_overdraft=True,
         )
         reversal.bank_transaction_id = reversal_tx.id
@@ -96,10 +96,10 @@ def reverse_single_receipt(db, account_id: int, receipt_id: int, call_reverse_jo
         # 无论是否走银行（现金收款也过账），红冲都必须反向原凭证
         reverse_journal(db, account_id, EntityType.RECEIPT, receipt.id)
 
-    if receipt.related_entity_type == EntityType.SALE_ORDER:
+    if receipt.source_type == EntityType.SALE_ORDER:
         # #179：撤销一笔收款后按剩余累计净收款回退状态（分期收满后撤一笔应回到部分收款），
         # 不再无条件写未收款。
-        recalculate_sale_order_status(db, account_id, receipt.related_entity_id)
+        recalculate_sale_order_status(db, account_id, receipt.source_id)
 
     db.flush()
     return reversal
@@ -161,8 +161,8 @@ def reverse_single_payment(db, account_id: int, payment_id: int, call_reverse_jo
     reversal = models.Payment(
         account_id=account_id,
         payment_type=payment.payment_type,
-        related_entity_type=payment.related_entity_type,
-        related_entity_id=payment.related_entity_id,
+        source_type=payment.source_type,
+        source_id=payment.source_id,
         amount_l1=-original_amount,
         withholding_tax_amount_l1=-_d(payment.withholding_tax_amount_l1 or 0),
         payment_method=payment.payment_method,
@@ -182,8 +182,8 @@ def reverse_single_payment(db, account_id: int, payment_id: int, call_reverse_jo
             amount=original_amount,
             transaction_date=date or payment.payment_date_l1,
             description=f"冲销付款: {reversal.description}",
-            related_entity_type=EntityType.PAYMENT,
-            related_entity_id=reversal.id,
+            source_type=EntityType.PAYMENT,
+            source_id=reversal.id,
             allow_overdraft=True,
         )
         reversal.bank_transaction_id = reversal_tx.id
@@ -204,13 +204,13 @@ def reverse_single_payment(db, account_id: int, payment_id: int, call_reverse_jo
             # 冲红发票凭证已按原分摊重建 2202 贷方行；镜像负数分摊行后
             # 每张费用的累计已付、状态和 payment_id 才能逐张回落。
             mirror_reversal_allocations(db, account_id, payment.id, reversal.id)
-        if payment.related_entity_type == EntityType.EXPENSE:
-            expense_ids.append(payment.related_entity_id)
+        if payment.source_type == EntityType.EXPENSE:
+            expense_ids.append(payment.source_id)
     for expense_id in dict.fromkeys(expense_ids):
         recalculate_payment_status(db, account_id, EntityType.EXPENSE.value, expense_id)
 
-    if payment.related_entity_type == EntityType.PURCHASE_ORDER and payment.payment_type == "purchase":
-        recalculate_payment_status(db, account_id, EntityType.PURCHASE_ORDER.value, payment.related_entity_id)
+    if payment.source_type == EntityType.PURCHASE_ORDER and payment.payment_type == "purchase":
+        recalculate_payment_status(db, account_id, EntityType.PURCHASE_ORDER.value, payment.source_id)
 
     db.flush()
     return reversal
@@ -221,8 +221,8 @@ def reverse_receipts(db, account_id: int, sale_order_id: int) -> None:
 
     receipts = db.query(models.Receipt).filter(
         models.Receipt.account_id == account_id,
-        models.Receipt.related_entity_type == EntityType.SALE_ORDER,
-        models.Receipt.related_entity_id == sale_order_id,
+        models.Receipt.source_type == EntityType.SALE_ORDER,
+        models.Receipt.source_id == sale_order_id,
     ).all()
 
     for receipt in receipts:
@@ -245,8 +245,8 @@ def reverse_payments(db, account_id: int, purchase_order_id: int) -> None:
 
     payments = db.query(models.Payment).filter(
         models.Payment.account_id == account_id,
-        models.Payment.related_entity_type == EntityType.PURCHASE_ORDER,
-        models.Payment.related_entity_id == purchase_order_id,
+        models.Payment.source_type == EntityType.PURCHASE_ORDER,
+        models.Payment.source_id == purchase_order_id,
     ).all()
 
     for payment in payments:
@@ -282,8 +282,8 @@ def reverse_bank_transaction(db, account_id: int, tx_id: int, date: Optional[dat
         return None
 
     existing = db.query(models.BankTransaction).filter(
-        models.BankTransaction.related_entity_type == EntityType.REVERSAL,
-        models.BankTransaction.related_entity_id == tx_id,
+        models.BankTransaction.source_type == EntityType.REVERSAL,
+        models.BankTransaction.source_id == tx_id,
         models.BankTransaction.account_id == account_id,
     ).first()
     if existing:
@@ -305,8 +305,8 @@ def reverse_bank_transaction(db, account_id: int, tx_id: int, date: Optional[dat
         transaction_date=date or tx.transaction_date_l1,
         description=f"冲销银行交易 #{tx.id}",
         flow_category=tx.flow_category_l2 or "operating",
-        related_entity_type=EntityType.REVERSAL,
-        related_entity_id=tx_id,
+        source_type=EntityType.REVERSAL,
+        source_id=tx_id,
         allow_overdraft=True,
     )
     return reversal

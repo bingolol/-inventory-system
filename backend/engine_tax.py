@@ -248,7 +248,7 @@ class TaxAccrualEngine:
         period_start, _ = parse_period(period)
         sequence = self.db.query(AccountMove).filter(
             AccountMove.ledger_id == ledger_id,
-            AccountMove.source_model == (EntityType.TAX_INCOME_PRIOR_YEAR_REVERSAL.value if reverse
+            AccountMove.source_type == (EntityType.TAX_INCOME_PRIOR_YEAR_REVERSAL.value if reverse
                                          else EntityType.TAX_INCOME_PRIOR_YEAR.value),
             AccountMove.date_l1 >= period_start.date(),
             AccountMove.date_l1 <= close_dt,
