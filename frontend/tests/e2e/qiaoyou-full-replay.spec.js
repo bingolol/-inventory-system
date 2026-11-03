@@ -184,6 +184,16 @@ async function fillDate(page, scope, value) {
   await expect(page.locator('.el-picker-panel:visible')).toHaveCount(0);
 }
 
+/** 按票号定位发票。
+ *  /api/invoices 只支持 direction/invoice_type/year/quarter/certification_status 筛选，
+ *  没有 counterparty_name，分页参数是 page/page_size（limit 会被忽略）；
+ *  而 globalSetup 的分页预置会先占掉 1..22 号，按默认 20 条一页取不到本回放的票 ——
+ *  所以按方向整页取回后在本地按票号定位，客户归属改用下面的断言校验。 */
+async function findInvoice(request, direction, invoiceNo) {
+  const data = await apiGet(request, `/api/invoices?direction=${direction}&page_size=500`);
+  return data.items.find((i) => i.invoice_no === invoiceNo);
+}
+
 /** UI：新建一笔销售专票 */
 async function uiCreateSale(page, { customer, rate = '1%', no, date, product }) {
   await page.goto(`${BASE}/sales-customers`);
@@ -249,7 +259,7 @@ async function apiCreatePurchase(request, { supplier, product, rate, type, date,
 
 /** UI：收款找单（按金额匹配该客户未结单） */
 async function uiReceipt(page, request, { customer, amount, date }) {
-  const unpaid = await apiGet(request, `/api/sales?customer_name=${encodeURIComponent(customer)}&payment_status=unpaid&limit=50`);
+  const unpaid = await apiGet(request, `/api/sales?customer_name=${encodeURIComponent(customer)}&payment_status=unpaid&page_size=200`);
   const target = unpaid.items.find((o) => Math.abs(Number(o.total_price) - amount) < 0.05); // 系统 1 分舍入容差
   expect(target, `未结销售单(金额 ${amount})应存在`).toBeTruthy();
 
@@ -503,14 +513,15 @@ test('P1 2025-12：销售×2 → 收款×2 → 银行×3 → 垫付×2 → VAT+�
     await uiCreateSale(page, { customer: CUSTOMER_NS, rate: '1%', no: s.no, date: s.date, product: s.product });
   }
   // 票面保真断言
-  const invs = await apiGet(request, `/api/invoices?counterparty_name=${encodeURIComponent('南山射钉')}&limit=20`);
   for (const [no, w, t, withTax] of [
     ['25512000000304166686', 495.05, 4.95, 500], ['25512000000304163606', 1485.15, 14.85, 1500],
   ]) {
-    const inv = invs.items.find((i) => i.invoice_no === no);
+    const inv = await findInvoice(request, 'out', no);
     expect(inv, `发票 ${no} 应存在`).toBeTruthy();
+    expect(inv.counterparty_name, `发票 ${no} 的客户`).toBe(CUSTOMER_NS);
     expect(Number(inv.amount_without_tax)).toBeCloseTo(w, 2);
     expect(Number(inv.tax_amount)).toBeCloseTo(t, 2);
+    expect(Number(inv.amount_with_tax)).toBeCloseTo(withTax, 2);
     expect(Number(inv.tax_rate)).toBeCloseTo(0.01, 4);
     expect(inv.invoice_type).toBe('special');
   }
@@ -592,11 +603,13 @@ test('P4S 5月折旧补提 + Q2申报与缴款 + 纳税人切换(正式接口) +
 
   // 切换后再录 6-21 联通 6% 专票与收款；小米专票也必须切换后录入才能抵扣 7.48
   await apiCreatePurchase(request, PURCHASES[2]);
-  const xm = (await apiGet(request, '/api/invoices?limit=100')).items.find((i) => i.invoice_no === PURCHASES[2].no);
+  const xm = await findInvoice(request, 'in', PURCHASES[2].no);
+  expect(xm, `小米专票 ${PURCHASES[2].no} 应存在`).toBeTruthy();
   expect(Number(xm.tax_amount)).toBeCloseTo(7.48, 2);
   await uiCreateSale(page, { customer: CUSTOMER_LT, rate: SALE_LT.rate, no: SALE_LT.no, date: SALE_LT.date, product: SALE_LT.product });
-  const ltInv = (await apiGet(request, `/api/invoices?counterparty_name=${encodeURIComponent('联通')}&limit=10`))
-    .items.find((i) => i.invoice_no === SALE_LT.no);
+  const ltInv = await findInvoice(request, 'out', SALE_LT.no);
+  expect(ltInv, `联通销售专票 ${SALE_LT.no} 应存在`).toBeTruthy();
+  expect(ltInv.counterparty_name, '联通专票的客户').toBe(CUSTOMER_LT);
   expect(Number(ltInv.amount_without_tax)).toBeCloseTo(20600, 2);
   expect(Number(ltInv.tax_amount)).toBeCloseTo(1236, 2);
   expect(Number(ltInv.tax_rate)).toBeCloseTo(0.06, 4);
@@ -622,8 +635,15 @@ test('P6 黄金校验：BS 平衡 + 双路径对账 + 文档数字对照', async
   expect(bs.balanced, 'BS 必须借贷平衡').toBe(true);
 
   console.log('════ ② 双路径对账 ═══');
-  expect(bs._reconciliation?.summary?.all_matched, '双路径对账全部匹配').toBe(true);
-  console.log(`all_matched=${bs._reconciliation?.summary?.all_matched} ${JSON.stringify(bs._reconciliation?.summary ?? {})}`);
+  const recon = bs._reconciliation ?? {};
+  const bad = (recon.fields ?? []).filter((f) => !f.matched && !f.skipped);
+  console.log(`all_matched=${recon.summary?.all_matched} ${JSON.stringify(recon.summary ?? {})}`);
+  if (bad.length) {
+    console.table(bad.map((f) => ({ 字段: f.key, 标签: f.label, 引擎值: f.engine_value, 独立SQL: f.sql_value, 差额: f.diff, 说明: f.note })));
+  }
+  // 失败信息点名到字段，便于直接判归因（不放松：任何一条不匹配仍算不过）
+  expect(bad.map((f) => `${f.key}(${f.label}) 引擎=${f.engine_value} SQL=${f.sql_value} 差=${f.diff}`).join('; '),
+    '双路径对账全部匹配').toBe('');
 
   // ③ 与底稿数字对照：DOC_BS 不改（禁止改本期数凑平），差异逐条列表并给可核实原因
   const DOC_BS = {
@@ -635,12 +655,14 @@ test('P6 黄金校验：BS 平衡 + 双路径对账 + 文档数字对照', async
     tax_payable: 1830.08,
     total_assets: 36705.20,
   };
-  // 差异原因表（可核实出处，非容差）
+  // 差异原因表（可核实出处，非容差；DOC_BS 一个数都不改）
   const DIFF_REASONS = {
-    other_receivable: '旧黄金文档把 2026-Q1 所得税多缴 112.41 挂 1221；重建底稿未入账该笔（三笔所得税均未入账，2026-11-03 拍板不入回放）',
-    tax_payable: '旧黄金文档含 2025年度所得税87.76/2026-Q1正税6.40 两笔应缴；底稿只保留税务查询证据、未生成申报快照，故系统无该负债',
-    fixed_assets_net: '显示器按 2026-04-30 暂估启用日计提；实际启用日待核（草稿：2026-04-04 付款，5—10月每月43.96）',
-    other_payable: '三笔采购 2026-11-03 改判公司采购挂 2202 应付（不入 2241 个人垫付）；白条三笔与房租口径按底稿季度付款分摊',
+    other_receivable: '已归因：2026-Q1 所得税多缴 112.41 未挂 1221 —— 三笔所得税按 2026-11-03 拍板不入回放（底稿「尚未入账」），系统该行为 0',
+    fixed_assets_net: '已归因：显示器经 1601 个人垫付入账、无正式固定资产卡，batch-depreciate 无卡可提，累计折旧=0；差额 87.92 = 底稿 43.96 × 2026-05/06 两月',
+    other_payable: '部分归因：系统比文档低 1534.39 = 202.05（三笔采购改判公司采购，改挂 2202 应付）+ 206.57（87.76+6.40+112.41 三笔所得税个人垫付未入）+ 1125.77 未归因（需原黄金文档的其他应付分项表，该文档已不在仓库与桌面）',
+    surcharge_liability: '已归因：差额 1.45 正是 2026-Q2 城建税，底稿 2026-06-26 已缴（PA-2026-0019／payment #13），故 6-30 期末不再是负债；文档把它列为未缴',
+    tax_payable: '部分归因：系统 1830.10 = 未交增值税净额 1228.53 + 城建税 43.26 + 应交所得税 558.31；与文档差 0.02 无法拆到行，需原文档分项表。另记：账面增值税净额 1228.53 与 6 月申报/缴款 1236.00 差 7.47（小米进项 7.48 留抵，一分舍入）',
+    total_assets: '已归因：−24.48 = 固资净值 +87.92 − 其他应收 112.41 + 应收账款 0.01（SALE-2026-0013 借 5000.01、实收 5000.00 的票面尾差）',
   };
   const diffs = [];
   let matchCount = 0;
