@@ -522,6 +522,7 @@ def test_reverse_invoice_keeps_asset(client):
         "issue_date": "2026-06-20",
         "related_order_id": asset_id,
         "related_order_type": "fixed_asset",
+        "is_red_invoice": True,
         "related_original_invoice_id": invoice_id,
         "certification_status": "n_a",
     }
