@@ -454,8 +454,10 @@ def _detect_g26(rel: str, tree: ast.Module):
     """引擎禁止绕过解析器直读账本当前身份；允许解析器与 policy/entity_profile。"""
     if rel not in _IDENTITY_ENGINE_PATHS:
         return
+    skip = _lineage_decorator_node_ids(tree)
     for node in ast.walk(tree):
-        if isinstance(node, ast.Attribute) and node.attr == "taxpayer_type_l3":
+        if isinstance(node, ast.Attribute) and node.attr == "taxpayer_type_l3" \
+                and id(node) not in skip:
             yield Violation(
                 "G-26", rel, node.lineno,
                 "引擎禁止直接读账本当前纳税人类型，改用 services.taxpayer_history.resolve_identity_record 按业务日期解析",
@@ -1311,8 +1313,10 @@ def _detect_g36(rel: str, tree: ast.Module):
     """禁止绕过身份解析器直读当前纳税人类型或推导附加税减半（#149）。"""
     if rel.startswith(_G36_PRIVILEGED_PREFIXES):
         return
+    skip = _lineage_decorator_node_ids(tree)
     for node in ast.walk(tree):
-        if isinstance(node, ast.Attribute) and node.attr == "taxpayer_type_l3":
+        if isinstance(node, ast.Attribute) and node.attr == "taxpayer_type_l3" \
+                and id(node) not in skip:
             yield Violation(
                 "G-36", rel, node.lineno,
                 "禁止直读账本当前纳税人类型；改用 services.taxpayer_history.resolve_identity_record "

@@ -313,6 +313,13 @@ SAMPLES: dict[str, tuple[list[tuple[str, str]], list[tuple[str, str]]]] = {
                 "backend/policy/entity_profile.py",
                 "def current(account):\n    return account.taxpayer_type_l3\n",
             ),
+            # 血缘声明首参是列引用时同样是声明不是读取（#205；字符串写法见 G-36）
+            (
+                "backend/engine_finance.py",
+                "from lineage import reads\n\nfrom models import TaxpayerTypeHistory\n\n"
+                "@reads(TaxpayerTypeHistory.taxpayer_type_l3)\ndef _vat_rate(taxpayer_type):\n"
+                "    return taxpayer_type\n",
+            ),
         ],
     ),
     "G-28": (
@@ -404,6 +411,9 @@ SAMPLES: dict[str, tuple[list[tuple[str, str]], list[tuple[str, str]]]] = {
             # @reads 声明是字符串，不是属性读取
             ("backend/routers/demo.py",
              'from lineage import reads, TIER_L3\n\n@reads("Account.taxpayer_type_l3", tier=TIER_L3, source="policy")\ndef show(account):\n    return account.name\n'),
+            # @reads 声明首参改成列引用后是属性节点，但仍是声明不是读取（#205）
+            ("backend/routers/demo.py",
+             'from lineage import reads\n\nfrom models import Account\n\n@reads(Account.taxpayer_type_l3)\ndef show(account):\n    return account.name\n'),
         ],
     ),
     "G-37": (
