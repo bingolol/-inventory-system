@@ -620,6 +620,12 @@ SAMPLES: dict[str, tuple[list[tuple[str, str]], list[tuple[str, str]]]] = {
              "        when = l.transaction_date_l1\n"
              "        pairs = l.matched_tx_ids\n"
              "        return l.amount_l2\n"),
+            # 同一缺陷形状出现在字典推导式里：for 子句在元素之后，同一推导式内的
+            # 访问算同一绑定点
+            ("backend/demo.py",
+             "def load(lines):\n"
+             "    return [{\"id\": l.id, \"date\": l.transaction_date_l1.isoformat(),\n"
+             "             \"txs\": l.matched_tx_ids, \"amount\": l.amount_l2} for l in lines]\n"),
             # 模型类名限定：BankStatementLine 没有 amount_l2 列
             ("backend/demo.py", "value = BankStatementLine.amount_l2\n"),
             # 名字存在性：带层级后缀的属性对不进任何映射列

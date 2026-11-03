@@ -1400,6 +1400,25 @@ def _g42_bound_at(scope: ast.AST, name: str, lineno: int,
     return prior[-1] if prior else None
 
 
+def _g42_comprehension_key(node: ast.AST, holder: str, parent: dict[int, ast.AST]) -> int | None:
+    """访问点若被某层推导式目标绑定，按那一层推导式分组证据（返回推导式节点 id）。
+
+    推导式的 for 子句在 AST 里是元素表达式的兄弟节点、在词法上位于其后，按行号
+    找最近绑定点会把同一推导式内的访问劈成两组、丢掉决定性的证据列；同一层推导
+    式内的访问共享一个绑定。内层推导式不绑定该名时继续向外找（名字来自外层绑定）。
+    """
+    cur = parent.get(id(node))
+    while cur is not None:
+        if isinstance(cur, (ast.ListComp, ast.SetComp, ast.GeneratorExp, ast.DictComp)):
+            for generator in cur.generators:
+                if _g42_binds(generator.target, holder):
+                    return id(generator)
+        if isinstance(cur, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda, ast.Module)):
+            return None
+        cur = parent.get(id(cur))
+    return None
+
+
 def _g42_qualified_model(node: ast.Attribute, model_names: frozenset[str]) -> str | None:
     """属性链上是否出现映射类名：`BankStatementLine.amount_l2`、`models.X.amount_l2`。
 
@@ -1483,7 +1502,10 @@ def _detect_g42(rel: str, tree: ast.Module):
         if holder.id in model_names or holder.id in aliases:
             continue
         scope = _g42_scope_of(node, parent, tree)
-        key = (id(scope), holder.id, _g42_bound_at(scope, holder.id, node.lineno, binding_cache))
+        comp_key = _g42_comprehension_key(node, holder.id, parent)
+        binding = comp_key if comp_key is not None else _g42_bound_at(
+            scope, holder.id, node.lineno, binding_cache)
+        key = (id(scope), holder.id, binding)
         evidence.setdefault(key, set()).add(node.attr)
         if tiered:
             pending.append((key, node))
