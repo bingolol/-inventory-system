@@ -187,3 +187,9 @@ GAIN_ACCOUNT_PATTERN = "^(?:" + "|".join(GAIN_ACCOUNT_CODES) + ")$"
 # 采购单可选的存货科目：维修材料入原材料、转售商品入库存商品
 INVENTORY_ACCOUNT_CODES = (RAW_MATERIALS, INVENTORY_GOODS)
 INVENTORY_ACCOUNT_PATTERN = "^(?:" + "|".join(INVENTORY_ACCOUNT_CODES) + ")$"
+
+# 资产负债表「存货」行的组成科目：报表取数、数字下钻与本例判断共用这一份，
+# 不得在各取数点各抄一套（抄漏一项，下钻加总就与报表行金额对不上）。
+# 1411 周转材料是《小企业会计准则》附录科目、本账套未建账，故不进 CHART_OF_ACCOUNTS
+# 播种，也不给它单独立命名常量（会被科目一致性测试判为平行真相源）。
+INVENTORY_COMPONENT_CODES = (RAW_MATERIALS, PRODUCTION_COST, INVENTORY_GOODS, "1411")

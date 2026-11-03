@@ -190,6 +190,21 @@ def test_opening_fallback_component_keeps_account_code_and_is_not_zero(db):
     assert trace['components'][0]['sources'][0]['source_type'] == 'business_fact'
 
 
+def test_inventory_drilldown_components_include_work_in_progress(db):
+    """存货下钻的组成项与报表取数必须同一套科目：在产品 4001 不能漏。"""
+    _ledger(db)
+    _move(db, [('1403', Decimal('5000'), Decimal('0')),
+               ('2202', Decimal('0'), Decimal('5000'))], name='买材料')
+    _move(db, [('4001', Decimal('1200'), Decimal('0')),
+               ('1403', Decimal('0'), Decimal('1200'))], name='项目领用')
+    current_report(db, _account_id(db), 'monthly', '2026-09-30')
+    trace = _trace(db, 'balance_sheet', 9)
+    assert trace['amount'] == '5000.00', trace
+    assert '4001' in {item['account_code'] for item in trace['components']}, trace
+    assert trace['coverage_status'] == 'complete', trace
+    _assert_components_balance(trace)
+
+
 def test_components_carry_account_code_sources_and_rules(db, report):
     rule = KnowledgeRule(
         rule_id='ACC-GL-1122', version=1, domain='accounting', scope='global',
