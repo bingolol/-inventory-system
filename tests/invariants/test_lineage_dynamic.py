@@ -243,14 +243,20 @@ class TestRegistrySelfConsistency:
     """验证 REGISTRY 中声明的函数存在且 ORM 模型字段存在"""
 
     def test_writes_property_exists_on_model(self):
-        from lineage import REGISTRY
-        import models as m
-        import models_finance as mf
+        """声明里的每个模型与字段都要在 ORM 映射里查得到
 
+        原来这里手抄了两个模块名（models、models_finance），漏掉 models_bank 等不在
+        根模块 import 链上的映射：#208 片2 给 ReconciliationItem.amount_l2 补声明就撞上
+        「模型不存在」。对照表只有一份，就是装饰器求值时用的 mapped_columns()。
+        """
+        from lineage import REGISTRY, mapped_columns
+
+        columns = mapped_columns()
         for w in REGISTRY.writes:
             model_name = w.field.model_name
             field_name = w.field.field_name
-            cls = getattr(m, model_name, None) or getattr(mf, model_name, None)
-            assert cls is not None, f"模型 {model_name} 不存在（来自 {w.field.path}）"
-            assert hasattr(cls, field_name), \
+            cls_columns = columns.get(model_name)
+            assert cls_columns is not None, \
+                f"模型 {model_name} 不在 SQLAlchemy 映射里（来自 {w.field.path}）"
+            assert field_name in cls_columns, \
                 f"字段 {model_name}.{field_name} 不存在（来自 {w.field.path}）"
