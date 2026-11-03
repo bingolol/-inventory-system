@@ -642,7 +642,7 @@ class CashFlowTransaction(Base):
     id = Column(Integer, primary_key=True, index=True)
     account_id = Column(Integer, ForeignKey("accounts.id"), nullable=False, index=True, comment="所属账本")
     type = Column(String(10), nullable=False, comment="类型: inflow/outflow")
-    amount_l2 = Column(Numeric(12, 2), nullable=False, comment="[L2-计算] 金额", info={"source":"engine"})
+    amount_l1 = Column(Numeric(12, 2), nullable=False, comment="[L1-外部] 金额", info={"source":"external"})
     flow_category_l2 = Column(String(20), nullable=False, default=FlowCategory.OPERATING, comment="[L2-计算] 现金流量分类: operating/investing/financing", info={"source":"engine"})
     cash_flow_item_code_l2 = Column(String(10), nullable=True, comment="[L2-计算] 现金流量表项目代码: CF01~CF19", info={"source":"engine"})
     description = Column(Text, default="", comment="描述")

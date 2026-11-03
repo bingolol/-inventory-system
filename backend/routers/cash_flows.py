@@ -129,7 +129,7 @@ def reverse_cash_transaction(
         transaction.reversed_at = datetime.now()
 
         crud.log_op(db, account_id, "reverse", EntityType.CASH_FLOW.value, transaction_id,
-                  f"红冲现金流水: {transaction.type} {transaction.amount_l2}", operator=operator)
+                  f"红冲现金流水: {transaction.type} {transaction.amount_l1}", operator=operator)
 
     op = OperationResult(
         operation=OperationType.UPDATE,

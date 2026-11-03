@@ -505,7 +505,7 @@ class LedgerSnapshot:
                 result[code] = (Decimal("0"), [])
             sign = Decimal("1") if txn.type == "inflow" else Decimal("-1")
             amount, ids = result[code]
-            result[code] = (amount + sign * _d(txn.amount_l2),
+            result[code] = (amount + sign * _d(txn.amount_l1),
                             ids + [(EntityType.CASH_FLOW.value, txn.id)])
         return result
 

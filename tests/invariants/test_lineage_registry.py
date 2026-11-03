@@ -99,7 +99,7 @@ class TestRegistryCompleteness:
     def test_现金流量表writes声明(self, loaded_registry):
         """CashFlowTransaction L2 真相源字段已声明 @writes"""
         written = loaded_registry.all_written_fields()
-        assert "CashFlowTransaction.amount_l2" in written
+        assert "CashFlowTransaction.amount_l1" in written
         assert "CashFlowTransaction.flow_category_l2" in written
 
     def test_费用收付款writes声明(self, loaded_registry):

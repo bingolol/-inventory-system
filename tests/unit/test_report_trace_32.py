@@ -79,7 +79,7 @@ def _seed_ledger(db):
         description='虚构销售收款',
     ))
     db.add(models.CashFlowTransaction(
-        account_id=_account_id(db), type='inflow', amount_l2=Decimal('200'),
+        account_id=_account_id(db), type='inflow', amount_l1=Decimal('200'),
         flow_category_l2='operating', cash_flow_item_code_l2='CF01',
         transaction_date_l1=datetime(2026, 9, 13), description='虚构现金销售',
     ))

@@ -426,7 +426,7 @@ class SnapshotTraceSource:
                         continue
                     entries.append(FlowEntry(
                         code=code, kind=CF_CASH_GROUP, ref_payload=payload,
-                        txn_type=txn.type, amount=_d(txn.amount_l2),
+                        txn_type=txn.type, amount=_d(txn.amount_l1),
                         date=str(txn.transaction_date_l1), description=txn.description))
         return CashFlowFacts(opening_balance=_d(generated.get('beginning_cash_balance')),
                              flow_entries=tuple(entries))

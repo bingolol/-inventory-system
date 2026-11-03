@@ -44,7 +44,7 @@ def list_cash_flow_transactions(db: Session, account_id: int, skip: int = 0, lim
 
 @reads(OpeningBalance.cash_balance_l1)
 @reads(OpeningBalance.bank_balance_l1)
-@reads(CashFlowTransaction.amount_l2)
+@reads(CashFlowTransaction.amount_l1)
 @reads(BankTransaction.amount_l2)
 def generate_cash_flow_statement(db: Session, account_id: int, start_date: str, end_date: str):
     start_dt = datetime.strptime(start_date, "%Y-%m-%d")
@@ -69,10 +69,10 @@ def generate_cash_flow_statement(db: Session, account_id: int, start_date: str, 
         code = classify_confirmed_cash_flow(sn, tx)
         cash_ref = SourceRef.document(EntityType.CASH_FLOW, tx.id)
         if code is None:
-            classification_issues.append(cash_ref.to_dict(amount=str(tx.amount_l2)))
+            classification_issues.append(cash_ref.to_dict(amount=str(tx.amount_l1)))
             code = classify_cash_flow_transaction(tx)
         sign = Decimal("1") if tx.type == "inflow" else Decimal("-1")
-        cf_items[code] += sign * _d(tx.amount_l2)
+        cf_items[code] += sign * _d(tx.amount_l1)
         sources[code].append(cash_ref.to_dict())
 
     # 从银行流水表读取数据
