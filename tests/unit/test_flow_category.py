@@ -33,7 +33,7 @@ class TestBankTransactionFlowCategory:
         """BankTransaction 模型有 flow_category 字段"""
         tx = models.BankTransaction(
             account_id=1, bank_account_id=1,
-            transaction_type="inflow", amount_l2=Decimal("1000"),
+            transaction_type="inflow", amount_l1=Decimal("1000"),
             balance_after_l4=Decimal("11000"),
             transaction_date_l1=FIXED_DATE,
             flow_category_l2=FlowCategory.OPERATING,
@@ -46,7 +46,7 @@ class TestBankTransactionFlowCategory:
         """默认 flow_category 为 operating"""
         tx = models.BankTransaction(
             account_id=1, bank_account_id=1,
-            transaction_type="inflow", amount_l2=Decimal("1000"),
+            transaction_type="inflow", amount_l1=Decimal("1000"),
             balance_after_l4=Decimal("11000"),
             transaction_date_l1=FIXED_DATE,
         )
@@ -58,7 +58,7 @@ class TestBankTransactionFlowCategory:
         """可以设置为 investing"""
         tx = models.BankTransaction(
             account_id=1, bank_account_id=1,
-            transaction_type="outflow", amount_l2=Decimal("5000"),
+            transaction_type="outflow", amount_l1=Decimal("5000"),
             balance_after_l4=Decimal("5000"),
             transaction_date_l1=FIXED_DATE,
             flow_category_l2=FlowCategory.INVESTING,
@@ -71,7 +71,7 @@ class TestBankTransactionFlowCategory:
         """可以设置为 financing"""
         tx = models.BankTransaction(
             account_id=1, bank_account_id=1,
-            transaction_type="inflow", amount_l2=Decimal("50000"),
+            transaction_type="inflow", amount_l1=Decimal("50000"),
             balance_after_l4=Decimal("60000"),
             transaction_date_l1=FIXED_DATE,
             flow_category_l2=FlowCategory.FINANCING,
@@ -89,7 +89,7 @@ class TestCashFlowStatementClassification:
         # 经营流入
         tx1 = models.BankTransaction(
             account_id=1, bank_account_id=1,
-            transaction_type="inflow", amount_l2=Decimal("1000"),
+            transaction_type="inflow", amount_l1=Decimal("1000"),
             balance_after_l4=Decimal("11000"),
             transaction_date_l1=datetime(2026, 1, 15),
             flow_category_l2=FlowCategory.OPERATING,
@@ -107,7 +107,7 @@ class TestCashFlowStatementClassification:
         # 投资流出（购买设备）
         tx = models.BankTransaction(
             account_id=1, bank_account_id=1,
-            transaction_type="outflow", amount_l2=Decimal("5000"),
+            transaction_type="outflow", amount_l1=Decimal("5000"),
             balance_after_l4=Decimal("5000"),
             transaction_date_l1=datetime(2026, 1, 15),
             flow_category_l2=FlowCategory.INVESTING,
@@ -126,7 +126,7 @@ class TestCashFlowStatementClassification:
         # 筹资流入（银行贷款）
         tx = models.BankTransaction(
             account_id=1, bank_account_id=1,
-            transaction_type="inflow", amount_l2=Decimal("50000"),
+            transaction_type="inflow", amount_l1=Decimal("50000"),
             balance_after_l4=Decimal("60000"),
             transaction_date_l1=datetime(2026, 1, 15),
             flow_category_l2=FlowCategory.FINANCING,
@@ -145,7 +145,7 @@ class TestCashFlowStatementClassification:
         # 经营流入
         tx1 = models.BankTransaction(
             account_id=1, bank_account_id=1,
-            transaction_type="inflow", amount_l2=Decimal("1000"),
+            transaction_type="inflow", amount_l1=Decimal("1000"),
             balance_after_l4=Decimal("11000"),
             transaction_date_l1=datetime(2026, 1, 15),
             flow_category_l2=FlowCategory.OPERATING,
@@ -153,7 +153,7 @@ class TestCashFlowStatementClassification:
         # 投资流出
         tx2 = models.BankTransaction(
             account_id=1, bank_account_id=1,
-            transaction_type="outflow", amount_l2=Decimal("5000"),
+            transaction_type="outflow", amount_l1=Decimal("5000"),
             balance_after_l4=Decimal("6000"),
             transaction_date_l1=datetime(2026, 1, 20),
             flow_category_l2=FlowCategory.INVESTING,
@@ -161,7 +161,7 @@ class TestCashFlowStatementClassification:
         # 筹资流入
         tx3 = models.BankTransaction(
             account_id=1, bank_account_id=1,
-            transaction_type="inflow", amount_l2=Decimal("50000"),
+            transaction_type="inflow", amount_l1=Decimal("50000"),
             balance_after_l4=Decimal("56000"),
             transaction_date_l1=datetime(2026, 1, 25),
             flow_category_l2=FlowCategory.FINANCING,

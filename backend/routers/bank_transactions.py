@@ -40,7 +40,7 @@ def list_bank_transactions(
     items = query.offset(pag.skip).limit(pag.limit).all()
 
     def _type_total(transaction_type: str):
-        return _d(db.query(sqlfunc.coalesce(sqlfunc.sum(BankTransaction.amount_l2), 0)).filter(
+        return _d(db.query(sqlfunc.coalesce(sqlfunc.sum(BankTransaction.amount_l1), 0)).filter(
             *base_filter, BankTransaction.transaction_type == transaction_type
         ).scalar()).quantize(Q2)
 

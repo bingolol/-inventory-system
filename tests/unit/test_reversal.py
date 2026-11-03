@@ -27,7 +27,7 @@ def seed_sale_with_receipt(db):
     receipt = models.Receipt(id=1, account_id=1, receipt_type="sale", source_type="sale_order", source_id=100, amount_l1=Decimal("11300"), receipt_method="company", receipt_date_l1=datetime(2026, 1, 16), bank_account_id=1, bank_transaction_id=1)
     db.add(receipt)
 
-    bank_tx = models.BankTransaction(id=1, account_id=1, bank_account_id=1, transaction_type="inflow", amount_l2=Decimal("11300"), balance_after_l4=Decimal("11300"), transaction_date_l1=datetime(2026, 1, 16), description="收款", source_type="receipt", source_id=1)
+    bank_tx = models.BankTransaction(id=1, account_id=1, bank_account_id=1, transaction_type="inflow", amount_l1=Decimal("11300"), balance_after_l4=Decimal("11300"), transaction_date_l1=datetime(2026, 1, 16), description="收款", source_type="receipt", source_id=1)
     db.add(bank_tx)
 
     db.flush()
@@ -49,7 +49,7 @@ def seed_purchase_with_payment(db):
     payment = models.Payment(id=1, account_id=1, payment_type="purchase", source_type="purchase_order", source_id=200, amount_l1=Decimal("5650"), payment_method="company", payment_date_l1=datetime(2026, 2, 2), bank_account_id=1, bank_transaction_id=2)
     db.add(payment)
 
-    bank_tx = models.BankTransaction(id=2, account_id=1, bank_account_id=1, transaction_type="outflow", amount_l2=Decimal("5650"), balance_after_l4=Decimal("0"), transaction_date_l1=datetime(2026, 2, 2), description="付款", source_type="payment", source_id=1)
+    bank_tx = models.BankTransaction(id=2, account_id=1, bank_account_id=1, transaction_type="outflow", amount_l1=Decimal("5650"), balance_after_l4=Decimal("0"), transaction_date_l1=datetime(2026, 2, 2), description="付款", source_type="payment", source_id=1)
     db.add(bank_tx)
 
     db.flush()
@@ -84,7 +84,7 @@ class TestReverseReceipts:
         assert len(txs) == 2
         reversal = [t for t in txs if t.transaction_type == "outflow"]
         assert len(reversal) == 1
-        assert reversal[0].amount_l2 == Decimal("11300")
+        assert reversal[0].amount_l1 == Decimal("11300")
 
     def test_reverses_bank_balance(self, db, seed_sale_with_receipt):
         """冲销收款：银行余额回滚"""
@@ -127,7 +127,7 @@ class TestReversePayments:
         assert len(txs) == 2
         reversal = [t for t in txs if t.transaction_type == "inflow"]
         assert len(reversal) == 1
-        assert reversal[0].amount_l2 == Decimal("5650")
+        assert reversal[0].amount_l1 == Decimal("5650")
 
     def test_reverses_bank_balance(self, db, seed_purchase_with_payment):
         """冲销付款：银行余额回滚"""

@@ -277,7 +277,7 @@ def reverse_bank_transaction(db, account_id: int, tx_id: int, date: Optional[dat
     if not tx:
         return None
 
-    original_amount = _d(tx.amount_l2)
+    original_amount = _d(tx.amount_l1)
     if original_amount <= 0:
         return None
 

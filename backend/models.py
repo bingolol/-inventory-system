@@ -683,7 +683,7 @@ class BankTransaction(Base):
     account_id = Column(Integer, ForeignKey("accounts.id"), nullable=False, index=True, comment="所属账本")
     bank_account_id = Column(Integer, ForeignKey("bank_accounts.id"), nullable=False, index=True, comment="银行账户")
     transaction_type = Column(String(10), nullable=False, comment="类型: inflow/outflow")
-    amount_l2 = Column(Numeric(12, 2), nullable=False, comment="[L2-计算] 金额", info={"source":"engine"})
+    amount_l1 = Column(Numeric(12, 2), nullable=False, comment="[L1-外部] 金额", info={"source":"external"})
     balance_after_l4 = Column(Numeric(12, 2), nullable=False, comment="[L4-派生] 交易后余额", info={"source":"derived"})
     transaction_date_l1 = Column(DateTime, nullable=False, comment="[L1-外部] 交易日期", info={"source":"external"})
     description = Column(String(500), default="", comment="描述")

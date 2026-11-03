@@ -73,7 +73,7 @@ def _seed_ledger(db):
     db.flush()
     db.add(models.BankTransaction(
         account_id=_account_id(db), bank_account_id=bank.id, transaction_type='inflow',
-        amount_l2=Decimal('300'), balance_after_l4=Decimal('300'),
+        amount_l1=Decimal('300'), balance_after_l4=Decimal('300'),
         transaction_date_l1=datetime(2026, 9, 12),
         flow_category_l2='operating', cash_flow_item_code_l2='CF01',
         description='虚构销售收款',
@@ -351,13 +351,13 @@ def test_interest_row_traces_bank_inflow_only(db):
     db.flush()
     interest_txn = models.BankTransaction(
         account_id=account_id, bank_account_id=bank.id, transaction_type='inflow',
-        amount_l2=Decimal('100'), balance_after_l4=Decimal('100'),
+        amount_l1=Decimal('100'), balance_after_l4=Decimal('100'),
         transaction_date_l1=datetime(2026, 9, 12), flow_category_l2='operating',
         cash_flow_item_code_l2='CF01', description='银行利息入账',
     )
     fee_txn = models.BankTransaction(
         account_id=account_id, bank_account_id=bank.id, transaction_type='outflow',
-        amount_l2=Decimal('50'), balance_after_l4=Decimal('50'),
+        amount_l1=Decimal('50'), balance_after_l4=Decimal('50'),
         transaction_date_l1=datetime(2026, 9, 13), flow_category_l2='operating',
         cash_flow_item_code_l2='CF01', description='银行手续费',
     )
@@ -679,7 +679,7 @@ def test_cash_flow_comparison_uses_previous_month_transactions(db, report):
         models.BankAccount.account_number == 'TRACE-32').one()
     db.add(models.BankTransaction(
         account_id=_account_id(db), bank_account_id=bank.id, transaction_type='inflow',
-        amount_l2=Decimal('120'), balance_after_l4=Decimal('120'),
+        amount_l1=Decimal('120'), balance_after_l4=Decimal('120'),
         transaction_date_l1=datetime(2026, 8, 12),
         flow_category_l2='operating', cash_flow_item_code_l2='CF01',
         description='八月虚构销售收款',

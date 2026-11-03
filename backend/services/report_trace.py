@@ -418,7 +418,7 @@ class SnapshotTraceSource:
                         continue
                     entries.append(FlowEntry(
                         code=code, kind=CF_BANK_GROUP, ref_payload=payload,
-                        txn_type=txn.transaction_type, amount=_d(txn.amount_l2),
+                        txn_type=txn.transaction_type, amount=_d(txn.amount_l1),
                         date=str(txn.transaction_date_l1), description=txn.description))
                 elif ref.matches(EntityType.CASH_FLOW):
                     txn = cash_map.get(ref.normalized_id)

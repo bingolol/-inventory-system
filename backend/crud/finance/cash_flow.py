@@ -45,7 +45,7 @@ def list_cash_flow_transactions(db: Session, account_id: int, skip: int = 0, lim
 @reads(OpeningBalance.cash_balance_l1)
 @reads(OpeningBalance.bank_balance_l1)
 @reads(CashFlowTransaction.amount_l1)
-@reads(BankTransaction.amount_l2)
+@reads(BankTransaction.amount_l1)
 def generate_cash_flow_statement(db: Session, account_id: int, start_date: str, end_date: str):
     start_dt = datetime.strptime(start_date, "%Y-%m-%d")
     end_dt = datetime.strptime(end_date, "%Y-%m-%d") + timedelta(days=1) - timedelta(seconds=1)
@@ -82,10 +82,10 @@ def generate_cash_flow_statement(db: Session, account_id: int, start_date: str, 
         if code is None and sn.source_account_codes(EntityType.BANK_ENTRY.value, tx.id) == {BANK_DEPOSITS, FINANCIAL_EXPENSES}:
             code = 'CF02' if tx.transaction_type == 'inflow' else 'CF06'
         if code is None:
-            classification_issues.append(bank_ref.to_dict(amount=str(tx.amount_l2)))
+            classification_issues.append(bank_ref.to_dict(amount=str(tx.amount_l1)))
             code = classify_bank_transaction(db, tx)
         sign = Decimal("1") if tx.transaction_type == "inflow" else Decimal("-1")
-        cf_items[code] += sign * _d(tx.amount_l2)
+        cf_items[code] += sign * _d(tx.amount_l1)
         sources[code].append(bank_ref.to_dict())
 
     # 按大类汇总

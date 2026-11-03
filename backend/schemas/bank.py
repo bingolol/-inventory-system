@@ -70,7 +70,7 @@ class BankTransactionCreate(BankTransactionBase):
 class BankTransactionOut(BankTransactionBase):
     id: int
     account_id: int
-    amount: Decimal = Field(validation_alias="amount_l2")
+    amount: Decimal = Field(validation_alias="amount_l1")
     transaction_date: datetime = Field(validation_alias="transaction_date_l1")
     balance_after: Decimal = Field(validation_alias="balance_after_l4")
     # 对外字段名保持 related_entity_*，列已统一为 source_type/source_id（#211）

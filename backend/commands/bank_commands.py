@@ -175,7 +175,7 @@ class CreateBankTransactionHandler(CommandHandler):
         )
 
         log_op(db, cmd.account_id, "create", "bank_transaction", transaction.id,
-               f"录入银行流水: {data.transaction_type} {transaction.amount_l2}", operator=cmd.operator)
+               f"录入银行流水: {data.transaction_type} {transaction.amount_l1}", operator=cmd.operator)
 
         db.refresh(transaction)
         return BankTransactionOut.model_validate(transaction)

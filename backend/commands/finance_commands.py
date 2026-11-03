@@ -642,7 +642,7 @@ class ReverseBankTransactionHandler(CommandHandler):
             }
 
         log_op(db, cmd.account_id, "reverse", "bank_transaction", cmd.bank_transaction_id,
-               f"冲红银行流水: {tx.transaction_type} {tx.amount_l2}",
+               f"冲红银行流水: {tx.transaction_type} {tx.amount_l1}",
                operator=cmd.operator)
 
         return {
