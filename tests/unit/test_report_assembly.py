@@ -323,6 +323,12 @@ SPECIAL_EXPECTATIONS = {
     ('balance_sheet', 'inventory'): 'assemble_inventory',
     ('balance_sheet', 'tax_payable'): 'assemble_tax_payable',
     ('balance_sheet', 'retained_earnings'): 'assemble_retained',
+    ('income_statement', 'revenue'): 'assemble_revenue_invoices',
+    ('income_statement', 'cost_of_goods_sold'): 'assemble_cost_vouchers',
+    ('income_statement', 'selling_expenses'): 'assemble_expense_categories_selling_expenses',
+    ('income_statement', 'administrative_expenses'):
+        'assemble_expense_categories_administrative_expenses',
+    ('income_statement', 'financial_expenses'): 'assemble_expense_categories_financial_expenses',
     ('income_statement', 'non_operating_expense'): 'assemble_non_operating',
     ('income_statement', 'tax_late_fee'): 'assemble_tax_late_fee',
     ('income_statement', 'income_tax_expense'): 'assemble_income_tax_expense',
@@ -349,7 +355,8 @@ def test_special_dispatch_derives_from_line_table(statement, key, strategy):
 
 def test_special_dispatch_falls_back_to_generic_assembly():
     assert resolve_special_assembly('balance_sheet', 4) is None
-    assert resolve_special_assembly('income_statement', 1) is None
+    # 行 3 税金及附加有取数键但未登记特殊装配，仍走通用路径
+    assert resolve_special_assembly('income_statement', 3) is None
     assert resolve_special_assembly('cash_flow_statement', 1) is None
 
 
