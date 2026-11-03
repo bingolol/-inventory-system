@@ -744,6 +744,7 @@ class CreatePaymentHandler(CommandHandler):
     @writes(Payment.amount_l1)
     @writes(Payment.withholding_tax_amount_l1)
     @writes(Payment.payment_date_l1)
+    @writes(Payment.client_request_id_l1)
     def handle(self, cmd: CreatePayment, db: Any) -> Any:
         account_id = cmd.account_id
         data = cmd.data
@@ -942,6 +943,7 @@ class CreatePaymentHandler(CommandHandler):
             bank_account_id=bank_account_id,
             description=data.description,
             idempotency_key=idempotency_key,
+            client_request_id_l1=(getattr(data, "client_request_id_l1", None) or "").strip() or None,
         )
         db.add(payment)
         db.flush()

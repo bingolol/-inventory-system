@@ -276,6 +276,8 @@ class TestIdempotencyUnification:
             Payment.source_type == "purchase_order",
         ).one()
         assert row.idempotency_key == "client:legacy-alias-001"
+        # 别名原值随创建落库进血缘列
+        assert row.client_request_id_l1 == "legacy-alias-001"
 
         # 同键重发只落一笔：付款引发的银行流水与凭证都不出现第二条
         assert db.query(BankTransaction).filter(
