@@ -99,7 +99,6 @@ def _historical_vat_type(account, db: "Session", ref_date: Optional[date]) -> Op
 def load_profile(db: "Session", account_id: int,
                  ref_date: Optional[date] = None) -> EntityProfile:
     """一次加载 Account 并构建画像；给 ref_date 时按历史纳税人身份。"""
-    from models import Account
     account = db.query(Account).filter(Account.id == account_id).first()
     return build_profile(
         account, ref_date,
@@ -110,7 +109,6 @@ def load_profile(db: "Session", account_id: int,
 def load_account_with_profile(db: "Session", account_id: int,
                               ref_date: Optional[date] = None):
     """需要 ORM 账本对象时的一次加载入口，同时返回画像。"""
-    from models import Account
     account = db.query(Account).filter(Account.id == account_id).first()
     return account, build_profile(
         account, ref_date,
