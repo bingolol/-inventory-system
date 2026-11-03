@@ -78,7 +78,7 @@ def get_bank_statement(
         "period_end": stmt.period_end.isoformat(),
         "opening_balance": float(stmt.opening_balance_l1), "closing_balance": float(stmt.closing_balance_l1),
         "lines": [{"id": l.id, "transaction_date": l.transaction_date_l1.isoformat(),
-                    "amount": float(l.amount_l2), "description": l.description,
+                    "amount": float(l.amount_l1), "description": l.description,
                     "matched_tx_ids": l.matched_tx_ids} for l in lines],
     }
 
