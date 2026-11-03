@@ -40,6 +40,10 @@ from .registry import (
     mapped_columns, suffix_tier, validate_column,
 )
 from .loader import DECLARATION_MODULES, declaration_module_names, load_declarations
+from .coverage_gaps import (
+    CONCLUSIONS, CONCLUSION_PENDING, CONCLUSION_EXIT_NOT_TRUTH, CONCLUSION_EXIT_RETIRE,
+    GAP_ROWS, MIN_GAP_ROWS, GapRow, gap_rows, conclusions_by_column, uncovered,
+)
 
 __all__ = [
     "TIER_L1", "TIER_L2", "TIER_L3", "TIER_L4", "TIER_ORDER", "SUFFIX_TIER",
@@ -49,4 +53,7 @@ __all__ = [
     "REGISTRY", "validate_invariants",
     "mapped_columns", "suffix_tier", "validate_column",
     "DECLARATION_MODULES", "declaration_module_names", "load_declarations",
+    "GapRow", "GAP_ROWS", "MIN_GAP_ROWS", "CONCLUSIONS", "CONCLUSION_PENDING",
+    "CONCLUSION_EXIT_NOT_TRUTH", "CONCLUSION_EXIT_RETIRE",
+    "gap_rows", "conclusions_by_column", "uncovered",
 ]

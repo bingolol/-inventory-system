@@ -43,6 +43,36 @@ def clean_registry():
     REGISTRY._reads[:] = saved_reads
 
 
+def _probe_column(comment):
+    """合成一个不在真实映射里的 ProbeModel.amount_l2，用来演「缺前缀」与「前缀冲突」两种形状。
+
+    #208 地基片把 175 个带后缀列的注释前缀全补齐了，现实里再没有一列能拿来演缺前缀；
+    判据本身还得测，所以改成合成列 + 临时映射表，不再依赖「恰好有列没写注释」。
+    """
+    from sqlalchemy import Column as SAColumn, MetaData, Numeric, Table
+
+    table = Table("ProbeModel", MetaData(),
+                  SAColumn("amount_l2", Numeric(14, 2), comment=comment))
+    return table.columns["amount_l2"]
+
+
+@pytest.fixture
+def probe_mapping(monkeypatch):
+    """把合成列挂进映射表的「副本」上：只塞 ProbeModel 会把真实模型一起抹掉。
+
+    用法：column = probe_mapping("[L2-计算] 核销金额")；不传注释即演缺前缀形状。
+    """
+    import lineage.registry as registry
+    from lineage import mapped_columns
+
+    def _install(comment):
+        column = _probe_column(comment)
+        monkeypatch.setattr(registry, "_mapped_columns",
+                            {**mapped_columns(), "ProbeModel": {"amount_l2": column}})
+        return column
+    return _install
+
+
 def _exec_source(tmp_path: Path, source: str, name: str):
     """把源码写成临时模块并 import，让装饰器在真实 import 路径上求值。"""
     path = tmp_path / f"{name}.py"
@@ -148,21 +178,36 @@ class Test列引用形式:
         assert "列引用" in message and "from_fields=[StockMove.quantity_l1]" in message, (
             "提示要直接给出可照抄的列引用形状，不能只说「改列引用」")
 
-    def test_derives_源字段同样过存在性与层级校验(self, clean_registry):
+    def test_derives_源字段同样过存在性与层级校验(self, clean_registry, probe_mapping):
         """票面 AC：存在性校验对 @derives 的 from_fields 同样生效
 
-        BankStatement.opening_balance_l1 是真实列但注释里没有层级前缀。作为源字段引用
-        时它必须走和首参同一套校验，报我们的错误而不是装饰器之外的 AttributeError。
+        合成列有 _l2 后缀但注释没写层级前缀。作为源字段引用时它必须走和首参同一套
+        校验，报我们的错误而不是装饰器之外的 AttributeError。
         """
         from lineage import LineageDeclarationError, derives
         from models import Inventory
-        from models_bank import BankStatement
+
+        column = probe_mapping(None)
 
         with pytest.raises(LineageDeclarationError) as exc:
             derives(Inventory.quantity_l4,
-                    from_fields=[BankStatement.opening_balance_l1])(lambda: None)
+                    from_fields=[column])(lambda: None)
         message = str(exc.value)
-        assert "BankStatement.opening_balance_l1" in message and "列注释" in message
+        assert "ProbeModel.amount_l2" in message and "列注释" in message
+
+    def test_derives_源字段带正确前缀时正常入表(self, clean_registry, probe_mapping):
+        """正向对照：前缀补齐的列必须过得去——否则上一条红可能只是合成列走不通管道"""
+        from lineage import derives
+        from models import Inventory
+
+        column = probe_mapping("[L2-计算] 核销金额")
+
+        before_writes = len(clean_registry.writes)
+        before_reads = len(clean_registry.reads)
+        derives(Inventory.quantity_l4, from_fields=[column])(lambda: None)
+        assert len(clean_registry.reads) == before_reads + 1, "源字段的读取记录没入表"
+        assert len(clean_registry.writes) == before_writes + 1, "派生写入记录没入表"
+        assert clean_registry.writes[before_writes].from_fields == ["ProbeModel.amount_l2"]
 
     def test_旧写法残留的tier与source参数_报迁移提示而非TypeError(self, clean_registry):
         from lineage import LineageDeclarationError, reads
@@ -175,18 +220,35 @@ class Test列引用形式:
         assert "Account.taxpayer_type_l3" in message, (
             "首参要打成 模型.字段，报成 InstrumentedAttribute 对象地址等于没报")
 
-    def test_列注释缺层级前缀的列_列引用声明即失败(self, clean_registry):
-        """进入血缘的列必须有 [L?-...] 注释前缀：拿一个没前缀的真实列验证判据生效"""
-        from lineage import LineageDeclarationError, writes
-        from models_bank import BankStatement
+    def test_列注释缺层级前缀的列_列引用声明即失败(self, clean_registry, probe_mapping):
+        """进入血缘的列必须有 [L?-...] 注释前缀：没前缀的列在装饰器求值时就被拦下
 
-        # BankStatement.opening_balance_l1 有 _l1 后缀但注释里没有任何层级前缀，
-        # 也不在声明清单里 —— 声明它就必须在装饰器求值时被拦下。
+        这里不能用真实列演：#208 地基片把 175 个带后缀列的前缀全补齐了，
+        「恰好有一列没写注释」这个前提已经消失，判据改由合成列演。
+        """
+        from lineage import LineageDeclarationError, writes
+
+        column = probe_mapping(None)   # 有 _l2 后缀，注释里没有任何层级前缀
+
         with pytest.raises(LineageDeclarationError) as exc:
-            @writes(BankStatement.opening_balance_l1)
+            @writes(column)
             def seed():
                 return None
-        assert "BankStatement.opening_balance_l1" in str(exc.value)
+        message = str(exc.value)
+        assert "ProbeModel.amount_l2" in message and "列注释" in message, message
+
+    def test_前缀与后缀冲突的列_列引用声明即失败(self, clean_registry, probe_mapping):
+        """后缀是层级唯一真相：注释写 [L1-…] 而列名是 _l2，声明当场被拒"""
+        from lineage import LineageDeclarationError, writes
+
+        column = probe_mapping("[L1-外部] 前缀与后缀不一致")
+
+        with pytest.raises(LineageDeclarationError) as exc:
+            @writes(column)
+            def seed():
+                return None
+        message = str(exc.value)
+        assert "冲突" in message and "ProbeModel.amount_l2" in message, message
 
 
 DECLARATION_DECORATORS = ("writes", "reads", "derives")
@@ -204,7 +266,12 @@ def _scanned_files():
 
 
 def _decorator_leaf(node: ast.AST) -> str:
-    """装饰器调用的最右名字：@writes / @lineage.writes 都归一到 "writes"。"""
+    """装饰器调用的最右名字：@writes / @lineage.writes 都归一到 "writes"。
+
+    parts 是先收外层 attr 再收内层名，所以叶子在 parts[0] 而不是 parts[-1]：
+    `@lineage.writes(...)` 走出来是 ['writes', 'lineage']，取 [-1] 会得到包名，
+    点号写法从两个结构锁（字符串写法锁、清单双向相等）里一起漏掉。
+    """
     parts = []
     current = node
     while isinstance(current, ast.Attribute):
@@ -212,7 +279,7 @@ def _decorator_leaf(node: ast.AST) -> str:
         current = current.value
     if isinstance(current, ast.Name):
         parts.append(current.id)
-    return parts[-1] if parts else ""
+    return parts[0] if parts else ""
 
 
 def _string_form_declarations(files=None) -> list[str]:
@@ -326,38 +393,53 @@ class Test层级单一真相:
             assert "tier" not in (column.info or {}), f"{name} 仍带层级副本"
 
 
+def _declaring_module_names(paths, root: Path) -> set[str]:
+    """把「真写了血缘装饰器」的文件换算成 import 名（backend 平铺、MCP 带包前缀）。
+
+    叶子名走 _decorator_leaf：`@lineage.writes(...)` 的 dec.func 是 Attribute，
+    只看 .id 会让这个模块从 derived 里整批消失，双向相等两头都看不见它，
+    清单漏登记还能保绿。
+    """
+    found = set()
+    for path in sorted(paths):
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        for node in ast.walk(tree):
+            if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                continue
+            for dec in node.decorator_list:
+                if isinstance(dec, ast.Call) and _decorator_leaf(dec.func) in (
+                        "writes", "reads", "derives"):
+                    found.add(path)
+                    break
+    names = set()
+    for path in found:
+        parts = list(path.relative_to(root).parts)
+        assert parts[0] in ("backend", "mcp_server"), f"意外位置: {path}"
+        base = parts[1:]
+        if base[-1] == "__init__.py":
+            base = base[:-1]
+        else:
+            base[-1] = base[-1][:-3]
+        name = ".".join(base)
+        if parts[0] == "mcp_server":
+            name = f"mcp_server.{name}"
+        names.add(name)
+    return names
+
+
 class Test声明清单合一:
     def _declaring_modules(self) -> set[str]:
         """AST 扫出所有真的写了血缘装饰器的模块（点号名），作为清单的对照基准。"""
-        found = set()
-        for path in sorted(list((REPO_ROOT / "backend").rglob("*.py"))
-                           + list((REPO_ROOT / "mcp_server").rglob("*.py"))):
-            rel = path.relative_to(REPO_ROOT).as_posix()
-            if any(part in rel for part in ("/migrations/", "/scripts/", "/ARCHIVE/")):
-                continue
-            if "lineage" in path.parts:
-                continue
-            tree = ast.parse(path.read_text(encoding="utf-8"))
-            for node in ast.walk(tree):
-                if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
-                    for dec in node.decorator_list:
-                        if isinstance(dec, ast.Call) and getattr(dec.func, "id", "") in (
-                                "writes", "reads", "derives"):
-                            found.add(path)
-        names = set()
-        for path in found:
-            parts = list(path.relative_to(REPO_ROOT).parts)
-            assert parts[0] in ("backend", "mcp_server"), f"意外位置: {path}"
-            base = parts[1:]
-            if base[-1] == "__init__.py":
-                base = base[:-1]
-            else:
-                base[-1] = base[-1][:-3]
-            name = ".".join(base)
-            if parts[0] == "mcp_server":
-                name = f"mcp_server.{name}"
-            names.add(name)
-        return names
+        files = []
+        for base in (REPO_ROOT / "backend", REPO_ROOT / "mcp_server"):
+            for path in base.rglob("*.py"):
+                rel = path.relative_to(REPO_ROOT).as_posix()
+                if any(part in rel for part in ("/migrations/", "/scripts/", "/ARCHIVE/")):
+                    continue
+                if "lineage" in path.parts:
+                    continue          # 清单与加载器自己不算声明模块
+                files.append(path)
+        return _declaring_module_names(files, REPO_ROOT)
 
     def test_清单与真实声明双向相等(self):
         """三处手写清单合一后不得再漂移：漏一个模块=它的声明对门禁不可见，多一个是死条目"""
@@ -367,6 +449,32 @@ class Test声明清单合一:
         declared = declaration_module_names()
         assert declared - derived == set(), f"清单里的死条目（该模块没有血缘声明）: {sorted(declared - derived)}"
         assert derived - declared == set(), f"清单漏掉的声明模块: {sorted(derived - declared)}"
+
+    def test_双向断言两个方向都在(self):
+        """结构锁：只断言「清单里没有死条目」的用例，漏登记方向仍然能保绿。"""
+        source = Path(__file__).read_text(encoding="utf-8")
+        body = source.split("def test_清单与真实声明双向相等")[1].split("\n    def ")[0]
+        assert "declared - derived" in body, "死条目方向没断言"
+        assert "derived - declared" in body, "漏登记方向没断言"
+
+    def test_AST扫描认得裸写与点号两种装饰器形式(self, tmp_path):
+        """负样例：没有这条，_decorator_leaf 退回只看 .id 时上面两条仍会全绿"""
+        backend = tmp_path / "backend"
+        backend.mkdir()
+        (backend / "bare_form.py").write_text(
+            "from lineage import writes\nfrom models import StockMove\n\n"
+            "@writes(StockMove.unit_cost_l2)\ndef inbound():\n    return None\n",
+            encoding="utf-8")
+        (backend / "dotted_form.py").write_text(
+            "import lineage\nfrom models import StockMove\n\n"
+            "@lineage.writes(StockMove.unit_cost_l2)\ndef inbound():\n    return None\n",
+            encoding="utf-8")
+        (backend / "no_decl.py").write_text("def helper():\n    return None\n", encoding="utf-8")
+
+        names = _declaring_module_names(
+            [backend / "bare_form.py", backend / "dotted_form.py", backend / "no_decl.py"],
+            tmp_path)
+        assert names == {"bare_form", "dotted_form"}, f"点号形式没被抓到: {sorted(names)}"
 
     def test_实测漏报的模块与MCP侧声明进入注册表(self):
         """#204 实测漏报：engine_income_tax 等模块 + mcp_server.tools 的两条 @reads"""

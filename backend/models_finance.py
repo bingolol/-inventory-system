@@ -158,8 +158,10 @@ class AccountPartialReconcile(Base):
     debit_move_id   = Column(Integer, ForeignKey("account_move_lines.id"), nullable=False)
     credit_move_id  = Column(Integer, ForeignKey("account_move_lines.id"), nullable=False)
 
-    amount_l2          = Column(Numeric(14, 2), nullable=False, info={"source":"engine"})
-    amount_currency_l2 = Column(Numeric(14, 2), default=Decimal("0"), info={"source":"engine"})
+    amount_l2          = Column(Numeric(14, 2), nullable=False, info={"source":"engine"},
+                                comment="[L2-计算] 本笔核销金额：核销引擎按剩余应付/应收逐笔分配")
+    amount_currency_l2 = Column(Numeric(14, 2), default=Decimal("0"), info={"source":"engine"},
+                                comment="[L2-计算] 核销金额的原币口径")
 
     created_at      = Column(DateTime, default=datetime.now)
 
@@ -233,8 +235,10 @@ class SaleReturn(Base):
     return_no         = Column(String(30), nullable=False)
     original_order_id = Column(Integer, ForeignKey("sale_orders.id"))
     customer_id       = Column(Integer, ForeignKey("customers.id"))
-    total_with_tax_l1 = Column(Numeric(12, 2), nullable=False, info={"source":"external"})
-    return_date_l1    = Column(DateTime, nullable=False, info={"source":"external"})
+    total_with_tax_l1 = Column(Numeric(12, 2), nullable=False, info={"source":"external"},
+                               comment="[L1-外部] 退货单含税合计：建单时按退货明细（数量×单价+税额）汇总的单据口径")
+    return_date_l1    = Column(DateTime, nullable=False, info={"source":"external"},
+                               comment="[L1-外部] 退货日期：建退货单时录入的业务日期")
     reason            = Column(Text)
     status            = Column(String(20), default='draft')
     refund_status     = Column(String(20), default='pending')
@@ -251,10 +255,14 @@ class SaleReturnItem(Base):
     id         = Column(Integer, primary_key=True)
     return_id  = Column(Integer, ForeignKey("sale_returns.id"), nullable=False)
     product_id = Column(Integer, ForeignKey("products.id"), nullable=False)
-    quantity_l1 = Column(Integer, nullable=False, info={"source":"external"})
-    unit_price_l1 = Column(Numeric(12, 6), nullable=False, info={"source":"external"})
-    tax_rate_l1   = Column(Numeric(12, 2), nullable=False, info={"source":"external"})
-    total_price_l1 = Column(Numeric(12, 2), nullable=False, info={"source":"external"})
+    quantity_l1 = Column(Integer, nullable=False, info={"source":"external"},
+                         comment="[L1-外部] 退货数量")
+    unit_price_l1 = Column(Numeric(12, 6), nullable=False, info={"source":"external"},
+                           comment="[L1-外部] 退货行不含税单价")
+    tax_rate_l1   = Column(Numeric(12, 2), nullable=False, info={"source":"external"},
+                           comment="[L1-外部] 退货行税率：随单据录入，不取政策主数据现值")
+    total_price_l1 = Column(Numeric(12, 2), nullable=False, info={"source":"external"},
+                            comment="[L1-外部] 退货行不含税金额")
 
     return_order = relationship("SaleReturn", back_populates="items")
 
@@ -268,8 +276,10 @@ class PurchaseReturn(Base):
     return_no         = Column(String(30), nullable=False)
     original_order_id = Column(Integer, ForeignKey("purchase_orders.id"))
     supplier_id       = Column(Integer, ForeignKey("suppliers.id"))
-    total_with_tax_l1 = Column(Numeric(12, 2), nullable=False, info={"source":"external"})
-    return_date_l1    = Column(DateTime, nullable=False, info={"source":"external"})
+    total_with_tax_l1 = Column(Numeric(12, 2), nullable=False, info={"source":"external"},
+                               comment="[L1-外部] 退货单含税合计：建单时按退货明细（数量×单价+税额）汇总的单据口径")
+    return_date_l1    = Column(DateTime, nullable=False, info={"source":"external"},
+                               comment="[L1-外部] 退货日期：建退货单时录入的业务日期")
     reason            = Column(Text)
     status            = Column(String(20), default='draft')
     refund_status     = Column(String(20), default='pending')
@@ -285,8 +295,10 @@ class BadDebt(Base):
     ledger_id         = Column(Integer, ForeignKey("ledgers.id"), nullable=False)
     partner_id        = Column(Integer, nullable=False)
     partner_type      = Column(String(20), nullable=False)
-    original_amount_l1 = Column(Numeric(14, 2), nullable=False, info={"source":"external"})
-    bad_amount_l1      = Column(Numeric(14, 2), nullable=False, info={"source":"external"})
+    original_amount_l1 = Column(Numeric(14, 2), nullable=False, info={"source":"external"},
+                                comment="[L1-外部] 坏账对应的原始应收/应付金额")
+    bad_amount_l1      = Column(Numeric(14, 2), nullable=False, info={"source":"external"},
+                                comment="[L1-外部] 认定并核销的坏账金额")
     reason            = Column(Text, nullable=False)
     status            = Column(String(20), default='pending')
 
@@ -304,8 +316,10 @@ class PurchaseEstimate(Base):
     ledger_id       = Column(Integer, ForeignKey("ledgers.id"), nullable=False)
     supplier_id     = Column(Integer, ForeignKey("suppliers.id"), nullable=False)
     estimate_no     = Column(String(30), nullable=False)
-    estimate_date_l1 = Column(Date, nullable=False, info={"source":"external"})
-    total_amount_l1  = Column(Numeric(12, 2), nullable=False, info={"source":"external"})
+    estimate_date_l1 = Column(Date, nullable=False, info={"source":"external"},
+                              comment="[L1-外部] 暂估入库日期")
+    total_amount_l1  = Column(Numeric(12, 2), nullable=False, info={"source":"external"},
+                              comment="[L1-外部] 暂估金额合计（不含税）：建暂估单时按明细汇总")
     status          = Column(String(20), default='estimated')
 
     estimate_move_id = Column(Integer, ForeignKey("account_moves.id"))
@@ -322,9 +336,12 @@ class PurchaseEstimateItem(Base):
     id         = Column(Integer, primary_key=True)
     estimate_id = Column(Integer, ForeignKey("purchase_estimates.id"), nullable=False)
     product_id = Column(Integer, ForeignKey("products.id"), nullable=False)
-    quantity_l1 = Column(Integer, nullable=False, info={"source":"external"})
-    unit_price_l1 = Column(Numeric(12, 6), nullable=False, info={"source":"external"})
-    total_price_l1 = Column(Numeric(12, 2), nullable=False, info={"source":"external"})
+    quantity_l1 = Column(Integer, nullable=False, info={"source":"external"},
+                         comment="[L1-外部] 暂估数量")
+    unit_price_l1 = Column(Numeric(12, 6), nullable=False, info={"source":"external"},
+                           comment="[L1-外部] 暂估不含税单价")
+    total_price_l1 = Column(Numeric(12, 2), nullable=False, info={"source":"external"},
+                            comment="[L1-外部] 暂估行不含税金额")
 
     estimate   = relationship("PurchaseEstimate", back_populates="items")
 
@@ -344,15 +361,20 @@ class VATDeclaration(Base):
     account_id          = Column(Integer, nullable=False, index=True)
     period              = Column(String(10), nullable=False)
     taxpayer_type       = Column(String(20), nullable=False)
-    total_revenue_l1    = Column(Numeric(14, 2), default=Decimal("0"), info={"source":"external"})
-    output_tax_l1       = Column(Numeric(14, 2), default=Decimal("0"), info={"source":"external"})
+    total_revenue_l1    = Column(Numeric(14, 2), default=Decimal("0"), info={"source":"external"},
+                                 comment="[L1-外部] 本期销售额：DeclareVAT 申报时按政策计算结果固化的申报表口径")
+    output_tax_l1       = Column(Numeric(14, 2), default=Decimal("0"), info={"source":"external"},
+                                 comment="[L1-外部] 销项税额：本期销项发票票面税额合计，DeclareVAT 申报时固化")
     output_tax_semantics = Column(String(20), nullable=True,
                                   comment="output_tax_l1 口径：invoice_tax_total=票面税额合计；NULL=旧口径待回填")
-    input_tax_l1        = Column(Numeric(14, 2), default=Decimal("0"), info={"source":"external"})
-    vat_payable_l1      = Column(Numeric(14, 2), default=Decimal("0"), info={"source":"external"})
+    input_tax_l1        = Column(Numeric(14, 2), default=Decimal("0"), info={"source":"external"},
+                                 comment="[L1-外部] 进项税额：本期已认证增值税专用发票的可抵扣税额合计，DeclareVAT 申报时固化")
+    vat_payable_l1      = Column(Numeric(14, 2), default=Decimal("0"), info={"source":"external"},
+                                 comment="[L1-外部] 计算建议应纳增值税：DeclareVAT 按政策与发票汇总算出，缺申报证时作缴款基准回落")
     declared_vat_l1     = Column(Numeric(14, 2), nullable=True,
-                                 comment="实际申报应缴数（申报表口径）；NULL=缺证，缴款基准回落计算建议 vat_payable_l1")
-    carry_forward_l1    = Column(Numeric(14, 2), default=Decimal("0"), info={"source":"external"})
+                                 comment="[L1-外部] 实际申报应缴数（申报表口径）；NULL=缺证，缴款基准回落计算建议 vat_payable_l1")
+    carry_forward_l1    = Column(Numeric(14, 2), default=Decimal("0"), info={"source":"external"},
+                                 comment="[L1-外部] 期末留抵税额：由 compute_carry_forward 算出，DeclareVAT 申报时固化")
     period_start        = Column(Date, nullable=False)
     period_end          = Column(Date, nullable=False)
     declared_at         = Column(DateTime, nullable=True,
@@ -376,11 +398,16 @@ class SurchargeDeclaration(Base):
     account_id                = Column(Integer, nullable=False, index=True)
     period                    = Column(String(10), nullable=False)
     vat_declaration_id        = Column(Integer, nullable=False)
-    vat_payable_l1               = Column(Numeric(14, 2), default=Decimal("0"), info={"source":"external"})
-    urban_construction_tax_l1    = Column(Numeric(14, 2), default=Decimal("0"), info={"source":"external"})
-    education_surcharge_l1       = Column(Numeric(14, 2), default=Decimal("0"), info={"source":"external"})
-    local_education_surcharge_l1 = Column(Numeric(14, 2), default=Decimal("0"), info={"source":"external"})
-    total_l1                     = Column(Numeric(14, 2), default=Decimal("0"), info={"source":"external"})
+    vat_payable_l1               = Column(Numeric(14, 2), default=Decimal("0"), info={"source":"external"},
+                                          comment="[L1-外部] 计税依据：附加税申报时取增值税申报的应纳/实缴增值税额")
+    urban_construction_tax_l1    = Column(Numeric(14, 2), default=Decimal("0"), info={"source":"external"},
+                                          comment="[L1-外部] 城市维护建设税：申报表口径的实缴金额，录入时固化")
+    education_surcharge_l1       = Column(Numeric(14, 2), default=Decimal("0"), info={"source":"external"},
+                                          comment="[L1-外部] 教育费附加：申报表口径的实缴金额，录入时固化")
+    local_education_surcharge_l1 = Column(Numeric(14, 2), default=Decimal("0"), info={"source":"external"},
+                                          comment="[L1-外部] 地方教育附加：申报表口径的实缴金额，录入时固化")
+    total_l1                     = Column(Numeric(14, 2), default=Decimal("0"), info={"source":"external"},
+                                          comment="[L1-外部] 附加税合计：三项附加相加的申报单口径，录入时固化")
     declared_at               = Column(DateTime, nullable=True,
                                         comment="实际申报日期；缺证时为 NULL 并标待核，录入时间由 created_at 承担")
     source_evidence           = Column(Text, default="", comment="申报查询页/回执等来源证据")
@@ -424,13 +451,16 @@ class IncomeTaxDeclaration(Base):
                                              comment="[L1-外部] 申报表录入侧对照槽位，值由系统测算填充，不冒充外部申报值")
     tax_rate_l1                     = Column(Numeric(8, 4), default=Decimal("0"), info={"source":"engine"},
                                              comment="[L1-外部] 申报表录入侧对照槽位，值由系统测算填充，不冒充外部申报值")
-    tax_payable_l1                  = Column(Numeric(14, 2), default=Decimal("0"), info={"source":"external"})
-    reduction_amount_l1             = Column(Numeric(14, 2), default=Decimal("0"), info={"source":"external"})
-    actual_tax_payable_l1           = Column(Numeric(14, 2), default=Decimal("0"), info={"source":"external"})
+    tax_payable_l1                  = Column(Numeric(14, 2), default=Decimal("0"), info={"source":"external"},
+                                             comment="[L1-外部] 申报口径应纳税额 = 实际应纳 + 减免；由 DeclareIncomeTax 写入")
+    reduction_amount_l1             = Column(Numeric(14, 2), default=Decimal("0"), info={"source":"external"},
+                                             comment="[L1-外部] 减免所得税额；未录入时取系统测算的小型微利减免，由 DeclareIncomeTax 写入")
+    actual_tax_payable_l1           = Column(Numeric(14, 2), default=Decimal("0"), info={"source":"external"},
+                                             comment="[L1-外部] A200000 实际应纳所得税额；未录入时取系统测算值，由 DeclareIncomeTax 写入")
     declared_prepaid_cumulative_l1  = Column(Numeric(14, 2), default=Decimal("0"), info={"source":"external"},
                                              comment="[L1-外部] A200000 第30行：本年累计已预缴所得税额")
     special_business_prepaid_l1     = Column(Numeric(14, 2), default=Decimal("0"), info={"source":"external"},
-                                             comment="特定业务预缴（征）所得税额")
+                                             comment="[L1-外部] 特定业务预缴（征）所得税额")
     tax_supplement_l1               = Column(Numeric(14, 2), default=Decimal("0"), info={"source":"external"},
                                              comment="[L1-外部] A200000 第32行：本期应补（退）所得税额")
     form_version                    = Column(String(50), default="", comment="申报表版本/表单编号")

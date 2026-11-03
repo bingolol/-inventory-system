@@ -33,6 +33,8 @@ tests/invariants/ 时，打包版加载它必然失败，而失败发生在 laun
           「0 违规」不等于「报表层没绕过引擎」，落差清单见
           tests/invariants/test_truth_source_gate.py 模块文档串。
 """
+import argparse
+import ast
 import logging
 import re
 import sys
@@ -176,8 +178,157 @@ def _fix_hint_for(code: str, field: str | None) -> str:
 
 
 # ═══════════════════════════════════════════════════════════════
-# Layer 2: 正则静态扫描（legacy，兜底）
+# 覆盖率计数（#208）：门禁与出图工具的取数口径只在这里有一份
 # ═══════════════════════════════════════════════════════════════
+TIERS = ("L1", "L2", "L3", "L4")
+
+#: 判定「这一列有没有人用」时扫的生产源码根。alembic 迁移与打包脚本不参与：
+#: 迁移里出现列名只说明建过表，不说明业务代码读写过它。
+_REFERENCE_ROOTS = ("backend", "mcp_server")
+_REFERENCE_SKIP_DIRS = frozenset({"__pycache__", "migrations", "lineage", "data"})
+
+
+def _column_tier_counts() -> dict[str, dict[str, str]]:
+    """全部带层级后缀的列：{"Model.field": tier}，层级取字段名后缀（#204 口径）。"""
+    _ensure_path()
+    from lineage import mapped_columns, suffix_tier
+
+    tiered: dict[str, dict[str, str]] = {}
+    for model_name, columns in mapped_columns().items():
+        for field_name in columns:
+            tier = suffix_tier(field_name)
+            if tier:
+                tiered[f"{model_name}.{field_name}"] = tier
+    return tiered
+
+
+def comment_prefix_coverage() -> dict:
+    """带后缀列的注释层级前缀覆盖情况（#208 地基：声明的门票）。
+
+    列引用形式在装饰器求值时要求注释带与后缀同层级的 `[L?-...]` 前缀
+    （registry.validate_column），缺前缀 = 补声明的那个会话 import 期就炸。
+    这里前移成一条可重跑的计数，别让它只在别人提交时才现形。
+    """
+    _ensure_path()
+    from lineage import mapped_columns, suffix_tier
+
+    missing: list[str] = []
+    conflicting: list[str] = []
+    total = 0
+    for model_name, columns in mapped_columns().items():
+        for field_name, column in columns.items():
+            tier = suffix_tier(field_name)
+            if not tier:
+                continue
+            total += 1
+            match = re.match(r"^\[L([1-4])-", column.comment or "")
+            if match is None:
+                missing.append(f"{model_name}.{field_name}")
+            elif f"L{match.group(1)}" != tier:
+                conflicting.append(f"{model_name}.{field_name}")
+    return {"total": total, "missing": sorted(missing), "conflicting": sorted(conflicting)}
+
+
+def _reference_records() -> list[tuple[str, frozenset[str]]]:
+    """生产源码逐文件的 (源码文本, 被访问过的属性名集合)。
+
+    `Model.amount_l2`、`row.amount_l2`、`amount_l2=...` 都算读写引用；
+    `amount_l2 = Column(...)` 是定义不是引用（赋值目标不是属性访问，天然排除）。
+    只扫 backend/ 与 mcp_server/：alembic 里出现列名只说明建过表，tests 里出现
+    只说明有人给它写过用例，两者都不能替「业务代码还在用这列」作证。
+    """
+    records: list[tuple[str, frozenset[str]]] = []
+    for root_name in _REFERENCE_ROOTS:
+        root = REPO_ROOT / root_name
+        if not root.is_dir():
+            continue
+        for path in root.rglob("*.py"):
+            if _REFERENCE_SKIP_DIRS & set(path.parts):
+                continue
+            try:
+                text = path.read_text(encoding="utf-8")
+                tree = ast.parse(text)
+            except (SyntaxError, UnicodeDecodeError, OSError):  # pragma: no cover
+                continue
+            names: set[str] = set()
+            for node in ast.walk(tree):
+                if isinstance(node, ast.Attribute):
+                    names.add(node.attr)
+                elif isinstance(node, ast.keyword) and node.arg:
+                    names.add(node.arg)
+            records.append((text, frozenset(names)))
+    return records
+
+
+def zero_reference_columns(undeclared_paths, records, *, model_bound: bool) -> list[str]:
+    """未声明列里「生产代码没有任何读写引用」的那批；两种口径同一份数据。
+
+    model_bound=False（**主口径，门禁与缺口清单用它**）：字段名在任意生产文件
+    被访问过就算有引用。误差方向是宁可少报零引用——同名列互相「作证」会让个别
+    其实没人用的列留在线上，但不会把真在用的列送去退役。删列是可回退的，
+    误删一张有数据的列不是，所以取保守这一侧。
+
+    model_bound=True（**诊断口径，不进任何结论**）：要求同一个文件既提到模型名
+    又访问过该字段。它把「靠兄弟表同名列作证」的那批捞出来（实测多 7 列，全是
+    PurchaseEstimateItem/SaleReturnItem 的 quantity_l1 这类每个单据行都有的名字），
+    代价是把只在工具函数里 `row.amount_l2` 取值的列错判成零引用——误差方向危险，
+    所以只用来列差集给人核，不作判据。
+
+    口径只能从代码真相源派生，不许为了对上某个历史数字调档；票面上那个 19
+    出自临时脚本（同 166/65 那批已作废的量法），不是验收目标。
+    """
+    out: list[str] = []
+    for path in undeclared_paths:
+        model_name, field_name = path.split(".", 1)
+        if model_bound:
+            referenced = any(field_name in names and re.search(
+                rf"\b{re.escape(model_name)}\b", text) for text, names in records)
+        else:
+            referenced = any(field_name in names for _, names in records)
+        if not referenced:
+            out.append(path)
+    return out
+
+
+def declaration_coverage() -> dict:
+    """带层级后缀的真相源列 × 是否进了血缘声明表，按 L1~L4 分层。
+
+    「已声明」= @writes/@derives 写过或 @reads 读过（含 @derives 的源字段）。
+    未声明的列里，零引用的那批是「退出 + 候选退役」的候选，见 gap_rows。
+    """
+    _ensure_path()
+    from lineage import REGISTRY, load_declarations
+
+    failures = load_declarations()
+    declared = REGISTRY.all_written_fields() | REGISTRY.all_read_fields()
+    tiered = _column_tier_counts()
+    undeclared_paths = [path for path in sorted(tiered) if path not in declared]
+    records = _reference_records()
+    zero_ref = zero_reference_columns(undeclared_paths, records, model_bound=False)
+    zero_ref_bound = zero_reference_columns(undeclared_paths, records, model_bound=True)
+
+    stats = {tier: {"total": 0, "declared": 0, "undeclared": 0, "zero_reference": 0}
+             for tier in TIERS}
+    zero_ref_set = set(zero_ref)
+    for path, tier in sorted(tiered.items()):
+        stats[tier]["total"] += 1
+        if path in declared:
+            stats[tier]["declared"] += 1
+        else:
+            stats[tier]["undeclared"] += 1
+            if path in zero_ref_set:
+                stats[tier]["zero_reference"] += 1
+
+    return {
+        "by_tier": stats,
+        "total": sum(s["total"] for s in stats.values()),
+        "declared": sum(s["declared"] for s in stats.values()),
+        "undeclared": undeclared_paths,
+        "undeclared_count": len(undeclared_paths),
+        "zero_reference": zero_ref,
+        "zero_reference_model_bound": zero_ref_bound,
+        "load_failures": failures,
+    }
 PATTERNS = [
     {
         "id": "TS001",
@@ -369,12 +520,84 @@ def render_violations(violations: list) -> str:
     return "\n\n".join(blocks)
 
 
-def main():
+def render_stats(coverage: dict, prefixes: dict) -> str:
+    """覆盖率计数的人读渲染；数字与 --stats 输出同一份来源。"""
+    zero_ref = coverage["zero_reference"]
+    bound_only = [p for p in coverage["zero_reference_model_bound"] if p not in set(zero_ref)]
+    lines = ["=== 血缘声明覆盖率（层级真相 = 字段名后缀）==="]
+    lines.append(f"{'层级':<5}{'带后缀列':>10}{'已声明':>9}{'未声明':>9}{'其中零引用':>12}")
+    for tier in TIERS:
+        s = coverage["by_tier"][tier]
+        lines.append(f"{tier:<5}{s['total']:>10}{s['declared']:>9}"
+                     f"{s['undeclared']:>9}{s['zero_reference']:>12}")
+    lines.append(f"{'合计':<4}{coverage['total']:>10}{coverage['declared']:>9}"
+                 f"{coverage['undeclared_count']:>9}{len(zero_ref):>12}")
+    lines.append("")
+    lines.append("零引用口径：主口径（门禁与缺口清单）= 生产代码里该字段名从未被"
+                 f"读写 → {len(zero_ref)} 列；"
+                 f"诊断口径（绑模型的同一文件共现）多 {len(bound_only)} 列，不进结论。")
+
+    lines.append("")
+    lines.append("未声明列（按层级，供显式缺口清单逐条对账）:")
+    by_tier: dict[str, list[str]] = {tier: [] for tier in TIERS}
+    for path in coverage["undeclared"]:
+        by_tier[_tier_of(path)].append(path)
+    for tier in TIERS:
+        if by_tier[tier]:
+            lines.append(f"  {tier}（{len(by_tier[tier])}）:")
+            lines.extend(f"    {path}" for path in by_tier[tier])
+    if zero_ref:
+        lines.append("")
+        lines.append(f"主口径零引用 {len(zero_ref)} 列（缺口清单第三档候选）:")
+        lines.extend(f"    {path}" for path in zero_ref)
+    if bound_only:
+        lines.append("")
+        lines.append(f"仅诊断口径算零引用 {len(bound_only)} 列（有兄弟表同名列在生产代码"
+                     "被访问，需 #209 重建时逐列核）:")
+        lines.extend(f"    {path}" for path in bound_only)
+
+    lines.append("")
+    lines.append("=== 注释层级前缀（列引用声明的门票）===")
+    lines.append(f"带后缀列 {prefixes['total']}：缺前缀 {len(prefixes['missing'])}，"
+                 f"前缀与后缀冲突 {len(prefixes['conflicting'])}")
+    if prefixes["missing"]:
+        lines.append("  缺前缀:")
+        lines.extend(f"    {path}" for path in prefixes["missing"])
+    if prefixes["conflicting"]:
+        lines.append("  冲突:")
+        lines.extend(f"    {path}" for path in prefixes["conflicting"])
+    if coverage["load_failures"]:
+        lines.append("")
+        lines.append(f"声明模块导入失败 {len(coverage['load_failures'])} 个: "
+                     + "; ".join(coverage["load_failures"]))
+    return "\n".join(lines)
+
+
+def _tier_of(path: str) -> str:
+    """字段名后缀 → 层级，用于把未声明列按层分组渲染。"""
+    _ensure_path()
+    from lineage import suffix_tier
+
+    return suffix_tier(path.split(".", 1)[1]) or "?"
+
+
+def main(argv: list[str] | None = None):
     # Windows 重定向 stdout 时 sys.stdout.encoding 为 GBK，emoji 在 logging emit
     # 阶段抛 UnicodeEncodeError（扫描本身是通的，却每次附赠一段栈）。显式切 UTF-8，
     # 让 print 与 logging 同一编码，与 scripts/ 下同类脚本一致。
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8")
+    parser = argparse.ArgumentParser(
+        description="真相源判据扫描；--stats 输出血缘声明覆盖率与注释前缀计数（#208）")
+    parser.add_argument("--stats", action="store_true",
+                        help="只报覆盖率计数（带后缀列/已声明/未声明，按 L1~L4 分层），不跑判据")
+    args = parser.parse_args(argv)
+
+    if args.stats:
+        coverage = declaration_coverage()
+        print(render_stats(coverage, comment_prefix_coverage()))
+        return 0
+
     logging.basicConfig(level=logging.INFO, stream=sys.stdout, format="%(message)s")
     all_violations = scan()
 
