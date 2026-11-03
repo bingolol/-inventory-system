@@ -61,8 +61,8 @@ def _resolve_ending_bank(snapshot):
         tx_net = db.query(
             sqlfunc.sum(
                 sqlcase(
-                    (m.BankTransaction.transaction_type == 'inflow', m.BankTransaction.amount_l2),
-                    else_=-m.BankTransaction.amount_l2
+                    (m.BankTransaction.transaction_type == 'inflow', m.BankTransaction.amount_l1),
+                    else_=-m.BankTransaction.amount_l1
                 )
             )
         ).filter(m.BankTransaction.account_id == aid,

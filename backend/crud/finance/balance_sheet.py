@@ -34,7 +34,7 @@ from models import BankTransaction, OpeningBalance, Payment, Receipt, StockMove
 @reads(StockMove.total_cost_l2)
 @reads(AccountMoveLine.debit_l2)
 @reads(AccountMoveLine.credit_l2)
-@reads(BankTransaction.amount_l2)
+@reads(BankTransaction.amount_l1)
 def generate_balance_sheet(db: Session, account_id: int, date: str):
     """生成资产负债表"""
     query_date = datetime.strptime(date, "%Y-%m-%d")
@@ -90,8 +90,8 @@ def generate_balance_sheet(db: Session, account_id: int, date: str):
             tx_net = db.query(
                 sqlfunc.sum(
                     sqlcase(
-                        (models.BankTransaction.transaction_type == 'inflow', models.BankTransaction.amount_l2),
-                        else_=-models.BankTransaction.amount_l2
+                        (models.BankTransaction.transaction_type == 'inflow', models.BankTransaction.amount_l1),
+                        else_=-models.BankTransaction.amount_l1
                     )
                 )
             ).filter(

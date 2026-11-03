@@ -26,9 +26,9 @@ backend/data/ 不进桌面版产物；#36 走 YAML 不出事是因为它是种�
 
 这两类的列都已进血缘，门禁禁止已声明列占清单行，所以结论记在本文档而不进 GAP_ROWS：
 
-1. ``CashFlowTransaction.amount_l2`` / ``BankTransaction.amount_l2``：现金流水金额是
-   外部录入数（L1），列名误标了 L2 层级。结论＝改名为 ``_l1``，归 #209 与
-   client_request_id 同一次重建（真实账本形状变更走重建，不做列迁移）。
+1. 现金流水金额 ``CashFlowTransaction.amount_l1`` / ``BankTransaction.amount_l1``：
+   外部录入数（L1），#209 已把误标 L2 的列名改为 ``_l1`` 并以 @writes/@reads 接进
+   血缘声明，不在本清单。
 2. ``CashFlowTransaction.flow_category_l2`` / ``BankTransaction.flow_category_l2``：
    全仓没有产出 FlowCategory 的分类函数，值来自 5 处硬编码 ``"operating"`` +
    1 处 ``"investing"`` + 列默认值。结论＝不改名，属 G-40「硬编码业务默认值」射程，

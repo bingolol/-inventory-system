@@ -78,7 +78,7 @@ txs=s.query(models.BankTransaction).filter(
     models.BankTransaction.account_id==aid,models.BankTransaction.bank_account_id==ba_id).all()
 print(f"\n系统BankTransaction ({len(txs)}笔):")
 for tx in txs:
-    print(f"  #{tx.id} {tx.transaction_type} {tx.amount_l2} @ {tx.transaction_date_l1} bal_after={tx.balance_after_l4}")
+    print(f"  #{tx.id} {tx.transaction_type} {tx.amount_l1} @ {tx.transaction_date_l1} bal_after={tx.balance_after_l4}")
 s.close()
 
 # ========= 5. 导入对账单 =========

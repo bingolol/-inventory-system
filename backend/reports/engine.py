@@ -370,9 +370,9 @@ class ReportEngine:
         ids = []
         for t in txns:
             if t.transaction_type == 'inflow':
-                value += _d(t.amount_l2)
+                value += _d(t.amount_l1)
             else:
-                value -= _d(t.amount_l2)
+                value -= _d(t.amount_l1)
             ids.append(t.id)
         return value, ids
 
@@ -381,10 +381,10 @@ class ReportEngine:
         value = Decimal("0")
         ids = []
         for t in txns:
-            if t.transaction_type == 'inflow':
-                value += _d(t.amount_l2)
+            if t.type == 'inflow':
+                value += _d(t.amount_l1)
             else:
-                value -= _d(t.amount_l2)
+                value -= _d(t.amount_l1)
             ids.append(t.id)
         return value, ids
 

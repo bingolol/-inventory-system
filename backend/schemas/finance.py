@@ -429,7 +429,7 @@ class CashFlowTransactionOut(BaseModel):
     id: int
     account_id: int
     type: str
-    amount: Decimal = Field(validation_alias="amount_l2")
+    amount: Decimal = Field(validation_alias="amount_l1")
     flow_category: str = Field(validation_alias="flow_category_l2")
     description: str
     transaction_date: datetime = Field(validation_alias="transaction_date_l1")

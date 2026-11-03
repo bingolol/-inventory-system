@@ -360,7 +360,7 @@ class CreateCashFlowTransaction(Command):
 
 @register(CreateCashFlowTransaction)
 class CreateCashFlowTransactionHandler(CommandHandler):
-    @writes(CashFlowTransaction.amount_l2)
+    @writes(CashFlowTransaction.amount_l1)
     @writes(CashFlowTransaction.flow_category_l2)
     @writes(CashFlowTransaction.transaction_date_l1)
     def handle(self, cmd: CreateCashFlowTransaction, db: Any) -> Any:
@@ -368,7 +368,7 @@ class CreateCashFlowTransactionHandler(CommandHandler):
         transaction = models.CashFlowTransaction(
             account_id=cmd.account_id,
             type=cmd.type,
-            amount_l2=cmd.amount,
+            amount_l1=cmd.amount,
             flow_category_l2=cmd.flow_category,
             description=cmd.description,
             transaction_date_l1=datetime.strptime(cmd.transaction_date, "%Y-%m-%d"),
@@ -451,7 +451,7 @@ class UpdateCashFlowTransactionHandler(CommandHandler):
         if cmd.type is not None:
             transaction.type = cmd.type
         if cmd.amount is not None:
-            transaction.amount_l2 = cmd.amount
+            transaction.amount_l1 = cmd.amount
         if cmd.flow_category is not None:
             transaction.flow_category_l2 = cmd.flow_category
         if cmd.description is not None:
@@ -481,7 +481,7 @@ class UpdateCashFlowTransactionHandler(CommandHandler):
             }
             counter_account = mapping.get((transaction.flow_category_l2, transaction.type), ACCOUNTS_PAYABLE)
         post_journal(db, cmd.account_id, EntityType.CASH_FLOW.value, {
-            "amount": transaction.amount_l2,
+            "amount": transaction.amount_l1,
             "direction": transaction.type,
             "flow_category": transaction.flow_category_l2,
             "counter_account": counter_account,
@@ -492,7 +492,7 @@ class UpdateCashFlowTransactionHandler(CommandHandler):
 
         # 5. 日志
         log_op(db, cmd.account_id, "update", EntityType.CASH_FLOW.value, cmd.transaction_id,
-             f"更新现金流水: {transaction.type} {transaction.amount_l2}", operator=cmd.operator)
+             f"更新现金流水: {transaction.type} {transaction.amount_l1}", operator=cmd.operator)
         db.flush()
         return transaction
 
@@ -532,7 +532,7 @@ class DeleteCashFlowTransactionHandler(CommandHandler):
         transaction.reversed_at = datetime.now()
 
         log_op(db, cmd.account_id, "delete", EntityType.CASH_FLOW.value, cmd.transaction_id,
-             f"删除(冲红)现金流水: {transaction.type} {transaction.amount_l2}", operator=cmd.operator)
+             f"删除(冲红)现金流水: {transaction.type} {transaction.amount_l1}", operator=cmd.operator)
         db.flush()
         return True
 
@@ -642,7 +642,7 @@ class ReverseBankTransactionHandler(CommandHandler):
             }
 
         log_op(db, cmd.account_id, "reverse", "bank_transaction", cmd.bank_transaction_id,
-               f"冲红银行流水: {tx.transaction_type} {tx.amount_l2}",
+               f"冲红银行流水: {tx.transaction_type} {tx.amount_l1}",
                operator=cmd.operator)
 
         return {

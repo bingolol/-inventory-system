@@ -41,7 +41,7 @@ def J(db,lid,dt,drs,crs):
     db.flush()
 
 def B(amt,dr,dt):
-    t=models.BankTransaction(bank_account_id=baid,account_id=aid,amount_l2=amt,
+    t=models.BankTransaction(bank_account_id=baid,account_id=aid,amount_l1=amt,
         transaction_type="inflow" if dr=="in" else "outflow",transaction_date_l1=dt,balance_after_l4=Decimal(str(amt)) if dr=="in" else Decimal("0"))
     db.add(t);db.flush()
     if dr=="in": J(db,lid,dt,{"1002":amt},{"1122":amt})

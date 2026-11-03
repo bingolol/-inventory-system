@@ -56,7 +56,7 @@ class TestRegistryCompleteness:
         """BankTransaction 所有 L2 真相源字段由 BankEngine.record_transaction 声明"""
         written = loaded_registry.all_written_fields()
         # BankTransaction L2 真相源
-        assert "BankTransaction.amount_l2" in written, "BankTransaction.amount_l2 缺少 @writes"
+        assert "BankTransaction.amount_l1" in written, "BankTransaction.amount_l1 缺少 @writes"
         assert "BankTransaction.flow_category_l2" in written, "BankTransaction.flow_category_l2 缺少 @writes"
         # BankTransaction L1 外部输入
         assert "BankTransaction.transaction_date_l1" in written, "BankTransaction.transaction_date_l1 缺少 @writes"
@@ -99,7 +99,7 @@ class TestRegistryCompleteness:
     def test_现金流量表writes声明(self, loaded_registry):
         """CashFlowTransaction L2 真相源字段已声明 @writes"""
         written = loaded_registry.all_written_fields()
-        assert "CashFlowTransaction.amount_l2" in written
+        assert "CashFlowTransaction.amount_l1" in written
         assert "CashFlowTransaction.flow_category_l2" in written
 
     def test_费用收付款writes声明(self, loaded_registry):
@@ -201,11 +201,29 @@ class TestNoDualAlgorithm:
 
     旧用例只按 `v.code == "TS01"` 过滤，其余代码算完即弃；这里改为全量断言，
     任何 TS 代码的违规都阻塞（#149 去重 #155 的窄断言）。
+
+    TS04（WARNING，L1→L4 跳层）例外走显式登记：银行余额就是用户录入流水金额
+    的直接累计，天然没有 L2 计算环节（#209 把 BankTransaction.amount_l2 正名
+    为 amount_l1 后暴露）。登记集合与实际触发集合相等，双向钉住——新触发的
+    TS04 红，已确认形状消失也红（提示清理登记，不许静默）。
     """
+
+    ACK_TS04_FIELDS = frozenset({
+        "BankTransaction.balance_after_l4",
+        "BankAccount.balance_l4",
+    })
 
     def test_no_lineage_invariant_violations(self, loaded_registry):
         from lineage import validate_invariants
         violations = validate_invariants()
-        assert not violations, "存在数据血缘不变量违规:\n" + "\n".join(
-            f"[{v.code}] {v.message}" for v in violations
+        triggered_ts04 = {v.field for v in violations if v.code == "TS04"}
+        assert triggered_ts04 == self.ACK_TS04_FIELDS, (
+            "TS04 触发集与登记集不一致；新触发要补形状确认，已消失要清登记:\n"
+            f"实际触发: {sorted(triggered_ts04)}\n"
+            f"已登记: {sorted(self.ACK_TS04_FIELDS)}"
+        )
+        remaining = [v for v in violations
+                     if not (v.code == "TS04" and v.field in self.ACK_TS04_FIELDS)]
+        assert not remaining, "存在数据血缘不变量违规:\n" + "\n".join(
+            f"[{v.code}] {v.message}" for v in remaining
         )

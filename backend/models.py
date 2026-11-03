@@ -642,7 +642,7 @@ class CashFlowTransaction(Base):
     id = Column(Integer, primary_key=True, index=True)
     account_id = Column(Integer, ForeignKey("accounts.id"), nullable=False, index=True, comment="所属账本")
     type = Column(String(10), nullable=False, comment="类型: inflow/outflow")
-    amount_l2 = Column(Numeric(12, 2), nullable=False, comment="[L2-计算] 金额", info={"source":"engine"})
+    amount_l1 = Column(Numeric(12, 2), nullable=False, comment="[L1-外部] 金额", info={"source":"external"})
     flow_category_l2 = Column(String(20), nullable=False, default=FlowCategory.OPERATING, comment="[L2-计算] 现金流量分类: operating/investing/financing", info={"source":"engine"})
     cash_flow_item_code_l2 = Column(String(10), nullable=True, comment="[L2-计算] 现金流量表项目代码: CF01~CF19", info={"source":"engine"})
     description = Column(Text, default="", comment="描述")
@@ -683,7 +683,7 @@ class BankTransaction(Base):
     account_id = Column(Integer, ForeignKey("accounts.id"), nullable=False, index=True, comment="所属账本")
     bank_account_id = Column(Integer, ForeignKey("bank_accounts.id"), nullable=False, index=True, comment="银行账户")
     transaction_type = Column(String(10), nullable=False, comment="类型: inflow/outflow")
-    amount_l2 = Column(Numeric(12, 2), nullable=False, comment="[L2-计算] 金额", info={"source":"engine"})
+    amount_l1 = Column(Numeric(12, 2), nullable=False, comment="[L1-外部] 金额", info={"source":"external"})
     balance_after_l4 = Column(Numeric(12, 2), nullable=False, comment="[L4-派生] 交易后余额", info={"source":"derived"})
     transaction_date_l1 = Column(DateTime, nullable=False, comment="[L1-外部] 交易日期", info={"source":"external"})
     description = Column(String(500), default="", comment="描述")
@@ -702,8 +702,8 @@ class Payment(Base):
     """付款记录"""
     __tablename__ = "payments"
     __table_args__ = (
-        Index("uq_payments_account_client_request", "account_id", "client_request_id",
-              unique=True, sqlite_where=text("client_request_id IS NOT NULL")),
+        Index("uq_payments_account_client_request_l1", "account_id", "client_request_id_l1",
+              unique=True, sqlite_where=text("client_request_id_l1 IS NOT NULL")),
         Index("uq_payments_account_idempotency", "account_id", "idempotency_key",
               unique=True, sqlite_where=text("idempotency_key IS NOT NULL")),
     )
@@ -718,7 +718,7 @@ class Payment(Base):
         comment="[L1-外部] 代扣个人所得税(工资场景,非工资为0)",
         info={"source":"external"})
     payment_method = Column(String(20), nullable=False, default="company", comment="付款方式: company/private_advance")
-    client_request_id = Column(String(100), nullable=True,
+    client_request_id_l1 = Column(String(100), nullable=True,
         comment="[L1-外部] 付款业务唯一标识（幂等键）；同一账本内重复提交只落一笔",
         info={"source":"external"})
     payment_date_l1 = Column(DateTime, nullable=False, comment="[L1-外部] 付款日期", info={"source":"external"})

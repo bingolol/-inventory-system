@@ -140,7 +140,7 @@ class BankReconcileEngine:
             sl_dir = "in" if sl_amount >= 0 else "out"
             for tx in bank_txns:
                 if tx.id in matched_tx_ids: continue
-                tx_amount = Decimal(str(tx.amount_l2))
+                tx_amount = Decimal(str(tx.amount_l1))
                 tx_dir = "in" if tx.transaction_type == "inflow" else "out"
                 if sl_dir != tx_dir: continue
                 if abs(abs(sl_amount) - abs(tx_amount)) > MONEY_TOLERANCE: continue
@@ -212,7 +212,7 @@ class BankReconcileEngine:
         for combo in combinations(utx, size):
             if any(tx.id in matched_tx_ids for tx in combo):
                 continue
-            total = sum(abs(Decimal(str(tx.amount_l2))) for tx in combo)
+            total = sum(abs(Decimal(str(tx.amount_l1))) for tx in combo)
             if abs(total - target) > MONEY_TOLERANCE:
                 continue
             dates = []
@@ -269,7 +269,7 @@ class BankReconcileEngine:
         for tx in bank_txns:
             if tx.id in matched_tx_ids: continue
             if str(tx.id) in existing_sources: continue
-            amt = Decimal(str(tx.amount_l2))
+            amt = Decimal(str(tx.amount_l1))
             itype = "book_received_not_bank" if tx.transaction_type == "inflow" else "book_paid_not_bank"
             self.db.add(mb.ReconciliationItem(
                 reconciliation_id=rec.id, item_type=itype, amount_l2=abs(amt),
@@ -407,7 +407,7 @@ class BankReconcileEngine:
         ).all()
 
         sl_total = sum(abs(Decimal(str(sl.amount_l1))) for sl in stmt_lines)
-        tx_total = sum(abs(Decimal(str(tx.amount_l2))) for tx in txs)
+        tx_total = sum(abs(Decimal(str(tx.amount_l1))) for tx in txs)
         if abs(sl_total - tx_total) > MONEY_TOLERANCE:
             raise BusinessError(code=ErrorCode.VALIDATION_ERROR,
                 data={"details": f"金额不匹配: 对账单 {sl_total} vs 系统 {tx_total}"})

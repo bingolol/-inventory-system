@@ -361,8 +361,8 @@ def _fingerprint(prefix: str, fields) -> str:
 
 
 def _explicit_idempotency_key(data: Any) -> Optional[str]:
-    """显式键统一口径：client_request_id 映射为 client:<值>，idempotency_key 映射为 key:<值>。"""
-    legacy = (getattr(data, "client_request_id", None) or "").strip()
+    """显式键统一口径：client_request_id_l1 映射为 client:<值>，idempotency_key 映射为 key:<值>。"""
+    legacy = (getattr(data, "client_request_id_l1", None) or "").strip()
     if legacy:
         return f"client:{legacy}"
     explicit = (data.idempotency_key or "").strip()
@@ -744,6 +744,7 @@ class CreatePaymentHandler(CommandHandler):
     @writes(Payment.amount_l1)
     @writes(Payment.withholding_tax_amount_l1)
     @writes(Payment.payment_date_l1)
+    @writes(Payment.client_request_id_l1)
     def handle(self, cmd: CreatePayment, db: Any) -> Any:
         account_id = cmd.account_id
         data = cmd.data
@@ -942,6 +943,7 @@ class CreatePaymentHandler(CommandHandler):
             bank_account_id=bank_account_id,
             description=data.description,
             idempotency_key=idempotency_key,
+            client_request_id_l1=(getattr(data, "client_request_id_l1", None) or "").strip() or None,
         )
         db.add(payment)
         db.flush()

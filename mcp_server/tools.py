@@ -1031,7 +1031,7 @@ def create_payment(arguments: dict) -> dict:
         withholding_tax_amount: float  代扣个税 (仅 salary, 默认 0)
         description: str  描述
         idempotency_key: str  付款业务幂等键；同一标识重试只落一笔
-        client_request_id: str  旧版幂等键别名（等同 client:<值>），新调用请用 idempotency_key
+        client_request_id_l1: str  幂等键别名输入（等同 client:<值>），新调用请用 idempotency_key
         dry_run: bool  仅预演, 不写库
     """
     from commands.cash_commands import CreatePayment
@@ -1070,7 +1070,7 @@ def create_payment(arguments: dict) -> dict:
     amt = Decimal(str(amount))
     withholding = Decimal(str(arguments.get("withholding_tax_amount", 0) or 0))
     idempotency_key = (arguments.get("idempotency_key") or "").strip() or None
-    client_request_id = (arguments.get("client_request_id") or "").strip() or None
+    client_request_id_l1 = (arguments.get("client_request_id_l1") or "").strip() or None
 
     # salary 才能用 withholding_tax_amount
     if withholding > 0 and payment_type != PAYMENT_TYPE_SALARY:
@@ -1126,7 +1126,7 @@ def create_payment(arguments: dict) -> dict:
                 "bank_account_id": arguments.get("bank_account_id"),
                 "withholding_tax_amount": float(withholding),
                 "idempotency_key": idempotency_key,
-                "client_request_id": client_request_id,
+                "client_request_id_l1": client_request_id_l1,
                 "warnings": date_warnings,
             },
             accounting_hint=hint,
@@ -1145,7 +1145,7 @@ def create_payment(arguments: dict) -> dict:
         bank_account_id=arguments.get("bank_account_id"),
         description=arguments.get("description", ""),
         idempotency_key=idempotency_key,
-        client_request_id=client_request_id,
+        client_request_id_l1=client_request_id_l1,
     )
 
     result = tool_dispatcher.execute_command(CreatePayment, data=data)
@@ -3475,9 +3475,9 @@ TOOL_TEMPLATES = [
                     "type": "string",
                     "description": "付款业务幂等键；同一标识重试只落一笔，不同标识的同额分期正常放行",
                 },
-                "client_request_id": {
+                "client_request_id_l1": {
                     "type": "string",
-                    "description": "旧版幂等键别名（等同 idempotency_key=client:<值>）；新调用请用 idempotency_key",
+                    "description": "幂等键别名输入（等同 idempotency_key=client:<值>）；新调用请用 idempotency_key",
                 },
                 "dry_run": {"type": "boolean", "default": False},
             },

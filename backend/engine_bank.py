@@ -19,12 +19,12 @@ class BankEngine:
         self.db = db
         self.account_id = account_id
 
-    @writes(BankTransaction.amount_l2)
+    @writes(BankTransaction.amount_l1)
     @writes(BankTransaction.flow_category_l2)
     @writes(BankTransaction.cash_flow_item_code_l2)
     @writes(BankTransaction.transaction_date_l1)
-    @derives(BankTransaction.balance_after_l4, from_fields=[BankTransaction.amount_l2])
-    @derives(BankAccount.balance_l4, from_fields=[BankTransaction.amount_l2])
+    @derives(BankTransaction.balance_after_l4, from_fields=[BankTransaction.amount_l1])
+    @derives(BankAccount.balance_l4, from_fields=[BankTransaction.amount_l1])
     def record_transaction(
         self,
         bank_account_id: int,
@@ -91,7 +91,7 @@ class BankEngine:
             account_id=self.account_id,
             bank_account_id=bank_account_id,
             transaction_type=transaction_type,
-            amount_l2=amount,
+            amount_l1=amount,
             balance_after_l4=new_balance,
             transaction_date_l1=transaction_date,
             description=description,

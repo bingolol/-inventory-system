@@ -27,7 +27,7 @@ def _bank(db, aid):
     b = models.BankAccount(account_id=aid, bank_name="X", account_number="6222", balance_l4=0)
     db.add(b); db.flush(); return b
 def _tx(db, baid, aid, amt, dr, dt, lid=None):
-    tx = models.BankTransaction(bank_account_id=baid, account_id=aid, amount_l2=amt,
+    tx = models.BankTransaction(bank_account_id=baid, account_id=aid, amount_l1=amt,
         transaction_type="inflow" if dr=="in" else "outflow", transaction_date_l1=dt,
         description=f"t{amt}", balance_after_l4=amt if dr=="in" else 0)
     db.add(tx); db.flush()
