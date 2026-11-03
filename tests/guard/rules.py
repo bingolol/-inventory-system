@@ -1356,6 +1356,23 @@ _FORBIDDEN_STATIC_PRICE_FULL = frozenset({
 _LINEAGE_DECLARATIONS = ("writes", "derives", "reads")
 
 
+def _lineage_declaration_path(node: ast.AST) -> str | None:
+    """血缘声明首参 → "Model.field"；两种写法都认（#204）。
+
+    - 字符串写法：`@writes("Product.purchase_price_l3", ...)` → 常量本身就是路径。
+    - 列引用写法：`@writes(Product.purchase_price_l3)` → 首参是属性链，拼回同一路径。
+      这种写法没有字符串可读，只认 ast.Constant 会让派生出来的特许集凭空少一批，
+      下一行那个「一条都没解析到」的 RuntimeError 就是防这种半截解析的。
+    """
+    if isinstance(node, ast.Constant):
+        return node.value if isinstance(node.value, str) else None
+    if isinstance(node, ast.Attribute):
+        parts = _attr_chain(node).split(".")
+        if len(parts) == 2 and parts[0][:1].isupper():
+            return ".".join(parts)
+    return None
+
+
 @lru_cache(maxsize=None)
 def _lineage_modules(kinds: tuple[str, ...]) -> dict[str, frozenset[str]]:
     """从 @writes/@derives/@reads 声明 AST 派生字段 -> 声明模块集合，不手写路径。"""
@@ -1376,16 +1393,16 @@ def _lineage_modules(kinds: tuple[str, ...]) -> dict[str, frozenset[str]]:
                     chain = _attr_chain(decorator.func)
                     if chain.rsplit(".", 1)[-1] not in kinds or not decorator.args:
                         continue
-                    first = decorator.args[0]
-                    if isinstance(first, ast.Constant) and isinstance(first.value, str):
-                        privileged.setdefault(first.value, set()).add(rel)
+                    field = _lineage_declaration_path(decorator.args[0])
+                    if field:
+                        privileged.setdefault(field, set()).add(rel)
     if not privileged:
         raise RuntimeError(f"未解析到任何 @{'/@'.join(kinds)} 声明，lineage 特许派生被破坏")
     return {field: frozenset(paths) for field, paths in privileged.items()}
 
 
 def _lineage_decorator_node_ids(tree: ast.Module) -> set[int]:
-    """收集 @writes/@derives/@reads 首参字符串节点 id（声明不是读取）。"""
+    """收集 @writes/@derives/@reads 首参节点 id（声明不是读取），两种写法都算。"""
     ids: set[int] = set()
     for node in ast.walk(tree):
         if not isinstance(node, ast.Call):
@@ -1393,9 +1410,8 @@ def _lineage_decorator_node_ids(tree: ast.Module) -> set[int]:
         chain = _attr_chain(node.func)
         if chain.rsplit(".", 1)[-1] not in _LINEAGE_DECLARATIONS or not node.args:
             continue
-        first = node.args[0]
-        if isinstance(first, ast.Constant) and isinstance(first.value, str):
-            ids.add(id(first))
+        if _lineage_declaration_path(node.args[0]) is not None:
+            ids.update(id(sub) for sub in ast.walk(node.args[0]))
     return ids
 
 
@@ -1406,7 +1422,8 @@ def _detect_g38a(rel: str, tree: ast.Module):
             | _fstring_part_node_ids(tree))
     for node in ast.walk(tree):
         field = None
-        if isinstance(node, ast.Attribute) and node.attr in _FORBIDDEN_STATIC_PRICE:
+        if (isinstance(node, ast.Attribute) and node.attr in _FORBIDDEN_STATIC_PRICE
+                and id(node) not in skip):
             field = "surcharge_stamp" if node.attr == "surcharge_stamp" else f"Product.{node.attr}"
         elif (isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
               and node.func.id == "getattr" and len(node.args) >= 2

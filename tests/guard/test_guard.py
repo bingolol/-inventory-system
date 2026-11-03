@@ -4,6 +4,7 @@
 """
 from __future__ import annotations
 
+import ast
 from pathlib import Path
 
 import pytest
@@ -898,6 +899,35 @@ def test_g30_cross_file_duplicate_names_are_flagged():
 def test_g30_distinct_or_class_scoped_names_are_clean():
     for sources in CROSS_FILE_SAMPLES["G-30"][1]:
         assert not _scan_cross_rule("G-30", sources), f"G-30 好样例误报：{sources}"
+
+
+@pytest.mark.parametrize("source, expected", [
+    # 旧字符串写法：首参本身就是 "Model.field"
+    ('@reads("Product.purchase_price_l3", tier=TIER_L3, source="policy")\ndef f():\n    pass\n',
+     "Product.purchase_price_l3"),
+    # #204 列引用写法：首参是属性链，要拼回同一个键
+    ("@reads(Product.purchase_price_l3)\ndef f():\n    pass\n", "Product.purchase_price_l3"),
+    ("@writes(Product.sale_price_l3)\ndef f():\n    pass\n", "Product.sale_price_l3"),
+    # 非列引用（函数调用/下标/局部变量）不参与派生，别把无关名字喂进特许集
+    ("@reads(get_field(\"Product.purchase_price_l3\"))\ndef f():\n    pass\n", None),
+    ("@reads(config[Product.purchase_price_l3])\ndef f():\n    pass\n", None),
+])
+def test_g38_lineage_declaration_path_reads_both_forms(source, expected):
+    """G-38 特许集从声明派生：只认 ast.Constant 会把列引用写法整批看漏（#204）"""
+    tree = ast.parse(source)
+    call = next(n for n in ast.walk(tree) if isinstance(n, ast.Call) and isinstance(n.func, ast.Name)
+                and n.func.id in rules._LINEAGE_DECLARATIONS)
+    assert rules._lineage_declaration_path(call.args[0]) == expected
+
+
+def test_g38_column_reference_declaration_is_not_read_as_access():
+    """列引用声明自身不算读取：skip 集要收整棵首参子树，不然声明会把自己判成违规"""
+    tree = ast.parse("@reads(Product.purchase_price_l3)\ndef f():\n    pass\n")
+    skipped = rules._lineage_decorator_node_ids(tree)
+    attributes = [n for n in ast.walk(tree) if isinstance(n, ast.Attribute)]
+    assert attributes, "样例里应该有属性链"
+    assert all(id(node) in skipped for node in attributes), (
+        "装饰器首参的属性节点没进 skip 集，声明会被当成读取")
 
 
 def test_every_meta_rule_has_samples():
