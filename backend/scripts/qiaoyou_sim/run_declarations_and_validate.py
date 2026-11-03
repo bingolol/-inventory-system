@@ -108,7 +108,7 @@ def run_validation():
 
         from crud.finance._snapshot import LedgerSnapshot
         from reports.engine import ReportEngine
-        from reports.reconcile import ReportReconciliation
+        from reports.reconcile import ReportReconciliation, values_for_reconcile
         from reports.definitions.balance_sheet import BALANCE_SHEET
         from reports.definitions.income_statement import INCOME_STATEMENT
 
@@ -116,8 +116,7 @@ def run_validation():
         sn = LedgerSnapshot(db, ACCOUNT_ID, bs_cutoff=qd)
         engine = ReportEngine()
         result = engine.execute(BALANCE_SHEET, sn, source_mode=EntityType.INVOICE.value)
-        recon_values = {k: v for k, v in result.items()
-                        if not k.startswith("_") and isinstance(v, (int, float))}
+        recon_values = values_for_reconcile(result, BALANCE_SHEET)
         recon = ReportReconciliation(db, sn, report_type="balance_sheet")
         r = recon.reconcile(BALANCE_SHEET, recon_values, source_mode=EntityType.INVOICE.value)
         bs_s = r.to_dict()["summary"]
@@ -127,8 +126,7 @@ def run_validation():
         ed = datetime(2026, 6, 30) + timedelta(days=1) - timedelta(seconds=1)
         sn2 = LedgerSnapshot(db, ACCOUNT_ID, bs_cutoff=ed, period_start=sd, period_end=ed)
         result2 = engine.execute(INCOME_STATEMENT, sn2)
-        recon_values2 = {k: v for k, v in result2.items()
-                         if not k.startswith("_") and isinstance(v, (int, float))}
+        recon_values2 = values_for_reconcile(result2, INCOME_STATEMENT)
         recon2 = ReportReconciliation(db, sn2, report_type="income_statement")
         r2 = recon2.reconcile(INCOME_STATEMENT, recon_values2)
         is_s = r2.to_dict()["summary"]

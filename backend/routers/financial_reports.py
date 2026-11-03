@@ -9,29 +9,12 @@ from utils import end_of_day, to_decimal
 from utils.price import MONEY_TOLERANCE
 from crud.finance._snapshot import LedgerSnapshot
 from reports.engine import ReportEngine
-from reports.reconcile import ReportReconciliation
+from reports.reconcile import ReportReconciliation, values_for_reconcile
 from reports.definitions.balance_sheet import BALANCE_SHEET
 from reports.definitions.income_statement import INCOME_STATEMENT
 from operation_result import EntityType
 
 router = APIRouter()
-
-
-def _extract_values_for_reconcile(result: dict) -> dict:
-    """从 engine.execute 结果中提取 {key: float} 用于对账
-
-    处理 trace=True（嵌套 {"value": ...}）和 trace=False（直接 float）两种格式。
-    排除 _reconciliation 等元字段。
-    """
-    out = {}
-    for k, v in result.items():
-        if k.startswith("_"):
-            continue
-        if isinstance(v, dict) and "value" in v:
-            out[k] = v["value"]
-        elif isinstance(v, (int, float)):
-            out[k] = v
-    return out
 
 
 @router.get("/balance-sheet")
@@ -53,9 +36,10 @@ def get_balance_sheet(
     result["balanced"] = abs(to_decimal(ta) - to_decimal(tle)) < MONEY_TOLERANCE
     if reconcile:
         # 对账用 invoice 口径（避免 source_mode=both 导致 engine_values 嵌套）
-        recon_values = _extract_values_for_reconcile(result)
+        recon_values = values_for_reconcile(result, BALANCE_SHEET)
         if source_mode != EntityType.INVOICE.value:
-            recon_values = _extract_values_for_reconcile(engine.execute(BALANCE_SHEET, sn, source_mode=EntityType.INVOICE.value))
+            recon_values = values_for_reconcile(
+                engine.execute(BALANCE_SHEET, sn, source_mode=EntityType.INVOICE.value), BALANCE_SHEET)
         recon = ReportReconciliation(db, sn, report_type="balance_sheet")
         result["_reconciliation"] = recon.reconcile(BALANCE_SHEET, recon_values, source_mode=EntityType.INVOICE.value).to_dict()
     return result
@@ -77,7 +61,7 @@ def get_income_statement(
     engine = ReportEngine()
     result = engine.execute(INCOME_STATEMENT, sn, trace=trace)
     if reconcile:
-        recon_values = _extract_values_for_reconcile(result)
+        recon_values = values_for_reconcile(result, INCOME_STATEMENT)
         recon = ReportReconciliation(db, sn, report_type="income_statement")
         result["_reconciliation"] = recon.reconcile(INCOME_STATEMENT, recon_values).to_dict()
     return result
