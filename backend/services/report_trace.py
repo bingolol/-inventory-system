@@ -34,9 +34,11 @@ from services.report_contract import (
     serialize_source_link, serialize_warnings,
 )
 from services.report_assembly import (
-    AmlLine, OpeningFacts, PlFallbackLines, StockFact, TaxPayableFacts,
-    account_move_source, adjustment_component, assemble_balance_sheet,
-    assemble_inventory, assemble_other_payable, assemble_retained,
+    AmlLine, IS_COMPOSITE_KEYS, NonOperatingEntry, OpeningFacts,
+    PlFallbackLines, StockFact, TaxPayableFacts, account_move_source,
+    adjustment_component, assemble_balance_sheet, assemble_income_statement,
+    assemble_income_tax_expense, assemble_inventory, assemble_non_operating,
+    assemble_other_payable, assemble_retained, assemble_tax_late_fee,
     assemble_tax_payable, collect_unknowns, component_attribution,
     component_change_rows, group_amounts, group_components, merge_amounts,
     opening_component, pl_fallback_components, resolve_coverage_status,
@@ -204,24 +206,6 @@ IS_EXPENSE_DETAILS = {
     'entertainment': ((ADMINISTRATIVE_EXPENSES,), {'业务招待费'}),
     'research': ((ADMINISTRATIVE_EXPENSES,), {'研究费用', '研发费'}),
 }
-IS_COMPOSITE_KEYS = {
-    'operating_profit': ('revenue', 'cost_of_goods_sold', 'tax_surcharges',
-                         'selling_expenses', 'administrative_expenses', 'financial_expenses'),
-    'gross_profit_total': ('revenue', 'cost_of_goods_sold', 'tax_surcharges',
-                           'selling_expenses', 'administrative_expenses', 'financial_expenses',
-                           'non_operating_income', 'non_operating_expense'),
-    'net_profit': ('revenue', 'cost_of_goods_sold', 'tax_surcharges',
-                   'selling_expenses', 'administrative_expenses', 'financial_expenses',
-                   'non_operating_income', 'non_operating_expense', 'income_tax_expense'),
-}
-# 计算利润行时，成本和费用要从收入中减去；单行报表仍按正数展示发生额。
-IS_PROFIT_SIGNS = {
-    'revenue': 1, 'cost_of_goods_sold': -1, 'tax_surcharges': -1,
-    'selling_expenses': -1, 'administrative_expenses': -1, 'financial_expenses': -1,
-    'non_operating_income': 1, 'non_operating_expense': -1, 'income_tax_expense': -1,
-}
-
-
 def _pnl_code_amounts(db: Session, sn: LedgerSnapshot, code: str, side: str,
                       start, end) -> dict:
     _debit, _credit, ids = sn.trace_pnl_dc(code, start, end)
@@ -254,22 +238,6 @@ def _expense_detail_amounts(db: Session, sn: LedgerSnapshot, codes, categories,
             amount = signed_by_side(_d(line.debit_l2), _d(line.credit_l2), 'debit')
             if amount:
                 amounts[line.id] = amount
-    return amounts
-
-
-def _pnl_move_amounts(db: Session, move_ids, code: str, side: str) -> dict:
-    if not move_ids:
-        return {}
-    rows = db.query(AccountMoveLine, AccountMove, LedgerAccount).join(
-        AccountMove, AccountMoveLine.move_id == AccountMove.id,
-    ).join(
-        LedgerAccount, AccountMoveLine.ledger_account_id == LedgerAccount.id,
-    ).filter(AccountMove.id.in_(move_ids), LedgerAccount.code == code).all()
-    amounts = {}
-    for line, _move, _account in rows:
-        amount = signed_by_side(_d(line.debit_l2), _d(line.credit_l2), side)
-        if amount:
-            amounts[line.id] = amount
     return amounts
 
 
@@ -335,38 +303,6 @@ def _pnl_key_amounts(db: Session, sn: LedgerSnapshot, key: str, start, end) -> d
         if sum(sub.values(), Decimal('0')) != 0:
             return dict(sub)
     return dict(merged)
-
-
-def _components_income_statement(db: Session, sn: LedgerSnapshot, statement: str, line_no,
-                                 row: dict, column: str, start, end,
-                                 row_amount) -> list[dict]:
-    keys = _row_data_keys(statement, line_no)
-    simple = []
-    for key in keys:
-        expanded = IS_COMPOSITE_KEYS.get(key, (key,))
-        for child in expanded:
-            if child not in simple:
-                simple.append(child)
-
-    amounts = defaultdict(Decimal)
-    composite = len(simple) > 1
-    for key in simple:
-        key_amounts = _pnl_key_amounts(db, sn, key, start, end)
-        if not key_amounts:
-            continue
-        if composite:
-            sign = Decimal(str(IS_PROFIT_SIGNS.get(key, 1)))
-            key_amounts = {aml_id: amount * sign for aml_id, amount in key_amounts.items()}
-        elif row_amount is not None and row_amount != 0:
-            raw = sum(key_amounts.values(), Decimal('0'))
-            if raw:
-                gap = (raw - row_amount).quantize(Q2)
-                # 只兜四舍五入尾差；超过分位的口径差按原样展示，
-                # 覆盖率标 partial 并给出未解释差额，不按比例虚构金额。
-                if abs(gap) <= MONEY_TOLERANCE:
-                    key_amounts = scale_amounts(key_amounts, row_amount / raw, row_amount)
-        merge_amounts(amounts, key_amounts)
-    return _group_amounts(db, amounts)
 
 
 CF_OUTFLOW_CODES = {
@@ -512,93 +448,6 @@ def _components_cash_flow(db: Session, account_id: int, report: dict, row: dict,
     return components
 
 
-def _components_income_tax_expense(db: Session, sn: LedgerSnapshot, start, end):
-    _dbt, _crd, ids = sn.trace_pnl_dc(INCOME_TAX_EXPENSE, start, end)
-    return _group_components(db, ids, 'debit', group_by_source=True)
-
-
-def _account_move_source(line) -> dict:
-    return account_move_source(
-        move_id=line.move_id, amount=line.amount,
-        move_date=line.move_date, move_name=line.move_name,
-    )
-
-
-def _components_non_operating(db: Session, sn: LedgerSnapshot, start, end) -> list[dict]:
-    """第 24 行：6701/6711 借-贷净额，冲红行以负数保留在组成项里。"""
-    classification = classify_non_operating_expense(
-        db, sn.ledger, sn._account_id, start, end)
-    groups = {}
-    for line in classification.lines:
-        label = '营业外支出—税收滞纳金' if line.code == TAX_LATE_FEE_EXPENSE else '营业外支出—其他'
-        group = groups.setdefault(line.code, {
-            'label': label, 'account_code': line.code, 'amount': Decimal('0'),
-            'sources': [], 'dates': [],
-        })
-        group['amount'] += line.amount
-        group['dates'].append(str(line.move_date)[:10] if line.move_date else None)
-        group['sources'].append(_account_move_source(line))
-    components = []
-    for group in groups.values():
-        if not group['sources']:
-            continue
-        components.append({
-            'label': group['label'], 'amount': format_amount(group['amount']),
-            'period': max((item for item in group['dates'] if item), default=None),
-            'account_code': group['account_code'], 'rule_ids': [],
-            'sources': group['sources'], 'note': '',
-        })
-    return components
-
-
-def _components_tax_late_fee(db: Session, sn: LedgerSnapshot, start, end) -> list[dict]:
-    """第 29 行：按个人垫付单/来源分组，保留凭证和业务单据双层来源。
-
-    净额为零的冲红对也会保留组成项，避免“金额为零就看不到来源”。
-    """
-    classification = classify_non_operating_expense(
-        db, sn.ledger, sn._account_id, start, end)
-    groups = {}
-    for line in classification.lines:
-        if line.code != TAX_LATE_FEE_EXPENSE:
-            continue
-        if line.advance_id:
-            key = ('advance', line.advance_id)
-            label = f'个人垫付 {line.advance_no}（{line.advancer_name}）'
-        elif line.classification == CLASSIFIED_LATE_FEE:
-            key = ('source', line.source_type, line.source_id)
-            label = f'凭证来源 {line.source_type}'
-        else:
-            key = ('unclassified',)
-            label = '税收滞纳金来源待确认'
-        group = groups.setdefault(key, {
-            'label': label, 'amount': Decimal('0'), 'sources': [], 'dates': [],
-            'note': '',
-        })
-        group['amount'] += line.amount
-        group['dates'].append(str(line.move_date)[:10] if line.move_date else None)
-        group['sources'].append(_account_move_source(line))
-        if line.advance_id:
-            group['sources'].append(SourceRef.document(EntityType.PERSONAL_ADVANCE, line.advance_id).to_dict(
-                verification='system_query', amount=format_amount(line.amount),
-                period=str(line.move_date)[:10] if line.move_date else None,
-                note=f'{line.advance_no} {line.advancer_name}：{line.advance_description}',
-            ))
-        if line.classification == UNCLASSIFIED:
-            group['note'] = line.reason
-    components = []
-    for group in groups.values():
-        if not group['sources']:
-            continue
-        components.append({
-            'label': group['label'], 'amount': format_amount(group['amount']),
-            'period': max((item for item in group['dates'] if item), default=None),
-            'account_code': TAX_LATE_FEE_EXPENSE, 'rule_ids': [],
-            'sources': group['sources'], 'note': group['note'],
-        })
-    return components
-
-
 class SnapshotTraceSource:
     """生产适配器：把 Session/LedgerSnapshot 的取数结果喂给纯装配口。
 
@@ -633,6 +482,30 @@ class SnapshotTraceSource:
         if amount == 0:
             return None
         return OpeningFacts(amount=amount, date=str(opening.date_l1), ref_id=opening.id)
+
+    def pnl_key_amounts(self, key: str, start, end) -> dict:
+        return _pnl_key_amounts(self._db, self._sn, key, start, end)
+
+    def non_operating_lines(self, start, end) -> list[NonOperatingEntry]:
+        classification = classify_non_operating_expense(
+            self._db, self._sn.ledger, self._sn._account_id, start, end)
+        status_map = {
+            CLASSIFIED_LATE_FEE: NonOperatingEntry.CLASSIFIED,
+            UNCLASSIFIED: NonOperatingEntry.UNCLASSIFIED,
+        }
+        return [NonOperatingEntry(
+            code=line.code, amount=line.amount, move_id=line.move_id,
+            move_name=line.move_name, move_date=line.move_date,
+            source_type=line.source_type, source_id=line.source_id,
+            status=status_map.get(line.classification, NonOperatingEntry.KNOWN_OTHER),
+            reason=line.reason, advance_id=line.advance_id,
+            advance_no=line.advance_no, advancer_name=line.advancer_name,
+            advance_description=line.advance_description,
+        ) for line in classification.lines]
+
+    def income_tax_expense_lines(self, start, end) -> list[AmlLine]:
+        _dbt, _crd, ids = self._sn.trace_pnl_dc(INCOME_TAX_EXPENSE, start, end)
+        return self._lines(ids)
 
     def other_payable_lines(self) -> list[AmlLine]:
         _value, ids = self._sn.trace_crd(OTHER_PAYABLES)
@@ -705,13 +578,13 @@ def _components_for(db: Session, report: dict, sn: LedgerSnapshot, statement: st
         return assemble_balance_sheet(source, statement, line_no, column)
     if statement == 'income_statement':
         if line_no == 24:
-            return _components_non_operating(db, sn, start, end)
+            return assemble_non_operating(source, start, end)
         if line_no == 29:
-            return _components_tax_late_fee(db, sn, start, end)
+            return assemble_tax_late_fee(source, start, end)
         if line_no == 31:
-            return _components_income_tax_expense(db, sn, start, end)
-        return _components_income_statement(db, sn, statement, line_no, row, column,
-                                            start, end, row_amount)
+            return assemble_income_tax_expense(source, start, end)
+        return assemble_income_statement(source, statement, line_no, row_amount,
+                                         start, end)
     if statement == 'cash_flow_statement':
         return _components_cash_flow(db, account_id or sn._account_id, report, row, column)
     return []

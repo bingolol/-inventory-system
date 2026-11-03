@@ -10,7 +10,7 @@ from dataclasses import dataclass
 from decimal import Decimal, ROUND_HALF_UP
 from typing import Protocol
 
-from account_codes import INVENTORY_GOODS
+from account_codes import INVENTORY_GOODS, TAX_LATE_FEE_EXPENSE
 from enums import ReportSourceKind
 from knowledge.report_rows import row_data_keys
 from operation_result import EntityType
@@ -345,6 +345,32 @@ class PlFallbackLines:
     expense_lines: tuple
 
 
+@dataclass(frozen=True)
+class NonOperatingEntry:
+    """营业外分类行的原料；由取数层从分类结果转换。
+
+    status 是装配用的三方归类：CLASSIFIED 记到凭证来源，UNCLASSIFIED
+    落“来源待确认”并把 reason 写进备注，KNOWN_OTHER 归待确认但不写备注。
+    """
+    CLASSIFIED = 'classified'
+    UNCLASSIFIED = 'unclassified'
+    KNOWN_OTHER = 'known_other'
+
+    code: str
+    amount: Decimal
+    move_id: int
+    move_name: str | None
+    move_date: object | None = None
+    source_type: str | None = None
+    source_id: int | None = None
+    status: str = KNOWN_OTHER
+    reason: str = ''
+    advance_id: int | None = None
+    advance_no: str | None = None
+    advancer_name: str | None = None
+    advance_description: str = ''
+
+
 class TraceDataSource(Protocol):
     """取数口：装配只从这里拿原料，不接触 Session/LedgerSnapshot。
 
@@ -366,6 +392,18 @@ class TraceDataSource(Protocol):
 
     def opening_facts(self, key: str) -> OpeningFacts | None:
         """期初余额字段；没有期初或金额为 0 时返回 None。"""
+        ...
+
+    def pnl_key_amounts(self, key: str, start, end) -> dict:
+        """利润表取数键的凭证行定号金额（含口径回退）；{aml_id: Decimal}。"""
+        ...
+
+    def non_operating_lines(self, start, end) -> list:
+        """营业外分类行原料。"""
+        ...
+
+    def income_tax_expense_lines(self, start, end) -> list:
+        """所得税费用科目的凭证行。"""
         ...
 
     def other_payable_lines(self) -> list:
@@ -401,13 +439,20 @@ class DictTraceSource:
     """
 
     def __init__(self, *, lines_by_id=None, bs_engine_trace=None, stock_facts=(),
-                 opening_facts=None, other_payable_lines=(), inventory_lines=(),
-                 tax_payable_facts=None, retained_year_lines=(),
+                 opening_facts=None, pnl_amounts=None, non_operating_entries=(),
+                 income_tax_expense_lines=(), other_payable_lines=(),
+                 inventory_lines=(), tax_payable_facts=None, retained_year_lines=(),
                  pl_fallback_lines=None):
         self._lines_by_id = {int(k): _as_line(v) for k, v in (lines_by_id or {}).items()}
         self._bs_engine_trace = bs_engine_trace or {}
         self._stock_facts = tuple(stock_facts)
         self._opening_facts = opening_facts or {}
+        self._pnl_amounts = pnl_amounts or {}
+        self._non_operating_entries = tuple(
+            item if isinstance(item, NonOperatingEntry) else NonOperatingEntry(**item)
+            for item in non_operating_entries)
+        self._income_tax_expense_lines = tuple(
+            _as_line(item) for item in income_tax_expense_lines)
         self._other_payable_lines = tuple(_as_line(item) for item in other_payable_lines)
         self._inventory_lines = tuple(_as_line(item) for item in inventory_lines)
         if tax_payable_facts is None:
@@ -433,6 +478,15 @@ class DictTraceSource:
         if item is None:
             return None
         return item if isinstance(item, OpeningFacts) else OpeningFacts(**item)
+
+    def pnl_key_amounts(self, key: str, start, end) -> dict:
+        return dict(self._pnl_amounts.get(key, {}))
+
+    def non_operating_lines(self, start, end) -> list:
+        return list(self._non_operating_entries)
+
+    def income_tax_expense_lines(self, start, end) -> list:
+        return list(self._income_tax_expense_lines)
 
     def other_payable_lines(self) -> list:
         return list(self._other_payable_lines)
@@ -619,4 +673,140 @@ def assemble_retained(source: TraceDataSource, start, end) -> list[dict]:
     if current_year_profit == 0:
         fallback = source.pl_fallback_lines()
         components.extend(pl_fallback_components(fallback.revenue_lines, fallback.expense_lines))
+    return components
+
+
+# ═══════════════════════════════════════════════════════════
+# 利润表装配策略
+# ═══════════════════════════════════════════════════════════
+
+# 利润计算行由哪些取数键合成；子键金额按 IS_PROFIT_SIGNS 定号。
+IS_COMPOSITE_KEYS = {
+    'operating_profit': ('revenue', 'cost_of_goods_sold', 'tax_surcharges',
+                         'selling_expenses', 'administrative_expenses', 'financial_expenses'),
+    'gross_profit_total': ('revenue', 'cost_of_goods_sold', 'tax_surcharges',
+                           'selling_expenses', 'administrative_expenses', 'financial_expenses',
+                           'non_operating_income', 'non_operating_expense'),
+    'net_profit': ('revenue', 'cost_of_goods_sold', 'tax_surcharges',
+                   'selling_expenses', 'administrative_expenses', 'financial_expenses',
+                   'non_operating_income', 'non_operating_expense', 'income_tax_expense'),
+}
+# 计算利润行时，成本和费用要从收入中减去；单行报表仍按正数展示发生额。
+IS_PROFIT_SIGNS = {
+    'revenue': 1, 'cost_of_goods_sold': -1, 'tax_surcharges': -1,
+    'selling_expenses': -1, 'administrative_expenses': -1, 'financial_expenses': -1,
+    'non_operating_income': 1, 'non_operating_expense': -1, 'income_tax_expense': -1,
+}
+
+
+def assemble_income_statement(source: TraceDataSource, statement: str, line_no,
+                              row_amount, start, end) -> list[dict]:
+    """利润表通用组成项：取数键定号合并后按科目分组，单行只兜分位尾差。"""
+    keys = row_data_keys(statement, line_no)
+    simple = []
+    for key in keys:
+        expanded = IS_COMPOSITE_KEYS.get(key, (key,))
+        for child in expanded:
+            if child not in simple:
+                simple.append(child)
+
+    amounts = defaultdict(Decimal)
+    composite = len(simple) > 1
+    for key in simple:
+        key_amounts = source.pnl_key_amounts(key, start, end)
+        if not key_amounts:
+            continue
+        if composite:
+            sign = Decimal(str(IS_PROFIT_SIGNS.get(key, 1)))
+            key_amounts = {aml_id: amount * sign for aml_id, amount in key_amounts.items()}
+        elif row_amount is not None and row_amount != 0:
+            raw = sum(key_amounts.values(), Decimal('0'))
+            if raw:
+                gap = (raw - row_amount).quantize(Q2)
+                # 只兜四舍五入尾差；超过分位的口径差按原样展示，
+                # 覆盖率标 partial 并给出未解释差额，不按比例虚构金额。
+                if abs(gap) <= MONEY_TOLERANCE:
+                    key_amounts = scale_amounts(key_amounts, row_amount / raw, row_amount)
+        merge_amounts(amounts, key_amounts)
+    return group_amounts(amounts, source.ledger_lines(sorted(amounts)))
+
+
+def assemble_income_tax_expense(source: TraceDataSource, start, end) -> list[dict]:
+    """所得税费用：借方发生额按科目+来源分组。"""
+    return group_components(source.income_tax_expense_lines(start, end), 'debit',
+                            group_by_source=True)
+
+
+def assemble_non_operating(source: TraceDataSource, start, end) -> list[dict]:
+    """营业外支出：6701/6711 按科目分组，冲红行以负数保留在组成项里。"""
+    groups = {}
+    for line in source.non_operating_lines(start, end):
+        label = '营业外支出—税收滞纳金' if line.code == TAX_LATE_FEE_EXPENSE else '营业外支出—其他'
+        group = groups.setdefault(line.code, {
+            'label': label, 'account_code': line.code, 'amount': Decimal('0'),
+            'sources': [], 'dates': [],
+        })
+        group['amount'] += line.amount
+        group['dates'].append(str(line.move_date)[:10] if line.move_date else None)
+        group['sources'].append(account_move_source(
+            move_id=line.move_id, amount=line.amount,
+            move_date=line.move_date, move_name=line.move_name))
+    components = []
+    for group in groups.values():
+        if not group['sources']:
+            continue
+        components.append({
+            'label': group['label'], 'amount': format_amount(group['amount']),
+            'period': max((item for item in group['dates'] if item), default=None),
+            'account_code': group['account_code'], 'rule_ids': [],
+            'sources': group['sources'], 'note': '',
+        })
+    return components
+
+
+def assemble_tax_late_fee(source: TraceDataSource, start, end) -> list[dict]:
+    """税收滞纳金：按个人垫付单/来源分组，保留凭证和业务单据双层来源。
+
+    净额为零的冲红对也会保留组成项，避免“金额为零就看不到来源”。
+    """
+    groups = {}
+    for line in source.non_operating_lines(start, end):
+        if line.code != TAX_LATE_FEE_EXPENSE:
+            continue
+        if line.advance_id:
+            key = ('advance', line.advance_id)
+            label = f'个人垫付 {line.advance_no}（{line.advancer_name}）'
+        elif line.status == NonOperatingEntry.CLASSIFIED:
+            key = ('source', line.source_type, line.source_id)
+            label = f'凭证来源 {line.source_type}'
+        else:
+            key = ('unclassified',)
+            label = '税收滞纳金来源待确认'
+        group = groups.setdefault(key, {
+            'label': label, 'amount': Decimal('0'), 'sources': [], 'dates': [],
+            'note': '',
+        })
+        group['amount'] += line.amount
+        group['dates'].append(str(line.move_date)[:10] if line.move_date else None)
+        group['sources'].append(account_move_source(
+            move_id=line.move_id, amount=line.amount,
+            move_date=line.move_date, move_name=line.move_name))
+        if line.advance_id:
+            group['sources'].append(SourceRef.document(EntityType.PERSONAL_ADVANCE, line.advance_id).to_dict(
+                verification='system_query', amount=format_amount(line.amount),
+                period=str(line.move_date)[:10] if line.move_date else None,
+                note=f'{line.advance_no} {line.advancer_name}：{line.advance_description}',
+            ))
+        if line.status == NonOperatingEntry.UNCLASSIFIED:
+            group['note'] = line.reason
+    components = []
+    for group in groups.values():
+        if not group['sources']:
+            continue
+        components.append({
+            'label': group['label'], 'amount': format_amount(group['amount']),
+            'period': max((item for item in group['dates'] if item), default=None),
+            'account_code': TAX_LATE_FEE_EXPENSE, 'rule_ids': [],
+            'sources': group['sources'], 'note': group['note'],
+        })
     return components
