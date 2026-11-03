@@ -136,11 +136,14 @@ const SURCHARGES = [
   ['2026-06', 43.26, 0, 0],
 ];
 
-// 采购发票（UI，公司采购挂 2202 应付）→ 不含税单价 ×税率
-// 2026-11-03 bigboss 判定这三笔为公司采购，不是个人垫付：重建草稿里没有这三张票，
-// 实际采购日期与垫付日期两处都没有底稿真值（旧归档脚本只传开票日，而当年代码正是把
-// 开票日默认当采购日 —— 96491c6a 反猜值规则拦的就是这个猜测）。三要素只在
-// payment_method=private_advance 时必填，改判公司采购后不填、不猜。
+// 采购发票（API 降级：采购弹窗无业务日期字段）→ 不含税单价 ×税率
+// 2026-11-03 需求方拍定：这三笔按公司采购入账（payment_method=company，贷 2202 应付），
+// 原归档脚本票面备注「陈洪亮垫付」作废，不再传 advancer_name / advance_date。
+// 依据：重建草稿里没有这三张票（草稿进项只有设备 11050@2026-09-28 与 4 批维修材料
+// 2182.60@04-20/24/21/20），实际采购日期与垫付日期都没有底稿真值 —— 旧归档脚本只传
+// 开票日，而当年代码正是把开票日默认当采购日，那是 96491c6a 反猜值规则拦的猜测。
+// 三要素只在 private_advance 下必填，因此改判后不填、不猜；底稿也没有这三笔的付款记录，
+// 不编付款 —— 这笔应付保持未付，在 P6 单列成行。
 const PURCHASES = [
   { supplier: '成都京东', product: '定时器-成都京东', rate: '13%', type: '普通发票', date: '2026-06-02', no: '26517000000432107562' },
   { supplier: '京东工业', product: '安全带-京东工业', rate: '13%', type: '普通发票', date: '2026-06-23', no: '26117000000919330358' },
@@ -238,7 +241,7 @@ async function apiCreatePurchase(request, { supplier, product, rate, type, date,
     pid = list.items.find((x) => x.name === product)?.id;
   }
   expect(pid, `商品 ${product} 应存在`).toBeTruthy();
-  return apiPost(request, '/api/invoices/quick', {
+  await apiPost(request, '/api/invoices/quick', {
     invoice_no: no,
     direction: 'in',
     invoice_type: type === '专用发票' ? 'special' : 'ordinary',
@@ -254,6 +257,14 @@ async function apiCreatePurchase(request, { supplier, product, rate, type, date,
     purchase_order_action: 'auto_create',
     payment_method: 'company',
   });
+  // 改判的落地校验：往来必须是"公司采购 + 应付未付"。底稿没有这三笔的付款记录，
+  // 所以不编付款，只锁住它挂着未付；P6 把这笔应付余额差异单列成行。
+  const inv = await findInvoice(request, 'in', no);
+  expect(inv, `采购发票 ${no} 应存在`).toBeTruthy();
+  expect(inv.related_order_id, `${no} 应自动生成采购单`).toBeTruthy();
+  const order = await apiGet(request, `/api/purchases/${inv.related_order_id}`);
+  expect(order.payment_method, `${no} 应记为公司采购`).toBe('company');
+  expect(order.payment_status, `${no} 应付应挂未付（底稿无付款记录）`).toBe('unpaid');
 }
 
 
@@ -675,6 +686,28 @@ test('P6 黄金校验：BS 平衡 + 双路径对账 + 文档数字对照', async
   console.log(`════ ③ 与底稿数字对照：${matchCount}/${Object.keys(DOC_BS).length} 项精确匹配 ═══`);
   if (diffs.length) console.table(diffs);
   else console.log('（无差异）');
+
+  // ④ 三笔改判公司采购形成的未付应付：单列成行，不并入"测试通过"。
+  //    旧文档这三笔走 2241 个人垫付，应付账款为 0；改判后挂 2202 且底稿无付款记录。
+  const companyDue = [];
+  for (const p of PURCHASES) {
+    const inv = await findInvoice(request, 'in', p.no);
+    expect(inv, `采购发票 ${p.no} 应存在`).toBeTruthy();
+    companyDue.push(Number(inv.amount_with_tax));
+  }
+  const apDue = Math.round(companyDue.reduce((s, v) => s + v, 0) * 100) / 100;
+  console.log('════ ④ 改判公司采购的未付应付（底稿无付款记录，未编造付款）═══');
+  console.table([{
+    项目: 'accounts_payable', 系统实际: Number(bs.accounts_payable), 旧口径: 0,
+    差额: +(Number(bs.accounts_payable) - 0).toFixed(2),
+    原因: `三笔改判公司采购且底稿无付款记录（逐笔价税合计 ${companyDue.join(' + ')} = ${apDue}）；`
+      + '旧 spec 把这三笔记在 2241 个人垫付，应付账款为 0 —— 该 0 是按旧贷方归属推得，'
+      + '原黄金文档分项表已不可得',
+  }]);
+  expect(Number(bs.accounts_payable), '公司采购应形成等额未付应付').toBeCloseTo(apDue, 2);
+  // 改判不动现金：没有付款就没有现金流出，银行存款必须仍与底稿分毫不差
+  expect(Number(bs.ending_bank), '银行存款应等于底稿（未付应付不产生现金流出）')
+    .toBeCloseTo(DOC_BS.ending_bank, 2);
 
   // 利润表对照（软断言，输出差异清单）
   const is = await apiGet(request, '/api/financial-reports/income-statement?start_date=2026-04-01&end_date=2026-06-30');
