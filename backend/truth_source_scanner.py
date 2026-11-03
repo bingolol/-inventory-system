@@ -1,9 +1,17 @@
 """Truth Source 静态扫描 + 装饰器注册表校验 + DSL 规则校验
 
+判据本体在 backend/lineage/registry.py；本模块是「跑一遍所有判据」的入口。
+
+放在后端包而不是 tests/ 下，是因为 backend/main.py 的启动硬约束要用它：桌面版
+（PyInstaller）的 datas 只收 backend 子目录，tests/ 不进产物——扫描器留在
+tests/invariants/ 时，打包版加载它必然失败，而失败发生在 launcher 的后台线程里，
+表现只是端口起不来等到超时，用户看不到任何原因（#204）。
+
 三层校验：
 1. 装饰器注册表校验（registry-based）：
    从 backend/lineage 注册表读取 @writes/@reads/@derives 声明，
-   校验层级单调、writer 唯一、禁止 L4 作为下游真相源、禁止回写/分叉/跳层。
+   校验层级单调、writer 唯一、禁止 L4 作为下游真相源、禁止回写/分叉/跳层，
+   以及列元数据/注释的层级真相是否只剩一份（TS06/TS07）。
    这是主校验路径，基于声明式元数据。
 
 2. DSL 规则校验（rules-based）：
@@ -16,7 +24,7 @@
    检测代码中残留的 "Truth Source Bypass" 反模式（无装饰器声明的违规）。
    作为兜底，捕获装饰器未覆盖的角落。
 
-运行：python tests/invariants/check_truth_source.py
+运行：python backend/truth_source_scanner.py
 退出码：0 通过，1 发现违规
 自动门禁：pytest tests/invariants/test_truth_source_gate.py（quick 层）
           scripts/pre_commit_check.py（暂存区链路）
@@ -28,72 +36,76 @@
 import logging
 import re
 import sys
-import os
-import importlib
 from pathlib import Path
 
 logger = logging.getLogger("truth_source")
 
-# 扫描范围
-BACKEND_DIR = Path(__file__).resolve().parents[2] / "backend"
+BACKEND_DIR = Path(__file__).resolve().parent
+REPO_ROOT = BACKEND_DIR.parent
 SCAN_DIRS = [
     BACKEND_DIR / "commands",
     BACKEND_DIR,  # engine_*.py 在根目录
 ]
 SCAN_GLOB = "*.py"
 
+
 # ═══════════════════════════════════════════════════════════════
 # Layer 1: 装饰器注册表校验
 # ═══════════════════════════════════════════════════════════════
-def _load_lineage_registry():
-    """导入引擎模块触发装饰器注册，返回 REGISTRY
-
-    必须导入所有用了 @writes/@reads/@derives 的模块，否则装饰器不会执行。
-    """
-    # 把 backend 加入 sys.path 以便 import lineage 和引擎模块
+def _ensure_path() -> None:
     if str(BACKEND_DIR) not in sys.path:
         sys.path.insert(0, str(BACKEND_DIR))
 
-    from lineage import REGISTRY, validate_invariants
 
-    # 导入所有声明了装饰器的引擎/报表模块，触发 @writes/@reads 注册
-    modules_to_import = [
-        # 引擎层
-        "engine_inventory",
-        "engine_journal",
-        "engine_ledger",
-        "engine_bank",
-        "engine_fixed_asset",
-        "engine_finance",
-        "engine_tax",
-        "engine_intangible_asset",
-        "finance_integration",
-        # 命令层
-        "commands.product_commands",
-        "commands.account_commands",
-        "commands.orders",
-        "commands.cash_commands",
-        "commands.finance_commands",
-        # 路由层（PersonalAdvance 创建/偿还直接在路由处理，未下沉 Command）
-        "routers.personal_advances",
-        # CRUD/报表层
-        "crud.reports",
-        "crud.products",
-        "crud.finance.balance_sheet",
-        "crud.finance.income_statement",
-        "crud.finance.cash_flow",
-        "crud.finance.tax_declarations",
-        "crud.finance.fixed_assets",
-        "crud.finance.intangible_assets",
-    ]
-    for mod_name in modules_to_import:
-        try:
-            importlib.import_module(mod_name)
-        except Exception as e:
-            # 模块导入失败不应阻断扫描，但需记录
-            logger.warning("[WARN] 导入 %s 失败，跳过其装饰器声明: %s", mod_name, e)
+def _violation(rule_id: str, rule_name: str, message: str, fix_hint: str,
+               severity: str = "ERROR", field: str | None = None) -> dict:
+    """注册表层判据的统一形状（没有源码位置，只有字段与规则名）。"""
+    return {
+        "file": "(lineage_registry)", "line": 0, "code": "",
+        "rule_id": rule_id, "rule_name": rule_name, "severity": severity,
+        "message": message, "fix_hint": fix_hint, "field": field,
+    }
 
-    return REGISTRY, validate_invariants
+
+def load_status() -> dict:
+    """加载全部血缘声明并回报加载结果，供 scan_registry() 与门禁共用一份口径。
+
+    返回 {"violations": [...]}：
+    - 声明模块（backend 侧）导入失败 = ERROR：它的声明整批缺席，门禁会因此看漏；
+    - mcp_server 侧失败 = WARNING：桌面打包产物不收 mcp_server，属已知边界，
+      MCP 声明的特许位置由护栏 G-38 的 AST 派生（直接读源码）保证。
+    - LineageDeclarationError 不在这里吞：声明写错就该让调用栈炸出来。
+    """
+    _ensure_path()
+    from lineage import load_declarations
+
+    violations = []
+    try:
+        failures = load_declarations()
+    except Exception as error:  # noqa: BLE001 - 加载器本身炸了必须作为违规报出
+        from lineage import LineageDeclarationError
+        if isinstance(error, LineageDeclarationError):
+            raise
+        violations.append(_violation(
+            "TS00", "declaration_load_broken",
+            f"血缘声明加载器无法运行: {type(error).__name__}: {error}",
+            "看 traceback 修导入；注册表空=门禁没上膛，不能当通过"))
+        return {"violations": violations}
+
+    for item in failures:
+        module_name = item.split(":", 1)[0].strip()
+        if module_name.startswith("mcp_server"):
+            violations.append(_violation(
+                "TS09", "declaration_module_unavailable",
+                f"声明模块未加载: {item}",
+                "mcp_server 不在打包产物内属已知边界；开发环境要能导入该模块",
+                severity="WARNING"))
+        else:
+            violations.append(_violation(
+                "TS00", "declaration_module_broken",
+                f"声明模块导入失败，其装饰器声明整批对门禁不可见: {item}",
+                f"修好 {module_name} 的导入错误；不要把它从 lineage 的清单里删掉来消红"))
+    return {"violations": violations}
 
 
 def scan_registry() -> list:
@@ -101,10 +113,12 @@ def scan_registry() -> list:
 
     违规 dict 字段与 scan_file() 一致：{file, line, code, rule_id, rule_name, severity, message, fix_hint}
     """
-    REGISTRY, validate = _load_lineage_registry()
-    violations = []
+    _ensure_path()
+    from lineage import validate_invariants
 
-    for v in validate():
+    violations = list(load_status()["violations"])
+
+    for v in validate_invariants():
         # 映射 LineageViolation → 统一违规 dict
         violations.append({
             "file": "(lineage_registry)",
@@ -129,7 +143,10 @@ def registry_loaded() -> bool:
     空表意味着引擎模块没导入成功，此时 validate_invariants() 也返回空——
     门禁会全绿但形同失效，调用方必须把这种情况当失败。
     """
-    REGISTRY, _ = _load_lineage_registry()
+    _ensure_path()
+    from lineage import REGISTRY, load_declarations
+
+    load_declarations()
     return bool(REGISTRY.writes)
 
 
@@ -150,6 +167,10 @@ def _fix_hint_for(code: str, field: str | None) -> str:
         "TS04": f"字段 {field} 从 L1 直接派生 L4，缺少 L2 计算环节；补 L2 计算层再派生",
         "TS05": f"字段 {field} 的 @writes/@reads tier 声明与字段名后缀不一致；按真实层级"
                 f"改声明或改字段名，两者都要跟数据流一致",
+        "TS06": f"删掉 {field} 列元数据里的 info[\"tier\"]：层级唯一真相是字段名后缀 "
+                f"_l1~_l4（#204）。要表达「录入槽位但值由引擎填充」请写 info[\"source\"]",
+        "TS07": f"{field} 的列注释 [L?-...] 前缀与字段名后缀冲突；以后缀为准改注释，"
+                f"不要改列名（列名变更要走审计/迁移脚本）",
     }
     return hints.get(code, "检查装饰器声明")
 
@@ -214,7 +235,7 @@ def scan_file(filepath: Path) -> list:
             if stripped.startswith("#") or stripped.startswith('"""') or stripped.startswith("'''"):
                 continue
             violations.append({
-                "file": str(filepath.relative_to(BACKEND_DIR.parent)),
+                "file": str(filepath.relative_to(REPO_ROOT)),
                 "line": i,
                 "code": stripped,
                 "rule_id": rule["id"],
@@ -241,50 +262,20 @@ def scan_regex() -> list:
 
 
 # ═══════════════════════════════════════════════════════════════
-# 统一入口
+# Layer 3: DSL 规则校验
 # ═══════════════════════════════════════════════════════════════
-def scan() -> list:
-    """扫描 backend 源码，返回 Truth Source 违规列表。
-
-    三层校验合并：
-    1. 装饰器注册表校验（TS01~TS05）
-    2. DSL 规则校验（AS-08/09/10/14 交叉校验）
-    3. 正则静态扫描（TS001/TS002 兜底）
-
-    可被外部调用（如 main.py startup 集成）：
-        from check_truth_source import scan
-        violations = scan()
-    每条违规是 dict：{file, line, code, rule_id, rule_name, severity, message, fix_hint}
-    """
-    violations = []
-    try:
-        violations.extend(scan_registry())
-    except Exception as e:
-        # 注册表校验失败不应阻断正则扫描
-        logger.warning("[WARN] 装饰器注册表校验失败: %s", e)
-
-    try:
-        violations.extend(scan_rules())
-    except Exception as e:
-        logger.warning("[WARN] DSL 规则校验失败: %s", e)
-
-    violations.extend(scan_regex())
-    return violations
-
-
 def scan_rules() -> list:
     """DSL 规则校验：15 条会计准则与装饰器注册表交叉校验
 
     返回违规列表，格式与 scan_registry() 一致。
     """
-    if str(BACKEND_DIR) not in sys.path:
-        sys.path.insert(0, str(BACKEND_DIR))
+    _ensure_path()
 
-    from lineage import REGISTRY
+    from lineage import REGISTRY, load_declarations
     from rules import validate_rules
 
     # 确保装饰器注册表已加载（导入引擎模块触发注册）
-    _load_lineage_registry()
+    load_declarations()
 
     rule_violations = validate_rules(REGISTRY)
     violations = []
@@ -301,6 +292,46 @@ def scan_rules() -> list:
             "field": v.field,
             "detail": v.detail,
         })
+    return violations
+
+
+# ═══════════════════════════════════════════════════════════════
+# 统一入口
+# ═══════════════════════════════════════════════════════════════
+def scan() -> list:
+    """扫描 backend 源码，返回 Truth Source 违规列表。
+
+    三层校验合并：
+    1. 装饰器注册表校验（TS01~TS07）
+    2. DSL 规则校验（AS-08/09/10/14 交叉校验）
+    3. 正则静态扫描（TS001/TS002 兜底）
+
+    可被外部调用（如 main.py startup 集成）：
+        from truth_source_scanner import scan
+        violations = scan()
+    每条违规是 dict：{file, line, code, rule_id, rule_name, severity, message, fix_hint}
+    """
+    violations = []
+    try:
+        violations.extend(scan_registry())
+    except Exception as e:
+        # 注册表校验失败不能只打日志：那等于门禁没上膛还报绿（#204 实测的失效路径）。
+        violations.append(_violation(
+            "TS00", "registry_scan_broken",
+            f"装饰器注册表校验无法完成: {type(e).__name__}: {e}",
+            "看 traceback；判据没跑成不等于没有违规"))
+        logger.error("[ERROR] 装饰器注册表校验失败: %s", e)
+
+    try:
+        violations.extend(scan_rules())
+    except Exception as e:
+        violations.append(_violation(
+            "TS00", "rules_scan_broken",
+            f"DSL 规则校验无法完成: {type(e).__name__}: {e}",
+            "看 traceback；判据没跑成不等于没有违规"))
+        logger.error("[ERROR] DSL 规则校验失败: %s", e)
+
+    violations.extend(scan_regex())
     return violations
 
 

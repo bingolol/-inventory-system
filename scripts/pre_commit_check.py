@@ -31,14 +31,17 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
+BACKEND = ROOT / "backend"
+if str(BACKEND) not in sys.path:
+    sys.path.insert(0, str(BACKEND))
 
 HOOK_MARKER = "# inventory-system pre-commit check"
 MAX_SECRET_SCAN_BYTES = 1_000_000
 
-# 真相源判据的触发范围：判据声明都在 backend/，扫描器与本接线自身改动也要复跑。
+# 真相源判据的触发范围：判据与扫描器都在 backend/（#204 起扫描器从 tests/ 移进来），
+# 本接线自身改动也要复跑。
 _TRUTH_SOURCE_SCOPES = (
     "backend/",
-    "tests/invariants/check_truth_source.py",
     "scripts/pre_commit_check.py",
 )
 
@@ -258,7 +261,7 @@ def check_truth_source(paths: list[str]) -> tuple[bool, str]:
     if not touched:
         return True, "未改动真相源相关文件，跳过"
     try:
-        from tests.invariants import check_truth_source as scanner
+        import truth_source_scanner as scanner
     except Exception as error:  # noqa: BLE001 - 加载失败必须按检查失败处理
         return False, f"无法加载真相源扫描器：{error}"
     try:

@@ -122,6 +122,15 @@ def get_port_path() -> str:
     return os.path.join(get_workspace_root(), 'port.txt')
 
 
+def get_startup_error_path() -> str:
+    """启动硬约束失败原因文件路径
+
+    后端跑在 launcher 的后台线程里，线程内 sys.exit 只会让端口起不来，主线程只能
+    报「启动超时」。硬约束失败时把真实原因写在这里，launcher 超时后引用它。
+    """
+    return os.path.join(get_workspace_root(), 'startup_error.txt')
+
+
 def get_frontend_dist_dir() -> str:
     """前端 dist 目录
 

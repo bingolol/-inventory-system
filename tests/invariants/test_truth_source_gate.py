@@ -1,7 +1,8 @@
 """真相源判据自动门禁（#155）——把 TS01~TS05 从「能手动跑」变成「红了不让过」
 
 判据本体在 backend/lineage/registry.py validate_invariants()，扫描入口在
-tests/invariants/check_truth_source.py；本文件只接线，不复制判据语义，
+backend/truth_source_scanner.py（#204 起从 tests/invariants/ 移进后端包，让打包版
+也拿得到）；本文件只接线，不复制判据语义，
 违规文案也复用 scanner.render_violations()（位置 + rule_id + fix_hint 只有一份格式）。
 test_lineage_registry.py:229 早就调过 validate_invariants()，但只留 TS01、
 TS02~TS05 算完即弃（TS05 另有一份手写判据在同文件 :197-221）；本门禁断言的是
@@ -41,7 +42,7 @@ import logging
 
 import pytest
 
-from tests.invariants import check_truth_source as scanner
+import truth_source_scanner as scanner
 
 
 @pytest.fixture(scope="module", autouse=True)
@@ -92,7 +93,9 @@ def test_正则兜底扫描无违规():
 def test_统一入口不得静默降级(caplog):
     """引擎模块导入失败会让注册表变空、判据全绿：这种降级必须让门禁变红
 
-    scan() 对三层异常都是 logger.warning 后继续，光看「0 违规」不足以证明枪里有线。
+    #204 起 scan() 对三层异常除了打日志，还各补一条 TS00 ERROR 违规——只打日志
+    时「0 违规」证明不了枪里有线，现在违规表本身就是证据。本用例同时钉住
+    健康路径不该产生任何 truth_source 日志（有日志就说明某一层没跑成）。
     """
     with caplog.at_level(logging.WARNING, logger="truth_source"):
         violations = scanner.scan()

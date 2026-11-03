@@ -432,15 +432,34 @@ app.include_router(bootstrap.router, prefix="/api/bootstrap", tags=["初始化"]
 
 
 def _load_truth_source_scanner():
-    """从 tests/invariants/check_truth_source.py 加载模块（不污染 sys.path）"""
-    import importlib.util
-    scanner_path = os.path.abspath(
-        os.path.join(os.path.dirname(__file__), "..", "tests", "invariants", "check_truth_source.py")
-    )
-    spec = importlib.util.spec_from_file_location("_truth_source_scanner", scanner_path)
-    mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
-    return mod
+    """加载后端包内的真相源扫描器（#204：判据入口从 tests/ 移进 backend/）
+
+    以前这里用 importlib 从 ../tests/invariants/check_truth_source.py 读文件，而
+    inventory.spec 的 datas 不收 tests/ —— 打包版必然走进 except 分支。那段又跑在
+    launcher 的后台线程里，SystemExit 只表现为端口起不来等到超时，没有界面可看。
+    现在扫描器跟 main.py 同目录，PyInstaller 顺着 import 就能收进产物。
+    """
+    import truth_source_scanner
+    return truth_source_scanner
+
+
+def _record_startup_failure(title: str, detail: str) -> None:
+    """把启动硬约束的失败原因写进工作区，让 launcher 的崩溃报告带上真话。
+
+    后台线程里的 sys.exit(1) 不会打断 launcher 的 wait_for_server，它只能报
+    「启动超时（30s）」。这个文件是两边之间唯一的信道，写失败也要在日志里留全貌。
+    """
+    message = f"{title}\n{detail}"
+    logger.error("启动硬约束失败详情:\n%s", message)
+    try:
+        import workspace
+        workspace.ensure_workspace()
+        path = workspace.get_startup_error_path()
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(message + "\n")
+        logger.error("失败原因已写入: %s", path)
+    except Exception as write_error:  # noqa: BLE001 - 报告通道故障不能顶替原始失败
+        logger.error("启动失败原因写盘失败，原始原因见上一条日志: %s", write_error)
 
 
 def _run_truth_source_hard_constraints():
@@ -458,7 +477,11 @@ def _run_truth_source_hard_constraints():
         scanner = _load_truth_source_scanner()
         violations = scanner.scan()
     except Exception as e:
-        logger.error(f"❌ Truth Source 扫描器加载失败：{e}")
+        _record_startup_failure(
+            f"真相源扫描器加载失败：{type(e).__name__}: {e}",
+            "扫描器现在在 backend/truth_source_scanner.py（与 main.py 同目录）。\n"
+            "修法：1) 确认该文件存在且能被 import；2) 看上面的 traceback 修它依赖的模块；\n"
+            "3) 临时绕过用环境变量 SKIP_HARD_CONSTRAINTS=1（只在明确知道自己在做什么时用）。")
         sys.exit(1)
         return
 
@@ -471,14 +494,14 @@ def _run_truth_source_hard_constraints():
         )
 
     if errors:
+        # 渲染复用 scanner.render_violations()：违规输出格式全项目只有一份
+        report = scanner.render_violations(errors)
         logger.error(
-            f"❌ 启动检查失败：检测到 {len(errors)} 处 Truth Source Bypass ERROR 违规，拒绝启动："
+            f"❌ 启动检查失败：检测到 {len(errors)} 处 Truth Source Bypass ERROR 违规，拒绝启动：\n{report}"
         )
-        for v in errors:
-            logger.error(f"  [{v['rule_id']}] {v['file']}:{v['line']}")
-            logger.error(f"    代码: {v['code']}")
-            logger.error(f"    问题: {v['message']}")
-            logger.error(f"    修复: {v['fix_hint']}")
+        _record_startup_failure(
+            f"真相源硬约束发现 {len(errors)} 处 ERROR 违规，拒绝启动",
+            report + "\n修法：按每条「修复」行改数据流；删声明或改 tier 声明不算修复。")
         sys.exit(1)
 
     logger.info(
@@ -560,19 +583,21 @@ def _run_truth_source_hard_constraints():
             timeout=60,
         )
     except subprocess.TimeoutExpired:
-        logger.error("❌ 不变量测试超时（>60s），拒绝启动")
+        _record_startup_failure(
+            "不变量测试超时（>60s），拒绝启动",
+            "手动跑一次看卡在哪：python -m pytest tests/invariants/test_truth_source_invariants.py -q")
         sys.exit(1)
         return
     except FileNotFoundError:
-        logger.error("❌ 找不到 pytest，请安装：pip install pytest")
+        _record_startup_failure(
+            "找不到 pytest，无法跑不变量测试，拒绝启动", "修法：pip install pytest")
         sys.exit(1)
         return
 
     if result.returncode != 0:
-        logger.error("❌ 不变量测试失败，拒绝启动：")
-        logger.error(result.stdout)
-        if result.stderr:
-            logger.error(result.stderr)
+        _record_startup_failure(
+            "不变量测试失败，拒绝启动",
+            (result.stdout or "") + ("\n" + result.stderr if result.stderr else ""))
         sys.exit(1)
 
     m = _re.search(r"(\d+) passed", result.stdout)

@@ -700,9 +700,12 @@ mcp >=1.2                  # Model Context Protocol（AI 网关）
 
 应用启动时强制执行（`main.py::_run_truth_source_hard_constraints`）：
 
-1. **静态扫描** `tests/invariants/check_truth_source.py`（毫秒级）
+1. **静态扫描** `backend/truth_source_scanner.py`（毫秒级）
    - ERROR 级违规 → `sys.exit(1)` 拒绝启动
    - WARNING 级违规 → 打日志
+   - 扫描器在后端包内（#204 起）：桌面打包产物不收 `tests/`，留在测试层会让打包版
+     加载失败、又只在后台线程里退出，表现为「启动超时」查不到原因。失败原因现在写进
+     工作区 `startup_error.txt`，launcher 超时会把它并进崩溃报告。
 2. **不变量测试** `tests/invariants/test_truth_source_invariants.py`（约 2-3 秒）
    - 任意失败 → `sys.exit(1)` 拒绝启动
 
