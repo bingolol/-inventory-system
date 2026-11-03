@@ -1,13 +1,13 @@
 """政策包的导入顺序锁（#206）
 
-`policy/__init__.py` 过去急切 re-export `entity_profile`。models.py 第 8 行
+`policy/__init__.py` 急切 re-export `entity_profile` 时，models.py 第 8 行
 `from policy.defaults import ...` 会先执行包初始化，那一刻一个模型类都还没定义，
-entity_profile 的顶层 `from models import Account` 就取不到 Account——这正是它的
-血缘声明只能写成字符串、靠 registry 的延后校验通道兜底的原因。
+entity_profile 的顶层 `from models import Account` 就取不到 Account——它的血缘声明
+也就没法写成列引用。
 
 改成 PEP 562 惰性导出后这个顺序不再成立，但当时没有任何用例测过导入顺序：
-改回急切导入也不会有测试红。这里钉住三件事——`import models` 不再拖起
-entity_profile、它的列引用声明在模型图之外正常注册（不排队）、包级入口照常可用。
+改回急切导入也不会有测试红，所以补了这组用例。这里钉住三件事——`import models`
+不再拖起 entity_profile、它的列引用声明在模型图之外当场注册、包级入口照常可用。
 
 运行：pytest tests/invariants/test_policy_lazy_import.py -v
 """
@@ -58,21 +58,25 @@ def test_models_的导入链不再拉起_entity_profile():
     _ok(result)
     assert result.stdout.strip().endswith("clean"), (
         "entity_profile 又在 models 的导入链里被执行了，"
-        "它的血缘声明会退回「排队等延后校验」那条路")
+        "它那一刻还取不到 Account，列引用声明会在 import 期就炸")
 
 
-def test_entity_profile_的列引用声明在模型图外正常注册():
-    """声明当场求值：不排队（_PENDING 空），且注册表里的层级与来源和旧写法一致"""
+def test_entity_profile_的列引用声明在模型图外当场注册():
+    """声明在装饰器求值时当场入表：层级取后缀、来源取列元数据
+
+    列引用写法的首参必须来自已建好的映射类，「在模型图里求值、只能延后补做」这种情况
+    已经不存在（registry 的延后校验通道随字符串写法一起删除），所以这里只断言注册结果。
+    """
     result = _run(
         "import models\n"
-        "from lineage import REGISTRY, registry\n"
+        "from lineage import REGISTRY\n"
         "import policy.entity_profile\n"
         "hits = [(r.tier, r.source) for r in REGISTRY.reads\n"
         "        if r.field.path == 'Account.taxpayer_type_l3']\n"
-        "print(len(registry._PENDING), hits)")
+        "print(hits)")
     _ok(result)
-    assert result.stdout.strip() == "0 [('L3', 'policy')]", (
-        f"延后队列应为空、声明应带 L3/policy 入表，实际：{result.stdout.strip()}")
+    assert result.stdout.strip() == "[('L3', 'policy')]", (
+        f"声明应带 L3/policy 当场入表，实际：{result.stdout.strip()}")
 
 
 def test_entity_profile_作为第一条导入也能成():

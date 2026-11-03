@@ -20,7 +20,7 @@ from __future__ import annotations
 import importlib
 import sys
 
-from .registry import BACKEND_DIR, LineageDeclarationError, flush_pending_validations
+from .registry import BACKEND_DIR, LineageDeclarationError
 
 REPO_ROOT = BACKEND_DIR.parent
 
@@ -86,8 +86,8 @@ def load_declarations() -> list[str]:
     空列表才是「全部声明都进了注册表」。调用方（扫描器/启动硬约束）必须把非空
     列表报出来：静默吞掉导入失败等于门禁少看一批声明。
 
-    最后补做延后的存在性校验（见 registry.flush_pending_validations）——坏声明
-    在这里仍然是抛 LineageDeclarationError，不是返回一条 failure。
+    声明的存在性校验就在装饰器求值那一刻（见 registry.validate_column），
+    所以坏声明在这里就是 LineageDeclarationError，不是返回一条 failure。
     """
     _ensure_import_paths()
     failures: list[str] = []
@@ -98,5 +98,4 @@ def load_declarations() -> list[str]:
             raise                      # 声明写错不是环境故障，必须炸给调用方
         except Exception as error:  # noqa: BLE001 - 单个模块失败要记下继续加载其余模块
             failures.append(f"{module_name}: {type(error).__name__}: {error}")
-    flush_pending_validations()
     return failures

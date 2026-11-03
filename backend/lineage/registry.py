@@ -6,15 +6,20 @@
 - L3 政策配置（税率、纳税人类型、主数据价格）
 - L4 派生汇总（科目余额、库存缓存、报表数字）
 
-两种声明写法并存（#204 加列引用形式，#207 收缩掉字符串形式）：
-    @writes(StockMove.unit_cost_l2)                       # 列引用：层级与来源都不手写
-    @writes("StockMove.unit_cost_l2", tier=TIER_L2, source="engine")   # 字符串：旧写法
+声明只有一种写法——对 ORM 列的引用，层级与来源都由列本身派生：
+    @writes(StockMove.unit_cost_l2)
+    @derives(Inventory.quantity_l4, from_fields=[StockMove.quantity_l1])
 
-两种写法都在装饰器求值（= 模块 import）时对照 SQLAlchemy 映射校验，声明对不上
-真实列就让导入失败（TS00，见 LineageDeclarationError）。层级只有一个真相：字段名
-后缀 _l1~_l4；列元数据里的 info["tier"] 副本已删除，出现即 TS06 违规。注释里的
-`[L?-...]` 前缀同样受校验：进入血缘的列必须有且必须与后缀一致（import 期），全仓
-任何列的注释前缀与后缀冲突都是 TS07。
+旧字符串写法（`@writes("StockMove.unit_cost_l2", tier=TIER_L2, source="engine")`）已在
+#207 从接口删除：首参是字符串、或还带着 tier/source，装饰器求值就抛
+LineageDeclarationError 并点名改用列引用；tests/invariants/test_lineage_column_ref.py
+的 Test结构锁 扫全仓 AST，断言旧写法不能回流。
+
+装饰器求值（= 模块 import）时对照 SQLAlchemy 映射校验：列不存在、模型不在映射里、
+字段名没有 _l1~_l4 后缀、注释 [L?-...] 前缀缺失或与后缀冲突，都当场失败（TS00）。
+删列或改名会让声明模块导入失败，门禁因此变红。层级只有一个真相：字段名后缀
+_l1~_l4；列元数据里的 info["tier"] 副本已删除，出现即 TS06 违规；全仓任何列的
+注释前缀与后缀冲突都是 TS07。
 
 合法数据链规则：
 - 层级单调不降：L1→L2→L4 合法；L4→L2 非法（回写）
@@ -71,13 +76,11 @@ class LineageDeclarationError(RuntimeError):
 # ═══════════════════════════════════════════════════════════════
 _mapped_columns: Optional[dict[str, dict[str, Any]]] = None
 
-#: 模型图自身的模块：在这些模块的执行栈上，映射类还没建完，声明只能延后校验
+#: 模型图自身的模块：在这些模块的执行栈上映射表还是半成品，求出来的列不能缓存
 MODEL_GRAPH_MODULES = frozenset({
     "models", "models_bank", "models_facts", "models_finance", "models_knowledge",
     "models_reporting", "models_tax_evidence", "models_todos", "database",
 })
-#: 因模型图尚未建完而延后的声明：(路径, 装饰器, 是否要求层级后缀)
-_PENDING: list[tuple[str, str, bool]] = []
 
 
 def _inside_model_graph() -> bool:
@@ -99,10 +102,9 @@ def mapped_columns() -> dict[str, dict[str, Any]]:
     database / workspace / errors。因此保持惰性 import——只读 TIER_* 常量的模块
     （如 schemas）不会付出这个代价。
 
-    实测坑：models.py 第 8 行 `from policy.defaults import ...` 会连带执行
-    policy/__init__.py，而 policy.entity_profile 里有 @reads 声明——此时 models 里
-    一个映射类都还没定义。这种「栈在模型图里」的调用返回的是半成品，绝不能缓存，
-    否则整个进程后续都拿不到列。
+    「栈在模型图里」时求到的是半成品（那一刻映射类还没建完），绝不能缓存，否则整个
+    进程后续都拿不到列。列引用写法的首参必然来自一个已建好的映射类，正常声明走不到
+    这个分支；它防的是「模型层 import 期间就求值声明」这种写法本身。
     """
     global _mapped_columns
     if _mapped_columns is not None:
@@ -126,28 +128,6 @@ def mapped_columns() -> dict[str, dict[str, Any]]:
     return columns
 
 
-def flush_pending_validations() -> int:
-    """补做「声明发生在模型图 import 期间」的校验；返回补做的条数。
-
-    调用点：load_declarations() 与 validate_invariants()，即门禁与启动硬约束的入口。
-    校验失败仍然抛 LineageDeclarationError，只是时机从「模型图建完之前」推到
-    「第一次跑判据」。
-
-    先把队列全部跑完再抛：中途抛会把剩下的条目一起丢掉，而那些模块已经 import 过，
-    装饰器不会第二次求值——坏声明就永久免检了。
-    """
-    pending, _PENDING[:] = list(_PENDING), []
-    errors: list[str] = []
-    for path, decorator, require_suffix in pending:
-        try:
-            validate_column(path, decorator=decorator, require_suffix=require_suffix)
-        except LineageDeclarationError as error:
-            errors.append(str(error))
-    if errors:
-        raise LineageDeclarationError("\n".join(errors))
-    return len(pending)
-
-
 def suffix_tier(field_name: str) -> Optional[str]:
     """字段名后缀 → 层级；没有 _l1~_l4 后缀返回 None（层级无真相源）。"""
     for suffix, tier in SUFFIX_TIER.items():
@@ -165,27 +145,22 @@ def _missing(path: str, reason: str, decorator: str) -> LineageDeclarationError:
     hint = f"相近字段：{', '.join(candidates)}。" if candidates else ""
     return LineageDeclarationError(
         f"{decorator} 声明对不上真实列：{path} —— {reason}。{hint}"
-        f"列引用写法：{decorator[1:]}({model_name}.{field_name or '字段名'})；"
-        f"字符串写法要写模型类里真实存在的列名。"
+        f"列引用写法：{decorator[1:]}({model_name}.{field_name or '字段名'})，"
+        f"模型类与列名都要真实存在。"
     )
 
 
-def validate_column(path: str, *, decorator: str, require_suffix: bool) -> Optional[str]:
-    """校验一条声明指向真实存在的列，并核对注释里的层级前缀；返回后缀层级（可能为 None）。
+def validate_column(path: str, *, decorator: str) -> str:
+    """校验一条声明指向真实存在的列，并核对注释里的层级前缀；返回后缀层级。
 
     在装饰器求值时调用，失败即抛 LineageDeclarationError —— 也就是 import 期失败。
-    唯一的例外：声明模块本身就在模型层的 import 链上（实测只有 policy.entity_profile，
-    它由 models → policy/__init__ 拖进来），那一刻模型图还没建完，只能延到
-    flush_pending_validations() 补做，见 _inside_model_graph。
+    字段名必须带 _l1~_l4 后缀：后缀是层级唯一真相，没有后缀就没有层级可派生。
     """
     if "." not in path:
         raise _missing(path, "缺少 `模型.字段` 结构", decorator)
     model_name, field_name = path.split(".", 1)
     columns = mapped_columns().get(model_name)
     if columns is None:
-        if _inside_model_graph():
-            _PENDING.append((path, decorator, require_suffix))
-            return suffix_tier(field_name)
         raise _missing(path, f"模型 {model_name} 不在 SQLAlchemy 映射里", decorator)
     column = columns.get(field_name)
     if column is None:
@@ -193,11 +168,7 @@ def validate_column(path: str, *, decorator: str, require_suffix: bool) -> Optio
 
     tier = suffix_tier(field_name)
     if tier is None:
-        if require_suffix:
-            raise _missing(
-                path, f"字段名没有 _l1~_l4 后缀，层级没有真相来源（列引用形式要求后缀）",
-                decorator)
-        return None
+        raise _missing(path, "字段名没有 _l1~_l4 后缀，层级没有真相来源", decorator)
 
     match = _COMMENT_TIER_RE.match(column.comment or "")
     if match is None:
@@ -211,12 +182,12 @@ def validate_column(path: str, *, decorator: str, require_suffix: bool) -> Optio
     return tier
 
 
-def column_source(column: Any, tier: Optional[str]) -> str:
+def column_source(column: Any, tier: str) -> str:
     """列的来源事实：以列元数据为准，缺则按层级兜底（外部/引擎/政策/派生）。"""
     declared = (column.info or {}).get("source")
     if declared:
         return str(declared)
-    return TIER_DEFAULT_SOURCE.get(tier or TIER_L2, "engine")
+    return TIER_DEFAULT_SOURCE[tier]
 
 
 @dataclass(frozen=True)
@@ -238,38 +209,40 @@ class FieldRef:
         return suffix_tier(self.field_name)
 
 
-def resolve_target(target: Any, *, decorator: str, tier: Optional[str],
-                   source: Optional[str], default_tier: Optional[str] = None,
-                   default_source: Optional[str] = None) -> tuple[FieldRef, str, str]:
-    """把声明参数解析成 (字段引用, 层级, 来源)，两种写法共用同一套存在性校验。
+def resolve_target(target: Any, *, decorator: str) -> tuple[FieldRef, str, str]:
+    """把声明首参解析成 (字段引用, 层级, 来源)：只认列引用。
 
-    - 列引用（SQLAlchemy 映射列）：层级取字段名后缀，来源取列元数据，参数里
-      不许再手写 tier/source。
-    - 字符串 "Model.field"：旧写法，本轮并存；tier/source 仍显式传（@derives 沿用
-      它自己的默认值 L4/derived），但路径必须对得上真实列（#204 前这里是静默的）。
+    层级取字段名后缀，来源取列元数据 info["source"]，两者都不在参数里手写。
+    首参的形状在装饰器被调用时就判掉了（见 _check_declaration_target），这里只管求值。
+    """
+    column, model_name, field_name = _as_column(target)
+    tier = validate_column(f"{model_name}.{field_name}", decorator=decorator)
+    return (FieldRef(f"{model_name}.{field_name}"), tier, column_source(column, tier))
+
+
+def _string_target_rejected(target: str, decorator: str) -> LineageDeclarationError:
+    model_name, _, field_name = target.partition(".")
+    return LineageDeclarationError(
+        f"{decorator} 不接受字符串路径 {target!r}：旧写法要手写的层级与来源，"
+        f"现在都由列本身派生。改用列引用 {decorator[1:]}({model_name}"
+        f".{field_name or '字段名'})，首参直接写 <模型类>.<列名>")
+
+
+def _check_declaration_target(target: Any, decorator: str,
+                              legacy_args: tuple, legacy_kwargs: dict) -> None:
+    """声明的参量形状在装饰器被调用时就判掉，报错点对着写错的那一行。
+
+    自己报错而不是让它退化成 TypeError：load_declarations() 只把
+    LineageDeclarationError 原样抛给调用方，其他异常会变成一条笼统的「模块导入失败」，
+    改代码的人看不到该换成什么写法。
     """
     if isinstance(target, str):
-        if tier is None:
-            tier = default_tier
-        if source is None:
-            source = default_source
-        if tier is None or source is None:
-            model_name, _, field_name = target.partition(".")
-            raise LineageDeclarationError(
-                f"{decorator} 字符串写法仍要显式传 tier 与 source；想省掉它们就改列引用："
-                f"{decorator[1:]}({model_name}.{field_name})")
-        validate_column(target, decorator=decorator, require_suffix=False)
-        return FieldRef(target), tier, source
-
-    column, model_name, field_name = _as_column(target)
-    if tier is not None or source is not None:
+        raise _string_target_rejected(target, decorator)
+    if legacy_args or legacy_kwargs:
+        leftovers = ", ".join([*(repr(a) for a in legacy_args), *sorted(legacy_kwargs)])
         raise LineageDeclarationError(
-            f"{decorator} 列引用写法的层级与来源由列本身派生，不要再传 tier/source："
-            f"{model_name}.{field_name}")
-    resolved_tier = validate_column(f"{model_name}.{field_name}", decorator=decorator,
-                                    require_suffix=True)
-    return (FieldRef(f"{model_name}.{field_name}"), resolved_tier,
-            column_source(column, resolved_tier))
+            f"{decorator} 只接受列引用首参：{target!r}，"
+            f"层级与来源由列本身派生，不要再传 tier/source（{leftovers}）")
 
 
 def _as_column(target: Any) -> tuple[Any, str, str]:
@@ -286,7 +259,7 @@ def _as_column(target: Any) -> tuple[Any, str, str]:
     if isinstance(target, SAColumn):
         return target, target.table.name, target.key
     raise LineageDeclarationError(
-        f"血缘声明要传列引用（如 StockMove.unit_cost_l2）或 \"Model.field\" 字符串，"
+        f"血缘声明要传列引用（如 StockMove.unit_cost_l2），"
         f"收到 {type(target).__name__}: {target!r}")
 
 
@@ -375,25 +348,23 @@ REGISTRY = _LineageRegistry()
 # ═══════════════════════════════════════════════════════════════
 # 装饰器
 # ═══════════════════════════════════════════════════════════════
-def writes(target, tier: Optional[str] = None, source: Optional[str] = None):
+def writes(target, *legacy, **legacy_kwargs):
     """声明函数写入某真相源字段
 
     Args:
-        target: 列引用（StockMove.unit_cost_l2）或字符串 "StockMove.unit_cost_l2"
-        tier: 仅字符串写法需要；列引用从字段名后缀派生
-        source: 仅字符串写法需要；列引用从列元数据 info["source"] 派生
+        target: 列引用（StockMove.unit_cost_l2）；层级取字段名后缀，
+            来源取列元数据 info["source"]，都不在参数里手写
 
     用法:
         @writes(StockMove.quantity_l1)
         @writes(StockMove.unit_cost_l2)
         def inbound(self, ...): ...
-
-        @writes("StockMove.unit_cost_l2", tier=TIER_L2, source="engine")  # 旧写法
-        def inbound(self, ...): ...
     """
+    _check_declaration_target(target, "@writes", legacy, legacy_kwargs)
+
     def decorator(func: Callable) -> Callable:
         ref, resolved_tier, resolved_source = resolve_target(
-            target, decorator="@writes", tier=tier, source=source)
+            target, decorator="@writes")
         REGISTRY.add_write(WriteRecord(
             field=ref, tier=resolved_tier, source=resolved_source,
             func_qualname=func.__qualname__,
@@ -407,23 +378,23 @@ def writes(target, tier: Optional[str] = None, source: Optional[str] = None):
     return decorator
 
 
-def reads(target, tier: Optional[str] = None, source: Optional[str] = None):
+def reads(target, *legacy, **legacy_kwargs):
     """声明函数读取某真相源字段
 
     用于报表/读取方，扫描器据此校验读取的字段是否合法真相源。
 
     Args:
-        target: 列引用（StockMove.unit_cost_l2）或字符串 "StockMove.unit_cost_l2"
-        tier: 仅字符串写法需要；列引用从字段名后缀派生
-        source: 仅字符串写法需要；列引用从列元数据 info["source"] 派生
+        target: 列引用（StockMove.unit_cost_l2）；层级与来源同 @writes，由列派生
 
     用法:
         @reads(StockMove.unit_cost_l2)
         def calc_cogs(...): ...
     """
+    _check_declaration_target(target, "@reads", legacy, legacy_kwargs)
+
     def decorator(func: Callable) -> Callable:
         ref, resolved_tier, resolved_source = resolve_target(
-            target, decorator="@reads", tier=tier, source=source)
+            target, decorator="@reads")
         REGISTRY.add_read(ReadRecord(
             field=ref, tier=resolved_tier, source=resolved_source,
             func_qualname=func.__qualname__,
@@ -437,43 +408,41 @@ def reads(target, tier: Optional[str] = None, source: Optional[str] = None):
     return decorator
 
 
-def derives(target, from_fields: list, derived_tier: Optional[str] = None):
+def derives(target, from_fields, *legacy, **legacy_kwargs):
     """声明函数计算某派生字段（L4 缓存）来自哪些源字段
 
     用于 LedgerEngine.update_balance / InventoryEngine._update_cache 等
     L4 缓存更新方法，显式声明 L4 ← L2 的派生关系。
 
     Args:
-        target: 派生字段的列引用（LedgerAccountBalance.balance_l4）或字符串
-        from_fields: 源字段引用列表，列引用与字符串都可
-        derived_tier: 仅字符串写法需要；列引用从字段名后缀派生
+        target: 派生字段的列引用（LedgerAccountBalance.balance_l4）
+        from_fields: 源字段列引用列表，与首参同一套存在性校验
 
     用法:
         @derives(LedgerAccountBalance.balance_l4,
                  from_fields=[AccountMoveLine.debit_l2, AccountMoveLine.credit_l2])
         def update_balance(self, line): ...
     """
+    _check_declaration_target(target, "@derives", legacy, legacy_kwargs)
+
     def decorator(func: Callable) -> Callable:
         ref, resolved_tier, resolved_source = resolve_target(
-            target, decorator="@derives", tier=derived_tier, source=None,
-            default_tier=TIER_L4, default_source="derived")
+            target, decorator="@derives")
+        sources = [_resolve_source_ref(src, "@derives from_fields")
+                   for src in from_fields]
         module = getattr(func, "__module__", "")
         REGISTRY.add_write(WriteRecord(
             field=ref, tier=resolved_tier, source=resolved_source,
             func_qualname=func.__qualname__,
             func_module=module,
             is_derived=True,
-            from_fields=[_resolve_source_path(f, "@derives from_fields")
-                         for f in from_fields],
+            from_fields=[path for path, _ in sources],
         ))
 
         # 注册对源字段的读取
-        for src in from_fields:
-            src_path = _resolve_source_path(src, "@derives from_fields")
-            src_ref = FieldRef(src_path)
-            src_tier = src_ref.tier_from_suffix or TIER_L2
+        for path, src_tier in sources:
             REGISTRY.add_read(ReadRecord(
-                field=src_ref, tier=src_tier, source="engine",
+                field=FieldRef(path), tier=src_tier, source="engine",
                 func_qualname=func.__qualname__,
                 func_module=module,
             ))
@@ -485,14 +454,13 @@ def derives(target, from_fields: list, derived_tier: Optional[str] = None):
     return decorator
 
 
-def _resolve_source_path(target: Any, decorator: str) -> str:
-    """@derives 的源字段：列引用反推路径并校验，字符串校验后原样返回。"""
+def _resolve_source_ref(target: Any, decorator: str) -> tuple[str, str]:
+    """@derives 的源字段引用 → (路径, 层级)；只认列引用，同样在 import 期校验。"""
     if isinstance(target, str):
-        validate_column(target, decorator=decorator, require_suffix=False)
-        return target
-    column, model_name, field_name = _as_column(target)
-    validate_column(f"{model_name}.{field_name}", decorator=decorator, require_suffix=True)
-    return f"{model_name}.{field_name}"
+        raise _string_target_rejected(target, decorator)
+    _, model_name, field_name = _as_column(target)
+    path = f"{model_name}.{field_name}"
+    return path, validate_column(path, decorator=decorator)
 
 
 # ═══════════════════════════════════════════════════════════════
@@ -511,9 +479,6 @@ def validate_invariants() -> list[LineageViolation]:
     - TS07 [ERROR] 列注释的 [L?-] 前缀与字段名后缀冲突
     """
     violations: list[LineageViolation] = []
-
-    # 延后的声明校验（发生在模型图 import 期间的那些）在这里补做，坏声明直接抛
-    flush_pending_validations()
 
     # TS06 / TS07：列元数据自身（不看声明，看映射）
     for model_name, columns in sorted(mapped_columns().items()):
