@@ -28,6 +28,7 @@ REPO_ROOT = BACKEND_DIR.parent
 DECLARATION_MODULES: tuple[str, ...] = (
     # 引擎层
     "engine_bank",
+    "engine_bank_reconcile",
     "engine_finance",
     "engine_fixed_asset",
     "engine_income_tax",
@@ -40,6 +41,7 @@ DECLARATION_MODULES: tuple[str, ...] = (
     # 命令层
     "commands.account_commands",
     "commands.bank_commands",
+    "commands.bank_reconcile",
     "commands.cash_commands",
     "commands.finance_commands",
     "commands.personal_advance_commands",
@@ -59,6 +61,7 @@ DECLARATION_MODULES: tuple[str, ...] = (
     "crud.finance.intangible_assets",
     "crud.finance.tax_declarations",
     # 路由与政策层
+    "routers.bank_reconcile",
     "routers.export",
     "routers.inventory",
     "routers.products",

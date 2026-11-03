@@ -17,6 +17,8 @@ from commands.bank_reconcile import (
 )
 from errors import BusinessError, ErrorCode
 from commands.bank_commands import CreateBankEntry
+from lineage import reads
+from models_bank import BankReconciliation, ReconciliationItem
 
 router = APIRouter()
 
@@ -119,6 +121,8 @@ def reconcile_bank(
 
 
 @router.get("/bank/reconciliation")
+@reads(BankReconciliation.statement_balance_l1)
+@reads(ReconciliationItem.amount_l2)
 def get_reconciliation(
     period: str = Query(...),
     account_id: int = Depends(get_account_id),
