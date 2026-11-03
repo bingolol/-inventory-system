@@ -71,7 +71,7 @@ def _quick_purchase(client, product_id, *, invoice_type, tax_rate,
 
 def _amounts(db, order_id):
     move = db.query(AccountMove).filter(
-        AccountMove.source_model == "purchase_order",
+        AccountMove.source_type == "purchase_order",
         AccountMove.source_id == order_id,
         AccountMove.is_reversal == False,
     ).order_by(AccountMove.id.desc()).first()

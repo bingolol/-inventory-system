@@ -303,7 +303,7 @@ class TestJournalRules科目结构:
         mv = AccountMove(
             ledger_id=ledger.id, move_type="sale_order",
             date_l1=datetime(2026, 6, 15).date(),
-            source_model="test", source_id=0, name="JR-TEST",
+            source_type="test", source_id=0, name="JR-TEST",
         )
         db.add(mv)
         db.flush()
@@ -348,7 +348,7 @@ class TestJournalRules科目结构:
         mv = AccountMove(
             ledger_id=ledger.id, move_type="period_close",
             date_l1=datetime(2026, 6, 30).date(),
-            source_model="test", source_id=0, name="JR-TEST-PC",
+            source_type="test", source_id=0, name="JR-TEST-PC",
         )
         db.add(mv)
         db.flush()

@@ -146,7 +146,7 @@ class TestFix7DisposalDateRequired:
 
         # 验证凭证日期正确
         move = db.query(AccountMove).filter(
-            AccountMove.source_model == "fixed_asset_disposal",
+            AccountMove.source_type == "fixed_asset_disposal",
             AccountMove.source_id == asset.id,
         ).first()
         assert move is not None
@@ -179,9 +179,9 @@ class TestFix8InventoryAdjustmentAccount:
         handler.handle(cmd, db)
         db.flush()
 
-        # 查找调整凭证（source_model=inventory_adjustment）
+        # 查找调整凭证（source_type=inventory_adjustment）
         moves = db.query(AccountMove).filter(
-            AccountMove.source_model == "inventory_adjustment",
+            AccountMove.source_type == "inventory_adjustment",
         ).all()
         assert len(moves) == 1
         move = moves[0]
@@ -207,7 +207,7 @@ class TestFix8InventoryAdjustmentAccount:
         db.flush()
 
         moves = db.query(AccountMove).filter(
-            AccountMove.source_model == "inventory_adjustment",
+            AccountMove.source_type == "inventory_adjustment",
         ).all()
         assert len(moves) == 1
         move = moves[0]

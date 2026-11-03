@@ -77,7 +77,7 @@ def _adjust(db, quantity: int, approved: bool = False):
 
 def _latest_adj_id(db):
     move = db.query(AccountMove).filter(
-        AccountMove.source_model == "inventory_adjustment",
+        AccountMove.source_type == "inventory_adjustment",
         AccountMove.is_reversal == False,
     ).order_by(AccountMove.id.desc()).first()
     return move.source_id
@@ -255,7 +255,7 @@ class TestReverseAfterApproval:
         ), db)
         db.flush()
         reversal_count = db.query(AccountMove).filter(
-            AccountMove.source_model == "inventory_adjustment",
+            AccountMove.source_type == "inventory_adjustment",
             AccountMove.source_id == adj_id,
             AccountMove.is_reversal == True,
         ).count()
@@ -267,7 +267,7 @@ class TestReverseAfterApproval:
         assert exc.value.code == ErrorCode.VALIDATION_ERROR
         assert "已冲红" in str(exc.value.data)
         assert db.query(AccountMove).filter(
-            AccountMove.source_model == "inventory_adjustment",
+            AccountMove.source_type == "inventory_adjustment",
             AccountMove.source_id == adj_id,
             AccountMove.is_reversal == True,
         ).count() == reversal_count

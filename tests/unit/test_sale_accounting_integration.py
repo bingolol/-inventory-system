@@ -102,7 +102,7 @@ class TestSaleCreateTriggersAccounting:
         ).first()
 
         moves = db.query(AccountMove).filter(
-            AccountMove.source_model == "sale_order",
+            AccountMove.source_type == "sale_order",
             AccountMove.source_id == order.id,
         ).all()
         assert len(moves) == 1, "创建销售单后应生成 1 条会计凭证"

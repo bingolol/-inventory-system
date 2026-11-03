@@ -97,9 +97,9 @@ def _setup_issue(db, quantity=10):
     return product, project
 
 
-def _voucher_rows(db, source_model, source_id):
+def _voucher_rows(db, source_type, source_id):
     move = db.query(AccountMove).filter_by(
-        source_model=source_model, source_id=source_id).one()
+        source_type=source_type, source_id=source_id).one()
     rows = (
         db.query(LedgerAccount.code, AccountMoveLine.debit_l2, AccountMoveLine.credit_l2)
         .join(AccountMoveLine, AccountMoveLine.ledger_account_id == LedgerAccount.id)
@@ -364,7 +364,7 @@ def test_repeated_source_returns_collected_error_without_double_posting(db):
     db.rollback()
     assert db.query(ProjectCostEntry).count() == 1
     assert db.query(AccountMove).filter_by(
-        source_model=EntityType.PROJECT_COST_ENTRY.value).count() == 1
+        source_type=EntityType.PROJECT_COST_ENTRY.value).count() == 1
 
 
 # ── #165 幂等键：HTTP/命令重发不产生第二张归集行、第二次出库、第二次过账 ──
@@ -390,7 +390,7 @@ def test_issue_idempotency_key_replays_without_second_outbound(db):
     assert db.query(StockMove).filter(
         StockMove.source_type == EntityType.PROJECT_ISSUE.value).count() == 1
     assert db.query(AccountMove).filter_by(
-        source_model=EntityType.PROJECT_ISSUE.value).count() == 1
+        source_type=EntityType.PROJECT_ISSUE.value).count() == 1
 
     inventory = db.query(Inventory).filter(Inventory.product_id == product.id).one()
     assert inventory.quantity_l4 == Decimal("7")
@@ -412,7 +412,7 @@ def test_cost_entry_idempotency_key_replays_without_double_posting(db):
     assert second["data"]["idempotent_replay"] is True
     assert db.query(ProjectCostEntry).count() == 1
     assert db.query(AccountMove).filter_by(
-        source_model=EntityType.PROJECT_COST_ENTRY.value).count() == 1
+        source_type=EntityType.PROJECT_COST_ENTRY.value).count() == 1
 
 
 def test_blank_idempotency_key_is_not_treated_as_duplicate(db):

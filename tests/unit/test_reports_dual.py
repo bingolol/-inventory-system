@@ -47,7 +47,7 @@ def both_db():
     db.flush()
     # 总账：222103 贷方 1300（增值税）
     m = AccountMove(ledger_id=ledger.id, move_type="entry", date_l1=datetime(2025, 6, 15).date(),
-                    source_model="sale", source_id=1, name="SALE-001")
+                    source_type="sale", source_id=1, name="SALE-001")
     db.add(m); db.flush()
     db.add_all([
         AccountMoveLine(move_id=m.id, ledger_account_id=la["1001"].id, debit_l2=Decimal("11300"), credit_l2=Decimal("0")),

@@ -134,13 +134,13 @@ def _bank_account(client, opening="5000.00"):
     return bank_id
 
 
-def _receivable_line(db, source_model, source_id):
+def _receivable_line(db, source_type, source_id):
     return db.query(AccountMoveLine).join(
         AccountMove, AccountMove.id == AccountMoveLine.move_id,
     ).join(
         LedgerAccount, LedgerAccount.id == AccountMoveLine.ledger_account_id,
     ).filter(
-        AccountMove.source_model == source_model,
+        AccountMove.source_type == source_type,
         AccountMove.source_id == source_id,
         AccountMove.is_reversal == False,
         LedgerAccount.code.in_(("1122", "2202")),
@@ -826,13 +826,13 @@ class TestLinkedDocumentIsolation:
                                    bank_account_id=bank)
 
         ledger_id = db.query(AccountMove.ledger_id).filter(
-            AccountMove.source_model == "payment",
+            AccountMove.source_type == "payment",
             AccountMove.source_id == settled_payment,
             AccountMove.is_reversal == False,
         ).scalar()
         historical = Payment(
             account_id=1, payment_type="purchase",
-            related_entity_type="purchase_order", related_entity_id=older,
+            source_type="purchase_order", source_id=older,
             amount_l1=Decimal("101.00"), payment_method="company",
             payment_date_l1=datetime(2026, 5, 20),
             description="虚构历史未结付款",
@@ -910,7 +910,7 @@ def _book_snapshot(db):
 def _make_historic_unreconciled(db, receipt_id):
     """新收款会被引擎立即自动核销；测试先撤销核销，构造草稿历史收款状态。"""
     move = db.query(AccountMove).filter_by(
-        source_model="receipt", source_id=receipt_id, is_reversal=False,
+        source_type="receipt", source_id=receipt_id, is_reversal=False,
     ).one()
     ReceivableEngine(db).unreconcile_move(move.ledger_id, move.id)
     db.commit()
@@ -1003,14 +1003,14 @@ class TestReconciliationApplyApi:
         sale_line = db.query(AccountMoveLine).join(AccountMove).join(
             LedgerAccount, LedgerAccount.id == AccountMoveLine.ledger_account_id,
         ).filter(
-            AccountMove.source_model == "sale_order",
+            AccountMove.source_type == "sale_order",
             AccountMove.source_id == sale_id,
             LedgerAccount.code == "1122",
         ).one()
         receipt_line = db.query(AccountMoveLine).join(AccountMove).join(
             LedgerAccount, LedgerAccount.id == AccountMoveLine.ledger_account_id,
         ).filter(
-            AccountMove.source_model == "receipt",
+            AccountMove.source_type == "receipt",
             AccountMove.source_id == receipt_id,
             LedgerAccount.code == "1122",
         ).one()

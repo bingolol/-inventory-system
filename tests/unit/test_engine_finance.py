@@ -89,7 +89,7 @@ class TestRecordPurchase:
         db.flush()
 
         moves = db.query(AccountMove).filter(
-            AccountMove.source_model == "purchase_order",
+            AccountMove.source_type == "purchase_order",
             AccountMove.source_id == po.id,
         ).all()
         assert len(moves) == 1
@@ -138,7 +138,7 @@ class TestRecordPurchase:
         db.flush()
 
         count = db.query(AccountMove).filter(
-            AccountMove.source_model == "purchase_order",
+            AccountMove.source_type == "purchase_order",
             AccountMove.source_id == po.id,
         ).count()
         assert count == 1
@@ -169,7 +169,7 @@ class TestRecordSale:
         db.flush()
 
         moves = db.query(AccountMove).filter(
-            AccountMove.source_model == "sale_order",
+            AccountMove.source_type == "sale_order",
             AccountMove.source_id == so.id,
         ).all()
         assert len(moves) == 1
@@ -220,14 +220,14 @@ class TestReverse:
         db.flush()
 
         reversals = db.query(AccountMove).filter(
-            AccountMove.source_model == "purchase_order",
+            AccountMove.source_type == "purchase_order",
             AccountMove.source_id == po.id,
             AccountMove.is_reversal == True,
         ).all()
         assert len(reversals) == 1
 
         original = db.query(AccountMove).filter(
-            AccountMove.source_model == "purchase_order",
+            AccountMove.source_type == "purchase_order",
             AccountMove.source_id == po.id,
             AccountMove.is_reversal == False,
         ).first()
@@ -268,7 +268,7 @@ class TestReverse:
         db.flush()
 
         reversals = db.query(AccountMove).filter(
-            AccountMove.source_model == "sale_order",
+            AccountMove.source_type == "sale_order",
             AccountMove.source_id == so.id,
             AccountMove.is_reversal == True,
         ).all()

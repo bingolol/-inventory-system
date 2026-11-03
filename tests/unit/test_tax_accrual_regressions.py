@@ -203,7 +203,7 @@ class TestFix4SmallScaleExemption:
         # 验证减免凭证存在（H-5 修复：原两层 if 使断言可能空转通过、零校验）
         exemption_moves = db.query(AccountMove).filter(
             AccountMove.ledger_id == ledger.id,
-            AccountMove.source_model == "vat_exemption",
+            AccountMove.source_type == "vat_exemption",
         ).all()
         assert exemption_moves, "季度末应产生减免结转凭证（vat_exemption）"
         lines_map = {}

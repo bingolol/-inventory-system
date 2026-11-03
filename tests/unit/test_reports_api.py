@@ -51,7 +51,7 @@ def api_test_db():
     # 实收资本
     mv = AccountMove(ledger_id=ledger.id, move_type="entry",
                      date_l1=datetime(2025, 1, 10).date(),
-                     source_model="opening", source_id=0, name="INIT-001")
+                     source_type="opening", source_id=0, name="INIT-001")
     db.add(mv); db.flush()
     db.add_all([
         AccountMoveLine(move_id=mv.id, ledger_account_id=la["1002"].id,
@@ -63,7 +63,7 @@ def api_test_db():
     # 收入
     m1 = AccountMove(ledger_id=ledger.id, move_type="entry",
                      date_l1=datetime(2025, 6, 15).date(),
-                     source_model="sale", source_id=1, name="SALE-001")
+                     source_type="sale", source_id=1, name="SALE-001")
     db.add(m1); db.flush()
     db.add_all([
         AccountMoveLine(move_id=m1.id, ledger_account_id=la["1122"].id,
@@ -77,7 +77,7 @@ def api_test_db():
     # 结转
     m2 = AccountMove(ledger_id=ledger.id, move_type="entry",
                      date_l1=datetime(2025, 6, 30).date(),
-                     source_model="period_close", source_id=0, name="CLOSE-06")
+                     source_type="period_close", source_id=0, name="CLOSE-06")
     db.add(m2); db.flush()
     db.add_all([
         AccountMoveLine(move_id=m2.id, ledger_account_id=la["6001"].id,

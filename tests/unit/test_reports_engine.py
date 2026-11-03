@@ -59,7 +59,7 @@ def is_test_db():
     # 收入：6001 贷方 1000
     m1 = AccountMove(ledger_id=ledger.id, move_type="entry",
                      date_l1=datetime(2025, 6, 15).date(),
-                     source_model="sale", source_id=1, name="SALE-001")
+                     source_type="sale", source_id=1, name="SALE-001")
     db.add(m1)
     db.flush()
     db.add_all([
@@ -72,7 +72,7 @@ def is_test_db():
     # 费用：6601 借方 200
     m2 = AccountMove(ledger_id=ledger.id, move_type="entry",
                      date_l1=datetime(2025, 6, 20).date(),
-                     source_model="expense", source_id=1, name="EXP-001")
+                     source_type="expense", source_id=1, name="EXP-001")
     db.add(m2)
     db.flush()
     db.add_all([
@@ -85,7 +85,7 @@ def is_test_db():
     # 期间结转（应被 pnl 排除）
     m3 = AccountMove(ledger_id=ledger.id, move_type="entry",
                      date_l1=datetime(2025, 6, 30).date(),
-                     source_model="period_close", source_id=0, name="CLOSE-06")
+                     source_type="period_close", source_id=0, name="CLOSE-06")
     db.add(m3)
     db.flush()
     db.add_all([

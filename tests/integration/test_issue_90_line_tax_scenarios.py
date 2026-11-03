@@ -62,7 +62,7 @@ def _line(product_id, quantity, unit_price, tax_rate, tax_amount, amount_with_ta
 
 def _order_amounts(db, order_id):
     move = db.query(AccountMove).filter(
-        AccountMove.source_model == 'purchase_order',
+        AccountMove.source_type == 'purchase_order',
         AccountMove.source_id == order_id,
         AccountMove.is_reversal == False,  # noqa: E712 — SQL 比较
     ).order_by(AccountMove.id.desc()).first()
@@ -314,7 +314,7 @@ def test_scenario5_red_line_keeps_own_tax_and_cascades_original_cost(client, db)
         Decimal('-100.00'), Decimal('-13.00'), Decimal('-113.00'))
 
     move = db.query(AccountMove).filter(
-        AccountMove.source_model == 'purchase_return',
+        AccountMove.source_type == 'purchase_return',
         AccountMove.source_id == red_id,
     ).one()
     rows = db.query(LedgerAccount.code, AccountMoveLine.debit_l2,

@@ -46,11 +46,11 @@ def _declare(db, version):
             submitted_on=date(2026, 10, 23), note='用户表示已报送，尚无回执')), db)
 
 
-def _move(db, name, source_model, source_id=None, reverse_of=None, move_date=date(2026, 9, 30),
+def _move(db, name, source_type, source_id=None, reverse_of=None, move_date=date(2026, 9, 30),
           state='posted'):
     ledger = db.query(Ledger).filter(Ledger.code == 'test').one()
     move = AccountMove(ledger_id=ledger.id, name=name, move_type='manual',
-        date_l1=move_date, state=state, source_model=source_model, source_id=source_id,
+        date_l1=move_date, state=state, source_type=source_type, source_id=source_id,
         amount_total_l2=Decimal('100.00'), is_reversal=reverse_of is not None,
         reversed_entry_id=reverse_of)
     db.add(move)
@@ -92,8 +92,8 @@ def test_posted_uses_unreversed_tax_moves_and_payment_only_for_tax(db, version):
     _vat_due(db)
     assert _summary(db, version)['posted_status'] == 'pending'
 
-    payment = Payment(account_id=1, payment_type='tax', related_entity_type='tax_payable',
-        related_entity_id=0, amount_l1=Decimal('100.00'), payment_date_l1=datetime(2026, 9, 30),
+    payment = Payment(account_id=1, payment_type='tax', source_type='tax_payable',
+        source_id=0, amount_l1=Decimal('100.00'), payment_date_l1=datetime(2026, 9, 30),
         tax_type='income_tax', tax_period='2026-Q3')
     db.add(payment)
     db.flush()
@@ -121,8 +121,8 @@ def test_draft_tax_move_is_not_posted(db, version):
 
 def test_non_tax_payment_move_does_not_count_as_posted(db, version):
     _vat_due(db)
-    expense = Payment(account_id=1, payment_type='expense', related_entity_type='expense',
-        related_entity_id=0, amount_l1=Decimal('50.00'), payment_date_l1=datetime(2026, 9, 30))
+    expense = Payment(account_id=1, payment_type='expense', source_type='expense',
+        source_id=0, amount_l1=Decimal('50.00'), payment_date_l1=datetime(2026, 9, 30))
     db.add(expense)
     db.flush()
     _move(db, '记-费用付款', 'payment', expense.id)
@@ -174,8 +174,8 @@ def test_archive_date_cannot_precede_period_end(db, version):
 
 def test_tax_payment_after_period_end_is_attributed_by_tax_period(db, version):
     _vat_due(db)
-    payment = Payment(account_id=1, payment_type='tax', related_entity_type='tax_payable',
-        related_entity_id=0, amount_l1=Decimal('100.00'), payment_date_l1=datetime(2026, 10, 15),
+    payment = Payment(account_id=1, payment_type='tax', source_type='tax_payable',
+        source_id=0, amount_l1=Decimal('100.00'), payment_date_l1=datetime(2026, 10, 15),
         tax_type='vat', tax_period='2026-Q3')
     db.add(payment)
     db.flush()
