@@ -30,7 +30,6 @@ import re
 import stat
 import subprocess
 import sys
-import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -39,6 +38,11 @@ if str(ROOT) not in sys.path:
 BACKEND = ROOT / "backend"
 if str(BACKEND) not in sys.path:
     sys.path.insert(0, str(BACKEND))
+# ruff 门禁的实现与合并冒烟共用一份（#227）：两处各写一遍就会两套口径。
+SCRIPTS = ROOT / "scripts"
+if str(SCRIPTS) not in sys.path:
+    sys.path.insert(0, str(SCRIPTS))
+from ruff_gate import RUFF_EXCLUDED_PARTS, in_ruff_scope, run_ruff
 
 HOOK_MARKER = "# inventory-system pre-commit check"
 MAX_SECRET_SCAN_BYTES = 1_000_000
@@ -304,67 +308,9 @@ def check_diff(staged: bool) -> tuple[bool, str]:
     return ok, "\n".join(output)
 
 
-#: 提交钩子里 ruff 的选择集。语法错不用显式选：ruff 的 invalid-syntax 诊断与
-#: --select 无关（#226 实测 `--select F821` 同样报出"两条语句压成一行"）。
-_RUFF_SELECT = "F821,F811"
-_RUFF_TIMEOUT_SECONDS = 60
-_RUFF_SCOPES = ("backend/", "tests/", "scripts/", "mcp_server/")
-#: 归档脚本与并行会话工作树副本不进门禁，理由见 ruff.toml 的同名排除项。
-#: 这里再传一次是因为本步骤把待提交内容落到临时目录检查，配置里的相对排除项
-#: 对镜像路径不生效；两边名单由用例 test_exclusion_lists_do_not_drift 钉住一致。
-_RUFF_EXCLUDED_PARTS = (".qoder", "**/ARCHIVE")
-_RUFF_FIX_HINT = (
-    "  修法：invalid-syntax=同行塞了两条语句或括号未闭合，改完先 "
-    "python -m py_compile <文件>；F821=名字没定义，通常是漏 import 或删代码时"
-    "把定义一起带走；F811=同名重复定义把前一个遮住了。"
-)
-
-
-def _in_ruff_scope(path: str) -> bool:
-    return path.endswith(".py") and path.startswith(_RUFF_SCOPES)
-
-
-def run_ruff(files: dict[str, bytes], config: Path) -> tuple[bool, str]:
-    """把待检查内容落到临时目录，用仓库那份 ruff 配置检查。
-
-    临时目录当 cwd，ruff 输出即仓库相对路径，配置里的排除项（**/ARCHIVE 等）
-    按同一相对形状命中；不在真实工作树里动手，钩子不该碰别人未提交的内容。
-    """
-    if not files:
-        return True, ""
-    with tempfile.TemporaryDirectory(prefix="inventory-ruff-") as tmp:
-        staging = Path(tmp)
-        for rel, data in files.items():
-            target = staging / rel
-            target.parent.mkdir(parents=True, exist_ok=True)
-            target.write_bytes(data)
-        exclusions = [item for part in _RUFF_EXCLUDED_PARTS for item in ("--extend-exclude", part)]
-        # --force-exclude 是必需的：ruff 默认不对命令行显式传入的文件应用排除规则，
-        # 少了它 ARCHIVE 与 .qoder 副本照样被拦（#226 实测）。
-        command = ["ruff", "check", "--no-cache", "--force-exclude",
-                   "--output-format", "concise",
-                   "--select", _RUFF_SELECT, *exclusions]
-        if config.is_file():
-            command += ["--config", str(config)]
-        # 配置缺失时不传 --config：ruff 对不存在的路径直接报错退出。选择集与排除项
-        # 已由本脚本显式传入，少的只是 per-file-ignores 那层，检查强度不降（用例钉住）。
-        command += sorted(files)
-        try:
-            result = subprocess.run(command, cwd=staging, capture_output=True,
-                                    text=True, timeout=_RUFF_TIMEOUT_SECONDS)
-        except FileNotFoundError:
-            return False, ("ruff 不可用：本步骤与后端启动守卫、合并冒烟共用它。"
-                           "先 pip install ruff 再提交，不要用 --no-verify 绕过。")
-        except subprocess.TimeoutExpired:
-            return False, f"ruff 检查超过 {_RUFF_TIMEOUT_SECONDS} 秒，按失败处理。"
-        if result.returncode == 0:
-            return True, ""
-        return False, (result.stdout or result.stderr).strip() + "\n" + _RUFF_FIX_HINT
-
-
 def check_ruff(paths: list[str], staged: bool) -> tuple[bool, str]:
-    """本次改动的 Python 必须能解析，且没有未定义或被遮蔽的名字。"""
-    targets = [path for path in paths if _in_ruff_scope(path)]
+    """本次改动的 Python 必须能解析，且没有未定义或被遮蔽的名字（实现见 ruff_gate）。"""
+    targets = [path for path in paths if in_ruff_scope(path)]
     if not targets:
         return True, ""
     try:
