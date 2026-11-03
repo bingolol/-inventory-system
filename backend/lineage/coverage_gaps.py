@@ -30,9 +30,10 @@ backend/data/ 不进桌面版产物；#36 走 YAML 不出事是因为它是种�
    外部录入数（L1），#209 已把误标 L2 的列名改为 ``_l1`` 并以 @writes/@reads 接进
    血缘声明，不在本清单。
 2. ``CashFlowTransaction.flow_category_l2`` / ``BankTransaction.flow_category_l2``：
-   全仓没有产出 FlowCategory 的分类函数，值来自 5 处硬编码 ``"operating"`` +
-   1 处 ``"investing"`` + 列默认值。结论＝不改名，属 G-40「硬编码业务默认值」射程，
-   另交需求方拍（证据清单见 #206 评论）。
+   分类由引擎按业务事实派生（#216）：唯一判定入口 ``enums.derive_flow_category``
+   （FlowBusinessKind 业务事实类型 → 分类映射），列默认值已删，调用点分类字面量
+   已烧尽并由 AST 守卫用例拦截复发。两列保持 @writes（派生输入 business_kind 是
+   调用方归集的业务事实，非本表 _lN 后缀列，@derives 的 from_fields 判据挂不上）。
 """
 from __future__ import annotations
 

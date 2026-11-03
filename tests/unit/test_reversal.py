@@ -90,15 +90,16 @@ class TestReverseReceipts:
 
     def test_reversal_inherits_financing_category(self, db):
         """#216：原流水是筹资类时冲红行继承 financing，证明继承不是恒兜底 operating"""
+        account_id = 1
         db.add(models.Account(id=1, name="测试账本", type="company", code="test", taxpayer_type_l3="small_scale"))
-        db.add(models.BankAccount(id=1, account_id=1, bank_name="测试银行", account_number="123456", balance_l4=Decimal("50000")))
-        db.add(models.Receipt(id=1, account_id=1, receipt_type="other", source_type="other", source_id=1, amount_l1=Decimal("50000"), receipt_method="company", receipt_date_l1=datetime(2026, 1, 16), bank_account_id=1, bank_transaction_id=1))
-        db.add(models.BankTransaction(id=1, account_id=1, bank_account_id=1, transaction_type="inflow", amount_l1=Decimal("50000"), balance_after_l4=Decimal("50000"), transaction_date_l1=datetime(2026, 1, 16), description="借款流入", source_type="receipt", source_id=1, flow_category_l2="financing"))
+        db.add(models.BankAccount(id=1, account_id=account_id, bank_name="测试银行", account_number="123456", balance_l4=Decimal("50000")))
+        db.add(models.Receipt(id=1, account_id=account_id, receipt_type="other", source_type="other", source_id=1, amount_l1=Decimal("50000"), receipt_method="company", receipt_date_l1=datetime(2026, 1, 16), bank_account_id=1, bank_transaction_id=1))
+        db.add(models.BankTransaction(id=1, account_id=account_id, bank_account_id=1, transaction_type="inflow", amount_l1=Decimal("50000"), balance_after_l4=Decimal("50000"), transaction_date_l1=datetime(2026, 1, 16), description="借款流入", source_type="receipt", source_id=1, flow_category_l2="financing"))
         db.flush()
 
-        reverse_single_receipt(db, 1, 1)
+        reverse_single_receipt(db, account_id, 1)
         reversal = db.query(models.BankTransaction).filter(
-            models.BankTransaction.account_id == 1,
+            models.BankTransaction.account_id == account_id,
             models.BankTransaction.source_type == "receipt",
             models.BankTransaction.transaction_type == "outflow",
         ).first()
