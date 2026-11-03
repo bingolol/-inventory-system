@@ -26,7 +26,7 @@ from finance_integration import (
     resolve_payment_debit_account,
 )
 from image_utils import delete_old_image
-from lineage import writes, TIER_L1, TIER_L2
+from lineage import writes
 from models import Account, BankAccount, Expense, FixedAsset, Invoice, Payment, PurchaseOrder, Receipt, SaleOrder
 from models_finance import AccountMove, SurchargeDeclaration, VATDeclaration
 from operation_result import EntityType, OperationResult, OperationType
@@ -53,8 +53,8 @@ class CreateExpense(Command):
 
 @register(CreateExpense)
 class CreateExpenseHandler(CommandHandler):
-    @writes("Expense.amount_l1", tier=TIER_L1, source="external")
-    @writes("Expense.expense_date_l1", tier=TIER_L1, source="external")
+    @writes(Expense.amount_l1)
+    @writes(Expense.expense_date_l1)
     def handle(self, cmd: CreateExpense, db: Any) -> Any:
         account_id = cmd.account_id
         expense = cmd.expense
@@ -737,11 +737,9 @@ def _expense_allocation_plan(db: Any, account_id: int, data: PaymentCreate):
 
 @register(CreatePayment)
 class CreatePaymentHandler(CommandHandler):
-    @writes("Payment.amount_l1", tier=TIER_L1, source="external")
-    @writes("Payment.withholding_tax_amount_l1", tier=TIER_L1, source="external")
-    @writes("Payment.payment_date_l1", tier=TIER_L1, source="external")
-    @writes("Payment.tax_type", tier=TIER_L1, source="external")
-    @writes("Payment.tax_period", tier=TIER_L1, source="external")
+    @writes(Payment.amount_l1)
+    @writes(Payment.withholding_tax_amount_l1)
+    @writes(Payment.payment_date_l1)
     def handle(self, cmd: CreatePayment, db: Any) -> Any:
         account_id = cmd.account_id
         data = cmd.data
@@ -1114,8 +1112,8 @@ class CreateReceipt(Command):
 
 @register(CreateReceipt)
 class CreateReceiptHandler(CommandHandler):
-    @writes("Receipt.amount_l1", tier=TIER_L1, source="external")
-    @writes("Receipt.receipt_date_l1", tier=TIER_L1, source="external")
+    @writes(Receipt.amount_l1)
+    @writes(Receipt.receipt_date_l1)
     def handle(self, cmd: CreateReceipt, db: Any) -> Any:
         account_id = cmd.account_id
         data = cmd.data

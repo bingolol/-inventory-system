@@ -11,7 +11,8 @@ import models, schemas
 
 from .base import get_or_create_inventory
 from errors import BusinessError, ErrorCode
-from lineage import reads, TIER_L1, TIER_L3, TIER_L4
+from lineage import reads
+from models import Product, StockMove
 
 logger = logging.getLogger("inventory")
 
@@ -40,9 +41,9 @@ def get_product(db: Session, account_id: int, product_id: int):
     return p
 
 
-@reads("Product.track_inventory_l3", tier=TIER_L3, source="policy")
-@reads("Product.min_stock_l3", tier=TIER_L3, source="policy")
-@reads("StockMove.quantity_l1", tier=TIER_L1, source="external")
+@reads(Product.track_inventory_l3)
+@reads(Product.min_stock_l3)
+@reads(StockMove.quantity_l1)
 def list_inventory(db: Session, account_id: int, skip: int = 0, limit: int = 100, alert_only: bool = False, search: str = None, category: str = None):
     stock_subq = db.query(
         models.StockMove.product_id,
@@ -76,9 +77,9 @@ def list_inventory(db: Session, account_id: int, skip: int = 0, limit: int = 100
     return total, items
 
 
-@reads("Product.track_inventory_l3", tier=TIER_L3, source="policy")
-@reads("Product.min_stock_l3", tier=TIER_L3, source="policy")
-@reads("StockMove.quantity_l1", tier=TIER_L1, source="external")
+@reads(Product.track_inventory_l3)
+@reads(Product.min_stock_l3)
+@reads(StockMove.quantity_l1)
 def get_stock_alerts(db: Session, account_id: int):
     stock_subq = db.query(
         models.StockMove.product_id,

@@ -32,11 +32,12 @@ from enums import (
 )
 from errors import BusinessError, ErrorCode, legal_values_text
 from finance_integration import post_journal
-from lineage import reads, writes, TIER_L1, TIER_L2
+from lineage import reads, writes
 from operation_result import EntityType, OperationResult, OperationType
 from schemas.project import ProjectCostEntryCreate, ProjectCreate, ProjectIssueCreate
 from services.business_facts import record_fact
 from utils import Q2, _d
+from models import ProjectCostEntry, StockMove
 
 _SOURCE_LABELS = {
     EntityType.SALE_ORDER.value: "销售单",
@@ -223,7 +224,7 @@ class CreateProjectIssue(Command):
 class CreateProjectIssueHandler(CommandHandler):
     # ProjectCostEntry.amount_l1 的字段后缀固定为 L1（C1 模型口径），领用金额虽取自
     # StockMove.total_cost_l2，但 TS05 不允许把 amount_l1 声明成 L2；此处只声明读取真相源。
-    @reads("StockMove.total_cost_l2", tier=TIER_L2, source="engine")
+    @reads(StockMove.total_cost_l2)
     def handle(self, cmd: CreateProjectIssue, db: Any) -> Any:
         data = cmd.data
         project = _get_project(db, cmd.account_id, data.project_id)
@@ -344,7 +345,7 @@ class CreateProjectCostEntry(Command):
 
 @register(CreateProjectCostEntry)
 class CreateProjectCostEntryHandler(CommandHandler):
-    @writes("ProjectCostEntry.amount_l1", tier=TIER_L1, source="external")
+    @writes(ProjectCostEntry.amount_l1)
     def handle(self, cmd: CreateProjectCostEntry, db: Any) -> Any:
         data = cmd.data
         project = _get_project(db, cmd.account_id, data.project_id)

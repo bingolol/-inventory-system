@@ -16,7 +16,7 @@ from engine_bank import BankEngine
 from enums import PersonalAdvanceStatus
 from errors import BusinessError, ErrorCode
 from finance_integration import post_journal, reverse_journal
-from lineage import writes, TIER_L1, TIER_L4
+from lineage import writes
 from operation_result import EntityType, OperationResult, OperationType
 from schemas import (
     PersonalAdvanceCreate,
@@ -26,6 +26,7 @@ from services.personal_advance_link import link_existing_payment
 from services.payable_status import recalculate_payment_status
 from utils import _d, Q2
 from account_codes import ACCOUNTS_PAYABLE, TAX_LATE_FEE_EXPENSE
+from models import PersonalAdvance, PersonalAdvanceRepayment
 
 
 def _compute_status(amount: Decimal, paid: Decimal) -> str:
@@ -52,9 +53,9 @@ class CreatePersonalAdvance(Command):
 
 @register(CreatePersonalAdvance)
 class CreatePersonalAdvanceHandler(CommandHandler):
-    @writes("PersonalAdvance.amount_l1", tier=TIER_L1, source="external")
-    @writes("PersonalAdvance.advance_date_l1", tier=TIER_L1, source="external")
-    @writes("PersonalAdvance.paid_amount_l4", tier=TIER_L4, source="engine")
+    @writes(PersonalAdvance.amount_l1)
+    @writes(PersonalAdvance.advance_date_l1)
+    @writes(PersonalAdvance.paid_amount_l4)
     def handle(self, cmd: CreatePersonalAdvance, db: Any) -> Any:
         from crud.personal_advances import generate_advance_no
 
@@ -229,9 +230,9 @@ class RepayPersonalAdvance(Command):
 
 @register(RepayPersonalAdvance)
 class RepayPersonalAdvanceHandler(CommandHandler):
-    @writes("PersonalAdvanceRepayment.amount_l1", tier=TIER_L1, source="external")
-    @writes("PersonalAdvanceRepayment.repayment_date_l1", tier=TIER_L1, source="external")
-    @writes("PersonalAdvance.paid_amount_l4", tier=TIER_L4, source="engine")
+    @writes(PersonalAdvanceRepayment.amount_l1)
+    @writes(PersonalAdvanceRepayment.repayment_date_l1)
+    @writes(PersonalAdvance.paid_amount_l4)
     def handle(self, cmd: RepayPersonalAdvance, db: Any) -> Any:
         from schemas import PersonalAdvanceOut, PersonalAdvanceRepaymentOut
 
@@ -358,7 +359,6 @@ class ReversePersonalAdvance(Command):
 
 @register(ReversePersonalAdvance)
 class ReversePersonalAdvanceHandler(CommandHandler):
-    @writes("PersonalAdvance.is_reversed", tier=TIER_L1, source="external")
     def handle(self, cmd: ReversePersonalAdvance, db: Any) -> Any:
         from schemas import PersonalAdvanceOut
 
@@ -478,8 +478,7 @@ class ReversePersonalAdvanceRepayment(Command):
 
 @register(ReversePersonalAdvanceRepayment)
 class ReversePersonalAdvanceRepaymentHandler(CommandHandler):
-    @writes("PersonalAdvanceRepayment.is_reversed", tier=TIER_L1, source="external")
-    @writes("PersonalAdvance.paid_amount_l4", tier=TIER_L4, source="engine")
+    @writes(PersonalAdvance.paid_amount_l4)
     def handle(self, cmd: ReversePersonalAdvanceRepayment, db: Any) -> Any:
         from schemas import PersonalAdvanceOut
 

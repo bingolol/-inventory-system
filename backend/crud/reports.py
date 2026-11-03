@@ -8,13 +8,14 @@ import models, schemas
 from enums import OrderStatus
 from utils import _d
 from .products import get_stock_alerts
-from lineage import reads, TIER_L1, TIER_L2
+from lineage import reads
+from models import PurchaseOrder, SaleOrder, StockMove
 
 
-@reads("StockMove.quantity_l1", tier=TIER_L1, source="external")
-@reads("StockMove.total_cost_l2", tier=TIER_L2, source="engine")
-@reads("PurchaseOrder.total_price_l1", tier=TIER_L1, source="external")
-@reads("SaleOrder.total_price_l1", tier=TIER_L1, source="external")
+@reads(StockMove.quantity_l1)
+@reads(StockMove.total_cost_l2)
+@reads(PurchaseOrder.total_price_l1)
+@reads(SaleOrder.total_price_l1)
 def get_overview(db: Session, account_id: int):
     total_products = db.query(models.Product).filter(models.Product.account_id == account_id).count()
 
@@ -72,7 +73,7 @@ def get_overview(db: Session, account_id: int):
     )
 
 
-@reads("PurchaseOrder.purchase_date_l1", tier=TIER_L1, source="external")
+@reads(PurchaseOrder.purchase_date_l1)
 def get_purchase_report(db: Session, account_id: int, start_date: str = None, end_date: str = None):
     q = db.query(models.PurchaseOrder).filter(
         models.PurchaseOrder.account_id == account_id,
@@ -85,7 +86,7 @@ def get_purchase_report(db: Session, account_id: int, start_date: str = None, en
     return q.order_by(models.PurchaseOrder.purchase_date_l1.desc()).all()
 
 
-@reads("SaleOrder.sale_date_l1", tier=TIER_L1, source="external")
+@reads(SaleOrder.sale_date_l1)
 def get_sale_report(db: Session, account_id: int, start_date: str = None, end_date: str = None):
     q = db.query(models.SaleOrder).filter(
         models.SaleOrder.account_id == account_id,
@@ -98,8 +99,8 @@ def get_sale_report(db: Session, account_id: int, start_date: str = None, end_da
     return q.order_by(models.SaleOrder.sale_date_l1.desc()).all()
 
 
-@reads("PurchaseOrder.total_price_l1", tier=TIER_L1, source="external")
-@reads("SaleOrder.total_price_l1", tier=TIER_L1, source="external")
+@reads(PurchaseOrder.total_price_l1)
+@reads(SaleOrder.total_price_l1)
 def get_trend(db: Session, account_id: int, days: int = 7):
     today = date.today()
     result = []

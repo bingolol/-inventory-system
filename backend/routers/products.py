@@ -8,15 +8,16 @@ import schemas, crud
 from commands import dispatch, CreateProduct, UpdateProduct, DeleteProduct, AdjustInventory
 from uow import unit_of_work
 from errors import BusinessError, ErrorCode
-from lineage import reads, TIER_L3
+from lineage import reads
 from operation_result import OperationResult, EntityType, OperationType
+from models import Product
 
 router = APIRouter()
 
 
 @router.get("")
-@reads("Product.purchase_price_l3", tier=TIER_L3, source="policy")
-@reads("Product.sale_price_l3", tier=TIER_L3, source="policy")
+@reads(Product.purchase_price_l3)
+@reads(Product.sale_price_l3)
 def list_products(pag: Pagination = Depends(), search: str = None, sku: str = None, category: str = None, account_id: int = Depends(get_account_id), db: Session = Depends(get_db)):
     total, items = crud.list_products(db, account_id, skip=pag.skip, limit=pag.limit, search=search, sku=sku, category=category)
     result = []

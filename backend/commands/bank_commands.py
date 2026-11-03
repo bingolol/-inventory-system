@@ -14,7 +14,7 @@ from crud.base import log_op
 from engine_bank import BankEngine
 from errors import BusinessError, ErrorCode, NO_BANK_ACCOUNT_MSG
 from finance_integration import post_bank_fee_journal
-from lineage import writes, TIER_L1, TIER_L4
+from lineage import writes
 from models import BankAccount, BankTransaction
 from operation_result import EntityType, OperationResult, OperationType
 from schemas.bank import (
@@ -38,9 +38,7 @@ class CreateBankAccount(Command):
 
 @register(CreateBankAccount)
 class CreateBankAccountHandler(CommandHandler):
-    @writes("BankAccount.bank_name", tier=TIER_L1, source="external")
-    @writes("BankAccount.account_number", tier=TIER_L1, source="external")
-    @writes("BankAccount.balance_l4", tier=TIER_L4, source="engine")
+    @writes(BankAccount.balance_l4)
     def handle(self, cmd: CreateBankAccount, db: Any) -> Any:
         import models as _models
 
@@ -85,9 +83,6 @@ class UpdateBankAccount(Command):
 
 @register(UpdateBankAccount)
 class UpdateBankAccountHandler(CommandHandler):
-    @writes("BankAccount.bank_name", tier=TIER_L1, source="external")
-    @writes("BankAccount.account_number", tier=TIER_L1, source="external")
-    @writes("BankAccount.description", tier=TIER_L1, source="external")
     def handle(self, cmd: UpdateBankAccount, db: Any) -> Any:
         data = cmd.data
         bank_account = db.query(BankAccount).filter(

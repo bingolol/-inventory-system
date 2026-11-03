@@ -7,7 +7,7 @@ from sqlalchemy.orm import Session
 import models
 from enums import FlowCategory
 from utils import _d, Q2, end_of_day
-from lineage import reads, TIER_L1, TIER_L2, TIER_L4
+from lineage import reads
 
 from ._snapshot import LedgerSnapshot
 from reports.engine import ReportEngine
@@ -21,8 +21,9 @@ from .cash_flow_classifier import (
 from account_codes import BANK_DEPOSITS, FINANCIAL_EXPENSES
 from operation_result import EntityType
 from source_ref import SourceRef
+from models import BankTransaction, CashFlowTransaction, OpeningBalance
 
-@reads("CashFlowTransaction.flow_category_l2", tier=TIER_L2, source="engine")
+@reads(CashFlowTransaction.flow_category_l2)
 def list_cash_flow_transactions(db: Session, account_id: int, skip: int = 0, limit: int = 100,
                                  start_date: "str | datetime" = None, end_date: "str | datetime" = None,
                                  flow_category: str = None):
@@ -41,10 +42,10 @@ def list_cash_flow_transactions(db: Session, account_id: int, skip: int = 0, lim
     return total, items
 
 
-@reads("OpeningBalance.cash_balance_l1", tier=TIER_L1, source="external")
-@reads("OpeningBalance.bank_balance_l1", tier=TIER_L1, source="external")
-@reads("CashFlowTransaction.amount_l2", tier=TIER_L2, source="engine")
-@reads("BankTransaction.amount_l2", tier=TIER_L2, source="engine")
+@reads(OpeningBalance.cash_balance_l1)
+@reads(OpeningBalance.bank_balance_l1)
+@reads(CashFlowTransaction.amount_l2)
+@reads(BankTransaction.amount_l2)
 def generate_cash_flow_statement(db: Session, account_id: int, start_date: str, end_date: str):
     start_dt = datetime.strptime(start_date, "%Y-%m-%d")
     end_dt = datetime.strptime(end_date, "%Y-%m-%d") + timedelta(days=1) - timedelta(seconds=1)

@@ -10,7 +10,7 @@ from utils import _d, Q2, end_of_day
 from utils.price import MONEY_TOLERANCE
 from errors import BusinessError, ErrorCode
 from models_finance import Ledger, LedgerAccount, AccountMove, AccountMoveLine
-from lineage import reads, TIER_L1, TIER_L2, TIER_L4
+from lineage import reads
 from enums import EXPENSE_CATEGORIES_WITHOUT_TAX_DETAIL
 
 from ._snapshot import LedgerSnapshot
@@ -153,8 +153,8 @@ def _ledger_independent_profit(db: Session, ledger: Ledger, start_dt: datetime, 
     return (revenue - cogs - expenses + non_op_income - non_op_expense).quantize(Q2)
 
 
-@reads("AccountMoveLine.debit_l2", tier=TIER_L2, source="engine")
-@reads("AccountMoveLine.credit_l2", tier=TIER_L2, source="engine")
+@reads(AccountMoveLine.debit_l2)
+@reads(AccountMoveLine.credit_l2)
 def generate_income_statement(db: Session, account_id: int, start_date: str, end_date: str):
     """生成利润表"""
     start_dt = datetime.strptime(start_date, "%Y-%m-%d")

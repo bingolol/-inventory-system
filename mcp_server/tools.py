@@ -26,7 +26,7 @@ from typing import Any
 
 from account_codes import ACCOUNT_NAME_BY_CODE, ADMINISTRATIVE_EXPENSES, TAX_LATE_FEE_EXPENSE
 from errors import BusinessError, ErrorCode, invoice_input_error
-from lineage import reads, TIER_L3
+from lineage import reads
 from enums import (EXPENSE_CATEGORIES, EXPENSE_FUNCTIONAL_CATEGORIES, INVOICE_DIRECTION_VALUES,
                    INVOICE_TYPE_VALUES, PAYMENT_METHOD_VALUES, PERSONAL_ADVANCE_DEBIT_ACCOUNTS,
                    VAT_FILING_TAXPAYER_TYPES)
@@ -45,6 +45,7 @@ from utils.price import MONEY_TOLERANCE, without_tax_from, line_amount_from
 
 from . import tool_dispatcher
 from . import account_context
+from models import Product
 
 logger = logging.getLogger("mcp_server.tools")
 
@@ -582,8 +583,8 @@ def setup_basic_data(arguments: dict) -> dict:
         db.close()
 
 
-@reads("Product.purchase_price_l3", tier=TIER_L3, source="policy")
-@reads("Product.sale_price_l3", tier=TIER_L3, source="policy")
+@reads(Product.purchase_price_l3)
+@reads(Product.sale_price_l3)
 def list_products(arguments: dict) -> dict:
     """列出当前账本所有商品, 支持名称模糊搜索。"""
     name_like = arguments.get("name_like")

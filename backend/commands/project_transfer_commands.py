@@ -25,10 +25,11 @@ from crud.base import log_op
 from enums import ProjectCostTransferStatus
 from errors import BusinessError, ErrorCode
 from finance_integration import post_journal, reverse_journal
-from lineage import reads, writes, TIER_L1
+from lineage import reads, writes
 from operation_result import EntityType, OperationResult, OperationType
 from schemas.project import ProjectCostTransferCreate, ProjectCostTransferReverse
 from utils import Q2, _d
+from models import ProjectCostEntry, ProjectCostTransfer
 
 
 # ═══════════════════════════════════════════════════════════
@@ -171,8 +172,8 @@ class TransferProjectCost(Command):
 
 @register(TransferProjectCost)
 class TransferProjectCostHandler(CommandHandler):
-    @reads("ProjectCostEntry.amount_l1", tier=TIER_L1, source="external")
-    @writes("ProjectCostTransfer.amount_l1", tier=TIER_L1, source="engine")
+    @reads(ProjectCostEntry.amount_l1)
+    @writes(ProjectCostTransfer.amount_l1)
     def handle(self, cmd: TransferProjectCost, db: Any) -> Any:
         data = cmd.data
         project = _get_transfer_project(db, cmd.account_id, data.project_id)
@@ -286,7 +287,7 @@ class ReverseProjectCostTransfer(Command):
 
 @register(ReverseProjectCostTransfer)
 class ReverseProjectCostTransferHandler(CommandHandler):
-    @reads("ProjectCostTransfer.amount_l1", tier=TIER_L1, source="engine")
+    @reads(ProjectCostTransfer.amount_l1)
     def handle(self, cmd: ReverseProjectCostTransfer, db: Any) -> Any:
         data = cmd.data
         batch = db.query(models.ProjectCostTransfer).filter(

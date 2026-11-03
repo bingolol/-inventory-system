@@ -7,8 +7,9 @@ from .base import Command, CommandHandler, register
 from enums import URBAN_TAX_RATE_TIER_VALUES
 from errors import BusinessError, ErrorCode
 from finance_integration import get_or_create_ledger_id
-from lineage import writes, TIER_L3
+from lineage import writes
 from services.taxpayer_history import record_initial_history
+from models import Account
 
 
 @dataclass
@@ -22,8 +23,8 @@ class CreateAccount(Command):
 
 @register(CreateAccount)
 class CreateAccountHandler(CommandHandler):
-    @writes("Account.taxpayer_type_l3", tier=TIER_L3, source="policy")
-    @writes("Account.urban_tax_rate_tier_l3", tier=TIER_L3, source="policy")
+    @writes(Account.taxpayer_type_l3)
+    @writes(Account.urban_tax_rate_tier_l3)
     def handle(self, cmd: CreateAccount, db: Any) -> Any:
         if cmd.urban_tax_rate_tier not in URBAN_TAX_RATE_TIER_VALUES:
             raise BusinessError(
