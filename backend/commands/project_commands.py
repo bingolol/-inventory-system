@@ -35,6 +35,7 @@ from finance_integration import post_journal
 from lineage import reads, writes
 from operation_result import EntityType, OperationResult, OperationType
 from schemas.project import ProjectCostEntryCreate, ProjectCreate, ProjectIssueCreate
+from services.accounting_periods import is_period_closed, period_label
 from services.business_facts import record_fact
 from utils import Q2, _d
 from models import ProjectCostEntry, StockMove
@@ -234,6 +235,13 @@ class CreateProjectIssueHandler(CommandHandler):
         if existing is not None:
             return _replay_idempotent_result(db, existing, project)
 
+        # 月结门禁：期间关闭后禁止再往该期间出库/过账（重放命中已在上面只读返回）
+        if is_period_closed(db, cmd.account_id, data.issue_date):
+            raise BusinessError(
+                code=ErrorCode.PERIOD_CLOSED,
+                data={"period": period_label(data.issue_date), "action": "在已月结期间领用"},
+            )
+
         product = db.query(models.Product).filter(
             models.Product.id == data.product_id,
             models.Product.account_id == cmd.account_id,
@@ -360,6 +368,13 @@ class CreateProjectCostEntryHandler(CommandHandler):
         existing = _find_idempotent_entry(db, cmd.account_id, idempotency_key)
         if existing is not None:
             return _replay_idempotent_result(db, existing, project)
+
+        # 月结门禁：期间关闭后禁止再往该期间挂归集行/记银行流水/过账（重放命中已在上面只读返回）
+        if is_period_closed(db, cmd.account_id, data.entry_date):
+            raise BusinessError(
+                code=ErrorCode.PERIOD_CLOSED,
+                data={"period": period_label(data.entry_date), "action": "在已月结期间归集"},
+            )
 
         credit_code = PROJECT_COST_CHANNEL_CREDIT_ACCOUNTS[data.channel]
         if data.channel == ProjectCostChannel.BANK and data.bank_account_id is None:

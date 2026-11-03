@@ -4,15 +4,34 @@
 并覆盖票面"接口层测试覆盖幂等/冲红/勾稽"在接口层的形态。
 """
 import uuid
+from datetime import datetime
 from decimal import Decimal
 
-from account_codes import MAIN_BUSINESS_COST, PRODUCTION_COST
+import pytest
+
+from account_codes import MAIN_BUSINESS_COST, PRODUCTION_COST, SELLING_EXPENSES
 from enums import ProjectCostEntryType, ProjectStatus
-from models import Project, ProjectCostTransfer
-from models_finance import AccountMove, AccountMoveLine, LedgerAccount
+from models import Project, ProjectCostEntry, ProjectCostTransfer
+from models_finance import AccountMove, AccountMoveLine, Ledger, LedgerAccount
 from operation_result import EntityType
+from tests.factories import ensure_default_account
+from tests.unit.test_engine_period_close import post_manual_move
 
 HEADERS = {"X-Account-ID": "1", "X-Operator": "user"}
+
+
+def _seed_pnl_and_close_june(db, client):
+    """走真实月结链路关 2026-06。空期间 close_period 不落 period_close 凭证，
+    is_period_closed 两判据都会落空；先布置 1 元销售费用让损益结转真过账。"""
+    ensure_default_account(db, account_id=1)
+    ledger = db.query(Ledger).filter(Ledger.code == "test").one()
+    post_manual_move(db, ledger.id,
+                     [(SELLING_EXPENSES, Decimal("1.00"), Decimal("0"))],
+                     datetime(2026, 6, 20))
+    resp = client.post('/api/finance/month-close',
+                       json={'period': '2026-06', 'require_confirm': False},
+                       headers=HEADERS)
+    assert resp.status_code == 200, resp.text
 
 
 def _error(response):
@@ -28,17 +47,29 @@ def _project(db):
     return project
 
 
-def _collect_http(client, project_id, amount):
+def _collect_http(client, project_id, amount, entry_date="2026-06-10"):
     """HTTP 挂一条外包归集行（借 4001 / 贷 2202），让 4001 有对应借方余额。"""
     resp = client.post('/api/projects/cost-entries', json={
         "project_id": project_id,
         "entry_type": ProjectCostEntryType.OUTSOURCE_SERVICES,
         "amount": str(amount),
-        "entry_date": "2026-06-10",
+        "entry_date": entry_date,
         "channel": "payable",
     }, headers=HEADERS)
     assert resp.status_code == 200, resp.text
     return resp.json()["entity_id"]
+
+
+def _seed_unclosed_entry(db, project, amount="1500.00"):
+    """直插一条未结转归集行（不走 HTTP，月结后 HTTP 归集会被门禁拦）。"""
+    entry = ProjectCostEntry(
+        account_id=1, project_id=project.id,
+        entry_type=ProjectCostEntryType.OUTSOURCE_SERVICES,
+        amount_l1=Decimal(amount),
+    )
+    db.add(entry)
+    db.commit()
+    return entry
 
 
 def _voucher_rows(db, source_id, is_reversal=False):
@@ -119,3 +150,134 @@ class TestProjectTransferHttp:
         db.expire_all()
         assert db.query(ProjectCostTransfer).filter_by(
             project_id=project.id).count() == 0
+
+
+class TestProjectTransferPeriodClosedHttp:
+    """M4 月结门禁：真实月结关掉 2026-06 后，结转带 6 月凭证日、红冲带 6 月红冲日
+    一律 PERIOD_CLOSED，不落批次、不落凭证；未结期间（7 月）不受影响。"""
+
+    @pytest.fixture(scope="class", autouse=True)
+    def _close_june(self, client):
+        """类级 DB 只关一次：先布置损益余额再走真实月结。"""
+        import database
+        session = database.SessionLocal()
+        try:
+            _seed_pnl_and_close_june(session, client)
+        finally:
+            session.close()
+
+    def test_transfer_rejected_when_period_closed(self, db, client):
+        project = _project(db)
+        _seed_unclosed_entry(db, project)
+        batches_before = db.query(ProjectCostTransfer).count()
+        moves_before = db.query(AccountMove).count()
+
+        response = client.post('/api/projects/transfers', json={
+            "project_id": project.id, "transfer_date": "2026-06-30",
+        }, headers=HEADERS)
+
+        assert response.status_code == 409, response.text
+        error = _error(response)
+        assert error["code"] == "PERIOD_CLOSED"
+        assert error["data"]["period"] == "2026-06"
+        assert "已月结" in error["message"]
+        db.expire_all()
+        assert db.query(ProjectCostTransfer).count() == batches_before
+        assert db.query(AccountMove).count() == moves_before
+
+    def test_reverse_rejected_when_reversal_date_in_closed_period(self, db, client):
+        """红冲业务日期取 reversal_date（可空缺省沿用原结转日期）；落在已结期间即拒。"""
+        project = _project(db)
+        _collect_http(client, project.id, "1500.00", entry_date="2026-07-01")
+
+        transfer = client.post('/api/projects/transfers', json={
+            "project_id": project.id, "transfer_date": "2026-07-15",
+        }, headers=HEADERS)
+        assert transfer.status_code == 200, transfer.text
+        batch_id = transfer.json()["entity_id"]
+        reversals_before = db.query(AccountMove).filter_by(is_reversal=True).count()
+
+        response = client.post('/api/projects/transfers/reverse', json={
+            "transfer_id": batch_id, "reversal_date": "2026-06-30",
+        }, headers=HEADERS)
+
+        assert response.status_code == 409, response.text
+        error = _error(response)
+        assert error["code"] == "PERIOD_CLOSED"
+        assert error["data"]["period"] == "2026-06"
+        db.expire_all()
+        assert db.query(ProjectCostTransfer).filter_by(id=batch_id).one().status == "posted"
+        assert db.query(AccountMove).filter_by(is_reversal=True).count() == reversals_before
+
+    def test_transfer_open_period_still_writes(self, db, client):
+        """对照：同一账本未结期间（7 月）结转正常过账，门禁只挡已结月份。"""
+        project = _project(db)
+        _collect_http(client, project.id, "1500.00", entry_date="2026-07-01")
+
+        response = client.post('/api/projects/transfers', json={
+            "project_id": project.id, "transfer_date": "2026-07-15",
+        }, headers=HEADERS)
+
+        assert response.status_code == 200, response.text
+        assert response.json()["data"]["status"] == "posted"
+
+
+class TestProjectReverseAfterPeriodClosedHttp:
+    """真实红冲场景：6 月先结转、月结后再红冲（reversal_date 缺省沿用原结转日期）——
+    红冲凭证会落回已结的 6 月，必须 PERIOD_CLOSED 拒绝，而不是写出一张 6 月红冲凭证。"""
+
+    def test_reverse_after_close_rejected_with_default_date(self, db, client):
+        project = _project(db)
+        _collect_http(client, project.id, "1500.00")
+
+        transfer = client.post('/api/projects/transfers', json={
+            "project_id": project.id, "transfer_date": "2026-06-25",
+        }, headers=HEADERS)
+        assert transfer.status_code == 200, transfer.text
+        batch_id = transfer.json()["entity_id"]
+
+        _seed_pnl_and_close_june(db, client)
+        moves_before = db.query(AccountMove).count()
+
+        response = client.post('/api/projects/transfers/reverse', json={
+            "transfer_id": batch_id,
+        }, headers=HEADERS)
+
+        assert response.status_code == 409, response.text
+        error = _error(response)
+        assert error["code"] == "PERIOD_CLOSED"
+        assert error["data"]["period"] == "2026-06"
+        db.expire_all()
+        assert db.query(ProjectCostTransfer).filter_by(id=batch_id).one().status == "posted"
+        assert db.query(AccountMove).count() == moves_before
+
+
+class TestProjectTransferReplayAfterPeriodClosedHttp:
+    """M4 门禁与幂等重放的顺序：整项目重发命中首次批次只读返回、不写库，
+    因此重放判定放在门禁之前——月结后重发同一结转仍能拿到原批次。"""
+
+    def test_transfer_replay_after_close_returns_first_batch(self, db, client):
+        project = _project(db)
+        _collect_http(client, project.id, "1500.00")
+
+        first = client.post('/api/projects/transfers', json={
+            "project_id": project.id, "transfer_date": "2026-06-25",
+        }, headers=HEADERS)
+        assert first.status_code == 200, first.text
+        batch_id = first.json()["entity_id"]
+
+        _seed_pnl_and_close_june(db, client)
+
+        batches_before = db.query(ProjectCostTransfer).count()
+        moves_before = db.query(AccountMove).count()
+
+        replay = client.post('/api/projects/transfers', json={
+            "project_id": project.id, "transfer_date": "2026-06-25",
+        }, headers=HEADERS)
+
+        assert replay.status_code == 200, replay.text
+        assert replay.json()["entity_id"] == batch_id
+        assert replay.json()["data"]["idempotent_replay"] is True
+        db.expire_all()
+        assert db.query(ProjectCostTransfer).count() == batches_before
+        assert db.query(AccountMove).count() == moves_before

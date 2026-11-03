@@ -28,6 +28,7 @@ from finance_integration import post_journal, reverse_journal
 from lineage import reads, writes
 from operation_result import EntityType, OperationResult, OperationType
 from schemas.project import ProjectCostTransferCreate, ProjectCostTransferReverse
+from services.accounting_periods import is_period_closed, period_label
 from utils import Q2, _d
 from models import ProjectCostEntry, ProjectCostTransfer
 
@@ -216,6 +217,15 @@ class TransferProjectCostHandler(CommandHandler):
                           "transfer_id": _consuming_batch_id(db, cmd.account_id, closed[0])},
                 )
 
+        # ── 月结门禁：期间关闭后禁止再往该期间过账结转凭证 ──
+        # 整项目重发/按批次重发的幂等命中已在上面只读返回，走到这里就是真实新写入。
+        if is_period_closed(db, cmd.account_id, data.transfer_date):
+            raise BusinessError(
+                code=ErrorCode.PERIOD_CLOSED,
+                data={"period": period_label(data.transfer_date),
+                      "action": "在已月结期间结转"},
+            )
+
         # ── 台账勾稽（写库前逐分核对，不事后对账）──
         ledger_amount = sum((_entry_amount(e, project.name) for e in entries),
                             Decimal("0")).quantize(Q2)
@@ -302,6 +312,16 @@ class ReverseProjectCostTransferHandler(CommandHandler):
         if batch.status == ProjectCostTransferStatus.REVERSED:
             # 幂等：已红冲不再产生第二张红冲凭证
             return _transfer_result(batch, project, operation=OperationType.UPDATE, already=True)
+
+        # 月结门禁：红冲凭证是真实写入，业务日期取 reversal_date，缺省沿用原结转日期
+        # （与 reverse_journal 的取日口径一致），落在已月结期间一律拒绝。
+        reversal_date = data.reversal_date or batch.transfer_date
+        if is_period_closed(db, cmd.account_id, reversal_date):
+            raise BusinessError(
+                code=ErrorCode.PERIOD_CLOSED,
+                data={"period": period_label(reversal_date),
+                      "action": "在已月结期间红冲结转"},
+            )
 
         reverse_journal(
             db, cmd.account_id, EntityType.PROJECT_TRANSFER.value, batch.id,
