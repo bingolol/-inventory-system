@@ -440,6 +440,14 @@ def update_sale_fields(db, account_id, operator, order_id, **fields):
     if not order:
         raise BusinessError(code=ErrorCode.ORDER_NOT_FOUND, data={"order_type": "销售单", "order_id": order_id})
 
+    # 审查 H1：字段更新直写 status 会绕过挂起恢复的到期门禁（#83），
+    # 与采购侧 update_purchase_fields 同款拦截：转 completed 前业务日期必须已到。
+    old_status = order.status
+    requested_status = fields.get('status')
+    if requested_status == OrderStatus.COMPLETED and old_status != OrderStatus.COMPLETED:
+        from policy.business_date import require_business_date_reached
+        require_business_date_reached(order.sale_date_l1)
+
     requested_payment_status = fields.get('payment_status')
     if requested_payment_status is not None:
         # #179 同类：收款状态只能由累计净收款派生，手工写入会把部分收款伪造成已结清

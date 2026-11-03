@@ -64,11 +64,20 @@ def build_profile(account: "Account", ref_date: Optional[date] = None,
     vat_type_override: 覆盖纳税人类型（用于历史月份回溯）。
     surcharge_halved_l3: 覆盖附加税减半标志。为 None 时使用 account.surcharge_halved_l3。
     """
+    if account is None:
+        raise BusinessError(code=ErrorCode.VALIDATION_ERROR,
+                            data={"details": "账本信息缺失，无法构建主体画像"})
+    # 审查 H2（#89 收尾）：与 vat_deduction_enabled 同口径，身份缺值不猜小规模。
+    # 传了 vat_type_override（历史回溯）就不读 account 的身份字段。
+    if vat_type_override is None and not account.taxpayer_type_l3:
+        raise BusinessError(
+            code=ErrorCode.TRUTH_SOURCE_FIELD_MISSING,
+            data={"field": "Account.taxpayer_type_l3", "field_label": "纳税人类型"},
+        )
     effective_date = ref_date or date.today()
-    vat_type = vat_type_override if vat_type_override is not None else (
-        account.taxpayer_type_l3 if account and account.taxpayer_type_l3 else "small_scale"
-    )
-    entity_type = account.type if account and account.type else "company"
+    vat_type = vat_type_override if vat_type_override is not None else account.taxpayer_type_l3
+    # Account.type 列 nullable=False（models.py），直接读；旧猜值 "company" 已随开头守卫失去意义。
+    entity_type = account.type
 
     if entity_type == "personal":
         income_type = "personal"

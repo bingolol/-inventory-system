@@ -123,7 +123,9 @@ class ProjectCostTransferCreate(BaseModel):
     """项目完工结转（#166）：借 6401 主营业务成本 / 贷 4001 生产成本。
 
     - 整项目完工一次结转：不传 entry_ids，结转该项目全部未结转归集行。
-    - 按批次勾选部分结转：传 entry_ids（必须都属于本项目的未结转行）。
+    - 按批次勾选部分结转：传 entry_ids（必须都属于本项目的未结转行）；
+      传空列表会被拒绝——空列表没有“结转全部”的含义，防止前端漏勾
+      静默升级成整项目结转。
     - expected_amount 可选：调用方主张的结转总额，命令层在写库前逐分与
       本批次关联归集行合计勾稽，不一致拒绝（不事后对账）。缺省按台账合计自动结转。
     """
@@ -131,7 +133,8 @@ class ProjectCostTransferCreate(BaseModel):
     project_id: int = Field(..., gt=0, description="结转的项目 ID")
     transfer_date: date = Field(..., description="结转业务日期 YYYY-MM-DD（凭证日）")
     entry_ids: Optional[list[int]] = Field(
-        None, description="勾选结转的归集行 ID 列表；缺省表示整项目全部未结转行",
+        None, description="勾选结转的归集行 ID 列表；缺省表示整项目全部未结转行，"
+        "传空列表会被拒绝（部分结转至少选一行）",
     )
     expected_amount: Optional[Decimal] = Field(
         None, ge=0, max_digits=12, decimal_places=2,
@@ -151,7 +154,13 @@ class ProjectCostTransferCreate(BaseModel):
                     )
                 if entry_id not in cleaned:
                     cleaned.append(entry_id)
-            self.entry_ids = cleaned or None
+            if not cleaned:
+                raise BusinessError(
+                    code=ErrorCode.VALIDATION_ERROR,
+                    data={"details": "entry_ids 不能是空列表：结转全部请不传 entry_ids，"
+                                     "部分结转至少选择一行"},
+                )
+            self.entry_ids = cleaned
         return self
 
 

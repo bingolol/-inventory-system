@@ -39,8 +39,8 @@ from operation_result import EntityType
 from policy.surcharge_facts import (EDU_SURCHARGE_QUARTERLY_EXEMPTION, is_edu_surcharge_exempt,
                                     load_surcharge_facts)
 from utils import Q2
-from utils.period import (month_period_of, month_period_to_quarter, parse_quarter,
-                          quarter_period_of, quarter_start_date, validate_period)
+from utils.period import (month_period_to_quarter, parse_quarter,
+                          quarter_start_date, validate_period)
 from utils.price import MONEY_TOLERANCE, without_tax_from, line_amount_from
 
 from . import tool_dispatcher
@@ -2489,12 +2489,11 @@ def _check_reverse_status(entity_type: str, entity_id: int) -> dict:
             # 检查是否已申报 VAT
             issue_period = None
             if inv.issue_date_l1:
-                # 推算申报 period (小规模按季, 一般按月)
+                # 推算申报 period：身份→申报期频率唯一映射（小规模按季，其余按月）。
+                # 直读 Account.taxpayer_type_l3 另写判断会被 G-36 拦截（审查 M7）。
+                from policy.taxpayer_context import vat_declaration_period_of
                 acc = db.query(models.Account).filter(models.Account.id == aid).first()
-                if acc and acc.taxpayer_type_l3 == "small_scale":
-                    issue_period = quarter_period_of(inv.issue_date_l1)
-                else:
-                    issue_period = month_period_of(inv.issue_date_l1)
+                issue_period = vat_declaration_period_of(acc, inv.issue_date_l1)
             if issue_period:
                 vat_decl = db.query(VATDeclaration).filter(
                     VATDeclaration.account_id == aid,
@@ -3199,7 +3198,7 @@ def switch_taxpayer_type(arguments: dict) -> dict:
         )
 
     from database import SessionLocal, _request_write_perm
-    from services.taxpayer_history import record_type_change
+    from services.taxpayer_history import record_type_change, recorded_taxpayer_type
     import models
     account_id = account_context.require_account_id()
     db = SessionLocal()
@@ -3208,7 +3207,8 @@ def switch_taxpayer_type(arguments: dict) -> dict:
         account = db.query(models.Account).filter(models.Account.id == account_id).first()
         if not account:
             raise BusinessError(code=ErrorCode.ACCOUNT_NOT_FOUND, data={'account_id': account_id})
-        old_type = account.taxpayer_type_l3
+        # 回显当前记录身份走服务唯一读出口，不直读列（G-36，审查 M7）。
+        old_type = recorded_taxpayer_type(account)
         record_type_change(
             db, account, taxpayer_type,
             effective_date=effective,

@@ -27,7 +27,10 @@ from account_codes import NON_OPERATING_EXPENSES, TAX_LATE_FEE_EXPENSE
 from operation_result import EntityType
 
 TAX_LATE_FEE_NATURE = "tax_late_fee"
-KNOWN_OTHER_SOURCES = frozenset({"fixed_asset_disposal", "inventory_adjustment_approval"})
+KNOWN_OTHER_SOURCES = frozenset({
+    EntityType.FIXED_ASSET_DISPOSAL.value,
+    EntityType.INVENTORY_ADJUSTMENT_APPROVAL.value,
+})
 CLASSIFIED_LATE_FEE = "tax_late_fee"
 KNOWN_OTHER = "known_other"
 UNCLASSIFIED = "unclassified"

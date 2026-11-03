@@ -160,7 +160,7 @@ class ReverseDepreciationHandler(CommandHandler):
             )
 
         # 3. 冲红凭证（source_model="fixed_asset_depreciation", source_id=dep.id）
-        move = reverse_journal(db, account_id, "fixed_asset_depreciation", dep.id, force=True)
+        move = reverse_journal(db, account_id, EntityType.FIXED_ASSET_DEPRECIATION.value, dep.id, force=True)
         if not move:
             return {"message": "无原折旧凭证可冲红（可能已冲红）", "depreciation_id": dep.id}
 
@@ -224,7 +224,7 @@ class ReverseAssetDisposalHandler(CommandHandler):
             )
 
         # 冲红处置凭证（source_model="fixed_asset_disposal", source_id=asset_id）
-        move = reverse_journal(db, account_id, "fixed_asset_disposal", cmd.asset_id, force=True)
+        move = reverse_journal(db, account_id, EntityType.FIXED_ASSET_DISPOSAL.value, cmd.asset_id, force=True)
         if not move:
             return {"message": "无原处置凭证可冲红（可能已冲红）", "asset_id": cmd.asset_id}
 

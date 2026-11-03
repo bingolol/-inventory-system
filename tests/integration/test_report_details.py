@@ -1,10 +1,14 @@
 """通过公开报表入口验证期间与分类明细。"""
+from datetime import datetime
 from decimal import Decimal
 
 from helpers import make_headers, get_account_id
 from operation_result import EntityType
 from tests.helpers import headers
-from factories import api_create_product, api_create_supplier
+from factories import api_create_product, api_create_supplier, ensure_default_account
+from tests.unit.test_engine_period_close import post_manual_move
+from account_codes import PRODUCTION_COST
+from models_finance import Ledger
 import pytest
 
 
@@ -425,3 +429,42 @@ def test_report_trace_case_judgement_manual_when_inventory_classification_missin
                      if rule['id'] == 'ACC-BS-009')
     assert judgement['status'] == 'manual', judgement
     assert judgement['facts'] == []
+
+
+def _seed_production_cost_move(db, move_date, amount='2087.00'):
+    """直写一笔 4001 借方已过账凭证，布置在产品成本挂账场景（仅布置数据）。"""
+    ensure_default_account(db, account_id=1)
+    ledger = db.query(Ledger).filter(Ledger.code == 'test').one()
+    post_manual_move(db, ledger.id,
+                     [(PRODUCTION_COST, Decimal(amount), Decimal('0'))], move_date)
+
+
+def test_report_trace_case_judgement_v2_inventory_uses_production_cost_caliber(client, db):
+    """ACC-BS-009 v2（2026-11-02 生效）下钻：4001 在产品按新口径并入判断，不再 unknown。"""
+    _seed_knowledge_catalog(db)
+    _seed_production_cost_move(db, datetime(2026, 11, 20))
+    report = client.get('/api/financial-reports/cwbb-xqykjzz',
+                        params={'report_type': 'monthly', 'date': '2026-11-30'},
+                        headers=headers()).json()
+
+    trace = _trace(client, _report_anchor(report), 'balance_sheet', 'BS-9', 'end_amount')
+    judgement = next(rule['case_judgement'] for rule in trace['rules']
+                     if rule['id'] == 'ACC-BS-009')
+    assert judgement['status'] == 'applicable', judgement
+    facts = {fact['label']: fact['value'] for fact in judgement['facts']}
+    assert facts['在产品'] == '2087.00', judgement['facts']
+
+
+def test_report_trace_case_judgement_v1_inventory_keeps_legacy_caliber(client, db):
+    """ACC-BS-009 v1（历史期间）下钻仍按 1402 旧口径：4001 余额不冒充存货四类组成。"""
+    _seed_knowledge_catalog(db)
+    _seed_production_cost_move(db, datetime(2026, 9, 20))
+    report = client.get('/api/financial-reports/cwbb-xqykjzz',
+                        params={'report_type': 'monthly', 'date': '2026-09-30'},
+                        headers=headers()).json()
+
+    trace = _trace(client, _report_anchor(report), 'balance_sheet', 'BS-9', 'end_amount')
+    judgement = next(rule['case_judgement'] for rule in trace['rules']
+                     if rule['id'] == 'ACC-BS-009')
+    assert judgement['status'] == 'manual', judgement
+    assert '存货四类以外的科目' in judgement['basis'], judgement

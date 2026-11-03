@@ -255,6 +255,59 @@ class TestFutureBusinessDateSuspension:
         finally:
             db.close()
 
+    def test_cancelled_future_sale_field_update_with_items_cannot_mark_completed(self, client):
+        """取消的未来日期销售单：PUT 带 items+status=completed 不得绕过到期门禁。"""
+        aid = get_account_id()
+        future = _future_date(80)
+        pid = ensure_test_product(aid)
+        resp = _post_invoice(client, _sale_payload(pid, future))
+        assert resp.status_code == 200, resp.text
+        order_id = resp.json()["data"]["related_order_id"]
+
+        cancel = client.post(f"/api/sales/{order_id}/cancel", headers=headers())
+        assert cancel.status_code == 200, cancel.text
+
+        db = SessionLocal()
+        try:
+            moves_before = _moves_count(db, "sale_order", order_id)
+            vouchers_before = len(_vouchers(db, "sale_order", order_id))
+        finally:
+            db.close()
+
+        put = client.put(f"/api/sales/{order_id}", json={
+            "status": "completed",
+            "items": [{"product_id": pid, "quantity": 10,
+                       "unit_price": "100.00", "tax_rate": "0.03"}],
+        }, headers=headers())
+        assert put.status_code >= 400, put.text
+        assert "尚未到期" in put.text
+
+        db = SessionLocal()
+        try:
+            order = _order_by_id(db, models.SaleOrder, order_id)
+            assert order.status == OrderStatus.CANCELLED
+            assert _moves_count(db, "sale_order", order_id) == moves_before
+            assert len(_vouchers(db, "sale_order", order_id)) == vouchers_before
+        finally:
+            db.close()
+
+    def test_past_date_sale_field_update_with_items_not_blocked(self, client):
+        """对照：过去日期销售单带 items+status=completed 正常更新，不触发到期门禁。"""
+        aid = get_account_id()
+        past = _future_date(-5)
+        pid = ensure_test_product(aid)
+        resp = _post_invoice(client, _sale_payload(pid, past))
+        assert resp.status_code == 200, resp.text
+        order_id = resp.json()["data"]["related_order_id"]
+
+        put = client.put(f"/api/sales/{order_id}", json={
+            "status": "completed",
+            "items": [{"product_id": pid, "quantity": 10,
+                       "unit_price": "100.00", "tax_rate": "0.03"}],
+        }, headers=headers())
+        assert put.status_code == 200, put.text
+        assert "尚未到期" not in put.text
+
     def test_cancelled_future_purchase_restore_requires_business_date(self, client, monkeypatch):
         """取消未来日期采购单后恢复：到期前拒绝，到期后按原日期补记入库与凭证。"""
         aid = get_account_id()
