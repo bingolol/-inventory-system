@@ -304,6 +304,7 @@ red_inv5 = post("/api/invoices", {
     "seller_name": "反向流程测试_", "buyer_name": "客户R", "issue_date": "2026-06-18",
     "related_order_id": inv5_data.get("related_order_id"),
     "related_order_type": "sale_order",
+    "is_red_invoice": True,
     "related_original_invoice_id": inv5_id,
     "certification_status": "n_a",
 })
@@ -430,6 +431,7 @@ red_fa_inv = post("/api/invoices", {
     "seller_name": "供应商R", "buyer_name": f"反向流程测试_{UNIQUE}", "issue_date": "2026-06-23",
     "related_order_id": fa_6b_asset_id,
     "related_order_type": "fixed_asset",
+    "is_red_invoice": True,
     "related_original_invoice_id": fa_inv_6b_id,
     "certification_status": "n_a",
 })

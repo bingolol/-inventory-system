@@ -437,6 +437,7 @@ class TestFix12RedInvoiceNoDoubleReverse:
             counterparty_name="测试客户",
             related_order_type="sale_order",
             related_order_id=1,
+            is_red_invoice=True,
             related_original_invoice_id=invoice.id,
         )
         db.add(red_invoice)
@@ -524,6 +525,7 @@ class TestFix12RedInvoiceNoDoubleReverse:
             counterparty_name="测试客户",
             related_order_type="sale_order",
             related_order_id=2,
+            is_red_invoice=True,
             related_original_invoice_id=invoice.id,
         )
         db.add(red_invoice)
@@ -630,6 +632,7 @@ class TestReverseInvoiceIdentity:
             counterparty_name="测试客户",
             related_order_type="sale_order",
             related_order_id=so.id,
+            is_red_invoice=True,
             related_original_invoice_id=invoice.id,
         )
         db.add(red_invoice)
