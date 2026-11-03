@@ -14,10 +14,11 @@ from typing import Optional, List
 from sqlalchemy.orm import Session
 
 import models
+from models import IntangibleAsset, IntangibleAssetAmortization
 from errors import BusinessError, ErrorCode
 from finance_integration import post_journal
 from cost_engine import straight_line_depreciation
-from lineage import writes, derives, reads, TIER_L2, TIER_L3, TIER_L4
+from lineage import writes, derives, reads
 from rules import enforce_rules
 from engine_asset_base import BaseAssetEngine
 from utils.period import period_bounds
@@ -34,17 +35,17 @@ class IntangibleAssetEngine(BaseAssetEngine):
     depreciation_source_model = "intangible_asset_amortization"
     depreciation_move_name = "无形资产摊销"
 
-    @reads("IntangibleAsset.useful_life_l3", tier=TIER_L3, source="policy")
+    @reads(IntangibleAsset.useful_life_l3)
     def calculate_monthly(self, asset: models.IntangibleAsset) -> Decimal:
         original = Decimal(str(asset.original_value_l1))
         useful_life = int(asset.useful_life_l3)
         accumulated = Decimal(str(asset.accumulated_amortization_l4 or 0))
         return straight_line_depreciation(original, useful_life, accumulated, Decimal("0"))
 
-    @writes("IntangibleAssetAmortization.amount_l2", tier=TIER_L2, source="engine")
-    @writes("IntangibleAssetAmortization.accumulated_before_l2", tier=TIER_L2, source="engine")
-    @writes("IntangibleAssetAmortization.accumulated_after_l2", tier=TIER_L2, source="engine")
-    @derives("IntangibleAsset.accumulated_amortization_l4", from_fields=["IntangibleAssetAmortization.amount_l2"])
+    @writes(IntangibleAssetAmortization.amount_l2)
+    @writes(IntangibleAssetAmortization.accumulated_before_l2)
+    @writes(IntangibleAssetAmortization.accumulated_after_l2)
+    @derives(IntangibleAsset.accumulated_amortization_l4, from_fields=[IntangibleAssetAmortization.amount_l2])
     def record_amortization(self, asset_id: int, period: str
                             ) -> Optional[models.IntangibleAssetAmortization]:
         return self._record_depreciation(asset_id, period)
@@ -69,7 +70,7 @@ class IntangibleAssetEngine(BaseAssetEngine):
     def _rule_param(self, asset_id: int) -> dict:
         return {"intangible_asset_id": asset_id}
 
-    @derives("IntangibleAsset.accumulated_amortization_l4", from_fields=["IntangibleAssetAmortization.amount_l2"])
+    @derives(IntangibleAsset.accumulated_amortization_l4, from_fields=[IntangibleAssetAmortization.amount_l2])
     def record_disposal(self, asset_id: int, disposal_date: Optional[date] = None) -> None:
         """处置（报废）无形资产
 

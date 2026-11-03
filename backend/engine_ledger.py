@@ -5,7 +5,7 @@ from models_finance import (
     LedgerAccount, LedgerAccountBalance, AccountMoveLine, AccountMove,
 )
 from accounting_engine import AccountingError, AccountingErrorCode
-from lineage import derives, TIER_L2, TIER_L4
+from lineage import derives
 from account_codes import CASH_ON_HAND
 
 
@@ -54,12 +54,9 @@ class LedgerEngine:
 
         return balance_row
 
-    @derives("LedgerAccountBalance.balance_l4",
-             from_fields=["AccountMoveLine.debit_l2", "AccountMoveLine.credit_l2"])
-    @derives("LedgerAccountBalance.debit_total_l4",
-             from_fields=["AccountMoveLine.debit_l2"])
-    @derives("LedgerAccountBalance.credit_total_l4",
-             from_fields=["AccountMoveLine.credit_l2"])
+    @derives(LedgerAccountBalance.balance_l4, from_fields=[AccountMoveLine.debit_l2, AccountMoveLine.credit_l2])
+    @derives(LedgerAccountBalance.debit_total_l4, from_fields=[AccountMoveLine.debit_l2])
+    @derives(LedgerAccountBalance.credit_total_l4, from_fields=[AccountMoveLine.credit_l2])
     def update_balance(self, line: AccountMoveLine):
         account = self.db.query(LedgerAccount).filter(
             LedgerAccount.id == line.ledger_account_id

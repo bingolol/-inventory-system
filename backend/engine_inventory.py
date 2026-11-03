@@ -10,12 +10,13 @@ from decimal import Decimal, ROUND_HALF_UP
 from typing import Optional
 from sqlalchemy.orm import Session
 import models
+from models import Inventory, Product, StockMove
 from errors import BusinessError, ErrorCode
 from operation_result import EntityType
 from utils import Q2
 from utils.price import MONEY_QUANT, line_amount_from
 # price tools moved to command layer — engines read pre-computed amounts
-from lineage import writes, derives, reads, TIER_L1, TIER_L2, TIER_L3, TIER_L4
+from lineage import writes, derives, reads
 from rules import enforce_rules
 from cost_engine import weighted_average
 
@@ -81,14 +82,14 @@ class InventoryEngine:
             raise BusinessError(code=ErrorCode.PRODUCT_NOT_FOUND, data={"product_id": product_id})
         return product
 
-    @reads("Product.track_inventory_l3", tier=TIER_L3, source="policy")
-    @writes("StockMove.quantity_l1", tier=TIER_L1, source="external")
-    @writes("StockMove.unit_cost_l2", tier=TIER_L2, source="engine")
-    @writes("StockMove.total_cost_l2", tier=TIER_L2, source="engine")
-    @writes("StockMove.move_date_l1", tier=TIER_L1, source="external")
-    @derives("Inventory.quantity_l4", from_fields=["StockMove.quantity_l1"])
-    @derives("Inventory.average_cost_l4", from_fields=["StockMove.unit_cost_l2"])
-    @derives("Inventory.total_value_l4", from_fields=["StockMove.total_cost_l2"])
+    @reads(Product.track_inventory_l3)
+    @writes(StockMove.quantity_l1)
+    @writes(StockMove.unit_cost_l2)
+    @writes(StockMove.total_cost_l2)
+    @writes(StockMove.move_date_l1)
+    @derives(Inventory.quantity_l4, from_fields=[StockMove.quantity_l1])
+    @derives(Inventory.average_cost_l4, from_fields=[StockMove.unit_cost_l2])
+    @derives(Inventory.total_value_l4, from_fields=[StockMove.total_cost_l2])
     def inbound(self, account_id: int, product_id: int, quantity: int,
                 unit_price: Decimal, source_type: str, source_id: int,
                 tax_rate: Decimal = None,
@@ -167,7 +168,7 @@ class InventoryEngine:
                 "total_cost": total_cost, "tax_amount": tax_amount,
                 "total_amount": total_amount}
 
-    @reads("Product.track_inventory_l3", tier=TIER_L3, source="policy")
+    @reads(Product.track_inventory_l3)
     def outbound(self, account_id: int, product_id: int, quantity: int,
                  source_type: str, source_id: int,
                  operator: str = "user",
@@ -194,12 +195,12 @@ class InventoryEngine:
         return self._record_outbound(account_id, product_id, quantity,
                                       source_type, source_id, operator, move_date)
 
-    @writes("StockMove.quantity_l1", tier=TIER_L1, source="external")
-    @writes("StockMove.unit_cost_l2", tier=TIER_L2, source="engine")
-    @writes("StockMove.total_cost_l2", tier=TIER_L2, source="engine")
-    @writes("StockMove.move_date_l1", tier=TIER_L1, source="external")
-    @derives("Inventory.quantity_l4", from_fields=["StockMove.quantity_l1"])
-    @derives("Inventory.total_value_l4", from_fields=["StockMove.total_cost_l2"])
+    @writes(StockMove.quantity_l1)
+    @writes(StockMove.unit_cost_l2)
+    @writes(StockMove.total_cost_l2)
+    @writes(StockMove.move_date_l1)
+    @derives(Inventory.quantity_l4, from_fields=[StockMove.quantity_l1])
+    @derives(Inventory.total_value_l4, from_fields=[StockMove.total_cost_l2])
     def _record_outbound(self, account_id: int, product_id: int, quantity: int,
                          source_type: str, source_id: int,
                          operator: str = "user",
@@ -281,15 +282,15 @@ class InventoryEngine:
                             source_type, source_id, tax_rate=tax_rate,
                             operator=operator, move_date=move_date, force=True)
 
-    @reads("Product.track_inventory_l3", tier=TIER_L3, source="policy")
-    @writes("StockMove.quantity_l1", tier=TIER_L1, source="external")
-    @writes("StockMove.unit_cost_l2", tier=TIER_L2, source="engine")
-    @writes("StockMove.total_cost_l2", tier=TIER_L2, source="engine")
-    @writes("StockMove.move_date_l1", tier=TIER_L1, source="external")
-    @derives("Inventory.quantity_l4", from_fields=["StockMove.quantity_l1"])
-    @derives("Inventory.total_value_l4", from_fields=["StockMove.total_cost_l2"])
-    @reads("StockMove.unit_cost_l2", tier=TIER_L2, source="engine")
-    @reads("StockMove.total_cost_l2", tier=TIER_L2, source="engine")
+    @reads(Product.track_inventory_l3)
+    @writes(StockMove.quantity_l1)
+    @writes(StockMove.unit_cost_l2)
+    @writes(StockMove.total_cost_l2)
+    @writes(StockMove.move_date_l1)
+    @derives(Inventory.quantity_l4, from_fields=[StockMove.quantity_l1])
+    @derives(Inventory.total_value_l4, from_fields=[StockMove.total_cost_l2])
+    @reads(StockMove.unit_cost_l2)
+    @reads(StockMove.total_cost_l2)
     def reverse(self, account_id: int, product_id: int, quantity: int,
                 unit_cost: Decimal, source_type: str, source_id: int,
                 operator: str = "user",

@@ -7,6 +7,7 @@ from decimal import Decimal, ROUND_HALF_UP
 from typing import Optional, List
 from sqlalchemy.orm import Session
 import models
+from models import TaxpayerTypeHistory
 from finance_integration import post_journal, reverse_journal
 from operation_result import EntityType
 from utils import Q2
@@ -14,7 +15,7 @@ from utils import Q2
 from domain.line_tax import LineTax, require_balanced, resolve_line_tax, summarize_lines
 from errors import BusinessError, ErrorCode
 from enums import OrderStatus
-from lineage import reads, TIER_L3
+from lineage import reads
 from policy.taxpayer_context import context_for_date, context_for_taxpayer_type
 
 
@@ -38,7 +39,7 @@ class FinanceEngine:
         return self._account
 
     @staticmethod
-    @reads("TaxpayerTypeHistory.taxpayer_type_l3", tier=TIER_L3, source="policy")
+    @reads(TaxpayerTypeHistory.taxpayer_type_l3)
     def _vat_rate(taxpayer_type: str) -> Decimal:
         """按业务日期解析出的身份返回默认增值税率
 
@@ -49,7 +50,7 @@ class FinanceEngine:
         """
         return context_for_taxpayer_type(taxpayer_type).default_vat_rate
 
-    @reads("TaxpayerTypeHistory.taxpayer_type_l3", tier=TIER_L3, source="policy")
+    @reads(TaxpayerTypeHistory.taxpayer_type_l3)
     def _account_config(self, business_date) -> dict:
         """按业务日期解析纳税人身份；无法判定时抛错，调用方不得生成凭证。"""
         context = context_for_date(self.db, self.account, business_date)

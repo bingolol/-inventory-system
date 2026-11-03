@@ -11,7 +11,7 @@ from models import BankAccount, BankTransaction
 from enums import TransactionType
 from errors import BusinessError, ErrorCode
 from utils import _d
-from lineage import writes, derives, TIER_L1, TIER_L2, TIER_L4
+from lineage import writes, derives
 
 
 class BankEngine:
@@ -19,12 +19,12 @@ class BankEngine:
         self.db = db
         self.account_id = account_id
 
-    @writes("BankTransaction.amount_l2", tier=TIER_L2, source="engine")
-    @writes("BankTransaction.flow_category_l2", tier=TIER_L2, source="engine")
-    @writes("BankTransaction.cash_flow_item_code_l2", tier=TIER_L2, source="engine")
-    @writes("BankTransaction.transaction_date_l1", tier=TIER_L1, source="external")
-    @derives("BankTransaction.balance_after_l4", from_fields=["BankTransaction.amount_l2"])
-    @derives("BankAccount.balance_l4", from_fields=["BankTransaction.amount_l2"])
+    @writes(BankTransaction.amount_l2)
+    @writes(BankTransaction.flow_category_l2)
+    @writes(BankTransaction.cash_flow_item_code_l2)
+    @writes(BankTransaction.transaction_date_l1)
+    @derives(BankTransaction.balance_after_l4, from_fields=[BankTransaction.amount_l2])
+    @derives(BankAccount.balance_l4, from_fields=[BankTransaction.amount_l2])
     def record_transaction(
         self,
         bank_account_id: int,

@@ -18,13 +18,14 @@ from account_codes import (
 )
 from enums import PaymentMethod
 from operation_result import EntityType
+from models import Account
 from models_finance import (
-    Ledger, LedgerAccount, LedgerAccountBalance, AccountMove,
+    Ledger, LedgerAccount, LedgerAccountBalance, AccountMove, AccountMoveLine,
 )
 from engine_journal import JournalEngine
 from errors import BusinessError, ErrorCode
 from utils import Q2
-from lineage import writes, reads, TIER_L1, TIER_L2, TIER_L3
+from lineage import writes, reads
 from rules import enforce_rules
 
 
@@ -73,8 +74,8 @@ def resolve_payment_debit_account(payment_type: str, *, has_allocations: bool = 
     return PAYMENT_TYPE_DEBIT_ACCOUNT_MAP.get(payment_type, PAYMENT_DEBIT_ACCOUNT_DEFAULT)
 
 
-@reads("Account.taxpayer_type_l3", tier=TIER_L3, source="policy")
-@writes("Ledger.taxpayer_type_l3", tier=TIER_L3, source="policy")
+@reads(Account.taxpayer_type_l3)
+@writes(Ledger.taxpayer_type_l3)
 def get_or_create_ledger_id(db: Session, account_id: int) -> int:
     """获取 account_id 对应的 ledger_id，不存在则自动创建"""
     account = get_account(db, account_id)
@@ -135,11 +136,11 @@ def get_existing_ledger_id(db: Session, account_id: int) -> Optional[int]:
     return row[0] if row else None
 
 
-@writes("AccountMove.date_l1", tier=TIER_L1, source="external")
-@writes("AccountMove.amount_total_l2", tier=TIER_L2, source="engine")
-@writes("AccountMoveLine.debit_l2", tier=TIER_L2, source="engine")
-@writes("AccountMoveLine.credit_l2", tier=TIER_L2, source="engine")
-@writes("AccountMoveLine.amount_residual_l2", tier=TIER_L2, source="engine")
+@writes(AccountMove.date_l1)
+@writes(AccountMove.amount_total_l2)
+@writes(AccountMoveLine.debit_l2)
+@writes(AccountMoveLine.credit_l2)
+@writes(AccountMoveLine.amount_residual_l2)
 def post_journal(
     db: Session,
     account_id: int,

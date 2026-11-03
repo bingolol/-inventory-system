@@ -167,7 +167,7 @@ def _check_as14_service_product(registry) -> List[RuleViolation]:
             severity=rule.severity,
             message="Product.track_inventory_l3 未被任何引擎 @reads,服务产品不扣库存规则无法生效",
             field="Product.track_inventory_l3",
-            fix_hint="在销售/采购引擎的 inbound/outbound 方法上加 @reads('Product.track_inventory_l3')",
+            fix_hint="在销售/采购引擎的 inbound/outbound 方法上加 @reads(Product.track_inventory_l3)",
         ))
     return violations
 

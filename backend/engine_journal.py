@@ -9,7 +9,7 @@ from models_finance import (
 )
 from accounting_engine import AccountingError, AccountingErrorCode
 from engine_ledger import LedgerEngine
-from lineage import writes, reads, derives, TIER_L1, TIER_L2
+from lineage import writes, reads, derives
 from operation_result import EntityType
 from rules import enforce_rules, enforce_journal_rules
 from errors import BusinessError, ErrorCode
@@ -728,10 +728,10 @@ class JournalEngine:
 
         return lines, "PRET", {"balance_check": True}
 
-    @reads("AccountMove.amount_total_l2", tier=TIER_L2, source="engine")
-    @reads("AccountMoveLine.debit_l2", tier=TIER_L2, source="engine")
-    @reads("AccountMoveLine.credit_l2", tier=TIER_L2, source="engine")
-    @reads("AccountMoveLine.amount_residual_l2", tier=TIER_L2, source="engine")
+    @reads(AccountMove.amount_total_l2)
+    @reads(AccountMoveLine.debit_l2)
+    @reads(AccountMoveLine.credit_l2)
+    @reads(AccountMoveLine.amount_residual_l2)
     def _build_reverse_entry(self, source):
         """通用冲红凭证：读取原凭证，按行借贷互换生成红字分录
 
