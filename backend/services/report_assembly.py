@@ -12,7 +12,8 @@ from typing import Protocol
 
 from account_codes import INVENTORY_GOODS, TAX_LATE_FEE_EXPENSE
 from enums import ReportSourceKind
-from knowledge.report_rows import ROW_KEYS_INDEX, row_data_keys
+from knowledge import report_rows
+from knowledge.report_rows import row_data_keys
 from operation_result import EntityType
 from reports.dsl import Formula
 from reports.definitions.balance_sheet import BALANCE_SHEET
@@ -451,7 +452,22 @@ class TraceDataSource(Protocol):
 
 
 def _as_line(item) -> AmlLine:
-    return item if isinstance(item, AmlLine) else AmlLine(**item)
+    """字典/数据类统一收成 AmlLine；金额字符串归一成 Decimal。"""
+    if isinstance(item, AmlLine):
+        return item
+    data = dict(item)
+    data['debit'] = _d(data['debit'])
+    data['credit'] = _d(data['credit'])
+    return AmlLine(**data)
+
+
+def _as_entry(item, cls, amount_field='amount'):
+    """字典/数据类统一收成原料数据类；金额字符串归一成 Decimal。"""
+    if isinstance(item, cls):
+        return item
+    data = dict(item)
+    data[amount_field] = _d(data[amount_field])
+    return cls(**data)
 
 
 class DictTraceSource:
@@ -472,8 +488,7 @@ class DictTraceSource:
         self._opening_facts = opening_facts or {}
         self._pnl_amounts = pnl_amounts or {}
         self._non_operating_entries = tuple(
-            item if isinstance(item, NonOperatingEntry) else NonOperatingEntry(**item)
-            for item in non_operating_entries)
+            _as_entry(item, NonOperatingEntry) for item in non_operating_entries)
         self._income_tax_expense_lines = tuple(
             _as_line(item) for item in income_tax_expense_lines)
         self._other_payable_lines = tuple(_as_line(item) for item in other_payable_lines)
@@ -501,7 +516,7 @@ class DictTraceSource:
         item = self._opening_facts.get(key)
         if item is None:
             return None
-        return item if isinstance(item, OpeningFacts) else OpeningFacts(**item)
+        return item if isinstance(item, OpeningFacts) else _as_entry(item, OpeningFacts)
 
     def pnl_key_amounts(self, key: str, start, end) -> dict:
         return dict(self._pnl_amounts.get(key, {}))
@@ -520,8 +535,7 @@ class DictTraceSource:
             facts = CashFlowFacts(
                 opening_balance=_d(facts['opening_balance']),
                 flow_entries=tuple(
-                    item if isinstance(item, FlowEntry) else FlowEntry(**item)
-                    for item in facts['flow_entries']))
+                    _as_entry(item, FlowEntry) for item in facts['flow_entries']))
         return facts
 
     def other_payable_lines(self) -> list:
@@ -992,7 +1006,7 @@ def special_assembly_conflicts() -> list[str]:
     """行次表与特殊装配登记的一致性自检；返回问题清单，空 = 一致。"""
     problems = []
     for (statement, key), assembly in sorted(SPECIAL_ASSEMBLIES.items()):
-        rows = sorted(line_no for (stmt, line_no), keys in ROW_KEYS_INDEX.items()
+        rows = sorted(line_no for (stmt, line_no), keys in report_rows.ROW_KEYS_INDEX.items()
                       if stmt == statement and key in keys)
         if not rows:
             problems.append(f'{statement}: 装配策略 {assembly.__name__} 登记在取数键 '
