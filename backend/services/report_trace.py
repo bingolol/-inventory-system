@@ -35,11 +35,11 @@ from services.report_contract import (
 )
 from services.report_assembly import (
     AmlLine, IS_COMPOSITE_KEYS, NonOperatingEntry, OpeningFacts,
-    CashFlowFacts, CF_BANK_GROUP, CF_CASH_GROUP, FlowEntry, PlFallbackLines,
-    StockFact, TaxPayableFacts, assemble_trace_components, collect_unknowns,
-    component_attribution, component_change_rows, group_amounts,
-    group_components, merge_amounts, signed_by_side, trace_balance,
-    trace_source_summary,
+    CashFlowFacts, CF_BANK_GROUP, CF_CASH_GROUP, ExpenseLineFact, FlowEntry,
+    InvoiceFact, PlFallbackLines, StockFact, TaxPayableFacts,
+    assemble_trace_components, collect_unknowns, component_attribution,
+    component_change_rows, group_amounts, group_components, merge_amounts,
+    signed_by_side, trace_balance, trace_source_summary,
 )
 # 测试与既有调用方从本模块导入 coverage 判定；实现在装配口。
 from services.report_assembly import resolve_coverage_status  # noqa: F401 再导出
@@ -52,6 +52,7 @@ from utils import _d, Q2, end_of_day
 from utils.period import quarter_start_of_date
 from account_codes import ACCUMULATED_DEPRECIATION, ADMINISTRATIVE_EXPENSES, ASSET_DISPOSAL_GAINS, CITY_CONSTRUCTION_TAX_PAYABLE, CONSUMPTION_TAX_PAYABLE, EDUCATION_SURCHARGE_PAYABLE, ENVIRONMENTAL_PROTECTION_TAX_PAYABLE, FINANCIAL_EXPENSES, IIT_PAYABLE, INCOME_TAX_EXPENSE, INCOME_TAX_PAYABLE, LAND_VALUE_ADDED_TAX_PAYABLE, LOCAL_EDUCATION_SURCHARGE_PAYABLE, MAIN_BUSINESS_COST, MAIN_BUSINESS_INCOME, NON_OPERATING_EXPENSES, NON_OPERATING_INCOME, OTHER_BUSINESS_INCOME, OTHER_PAYABLES, PROFIT_DISTRIBUTION, PROFIT_FOR_YEAR, PROPERTY_TAX_PAYABLE, RESOURCE_TAX_PAYABLE, RETAINED_EARNINGS, SELLING_EXPENSES, STAMP_DUTY_PAYABLE, TAXES_AND_SURCHARGES_EXPENSE, TAX_LATE_FEE_EXPENSE, TAX_SURCHARGE_CITY_CONSTRUCTION, TAX_SURCHARGE_CONSUMPTION, TAX_SURCHARGE_EDUCATION, TAX_SURCHARGE_ENVIRONMENTAL, TAX_SURCHARGE_LAND_VALUE_ADDED, TAX_SURCHARGE_LOCAL_EDUCATION, TAX_SURCHARGE_PROPERTY, TAX_SURCHARGE_RESOURCE, TAX_SURCHARGE_STAMP_DUTY, TAX_SURCHARGE_URBAN_LAND_USE, TAX_SURCHARGE_VEHICLE_AND_VESSEL, URBAN_LAND_USE_TAX_PAYABLE, VAT_INPUT, VAT_OUTPUT, VAT_SMALL_SCALE, VAT_UNPAID, VAT_UNPAID_TRANSFER, VEHICLE_AND_VESSEL_TAX_PAYABLE
 from operation_result import EntityType
+from enums import InvoiceDirection
 from source_ref import SourceRef, collect_source_gaps
 
 logger = logging.getLogger('inventory')
@@ -149,6 +150,36 @@ def _group_components(db: Session, ids: list[int], side: str, group_by_source: b
 
 def _aml_row_map(db: Session, ids) -> dict:
     return {line.id: line for line in _aml_lines(db, sorted(ids))}
+
+
+def _invoice_item_briefs(db: Session, invoices) -> dict[int, dict]:
+    """批量取票面行摘要：首行商品名/数量/单价与行数，按票分组。
+
+    「等 N 项」的 N 就是这里的 item_count（InvoiceItem 行数），不是整票金额拆分。
+    """
+    invoice_ids = [invoice.id for invoice in invoices]
+    if not invoice_ids:
+        return {}
+    items = db.query(models.InvoiceItem).filter(
+        models.InvoiceItem.invoice_id.in_(invoice_ids),
+    ).order_by(models.InvoiceItem.id).all()
+    product_ids = {item.product_id for item in items}
+    product_names = dict(
+        db.query(models.Product.id, models.Product.name).filter(
+            models.Product.id.in_(product_ids)).all(),
+    ) if product_ids else {}
+    grouped = defaultdict(list)
+    for item in items:
+        grouped[item.invoice_id].append(item)
+    return {
+        invoice_id: {
+            'first_item_name': product_names.get(rows[0].product_id),
+            'first_item_quantity': str(rows[0].quantity_l1),
+            'first_item_unit_price': format_amount(_d(rows[0].unit_price_l1)),
+            'item_count': len(rows),
+        }
+        for invoice_id, rows in grouped.items()
+    }
 
 
 def _group_amounts(db: Session, amounts: dict) -> list[dict]:
@@ -452,6 +483,162 @@ class SnapshotTraceSource:
                 _dbt, _crd, ids = self._sn.trace_cum_dc(code)
             expense_ids.extend(ids)
         return PlFallbackLines(tuple(self._lines(revenue_ids)), tuple(self._lines(expense_ids)))
+
+    # ═══ 下钻到发票与费用分类（#223）的取数 ═══
+
+    @staticmethod
+    def _move_line_ids(db: Session, source_type: str, source_ids) -> dict[int, list[int]]:
+        """按凭证来源定位凭证行：{source_id: [aml_id]}，没有凭证的来源不出现。"""
+        source_ids = [sid for sid in source_ids if sid]
+        if not source_ids:
+            return {}
+        rows = db.query(AccountMove.source_id, AccountMoveLine.id).join(
+            AccountMoveLine, AccountMoveLine.move_id == AccountMove.id,
+        ).filter(
+            AccountMove.source_type == source_type,
+            AccountMove.source_id.in_(source_ids),
+        ).all()
+        grouped = defaultdict(list)
+        for source_id, aml_id in rows:
+            grouped[source_id].append(aml_id)
+        return grouped
+
+    def _invoice_facts(self, invoices, *, role: str, covered_by_id: dict[int, list[int]],
+                       orders=None) -> list[InvoiceFact]:
+        """把发票 ORM 对象转成票面原料；方向决定对方名称取哪一侧。"""
+        if orders is None:
+            orders = {}
+        briefs = _invoice_item_briefs(self._db, invoices)
+        facts = []
+        for invoice in sorted(invoices, key=lambda inv: (str(inv.issue_date_l1), inv.id)):
+            if role == 'buyer':
+                counterparty = invoice.buyer_name or invoice.counterparty_name
+            else:
+                counterparty = invoice.seller_name or invoice.counterparty_name
+            order = orders.get(invoice.related_order_id)
+            is_red = (not invoice.is_normal_invoice
+                      or invoice.related_original_invoice_id is not None)
+            business_date = None
+            if is_red and invoice.original_business_date_l1 is not None:
+                business_date = str(invoice.original_business_date_l1)[:10]
+            elif order is not None:
+                business_date = str(order.sale_date_l1)[:10]
+            tax_rate = _d(invoice.tax_rate_l1) if invoice.tax_rate_l1 is not None else None
+            brief = briefs.get(invoice.id, {})
+            facts.append(InvoiceFact(
+                invoice_id=invoice.id,
+                invoice_no=invoice.invoice_no,
+                direction=invoice.direction,
+                invoice_type=invoice.invoice_type,
+                amount_without_tax=_d(invoice.amount_without_tax_l1),
+                tax_amount=_d(invoice.tax_amount_l1),
+                amount_with_tax=_d(invoice.amount_with_tax_l1),
+                tax_rate=str(tax_rate.normalize()) if tax_rate is not None else None,
+                issue_date=str(invoice.issue_date_l1)[:10],
+                business_date=business_date,
+                counterparty_name=counterparty or '',
+                counterparty_role=role,
+                counterparty_master_name=(
+                    order.customer.name if order is not None and order.customer else None),
+                is_red=is_red,
+                change_type=invoice.change_type_l1 if is_red else None,
+                change_date=(str(invoice.change_date_l1) if is_red
+                             and invoice.change_date_l1 is not None else None),
+                booked_date=(str(invoice.booked_date_l1) if is_red
+                             and invoice.booked_date_l1 is not None else None),
+                first_item_name=brief.get('first_item_name'),
+                first_item_quantity=brief.get('first_item_quantity'),
+                first_item_unit_price=brief.get('first_item_unit_price'),
+                item_count=brief.get('item_count', 0),
+                covered_aml_ids=tuple(covered_by_id.get(invoice.id, ())),
+            ))
+        return facts
+
+    def revenue_invoice_facts(self, start, end) -> list[InvoiceFact]:
+        """收入行的发票原料：销项票经关联销售单覆盖收入凭证行。
+
+        蓝票的凭证行来自其关联销售单的凭证（凭证来源 sale_order）；红字票的
+        冲销凭证来源 sale_return、标识是红票本身。两边都只做「票 ↔ 凭证行」
+        的覆盖定位，不在此处定号，金额对账由装配层与行金额完成。
+        """
+        key_amounts = _pnl_key_amounts(self._db, self._sn, 'revenue', start, end)
+        if not key_amounts:
+            return []
+        rows = _aml_rows(self._db, sorted(key_amounts))
+        order_ids = {move.source_id for _line, move, _account in rows
+                     if move.source_type == EntityType.SALE_ORDER.value and move.source_id}
+        invoices = self._db.query(models.Invoice).filter(
+            models.Invoice.account_id == self._account_id,
+            models.Invoice.direction == InvoiceDirection.OUT,
+            models.Invoice.related_order_type == EntityType.SALE_ORDER.value,
+            models.Invoice.related_order_id.in_(order_ids),
+        ).order_by(models.Invoice.id).all() if order_ids else []
+        if not invoices:
+            return []
+        blue_ids = [inv.id for inv in invoices if inv.related_original_invoice_id is None]
+        red_ids = [inv.id for inv in invoices if inv.related_original_invoice_id is not None]
+        covered_by_id = {}
+        blue_orders = self._move_line_ids(
+            self._db, EntityType.SALE_ORDER.value,
+            {inv.related_order_id for inv in invoices if inv.id in set(blue_ids)})
+        for invoice in invoices:
+            if invoice.id in set(blue_ids):
+                covered_by_id[invoice.id] = blue_orders.get(invoice.related_order_id, [])
+        for red_id, aml_ids in self._move_line_ids(
+                self._db, EntityType.SALE_RETURN.value, red_ids).items():
+            covered_by_id[red_id] = aml_ids
+        orders = self._db.query(models.SaleOrder).filter(
+            models.SaleOrder.id.in_({inv.related_order_id for inv in invoices}),
+        ).all() if invoices else []
+        return self._invoice_facts(invoices, role='buyer',
+                                   covered_by_id=covered_by_id,
+                                   orders={order.id: order for order in orders})
+
+    def expense_line_facts(self, key: str, start, end) -> list[ExpenseLineFact]:
+        """费用行的原料：已定号凭证行带上费用单分类与费用单关联的进项票。"""
+        amounts = _pnl_key_amounts(self._db, self._sn, key, start, end)
+        if not amounts:
+            return []
+        rows = _aml_rows(self._db, sorted(amounts))
+        expense_ids = {move.source_id for _line, move, _account in rows
+                       if move.source_type == EntityType.EXPENSE.value and move.source_id}
+        expenses = {expense.id: expense for expense in (
+            self._db.query(models.Expense).filter(
+                models.Expense.account_id == self._account_id,
+                models.Expense.id.in_(expense_ids),
+            ).all() if expense_ids else [])}
+        invoices_by_expense = defaultdict(list)
+        if expense_ids:
+            linked = self._db.query(models.Invoice).filter(
+                models.Invoice.account_id == self._account_id,
+                models.Invoice.direction == InvoiceDirection.IN,
+                models.Invoice.related_order_type == EntityType.EXPENSE.value,
+                models.Invoice.related_order_id.in_(expense_ids),
+            ).order_by(models.Invoice.id).all()
+            for invoice in linked:
+                invoices_by_expense[invoice.related_order_id].append(invoice)
+        covered_by_id = {invoice.id: [] for linked in invoices_by_expense.values()
+                         for invoice in linked}
+        invoice_facts = self._invoice_facts(
+            [invoice for linked in invoices_by_expense.values() for invoice in linked],
+            role='seller', covered_by_id=covered_by_id)
+        facts_by_invoice = {fact.invoice_id: fact for fact in invoice_facts}
+        facts = []
+        for line, move, account in rows:
+            expense = (expenses.get(move.source_id)
+                       if move.source_type == EntityType.EXPENSE.value else None)
+            facts.append(ExpenseLineFact(
+                aml=_aml_line(line, move, account),
+                amount=amounts[line.id],
+                expense_id=expense.id if expense else None,
+                category=expense.category if expense else None,
+                expense_description=expense.description if expense else None,
+                invoices=tuple(
+                    facts_by_invoice[invoice.id]
+                    for invoice in invoices_by_expense.get(expense.id, ())
+                    if expense is not None and invoice.id in facts_by_invoice),
+            ))
+        return facts
 
 
 def _components_for(db: Session, report: dict, sn: LedgerSnapshot, statement: str,

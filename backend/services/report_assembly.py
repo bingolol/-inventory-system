@@ -51,6 +51,49 @@ def account_move_source_ref(move_id) -> SourceRef:
     return SourceRef.report(ReportSourceKind.ACCOUNT_MOVE, move_id)
 
 
+@dataclass(frozen=True)
+class InvoiceFact:
+    """下钻到发票的票面原料；销项（收入行）与进项（费用行）共用。
+
+    counterparty_name 由取数层按方向取定：销项=buyer_name、进项=seller_name，
+    票面 counterparty_name 只作兜底（销项时它是我方抬头，不能默认展示）。
+    金额保持票面符号：红字票为负，直接参与行金额对账。
+    """
+    invoice_id: int
+    invoice_no: str
+    direction: str
+    invoice_type: str
+    amount_without_tax: Decimal
+    tax_amount: Decimal
+    amount_with_tax: Decimal
+    tax_rate: str | None = None
+    issue_date: str | None = None
+    business_date: str | None = None
+    counterparty_name: str = ''
+    counterparty_role: str = ''
+    counterparty_master_name: str | None = None
+    is_red: bool = False
+    change_type: str | None = None
+    change_date: str | None = None
+    booked_date: str | None = None
+    first_item_name: str | None = None
+    first_item_quantity: str | None = None
+    first_item_unit_price: str | None = None
+    item_count: int = 0
+    covered_aml_ids: tuple = ()
+
+
+@dataclass(frozen=True)
+class ExpenseLineFact:
+    """费用行按分类分组的原料：已定号凭证行、费用单分类与费用票。"""
+    aml: AmlLine
+    amount: Decimal
+    expense_id: int | None = None
+    category: str | None = None
+    expense_description: str | None = None
+    invoices: tuple = ()
+
+
 def account_is_debit(account_type: str | None) -> bool:
     """按科目类型判断正常余额方向；累计折旧等备抵科目仍在贷方为正。"""
     if not account_type:
@@ -450,6 +493,14 @@ class TraceDataSource(Protocol):
         """未月结当期净利润的损益凭证行。"""
         ...
 
+    def revenue_invoice_facts(self, start, end) -> list:
+        """收入行下钻到发票的原料：销项票票面与其覆盖的凭证行。"""
+        ...
+
+    def expense_line_facts(self, key: str, start, end) -> list:
+        """费用行按分类分组的原料：已定号凭证行、费用单分类与费用票。"""
+        ...
+
 
 def _as_line(item) -> AmlLine:
     """字典/数据类统一收成 AmlLine；金额字符串归一成 Decimal。"""
@@ -470,6 +521,29 @@ def _as_entry(item, cls, amount_field='amount'):
     return cls(**data)
 
 
+def _as_invoice_fact(item) -> InvoiceFact:
+    """字典/数据类统一收成发票原料；三个金额字段归一成 Decimal。"""
+    if isinstance(item, InvoiceFact):
+        return item
+    data = dict(item)
+    for field in ('amount_without_tax', 'tax_amount', 'amount_with_tax'):
+        data[field] = _d(data[field])
+    data['covered_aml_ids'] = tuple(data.get('covered_aml_ids') or ())
+    data['invoices'] = ()
+    return InvoiceFact(**data)
+
+
+def _as_expense_line_fact(item) -> ExpenseLineFact:
+    """字典/数据类统一收成费用行原料；嵌套凭证行与费用票一并转换。"""
+    if isinstance(item, ExpenseLineFact):
+        return item
+    data = dict(item)
+    data['aml'] = _as_line(data['aml'])
+    data['amount'] = _d(data['amount'])
+    data['invoices'] = tuple(_as_invoice_fact(inv) for inv in data.get('invoices') or ())
+    return ExpenseLineFact(**data)
+
+
 class DictTraceSource:
     """测试适配器：用字典/数据类直接喂装配原料，不建数据库。
 
@@ -481,7 +555,8 @@ class DictTraceSource:
                  opening_facts=None, pnl_amounts=None, non_operating_entries=(),
                  income_tax_expense_lines=(), other_payable_lines=(),
                  inventory_lines=(), tax_payable_facts=None, retained_year_lines=(),
-                 pl_fallback_lines=None, cf_facts=None):
+                 pl_fallback_lines=None, cf_facts=None, revenue_invoice_facts=(),
+                 expense_line_facts=None):
         self._lines_by_id = {int(k): _as_line(v) for k, v in (lines_by_id or {}).items()}
         self._bs_engine_trace = bs_engine_trace or {}
         self._stock_facts = tuple(stock_facts)
@@ -501,6 +576,12 @@ class DictTraceSource:
             pl_fallback_lines = PlFallbackLines((), ())
         self._pl_fallback_lines = pl_fallback_lines
         self._cf_facts = cf_facts
+        self._revenue_invoice_facts = tuple(
+            _as_invoice_fact(item) for item in revenue_invoice_facts)
+        self._expense_line_facts = {
+            key: [_as_expense_line_fact(item) for item in items]
+            for key, items in (expense_line_facts or {}).items()
+        }
 
     def ledger_lines(self, aml_ids) -> dict:
         return {aml_id: self._lines_by_id[aml_id] for aml_id in aml_ids
@@ -552,6 +633,12 @@ class DictTraceSource:
 
     def pl_fallback_lines(self) -> PlFallbackLines:
         return self._pl_fallback_lines
+
+    def revenue_invoice_facts(self, start, end) -> list:
+        return list(self._revenue_invoice_facts)
+
+    def expense_line_facts(self, key: str, start, end) -> list:
+        return list(self._expense_line_facts.get(key, ()))
 
 
 # ═══════════════════════════════════════════════════════════
@@ -781,6 +868,151 @@ def assemble_income_statement(source: TraceDataSource, statement: str, line_no,
     return group_amounts(amounts, source.ledger_lines(sorted(amounts)))
 
 
+# ═══════════════════════════════════════════════════════════
+# 下钻到发票与费用分类：收入行解到发票、费用行按分类分组、
+# 营业成本行明确「凭证行/结转来源」不假装已拆构成。
+# ═══════════════════════════════════════════════════════════
+
+def invoice_label(fact: InvoiceFact) -> str:
+    """发票条目标题：票号加对方名称，红字票在标题标注红冲。"""
+    title = f"发票 {fact.invoice_no}（{fact.counterparty_name}）"
+    return f'【红冲】{title}' if fact.is_red else title
+
+
+def invoice_item_note(fact: InvoiceFact) -> str:
+    """发票内容摘要：首行商品加数量，多行票补「等 N 项」；N 是票面行数。"""
+    if not fact.first_item_name:
+        return ''
+    text = f'{fact.first_item_name} × {fact.first_item_quantity}'
+    if fact.item_count > 1:
+        text += f' 等 {fact.item_count} 项'
+    return text
+
+
+def invoice_source_ref(fact: InvoiceFact) -> dict:
+    """发票来源引用：单据族 Invoice 主键；票面字段逐项独立命名，供前端按列排。"""
+    return SourceRef.document(EntityType.INVOICE, fact.invoice_id).to_dict(
+        verification='system_query',
+        amount=format_amount(fact.amount_with_tax),
+        period=fact.issue_date,
+        note=invoice_item_note(fact),
+        invoice_no=fact.invoice_no,
+        invoice_type=fact.invoice_type,
+        direction=fact.direction,
+        counterparty_name=fact.counterparty_name,
+        counterparty_role=fact.counterparty_role,
+        counterparty_master_name=fact.counterparty_master_name,
+        amount_without_tax=format_amount(fact.amount_without_tax),
+        tax_amount=format_amount(fact.tax_amount),
+        tax_rate=fact.tax_rate,
+        issue_date=fact.issue_date,
+        business_date=fact.business_date,
+        item_count=fact.item_count,
+        first_item_name=fact.first_item_name,
+        first_item_quantity=fact.first_item_quantity,
+        first_item_unit_price=fact.first_item_unit_price,
+        is_red=fact.is_red,
+        change_type=fact.change_type,
+        change_date=fact.change_date,
+        booked_date=fact.booked_date,
+    )
+
+
+def invoice_component(fact: InvoiceFact) -> dict:
+    """一张发票一条组成项：金额取票面不含税额（与收入行同口径，红字票为负）。"""
+    return {
+        'label': invoice_label(fact),
+        'amount': format_amount(fact.amount_without_tax),
+        'period': fact.issue_date,
+        'account_code': '',
+        'rule_ids': [],
+        'sources': [invoice_source_ref(fact)],
+        'note': invoice_item_note(fact),
+    }
+
+
+def assemble_revenue_invoices(source: TraceDataSource, start, end) -> list[dict]:
+    """营业收入行：每张形成收入的销项发票一条组成项，条目数与发票台账一致。
+
+    发票金额用票面不含税额；覆盖不到发票的凭证行（现金收款、无票收入）
+    按凭证单列，金额如实进对账，不把票面金额凑到行金额上。
+    """
+    facts = source.revenue_invoice_facts(start, end)
+    key_amounts = source.pnl_key_amounts('revenue', start, end)
+    covered = {aml_id for fact in facts for aml_id in fact.covered_aml_ids}
+    rest = {aml_id: amount for aml_id, amount in key_amounts.items()
+            if aml_id not in covered}
+    components = [invoice_component(fact) for fact in facts]
+    if rest:
+        for item in group_amounts(rest, source.ledger_lines(sorted(rest))):
+            item['note'] = '未关联到发票的凭证行'
+            components.append(item)
+    return components
+
+
+def _expense_category_assembly(key: str):
+    """费用行按 Expense.category 分组：组内金额之和等于该组行金额，组间不重复。
+
+    每条凭证行恰好归入一组（有费用单的按分类，没有的落「未挂费用单」），
+    费用单关联的进项票以票面明细挂在组来源上。
+    """
+
+    def assembly(source: TraceDataSource, start, end) -> list[dict]:
+        facts = source.expense_line_facts(key, start, end)
+        groups = {}
+        for fact in facts:
+            if fact.category:
+                group_key, label = ('category', fact.category), fact.category
+            else:
+                group_key, label = ('voucher',), '未挂费用单（凭证行）'
+            group = groups.setdefault(group_key, {
+                'label': label, 'account_code': fact.aml.account_code,
+                'amount': Decimal('0'), 'sources': [], 'dates': [],
+                'gap': '',
+            })
+            group['amount'] += fact.amount
+            group['dates'].append(fact.aml.move_date)
+            group['sources'].append(account_move_source(
+                move_id=fact.aml.move_id, amount=fact.amount,
+                move_date=fact.aml.move_date, move_name=fact.aml.move_name))
+            for invoice in fact.invoices:
+                group['sources'].append(invoice_source_ref(invoice))
+            if (fact.aml.source_type == EntityType.EXPENSE.value
+                    and not fact.expense_id and not group['gap']):
+                group['gap'] = '费用凭证行没有费用单标识，查不回原费用单'
+        components = []
+        for group in groups.values():
+            if group['amount'] == 0 and not group['sources']:
+                continue
+            item = {
+                'label': group['label'],
+                'amount': format_amount(group['amount']),
+                'period': max((d[:10] for d in group['dates'] if d), default=None),
+                'account_code': group['account_code'],
+                'rule_ids': [], 'sources': group['sources'], 'note': '',
+            }
+            if group['gap']:
+                item['source_gap'] = source_gap(group['gap'])
+            components.append(item)
+        return components
+
+    assembly.__name__ = f'assemble_expense_categories_{key}'
+    return assembly
+
+
+COST_VOUCHER_NOTE = ('凭证行/结转来源；销售出库结转的成本没有材料与人工维度拆分'
+                     '（构成缺口已登记 #224）')
+
+
+def assemble_cost_vouchers(source: TraceDataSource, start, end) -> list[dict]:
+    """营业成本行：凭证行/结转来源呈现，明确标注无材料与人工维度，防止误读为已拆构成。"""
+    amounts = source.pnl_key_amounts('cost_of_goods_sold', start, end)
+    components = group_amounts(amounts, source.ledger_lines(sorted(amounts)))
+    for item in components:
+        item['note'] = COST_VOUCHER_NOTE
+    return components
+
+
 def assemble_income_tax_expense(source: TraceDataSource, start, end) -> list[dict]:
     """所得税费用：借方发生额按科目+来源分组。"""
     return group_components(source.income_tax_expense_lines(start, end), 'debit',
@@ -987,6 +1219,11 @@ SPECIAL_ASSEMBLIES = {
     ('balance_sheet', 'inventory'): assemble_inventory,
     ('balance_sheet', 'tax_payable'): assemble_tax_payable,
     ('balance_sheet', 'retained_earnings'): assemble_retained,
+    ('income_statement', 'revenue'): assemble_revenue_invoices,
+    ('income_statement', 'cost_of_goods_sold'): assemble_cost_vouchers,
+    ('income_statement', 'selling_expenses'): _expense_category_assembly('selling_expenses'),
+    ('income_statement', 'administrative_expenses'): _expense_category_assembly('administrative_expenses'),
+    ('income_statement', 'financial_expenses'): _expense_category_assembly('financial_expenses'),
     ('income_statement', 'non_operating_expense'): assemble_non_operating,
     ('income_statement', 'tax_late_fee'): assemble_tax_late_fee,
     ('income_statement', 'income_tax_expense'): assemble_income_tax_expense,
