@@ -266,7 +266,7 @@ def _sql_cash_txns_value(db, account_id: int, bs_cutoff=None) -> Decimal:
     q = db.query(
         func.coalesce(func.sum(
             case(
-                (CashFlowTransaction.transaction_type == 'inflow', CashFlowTransaction.amount_l1),
+                (CashFlowTransaction.type == 'inflow', CashFlowTransaction.amount_l1),
                 else_=-CashFlowTransaction.amount_l1,
             )
         ), 0)

@@ -7,7 +7,7 @@ from sqlalchemy import create_engine as sa_create_engine
 from sqlalchemy.orm import sessionmaker
 
 from database import Base
-from models import Account, BankAccount, BankTransaction
+from models import Account, BankAccount, BankTransaction, CashFlowTransaction
 from models_finance import Ledger, LedgerAccount, LedgerAccountBalance
 from operation_result import EntityType
 from crud.finance._snapshot import LedgerSnapshot
@@ -133,3 +133,29 @@ def test_cf_trace_returns_txn_contributions(cf_test_db):
     contrib = cf01["contributions"][0]
     # #210：贡献项的来源类型取 EntityType 成员，不再是 bank_txn 这类第三种写法
     assert contrib["source_type"] == EntityType.BANK_ENTRY.value
+def test_sql_cash_txns_value_reads_type_column(cf_test_db):
+    """回归：独立 SQL 的现金流水净额必须走 CashFlowTransaction.type 列。
+
+    此处曾与 engine.py 的 _resolve_cash_txns 同形错用 transaction_type
+    （该模型只有 type），G-42 抓出 engine 侧后同步修 SQL 侧并钉住。
+    """
+    from reports.reconcile import _sql_cash_txns_value
+
+    db, _la = cf_test_db
+    db.add(CashFlowTransaction(
+        account_id=1, type="inflow", amount_l1=Decimal("100.00"),
+        flow_category_l2="operating", transaction_date_l1=datetime(2026, 9, 10),
+    ))
+    db.add(CashFlowTransaction(
+        account_id=1, type="outflow", amount_l1=Decimal("30.00"),
+        flow_category_l2="operating", transaction_date_l1=datetime(2026, 9, 20),
+    ))
+    db.add(CashFlowTransaction(
+        account_id=1, type="inflow", amount_l1=Decimal("999.00"),
+        flow_category_l2="operating", transaction_date_l1=datetime(2026, 10, 5),
+    ))
+    db.flush()
+
+    assert _sql_cash_txns_value(db, 1) == Decimal("1069.00")
+    assert _sql_cash_txns_value(db, 1, bs_cutoff=datetime(2026, 9, 30)) == Decimal("70.00")
+    assert _sql_cash_txns_value(db, 1, bs_cutoff=datetime(2026, 9, 19)) == Decimal("100.00")
