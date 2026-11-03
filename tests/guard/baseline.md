@@ -42,6 +42,7 @@
 | G-38A | 主数据静态价禁读：`Product.purchase_price_l3`/`sale_price_l3`/`surcharge_stamp` 的 Attribute、`getattr`、全等字符串；特许位置从 `@writes`/`@derives`/`@reads` 声明 AST 派生 | backend/**、mcp_server/**（排除 migrations/scripts/ARCHIVE/models.py/utils/price.py） | 0（24 处展示点由 `routers/products.py`、`routers/inventory.py`、`routers/export.py`、`mcp_server/tools.py` 的 `@reads` 声明特许） |
 | G-38B | 单据合计代替总账：`Σ(SaleOrder/PurchaseOrder/Expense)` 的 `func.sum`/`sqlfunc.sum`/内置 `sum`；写侧赋值同名字段特判 | 申报口径取数层（reports、crud/finance、services/report_*.py、engine_journal/income_tax/ledger/accounting_engine） | 3（balance_sheet.py:79/87/96，CLEANUP_ENTRIES 归 #159） |
 | G-39 | 季度/期间公式重算：季度序号、季初季末、`YYYY-Qn`/中文季度标签；排除 `utils/period.py` 本体 | backend/**、mcp_server/**（排除 migrations/scripts/ARCHIVE/utils/period.py） | 24（CLEANUP_ENTRIES 归 #152） |
+| G-42 | 层级后缀属性访问存在性：带 `_l1`~`_l4` 后缀的属性必须对得上 ORM 映射列——名字存在性 / 模型类名限定 / 同绑定对象钉定（≥2 条列名证据唯一钉定模型 + 词根须在该模型出现）三段判据，对照表只用 `lineage.mapped_columns()`；推导式内的访问按推导式分组证据 | backend/**、mcp_server/**（排除 migrations/scripts/ARCHIVE） | 0（判据一原始命中 28 处全为 `engine_income_tax.IncomeTaxResult` 测算结果对象字段，按 `rules._G42_RESULT_OBJECT_FIELDS` 逐条登记宿主类型与理由放行；`test_guard_attr_mapped_columns.py` 校验清单不烂） |
 
 ## #149 作用域扩展（2026-11-02）
 
