@@ -9,12 +9,12 @@ from datetime import date
 from typing import Optional, TYPE_CHECKING
 
 from errors import BusinessError, ErrorCode
-from lineage import reads, TIER_L3
+from lineage import reads
+from models import Account
 from policy.taxpayer_context import context_for_taxpayer_type
 from services.taxpayer_history import resolve_historical_taxpayer_type
 
 if TYPE_CHECKING:
-    from models import Account
     from sqlalchemy.orm import Session
     from decimal import Decimal
 
@@ -33,7 +33,7 @@ def resolve_taxpayer_type_by_date(account: "Account", db: "Session", ref_date: d
     return resolve_historical_taxpayer_type(db, account, ref_date)
 
 
-@reads("Account.taxpayer_type_l3", tier=TIER_L3, source="policy")
+@reads(Account.taxpayer_type_l3)
 def vat_deduction_enabled(account: "Account") -> bool:
     """下单前按账本当前身份判断进项抵扣资格；凭证过账仍按业务日期解析。
 
@@ -108,7 +108,6 @@ def _historical_vat_type(account, db: "Session", ref_date: Optional[date]) -> Op
 def load_profile(db: "Session", account_id: int,
                  ref_date: Optional[date] = None) -> EntityProfile:
     """一次加载 Account 并构建画像；给 ref_date 时按历史纳税人身份。"""
-    from models import Account
     account = db.query(Account).filter(Account.id == account_id).first()
     return build_profile(
         account, ref_date,
@@ -119,7 +118,6 @@ def load_profile(db: "Session", account_id: int,
 def load_account_with_profile(db: "Session", account_id: int,
                               ref_date: Optional[date] = None):
     """需要 ORM 账本对象时的一次加载入口，同时返回画像。"""
-    from models import Account
     account = db.query(Account).filter(Account.id == account_id).first()
     return account, build_profile(
         account, ref_date,

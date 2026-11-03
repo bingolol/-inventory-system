@@ -433,8 +433,9 @@ class CashFlowTransactionOut(BaseModel):
     flow_category: str = Field(validation_alias="flow_category_l2")
     description: str
     transaction_date: datetime = Field(validation_alias="transaction_date_l1")
-    related_entity_type: Optional[str] = None
-    related_entity_id: Optional[int] = None
+    # 对外字段名保持 related_entity_*，列已统一为 source_type/source_id（#211）
+    related_entity_type: Optional[str] = Field(None, validation_alias="source_type")
+    related_entity_id: Optional[int] = Field(None, validation_alias="source_id")
     created_at: datetime
 
     model_config = ConfigDict(from_attributes=True, populate_by_name=True)

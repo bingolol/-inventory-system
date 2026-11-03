@@ -14,10 +14,11 @@ import models
 from .base import Command, CommandHandler, register
 from crud.base import log_op
 from errors import BusinessError, ErrorCode
-from lineage import writes, TIER_L1, TIER_L2, TIER_L4
+from lineage import writes
 from utils import to_decimal
 from account_codes import ACCOUNTS_PAYABLE, ACCOUNTS_RECEIVABLE, ACCUMULATED_AMORTIZATION, ACCUMULATED_DEPRECIATION, ASSET_DISPOSAL_GAINS, BANK_DEPOSITS, CASH_ON_HAND, FIXED_ASSETS, INTANGIBLE_ASSETS, INVENTORY_GOODS, LONG_TERM_LOANS, MAIN_BUSINESS_INCOME, PAID_IN_CAPITAL, PROFIT_DISTRIBUTION, SELLING_EXPENSES, SHORT_TERM_LOANS, TAXES_PAYABLE
 from operation_result import EntityType
+from models import BankAccount, CashFlowTransaction, OpeningBalance
 
 
 # ═══════════════════════════════════════════════════════════
@@ -44,21 +45,21 @@ class CreateOpeningBalance(Command):
 
 @register(CreateOpeningBalance)
 class CreateOpeningBalanceHandler(CommandHandler):
-    @writes("BankAccount.balance_l4", tier=TIER_L4, source="derived")
-    @writes("OpeningBalance.date_l1", tier=TIER_L1, source="external")
-    @writes("OpeningBalance.cash_balance_l1", tier=TIER_L1, source="external")
-    @writes("OpeningBalance.bank_balance_l1", tier=TIER_L1, source="external")
-    @writes("OpeningBalance.accounts_receivable_l1", tier=TIER_L1, source="external")
-    @writes("OpeningBalance.inventory_value_l1", tier=TIER_L1, source="external")
-    @writes("OpeningBalance.fixed_assets_original_l1", tier=TIER_L1, source="external")
-    @writes("OpeningBalance.accumulated_depreciation_l1", tier=TIER_L1, source="external")
-    @writes("OpeningBalance.intangible_assets_original_l1", tier=TIER_L1, source="external")
-    @writes("OpeningBalance.accumulated_amortization_l1", tier=TIER_L1, source="external")
-    @writes("OpeningBalance.accounts_payable_l1", tier=TIER_L1, source="external")
-    @writes("OpeningBalance.tax_payable_l1", tier=TIER_L1, source="external")
-    @writes("OpeningBalance.long_term_borrowings_l1", tier=TIER_L1, source="external")
-    @writes("OpeningBalance.paid_in_capital_l1", tier=TIER_L1, source="external")
-    @writes("OpeningBalance.retained_earnings_l1", tier=TIER_L1, source="external")
+    @writes(BankAccount.balance_l4)
+    @writes(OpeningBalance.date_l1)
+    @writes(OpeningBalance.cash_balance_l1)
+    @writes(OpeningBalance.bank_balance_l1)
+    @writes(OpeningBalance.accounts_receivable_l1)
+    @writes(OpeningBalance.inventory_value_l1)
+    @writes(OpeningBalance.fixed_assets_original_l1)
+    @writes(OpeningBalance.accumulated_depreciation_l1)
+    @writes(OpeningBalance.intangible_assets_original_l1)
+    @writes(OpeningBalance.accumulated_amortization_l1)
+    @writes(OpeningBalance.accounts_payable_l1)
+    @writes(OpeningBalance.tax_payable_l1)
+    @writes(OpeningBalance.long_term_borrowings_l1)
+    @writes(OpeningBalance.paid_in_capital_l1)
+    @writes(OpeningBalance.retained_earnings_l1)
     def handle(self, cmd: CreateOpeningBalance, db: Any) -> Any:
         # 1. 校验：日期不能重复
         ob_date = datetime.strptime(cmd.date, "%Y-%m-%d").date()
@@ -177,22 +178,21 @@ class UpdateOpeningBalance(Command):
 
 @register(UpdateOpeningBalance)
 class UpdateOpeningBalanceHandler(CommandHandler):
-    @writes("BankAccount.balance_l4", tier=TIER_L4, source="derived")
-    @writes("OpeningBalance.date_l1", tier=TIER_L1, source="external")
-    @writes("OpeningBalance.cash_balance_l1", tier=TIER_L1, source="external")
-    @writes("OpeningBalance.bank_balance_l1", tier=TIER_L1, source="external")
-    @writes("OpeningBalance.accounts_receivable_l1", tier=TIER_L1, source="external")
-    @writes("OpeningBalance.inventory_value_l1", tier=TIER_L1, source="external")
-    @writes("OpeningBalance.fixed_assets_original_l1", tier=TIER_L1, source="external")
-    @writes("OpeningBalance.accumulated_depreciation_l1", tier=TIER_L1, source="external")
-    @writes("OpeningBalance.intangible_assets_original_l1", tier=TIER_L1, source="external")
-    @writes("OpeningBalance.accumulated_amortization_l1", tier=TIER_L1, source="external")
-    @writes("OpeningBalance.accounts_payable_l1", tier=TIER_L1, source="external")
-    @writes("OpeningBalance.tax_payable_l1", tier=TIER_L1, source="external")
-    @writes("OpeningBalance.long_term_borrowings_l1", tier=TIER_L1, source="external")
-    @writes("OpeningBalance.paid_in_capital_l1", tier=TIER_L1, source="external")
-    @writes("OpeningBalance.retained_earnings_l1", tier=TIER_L1, source="external")
-    @writes("OpeningBalance.is_reversed", tier=TIER_L1, source="external")
+    @writes(BankAccount.balance_l4)
+    @writes(OpeningBalance.date_l1)
+    @writes(OpeningBalance.cash_balance_l1)
+    @writes(OpeningBalance.bank_balance_l1)
+    @writes(OpeningBalance.accounts_receivable_l1)
+    @writes(OpeningBalance.inventory_value_l1)
+    @writes(OpeningBalance.fixed_assets_original_l1)
+    @writes(OpeningBalance.accumulated_depreciation_l1)
+    @writes(OpeningBalance.intangible_assets_original_l1)
+    @writes(OpeningBalance.accumulated_amortization_l1)
+    @writes(OpeningBalance.accounts_payable_l1)
+    @writes(OpeningBalance.tax_payable_l1)
+    @writes(OpeningBalance.long_term_borrowings_l1)
+    @writes(OpeningBalance.paid_in_capital_l1)
+    @writes(OpeningBalance.retained_earnings_l1)
     def handle(self, cmd: UpdateOpeningBalance, db: Any) -> Any:
         # 1. 查旧记录
         old_ob = db.query(models.OpeningBalance).filter(
@@ -310,8 +310,7 @@ class DeleteOpeningBalance(Command):
 
 @register(DeleteOpeningBalance)
 class DeleteOpeningBalanceHandler(CommandHandler):
-    @writes("BankAccount.balance_l4", tier=TIER_L4, source="derived")
-    @writes("OpeningBalance.is_reversed", tier=TIER_L1, source="external")
+    @writes(BankAccount.balance_l4)
     def handle(self, cmd: DeleteOpeningBalance, db: Any) -> bool:
         ob = db.query(models.OpeningBalance).filter(
             models.OpeningBalance.id == cmd.opening_balance_id,
@@ -361,9 +360,9 @@ class CreateCashFlowTransaction(Command):
 
 @register(CreateCashFlowTransaction)
 class CreateCashFlowTransactionHandler(CommandHandler):
-    @writes("CashFlowTransaction.amount_l2", tier=TIER_L2, source="external")
-    @writes("CashFlowTransaction.flow_category_l2", tier=TIER_L2, source="external")
-    @writes("CashFlowTransaction.transaction_date_l1", tier=TIER_L1, source="external")
+    @writes(CashFlowTransaction.amount_l2)
+    @writes(CashFlowTransaction.flow_category_l2)
+    @writes(CashFlowTransaction.transaction_date_l1)
     def handle(self, cmd: CreateCashFlowTransaction, db: Any) -> Any:
         # 1. 创建 ORM 对象
         transaction = models.CashFlowTransaction(
@@ -373,8 +372,8 @@ class CreateCashFlowTransactionHandler(CommandHandler):
             flow_category_l2=cmd.flow_category,
             description=cmd.description,
             transaction_date_l1=datetime.strptime(cmd.transaction_date, "%Y-%m-%d"),
-            related_entity_type=cmd.related_entity_type,
-            related_entity_id=cmd.related_entity_id,
+            source_type=cmd.related_entity_type,
+            source_id=cmd.related_entity_id,
         )
         db.add(transaction)
         db.flush()
@@ -463,9 +462,9 @@ class UpdateCashFlowTransactionHandler(CommandHandler):
             except ValueError:
                 raise BusinessError(code=ErrorCode.INVOICE_INVALID_DATE, data={"date": cmd.transaction_date})
         if cmd.related_entity_type is not None:
-            transaction.related_entity_type = cmd.related_entity_type
+            transaction.source_type = cmd.related_entity_type
         if cmd.related_entity_id is not None:
-            transaction.related_entity_id = cmd.related_entity_id
+            transaction.source_id = cmd.related_entity_id
 
         # 4. 重新生成总账凭证
         counter_account = getattr(cmd, "counter_account_code", None)
@@ -548,11 +547,11 @@ class ReverseJournal(Command):
 
     包装 finance_integration.reverse_journal 为统一 Command 入口。
     安全约束：
-    - source_model + source_id 必填，精确定位原凭证
+    - source_type + source_id 必填，精确定位原凭证
     - 默认 reversal_date=None（用原凭证日期，见设计决策 D-8；业务日期不得用当前日期兜底的一般原则见 BR-21）
     - force=True 时跳过幂等防御（用于重建场景）
     """
-    source_model: str = ""
+    source_type: str = ""
     source_id: int = 0
     reversal_date: Optional[str] = None    # YYYY-MM-DD，默认用原凭证日期
     force: bool = False
@@ -575,23 +574,23 @@ class ReverseJournalHandler(CommandHandler):
                 )
 
         move = reverse_journal(
-            db, cmd.account_id, cmd.source_model, cmd.source_id,
+            db, cmd.account_id, cmd.source_type, cmd.source_id,
             reversal_date=reversal_date, force=cmd.force,
         )
         if not move:
             return {
                 "message": "无原凭证可冲红（可能已冲红或不存在）",
-                "source_model": cmd.source_model,
+                "source_model": cmd.source_type,
                 "source_id": cmd.source_id,
             }
 
-        log_op(db, cmd.account_id, "reverse", cmd.source_model, cmd.source_id,
-               f"冲红凭证: {cmd.source_model}#{cmd.source_id} → move#{move.id}",
+        log_op(db, cmd.account_id, "reverse", cmd.source_type, cmd.source_id,
+               f"冲红凭证: {cmd.source_type}#{cmd.source_id} → move#{move.id}",
                operator=cmd.operator)
 
         return {
             "message": "凭证冲红成功",
-            "source_model": cmd.source_model,
+            "source_model": cmd.source_type,
             "source_id": cmd.source_id,
             "reversal_move_id": move.id,
         }

@@ -116,16 +116,16 @@ class TestPaymentIdempotency:
         assert second.json()["idempotent"] is True
 
         payments = db.query(Payment).filter(
-            Payment.related_entity_id == purchase_id,
-            Payment.related_entity_type == "purchase_order",
+            Payment.source_id == purchase_id,
+            Payment.source_type == "purchase_order",
         ).all()
         assert len(payments) == 1
         assert db.query(BankTransaction).filter(
-            BankTransaction.related_entity_type == "payment",
-            BankTransaction.related_entity_id == first_id,
+            BankTransaction.source_type == "payment",
+            BankTransaction.source_id == first_id,
         ).count() == 1
         assert db.query(AccountMove).filter(
-            AccountMove.source_model == "payment",
+            AccountMove.source_type == "payment",
             AccountMove.source_id == first_id,
         ).count() == 1
 
@@ -144,7 +144,7 @@ class TestPaymentIdempotency:
         assert first.json()["entity"]["entity_id"] == second.json()["entity"]["entity_id"]
         assert second.json()["idempotent"] is True
         assert db.query(Payment).filter(
-            Payment.related_entity_id == purchase_id,
+            Payment.source_id == purchase_id,
         ).count() == 1
 
     def test_explicit_key_with_different_amount_is_rejected(self, client, db):
@@ -161,7 +161,7 @@ class TestPaymentIdempotency:
         assert first.status_code in (200, 201), first.text
         assert second.status_code == 409, second.text
         assert db.query(Payment).filter(
-            Payment.related_entity_id == purchase_id,
+            Payment.source_id == purchase_id,
         ).count() == 1
 
     def test_different_explicit_keys_allow_two_identical_payments(self, client, db):
@@ -179,7 +179,7 @@ class TestPaymentIdempotency:
         assert second.status_code in (200, 201), second.text
         assert first.json()["entity"]["entity_id"] != second.json()["entity"]["entity_id"]
         assert db.query(Payment).filter(
-            Payment.related_entity_id == purchase_id,
+            Payment.source_id == purchase_id,
         ).count() == 2
 
 
@@ -202,7 +202,7 @@ class TestPaymentReversalIdempotency:
         again_id = again.json()["entity"]["entity_id"]
         assert again_id != first_id
         assert db.query(Payment).filter(
-            Payment.related_entity_id == purchase_id,
+            Payment.source_id == purchase_id,
             Payment.amount_l1 > 0,
         ).count() == 2
 
@@ -232,16 +232,16 @@ class TestReceiptIdempotency:
         assert second.json()["idempotent"] is True
 
         receipts = db.query(Receipt).filter(
-            Receipt.related_entity_id == sale_id,
-            Receipt.related_entity_type == "sale_order",
+            Receipt.source_id == sale_id,
+            Receipt.source_type == "sale_order",
         ).all()
         assert len(receipts) == 1
         assert db.query(BankTransaction).filter(
-            BankTransaction.related_entity_type == "receipt",
-            BankTransaction.related_entity_id == first_id,
+            BankTransaction.source_type == "receipt",
+            BankTransaction.source_id == first_id,
         ).count() == 1
         assert db.query(AccountMove).filter(
-            AccountMove.source_model == "receipt",
+            AccountMove.source_type == "receipt",
             AccountMove.source_id == first_id,
         ).count() == 1
 
@@ -268,8 +268,8 @@ class TestIdempotencyUnification:
         assert second.json()["idempotent"] is True
 
         row = db.query(Payment).filter(
-            Payment.related_entity_id == purchase_id,
-            Payment.related_entity_type == "purchase_order",
+            Payment.source_id == purchase_id,
+            Payment.source_type == "purchase_order",
         ).one()
         assert row.idempotency_key == "client:legacy-alias-001"
 
@@ -285,7 +285,7 @@ class TestIdempotencyUnification:
 
         assert response.status_code == 422, response.text
         assert db.query(Payment).filter(
-            Payment.related_entity_id == purchase_id,
+            Payment.source_id == purchase_id,
         ).count() == 0
 
     def test_private_advance_replay_does_not_duplicate_linked_advance(self, client, db):

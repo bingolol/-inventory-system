@@ -175,7 +175,7 @@ def _max_move_id(db):
 
 def _sale_return_moves_after(db, move_id):
     return db.query(AccountMove).filter(
-        AccountMove.source_model == 'sale_return',
+        AccountMove.source_type == 'sale_return',
         AccountMove.id > move_id,
     ).all()
 
@@ -191,7 +191,7 @@ def _move_amounts(db, move):
 
 def _only_move(db, before):
     moves = _sale_return_moves_after(db, before)
-    assert len(moves) == 1, [(m.id, m.source_model, m.source_id) for m in moves]
+    assert len(moves) == 1, [(m.id, m.source_type, m.source_id) for m in moves]
     return moves[0]
 
 

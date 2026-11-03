@@ -1,0 +1,121 @@
+"""#210 来源引用值对象：类型两族由真相源派生、标识成对非空、空标识落显式缺口。
+
+只断言外部行为：错误码与结构，不断言消息文本，也不引用值对象的私有符号。
+"""
+import re
+from typing import get_args
+
+import pytest
+from pydantic import ValidationError
+
+from enums import (ALL_ENUMS, REPORT_SOURCE_KIND_VALUES, SOURCE_REF_DOCUMENT_VALUES,
+                   SOURCE_REF_TYPE_VALUES, ReportSourceKind)
+from errors import BusinessError, ErrorCode
+from knowledge.spec import SOURCE_TYPES as RULE_EVIDENCE_SOURCE_TYPES
+from operation_result import EntityType
+from schemas.business_fact import FactRecordInput
+from schemas.report_contract import SourceLinkInput
+from services import report_contract
+from source_ref import (SOURCE_GAP_CODE, SourceRef, collect_source_gaps, is_resolvable_source,
+                        normalize_source_id, source_gap)
+
+
+def test_document_family_is_exactly_the_entity_type_members():
+    """单据族不得再维护一份手写子集：加一个 EntityType 成员，来源词汇表自动跟着长。"""
+    assert set(SOURCE_REF_DOCUMENT_VALUES) == {member.value for member in EntityType}
+    assert set(SOURCE_REF_TYPE_VALUES) == set(SOURCE_REF_DOCUMENT_VALUES) | set(REPORT_SOURCE_KIND_VALUES)
+    assert not (set(SOURCE_REF_DOCUMENT_VALUES) & set(REPORT_SOURCE_KIND_VALUES))
+
+
+def test_backend_legal_set_equals_the_exposed_interface_sets():
+    """后端判的、接口暴露的、/api/enums 下发的是同一份集合，前端不再持有第二份。"""
+    schema = SourceLinkInput.model_json_schema()
+    pattern = schema['properties']['source_type']['pattern']
+    exposed = frozenset(re.fullmatch(r'\^\(\?:(.*)\)\$', pattern).group(1).split('|'))
+    assert exposed == frozenset(SOURCE_REF_TYPE_VALUES)
+    assert set(ALL_ENUMS['source_ref_types']) == set(SOURCE_REF_TYPE_VALUES)
+    with pytest.raises(ValidationError):
+        SourceLinkInput(source_type='bank_transaction', source_id=1)
+    assert SourceLinkInput(source_type=EntityType.BANK_ENTRY.value, source_id=1).source_type == 'bank_entry'
+
+
+def test_third_writing_of_source_types_is_gone_from_the_vocabulary():
+    """bank_txn/cash_txn/bank_transaction 这类第三种写法不在词汇表里，构不出来源引用。"""
+    for stale in ('bank_txn', 'cash_txn', 'bank_transaction', 'business_fact_record'):
+        assert stale not in SOURCE_REF_TYPE_VALUES
+        assert SourceRef.of(stale, 1) is None
+    assert SourceRef.of(ReportSourceKind.ACCOUNT_MOVE, 1) is not None
+
+
+@pytest.mark.parametrize("blank", ['', '   ', None, 0, -1, True])
+def test_empty_source_identifier_is_refused(blank):
+    with pytest.raises(BusinessError) as exc:
+        SourceRef(ReportSourceKind.ACCOUNT_MOVE, blank)
+    assert exc.value.code == ErrorCode.TRUTH_SOURCE_FIELD_MISSING
+
+
+def test_identifier_is_typed_by_the_value_object_not_by_the_caller():
+    """标识同型：数字主键归一成 int，字符串定位符保持文本；序列化统一以文本发出。"""
+    assert normalize_source_id('42') == 42
+    assert normalize_source_id('https://dppt.example/xxx') == 'https://dppt.example/xxx'
+    ref = SourceRef(EntityType.INVOICE, '7')
+    assert ref.source_id == 7
+    assert ref.is_document is True
+    assert SourceRef(ReportSourceKind.RULE, 'ACC-GL-1122').is_document is False
+    assert ref.to_dict(role='evidence') == {
+        'source_type': 'invoice', 'source_id': '7', 'role': 'evidence'}
+
+
+def test_source_ref_matches_entity_members_without_string_literals():
+    ref = SourceRef.document(EntityType.BANK_ENTRY, 7)
+    assert ref.matches(EntityType.BANK_ENTRY)
+    assert not ref.matches(EntityType.CASH_FLOW)
+    assert ref.normalized_id == 7
+
+
+def test_unpairable_or_blank_payloads_are_not_resolvable():
+    assert is_resolvable_source({'source_type': 'account_move', 'source_id': ''}) is False
+    assert is_resolvable_source({'source_type': 'account_move', 'role': 'evidence'}) is False
+    assert is_resolvable_source({'source_type': 'bank_txn', 'source_id': 3}) is False
+    assert is_resolvable_source({'source_type': 'account_move', 'source_id': 3}) is True
+    assert SourceRef.from_mapping(
+        {'source_type': EntityType.CASH_FLOW.value, 'source_id': 3}).source_id == 3
+
+
+def test_empty_identifier_lands_as_an_explicit_gap():
+    """拒绝之后要有能对话的位置：组成项级缺口 + 行级 unknowns 各落一次，同码归集。"""
+    component = {'label': '期初', 'amount': '100.00', 'sources': [],
+                 'source_gap': source_gap('期初余额无逐笔凭证')}
+    assert component['sources'] == []
+    gaps = collect_source_gaps([component])
+    assert [gap['code'] for gap in gaps] == [SOURCE_GAP_CODE]
+    assert gaps[0]['item'] == '期初'
+    assert gaps[0]['message'] == '期初余额无逐笔凭证'
+    assert collect_source_gaps([{'label': '有来源', 'sources': [
+        {'source_type': 'account_move', 'source_id': '1'}]}]) == []
+
+
+def test_writing_a_blank_identifier_link_is_refused_and_persists_nothing(db):
+    from tests.factories import ensure_default_account
+    ensure_default_account(db, account_id=1)
+    ref = SourceLinkInput(source_type=ReportSourceKind.ACCOUNT_MOVE, source_id='')
+    with pytest.raises(BusinessError) as exc:
+        report_contract.add_source_links(db, 1, 'warning', 'warning:1', [ref])
+    assert exc.value.code == ErrorCode.TRUTH_SOURCE_FIELD_MISSING
+    db.rollback()
+    assert report_contract.list_source_links(db, 1, 'warning', 'warning:1') == []
+
+
+def test_evidence_source_types_stay_out_of_the_source_reference_vocabulary():
+    """#203 第 12 条边界：证据「出自哪份原件/哪种录入方式」不是「来自哪张单」。
+
+    BusinessFactRecord.source_type（录入方式）与 KnowledgeRuleSource.source_type
+    （官方文件出处）的取值不进来源引用词汇表；同名词 user_statement 分属两个
+    命名空间，不构成合并理由。
+    """
+    evidence_intake = set(get_args(FactRecordInput.model_fields['source_type'].annotation))
+    assert {'screenshot', 'system_query', 'file_recognition'} <= evidence_intake
+    assert not (evidence_intake - {'user_statement'}) & set(SOURCE_REF_TYPE_VALUES)
+    assert not set(RULE_EVIDENCE_SOURCE_TYPES) & set(SOURCE_REF_TYPE_VALUES)
+    assert SourceRef.of('screenshot', 1) is None
+    assert SourceRef.of('regulation', 1) is None

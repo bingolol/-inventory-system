@@ -7,22 +7,40 @@ import uuid
 from datetime import datetime
 from decimal import Decimal
 
+import pytest
+
 import models
 from account_codes import (
     ACCOUNTS_PAYABLE,
     IIT_PAYABLE,
     PRODUCTION_COST,
     RAW_MATERIALS,
+    SELLING_EXPENSES,
 )
 from engine_inventory import InventoryEngine
 from enums import OrderStatus, ProjectStatus
 from models import Project, ProjectCostEntry, PurchaseItem, PurchaseOrder, SaleOrder, StockMove
 from models_facts import BusinessFactRecord
-from models_finance import AccountMove, AccountMoveLine, LedgerAccount
+from models_finance import AccountMove, AccountMoveLine, Ledger, LedgerAccount
 from operation_result import EntityType
-from tests.factories import make_product
+from tests.factories import ensure_default_account, make_product
+from tests.unit.test_engine_period_close import post_manual_move
 
 HEADERS = {"X-Account-ID": "1", "X-Operator": "user"}
+
+
+def _seed_pnl_and_close_june(db, client):
+    """走真实月结链路关 2026-06。空期间 close_period 不落 period_close 凭证，
+    is_period_closed 两判据都会落空；先布置 1 元销售费用让损益结转真过账。"""
+    ensure_default_account(db, account_id=1)
+    ledger = db.query(Ledger).filter(Ledger.code == "test").one()
+    post_manual_move(db, ledger.id,
+                     [(SELLING_EXPENSES, Decimal("1.00"), Decimal("0"))],
+                     datetime(2026, 6, 20))
+    resp = client.post('/api/finance/month-close',
+                       json={'period': '2026-06', 'require_confirm': False},
+                       headers=HEADERS)
+    assert resp.status_code == 200, resp.text
 
 
 def _error(response):
@@ -66,9 +84,9 @@ def _seed(db, stock_quantity=10):
     return product, project
 
 
-def _voucher_rows(db, source_model, source_id):
+def _voucher_rows(db, source_type, source_id):
     move = db.query(AccountMove).filter_by(
-        source_model=source_model, source_id=source_id).one()
+        source_type=source_type, source_id=source_id).one()
     rows = (
         db.query(LedgerAccount.code, AccountMoveLine.debit_l2, AccountMoveLine.credit_l2)
         .join(AccountMoveLine, AccountMoveLine.ledger_account_id == LedgerAccount.id)
@@ -224,3 +242,116 @@ class TestProjectCostHttp:
             source_type=EntityType.PROJECT_ISSUE.value, source_id=entry_id).all()
         assert len(moves) == 1
         assert moves[0].total_cost_l2 == Decimal("30.00")
+
+
+class TestProjectCostPeriodClosedHttp:
+    """M4 月结门禁：真实月结关掉 2026-06 后，领用/归集带 6 月业务日期一律 PERIOD_CLOSED，
+    不写库存流水、凭证、银行流水；未结期间（7 月）不受影响。"""
+
+    @pytest.fixture(scope="class", autouse=True)
+    def _close_june(self, client):
+        """类级 DB 只关一次：先布置损益余额再走真实月结。"""
+        import database
+        session = database.SessionLocal()
+        try:
+            _seed_pnl_and_close_june(session, client)
+        finally:
+            session.close()
+
+    def _write_counts(self, db):
+        return {
+            "issue_moves": db.query(StockMove).filter_by(
+                source_type=EntityType.PROJECT_ISSUE.value).count(),
+            "entries": db.query(ProjectCostEntry).count(),
+            "vouchers": db.query(AccountMove).count(),
+            "bank_flows": db.query(models.BankTransaction).count(),
+        }
+
+    def test_issue_rejected_when_period_closed(self, db, client):
+        product, project = _seed(db, stock_quantity=10)
+        before = self._write_counts(db)
+
+        response = client.post('/api/projects/issues', json={
+            "project_id": project.id,
+            "product_id": product.id,
+            "quantity": 3,
+            "issue_date": "2026-06-05",
+        }, headers=HEADERS)
+
+        assert response.status_code == 409, response.text
+        error = _error(response)
+        assert error["code"] == "PERIOD_CLOSED"
+        assert error["data"]["period"] == "2026-06"
+        assert "已月结" in error["message"]
+        db.expire_all()
+        assert self._write_counts(db) == before
+
+    def test_issue_open_period_still_writes(self, db, client):
+        """对照：同一账本未结期间（2026-07）领用正常出库过账，门禁只挡已结月份。"""
+        product, project = _seed(db, stock_quantity=10)
+
+        response = client.post('/api/projects/issues', json={
+            "project_id": project.id,
+            "product_id": product.id,
+            "quantity": 2,
+            "issue_date": "2026-07-05",
+        }, headers=HEADERS)
+
+        assert response.status_code == 200, response.text
+        assert response.json()["data"]["amount"] == 20.0
+
+    def test_cost_entry_rejected_when_period_closed(self, db, client):
+        _product, project = _seed(db)
+        before = self._write_counts(db)
+
+        response = client.post('/api/projects/cost-entries', json={
+            "project_id": project.id,
+            "entry_type": "labor",
+            "amount": "200.00",
+            "entry_date": "2026-06-10",
+            "channel": "payable",
+            "labor_engagement": "一次性劳务",
+            "labor_evidence_source": "user_statement",
+            "labor_evidence_detail": "老板口述：临时招一天，按次结算，无考勤",
+        }, headers=HEADERS)
+
+        assert response.status_code == 409, response.text
+        error = _error(response)
+        assert error["code"] == "PERIOD_CLOSED"
+        assert error["data"]["period"] == "2026-06"
+        db.expire_all()
+        assert self._write_counts(db) == before
+
+
+class TestProjectIssueReplayAfterPeriodClosedHttp:
+    """M4 门禁与幂等重放的顺序：重放命中返回首次结果、不写库，不构成对已结期间的写入，
+    因此重放判定放在门禁之前——月结后重发同一 idempotency_key 仍能拿到首次结果。"""
+
+    def test_idempotent_replay_after_close_returns_first_result(self, db, client):
+        product, project = _seed(db, stock_quantity=10)
+        payload = {
+            "project_id": project.id,
+            "product_id": product.id,
+            "quantity": 3,
+            "issue_date": "2026-06-05",
+            "idempotency_key": "issue-after-close-replay",
+        }
+
+        first = client.post('/api/projects/issues', json=payload, headers=HEADERS)
+        assert first.status_code == 200, first.text
+
+        _seed_pnl_and_close_june(db, client)
+
+        entries_before = db.query(ProjectCostEntry).count()
+        issue_moves_before = db.query(StockMove).filter_by(
+            source_type=EntityType.PROJECT_ISSUE.value).count()
+
+        replay = client.post('/api/projects/issues', json=payload, headers=HEADERS)
+
+        assert replay.status_code == 200, replay.text
+        assert replay.json()["entity_id"] == first.json()["entity_id"]
+        assert replay.json()["data"]["idempotent_replay"] is True
+        db.expire_all()
+        assert db.query(ProjectCostEntry).count() == entries_before
+        assert db.query(StockMove).filter_by(
+            source_type=EntityType.PROJECT_ISSUE.value).count() == issue_moves_before

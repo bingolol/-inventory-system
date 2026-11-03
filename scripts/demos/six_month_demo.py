@@ -14,7 +14,6 @@ Base.metadata.create_all(bind=engine)
 Session = sessionmaker(bind=engine)
 db = Session()
 
-import models
 from models_finance import Ledger, LedgerAccount, AccountMove, AccountMoveLine
 from finance_integration import get_or_create_ledger_id
 from engine_tax import TaxAccrualEngine, _bal, _crd, _lp

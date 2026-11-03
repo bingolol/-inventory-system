@@ -59,7 +59,10 @@ class KnowledgeRuleSource(Base):
     id = Column(Integer, primary_key=True)
     rule_version_id = Column(Integer, ForeignKey('knowledge_rules.id'), nullable=False,
                              index=True)
-    source_type = Column(String(30), nullable=False)
+    # 「证据出自哪份官方文件」，不是「来自哪张单」——与 source_ref 的来源引用是两套
+    # 词汇，不参与 #203 第 11 条的形状统一，取值也不得并入 EntityType/ReportSourceKind；
+    # 本列取值真相源见 knowledge.spec.SOURCE_TYPES。
+    source_type = Column(String(30), nullable=False, comment='官方文件出处类型（非来源引用）')
     title = Column(String(300), nullable=False)
     document_no = Column(String(200), nullable=False, default='')
     url = Column(String(1000), nullable=False, default='')

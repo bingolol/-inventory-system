@@ -7,7 +7,7 @@ from commands.base import dispatch
 from commands.product_commands import AdjustInventory
 from database import SessionLocal, set_maintenance_mode
 from factories import api_create_product, ensure_test_product
-from helpers import get_account_id
+from helpers import get_account_id, get_stock
 from models import Invoice, InvoiceItem, ReturnAllocation, StockMove
 from models_finance import (
     AccountMove, AccountMoveLine, AccountPeriod, Ledger, LedgerAccount,
@@ -189,7 +189,7 @@ def test_partial_red_return_only_reverses_mapped_line_and_once(client, db):
     assert [(row.product_id, row.quantity_l1) for row in moves] == [
         (products[0], Decimal('-1'))]
     reverse_count = db.query(AccountMove).filter(
-        AccountMove.source_model == 'purchase_return').count()
+        AccountMove.source_type == 'purchase_return').count()
 
     second = _reverse(client, original.id, red_id)
     assert second.status_code in (400, 409, 422), second.text
@@ -199,7 +199,7 @@ def test_partial_red_return_only_reverses_mapped_line_and_once(client, db):
         StockMove.source_type == 'purchase_order_reversal',
     ).count() == len(moves)
     assert db.query(AccountMove).filter(
-        AccountMove.source_model == 'purchase_return').count() == reverse_count
+        AccountMove.source_type == 'purchase_return').count() == reverse_count
 
 
 def test_two_partial_red_invoices_mark_original_only_after_full_coverage(client, db):
@@ -224,7 +224,7 @@ def test_two_partial_red_invoices_mark_original_only_after_full_coverage(client,
     assert db.get(Invoice, original.id).is_reversed is True
 
     moves = db.query(AccountMove).filter(
-        AccountMove.source_model == 'purchase_return',
+        AccountMove.source_type == 'purchase_return',
         AccountMove.source_id.in_([first_id, second_id]),
     ).all()
     assert len(moves) == 2
@@ -413,7 +413,7 @@ def test_sale_return_uses_actual_red_invoice_tax(client, db):
     assert Decimal(info['tax_difference']) == Decimal('-0.23')
     db.expire_all()
     move = db.query(AccountMove).filter(
-        AccountMove.source_model == 'sale_return').order_by(AccountMove.id.desc()).first()
+        AccountMove.source_type == 'sale_return').order_by(AccountMove.id.desc()).first()
     rows = db.query(
         LedgerAccount.code, AccountMoveLine.debit_l2, AccountMoveLine.credit_l2,
     ).join(AccountMoveLine, AccountMoveLine.ledger_account_id == LedgerAccount.id).filter(
@@ -507,7 +507,7 @@ def test_sale_allowance_does_not_touch_inventory(client, db):
     assert db.query(StockMove).filter(
         StockMove.product_id == product).count() == stock_before
     move = db.query(AccountMove).filter(
-        AccountMove.source_model == 'sale_return',
+        AccountMove.source_type == 'sale_return',
         AccountMove.source_id == red_id,
     ).one()
     assert move.amount_total_l2 == Decimal('33.90')
@@ -565,7 +565,7 @@ def test_cross_period_return_posts_at_change_date(client, db):
     red = db.get(Invoice, red_id)
     assert red.booked_date_l1 == date(2026, 1, 10)
     move = db.query(AccountMove).filter(
-        AccountMove.source_model == 'purchase_return',
+        AccountMove.source_type == 'purchase_return',
         AccountMove.source_id == red_id,
     ).one()
     assert move.date_l1 == date(2026, 1, 10)
@@ -595,3 +595,105 @@ def test_red_line_tail_diff_one_cent_accepted_two_cents_rejected(client, db):
     rejected = _post_red(client, original, over, change_type='return')
     assert rejected.status_code == 409, rejected.text
     assert rejected.json()['error']['code'] == 'RED_INVOICE_EXCEEDS_ORIGINAL'
+
+
+# ── 发票行数量边界（#201 补强，自半年业务模拟移植并升级为错误码级断言）────
+# 原用例断言 status_code in (200, 201, 400, 422)，四种结果全放行，等于没测。
+# 规则本体（已核实生产正确，本组用例只钉行为，不改生产）：
+#   - schemas/invoice.py:78 quantity ge=0 —— 0 在 schema 层有意放行，
+#     因为销售折让红字行需要 qty=0（见上方 allowance 用例）；
+#   - 真正的拦截在 commands/orders/_invoice.py:136-140：非红字票行数量 <= 0
+#     抛 VALIDATION_ERROR「普通发票行数量必须大于 0」；
+#   - 超库存出库在 engine_inventory.py:221 抛 VALIDATION_ERROR「库存不足」。
+
+
+def _blue_sale_payload(product, *, quantity, unit_price='20.00', tag='QTY'):
+    return {
+        'invoice_no': f'BOUNDARY-{tag}-{uuid.uuid4().hex[:10]}',
+        'direction': 'out', 'invoice_type': 'ordinary',
+        'amount_with_tax': str(Decimal(unit_price) * max(quantity, 0)),
+        'tax_rate': '0', 'tax_amount': '0.00',
+        'counterparty_name': '虚构客户', 'seller_name': '本账本',
+        'buyer_name': '虚构客户', 'issue_date': '2026-06-30',
+        'sale_order_action': 'auto_create',
+        'items': [{'product_id': product, 'quantity': quantity,
+                   'unit_price': unit_price, 'tax_rate': '0'}],
+    }
+
+
+def test_blue_invoice_zero_quantity_rejected_with_error_code(client):
+    """蓝票行数量 0：必须 422 + VALIDATION_ERROR + 指定消息，而不是"随便什么状态码都算过"。"""
+    product = ensure_test_product()
+    # GET /api/invoices 返回扁平 {total, items, summary}（schemas/common.py
+    # PaginatedResponse）。用前后差值而不是 == 0，避免依赖"别人没留数据"。
+    invoices_before = client.get('/api/invoices', headers=_headers()).json()['total']
+
+    response = _post_quick(client, _blue_sale_payload(product, quantity=0))
+
+    assert response.status_code == 422, response.text
+    body = response.json()
+    assert body['error']['code'] == 'VALIDATION_ERROR'
+    assert '普通发票行数量必须大于 0' in str(body['error'])
+    # 拒绝必须无痕：一张票都没落
+    assert client.get('/api/invoices', headers=_headers()).json()['total'] == invoices_before
+
+
+def test_blue_invoice_quantity_exceeding_stock_rejected_with_error_code(client):
+    """超库存出库：422 + VALIDATION_ERROR + 「库存不足」，且库存数字不被扣减。"""
+    product = ensure_test_product()
+    _seed_stock(product, quantity=10, unit_cost='50.00')
+
+    response = _post_quick(
+        client, _blue_sale_payload(product, quantity=99999, tag='BIG'))
+
+    assert response.status_code == 422, response.text
+    body = response.json()
+    assert body['error']['code'] == 'VALIDATION_ERROR'
+    assert '库存不足' in str(body['error'])
+    assert '需要出库99999' in str(body['error'])
+    # 拒绝后库存仍是种子的 10，没被扣成负数
+    assert get_stock(client, product) == 10
+
+
+def test_blue_invoice_negative_quantity_rejected_at_schema(client):
+    """负数量发票行：schema 层 422 +「不能小于 0」，且不留痕（#201 Step 4 移植）。
+
+    与上面 qty=0 那条是**不同代码路径**：0 是 schema 有意放行（销售折让红字行
+    需要 qty=0，见 allowance 用例）由命令层 _invoice.py:136 拦；负数则在
+    schemas/invoice.py:78 的 `quantity: int = Field(..., ge=0)` 就弹回，
+    命令层根本不会执行。原来在半年业务模拟里只断 `in (400, 422)`，
+    422 与 400 都不区分来源，也不管是否落了半张票。
+    """
+    product = api_create_product(client, _headers())[0]
+    invoices_before = client.get('/api/invoices', headers=_headers()).json()['total']
+
+    response = _post_quick(client, _blue_sale_payload(product, quantity=-5, tag='NEG'))
+
+    assert response.status_code == 422, response.text
+    body = response.json()
+    assert body['error']['code'] == 'VALIDATION_ERROR'
+    assert '不能小于 0' in str(body['error'])
+    assert body['error']['data']['field'] == 'quantity'
+    # 拒绝必须无痕：一张票都没多
+    assert client.get('/api/invoices', headers=_headers()).json()['total'] == invoices_before
+
+
+def test_sale_without_stock_record_rejected(client):
+    """对没有库存记录的商品出库：422 +「无库存记录」（#201 Step 4 移植）。
+
+    这条原先注释写「库存不足」，实测消息是「无库存记录」——两个不同的分支：
+    「有记录但不够」走 engine_inventory 的扣减校验（上面 99999 那条已钉），
+    「压根没有记录」是查不到 StockRow 的另一条路径，别处没有覆盖。
+    用新建商品（从未入库）保证落在后一条；get_stock 对两种情况都返回 0，
+    所以只能靠消息文本区分，这正是本用例的价值。
+    """
+    product = api_create_product(client, _headers())[0]
+
+    response = _post_quick(
+        client, _blue_sale_payload(product, quantity=99999, tag='NOSTOCK'))
+
+    assert response.status_code == 422, response.text
+    body = response.json()
+    assert body['error']['code'] == 'VALIDATION_ERROR'
+    assert '无库存记录' in str(body['error'])
+    assert '库存不足' not in str(body['error'])

@@ -4,21 +4,25 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from enums import SOURCE_REF_TYPE_PATTERN
+
 ReportType = Literal['monthly', 'quarterly', 'annual']
 WarningSource = Literal['external_tax_page', 'internal_check', 'user_note']
 WarningCategory = Literal['pending_confirm', 'must_fix', 'verify', 'explainable']
 WarningDecision = Literal['must_fix', 'verify', 'explainable', 'resolve', 'waive']
-SourceType = Literal[
-    'report_version', 'report_evidence', 'account_move', 'intake_fact',
-    'business_fact', 'tax_declaration', 'bank_transaction', 'user_statement', 'rule',
-]
 SourceRole = Literal['amount', 'evidence', 'baseline', 'decision', 'rule']
 Verification = Literal['confirmed', 'user_stated', 'system_query', 'unverified']
 
 
 class SourceLinkInput(BaseModel):
+    """来源链接的公开输入形状；标识不可为空，空标识在写入时落为缺口而不是假链接。
+
+    来源类型取值由 enums 派生（单据族取 EntityType 成员、报表族取 ReportSourceKind 成员），
+    接口经 `SOURCE_REF_TYPE_PATTERN` 校验；不在这里抄成员清单（护栏 G-32，#210）。
+    打包目标 Python 3.10+，因此用 pattern 而不是 `Literal[*派生元组]`（3.11 语法）。
+    """
     model_config = ConfigDict(extra='forbid')
-    source_type: SourceType
+    source_type: str = Field(..., pattern=SOURCE_REF_TYPE_PATTERN)
     source_id: str | int | None = None
     role: SourceRole = 'evidence'
     amount: Any = None

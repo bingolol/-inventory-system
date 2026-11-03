@@ -13,10 +13,11 @@ from commands.base import Command, CommandHandler, register
 from crud.orders import get_purchase_order, get_sale_order
 from enums import OrderStatus, PaymentStatus, ORDER_STATUS_VALUES
 from errors import BusinessError, ErrorCode, legal_values_text
-from lineage import reads, writes, TIER_L1, TIER_L3
+from lineage import reads, writes
 
 from ._lifecycle import OrderLifecycle
 from . import _sale, _purchase
+from models import Account, Product, PurchaseItem, PurchaseOrder, SaleItem, SaleOrder, TaxpayerTypeHistory
 
 
 def _load_order(db, account_id, order_type, order_id):
@@ -91,8 +92,8 @@ class CreateOrder(Command):
 
 @register(CreateOrder)
 class CreateOrderHandler(CommandHandler):
-    @reads("Product.track_inventory_l3", tier=TIER_L3, source="policy")
-    @reads("Account.taxpayer_type_l3", tier=TIER_L3, source="policy")
+    @reads(Product.track_inventory_l3)
+    @reads(Account.taxpayer_type_l3)
     def handle(self, cmd: CreateOrder, db: Any) -> Any:
         # 架构门禁（project_memory「禁止直接使用 CreateOrder」）：
         # 销售/采购业务必须走 CreateInvoice(direction='out'/'in', sale_order_action='auto_create') 路径，
@@ -149,7 +150,7 @@ class CancelOrder(Command):
 
 @register(CancelOrder)
 class CancelOrderHandler(CommandHandler):
-    @reads("Product.track_inventory_l3", tier=TIER_L3, source="policy")
+    @reads(Product.track_inventory_l3)
     def handle(self, cmd: CancelOrder, db: Any) -> Any:
         if cmd.order_type == "sale":
             return OrderLifecycle.cancel_or_delete_sale_order(
@@ -182,8 +183,8 @@ class ReturnOrder(Command):
 
 @register(ReturnOrder)
 class ReturnOrderHandler(CommandHandler):
-    @reads("TaxpayerTypeHistory.taxpayer_type_l3", tier=TIER_L3, source="policy")
-    @reads("Product.track_inventory_l3", tier=TIER_L3, source="policy")
+    @reads(TaxpayerTypeHistory.taxpayer_type_l3)
+    @reads(Product.track_inventory_l3)
     def handle(self, cmd: ReturnOrder, db: Any) -> Any:
         if cmd.order_type == "sale":
             return _sale.return_sale_order(
@@ -267,19 +268,19 @@ class UpdateOrderItems(Command):
 
 @register(UpdateOrderItems)
 class UpdateOrderItemsHandler(CommandHandler):
-    @reads("Product.track_inventory_l3", tier=TIER_L3, source="policy")
-    @writes("SaleItem.quantity_l1", tier=TIER_L1, source="external")
-    @writes("SaleItem.unit_price_l1", tier=TIER_L1, source="external")
-    @writes("SaleItem.tax_rate_l1", tier=TIER_L1, source="external")
-    @writes("SaleItem.total_price_l1", tier=TIER_L1, source="external")
-    @writes("SaleOrder.total_price_l1", tier=TIER_L1, source="external")
-    @writes("SaleOrder.tax_amount_l1", tier=TIER_L1, source="external")
-    @writes("PurchaseItem.quantity_l1", tier=TIER_L1, source="external")
-    @writes("PurchaseItem.unit_price_l1", tier=TIER_L1, source="external")
-    @writes("PurchaseItem.tax_rate_l1", tier=TIER_L1, source="external")
-    @writes("PurchaseItem.total_price_l1", tier=TIER_L1, source="external")
-    @writes("PurchaseOrder.total_price_l1", tier=TIER_L1, source="external")
-    @writes("PurchaseOrder.tax_amount_l1", tier=TIER_L1, source="external")
+    @reads(Product.track_inventory_l3)
+    @writes(SaleItem.quantity_l1)
+    @writes(SaleItem.unit_price_l1)
+    @writes(SaleItem.tax_rate_l1)
+    @writes(SaleItem.total_price_l1)
+    @writes(SaleOrder.total_price_l1)
+    @writes(SaleOrder.tax_amount_l1)
+    @writes(PurchaseItem.quantity_l1)
+    @writes(PurchaseItem.unit_price_l1)
+    @writes(PurchaseItem.tax_rate_l1)
+    @writes(PurchaseItem.total_price_l1)
+    @writes(PurchaseOrder.total_price_l1)
+    @writes(PurchaseOrder.tax_amount_l1)
     def handle(self, cmd: UpdateOrderItems, db: Any) -> Any:
         order, _ = _load_order(db, cmd.account_id, cmd.order_type, cmd.order_id)
         _guard_manual_status_write(order, cmd.status)
@@ -323,8 +324,8 @@ class UpdateOrderFields(Command):
 
 @register(UpdateOrderFields)
 class UpdateOrderFieldsHandler(CommandHandler):
-    @reads("Product.track_inventory_l3", tier=TIER_L3, source="policy")
-    @writes("PurchaseOrder.inventory_account_code_l3", tier=TIER_L3, source="policy")
+    @reads(Product.track_inventory_l3)
+    @writes(PurchaseOrder.inventory_account_code_l3)
     def handle(self, cmd: UpdateOrderFields, db: Any) -> Any:
         order, _ = _load_order(db, cmd.account_id, cmd.order_type, cmd.order_id)
         _guard_manual_status_write(order, cmd.status)
@@ -399,9 +400,7 @@ class ConfirmSuspendedOrder(Command):
 
 @register(ConfirmSuspendedOrder)
 class ConfirmSuspendedOrderHandler(CommandHandler):
-    @reads("Product.track_inventory_l3", tier=TIER_L3, source="policy")
-    @writes("SaleOrder.status", tier=TIER_L1, source="external")
-    @writes("PurchaseOrder.status", tier=TIER_L1, source="external")
+    @reads(Product.track_inventory_l3)
     def handle(self, cmd: ConfirmSuspendedOrder, db: Any) -> Any:
         return OrderLifecycle.confirm_suspended_order(
             db=db, account_id=cmd.account_id, operator=cmd.operator,

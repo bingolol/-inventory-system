@@ -51,8 +51,8 @@ def classify_bank_transaction(db: Session, tx, *, confirmed_only: bool = False) 
     transaction_type = getattr(tx, "transaction_type", None) or getattr(tx, "type", "outflow")
     is_inflow = transaction_type == "inflow"
 
-    related_type = tx.related_entity_type
-    related_id = tx.related_entity_id
+    related_type = tx.source_type
+    related_id = tx.source_id
 
     # 优先根据关联实体类型判断
     if related_type == EntityType.PAYMENT.value and related_id:
@@ -61,7 +61,7 @@ def classify_bank_transaction(db: Session, tx, *, confirmed_only: bool = False) 
             models.Payment.account_id == tx.account_id,
         ).first()
         if payment:
-            if payment.related_entity_type in (EntityType.FIXED_ASSET.value, 'intangible_asset'):
+            if payment.source_type in (EntityType.FIXED_ASSET.value, 'intangible_asset'):
                 return 'CF12'
             ptype = payment.payment_type
             if ptype == "purchase":

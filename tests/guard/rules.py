@@ -36,7 +36,9 @@
     G-32 散写实体类型字符串（值集合从 operation_result.py 的 EntityType 全成员派生，口径 A；
           实体字段清单见 _G32_ENTITY_FIELDS；pattern 候选集同样拦截；
           Literal/f-string/文档字符串豁免，#129；#164 纳入 project_cost_entry——
-          C2/C3 归集命令引用归集行的高频消费键；related_entity_type 同属实体字段）
+          C2/C3 归集命令引用归集行的高频消费键；related_entity_type 同属实体字段；
+          #210 判据从管值扩到管形状：来源引用载荷的类型与标识必须成对、标识不得为空、
+          类型不得写字面量；实体/来源字段的 Literal 标注不再豁免）
     G-33 散写枚举集合抄本（backend 生产 + mcp_server + frontend/src；判据固定在
          「≥2 项且全部来自 backend/enums.py 同一集合」的抄本上——list/tuple/set
          字面量、^(a|b|c)$ 校验正则候选集、前端下拉选项数组与 <el-option> 字面量组。
@@ -452,8 +454,10 @@ def _detect_g26(rel: str, tree: ast.Module):
     """引擎禁止绕过解析器直读账本当前身份；允许解析器与 policy/entity_profile。"""
     if rel not in _IDENTITY_ENGINE_PATHS:
         return
+    skip = _lineage_decorator_node_ids(tree)
     for node in ast.walk(tree):
-        if isinstance(node, ast.Attribute) and node.attr == "taxpayer_type_l3":
+        if isinstance(node, ast.Attribute) and node.attr == "taxpayer_type_l3" \
+                and id(node) not in skip:
             yield Violation(
                 "G-26", rel, node.lineno,
                 "引擎禁止直接读账本当前纳税人类型，改用 services.taxpayer_history.resolve_identity_record 按业务日期解析",
@@ -611,14 +615,77 @@ def _g32_context_exempt(node: ast.Constant, holder: ast.AST | None) -> bool:
 
 
 def _literal_element_node_ids(tree: ast.Module) -> set[int]:
-    """Literal[...] 下标里的字符串节点 id：类型系统表面，G-32 不拦（替换会破坏类型标注）。"""
+    """Literal[...] 下标里的字符串节点 id：类型系统表面，G-32 不拦（替换会破坏类型标注）。
+
+    收紧（#210）：实体/来源字段的**标注**不在豁免范围内。`subject_type: Literal['product',
+    'personal_advance']` 就是把 EntityType 成员抄一份到接口上，真相源加值时接口不会跟着走；
+    这类写法必须改引用 enums 派生的校验 pattern（`Field(pattern=XXX_PATTERN)`——打包目标
+    Python 3.10+，不用 3.11 才合法的 `Literal[*元组]`）。
+    与实体字段无关的 Literal（报表类型、单位、警告来源等）继续豁免。
+    """
+    entity_field_ids: set[int] = set()
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.AnnAssign) or not isinstance(node.target, ast.Name):
+            continue
+        if node.target.id not in _G32_ENTITY_FIELDS or node.annotation is None:
+            continue
+        for sub in ast.walk(node.annotation):
+            if isinstance(sub, ast.Constant) and isinstance(sub.value, str):
+                entity_field_ids.add(id(sub))
     ids: set[int] = set()
     for node in ast.walk(tree):
         if isinstance(node, ast.Subscript) and isinstance(node.value, ast.Name) and node.value.id == "Literal":
             for sub in ast.walk(node.slice):
-                if isinstance(sub, ast.Constant) and isinstance(sub.value, str):
+                if isinstance(sub, ast.Constant) and isinstance(sub.value, str) \
+                        and id(sub) not in entity_field_ids:
                     ids.add(id(sub))
     return ids
+
+
+# 来源引用的形状判据（#210）：带链接载荷键的字典才是「来源引用」。
+# 只写 source_type 的模型列写入（StockMove/ProjectCostEntry 的 source_type 列）属列形状，
+# 归票 #211；BusinessFactRecord/KnowledgeRuleSource 的 source_type 是「证据出自哪份原件」，
+# 按 #203 第 12 条排除，两者都靠本判据的正向定义（必须成对出现链接载荷键）自然避开。
+_G32_SOURCE_TYPE_KEY = "source_type"
+_G32_SOURCE_ID_KEY = "source_id"
+_G32_LINK_PAYLOAD_KEYS = frozenset({"source_id", "role", "verification", "as_of"})
+
+
+def _source_ref_payloads(tree: ast.Module):
+    """产出来源引用载荷字典节点及其字符串键序列。"""
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Dict):
+            continue
+        names = [key.value for key in node.keys
+                 if isinstance(key, ast.Constant) and isinstance(key.value, str)]
+        if _G32_SOURCE_TYPE_KEY not in names or not set(names) & _G32_LINK_PAYLOAD_KEYS:
+            continue
+        yield node, names
+
+
+def _detect_g32_source_shape(rel: str, tree: ast.Module):
+    """来源引用必须类型与标识成对、标识非空、类型不写字面量（判据从管值扩到管形状）。"""
+    for node, names in _source_ref_payloads(tree):
+        type_value = node.values[names.index(_G32_SOURCE_TYPE_KEY)]
+        if isinstance(type_value, ast.Constant) and isinstance(type_value.value, str):
+            yield Violation(
+                "G-32", rel, node.lineno,
+                f'来源引用类型写死 "{type_value.value}"，改用 source_ref.SourceRef（类型取 EntityType/ReportSourceKind 成员）',
+            )
+        if _G32_SOURCE_ID_KEY not in names:
+            yield Violation(
+                "G-32", rel, node.lineno,
+                "来源引用只有类型没有 source_id：类型与标识必须成对，否则发的是查不回原表的假链接",
+            )
+            continue
+        id_value = node.values[names.index(_G32_SOURCE_ID_KEY)]
+        if isinstance(id_value, ast.Constant) and (
+                id_value.value is None
+                or (isinstance(id_value.value, str) and not id_value.value.strip())):
+            yield Violation(
+                "G-32", rel, node.lineno,
+                "来源引用标识为空：空标识要落显式缺口（source_gap），不得发出查不回原表的链接",
+            )
 
 
 _ACCOUNT_TYPE_NAMES = frozenset({"account_type", "atype"})
@@ -690,6 +757,8 @@ def _detect_g32(rel: str, tree: ast.Module):
                 "G-32", rel, node.lineno,
                 f'校验正则抄写实体候选集 {node.value}，pattern 改由 EntityType 派生常量',
             )
+
+    yield from _detect_g32_source_shape(rel, tree)
 
 
 # ---------- 散写枚举集合抄本（G-33） ----------
@@ -1113,6 +1182,58 @@ def _detect_g40(rel: str, tree: ast.Module):
                     )
 
 
+# ---------- 宽容状态码断言（G-41） ----------
+
+
+def _status_code_memberships(node: ast.Assert):
+    """yield 该断言表达式里每处 `x.status_code in <整数字面量容器>` 的容器节点。
+
+    遍历 test 内所有 Compare（不止最外层），因此 all()/any() 包裹的批量断言
+    （并发用例常见 `assert all(r.status_code in (200, 422) for r in ...)`）同样
+    纳入——每个响应要么成功要么校验失败，真实结果仍未知，属同一形态的假绿。
+    跳过 msg 部分。容器含非整数字面量（变量/表达式）时无法判定，保守放过。
+    """
+    for cmp in ast.walk(node.test):
+        if not isinstance(cmp, ast.Compare) or not isinstance(cmp.left, ast.Attribute):
+            continue
+        if cmp.left.attr != "status_code" or len(cmp.ops) != 1:
+            continue
+        if not isinstance(cmp.ops[0], ast.In) or len(cmp.comparators) != 1:
+            continue
+        container = cmp.comparators[0]
+        if not isinstance(container, (ast.Tuple, ast.List, ast.Set)):
+            continue
+        codes = [element.value for element in container.elts
+                 if isinstance(element, ast.Constant)
+                 and isinstance(element.value, int) and not isinstance(element.value, bool)]
+        if len(codes) == len(container.elts) and codes:
+            yield container, codes
+
+
+def _detect_g41(rel: str, tree: ast.Module):
+    """宽容状态码断言（#201）：同一个 `status_code in (...)` 里既放成功码又放错误码。
+
+    这种断言无论接口返回 200 还是 4xx/5xx 都通过，等于「我不知道它到底该成功
+    还是该失败」，是结构性假绿的主要来源（半年业务模拟 / 会计准则校验里对
+    资产负债表、折旧接口就是这么写的，参数早已失效却常年绿）。
+
+    豁免：409（POST/execute 幂等与并发冲突的正常结果，(200, 409) 合法）；
+    纯错误码家族（(400, 422)「任一校验错误都算拦截成功」不含成功码，不拦）。
+    """
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Assert):
+            continue
+        for container, codes in _status_code_memberships(node):
+            has_success = any(code < 400 for code in codes)
+            has_error = any(code >= 400 and code != 409 for code in codes)
+            if has_success and has_error:
+                yield Violation(
+                    "G-41", rel, node.lineno,
+                    f"status_code in {ast.unparse(container)} 同时放行成功码与"
+                    f"错误码（409 除外），接口真实结果未知即假绿；钉死到单一状态码",
+                )
+
+
 # ---------- 金额容差字面量（G-35） ----------
 
 
@@ -1198,8 +1319,10 @@ def _detect_g36(rel: str, tree: ast.Module):
     """禁止绕过身份解析器直读当前纳税人类型或推导附加税减半（#149）。"""
     if rel.startswith(_G36_PRIVILEGED_PREFIXES):
         return
+    skip = _lineage_decorator_node_ids(tree)
     for node in ast.walk(tree):
-        if isinstance(node, ast.Attribute) and node.attr == "taxpayer_type_l3":
+        if isinstance(node, ast.Attribute) and node.attr == "taxpayer_type_l3" \
+                and id(node) not in skip:
             yield Violation(
                 "G-36", rel, node.lineno,
                 "禁止直读账本当前纳税人类型；改用 services.taxpayer_history.resolve_identity_record "
@@ -1310,6 +1433,20 @@ _FORBIDDEN_STATIC_PRICE_FULL = frozenset({
 _LINEAGE_DECLARATIONS = ("writes", "derives", "reads")
 
 
+def _lineage_declaration_path(node: ast.AST) -> str | None:
+    """血缘声明首参 → "Model.field"；只认列引用（字符串写法已在 #207 删除）。
+
+    列引用的首参是属性链，拼回同一个键。函数调用、下标、局部变量这些形状不参与
+    派生，免得把无关名字喂进特许集；特许集一条都没解析到时 _lineage_modules 直接抛，
+    不会静默少一批。
+    """
+    if isinstance(node, ast.Attribute):
+        parts = _attr_chain(node).split(".")
+        if len(parts) == 2 and parts[0][:1].isupper():
+            return ".".join(parts)
+    return None
+
+
 @lru_cache(maxsize=None)
 def _lineage_modules(kinds: tuple[str, ...]) -> dict[str, frozenset[str]]:
     """从 @writes/@derives/@reads 声明 AST 派生字段 -> 声明模块集合，不手写路径。"""
@@ -1330,16 +1467,16 @@ def _lineage_modules(kinds: tuple[str, ...]) -> dict[str, frozenset[str]]:
                     chain = _attr_chain(decorator.func)
                     if chain.rsplit(".", 1)[-1] not in kinds or not decorator.args:
                         continue
-                    first = decorator.args[0]
-                    if isinstance(first, ast.Constant) and isinstance(first.value, str):
-                        privileged.setdefault(first.value, set()).add(rel)
+                    field = _lineage_declaration_path(decorator.args[0])
+                    if field:
+                        privileged.setdefault(field, set()).add(rel)
     if not privileged:
         raise RuntimeError(f"未解析到任何 @{'/@'.join(kinds)} 声明，lineage 特许派生被破坏")
     return {field: frozenset(paths) for field, paths in privileged.items()}
 
 
 def _lineage_decorator_node_ids(tree: ast.Module) -> set[int]:
-    """收集 @writes/@derives/@reads 首参字符串节点 id（声明不是读取）。"""
+    """收集 @writes/@derives/@reads 首参节点 id（声明不是读取）；首参只有列引用一种。"""
     ids: set[int] = set()
     for node in ast.walk(tree):
         if not isinstance(node, ast.Call):
@@ -1347,9 +1484,8 @@ def _lineage_decorator_node_ids(tree: ast.Module) -> set[int]:
         chain = _attr_chain(node.func)
         if chain.rsplit(".", 1)[-1] not in _LINEAGE_DECLARATIONS or not node.args:
             continue
-        first = node.args[0]
-        if isinstance(first, ast.Constant) and isinstance(first.value, str):
-            ids.add(id(first))
+        if _lineage_declaration_path(node.args[0]) is not None:
+            ids.update(id(sub) for sub in ast.walk(node.args[0]))
     return ids
 
 
@@ -1360,7 +1496,8 @@ def _detect_g38a(rel: str, tree: ast.Module):
             | _fstring_part_node_ids(tree))
     for node in ast.walk(tree):
         field = None
-        if isinstance(node, ast.Attribute) and node.attr in _FORBIDDEN_STATIC_PRICE:
+        if (isinstance(node, ast.Attribute) and node.attr in _FORBIDDEN_STATIC_PRICE
+                and id(node) not in skip):
             field = "surcharge_stamp" if node.attr == "surcharge_stamp" else f"Product.{node.attr}"
         elif (isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
               and node.func.id == "getattr" and len(node.args) >= 2
@@ -1879,6 +2016,7 @@ PYTHON_DETECTORS = {
     "G-38B": _detect_g38b,
     "G-39": _detect_g39,
     "G-40": _detect_g40,
+    "G-41": _detect_g41,
 }
 
 JS_DETECTORS = {
@@ -1931,7 +2069,7 @@ RULE_META_ENTRIES: tuple[RuleMeta, ...] = (
     RuleMeta("G-29", "金额/税额推导唯一入口：手写 /(1+税率)、乘除结果 quantize 无 rounding（#118 扩展到任意乘除）、前端推导公式", "error"),
     RuleMeta("G-30", "跨文件同名模块级测试：近似重复高危信号（review 级，须登记 allowlist.REVIEW_ACKNOWLEDGED）", "review"),
     RuleMeta("G-31", "backend 散写科目字面量与科目正则候选集，改用 account_codes 命名常量/派生 pattern（#128）", "error"),
-    RuleMeta("G-32", "backend 散写实体类型字符串与实体正则候选集（值集合从 EntityType 全成员派生），改用 EntityType.X.value/派生 pattern（#129；#164 project_cost_entry；#165 project_issue；#166 project_transfer；2026-11-02 审查补 related_entity_type 关键字参数与字典值形态、move_type/subject_type）", "error"),
+    RuleMeta("G-32", "backend 散写实体类型字符串与实体正则候选集（值集合从 EntityType 全成员派生），改用 EntityType.X.value/派生 pattern（#129；#164 project_cost_entry；#165 project_issue；#166 project_transfer；2026-11-02 审查补 related_entity_type 关键字参数与字典值形态、move_type/subject_type；#210 扩到来源引用形状：类型与标识成对、标识非空、类型不写字面量，实体/来源字段的 Literal 标注不再豁免）", "error"),
     RuleMeta("G-33", "散写枚举集合抄本：≥2 项且全部来自同一 enums.py 集合的 list/tuple/set、校验正则候选集、前端下拉选项（#139）", "error"),
     RuleMeta("G-34", "合法值提示渲染：details 手拼合法值、消息里写死顿号清单抄本、f-string 内插集合常量（#144）", "error"),
     RuleMeta("G-35", "比较语境写死金额容差：abs(...) 与 Decimal 容差字面量比较，改用 utils.price 三档命名常量（#149）", "error"),
@@ -1941,6 +2079,7 @@ RULE_META_ENTRIES: tuple[RuleMeta, ...] = (
     RuleMeta("G-38B", "单据合计代替总账：报表/凭证层 Σ(SaleOrder/PurchaseOrder/Expense)，改读 LedgerSnapshot 聚合（#149/#150）", "error"),
     RuleMeta("G-39", "季度/期间公式重算：调用点实现季度序号/季初季末/标签，改用 backend/utils/period.py 唯一实现（#149/#152）", "error"),
     RuleMeta("G-40", "兜底分支：缺值用另一金额真相源字段、推算值或科目常量顶替，改抛 TRUTH_SOURCE_FIELD_MISSING（#173）", "error"),
+    RuleMeta("G-41", "宽容状态码断言：`status_code in (...)` 同时放行成功码与错误码（409 豁免），接口真实结果未知即假绿；钉死单一状态码（#201）", "error"),
 )
 
 
@@ -2163,7 +2302,7 @@ SCOPES = {
 
 # 每个范围跑哪些规则（Python 范围用 PYTHON_DETECTORS，JS 范围用 JS_DETECTORS）
 SCOPED_RULES = {
-    "python_tests": ("G-01", "G-02", "G-03", "G-04", "G-05", "G-28"),
+    "python_tests": ("G-01", "G-02", "G-03", "G-04", "G-05", "G-28", "G-41"),
     "python_tests_non_unit": ("G-06",),
     "python_backend": ("G-10", "G-11", "G-12", "G-13"),
     "python_business_date": ("G-15",),

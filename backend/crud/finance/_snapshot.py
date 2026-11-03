@@ -26,7 +26,7 @@
   trace_crd(code) -> (balance, [aml_ids])
   trace_bal_at(code, cutoff) -> (balance, [aml_ids])
   trace_crd_at(code, cutoff) -> (balance, [aml_ids])
-  get_move_meta(aml_ids) -> {aml_id: {move_id, move_name, move_date, source_model, source_id}}
+  get_move_meta(aml_ids) -> {aml_id: {move_id, move_name, move_date, source_type, source_id}}
 """
 
 from collections import defaultdict
@@ -41,13 +41,14 @@ import models
 from utils import _d
 from models_finance import Ledger, LedgerAccount, AccountMove, AccountMoveLine
 from errors import BusinessError, ErrorCode
+from operation_result import EntityType
 
 from .opening_balances import get_latest_opening_balance
 from ._ledger_helpers import PNL_CLOSE_MODELS, INTERNAL_TRANSFER_MODELS
 
 
 DataRow = Tuple[str, str, datetime, Decimal, Decimal]
-"""一行：(code, source_model, date_l1, debit_l2, credit_l2)"""
+"""一行：(code, source_type, date_l1, debit_l2, credit_l2)"""
 
 
 @dataclass
@@ -55,7 +56,7 @@ class TraceItem:
     """分录行追溯项：含 AML.id + AccountMove 元数据"""
     aml_id: int
     code: str
-    source_model: str
+    source_type: str
     source_id: int
     date_l1: datetime
     debit_l2: Decimal
@@ -77,10 +78,10 @@ class LedgerSnapshot:
             return [column < self._opening_at]
         return [column <= self._bs_cutoff] if self._bs_cutoff is not None else []
 
-    def source_account_codes(self, source_model: str, source_id: int) -> set[str]:
+    def source_account_codes(self, source_type: str, source_id: int) -> set[str]:
         """返回当前账簿快照内原业务的正式科目，不从摘要推定分类。"""
         return {code for code, rows in self._trace_rows_by_code.items()
-                if any(row.source_model == source_model and row.source_id == source_id for row in rows)}
+                if any(row.source_type == source_type and row.source_id == source_id for row in rows)}
 
     def __init__(
         self,
@@ -141,7 +142,7 @@ class LedgerSnapshot:
     def _load(self, db, ledger, bs_cutoff, max_date):
         rows = db.query(
             LedgerAccount.code,
-            AccountMove.source_model,
+            AccountMove.source_type,
             AccountMove.date_l1,
             AccountMoveLine.debit_l2,
             AccountMoveLine.credit_l2,
@@ -177,7 +178,7 @@ class LedgerSnapshot:
             self._trace_rows_by_code[code].append(TraceItem(
                 aml_id=aml_id,
                 code=code,
-                source_model=sm_norm,
+                source_type=sm_norm,
                 source_id=source_id or 0,
                 date_l1=date_raw,
                 debit_l2=d,
@@ -337,7 +338,7 @@ class LedgerSnapshot:
         ids: List[int] = []
         for item in self._trace_rows_by_code.get(code, []):
             if self._in_range(item.date_l1, start, end):
-                if exclude and item.source_model in exclude:
+                if exclude and item.source_type in exclude:
                     continue
                 d += item.debit_l2
                 c += item.credit_l2
@@ -360,7 +361,7 @@ class LedgerSnapshot:
         c = Decimal("0")
         ids: List[int] = []
         for item in self._trace_rows_by_code.get(code, []):
-            if self._in_range(item.date_l1, start, end) and item.source_model in include:
+            if self._in_range(item.date_l1, start, end) and item.source_type in include:
                 d += item.debit_l2
                 c += item.credit_l2
                 ids.append(item.aml_id)
@@ -389,7 +390,7 @@ class LedgerSnapshot:
     def get_move_meta(self, aml_ids: Set[int]) -> Dict[int, dict]:
         """按 AML.id 查回 AccountMove 元数据
 
-        返回: {aml_id: {move_id, move_name, move_date, source_model, source_id}}
+        返回: {aml_id: {move_id, move_name, move_date, source_type, source_id}}
         """
         result: Dict[int, dict] = {}
         for items in self._trace_rows_by_code.values():
@@ -399,7 +400,7 @@ class LedgerSnapshot:
                         "move_id": item.move_id,
                         "move_name": item.move_name,
                         "move_date": item.date_l1,
-                        "source_model": item.source_model,
+                        "source_model": item.source_type,
                         "source_id": item.source_id,
                     }
         return result
@@ -468,18 +469,18 @@ class LedgerSnapshot:
         self._invoice_cache = q.all()
         return self._invoice_cache
 
-    def move_exists(self, source_model: str, start: datetime, end: datetime) -> bool:
+    def move_exists(self, source_type: str, start: datetime, end: datetime) -> bool:
         """检查期间内是否存在指定 source_model 的 AccountMove"""
         for items in self._trace_rows_by_code.values():
             for item in items:
-                if item.source_model == source_model and self._in_range(item.date_l1, start, end):
+                if item.source_type == source_type and self._in_range(item.date_l1, start, end):
                     return True
         return False
 
     # ── 现金流分类追溯 ──
 
     def trace_bank_txns_classified(self) -> dict:
-        """银行流水按 CF 项目分类聚合 → {cf_code: (net_amount, [("bank_txn", id), ...])}"""
+        """银行流水按 CF 项目分类聚合 → {cf_code: (net_amount, [(EntityType.BANK_ENTRY.value, id), ...])}"""
         from .cash_flow_classifier import classify_bank_transaction, CF_LINE_MAP
 
         result = {code: (Decimal("0"), []) for code in CF_LINE_MAP}
@@ -489,11 +490,12 @@ class LedgerSnapshot:
                 result[code] = (Decimal("0"), [])
             sign = Decimal("1") if txn.transaction_type == "inflow" else Decimal("-1")
             amount, ids = result[code]
-            result[code] = (amount + sign * _d(txn.amount_l2), ids + [("bank_txn", txn.id)])
+            result[code] = (amount + sign * _d(txn.amount_l2),
+                            ids + [(EntityType.BANK_ENTRY.value, txn.id)])
         return result
 
     def trace_cash_txns_classified(self) -> dict:
-        """现金流水按 CF 项目分类聚合 → {cf_code: (net_amount, [("cash_txn", id), ...])}"""
+        """现金流水按 CF 项目分类聚合 → {cf_code: (net_amount, [(EntityType.CASH_FLOW.value, id), ...])}"""
         from .cash_flow_classifier import classify_cash_flow_transaction, CF_LINE_MAP
 
         result = {code: (Decimal("0"), []) for code in CF_LINE_MAP}
@@ -503,7 +505,8 @@ class LedgerSnapshot:
                 result[code] = (Decimal("0"), [])
             sign = Decimal("1") if txn.type == "inflow" else Decimal("-1")
             amount, ids = result[code]
-            result[code] = (amount + sign * _d(txn.amount_l2), ids + [("cash_txn", txn.id)])
+            result[code] = (amount + sign * _d(txn.amount_l2),
+                            ids + [(EntityType.CASH_FLOW.value, txn.id)])
         return result
 
     # ── 期初余额 ──

@@ -120,7 +120,7 @@ def voucher_summary(db, account_id, after_id=0, include_ids=False):
     moves = account_moves(db, account_id).filter(AccountMove.id > after_id).order_by(AccountMove.id).all()
     result = []
     for move in moves:
-        entry = {'date': move.date_l1.isoformat(), 'source_model': move.source_model,
+        entry = {'date': move.date_l1.isoformat(), 'source_model': move.source_type,
             'lines': [{'account_code': db.get(LedgerAccount, line.ledger_account_id).code,
                        'debit': str(line.debit_l2.quantize(Q2)), 'credit': str(line.credit_l2.quantize(Q2))}
                       for line in move.line_ids]}

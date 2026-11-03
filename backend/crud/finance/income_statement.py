@@ -10,7 +10,7 @@ from utils import _d, Q2, end_of_day
 from utils.price import MONEY_TOLERANCE
 from errors import BusinessError, ErrorCode
 from models_finance import Ledger, LedgerAccount, AccountMove, AccountMoveLine
-from lineage import reads, TIER_L1, TIER_L2, TIER_L4
+from lineage import reads
 from enums import EXPENSE_CATEGORIES_WITHOUT_TAX_DETAIL
 
 from ._snapshot import LedgerSnapshot
@@ -48,25 +48,25 @@ def _confirmed_expense_details(db: Session, account_id: int, ledger: Ledger,
     other_categories = set(EXPENSE_CATEGORIES_WITHOUT_TAX_DETAIL)
     origin = aliased(AccountMove)
     rows = db.query(LedgerAccount.code, AccountMoveLine.debit_l2, AccountMoveLine.credit_l2,
-        origin.source_model, models.Expense.category, AccountMove.id).join(
+        origin.source_type, models.Expense.category, AccountMove.id).join(
         AccountMove, AccountMoveLine.move_id == AccountMove.id).join(
         LedgerAccount, AccountMoveLine.ledger_account_id == LedgerAccount.id).join(
         origin, origin.id == case((AccountMove.is_reversal == True, AccountMove.reversed_entry_id), else_=AccountMove.id)).outerjoin(
-        models.Expense, (origin.source_model == EntityType.EXPENSE.value) & (models.Expense.id == origin.source_id)
+        models.Expense, (origin.source_type == EntityType.EXPENSE.value) & (models.Expense.id == origin.source_id)
         & (models.Expense.account_id == account_id)).filter(
         AccountMove.ledger_id == ledger.id, origin.ledger_id == ledger.id, LedgerAccount.ledger_id == ledger.id,
         LedgerAccount.code.in_([ADMINISTRATIVE_EXPENSES, SELLING_EXPENSES]), AccountMove.date_l1 >= start_dt.date(),
         AccountMove.date_l1 <= end_dt.date(),
-        or_(AccountMove.source_model.is_(None), ~AccountMove.source_model.in_(_CLOSE_SOURCE_MODELS)),
+        or_(AccountMove.source_type.is_(None), ~AccountMove.source_type.in_(_CLOSE_SOURCE_MODELS)),
     ).all()
-    for code, debit, credit, source_model, category, move_id in rows:
+    for code, debit, credit, source_type, category, move_id in rows:
         amount = _d(debit) - _d(credit)
         if not amount:
             continue
         detail = categories.get(category)
         if detail and detail[0] == code:
             totals[detail[1]] += amount
-        elif (source_model == EntityType.EXPENSE.value and category in other_categories) or source_model in {
+        elif (source_type == EntityType.EXPENSE.value and category in other_categories) or source_type in {
             EntityType.FIXED_ASSET_DEPRECIATION.value, EntityType.INTANGIBLE_ASSET_AMORTIZATION.value}:
             continue
         else:
@@ -87,7 +87,7 @@ def _bank_financial_details(db, account_id, ledger, start_dt, end_dt):
         models.BankTransaction, models.BankTransaction.id == origin.source_id).filter(
         AccountMove.ledger_id == ledger.id, origin.ledger_id == ledger.id,
         LedgerAccount.ledger_id == ledger.id, LedgerAccount.code == FINANCIAL_EXPENSES,
-        origin.source_model == EntityType.BANK_ENTRY.value, models.BankTransaction.account_id == account_id,
+        origin.source_type == EntityType.BANK_ENTRY.value, models.BankTransaction.account_id == account_id,
         AccountMove.date_l1 >= start_dt.date(), AccountMove.date_l1 <= end_dt.date(),
     ).all()
     interest = Decimal('0')
@@ -130,7 +130,7 @@ def _ledger_independent_profit(db: Session, ledger: Ledger, start_dt: datetime, 
             AccountMove.date_l1 >= start_d,
             AccountMove.date_l1 <= end_d,
             # source_model 为 NULL 时不算结转凭证（旧数据/手工凭证），需包含
-            or_(AccountMove.source_model.is_(None), ~AccountMove.source_model.in_(_CLOSE_SOURCE_MODELS)),
+            or_(AccountMove.source_type.is_(None), ~AccountMove.source_type.in_(_CLOSE_SOURCE_MODELS)),
         ).group_by(LedgerAccount.code).all()
         total = Decimal("0")
         for _, d_sum, c_sum in rows:
@@ -153,8 +153,8 @@ def _ledger_independent_profit(db: Session, ledger: Ledger, start_dt: datetime, 
     return (revenue - cogs - expenses + non_op_income - non_op_expense).quantize(Q2)
 
 
-@reads("AccountMoveLine.debit_l2", tier=TIER_L2, source="engine")
-@reads("AccountMoveLine.credit_l2", tier=TIER_L2, source="engine")
+@reads(AccountMoveLine.debit_l2)
+@reads(AccountMoveLine.credit_l2)
 def generate_income_statement(db: Session, account_id: int, start_date: str, end_date: str):
     """生成利润表"""
     start_dt = datetime.strptime(start_date, "%Y-%m-%d")

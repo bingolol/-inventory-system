@@ -4,6 +4,7 @@
 """
 from __future__ import annotations
 
+import ast
 from pathlib import Path
 
 import pytest
@@ -312,6 +313,13 @@ SAMPLES: dict[str, tuple[list[tuple[str, str]], list[tuple[str, str]]]] = {
                 "backend/policy/entity_profile.py",
                 "def current(account):\n    return account.taxpayer_type_l3\n",
             ),
+            # 血缘声明首参是列引用时同样是声明不是读取（#205；字符串写法见 G-36）
+            (
+                "backend/engine_finance.py",
+                "from lineage import reads\n\nfrom models import TaxpayerTypeHistory\n\n"
+                "@reads(TaxpayerTypeHistory.taxpayer_type_l3)\ndef _vat_rate(taxpayer_type):\n"
+                "    return taxpayer_type\n",
+            ),
         ],
     ),
     "G-28": (
@@ -392,6 +400,10 @@ SAMPLES: dict[str, tuple[list[tuple[str, str]], list[tuple[str, str]]]] = {
              'def tax(account):\n    return getattr(account, "taxpayer_type_l3") == "small_scale"\n'),
             ("backend/routers/demo.py",
              'def halved(account):\n    surcharge_halved_l3 = account.taxpayer_type_l3 == "small_scale"\n    return surcharge_halved_l3\n'),
+            # 有列引用声明不等于整文件免检：同函数里的业务直读仍报红（#206）
+            ("backend/routers/demo.py",
+             'from lineage import reads\n\n@reads(Account.taxpayer_type_l3)\ndef tax(account):\n'
+             '    return account.taxpayer_type_l3 == "general"\n'),
             # 审查 M7：mcp_server 同为生产码，直读身份定申报期频率必须报红
             ("mcp_server/tools.py",
              'def check(acc, when):\n    return acc.taxpayer_type_l3 == "small_scale"\n'),
@@ -403,13 +415,13 @@ SAMPLES: dict[str, tuple[list[tuple[str, str]], list[tuple[str, str]]]] = {
             # 附加税减半读账本配置，不推导
             ("backend/routers/demo.py",
              'def halved(account):\n    return account.surcharge_halved_l3\n'),
-            # @reads 声明是字符串，不是属性读取
+            # @reads 声明首参是列引用：属性节点在装饰器首参上，仍是声明不是读取（#205）
             ("backend/routers/demo.py",
-             'from lineage import reads, TIER_L3\n\n@reads("Account.taxpayer_type_l3", tier=TIER_L3, source="policy")\ndef show(account):\n    return account.name\n'),
+             'from lineage import reads\n\nfrom models import Account\n\n@reads(Account.taxpayer_type_l3)\ndef show(account):\n    return account.name\n'),
             # 审查 M7：申报期频率走 policy 唯一映射，不再直读身份
             ("mcp_server/tools.py",
              'from policy.taxpayer_context import vat_declaration_period_of\n\ndef check(acc, when):\n    return vat_declaration_period_of(acc, when)\n'),
-            # 展示层整文件豁免：main.py 端点回显与 prompts 上下文注入不报红
+            # 展示回显豁免：main.py 端点回显与 prompts 上下文注入不报红
             ("backend/main.py",
              'def confirm(record, account):\n    return {"taxpayer_type": record.taxpayer_type_l3,\n            "account_taxpayer_type": account.taxpayer_type_l3}\n'),
             ("mcp_server/prompts.py",
@@ -562,6 +574,52 @@ SAMPLES: dict[str, tuple[list[tuple[str, str]], list[tuple[str, str]]]] = {
              "    return order.inventory_account_code_l3 or settings.INVENTORY_GOODS\n"),
         ],
     ),
+    "G-41": (
+        [
+            # 成功码与校验错误码并列：接口返回 200 还是 422 都算过，真实结果未知
+            ("tests/integration/demo.py",
+             "def test_report(client):\n    resp = client.get('/api/reports/balance')\n"
+             "    assert resp.status_code in (200, 422)\n"),
+            # 成功码与 5xx 并列（router 吞异常时尤其危险）
+            ("tests/integration/demo.py",
+             "def test_cf(client):\n    resp = client.get('/api/reports/cash-flow')\n"
+             "    assert resp.status_code in (200, 500)\n"),
+            # 成功码与 404 并列（多半是路由写错却常年绿）
+            ("tests/integration/demo.py",
+             "def test_depr(client):\n    resp = client.get('/api/assets/depreciation')\n"
+             "    assert resp.status_code in (200, 404)\n"),
+            # 三码混合含成功码 + 非 409 错误码
+            ("tests/integration/demo.py",
+             "def test_boundary(client):\n    resp = client.post('/api/sales')\n"
+             "    assert resp.status_code in (200, 201, 400, 422)\n"),
+            # all() 包裹的批量断言同样拦：每个响应仍可能任一成功/失败
+            ("tests/integration/demo.py",
+             "def test_many(client):\n    resp = [client.get('/api/x')]\n"
+             "    assert all(r.status_code in (200, 422) for r in resp)\n"),
+        ],
+        [
+            # 同族 2xx：POST 幂等（新建 201 / 已存在 200）是合法语义
+            ("tests/integration/demo.py",
+             "def test_create(client):\n    resp = client.post('/api/products')\n"
+             "    assert resp.status_code in (200, 201)\n"),
+            # 409 豁免：并发/重复提交的正常冲突结果
+            ("tests/integration/demo.py",
+             "def test_repeat(client):\n    resp = client.post('/api/intakes/1/execute')\n"
+             "    assert resp.status_code in (200, 409)\n"),
+            # 纯错误码家族：任一校验错误都算「拦截成功」，不含成功码
+            ("tests/integration/demo.py",
+             "def test_bad_input(client):\n    resp = client.post('/api/sales', json={})\n"
+             "    assert resp.status_code in (400, 422)\n"),
+            # 直接相等断言，非成员判断
+            ("tests/integration/demo.py",
+             "def test_ok(client):\n    resp = client.get('/api/health')\n"
+             "    assert resp.status_code == 200\n"),
+            # 容器是变量，无法判定取值，保守放过
+            ("tests/integration/demo.py",
+             "ALLOWED = (200, 422)\n\ndef test_dyn(client):\n    resp = client.get('/api/x')\n"
+             "    assert resp.status_code in ALLOWED\n"),
+        ],
+    ),
     "G-31": (
         [
             # 业务代码散写科目字面量（字典值/字符串前缀判断/常量赋值都是账套编码）
@@ -615,6 +673,20 @@ SAMPLES: dict[str, tuple[list[tuple[str, str]], list[tuple[str, str]]]] = {
             # move_type（凭证类型）与 subject_type（业务事实挂载对象）同属消费字段
             ("backend/commands/demo.py", "def approval():\n    move_type = \"inventory_loss_approved\"\n    return move_type\n"),
             ("backend/services/demo.py", "def subject(subject_type):\n    return subject_type == \"product\"\n"),
+            # #210 形状判据：来源引用载荷的类型/标识成对、标识非空、类型不写字面量
+            ("backend/services/demo.py",
+             "from operation_result import EntityType\n\ndef src(i):\n"
+             "    return {\"source_type\": EntityType.INVOICE.value, \"source_id\": \"\", \"role\": \"evidence\"}\n"),
+            ("backend/services/demo.py",
+             "from operation_result import EntityType\n\ndef src(i):\n"
+             "    return {\"source_type\": EntityType.INVOICE.value, \"verification\": \"system_query\"}\n"),
+            # 第三种写法（不在两族词汇表里）只有形状判据抓得到：管值判据看不见 bank_txn
+            ("backend/services/demo.py",
+             "def src(i):\n    return {\"source_type\": \"bank_txn\", \"source_id\": i, \"note\": \"流水\"}\n"),
+            # #210 收紧豁免：实体/来源字段的 Literal 标注是抄一份实体取值，不再豁免
+            ("backend/schemas/demo.py",
+             "from typing import Literal\n\ndef record():\n"
+             "    subject_type: Literal[\"product\", \"personal_advance\"] = \"\"\n    return subject_type\n"),
         ],
         [
             # 消费真相源枚举成员
@@ -643,6 +715,26 @@ SAMPLES: dict[str, tuple[list[tuple[str, str]], list[tuple[str, str]]]] = {
             ("backend/schemas/demo.py",
              "from pydantic import Field\nfrom enums import INVOICE_LINK_ORDER_TYPE_PATTERN\n\n"
              "ORDER = Field(default=None, pattern=INVOICE_LINK_ORDER_TYPE_PATTERN)\n"),
+            # #210：来源引用走值对象，形状判据不再命中
+            ("backend/services/demo.py",
+             "from operation_result import EntityType\nfrom source_ref import SourceRef\n\n"
+             "def src(i):\n    return SourceRef.document(EntityType.INVOICE, i).to_dict(role=\"evidence\")\n"),
+            # #203 第 12 条边界：证据的 source_type（录入方式/官方文件出处）不带链接载荷键，
+            # 不是来源引用，形状判据不碰
+            ("backend/services/business_facts.py",
+             "def detail(record):\n    return {\"source_type\": record.source_type, \"source_detail\": record.source_detail}\n"),
+            # 模型列的关键字写入属列形状（票 #211），本判据只看字典载荷
+            ("backend/commands/demo.py",
+             "from operation_result import EntityType\n\n"
+             "def entry(models):\n    return models.ProjectCostEntry(source_type=EntityType.PROJECT_ISSUE.value)\n"),
+            # 与实体字段无关的 Literal 标注继续豁免（报表类型、单位等命名空间）
+            ("backend/schemas/demo.py",
+             "from typing import Literal\n\nSTATEMENT = Literal[\"balance_sheet\", \"income_statement\"]\n"),
+            # #210 收紧后的正确写法：实体字段的接口取值引用 enums 派生 pattern
+            # （打包目标 Python 3.10+，不用 3.11 才合法的 `Literal[*元组]`）
+            ("backend/schemas/demo.py",
+             "from pydantic import Field\nfrom enums import BUSINESS_FACT_SUBJECT_PATTERN\n\n"
+             "class Record:\n    subject_type: str = Field(..., pattern=BUSINESS_FACT_SUBJECT_PATTERN)\n"),
         ],
     ),
     "G-33": (
@@ -863,6 +955,52 @@ def test_g30_cross_file_duplicate_names_are_flagged():
 def test_g30_distinct_or_class_scoped_names_are_clean():
     for sources in CROSS_FILE_SAMPLES["G-30"][1]:
         assert not _scan_cross_rule("G-30", sources), f"G-30 好样例误报：{sources}"
+
+
+@pytest.mark.parametrize("source, expected", [
+    # 列引用写法（唯一合法写法）：首参是属性链，拼回 "Model.field" 这个键
+    ("@reads(Product.purchase_price_l3)\ndef f():\n    pass\n", "Product.purchase_price_l3"),
+    ("@writes(Product.sale_price_l3)\ndef f():\n    pass\n", "Product.sale_price_l3"),
+    # 旧字符串写法已在 #207 从 lineage 接口删除：解析器不再认它，
+    # 免得有人把非法声明当成合法特许（结构锁见 tests/invariants/test_lineage_column_ref.py）
+    ('@reads("Product.purchase_price_l3", tier=TIER_L3, source="policy")\ndef f():\n    pass\n',
+     None),
+    # 非列引用（函数调用/下标/局部变量）不参与派生，别把无关名字喂进特许集
+    ("@reads(get_field(\"Product.purchase_price_l3\"))\ndef f():\n    pass\n", None),
+    ("@reads(config[Product.purchase_price_l3])\ndef f():\n    pass\n", None),
+])
+def test_g38_lineage_declaration_path_reads_column_references(source, expected):
+    """G-38 特许集从声明派生：解析器只认列引用首参（#204 引入，#207 收缩到这一种）"""
+    tree = ast.parse(source)
+    call = next(n for n in ast.walk(tree) if isinstance(n, ast.Call) and isinstance(n.func, ast.Name)
+                and n.func.id in rules._LINEAGE_DECLARATIONS)
+    assert rules._lineage_declaration_path(call.args[0]) == expected
+
+
+def test_g38_column_reference_declaration_is_not_read_as_access():
+    """列引用声明自身不算读取：skip 集要收整棵首参子树，不然声明会把自己判成违规"""
+    tree = ast.parse("@reads(Product.purchase_price_l3)\ndef f():\n    pass\n")
+    skipped = rules._lineage_decorator_node_ids(tree)
+    attributes = [n for n in ast.walk(tree) if isinstance(n, ast.Attribute)]
+    assert attributes, "样例里应该有属性链"
+    assert all(id(node) in skipped for node in attributes), (
+        "装饰器首参的属性节点没进 skip 集，声明会被当成读取")
+
+
+def test_g36_column_reference_declaration_exempts_only_the_declaration():
+    """G-36 的声明豁免只盖首参：同函数里的业务直读照报，且报的是函数体那一行（#206）。
+
+    判据若退化成整文件/前缀跳过，这条用例的期望行号会变成两条或零条。
+    """
+    source = ('from lineage import reads\n\n'
+              '@reads(Account.taxpayer_type_l3)\n'
+              'def tax(account):\n'
+              '    return account.taxpayer_type_l3 == "general"\n')
+    violations = [v for v in _scan_rule("G-36", "backend/routers/demo.py", source)
+                  if v.rule == "G-36"]
+    assert [v.line for v in violations] == [5], (
+        "豁免范围漂了（声明行不该报，函数体直读必须报）："
+        + "\n".join(v.render() for v in violations))
 
 
 def test_every_meta_rule_has_samples():

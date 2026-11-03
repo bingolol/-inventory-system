@@ -21,6 +21,7 @@ from models_reporting import (
     ReportBaselineDecision, ReportExplanationDraft, ReportSourceLink, ReportWarning,
 )
 from models_todos import TodoDecision
+from source_ref import SourceRef
 from services.report_identity import report_fingerprint
 from services.report_versions import current_report, load_version
 from services.todo_decisions import append_decision, current_revision
@@ -229,15 +230,17 @@ def _load_explanation(db: Session, account_id: int, explanation_id: int) -> Repo
 
 def add_source_links(db: Session, account_id: int, target_type: str, target_key: str,
                      refs: list) -> list[ReportSourceLink]:
+    """写入来源链接：类型与标识必须构成可回查的来源引用，空标识当场拒绝。"""
     rows = []
     for ref in refs or []:
+        link = SourceRef(ref.source_type, ref.source_id)
         amount = normalize_amount(ref.amount, '元') if getattr(ref, 'amount', None) is not None else None
         row = ReportSourceLink(
             account_id=account_id,
             target_type=target_type,
             target_key=target_key,
-            source_type=ref.source_type,
-            source_id=None if ref.source_id is None else str(ref.source_id),
+            source_type=link.source_type,
+            source_id=str(link.source_id),
             role=ref.role,
             amount=amount,
             period=ref.period,
@@ -253,12 +256,12 @@ def add_source_links(db: Session, account_id: int, target_type: str, target_key:
 
 
 def serialize_source_link(row) -> dict:
-    """把来源链接 ORM 行转成接口返回结构。"""
-    return {
-        'id': row.id, 'source_type': row.source_type, 'source_id': row.source_id,
-        'role': row.role, 'amount': format_amount(row.amount), 'period': row.period,
-        'as_of': row.as_of, 'verification': row.verification, 'note': row.note,
-    }
+    """把来源链接 ORM 行转成接口返回结构；序列化形状与写入形状同源。"""
+    return SourceRef(row.source_type, row.source_id).to_dict(
+        id=row.id, role=row.role, amount=format_amount(row.amount),
+        period=row.period, as_of=row.as_of, verification=row.verification,
+        note=row.note,
+    )
 
 
 def list_source_links_bulk(db: Session, account_id: int, target_type: str,

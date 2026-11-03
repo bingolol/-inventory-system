@@ -161,6 +161,35 @@ class TestBankAPI:
         assert r.status_code == 200, r.text
         assert r.json()["id"] == 1
 
+    def test_statement_get_returns_line_amounts(self):
+        """GET /api/bank/statement/{id} 必须能取出逐行发生额
+
+        #208 片2 补 @reads(BankStatementLine.amount_l1) 时核出来的：路由原本读
+        l.amount_l2，而 BankStatementLine 只有 amount_l1 —— 对账单一旦有行就抛
+        AttributeError，仓里没有一条用例碰过这个 GET。
+        """
+        s = self.TS()
+        acc = models.Account(name="X", code=f"B{uuid.uuid4().hex[:4]}", taxpayer_type_l3="general")
+        s.add(acc); s.flush(); aid = acc.id
+        from finance_integration import get_or_create_ledger_id; get_or_create_ledger_id(s, aid)
+        ba = models.BankAccount(account_id=aid, bank_name="X", account_number="6222", balance_l4=0)
+        s.add(ba); s.flush()
+        s.commit(); s.close()
+        h = {"X-Account-ID": "1", "X-Operator": "user"}
+        r = self.client.post("/api/bank/statement", headers=h, json={
+            "period_start": "2025-01-01", "period_end": "2025-01-31",
+            "opening_balance": 3000, "closing_balance": 3500,
+            "lines": [{"transaction_date": "2025-01-05", "amount": 500, "description": "收款"}],
+        })
+        assert r.status_code == 200, r.text
+        g = self.client.get(f"/api/bank/statement/{r.json()['id']}", headers=h)
+        assert g.status_code == 200, g.text
+        body = g.json()
+        assert Decimal(str(body["closing_balance"])) == Decimal("3500")
+        assert len(body["lines"]) == 1
+        assert Decimal(str(body["lines"][0]["amount"])) == Decimal("500")
+        assert body["lines"][0]["transaction_date"] == "2025-01-05"
+
 
 class TestMonthEndGuard:
     """RED-9: 调节表未确认 → 月结被拒绝"""

@@ -6,7 +6,8 @@ from pydantic import BaseModel, ConfigDict, Field, computed_field, field_validat
 from errors import BusinessError, ErrorCode, legal_values_text
 from operation_result import EntityType
 from enums import (EXPENSE_FUNCTIONAL_CATEGORIES, INTAKE_BUSINESS_KIND_LABELS,
-                   INTAKE_SETTLEMENT_BY_BUSINESS_KIND, INTAKE_SETTLEMENT_LABELS)
+                   INTAKE_BUSINESS_KIND_PATTERN, INTAKE_SETTLEMENT_BY_BUSINESS_KIND,
+                   INTAKE_SETTLEMENT_LABELS)
 
 FACT_LABELS = {
     'business_kind': '业务类型', 'purpose': '用途', 'actual_date': '实际交付或服务日期',
@@ -35,7 +36,10 @@ class BusinessItem(BaseModel):
 
 class BusinessFacts(BaseModel):
     model_config = ConfigDict(extra='forbid', str_strip_whitespace=True)
-    business_kind: Optional[Literal['purchase', 'sale', 'fixed_asset', 'expense']] = None
+    # 业务类型成员由 enums 的收件标签表派生（#210 收紧接口手抄）；派生取值走 pattern，
+    # 不用 `Literal[*元组]`（星号下标是 3.11 语法，打包目标 Python 3.10+）。
+    # 同层的 purpose 是用途分类，与实体类型无关，不引用这里。
+    business_kind: Optional[str] = Field(None, pattern=INTAKE_BUSINESS_KIND_PATTERN)
     purpose: Optional[Literal['materials', 'resale', 'self_use', 'service', 'expense']] = None
     actual_date: Optional[date] = None
     delivery_completed: Optional[bool] = None

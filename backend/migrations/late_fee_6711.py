@@ -68,7 +68,7 @@ def _audit_connection(con: sqlite3.Connection, db_path: str) -> dict:
         dict(row) for row in con.execute(
             """
             select aml.id as aml_id, am.id as move_id, am.name as move_name,
-                   am.date_l1, am.source_model, am.source_id, am.is_reversal,
+                   am.date_l1, am.source_type, am.source_id, am.is_reversal,
                    am.reversed_entry_id, la.ledger_id, la.code,
                    aml.debit_l2, aml.credit_l2
             from account_move_lines aml
@@ -80,7 +80,7 @@ def _audit_connection(con: sqlite3.Connection, db_path: str) -> dict:
         )
     ]
     pa_ids = sorted({row["source_id"] for row in rows
-                     if row["source_model"] == "personal_advance" and row["source_id"]})
+                     if row["source_type"] == "personal_advance" and row["source_id"]})
     advances = {}
     if pa_ids:
         placeholders = ",".join("?" for _ in pa_ids)
@@ -96,9 +96,9 @@ def _audit_connection(con: sqlite3.Connection, db_path: str) -> dict:
     ledger_results = {}
     for row in rows:
         amount = _decimal(row["debit_l2"]) - _decimal(row["credit_l2"])
-        source_model = (row["source_model"] or "").strip()
-        pa = advances.get(row["source_id"]) if source_model == "personal_advance" else None
-        classification, reason = _classify(source_model, pa, amount)
+        source_type = (row["source_type"] or "").strip()
+        pa = advances.get(row["source_id"]) if source_type == "personal_advance" else None
+        classification, reason = _classify(source_type, pa, amount)
         item = {
             "ledger_id": row["ledger_id"],
             "ledger_code": ledgers.get(row["ledger_id"], {}).get("code", ""),
@@ -109,7 +109,7 @@ def _audit_connection(con: sqlite3.Connection, db_path: str) -> dict:
             "debit": str(_decimal(row["debit_l2"])),
             "credit": str(_decimal(row["credit_l2"])),
             "amount": str(amount),
-            "source_model": source_model,
+            "source_model": source_type,
             "source_id": row["source_id"],
             "is_reversal": bool(row["is_reversal"]),
             "reversed_entry_id": row["reversed_entry_id"],
@@ -154,10 +154,10 @@ def _audit_connection(con: sqlite3.Connection, db_path: str) -> dict:
     }
 
 
-def _classify(source_model: str, pa: dict | None, amount: Decimal) -> tuple[str, str]:
-    if source_model in CLOSING_SOURCES:
+def _classify(source_type: str, pa: dict | None, amount: Decimal) -> tuple[str, str]:
+    if source_type in CLOSING_SOURCES:
         return "closing", "月结/年结结转，不构成业务性质"
-    if source_model == "personal_advance":
+    if source_type == "personal_advance":
         if not pa:
             return "blocker", "个人垫付来源找不到对应垫付单"
         if pa.get("debit_account_code") != "6711":
@@ -168,11 +168,11 @@ def _classify(source_model: str, pa: dict | None, amount: Decimal) -> tuple[str,
         if not pa.get("settled_entity_type") and any(k in description for k in LATE_FEE_KEYWORDS):
             return "candidate", "旧账未填业务性质，摘要含滞纳金/缴款书，需人工确认"
         return "blocker", "垫付单未明确税收滞纳金业务性质"
-    if source_model == "tax_late_fee":
+    if source_type == "tax_late_fee":
         return "classified", "专用税收滞纳金业务来源"
-    if not source_model:
+    if not source_type:
         return "blocker", "凭证没有业务来源，无法确认是否为滞纳金"
-    return "blocker", f"6711 出现非滞纳金业务来源：{source_model}"
+    return "blocker", f"6711 出现非滞纳金业务来源：{source_type}"
 
 
 def _advance_summary(pa: dict | None) -> dict | None:

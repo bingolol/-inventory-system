@@ -53,9 +53,9 @@ def _collect(db, project, amount):
     )), db)
 
 
-def _voucher_rows(db, source_model, source_id):
+def _voucher_rows(db, source_type, source_id):
     move = db.query(AccountMove).filter_by(
-        source_model=source_model, source_id=source_id, is_reversal=False).one()
+        source_type=source_type, source_id=source_id, is_reversal=False).one()
     rows = (
         db.query(LedgerAccount.code, AccountMoveLine.debit_l2, AccountMoveLine.credit_l2)
         .join(AccountMoveLine, AccountMoveLine.ledger_account_id == LedgerAccount.id)
@@ -142,7 +142,7 @@ def test_repeated_whole_project_transfer_is_idempotent(db):
     assert second["data"]["idempotent_replay"] is True
 
     moves = db.query(AccountMove).filter_by(
-        source_model=EntityType.PROJECT_TRANSFER.value, is_reversal=False).count()
+        source_type=EntityType.PROJECT_TRANSFER.value, is_reversal=False).count()
     assert moves == 1
     assert db.query(ProjectCostTransfer).count() == 1
     assert _net_balance(db, PRODUCTION_COST) == Decimal("0.00")
@@ -178,7 +178,7 @@ def test_reverse_makes_entries_unclosed_without_deleting_vouchers_or_lines(db):
 
     # 红冲凭证：借 4001 / 贷 6401（把 4001 借方余额补回）
     reversal = db.query(AccountMove).filter_by(
-        source_model=EntityType.PROJECT_TRANSFER.value,
+        source_type=EntityType.PROJECT_TRANSFER.value,
         source_id=batch_id, is_reversal=True).one()
     rev_rows = (
         db.query(LedgerAccount.code, AccountMoveLine.debit_l2, AccountMoveLine.credit_l2)
@@ -224,7 +224,7 @@ def test_transfer_rejects_expected_amount_mismatch_before_writing(db):
 
     assert db.query(ProjectCostTransfer).count() == 0
     assert db.query(AccountMove).filter_by(
-        source_model=EntityType.PROJECT_TRANSFER.value).count() == 0
+        source_type=EntityType.PROJECT_TRANSFER.value).count() == 0
     # 归集行仍未结转
     assert len(get_unclosed_project_entries(db, 1, project.id)) == 2
 

@@ -7,13 +7,15 @@ from typing import Dict, List
 
 from sqlalchemy.orm import Session
 
+from models import Account, TaxpayerTypeHistory
+from models_finance import AccountMoveLine
 from crud.finance._snapshot import LedgerSnapshot
 from crud.finance._profit import (
     REVENUE_CODES, COST_CODES, EXPENSE_CODES, SURCHARGE_SUB_CODES,
     NON_OP_INCOME_CODES, NON_OP_EXPENSE_CODES,
     compute_cumulative_profit,
 )
-from lineage import reads, TIER_L2, TIER_L3
+from lineage import reads
 from policy.entity_profile import build_profile, refine_small_micro
 from services.taxpayer_history import resolve_identity_for_period
 from policy.policy_engine import calculate_income_tax as policy_income_tax
@@ -41,10 +43,10 @@ class IncomeTaxEngine:
     def __init__(self, db: Session):
         self.db = db
 
-    @reads("AccountMoveLine.debit_l2", tier=TIER_L2, source="engine")
-    @reads("AccountMoveLine.credit_l2", tier=TIER_L2, source="engine")
-    @reads("TaxpayerTypeHistory.taxpayer_type_l3", tier=TIER_L3, source="policy")
-    @reads("Account.surcharge_halved_l3", tier=TIER_L3, source="policy")
+    @reads(AccountMoveLine.debit_l2)
+    @reads(AccountMoveLine.credit_l2)
+    @reads(TaxpayerTypeHistory.taxpayer_type_l3)
+    @reads(Account.surcharge_halved_l3)
     def calculate(self, account_id: int, period: str) -> IncomeTaxResult:
         period_start, close_dt = parse_period(period)
         year_start = datetime(period_start.year, 1, 1)

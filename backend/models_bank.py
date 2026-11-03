@@ -12,8 +12,10 @@ class BankStatement(Base):
     account_id = Column(Integer, ForeignKey("accounts.id"), nullable=False)
     period_start = Column(Date, nullable=False)
     period_end = Column(Date, nullable=False)
-    opening_balance_l1 = Column(Numeric(14, 2), default=Decimal("0"), info={"tier":"L1","source":"external"})
-    closing_balance_l1 = Column(Numeric(14, 2), default=Decimal("0"), info={"tier":"L1","source":"external"})
+    opening_balance_l1 = Column(Numeric(14, 2), default=Decimal("0"), info={"source":"external"},
+                                comment="[L1-外部] 对账单期初余额：导入对账单时按银行给出的期初数录入")
+    closing_balance_l1 = Column(Numeric(14, 2), default=Decimal("0"), info={"source":"external"},
+                                comment="[L1-外部] 对账单期末余额：导入对账单时按银行给出的期末数录入")
     status = Column(String(20), default="draft")
     created_at = Column(DateTime, default=datetime.now)
 
@@ -22,9 +24,11 @@ class BankStatementLine(Base):
     __tablename__ = "bank_statement_lines"
     id = Column(Integer, primary_key=True, index=True)
     statement_id = Column(Integer, ForeignKey("bank_statements.id"), nullable=False, index=True)
-    transaction_date_l1 = Column(Date, nullable=False, info={"tier":"L1","source":"external"})
+    transaction_date_l1 = Column(Date, nullable=False, info={"source":"external"},
+                                 comment="[L1-外部] 流水交易日期：对账单逐行的银行记账日")
     description = Column(String(200))
-    amount_l1 = Column(Numeric(14, 2), nullable=False, info={"tier":"L1","source":"external"})  # 正=收入 负=支出
+    amount_l1 = Column(Numeric(14, 2), nullable=False, info={"source":"external"},
+                       comment="[L1-外部] 对账单单行发生额")  # 正=收入 负=支出
     is_fee = Column(Boolean, default=False)
     match_group_id = Column(Integer, nullable=True)
     matched_tx_ids = Column(JSON, nullable=True)
@@ -36,10 +40,14 @@ class BankReconciliation(Base):
     bank_account_id = Column(Integer, ForeignKey("bank_accounts.id"), nullable=False)
     account_id = Column(Integer, ForeignKey("accounts.id"), nullable=False, index=True)
     period = Column(String(7), nullable=False)  # YYYY-MM
-    book_balance_l4 = Column(Numeric(14, 2), default=Decimal("0"), info={"tier":"L4","source":"derived"})
-    statement_balance_l1 = Column(Numeric(14, 2), default=Decimal("0"), info={"tier":"L1","source":"external"})
-    adjusted_book_l4 = Column(Numeric(14, 2), default=Decimal("0"), info={"tier":"L4","source":"derived"})
-    adjusted_statement_l4 = Column(Numeric(14, 2), default=Decimal("0"), info={"tier":"L4","source":"derived"})
+    book_balance_l4 = Column(Numeric(14, 2), default=Decimal("0"), info={"source":"derived"},
+                             comment="[L4-派生] 账载余额：_read_book_balance 按截止时点汇总总账银行存款科目")
+    statement_balance_l1 = Column(Numeric(14, 2), default=Decimal("0"), info={"source":"external"},
+                                  comment="[L1-外部] 对账单余额：建调节表时取对账单期末余额 closing_balance_l1")
+    adjusted_book_l4 = Column(Numeric(14, 2), default=Decimal("0"), info={"source":"derived"},
+                              comment="[L4-派生] 调节后账载余额：账载余额加减企业已记银行未记的未达账项")
+    adjusted_statement_l4 = Column(Numeric(14, 2), default=Decimal("0"), info={"source":"derived"},
+                                   comment="[L4-派生] 调节后对账单余额：对账单余额加减银行已记企业未记的未达账项")
     balanced = Column(Boolean, default=False)
     status = Column(String(20), default="draft")  # draft/matching/balanced/confirmed
     confirmed_at = Column(DateTime, nullable=True)
@@ -56,7 +64,8 @@ class ReconciliationItem(Base):
     # book_received_not_bank | book_paid_not_bank | adjustment | seed
     source_ids = Column(JSON, nullable=True)
     source_dates = Column(JSON, nullable=True)
-    amount_l2 = Column(Numeric(14, 2), nullable=False, info={"tier":"L2","source":"engine"})
+    amount_l2 = Column(Numeric(14, 2), nullable=False, info={"source":"engine"},
+                       comment="[L2-计算] 未达账项金额：对账引擎按账载与银行流水的差额分组算出")
     direction = Column(String(10), nullable=False)  # in / out
     match_group_id = Column(Integer, nullable=True)
     forced_match = Column(Boolean, default=False)

@@ -38,7 +38,7 @@ def _receipt(db, amount, *, reversal_of=None, related_type="sale_order", related
     description = f"冲销收款 #{reversal_of}" if reversal_of else "虚构三态收款"
     receipt = models.Receipt(
         account_id=1, receipt_type="sale",
-        related_entity_type=related_type, related_entity_id=related_id,
+        source_type=related_type, source_id=related_id,
         amount_l1=Decimal(str(amount)), receipt_method="company",
         receipt_date_l1=datetime(2026, 7, 20), description=description,
     )

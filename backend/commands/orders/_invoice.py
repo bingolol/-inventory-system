@@ -25,7 +25,7 @@ from commands.base import Command, CommandHandler, register
 from crud.base import log_op
 from image_utils import delete_old_image
 from accounting_engine import AccountingEngine
-from lineage import reads, writes, TIER_L1, TIER_L3
+from lineage import reads, writes
 
 from policy.entity_profile import build_profile
 from crud.invoice_linkage import validate_link_target
@@ -36,6 +36,7 @@ from services.red_invoice import prepare_red_invoice, red_covers_original
 from . import _cascade
 from . import _invoice_orders
 from operation_result import EntityType
+from models import FixedAsset, Invoice, Product, TaxpayerTypeHistory
 
 _engine = AccountingEngine()
 
@@ -111,13 +112,13 @@ class CreateInvoice(Command):
 
 @register(CreateInvoice)
 class CreateInvoiceHandler(CommandHandler):
-    @writes("Invoice.certification_status_l3", tier=TIER_L3, source="policy")
-    @writes("Invoice.certification_date_l3", tier=TIER_L3, source="policy")
-    @writes("Invoice.tax_rate_l1", tier=TIER_L1, source="external")
-    @writes("Invoice.amount_without_tax_l1", tier=TIER_L1, source="external")
-    @writes("Invoice.tax_amount_l1", tier=TIER_L1, source="external")
-    @writes("Invoice.amount_with_tax_l1", tier=TIER_L1, source="external")
-    @writes("Invoice.issue_date_l1", tier=TIER_L1, source="external")
+    @writes(Invoice.certification_status_l3)
+    @writes(Invoice.certification_date_l3)
+    @writes(Invoice.tax_rate_l1)
+    @writes(Invoice.amount_without_tax_l1)
+    @writes(Invoice.tax_amount_l1)
+    @writes(Invoice.amount_with_tax_l1)
+    @writes(Invoice.issue_date_l1)
     def handle(self, cmd: CreateInvoice, db: Any) -> Any:
         existing = db.query(models.Invoice).filter(
             models.Invoice.account_id == cmd.account_id,
@@ -445,8 +446,8 @@ def _replace_invoice_items(db, invoice, requested_items, normalized_lines):
 
 @register(UpdateInvoice)
 class UpdateInvoiceHandler(CommandHandler):
-    @writes("Invoice.certification_status_l3", tier=TIER_L3, source="policy")
-    @writes("Invoice.certification_date_l3", tier=TIER_L3, source="policy")
+    @writes(Invoice.certification_status_l3)
+    @writes(Invoice.certification_date_l3)
     def handle(self, cmd: UpdateInvoice, db: Any) -> Any:
         invoice = db.query(models.Invoice).filter(
             models.Invoice.id == cmd.invoice_id,
@@ -641,8 +642,8 @@ class CertifyInvoice(Command):
 
 @register(CertifyInvoice)
 class CertifyInvoiceHandler(CommandHandler):
-    @writes("Invoice.certification_status_l3", tier=TIER_L3, source="policy")
-    @writes("Invoice.certification_date_l3", tier=TIER_L3, source="policy")
+    @writes(Invoice.certification_status_l3)
+    @writes(Invoice.certification_date_l3)
     def handle(self, cmd: CertifyInvoice, db: Any) -> Any:
         invoice = db.query(models.Invoice).filter(
             models.Invoice.id == cmd.invoice_id,
@@ -723,16 +724,16 @@ class CreateInvoiceWithFixedAsset(Command):
 
 @register(CreateInvoiceWithFixedAsset)
 class CreateInvoiceWithFixedAssetHandler(CommandHandler):
-    @writes("Invoice.certification_status_l3", tier=TIER_L3, source="policy")
-    @writes("Invoice.certification_date_l3", tier=TIER_L3, source="policy")
-    @writes("FixedAsset.salvage_rate_l3", tier=TIER_L3, source="policy")
-    @writes("FixedAsset.useful_life_l3", tier=TIER_L3, source="policy")
-    @writes("FixedAsset.depreciation_method_l3", tier=TIER_L3, source="policy")
-    @writes("Invoice.tax_rate_l1", tier=TIER_L1, source="external")
-    @writes("Invoice.amount_without_tax_l1", tier=TIER_L1, source="external")
-    @writes("Invoice.tax_amount_l1", tier=TIER_L1, source="external")
-    @writes("Invoice.amount_with_tax_l1", tier=TIER_L1, source="external")
-    @writes("Invoice.issue_date_l1", tier=TIER_L1, source="external")
+    @writes(Invoice.certification_status_l3)
+    @writes(Invoice.certification_date_l3)
+    @writes(FixedAsset.salvage_rate_l3)
+    @writes(FixedAsset.useful_life_l3)
+    @writes(FixedAsset.depreciation_method_l3)
+    @writes(Invoice.tax_rate_l1)
+    @writes(Invoice.amount_without_tax_l1)
+    @writes(Invoice.tax_amount_l1)
+    @writes(Invoice.amount_with_tax_l1)
+    @writes(Invoice.issue_date_l1)
     def handle(self, cmd: CreateInvoiceWithFixedAsset, db: Any) -> Any:
         if db.query(models.Invoice).filter_by(account_id=cmd.account_id, invoice_no=cmd.invoice_no).first():
             raise BusinessError(code=ErrorCode.INVOICE_DUPLICATE_NUMBER, data={'invoice_number': cmd.invoice_no})
@@ -876,8 +877,8 @@ class ReverseInvoice(Command):
 
 @register(ReverseInvoice)
 class ReverseInvoiceHandler(CommandHandler):
-    @reads("TaxpayerTypeHistory.taxpayer_type_l3", tier=TIER_L3, source="policy")
-    @reads("Product.track_inventory_l3", tier=TIER_L3, source="policy")
+    @reads(TaxpayerTypeHistory.taxpayer_type_l3)
+    @reads(Product.track_inventory_l3)
     def handle(self, cmd: ReverseInvoice, db: Any) -> Any:
         invoice = db.query(models.Invoice).filter(
             models.Invoice.id == cmd.original_invoice_id,
@@ -1018,9 +1019,9 @@ class UpdateAssetWithInvoice(Command):
 
 @register(UpdateAssetWithInvoice)
 class UpdateAssetWithInvoiceHandler(CommandHandler):
-    @writes("FixedAsset.salvage_rate_l3", tier=TIER_L3, source="policy")
-    @writes("FixedAsset.useful_life_l3", tier=TIER_L3, source="policy")
-    @writes("FixedAsset.depreciation_method_l3", tier=TIER_L3, source="policy")
+    @writes(FixedAsset.salvage_rate_l3)
+    @writes(FixedAsset.useful_life_l3)
+    @writes(FixedAsset.depreciation_method_l3)
     def handle(self, cmd: UpdateAssetWithInvoice, db: Any) -> Any:
         asset = db.query(models.FixedAsset).filter(
             models.FixedAsset.id == cmd.asset_id,

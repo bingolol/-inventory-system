@@ -66,6 +66,47 @@ class TestAccountCreation:
         assert row.effective_date == today
         assert row.confirmation_status == 'confirmed'
 
+    def test_accounts_collection_lists_written_account_with_fields(self, client):
+        """GET /api/accounts 集合端点：写入的账本必须带字段原样读回（#201 Step 4 接管）。
+
+        这条从半年业务模拟的 TestSystemHealth::test_accounts_list 接管：原用例只断
+        `len(accounts) >= 1`，而 conftest 的 class 级 _reset_db 之后
+        factories.ensure_default_account 必建一条默认账本，所以它恒真；更要紧的是
+        全仓 25 处 /api/accounts 访问点**全是 POST**，集合 GET 在 Python 层只有它
+        （AST 扫描 tests/**/*.py 的调用首参核实），删掉就等于整个后端端点无人访问。
+        改成写一次、再从集合里把它捞回来逐字段核对，端点退化（改名、序列化炸、
+        少字段）才会真的红。
+        """
+        created = client.post('/api/accounts', json={
+            'name': '虚构集合回读账本', 'code': 'COLLECTION-READBACK',
+            'taxpayer_type': 'general',
+            'urban_tax_rate_tier': 'county'}, headers=headers())
+        assert created.status_code == 200, created.text
+        new_id = created.json()['id']
+
+        resp = client.get('/api/accounts', headers=headers())
+        assert resp.status_code == 200, resp.text
+        rows = resp.json()
+        assert isinstance(rows, list), f"集合端点应返回数组，实际 {type(rows)}"
+
+        # 默认账本必须在列表里（不是「有内容」，而是点名那一条）
+        assert get_account_id() in {row['id'] for row in rows}, \
+            f"默认账本 {get_account_id()} 未出现在 /api/accounts：{rows}"
+
+        # 刚写入的账本从集合端点读回，三个口径字段都要对得上
+        mine = [row for row in rows if row['id'] == new_id]
+        assert len(mine) == 1, f"新账本应出现且仅出现一次，实际 {mine}"
+        row = mine[0]
+        assert row['code'] == 'COLLECTION-READBACK'
+        assert row['name'] == '虚构集合回读账本'
+        assert row['taxpayer_type'] == 'general', row
+        assert row['urban_tax_rate_tier'] == 'county', row
+
+        # 契约形状：AccountOut 的七个字段一个都不能少（schemas/account.py:8）
+        for row in rows:
+            assert set(row) == {'id', 'name', 'type', 'code',
+                                'taxpayer_type', 'urban_tax_rate_tier', 'created_at'}, row
+
 
 class TestAccountTypeUpdate:
     def test_update_type_requires_effective_date_and_basis(self, client, db):

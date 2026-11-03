@@ -42,12 +42,13 @@ class AccountMoveSummary(BaseModel):
     date: date
     state: str = "draft"
     amount_total: Decimal = Decimal("0")
-    source_model: Optional[str] = None
+    # 对外字段名保持 source_model，列已统一为 source_type（#211）
+    source_model: Optional[str] = Field(None, validation_alias="source_type")
     source_id: Optional[int] = None
     is_reversal: bool = False
     created_at: Optional[datetime] = None
 
-    model_config = {"from_attributes": True}
+    model_config = {"from_attributes": True, "populate_by_name": True}
 
     @classmethod
     def model_validate(cls, obj):
@@ -222,7 +223,7 @@ def get_journal_move(
         date=move.date_l1,
         state=move.state,
         amount_total=move.amount_total_l2,
-        source_model=move.source_model,
+        source_model=move.source_type,
         source_id=move.source_id,
         is_reversal=move.is_reversal,
         created_at=move.created_at,

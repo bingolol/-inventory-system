@@ -191,6 +191,35 @@ def _write_crash_log(error_msg: str):
         pass
 
 
+def _read_startup_failure() -> str:
+    """读取后端写下的启动失败原因（backend/main.py _record_startup_failure）
+
+    后端线程里的 sys.exit(1) 打断不了 wait_for_server，主线程只知道端口没起来。
+    真因由后端写进工作区 startup_error.txt，这里取回来一起报，别让人对着
+    「启动超时」猜是端口问题还是判据问题。
+    """
+    try:
+        import workspace
+        path = workspace.get_startup_error_path()
+        if os.path.exists(path):
+            with open(path, encoding="utf-8") as f:
+                return f.read().strip()
+    except Exception as error:  # noqa: BLE001 - 读不到原因不能盖掉超时本身
+        logging.getLogger("launcher").warning(f"读取启动失败原因失败: {error}")
+    return ""
+
+
+def _clear_startup_failure() -> None:
+    """启动前清掉上一次的失败原因，免得旧文件被当成本次的结论。"""
+    try:
+        import workspace
+        path = workspace.get_startup_error_path()
+        if os.path.exists(path):
+            os.remove(path)
+    except Exception as error:  # noqa: BLE001 - 清理失败不影响启动流程
+        logging.getLogger("launcher").warning(f"清理启动失败记录失败: {error}")
+
+
 def main():
     """主入口：检测端口 → 启动后端 → 打开原生窗口"""
     setup_logging()
@@ -221,6 +250,7 @@ def main():
             sys.exit(1)
 
     # ── 2. 后台启动 uvicorn ──
+    _clear_startup_failure()
     server_thread = threading.Thread(target=run_backend, args=(selected_port,), daemon=True)
     server_thread.start()
 
@@ -229,8 +259,12 @@ def main():
         wait_for_server(selected_port)
         logger.info("后端服务已就绪，正在打开应用窗口...")
     except TimeoutError as e:
-        logger.error(str(e))
-        _write_crash_log(str(e))
+        reason = _read_startup_failure()
+        message = f"{e}；后端已写下失败原因：\n{reason}" if reason else (
+            f"{e}\n工作区里没有 startup_error.txt，说明后端不是被启动硬约束拦下的，"
+            f"看日志 {os.path.join(os.environ.get('APPDATA', ''), '进销存管理系统', 'app.log')}")
+        logger.error(message)
+        _write_crash_log(message)
         input("\n按回车键退出...")
         sys.exit(1)
 

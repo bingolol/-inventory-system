@@ -13,9 +13,10 @@ from account_codes import INVENTORY_ACCOUNT_CODES
 from enums import OrderStatus
 from errors import BusinessError, ErrorCode, legal_values_text
 from events import emit
-from lineage import reads, writes, TIER_L1, TIER_L2, TIER_L3
+from lineage import reads, writes
 
 from ._intake import OrderIntake, SaleIntakeAdapter, PurchaseIntakeAdapter
+from models import Account, Product, PurchaseItem, PurchaseOrder, SaleItem, SaleOrder
 
 
 class OrderLifecycle:
@@ -33,16 +34,16 @@ class OrderLifecycle:
     # ═══════════════════════════════════════════════════════════
 
     @staticmethod
-    @reads("Product.track_inventory_l3", tier=TIER_L3, source="policy")
-    @writes("SaleOrder.total_price_l1", tier=TIER_L1, source="external")
-    @writes("SaleOrder.tax_amount_l1", tier=TIER_L1, source="external")
-    @writes("SaleOrder.has_invoice_l1", tier=TIER_L1, source="external")
-    @writes("SaleOrder.sale_date_l1", tier=TIER_L1, source="external")
-    @writes("SaleItem.quantity_l1", tier=TIER_L1, source="external")
-    @writes("SaleItem.unit_price_l1", tier=TIER_L1, source="external")
-    @writes("SaleItem.tax_rate_l1", tier=TIER_L1, source="external")
-    @writes("SaleItem.total_price_l1", tier=TIER_L1, source="external")
-    @writes("SaleItem.unit_cost_l2", tier=TIER_L2, source="engine")
+    @reads(Product.track_inventory_l3)
+    @writes(SaleOrder.total_price_l1)
+    @writes(SaleOrder.tax_amount_l1)
+    @writes(SaleOrder.has_invoice_l1)
+    @writes(SaleOrder.sale_date_l1)
+    @writes(SaleItem.quantity_l1)
+    @writes(SaleItem.unit_price_l1)
+    @writes(SaleItem.tax_rate_l1)
+    @writes(SaleItem.total_price_l1)
+    @writes(SaleItem.unit_cost_l2)
     def create_sale_order(
         db: Any,
         account_id: int,
@@ -76,17 +77,17 @@ class OrderLifecycle:
     # ═══════════════════════════════════════════════════════════
 
     @staticmethod
-    @reads("Product.track_inventory_l3", tier=TIER_L3, source="policy")
-    @reads("Account.taxpayer_type_l3", tier=TIER_L3, source="policy")
-    @writes("PurchaseOrder.total_price_l1", tier=TIER_L1, source="external")
-    @writes("PurchaseOrder.tax_amount_l1", tier=TIER_L1, source="external")
-    @writes("PurchaseOrder.purchase_date_l1", tier=TIER_L1, source="external")
-    @writes('PurchaseOrder.input_tax_deducted_l1', tier=TIER_L1, source='external')
-    @writes('PurchaseOrder.inventory_account_code_l3', tier=TIER_L3, source='policy')
-    @writes("PurchaseItem.quantity_l1", tier=TIER_L1, source="external")
-    @writes("PurchaseItem.unit_price_l1", tier=TIER_L1, source="external")
-    @writes("PurchaseItem.tax_rate_l1", tier=TIER_L1, source="external")
-    @writes("PurchaseItem.total_price_l1", tier=TIER_L1, source="external")
+    @reads(Product.track_inventory_l3)
+    @reads(Account.taxpayer_type_l3)
+    @writes(PurchaseOrder.total_price_l1)
+    @writes(PurchaseOrder.tax_amount_l1)
+    @writes(PurchaseOrder.purchase_date_l1)
+    @writes(PurchaseOrder.input_tax_deducted_l1)
+    @writes(PurchaseOrder.inventory_account_code_l3)
+    @writes(PurchaseItem.quantity_l1)
+    @writes(PurchaseItem.unit_price_l1)
+    @writes(PurchaseItem.tax_rate_l1)
+    @writes(PurchaseItem.total_price_l1)
     def create_purchase_order(
         db: Any,
         account_id: int,
@@ -132,9 +133,8 @@ class OrderLifecycle:
     # ═══════════════════════════════════════════════════════════
 
     @staticmethod
-    @reads("Product.track_inventory_l3", tier=TIER_L3, source="policy")
-    @writes("SaleOrder.status", tier=TIER_L1, source="external")
-    @writes("SaleItem.unit_cost_l2", tier=TIER_L2, source="engine")
+    @reads(Product.track_inventory_l3)
+    @writes(SaleItem.unit_cost_l2)
     def cancel_or_delete_sale_order(
         db: Any,
         account_id: int,
@@ -180,8 +180,7 @@ class OrderLifecycle:
     # ═══════════════════════════════════════════════════════════
 
     @staticmethod
-    @reads("Product.track_inventory_l3", tier=TIER_L3, source="policy")
-    @writes("PurchaseOrder.status", tier=TIER_L1, source="external")
+    @reads(Product.track_inventory_l3)
     def cancel_or_delete_purchase_order(
         db: Any,
         account_id: int,
@@ -222,9 +221,7 @@ class OrderLifecycle:
     # ═══════════════════════════════════════════════════════════
 
     @staticmethod
-    @reads("Product.track_inventory_l3", tier=TIER_L3, source="policy")
-    @writes("SaleOrder.status", tier=TIER_L1, source="external")
-    @writes("PurchaseOrder.status", tier=TIER_L1, source="external")
+    @reads(Product.track_inventory_l3)
     def confirm_suspended_order(
         db: Any,
         account_id: int,

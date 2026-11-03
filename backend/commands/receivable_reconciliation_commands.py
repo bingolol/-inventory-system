@@ -46,7 +46,7 @@ def _receipt_lines(db: Any, ledger_id: int, receipt_id: int):
         LedgerAccount, LedgerAccount.id == AccountMoveLine.ledger_account_id,
     ).filter(
         AccountMove.ledger_id == ledger_id,
-        AccountMove.source_model == EntityType.RECEIPT.value,
+        AccountMove.source_type == EntityType.RECEIPT.value,
         AccountMove.source_id == receipt_id,
         AccountMove.is_reversal == False,
         LedgerAccount.account_type == "asset_receivable",
@@ -76,7 +76,7 @@ def _candidate_lines(db: Any, ledger_id: int, decision: dict):
         AccountMove, AccountMove.id == AccountMoveLine.move_id,
     ).filter(
         AccountMove.ledger_id == ledger_id,
-        AccountMove.source_model == EntityType.SALE_ORDER.value,
+        AccountMove.source_type == EntityType.SALE_ORDER.value,
         AccountMove.source_id == int(sale_order_id),
         AccountMove.is_reversal == False,
         LedgerAccount.account_type == "asset_receivable",
@@ -133,7 +133,7 @@ def _record_receipt_id(db: Any, record: AccountPartialReconcile) -> int:
         if line is None:
             continue
         move = db.get(AccountMove, line.move_id)
-        if move is not None and move.source_model == EntityType.RECEIPT.value:
+        if move is not None and move.source_type == EntityType.RECEIPT.value:
             return move.source_id or 0
     return 0
 

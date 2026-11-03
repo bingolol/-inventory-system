@@ -187,7 +187,7 @@ def test_pending_purchase_completed_posts_journal_with_filled_account(db):
     db.commit()
 
     move = db.query(models_finance.AccountMove).filter_by(
-        source_model="purchase_order", source_id=order.id).one()
+        source_type="purchase_order", source_id=order.id).one()
     rows = db.query(models_finance.LedgerAccount.code,
                     models_finance.AccountMoveLine.debit_l2).join(
         models_finance.AccountMoveLine,
@@ -217,7 +217,7 @@ def test_cancelled_purchase_restore_generates_new_positive_entry(db):
 
     def moves():
         return db.query(models_finance.AccountMove).filter_by(
-            source_model="purchase_order", source_id=order.id
+            source_type="purchase_order", source_id=order.id
         ).order_by(models_finance.AccountMove.id).all()
 
     assert len([m for m in moves() if not m.is_reversal]) == 1
@@ -271,7 +271,7 @@ def test_restore_purchase_order_rebuilds_completed_entry(db):
 
     assert order.status == OrderStatus.COMPLETED
     assert db.query(models_finance.AccountMove).filter_by(
-        source_model="purchase_order", source_id=order.id).count() == 1
+        source_type="purchase_order", source_id=order.id).count() == 1
 
 
 def test_invoice_update_rejects_half_related_link(db):

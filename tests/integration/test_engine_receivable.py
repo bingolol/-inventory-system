@@ -564,7 +564,7 @@ class TestAutoReconcile:
         linked_sale = AccountMove(
             ledger_id=ledger.id, move_type="sale_order", name="SALE-LINKED",
             date_l1=date_obj(2026, 6, 1), state="posted",
-            source_model="sale_order", source_id=777,
+            source_type="sale_order", source_id=777,
         )
         db.add(linked_sale)
         db.flush()
@@ -576,7 +576,7 @@ class TestAutoReconcile:
         other_move = AccountMove(
             ledger_id=ledger.id, move_type="sale_order", name="SALE-OTHER",
             date_l1=date_obj(2026, 6, 2), state="posted",
-            source_model="sale_order", source_id=888,
+            source_type="sale_order", source_id=888,
         )
         db.add(other_move)
         db.flush()
@@ -584,8 +584,8 @@ class TestAutoReconcile:
                                debit=Decimal("101"), partner_id=1,
                                partner_type="customer")
         receipt = Receipt(
-            account_id=1, receipt_type="sale", related_entity_type="sale_order",
-            related_entity_id=777, amount_l1=Decimal("50"),
+            account_id=1, receipt_type="sale", source_type="sale_order",
+            source_id=777, amount_l1=Decimal("50"),
             receipt_method="company", receipt_date_l1=datetime(2026, 6, 10),
         )
         db.add(receipt)
@@ -593,7 +593,7 @@ class TestAutoReconcile:
         receipt_move = AccountMove(
             ledger_id=ledger.id, move_type="receipt", name="BNK-LINKED",
             date_l1=date_obj(2026, 6, 10), state="posted",
-            source_model="receipt", source_id=receipt.id,
+            source_type="receipt", source_id=receipt.id,
         )
         db.add(receipt_move)
         db.flush()
@@ -754,8 +754,8 @@ class TestLinkedInvoicePriority:
             ))
         db.flush()
         receipt = Receipt(
-            account_id=1, receipt_type="sale", related_entity_type="sale_order",
-            related_entity_id=777, amount_l1=Decimal("101"),
+            account_id=1, receipt_type="sale", source_type="sale_order",
+            source_id=777, amount_l1=Decimal("101"),
             receipt_method="company", receipt_date_l1=datetime(2026, 5, 20),
         )
         db.add(receipt)
@@ -815,7 +815,7 @@ class TestLinkedDocumentIsolation:
         move = AccountMove(
             ledger_id=ledger.id, move_type="receipt", name=f"BNK-ISO-{receipt.id}",
             date_l1=day, state="posted",
-            source_model="receipt", source_id=receipt.id,
+            source_type="receipt", source_id=receipt.id,
         )
         db.add(move)
         db.flush()
@@ -828,7 +828,7 @@ class TestLinkedDocumentIsolation:
         move = AccountMove(
             ledger_id=ledger.id, move_type="payment", name=f"BNK-ISO-P-{payment.id}",
             date_l1=day, state="posted",
-            source_model="payment", source_id=payment.id,
+            source_type="payment", source_id=payment.id,
         )
         db.add(move)
         db.flush()
@@ -843,7 +843,7 @@ class TestLinkedDocumentIsolation:
         settled = AccountMove(
             ledger_id=ledger.id, move_type="sale_order", name="SALE-OLD",
             date_l1=date_obj(2026, 6, 1), state="posted",
-            source_model="sale_order", source_id=601,
+            source_type="sale_order", source_id=601,
         )
         db.add(settled)
         db.flush()
@@ -854,8 +854,8 @@ class TestLinkedDocumentIsolation:
         settled_line.reconciled = True
 
         receipt = Receipt(
-            account_id=1, receipt_type="sale", related_entity_type="sale_order",
-            related_entity_id=601, amount_l1=Decimal("50"),
+            account_id=1, receipt_type="sale", source_type="sale_order",
+            source_id=601, amount_l1=Decimal("50"),
             receipt_method="company", receipt_date_l1=datetime(2026, 6, 5),
         )
         db.add(receipt)
@@ -866,7 +866,7 @@ class TestLinkedDocumentIsolation:
         new_move = AccountMove(
             ledger_id=ledger.id, move_type="sale_order", name="SALE-NEW",
             date_l1=date_obj(2026, 6, 10), state="posted",
-            source_model="sale_order", source_id=602,
+            source_type="sale_order", source_id=602,
         )
         db.add(new_move)
         db.flush()
@@ -887,7 +887,7 @@ class TestLinkedDocumentIsolation:
         settled = AccountMove(
             ledger_id=ledger.id, move_type="purchase_order", name="PUR-OLD",
             date_l1=date_obj(2026, 6, 1), state="posted",
-            source_model="purchase_order", source_id=701,
+            source_type="purchase_order", source_id=701,
         )
         db.add(settled)
         db.flush()
@@ -899,7 +899,7 @@ class TestLinkedDocumentIsolation:
 
         payment = Payment(
             account_id=1, payment_type="purchase",
-            related_entity_type="purchase_order", related_entity_id=701,
+            source_type="purchase_order", source_id=701,
             amount_l1=Decimal("50"), payment_method="company",
             payment_date_l1=datetime(2026, 6, 5),
         )
@@ -911,7 +911,7 @@ class TestLinkedDocumentIsolation:
         new_move = AccountMove(
             ledger_id=ledger.id, move_type="purchase_order", name="PUR-NEW",
             date_l1=date_obj(2026, 6, 10), state="posted",
-            source_model="purchase_order", source_id=702,
+            source_type="purchase_order", source_id=702,
         )
         db.add(new_move)
         db.flush()
@@ -932,7 +932,7 @@ class TestLinkedDocumentIsolation:
         sale = AccountMove(
             ledger_id=ledger.id, move_type="sale_order", name="SALE-SAME",
             date_l1=date_obj(2026, 6, 1), state="posted",
-            source_model="sale_order", source_id=801,
+            source_type="sale_order", source_id=801,
         )
         db.add(sale)
         db.flush()
@@ -941,8 +941,8 @@ class TestLinkedDocumentIsolation:
                               partner_type="customer")
 
         receipt = Receipt(
-            account_id=1, receipt_type="sale", related_entity_type="sale_order",
-            related_entity_id=801, amount_l1=Decimal("101"),
+            account_id=1, receipt_type="sale", source_type="sale_order",
+            source_id=801, amount_l1=Decimal("101"),
             receipt_method="company", receipt_date_l1=datetime(2026, 6, 5),
         )
         db.add(receipt)
@@ -967,7 +967,7 @@ class TestLinkedDocumentIsolation:
         sale = AccountMove(
             ledger_id=ledger.id, move_type="sale_order", name="SALE-PREPAID",
             date_l1=date_obj(2026, 6, 10), state="posted",
-            source_model="sale_order", source_id=802,
+            source_type="sale_order", source_id=802,
         )
         db.add(sale)
         db.flush()
@@ -985,8 +985,8 @@ class TestLinkedDocumentIsolation:
         """无来源余额不得擅自分配已关联单据的收款"""
         self._ensure_account(db)
         receipt = Receipt(
-            account_id=1, receipt_type="sale", related_entity_type="sale_order",
-            related_entity_id=901, amount_l1=Decimal("50"),
+            account_id=1, receipt_type="sale", source_type="sale_order",
+            source_id=901, amount_l1=Decimal("50"),
             receipt_method="company", receipt_date_l1=datetime(2026, 6, 1),
         )
         db.add(receipt)
@@ -1008,8 +1008,8 @@ class TestLinkedDocumentIsolation:
 
     def _linked_receipt(self, db, ledger, accounts, sale_order_id, day, amount):
         receipt = Receipt(
-            account_id=1, receipt_type="sale", related_entity_type="sale_order",
-            related_entity_id=sale_order_id, amount_l1=Decimal(str(amount)),
+            account_id=1, receipt_type="sale", source_type="sale_order",
+            source_id=sale_order_id, amount_l1=Decimal(str(amount)),
             receipt_method="company", receipt_date_l1=datetime.combine(
                 day, datetime.min.time()),
         )
@@ -1021,7 +1021,7 @@ class TestLinkedDocumentIsolation:
                         day, amount):
         payment = Payment(
             account_id=1, payment_type="purchase",
-            related_entity_type=related_type, related_entity_id=related_id,
+            source_type=related_type, source_id=related_id,
             amount_l1=Decimal(str(amount)), payment_method="company",
             payment_date_l1=datetime.combine(day, datetime.min.time()),
         )
@@ -1035,12 +1035,12 @@ class TestLinkedDocumentIsolation:
         first = AccountMove(
             ledger_id=ledger.id, move_type="sale_order", name="SALE-OVER-A",
             date_l1=date_obj(2026, 6, 1), state="posted",
-            source_model="sale_order", source_id=611,
+            source_type="sale_order", source_id=611,
         )
         second = AccountMove(
             ledger_id=ledger.id, move_type="sale_order", name="SALE-OVER-B",
             date_l1=date_obj(2026, 6, 2), state="posted",
-            source_model="sale_order", source_id=612,
+            source_type="sale_order", source_id=612,
         )
         db.add(first)
         db.add(second)
@@ -1069,12 +1069,12 @@ class TestLinkedDocumentIsolation:
         first = AccountMove(
             ledger_id=ledger.id, move_type="purchase_order", name="PUR-OVER-A",
             date_l1=date_obj(2026, 6, 1), state="posted",
-            source_model="purchase_order", source_id=711,
+            source_type="purchase_order", source_id=711,
         )
         second = AccountMove(
             ledger_id=ledger.id, move_type="purchase_order", name="PUR-OVER-B",
             date_l1=date_obj(2026, 6, 2), state="posted",
-            source_model="purchase_order", source_id=712,
+            source_type="purchase_order", source_id=712,
         )
         db.add(first)
         db.add(second)
@@ -1104,7 +1104,7 @@ class TestLinkedDocumentIsolation:
         expense = AccountMove(
             ledger_id=ledger.id, move_type="expense", name="EXP-OLD",
             date_l1=date_obj(2026, 6, 1), state="posted",
-            source_model="expense", source_id=1001,
+            source_type="expense", source_id=1001,
         )
         db.add(expense)
         db.flush()
@@ -1121,7 +1121,7 @@ class TestLinkedDocumentIsolation:
         purchase = AccountMove(
             ledger_id=ledger.id, move_type="purchase_order", name="PUR-AFTER-EXP",
             date_l1=date_obj(2026, 6, 10), state="posted",
-            source_model="purchase_order", source_id=1002,
+            source_type="purchase_order", source_id=1002,
         )
         db.add(purchase)
         db.flush()
@@ -1146,7 +1146,7 @@ class TestLinkedDocumentIsolation:
         purchase = AccountMove(
             ledger_id=ledger.id, move_type="purchase_order", name="PUR-AFTER-FA",
             date_l1=date_obj(2026, 6, 10), state="posted",
-            source_model="purchase_order", source_id=2002,
+            source_type="purchase_order", source_id=2002,
         )
         db.add(purchase)
         db.flush()
@@ -1167,7 +1167,7 @@ class TestLinkedDocumentIsolation:
         asset = AccountMove(
             ledger_id=ledger.id, move_type="fixed_asset_purchase", name="FA-OWN",
             date_l1=date_obj(2026, 6, 1), state="posted",
-            source_model="fixed_asset_purchase", source_id=2101,
+            source_type="fixed_asset_purchase", source_id=2101,
         )
         db.add(asset)
         db.flush()
@@ -1196,7 +1196,7 @@ class TestLinkedDocumentIsolation:
         purchase = AccountMove(
             ledger_id=ledger.id, move_type="purchase_order", name="PUR-PREPAID",
             date_l1=date_obj(2026, 6, 10), state="posted",
-            source_model="purchase_order", source_id=2102,
+            source_type="purchase_order", source_id=2102,
         )
         db.add(purchase)
         db.flush()
@@ -1216,7 +1216,7 @@ class TestLinkedDocumentIsolation:
         purchase = AccountMove(
             ledger_id=ledger.id, move_type="purchase_order", name="PUR-SAME",
             date_l1=date_obj(2026, 6, 1), state="posted",
-            source_model="purchase_order", source_id=2103,
+            source_type="purchase_order", source_id=2103,
         )
         db.add(purchase)
         db.flush()

@@ -8,32 +8,33 @@ from sqlalchemy import func as sqlfunc
 import models
 from utils import _d, Q2, end_of_day
 from utils.price import MONEY_TOLERANCE
-from models_finance import Ledger
-from lineage import reads, TIER_L1, TIER_L2
+from models_finance import AccountMoveLine, Ledger
+from lineage import reads
 
 from .opening_balances import get_latest_opening_balance
 from ._snapshot import LedgerSnapshot
 from account_codes import ACCOUNTS_PAYABLE, ACCOUNTS_RECEIVABLE, ACCUMULATED_AMORTIZATION, ACCUMULATED_DEPRECIATION, ADMINISTRATIVE_EXPENSES, ASSET_DISPOSAL_GAINS, BANK_DEPOSITS, CASH_ON_HAND, CITY_CONSTRUCTION_TAX_PAYABLE, CONSUMPTION_TAX_PAYABLE, EDUCATION_SURCHARGE_PAYABLE, ENVIRONMENTAL_PROTECTION_TAX_PAYABLE, FINANCIAL_EXPENSES, FIXED_ASSETS, IIT_PAYABLE, INCOME_TAX_EXPENSE, INCOME_TAX_PAYABLE, INTANGIBLE_ASSETS, LAND_VALUE_ADDED_TAX_PAYABLE, LOCAL_EDUCATION_SURCHARGE_PAYABLE, LONG_TERM_LOANS, MAIN_BUSINESS_COST, MAIN_BUSINESS_INCOME, NON_OPERATING_EXPENSES, NON_OPERATING_INCOME, OTHER_BUSINESS_INCOME, OTHER_PAYABLES, OTHER_RECEIVABLES, PAID_IN_CAPITAL, PAYROLL_PAYABLE, PENDING_PROPERTY_GAINS_LOSSES, PREPAYMENTS, PROFIT_DISTRIBUTION, PROFIT_FOR_YEAR, PROPERTY_TAX_PAYABLE, RESOURCE_TAX_PAYABLE, RETAINED_EARNINGS, SELLING_EXPENSES, STAMP_DUTY_PAYABLE, TAXES_AND_SURCHARGES_EXPENSE, TAX_LATE_FEE_EXPENSE, URBAN_LAND_USE_TAX_PAYABLE, VAT_INPUT, VAT_OUTPUT, VAT_SMALL_SCALE, VAT_UNPAID, VAT_UNPAID_TRANSFER, VEHICLE_AND_VESSEL_TAX_PAYABLE
+from models import BankTransaction, OpeningBalance, Payment, Receipt, StockMove
 
 
-@reads("OpeningBalance.cash_balance_l1", tier=TIER_L1, source="external")
-@reads("OpeningBalance.bank_balance_l1", tier=TIER_L1, source="external")
-@reads("OpeningBalance.retained_earnings_l1", tier=TIER_L1, source="external")
-@reads("OpeningBalance.fixed_assets_original_l1", tier=TIER_L1, source="external")
-@reads("OpeningBalance.accumulated_depreciation_l1", tier=TIER_L1, source="external")
-@reads("OpeningBalance.intangible_assets_original_l1", tier=TIER_L1, source="external")
-@reads("OpeningBalance.accumulated_amortization_l1", tier=TIER_L1, source="external")
-@reads("OpeningBalance.accounts_payable_l1", tier=TIER_L1, source="external")
-@reads("OpeningBalance.tax_payable_l1", tier=TIER_L1, source="external")
-@reads("OpeningBalance.long_term_borrowings_l1", tier=TIER_L1, source="external")
-@reads("OpeningBalance.paid_in_capital_l1", tier=TIER_L1, source="external")
-@reads("Payment.amount_l1", tier=TIER_L1, source="external")
-@reads("Receipt.amount_l1", tier=TIER_L1, source="external")
-@reads("StockMove.quantity_l1", tier=TIER_L1, source="external")
-@reads("StockMove.total_cost_l2", tier=TIER_L2, source="engine")
-@reads("AccountMoveLine.debit_l2", tier=TIER_L2, source="engine")
-@reads("AccountMoveLine.credit_l2", tier=TIER_L2, source="engine")
-@reads("BankTransaction.amount_l2", tier=TIER_L2, source="engine")
+@reads(OpeningBalance.cash_balance_l1)
+@reads(OpeningBalance.bank_balance_l1)
+@reads(OpeningBalance.retained_earnings_l1)
+@reads(OpeningBalance.fixed_assets_original_l1)
+@reads(OpeningBalance.accumulated_depreciation_l1)
+@reads(OpeningBalance.intangible_assets_original_l1)
+@reads(OpeningBalance.accumulated_amortization_l1)
+@reads(OpeningBalance.accounts_payable_l1)
+@reads(OpeningBalance.tax_payable_l1)
+@reads(OpeningBalance.long_term_borrowings_l1)
+@reads(OpeningBalance.paid_in_capital_l1)
+@reads(Payment.amount_l1)
+@reads(Receipt.amount_l1)
+@reads(StockMove.quantity_l1)
+@reads(StockMove.total_cost_l2)
+@reads(AccountMoveLine.debit_l2)
+@reads(AccountMoveLine.credit_l2)
+@reads(BankTransaction.amount_l2)
 def generate_balance_sheet(db: Session, account_id: int, date: str):
     """生成资产负债表"""
     query_date = datetime.strptime(date, "%Y-%m-%d")

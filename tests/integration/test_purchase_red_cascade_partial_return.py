@@ -83,7 +83,7 @@ def _reverse(client, original_id, red_id):
 
 def _red_purchase_return_move(db, red_id):
     return db.query(AccountMove).filter(
-        AccountMove.source_model == 'purchase_return',
+        AccountMove.source_type == 'purchase_return',
         AccountMove.source_id == red_id).one()
 
 

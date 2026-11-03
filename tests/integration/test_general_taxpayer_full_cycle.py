@@ -138,15 +138,15 @@ def _collect_move_lines(db, move):
     return actual
 
 
-def _assert_move_lines(db, source_model: str, source_id: int, expected_lines: list):
+def _assert_move_lines(db, source_type: str, source_id: int, expected_lines: list):
     """验证某源单据生成的凭证分录。expected_lines: [(account_code, debit, credit), ...]"""
     move = db.query(AccountMove).filter(
-        AccountMove.source_model == source_model,
+        AccountMove.source_type == source_type,
         AccountMove.source_id == source_id,
         AccountMove.is_reversal == False,
     ).first()
-    assert move is not None, f"{source_model}#{source_id} 应生成凭证"
-    _verify_move_lines(db, move, expected_lines, label=f"{source_model}#{source_id}")
+    assert move is not None, f"{source_type}#{source_id} 应生成凭证"
+    _verify_move_lines(db, move, expected_lines, label=f"{source_type}#{source_id}")
 
 
 def _verify_move_lines(db, move, expected_lines: list, label: str = ""):

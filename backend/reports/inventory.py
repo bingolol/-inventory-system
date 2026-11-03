@@ -2,7 +2,7 @@
 from decimal import Decimal
 
 from utils import _d
-from account_codes import INVENTORY_GOODS, PRODUCTION_COST, RAW_MATERIALS
+from account_codes import INVENTORY_COMPONENT_CODES
 
 
 def stock_components(moves):
@@ -35,7 +35,7 @@ def sum_abs_cost(moves):
 def inventory_value(snapshot):
     value = Decimal('0')
     ids = []
-    for code in (RAW_MATERIALS, PRODUCTION_COST, INVENTORY_GOODS, '1411'):
+    for code in INVENTORY_COMPONENT_CODES:
         debit, credit, line_ids = snapshot.trace_cum_dc(code)
         value += debit - credit
         ids.extend(line_ids)

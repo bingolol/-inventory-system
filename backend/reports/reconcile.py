@@ -101,6 +101,31 @@ class ReconciliationResult:
 
 
 # ═══════════════════════════════════════════════════════════════
+# 对账取数（engine 结果 → engine_values）
+# ═══════════════════════════════════════════════════════════════
+
+def values_for_reconcile(result: dict, fields: List[Field]) -> Dict[str, Any]:
+    """从 ReportEngine.execute 的结果里取出参与双路径对账的数值。
+
+    判据是「报表定义声明过的字段」，不是键名前缀：以 _ 开头的中间字段
+    （如 _ap_credit_part，可见字段 accounts_payable 由 SUM_FIELDS 引用它构成）
+    同样是报表字段，必须带真值进对账；没在定义里声明过的键才是接口自己附加的
+    元字段（如 _reconciliation），不参与比对。按前缀剔键会把前者一起丢掉，
+    对账侧就把它们当成不存在的字段比出假差异。
+    """
+    declared = {f.key for f in fields}
+    out: Dict[str, Any] = {}
+    for key, value in result.items():
+        if key not in declared:
+            continue
+        if isinstance(value, dict) and "value" in value:
+            out[key] = value["value"]
+        elif isinstance(value, (int, float)):
+            out[key] = value
+    return out
+
+
+# ═══════════════════════════════════════════════════════════════
 # 独立 SQL 查询路径
 # ═══════════════════════════════════════════════════════════════
 
@@ -157,11 +182,11 @@ def _sql_ledger_query(db, ledger, codes: List[str], bucket: Bucket,
 
     # source_model 过滤
     if source_mode == "include":
-        q = q.filter(AccountMove.source_model.in_(_INTERNAL_TRANSFER_MODELS))
+        q = q.filter(AccountMove.source_type.in_(_INTERNAL_TRANSFER_MODELS))
     elif source_mode == "exclude":
         exclude_set = _BUCKET_EXCLUDE.get(bucket, frozenset())
         if exclude_set:
-            q = q.filter(~AccountMove.source_model.in_(exclude_set))
+            q = q.filter(~AccountMove.source_type.in_(exclude_set))
     # "all" 不过滤
 
     row = q.one()

@@ -26,7 +26,7 @@ from typing import Any
 
 from account_codes import ACCOUNT_NAME_BY_CODE, ADMINISTRATIVE_EXPENSES, TAX_LATE_FEE_EXPENSE
 from errors import BusinessError, ErrorCode, invoice_input_error
-from lineage import reads, TIER_L3
+from lineage import reads
 from enums import (EXPENSE_CATEGORIES, EXPENSE_FUNCTIONAL_CATEGORIES, INVOICE_DIRECTION_VALUES,
                    INVOICE_TYPE_VALUES, PAYMENT_METHOD_VALUES, PERSONAL_ADVANCE_DEBIT_ACCOUNTS,
                    VAT_FILING_TAXPAYER_TYPES)
@@ -45,6 +45,7 @@ from utils.price import MONEY_TOLERANCE, without_tax_from, line_amount_from
 
 from . import tool_dispatcher
 from . import account_context
+from models import Product
 
 logger = logging.getLogger("mcp_server.tools")
 
@@ -158,7 +159,7 @@ def _check_business_date(biz_date, tool_name: str) -> tuple[bool, list]:
 
         cnt = db.query(AccountMove).filter(
             AccountMove.ledger_id == ledger.id,
-            AccountMove.source_model == EntityType.PERIOD_CLOSE.value,
+            AccountMove.source_type == EntityType.PERIOD_CLOSE.value,
             AccountMove.state == "posted",
             extract("year", AccountMove.date_l1) == biz_date.year,
             extract("month", AccountMove.date_l1) == biz_date.month,
@@ -582,8 +583,7 @@ def setup_basic_data(arguments: dict) -> dict:
         db.close()
 
 
-@reads("Product.purchase_price_l3", tier=TIER_L3, source="policy")
-@reads("Product.sale_price_l3", tier=TIER_L3, source="policy")
+@reads(Product.purchase_price_l3)
 def list_products(arguments: dict) -> dict:
     """列出当前账本所有商品, 支持名称模糊搜索。"""
     name_like = arguments.get("name_like")
@@ -1459,7 +1459,7 @@ def batch_depreciate(arguments: dict) -> dict:
         year_part, month_part = period.split("-")
         cnt = db.query(AccountMove).filter(
             AccountMove.ledger_id == ledger.id,
-            AccountMove.source_model == EntityType.PERIOD_CLOSE.value,
+            AccountMove.source_type == EntityType.PERIOD_CLOSE.value,
             AccountMove.state == "posted",
             extract("year", AccountMove.date_l1) == int(year_part),
             extract("month", AccountMove.date_l1) == int(month_part),
@@ -1908,7 +1908,7 @@ def month_end_close(arguments: dict) -> dict:
         year_part, month_part = period.split("-")
         cnt = db.query(AccountMove).filter(
             AccountMove.ledger_id == ledger.id,
-            AccountMove.source_model == EntityType.PERIOD_CLOSE.value,
+            AccountMove.source_type == EntityType.PERIOD_CLOSE.value,
             AccountMove.state == "posted",
             extract("year", AccountMove.date_l1) == int(year_part),
             extract("month", AccountMove.date_l1) == int(month_part),
@@ -2281,8 +2281,8 @@ def get_sale_order(arguments: dict) -> dict:
 
         # 收款记录
         receipts = db.query(models.Receipt).filter(
-            models.Receipt.related_entity_type == EntityType.SALE_ORDER.value,
-            models.Receipt.related_entity_id == order.id,
+            models.Receipt.source_type == EntityType.SALE_ORDER.value,
+            models.Receipt.source_id == order.id,
             models.Receipt.account_id == aid,
         ).all()
         rcpt_data = [{
@@ -2383,7 +2383,7 @@ def list_journal_entries(arguments: dict) -> dict:
     date_from = arguments.get("date_from")
     date_to = arguments.get("date_to")
     move_type = arguments.get("move_type")
-    source_model = arguments.get("source_model")
+    source_type = arguments.get("source_model")
     limit = min(int(arguments.get("limit", 100)), 500)
 
     def _query(db, aid):
@@ -2403,8 +2403,8 @@ def list_journal_entries(arguments: dict) -> dict:
             q = q.filter(AccountMove.date_l1 <= _parse_date(date_to))
         if move_type:
             q = q.filter(AccountMove.move_type == move_type)
-        if source_model:
-            q = q.filter(AccountMove.source_model == source_model)
+        if source_type:
+            q = q.filter(AccountMove.source_type == source_type)
         q = q.filter(AccountMove.state == "posted")
         moves = q.order_by(AccountMove.date_l1.desc()).limit(limit).all()
 
@@ -2417,7 +2417,7 @@ def list_journal_entries(arguments: dict) -> dict:
                 "id": m.id,
                 "date": m.date_l1.isoformat() if m.date_l1 else None,
                 "move_type": m.move_type,
-                "source_model": m.source_model,
+                "source_model": m.source_type,
                 "source_id": m.source_id,
                 "state": m.state,
                 "is_reversal": getattr(m, "is_reversal", False),
@@ -2475,8 +2475,8 @@ def _check_reverse_status(entity_type: str, entity_id: int) -> dict:
             # 检查关联收款 (sale_order 的 receipts)
             if inv.direction == "out" and inv.related_order_id:
                 receipts = db.query(models.Receipt).filter(
-                    models.Receipt.related_entity_type == EntityType.SALE_ORDER.value,
-                    models.Receipt.related_entity_id == inv.related_order_id,
+                    models.Receipt.source_type == EntityType.SALE_ORDER.value,
+                    models.Receipt.source_id == inv.related_order_id,
                     models.Receipt.amount_l1 > 0,
                 ).all()
                 if receipts:
@@ -2552,7 +2552,7 @@ def _check_reverse_status(entity_type: str, entity_id: int) -> dict:
                     if ledger:
                         cnt = db.query(AccountMove).filter(
                             AccountMove.ledger_id == ledger.id,
-                            AccountMove.source_model == EntityType.PERIOD_CLOSE.value,
+                            AccountMove.source_type == EntityType.PERIOD_CLOSE.value,
                             AccountMove.state == "posted",
                             extract("year", AccountMove.date_l1) == original_date.year,
                             extract("month", AccountMove.date_l1) == original_date.month,

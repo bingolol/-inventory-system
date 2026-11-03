@@ -10,10 +10,11 @@ from typing import Optional, List
 from sqlalchemy.orm import Session
 
 import models
+from models import FixedAsset, FixedAssetDepreciation
 from errors import BusinessError, ErrorCode
 from finance_integration import post_journal, reverse_journal
 from cost_engine import straight_line_depreciation
-from lineage import writes, derives, reads, TIER_L2, TIER_L3, TIER_L4
+from lineage import writes, derives, reads
 from rules import enforce_rules
 from engine_asset_base import BaseAssetEngine
 from account_codes import ACCUMULATED_DEPRECIATION
@@ -29,8 +30,8 @@ class FixedAssetEngine(BaseAssetEngine):
     depreciation_source_model = EntityType.FIXED_ASSET_DEPRECIATION.value
     depreciation_move_name = "固定资产折旧"
 
-    @reads("FixedAsset.salvage_rate_l3", tier=TIER_L3, source="policy")
-    @reads("FixedAsset.useful_life_l3", tier=TIER_L3, source="policy")
+    @reads(FixedAsset.salvage_rate_l3)
+    @reads(FixedAsset.useful_life_l3)
     def calculate_monthly(self, asset: models.FixedAsset) -> Decimal:
         original = Decimal(str(asset.original_value_l1))
         salvage_rate = Decimal(str(asset.salvage_rate_l3))
@@ -38,10 +39,10 @@ class FixedAssetEngine(BaseAssetEngine):
         accumulated = Decimal(str(asset.accumulated_depreciation_l4))
         return straight_line_depreciation(original, useful_life, accumulated, salvage_rate)
 
-    @writes("FixedAssetDepreciation.amount_l2", tier=TIER_L2, source="engine")
-    @writes("FixedAssetDepreciation.accumulated_before_l2", tier=TIER_L2, source="engine")
-    @writes("FixedAssetDepreciation.accumulated_after_l2", tier=TIER_L2, source="engine")
-    @derives("FixedAsset.accumulated_depreciation_l4", from_fields=["FixedAssetDepreciation.amount_l2"])
+    @writes(FixedAssetDepreciation.amount_l2)
+    @writes(FixedAssetDepreciation.accumulated_before_l2)
+    @writes(FixedAssetDepreciation.accumulated_after_l2)
+    @derives(FixedAsset.accumulated_depreciation_l4, from_fields=[FixedAssetDepreciation.amount_l2])
     def record_depreciation(self, asset_id: int, period: str
                             ) -> Optional[models.FixedAssetDepreciation]:
         return self._record_depreciation(asset_id, period)
@@ -62,7 +63,7 @@ class FixedAssetEngine(BaseAssetEngine):
             dep_year == asset.start_date_l1.year and dep_month <= asset.start_date_l1.month
         ))
 
-    @derives("FixedAsset.accumulated_depreciation_l4", from_fields=["FixedAssetDepreciation.amount_l2"])
+    @derives(FixedAsset.accumulated_depreciation_l4, from_fields=[FixedAssetDepreciation.amount_l2])
     def record_disposal(self, asset_id: int, disposal_price: Decimal = Decimal("0"),
                         disposal_date: Optional[date] = None,
                         bank_account_id: Optional[int] = None) -> None:
@@ -139,6 +140,6 @@ class FixedAssetEngine(BaseAssetEngine):
                 transaction_date=disposal_date,
                 description=f"固定资产处置款: {asset.name}",
                 flow_category="investing",
-                related_entity_type=EntityType.FIXED_ASSET_DISPOSAL.value,
-                related_entity_id=asset_id,
+                source_type=EntityType.FIXED_ASSET_DISPOSAL.value,
+                source_id=asset_id,
             )

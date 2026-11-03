@@ -83,12 +83,12 @@ def _quick_invoice(client, payload):
     return response.json()["data"]
 
 
-def _voucher(db, source_model, source_id):
+def _voucher(db, source_type, source_id):
     move = db.query(AccountMove).filter(
-        AccountMove.source_model == source_model,
+        AccountMove.source_type == source_type,
         AccountMove.source_id == source_id,
     ).order_by(AccountMove.id.desc()).first()
-    assert move is not None, f"{source_model}#{source_id} 未生成凭证"
+    assert move is not None, f"{source_type}#{source_id} 未生成凭证"
     rows = db.query(LedgerAccount.code, AccountMoveLine.debit_l2,
                     AccountMoveLine.credit_l2).join(
         AccountMoveLine, AccountMoveLine.ledger_account_id == LedgerAccount.id,
@@ -185,7 +185,7 @@ class TestSaleVoucherIdentity:
         assert response.status_code == 200, response.text
 
         move = db.query(AccountMove).filter(
-            AccountMove.source_model == "sale_return",
+            AccountMove.source_type == "sale_return",
         ).order_by(AccountMove.id.desc()).first()
         assert move is not None
         rows = db.query(LedgerAccount.code, AccountMoveLine.debit_l2,
@@ -238,7 +238,7 @@ class TestPurchaseVoucherIdentity:
         assert response.status_code == 200, response.text
 
         move = db.query(AccountMove).filter(
-            AccountMove.source_model == "purchase_return",
+            AccountMove.source_type == "purchase_return",
         ).order_by(AccountMove.id.desc()).first()
         assert move is not None
         rows = db.query(LedgerAccount.code, AccountMoveLine.debit_l2,
@@ -381,7 +381,7 @@ class TestUnknownIdentityBlocksVoucher:
         assert db.query(PurchaseOrder).count() == 0
         assert db.query(SaleOrder).count() == 0
         assert db.query(AccountMove).filter(
-            AccountMove.source_model == "purchase_order").count() == 0
+            AccountMove.source_type == "purchase_order").count() == 0
 
 
 class TestTaxCheckIdentityByPeriodEnd:

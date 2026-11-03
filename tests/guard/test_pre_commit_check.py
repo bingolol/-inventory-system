@@ -16,12 +16,17 @@ from pathlib import Path
 import pytest
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-SCRIPT = REPO_ROOT / "scripts" / "pre_commit_check.py"
+SCRIPTS_DIR = REPO_ROOT / "scripts"
+SCRIPT = SCRIPTS_DIR / "pre_commit_check.py"
+GATE = SCRIPTS_DIR / "ruff_gate.py"
 CLEAN_TEST = "def test_demo():\n    assert 1 + 1 == 2\n"
 VIOLATING_TEST = "def test_demo():\n    print('调试')\n    assert 1 + 1 == 2\n"
 
 
 def _load():
+    # 脚本 import 同目录的 ruff_gate（#227 共用实现），按文件加载时要把脚本目录放上路径
+    if str(SCRIPTS_DIR) not in sys.path:
+        sys.path.insert(0, str(SCRIPTS_DIR))
     spec = importlib.util.spec_from_file_location("pre_commit_check_under_test", SCRIPT)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
@@ -38,6 +43,9 @@ def _make_repo(tmp_path: Path) -> Path:
     (repo / "scripts").mkdir(parents=True)
     (repo / "tests").mkdir()
     shutil.copy2(SCRIPT, repo / "scripts" / "pre_commit_check.py")
+    # pre_commit_check 依赖同目录的 ruff_gate；真实仓库里两个文件一起存在，
+    # 合成仓库只复制一个就会 ModuleNotFoundError（不是脚本的错，是现场缺件）。
+    shutil.copy2(GATE, repo / "scripts" / "ruff_gate.py")
     shutil.copy2(REPO_ROOT / "tests" / "__init__.py", repo / "tests" / "__init__.py")
     shutil.copytree(
         REPO_ROOT / "tests" / "guard",

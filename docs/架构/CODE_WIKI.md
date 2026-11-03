@@ -264,7 +264,11 @@ doc-type: reference
 
 #### `lineage/` — 数据血缘校验
 
-`registry.py` 提供 `@writes(field_path, tier, source)` / `@reads(field_path, tier, source)` / `@derives(derived_path, from_fields)` 三个装饰器，`validate_invariants()` 实现 TS01-TS05 五条规则校验。
+`registry.py` 提供 `@writes` / `@reads` / `@derives` 三个装饰器，`validate_invariants()` 实现 TS01~TS07 七条判据；`loader.py` 持有「谁接入了血缘」的唯一清单 `DECLARATION_MODULES` 并负责 `load_declarations()`（#204 前这张清单手抄在扫描脚本、可视化脚本与一份用例里，三处互不一致）。
+
+- **声明只有列引用一种写法**：`@writes(StockMove.unit_cost_l2)`，层级取字段名后缀、来源取列元数据 `info["source"]`，参数里没有手写的 tier/source。旧字符串写法 `@writes("StockMove.unit_cost_l2", tier=TIER_L2, source="engine")` 已在 #207 从接口删除：首参是字符串或还带 tier/source 都抛 `LineageDeclarationError`，`tests/invariants/test_lineage_column_ref.py` 的 `Test结构锁` 扫全仓 AST 断言它不回流。
+- **存在性校验在 import 期**：装饰器求值时对照 SQLAlchemy 映射，对不上真实列就抛 `LineageDeclarationError`，即导入该模块就失败（桌面打包版也因此起不来，是已确认接受的失效方式）。删列或改名会让声明模块导入失败，扫描器记 TS00；`@derives` 的 `from_fields` 走同一套校验。
+- **层级唯一真相 = 字段名后缀 `_l1~_l4`**：列元数据里的 `info["tier"]` 副本已删除，任何列再带上它就是 TS06；列注释的 `[L?-...]` 前缀必须与后缀一致，冲突是 TS07。进入血缘的列必须有该前缀（缺则装饰期报错）。
 
 #### `middleware/`
 
@@ -482,16 +486,25 @@ def enforce_journal_rules(db, move_id) -> None
 
 ```python
 # backend/lineage/registry.py
-@writes(field_path, tier, source)       # 声明函数写入某真相源字段
-@reads(field_path, tier, source)        # 声明函数读取某真相源字段
-@derives(derived_path, from_fields, derived_tier=L4)
+@writes(column)          # 声明函数写入某真相源字段
+@reads(column)           # 声明函数读取某真相源字段
+@derives(column, from_fields=[column, ...])
+#   首参与源字段都只接列引用：层级取字段名后缀、来源取 info["source"]
+#   字符串路径与 tier/source 参数已在 #207 删除，传了就在 import 期抛 LineageDeclarationError
+#   列是否存在、有没有 _l1~_l4 后缀、注释层级前缀都在 import 期校验
 
 def validate_invariants() -> list[LineageViolation]
     # TS01 writer 唯一性 [ERROR]
     # TS02 L4 不可作下游真相源 [ERROR]
     # TS03 层级回写禁止 [ERROR]
     # TS04 跳层警告 [WARNING]
-    # TS05 字段后缀与声明 tier 不一致 [ERROR]
+    # TS05 字段后缀与声明 tier 不一致 [ERROR]（列引用派生不出不一致，只剩手工构造的记录能触发）
+    # TS06 列元数据里还留着层级副本 info["tier"] [ERROR]
+    # TS07 列注释 [L?-] 前缀与字段名后缀冲突 [ERROR]
+
+# backend/lineage/loader.py
+DECLARATION_MODULES: tuple[str, ...]   # 「谁接入了血缘」唯一清单
+def load_declarations() -> list[str]   # 导入全部声明模块，返回加载失败列表
 ```
 
 ### 5.11 事件总线
@@ -700,9 +713,12 @@ mcp >=1.2                  # Model Context Protocol（AI 网关）
 
 应用启动时强制执行（`main.py::_run_truth_source_hard_constraints`）：
 
-1. **静态扫描** `tests/invariants/check_truth_source.py`（毫秒级）
+1. **静态扫描** `backend/truth_source_scanner.py`（毫秒级）
    - ERROR 级违规 → `sys.exit(1)` 拒绝启动
    - WARNING 级违规 → 打日志
+   - 扫描器在后端包内（#204 起）：桌面打包产物不收 `tests/`，留在测试层会让打包版
+     加载失败、又只在后台线程里退出，表现为「启动超时」查不到原因。失败原因现在写进
+     工作区 `startup_error.txt`，launcher 超时会把它并进崩溃报告。
 2. **不变量测试** `tests/invariants/test_truth_source_invariants.py`（约 2-3 秒）
    - 任意失败 → `sys.exit(1)` 拒绝启动
 

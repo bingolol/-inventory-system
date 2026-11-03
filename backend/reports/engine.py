@@ -88,7 +88,7 @@ class ReportEngine:
     def _merge_classified(self, bank: dict, cash: dict) -> dict:
         """合并银行和现金分类结果 → {cf_code: (amount, [(source_type, id), ...])}"""
         merged = {}
-        for src, data in [("bank_txn", bank), ("cash_txn", cash)]:
+        for src, data in [(EntityType.BANK_ENTRY.value, bank), (EntityType.CASH_FLOW.value, cash)]:
             for code, (amount, ids) in data.items():
                 if code not in merged:
                     merged[code] = (Decimal("0"), [])
@@ -114,6 +114,7 @@ class ReportEngine:
                 m = meta.get(aid, {})
                 result.append({
                     "aml_id": aid,
+                    "move_id": m.get("move_id"),
                     "move_name": m.get("move_name", ""),
                     "move_date": str(m.get("move_date", "")),
                     "source_model": m.get("source_model", ""),

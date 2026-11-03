@@ -181,7 +181,7 @@ def tax_posting(db: Session, account_id: int, version: ReportVersion, confirmed_
         candidates = db.query(AccountMove).filter(
             AccountMove.ledger_id == ledger.id,
             AccountMove.date_l1 >= start, AccountMove.date_l1 <= end,
-            AccountMove.source_model.in_([model for model in POSTING_SOURCE_MODELS if model != EntityType.PAYMENT.value]),
+            AccountMove.source_type.in_([model for model in POSTING_SOURCE_MODELS if model != EntityType.PAYMENT.value]),
             AccountMove.state == 'posted',
             AccountMove.is_reversal == False,
         ).order_by(AccountMove.date_l1, AccountMove.id).all()
@@ -189,7 +189,7 @@ def tax_posting(db: Session, account_id: int, version: ReportVersion, confirmed_
         # 缴款可能发生在版本期末之后，按缴款的税款属期归属到本版本，而不是按付款日期。
         paid_rows = db.query(AccountMove, Payment).join(
             Payment, Payment.id == AccountMove.source_id).filter(
-            AccountMove.ledger_id == ledger.id, AccountMove.source_model == EntityType.PAYMENT.value,
+            AccountMove.ledger_id == ledger.id, AccountMove.source_type == EntityType.PAYMENT.value,
             AccountMove.state == 'posted', AccountMove.is_reversal == False,
             Payment.account_id == account_id,
             Payment.payment_type == 'tax').order_by(AccountMove.date_l1, AccountMove.id).all()
@@ -213,8 +213,8 @@ def tax_posting(db: Session, account_id: int, version: ReportVersion, confirmed_
                 continue
             payment = payments.get(move.id)
             moves.append({'id': move.id, 'name': move.name or f'凭证#{move.id}',
-                'date': move.date_l1.isoformat(), 'source_model': move.source_model,
-                'source_label': POSTING_SOURCE_LABELS[move.source_model],
+                'date': move.date_l1.isoformat(), 'source_model': move.source_type,
+                'source_label': POSTING_SOURCE_LABELS[move.source_type],
                 'amount': str(_d(move.amount_total_l2).quantize(Q2)),
                 'tax_type': payment.tax_type if payment else None,
                 'period': payment.tax_period if payment else None})

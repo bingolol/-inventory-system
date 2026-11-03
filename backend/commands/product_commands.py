@@ -20,10 +20,11 @@ from errors import BusinessError, ErrorCode, legal_values_text
 from utils import Q2
 from utils.price import line_amount_from
 from engine_inventory import InventoryEngine
-from lineage import writes, reads, TIER_L3
+from lineage import writes, reads
 from account_codes import (ADMINISTRATIVE_EXPENSES, GAIN_ACCOUNT_CODES, NON_OPERATING_EXPENSES,
                            OTHER_RECEIVABLES, PENDING_PROPERTY_GAINS_LOSSES)
 from operation_result import EntityType
+from models import Product
 
 
 # ═══════════════════════════════════════════════════════════
@@ -49,10 +50,10 @@ class CreateProduct(Command):
 
 @register(CreateProduct)
 class CreateProductHandler(CommandHandler):
-    @writes("Product.purchase_price_l3", tier=TIER_L3, source="policy")
-    @writes("Product.sale_price_l3", tier=TIER_L3, source="policy")
-    @writes("Product.min_stock_l3", tier=TIER_L3, source="policy")
-    @writes("Product.track_inventory_l3", tier=TIER_L3, source="policy")
+    @writes(Product.purchase_price_l3)
+    @writes(Product.sale_price_l3)
+    @writes(Product.min_stock_l3)
+    @writes(Product.track_inventory_l3)
     def handle(self, cmd: CreateProduct, db: Any) -> Any:
         # 0. 期初库存需要显式业务日期（BR-21），先校验再落库
         opening_date = None
@@ -128,10 +129,10 @@ class UpdateProduct(Command):
 
 @register(UpdateProduct)
 class UpdateProductHandler(CommandHandler):
-    @writes("Product.purchase_price_l3", tier=TIER_L3, source="policy")
-    @writes("Product.sale_price_l3", tier=TIER_L3, source="policy")
-    @writes("Product.min_stock_l3", tier=TIER_L3, source="policy")
-    @writes("Product.track_inventory_l3", tier=TIER_L3, source="policy")
+    @writes(Product.purchase_price_l3)
+    @writes(Product.sale_price_l3)
+    @writes(Product.min_stock_l3)
+    @writes(Product.track_inventory_l3)
     def handle(self, cmd: UpdateProduct, db: Any) -> Any:
         # 1. 查询商品
         product = db.query(models.Product).filter(
@@ -232,7 +233,7 @@ class AdjustInventory(Command):
 
 @register(AdjustInventory)
 class AdjustInventoryHandler(CommandHandler):
-    @reads("Product.track_inventory_l3", tier=TIER_L3, source="policy")
+    @reads(Product.track_inventory_l3)
     def handle(self, cmd: AdjustInventory, db: Any) -> Any:
         # 1. 校验：库存数量不能为负
         if cmd.quantity < 0:
@@ -406,7 +407,7 @@ def _adjustment_move(db: Any, account_id: int, adj_id: int) -> Optional[AccountM
     ledger_id = _ledger_id_for(db, account_id)
     return db.query(AccountMove).filter(
         AccountMove.ledger_id == ledger_id,
-        AccountMove.source_model == EntityType.INVENTORY_ADJUSTMENT.value,
+        AccountMove.source_type == EntityType.INVENTORY_ADJUSTMENT.value,
         AccountMove.source_id == adj_id,
         AccountMove.is_reversal == False,
     ).order_by(AccountMove.id.desc()).first()
@@ -455,7 +456,7 @@ def _post_approval_voucher(db: Any, account_id: int, *, adj_id: int,
     ledger_id = _ledger_id_for(db, account_id)
     approved = db.query(AccountMove).filter(
         AccountMove.ledger_id == ledger_id,
-        AccountMove.source_model == APPROVAL_SOURCE_MODEL,
+        AccountMove.source_type == APPROVAL_SOURCE_MODEL,
         AccountMove.source_id == adj_id,
         AccountMove.is_reversal == False,
     ).first()
@@ -556,7 +557,7 @@ class ApproveInventoryAdjustmentHandler(CommandHandler):
             )
         reversed_move = db.query(AccountMove).filter(
             AccountMove.ledger_id == move.ledger_id,
-            AccountMove.source_model == EntityType.INVENTORY_ADJUSTMENT.value,
+            AccountMove.source_type == EntityType.INVENTORY_ADJUSTMENT.value,
             AccountMove.source_id == cmd.adj_id,
             AccountMove.is_reversal == True,
         ).first()
@@ -629,7 +630,7 @@ class ReverseInventoryAdjustmentHandler(CommandHandler):
         ledger_id = _ledger_id_for(db, account_id)
         existing_reversal = db.query(AccountMove).filter(
             AccountMove.ledger_id == ledger_id,
-            AccountMove.source_model == EntityType.INVENTORY_ADJUSTMENT.value,
+            AccountMove.source_type == EntityType.INVENTORY_ADJUSTMENT.value,
             AccountMove.source_id == cmd.adj_id,
             AccountMove.is_reversal == True,
         ).first()

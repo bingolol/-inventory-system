@@ -99,8 +99,8 @@ def _cascade_sale(db, account_id, operator, invoice, red_invoice, reason) -> Lis
     if sale_order:
         unreversed_receipts = db.query(models.Receipt).filter(
             models.Receipt.account_id == account_id,
-            models.Receipt.related_entity_type == EntityType.SALE_ORDER,
-            models.Receipt.related_entity_id == sale_order.id,
+            models.Receipt.source_type == EntityType.SALE_ORDER,
+            models.Receipt.source_id == sale_order.id,
             models.Receipt.amount_l1 > 0,
         ).all()
         if unreversed_receipts:

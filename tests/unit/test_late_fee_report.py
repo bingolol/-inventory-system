@@ -45,13 +45,13 @@ def _advance(db, amount="3.98", advance_date=date(2026, 6, 26),
     return pa
 
 
-def _manual_move(db, lines, move_date=date(2026, 6, 26), source_model=None,
+def _manual_move(db, lines, move_date=date(2026, 6, 26), source_type=None,
                  source_id=None, name="手工凭证"):
     from models_finance import Ledger
     ledger = db.query(Ledger).filter(Ledger.code == "test").one()
     move = AccountMove(ledger_id=ledger.id, name=name, move_type="manual",
                        date_l1=move_date, state="posted",
-                       source_model=source_model, source_id=source_id)
+                       source_type=source_type, source_id=source_id)
     db.add(move)
     db.flush()
     for code, debit, credit in lines:
@@ -65,7 +65,7 @@ def _manual_move(db, lines, move_date=date(2026, 6, 26), source_model=None,
 
 def _manual_reversal(db, pa, amount="3.98", move_date=date(2026, 7, 10), code="6711"):
     original = db.query(AccountMove).filter(
-        AccountMove.source_model == "personal_advance",
+        AccountMove.source_type == "personal_advance",
         AccountMove.source_id == pa.id,
         AccountMove.is_reversal == False,
     ).one()
@@ -73,7 +73,7 @@ def _manual_reversal(db, pa, amount="3.98", move_date=date(2026, 7, 10), code="6
     ledger = db.query(Ledger).filter(Ledger.code == "test").one()
     move = AccountMove(ledger_id=ledger.id, name=f"手工冲红-{original.name}",
                        move_type="manual", date_l1=move_date, state="posted",
-                       source_model="personal_advance", source_id=pa.id,
+                       source_type="personal_advance", source_id=pa.id,
                        is_reversal=True, reversed_entry_id=original.id)
     db.add(move)
     db.flush()
@@ -165,7 +165,7 @@ def test_non_operating_expense_is_net_of_reversal_credit(db):
 def test_fixed_asset_disposal_is_other_not_late_fee(db):
     ensure_default_account(db)
     _manual_move(db, [("6701", "5.00", "0"), ("1601", "0", "5.00")],
-                 move_date=date(2026, 6, 30), source_model="fixed_asset_disposal",
+                 move_date=date(2026, 6, 30), source_type="fixed_asset_disposal",
                  source_id=1, name="处置亏损")
 
     result = _is(db, "2026-01-01", "2026-09-30")
@@ -178,7 +178,7 @@ def test_fixed_asset_disposal_is_other_not_late_fee(db):
 def test_unknown_6701_source_keeps_line_29_unconfirmed(db):
     ensure_default_account(db)
     _manual_move(db, [("6701", "5.00", "0"), ("2241", "0", "5.00")],
-                 move_date=date(2026, 6, 30), source_model=None, name="手工营业外支出")
+                 move_date=date(2026, 6, 30), source_type=None, name="手工营业外支出")
 
     result = _is(db, "2026-01-01", "2026-09-30")
 

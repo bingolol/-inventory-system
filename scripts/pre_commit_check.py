@@ -1,4 +1,4 @@
-"""提交前检查（#58）：护栏扫描 + git diff --check + 密钥/工件扫描。
+"""提交前检查（#58）：护栏扫描 + 真相源判据 + git diff --check + Ruff + 密钥/工件扫描。
 
 用法：
     python scripts/pre_commit_check.py              # 有暂存改动查暂存，否则查工作区
@@ -9,10 +9,14 @@
 
 不依赖 pre-commit / husky，不联网。检查内容：
 1. 元测试护栏：tests/guard/rules.py 的全部 error 规则对真实目录 0 违规；
-2. 真相源判据：backend/lineage 的 TS01~TS05 + DSL 交叉 + 正则兜底（#155），
+2. 真相源判据：backend/lineage 的 TS01~TS07（#155 立 TS01~TS05，#204 加 TS06/TS07）
+   + DSL 交叉 + 正则兜底，
    仅在 backend/、扫描器或本脚本被改动时跑（判据要 import 引擎模块，约 2.5 秒）；
 3. git diff --check：行尾空白、冲突标记等；
-4. 密钥/工件扫描：私钥、常见 Token、疑似密钥赋值，以及数据库/测试报告/日志等不该入库的文件。
+4. Ruff 语义检查（#226）：本次改动的 .py 跑 F821/F811，语法错由 ruff 附带报出，
+   补住"看 diff 看不出、启动即死"这一类（并行会话曾把两条语句压成一行，
+   只有 py_compile/import 才发现，白烧两轮）；
+5. 密钥/工件扫描：私钥、常见 Token、疑似密钥赋值，以及数据库/测试报告/日志等不该入库的文件。
 
 安装 hook 后每次提交约 10–20 秒；`--uninstall` 或删除 `.git/hooks/pre-commit`
 即可回退。hook 文件位于 Git 公共 hooks 目录，同一仓库的多个 worktree 共用；
@@ -31,14 +35,22 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
+BACKEND = ROOT / "backend"
+if str(BACKEND) not in sys.path:
+    sys.path.insert(0, str(BACKEND))
+# ruff 门禁的实现与合并冒烟共用一份（#227）：两处各写一遍就会两套口径。
+SCRIPTS = ROOT / "scripts"
+if str(SCRIPTS) not in sys.path:
+    sys.path.insert(0, str(SCRIPTS))
+from ruff_gate import RUFF_EXCLUDED_PARTS, in_ruff_scope, run_ruff
 
 HOOK_MARKER = "# inventory-system pre-commit check"
 MAX_SECRET_SCAN_BYTES = 1_000_000
 
-# 真相源判据的触发范围：判据声明都在 backend/，扫描器与本接线自身改动也要复跑。
+# 真相源判据的触发范围：判据与扫描器都在 backend/（#204 起扫描器从 tests/ 移进来），
+# 本接线自身改动也要复跑。
 _TRUTH_SOURCE_SCOPES = (
     "backend/",
-    "tests/invariants/check_truth_source.py",
     "scripts/pre_commit_check.py",
 )
 
@@ -248,7 +260,7 @@ def check_guard(staged: bool, paths: list[str]) -> tuple[bool, str]:
 
 
 def check_truth_source(paths: list[str]) -> tuple[bool, str]:
-    """真相源判据门禁（#155）：TS01~TS05 注册表 + DSL 交叉 + 正则兜底三层。
+    """真相源判据门禁（#155）：TS01~TS07 注册表 + DSL 交叉 + 正则兜底三层。
 
     判据靠 import 引擎模块读装饰器注册表，只能看工作区文件、拿不到索引快照，
     与护栏扫描的 staged 语义不同；因此只在真相源相关文件被改动时跑一次全量扫描
@@ -258,7 +270,7 @@ def check_truth_source(paths: list[str]) -> tuple[bool, str]:
     if not touched:
         return True, "未改动真相源相关文件，跳过"
     try:
-        from tests.invariants import check_truth_source as scanner
+        import truth_source_scanner as scanner
     except Exception as error:  # noqa: BLE001 - 加载失败必须按检查失败处理
         return False, f"无法加载真相源扫描器：{error}"
     try:
@@ -278,7 +290,7 @@ def check_truth_source(paths: list[str]) -> tuple[bool, str]:
             f"[{v['severity']}] {v['rule_id']} {v['message']}（不阻塞，人工判断）"
             for v in advisory
         )
-    return True, f"0 处 ERROR 违规（TS01~TS05 + DSL 交叉 + 正则兜底，相关改动 {len(touched)} 个文件）"
+    return True, f"0 处 ERROR 违规（TS01~TS07 + DSL 交叉 + 正则兜底，相关改动 {len(touched)} 个文件）"
 
 
 def check_diff(staged: bool) -> tuple[bool, str]:
@@ -294,6 +306,18 @@ def check_diff(staged: bool) -> tuple[bool, str]:
             ok = False
             output.append(text or f"git {' '.join(args)} 退出码 {result.returncode}")
     return ok, "\n".join(output)
+
+
+def check_ruff(paths: list[str], staged: bool) -> tuple[bool, str]:
+    """本次改动的 Python 必须能解析，且没有未定义或被遮蔽的名字（实现见 ruff_gate）。"""
+    targets = [path for path in paths if in_ruff_scope(path)]
+    if not targets:
+        return True, ""
+    try:
+        contents = {path: _read_snapshot(path, staged) for path in targets}
+    except CheckError as error:
+        return False, str(error)
+    return run_ruff(contents, ROOT / "ruff.toml")
 
 
 def _hooks_dir() -> Path:
@@ -379,6 +403,12 @@ def run_checks(staged: bool) -> int:
         print(detail)
     failures += 0 if ok else 1
 
+    ok, detail = check_ruff(paths, staged)
+    print(f"\n[Ruff 语义检查] {'通过' if ok else '失败'}")
+    if detail:
+        print(detail)
+    failures += 0 if ok else 1
+
     artifact_hits = _artifact_hits(paths)
     print(f"\n[工件扫描] {'通过' if not artifact_hits else '失败'}")
     for path, label in artifact_hits:
@@ -409,7 +439,7 @@ def run_checks(staged: bool) -> int:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="提交前检查：护栏扫描 + git diff --check + 密钥/工件扫描")
+    parser = argparse.ArgumentParser(description="提交前检查：护栏扫描 + git diff --check + Ruff + 密钥/工件扫描")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--staged", action="store_true", help="只检查暂存区（git hook 使用）")
     mode.add_argument("--worktree", action="store_true", help="检查工作区改动 + 未跟踪文件")

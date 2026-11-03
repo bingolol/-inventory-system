@@ -177,7 +177,7 @@ class TestFix10RecordSaleTaxRate:
         db.flush()
 
         move = db.query(AccountMove).filter(
-            AccountMove.source_model == "sale_order",
+            AccountMove.source_type == "sale_order",
             AccountMove.source_id == so.id,
         ).first()
         assert move is not None
@@ -205,7 +205,7 @@ class TestFix10RecordSaleTaxRate:
         db.flush()
 
         move = db.query(AccountMove).filter(
-            AccountMove.source_model == "sale_order",
+            AccountMove.source_type == "sale_order",
             AccountMove.source_id == so.id,
         ).first()
         codes = _get_line_map(db, move.id)
@@ -259,7 +259,7 @@ class TestFix10RecordSaleTaxRate:
         db.flush()
 
         move = db.query(AccountMove).filter(
-            AccountMove.source_model == "sale_order",
+            AccountMove.source_type == "sale_order",
             AccountMove.source_id == so.id,
         ).first()
         assert move is not None
@@ -405,7 +405,7 @@ class TestFix12RedInvoiceNoDoubleReverse:
 
         # 验证部分退货凭证存在
         sale_return_moves = db.query(AccountMove).filter(
-            AccountMove.source_model == "sale_return",
+            AccountMove.source_type == "sale_return",
         ).all()
         assert len(sale_return_moves) == 1
 
@@ -457,7 +457,7 @@ class TestFix12RedInvoiceNoDoubleReverse:
 
         # 5. 验证：不应有 2 条 sale_order 冲红凭证
         sale_order_reversals = db.query(AccountMove).filter(
-            AccountMove.source_model == "sale_order",
+            AccountMove.source_type == "sale_order",
             AccountMove.is_reversal == True,
         ).all()
 
@@ -468,7 +468,7 @@ class TestFix12RedInvoiceNoDoubleReverse:
 
         # 6. 验证：应有 sale_return 凭证（冲红剩余部分）
         all_return_moves = db.query(AccountMove).filter(
-            AccountMove.source_model == "sale_return",
+            AccountMove.source_type == "sale_return",
         ).all()
         # 至少有部分退货的 1 条 + 红字发票冲红的 1 条
         assert len(all_return_moves) >= 1
@@ -544,7 +544,7 @@ class TestFix12RedInvoiceNoDoubleReverse:
 
         # 4. 验证：应有 1 条 sale_order 整单冲红
         sale_order_reversals = db.query(AccountMove).filter(
-            AccountMove.source_model == "sale_order",
+            AccountMove.source_type == "sale_order",
             AccountMove.is_reversal == True,
         ).all()
         assert len(sale_order_reversals) == 1, \
@@ -646,7 +646,7 @@ class TestReverseInvoiceIdentity:
         db.flush()
 
         cascade_moves = db.query(AccountMove).filter(
-            AccountMove.source_model == "sale_return",
+            AccountMove.source_type == "sale_return",
         ).order_by(AccountMove.id.asc()).all()
         assert len(cascade_moves) == 2
         codes = _get_line_map(db, cascade_moves[-1].id)

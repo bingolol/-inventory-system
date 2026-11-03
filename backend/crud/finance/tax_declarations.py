@@ -22,9 +22,10 @@ from models_finance import (
     Ledger, LedgerAccount, AccountMove, AccountMoveLine,
     VATDeclaration, SurchargeDeclaration, IncomeTaxDeclaration,
 )
-from lineage import reads, TIER_L1, TIER_L2, TIER_L3, TIER_L4
+from lineage import reads
 from account_codes import CITY_CONSTRUCTION_TAX_PAYABLE, EDUCATION_SURCHARGE_PAYABLE, LOCAL_EDUCATION_SURCHARGE_PAYABLE, VAT_INPUT, VAT_OUTPUT
 from operation_result import EntityType
+from models import FixedAsset, FixedAssetDepreciation, Invoice, SaleItem, TaxpayerTypeHistory
 
 _engine = AccountingEngine()
 
@@ -83,7 +84,7 @@ def compute_vat_prepaid(db, account_id, year, quarter):
         AccountMove, AccountMoveLine.move_id == AccountMove.id
     ).filter(
         AccountMove.ledger_id == ledger.id,
-        AccountMove.source_model == EntityType.VAT_TRANSFER_OUT.value,
+        AccountMove.source_type == EntityType.VAT_TRANSFER_OUT.value,
         AccountMove.date_l1 >= year_start,
         AccountMove.date_l1 <= prev_q_end,
     ).scalar())
@@ -210,10 +211,10 @@ def _merge_identity_aggregates(account, results: list) -> dict:
     return merged
 
 
-@reads("TaxpayerTypeHistory.taxpayer_type_l3", tier=TIER_L3, source="policy")
-@reads("Invoice.certification_status_l3", tier=TIER_L3, source="policy")
-@reads("Invoice.amount_without_tax_l1", tier=TIER_L1, source="external")
-@reads("Invoice.tax_amount_l1", tier=TIER_L1, source="external")
+@reads(TaxpayerTypeHistory.taxpayer_type_l3)
+@reads(Invoice.certification_status_l3)
+@reads(Invoice.amount_without_tax_l1)
+@reads(Invoice.tax_amount_l1)
 def aggregate_vat_invoices(db: Session, account_id: int, start_date: datetime, end_date_exclusive: datetime,
                            account=None, profile=None):
     """汇总一个增值税属期内的发票数据（销项 + 进项抵扣）—— 单一真相源。
@@ -490,9 +491,9 @@ def derive_tax_status(db: Session, account_id: int, tax_type: str, period: str) 
     }
 
 
-@reads("TaxpayerTypeHistory.taxpayer_type_l3", tier=TIER_L3, source="policy")
-@reads("Invoice.amount_without_tax_l1", tier=TIER_L1, source="external")
-@reads("Invoice.tax_amount_l1", tier=TIER_L1, source="external")
+@reads(TaxpayerTypeHistory.taxpayer_type_l3)
+@reads(Invoice.amount_without_tax_l1)
+@reads(Invoice.tax_amount_l1)
 def generate_vat_declaration(db: Session, account_id: int, year: int, quarter: int):
     """生成增值税纳税申报表"""
     start_date, end_date_exclusive = _quarter_range(year, quarter)
@@ -554,12 +555,12 @@ def generate_vat_declaration(db: Session, account_id: int, year: int, quarter: i
 
 # ── 企业所得税预缴申报表 (A类) ──
 
-@reads("Invoice.amount_without_tax_l1", tier=TIER_L1, source="external")
-@reads("TaxpayerTypeHistory.taxpayer_type_l3", tier=TIER_L3, source="policy")
-@reads("IncomeTaxDeclaration.declared_prepaid_cumulative_l1", tier=TIER_L1, source="external")
-@reads("IncomeTaxDeclaration.tax_supplement_l1", tier=TIER_L1, source="external")
-@reads("SaleItem.quantity_l1", tier=TIER_L1, source="external")
-@reads("SaleItem.unit_cost_l2", tier=TIER_L2, source="engine")
+@reads(Invoice.amount_without_tax_l1)
+@reads(TaxpayerTypeHistory.taxpayer_type_l3)
+@reads(IncomeTaxDeclaration.declared_prepaid_cumulative_l1)
+@reads(IncomeTaxDeclaration.tax_supplement_l1)
+@reads(SaleItem.quantity_l1)
+@reads(SaleItem.unit_cost_l2)
 def generate_income_tax_prepayment(db: Session, account_id: int, year: int, quarter: int):
     """生成企业所得税预缴申报表（会计准则口径）"""
     # BR-25：附加税减半唯一读点是 Account.surcharge_halved_l3。取不到账本就属于
@@ -646,11 +647,11 @@ def generate_income_tax_prepayment(db: Session, account_id: int, year: int, quar
 
 # ── 资产加速折旧明细表 (A201020) ──
 
-@reads("FixedAsset.salvage_rate_l3", tier=TIER_L3, source="policy")
-@reads("FixedAsset.useful_life_l3", tier=TIER_L3, source="policy")
-@reads("FixedAsset.depreciation_method_l3", tier=TIER_L3, source="policy")
-@reads("FixedAsset.original_value_l1", tier=TIER_L1, source="external")
-@reads("FixedAssetDepreciation.accumulated_after_l2", tier=TIER_L2, source="engine")
+@reads(FixedAsset.salvage_rate_l3)
+@reads(FixedAsset.useful_life_l3)
+@reads(FixedAsset.depreciation_method_l3)
+@reads(FixedAsset.original_value_l1)
+@reads(FixedAssetDepreciation.accumulated_after_l2)
 def generate_asset_depreciation_detail(db: Session, account_id: int, year: int, quarter: int):
     """生成资产加速折旧明细表"""
     # 确定季度日期范围（统一用 _quarter_range 左闭右开，与其他税务函数一致）

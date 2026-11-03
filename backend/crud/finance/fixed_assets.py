@@ -6,12 +6,13 @@ from sqlalchemy.orm import Session
 import models, schemas
 from ..base import log_op
 from utils import get_or_404
-from lineage import writes, TIER_L3
+from lineage import writes
 from operation_result import EntityType
+from models import FixedAsset
 
-@writes("FixedAsset.salvage_rate_l3", tier=TIER_L3, source="policy")
-@writes("FixedAsset.useful_life_l3", tier=TIER_L3, source="policy")
-@writes("FixedAsset.depreciation_method_l3", tier=TIER_L3, source="policy")
+@writes(FixedAsset.salvage_rate_l3)
+@writes(FixedAsset.useful_life_l3)
+@writes(FixedAsset.depreciation_method_l3)
 def create_fixed_asset(db: Session, account_id: int, data: schemas.FixedAssetCreate, operator: str = "user"):
     """创建固定资产"""
     asset = models.FixedAsset(

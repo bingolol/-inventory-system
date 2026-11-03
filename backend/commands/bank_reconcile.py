@@ -7,6 +7,8 @@ from .base import Command, CommandHandler, register
 from crud.base import log_op
 from engine_bank_reconcile import BankReconcileEngine
 from errors import BusinessError, ErrorCode, NO_BANK_ACCOUNT_MSG
+from lineage import reads
+from models_bank import BankReconciliation
 
 
 @dataclass
@@ -60,6 +62,9 @@ class ReconcileBank(Command):
 
 @register(ReconcileBank)
 class ReconcileBankHandler(CommandHandler):
+    # 回执里还读 book_balance_l4 / adjusted_book_l4 / adjusted_statement_l4 三个 L4 展示值，
+    # 它们不能声明：TS02 禁止 L4 作为下游真相源被 @reads 引用，只登记可声明的 L1 读取。
+    @reads(BankReconciliation.statement_balance_l1)
     def handle(self, cmd: ReconcileBank, db: Any):
         import models, models_bank
 

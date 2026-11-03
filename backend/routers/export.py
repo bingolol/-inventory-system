@@ -13,7 +13,8 @@ import crud, models
 from crud.finance.income_statement import generate_income_statement
 from enums import OrderStatus
 from openpyxl import Workbook
-from lineage import reads, TIER_L3
+from lineage import reads
+from models import Product
 
 router = APIRouter()
 
@@ -46,8 +47,8 @@ def _stream_csv(rows: list[list], headers: list[str], filename: str):
 
 
 @router.get("/products")
-@reads("Product.purchase_price_l3", tier=TIER_L3, source="policy")
-@reads("Product.sale_price_l3", tier=TIER_L3, source="policy")
+@reads(Product.purchase_price_l3)
+@reads(Product.sale_price_l3)
 def export_products(format: str = "excel", search: str = None, category: str = None, account_id: int = Depends(get_account_id), db: Session = Depends(get_db)):
     _, products = crud.list_products(db, account_id, limit=10000, search=search, category=category)
     headers = ["ID", "编码", "名称", "分类", "单位", "进价", "售价", "库存", "预警线", "描述"]

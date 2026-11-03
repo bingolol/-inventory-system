@@ -7,6 +7,7 @@ import pytest
 import models
 from finance_integration import EXPENSE_ACCOUNT_CODE_MAP  # noqa: F401 保证图表初始化同一入口
 from knowledge.report_rows import TEMPLATE_EXTRA_KEYS, TEMPLATE_REPORT_ROWS
+from operation_result import EntityType
 from models_finance import AccountMove, AccountMoveLine, Ledger, LedgerAccount
 from models_knowledge import KnowledgeRule, KnowledgeRuleGap, KnowledgeRuleLink, KnowledgeRuleSource
 from models_reporting import (
@@ -38,11 +39,11 @@ def _la(db, code):
 
 
 def _move(db, lines, move_date=date(2026, 9, 10), name='测试凭证',
-          source_model=None, source_id=None):
+          source_type=None, source_id=None):
     ledger = db.query(Ledger).filter(Ledger.code == 'test').one()
     move = AccountMove(ledger_id=ledger.id, name=name, move_type='manual',
                        date_l1=move_date, state='posted',
-                       source_model=source_model, source_id=source_id)
+                       source_type=source_type, source_id=source_id)
     db.add(move)
     db.flush()
     for code, debit, credit in lines:
@@ -187,7 +188,26 @@ def test_opening_fallback_component_keeps_account_code_and_is_not_zero(db):
     assert trace['amount'] == '100.00'
     assert trace['coverage_status'] == 'complete'
     assert trace['components'][0]['account_code'] == '1122'
-    assert trace['components'][0]['sources'][0]['source_type'] == 'business_fact'
+    # #210：期初/回退没有逐笔凭证，不得发一条空标识的假链接；缺口在组成项与行级各落一次
+    component = trace['components'][0]
+    assert component['sources'] == []
+    assert component['source_gap']['code'] == 'unresolvable_source'
+    assert 'unresolvable_source' in {item['code'] for item in trace['unknowns']}
+
+
+def test_inventory_drilldown_components_include_work_in_progress(db):
+    """存货下钻的组成项与报表取数必须同一套科目：在产品 4001 不能漏。"""
+    _ledger(db)
+    _move(db, [('1403', Decimal('5000'), Decimal('0')),
+               ('2202', Decimal('0'), Decimal('5000'))], name='买材料')
+    _move(db, [('4001', Decimal('1200'), Decimal('0')),
+               ('1403', Decimal('0'), Decimal('1200'))], name='项目领用')
+    current_report(db, _account_id(db), 'monthly', '2026-09-30')
+    trace = _trace(db, 'balance_sheet', 9)
+    assert trace['amount'] == '5000.00', trace
+    assert '4001' in {item['account_code'] for item in trace['components']}, trace
+    assert trace['coverage_status'] == 'complete', trace
+    _assert_components_balance(trace)
 
 
 def test_components_carry_account_code_sources_and_rules(db, report):
@@ -220,7 +240,8 @@ def test_cash_flow_components_use_transaction_sources_not_ledger_accounts(db, re
     trace = _trace(db, 'cash_flow_statement', 1)
     types = {source['source_type']
              for component in trace['components'] for source in component['sources']}
-    assert types == {'bank_txn', 'cash_txn'}, trace
+    # #210：流水来源类型取 EntityType 成员，不再用 bank_txn/cash_txn 这类第三种写法
+    assert types == {EntityType.BANK_ENTRY.value, EntityType.CASH_FLOW.value}, trace
     assert all(component['account_code'] == '' for component in trace['components'])
     assert '流水' in ' '.join(component['label'] for component in trace['components'])
 
@@ -259,7 +280,7 @@ def test_expense_detail_row_uses_expense_category_not_whole_account(db):
     _move(db, [('6602', Decimal('33.21'), Decimal('0')),
                ('2241', Decimal('0'), Decimal('33.21'))],
           move_date=date(2026, 9, 11), name='广告费',
-          source_model='expense', source_id=expense.id)
+          source_type='expense', source_id=expense.id)
     current_report(db, _account_id(db), 'monthly', '2026-09-30')
 
     trace = _trace(db, 'income_statement', 13)
@@ -287,10 +308,10 @@ def test_goods_repair_trace_excludes_repair_category(db):
     db.flush()
     _move(db, [('6602', Decimal('120'), Decimal('0')), ('1002', Decimal('0'), Decimal('120'))],
           move_date=date(2026, 9, 5), name='维修费',
-          source_model='expense', source_id=repair.id)
+          source_type='expense', source_id=repair.id)
     _move(db, [('6602', Decimal('300'), Decimal('0')), ('1002', Decimal('0'), Decimal('300'))],
           move_date=date(2026, 9, 6), name='商品维修费',
-          source_model='expense', source_id=goods_repair.id)
+          source_type='expense', source_id=goods_repair.id)
     current_report(db, _account_id(db), 'monthly', '2026-09-30')
 
     trace = _trace(db, 'income_statement', 12)
@@ -344,10 +365,10 @@ def test_interest_row_traces_bank_inflow_only(db):
     db.flush()
     _move(db, [('1002', Decimal('100'), Decimal('0')), ('6603', Decimal('0'), Decimal('100'))],
           move_date=date(2026, 9, 12), name='银行利息',
-          source_model='bank_entry', source_id=interest_txn.id)
+          source_type='bank_entry', source_id=interest_txn.id)
     _move(db, [('6603', Decimal('50'), Decimal('0')), ('1002', Decimal('0'), Decimal('50'))],
           move_date=date(2026, 9, 13), name='银行手续费',
-          source_model='bank_entry', source_id=fee_txn.id)
+          source_type='bank_entry', source_id=fee_txn.id)
     current_report(db, account_id, 'annual', '2026-12-31')
 
     trace = build_number_trace(db, account_id, statement='income_statement', line='19',
@@ -399,7 +420,7 @@ def test_component_gap_beyond_cent_is_not_scaled(db):
     db.flush()
     _move(db, [('6602', Decimal('300'), Decimal('0')), ('1002', Decimal('0'), Decimal('300'))],
           move_date=date(2026, 9, 6), name='商品维修费',
-          source_model='expense', source_id=expense.id)
+          source_type='expense', source_id=expense.id)
     report = current_report(db, _account_id(db), 'monthly', '2026-09-30')
     row = next(item for item in report['income_statement'] if item['line_no'] == 12)
     row['period_amount'] = 200.0
@@ -868,7 +889,7 @@ def test_case_judgement_manual_when_tax_balance_sits_on_total_account(db):
     db.flush()
     _move(db, [('1001', Decimal('100.00'), Decimal('0')),
                ('2221', Decimal('0'), Decimal('100.00'))],
-          move_date=date(2026, 1, 1), name='期初余额', source_model='opening_balance')
+          move_date=date(2026, 1, 1), name='期初余额', source_type='opening_balance')
     current_report(db, _account_id(db), 'monthly', '2026-09-30')
     _knowledge_rule(db, 'ACC-BS-036', [('report_line', 'balance_sheet:36')])
     trace = _trace(db, 'balance_sheet', 36)

@@ -57,7 +57,7 @@ def _order(db, data):
 
 def _voucher(db, order_id):
     move = db.query(AccountMove).filter(
-        AccountMove.source_model == "purchase_order",
+        AccountMove.source_type == "purchase_order",
         AccountMove.source_id == order_id,
         AccountMove.is_reversal == False,
     ).order_by(AccountMove.id.desc()).first()
@@ -110,8 +110,8 @@ class TestQuickPurchasePurpose:
         assert bank_after == bank_before
         assert db.query(models.Payment).filter(
             models.Payment.account_id == aid,
-            models.Payment.related_entity_type == "purchase_order",
-            models.Payment.related_entity_id == order.id,
+            models.Payment.source_type == "purchase_order",
+            models.Payment.source_id == order.id,
         ).count() == 0
 
     def test_materials_private_advance_creates_linked_advance_detail(self, client, db):

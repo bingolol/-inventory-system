@@ -18,7 +18,6 @@
 """
 import sys
 import json
-import importlib
 import argparse
 from pathlib import Path
 from collections import defaultdict
@@ -30,39 +29,12 @@ if str(BACKEND_DIR) not in sys.path:
 
 
 def load_registry():
-    """导入所有声明了装饰器的模块，返回 REGISTRY"""
-    from lineage import REGISTRY
-    REGISTRY.reset()
+    """导入所有声明模块（清单在 backend/lineage/loader.py，只有一份），返回 REGISTRY"""
+    from lineage import REGISTRY, load_declarations
 
-    modules = [
-        # 引擎层
-        "engine_inventory",
-        "engine_journal",
-        "engine_ledger",
-        "engine_bank",
-        "engine_fixed_asset",
-        "engine_finance",
-        "engine_tax",
-        "finance_integration",
-        # 命令层（含 L3 政策字段 @writes/@reads）
-        "commands.product_commands",
-        "commands.account_commands",
-        "commands.orders",
-        # CRUD/报表层
-        "crud.reports",
-        "crud.products",
-        "crud.finance.balance_sheet",
-        "crud.finance.income_statement",
-        "crud.finance.cash_flow",
-        "crud.finance.tax_declarations",
-        "crud.finance.fixed_assets",
-        "crud.finance.intangible_assets",
-    ]
-    for mod_name in modules:
-        try:
-            importlib.import_module(mod_name)
-        except Exception as e:
-            print(f"[WARN] 导入 {mod_name} 失败: {e}", file=sys.stderr)
+    failures = load_declarations()
+    for item in failures:
+        print(f"[WARN] 声明模块未加载: {item}", file=sys.stderr)
     return REGISTRY
 
 

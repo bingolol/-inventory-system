@@ -6,9 +6,10 @@ from sqlalchemy.orm import Session
 import models, schemas
 from ..base import log_op
 from utils import get_or_404
-from lineage import writes, TIER_L3
+from lineage import writes
+from models import IntangibleAsset
 
-@writes("IntangibleAsset.useful_life_l3", tier=TIER_L3, source="policy")
+@writes(IntangibleAsset.useful_life_l3)
 def create_intangible_asset(db: Session, account_id: int, data: schemas.IntangibleAssetCreate, operator: str = "user"):
     """创建无形资产"""
     asset = models.IntangibleAsset(

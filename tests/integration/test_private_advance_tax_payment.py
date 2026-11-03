@@ -191,7 +191,7 @@ def _payment_row(db, payment_id):
 def _payment_lines(db, payment_id):
     db.expire_all()
     move = db.query(AccountMove).filter(
-        AccountMove.source_model == "payment", AccountMove.source_id == payment_id,
+        AccountMove.source_type == "payment", AccountMove.source_id == payment_id,
         AccountMove.is_reversal == False,
     ).one()
     return _move_lines(db, move.id)
@@ -301,12 +301,12 @@ class TestPrivateAdvancePaymentCreatesLinkedDetail:
 
         db.expire_all()
         assert db.query(AccountMove).filter(
-            AccountMove.source_model == "payment",
+            AccountMove.source_type == "payment",
             AccountMove.source_id == payment_id,
             AccountMove.is_reversal == False,
         ).count() == 1
         assert db.query(AccountMove).filter(
-            AccountMove.source_model == "personal_advance",
+            AccountMove.source_type == "personal_advance",
             AccountMove.source_id == advance_id,
         ).count() == 0
 
@@ -418,7 +418,7 @@ class TestLinkedAdvanceRepayment:
         db.expire_all()
         for repayment_id in (first_id, second_id):
             assert db.query(AccountMove).filter(
-                AccountMove.source_model == "personal_advance_repay",
+                AccountMove.source_type == "personal_advance_repay",
                 AccountMove.source_id == repayment_id,
             ).count() == 1
 
@@ -475,9 +475,9 @@ class TestLinkedAdvanceReversalFlow:
 
         db.expire_all()
         assert db.query(models.BankTransaction).filter(
-            models.BankTransaction.related_entity_type == "payment").count() == 0
+            models.BankTransaction.source_type == "payment").count() == 0
         assert db.query(AccountMove).filter(
-            AccountMove.source_model == "personal_advance",
+            AccountMove.source_type == "personal_advance",
             AccountMove.source_id == advance_id,
         ).count() == 0
 
@@ -489,8 +489,8 @@ class TestOldPaymentBackfill:
         from finance_integration import post_journal
 
         payment = models.Payment(
-            account_id=1, payment_type="tax", related_entity_type="tax_payable",
-            related_entity_id=0, amount_l1=Decimal("1"), payment_method="private_advance",
+            account_id=1, payment_type="tax", source_type="tax_payable",
+            source_id=0, amount_l1=Decimal("1"), payment_method="private_advance",
             payment_date_l1=datetime(2026, 10, 15), tax_type="vat", tax_period="2026-Q3",
             bank_account_id=None, description="旧账私账缴税",
         )
@@ -546,7 +546,7 @@ class TestOldPaymentBackfill:
         db.expire_all()
         assert db.query(AccountMove).count() == moves_before
         assert db.query(AccountMove).filter(
-            AccountMove.source_model == "personal_advance",
+            AccountMove.source_type == "personal_advance",
             AccountMove.source_id == advance_id,
         ).count() == 0
         totals = client.get("/api/personal-advances/totals", headers=HEADERS).json()
@@ -571,8 +571,8 @@ class TestLegacyPrivateAdvancePaymentReversal:
         from engine_bank import BankEngine
         from finance_integration import post_journal
         payment = models.Payment(
-            account_id=1, payment_type="tax", related_entity_type="tax_payable",
-            related_entity_id=0, amount_l1=Decimal("1"), payment_method="private_advance",
+            account_id=1, payment_type="tax", source_type="tax_payable",
+            source_id=0, amount_l1=Decimal("1"), payment_method="private_advance",
             payment_date_l1=datetime(2026, 10, 15), tax_type="vat", tax_period="2026-Q3",
             bank_account_id=None, description="旧版私账缴税",
         )
@@ -580,8 +580,8 @@ class TestLegacyPrivateAdvancePaymentReversal:
         db.flush()
         transaction = BankEngine(db, 1).record_transaction(
             bank_account_id=bank_id, transaction_type="outflow", amount=Decimal("1"),
-            transaction_date=datetime(2026, 10, 15), related_entity_type="payment",
-            related_entity_id=payment.id,
+            transaction_date=datetime(2026, 10, 15), source_type="payment",
+            source_id=payment.id,
         )
         payment.bank_transaction_id = transaction.id
         post_journal(db, 1, "payment", {
@@ -669,7 +669,7 @@ class TestPrivateAdvanceTaxPaymentReversal:
         assert status["paid_amount"] == Decimal("0.00")
 
         original_move = db.query(AccountMove).filter(
-            AccountMove.source_model == "payment", AccountMove.source_id == payment_id,
+            AccountMove.source_type == "payment", AccountMove.source_id == payment_id,
             AccountMove.is_reversal == False,
         ).one()
         reversal_move = db.query(AccountMove).filter(
@@ -797,7 +797,7 @@ class TestReimburseExpenseAdvance:
 
         assert _bank_balance(client, bank_id) == Decimal("150.00")
         move = db.query(AccountMove).filter(
-            AccountMove.source_model == 'personal_advance_repay',
+            AccountMove.source_type == 'personal_advance_repay',
             AccountMove.source_id == repayment_id,
             AccountMove.is_reversal == False,
         ).one()

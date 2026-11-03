@@ -113,8 +113,10 @@ class ReportSourceLink(Base):
     account_id = Column(Integer, ForeignKey('accounts.id'), nullable=False, index=True)
     target_type = Column(String(20), nullable=False)
     target_key = Column(String(160), nullable=False)
-    source_type = Column(String(30), nullable=False)
-    source_id = Column(String(100), nullable=True)
+    source_type = Column(String(30), nullable=False, comment='来源类型（EntityType 单据族或 ReportSourceKind 报表族成员值）')
+    # 复合键例外（#203 第 11 条）：本列要指向原件文件与报表行次锚这类非数字定位符，
+    # 所以保留 String 而不是像其余来源指针那样用 Integer 主键；写入仍走 source_ref.SourceRef。
+    source_id = Column(String(100), nullable=True, comment='来源定位符（数字主键或原件/行次锚复合键）；空值即不可回查，落显式缺口')
     role = Column(String(20), nullable=False, default='evidence')
     amount = Column(Numeric(18, 4), nullable=True)
     period = Column(String(20), nullable=True)

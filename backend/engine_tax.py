@@ -13,6 +13,7 @@ from sqlalchemy import func as sqlfunc
 
 from accounting_engine import is_prior_year_period
 from enums import TaxpayerType
+from models import TaxpayerTypeHistory
 from models_finance import Ledger, AccountMove
 from finance_integration import post_journal
 from services.taxpayer_history import identity_segments, resolve_identity_record
@@ -21,7 +22,7 @@ from utils.period import (is_quarter_end_month, parse_period, period_hash, quart
                           quarter_of_date)
 from crud.finance._snapshot import LedgerSnapshot
 from crud.finance.tax_declarations import aggregate_vat_invoices
-from lineage import reads, TIER_L3
+from lineage import reads
 from policy.entity_profile import build_profile
 from policy.policy_engine import calculate_vat as policy_vat
 from policy.vat_facts import resolve_small_scale_vat_policy
@@ -36,7 +37,7 @@ class TaxAccrualEngine:
     def __init__(self, db: Session):
         self.db = db
 
-    @reads("TaxpayerTypeHistory.taxpayer_type_l3", tier=TIER_L3, source="policy")
+    @reads(TaxpayerTypeHistory.taxpayer_type_l3)
     def execute(self, account_id: int, period: str,
                 is_prior_year: Optional[bool] = None) -> Dict:
         period_start, close_dt = parse_period(period)
@@ -247,7 +248,7 @@ class TaxAccrualEngine:
         period_start, _ = parse_period(period)
         sequence = self.db.query(AccountMove).filter(
             AccountMove.ledger_id == ledger_id,
-            AccountMove.source_model == (EntityType.TAX_INCOME_PRIOR_YEAR_REVERSAL.value if reverse
+            AccountMove.source_type == (EntityType.TAX_INCOME_PRIOR_YEAR_REVERSAL.value if reverse
                                          else EntityType.TAX_INCOME_PRIOR_YEAR.value),
             AccountMove.date_l1 >= period_start.date(),
             AccountMove.date_l1 <= close_dt,

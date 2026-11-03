@@ -99,9 +99,9 @@ def _moves_count(db, source_type: str, order_id: int):
     ).count()
 
 
-def _vouchers(db, source_model: str, order_id: int):
+def _vouchers(db, source_type: str, order_id: int):
     return db.query(AccountMove).filter(
-        AccountMove.source_model == source_model,
+        AccountMove.source_type == source_type,
         AccountMove.source_id == order_id,
     ).all()
 

@@ -5,6 +5,11 @@
 target-version = "py310"
 line-length = 120
 
+# .qoder/worktrees/** 是并行会话的同一份代码 checkout，裸扫会把每个问题重复计数
+# （#226 实测：含它虚报 86 条，真实只有 6 条，门禁数字因此不可信）。
+# **/ARCHIVE 是不参与打包与运行的历史脚本，存量在 #226 票面登记后保留不修。
+extend-exclude = [".qoder", "**/ARCHIVE"]
+
 [lint]
 # F821: undefined name（如 import 缺失导致 NameError）
 # F811: redefined-while-unused（重复定义遮蔽）

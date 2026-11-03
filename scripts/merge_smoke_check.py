@@ -10,6 +10,12 @@ worktree 测试扫的是工作区（含未提交修复），而提交进 master 
     python scripts/merge_smoke_check.py           # 冒烟当前 HEAD
     python scripts/merge_smoke_check.py <ref>     # 冒烟指定提交/分支
 
+判据与被冒烟的 ref 必须取自同一份 checkout（#215）：扫描在导出的 checkout 目录内
+以子进程运行，`tests.guard.rules` 从该 checkout 解析。旧写法是从调用方主目录导入
+判据再去扫新 ref 的代码，于是「同一分支同时改判据与被扫代码」（#205 的引擎层列引用
+迁移 + G-26/G-36 首参豁免）在合并前必报假红——6 条 G-26/G-36，合并后又变 0 条。
+判据来源每次打印在输出首行，避免再次错配。
+
 退出码：0 = 通过；1 = 有违规或执行失败。
 可随时回退删除本文件；不影响 pre-commit hook（#58，只查暂存区）。
 """
@@ -17,6 +23,8 @@ from __future__ import annotations
 
 import argparse
 import io
+import json
+import os
 import subprocess
 import sys
 import tarfile
@@ -24,6 +32,14 @@ import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+# ruff 门禁与提交钩子共用一份实现（#227）：两处各写一遍就会两套口径。
+SCRIPTS = ROOT / "scripts"
+if str(SCRIPTS) not in sys.path:
+    sys.path.insert(0, str(SCRIPTS))
+from ruff_gate import in_ruff_scope, run_ruff
+
+#: 子进程输出前缀：判据侧可能打印无关内容，按前缀取最后一行才不会被污染。
+_RESULT_PREFIX = "SMOKE-RESULT:"
 
 
 def _git(*args: str, cwd: Path = ROOT) -> subprocess.CompletedProcess:
@@ -43,44 +59,128 @@ def export_tree(repo: Path, ref: str, dest: Path) -> None:
         tar.extractall(dest, filter="data")
 
 
-def _ruff_f821_gate(dest: Path) -> str | None:
-    """与 backend/main.py 启动硬约束同款的 Ruff F821 检查（含语法解析）。
+def _changed_python_files(repo: Path, ref: str) -> list[str]:
+    """该 ref 相对分叉点改动的 .py（新增与修改）。
 
-    测试层若在 Python 3.11 下运行，3.11 专用语法不会被 pytest 拦；服务启动按
-    py310 目标跑同一命令会拒绝启动。把门禁前置到合并冒烟，消除两层口径分叉。
-    返回 None=通过；返回字符串=失败原因。
+    只问"这条分支有没有把代码弄坏"：它没碰过的文件不可能由它弄坏。整树扫会把与本次
+    改动无关的存量债务算到分支头上，早于债务修复的分支一律被挡在门外（#227 复刻）。
     """
-    if not (dest / "backend").is_dir():
+    base = _git("merge-base", "HEAD", ref, cwd=repo)
+    if base.returncode != 0:
+        return []
+    revision = f"{_text(base.stdout).strip()}...{ref}"
+    listing = _git("diff", "--name-only", "--diff-filter=ACMR", revision, cwd=repo)
+    if listing.returncode != 0:
+        return []
+    return [path.strip() for path in _text(listing.stdout).splitlines()
+            if path.strip().endswith(".py")]
+
+
+def _ruff_gate(dest: Path, paths: list[str]) -> str | None:
+    """对本次改动的 Python 文件跑与 backend/main.py 启动硬约束同款的 ruff 检查。
+
+    实现走 ruff_gate.run_ruff 的临时镜像：ruff 0.15 一旦带上 --extend-exclude 就会
+    忽略显式文件清单改扫项目根，直接在 checkout 里传路径等于把全仓存量债务算到
+    本分支头上（#227 的第一版就红在这里）。镜像里只有待检查文件，两种口径才等价。
+    返回 None=通过（含"本次没有 Python 改动"）；返回字符串=失败原因。
+    """
+    targets = [path.replace("\\", "/") for path in paths
+               if in_ruff_scope(path) and (dest / path).is_file()]
+    if not targets:
         return None
+    files = {path: (dest / path).read_bytes() for path in targets}
+    ok, detail = run_ruff(files, ROOT / "ruff.toml")
+    if ok:
+        return None
+    return (f"Ruff F821/F811/语法检查未通过（与后端启动守卫同款，测试层全绿也拦），"
+            f"本次改动 {len(targets)} 个 Python 文件：\n{detail}")
+
+
+#: 在 checkout 目录内运行的扫描程序。判据目录由 argv 传入，与被扫代码解耦。
+_CRITERIA_SCAN = r"""
+import json
+import sys
+from pathlib import Path
+
+criteria_root = sys.argv[1]
+# `python -c` 把当前目录放进 sys.path[0]；被扫目录里常有同名的 tests/ 命名空间包
+# （合成小仓库就是这样），会把 argv 指定的真判据遮住，所以先摘掉再插判据目录。
+sys.path = [entry for entry in sys.path
+            if entry and Path(entry).resolve() != Path(criteria_root).resolve()]
+sys.path.insert(0, criteria_root)
+
+result = {}
+try:
+    from tests.guard import allowlist, rules
+except ImportError as error:
+    result["status"] = "error"
+    result["error"] = "无法加载护栏规则：" + type(error).__name__ + ": " + str(error)
+    print(RESULT_PREFIX + json.dumps(result, ensure_ascii=False))
+    raise SystemExit(1)
+
+result["criteria_file"] = str(Path(rules.__file__).resolve())
+try:
+    violations = rules.scan_repo(Path.cwd())
+    # burn-down 条目（CLEANUP_ENTRIES）按「规则 + 路径」匹配，登记的是本 ref 自己的
+    # 存量；条目过期与否由 test_guard 的真实扫描把关，冒烟只关心这个 ref 本身有没有
+    # 未豁免违规，故忽略 stale。
+    kept, _stale = allowlist.apply_allowlist(violations, allowlist.CLEANUP_ENTRIES)
+    unack, acked, stale_acked = allowlist.acknowledged(kept)
+    details = [violation.render() for violation in unack]
+    details.extend("[allowlist] 过期确认：" + rule + " " + path + "（违规已消失，请删除）"
+                   for rule, path in stale_acked)
+    result.update(status="ok", rules_count=len(rules.RULE_META), acked=len(acked),
+                  violations=details)
+except Exception as error:  # noqa: BLE001 - 扫描失败必须按检查失败处理，不能当通过
+    result["status"] = "error"
+    result["error"] = type(error).__name__ + ": " + str(error)
+print(RESULT_PREFIX + json.dumps(result, ensure_ascii=False))
+raise SystemExit(0 if result["status"] == "ok" else 1)
+"""
+
+
+def _run_criteria_scan(dest: Path, criteria_root: Path) -> dict:
+    """在 checkout 内以子进程跑一次扫描，判据从 criteria_root 解析。
+
+    子进程而不是本进程 import：调用方可能早就导入过 `tests.guard.rules`（同一 pytest
+    会话里 test_guard.py 就会），sys.modules 命中会让「换个 sys.path」形同没换，
+    判据依旧来自调用方——正是 #215 的失效形状。
+    """
+    env = dict(os.environ, PYTHONIOENCODING="utf-8")
+    program = "RESULT_PREFIX=" + repr(_RESULT_PREFIX) + "\n" + _CRITERIA_SCAN
     try:
         result = subprocess.run(
-            ["ruff", "check", "backend/", "--select", "F821", "--no-cache",
-             "--output-format", "concise"],
-            cwd=dest, capture_output=True, text=True, timeout=60,
+            [sys.executable, "-c", program, str(criteria_root)],
+            cwd=dest, capture_output=True, env=env, timeout=900,
         )
-    except FileNotFoundError:
-        return "ruff 不可用：后端启动守卫依赖它，请先安装（pip install ruff）"
     except subprocess.TimeoutExpired:
-        return "Ruff F821 检查超时（>60s），按失败处理"
-    if result.returncode != 0:
-        return (
-            "Ruff F821/语法检查未通过（与后端启动守卫同款，测试层全绿也拦）：\n"
-            + result.stdout.strip()
-        )
-    return None
+        return {"status": "error", "error": "护栏扫描超时（>900s），按失败处理"}
+    payload = next((line for line in reversed(_text(result.stdout).splitlines())
+                    if line.startswith(_RESULT_PREFIX)), None)
+    if payload is None:
+        return {"status": "error",
+                "error": "扫描未产出结果（退出码 " + str(result.returncode) + "）："
+                         + _text(result.stderr).strip()[:400]}
+    try:
+        return json.loads(payload[len(_RESULT_PREFIX):])
+    except json.JSONDecodeError as error:
+        return {"status": "error", "error": f"扫描结果无法解析：{error}"}
+
+
+def _criteria_line(criteria_file: str, same_ref: bool, ref: str) -> str:
+    """输出首行：判据来自哪一份工作区，让「判据旧 + 代码新」当场可见。"""
+    if same_ref:
+        return f"判据来源：{criteria_file}（与被冒烟 ref {ref} 同一份 checkout）"
+    return (f"判据来源：{criteria_file}（⚠ ref {ref} 内没有 tests/guard，退回调用方判据；"
+            f"判据与被扫代码不是同一份 ref，结果可能假红）")
 
 
 def smoke(repo: Path, ref: str) -> tuple[bool, str]:
     """对 repo 中 ref 的干净 checkout 做护栏全扫，返回 (是否通过, 报告文本)。
 
-    护栏规则从脚本所在仓库加载（与被冒烟的仓库同源时即真实规则）。
+    判据默认取自同一个 checkout；checkout 里没有 tests/guard 时（合成小仓库）才退回
+    调用方判据，并在报告首行标出这次退回。
     """
-    sys.path.insert(0, str(ROOT))
-    try:
-        from tests.guard import allowlist, rules
-    except Exception as error:  # noqa: BLE001 - 导入失败必须按检查失败处理
-        return False, f"无法加载护栏规则：{error}"
-
     with tempfile.TemporaryDirectory(prefix="merge-smoke-") as tmp:
         dest = Path(tmp) / "checkout"
         dest.mkdir()
@@ -88,29 +188,28 @@ def smoke(repo: Path, ref: str) -> tuple[bool, str]:
             export_tree(repo, ref, dest)
         except RuntimeError as error:
             return False, str(error)
-        violations = rules.scan_repo(dest)
-        ruff_failure = _ruff_f821_gate(dest)
-        if ruff_failure:
-            return False, ruff_failure
 
-    # burn-down 条目（CLEANUP_ENTRIES）登记的是主仓库工作树的存量路径；被冒烟的
-    # HEAD 若不含这些文件会全部误判为"条目过期"。条目过期与否由 test_guard 的
-    # 真实扫描把关，冒烟只关心 HEAD 本身有没有未豁免违规，故忽略 stale。
-    kept, _stale = allowlist.apply_allowlist(violations, allowlist.CLEANUP_ENTRIES)
-    # 与 pre_commit_check / test_guard 同一语义：REVIEW_ACKNOWLEDGED 是逐条显式
-    # 确认的合法形态，仅 review 级可确认；未确认的（含 error 级）一律阻塞合并（#160）。
-    unack, acked, stale_acked = allowlist.acknowledged(kept)
-    details = [violation.render() for violation in unack]
-    details.extend(
-        f"[allowlist] 过期确认：{rule} {path}（违规已消失，请删除）"
-        for rule, path in stale_acked
-    )
+        same_ref = (dest / "tests" / "guard" / "rules.py").is_file()
+        data = _run_criteria_scan(dest, dest if same_ref else ROOT)
+        changed = _changed_python_files(repo, ref)
+        ruff_failure = _ruff_gate(dest, changed)
+        ruff_scope = (f"Ruff 只扫本次改动的 {len([p for p in changed if in_ruff_scope(p)])} 个 Python 文件"
+                      "（存量债务不算到本分支头上，#227）")
+
+    if data["status"] != "ok":
+        return False, f"{data['error']}"
+    criteria_line = _criteria_line(data["criteria_file"], same_ref, ref)
+    if ruff_failure:
+        return False, f"{criteria_line}\n{ruff_failure}"
+    details = data["violations"]
     if details:
-        return False, "\n".join(details)
-    note = f"，{len(acked)} 处已显式确认" if acked else ""
+        return False, "\n".join([criteria_line] + details)
+    note = f"，{data['acked']} 处已显式确认" if data["acked"] else ""
     return True, (
+        f"{criteria_line}\n"
         f"HEAD({ref}) 干净 checkout 护栏全扫 0 违规"
-        f"（{len(rules.RULE_META)} 条规则{note}）"
+        f"（{data['rules_count']} 条规则{note}）\n"
+        f"{ruff_scope}"
     )
 
 

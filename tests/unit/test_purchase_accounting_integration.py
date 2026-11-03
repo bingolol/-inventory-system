@@ -98,7 +98,7 @@ class TestPurchaseCreateTriggersAccounting:
 
         # ── RED 1: AccountMove 存在 ──
         moves = db.query(AccountMove).filter(
-            AccountMove.source_model == "purchase_order",
+            AccountMove.source_type == "purchase_order",
             AccountMove.source_id == order.id,
         ).all()
         assert len(moves) == 1, "创建采购单后应生成 1 条会计凭证"
@@ -231,7 +231,7 @@ class TestPurchaseCreateTriggersAccounting:
         db.flush()
 
         moves = db.query(AccountMove).filter(
-            AccountMove.source_model == "purchase_order",
+            AccountMove.source_type == "purchase_order",
             AccountMove.source_id == order.id,
         ).count()
         assert moves == 1, "幂等: 同一条凭证不应重复生成"
@@ -283,7 +283,7 @@ class TestSmallScaleTaxpayerPurchase:
         ).first()
 
         moves = db.query(AccountMove).filter(
-            AccountMove.source_model == "purchase_order",
+            AccountMove.source_type == "purchase_order",
             AccountMove.source_id == order.id,
         ).all()
         assert len(moves) == 1
@@ -339,7 +339,7 @@ class TestCancelPurchaseTriggersReversal:
 
         # 冲红凭证存在 (is_reversal=True)
         reversals = db.query(AccountMove).filter(
-            AccountMove.source_model == "purchase_order",
+            AccountMove.source_type == "purchase_order",
             AccountMove.source_id == order.id,
             AccountMove.is_reversal == True,
         ).all()

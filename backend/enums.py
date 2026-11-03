@@ -195,6 +195,28 @@ class LaborEngagement:
     LONG_TERM = "长期雇佣"      # 走 2211 应付职工薪酬计提
 
 
+class ReportSourceKind:
+    """来源引用的报表侧种类：指向报表系统自身的对象，不是业务单据。
+
+    来源引用（「这一条记录/这一行数字来自哪张单」）分两族（#210）：单据族取
+    operation_result.EntityType 成员值（见 SOURCE_REF_DOCUMENT_VALUES），本族只覆盖
+    报表自身的对象。报表来源链接表的 source_id 保留字符串定位符，是复合键例外
+    （#203 第 11 条）。
+
+    边界（#203 第 12 条）：BusinessFactRecord.source_type（user_statement/screenshot/
+    system_query/file_recognition，人工记录的**录入方式**）与 KnowledgeRuleSource.source_type
+    （规则出自**哪份官方文件**）语义都不是「来自哪张单」，不进本词汇表，
+    不受来源引用形状约束；两处的值不得与本族成员合并成一份清单。
+    """
+    ACCOUNT_MOVE = "account_move"            # 记账凭证（AccountMove.id）
+    REPORT_VERSION = "report_version"        # 已固化的报表版本（ReportVersion.id）
+    REPORT_EVIDENCE = "report_evidence"      # 登记的报表原始资料（ReportEvidence.id）
+    INTAKE_FACT = "intake_fact"              # 资料收件事实
+    TAX_DECLARATION = "tax_declaration"      # 申报快照
+    USER_STATEMENT = "user_statement"        # 用户口述（定位符为原文/链接，可为字符串）
+    RULE = "rule"                            # 知识规则编号
+
+
 # ── 派生：枚举值序列与校验正则 ──
 # schema pattern、MCP inputSchema、命令层校验、前端下拉都引用这里；
 # 在别处抄写值集合会被护栏 G-33 拦截（#139）。
@@ -230,6 +252,25 @@ PROJECT_COST_ENTRY_TYPE_VALUES = _enum_values(ProjectCostEntryType)
 PROJECT_COST_CHANNEL_VALUES = _enum_values(ProjectCostChannel)
 PROJECT_COST_TRANSFER_STATUS_VALUES = _enum_values(ProjectCostTransferStatus)
 LABOR_ENGAGEMENT_VALUES = _enum_values(LaborEngagement)
+
+# 来源引用两族：单据族由 EntityType 全成员派生，报表族由 ReportSourceKind 派生。
+# 「新增一种来源」只改真相源本身，不在消费方补写清单（#203 用户故事 12）。
+REPORT_SOURCE_KIND_VALUES = _enum_values(ReportSourceKind)
+SOURCE_REF_DOCUMENT_VALUES = tuple(item.value for item in EntityType)
+SOURCE_REF_TYPE_VALUES = SOURCE_REF_DOCUMENT_VALUES + REPORT_SOURCE_KIND_VALUES
+
+# 业务事实可挂载的对象类型：值全部是 EntityType 成员，schema 校验引用这里的 pattern。
+# 注意与 BusinessFactRecord.source_type（录入方式）不是一回事，两者不得合并（#203 第 12 条）。
+BUSINESS_FACT_SUBJECT_VALUES = (
+    EntityType.PRODUCT.value, EntityType.PERSONAL_ADVANCE.value,
+    EntityType.PROJECT_COST_ENTRY.value,
+)
+
+# 来源引用与对象类型的接口校验 pattern：打包目标是 Python 3.10+，派生取值一律走
+# pattern，不用 `Literal[*派生元组]`（星号下标是 3.11 语法，3.10 目标启动即 SyntaxError，
+# 且 ruff --target py310 的启动守卫会直接拒绝）。
+SOURCE_REF_TYPE_PATTERN = _enum_pattern(SOURCE_REF_TYPE_VALUES)
+BUSINESS_FACT_SUBJECT_PATTERN = _enum_pattern(BUSINESS_FACT_SUBJECT_VALUES)
 
 ORDER_STATUS_PATTERN = _enum_pattern(ORDER_STATUS_VALUES)
 PAYMENT_STATUS_PATTERN = _enum_pattern(PAYMENT_STATUS_VALUES)
@@ -339,6 +380,9 @@ INTAKE_BUSINESS_KIND_LABELS = {
     EntityType.FIXED_ASSET.value: '购入自用设备',
     EntityType.EXPENSE.value: '费用支出',
 }
+# 业务类型合法值序列与校验 pattern：schema 与下拉都引用这里，不在别处抄成员
+INTAKE_BUSINESS_KIND_VALUES = tuple(INTAKE_BUSINESS_KIND_LABELS)
+INTAKE_BUSINESS_KIND_PATTERN = _enum_pattern(INTAKE_BUSINESS_KIND_VALUES)
 INTAKE_SETTLEMENT_LABELS = {
     'unpaid': '尚未收付款',
     'company': '公司账户收付款',
@@ -479,6 +523,9 @@ ALL_ENUMS = {
     "project_cost_transfer_status": PROJECT_COST_TRANSFER_STATUS_VALUES,
     "labor_engagement": LABOR_ENGAGEMENT_VALUES,
     "project_cost_credit_accounts": tuple(PROJECT_COST_CHANNEL_CREDIT_ACCOUNTS.values()),
+    # 来源引用类型合法值（#210）：单据族由 EntityType 派生 + 报表族由 ReportSourceKind 派生，
+    # 接口 Literal 与前端标签都引用这里，不在别处抄第二份清单。
+    "source_ref_types": SOURCE_REF_TYPE_VALUES,
     # 资料收件下拉：按业务类型给出可选收付款方式（#184，前端不抄组合规则）
     "intake_settlement_by_business_kind": {
         kind: list(values) for kind, values in INTAKE_SETTLEMENT_BY_BUSINESS_KIND.items()},
