@@ -30,32 +30,31 @@ from reports.definitions.balance_sheet import BALANCE_SHEET
 from reports.engine import ReportEngine
 from services.report_contract import (
     DEFAULT_COLUMN, STATEMENT_LABELS, STATEMENT_PREFIX, STATEMENTS,
-    anchor_key, format_amount, load_warning, resolve_report_target, serialize_explanation,
+    format_amount, load_warning, resolve_report_target, serialize_explanation,
     serialize_source_link, serialize_warnings,
 )
 from services.report_assembly import (
     AmlLine, IS_COMPOSITE_KEYS, NonOperatingEntry, OpeningFacts,
     CashFlowFacts, CF_BANK_GROUP, CF_CASH_GROUP, FlowEntry, PlFallbackLines,
-    StockFact, TaxPayableFacts, adjustment_component, assemble_trace_components,
-    collect_unknowns, component_attribution, component_change_rows,
-    group_amounts, group_components, merge_amounts, pl_fallback_components,
-    resolve_coverage_status, scale_amounts, signed_by_side, trace_balance,
+    StockFact, TaxPayableFacts, assemble_trace_components, collect_unknowns,
+    component_attribution, component_change_rows, group_amounts,
+    group_components, merge_amounts, signed_by_side, trace_balance,
     trace_source_summary,
 )
+# 测试与既有调用方从本模块导入 coverage 判定；实现在装配口。
+from services.report_assembly import resolve_coverage_status  # noqa: F401 再导出
+
 from services.report_labels import warning_check_label
 from services.knowledge_rules import describe_rule_refs
 from services.report_metrics import review_history_rows
 from services.report_versions import current_report
 from utils import _d, Q2, end_of_day
-from utils.price import MONEY_TOLERANCE
 from utils.period import quarter_start_of_date
-from account_codes import ACCUMULATED_DEPRECIATION, ADMINISTRATIVE_EXPENSES, ASSET_DISPOSAL_GAINS, CITY_CONSTRUCTION_TAX_PAYABLE, CONSUMPTION_TAX_PAYABLE, EDUCATION_SURCHARGE_PAYABLE, ENVIRONMENTAL_PROTECTION_TAX_PAYABLE, FINANCIAL_EXPENSES, IIT_PAYABLE, INCOME_TAX_EXPENSE, INCOME_TAX_PAYABLE, LAND_VALUE_ADDED_TAX_PAYABLE, LOCAL_EDUCATION_SURCHARGE_PAYABLE, MAIN_BUSINESS_COST, MAIN_BUSINESS_INCOME, NON_OPERATING_EXPENSES, NON_OPERATING_INCOME, OTHER_BUSINESS_INCOME, OTHER_PAYABLES, PROFIT_DISTRIBUTION, PROFIT_FOR_YEAR, PROPERTY_TAX_PAYABLE, RAW_MATERIALS, RESOURCE_TAX_PAYABLE, RETAINED_EARNINGS, SELLING_EXPENSES, STAMP_DUTY_PAYABLE, TAXES_AND_SURCHARGES_EXPENSE, TAX_LATE_FEE_EXPENSE, TAX_SURCHARGE_CITY_CONSTRUCTION, TAX_SURCHARGE_CONSUMPTION, TAX_SURCHARGE_EDUCATION, TAX_SURCHARGE_ENVIRONMENTAL, TAX_SURCHARGE_LAND_VALUE_ADDED, TAX_SURCHARGE_LOCAL_EDUCATION, TAX_SURCHARGE_PROPERTY, TAX_SURCHARGE_RESOURCE, TAX_SURCHARGE_STAMP_DUTY, TAX_SURCHARGE_URBAN_LAND_USE, TAX_SURCHARGE_VEHICLE_AND_VESSEL, URBAN_LAND_USE_TAX_PAYABLE, VAT_INPUT, VAT_OUTPUT, VAT_SMALL_SCALE, VAT_UNPAID, VAT_UNPAID_TRANSFER, VEHICLE_AND_VESSEL_TAX_PAYABLE
+from account_codes import ACCUMULATED_DEPRECIATION, ADMINISTRATIVE_EXPENSES, ASSET_DISPOSAL_GAINS, CITY_CONSTRUCTION_TAX_PAYABLE, CONSUMPTION_TAX_PAYABLE, EDUCATION_SURCHARGE_PAYABLE, ENVIRONMENTAL_PROTECTION_TAX_PAYABLE, FINANCIAL_EXPENSES, IIT_PAYABLE, INCOME_TAX_EXPENSE, INCOME_TAX_PAYABLE, LAND_VALUE_ADDED_TAX_PAYABLE, LOCAL_EDUCATION_SURCHARGE_PAYABLE, MAIN_BUSINESS_COST, MAIN_BUSINESS_INCOME, NON_OPERATING_EXPENSES, NON_OPERATING_INCOME, OTHER_BUSINESS_INCOME, OTHER_PAYABLES, PROFIT_DISTRIBUTION, PROFIT_FOR_YEAR, PROPERTY_TAX_PAYABLE, RESOURCE_TAX_PAYABLE, RETAINED_EARNINGS, SELLING_EXPENSES, STAMP_DUTY_PAYABLE, TAXES_AND_SURCHARGES_EXPENSE, TAX_LATE_FEE_EXPENSE, TAX_SURCHARGE_CITY_CONSTRUCTION, TAX_SURCHARGE_CONSUMPTION, TAX_SURCHARGE_EDUCATION, TAX_SURCHARGE_ENVIRONMENTAL, TAX_SURCHARGE_LAND_VALUE_ADDED, TAX_SURCHARGE_LOCAL_EDUCATION, TAX_SURCHARGE_PROPERTY, TAX_SURCHARGE_RESOURCE, TAX_SURCHARGE_STAMP_DUTY, TAX_SURCHARGE_URBAN_LAND_USE, TAX_SURCHARGE_VEHICLE_AND_VESSEL, URBAN_LAND_USE_TAX_PAYABLE, VAT_INPUT, VAT_OUTPUT, VAT_SMALL_SCALE, VAT_UNPAID, VAT_UNPAID_TRANSFER, VEHICLE_AND_VESSEL_TAX_PAYABLE
 from operation_result import EntityType
-from source_ref import SourceRef, collect_source_gaps, source_gap
+from source_ref import SourceRef, collect_source_gaps
 
 logger = logging.getLogger('inventory')
-
-ASSET_LAST_LINE = 30
 
 # 应交税费明细科目到税种目标的映射；只覆盖 #36 已有税种规则的核心税种。
 # 消费税、资源税等科目只取科目规则，不硬套到增值税/附加税目标。
@@ -146,10 +145,6 @@ def _aml_lines(db: Session, ids) -> list[AmlLine]:
 def _group_components(db: Session, ids: list[int], side: str, group_by_source: bool = False):
     """按科目（或科目+来源）汇总凭证行：取数后交纯装配分组。"""
     return group_components(_aml_lines(db, ids), side, group_by_source=group_by_source)
-
-
-def _row_data_keys(statement: str, line_no) -> tuple:
-    return row_data_keys(statement, line_no)
 
 
 def _aml_row_map(db: Session, ids) -> dict:
@@ -944,7 +939,7 @@ def build_number_trace(db: Session, account_id: int, *, statement: str, line: st
     unknowns = collect_unknowns(report, row, difference, row_amount)
     # 来源标识为空的组成项已在装配处落为缺口，行级再汇总一次，不能只留在组成项里
     unknowns.extend(collect_source_gaps(components))
-    keys = _row_data_keys(statement, row.get('line_no'))
+    keys = row_data_keys(statement, row.get('line_no'))
     if not components:
         unknowns.insert(0, {
             'code': 'no_data_keys' if not keys else 'no_components',
