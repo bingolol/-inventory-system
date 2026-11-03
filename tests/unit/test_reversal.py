@@ -9,7 +9,7 @@ from decimal import Decimal
 from datetime import datetime
 
 import models
-from commands.reversal_ops import reverse_receipts, reverse_payments
+from commands.reversal_ops import reverse_receipts, reverse_payments, reverse_single_receipt
 
 
 @pytest.fixture
@@ -27,7 +27,7 @@ def seed_sale_with_receipt(db):
     receipt = models.Receipt(id=1, account_id=1, receipt_type="sale", source_type="sale_order", source_id=100, amount_l1=Decimal("11300"), receipt_method="company", receipt_date_l1=datetime(2026, 1, 16), bank_account_id=1, bank_transaction_id=1)
     db.add(receipt)
 
-    bank_tx = models.BankTransaction(id=1, account_id=1, bank_account_id=1, transaction_type="inflow", amount_l1=Decimal("11300"), balance_after_l4=Decimal("11300"), transaction_date_l1=datetime(2026, 1, 16), description="收款", source_type="receipt", source_id=1)
+    bank_tx = models.BankTransaction(id=1, account_id=1, bank_account_id=1, transaction_type="inflow", amount_l1=Decimal("11300"), balance_after_l4=Decimal("11300"), transaction_date_l1=datetime(2026, 1, 16), description="收款", source_type="receipt", source_id=1, flow_category_l2="operating")
     db.add(bank_tx)
 
     db.flush()
@@ -49,7 +49,7 @@ def seed_purchase_with_payment(db):
     payment = models.Payment(id=1, account_id=1, payment_type="purchase", source_type="purchase_order", source_id=200, amount_l1=Decimal("5650"), payment_method="company", payment_date_l1=datetime(2026, 2, 2), bank_account_id=1, bank_transaction_id=2)
     db.add(payment)
 
-    bank_tx = models.BankTransaction(id=2, account_id=1, bank_account_id=1, transaction_type="outflow", amount_l1=Decimal("5650"), balance_after_l4=Decimal("0"), transaction_date_l1=datetime(2026, 2, 2), description="付款", source_type="payment", source_id=1)
+    bank_tx = models.BankTransaction(id=2, account_id=1, bank_account_id=1, transaction_type="outflow", amount_l1=Decimal("5650"), balance_after_l4=Decimal("0"), transaction_date_l1=datetime(2026, 2, 2), description="付款", source_type="payment", source_id=1, flow_category_l2="operating")
     db.add(bank_tx)
 
     db.flush()
@@ -85,6 +85,25 @@ class TestReverseReceipts:
         reversal = [t for t in txs if t.transaction_type == "outflow"]
         assert len(reversal) == 1
         assert reversal[0].amount_l1 == Decimal("11300")
+        # #216：冲红镜像继承原流水的现金流量分类，不用 operating 兜底
+        assert reversal[0].flow_category_l2 == "operating"
+
+    def test_reversal_inherits_financing_category(self, db):
+        """#216：原流水是筹资类时冲红行继承 financing，证明继承不是恒兜底 operating"""
+        db.add(models.Account(id=1, name="测试账本", type="company", code="test", taxpayer_type_l3="small_scale"))
+        db.add(models.BankAccount(id=1, account_id=1, bank_name="测试银行", account_number="123456", balance_l4=Decimal("50000")))
+        db.add(models.Receipt(id=1, account_id=1, receipt_type="other", source_type="other", source_id=1, amount_l1=Decimal("50000"), receipt_method="company", receipt_date_l1=datetime(2026, 1, 16), bank_account_id=1, bank_transaction_id=1))
+        db.add(models.BankTransaction(id=1, account_id=1, bank_account_id=1, transaction_type="inflow", amount_l1=Decimal("50000"), balance_after_l4=Decimal("50000"), transaction_date_l1=datetime(2026, 1, 16), description="借款流入", source_type="receipt", source_id=1, flow_category_l2="financing"))
+        db.flush()
+
+        reverse_single_receipt(db, 1, 1)
+        reversal = db.query(models.BankTransaction).filter(
+            models.BankTransaction.account_id == 1,
+            models.BankTransaction.source_type == "receipt",
+            models.BankTransaction.transaction_type == "outflow",
+        ).first()
+        assert reversal is not None
+        assert reversal.flow_category_l2 == "financing"
 
     def test_reverses_bank_balance(self, db, seed_sale_with_receipt):
         """冲销收款：银行余额回滚"""

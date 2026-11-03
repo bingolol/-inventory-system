@@ -37,6 +37,32 @@ from services.personal_advance_link import get_linked_advance
 from utils import _d
 
 
+def _inherited_flow_category(db, account_id: int, original_tx_id):
+    """冲红镜像流水继承原流水的现金流量分类（#216）
+
+    冲红镜像原流水的业务性质：现金流类别描述业务事实，不因资金方向反转而变，
+    继承原记录才能让冲红行与原行在同一分类下正负对冲、三分项净额归零。
+    原记录缺分类时显式报错，不得用猜值顶替（AP-7.3/G-40）。
+    """
+    if original_tx_id is None:
+        raise BusinessError(
+            code=ErrorCode.TRUTH_SOURCE_FIELD_MISSING,
+            data={"field": "BankTransaction.flow_category_l2",
+                  "details": "冲红找不到原银行流水，无法继承现金流量分类"},
+        )
+    tx = db.query(models.BankTransaction).filter(
+        models.BankTransaction.id == original_tx_id,
+        models.BankTransaction.account_id == account_id,
+    ).first()
+    if tx is None or not tx.flow_category_l2:
+        raise BusinessError(
+            code=ErrorCode.TRUTH_SOURCE_FIELD_MISSING,
+            data={"field": "BankTransaction.flow_category_l2", "transaction_id": original_tx_id,
+                  "details": f"原银行流水 #{original_tx_id} 缺现金流量分类，无法冲红；请先修复原流水数据"},
+        )
+    return tx.flow_category_l2
+
+
 def reverse_single_receipt(db, account_id: int, receipt_id: int, call_reverse_journal: bool = True, date: Optional[datetime] = None):
     """红冲单笔收款：生成反向收款 + 反向银行流水 + 回滚余额 + 可选冲红凭证。
 
@@ -86,6 +112,7 @@ def reverse_single_receipt(db, account_id: int, receipt_id: int, call_reverse_jo
             amount=original_amount,
             transaction_date=date or receipt.receipt_date_l1,
             description=f"冲销收款: {reversal.description}",
+            flow_category=_inherited_flow_category(db, account_id, receipt.bank_transaction_id),
             source_type=EntityType.RECEIPT,
             source_id=reversal.id,
             allow_overdraft=True,
@@ -182,6 +209,7 @@ def reverse_single_payment(db, account_id: int, payment_id: int, call_reverse_jo
             amount=original_amount,
             transaction_date=date or payment.payment_date_l1,
             description=f"冲销付款: {reversal.description}",
+            flow_category=_inherited_flow_category(db, account_id, payment.bank_transaction_id),
             source_type=EntityType.PAYMENT,
             source_id=reversal.id,
             allow_overdraft=True,
@@ -300,20 +328,13 @@ def reverse_bank_transaction(db, account_id: int, tx_id: int, date: Optional[dat
 
     # 冲红流水镜像原流水的业务性质：现金流类别描述业务事实，不因资金方向反转而变，
     # 继承原记录才能让冲红行与原行在同一分类下正负对冲、三分项净额归零（#216）。
-    # 原记录分类缺值时显式报错，不得用猜值顶替（AP-7.3/G-40）。
-    if not tx.flow_category_l2:
-        raise BusinessError(
-            code=ErrorCode.TRUTH_SOURCE_FIELD_MISSING,
-            data={"field": "BankTransaction.flow_category_l2", "transaction_id": tx.id,
-                  "details": f"原银行流水 #{tx.id} 缺现金流量分类，无法冲红；请先修复原流水数据"},
-        )
     reversal = BankEngine(db, account_id).record_transaction(
         bank_account_id=tx.bank_account_id,
         transaction_type=TransactionType.OUTFLOW if tx.transaction_type == TransactionType.INFLOW else TransactionType.INFLOW,
         amount=original_amount,
         transaction_date=date or tx.transaction_date_l1,
         description=f"冲销银行交易 #{tx.id}",
-        flow_category=tx.flow_category_l2,
+        flow_category=_inherited_flow_category(db, account_id, tx.id),
         source_type=EntityType.REVERSAL,
         source_id=tx_id,
         allow_overdraft=True,
