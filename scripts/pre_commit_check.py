@@ -9,7 +9,8 @@
 
 不依赖 pre-commit / husky，不联网。检查内容：
 1. 元测试护栏：tests/guard/rules.py 的全部 error 规则对真实目录 0 违规；
-2. 真相源判据：backend/lineage 的 TS01~TS05 + DSL 交叉 + 正则兜底（#155），
+2. 真相源判据：backend/lineage 的 TS01~TS07（#155 立 TS01~TS05，#204 加 TS06/TS07）
+   + DSL 交叉 + 正则兜底，
    仅在 backend/、扫描器或本脚本被改动时跑（判据要 import 引擎模块，约 2.5 秒）；
 3. git diff --check：行尾空白、冲突标记等；
 4. 密钥/工件扫描：私钥、常见 Token、疑似密钥赋值，以及数据库/测试报告/日志等不该入库的文件。
@@ -251,7 +252,7 @@ def check_guard(staged: bool, paths: list[str]) -> tuple[bool, str]:
 
 
 def check_truth_source(paths: list[str]) -> tuple[bool, str]:
-    """真相源判据门禁（#155）：TS01~TS05 注册表 + DSL 交叉 + 正则兜底三层。
+    """真相源判据门禁（#155）：TS01~TS07 注册表 + DSL 交叉 + 正则兜底三层。
 
     判据靠 import 引擎模块读装饰器注册表，只能看工作区文件、拿不到索引快照，
     与护栏扫描的 staged 语义不同；因此只在真相源相关文件被改动时跑一次全量扫描
@@ -281,7 +282,7 @@ def check_truth_source(paths: list[str]) -> tuple[bool, str]:
             f"[{v['severity']}] {v['rule_id']} {v['message']}（不阻塞，人工判断）"
             for v in advisory
         )
-    return True, f"0 处 ERROR 违规（TS01~TS05 + DSL 交叉 + 正则兜底，相关改动 {len(touched)} 个文件）"
+    return True, f"0 处 ERROR 违规（TS01~TS07 + DSL 交叉 + 正则兜底，相关改动 {len(touched)} 个文件）"
 
 
 def check_diff(staged: bool) -> tuple[bool, str]:

@@ -264,7 +264,11 @@ doc-type: reference
 
 #### `lineage/` — 数据血缘校验
 
-`registry.py` 提供 `@writes(field_path, tier, source)` / `@reads(field_path, tier, source)` / `@derives(derived_path, from_fields)` 三个装饰器，`validate_invariants()` 实现 TS01-TS05 五条规则校验。
+`registry.py` 提供 `@writes` / `@reads` / `@derives` 三个装饰器，`validate_invariants()` 实现 TS01~TS07 七条判据；`loader.py` 持有「谁接入了血缘」的唯一清单 `DECLARATION_MODULES` 并负责 `load_declarations()`（#204 前这张清单手抄在扫描脚本、可视化脚本与一份用例里，三处互不一致）。
+
+- **两种声明写法并存**：列引用 `@writes(StockMove.unit_cost_l2)`（层级取字段名后缀、来源取列元数据 `info["source"]`，参数里不再手写 tier/source）与旧字符串 `@writes("StockMove.unit_cost_l2", tier=TIER_L2, source="engine")`。字符串写法本轮保留，收缩与删除在 #207。
+- **存在性校验在 import 期**：两种写法都在装饰器求值时对照 SQLAlchemy 映射，对不上真实列就抛 `LineageDeclarationError`，即导入该模块就失败（桌面打包版也因此起不来，是已确认接受的失效方式）。
+- **层级唯一真相 = 字段名后缀 `_l1~_l4`**：列元数据里的 `info["tier"]` 副本已删除，任何列再带上它就是 TS06；列注释的 `[L?-...]` 前缀必须与后缀一致，冲突是 TS07。进入血缘的列必须有该前缀（缺则装饰期报错）。
 
 #### `middleware/`
 
@@ -482,9 +486,12 @@ def enforce_journal_rules(db, move_id) -> None
 
 ```python
 # backend/lineage/registry.py
-@writes(field_path, tier, source)       # 声明函数写入某真相源字段
-@reads(field_path, tier, source)        # 声明函数读取某真相源字段
-@derives(derived_path, from_fields, derived_tier=L4)
+@writes(column_or_path, tier=None, source=None)   # 声明函数写入某真相源字段
+@reads(column_or_path, tier=None, source=None)    # 声明函数读取某真相源字段
+@derives(column_or_path, from_fields, derived_tier=None)
+#   列引用写法：只传列，层级取后缀、来源取 info["source"]，tier/source 不传
+#   字符串写法：tier/source 仍显式传（@derives 沿用默认 L4/derived）
+#   两种写法都会在 import 期校验列是否存在
 
 def validate_invariants() -> list[LineageViolation]
     # TS01 writer 唯一性 [ERROR]
@@ -492,6 +499,12 @@ def validate_invariants() -> list[LineageViolation]
     # TS03 层级回写禁止 [ERROR]
     # TS04 跳层警告 [WARNING]
     # TS05 字段后缀与声明 tier 不一致 [ERROR]
+    # TS06 列元数据里还留着层级副本 info["tier"] [ERROR]
+    # TS07 列注释 [L?-] 前缀与字段名后缀冲突 [ERROR]
+
+# backend/lineage/loader.py
+DECLARATION_MODULES: tuple[str, ...]   # 「谁接入了血缘」唯一清单
+def load_declarations() -> list[str]   # 导入全部声明模块，返回加载失败列表
 ```
 
 ### 5.11 事件总线

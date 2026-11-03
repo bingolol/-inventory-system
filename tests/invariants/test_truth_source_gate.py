@@ -1,15 +1,16 @@
-"""真相源判据自动门禁（#155）——把 TS01~TS05 从「能手动跑」变成「红了不让过」
+"""真相源判据自动门禁（#155）——把 TS01~TS07 从「能手动跑」变成「红了不让过」
 
 判据本体在 backend/lineage/registry.py validate_invariants()，扫描入口在
 backend/truth_source_scanner.py（#204 起从 tests/invariants/ 移进后端包，让打包版
 也拿得到）；本文件只接线，不复制判据语义，
 违规文案也复用 scanner.render_violations()（位置 + rule_id + fix_hint 只有一份格式）。
-test_lineage_registry.py:229 早就调过 validate_invariants()，但只留 TS01、
-TS02~TS05 算完即弃（TS05 另有一份手写判据在同文件 :197-221）；本门禁断言的是
-全量 ERROR 级为 0，且直接复用扫描器而不是再抄一份判据。
+接线前的状态是：test_lineage_registry.py:206 早就调过 validate_invariants()，但只留
+TS01、其余算完即弃（TS05 另有一份手写判据在同文件 :169-196）；本门禁断言的是全量
+ERROR 级为 0，且直接复用扫描器而不是再抄一份判据。
 
 三层各占一条用例，再加统一入口的降级检查：
-- 装饰器注册表（TS01~TS05）
+- 装饰器注册表（TS01~TS07；TS06=列元数据里的层级副本回来了，TS07=注释前缀与后缀冲突，
+  两条都只看映射，不看声明）
 - DSL 会计准则交叉校验（AS-08/09/10/14）
 - 正则兜底扫描（TS001/TS002）
 
@@ -30,10 +31,11 @@ scripts/run_test_layers.py 的 QUICK_TARGETS）、pre-commit
 - 读了但没声明，TS02 因此看不见：engine_ledger.py:128/137 直接读
   LedgerAccountBalance.balance_l4（经 LedgerSnapshot.bal() 供利润表/资产负债表消费），
   0 条 @reads。今天 TS02 是 0 违规，部分原因正是「没人声明」而不是「没人读」。
-- TS02 现判据（registry.py:312-319）是「@reads 碰 L4 一律 ERROR」，不区分
+- TS02 现判据（registry.py:566-577）是「@reads 碰 L4 一律 ERROR」，不区分
   计算输入与报表查询。这是 2026-11-01 已定的地基口径：**保持严格，不收窄、
-  不加 role="report_output" 免死金牌**。所以本票不动 registry.py 一行，也**不要
-  顺手给报表函数补 @reads**——#159 落地前补声明会立刻红 12+ 处；真被 TS02 拦住时，
+  不加 role="report_output" 免死金牌**（#204 改的是声明写法与列元数据判据，
+  没有动这条口径），也**不要顺手给报表函数补 @reads**——#159 落地前补声明会
+  立刻红 12+ 处；真被 TS02 拦住时，
   出口是改读 L2 聚合/引擎入口（提示文案里已列具体函数），删声明或改 tier 不算修复。
 
 运行：pytest tests/invariants/test_truth_source_gate.py -v
@@ -66,9 +68,10 @@ def blocking_report(violations: list) -> str:
 
 
 def test_注册表判据无error级违规():
-    """TS01~TS05：validate_invariants() 不得返回 ERROR 级违规（含 TS02 L4 禁作输入）
+    """TS01~TS07：validate_invariants() 不得返回 ERROR 级违规（含 TS02 L4 禁作输入）
 
-    口径是「已声明的 @reads/@writes 之间自洽」，未声明的读取拦不住，见模块文档串。
+    TS01~TS05 的口径是「已声明的 @reads/@writes 之间自洽」，未声明的读取拦不住，
+    见模块文档串；TS06/TS07 不看声明、只看列映射本身（层级副本、注释前缀）。
     """
     report = blocking_report(scanner.scan_registry())
     assert not report, f"真相源判据发现 ERROR 级违规：\n\n{report}"
