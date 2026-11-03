@@ -59,7 +59,7 @@ def prior_red_totals(db: Session, account_id: int, original_invoice_id: int,
     ).filter(
         models.Invoice.account_id == account_id,
         models.Invoice.related_original_invoice_id == original_invoice_id,
-        models.Invoice.is_normal_invoice == False,
+        models.Invoice.is_red_invoice == True,
         models.InvoiceItem.original_invoice_item_id == original_item_id,
     )
     if exclude_invoice_id is not None:
@@ -101,7 +101,7 @@ def item_red_summary(db: Session, item) -> dict:
 
 def invoice_red_summary(db: Session, invoice) -> dict:
     """发票列表红冲汇总：只统计已入账红票；草稿单独计数。"""
-    is_red = (not invoice.is_normal_invoice) or invoice.related_original_invoice_id is not None
+    is_red = invoice.is_red_invoice
     if is_red:
         original_no = None
         if invoice.related_original_invoice_id:
@@ -123,7 +123,7 @@ def invoice_red_summary(db: Session, invoice) -> dict:
     reds = db.query(models.Invoice).filter(
         models.Invoice.account_id == invoice.account_id,
         models.Invoice.related_original_invoice_id == invoice.id,
-        models.Invoice.is_normal_invoice == False,
+        models.Invoice.is_red_invoice == True,
     ).all()
     effective = [red for red in reds if red.booked_date_l1 is not None]
     pending_count = len(reds) - len(effective)
@@ -165,7 +165,7 @@ def red_covers_original(db: Session, original_invoice) -> bool:
     reds = db.query(models.Invoice).filter(
         models.Invoice.account_id == original_invoice.account_id,
         models.Invoice.related_original_invoice_id == original_invoice.id,
-        models.Invoice.is_normal_invoice == False,
+        models.Invoice.is_red_invoice == True,
         models.Invoice.booked_date_l1.isnot(None),
     ).all()
     totals = {}

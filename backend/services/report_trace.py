@@ -516,8 +516,7 @@ class SnapshotTraceSource:
             else:
                 counterparty = invoice.seller_name or invoice.counterparty_name
             order = orders.get(invoice.related_order_id)
-            is_red = (not invoice.is_normal_invoice
-                      or invoice.related_original_invoice_id is not None)
+            is_red = invoice.is_red_invoice
             business_date = None
             if is_red and invoice.original_business_date_l1 is not None:
                 business_date = str(invoice.original_business_date_l1)[:10]

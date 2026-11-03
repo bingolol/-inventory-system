@@ -479,7 +479,7 @@ class Invoice(Base):
     # related_original_invoice_id，所以本列不并入来源引用形状（#203 第 11 条的排除项）。
     related_order_type = Column(String(20), nullable=True, comment="关联订单类型（非来源引用）: sale_order/purchase_order/expense/fixed_asset")
     related_original_invoice_id = Column(Integer, nullable=True, comment="红字发票关联的原发票ID")
-    is_normal_invoice = Column(Boolean, default=True, nullable=False, comment="真=普通发票，假=红冲发票")
+    is_red_invoice = Column(Boolean, default=False, nullable=False, comment="真=红字发票（负数金额冲销票）；专票/普票看 invoice_type，本列只管红字")
     change_type_l1 = Column(String(20), nullable=False, default="normal", info={"source": "external"}, comment="[L1-外部] 变更类型: normal/correction/return/allowance")
     original_business_date_l1 = Column(Date, nullable=True, info={"source": "external"}, comment="[L1-外部] 原业务发生日期")
     change_date_l1 = Column(Date, nullable=True, info={"source": "external"}, comment="[L1-外部] 实际退货/折让日期")

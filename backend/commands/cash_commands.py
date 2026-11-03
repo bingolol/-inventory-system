@@ -865,7 +865,7 @@ class CreatePaymentHandler(CommandHandler):
                 Invoice.direction == "in",
                 Invoice.related_order_type == EntityType.FIXED_ASSET.value,
                 Invoice.related_order_id == fixed_asset.id,
-                Invoice.is_normal_invoice == True,
+                Invoice.is_red_invoice == False,
             ).order_by(Invoice.id.desc()).first()
             if (asset_invoice and to_decimal(asset_invoice.amount_with_tax_l1) > 0
                     and to_decimal(data.amount) > to_decimal(asset_invoice.amount_with_tax_l1)):

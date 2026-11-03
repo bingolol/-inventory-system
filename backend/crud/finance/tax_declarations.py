@@ -108,9 +108,9 @@ def _aggregate_identity(db: Session, account_id: int, start_date: datetime,
         raise BusinessError(code=ErrorCode.ACCOUNT_NOT_FOUND)
 
     effective_invoice = or_(
-        models.Invoice.is_normal_invoice == True,
+        models.Invoice.is_red_invoice == False,
         and_(
-            models.Invoice.is_normal_invoice == False,
+            models.Invoice.is_red_invoice == True,
             models.Invoice.booked_date_l1.isnot(None),
         ),
     )

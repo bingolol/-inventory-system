@@ -160,7 +160,7 @@ def _settlements(db, account_id, as_of):
 
 def _invoices(db, account_id, as_of):
     tasks = []
-    for row in db.query(models.Invoice).filter_by(account_id=account_id, direction='in', invoice_type='special', is_reversed=False, is_normal_invoice=True):
+    for row in db.query(models.Invoice).filter_by(account_id=account_id, direction='in', invoice_type='special', is_reversed=False, is_red_invoice=False):
         if row.issue_date_l1.date() > as_of or row.certification_status_l3 == 'certified' or row.tax_amount_l1 <= 0:
             continue
         day = row.issue_date_l1.date()

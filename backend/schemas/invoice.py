@@ -12,7 +12,7 @@ from .common import PaginatedResponse
 
 
 def validate_private_advance_purchase(*, payment_method, direction, purchase_order_action,
-                                      has_fixed_asset, is_normal_invoice,
+                                      has_fixed_asset, is_red_invoice,
                                       business_date, advance_date, advancer_name) -> None:
     """个人垫付采购的统一校验（schema 与命令层共用，单一真相源）。
 
@@ -20,7 +20,7 @@ def validate_private_advance_purchase(*, payment_method, direction, purchase_ord
     """
     if payment_method == "private_advance":
         if (direction != "in" or purchase_order_action != "auto_create"
-                or has_fixed_asset or not is_normal_invoice):
+                or has_fixed_asset or is_red_invoice):
             raise BusinessError(code=ErrorCode.VALIDATION_ERROR,
                 data={"details": "个人垫付仅支持正向进项发票自动生成采购单；其他业务请分别记录采购和付款"})
         if not business_date or not advance_date or not (advancer_name or "").strip():
@@ -55,7 +55,7 @@ class InvoiceBase(BaseModel):
     related_order_id: Optional[int] = None
     related_order_type: Optional[str] = Field(None, pattern=INVOICE_LINK_ORDER_TYPE_PATTERN)
     related_original_invoice_id: Optional[int] = None
-    is_normal_invoice: bool = Field(default=True, description="真=普通发票，假=红冲发票")
+    is_red_invoice: bool = Field(default=False, description="真=红字发票（负数金额冲销票）；专票/普票看 invoice_type")
     change_type: Optional[str] = Field(None, pattern=INVOICE_CHANGE_TYPE_PATTERN,
         description="normal=蓝票；correction=开票错误/撤销错误凭证；return=实物退货；allowance=销售折让")
     original_business_date: Optional[datetime] = None
@@ -63,6 +63,14 @@ class InvoiceBase(BaseModel):
     review_status: Optional[str] = Field(None, pattern=INVOICE_REVIEW_STATUS_PATTERN)
     review_reason: Optional[str] = Field(None, max_length=500)
     notes: str = ""
+
+    @model_validator(mode="after")
+    def validate_red_flag_consistency(self):
+        """蓝字发票不得携带原票引用；is_red_invoice 是红字标志的唯一真相源。"""
+        if not self.is_red_invoice and self.related_original_invoice_id is not None:
+            raise BusinessError(code=ErrorCode.VALIDATION_ERROR,
+                data={"details": "蓝字发票不得携带 related_original_invoice_id；红字发票请设置 is_red_invoice=true"})
+        return self
 
 
 class InvoiceCreate(InvoiceBase):
@@ -228,7 +236,7 @@ class InvoiceQuickCreate(BaseModel):
     related_order_id: Optional[int] = Field(None, description="关联订单ID（link_existing时必填）")
     related_order_type: Optional[str] = Field(None, pattern=INVOICE_LINK_ORDER_TYPE_PATTERN)
     related_original_invoice_id: Optional[int] = Field(None, description="红字发票关联的原发票ID")
-    is_normal_invoice: bool = Field(default=True, description="真=普通发票，假=红冲发票")
+    is_red_invoice: bool = Field(default=False, description="真=红字发票（负数金额冲销票）；专票/普票看 invoice_type")
     change_type: Optional[str] = Field(None, pattern=INVOICE_CHANGE_TYPE_PATTERN,
         description="红字必填语义：correction=开票错误；return=实物退货；allowance=销售折让")
     original_business_date: Optional[str] = None
@@ -247,17 +255,20 @@ class InvoiceQuickCreate(BaseModel):
         例外：携带 fixed_asset 块的进项发票走固定资产过账分支（dr 1601/222102 / cr 2202），
         不再生成采购单，因此 purchase_order_action 可留空。
         """
+        if not self.is_red_invoice and self.related_original_invoice_id is not None:
+            raise BusinessError(code=ErrorCode.VALIDATION_ERROR,
+                data={"details": "蓝字发票不得携带 related_original_invoice_id；红字发票请设置 is_red_invoice=true"})
         validate_private_advance_purchase(
             payment_method=self.payment_method, direction=self.direction,
             purchase_order_action=self.purchase_order_action,
             has_fixed_asset=self.fixed_asset is not None,
-            is_normal_invoice=self.is_normal_invoice,
+            is_red_invoice=self.is_red_invoice,
             business_date=self.business_date, advance_date=self.advance_date,
             advancer_name=self.advancer_name,
         )
         if self.direction == "out":
             # 红冲发票：必须关联原发票，且不参与销售单 action 校验
-            if not self.is_normal_invoice:
+            if self.is_red_invoice:
                 if self.related_original_invoice_id is None:
                     raise BusinessError(code=ErrorCode.VALIDATION_ERROR, data={"details": "红冲发票必须填写 related_original_invoice_id"})
                 return self
@@ -267,22 +278,22 @@ class InvoiceQuickCreate(BaseModel):
                 raise BusinessError(code=ErrorCode.VALIDATION_ERROR, data={"details": "sale_order_action=link_existing 时必填 related_order_id"})
         elif self.direction == "in":
             # 红冲发票：必须关联原发票，且不参与订单/固定资产 action 校验
-            if not self.is_normal_invoice:
+            if self.is_red_invoice:
                 if self.related_original_invoice_id is None:
                     raise BusinessError(code=ErrorCode.VALIDATION_ERROR, data={"details": "红冲发票必须填写 related_original_invoice_id"})
                 return self
-            # 固定资产场景 或 已填 related_original_invoice_id 的红字发票：跳过 purchase_order_action 强制校验
-            if self.fixed_asset is None and self.related_original_invoice_id is None:
+            # 固定资产场景跳过 purchase_order_action 强制校验（红字票已在上方提前返回）
+            if self.fixed_asset is None:
                 if not self.purchase_order_action:
                     raise BusinessError(code=ErrorCode.VALIDATION_ERROR, data={"details": "进项发票必填 purchase_order_action（link_existing 或 auto_create），"
-                                     "或携带 fixed_asset 块走固定资产过账分支，或设置 is_normal_invoice=false 作为红冲发票"})
+                                     "或携带 fixed_asset 块走固定资产过账分支，或设置 is_red_invoice=true 作为红冲发票"})
                 if self.purchase_order_action == "link_existing" and not self.related_order_id:
                     raise BusinessError(code=ErrorCode.VALIDATION_ERROR, data={"details": "purchase_order_action=link_existing 时必填 related_order_id"})
         return self
 
     @model_validator(mode="after")
     def validate_change_type(self):
-        if self.is_normal_invoice:
+        if not self.is_red_invoice:
             if self.change_type in RED_INVOICE_CHANGE_TYPES:
                 raise BusinessError(code=ErrorCode.VALIDATION_ERROR,
                     data={"details": "普通发票的 change_type 只能为 normal"})

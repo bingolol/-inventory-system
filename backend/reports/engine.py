@@ -346,7 +346,7 @@ class ReportEngine:
         invoice_ids = []
 
         for inv in snapshot.invoices():
-            is_red = (not inv.is_normal_invoice) or inv.related_original_invoice_id is not None
+            is_red = inv.is_red_invoice
             if is_red and inv.booked_date_l1 is None:
                 continue
             if inv.direction == InvoiceDirection.OUT:

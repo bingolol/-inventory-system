@@ -256,14 +256,14 @@ class AccountingEngine:
         amount_without_tax: Decimal,
         tax_amount: Decimal,
         amount_with_tax: Decimal,
-        is_normal_invoice: bool = True,
+        is_red_invoice: bool = False,
     ) -> list[dict]:
         """校验行金额与整票三项逐分相等，返回归一化行金额。
 
         多行含税票必须有行税额；单行票可用整票税额兜底；零税额多行按 0 行税额。
         红字发票暂沿用既有口径，不做行合计校验。
         """
-        if not lines or not is_normal_invoice:
+        if not lines or is_red_invoice:
             return []
 
         header_net = _d(amount_without_tax).quantize(Q2)
