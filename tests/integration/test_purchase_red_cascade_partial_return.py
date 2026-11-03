@@ -64,7 +64,7 @@ def _no_line_red_correction(client, db, original, *, net, tax, gross,
         'amount_with_tax': str(-gross), 'tax_rate': None,
         'counterparty_name': original.counterparty_name,
         'issue_date': issue_date,
-        'is_normal_invoice': False,
+        'is_red_invoice': True,
         'related_original_invoice_id': original.id,
         'change_type': 'correction',
     })

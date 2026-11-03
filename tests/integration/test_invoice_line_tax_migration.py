@@ -31,7 +31,7 @@ def _legacy_engine(tmp_path):
             counterparty_name="虚构供应商",
             issue_date_l1=datetime(2026, 1, 1),
             certification_status_l3="n_a",
-            is_normal_invoice=True,
+            is_red_invoice=False,
         ))
         conn.execute(text(
             "CREATE TABLE invoice_items ("

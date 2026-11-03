@@ -22,7 +22,7 @@ def run(engine, Base):
             "booked_date_l1 = DATE(issue_date_l1), "
             "change_type_l1 = 'correction', "
             "review_status_l1 = 'confirmed' "
-            "WHERE (is_normal_invoice = 0 OR related_original_invoice_id IS NOT NULL) "
+            "WHERE is_red_invoice = 1 "
             "AND booked_date_l1 IS NULL "
             "AND (change_type_l1 IS NULL OR change_type_l1 = 'normal') "
             "AND (review_status_l1 IS NULL OR review_status_l1 = 'not_required')"

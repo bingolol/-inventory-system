@@ -177,7 +177,7 @@ def test_purchase_redflush_closes_advance(client):
         "invoice_no": "FICT-PURCHASE-RED-R1", "direction": "in", "invoice_type": "ordinary",
         "tax_rate": "0.01", "amount_with_tax": "-101.00", "tax_amount": "-1.00",
         "counterparty_name": "虚构供应商", "seller_name": "虚构供应商", "buyer_name": "虚构公司",
-        "issue_date": "2026-10-08", "is_normal_invoice": False,
+        "issue_date": "2026-10-08", "is_red_invoice": True,
         "related_original_invoice_id": original_invoice_id,
         "items": [{"product_id": product, "quantity": 1, "unit_price": "100.00",
                    "tax_rate": "0.01", "amount_without_tax": "-100.00",

@@ -90,7 +90,7 @@ class CreateInvoice(Command):
     related_order_id: Optional[int] = None
     related_order_type: Optional[str] = None
     related_original_invoice_id: Optional[int] = None
-    is_normal_invoice: bool = True
+    is_red_invoice: bool = False
     change_type: Optional[str] = None
     original_business_date: Any = None
     change_date: Any = None
@@ -137,7 +137,12 @@ class CreateInvoiceHandler(CommandHandler):
                 code=ErrorCode.INVOICE_DUPLICATE_NUMBER,
                 data={"invoice_number": cmd.invoice_no}
             )
-        is_red = (not cmd.is_normal_invoice) or cmd.related_original_invoice_id is not None
+        is_red = cmd.is_red_invoice
+        if not is_red and cmd.related_original_invoice_id is not None:
+            raise BusinessError(
+                code=ErrorCode.VALIDATION_ERROR,
+                data={"details": "蓝字发票不得携带 related_original_invoice_id；红字发票请设置 is_red_invoice=true"},
+            )
         if not is_red:
             dup_pids = [pid for pid, cnt in Counter(it['product_id'] for it in cmd.items).items() if cnt > 1]
             if dup_pids:
@@ -169,7 +174,7 @@ class CreateInvoiceHandler(CommandHandler):
                 amount_without_tax=cmd.amount_without_tax,
                 tax_amount=cmd.tax_amount,
                 amount_with_tax=cmd.amount_with_tax,
-                is_normal_invoice=True,
+                is_red_invoice=False,
             )
         else:
             if not cmd.related_original_invoice_id:
@@ -222,7 +227,7 @@ class CreateInvoiceHandler(CommandHandler):
         validate_private_advance_purchase(
             payment_method=cmd.payment_method or "company", direction=cmd.direction,
             purchase_order_action=cmd.purchase_order_action,
-            has_fixed_asset=False, is_normal_invoice=cmd.is_normal_invoice,
+            has_fixed_asset=False, is_red_invoice=cmd.is_red_invoice,
             business_date=_as_date(cmd.business_date), advance_date=advance_date_value,
             advancer_name=cmd.advancer_name,
         )
@@ -250,7 +255,7 @@ class CreateInvoiceHandler(CommandHandler):
             related_order_id=cmd.related_order_id,
             related_order_type=cmd.related_order_type,
             related_original_invoice_id=cmd.related_original_invoice_id,
-            is_normal_invoice=not is_red,
+            is_red_invoice=is_red,
             change_type_l1=('normal' if not is_red else red_prepared['change_type']),
             original_business_date_l1=(None if not is_red
                                        else red_prepared['original_business_date']),
@@ -403,7 +408,7 @@ class UpdateInvoice(Command):
 
 
 def _invoice_is_red(invoice) -> bool:
-    return (not invoice.is_normal_invoice) or invoice.related_original_invoice_id is not None
+    return invoice.is_red_invoice
 
 
 def _require_invoice_line_edit_allowed(invoice):
@@ -517,7 +522,7 @@ class UpdateInvoiceHandler(CommandHandler):
                     amount_without_tax=header_net,
                     tax_amount=header_tax,
                     amount_with_tax=header_gross,
-                    is_normal_invoice=True,
+                    is_red_invoice=False,
                 )
             else:
                 original_invoice = db.query(models.Invoice).filter(
@@ -638,7 +643,7 @@ class UpdateInvoiceHandler(CommandHandler):
                 amount_without_tax=invoice.amount_without_tax_l1,
                 tax_amount=invoice.tax_amount_l1,
                 amount_with_tax=invoice.amount_with_tax_l1,
-                is_normal_invoice=invoice.is_normal_invoice,
+                is_red_invoice=invoice.is_red_invoice,
             )
             detail = f"更新发票: {invoice.invoice_no}"
         else:
@@ -728,6 +733,7 @@ class CreateInvoiceWithFixedAsset(Command):
     items: List[dict] = field(default_factory=list)
     purchase_order_action: Optional[str] = None
     related_original_invoice_id: Optional[int] = None
+    is_red_invoice: bool = False
     asset_code: str = ""
     asset_name: str = ""
     category: Optional[str] = None
@@ -765,6 +771,11 @@ class CreateInvoiceWithFixedAssetHandler(CommandHandler):
     def handle(self, cmd: CreateInvoiceWithFixedAsset, db: Any) -> Any:
         if db.query(models.Invoice).filter_by(account_id=cmd.account_id, invoice_no=cmd.invoice_no).first():
             raise BusinessError(code=ErrorCode.INVOICE_DUPLICATE_NUMBER, data={'invoice_number': cmd.invoice_no})
+        if not cmd.is_red_invoice and cmd.related_original_invoice_id is not None:
+            raise BusinessError(
+                code=ErrorCode.VALIDATION_ERROR,
+                data={"details": "蓝字发票不得携带 related_original_invoice_id；红字发票请设置 is_red_invoice=true"},
+            )
         # BR-27: tax_amount 为外部输入（发票上的实际税额），系统不推导
         amount_with_tax = to_decimal(cmd.amount_with_tax)
         tax_amount = to_decimal(cmd.tax_amount)
@@ -803,6 +814,7 @@ class CreateInvoiceWithFixedAssetHandler(CommandHandler):
             pdf_path=cmd.pdf_path,
             **certification,
             related_original_invoice_id=cmd.related_original_invoice_id,
+            is_red_invoice=cmd.is_red_invoice,
         )
         db.add(db_invoice)
         db.flush()

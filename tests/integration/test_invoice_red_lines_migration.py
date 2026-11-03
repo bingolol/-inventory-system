@@ -67,7 +67,7 @@ def test_backfill_only_marks_legacy_red_invoices(db):
         amount_without_tax_l1=Decimal('-100.00'),
         tax_amount_l1=Decimal('-13.00'), amount_with_tax_l1=Decimal('-113.00'),
         counterparty_name='历史客户', issue_date_l1=datetime(2026, 1, 10),
-        is_normal_invoice=False, related_original_invoice_id=999,
+        is_red_invoice=True, related_original_invoice_id=999,
         change_type_l1='normal', review_status_l1='not_required',
     )
     new_draft = Invoice(
@@ -76,7 +76,7 @@ def test_backfill_only_marks_legacy_red_invoices(db):
         amount_without_tax_l1=Decimal('-100.00'),
         tax_amount_l1=Decimal('-13.00'), amount_with_tax_l1=Decimal('-113.00'),
         counterparty_name='新客户', issue_date_l1=datetime(2026, 2, 10),
-        is_normal_invoice=False, related_original_invoice_id=999,
+        is_red_invoice=True, related_original_invoice_id=999,
         change_type_l1='return', review_status_l1='confirmed',
     )
     db.add_all([old, new_draft])

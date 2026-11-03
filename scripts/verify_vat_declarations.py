@@ -129,14 +129,14 @@ def red_invoice_stats(db, decl: VATDeclaration, out_invoices) -> tuple[int, int,
     生产口径（tax_declarations._aggregate_identity effective_invoice 过滤）：
     正常票一律计入；红冲票仅 book 后按负数票面计入。
     """
-    booked_red = [inv for inv in out_invoices if not inv.is_normal_invoice]
+    booked_red = [inv for inv in out_invoices if inv.is_red_invoice]
     start, end_exclusive = window_of(decl)
     unbooked = db.query(Invoice).filter(
         Invoice.account_id == decl.account_id,
         Invoice.direction == "out",
         Invoice.issue_date_l1 >= start,
         Invoice.issue_date_l1 < end_exclusive,
-        Invoice.is_normal_invoice == False,  # noqa: E712
+        Invoice.is_red_invoice == True,  # noqa: E712
         Invoice.booked_date_l1.is_(None),
     ).all()
     unbooked_tax = sum((_d(inv.tax_amount_l1) for inv in unbooked), Decimal("0"))
@@ -220,7 +220,7 @@ def print_invoice_lines(result: dict) -> None:
         print("    （无销项发票）")
         return
     for inv in lines[:cap]:
-        red_mark = "红票" if not inv.is_normal_invoice else "正常"
+        red_mark = "红票" if inv.is_red_invoice else "正常"
         print(
             f"    {inv.issue_date_l1:%Y-%m-%d} {inv.invoice_no} "
             f"{type_label(inv.invoice_type)} {fmt_rate(inv.tax_rate_l1)} "

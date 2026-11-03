@@ -84,7 +84,7 @@ describe('InvoiceList', () => {
       invoice_type: 'special',
       certification_status: 'pending',
       is_reversed: false,
-      is_normal_invoice: true,
+      is_red_invoice: false,
       items: [{ id: 1 }]
     })
     const visible = actions.filter(a => a.show !== false)
@@ -114,7 +114,7 @@ describe('InvoiceList', () => {
       invoice_type: 'ordinary',
       certification_status: 'n_a',
       is_reversed: false,
-      is_normal_invoice: false,
+      is_red_invoice: true,
       related_original_invoice_id: 9,
       related_order_id: 3,
       items: [{ id: 1 }]

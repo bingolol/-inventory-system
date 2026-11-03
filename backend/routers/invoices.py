@@ -70,7 +70,7 @@ def _invoice_to_out(inv: Invoice, db: Session = None) -> InvoiceOut:
         related_order_id=inv.related_order_id,
         related_order_type=inv.related_order_type,
         related_original_invoice_id=inv.related_original_invoice_id,
-        is_normal_invoice=inv.is_normal_invoice,
+        is_red_invoice=inv.is_red_invoice,
         change_type=inv.change_type_l1,
         original_business_date=inv.original_business_date_l1,
         change_date=inv.change_date_l1,
@@ -98,9 +98,7 @@ def _invoice_to_out(inv: Invoice, db: Session = None) -> InvoiceOut:
                 tax_amount=item.tax_amount_l1,
                 amount_with_tax=item.amount_with_tax_l1,
                 original_invoice_item_id=item.original_invoice_item_id,
-                **(item_red_summary(db, item) if db is not None and not (
-                    (not inv.is_normal_invoice)
-                    or inv.related_original_invoice_id is not None) else {}),
+                **(item_red_summary(db, item) if db is not None and not inv.is_red_invoice else {}),
             )
             for item in inv.items
         ],
@@ -151,8 +149,8 @@ async def get_invoices(
     # 未入账红字草稿不计入；红票金额为负、天然净额。两处必须同步（回归用例
     # test_invoice_list_summary_matches_tax_report_output_caliber 锁相等）。
     effective_invoice = or_(
-        Invoice.is_normal_invoice == True,
-        and_(Invoice.is_normal_invoice == False, Invoice.booked_date_l1.isnot(None)),
+        Invoice.is_red_invoice == False,
+        and_(Invoice.is_red_invoice == True, Invoice.booked_date_l1.isnot(None)),
     )
     agg = query.filter(effective_invoice).with_entities(
         sqlfunc.coalesce(sqlfunc.sum(Invoice.amount_without_tax_l1), 0),
@@ -199,7 +197,7 @@ async def create_invoice(
                 related_order_id=invoice.related_order_id,
                 related_order_type=invoice.related_order_type,
                 related_original_invoice_id=invoice.related_original_invoice_id,
-                is_normal_invoice=invoice.is_normal_invoice,
+                is_red_invoice=invoice.is_red_invoice,
                 change_type=invoice.change_type,
                 original_business_date=invoice.original_business_date,
                 change_date=invoice.change_date,
@@ -263,6 +261,7 @@ async def quick_create_invoice(
                     items=[it.model_dump() for it in invoice.items],
                     purchase_order_action=invoice.purchase_order_action,
                     related_original_invoice_id=invoice.related_original_invoice_id,
+                    is_red_invoice=invoice.is_red_invoice,
                     asset_code=fa.asset_code,
                     asset_name=fa.asset_name,
                     category=fa.category,
@@ -304,7 +303,7 @@ async def quick_create_invoice(
                     related_order_id=invoice.related_order_id,
                     related_order_type=invoice.related_order_type,
                     related_original_invoice_id=invoice.related_original_invoice_id,
-                    is_normal_invoice=invoice.is_normal_invoice,
+                    is_red_invoice=invoice.is_red_invoice,
                     change_type=invoice.change_type,
                     original_business_date=invoice.original_business_date,
                     change_date=invoice.change_date,
