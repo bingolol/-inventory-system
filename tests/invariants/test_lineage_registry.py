@@ -9,7 +9,6 @@
 运行：pytest tests/invariants/test_lineage_registry.py -v
 """
 import sys
-import importlib
 from pathlib import Path
 
 import pytest
@@ -22,40 +21,16 @@ if str(BACKEND_DIR) not in sys.path:
 
 @pytest.fixture(scope="module", autouse=True)
 def loaded_registry():
-    """确保所有相关模块已导入，触发装饰器注册"""
-    from lineage import REGISTRY
+    """确保所有声明模块已导入，触发装饰器注册。
 
-    parents = ["crud", "crud.finance", "commands"]
-    for p in parents:
-        if p not in sys.modules:
-            importlib.import_module(p)
+    清单只在 backend/lineage/loader.py 一份（#204）；这里再抄一份就是第四处漂移源。
+    """
+    from lineage import REGISTRY, load_declarations
 
-    modules = [
-        "engine_inventory",
-        "engine_journal",
-        "engine_ledger",
-        "engine_bank",
-        "engine_fixed_asset",
-        "crud.reports",
-        "crud.finance.balance_sheet",
-        "crud.finance.income_statement",
-        "crud.finance.cash_flow",
-        "crud.finance.tax_declarations",
-        "crud.finance.fixed_assets",
-        "crud.finance.intangible_assets",
-        "crud.products",
-        "finance_integration",
-        "commands.product_commands",
-        "commands.account_commands",
-        "commands.cash_commands",
-        "commands.finance_commands",
-        "commands.orders",
-        "routers.personal_advances",
-    ]
-    for mod_name in modules:
-        # 核心命令模块导入失败就该让整组用例红掉（L1 编译检查的同口径），不做运行期跳过（G-28）
-        importlib.import_module(mod_name)
-
+    failures = load_declarations()
+    # 核心声明模块导入失败就该让整组用例红掉（L1 编译检查的同口径），不做运行期跳过（G-28）
+    backend_failures = [f for f in failures if not f.startswith("mcp_server")]
+    assert not backend_failures, f"血缘声明模块导入失败: {backend_failures}"
     return REGISTRY
 
 

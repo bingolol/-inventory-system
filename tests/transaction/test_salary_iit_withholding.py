@@ -55,7 +55,9 @@ class TestIITAccountStructure:
         from models import Payment
         col = Payment.__table__.columns.get("withholding_tax_amount_l1")
         assert col is not None, "Payment 模型缺少 withholding_tax_amount_l1 字段"
-        assert col.info.get("tier") == "L1"
+        # 层级唯一真相是字段名后缀（#204）：列元数据里的 info["tier"] 副本已删除
+        assert col.key.endswith("_l1"), "withholding_tax_amount 的层级后缀应为 _l1"
+        assert col.comment.startswith("[L1-"), "列注释应带与后缀一致的层级前缀"
         assert col.info.get("source") == "external"
 
     def test_PaymentCreate有withholding字段(self):
