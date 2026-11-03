@@ -1,4 +1,4 @@
-"""提交前检查（#58）：护栏扫描 + git diff --check + 密钥/工件扫描。
+"""提交前检查（#58）：护栏扫描 + 真相源判据 + git diff --check + Ruff + 密钥/工件扫描。
 
 用法：
     python scripts/pre_commit_check.py              # 有暂存改动查暂存，否则查工作区
@@ -13,7 +13,10 @@
    + DSL 交叉 + 正则兜底，
    仅在 backend/、扫描器或本脚本被改动时跑（判据要 import 引擎模块，约 2.5 秒）；
 3. git diff --check：行尾空白、冲突标记等；
-4. 密钥/工件扫描：私钥、常见 Token、疑似密钥赋值，以及数据库/测试报告/日志等不该入库的文件。
+4. Ruff 语义检查（#226）：本次改动的 .py 跑 F821/F811，语法错由 ruff 附带报出，
+   补住"看 diff 看不出、启动即死"这一类（并行会话曾把两条语句压成一行，
+   只有 py_compile/import 才发现，白烧两轮）；
+5. 密钥/工件扫描：私钥、常见 Token、疑似密钥赋值，以及数据库/测试报告/日志等不该入库的文件。
 
 安装 hook 后每次提交约 10–20 秒；`--uninstall` 或删除 `.git/hooks/pre-commit`
 即可回退。hook 文件位于 Git 公共 hooks 目录，同一仓库的多个 worktree 共用；
@@ -27,6 +30,7 @@ import re
 import stat
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -300,6 +304,76 @@ def check_diff(staged: bool) -> tuple[bool, str]:
     return ok, "\n".join(output)
 
 
+#: 提交钩子里 ruff 的选择集。语法错不用显式选：ruff 的 invalid-syntax 诊断与
+#: --select 无关（#226 实测 `--select F821` 同样报出"两条语句压成一行"）。
+_RUFF_SELECT = "F821,F811"
+_RUFF_TIMEOUT_SECONDS = 60
+_RUFF_SCOPES = ("backend/", "tests/", "scripts/", "mcp_server/")
+#: 归档脚本与并行会话工作树副本不进门禁，理由见 ruff.toml 的同名排除项。
+#: 这里再传一次是因为本步骤把待提交内容落到临时目录检查，配置里的相对排除项
+#: 对镜像路径不生效；两边名单由用例 test_exclusion_lists_do_not_drift 钉住一致。
+_RUFF_EXCLUDED_PARTS = (".qoder", "**/ARCHIVE")
+_RUFF_FIX_HINT = (
+    "  修法：invalid-syntax=同行塞了两条语句或括号未闭合，改完先 "
+    "python -m py_compile <文件>；F821=名字没定义，通常是漏 import 或删代码时"
+    "把定义一起带走；F811=同名重复定义把前一个遮住了。"
+)
+
+
+def _in_ruff_scope(path: str) -> bool:
+    return path.endswith(".py") and path.startswith(_RUFF_SCOPES)
+
+
+def run_ruff(files: dict[str, bytes], config: Path) -> tuple[bool, str]:
+    """把待检查内容落到临时目录，用仓库那份 ruff 配置检查。
+
+    临时目录当 cwd，ruff 输出即仓库相对路径，配置里的排除项（**/ARCHIVE 等）
+    按同一相对形状命中；不在真实工作树里动手，钩子不该碰别人未提交的内容。
+    """
+    if not files:
+        return True, ""
+    with tempfile.TemporaryDirectory(prefix="inventory-ruff-") as tmp:
+        staging = Path(tmp)
+        for rel, data in files.items():
+            target = staging / rel
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(data)
+        exclusions = [item for part in _RUFF_EXCLUDED_PARTS for item in ("--extend-exclude", part)]
+        # --force-exclude 是必需的：ruff 默认不对命令行显式传入的文件应用排除规则，
+        # 少了它 ARCHIVE 与 .qoder 副本照样被拦（#226 实测）。
+        command = ["ruff", "check", "--no-cache", "--force-exclude",
+                   "--output-format", "concise",
+                   "--select", _RUFF_SELECT, *exclusions]
+        if config.is_file():
+            command += ["--config", str(config)]
+        # 配置缺失时不传 --config：ruff 对不存在的路径直接报错退出。选择集与排除项
+        # 已由本脚本显式传入，少的只是 per-file-ignores 那层，检查强度不降（用例钉住）。
+        command += sorted(files)
+        try:
+            result = subprocess.run(command, cwd=staging, capture_output=True,
+                                    text=True, timeout=_RUFF_TIMEOUT_SECONDS)
+        except FileNotFoundError:
+            return False, ("ruff 不可用：本步骤与后端启动守卫、合并冒烟共用它。"
+                           "先 pip install ruff 再提交，不要用 --no-verify 绕过。")
+        except subprocess.TimeoutExpired:
+            return False, f"ruff 检查超过 {_RUFF_TIMEOUT_SECONDS} 秒，按失败处理。"
+        if result.returncode == 0:
+            return True, ""
+        return False, (result.stdout or result.stderr).strip() + "\n" + _RUFF_FIX_HINT
+
+
+def check_ruff(paths: list[str], staged: bool) -> tuple[bool, str]:
+    """本次改动的 Python 必须能解析，且没有未定义或被遮蔽的名字。"""
+    targets = [path for path in paths if _in_ruff_scope(path)]
+    if not targets:
+        return True, ""
+    try:
+        contents = {path: _read_snapshot(path, staged) for path in targets}
+    except CheckError as error:
+        return False, str(error)
+    return run_ruff(contents, ROOT / "ruff.toml")
+
+
 def _hooks_dir() -> Path:
     result = _git("rev-parse", "--git-path", "hooks")
     raw = _text(result.stdout).strip()
@@ -383,6 +457,12 @@ def run_checks(staged: bool) -> int:
         print(detail)
     failures += 0 if ok else 1
 
+    ok, detail = check_ruff(paths, staged)
+    print(f"\n[Ruff 语义检查] {'通过' if ok else '失败'}")
+    if detail:
+        print(detail)
+    failures += 0 if ok else 1
+
     artifact_hits = _artifact_hits(paths)
     print(f"\n[工件扫描] {'通过' if not artifact_hits else '失败'}")
     for path, label in artifact_hits:
@@ -413,7 +493,7 @@ def run_checks(staged: bool) -> int:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="提交前检查：护栏扫描 + git diff --check + 密钥/工件扫描")
+    parser = argparse.ArgumentParser(description="提交前检查：护栏扫描 + git diff --check + Ruff + 密钥/工件扫描")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--staged", action="store_true", help="只检查暂存区（git hook 使用）")
     mode.add_argument("--worktree", action="store_true", help="检查工作区改动 + 未跟踪文件")

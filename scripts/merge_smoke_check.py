@@ -59,13 +59,17 @@ def _ruff_f821_gate(dest: Path) -> str | None:
 
     测试层若在 Python 3.11 下运行，3.11 专用语法不会被 pytest 拦；服务启动按
     py310 目标跑同一命令会拒绝启动。把门禁前置到合并冒烟，消除两层口径分叉。
+    #226 起范围从 backend/ 扩到 tests/ 与 scripts/，选择集补 F811（同名重复定义
+    遮蔽）；语法错不用选——ruff 的 invalid-syntax 与 --select 无关。
     返回 None=通过；返回字符串=失败原因。
     """
-    if not (dest / "backend").is_dir():
+    targets = [name for name in ("backend", "tests", "scripts", "mcp_server")
+               if (dest / name).is_dir()]
+    if not targets:
         return None
     try:
         result = subprocess.run(
-            ["ruff", "check", "backend/", "--select", "F821", "--no-cache",
+            ["ruff", "check", *targets, "--select", "F821,F811", "--no-cache",
              "--output-format", "concise"],
             cwd=dest, capture_output=True, text=True, timeout=60,
         )
@@ -75,7 +79,7 @@ def _ruff_f821_gate(dest: Path) -> str | None:
         return "Ruff F821 检查超时（>60s），按失败处理"
     if result.returncode != 0:
         return (
-            "Ruff F821/语法检查未通过（与后端启动守卫同款，测试层全绿也拦）：\n"
+            "Ruff F821/F811/语法检查未通过（与后端启动守卫同款，测试层全绿也拦）：\n"
             + result.stdout.strip()
         )
     return None
