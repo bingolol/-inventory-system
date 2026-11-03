@@ -27,9 +27,11 @@ def _bank(db, aid):
     b = models.BankAccount(account_id=aid, bank_name="X", account_number="6222", balance_l4=0)
     db.add(b); db.flush(); return b
 def _tx(db, baid, aid, amt, dr, dt, lid=None):
+    # 对账 seed 模拟普通银行流水：#216 后列无默认值，直构造数显式给经营收付分类
     tx = models.BankTransaction(bank_account_id=baid, account_id=aid, amount_l1=amt,
         transaction_type="inflow" if dr=="in" else "outflow", transaction_date_l1=dt,
-        description=f"t{amt}", balance_after_l4=amt if dr=="in" else 0)
+        description=f"t{amt}", balance_after_l4=amt if dr=="in" else 0,
+        flow_category_l2="operating")
     db.add(tx); db.flush()
     ba = db.query(models.BankAccount).filter(models.BankAccount.id==baid, models.BankAccount.account_id==aid).first()
     if ba: ba.balance_l4 += (Decimal(str(amt)) if dr=="in" else -Decimal(str(amt)))

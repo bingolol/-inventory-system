@@ -8,6 +8,7 @@ from decimal import Decimal
 import pytest
 
 import models
+from enums import FlowBusinessKind
 from helpers import get_entity_id
 from models_finance import (
     AccountMove, AccountMoveLine, LedgerAccount, SurchargeDeclaration, VATDeclaration,
@@ -582,6 +583,9 @@ class TestLegacyPrivateAdvancePaymentReversal:
             bank_account_id=bank_id, transaction_type="outflow", amount=Decimal("1"),
             transaction_date=datetime(2026, 10, 15), source_type="payment",
             source_id=payment.id,
+            # 私人垫付缴税属税费缴纳，按业务事实归经营收付（#216）；后续冲红经
+            # _inherited_flow_category 继承这笔流水的分类
+            business_kind=FlowBusinessKind.PAYMENT_RECEIPT,
         )
         payment.bank_transaction_id = transaction.id
         post_journal(db, 1, "payment", {
