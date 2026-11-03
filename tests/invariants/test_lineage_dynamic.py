@@ -192,7 +192,7 @@ class TestOrderLifecycleWrites:
         order = _create_purchase_via_invoice(db, aid, pid, 2, Decimal("100"), Decimal("0.01"))
 
         am = db.query(AccountMove).filter(
-            AccountMove.source_model == "purchase_order",
+            AccountMove.source_type == "purchase_order",
             AccountMove.source_id == order.id,
         ).all()
         assert len(am) >= 1
@@ -204,7 +204,7 @@ class TestOrderLifecycleWrites:
         order = _create_sale_via_invoice(db, aid, pid, 1, Decimal("200"), Decimal("0.01"))
 
         am = db.query(AccountMove).filter(
-            AccountMove.source_model == "sale_order",
+            AccountMove.source_type == "sale_order",
             AccountMove.source_id == order.id,
         ).all()
         assert len(am) >= 1

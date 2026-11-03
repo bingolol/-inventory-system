@@ -43,7 +43,7 @@ def _collect_http(client, project_id, amount):
 
 def _voucher_rows(db, source_id, is_reversal=False):
     move = db.query(AccountMove).filter_by(
-        source_model=EntityType.PROJECT_TRANSFER.value,
+        source_type=EntityType.PROJECT_TRANSFER.value,
         source_id=source_id, is_reversal=is_reversal).one()
     rows = (
         db.query(LedgerAccount.code, AccountMoveLine.debit_l2, AccountMoveLine.credit_l2)
@@ -86,7 +86,7 @@ class TestProjectTransferHttp:
         assert second.json()["data"]["idempotent_replay"] is True
         db.expire_all()
         assert db.query(AccountMove).filter_by(
-            source_model=EntityType.PROJECT_TRANSFER.value,
+            source_type=EntityType.PROJECT_TRANSFER.value,
             source_id=batch_id, is_reversal=False).count() == 1
         assert db.query(ProjectCostTransfer).filter_by(id=batch_id).count() == 1
 

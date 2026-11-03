@@ -77,12 +77,12 @@ def seeded_db(fresh_db):
 
     move1 = AccountMove(ledger_id=ledger.id, move_type="entry",
                         date_l1=datetime(2025, 3, 15).date(),
-                        source_model="sale", source_id=1, name="SALE-2025-0001")
+                        source_type="sale", source_id=1, name="SALE-2025-0001")
     db.add(move1)
     db.flush()
     move2 = AccountMove(ledger_id=ledger.id, move_type="entry",
                         date_l1=datetime(2025, 4, 10).date(),
-                        source_model="sale", source_id=2, name="SALE-2025-0002")
+                        source_type="sale", source_id=2, name="SALE-2025-0002")
     db.add(move2)
     db.flush()
 
@@ -161,7 +161,7 @@ def test_trace_pnl_dc_excludes_period_close(seeded_db):
 
     move_close = AccountMove(ledger_id=ledger.id, move_type="entry",
                              date_l1=datetime(2025, 3, 31).date(),
-                             source_model="period_close", source_id=0,
+                             source_type="period_close", source_id=0,
                              name="CLOSE-2025-03")
     db.add(move_close)
     db.flush()

@@ -33,15 +33,15 @@ SELECT s.id,
        s.total_price_l1,
        COALESCE((SELECT SUM(r.amount_l1) FROM receipts r
                  WHERE r.account_id = s.account_id
-                   AND r.related_entity_type = 'sale_order'
-                   AND r.related_entity_id = s.id), 0) AS received
+                   AND r.source_type = 'sale_order'
+                   AND r.source_id = s.id), 0) AS received
 FROM sale_orders s
 WHERE s.payment_status = 'paid'
   AND s.status <> 'cancelled'
   AND COALESCE((SELECT SUM(r.amount_l1) FROM receipts r
                 WHERE r.account_id = s.account_id
-                  AND r.related_entity_type = 'sale_order'
-                  AND r.related_entity_id = s.id), 0) < s.total_price_l1
+                  AND r.source_type = 'sale_order'
+                  AND r.source_id = s.id), 0) < s.total_price_l1
 ORDER BY s.id
 """
 

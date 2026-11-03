@@ -124,7 +124,7 @@ class DeclareVATHandler(CommandHandler):
             ledger_id = get_or_create_ledger_id(db, cmd.account_id)
             existing_move = db.query(_AM).filter(
                 _AM.ledger_id == ledger_id,
-                _AM.source_model == EntityType.VAT_TRANSFER_OUT.value,
+                _AM.source_type == EntityType.VAT_TRANSFER_OUT.value,
                 _AM.source_id == period_hash(cmd.period, "vat_xfer"),
                 _AM.is_reversal == False,
             ).first()
@@ -549,7 +549,7 @@ def _cascade_fix(db: Session, account_id: int, period: str) -> dict:
     ledger_id = get_or_create_ledger_id(db, account_id)
     income_exists = db.query(AccountMove).filter(
         AccountMove.ledger_id == ledger_id,
-        AccountMove.source_model.in_([EntityType.TAX_INCOME.value, EntityType.TAX_INCOME_REVERSAL.value]),
+        AccountMove.source_type.in_([EntityType.TAX_INCOME.value, EntityType.TAX_INCOME_REVERSAL.value]),
         AccountMove.date_l1 >= period_start.date(),
         AccountMove.date_l1 <= close_dt.date(),
     ).first()
@@ -589,7 +589,7 @@ def _cascade_fix(db: Session, account_id: int, period: str) -> dict:
     # ── 第 2 步：重跑 period_close（将调整后的 6701 余额结转到 4103）──
     close_exists = db.query(AccountMove).filter(
         AccountMove.ledger_id == ledger_id,
-        AccountMove.source_model == EntityType.PERIOD_CLOSE.value,
+        AccountMove.source_type == EntityType.PERIOD_CLOSE.value,
         AccountMove.date_l1 >= period_start.date(),
         AccountMove.date_l1 <= close_dt.date(),
     ).first()

@@ -334,7 +334,7 @@ class TestCOGS一致:
         close_lines = db.query(AccountMoveLine).join(
             AccountMove, AccountMoveLine.move_id == AccountMove.id).join(
             LedgerAccount, AccountMoveLine.ledger_account_id == LedgerAccount.id).filter(
-            AccountMove.source_model == "period_close",
+            AccountMove.source_type == "period_close",
             LedgerAccount.code == "6401").count()
         assert close_lines > 0, "月结应产生结转 6401 的分录，否则本用例没有压力"
         assert _report_cogs(db, datetime(2026, 1, 1), datetime(2026, 3, 31, 23, 59, 59)) \

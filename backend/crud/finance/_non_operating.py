@@ -41,7 +41,7 @@ class NonOperatingLine:
     move_date: date | datetime | None
     code: str
     amount: Decimal
-    source_model: str
+    source_type: str
     source_id: int | None
     is_reversal: bool
     reversed_entry_id: int | None
@@ -115,7 +115,7 @@ def classify_non_operating_expense(
         AccountMove.id.label("move_id"),
         AccountMove.name.label("move_name"),
         AccountMove.date_l1,
-        AccountMove.source_model,
+        AccountMove.source_type,
         AccountMove.source_id,
         AccountMove.is_reversal,
         AccountMove.reversed_entry_id,
@@ -131,12 +131,12 @@ def classify_non_operating_expense(
         LedgerAccount.code.in_((NON_OPERATING_EXPENSES, TAX_LATE_FEE_EXPENSE)),
         AccountMove.date_l1 >= start,
         AccountMove.date_l1 <= end,
-        or_(AccountMove.source_model.is_(None),
-            ~AccountMove.source_model.in_(PNL_CLOSE_MODELS)),
+        or_(AccountMove.source_type.is_(None),
+            ~AccountMove.source_type.in_(PNL_CLOSE_MODELS)),
     ).order_by(AccountMove.date_l1, AccountMove.id, AccountMoveLine.id).all()
 
     advance_ids = sorted({row.source_id for row in rows
-                          if (row.source_model or "") == EntityType.PERSONAL_ADVANCE.value and row.source_id})
+                          if (row.source_type or "") == EntityType.PERSONAL_ADVANCE.value and row.source_id})
     advances = {}
     if advance_ids:
         advances = {
@@ -149,9 +149,9 @@ def classify_non_operating_expense(
 
     lines = []
     for row in rows:
-        source_model = (row.source_model or "").strip()
-        advance = advances.get(row.source_id) if source_model == EntityType.PERSONAL_ADVANCE.value else None
-        classification, reason = _classify(row.code, source_model, advance)
+        source_type = (row.source_type or "").strip()
+        advance = advances.get(row.source_id) if source_type == EntityType.PERSONAL_ADVANCE.value else None
+        classification, reason = _classify(row.code, source_type, advance)
         lines.append(NonOperatingLine(
             aml_id=row.aml_id,
             move_id=row.move_id,
@@ -159,7 +159,7 @@ def classify_non_operating_expense(
             move_date=row.date_l1,
             code=row.code,
             amount=(_d(row.debit_l2) - _d(row.credit_l2)).quantize(Q2),
-            source_model=source_model,
+            source_type=source_type,
             source_id=row.source_id,
             is_reversal=bool(row.is_reversal),
             reversed_entry_id=row.reversed_entry_id,
@@ -174,11 +174,11 @@ def classify_non_operating_expense(
     return NonOperatingClassification(lines)
 
 
-def _classify(code: str, source_model: str, advance) -> tuple[str, str]:
+def _classify(code: str, source_type: str, advance) -> tuple[str, str]:
     if code == TAX_LATE_FEE_EXPENSE:
-        if source_model == "tax_late_fee":
+        if source_type == "tax_late_fee":
             return CLASSIFIED_LATE_FEE, "专用税收滞纳金业务来源"
-        if source_model != EntityType.PERSONAL_ADVANCE.value:
+        if source_type != EntityType.PERSONAL_ADVANCE.value:
             return UNCLASSIFIED, "6711 不是个人垫付税收滞纳金来源"
         if advance is None:
             return UNCLASSIFIED, "个人垫付来源找不到对应垫付单"
@@ -188,8 +188,8 @@ def _classify(code: str, source_model: str, advance) -> tuple[str, str]:
             return UNCLASSIFIED, "垫付单未明确税收滞纳金业务性质"
         return CLASSIFIED_LATE_FEE, "垫付单已明确税收滞纳金业务性质"
     if code == NON_OPERATING_EXPENSES:
-        if source_model in KNOWN_OTHER_SOURCES:
-            return KNOWN_OTHER, f"已知非滞纳金来源：{source_model}"
+        if source_type in KNOWN_OTHER_SOURCES:
+            return KNOWN_OTHER, f"已知非滞纳金来源：{source_type}"
         return UNCLASSIFIED, "6701 来源不能排除税收滞纳金"
     return UNCLASSIFIED, f"未知科目：{code}"
 
@@ -202,7 +202,7 @@ def serialize_lines(lines: Iterable[NonOperatingLine]) -> list[dict]:
         "date": str(line.move_date)[:10] if line.move_date else None,
         "code": line.code,
         "amount": str(line.amount.quantize(Q2)),
-        "source_model": line.source_model,
+        "source_model": line.source_type,
         "source_id": line.source_id,
         "is_reversal": line.is_reversal,
         "reversed_entry_id": line.reversed_entry_id,

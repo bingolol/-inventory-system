@@ -371,8 +371,8 @@ class StockMove(Base):
     quantity_l1 = Column(Numeric(12, 0), nullable=False, comment="[L1-外部] 入库为正，出库为负(值来自源单据)", info={"source":"external"})
     unit_cost_l2 = Column(Numeric(14, 6), default=Decimal('0'), comment="[L2-计算] 移动加权平均单价", info={"source":"engine"})
     total_cost_l2 = Column(Numeric(14, 2), default=Decimal('0'), comment="[L2-计算] 行总金额", info={"source":"engine"})
-    source_type = Column(String(50), nullable=False, comment="来源类型: purchase_order/sale_order/adjustment/reversal")
-    source_id = Column(Integer, nullable=False, comment="来源单据ID")
+    source_type = Column(String(30), nullable=False, comment="来源单据类型（EntityType 成员值）: purchase_order/sale_order/inventory_adjustment/reversal/project_issue")
+    source_id = Column(Integer, nullable=False, comment="来源单据ID（与 source_type 成对）")
     ref_source_id = Column(Integer, nullable=True, index=True, comment="原始单据ID（部分退货时记录原销售/采购单ID，用于关联）")
     move_date_l1 = Column(DateTime, nullable=True, comment="[L1-外部] 业务日期（取自源单据）", info={"source":"external"})
     created_at = Column(DateTime, default=datetime.now, comment="创建时间")
@@ -475,7 +475,9 @@ class Invoice(Base):
     certification_status_l3 = Column(String(20), nullable=False, default=CertificationStatus.N_A, comment="[L3-政策] 认证状态: pending / certified / n_a", info={"source":"policy"})
     certification_date_l3 = Column(DateTime, nullable=True, comment="[L3-政策] 认证日期", info={"source":"policy"})
     related_order_id = Column(Integer, nullable=True, comment="关联订单ID")
-    related_order_type = Column(String(20), nullable=True, comment="关联订单类型: sale_order/purchase_order/expense/fixed_asset")
+    # 「关联单据」不是「来源单据」：发票可以先于业务单存在，红字的真来源另有
+    # related_original_invoice_id，所以本列不并入来源引用形状（#203 第 11 条的排除项）。
+    related_order_type = Column(String(20), nullable=True, comment="关联订单类型（非来源引用）: sale_order/purchase_order/expense/fixed_asset")
     related_original_invoice_id = Column(Integer, nullable=True, comment="红字发票关联的原发票ID")
     is_normal_invoice = Column(Boolean, default=True, nullable=False, comment="真=普通发票，假=红冲发票")
     change_type_l1 = Column(String(20), nullable=False, default="normal", info={"source": "external"}, comment="[L1-外部] 变更类型: normal/correction/return/allowance")
@@ -645,8 +647,8 @@ class CashFlowTransaction(Base):
     cash_flow_item_code_l2 = Column(String(10), nullable=True, comment="[L2-计算] 现金流量表项目代码: CF01~CF19", info={"source":"engine"})
     description = Column(Text, default="", comment="描述")
     transaction_date_l1 = Column(DateTime, nullable=False, comment="[L1-外部] 交易日期", info={"source":"external"})
-    related_entity_type = Column(String(20), nullable=True, comment="关联实体类型: sale/purchase/expense/other")
-    related_entity_id = Column(Integer, nullable=True, comment="关联实体ID")
+    source_type = Column(String(30), nullable=True, comment="来源单据类型（EntityType 成员值: payment/receipt/...）；对外字段名仍为 related_entity_type")
+    source_id = Column(Integer, nullable=True, comment="来源单据ID（与 source_type 成对）")
     is_reversed = Column(Boolean, default=False, comment="是否已被冲红")
     reversed_at = Column(DateTime, nullable=True, comment="冲红时间")
     created_at = Column(DateTime, default=datetime.now)
@@ -688,8 +690,8 @@ class BankTransaction(Base):
     reference_no = Column(String(100), default="", comment="银行流水号")
     flow_category_l2 = Column(String(20), nullable=False, default=FlowCategory.OPERATING, comment="[L2-计算] 现金流量分类: operating/investing/financing", info={"source":"engine"})
     cash_flow_item_code_l2 = Column(String(10), nullable=True, comment="[L2-计算] 现金流量表项目代码: CF01~CF19", info={"source":"engine"})
-    related_entity_type = Column(String(20), nullable=True, comment="关联实体类型: payment/receipt")
-    related_entity_id = Column(Integer, nullable=True, comment="关联实体ID")
+    source_type = Column(String(30), nullable=True, comment="来源单据类型（EntityType 成员值: payment/receipt/...）；对外字段名仍为 related_entity_type")
+    source_id = Column(Integer, nullable=True, comment="来源单据ID（与 source_type 成对）")
     created_at = Column(DateTime, default=datetime.now)
 
     account = relationship("Account", backref="bank_transactions")
@@ -709,8 +711,8 @@ class Payment(Base):
     id = Column(Integer, primary_key=True, index=True)
     account_id = Column(Integer, ForeignKey("accounts.id"), nullable=False, index=True, comment="所属账本")
     payment_type = Column(String(20), nullable=False, comment="付款类型: expense/purchase/salary/tax(缴税清负债)")
-    related_entity_type = Column(String(20), nullable=False, comment="关联实体类型: expense/purchase_order")
-    related_entity_id = Column(Integer, nullable=False, comment="关联实体ID")
+    source_type = Column(String(30), nullable=False, comment="来源单据类型（EntityType 成员值: expense/purchase_order/fixed_asset/...）；对外字段名仍为 related_entity_type")
+    source_id = Column(Integer, nullable=False, comment="来源单据ID（与 source_type 成对）")
     amount_l1 = Column(Numeric(12, 2), nullable=False, comment="[L1-外部] 付款金额(工资场景为实发金额)", info={"source":"external"})
     withholding_tax_amount_l1 = Column(Numeric(12, 2), nullable=False, default=Decimal("0"),
         comment="[L1-外部] 代扣个人所得税(工资场景,非工资为0)",
@@ -740,8 +742,8 @@ class Receipt(Base):
     id = Column(Integer, primary_key=True, index=True)
     account_id = Column(Integer, ForeignKey("accounts.id"), nullable=False, index=True, comment="所属账本")
     receipt_type = Column(String(20), nullable=False, comment="收款类型: sale")
-    related_entity_type = Column(String(20), nullable=False, comment="关联实体类型: sale_order")
-    related_entity_id = Column(Integer, nullable=False, comment="关联实体ID")
+    source_type = Column(String(30), nullable=False, comment="来源单据类型（EntityType 成员值: sale_order）；对外字段名仍为 related_entity_type")
+    source_id = Column(Integer, nullable=False, comment="来源单据ID（与 source_type 成对）")
     amount_l1 = Column(Numeric(12, 2), nullable=False, comment="[L1-外部] 收款金额", info={"source":"external"})
     receipt_method = Column(String(20), nullable=False, default="company", comment="收款方式: company/private_advance")
     receipt_date_l1 = Column(DateTime, nullable=False, comment="[L1-外部] 收款日期", info={"source":"external"})
@@ -781,8 +783,11 @@ class PersonalAdvance(Base):
     # 借方科目编码：默认 6601 管理费用，可选 1405 库存商品 / 1601 固定资产 / 6602 销售费用 等
     # 由 PERSONAL_ADVANCE_DEBIT_ACCOUNTS 白名单校验（enums.py 单一真相源）
     debit_account_code = Column(String(20), nullable=False, default=ADMINISTRATIVE_EXPENSES, comment="借方科目编码")
-    settled_entity_type = Column(String(30), nullable=True, comment="代付的原业务类型；6711 税收滞纳金固定为 tax_late_fee")
-    settled_entity_id = Column(Integer, nullable=True, comment="代付的原业务编号")
+    # 「已结清对象」不是来源引用：6711 税收滞纳金没有对应单据，标识允许为空，
+    # 且取值 tax_late_fee 不是 EntityType 成员——与 SourceRef「标识非空且查得回原表」
+    # 冲突，所以不并入 #211 的统一形状。
+    settled_entity_type = Column(String(30), nullable=True, comment="代付的原业务类型（非来源引用）；6711 税收滞纳金固定为 tax_late_fee")
+    settled_entity_id = Column(Integer, nullable=True, comment="代付的原业务编号（无单据时为空）")
 
     description = Column(String(500), default="", comment="用途说明；6711 税收滞纳金必填属期/缴款书号/事由")
     image_url = Column(String(500), default="", comment="附件图片URL")
@@ -879,7 +884,7 @@ class ProjectCostEntry(Base):
     entry_type = Column(String(30), nullable=False,
                         comment="归集行类型: issue_materials/outsource_services/labor（真相源 enums.ProjectCostEntryType）")
     amount_l1 = Column(Numeric(12, 2), nullable=False, comment="[L1-外部] 归集金额（领用取移动加权，禁手写推导）", info={"source": "external"})
-    source_type = Column(String(50), nullable=True, comment="来源实体类型（EntityType 成员值；sale_order 流水禁止引用）")
+    source_type = Column(String(30), nullable=True, comment="来源实体类型（EntityType 成员值；sale_order 流水禁止引用）")
     source_id = Column(Integer, nullable=True, index=True, comment="来源单据ID（与 source_type 成对）")
     voucher_ref = Column(Integer, ForeignKey("account_moves.id"), nullable=True, comment="关联过账凭证 account_moves.id")
     notes = Column(Text, default="", comment="备注")

@@ -64,8 +64,8 @@ class TestDeleteAccountValidation:
         payment = Payment(
             account_id=account.id,
             payment_type="expense",
-            related_entity_type="expense",
-            related_entity_id=1,
+            source_type="expense",
+            source_id=1,
             amount_l1=Decimal("100"),
             payment_method="company",
             payment_date_l1=datetime.now(),

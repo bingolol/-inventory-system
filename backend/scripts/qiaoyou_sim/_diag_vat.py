@@ -6,7 +6,7 @@ c = conn.cursor()
 
 print("=== 222101 (一般纳税人销项) 分录 ===")
 c.execute("""
-SELECT am.date_l1, am.source_model, la.code, aml.debit_l2, aml.credit_l2
+SELECT am.date_l1, am.source_type, la.code, aml.debit_l2, aml.credit_l2
 FROM account_moves am
 JOIN account_move_lines aml ON aml.move_id = am.id
 JOIN ledger_accounts la ON aml.ledger_account_id = la.id
@@ -18,7 +18,7 @@ for r in c.fetchall():
 
 print("\n=== 6001 主营业务收入（6月销售） ===")
 c.execute("""
-SELECT am.date_l1, am.source_model, la.code, aml.debit_l2, aml.credit_l2
+SELECT am.date_l1, am.source_type, la.code, aml.debit_l2, aml.credit_l2
 FROM account_moves am
 JOIN account_move_lines aml ON aml.move_id = am.id
 JOIN ledger_accounts la ON aml.ledger_account_id = la.id
@@ -30,7 +30,7 @@ for r in c.fetchall():
 
 print("\n=== 6月所有凭证 ===")
 c.execute("""
-SELECT am.date_l1, am.source_model, am.source_id
+SELECT am.date_l1, am.source_type, am.source_id
 FROM account_moves am
 WHERE am.date_l1 LIKE '2026-06%'
 ORDER BY am.date_l1, am.id

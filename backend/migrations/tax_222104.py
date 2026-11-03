@@ -91,7 +91,7 @@ def apply_222104_migration(db, ledger_id: int, urban: Decimal = Decimal("0"),
     source_id = period_hash(str(ledger_id), "tax_222104_migration")
     existing = db.query(AccountMove).filter(
         AccountMove.ledger_id == ledger_id,
-        AccountMove.source_model == SOURCE_MODEL,
+        AccountMove.source_type == SOURCE_MODEL,
         AccountMove.source_id == source_id,
     ).first()
     if existing:
@@ -111,7 +111,7 @@ def apply_222104_migration(db, ledger_id: int, urban: Decimal = Decimal("0"),
         move_type="manual",
         date_l1=move_date or date.today(),
         state="posted",
-        source_model=SOURCE_MODEL,
+        source_type=SOURCE_MODEL,
         source_id=source_id,
         amount_total_l2=balance,
     )

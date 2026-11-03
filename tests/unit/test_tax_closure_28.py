@@ -108,7 +108,7 @@ def _tax_payment(db, amount, tax_type, tax_period, payment_date=None):
 
 def _payment_lines(db, payment_id):
     move = db.query(AccountMove).filter(
-        AccountMove.source_model == "payment", AccountMove.source_id == payment_id,
+        AccountMove.source_type == "payment", AccountMove.source_id == payment_id,
     ).one()
     rows = db.query(AccountMoveLine, LedgerAccount).join(
         LedgerAccount, AccountMoveLine.ledger_account_id == LedgerAccount.id,
@@ -469,7 +469,7 @@ class TestSurchargeDeclarationPosting:
         ), db)
 
         move = db.query(AccountMove).filter(
-            AccountMove.source_model == "tax_surcharge",
+            AccountMove.source_type == "tax_surcharge",
             AccountMove.is_reversal == False,
         ).one()
         rows = db.query(AccountMoveLine, LedgerAccount).join(
@@ -633,7 +633,7 @@ class TestRemove222104AndExpenseMap:
             ),
         ), db)
         move = db.query(AccountMove).filter(
-            AccountMove.source_model == "expense", AccountMove.source_id == result["entity_id"],
+            AccountMove.source_type == "expense", AccountMove.source_id == result["entity_id"],
         ).one()
         debit_codes = [la.code for line, la in db.query(AccountMoveLine, LedgerAccount).join(
             LedgerAccount, AccountMoveLine.ledger_account_id == LedgerAccount.id,

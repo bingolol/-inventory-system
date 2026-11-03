@@ -157,11 +157,11 @@ def _sql_ledger_query(db, ledger, codes: List[str], bucket: Bucket,
 
     # source_model 过滤
     if source_mode == "include":
-        q = q.filter(AccountMove.source_model.in_(_INTERNAL_TRANSFER_MODELS))
+        q = q.filter(AccountMove.source_type.in_(_INTERNAL_TRANSFER_MODELS))
     elif source_mode == "exclude":
         exclude_set = _BUCKET_EXCLUDE.get(bucket, frozenset())
         if exclude_set:
-            q = q.filter(~AccountMove.source_model.in_(exclude_set))
+            q = q.filter(~AccountMove.source_type.in_(exclude_set))
     # "all" 不过滤
 
     row = q.one()

@@ -140,6 +140,6 @@ class FixedAssetEngine(BaseAssetEngine):
                 transaction_date=disposal_date,
                 description=f"固定资产处置款: {asset.name}",
                 flow_category="investing",
-                related_entity_type="fixed_asset_disposal",
-                related_entity_id=asset_id,
+                source_type="fixed_asset_disposal",
+                source_id=asset_id,
             )

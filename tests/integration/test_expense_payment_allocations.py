@@ -61,13 +61,13 @@ def _expense(client, expense_id):
     return next(row for row in response.json()["items"] if row["id"] == expense_id)
 
 
-def _move_lines(db, source_model, source_id):
+def _move_lines(db, source_type, source_id):
     move = db.query(AccountMove).filter(
-        AccountMove.source_model == source_model,
+        AccountMove.source_type == source_type,
         AccountMove.source_id == source_id,
         AccountMove.is_reversal == False,
     ).order_by(AccountMove.id.desc()).first()
-    assert move is not None, f"缺少 {source_model} #{source_id} 的凭证"
+    assert move is not None, f"缺少 {source_type} #{source_id} 的凭证"
     rows = db.query(AccountMoveLine, LedgerAccount).join(
         LedgerAccount, AccountMoveLine.ledger_account_id == LedgerAccount.id,
     ).filter(AccountMoveLine.move_id == move.id).all()
@@ -128,7 +128,7 @@ def test_quarterly_rent_personal_advance_settles_each_month(client, db):
     assert [(row["expense_id"], Decimal(str(row["amount"]))) for row in returned] == [
         (eid, Decimal("1300.00")) for eid in expense_ids]
     assert db.query(AccountMove).filter(
-        AccountMove.source_model == "payment",
+        AccountMove.source_type == "payment",
         AccountMove.source_id == payment_id,
         AccountMove.is_reversal == False,
     ).count() == 1

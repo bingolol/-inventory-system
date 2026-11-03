@@ -84,7 +84,7 @@ def _net_credit(db, ledger_id, code):
 def _exemption_amount(db, ledger_id):
     move = db.query(AccountMove).filter(
         AccountMove.ledger_id == ledger_id,
-        AccountMove.source_model == "vat_exemption",
+        AccountMove.source_type == "vat_exemption",
         AccountMove.is_reversal == False,
     ).first()
     if not move:

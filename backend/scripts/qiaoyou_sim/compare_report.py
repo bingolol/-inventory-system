@@ -119,7 +119,7 @@ def get_system_values(db, account_id: int, period: str):
 
     # 所得税 delta：222105 期间发生额（贷方计提 - 借方冲回）
     # 用 pnl_lp 排除 period_close/year_close，但保留 tax_income/tax_income_reversal
-    # （所得税计提通过 source_model=tax_income 写入 222105 贷方）
+    # （所得税计提通过 source_type=tax_income 写入 222105 贷方）
     inc_d, inc_c = pnl_lp(db, ledger, INCOME_TAX_PAYABLE, period_start, close_dt)
     income_tax_delta = inc_c - inc_d
 

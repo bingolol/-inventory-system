@@ -96,7 +96,7 @@ def _posted_vat_transfer(db):
     ).join(
         LedgerAccount, AccountMoveLine.ledger_account_id == LedgerAccount.id,
     ).filter(
-        AccountMove.source_model == "vat_transfer_out",
+        AccountMove.source_type == "vat_transfer_out",
         AccountMove.is_reversal == False,  # noqa: E712
         LedgerAccount.code == "222106",
     ).first()
@@ -125,7 +125,7 @@ class TestJuneAccrualIsIdempotent:
         TaxAccrualEngine(db).execute(1, "2026-06")
 
         moves = db.query(AccountMove).filter(
-            AccountMove.source_model == "vat_transfer_out",
+            AccountMove.source_type == "vat_transfer_out",
             AccountMove.is_reversal == False,  # noqa: E712
         ).all()
         assert len(moves) == 1

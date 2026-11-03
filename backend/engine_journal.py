@@ -162,7 +162,7 @@ class JournalEngine:
             move_type=move_type,
             date_l1=move_date,
             state="posted",
-            source_model=source.get("source_model"),
+            source_type=source.get("source_model"),
             source_id=source.get("source_id"),
             amount_total_l2=sum(Decimal(str(l["debit"])) for l in lines),
             is_reversal=source.get("is_reversal", False),

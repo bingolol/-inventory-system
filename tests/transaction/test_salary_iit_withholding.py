@@ -366,7 +366,7 @@ class TestSalaryIITJournalEntries:
         with unit_of_work(db):
             payment = Payment(
                 account_id=1, payment_type="salary",
-                related_entity_type="expense", related_entity_id=expense.id,
+                source_type="expense", source_id=expense.id,
                 amount_l1=Decimal("25000"),
                 withholding_tax_amount_l1=Decimal("5000"),
                 payment_method="company",
@@ -398,7 +398,7 @@ class TestSalaryIITJournalEntries:
         # 3. 验证凭证行
         # 查付款凭证的行
         move = db.query(AccountMove).filter(
-            AccountMove.source_model == "payment",
+            AccountMove.source_type == "payment",
             AccountMove.source_id == payment.id,
             AccountMove.is_reversal == False,
         ).first()
@@ -473,7 +473,7 @@ class TestSalaryIITReversal:
         with unit_of_work(db):
             payment = Payment(
                 account_id=1, payment_type="salary",
-                related_entity_type="expense", related_entity_id=expense.id,
+                source_type="expense", source_id=expense.id,
                 amount_l1=Decimal("16000"),
                 withholding_tax_amount_l1=Decimal("4000"),
                 payment_method="company",
@@ -500,7 +500,7 @@ class TestSalaryIITReversal:
 
         # 3. 验证冲红凭证有 222108 借方 4000
         rev_move = db.query(AccountMove).filter(
-            AccountMove.source_model == "payment",
+            AccountMove.source_type == "payment",
             AccountMove.source_id == payment.id,
             AccountMove.is_reversal == True,
         ).first()

@@ -88,7 +88,7 @@ class PeriodCloseEngine:
         if not force:
             existing = self.db.query(AccountMove).filter(
                 AccountMove.ledger_id == ledger.id,
-                AccountMove.source_model == EntityType.PERIOD_CLOSE.value,
+                AccountMove.source_type == EntityType.PERIOD_CLOSE.value,
                 AccountMove.date_l1 >= period_start,
                 AccountMove.date_l1 <= close_dt,
             ).first()

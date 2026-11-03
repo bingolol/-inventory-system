@@ -79,7 +79,7 @@ def test_purchase_voucher_credits_2241_with_advancer_and_business_date(client, d
     _create_advance_purchase(client, product, invoice_no="FICT-PURCHASE-VOUCHER")
     purchase = client.get("/api/purchases", headers=H).json()["items"][0]
     move = db.query(AccountMove).filter(
-        AccountMove.source_model == "purchase_order",
+        AccountMove.source_type == "purchase_order",
         AccountMove.source_id == purchase["id"],
         AccountMove.is_reversal == False,
     ).order_by(AccountMove.id.desc()).first()
@@ -288,7 +288,7 @@ def test_intake_company_purchase_cancel_cascades_2202_advance(client, db):
     assert advance["debit_account_code"] == "2202"
     assert advance["is_reversed"] is False
     advance_move = db.query(AccountMove).filter(
-        AccountMove.source_model == "personal_advance",
+        AccountMove.source_type == "personal_advance",
         AccountMove.source_id == advance_id,
         AccountMove.is_reversal == False,
     ).first()
@@ -301,7 +301,7 @@ def test_intake_company_purchase_cancel_cascades_2202_advance(client, db):
     assert row["is_reversed"] is True
     db.expire_all()
     assert db.query(AccountMove).filter(
-        AccountMove.source_model == "personal_advance",
+        AccountMove.source_type == "personal_advance",
         AccountMove.source_id == advance_id,
         AccountMove.is_reversal == True,
     ).first() is not None, "垫付凭证未被红冲，2241 会悬挂"

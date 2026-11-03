@@ -143,10 +143,10 @@ def _group_components(db: Session, ids: list[int], side: str, group_by_source: b
     for line, move, account in _aml_rows(db, ids):
         debit, credit = _d(line.debit_l2), _d(line.credit_l2)
         amount = (debit - credit) if side == 'debit' else (credit - debit)
-        key = (account.code, account.name, move.source_model if group_by_source else '')
+        key = (account.code, account.name, move.source_type if group_by_source else '')
         label = account.name
-        if group_by_source and move.source_model:
-            label = f'{account.name}（{move.source_model}）'
+        if group_by_source and move.source_type:
+            label = f'{account.name}（{move.source_type}）'
         group = groups.setdefault(key, {'label': label, 'account_code': account.code,
                                         'amount': Decimal('0'), 'sources': [], 'dates': []})
         group['amount'] += amount
@@ -410,7 +410,7 @@ def _expense_detail_amounts(db: Session, sn: LedgerSnapshot, codes, categories,
         _debit, _credit, ids = sn.trace_pnl_dc(code, start, end)
         rows = _aml_rows(db, ids)
         source_ids = {move.source_id for _line, move, _account in rows
-                      if move.source_model == EntityType.EXPENSE.value and move.source_id}
+                      if move.source_type == EntityType.EXPENSE.value and move.source_id}
         if not source_ids:
             continue
         expenses = db.query(models.Expense).filter(
@@ -419,7 +419,7 @@ def _expense_detail_amounts(db: Session, sn: LedgerSnapshot, codes, categories,
         ).all()
         by_id = {expense.id: expense.category for expense in expenses}
         for line, move, _account in rows:
-            if move.source_model != EntityType.EXPENSE.value or by_id.get(move.source_id) not in categories:
+            if move.source_type != EntityType.EXPENSE.value or by_id.get(move.source_id) not in categories:
                 continue
             amount = _signed_by_side(line, 'debit')
             if amount:
@@ -454,7 +454,7 @@ def _bank_interest_move_ids(db: Session, move_ids: list[int]) -> set[int]:
             models.BankTransaction, models.BankTransaction.id == AccountMove.source_id,
         ).filter(
             AccountMove.id.in_(origin_ids),
-            AccountMove.source_model == EntityType.BANK_ENTRY.value,
+            AccountMove.source_type == EntityType.BANK_ENTRY.value,
             models.BankTransaction.transaction_type == 'inflow',
         ).all()
     }
@@ -855,8 +855,8 @@ def _components_tax_late_fee(db: Session, sn: LedgerSnapshot, start, end) -> lis
             key = ('advance', line.advance_id)
             label = f'个人垫付 {line.advance_no}（{line.advancer_name}）'
         elif line.classification == CLASSIFIED_LATE_FEE:
-            key = ('source', line.source_model, line.source_id)
-            label = f'凭证来源 {line.source_model}'
+            key = ('source', line.source_type, line.source_id)
+            label = f'凭证来源 {line.source_type}'
         else:
             key = ('unclassified',)
             label = '税收滞纳金来源待确认'

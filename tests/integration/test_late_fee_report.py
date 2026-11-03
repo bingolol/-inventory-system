@@ -9,12 +9,12 @@ from models_finance import AccountMove, AccountMoveLine, Ledger, LedgerAccount
 HEADERS = make_headers(operator="user", account_id=get_account_id())
 
 
-def _manual_move(db, lines, move_date=date(2026, 6, 26), source_model=None,
+def _manual_move(db, lines, move_date=date(2026, 6, 26), source_type=None,
                  is_reversal=False, reversed_entry_id=None):
     account = db.query(models.Account).filter(models.Account.id == get_account_id()).one()
     ledger = db.query(Ledger).filter(Ledger.code == account.code).one()
     move = AccountMove(ledger_id=ledger.id, name="手工测试凭证", move_type="manual",
-                       date_l1=move_date, state="posted", source_model=source_model,
+                       date_l1=move_date, state="posted", source_type=source_type,
                        is_reversal=is_reversal, reversed_entry_id=reversed_entry_id)
     db.add(move)
     db.flush()
@@ -136,7 +136,7 @@ def test_6711_requires_explicit_tax_late_fee_nature(client):
 
 def test_unclassified_6701_voucher_keeps_line_29_pending(client, db):
     _manual_move(db, [("6701", "3.98", "0"), ("2241", "0", "3.98")],
-                 move_date=date(2026, 6, 26), source_model=None)
+                 move_date=date(2026, 6, 26), source_type=None)
 
     report = _report(client)
     row24 = _row(report, "income_statement", 24)
@@ -150,9 +150,9 @@ def test_unclassified_6701_voucher_keeps_line_29_pending(client, db):
 
 def test_unclassified_net_zero_still_keeps_line_29_pending(client, db):
     original = _manual_move(db, [("6711", "3.98", "0"), ("2241", "0", "3.98")],
-                            move_date=date(2026, 6, 26), source_model=None)
+                            move_date=date(2026, 6, 26), source_type=None)
     _manual_move(db, [("6711", "0", "3.98"), ("2241", "3.98", "0")],
-                 move_date=date(2026, 6, 26), source_model=None,
+                 move_date=date(2026, 6, 26), source_type=None,
                  is_reversal=True, reversed_entry_id=original.id)
 
     report = _report(client)

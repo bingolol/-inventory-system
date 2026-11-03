@@ -2,7 +2,7 @@
 
 场景来自真实业务：显示器 600 元无票采购，暂估启用 2026-04-30，
 实际个人支付 2026-04-04（早于启用日），随后通过正式付款接口登记个人垫付。
-直接路由凭证 source_model=fixed_asset，与采购/收件路径的
+直接路由凭证 source_type=fixed_asset，与采购/收件路径的
 fixed_asset_purchase 并存，应付定位与核销必须兼容两种来源。
 """
 from decimal import Decimal
@@ -62,13 +62,13 @@ def _balance_sheet(client, date):
     return response.json()
 
 
-def _source_lines(db, source_model, source_id):
+def _source_lines(db, source_type, source_id):
     return db.query(AccountMoveLine, LedgerAccount).join(
         AccountMove, AccountMove.id == AccountMoveLine.move_id,
     ).join(
         LedgerAccount, LedgerAccount.id == AccountMoveLine.ledger_account_id,
     ).filter(
-        AccountMove.source_model == source_model,
+        AccountMove.source_type == source_type,
         AccountMove.source_id == source_id,
         AccountMove.is_reversal == False,
     ).all()
@@ -155,7 +155,7 @@ def test_private_advance_asset_creates_advance_detail(client, db):
 
     # 明细不单独过账：2241 负债由资产凭证承载，防止重复挂账
     own_moves = db.query(AccountMove).filter(
-        AccountMove.source_model == "personal_advance",
+        AccountMove.source_type == "personal_advance",
         AccountMove.source_id == detail.id,
     ).all()
     assert own_moves == []

@@ -54,7 +54,7 @@ def cf_test_db():
         transaction_type="inflow", amount_l2=Decimal("11300"),
         transaction_date_l1=datetime(2025, 3, 15),
         balance_after_l4=Decimal("11300"),
-        related_entity_type="sale_order", related_entity_id=1,
+        source_type="sale_order", source_id=1,
         description="销售收款",
     )
     # 费用支付（CF06 = 支付其他经营现金）
@@ -63,7 +63,7 @@ def cf_test_db():
         transaction_type="outflow", amount_l2=Decimal("2000"),
         transaction_date_l1=datetime(2025, 3, 20),
         balance_after_l4=Decimal("9300"),
-        related_entity_type="expense", related_entity_id=1,
+        source_type="expense", source_id=1,
         description="支付办公费",
     )
     db.add_all([tx1, tx2])

@@ -53,8 +53,8 @@ def received_amount(db, account_id: int, sale_order_id: int) -> Decimal:
     """净收款额：该销售单全部收款记录合计（含红冲负数行）。"""
     booked = db.query(func.coalesce(func.sum(models.Receipt.amount_l1), 0)).filter(
         models.Receipt.account_id == account_id,
-        models.Receipt.related_entity_type == SALE_ORDER,
-        models.Receipt.related_entity_id == sale_order_id,
+        models.Receipt.source_type == SALE_ORDER,
+        models.Receipt.source_id == sale_order_id,
     ).scalar()
     return to_decimal(booked).quantize(Q2)
 

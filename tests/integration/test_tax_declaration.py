@@ -401,8 +401,8 @@ def _vat_snapshot(db, period, taxpayer_type, start, end, payable):
 
 def _tax_payment(db, amount, tax_type, tax_period, day=datetime(2026, 7, 10)):
     db.add(models.Payment(
-        account_id=1, payment_type="tax", related_entity_type="tax_payable",
-        related_entity_id=0, amount_l1=amount, payment_date_l1=day,
+        account_id=1, payment_type="tax", source_type="tax_payable",
+        source_id=0, amount_l1=amount, payment_date_l1=day,
         tax_type=tax_type, tax_period=tax_period,
     ))
     db.commit()
@@ -851,7 +851,7 @@ class TestSurchargeDeclaredAtEvidence:
         vat_row = fresh_db.query(VATDeclaration).filter_by(
             account_id=1, period="2026-Q2").one()
         moves = fresh_db.query(AccountMove).filter(
-            AccountMove.source_model == "tax_surcharge",
+            AccountMove.source_type == "tax_surcharge",
             AccountMove.is_reversal == False,
         ).all()
         assert moves, "附加税凭证应已过账"
@@ -895,12 +895,12 @@ class TestSurchargeDeclaredAtEvidence:
         assert declared.created_at is not None
 
         reversals = fresh_db.query(AccountMove).filter(
-            AccountMove.source_model == "tax_surcharge",
+            AccountMove.source_type == "tax_surcharge",
             AccountMove.is_reversal == True,
         ).all()
         assert reversals, "金额变更应冲红旧凭证"
         latest_live = fresh_db.query(AccountMove).filter(
-            AccountMove.source_model == "tax_surcharge",
+            AccountMove.source_type == "tax_surcharge",
             AccountMove.is_reversal == False,
         ).order_by(AccountMove.id.desc()).first()
         assert Decimal(str(latest_live.amount_total_l2)) == Decimal("27.35"), \

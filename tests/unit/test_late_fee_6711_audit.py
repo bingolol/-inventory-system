@@ -12,7 +12,7 @@ def _db(tmp_path, *, include_blocker=False, include_candidate=True):
     con.executescript("""
         create table ledgers (id integer primary key, code text, name text);
         create table ledger_accounts (id integer primary key, ledger_id integer, code text, name text, is_active integer);
-        create table account_moves (id integer primary key, name text, date_l1 text, source_model text,
+        create table account_moves (id integer primary key, name text, date_l1 text, source_type text,
                                     source_id integer, is_reversal integer default 0, reversed_entry_id integer);
         create table account_move_lines (id integer primary key, move_id integer, ledger_account_id integer,
                                          debit_l2 numeric, credit_l2 numeric);

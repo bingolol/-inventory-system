@@ -35,8 +35,8 @@ class BankEngine:
         reference_no: str = "",
         flow_category: str = "operating",
         cash_flow_item_code: Optional[str] = None,
-        related_entity_type: Optional[str] = None,
-        related_entity_id: Optional[int] = None,
+        source_type: Optional[str] = None,
+        source_id: Optional[int] = None,
         allow_overdraft: bool = False,
     ) -> BankTransaction:
         """银行流水唯一创建入口（含余额同步与透支校验）
@@ -53,9 +53,9 @@ class BankEngine:
             transaction_date: 业务日期
             flow_category: operating / investing / financing
             cash_flow_item_code: 现金流量表项目代码 CF01~CF19
-            related_entity_type: payment / receipt / personal_advance_repayment /
-                                 fixed_asset_disposal / reversal / bank_entry
-            related_entity_id: 关联实体 ID
+            source_type: payment / receipt / personal_advance_repayment /
+                        fixed_asset_disposal / reversal / bank_entry（对外字段名仍为 related_entity_type）
+            source_id: 来源单据 ID
             allow_overdraft: 红冲场景允许透支（跨期资金回滚可能短期负值）
 
         返回: BankTransaction（已 flush，可读 .id）
@@ -98,8 +98,8 @@ class BankEngine:
             reference_no=reference_no,
             flow_category_l2=flow_category,
             cash_flow_item_code_l2=cash_flow_item_code,
-            related_entity_type=related_entity_type,
-            related_entity_id=related_entity_id,
+            source_type=source_type,
+            source_id=source_id,
         )
         self.db.add(tx)
         self.db.flush()

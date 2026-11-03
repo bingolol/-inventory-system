@@ -66,9 +66,9 @@ def _seed(db, stock_quantity=10):
     return product, project
 
 
-def _voucher_rows(db, source_model, source_id):
+def _voucher_rows(db, source_type, source_id):
     move = db.query(AccountMove).filter_by(
-        source_model=source_model, source_id=source_id).one()
+        source_type=source_type, source_id=source_id).one()
     rows = (
         db.query(LedgerAccount.code, AccountMoveLine.debit_l2, AccountMoveLine.credit_l2)
         .join(AccountMoveLine, AccountMoveLine.ledger_account_id == LedgerAccount.id)

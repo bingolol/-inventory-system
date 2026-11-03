@@ -46,9 +46,9 @@ def _get_ledger_account(db, code):
     return db.query(LedgerAccount).filter(LedgerAccount.code == code).first()
 
 
-def _get_move_lines_by_source(db, source_model, source_id=None):
+def _get_move_lines_by_source(db, source_type, source_id=None):
     """按 source_model (+ source_id) 查凭证分录行，不传 source_id 则取最新一条"""
-    q = db.query(AccountMove).filter(AccountMove.source_model == source_model)
+    q = db.query(AccountMove).filter(AccountMove.source_type == source_type)
     if source_id is not None:
         q = q.filter(AccountMove.source_id == source_id)
     else:

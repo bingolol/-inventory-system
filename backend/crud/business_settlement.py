@@ -26,7 +26,7 @@ def payable_partner(db, account_id, entity_type, entity_id):
     account = db.get(models.Account, account_id)
     line = db.query(AccountMoveLine).join(AccountMove).join(Ledger, Ledger.id == AccountMove.ledger_id).join(
         LedgerAccount, LedgerAccount.id == AccountMoveLine.ledger_account_id).filter(
-        Ledger.code == account.code, AccountMove.source_model.in_(source_models),
+        Ledger.code == account.code, AccountMove.source_type.in_(source_models),
         AccountMove.source_id == entity_id, AccountMove.state == 'posted',
         AccountMove.is_reversal == False, LedgerAccount.code == ACCOUNTS_PAYABLE, AccountMoveLine.credit_l2 > 0).first()
     if line is None:
@@ -46,7 +46,7 @@ def fixed_asset_purchase_payable(db, account_id, asset_id):
         AccountMove, AccountMove.id == AccountMoveLine.move_id).join(
         LedgerAccount, LedgerAccount.id == AccountMoveLine.ledger_account_id).join(
         Ledger, Ledger.id == AccountMove.ledger_id).filter(
-        Ledger.code == account.code, AccountMove.source_model.in_(_FIXED_ASSET_SOURCES),
+        Ledger.code == account.code, AccountMove.source_type.in_(_FIXED_ASSET_SOURCES),
         AccountMove.source_id == asset_id, AccountMove.state == 'posted',
         LedgerAccount.code.in_((ACCOUNTS_PAYABLE, OTHER_PAYABLES))).all()
     company = private = Decimal("0")
