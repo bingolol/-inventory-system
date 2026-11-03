@@ -121,7 +121,7 @@ def reconcile_bank(
 
 
 # book_balance / adjusted_* 三个 L4 是引擎算好的展示值：出口层只把它们读进响应，
-# 不参与任何计算，所以这里的 @reads 是合法声明（作域分层见 lineage.SCOPES，#228）
+# 不参与任何计算，所以这里的 @reads 是合法声明（作域分层见 lineage.SCOPES）
 @router.get("/bank/reconciliation")
 @reads(BankReconciliation.statement_balance_l1)
 @reads(BankReconciliation.book_balance_l4)

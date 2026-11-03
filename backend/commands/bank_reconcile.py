@@ -63,7 +63,7 @@ class ReconcileBank(Command):
 @register(ReconcileBank)
 class ReconcileBankHandler(CommandHandler):
     # 回执要把引擎算好的三个 L4 展示值读出去：出口层（commands/ 的回执装配）允许
-    # 这样声明，同一个列在引擎层读仍然按 TS02/AS-08 判错（作域分层，#228）
+    # 这样声明，同一个列在引擎层读仍然按 TS02/AS-08 判错（作域分层见 lineage.SCOPES）
     @reads(BankReconciliation.statement_balance_l1)
     @reads(BankReconciliation.book_balance_l4)
     @reads(BankReconciliation.adjusted_book_l4)

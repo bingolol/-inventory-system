@@ -26,7 +26,7 @@ def _load_rules():
 def _read(path: str, tier: str, qualname: str, module: str):
     """一条真实形状的读取记录（用 lineage 的 ReadRecord，不手搓 mock）。
 
-    #228 之后判据要按 func_module 定位读方在哪一层，mock 少带一个属性就会随判据漂移。
+    判据按 func_module 定位读方的作域，mock 少带一个属性就会随判据漂移。
     """
     from lineage import FieldRef, ReadRecord
 

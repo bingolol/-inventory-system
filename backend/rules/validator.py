@@ -62,7 +62,7 @@ def _check_as08_tier_monotonic(registry) -> List[RuleViolation]:
     """AS-08: 字段层级单调(L4 禁作下游计算输入)
 
     交叉校验:遍历 registry.reads,非出口层的 reader tier=L4 即违规。
-    出口层(routers/ 与 commands/ 的回执装配)把派生值读出去展示不判(#228),
+    出口层(routers/ 与 commands/ 的回执装配)把派生值读出去展示不判,
     作域取自 lineage.SCOPES——判据里不散写目录字符串。
     """
     violations = []
@@ -125,7 +125,7 @@ def _check_as10_l4_no_read(registry) -> List[RuleViolation]:
     """AS-10: L4 字段报表禁读(与 AS-08 重叠,但聚焦报表/CRUD)
 
     AS-10 自己声明的触发场景是「报表/CRUD 函数读取 L4 字段时」,出口层(routers/
-    commands 的响应与回执装配)本就不在其中:#228 后按同一份作域表跳过出口层 reader,
+    commands 的响应与回执装配)本就不在其中:按同一份作域表跳过出口层 reader,
     免得同一个展示读取被 TS02 放行、又被这条判红。
     """
     violations = []

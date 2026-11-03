@@ -31,10 +31,10 @@ scripts/run_test_layers.py 的 QUICK_TARGETS）、pre-commit
 - 读了但没声明，TS02 因此看不见：engine_ledger.py:128/137 直接读
   LedgerAccountBalance.balance_l4（经 LedgerSnapshot.bal() 供利润表/资产负债表消费），
   0 条 @reads。今天 TS02 是 0 违规，部分原因正是「没人声明」而不是「没人读」。
-- TS02 判据（registry.py 的 validate_invariants）2026-11-03 起按**作域**分层：
+- TS02 判据（registry.py 的 validate_invariants）按**作域**分层：
   出口层（`lineage.SCOPES["export"]` = routers/ 与 commands/ 的响应/回执装配）允许
-  @reads 一个 L4 展示值，其余层读 L4 仍 ERROR。地基口径没松动——「L4 不参与计算」
-  照旧，放行的是「只是把已算好的派生值展示出去」这另一种作域（#228）。
+  @reads 一个 L4 展示值，其余层读 L4 仍 ERROR。「L4 不参与计算」口径不变，
+  出口层放行的只是「把已算好的派生值装配出去展示」这种作域。
   分层依据只有 SCOPES 这一张表，判据里不散写目录字符串；加豁免位要在表里加，
   在判据里 `if "routers" in ...` 算违规写法。
   仍然不要顺手给报表函数补 @reads——#159 落地前补声明会立刻红 12+ 处；真被 TS02
@@ -137,8 +137,8 @@ def test_破坏自检_第二个writes必须触发TS01(monkeypatch, populated_reg
 def test_破坏自检_l4字段被读必须触发TS02(monkeypatch, populated_registry):
     """接线有效性：声明一个读取 L4 派生缓存的 @reads，TS02 必须变红
 
-    这正是本票的动机——新代码把 L4 缓存当计算输入时，接线前没有任何东西会报警。
-    读方 ghost_report 不在出口层，所以这条判红与 #228 的放行不冲突；出口层那一侧
+    新代码把 L4 缓存当计算输入时，没有声明就没有任何报警。
+    读方 ghost_report 不在出口层，所以这条判红不受出口层放行影响；出口层那一侧
     由 test_出口层声明读L4展示值不判红 钉。
     """
     from lineage import TIER_L4, ReadRecord
@@ -167,7 +167,7 @@ BANK_L4_DISPLAY_COLUMNS = (
 
 
 def test_出口层声明读L4展示值不判红(populated_registry):
-    """#228 正向：出口层把 L4 派生值读出去展示是合法声明
+    """正向对照：出口层把 L4 派生值读出去展示是合法声明
 
     先钉「声明真在注册表里」：没有这一句，「没有 TS02」在声明压根没补的时候也是绿的。
     """
@@ -184,7 +184,7 @@ def test_出口层声明读L4展示值不判红(populated_registry):
 
 
 def test_破坏自检_引擎层读同一个L4列必须仍红(monkeypatch, populated_registry):
-    """#228 反向对照（票面的关键防线）：列相同、只有作域不同，必须还是 ERROR
+    """反向对照：列相同、只有作域不同，必须还是 ERROR
 
     这条是防「借出口层豁免把判据整体放宽」的：判据要是退化成「L4 读取一律放行」，
     上面的正向用例照旧绿，只有这条会绿不起来。TS02 与 AS-08 两条判据都要红。
@@ -215,7 +215,7 @@ def test_破坏自检_引擎层读同一个L4列必须仍红(monkeypatch, popula
 
 
 def test_出口层作域只有一张表且非出口层全档判红():
-    """分层依据只能是 lineage.SCOPES：判据里不许散写目录字符串（#228）
+    """分层依据只能是 lineage.SCOPES：判据里不许散写目录字符串
 
     表本身要窄：除 routers/ 与 commands/ 之外一律不算出口层。engine/policy/services/
     crud/reports/mcp_server 都要落进「判红」那一侧，取值口径也在这里钉住。

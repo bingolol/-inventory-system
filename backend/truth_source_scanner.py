@@ -10,7 +10,7 @@ tests/invariants/ 时，打包版加载它必然失败，而失败发生在 laun
 三层校验：
 1. 装饰器注册表校验（registry-based）：
    从 backend/lineage 注册表读取 @writes/@reads/@derives 声明，
-   校验层级单调、writer 唯一、禁止 L4 当下游计算输入（出口层的展示读取除外，#228）、
+   校验层级单调、writer 唯一、禁止 L4 当下游计算输入（出口层的展示读取除外）、
    禁止回写/分叉/跳层，
    以及列元数据/注释的层级真相是否只剩一份（TS06/TS07）。
    这是主校验路径，基于声明式元数据。
@@ -19,7 +19,7 @@ tests/invariants/ 时，打包版加载它必然失败，而失败发生在 laun
    从 backend/rules 读取 15 条会计准则规则定义(AS-01~AS-15)，
    与装饰器注册表交叉校验，确保代码实现符合会计业务指导。
    覆盖 AS-08(层级单调)/AS-09(Writer 唯一)/AS-10(L4 报表禁读)/AS-14(服务产品)。
-   AS-08 与 AS-10 都按 lineage.SCOPES 的作域分层：出口层的 L4 展示读取放行（#228）。
+   AS-08 与 AS-10 都按 lineage.SCOPES 的作域分层：出口层的 L4 展示读取放行。
 
 3. 正则静态扫描（legacy regex-based）：
    扫描 backend/commands/ 和 backend/engine_*.py，
@@ -157,7 +157,7 @@ def registry_loaded() -> bool:
 def _fix_hint_for(code: str, field: str | None) -> str:
     """根据违规代码给出修复提示
 
-    口径（2026-11-01 拍板，L4 不许当计算输入；#228 按作域分层）：提示里的出口只能是
+    口径（L4 不许当计算输入，按作域分层）：提示里的出口只能是
     L2 聚合或引擎函数，不得把写者往 L4 指；改 tier 声明、删声明都算绕过判据，不是修
     数据流。只是把已算好的派生值展示出去，就在出口层（routers/ 与 commands/ 的装配）
     声明 @reads——判定哪个模块算出口层只有一张表，见 lineage.SCOPES。

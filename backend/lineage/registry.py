@@ -26,7 +26,7 @@ _l1~_l4；列元数据里的 info["tier"] 副本已删除，出现即 TS06 违�
 - writer 唯一：每个 L2 真相源字段只能由一个 writer 写入（避免双算法）
 - 禁止跳层：L1 直写 L4 缺少 L2 计算环节属可疑（除期初余额等例外）
 - L4 不作为下游计算输入：L4 字段被 @reads 引用即违规，**只有出口层例外**
-  （出口层只是把已算好的派生值装配进响应展示，见下面的 SCOPES；#228）
+  （出口层只是把已算好的派生值装配进响应展示，见下面的 SCOPES）
 """
 from __future__ import annotations
 import functools
@@ -65,16 +65,15 @@ BACKEND_DIR = Path(__file__).resolve().parents[1]
 
 
 # ═══════════════════════════════════════════════════════════════
-# 作域：读方代码在哪一层（L4 展示读取只在出口层放行，#228）
+# 作域：读方代码在哪一层（L4 展示读取只在出口层放行）
 # ═══════════════════════════════════════════════════════════════
 #: 「哪些模块算出口层」只有一个位置：判据（TS02 / AS-08 / AS-10）只引用作域名，
 #: 不各自散写目录。口径见 docs/架构/单一真相源原则.md §2.12。
 #:
 #: 与 tests/guard/rules.py 的 SCOPES 同一个约束、不同的投影：护栏拿到的是文件路径
 #: （用 (根目录, glob) 匹配），血缘声明拿到的是模块名 func_module（backend 平铺，
-#: 形如 routers.bank_reconcile），所以这里按顶层包分档。这张表留在 lineage 侧而不
-#: 是复用护栏那份，因为 backend 不能反向 import tests/——桌面产物不收 tests
-#: （#204 把扫描器搬进 backend 就是同一个病）；护栏以后要复用，从这里取。
+#: 形如 routers.bank_reconcile），所以这里按顶层包分档。表放在 lineage 侧：
+#: backend 不能反向 import tests/（桌面产物不收 tests），护栏要复用时从这里取。
 SCOPES: dict[str, tuple[str, ...]] = {
     #: 出口层 = HTTP 响应装配（routers/）与命令回执装配（commands/）
     "export": ("routers", "commands"),
@@ -330,7 +329,7 @@ class ReadRecord:
 
     @property
     def in_export_scope(self) -> bool:
-        """读方是否在出口层：只有这一层允许把 L4 派生值读出去展示（#228）"""
+        """读方是否在出口层：只有这一层允许把 L4 派生值读出去展示"""
         return in_scope(self.func_module, EXPORT_SCOPE)
 
 
@@ -518,7 +517,7 @@ def validate_invariants() -> list[LineageViolation]:
     校验规则：
     - TS01 [ERROR] writer 唯一性：每个 L2 真相源字段只能有一个 writer
     - TS02 [ERROR] 禁止 L4 当下游计算输入：L4 字段被非出口层的 @reads 引用即违规；
-      出口层（SCOPES["export"]）把派生值读出去展示是合法声明（#228）
+      出口层（SCOPES["export"]）把派生值读出去展示是合法声明
     - TS03 [ERROR] 层级回写禁止：writer 的 tier 低于同字段 reader 的 tier
     - TS04 [WARNING] 跳层警告：L1→L4 派生缺少 L2 中间环节
     - TS05 [ERROR] 字段后缀与声明 tier 不一致

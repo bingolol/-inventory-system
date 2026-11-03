@@ -11,7 +11,7 @@
 - validate_invariants(): 校验层级单调、writer 唯一、禁止回写/分叉/跳层、
   列元数据与注释的层级真相一致（TS01~TS07）
 - load_declarations() / DECLARATION_MODULES: 「谁接入了血缘」的唯一清单与加载器
-- SCOPES / in_scope / EXPORT_SCOPE: 读方「作域」分层表——L4 展示读取只在出口层放行（#228）
+- SCOPES / in_scope / EXPORT_SCOPE: 读方「作域」分层表——L4 展示读取只在出口层放行
 
 用法：
     from lineage import writes, reads
