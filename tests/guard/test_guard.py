@@ -400,6 +400,10 @@ SAMPLES: dict[str, tuple[list[tuple[str, str]], list[tuple[str, str]]]] = {
              'def tax(account):\n    return getattr(account, "taxpayer_type_l3") == "small_scale"\n'),
             ("backend/routers/demo.py",
              'def halved(account):\n    surcharge_halved_l3 = account.taxpayer_type_l3 == "small_scale"\n    return surcharge_halved_l3\n'),
+            # 有列引用声明不等于整文件免检：同函数里的业务直读仍报红（#206）
+            ("backend/routers/demo.py",
+             'from lineage import reads\n\n@reads(Account.taxpayer_type_l3)\ndef tax(account):\n'
+             '    return account.taxpayer_type_l3 == "general"\n'),
         ],
         [
             # 解析器返回的字典键不是直读
@@ -972,6 +976,22 @@ def test_g38_column_reference_declaration_is_not_read_as_access():
     assert attributes, "样例里应该有属性链"
     assert all(id(node) in skipped for node in attributes), (
         "装饰器首参的属性节点没进 skip 集，声明会被当成读取")
+
+
+def test_g36_column_reference_declaration_exempts_only_the_declaration():
+    """G-36 的声明豁免只盖首参：同函数里的业务直读照报，且报的是函数体那一行（#206）。
+
+    判据若退化成整文件/前缀跳过，这条用例的期望行号会变成两条或零条。
+    """
+    source = ('from lineage import reads\n\n'
+              '@reads(Account.taxpayer_type_l3)\n'
+              'def tax(account):\n'
+              '    return account.taxpayer_type_l3 == "general"\n')
+    violations = [v for v in _scan_rule("G-36", "backend/routers/demo.py", source)
+                  if v.rule == "G-36"]
+    assert [v.line for v in violations] == [5], (
+        "豁免范围漂了（声明行不该报，函数体直读必须报）："
+        + "\n".join(v.render() for v in violations))
 
 
 def test_every_meta_rule_has_samples():
