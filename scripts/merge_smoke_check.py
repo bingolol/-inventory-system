@@ -54,33 +54,59 @@ def export_tree(repo: Path, ref: str, dest: Path) -> None:
         tar.extractall(dest, filter="data")
 
 
-def _ruff_f821_gate(dest: Path) -> str | None:
-    """与 backend/main.py 启动硬约束同款的 Ruff F821 检查（含语法解析）。
+#: 排除项由运行侧决定，不读被扫 ref 自带的 ruff.toml：#226 那次依赖 checkout 的配置，
+#: 结果任何早于它的分支都因归档脚本的存量债务假红（#227）。名单与 ruff.toml、
+#: pre_commit_check 三处一致，由 test_exclusion_lists_do_not_drift 钉住。
+_RUFF_EXCLUDED_PARTS = (".qoder", "**/ARCHIVE")
+_RUFF_SCOPES = ("backend/", "tests/", "scripts/", "mcp_server/")
+
+
+def _changed_python_files(repo: Path, ref: str) -> list[str]:
+    """该 ref 相对分叉点改动的 .py（新增与修改）。
+
+    只问"这条分支有没有把代码弄坏"：它没碰过的文件不可能由它弄坏。整树扫会把与本次
+    改动无关的存量债务算到分支头上，早于债务修复的分支一律被挡在门外（#227 复刻）。
+    """
+    base = _git("merge-base", "HEAD", ref, cwd=repo)
+    if base.returncode != 0:
+        return []
+    revision = f"{_text(base.stdout).strip()}...{ref}"
+    listing = _git("diff", "--name-only", "--diff-filter=ACMR", revision, cwd=repo)
+    if listing.returncode != 0:
+        return []
+    return [path.strip() for path in _text(listing.stdout).splitlines()
+            if path.strip().endswith(".py")]
+
+
+def _ruff_gate(dest: Path, paths: list[str]) -> str | None:
+    """对"本次改动的 Python 文件"跑与 backend/main.py 启动硬约束同款的 Ruff 检查。
 
     测试层若在 Python 3.11 下运行，3.11 专用语法不会被 pytest 拦；服务启动按
     py310 目标跑同一命令会拒绝启动。把门禁前置到合并冒烟，消除两层口径分叉。
-    #226 起范围从 backend/ 扩到 tests/ 与 scripts/，选择集补 F811（同名重复定义
-    遮蔽）；语法错不用选——ruff 的 invalid-syntax 与 --select 无关。
-    返回 None=通过；返回字符串=失败原因。
+    选择集 F821/F811；语法错不用选——ruff 的 invalid-syntax 与 --select 无关。
+    返回 None=通过（含"本次没有 Python 改动"）；返回字符串=失败原因。
     """
-    targets = [name for name in ("backend", "tests", "scripts", "mcp_server")
-               if (dest / name).is_dir()]
+    targets = [path.replace("\\", "/") for path in paths
+               if path.startswith(_RUFF_SCOPES) and (dest / path).is_file()]
     if not targets:
         return None
+    exclusions = [item for part in _RUFF_EXCLUDED_PARTS
+                  for item in ("--extend-exclude", part)]
+    # --force-exclude 必需：ruff 默认不对命令行显式传入的文件应用排除规则。
+    command = ["ruff", "check", "--no-cache", "--force-exclude",
+               "--output-format", "concise", "--select", "F821,F811",
+               *exclusions, *targets]
     try:
-        result = subprocess.run(
-            ["ruff", "check", *targets, "--select", "F821,F811", "--no-cache",
-             "--output-format", "concise"],
-            cwd=dest, capture_output=True, text=True, timeout=60,
-        )
+        result = subprocess.run(command, cwd=dest, capture_output=True,
+                                text=True, timeout=60)
     except FileNotFoundError:
         return "ruff 不可用：后端启动守卫依赖它，请先安装（pip install ruff）"
     except subprocess.TimeoutExpired:
-        return "Ruff F821 检查超时（>60s），按失败处理"
+        return "Ruff 检查超时（>60s），按失败处理"
     if result.returncode != 0:
         return (
-            "Ruff F821/F811/语法检查未通过（与后端启动守卫同款，测试层全绿也拦）：\n"
-            + result.stdout.strip()
+            "Ruff F821/F811/语法检查未通过（与后端启动守卫同款，测试层全绿也拦）"
+            f"，本次改动 {len(targets)} 个 Python 文件：\n" + result.stdout.strip()
         )
     return None
 
@@ -180,7 +206,10 @@ def smoke(repo: Path, ref: str) -> tuple[bool, str]:
 
         same_ref = (dest / "tests" / "guard" / "rules.py").is_file()
         data = _run_criteria_scan(dest, dest if same_ref else ROOT)
-        ruff_failure = _ruff_f821_gate(dest)
+        changed = _changed_python_files(repo, ref)
+        ruff_failure = _ruff_gate(dest, changed)
+        ruff_scope = (f"Ruff 只扫本次改动的 {len([p for p in changed if p.startswith(_RUFF_SCOPES)])} 个 Python 文件"
+                      "（存量债务不算到本分支头上，#227）")
 
     if data["status"] != "ok":
         return False, f"{data['error']}"
@@ -194,7 +223,8 @@ def smoke(repo: Path, ref: str) -> tuple[bool, str]:
     return True, (
         f"{criteria_line}\n"
         f"HEAD({ref}) 干净 checkout 护栏全扫 0 违规"
-        f"（{data['rules_count']} 条规则{note}）"
+        f"（{data['rules_count']} 条规则{note}）\n"
+        f"{ruff_scope}"
     )
 
 

@@ -132,14 +132,14 @@ def test_check_ruff_reports_only_changed_python():
     assert ok and detail == ""
 
 
-def test_smoke_gate_now_covers_tests_directory():
+def test_smoke_gate_covers_tests_directory():
     """冒烟那一步此前只扫 backend/，tests/ 里的坏文件是放行的（#226 纠错项）。"""
     smoke = _smoke()
     with tempfile.TemporaryDirectory() as tmp:
         dest = Path(tmp)
         (dest / "tests").mkdir()
         (dest / "tests" / "broken.py").write_text(UNDEFINED_NAME, encoding="utf-8")
-        report = smoke._ruff_f821_gate(dest)
+        report = smoke._ruff_gate(dest, ["tests/broken.py"])
         assert report is not None and "F821" in report
 
 
@@ -150,4 +150,33 @@ def test_smoke_gate_passes_clean_checkout():
         for name in ("backend", "tests", "scripts"):
             (dest / name).mkdir()
             (dest / name / "ok_module.py").write_text(CLEAN_MODULE, encoding="utf-8")
-        assert smoke._ruff_f821_gate(dest) is None
+            (dest / name / "legacy_bad.py").write_text(UNDEFINED_NAME, encoding="utf-8")
+        # 本次只改了那个干净文件：另一个坏文件不在改动清单里，不该算到本分支头上
+        assert smoke._ruff_gate(dest, [f"{name}/ok_module.py" for name in ("backend", "tests", "scripts")]) is None
+
+
+def test_smoke_gate_ignores_python_outside_scopes():
+    smoke = _smoke()
+    with tempfile.TemporaryDirectory() as tmp:
+        dest = Path(tmp)
+        report = smoke._ruff_gate(dest, ["docs/notes.py", "frontend/vite.config.py"])
+        assert report is None
+
+
+def test_smoke_gate_still_skips_archive_even_when_touched():
+    """分支真的改了归档脚本时也不拦：排除项由运行侧传入，不读被扫 ref 的配置（#227）。"""
+    smoke = _smoke()
+    with tempfile.TemporaryDirectory() as tmp:
+        dest = Path(tmp)
+        (dest / "scripts" / "ARCHIVE").mkdir(parents=True)
+        (dest / "scripts" / "ARCHIVE" / "legacy.py").write_text(UNDEFINED_NAME, encoding="utf-8")
+        assert smoke._ruff_gate(dest, ["scripts/ARCHIVE/legacy.py"]) is None
+
+
+def test_exclusion_lists_do_not_drift_across_gates():
+    """提交钩子、合并冒烟、ruff.toml 三处排除名单必须同源。"""
+    pre_commit, smoke = _pre_commit(), _smoke()
+    line = next(row for row in RUFF_CONFIG.read_text(encoding="utf-8").splitlines()
+                if row.startswith("extend-exclude"))
+    listed = set(re.findall(r'"([^"]+)"', line))
+    assert set(pre_commit._RUFF_EXCLUDED_PARTS) == set(smoke._RUFF_EXCLUDED_PARTS) == listed

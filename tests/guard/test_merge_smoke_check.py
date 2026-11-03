@@ -215,3 +215,37 @@ def test_ref_无判据时退回调用方并在首行标注(module, repo):
 
     assert not ok and "G-01" in report
     assert "退回调用方判据" in report.splitlines()[0], report.splitlines()[0]
+
+
+def _current_branch(repo: Path) -> str:
+    """合成仓库的默认分支名随 git 配置变（master/main），不能写死。"""
+    result = subprocess.run(["git", "rev-parse", "--abbrev-ref", "HEAD"],
+                            cwd=repo, capture_output=True, text=True)
+    return result.stdout.strip()
+
+
+def test_changed_python_files_只列本分支改动的文件(module, repo):
+    """#227 的靶子：存量债务文件必须不进清单，否则早于债务修复的分支一律假红。"""
+    _commit_file(repo, "backend/legacy_debt.py", "x = 1\n", "base")
+    main = _current_branch(repo)
+    _run_git(repo, "checkout", "-qb", "feat")
+    _commit_file(repo, "backend/touched.py", "y = 2\n", "work")
+    _run_git(repo, "checkout", "-q", main)
+
+    changed = module._changed_python_files(repo, "feat")
+
+    assert changed == ["backend/touched.py"], changed
+
+
+def test_changed_python_files_认得分叉点而非最新提交(module, repo):
+    """master 之后又走的提交不该被算进这条老分支的改动里。"""
+    _commit_file(repo, "backend/base.py", "a = 1\n", "base")
+    main = _current_branch(repo)
+    _run_git(repo, "checkout", "-qb", "feat")
+    _commit_file(repo, "backend/branch_only.py", "b = 2\n", "branch work")
+    _run_git(repo, "checkout", "-q", main)
+    _commit_file(repo, "backend/master_only.py", "c = 3\n", "master moved on")
+
+    changed = module._changed_python_files(repo, "feat")
+
+    assert changed == ["backend/branch_only.py"], changed
