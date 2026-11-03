@@ -495,12 +495,17 @@ def enforce_journal_rules(db, move_id) -> None
 
 def validate_invariants() -> list[LineageViolation]
     # TS01 writer 唯一性 [ERROR]
-    # TS02 L4 不可作下游真相源 [ERROR]
+    # TS02 L4 不可作下游计算输入 [ERROR]；出口层的展示读取放行（见下面的 SCOPES）
     # TS03 层级回写禁止 [ERROR]
     # TS04 跳层警告 [WARNING]
     # TS05 字段后缀与声明 tier 不一致 [ERROR]（列引用派生不出不一致，只剩手工构造的记录能触发）
     # TS06 列元数据里还留着层级副本 info["tier"] [ERROR]
     # TS07 列注释 [L?-] 前缀与字段名后缀冲突 [ERROR]
+
+# 读方「作域」分层：L4 展示读取只在出口层放行
+SCOPES = {"export": ("routers", "commands")}     # 「哪些模块算出口层」只这一处，判据不散写目录
+def in_scope(module_name, scope_name) -> bool    # 按声明的 func_module 顶层包匹配，取不到算不在任何作域
+ReadRecord.in_export_scope                       # TS02 / AS-08 / AS-10 共用这一个判定
 
 # backend/lineage/loader.py
 DECLARATION_MODULES: tuple[str, ...]   # 「谁接入了血缘」唯一清单

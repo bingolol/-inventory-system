@@ -206,17 +206,17 @@ Rule(
 
 Rule(
     id="AS-08",
-    name="字段层级单调(L4 禁作下游真相源)",
+    name="字段层级单调(L4 禁作下游计算输入)",
     source="系统设计决策;单一真相源原则 §一;project_memory TS02/TS03/TS04",
     trigger="装饰器注册表校验(validate_invariants)及报表读取",
     expected_chain="L1 → L2 → L4 (单调递增,禁止回写)",
     invariants=[
         "无 L4 → L1/L2/L3 路径 (TS03)",
-        "L4 派生字段仅用于输出展示,不可作为下游真相源 (TS02)",
+        "L4 派生字段仅用于输出展示,不可作为下游计算输入 (TS02;展示读取只在出口层声明)",
         "L1 → L4 跳层需警告 (TS04)",
     ],
     prohibited=[
-        "L4 字段被 @reads 引用作为下游真相源",
+        "非出口层的函数用 @reads 引用 L4 字段作为计算输入",
         "层级回写(writer tier < reader tier)",
     ],
     severity=SEVERITY_ERROR,

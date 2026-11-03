@@ -25,7 +25,8 @@ _l1~_l4；列元数据里的 info["tier"] 副本已删除，出现即 TS06 违�
 - 层级单调不降：L1→L2→L4 合法；L4→L2 非法（回写）
 - writer 唯一：每个 L2 真相源字段只能由一个 writer 写入（避免双算法）
 - 禁止跳层：L1 直写 L4 缺少 L2 计算环节属可疑（除期初余额等例外）
-- L4 不可作为下游真相源：L4 字段被 @reads 引用即为违规
+- L4 不作为下游计算输入：L4 字段被 @reads 引用即违规，**只有出口层例外**
+  （出口层只是把已算好的派生值装配进响应展示，见下面的 SCOPES）
 """
 from __future__ import annotations
 import functools
@@ -61,6 +62,33 @@ TIER_DEFAULT_SOURCE = {TIER_L1: "external", TIER_L2: "engine",
 _COMMENT_TIER_RE = re.compile(r"^\[L([1-4])-")
 
 BACKEND_DIR = Path(__file__).resolve().parents[1]
+
+
+# ═══════════════════════════════════════════════════════════════
+# 作域：读方代码在哪一层（L4 展示读取只在出口层放行）
+# ═══════════════════════════════════════════════════════════════
+#: 「哪些模块算出口层」只有一个位置：判据（TS02 / AS-08 / AS-10）只引用作域名，
+#: 不各自散写目录。口径见 docs/架构/单一真相源原则.md §2.12。
+#:
+#: 与 tests/guard/rules.py 的 SCOPES 同一个约束、不同的投影：护栏拿到的是文件路径
+#: （用 (根目录, glob) 匹配），血缘声明拿到的是模块名 func_module（backend 平铺，
+#: 形如 routers.bank_reconcile），所以这里按顶层包分档。表放在 lineage 侧：
+#: backend 不能反向 import tests/（桌面产物不收 tests），护栏要复用时从这里取。
+SCOPES: dict[str, tuple[str, ...]] = {
+    #: 出口层 = HTTP 响应装配（routers/）与命令回执装配（commands/）
+    "export": ("routers", "commands"),
+}
+EXPORT_SCOPE = "export"
+
+
+def in_scope(module_name: str, scope_name: str) -> bool:
+    """声明所在模块是否落在某个作域（按 SCOPES 的顶层包匹配）。
+
+    模块名取不到时算「不在任何作域」= 按最严一档处理，绝不因为定位失败而放行。
+    """
+    if not module_name:
+        return False
+    return module_name.split(".", 1)[0] in SCOPES[scope_name]
 
 
 class LineageDeclarationError(RuntimeError):
@@ -299,6 +327,11 @@ class ReadRecord:
     func_qualname: str
     func_module: str
 
+    @property
+    def in_export_scope(self) -> bool:
+        """读方是否在出口层：只有这一层允许把 L4 派生值读出去展示"""
+        return in_scope(self.func_module, EXPORT_SCOPE)
+
 
 @dataclass
 class LineageViolation:
@@ -483,7 +516,8 @@ def validate_invariants() -> list[LineageViolation]:
 
     校验规则：
     - TS01 [ERROR] writer 唯一性：每个 L2 真相源字段只能有一个 writer
-    - TS02 [ERROR] 禁止 L4 作为下游真相源：L4 字段不可被 @reads 引用
+    - TS02 [ERROR] 禁止 L4 当下游计算输入：L4 字段被非出口层的 @reads 引用即违规；
+      出口层（SCOPES["export"]）把派生值读出去展示是合法声明
     - TS03 [ERROR] 层级回写禁止：writer 的 tier 低于同字段 reader 的 tier
     - TS04 [WARNING] 跳层警告：L1→L4 派生缺少 L2 中间环节
     - TS05 [ERROR] 字段后缀与声明 tier 不一致
@@ -540,18 +574,21 @@ def validate_invariants() -> list[LineageViolation]:
                 writers=[w.func_qualname for w in writers],
             ))
 
-    # TS02: L4 不可作为下游真相源
+    # TS02: L4 不可作为下游计算输入（出口层的展示读取除外，见 SCOPES）
     l4_fields = {w.field.path for w in REGISTRY.writes if w.tier == TIER_L4}
     for r in REGISTRY.reads:
-        if r.field.path in l4_fields or r.tier == TIER_L4:
-            violations.append(LineageViolation(
-                code="TS02", severity="ERROR",
-                rule="no_l4_as_truth_source",
-                message=f"L4 派生字段 {r.field.path} 被 {r.func_qualname} 读取，"
-                        f"L4 不可作为下游真相源",
-                field=r.field.path,
-                readers=[r.func_qualname],
-            ))
+        if not (r.field.path in l4_fields or r.tier == TIER_L4):
+            continue
+        if r.in_export_scope:
+            continue
+        violations.append(LineageViolation(
+            code="TS02", severity="ERROR",
+            rule="no_l4_as_truth_source",
+            message=f"L4 派生字段 {r.field.path} 被 {r.func_qualname}"
+                    f"（{r.func_module}）读取，L4 不可作为下游计算输入",
+            field=r.field.path,
+            readers=[r.func_qualname],
+        ))
 
     # TS03: 层级回写禁止（writer tier < reader tier）
     # 对每个被读字段，检查是否有更低层级 writer（回写）

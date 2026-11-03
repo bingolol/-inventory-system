@@ -11,6 +11,7 @@
 - validate_invariants(): 校验层级单调、writer 唯一、禁止回写/分叉/跳层、
   列元数据与注释的层级真相一致（TS01~TS07）
 - load_declarations() / DECLARATION_MODULES: 「谁接入了血缘」的唯一清单与加载器
+- SCOPES / in_scope / EXPORT_SCOPE: 读方「作域」分层表——L4 展示读取只在出口层放行
 
 用法：
     from lineage import writes, reads
@@ -38,6 +39,7 @@ from .registry import (
     writes, reads, derives,
     REGISTRY, validate_invariants, LineageViolation,
     mapped_columns, suffix_tier, validate_column,
+    SCOPES, EXPORT_SCOPE, in_scope,
 )
 from .loader import DECLARATION_MODULES, declaration_module_names, load_declarations
 from .coverage_gaps import (
@@ -52,6 +54,7 @@ __all__ = [
     "writes", "reads", "derives",
     "REGISTRY", "validate_invariants",
     "mapped_columns", "suffix_tier", "validate_column",
+    "SCOPES", "EXPORT_SCOPE", "in_scope",
     "DECLARATION_MODULES", "declaration_module_names", "load_declarations",
     "GapRow", "GAP_ROWS", "MIN_GAP_ROWS", "CONCLUSIONS", "CONCLUSION_PENDING",
     "CONCLUSION_EXIT_NOT_TRUTH", "CONCLUSION_EXIT_RETIRE",
