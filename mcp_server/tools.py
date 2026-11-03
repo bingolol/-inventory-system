@@ -584,7 +584,6 @@ def setup_basic_data(arguments: dict) -> dict:
 
 
 @reads(Product.purchase_price_l3)
-@reads(Product.sale_price_l3)
 def list_products(arguments: dict) -> dict:
     """列出当前账本所有商品, 支持名称模糊搜索。"""
     name_like = arguments.get("name_like")
