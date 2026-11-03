@@ -16,10 +16,9 @@ from crud.finance._non_operating import (
     CLASSIFIED_LATE_FEE, UNCLASSIFIED, classify_non_operating_expense,
 )
 from errors import BusinessError, ErrorCode
-from enums import ReportSourceKind
 from knowledge.case_judgement import (CaseContext, INVENTORY_ALL_CALIBER_CODES,
                                    attach_case_judgements)
-from knowledge.report_rows import TEMPLATE_REPORT_ROWS, data_keys
+from knowledge.report_rows import row_data_keys
 from knowledge.resolver import RuleVersionConflict, load_records, resolve_target
 from models_finance import AccountMove, AccountMoveLine, LedgerAccount
 from models_knowledge import KnowledgeRuleGap
@@ -28,7 +27,6 @@ from models_reporting import (
     ReportSourceLink, ReportVersion, ReportWarning,
 )
 from reports.definitions.balance_sheet import BALANCE_SHEET
-from reports.dsl import Formula
 from reports.engine import ReportEngine
 from services.report_contract import (
     DEFAULT_COLUMN, STATEMENT_LABELS, STATEMENT_PREFIX, STATEMENTS,
@@ -36,10 +34,14 @@ from services.report_contract import (
     serialize_source_link, serialize_warnings,
 )
 from services.report_assembly import (
-    AmlLine, account_move_source, adjustment_component, collect_unknowns,
-    component_attribution, component_change_rows, group_amounts, group_components,
-    merge_amounts, pl_fallback_components, resolve_coverage_status, scale_amounts,
-    signed_aml_amount, signed_by_side, trace_balance, trace_source_summary,
+    AmlLine, OpeningFacts, PlFallbackLines, StockFact, TaxPayableFacts,
+    account_move_source, adjustment_component, assemble_balance_sheet,
+    assemble_inventory, assemble_other_payable, assemble_retained,
+    assemble_tax_payable, collect_unknowns, component_attribution,
+    component_change_rows, group_amounts, group_components, merge_amounts,
+    opening_component, pl_fallback_components, resolve_coverage_status,
+    scale_amounts, signed_aml_amount, signed_by_side, trace_balance,
+    trace_source_summary,
 )
 from services.report_labels import warning_check_label
 from services.knowledge_rules import describe_rule_refs
@@ -48,7 +50,7 @@ from services.report_versions import current_report
 from utils import _d, Q2, end_of_day
 from utils.price import MONEY_TOLERANCE
 from utils.period import quarter_start_of_date
-from account_codes import ACCUMULATED_DEPRECIATION, ADMINISTRATIVE_EXPENSES, ASSET_DISPOSAL_GAINS, CITY_CONSTRUCTION_TAX_PAYABLE, CONSUMPTION_TAX_PAYABLE, EDUCATION_SURCHARGE_PAYABLE, ENVIRONMENTAL_PROTECTION_TAX_PAYABLE, FINANCIAL_EXPENSES, IIT_PAYABLE, INCOME_TAX_EXPENSE, INCOME_TAX_PAYABLE, INVENTORY_GOODS, LAND_VALUE_ADDED_TAX_PAYABLE, LOCAL_EDUCATION_SURCHARGE_PAYABLE, MAIN_BUSINESS_COST, MAIN_BUSINESS_INCOME, NON_OPERATING_EXPENSES, NON_OPERATING_INCOME, OTHER_BUSINESS_INCOME, OTHER_PAYABLES, PROFIT_DISTRIBUTION, PROFIT_FOR_YEAR, PROPERTY_TAX_PAYABLE, RAW_MATERIALS, RESOURCE_TAX_PAYABLE, RETAINED_EARNINGS, SELLING_EXPENSES, STAMP_DUTY_PAYABLE, TAXES_AND_SURCHARGES_EXPENSE, TAX_LATE_FEE_EXPENSE, TAX_SURCHARGE_CITY_CONSTRUCTION, TAX_SURCHARGE_CONSUMPTION, TAX_SURCHARGE_EDUCATION, TAX_SURCHARGE_ENVIRONMENTAL, TAX_SURCHARGE_LAND_VALUE_ADDED, TAX_SURCHARGE_LOCAL_EDUCATION, TAX_SURCHARGE_PROPERTY, TAX_SURCHARGE_RESOURCE, TAX_SURCHARGE_STAMP_DUTY, TAX_SURCHARGE_URBAN_LAND_USE, TAX_SURCHARGE_VEHICLE_AND_VESSEL, URBAN_LAND_USE_TAX_PAYABLE, VAT_INPUT, VAT_OUTPUT, VAT_SMALL_SCALE, VAT_UNPAID, VAT_UNPAID_TRANSFER, VEHICLE_AND_VESSEL_TAX_PAYABLE
+from account_codes import ACCUMULATED_DEPRECIATION, ADMINISTRATIVE_EXPENSES, ASSET_DISPOSAL_GAINS, CITY_CONSTRUCTION_TAX_PAYABLE, CONSUMPTION_TAX_PAYABLE, EDUCATION_SURCHARGE_PAYABLE, ENVIRONMENTAL_PROTECTION_TAX_PAYABLE, FINANCIAL_EXPENSES, IIT_PAYABLE, INCOME_TAX_EXPENSE, INCOME_TAX_PAYABLE, LAND_VALUE_ADDED_TAX_PAYABLE, LOCAL_EDUCATION_SURCHARGE_PAYABLE, MAIN_BUSINESS_COST, MAIN_BUSINESS_INCOME, NON_OPERATING_EXPENSES, NON_OPERATING_INCOME, OTHER_BUSINESS_INCOME, OTHER_PAYABLES, PROFIT_DISTRIBUTION, PROFIT_FOR_YEAR, PROPERTY_TAX_PAYABLE, RAW_MATERIALS, RESOURCE_TAX_PAYABLE, RETAINED_EARNINGS, SELLING_EXPENSES, STAMP_DUTY_PAYABLE, TAXES_AND_SURCHARGES_EXPENSE, TAX_LATE_FEE_EXPENSE, TAX_SURCHARGE_CITY_CONSTRUCTION, TAX_SURCHARGE_CONSUMPTION, TAX_SURCHARGE_EDUCATION, TAX_SURCHARGE_ENVIRONMENTAL, TAX_SURCHARGE_LAND_VALUE_ADDED, TAX_SURCHARGE_LOCAL_EDUCATION, TAX_SURCHARGE_PROPERTY, TAX_SURCHARGE_RESOURCE, TAX_SURCHARGE_STAMP_DUTY, TAX_SURCHARGE_URBAN_LAND_USE, TAX_SURCHARGE_VEHICLE_AND_VESSEL, URBAN_LAND_USE_TAX_PAYABLE, VAT_INPUT, VAT_OUTPUT, VAT_SMALL_SCALE, VAT_UNPAID, VAT_UNPAID_TRANSFER, VEHICLE_AND_VESSEL_TAX_PAYABLE
 from operation_result import EntityType
 from source_ref import SourceRef, collect_source_gaps, source_gap
 
@@ -60,17 +62,6 @@ ASSET_LAST_LINE = 30
 # （来源类型一律取 EntityType / ReportSourceKind 成员，见 backend/source_ref.py）。
 CF_BANK_GROUP = 'bank_txn'
 CF_CASH_GROUP = 'cash_txn'
-
-# 模板行到取数键：直接复用 knowledge.report_rows，避免在服务里复制行次。
-REPORT_ROW_KEYS = {
-    statement: {
-        line_no: data_keys(statement, line_no, keys)
-        for line_no, _name, keys in rows
-    }
-    for statement, rows in TEMPLATE_REPORT_ROWS.items()
-}
-BALANCE_SHEET_FIELDS = {field.key: field for field in BALANCE_SHEET}
-
 
 # 应交税费明细科目到税种目标的映射；只覆盖 #36 已有税种规则的核心税种。
 # 消费税、资源税等科目只取科目规则，不硬套到增值税/附加税目标。
@@ -164,7 +155,7 @@ def _group_components(db: Session, ids: list[int], side: str, group_by_source: b
 
 
 def _row_data_keys(statement: str, line_no) -> tuple:
-    return REPORT_ROW_KEYS.get(statement, {}).get(line_no, ())
+    return row_data_keys(statement, line_no)
 
 
 def _aml_row_map(db: Session, ids) -> dict:
@@ -174,87 +165,6 @@ def _aml_row_map(db: Session, ids) -> dict:
 def _group_amounts(db: Session, amounts: dict) -> list[dict]:
     """按科目汇总已定号的凭证行金额：取数后交纯装配分组。"""
     return group_amounts(amounts, _aml_row_map(db, amounts))
-
-
-def _signed_aml(line, account_type: str | None) -> Decimal:
-    """ORM 凭证行按科目正常方向的带号金额。"""
-    return signed_aml_amount(_d(line.debit_l2), _d(line.credit_l2), account_type)
-
-
-def _balance_sheet_leaf_keys(key: str, seen=None) -> list[str]:
-    """把合计字段展开到叶子字段，避免父子字段重复引用同一批凭证。"""
-    field = BALANCE_SHEET_FIELDS.get(key)
-    if field is None:
-        return [key]
-    seen = set() if seen is None else set(seen)
-    if key in seen:
-        return [key]
-    seen.add(key)
-    if field.source.formula == Formula.SUM_FIELDS and field.transform is None:
-        leaves = []
-        for dep in field.source.deps:
-            leaves.extend(_balance_sheet_leaf_keys(dep, seen))
-        return leaves
-    return [key]
-
-
-def _field_label(key: str) -> str:
-    field = BALANCE_SHEET_FIELDS.get(key)
-    return field.label if field and field.label else key
-
-
-def _components_balance_sheet(db: Session, sn: LedgerSnapshot, statement: str, line_no,
-                              column: str) -> list[dict]:
-    """资产负债表通用组成项：引擎 values + contributions → 凭证行按科目分组。"""
-    engine_trace = ReportEngine().execute(BALANCE_SHEET, sn, trace=True)
-    leaves = []
-    for key in _row_data_keys(statement, line_no):
-        for leaf in _balance_sheet_leaf_keys(key):
-            if leaf not in leaves:
-                leaves.append(leaf)
-
-    amounts = defaultdict(Decimal)
-    adjustments = []
-    for leaf in leaves:
-        entry = engine_trace.get(leaf)
-        if not entry:
-            continue
-        value = _d(str(entry.get('value')))
-        if statement == 'balance_sheet' and line_no == 19 and leaf == 'accumulated_depreciation':
-            # 报表第19行按绝对值列示累计折旧，组成项也必须用正数。
-            value = abs(value)
-        if value == 0:
-            continue
-        aml_ids = [item.get('aml_id') for item in entry.get('contributions') or []
-                   if item.get('aml_id') is not None]
-        rows = _aml_rows(db, aml_ids)
-        field_amounts = {}
-        raw = Decimal('0')
-        for line, _move, account in rows:
-            amount = _signed_aml(line, account.account_type)
-            field_amounts[line.id] = amount
-            raw += amount
-        if not field_amounts or raw == 0:
-            if leaf == 'inventory':
-                stock_components = _stock_components(sn)
-                if stock_components:
-                    adjustments.extend(stock_components)
-                    continue
-            field = BALANCE_SHEET_FIELDS.get(leaf)
-            account_code = field.source.codes[0] if field and field.source.codes else ''
-            adjustments.append(adjustment_component(_field_label(leaf), value, account_code))
-            continue
-        gap = (raw - value).quantize(Q2)
-        # 只兜四舍五入尾差；超过分位的口径差按原样展示，不按比例虚构金额。
-        if abs(gap) <= MONEY_TOLERANCE:
-            scale = Decimal('1') if gap == 0 else value / raw
-            for aml_id, amount in scale_amounts(field_amounts, scale, value).items():
-                amounts[aml_id] += amount
-        else:
-            for aml_id, amount in field_amounts.items():
-                amounts[aml_id] += amount
-
-    return _group_amounts(db, amounts) + adjustments
 
 
 # 利润表取数键 → 科目和正常方向；与 income_statement.py 的取数口径一致。
@@ -602,119 +512,6 @@ def _components_cash_flow(db: Session, account_id: int, report: dict, row: dict,
     return components
 
 
-def _opening_component(snapshot, key: str, label: str):
-    opening = snapshot.opening_balance
-    amount = _d(getattr(opening, key, 0)) if opening else Decimal('0')
-    if amount == 0:
-        return None
-    return {
-        'label': label, 'amount': format_amount(amount),
-        'period': str(opening.date_l1) if opening else None,
-        'account_code': '', 'rule_ids': [],
-        'sources': [SourceRef.document(EntityType.OPENING_BALANCE, opening.id).to_dict(
-                    verification='system_query', amount=format_amount(amount),
-                    period=str(opening.date_l1), note='期初余额')],
-        'note': '期初余额，无凭证来源',
-    }
-
-
-def _stock_components(snapshot):
-    from reports.inventory import stock_components
-    aggregates, _move_ids = stock_components(snapshot.stock_moves())
-    components = []
-    for product_id, (quantity, value) in aggregates.items():
-        if quantity <= 0 or value == 0:
-            continue
-        components.append({
-            'label': f'库存商品 #{product_id}', 'amount': format_amount(value),
-            'period': None, 'account_code': INVENTORY_GOODS, 'rule_ids': [],
-            # 汇总口径落在商品上，标识就是 Product 主键；标成业务事实会查不回原表（#210）
-            'sources': [SourceRef.document(EntityType.PRODUCT, product_id).to_dict(
-                        verification='system_query', amount=format_amount(value),
-                        period=None, note='库存流水按商品汇总')],
-            'note': '无正式库存科目凭证时的库存流水来源',
-        })
-    return components
-
-
-def _components_other_payable(db: Session, sn: LedgerSnapshot):
-    _value, ids = sn.trace_crd(OTHER_PAYABLES)
-    return _group_components(db, ids, 'credit', group_by_source=True)
-
-
-def _components_inventory(db: Session, sn: LedgerSnapshot):
-    # 存货组件科目收集 v1/v2 两代口径的并集：v1 正文在产品取 1402（旧账套语义），
-    # v2（2026-11-02 生效）在产品改按 4001 生产成本；两个口径都收，按哪套核对
-    # 由 case_judgement 按规则版本判断，跨口径残留会以“不一致”落进人工判断。
-    ids = []
-    for code in INVENTORY_ALL_CALIBER_CODES:
-        _dbt, _crd, line_ids = sn.trace_cum_dc(code)
-        ids.extend(line_ids)
-    if ids:
-        return _group_components(db, ids, 'debit')
-    return _stock_components(sn)
-
-
-def _components_tax_payable(db: Session, sn: LedgerSnapshot):
-    components = []
-    vat_credit = Decimal('0')
-    vat_debit = Decimal('0')
-    vat_ids = []
-    for code in (VAT_OUTPUT, VAT_SMALL_SCALE, VAT_UNPAID):
-        d, c, ids = sn.trace_cum_dc(code)
-        vat_credit += c - d
-        vat_ids.extend(ids)
-    for code in (VAT_INPUT, VAT_UNPAID_TRANSFER):
-        d, c, ids = sn.trace_cum_dc(code)
-        vat_debit += d - c
-        vat_ids.extend(ids)
-    if vat_credit - vat_debit != 0:
-        components.extend(_group_components(db, vat_ids, 'credit'))
-    surcharge_ids = []
-    for code in (CITY_CONSTRUCTION_TAX_PAYABLE, EDUCATION_SURCHARGE_PAYABLE, LOCAL_EDUCATION_SURCHARGE_PAYABLE, CONSUMPTION_TAX_PAYABLE, RESOURCE_TAX_PAYABLE, LAND_VALUE_ADDED_TAX_PAYABLE,
-                 PROPERTY_TAX_PAYABLE, URBAN_LAND_USE_TAX_PAYABLE, VEHICLE_AND_VESSEL_TAX_PAYABLE, STAMP_DUTY_PAYABLE, ENVIRONMENTAL_PROTECTION_TAX_PAYABLE):
-        _dbt, _crd, ids = sn.trace_cum_dc(code)
-        surcharge_ids.extend(ids)
-    components.extend(_group_components(db, surcharge_ids, 'credit'))
-    for code in (INCOME_TAX_PAYABLE, IIT_PAYABLE):
-        _dbt, _crd, ids = sn.trace_cum_dc(code)
-        components.extend(_group_components(db, ids, 'credit'))
-    return components
-
-
-def _components_pl(db: Session, sn: LedgerSnapshot):
-    """未月结时当期净利润的组成项：收入取贷方，成本费用取借方并转负。"""
-    revenue_ids = []
-    for code in (MAIN_BUSINESS_INCOME, OTHER_BUSINESS_INCOME, NON_OPERATING_INCOME, ASSET_DISPOSAL_GAINS):
-        _dbt, _crd, ids = sn.trace_cum_dc(code)
-        revenue_ids.extend(ids)
-    expense_ids = []
-    for code in (MAIN_BUSINESS_COST, TAXES_AND_SURCHARGES_EXPENSE, ADMINISTRATIVE_EXPENSES, SELLING_EXPENSES, FINANCIAL_EXPENSES, INCOME_TAX_EXPENSE, NON_OPERATING_EXPENSES, TAX_LATE_FEE_EXPENSE):
-        if code == TAXES_AND_SURCHARGES_EXPENSE:
-            _dbt, _crd, ids = sn.trace_cum_dc_prefix(code)
-        else:
-            _dbt, _crd, ids = sn.trace_cum_dc(code)
-        expense_ids.extend(ids)
-    return pl_fallback_components(_aml_lines(db, revenue_ids), _aml_lines(db, expense_ids))
-
-
-def _components_retained(db: Session, sn: LedgerSnapshot):
-    components = []
-    opening = _opening_component(sn, 'retained_earnings_l1', '期初留存收益')
-    if opening:
-        components.append(opening)
-    current_year_ids = []
-    current_year_profit = Decimal('0')
-    for code in (PROFIT_FOR_YEAR, PROFIT_DISTRIBUTION, RETAINED_EARNINGS):
-        d, c, ids = sn.trace_cum_dc(code)
-        current_year_profit += c - d
-        current_year_ids.extend(ids)
-    components.extend(_group_components(db, current_year_ids, 'credit'))
-    if current_year_profit == 0:
-        components.extend(_components_pl(db, sn))
-    return components
-
-
 def _components_income_tax_expense(db: Session, sn: LedgerSnapshot, start, end):
     _dbt, _crd, ids = sn.trace_pnl_dc(INCOME_TAX_EXPENSE, start, end)
     return _group_components(db, ids, 'debit', group_by_source=True)
@@ -802,24 +599,110 @@ def _components_tax_late_fee(db: Session, sn: LedgerSnapshot, start, end) -> lis
     return components
 
 
+class SnapshotTraceSource:
+    """生产适配器：把 Session/LedgerSnapshot 的取数结果喂给纯装配口。
+
+    装配（services.report_assembly）只认取数口；本类是它在真实账本上的实现。
+    """
+
+    def __init__(self, db: Session, sn: LedgerSnapshot, account_id: int):
+        self._db = db
+        self._sn = sn
+        self._account_id = account_id
+
+    def _lines(self, ids) -> list[AmlLine]:
+        return _aml_lines(self._db, ids)
+
+    def ledger_lines(self, aml_ids) -> dict:
+        return _aml_row_map(self._db, aml_ids)
+
+    def bs_engine_trace(self) -> dict:
+        return ReportEngine().execute(BALANCE_SHEET, self._sn, trace=True)
+
+    def stock_facts(self) -> list[StockFact]:
+        from reports.inventory import stock_components
+        aggregates, _move_ids = stock_components(self._sn.stock_moves())
+        return [StockFact(product_id=product_id, quantity=quantity, value=value)
+                for product_id, (quantity, value) in aggregates.items()]
+
+    def opening_facts(self, key: str) -> OpeningFacts | None:
+        opening = self._sn.opening_balance
+        if not opening:
+            return None
+        amount = _d(getattr(opening, key, 0))
+        if amount == 0:
+            return None
+        return OpeningFacts(amount=amount, date=str(opening.date_l1), ref_id=opening.id)
+
+    def other_payable_lines(self) -> list[AmlLine]:
+        _value, ids = self._sn.trace_crd(OTHER_PAYABLES)
+        return self._lines(ids)
+
+    def inventory_lines(self) -> list[AmlLine]:
+        # 存货组件科目收集 v1/v2 两代口径的并集：v1 正文在产品取 1402（旧账套语义），
+        # v2（2026-11-02 生效）在产品改按 4001 生产成本；两个口径都收，按哪套核对
+        # 由 case_judgement 按规则版本判断，跨口径残留会以“不一致”落进人工判断。
+        ids = []
+        for code in INVENTORY_ALL_CALIBER_CODES:
+            _dbt, _crd, line_ids = self._sn.trace_cum_dc(code)
+            ids.extend(line_ids)
+        return self._lines(ids)
+
+    def tax_payable_facts(self) -> TaxPayableFacts:
+        vat_credit, vat_debit, surcharge, income_tax = [], [], [], []
+        for code in (VAT_OUTPUT, VAT_SMALL_SCALE, VAT_UNPAID):
+            _dbt, _crd, ids = self._sn.trace_cum_dc(code)
+            vat_credit.extend(self._lines(ids))
+        for code in (VAT_INPUT, VAT_UNPAID_TRANSFER):
+            _dbt, _crd, ids = self._sn.trace_cum_dc(code)
+            vat_debit.extend(self._lines(ids))
+        for code in (CITY_CONSTRUCTION_TAX_PAYABLE, EDUCATION_SURCHARGE_PAYABLE, LOCAL_EDUCATION_SURCHARGE_PAYABLE, CONSUMPTION_TAX_PAYABLE, RESOURCE_TAX_PAYABLE, LAND_VALUE_ADDED_TAX_PAYABLE,
+                     PROPERTY_TAX_PAYABLE, URBAN_LAND_USE_TAX_PAYABLE, VEHICLE_AND_VESSEL_TAX_PAYABLE, STAMP_DUTY_PAYABLE, ENVIRONMENTAL_PROTECTION_TAX_PAYABLE):
+            _dbt, _crd, ids = self._sn.trace_cum_dc(code)
+            surcharge.extend(self._lines(ids))
+        for code in (INCOME_TAX_PAYABLE, IIT_PAYABLE):
+            _dbt, _crd, ids = self._sn.trace_cum_dc(code)
+            income_tax.extend(self._lines(ids))
+        return TaxPayableFacts(tuple(vat_credit), tuple(vat_debit),
+                               tuple(surcharge), tuple(income_tax))
+
+    def retained_year_lines(self) -> list[AmlLine]:
+        ids = []
+        for code in (PROFIT_FOR_YEAR, PROFIT_DISTRIBUTION, RETAINED_EARNINGS):
+            _dbt, _crd, line_ids = self._sn.trace_cum_dc(code)
+            ids.extend(line_ids)
+        return self._lines(ids)
+
+    def pl_fallback_lines(self) -> PlFallbackLines:
+        revenue_ids = []
+        for code in (MAIN_BUSINESS_INCOME, OTHER_BUSINESS_INCOME, NON_OPERATING_INCOME, ASSET_DISPOSAL_GAINS):
+            _dbt, _crd, ids = self._sn.trace_cum_dc(code)
+            revenue_ids.extend(ids)
+        expense_ids = []
+        for code in (MAIN_BUSINESS_COST, TAXES_AND_SURCHARGES_EXPENSE, ADMINISTRATIVE_EXPENSES, SELLING_EXPENSES, FINANCIAL_EXPENSES, INCOME_TAX_EXPENSE, NON_OPERATING_EXPENSES, TAX_LATE_FEE_EXPENSE):
+            if code == TAXES_AND_SURCHARGES_EXPENSE:
+                _dbt, _crd, ids = self._sn.trace_cum_dc_prefix(code)
+            else:
+                _dbt, _crd, ids = self._sn.trace_cum_dc(code)
+            expense_ids.extend(ids)
+        return PlFallbackLines(tuple(self._lines(revenue_ids)), tuple(self._lines(expense_ids)))
+
+
 def _components_for(db: Session, report: dict, sn: LedgerSnapshot, statement: str,
                     row: dict, column: str, start, end, row_amount=None, *,
                     account_id: int | None = None):
+    source = SnapshotTraceSource(db, sn, account_id or sn._account_id)
     line_no = row.get('line_no')
     if statement == 'balance_sheet':
         if line_no == 39:
-            return _components_other_payable(db, sn)
+            return assemble_other_payable(source, start, end)
         if line_no == 9:
-            components = _components_inventory(db, sn)
-            opening = _opening_component(sn, 'inventory_value_l1', '期初存货')
-            if opening and not components:
-                components.append(opening)
-            return components
+            return assemble_inventory(source, start, end)
         if line_no == 36:
-            return _components_tax_payable(db, sn)
+            return assemble_tax_payable(source, start, end)
         if line_no == 51:
-            return _components_retained(db, sn)
-        return _components_balance_sheet(db, sn, statement, line_no, column)
+            return assemble_retained(source, start, end)
+        return assemble_balance_sheet(source, statement, line_no, column)
     if statement == 'income_statement':
         if line_no == 24:
             return _components_non_operating(db, sn, start, end)

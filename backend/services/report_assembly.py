@@ -3,12 +3,19 @@
 「取数」（需要 Session/LedgerSnapshot）与「装配」（行次、金额、归因、
 coverage、来源引用）分家：本模块只吃已取好的数据，不 import ORM 模型。
 生产由 SnapshotTraceSource 喂真快照原料，测试用 DictTraceSource 直接喂字典，
-两个适配器实现同一个取数口（TraceDataSource，见 C2 起的定义）。
+两个适配器实现同一个取数口（TraceDataSource）。
 """
+from collections import defaultdict
 from dataclasses import dataclass
 from decimal import Decimal, ROUND_HALF_UP
+from typing import Protocol
 
+from account_codes import INVENTORY_GOODS
 from enums import ReportSourceKind
+from knowledge.report_rows import row_data_keys
+from operation_result import EntityType
+from reports.dsl import Formula
+from reports.definitions.balance_sheet import BALANCE_SHEET
 from services.report_contract import format_amount
 from source_ref import SourceRef, source_gap
 from utils import _d, Q2
@@ -299,4 +306,317 @@ def pl_fallback_components(revenue_lines, expense_lines) -> list[dict]:
         for source in item['sources']:
             source['amount'] = format_amount(-_d(source['amount']))
         components.append(item)
+    return components
+
+
+# ═══════════════════════════════════════════════════════════
+# 取数口：装配消费的原料与协议
+# ═══════════════════════════════════════════════════════════
+
+@dataclass(frozen=True)
+class StockFact:
+    """库存流水按商品聚合的原料。"""
+    product_id: int
+    quantity: Decimal
+    value: Decimal
+
+
+@dataclass(frozen=True)
+class OpeningFacts:
+    """期初余额原料：金额、日期与期初记录标识；金额为 0 时不提供。"""
+    amount: Decimal
+    date: str | None
+    ref_id: int | None
+
+
+@dataclass(frozen=True)
+class TaxPayableFacts:
+    """应交税费明细的凭证行分组：销项侧、进项侧、附加税、所得税。"""
+    vat_credit_lines: tuple
+    vat_debit_lines: tuple
+    surcharge_lines: tuple
+    income_tax_lines: tuple
+
+
+@dataclass(frozen=True)
+class PlFallbackLines:
+    """未月结当期净利润的原料：收入行与成本费用行。"""
+    revenue_lines: tuple
+    expense_lines: tuple
+
+
+class TraceDataSource(Protocol):
+    """取数口：装配只从这里拿原料，不接触 Session/LedgerSnapshot。
+
+    生产实现是 report_trace.SnapshotTraceSource（真快照），测试实现是
+    DictTraceSource（字典）。方法返回的都是本模块的原料数据类。
+    """
+
+    def ledger_lines(self, aml_ids) -> dict:
+        """按凭证行 id 批量取原料；缺行不出现。"""
+        ...
+
+    def bs_engine_trace(self) -> dict:
+        """报表引擎按字段回溯的结果：字段键 → {value, contributions}。"""
+        ...
+
+    def stock_facts(self) -> list[StockFact]:
+        """库存流水按商品聚合。"""
+        ...
+
+    def opening_facts(self, key: str) -> OpeningFacts | None:
+        """期初余额字段；没有期初或金额为 0 时返回 None。"""
+        ...
+
+    def other_payable_lines(self) -> list:
+        """其他应付款科目的凭证行。"""
+        ...
+
+    def inventory_lines(self) -> list:
+        """存货口径科目的凭证行；没有任何行时返回空。"""
+        ...
+
+    def tax_payable_facts(self) -> TaxPayableFacts:
+        """应交税费明细科目分组的凭证行。"""
+        ...
+
+    def retained_year_lines(self) -> list:
+        """本年利润/利润分配/留存收益科目的凭证行。"""
+        ...
+
+    def pl_fallback_lines(self) -> PlFallbackLines:
+        """未月结当期净利润的损益凭证行。"""
+        ...
+
+
+def _as_line(item) -> AmlLine:
+    return item if isinstance(item, AmlLine) else AmlLine(**item)
+
+
+class DictTraceSource:
+    """测试适配器：用字典/数据类直接喂装配原料，不建数据库。
+
+    与生产适配器实现同一个取数口；未提供的原料一律为空，
+    装配按“没有可列示组成项”处理。
+    """
+
+    def __init__(self, *, lines_by_id=None, bs_engine_trace=None, stock_facts=(),
+                 opening_facts=None, other_payable_lines=(), inventory_lines=(),
+                 tax_payable_facts=None, retained_year_lines=(),
+                 pl_fallback_lines=None):
+        self._lines_by_id = {int(k): _as_line(v) for k, v in (lines_by_id or {}).items()}
+        self._bs_engine_trace = bs_engine_trace or {}
+        self._stock_facts = tuple(stock_facts)
+        self._opening_facts = opening_facts or {}
+        self._other_payable_lines = tuple(_as_line(item) for item in other_payable_lines)
+        self._inventory_lines = tuple(_as_line(item) for item in inventory_lines)
+        if tax_payable_facts is None:
+            tax_payable_facts = TaxPayableFacts((), (), (), ())
+        self._tax_payable_facts = tax_payable_facts
+        self._retained_year_lines = tuple(_as_line(item) for item in retained_year_lines)
+        if pl_fallback_lines is None:
+            pl_fallback_lines = PlFallbackLines((), ())
+        self._pl_fallback_lines = pl_fallback_lines
+
+    def ledger_lines(self, aml_ids) -> dict:
+        return {aml_id: self._lines_by_id[aml_id] for aml_id in aml_ids
+                if aml_id in self._lines_by_id}
+
+    def bs_engine_trace(self) -> dict:
+        return self._bs_engine_trace
+
+    def stock_facts(self) -> list[StockFact]:
+        return list(self._stock_facts)
+
+    def opening_facts(self, key: str) -> OpeningFacts | None:
+        item = self._opening_facts.get(key)
+        if item is None:
+            return None
+        return item if isinstance(item, OpeningFacts) else OpeningFacts(**item)
+
+    def other_payable_lines(self) -> list:
+        return list(self._other_payable_lines)
+
+    def inventory_lines(self) -> list:
+        return list(self._inventory_lines)
+
+    def tax_payable_facts(self) -> TaxPayableFacts:
+        return self._tax_payable_facts
+
+    def retained_year_lines(self) -> list:
+        return list(self._retained_year_lines)
+
+    def pl_fallback_lines(self) -> PlFallbackLines:
+        return self._pl_fallback_lines
+
+
+# ═══════════════════════════════════════════════════════════
+# 资产负债表装配策略
+# ═══════════════════════════════════════════════════════════
+
+BALANCE_SHEET_FIELDS = {field.key: field for field in BALANCE_SHEET}
+
+
+def balance_sheet_leaf_keys(key: str, seen=None) -> list[str]:
+    """把合计字段展开到叶子字段，避免父子字段重复引用同一批凭证。"""
+    field = BALANCE_SHEET_FIELDS.get(key)
+    if field is None:
+        return [key]
+    seen = set() if seen is None else set(seen)
+    if key in seen:
+        return [key]
+    seen.add(key)
+    if field.source.formula == Formula.SUM_FIELDS and field.transform is None:
+        leaves = []
+        for dep in field.source.deps:
+            leaves.extend(balance_sheet_leaf_keys(dep, seen))
+        return leaves
+    return [key]
+
+
+def balance_sheet_field_label(key: str) -> str:
+    field = BALANCE_SHEET_FIELDS.get(key)
+    return field.label if field and field.label else key
+
+
+def stock_components(facts) -> list[dict]:
+    """库存流水按商品汇总的组成项。"""
+    components = []
+    for fact in facts:
+        if fact.quantity <= 0 or fact.value == 0:
+            continue
+        components.append({
+            'label': f'库存商品 #{fact.product_id}', 'amount': format_amount(fact.value),
+            'period': None, 'account_code': INVENTORY_GOODS, 'rule_ids': [],
+            # 汇总口径落在商品上，标识就是 Product 主键；标成业务事实会查不回原表（#210）
+            'sources': [SourceRef.document(EntityType.PRODUCT, fact.product_id).to_dict(
+                        verification='system_query', amount=format_amount(fact.value),
+                        period=None, note='库存流水按商品汇总')],
+            'note': '无正式库存科目凭证时的库存流水来源',
+        })
+    return components
+
+
+def opening_component(opening: OpeningFacts, label: str) -> dict:
+    """期初余额组成项：有金额但没有逐笔凭证，来源指向期初记录。"""
+    return {
+        'label': label, 'amount': format_amount(opening.amount),
+        'period': opening.date,
+        'account_code': '', 'rule_ids': [],
+        'sources': [SourceRef.document(EntityType.OPENING_BALANCE, opening.ref_id).to_dict(
+                    verification='system_query', amount=format_amount(opening.amount),
+                    period=opening.date, note='期初余额')],
+        'note': '期初余额，无凭证来源',
+    }
+
+
+def assemble_balance_sheet(source: TraceDataSource, statement: str, line_no,
+                           column: str) -> list[dict]:
+    """资产负债表通用组成项：引擎 values + contributions → 凭证行按科目分组。"""
+    engine_trace = source.bs_engine_trace()
+    row_keys = row_data_keys(statement, line_no)
+    leaves = []
+    for key in row_keys:
+        for leaf in balance_sheet_leaf_keys(key):
+            if leaf not in leaves:
+                leaves.append(leaf)
+
+    per_leaf = []
+    for leaf in leaves:
+        entry = engine_trace.get(leaf)
+        if not entry:
+            continue
+        value = _d(str(entry.get('value')))
+        if leaf == 'accumulated_depreciation' and leaf in row_keys:
+            # 报表把累计折旧作减项按正数列示；经由合计行展开时保持净值口径的负号。
+            value = abs(value)
+        if value == 0:
+            continue
+        aml_ids = [item.get('aml_id') for item in entry.get('contributions') or []
+                   if item.get('aml_id') is not None]
+        per_leaf.append((leaf, value, aml_ids))
+
+    lines_by_id = source.ledger_lines(
+        [aml_id for _leaf, _value, ids in per_leaf for aml_id in ids])
+    amounts = defaultdict(Decimal)
+    adjustments = []
+    for leaf, value, aml_ids in per_leaf:
+        field_amounts = {}
+        raw = Decimal('0')
+        for aml_id in aml_ids:
+            line = lines_by_id.get(aml_id)
+            if line is None:
+                continue
+            amount = signed_aml_amount(line.debit, line.credit, line.account_type)
+            field_amounts[aml_id] = amount
+            raw += amount
+        if not field_amounts or raw == 0:
+            if leaf == 'inventory':
+                stock = stock_components(source.stock_facts())
+                if stock:
+                    adjustments.extend(stock)
+                    continue
+            field = BALANCE_SHEET_FIELDS.get(leaf)
+            account_code = field.source.codes[0] if field and field.source.codes else ''
+            adjustments.append(adjustment_component(
+                balance_sheet_field_label(leaf), value, account_code))
+            continue
+        gap = (raw - value).quantize(Q2)
+        # 只兜四舍五入尾差；超过分位的口径差按原样展示，不按比例虚构金额。
+        if abs(gap) <= MONEY_TOLERANCE:
+            scale = Decimal('1') if gap == 0 else value / raw
+            for aml_id, amount in scale_amounts(field_amounts, scale, value).items():
+                amounts[aml_id] += amount
+        else:
+            for aml_id, amount in field_amounts.items():
+                amounts[aml_id] += amount
+
+    return group_amounts(amounts, lines_by_id) + adjustments
+
+
+def assemble_other_payable(source: TraceDataSource, start, end) -> list[dict]:
+    """其他应付款：贷方余额按科目+来源分组。"""
+    return group_components(source.other_payable_lines(), 'credit', group_by_source=True)
+
+
+def assemble_inventory(source: TraceDataSource, start, end) -> list[dict]:
+    """存货：正式科目凭证优先，没有凭证行时回退库存流水，仍为空挂期初存货。"""
+    lines = source.inventory_lines()
+    if lines:
+        components = group_components(lines, 'debit')
+    else:
+        components = stock_components(source.stock_facts())
+    if not components:
+        opening = source.opening_facts('inventory_value_l1')
+        if opening is not None:
+            components.append(opening_component(opening, '期初存货'))
+    return components
+
+
+def assemble_tax_payable(source: TraceDataSource, start, end) -> list[dict]:
+    """应交税费：增值税净额非 0 才列增值税组，附加税与所得税按科目分组。"""
+    facts = source.tax_payable_facts()
+    vat_credit = sum((line.credit - line.debit for line in facts.vat_credit_lines), Decimal('0'))
+    vat_debit = sum((line.debit - line.credit for line in facts.vat_debit_lines), Decimal('0'))
+    components = []
+    if vat_credit - vat_debit != 0:
+        components.extend(group_components(
+            list(facts.vat_credit_lines) + list(facts.vat_debit_lines), 'credit'))
+    components.extend(group_components(facts.surcharge_lines, 'credit'))
+    components.extend(group_components(facts.income_tax_lines, 'credit'))
+    return components
+
+
+def assemble_retained(source: TraceDataSource, start, end) -> list[dict]:
+    """未分配利润：期初留存 + 本年结转凭证；本年利润为 0 时拆当期损益。"""
+    components = []
+    opening = source.opening_facts('retained_earnings_l1')
+    if opening is not None:
+        components.append(opening_component(opening, '期初留存收益'))
+    year_lines = source.retained_year_lines()
+    current_year_profit = sum((line.credit - line.debit for line in year_lines), Decimal('0'))
+    components.extend(group_components(year_lines, 'credit'))
+    if current_year_profit == 0:
+        fallback = source.pl_fallback_lines()
+        components.extend(pl_fallback_components(fallback.revenue_lines, fallback.expense_lines))
     return components
