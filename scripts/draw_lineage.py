@@ -5,6 +5,7 @@
 - 违规高亮（TS02 违规边红色标注）
 - 按模型分组（subgraph）
 - 路径追踪（给定字段高亮其完整上游溯源链）
+- 下游影响查询（给定字段返回写入者/读取者/派生下游/报表定义/测试引用）
 - 字段详情面板（点击节点显示 writer/reader 详情）
 - 缺口清单节点（未声明列带结论展示，与门禁共用 backend/lineage/coverage_gaps.py）
 - JSON 导出（方便其他工具消费）
@@ -15,16 +16,19 @@
     python scripts/draw_lineage.py --dot out.dot         # Graphviz DOT
     python scripts/draw_lineage.py --json out.json       # JSON 数据
     python scripts/draw_lineage.py --trace StockMove.unit_cost_l2  # 追踪字段上游
+    python scripts/draw_lineage.py --impact StockMove.unit_cost_l2  # 查询字段下游影响
     python scripts/draw_lineage.py --stats               # 统计
 """
 import sys
 import json
 import argparse
+import inspect
 from pathlib import Path
 from collections import defaultdict
 
 # 把 backend 加入 sys.path
 BACKEND_DIR = Path(__file__).resolve().parents[1] / "backend"
+REPO_ROOT = BACKEND_DIR.parent
 if str(BACKEND_DIR) not in sys.path:
     sys.path.insert(0, str(BACKEND_DIR))
 
@@ -208,7 +212,19 @@ def trace_upstream(registry, field_path: str) -> dict:
 
 
 def trace_downstream(registry, field_path: str) -> dict:
-    """追踪某字段的下游消费链"""
+    """追踪某字段的下游派生链：沿 @derives 的 from_fields 声明递归。
+
+    只走显式派生声明：「某函数读了 A 又写了 B」不足以断言 B 派生自 A——
+    同一个函数往往还写着并列字段；字段间的派生关系只有 from_fields 一处
+    是真的。读方对字段的影响由 读取者 清单承载，不在链条里推断。
+
+    返回:
+    {
+        "source": "AccountMoveLine.debit_l2",
+        "downstream_fields": ["LedgerAccountBalance.balance_l4", ...],
+        "edges": [(src, dst, func), ...],
+    }
+    """
     visited = set()
     edges = []
     downstream_fields = set()
@@ -218,15 +234,11 @@ def trace_downstream(registry, field_path: str) -> dict:
             return
         visited.add(path)
 
-        # 找谁读了这个字段
-        readers = registry.readers_for(path)
-        for r in readers:
-            # 找该 reader 写了什么
-            for w in registry.writes:
-                if w.func_qualname == r.func_qualname and w.field.path != path:
-                    edges.append((path, w.field.path, r.func_qualname))
-                    downstream_fields.add(w.field.path)
-                    _trace(w.field.path, depth + 1)
+        for w in registry.writes:
+            if w.is_derived and w.from_fields and path in w.from_fields:
+                edges.append((path, w.field.path, w.func_qualname))
+                downstream_fields.add(w.field.path)
+                _trace(w.field.path, depth + 1)
 
     _trace(field_path, 0)
     return {
@@ -234,6 +246,255 @@ def trace_downstream(registry, field_path: str) -> dict:
         "downstream_fields": sorted(downstream_fields),
         "edges": edges,
     }
+
+
+# ═══════════════════════════════════════════════════════════════
+# 下游影响查询（#220）：改/删真相源字段前查下游影响
+# ═══════════════════════════════════════════════════════════════
+#: 报表定义所在模块前缀（代码布局事实，标识「改字段会打到哪些报表」的取数函数；
+#: 字段与报表的关系仍然只来自注册表声明，这里只按模块归组）
+REPORT_MODULE_PREFIXES = ("crud.finance", "crud.reports")
+
+#: 无声明字段统一提示（票面口径：明确报告，不安静返回空）
+NO_DECLARATION_WARNING = "该字段无声明，影响链不完整，见缺口清单"
+
+
+def _declaration_status(registry, field_path: str) -> dict:
+    """字段在血缘里的归属：已补声明 / 已退出接口 / 候选退役 / 未声明且无结论。
+
+    已补声明 = 字段进了注册表（@writes/@derives 写过或 @reads 读过，与
+    truth_source_scanner.declaration_coverage 的口径一致）；其余按缺口清单
+    （backend/lineage/coverage_gaps.py）的结论档映射，清单里也没有的就是
+    新缺口——按 #208 口径要么补声明，要么登记结论，不许停在无结论。
+    """
+    from lineage import (
+        CONCLUSION_EXIT_NOT_TRUTH,
+        CONCLUSION_EXIT_RETIRE,
+        gap_rows,
+        mapped_columns,
+    )
+
+    declared = (field_path in registry.all_written_fields()
+                or field_path in registry.all_read_fields())
+    columns = mapped_columns().get(field_path.split(".", 1)[0]) \
+        if "." in field_path else None
+    in_mapping = bool(columns) and field_path.split(".", 1)[1] in columns
+    if declared:
+        return {"status": "已补声明", "in_mapping": in_mapping,
+                "conclusion": None, "reason": None, "evidence": None}
+
+    row = next((r for r in gap_rows() if r.column == field_path), None)
+    if row is not None:
+        if row.conclusion == CONCLUSION_EXIT_NOT_TRUTH:
+            status = "已退出接口"
+        elif row.conclusion == CONCLUSION_EXIT_RETIRE:
+            status = "候选退役"
+        else:
+            status = row.conclusion  # 收尾后的清单不该有其他档位，原样透出
+        return {"status": status, "in_mapping": in_mapping,
+                "conclusion": row.conclusion, "reason": row.reason,
+                "evidence": row.evidence}
+    return {"status": "未声明且无结论", "in_mapping": in_mapping,
+            "conclusion": None, "reason": None, "evidence": None}
+
+
+def _imported_module(module_name: str):
+    """声明模块已被 loader 导入过；兜底再 import 一次，失败返回 None。"""
+    import importlib
+    module = sys.modules.get(module_name)
+    if module is not None:
+        return module
+    try:
+        return importlib.import_module(module_name)
+    except Exception:  # noqa: BLE001 - 查询工具不因单个模块取不到而中断
+        return None
+
+
+def _module_source_lines(module_name: str, needles: list[str]) -> dict[str, list[int]]:
+    """模块源码里各字段路径的引用行号（文本检索，只定位引用位置）。
+
+    行号按「Model.field」子串匹配，能覆盖 `m.BankTransaction.amount_l2` 这类
+    带模块别名的属性链；裸属性（`tx.amount_l2`）不匹配——定位用宁缺毋滥，
+    关系推导不依赖这里。
+    """
+    module = _imported_module(module_name)
+    if module is None:
+        return {}
+    try:
+        text = inspect.getsource(module)
+    except (OSError, TypeError):
+        return {}
+    lines = text.splitlines()
+    return {needle: [i + 1 for i, ln in enumerate(lines) if needle in ln]
+            for needle in needles}
+
+
+def _module_report_name(module_name: str) -> str:
+    """报表名取模块 docstring 首行（如「资产负债表 (会小企01表)」），取不到回落模块名。"""
+    module = _imported_module(module_name)
+    doc = inspect.getdoc(module) if module else None
+    return doc.splitlines()[0].strip() if doc else module_name
+
+
+def _unique_funcs(records: list) -> list:
+    """按函数限定名去重，保持注册表顺序。
+
+    同一函数对同一字段可能既有显式 @reads 又有 @derives 隐式注册的读取
+    （如 InventoryEngine.reverse 对 StockMove.total_cost_l2），注册表里是两条
+    记录；影响查询问的是「谁读它」，按函数去重才是一个读者一行。
+    """
+    seen = set()
+    unique = []
+    for rec in records:
+        if rec.func_qualname not in seen:
+            seen.add(rec.func_qualname)
+            unique.append(rec)
+    return unique
+
+
+def find_test_references(field_path: str) -> list[dict]:
+    """tests/ 里引用该字段路径的文件与行号（文本检索）。
+
+    测试锁的是字段路径字符串本身，所以文本检索就是完整口径；不追 import
+    别名——测试里改个引用写法就查不到，恰好说明锁不住了。
+    """
+    tests_dir = REPO_ROOT / "tests"
+    if not tests_dir.is_dir():
+        return []
+    hits = []
+    for py_file in sorted(tests_dir.rglob("*.py")):
+        try:
+            text = py_file.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        lines = [i + 1 for i, ln in enumerate(text.splitlines()) if field_path in ln]
+        if lines:
+            hits.append({
+                "file": py_file.relative_to(REPO_ROOT).as_posix(),
+                "lines": lines,
+            })
+    return hits
+
+
+def compute_impact(registry, field_path: str) -> dict:
+    """下游影响查询主入口：写入者 / 读取者 / 派生链下游 / 报表定义 / 测试引用。
+
+    字段关系只来自注册表里的真实声明（@writes/@reads/@derives），本函数不
+    硬编码任何「某字段的下游是谁」；源码行号与测试引用是文本检索，只定位
+    引用位置，不参与关系推导。派生链沿 @derives 的 from_fields 递归
+    （见 trace_downstream），字段没进注册表时照样返回完整结构，但带
+    NO_DECLARATION_WARNING 警告与缺口清单结论。
+    """
+    downstream = trace_downstream(registry, field_path)
+    downstream_fields = downstream["downstream_fields"]
+    relevant_paths = [field_path, *downstream_fields]
+    edges = [{"from": src, "to": dst, "func": func}
+             for src, dst, func in downstream["edges"]]
+
+    # 受影响的读取方 = 直接读取者 + 下游字段的读取者（影响沿链传导到出口）
+    impacted_readers = {}
+    for path in relevant_paths:
+        for r in registry.readers_for(path):
+            impacted_readers.setdefault(r.func_qualname, r)
+
+    reports = []
+    by_module = defaultdict(list)
+    for r in impacted_readers.values():
+        if r.func_module.startswith(REPORT_MODULE_PREFIXES):
+            by_module[r.func_module].append(r.func_qualname)
+    for module_name in sorted(by_module):
+        field_refs = _module_source_lines(module_name, relevant_paths)
+        reports.append({
+            "module": module_name,
+            "report_name": _module_report_name(module_name),
+            "functions": sorted(set(by_module[module_name])),
+            "field_refs": {p: lines for p, lines in field_refs.items() if lines},
+        })
+
+    declaration = _declaration_status(registry, field_path)
+    return {
+        "field": field_path,
+        "tier": field_tier(field_path),
+        "declaration": declaration,
+        "warning": (None if declaration["status"] == "已补声明"
+                    else NO_DECLARATION_WARNING),
+        "writers": [{
+            "func": w.func_qualname,
+            "module": w.func_module,
+            "tier": w.tier,
+            "is_derived": w.is_derived,
+            "from_fields": w.from_fields or [],
+        } for w in sorted(_unique_funcs(registry.writers_for(field_path)),
+                          key=lambda rec: rec.func_qualname)],
+        "readers": [{
+            "func": r.func_qualname,
+            "module": r.func_module,
+            "tier": r.tier,
+            "export_scope": r.in_export_scope,
+        } for r in sorted(_unique_funcs(registry.readers_for(field_path)),
+                          key=lambda rec: rec.func_qualname)],
+        "downstream": {
+            "fields": downstream_fields,
+            "edges": edges,
+        },
+        "reports": reports,
+        "tests": find_test_references(field_path),
+    }
+
+
+def format_impact(impact: dict) -> str:
+    """把影响查询结果渲染成按类别分组的文本；程序化断言请用 compute_impact 的结构。"""
+    lines = [f"=== 下游影响: {impact['field']}（{impact['tier']}）==="]
+
+    decl = impact["declaration"]
+    status_line = f"声明状态: {decl['status']}"
+    if decl["conclusion"]:
+        status_line += f"（缺口清单结论：{decl['conclusion']}；{decl['reason']}）"
+    elif decl["status"] == "未声明且无结论":
+        status_line += ("（不在缺口清单：新缺口，要么补声明要么按 #208 口径登记结论）"
+                        if decl["in_mapping"] else "（字段不在模型映射，疑似拼写错误）")
+    lines.append(status_line)
+    if impact["warning"]:
+        lines.append(f"警告: {impact['warning']}")
+
+    lines.append("")
+    lines.append(f"写入者 ({len(impact['writers'])}):")
+    for w in impact["writers"]:
+        derived = "，派生自 " + ", ".join(w["from_fields"]) if w["is_derived"] else ""
+        lines.append(f"  {w['func']}  [{w['module']}]{derived}")
+
+    lines.append("")
+    lines.append(f"读取者 ({len(impact['readers'])}):")
+    for r in impact["readers"]:
+        scope = "，出口层展示读取" if r["export_scope"] else ""
+        lines.append(f"  {r['func']}  [{r['module']}]{scope}")
+
+    downstream = impact["downstream"]
+    lines.append("")
+    lines.append(f"经派生链受影响的其他字段 ({len(downstream['fields'])}):")
+    for f in downstream["fields"]:
+        lines.append(f"  {f}")
+    for e in downstream["edges"]:
+        lines.append(f"    {e['from']} --{e['func']}--> {e['to']}（派生声明）")
+
+    lines.append("")
+    lines.append(f"涉及的报表定义与行次 ({len(impact['reports'])}):")
+    for rep in impact["reports"]:
+        lines.append(f"  {rep['module']} — {rep['report_name']}")
+        lines.append(f"    读取函数: {', '.join(rep['functions'])}")
+        if rep["field_refs"]:
+            refs = "; ".join(f"{p} 行 {', '.join(map(str, ls))}"
+                             for p, ls in sorted(rep["field_refs"].items()))
+            lines.append(f"    模块内引用: {refs}")
+    if not impact["reports"]:
+        lines.append("  （无：读取方都不在报表定义模块）")
+
+    lines.append("")
+    lines.append(f"引用该字段的测试文件 ({len(impact['tests'])}):")
+    for t in impact["tests"]:
+        lines.append(f"  {t['file']}（行 {', '.join(map(str, t['lines']))}）")
+
+    return "\n".join(lines)
 
 
 # ═══════════════════════════════════════════════════════════════
@@ -813,8 +1074,13 @@ def main():
     parser.add_argument("--dot", metavar="FILE", help="输出 Graphviz DOT")
     parser.add_argument("--json", metavar="FILE", help="输出 JSON 数据")
     parser.add_argument("--trace", metavar="FIELD", help="追踪字段的上游溯源链")
+    parser.add_argument("--impact", metavar="FIELD",
+                        help="查询字段的下游影响（写入者/读取者/派生下游/报表定义/测试引用）")
     parser.add_argument("--stats", action="store_true", help="输出统计")
     args = parser.parse_args()
+
+    if args.trace and args.impact:
+        parser.error("--trace（上游）与 --impact（下游）一次只查一个方向")
 
     registry = load_registry()
 
@@ -851,6 +1117,10 @@ def main():
         print(f"\n溯源边 ({len(trace['edges'])}):")
         for src, dst, func in trace["edges"]:
             print(f"  {src} --{func.split('.')[-1]}--> {dst}")
+        return
+
+    if args.impact:
+        print(format_impact(compute_impact(registry, args.impact)))
         return
 
     if args.json:
