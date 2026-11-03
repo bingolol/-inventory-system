@@ -18,7 +18,7 @@ from commands.reversal_ops import reverse_single_payment, reverse_single_receipt
 from engine_bank import BankEngine
 from enums import (
     ENUM_LABELS, EXPENSE_CATEGORIES, EXPENSE_FUNCTIONAL_CATEGORIES,
-    OrderStatus, PaymentStatus,
+    FlowBusinessKind, OrderStatus, PaymentStatus, flow_business_kind_for_payment,
 )
 from errors import BusinessError, ErrorCode, legal_values_text
 from finance_integration import (
@@ -960,7 +960,8 @@ class CreatePaymentHandler(CommandHandler):
                 amount=data.amount,
                 transaction_date=data.payment_date,
                 description=f"付款: {data.description}",
-                flow_category="operating",
+                # 分类按业务事实派生（#216）：来源单据是固定资产/无形资产归投资，其余归经营
+                business_kind=flow_business_kind_for_payment(payment.source_type),
                 source_type=EntityType.PAYMENT.value,
                 source_id=payment.id,
             )
@@ -1176,7 +1177,8 @@ class CreateReceiptHandler(CommandHandler):
                 amount=data.amount,
                 transaction_date=data.receipt_date,
                 description=f"收款: {data.description}",
-                flow_category="operating",
+                # 收款（销售/其他经营收款）按业务事实归经营收付（#216）
+                business_kind=FlowBusinessKind.PAYMENT_RECEIPT,
                 source_type=EntityType.RECEIPT.value,
                 source_id=receipt.id,
             )

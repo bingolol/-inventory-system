@@ -1,4 +1,4 @@
-from account_codes import ACCOUNTS_PAYABLE, ADMINISTRATIVE_EXPENSES, BANK_DEPOSITS, CASH_ON_HAND, CITY_CONSTRUCTION_TAX_PAYABLE, EDUCATION_SURCHARGE_PAYABLE, FIXED_ASSETS, GAIN_ACCOUNT_CODES, INCOME_TAX_PAYABLE, INTANGIBLE_ASSETS, INVENTORY_ACCOUNT_CODES, INVENTORY_GOODS, LOCAL_EDUCATION_SURCHARGE_PAYABLE, OTHER_RECEIVABLES, PAYROLL_PAYABLE, PRODUCTION_COST, RAW_MATERIALS, SELLING_EXPENSES, TAX_LATE_FEE_EXPENSE, VAT_SMALL_SCALE, VAT_UNPAID
+from account_codes import ACCOUNTS_PAYABLE, ADMINISTRATIVE_EXPENSES, ASSET_DISPOSAL_GAINS, BANK_DEPOSITS, CASH_ON_HAND, CITY_CONSTRUCTION_TAX_PAYABLE, EDUCATION_SURCHARGE_PAYABLE, FIXED_ASSETS, GAIN_ACCOUNT_CODES, INCOME_TAX_PAYABLE, INTANGIBLE_ASSETS, INVENTORY_ACCOUNT_CODES, INVENTORY_GOODS, LOCAL_EDUCATION_SURCHARGE_PAYABLE, LONG_TERM_LOANS, OTHER_RECEIVABLES, PAYROLL_PAYABLE, PRODUCTION_COST, RAW_MATERIALS, SELLING_EXPENSES, SHORT_TERM_LOANS, TAX_LATE_FEE_EXPENSE, VAT_SMALL_SCALE, VAT_UNPAID
 from operation_result import EntityType
 # 枚举单一真相源：所有分类枚举在此定义，前后端共享
 
@@ -123,6 +123,80 @@ class FlowCategory:
     OPERATING = "operating"
     INVESTING = "investing"
     FINANCING = "financing"
+
+
+class FlowBusinessKind:
+    """现金流业务事实类型：flow_category_l2 派生的唯一输入维度（#216）
+
+    调用点只负责把业务事实归到这里的成员，分类本身一律经
+    derive_flow_category 派生；禁止在命令/引擎里写
+    operating/investing/financing 字面量（G-40 兜底分支禁令）。
+    """
+    PAYMENT_RECEIPT = "payment_receipt"                        # 日常收付款：销售收款、采购/费用/工资/税费付款
+    FIXED_ASSET_INTANGIBLE = "fixed_asset_intangible"          # 固定资产/无形资产购置与处置款
+    BORROWING = "borrowing"                                    # 借款流入/偿还借款本息
+    PERSONAL_ADVANCE_REPAYMENT = "personal_advance_repayment"  # 偿还个人垫付（往来借款性质，#216 需求方拍定归筹资）
+    PROJECT_COST = "project_cost"                              # 项目成本归集付款
+    BANK_FEE_INTEREST = "bank_fee_interest"                    # 银行利息收入/手续费
+
+
+# 业务事实类型 → 现金流量分类（唯一映射，#216）
+_FLOW_CATEGORY_BY_BUSINESS_KIND = {
+    FlowBusinessKind.PAYMENT_RECEIPT: FlowCategory.OPERATING,
+    FlowBusinessKind.FIXED_ASSET_INTANGIBLE: FlowCategory.INVESTING,
+    FlowBusinessKind.BORROWING: FlowCategory.FINANCING,
+    FlowBusinessKind.PERSONAL_ADVANCE_REPAYMENT: FlowCategory.FINANCING,
+    FlowBusinessKind.PROJECT_COST: FlowCategory.OPERATING,
+    FlowBusinessKind.BANK_FEE_INTEREST: FlowCategory.OPERATING,
+}
+
+
+def derive_flow_category(business_kind: str) -> str:
+    """现金流量分类唯一派生入口（#216）
+
+    按 FlowBusinessKind（业务事实类型）派生 operating/investing/financing。
+    所有写入 CashFlowTransaction.flow_category_l2 / BankTransaction.flow_category_l2
+    的路径都必须经此函数取值；未知业务事实一律抛
+    TRUTH_SOURCE_FIELD_MISSING，不得用相近分类顶替（AP-7.3/G-40）。
+    """
+    from errors import BusinessError, ErrorCode
+    category = _FLOW_CATEGORY_BY_BUSINESS_KIND.get(business_kind)
+    if category is None:
+        raise BusinessError(
+            code=ErrorCode.TRUTH_SOURCE_FIELD_MISSING,
+            data={
+                "field": "flow_category_l2",
+                "business_kind": business_kind,
+                "legal_kinds": sorted(_FLOW_CATEGORY_BY_BUSINESS_KIND),
+                "details": f"未知现金流业务事实类型: {business_kind!r}，无法派生现金流量分类",
+            },
+        )
+    return category
+
+
+def flow_business_kind_for_payment(payment_source_type: str | None) -> str:
+    """付款单来源单据类型 → 业务事实类型（调用点不做分类判断，只归集事实）
+
+    付款的来源单据是固定资产/无形资产时属购建投资（CAS 31 投资活动），
+    其余（采购/费用/工资/税费等）一律归经营收付。
+    """
+    if payment_source_type in (EntityType.FIXED_ASSET.value, "intangible_asset"):
+        return FlowBusinessKind.FIXED_ASSET_INTANGIBLE
+    return FlowBusinessKind.PAYMENT_RECEIPT
+
+
+def flow_business_kind_for_counter_account(counter_account_code: str) -> str:
+    """手动现金流水的对方科目 → 业务事实类型
+
+    借款科目归筹资、资产类科目归投资，其余归经营——手动流水没有业务单据，
+    对方科目就是它的业务事实。未识别科目归经营收付是分类口径（CAS 31：
+    无投资/筹资证据的现金流列经营活动），不是缺值兜底。
+    """
+    if counter_account_code in (SHORT_TERM_LOANS, LONG_TERM_LOANS):
+        return FlowBusinessKind.BORROWING
+    if counter_account_code in (FIXED_ASSETS, INTANGIBLE_ASSETS, ASSET_DISPOSAL_GAINS):
+        return FlowBusinessKind.FIXED_ASSET_INTANGIBLE
+    return FlowBusinessKind.PAYMENT_RECEIPT
 
 
 class TransactionType:

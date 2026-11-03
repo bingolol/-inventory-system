@@ -3,7 +3,7 @@ from sqlalchemy.orm import relationship
 from decimal import Decimal
 from datetime import datetime
 from database import Base
-from enums import OrderStatus, PaymentStatus, PaymentMethod, CertificationStatus, InvoiceStatus, FlowCategory, OrderType, ProjectStatus, ProjectCostTransferStatus
+from enums import OrderStatus, PaymentStatus, PaymentMethod, CertificationStatus, InvoiceStatus, OrderType, ProjectStatus, ProjectCostTransferStatus
 from account_codes import ADMINISTRATIVE_EXPENSES  # 科目代码真相源
 from policy.defaults import DEFAULT_SALVAGE_RATE, DEFAULT_SURCHARGE_HALVED_L3
 from models_reporting import ReportVersion, ReportEvidence, ReportEvidenceReview, ReportReceiptClaim  # 注册独立报表记录
@@ -643,7 +643,9 @@ class CashFlowTransaction(Base):
     account_id = Column(Integer, ForeignKey("accounts.id"), nullable=False, index=True, comment="所属账本")
     type = Column(String(10), nullable=False, comment="类型: inflow/outflow")
     amount_l1 = Column(Numeric(12, 2), nullable=False, comment="[L1-外部] 金额", info={"source":"external"})
-    flow_category_l2 = Column(String(20), nullable=False, default=FlowCategory.OPERATING, comment="[L2-计算] 现金流量分类: operating/investing/financing", info={"source":"engine"})
+    # 分类由引擎按业务事实派生（#216），唯一入口 enums.derive_flow_category；无列默认值，
+    # 缺值抛 TRUTH_SOURCE_FIELD_MISSING，不得用相近分类顶替
+    flow_category_l2 = Column(String(20), nullable=False, comment="[L2-计算] 现金流量分类: operating/investing/financing", info={"source":"engine"})
     cash_flow_item_code_l2 = Column(String(10), nullable=True, comment="[L2-计算] 现金流量表项目代码: CF01~CF19", info={"source":"engine"})
     description = Column(Text, default="", comment="描述")
     transaction_date_l1 = Column(DateTime, nullable=False, comment="[L1-外部] 交易日期", info={"source":"external"})
@@ -688,7 +690,9 @@ class BankTransaction(Base):
     transaction_date_l1 = Column(DateTime, nullable=False, comment="[L1-外部] 交易日期", info={"source":"external"})
     description = Column(String(500), default="", comment="描述")
     reference_no = Column(String(100), default="", comment="银行流水号")
-    flow_category_l2 = Column(String(20), nullable=False, default=FlowCategory.OPERATING, comment="[L2-计算] 现金流量分类: operating/investing/financing", info={"source":"engine"})
+    # 分类由引擎按业务事实派生（#216），唯一入口 enums.derive_flow_category；无列默认值，
+    # 缺值抛 TRUTH_SOURCE_FIELD_MISSING，不得用相近分类顶替
+    flow_category_l2 = Column(String(20), nullable=False, comment="[L2-计算] 现金流量分类: operating/investing/financing", info={"source":"engine"})
     cash_flow_item_code_l2 = Column(String(10), nullable=True, comment="[L2-计算] 现金流量表项目代码: CF01~CF19", info={"source":"engine"})
     source_type = Column(String(30), nullable=True, comment="来源单据类型（EntityType 成员值: payment/receipt/...）；对外字段名仍为 related_entity_type")
     source_id = Column(Integer, nullable=True, comment="来源单据ID（与 source_type 成对）")

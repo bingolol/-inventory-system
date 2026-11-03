@@ -8,7 +8,7 @@ from decimal import Decimal
 from typing import Optional
 from sqlalchemy.orm import Session
 from models import BankAccount, BankTransaction
-from enums import TransactionType
+from enums import TransactionType, derive_flow_category
 from errors import BusinessError, ErrorCode
 from utils import _d
 from lineage import writes, derives
@@ -33,7 +33,8 @@ class BankEngine:
         transaction_date: datetime,
         description: str = "",
         reference_no: str = "",
-        flow_category: str = "operating",
+        business_kind: Optional[str] = None,
+        flow_category: Optional[str] = None,
         cash_flow_item_code: Optional[str] = None,
         source_type: Optional[str] = None,
         source_id: Optional[int] = None,
@@ -51,7 +52,12 @@ class BankEngine:
             transaction_type: "inflow" / "outflow"
             amount: 交易金额（正数）
             transaction_date: 业务日期
-            flow_category: operating / investing / financing
+            business_kind: 现金流业务事实类型（enums.FlowBusinessKind 成员值），
+                分类经 enums.derive_flow_category 派生（#216）；与 flow_category 二选一。
+                flow_category_l2 保持 @writes：派生输入 business_kind 是调用方归集的
+                业务事实（付款单来源/对方科目），非本表 _lN 后缀列，挂不上 @derives
+            flow_category: 仅冲红镜像原流水时显式继承原记录的分类（reversal_ops），
+                不得传新分类字面量；与 business_kind 二选一
             cash_flow_item_code: 现金流量表项目代码 CF01~CF19
             source_type: payment / receipt / personal_advance_repayment /
                         fixed_asset_disposal / reversal / bank_entry（对外字段名仍为 related_entity_type）
@@ -60,6 +66,14 @@ class BankEngine:
 
         返回: BankTransaction（已 flush，可读 .id）
         """
+        if (business_kind is None) == (flow_category is None):
+            raise BusinessError(
+                code=ErrorCode.VALIDATION_ERROR,
+                data={"details": "business_kind 与 flow_category 必须二选一传入："
+                     "常规写入传 business_kind 由引擎派生分类；仅冲红继承原流水时传 flow_category"},
+            )
+        if business_kind is not None:
+            flow_category = derive_flow_category(business_kind)
         bank_account = self.db.query(BankAccount).filter(
             BankAccount.id == bank_account_id,
             BankAccount.account_id == self.account_id,

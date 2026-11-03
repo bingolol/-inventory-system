@@ -48,13 +48,14 @@ def cf_test_db():
                      account_number="123456", balance_l4=Decimal("0"))
     db.add(ba); db.flush()
 
-    # 销售收款（CF01 = 销售商品收到现金）
+    # 销售收款（CF01 = 销售商品收到现金）；#216 后列无默认值，测试构造显式给分类
     tx1 = BankTransaction(
         account_id=1, bank_account_id=ba.id,
         transaction_type="inflow", amount_l1=Decimal("11300"),
         transaction_date_l1=datetime(2025, 3, 15),
         balance_after_l4=Decimal("11300"),
         source_type="sale_order", source_id=1,
+        flow_category_l2="operating",
         description="销售收款",
     )
     # 费用支付（CF06 = 支付其他经营现金）
@@ -64,6 +65,7 @@ def cf_test_db():
         transaction_date_l1=datetime(2025, 3, 20),
         balance_after_l4=Decimal("9300"),
         source_type="expense", source_id=1,
+        flow_category_l2="operating",
         description="支付办公费",
     )
     db.add_all([tx1, tx2])

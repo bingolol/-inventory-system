@@ -21,6 +21,7 @@ from engine_bank import BankEngine
 from engine_inventory import InventoryEngine
 from enums import (
     LABOR_ENGAGEMENT_VALUES,
+    FlowBusinessKind,
     OrderStatus,
     PROJECT_COST_CHANNEL_CREDIT_ACCOUNTS,
     PROJECT_COST_CHANNEL_VALUES,
@@ -476,7 +477,8 @@ class CreateProjectCostEntryHandler(CommandHandler):
                 amount=amount,
                 transaction_date=datetime.combine(data.entry_date, time.min),
                 description=f"项目成本归集: {project.name} {data.entry_type}",
-                flow_category="operating",
+                # 项目归集付款（外包/人工/领用摊回）按业务事实归经营收付（#216）
+                business_kind=FlowBusinessKind.PROJECT_COST,
                 source_type=EntityType.PROJECT_COST_ENTRY.value,
                 source_id=entry.id,
             )

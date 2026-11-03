@@ -13,7 +13,7 @@ import models
 from commands.base import Command, CommandHandler, register
 from crud.base import log_op
 from engine_bank import BankEngine
-from enums import PersonalAdvanceStatus
+from enums import FlowBusinessKind, PersonalAdvanceStatus
 from errors import BusinessError, ErrorCode
 from finance_integration import post_journal, reverse_journal
 from lineage import writes
@@ -298,7 +298,8 @@ class RepayPersonalAdvanceHandler(CommandHandler):
                 amount=repay_amount,
                 transaction_date=datetime.combine(data.repayment_date, datetime.min.time()),
                 description=f"偿还个人垫付: {advance.advancer_name} {advance.advance_no} {data.description}".strip(),
-                flow_category="operating",
+                # 偿还垫付是往来借款性质的现金流，#216 需求方拍定归筹资活动
+                business_kind=FlowBusinessKind.PERSONAL_ADVANCE_REPAYMENT,
                 source_type=EntityType.PERSONAL_ADVANCE_REPAYMENT.value,
                 source_id=repayment.id,
             )

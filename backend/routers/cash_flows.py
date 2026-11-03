@@ -46,7 +46,6 @@ def create_cash_transaction(
                 operator=operator,
                 type=data.type,
                 amount=data.amount,
-                flow_category=data.flow_category,
                 description=data.description,
                 transaction_date=data.transaction_date,
                 counter_account_code=data.counter_account_code,
@@ -83,7 +82,8 @@ def update_cash_transaction(
     try:
         with unit_of_work(db):
             update_kwargs = {}
-            for k in ('type', 'amount', 'flow_category', 'description',
+            # flow_category 不在更新口径（#216）：分类由引擎按业务事实派生，不收调用方字面量
+            for k in ('type', 'amount', 'description',
                       'transaction_date', 'related_entity_type', 'related_entity_id'):
                 v = getattr(data, k, None)
                 if v is not None:

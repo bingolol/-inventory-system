@@ -13,6 +13,7 @@ from commands.base import Command, CommandHandler, register
 from crud.base import log_op
 from engine_bank import BankEngine
 from errors import BusinessError, ErrorCode, NO_BANK_ACCOUNT_MSG
+from enums import FlowBusinessKind
 from finance_integration import post_bank_fee_journal
 from lineage import writes
 from models import BankAccount, BankTransaction
@@ -172,6 +173,9 @@ class CreateBankTransactionHandler(CommandHandler):
             transaction_date=data.transaction_date,
             description=data.description,
             reference_no=data.reference_no,
+            # 手动银行流水（无关联单据、无对方科目）按经营收付口径派生（#216）；
+            # 投资/筹资类现金流应经关联单据路径（固定资产购置、借款）录入
+            business_kind=FlowBusinessKind.PAYMENT_RECEIPT,
         )
 
         log_op(db, cmd.account_id, "create", "bank_transaction", transaction.id,
@@ -227,7 +231,7 @@ class CreateBankEntryHandler(CommandHandler):
             amount=amt,
             transaction_date=datetime.strptime(cmd.transaction_date, "%Y-%m-%d"),
             description=cmd.description or cmd.entry_type,
-            flow_category="operating",
+            business_kind=FlowBusinessKind.BANK_FEE_INTEREST,
         )
 
         post_bank_fee_journal(
