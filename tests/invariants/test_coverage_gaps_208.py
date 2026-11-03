@@ -167,6 +167,54 @@ def test_注释层级前缀全覆盖():
         "注释前缀与字段名后缀冲突（TS07 常驻判据）:\n" + "\n".join(prefixes["conflicting"]))
 
 
+def _load_draw_lineage():
+    """scripts/draw_lineage.py 不在包里，按文件路径加载"""
+    import importlib.util
+    from pathlib import Path
+
+    script = Path(__file__).resolve().parents[2] / "scripts" / "draw_lineage.py"
+    spec = importlib.util.spec_from_file_location("draw_lineage_208", script)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+class Test出图工具同源:
+    """票面要求门禁与出图工具共同读取缺口清单：draw_lineage 的缺口视图
+    必须与 lineage.gap_rows() 逐条一致，不能另起一份。"""
+
+    def test_缺口视图与清单同源(self):
+        module = _load_draw_lineage()
+        from lineage import gap_rows
+
+        assert [(a["column"], a["conclusion"]) for a in module.gap_annotations()] == [
+            (r.column, r.conclusion) for r in gap_rows()], (
+            "出图工具的缺口视图与缺口清单不一致——两处读取必须同源")
+
+    def test_mermaid渲染缺口节点(self):
+        from types import SimpleNamespace
+
+        module = _load_draw_lineage()
+        from lineage import gap_rows
+
+        mermaid = module.generate_mermaid(SimpleNamespace(writes=[], reads=[]))
+        assert 'subgraph Gaps ["血缘缺口（未声明，带结论）"]' in mermaid
+        for row in gap_rows():
+            assert module.safe_id("gap_" + row.column) in mermaid, (
+                f"缺口行 {row.column} 没有渲染成图节点")
+
+    def test_json带缺口计数(self):
+        from types import SimpleNamespace
+
+        module = _load_draw_lineage()
+        data = module.generate_json(SimpleNamespace(
+            writes=[], reads=[],
+            all_written_fields=set, all_read_fields=set))
+        assert data["stats"]["gap_rows"] == len(data["gaps"]) > 0
+        assert "待补" not in data["stats"]["gap_by_conclusion"], (
+            "收尾后的清单不该再有「待补」档进图")
+
+
 class Test破坏自检:
     """接线有效性：清单少一行、档写错、前缀被抹，上面的断言必须真的红。"""
 

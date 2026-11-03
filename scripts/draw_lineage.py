@@ -6,6 +6,7 @@
 - 按模型分组（subgraph）
 - 路径追踪（给定字段高亮其完整上游溯源链）
 - 字段详情面板（点击节点显示 writer/reader 详情）
+- 缺口清单节点（未声明列带结论展示，与门禁共用 backend/lineage/coverage_gaps.py）
 - JSON 导出（方便其他工具消费）
 
 用法：
@@ -128,6 +129,37 @@ def get_violation_reader_funcs(registry) -> set:
                 if r.field.path == v.field:
                     pairs.add((r.field.path, r.func_qualname))
     return pairs
+
+
+# ═══════════════════════════════════════════════════════════════
+# 缺口清单（#208）：未声明列的结论与门禁同源，只读 backend/lineage/coverage_gaps.py
+# ═══════════════════════════════════════════════════════════════
+#: 结论档 → (mermaid class 名, 节点说明)；待补按设计不该出现在收尾后的清单里，
+#: 真出现了用红色节点让人无法忽视
+GAP_STYLE = {
+    "退出-非真相源": ("gapExitNotTruth", "非数值真相源，永久退出"),
+    "退出-候选退役": ("gapRetire", "生产代码零引用，退役随 #209 重建定夺"),
+    "待补": ("gapPending", "待补声明（收尾后的清单不该再有这一档）"),
+}
+
+
+def gap_annotations() -> list[dict]:
+    """缺口清单的出图视图；数据源只有 coverage_gaps.gap_rows() 一份。"""
+    from lineage import gap_rows
+
+    rows = []
+    for row in gap_rows():
+        style_class, note = GAP_STYLE.get(
+            row.conclusion, ("gapPending", "未知结论档，请核对清单"))
+        rows.append({
+            "column": row.column,
+            "conclusion": row.conclusion,
+            "note": note,
+            "reason": row.reason,
+            "evidence": row.evidence,
+            "class": style_class,
+        })
+    return rows
 
 
 # ═══════════════════════════════════════════════════════════════
@@ -343,7 +375,18 @@ def generate_mermaid(registry, trace_field: str = None) -> str:
             else:
                 lines.append(f'    {src} -.-> {dst}')
 
-    # 6. 样式
+    # 6. 缺口清单节点：未声明列按结论档展示，与门禁读同一份清单
+    gaps = gap_annotations()
+    if gaps:
+        lines.append("")
+        lines.append("    %% 缺口清单：未声明列的结论（backend/lineage/coverage_gaps.py）")
+        lines.append('    subgraph Gaps ["血缘缺口（未声明，带结论）"]')
+        for g in gaps:
+            nid = safe_id("gap_" + g["column"])
+            lines.append(f'    {nid}["{g["column"]}\\n{g["conclusion"]}"]:::{g["class"]}')
+        lines.append("    end")
+
+    # 7. 样式
     lines.append("")
     lines.append("    %% 层级样式")
     for tier, color in TIER_COLOR.items():
@@ -352,6 +395,9 @@ def generate_mermaid(registry, trace_field: str = None) -> str:
     lines.append("    classDef highlight fill:#fff9c4,stroke:#f57f17,stroke-width:3px")
     lines.append("    classDef func fill:#fff,stroke:#666,stroke-width:1px")
     lines.append("    classDef violationEdge stroke:#f44336,stroke-width:3px")
+    lines.append("    classDef gapExitNotTruth fill:#eceff1,stroke:#90a4ae,stroke-width:1px,stroke-dasharray:4")
+    lines.append("    classDef gapRetire fill:#fff3e0,stroke:#fb8c00,stroke-width:1px,stroke-dasharray:4")
+    lines.append("    classDef gapPending fill:#ffcdd2,stroke:#f44336,stroke-width:3px")
 
     return "\n".join(lines)
 
@@ -362,6 +408,10 @@ def generate_mermaid(registry, trace_field: str = None) -> str:
 def generate_json(registry) -> dict:
     """生成数据链 JSON 结构"""
     violations = get_violations(registry)
+    gaps = gap_annotations()
+    gap_by_conclusion: dict[str, int] = defaultdict(int)
+    for g in gaps:
+        gap_by_conclusion[g["conclusion"]] += 1
 
     # 节点
     all_fields = set()
@@ -472,6 +522,7 @@ def generate_json(registry) -> dict:
         "nodes": nodes,
         "functions": func_nodes,
         "edges": edges,
+        "gaps": gaps,
         "violations": [
             {
                 "code": v.code,
@@ -490,6 +541,8 @@ def generate_json(registry) -> dict:
             "total_violations": len(violations),
             "error_violations": sum(1 for v in violations if v.severity == "ERROR"),
             "warning_violations": sum(1 for v in violations if v.severity == "WARNING"),
+            "gap_rows": len(gaps),
+            "gap_by_conclusion": dict(sorted(gap_by_conclusion.items())),
         },
     }
 
@@ -682,6 +735,13 @@ def generate_dot(registry) -> str:
         label = path.replace("_", "\\n")
         lines.append(f'    {nid} [label="{label}", fillcolor="{color}"];')
 
+    # 缺口清单节点：与门禁读同一份清单，未声明列带结论展示
+    for g in gap_annotations():
+        nid = safe_id("gap_" + g["column"])
+        color = "#eceff1" if g["conclusion"] == "退出-非真相源" else "#fff3e0"
+        label = f"{g['column']}\\n{g['conclusion']}".replace("_", "\\n")
+        lines.append(f'    {nid} [label="{label}", fillcolor="{color}"];')
+
     # 函数节点（椭圆形）
     all_funcs = set()
     for w in registry.writes:
@@ -767,6 +827,9 @@ def main():
         print(f"唯一写入字段: {s['unique_written_fields']}")
         print(f"唯一读取字段: {s['unique_read_fields']}")
         print(f"\n违规: {s['total_violations']} ({s['error_violations']} ERROR, {s['warning_violations']} WARNING)")
+        print(f"\n缺口清单（backend/lineage/coverage_gaps.py，与门禁同源）: {s['gap_rows']} 行")
+        for conclusion, count in s["gap_by_conclusion"].items():
+            print(f"  {conclusion}: {count}")
         by_tier_w = defaultdict(int)
         by_tier_r = defaultdict(int)
         for w in registry.writes:
