@@ -9,12 +9,12 @@ from datetime import date
 from typing import Optional, TYPE_CHECKING
 
 from errors import BusinessError, ErrorCode
-from lineage import reads, TIER_L3
+from lineage import reads
+from models import Account
 from policy.taxpayer_context import context_for_taxpayer_type
 from services.taxpayer_history import resolve_historical_taxpayer_type
 
 if TYPE_CHECKING:
-    from models import Account
     from sqlalchemy.orm import Session
     from decimal import Decimal
 
@@ -33,7 +33,7 @@ def resolve_taxpayer_type_by_date(account: "Account", db: "Session", ref_date: d
     return resolve_historical_taxpayer_type(db, account, ref_date)
 
 
-@reads("Account.taxpayer_type_l3", tier=TIER_L3, source="policy")
+@reads(Account.taxpayer_type_l3)
 def vat_deduction_enabled(account: "Account") -> bool:
     """下单前按账本当前身份判断进项抵扣资格；凭证过账仍按业务日期解析。
 
