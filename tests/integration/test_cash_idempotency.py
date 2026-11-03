@@ -1,6 +1,10 @@
 """收付款重复提交幂等回归：同一业务键只落一条记录，不重复生成凭证/流水。"""
 import uuid
+from datetime import datetime
 from decimal import Decimal
+
+import pytest
+from sqlalchemy.exc import IntegrityError
 
 from helpers import make_headers
 from factories import api_create_customer, api_create_product, api_create_supplier
@@ -251,13 +255,13 @@ class TestReceiptIdempotency:
         assert Decimal(str(aging["balance"])) == Decimal("0.00")
 
 class TestIdempotencyUnification:
-    def test_client_request_id_alias_maps_to_idempotency_key(self, client, db):
+    def test_client_request_id_l1_alias_maps_to_idempotency_key(self, client, db):
         sid, supplier_name = _supplier(client)
         pid = _service(client)
         bank = _bank_account(client)
         purchase_id = _purchase(client, supplier_name, pid)
         payload = _payment_payload(purchase_id, "40.00", bank)
-        payload["client_request_id"] = "legacy-alias-001"
+        payload["client_request_id_l1"] = "legacy-alias-001"
 
         first = client.post("/api/payments", json=payload, headers=HEADERS)
         second = client.post("/api/payments", json=payload, headers=HEADERS)
@@ -273,13 +277,40 @@ class TestIdempotencyUnification:
         ).one()
         assert row.idempotency_key == "client:legacy-alias-001"
 
+        # 同键重发只落一笔：付款引发的银行流水与凭证都不出现第二条
+        assert db.query(BankTransaction).filter(
+            BankTransaction.source_type == "payment",
+            BankTransaction.source_id == row.id,
+        ).count() == 1
+        assert db.query(AccountMove).filter(
+            AccountMove.source_type == "payment",
+            AccountMove.source_id == row.id,
+        ).count() == 1
+
+    def test_client_request_id_l1_unique_index_blocks_duplicate_row(self, db):
+        """唯一索引随列改名重建：同账本同 client_request_id_l1 的第二行落库被索引拦下。"""
+        base = dict(
+            account_id=1,
+            payment_type="expense",
+            source_type="expense",
+            source_id=990001,
+            amount_l1=Decimal("10.00"),
+            payment_method="company",
+            payment_date_l1=datetime(2026, 6, 15),
+        )
+        db.add(Payment(client_request_id_l1="idx-check-001", **base))
+        db.add(Payment(client_request_id_l1="idx-check-001", **base))
+        with pytest.raises(IntegrityError):
+            db.flush()
+        db.rollback()
+
     def test_conflicting_idempotency_alias_is_rejected(self, client, db):
         sid, supplier_name = _supplier(client)
         pid = _service(client)
         bank = _bank_account(client)
         purchase_id = _purchase(client, supplier_name, pid)
         payload = _payment_payload(purchase_id, "40.00", bank, key="PAY-ALIAS-A")
-        payload["client_request_id"] = "PAY-ALIAS-B"
+        payload["client_request_id_l1"] = "PAY-ALIAS-B"
 
         response = client.post("/api/payments", json=payload, headers=HEADERS)
 

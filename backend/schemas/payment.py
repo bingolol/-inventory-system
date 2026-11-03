@@ -31,9 +31,9 @@ class PaymentBase(BaseModel):
     withholding_tax_amount: Decimal = Field(default=Decimal("0"), ge=0, max_digits=12, decimal_places=2,
         description="代扣个人所得税(仅 payment_type=salary 时使用,实发=amount,代扣=withholding_tax_amount,应发=amount+withholding_tax_amount)")
     payment_method: str = Field(default="company", description="付款方式: company/private_advance")
-    client_request_id: Optional[str] = Field(
+    client_request_id_l1: Optional[str] = Field(
         None, max_length=100,
-        description="过渡别名：旧客户端的付款唯一标识，统一映射为 idempotency_key=client:<值>；新调用请使用 idempotency_key",
+        description="别名输入：付款业务唯一标识，统一映射为 idempotency_key=client:<值>；新调用请使用 idempotency_key",
     )
     advancer_name: Optional[str] = Field(
         None, max_length=100,
@@ -58,10 +58,10 @@ class PaymentBase(BaseModel):
     @model_validator(mode="after")
     def _check_idempotency_alias(self):
         explicit = (self.idempotency_key or "").strip()
-        legacy = (self.client_request_id or "").strip()
+        legacy = (self.client_request_id_l1 or "").strip()
         if explicit and legacy and explicit != legacy and explicit != f"client:{legacy}":
             raise ValueError(
-                "idempotency_key 与 client_request_id 指向不同业务标识；请只传一个，或保持两者一致"
+                "idempotency_key 与 client_request_id_l1 指向不同业务标识；请只传一个，或保持两者一致"
             )
         return self
 

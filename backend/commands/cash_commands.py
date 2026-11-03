@@ -361,8 +361,8 @@ def _fingerprint(prefix: str, fields) -> str:
 
 
 def _explicit_idempotency_key(data: Any) -> Optional[str]:
-    """显式键统一口径：client_request_id 映射为 client:<值>，idempotency_key 映射为 key:<值>。"""
-    legacy = (getattr(data, "client_request_id", None) or "").strip()
+    """显式键统一口径：client_request_id_l1 映射为 client:<值>，idempotency_key 映射为 key:<值>。"""
+    legacy = (getattr(data, "client_request_id_l1", None) or "").strip()
     if legacy:
         return f"client:{legacy}"
     explicit = (data.idempotency_key or "").strip()

@@ -702,8 +702,8 @@ class Payment(Base):
     """付款记录"""
     __tablename__ = "payments"
     __table_args__ = (
-        Index("uq_payments_account_client_request", "account_id", "client_request_id",
-              unique=True, sqlite_where=text("client_request_id IS NOT NULL")),
+        Index("uq_payments_account_client_request_l1", "account_id", "client_request_id_l1",
+              unique=True, sqlite_where=text("client_request_id_l1 IS NOT NULL")),
         Index("uq_payments_account_idempotency", "account_id", "idempotency_key",
               unique=True, sqlite_where=text("idempotency_key IS NOT NULL")),
     )
@@ -718,7 +718,7 @@ class Payment(Base):
         comment="[L1-外部] 代扣个人所得税(工资场景,非工资为0)",
         info={"source":"external"})
     payment_method = Column(String(20), nullable=False, default="company", comment="付款方式: company/private_advance")
-    client_request_id = Column(String(100), nullable=True,
+    client_request_id_l1 = Column(String(100), nullable=True,
         comment="[L1-外部] 付款业务唯一标识（幂等键）；同一账本内重复提交只落一笔",
         info={"source":"external"})
     payment_date_l1 = Column(DateTime, nullable=False, comment="[L1-外部] 付款日期", info={"source":"external"})

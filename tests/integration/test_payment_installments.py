@@ -209,18 +209,18 @@ def test_reversing_one_installment_recomputes_partial_then_unpaid(client, db):
     assert client.get(f"/api/personal-advances/{advance_id}", headers=H).json()["is_reversed"] is True
 
 
-def test_same_client_request_id_is_idempotent_but_equal_installments_are_allowed(client, db):
+def test_same_client_request_id_l1_is_idempotent_but_equal_installments_are_allowed(client, db):
     bank_id = _seed_bank(client)
     expense_id = _create_expense(client, "100.00")
 
     first = _pay(client, expense_id, "50.00", bank_id=bank_id,
-                 client_request_id="fictitious-request-001")
+                 client_request_id_l1="fictitious-request-001")
     assert first.status_code == 200, first.text
     first_id = get_entity_id(first.json())
     assert len(_payment_moves(client, first_id)) == 1
 
     replay = _pay(client, expense_id, "50.00", bank_id=bank_id,
-                  client_request_id="fictitious-request-001")
+                  client_request_id_l1="fictitious-request-001")
     assert replay.status_code == 200, replay.text
     assert get_entity_id(replay.json()) == first_id
     assert client.get("/api/payments?page=1&page_size=100", headers=H).json()["total"] == 1
@@ -228,7 +228,7 @@ def test_same_client_request_id_is_idempotent_but_equal_installments_are_allowed
     assert _expense(client, expense_id)["payment_status"] == "partial"
 
     same_amount = _pay(client, expense_id, "50.00", bank_id=bank_id,
-                       client_request_id="fictitious-request-002")
+                       client_request_id_l1="fictitious-request-002")
     assert same_amount.status_code == 200, same_amount.text
     assert get_entity_id(same_amount.json()) != first_id
     assert client.get("/api/payments?page=1&page_size=100", headers=H).json()["total"] == 2
@@ -459,18 +459,18 @@ def test_partially_paid_expense_cannot_be_edited(client, db):
     assert _expense(client, expense_id)["payment_status"] == "partial"
 
 
-def test_same_client_request_id_with_different_amount_is_rejected(client, db):
+def test_same_client_request_id_l1_with_different_amount_is_rejected(client, db):
     bank_id = _seed_bank(client)
     expense_id = _create_expense(client, "100.00")
     first = _pay(client, expense_id, "30.00", bank_id=bank_id,
-                 client_request_id="fictitious-request-conflict")
+                 client_request_id_l1="fictitious-request-conflict")
     assert first.status_code == 200, first.text
     conflict = _pay(client, expense_id, "40.00", bank_id=bank_id,
-                    client_request_id="fictitious-request-conflict")
+                    client_request_id_l1="fictitious-request-conflict")
     assert conflict.status_code == 409, conflict.text
     assert "已被另一笔付款使用" in conflict.text, conflict.text
     date_conflict = _pay(client, expense_id, "30.00", bank_id=bank_id,
-                         client_request_id="fictitious-request-conflict",
+                         client_request_id_l1="fictitious-request-conflict",
                          payment_date="2026-10-06")
     assert date_conflict.status_code == 409, date_conflict.text
     assert "已被另一笔付款使用" in date_conflict.text, date_conflict.text
