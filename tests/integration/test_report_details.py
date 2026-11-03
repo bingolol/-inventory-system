@@ -2,6 +2,7 @@
 from decimal import Decimal
 
 from helpers import make_headers, get_account_id
+from operation_result import EntityType
 from tests.helpers import headers
 from factories import api_create_product, api_create_supplier
 import pytest
@@ -366,13 +367,14 @@ def test_cash_flow_trace_uses_bank_and_cash_transaction_sources(client):
 
     cash_trace = _trace(client, anchor, 'cash_flow_statement', 'CF-1', 'period_amount')
     assert cash_trace['amount'] == '100.00'
+    # #210：流水来源类型取 EntityType 成员，cash_txn/bank_txn 这类第三种写法已退出词汇表
     assert {source['source_type'] for item in cash_trace['components']
-            for source in item['sources']} == {'cash_txn'}
+            for source in item['sources']} == {EntityType.CASH_FLOW.value}
 
     bank_trace = _trace(client, anchor, 'cash_flow_statement', 'CF-2', 'period_amount')
     assert bank_trace['amount'] == '50.00'
     assert {source['source_type'] for item in bank_trace['components']
-            for source in item['sources']} == {'bank_txn'}
+            for source in item['sources']} == {EntityType.BANK_ENTRY.value}
 
     net_trace = _trace(client, anchor, 'cash_flow_statement', 'CF-7', 'period_amount')
     assert net_trace['amount'] == '150.00'

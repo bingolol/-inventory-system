@@ -7,6 +7,7 @@ import pytest
 import models
 from finance_integration import EXPENSE_ACCOUNT_CODE_MAP  # noqa: F401 保证图表初始化同一入口
 from knowledge.report_rows import TEMPLATE_EXTRA_KEYS, TEMPLATE_REPORT_ROWS
+from operation_result import EntityType
 from models_finance import AccountMove, AccountMoveLine, Ledger, LedgerAccount
 from models_knowledge import KnowledgeRule, KnowledgeRuleGap, KnowledgeRuleLink, KnowledgeRuleSource
 from models_reporting import (
@@ -187,7 +188,11 @@ def test_opening_fallback_component_keeps_account_code_and_is_not_zero(db):
     assert trace['amount'] == '100.00'
     assert trace['coverage_status'] == 'complete'
     assert trace['components'][0]['account_code'] == '1122'
-    assert trace['components'][0]['sources'][0]['source_type'] == 'business_fact'
+    # #210：期初/回退没有逐笔凭证，不得发一条空标识的假链接；缺口在组成项与行级各落一次
+    component = trace['components'][0]
+    assert component['sources'] == []
+    assert component['source_gap']['code'] == 'unresolvable_source'
+    assert 'unresolvable_source' in {item['code'] for item in trace['unknowns']}
 
 
 def test_inventory_drilldown_components_include_work_in_progress(db):
@@ -235,7 +240,8 @@ def test_cash_flow_components_use_transaction_sources_not_ledger_accounts(db, re
     trace = _trace(db, 'cash_flow_statement', 1)
     types = {source['source_type']
              for component in trace['components'] for source in component['sources']}
-    assert types == {'bank_txn', 'cash_txn'}, trace
+    # #210：流水来源类型取 EntityType 成员，不再用 bank_txn/cash_txn 这类第三种写法
+    assert types == {EntityType.BANK_ENTRY.value, EntityType.CASH_FLOW.value}, trace
     assert all(component['account_code'] == '' for component in trace['components'])
     assert '流水' in ' '.join(component['label'] for component in trace['components'])
 

@@ -7,6 +7,7 @@ from datetime import datetime
 from sqlalchemy.orm import Session
 
 from errors import BusinessError, ErrorCode
+from enums import ReportSourceKind
 from models_reporting import ReportVersion
 from services.report_contract import (
     STATEMENT_LABELS, STATEMENT_PREFIX, STATEMENTS,
@@ -14,6 +15,7 @@ from services.report_contract import (
 )
 from services.report_labels import source_type_label
 from services.report_versions import load_version
+from source_ref import SourceRef, source_gap
 from utils import Q2, _d
 
 
@@ -65,16 +67,26 @@ def _source_summary(row: dict, column: str, status: str) -> str:
     return row.get('source') or '报表汇总，无逐笔来源'
 
 
-def _source_links(row: dict, column: str) -> list[dict]:
-    links = []
+def _source_refs(row: dict, column: str) -> tuple[list[dict], list[dict]]:
+    """一次算出来源链接与来源缺口：查不回原表的引用不发（#210）。
+
+    贡献项里的 aml_id 是凭证行主键，把它当凭证编号会查到另一张凭证，
+    因此凭证来源用 move_id 落标识；流水来源的类型已由 EntityType 给出。
+    """
+    links, gaps = [], []
     for entry in _sources(row, column)[:10]:
         if entry.get('move_name'):
-            links.append({'source_type': 'account_move', 'source_id': entry.get('aml_id'),
-                          'note': f"{entry.get('move_name')}（{entry.get('move_date')}）"})
-        elif entry.get('source_type'):
-            links.append({'source_type': entry['source_type'],
-                          'source_id': entry.get('source_id'), 'note': ''})
-    return links
+            ref = SourceRef.of(ReportSourceKind.ACCOUNT_MOVE, entry.get('move_id'))
+            note = f"凭证{entry['move_name']}（{entry.get('move_date')}）"
+        else:
+            ref = SourceRef.from_mapping(entry)
+            note = ''
+        if ref is None:
+            kind = entry.get('source_type') or 'account_move'
+            gaps.append(source_gap(f'来源不可回查：{kind} #{entry.get("move_id") or entry.get("source_id") or "无标识"}'))
+            continue
+        links.append(ref.to_dict(note=note))
+    return links, gaps
 
 
 def _find_row(report: dict, statement: str, line_no):
@@ -196,6 +208,7 @@ def build_fill_list(db: Session, account_id: int, *, version_id: int | None = No
                 if not (has_value or pending or cell_warnings or changed):
                     continue
                 pending_text = _pending_message(report, row) if pending else ''
+                source_links, source_gaps = _source_refs(row, column)
                 rows.append({
                     'statement': statement,
                     'statement_label': STATEMENT_LABELS[statement],
@@ -211,7 +224,8 @@ def build_fill_list(db: Session, account_id: int, *, version_id: int | None = No
                     'difference': format_amount(_difference(old_amount, new_amount)),
                     'changed': changed,
                     'source_summary': _source_summary(row, column, status),
-                    'source_links': _source_links(row, column),
+                    'source_links': source_links,
+                    'source_gaps': source_gaps,
                     'reason': _reason(changed, old_amount, new_amount, compare_version,
                                       cell_warnings, pending, pending_text),
                     'warning_ids': [warning['id'] for warning in cell_warnings],

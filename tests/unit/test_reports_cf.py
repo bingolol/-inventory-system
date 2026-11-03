@@ -9,6 +9,7 @@ from sqlalchemy.orm import sessionmaker
 from database import Base
 from models import Account, BankAccount, BankTransaction
 from models_finance import Ledger, LedgerAccount, LedgerAccountBalance
+from operation_result import EntityType
 from crud.finance._snapshot import LedgerSnapshot
 
 BANK_CHART = [
@@ -130,4 +131,5 @@ def test_cf_trace_returns_txn_contributions(cf_test_db):
     assert "contributions" in cf01
     assert len(cf01["contributions"]) == 1
     contrib = cf01["contributions"][0]
-    assert contrib["source_type"] == "bank_txn"
+    # #210：贡献项的来源类型取 EntityType 成员，不再是 bank_txn 这类第三种写法
+    assert contrib["source_type"] == EntityType.BANK_ENTRY.value

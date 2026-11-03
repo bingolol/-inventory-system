@@ -2,6 +2,8 @@
 
 Technical keys stay in API payloads; pages and generated text use these labels.
 """
+from operation_result import EntityType
+
 WARNING_CHECK_LABELS = {
     'cumulative_bridge': '累计衔接',
     'unallocated_profit_bridge': '未分配利润跨表',
@@ -18,10 +20,13 @@ WARNING_CHECK_LABELS = {
     'suspicious_source': '疑似测试库存来源',
 }
 
+# 来源类型标签：只覆盖照填清单摘要实际会读到的取值（report_fill._source_summary）。
+# 三份抄本（接口 Literal / 本表 / 前端本地映射）收敛到枚举唯一入口由票 #212 完成，
+# 本轮只保证本表与 backend/source_ref.py 的词汇表不再叫两种名字。
 SOURCE_TYPE_LABELS = {
     'account_move': '凭证',
-    'bank_transaction': '银行流水',
-    'cash_flow': '现金流水',
+    EntityType.BANK_ENTRY.value: '银行流水',
+    EntityType.CASH_FLOW.value: '现金流水',
     'business_fact': '业务事实',
     'report_version': '报表版本',
     'report_evidence': '报表证据',

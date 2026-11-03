@@ -12,6 +12,7 @@ from crud.finance._non_operating import (
     CLASSIFIED_LATE_FEE, UNCLASSIFIED, classify_non_operating_expense,
 )
 from errors import BusinessError, ErrorCode
+from enums import ReportSourceKind
 from knowledge.case_judgement import CaseContext, attach_case_judgements
 from knowledge.report_rows import TEMPLATE_REPORT_ROWS, data_keys
 from knowledge.resolver import RuleVersionConflict, load_records, resolve_target
@@ -38,10 +39,16 @@ from utils.price import MONEY_TOLERANCE
 from utils.period import quarter_start_of_date
 from account_codes import ACCUMULATED_DEPRECIATION, ADMINISTRATIVE_EXPENSES, ASSET_DISPOSAL_GAINS, CITY_CONSTRUCTION_TAX_PAYABLE, CONSUMPTION_TAX_PAYABLE, EDUCATION_SURCHARGE_PAYABLE, ENVIRONMENTAL_PROTECTION_TAX_PAYABLE, FINANCIAL_EXPENSES, IIT_PAYABLE, INCOME_TAX_EXPENSE, INCOME_TAX_PAYABLE, INVENTORY_COMPONENT_CODES, INVENTORY_GOODS, LAND_VALUE_ADDED_TAX_PAYABLE, LOCAL_EDUCATION_SURCHARGE_PAYABLE, MAIN_BUSINESS_COST, MAIN_BUSINESS_INCOME, NON_OPERATING_EXPENSES, NON_OPERATING_INCOME, OTHER_BUSINESS_INCOME, OTHER_PAYABLES, PROFIT_DISTRIBUTION, PROFIT_FOR_YEAR, PROPERTY_TAX_PAYABLE, RAW_MATERIALS, RESOURCE_TAX_PAYABLE, RETAINED_EARNINGS, SELLING_EXPENSES, STAMP_DUTY_PAYABLE, TAXES_AND_SURCHARGES_EXPENSE, TAX_LATE_FEE_EXPENSE, TAX_SURCHARGE_CITY_CONSTRUCTION, TAX_SURCHARGE_CONSUMPTION, TAX_SURCHARGE_EDUCATION, TAX_SURCHARGE_ENVIRONMENTAL, TAX_SURCHARGE_LAND_VALUE_ADDED, TAX_SURCHARGE_LOCAL_EDUCATION, TAX_SURCHARGE_PROPERTY, TAX_SURCHARGE_RESOURCE, TAX_SURCHARGE_STAMP_DUTY, TAX_SURCHARGE_URBAN_LAND_USE, TAX_SURCHARGE_VEHICLE_AND_VESSEL, URBAN_LAND_USE_TAX_PAYABLE, VAT_INPUT, VAT_OUTPUT, VAT_SMALL_SCALE, VAT_UNPAID, VAT_UNPAID_TRANSFER, VEHICLE_AND_VESSEL_TAX_PAYABLE
 from operation_result import EntityType
+from source_ref import SourceRef, collect_source_gaps, source_gap
 
 logger = logging.getLogger('inventory')
 
 ASSET_LAST_LINE = 30
+
+# 现金流量表流水的分组键：只用于组成项分组与排序，不是来源引用类型
+# （来源类型一律取 EntityType / ReportSourceKind 成员，见 backend/source_ref.py）。
+CF_BANK_GROUP = 'bank_txn'
+CF_CASH_GROUP = 'cash_txn'
 
 # 模板行到取数键：直接复用 knowledge.report_rows，避免在服务里复制行次。
 REPORT_ROW_KEYS = {
@@ -125,6 +132,11 @@ def _aml_rows(db: Session, ids: list[int]):
     ).filter(AccountMoveLine.id.in_(ids)).all()
 
 
+def _account_move_ref(move_id) -> SourceRef:
+    """凭证来源引用：类型取 enums 报表族成员，标识是 AccountMove 主键。"""
+    return SourceRef.report(ReportSourceKind.ACCOUNT_MOVE, move_id)
+
+
 def _group_components(db: Session, ids: list[int], side: str, group_by_source: bool = False):
     """按科目（或科目+来源）汇总凭证行，side=debit/credit 表示余额方向。"""
     groups = {}
@@ -139,11 +151,10 @@ def _group_components(db: Session, ids: list[int], side: str, group_by_source: b
                                         'amount': Decimal('0'), 'sources': [], 'dates': []})
         group['amount'] += amount
         group['dates'].append(str(move.date_l1))
-        group['sources'].append({
-            'source_type': 'account_move', 'source_id': str(move.id),
-            'verification': 'system_query', 'amount': format_amount(amount),
-            'period': str(move.date_l1), 'note': move.name,
-        })
+        group['sources'].append(_account_move_ref(move.id).to_dict(
+            verification='system_query', amount=format_amount(amount),
+            period=str(move.date_l1), note=move.name,
+        ))
     components = []
     for group in groups.values():
         if group['amount'] == 0:
@@ -207,11 +218,10 @@ def _group_amounts(db: Session, amounts: dict) -> list[dict]:
         })
         group['amount'] += amount
         group['dates'].append(str(move.date_l1))
-        group['sources'].append({
-            'source_type': 'account_move', 'source_id': str(move.id),
-            'verification': 'system_query', 'amount': format_amount(amount),
-            'period': str(move.date_l1), 'note': move.name,
-        })
+        group['sources'].append(_account_move_ref(move.id).to_dict(
+            verification='system_query', amount=format_amount(amount),
+            period=str(move.date_l1), note=move.name,
+        ))
     components = []
     for group in sorted(groups.values(), key=lambda item: item['account_code']):
         if group['amount'] == 0:
@@ -226,15 +236,12 @@ def _group_amounts(db: Session, amounts: dict) -> list[dict]:
 
 
 def _adjustment_component(label: str, amount: Decimal, account_code: str = '') -> dict:
-    """期初或报表回退来源：有金额但没有逐笔凭证，单列而不是假装成 0。"""
+    """期初或报表回退来源：有金额但没有逐笔凭证，单列并落来源缺口，不编造可回查的链接。"""
     return {
         'label': f'{label}（期初/回退）', 'amount': format_amount(amount),
         'period': None, 'account_code': account_code, 'rule_ids': [],
-        'sources': [{
-            'source_type': 'business_fact', 'source_id': '',
-            'verification': 'system_query', 'amount': format_amount(amount),
-            'period': None, 'note': '期初余额或报表回退来源，无逐笔凭证',
-        }],
+        'sources': [],
+        'source_gap': source_gap('期初余额或报表回退来源，没有逐笔凭证可回查'),
         'note': '报表取数来自期初余额或回退来源，没有逐笔凭证',
     }
 
@@ -582,11 +589,14 @@ def _cf_flow_components(db: Session, account_id: int, generated: dict,
     bank_ids = set()
     cash_ids = set()
     for code in wanted:
-        for source in sources.get(code, []):
-            if source.get('source_type') == 'bank_transaction':
-                bank_ids.add(source.get('source_id'))
-            elif source.get('source_type') == EntityType.CASH_FLOW.value:
-                cash_ids.add(source.get('source_id'))
+        for payload in sources.get(code, []):
+            ref = SourceRef.from_mapping(payload)
+            if ref is None:
+                continue
+            if ref.matches(EntityType.BANK_ENTRY):
+                bank_ids.add(ref.normalized_id)
+            elif ref.matches(EntityType.CASH_FLOW):
+                cash_ids.add(ref.normalized_id)
     bank_rows = db.query(models.BankTransaction).filter(
         models.BankTransaction.account_id == account_id,
         models.BankTransaction.id.in_(bank_ids),
@@ -601,21 +611,23 @@ def _cf_flow_components(db: Session, account_id: int, generated: dict,
     groups = {}
     for code in wanted:
         factor = Decimal('-1') if code in CF_OUTFLOW_CODES else Decimal('1')
-        for source in sources.get(code, []):
-            source_type = source.get('source_type')
-            if source_type == 'bank_transaction':
-                txn = bank_map.get(source.get('source_id'))
+        for payload in sources.get(code, []):
+            ref = SourceRef.from_mapping(payload)
+            if ref is None:
+                continue
+            if ref.matches(EntityType.BANK_ENTRY):
+                txn = bank_map.get(ref.normalized_id)
                 if txn is None:
                     continue
                 signed = _d(txn.amount_l2) if txn.transaction_type == 'inflow' else -_d(txn.amount_l2)
-                group_key, label, normalized = 'bank_txn', '银行流水（bank_txn）', 'bank_txn'
+                group_key, label = CF_BANK_GROUP, '银行流水'
                 note = txn.description or '银行流水'
-            elif source_type == EntityType.CASH_FLOW.value:
-                txn = cash_map.get(source.get('source_id'))
+            elif ref.matches(EntityType.CASH_FLOW):
+                txn = cash_map.get(ref.normalized_id)
                 if txn is None:
                     continue
                 signed = _d(txn.amount_l2) if txn.type == 'inflow' else -_d(txn.amount_l2)
-                group_key, label, normalized = 'cash_txn', '现金流水（cash_txn）', 'cash_txn'
+                group_key, label = CF_CASH_GROUP, '现金流水'
                 note = txn.description or '现金流水'
             else:
                 continue
@@ -626,14 +638,13 @@ def _cf_flow_components(db: Session, account_id: int, generated: dict,
             })
             group['amount'] += amount
             group['dates'].append(str(txn.transaction_date_l1))
-            group['sources'].append({
-                'source_type': normalized, 'source_id': str(txn.id),
-                'verification': 'system_query', 'amount': format_amount(amount),
-                'period': str(txn.transaction_date_l1), 'note': note,
-            })
+            group['sources'].append(ref.to_dict(
+                verification='system_query', amount=format_amount(amount),
+                period=str(txn.transaction_date_l1), note=note,
+            ))
 
     components = []
-    for key in ('bank_txn', 'cash_txn'):
+    for key in (CF_BANK_GROUP, CF_CASH_GROUP):
         group = groups.get(key)
         if not group or group['amount'] == 0:
             continue
@@ -662,11 +673,8 @@ def _components_cash_flow(db: Session, account_id: int, report: dict, row: dict,
         components.append({
             'label': '期初现金余额', 'amount': format_amount(opening_amount),
             'period': start, 'account_code': '', 'rule_ids': [],
-            'sources': [{
-                'source_type': 'business_fact', 'source_id': '',
-                'verification': 'system_query', 'amount': format_amount(opening_amount),
-                'period': start, 'note': '期初余额',
-            }],
+            'sources': [],
+            'source_gap': source_gap('期初余额不是本期流水，没有可回查的流水标识'),
             'note': '期初余额不是本期流水',
         })
     if codes:
@@ -683,9 +691,9 @@ def _opening_component(snapshot, key: str, label: str):
         'label': label, 'amount': format_amount(amount),
         'period': str(opening.date_l1) if opening else None,
         'account_code': '', 'rule_ids': [],
-        'sources': [{'source_type': 'business_fact', 'source_id': str(opening.id),
-                     'verification': 'system_query', 'amount': format_amount(amount),
-                     'period': str(opening.date_l1), 'note': '期初余额'}],
+        'sources': [SourceRef.document(EntityType.OPENING_BALANCE, opening.id).to_dict(
+                    verification='system_query', amount=format_amount(amount),
+                    period=str(opening.date_l1), note='期初余额')],
         'note': '期初余额，无凭证来源',
     }
 
@@ -700,9 +708,10 @@ def _stock_components(snapshot):
         components.append({
             'label': f'库存商品 #{product_id}', 'amount': format_amount(value),
             'period': None, 'account_code': INVENTORY_GOODS, 'rule_ids': [],
-            'sources': [{'source_type': 'business_fact', 'source_id': str(product_id),
-                         'verification': 'system_query', 'amount': format_amount(value),
-                         'period': None, 'note': '库存流水按商品汇总'}],
+            # 汇总口径落在商品上，标识就是 Product 主键；标成业务事实会查不回原表（#210）
+            'sources': [SourceRef.document(EntityType.PRODUCT, product_id).to_dict(
+                        verification='system_query', amount=format_amount(value),
+                        period=None, note='库存流水按商品汇总')],
             'note': '无正式库存科目凭证时的库存流水来源',
         })
     return components
@@ -798,11 +807,10 @@ def _components_income_tax_expense(db: Session, sn: LedgerSnapshot, start, end):
 
 def _account_move_source(line) -> dict:
     period = str(line.move_date)[:10] if line.move_date else None
-    return {
-        'source_type': 'account_move', 'source_id': str(line.move_id),
-        'verification': 'system_query', 'amount': format_amount(line.amount),
-        'period': period, 'note': line.move_name,
-    }
+    return _account_move_ref(line.move_id).to_dict(
+        verification='system_query', amount=format_amount(line.amount),
+        period=period, note=line.move_name,
+    )
 
 
 def _components_non_operating(db: Session, sn: LedgerSnapshot, start, end) -> list[dict]:
@@ -860,12 +868,11 @@ def _components_tax_late_fee(db: Session, sn: LedgerSnapshot, start, end) -> lis
         group['dates'].append(str(line.move_date)[:10] if line.move_date else None)
         group['sources'].append(_account_move_source(line))
         if line.advance_id:
-            group['sources'].append({
-                'source_type': EntityType.PERSONAL_ADVANCE.value, 'source_id': str(line.advance_id),
-                'verification': 'system_query', 'amount': format_amount(line.amount),
-                'period': str(line.move_date)[:10] if line.move_date else None,
-                'note': f'{line.advance_no} {line.advancer_name}：{line.advance_description}',
-            })
+            group['sources'].append(SourceRef.document(EntityType.PERSONAL_ADVANCE, line.advance_id).to_dict(
+                verification='system_query', amount=format_amount(line.amount),
+                period=str(line.move_date)[:10] if line.move_date else None,
+                note=f'{line.advance_no} {line.advancer_name}：{line.advance_description}',
+            ))
         if line.classification == UNCLASSIFIED:
             group['note'] = line.reason
     components = []
@@ -1498,6 +1505,8 @@ def build_number_trace(db: Session, account_id: int, *, statement: str, line: st
         account_type=account_type,
     ))
     unknowns = _unknowns(report, row, difference, row_amount)
+    # 来源标识为空的组成项已在装配处落为缺口，行级再汇总一次，不能只留在组成项里
+    unknowns.extend(collect_source_gaps(components))
     keys = _row_data_keys(statement, row.get('line_no'))
     if not components:
         unknowns.insert(0, {

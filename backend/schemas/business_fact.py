@@ -3,7 +3,7 @@ from datetime import date
 from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field
 
-from enums import LABOR_ENGAGEMENT_VALUES
+from enums import BUSINESS_FACT_SUBJECT_PATTERN, LABOR_ENGAGEMENT_VALUES
 
 # 状态值唯一来源：事实类型 → 允许的人工记录值。
 # 用工性质（labor_engagement）取值引用 enums.LABOR_ENGAGEMENT_VALUES（#165），
@@ -22,10 +22,14 @@ class FactQuery(BaseModel):
 
 class FactRecordInput(FactQuery):
     """人工记录一条领用、报销或用工性质状态；来源和依据必填，具体校验在命令层统一报错。"""
-    subject_type: Literal['product', 'personal_advance', 'project_cost_entry']
+    # 对象类型：EntityType 成员子集，校验 pattern 由 enums 派生（#210 收紧接口手抄）。
+    # 打包目标 Python 3.10+，派生取值走 pattern，不用 `Literal[*元组]`（3.11 语法）。
+    subject_type: str = Field(..., pattern=BUSINESS_FACT_SUBJECT_PATTERN)
     subject_id: int = Field(gt=0)
     fact_kind: Literal['usage', 'reimbursement', 'labor_engagement']
     value: str = Field(default='', max_length=20)
+    # 下面的 source_type 是「这条人工记录凭什么录入」（录入方式），
+    # 不是「来自哪张单」；与 enums.ReportSourceKind 无关，不进来源引用词汇表（#203 第 12 条）。
     source_type: Literal['user_statement', 'screenshot', 'system_query', 'file_recognition']
     source_detail: str = Field(default='', max_length=2000)
     confirmed: bool = True

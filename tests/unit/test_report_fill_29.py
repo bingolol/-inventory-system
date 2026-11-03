@@ -14,6 +14,7 @@ from knowledge.seed import apply_catalog
 from models_finance import AccountMove, AccountMoveLine, Ledger, LedgerAccount
 from models_reporting import ReportVersion, ReportWarning
 from models_todos import TodoDecision
+from operation_result import EntityType
 from schemas.report_contract import (
     ReportExplanationDraftRequest, ReportWarningDecisionInput, ReportWarningImport,
     ReportWarningItem, ReportWarningTranslate,
@@ -169,7 +170,7 @@ class TestFillList:
         for row in snapshot['cash_flow_statement']:
             if row['line_no'] == 1:
                 row['period_amount'] = 500.0
-                row['period_sources'] = [{'source_type': 'bank_transaction', 'source_id': 7}]
+                row['period_sources'] = [{'source_type': EntityType.BANK_ENTRY.value, 'source_id': 7}]
         version = _save_version(db, snapshot)
         result = build_fill_list(db, 1, version_id=version.id, compare_version_id=0)
         row = _row(result, 'CF-1', 'period_amount')

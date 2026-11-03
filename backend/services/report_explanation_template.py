@@ -2,8 +2,10 @@
 from sqlalchemy.orm import Session
 
 from errors import BusinessError, ErrorCode
+from enums import ReportSourceKind
 from models_reporting import ReportWarning
 from models_todos import TodoDecision
+from source_ref import SourceRef
 from services.report_contract import (
     DEFAULT_COLUMN, STATEMENT_LABELS, STATEMENT_PREFIX, anchor_key, format_amount,
     list_source_links, load_warning, resolve_report_target, warning_task_key,
@@ -73,22 +75,24 @@ def _source_summary(trace: dict) -> str:
 
 
 def _source_refs(db: Session, warning: ReportWarning, version) -> list[dict]:
+    """草稿的来源引用：一律经值对象构形，标识缺失或不可回查的落缺口不发假链接（#210）。"""
     links = list_source_links(db, warning.account_id, 'warning', f'warning:{warning.id}')
-    refs = [{
-        'source_type': link['source_type'], 'source_id': link['source_id'], 'role': link['role'],
-        'amount': link['amount'], 'period': link['period'], 'as_of': link['as_of'],
-        'verification': link['verification'], 'note': link['note'],
-    } for link in links]
+    refs = [SourceRef(link['source_type'], link['source_id']).to_dict(
+        role=link['role'], amount=link['amount'], period=link['period'],
+        as_of=link['as_of'], verification=link['verification'], note=link['note'],
+    ) for link in links]
     if warning.source_url:
-        refs.append({
-            'source_type': 'user_statement', 'role': 'evidence', 'verification': 'unverified',
-            'note': f"税务网页：{warning.source_url}（查阅 {warning.source_date or '日期未记'}）",
-        })
+        # 外部页面没有系统内主键，按报表族的字符串定位符落标识（#203 第 11 条的复合键例外）
+        refs.append(SourceRef.report(
+            ReportSourceKind.USER_STATEMENT, warning.source_url).to_dict(
+            role='evidence', verification='unverified',
+            note=f"税务网页：{warning.source_url}（查阅 {warning.source_date or '日期未记'}）",
+        ))
     if version is not None:
-        refs.append({
-            'source_type': 'report_version', 'source_id': version.id, 'role': 'baseline',
-            'verification': 'system_query', 'note': '固定报表版本',
-        })
+        refs.append(SourceRef.report(
+            ReportSourceKind.REPORT_VERSION, version.id).to_dict(
+            role='baseline', verification='system_query', note='固定报表版本',
+        ))
     return refs
 
 

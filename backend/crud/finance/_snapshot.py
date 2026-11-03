@@ -41,6 +41,7 @@ import models
 from utils import _d
 from models_finance import Ledger, LedgerAccount, AccountMove, AccountMoveLine
 from errors import BusinessError, ErrorCode
+from operation_result import EntityType
 
 from .opening_balances import get_latest_opening_balance
 from ._ledger_helpers import PNL_CLOSE_MODELS, INTERNAL_TRANSFER_MODELS
@@ -479,7 +480,7 @@ class LedgerSnapshot:
     # ── 现金流分类追溯 ──
 
     def trace_bank_txns_classified(self) -> dict:
-        """银行流水按 CF 项目分类聚合 → {cf_code: (net_amount, [("bank_txn", id), ...])}"""
+        """银行流水按 CF 项目分类聚合 → {cf_code: (net_amount, [(EntityType.BANK_ENTRY.value, id), ...])}"""
         from .cash_flow_classifier import classify_bank_transaction, CF_LINE_MAP
 
         result = {code: (Decimal("0"), []) for code in CF_LINE_MAP}
@@ -489,11 +490,12 @@ class LedgerSnapshot:
                 result[code] = (Decimal("0"), [])
             sign = Decimal("1") if txn.transaction_type == "inflow" else Decimal("-1")
             amount, ids = result[code]
-            result[code] = (amount + sign * _d(txn.amount_l2), ids + [("bank_txn", txn.id)])
+            result[code] = (amount + sign * _d(txn.amount_l2),
+                            ids + [(EntityType.BANK_ENTRY.value, txn.id)])
         return result
 
     def trace_cash_txns_classified(self) -> dict:
-        """现金流水按 CF 项目分类聚合 → {cf_code: (net_amount, [("cash_txn", id), ...])}"""
+        """现金流水按 CF 项目分类聚合 → {cf_code: (net_amount, [(EntityType.CASH_FLOW.value, id), ...])}"""
         from .cash_flow_classifier import classify_cash_flow_transaction, CF_LINE_MAP
 
         result = {code: (Decimal("0"), []) for code in CF_LINE_MAP}
@@ -503,7 +505,8 @@ class LedgerSnapshot:
                 result[code] = (Decimal("0"), [])
             sign = Decimal("1") if txn.type == "inflow" else Decimal("-1")
             amount, ids = result[code]
-            result[code] = (amount + sign * _d(txn.amount_l2), ids + [("cash_txn", txn.id)])
+            result[code] = (amount + sign * _d(txn.amount_l2),
+                            ids + [(EntityType.CASH_FLOW.value, txn.id)])
         return result
 
     # ── 期初余额 ──

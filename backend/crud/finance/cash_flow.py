@@ -20,6 +20,7 @@ from .cash_flow_classifier import (
 )
 from account_codes import BANK_DEPOSITS, FINANCIAL_EXPENSES
 from operation_result import EntityType
+from source_ref import SourceRef
 
 @reads("CashFlowTransaction.flow_category_l2", tier=TIER_L2, source="engine")
 def list_cash_flow_transactions(db: Session, account_id: int, skip: int = 0, limit: int = 100,
@@ -65,24 +66,26 @@ def generate_cash_flow_statement(db: Session, account_id: int, start_date: str, 
     # 手动录入的现金流水
     for tx in sn.cash_flow_transactions():
         code = classify_confirmed_cash_flow(sn, tx)
+        cash_ref = SourceRef.document(EntityType.CASH_FLOW, tx.id)
         if code is None:
-            classification_issues.append({'source_type': EntityType.CASH_FLOW.value, 'source_id': tx.id, 'amount': str(tx.amount_l2)})
+            classification_issues.append(cash_ref.to_dict(amount=str(tx.amount_l2)))
             code = classify_cash_flow_transaction(tx)
         sign = Decimal("1") if tx.type == "inflow" else Decimal("-1")
         cf_items[code] += sign * _d(tx.amount_l2)
-        sources[code].append({'source_type': EntityType.CASH_FLOW.value, 'source_id': tx.id})
+        sources[code].append(cash_ref.to_dict())
 
     # 从银行流水表读取数据
     for tx in sn.bank_transactions():
         code = classify_bank_transaction(db, tx, confirmed_only=True)
+        bank_ref = SourceRef.document(EntityType.BANK_ENTRY, tx.id)
         if code is None and sn.source_account_codes(EntityType.BANK_ENTRY.value, tx.id) == {BANK_DEPOSITS, FINANCIAL_EXPENSES}:
             code = 'CF02' if tx.transaction_type == 'inflow' else 'CF06'
         if code is None:
-            classification_issues.append({'source_type': 'bank_transaction', 'source_id': tx.id, 'amount': str(tx.amount_l2)})
+            classification_issues.append(bank_ref.to_dict(amount=str(tx.amount_l2)))
             code = classify_bank_transaction(db, tx)
         sign = Decimal("1") if tx.transaction_type == "inflow" else Decimal("-1")
         cf_items[code] += sign * _d(tx.amount_l2)
-        sources[code].append({'source_type': 'bank_transaction', 'source_id': tx.id})
+        sources[code].append(bank_ref.to_dict())
 
     # 按大类汇总
     operating_inflows = cf_items.get("CF01", Decimal("0")) + cf_items.get("CF02", Decimal("0"))
