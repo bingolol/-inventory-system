@@ -10,6 +10,7 @@ from sqlalchemy.orm import Session
 import models
 from enums import FlowCategory
 from account_codes import ACCOUNTS_PAYABLE, ACCOUNTS_RECEIVABLE, ADMINISTRATIVE_EXPENSES, ADVANCES_FROM_CUSTOMERS, BANK_DEPOSITS, CAPITAL_RESERVE, CASH_ON_HAND, FIXED_ASSETS, INTANGIBLE_ASSETS, INVENTORY_GOODS, LONG_TERM_LOANS, MAIN_BUSINESS_INCOME, NON_OPERATING_EXPENSES, OTHER_BUSINESS_INCOME, PAID_IN_CAPITAL, PAYROLL_PAYABLE, RAW_MATERIALS, SELLING_EXPENSES, SHORT_TERM_LOANS, SURPLUS_RESERVE, TAXES_PAYABLE, TAX_LATE_FEE_EXPENSE
+from lineage import reads
 from operation_result import EntityType
 
 # 现金流量表项目代码 -> 申报模板行次
@@ -42,6 +43,8 @@ def _is_reversal_tx(tx):
     return getattr(tx, "is_reversed", False) or "冲红" in desc or "reverse" in desc
 
 
+# 分类入口先取流水上的手工指定码：编码列是分类的优先输入，缺值才走规则推断
+@reads(models.BankTransaction.cash_flow_item_code_l2)
 def classify_bank_transaction(db: Session, tx, *, confirmed_only: bool = False) -> str | None:
     """根据 BankTransaction 的关联实体和描述返回 CF 项目代码"""
     # 若已手工指定，直接复用
@@ -120,6 +123,7 @@ def classify_bank_transaction(db: Session, tx, *, confirmed_only: bool = False) 
         return "CF06"
 
 
+@reads(models.CashFlowTransaction.cash_flow_item_code_l2)
 def classify_cash_flow_transaction(tx) -> str:
     """手动录入的 CashFlowTransaction 分类"""
     if tx.cash_flow_item_code_l2:
@@ -148,6 +152,7 @@ def classify_cash_flow_transaction(tx) -> str:
         return "CF06"
 
 
+@reads(models.CashFlowTransaction.cash_flow_item_code_l2)
 def classify_confirmed_cash_flow(snapshot, tx) -> str | None:
     """按手工现金流水已入账的对方科目分类，缺细分时不按摘要猜测。"""
     if tx.cash_flow_item_code_l2:

@@ -12,8 +12,8 @@ from enums import INVOICE_DIRECTION_VALUES
 from utils.period import month_period_of, period_bounds
 from errors import BusinessError, ErrorCode
 from account_codes import BANK_DEPOSITS
-from lineage import writes, derives
-from models_bank import BankReconciliation, ReconciliationItem
+from lineage import writes, derives, reads
+from models_bank import BankReconciliation, BankStatement, BankStatementLine, ReconciliationItem
 from models_finance import AccountMoveLine
 from operation_result import EntityType
 
@@ -93,6 +93,10 @@ class BankReconcileEngine:
     # run_matching — 完整 4 轮匹配 + 跨期滚动 + 费用标记
     # ═══════════════════════════════════════════════════
 
+    # 四轮勾对读取对账单原文：期末余额定调节表起点，逐行金额与日期做 1:1/组合匹配
+    @reads(BankStatement.closing_balance_l1)
+    @reads(BankStatementLine.amount_l1)
+    @reads(BankStatementLine.transaction_date_l1)
     @writes(BankReconciliation.statement_balance_l1)
     def run_matching(self):
         m = self._models; mb = self._models_bank
@@ -238,6 +242,8 @@ class BankReconcileEngine:
 
     # ── 未达项 + 费用扫描 ──
 
+    @reads(BankStatementLine.amount_l1)
+    @reads(BankStatementLine.transaction_date_l1)
     @writes(ReconciliationItem.amount_l2)
     def _create_unmatched_items(self, rec, stmt_lines, matched_stmt_ids, bank_txns, matched_tx_ids):
         mb = self._models_bank
@@ -291,6 +297,8 @@ class BankReconcileEngine:
 
     # ── 跨期滚动 ──
 
+    @reads(BankStatementLine.amount_l1)
+    @reads(BankStatementLine.transaction_date_l1)
     def _cross_month_rollover(self):
         mb = self._models_bank
         # 上月
@@ -384,6 +392,8 @@ class BankReconcileEngine:
     # force_match — 手动强制匹配
     # ═══════════════════════════════════════════════════
 
+    # 强制匹配的金额勾稽读取对账单逐行发生额
+    @reads(BankStatementLine.amount_l1)
     def force_match(self, rec_id: int, stmt_line_ids: List[int],
                     bank_tx_ids: List[int], reason: str):
         m = self._models; mb = self._models_bank

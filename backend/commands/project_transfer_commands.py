@@ -30,7 +30,7 @@ from operation_result import EntityType, OperationResult, OperationType
 from schemas.project import ProjectCostTransferCreate, ProjectCostTransferReverse
 from services.accounting_periods import is_period_closed, period_label
 from utils import Q2, _d
-from models import ProjectCostEntry, ProjectCostTransfer
+from models import ProjectCostEntry, ProjectCostTransfer, ProjectCostTransferItem
 
 
 # ═══════════════════════════════════════════════════════════
@@ -174,6 +174,9 @@ class TransferProjectCost(Command):
 @register(TransferProjectCost)
 class TransferProjectCostHandler(CommandHandler):
     @reads(ProjectCostEntry.amount_l1)
+    @writes(ProjectCostTransferItem.amount_l1)
+    # 批次金额与明细行逐分勾稽（明细与批次不同源即拒），结转行金额按归集行落列
+    @reads(ProjectCostTransferItem.amount_l1)
     @writes(ProjectCostTransfer.amount_l1)
     def handle(self, cmd: TransferProjectCost, db: Any) -> Any:
         data = cmd.data

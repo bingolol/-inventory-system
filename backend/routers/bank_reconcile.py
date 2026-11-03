@@ -18,7 +18,7 @@ from commands.bank_reconcile import (
 from errors import BusinessError, ErrorCode
 from commands.bank_commands import CreateBankEntry
 from lineage import reads
-from models_bank import BankReconciliation, ReconciliationItem
+from models_bank import BankReconciliation, BankStatement, BankStatementLine, ReconciliationItem
 
 router = APIRouter()
 
@@ -65,6 +65,10 @@ def import_bank_statement(
 
 
 @router.get("/bank/statement/{stmt_id}")
+@reads(BankStatement.opening_balance_l1)
+@reads(BankStatement.closing_balance_l1)
+@reads(BankStatementLine.amount_l1)
+@reads(BankStatementLine.transaction_date_l1)
 def get_bank_statement(
     stmt_id: int,
     account_id: int = Depends(get_account_id),

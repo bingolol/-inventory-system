@@ -99,6 +99,8 @@ class FinanceEngine:
         return order.input_tax_deducted_l1 is not False
 
     @staticmethod
+    @reads(models.PurchaseItem.tax_amount_l1)
+    @reads(models.PurchaseItem.amount_with_tax_l1)
     def require_known_line_tax_allocation(order):
         """多行含税采购必须有票面逐行税额，且行/票合计一致。"""
         items = list(order.items)

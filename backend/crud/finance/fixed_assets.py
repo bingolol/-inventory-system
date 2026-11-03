@@ -13,6 +13,9 @@ from models import FixedAsset
 @writes(FixedAsset.salvage_rate_l3)
 @writes(FixedAsset.useful_life_l3)
 @writes(FixedAsset.depreciation_method_l3)
+# 原值是折旧基数真相源，启用日期定折旧起始期间
+@writes(FixedAsset.original_value_l1)
+@writes(FixedAsset.start_date_l1)
 def create_fixed_asset(db: Session, account_id: int, data: schemas.FixedAssetCreate, operator: str = "user"):
     """创建固定资产"""
     asset = models.FixedAsset(

@@ -1,12 +1,15 @@
-"""血缘声明覆盖率与显式缺口清单的门禁（#208 地基片）
+"""血缘声明覆盖率与显式缺口清单的门禁（#208）
 
-票面要的不是「绿灯暗示完整」，而是「没声明这件事有一个能对话的位置」。这里钉三件事：
+票面要的不是「绿灯暗示完整」，而是「没声明这件事有一个能对话的位置」。这里钉四件事：
 
 1. 归零口径 = **未声明列为 0，或每一列都在缺口清单里有结论**
    （backend/lineage/coverage_gaps.py）。把列从清单里删掉不是豁免，是红。
-2. 清单自身不变量：结论只许三档、列名必须在 ORM 映射里查得到、不重复、理由与
+2. #208 收尾态：清单只剩最终结论（退出档）——「待补」是分片执行的工作档位，
+   必须清零；带层级列的未声明集合要与清单里的退出档行**一一对应**，
+   多一个未声明列是漏网，多一行退出结论是空转。
+3. 清单自身不变量：结论只许三档、列名必须在 ORM 映射里查得到、不重复、理由与
    判据来源非空、已经进血缘的列不许还占着一行。
-3. 注释层级前缀全覆盖：列引用形式的声明在 import 期要求注释带与后缀同层级的
+4. 注释层级前缀全覆盖：列引用形式的声明在 import 期要求注释带与后缀同层级的
    `[L?-...]` 前缀（registry.validate_column）。缺前缀的列平时不报错，等谁去补
    声明就在那个会话的 import 上炸——#208 上一个执行会话正是这么挂的两个 Turn。
    前缀覆盖做成常驻判据，地基缺什么不再靠下一片撞出来。
@@ -80,6 +83,41 @@ def test_未声明列全部有结论(coverage, gaps):
     assert not missing, "这些带层级列既没声明也不在缺口清单里:\n" + "\n".join(missing)
 
 
+def _pending_columns():
+    from lineage import CONCLUSION_PENDING, gap_rows
+
+    return [r.column for r in gap_rows() if r.conclusion == CONCLUSION_PENDING]
+
+
+def test_缺口清单待补档清零():
+    """#208 收尾态：清单只留退出档。待补是分片执行的工作档位，
+    挂着它等于给「以后再补」开无期限的白条——新列要么当场声明要么退出"""
+    assert _pending_columns() == [], (
+        "缺口清单还有「待补」行，#208 已收尾，未声明列必须当场声明或以退出档收编:\n"
+        + "\n".join(_pending_columns()))
+
+
+def test_未声明列与退出档清单一一对应(coverage):
+    """归零断言的最终形态：带层级列的未声明集合 == 清单里退出档的行集合。
+
+    只查退出档的单向「未声明都有结论」会放过两类漂移：清单退出档多记了
+    已声明列之外的空转行（说明结论与代码脱节），或未声明列靠着某条不再
+    对得上的旧结论蒙混。两边精确相等才叫收尾。
+    """
+    from lineage import CONCLUSION_PENDING, gap_rows, mapped_columns, suffix_tier
+
+    tiered = {f"{model}.{field}" for model, columns in mapped_columns().items()
+              for field in columns if suffix_tier(field)}
+    exit_rows = {r.column for r in gap_rows()
+                 if r.conclusion != CONCLUSION_PENDING
+                 and suffix_tier(r.column.split(".", 1)[1]) in {"L1", "L2", "L3", "L4"}}
+    undeclared = set(coverage["undeclared"])
+    assert undeclared == exit_rows, (
+        "未声明列与缺口清单退出档不一致:\n"
+        f"  未声明但清单没有退出结论: {sorted(undeclared - exit_rows)}\n"
+        f"  清单有退出结论但已不在未声明集合: {sorted(exit_rows - undeclared)}")
+
+
 def test_清单结论档只有三种(gaps):
     from lineage import CONCLUSIONS
 
@@ -136,9 +174,20 @@ class Test破坏自检:
         """负样例：uncovered() 恒返回空的话，「每个未声明列都有结论」会永久成立"""
         from lineage import uncovered
 
-        assert uncovered(coverage["undeclared"]) == [], "现状前提：74 列都已有结论"
+        assert uncovered(coverage["undeclared"]) == [], "现状前提：未声明列都已有结论"
         ghost = "ProbeModel.amount_l2"
         assert uncovered([ghost]) == [ghost], "覆盖判据没上膛：清单里没有这一行仍报无缺口"
+
+    def test_待补档判据真的抓得住(self, monkeypatch):
+        """负样例：有人把「待补」行塞回清单时，清零断言必须红而不是静默放过"""
+        from lineage import CONCLUSION_PENDING, GapRow
+        import lineage.coverage_gaps as gaps_module
+
+        assert _pending_columns() == [], "现状前提：清单无待补行"
+        monkeypatch.setattr(gaps_module, "GAP_ROWS", (
+            GapRow("ProbeModel.amount_l2", CONCLUSION_PENDING, "测试用理由", "测试用判据"),))
+        assert _pending_columns() == ["ProbeModel.amount_l2"], (
+            "待补清零判据没上膛：塞回待补行仍报无待补")
 
     def test_非法结论档被合法档集合排除(self):
         from lineage import CONCLUSIONS, GapRow

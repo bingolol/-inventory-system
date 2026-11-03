@@ -7,6 +7,7 @@ from models_finance import (
     LedgerAccount, AccountMove, AccountMoveLine, AccountPartialReconcile,
 )
 from accounting_engine import AccountingError, AccountingErrorCode
+from lineage import reads, writes
 from operation_result import EntityType
 
 
@@ -40,6 +41,8 @@ class ReceivableEngine:
 
         self._apply_reconcile(ledger_id, debit_line, credit_line, amount)
 
+    # 核销金额由调用方按剩余应付/应收定好传入，本函数只负责把这笔 L2 核销记录落库
+    @writes(AccountPartialReconcile.amount_l2)
     def _apply_reconcile(self, ledger_id: int, debit_line: AccountMoveLine,
                          credit_line: AccountMoveLine, amount: Decimal):
         self.db.add(AccountPartialReconcile(
@@ -293,6 +296,8 @@ class ReceivableEngine:
 
         return applied
 
+    # 撤销核销要按原核销金额回补双方分录的剩余额
+    @reads(AccountPartialReconcile.amount_l2)
     def unreconcile_records(self, ledger_id: int, record_ids) -> int:
         """定向撤销指定核销记录，恢复双方分录剩余额（保留已过账凭证）。
 
@@ -376,6 +381,8 @@ class ReceivableEngine:
             dates.update({row.id: row.date_l1 for row in rows})
         return dates
 
+    # 账龄重建按核销记录金额冲减欠款，业务生效日取分录日期较晚者
+    @reads(AccountPartialReconcile.amount_l2)
     def get_aging_report(self, partner_id: int, partner_type: str,
                          as_of_date: str, account_type: str = "asset_receivable") -> dict:
         """按截止日重建账龄：只采用截止日前已发生的核销，不读当前核销结果。

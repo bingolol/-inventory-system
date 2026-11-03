@@ -21,6 +21,7 @@ from engine_finance import FinanceEngine
 from enums import OrderStatus, OrderType, PaymentMethod, PaymentStatus
 from errors import BusinessError, ErrorCode
 from events import emit
+from lineage import writes
 from policy.business_date import is_future_business_date
 from policy.entity_profile import vat_deduction_enabled
 from rules import enforce_rules
@@ -203,6 +204,10 @@ class OrderIntake:
     def __init__(self, adapter: OrderIntakeAdapter):
         self.adapter = adapter
 
+    # 发票导入建采购单：行税额/行含税只在采购 adapter（line_tax_fields=True）落列，
+    # 是进项抵扣与成本拆分的输入真相源
+    @writes(models.PurchaseItem.tax_amount_l1)
+    @writes(models.PurchaseItem.amount_with_tax_l1)
     def create_order(
         self,
         db: Any,

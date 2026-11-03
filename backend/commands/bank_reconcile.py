@@ -7,8 +7,8 @@ from .base import Command, CommandHandler, register
 from crud.base import log_op
 from engine_bank_reconcile import BankReconcileEngine
 from errors import BusinessError, ErrorCode, NO_BANK_ACCOUNT_MSG
-from lineage import reads
-from models_bank import BankReconciliation
+from lineage import reads, writes
+from models_bank import BankReconciliation, BankStatement, BankStatementLine
 
 
 @dataclass
@@ -22,6 +22,12 @@ class ImportBankStatement(Command):
 
 @register(ImportBankStatement)
 class ImportBankStatementHandler(CommandHandler):
+    # 对账单期初/期末余额与逐行发生额、交易日期在此录入：银行对账单原文数字，
+    # 是调节表起点与勾对计算的输入真相源。
+    @writes(BankStatement.opening_balance_l1)
+    @writes(BankStatement.closing_balance_l1)
+    @writes(BankStatementLine.amount_l1)
+    @writes(BankStatementLine.transaction_date_l1)
     def handle(self, cmd: ImportBankStatement, db: Any):
         import models, models_bank
         from datetime import datetime
