@@ -298,13 +298,22 @@ def reverse_bank_transaction(db, account_id: int, tx_id: int, date: Optional[dat
 
     reverse_journal(db, account_id, EntityType.BANK_ENTRY, tx_id)
 
+    # 冲红流水镜像原流水的业务性质：现金流类别描述业务事实，不因资金方向反转而变，
+    # 继承原记录才能让冲红行与原行在同一分类下正负对冲、三分项净额归零（#216）。
+    # 原记录分类缺值时显式报错，不得用猜值顶替（AP-7.3/G-40）。
+    if not tx.flow_category_l2:
+        raise BusinessError(
+            code=ErrorCode.TRUTH_SOURCE_FIELD_MISSING,
+            data={"field": "BankTransaction.flow_category_l2", "transaction_id": tx.id,
+                  "details": f"原银行流水 #{tx.id} 缺现金流量分类，无法冲红；请先修复原流水数据"},
+        )
     reversal = BankEngine(db, account_id).record_transaction(
         bank_account_id=tx.bank_account_id,
         transaction_type=TransactionType.OUTFLOW if tx.transaction_type == TransactionType.INFLOW else TransactionType.INFLOW,
         amount=original_amount,
         transaction_date=date or tx.transaction_date_l1,
         description=f"冲销银行交易 #{tx.id}",
-        flow_category=tx.flow_category_l2 or "operating",
+        flow_category=tx.flow_category_l2,
         source_type=EntityType.REVERSAL,
         source_id=tx_id,
         allow_overdraft=True,

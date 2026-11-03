@@ -13,6 +13,7 @@ from commands.base import Command, CommandHandler, register
 from crud.base import log_op
 from engine_bank import BankEngine
 from errors import BusinessError, ErrorCode, NO_BANK_ACCOUNT_MSG
+from enums import FlowBusinessKind
 from finance_integration import post_bank_fee_journal
 from lineage import writes
 from models import BankAccount, BankTransaction
@@ -227,7 +228,7 @@ class CreateBankEntryHandler(CommandHandler):
             amount=amt,
             transaction_date=datetime.strptime(cmd.transaction_date, "%Y-%m-%d"),
             description=cmd.description or cmd.entry_type,
-            flow_category="operating",
+            business_kind=FlowBusinessKind.BANK_FEE_INTEREST,
         )
 
         post_bank_fee_journal(

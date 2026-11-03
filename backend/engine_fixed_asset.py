@@ -12,6 +12,7 @@ from sqlalchemy.orm import Session
 import models
 from models import FixedAsset, FixedAssetDepreciation
 from errors import BusinessError, ErrorCode
+from enums import FlowBusinessKind
 from finance_integration import post_journal, reverse_journal
 from cost_engine import straight_line_depreciation
 from lineage import writes, derives, reads
@@ -135,14 +136,14 @@ class FixedAssetEngine(BaseAssetEngine):
         if disposal_price > 0 and bank_account_id is not None:
             from engine_bank import BankEngine
             # 经 BankEngine.record_transaction 统一入口写入
-            # 处置固定资产属于投资活动现金流（CAS 31）
+            # 处置固定资产属于投资活动现金流（CAS 31），分类由引擎按业务事实派生（#216）
             BankEngine(self.db, self.account_id).record_transaction(
                 bank_account_id=bank_account_id,
                 transaction_type="inflow",
                 amount=disposal_price,
                 transaction_date=disposal_date,
                 description=f"固定资产处置款: {asset.name}",
-                flow_category="investing",
+                business_kind=FlowBusinessKind.FIXED_ASSET_INTANGIBLE,
                 source_type=EntityType.FIXED_ASSET_DISPOSAL.value,
                 source_id=asset_id,
             )
