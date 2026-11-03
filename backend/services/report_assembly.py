@@ -1,0 +1,302 @@
+"""下钻组成项装配：纯计算层，不连数据库。
+
+「取数」（需要 Session/LedgerSnapshot）与「装配」（行次、金额、归因、
+coverage、来源引用）分家：本模块只吃已取好的数据，不 import ORM 模型。
+生产由 SnapshotTraceSource 喂真快照原料，测试用 DictTraceSource 直接喂字典，
+两个适配器实现同一个取数口（TraceDataSource，见 C2 起的定义）。
+"""
+from dataclasses import dataclass
+from decimal import Decimal, ROUND_HALF_UP
+
+from enums import ReportSourceKind
+from services.report_contract import format_amount
+from source_ref import SourceRef, source_gap
+from utils import _d, Q2
+from utils.price import MONEY_TOLERANCE
+
+
+# 组成项字典的唯一字段集合：装配口产出的每个组成项都恰好是这些键，
+# source_gap 是可选的显式缺口说明；规则归档（tax_rule_ids/gap_reason）在装配之后追加。
+COMPONENT_FIELDS = frozenset(
+    {'label', 'amount', 'period', 'account_code', 'rule_ids', 'sources', 'note'})
+COMPONENT_OPTIONAL_FIELDS = frozenset({'source_gap'})
+
+
+@dataclass(frozen=True)
+class AmlLine:
+    """装配需要的凭证行原料；由取数层（真快照或字典适配器）提供。"""
+    id: int
+    debit: Decimal
+    credit: Decimal
+    account_code: str
+    account_name: str
+    account_type: str | None
+    move_id: int
+    move_date: str | None
+    move_name: str | None
+    source_type: str | None = None
+    source_id: int | None = None
+
+
+def account_move_source_ref(move_id) -> SourceRef:
+    """凭证来源引用：类型取 enums 报表族成员，标识是 AccountMove 主键。"""
+    return SourceRef.report(ReportSourceKind.ACCOUNT_MOVE, move_id)
+
+
+def account_is_debit(account_type: str | None) -> bool:
+    """按科目类型判断正常余额方向；累计折旧等备抵科目仍在贷方为正。"""
+    if not account_type:
+        return False
+    return account_type.startswith('asset') and account_type != 'asset_contra'
+
+
+def signed_aml_amount(debit: Decimal, credit: Decimal, account_type: str | None) -> Decimal:
+    """凭证行按科目正常方向的带号金额。"""
+    return debit - credit if account_is_debit(account_type) else credit - debit
+
+
+def signed_by_side(debit: Decimal, credit: Decimal, side: str) -> Decimal:
+    """按取数口径定号：net/credit_net/debit/credit。"""
+    if side == 'net':
+        return debit - credit
+    if side == 'credit_net':
+        return credit - debit
+    return debit - credit if side == 'debit' else credit - debit
+
+
+def account_move_source(*, move_id, amount, move_date, move_name) -> dict:
+    """凭证来源引用字典；period 只留日期部分。"""
+    period = str(move_date)[:10] if move_date else None
+    return account_move_source_ref(move_id).to_dict(
+        verification='system_query', amount=format_amount(amount),
+        period=period, note=move_name,
+    )
+
+
+def group_components(lines, side: str, group_by_source: bool = False) -> list[dict]:
+    """按科目（或科目+来源）分组凭证行，side=debit/credit 表示余额方向。"""
+    groups = {}
+    for line in lines:
+        amount = (line.debit - line.credit) if side == 'debit' else (line.credit - line.debit)
+        key = (line.account_code, line.account_name, line.source_type if group_by_source else '')
+        label = line.account_name
+        if group_by_source and line.source_type:
+            label = f'{line.account_name}（{line.source_type}）'
+        group = groups.setdefault(key, {'label': label, 'account_code': line.account_code,
+                                        'amount': Decimal('0'), 'sources': [], 'dates': []})
+        group['amount'] += amount
+        group['dates'].append(line.move_date)
+        group['sources'].append(account_move_source(
+            move_id=line.move_id, amount=amount, move_date=line.move_date,
+            move_name=line.move_name,
+        ))
+    components = []
+    for group in groups.values():
+        if group['amount'] == 0:
+            continue
+        components.append({
+            'label': group['label'], 'amount': format_amount(group['amount']),
+            'period': max(group['dates']) if group['dates'] else None,
+            'account_code': group['account_code'],
+            'rule_ids': [], 'sources': group['sources'], 'note': '',
+        })
+    return components
+
+
+def group_amounts(amounts: dict, lines_by_id: dict) -> list[dict]:
+    """按科目汇总已定号的凭证行金额；调用方负责金额方向，结果按科目编码排序。"""
+    groups = {}
+    for aml_id, amount in amounts.items():
+        if amount == 0 or aml_id not in lines_by_id:
+            continue
+        line = lines_by_id[aml_id]
+        group = groups.setdefault(line.account_code, {
+            'label': line.account_name, 'account_code': line.account_code,
+            'amount': Decimal('0'), 'sources': [], 'dates': [],
+        })
+        group['amount'] += amount
+        group['dates'].append(line.move_date)
+        group['sources'].append(account_move_source(
+            move_id=line.move_id, amount=amount, move_date=line.move_date,
+            move_name=line.move_name,
+        ))
+    components = []
+    for group in sorted(groups.values(), key=lambda item: item['account_code']):
+        if group['amount'] == 0:
+            continue
+        components.append({
+            'label': group['label'], 'amount': format_amount(group['amount']),
+            'period': max(group['dates']) if group['dates'] else None,
+            'account_code': group['account_code'],
+            'rule_ids': [], 'sources': group['sources'], 'note': '',
+        })
+    return components
+
+
+def merge_amounts(target: dict, source: dict):
+    """同一目标里合并多个口径的凭证行金额。"""
+    for aml_id, amount in source.items():
+        target[aml_id] += amount
+
+
+def scale_amounts(amounts: dict, scale: Decimal, expected: Decimal) -> dict:
+    """把一个字段的金额按字段真值定号；只分配四舍五入尾差，不跨字段凑平。"""
+    scaled = {aml_id: (amount * scale).quantize(Q2, rounding=ROUND_HALF_UP) for aml_id, amount in amounts.items()}
+    residual = expected.quantize(Q2) - sum(scaled.values(), Decimal('0'))
+    if residual and scaled:
+        target = max(scaled, key=lambda aml_id: abs(scaled[aml_id]))
+        scaled[target] += residual
+    return scaled
+
+
+def adjustment_component(label: str, amount: Decimal, account_code: str = '') -> dict:
+    """期初或报表回退来源：有金额但没有逐笔凭证，单列并落来源缺口，不编造可回查的链接。"""
+    return {
+        'label': f'{label}（期初/回退）', 'amount': format_amount(amount),
+        'period': None, 'account_code': account_code, 'rule_ids': [],
+        'sources': [],
+        'source_gap': source_gap('期初余额或报表回退来源，没有逐笔凭证可回查'),
+        'note': '报表取数来自期初余额或回退来源，没有逐笔凭证',
+    }
+
+
+def resolve_coverage_status(row_amount, components, difference) -> str:
+    """来源完整度：没有组成项时永远是 unknown，不能把整行差额伪装成 partial。"""
+    if row_amount is None or not components:
+        return 'unknown'
+    return 'complete' if difference == 0 else 'partial'
+
+
+def trace_balance(row_amount, components):
+    """行金额与组成项的对账：返回 (未解释差额, coverage 状态)。
+
+    组成项齐全时未解释差额为 0；缺组成项或金额未知时如实暴露，
+    不把未知当作 0 凑平。
+    """
+    component_total = sum(
+        (_d(item['amount']) for item in components if item.get('amount') is not None),
+        Decimal('0'))
+    difference = None if row_amount is None else (row_amount - component_total).quantize(Q2)
+    return difference, resolve_coverage_status(row_amount, components, difference)
+
+
+def _component_key(component: dict) -> tuple:
+    return (str(component.get('account_code') or ''), str(component.get('label') or ''))
+
+
+def _component_side_amount(component, components: list[dict], side_total):
+    """读取一侧组成项金额；只有“该侧没有组成项且总额明确为0”才按 0 处理。"""
+    if component and component.get('amount') is not None:
+        return _d(str(component['amount']))
+    if not components and side_total is not None and side_total == 0:
+        return Decimal('0')
+    return None
+
+
+def component_change_rows(current: list[dict], prior: list[dict], current_total,
+                          prior_total) -> list[dict]:
+    """按科目+名称对齐两侧组成项；未列示且总额非0时保持 None，不把未知当作 0。"""
+    current_map = {_component_key(item): item for item in current or []}
+    prior_map = {_component_key(item): item for item in prior or []}
+    rows = []
+    for key in sorted(set(current_map) | set(prior_map)):
+        now, old = current_map.get(key), prior_map.get(key)
+        item = now or old
+        now_amount = _component_side_amount(now, current or [], current_total)
+        old_amount = _component_side_amount(old, prior or [], prior_total)
+        change = ((now_amount - old_amount).quantize(Q2)
+                  if now_amount is not None and old_amount is not None else None)
+        rows.append({
+            'label': item.get('label') or '',
+            'account_code': item.get('account_code') or '',
+            'current_amount': format_amount(now_amount),
+            'prior_amount': format_amount(old_amount),
+            'change_amount': format_amount(change),
+        })
+    return rows
+
+
+def component_attribution(changes: list[dict], change_amount) -> dict:
+    """组成项变化只做加总核对，不把未知当 0，也不自动生成业务结论。"""
+    if not changes:
+        return {
+            'component_change_total': None,
+            'unexplained_change': None,
+            'attribution_status': 'pending',
+            'attribution_note': '变化归因待补充：本行没有逐笔组成项，无法说明变化由哪些业务造成。',
+        }
+    missing = [item for item in changes if item['change_amount'] is None]
+    if missing:
+        return {
+            'component_change_total': None,
+            'unexplained_change': None,
+            'attribution_status': 'pending',
+            'attribution_note': f'变化归因待补充：{len(missing)} 个组成项只有一侧金额，不能当作 0。',
+        }
+    total = sum((_d(item['change_amount']) for item in changes), Decimal('0')).quantize(Q2)
+    if change_amount is None:
+        return {
+            'component_change_total': format_amount(total),
+            'unexplained_change': None,
+            'attribution_status': 'available',
+            'attribution_note': '组成项变化已列出；本行对比金额未知，未解释变化不能计算，不当作 0。',
+        }
+    unexplained = (change_amount - total).quantize(Q2)
+    return {
+        'component_change_total': format_amount(total),
+        'unexplained_change': format_amount(unexplained),
+        'attribution_status': 'available',
+        'attribution_note': ('组成项变化与总额变化一致。' if unexplained == 0 else
+                             '组成项变化已列出；未解释变化单列，不自动凑平。'),
+    }
+
+
+def trace_source_summary(components: list[dict], source_links: list[dict]) -> str:
+    """抽屉默认摘要的一行来源；只复述已有来源，不推断缺失项。"""
+    if source_links:
+        first = source_links[0]
+        note = ' '.join(str(first.get('note') or first.get('source_type') or '来源').split())
+        suffix = f' 等 {len(source_links)} 条' if len(source_links) > 1 else ''
+        return f'行级来源：{note}{suffix}'
+    if not components:
+        return '无逐笔来源'
+    first = components[0]
+    text = f"{first.get('label') or '组成项'} {first.get('amount')}"
+    sources = first.get('sources') or []
+    if sources:
+        note = ' '.join(str(sources[0].get('note') or sources[0].get('source_type') or '').split())
+        if note:
+            text += f'（{note}）'
+    if len(components) > 1:
+        text += f' 等 {len(components)} 项'
+    return text
+
+
+def collect_unknowns(report: dict, row: dict, difference, row_amount=None) -> list[dict]:
+    """行级未解释事项：金额未知、预检命中与组成项差额，不把未知当作 0。"""
+    issues = []
+    name = str(row.get('name') or '')
+    if row_amount is None:
+        issues.append({'code': 'amount_unknown', 'item': name, 'amount': None,
+                       'message': '报表行金额未知，不能当作0解释'})
+    for issue in (report.get('precheck') or {}).get('issues', []):
+        item = str(issue.get('item') or '')
+        if name and (name in item or item in name):
+            issues.append(issue)
+    if difference is not None and difference != 0:
+        issues.append({'code': 'unexplained_balance', 'item': name,
+                       'amount': format_amount(difference),
+                       'message': '组成项与报表金额仍有差额，需核对未解释来源，不能自动凑平'})
+    return issues
+
+
+def pl_fallback_components(revenue_lines, expense_lines) -> list[dict]:
+    """未月结时当期净利润的组成项：收入取贷方，成本费用取借方并转负。"""
+    components = group_components(revenue_lines, 'credit')
+    for item in group_components(expense_lines, 'debit'):
+        item = dict(item)
+        item['amount'] = format_amount(-_d(item['amount']))
+        for source in item['sources']:
+            source['amount'] = format_amount(-_d(source['amount']))
+        components.append(item)
+    return components
