@@ -62,9 +62,12 @@ class ReconcileBank(Command):
 
 @register(ReconcileBank)
 class ReconcileBankHandler(CommandHandler):
-    # 回执里还读 book_balance_l4 / adjusted_book_l4 / adjusted_statement_l4 三个 L4 展示值，
-    # 它们不能声明：TS02 禁止 L4 作为下游真相源被 @reads 引用，只登记可声明的 L1 读取。
+    # 回执要把引擎算好的三个 L4 展示值读出去：出口层（commands/ 的回执装配）允许
+    # 这样声明，同一个列在引擎层读仍然按 TS02/AS-08 判错（作域分层，#228）
     @reads(BankReconciliation.statement_balance_l1)
+    @reads(BankReconciliation.book_balance_l4)
+    @reads(BankReconciliation.adjusted_book_l4)
+    @reads(BankReconciliation.adjusted_statement_l4)
     def handle(self, cmd: ReconcileBank, db: Any):
         import models, models_bank
 

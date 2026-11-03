@@ -59,9 +59,11 @@ def validate_rules(registry=None) -> List[RuleViolation]:
 # ═══════════════════════════════════════════════════════════════
 
 def _check_as08_tier_monotonic(registry) -> List[RuleViolation]:
-    """AS-08: 字段层级单调(L4 禁作下游真相源)
+    """AS-08: 字段层级单调(L4 禁作下游计算输入)
 
-    交叉校验:遍历 registry.reads,若 reader tier=L4,则违规。
+    交叉校验:遍历 registry.reads,非出口层的 reader tier=L4 即违规。
+    出口层(routers/ 与 commands/ 的回执装配)把派生值读出去展示不判(#228),
+    作域取自 lineage.SCOPES——判据里不散写目录字符串。
     """
     violations = []
     rule = get_rule_by_id("AS-08")
@@ -70,7 +72,7 @@ def _check_as08_tier_monotonic(registry) -> List[RuleViolation]:
 
     l4_readers = {}  # field -> [func_qualname]
     for r in registry.reads:
-        if r.tier == "L4":
+        if r.tier == "L4" and not r.in_export_scope:
             l4_readers.setdefault(r.field.path, []).append(r.func_qualname)
 
     for field, readers in l4_readers.items():
@@ -78,9 +80,9 @@ def _check_as08_tier_monotonic(registry) -> List[RuleViolation]:
             rule_id="AS-08",
             rule_name=rule.name,
             severity=rule.severity,
-            message=f"L4 字段 {field} 被 {len(readers)} 个函数读取,违反层级单调(L4 禁作下游真相源)",
+            message=f"L4 字段 {field} 被 {len(readers)} 个函数读取,违反层级单调(L4 禁作下游计算输入)",
             field=field,
-            fix_hint=f"改读该 L4 字段的上游 L2 真相源(查 @derives from_fields)",
+            fix_hint=f"改读该 L4 字段的上游 L2 真相源(查 @derives from_fields);只做展示取数请放到出口层声明",
             detail={"readers": readers},
         ))
     return violations
@@ -120,7 +122,12 @@ def _check_as09_writer_unique(registry) -> List[RuleViolation]:
 
 
 def _check_as10_l4_no_read(registry) -> List[RuleViolation]:
-    """AS-10: L4 字段报表禁读(与 AS-08 重叠,但聚焦报表/CRUD)"""
+    """AS-10: L4 字段报表禁读(与 AS-08 重叠,但聚焦报表/CRUD)
+
+    AS-10 自己声明的触发场景是「报表/CRUD 函数读取 L4 字段时」,出口层(routers/
+    commands 的响应与回执装配)本就不在其中:#228 后按同一份作域表跳过出口层 reader,
+    免得同一个展示读取被 TS02 放行、又被这条判红。
+    """
     violations = []
     rule = get_rule_by_id("AS-10")
     if not rule:
@@ -137,7 +144,7 @@ def _check_as10_l4_no_read(registry) -> List[RuleViolation]:
     }
 
     for r in registry.reads:
-        if r.field.path in l4_fields:
+        if r.field.path in l4_fields and not r.in_export_scope:
             violations.append(RuleViolation(
                 rule_id="AS-10",
                 rule_name=rule.name,

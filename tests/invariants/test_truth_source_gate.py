@@ -31,12 +31,15 @@ scripts/run_test_layers.py 的 QUICK_TARGETS）、pre-commit
 - 读了但没声明，TS02 因此看不见：engine_ledger.py:128/137 直接读
   LedgerAccountBalance.balance_l4（经 LedgerSnapshot.bal() 供利润表/资产负债表消费），
   0 条 @reads。今天 TS02 是 0 违规，部分原因正是「没人声明」而不是「没人读」。
-- TS02 现判据（registry.py:566-577）是「@reads 碰 L4 一律 ERROR」，不区分
-  计算输入与报表查询。这是 2026-11-01 已定的地基口径：**保持严格，不收窄、
-  不加 role="report_output" 免死金牌**（#204 改的是声明写法与列元数据判据，
-  没有动这条口径），也**不要顺手给报表函数补 @reads**——#159 落地前补声明会
-  立刻红 12+ 处；真被 TS02 拦住时，
-  出口是改读 L2 聚合/引擎入口（提示文案里已列具体函数），删声明或改 tier 不算修复。
+- TS02 判据（registry.py 的 validate_invariants）2026-11-03 起按**作域**分层：
+  出口层（`lineage.SCOPES["export"]` = routers/ 与 commands/ 的响应/回执装配）允许
+  @reads 一个 L4 展示值，其余层读 L4 仍 ERROR。地基口径没松动——「L4 不参与计算」
+  照旧，放行的是「只是把已算好的派生值展示出去」这另一种作域（#228）。
+  分层依据只有 SCOPES 这一张表，判据里不散写目录字符串；加豁免位要在表里加，
+  在判据里 `if "routers" in ...` 算违规写法。
+  仍然不要顺手给报表函数补 @reads——#159 落地前补声明会立刻红 12+ 处；真被 TS02
+  拦住时，出口是改读 L2 聚合/引擎入口（提示文案里已列具体函数），删声明或改 tier
+  不算修复。
 
 运行：pytest tests/invariants/test_truth_source_gate.py -v
 """
@@ -135,6 +138,8 @@ def test_破坏自检_l4字段被读必须触发TS02(monkeypatch, populated_regi
     """接线有效性：声明一个读取 L4 派生缓存的 @reads，TS02 必须变红
 
     这正是本票的动机——新代码把 L4 缓存当计算输入时，接线前没有任何东西会报警。
+    读方 ghost_report 不在出口层，所以这条判红与 #228 的放行不冲突；出口层那一侧
+    由 test_出口层声明读L4展示值不判红 钉。
     """
     from lineage import TIER_L4, ReadRecord
 
@@ -151,3 +156,79 @@ def test_破坏自检_l4字段被读必须触发TS02(monkeypatch, populated_regi
         f"声明了读取 L4 字段 {target.field.path}，门禁报告里没有 TS02——接线失效。"
         f"当前报告：{report!r}"
     )
+
+
+#: 对账出口读的三个 L4 展示值：命令回执与 GET /api/bank/reconciliation 都装配它们
+BANK_L4_DISPLAY_COLUMNS = (
+    "BankReconciliation.book_balance_l4",
+    "BankReconciliation.adjusted_book_l4",
+    "BankReconciliation.adjusted_statement_l4",
+)
+
+
+def test_出口层声明读L4展示值不判红(populated_registry):
+    """#228 正向：出口层把 L4 派生值读出去展示是合法声明
+
+    先钉「声明真在注册表里」：没有这一句，「没有 TS02」在声明压根没补的时候也是绿的。
+    """
+    for path in BANK_L4_DISPLAY_COLUMNS:
+        modules = {r.func_module for r in populated_registry.readers_for(path)}
+        assert {"routers.bank_reconcile", "commands.bank_reconcile"} <= modules, (
+            f"{path} 的出口层 @reads 没登记（实际读方：{sorted(modules)}）——"
+            f"血缘图上看不到谁在消费这个展示值")
+
+    registry_report = blocking_report(scanner.scan_registry())
+    assert not registry_report, f"出口层的展示读取被判红了：\n\n{registry_report}"
+    rules_report = blocking_report(scanner.scan_rules())
+    assert not rules_report, f"出口层的展示读取被 DSL 交叉校验判红了：\n\n{rules_report}"
+
+
+def test_破坏自检_引擎层读同一个L4列必须仍红(monkeypatch, populated_registry):
+    """#228 反向对照（票面的关键防线）：列相同、只有作域不同，必须还是 ERROR
+
+    这条是防「借出口层豁免把判据整体放宽」的：判据要是退化成「L4 读取一律放行」，
+    上面的正向用例照旧绿，只有这条会绿不起来。TS02 与 AS-08 两条判据都要红。
+    """
+    from lineage import TIER_L4, ReadRecord
+
+    column = "BankReconciliation.adjusted_book_l4"
+    export_read = next(r for r in populated_registry.reads
+                       if r.field.path == column and r.in_export_scope)
+    impostor = ReadRecord(
+        field=export_read.field, tier=TIER_L4, source="engine",
+        func_qualname="BankReconcileEngine._recalc_balances",
+        func_module="engine_bank_reconcile",
+    )
+    monkeypatch.setattr(populated_registry, "_reads",
+                        [*populated_registry.reads, impostor])
+
+    registry_report = blocking_report(scanner.scan_registry())
+    assert "TS02" in registry_report and column in registry_report, (
+        f"引擎层（engine_bank_reconcile）读 {column} 没有 TS02——出口层豁免漏了分层：\n"
+        f"{registry_report!r}")
+    assert "engine_bank_reconcile" in registry_report, (
+        f"TS02 没点出读方所在模块，改的人分不清是出口层还是引擎层：\n{registry_report!r}")
+
+    rules_report = blocking_report(scanner.scan_rules())
+    assert "AS-08" in rules_report and column in rules_report, (
+        f"引擎层读 {column} 没有 AS-08——DSL 交叉校验那条没跟着分层：\n{rules_report!r}")
+
+
+def test_出口层作域只有一张表且非出口层全档判红():
+    """分层依据只能是 lineage.SCOPES：判据里不许散写目录字符串（#228）
+
+    表本身要窄：除 routers/ 与 commands/ 之外一律不算出口层。engine/policy/services/
+    crud/reports/mcp_server 都要落进「判红」那一侧，取值口径也在这里钉住。
+    """
+    from lineage import EXPORT_SCOPE, SCOPES, in_scope
+
+    assert SCOPES[EXPORT_SCOPE] == ("routers", "commands"), (
+        f"出口层作域被改宽了：{SCOPES}")
+
+    assert in_scope("routers.bank_reconcile", EXPORT_SCOPE)
+    assert in_scope("commands.orders._sale", EXPORT_SCOPE)
+    for not_export in ("engine_bank_reconcile", "services.report_contract",
+                       "crud.finance.balance_sheet", "reports.inventory",
+                       "policy.entity_profile", "mcp_server.tools", ""):
+        assert not in_scope(not_export, EXPORT_SCOPE), (
+            f"{not_export!r} 被判成出口层了——它的 L4 读取会绕过 TS02/AS-08")

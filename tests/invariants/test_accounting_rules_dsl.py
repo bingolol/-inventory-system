@@ -23,6 +23,17 @@ def _load_rules():
     load_all_rules()
 
 
+def _read(path: str, tier: str, qualname: str, module: str):
+    """一条真实形状的读取记录（用 lineage 的 ReadRecord，不手搓 mock）。
+
+    #228 之后判据要按 func_module 定位读方在哪一层，mock 少带一个属性就会随判据漂移。
+    """
+    from lineage import FieldRef, ReadRecord
+
+    return ReadRecord(field=FieldRef(path), tier=tier, source="engine",
+                      func_qualname=qualname, func_module=module)
+
+
 class TestRuleDefinitions:
     """规则定义完整性校验"""
 
@@ -96,16 +107,10 @@ class TestAS08TierMonotonic:
     def test_有L4读取时报违规(self):
         from rules.validator import _check_as08_tier_monotonic
 
-        class MockRead:
-            def __init__(self, field_path, tier, func):
-                self.field = type("F", (), {"path": field_path})()
-                self.tier = tier
-                self.func_qualname = func
-
         class MockRegistry:
             reads = [
-                MockRead("Inventory.quantity_l4", "L4", "list_inventory"),
-                MockRead("BankAccount.balance_l4", "L4", "generate_balance_sheet"),
+                _read("Inventory.quantity_l4", "L4", "list_inventory", "crud.products"),
+                _read("BankAccount.balance_l4", "L4", "generate_balance_sheet", "crud.reports"),
             ]
             writes = []
 
@@ -113,19 +118,41 @@ class TestAS08TierMonotonic:
         assert len(violations) == 2
         assert all(v.rule_id == "AS-08" for v in violations)
 
+    def test_同一列出口层放行与引擎层判红必须成对(self):
+        """防「借出口层豁免放宽全仓」：同一个 L4 列，换个作域读就必须红
+
+        两侧只有 func_module 不同——放行侧单独存在不构成「分层」，配上判红侧才是。
+        出口层两侧都演一遍：HTTP 响应装配（routers/）与命令回执装配（commands/）。
+        """
+        from rules.validator import _check_as08_tier_monotonic
+
+        column = "BankReconciliation.adjusted_book_l4"
+
+        class ExportRegistry:
+            reads = [
+                _read(column, "L4", "get_reconciliation", "routers.bank_reconcile"),
+                _read(column, "L4", "ReconcileBankHandler.handle", "commands.bank_reconcile"),
+            ]
+            writes = []
+
+        assert _check_as08_tier_monotonic(ExportRegistry()) == [], "出口层这一侧没放行"
+
+        class EngineRegistry:
+            reads = [_read(column, "L4", "BankReconcileEngine._recalc_balances",
+                            "engine_bank_reconcile")]
+            writes = []
+
+        engine_violations = _check_as08_tier_monotonic(EngineRegistry())
+        assert len(engine_violations) == 1, f"引擎层读同一个 {column} 没判红"
+        assert engine_violations[0].rule_id == "AS-08"
+
     def test_L2L1读取无违规(self):
         from rules.validator import _check_as08_tier_monotonic
 
-        class MockRead:
-            def __init__(self, field_path, tier, func):
-                self.field = type("F", (), {"path": field_path})()
-                self.tier = tier
-                self.func_qualname = func
-
         class MockRegistry:
             reads = [
-                MockRead("StockMove.quantity_l1", "L1", "list_inventory"),
-                MockRead("AccountMoveLine.debit_l2", "L2", "generate_balance_sheet"),
+                _read("StockMove.quantity_l1", "L1", "list_inventory", "crud.products"),
+                _read("AccountMoveLine.debit_l2", "L2", "generate_balance_sheet", "crud.reports"),
             ]
             writes = []
 
@@ -202,16 +229,10 @@ class TestAS10L4NoRead:
     def test_读L4字段报违规(self):
         from rules.validator import _check_as10_l4_no_read
 
-        class MockRead:
-            def __init__(self, field_path, tier, func):
-                self.field = type("F", (), {"path": field_path})()
-                self.tier = tier
-                self.func_qualname = func
-
         class MockRegistry:
             reads = [
-                MockRead("Inventory.quantity_l4", "L4", "list_inventory"),
-                MockRead("BankAccount.balance_l4", "L4", "generate_balance_sheet"),
+                _read("Inventory.quantity_l4", "L4", "list_inventory", "crud.products"),
+                _read("BankAccount.balance_l4", "L4", "generate_balance_sheet", "crud.reports"),
             ]
             writes = []
 
@@ -219,19 +240,26 @@ class TestAS10L4NoRead:
         assert len(violations) == 2
         assert all(v.rule_id == "AS-10" for v in violations)
 
+    def test_出口层读同一个L4不报违规(self):
+        """AS-10 自己写的触发场景是「报表/CRUD 函数」，出口层的展示读取不该被判红"""
+        from rules.validator import _check_as10_l4_no_read
+
+        column = "Inventory.total_value_l4"
+
+        class MockRegistry:
+            reads = [_read(column, "L4", "get_overview", "routers.inventory")]
+            writes = []
+
+        assert _check_as10_l4_no_read(MockRegistry()) == [], (
+            f"出口层读 {column} 被 AS-10 判红，与 TS02 的分层口径自相矛盾")
+
     def test_读L2无违规(self):
         from rules.validator import _check_as10_l4_no_read
 
-        class MockRead:
-            def __init__(self, field_path, tier, func):
-                self.field = type("F", (), {"path": field_path})()
-                self.tier = tier
-                self.func_qualname = func
-
         class MockRegistry:
             reads = [
-                MockRead("StockMove.quantity_l1", "L1", "list_inventory"),
-                MockRead("AccountMoveLine.debit_l2", "L2", "generate_balance_sheet"),
+                _read("StockMove.quantity_l1", "L1", "list_inventory", "crud.products"),
+                _read("AccountMoveLine.debit_l2", "L2", "generate_balance_sheet", "crud.reports"),
             ]
             writes = []
 
@@ -284,15 +312,9 @@ class TestValidateRulesIntegration:
     def test_有registry时做交叉校验(self):
         from rules import validate_rules
 
-        class MockRead:
-            def __init__(self, field_path, tier, func):
-                self.field = type("F", (), {"path": field_path})()
-                self.tier = tier
-                self.func_qualname = func
-
         class MockRegistry:
             reads = [
-                MockRead("Inventory.quantity_l4", "L4", "list_inventory"),
+                _read("Inventory.quantity_l4", "L4", "list_inventory", "crud.products"),
             ]
             writes = []
 
