@@ -412,10 +412,7 @@ SAMPLES: dict[str, tuple[list[tuple[str, str]], list[tuple[str, str]]]] = {
             # 附加税减半读账本配置，不推导
             ("backend/routers/demo.py",
              'def halved(account):\n    return account.surcharge_halved_l3\n'),
-            # @reads 声明是字符串，不是属性读取
-            ("backend/routers/demo.py",
-             'from lineage import reads, TIER_L3\n\n@reads("Account.taxpayer_type_l3", tier=TIER_L3, source="policy")\ndef show(account):\n    return account.name\n'),
-            # @reads 声明首参改成列引用后是属性节点，但仍是声明不是读取（#205）
+            # @reads 声明首参是列引用：属性节点在装饰器首参上，仍是声明不是读取（#205）
             ("backend/routers/demo.py",
              'from lineage import reads\n\nfrom models import Account\n\n@reads(Account.taxpayer_type_l3)\ndef show(account):\n    return account.name\n'),
         ],
@@ -950,18 +947,19 @@ def test_g30_distinct_or_class_scoped_names_are_clean():
 
 
 @pytest.mark.parametrize("source, expected", [
-    # 旧字符串写法：首参本身就是 "Model.field"
-    ('@reads("Product.purchase_price_l3", tier=TIER_L3, source="policy")\ndef f():\n    pass\n',
-     "Product.purchase_price_l3"),
-    # #204 列引用写法：首参是属性链，要拼回同一个键
+    # 列引用写法（唯一合法写法）：首参是属性链，拼回 "Model.field" 这个键
     ("@reads(Product.purchase_price_l3)\ndef f():\n    pass\n", "Product.purchase_price_l3"),
     ("@writes(Product.sale_price_l3)\ndef f():\n    pass\n", "Product.sale_price_l3"),
+    # 旧字符串写法已在 #207 从 lineage 接口删除：解析器不再认它，
+    # 免得有人把非法声明当成合法特许（结构锁见 tests/invariants/test_lineage_column_ref.py）
+    ('@reads("Product.purchase_price_l3", tier=TIER_L3, source="policy")\ndef f():\n    pass\n',
+     None),
     # 非列引用（函数调用/下标/局部变量）不参与派生，别把无关名字喂进特许集
     ("@reads(get_field(\"Product.purchase_price_l3\"))\ndef f():\n    pass\n", None),
     ("@reads(config[Product.purchase_price_l3])\ndef f():\n    pass\n", None),
 ])
-def test_g38_lineage_declaration_path_reads_both_forms(source, expected):
-    """G-38 特许集从声明派生：只认 ast.Constant 会把列引用写法整批看漏（#204）"""
+def test_g38_lineage_declaration_path_reads_column_references(source, expected):
+    """G-38 特许集从声明派生：解析器只认列引用首参（#204 引入，#207 收缩到这一种）"""
     tree = ast.parse(source)
     call = next(n for n in ast.walk(tree) if isinstance(n, ast.Call) and isinstance(n.func, ast.Name)
                 and n.func.id in rules._LINEAGE_DECLARATIONS)

@@ -1428,15 +1428,12 @@ _LINEAGE_DECLARATIONS = ("writes", "derives", "reads")
 
 
 def _lineage_declaration_path(node: ast.AST) -> str | None:
-    """血缘声明首参 → "Model.field"；两种写法都认（#204）。
+    """血缘声明首参 → "Model.field"；只认列引用（字符串写法已在 #207 删除）。
 
-    - 字符串写法：`@writes("Product.purchase_price_l3", ...)` → 常量本身就是路径。
-    - 列引用写法：`@writes(Product.purchase_price_l3)` → 首参是属性链，拼回同一路径。
-      这种写法没有字符串可读，只认 ast.Constant 会让派生出来的特许集凭空少一批，
-      下一行那个「一条都没解析到」的 RuntimeError 就是防这种半截解析的。
+    列引用的首参是属性链，拼回同一个键。函数调用、下标、局部变量这些形状不参与
+    派生，免得把无关名字喂进特许集；特许集一条都没解析到时 _lineage_modules 直接抛，
+    不会静默少一批。
     """
-    if isinstance(node, ast.Constant):
-        return node.value if isinstance(node.value, str) else None
     if isinstance(node, ast.Attribute):
         parts = _attr_chain(node).split(".")
         if len(parts) == 2 and parts[0][:1].isupper():
@@ -1473,7 +1470,7 @@ def _lineage_modules(kinds: tuple[str, ...]) -> dict[str, frozenset[str]]:
 
 
 def _lineage_decorator_node_ids(tree: ast.Module) -> set[int]:
-    """收集 @writes/@derives/@reads 首参节点 id（声明不是读取），两种写法都算。"""
+    """收集 @writes/@derives/@reads 首参节点 id（声明不是读取）；首参只有列引用一种。"""
     ids: set[int] = set()
     for node in ast.walk(tree):
         if not isinstance(node, ast.Call):
