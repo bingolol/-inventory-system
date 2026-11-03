@@ -12,6 +12,9 @@ from enums import INVOICE_DIRECTION_VALUES
 from utils.period import month_period_of, period_bounds
 from errors import BusinessError, ErrorCode
 from account_codes import BANK_DEPOSITS
+from lineage import writes, derives
+from models_bank import BankReconciliation, ReconciliationItem
+from models_finance import AccountMoveLine
 from operation_result import EntityType
 
 logger = logging.getLogger("inventory")
@@ -55,6 +58,8 @@ class BankReconcileEngine:
     # create_reconciliation — 创建调节表 + seed
     # ═══════════════════════════════════════════════════
 
+    @writes(BankReconciliation.statement_balance_l1)
+    @writes(ReconciliationItem.amount_l2)
     def create_reconciliation(self, seed: List[Dict]):
         mb = self._models_bank
         cutoff = datetime.combine(self.period_end, datetime.max.time())
@@ -88,6 +93,7 @@ class BankReconcileEngine:
     # run_matching — 完整 4 轮匹配 + 跨期滚动 + 费用标记
     # ═══════════════════════════════════════════════════
 
+    @writes(BankReconciliation.statement_balance_l1)
     def run_matching(self):
         m = self._models; mb = self._models_bank
 
@@ -232,6 +238,7 @@ class BankReconcileEngine:
 
     # ── 未达项 + 费用扫描 ──
 
+    @writes(ReconciliationItem.amount_l2)
     def _create_unmatched_items(self, rec, stmt_lines, matched_stmt_ids, bank_txns, matched_tx_ids):
         mb = self._models_bank
         # 收集已有未达项的 source_id（避免重复创建）
@@ -337,6 +344,14 @@ class BankReconcileEngine:
 
     # ── 调节后余额 ──
 
+    # book_balance_l4 不进 from_fields：L4 不许当下游真相源（TS02），账载侧改成它自己的
+    # 取数字段——也就是 _read_book_balance 所汇总的凭证行借贷双方。
+    @derives(BankReconciliation.adjusted_book_l4,
+             from_fields=[AccountMoveLine.debit_l2, AccountMoveLine.credit_l2,
+                          ReconciliationItem.amount_l2])
+    @derives(BankReconciliation.adjusted_statement_l4,
+             from_fields=[BankReconciliation.statement_balance_l1,
+                          ReconciliationItem.amount_l2])
     def _recalc_balances(self, rec):
         mb = self._models_bank
         items = self.db.query(mb.ReconciliationItem).filter(
@@ -477,6 +492,8 @@ class BankReconcileEngine:
     # _read_book_balance
     # ═══════════════════════════════════════════════════
 
+    @derives(BankReconciliation.book_balance_l4,
+             from_fields=[AccountMoveLine.debit_l2, AccountMoveLine.credit_l2])
     def _read_book_balance(self, cutoff: datetime) -> Decimal:
         from models_finance import Ledger, LedgerAccount, AccountMove, AccountMoveLine
         from sqlalchemy import func as sqlfunc

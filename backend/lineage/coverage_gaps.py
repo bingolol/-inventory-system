@@ -115,23 +115,6 @@ GAP_ROWS: tuple[GapRow, ...] = (
     _pending("BankStatementLine.transaction_date_l1",
              "对账单逐行交易日期，跨期归集与勾对按它定属期", _STATS),
 
-    # ═══ 银行对账：调节表三算一录（L4 派生归 #208 片2，形式必须是 @derives）═══
-    _pending("BankReconciliation.book_balance_l4",
-             "账载余额由总账在截止时点汇总得出，属派生缓存，须以 @derives 声明源字段",
-             "backend/engine_bank_reconcile.py:71、472（_read_book_balance）"),
-    _pending("BankReconciliation.adjusted_book_l4",
-             "调节后账载余额=账载余额±未达账项，派生缓存，须以 @derives 声明",
-             "backend/engine_bank_reconcile.py:345、364"),
-    _pending("BankReconciliation.adjusted_statement_l4",
-             "调节后对账单余额=对账单余额±未达账项，派生缓存，须以 @derives 声明",
-             "backend/engine_bank_reconcile.py:346、365"),
-    _pending("BankReconciliation.statement_balance_l1",
-             "对账单余额快照，取对账单期末余额录入侧数字",
-             "backend/engine_bank_reconcile.py:71、121"),
-    _pending("ReconciliationItem.amount_l2",
-             "未达账项金额由对账引擎按账载与流水差额分组算出，是引擎计算数字真相源",
-             "backend/engine_bank_reconcile.py:79、252、262"),
-
     # ═══ 核销链（L2 引擎计算）═══
     _pending("AccountPartialReconcile.amount_l2",
              "本笔核销金额由核销引擎按剩余应付/应收分配，是应收核销进度的数字真相源",
