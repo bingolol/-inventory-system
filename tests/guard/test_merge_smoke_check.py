@@ -11,6 +11,7 @@ import os
 import shutil
 import stat
 import subprocess
+import tempfile
 from pathlib import Path
 
 import pytest
@@ -19,6 +20,12 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = REPO_ROOT / "scripts" / "merge_smoke_check.py"
 CLEAN_TEST = "def test_demo():\n    assert 1 + 1 == 2\n"
 VIOLATING_TEST = "def test_demo():\n    print('调试')\n    assert 1 + 1 == 2\n"
+
+
+def _criteria_path(report: str) -> Path:
+    """从输出首行「判据来源：<path>（…）」里取出判据文件路径。"""
+    first = report.splitlines()[0]
+    return Path(first.split("：", 1)[1].split("（", 1)[0].strip())
 
 
 def _load():
@@ -105,3 +112,106 @@ def test_missing_ref_fails_cleanly(module, repo):
     ok, report = module.smoke(repo, "no-such-ref")
     assert not ok
     assert "git archive" in report
+
+
+# ---------- #215：判据必须与被冒烟的 ref 同一份 ----------
+
+#: 造一份「ref 自己的判据」：只把带 STUB-FORBIDDEN 标记的文件判成违规。
+#: 调用方的真实判据里没有 G-STUB，所以它报不报红，直接暴露冒烟读的是哪一份判据。
+STUB_RULES = '''"""合成仓库内的假判据（#215 对照用例用）。"""
+from pathlib import Path
+
+
+class _Violation:
+    def __init__(self, rule, path, line, message):
+        self.rule, self.path, self.line, self.message = rule, path, line, message
+
+    def render(self):
+        return f"[{self.rule}] {self.path}:{self.line} {self.message}"
+
+
+RULE_META = {"G-STUB": object()}
+
+
+def scan_repo(repo_root: Path):
+    found = []
+    for path in sorted(repo_root.rglob("*.py")):
+        rel = path.relative_to(repo_root).as_posix()
+        if rel.startswith("tests/guard/"):
+            continue
+        if "STUB-FORBIDDEN" in path.read_text(encoding="utf-8", errors="replace"):
+            found.append(_Violation("G-STUB", rel, 1, "ref 内判据自造的违规"))
+    return found
+
+
+'''
+
+STUB_ALLOWLIST = '''"""合成仓库内的假豁免表：不豁免任何东西。"""
+CLEANUP_ENTRIES = ()
+
+
+def apply_allowlist(violations, entries, stale_scope=None):
+    return list(violations), []
+
+
+def acknowledged(violations, stale_scope=None):
+    return list(violations), [], []
+
+
+'''
+
+
+def _commit_stub_criteria(repo: Path) -> None:
+    """把假判据提交进临时仓库，模拟「这个 ref 自带 tests/guard」。"""
+    for rel, content in (("tests/__init__.py", '""""""\n'),
+                         ("tests/guard/__init__.py", '""""""\n'),
+                         ("tests/guard/rules.py", STUB_RULES),
+                         ("tests/guard/allowlist.py", STUB_ALLOWLIST)):
+        _commit_file(repo, rel, content, f"stub criteria: {rel}")
+
+
+def test_ref_内判据报红而调用方判据看不见该形态(module, repo):
+    """#215 反向：ref 自带的判据造出一条真实判据没有的违规，冒烟必须报出来。
+
+    旧写法从调用方主目录导入判据，这条 G-STUB 根本不会被执行——冒烟会「通过」。
+    """
+    _commit_stub_criteria(repo)
+    _commit_file(repo, "tests/integration/test_demo.py",
+                 "def test_demo():\n    # STUB-FORBIDDEN\n    assert 1 + 1 == 2\n", "code")
+
+    ok, report = module.smoke(repo, "HEAD")
+
+    assert not ok, f"ref 内判据的违规没被读到：{report}"
+    assert "G-STUB" in report
+    assert "同一份 checkout" in report, report
+
+
+def test_ref_内判据认为干净时不借用调用方判据报红(module, repo):
+    """#215 正向：业务代码在被调用方真实判据下会红，但这个 ref 的判据不拦它。
+
+    复刻今天的形状——分支同时改判据与被扫代码时，「判据旧 + 代码新」必然假红。
+    `print` 在真实判据里是 G-01，假判据不认，所以冒烟应当 0 违规。
+    """
+    _commit_stub_criteria(repo)
+    _commit_file(repo, "tests/integration/test_demo.py", VIOLATING_TEST, "code")
+
+    ok, report = module.smoke(repo, "HEAD")
+
+    assert ok, f"冒烟用了调用方的判据（G-01 不该出现在这个 ref 的结果里）：{report}"
+    assert "G-01" not in report
+    criteria = _criteria_path(report)
+    assert "同一份 checkout" in report.splitlines()[0], report
+    # 判据文件必须落在临时 checkout 里，而不是调用方仓库
+    assert criteria.as_posix().endswith("tests/guard/rules.py"), criteria
+    assert Path(tempfile.gettempdir()) in criteria.parents, criteria
+    assert not str(criteria).startswith(str(REPO_ROOT)), criteria
+
+
+def test_ref_无判据时退回调用方并在首行标注(module, repo):
+    """被冒烟的 ref 里没有 tests/guard（合成小仓库）才允许退回，且必须写明。"""
+    _commit_file(repo, "tests/integration/test_demo.py", VIOLATING_TEST, "bad")
+
+    ok, report = module.smoke(repo, "HEAD")
+
+    assert not ok and "G-01" in report
+    assert "退回调用方判据" in report.splitlines()[0], report.splitlines()[0]
