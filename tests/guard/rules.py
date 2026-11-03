@@ -1240,11 +1240,10 @@ def _detect_g41(rel: str, tree: ast.Module):
 
 @lru_cache(maxsize=None)
 def _g42_lineage():
-    """血缘注册表模块：层级后缀与映射对照表都只从这一处取。
+    """血缘注册表模块：层级后缀与映射列对照表只从这一处取，不另造第二份列名集合。
 
-    rules.py 平时不 import 业务模块，这里惰性把 backend/ 加进 sys.path——路径由本文件
-    位置派生，与被 #208 片2 改成复用同一张表的另一条存在性判据同源
-    （tests/invariants/test_lineage_dynamic.py:TestRegistrySelfConsistency）。
+    rules.py 平时不 import 业务模块，这里惰性把 backend/ 加进 sys.path——路径由
+    本文件位置派生；求映射表会拉起整个模型层，首次调用付出一次 import 成本。
     """
     backend_dir = Path(__file__).resolve().parents[2] / "backend"
     if str(backend_dir) not in sys.path:
@@ -1266,7 +1265,7 @@ def _g42_orm_columns() -> dict[str, frozenset[str]]:
 
 @lru_cache(maxsize=None)
 def _g42_column_models() -> dict[str, frozenset[str]]:
-    """列名 → 拥有它的模型集合（层级后缀在全仓是唯一命名空间，#229）。"""
+    """列名 → 拥有它的模型集合（层级后缀在全仓是唯一命名空间）。"""
     index: dict[str, set[str]] = {}
     for model, names in _g42_orm_columns().items():
         for name in names:
@@ -1286,24 +1285,49 @@ def _g42_stem(name: str) -> str:
     return name
 
 
-#: 判据一（名字必须存在于映射列）的显式排除：这些名字不是列，而是测算结果对象的字段。
-#: 逐条写宿主类型；`test_guard_attr_mapped_columns.py` 校验宿主类型现在仍以这个名字
-#: 声明字段、且该文件仍在这个变量上读它——清单烂掉即红。不做整文件豁免。
-_G42_RESULT_OBJECT_FIELDS = {
-    ("backend/engine_tax.py", "tax_rate_l2"): "engine_income_tax.IncomeTaxResult（@dataclass 测算结果对象）的字段",
-    ("backend/engine_tax.py", "profit_l2"): "engine_income_tax.IncomeTaxResult（@dataclass 测算结果对象）的字段",
-    ("backend/engine_tax.py", "posted_l2"): "engine_income_tax.IncomeTaxResult（@dataclass 测算结果对象）的字段",
-    ("backend/engine_tax.py", "delta_l2"): "engine_income_tax.IncomeTaxResult（@dataclass 测算结果对象）的字段",
-    ("backend/engine_tax.py", "tax_payable_l2"): "engine_income_tax.IncomeTaxResult（@dataclass 测算结果对象）的字段",
-    ("backend/commands/tax_declaration_commands.py", "delta_l2"):
-        "engine_income_tax.IncomeTaxResult（@dataclass 测算结果对象）的字段，申报命令读它的差额",
-    ("backend/commands/tax_declaration_commands.py", "tax_payable_l2"):
-        "engine_income_tax.IncomeTaxResult（@dataclass 测算结果对象）的字段，申报命令读它的应缴额",
-}
+@dataclass(frozen=True)
+class _G42Exempt:
+    """判据一（名字必须存在于映射列）的显式排除条目。"""
 
-#: 判据三的证据强度下限：单个列名在跨表同名列（name/period/status…）上极易钉出错模型，
-#: 实测 25 处误报里 5 处只靠一个属性钉定（如 asset.start_date_l1 被 `year` 钉到
-#: VoucherSequence）。
+    rel: str  # 相对仓库根 POSIX 路径
+    name: str  # 带层级后缀、但不是任何映射列的属性名
+    host: str  # 宿主类型 "模块名.类名"，测试校验它仍以该名字声明字段
+    reason: str  # 为什么这个访问不是列名笔误
+
+
+#: 这些名字是测算结果对象的字段，不是列名笔误。逐条写宿主类型与理由，不做整文件
+#: 豁免；`test_guard_attr_mapped_columns.py` 校验宿主类型仍以该名字声明字段、宿主
+#: 文件仍在读它、名字仍未混进映射列——清单烂掉即红。
+_G42_RESULT_OBJECT_FIELDS: tuple[_G42Exempt, ...] = (
+    _G42Exempt(
+        "backend/engine_tax.py", "tax_rate_l2", "engine_income_tax.IncomeTaxResult",
+        "所得税测算结果对象的税率字段，不是映射列"),
+    _G42Exempt(
+        "backend/engine_tax.py", "profit_l2", "engine_income_tax.IncomeTaxResult",
+        "所得税测算结果对象的利润字段，不是映射列"),
+    _G42Exempt(
+        "backend/engine_tax.py", "posted_l2", "engine_income_tax.IncomeTaxResult",
+        "所得税测算结果对象的已过账字段，不是映射列"),
+    _G42Exempt(
+        "backend/engine_tax.py", "delta_l2", "engine_income_tax.IncomeTaxResult",
+        "所得税测算结果对象的差额字段，不是映射列"),
+    _G42Exempt(
+        "backend/engine_tax.py", "tax_payable_l2", "engine_income_tax.IncomeTaxResult",
+        "所得税测算结果对象的应缴额字段，不是映射列"),
+    _G42Exempt(
+        "backend/commands/tax_declaration_commands.py", "delta_l2",
+        "engine_income_tax.IncomeTaxResult",
+        "申报命令读取所得税测算结果的差额字段，不是映射列"),
+    _G42Exempt(
+        "backend/commands/tax_declaration_commands.py", "tax_payable_l2",
+        "engine_income_tax.IncomeTaxResult",
+        "申报命令读取所得税测算结果的应缴额字段，不是映射列"),
+)
+
+_G42_EXEMPT_KEYS = frozenset((entry.rel, entry.name) for entry in _G42_RESULT_OBJECT_FIELDS)
+
+#: 判据三的证据强度下限：name/period/status 这类跨表同名列一两条就把变量钉到错误
+#: 的模型；至少两条独立列名证据且交集唯一才允许定性。
 _G42_MIN_EVIDENCE = 2
 
 
@@ -1335,7 +1359,7 @@ def _g42_binds(target: ast.AST, name: str) -> bool:
 
 
 def _g42_binding_lines(scope: ast.AST, name: str) -> list[int]:
-    """作用域内该名字的绑定点行号：循环/推导式目标、赋值、with/except、形参。"""
+    """作用域内该名字的绑定点行号：循环/推导式目标、赋值、with/except、形参、海象。"""
     lines: list[int] = []
     for node in ast.walk(scope):
         targets: list[ast.AST] = []
@@ -1347,6 +1371,8 @@ def _g42_binding_lines(scope: ast.AST, name: str) -> list[int]:
         elif isinstance(node, ast.Assign):
             targets = list(node.targets)
         elif isinstance(node, (ast.AugAssign, ast.AnnAssign)):
+            targets = [node.target]
+        elif isinstance(node, ast.NamedExpr):
             targets = [node.target]
         elif isinstance(node, ast.withitem):
             targets = [node.optional_vars] if node.optional_vars is not None else []
@@ -1378,7 +1404,7 @@ def _g42_qualified_model(node: ast.Attribute, model_names: frozenset[str]) -> st
     """属性链上是否出现映射类名：`BankStatementLine.amount_l2`、`models.X.amount_l2`。
 
     只认「直接挂在该类名上的那一级」，`p.inventory.quantity_l4` 里 inventory 是关系
-    不是列归属证据，返回 None（跨关系链不在本判据射程，见 #229 边界）。
+    不是列归属证据，返回 None（跨关系链不在本判据射程，见 _detect_g42 的边界说明）。
     """
     holder = node.value
     while True:
@@ -1401,23 +1427,24 @@ def _g42_hints(name: str, pool) -> str:
 
 
 def _detect_g42(rel: str, tree: ast.Module):
-    """带层级后缀（`_l1`~`_l4`）的属性访问必须对得上 ORM 映射列（#229）。
+    """带层级后缀（`_l1`~`_l4`）的属性访问必须对得上 ORM 映射列。
 
-    立项原因是两个线上缺陷都是「名字写对了形状、指错了对象」，ruff F821 不查属性名：
-      1. `routers/bank_reconcile.py` 读 `l.amount_l2`，而 `BankStatementLine` 只有
-         `amount_l1`——对账单一旦有行，GET /api/bank/statement/{id} 必然 AttributeError→500；
-      2. 更早的 `report_fill.py` 把凭证行主键当凭证编号写进来源引用。
+    拦的是「名字写对了形状、指错了对象」的属性笔误：ruff F821 只查未定义名、不查
+    属性名，`l.amount_l2` 而 `BankStatementLine` 只有 `amount_l1` 时，对账单一旦有
+    行就 AttributeError→500。层级后缀在全仓是唯一命名空间，三条判据共用
+    `mapped_columns()` 一张对照表，不另造第二份列名集合：
 
-    三条判据共用 `mapped_columns()` 一张对照表，不另造第二份列名集合：
-      一 名字存在性：属性名不在任何映射列里 → 红（测算结果对象字段按
-         `_G42_RESULT_OBJECT_FIELDS` 显式排除并逐条写理由）；
-      二 模型类名限定：链上出现映射类名时，属性必须是该类的列；
-      三 同绑定对象钉定：同一绑定点上其它能在映射列里查到的属性（≥2 个）唯一确定
-         一个模型时，被检属性必须是该模型的列——仅当它的词根也在该模型出现才报红，
-         词根不在说明这个变量根本不是那个模型（查询投影行/DTO），实测能压掉全部误报。
+      一 名字存在性：属性名不在任何映射列里 → 红；测算结果对象字段按
+         `_G42_RESULT_OBJECT_FIELDS` 逐条登记宿主类型与理由后放行；
+      二 模型类名限定：访问链上出现映射类名时，属性必须是该类的列；
+      三 同绑定对象钉定：同一绑定点上其它能在映射列里查到的属性（≥2 条）唯一
+         确定一个模型时，被检属性必须是该模型的列。仅当被检属性的词根（去掉
+         `_lN`）在该模型的任何列（含非层级列）出现才报红：词根不在，说明这个
+         变量多半是查询投影行或 DTO，不是那个模型，不报。
 
-    已知不覆盖（#229 边界）：跨关系链、`getattr(o, "x_l1")` 字符串形态、
-    多实体 `query(A, B)` 投影行、以及「词根不同但名字在别的模型真实存在」的笔误。
+    不覆盖（边界）：跨关系链（`p.inventory.quantity_l4` 的 `inventory` 是关系，
+    不是列归属）、`getattr(o, "x_l1")` 字符串形态、多实体 `query(A, B)` 投影行、
+    `self`/`cls` 上的访问、以及「词根不同但名字在别的模型真实存在」的笔误。
     """
     columns = _g42_orm_columns()
     column_models = _g42_column_models()
@@ -1443,12 +1470,12 @@ def _detect_g42(rel: str, tree: ast.Module):
                         f"层级后缀 {node.attr[-3:]} 是层级唯一真相，改之前先确认这行读的是哪张表",
                     )
                 continue
-            if node.attr not in column_models and (rel, node.attr) not in _G42_RESULT_OBJECT_FIELDS:
+            if node.attr not in column_models and (rel, node.attr) not in _G42_EXEMPT_KEYS:
                 yield Violation(
                     "G-42", rel, node.lineno,
                     f"带层级后缀的属性 {node.attr} 对不进任何 ORM 映射列（{ast.unparse(node)}）；"
                     f"{_g42_hints(node.attr, column_models)}"
-                    f"确属非列名访问（测算结果对象字段）请登记 rules._G42_RESULT_OBJECT_FIELDS 并写理由",
+                    f"确属非列名访问请在 rules._G42_RESULT_OBJECT_FIELDS 登记宿主类型与理由",
                 )
         holder = node.value
         if not isinstance(holder, ast.Name):
@@ -1466,14 +1493,15 @@ def _detect_g42(rel: str, tree: ast.Module):
         supports = {a for a in attrs if a in column_models and a != node.attr}
         if len(supports) < _G42_MIN_EVIDENCE:
             continue
-        possible = set.intersection(*(column_models[a] for a in supports))
+        possible = frozenset.intersection(*(column_models[a] for a in supports))
         if len(possible) != 1:
             continue
         model = next(iter(possible))
         model_columns = columns[model]
         if node.attr in model_columns:
             continue
-        stems = {_g42_stem(name) for name in model_columns if _g42_tiered(name)}
+        # 词根对照看该模型的全部列：模型只有非层级 amount 列时读 amount_l2 同样是笔误
+        stems = {_g42_stem(name) for name in model_columns}
         if _g42_stem(node.attr) not in stems:
             continue
         yield Violation(
@@ -2273,6 +2301,7 @@ PYTHON_DETECTORS = {
     "G-39": _detect_g39,
     "G-40": _detect_g40,
     "G-41": _detect_g41,
+    "G-42": _detect_g42,
 }
 
 JS_DETECTORS = {
@@ -2336,6 +2365,12 @@ RULE_META_ENTRIES: tuple[RuleMeta, ...] = (
     RuleMeta("G-39", "季度/期间公式重算：调用点实现季度序号/季初季末/标签，改用 backend/utils/period.py 唯一实现（#149/#152）", "error"),
     RuleMeta("G-40", "兜底分支：缺值用另一金额真相源字段、推算值或科目常量顶替，改抛 TRUTH_SOURCE_FIELD_MISSING（#173）", "error"),
     RuleMeta("G-41", "宽容状态码断言：`status_code in (...)` 同时放行成功码与错误码（409 豁免），接口真实结果未知即假绿；钉死单一状态码（#201）", "error"),
+    RuleMeta(
+        "G-42",
+        "层级后缀属性访问存在性：带 _l1~_l4 后缀的属性必须对得上 ORM 映射列"
+        "（名字存在性/模型类名限定/同绑定对象钉定三段判据，对照表只用 lineage.mapped_columns()）",
+        "error",
+    ),
 )
 
 
@@ -2535,6 +2570,12 @@ SCOPES = {
             "backend/utils/period.py",
         ),
     ),
+    # G-42 层级后缀属性访问：只看现役生产码；migrations/scripts/ARCHIVE 不是现役
+    # 生产码，与其它 backend 范围的排除口径一致。
+    "python_attr_columns": FileScope(
+        includes=(("backend", "**/*.py"), ("mcp_server", "**/*.py")),
+        excludes=("backend/migrations/", "backend/scripts/", "backend/ARCHIVE/"),
+    ),
     "js_frontend_tests": FileScope(
         includes=(("frontend/tests", "**/*.js"),),
         excludes=("frontend/tests/e2e/qiaoyou-",),
@@ -2571,6 +2612,7 @@ SCOPED_RULES = {
     "python_static_price_reads": ("G-38A",),
     "python_statement_readers": ("G-38B",),
     "python_period_formulas": ("G-39",),
+    "python_attr_columns": ("G-42",),
     "js_e2e": ("G-05", "G-08", "G-20"),
     "js_frontend_tests": ("G-09", "G-21"),
     "js_src": ("G-18", "G-19", "G-29", "G-33"),

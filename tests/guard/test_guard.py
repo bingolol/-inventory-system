@@ -609,6 +609,45 @@ SAMPLES: dict[str, tuple[list[tuple[str, str]], list[tuple[str, str]]]] = {
              "    assert resp.status_code in ALLOWED\n"),
         ],
     ),
+    "G-42": (
+        [
+            # 同绑定对象钉定（本规则要抓的核心缺陷）：description/transaction_date_l1/
+            # matched_tx_ids 三条列名证据唯一指向 BankStatementLine，amount_l2 不是它的列
+            ("backend/demo.py",
+             "def load(lines):\n"
+             "    for l in lines:\n"
+             "        label = l.description\n"
+             "        when = l.transaction_date_l1\n"
+             "        pairs = l.matched_tx_ids\n"
+             "        return l.amount_l2\n"),
+            # 模型类名限定：BankStatementLine 没有 amount_l2 列
+            ("backend/demo.py", "value = BankStatementLine.amount_l2\n"),
+            # 名字存在性：带层级后缀的属性对不进任何映射列
+            ("backend/demo.py", "value = obj.not_a_mapped_column_l2\n"),
+        ],
+        [
+            # 同一变量读真实映射列（amount_l1 是 BankStatementLine 的列）
+            ("backend/demo.py",
+             "def load(lines):\n"
+             "    for l in lines:\n"
+             "        label = l.description\n"
+             "        when = l.transaction_date_l1\n"
+             "        pairs = l.matched_tx_ids\n"
+             "        return l.amount_l1\n"),
+            # 模型类名限定下的真实列
+            ("backend/demo.py", "value = BankStatementLine.amount_l1\n"),
+            # 测算结果对象字段：名字不是列，但登记在 _G42_RESULT_OBJECT_FIELDS 放行
+            ("backend/engine_tax.py",
+             "def show(results):\n"
+             "    for r in results:\n"
+             "        if r.delta_l2:\n"
+             "            return r.tax_rate_l2\n"),
+            # getattr 字符串形态不在射程（边界）
+            ("backend/demo.py", "value = getattr(obj, \"amount_l2\")\n"),
+            # 跨关系链不在射程：quantity_l4 是 Inventory 的列，p.inventory 是关系（边界）
+            ("backend/demo.py", "qty = p.inventory.quantity_l4\n"),
+        ],
+    ),
     "G-31": (
         [
             # 业务代码散写科目字面量（字典值/字符串前缀判断/常量赋值都是账套编码）
