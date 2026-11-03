@@ -12,7 +12,7 @@ from typing import Protocol
 
 from account_codes import INVENTORY_GOODS, TAX_LATE_FEE_EXPENSE
 from enums import ReportSourceKind
-from knowledge.report_rows import row_data_keys
+from knowledge.report_rows import ROW_KEYS_INDEX, row_data_keys
 from operation_result import EntityType
 from reports.dsl import Formula
 from reports.definitions.balance_sheet import BALANCE_SHEET
@@ -346,6 +346,25 @@ class PlFallbackLines:
 
 
 @dataclass(frozen=True)
+class FlowEntry:
+    """现金流水的原料：来源引用载荷 + 定号要素。"""
+    code: str
+    kind: str            # CF_BANK_GROUP / CF_CASH_GROUP
+    ref_payload: dict    # SourceRef 载荷，来源引用装配从这里重建
+    txn_type: str        # 'inflow' | 'outflow'
+    amount: Decimal      # 流水原始金额（正数），方向由 txn_type 决定
+    date: str | None
+    description: str | None
+
+
+@dataclass(frozen=True)
+class CashFlowFacts:
+    """现金流量表生成的原料：期初余额与流水条目。"""
+    opening_balance: Decimal
+    flow_entries: tuple
+
+
+@dataclass(frozen=True)
 class NonOperatingEntry:
     """营业外分类行的原料；由取数层从分类结果转换。
 
@@ -406,6 +425,10 @@ class TraceDataSource(Protocol):
         """所得税费用科目的凭证行。"""
         ...
 
+    def cf_statement(self, codes, start, end) -> "CashFlowFacts":
+        """现金流量表生成结果：期初余额与 wanted 项目代码内的流水条目。"""
+        ...
+
     def other_payable_lines(self) -> list:
         """其他应付款科目的凭证行。"""
         ...
@@ -442,7 +465,7 @@ class DictTraceSource:
                  opening_facts=None, pnl_amounts=None, non_operating_entries=(),
                  income_tax_expense_lines=(), other_payable_lines=(),
                  inventory_lines=(), tax_payable_facts=None, retained_year_lines=(),
-                 pl_fallback_lines=None):
+                 pl_fallback_lines=None, cf_facts=None):
         self._lines_by_id = {int(k): _as_line(v) for k, v in (lines_by_id or {}).items()}
         self._bs_engine_trace = bs_engine_trace or {}
         self._stock_facts = tuple(stock_facts)
@@ -462,6 +485,7 @@ class DictTraceSource:
         if pl_fallback_lines is None:
             pl_fallback_lines = PlFallbackLines((), ())
         self._pl_fallback_lines = pl_fallback_lines
+        self._cf_facts = cf_facts
 
     def ledger_lines(self, aml_ids) -> dict:
         return {aml_id: self._lines_by_id[aml_id] for aml_id in aml_ids
@@ -487,6 +511,18 @@ class DictTraceSource:
 
     def income_tax_expense_lines(self, start, end) -> list:
         return list(self._income_tax_expense_lines)
+
+    def cf_statement(self, codes, start, end) -> CashFlowFacts:
+        facts = self._cf_facts
+        if facts is None:
+            return CashFlowFacts(opening_balance=Decimal('0'), flow_entries=())
+        if not isinstance(facts, CashFlowFacts):
+            facts = CashFlowFacts(
+                opening_balance=_d(facts['opening_balance']),
+                flow_entries=tuple(
+                    item if isinstance(item, FlowEntry) else FlowEntry(**item)
+                    for item in facts['flow_entries']))
+        return facts
 
     def other_payable_lines(self) -> list:
         return list(self._other_payable_lines)
@@ -810,3 +846,174 @@ def assemble_tax_late_fee(source: TraceDataSource, start, end) -> list[dict]:
             'sources': group['sources'], 'note': group['note'],
         })
     return components
+
+
+# ═══════════════════════════════════════════════════════════
+# 现金流量表装配策略
+# ═══════════════════════════════════════════════════════════
+
+# 现金流量表流水的分组键：只用于组成项分组与排序，不是来源引用类型
+# （来源类型一律取 EntityType / ReportSourceKind 成员，见 backend/source_ref.py）。
+CF_BANK_GROUP = 'bank_txn'
+CF_CASH_GROUP = 'cash_txn'
+
+CF_OUTFLOW_CODES = {
+    'CF03', 'CF04', 'CF05', 'CF06', 'CF11', 'CF12', 'CF16', 'CF17', 'CF18',
+}
+CF_NET_CODES = {
+    'net_operating': ('CF01', 'CF02', 'CF03', 'CF04', 'CF05', 'CF06'),
+    'net_investing': ('CF08', 'CF09', 'CF10', 'CF11', 'CF12'),
+    'net_financing': ('CF14', 'CF15', 'CF16', 'CF17', 'CF18'),
+    'net_cash_flow': ('CF01', 'CF02', 'CF03', 'CF04', 'CF05', 'CF06',
+                      'CF08', 'CF09', 'CF10', 'CF11', 'CF12',
+                      'CF14', 'CF15', 'CF16', 'CF17', 'CF18'),
+}
+
+
+def cf_period(report: dict, column: str):
+    """现金流水的追溯区间（字符串口径，与生成器一致）。"""
+    periods = report.get('periods') or {}
+    if column == 'prior_amount':
+        return periods.get('prior_year_start'), periods.get('prior_year_end')
+    if column == 'cumulative_amount':
+        return periods.get('year_start'), report['period_end']
+    return report['period_start'], report['period_end']
+
+
+def cf_codes_for_row(keys) -> tuple[list[str], bool]:
+    """一行的现金流水项目代码；期初/期末行需要带出期初余额。"""
+    codes = []
+    include_opening = False
+    for key in keys:
+        if key == 'beginning_cash':
+            include_opening = True
+        elif key == 'ending_cash':
+            include_opening = True
+            for code in CF_NET_CODES['net_cash_flow']:
+                if code not in codes:
+                    codes.append(code)
+        elif key in CF_NET_CODES:
+            for code in CF_NET_CODES[key]:
+                if code not in codes:
+                    codes.append(code)
+        elif str(key).startswith('CF') and key not in codes:
+            codes.append(key)
+    return codes, include_opening
+
+
+def cf_flow_components(entries, codes: list[str]) -> list[dict]:
+    """现金流量表按业务流水来源展示，不强行套凭证科目。"""
+    wanted = set(codes)
+    groups = {}
+    for entry in entries:
+        if entry.code not in wanted or entry.kind not in (CF_BANK_GROUP, CF_CASH_GROUP):
+            continue
+        factor = Decimal('-1') if entry.code in CF_OUTFLOW_CODES else Decimal('1')
+        ref = SourceRef.from_mapping(entry.ref_payload)
+        if ref is None:
+            continue
+        signed = entry.amount if entry.txn_type == 'inflow' else -entry.amount
+        amount = signed * factor
+        default_note = '银行流水' if entry.kind == CF_BANK_GROUP else '现金流水'
+        group = groups.setdefault(entry.kind, {
+            'label': default_note, 'account_code': '', 'amount': Decimal('0'),
+            'sources': [], 'dates': [],
+        })
+        group['amount'] += amount
+        group['dates'].append(entry.date)
+        group['sources'].append(ref.to_dict(
+            verification='system_query', amount=format_amount(amount),
+            period=entry.date, note=entry.description or default_note,
+        ))
+    components = []
+    for key in (CF_BANK_GROUP, CF_CASH_GROUP):
+        group = groups.get(key)
+        if not group or group['amount'] == 0:
+            continue
+        components.append({
+            'label': group['label'], 'amount': format_amount(group['amount']),
+            'period': max(group['dates']) if group['dates'] else None,
+            'account_code': '', 'rule_ids': [], 'sources': group['sources'],
+            'note': '现金流量表流水来源，不套用凭证科目',
+        })
+    return components
+
+
+def assemble_cash_flow(source: TraceDataSource, report: dict, row: dict,
+                       column: str) -> list[dict]:
+    """现金流量表：期初余额单列落缺口，流水按业务来源分组。"""
+    codes, include_opening = cf_codes_for_row(
+        row_data_keys('cash_flow_statement', row.get('line_no')))
+    start, end = cf_period(report, column)
+    if not start or not end:
+        return []
+    facts = source.cf_statement(codes, start, end)
+    components = []
+    if include_opening and facts.opening_balance != 0:
+        components.append({
+            'label': '期初现金余额', 'amount': format_amount(facts.opening_balance),
+            'period': start, 'account_code': '', 'rule_ids': [],
+            'sources': [],
+            'source_gap': source_gap('期初余额不是本期流水，没有可回查的流水标识'),
+            'note': '期初余额不是本期流水',
+        })
+    if codes:
+        components.extend(cf_flow_components(facts.flow_entries, codes))
+    return components
+
+
+# ═══════════════════════════════════════════════════════════
+# 三张报表共用的装配口
+# ═══════════════════════════════════════════════════════════
+
+# 特殊装配策略按行的取数键登记：行次本身只写在 knowledge.report_rows 的
+# 行次表里，分派经 row_data_keys 反查，行次表调整后分派自动跟随，不再双写。
+SPECIAL_ASSEMBLIES = {
+    ('balance_sheet', 'other_payable'): assemble_other_payable,
+    ('balance_sheet', 'inventory'): assemble_inventory,
+    ('balance_sheet', 'tax_payable'): assemble_tax_payable,
+    ('balance_sheet', 'retained_earnings'): assemble_retained,
+    ('income_statement', 'non_operating_expense'): assemble_non_operating,
+    ('income_statement', 'tax_late_fee'): assemble_tax_late_fee,
+    ('income_statement', 'income_tax_expense'): assemble_income_tax_expense,
+}
+
+
+def resolve_special_assembly(statement: str, line_no):
+    """行次 → 特殊装配策略；没有登记的行走通用装配。"""
+    for key in row_data_keys(statement, line_no):
+        assembly = SPECIAL_ASSEMBLIES.get((statement, key))
+        if assembly is not None:
+            return assembly
+    return None
+
+
+def special_assembly_conflicts() -> list[str]:
+    """行次表与特殊装配登记的一致性自检；返回问题清单，空 = 一致。"""
+    problems = []
+    for (statement, key), assembly in sorted(SPECIAL_ASSEMBLIES.items()):
+        rows = sorted(line_no for (stmt, line_no), keys in ROW_KEYS_INDEX.items()
+                      if stmt == statement and key in keys)
+        if not rows:
+            problems.append(f'{statement}: 装配策略 {assembly.__name__} 登记在取数键 '
+                            f'{key!r} 上，行次表没有该键')
+        elif len(rows) > 1:
+            problems.append(f'{statement}: 行次 {rows} 共用取数键 {key!r}，特殊装配分派不唯一')
+    return problems
+
+
+def assemble_trace_components(source: TraceDataSource, report: dict, statement: str,
+                              row: dict, column: str, start, end,
+                              row_amount=None) -> list[dict]:
+    """三张报表共用的装配口：按行次表分派策略，只吃 source 已取好的数据。"""
+    line_no = row.get('line_no')
+    special = resolve_special_assembly(statement, line_no)
+    if special is not None:
+        return special(source, start, end)
+    if statement == 'balance_sheet':
+        return assemble_balance_sheet(source, statement, line_no, column)
+    if statement == 'income_statement':
+        return assemble_income_statement(source, statement, line_no, row_amount, start, end)
+    if statement == 'cash_flow_statement':
+        return assemble_cash_flow(source, report, row, column)
+    return []

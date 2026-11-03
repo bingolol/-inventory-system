@@ -35,14 +35,11 @@ from services.report_contract import (
 )
 from services.report_assembly import (
     AmlLine, IS_COMPOSITE_KEYS, NonOperatingEntry, OpeningFacts,
-    PlFallbackLines, StockFact, TaxPayableFacts, account_move_source,
-    adjustment_component, assemble_balance_sheet, assemble_income_statement,
-    assemble_income_tax_expense, assemble_inventory, assemble_non_operating,
-    assemble_other_payable, assemble_retained, assemble_tax_late_fee,
-    assemble_tax_payable, collect_unknowns, component_attribution,
-    component_change_rows, group_amounts, group_components, merge_amounts,
-    opening_component, pl_fallback_components, resolve_coverage_status,
-    scale_amounts, signed_aml_amount, signed_by_side, trace_balance,
+    CashFlowFacts, CF_BANK_GROUP, CF_CASH_GROUP, FlowEntry, PlFallbackLines,
+    StockFact, TaxPayableFacts, adjustment_component, assemble_trace_components,
+    collect_unknowns, component_attribution, component_change_rows,
+    group_amounts, group_components, merge_amounts, pl_fallback_components,
+    resolve_coverage_status, scale_amounts, signed_by_side, trace_balance,
     trace_source_summary,
 )
 from services.report_labels import warning_check_label
@@ -59,11 +56,6 @@ from source_ref import SourceRef, collect_source_gaps, source_gap
 logger = logging.getLogger('inventory')
 
 ASSET_LAST_LINE = 30
-
-# 现金流量表流水的分组键：只用于组成项分组与排序，不是来源引用类型
-# （来源类型一律取 EntityType / ReportSourceKind 成员，见 backend/source_ref.py）。
-CF_BANK_GROUP = 'bank_txn'
-CF_CASH_GROUP = 'cash_txn'
 
 # 应交税费明细科目到税种目标的映射；只覆盖 #36 已有税种规则的核心税种。
 # 消费税、资源税等科目只取科目规则，不硬套到增值税/附加税目标。
@@ -305,149 +297,6 @@ def _pnl_key_amounts(db: Session, sn: LedgerSnapshot, key: str, start, end) -> d
     return dict(merged)
 
 
-CF_OUTFLOW_CODES = {
-    'CF03', 'CF04', 'CF05', 'CF06', 'CF11', 'CF12', 'CF16', 'CF17', 'CF18',
-}
-CF_NET_CODES = {
-    'net_operating': ('CF01', 'CF02', 'CF03', 'CF04', 'CF05', 'CF06'),
-    'net_investing': ('CF08', 'CF09', 'CF10', 'CF11', 'CF12'),
-    'net_financing': ('CF14', 'CF15', 'CF16', 'CF17', 'CF18'),
-    'net_cash_flow': ('CF01', 'CF02', 'CF03', 'CF04', 'CF05', 'CF06',
-                      'CF08', 'CF09', 'CF10', 'CF11', 'CF12',
-                      'CF14', 'CF15', 'CF16', 'CF17', 'CF18'),
-}
-
-
-def _cf_period(report: dict, column: str):
-    periods = report.get('periods') or {}
-    if column == 'prior_amount':
-        return periods.get('prior_year_start'), periods.get('prior_year_end')
-    if column == 'cumulative_amount':
-        return periods.get('year_start'), report['period_end']
-    return report['period_start'], report['period_end']
-
-
-def _cf_codes_for_row(keys) -> tuple[list[str], bool]:
-    codes = []
-    include_opening = False
-    for key in keys:
-        if key == 'beginning_cash':
-            include_opening = True
-        elif key == 'ending_cash':
-            include_opening = True
-            for code in CF_NET_CODES['net_cash_flow']:
-                if code not in codes:
-                    codes.append(code)
-        elif key in CF_NET_CODES:
-            for code in CF_NET_CODES[key]:
-                if code not in codes:
-                    codes.append(code)
-        elif str(key).startswith('CF') and key not in codes:
-            codes.append(key)
-    return codes, include_opening
-
-
-def _cf_flow_components(db: Session, account_id: int, generated: dict,
-                        codes: list[str]) -> list[dict]:
-    """现金流量表按业务流水来源展示，不强行套凭证科目。"""
-    sources = generated.get('detail_sources') or {}
-    wanted = codes
-    bank_ids = set()
-    cash_ids = set()
-    for code in wanted:
-        for payload in sources.get(code, []):
-            ref = SourceRef.from_mapping(payload)
-            if ref is None:
-                continue
-            if ref.matches(EntityType.BANK_ENTRY):
-                bank_ids.add(ref.normalized_id)
-            elif ref.matches(EntityType.CASH_FLOW):
-                cash_ids.add(ref.normalized_id)
-    bank_rows = db.query(models.BankTransaction).filter(
-        models.BankTransaction.account_id == account_id,
-        models.BankTransaction.id.in_(bank_ids),
-    ).all() if bank_ids else []
-    cash_rows = db.query(models.CashFlowTransaction).filter(
-        models.CashFlowTransaction.account_id == account_id,
-        models.CashFlowTransaction.id.in_(cash_ids),
-    ).all() if cash_ids else []
-    bank_map = {row.id: row for row in bank_rows}
-    cash_map = {row.id: row for row in cash_rows}
-
-    groups = {}
-    for code in wanted:
-        factor = Decimal('-1') if code in CF_OUTFLOW_CODES else Decimal('1')
-        for payload in sources.get(code, []):
-            ref = SourceRef.from_mapping(payload)
-            if ref is None:
-                continue
-            if ref.matches(EntityType.BANK_ENTRY):
-                txn = bank_map.get(ref.normalized_id)
-                if txn is None:
-                    continue
-                signed = _d(txn.amount_l2) if txn.transaction_type == 'inflow' else -_d(txn.amount_l2)
-                group_key, label = CF_BANK_GROUP, '银行流水'
-                note = txn.description or '银行流水'
-            elif ref.matches(EntityType.CASH_FLOW):
-                txn = cash_map.get(ref.normalized_id)
-                if txn is None:
-                    continue
-                signed = _d(txn.amount_l2) if txn.type == 'inflow' else -_d(txn.amount_l2)
-                group_key, label = CF_CASH_GROUP, '现金流水'
-                note = txn.description or '现金流水'
-            else:
-                continue
-            amount = signed * factor
-            group = groups.setdefault(group_key, {
-                'label': label, 'account_code': '', 'amount': Decimal('0'),
-                'sources': [], 'dates': [],
-            })
-            group['amount'] += amount
-            group['dates'].append(str(txn.transaction_date_l1))
-            group['sources'].append(ref.to_dict(
-                verification='system_query', amount=format_amount(amount),
-                period=str(txn.transaction_date_l1), note=note,
-            ))
-
-    components = []
-    for key in (CF_BANK_GROUP, CF_CASH_GROUP):
-        group = groups.get(key)
-        if not group or group['amount'] == 0:
-            continue
-        components.append({
-            'label': group['label'], 'amount': format_amount(group['amount']),
-            'period': max(group['dates']) if group['dates'] else None,
-            'account_code': '', 'rule_ids': [], 'sources': group['sources'],
-            'note': '现金流量表流水来源，不套用凭证科目',
-        })
-    return components
-
-
-def _components_cash_flow(db: Session, account_id: int, report: dict, row: dict,
-                          column: str) -> list[dict]:
-    codes, include_opening = _cf_codes_for_row(_row_data_keys('cash_flow_statement',
-                                                              row.get('line_no')))
-    start, end = _cf_period(report, column)
-    if not start or not end:
-        return []
-    from crud.finance.cash_flow import generate_cash_flow_statement
-    generated = generate_cash_flow_statement(db, account_id, start, end)
-
-    components = []
-    opening_amount = _d(generated.get('beginning_cash_balance'))
-    if include_opening and opening_amount != 0:
-        components.append({
-            'label': '期初现金余额', 'amount': format_amount(opening_amount),
-            'period': start, 'account_code': '', 'rule_ids': [],
-            'sources': [],
-            'source_gap': source_gap('期初余额不是本期流水，没有可回查的流水标识'),
-            'note': '期初余额不是本期流水',
-        })
-    if codes:
-        components.extend(_cf_flow_components(db, account_id, generated, codes))
-    return components
-
-
 class SnapshotTraceSource:
     """生产适配器：把 Session/LedgerSnapshot 的取数结果喂给纯装配口。
 
@@ -507,6 +356,55 @@ class SnapshotTraceSource:
         _dbt, _crd, ids = self._sn.trace_pnl_dc(INCOME_TAX_EXPENSE, start, end)
         return self._lines(ids)
 
+    def cf_statement(self, codes, start, end) -> CashFlowFacts:
+        from crud.finance.cash_flow import generate_cash_flow_statement
+        generated = generate_cash_flow_statement(self._db, self._account_id, start, end)
+        sources = generated.get('detail_sources') or {}
+        bank_ids, cash_ids = set(), set()
+        for payloads in sources.values():
+            for payload in payloads:
+                ref = SourceRef.from_mapping(payload)
+                if ref is None:
+                    continue
+                if ref.matches(EntityType.BANK_ENTRY):
+                    bank_ids.add(ref.normalized_id)
+                elif ref.matches(EntityType.CASH_FLOW):
+                    cash_ids.add(ref.normalized_id)
+        bank_map = {row.id: row for row in (
+            self._db.query(models.BankTransaction).filter(
+                models.BankTransaction.account_id == self._account_id,
+                models.BankTransaction.id.in_(bank_ids)).all() if bank_ids else [])}
+        cash_map = {row.id: row for row in (
+            self._db.query(models.CashFlowTransaction).filter(
+                models.CashFlowTransaction.account_id == self._account_id,
+                models.CashFlowTransaction.id.in_(cash_ids)).all() if cash_ids else [])}
+        entries = []
+        for code, payloads in sources.items():
+            if code not in set(codes):
+                continue
+            for payload in payloads:
+                ref = SourceRef.from_mapping(payload)
+                if ref is None:
+                    continue
+                if ref.matches(EntityType.BANK_ENTRY):
+                    txn = bank_map.get(ref.normalized_id)
+                    if txn is None:
+                        continue
+                    entries.append(FlowEntry(
+                        code=code, kind=CF_BANK_GROUP, ref_payload=payload,
+                        txn_type=txn.transaction_type, amount=_d(txn.amount_l2),
+                        date=str(txn.transaction_date_l1), description=txn.description))
+                elif ref.matches(EntityType.CASH_FLOW):
+                    txn = cash_map.get(ref.normalized_id)
+                    if txn is None:
+                        continue
+                    entries.append(FlowEntry(
+                        code=code, kind=CF_CASH_GROUP, ref_payload=payload,
+                        txn_type=txn.type, amount=_d(txn.amount_l2),
+                        date=str(txn.transaction_date_l1), description=txn.description))
+        return CashFlowFacts(opening_balance=_d(generated.get('beginning_cash_balance')),
+                             flow_entries=tuple(entries))
+
     def other_payable_lines(self) -> list[AmlLine]:
         _value, ids = self._sn.trace_crd(OTHER_PAYABLES)
         return self._lines(ids)
@@ -565,29 +463,8 @@ def _components_for(db: Session, report: dict, sn: LedgerSnapshot, statement: st
                     row: dict, column: str, start, end, row_amount=None, *,
                     account_id: int | None = None):
     source = SnapshotTraceSource(db, sn, account_id or sn._account_id)
-    line_no = row.get('line_no')
-    if statement == 'balance_sheet':
-        if line_no == 39:
-            return assemble_other_payable(source, start, end)
-        if line_no == 9:
-            return assemble_inventory(source, start, end)
-        if line_no == 36:
-            return assemble_tax_payable(source, start, end)
-        if line_no == 51:
-            return assemble_retained(source, start, end)
-        return assemble_balance_sheet(source, statement, line_no, column)
-    if statement == 'income_statement':
-        if line_no == 24:
-            return assemble_non_operating(source, start, end)
-        if line_no == 29:
-            return assemble_tax_late_fee(source, start, end)
-        if line_no == 31:
-            return assemble_income_tax_expense(source, start, end)
-        return assemble_income_statement(source, statement, line_no, row_amount,
-                                         start, end)
-    if statement == 'cash_flow_statement':
-        return _components_cash_flow(db, account_id or sn._account_id, report, row, column)
-    return []
+    return assemble_trace_components(source, report, statement, row, column,
+                                     start, end, row_amount)
 
 
 def _warnings_for(db: Session, account_id: int, anchor: str, line_code: str, column: str,

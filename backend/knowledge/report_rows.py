@@ -142,7 +142,7 @@ def data_keys(report_type, line_no, field_keys):
     return tuple(field_keys) + tuple(TEMPLATE_EXTRA_KEYS.get((report_type, line_no), ()))
 
 
-_ROW_KEYS_INDEX = {
+ROW_KEYS_INDEX = {
     (report_type, line_no): data_keys(report_type, line_no, keys)
     for report_type, rows in TEMPLATE_REPORT_ROWS.items()
     for line_no, _name, keys in rows
@@ -155,4 +155,4 @@ def row_data_keys(report_type, line_no):
     行次分派统一从这里派生：任何模块都不再自写「行次 → 取数键」映射，
     行次表调整后分派与取数自动跟随。
     """
-    return _ROW_KEYS_INDEX.get((report_type, line_no), ())
+    return ROW_KEYS_INDEX.get((report_type, line_no), ())
