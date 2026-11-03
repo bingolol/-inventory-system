@@ -407,10 +407,11 @@ class IncomeStatement(BaseModel):
 class CashFlowTransactionCreate(BaseModel):
     type: str = Field(..., pattern=TRANSACTION_TYPE_PATTERN)
     amount: Decimal = Field(..., gt=0, max_digits=12, decimal_places=2)
-    flow_category: str = Field("operating", pattern=FLOW_CATEGORY_PATTERN)
+    # flow_category 入参已随 #216 撤销：分类由引擎按对方科目（业务事实）派生，
+    # API 不再接受调用方传分类字面量
     description: str = ""
     transaction_date: str
-    counter_account_code: str = Field(ACCOUNTS_PAYABLE, description="对方科目编码（按 flow_category 默认映射）")
+    counter_account_code: str = Field(ACCOUNTS_PAYABLE, description="对方科目编码（分类按它派生；默认 2202 归经营）")
     related_entity_type: Optional[str] = None
     related_entity_id: Optional[int] = None
 
@@ -418,7 +419,6 @@ class CashFlowTransactionCreate(BaseModel):
 class CashFlowTransactionUpdate(BaseModel):
     type: Optional[str] = Field(None, pattern=TRANSACTION_TYPE_PATTERN)
     amount: Optional[Decimal] = Field(None, gt=0, max_digits=12, decimal_places=2)
-    flow_category: Optional[str] = Field(None, pattern=FLOW_CATEGORY_PATTERN)
     description: Optional[str] = None
     transaction_date: Optional[str] = None
     related_entity_type: Optional[str] = None

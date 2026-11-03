@@ -14,6 +14,7 @@ import models
 from .base import Command, CommandHandler, register
 from crud.base import log_op
 from errors import BusinessError, ErrorCode
+from enums import derive_flow_category, flow_business_kind_for_counter_account
 from lineage import writes
 from utils import to_decimal
 from account_codes import ACCOUNTS_PAYABLE, ACCOUNTS_RECEIVABLE, ACCUMULATED_AMORTIZATION, ACCUMULATED_DEPRECIATION, ASSET_DISPOSAL_GAINS, BANK_DEPOSITS, CASH_ON_HAND, FIXED_ASSETS, INTANGIBLE_ASSETS, INVENTORY_GOODS, LONG_TERM_LOANS, MAIN_BUSINESS_INCOME, PAID_IN_CAPITAL, PROFIT_DISTRIBUTION, SELLING_EXPENSES, SHORT_TERM_LOANS, TAXES_PAYABLE
@@ -350,10 +351,9 @@ class DeleteOpeningBalanceHandler(CommandHandler):
 class CreateCashFlowTransaction(Command):
     type: str = ""                          # inflow / outflow
     amount: Any = None                      # Decimal
-    flow_category: str = "operating"        # operating / investing / financing
     description: str = ""
     transaction_date: str = ""              # YYYY-MM-DD
-    counter_account_code: str = ACCOUNTS_PAYABLE      # 对方科目编码
+    counter_account_code: str = ACCOUNTS_PAYABLE      # 对方科目编码（分类按它派生，#216）
     related_entity_type: Optional[str] = None
     related_entity_id: Optional[int] = None
 
@@ -364,12 +364,15 @@ class CreateCashFlowTransactionHandler(CommandHandler):
     @writes(CashFlowTransaction.flow_category_l2)
     @writes(CashFlowTransaction.transaction_date_l1)
     def handle(self, cmd: CreateCashFlowTransaction, db: Any) -> Any:
-        # 1. 创建 ORM 对象
+        # 1. 分类按业务事实（对方科目）派生（#216）：命令层不再接受调用方传分类字面量，
+        #    未传也不再静默兑默认；派生判定唯一入口在 enums
+        flow_category = derive_flow_category(
+            flow_business_kind_for_counter_account(cmd.counter_account_code))
         transaction = models.CashFlowTransaction(
             account_id=cmd.account_id,
             type=cmd.type,
             amount_l1=cmd.amount,
-            flow_category_l2=cmd.flow_category,
+            flow_category_l2=flow_category,
             description=cmd.description,
             transaction_date_l1=datetime.strptime(cmd.transaction_date, "%Y-%m-%d"),
             source_type=cmd.related_entity_type,
@@ -391,11 +394,11 @@ class CreateCashFlowTransactionHandler(CommandHandler):
                 ("financing", "inflow"): SHORT_TERM_LOANS,
                 ("financing", "outflow"): LONG_TERM_LOANS,
             }
-            counter_account = mapping.get((cmd.flow_category, cmd.type), ACCOUNTS_PAYABLE)
+            counter_account = mapping.get((flow_category, cmd.type), ACCOUNTS_PAYABLE)
         post_journal(db, cmd.account_id, EntityType.CASH_FLOW.value, {
             "amount": cmd.amount,
             "direction": cmd.type,
-            "flow_category": cmd.flow_category,
+            "flow_category": flow_category,
             "counter_account": counter_account,
             "date": cmd.transaction_date,
             "source_model": EntityType.CASH_FLOW.value,
@@ -418,11 +421,12 @@ class UpdateCashFlowTransaction(Command):
     transaction_id: int = 0
     type: Optional[str] = None
     amount: Any = None                      # Optional[Decimal]
-    flow_category: Optional[str] = None
     description: Optional[str] = None
     transaction_date: Optional[str] = None  # YYYY-MM-DD
     related_entity_type: Optional[str] = None
     related_entity_id: Optional[int] = None
+    # flow_category 入参已随 #216 撤销：分类由引擎按业务事实派生，命令层
+    # 不再接受调用方传分类字面量；更新不改业务事实，分类维持原派生值
 
 
 @register(UpdateCashFlowTransaction)
@@ -452,8 +456,6 @@ class UpdateCashFlowTransactionHandler(CommandHandler):
             transaction.type = cmd.type
         if cmd.amount is not None:
             transaction.amount_l1 = cmd.amount
-        if cmd.flow_category is not None:
-            transaction.flow_category_l2 = cmd.flow_category
         if cmd.description is not None:
             transaction.description = cmd.description
         if cmd.transaction_date is not None:
