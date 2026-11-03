@@ -300,7 +300,7 @@ class TestXingWangQ1:
             "seller_name": "兴旺电子贸易公司",
             "buyer_name": "北京中关村科技",
             "issue_date": "2026-03-31",
-            "is_normal_invoice": False,
+            "is_red_invoice": True,
             "related_original_invoice_id": s["invoice_id"],
             "change_type": "correction",
             "items": red_items,

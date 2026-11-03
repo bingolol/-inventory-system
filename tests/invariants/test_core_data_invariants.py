@@ -264,7 +264,7 @@ def _build_book(db):
         amount_without_tax=Decimal("-1100.00"), tax_amount=Decimal("-143.00"),
         amount_with_tax=Decimal("-1243.00"),
         counterparty_name="测试客户", seller_name="本公司", buyer_name="测试客户",
-        issue_date="2026-03-20", is_normal_invoice=False,
+        issue_date="2026-03-20", is_red_invoice=True,
         related_original_invoice_id=original.id, change_type="return",
         change_date="2026-03-20",
         items=[{"product_id": p1.id, "quantity": 5, "unit_price": "220.00",
@@ -326,7 +326,7 @@ class TestCOGS一致:
         assert {"sale_order", "sale_order_reversal",
                 "purchase_order_reversal"} <= source_types, (
             f"造数链路缺少冲回流水，实际 source_type={sorted(source_types)}")
-        assert book["red"].is_normal_invoice is False
+        assert book["red"].is_red_invoice is True
 
     def test_COGS月结后不被结转凭证污染(self, db):
         """月结把 6401 余额结转到 4103；利润表 COGS 仍须等于 StockMove 求和。"""

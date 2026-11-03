@@ -387,7 +387,7 @@ function buildPayload() {
     seller_name: originalInvoice.value.seller_name || '',
     buyer_name: originalInvoice.value.buyer_name || '',
     issue_date: form.issue_date,
-    is_normal_invoice: false,
+    is_red_invoice: true,
     related_original_invoice_id: form.original_invoice_id,
     change_type: form.change_type,
     change_date: form.change_date || undefined,
@@ -424,7 +424,7 @@ async function save(andReverse) {
 }
 
 function isRedRow(row) {
-  return row?.is_normal_invoice === false || !!row?.related_original_invoice_id
+  return !!row?.is_red_invoice
 }
 
 function close() {

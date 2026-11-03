@@ -281,7 +281,7 @@ def test_scenario5_red_line_keeps_own_tax_and_cascades_original_cost(client, db)
         'seller_name': original.seller_name or '',
         'buyer_name': original.buyer_name or '',
         'issue_date': '2026-06-20',
-        'is_normal_invoice': False,
+        'is_red_invoice': True,
         'related_original_invoice_id': original.id,
         'change_type': 'return',
         'change_date': '2026-06-20',

@@ -121,7 +121,7 @@ def _post_red(client, original, items, *, change_type='return',
         'seller_name': original.seller_name or '',
         'buyer_name': original.buyer_name or '',
         'issue_date': str(change_date),
-        'is_normal_invoice': False,
+        'is_red_invoice': True,
         'related_original_invoice_id': original.id,
         'change_type': change_type,
         'change_date': str(change_date),
@@ -458,7 +458,7 @@ def test_same_product_multiple_blue_lines_need_explicit_mapping(client, db):
         invoice_type='ordinary', amount_without_tax_l1=Decimal('200.00'),
         tax_amount_l1=Decimal('26.00'), amount_with_tax_l1=Decimal('226.00'),
         counterparty_name='虚构客户', issue_date_l1=datetime(2026, 6, 15),
-        is_normal_invoice=True,
+        is_red_invoice=False,
     )
     db.add(original)
     db.flush()

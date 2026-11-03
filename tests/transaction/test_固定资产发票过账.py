@@ -186,7 +186,7 @@ class Test红冲固定资产发票:
             "buyer_name": original.get("buyer_name", "测试公司"),
             "issue_date": "2026-06-19",
             "items": [{"product_id": _create_product(client), "quantity": 1, "unit_price": 100, "tax_rate": 0.13}],
-            "is_normal_invoice": False,
+            "is_red_invoice": True,
             "related_original_invoice_id": original["id"],
         }, headers=HEADERS)
         assert r.status_code == 200, r.text

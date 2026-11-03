@@ -128,7 +128,7 @@ function taxRateText(row) {
 }
 
 function isRedRow(row) {
-  return row?.is_normal_invoice === false || !!row?.related_original_invoice_id
+  return !!row?.is_red_invoice
 }
 
 function redStatusText(row) {

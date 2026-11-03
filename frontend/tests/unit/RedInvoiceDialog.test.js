@@ -114,7 +114,7 @@ describe('RedInvoiceDialog', () => {
     await wrapper.vm.save(false)
     expect(api.quickCreateInvoice).toHaveBeenCalled()
     const payload = api.quickCreateInvoice.mock.calls[0][0]
-    expect(payload.is_normal_invoice).toBe(false)
+    expect(payload.is_red_invoice).toBe(true)
     expect(payload.related_original_invoice_id).toBe(1)
     expect(payload.items[0].original_invoice_item_id).toBe(11)
     expect(payload.items[0].tax_amount).toBe('-13.00')
