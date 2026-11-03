@@ -69,6 +69,7 @@ import copy
 import hashlib
 import itertools
 import re
+import sys
 from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
 from functools import lru_cache
@@ -1234,6 +1235,317 @@ def _detect_g41(rel: str, tree: ast.Module):
                 )
 
 
+# ---------- 层级后缀属性访问的存在性（G-42） ----------
+
+
+@lru_cache(maxsize=None)
+def _g42_lineage():
+    """血缘注册表模块：层级后缀与映射列对照表只从这一处取，不另造第二份列名集合。
+
+    rules.py 平时不 import 业务模块，这里惰性把 backend/ 加进 sys.path——路径由
+    本文件位置派生；求映射表会拉起整个模型层，首次调用付出一次 import 成本。
+    """
+    backend_dir = Path(__file__).resolve().parents[2] / "backend"
+    if str(backend_dir) not in sys.path:
+        sys.path.insert(0, str(backend_dir))
+    import lineage
+    return lineage
+
+
+@lru_cache(maxsize=None)
+def _g42_orm_columns() -> dict[str, frozenset[str]]:
+    """映射类名 → 列名集合。对照表为空时判据恒真，因此取不到就直接报错而不是放过。"""
+    lineage = _g42_lineage()
+    table = {model: frozenset(columns) for model, columns in lineage.mapped_columns().items()}
+    if not any(lineage.suffix_tier(name) for names in table.values() for name in names):
+        raise RuntimeError(
+            "G-42 的映射对照表里没有带层级后缀的列：模型层没导入成功，判据已失效（不是通过）")
+    return table
+
+
+@lru_cache(maxsize=None)
+def _g42_column_models() -> dict[str, frozenset[str]]:
+    """列名 → 拥有它的模型集合（层级后缀在全仓是唯一命名空间）。"""
+    index: dict[str, set[str]] = {}
+    for model, names in _g42_orm_columns().items():
+        for name in names:
+            index.setdefault(name, set()).add(model)
+    return {name: frozenset(models) for name, models in index.items()}
+
+
+def _g42_tiered(name: str) -> bool:
+    return bool(_g42_lineage().suffix_tier(name))
+
+
+def _g42_stem(name: str) -> str:
+    """去掉层级后缀得到词根；后缀表来自血缘 SUFFIX_TIER，长后缀优先。"""
+    for suffix in sorted(_g42_lineage().SUFFIX_TIER, key=len, reverse=True):
+        if name.endswith(suffix):
+            return name[: -len(suffix)]
+    return name
+
+
+@dataclass(frozen=True)
+class _G42Exempt:
+    """判据一（名字必须存在于映射列）的显式排除条目。"""
+
+    rel: str  # 相对仓库根 POSIX 路径
+    name: str  # 带层级后缀、但不是任何映射列的属性名
+    host: str  # 宿主类型 "模块名.类名"，测试校验它仍以该名字声明字段
+    reason: str  # 为什么这个访问不是列名笔误
+
+
+#: 这些名字是测算结果对象的字段，不是列名笔误。逐条写宿主类型与理由，不做整文件
+#: 豁免；`test_guard_attr_mapped_columns.py` 校验宿主类型仍以该名字声明字段、宿主
+#: 文件仍在读它、名字仍未混进映射列——清单烂掉即红。
+_G42_RESULT_OBJECT_FIELDS: tuple[_G42Exempt, ...] = (
+    _G42Exempt(
+        "backend/engine_tax.py", "tax_rate_l2", "engine_income_tax.IncomeTaxResult",
+        "所得税测算结果对象的税率字段，不是映射列"),
+    _G42Exempt(
+        "backend/engine_tax.py", "profit_l2", "engine_income_tax.IncomeTaxResult",
+        "所得税测算结果对象的利润字段，不是映射列"),
+    _G42Exempt(
+        "backend/engine_tax.py", "posted_l2", "engine_income_tax.IncomeTaxResult",
+        "所得税测算结果对象的已过账字段，不是映射列"),
+    _G42Exempt(
+        "backend/engine_tax.py", "delta_l2", "engine_income_tax.IncomeTaxResult",
+        "所得税测算结果对象的差额字段，不是映射列"),
+    _G42Exempt(
+        "backend/engine_tax.py", "tax_payable_l2", "engine_income_tax.IncomeTaxResult",
+        "所得税测算结果对象的应缴额字段，不是映射列"),
+    _G42Exempt(
+        "backend/commands/tax_declaration_commands.py", "delta_l2",
+        "engine_income_tax.IncomeTaxResult",
+        "申报命令读取所得税测算结果的差额字段，不是映射列"),
+    _G42Exempt(
+        "backend/commands/tax_declaration_commands.py", "tax_payable_l2",
+        "engine_income_tax.IncomeTaxResult",
+        "申报命令读取所得税测算结果的应缴额字段，不是映射列"),
+)
+
+_G42_EXEMPT_KEYS = frozenset((entry.rel, entry.name) for entry in _G42_RESULT_OBJECT_FIELDS)
+
+#: 判据三的证据强度下限：name/period/status 这类跨表同名列一两条就把变量钉到错误
+#: 的模型；至少两条独立列名证据且交集唯一才允许定性。
+_G42_MIN_EVIDENCE = 2
+
+
+def _g42_parent_map(tree: ast.AST) -> dict[int, ast.AST]:
+    parent: dict[int, ast.AST] = {}
+    for node in ast.walk(tree):
+        for child in ast.iter_child_nodes(node):
+            parent[id(child)] = node
+    return parent
+
+
+def _g42_scope_of(node: ast.AST, parent: dict[int, ast.AST], tree: ast.AST) -> ast.AST:
+    """最近的函数作用域（没有函数就是模块）。"""
+    cur = parent.get(id(node))
+    while cur is not None:
+        if isinstance(cur, (ast.FunctionDef, ast.AsyncFunctionDef)) or isinstance(cur, ast.Module):
+            return cur
+        cur = parent.get(id(cur))
+    return tree
+
+
+def _g42_binds(target: ast.AST, name: str) -> bool:
+    for node in ast.walk(target):
+        if isinstance(node, ast.Name) and node.id == name:
+            return True
+        if isinstance(node, ast.arg) and node.arg == name:
+            return True
+    return False
+
+
+def _g42_binding_lines(scope: ast.AST, name: str) -> list[int]:
+    """作用域内该名字的绑定点行号：循环/推导式目标、赋值、with/except、形参、海象。"""
+    lines: list[int] = []
+    for node in ast.walk(scope):
+        targets: list[ast.AST] = []
+        line = getattr(node, "lineno", None)
+        if isinstance(node, ast.For) or isinstance(node, ast.AsyncFor):
+            targets = [node.target]
+        elif isinstance(node, ast.comprehension):
+            targets = [node.target]
+        elif isinstance(node, ast.Assign):
+            targets = list(node.targets)
+        elif isinstance(node, (ast.AugAssign, ast.AnnAssign)):
+            targets = [node.target]
+        elif isinstance(node, ast.NamedExpr):
+            targets = [node.target]
+        elif isinstance(node, ast.withitem):
+            targets = [node.optional_vars] if node.optional_vars is not None else []
+        elif isinstance(node, ast.ExceptHandler):
+            if node.name == name:
+                lines.append(node.lineno)
+            continue
+        elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node is scope:
+            targets = [node.args]
+        else:
+            continue
+        for target in targets:
+            if _g42_binds(target, name):
+                lines.append(getattr(target, "lineno", line) or line)
+    return sorted({line for line in lines if line is not None})
+
+
+def _g42_bound_at(scope: ast.AST, name: str, lineno: int,
+                  cache: dict[tuple[int, str], list[int]]) -> int | None:
+    """这次访问挂在哪个绑定点后面（同名变量在同一个函数里被重新绑定时，各组证据不混）。"""
+    key = (id(scope), name)
+    if key not in cache:
+        cache[key] = _g42_binding_lines(scope, name)
+    prior = [line for line in cache[key] if line <= lineno]
+    return prior[-1] if prior else None
+
+
+def _g42_comprehension_key(node: ast.AST, holder: str, parent: dict[int, ast.AST]) -> int | None:
+    """访问点若被某层推导式目标绑定，按那一层推导式分组证据（返回推导式节点 id）。
+
+    推导式的 for 子句在 AST 里是元素表达式的兄弟节点、在词法上位于其后，按行号
+    找最近绑定点会把同一推导式内的访问劈成两组、丢掉决定性的证据列；同一层推导
+    式内的访问共享一个绑定。内层推导式不绑定该名时继续向外找（名字来自外层绑定）。
+    """
+    cur = parent.get(id(node))
+    while cur is not None:
+        if isinstance(cur, (ast.ListComp, ast.SetComp, ast.GeneratorExp, ast.DictComp)):
+            for generator in cur.generators:
+                if _g42_binds(generator.target, holder):
+                    return id(generator)
+        if isinstance(cur, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda, ast.Module)):
+            return None
+        cur = parent.get(id(cur))
+    return None
+
+
+def _g42_qualified_model(node: ast.Attribute, model_names: frozenset[str]) -> str | None:
+    """属性链上是否出现映射类名：`BankStatementLine.amount_l2`、`models.X.amount_l2`。
+
+    只认「直接挂在该类名上的那一级」，`p.inventory.quantity_l4` 里 inventory 是关系
+    不是列归属证据，返回 None（跨关系链不在本判据射程，见 _detect_g42 的边界说明）。
+    """
+    holder = node.value
+    while True:
+        if isinstance(holder, ast.Name):
+            return holder.id if holder.id in model_names else None
+        if isinstance(holder, ast.Attribute):
+            if holder.attr in model_names:
+                return holder.attr
+            holder = holder.value
+            continue
+        return None
+
+
+def _g42_hints(name: str, pool) -> str:
+    """报错时给出相近列名，让改的人不用回去翻模型。"""
+    from difflib import get_close_matches
+
+    matches = get_close_matches(name, sorted(pool), n=3, cutoff=0.6)
+    return f"相近列：{', '.join(matches)}。" if matches else ""
+
+
+def _detect_g42(rel: str, tree: ast.Module):
+    """带层级后缀（`_l1`~`_l4`）的属性访问必须对得上 ORM 映射列。
+
+    拦的是「名字写对了形状、指错了对象」的属性笔误：ruff F821 只查未定义名、不查
+    属性名，`l.amount_l2` 而 `BankStatementLine` 只有 `amount_l1` 时，对账单一旦有
+    行就 AttributeError→500。层级后缀在全仓是唯一命名空间，三条判据共用
+    `mapped_columns()` 一张对照表，不另造第二份列名集合：
+
+      一 名字存在性：属性名不在任何映射列里 → 红；测算结果对象字段按
+         `_G42_RESULT_OBJECT_FIELDS` 逐条登记宿主类型与理由后放行；
+      二 模型类名限定：访问链上出现映射类名时，属性必须是该类的列；
+      三 同绑定对象钉定：同一绑定点上其它能在映射列里查到的属性（≥2 条）唯一
+         确定一个模型时，被检属性必须是该模型的列。仅当被检属性的词根（去掉
+         `_lN`）在该模型的任何列（含非层级列）出现才报红：词根不在，说明这个
+         变量多半是查询投影行或 DTO，不是那个模型，不报。
+
+    不覆盖（边界）：跨关系链（`p.inventory.quantity_l4` 的 `inventory` 是关系，
+    不是列归属）、`getattr(o, "x_l1")` 字符串形态、多实体 `query(A, B)` 投影行、
+    `self`/`cls` 上的访问、以及「词根不同但名字在别的模型真实存在」的笔误。
+    """
+    columns = _g42_orm_columns()
+    column_models = _g42_column_models()
+    model_names = frozenset(columns)
+    parent = _g42_parent_map(tree)
+    aliases = _g42_imported_names(tree) | {"self", "cls"}
+    binding_cache: dict[tuple[int, str], list[int]] = {}
+    evidence: dict[tuple, set[str]] = {}
+    pending: list[tuple] = []
+
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Attribute):
+            continue
+        tiered = _g42_tiered(node.attr)
+        if tiered:
+            qualified = _g42_qualified_model(node, model_names)
+            if qualified is not None:
+                if node.attr not in columns[qualified]:
+                    yield Violation(
+                        "G-42", rel, node.lineno,
+                        f"模型 {qualified} 没有列 {node.attr}（{ast.unparse(node)}）；"
+                        f"{_g42_hints(node.attr, columns[qualified])}"
+                        f"层级后缀 {node.attr[-3:]} 是层级唯一真相，改之前先确认这行读的是哪张表",
+                    )
+                continue
+            if node.attr not in column_models and (rel, node.attr) not in _G42_EXEMPT_KEYS:
+                yield Violation(
+                    "G-42", rel, node.lineno,
+                    f"带层级后缀的属性 {node.attr} 对不进任何 ORM 映射列（{ast.unparse(node)}）；"
+                    f"{_g42_hints(node.attr, column_models)}"
+                    f"确属非列名访问请在 rules._G42_RESULT_OBJECT_FIELDS 登记宿主类型与理由",
+                )
+        holder = node.value
+        if not isinstance(holder, ast.Name):
+            continue
+        if holder.id in model_names or holder.id in aliases:
+            continue
+        scope = _g42_scope_of(node, parent, tree)
+        comp_key = _g42_comprehension_key(node, holder.id, parent)
+        binding = comp_key if comp_key is not None else _g42_bound_at(
+            scope, holder.id, node.lineno, binding_cache)
+        key = (id(scope), holder.id, binding)
+        evidence.setdefault(key, set()).add(node.attr)
+        if tiered:
+            pending.append((key, node))
+
+    for key, node in pending:
+        attrs = evidence.get(key, set())
+        supports = {a for a in attrs if a in column_models and a != node.attr}
+        if len(supports) < _G42_MIN_EVIDENCE:
+            continue
+        possible = frozenset.intersection(*(column_models[a] for a in supports))
+        if len(possible) != 1:
+            continue
+        model = next(iter(possible))
+        model_columns = columns[model]
+        if node.attr in model_columns:
+            continue
+        # 词根对照看该模型的全部列：模型只有非层级 amount 列时读 amount_l2 同样是笔误
+        stems = {_g42_stem(name) for name in model_columns}
+        if _g42_stem(node.attr) not in stems:
+            continue
+        yield Violation(
+            "G-42", rel, node.lineno,
+            f"{ast.unparse(node)}：变量 {node.value.id} 上的其它属性（{', '.join(sorted(supports))}）"
+            f"唯一指向模型 {model}，该模型没有列 {node.attr}；"
+            f"{_g42_hints(node.attr, model_columns)}"
+            f"相近词根的列：{', '.join(sorted(n for n in model_columns if _g42_stem(n) == _g42_stem(node.attr)))}",
+        )
+
+
+def _g42_imported_names(tree: ast.Module) -> set[str]:
+    """导入名：`models.Inventory.quantity_l4` 的链头是模块，不能当对象参与钉定。"""
+    names: set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            names.update(alias.asname or alias.name.split(".")[0] for alias in node.names)
+        elif isinstance(node, ast.ImportFrom):
+            names.update(alias.asname or alias.name for alias in node.names)
+    return names
+
+
 # ---------- 金额容差字面量（G-35） ----------
 
 
@@ -2017,6 +2329,7 @@ PYTHON_DETECTORS = {
     "G-39": _detect_g39,
     "G-40": _detect_g40,
     "G-41": _detect_g41,
+    "G-42": _detect_g42,
 }
 
 JS_DETECTORS = {
@@ -2080,6 +2393,12 @@ RULE_META_ENTRIES: tuple[RuleMeta, ...] = (
     RuleMeta("G-39", "季度/期间公式重算：调用点实现季度序号/季初季末/标签，改用 backend/utils/period.py 唯一实现（#149/#152）", "error"),
     RuleMeta("G-40", "兜底分支：缺值用另一金额真相源字段、推算值或科目常量顶替，改抛 TRUTH_SOURCE_FIELD_MISSING（#173）", "error"),
     RuleMeta("G-41", "宽容状态码断言：`status_code in (...)` 同时放行成功码与错误码（409 豁免），接口真实结果未知即假绿；钉死单一状态码（#201）", "error"),
+    RuleMeta(
+        "G-42",
+        "层级后缀属性访问存在性：带 _l1~_l4 后缀的属性必须对得上 ORM 映射列"
+        "（名字存在性/模型类名限定/同绑定对象钉定三段判据，对照表只用 lineage.mapped_columns()）",
+        "error",
+    ),
 )
 
 
@@ -2285,6 +2604,12 @@ SCOPES = {
             "backend/utils/period.py",
         ),
     ),
+    # G-42 层级后缀属性访问：只看现役生产码；migrations/scripts/ARCHIVE 不是现役
+    # 生产码，与其它 backend 范围的排除口径一致。
+    "python_attr_columns": FileScope(
+        includes=(("backend", "**/*.py"), ("mcp_server", "**/*.py")),
+        excludes=("backend/migrations/", "backend/scripts/", "backend/ARCHIVE/"),
+    ),
     "js_frontend_tests": FileScope(
         includes=(("frontend/tests", "**/*.js"),),
         excludes=("frontend/tests/e2e/qiaoyou-",),
@@ -2321,6 +2646,7 @@ SCOPED_RULES = {
     "python_static_price_reads": ("G-38A",),
     "python_statement_readers": ("G-38B",),
     "python_period_formulas": ("G-39",),
+    "python_attr_columns": ("G-42",),
     "js_e2e": ("G-05", "G-08", "G-20"),
     "js_frontend_tests": ("G-09", "G-21"),
     "js_src": ("G-18", "G-19", "G-29", "G-33"),
