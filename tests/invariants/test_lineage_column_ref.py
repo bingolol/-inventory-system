@@ -144,7 +144,9 @@ class Test列引用形式:
         with pytest.raises(LineageDeclarationError) as exc:
             derives(Inventory.quantity_l4,
                     from_fields=["StockMove.quantity_l1"])(lambda: None)
-        assert "列引用" in str(exc.value)
+        message = str(exc.value)
+        assert "列引用" in message and "from_fields=[StockMove.quantity_l1]" in message, (
+            "提示要直接给出可照抄的列引用形状，不能只说「改列引用」")
 
     def test_derives_源字段同样过存在性与层级校验(self, clean_registry):
         """票面 AC：存在性校验对 @derives 的 from_fields 同样生效
@@ -168,7 +170,10 @@ class Test列引用形式:
 
         with pytest.raises(LineageDeclarationError) as exc:
             reads(Account.taxpayer_type_l3, tier="L3", source="policy")(lambda: None)
-        assert "tier" in str(exc.value) and "source" in str(exc.value)
+        message = str(exc.value)
+        assert "tier" in message and "source" in message
+        assert "Account.taxpayer_type_l3" in message, (
+            "首参要打成 模型.字段，报成 InstrumentedAttribute 对象地址等于没报")
 
     def test_列注释缺层级前缀的列_列引用声明即失败(self, clean_registry):
         """进入血缘的列必须有 [L?-...] 注释前缀：拿一个没前缀的真实列验证判据生效"""

@@ -221,11 +221,23 @@ def resolve_target(target: Any, *, decorator: str) -> tuple[FieldRef, str, str]:
 
 
 def _string_target_rejected(target: str, decorator: str) -> LineageDeclarationError:
+    """字符串首参的迁移提示；decorator 可能带部位（"@derives from_fields"）。"""
     model_name, _, field_name = target.partition(".")
+    placeholder = f"{model_name}.{field_name or '字段名'}"
+    fix = (f"from_fields=[{placeholder}]" if decorator.endswith("from_fields")
+           else f"{decorator[1:]}({placeholder})")
     return LineageDeclarationError(
         f"{decorator} 不接受字符串路径 {target!r}：旧写法要手写的层级与来源，"
-        f"现在都由列本身派生。改用列引用 {decorator[1:]}({model_name}"
-        f".{field_name or '字段名'})，首参直接写 <模型类>.<列名>")
+        f"现在都由列本身派生。改传列引用 {fix}")
+
+
+def _describe_target(target: Any) -> str:
+    """给报错用的人话版首参：列引用打成 模型.字段，其他形状打类型与 repr。"""
+    try:
+        _, model_name, field_name = _as_column(target)
+    except LineageDeclarationError:
+        return f"{type(target).__name__}: {target!r}"
+    return f"{model_name}.{field_name}"
 
 
 def _check_declaration_target(target: Any, decorator: str,
@@ -241,7 +253,7 @@ def _check_declaration_target(target: Any, decorator: str,
     if legacy_args or legacy_kwargs:
         leftovers = ", ".join([*(repr(a) for a in legacy_args), *sorted(legacy_kwargs)])
         raise LineageDeclarationError(
-            f"{decorator} 只接受列引用首参：{target!r}，"
+            f"{decorator} 的参数只有首参这个列引用（{_describe_target(target)}）："
             f"层级与来源由列本身派生，不要再传 tier/source（{leftovers}）")
 
 
