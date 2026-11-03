@@ -32,6 +32,7 @@ class FixedAssetEngine(BaseAssetEngine):
 
     @reads(FixedAsset.salvage_rate_l3)
     @reads(FixedAsset.useful_life_l3)
+    @reads(FixedAsset.original_value_l1)
     def calculate_monthly(self, asset: models.FixedAsset) -> Decimal:
         original = Decimal(str(asset.original_value_l1))
         salvage_rate = Decimal(str(asset.salvage_rate_l3))
@@ -55,6 +56,8 @@ class FixedAssetEngine(BaseAssetEngine):
         raise BusinessError(code=ErrorCode.FIXED_ASSET_NOT_FOUND,
                             data={"asset_id": asset_id})
 
+    # 折旧起始期间由资产启用日期决定
+    @reads(FixedAsset.start_date_l1)
     def _date_rule_ok(self, asset, period: str) -> bool:
         if not asset.start_date_l1:
             return True

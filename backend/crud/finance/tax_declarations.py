@@ -324,6 +324,15 @@ def load_declared_values(db: Session, account_id: int, period: str) -> dict:
     return load_declared_values_for(db, account_id, vat_period, income_period)
 
 
+# 缴款核对的外部申报值装载：三张申报表的数字真相源在此统一读出
+@reads(VATDeclaration.total_revenue_l1)
+@reads(VATDeclaration.output_tax_l1)
+@reads(VATDeclaration.input_tax_l1)
+@reads(VATDeclaration.declared_vat_l1)
+@reads(VATDeclaration.vat_payable_l1)
+@reads(SurchargeDeclaration.total_l1)
+@reads(IncomeTaxDeclaration.actual_tax_payable_l1)
+@reads(IncomeTaxDeclaration.actual_profit_l1)
 def load_declared_values_for(db: Session, account_id: int,
                              vat_period: str, income_period: str) -> dict:
     """按显式申报属期装载外部申报值（供分段核对逐段取各自的快照）。
@@ -364,6 +373,10 @@ def load_declared_values_for(db: Session, account_id: int,
     return declared
 
 
+# 缴款基准取数：vat 双轨（实际申报数优先、缺证回落建议值）、附加税按合计
+@reads(VATDeclaration.declared_vat_l1)
+@reads(VATDeclaration.vat_payable_l1)
+@reads(SurchargeDeclaration.total_l1)
 def declared_amount_for(db: Session, account_id: int, tax_type: str, period: str):
     """返回 (申报快照 ID, 缴款基准金额)；未申报返回 (None, None)。
 
@@ -406,6 +419,10 @@ def tax_paid_amount(db: Session, account_id: int, tax_type: str, period: str) ->
     return _d(total).quantize(Q2)
 
 
+# 附加税缴款的借方拆行按三项附加申报数等额拆分
+@reads(SurchargeDeclaration.urban_construction_tax_l1)
+@reads(SurchargeDeclaration.education_surcharge_l1)
+@reads(SurchargeDeclaration.local_education_surcharge_l1)
 def _tax_debit_lines(db: Session, account_id: int, tax_type: str, period: str,
                      declared: Decimal) -> list[dict]:
     """返回缴款将生成的借方行；与缴款校验共用 services.tax_payment_lines。"""
@@ -437,6 +454,8 @@ def _tax_debit_lines(db: Session, account_id: int, tax_type: str, period: str,
     return []
 
 
+# 申报状态并列建议与实际：建议值读计算建议 vat_payable_l1
+@reads(VATDeclaration.vat_payable_l1)
 def derive_tax_status(db: Session, account_id: int, tax_type: str, period: str) -> dict:
     """申报状态由「快照 + 归属缴款」派生，不建状态表。
 
@@ -651,6 +670,7 @@ def generate_income_tax_prepayment(db: Session, account_id: int, year: int, quar
 @reads(FixedAsset.useful_life_l3)
 @reads(FixedAsset.depreciation_method_l3)
 @reads(FixedAsset.original_value_l1)
+@reads(FixedAsset.start_date_l1)
 @reads(FixedAssetDepreciation.accumulated_after_l2)
 def generate_asset_depreciation_detail(db: Session, account_id: int, year: int, quarter: int):
     """生成资产加速折旧明细表"""

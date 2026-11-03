@@ -8,9 +8,12 @@ from decimal import Decimal
 from sqlalchemy import func, select
 
 import models
+from lineage import reads, writes
 from utils import Q2, _d
 
 
+# 分摊行金额是费用「累计已付」的真相源，冲红付款按原行镜像负数
+@writes(models.ExpensePaymentAllocation.amount_l1)
 def create_payment_allocations(db, account_id: int, payment, allocations) -> list:
     """为新建付款写入分摊行；调用方负责在过账前调用，供自动核销解析往来键。"""
     rows = [
@@ -27,6 +30,8 @@ def create_payment_allocations(db, account_id: int, payment, allocations) -> lis
     return rows
 
 
+@reads(models.ExpensePaymentAllocation.amount_l1)
+@writes(models.ExpensePaymentAllocation.amount_l1)
 def mirror_reversal_allocations(db, account_id: int, payment_id: int,
                                 reversal_payment_id: int) -> list:
     """冲红付款时按原分摊镜像负数行，费用累计已付随之回落。"""

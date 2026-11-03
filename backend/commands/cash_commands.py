@@ -26,7 +26,7 @@ from finance_integration import (
     resolve_payment_debit_account,
 )
 from image_utils import delete_old_image
-from lineage import writes
+from lineage import reads, writes
 from models import Account, BankAccount, Expense, FixedAsset, Invoice, Payment, PurchaseOrder, Receipt, SaleOrder
 from models_finance import AccountMove, SurchargeDeclaration, VATDeclaration
 from operation_result import EntityType, OperationResult, OperationType
@@ -570,6 +570,10 @@ def _duplicate_receipt_result(receipt: Receipt, data: ReceiptCreate):
     return result
 
 
+# 附加税缴款的借方拆行按三项附加的申报数等额拆出
+@reads(SurchargeDeclaration.urban_construction_tax_l1)
+@reads(SurchargeDeclaration.education_surcharge_l1)
+@reads(SurchargeDeclaration.local_education_surcharge_l1)
 def _resolve_tax_payment(db: Any, account_id: int, data: PaymentCreate) -> list:
     """按税种/属期解析申报快照，返回派生借方行；远程不可用则报可读错误。"""
     from crud.finance.tax_declarations import declared_amount_for, tax_paid_amount

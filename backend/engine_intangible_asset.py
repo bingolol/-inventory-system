@@ -36,6 +36,7 @@ class IntangibleAssetEngine(BaseAssetEngine):
     depreciation_move_name = "无形资产摊销"
 
     @reads(IntangibleAsset.useful_life_l3)
+    @reads(IntangibleAsset.original_value_l1)
     def calculate_monthly(self, asset: models.IntangibleAsset) -> Decimal:
         original = Decimal(str(asset.original_value_l1))
         useful_life = int(asset.useful_life_l3)
@@ -61,6 +62,8 @@ class IntangibleAssetEngine(BaseAssetEngine):
     def _is_eligible(self, asset, period: str) -> bool:
         return asset.status != "已报废"
 
+    # 摊销起始期间由资产启用日期决定
+    @reads(IntangibleAsset.start_date_l1)
     def _date_rule_ok(self, asset, period: str) -> bool:
         if not asset.start_date_l1:
             return True

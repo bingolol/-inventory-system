@@ -19,6 +19,7 @@ from models_finance import (
 )
 from finance_integration import post_journal, get_or_create_ledger_id
 from errors import BusinessError, ErrorCode
+from lineage import reads, writes
 from utils import _d, Q2
 from utils.price import TAX_RATE_QUANT
 from utils.period import quarter_bounds
@@ -45,6 +46,14 @@ class DeclareVAT(Command):
 
 @register(DeclareVAT)
 class DeclareVATHandler(CommandHandler):
+    # 申报快照六列在此固化：销项/进项来自发票汇总，建议应纳与留抵来自政策计算，
+    # declared_vat_l1 是实际申报数（缺证留空，缴款基准回落建议值）。
+    @writes(VATDeclaration.total_revenue_l1)
+    @writes(VATDeclaration.output_tax_l1)
+    @writes(VATDeclaration.input_tax_l1)
+    @writes(VATDeclaration.vat_payable_l1)
+    @writes(VATDeclaration.declared_vat_l1)
+    @writes(VATDeclaration.carry_forward_l1)
     def handle(self, cmd: DeclareVAT, db: Any) -> Any:
         from crud.finance import aggregate_vat_invoices
         from crud.finance.tax_declarations import compute_carry_forward
@@ -227,6 +236,18 @@ class DeclareIncomeTax(Command):
 
 @register(DeclareIncomeTax)
 class DeclareIncomeTaxHandler(CommandHandler):
+    # A200000 行次快照在此固化：第 1~4 行/实际利润额来自系统测算，税率与减免
+    # 允许申报人订正，实际应纳是缴款与退税的核对基准。
+    @writes(IncomeTaxDeclaration.operating_revenue_l1)
+    @writes(IncomeTaxDeclaration.operating_cost_l1)
+    @writes(IncomeTaxDeclaration.tax_and_surcharge_l1)
+    @writes(IncomeTaxDeclaration.operating_expenses_l1)
+    @writes(IncomeTaxDeclaration.actual_profit_l1)
+    @writes(IncomeTaxDeclaration.tax_rate_l1)
+    @writes(IncomeTaxDeclaration.tax_payable_l1)
+    @writes(IncomeTaxDeclaration.reduction_amount_l1)
+    @writes(IncomeTaxDeclaration.actual_tax_payable_l1)
+    @writes(IncomeTaxDeclaration.special_business_prepaid_l1)
     def handle(self, cmd: DeclareIncomeTax, db: Any) -> Any:
         import models
         from crud.finance.tax_declarations import generate_income_tax_prepayment
@@ -381,6 +402,14 @@ class DeclareSurcharge(Command):
 
 @register(DeclareSurcharge)
 class DeclareSurchargeHandler(CommandHandler):
+    # 三项附加与合计在此固化（新建与冲红重建共用本函数）；计税依据直接取自
+    # 增值税申报的应纳税额，是 L1 对 L1 的快照复制。
+    @reads(VATDeclaration.vat_payable_l1)
+    @writes(SurchargeDeclaration.vat_payable_l1)
+    @writes(SurchargeDeclaration.urban_construction_tax_l1)
+    @writes(SurchargeDeclaration.education_surcharge_l1)
+    @writes(SurchargeDeclaration.local_education_surcharge_l1)
+    @writes(SurchargeDeclaration.total_l1)
     def handle(self, cmd: DeclareSurcharge, db: Any) -> Any:
         import models
         from models_finance import AccountMove

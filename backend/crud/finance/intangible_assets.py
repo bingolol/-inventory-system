@@ -9,6 +9,9 @@ from utils import get_or_404
 from lineage import writes
 from models import IntangibleAsset
 
+# 原值是摊销基数真相源，启用日期定摊销起始期间
+@writes(IntangibleAsset.original_value_l1)
+@writes(IntangibleAsset.start_date_l1)
 @writes(IntangibleAsset.useful_life_l3)
 def create_intangible_asset(db: Session, account_id: int, data: schemas.IntangibleAssetCreate, operator: str = "user"):
     """创建无形资产"""

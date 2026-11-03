@@ -36,7 +36,7 @@ from services.red_invoice import prepare_red_invoice, red_covers_original
 from . import _cascade
 from . import _invoice_orders
 from operation_result import EntityType
-from models import FixedAsset, Invoice, Product, TaxpayerTypeHistory
+from models import FixedAsset, Invoice, InvoiceItem, Product, TaxpayerTypeHistory
 
 _engine = AccountingEngine()
 
@@ -119,6 +119,14 @@ class CreateInvoiceHandler(CommandHandler):
     @writes(Invoice.tax_amount_l1)
     @writes(Invoice.amount_with_tax_l1)
     @writes(Invoice.issue_date_l1)
+    # 票面行明细：数量/单价/税率/金额是发票原文数字，行税额与行含税是
+    # 行税额口径（#104 累计尾差）的真相源
+    @writes(InvoiceItem.quantity_l1)
+    @writes(InvoiceItem.unit_price_l1)
+    @writes(InvoiceItem.tax_rate_l1)
+    @writes(InvoiceItem.total_price_l1)
+    @writes(InvoiceItem.tax_amount_l1)
+    @writes(InvoiceItem.amount_with_tax_l1)
     def handle(self, cmd: CreateInvoice, db: Any) -> Any:
         existing = db.query(models.Invoice).filter(
             models.Invoice.account_id == cmd.account_id,
@@ -427,6 +435,13 @@ def _line_audit_text(rows):
     )
 
 
+# 红字行替换：明细行六列按红冲准备结果整体重建
+@writes(InvoiceItem.quantity_l1)
+@writes(InvoiceItem.unit_price_l1)
+@writes(InvoiceItem.tax_rate_l1)
+@writes(InvoiceItem.total_price_l1)
+@writes(InvoiceItem.tax_amount_l1)
+@writes(InvoiceItem.amount_with_tax_l1)
 def _replace_invoice_items(db, invoice, requested_items, normalized_lines):
     invoice.items.clear()
     db.flush()
@@ -448,6 +463,10 @@ def _replace_invoice_items(db, invoice, requested_items, normalized_lines):
 class UpdateInvoiceHandler(CommandHandler):
     @writes(Invoice.certification_status_l3)
     @writes(Invoice.certification_date_l3)
+    # 红冲/变更现场才写这两列：原单业务日期定跨期更正的凭证属期，
+    # 变更发生日期定更正凭证属期
+    @writes(Invoice.original_business_date_l1)
+    @writes(Invoice.change_date_l1)
     def handle(self, cmd: UpdateInvoice, db: Any) -> Any:
         invoice = db.query(models.Invoice).filter(
             models.Invoice.id == cmd.invoice_id,
@@ -734,6 +753,15 @@ class CreateInvoiceWithFixedAssetHandler(CommandHandler):
     @writes(Invoice.tax_amount_l1)
     @writes(Invoice.amount_with_tax_l1)
     @writes(Invoice.issue_date_l1)
+    @writes(InvoiceItem.quantity_l1)
+    @writes(InvoiceItem.unit_price_l1)
+    @writes(InvoiceItem.tax_rate_l1)
+    @writes(InvoiceItem.total_price_l1)
+    @writes(InvoiceItem.tax_amount_l1)
+    @writes(InvoiceItem.amount_with_tax_l1)
+    # 资产建卡：原值按是否抵扣从票面价税拆出，启用日期定折旧起始期间
+    @writes(FixedAsset.original_value_l1)
+    @writes(FixedAsset.start_date_l1)
     def handle(self, cmd: CreateInvoiceWithFixedAsset, db: Any) -> Any:
         if db.query(models.Invoice).filter_by(account_id=cmd.account_id, invoice_no=cmd.invoice_no).first():
             raise BusinessError(code=ErrorCode.INVOICE_DUPLICATE_NUMBER, data={'invoice_number': cmd.invoice_no})
@@ -879,6 +907,10 @@ class ReverseInvoice(Command):
 class ReverseInvoiceHandler(CommandHandler):
     @reads(TaxpayerTypeHistory.taxpayer_type_l3)
     @reads(Product.track_inventory_l3)
+    # 入账日期在冲红过账时固化，跨期更正的凭证属期由原单业务日期/变更日期决定
+    @reads(Invoice.original_business_date_l1)
+    @reads(Invoice.change_date_l1)
+    @writes(Invoice.booked_date_l1)
     def handle(self, cmd: ReverseInvoice, db: Any) -> Any:
         invoice = db.query(models.Invoice).filter(
             models.Invoice.id == cmd.original_invoice_id,
@@ -1022,6 +1054,9 @@ class UpdateAssetWithInvoiceHandler(CommandHandler):
     @writes(FixedAsset.salvage_rate_l3)
     @writes(FixedAsset.useful_life_l3)
     @writes(FixedAsset.depreciation_method_l3)
+    # 资产原值订正与启用日期变更：原值随抵扣口径重算并冲红重记采购凭证
+    @writes(FixedAsset.original_value_l1)
+    @writes(FixedAsset.start_date_l1)
     def handle(self, cmd: UpdateAssetWithInvoice, db: Any) -> Any:
         asset = db.query(models.FixedAsset).filter(
             models.FixedAsset.id == cmd.asset_id,

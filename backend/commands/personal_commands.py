@@ -10,6 +10,7 @@ from typing import Any, Optional
 
 import models
 from errors import BusinessError, ErrorCode
+from lineage import writes
 
 from .base import Command, CommandHandler, register
 
@@ -30,6 +31,9 @@ class CreatePersonalTransaction(Command):
 
 @register(CreatePersonalTransaction)
 class CreatePersonalTransactionHandler(CommandHandler):
+    # 个人流水金额与业务日期在此录入：个人往来与垫付归集按它们定数与定属期
+    @writes(models.PersonalTransaction.amount_l1)
+    @writes(models.PersonalTransaction.date_l1)
     def handle(self, cmd: CreatePersonalTransaction, db: Any) -> Any:
         # 日期解析（BR-21：业务日期必填，禁止 datetime.now() 回退）
         if not cmd.date:
@@ -71,6 +75,9 @@ class UpdatePersonalTransaction(Command):
 
 @register(UpdatePersonalTransaction)
 class UpdatePersonalTransactionHandler(CommandHandler):
+    # 更新按「旧流水作废 + 新流水重建」实现，金额与日期在新行上重新落列
+    @writes(models.PersonalTransaction.amount_l1)
+    @writes(models.PersonalTransaction.date_l1)
     def handle(self, cmd: UpdatePersonalTransaction, db: Any) -> Any:
         # 1. 查询旧流水
         old_tx = db.query(models.PersonalTransaction).filter(
