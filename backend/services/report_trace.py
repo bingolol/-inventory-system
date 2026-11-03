@@ -627,16 +627,17 @@ class SnapshotTraceSource:
         for line, move, account in rows:
             expense = (expenses.get(move.source_id)
                        if move.source_type == EntityType.EXPENSE.value else None)
+            linked_invoices = (invoices_by_expense.get(expense.id, ())
+                               if expense is not None else ())
             facts.append(ExpenseLineFact(
                 aml=_aml_line(line, move, account),
                 amount=amounts[line.id],
                 expense_id=expense.id if expense else None,
                 category=expense.category if expense else None,
                 expense_description=expense.description if expense else None,
-                invoices=tuple(
-                    facts_by_invoice[invoice.id]
-                    for invoice in invoices_by_expense.get(expense.id, ())
-                    if expense is not None and invoice.id in facts_by_invoice),
+                invoices=tuple(facts_by_invoice[invoice.id]
+                               for invoice in linked_invoices
+                               if invoice.id in facts_by_invoice),
             ))
         return facts
 
