@@ -36,7 +36,9 @@
     G-32 散写实体类型字符串（值集合从 operation_result.py 的 EntityType 全成员派生，口径 A；
           实体字段清单见 _G32_ENTITY_FIELDS；pattern 候选集同样拦截；
           Literal/f-string/文档字符串豁免，#129；#164 纳入 project_cost_entry——
-          C2/C3 归集命令引用归集行的高频消费键；related_entity_type 同属实体字段）
+          C2/C3 归集命令引用归集行的高频消费键；related_entity_type 同属实体字段；
+          #210 判据从管值扩到管形状：来源引用载荷的类型与标识必须成对、标识不得为空、
+          类型不得写字面量；实体/来源字段的 Literal 标注不再豁免）
     G-33 散写枚举集合抄本（backend 生产 + mcp_server + frontend/src；判据固定在
          「≥2 项且全部来自 backend/enums.py 同一集合」的抄本上——list/tuple/set
          字面量、^(a|b|c)$ 校验正则候选集、前端下拉选项数组与 <el-option> 字面量组。
@@ -611,14 +613,77 @@ def _g32_context_exempt(node: ast.Constant, holder: ast.AST | None) -> bool:
 
 
 def _literal_element_node_ids(tree: ast.Module) -> set[int]:
-    """Literal[...] 下标里的字符串节点 id：类型系统表面，G-32 不拦（替换会破坏类型标注）。"""
+    """Literal[...] 下标里的字符串节点 id：类型系统表面，G-32 不拦（替换会破坏类型标注）。
+
+    收紧（#210）：实体/来源字段的**标注**不在豁免范围内。`subject_type: Literal['product',
+    'personal_advance']` 就是把 EntityType 成员抄一份到接口上，真相源加值时接口不会跟着走；
+    这类写法必须改引用 enums 派生的校验 pattern（`Field(pattern=XXX_PATTERN)`——打包目标
+    Python 3.10+，不用 3.11 才合法的 `Literal[*元组]`）。
+    与实体字段无关的 Literal（报表类型、单位、警告来源等）继续豁免。
+    """
+    entity_field_ids: set[int] = set()
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.AnnAssign) or not isinstance(node.target, ast.Name):
+            continue
+        if node.target.id not in _G32_ENTITY_FIELDS or node.annotation is None:
+            continue
+        for sub in ast.walk(node.annotation):
+            if isinstance(sub, ast.Constant) and isinstance(sub.value, str):
+                entity_field_ids.add(id(sub))
     ids: set[int] = set()
     for node in ast.walk(tree):
         if isinstance(node, ast.Subscript) and isinstance(node.value, ast.Name) and node.value.id == "Literal":
             for sub in ast.walk(node.slice):
-                if isinstance(sub, ast.Constant) and isinstance(sub.value, str):
+                if isinstance(sub, ast.Constant) and isinstance(sub.value, str) \
+                        and id(sub) not in entity_field_ids:
                     ids.add(id(sub))
     return ids
+
+
+# 来源引用的形状判据（#210）：带链接载荷键的字典才是「来源引用」。
+# 只写 source_type 的模型列写入（StockMove/ProjectCostEntry 的 source_type 列）属列形状，
+# 归票 #211；BusinessFactRecord/KnowledgeRuleSource 的 source_type 是「证据出自哪份原件」，
+# 按 #203 第 12 条排除，两者都靠本判据的正向定义（必须成对出现链接载荷键）自然避开。
+_G32_SOURCE_TYPE_KEY = "source_type"
+_G32_SOURCE_ID_KEY = "source_id"
+_G32_LINK_PAYLOAD_KEYS = frozenset({"source_id", "role", "verification", "as_of"})
+
+
+def _source_ref_payloads(tree: ast.Module):
+    """产出来源引用载荷字典节点及其字符串键序列。"""
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Dict):
+            continue
+        names = [key.value for key in node.keys
+                 if isinstance(key, ast.Constant) and isinstance(key.value, str)]
+        if _G32_SOURCE_TYPE_KEY not in names or not set(names) & _G32_LINK_PAYLOAD_KEYS:
+            continue
+        yield node, names
+
+
+def _detect_g32_source_shape(rel: str, tree: ast.Module):
+    """来源引用必须类型与标识成对、标识非空、类型不写字面量（判据从管值扩到管形状）。"""
+    for node, names in _source_ref_payloads(tree):
+        type_value = node.values[names.index(_G32_SOURCE_TYPE_KEY)]
+        if isinstance(type_value, ast.Constant) and isinstance(type_value.value, str):
+            yield Violation(
+                "G-32", rel, node.lineno,
+                f'来源引用类型写死 "{type_value.value}"，改用 source_ref.SourceRef（类型取 EntityType/ReportSourceKind 成员）',
+            )
+        if _G32_SOURCE_ID_KEY not in names:
+            yield Violation(
+                "G-32", rel, node.lineno,
+                "来源引用只有类型没有 source_id：类型与标识必须成对，否则发的是查不回原表的假链接",
+            )
+            continue
+        id_value = node.values[names.index(_G32_SOURCE_ID_KEY)]
+        if isinstance(id_value, ast.Constant) and (
+                id_value.value is None
+                or (isinstance(id_value.value, str) and not id_value.value.strip())):
+            yield Violation(
+                "G-32", rel, node.lineno,
+                "来源引用标识为空：空标识要落显式缺口（source_gap），不得发出查不回原表的链接",
+            )
 
 
 _ACCOUNT_TYPE_NAMES = frozenset({"account_type", "atype"})
@@ -690,6 +755,8 @@ def _detect_g32(rel: str, tree: ast.Module):
                 "G-32", rel, node.lineno,
                 f'校验正则抄写实体候选集 {node.value}，pattern 改由 EntityType 派生常量',
             )
+
+    yield from _detect_g32_source_shape(rel, tree)
 
 
 # ---------- 散写枚举集合抄本（G-33） ----------
@@ -1995,7 +2062,7 @@ RULE_META_ENTRIES: tuple[RuleMeta, ...] = (
     RuleMeta("G-29", "金额/税额推导唯一入口：手写 /(1+税率)、乘除结果 quantize 无 rounding（#118 扩展到任意乘除）、前端推导公式", "error"),
     RuleMeta("G-30", "跨文件同名模块级测试：近似重复高危信号（review 级，须登记 allowlist.REVIEW_ACKNOWLEDGED）", "review"),
     RuleMeta("G-31", "backend 散写科目字面量与科目正则候选集，改用 account_codes 命名常量/派生 pattern（#128）", "error"),
-    RuleMeta("G-32", "backend 散写实体类型字符串与实体正则候选集（值集合从 EntityType 全成员派生），改用 EntityType.X.value/派生 pattern（#129；#164 project_cost_entry；#165 project_issue；#166 project_transfer；2026-11-02 审查补 related_entity_type 关键字参数与字典值形态、move_type/subject_type）", "error"),
+    RuleMeta("G-32", "backend 散写实体类型字符串与实体正则候选集（值集合从 EntityType 全成员派生），改用 EntityType.X.value/派生 pattern（#129；#164 project_cost_entry；#165 project_issue；#166 project_transfer；2026-11-02 审查补 related_entity_type 关键字参数与字典值形态、move_type/subject_type；#210 扩到来源引用形状：类型与标识成对、标识非空、类型不写字面量，实体/来源字段的 Literal 标注不再豁免）", "error"),
     RuleMeta("G-33", "散写枚举集合抄本：≥2 项且全部来自同一 enums.py 集合的 list/tuple/set、校验正则候选集、前端下拉选项（#139）", "error"),
     RuleMeta("G-34", "合法值提示渲染：details 手拼合法值、消息里写死顿号清单抄本、f-string 内插集合常量（#144）", "error"),
     RuleMeta("G-35", "比较语境写死金额容差：abs(...) 与 Decimal 容差字面量比较，改用 utils.price 三档命名常量（#149）", "error"),

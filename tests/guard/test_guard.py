@@ -651,6 +651,20 @@ SAMPLES: dict[str, tuple[list[tuple[str, str]], list[tuple[str, str]]]] = {
             # move_type（凭证类型）与 subject_type（业务事实挂载对象）同属消费字段
             ("backend/commands/demo.py", "def approval():\n    move_type = \"inventory_loss_approved\"\n    return move_type\n"),
             ("backend/services/demo.py", "def subject(subject_type):\n    return subject_type == \"product\"\n"),
+            # #210 形状判据：来源引用载荷的类型/标识成对、标识非空、类型不写字面量
+            ("backend/services/demo.py",
+             "from operation_result import EntityType\n\ndef src(i):\n"
+             "    return {\"source_type\": EntityType.INVOICE.value, \"source_id\": \"\", \"role\": \"evidence\"}\n"),
+            ("backend/services/demo.py",
+             "from operation_result import EntityType\n\ndef src(i):\n"
+             "    return {\"source_type\": EntityType.INVOICE.value, \"verification\": \"system_query\"}\n"),
+            # 第三种写法（不在两族词汇表里）只有形状判据抓得到：管值判据看不见 bank_txn
+            ("backend/services/demo.py",
+             "def src(i):\n    return {\"source_type\": \"bank_txn\", \"source_id\": i, \"note\": \"流水\"}\n"),
+            # #210 收紧豁免：实体/来源字段的 Literal 标注是抄一份实体取值，不再豁免
+            ("backend/schemas/demo.py",
+             "from typing import Literal\n\ndef record():\n"
+             "    subject_type: Literal[\"product\", \"personal_advance\"] = \"\"\n    return subject_type\n"),
         ],
         [
             # 消费真相源枚举成员
@@ -679,6 +693,26 @@ SAMPLES: dict[str, tuple[list[tuple[str, str]], list[tuple[str, str]]]] = {
             ("backend/schemas/demo.py",
              "from pydantic import Field\nfrom enums import INVOICE_LINK_ORDER_TYPE_PATTERN\n\n"
              "ORDER = Field(default=None, pattern=INVOICE_LINK_ORDER_TYPE_PATTERN)\n"),
+            # #210：来源引用走值对象，形状判据不再命中
+            ("backend/services/demo.py",
+             "from operation_result import EntityType\nfrom source_ref import SourceRef\n\n"
+             "def src(i):\n    return SourceRef.document(EntityType.INVOICE, i).to_dict(role=\"evidence\")\n"),
+            # #203 第 12 条边界：证据的 source_type（录入方式/官方文件出处）不带链接载荷键，
+            # 不是来源引用，形状判据不碰
+            ("backend/services/business_facts.py",
+             "def detail(record):\n    return {\"source_type\": record.source_type, \"source_detail\": record.source_detail}\n"),
+            # 模型列的关键字写入属列形状（票 #211），本判据只看字典载荷
+            ("backend/commands/demo.py",
+             "from operation_result import EntityType\n\n"
+             "def entry(models):\n    return models.ProjectCostEntry(source_type=EntityType.PROJECT_ISSUE.value)\n"),
+            # 与实体字段无关的 Literal 标注继续豁免（报表类型、单位等命名空间）
+            ("backend/schemas/demo.py",
+             "from typing import Literal\n\nSTATEMENT = Literal[\"balance_sheet\", \"income_statement\"]\n"),
+            # #210 收紧后的正确写法：实体字段的接口取值引用 enums 派生 pattern
+            # （打包目标 Python 3.10+，不用 3.11 才合法的 `Literal[*元组]`）
+            ("backend/schemas/demo.py",
+             "from pydantic import Field\nfrom enums import BUSINESS_FACT_SUBJECT_PATTERN\n\n"
+             "class Record:\n    subject_type: str = Field(..., pattern=BUSINESS_FACT_SUBJECT_PATTERN)\n"),
         ],
     ),
     "G-33": (
