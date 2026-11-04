@@ -1,17 +1,20 @@
-"""项目主档、领用、成本归集与完工结转入口（#165/#166/#183）。
+"""项目主档、领用、成本归集与完工结转入口（#165/#166/#183/#167）。
 
-- GET    /api/projects              项目列表（status 过滤；每行给未结转/已结转金额）
-- POST   /api/projects              创建项目主档（#183；同账套重名明确拒绝）
-- POST   /api/projects/issues       硬件领用出库（库存 → 4001）
-- POST   /api/projects/cost-entries 外包/人工无票归集行（借 4001 / 贷付款通道）
-- POST   /api/projects/transfers    完工结转（借 6401 / 贷 4001，整项目或按批次勾选）
-- POST   /api/projects/transfers/reverse 红冲一次结转（归集行重新未结转，凭证/明细保留）
+- GET    /api/projects                    项目列表（status 过滤；每行归集合计/已结转/未结转 + 合计）
+- GET    /api/projects/{id}/cost-entries  归集台账：逐行明细（来源单、垫付单号、结转批次、凭证日期）
+- GET    /api/projects/{id}/transfers     结转台账：按批次呈现结转了哪些行 + 4001 期末余额拆分
+- POST   /api/projects                    创建项目主档（#183；同账套重名明确拒绝）
+- POST   /api/projects/issues             硬件领用出库（库存 → 4001）
+- POST   /api/projects/cost-entries       外包/人工无票归集行（借 4001 / 贷付款通道或个人垫付单凭证）
+- POST   /api/projects/transfers          完工结转（借 6401 / 贷 4001，整项目或按批次勾选）
+- POST   /api/projects/transfers/reverse  红冲一次结转（归集行重新未结转，凭证/明细保留）
 
-列表的"未结转金额"复用 project_transfer_commands.get_unclosed_project_entries
-（其内部即 consumed_entry_ids 判据），"已结转金额" = 归集总额 − 未结转，
-不在别处另写第二套"已结转"定义（单一真相源红线）。
+台账金额一律取归集行/批次自己的真相源列，缺值即拒绝（G-40），不用 0 或别的字段顶替。
+「已结转/未结转」判据复用 project_transfer_commands 的共用函数：列表的"已结转"
+= 归集合计 − 未结转，不在别处另写第二套定义（单一真相源红线）。
 """
 
+from datetime import datetime
 from decimal import Decimal
 from typing import Optional
 
@@ -19,21 +22,27 @@ from fastapi import APIRouter, Depends, Query
 from sqlalchemy.orm import Session
 
 import models
+from account_codes import PRODUCTION_COST
 from account_dep import get_account_id
 from commands.project_commands import (
     CreateProject, CreateProjectCostEntry, CreateProjectIssue,
 )
 from commands.project_transfer_commands import (
     ReverseProjectCostTransfer, TransferProjectCost, get_unclosed_project_entries,
+    posted_entry_transfer_ids,
 )
 from database import get_db
+from engine_period_close import PeriodCloseEngine
 from enums import PROJECT_STATUS_VALUES
 from errors import BusinessError, ErrorCode, legal_values_text
+from models_finance import AccountMove, Ledger
+from operation_result import EntityType
 from routers._commands import dispatch_endpoint
 from schemas.project import (
     ProjectCostEntryCreate, ProjectCostTransferCreate, ProjectCostTransferReverse,
     ProjectCreate, ProjectIssueCreate,
 )
+from source_ref import SourceRef
 from utils import Q2, _d
 
 router = APIRouter()
@@ -52,16 +61,133 @@ router.add_api_route(
     dispatch_endpoint(ReverseProjectCostTransfer, ProjectCostTransferReverse),
     methods=['POST'])
 
+# 归集行来源单据的中文称谓（台账展示用；类型与标识仍由 SourceRef 成对给出）
+_SOURCE_LABELS = {
+    EntityType.PROJECT_ISSUE.value: "项目领用出库",
+    EntityType.PERSONAL_ADVANCE.value: "个人垫付单",
+}
 
-def _entry_amount_strict(entry, project_name: str) -> Decimal:
-    """归集行金额是台账真相源；缺值一律拒绝，不用 0 或别的字段顶替（G-40）。"""
-    if entry.amount_l1 is None:
+
+def _strict_amount(value, field: str, field_label: str) -> Decimal:
+    """台账金额是真相源列；缺值一律拒绝，不用 0 或别的字段顶替（G-40）。"""
+    if value is None:
         raise BusinessError(
             code=ErrorCode.TRUTH_SOURCE_FIELD_MISSING,
-            data={"field": "project_cost_entry.amount_l1",
-                  "field_label": f"项目「{project_name}」归集行 ID={entry.id} 的归集金额"},
+            data={"field": field, "field_label": field_label},
         )
-    return _d(entry.amount_l1)
+    return _d(value)
+
+
+def _entry_amount_strict(entry, project_name: str) -> Decimal:
+    return _strict_amount(
+        entry.amount_l1, "project_cost_entry.amount_l1",
+        f"项目「{project_name}」归集行 ID={entry.id} 的归集金额")
+
+
+def _require_project(db: Session, account_id: int, project_id: int) -> models.Project:
+    project = db.query(models.Project).filter(
+        models.Project.id == project_id,
+        models.Project.account_id == account_id,
+    ).first()
+    if project is None:
+        raise BusinessError(code=ErrorCode.PROJECT_NOT_FOUND, data={"project_id": project_id})
+    return project
+
+
+def _project_amounts(db: Session, account_id: int, project) -> tuple[Decimal, Decimal, Decimal]:
+    """(归集合计, 已结转, 未结转)：未结转取结转命令层判据，已结转 = 合计 − 未结转。"""
+    unclosed = get_unclosed_project_entries(db, account_id, project.id)
+    unclosed_amount = sum((_entry_amount_strict(e, project.name) for e in unclosed),
+                          Decimal("0")).quantize(Q2)
+    all_entries = db.query(models.ProjectCostEntry).filter(
+        models.ProjectCostEntry.account_id == account_id,
+        models.ProjectCostEntry.project_id == project.id,
+    ).order_by(models.ProjectCostEntry.id).all()
+    collected_total = sum((_entry_amount_strict(e, project.name) for e in all_entries),
+                          Decimal("0")).quantize(Q2)
+    return collected_total, (collected_total - unclosed_amount).quantize(Q2), unclosed_amount
+
+
+def _project_entries(db: Session, account_id: int, project_id: int) -> list:
+    return db.query(models.ProjectCostEntry).filter(
+        models.ProjectCostEntry.account_id == account_id,
+        models.ProjectCostEntry.project_id == project_id,
+    ).order_by(models.ProjectCostEntry.id).all()
+
+
+def _advance_nos(db: Session, account_id: int, entries) -> dict[int, str]:
+    """归集行引用的垫付单号：台账要能一眼看出这笔成本对应哪张垫付单。"""
+    advance_ids = {
+        entry.source_id for entry in entries
+        if entry.source_type == EntityType.PERSONAL_ADVANCE.value and entry.source_id
+    }
+    if not advance_ids:
+        return {}
+    rows = db.query(models.PersonalAdvance).filter(
+        models.PersonalAdvance.account_id == account_id,
+        models.PersonalAdvance.id.in_(advance_ids),
+    ).all()
+    return {row.id: row.advance_no for row in rows}
+
+
+def _voucher_dates(db: Session, entries) -> dict[int, str]:
+    """归集行凭证日期（业务发生月，跨期台账靠它排序展示）。"""
+    voucher_ids = {entry.voucher_ref for entry in entries if entry.voucher_ref}
+    if not voucher_ids:
+        return {}
+    rows = db.query(AccountMove).filter(AccountMove.id.in_(voucher_ids)).all()
+    return {row.id: row.date_l1.isoformat() if row.date_l1 else None for row in rows}
+
+
+def _entry_row(entry, project, transfer_map, advance_nos, voucher_dates) -> dict:
+    ref = SourceRef.of(entry.source_type, entry.source_id)
+    advance_no = advance_nos.get(ref.source_id) if ref and ref.matches(
+        EntityType.PERSONAL_ADVANCE) else None
+    source_label = None
+    if ref is not None:
+        label = _SOURCE_LABELS.get(ref.source_type, ref.source_type)
+        source_label = f"{label} {advance_no}" if advance_no else f"{label} #{ref.source_id}"
+    transfer_id = transfer_map.get(entry.id)
+    return {
+        "id": entry.id,
+        "entry_type": entry.entry_type,
+        "amount": float(_entry_amount_strict(entry, project.name).quantize(Q2)),
+        "transferred": transfer_id is not None,
+        "transfer_id": transfer_id,
+        "source": ref.to_dict() if ref is not None else None,
+        "source_label": source_label,
+        "advance_no": advance_no,
+        "voucher_ref": entry.voucher_ref,
+        "voucher_date": voucher_dates.get(entry.voucher_ref) if entry.voucher_ref else None,
+        "notes": entry.notes or "",
+    }
+
+
+def _transfer_row(batch, project) -> dict:
+    """结转批次一行：批次金额与明细行金额都走真相源严格读法。"""
+    batch_amount = _strict_amount(
+        batch.amount_l1, "project_cost_transfer.amount_l1",
+        f"项目「{project.name}」结转批次 #{batch.id} 的结转金额").quantize(Q2)
+    return {
+        "id": batch.id,
+        "transfer_date": batch.transfer_date.isoformat() if batch.transfer_date else None,
+        "amount": float(batch_amount),
+        "entry_count": batch.entry_count,
+        "status": batch.status,
+        "voucher_ref": batch.voucher_ref,
+        "notes": batch.notes or "",
+        "entries": [
+            {
+                "entry_id": item.project_cost_entry_id,
+                "entry_type": item.cost_entry.entry_type if item.cost_entry else None,
+                "amount": float(_strict_amount(
+                    item.amount_l1, "project_cost_transfer_item.amount_l1",
+                    f"项目「{project.name}」结转批次 #{batch.id} 明细行 "
+                    f"ID={item.id} 的结转金额").quantize(Q2)),
+            }
+            for item in batch.items
+        ],
+    }
 
 
 @router.get('')
@@ -83,22 +209,121 @@ def list_projects(
     projects = query.order_by(models.Project.id).all()
 
     items = []
+    totals = {"collected_total": Decimal("0"), "transferred_total": Decimal("0"),
+              "unclosed_total": Decimal("0")}
     for project in projects:
-        unclosed = get_unclosed_project_entries(db, account_id, project.id)
-        unclosed_amount = sum((_entry_amount_strict(e, project.name) for e in unclosed),
-                              Decimal("0")).quantize(Q2)
-        all_entries = db.query(models.ProjectCostEntry).filter(
-            models.ProjectCostEntry.account_id == account_id,
-            models.ProjectCostEntry.project_id == project.id,
-        ).order_by(models.ProjectCostEntry.id).all()
-        collected_total = sum((_entry_amount_strict(e, project.name) for e in all_entries),
-                              Decimal("0")).quantize(Q2)
+        collected, transferred, unclosed = _project_amounts(db, account_id, project)
+        totals["collected_total"] += collected
+        totals["transferred_total"] += transferred
+        totals["unclosed_total"] += unclosed
         items.append({
             "id": project.id,
             "name": project.name,
             "status": project.status,
             "created_at": project.created_at.isoformat() if project.created_at else None,
-            "unclosed_amount": float(unclosed_amount),
-            "transferred_amount": float(collected_total - unclosed_amount),
+            "collected_total": float(collected),
+            "unclosed_amount": float(unclosed),
+            "transferred_amount": float(transferred),
         })
-    return {"total": len(items), "items": items}
+    return {
+        "total": len(items),
+        "items": items,
+        "totals": {key: float(value.quantize(Q2)) for key, value in totals.items()},
+    }
+
+
+@router.get('/{project_id}/cost-entries')
+def list_project_cost_entries(
+    project_id: int,
+    transferred: Optional[bool] = Query(
+        None, description="只看未结转（false）或已结转（true）；缺省返回全部归集行"),
+    account_id: int = Depends(get_account_id),
+    db: Session = Depends(get_db),
+):
+    """归集台账：按项目逐行列出归集成本、来源单据与结转去向。"""
+    project = _require_project(db, account_id, project_id)
+    entries = _project_entries(db, account_id, project.id)
+    transfer_map = posted_entry_transfer_ids(db, account_id)
+    if transferred is not None:
+        entries = [e for e in entries if (e.id in transfer_map) == transferred]
+
+    advance_nos = _advance_nos(db, account_id, entries)
+    voucher_dates = _voucher_dates(db, entries)
+    rows = [_entry_row(entry, project, transfer_map, advance_nos, voucher_dates)
+            for entry in entries]
+    collected, transferred_total, unclosed = _project_amounts(db, account_id, project)
+    return {
+        "project_id": project.id,
+        "project_name": project.name,
+        "status": project.status,
+        "total": len(rows),
+        "items": rows,
+        "totals": {
+            "collected_total": float(collected),
+            "transferred_total": float(transferred_total),
+            "unclosed_amount": float(unclosed),
+        },
+    }
+
+
+@router.get('/{project_id}/transfers')
+def list_project_transfers(
+    project_id: int,
+    account_id: int = Depends(get_account_id),
+    db: Session = Depends(get_db),
+):
+    """结转台账：按批次列出结转了哪些归集行，并给 4001 期末余额与已结转/未结转拆分。
+
+    红冲批次保留呈现（status=reversed），其关联行仍算未结转——判据与结转命令一致。
+    4001 期末借方余额取总账累计（与月结「未结转项目」提示同一余额读法），
+    by_project 把这份余额按项目拆开，账面余额与台账未结转合计对不上时两套数字都在，可直接核对。
+    """
+    project = _require_project(db, account_id, project_id)
+    batches = db.query(models.ProjectCostTransfer).filter(
+        models.ProjectCostTransfer.account_id == account_id,
+        models.ProjectCostTransfer.project_id == project.id,
+    ).order_by(models.ProjectCostTransfer.transfer_date, models.ProjectCostTransfer.id).all()
+
+    rows = [_transfer_row(batch, project) for batch in batches]
+
+    by_project = []
+    for each in db.query(models.Project).filter(
+            models.Project.account_id == account_id).order_by(models.Project.id).all():
+        collected, transferred_total, unclosed = _project_amounts(db, account_id, each)
+        by_project.append({
+            "project_id": each.id,
+            "project_name": each.name,
+            "collected_total": float(collected),
+            "transferred_total": float(transferred_total),
+            "unclosed_amount": float(unclosed),
+        })
+
+    ledger = db.query(Ledger).join(
+        models.Account, Ledger.code == models.Account.code
+    ).filter(models.Account.id == account_id).first()
+    if ledger is None:
+        production_cost_balance = None
+    else:
+        balances = PeriodCloseEngine(db)._list_subaccount_balances(
+            ledger, PRODUCTION_COST, datetime.now())
+        production_cost_balance = float(
+            sum((debit - credit for _, debit, credit in balances), Decimal("0")).quantize(Q2))
+
+    collected, transferred_total, unclosed = _project_amounts(db, account_id, project)
+    return {
+        "project_id": project.id,
+        "project_name": project.name,
+        "status": project.status,
+        "total": len(rows),
+        "items": rows,
+        "balance": {
+            "collected_total": float(collected),
+            "transferred_total": float(transferred_total),
+            "unclosed_amount": float(unclosed),
+            "production_cost": {
+                "account_code": PRODUCTION_COST,
+                "closing_debit_balance": production_cost_balance,
+                "by_project": by_project,
+            },
+        },
+    }

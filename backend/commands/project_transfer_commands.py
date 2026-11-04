@@ -10,8 +10,9 @@
   可再次结转。
 - 台账勾稽：结转金额在写库前逐分等于本批次关联归集行金额之和，不一致拒绝（不事后对账）。
 
-查询函数 `get_unclosed_project_entries` / `consumed_entry_ids` 是月结行级过滤（#168）
-与 #167 台账的共用判据，别处不复制这套"已结转/未结转"逻辑。
+查询函数 `get_unclosed_project_entries` / `consumed_entry_ids` /
+`posted_entry_transfer_ids` 是月结行级过滤（#168）与 #167 台账的共用判据，
+别处不复制这套"已结转/未结转"逻辑。
 """
 
 from dataclasses import dataclass
@@ -37,10 +38,15 @@ from models import ProjectCostEntry, ProjectCostTransfer, ProjectCostTransferIte
 # 共用判据：哪些归集行"已结转"（月结 #168 / 台账 #167 复用）
 # ═══════════════════════════════════════════════════════════
 
-def consumed_entry_ids(db: Any, account_id: int) -> set[int]:
-    """被有效（status=posted）结转批次关联的归集行 ID 集合。"""
+def posted_entry_transfer_ids(db: Any, account_id: int) -> dict[int, int]:
+    """归集行 ID → 当前有效结转它的批次 ID（台账逐行标注“结转到哪一批”）。
+
+    与 `consumed_entry_ids` 同一判据、同一次查询：只有 status=posted 的批次算已结转，
+    红冲批次不在此列，对应归集行仍显示未结转。
+    """
     rows = (
-        db.query(models.ProjectCostTransferItem.project_cost_entry_id)
+        db.query(models.ProjectCostTransferItem.project_cost_entry_id,
+                 models.ProjectCostTransferItem.transfer_id)
         .join(models.ProjectCostTransfer,
               models.ProjectCostTransferItem.transfer_id == models.ProjectCostTransfer.id)
         .filter(
@@ -48,7 +54,12 @@ def consumed_entry_ids(db: Any, account_id: int) -> set[int]:
             models.ProjectCostTransfer.status == ProjectCostTransferStatus.POSTED,
         ).all()
     )
-    return {row[0] for row in rows}
+    return {row[0]: row[1] for row in rows}
+
+
+def consumed_entry_ids(db: Any, account_id: int) -> set[int]:
+    """被有效（status=posted）结转批次关联的归集行 ID 集合。"""
+    return set(posted_entry_transfer_ids(db, account_id))
 
 
 def get_unclosed_project_entries(db: Any, account_id: int, project_id: int) -> list:
