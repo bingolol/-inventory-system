@@ -1800,6 +1800,8 @@ def declare_income_tax(arguments: dict) -> dict:
         from crud.finance import generate_income_tax_prepayment
         year, q = int(period[:4]), int(period.split("-Q")[1])
         est = generate_income_tax_prepayment(db, aid, year, q)
+        # 这里的键是所得税预缴申报结果字段（generate_income_tax_prepayment 的返回形状），
+        # 其中 tax_payable 是本期应纳税额，与资产负债表行字段键、缴款实体取值分属三个命名空间。
         return {
             "operating_revenue": float(est["operating_revenue"]),
             "operating_cost": float(est["operating_cost"]),

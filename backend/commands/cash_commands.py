@@ -29,6 +29,7 @@ from image_utils import delete_old_image
 from lineage import reads, writes
 from models import Account, BankAccount, Expense, FixedAsset, Invoice, Payment, PurchaseOrder, Receipt, SaleOrder
 from models_finance import AccountMove, SurchargeDeclaration, VATDeclaration
+from reports.definitions.balance_sheet import TAX_PAYABLE_FIELD
 from operation_result import EntityType, OperationResult, OperationType
 from schemas import ExpenseCreate, ExpenseUpdate
 from schemas.payment import PaymentCreate, PaymentOut
@@ -1053,7 +1054,8 @@ class CreatePaymentHandler(CommandHandler):
             else:
                 changes["payable"] = {"amount": f"-{data.amount}"}
         elif data.related_entity_type == EntityType.TAX_PAYABLE.value:
-            changes["tax_payable"] = {"amount": f"-{data.amount}"}
+            # changes 是回执展示键，其中应交税费这项沿用资产负债表行字段键
+            changes[TAX_PAYABLE_FIELD] = {"amount": f"-{data.amount}"}
             changes["note"] = ("缴税:借应交税费,贷其他应付款(个人垫付),清负债不碰利润表"
                                if private_advance
                                else "缴税:借应交税费,贷银行存款,清负债不碰利润表")
