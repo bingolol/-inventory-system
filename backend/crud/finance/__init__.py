@@ -8,7 +8,6 @@ from .opening_balances import (
     get_opening_balance,
     get_opening_balance_by_date,
     list_opening_balances,
-    delete_opening_balance,
     get_latest_opening_balance,
 )
 from .balance_sheet import generate_balance_sheet
@@ -56,7 +55,6 @@ __all__ = [
     "get_opening_balance",
     "get_opening_balance_by_date",
     "list_opening_balances",
-    "delete_opening_balance",
     "get_latest_opening_balance",
     # 报表
     "generate_balance_sheet",

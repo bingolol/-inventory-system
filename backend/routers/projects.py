@@ -32,7 +32,7 @@ from commands.project_transfer_commands import (
     posted_entry_transfer_ids,
 )
 from database import get_db
-from engine_period_close import PeriodCloseEngine
+from services.period_close_reads import list_subaccount_balances
 from enums import PROJECT_STATUS_VALUES
 from errors import BusinessError, ErrorCode, legal_values_text
 from models_finance import AccountMove, Ledger
@@ -327,8 +327,8 @@ def list_project_transfers(
     if ledger is None:
         production_cost_balance = None
     else:
-        balances = PeriodCloseEngine(db)._list_subaccount_balances(
-            ledger, PRODUCTION_COST, datetime.now())
+        balances = list_subaccount_balances(
+            db, ledger, PRODUCTION_COST, datetime.now())
         production_cost_balance = float(
             sum((debit - credit for _, debit, credit in balances), Decimal("0")).quantize(Q2))
 

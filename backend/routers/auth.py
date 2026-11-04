@@ -9,6 +9,7 @@ from fastapi import APIRouter, HTTPException, Depends, Header
 from sqlalchemy.orm import Session
 from sqlalchemy import or_
 from database import get_db
+from dependencies import get_user_from_token
 from errors import BusinessError, ErrorCode
 import models
 from models import Account
@@ -121,19 +122,6 @@ def _make_token_pair() -> tuple[str, str, str, str]:
         refresh_raw,
         hashlib.sha256(refresh_raw.encode()).hexdigest(),
     )
-
-
-def get_user_from_token(token: str, db: Session) -> models.User | None:
-    token_hash = hashlib.sha256(token.encode()).hexdigest()
-    now = datetime.now()
-    row = db.query(models.UserToken).filter(
-        models.UserToken.access_token_hash == token_hash,
-        models.UserToken.access_expires_at > now,
-    ).first()
-    if row is None:
-        return None
-    user = db.query(models.User).filter(models.User.id == row.user_id, models.User.is_active == True).first()
-    return user
 
 
 @router.post("/api/auth/login", response_model=LoginResponse)

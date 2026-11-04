@@ -38,7 +38,7 @@ from .personal_advances import (
 )
 from .finance import (
     get_opening_balance, get_opening_balance_by_date,
-    list_opening_balances, delete_opening_balance,
+    list_opening_balances,
     get_latest_opening_balance, generate_balance_sheet, generate_income_statement,
     list_cash_flow_transactions,
     generate_cash_flow_statement,

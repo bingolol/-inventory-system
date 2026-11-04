@@ -1,0 +1,88 @@
+# 分层方向判据（import-linter）。
+#
+# 运行前提：sys.path 必须同时含仓库根（解析 backend 包）与 backend/ 目录（解析
+# backend 内部互 import 的顶级名，如 `from database import get_db`）。pre-commit
+# 接线在 scripts/pre_commit_check.py 里设置 PYTHONPATH；手工跑：
+#   PYTHONPATH="<仓库根>;<仓库根>/backend" lint-imports
+#
+# root_packages = backend + include_external_packages 的组合是本项目布局决定的：
+# backend 内部互 import 全部用顶级名（运行时 sys.path 含 backend/），因此图中
+# 每个逻辑模块有两个节点：backend.xxx（被扫描的源）与顶级名 xxx（backend.*
+# import 的目标）。层清单必须同时登记两套名字，同一逻辑模块的两个节点放同一层；
+# 没有被任何 backend.* 模块 import 的单文件模块（如 main）没有顶级名节点，
+# 只登记 backend.* 一套。
+#
+# layers 契约（层序自上而下，上层可 import 下层；下层 import 上层即违规）+
+# forbidden 契约（routers 不得 import 引擎群）两条组合：commands 是引擎的合法
+# 调用者，routers 必须经命令层——"routers 不 import 引擎但 commands 可以"违反
+# 全序传递性，layers 单契约表达不了，forbidden 契约专职拦这一跳。
+#
+# finance_integration/finance_orchestrator 是账簿集成适配层（post_journal/reverse_journal
+# 等集成入口），不是引擎内部，不进 forbidden 清单；routers 对它写侧入口（过账/冲销）的
+# 直调属相邻问题，另行立项收敛。
+# 第 7 层"执行栈"是 rules/policy/services 与引擎群的合并层（冒号互可 import）：
+# 引擎执行时强制业务规则（rules.enforce_rules）、读政策档（policy.*）、取服务层
+# 数据（services.*），crud/reports 与引擎也相互依赖（LedgerSnapshot/调引擎记账），
+# 实测为同一纠缠执行栈，拆层无法成序。执行栈对外的方向判据依然有效。
+#
+# 引擎群清单以 backend/lineage/registry.py 的 SCOPES 与 backend/truth_source_scanner.py
+# 的扫描范围（commands/ 与 engine_*.py 所在的 backend 根目录）为权威。
+# 同一行用冒号连接的成员互可 import；管道连接互不可 import。
+# services、migrations 是无 __init__.py 的 namespace 包，grimp 不扫描其内部
+# （下游边不可见），只作为被 import 的目标登记顶级名一份。
+# scripts/、data/ 目录内无 Python 模块，不参与 import 图，无需登记。
+
+[importlinter]
+include_external_packages = true
+root_packages =
+    backend
+
+[importlinter:contract:layers]
+name = 分层方向：低层不得 import 高层
+type = layers
+layers =
+    backend.main : backend.frontend_static : frontend_static
+    backend.routers : routers
+    backend.commands : backend.handlers : commands : handlers
+    backend.knowledge : backend.accounting_guide : backend.truth_source_scanner : knowledge : accounting_guide
+    backend.schemas : backend.crud : backend.reports : backend.rules : backend.policy : services : schemas : crud : reports : backend.accounting_engine : backend.cost_engine : backend.engine_asset_base : backend.engine_bank : backend.engine_bank_reconcile : backend.engine_finance : backend.engine_fixed_asset : backend.engine_income_tax : backend.engine_intangible_asset : backend.engine_inventory : backend.engine_journal : backend.engine_ledger : backend.engine_period_close : backend.engine_receivable : backend.engine_tax : backend.engine_tax_check : backend.finance_integration : backend.finance_orchestrator : rules : policy : accounting_engine : cost_engine : engine_asset_base : engine_bank : engine_bank_reconcile : engine_finance : engine_fixed_asset : engine_income_tax : engine_intangible_asset : engine_inventory : engine_journal : engine_ledger : engine_period_close : engine_receivable : engine_tax : engine_tax_check : finance_integration : finance_orchestrator
+    backend.models : backend.models_bank : backend.models_facts : backend.models_finance : backend.models_knowledge : backend.models_reporting : backend.models_tax_evidence : backend.models_todos : backend.database : backend.lineage : backend.middleware : backend.domain : backend.utils : backend.enums : backend.errors : backend.events : backend.operation_result : backend.source_ref : backend.uow : backend.account_codes : backend.account_dep : backend.dependencies : backend.workspace : backend.image_utils : backend.ai_gateway : backend.instance_identity : backend.single_instance : models : models_bank : models_facts : models_finance : models_knowledge : models_reporting : models_tax_evidence : models_todos : database : lineage : middleware : domain : utils : enums : errors : events : operation_result : source_ref : uow : account_codes : account_dep : dependencies : workspace : image_utils : ai_gateway : instance_identity : single_instance : migrations
+
+[importlinter:contract:forbidden]
+name = 展示层不得依赖引擎内部（routers 必须经命令层，不得直调引擎）
+type = forbidden
+source_modules =
+    backend.routers
+forbidden_modules =
+    backend.accounting_engine
+    backend.cost_engine
+    backend.engine_asset_base
+    backend.engine_bank
+    backend.engine_bank_reconcile
+    backend.engine_finance
+    backend.engine_fixed_asset
+    backend.engine_income_tax
+    backend.engine_intangible_asset
+    backend.engine_inventory
+    backend.engine_journal
+    backend.engine_ledger
+    backend.engine_period_close
+    backend.engine_receivable
+    backend.engine_tax
+    backend.engine_tax_check
+    accounting_engine
+    cost_engine
+    engine_asset_base
+    engine_bank
+    engine_bank_reconcile
+    engine_finance
+    engine_fixed_asset
+    engine_income_tax
+    engine_intangible_asset
+    engine_inventory
+    engine_journal
+    engine_ledger
+    engine_period_close
+    engine_receivable
+    engine_tax
+    engine_tax_check

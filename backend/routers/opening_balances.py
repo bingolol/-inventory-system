@@ -6,7 +6,7 @@ from account_dep import get_account_id, get_operator
 import schemas, crud
 from uow import unit_of_work
 from commands.base import dispatch, dispatch_safe
-from commands.finance_commands import CreateOpeningBalance, UpdateOpeningBalance
+from commands.finance_commands import CreateOpeningBalance, DeleteOpeningBalance, UpdateOpeningBalance
 from errors import BusinessError, ErrorCode
 from operation_result import OperationResult, EntityType, OperationType
 
@@ -147,6 +147,10 @@ def update_opening_balance(opening_balance_id: int, data: schemas.OpeningBalance
 def delete_opening_balance(opening_balance_id: int, account_id: int = Depends(get_account_id), operator: str = Depends(get_operator), db: Session = Depends(get_db)):
     """删除期初余额（业务数据门禁在命令层，见 services/opening_balance_lock.py）"""
     with unit_of_work(db):
-        if not crud.delete_opening_balance(db, account_id, opening_balance_id, operator=operator):
+        if not dispatch(DeleteOpeningBalance(
+            account_id=account_id,
+            operator=operator,
+            opening_balance_id=opening_balance_id,
+        ), db):
             raise BusinessError(code=ErrorCode.ORDER_NOT_FOUND, data={"order_type": "期初余额", "order_id": opening_balance_id})
     return {"message": "期初余额已删除"}
