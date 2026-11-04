@@ -101,3 +101,44 @@ test('待办支持暂缓、刷新、可信来源展示与查询失败重试', as
   await row.getByRole('button', { name: '去核对', exact: true }).click()
   await expect(page).toHaveURL(/\/intake$/)
 })
+
+test('填写期间内容有变化：先问一次，不确认不落库，确认后才落库', async ({ page }) => {
+  await page.goto('/')
+  const token = await page.evaluate(() => localStorage.getItem('auth_access_token'))
+  const headers = { 'X-Instance-ID': runtime.identity.instance_id, 'X-Account-ID': String(runtime.account_id),
+    'X-Operator': 'user', Authorization: `Bearer ${token}` }
+  const uploaded = await page.request.post(`${runtime.backend_url}/api/intakes/upload`, { headers,
+    multipart: { file: { name: '虚构确认闸门.pdf', mimeType: 'application/pdf', buffer: Buffer.from('%PDF-fictional-confirm-gate') } } })
+  expect(uploaded.status()).toBe(200)
+  const intakeId = (await uploaded.json()).id
+  const panel = page.getByTestId('business-todos')
+  const row = panel.locator(`[data-task-key="intake:${intakeId}"]`)
+  await page.reload()
+  await expect(row.locator('.status-badge')).toHaveText('待确认')
+
+  await row.getByRole('button', { name: '处理决定', exact: true }).click()
+  await row.getByLabel('待办决定原因').fill('虚构：按旧内容写的理由')
+  const patched = await page.request.patch(`${runtime.backend_url}/api/intakes/${intakeId}/business/facts`, {
+    headers, data: { expected_revision: 0, changes: { description: '虚构：补一句说明，内容有变' } } })
+  expect(patched.status()).toBe(200)
+  await panel.getByRole('button', { name: '刷新待办', exact: true }).click()
+  await expect(row.locator('.status-badge')).toHaveText('待确认')
+
+  const gate = page.locator('.el-message-box')
+  await row.getByRole('button', { name: '暂缓处理', exact: true }).click()
+  await expect(gate).toBeVisible()
+  await expect(gate).toContainText('待办内容有变化')
+  await expect(gate).toContainText('虚构：按旧内容写的理由')
+  await gate.getByRole('button', { name: '先不提交', exact: true }).click()
+  await expect(gate).toBeHidden()
+  await expect(row.getByLabel('待办决定原因')).toHaveValue('虚构：按旧内容写的理由')
+  await expect(row.locator('.status-badge')).toHaveText('待确认')
+
+  await row.getByRole('button', { name: '暂缓处理', exact: true }).click()
+  await expect(gate).toBeVisible()
+  await gate.getByRole('button', { name: '仍然适用，提交', exact: true }).click()
+  await expect(row.locator('.status-badge')).toHaveText('暂缓处理')
+  await page.reload()
+  await expect(row.locator('.status-badge')).toHaveText('暂缓处理')
+  await panel.screenshot({ path: `${runtime.output_dir}/business-todos-confirm.png`, animations: 'disabled' })
+})
