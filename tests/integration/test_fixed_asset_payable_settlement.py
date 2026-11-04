@@ -85,6 +85,7 @@ def _advance_details(db, settled_type, settled_id):
 
 def test_no_invoice_asset_settled_by_earlier_personal_payment(client, db):
     """公司应付建卡 + 个人垫付付款（日期早于暂估启用）应结算该资产应付。"""
+    bank_id = _seed_bank(client)
     asset_id = _create_asset(client)
 
     response = _pay_fixed_asset(client, asset_id, "600.00")
@@ -116,7 +117,6 @@ def test_no_invoice_asset_settled_by_earlier_personal_payment(client, db):
     assert Decimal(str(details[0].amount_l1)) == Decimal("600.00")
 
     # 垫付明细偿还后 2241 结清
-    bank_id = _seed_bank(client)
     repay = client.post(f"/api/personal-advances/{details[0].id}/repay", json={
         "amount": "600.00", "repayment_date": "2026-05-01",
         "bank_account_id": bank_id, "description": "归还垫付款",
@@ -142,6 +142,7 @@ def test_payment_date_before_activation_reflected_in_cutoff_reports(client, db):
 
 def test_private_advance_asset_creates_advance_detail(client, db):
     """直接建卡选个人垫付：贷 2241 凭证之外必须同步生成垫付明细，且不重复过账。"""
+    bank_id = _seed_bank(client)
     asset_id = _create_asset(client, payment_method="private_advance",
                              advancer_name="虚构垫付人")
 
@@ -165,7 +166,6 @@ def test_private_advance_asset_creates_advance_detail(client, db):
     assert len(credit_2241) == 1
 
     # 走垫付明细偿还
-    bank_id = _seed_bank(client)
     repay = client.post(f"/api/personal-advances/{detail.id}/repay", json={
         "amount": "600.00", "repayment_date": "2026-05-01",
         "bank_account_id": bank_id,
@@ -234,6 +234,7 @@ def test_delete_asset_locked_by_middleware(client, db):
 
 def test_dispose_keeps_advance_detail_repayable(client, db):
     """处置个人垫付建卡资产不消除 2241 负债，垫付明细仍可偿还结清。"""
+    bank_id = _seed_bank(client)
     asset_id = _create_asset(client, payment_method="private_advance",
                              advancer_name="虚构垫付人")
     detail = _advance_details(db, "fixed_asset", asset_id)[0]
@@ -245,7 +246,6 @@ def test_dispose_keeps_advance_detail_repayable(client, db):
     db.refresh(detail)
     assert detail.is_reversed is False
 
-    bank_id = _seed_bank(client)
     repay = client.post(f"/api/personal-advances/{detail.id}/repay", json={
         "amount": "600.00", "repayment_date": "2026-10-05",
         "bank_account_id": bank_id,

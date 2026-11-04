@@ -88,6 +88,7 @@ class ErrorCode(str, Enum):
     BALANCE_SHEET_UNBALANCED = "BALANCE_SHEET_UNBALANCED"
     OPENING_BALANCE_HAS_POSTED_MOVES = "OPENING_BALANCE_HAS_POSTED_MOVES"
     OPENING_BALANCE_SHADOW_CONFIRM_REQUIRED = "OPENING_BALANCE_SHADOW_CONFIRM_REQUIRED"
+    OPENING_BALANCE_LATE_CONFIRM_REQUIRED = "OPENING_BALANCE_LATE_CONFIRM_REQUIRED"
     INCOME_STATEMENT_INVALID = "INCOME_STATEMENT_INVALID"
     TAX_CHECK_PARAMETERS_INVALID = 'TAX_CHECK_PARAMETERS_INVALID'
     PERIOD_CLOSED = 'PERIOD_CLOSED'
@@ -485,9 +486,15 @@ ERROR_REGISTRY: dict[ErrorCode, tuple[int, ActionType, str, str]] = {
     ),
     ErrorCode.OPENING_BALANCE_SHADOW_CONFIRM_REQUIRED: (
         409, ActionType.USER_CONFIRM,
-        "新建期初 {date} 会遮蔽原期初 {previous_date}：账套已有 {move_count} 张已过账凭证，"
-        "报表期初按新期初重算、已入账凭证仍按原期初挂账；请用户明确确认后重传 force=True",
-        "STOP_RETRYING. 遮蔽原期初不可自行确认，必须先向用户说明新旧两套口径叠加的影响并取得明确同意。"
+        "新建期初 {date} 会遮蔽原期初 #{previous_id}（{previous_date}）：报表期初改按新期初重算，"
+        "原期初口径下的挂账跟着换基；请用户明确确认后重传 force=True",
+        "STOP_RETRYING. 遮蔽原期初不可自行确认，必须先向用户说明换基影响并取得明确同意。"
+    ),
+    ErrorCode.OPENING_BALANCE_LATE_CONFIRM_REQUIRED: (
+        409, ActionType.USER_CONFIRM,
+        "账套已有 {move_count} 张已过账业务凭证，此时新建期初 {date} 会晚于业务发生，"
+        "报表期初与已入账凭证重复计入；请用户明确确认后重传 force=True",
+        "STOP_RETRYING. 期初晚于业务会造成重复计入，不可自行确认；先向用户核对建账套顺序。"
     ),
     ErrorCode.INCOME_STATEMENT_INVALID: (
         422, ActionType.USER_CONFIRM,
