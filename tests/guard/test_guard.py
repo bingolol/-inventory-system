@@ -549,6 +549,18 @@ SAMPLES: dict[str, tuple[list[tuple[str, str]], list[tuple[str, str]]]] = {
             # 同一形状套上 `or False`：BoolOp 里未比较的那一项仍是静默放行（#197 存量烧尽时补）
             ("backend/services/demo.py",
              'def post(item):\n    if item.get("track_inventory") or False:\n        return cost_of(item)\n    return Decimal("0")\n'),
+            # 赋值形态（#217 AC1 补的射程）：形状同险，判据此前只看 If/While 条件位，打不中
+            ("backend/services/demo.py",
+             'def post(item):\n    tracked = item.get("track_inventory") or False\n    return cost_of(item) if tracked else Decimal("0")\n'),
+            # return 形态：同一个缺值塌成假值
+            ("backend/services/demo.py",
+             'def is_tracked(item):\n    return item.get("track_inventory") or False\n'),
+            # 属性取法也一样：`obj.<布尔真相源>_lN or False` 与 .get() 同险
+            ("backend/services/demo.py",
+             'def post(item):\n    tracked = item.track_inventory_l3 or False\n    return tracked\n'),
+            # 三元条件位：`True if item.get('x') else False` 与分支条件同一个洞
+            ("backend/services/demo.py",
+             'def post(item):\n    return True if item.get("track_inventory") else False\n'),
         ],
         [
             # 缺值直接拒绝，不造替代值
@@ -597,6 +609,16 @@ SAMPLES: dict[str, tuple[list[tuple[str, str]], list[tuple[str, str]]]] = {
             # 错误消息里的展示占位文案：不在封闭业务词表内，不属顶替账面值
             ("backend/commands/orders/_invoice.py",
              'def err(red_invoice):\n    return {"reason": red_invoice.review_reason_l1 or "待人工确认"}\n'),
+            # 布尔真相源 `or` 后面落向另一个真相源字段：落点仍是真相源，方向相反属合法
+            ("backend/services/demo.py",
+             'def post(item, cmd):\n    return item.get("track_inventory") or cmd.track_inventory_l3\n'),
+            # 三元写法落向幂等空值：`x if x is not None else Decimal("0")` 不改变口径（#153）
+            ("backend/services/demo.py",
+             'def cost(item):\n    shown = item.amount_with_tax_l1 if item.amount_with_tax_l1 is not None else Decimal("0")\n'
+             '    return shown\n'),
+            # `and` 链里的布尔真相源仍按分支档报，但显式判缺的比较项不报
+            ("backend/services/demo.py",
+             'def post(item, ok):\n    if ok and item.get("track_inventory") is not None:\n        return cost_of(item)\n    return Decimal("0")\n'),
             # 布尔真相源显式判缺：缺值先抛，再按显式 True/False 分支
             ("backend/services/demo.py",
              'def post(item):\n    if item.get("track_inventory") is None:\n'

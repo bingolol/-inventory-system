@@ -1239,20 +1239,45 @@ def _g40_model_truth_roots() -> tuple[frozenset[str], frozenset[str]]:
     return frozenset(roots), frozenset(boolean_roots)
 
 
+def _g40_bool_source(node: ast.AST, bool_roots: frozenset[str]) -> str | None:
+    """这条表达式是不是「读一个布尔真相源字段」——`obj.<词根>_lN` 属性或 `.get('<词根>')`。
+
+    两种取法都要认：只认 If 条件里的 `.get()` 会漏掉赋值与 return 形态（#217 AC1 的形状
+    不限位置），而 `tracked = item.get('track_inventory') or False` 与
+    `if item.get('track_inventory'):` 是同一个缺陷：缺值被静默当成业务假值。
+    """
+    if isinstance(node, ast.Attribute) and _G40_TRUTH_SUFFIX.search(node.attr or "") \
+            and _G40_TRUTH_SUFFIX.sub("", node.attr) in bool_roots:
+        return _G40_TRUTH_SUFFIX.sub("", node.attr)
+    if (isinstance(node, ast.Call)
+            and (getattr(node.func, "attr", None) or getattr(node.func, "id", None)) == "get"
+            and len(node.args) == 1 and isinstance(node.args[0], ast.Constant)
+            and isinstance(node.args[0].value, str) and node.args[0].value in bool_roots):
+        return node.args[0].value
+    return None
+
+
 def _g40_bare_branch_calls(cond: ast.AST) -> list[ast.Call]:
     """分支条件里「整条直接按真假取值」的调用。
 
     比较过的操作数（`x.get('k') is None`、`== True`）是显式判缺，属正确写法；
-    `and`/`or` 链里未比较的那一项仍是静默放行。
+    `and` 链里未比较的那一项仍是静默放行。
+    `or` 链整条让给 `bool_truth_field_or_fallback` 档处理——那一档不限位置，分支、赋值、
+    return 一起覆盖；这里再报一次会让同一行出两条违规，反而看不出主因。
     """
     if isinstance(cond, ast.Compare):
         return []
-    operands = cond.values if isinstance(cond, ast.BoolOp) else [cond]
+    if isinstance(cond, ast.BoolOp):
+        if isinstance(cond.op, ast.Or):
+            return []
+        operands = cond.values
+    else:
+        operands = [cond]
     calls: list[ast.Call] = []
     for operand in operands:
         if isinstance(operand, ast.UnaryOp):
             operand = operand.operand
-        if isinstance(operand, ast.Compare) or not isinstance(operand, ast.Call):
+        if isinstance(operand, (ast.Compare, ast.BoolOp)) or not isinstance(operand, ast.Call):
             continue
         calls.append(operand)
     return calls
@@ -1339,6 +1364,24 @@ def _detect_g40(rel: str, tree: ast.Module):
                         f"属兜底分支；缺值请抛 BusinessError(ErrorCode.TRUTH_SOURCE_FIELD_MISSING)",
                         reason="truth_field_or_business_literal",
                     )
+                # 布尔真相源在**任意位置**被 `or 兜底值` 接住（#217 AC1：形状不限位置）。
+                # False/0/"" 对金额字段是幂等空值，对布尔真相源却是业务假值——缺值与
+                # 「显式不追踪/不抵扣」不可区分，所以这一档不走 _G40_EMPTY_DEFAULTS 豁免。
+                # 赋值形态 `tracked = item.get('track_inventory') or False` 与
+                # return 形态、分支形态同险，本档一并覆盖。
+                bool_root = _g40_bool_source(left, bool_truth_roots)
+                fallback_is_truth_source = (isinstance(right, ast.Attribute)
+                                            and _G40_TRUTH_SUFFIX.search(right.attr or ""))
+                if (bool_root is not None and not fallback_is_truth_source
+                        and (rel, bool_root) not in _G40_DEFAULT_SANCTIONS
+                        and _g40_in_write_path(rel)):
+                    yield Violation(
+                        "G-40", rel, node.lineno,
+                        f"布尔真相源字段 {bool_root} 缺值时被 {ast.unparse(right)} 接住，"
+                        f"缺值与显式 False 不可区分、静默按业务假值入账；请显式判 None 并抛 "
+                        f"BusinessError(ErrorCode.TRUTH_SOURCE_FIELD_MISSING)",
+                        reason="bool_truth_field_or_fallback",
+                    )
         if isinstance(node, ast.IfExp) and _g40_in_write_path(rel):
             for kept, dropped in ((node.body, node.orelse), (node.orelse, node.body)):
                 # 三元写法的同一语义：`x if x is not None else "operating"`
@@ -1385,8 +1428,9 @@ def _detect_g40(rel: str, tree: ast.Module):
                         f"{ast.unparse(default)}，调用方省略即静默顶替；请改为必填或显式要求",
                         reason="business_literal_default_parameter",
                     )
-        if isinstance(node, (ast.If, ast.While)) and _g40_in_write_path(rel):
-            # elif 在 AST 里本身就是内层 If，逐个节点看 node.test 即可覆盖全部分支且不重复
+        if isinstance(node, (ast.If, ast.While, ast.IfExp)) and _g40_in_write_path(rel):
+            # elif 在 AST 里本身就是内层 If，逐个节点看 node.test 即可覆盖全部分支且不重复；
+            # IfExp 的条件位同理：`True if item.get('x') else False` 也是缺值塌成假值
             for call in _g40_bare_branch_calls(node.test):
                 if ((getattr(call.func, "attr", None) or getattr(call.func, "id", None)) != "get"
                         or len(call.args) != 1
