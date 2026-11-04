@@ -21,40 +21,40 @@ def scanner():
     return module
 
 
-def _ledger(path: Path, rows):
-    with sqlite3.connect(path) as conn:
+def _make_ledger(tmp_path, rows):
+    """在临时目录造一个含旧格式用户的测试账本（不碰真实库）。"""
+    db = tmp_path / "inventory.db"
+    with sqlite3.connect(db) as conn:
         conn.execute("CREATE TABLE users (id INTEGER PRIMARY KEY, username TEXT, "
                      "password_hash TEXT, password_salt TEXT, account_id INTEGER)")
         conn.executemany("INSERT INTO users (username, password_hash, password_salt, account_id)"
                          " VALUES (?, ?, ?, ?)", rows)
         conn.commit()
-
-
-@pytest.fixture
-def ledger_db(tmp_path):
-    db = tmp_path / "inventory.db"
-    _ledger(db, [
-        ("legacy-a", "hash-a", None, 1),
-        ("legacy-b", "hash-b", None, 1),
-        ("modern-c", "hash-c", "salt-c", 1),
-    ])
     return db
+
+
+LEGACY_ROWS = [
+    ("legacy-a", "hash-a", None, 1),
+    ("legacy-b", "hash-b", None, 1),
+    ("modern-c", "hash-c", "salt-c", 1),
+]
 
 
 class TestScanResult:
 
-    def test_counts_legacy_and_total(self, scanner, ledger_db):
-        report = scanner.scan(ledger_db)
+    def test_counts_legacy_and_total(self, scanner, tmp_path):
+        report = scanner.scan(_make_ledger(tmp_path, LEGACY_ROWS))
 
         assert report["total_users"] == 3
         assert [row["username"] for row in report["legacy_users"]] == ["legacy-a", "legacy-b"]
 
-    def test_scan_does_not_modify_db(self, scanner, ledger_db):
-        before = hashlib.sha256(ledger_db.read_bytes()).hexdigest()
+    def test_scan_does_not_modify_db(self, scanner, tmp_path):
+        db = _make_ledger(tmp_path, LEGACY_ROWS)
+        before = hashlib.sha256(db.read_bytes()).hexdigest()
 
-        scanner.scan(ledger_db)
+        scanner.scan(db)
 
-        assert hashlib.sha256(ledger_db.read_bytes()).hexdigest() == before
+        assert hashlib.sha256(db.read_bytes()).hexdigest() == before
 
 
 class TestNoGuessedDefaults:
