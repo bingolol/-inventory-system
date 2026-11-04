@@ -148,7 +148,7 @@ class TestGolden002:
 
         # 8. 固资
         r = c.post("/api/fixed-assets", json={
-            "asset_code":"F01","name":"设备","category":"机器","original_value":float(AFC),
+            "asset_code":"F01","name":"设备","category":"机器设备","original_value":float(AFC),
             "salvage_rate":0,"useful_life":AFM,"depreciation_method":"年限平均法",
             "start_date":"2025-12-01",
         }, headers=H); assert r.status_code == 200

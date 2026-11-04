@@ -1,5 +1,5 @@
-from typing import TypeVar, Generic
-from pydantic import BaseModel
+from typing import TypeVar, Generic, Optional, Annotated
+from pydantic import BaseModel, BeforeValidator
 from decimal import Decimal
 
 T = TypeVar("T")
@@ -36,3 +36,12 @@ def validate_cny_currency(value):
     if value and str(value).upper() != "CNY":
         raise ValueError("多币种暂未实现，仅支持 CNY")
     return value
+
+
+def blank_to_none(value):
+    """可选文本留空 = 未填，不按非法值判（#191：界面下拉未选时送空串）。"""
+    return None if isinstance(value, str) and not value.strip() else value
+
+
+# 资产类别入参：留空按「未填」放行，非空时由字段自己的枚举 pattern 判合法值
+AssetCategoryInput = Annotated[Optional[str], BeforeValidator(blank_to_none)]

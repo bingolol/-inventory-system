@@ -177,7 +177,7 @@ class TestFullCycle:
 
         # ═══ Step 6: 固定资产 §31 ═══
         r = c.post("/api/fixed-assets", json={
-            "asset_code": "FA001", "name": "设备", "category": "机器",
+            "asset_code": "FA001", "name": "设备", "category": "机器设备",
             "original_value": float(FA_ORIG), "salvage_rate": 0,
             "useful_life": FA_MONTHS, "depreciation_method": "年限平均法",
             "start_date": "2025-12-01",

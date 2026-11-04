@@ -6,7 +6,8 @@ import pytest
 from pydantic import ValidationError
 
 import enums
-from enums import (ALL_ENUMS, CHANGE_TYPES_NEEDING_CHANGE_DATE, EXPENSE_CATEGORIES,
+from enums import (ALL_ENUMS, ASSET_CATEGORIES, CHANGE_TYPES_NEEDING_CHANGE_DATE,
+                   EXPENSE_CATEGORIES, INTANGIBLE_ASSET_CATEGORIES,
                    INVOICE_CHANGE_TYPE_VALUES, INTAKE_EXCLUDED_EXPENSE_CATEGORIES,
                    InvoiceChangeType, RED_INVOICE_CHANGE_TYPES, VAT_FILING_TAXPAYER_TYPES)
 
@@ -105,6 +106,65 @@ def test_intangible_asset_status_is_validated_on_create_and_update():
         IntangibleAssetUpdate(status="丢失")
     assert IntangibleAssetCreate(**base, status="已报废").status == "已报废"
     assert IntangibleAssetUpdate(status=None).status is None
+
+
+def test_asset_category_lists_reach_patterns_and_the_enum_endpoint():
+    """#191 两类资产各自独立清单：清单→pattern→/api/enums 一条链，两类不共用成员。"""
+    assert ALL_ENUMS["asset_categories"] == ASSET_CATEGORIES
+    assert ALL_ENUMS["intangible_asset_categories"] == INTANGIBLE_ASSET_CATEGORIES
+    from schemas.finance import FixedAssetCreate, IntangibleAssetCreate
+
+    fixed = dict(asset_code="FA-CAT-1", name="虚构类别设备", original_value=100,
+                 salvage_rate=0, useful_life=12, start_date="2026-01-01")
+    with pytest.raises(ValidationError):
+        FixedAssetCreate(**fixed, category="随手写的类别")
+    assert FixedAssetCreate(**fixed, category="电子设备").category == "电子设备"
+    # 空串 = 未填（界面下拉未选时的取值），不能判成非法值
+    assert FixedAssetCreate(**fixed, category="").category is None
+
+    intangible = dict(asset_code="IA-CAT-1", name="虚构类别软件", original_value=100,
+                      useful_life=60, start_date="2026-01-01")
+    with pytest.raises(ValidationError):
+        IntangibleAssetCreate(**intangible, category="电子设备")
+    assert IntangibleAssetCreate(**intangible, category="软件").category == "软件"
+
+
+def test_legacy_asset_category_stays_readable_and_savable():
+    """只紧不松（#191）：读取与更新侧不设 pattern，历史自由文本读得出、原样存得回。
+
+    判据落在写入口（services/asset_category）：与存量相同放行、不同且清单外才拒。
+    """
+    from datetime import datetime
+
+    from schemas.finance import FixedAssetOut, FixedAssetUpdate, IntangibleAssetUpdate
+
+    legacy = "老板当年随手写的类别"
+    assert FixedAssetUpdate(category=legacy).category == legacy
+    assert IntangibleAssetUpdate(category=legacy).category == legacy
+    asset = FixedAssetOut(
+        id=1, account_id=1, asset_code="FA-CAT-1", name="历史设备", category=legacy,
+        original_value=100, salvage_rate=0, useful_life=12, depreciation_method="年限平均法",
+        start_date="2026-01-01", accumulated_depreciation=0, status="在用",
+        created_at=datetime(2026, 1, 1), updated_at=datetime(2026, 1, 1),
+    )
+    assert asset.category == legacy
+
+
+def test_mcp_fixed_asset_category_is_required_without_default():
+    """MCP 建资产曾默认「电子设备」：改必填 + enum 取真相源，schema 里不留猜值。"""
+    from mcp_server.tools import TOOL_TEMPLATES
+
+    template = next(t for t in TOOL_TEMPLATES if t["name"] == "create_fixed_asset")
+    field = template["inputSchema"]["properties"]["category"]
+    assert field["enum"] == ASSET_CATEGORIES
+    assert "default" not in field
+    assert "category" in template["inputSchema"]["required"]
+
+
+def test_fixed_assets_page_takes_categories_from_the_enum_endpoint():
+    source = (REPO_ROOT / "frontend/src/components/FixedAssetsTab.vue").read_text(encoding="utf-8")
+    assert "assetCategoryOptions" in source
+    assert not [value for value in ASSET_CATEGORIES if value in source]
 
 
 def test_order_status_fields_are_validated():

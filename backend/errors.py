@@ -166,6 +166,8 @@ class ErrorCode(str, Enum):
 
     # 固定资产 (8.5xxx)
     FIXED_ASSET_NOT_FOUND = "FIXED_ASSET_NOT_FOUND"
+    # 资产类别非法：固定资产与无形资产共用一条模板，类别清单各自传入
+    ASSET_CATEGORY_INVALID = "ASSET_CATEGORY_INVALID"
 
     # 银行账户 (9xxx)
     BANK_ACCOUNT_NOT_FOUND = "BANK_ACCOUNT_NOT_FOUND"
@@ -580,6 +582,12 @@ ERROR_REGISTRY: dict[ErrorCode, tuple[int, ActionType, str, str]] = {
         404, ActionType.NONE,
         "固定资产不存在: ID={asset_id}",
         "STOP_RETRYING. 固定资产不存在，请检查资产ID是否正确。"
+    ),
+    ErrorCode.ASSET_CATEGORY_INVALID: (
+        422, ActionType.USER_SELECT,
+        "{asset_kind_label}类别“{category}”不合法，合法值：{valid_values_text}",
+        "STOP_RETRYING. 资产类别只能取系统登记的类别之一，不要自造；清单经 /api/enums 下发，"
+        "界面向用户追问真实类别后再提交。"
     ),
 
     # 银行账户

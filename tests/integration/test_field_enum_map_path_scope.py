@@ -89,6 +89,10 @@ def test_type_maps_only_its_two_ambiguous_paths():
     assert FIELD_ENUM_MAP_BY_PATH["/api/cash-flows"]["type"] == "transaction_type"
 
 
-def test_category_is_enum_mapped_nowhere():
+def test_category_is_mapped_only_on_the_asset_paths():
+    """类别只在资产接口入表：费用与个人流水的 category 仍走各自的 *_CATEGORY_INVALID 模板。"""
     assert "category" not in FIELD_ENUM_MAP
-    assert all("category" not in mapping for mapping in FIELD_ENUM_MAP_BY_PATH.values())
+    assert FIELD_ENUM_MAP_BY_PATH["/api/fixed-assets"]["category"] == "asset_categories"
+    assert FIELD_ENUM_MAP_BY_PATH["/api/invoices"]["category"] == "asset_categories"
+    assert all("category" not in mapping for prefix, mapping in FIELD_ENUM_MAP_BY_PATH.items()
+               if prefix not in ("/api/fixed-assets", "/api/invoices"))

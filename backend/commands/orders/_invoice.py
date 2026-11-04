@@ -20,6 +20,7 @@ from errors import BusinessError, ErrorCode
 from schemas.invoice import validate_private_advance_purchase
 from services.personal_advance_link import create_linked_purchase_advance
 from services.payable_status import recalculate_payment_status
+from services.asset_category import ensure_fixed_asset_category_change
 
 from commands.base import Command, CommandHandler, register
 from crud.base import log_op
@@ -1154,6 +1155,8 @@ class UpdateAssetWithInvoiceHandler(CommandHandler):
         if cmd.name is not None:
             asset.name = cmd.name
         if cmd.category is not None:
+            ensure_fixed_asset_category_change(stored_category=asset.category,
+                                               incoming_category=cmd.category)
             asset.category = cmd.category
         if cmd.salvage_rate is not None:
             asset.salvage_rate_l3 = to_decimal(cmd.salvage_rate)
