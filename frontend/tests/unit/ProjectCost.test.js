@@ -98,9 +98,15 @@ const ENTRIES_BODY = {
     id: 11, entry_type: 'outsource_services', amount: 5387, transferred: false,
     transfer_id: null, source: { source_type: 'personal_advance', source_id: '4' },
     source_label: '个人垫付单 PA2026-06-0004', advance_no: 'PA2026-06-0004',
-    voucher_ref: 9, voucher_date: '2026-06-05', notes: '联通硬件由老板垫付',
+    voucher_ref: 9, voucher_date: '2026-06-05',
+    voucher_label: '沿用个人垫付单凭证 #9', notes: '联通硬件由老板垫付',
+  }, {
+    id: 12, entry_type: 'labor', amount: 200, transferred: false,
+    transfer_id: null, source: null, source_label: null, advance_no: null,
+    voucher_ref: 10, voucher_date: '2026-06-06',
+    voucher_label: '本行新建凭证 #10', notes: '临时工搬运',
   }],
-  totals: { collected_total: 5387, transferred_total: 0, unclosed_amount: 5387 },
+  totals: { collected_total: 5587, transferred_total: 0, unclosed_amount: 5587 },
 }
 
 const TRANSFERS_BODY = {
@@ -193,6 +199,22 @@ describe('ProjectCost 项目成本页', () => {
     expect(text).toContain('5,387.00')
     expect(text).toContain('生产成本期末余额拆分')
     expect(text).toContain('账面期末借方余额 5,387.00')
+  })
+
+  it('归集行「凭证」列把沿用与新建分开写在同一个单元格里', async () => {
+    const wrapper = await mountView()
+    await actionButton(wrapper, '成本台账').trigger('click')
+    await flushPromises()
+
+    // 断言唯一承载元素：凭证列自己的文本，不靠整行/整页文本碰运气（同形文案会蒙过整行断言）
+    const voucherColumn = wrapper.findAll('.el-table-column-stub')
+      .find(c => c.attributes('data-label') === '凭证')
+    expect(voucherColumn).toBeTruthy()
+    expect(voucherColumn.findAll('.cell').map(c => c.text())).toEqual([
+      '沿用个人垫付单凭证 #9',
+      '本行新建凭证 #10',
+    ])
+    expect(wrapper.text()).toContain('写「沿用…凭证」的归集行不再重复过账')
   })
 
   it('新建项目提交项目名称与状态', async () => {

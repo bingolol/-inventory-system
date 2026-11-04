@@ -67,6 +67,13 @@ _SOURCE_LABELS = {
     EntityType.PERSONAL_ADVANCE.value: "个人垫付单",
 }
 
+# 凭证归属的中文称谓：同一笔成本是沿用别的单据已过的那张凭证，还是本行另建一张
+_VOUCHER_ORIGIN_LABELS = {
+    EntityType.PERSONAL_ADVANCE.value: "沿用个人垫付单凭证",
+    EntityType.PROJECT_ISSUE.value: "沿用领用出库凭证",
+    EntityType.PROJECT_COST_ENTRY.value: "本行新建凭证",
+}
+
 
 def _strict_amount(value, field: str, field_label: str) -> Decimal:
     """台账金额是真相源列；缺值一律拒绝，不用 0 或别的字段顶替（G-40）。"""
@@ -130,16 +137,30 @@ def _advance_nos(db: Session, account_id: int, entries) -> dict[int, str]:
     return {row.id: row.advance_no for row in rows}
 
 
-def _voucher_dates(db: Session, entries) -> dict[int, str]:
-    """归集行凭证日期（业务发生月，跨期台账靠它排序展示）。"""
+def _vouchers(db: Session, entries) -> dict[int, AccountMove]:
+    """归集行引用的凭证对象：日期给跨期台账排序用，来源类型用来分辨「沿用」与「新建」。"""
     voucher_ids = {entry.voucher_ref for entry in entries if entry.voucher_ref}
     if not voucher_ids:
         return {}
-    rows = db.query(AccountMove).filter(AccountMove.id.in_(voucher_ids)).all()
-    return {row.id: row.date_l1.isoformat() if row.date_l1 else None for row in rows}
+    return {row.id: row for row in db.query(AccountMove).filter(
+        AccountMove.id.in_(voucher_ids)).all()}
 
 
-def _entry_row(entry, project, transfer_map, advance_nos, voucher_dates) -> dict:
+def _voucher_label(entry, voucher) -> str:
+    """这张归集行的成本凭证出自谁——沿用别的单据，还是本行自己新建（#252 验收 5）。
+
+    判据读凭证自己的来源，不读归集行的 source_type：通用通道伪装的垫付引用正是
+    「source_type 说垫付、凭证却是本行新建」，只看前者在界面上就同形、防不住。
+    """
+    if entry.voucher_ref is None:
+        return "未挂凭证"
+    if voucher is None:
+        return f"凭证 #{entry.voucher_ref} 查不到"
+    origin = _VOUCHER_ORIGIN_LABELS.get(voucher.source_type, "凭证来源未登记")
+    return f"{origin} #{voucher.id}"
+
+
+def _entry_row(entry, project, transfer_map, advance_nos, vouchers) -> dict:
     ref = SourceRef.of(entry.source_type, entry.source_id)
     advance_no = advance_nos.get(ref.source_id) if ref and ref.matches(
         EntityType.PERSONAL_ADVANCE) else None
@@ -147,6 +168,7 @@ def _entry_row(entry, project, transfer_map, advance_nos, voucher_dates) -> dict
     if ref is not None:
         label = _SOURCE_LABELS.get(ref.source_type, ref.source_type)
         source_label = f"{label} {advance_no}" if advance_no else f"{label} #{ref.source_id}"
+    voucher = vouchers.get(entry.voucher_ref) if entry.voucher_ref else None
     transfer_id = transfer_map.get(entry.id)
     return {
         "id": entry.id,
@@ -158,7 +180,8 @@ def _entry_row(entry, project, transfer_map, advance_nos, voucher_dates) -> dict
         "source_label": source_label,
         "advance_no": advance_no,
         "voucher_ref": entry.voucher_ref,
-        "voucher_date": voucher_dates.get(entry.voucher_ref) if entry.voucher_ref else None,
+        "voucher_date": voucher.date_l1.isoformat() if voucher and voucher.date_l1 else None,
+        "voucher_label": _voucher_label(entry, voucher),
         "notes": entry.notes or "",
     }
 
@@ -248,8 +271,8 @@ def list_project_cost_entries(
         entries = [e for e in entries if (e.id in transfer_map) == transferred]
 
     advance_nos = _advance_nos(db, account_id, entries)
-    voucher_dates = _voucher_dates(db, entries)
-    rows = [_entry_row(entry, project, transfer_map, advance_nos, voucher_dates)
+    vouchers = _vouchers(db, entries)
+    rows = [_entry_row(entry, project, transfer_map, advance_nos, vouchers)
             for entry in entries]
     collected, transferred_total, unclosed = _project_amounts(db, account_id, project)
     return {

@@ -7,15 +7,21 @@
 - 个人垫付归集行引用已存在的垫付凭证，不重复过账，台账能一眼看到对应哪张垫付单。
 """
 import uuid
-from datetime import datetime
+from datetime import date, datetime
 from decimal import Decimal
+
+import pytest
 
 import models
 from account_codes import OTHER_PAYABLES, PRODUCTION_COST
-from enums import ProjectCostEntryType
+from commands.base import dispatch
+from commands.project_commands import CreateProjectCostEntry
+from enums import ProjectCostChannel, ProjectCostEntryType
+from errors import BusinessError, ErrorCode
 from models import PersonalAdvance, ProjectCostEntry
 from models_finance import AccountMove, AccountMoveLine, Ledger, LedgerAccount
 from operation_result import EntityType
+from schemas.project import ProjectCostEntryCreate
 from utils import _d
 
 HEADERS = {"X-Account-ID": "1", "X-Operator": "user"}
@@ -381,6 +387,148 @@ class TestPersonalAdvanceCollection:
         assert '个人垫付单' in error['message'], error
         assert db.query(AccountMove).count() == vouchers_after_first
 
+    def test_generic_channel_cannot_reference_an_advance(self, db, client):
+        """#252：通用通道（channel + source_type=personal_advance）不得引用垫付单。
+
+        垫付单创建时自己已过 借 4001/贷 2241；通用通道不跑垫付四道校验，会再自过
+        一遍 借 4001 —— 同一笔支出在生产成本里计两遍，而且这行看起来就是合法垫付引用
+        （find_advance_collections 按 source_type 查），连「被归集垫付单禁直接冲红」也被骗过。
+        """
+        project = _project(client, f'垫付双计复现-{uuid.uuid4().hex[:6]}')
+        cost_before = _account_balance(db, 1, PRODUCTION_COST)
+        advance = _advance(client, '5387.00', '2026-06-13')
+        db.expire_all()
+        vouchers_after_advance = db.query(AccountMove).count()
+        # 正对照：垫付线自己过一遍 4001（一次是应当的）
+        assert _account_balance(db, 1, PRODUCTION_COST) == cost_before + Decimal('5387.00')
+
+        response = client.post('/api/projects/cost-entries', json={
+            'project_id': project,
+            'entry_type': ProjectCostEntryType.OUTSOURCE_SERVICES,
+            'amount': '5387.00',
+            'entry_date': '2026-06-13',
+            'channel': 'payable',
+            'source_type': EntityType.PERSONAL_ADVANCE.value,
+            'source_id': advance['id'],
+        }, headers=HEADERS)
+
+        db.expire_all()
+        extra_cost = _account_balance(db, 1, PRODUCTION_COST) - cost_before
+        assert response.status_code == 422, (
+            f"通用通道应拒绝垫付来源；实测 {response.status_code}，"
+            f"4001 借方累计多出 {extra_cost}（垫付单自己已挂 5387.00）——同一笔支出计了两遍")
+        error = _error(response)
+        assert error['code'] == 'PROJECT_COST_SOURCE_HAS_DEDICATED_ENTRY', error
+        assert 'personal_advance_id' in error['message'], error
+        assert db.query(AccountMove).count() == vouchers_after_advance, '被拒不得新建凭证'
+        assert db.query(ProjectCostEntry).filter_by(project_id=project).count() == 0
+
+    def test_control_without_the_gate_double_posts(self, db, client, monkeypatch):
+        """正对照：两道闸门（schema 与命令层）共用 enums 那张表——两处一起摘空才等于
+        没有闸门，实测 4001 出现两遍，证明这道拦截承重（只摘一处仍应被另一处挡住）。"""
+        import commands.project_commands as project_commands
+        import schemas.project as project_schema
+        monkeypatch.setattr(project_schema, "PROJECT_COST_SELF_POSTED_SOURCES", {})
+        monkeypatch.setattr(project_commands, "PROJECT_COST_SELF_POSTED_SOURCES", {})
+
+        project = _project(client, f'摘掉拦截对照-{uuid.uuid4().hex[:6]}')
+        cost_before = _account_balance(db, 1, PRODUCTION_COST)
+        advance = _advance(client, '2500.00', '2026-06-14')
+        db.expire_all()
+        vouchers_after_advance = db.query(AccountMove).count()
+
+        response = client.post('/api/projects/cost-entries', json={
+            'project_id': project,
+            'entry_type': ProjectCostEntryType.OUTSOURCE_SERVICES,
+            'amount': '2500.00', 'entry_date': '2026-06-14', 'channel': 'payable',
+            'source_type': EntityType.PERSONAL_ADVANCE.value, 'source_id': advance['id'],
+        }, headers=HEADERS)
+
+        db.expire_all()
+        assert response.status_code == 200, response.text
+        assert _account_balance(db, 1, PRODUCTION_COST) == cost_before + Decimal('5000.00'), \
+            '没有拦截时 4001 应出现两遍（垫付 2500 + 归集行自过 2500）'
+        assert db.query(AccountMove).count() > vouchers_after_advance
+
+    def test_command_layer_gate_blocks_direct_constructed_command(self, db, client):
+        """#252 闸门位置：绕过 schema 直接构命令对象（model_construct 不跑校验器），
+        命令层必须在 post_journal 之前拒掉——4001 不翻倍、不落归集行、不新建凭证。"""
+        project = _project(client, f'直构绕过-{uuid.uuid4().hex[:6]}')
+        advance = _advance(client, '900.00', '2026-06-19')
+        db.expire_all()
+        cost_before = _account_balance(db, 1, PRODUCTION_COST)
+        vouchers_before = db.query(AccountMove).count()
+
+        data = ProjectCostEntryCreate.model_construct(
+            project_id=project,
+            entry_type=ProjectCostEntryType.OUTSOURCE_SERVICES,
+            amount=Decimal('900.00'),
+            entry_date=date(2026, 6, 19),
+            channel=ProjectCostChannel.PAYABLE,
+            source_type=EntityType.PERSONAL_ADVANCE.value,
+            source_id=advance['id'],
+        )
+        assert data.personal_advance_id is None, '直构形态：只有通用 source_type，没有专用入参'
+
+        with pytest.raises(BusinessError) as failure:
+            dispatch(CreateProjectCostEntry(account_id=1, data=data), db)
+        error = failure.value
+        assert error.code is ErrorCode.PROJECT_COST_SOURCE_HAS_DEDICATED_ENTRY
+        assert 'personal_advance_id' in error.data['entry_hint'], error.data
+        db.rollback()
+        db.expire_all()
+
+        assert _account_balance(db, 1, PRODUCTION_COST) == cost_before, \
+            '命令层拒了就不能再过一遍 4001（cost_before 已是垫付单自己那一次的余额）'
+        assert db.query(AccountMove).count() == vouchers_before, '拒绝不得新建凭证'
+        assert db.query(ProjectCostEntry).filter_by(project_id=project).count() == 0
+
+    def test_generic_channel_cannot_reference_a_project_issue(self, db, client, monkeypatch):
+        """同类值逐条结论：领用出库也自己过过 借 4001，通用通道同样必须拒（走 issues 入口）。
+
+        先证明这一条在修复前也真能双计（摘掉拦截），再证明拦截生效、正常领用入口不受影响。
+        """
+        product = _seed_product_with_stock(db, quantity=6)
+        name = f'领用双计复现-{uuid.uuid4().hex[:6]}'
+        payload = {'entry_type': ProjectCostEntryType.OUTSOURCE_SERVICES,
+                   'amount': '60.00', 'entry_date': '2026-06-15', 'channel': 'payable',
+                   'source_type': EntityType.PROJECT_ISSUE.value, 'source_id': 1}
+
+        # 摘掉拦截（两道一起摘）：通用通道把同一批硬件成本再过一遍 4001（修复前的真实形态）
+        import commands.project_commands as project_commands
+        import schemas.project as project_schema
+        monkeypatch.setattr(project_schema, "PROJECT_COST_SELF_POSTED_SOURCES", {})
+        monkeypatch.setattr(project_commands, "PROJECT_COST_SELF_POSTED_SOURCES", {})
+        loose_project = _project(client, f'{name}-无拦截')
+        cost_before = _account_balance(db, 1, PRODUCTION_COST)
+        loose = client.post('/api/projects/cost-entries',
+                            json={**payload, 'project_id': loose_project}, headers=HEADERS)
+        assert loose.status_code == 200, loose.text
+        db.expire_all()
+        assert _account_balance(db, 1, PRODUCTION_COST) == cost_before + Decimal('60.00')
+        monkeypatch.undo()
+
+        # 拦截在位：拒，并给出正确入口
+        project = _project(client, name)
+        cost_before = _account_balance(db, 1, PRODUCTION_COST)
+        response = client.post('/api/projects/cost-entries',
+                               json={**payload, 'project_id': project}, headers=HEADERS)
+        assert response.status_code == 422, response.text
+        error = _error(response)
+        assert error['code'] == 'PROJECT_COST_SOURCE_HAS_DEDICATED_ENTRY', error
+        assert '/api/projects/issues' in error['message'], error
+        db.expire_all()
+        assert _account_balance(db, 1, PRODUCTION_COST) == cost_before
+        assert db.query(ProjectCostEntry).filter_by(project_id=project).count() == 0
+
+        # 正对照：真正的领用入口照常过账，一次 借 4001
+        issue = client.post('/api/projects/issues', json={
+            'project_id': project, 'product_id': product.id, 'quantity': 2,
+            'issue_date': '2026-06-15'}, headers=HEADERS)
+        assert issue.status_code == 200, issue.text
+        db.expire_all()
+        assert _account_balance(db, 1, PRODUCTION_COST) == cost_before + Decimal('20.00')
+
     def test_wrong_debit_account_is_refused(self, db, client):
         """借方不是 4001 的垫付单不能被归集行引用。"""
         project = _project(client, f'错科目垫付-{uuid.uuid4().hex[:6]}')
@@ -428,6 +576,34 @@ class TestPersonalAdvanceCollection:
 
         entries = db.query(ProjectCostEntry).filter_by(project_id=project).count()
         assert entries == 0
+
+    def test_ledger_labels_reused_voucher_apart_from_new_one(self, db, client):
+        """#252 验收 5：同一张台账里，沿用垫付单凭证与本行新建凭证必须在文案上分开。
+
+        判据读凭证自己的来源，不读归集行的 source_type——修复前落库的伪装行
+        （source_type 写垫付、凭证却是本新建）也会被标成「本行新建凭证」，同形才没法防。
+        """
+        project = _project(client, f'凭证同形-{uuid.uuid4().hex[:6]}')
+        advance = _advance(client, '700.00', '2026-06-15')
+        reused = client.post('/api/projects/cost-entries', json={
+            'project_id': project, 'entry_type': ProjectCostEntryType.OUTSOURCE_SERVICES,
+            'personal_advance_id': advance['id'], 'entry_date': '2026-06-15'}, headers=HEADERS)
+        assert reused.status_code == 200, reused.text
+        own_id = _outsource(client, project, '300.00', '2026-06-16')
+
+        rows = {row['id']: row for row in client.get(
+            f'/api/projects/{project}/cost-entries', headers=HEADERS).json()['items']}
+        reused_row = rows[reused.json()['entity_id']]
+        own_row = rows[own_id]
+        assert reused_row['voucher_label'] == f"沿用个人垫付单凭证 #{reused_row['voucher_ref']}"
+        assert own_row['voucher_label'] == f"本行新建凭证 #{own_row['voucher_ref']}"
+        assert reused_row['voucher_ref'] != own_row['voucher_ref']
+
+        db.expire_all()
+        advance_voucher = db.query(AccountMove).filter_by(
+            source_type=EntityType.PERSONAL_ADVANCE.value, source_id=advance['id'],
+            is_reversal=False).one()
+        assert reused_row['voucher_ref'] == advance_voucher.id
 
     def test_missing_channel_on_normal_path_asks_for_channel(self, client):
         """回归：没引用垫付单又漏了通道 → 仍是 PROJECT_COST_CHANNEL_INVALID 并给合法值清单。"""
