@@ -533,6 +533,34 @@ class TestPersonalAdvanceCollection:
         entries = db.query(ProjectCostEntry).filter_by(project_id=project).count()
         assert entries == 0
 
+    def test_ledger_labels_reused_voucher_apart_from_new_one(self, db, client):
+        """#252 验收 5：同一张台账里，沿用垫付单凭证与本行新建凭证必须在文案上分开。
+
+        判据读凭证自己的来源，不读归集行的 source_type——修复前落库的伪装行
+        （source_type 写垫付、凭证却是本新建）也会被标成「本行新建凭证」，同形才没法防。
+        """
+        project = _project(client, f'凭证同形-{uuid.uuid4().hex[:6]}')
+        advance = _advance(client, '700.00', '2026-06-15')
+        reused = client.post('/api/projects/cost-entries', json={
+            'project_id': project, 'entry_type': ProjectCostEntryType.OUTSOURCE_SERVICES,
+            'personal_advance_id': advance['id'], 'entry_date': '2026-06-15'}, headers=HEADERS)
+        assert reused.status_code == 200, reused.text
+        own_id = _outsource(client, project, '300.00', '2026-06-16')
+
+        rows = {row['id']: row for row in client.get(
+            f'/api/projects/{project}/cost-entries', headers=HEADERS).json()['items']}
+        reused_row = rows[reused.json()['entity_id']]
+        own_row = rows[own_id]
+        assert reused_row['voucher_label'] == f"沿用个人垫付单凭证 #{reused_row['voucher_ref']}"
+        assert own_row['voucher_label'] == f"本行新建凭证 #{own_row['voucher_ref']}"
+        assert reused_row['voucher_ref'] != own_row['voucher_ref']
+
+        db.expire_all()
+        advance_voucher = db.query(AccountMove).filter_by(
+            source_type=EntityType.PERSONAL_ADVANCE.value, source_id=advance['id'],
+            is_reversal=False).one()
+        assert reused_row['voucher_ref'] == advance_voucher.id
+
     def test_missing_channel_on_normal_path_asks_for_channel(self, client):
         """回归：没引用垫付单又漏了通道 → 仍是 PROJECT_COST_CHANNEL_INVALID 并给合法值清单。"""
         project = _project(client, f'漏通道-{uuid.uuid4().hex[:6]}')
