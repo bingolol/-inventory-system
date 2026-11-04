@@ -86,6 +86,8 @@ class ErrorCode(str, Enum):
     # 财务 (4xxx)
     BALANCE_ALREADY_EXISTS = "BALANCE_ALREADY_EXISTS"
     BALANCE_SHEET_UNBALANCED = "BALANCE_SHEET_UNBALANCED"
+    OPENING_BALANCE_HAS_POSTED_MOVES = "OPENING_BALANCE_HAS_POSTED_MOVES"
+    OPENING_BALANCE_SHADOW_CONFIRM_REQUIRED = "OPENING_BALANCE_SHADOW_CONFIRM_REQUIRED"
     INCOME_STATEMENT_INVALID = "INCOME_STATEMENT_INVALID"
     TAX_CHECK_PARAMETERS_INVALID = 'TAX_CHECK_PARAMETERS_INVALID'
     PERIOD_CLOSED = 'PERIOD_CLOSED'
@@ -470,6 +472,18 @@ ERROR_REGISTRY: dict[ErrorCode, tuple[int, ActionType, str, str]] = {
         422, ActionType.USER_CONFIRM,
         "资产负债表不平衡: 资产={assets}, 负债+权益={liabilities}",
         "STOP_RETRYING. 资产负债表不平衡，请向用户确认是否强制保存，或检查数据是否有误。"
+    ),
+    ErrorCode.OPENING_BALANCE_HAS_POSTED_MOVES: (
+        409, ActionType.NONE,
+        "期初余额已锁定：账套存在 {move_count} 张已过账凭证，禁止{action}期初余额",
+        "STOP_RETRYING. 期初是全部期间的挂账基准，已有业务凭证时改动会让新旧两套口径叠加。"
+        "更正走 POST /api/opening-balances 新建期初，且必须先取得用户明确确认。"
+    ),
+    ErrorCode.OPENING_BALANCE_SHADOW_CONFIRM_REQUIRED: (
+        409, ActionType.USER_CONFIRM,
+        "新建期初 {date} 会遮蔽原期初 {previous_date}：账套已有 {move_count} 张已过账凭证，"
+        "报表期初按新期初重算、已入账凭证仍按原期初挂账；请用户明确确认后重传 force=True",
+        "STOP_RETRYING. 遮蔽原期初不可自行确认，必须先向用户说明新旧两套口径叠加的影响并取得明确同意。"
     ),
     ErrorCode.INCOME_STATEMENT_INVALID: (
         422, ActionType.USER_CONFIRM,

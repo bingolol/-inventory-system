@@ -42,6 +42,7 @@ class CreateOpeningBalance(Command):
     long_term_borrowings: Any = None        # Decimal (非流动负债)
     paid_in_capital: Any = None             # Decimal
     retained_earnings: Any = None           # Decimal
+    force: bool = False                     # 用户已确认新期初遮蔽原期初
 
 
 @register(CreateOpeningBalance)
@@ -70,6 +71,24 @@ class CreateOpeningBalanceHandler(CommandHandler):
         ).first()
         if existing:
             raise BusinessError(code=ErrorCode.BALANCE_ALREADY_EXISTS, data={"date": cmd.date})
+
+        # 1.5 门禁：账套已有业务凭证时，新期初会遮蔽原期初，必须先取得显式确认
+        from services.opening_balance_lock import posted_business_move_count
+        business_moves = posted_business_move_count(db, cmd.account_id)
+        shadowed_ob = db.query(models.OpeningBalance).filter(
+            models.OpeningBalance.account_id == cmd.account_id,
+            models.OpeningBalance.is_reversed == False,
+        ).order_by(models.OpeningBalance.date_l1.desc()).first() if business_moves else None
+        if business_moves and not cmd.force:
+            raise BusinessError(
+                code=ErrorCode.OPENING_BALANCE_SHADOW_CONFIRM_REQUIRED,
+                data={
+                    "date": cmd.date,
+                    "previous_date": shadowed_ob.date_l1.isoformat() if shadowed_ob else "无",
+                    "move_count": business_moves,
+                    "require_confirm": True,
+                },
+            )
 
         # 2. 校验：资产 = 负债 + 权益（含非流动资产/负债）
         total_assets = (to_decimal(cmd.cash_balance) + to_decimal(cmd.bank_balance)
@@ -148,8 +167,14 @@ class CreateOpeningBalanceHandler(CommandHandler):
                 )
 
         # 5. 日志
+        summary = f"创建期初余额: {cmd.date}"
+        if shadowed_ob is not None:
+            summary += (f"（确认遮蔽原期初 #{shadowed_ob.id} {shadowed_ob.date_l1}，"
+                        f"银行期初 {shadowed_ob.bank_balance_l1} → {opening_balance.bank_balance_l1}，"
+                        f"现金期初 {shadowed_ob.cash_balance_l1} → {opening_balance.cash_balance_l1}，"
+                        f"账套 {business_moves} 张已过账业务凭证仍按原期初挂账）")
         log_op(db, cmd.account_id, "create", EntityType.OPENING_BALANCE.value, opening_balance.id,
-             f"创建期初余额: {cmd.date}", operator=cmd.operator)
+             summary, operator=cmd.operator)
         db.flush()
         return opening_balance
 
@@ -203,6 +228,10 @@ class UpdateOpeningBalanceHandler(CommandHandler):
         ).first()
         if not old_ob:
             raise BusinessError(code=ErrorCode.ORDER_NOT_FOUND, data={"order_type": "期初余额", "order_id": cmd.opening_balance_id})
+
+        # 1.5 门禁：账套已有业务凭证时禁止重算期初
+        from services.opening_balance_lock import assert_no_posted_business
+        assert_no_posted_business(db, cmd.account_id, "修改")
 
         # 2. 用旧值兜底，组装新值
         def _new(old_val, cmd_val):
@@ -320,6 +349,10 @@ class DeleteOpeningBalanceHandler(CommandHandler):
         ).first()
         if not ob:
             return False
+
+        # 0.5 门禁：账套已有业务凭证时禁止删除期初
+        from services.opening_balance_lock import assert_no_posted_business
+        assert_no_posted_business(db, cmd.account_id, "删除")
 
         # 1. 冲红原凭证
         from finance_integration import reverse_journal

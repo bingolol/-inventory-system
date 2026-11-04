@@ -37,7 +37,8 @@ class OpeningBalanceBase(BaseModel):
 
 
 class OpeningBalanceCreate(OpeningBalanceBase):
-    pass
+    # 账套已有业务凭证时，新建期初会遮蔽原期初，必须显式确认后才落库
+    force: bool = False
 
 
 class OpeningBalanceUpdate(BaseModel):

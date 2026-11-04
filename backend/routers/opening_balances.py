@@ -72,6 +72,7 @@ def create_opening_balance(data: schemas.OpeningBalanceCreate, account_id: int =
             long_term_borrowings=data.long_term_borrowings,
             paid_in_capital=data.paid_in_capital,
             retained_earnings=data.retained_earnings,
+            force=data.force,
         )
         opening_balance = dispatch_safe(cmd, db, "创建期初余额失败，请检查输入数据")
     db.refresh(opening_balance)
@@ -116,21 +117,7 @@ def get_opening_balance(opening_balance_id: int, account_id: int = Depends(get_a
 
 @router.put("/{opening_balance_id}")
 def update_opening_balance(opening_balance_id: int, data: schemas.OpeningBalanceUpdate, account_id: int = Depends(get_account_id), operator: str = Depends(get_operator), db: Session = Depends(get_db)):
-    """更新期初余额（存在业务数据时禁止修改）"""
-    # 检查是否存在业务数据
-    from models import PurchaseOrder, SaleOrder, Expense
-    has_business_data = (
-        db.query(PurchaseOrder).filter(PurchaseOrder.account_id == account_id).first() is not None or
-        db.query(SaleOrder).filter(SaleOrder.account_id == account_id).first() is not None or
-        db.query(Expense).filter(Expense.account_id == account_id).first() is not None
-    )
-    if has_business_data:
-        raise BusinessError(
-            code=ErrorCode.VALIDATION_ERROR,
-            data={"details": "已存在业务数据（采购单/销售单/费用），禁止修改期初余额"},
-            ai_instruction="STOP_RETRYING. 期初余额已被锁定，存在业务数据后禁止修改。如需修改，请先清除所有业务数据。"
-        )
-
+    """更新期初余额（业务数据门禁在命令层，见 services/opening_balance_lock.py）"""
     with unit_of_work(db):
         cmd = UpdateOpeningBalance(
             account_id=account_id,
@@ -158,21 +145,7 @@ def update_opening_balance(opening_balance_id: int, data: schemas.OpeningBalance
 
 @router.delete("/{opening_balance_id}")
 def delete_opening_balance(opening_balance_id: int, account_id: int = Depends(get_account_id), operator: str = Depends(get_operator), db: Session = Depends(get_db)):
-    """删除期初余额（存在业务数据时禁止删除）"""
-    # 检查是否存在业务数据
-    from models import PurchaseOrder, SaleOrder, Expense
-    has_business_data = (
-        db.query(PurchaseOrder).filter(PurchaseOrder.account_id == account_id).first() is not None or
-        db.query(SaleOrder).filter(SaleOrder.account_id == account_id).first() is not None or
-        db.query(Expense).filter(Expense.account_id == account_id).first() is not None
-    )
-    if has_business_data:
-        raise BusinessError(
-            code=ErrorCode.VALIDATION_ERROR,
-            data={"details": "已存在业务数据（采购单/销售单/费用），禁止删除期初余额"},
-            ai_instruction="STOP_RETRYING. 期初余额已被锁定，存在业务数据后禁止删除。如需删除，请先清除所有业务数据。"
-        )
-
+    """删除期初余额（业务数据门禁在命令层，见 services/opening_balance_lock.py）"""
     with unit_of_work(db):
         if not crud.delete_opening_balance(db, account_id, opening_balance_id, operator=operator):
             raise BusinessError(code=ErrorCode.ORDER_NOT_FOUND, data={"order_type": "期初余额", "order_id": opening_balance_id})
