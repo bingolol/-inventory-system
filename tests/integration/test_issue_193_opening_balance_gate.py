@@ -1,8 +1,9 @@
 """#193 期初余额写入门禁
 
-判据：账套存在已过账业务凭证（期初凭证自身除外）即视为「已有人按这套期初挂账」。
-- POST 新建期初是唯一的更正通道，遮蔽原期初必须先显式确认（force=True）；
-- PUT/DELETE 由 readonly 中间件无条件 403，命令层另有一道拒绝门禁兜住直接 dispatch。
+两档独立判定，都要显式确认（force=True）才落库：
+档1 遮蔽——已有未冲红期初且新期初日期不早于它，与有没有业务凭证无关；
+档2 补建——没有原期初但账套已有已过账业务凭证，期初晚于业务会重复计入。
+PUT/DELETE 由 readonly 中间件无条件 403，命令层另有一道拒绝门禁兜住直接 dispatch。
 """
 import pytest
 from commands.base import dispatch
@@ -16,6 +17,8 @@ from tests.helpers import headers
 
 FIRST_OPENING = {"date": "2026-01-01", "bank_balance": "100000", "paid_in_capital": "100000"}
 SECOND_OPENING = {"date": "2026-07-01", "bank_balance": "200000", "paid_in_capital": "200000"}
+SHADOW_CODE = "OPENING_BALANCE_SHADOW_CONFIRM_REQUIRED"
+LATE_CODE = "OPENING_BALANCE_LATE_CONFIRM_REQUIRED"
 
 
 def post_opening(client, body, force=False):
@@ -43,34 +46,60 @@ def openings(db):
     ).all()
 
 
-class TestShadowConfirmation:
-    """已有业务凭证时，新建期初必须显式确认才落库（场景链，类内共享库）。"""
+def error_of(resp):
+    assert resp.status_code == 409, resp.text
+    return resp.json()["error"]
 
-    def test_01_first_opening_created(self, client):
+
+class TestShadowTier:
+    """档1：只建过期初、尚无业务凭证的账套，连建期初同样要确认。"""
+
+    def test_01_first_opening_needs_no_force(self, client, db):
         assert post_opening(client, FIRST_OPENING).status_code == 200
+        assert len(openings(db)) == 1
 
-    def test_02_bank_inflow_posts_business_move(self, client, db):
-        add_bank_inflow(client)
-        from services.opening_balance_lock import posted_business_move_count
-        assert posted_business_move_count(db, 1) == 1
+    def test_02_second_opening_without_force_rejected(self, client, db):
+        error = error_of(post_opening(client, SECOND_OPENING))
 
-    def test_03_unconfirmed_opening_rejected_and_not_persisted(self, client, db):
-        rejected = post_opening(client, SECOND_OPENING)
-        assert rejected.status_code == 409, rejected.text
-        error = rejected.json()["error"]
-        assert error["code"] == "OPENING_BALANCE_SHADOW_CONFIRM_REQUIRED"
-        assert "遮蔽" in error["message"]
+        assert error["code"] == SHADOW_CODE
         assert error["action"] == "user_confirm"
-        assert error["data"]["move_count"] == 1
+        assert "遮蔽原期初" in error["message"]
         assert error["data"]["previous_date"] == "2026-01-01"
+        assert error["data"]["previous_id"] >= 1
+        assert "无" not in error["message"], "文案不得出现『遮蔽原期初 无』这种自相矛盾"
         assert len(openings(db)) == 1, "未确认的期初不得落库"
 
-    def test_04_confirmed_opening_takes_effect(self, client, db):
+    def test_03_confirmed_opening_persists_and_is_audited(self, client, db):
         accepted = post_opening(client, SECOND_OPENING, force=True)
         assert accepted.status_code == 200, accepted.text
         assert len(openings(db)) == 2
 
-    def test_05_confirmed_create_writes_shadow_audit(self, client, db):
+        audit = db.query(OperationLog).filter(
+            OperationLog.account_id == 1,
+            OperationLog.entity_type == "opening_balance",
+            OperationLog.operation == "create",
+        ).order_by(OperationLog.id.desc()).first()
+        assert "遮蔽原期初" in audit.detail
+        assert "100000" in audit.detail and "200000" in audit.detail
+        assert audit.operator, "审计必须记下操作人"
+
+    def test_04_shadow_tier_wins_over_late_tier(self, client, db):
+        """既有原期初又有业务凭证时报档1，且不谎称"无原期初"。"""
+        add_bank_inflow(client)
+
+        error = error_of(post_opening(client, {"date": "2027-01-01", "bank_balance": "300000",
+                                               "paid_in_capital": "300000"}))
+        assert error["code"] == SHADOW_CODE
+        assert error["data"]["previous_date"] == "2026-07-01"
+
+
+class TestShadowAuditRecordsOperator:
+    """命令层带确认落库时，审计里的操作人必须是真实执行人。"""
+
+    def test_forced_create_audits_explicit_operator(self, client, db):
+        post_opening(client, FIRST_OPENING)
+        post_opening(client, SECOND_OPENING, force=True)
+
         dispatch(CreateOpeningBalance(
             account_id=1, operator="bigboss", date="2027-01-01",
             bank_balance=Decimal("300000"), paid_in_capital=Decimal("300000"),
@@ -84,17 +113,39 @@ class TestShadowConfirmation:
         ).order_by(OperationLog.id.desc()).first()
         assert audit is not None, "带确认落库必须留下审计"
         assert "遮蔽原期初" in audit.detail
-        assert "200000" in audit.detail and "300000" in audit.detail
-        assert "已过账业务凭证" in audit.detail
 
 
-class TestCleanLedgerNotBlocked:
-    """建账套流程不能被误伤：无业务凭证时新建期初不需要确认。"""
+class TestLateTierRejection:
+    """档2：没有原期初，但账套已有过账业务凭证。"""
 
-    def test_openings_without_business_need_no_force(self, client, db):
-        assert post_opening(client, FIRST_OPENING).status_code == 200
-        assert post_opening(client, SECOND_OPENING).status_code == 200
-        assert len(openings(db)) == 2
+    def test_opening_after_business_without_force_rejected(self, client, db):
+        add_bank_inflow(client)
+
+        error = error_of(post_opening(client, FIRST_OPENING))
+
+        assert error["code"] == LATE_CODE
+        assert "重复计入" in error["message"]
+        assert error["data"]["move_count"] == 1
+        assert "previous_date" not in error["data"], "档2 没有原期初，不得带遮蔽字段"
+        assert len(openings(db)) == 0
+
+
+class TestLateTierConfirmation:
+    """档2 带确认落库：审计只写重复计入影响，不写遮蔽。"""
+
+    def test_opening_after_business_with_force_allowed(self, client, db):
+        add_bank_inflow(client)
+
+        accepted = post_opening(client, FIRST_OPENING, force=True)
+        assert accepted.status_code == 200, accepted.text
+
+        audit = db.query(OperationLog).filter(
+            OperationLog.account_id == 1,
+            OperationLog.entity_type == "opening_balance",
+            OperationLog.operation == "create",
+        ).order_by(OperationLog.id.desc()).first()
+        assert "1 张已过账业务凭证" in audit.detail
+        assert "遮蔽原期初" not in audit.detail
 
 
 class TestCommandLayerGate:

@@ -72,23 +72,16 @@ class CreateOpeningBalanceHandler(CommandHandler):
         if existing:
             raise BusinessError(code=ErrorCode.BALANCE_ALREADY_EXISTS, data={"date": cmd.date})
 
-        # 1.5 门禁：账套已有业务凭证时，新期初会遮蔽原期初，必须先取得显式确认
-        from services.opening_balance_lock import posted_business_move_count
+        # 1.5 门禁分两档，各自独立判定，都要显式确认才落库：
+        # 档1 遮蔽原期初（与有没有业务凭证无关）；档2 无原期初但已有过账业务凭证
+        from services.opening_balance_lock import (
+            opening_balance_shadow_problem, posted_business_move_count, shadowable_opening_balance,
+        )
+        problem = opening_balance_shadow_problem(db, cmd.account_id, ob_date)
+        if problem is not None and not cmd.force:
+            raise BusinessError(code=problem.code, data=problem.data)
+        shadowed_ob = shadowable_opening_balance(db, cmd.account_id, ob_date)
         business_moves = posted_business_move_count(db, cmd.account_id)
-        shadowed_ob = db.query(models.OpeningBalance).filter(
-            models.OpeningBalance.account_id == cmd.account_id,
-            models.OpeningBalance.is_reversed == False,
-        ).order_by(models.OpeningBalance.date_l1.desc()).first() if business_moves else None
-        if business_moves and not cmd.force:
-            raise BusinessError(
-                code=ErrorCode.OPENING_BALANCE_SHADOW_CONFIRM_REQUIRED,
-                data={
-                    "date": cmd.date,
-                    "previous_date": shadowed_ob.date_l1.isoformat() if shadowed_ob else "无",
-                    "move_count": business_moves,
-                    "require_confirm": True,
-                },
-            )
 
         # 2. 校验：资产 = 负债 + 权益（含非流动资产/负债）
         total_assets = (to_decimal(cmd.cash_balance) + to_decimal(cmd.bank_balance)
@@ -166,13 +159,18 @@ class CreateOpeningBalanceHandler(CommandHandler):
                     cmd.account_id, bank_balance_val,
                 )
 
-        # 5. 日志
+        # 5. 日志（带确认的问题要留下审计：前后值、影响范围、操作人）
         summary = f"创建期初余额: {cmd.date}"
-        if shadowed_ob is not None:
-            summary += (f"（确认遮蔽原期初 #{shadowed_ob.id} {shadowed_ob.date_l1}，"
-                        f"银行期初 {shadowed_ob.bank_balance_l1} → {opening_balance.bank_balance_l1}，"
-                        f"现金期初 {shadowed_ob.cash_balance_l1} → {opening_balance.cash_balance_l1}，"
-                        f"账套 {business_moves} 张已过账业务凭证仍按原期初挂账）")
+        if problem is not None:
+            impacts = []
+            if shadowed_ob is not None:
+                impacts.append(
+                    f"遮蔽原期初 #{shadowed_ob.id} {shadowed_ob.date_l1}"
+                    f"（银行期初 {shadowed_ob.bank_balance_l1} → {opening_balance.bank_balance_l1}，"
+                    f"现金期初 {shadowed_ob.cash_balance_l1} → {opening_balance.cash_balance_l1}）")
+            if business_moves:
+                impacts.append(f"账套 {business_moves} 张已过账业务凭证仍按原口径挂账")
+            summary += "（确认" + "；".join(impacts) + "）"
         log_op(db, cmd.account_id, "create", EntityType.OPENING_BALANCE.value, opening_balance.id,
              summary, operator=cmd.operator)
         db.flush()
