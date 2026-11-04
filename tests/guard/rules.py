@@ -2523,6 +2523,110 @@ def _detect_g33_js(rel: str, source: str):
             )
 
 
+# ---------- 前端抄来源类型标签映射（G-43，#237）----------
+# 「这一条记录/这一行数字来自哪张单」的种类取值只有两族：单据族
+# （backend/operation_result.py 的 EntityType）与报表族（backend/enums.py 的
+# ReportSourceKind）。标签也只有一个去处：随 /api/enums 下发。界面再写一份
+# `{account_move: '凭证'}` 就是第二份真相源——枚举加一种来源，前端那份不会跟着长，
+# 新来源在界面显示成空白或旧说法；写一份 `{bank_txn: 'bank_transaction'}` 的改名表
+# 更会把界面认得的旧别名当取值发给后端，直接 422。
+# 判据固定在「配对映射」上：键命中两族成员且值是中文标签或另一个族成员。
+# 单值出现不判——`if (t === 'account_move')` 的分支、`{source_type: 'report_version'}`
+# 这种构造来源引用都是正常使用一个取值，不是抄清单。
+_G43_SOURCE_DOC_HOST = "backend/operation_result.py"
+_G43_SOURCE_DOC_CLASS = "EntityType"
+_G43_SOURCE_REPORT_CLASS = "ReportSourceKind"
+_G43_JS_PAIR = re.compile(
+    r"""(?<![A-Za-z0-9_$])(?P<key>[A-Za-z_$][A-Za-z0-9_$]*)\s*:\s*(?P<q>['"])(?P<val>[^'"]*)(?P=q)""")
+_G43_CJK = re.compile(r"[\u4e00-\u9fff]")
+
+
+@lru_cache(maxsize=None)
+def _source_ref_type_values() -> frozenset[str]:
+    """来源类型成员集 = 单据族 ∪ 报表族，两族都从真相源 AST 派生，不手抄。"""
+    report_family = _enum_truth_sets().get(_G43_SOURCE_REPORT_CLASS)
+    doc_family = _string_enum_classes(_G43_SOURCE_DOC_HOST).get(_G43_SOURCE_DOC_CLASS)
+    missing = [name for name, family in
+               ((_G43_SOURCE_REPORT_CLASS, report_family), (_G43_SOURCE_DOC_CLASS, doc_family))
+               if not family]
+    if missing:
+        # 族名被改动时必须炸，不能静默退化成空集（空集 = 判据永不命中 = 假绿）
+        raise RuntimeError(f"来源类型真相源族解析不到 {missing}，G-43 的期望集被破坏")
+    return frozenset(report_family) | frozenset(doc_family.values())
+
+
+@lru_cache(maxsize=None)
+def _source_ref_label_keys() -> frozenset[str]:
+    """唯一标签表实际覆盖的取值集合——判据的键集，不手抄。
+
+    表的位置只有一个真相源，但正随 #212 从 `report_labels.SOURCE_TYPE_LABELS` 迁到
+    `enums.SOURCE_REF_TYPE_LABELS`（两族同一入口）。两处按优先级找，都找不到就炸：
+    判据期望集不会比真相源宽，也不会因搬家而静默失效。
+
+    为什么不用「两族成员全集」当键集：EntityType 的值同时是操作日志的业务对象类型、
+    知识规则的交易场景等词表的用词（#203 第 12 条明确「不是同一概念，不得并表」）。
+    按全集判会把 `{fixed_asset: '固定资产'}` 这类**别的概念**的标签表也报成抄本，
+    那是误拦，不是收窄。只认唯一表已经命名过标签的那些取值。
+    """
+    hosts = (("backend/enums.py", "SOURCE_REF_TYPE_LABELS"),
+             ("backend/services/report_labels.py", "SOURCE_TYPE_LABELS"))
+    for rel, name in hosts:
+        path = Path(__file__).resolve().parents[2] / rel
+        if not path.is_file():
+            continue
+        for node in ast.parse(path.read_text(encoding="utf-8")).body:
+            if (isinstance(node, ast.Assign)
+                    and any(isinstance(t, ast.Name) and t.id == name for t in node.targets)
+                    and isinstance(node.value, ast.Dict)):
+                return frozenset(_source_ref_key_text(key) for key in node.value.keys
+                                 if _source_ref_key_text(key) is not None)
+    raise RuntimeError(
+        "来源类型标签唯一表解析不到（enums.SOURCE_REF_TYPE_LABELS / "
+        "report_labels.SOURCE_TYPE_LABELS 都没有），G-43 的期望集被破坏")
+
+
+def _source_ref_key_text(node: ast.AST) -> str | None:
+    """表键的三种写法都认：字符串字面量、`EntityType.X.value`、`ReportSourceKind.X`。"""
+    if isinstance(node, ast.Constant) and isinstance(node.value, str):
+        return node.value
+    if not isinstance(node, ast.Attribute):
+        return None
+    if node.attr == "value" and isinstance(node.value, ast.Attribute):
+        # EntityType.BANK_ENTRY.value —— 单据族成员引用
+        member = node.value
+        family = _string_enum_classes(_G43_SOURCE_DOC_HOST).get(getattr(member.value, "id", ""))
+        return family.get(member.attr) if family else None
+    # ReportSourceKind.RULE —— 报表族成员本身即字符串值
+    if getattr(node.value, "id", None) == _G43_SOURCE_REPORT_CLASS:
+        return _string_enum_classes("backend/enums.py").get(_G43_SOURCE_REPORT_CLASS, {}).get(node.attr)
+    return None
+
+
+def _detect_g43_js(rel: str, source: str):
+    """前端禁止再写一份「来源类型 → 中文标签」或「旧别名 → 新取值」映射（#237）。"""
+    label_keys = _source_ref_label_keys()
+    family_values = _source_ref_type_values()
+    for lineno, line in enumerate(source.splitlines(), start=1):
+        for match in _G43_JS_PAIR.finditer(line):
+            key, val = match.group("key"), match.group("val")
+            if key not in label_keys:
+                continue
+            if val in family_values:
+                yield Violation(
+                    "G-43", rel, lineno,
+                    f"来源类型改名/恒等映射抄本 {key}: '{val}'，界面不写第二份映射："
+                    f"取值与中文名都随 /api/enums 的 source_ref_types 下发",
+                    reason="source_type_renaming_map",
+                )
+            elif _G43_CJK.search(val):
+                yield Violation(
+                    "G-43", rel, lineno,
+                    f"来源类型标签抄本 {key}: '{val}'，改接 /api/enums 的 "
+                    f"source_ref_types 标签，界面不写第二份映射",
+                    reason="source_type_label_map",
+                )
+
+
 PYTHON_DETECTORS = {
     "G-01": _detect_g01,
     "G-02": _detect_g02,
@@ -2565,6 +2669,7 @@ JS_DETECTORS = {
     "G-21": _detect_g21,
     "G-29": _detect_g29_js,
     "G-33": _detect_g33_js,
+    "G-43": _detect_g43_js,
 }
 
 # ---------- 规则元数据 ----------
@@ -2621,6 +2726,13 @@ RULE_META_ENTRIES: tuple[RuleMeta, ...] = (
         "G-42",
         "层级后缀属性访问存在性：带 _l1~_l4 后缀的属性必须对得上 ORM 映射列"
         "（名字存在性/模型类名限定/同绑定对象钉定三段判据，对照表只用 lineage.mapped_columns()）",
+        "error",
+    ),
+    RuleMeta(
+        "G-43",
+        "前端抄来源类型映射：对象字面量里以来源类型成员（单据族 EntityType ∪ 报表族 "
+        "ReportSourceKind）为键，配中文标签或另一个族成员取值，即第二份标签/改名真相源；"
+        "取值与中文名只随 /api/enums 的 source_ref_types 下发。单值出现不判（#237）",
         "error",
     ),
 )
@@ -2873,7 +2985,7 @@ SCOPED_RULES = {
     "python_attr_columns": ("G-42",),
     "js_e2e": ("G-05", "G-08", "G-20"),
     "js_frontend_tests": ("G-09", "G-21"),
-    "js_src": ("G-18", "G-19", "G-29", "G-33"),
+    "js_src": ("G-18", "G-19", "G-29", "G-33", "G-43"),
 }
 
 

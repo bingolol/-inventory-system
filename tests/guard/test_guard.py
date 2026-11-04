@@ -695,6 +695,37 @@ SAMPLES: dict[str, tuple[list[tuple[str, str]], list[tuple[str, str]]]] = {
             ("backend/demo.py", "qty = p.inventory.quantity_l4\n"),
         ],
     ),
+    "G-43": (
+        [
+            # 前端另写一份「来源类型 → 中文标签」映射（#237 的主形态）
+            ("frontend/src/utils/demo.js",
+             "const labels = {\n  account_move: '凭证', report_version: '报表版本',\n}\n"),
+            # 「旧别名 → 新取值」改名表同样抄本：界面按它发出的取值后端不认，直接 422
+            ("frontend/src/utils/demo.js",
+             "const map = {\n  account_move: 'account_move', rule: 'rule',\n}\n"),
+            # vue 单文件组件里的一个配对也算抄本（枚举加一种，这里不会跟着长）
+            ("frontend/src/views/Demo.vue",
+             "const sourceLabels = { intake_fact: '资料事实' }\n"),
+        ],
+        [
+            # 接 /api/enums 下发的标签：正常用法
+            ("frontend/src/utils/demo.js",
+             "export function sourceRefLabel(sourceType, enums) {\n"
+             "  return enums?.labels?.source_ref_types?.[sourceType] || '来源'\n}\n"),
+            # 单值出现不判：分支判断用的是取值本身，不是抄清单
+            ("frontend/src/views/Demo.vue",
+             "if (trace.source_type === 'account_move') {\n  return showJournal(trace)\n}\n"),
+            # 构造一条来源引用：键是字段名 source_type，值只是一个取值
+            ("frontend/src/utils/demo.js",
+             "const link = { source_type: 'report_version', source_id: String(trace.version_id) }\n"),
+            # 别的概念的词表只是与 EntityType 同名，不是来源类型标签（#203 第 12 条不并表）
+            ("frontend/src/views/Demo.vue",
+             "const TRANSACTION_SCENE_LABELS = {\n  fixed_asset: '固定资产', expense: '费用',\n}\n"),
+            # 键不是表里取值的映射不在射程：唯一表没命名过的号由表自己长大时才纳入
+            ("frontend/src/views/Demo.vue",
+             "const entityLabels = { purchase_order: '采购单', sale_order: '销售单' }\n"),
+        ],
+    ),
     "G-31": (
         [
             # 业务代码散写科目字面量（字典值/字符串前缀判断/常量赋值都是账套编码）
