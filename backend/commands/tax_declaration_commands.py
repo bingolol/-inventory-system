@@ -630,5 +630,6 @@ def _cascade_fix(db: Session, account_id: int, period: str) -> dict:
             result["period_close_rerun"] = True
         except Exception:
             logger.exception("_cascade_fix period_close rerun failed for period=%s", period)
+            raise
 
     return result
