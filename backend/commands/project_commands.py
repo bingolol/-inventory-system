@@ -28,6 +28,7 @@ from enums import (
     PROJECT_COST_CHANNEL_CREDIT_ACCOUNTS,
     PROJECT_COST_CHANNEL_VALUES,
     PROJECT_COST_FORBIDDEN_SOURCE_TYPES,
+    PROJECT_COST_SELF_POSTED_SOURCES,
     LaborEngagement,
     ProjectCostChannel,
     ProjectCostEntryType,
@@ -511,6 +512,16 @@ class CreateProjectCostEntryHandler(CommandHandler):
         if advance is not None:
             source_type = EntityType.PERSONAL_ADVANCE.value
             source_id = advance.id
+
+        # 命令层第二道闸门（#252）：pydantic 校验器只在构造入参模型时触发，直接构命令
+        # 对象就能绕过去，而双计的承重位是下面 `if advance is None: post_journal` 这条
+        # 过账分支——闸门必须落在分支这边。取值只用 enums 那一张表，两处不抄第二份。
+        if advance is None and source_type in PROJECT_COST_SELF_POSTED_SOURCES:
+            raise BusinessError(
+                code=ErrorCode.PROJECT_COST_SOURCE_HAS_DEDICATED_ENTRY,
+                data={"source_type": source_type,
+                      "entry_hint": PROJECT_COST_SELF_POSTED_SOURCES[source_type]},
+            )
 
         if source_type is not None:
             if source_type in PROJECT_COST_FORBIDDEN_SOURCE_TYPES:

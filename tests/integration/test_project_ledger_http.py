@@ -7,15 +7,21 @@
 - 个人垫付归集行引用已存在的垫付凭证，不重复过账，台账能一眼看到对应哪张垫付单。
 """
 import uuid
-from datetime import datetime
+from datetime import date, datetime
 from decimal import Decimal
+
+import pytest
 
 import models
 from account_codes import OTHER_PAYABLES, PRODUCTION_COST
-from enums import ProjectCostEntryType
+from commands.base import dispatch
+from commands.project_commands import CreateProjectCostEntry
+from enums import ProjectCostChannel, ProjectCostEntryType
+from errors import BusinessError, ErrorCode
 from models import PersonalAdvance, ProjectCostEntry
 from models_finance import AccountMove, AccountMoveLine, Ledger, LedgerAccount
 from operation_result import EntityType
+from schemas.project import ProjectCostEntryCreate
 from utils import _d
 
 HEADERS = {"X-Account-ID": "1", "X-Operator": "user"}
@@ -418,9 +424,12 @@ class TestPersonalAdvanceCollection:
         assert db.query(ProjectCostEntry).filter_by(project_id=project).count() == 0
 
     def test_control_without_the_gate_double_posts(self, db, client, monkeypatch):
-        """正对照：把专用入口拦截摘掉，通用通道必然再过一遍 借 4001（证明拦截是承重的）。"""
+        """正对照：两道闸门（schema 与命令层）共用 enums 那张表——两处一起摘空才等于
+        没有闸门，实测 4001 出现两遍，证明这道拦截承重（只摘一处仍应被另一处挡住）。"""
+        import commands.project_commands as project_commands
         import schemas.project as project_schema
         monkeypatch.setattr(project_schema, "PROJECT_COST_SELF_POSTED_SOURCES", {})
+        monkeypatch.setattr(project_commands, "PROJECT_COST_SELF_POSTED_SOURCES", {})
 
         project = _project(client, f'摘掉拦截对照-{uuid.uuid4().hex[:6]}')
         cost_before = _account_balance(db, 1, PRODUCTION_COST)
@@ -441,6 +450,39 @@ class TestPersonalAdvanceCollection:
             '没有拦截时 4001 应出现两遍（垫付 2500 + 归集行自过 2500）'
         assert db.query(AccountMove).count() > vouchers_after_advance
 
+    def test_command_layer_gate_blocks_direct_constructed_command(self, db, client):
+        """#252 闸门位置：绕过 schema 直接构命令对象（model_construct 不跑校验器），
+        命令层必须在 post_journal 之前拒掉——4001 不翻倍、不落归集行、不新建凭证。"""
+        project = _project(client, f'直构绕过-{uuid.uuid4().hex[:6]}')
+        advance = _advance(client, '900.00', '2026-06-19')
+        db.expire_all()
+        cost_before = _account_balance(db, 1, PRODUCTION_COST)
+        vouchers_before = db.query(AccountMove).count()
+
+        data = ProjectCostEntryCreate.model_construct(
+            project_id=project,
+            entry_type=ProjectCostEntryType.OUTSOURCE_SERVICES,
+            amount=Decimal('900.00'),
+            entry_date=date(2026, 6, 19),
+            channel=ProjectCostChannel.PAYABLE,
+            source_type=EntityType.PERSONAL_ADVANCE.value,
+            source_id=advance['id'],
+        )
+        assert data.personal_advance_id is None, '直构形态：只有通用 source_type，没有专用入参'
+
+        with pytest.raises(BusinessError) as failure:
+            dispatch(CreateProjectCostEntry(account_id=1, data=data), db)
+        error = failure.value
+        assert error.code is ErrorCode.PROJECT_COST_SOURCE_HAS_DEDICATED_ENTRY
+        assert 'personal_advance_id' in error.data['entry_hint'], error.data
+        db.rollback()
+        db.expire_all()
+
+        assert _account_balance(db, 1, PRODUCTION_COST) == cost_before, \
+            '命令层拒了就不能再过一遍 4001（cost_before 已是垫付单自己那一次的余额）'
+        assert db.query(AccountMove).count() == vouchers_before, '拒绝不得新建凭证'
+        assert db.query(ProjectCostEntry).filter_by(project_id=project).count() == 0
+
     def test_generic_channel_cannot_reference_a_project_issue(self, db, client, monkeypatch):
         """同类值逐条结论：领用出库也自己过过 借 4001，通用通道同样必须拒（走 issues 入口）。
 
@@ -452,9 +494,11 @@ class TestPersonalAdvanceCollection:
                    'amount': '60.00', 'entry_date': '2026-06-15', 'channel': 'payable',
                    'source_type': EntityType.PROJECT_ISSUE.value, 'source_id': 1}
 
-        # 摘掉拦截：通用通道把同一批硬件成本再过一遍 4001（修复前的真实形态）
+        # 摘掉拦截（两道一起摘）：通用通道把同一批硬件成本再过一遍 4001（修复前的真实形态）
+        import commands.project_commands as project_commands
         import schemas.project as project_schema
         monkeypatch.setattr(project_schema, "PROJECT_COST_SELF_POSTED_SOURCES", {})
+        monkeypatch.setattr(project_commands, "PROJECT_COST_SELF_POSTED_SOURCES", {})
         loose_project = _project(client, f'{name}-无拦截')
         cost_before = _account_balance(db, 1, PRODUCTION_COST)
         loose = client.post('/api/projects/cost-entries',
