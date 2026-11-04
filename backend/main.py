@@ -777,6 +777,14 @@ frontend_dist = workspace.get_frontend_dist_dir()
 if os.path.exists(frontend_dist):
     mount_frontend(app, frontend_dist)
 
+# uvicorn 默认只保 5 秒 keep-alive：空闲超过 5 秒后服务端单方面关掉那条池化连接，
+# 客户端下一次请求仍写在这条已被关的 socket 上，拿到的就是 `socket hang up`
+# （#236）。桌面版前端 fetch 与 e2e 的 page.request 都按连接池复用，而「一段纯 UI
+# 操作后再取数」正常就超过 5 秒，所以这不是慢机器才有的偶发。75 秒大于任何一段
+# UI 空闲，也低于常见代理/负载均衡的回收档。取值口径由
+# tests/unit/test_server_keep_alive.py 在所有启动入口之间双向钉住。
+KEEP_ALIVE_TIMEOUT_SECONDS = 75
+
 if __name__ == "__main__":
     # ── 单实例保护：探测端口，已占用则提示退出 ──
     from single_instance import check as check_port
@@ -794,5 +802,6 @@ if __name__ == "__main__":
         host="0.0.0.0",
         port=8000,
         reload=is_dev,
-        reload_dirs=["."] if is_dev else None
+        reload_dirs=["."] if is_dev else None,
+        timeout_keep_alive=KEEP_ALIVE_TIMEOUT_SECONDS,
     )

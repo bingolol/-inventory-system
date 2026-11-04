@@ -17,6 +17,13 @@ sys.path.insert(0, str(ROOT))
 from test_support.runtime import OwnedTestWorkspace
 from backend.instance_identity import build_identity, require_matching_identity
 
+# 与 backend/main.py 的 KEEP_ALIVE_TIMEOUT_SECONDS 同一口径（本脚本不起 ASGI app，
+# 不便 import 那个模块，所以同名再声明一次）。两处取值不得漂，由
+# tests/unit/test_server_keep_alive.py 扫全部启动入口双向钉住。
+# 不设这项时 uvicorn 落默认 5 秒，spec 里一段 UI 操作把池化连接晾过 5 秒，
+# 下一次 page.request 就吃 socket hang up（#236 / #74 条 7 的 CI 偶发根因）。
+KEEP_ALIVE_TIMEOUT_SECONDS = 75
+
 # e2e 模块划分：按业务域分组、按依赖顺序执行，覆盖 frontend/tests/e2e 全部可运行 spec。
 # 逐模块调用 playwright（同一套隔离服务只启动一次），每个模块结束立刻打印结果，
 # 中断只损失未跑模块；传域名（中文或 DOMAIN_ALIASES 里的短名，如 `tax`）可单独跑一个域。
@@ -165,7 +172,11 @@ def main():
         environment['INVENTORY_E2E_MANIFEST'] = str(manifest_file)
         environment['E2E_BACKEND_URL'] = manifest['backend_url']
         backend_log = runtime.root / 'backend-process.log'
-        backend = start_child([sys.executable, '-m', 'uvicorn', 'main:app', '--host', '127.0.0.1', '--port', str(backend_port)], ROOT / 'backend', environment, backend_log)
+        backend = start_child([
+            sys.executable, '-m', 'uvicorn', 'main:app',
+            '--host', '127.0.0.1', '--port', str(backend_port),
+            '--timeout-keep-alive', str(KEEP_ALIVE_TIMEOUT_SECONDS),
+        ], ROOT / 'backend', environment, backend_log)
         processes.append(backend)
         wait_for_identity(backend, manifest['backend_url'], manifest, backend_log)
         headers = {'X-Instance-ID': manifest['identity']['instance_id'], 'X-Operator': 'user'}
