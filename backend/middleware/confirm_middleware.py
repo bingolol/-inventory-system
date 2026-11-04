@@ -227,8 +227,13 @@ confirm_store = ConfirmStore()
 
 # ── 工具函数 ──────────────────────────────────────────
 
-def _should_confirm(method: str, path: str, operator: str) -> bool:
-    """判断请求是否需要确认"""
+def _should_confirm(method: str, path: str, operator: Optional[str]) -> bool:
+    """判断请求是否需要确认。
+
+    只对显式声明为 ai 的调用生效；operator 为 None 表示调用方没声明身份，
+    未登记不是 'user'，也不是 ai，所以不走确认分支——但这类写入到了路由层
+    会被 account_dep.get_operator 拒掉，不会静默改数（#243）。
+    """
     # 只拦截 AI 操作
     if operator != "ai":
         return False
@@ -328,7 +333,9 @@ class ConfirmMiddleware:
         for key, val in headers_raw:
             headers[key.decode("latin-1").lower()] = val.decode("latin-1")
 
-        operator = headers.get("x-operator", "user")
+        # 缺 header 保持未登记（None），不兜底成 'user'：那个值会喂给确认判定，
+        # 猜出来的身份等于让未声明的调用蹭到一个具体操作人（#243）
+        operator = headers.get("x-operator")
 
         # 判断是否需要确认
         if not _should_confirm(method, path, operator):

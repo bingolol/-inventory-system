@@ -1,10 +1,11 @@
 """专项测试：操作日志 operator 字段（user / ai 区分）
 
 验证目标：
-  1. 前端请求（不传 X-Operator） → 操作日志标记为 user
+  1. 前端请求（X-Operator: user） → 操作日志标记为 user
   2. AI 请求（传 X-Operator: ai） → 操作日志标记为 ai
   3. 显式 X-Operator: user → 操作日志标记为 user
   4. router 层、Command 层、EventBus 层都正确传递 operator
+  5. 什么身份都不带的写入 → 403 拒绝，不落一条猜出来的操作人（#243）
 
 测试方法：
   - 用 TestClient 发起 HTTP 请求（覆盖完整 router → CRUD/Command 链路）
@@ -71,7 +72,7 @@ _account = _db.query(Account).first()
 ACCOUNT_ID = _account.id if _account else 1
 _db.close()
 
-# 公共请求头（不带 X-Operator）
+# 公共请求头（调用方自己声明身份；操作人不再有服务端兜底默认，#243）
 HEADERS_BASE = {"X-Account-ID": str(ACCOUNT_ID), "X-Operator": "user"}
 UNIQUE = str(int(time.time()))[-6:]
 
@@ -161,7 +162,7 @@ def _query_last_log_for(client, entity_type, entity_id, expected_operator, detai
 # ═══════════════════════════════════════════════════════════════
 # 测试 1: 传 X-Operator: user → 标记为 user
 # ═══════════════════════════════════════════════════════════════
-class TestDefaultOperatorIsUser:
+class TestUserHeaderWritesUser:
     """显式传 X-Operator: user 时，日志标记为 user（前端场景）"""
 
     def test_create_product_with_user_header(self, client):
@@ -372,17 +373,19 @@ class TestE2EWithOperatorPropagation:
 class TestGetOperatorDependency:
     """直接验证 account_dep.get_operator 依赖函数的行为"""
 
-    def test_get_operator_default_signature(self):
-        """验证 get_operator 的函数签名和默认值"""
+    def test_get_operator_has_no_fallback_identity(self):
+        """X-Operator 没有兜底默认值；两个身份来源都缺时直接拒（#243）。"""
         import inspect
         from account_dep import get_operator
+        from errors import BusinessError
         sig = inspect.signature(get_operator)
-        # 默认值应该是 "user"（对应 FastAPI Header 不存在时的兜底）
-        # 注意：FastAPI Header() 包的默认值是 Header 对象，但其 default 字段是 "user"
         default = sig.parameters["x_operator"].default
-        # default 可能是字符串 "user" 或 Header 对象（有 .default 字段）
+        # FastAPI 把 Header(None) 包成 HeaderInfo，取它承载的 default 才是真默认值
         actual_default = getattr(default, "default", default)
-        assert actual_default == "user", f"get_operator 默认值应为 'user'，实际={actual_default!r}"
+        assert actual_default is None, (
+            f"X-Operator 不许带兜底身份（旧值是 'user'），实际={actual_default!r}")
+        with pytest.raises(BusinessError):
+            get_operator(x_operator=None, authorization="")
 
     def test_get_operator_explicit_ai(self):
         """传 ai → 返回 ai"""
@@ -663,3 +666,58 @@ class TestE2EAISaleLifecycle:
             seconds_ago = (now_local - log.created_at).total_seconds()
             assert 0 <= seconds_ago < 60, \
                 f"id={log.id} 时间偏差 {seconds_ago:.1f}s 异常（应 < 60s）"
+
+
+# ═══════════════════════════════════════════════════════════════
+# 测试 6: 什么身份都不带的写入 → 拒，不猜操作人（#243）
+#
+# 两道关口分工不同，都要钉住：
+#   1) AIGatewayMiddleware 对普通业务写接口先拦（ENDPOINT_NOT_ALLOWED_FOR_AI）；
+#   2) account_dep.get_operator 在路由依赖层拦，覆盖网关豁免的路径
+#      （/api/accounts 在 _SKIP_PREFIXES 里，只有 Bearer 或 X-Operator 才认身份）。
+# ═══════════════════════════════════════════════════════════════
+class TestWriteWithoutIdentityIsRefused:
+    """缺身份头的写入被拒：旧口径在这里兜成 'user'，日志就分不清是谁做的。"""
+
+    def test_ordinary_write_without_identity_leaves_no_row(self):
+        sku = f"OP-NOID-{UNIQUE}"
+        with TestClient(app) as c:
+            c.headers.update({"X-Account-ID": str(ACCOUNT_ID)})
+            resp = c.post("/api/products", json={
+                "name": f"无身份写入测试-{UNIQUE}",
+                "sku": sku,
+                "unit": "个",
+                "purchase_price": 10.00,
+                "sale_price": 20.00,
+                "category": "测试",
+            })
+        assert resp.status_code == 403, f"缺身份的写入应当被拒，实际 {resp.status_code}: {resp.text}"
+
+        db = database.SessionLocal()
+        try:
+            from models import Product
+            assert db.query(Product).filter(Product.sku == sku).first() is None, (
+                "被拒的写入不得留下商品行")
+        finally:
+            db.close()
+
+    def test_gateway_exempt_write_still_needs_an_identity(self):
+        """/api/accounts 走网关豁免，旧代码在这里把缺头兜成 operator='user' 写日志。
+
+        用不存在的 record_id：依赖先于端点体执行，所以拒的原因是身份，不是找不到记录。
+        """
+        with TestClient(app) as c:
+            c.headers.update({"X-Account-ID": str(ACCOUNT_ID)})
+            resp = c.post(f"/api/accounts/{ACCOUNT_ID}/taxpayer-identities/999999/confirm")
+        assert resp.status_code == 403, f"网关豁免路径同样要拒缺身份写入：{resp.status_code} {resp.text}"
+        body = resp.json()
+        assert body["error"]["code"] == "OPERATOR_NOT_IDENTIFIED", body
+        assert "不把它顶替成任何具体身份" in body["error"]["message"], body
+
+    def test_gateway_exempt_write_with_declared_identity_passes_the_gate(self):
+        """正对照：同一请求带上 X-Operator 后不再因身份被拒（剩下的错是业务错）。"""
+        with TestClient(app) as c:
+            c.headers.update({"X-Account-ID": str(ACCOUNT_ID), "X-Operator": "user"})
+            resp = c.post(f"/api/accounts/{ACCOUNT_ID}/taxpayer-identities/999999/confirm")
+        assert resp.status_code != 403 or "OPERATOR_NOT_IDENTIFIED" not in resp.text, (
+            f"带了显式身份仍被当成缺操作人：{resp.status_code} {resp.text}")

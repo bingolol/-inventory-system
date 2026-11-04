@@ -14,7 +14,8 @@ class OperationLogOut(BaseModel):
     entity_type: str
     entity_id: int
     detail: str
-    operator: str = "user"
+    # NULL = 这条日志没有登记操作人；读端不把它折成 'user'，由界面显示「操作人未登记」（#243）
+    operator: Optional[str] = None
     created_at: datetime
 
     model_config = {"from_attributes": True}
