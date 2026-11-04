@@ -43,7 +43,7 @@
 | G-38B | 单据合计代替总账：`Σ(SaleOrder/PurchaseOrder/Expense)` 的 `func.sum`/`sqlfunc.sum`/内置 `sum`；写侧赋值同名字段特判 | 申报口径取数层（reports、crud/finance、services/report_*.py、engine_journal/income_tax/ledger/accounting_engine） | 0（落地时 3 处：balance_sheet.py:79/87/96，已由 #159 烧尽） |
 | G-39 | 季度/期间公式重算：季度序号、季初季末、`YYYY-Qn`/中文季度标签；排除 `utils/period.py` 本体 | backend/**、mcp_server/**（排除 migrations/scripts/ARCHIVE/utils/period.py） | 0（落地时 24 处，已由 #152 烧尽） |
 | G-42 | 层级后缀属性访问存在性：带 `_l1`~`_l4` 后缀的属性必须对得上 ORM 映射列——名字存在性 / 模型类名限定 / 同绑定对象钉定（≥2 条列名证据唯一钉定模型 + 词根须在该模型出现）三段判据，对照表只用 `lineage.mapped_columns()`；推导式内的访问按推导式分组证据 | backend/**、mcp_server/**（排除 migrations/scripts/ARCHIVE） | 0（判据一原始命中 28 处全为 `engine_income_tax.IncomeTaxResult` 测算结果对象字段，按 `rules._G42_RESULT_OBJECT_FIELDS` 逐条登记宿主类型与理由放行；`test_guard_attr_mapped_columns.py` 校验清单不烂） |
-| G-43 | 前端抄来源类型映射：对象字面量以「来源类型标签唯一表」的取值为键，配中文标签（标签抄本）或另一个来源类型成员值（改名/恒等映射抄本，界面按它发出的取值后端不认、直接 422）。期望键集从唯一表本体 AST 派生（`enums.SOURCE_REF_TYPE_LABELS`，未迁时回落 `report_labels.SOURCE_TYPE_LABELS`），不手抄、不比表更宽；单值出现不判 | frontend/src/**（js/ts/jsx/tsx/vue） | 16（全在 `frontend/src/utils/reportFill.js:241-252` 两份映射内，由 #212/主线 B 删除；B 合并后本行为应归 0，届时需复核新增的 4 个单据族键（invoice/opening_balance/personal_advance/product）是否点亮别处，实测会新点亮 3 处，见 #234 评论） |
+| G-43 | 前端抄来源类型映射：对象字面量以**报表族取值**（`enums.ReportSourceKind` 成员，来源概念专用词表）为键，配中文标签（标签抄本）或另一个来源类型成员值（改名/恒等映射抄本，界面按它发出的取值后端不认、直接 422）。键集按报表族成员 AST 派生，不手抄、枚举长大后自动跟。**只用单据族词作键的映射不判**——那些词同时是「交易场景」「操作日志业务对象列」等别词表的用词（#203/#211 两族不并表），按它们判就是误拦；单值出现同样不判 | frontend/src/**（js/ts/jsx/tsx/vue） | 0（改判据前后各测：认「唯一标签表全部键」时 16→3 处，其中 3 处是单据族词撞出来的误拦；改认报表族后 0 处。正对照用 B 删掉的原 `reportFill.js` 复跑，仍抓出 14 处，未因收窄变成假阴性） |
 
 ## #149 作用域扩展（2026-11-02）
 

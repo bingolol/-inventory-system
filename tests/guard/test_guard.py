@@ -737,6 +737,18 @@ SAMPLES: dict[str, tuple[list[tuple[str, str]], list[tuple[str, str]]]] = {
             # vue 单文件组件里的一个配对也算抄本（枚举加一种，这里不会跟着长）
             ("frontend/src/views/Demo.vue",
              "const sourceLabels = { intake_fact: '资料事实' }\n"),
+            # B 删掉的真实形态：报表族与单据族词混在一张标签表里（reportFill.js:248-252）。
+            # 收窄后仍要抓得住——判据认报表族那一段，不因为掺了单据族词就放过
+            ("frontend/src/utils/reportFill.js",
+             "const TRACE_SOURCE_TYPE_LABELS = {\n"
+             "  account_move: '凭证', business_fact: '业务事实', bank_transaction: '银行流水',\n"
+             "  report_version: '报表版本', intake_fact: '资料事实', personal_advance: '个人垫付',\n"
+             "  rule: '规则',\n}\n"),
+            # 真实改名表形态（reportFill.js:241-245）：报表族键配另一个来源类型取值
+            ("frontend/src/utils/reportFill.js",
+             "const TRACE_SOURCE_TYPE_MAP = {\n"
+             "  account_move: 'account_move', report_version: 'report_version',\n"
+             "  bank_txn: 'bank_transaction', intake_fact: 'intake_fact',\n}\n"),
         ],
         [
             # 接 /api/enums 下发的标签：正常用法
@@ -749,12 +761,18 @@ SAMPLES: dict[str, tuple[list[tuple[str, str]], list[tuple[str, str]]]] = {
             # 构造一条来源引用：键是字段名 source_type，值只是一个取值
             ("frontend/src/utils/demo.js",
              "const link = { source_type: 'report_version', source_id: String(trace.version_id) }\n"),
-            # 别的概念的词表只是与 EntityType 同名，不是来源类型标签（#203 第 12 条不并表）
-            ("frontend/src/views/Demo.vue",
-             "const TRANSACTION_SCENE_LABELS = {\n  fixed_asset: '固定资产', expense: '费用',\n}\n"),
-            # 键不是表里取值的映射不在射程：唯一表没命名过的号由表自己长大时才纳入
-            ("frontend/src/views/Demo.vue",
-             "const entityLabels = { purchase_order: '采购单', sale_order: '销售单' }\n"),
+            # 真实误拦形状之一：知识规则的「交易场景」词表，personal_advance 只是与
+            # 单据族同名的场景码，不是来源类型（#203/#211 两族不并表）。收窄后必须不报
+            ("frontend/src/views/KnowledgeRules.vue",
+             "const TRANSACTION_SCENE_LABELS = {\n"
+             "  sales: '销售', wage: '工资', fixed_asset: '固定资产',\n"
+             "  expense: '费用', personal_advance: '个人垫付', non_operating: '营业外',\n}\n"),
+            # 真实误拦形状之二：操作日志的「业务对象类型」列，product/invoice 在这里
+            # 是日志对象不是来源。收窄后必须不报
+            ("frontend/src/views/Logs.vue",
+             "const entityLabel = (type) => ({ product: '商品', supplier: '供应商',\n"
+             "  purchase_order: '采购单', sale_order: '销售单', expense: '费用',\n"
+             "  invoice: '发票', personal: '个人流水' }[type] || type)\n"),
         ],
     ),
     "G-31": (
