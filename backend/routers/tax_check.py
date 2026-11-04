@@ -5,8 +5,8 @@ from sqlalchemy.orm import Session
 
 from database import get_db
 from account_dep import get_account_id
-from engine_tax_check import TaxCheckEngine
 from schemas.tax_check import TaxCheckInput, TaxCheckResponse, parse_tax_check_input
+from services.tax_check_reads import execute_tax_check
 
 router = APIRouter()
 
@@ -21,5 +21,5 @@ def tax_check(
     db: Session = Depends(get_db),
 ):
     params = parse_tax_check_input(dict(request.query_params))
-    return TaxCheckEngine(db, account_id).execute(params.period,
+    return execute_tax_check(db, account_id, params.period,
         params.model_dump(exclude={'period'}, exclude_none=True))

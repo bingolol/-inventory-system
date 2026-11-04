@@ -11,9 +11,9 @@ from database import get_db
 from models_finance import (
     LedgerAccount, LedgerAccountBalance, AccountMove, AccountMoveLine,
 )
-from finance_integration import get_existing_ledger_id
-from engine_ledger import LedgerEngine
-from engine_receivable import ReceivableEngine
+from services.finance_reads import (
+    account_balances, existing_ledger_id, partner_balance_aging, trial_balance,
+)
 from account_dep import get_account_id
 from dependencies import Pagination
 from schemas import PaginatedResponse
@@ -103,28 +103,20 @@ def get_account_chart(
     account_id: int = Depends(get_account_id),
 ):
     """获取当前账本的科目表（扁平列表，含实时余额）"""
-    ledger_id = get_existing_ledger_id(db, account_id)
-    if ledger_id is None:
+    rows = account_balances(db, account_id)
+    if rows is None:
         return {"items": []}
-    ledger_engine = LedgerEngine(db)
 
-    accounts = db.query(LedgerAccount).filter(
-        LedgerAccount.ledger_id == ledger_id,
-    ).order_by(LedgerAccount.code).all()
-
-    items = []
-    for acct in accounts:
-        balance = ledger_engine.get_balance(acct.id)
-        items.append(AccountChartItem(
-            id=acct.id,
-            code=acct.code,
-            name=acct.name,
-            account_type=acct.account_type,
-            parent_id=acct.parent_id,
-            is_leaf=acct.is_leaf,
-            is_active=acct.is_active,
-            balance=balance,
-        ))
+    items = [AccountChartItem(
+        id=acct_id,
+        code=code,
+        name=name,
+        account_type=account_type,
+        parent_id=parent_id,
+        is_leaf=is_leaf,
+        is_active=is_active,
+        balance=balance,
+    ) for acct_id, code, name, account_type, parent_id, is_leaf, is_active, balance in rows]
 
     return {"items": items}
 
@@ -140,7 +132,7 @@ def get_journal_moves(
     account_id: int = Depends(get_account_id),
 ):
     """凭证列表（分页，支持日期/类型/状态过滤）"""
-    ledger_id = get_existing_ledger_id(db, account_id)
+    ledger_id = existing_ledger_id(db, account_id)
     if ledger_id is None:
         return PaginatedResponse(total=0, items=[])
 
@@ -175,7 +167,7 @@ def get_journal_move(
     account_id: int = Depends(get_account_id),
 ):
     """凭证详情（含所有分录行 + 科目编码/名称）"""
-    ledger_id = get_existing_ledger_id(db, account_id)
+    ledger_id = existing_ledger_id(db, account_id)
     if ledger_id is None:
         raise BusinessError(
             code=ErrorCode.VALIDATION_ERROR,
@@ -238,11 +230,9 @@ def get_trial_balance(
     account_id: int = Depends(get_account_id),
 ):
     """试算平衡表"""
-    ledger_id = get_existing_ledger_id(db, account_id)
-    if ledger_id is None:
+    result = trial_balance(db, account_id, date)
+    if result is None:
         return TrialBalanceReport()
-    engine = LedgerEngine(db)
-    result = engine.get_trial_balance(ledger_id, date)
 
     return TrialBalanceReport(
         rows=[TrialBalanceRow(**r) for r in result["rows"]],
@@ -261,21 +251,15 @@ def get_partner_receivable(
     account_id: int = Depends(get_account_id),
 ):
     """往来余额 + 账龄分析"""
-    ledger_id = get_existing_ledger_id(db, account_id)
     acct_type = "asset_receivable" if partner_type == "customer" else "liability_payable"
+    ledger_id = existing_ledger_id(db, account_id)
     if ledger_id is None:
         return PartnerBalanceOut(partner_id=partner_id, partner_type=partner_type,
                                  balance=Decimal("0"), account_type=acct_type, aging=None)
-    engine = ReceivableEngine(db)
 
     as_of = as_of_date or date.today().isoformat()
-
-    balance = engine.get_partner_balance(
-        partner_id, partner_type, account_type=acct_type, as_of=as_of,
-    )
-
-    aging = engine.get_aging_report(
-        partner_id, partner_type, as_of_date=as_of, account_type=acct_type,
+    balance, aging = partner_balance_aging(
+        db, account_id, partner_id, partner_type, acct_type, as_of,
     )
 
     return PartnerBalanceOut(

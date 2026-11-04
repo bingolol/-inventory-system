@@ -26,10 +26,12 @@ hook 用 `git rev-parse --show-toplevel` 定位**当前提交所在 worktree** �
 from __future__ import annotations
 
 import argparse
+import os
 import re
 import stat
 import subprocess
 import sys
+from datetime import date
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -51,6 +53,17 @@ MAX_SECRET_SCAN_BYTES = 1_000_000
 # 本接线自身改动也要复跑。
 _TRUTH_SOURCE_SCOPES = (
     "backend/",
+    "scripts/pre_commit_check.py",
+)
+
+# 分层方向判据（import-linter）的配置、基线与接线；backend/ 改动也要复跑
+# （import 图由被改模块决定，任何 backend 源码变化都可能新增/消除违规边）。
+_IMPORT_LINTER_CONFIG = ROOT / ".importlinter"
+_IMPORT_LINTER_BASELINE = ROOT / ".importlinter_baseline.txt"
+_IMPORT_LINTER_SCOPES = (
+    "backend/",
+    ".importlinter",
+    ".importlinter_baseline",
     "scripts/pre_commit_check.py",
 )
 
@@ -293,6 +306,213 @@ def check_truth_source(paths: list[str]) -> tuple[bool, str]:
     return True, f"0 处 ERROR 违规（TS01~TS07 + DSL 交叉 + 正则兜底，相关改动 {len(touched)} 个文件）"
 
 
+def _layer_member_names() -> set[str] | None:
+    """解析 .importlinter 全部 layers 成员名；解析失败返回 None（配置被改坏时由 lint-imports 报）。"""
+    try:
+        text = _IMPORT_LINTER_CONFIG.read_text(encoding="utf-8")
+    except OSError:
+        return None
+    in_layers = False
+    members: set[str] = set()
+    for line in text.splitlines():
+        stripped = line.strip()
+        if stripped.startswith("[") and stripped.endswith("]"):
+            in_layers = False
+            continue
+        if stripped == "layers =":
+            in_layers = True
+            continue
+        if in_layers:
+            if not stripped:
+                in_layers = False
+                continue
+            if stripped.startswith("#") or ("=" in stripped and not any(
+                separator in stripped for separator in (":", "|")
+            )):
+                # 段内其他键值行（如 exhaustive）不是层成员
+                continue
+            # 一行一层；行内用单一分隔符（冒号或管道）连接多个成员
+            sep = ":" if ":" in stripped else "|"
+            members.update(name.strip() for name in stripped.split(sep))
+    return members
+
+
+def check_layer_registration() -> tuple[bool, str]:
+    """新模块必须登记（等效 import-linter exhaustive：无公共父容器时 exhaustive 不可用，
+    由本判据补位）。backend/ 顶层成员（真包与单文件模块）必须出现在 .importlinter 层清单。
+    """
+    if not _IMPORT_LINTER_CONFIG.exists():
+        # 合成测试仓库没有 .importlinter；真实仓库配置被删时由 check_import_linter 红。
+        return True, "无 .importlinter（合成环境），跳过登记判据"
+    members = _layer_member_names()
+    if members is None:
+        return False, "无法解析 .importlinter 的 layers 清单，登记判据失效"
+
+    unregistered: list[str] = []
+    for entry in sorted(BACKEND.iterdir()):
+        if entry.name == "__init__.py":
+            continue
+        if entry.is_dir():
+            if (entry / "__init__.py").exists():
+                if f"backend.{entry.name}" not in members:
+                    unregistered.append(f"backend.{entry.name}/（包）")
+                continue
+            # namespace 目录：含 .py 才参与 import 图，按顶级名登记
+            py_files = list(entry.glob("*.py"))
+            if py_files and entry.name not in members:
+                unregistered.append(f"{entry.name}/（namespace 包，{len(py_files)} 个模块）")
+            continue
+        if entry.suffix == ".py":
+            if f"backend.{entry.stem}" not in members:
+                unregistered.append(f"backend/{entry.name}")
+    if unregistered:
+        return False, (
+            "以下 backend/ 顶层成员未登记进 .importlinter 分层清单（新模块必须登记，"
+            "backend.* 与顶级名两套节点放同一层）：\n" + "\n".join(f"  {name}" for name in unregistered)
+        )
+    return True, f"backend/ 顶层成员已全部登记（{len(members)} 个层成员名）"
+
+
+def _run_lint_imports() -> subprocess.CompletedProcess:
+    env = os.environ.copy()
+    existing = env.get("PYTHONPATH")
+    parts = [str(ROOT), str(BACKEND)]
+    if existing:
+        parts.append(existing)
+    env["PYTHONPATH"] = os.pathsep.join(parts)
+    return subprocess.run(
+        ["lint-imports", "--config", str(_IMPORT_LINTER_CONFIG)],
+        cwd=str(ROOT), capture_output=True, env=env,
+    )
+
+
+_IMPORT_VIOLATION_RE = re.compile(r"^-\s+(.+?)\s+->\s+(.+?)\s+\(l\.([0-9, ]+)\)\s*$")
+
+
+def _parse_lint_violations(output: str) -> list[tuple[str, str, str]]:
+    """从 lint-imports 输出解析违规行 [(源, 目标, 行号)]。
+
+    不解析契约归属：两类契约的违规对（forbidden 只拦 routers->引擎，layers 不拦该方向）
+    实测不重叠，(源, 目标) 二元组即可与基线条目一一对应。
+    """
+    violations: list[tuple[str, str, str]] = []
+    for line in output.splitlines():
+        stripped = line.strip()
+        match = _IMPORT_VIOLATION_RE.match(stripped)
+        if match:
+            violations.append((match.group(1), match.group(2), match.group(3)))
+    return violations
+
+
+def _parse_baseline() -> tuple[dict[tuple[str, str], dict], list[str]]:
+    """读取基线条目。返回 (条目 dict keyed (源, 目标), 解析失败行)。"""
+    entries: dict[tuple[str, str], dict] = {}
+    bad: list[str] = []
+    if not _IMPORT_LINTER_BASELINE.exists():
+        return entries, bad
+    for line_no, line in enumerate(_IMPORT_LINTER_BASELINE.read_text(encoding="utf-8").splitlines(), 1):
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        parts = [part.strip() for part in stripped.split("|")]
+        if len(parts) != 6:
+            bad.append(f"第 {line_no} 行字段数不是 6：{stripped}")
+            continue
+        # 6 字段：契约 | 源 -> 目标 | 行号 | reason | doc_ref | expires
+        contract = parts[0]
+        raw_pair = parts[1]
+        if "->" not in raw_pair:
+            bad.append(f"第 {line_no} 行缺少 '源 -> 目标'：{raw_pair}")
+            continue
+        src, dst = (segment.strip() for segment in raw_pair.split("->", 1))
+        entries[(src, dst)] = {
+            "lines": parts[2], "reason": parts[3], "doc_ref": parts[4], "expires": parts[5],
+            "line_no": line_no,
+        }
+    return entries, bad
+
+
+def check_import_linter(paths: list[str]) -> tuple[bool, str]:
+    """分层方向判据（import-linter 双契约）+ 基线棘轮。
+
+    只在分层判据相关文件被改动时跑一次全量（数秒），其余提交由合并前冒烟兜底。
+    基线棘轮三条规则（与 T2 冻结清单同纪律）：基线只能变短；每条必须有
+    reason + doc_ref + expires；本判据不允许为消红加条目，新增违规必须修复代码。
+    """
+    touched = [path for path in paths if path.startswith(_IMPORT_LINTER_SCOPES)]
+    if not _IMPORT_LINTER_CONFIG.exists():
+        # 合成测试仓库（tests/guard/test_pre_commit_check.py）没有 .importlinter 也没有
+        # backend/：不相关提交照常通过。但相关文件被改动而配置缺失 = 配置被删或未创建，
+        # 判据失效必须红，不能静默放行。
+        if touched:
+            return False, ".importlinter 不存在，但分层判据相关文件被改动（配置被删除或未创建，判据失效）"
+        return True, "无 .importlinter（合成环境），跳过分层判据"
+    registration_ok, registration_detail = check_layer_registration()
+    if not touched:
+        return registration_ok, registration_detail
+    try:
+        result = _run_lint_imports()
+    except OSError as error:
+        return False, f"无法启动 lint-imports（是否已安装 import-linter？）：{error}"
+    output = _text(result.stdout) + _text(result.stderr)
+    violations = _parse_lint_violations(_text(result.stdout))
+
+    if result.returncode != 0 and not violations:
+        return False, (
+            "lint-imports 无法完成判定（退出码 {code}）：\n{tail}".format(
+                code=result.returncode, tail="\n".join(output.splitlines()[-15:])
+            )
+        )
+
+    baseline, bad_lines = _parse_baseline()
+    details: list[str] = []
+    ok = registration_ok and not bad_lines
+
+    if bad_lines:
+        details.extend(f"[基线格式] {line}" for line in bad_lines)
+
+    # 过期条目
+    today = date.today()
+    for key, entry in baseline.items():
+        try:
+            expired = date.fromisoformat(entry["expires"]) < today
+        except ValueError:
+            expired = True
+            details.append(
+                f"[基线过期] 第 {entry['line_no']} 行 expires 不是 ISO 日期：{entry['expires']}"
+            )
+            ok = False
+            continue
+        if expired:
+            details.append(
+                f"[基线过期] {key[0]} -> {key[1]}（expires {entry['expires']}）：处置或续期"
+            )
+            ok = False
+
+    # 新增违规：不在基线 → 红（只能修复，不许加条目）
+    new_violations = [v for v in violations if (v[0], v[1]) not in baseline]
+    for src, dst, lines in new_violations:
+        details.append(f"[新增违规] {src} -> {dst}（l.{lines}）——修复代码，不许加基线条目")
+    if new_violations:
+        ok = False
+
+    # 已修好的条目：提示删除（基线只能变短）
+    violated_keys = {(v[0], v[1]) for v in violations}
+    for key, entry in baseline.items():
+        if key not in violated_keys:
+            details.append(
+                f"[基线可清理] 第 {entry['line_no']} 行（{key[0]} -> {key[1]}）：违规已消失，请删除该条目"
+            )
+
+    if details:
+        return ok, "\n".join(details)
+    kept = len(violations)
+    return True, (
+        f"分层方向判据通过（lint-imports 全量：{kept} 条违规全部在基线内；登记判据："
+        f"{registration_detail}）"
+    )
+
+
 def check_diff(staged: bool) -> tuple[bool, str]:
     commands = [["diff", "--cached", "--check"]]
     if not staged:
@@ -393,6 +613,18 @@ def run_checks(staged: bool) -> int:
 
     ok, detail = check_truth_source(paths)
     print(f"\n[真相源判据] {'通过' if ok else '失败'}")
+    if detail:
+        print(detail)
+    failures += 0 if ok else 1
+
+    ok, detail = check_layer_registration()
+    print(f"\n[分层登记] {'通过' if ok else '失败'}")
+    if detail:
+        print(detail)
+    failures += 0 if ok else 1
+
+    ok, detail = check_import_linter(paths)
+    print(f"\n[分层方向判据] {'通过' if ok else '失败'}")
     if detail:
         print(detail)
     failures += 0 if ok else 1

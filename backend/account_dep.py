@@ -22,7 +22,7 @@ def get_operator(x_operator: Optional[str] = Header(None, alias="X-Operator"),
     """
     if authorization.startswith("Bearer "):
         token = authorization[7:]
-        from routers.auth import get_user_from_token
+        from dependencies import get_user_from_token
         from database import SessionLocal
         db = SessionLocal()
         try:

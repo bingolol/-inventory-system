@@ -1,7 +1,11 @@
+import hashlib
 from datetime import datetime
 from typing import Optional
 from fastapi import Query as _Query
 from fastapi.params import Query as _QueryParam
+from sqlalchemy.orm import Session
+
+import models
 
 
 class Pagination:
@@ -39,3 +43,16 @@ def _resolve_query(value, fallback=None):
     return fallback
 
 
+
+
+def get_user_from_token(token: str, db: Session) -> models.User | None:
+    token_hash = hashlib.sha256(token.encode()).hexdigest()
+    now = datetime.now()
+    row = db.query(models.UserToken).filter(
+        models.UserToken.access_token_hash == token_hash,
+        models.UserToken.access_expires_at > now,
+    ).first()
+    if row is None:
+        return None
+    user = db.query(models.User).filter(models.User.id == row.user_id, models.User.is_active == True).first()
+    return user

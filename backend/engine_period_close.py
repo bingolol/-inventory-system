@@ -1,7 +1,7 @@
 """期间损益结转引擎 — 月结最后一步
 
 契约（原方案逐条确认）:
-  1. _list_subaccount_balances 列出父科目及其所有子科目的累计余额
+  1. list_subaccount_balances 列出父科目及其所有子科目的累计余额
   2. 收入类（贷方余额→借方结转）: 6001/6051/6301（含子科目）
   3. 费用类（借方余额→贷方结转）: 6401/6403/6601/6602/6603/6701/6801（含子科目）
   4. 差额进 4103（净利润贷方，净损失借方）
@@ -49,7 +49,7 @@ class PeriodCloseEngine:
     def __init__(self, db: Session):
         self.db = db
 
-    def _list_subaccount_balances(self, ledger: Ledger, code: str,
+    def list_subaccount_balances(self, ledger: Ledger, code: str,
                                   close_dt: datetime) -> List[Tuple[str, Decimal, Decimal]]:
         """列出 code 及其所有子科目（以 code 为前缀）的累计 (debit, credit)。
 
@@ -116,7 +116,7 @@ class PeriodCloseEngine:
 
         for code in self.INCOME_CODES:
             # 收入类：贷方余额 → 借方结转
-            for sub_code, d, c in self._list_subaccount_balances(ledger, code, close_dt):
+            for sub_code, d, c in self.list_subaccount_balances(ledger, code, close_dt):
                 balance = c - d
                 amt = balance.quantize(Q2)
                 if abs(amt) >= Q2:
@@ -130,7 +130,7 @@ class PeriodCloseEngine:
 
         for code in self.EXPENSE_CODES:
             # 费用类：借方余额 → 贷方结转
-            for sub_code, d, c in self._list_subaccount_balances(ledger, code, close_dt):
+            for sub_code, d, c in self.list_subaccount_balances(ledger, code, close_dt):
                 balance = d - c
                 amt = balance.quantize(Q2)
                 if abs(amt) >= Q2:
@@ -186,9 +186,9 @@ class PeriodCloseEngine:
         # 注意：year_close 的冲红已在 execute() Step 2 中完成（force 模式下）
         # 此处只需读取 4103 余额并过账新的 year_close
 
-        # 4103 无子科目，但用 _list_subaccount_balances 保持口径一致
+        # 4103 无子科目，但用 list_subaccount_balances 保持口径一致
         # 取列表第一项（4103 自身）；列表为空表示无 4103 科目
-        rows = self._list_subaccount_balances(ledger, PROFIT_FOR_YEAR, close_dt)
+        rows = self.list_subaccount_balances(ledger, PROFIT_FOR_YEAR, close_dt)
         if rows:
             _, d, c = rows[0]
         else:

@@ -51,7 +51,7 @@ def test_bearer_token_yields_the_real_account_name(monkeypatch):
 
     get_operator 在函数体内 import，所以补丁打在来源模块上。
     """
-    monkeypatch.setattr("routers.auth.get_user_from_token",
+    monkeypatch.setattr("dependencies.get_user_from_token",
                         lambda token, db: SimpleNamespace(username="admin"))
     monkeypatch.setattr("database.SessionLocal", _ClosingSession)
     assert get_operator(x_operator="user", authorization="Bearer whatever") == "admin"

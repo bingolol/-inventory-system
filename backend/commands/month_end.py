@@ -24,7 +24,7 @@ def collect_unclosed_project_costs(db: Any, account_id: int, period: str) -> Opt
         行级过滤走 #166 结转命令落地的共用判据 consumed_entry_ids（结转批次表 +
         明细表，status=posted 的批次才算已结转；红冲批次不计），本函数不复制判据。
       - 科目 4001 生产成本期末借方余额（含子科目）：余额留存的书证，口径复用
-        PeriodCloseEngine._list_subaccount_balances（与损益结转同一余额读法）。
+        PeriodCloseEngine.list_subaccount_balances（与损益结转同一余额读法）。
         借方余额不足一分钱即视为无未结转成本，不再提示（防止空库/已结转永真提示）。
 
     返回 None 表示无需提示；否则返回
@@ -45,9 +45,9 @@ def collect_unclosed_project_costs(db: Any, account_id: int, period: str) -> Opt
     ledger = db.query(Ledger).join(
         models.Account, Ledger.code == models.Account.code
     ).filter(models.Account.id == account_id).first()
-    # ledger 缺失时 _list_subaccount_balances 返回空列表；无总账即无归集凭证，
+    # ledger 缺失时 list_subaccount_balances 返回空列表；无总账即无归集凭证，
     # 月结本身会在后续步骤拒绝（"总账未初始化"），此处不提示也不猜测。
-    balances = PeriodCloseEngine(db)._list_subaccount_balances(
+    balances = PeriodCloseEngine(db).list_subaccount_balances(
         ledger, PRODUCTION_COST, close_dt)
     balance = sum((d - c for _, d, c in balances), Decimal("0")).quantize(Q2)
     if balance < Q2:
