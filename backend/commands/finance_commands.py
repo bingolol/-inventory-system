@@ -18,6 +18,7 @@ from enums import derive_flow_category, flow_business_kind_for_counter_account
 from lineage import writes
 from utils import to_decimal
 from account_codes import ACCOUNTS_PAYABLE, ACCOUNTS_RECEIVABLE, ACCUMULATED_AMORTIZATION, ACCUMULATED_DEPRECIATION, ASSET_DISPOSAL_GAINS, BANK_DEPOSITS, CASH_ON_HAND, FIXED_ASSETS, INTANGIBLE_ASSETS, INVENTORY_GOODS, LONG_TERM_LOANS, MAIN_BUSINESS_INCOME, PAID_IN_CAPITAL, PROFIT_DISTRIBUTION, SELLING_EXPENSES, SHORT_TERM_LOANS, TAXES_PAYABLE
+from reports.definitions.balance_sheet import TAX_PAYABLE_FIELD
 from operation_result import EntityType
 from models import BankAccount, CashFlowTransaction, OpeningBalance
 
@@ -126,7 +127,7 @@ class CreateOpeningBalanceHandler(CommandHandler):
             if val > 0:
                 lines.append({"account_code": code, "debit": val, "credit": Decimal("0")})
         for code, field in [(ACCUMULATED_DEPRECIATION, "accumulated_depreciation"), (ACCUMULATED_AMORTIZATION, "accumulated_amortization"),
-                            (ACCOUNTS_PAYABLE, "accounts_payable"), (TAXES_PAYABLE, "tax_payable"),
+                            (ACCOUNTS_PAYABLE, "accounts_payable"), (TAXES_PAYABLE, TAX_PAYABLE_FIELD),
                             (LONG_TERM_LOANS, "long_term_borrowings"), (PAID_IN_CAPITAL, "paid_in_capital"),
                             (PROFIT_DISTRIBUTION, "retained_earnings")]:
             val = to_decimal(getattr(cmd, field, 0))

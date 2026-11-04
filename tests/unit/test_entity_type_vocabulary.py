@@ -7,10 +7,18 @@ related_entity_type / source_model / reverse_journal 第三参在用的每个
 老数据零迁移）。
 
 两个命名空间：`tax_payable` 作为缴款实体的 related_entity_type 取值属实体类型
-词汇（付款没有对应应付单据，按税种 + 属期定位申报快照）；作为资产负债表行键
-与接口返回键时是报表字段词汇，不受实体类型判据约束。
+词汇（付款没有对应应付单据，按税种 + 属期定位申报快照）；作为资产负债表行字段键
+时是报表字段词汇，命名真相源在 `reports/definitions/balance_sheet.py` 的
+`TAX_PAYABLE_FIELD`，两处取值相等但不得互相引用。
 """
 from operation_result import EntityType
+
+
+def test_tax_payable_has_two_namespaces_with_equal_values():
+    """缴款实体成员与报表行字段键取值逐字相等，换源不改历史数据与报表数值。"""
+    from reports.definitions.balance_sheet import TAX_PAYABLE_FIELD
+
+    assert TAX_PAYABLE_FIELD == EntityType.TAX_PAYABLE.value
 
 
 def test_new_members_exact_values():

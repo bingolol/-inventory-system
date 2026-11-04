@@ -12,7 +12,7 @@ from sqlalchemy.orm import Session
 from utils import _d, Q2, end_of_day
 from utils.period import quarter_end_date, quarter_of_date, quarter_start_date
 from reports.engine import ReportEngine
-from reports.definitions.balance_sheet import BALANCE_SHEET
+from reports.definitions.balance_sheet import BALANCE_SHEET, TAX_PAYABLE_FIELD
 from ._snapshot import LedgerSnapshot
 from .income_statement import generate_income_statement
 from .cash_flow import generate_cash_flow_statement
@@ -225,7 +225,7 @@ def generate_cwbb_xqykjzz(
         bs_item(33, "应付账款", "accounts_payable", "accounts_payable"),
         bs_item(34, "预收账款", "advance_receipts", "advance_receipts"),
         bs_item(35, "应付职工薪酬", "salaries_payable", "salaries_payable"),
-        bs_item(36, "应交税费", "tax_payable", "tax_payable"),
+        bs_item(36, "应交税费", TAX_PAYABLE_FIELD, TAX_PAYABLE_FIELD),
         bs_item(37, "应付利息", None, None),
         bs_item(38, "应付利润", None, None),
         bs_item(39, "其他应付款", "other_payable", "other_payable"),

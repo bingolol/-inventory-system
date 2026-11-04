@@ -10,6 +10,10 @@ from reports.inventory import inventory_value
 from account_codes import ACCOUNTS_PAYABLE, ACCOUNTS_RECEIVABLE, ACCUMULATED_AMORTIZATION, ACCUMULATED_DEPRECIATION, ADMINISTRATIVE_EXPENSES, ADVANCES_FROM_CUSTOMERS, ASSET_DISPOSAL_GAINS, BANK_DEPOSITS, CAPITAL_RESERVE, CASH_ON_HAND, CITY_CONSTRUCTION_TAX_PAYABLE, CONSUMPTION_TAX_PAYABLE, EDUCATION_SURCHARGE_PAYABLE, ENVIRONMENTAL_PROTECTION_TAX_PAYABLE, FINANCIAL_EXPENSES, FIXED_ASSETS, IIT_PAYABLE, INCOME_TAX_EXPENSE, INCOME_TAX_PAYABLE, INTANGIBLE_ASSETS, INVENTORY_GOODS, LAND_VALUE_ADDED_TAX_PAYABLE, LOCAL_EDUCATION_SURCHARGE_PAYABLE, LONG_TERM_LOANS, MAIN_BUSINESS_COST, MAIN_BUSINESS_INCOME, NON_OPERATING_EXPENSES, NON_OPERATING_INCOME, OTHER_BUSINESS_INCOME, OTHER_PAYABLES, OTHER_RECEIVABLES, PAID_IN_CAPITAL, PAYROLL_PAYABLE, PENDING_PROPERTY_GAINS_LOSSES, PREPAYMENTS, PRODUCTION_COST, PROFIT_DISTRIBUTION, PROFIT_FOR_YEAR, PROPERTY_TAX_PAYABLE, RAW_MATERIALS, RESOURCE_TAX_PAYABLE, RETAINED_EARNINGS, SELLING_EXPENSES, SHORT_TERM_LOANS, STAMP_DUTY_PAYABLE, SURPLUS_RESERVE, TAXES_AND_SURCHARGES_EXPENSE, TAX_LATE_FEE_EXPENSE, URBAN_LAND_USE_TAX_PAYABLE, VAT_INPUT, VAT_OUTPUT, VAT_SMALL_SCALE, VAT_UNPAID, VAT_UNPAID_TRANSFER, VEHICLE_AND_VESSEL_TAX_PAYABLE
 
 
+# 应交税费合计行的字段键：本行由 Field 定义，键名以这里为准。
+# 与 EntityType.TAX_PAYABLE（缴款实体的 related_entity_type 取值）分属两个命名空间（#202）。
+TAX_PAYABLE_FIELD = "tax_payable"
+
 # ── ESCAPE_HATCH: ending_cash 三级回退 ──
 def _resolve_ending_cash(snapshot):
     from decimal import Decimal
@@ -233,14 +237,14 @@ BALANCE_SHEET = [
         source=LEDGER_CREDIT([IIT_PAYABLE]),
     ),
 
-    Field("tax_payable", "应交税费合计",
+    Field(TAX_PAYABLE_FIELD, "应交税费合计",
         source=SUM_FIELDS(["vat_payable_l1", "surcharge_liability",
                            "income_tax_liability", "personal_income_tax_liability"]),
     ),
 
     Field("total_current_liabilities", "流动负债合计",
         source=SUM_FIELDS(["accounts_payable", "salaries_payable",
-                           "tax_payable", "other_payable", "short_term_borrowings", "advance_receipts"]),
+                           TAX_PAYABLE_FIELD, "other_payable", "short_term_borrowings", "advance_receipts"]),
     ),
 
     # ── 非流动负债 ──
