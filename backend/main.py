@@ -18,6 +18,7 @@ import workspace
 from frontend_static import mount_frontend
 from instance_identity import get_runtime_identity
 from database import get_db, init_db
+from account_dep import get_operator
 from uow import unit_of_work
 import models, schemas, crud
 from image_utils import UPLOAD_DIR, BUSINESS_TYPES, ALLOWED_TYPES, MAX_SIZE, generate_filename, save_image_file, delete_old_image
@@ -700,13 +701,14 @@ def list_taxpayer_identities(account_id: int, db: Session = Depends(get_db)):
 
 @app.post("/api/accounts/{account_id}/taxpayer-identities/{record_id}/confirm")
 def confirm_taxpayer_identity(account_id: int, record_id: int,
+                              operator: str = Depends(get_operator),
                               db: Session = Depends(get_db)):
     """确认未确认的身份记录，并按今天重算账本当前纳税人类型。作用域：路径 account_id 即账本。"""
     from services.taxpayer_history import confirm_identity_record
     with unit_of_work(db):
         record = confirm_identity_record(db, record_id, account_id=account_id)
         crud.log_op(db, account_id, "update", "taxpayer_identity_history", record.id,
-                    f"身份记录确认: {record.id}", operator="user")
+                    f"身份记录确认: {record.id}", operator=operator)
     db.refresh(record)
     account = db.query(models.Account).filter(models.Account.id == account_id).first()
     return {
@@ -724,6 +726,7 @@ def confirm_taxpayer_identity(account_id: int, record_id: int,
 @app.post("/api/accounts/{account_id}/taxpayer-identities/{record_id}/correction")
 def correct_taxpayer_identity(account_id: int, record_id: int,
                               body: schemas.TaxpayerIdentityCorrectionCreate,
+                              operator: str = Depends(get_operator),
                               db: Session = Depends(get_db)):
     """更正身份记录：追加已确认记录并标记旧记录被取代，不改旧记录内容。作用域：路径 account_id 即账本。"""
     from services.taxpayer_history import correct_identity_record
@@ -733,7 +736,7 @@ def correct_taxpayer_identity(account_id: int, record_id: int,
             effective_date=body.effective_date, taxpayer_type=body.taxpayer_type,
             basis=body.basis)
         crud.log_op(db, account_id, "update", "taxpayer_identity_history", record.id,
-                    f"身份记录更正: {record_id} -> {record.id}", operator="user")
+                    f"身份记录更正: {record_id} -> {record.id}", operator=operator)
     db.refresh(record)
     return {
         "correction_id": record.id,
@@ -786,10 +789,17 @@ if os.path.exists(frontend_dist):
 # tests/unit/test_server_keep_alive.py 在所有启动入口之间双向钉住。
 KEEP_ALIVE_TIMEOUT_SECONDS = 75
 
+# 监听地址口径：默认只绑回环，和桌面版 launcher.py 一致。绑 0.0.0.0 会让同一
+# 局域网内任何设备都能连到这个单用户账务系统，所以外部访问必须由调用方显式声明
+# （INVENTORY_BIND_HOST，或命令行 --host），不给隐式默认。
+DEFAULT_BIND_HOST = "127.0.0.1"
+
 if __name__ == "__main__":
+    bind_host = os.environ.get("INVENTORY_BIND_HOST") or DEFAULT_BIND_HOST
+
     # ── 单实例保护：探测端口，已占用则提示退出 ──
     from single_instance import check as check_port
-    check_port()
+    check_port(host=bind_host)
 
     import sys
     import uvicorn
@@ -800,7 +810,7 @@ if __name__ == "__main__":
     )
     uvicorn.run(
         "main:app",
-        host="0.0.0.0",
+        host=bind_host,
         port=8000,
         reload=is_dev,
         reload_dirs=["."] if is_dev else None,

@@ -24,5 +24,5 @@ if (-not $KillOnly) {
   # --timeout-keep-alive 另跟 backend/main.py 的 KEEP_ALIVE_TIMEOUT_SECONDS 同值（#236）。
   # uvicorn 默认 5 秒：留开发服务后再取数会被服务端关掉池化连接、
   # 下一次请求 socket hang up。数值漂开由 tests/unit/test_server_keep_alive.py 判红。
-  python -m uvicorn main:app --host 0.0.0.0 --port $port --reload --timeout-keep-alive 75
+  python -m uvicorn main:app --host 127.0.0.1 --port $port --reload --timeout-keep-alive 75
 }
