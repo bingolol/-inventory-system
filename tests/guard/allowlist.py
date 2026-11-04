@@ -57,19 +57,9 @@ class CleanupEntry:
 # 清理期豁免登记入口。
 # H-5 空转断言存量（#120/#121）已全部消化：11 处改显式断言（过期条目删除）。
 # #149 登记的存量已全部烧尽：G-37 归 #153、G-38B 归 #159、G-39 归 #152。
-CLEANUP_ENTRIES: tuple[CleanupEntry, ...] = (
-    # #217 扩 G-40 到「布尔真相源缺值走 falsy 分支」后暴露的存量：
-    # `item.get("track_inventory")` 缺键与 track_inventory=False 不可区分，
-    # 销售会静默按「非追踪」记 0 成本。文件归主线 A，本线只落判据与登记，
-    # 烧毁计划：A 线把 engine_journal 改为显式判 None 后删除本条目。
-    CleanupEntry(
-        rule="G-40",
-        path="backend/engine_journal.py",
-        ticket="#197",
-        reason="engine_journal.py 归主线 A；#217 判据扩展暴露的 track_inventory 缺值走 falsy 分支",
-        max_count=1,
-    ),
-)
+# #217 登记的 G-40 存量（engine_journal 销售行 track_inventory 缺值走 falsy 分支）
+# 已烧尽：改为显式判 None，缺标记与 False 不再混为一谈（过期条目删除）。
+CLEANUP_ENTRIES: tuple[CleanupEntry, ...] = ()
 
 
 # review 级规则的显式确认登记（#120/#121）：violation.path 原样登记。
