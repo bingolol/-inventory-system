@@ -27,7 +27,8 @@ from typing import Any
 from account_codes import ACCOUNT_NAME_BY_CODE, ADMINISTRATIVE_EXPENSES, TAX_LATE_FEE_EXPENSE
 from errors import BusinessError, ErrorCode, invoice_input_error
 from lineage import reads
-from enums import (EXPENSE_CATEGORIES, EXPENSE_FUNCTIONAL_CATEGORIES, INVOICE_DIRECTION_VALUES,
+from enums import (ASSET_CATEGORIES, EXPENSE_CATEGORIES, EXPENSE_FUNCTIONAL_CATEGORIES,
+                   INVOICE_DIRECTION_VALUES,
                    INVOICE_TYPE_VALUES, PAYMENT_METHOD_VALUES, PERSONAL_ADVANCE_DEBIT_ACCOUNTS,
                    VAT_FILING_TAXPAYER_TYPES)
 from domain.purchase_purpose import resolve_inventory_account_code
@@ -1330,7 +1331,7 @@ def create_fixed_asset(arguments: dict) -> dict:
         purchase_date: str  采购日期 (YYYY-MM-DD)
         useful_life: int  使用寿命 (月)，必须显式传
         salvage_rate: float  残值率，必须显式传
-        category: str  资产类别 (默认电子设备)
+        category: str  资产类别，必须显式传 (完整合法值见工具 schema 的 enum，真相源 enums.ASSET_CATEGORIES)
         notes: str  备注 (用于生成 asset_code)
     """
     from schemas.finance import FixedAssetCreate
@@ -1353,6 +1354,7 @@ def create_fixed_asset(arguments: dict) -> dict:
     cost_dec = Decimal(str(cost))
     salvage_rate = Decimal(str(_require_argument(arguments, "salvage_rate", "残值率")))
     useful_life = _require_argument(arguments, "useful_life", "使用寿命（月）")
+    category = _require_argument(arguments, "category", "资产类别")
 
     # 跨期 / 已月结校验 (固定资产采购日期影响应付账款, 不直接结转损益, 但仍需警告)
     is_closed, date_warnings = _check_business_date(purchase_date_str, "create_fixed_asset")
@@ -1367,7 +1369,7 @@ def create_fixed_asset(arguments: dict) -> dict:
                 "name": name,
                 "purchase_date": purchase_date_str,
                 "asset_code": asset_code,
-                "category": arguments.get("category", "电子设备"),
+                "category": category,
                 "salvage_rate": float(salvage_rate),
                 "useful_life": useful_life,
                 "monthly_depreciation": float(monthly_depr),
@@ -1385,7 +1387,7 @@ def create_fixed_asset(arguments: dict) -> dict:
     data = FixedAssetCreate(
         asset_code=asset_code,
         name=name,
-        category=arguments.get("category", "电子设备"),
+        category=category,
         original_value=cost_dec,
         salvage_rate=salvage_rate,
         useful_life=useful_life,
@@ -3604,11 +3606,12 @@ TOOL_TEMPLATES = [
                 "purchase_date": {"type": "string", "description": "YYYY-MM-DD"},
                 "useful_life": {"type": "integer", "description": "使用寿命(月)，必须按资产类别与用户约定显式传"},
                 "salvage_rate": {"type": "number", "description": "残值率（如 0.05），必须显式传"},
-                "category": {"type": "string", "default": "电子设备"},
+                "category": {"type": "string", "enum": ASSET_CATEGORIES,
+                             "description": "资产类别，必须按用户描述从清单里选定，系统不给默认类别"},
                 "notes": {"type": "string"},
                 "dry_run": {"type": "boolean", "default": False},
             },
-            "required": ["name", "cost", "purchase_date", "useful_life", "salvage_rate"],
+            "required": ["name", "cost", "purchase_date", "useful_life", "salvage_rate", "category"],
         },
     },
     {

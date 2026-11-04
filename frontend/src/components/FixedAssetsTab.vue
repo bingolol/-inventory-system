@@ -61,7 +61,7 @@
           <div class="fa-group-body">
             <div class="fa-field"><span class="fa-label" style="min-width:80px;">资产编码</span><el-input v-model="form.asset_code" placeholder="如 FA-001" /></div>
             <div class="fa-field"><span class="fa-label" style="min-width:80px;">资产名称</span><el-input v-model="form.name" placeholder="如 办公电脑" /></div>
-            <div class="fa-field"><span class="fa-label" style="min-width:80px;">资产类别</span><el-input v-model="form.category" placeholder="如 电子设备" /></div>
+            <div class="fa-field"><span class="fa-label" style="min-width:80px;">资产类别</span><el-select v-model="form.category" placeholder="选择资产类别" clearable style="width:100%;"><el-option v-for="opt in enumsStore.assetCategoryOptions" :key="opt.value" :label="opt.label" :value="opt.value" /></el-select></div>
           </div>
         </div>
         <div class="fa-group" style="border-left-color:var(--warning);">
@@ -116,8 +116,12 @@ import { formatMoney } from '../utils/format'
 import AccountingTip from './AccountingTip.vue'
 import FilterBar from './FilterBar.vue'
 import { useAccountAwareData } from '../composables/useAccountAwareData'
+import { useEnumsStore } from '../stores/enums'
 import { handleError } from '../api/index'
 import { today, currentMonth } from '../utils/date'
+
+// 类别下拉的合法值来自 /api/enums（真相源 backend/enums.py），界面不抄清单（G-33）
+const enumsStore = useEnumsStore()
 
 const list = ref([])
 const loading = ref(false)
@@ -259,6 +263,7 @@ function statusType(status) {
 }
 
 useAccountAwareData(loadData)
+enumsStore.fetchEnums()
 </script>
 
 <style scoped>

@@ -135,12 +135,13 @@ FIELD_ENUM_MAP = {
 
 # 同名字段跨接口含义不同，按路径前缀覆盖全局表（前缀内未列出的字段仍走全局表）。
 # type：个人流水 income/expense ≠ 现金流量 inflow/outflow
-# category 不入表：各接口的 category 都无枚举校验器，非法值由 router 手写 BusinessError 拦截
+# category：资产接口的类别有 schema pattern，列资产的类别清单；费用与个人流水的
+# category 无 pattern，非法值由 router 抛各自的 *_CATEGORY_INVALID 模板（#191）
 FIELD_ENUM_MAP_BY_PATH = {
     "/api/personal": {"type": "personal_transaction_type"},
     "/api/cash-flows": {"type": "transaction_type"},
-    "/api/fixed-assets": {"status": "asset_status"},
-    "/api/invoices": {"related_order_type": "invoice_link_order_types"},
+    "/api/fixed-assets": {"status": "asset_status", "category": "asset_categories"},
+    "/api/invoices": {"related_order_type": "invoice_link_order_types", "category": "asset_categories"},
 }
 
 # 校验错误中的字段名统一显示中文；未列出的字段保留原键名便于排查
@@ -204,7 +205,7 @@ VALIDATION_FIELD_LABELS = {
 VALIDATION_FIELD_LABELS_BY_PATH = {
     "/api/personal": {"type": "个人流水类型"},
     "/api/cash-flows": {"type": "收支方向"},
-    "/api/fixed-assets": {"status": "资产状态"},
+    "/api/fixed-assets": {"status": "资产状态", "category": "资产类别"},
 }
 
 

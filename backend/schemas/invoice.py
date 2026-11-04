@@ -2,13 +2,14 @@ from pydantic import BaseModel, Field, model_validator
 from typing import Optional, List, Literal
 from datetime import date, datetime
 from decimal import Decimal
-from enums import (ASSET_STATUS_PATTERN, DEPRECIATION_METHOD_PATTERN, INVOICE_CHANGE_TYPE_PATTERN,
+from enums import (ASSET_CATEGORY_PATTERN, ASSET_STATUS_PATTERN, DEPRECIATION_METHOD_PATTERN,
+                   INVOICE_CHANGE_TYPE_PATTERN,
                    INVOICE_DIRECTION_PATTERN, INVOICE_LINK_ORDER_TYPE_PATTERN,
                    INVOICE_REVIEW_STATUS_PATTERN, INVOICE_TYPE_PATTERN,
                    PAYMENT_METHOD_PATTERN, CHANGE_TYPES_NEEDING_CHANGE_DATE, InvoiceChangeType,
                    RED_INVOICE_CHANGE_TYPES)
 from errors import BusinessError, ErrorCode
-from .common import PaginatedResponse
+from .common import AssetCategoryInput, PaginatedResponse
 
 
 def validate_private_advance_purchase(*, payment_method, direction, purchase_order_action,
@@ -170,7 +171,8 @@ class FixedAssetBlock(BaseModel):
     """
     asset_code: str = Field(..., max_length=50)
     asset_name: str = Field(..., max_length=100)
-    category: Optional[str] = None
+    category: AssetCategoryInput = Field(None, pattern=ASSET_CATEGORY_PATTERN,
+        description="资产类别，合法值见 /api/enums 的 asset_categories")
     salvage_rate: Decimal = Field(..., ge=0, le=1, description="残值率（L3 政策配置，必填）")
     useful_life: int = Field(..., gt=0)
     depreciation_method: str = Field(default="年限平均法", pattern=DEPRECIATION_METHOD_PATTERN)
@@ -344,7 +346,8 @@ class InvoiceWithFixedAssetCreate(BaseModel):
     # 固定资产字段
     asset_code: str = Field(..., max_length=50)
     asset_name: str = Field(..., max_length=100)
-    category: Optional[str] = None
+    category: AssetCategoryInput = Field(None, pattern=ASSET_CATEGORY_PATTERN,
+        description="资产类别，合法值见 /api/enums 的 asset_categories")
     salvage_rate: Decimal = Field(..., ge=0, le=1, description="残值率（L3 政策配置，必填）")
     useful_life: int = Field(..., gt=0)
     depreciation_method: str = Field(default="年限平均法", pattern=DEPRECIATION_METHOD_PATTERN)
