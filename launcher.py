@@ -97,7 +97,7 @@ def run_backend(port: int):
     """在后台线程中运行 uvicorn 后端服务"""
     import workspace
     import uvicorn
-    from main import app
+    from main import KEEP_ALIVE_TIMEOUT_SECONDS, app
 
     # console=False (PyInstaller) 下 sys.stdout/stderr 可能为 None，
     # uvicorn 的 ColourizedFormatter 会调用 sys.stderr.isatty() 导致崩溃。
@@ -159,8 +159,11 @@ def run_backend(port: int):
         },
     }
 
-    # 启动 uvicorn
-    uvicorn.run(app, host="127.0.0.1", port=port, log_level="info", log_config=log_config)
+    # 启动 uvicorn。keep-alive 超时沿用 backend/main.py 的口径（#236）：
+    # 不设就落 uvicorn 默认 5 秒，界面晾过 5 秒后复用连接会被服务端关掉，
+    # 下一次取数直接吃 socket hang up——打包版桌面用户走的就是这条入口。
+    uvicorn.run(app, host="127.0.0.1", port=port, log_level="info", log_config=log_config,
+                timeout_keep_alive=KEEP_ALIVE_TIMEOUT_SECONDS)
 
 
 def _write_crash_log(error_msg: str):

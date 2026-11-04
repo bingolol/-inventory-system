@@ -18,14 +18,24 @@ TRUTH_FILE = "backend/main.py"
 PROGRAMMATIC_FLAG = "timeout_keep_alive"
 CLI_FLAG = "--timeout-keep-alive"
 
-# 已知未覆盖的启动入口，按「相对路径 → 归属票」登记。修好后必须删掉条目，
-# 下面 test_named_gaps_are_still_gaps 会盯着：条目指向的位置一旦已经设了这项，
-# 用例就红，逼着清单跟着现实收口。launcher.py 是 PyInstaller 打包版入口
-# （inventory.spec 的入口脚本），桌面 .exe 走它；dev-backend.ps1 是开发手起 --reload 的路径。
-NAMED_GAPS = {
-    "launcher.py": "#236",
-    "dev-backend.ps1": "#236",
-}
+# 已知未覆盖的启动入口，按「相对路径 → 归属票」登记；修好后必须删掉条目，
+# test_named_gaps_are_still_gaps 会盯着：条目指向的位置一旦已经设了这项，用例就红，
+# 逼着清单跟着现实收口。
+#
+# 现在是空的——四条启动入口（backend/main.py、launcher.py、
+# scripts/run_isolated_browser_tests.py、dev-backend.ps1）都已显式设这项，
+# 全仓不留未覆盖入口。保持为空由 test_no_startup_gap_left_open 钉住：
+# 谁新加一条不设 keep-alive 的入口，test_every_startup_entry_point_sets_keep_alive
+# 直接红，除非他明确登记归属票，而登记本身又会因「清单没清空」红。
+NAMED_GAPS: dict[str, str] = {}
+
+# 全仓已知启动入口。少一条或多一条都会让上面两条用例红，所以这张清单不会和现实漂。
+KNOWN_ENTRY_POINTS = frozenset({
+    "backend/main.py",                                # python main.py（.bat 桌面路径）
+    "launcher.py",                                    # PyInstaller 打包版 .exe 入口
+    "scripts/run_isolated_browser_tests.py",          # e2e / CI 起服
+    "dev-backend.ps1",                                # 开发手起 --reload
+})
 
 _SCAN_EXCLUDES = (".git", "node_modules", "__pycache__", "dist", ".agents", ".scratch", "ARCHIVE")
 _SHELL_SUFFIXES = (".ps1", ".bat", ".cmd", ".sh")
@@ -122,11 +132,16 @@ def _scan_shell(rel: str, text: str) -> list[dict]:
     """PowerShell / bat 里的 `python -m uvicorn ...` 也是启动入口，一行算一个站点。"""
     sites = []
     for lineno, line in enumerate(text.splitlines(), start=1):
-        if re.search(r"[-/]m\s+uvicorn\b", line):
-            sites.append({
-                "path": rel, "line": lineno, "kind": "uvicorn cli (shell)",
-                "set": CLI_FLAG in line,
-            })
+        if not re.search(r"[-/]m\s+uvicorn\b", line):
+            continue
+        # shell 引用不了 Python 常量，数值是写死的字面量——更要逐一对上口径，
+        # 否则「设了但设成别的数」会一路绿到底，正是要防的漂法
+        flag = re.search(re.escape(CLI_FLAG) + r"[= ]+(\d+)", line)
+        sites.append({
+            "path": rel, "line": lineno, "kind": "uvicorn cli (shell)",
+            "set": flag is not None,
+            "value": int(flag.group(1)) if flag else None,
+        })
     return sites
 
 
@@ -153,13 +168,16 @@ def _truth_seconds() -> int:
 
 
 def test_scanner_actually_sees_every_known_entry_point():
-    """正对照：扫描器必须看得见全部已知入口，否则下面的断言是空转出来的绿。
+    """正对照：每条已知入口都要真扫到站点，且总数对得上。
 
-    这一条专门防「判据写错了、全仓一个站点都没扫到，于是『全部站点都合规』恒真」。
+    这一条专门防「判据写错了、全仓一个站点都没扫到，于是『全部站点都合规』恒真」，
+    以及「只认某种写法，另一个入口漏扫」——按入口计数，漏一条就红。
     """
-    found = {(site["path"], site["kind"]) for site in startup_sites()}
-    for rel in (TRUTH_FILE, "launcher.py", "scripts/run_isolated_browser_tests.py", "dev-backend.ps1"):
-        assert any(path == rel for path, _kind in found), f"扫描器看不见已知启动入口 {rel}：{sorted(found)}"
+    per_entry: dict[str, int] = {}
+    for site in startup_sites():
+        per_entry[site["path"]] = per_entry.get(site["path"], 0) + 1
+    assert per_entry == {rel: 1 for rel in KNOWN_ENTRY_POINTS}, (
+        f"启动入口站点数与预期不符（每条应恰好 1 个站点）：{per_entry}")
 
 
 def test_every_startup_entry_point_sets_keep_alive():
@@ -185,6 +203,24 @@ def test_all_set_values_match_the_declared_constant():
         if site["set"] and site["value"] is not None and site["value"] != expected
     ]
     assert not drifted, "keep-alive 取值在多处漂了：\n" + "\n".join(drifted)
+
+
+def test_no_startup_gap_left_open():
+    """四条启动入口都已显式设这项，缺口清单必须是空的；同时证明扫描器真看得见这四条。
+
+    NAMED_GAPS 空了以后，「所有站点都合规」这句话有没有意义，取决于站点是否真被扫到——
+    所以这里把「已知入口清单」当断言的一部分：少一条就红，而不是让它空转成绿。
+    """
+    sites = startup_sites()
+    found = {site["path"] for site in sites}
+    assert found == KNOWN_ENTRY_POINTS, (
+        f"启动入口清单与实际扫描结果不一致：少扫到 {KNOWN_ENTRY_POINTS - found}，"
+        f"多出 {found - KNOWN_ENTRY_POINTS}（新增入口请一并设 keep-alive 并登记到这里）")
+    unset = sorted(f"{site['path']}:{site['line']}" for site in sites if not site["set"])
+    assert not unset, f"以下启动入口没设 keep-alive：{unset}"
+    assert not NAMED_GAPS, (
+        "全仓启动入口都已覆盖，NAMED_GAPS 应当是空的；"
+        "往里加条目等于重新开启一份永久豁免清单（#236）")
 
 
 def test_named_gaps_are_still_gaps():
