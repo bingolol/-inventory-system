@@ -333,6 +333,26 @@ REPORT_SOURCE_KIND_VALUES = _enum_values(ReportSourceKind)
 SOURCE_REF_DOCUMENT_VALUES = tuple(item.value for item in EntityType)
 SOURCE_REF_TYPE_VALUES = SOURCE_REF_DOCUMENT_VALUES + REPORT_SOURCE_KIND_VALUES
 
+# 来源类型的用户可见标签：两族都在这里命名一次，界面与生成文本都经 /api/enums 取，
+# 不再各自维护映射表（#212）。只覆盖下钻与照填清单实际会读到的取值：报表族全量 7 个，
+# 单据族取当前会作为来源发出的 6 个（invoice/product/opening_balance/personal_advance/
+# bank_entry/cash_flow）。表外取值显示中性的「来源」，不把内部编码露给界面。
+SOURCE_REF_TYPE_LABELS = {
+    ReportSourceKind.ACCOUNT_MOVE: '凭证',
+    ReportSourceKind.REPORT_VERSION: '报表版本',
+    ReportSourceKind.REPORT_EVIDENCE: '报表证据',
+    ReportSourceKind.INTAKE_FACT: '资料事实',
+    ReportSourceKind.TAX_DECLARATION: '申报快照',
+    ReportSourceKind.USER_STATEMENT: '用户说明',
+    ReportSourceKind.RULE: '规则',
+    EntityType.BANK_ENTRY.value: '银行流水',
+    EntityType.CASH_FLOW.value: '现金流水',
+    EntityType.INVOICE.value: '发票',
+    EntityType.OPENING_BALANCE.value: '期初余额',
+    EntityType.PERSONAL_ADVANCE.value: '个人垫付',
+    EntityType.PRODUCT.value: '商品',
+}
+
 # 业务事实可挂载的对象类型：值全部是 EntityType 成员，schema 校验引用这里的 pattern。
 # 注意与 BusinessFactRecord.source_type（录入方式）不是一回事，两者不得合并（#203 第 12 条）。
 BUSINESS_FACT_SUBJECT_VALUES = (
@@ -559,6 +579,7 @@ ENUM_LABELS = {
     },
     "intake_business_kind": INTAKE_BUSINESS_KIND_LABELS,
     "intake_settlement": INTAKE_SETTLEMENT_LABELS,
+    "source_ref_types": SOURCE_REF_TYPE_LABELS,
 }
 
 # ── 枚举导出映射（供 /api/enums 使用）──
@@ -598,7 +619,7 @@ ALL_ENUMS = {
     "labor_engagement": LABOR_ENGAGEMENT_VALUES,
     "project_cost_credit_accounts": tuple(PROJECT_COST_CHANNEL_CREDIT_ACCOUNTS.values()),
     # 来源引用类型合法值（#210）：单据族由 EntityType 派生 + 报表族由 ReportSourceKind 派生，
-    # 接口 Literal 与前端标签都引用这里，不在别处抄第二份清单。
+    # 接口校验 pattern 与界面标签都取自这里，不在别处抄第二份清单（#212）。
     "source_ref_types": SOURCE_REF_TYPE_VALUES,
     # 资料收件下拉：按业务类型给出可选收付款方式（#184，前端不抄组合规则）
     "intake_settlement_by_business_kind": {

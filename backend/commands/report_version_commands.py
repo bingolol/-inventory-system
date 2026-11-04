@@ -6,7 +6,10 @@ from commands.base import Command, CommandHandler, register
 from events import emit
 from errors import BusinessError, ErrorCode
 from models_reporting import ReportVersion
+from schemas.report_contract import SourceLinkInput
 from schemas.report_version import ReportVersionCreate
+from services.report_contract import add_source_links
+from services.report_trace import build_version_source_chain, version_source_target_key
 from services.report_versions import current_report, report_fingerprint, version_detail
 
 
@@ -18,7 +21,7 @@ class SaveReportVersion(Command):
 @register(SaveReportVersion)
 class SaveReportVersionHandler(CommandHandler):
     def handle(self, cmd: SaveReportVersion, db: Session) -> dict:
-        """只保存口径及快照，不写分录、不覆盖旧报送。"""
+        """保存口径与快照，并把该版所有可下钻行的来源链一次性落库；不写分录、不覆盖旧报送。"""
         data = ReportVersionCreate.model_validate(cmd.data)
         report = current_report(db, cmd.account_id, data.report_type, data.date.isoformat())
         if report_fingerprint(report) != data.expected_fingerprint:
@@ -28,6 +31,13 @@ class SaveReportVersionHandler(CommandHandler):
             basis_note=data.basis_note.strip(), snapshot=report, snapshot_sha256=report_fingerprint(report))
         db.add(version)
         db.flush()
+        # 版本固化是来源链唯一的落库时机：浏览式下钻不写，避免浏览动作堆数据（#212）。
+        chain = build_version_source_chain(db, cmd.account_id, report)
+        for (statement, line_code), refs in chain.items():
+            target_key = version_source_target_key(statement, line_code, version.id)
+            add_source_links(db, cmd.account_id, 'report_line', target_key, [
+                SourceLinkInput(role='amount', verification='system_query', **ref) for ref in refs
+            ])
         import handlers  # 确保独立助手进程也注册一次统一日志处理器
         emit('report_version.created', version=version, db=db, account_id=cmd.account_id, operator=cmd.operator)
         return version_detail(db, cmd.account_id, version.id)

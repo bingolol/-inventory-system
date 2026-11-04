@@ -55,6 +55,9 @@ class EntityType(str, Enum):
     PURCHASE_RETURN = "purchase_return"
     TAX_SURCHARGE = "tax_surcharge"
     TAX_INCOME = "tax_income"
+    # 缴款对象：税款没有对应的应付单据，付款按「税种 + 属期」定位申报快照，
+    # 用这个成员作 related_entity_type 的取值（与报表行键 tax_payable 分属两个命名空间）。
+    TAX_PAYABLE = "tax_payable"
     TAX_INCOME_REVERSAL = "tax_income_reversal"
     TAX_INCOME_PRIOR_YEAR = "tax_income_prior_year"
     TAX_INCOME_PRIOR_YEAR_REVERSAL = "tax_income_prior_year_reversal"

@@ -678,16 +678,61 @@ def _drafts_for(db: Session, account_id: int, anchor: str, statement: str, line_
 ROW_SOURCE_TARGET_TYPES = ('report_line', 'trace_line')
 
 
-def _row_source_links(db: Session, account_id: int, statement: str, line_code: str) -> list[dict]:
+def version_source_target_key(statement: str, line_code: str, version_id: int) -> str:
+    """版本固化链的行定位键：行次锚带版本号，链随版本留存，不被下一次保存覆盖。"""
+    return f'{statement}:{line_code}@v{version_id}'
+
+
+def _row_source_links(db: Session, account_id: int, statement: str, line_code: str,
+                      version=None) -> list[dict]:
     """读取报表行级来源链接；没有来源时返回空列表，不伪造。"""
     line_no = line_code.split('-')[-1]
+    keys = [f'{statement}:{line_code}', f'{statement}:{line_no}', line_code]
+    if version is not None:
+        keys.append(version_source_target_key(statement, line_code, version.id))
     rows = db.query(ReportSourceLink).filter(
         ReportSourceLink.account_id == account_id,
         ReportSourceLink.target_type.in_(ROW_SOURCE_TARGET_TYPES),
-        ReportSourceLink.target_key.in_(
-            (f'{statement}:{line_code}', f'{statement}:{line_no}', line_code)),
+        ReportSourceLink.target_key.in_(keys),
     ).order_by(ReportSourceLink.id).all()
     return [serialize_source_link(row) for row in rows]
+
+
+def build_version_source_chain(db: Session, account_id: int,
+                               report: dict) -> dict[tuple[str, str], list[dict]]:
+    """按快照各表默认列算出每一行的可回查来源链，供版本固化一次性落库。
+
+    只收来源引用构得出的链接（类型与标识成对且标识非空）；构不出的是显式缺口，
+    由下钻的 unknowns 呈现，不写成查不回原表的假链接。浏览式下钻不调用这里。
+    """
+    chain: dict[tuple[str, str], list[dict]] = {}
+    for statement in STATEMENTS:
+        column = DEFAULT_COLUMN[statement]
+        start, end, opening_at = _trace_periods(report, statement, column)
+        sn = LedgerSnapshot(db, account_id, bs_cutoff=end, period_start=start,
+                            period_end=end, opening_at=opening_at)
+        for row in report.get(statement) or []:
+            amount = _amount(row, column)
+            if amount is None or amount == 0:
+                continue
+            components = _components_for(db, report, sn, statement, row, column, start, end,
+                                         amount, account_id=account_id)
+            refs: list[dict] = []
+            seen: set[tuple[str, int | str]] = set()
+            for component in components:
+                for source in component.get('sources') or []:
+                    ref = SourceRef.from_mapping(source)
+                    if ref is None or (ref.source_type, ref.source_id) in seen:
+                        continue
+                    seen.add((ref.source_type, ref.source_id))
+                    refs.append({
+                        'source_type': ref.source_type, 'source_id': ref.source_id,
+                        'amount': source.get('amount'), 'period': source.get('period'),
+                        'note': str(source.get('note') or '')[:2000],
+                    })
+            if refs:
+                chain[(statement, _line_code(statement, row.get('line_no')))] = refs
+    return chain
 
 
 def _previous_period(report_type: str, period_start: str) -> tuple[str, str]:
@@ -1135,7 +1180,7 @@ def build_number_trace(db: Session, account_id: int, *, statement: str, line: st
                         if not keys else
                         '该报表行有取数键，但本期没有可列示的逐笔组成项；空白或0不代表已经核对'),
         })
-    source_links = _row_source_links(db, account_id, statement, line_code)
+    source_links = _row_source_links(db, account_id, statement, line_code, version)
     source_summary = trace_source_summary(components, source_links)
     formula = ' + '.join(
         f"{item['label']} {item['amount']}" for item in components
