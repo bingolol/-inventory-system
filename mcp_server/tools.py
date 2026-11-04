@@ -1049,7 +1049,7 @@ def create_payment(arguments: dict) -> dict:
         raise BusinessError(code=ErrorCode.VALIDATION_ERROR, data={'details': 'payment_type 必填且必须是 expense/purchase/salary/tax'})
     if payment_type == PAYMENT_TYPE_TAX:
         # 缴税由税种+属期定位申报快照，不依赖具体应付单据
-        related_entity_type = related_entity_type or "tax_payable"
+        related_entity_type = related_entity_type or EntityType.TAX_PAYABLE.value
         related_entity_id = related_entity_id or 0
     else:
         if not related_entity_type:
@@ -1800,10 +1800,18 @@ def declare_income_tax(arguments: dict) -> dict:
         from crud.finance import generate_income_tax_prepayment
         year, q = int(period[:4]), int(period.split("-Q")[1])
         est = generate_income_tax_prepayment(db, aid, year, q)
-        return {key: float(est[key]) for key in (
-            "operating_revenue", "operating_cost", "actual_profit", "tax_rate",
-            "tax_payable", "actual_tax_payable", "prepaid_tax", "tax_supplement",
-        )}
+        # 这里的键是所得税预缴申报结果字段（generate_income_tax_prepayment 的返回形状），
+        # 其中 tax_payable 是本期应纳税额，与资产负债表行字段键、缴款实体取值分属三个命名空间。
+        return {
+            "operating_revenue": float(est["operating_revenue"]),
+            "operating_cost": float(est["operating_cost"]),
+            "actual_profit": float(est["actual_profit"]),
+            "tax_rate": float(est["tax_rate"]),
+            "tax_payable": float(est["tax_payable"]),
+            "actual_tax_payable": float(est["actual_tax_payable"]),
+            "prepaid_tax": float(est["prepaid_tax"]),
+            "tax_supplement": float(est["tax_supplement"]),
+        }
 
     estimate = tool_dispatcher.run_readonly(_read_estimate)
 

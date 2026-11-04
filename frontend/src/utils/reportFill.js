@@ -237,27 +237,63 @@ export const TAX_TYPE_LABELS = {
   vat: '增值税', surcharge: '附加税', cit: '企业所得税', iit: '个人所得税',
 }
 const RULE_WHY_MARKERS = ['为什么', '列示', '填列', '计入', '归入']
-const TRACE_SOURCE_TYPE_MAP = {
-  account_move: 'account_move', business_fact: 'business_fact',
-  bank_txn: 'bank_transaction', cash_txn: 'business_fact',
-  report_version: 'report_version', report_evidence: 'report_evidence',
-  intake_fact: 'intake_fact', tax_declaration: 'tax_declaration',
-  bank_transaction: 'bank_transaction', user_statement: 'user_statement', rule: 'rule',
-}
-export const TRACE_SOURCE_TYPE_LABELS = {
-  account_move: '凭证', business_fact: '业务事实', bank_transaction: '银行流水',
-  bank_txn: '银行流水', cash_txn: '现金流水', cash_flow: '现金流水',
-  report_version: '报表版本', report_evidence: '报表证据',
-  intake_fact: '资料事实', tax_declaration: '申报快照', user_statement: '用户说明',
-  rule: '规则',
+
+// 来源类型的取值与中文名都来自 /api/enums 的 source_ref_types（唯一入口在
+// backend/enums.py 的 SOURCE_REF_TYPE_VALUES / SOURCE_REF_TYPE_LABELS）。
+// 界面不写第二份映射：枚举未下发时只显示中性的「来源」，不显示后端没有的说法。
+export function sourceRefLabel(sourceType, enums) {
+  return enums?.labels?.source_ref_types?.[sourceType] || '来源'
 }
 
-export function traceSourceSummary(trace) {
+// 单据级来源显示（#237）：优先后端回查到的可读单号，其次来源自带的可读名称，
+// 两者都没有就落显式缺口——绝不显示数据库主键。
+export const SOURCE_REF_GAP_TEXT = '无可读单号（需回查原表）'
+
+export function sourceRefDisplay(ref) {
+  const readable = String(ref?.display_ref || '').trim()
+  if (readable) return { text: readable, gap: false }
+  const note = String(ref?.note || '').replace(/[\r\n]+/g, ' ').trim()
+  if (note) return { text: note, gap: false }
+  return { text: SOURCE_REF_GAP_TEXT, gap: true }
+}
+
+// 发票清单只呈现这五项决定性的票面事实；列名与取值在这里定一次，页面不再增删列。
+export const INVOICE_TRACE_COLUMNS = [
+  { key: 'counterparty_name', label: '抬头（开给谁）' },
+  { key: 'item_note', label: '发票内容' },
+  { key: 'amount', label: '金额' },
+  { key: 'invoice_type_label', label: '专票/普票' },
+  { key: 'issue_date', label: '开票日期' },
+]
+
+export function invoiceTraceRows(trace, enums = null) {
+  const rows = []
+  const seen = new Set()
+  for (const component of trace?.components || []) {
+    for (const source of component.sources || []) {
+      if (source.source_type !== 'invoice') continue
+      const id = String(source.source_id ?? '')
+      if (id && seen.has(id)) continue
+      if (id) seen.add(id)
+      rows.push({
+        counterparty_name: source.counterparty_name || '抬头待补',
+        item_note: source.note || source.first_item_name || '内容待补',
+        // 金额直接取后端票面字段，前端不做任何加总
+        amount: source.amount ?? null,
+        invoice_type_label: enums?.labels?.invoice_type?.[source.invoice_type] || '票种待补',
+        issue_date: source.issue_date || source.period || '日期待补',
+      })
+    }
+  }
+  return rows
+}
+
+export function traceSourceSummary(trace, enums = null) {
   if (trace?.source_summary) return trace.source_summary
   const links = trace?.source_links || []
   if (links.length) {
     const first = links[0]
-    const note = String(first.note || TRACE_SOURCE_TYPE_LABELS[first.source_type] || '来源')
+    const note = String(first.note || sourceRefLabel(first.source_type, enums))
       .replace(/[\r\n]+/g, ' ')
     return `行级来源：${note}${links.length > 1 ? ` 等 ${links.length} 条` : ''}`
   }
@@ -266,7 +302,7 @@ export function traceSourceSummary(trace) {
   const first = components[0]
   const source = (first.sources || [])[0]
   const note = source
-    ? String(source.note || TRACE_SOURCE_TYPE_LABELS[source.source_type] || '')
+    ? String(source.note || sourceRefLabel(source.source_type, enums))
       .replace(/[\r\n]+/g, ' ')
     : ''
   const suffix = components.length > 1 ? ` 等 ${components.length} 项` : ''
@@ -399,16 +435,12 @@ export function ruleGapText(rule, detail) {
   return detail?.gap_reason || rule?.gap_reason || '知识库没有该规则/报表行的生效规则'
 }
 
-function normalizeTraceSourceType(type) {
-  return TRACE_SOURCE_TYPE_MAP[type] || null
-}
-
 function briefNote(value, max = 2000) {
   const text = String(value ?? '').replace(/[\r\n]+/g, ' ').trim()
   return text.length > max ? `${text.slice(0, max - 1)}…` : text
 }
 
-export function collectTraceSourceRefs(trace, limit = 50) {
+export function collectTraceSourceRefs(trace, limit = 50, enums = null) {
   const refs = []
   const seen = new Set()
   const push = ref => {
@@ -418,10 +450,8 @@ export function collectTraceSourceRefs(trace, limit = 50) {
     refs.push(ref)
   }
   for (const link of trace?.source_links || []) {
-    const sourceType = normalizeTraceSourceType(link.source_type)
-    if (!sourceType) continue
     push({
-      source_type: sourceType,
+      source_type: link.source_type,
       source_id: link.source_id ?? null,
       role: 'evidence',
       amount: link.amount ?? null,
@@ -434,17 +464,15 @@ export function collectTraceSourceRefs(trace, limit = 50) {
   for (const component of trace?.components || []) {
     const prefix = component.label ? `${component.label}：` : ''
     for (const source of component.sources || []) {
-      const sourceType = normalizeTraceSourceType(source.source_type)
-      if (!sourceType) continue
       push({
-        source_type: sourceType,
+        source_type: source.source_type,
         source_id: source.source_id ?? null,
         role: 'evidence',
         amount: source.amount ?? null,
         period: source.period ?? null,
         as_of: null,
         verification: source.verification || 'system_query',
-        note: briefNote(`${prefix}${source.note || TRACE_SOURCE_TYPE_LABELS[source.source_type] || '来源'}`),
+        note: briefNote(`${prefix}${source.note || sourceRefLabel(source.source_type, enums)}`),
       })
     }
   }
@@ -472,7 +500,7 @@ export function buildTraceDraftPayload(trace, options = {}) {
   const position = synthetic
     ? `${statementLabel} · ${line.label || line.code}（${columnLabel}）`
     : `${statementLabel}${rowPart}${line.label || line.code}（${columnLabel}）`
-  const { refs, truncated } = collectTraceSourceRefs(trace, limit)
+  const { refs, truncated } = collectTraceSourceRefs(trace, limit, options.enums)
   const warningId = (trace.warnings || []).length === 1 ? trace.warnings[0].id : undefined
   const ruleIds = traceRuleIds(trace)
   const amountText = trace.amount === null || trace.amount === undefined ? '待确认' : `${trace.amount} 元`
@@ -480,7 +508,7 @@ export function buildTraceDraftPayload(trace, options = {}) {
   const componentLines = (trace.components || []).map(item => {
     const source = (item.sources || [])[0]
     const sourceText = source
-      ? `；${source.note || TRACE_SOURCE_TYPE_LABELS[source.source_type] || '来源'}${source.period ? `（${source.period}）` : ''}`
+      ? `；${source.note || sourceRefLabel(source.source_type, options.enums)}${source.period ? `（${source.period}）` : ''}`
       : ''
     return `- ${item.label} ${item.amount}${item.period ? `（${item.period}）` : ''}${sourceText}`
   })
@@ -490,7 +518,7 @@ export function buildTraceDraftPayload(trace, options = {}) {
   const pendingRule = (trace.rules || []).find(rule => rule.id === 'RULE-PENDING')
   const ruleLine = ruleIds.length ? ruleIds.join('、')
     : `规则待补充：${pendingRule?.gap_reason || '知识库没有该报表行的生效规则'}`
-  const sourceSummary = traceSourceSummary(trace)
+  const sourceSummary = traceSourceSummary(trace, options.enums)
   const comparisonLines = traceComparisonLines(trace)
   const plainLines = [
     `数字解释：${position}`,

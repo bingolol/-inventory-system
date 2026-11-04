@@ -4,6 +4,7 @@ field_keys 是 DSL Field；template_keys 是模板直接读取、但不在 DSL �
 利润表明细键（如 resource_tax、interest_net_expense）。
 两者都为空 = 模板行当前没有取数来源，建显式 gap。
 """
+from reports.definitions.balance_sheet import TAX_PAYABLE_FIELD
 
 TEMPLATE_EXTRA_KEYS = {
     ('income_statement', 7): ('resource_tax',),
@@ -56,7 +57,7 @@ TEMPLATE_REPORT_ROWS = {
         (33, '应付账款', ('accounts_payable',)),
         (34, '预收账款', ('advance_receipts',)),
         (35, '应付职工薪酬', ('salaries_payable',)),
-        (36, '应交税费', ('tax_payable',)),
+        (36, '应交税费', (TAX_PAYABLE_FIELD,)),
         (37, '应付利息', ()),
         (38, '应付利润', ()),
         (39, '其他应付款', ('other_payable',)),

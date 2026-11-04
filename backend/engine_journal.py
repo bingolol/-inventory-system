@@ -303,18 +303,27 @@ class JournalEngine:
                 if move is not None:
                     # 流水即出库成本的真相源，取它自己的值（含合法 0 成本，如零成本库存）
                     unit_cost = move.unit_cost_l2 if move.unit_cost_l2 is not None else Decimal("0")
-                elif item.get("track_inventory"):
-                    # 追踪库存商品查无出库流水，说明库存事件没跑或写失败后继续；
-                    # 按 0 成本过账会静默造出无 COGS 的销售凭证，毛利虚增售价全额
-                    raise BusinessError(
-                        code=ErrorCode.TRUTH_SOURCE_FIELD_MISSING,
-                        data={"field": "StockMove.unit_cost_l2",
-                              "field_label": "销售出库流水单位成本",
-                              "product_id": item["product_id"],
-                              "source_id": source.get("source_id", 0)},
-                    )
                 else:
-                    # 非追踪库存商品（track_inventory=False）无 StockMove，成本为 0
+                    tracked = item.get("track_inventory")
+                    if tracked is None:
+                        # 缺标记不等于「不追踪库存」：缺值走 falsy 分支会静默造出无 COGS 凭证
+                        raise BusinessError(
+                            code=ErrorCode.TRUTH_SOURCE_FIELD_MISSING,
+                            data={"field": "source.items[].track_inventory",
+                                  "field_label": "销售行追踪库存标记",
+                                  "product_id": item["product_id"]},
+                        )
+                    if tracked:
+                        # 追踪库存商品查无出库流水，说明库存事件没跑或写失败后继续；
+                        # 按 0 成本过账会静默造出无 COGS 的销售凭证，毛利虚增售价全额
+                        raise BusinessError(
+                            code=ErrorCode.TRUTH_SOURCE_FIELD_MISSING,
+                            data={"field": "StockMove.unit_cost_l2",
+                                  "field_label": "销售出库流水单位成本",
+                                  "product_id": item["product_id"],
+                                  "source_id": source.get("source_id", 0)},
+                        )
+                    # 非追踪库存商品（track_inventory=False）本就没有流水，成本 0
                     unit_cost = Decimal("0")
             # 与 engine_inventory 出库成本同一实现：逐行数量×单位成本 HALF_UP 到分再累加。
             # 直乘累加后整体取整会按行数线性偏离库存流水（平均成本 3 位以上小数时更明显）

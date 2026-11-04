@@ -16,8 +16,9 @@ from knowledge import report_rows
 from knowledge.report_rows import row_data_keys
 from operation_result import EntityType
 from reports.dsl import Formula
-from reports.definitions.balance_sheet import BALANCE_SHEET
+from reports.definitions.balance_sheet import BALANCE_SHEET, TAX_PAYABLE_FIELD
 from services.report_contract import format_amount
+from services.report_labels import source_type_label
 from source_ref import SourceRef, source_gap
 from utils import _d, Q2
 from utils.price import MONEY_TOLERANCE
@@ -306,7 +307,7 @@ def trace_source_summary(components: list[dict], source_links: list[dict]) -> st
     """抽屉默认摘要的一行来源；只复述已有来源，不推断缺失项。"""
     if source_links:
         first = source_links[0]
-        note = ' '.join(str(first.get('note') or first.get('source_type') or '来源').split())
+        note = ' '.join(str(first.get('note') or source_type_label(first.get('source_type'))).split())
         suffix = f' 等 {len(source_links)} 条' if len(source_links) > 1 else ''
         return f'行级来源：{note}{suffix}'
     if not components:
@@ -315,7 +316,8 @@ def trace_source_summary(components: list[dict], source_links: list[dict]) -> st
     text = f"{first.get('label') or '组成项'} {first.get('amount')}"
     sources = first.get('sources') or []
     if sources:
-        note = ' '.join(str(sources[0].get('note') or sources[0].get('source_type') or '').split())
+        note = ' '.join(str(sources[0].get('note')
+                            or source_type_label(sources[0].get('source_type'))).split())
         if note:
             text += f'（{note}）'
     if len(components) > 1:
@@ -1217,7 +1219,7 @@ def assemble_cash_flow(source: TraceDataSource, report: dict, row: dict,
 SPECIAL_ASSEMBLIES = {
     ('balance_sheet', 'other_payable'): assemble_other_payable,
     ('balance_sheet', 'inventory'): assemble_inventory,
-    ('balance_sheet', 'tax_payable'): assemble_tax_payable,
+    ('balance_sheet', TAX_PAYABLE_FIELD): assemble_tax_payable,
     ('balance_sheet', 'retained_earnings'): assemble_retained,
     ('income_statement', 'revenue'): assemble_revenue_invoices,
     ('income_statement', 'cost_of_goods_sold'): assemble_cost_vouchers,

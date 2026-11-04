@@ -5,6 +5,7 @@ import ReportTraceDrawer from '../../src/components/ReportTraceDrawer.vue'
 import ReportRuleDetail from '../../src/components/ReportRuleDetail.vue'
 import { createReportExplanation, getReportTrace } from '../../src/api/reportFill'
 import { getKnowledgeRule } from '../../src/api/knowledge'
+import commonApi from '../../src/api/common'
 
 vi.mock('../../src/api/reportFill', () => ({
   getReportTrace: vi.fn(),
@@ -12,6 +13,7 @@ vi.mock('../../src/api/reportFill', () => ({
   createReportExplanation: vi.fn(),
 }))
 vi.mock('../../src/api/knowledge', () => ({ getKnowledgeRule: vi.fn() }))
+vi.mock('../../src/api/common', () => ({ default: { getEnums: vi.fn() } }))
 vi.mock('../../src/utils/errorHandler', () => ({
   handleError: (_error, options) => ({ message: options?.defaultMsg || '处理失败' }),
 }))
@@ -49,6 +51,9 @@ const trace = {
   source_links: [{
     source_type: 'account_move', source_id: '1', role: 'evidence', amount: '200.00',
     period: '2026-09-10', verification: 'system_query', note: '行级凭证',
+  }, {
+    source_type: 'account_move', source_id: '2', role: 'amount', amount: '50.00',
+    period: '2026-09-11', verification: 'system_query', note: '',
   }],
   anchor_key: 'quarterly:2026-07-01:2026-09-30',
   explanation_drafts: [],
@@ -92,6 +97,33 @@ const params = {
   column: 'end_amount',
 }
 
+// /api/enums 下发的来源类型词汇与标签（唯一入口在 backend/enums.py）
+const sourceRefEnums = {
+  values: { source_ref_types: ['account_move', 'bank_entry', 'invoice'] },
+  labels: {
+    source_ref_types: { account_move: '凭证', bank_entry: '银行流水', invoice: '发票' },
+    invoice_type: { special: '专用发票', ordinary: '普通发票' },
+  },
+}
+
+// 表格按行渲染，断言才打在真实界面上（与 Expenses/ProjectCost 用例同一 stub）
+const ElTableStub = {
+  name: 'ElTableStub',
+  props: { data: { type: Array, default: () => [] } },
+  provide() {
+    return { tableData: () => this.data }
+  },
+  template: '<div class="el-table-stub"><slot /><slot name="empty" v-if="!data.length" /></div>',
+}
+const ElTableColumnStub = {
+  name: 'ElTableColumnStub',
+  inject: { tableData: { from: 'tableData', default: () => () => [] } },
+  props: ['label', 'prop'],
+  template: '<div class="el-table-column-stub" :data-label="label">'
+    + '<span v-for="row in tableData()" :key="row.source_id || row.label" class="cell">'
+    + '<slot :row="row">{{ row[prop] }}</slot></span></div>',
+}
+
 const stubs = {
   teleport: true,
   'el-drawer': {
@@ -107,8 +139,8 @@ const stubs = {
     props: ['name', 'title'],
     template: '<section><h4>{{ title }}</h4><slot /></section>',
   },
-  'el-table': { template: '<div><slot /></div>' },
-  'el-table-column': { template: '<div />' },
+  'el-table': ElTableStub,
+  'el-table-column': ElTableColumnStub,
   'el-alert': { props: ['title'], template: '<div>{{ title }}<slot /></div>' },
 }
 
@@ -129,6 +161,7 @@ function renderWith(customParams) {
 beforeEach(() => {
   vi.clearAllMocks()
   localStorage.setItem('currentAccountId', '1')
+  commonApi.getEnums.mockResolvedValue(sourceRefEnums)
   getReportTrace.mockResolvedValue(trace)
   createReportExplanation.mockResolvedValue({ id: 9, status: 'draft' })
   getKnowledgeRule.mockResolvedValue({
@@ -296,6 +329,120 @@ describe('数字下钻抽屉：摘要、展开与说明草稿', () => {
     expect(block.text()).not.toContain('需人工判断')
     expect(wrapper.get('[data-testid="trace-case-judgements"]').text())
       .toContain('已按可计算事实核对')
+    wrapper.unmount()
+  })
+
+  it('来源名称取 /api/enums 下发的标签，界面不显示后端内部编码', async () => {
+    const wrapper = render()
+    await flushPromises()
+
+    expect(wrapper.text()).toContain('凭证')
+    expect(wrapper.text()).not.toContain('account_move')
+    wrapper.unmount()
+  })
+
+  it('营业收入行落到发票清单：只显示抬头/内容/金额/专普票/开票日期五项票面事实', async () => {
+    getReportTrace.mockResolvedValue({
+      ...trace,
+      statement: 'income_statement',
+      line: { code: 'IS-1', label: '营业收入', row: 1 },
+      components: [{
+        label: '南山有限公司', amount: '101.00', period: '2026-09-10', account_code: '6001',
+        rule_ids: [], tax_rule_ids: [], gap_reason: '',
+        sources: [{
+          source_type: 'invoice', source_id: '7', display_ref: 'INV-237-1',
+          amount: '101.00', period: '2026-09-10', note: '虚构备件 × 1',
+          invoice_no: 'INV-237-1', invoice_type: 'special', direction: 'out',
+          counterparty_name: '南山有限公司', counterparty_role: 'buyer',
+          issue_date: '2026-09-10',
+        }],
+      }],
+      source_links: [],
+    })
+    const wrapper = render()
+    await flushPromises()
+
+    const block = wrapper.get('[data-testid="trace-invoice-list"]')
+    const headers = block.findAll('.el-table-column-stub').map(node => node.attributes('data-label'))
+    expect(headers).toEqual(['抬头（开给谁）', '发票内容', '金额', '专票/普票', '开票日期'])
+    expect(block.text()).toContain('南山有限公司')
+    expect(block.text()).toContain('虚构备件 × 1')
+    expect(block.text()).toContain('101.00')
+    expect(block.text()).toContain('专用发票')
+    expect(block.text()).toContain('2026-09-10')
+    // 主键与票种编码都不该出现在界面上
+    expect(block.text()).not.toContain('special')
+    expect(wrapper.text()).not.toContain('#7')
+    wrapper.unmount()
+  })
+
+  it('只有凭证来源时显示凭证字号，不显示数据库主键', async () => {
+    getReportTrace.mockResolvedValue({
+      ...trace,
+      source_links: [{
+        source_type: 'account_move', source_id: '12', role: 'amount', amount: '200.00',
+        period: '2026-09-10', verification: 'system_query', note: '记-2026-09-0012',
+      }],
+    })
+    const wrapper = render()
+    await flushPromises()
+
+    const block = wrapper.get('[data-testid="trace-row-source-links"]')
+    expect(block.text()).toContain('记-2026-09-0012')
+    expect(block.text()).not.toContain('#12')
+    wrapper.unmount()
+  })
+
+  it('管理费用行展开到后端费用类别（房租/水电），前端不写类别清单', async () => {
+    getReportTrace.mockResolvedValue({
+      ...trace,
+      statement: 'income_statement',
+      line: { code: 'IS-14', label: '管理费用', row: 14 },
+      components: [
+        {
+          label: '房租', amount: '800.00', period: '2026-09-30', account_code: '6602',
+          rule_ids: [], tax_rule_ids: [], gap_reason: '',
+          sources: [{
+            source_type: 'account_move', source_id: '21', amount: '800.00',
+            period: '2026-09-30', note: '记-2026-09-0021',
+          }],
+        },
+        {
+          label: '水电', amount: '120.00', period: '2026-09-28', account_code: '6602',
+          rule_ids: [], tax_rule_ids: [], gap_reason: '',
+          sources: [{
+            source_type: 'account_move', source_id: '22', amount: '120.00',
+            period: '2026-09-28', note: '记-2026-09-0022',
+          }],
+        },
+      ],
+      source_links: [],
+    })
+    const wrapper = render()
+    await flushPromises()
+
+    expect(wrapper.find('[data-testid="trace-invoice-list"]').exists()).toBe(false)
+    expect(wrapper.text()).toContain('房租')
+    expect(wrapper.text()).toContain('水电')
+    expect(wrapper.text()).toContain('记-2026-09-0021')
+    expect(wrapper.text()).not.toContain('#21')
+    wrapper.unmount()
+  })
+
+  it('取不到可读单号时落显式缺口，不退化成主键', async () => {
+    getReportTrace.mockResolvedValue({
+      ...trace,
+      source_links: [{
+        source_type: 'expense', source_id: '88', role: 'amount', amount: '10.00',
+        period: null, verification: 'system_query', note: '',
+      }],
+    })
+    const wrapper = render()
+    await flushPromises()
+
+    const block = wrapper.get('[data-testid="trace-row-source-links"]')
+    expect(block.text()).toContain('无可读单号（需回查原表）')
+    expect(block.text()).not.toContain('#88')
     wrapper.unmount()
   })
 })

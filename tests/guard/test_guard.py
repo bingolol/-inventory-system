@@ -546,6 +546,9 @@ SAMPLES: dict[str, tuple[list[tuple[str, str]], list[tuple[str, str]]]] = {
             # 布尔真相源 .get() 后直接当分支条件：缺键与 False 不可区分（#234 新增1）
             ("backend/services/demo.py",
              'def post(item):\n    if item.get("track_inventory"):\n        return cost_of(item)\n    return Decimal("0")\n'),
+            # 同一形状套上 `or False`：BoolOp 里未比较的那一项仍是静默放行（#197 存量烧尽时补）
+            ("backend/services/demo.py",
+             'def post(item):\n    if item.get("track_inventory") or False:\n        return cost_of(item)\n    return Decimal("0")\n'),
         ],
         [
             # 缺值直接拒绝，不造替代值
@@ -599,6 +602,12 @@ SAMPLES: dict[str, tuple[list[tuple[str, str]], list[tuple[str, str]]]] = {
              'def post(item):\n    if item.get("track_inventory") is None:\n'
              '        raise BusinessError(code=ErrorCode.TRUTH_SOURCE_FIELD_MISSING, data={})\n'
              '    return cost_of(item)\n'),
+            # #197 存量烧尽后的实际写法：先落局部值判 None，再按显式真/假分支；
+            # 局部变量名上的 `if tracked:` 不是 .get() 静默取值，不在射程
+            ("backend/engine_journal.py",
+             'def post(item):\n    tracked = item.get("track_inventory")\n    if tracked is None:\n'
+             '        raise BusinessError(code=ErrorCode.TRUTH_SOURCE_FIELD_MISSING, data={})\n'
+             '    if tracked:\n        return cost_of(item)\n    return Decimal("0")\n'),
             # 无 `_lN` 后缀的调用参数给字面量：不是真相源字段，不在射程
             ("backend/services/demo.py",
              "def log_row(db, row):\n    return write(db, operator=\"user\", unit=\"元\")\n"),

@@ -45,6 +45,16 @@
           <el-alert v-if="trace.difference?.amount" type="warning" :closable="false" class="trace-alert"
             :title="`组成项与报表差额 ${trace.difference.amount} 元：${trace.difference.reason || '保留为未解释来源'}`" />
 
+          <section v-if="invoiceRows.length" data-testid="trace-invoice-list">
+            <h4>发票清单（{{ invoiceRows.length }} 张）</h4>
+            <el-table :data="invoiceRows" border size="small">
+              <el-table-column v-for="column in INVOICE_TRACE_COLUMNS" :key="column.key"
+                :prop="column.key" :label="column.label" show-overflow-tooltip
+                :min-width="column.key === 'item_note' ? 180 : 120" />
+            </el-table>
+            <p class="trace-muted">票面事实按后端下钻原样列出，前端不加总、不改写。</p>
+          </section>
+
           <section>
             <h4>组成项</h4>
             <el-table v-if="trace.components?.length" :data="trace.components" border size="small"
@@ -68,8 +78,7 @@
                     <div class="component-sources">
                       <h5>来源（{{ row.sources?.length || 0 }}）</h5>
                       <ul v-if="row.sources?.length" class="trace-list">
-                        <li v-for="(source, index) in row.sources" :key="`${source.source_type}-${source.source_id}-${index}`"
-                          :title="source.source_type">
+                        <li v-for="(source, index) in row.sources" :key="`${source.source_type}-${source.source_id}-${index}`">
                           {{ sourceLinkText(source) }}
                         </li>
                       </ul>
@@ -110,8 +119,7 @@
           <section data-testid="trace-row-source-links">
             <h4>行级来源链接（{{ trace.source_links?.length || 0 }}）</h4>
             <ul v-if="trace.source_links?.length" class="trace-list">
-              <li v-for="(link, index) in trace.source_links" :key="`${link.source_type}-${link.source_id}-${index}`"
-                :title="link.source_type">
+              <li v-for="(link, index) in trace.source_links" :key="`${link.source_type}-${link.source_id}-${index}`">
                 {{ sourceLinkText(link) }}
               </li>
             </ul>
@@ -259,14 +267,16 @@ import { computed, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import { getKnowledgeRule } from '../api/knowledge'
 import { useAccountStore } from '../stores/account'
+import { useEnumsStore } from '../stores/enums'
 import {
   createReportExplanation, getReportTrace, getReportVersionTrace,
 } from '../api/reportFill'
 import { handleError } from '../utils/errorHandler'
 import {
-  COLUMN_LABELS, STATUS_LABELS, TRACE_SOURCE_TYPE_LABELS, buildTraceDraftPayload,
-  componentTaxText, displayAmount, reportTraceAmount, reportTraceTitle,
-  traceComparisonSummary, traceSourceSummary, unexplainedBalanceText,
+  COLUMN_LABELS, INVOICE_TRACE_COLUMNS, STATUS_LABELS, buildTraceDraftPayload,
+  componentTaxText, displayAmount, invoiceTraceRows, reportTraceAmount, reportTraceTitle,
+  sourceRefDisplay, sourceRefLabel, traceComparisonSummary, traceSourceSummary,
+  unexplainedBalanceText,
 } from '../utils/reportFill'
 import ReportRuleDetail from './ReportRuleDetail.vue'
 
@@ -277,6 +287,9 @@ const props = defineProps({
 const emit = defineEmits(['update:modelValue', 'saved'])
 
 const accountStore = useAccountStore()
+// 来源类型标签与填报页下拉同源，都取 /api/enums 的 source_ref_types（#212）
+const enumsStore = useEnumsStore()
+enumsStore.fetchEnums()
 const trace = ref(null)
 const loading = ref(false)
 const error = ref('')
@@ -285,12 +298,11 @@ const expandedPanels = ref([])
 const ruleDetails = ref({})
 const ruleLoading = ref({})
 
-const SOURCE_TYPE_LABELS = TRACE_SOURCE_TYPE_LABELS
-
 const columnLabel = column => COLUMN_LABELS[column] || column || '—'
 const coverageLabel = status => ({ complete: '来源完整', partial: '部分来源', unknown: '来源未知' })[status] || status
 const coverageType = status => ({ complete: 'success', partial: 'warning', unknown: 'info' })[status] || 'info'
-const sourceSummary = computed(() => traceSourceSummary(trace.value))
+const sourceSummary = computed(() => traceSourceSummary(trace.value, enumsStore.enums))
+const invoiceRows = computed(() => invoiceTraceRows(trace.value, enumsStore.enums))
 const unexplainedText = computed(() => unexplainedBalanceText(trace.value))
 const comparison = computed(() => trace.value?.comparison || null)
 const caseJudgements = computed(() => (trace.value?.rules || [])
@@ -312,18 +324,18 @@ function sourceText(component) {
   const sources = component.sources || []
   if (!sources.length) return '无逐笔来源'
   const first = sources[0]
-  const note = first.note || SOURCE_TYPE_LABELS[first.source_type] || '来源'
+  const note = first.note || sourceRefLabel(first.source_type, enumsStore.enums)
   return sources.length > 1 ? `${note} 等 ${sources.length} 条` : note
 }
 
 function sourceLinkText(link) {
   if (!link) return ''
+  const display = sourceRefDisplay(link)
   return [
-    SOURCE_TYPE_LABELS[link.source_type] || '来源',
-    link.source_id ? `#${link.source_id}` : '',
+    sourceRefLabel(link.source_type, enumsStore.enums),
+    display.text,
     link.amount ? `金额 ${link.amount}` : '',
-    link.note || '',
-    link.period ? `（${link.period}）` : '',
+    display.gap || !link.period ? '' : `（${link.period}）`,
   ].filter(Boolean).join(' · ')
 }
 
@@ -383,7 +395,7 @@ async function copyToDraft() {
   if (!trace.value) return
   copying.value = true
   try {
-    const payload = buildTraceDraftPayload(trace.value)
+    const payload = buildTraceDraftPayload(trace.value, { enums: enumsStore.enums })
     const created = await createReportExplanation(payload)
     ElMessage.success(`说明草稿已保存（#${created.id}，未确认）；请到「说明草稿」页确认`)
     emit('saved', created)

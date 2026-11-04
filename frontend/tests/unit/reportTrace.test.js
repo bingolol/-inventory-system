@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import {
   buildTraceDraftPayload, buildTraceParams, componentTaxText, extractRuleWhy,
-  fillSourceText, reportTraceAmount, reportTraceTitle, ruleImpactText,
+  fillSourceText, reportTraceAmount, reportTraceTitle, ruleImpactText, sourceRefLabel,
   traceComparisonLines, traceComparisonSummary, traceSourceSummary, unexplainedBalanceText,
 } from '../../src/utils/reportFill'
 
@@ -228,20 +228,33 @@ describe('数字解释与说明草稿工具', () => {
 })
 
 describe('说明草稿来源类型', () => {
-  it('现金流量表流水映射到允许的 source_type，不把未知类型塞进草稿', () => {
-    const payload = buildTraceDraftPayload({
-      amount: '300.00', unit: '元', period: '2026-09-01~2026-09-30',
-      statement: 'cash_flow_statement', statement_label: '现金流量表（会小企03表）',
-      line: { code: 'CF-1', label: '销售产成品收到的现金', row: 1 },
-      column: 'period_amount', components: [{
-        label: '银行流水（bank_txn）', amount: '300.00', sources: [{
-          source_type: 'bank_txn', source_id: '1', note: '销售收款', period: '2026-09-12',
-        }],
-      }], unexplained_balance: '0.00', unknowns: [], rules: [],
-      anchor_key: 'quarterly:2026-07-01:2026-09-30',
-    })
-    expect(payload.source_refs[0].source_type).toBe('bank_transaction')
+  const enums = { labels: { source_ref_types: { bank_entry: '银行流水' } } }
+  const cashFlowTrace = {
+    amount: '300.00', unit: '元', period: '2026-09-01~2026-09-30',
+    statement: 'cash_flow_statement', statement_label: '现金流量表（会小企03表）',
+    line: { code: 'CF-1', label: '销售产成品收到的现金', row: 1 },
+    column: 'period_amount', components: [{
+      label: '销售产成品收到的现金', amount: '300.00', sources: [{
+        source_type: 'bank_entry', source_id: '1', period: '2026-09-12',
+      }],
+    }], unexplained_balance: '0.00', unknowns: [], rules: [],
+    anchor_key: 'quarterly:2026-07-01:2026-09-30',
+  }
+
+  it('来源类型原样透传后端取值，不再在前端改名', () => {
+    const payload = buildTraceDraftPayload(cashFlowTrace, { enums })
+    expect(payload.source_refs[0].source_type).toBe('bank_entry')
     expect(payload.source_refs[0].source_id).toBe('1')
-    expect(payload.body_plain).toContain('销售收款')
+    expect(payload.body_plain).toContain('银行流水')
+  })
+
+  it('组成项没有备注时显示枚举下发的中文名，不露内部编码', () => {
+    expect(traceSourceSummary(cashFlowTrace, enums)).toContain('银行流水')
+    expect(traceSourceSummary(cashFlowTrace, enums)).not.toContain('bank_entry')
+  })
+
+  it('词汇表外的写法与未下发的枚举都只剩中性的「来源」', () => {
+    expect(sourceRefLabel('bank_txn', enums)).toBe('来源')
+    expect(sourceRefLabel('bank_entry', null)).toBe('来源')
   })
 })
