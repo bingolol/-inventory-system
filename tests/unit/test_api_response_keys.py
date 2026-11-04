@@ -7,6 +7,9 @@
 解析不了的调用点与端点必须出现在显式基线的「人工核对清单」里；新增未登记项会
 让测试报红，不静默通过。首轮既存漂移见票面评论的分类表。
 
+调用点在基线里的身份是 `文件#最内层命名作用域#被调函数`（不含行号，#238）：行号是
+实现细节，钉它等于每改一次附近代码就要动一次护栏。`<module>` 表示解析不到命名作用域。
+
 环境依赖：需要 `backend` 在 sys.path（tests/conftest.py 已处理）；无后端环境时
 导入 `main` 会失败，测试应红而不是跳过（G-28 禁止运行期静默跳过）。
 """
@@ -16,6 +19,7 @@ import ast
 import inspect
 import re
 import textwrap
+from contextlib import contextmanager
 from functools import lru_cache
 from pathlib import Path
 
@@ -58,50 +62,150 @@ _NON_RESPONSE_KEYS = frozenset({
 # 无法证明的读取判成通过；需要人工核对的深层读取由首轮分类表/代码评审兜住。
 MAX_NESTING = 1
 
+# ── 调用点身份：文件 + 最内层命名作用域 + 被调函数，不钉行号（#238）──
+#
+# 行号是实现细节：在相邻位置加几行它就漂，于是每改一次前端都要顺手修一次护栏，
+# 久而久之护栏被当成累赘放宽或删掉——比不钉更糟。命名作用域（function 声明、
+# `const fn = () => {}`、对象方法）是开发者为语义取的名字，改代码时跟着语义走，
+# 所以拿它当锚点。
+#
+# 前端是 JS/Vue，这里没有 JS 解析器，用「候选定义 + 花括号配对」量出每个命名作用域
+# 的范围。识别不到作用域的调用点落 `<module>`；范围量歪最多是让锚点退到外层名字，
+# 不会让用例静默放行（锚点变了就是一次真实的基线变化，仍然要人签字）。
+_NON_SCOPE_NAMES = frozenset({
+    "if", "for", "while", "switch", "catch", "do", "else", "try", "finally",
+    "return", "function", "constructor", "new", "await", "typeof", "delete",
+})
+_SCOPE_DEF_RES = (
+    re.compile(r"(?:\basync\s+)?\bfunction\s+(\w+)\s*\("),
+    re.compile(r"\b(?:const|let|var)\s+(\w+)\s*=\s*(?:async\s*)?(?:\([^)]*\)|\w+)\s*=>"),
+    re.compile(r"\b(?:const|let|var)\s+(\w+)\s*=\s*(?:async\s*)?function\s*\("),
+    re.compile(r"^[ \t]*(\w+)\s*\([^()]*\)\s*\{", re.MULTILINE),
+    re.compile(r"^[ \t]*(\w+)\s*:\s*(?:async\s*)?(?:function\s*\(|\([^)]*\)\s*=>)", re.MULTILINE),
+)
+
+
+def _brace_end(text: str, open_index: int) -> int:
+    """从 `{` 起配对到闭合 `}` 的下标（跳过字符串与模板串里的括号）。"""
+    depth = 0
+    quote: str | None = None
+    index = open_index
+    while index < len(text):
+        char = text[index]
+        if quote:
+            if char == "\\":
+                index += 2
+                continue
+            if char == quote:
+                quote = None
+        elif char in {'"', "'", "`"}:
+            quote = char
+        elif char == "{":
+            depth += 1
+        elif char == "}":
+            depth -= 1
+            if depth == 0:
+                return index
+        index += 1
+    return len(text)
+
+
+def _statement_end(text: str, start: int) -> int:
+    """表达式体箭头函数的范围：扫到括号平衡后的行尾。"""
+    depth = 0
+    index = start
+    while index < len(text):
+        char = text[index]
+        if char in "([{":
+            depth += 1
+        elif char in ")]}":
+            depth -= 1
+            if depth < 0:
+                return index
+        elif char == "\n" and depth == 0:
+            return index
+        index += 1
+    return len(text)
+
+
+def _named_scopes(text: str) -> list[tuple[str, int, int]]:
+    """(作用域名, 体内起始下标, 体内结束下标)，按名字去重保留最内层。"""
+    scopes: list[tuple[str, int, int]] = []
+    for pattern in _SCOPE_DEF_RES:
+        for match in pattern.finditer(text):
+            name = match.group(1)
+            if name in _NON_SCOPE_NAMES:
+                continue
+            body_start = match.end()
+            brace = text.find("{", body_start)
+            if brace != -1 and "\n" not in text[body_start:brace]:
+                end = _brace_end(text, brace)
+            else:
+                end = _statement_end(text, body_start)
+            scopes.append((name, body_start, end))
+    return scopes
+
+
+def _scope_of(scopes: list[tuple[str, int, int]], offset: int) -> str:
+    """包含该下标的最内层作用域名；没有则 `<module>`。"""
+    containing = [s for s in scopes if s[1] <= offset < s[2]]
+    if not containing:
+        return "<module>"
+    innermost = max(containing, key=lambda s: (s[1], -(s[2] - s[1])))
+    return innermost[0]
+
+
+def _site_label(rel: str, scope: str, func: str, ordinal: int) -> str:
+    base = f"{rel}#{scope}#{func}"
+    # 同一作用域里对同一函数同一端点调两次时按源码序编号：只有「在同一函数体内
+    # 该调用点之前又插一处同样的调用」才会让它漂，比行号窄得多。
+    return base if ordinal == 1 else f"{base}#{ordinal}"
+
+
 # 首轮分类表完成后回填；空集合表示还没有已登记的既存漂移/未解析项。
 KNOWN_MISMATCHES: frozenset[tuple[str, str, str]] = frozenset({
-    ('frontend/src/components/FixedAssetsTab.vue:168', ('GET', '/api/fixed-assets'), 'count'),
-    ('frontend/src/components/FixedAssetsTab.vue:168', ('GET', '/api/fixed-assets'), 'message'),
-    ('frontend/src/components/ReportVersionPanel.vue:76', ('GET', '/api/report-versions'), 'id'),
-    ('frontend/src/components/invoices/RedInvoiceDialog.vue:262', ('GET', '/api/invoices'), 'data'),
-    ('frontend/src/components/invoices/RedInvoiceDialog.vue:281', ('GET', '/api/invoices/{}'), 'data'),
-    ('frontend/src/views/Backup.vue:79', ('POST', '/api/backup/hot'), 'detail'),
-    ('frontend/src/views/BankAccounts.vue:131', ('GET', '/api/bank-accounts'), 'summary'),
-    ('frontend/src/views/CashFlow.vue:126', ('GET', '/api/cash-flows/transactions'), 'beginning_cash_balance'),
-    ('frontend/src/views/CashFlow.vue:126', ('GET', '/api/cash-flows/transactions'), 'ending_cash_balance'),
-    ('frontend/src/views/CashFlow.vue:126', ('GET', '/api/cash-flows/transactions'), 'net_cash_flow'),
-    ('frontend/src/views/FundTransactions.vue:446', ('GET', '/api/customers'), 'summary'),
+    ('frontend/src/components/FixedAssetsTab.vue#loadData#getFixedAssets', ('GET', '/api/fixed-assets'), 'count'),
+    ('frontend/src/components/FixedAssetsTab.vue#loadData#getFixedAssets', ('GET', '/api/fixed-assets'), 'message'),
+    ('frontend/src/components/ReportVersionPanel.vue#load#listReportVersions', ('GET', '/api/report-versions'), 'id'),
+    ('frontend/src/components/invoices/RedInvoiceDialog.vue#loadOptions#getInvoices', ('GET', '/api/invoices'), 'data'),
+    ('frontend/src/components/invoices/RedInvoiceDialog.vue#loadOriginal#getInvoice', ('GET', '/api/invoices/{}'), 'data'),
+    ('frontend/src/views/Backup.vue#doBackup#hotBackup', ('POST', '/api/backup/hot'), 'detail'),
+    ('frontend/src/views/BankAccounts.vue#loadAccounts#getBankAccounts', ('GET', '/api/bank-accounts'), 'summary'),
+    ('frontend/src/views/CashFlow.vue#load#getCashFlowTransactions', ('GET', '/api/cash-flows/transactions'), 'beginning_cash_balance'),
+    ('frontend/src/views/CashFlow.vue#load#getCashFlowTransactions', ('GET', '/api/cash-flows/transactions'), 'ending_cash_balance'),
+    ('frontend/src/views/CashFlow.vue#load#getCashFlowTransactions', ('GET', '/api/cash-flows/transactions'), 'net_cash_flow'),
+    ('frontend/src/views/FundTransactions.vue#loadCustomers#getCustomers', ('GET', '/api/customers'), 'summary'),
 })
 KNOWN_UNRESOLVED_CALLS: frozenset[str] = frozenset({
-    'frontend/src/components/IntakeBusiness.vue:208 getBusiness -> GET /api/intakes/{}/business',
-    'frontend/src/components/OrderListView.vue:223 getCustomers -> GET /api/customers',
-    'frontend/src/components/OrderListView.vue:224 getSuppliers -> GET /api/suppliers',
-    'frontend/src/components/ReportTraceDrawer.vue:367 getKnowledgeRule -> GET /api/knowledge/rules/{}',
-    'frontend/src/composables/useCategories.js:15 getCategories -> GET /api/products/categories/list',
-    'frontend/src/composables/useDashboardData.js:120 getTrend -> GET /api/reports/trend',
-    'frontend/src/composables/useDashboardData.js:51 getIncomeStatement -> GET /api/financial-reports/income-statement',
-    'frontend/src/composables/useDashboardData.js:71 getAlerts -> GET /api/inventory/alerts',
-    'frontend/src/composables/useDashboardData.js:89 getBalanceSheet -> GET /api/financial-reports/balance-sheet',
-    'frontend/src/views/Backup.vue:67 listBackups -> GET /api/backup/list',
-    'frontend/src/views/FinancialOverview.vue:151 getFinancialSummary -> GET /api/financial-reports/financial-summary',
-    'frontend/src/views/FinancialOverview.vue:152 getIncomeStatement -> GET /api/financial-reports/income-statement',
-    'frontend/src/views/FinancialOverview.vue:153 getCashFlowStatement -> GET /api/cash-flows/statement',
-    'frontend/src/views/FinancialOverview.vue:155 getAlerts -> GET /api/inventory/alerts',
-    'frontend/src/views/FinancialOverview.vue:156 getTaxReportMonthly -> GET /api/tax-report/monthly',
-    'frontend/src/views/FinancialOverview.vue:157 getIncomeTaxReport -> GET /api/income-tax-report',
-    'frontend/src/views/FundTransactions.vue:300 getDeclarationStatus -> GET /api/tax/declaration-status',
-    'frontend/src/views/KnowledgeRules.vue:356 getKnowledgeCoverage -> GET /api/knowledge/coverage',
-    'frontend/src/views/KnowledgeRules.vue:364 getKnowledgeGaps -> GET /api/knowledge/gaps',
-    'frontend/src/views/Personal.vue:240 getPersonalSummary -> GET /api/personal/summary',
-    'frontend/src/views/Personal.vue:248 getPersonalCategorySummary -> GET /api/personal/category_summary',
-    'frontend/src/views/Personal.vue:256 getPersonalMonthlySummary -> GET /api/personal/monthly_summary',
-    'frontend/src/views/PersonalAdvances.vue:327 listPersonalAdvanceRepayments -> GET /api/personal-advances/{}/repayments',
-    'frontend/src/views/ReportFilling.vue:106 getReportFillList -> GET /api/report-fill-list',
-    'frontend/src/views/ReportFilling.vue:109 getReportPrecheck -> GET /api/report-precheck',
-    'frontend/src/views/ReportFilling.vue:126 getCWBBXQYKJZZ -> GET /api/financial-reports/cwbb-xqykjzz',
-    'frontend/src/views/ReportFilling.vue:160 getReportFillList -> GET /api/report-fill-list',
-    'frontend/src/views/SurchargeDeclaration.vue:272 getDeclarations -> GET /api/tax/declarations',
-    'frontend/src/views/SurchargeDeclaration.vue:272 getPendingDeclarations -> GET /api/tax/pending-declarations',
+    'frontend/src/components/IntakeBusiness.vue#load#getBusiness -> GET /api/intakes/{}/business',
+    'frontend/src/components/OrderListView.vue#loadPartnerOptions#getCustomers -> GET /api/customers',
+    'frontend/src/components/OrderListView.vue#loadPartnerOptions#getSuppliers -> GET /api/suppliers',
+    'frontend/src/components/ReportTraceDrawer.vue#ensureRuleDetails#getKnowledgeRule -> GET /api/knowledge/rules/{}',
+    'frontend/src/composables/useCategories.js#loadCategories#getCategories -> GET /api/products/categories/list',
+    'frontend/src/composables/useDashboardData.js#loadInventory#getAlerts -> GET /api/inventory/alerts',
+    'frontend/src/composables/useDashboardData.js#loadProfit#getIncomeStatement -> GET /api/financial-reports/income-statement',
+    'frontend/src/composables/useDashboardData.js#loadReceivable#getBalanceSheet -> GET /api/financial-reports/balance-sheet',
+    'frontend/src/composables/useDashboardData.js#loadTrend#getTrend -> GET /api/reports/trend',
+    'frontend/src/views/Backup.vue#loadBackups#listBackups -> GET /api/backup/list',
+    'frontend/src/views/FinancialOverview.vue#loadAll#getAlerts -> GET /api/inventory/alerts',
+    'frontend/src/views/FinancialOverview.vue#loadAll#getCashFlowStatement -> GET /api/cash-flows/statement',
+    'frontend/src/views/FinancialOverview.vue#loadAll#getFinancialSummary -> GET /api/financial-reports/financial-summary',
+    'frontend/src/views/FinancialOverview.vue#loadAll#getIncomeStatement -> GET /api/financial-reports/income-statement',
+    'frontend/src/views/FinancialOverview.vue#loadAll#getIncomeTaxReport -> GET /api/income-tax-report',
+    'frontend/src/views/FinancialOverview.vue#loadAll#getTaxReportMonthly -> GET /api/tax-report/monthly',
+    'frontend/src/views/FundTransactions.vue#loadDeclarationStatus#getDeclarationStatus -> GET /api/tax/declaration-status',
+    'frontend/src/views/KnowledgeRules.vue#loadCoverage#getKnowledgeCoverage -> GET /api/knowledge/coverage',
+    'frontend/src/views/KnowledgeRules.vue#loadGaps#getKnowledgeGaps -> GET /api/knowledge/gaps',
+    'frontend/src/views/Personal.vue#loadCategorySummary#getPersonalCategorySummary -> GET /api/personal/category_summary',
+    'frontend/src/views/Personal.vue#loadMonthlySummary#getPersonalMonthlySummary -> GET /api/personal/monthly_summary',
+    'frontend/src/views/Personal.vue#loadSummary#getPersonalSummary -> GET /api/personal/summary',
+    'frontend/src/views/PersonalAdvances.vue#viewRepayments#listPersonalAdvanceRepayments -> GET /api/personal-advances/{}/repayments',
+    'frontend/src/views/ReportFilling.vue#loadAll#getCWBBXQYKJZZ -> GET /api/financial-reports/cwbb-xqykjzz',
+    'frontend/src/views/ReportFilling.vue#loadContracts#getReportFillList -> GET /api/report-fill-list',
+    'frontend/src/views/ReportFilling.vue#loadContracts#getReportPrecheck -> GET /api/report-precheck',
+    'frontend/src/views/ReportFilling.vue#onCompareChange#getReportFillList -> GET /api/report-fill-list',
+    'frontend/src/views/SurchargeDeclaration.vue#fetchData#getDeclarations -> GET /api/tax/declarations',
+    'frontend/src/views/SurchargeDeclaration.vue#fetchData#getPendingDeclarations -> GET /api/tax/pending-declarations',
 })
 KNOWN_UNRESOLVED_ENDPOINTS: frozenset[tuple[str, str]] = frozenset({
     ('DELETE', '/api/bank-accounts/{}'),
@@ -367,11 +471,11 @@ def _api_functions():
 @lru_cache(maxsize=None)
 def _frontend_calls():
     modules = _api_functions()
-    calls: list[tuple[str, int, str, str, str]] = []
-    unresolved: set[str] = set()
+    found: dict[tuple[str, int, str, str, str], tuple[int, str]] = {}
     for path in sorted(p for p in FRONTEND_SRC.rglob("*") if p.suffix in _JS_SUFFIXES):
         text = path.read_text(encoding="utf-8")
         rel = path.relative_to(REPO_ROOT).as_posix()
+        scopes = _named_scopes(text)
         default_aliases: dict[str, str] = {}
         named_aliases: dict[str, tuple[str, str]] = {}
         for match in _DEFAULT_IMPORT_RE.finditer(text):
@@ -382,12 +486,21 @@ def _frontend_calls():
                 name = item.strip().split(" as ")[-1].strip()
                 if name:
                     named_aliases[name] = (module, name)
+
+        def record(match, func: str, method: str, endpoint: str) -> None:
+            offset = match.start()
+            line = text.count("\n", 0, offset) + 1
+            # 同一处调用可能被「别名.方法」和「裸方法名」两轮各抓一次：按
+            # (文件, 行, 函数, 端点) 折叠，否则它会占两个序号，序号就不再只由代码语义决定。
+            found.setdefault((rel, line, func, method, endpoint),
+                             (offset, _scope_of(scopes, offset)))
+
         for match in _CALL_RE.finditer(text):
             alias, func = match.group(1), match.group(2)
             module = default_aliases.get(alias)
             if module and func in modules.get(module, {}):
                 method, endpoint = modules[module][func]
-                calls.append((rel, text.count("\n", 0, match.start()) + 1, func, method, endpoint))
+                record(match, func, method, endpoint)
         for match in _DIRECT_CALL_RE.finditer(text):
             func = match.group(1)
             if func not in named_aliases:
@@ -395,13 +508,30 @@ def _frontend_calls():
             module, original = named_aliases[func]
             if original in modules.get(module, {}):
                 method, endpoint = modules[module][original]
-                calls.append((rel, text.count("\n", 0, match.start()) + 1, func, method, endpoint))
-    for call in calls:
-        if call[3] == "GET" and not _read_keys_for_call(*call):
+                record(match, func, method, endpoint)
+
+    calls = _labelled_calls(found)
+    unresolved: set[str] = set()
+    for rel, line, func, method, endpoint, site in calls:
+        if method == "GET" and not _read_keys_for_call(rel, line, func, method, endpoint):
             # GET 调用存在但没有任何可解析的赋值/解构/链式读取：不能证明无漂移，
             # 列入人工核对清单（不是静默跳过）。写操作不要求读响应键。
-            unresolved.add(f"{call[0]}:{call[1]} {call[2]} -> {call[3]} {call[4]}")
+            unresolved.add(f"{site} -> {method} {endpoint}")
     return calls, unresolved
+
+
+def _labelled_calls(found: dict[tuple[str, int, str, str, str], tuple[int, str]]) -> list[tuple[str, int, str, str, str, str]]:
+    """给每个调用点算出不含行号的身份标签；同一作用域内的同名重复按源码序编号。"""
+    grouped: dict[tuple[str, str, str, str, str], list[tuple[int, int, str, str, str]]] = {}
+    for (rel, line, func, method, endpoint), (offset, scope) in found.items():
+        grouped.setdefault((rel, scope, func, method, endpoint), []).append((offset, line, rel, func, method, endpoint))
+    calls: list[tuple[str, int, str, str, str, str]] = []
+    for (rel, _scope, func, method, endpoint), hits in grouped.items():
+        for ordinal, (offset, line, _rel, _func, _method, _endpoint) in enumerate(
+                sorted(hits, key=lambda hit: hit[0]), start=1):
+            calls.append((rel, line, func, method, endpoint,
+                          _site_label(rel, _scope, func, ordinal)))
+    return sorted(calls, key=lambda call: (call[0], call[1], call[2], call[3], call[4]))
 
 
 def _split_top_level(body: str) -> list[str]:
@@ -523,14 +653,14 @@ def _collect():
     fields, children, unresolved_endpoints, _routes = _backend_contract()
     calls, unresolved_calls = _frontend_calls()
     mismatches: list[tuple[str, tuple[str, str], str]] = []
-    for rel, line, func, method, endpoint in calls:
+    for rel, line, func, method, endpoint, site in calls:
         key = (method, endpoint)
         if key not in fields:
             continue
         for _rel, _line, read_key, _nested in _read_keys_for_call(rel, line, func, method, endpoint):
             bad = _read_key_mismatch(fields, children, key, read_key)
             if bad:
-                mismatches.append((f"{rel}:{line}", key, bad))
+                mismatches.append((site, key, bad))
     # 空 schema/无法解析端点只登记被前端实际调用的那些（方法与路径都要匹配）。
     unresolved_endpoints = {
         endpoint for endpoint in unresolved_endpoints
@@ -545,9 +675,9 @@ def _collect():
     )
 
 
-def _render_mismatch(file_line: str, endpoint: str, key: str, fields: set[str]) -> str:
+def _render_mismatch(site: str, endpoint: str, key: str, fields: set[str]) -> str:
     return (
-        f"前端读取了后端未返回的键：{file_line} 读 {key!r}；"
+        f"前端读取了后端未返回的键：{site} 读 {key!r}；"
         f"端点 {endpoint[0]} {endpoint[1]} 后端实际键：{sorted(fields)}"
     )
 
@@ -587,30 +717,167 @@ def test_frontend_read_keys_exist_in_backend_response():
     mismatches, _unresolved_calls, _unresolved_endpoints, _calls, fields = _collect()
     unexpected = set(mismatches) - KNOWN_MISMATCHES
     assert not unexpected, "存在未登记的前后端响应键漂移：\n" + "\n".join(
-        _render_mismatch(file_line, endpoint, key, fields.get(endpoint, set()))
-        for file_line, endpoint, key in sorted(unexpected)
+        _render_mismatch(site, endpoint, key, fields.get(endpoint, set()))
+        for site, endpoint, key in sorted(unexpected)
     )
 
 
 def test_drift_detection_synthetic():
     fields = {("GET", "/api/demo"): {"total", "items"}}
     children = {("GET", "/api/demo"): {"items": {"name"}}}
-    reads = [("frontend/src/demo.js:3", ("GET", "/api/demo"), "missing", "")]
+    site = "frontend/src/demo.js#load#getDemo"
+    reads = [(site, ("GET", "/api/demo"), "missing", "")]
     mismatches = []
-    for file_line, endpoint, key, _nested in reads:
+    for read_site, endpoint, key, _nested in reads:
         root = key.split(".")[0]
         if root not in fields[endpoint]:
-            mismatches.append((file_line, endpoint, root))
+            mismatches.append((read_site, endpoint, root))
         elif "." in key and key.split(".", 1)[1] not in children[endpoint].get(root, set()):
-            mismatches.append((file_line, endpoint, key))
-    assert mismatches == [("frontend/src/demo.js:3", ("GET", "/api/demo"), "missing")]
+            mismatches.append((read_site, endpoint, key))
+    assert mismatches == [(site, ("GET", "/api/demo"), "missing")]
 
 
 def test_mismatch_message_has_location_and_backend_keys():
-    message = _render_mismatch("frontend/src/demo.js:3", ("GET", "/api/demo"), "missing", {"total", "items"})
-    assert "frontend/src/demo.js:3" in message
+    site = "frontend/src/demo.js#load#getDemo"
+    message = _render_mismatch(site, ("GET", "/api/demo"), "missing", {"total", "items"})
+    assert site in message
     assert "missing" in message
     assert "total" in message and "items" in message
+
+
+# ── 调用点身份不靠行号（#238）：加删行不漂、删调用点必红 ──
+
+_API_DEMO_JS = (
+    "import api from './index'\n"
+    "export const getDemo = () => api.get(`/api/demo`)\n"
+)
+_VIEW_DEMO = (
+    "<script setup>\n"
+    "import { getDemo } from '../api/demo'\n"
+    "async function loadDemo() {\n"
+    "  const res = await getDemo()\n"
+    "  return res.total\n"
+    "}\n"
+    "</script>\n"
+)
+_VIEW_DEMO_PADDED = (
+    "<script setup>\n"
+    "import { getDemo } from '../api/demo'\n"
+    "async function loadDemo() {\n"
+    + "".join(f"  // 相邻代码：第 {i} 行\n" for i in range(10))
+    + "  const res = await getDemo()\n"
+    "  return res.total\n"
+    "}\n"
+    "</script>\n"
+)
+_VIEW_DEMO_CALL_REMOVED = (
+    "<script setup>\n"
+    "import { getDemo } from '../api/demo'\n"
+    "async function loadDemo() {\n"
+    "  return null\n"
+    "}\n"
+    "</script>\n"
+)
+_VIEW_DEMO_TYPO_KEY = (
+    "<script setup>\n"
+    "import { getDemo } from '../api/demo'\n"
+    "async function loadDemo() {\n"
+    "  const res = await getDemo()\n"
+    "  return res.total_typo\n"
+    "}\n"
+    "</script>\n"
+)
+SITE_DEMO = "frontend/src/views/Demo.vue#loadDemo#getDemo"
+
+
+def _mk_frontend(root: Path, view: str = _VIEW_DEMO) -> Path:
+    """造一棵临时前端树（api 模块 + 一个调用它的视图），用来跑身份不漂/删点位反例。"""
+    for rel, text in (("frontend/src/api/demo.js", _API_DEMO_JS),
+                      ("frontend/src/views/Demo.vue", view)):
+        path = root / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+    return root
+
+
+@contextmanager
+def _temp_frontend(root: Path):
+    """把解析指向临时根目录；退出时还原全局路径并清缓存，不污染同批其他用例。
+
+    API_MODULES 在模块导入时就按真实目录定死，换根目录必须按同一口径重算，
+    否则临时树里的 api 模块一个都不在解析范围内（用例会因为「没有调用点」而假绿）。
+    """
+    saved = {name: globals()[name] for name in
+             ("REPO_ROOT", "FRONTEND_SRC", "API_DIR", "API_MODULES")}
+    api_dir = root / "frontend" / "src" / "api"
+    globals()["REPO_ROOT"] = root
+    globals()["FRONTEND_SRC"] = root / "frontend" / "src"
+    globals()["API_DIR"] = api_dir
+    globals()["API_MODULES"] = tuple(sorted(
+        p for p in api_dir.glob("*.js")
+        if p.name not in {"index.js", "instanceConnection.js"}
+    ))
+    _frontend_calls.cache_clear()
+    _read_keys_for_call.cache_clear()
+    try:
+        yield
+    finally:
+        globals().update(saved)
+        _frontend_calls.cache_clear()
+        _read_keys_for_call.cache_clear()
+
+
+def _sites(root: Path) -> set[str]:
+    with _temp_frontend(root):
+        return {call[5] for call in _frontend_calls()[0]}
+
+
+def test_site_identity_survives_adjacent_lines(tmp_path):
+    # 票面 AC：在被钉调用点相邻位置加几行，身份与基线都不变（不漂）。
+    base = _sites(_mk_frontend(tmp_path))
+    padded = _sites(_mk_frontend(tmp_path, view=_VIEW_DEMO_PADDED))
+    assert base == padded == {SITE_DEMO}
+
+
+def test_site_identity_disappears_when_call_removed(tmp_path):
+    # 反例：删掉被钉调用点后身份必须消失——基线相等断言随之报红，证明它不是永真。
+    assert _sites(_mk_frontend(tmp_path)) == {SITE_DEMO}
+    assert _sites(_mk_frontend(tmp_path, view=_VIEW_DEMO_CALL_REMOVED)) == set()
+
+
+def test_wrong_key_read_still_reported_with_site_identity(tmp_path):
+    # 反例另一半：改错键名仍要被抓出来，且报的是不含行号的调用点身份。
+    _mk_frontend(tmp_path, view=_VIEW_DEMO_TYPO_KEY)
+    with _temp_frontend(tmp_path):
+        call = _frontend_calls()[0][0]
+        assert call[5] == SITE_DEMO
+        read_keys = {read[2] for read in _read_keys_for_call(*call[:5])}
+        assert "total_typo" in read_keys
+        endpoint = ("GET", "/api/demo")
+        assert _read_key_mismatch({endpoint: {"total"}}, {}, endpoint, "total_typo") == "total_typo"
+
+
+def test_site_identities_are_unique(tmp_path):
+    # 身份撞车说明锚点不够用（作用域+被调函数不能唯一标识），必须显式暴露而不是静默合并。
+    calls = _frontend_calls()[0]
+    sites = [call[5] for call in calls]
+    assert len(sites) == len(set(sites)), sorted(
+        site for site in sites if sites.count(site) > 1)
+
+
+def test_pinned_baselines_contain_no_line_numbers():
+    source = Path(__file__).read_text(encoding="utf-8")
+    offenders = re.findall(r"[\w/.-]+\.(?:js|vue|ts):\d+", source)
+    assert not offenders, f"又用行号钉调用点了（#238）：{offenders}"
+    mismatches, unresolved, _endpoints, calls, _fields = _collect()
+    labels = [call[5] for call in calls]
+    labels += [item[0] for item in mismatches] + list(unresolved)
+    drifting = [label for label in labels if re.search(r":\d+", label.split(" -> ")[0])]
+    assert not drifting, f"调用点身份里混进行号：{drifting[:5]}"
+    # 基线里的每一项都必须还能在源码里找到对应调用点：找不到就是点位被删/改名，报红。
+    known_sites = {item[0] for item in KNOWN_MISMATCHES} | {
+        item.split(" -> ")[0] for item in KNOWN_UNRESOLVED_CALLS}
+    assert known_sites <= set(labels), sorted(known_sites - set(labels))
 
 
 def test_nested_one_level_is_checked():
