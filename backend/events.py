@@ -79,8 +79,15 @@ class EventBus:
     # ── 中间件 ────────────────────────────────────────────
 
     def use(self, middleware: Callable) -> None:
-        """注册中间件。中间件签名: (next_func, **kwargs) -> result"""
+        """注册中间件；同一中间件重复注册不增长链（幂等）。
+
+        中间件链按注册顺序嵌套，顺序决定谁在外层（logging 最外层记总耗时），
+        所以不能用 set 去重——集合不保序，会把包裹关系打乱。列表按身份跳过
+        已注册项，既保持顺序又让重复调用无副作用。
+        """
         with self._lock:
+            if any(registered is middleware for registered in self._middleware):
+                return
             self._middleware.append(middleware)
 
     # ── 查询 ──────────────────────────────────────────────
