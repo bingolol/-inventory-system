@@ -116,6 +116,14 @@ export const useEnumsStore = defineStore('enums', {
       const values = state.enums.values.flow_category || []
       const labels = state.enums.labels.flow_category || {}
       return values.map(v => ({ label: labels[v] || v, value: v }))
+    },
+
+    // 项目状态选项（项目成本页筛选下拉）
+    projectStatusOptions(state) {
+      if (!state.enums) return []
+      const values = state.enums.values.project_status || []
+      const labels = state.enums.labels.project_status || {}
+      return values.map(v => ({ label: labels[v] || v, value: v }))
     }
   },
 

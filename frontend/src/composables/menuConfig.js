@@ -35,6 +35,7 @@ export const companyMenu = [
       { path: '/financial-overview', title: '财务总览', desc: '关键财务指标概览', icon: 'DataBoard', view: 'FinancialOverview' },
       { path: '/expense-outlay', title: '费用管理', desc: '费用管理 · 个人垫付', icon: 'Ticket', view: 'ExpenseOutlay' },
       { path: '/fixed-assets', title: '固定资产', desc: '资产台账 · 折旧 · 处置', icon: 'OfficeBuilding', view: 'FixedAssets' },
+      { path: '/project-cost', title: '项目成本', desc: '归集台账 · 已结转/未结转 · 完工结转', icon: 'Box', view: 'ProjectCost' },
       { path: '/bank-accounts', title: '银行账户', desc: '管理各银行账户余额及流水，由业务自动生成', icon: 'Wallet', view: 'BankAccounts' },
       { path: '/bank-reconcile', title: '银行对账', desc: '银行对账单导入、对账、调节表确认', icon: 'Files', view: 'BankReconcile' },
       { path: '/finance/receivable/aging', title: '往来管理', desc: '对账汇总 · 账龄分析', icon: 'Connection', view: 'AgingReport' },
