@@ -5,6 +5,8 @@
   凭证 借 4001 生产成本 / 贷出库存货科目（1403/1405，取自采购分类真相源）。
 - 外包/人工：不经过存货，付款即挂 ProjectCostEntry 并过 借 4001 / 贷付款通道；
   代扣劳务报酬个税另起一行贷 222108，起征点由用户按主管税务机关口径给出。
+- 个人垫付通道（#167）：垫付单已过 借 4001/贷 2241，归集行引用它的凭证，
+  金额与凭证号都从那张垫付单取，同一笔支出不过第二遍账。
 - 防双重结转护栏二：sale_order/费用来源禁止被归集引用；同一来源重复归集返回原记录错误。
 """
 
@@ -14,7 +16,7 @@ from decimal import Decimal
 from typing import Any
 
 import models
-from account_codes import INVENTORY_ACCOUNT_CODES
+from account_codes import INVENTORY_ACCOUNT_CODES, OTHER_PAYABLES, PRODUCTION_COST
 from commands.base import Command, CommandHandler, register
 from crud.base import log_op
 from engine_bank import BankEngine
@@ -32,20 +34,21 @@ from enums import (
     ProjectStatus,
 )
 from errors import BusinessError, ErrorCode, legal_values_text
-from finance_integration import post_journal
+from finance_integration import get_or_create_ledger_id, post_journal
 from lineage import reads, writes
 from operation_result import EntityType, OperationResult, OperationType
 from schemas.project import ProjectCostEntryCreate, ProjectCreate, ProjectIssueCreate
 from services.accounting_periods import is_period_closed, period_label
 from services.business_facts import record_fact
 from utils import Q2, _d
-from models import ProjectCostEntry, StockMove
+from models import AccountMove, PersonalAdvance, ProjectCostEntry, StockMove
 
 _SOURCE_LABELS = {
     EntityType.SALE_ORDER.value: "销售单",
     f"{EntityType.SALE_ORDER.value}_reversal": "销售单冲红",
     EntityType.SALE_RETURN.value: "销售退货单",
     EntityType.EXPENSE.value: "费用单",
+    EntityType.PERSONAL_ADVANCE.value: "个人垫付单",
 }
 
 
@@ -109,6 +112,19 @@ def _normalize_idempotency_key(raw: Any) -> str | None:
     """空串/空白一律视为未提供幂等键（不落库、不参与唯一约束）。"""
     key = (raw or "").strip()
     return key or None
+
+
+def find_advance_collections(db: Any, account_id: int, advance_id: int) -> list:
+    """引用这张个人垫付单的归集行（垫付单冲红前的共用查询，#167）。
+
+    归集行沿用垫付单 借 4001/贷 2241 的凭证：垫付单被冲红会把 4001 冲走，
+    归集行却仍计未结转，台账与总账当场脱节，所以那条线必须先问这里。
+    """
+    return db.query(models.ProjectCostEntry).filter(
+        models.ProjectCostEntry.account_id == account_id,
+        models.ProjectCostEntry.source_type == EntityType.PERSONAL_ADVANCE.value,
+        models.ProjectCostEntry.source_id == advance_id,
+    ).order_by(models.ProjectCostEntry.id).all()
 
 
 def _find_idempotent_entry(db: Any, account_id: int, idempotency_key: str | None):
@@ -347,6 +363,60 @@ class CreateProjectIssueHandler(CommandHandler):
 # 2. CreateProjectCostEntry — 外包/人工无票归集行（时点 2b/2c）
 # ═══════════════════════════════════════════════════════════
 
+def _advance_not_collectable(advance_id: int, reason_label: str) -> BusinessError:
+    return BusinessError(
+        code=ErrorCode.PROJECT_ADVANCE_NOT_COLLECTABLE,
+        data={"advance_id": advance_id, "reason_label": reason_label},
+    )
+
+
+def _collect_from_advance(db: Any, account_id: int, advance_id: int,
+                          declared_amount: Decimal | None) -> tuple[Any, Decimal, int]:
+    """个人垫付归集：金额与凭证都取自那张垫付单，归集行不再过第二遍账（#167）。
+
+    可引用的垫付单有三个硬条件：本账本内、未冲红、借方是 4001 生产成本——
+    借 1403/1405 的垫付买的是存货，那批货要由「项目领用」出库进 4001，不能直接挂归集行。
+    """
+    advance = db.query(models.PersonalAdvance).filter(
+        models.PersonalAdvance.id == advance_id,
+        models.PersonalAdvance.account_id == account_id,
+    ).first()
+    if advance is None:
+        raise _advance_not_collectable(advance_id, "本账本查不到该垫付单")
+    if advance.is_reversed:
+        raise _advance_not_collectable(advance.id, "垫付单已冲红，凭证不再生效")
+    if advance.debit_account_code != PRODUCTION_COST:
+        raise _advance_not_collectable(
+            advance.id,
+            f"借方科目是 {advance.debit_account_code}，不是 {PRODUCTION_COST} 生产成本"
+            "（存货类垫付请走「项目领用」出库，费用类垫付不要挂归集行）")
+    if advance.amount_l1 is None:
+        raise BusinessError(
+            code=ErrorCode.TRUTH_SOURCE_FIELD_MISSING,
+            data={"field": "personal_advance.amount_l1",
+                  "field_label": f"个人垫付单 {advance.advance_no} 的垫付金额"},
+        )
+
+    amount = _d(advance.amount_l1).quantize(Q2)
+    if declared_amount is not None and _d(declared_amount).quantize(Q2) != amount:
+        raise BusinessError(
+            code=ErrorCode.PROJECT_ADVANCE_AMOUNT_MISMATCH,
+            data={"advance_id": advance.id, "amount": _d(declared_amount).quantize(Q2),
+                  "advance_amount": amount},
+        )
+
+    ledger_id = get_or_create_ledger_id(db, account_id)
+    voucher = db.query(AccountMove).filter(
+        AccountMove.ledger_id == ledger_id,
+        AccountMove.source_type == EntityType.PERSONAL_ADVANCE.value,
+        AccountMove.source_id == advance.id,
+        AccountMove.is_reversal == False,  # noqa: E712 - 沿用原垫付凭证
+    ).first()
+    if voucher is None:
+        raise _advance_not_collectable(advance.id, "该垫付单没有已过账凭证，无法引用")
+    return advance, amount, voucher.id
+
+
 @dataclass
 class CreateProjectCostEntry(Command):
     data: ProjectCostEntryCreate = None
@@ -354,6 +424,7 @@ class CreateProjectCostEntry(Command):
 
 @register(CreateProjectCostEntry)
 class CreateProjectCostEntryHandler(CommandHandler):
+    @reads(PersonalAdvance.amount_l1)
     @writes(ProjectCostEntry.amount_l1)
     def handle(self, cmd: CreateProjectCostEntry, db: Any) -> Any:
         data = cmd.data
@@ -377,26 +448,37 @@ class CreateProjectCostEntryHandler(CommandHandler):
                 data={"period": period_label(data.entry_date), "action": "在已月结期间归集"},
             )
 
-        credit_code = PROJECT_COST_CHANNEL_CREDIT_ACCOUNTS[data.channel]
-        if data.channel == ProjectCostChannel.BANK and data.bank_account_id is None:
-            raise BusinessError(
-                code=ErrorCode.VALIDATION_ERROR,
-                data={"details": "银行现结通道必须提供 bank_account_id"},
+        advance = None
+        credit_code = None
+        referenced_voucher_id = None
+        if data.personal_advance_id is not None:
+            advance, amount, referenced_voucher_id = _collect_from_advance(
+                db, cmd.account_id, data.personal_advance_id,
+                _d(data.amount).quantize(Q2) if data.amount is not None else None,
             )
-        if data.entry_type == ProjectCostEntryType.OUTSOURCE_SERVICES \
-                and data.channel == ProjectCostChannel.PAYROLL:
-            raise BusinessError(
-                code=ErrorCode.PROJECT_COST_CHANNEL_INVALID,
-                data={"credit_account_code": data.channel,
-                      "valid_values_text": legal_values_text(PROJECT_COST_CHANNEL_VALUES)},
-            )
+        else:
+            credit_code = PROJECT_COST_CHANNEL_CREDIT_ACCOUNTS[data.channel]
+            if data.channel == ProjectCostChannel.BANK and data.bank_account_id is None:
+                raise BusinessError(
+                    code=ErrorCode.VALIDATION_ERROR,
+                    data={"details": "银行现结通道必须提供 bank_account_id"},
+                )
+            if data.entry_type == ProjectCostEntryType.OUTSOURCE_SERVICES \
+                    and data.channel == ProjectCostChannel.PAYROLL:
+                raise BusinessError(
+                    code=ErrorCode.PROJECT_COST_CHANNEL_INVALID,
+                    data={"credit_account_code": data.channel,
+                          "valid_values_text": legal_values_text(PROJECT_COST_CHANNEL_VALUES)},
+                )
+            amount = _d(data.amount).quantize(Q2)
 
         labor_engagement = data.labor_engagement
+        channel_label = data.channel or "个人垫付单"
         if data.entry_type == ProjectCostEntryType.LABOR:
             if labor_engagement is None:
                 raise BusinessError(
                     code=ErrorCode.PROJECT_LABOR_ENGAGEMENT_INVALID,
-                    data={"labor_engagement": None, "credit_account_code": data.channel,
+                    data={"labor_engagement": None, "credit_account_code": channel_label,
                           "valid_values_text": legal_values_text(LABOR_ENGAGEMENT_VALUES)},
                 )
             is_payroll = data.channel == ProjectCostChannel.PAYROLL
@@ -404,13 +486,12 @@ class CreateProjectCostEntryHandler(CommandHandler):
                 raise BusinessError(
                     code=ErrorCode.PROJECT_LABOR_ENGAGEMENT_INVALID,
                     data={"labor_engagement": labor_engagement,
-                          "credit_account_code": data.channel,
+                          "credit_account_code": channel_label,
                           "valid_values_text": legal_values_text(LABOR_ENGAGEMENT_VALUES)},
                 )
         else:
             labor_engagement = None
 
-        amount = _d(data.amount).quantize(Q2)
         withholding = _d(data.withholding_tax_amount).quantize(Q2)
         if withholding >= amount or (
                 data.channel == ProjectCostChannel.PAYROLL and withholding > 0):
@@ -425,22 +506,28 @@ class CreateProjectCostEntryHandler(CommandHandler):
                 data={"details": "提供 partner_id 时必须同时提供 partner_type"},
             )
 
-        if data.source_type is not None:
-            if data.source_type in PROJECT_COST_FORBIDDEN_SOURCE_TYPES:
+        source_type = data.source_type
+        source_id = data.source_id
+        if advance is not None:
+            source_type = EntityType.PERSONAL_ADVANCE.value
+            source_id = advance.id
+
+        if source_type is not None:
+            if source_type in PROJECT_COST_FORBIDDEN_SOURCE_TYPES:
                 raise BusinessError(
                     code=ErrorCode.PROJECT_COST_SOURCE_FORBIDDEN,
-                    data={"source_label": _source_label(data.source_type, data.source_id)},
+                    data={"source_label": _source_label(source_type, source_id)},
                 )
             existing = db.query(models.ProjectCostEntry).filter(
                 models.ProjectCostEntry.account_id == cmd.account_id,
-                models.ProjectCostEntry.source_type == data.source_type,
-                models.ProjectCostEntry.source_id == data.source_id,
+                models.ProjectCostEntry.source_type == source_type,
+                models.ProjectCostEntry.source_id == source_id,
             ).first()
             if existing is not None:
                 raise BusinessError(
                     code=ErrorCode.PROJECT_COST_SOURCE_COLLECTED,
                     data={
-                        "source_label": _source_label(data.source_type, data.source_id),
+                        "source_label": _source_label(source_type, source_id),
                         "project_name": project.name,
                         "entry_id": existing.id,
                     },
@@ -451,8 +538,9 @@ class CreateProjectCostEntryHandler(CommandHandler):
             project_id=project.id,
             entry_type=data.entry_type,
             amount_l1=amount,
-            source_type=data.source_type,
-            source_id=data.source_id,
+            source_type=source_type,
+            source_id=source_id,
+            voucher_ref=referenced_voucher_id,
             idempotency_key=idempotency_key,
             notes=data.notes,
         )
@@ -483,22 +571,37 @@ class CreateProjectCostEntryHandler(CommandHandler):
                 source_id=entry.id,
             )
 
-        voucher = post_journal(db, cmd.account_id, EntityType.PROJECT_COST_ENTRY, {
-            "amount": amount,
-            "credit_account_code": credit_code,
-            "withholding_tax_amount": withholding,
-            "date": data.entry_date.isoformat(),
-            "partner_id": data.partner_id,
-            "partner_type": data.partner_type,
-            "source_model": EntityType.PROJECT_COST_ENTRY.value,
-            "source_id": entry.id,
-        })
-        entry.voucher_ref = voucher.id
+        if advance is None:
+            voucher = post_journal(db, cmd.account_id, EntityType.PROJECT_COST_ENTRY, {
+                "amount": amount,
+                "credit_account_code": credit_code,
+                "withholding_tax_amount": withholding,
+                "date": data.entry_date.isoformat(),
+                "partner_id": data.partner_id,
+                "partner_type": data.partner_type,
+                "source_model": EntityType.PROJECT_COST_ENTRY.value,
+                "source_id": entry.id,
+            })
+            entry.voucher_ref = voucher.id
+
+        if advance is None:
+            credit_text = f"贷方 {credit_code}"
+            hint_text = (f"已计入 {PRODUCTION_COST} 生产成本 {amount}，贷方 {credit_code}；"
+                         "一次性劳务与长期雇佣的判定依据已随业务事实记录保存。")
+        else:
+            credit_text = (f"沿用个人垫付单 {advance.advance_no} 的凭证 #{entry.voucher_ref}，"
+                           f"未重复过账")
+            hint_text = (
+                f"已计入 {PRODUCTION_COST} 生产成本 {amount}，凭证沿用个人垫付单 "
+                f"{advance.advance_no}：这笔支出的 {OTHER_PAYABLES} 其他应付款仍挂在垫付单上，"
+                f"偿还原垫付单走 POST /api/personal-advances/{advance.id}/repay，"
+                "不要为同一笔支出另挂归集行或再过一遍账。"
+            )
 
         log_op(
             db, cmd.account_id, "create", EntityType.PROJECT_COST_ENTRY.value, entry.id,
-            f"项目归集（{data.entry_type}）：项目「{project.name}」金额 {amount}，"
-            f"贷方 {credit_code}，代扣个税 {withholding}",
+            f"项目归集（{data.entry_type}）：项目「{project.name}」金额 {amount}，{credit_text}"
+            + (f"，代扣个税 {withholding}" if withholding > 0 else ""),
             operator=cmd.operator,
         )
 
@@ -507,22 +610,30 @@ class CreateProjectCostEntryHandler(CommandHandler):
             entity_type=EntityType.PROJECT_COST_ENTRY,
             entity_id=entry.id,
             summary=(
-                f"项目「{project.name}」归集 {data.entry_type} {amount} 成功"
+                f"项目「{project.name}」归集 {data.entry_type} {amount} 成功（{credit_text}）"
                 + (f"，代扣个税 {withholding}" if withholding > 0 else "")
             ),
-            ai_hint=(
-                f"已计入 4001 生产成本 {amount}，贷方 {credit_code}；"
-                "一次性劳务与长期雇佣的判定依据已随业务事实记录保存。"
-            ),
+            ai_hint=hint_text,
             data={
                 "entry_id": entry.id,
                 "project_id": project.id,
                 "entry_type": data.entry_type,
                 "amount": amount,
                 "credit_account_code": credit_code,
+                "personal_advance_id": advance.id if advance is not None else None,
+                "personal_advance_no": advance.advance_no if advance is not None else None,
                 "withholding_tax_amount": withholding,
                 "labor_engagement": labor_engagement,
-                "voucher_ref": voucher.id,
+                "voucher_ref": entry.voucher_ref,
             },
-            changes=_production_cost_changes(amount, credit_code, voucher.id),
+            changes={
+                "production_cost": {"amount": f"+{amount}"},
+                "credit_account_code": credit_code,
+                "voucher_ref": entry.voucher_ref,
+            } if advance is None else {
+                "production_cost": {"amount": f"+{amount}"},
+                "voucher_ref": entry.voucher_ref,
+                "personal_advance_no": advance.advance_no,
+                "note": "沿用垫付单凭证，未新增凭证，其他应付款余额不变",
+            },
         ).to_dict()

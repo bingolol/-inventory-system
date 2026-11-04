@@ -396,6 +396,20 @@ class ReversePersonalAdvanceHandler(CommandHandler):
                     f"红冲所有偿还记录，再红冲垫付单。"
                 ),
             )
+        # 项目归集线引用了这张垫付单的凭证（借 4001/贷 2241）时不能直接冲红：
+        # 冲红会把 4001 冲走，归集行却仍计未结转，台账与总账立刻脱节（#167）。
+        from commands.project_commands import find_advance_collections
+
+        collected_entries = find_advance_collections(db, account_id, advance_id)
+        if collected_entries:
+            entry = collected_entries[0]
+            raise BusinessError(
+                code=ErrorCode.PROJECT_ADVANCE_COLLECTED_CANNOT_REVERSE,
+                data={"advance_no": advance.advance_no,
+                      "project_name": entry.project.name,
+                      "entry_id": entry.id},
+            )
+
         if advance.settled_entity_type == EntityType.PAYMENT.value and advance.settled_entity_id:
             raise BusinessError(
                 code=ErrorCode.VALIDATION_ERROR,

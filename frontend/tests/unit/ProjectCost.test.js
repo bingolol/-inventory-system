@@ -1,0 +1,237 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { flushPromises, mount } from '@vue/test-utils'
+import { createPinia } from 'pinia'
+import { nextTick } from 'vue'
+
+vi.mock('../../src/api/projects', () => ({
+  default: {
+    getProjects: vi.fn(),
+    getProjectCostEntries: vi.fn(),
+    getProjectTransfers: vi.fn(),
+    createProject: vi.fn(),
+    createProjectIssue: vi.fn(),
+    createProjectCostEntry: vi.fn(),
+    transferProjectCost: vi.fn(),
+    reverseProjectCostTransfer: vi.fn(),
+  },
+}))
+vi.mock('../../src/api/common', () => ({ default: { getEnums: vi.fn() } }))
+
+import ProjectCost from '../../src/views/ProjectCost.vue'
+import projectsApi from '../../src/api/projects'
+import commonApi from '../../src/api/common'
+import { today } from '../../src/utils/date'
+
+// /api/enums 的真实形状（值与标签都由 backend/enums.py 派生）
+const ENUMS = {
+  values: {
+    project_status: ['active', 'closed'],
+    project_cost_entry_type: ['issue_materials', 'outsource_services', 'labor'],
+    project_cost_transfer_status: ['posted', 'reversed'],
+  },
+  labels: {
+    project_status: { active: '进行中', closed: '已关闭' },
+    project_cost_entry_type: { issue_materials: '领用材料', outsource_services: '外包服务', labor: '人工' },
+    project_cost_transfer_status: { posted: '已结转', reversed: '已红冲' },
+  },
+}
+
+// 表格桩：真正把每行的默认插槽渲染出来，才能断言单元格显示的是中文标签
+const ElTableStub = {
+  name: 'ElTableStub',
+  props: { data: { type: Array, default: () => [] } },
+  provide() {
+    return { tableData: () => this.data }
+  },
+  template: '<div class="el-table-stub"><slot /><slot name="empty" v-if="!data.length" /></div>'
+}
+const ElTableColumnStub = {
+  name: 'ElTableColumnStub',
+  inject: { tableData: { from: 'tableData', default: () => () => [] } },
+  props: ['label', 'prop', 'type'],
+  template: '<div class="el-table-column-stub" :data-label="label"><span v-for="row in tableData()" :key="row.id" class="cell"><slot :row="row">{{ row[prop] }}</slot></span></div>'
+}
+
+const stubs = {
+  StatCards: {
+    props: ['items'],
+    template: '<div class="stats"><span v-for="s in items" :key="s.label" class="stat">{{ s.label }} {{ s.value }}</span></div>'
+  },
+  PageHeader: { template: '<div><slot /><slot name="actions" /></div>' },
+  FilterBar: { template: '<div><slot /></div>' },
+  FormGroup: { template: '<div><slot /></div>' },
+  FormField: { props: ['label'], template: '<div class="ff"><span class="ff-label">{{ label }}</span><slot /></div>' },
+  ActionColumn: {
+    props: ['actions'],
+    emits: ['click'],
+    template: '<div class="actions"><button v-for="a in actions" :key="a.key" class="act" @click="$emit(\'click\', a.key)">{{ a.label }}</button></div>'
+  },
+  'el-card': { template: '<div><slot /><slot name="header" /></div>' },
+  'el-dialog': { template: '<div class="dlg"><slot /><slot name="footer" /></div>' },
+  'el-drawer': { template: '<div class="drawer"><slot /></div>' },
+  'el-form': { template: '<form><slot /></form>', methods: { validate: () => Promise.resolve(true), clearValidate: () => {} } },
+  'el-select': { props: ['modelValue'], emits: ['update:modelValue'], template: '<select :value="modelValue" @change="$emit(\'update:modelValue\', $event.target.value)"><slot /></select>' },
+  'el-option': { props: ['label', 'value'], template: '<option :value="value">{{ label }}</option>' },
+  'el-input': { props: ['modelValue'], emits: ['update:modelValue'], template: '<input :value="modelValue" @input="$emit(\'update:modelValue\', $event.target.value)" />' },
+  'el-button': { props: ['loading'], emits: ['click'], template: '<button :disabled="loading" @click="$emit(\'click\')"><slot /></button>' },
+  'el-table': ElTableStub,
+  'el-table-column': ElTableColumnStub,
+  'el-empty': true,
+  'el-tag': { template: '<span class="tag"><slot /></span>' },
+  'el-icon': { template: '<span><slot /></span>' },
+  'el-date-picker': { props: ['modelValue'], template: '<input class="date" :value="modelValue" />' },
+}
+
+const LIST_BODY = {
+  total: 2,
+  items: [
+    { id: 1, name: '联通硬件项目', status: 'active', collected_total: 5387, transferred_amount: 0, unclosed_amount: 5387, created_at: '2026-06-01T09:00:00' },
+    { id: 2, name: '外包安装项目', status: 'closed', collected_total: 1500, transferred_amount: 1500, unclosed_amount: 0, created_at: '2026-06-02T09:00:00' },
+  ],
+  // 后端合计：与逐行相加故意不同，用来证明页面读的是后端字段而不是自己加总
+  totals: { collected_total: 9000, transferred_total: 1500, unclosed_total: 7500 },
+}
+
+const ENTRIES_BODY = {
+  project_id: 1, project_name: '联通硬件项目', status: 'active',
+  items: [{
+    id: 11, entry_type: 'outsource_services', amount: 5387, transferred: false,
+    transfer_id: null, source: { source_type: 'personal_advance', source_id: '4' },
+    source_label: '个人垫付单 PA2026-06-0004', advance_no: 'PA2026-06-0004',
+    voucher_ref: 9, voucher_date: '2026-06-05', notes: '联通硬件由老板垫付',
+  }],
+  totals: { collected_total: 5387, transferred_total: 0, unclosed_amount: 5387 },
+}
+
+const TRANSFERS_BODY = {
+  project_id: 1, project_name: '联通硬件项目', status: 'active',
+  items: [{
+    id: 3, transfer_date: '2026-06-30', amount: 5387, entry_count: 1, status: 'posted',
+    voucher_ref: 10, notes: '',
+    entries: [{ entry_id: 11, entry_type: 'outsource_services', amount: 5387 }],
+  }],
+  balance: {
+    collected_total: 5387, transferred_total: 5387, unclosed_amount: 0,
+    production_cost: {
+      account_code: '4001', closing_debit_balance: 5387,
+      by_project: [{ project_id: 1, project_name: '联通硬件项目', collected_total: 5387, transferred_total: 0, unclosed_amount: 5387 }],
+    },
+  },
+}
+
+async function mountView() {
+  const wrapper = mount(ProjectCost, {
+    global: { plugins: [createPinia()], stubs, directives: { loading: {} } },
+  })
+  await flushPromises()
+  await nextTick()
+  return wrapper
+}
+
+const buttonByText = (wrapper, text) =>
+  wrapper.findAll('button').find(b => b.text().includes(text))
+
+const actionButton = (wrapper, text, index = 0) => {
+  const matches = wrapper.findAll('.actions .act').filter(b => b.text() === text)
+  return matches[index]
+}
+
+beforeEach(() => {
+  vi.clearAllMocks()
+  commonApi.getEnums.mockResolvedValue(ENUMS)
+  projectsApi.getProjects.mockResolvedValue(LIST_BODY)
+  projectsApi.getProjectCostEntries.mockResolvedValue(ENTRIES_BODY)
+  projectsApi.getProjectTransfers.mockResolvedValue(TRANSFERS_BODY)
+  projectsApi.createProject.mockResolvedValue({ entity_id: 9, data: { id: 9 } })
+  projectsApi.transferProjectCost.mockResolvedValue({ entity_id: 3 })
+  projectsApi.reverseProjectCostTransfer.mockResolvedValue({ entity_id: 3 })
+})
+
+describe('ProjectCost 项目成本页', () => {
+  it('列表渲染项目与状态中文标签，合计读后端字段不做前端加总', async () => {
+    const wrapper = await mountView()
+    const text = wrapper.text()
+    expect(text).toContain('联通硬件项目')
+    expect(text).toContain('外包安装项目')
+    expect(text).toContain('进行中')
+    expect(text).toContain('已关闭')
+
+    // 逐行相加是 6887.00，后端合计给的是 9000.00：页面必须显示后端字段
+    const stats = wrapper.findAll('.stat').map(s => s.text())
+    expect(stats).toContain('归集合计 9,000.00')
+    expect(stats).toContain('未结转（在产品） 7,500.00')
+    expect(text).not.toContain('6,887.00')
+    expect(projectsApi.getProjects).toHaveBeenCalled()
+  })
+
+  it('界面不出现枚举原始值等英文内部标识', async () => {
+    const wrapper = await mountView()
+    const ledgerAction = actionButton(wrapper, '成本台账')
+    expect(ledgerAction).toBeTruthy()
+    await ledgerAction.trigger('click')
+    await flushPromises()
+
+    const text = wrapper.text()
+    for (const internalId of ['outsource_services', 'issue_materials', 'personal_advance',
+      'project_cost_entry', 'amount_l1', 'posted', 'active', 'closed']) {
+      expect(text).not.toContain(internalId)
+    }
+    expect(text).toContain('外包服务')
+    expect(text).toContain('已结转')
+  })
+
+  it('台账抽屉显示归集行来源（垫付单号）、批次与期末余额拆分', async () => {
+    const wrapper = await mountView()
+    await actionButton(wrapper, '成本台账').trigger('click')
+    await flushPromises()
+
+    expect(projectsApi.getProjectCostEntries).toHaveBeenCalledWith(1)
+    expect(projectsApi.getProjectTransfers).toHaveBeenCalledWith(1)
+    const text = wrapper.text()
+    expect(text).toContain('个人垫付单 PA2026-06-0004')
+    expect(text).toContain('2026-06-05')
+    expect(text).toContain('5,387.00')
+    expect(text).toContain('生产成本期末余额拆分')
+    expect(text).toContain('账面期末借方余额 5,387.00')
+  })
+
+  it('新建项目提交项目名称与状态', async () => {
+    const wrapper = await mountView()
+    await buttonByText(wrapper, '新建项目').trigger('click')
+    await nextTick()
+
+    const nameField = wrapper.findAll('.ff').find(f => f.text().includes('项目名称'))
+    expect(nameField).toBeTruthy()
+    await nameField.find('input').setValue('临时工搬运项目')
+    await buttonByText(wrapper, '保存').trigger('click')
+    await flushPromises()
+
+    expect(projectsApi.createProject).toHaveBeenCalledWith({
+      name: '临时工搬运项目', status: 'active',
+    })
+  })
+
+  it('发起完工结转按项目提交，结转日期必填', async () => {
+    const wrapper = await mountView()
+    await actionButton(wrapper, '发起结转').trigger('click')
+    await nextTick()
+
+    await buttonByText(wrapper, '确认结转').trigger('click')
+    await flushPromises()
+
+    expect(projectsApi.transferProjectCost).toHaveBeenCalledWith({
+      project_id: 1, transfer_date: today(), notes: '',
+    })
+  })
+
+  it('红冲结转批次把批次 ID 交给后端', async () => {
+    const wrapper = await mountView()
+    await actionButton(wrapper, '成本台账').trigger('click')
+    await flushPromises()
+
+    await actionButton(wrapper, '红冲').trigger('click')
+    await flushPromises()
+
+    expect(projectsApi.reverseProjectCostTransfer).toHaveBeenCalledWith({ transfer_id: 3 })
+  })
+})

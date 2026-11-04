@@ -24,9 +24,9 @@ BACKEND_ROOT = REPO_ROOT / "backend"
 FRONTEND_SRC = REPO_ROOT / "frontend" / "src"
 API_DIR = FRONTEND_SRC / "api"
 
-# 票面写 31 个 API 模块；当前仓库是 30 个 .js：
-# 28 个业务模块 + index.js（axios 实例）+ instanceConnection.js（本地实例身份校验，
-# 不发业务请求）。后两个不含端点定义，跳过；28 个业务模块必须全部解析。
+# 仓库里的 API 目录是 31 个 .js：29 个业务模块 + index.js（axios 实例）
+# + instanceConnection.js（本地实例身份校验，不发业务请求）。
+# 后两个不含端点定义，跳过；29 个业务模块必须全部解析。
 API_MODULES = tuple(sorted(
     p for p in API_DIR.glob("*.js")
     if p.name not in {"index.js", "instanceConnection.js"}
@@ -160,6 +160,11 @@ KNOWN_UNRESOLVED_ENDPOINTS: frozenset[tuple[str, str]] = frozenset({
     ('POST', '/api/personal-advances/{}/repayments/{}/reverse'),
     ('POST', '/api/personal-advances/{}/reverse'),
     ('POST', '/api/products'),
+    # 命令派发注册（router.add_api_route + dispatch_endpoint）的写端点：响应是 OperationResult
+    # 统一包装，handler 里没有 dict 字面量可解析，键形状由命令层用例核对
+    ('POST', '/api/projects'),
+    ('POST', '/api/projects/transfers'),
+    ('POST', '/api/projects/transfers/reverse'),
     ('POST', '/api/receipts'),
     ('POST', '/api/receipts/{}/reverse'),
     ('POST', '/api/report-explanations'),
@@ -555,10 +560,10 @@ def test_contract_is_derived_from_openapi():
 
 
 def test_frontend_api_modules_are_covered():
-    # 30 个 .js = 28 个业务模块 + index.js + instanceConnection.js（后两个不含端点）。
-    assert len(API_MODULES) == 28
+    # 31 个 .js = 29 个业务模块 + index.js + instanceConnection.js（后两个不含端点）。
+    assert len(API_MODULES) == 29
     modules = _api_functions()
-    assert len(modules) == 28
+    assert len(modules) == 29
     assert all(functions for functions in modules.values())
 
 
