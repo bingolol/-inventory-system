@@ -1,0 +1,456 @@
+{
+  "_meta": {
+    "说明": "数据可信度冻结清单（#244）：只能变短的欠账登记。判据见 tests/guard/rules_data_trust.py，quick 层入口 tests/guard/test_guard_data_trust.py。",
+    "纪律1": "不许为消红重新生成或扩充基线——基线只能变短（棘轮失效方式 1，最致命）。",
+    "纪律2": "代理（AI）不得编辑本文件消红；文件当前未设只读位（残余风险「代理可写」在 T2 交付报告列明）。",
+    "计数层": "T4 每删一批默认值由主会话减一次 counts；条目层违规消失后必须删对应 items 条目。"
+  },
+  "counts": {
+    "G-44": {
+      "count": 187,
+      "note": "ORM 列非空默认值（backend/models*.py 的 Column(default=...)，口径=measure_declaration_layer.py；T4 删除进度表）"
+    },
+    "G-45": {
+      "count": 59,
+      "note": "创建型 schema（Create/Base 类）字段非空默认值；T4 删除进度表"
+    },
+    "G-46": {
+      "count": 85,
+      "note": "命令 dataclass 字段非空默认值；T4 删除进度表"
+    }
+  },
+  "items": [
+    {
+      "file": "backend/commands/fixed_asset_commands.py",
+      "line": 168,
+      "rule": "G-47",
+      "reason": "A 类：asset.accumulated_depreciation_l4 的 NULL 在会计上就是 0（分录行只有借/贷一方、累计额、残值额属正常），改抛错会改变功能；待改 zero_if_absent() 显式函数并登记",
+      "doc_ref": "docs/架构/单一真相源原则.md §2.9「金额缺省写 0」行（0 是金额值不是空值）",
+      "expires": "2026-12-31"
+    },
+    {
+      "file": "backend/commands/orders/_event_handlers.py",
+      "line": 135,
+      "rule": "G-47",
+      "reason": "B 类：item.unit_cost_l2 的 NULL 是「不知道」，缺值当 0 会静默改写金额/税额；改抛 TRUTH_SOURCE_FIELD_MISSING 属故意修 bug（把原来藏着的错翻出来）",
+      "doc_ref": "docs/架构/单一真相源原则.md §2.9「金额缺省写 0」行（0 是金额值不是空值）",
+      "expires": "2026-12-31"
+    },
+    {
+      "file": "backend/commands/orders/_sale.py",
+      "line": 247,
+      "rule": "G-47",
+      "reason": "B 类：order.tax_amount_l1 的 NULL 是「不知道」，缺值当 0 会静默改写金额/税额；改抛 TRUTH_SOURCE_FIELD_MISSING 属故意修 bug（把原来藏着的错翻出来）",
+      "doc_ref": "docs/架构/单一真相源原则.md §2.9「金额缺省写 0」行（0 是金额值不是空值）",
+      "expires": "2026-12-31"
+    },
+    {
+      "file": "backend/commands/orders/_sale.py",
+      "line": 248,
+      "rule": "G-47",
+      "reason": "B 类：order.total_price_l1 的 NULL 是「不知道」，缺值当 0 会静默改写金额/税额；改抛 TRUTH_SOURCE_FIELD_MISSING 属故意修 bug（把原来藏着的错翻出来）",
+      "doc_ref": "docs/架构/单一真相源原则.md §2.9「金额缺省写 0」行（0 是金额值不是空值）",
+      "expires": "2026-12-31"
+    },
+    {
+      "file": "backend/commands/product_commands.py",
+      "line": 281,
+      "rule": "G-47",
+      "reason": "B 类：product.purchase_price_l3 的 NULL 是「不知道」，缺值当 0 会静默改写金额/税额；改抛 TRUTH_SOURCE_FIELD_MISSING 属故意修 bug（把原来藏着的错翻出来）",
+      "doc_ref": "docs/架构/单一真相源原则.md §2.9「金额缺省写 0」行（0 是金额值不是空值）",
+      "expires": "2026-12-31"
+    },
+    {
+      "file": "backend/commands/product_commands.py",
+      "line": 300,
+      "rule": "G-47",
+      "reason": "B 类：inv.average_cost_l4 的 NULL 是「不知道」，缺值当 0 会静默改写金额/税额；改抛 TRUTH_SOURCE_FIELD_MISSING 属故意修 bug（把原来藏着的错翻出来）",
+      "doc_ref": "docs/架构/单一真相源原则.md §2.9「金额缺省写 0」行（0 是金额值不是空值）",
+      "expires": "2026-12-31"
+    },
+    {
+      "file": "backend/commands/product_commands.py",
+      "line": 646,
+      "rule": "G-47",
+      "reason": "B 类：orig_move.unit_cost_l2 的 NULL 是「不知道」，缺值当 0 会静默改写金额/税额；改抛 TRUTH_SOURCE_FIELD_MISSING 属故意修 bug（把原来藏着的错翻出来）",
+      "doc_ref": "docs/架构/单一真相源原则.md §2.9「金额缺省写 0」行（0 是金额值不是空值）",
+      "expires": "2026-12-31"
+    },
+    {
+      "file": "backend/commands/reversal_ops.py",
+      "line": 194,
+      "rule": "G-47",
+      "reason": "B 类：payment.withholding_tax_amount_l1 的 NULL 是「不知道」，缺值当 0 会静默改写金额/税额；改抛 TRUTH_SOURCE_FIELD_MISSING 属故意修 bug（把原来藏着的错翻出来）",
+      "doc_ref": "docs/架构/单一真相源原则.md §2.9「金额缺省写 0」行（0 是金额值不是空值）",
+      "expires": "2026-12-31"
+    },
+    {
+      "file": "backend/engine_intangible_asset.py",
+      "line": 43,
+      "rule": "G-47",
+      "reason": "A 类：asset.accumulated_amortization_l4 的 NULL 在会计上就是 0（分录行只有借/贷一方、累计额、残值额属正常），改抛错会改变功能；待改 zero_if_absent() 显式函数并登记",
+      "doc_ref": "docs/架构/单一真相源原则.md §2.9「金额缺省写 0」行（0 是金额值不是空值）",
+      "expires": "2026-12-31"
+    },
+    {
+      "file": "backend/engine_intangible_asset.py",
+      "line": 99,
+      "rule": "G-47",
+      "reason": "A 类：asset.accumulated_amortization_l4 的 NULL 在会计上就是 0（分录行只有借/贷一方、累计额、残值额属正常），改抛错会改变功能；待改 zero_if_absent() 显式函数并登记",
+      "doc_ref": "docs/架构/单一真相源原则.md §2.9「金额缺省写 0」行（0 是金额值不是空值）",
+      "expires": "2026-12-31"
+    },
+    {
+      "file": "backend/engine_journal.py",
+      "line": 779,
+      "rule": "G-47",
+      "reason": "A 类：ol.credit_l2 的 NULL 在会计上就是 0（分录行只有借/贷一方、累计额、残值额属正常），改抛错会改变功能；待改 zero_if_absent() 显式函数并登记",
+      "doc_ref": "docs/架构/单一真相源原则.md §2.9「金额缺省写 0」行（0 是金额值不是空值）",
+      "expires": "2026-12-31"
+    },
+    {
+      "file": "backend/engine_journal.py",
+      "line": 780,
+      "rule": "G-47",
+      "reason": "A 类：ol.debit_l2 的 NULL 在会计上就是 0（分录行只有借/贷一方、累计额、残值额属正常），改抛错会改变功能；待改 zero_if_absent() 显式函数并登记",
+      "doc_ref": "docs/架构/单一真相源原则.md §2.9「金额缺省写 0」行（0 是金额值不是空值）",
+      "expires": "2026-12-31"
+    },
+    {
+      "file": "backend/engine_receivable.py",
+      "line": 18,
+      "rule": "G-47",
+      "reason": "A 类：line.amount_residual_l2 的 NULL 在会计上就是 0（分录行只有借/贷一方、累计额、残值额属正常），改抛错会改变功能；待改 zero_if_absent() 显式函数并登记",
+      "doc_ref": "docs/架构/单一真相源原则.md §2.9「金额缺省写 0」行（0 是金额值不是空值）",
+      "expires": "2026-12-31"
+    },
+    {
+      "file": "backend/engine_receivable.py",
+      "line": 130,
+      "rule": "G-47",
+      "reason": "A 类：line.debit_l2 的 NULL 在会计上就是 0（分录行只有借/贷一方、累计额、残值额属正常），改抛错会改变功能；待改 zero_if_absent() 显式函数并登记",
+      "doc_ref": "docs/架构/单一真相源原则.md §2.9「金额缺省写 0」行（0 是金额值不是空值）",
+      "expires": "2026-12-31"
+    },
+    {
+      "file": "backend/engine_receivable.py",
+      "line": 258,
+      "rule": "G-47",
+      "reason": "A 类：line.debit_l2 的 NULL 在会计上就是 0（分录行只有借/贷一方、累计额、残值额属正常），改抛错会改变功能；待改 zero_if_absent() 显式函数并登记",
+      "doc_ref": "docs/架构/单一真相源原则.md §2.9「金额缺省写 0」行（0 是金额值不是空值）",
+      "expires": "2026-12-31"
+    },
+    {
+      "file": "backend/engine_receivable.py",
+      "line": 460,
+      "rule": "G-47",
+      "reason": "A 类：row.debit_l2 的 NULL 在会计上就是 0（分录行只有借/贷一方、累计额、残值额属正常），改抛错会改变功能；待改 zero_if_absent() 显式函数并登记",
+      "doc_ref": "docs/架构/单一真相源原则.md §2.9「金额缺省写 0」行（0 是金额值不是空值）",
+      "expires": "2026-12-31"
+    },
+    {
+      "file": "backend/engine_receivable.py",
+      "line": 461,
+      "rule": "G-47",
+      "reason": "A 类：row.credit_l2 的 NULL 在会计上就是 0（分录行只有借/贷一方、累计额、残值额属正常），改抛错会改变功能；待改 zero_if_absent() 显式函数并登记",
+      "doc_ref": "docs/架构/单一真相源原则.md §2.9「金额缺省写 0」行（0 是金额值不是空值）",
+      "expires": "2026-12-31"
+    },
+    {
+      "file": "backend/services/receivable_reconciliation_plan.py",
+      "line": 631,
+      "rule": "G-47",
+      "reason": "A 类：line.credit_l2 的 NULL 在会计上就是 0（分录行只有借/贷一方、累计额、残值额属正常），改抛错会改变功能；待改 zero_if_absent() 显式函数并登记",
+      "doc_ref": "docs/架构/单一真相源原则.md §2.9「金额缺省写 0」行（0 是金额值不是空值）",
+      "expires": "2026-12-31"
+    },
+    {
+      "file": "backend/services/red_invoice.py",
+      "line": 96,
+      "rule": "G-47",
+      "reason": "B 类：item.tax_amount_l1 的 NULL 是「不知道」，缺值当 0 会静默改写金额/税额；改抛 TRUTH_SOURCE_FIELD_MISSING 属故意修 bug（把原来藏着的错翻出来）",
+      "doc_ref": "docs/架构/单一真相源原则.md §2.9「金额缺省写 0」行（0 是金额值不是空值）",
+      "expires": "2026-12-31"
+    },
+    {
+      "file": "backend/services/red_invoice.py",
+      "line": 98,
+      "rule": "G-47",
+      "reason": "B 类：item.amount_with_tax_l1 的 NULL 是「不知道」，缺值当 0 会静默改写金额/税额；改抛 TRUTH_SOURCE_FIELD_MISSING 属故意修 bug（把原来藏着的错翻出来）",
+      "doc_ref": "docs/架构/单一真相源原则.md §2.9「金额缺省写 0」行（0 是金额值不是空值）",
+      "expires": "2026-12-31"
+    },
+    {
+      "file": "mcp_server/tools.py",
+      "line": 1557,
+      "rule": "G-47",
+      "reason": "B 类：existing.total_revenue_l1 的 NULL 是「不知道」，缺值当 0 会静默改写金额/税额；改抛 TRUTH_SOURCE_FIELD_MISSING 属故意修 bug（把原来藏着的错翻出来）",
+      "doc_ref": "docs/架构/单一真相源原则.md §2.9「金额缺省写 0」行（0 是金额值不是空值）",
+      "expires": "2026-12-31"
+    },
+    {
+      "file": "mcp_server/tools.py",
+      "line": 1558,
+      "rule": "G-47",
+      "reason": "B 类：existing.vat_payable_l1 的 NULL 是「不知道」，缺值当 0 会静默改写金额/税额；改抛 TRUTH_SOURCE_FIELD_MISSING 属故意修 bug（把原来藏着的错翻出来）",
+      "doc_ref": "docs/架构/单一真相源原则.md §2.9「金额缺省写 0」行（0 是金额值不是空值）",
+      "expires": "2026-12-31"
+    },
+    {
+      "file": "mcp_server/tools.py",
+      "line": 1664,
+      "rule": "G-47",
+      "reason": "B 类：existing.urban_construction_tax_l1 的 NULL 是「不知道」，缺值当 0 会静默改写金额/税额；改抛 TRUTH_SOURCE_FIELD_MISSING 属故意修 bug（把原来藏着的错翻出来）",
+      "doc_ref": "docs/架构/单一真相源原则.md §2.9「金额缺省写 0」行（0 是金额值不是空值）",
+      "expires": "2026-12-31"
+    },
+    {
+      "file": "mcp_server/tools.py",
+      "line": 1665,
+      "rule": "G-47",
+      "reason": "B 类：existing.education_surcharge_l1 的 NULL 是「不知道」，缺值当 0 会静默改写金额/税额；改抛 TRUTH_SOURCE_FIELD_MISSING 属故意修 bug（把原来藏着的错翻出来）",
+      "doc_ref": "docs/架构/单一真相源原则.md §2.9「金额缺省写 0」行（0 是金额值不是空值）",
+      "expires": "2026-12-31"
+    },
+    {
+      "file": "mcp_server/tools.py",
+      "line": 1666,
+      "rule": "G-47",
+      "reason": "B 类：existing.local_education_surcharge_l1 的 NULL 是「不知道」，缺值当 0 会静默改写金额/税额；改抛 TRUTH_SOURCE_FIELD_MISSING 属故意修 bug（把原来藏着的错翻出来）",
+      "doc_ref": "docs/架构/单一真相源原则.md §2.9「金额缺省写 0」行（0 是金额值不是空值）",
+      "expires": "2026-12-31"
+    },
+    {
+      "file": "mcp_server/tools.py",
+      "line": 1692,
+      "rule": "G-47",
+      "reason": "B 类：vat.vat_payable_l1 的 NULL 是「不知道」，缺值当 0 会静默改写金额/税额；改抛 TRUTH_SOURCE_FIELD_MISSING 属故意修 bug（把原来藏着的错翻出来）",
+      "doc_ref": "docs/架构/单一真相源原则.md §2.9「金额缺省写 0」行（0 是金额值不是空值）",
+      "expires": "2026-12-31"
+    },
+    {
+      "file": "mcp_server/tools.py",
+      "line": 1709,
+      "rule": "G-47",
+      "reason": "B 类：v.total_revenue_l1 的 NULL 是「不知道」，缺值当 0 会静默改写金额/税额；改抛 TRUTH_SOURCE_FIELD_MISSING 属故意修 bug（把原来藏着的错翻出来）",
+      "doc_ref": "docs/架构/单一真相源原则.md §2.9「金额缺省写 0」行（0 是金额值不是空值）",
+      "expires": "2026-12-31"
+    },
+    {
+      "file": "mcp_server/tools.py",
+      "line": 1830,
+      "rule": "G-47",
+      "reason": "B 类：row.tax_supplement_l1 的 NULL 是「不知道」，缺值当 0 会静默改写金额/税额；改抛 TRUTH_SOURCE_FIELD_MISSING 属故意修 bug（把原来藏着的错翻出来）",
+      "doc_ref": "docs/架构/单一真相源原则.md §2.9「金额缺省写 0」行（0 是金额值不是空值）",
+      "expires": "2026-12-31"
+    },
+    {
+      "file": "mcp_server/tools.py",
+      "line": 2303,
+      "rule": "G-47",
+      "reason": "B 类：r.amount_l1 的 NULL 是「不知道」，缺值当 0 会静默改写金额/税额；改抛 TRUTH_SOURCE_FIELD_MISSING 属故意修 bug（把原来藏着的错翻出来）",
+      "doc_ref": "docs/架构/单一真相源原则.md §2.9「金额缺省写 0」行（0 是金额值不是空值）",
+      "expires": "2026-12-31"
+    },
+    {
+      "file": "mcp_server/tools.py",
+      "line": 2480,
+      "rule": "G-47",
+      "reason": "B 类：inv.amount_with_tax_l1 的 NULL 是「不知道」，缺值当 0 会静默改写金额/税额；改抛 TRUTH_SOURCE_FIELD_MISSING 属故意修 bug（把原来藏着的错翻出来）",
+      "doc_ref": "docs/架构/单一真相源原则.md §2.9「金额缺省写 0」行（0 是金额值不是空值）",
+      "expires": "2026-12-31"
+    },
+    {
+      "file": "mcp_server/tools.py",
+      "line": 2530,
+      "rule": "G-47",
+      "reason": "B 类：exp.amount_l1 的 NULL 是「不知道」，缺值当 0 会静默改写金额/税额；改抛 TRUTH_SOURCE_FIELD_MISSING 属故意修 bug（把原来藏着的错翻出来）",
+      "doc_ref": "docs/架构/单一真相源原则.md §2.9「金额缺省写 0」行（0 是金额值不是空值）",
+      "expires": "2026-12-31"
+    },
+    {
+      "file": "mcp_server/tools.py",
+      "line": 2908,
+      "rule": "G-47",
+      "reason": "B 类：inv.amount_with_tax_l1 的 NULL 是「不知道」，缺值当 0 会静默改写金额/税额；改抛 TRUTH_SOURCE_FIELD_MISSING 属故意修 bug（把原来藏着的错翻出来）",
+      "doc_ref": "docs/架构/单一真相源原则.md §2.9「金额缺省写 0」行（0 是金额值不是空值）",
+      "expires": "2026-12-31"
+    },
+    {
+      "file": "mcp_server/tools.py",
+      "line": 2926,
+      "rule": "G-47",
+      "reason": "B 类：r.amount_l1 的 NULL 是「不知道」，缺值当 0 会静默改写金额/税额；改抛 TRUTH_SOURCE_FIELD_MISSING 属故意修 bug（把原来藏着的错翻出来）",
+      "doc_ref": "docs/架构/单一真相源原则.md §2.9「金额缺省写 0」行（0 是金额值不是空值）",
+      "expires": "2026-12-31"
+    },
+    {
+      "file": "mcp_server/tools.py",
+      "line": 2958,
+      "rule": "G-47",
+      "reason": "B 类：e.amount_l1 的 NULL 是「不知道」，缺值当 0 会静默改写金额/税额；改抛 TRUTH_SOURCE_FIELD_MISSING 属故意修 bug（把原来藏着的错翻出来）",
+      "doc_ref": "docs/架构/单一真相源原则.md §2.9「金额缺省写 0」行（0 是金额值不是空值）",
+      "expires": "2026-12-31"
+    },
+    {
+      "file": "backend/commands/orders/_intake.py",
+      "line": 108,
+      "rule": "G-48",
+      "reason": "G-40 特许位欠账（判据豁免表，非真特许）：收件路径从发票而来，缺省按有票；待修缺陷",
+      "doc_ref": "docs/架构/单一真相源原则.md §2.9「业务默认值特许位」表",
+      "expires": "2026-12-31"
+    },
+    {
+      "file": "backend/crud/base.py",
+      "line": 70,
+      "rule": "G-48",
+      "reason": "G-40 特许位欠账（判据豁免表，非真特许）：新建账套时还没有身份记录，小规模是准则默认档，main.py 建账端点显式传 body.taxpayer_type 覆盖；待修缺陷",
+      "doc_ref": "docs/架构/单一真相源原则.md §2.9「业务默认值特许位」表",
+      "expires": "2026-12-31"
+    },
+    {
+      "file": "backend/engine_journal.py",
+      "line": 103,
+      "rule": "G-48",
+      "reason": "G-40 特许位欠账（判据豁免表，非真特许）：凭证模板按凭证类型固定的科目默认值，调用方显式传时优先；待修缺陷",
+      "doc_ref": "docs/架构/单一真相源原则.md §2.9「业务默认值特许位」表",
+      "expires": "2026-12-31"
+    },
+    {
+      "file": "backend/engine_journal.py",
+      "line": 369,
+      "rule": "G-48",
+      "reason": "G-40 特许位欠账（判据豁免表，非真特许）：「未指定付款方式 = 公司付款」的系统既定口径（个人垫付必须显式传 private_advance）；待修缺陷",
+      "doc_ref": "docs/架构/单一真相源原则.md §2.9「业务默认值特许位」表",
+      "expires": "2026-12-31"
+    },
+    {
+      "file": "backend/engine_journal.py",
+      "line": 374,
+      "rule": "G-48",
+      "reason": "G-40 特许位欠账（判据豁免表，非真特许）：凭证模板按凭证类型固定的科目默认值，调用方显式传时优先；待修缺陷",
+      "doc_ref": "docs/架构/单一真相源原则.md §2.9「业务默认值特许位」表",
+      "expires": "2026-12-31"
+    },
+    {
+      "file": "backend/engine_journal.py",
+      "line": 416,
+      "rule": "G-48",
+      "reason": "G-40 特许位欠账（判据豁免表，非真特许）：凭证模板的往来对象类型默认值（供应商）；待修缺陷",
+      "doc_ref": "docs/架构/单一真相源原则.md §2.9「业务默认值特许位」表",
+      "expires": "2026-12-31"
+    },
+    {
+      "file": "backend/engine_journal.py",
+      "line": 417,
+      "rule": "G-48",
+      "reason": "G-40 特许位欠账（判据豁免表，非真特许）：凭证模板按凭证类型固定的科目默认值，调用方显式传时优先；待修缺陷",
+      "doc_ref": "docs/架构/单一真相源原则.md §2.9「业务默认值特许位」表",
+      "expires": "2026-12-31"
+    },
+    {
+      "file": "backend/engine_journal.py",
+      "line": 418,
+      "rule": "G-48",
+      "reason": "G-40 特许位欠账（判据豁免表，非真特许）：「未指定付款方式 = 公司付款」的系统既定口径（个人垫付必须显式传 private_advance）；待修缺陷",
+      "doc_ref": "docs/架构/单一真相源原则.md §2.9「业务默认值特许位」表",
+      "expires": "2026-12-31"
+    },
+    {
+      "file": "backend/engine_journal.py",
+      "line": 468,
+      "rule": "G-48",
+      "reason": "G-40 特许位欠账（判据豁免表，非真特许）：凭证模板按凭证类型固定的科目默认值，调用方显式传时优先；待修缺陷",
+      "doc_ref": "docs/架构/单一真相源原则.md §2.9「业务默认值特许位」表",
+      "expires": "2026-12-31"
+    },
+    {
+      "file": "backend/engine_journal.py",
+      "line": 512,
+      "rule": "G-48",
+      "reason": "G-40 特许位欠账（判据豁免表，非真特许）：凭证模板按凭证类型固定的科目默认值，调用方显式传时优先；待修缺陷",
+      "doc_ref": "docs/架构/单一真相源原则.md §2.9「业务默认值特许位」表",
+      "expires": "2026-12-31"
+    },
+    {
+      "file": "backend/engine_journal.py",
+      "line": 523,
+      "rule": "G-48",
+      "reason": "G-40 特许位欠账（判据豁免表，非真特许）：凭证模板的往来对象类型默认值（供应商）；待修缺陷",
+      "doc_ref": "docs/架构/单一真相源原则.md §2.9「业务默认值特许位」表",
+      "expires": "2026-12-31"
+    },
+    {
+      "file": "backend/engine_journal.py",
+      "line": 544,
+      "rule": "G-48",
+      "reason": "G-40 特许位欠账（判据豁免表，非真特许）：凭证模板按凭证类型固定的科目默认值，调用方显式传时优先；待修缺陷",
+      "doc_ref": "docs/架构/单一真相源原则.md §2.9「业务默认值特许位」表",
+      "expires": "2026-12-31"
+    },
+    {
+      "file": "backend/engine_journal.py",
+      "line": 545,
+      "rule": "G-48",
+      "reason": "G-40 特许位欠账（判据豁免表，非真特许）：凭证模板按凭证类型固定的科目默认值，调用方显式传时优先；待修缺陷",
+      "doc_ref": "docs/架构/单一真相源原则.md §2.9「业务默认值特许位」表",
+      "expires": "2026-12-31"
+    },
+    {
+      "file": "backend/engine_journal.py",
+      "line": 585,
+      "rule": "G-48",
+      "reason": "G-40 特许位欠账（判据豁免表，非真特许）：「未指定付款方式 = 公司付款」的系统既定口径（个人垫付必须显式传 private_advance）；待修缺陷",
+      "doc_ref": "docs/架构/单一真相源原则.md §2.9「业务默认值特许位」表",
+      "expires": "2026-12-31"
+    },
+    {
+      "file": "mcp_server/tools.py",
+      "line": 535,
+      "rule": "G-48",
+      "reason": "G-40 特许位欠账（判据豁免表，非真特许）：助手建商品的录入便利默认；资产类别已定枚举，category 改必填后复核；待修缺陷",
+      "doc_ref": "docs/架构/单一真相源原则.md §2.9「业务默认值特许位」表",
+      "expires": "2026-12-31"
+    },
+    {
+      "file": "mcp_server/tools.py",
+      "line": 536,
+      "rule": "G-48",
+      "reason": "G-40 特许位欠账（判据豁免表，非真特许）：助手建商品的录入便利默认；资产类别已定枚举，category 改必填后复核；待修缺陷",
+      "doc_ref": "docs/架构/单一真相源原则.md §2.9「业务默认值特许位」表",
+      "expires": "2026-12-31"
+    },
+    {
+      "file": "mcp_server/tools.py",
+      "line": 537,
+      "rule": "G-48",
+      "reason": "G-40 特许位欠账（判据豁免表，非真特许）：助手建商品的录入便利默认；资产类别已定枚举，category 改必填后复核；待修缺陷",
+      "doc_ref": "docs/架构/单一真相源原则.md §2.9「业务默认值特许位」表",
+      "expires": "2026-12-31"
+    },
+    {
+      "file": "mcp_server/tools.py",
+      "line": 2830,
+      "rule": "G-48",
+      "reason": "G-40 特许位欠账（判据豁免表，非真特许）：助手建商品的录入便利默认；资产类别已定枚举，category 改必填后复核；待修缺陷",
+      "doc_ref": "docs/架构/单一真相源原则.md §2.9「业务默认值特许位」表",
+      "expires": "2026-12-31"
+    },
+    {
+      "file": "mcp_server/tools.py",
+      "line": 2831,
+      "rule": "G-48",
+      "reason": "G-40 特许位欠账（判据豁免表，非真特许）：助手建商品的录入便利默认；资产类别已定枚举，category 改必填后复核；待修缺陷",
+      "doc_ref": "docs/架构/单一真相源原则.md §2.9「业务默认值特许位」表",
+      "expires": "2026-12-31"
+    },
+    {
+      "file": "mcp_server/tools.py",
+      "line": 2832,
+      "rule": "G-48",
+      "reason": "G-40 特许位欠账（判据豁免表，非真特许）：助手建商品的录入便利默认；资产类别已定枚举，category 改必填后复核；待修缺陷",
+      "doc_ref": "docs/架构/单一真相源原则.md §2.9「业务默认值特许位」表",
+      "expires": "2026-12-31"
+    }
+  ]
+}
