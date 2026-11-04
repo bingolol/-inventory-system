@@ -76,7 +76,7 @@ KNOWN_UNRESOLVED_CALLS: frozenset[str] = frozenset({
     'frontend/src/components/IntakeBusiness.vue:208 getBusiness -> GET /api/intakes/{}/business',
     'frontend/src/components/OrderListView.vue:223 getCustomers -> GET /api/customers',
     'frontend/src/components/OrderListView.vue:224 getSuppliers -> GET /api/suppliers',
-    'frontend/src/components/ReportTraceDrawer.vue:364 getKnowledgeRule -> GET /api/knowledge/rules/{}',
+    'frontend/src/components/ReportTraceDrawer.vue:367 getKnowledgeRule -> GET /api/knowledge/rules/{}',
     'frontend/src/composables/useCategories.js:15 getCategories -> GET /api/products/categories/list',
     'frontend/src/composables/useDashboardData.js:120 getTrend -> GET /api/reports/trend',
     'frontend/src/composables/useDashboardData.js:51 getIncomeStatement -> GET /api/financial-reports/income-statement',

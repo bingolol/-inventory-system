@@ -45,10 +45,11 @@
           <el-alert v-if="trace.difference?.amount" type="warning" :closable="false" class="trace-alert"
             :title="`组成项与报表差额 ${trace.difference.amount} 元：${trace.difference.reason || '保留为未解释来源'}`" />
 
-          <section v-if="invoiceRows.length" data-testid="trace-invoice-list">
-            <h4>发票清单（{{ invoiceRows.length }} 张）</h4>
-            <el-table :data="invoiceRows" border size="small">
-              <el-table-column v-for="column in INVOICE_TRACE_COLUMNS" :key="column.key"
+          <section v-if="invoiceGroups.length" data-testid="trace-invoice-list">
+            <h4>发票清单（{{ invoiceRowCount }} 张）</h4>
+            <el-table v-for="(group, groupIndex) in invoiceGroups" :key="groupIndex"
+              :data="group.rows" border size="small">
+              <el-table-column v-for="column in group.columns" :key="column.key"
                 :prop="column.key" :label="column.label" show-overflow-tooltip
                 :min-width="column.key === 'item_note' ? 180 : 120" />
             </el-table>
@@ -273,8 +274,8 @@ import {
 } from '../api/reportFill'
 import { handleError } from '../utils/errorHandler'
 import {
-  COLUMN_LABELS, INVOICE_TRACE_COLUMNS, STATUS_LABELS, buildTraceDraftPayload,
-  componentTaxText, displayAmount, invoiceTraceRows, reportTraceAmount, reportTraceTitle,
+  COLUMN_LABELS, STATUS_LABELS, buildTraceDraftPayload,
+  componentTaxText, displayAmount, invoiceTraceGroups, reportTraceAmount, reportTraceTitle,
   sourceRefDisplay, sourceRefLabel, traceComparisonSummary, traceSourceSummary,
   unexplainedBalanceText,
 } from '../utils/reportFill'
@@ -302,7 +303,9 @@ const columnLabel = column => COLUMN_LABELS[column] || column || '—'
 const coverageLabel = status => ({ complete: '来源完整', partial: '部分来源', unknown: '来源未知' })[status] || status
 const coverageType = status => ({ complete: 'success', partial: 'warning', unknown: 'info' })[status] || 'info'
 const sourceSummary = computed(() => traceSourceSummary(trace.value, enumsStore.enums))
-const invoiceRows = computed(() => invoiceTraceRows(trace.value, enumsStore.enums))
+const invoiceGroups = computed(() => invoiceTraceGroups(trace.value, enumsStore.enums))
+const invoiceRowCount = computed(() => invoiceGroups.value.reduce(
+  (total, group) => total + group.rows.length, 0))
 const unexplainedText = computed(() => unexplainedBalanceText(trace.value))
 const comparison = computed(() => trace.value?.comparison || null)
 const caseJudgements = computed(() => (trace.value?.rules || [])
