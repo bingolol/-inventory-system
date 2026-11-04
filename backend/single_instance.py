@@ -10,8 +10,12 @@ import socket
 import sys
 
 
-def check(host: str = "0.0.0.0", port: int = 8000) -> None:
-    """探测端口是否已被占用。若已占用则提示用户并退出。"""
+def check(host: str = "127.0.0.1", port: int = 8000) -> None:
+    """探测端口是否已被占用。若已占用则提示用户并退出。
+
+    host 跟 backend/main.py 实际绑定的地址保持一致（由调用方传入），
+    探测的地址和要绑的地址不是同一个，单实例保护就会看漏。
+    """
     s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
     try:

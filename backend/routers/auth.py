@@ -177,9 +177,14 @@ def login(body: LoginRequest, db: Session = Depends(get_db)):
 @router.post("/api/auth/auto-login", response_model=LoginResponse)
 def auto_login(db: Session = Depends(get_db)):
     """首次初始化：仅当数据库无用户时可用。
-    自动创建默认账本 + admin 账号（密码可从 AUTO_LOGIN_PASSWORD 环境变量读取，默认 admin）。"""
+    自动创建默认账本 + admin 账号，口令取 AUTO_LOGIN_PASSWORD 环境变量；
+    没配该变量即拒绝建号——猜一个口令写进哈希，等于给任何知道这条路径的人留门。"""
     if db.query(models.User).count() > 0:
         raise HTTPException(status_code=403, detail="auto-login 仅限首次初始化使用，请通过正常登录")
+
+    pwd = os.environ.get("AUTO_LOGIN_PASSWORD")
+    if not pwd:
+        raise BusinessError(code=ErrorCode.AUTO_LOGIN_PASSWORD_NOT_CONFIGURED)
 
     from models import Account
     acct = db.query(Account).first()
@@ -189,7 +194,6 @@ def auto_login(db: Session = Depends(get_db)):
         db.flush()
     record_initial_history(db, acct, acct.taxpayer_type_l3)
     salt = _generate_salt()
-    pwd = os.environ.get("AUTO_LOGIN_PASSWORD", "admin")
     user = models.User(
         username="admin",
         password_hash=_hash_password(pwd, salt),

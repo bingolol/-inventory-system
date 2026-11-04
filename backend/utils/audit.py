@@ -16,6 +16,7 @@ from datetime import datetime, date
 from decimal import Decimal
 from sqlalchemy import event, insert
 from sqlalchemy.orm import Session
+from errors import BusinessError, ErrorCode
 from models import (
     AuditLog, SaleOrder, PurchaseOrder, Product, Expense, Invoice, FixedAsset,
     Account, Payment, Receipt,
@@ -49,7 +50,7 @@ def _to_dict(obj) -> dict:
 
 def _ctx(db) -> dict:
     c = db.info.get("audit", {})
-    return {"account_id": c.get("account_id"), "operator": c.get("operator", "system")}
+    return {"account_id": c.get("account_id"), "operator": c.get("operator")}
 
 
 def _write_via_conn(connection, db, action, entity_type, entity_id, before=None, after=None):
@@ -73,10 +74,14 @@ def _write_via_conn(connection, db, action, entity_type, entity_id, before=None,
 # ── 公共入口 ───────────────────────────────────────────────
 
 def set_audit_context(db: Session, account_id: int = None, operator: str = None):
-    """请求入口调用：设置审计上下文。"""
-    db.info.setdefault("audit", {}).update(
-        account_id=account_id, operator=operator or "system",
-    )
+    """请求入口调用：设置审计上下文。
+
+    operator 缺值即拒：审计快照记一个猜出来的操作人（旧默认 'system'），
+    事后就分不清是谁做的（#243）。走 dispatch 的写入由 Command 带上操作人。
+    """
+    if not operator:
+        raise BusinessError(code=ErrorCode.OPERATOR_NOT_IDENTIFIED)
+    db.info.setdefault("audit", {}).update(account_id=account_id, operator=operator)
 
 
 def register_listeners():

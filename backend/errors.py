@@ -215,6 +215,10 @@ class ErrorCode(str, Enum):
     SECURITY_VIOLATION = "SECURITY_VIOLATION"
     # 旧格式口令（单轮 SHA256 + 固定密钥）兼容分支已删除，实测真实账本 0 个旧格式用户
     LEGACY_PASSWORD_FORMAT_UNSUPPORTED = "LEGACY_PASSWORD_FORMAT_UNSUPPORTED"
+    # 写入链路的操作人只认调用方带来的身份；缺身份不再兜底成 'user'（#243）
+    OPERATOR_NOT_IDENTIFIED = "OPERATOR_NOT_IDENTIFIED"
+    # 首次初始化不以猜出来的口令建号（#243）
+    AUTO_LOGIN_PASSWORD_NOT_CONFIGURED = "AUTO_LOGIN_PASSWORD_NOT_CONFIGURED"
 
 
 # ErrorCode → (HTTP status, default action, 中文消息模板, AI指令)
@@ -777,6 +781,20 @@ ERROR_REGISTRY: dict[ErrorCode, tuple[int, ActionType, str, str]] = {
         403, ActionType.NONE,
         "安全违规: {message}",
         "STOP_RETRYING. 该操作被安全策略拦截，请通过合规 API 进行操作。"
+    ),
+    ErrorCode.OPERATOR_NOT_IDENTIFIED: (
+        403, ActionType.CONTACT_ADMIN,
+        "本次写入没有登记操作人，系统不把它顶替成任何具体身份；"
+        "请由调用方声明操作人（登录态或 X-Operator 请求头）后重新提交。",
+        "STOP_RETRYING. 缺少操作人身份时不得写审计，也不得以 'user'/'system' 之类默认值代替；"
+        "请让用户确认是谁在操作，再带 X-Operator 头或使用已登录的 Bearer 令牌重试。"
+    ),
+    ErrorCode.AUTO_LOGIN_PASSWORD_NOT_CONFIGURED: (
+        403, ActionType.CONTACT_ADMIN,
+        "首次初始化缺少 AUTO_LOGIN_PASSWORD 环境变量，系统不以猜出来的口令建立账号；"
+        "请由管理员设置该变量后重试，或改用注册接口填写口令。",
+        "STOP_RETRYING. 不得为 AUTO_LOGIN_PASSWORD 填默认口令、随机口令或从别处借值；"
+        "口令只能由用户在环境里显式提供，或走 /api/auth/register 由用户自己填写。"
     ),
 }
 

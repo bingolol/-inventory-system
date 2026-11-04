@@ -427,7 +427,9 @@ class AuditLog(Base):
 
     id = Column(Integer, primary_key=True)
     account_id = Column(Integer, index=True, nullable=True, comment="所属账本")
-    operator = Column(String(50), default="system", comment="操作者")
+    # 操作者由审计上下文带入；取不到时留 NULL（展示层读作「操作人未登记」），
+    # 不落猜出来的 'system'——审计里一个假身份等于事后无法追责（#243）
+    operator = Column(String(50), nullable=True, comment="操作者；NULL=未登记")
     action = Column(String(20), nullable=False, comment="create / update / delete")
     entity_type = Column(String(50), nullable=False, comment="实体类型")
     entity_id = Column(Integer, nullable=True, comment="实体ID")

@@ -569,7 +569,7 @@ def get_user_from_token(token: str, db: Session) -> models.User | None
 # 端点：
 #   GET  /api/auth/has-users          — 是否已初始化
 #   POST /api/auth/register           — 首次注册（仅当无用户时）
-#   POST /api/auth/auto-login         — 首次初始化（admin 账号，密码从 AUTO_LOGIN_PASSWORD 读，默认 admin）
+#   POST /api/auth/auto-login         — 首次初始化（admin 账号，口令只取 AUTO_LOGIN_PASSWORD，未配置即拒绝建号）
 #   POST /api/auth/login              — 登录（5 分钟内 100 次限流）
 #   POST /api/auth/refresh            — 刷新 access token（复用 refresh token）
 #   POST /api/auth/change-password    — 改密（清所有 token 强制重登）

@@ -59,12 +59,13 @@ test.describe('操作日志', () => {
       }
     });
 
-    test('操作者列展示AI或我标签', async ({ page }) => {
+    test('操作者列展示AI、我或未登记标签', async ({ page }) => {
       const operatorTags = page.locator('.el-table__row td:nth-child(5) .el-tag');
       const count = await operatorTags.count();
       if (count > 0) {
         const text = await operatorTags.first().textContent();
-        expect(['AI', '我']).toContain(text?.trim());
+        // 没登记操作人的行必须显式说「未登记」，不许折成「我」（#243）
+        expect(['AI', '我', '操作人未登记']).toContain(text?.trim());
       }
     });
   });

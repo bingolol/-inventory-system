@@ -10,18 +10,23 @@
 
 from events import on
 from crud.base import log_op
+from errors import BusinessError, ErrorCode
 from operation_result import EntityType
 
 
 def _emit_log(order, default_action: str, entity_type: str, default_detail: str, **kw):
     entity_id = order.id if order is not None else kw.get('entity_id')
+    operator = kw.get('operator')
+    if not operator:
+        # 操作人由 Command 一路带上来；这里缺值就拒，不兜底成 'user'（#243）
+        raise BusinessError(code=ErrorCode.OPERATOR_NOT_IDENTIFIED)
     log_op(
         kw['db'], kw['account_id'],
         kw.get('log_action', default_action),
         entity_type,
         entity_id,
         kw.get('log_detail', default_detail),
-        operator=kw.get('operator', 'user'),
+        operator=operator,
     )
 
 

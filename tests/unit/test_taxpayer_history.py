@@ -748,7 +748,9 @@ class TestCreationPaths:
         assert [(row.taxpayer_type_l3, row.is_initial) for row in rows] == [("small_scale", True)]
         assert rows[0].confirmation_status == "confirmed"
 
-    def test_auto_login_writes_initial_history(self, db):
+    def test_auto_login_writes_initial_history(self, db, monkeypatch):
+        # 首次初始化的口令只来自 AUTO_LOGIN_PASSWORD（#243），没有默认值可蹭
+        monkeypatch.setenv("AUTO_LOGIN_PASSWORD", "测试口令")
         result = auto_login(db)
         rows = _history(db, result.account_id)
         assert [(row.taxpayer_type_l3, row.is_initial) for row in rows] == [("small_scale", True)]

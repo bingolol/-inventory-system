@@ -16,6 +16,6 @@ def list_logs(pag: Pagination = Depends(), entity_type: str = None, operation: s
     for log in items:
         result.append(OperationLogOut(
             id=log.id, operation=log.operation, entity_type=log.entity_type,
-            entity_id=log.entity_id, detail=log.detail, operator=getattr(log, 'operator', 'user'), created_at=log.created_at
+            entity_id=log.entity_id, detail=log.detail, operator=log.operator, created_at=log.created_at
         ))
     return PaginatedResponse(total=total, items=result)
