@@ -10,7 +10,9 @@
 - 已登记的缺口被修好却没删条目 → 也红（防过期）。
 """
 import ast
+import os
 import re
+import subprocess
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -37,19 +39,46 @@ KNOWN_ENTRY_POINTS = frozenset({
     "dev-backend.ps1",                                # 开发手起 --reload
 })
 
-_SCAN_EXCLUDES = (".git", "node_modules", "__pycache__", "dist", ".agents", ".scratch", "ARCHIVE")
+# 范围由 git 决定，不自己 rglob 再手抄一份跳过目录名（见 _git_visible_files）。
+# 语言过滤留在这儿：这是「哪些后缀可能是启动脚本」，不是豁免清单。
 _SHELL_SUFFIXES = (".ps1", ".bat", ".cmd", ".sh")
+_SCANNED_SUFFIXES = frozenset({".py"} | set(_SHELL_SUFFIXES))
 
 
-def _iter_source_files():
-    for path in sorted(REPO_ROOT.rglob("*")):
-        if not path.is_file():
+def _git_visible_files(root: Path) -> list[str]:
+    """git 眼里的文件清单：已跟踪的 + 未跟踪但没被 .gitignore 排除的。
+
+    为什么不能自己 rglob：仓库里的历史备份目录（`.gitignore:138` 的 `.rollback_backup/`，
+    c2–c7 各阶段的脚本备份）里有当年启 uvicorn 的一次性脚本，rglob 会把它们当现役启动入口
+    报红；而 CI 的干净检出里根本没有这些文件——于是「同一份代码，有的机器绿、有的机器红」。
+    一条只在部分机器变红的护栏本身就是缺陷发生器，不是环境脏。
+
+    取 `--cached --others --exclude-standard` 三个开关一起用，两个方向都不能少：
+    - 排除 ignored 项 → 修掉上面那个假红，且新增的备份目录自动跟着排除，不必回来加名单；
+    - 保留未跟踪的新文件 → 否则「有人新加一条不设 keep-alive 的启动脚本」这条正对照
+      会因为新文件根本没被扫到而空转成绿，等于把护栏关掉还报通过。
+
+    git 不可用或调用失败时必须炸，不能退化成空清单：空清单会让下面所有断言恒真。
+    """
+    result = subprocess.run(
+        ["git", "-C", str(root), "ls-files", "-z",
+         "--cached", "--others", "--exclude-standard"],
+        capture_output=True, text=True, encoding="utf-8", check=False)
+    if result.returncode != 0:
+        raise RuntimeError(
+            f"git ls-files 失败，无法确定启动入口的扫描范围（宁可炸也不空扫）：{result.stderr.strip()}")
+    return [rel for rel in result.stdout.split("\0") if rel]
+
+
+def _iter_source_files(root: Path):
+    """按 git 清单产出 (相对路径, 绝对路径)，只留可能是启动脚本的后缀。"""
+    for rel in sorted(_git_visible_files(root)):
+        if Path(rel).suffix.lower() not in _SCANNED_SUFFIXES:
             continue
-        rel = path.relative_to(REPO_ROOT).as_posix()
-        if any(part in _SCAN_EXCLUDES for part in rel.split("/")):
+        path = root / rel
+        if not path.is_file():  # 已跟踪但工作区里已删除
             continue
-        if path.suffix == ".py" or path.suffix.lower() in _SHELL_SUFFIXES:
-            yield rel, path
+        yield rel, path
 
 
 def _module_constants(tree: ast.Module) -> dict[str, int]:
@@ -145,9 +174,9 @@ def _scan_shell(rel: str, text: str) -> list[dict]:
     return sites
 
 
-def startup_sites() -> list[dict]:
+def startup_sites(root: Path = REPO_ROOT) -> list[dict]:
     sites: list[dict] = []
-    for rel, path in _iter_source_files():
+    for rel, path in _iter_source_files(root):
         text = path.read_text(encoding="utf-8", errors="replace")
         # 先按子串筛掉与启动无关的文件：全仓 AST 解析一遍要 30 秒以上，会把 quick 的预算吃掉一半
         if "uvicorn" not in text:
@@ -157,6 +186,38 @@ def startup_sites() -> list[dict]:
         else:
             sites.extend(_scan_shell(rel, text))
     return sites
+
+
+def test_ignored_startup_script_stays_out_of_scan_scope():
+    """被 .gitignore 排除的启动脚本不许进扫描范围——这次回归的本体。
+
+    主目录里有 `.rollback_backup/`（gitignore 命中），里面留着当年启 uvicorn 的一次性脚本；
+    按文件系统枚举会把它们当现役启动入口报红，而 CI 的干净检出没有这些文件，
+    于是同一份代码「主目录红、CI 绿」。范围只认 git，不认手抄的目录名清单，
+    下一个备份目录出现时也不需要回来加跳过项。
+
+    自己造一个命中 ignore 规则的文件来测，不依赖本机恰好存在历史备份目录：
+    CI 干净检出里同样测得到。用 `tmp_*.py` 这条规则（.gitignore:55）。
+    """
+    rel = f"tmp_probe236_{os.getpid()}.py"
+    probe = REPO_ROOT / rel
+    probe.write_text(
+        'import subprocess, sys\n'
+        'subprocess.Popen([sys.executable, "-m", "uvicorn", "main:app", "--port", "8000"])\n',
+        encoding="utf-8")
+    try:
+        ignored = subprocess.run(["git", "-C", str(REPO_ROOT), "check-ignore", "-q", "--", rel],
+                                 capture_output=True, text=True, encoding="utf-8", check=False)
+        assert ignored.returncode == 0, (
+            f"仓库根已没有能匹配 {rel} 的 .gitignore 规则，这条用例失去被测对象；"
+            "请把 probe 文件名改成仍被忽略的形状，别把它删掉了事")
+        assert rel not in set(_git_visible_files(REPO_ROOT)), (
+            "被忽略的文件进了扫描范围：主目录里的历史备份目录会被当成现役启动入口，"
+            "CI 干净检出却没这文件——护栏会在部分机器上假红")
+        assert not [site for site in startup_sites() if site["path"] == rel], (
+            "被忽略的一次性脚本仍被当成现役启动入口报了出来")
+    finally:
+        probe.unlink(missing_ok=True)
 
 
 def _truth_seconds() -> int:
