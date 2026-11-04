@@ -190,6 +190,30 @@ INVENTORY_ACCOUNT_PATTERN = "^(?:" + "|".join(INVENTORY_ACCOUNT_CODES) + ")$"
 
 # 资产负债表「存货」行的组成科目：报表取数、数字下钻与本例判断共用这一份，
 # 不得在各取数点各抄一套（抄漏一项，下钻加总就与报表行金额对不上）。
-# 1411 周转材料是《小企业会计准则》附录科目、本账套未建账，故不进 CHART_OF_ACCOUNTS
-# 播种，也不给它单独立命名常量（会被科目一致性测试判为平行真相源）。
-INVENTORY_COMPONENT_CODES = (RAW_MATERIALS, PRODUCTION_COST, INVENTORY_GOODS, "1411")
+#
+# 附录科目、本账套未建账的那一份单独列在这里：不进 CHART_OF_ACCOUNTS 播种（账套
+# 里没有这个科目），也不立标量常量（`tests/unit/test_account_codes.py` 要求每个标量
+# 科目常量都能在账套里查到，立一个就等于谎称 1411 已建账，会被判为平行真相源）。
+# 编号与名称只在这里写一次，取数点、下钻组成项与规则库标签都从它派生。
+APPENDIX_UNSEEDED_ACCOUNTS = (
+    ("1411", "周转材料"),
+)
+# 编号 → 名称：知识规则库的期望目标标签用这份（报表引用了它，得逼规则库保持显式缺口）
+APPENDIX_UNSEEDED_LABELS = dict(APPENDIX_UNSEEDED_ACCOUNTS)
+# 名称 → 编号：业务文件按概念取号，不在各自文件里重抄字面量
+APPENDIX_UNSEEDED_CODES = {name: code for code, name in APPENDIX_UNSEEDED_ACCOUNTS}
+
+INVENTORY_COMPONENT_CODES = (
+    RAW_MATERIALS, PRODUCTION_COST, INVENTORY_GOODS,
+    APPENDIX_UNSEEDED_CODES["周转材料"],
+)
+
+# 历史账套口径的编号：现役账套不建这些号，但旧版本规则正文与下钻要认得它们。
+# 1402 在旧科目表里是「在产品」，《小企业会计准则》附录里 1402 是在途物资，
+# 现役口径（2026-11-02 起的 v2 规则正文）改由 4001 生产成本期末借方余额反映在产品。
+# 用字典承载而不是落成标量常量：`tests/unit/test_account_codes.py` 要求每个标量
+# 科目常量都能在 CHART_OF_ACCOUNTS 查到，这些号本账套没有，立常量等于谎称它在。
+# 两套存货口径的分工写在这里，取值点按概念名引用，不在各文件里重抄编号。
+LEGACY_ACCOUNT_CODES = {
+    "在产品": "1402",
+}

@@ -706,6 +706,16 @@ SAMPLES: dict[str, tuple[list[tuple[str, str]], list[tuple[str, str]]]] = {
              "from pydantic import Field\n\nGAIN = Field(default=None, pattern=r\"^(6601|6301)$\")\n"),
             ("backend/schemas/demo.py",
              "from pydantic import Field\n\nGAIN = Field(default=None, pattern=r\"^(?:6601|6301)$\")\n"),
+            # 未建账的附录科目（1411 周转材料）此前结构性看不见：它故意不进
+            # CHART_OF_ACCOUNTS，判据只从账套清单派生期望集就永远抓不到它散写（#230）
+            ("backend/reports/definitions/balance_sheet.py",
+             'def lines():\n    return [Field("turnover_materials", "周转材料", source=LEDGER_BALANCE(["1411"]))]\n'),
+            # 历史口径编号（1402 旧账套在产品）同样按登记表派生，散写即红
+            ("backend/knowledge/case_judgement.py",
+             "def codes():\n    return ('1402', '1403')\n"),
+            # 退役编号散写同样拦不住过；去处是登记表而不是命名常量（账套里没有这个号）
+            ("backend/services/demo.py",
+             'def retired():\n    return ["4101"]\n'),
         ],
         [
             # 消费真相源命名常量
@@ -720,6 +730,18 @@ SAMPLES: dict[str, tuple[list[tuple[str, str]], list[tuple[str, str]]]] = {
             ("backend/schemas/demo.py",
              "from pydantic import Field\nfrom account_codes import GAIN_ACCOUNT_PATTERN\n\n"
              "GAIN = Field(default=None, pattern=GAIN_ACCOUNT_PATTERN)\n"),
+            # 未建账附录科目按登记表取值：真散写红的同一形状换成登记入口就该绿
+            ("backend/reports/definitions/balance_sheet.py",
+             'from account_codes import APPENDIX_UNSEEDED_CODES\n\n'
+             'def lines():\n    return [Field("turnover_materials", "周转材料",'
+             ' source=LEDGER_BALANCE([APPENDIX_UNSEEDED_CODES["周转材料"]]))]\n'),
+            # 历史口径编号同理
+            ("backend/knowledge/case_judgement.py",
+             'from account_codes import LEGACY_ACCOUNT_CODES\n\n'
+             'def codes():\n    return (LEGACY_ACCOUNT_CODES["在产品"], RAW_MATERIALS)\n'),
+            # 唯一入口特许位仍绿：编号就写在 account_codes.py 本体里
+            ("backend/account_codes.py",
+             'APPENDIX_UNSEEDED_ACCOUNTS = (\n    ("1411", "周转材料"),\n)\n'),
         ],
     ),
     "G-32": (

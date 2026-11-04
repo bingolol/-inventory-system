@@ -476,6 +476,8 @@ def _detect_g26(rel: str, tree: ast.Module):
 
 # ---------- 散写科目字面量（G-31） ----------
 
+_ACCOUNT_CODE_SHAPE = re.compile(r"[0-9]{4,6}")
+
 
 @lru_cache(maxsize=None)
 def _account_chart_codes() -> frozenset[str]:
@@ -495,6 +497,34 @@ def _account_chart_codes() -> frozenset[str]:
                 if isinstance(element, ast.Tuple) and element.elts
                 and isinstance(element.elts[0], ast.Constant))
     raise RuntimeError("backend/account_codes.py 未找到 CHART_OF_ACCOUNTS，科目真相源被破坏")
+
+
+@lru_cache(maxsize=None)
+def _account_registry_codes() -> frozenset[str]:
+    """CHART_OF_ACCOUNTS 之外、account_codes.py 自己登记的那些科目号。
+
+    未建账的附录科目（1411 周转材料）、历史口径编号（1402 旧账套在产品）、退役编号
+    （4101）都按设计不进 CHART_OF_ACCOUNTS，也不立标量常量（标量常量会被科目一致性
+    测试要求「能在账套清单里查到」，而它们本账套没有）。G-31 原先只从 CHART_OF_ACCOUNTS
+    派生期望集，因此**结构性看不见**这几号的散写：业务文件把它们写歪不会有任何护栏红。
+
+    判据不认名字、只认位置：真相源文件里凡是模块级赋值里出现的 4–6 位数字串都算已登记
+    编号，新增登记表不必再改判据。
+    """
+    truth_source = Path(__file__).resolve().parents[2] / "backend" / "account_codes.py"
+    tree = ast.parse(truth_source.read_text(encoding="utf-8"))
+    codes: set[str] = set()
+    for node in tree.body:
+        if not isinstance(node, (ast.Assign, ast.AnnAssign)) or node.value is None:
+            continue
+        for sub in ast.walk(node.value):
+            if (isinstance(sub, ast.Constant) and isinstance(sub.value, str)
+                    and _ACCOUNT_CODE_SHAPE.fullmatch(sub.value)):
+                codes.add(sub.value)
+    missing = _account_chart_codes() - codes
+    if missing:
+        raise RuntimeError(f"account_codes.py 的账套清单未被判据取到，科目真相源被破坏：{sorted(missing)}")
+    return frozenset(codes)
 
 
 def _docstring_node_ids(tree: ast.Module) -> set[int]:
@@ -522,18 +552,29 @@ def _fstring_part_node_ids(tree: ast.Module) -> set[int]:
 
 
 def _detect_g31(rel: str, tree: ast.Module):
-    """业务代码禁止散写科目字面量，改用 account_codes 命名常量（#128）。"""
+    """业务代码禁止散写科目字面量，改用 account_codes 的命名常量或登记表（#128/#230）。"""
     if rel == "backend/account_codes.py":
         return
-    codes = _account_chart_codes()
+    chart = _account_chart_codes()
+    codes = _account_registry_codes()
     skip = _docstring_node_ids(tree) | _fstring_part_node_ids(tree)
     for node in ast.walk(tree):
         if not isinstance(node, ast.Constant) or not isinstance(node.value, str) or id(node) in skip:
             continue
         if node.value in codes:
+            # 未建账附录科目与历史/退役编号不在 CHART_OF_ACCOUNTS 里，指不到命名常量，
+            # 报错要按实际登记处给去处，否则用户会去账套清单里找一个本就不存在的号
+            if node.value in chart:
+                hint = "改用 account_codes 命名常量（真相源唯一）"
+                reason = "chart_code_literal"
+            else:
+                hint = ("改用 account_codes 的 APPENDIX_UNSEEDED_CODES / "
+                        "LEGACY_ACCOUNT_CODES / RETIRED_ACCOUNT_CODES 登记表取值")
+                reason = "unseeded_or_retired_code_literal"
             yield Violation(
                 "G-31", rel, node.lineno,
-                f'科目字面量 "{node.value}" 散写，改用 account_codes 命名常量（真相源唯一）',
+                f'科目字面量 "{node.value}" 散写，{hint}',
+                reason=reason,
             )
             continue
         # 校验正则抄写科目候选集（pattern="^(6601|6301)$"）同样是散写
@@ -542,6 +583,7 @@ def _detect_g31(rel: str, tree: ast.Module):
             yield Violation(
                 "G-31", rel, node.lineno,
                 f'校验正则抄写科目候选集 {node.value}，pattern 改由 account_codes 派生常量',
+                reason="regex_account_alternatives",
             )
 
 
@@ -2562,7 +2604,8 @@ RULE_META_ENTRIES: tuple[RuleMeta, ...] = (
     RuleMeta("G-28", "运行期条件跳过（pytest.skip 调用，含别名/from 导入/辅助函数内）", "error"),
     RuleMeta("G-29", "金额/税额推导唯一入口：手写 /(1+税率)、乘除结果 quantize 无 rounding（#118 扩展到任意乘除）、前端推导公式", "error"),
     RuleMeta("G-30", "跨文件同名模块级测试：近似重复高危信号（review 级，须登记 allowlist.REVIEW_ACKNOWLEDGED）", "review"),
-    RuleMeta("G-31", "backend 散写科目字面量与科目正则候选集，改用 account_codes 命名常量/派生 pattern（#128）", "error"),
+    RuleMeta("G-31", "backend 散写科目字面量（含未建账附录科目与历史/退役编号）与科目正则候选集，"
+                      "改用 account_codes 命名常量、APPENDIX/LEGACY/RETIRED 登记表或派生 pattern（#128/#230）", "error"),
     RuleMeta("G-32", "backend 散写实体类型字符串与实体正则候选集（值集合从 EntityType 全成员派生），改用 EntityType.X.value/派生 pattern（#129；#164 project_cost_entry；#165 project_issue；#166 project_transfer；2026-11-02 审查补 related_entity_type 关键字参数与字典值形态、move_type/subject_type；#210 扩到来源引用形状：类型与标识成对、标识非空、类型不写字面量，实体/来源字段的 Literal 标注不再豁免）", "error"),
     RuleMeta("G-33", "散写枚举集合抄本：≥2 项且全部来自同一 enums.py 集合的 list/tuple/set、校验正则候选集、前端下拉选项（#139）", "error"),
     RuleMeta("G-34", "合法值提示渲染：details 手拼合法值、消息里写死顿号清单抄本、f-string 内插集合常量（#144）", "error"),
