@@ -132,6 +132,9 @@
           <el-table-column label="来源单据" min-width="180">
             <template #default="{ row }">{{ row.source_label || '-' }}</template>
           </el-table-column>
+          <el-table-column label="凭证" min-width="190">
+            <template #default="{ row }">{{ row.voucher_label }}</template>
+          </el-table-column>
           <el-table-column label="业务日期" min-width="110">
             <template #default="{ row }">{{ row.voucher_date || '-' }}</template>
           </el-table-column>
@@ -146,6 +149,9 @@
             <template #default="{ row }">{{ row.notes || '-' }}</template>
           </el-table-column>
         </el-table>
+        <div class="table-note">
+          写「沿用…凭证」的归集行不再重复过账（成本凭证由那张单据自己承担）；写「本行新建凭证」的是这笔归集行另过的一张。
+        </div>
 
         <h4 class="drawer-section">结转批次</h4>
         <el-table :data="transfers" stripe size="small">

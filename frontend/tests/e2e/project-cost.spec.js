@@ -36,11 +36,40 @@ test.describe('项目成本台账页', () => {
       entry_date: '2026-06-05',
       notes: 'e2e 归集',
     }, '垫付单归集到项目')
+    // 同一项目再挂一笔走通用通道的归集行：它的凭证是本行新建的，界面上必须与「沿用」分开
+    const own = await postJson(api, '/api/projects/cost-entries', {
+      project_id: project.data.id,
+      entry_type: 'labor',
+      amount: '200.00',
+      entry_date: '2026-06-06',
+      channel: 'payable',
+      labor_engagement: '一次性劳务',
+      labor_evidence_source: 'user_statement',
+      labor_evidence_detail: 'e2e 一次性临时工搬运',
+    }, '通用通道归集行')
+    expect(own.entity_id).toBeGreaterThan(0)
+
+    // #252：把已自过账的垫付单当通用 source_type 传进来，必须在实例上真被拒（不新过一遍 4001）
+    const sneaky = await api.post('/api/projects/cost-entries', {
+      data: {
+        project_id: project.data.id,
+        entry_type: 'outsource_services',
+        amount: '5387.00',
+        entry_date: '2026-06-05',
+        channel: 'payable',
+        source_type: 'personal_advance',
+        source_id: advance.entity_id,
+      },
+    })
+    expect(sneaky.status()).toBe(422)
+    const sneakyBody = await sneaky.json()
+    expect(sneakyBody.error.code).toBe('PROJECT_COST_SOURCE_HAS_DEDICATED_ENTRY')
+    expect(sneakyBody.error.message).toContain('personal_advance_id')
 
     await page.goto('/project-cost')
     const row = page.locator('.el-table__row', { hasText: projectName }).first()
     await expect(row).toBeVisible()
-    await expect(row).toContainText('5,387.00')
+    await expect(row).toContainText('5,587.00')
     await expect(row).toContainText('进行中')
     for (const internalId of INTERNAL_IDS) {
       await expect(row).not.toContainText(internalId)
@@ -55,6 +84,17 @@ test.describe('项目成本台账页', () => {
     for (const internalId of INTERNAL_IDS) {
       await expect(drawer).not.toContainText(internalId)
     }
+
+    // #252 验收 5：逐行按自己的来源锚定，断言「沿用原凭证」与「本行新建凭证」不同形
+    const reusedRow = drawer.locator('.el-table__row', {
+      hasText: `个人垫付单 ${advance.data.advance_no}`,
+    }).first()
+    await expect(reusedRow).toContainText('沿用个人垫付单凭证')
+    await expect(reusedRow).not.toContainText('本行新建凭证')
+    const ownRow = drawer.locator('.el-table__row', { hasText: '本行新建凭证 #' }).first()
+    await expect(ownRow).toContainText('本行新建凭证')
+    await expect(ownRow).not.toContainText('沿用个人垫付单凭证')
+    await expect(drawer).toContainText('写「沿用…凭证」的归集行不再重复过账')
 
     // 整项目完工结转：未结转归零，批次出现在台账里
     await page.keyboard.press('Escape')
@@ -73,7 +113,7 @@ test.describe('项目成本台账页', () => {
     await page.locator('.el-popconfirm').getByRole('button', { name: /确定|确认/ }).click()
     await expect(drawer).toContainText('已红冲')
     await page.keyboard.press('Escape')
-    await expect(row).toContainText('5,387.00')
+    await expect(row).toContainText('5,587.00')
   })
 
   test('新建项目入口可用，重名被后端拒绝并给出中文提示', async ({ page }) => {

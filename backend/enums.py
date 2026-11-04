@@ -473,6 +473,16 @@ PROJECT_COST_FORBIDDEN_SOURCE_TYPES = (
     EntityType.EXPENSE.value,
 )
 
+# 归集行「已自过账来源」表（#252）：这类单据自己就把成本过进了 4001 生产成本，
+# 引用它们只能走各自的专用入口——通用通道（channel + source_type）不看这条，
+# 会另建一张 借 4001 的凭证，同一笔支出计两遍。值 → 正确入口提示（入参名或端点）。
+# 与 PROJECT_COST_FORBIDDEN_SOURCE_TYPES 是两种语义：那边禁止归集，这边必须换入口。
+# 新增成员要同时给出入口提示，并在 project_commands 的过账分支上确认不会被绕开。
+PROJECT_COST_SELF_POSTED_SOURCES = {
+    EntityType.PERSONAL_ADVANCE.value: "personal_advance_id（POST /api/projects/cost-entries）",
+    EntityType.PROJECT_ISSUE.value: "POST /api/projects/issues",
+}
+
 # ── 资料收件「业务类型 × 收付款方式」组合规则（#184）──
 # 个人垫付是"老板替公司垫钱付给供应商"，落 2241 其他应付款；销售回款是"客户把钱给公司"。
 # 两者方向相反：销售单标成个人垫付结算时不建收款单、不进银行，钱在系统里没有归属。
