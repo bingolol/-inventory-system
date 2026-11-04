@@ -300,8 +300,9 @@ class JournalEngine:
                     StockMove.source_id == source.get("source_id", 0),
                     StockMove.product_id == item["product_id"],
                 ).first()
-                if move and move.unit_cost_l2:
-                    unit_cost = move.unit_cost_l2
+                if move is not None:
+                    # 流水即出库成本的真相源，取它自己的值（含合法 0 成本，如零成本库存）
+                    unit_cost = move.unit_cost_l2 if move.unit_cost_l2 is not None else Decimal("0")
                 elif item.get("track_inventory"):
                     # 追踪库存商品查无出库流水，说明库存事件没跑或写失败后继续；
                     # 按 0 成本过账会静默造出无 COGS 的销售凭证，毛利虚增售价全额
