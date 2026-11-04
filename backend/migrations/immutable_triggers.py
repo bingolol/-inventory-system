@@ -1,10 +1,32 @@
-"""真相源流水表 SQLite BEFORE UPDATE 触发器（数据库级防护）"""
+"""真相源流水表 SQLite 触发器（数据库级防护：不可变 + 行级约束）"""
+import sqlalchemy
+
+
+# 早期版本可能残留的命名变体，重建时一并清除，保证幂等
+_LEGACY_TRIGGER_NAMES = [
+    "trg_immutable_fixed_asset_depreciations",
+    "trg_immutable_intangible_asset_amortizations",
+]
 
 
 def run(engine):
-    from sqlalchemy import text
+    triggers = _immutable_update_triggers()
+    triggers += _immutable_delete_triggers()
+    triggers += _row_constraint_triggers()
 
-    triggers = [
+    with engine.connect() as conn:
+        for legacy in _LEGACY_TRIGGER_NAMES:
+            conn.execute(sqlalchemy.text(f"DROP TRIGGER IF EXISTS {legacy}"))
+        for trg_name, sql in triggers:
+            conn.execute(sqlalchemy.text(f"DROP TRIGGER IF EXISTS {trg_name}"))
+            conn.execute(sqlalchemy.text(sql))
+        conn.commit()
+    print(f"[ImmutableTriggers] 已创建 {len(triggers)} 个触发器（不可变 UPDATE/DELETE + 行级约束）")
+
+
+def _immutable_update_triggers():
+    """真相源表禁止 UPDATE；错误更正走红冲。触发器名沿用既有硬编码名。"""
+    entries = [
         ("trg_immutable_stock_moves", "stock_moves",
          "StockMove 是库存真相源，禁止 UPDATE，错误更正请通过红冲调整单实现"),
         ("trg_immutable_account_moves", "account_moves",
@@ -15,17 +37,114 @@ def run(engine):
          "BankTransaction 是银行流水真相源，禁止 UPDATE"),
         ("trg_immutable_amortizations", "intangible_asset_amortizations",
          "IntangibleAssetAmortization 是摊销流水真相源，禁止 UPDATE"),
+        ("trg_immutable_account_move_lines", "account_move_lines",
+         "分录行是借贷金额与往来对象真相源，禁止 UPDATE，错误更正请通过红字冲销实现"),
+    ]
+    return [
+        (trg_name, _immutable_update_trigger_sql(trg_name, table, msg))
+        for trg_name, table, msg in entries
     ]
 
-    with engine.connect() as conn:
-        for trg_name, table, msg in triggers:
-            conn.execute(text(f"DROP TRIGGER IF EXISTS {trg_name}"))
-            conn.execute(text(
-                f"CREATE TRIGGER {trg_name} "
-                f"BEFORE UPDATE ON {table} "
-                f"BEGIN "
-                f"SELECT RAISE(ABORT, '{msg}'); "
-                f"END"
-            ))
-        conn.commit()
-    print(f"[ImmutableTriggers] 已创建 {len(triggers)} 个真相源表 UPDATE 触发器")
+
+def _immutable_delete_triggers():
+    """真相源表禁止 DELETE，历史完整性保护。"""
+    entries = [
+        ("stock_moves", "StockMove 是库存真相源"),
+        ("account_moves", "AccountMove 是会计凭证真相源"),
+        ("fixed_asset_depreciations", "FixedAssetDepreciation 是折旧真相源"),
+        ("bank_transactions", "BankTransaction 是银行流水真相源"),
+        ("intangible_asset_amortizations", "IntangibleAssetAmortization 是摊销流水真相源"),
+        ("account_move_lines", "分录行是借贷金额与往来对象真相源"),
+    ]
+    return [
+        (f"trg_immutable_delete_{table}", _delete_trigger_sql(table, f"{desc}，禁止 DELETE，历史完整性保护"))
+        for table, desc in entries
+    ]
+
+
+def _row_constraint_triggers():
+    """行级约束（存储层防线矩阵 CHECK 项）：SQLite 不支持 ALTER TABLE ADD CHECK，
+    以 BEFORE INSERT/UPDATE 触发器 + RAISE(ABORT) 落地，语义等价于 CHECK。
+    WHERE 条件对 NULL 天然放行（NULL 比较结果非真）。
+    """
+    return [
+        ("trg_check_account_move_lines_insert", _row_constraint_sql(
+            "account_move_lines", "INSERT", [
+                ("分录行借贷互斥：同一行 debit_l2 与 credit_l2 不得同时非零",
+                 "NEW.debit_l2 != 0 AND NEW.credit_l2 != 0"),
+                ("分录行借贷金额非负：debit_l2 与 credit_l2 不得为负",
+                 "NEW.debit_l2 < 0 OR NEW.credit_l2 < 0"),
+            ])),
+        ("trg_check_account_move_lines_update", _row_constraint_sql(
+            "account_move_lines", "UPDATE", [
+                ("分录行借贷互斥：同一行 debit_l2 与 credit_l2 不得同时非零",
+                 "NEW.debit_l2 != 0 AND NEW.credit_l2 != 0"),
+                ("分录行借贷金额非负：debit_l2 与 credit_l2 不得为负",
+                 "NEW.debit_l2 < 0 OR NEW.credit_l2 < 0"),
+            ])),
+        ("trg_check_inventory_insert", _row_constraint_sql(
+            "inventory", "INSERT", [
+                ("库存行非负：quantity_l4 与 average_cost_l4 不得为负",
+                 "NEW.quantity_l4 < 0 OR NEW.average_cost_l4 < 0"),
+            ])),
+        ("trg_check_inventory_update", _row_constraint_sql(
+            "inventory", "UPDATE", [
+                ("库存行非负：quantity_l4 与 average_cost_l4 不得为负",
+                 "NEW.quantity_l4 < 0 OR NEW.average_cost_l4 < 0"),
+            ])),
+        ("trg_check_payments_insert", _row_constraint_sql(
+            "payments", "INSERT", [
+                ("付款金额必须为正：amount_l1 必须 > 0",
+                 "NEW.amount_l1 <= 0"),
+            ])),
+        ("trg_check_payments_update", _row_constraint_sql(
+            "payments", "UPDATE", [
+                ("付款金额必须为正：amount_l1 必须 > 0",
+                 "NEW.amount_l1 <= 0"),
+            ])),
+        ("trg_check_receipts_insert", _row_constraint_sql(
+            "receipts", "INSERT", [
+                ("收款金额必须为正：amount_l1 必须 > 0",
+                 "NEW.amount_l1 <= 0"),
+            ])),
+        ("trg_check_receipts_update", _row_constraint_sql(
+            "receipts", "UPDATE", [
+                ("收款金额必须为正：amount_l1 必须 > 0",
+                 "NEW.amount_l1 <= 0"),
+            ])),
+    ]
+
+
+def _immutable_update_trigger_sql(trg_name, table, msg):
+    return (
+        f"CREATE TRIGGER {trg_name} "
+        f"BEFORE UPDATE ON {table} "
+        f"BEGIN "
+        f"SELECT RAISE(ABORT, '{msg}'); "
+        f"END"
+    )
+
+
+def _delete_trigger_sql(table, msg):
+    return (
+        f"CREATE TRIGGER trg_immutable_delete_{table} "
+        f"BEFORE DELETE ON {table} "
+        f"BEGIN "
+        f"SELECT RAISE(ABORT, '{msg}'); "
+        f"END"
+    )
+
+
+def _row_constraint_sql(table, event, rules):
+    """一个触发器管同表同事件的多条行级规则，逐条 SELECT RAISE。
+
+    rules: [(消息, WHERE 条件)]，条件命中即中止写入。
+    """
+    checks = " ".join(
+        f"SELECT RAISE(ABORT, '{msg}') WHERE {cond};" for msg, cond in rules
+    )
+    return (
+        f"CREATE TRIGGER trg_check_{table}_{event} "
+        f"BEFORE {event} ON {table} "
+        f"BEGIN {checks} END"
+    )
