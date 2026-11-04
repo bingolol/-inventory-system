@@ -84,6 +84,7 @@ class Violation:
     path: str  # 相对仓库根，POSIX 斜杠
     line: int  # 1 起行号；路径级规则（G-20）为 0
     message: str
+    reason: str = ""  # 命中分支标识；多分支判据必须逐档不同（#193 一条文案担两种语义的教训）
 
     def render(self) -> str:
         return f"[{self.rule}] {self.path}:{self.line} {self.message}"
@@ -988,11 +989,21 @@ def _detect_g34(rel: str, tree: ast.Module):
 
 # ---------- 兜底分支（G-40，#173）----------
 # 判据：缺值时用「另一个金额真相源字段」或「另一来源/推算值」顶替才违规。
+# 命中分支各自带独立 reason（#193 教训：一条文案担两种语义会报出自相矛盾提示）。
 # 不判的形态（口径见 docs/架构/单一真相源原则.md §2.9）：
 #   - 幂等空值默认（Decimal("0")/set()/[]/""/0/None）——#153 已定不拦不改；
 #   - 更新沿用（cmd.x or record.x_l1，PATCH 语义）——两侧不同为 `_lN` 金额字段，判据碰不到；
+#   - 入参缺省回退到真相源字段（date or tx.transaction_date_l1）——落向真相源，方向相反，合法；
 #   - 业务日期从原单据确定性继承（冲红同期规则，取不到即抛）——非金额域；
 #   - 恒等式正算（同一凭证内必填字段推出的派生量）——属计算规则归属，由 G-29 管。
+# 判据射程（#173/#177/#217/#234）：
+#   dict_default_*      .get(key, 另一来源/硬编码业务值)
+#   cross_money_truth_field_or / guess_account_constant  两侧互顶或猜科目
+#   truth_field_or_business_literal  真相源字段 or 业务词表字面量
+#   truth_field_ternary_business_literal  同一语义的三元写法
+#   business_literal_keyword_argument / business_literal_default_parameter
+#       关键字实参、函数默认参数给业务词表字面量
+#   bool_truth_field_falsy_branch  布尔真相源 .get() 后直接当分支条件（缺值与 False 不分）
 _G40_MONEY_STEM = re.compile(
     r"amount|tax|price|cost|value|balance|total|paid|qty|quantity|gross|net|diff|rate",
     re.IGNORECASE,
@@ -1025,6 +1036,9 @@ _G40_DEFAULT_SANCTIONS = frozenset({
     ("backend/engine_journal.py", "withholding_tax_account_code"),
     ("backend/engine_journal.py", "asset_account_code"),
     ("backend/commands/orders/_intake.py", "has_invoice"),
+    # 新建账套的初始纳税人身份：建账时还没有身份记录，小规模是准则默认档，
+    # 由入口/main.py 显式传入后覆盖；改必填会让每个建账入口各猜一次。
+    ("backend/crud/base.py", "taxpayer_type"),
     ("mcp_server/tools.py", "category"),
     ("mcp_server/tools.py", "unit"),
     ("mcp_server/tools.py", "track_inventory"),
@@ -1123,12 +1137,94 @@ def _g40_business_default(node: ast.AST, locals_: frozenset[str]) -> str | None:
     return None
 
 
+@lru_cache(maxsize=None)
+def _g40_business_vocab() -> frozenset[str]:
+    """封闭业务词表：`backend/enums.py` 各类的字符串成员值 ∪ `account_codes` 科目值。
+
+    词表不手抄，从两份真相源派生。判据只认词表内的值作「猜业务值」：自由文案
+    （错误消息里的「待人工确认」、展示用的「-」）不在词表里，天然不落射程，
+    因此不必为它们开豁免——豁免越少，判据越管得住新写法。
+    """
+    enums = Path(__file__).resolve().parents[2] / "backend" / "enums.py"
+    tree = ast.parse(enums.read_text(encoding="utf-8"))
+    values: set[str] = set()
+    for node in tree.body:
+        if not isinstance(node, ast.ClassDef):
+            continue
+        for stmt in node.body:
+            if (isinstance(stmt, ast.Assign) and len(stmt.targets) == 1
+                    and isinstance(stmt.targets[0], ast.Name)
+                    and isinstance(stmt.value, ast.Constant)
+                    and isinstance(stmt.value.value, str)):
+                values.add(stmt.value.value)
+    if not values:
+        raise RuntimeError("backend/enums.py 未解析出枚举字符串成员，业务词表真相源被破坏")
+    return frozenset(values | set(_account_code_constants().values()))
+
+
+@lru_cache(maxsize=None)
+def _g40_model_truth_roots() -> tuple[frozenset[str], frozenset[str]]:
+    """从 models*.py 的列定义派生 (带 `_lN` 后缀的真相源字段词根, 其中布尔字段的词根)。
+
+    `_lN` 后缀是层级真相的标记；无后缀的普通列（operator/status/unit 等）是调用参数或
+    主数据，不在「真相源缺值顶替」的语义内，因此判据按后缀取字段，而不是按字段名猜类别。
+    """
+    backend = Path(__file__).resolve().parents[2] / "backend"
+    roots: set[str] = set()
+    boolean_roots: set[str] = set()
+    for model_file in sorted(backend.glob("models*.py")):
+        tree = ast.parse(model_file.read_text(encoding="utf-8"))
+        for node in ast.walk(tree):
+            if not isinstance(node, (ast.Assign, ast.AnnAssign)):
+                continue
+            targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+            for target in targets:
+                if not isinstance(target, ast.Name) or node.value is None:
+                    continue
+                calls = [n for n in ast.walk(node.value) if isinstance(n, ast.Call)]
+                if not any(getattr(c.func, "attr", None) in ("Column", "mapped_column")
+                           or getattr(c.func, "id", None) in ("Column", "mapped_column")
+                           for c in calls):
+                    continue
+                if not _G40_TRUTH_SUFFIX.search(target.id):
+                    continue
+                root = _G40_TRUTH_SUFFIX.sub("", target.id)
+                roots.add(root)
+                if "Boolean" in ast.unparse(node.value):
+                    boolean_roots.add(root)
+    if not roots:
+        raise RuntimeError("backend/models*.py 未解析出 `_lN` 真相源列，层级真相源被破坏")
+    return frozenset(roots), frozenset(boolean_roots)
+
+
+def _g40_bare_branch_calls(cond: ast.AST) -> list[ast.Call]:
+    """分支条件里「整条直接按真假取值」的调用。
+
+    比较过的操作数（`x.get('k') is None`、`== True`）是显式判缺，属正确写法；
+    `and`/`or` 链里未比较的那一项仍是静默放行。
+    """
+    if isinstance(cond, ast.Compare):
+        return []
+    operands = cond.values if isinstance(cond, ast.BoolOp) else [cond]
+    calls: list[ast.Call] = []
+    for operand in operands:
+        if isinstance(operand, ast.UnaryOp):
+            operand = operand.operand
+        if isinstance(operand, ast.Compare) or not isinstance(operand, ast.Call):
+            continue
+        calls.append(operand)
+    return calls
+
+
 def _detect_g40(rel: str, tree: ast.Module):
-    """兜底分支禁令（#173/#177）：缺值不得用另一真相源字段、推算值或硬编码业务值顶替。"""
+    """兜底分支禁令（#173/#177/#217/#234）：缺值不得用另一真相源字段、推算值或硬编码业务值顶替。"""
     if rel == "backend/utils/price.py":
         return  # 口径11 行税额兜底的唯一实现本体（特许位置）
     business_keys = _g40_business_keys()
     account_constants = _account_code_constants()
+    account_values = set(account_constants.values())
+    vocab = _g40_business_vocab()
+    truth_roots, bool_truth_roots = _g40_model_truth_roots()
     local_names = _g40_local_names(tree)
     for node in ast.walk(tree):
         if (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
@@ -1147,6 +1243,7 @@ def _detect_g40(rel: str, tree: ast.Module):
                     "G-40", rel, node.lineno,
                     f"缺 {key} 时用 {business_default} 顶替，属兜底分支；缺值请抛 "
                     f"BusinessError(ErrorCode.TRUTH_SOURCE_FIELD_MISSING)",
+                    reason="dict_default_other_source",
                 )
                 continue
             guessed = _g40_business_default(default, local_names)
@@ -1158,6 +1255,7 @@ def _detect_g40(rel: str, tree: ast.Module):
                     "G-40", rel, node.lineno,
                     f"缺 {key} 时猜业务值 {guessed}，属兜底分支；缺值请显式要求或抛 "
                     f"BusinessError(ErrorCode.TRUTH_SOURCE_FIELD_MISSING)",
+                    reason="dict_default_business_value",
                 )
         if isinstance(node, ast.BoolOp) and isinstance(node.op, ast.Or):
             for left, right in zip(node.values, node.values[1:]):
@@ -1167,6 +1265,7 @@ def _detect_g40(rel: str, tree: ast.Module):
                         "G-40", rel, node.lineno,
                         f"{ast.unparse(left)} 缺失时改用 {rf} 顶替，跨金额字段兜底；"
                         f"缺值请抛 BusinessError(ErrorCode.TRUTH_SOURCE_FIELD_MISSING)",
+                        reason="cross_money_truth_field_or",
                     )
                     continue
                 # 缺值猜科目：`order.inventory_account_code_l3 or INVENTORY_GOODS`。
@@ -1180,6 +1279,88 @@ def _detect_g40(rel: str, tree: ast.Module):
                         "G-40", rel, node.lineno,
                         f"{ast.unparse(left)} 缺失时改用科目 {guessed_account} 顶替，属兜底分支；"
                         f"缺值请抛 BusinessError(ErrorCode.TRUTH_SOURCE_FIELD_MISSING)",
+                        reason="guess_account_constant",
+                    )
+                    continue
+                # 真相源字段 or 业务词表字面量：`tx.flow_category_l2 or "operating"`。
+                # 左侧带 `_lN` 后缀即为真相源，右侧是枚举成员/科目值即为猜值；
+                # 「入参缺省回退到真相源」（date or tx.transaction_date_l1）右侧带后缀，
+                # 落不进本档，方向相反属合法（§2.9 判定条款）。
+                if (isinstance(right, ast.Constant) and isinstance(right.value, str)
+                        and right.value in vocab and right.value not in account_values
+                        and isinstance(left, ast.Attribute)
+                        and _G40_TRUTH_SUFFIX.search(left.attr or "")
+                        and _g40_in_write_path(rel)):
+                    yield Violation(
+                        "G-40", rel, node.lineno,
+                        f"真相源字段 {ast.unparse(left)} 缺值时猜业务值 {ast.unparse(right)} 顶替，"
+                        f"属兜底分支；缺值请抛 BusinessError(ErrorCode.TRUTH_SOURCE_FIELD_MISSING)",
+                        reason="truth_field_or_business_literal",
+                    )
+        if isinstance(node, ast.IfExp) and _g40_in_write_path(rel):
+            for kept, dropped in ((node.body, node.orelse), (node.orelse, node.body)):
+                # 三元写法的同一语义：`x if x is not None else "operating"`
+                if (isinstance(dropped, ast.Constant) and isinstance(dropped.value, str)
+                        and dropped.value in vocab and dropped.value not in account_values
+                        and isinstance(kept, ast.Attribute)
+                        and _G40_TRUTH_SUFFIX.search(kept.attr or "")):
+                    yield Violation(
+                        "G-40", rel, node.lineno,
+                        f"真相源字段 {ast.unparse(kept)} 缺值时按三元猜业务值 "
+                        f"{ast.unparse(dropped)} 顶替；缺值请抛 "
+                        f"BusinessError(ErrorCode.TRUTH_SOURCE_FIELD_MISSING)",
+                        reason="truth_field_ternary_business_literal",
+                    )
+                    break
+        if isinstance(node, ast.Call) and _g40_in_write_path(rel):
+            for kw in node.keywords:
+                # 关键字实参给猜值：`create(..., flow_category="operating")`
+                if (kw.arg in truth_roots
+                        and isinstance(kw.value, ast.Constant)
+                        and isinstance(kw.value.value, str)
+                        and kw.value.value in vocab
+                        and (rel, kw.arg) not in _G40_DEFAULT_SANCTIONS):
+                    yield Violation(
+                        "G-40", rel, node.lineno,
+                        f"给真相源字段 {kw.arg} 直接传硬编码业务值 "
+                        f"{ast.unparse(kw.value)}，值应来自真相源或派生；缺值请抛 "
+                        f"BusinessError(ErrorCode.TRUTH_SOURCE_FIELD_MISSING)",
+                        reason="business_literal_keyword_argument",
+                    )
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and _g40_in_write_path(rel):
+            params = list(zip(reversed(node.args.args), reversed(node.args.defaults)))
+            params += list(zip(node.args.kwonlyargs, node.args.kw_defaults))
+            for arg, default in params:
+                # 默认参数给猜值：调用方省略即落进猜值，与 `or 字面量` 同一语义
+                if (default is not None and arg.arg in truth_roots
+                        and isinstance(default, ast.Constant)
+                        and isinstance(default.value, str)
+                        and default.value in vocab
+                        and (rel, arg.arg) not in _G40_DEFAULT_SANCTIONS):
+                    yield Violation(
+                        "G-40", rel, node.lineno,
+                        f"真相源字段 {arg.arg} 的默认值是硬编码业务值 "
+                        f"{ast.unparse(default)}，调用方省略即静默顶替；请改为必填或显式要求",
+                        reason="business_literal_default_parameter",
+                    )
+        if isinstance(node, (ast.If, ast.While)) and _g40_in_write_path(rel):
+            # elif 在 AST 里本身就是内层 If，逐个节点看 node.test 即可覆盖全部分支且不重复
+            for call in _g40_bare_branch_calls(node.test):
+                if ((getattr(call.func, "attr", None) or getattr(call.func, "id", None)) != "get"
+                        or len(call.args) != 1
+                        or not isinstance(call.args[0], ast.Constant)):
+                    continue
+                key = call.args[0].value
+                # 布尔真相源缺值走 falsy 分支：`if item.get('track_inventory')`
+                # 键缺失与显式 False 不可区分，会静默放行「不追踪/不抵扣」的老形态
+                if (isinstance(key, str) and key in bool_truth_roots
+                        and (rel, key) not in _G40_DEFAULT_SANCTIONS):
+                    yield Violation(
+                        "G-40", rel, node.lineno,
+                        f"布尔真相源字段 {key} 用 .get() 取值后直接当分支条件，缺值与 False "
+                        f"不可区分、静默走另一支；请显式判 None 并抛 "
+                        f"BusinessError(ErrorCode.TRUTH_SOURCE_FIELD_MISSING)",
+                        reason="bool_truth_field_falsy_branch",
                     )
 
 
