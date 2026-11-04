@@ -51,7 +51,7 @@ def _sale_voucher(db, move_date, revenue, tax, source_id):
         "total_with_tax": revenue + tax,
         "total_without_tax": revenue,
         "tax_amount": tax,
-        "items": [{"product_id": 1, "quantity": 1, "unit_cost": "0"}],
+        "items": [{"product_id": 1, "quantity": 1, "unit_cost": "0", "track_inventory": False}],
         "account_config": {"taxpayer_type": "general"},
         "date": datetime.combine(move_date, datetime.min.time()),
         "source_model": "sale_order",

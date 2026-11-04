@@ -140,7 +140,7 @@ class TestSaleOrder:
             "tax_amount": Decimal("13.00"),
             "date": date_obj(2026, 6, 15),
             "items": [
-                {"product_id": product.id, "quantity": 0},
+                {"product_id": product.id, "quantity": 0, "track_inventory": False},
             ],
         }
         move = engine.post(ledger.id, "sale_order", source)
@@ -176,7 +176,7 @@ class TestSaleOrder:
             "total_without_tax": Decimal("50.00"),
             "tax_amount": Decimal("6.50"),
             "date": date_obj(2026, 6, 15),
-            "items": [{"product_id": product.id, "quantity": 1}],
+            "items": [{"product_id": product.id, "quantity": 1, "track_inventory": False}],
         }
         move = engine.post(ledger.id, "sale_order", source)
         db.commit()
@@ -585,6 +585,17 @@ class TestSaleCostRequiresStockMove:
         assert exc.value.code == "TRUTH_SOURCE_FIELD_MISSING"
         assert db.query(AccountMove).filter(
             AccountMove.ledger_id == ledger.id).count() == 0, "缺成本不得留下凭证"
+
+    def test_missing_flag_rejected_instead_of_silent_zero_cost(self, db, ledger, accounts):
+        """缺 track_inventory 键不等于 False：缺值走 falsy 分支就是静默无 COGS（G-40）"""
+        product = _make_products(db, 1, "T-197-C")[0]
+        source = _sale_source([product.id], unit_cost=Decimal("0"))
+        del source["items"][0]["track_inventory"]
+
+        with pytest.raises(BusinessError) as exc:
+            JournalEngine(db).post(ledger.id, "sale_order", source)
+        assert exc.value.code == "TRUTH_SOURCE_FIELD_MISSING"
+        assert "追踪库存标记" in exc.value.message
 
     def test_non_tracking_product_keeps_zero_cost(self, db, ledger, accounts):
         """非追踪商品（人力/服务）本就没有流水，成本 0 的既有行为不变"""

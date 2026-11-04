@@ -58,7 +58,7 @@ def _sale_journal(db, revenue, tax, move_date, source_id):
         "total_with_tax": revenue + tax,
         "total_without_tax": revenue,
         "tax_amount": tax,
-        "items": [{"product_id": 1, "quantity": 1, "unit_cost": 0}],
+        "items": [{"product_id": 1, "quantity": 1, "unit_cost": 0, "track_inventory": False}],
         "account_config": {"taxpayer_type": "small_scale"},
         "date": move_date,
         "source_model": "sale_order",
