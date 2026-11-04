@@ -5,6 +5,7 @@ from sqlalchemy.orm import Session
 
 import models, schemas
 from ..base import log_op
+from services.asset_category import ensure_fixed_asset_category_change
 from utils import get_or_404
 from lineage import writes
 from operation_result import EntityType
@@ -53,6 +54,9 @@ def update_fixed_asset(db: Session, account_id: int, asset_id: int, data: schema
     if not asset:
         return None
     changes = data.model_dump(exclude_unset=True)
+    if "category" in changes:
+        ensure_fixed_asset_category_change(stored_category=asset.category,
+                                           incoming_category=changes["category"])
     for key, value in changes.items():
         if key == "start_date" and value:
             value = datetime.strptime(value, "%Y-%m-%d").date()
