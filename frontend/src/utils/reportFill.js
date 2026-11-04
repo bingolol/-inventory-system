@@ -245,6 +245,49 @@ export function sourceRefLabel(sourceType, enums) {
   return enums?.labels?.source_ref_types?.[sourceType] || '来源'
 }
 
+// 单据级来源显示（#237）：优先后端回查到的可读单号，其次来源自带的可读名称，
+// 两者都没有就落显式缺口——绝不显示数据库主键。
+export const SOURCE_REF_GAP_TEXT = '无可读单号（需回查原表）'
+
+export function sourceRefDisplay(ref) {
+  const readable = String(ref?.display_ref || '').trim()
+  if (readable) return { text: readable, gap: false }
+  const note = String(ref?.note || '').replace(/[\r\n]+/g, ' ').trim()
+  if (note) return { text: note, gap: false }
+  return { text: SOURCE_REF_GAP_TEXT, gap: true }
+}
+
+// 发票清单只呈现这五项决定性的票面事实；列名与取值在这里定一次，页面不再增删列。
+export const INVOICE_TRACE_COLUMNS = [
+  { key: 'counterparty_name', label: '抬头（开给谁）' },
+  { key: 'item_note', label: '发票内容' },
+  { key: 'amount', label: '金额' },
+  { key: 'invoice_type_label', label: '专票/普票' },
+  { key: 'issue_date', label: '开票日期' },
+]
+
+export function invoiceTraceRows(trace, enums = null) {
+  const rows = []
+  const seen = new Set()
+  for (const component of trace?.components || []) {
+    for (const source of component.sources || []) {
+      if (source.source_type !== 'invoice') continue
+      const id = String(source.source_id ?? '')
+      if (id && seen.has(id)) continue
+      if (id) seen.add(id)
+      rows.push({
+        counterparty_name: source.counterparty_name || '抬头待补',
+        item_note: source.note || source.first_item_name || '内容待补',
+        // 金额直接取后端票面字段，前端不做任何加总
+        amount: source.amount ?? null,
+        invoice_type_label: enums?.labels?.invoice_type?.[source.invoice_type] || '票种待补',
+        issue_date: source.issue_date || source.period || '日期待补',
+      })
+    }
+  }
+  return rows
+}
+
 export function traceSourceSummary(trace, enums = null) {
   if (trace?.source_summary) return trace.source_summary
   const links = trace?.source_links || []

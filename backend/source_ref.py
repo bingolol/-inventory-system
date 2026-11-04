@@ -23,6 +23,14 @@ from operation_result import EntityType
 # 来源标识不可回查时的显式缺口码：值只在这里定义一次，缺口按此码归集。
 SOURCE_GAP_CODE = "unresolvable_source"
 
+# 来源在界面上「这张单是哪张」的可读标识字段（#237）：按来源类型取，界面不显示数据库主键。
+# 没有编号列的类型（费用、付款、收款、现金流水、期初）不在这里，取不到可读标识即落显式缺口。
+SOURCE_DISPLAY_FIELDS = {
+    EntityType.INVOICE.value: 'invoice_no',
+    EntityType.PERSONAL_ADVANCE.value: 'advance_no',
+    EntityType.BANK_ENTRY.value: 'reference_no',
+}
+
 
 @dataclass(frozen=True)
 class SourceRef:
