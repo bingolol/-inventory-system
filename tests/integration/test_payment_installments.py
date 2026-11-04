@@ -327,6 +327,7 @@ def test_quick_private_advance_purchase_is_paid_and_blocks_new_payment(client, d
 
 
 def test_purchase_payment_status_cannot_be_set_manually(client, db):
+    bank_id = _seed_bank(client)
     order_id = _create_company_purchase(client, "100.00")
     response = client.put(f"/api/purchases/{order_id}",
                           json={"payment_status": "paid"}, headers=H)
@@ -334,8 +335,7 @@ def test_purchase_payment_status_cannot_be_set_manually(client, db):
     assert "累计付款" in response.text, response.text
     assert _purchase(client, order_id)["payment_status"] == "unpaid"
 
-    assert _pay_purchase(client, order_id, "100.00",
-                         bank_id=_seed_bank(client)).status_code == 200
+    assert _pay_purchase(client, order_id, "100.00", bank_id=bank_id).status_code == 200
     response = client.put(f"/api/purchases/{order_id}",
                           json={"payment_status": "unpaid"}, headers=H)
     assert response.status_code == 422, response.text
