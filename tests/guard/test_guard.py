@@ -697,7 +697,7 @@ SAMPLES: dict[str, tuple[list[tuple[str, str]], list[tuple[str, str]]]] = {
     ),
     "G-43": (
         [
-            # 前端另写一份「来源类型 → 中文标签」映射（#237 的主形态）
+            # 前端另写一份「来源类型 → 中文标签」映射（本判据的主形态）
             ("frontend/src/utils/demo.js",
              "const labels = {\n  account_move: '凭证', report_version: '报表版本',\n}\n"),
             # 「旧别名 → 新取值」改名表同样抄本：界面按它发出的取值后端不认，直接 422

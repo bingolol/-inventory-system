@@ -2523,7 +2523,7 @@ def _detect_g33_js(rel: str, source: str):
             )
 
 
-# ---------- 前端抄来源类型标签映射（G-43，#237）----------
+# ---------- 前端抄来源类型标签映射（G-43，#234 主线D 追加项）----------
 # 「这一条记录/这一行数字来自哪张单」的种类取值只有两族：单据族
 # （backend/operation_result.py 的 EntityType）与报表族（backend/enums.py 的
 # ReportSourceKind）。标签也只有一个去处：随 /api/enums 下发。界面再写一份
@@ -2603,7 +2603,7 @@ def _source_ref_key_text(node: ast.AST) -> str | None:
 
 
 def _detect_g43_js(rel: str, source: str):
-    """前端禁止再写一份「来源类型 → 中文标签」或「旧别名 → 新取值」映射（#237）。"""
+    """前端禁止再写一份「来源类型 → 中文标签」或「旧别名 → 新取值」映射（#234 追加项）。"""
     label_keys = _source_ref_label_keys()
     family_values = _source_ref_type_values()
     for lineno, line in enumerate(source.splitlines(), start=1):
@@ -2732,7 +2732,7 @@ RULE_META_ENTRIES: tuple[RuleMeta, ...] = (
         "G-43",
         "前端抄来源类型映射：对象字面量里以来源类型成员（单据族 EntityType ∪ 报表族 "
         "ReportSourceKind）为键，配中文标签或另一个族成员取值，即第二份标签/改名真相源；"
-        "取值与中文名只随 /api/enums 的 source_ref_types 下发。单值出现不判（#237）",
+        "取值与中文名只随 /api/enums 的 source_ref_types 下发。单值出现不判（#234 追加项，标签表收敛本体见 #212）",
         "error",
     ),
 )
