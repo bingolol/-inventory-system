@@ -79,7 +79,7 @@ for period, rev, ov, iv, cogs, exp in DATA:
     post_journal(db, aid, "sale_order", {
         "partner_id":1,"partner_type":"customer",
         "total_with_tax":Decimal(str(rev+ov)),"total_without_tax":Decimal(str(rev)),
-        "tax_amount":Decimal(str(ov)),"items":[{"product_id":1,"quantity":1,"unit_cost":0}],
+        "tax_amount":Decimal(str(ov)),"items":[{"product_id":1,"quantity":1,"unit_cost":0,"track_inventory":False}],
         "date":mid,"source_model":"s","source_id":int(f"1{period.replace('-','')}")
     })
     # 采购: dr 进项+库存, cr 应付
