@@ -167,8 +167,8 @@ def update_sale(sale_id: int, data: schemas.SaleOrderUpdate, account_id: int = D
         entity_id=order.id,
         summary=f"销售单 {order.order_no} 更新成功",
         ai_hint="销售单已更新。",
-        data=_build_sale_out(order, invoiced=linkage_has_invoice(db, account_id, EntityType.SALE_ORDER.value, order.id)).model_dump()
-    )
+        data=_build_sale_out(order, invoiced=linkage_has_invoice(db, account_id, EntityType.SALE_ORDER.value, order.id)).model_dump(),
+    changes={}, success=True)
     return result.to_dict()
 
 
@@ -206,7 +206,7 @@ def cancel_sale(
         summary=f"销售单 {order.order_no} 已取消（冲红凭证+回退库存）",
         ai_hint="销售单已取消，关联凭证和库存已冲红/回退，记录保留以备审计。",
         data=_build_sale_out(order, invoiced=linkage_has_invoice(db, account_id, EntityType.SALE_ORDER.value, order.id)).model_dump(),
-    )
+    changes={}, success=True)
     return result.to_dict()
 
 
@@ -241,7 +241,7 @@ def confirm_suspended_sale(
         summary=f"销售单 {order.order_no} 挂起到期确认完成",
         ai_hint="挂起单据已按原业务日期入账；库存与销售凭证已补记。",
         data=_build_sale_out(order, invoiced=linkage_has_invoice(db, account_id, EntityType.SALE_ORDER.value, order.id)).model_dump(),
-    )
+    changes={}, success=True)
     return result.to_dict()
 
 
@@ -298,7 +298,7 @@ def return_sale(
             f"{pending_hint}。"
         ),
         data=data,
-    )
+    changes={}, success=True)
     return result.to_dict()
 
 
@@ -316,6 +316,6 @@ def delete_sale(sale_id: int, account_id: int = Depends(get_account_id), operato
         entity_id=sale_id,
         summary=f"销售单 {order.order_no} 删除成功",
         ai_hint="销售单已删除。",
-        data={"sale_id": sale_id, "order_no": order.order_no}
-    )
+        data={"sale_id": sale_id, "order_no": order.order_no},
+    changes={}, success=True)
     return result.to_dict()

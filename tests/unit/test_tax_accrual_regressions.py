@@ -25,7 +25,7 @@ from enums import InvoiceDirection, InvoiceType, OrderType, PaymentStatus, Order
 def small_scale_account(db):
     """小规模纳税人账本"""
     a = Account(id=1, name="小规模测试", type="company", code="ss-test",
-                taxpayer_type_l3="small_scale")
+                taxpayer_type_l3="small_scale", urban_tax_rate_tier_l3='city')
     db.add(a)
     db.flush()
     ensure_identity_baseline(db, a)
@@ -182,6 +182,10 @@ class TestFix4SmallScaleExemption:
             tax_rate_l1=Decimal("0.01"), amount_without_tax_l1=Decimal("1500"),
             tax_amount_l1=Decimal("15"), amount_with_tax_l1=Decimal("1515"),
             issue_date_l1=date(2026, 6, 10), counterparty_name="客户A",
+        certification_status_l3='n_a',
+        change_type_l1='normal',
+        is_red_invoice=False,
+        review_status_l1='not_required',
         )
         special_inv = Invoice(
             account_id=1, invoice_no="INV-SPC-001",
@@ -189,6 +193,10 @@ class TestFix4SmallScaleExemption:
             tax_rate_l1=Decimal("0.01"), amount_without_tax_l1=Decimal("500"),
             tax_amount_l1=Decimal("5"), amount_with_tax_l1=Decimal("505"),
             issue_date_l1=date(2026, 6, 15), counterparty_name="客户B",
+        certification_status_l3='n_a',
+        change_type_l1='normal',
+        is_red_invoice=False,
+        review_status_l1='not_required',
         )
         db.add(ordinary_inv)
         db.add(special_inv)

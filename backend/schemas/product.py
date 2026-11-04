@@ -8,22 +8,21 @@ class ProductBase(BaseModel):
     name: str = Field(..., max_length=100)
     sku: Optional[str] = Field(default=None, max_length=50)
     category: str = ""
-    unit: str = "个"
-    purchase_price: Decimal = Field(default=Decimal('0'), max_digits=12, decimal_places=2)
-    sale_price: Decimal = Field(default=Decimal('0'), max_digits=12, decimal_places=2)
-    min_stock: int = 0
-    track_inventory: bool = True
+    unit: str
+    purchase_price: Decimal = Field(max_digits=12, decimal_places=2)
+    sale_price: Decimal = Field(max_digits=12, decimal_places=2)
+    min_stock: int
+    track_inventory: bool
     description: str = ""
 
 
 class ProductCreate(ProductBase):
-    initial_stock: int = 0
+    initial_stock: int
     # BR-21：期初库存业务日期，initial_stock>0 时必填；禁止系统按当前时间兜底。
     initial_stock_date: Optional[str] = Field(
         default=None,
         pattern=r"^\d{4}-\d{2}-\d{2}$",
-        description="期初库存业务日期 YYYY-MM-DD（initial_stock>0 时必填）",
-    )
+        description="期初库存业务日期 YYYY-MM-DD（initial_stock>0 时必填）")
 
 
 class ProductUpdate(BaseModel):

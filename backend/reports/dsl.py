@@ -56,29 +56,29 @@ class Part:
     """COMPOSITE 的一个组成部分"""
     codes: List[str]
     side: str       # "debit" | "credit"
-    sign: int = 1   # +1 或 -1
+    sign: int   # +1 或 -1
     prefix_match: bool = False  # True=前缀匹配(含子科目,如 6001 匹配 600101/600102...)
                                  # False=精确匹配科目编码
 
 
-@dataclass
+@dataclass(kw_only=True)
 class Source:
     """字段的取数来源"""
     formula: Formula
-    codes: List[str] = field(default_factory=list)
-    parts: List[Part] = field(default_factory=list)
-    deps: List[str] = field(default_factory=list)
-    bucket: Bucket = Bucket.PNL_EXCLUDED
-    subaccount_codes: List[str] = field(default_factory=list)
+    codes: List[str]
+    parts: List[Part]
+    deps: List[str]
+    bucket: Bucket
+    subaccount_codes: List[str]
     resolver: Optional[Callable] = None
     opening_key: str = ""
     key: str = ""                        # OPENING 用
-    source_models: List[str] = field(default_factory=list)
+    source_models: List[str]
     abs: bool = False                    # NegativePart 用
     primary: Optional["Source"] = None   # DualSource 用
     secondary: Optional["Source"] = None # DualSource 用
-    ref: List[str] = field(default_factory=list)  # SUM_FIELDS deps 别名
-    signs: Dict[str, int] = field(default_factory=dict)  # SUM_FIELDS 带符号
+    ref: List[str]  # SUM_FIELDS deps 别名
+    signs: Dict[str, int]  # SUM_FIELDS 带符号
 
 
 @dataclass
@@ -87,19 +87,19 @@ class Field:
     key: str
     label: str
     source: Source
+    visible: bool
     transform: Optional[Source] = None   # PositivePart / NegativePart / etc.
     section: str = ""
-    visible: bool = True
 
 
-@dataclass
+@dataclass(kw_only=True)
 class Check:
     """跨字段公式校验"""
     left: List[str]
     op: str            # "==" | "!="
     right: List[str]
     desc: str = ""
-    tolerance: Decimal = MONEY_TOLERANCE
+    tolerance: Decimal
 
 
 # ═══════════════════════════════════════════════════════════════
@@ -108,22 +108,22 @@ class Check:
 
 def LEDGER_BALANCE(codes: List[str], bucket: Bucket = Bucket.PNL_EXCLUDED) -> Source:
     """资产余额 = 累计(借-贷)"""
-    return Source(formula=Formula.CUM_BALANCE, codes=list(codes), bucket=bucket)
+    return Source(formula=Formula.CUM_BALANCE, codes=list(codes), bucket=bucket, deps=[], parts=[], ref=[], signs={}, source_models=[], subaccount_codes=[])
 
 
 def LEDGER_CREDIT(codes: List[str], bucket: Bucket = Bucket.PNL_EXCLUDED) -> Source:
     """负债/权益/收入余额 = 累计(贷-借)"""
-    return Source(formula=Formula.CUM_CREDIT, codes=list(codes), bucket=bucket)
+    return Source(formula=Formula.CUM_CREDIT, codes=list(codes), bucket=bucket, deps=[], parts=[], ref=[], signs={}, source_models=[], subaccount_codes=[])
 
 
 def LEDGER_PERIOD(codes: List[str], bucket: Bucket = Bucket.PNL_EXCLUDED) -> Source:
     """期间净额（借-贷）"""
-    return Source(formula=Formula.PERIOD_NET, codes=list(codes), bucket=bucket)
+    return Source(formula=Formula.PERIOD_NET, codes=list(codes), bucket=bucket, deps=[], parts=[], ref=[], signs={}, source_models=[], subaccount_codes=[])
 
 
 def LEDGER_COMPOSITE(parts: List[Part], bucket: Bucket = Bucket.PNL_EXCLUDED) -> Source:
     """多科目多方向自由组合"""
-    return Source(formula=Formula.COMPOSITE, parts=list(parts), bucket=bucket)
+    return Source(formula=Formula.COMPOSITE, parts=list(parts), bucket=bucket, codes=[], deps=[], ref=[], signs={}, source_models=[], subaccount_codes=[])
 
 
 def SUM_FIELDS(deps: List) -> Source:
@@ -143,49 +143,49 @@ def SUM_FIELDS(deps: List) -> Source:
         else:
             normalized.append(d)
             signs[d] = 1
-    s = Source(formula=Formula.SUM_FIELDS, deps=normalized)
+    s = Source(formula=Formula.SUM_FIELDS, deps=normalized, bucket=Bucket.PNL_EXCLUDED, codes=[], parts=[], ref=[], signs={}, source_models=[], subaccount_codes=[])
     s.signs = signs
     return s
 
 
 def INVOICE_TAX_NET() -> Source:
     """发票表：销项税额 - 进项税额（已认证专票）"""
-    return Source(formula=Formula.INVOICE_TAX_NET)
+    return Source(formula=Formula.INVOICE_TAX_NET, bucket=Bucket.PNL_EXCLUDED, codes=[], deps=[], parts=[], ref=[], signs={}, source_models=[], subaccount_codes=[])
 
 
 def STOCK_MOVES() -> Source:
     """库存流水聚合"""
-    return Source(formula=Formula.STOCK_MOVES)
+    return Source(formula=Formula.STOCK_MOVES, bucket=Bucket.PNL_EXCLUDED, codes=[], deps=[], parts=[], ref=[], signs={}, source_models=[], subaccount_codes=[])
 
 
 def BANK_TXNS() -> Source:
     """银行流水期末余额"""
-    return Source(formula=Formula.BANK_TXNS)
+    return Source(formula=Formula.BANK_TXNS, bucket=Bucket.PNL_EXCLUDED, codes=[], deps=[], parts=[], ref=[], signs={}, source_models=[], subaccount_codes=[])
 
 
 def CASH_TXNS() -> Source:
     """现金流水期末余额"""
-    return Source(formula=Formula.CASH_TXNS)
+    return Source(formula=Formula.CASH_TXNS, bucket=Bucket.PNL_EXCLUDED, codes=[], deps=[], parts=[], ref=[], signs={}, source_models=[], subaccount_codes=[])
 
 
 def OPENING(key: str) -> Source:
     """期初余额字段"""
-    return Source(formula=Formula.OPENING, key=key)
+    return Source(formula=Formula.OPENING, key=key, bucket=Bucket.PNL_EXCLUDED, codes=[], deps=[], parts=[], ref=[], signs={}, source_models=[], subaccount_codes=[])
 
 
 def ESCAPE_HATCH(resolver: Callable) -> Source:
     """逃生口：resolver(snapshot) -> (value, [ids])"""
-    return Source(formula=Formula.ESCAPE_HATCH, resolver=resolver)
+    return Source(formula=Formula.ESCAPE_HATCH, resolver=resolver, bucket=Bucket.PNL_EXCLUDED, codes=[], deps=[], parts=[], ref=[], signs={}, source_models=[], subaccount_codes=[])
 
 
 def SUM_CLASSIFIED(codes: List[str]) -> Source:
     """现金流分类聚合：从 engine._classified_cache 按 cf_code 取数求和"""
-    return Source(formula=Formula.CLASSIFIED_SUM, codes=list(codes))
+    return Source(formula=Formula.CLASSIFIED_SUM, codes=list(codes), bucket=Bucket.PNL_EXCLUDED, deps=[], parts=[], ref=[], signs={}, source_models=[], subaccount_codes=[])
 
 
 def DualSource(primary: Source, secondary: Source) -> Source:
     """双口径：primary 默认，secondary 对账用"""
-    return Source(formula=Formula.DUAL_SOURCE, primary=primary, secondary=secondary)
+    return Source(formula=Formula.DUAL_SOURCE, primary=primary, secondary=secondary, bucket=Bucket.PNL_EXCLUDED, codes=[], deps=[], parts=[], ref=[], signs={}, source_models=[], subaccount_codes=[])
 
 
 # ═══════════════════════════════════════════════════════════════
@@ -194,24 +194,24 @@ def DualSource(primary: Source, secondary: Source) -> Source:
 
 def PositivePart() -> Source:
     """max(value, 0)"""
-    return Source(formula=Formula.POSITIVE_PART)
+    return Source(formula=Formula.POSITIVE_PART, bucket=Bucket.PNL_EXCLUDED, codes=[], deps=[], parts=[], ref=[], signs={}, source_models=[], subaccount_codes=[])
 
 
 def NegativePart(*, abs: bool = False) -> Source:
     """max(-value, 0)，abs=True 返回绝对值"""
-    return Source(formula=Formula.NEGATIVE_PART, abs=abs)
+    return Source(formula=Formula.NEGATIVE_PART, abs=abs, bucket=Bucket.PNL_EXCLUDED, codes=[], deps=[], parts=[], ref=[], signs={}, source_models=[], subaccount_codes=[])
 
 
 def OpeningFallback(opening_key: str) -> Source:
     """值=0 时兜底到期初"""
-    return Source(formula=Formula.OPENING_FALLBACK, opening_key=opening_key)
+    return Source(formula=Formula.OPENING_FALLBACK, opening_key=opening_key, bucket=Bucket.PNL_EXCLUDED, codes=[], deps=[], parts=[], ref=[], signs={}, source_models=[], subaccount_codes=[])
 
 
 def SubaccountFallback(sub_codes: List[str]) -> Source:
     """主科目=0 时回退子科目合计"""
-    return Source(formula=Formula.SUBACCOUNT_FALLBACK, subaccount_codes=list(sub_codes))
+    return Source(formula=Formula.SUBACCOUNT_FALLBACK, subaccount_codes=list(sub_codes), bucket=Bucket.PNL_EXCLUDED, codes=[], deps=[], parts=[], ref=[], signs={}, source_models=[])
 
 
 def Negate() -> Source:
     """取反：value = -value"""
-    return Source(formula=Formula.NEGATE)
+    return Source(formula=Formula.NEGATE, bucket=Bucket.PNL_EXCLUDED, codes=[], deps=[], parts=[], ref=[], signs={}, source_models=[], subaccount_codes=[])

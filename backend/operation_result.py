@@ -95,9 +95,9 @@ class OperationResult:
     entity_id: int
     summary: str
     ai_hint: str
-    data: Dict[str, Any] = field(default_factory=dict)
-    changes: Dict[str, Any] = field(default_factory=dict)
-    success: bool = True
+    data: Dict[str, Any]
+    changes: Dict[str, Any]
+    success: bool
 
     def to_dict(self) -> Dict[str, Any]:
         """序列化为 JSON 响应体，处理 Decimal 类型"""

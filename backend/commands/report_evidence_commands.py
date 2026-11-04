@@ -26,12 +26,12 @@ def flush_evidence(db: Session) -> None:
         raise BusinessError(code=ErrorCode.REPORT_EVIDENCE_CONFLICT) from error
 
 
-@dataclass
+@dataclass(kw_only=True)
 class AttachReportEvidence(Command):
     version_id: int = 0
     kind: str = ''
     filename: str = ''
-    content: bytes = b''
+    content: bytes
 
 
 @register(AttachReportEvidence)
@@ -201,10 +201,10 @@ class RecordReportArchiveHandler(CommandHandler):
         return evidence_detail(db, row)
 
 
-@dataclass
+@dataclass(kw_only=True)
 class ExportSavedReport(Command):
     version_id: int = 0
-    template_content: bytes = b''
+    template_content: bytes
     template_filename: str = ''
     expected_fingerprint: str = ''
 

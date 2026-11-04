@@ -45,8 +45,8 @@ class Capability:
     method: str
     path: str                      # 可含 {id} 占位符，匹配时按段比对
     desc: str
-    canonical: bool = True         # 是否为该能力的规范入口（False 表示仅记录，不放行）
-    replaces: list[str] = field(default_factory=list)  # 该接口取代的旧/变体端点
+    canonical: bool         # 是否为该能力的规范入口（False 表示仅记录，不放行）
+    replaces: list[str]  # 该接口取代的旧/变体端点
     params_hint: str = ""          # 入参提示（字段说明）
 
 
@@ -67,117 +67,116 @@ def _compile(path: str) -> re.Pattern:
 # 新能力优先作为现有规范端点的可选字段（如 fixed_asset 嵌套对象），而非新增并行端点。
 AI_CAPABILITIES: list[Capability] = [
     # ── 商品 / 合作伙伴 ──
-    Capability("POST",   "/api/products",            "创建商品", params_hint="name,sku,unit,purchase_price,sale_price"),
-    Capability("PUT",    "/api/products/{id}",       "更新商品", params_hint="可部分更新"),
-    Capability("POST",   "/api/suppliers",           "创建供应商"),
-    Capability("POST",   "/api/customers",           "创建客户"),
-    Capability("PUT",    "/api/suppliers/{id}",      "更新供应商"),
-    Capability("PUT",    "/api/customers/{id}",      "更新客户"),
+    Capability("POST",   "/api/products",            "创建商品", params_hint="name,sku,unit,purchase_price,sale_price", canonical=True, replaces=[]),
+    Capability("PUT",    "/api/products/{id}",       "更新商品", params_hint="可部分更新", canonical=True, replaces=[]),
+    Capability("POST",   "/api/suppliers",           "创建供应商", canonical=True, replaces=[]),
+    Capability("POST",   "/api/customers",           "创建客户", canonical=True, replaces=[]),
+    Capability("PUT",    "/api/suppliers/{id}",      "更新供应商", canonical=True, replaces=[]),
+    Capability("PUT",    "/api/customers/{id}",      "更新客户", canonical=True, replaces=[]),
     # ── 资料收件：上传只生成草稿，不自动记账 ──
-    Capability("POST",   "/api/intakes/upload",      "上传发票原件并创建收件草稿", params_hint="multipart/form-data: file"),
-    Capability("PATCH",  "/api/intakes/{id}",        "补全收件票面草稿或关联已有发票，不自动记账"),
+    Capability("POST",   "/api/intakes/upload",      "上传发票原件并创建收件草稿", params_hint="multipart/form-data: file", canonical=True, replaces=[]),
+    Capability("PATCH",  "/api/intakes/{id}",        "补全收件票面草稿或关联已有发票，不自动记账", canonical=True, replaces=[]),
     # ── 采购 / 销售 ──
-    Capability("POST",   "/api/purchases",           "创建采购单（自动入库）", params_hint="supplier_id,items[]"),
-    Capability("PUT",    "/api/purchases/{id}",      "更新采购单（含付款状态）"),
-    Capability("POST",   "/api/purchases/{id}/cancel", "取消采购单（冲红凭证+回退库存，保留审计轨迹）"),
-    Capability("POST",   "/api/purchases/{id}/return", "采购退货（部分冲红+库存退回，支持多次部分退货）", params_hint="return_date,reason,items[{product_id,quantity}]"),
-    Capability("POST",   "/api/sales",               "创建销售单（自动扣库存）", params_hint="customer_id,items[],deduct_inventory"),
-    Capability("PUT",    "/api/sales/{id}",          "更新销售单（含付款状态）"),
-    Capability("POST",   "/api/sales/{id}/cancel",   "取消销售单（冲红凭证+回退库存，保留审计轨迹）"),
-    Capability("POST",   "/api/sales/{id}/return",   "销售退货（部分冲红+库存回补，支持多次部分退货）", params_hint="return_date,reason,items[{product_id,quantity}]"),
+    Capability("POST",   "/api/purchases",           "创建采购单（自动入库）", params_hint="supplier_id,items[]", canonical=True, replaces=[]),
+    Capability("PUT",    "/api/purchases/{id}",      "更新采购单（含付款状态）", canonical=True, replaces=[]),
+    Capability("POST",   "/api/purchases/{id}/cancel", "取消采购单（冲红凭证+回退库存，保留审计轨迹）", canonical=True, replaces=[]),
+    Capability("POST",   "/api/purchases/{id}/return", "采购退货（部分冲红+库存退回，支持多次部分退货）", params_hint="return_date,reason,items[{product_id,quantity}]", canonical=True, replaces=[]),
+    Capability("POST",   "/api/sales",               "创建销售单（自动扣库存）", params_hint="customer_id,items[],deduct_inventory", canonical=True, replaces=[]),
+    Capability("PUT",    "/api/sales/{id}",          "更新销售单（含付款状态）", canonical=True, replaces=[]),
+    Capability("POST",   "/api/sales/{id}/cancel",   "取消销售单（冲红凭证+回退库存，保留审计轨迹）", canonical=True, replaces=[]),
+    Capability("POST",   "/api/sales/{id}/return",   "销售退货（部分冲红+库存回补，支持多次部分退货）", params_hint="return_date,reason,items[{product_id,quantity}]", canonical=True, replaces=[]),
     # ── 发票（创建对 AI 只走 /quick，变体已合并）──
     Capability(
         "POST", "/api/invoices/quick", "AI 快捷录发票（规范入口，支持 fixed_asset 嵌套对象）",
         replaces=["POST /api/invoices", "POST /api/invoices/with-fixed-asset"],
-        params_hint="invoice_no,direction,invoice_type,amount_with_tax,tax_rate,counterparty_name,seller_name,buyer_name,issue_date,items[]; 可选 fixed_asset{},sale_order_action,purchase_order_action,purpose(materials/resale，采购用途，维修材料传 materials),related_order_id; 进项采购 personal_advance 时必填 business_date(实际采购日期),advancer_name(实际垫付人),advance_date(垫付日期)，系统自动生成垫付明细且不扣公司银行，日期不明时先问用户",
-    ),
-    Capability("PUT",    "/api/invoices/{id}",       "更新发票（字段级 patch）"),
-    Capability("POST",   "/api/invoices/{id}/certify", "认证进项专票"),
+        params_hint="invoice_no,direction,invoice_type,amount_with_tax,tax_rate,counterparty_name,seller_name,buyer_name,issue_date,items[]; 可选 fixed_asset{},sale_order_action,purchase_order_action,purpose(materials/resale，采购用途，维修材料传 materials),related_order_id; 进项采购 personal_advance 时必填 business_date(实际采购日期),advancer_name(实际垫付人),advance_date(垫付日期)，系统自动生成垫付明细且不扣公司银行，日期不明时先问用户", canonical=True),
+    Capability("PUT",    "/api/invoices/{id}",       "更新发票（字段级 patch）", canonical=True, replaces=[]),
+    Capability("POST",   "/api/invoices/{id}/certify", "认证进项专票", canonical=True, replaces=[]),
     # ── 库存 ──
-    Capability("PUT",    "/api/inventory/{product_id}", "调整库存（默认挂 1901 待处理财产损溢，approve=true 可同步转销）", params_hint="quantity,adjust_date,reason,unit_cost,approved"),
-    Capability("POST",   "/api/inventory/{product_id}/approve", "库存盘盈盘亏审批转销（1901 → 损益/应收）", params_hint="adj_id,disposition(management|compensation|abnormal|gain),approve_date,gain_account_code?"),
+    Capability("PUT",    "/api/inventory/{product_id}", "调整库存（默认挂 1901 待处理财产损溢，approve=true 可同步转销）", params_hint="quantity,adjust_date,reason,unit_cost,approved", canonical=True, replaces=[]),
+    Capability("POST",   "/api/inventory/{product_id}/approve", "库存盘盈盘亏审批转销（1901 → 损益/应收）", params_hint="adj_id,disposition(management|compensation|abnormal|gain),approve_date,gain_account_code?", canonical=True, replaces=[]),
     # ── 费用 / 财务 ──
-    Capability("POST",   "/api/expenses",            "创建费用"),
-    Capability("PUT",    "/api/expenses/{id}",       "更新费用"),
+    Capability("POST",   "/api/expenses",            "创建费用", canonical=True, replaces=[]),
+    Capability("PUT",    "/api/expenses/{id}",       "更新费用", canonical=True, replaces=[]),
     # ── 其他应付款/个人垫付 ──
-    Capability("POST",   "/api/personal-advances",   "创建个人垫付（其他应付款 2241）；payment_id 用于给既有付款补建明细，不重复过账", params_hint="advancer_name,amount,advance_date,debit_account_code,default=6601; 补建旧付款时 payment_id+advancer_name+amount+advance_date"),
-    Capability("POST", "/api/historical-tax-evidence", "登记历史税务证据（仅存事实，不申报或过账）"),
-    Capability("POST",   "/api/personal-advances/{id}/repay", "偿还个人垫付（支持部分偿还，自动扣银行/现金）", params_hint="amount,repayment_date,bank_account_id?"),
-    Capability("POST",   "/api/personal-advances/{id}/reverse", "红冲垫付单（须先红冲所有偿还记录）"),
-    Capability("POST",   "/api/personal-advances/{id}/repayments/{repayment_id}/reverse", "红冲单笔偿还记录"),
+    Capability("POST",   "/api/personal-advances",   "创建个人垫付（其他应付款 2241）；payment_id 用于给既有付款补建明细，不重复过账", params_hint="advancer_name,amount,advance_date,debit_account_code,default=6601; 补建旧付款时 payment_id+advancer_name+amount+advance_date", canonical=True, replaces=[]),
+    Capability("POST", "/api/historical-tax-evidence", "登记历史税务证据（仅存事实，不申报或过账）", canonical=True, replaces=[]),
+    Capability("POST",   "/api/personal-advances/{id}/repay", "偿还个人垫付（支持部分偿还，自动扣银行/现金）", params_hint="amount,repayment_date,bank_account_id?", canonical=True, replaces=[]),
+    Capability("POST",   "/api/personal-advances/{id}/reverse", "红冲垫付单（须先红冲所有偿还记录）", canonical=True, replaces=[]),
+    Capability("POST",   "/api/personal-advances/{id}/repayments/{repayment_id}/reverse", "红冲单笔偿还记录", canonical=True, replaces=[]),
     # ── 项目成本归集（#165/#166/#183/#167）──
     # 条目按既有形态登记在册，但一律 canonical=False（只记录不放行）：#183 决定新端点
     # 暂不开放给 AI 写通道（tests/integration/test_project_master_data_e2e.py 钉住 403），
     # 开放与否由 bigboss 在 #167 验收通过后单独确认，确认只需把这几条的 canonical 翻成 True。
     Capability("POST",   "/api/projects", "创建项目主档（同账套重名明确拒绝，不自动改名）",
-               canonical=False, params_hint="name,status(active/closed，缺省 active)"),
+               canonical=False, params_hint="name,status(active/closed，缺省 active)", replaces=[]),
     Capability("POST",   "/api/projects/issues", "项目领用出库：存货 → 4001 生产成本，金额取移动加权实际成本",
-               canonical=False, params_hint="project_id,product_id,quantity,issue_date,idempotency_key?,notes?"),
+               canonical=False, params_hint="project_id,product_id,quantity,issue_date,idempotency_key?,notes?", replaces=[]),
     Capability("POST",   "/api/projects/cost-entries",
                "外包/人工归集行（借 4001）：自带付款通道过账，或引用已过账未冲红、借方为 4001 的个人垫付单沿用其凭证（不重复过账）",
                canonical=False,
                params_hint="project_id,entry_type(outsource_services/labor),amount(引用垫付单时可省略，取垫付单金额),"
                            "entry_date,channel(payable/cash/bank/payroll，引用垫付单时不填),personal_advance_id?,"
                            "withholding_tax_amount?(引用垫付单必须为 0),bank_account_id?(bank),partner_id+partner_type?,"
-                           "labor 必填 labor_engagement(一次性劳务/长期雇佣)+labor_evidence_source+labor_evidence_detail,idempotency_key?"),
+                           "labor 必填 labor_engagement(一次性劳务/长期雇佣)+labor_evidence_source+labor_evidence_detail,idempotency_key?", replaces=[]),
     Capability("POST",   "/api/projects/transfers", "项目完工结转（借 6401 主营业务成本/贷 4001 生产成本），整项目或按归集行勾选",
-               canonical=False, params_hint="project_id,transfer_date,entry_ids?(缺省结转全部未结转行，空列表拒绝),expected_amount?(提供则写库前逐分勾稽)"),
+               canonical=False, params_hint="project_id,transfer_date,entry_ids?(缺省结转全部未结转行，空列表拒绝),expected_amount?(提供则写库前逐分勾稽)", replaces=[]),
     Capability("POST",   "/api/projects/transfers/reverse", "红冲一次结转批次：归集行重新未结转，原凭证与明细保留",
-               canonical=False, params_hint="transfer_id,reversal_date?,notes?"),
-    Capability("POST",   "/api/opening-balances",    "创建期初余额"),
-    Capability('POST', '/api/report-versions', '保存报表版本（仅保存快照，不报送）'),
-    Capability('POST', '/api/business-todos/decision', '记录用户待办决定及已核对期限，不改变余额'),
-    Capability('POST', '/api/report-versions/{version_id}/evidence', '登记固定版本原件，不表示外部成功'),
-    Capability('POST', '/api/report-versions/evidence/review', '追加原件人工核对，保留旧记录'),
-    Capability('POST', '/api/report-versions/declaration', '记录用户报送声明，不替代回执'),
-    Capability('POST', '/api/report-versions/{version_id}/export/preview', '预检固定版本模板'),
-    Capability('POST', '/api/report-versions/{version_id}/export', '导出回读并保存固定版本文件，不报送'),
-    Capability("POST",   "/api/cash-flows/transactions", "创建现金流水"),
-    Capability("POST",   "/api/fixed-assets",        "创建固定资产（独立入账）"),
-    Capability("PUT",    "/api/fixed-assets/{id}",   "更新固定资产"),
-    Capability("POST",   "/api/fixed-assets/{id}/depreciate", "计提单个资产折旧"),
-    Capability("POST",   "/api/fixed-assets/batch-depreciate", "批量计提折旧"),
-    Capability("POST",   "/api/fixed-assets/{id}/dispose", "处置固定资产"),
+               canonical=False, params_hint="transfer_id,reversal_date?,notes?", replaces=[]),
+    Capability("POST",   "/api/opening-balances",    "创建期初余额", canonical=True, replaces=[]),
+    Capability('POST', '/api/report-versions', '保存报表版本（仅保存快照，不报送）', canonical=True, replaces=[]),
+    Capability('POST', '/api/business-todos/decision', '记录用户待办决定及已核对期限，不改变余额', canonical=True, replaces=[]),
+    Capability('POST', '/api/report-versions/{version_id}/evidence', '登记固定版本原件，不表示外部成功', canonical=True, replaces=[]),
+    Capability('POST', '/api/report-versions/evidence/review', '追加原件人工核对，保留旧记录', canonical=True, replaces=[]),
+    Capability('POST', '/api/report-versions/declaration', '记录用户报送声明，不替代回执', canonical=True, replaces=[]),
+    Capability('POST', '/api/report-versions/{version_id}/export/preview', '预检固定版本模板', canonical=True, replaces=[]),
+    Capability('POST', '/api/report-versions/{version_id}/export', '导出回读并保存固定版本文件，不报送', canonical=True, replaces=[]),
+    Capability("POST",   "/api/cash-flows/transactions", "创建现金流水", canonical=True, replaces=[]),
+    Capability("POST",   "/api/fixed-assets",        "创建固定资产（独立入账）", canonical=True, replaces=[]),
+    Capability("PUT",    "/api/fixed-assets/{id}",   "更新固定资产", canonical=True, replaces=[]),
+    Capability("POST",   "/api/fixed-assets/{id}/depreciate", "计提单个资产折旧", canonical=True, replaces=[]),
+    Capability("POST",   "/api/fixed-assets/batch-depreciate", "批量计提折旧", canonical=True, replaces=[]),
+    Capability("POST",   "/api/fixed-assets/{id}/dispose", "处置固定资产", canonical=True, replaces=[]),
     # ── 个人流水 ──
-    Capability("POST",   "/api/personal",            "创建个人流水记录"),
-    Capability("PUT",    "/api/personal/{tx_id}",    "更新个人流水记录"),
+    Capability("POST",   "/api/personal",            "创建个人流水记录", canonical=True, replaces=[]),
+    Capability("PUT",    "/api/personal/{tx_id}",    "更新个人流水记录", canonical=True, replaces=[]),
     # ── 付款 / 收款 ──
-    Capability("POST",   "/api/payments",            "创建付款（按该费用/采购单累计剩余应付核对；已付清或超额阻断；idempotency_key 为付款唯一标识，重试只落一笔）", params_hint="payment_method=private_advance 时必须提供 advancer_name（实际垫付人），系统自动生成垫付明细且不扣公司银行；idempotency_key 可选，用于重试去重；别名输入 client_request_id_l1 接收并映射为 client:<值>；一笔付款覆盖多张费用时传 expense_allocations=[{expense_id,amount}]（合计=付款金额，逐张不超过剩余应付，主费用须在分摊内），系统按分摊逐条核销并逐张重算费用状态"),
-    Capability("POST",   "/api/receipts",            "创建收款"),
-    Capability("POST",   "/api/finance/receivable-reconciliation/apply", "执行已逐笔确认的应收核销（重复执行幂等）", params_hint="as_of,plan_hash,confirmations[]"),
-    Capability("POST",   "/api/finance/receivable-reconciliation/revert", "按核销记录ID回退应收核销", params_hint="record_ids[],reason,plan_hash?"),
-    Capability("POST",   "/api/receipts/{id}/reverse", "红冲收款"),
-    Capability("POST",   "/api/payments/{id}/reverse", "红冲付款"),
+    Capability("POST",   "/api/payments",            "创建付款（按该费用/采购单累计剩余应付核对；已付清或超额阻断；idempotency_key 为付款唯一标识，重试只落一笔）", params_hint="payment_method=private_advance 时必须提供 advancer_name（实际垫付人），系统自动生成垫付明细且不扣公司银行；idempotency_key 可选，用于重试去重；别名输入 client_request_id_l1 接收并映射为 client:<值>；一笔付款覆盖多张费用时传 expense_allocations=[{expense_id,amount}]（合计=付款金额，逐张不超过剩余应付，主费用须在分摊内），系统按分摊逐条核销并逐张重算费用状态", canonical=True, replaces=[]),
+    Capability("POST",   "/api/receipts",            "创建收款", canonical=True, replaces=[]),
+    Capability("POST",   "/api/finance/receivable-reconciliation/apply", "执行已逐笔确认的应收核销（重复执行幂等）", params_hint="as_of,plan_hash,confirmations[]", canonical=True, replaces=[]),
+    Capability("POST",   "/api/finance/receivable-reconciliation/revert", "按核销记录ID回退应收核销", params_hint="record_ids[],reason,plan_hash?", canonical=True, replaces=[]),
+    Capability("POST",   "/api/receipts/{id}/reverse", "红冲收款", canonical=True, replaces=[]),
+    Capability("POST",   "/api/payments/{id}/reverse", "红冲付款", canonical=True, replaces=[]),
     # ── 冲红（危险操作，放行后由 ConfirmMiddleware 二次确认）──
-    Capability("POST",   "/api/invoices/{id}/reverse", "发票红冲（红字发票+级联冲红凭证库存）"),
-    Capability("POST",   "/api/expenses/{id}/reverse", "费用冲红（冲红总账凭证）"),
-    Capability("POST",   "/api/cash-flows/transactions/{id}/reverse", "现金流水冲红"),
+    Capability("POST",   "/api/invoices/{id}/reverse", "发票红冲（红字发票+级联冲红凭证库存）", canonical=True, replaces=[]),
+    Capability("POST",   "/api/expenses/{id}/reverse", "费用冲红（冲红总账凭证）", canonical=True, replaces=[]),
+    Capability("POST",   "/api/cash-flows/transactions/{id}/reverse", "现金流水冲红", canonical=True, replaces=[]),
     # ── 银行管理 ──
-    Capability("POST",   "/api/bank-accounts",       "创建银行账户", params_hint="bank_name,account_number"),
+    Capability("POST",   "/api/bank-accounts",       "创建银行账户", params_hint="bank_name,account_number", canonical=True, replaces=[]),
     # ── 月末结账 ──
-    Capability("POST",   "/api/finance/month-close", "月末结账（自动算税+生成凭证）", params_hint="period:YYYY-MM"),
+    Capability("POST",   "/api/finance/month-close", "月末结账（自动算税+生成凭证）", params_hint="period:YYYY-MM", canonical=True, replaces=[]),
     # ── 税务申报（月结前后需要 AI 可调）──
-    Capability("POST",   "/api/tax/surcharge-declaration", "申报附加税（城建税/教育费附加/地方教育附加）", params_hint="period,urban_construction_tax_l1,education_surcharge_l1,local_education_surcharge_l1"),
-    Capability("POST",   "/api/tax/declare",               "增值税申报（小规模按季，一般纳税人按月）", params_hint="period,taxpayer_type"),
+    Capability("POST",   "/api/tax/surcharge-declaration", "申报附加税（城建税/教育费附加/地方教育附加）", params_hint="period,urban_construction_tax_l1,education_surcharge_l1,local_education_surcharge_l1", canonical=True, replaces=[]),
+    Capability("POST",   "/api/tax/declare",               "增值税申报（小规模按季，一般纳税人按月）", params_hint="period,taxpayer_type", canonical=True, replaces=[]),
     # ── 银行对账 ──
-    Capability("POST",   "/api/bank/statement",      "导入银行对账单"),
-    Capability("POST",   "/api/bank/reconcile",      "执行银行对账", params_hint="period:YYYY-MM"),
-    Capability("POST",   "/api/bank/reconciliation/{id}/match", "强制匹配未达项"),
-    Capability("POST",   "/api/bank/reconciliation/{id}/generate-entry", "生成手续费/利息凭证"),
-    Capability("POST",   "/api/bank/reconciliation/{id}/confirm", "确认调节表"),
-    Capability("POST",   "/api/bank/entry",         "录入银行利息收入/手续费"),
-    Capability("POST",   "/api/bank/transaction/{id}/reverse", "红冲银行交易"),
+    Capability("POST",   "/api/bank/statement",      "导入银行对账单", canonical=True, replaces=[]),
+    Capability("POST",   "/api/bank/reconcile",      "执行银行对账", params_hint="period:YYYY-MM", canonical=True, replaces=[]),
+    Capability("POST",   "/api/bank/reconciliation/{id}/match", "强制匹配未达项", canonical=True, replaces=[]),
+    Capability("POST",   "/api/bank/reconciliation/{id}/generate-entry", "生成手续费/利息凭证", canonical=True, replaces=[]),
+    Capability("POST",   "/api/bank/reconciliation/{id}/confirm", "确认调节表", canonical=True, replaces=[]),
+    Capability("POST",   "/api/bank/entry",         "录入银行利息收入/手续费", canonical=True, replaces=[]),
+    Capability("POST",   "/api/bank/transaction/{id}/reverse", "红冲银行交易", canonical=True, replaces=[]),
     # ── 备份 ──
-    Capability("POST",   "/api/backup/hot",          "热备份"),
+    Capability("POST",   "/api/backup/hot",          "热备份", canonical=True, replaces=[]),
     # ── 删除类（危险操作，放行后由 ConfirmMiddleware 二次确认）──
-    Capability("DELETE", "/api/products/{id}",       "删除商品"),
-    Capability("DELETE", "/api/suppliers/{id}",      "删除供应商"),
-    Capability("DELETE", "/api/customers/{id}",      "删除客户"),
-    Capability("DELETE", "/api/purchases/{id}",      "删除采购单"),
-    Capability("DELETE", "/api/sales/{id}",          "删除销售单"),
-    Capability("DELETE", "/api/invoices/{id}",       "删除发票"),
-    Capability("DELETE", "/api/expenses/{id}",       "删除费用"),
-    Capability("DELETE", "/api/personal/{tx_id}",    "删除个人流水记录"),
+    Capability("DELETE", "/api/products/{id}",       "删除商品", canonical=True, replaces=[]),
+    Capability("DELETE", "/api/suppliers/{id}",      "删除供应商", canonical=True, replaces=[]),
+    Capability("DELETE", "/api/customers/{id}",      "删除客户", canonical=True, replaces=[]),
+    Capability("DELETE", "/api/purchases/{id}",      "删除采购单", canonical=True, replaces=[]),
+    Capability("DELETE", "/api/sales/{id}",          "删除销售单", canonical=True, replaces=[]),
+    Capability("DELETE", "/api/invoices/{id}",       "删除发票", canonical=True, replaces=[]),
+    Capability("DELETE", "/api/expenses/{id}",       "删除费用", canonical=True, replaces=[]),
+    Capability("DELETE", "/api/personal/{tx_id}",    "删除个人流水记录", canonical=True, replaces=[]),
 ]
 
 

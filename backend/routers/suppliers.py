@@ -45,8 +45,8 @@ def create_supplier(data: schemas.SupplierCreate, account_id: int = Depends(get_
             "id": s.id, "name": s.name, "contact": s.contact,
             "phone": s.phone, "address": s.address, "notes": s.notes,
             "created_at": s.created_at.isoformat() if s.created_at else None
-        }
-    )
+        },
+    changes={}, success=True)
     return result.to_dict()
 
 
@@ -79,8 +79,8 @@ def update_supplier(supplier_id: int, data: schemas.SupplierUpdate, account_id: 
         entity_id=s.id,
         summary=f"供应商 {s.name} 更新成功",
         ai_hint="供应商已更新。",
-        data={"id": s.id, "name": s.name, "contact": s.contact, "phone": s.phone}
-    )
+        data={"id": s.id, "name": s.name, "contact": s.contact, "phone": s.phone},
+    changes={}, success=True)
     return result.to_dict()
 
 
@@ -106,6 +106,6 @@ def delete_supplier(supplier_id: int, account_id: int = Depends(get_account_id),
         entity_id=supplier_id,
         summary=f"供应商 {supplier.name} 删除成功",
         ai_hint="供应商已删除。",
-        data={"supplier_id": supplier_id, "name": supplier.name}
-    )
+        data={"supplier_id": supplier_id, "name": supplier.name},
+    changes={}, success=True)
     return result.to_dict()

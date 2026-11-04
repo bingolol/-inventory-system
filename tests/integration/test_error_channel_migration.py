@@ -66,6 +66,10 @@ class TestErrorChannelMigrationT3:
             invoice_type="ordinary", tax_rate_l1=0.01,
             amount_without_tax_l1=100, tax_amount_l1=1, amount_with_tax_l1=101,
             counterparty_name="测试供应商", issue_date_l1=datetime(2026, 1, 1),
+        certification_status_l3='n_a',
+        change_type_l1='normal',
+        is_red_invoice=False,
+        review_status_l1='not_required',
         )
         db.add(inv)
         db.commit()
@@ -104,7 +108,7 @@ class TestErrorChannelMigrationT3:
     def test_pending_declarations_without_identity_history_is_readable_block(self, client, db):
         import models
         acct = models.Account(name="无纳税人类型账本", type="company",
-                              code="no-taxpayer")
+                              code="no-taxpayer", taxpayer_type_l3='small_scale', urban_tax_rate_tier_l3='city')
         db.add(acct)
         db.commit()
         # 属期类型不再由账本当前类型或格式猜测：没有身份历史时必须给出

@@ -12,7 +12,7 @@ from .common import PaginatedResponse, validate_cny_currency
 class BankAccountBase(BaseModel):
     bank_name: str = Field(..., max_length=100, description="银行名称")
     account_number: str = Field(..., max_length=50, description="银行账号")
-    balance: Decimal = Field(default=Decimal('0'), ge=0, max_digits=12, decimal_places=2, description="当前余额")
+    balance: Decimal = Field(ge=0, max_digits=12, decimal_places=2, description="当前余额")
     description: str = Field(default="", max_length=500, description="描述")
 
 

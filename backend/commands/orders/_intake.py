@@ -159,6 +159,7 @@ class PurchaseIntakeAdapter(OrderIntakeAdapter):
             "input_tax_deducted_l1": kwargs.get('input_tax_deducted'),
             "order_type": OrderType.RETAIL,
             "payment_method": kwargs.get("payment_method", PaymentMethod.COMPANY),
+            "payment_status": kwargs.get("payment_status", PaymentStatus.UNPAID),
             "status": kwargs.get("initial_status", self.initial_status),
             "notes": notes,
             "image_url": image_url,

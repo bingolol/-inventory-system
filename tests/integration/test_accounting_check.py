@@ -101,17 +101,18 @@ class TestCheckVatHistoricalProfile:
         account = Account(
             id=99, name="历史画像测试", code="hist-test", type="company",
             taxpayer_type_l3="general",
+        urban_tax_rate_tier_l3='city',
         )
         db.add(account)
         db.flush()
         db.add(TaxpayerTypeHistory(
             account_id=99, taxpayer_type_l3="small_scale", effective_period="2024-01",
             effective_date=date(2024, 1, 1), basis="测试身份变更",
-            confirmation_status="confirmed", confirmed_at=datetime(2026, 1, 1)))
+            confirmation_status="confirmed", confirmed_at=datetime(2026, 1, 1), is_initial=False))
         db.add(TaxpayerTypeHistory(
             account_id=99, taxpayer_type_l3="general", effective_period="2026-01",
             effective_date=date(2026, 1, 1), basis="测试身份变更",
-            confirmation_status="confirmed", confirmed_at=datetime(2026, 1, 1)))
+            confirmation_status="confirmed", confirmed_at=datetime(2026, 1, 1), is_initial=False))
         db.commit()
 
         headers = {**HEADERS, "X-Account-ID": "99"}
@@ -151,16 +152,17 @@ class TestCheckIncomeTaxHistoricalProfile:
             id=account_id, name=f"跨期身份测试 {account_id}", code=f"g36-{account_id}",
             type="company", taxpayer_type_l3="general",
             surcharge_halved_l3=surcharge_halved,
+        urban_tax_rate_tier_l3='city',
         ))
         db.flush()
         db.add(TaxpayerTypeHistory(
             account_id=account_id, taxpayer_type_l3="small_scale", effective_period="2024-01",
             effective_date=date(2024, 1, 1), basis="测试身份变更",
-            confirmation_status="confirmed", confirmed_at=datetime(2026, 1, 1)))
+            confirmation_status="confirmed", confirmed_at=datetime(2026, 1, 1), is_initial=False))
         db.add(TaxpayerTypeHistory(
             account_id=account_id, taxpayer_type_l3="general", effective_period="2026-01",
             effective_date=date(2026, 1, 1), basis="测试身份变更",
-            confirmation_status="confirmed", confirmed_at=datetime(2026, 1, 1)))
+            confirmation_status="confirmed", confirmed_at=datetime(2026, 1, 1), is_initial=False))
         db.commit()
         return {**HEADERS, "X-Account-ID": str(account_id)}
 
@@ -184,7 +186,7 @@ class TestCheckIncomeTaxHistoricalProfile:
         from models import Account
 
         db.add(Account(id=102, name="无身份记录测试", code="g36-none",
-                       type="company", taxpayer_type_l3="general"))
+                       type="company", taxpayer_type_l3="general", urban_tax_rate_tier_l3='city'))
         db.commit()
 
         resp = client.get(
@@ -312,6 +314,10 @@ def _seed_golden_invoices(db):
             amount_with_tax_l1=Decimal("2400.00"),
             issue_date_l1=datetime(2026, 1, 10),
             counterparty_name="虚构客户", seller_name="测试账本", buyer_name="虚构客户",
+        certification_status_l3='n_a',
+        change_type_l1='normal',
+        is_red_invoice=False,
+        review_status_l1='not_required',
         ))
     db.commit()
 

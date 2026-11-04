@@ -74,10 +74,17 @@ def test_enum_values_labels_and_api_exposure():
     assert ENUM_LABELS["urban_tax_rate_tier"]["county"] == "县城、镇（5%）"
 
 
-def test_account_create_schema_defaults_city_and_rejects_unknown_tier():
-    assert AccountCreate(name="新建账本").urban_tax_rate_tier == "city"
-    with pytest.raises(Exception):
-        AccountCreate(name="新建账本", urban_tax_rate_tier="town")
+def test_account_create_schema_requires_identity_and_tier():
+    """建账三问（类型/身份/档次）都是必填，不设默认；未知档次照样拒。"""
+    from pydantic import ValidationError
+    with pytest.raises(ValidationError):
+        AccountCreate(name="新建账本")
+    with pytest.raises(ValidationError):
+        AccountCreate(name="新建账本", type="company", taxpayer_type="small_scale",
+                      urban_tax_rate_tier="town")
+    created = AccountCreate(name="新建账本", type="company", taxpayer_type="small_scale",
+                            urban_tax_rate_tier="city")
+    assert created.urban_tax_rate_tier == "city"
 
 
 def test_account_tier_is_persisted_and_updateable(db):

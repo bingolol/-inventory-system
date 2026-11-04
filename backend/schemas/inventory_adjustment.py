@@ -6,7 +6,7 @@ from datetime import datetime
 class InventoryAdjustmentCreate(BaseModel):
     product_id: int
     quantity: int = Field(..., description="调整数量（正=入库，负=出库）")
-    reason: str = Field(default="other", pattern=r"^(inventory_count|spoilage|exchange|other)$")
+    reason: str = Field(pattern=r"^(inventory_count|spoilage|exchange|other)$")
     notes: str = ""
 
 

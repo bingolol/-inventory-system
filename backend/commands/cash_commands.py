@@ -76,7 +76,7 @@ class CreateExpenseHandler(CommandHandler):
                 data={"category": expense.category, "valid_values_text": legal_values_text(EXPENSE_CATEGORIES)},
             )
 
-        # 未填时沿用默认值；填了就必须是 4 个合法功能分类之一（成本/所得税不走这里）
+        # 填了就必须是 4 个合法功能分类之一（成本/所得税不走这里）
         if expense.functional_category and expense.functional_category not in EXPENSE_FUNCTIONAL_CATEGORIES:
             raise BusinessError(
                 code=ErrorCode.EXPENSE_FUNCTIONAL_CATEGORY_INVALID,
@@ -91,7 +91,7 @@ class CreateExpenseHandler(CommandHandler):
         db_expense = Expense(
             account_id=account_id,
             category=expense.category,
-            functional_category=expense.functional_category or "管理费用",
+            functional_category=expense.functional_category,
             amount_l1=expense.amount,
             expense_date_l1=expense.expense_date,
             payment_method=expense.payment_method,
@@ -156,8 +156,7 @@ class CreateExpenseHandler(CommandHandler):
                 "created_at": db_expense.created_at.isoformat() if db_expense.created_at else None,
             },
             changes=({"advance_id": linked_advance.id, "other_payable": {"amount": f"+{db_expense.amount_l1}"}}
-                     if linked_advance else {"payable": {"amount": f"+{db_expense.amount_l1}"}}),
-        ).to_dict()
+                     if linked_advance else {"payable": {"amount": f"+{db_expense.amount_l1}"}}),success=True).to_dict()
 
 
 @dataclass
@@ -214,8 +213,7 @@ class UpdateExpenseHandler(CommandHandler):
             entity_id=expense.id,
             summary=f"费用更新成功，类别：{expense.category}，金额 {expense.amount_l1}",
             ai_hint="费用已更新。",
-            data={"id": expense.id, "category": expense.category, "amount": float(expense.amount_l1)},
-        ).to_dict()
+            data={"id": expense.id, "category": expense.category, "amount": float(expense.amount_l1)},changes={}, success=True).to_dict()
 
 
 @dataclass
@@ -280,8 +278,7 @@ class ReverseExpenseHandler(CommandHandler):
             entity_id=expense_id,
             summary=f"费用 #{expense_id} 已红冲",
             ai_hint="费用凭证已冲红，原费用记录保留（审计可追溯）。",
-            data={"expense_id": expense_id, "is_reversed": True},
-        ).to_dict()
+            data={"expense_id": expense_id, "is_reversed": True},changes={}, success=True).to_dict()
 
 
 @dataclass
@@ -326,8 +323,7 @@ class DeleteExpenseHandler(CommandHandler):
             entity_id=expense_id,
             summary=f"费用删除成功，类别：{expense.category}，金额 {expense.amount_l1}",
             ai_hint="费用已删除（已冲红记录清理）。",
-            data={"expense_id": expense_id, "category": expense.category},
-        ).to_dict()
+            data={"expense_id": expense_id, "category": expense.category},changes={}, success=True).to_dict()
 
 
 # ═══════════════════════════════════════════════════════════
@@ -546,8 +542,7 @@ def _duplicate_payment_result(db: Any, account_id: int, payment: Payment, data: 
         summary=f"付款重复提交，已返回原付款记录 #{payment.id}",
         ai_hint="检测到同一幂等键的重复提交，未新增付款、凭证或垫付明细。",
         data=payment_out,
-        changes=changes,
-    ).to_dict()
+        changes=changes,success=True).to_dict()
     result["_idempotent"] = True
     return result
 
@@ -564,8 +559,7 @@ def _duplicate_receipt_result(receipt: Receipt, data: ReceiptCreate):
         entity_id=receipt.id,
         summary=f"重复提交已识别，返回原收款 #{receipt.id}",
         ai_hint="该收款已存在，未重复创建收款、凭证或银行流水。",
-        data=ReceiptOut.model_validate(receipt).model_dump(),
-    ).to_dict()
+        data=ReceiptOut.model_validate(receipt).model_dump(),changes={}, success=True).to_dict()
     result["_idempotent"] = True
     return result
 
@@ -1088,8 +1082,7 @@ class CreatePaymentHandler(CommandHandler):
             summary=f"付款成功，金额 {data.amount}，类型 {data.payment_type}",
             ai_hint=ai_hint,
             data=payment_out,
-            changes=changes,
-        ).to_dict()
+            changes=changes,success=True).to_dict()
 
 
 @dataclass
@@ -1237,8 +1230,7 @@ class CreateReceiptHandler(CommandHandler):
             summary=f"收款成功，金额 {data.amount}，类型 {data.receipt_type}",
             ai_hint=ai_hint,
             data=ReceiptOut.model_validate(receipt).model_dump(),
-            changes={"cash": {"amount": f"+{data.amount}"}},
-        ).to_dict()
+            changes={"cash": {"amount": f"+{data.amount}"}},success=True).to_dict()
 
 
 @dataclass

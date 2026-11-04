@@ -28,7 +28,7 @@ def make_purchase_order(db, items, supplier_id=None, operator="test"):
         business_date=datetime(2026, 6, 18, 10, 0, 0),
         auto_generated_from="INV-FIXTURE",
         inventory_account_code="1405",
-    ), db)
+    deduct_inventory=True, has_invoice=True, payment_method='company', payment_status='unpaid'), db)
 
 
 class Test创建采购单:

@@ -48,7 +48,7 @@ class TestEmitAsLogSingleWrite:
             payment_status="unpaid", business_date=datetime(2026,6,29,10,0,0),
             items=[{"product_id": p.id, "quantity_l1": 2, "unit_price_l1": 20, "tax_rate_l1": Decimal("0.01")}],
             auto_generated_from="INV-FIXTURE",
-        ), db)
+        has_invoice=True, payment_method='company'), db)
 
         logs = _logs_since(db, before, "sale_order", order.id)
         assert len(logs) == 1, f"创建销售单应恰好 1 条日志（Emit-as-Log），实际 {len(logs)} 条: {[l.detail for l in logs]}"
@@ -70,7 +70,7 @@ class TestEmitAsLogSingleWrite:
             items=[{"product_id": p.id, "quantity_l1": 3, "unit_price_l1": 10, "tax_rate_l1": 0.13}],
             auto_generated_from="INV-FIXTURE",
             inventory_account_code="1405",
-        ), db)
+        deduct_inventory=True, has_invoice=True, payment_method='company', payment_status='unpaid'), db)
 
         logs = _logs_since(db, before, "purchase_order", order.id)
         assert len(logs) == 1, f"创建采购单应恰好 1 条日志，实际 {len(logs)} 条: {[l.detail for l in logs]}"
@@ -89,7 +89,7 @@ class TestEmitAsLogSingleWrite:
             payment_status="unpaid", business_date=datetime(2026,6,29,10,0,0),
             items=[{"product_id": p.id, "quantity_l1": 1, "unit_price_l1": 10, "tax_rate_l1": Decimal("0.01")}],
             auto_generated_from="INV-FIXTURE",
-        ), db)
+        has_invoice=True, payment_method='company'), db)
         before = _max_log_id(db)
 
         dispatch(CancelOrder(order_type="sale", account_id=1, operator="ai", order_id=order.id), db)
@@ -110,7 +110,7 @@ class TestEmitAsLogSingleWrite:
             items=[{"product_id": p.id, "quantity_l1": 1, "unit_price_l1": 10, "tax_rate_l1": 0.13}],
             auto_generated_from="INV-FIXTURE",
             inventory_account_code="1405",
-        ), db)
+        deduct_inventory=True, has_invoice=True, payment_method='company', payment_status='unpaid'), db)
         before = _max_log_id(db)
 
         dispatch(DeleteOrder(order_type="purchase", account_id=1, operator="user", order_id=order.id), db)

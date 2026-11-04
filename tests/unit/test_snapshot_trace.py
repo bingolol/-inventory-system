@@ -56,7 +56,7 @@ def seeded_db(fresh_db):
     """播种：1个账本 + 全部科目 + 4条分录（跨两个凭证）"""
     db = fresh_db
     acc = Account(id=1, name="trace测试", code="trace_test", type="company",
-                  taxpayer_type_l3="small_scale")
+                  taxpayer_type_l3="small_scale", urban_tax_rate_tier_l3='city')
     db.add(acc)
     db.flush()
 

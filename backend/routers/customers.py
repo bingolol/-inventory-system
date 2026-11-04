@@ -40,8 +40,8 @@ def create_customer(data: schemas.CustomerCreate, account_id: int = Depends(get_
         entity_id=c.id,
         summary=f"客户 {c.name} 创建成功",
         ai_hint="客户已创建。如需创建销售单，请调用 POST /api/sales。",
-        data={"id": c.id, "name": c.name, "contact": c.contact, "phone": c.phone}
-    )
+        data={"id": c.id, "name": c.name, "contact": c.contact, "phone": c.phone},
+    changes={}, success=True)
     return result.to_dict()
 
 
@@ -74,8 +74,8 @@ def update_customer(customer_id: int, data: schemas.CustomerUpdate, account_id: 
         entity_id=c.id,
         summary=f"客户 {c.name} 更新成功",
         ai_hint="客户已更新。",
-        data={"id": c.id, "name": c.name, "contact": c.contact, "phone": c.phone}
-    )
+        data={"id": c.id, "name": c.name, "contact": c.contact, "phone": c.phone},
+    changes={}, success=True)
     return result.to_dict()
 
 
@@ -101,6 +101,6 @@ def delete_customer(customer_id: int, account_id: int = Depends(get_account_id),
         entity_id=customer_id,
         summary=f"客户 {customer.name} 删除成功",
         ai_hint="客户已删除。",
-        data={"customer_id": customer_id, "name": customer.name}
-    )
+        data={"customer_id": customer_id, "name": customer.name},
+    changes={}, success=True)
     return result.to_dict()

@@ -20,7 +20,7 @@ from utils import _d, Q2
 logger = logging.getLogger("inventory")
 
 
-@dataclass
+@dataclass(kw_only=True)
 class VATResult:
     total_revenue_l1: Decimal
     tax_rate: Decimal
@@ -34,9 +34,9 @@ class VATResult:
     # True＝销售额≤阈值仍免征；False＝正好达到阈值即全额计税。
     threshold_inclusive: Optional[bool] = None
     is_at_or_above_threshold: Optional[bool] = None
-    ordinary_tax: Decimal = Decimal("0")
-    special_tax_1pct: Decimal = Decimal("0")
-    special_tax_3pct: Decimal = Decimal("0")
+    ordinary_tax: Decimal
+    special_tax_1pct: Decimal
+    special_tax_3pct: Decimal
     ordinary_exempt: bool = False
 
 
@@ -87,8 +87,7 @@ def calculate_vat(
             tax_payable=tax_payable.quantize(Q2),
             reduction_item="一般纳税人",
             reduction_amount=Decimal("0"),
-            policy_period="general",
-        )
+            policy_period="general",ordinary_tax=Decimal("0"), special_tax_1pct=Decimal("0"), special_tax_3pct=Decimal("0"))
 
     policy = resolve_small_scale_vat_policy(ref_date)
     tax_rate = policy.standard_rate
@@ -165,15 +164,13 @@ def calculate_income_tax(
         return IncomeTaxResult(
             profit=profit, tax_rate=Decimal("0"), tax_payable=Decimal("0"),
             reduction_amount=Decimal("0"), actual_tax=Decimal("0"),
-            reduction_item="个体工商户缴纳个人所得税，不计提企业所得税",
-        )
+            reduction_item="个体工商户缴纳个人所得税，不计提企业所得税")
 
     if profit < Decimal("0"):
         return IncomeTaxResult(
             profit=profit, tax_rate=Decimal("0"), tax_payable=Decimal("0"),
             reduction_amount=Decimal("0"), actual_tax=Decimal("0"),
-            reduction_item="亏损，不计提所得税",
-        )
+            reduction_item="亏损，不计提所得税")
 
     statutory_rate = income_facts.statutory_rate
     reduction_amount = Decimal("0")
@@ -193,8 +190,7 @@ def calculate_income_tax(
     return IncomeTaxResult(
         profit=profit, tax_rate=statutory_rate, tax_payable=tax_payable,
         reduction_amount=reduction_amount, actual_tax=tax_payable,
-        reduction_item=reduction_item,
-    )
+        reduction_item=reduction_item)
 
 
 class PolicyEngine:

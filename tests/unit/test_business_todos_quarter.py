@@ -13,6 +13,7 @@ def test_quarter_surcharge_declaration_builds_todo_with_quarter_bounds(db):
         account_id=1, period='2026-Q3', vat_declaration_id=1,
         vat_payable_l1=Decimal('100.00'), total_l1=Decimal('10.00'),
         declared_at=datetime(2026, 10, 10, 9, 0),
+    verification_status='pending',
     ))
     db.flush()
 

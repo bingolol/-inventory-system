@@ -84,7 +84,7 @@ async def upload_intake(
                     file_path=file_path,
                     original_filename=safe_name,
                     file_sha256=digest,
-                ),
+                changes={}),
                 db,
             )
             dispatch(ExtractInvoiceIntake(account_id=account_id, operator=operator, intake_id=intake.id), db)
@@ -194,7 +194,7 @@ def post_intake(
                 account_id=account_id,
                 operator=operator,
                 intake_id=intake_id,
-            ),
+            items=[], payment_method='company'),
             db,
         )
     intake = result["intake"]

@@ -100,6 +100,7 @@ class OrderLifecycle:
         notes: str = "",
         image_url: str = "",
         payment_method: str = "company",
+        payment_status: str = "unpaid",
         order_no: str = None,
         auto_generated_from: str = None,
         inventory_account_code: str = None,
@@ -123,7 +124,8 @@ class OrderLifecycle:
             items=items, business_date=purchase_date, partner_id=supplier_id,
             total_price=total_price, tax_amount=tax_amount,
             notes=notes, image_url=image_url,
-            payment_method=payment_method, order_no=order_no,
+            payment_method=payment_method, payment_status=payment_status,
+            order_no=order_no,
             auto_generated_from=auto_generated_from,
             inventory_account_code=inventory_account_code, input_tax_deducted=input_tax_deducted,
         )

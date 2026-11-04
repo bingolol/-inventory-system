@@ -67,7 +67,7 @@ _purchase_order_lifecycle_mapper = SchemaMapper([
 class PurchaseOrderCreate(BaseModel):
     supplier_id: Optional[int] = None
     business_date: datetime
-    payment_method: str = Field(default="company", pattern=PAYMENT_METHOD_PATTERN)
+    payment_method: str = Field(pattern=PAYMENT_METHOD_PATTERN)
     image_url: Optional[str] = ""
     notes: str = ""
     items: List[PurchaseItemCreate]
@@ -148,8 +148,8 @@ _sale_order_lifecycle_mapper = SchemaMapper([
 
 class SaleOrderCreate(BaseModel):
     customer_id: Optional[int] = None
-    deduct_inventory: bool = True
-    payment_status: str = Field(default="unpaid", pattern=PAYMENT_STATUS_PATTERN)
+    deduct_inventory: bool
+    payment_status: str = Field(pattern=PAYMENT_STATUS_PATTERN)
     has_invoice: bool  # 散客现金销售不开发票时传 False
     image_url: Optional[str] = ""
     notes: str = ""
@@ -223,8 +223,7 @@ class InventoryAdjust(BaseModel):
     approved: bool = Field(default=False, description="是否同时审批转销（小企业简化路径）")
     disposition: Optional[str] = Field(
         default=None, pattern=r"^(management|compensation|abnormal|gain)$",
-        description="盘亏 management/compensation/abnormal；盘盈 gain；省略时按默认处置",
-    )
+        description="盘亏 management/compensation/abnormal；盘盈 gain；省略时按默认处置")
     gain_account_code: str = Field(default=ADMINISTRATIVE_EXPENSES, pattern=GAIN_ACCOUNT_PATTERN,
                                    description="盘盈转销贷方科目")
 
@@ -234,13 +233,11 @@ class InventoryApprove(BaseModel):
     adj_id: int = Field(..., gt=0, description="盘点调整单号（调整响应中的 adjustment_id）")
     disposition: str = Field(
         ..., pattern=r"^(management|compensation|abnormal|gain)$",
-        description="盘亏：management 管理责任/compensation 赔偿/abnormal 非常损失；盘盈：gain",
-    )
+        description="盘亏：management 管理责任/compensation 赔偿/abnormal 非常损失；盘盈：gain")
     approve_date: str = Field(..., description="审批日期 YYYY-MM-DD")
     gain_account_code: str = Field(
         default=ADMINISTRATIVE_EXPENSES, pattern=GAIN_ACCOUNT_PATTERN,
-        description="盘盈转销贷方科目：6601 管理费用或 6301 营业外收入",
-    )
+        description="盘盈转销贷方科目：6601 管理费用或 6301 营业外收入")
 
 
 # ── 退货（部分冲红）──

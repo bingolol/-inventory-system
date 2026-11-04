@@ -67,7 +67,8 @@ def ensure_test_product(account_id=None, min_stock=1000):
                         adjust_date="2026-01-01",
                         reason="测试初始化库存",
                         unit_cost=float(product.purchase_price_l3 or 10),
-                    ),
+                        operator="test",
+                    gain_account_code='6601'),
                     db,
                 )
                 db.commit()
@@ -102,12 +103,14 @@ def add_confirmed_identity_baseline(db, account_id, taxpayer_type="general"):
         basis="测试基线",
         confirmation_status="confirmed",
         confirmed_at=datetime(2026, 1, 1),
+    is_initial=False,
     ))
     db.flush()
 
 
 def ensure_default_account(db, account_id=1, name="测试账本", code="test",
-                           taxpayer_type="small_scale", identity="baseline"):
+                           taxpayer_type="small_scale", identity="baseline",
+                           urban_tax_rate_tier="city"):
     """确保账本 Account + Ledger + LedgerAccount 存在（临时数据库 setup 后调用）。
 
     #124 候选 3 参数化：name/code/taxpayer_type/identity 可配，吸收
@@ -129,7 +132,8 @@ def ensure_default_account(db, account_id=1, name="测试账本", code="test",
     acc = db.query(Account).filter(Account.id == account_id).first()
     if not acc:
         acc = Account(id=account_id, name=name, code=code,
-                      type="company", taxpayer_type_l3=taxpayer_type)
+                      type="company", taxpayer_type_l3=taxpayer_type,
+                      urban_tax_rate_tier_l3=urban_tax_rate_tier)
         db.add(acc)
         db.flush()
     acc.taxpayer_type_l3 = taxpayer_type

@@ -31,6 +31,10 @@ def _out_invoice(db, invoice_no, issue_date, revenue, rate):
         amount_with_tax_l1=revenue + tax,
         issue_date_l1=datetime.combine(issue_date, datetime.min.time()),
         counterparty_name="虚构客户", seller_name="测试账本", buyer_name="虚构客户",
+    certification_status_l3='n_a',
+    change_type_l1='normal',
+    is_red_invoice=False,
+    review_status_l1='not_required',
     ))
     db.commit()
 
@@ -232,7 +236,7 @@ class TestIncomeTaxDeclaration:
 
 def _account_without_history(db, code=None):
     account = models.Account(name="无身份账本", code=code or f"no-identity-{uuid.uuid4().hex[:8]}",
-                             type="company", taxpayer_type_l3="small_scale")
+                             type="company", taxpayer_type_l3="small_scale", urban_tax_rate_tier_l3='city')
     db.add(account)
     db.commit()
     return account
@@ -404,6 +408,8 @@ def _tax_payment(db, amount, tax_type, tax_period, day=datetime(2026, 7, 10)):
         account_id=1, payment_type="tax", source_type="tax_payable",
         source_id=0, amount_l1=amount, payment_date_l1=day,
         tax_type=tax_type, tax_period=tax_period,
+    payment_method='company',
+    withholding_tax_amount_l1=0,
     ))
     db.commit()
 
@@ -601,6 +607,10 @@ def _special_invoice(db, invoice_no, issue_date, revenue, rate, tax):
         amount_with_tax_l1=revenue + tax,
         issue_date_l1=datetime.combine(issue_date, datetime.min.time()),
         counterparty_name="虚构客户", seller_name="测试账本", buyer_name="虚构客户",
+    certification_status_l3='n_a',
+    change_type_l1='normal',
+    is_red_invoice=False,
+    review_status_l1='not_required',
     ))
     db.commit()
 

@@ -4,13 +4,13 @@ import pytest
 import models
 from errors import BusinessError, ErrorCode
 from routers.auth import auto_login, login, _hash_password
-from schemas.user import LoginRequest
+from schemas.user import AutoLoginSetupRequest, LoginRequest
 
 
 @pytest.fixture
 def admin_session(db):
     """在共享内存 db 上预置 admin 用户（专用种子，不复制引擎）。"""
-    db.add(models.Account(id=1, name="公司账本", type="company", code="company"))
+    db.add(models.Account(id=1, name="公司账本", type="company", code="company", taxpayer_type_l3='small_scale', urban_tax_rate_tier_l3='city'))
     db.flush()
     salt = "testsalt"
     db.add(models.User(
@@ -49,7 +49,7 @@ class TestAutoLoginPasswordIsNotGuessed:
     def test_missing_env_refuses_before_writing_anything(self, db, monkeypatch):
         monkeypatch.delenv(self.ENV, raising=False)
         with pytest.raises(BusinessError) as exc:
-            auto_login(db)
+            auto_login(AutoLoginSetupRequest(taxpayer_type='small_scale', urban_tax_rate_tier='city'), db)
         assert exc.value.code is ErrorCode.AUTO_LOGIN_PASSWORD_NOT_CONFIGURED
         # 拒在建号之前：不许留下「有账本没口令」的半成品初始化
         assert db.query(models.User).count() == 0
@@ -57,7 +57,7 @@ class TestAutoLoginPasswordIsNotGuessed:
 
     def test_configured_env_is_the_only_password_source(self, db, monkeypatch):
         monkeypatch.setenv(self.ENV, "从环境来的口令")
-        result = auto_login(db)
+        result = auto_login(AutoLoginSetupRequest(taxpayer_type='small_scale', urban_tax_rate_tier='city'), db)
         assert result.username == "admin"
         user = db.query(models.User).one()
         assert user.password_hash != _hash_password("admin", user.password_salt)
@@ -71,5 +71,5 @@ class TestAutoLoginPasswordIsNotGuessed:
         """空串是「没填」，不能当成口令哈希入库，也不能落回任何默认值。"""
         monkeypatch.setenv(self.ENV, "")
         with pytest.raises(BusinessError) as exc:
-            auto_login(db)
+            auto_login(AutoLoginSetupRequest(taxpayer_type='small_scale', urban_tax_rate_tier='city'), db)
         assert exc.value.code is ErrorCode.AUTO_LOGIN_PASSWORD_NOT_CONFIGURED

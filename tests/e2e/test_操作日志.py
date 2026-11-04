@@ -50,6 +50,7 @@ def _ensure_account_identity():
                 effective_period="2025-12", effective_date=date(2025, 12, 1),
                 basis="测试基线", confirmation_status="confirmed",
                 confirmed_at=datetime(2026, 1, 1),
+            is_initial=False,
             ))
         _db2.commit()
     finally:

@@ -742,7 +742,7 @@ class TestLinkedInvoicePriority:
     """先录收款、后过账同一销售单发票：按关联键优先核销"""
 
     def test_receipt_then_linked_invoice(self, db, ledger, accounts):
-        db.add(Account(id=1, name="测试账本", type="company", code="link_test_account"))
+        db.add(Account(id=1, name="测试账本", type="company", code="link_test_account", taxpayer_type_l3='small_scale', urban_tax_rate_tier_l3='city'))
         for code, name, account_type in (
             ("1002", "银行存款", "asset"),
             ("6001", "主营业务收入", "income"),
@@ -808,7 +808,7 @@ class TestLinkedDocumentIsolation:
 
     def _ensure_account(self, db):
         if db.get(Account, 1) is None:
-            db.add(Account(id=1, name="测试账本", type="company", code="iso_account"))
+            db.add(Account(id=1, name="测试账本", type="company", code="iso_account", taxpayer_type_l3='small_scale', urban_tax_rate_tier_l3='city'))
             db.flush()
 
     def _receipt_move(self, db, ledger, accounts, receipt, day, amount, partner=1):
@@ -902,6 +902,7 @@ class TestLinkedDocumentIsolation:
             source_type="purchase_order", source_id=701,
             amount_l1=Decimal("50"), payment_method="company",
             payment_date_l1=datetime(2026, 6, 5),
+        withholding_tax_amount_l1=0,
         )
         db.add(payment)
         db.flush()
@@ -1024,6 +1025,7 @@ class TestLinkedDocumentIsolation:
             source_type=related_type, source_id=related_id,
             amount_l1=Decimal(str(amount)), payment_method="company",
             payment_date_l1=datetime.combine(day, datetime.min.time()),
+        withholding_tax_amount_l1=0,
         )
         db.add(payment)
         db.flush()

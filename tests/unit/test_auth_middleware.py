@@ -11,7 +11,7 @@ from routers.auth import _generate_salt, _hash_password, _make_token_pair, get_u
 
 def _make_user_and_token(session, username="admin"):
     """创建用户及其有效 access token，返回 (user, raw_token)。"""
-    account = models.Account(name="默认账本", code="default")
+    account = models.Account(name="默认账本", code="default", taxpayer_type_l3='small_scale', type='company', urban_tax_rate_tier_l3='city')
     session.add(account)
     session.flush()
 

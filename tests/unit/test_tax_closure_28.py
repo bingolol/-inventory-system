@@ -78,6 +78,7 @@ def _vat_declaration(db, period="2026-Q3", payable=Decimal("100"), taxpayer="sma
         input_tax_l1=Decimal("0"), vat_payable_l1=payable,
         carry_forward_l1=Decimal("0"),
         period_start=date(2026, 7, 1), period_end=date(2026, 9, 30),
+    verification_status='pending',
     )
     db.add(decl)
     db.flush()
@@ -91,6 +92,7 @@ def _surcharge_declaration(db, period="2026-Q3", urban=Decimal("7"), education=D
         vat_payable_l1=Decimal("100"), urban_construction_tax_l1=urban,
         education_surcharge_l1=education, local_education_surcharge_l1=local,
         total_l1=urban + education + local, status="posted",
+    verification_status='pending',
     )
     db.add(decl)
     db.flush()
@@ -101,7 +103,8 @@ def _tax_payment(db, amount, tax_type, tax_period, payment_date=None):
     data = PaymentCreate(
         payment_type="tax", related_entity_type="tax_payable", related_entity_id=0,
         amount=amount, payment_date=payment_date or datetime(2026, 10, 10),
-        tax_type=tax_type, tax_period=tax_period,
+        tax_type=tax_type, tax_period=tax_period, withholding_tax_amount=Decimal("0"),
+        payment_method="company",
     )
     return dispatch(CreatePayment(account_id=1, operator="test", data=data), db)
 
@@ -155,7 +158,7 @@ class TestIncomeTaxDeclaration:
         result = dispatch(DeclareIncomeTax(
             account_id=1, operator="test", period="2026-Q3",
             declared_prepaid_cumulative=Decimal("0"),
-        ), db)
+        special_business_prepaid=Decimal("0")), db)
 
         decl = result["declaration"]
         assert decl["period"] == "2026-Q3"
@@ -174,18 +177,18 @@ class TestIncomeTaxDeclaration:
         first = dispatch(DeclareIncomeTax(
             account_id=1, operator="test", period="2026-Q3",
             declared_prepaid_cumulative=Decimal("0"),
-        ), db)
+        special_business_prepaid=Decimal("0")), db)
         with pytest.raises(BusinessError) as failure:
             dispatch(DeclareIncomeTax(
                 account_id=1, operator="test", period="2026-Q3",
                 declared_prepaid_cumulative=Decimal("0"),
-            ), db)
+            special_business_prepaid=Decimal("0")), db)
         assert failure.value.code is ErrorCode.DECLARATION_OVERRIDE_CONFIRM_REQUIRED
 
         second = dispatch(DeclareIncomeTax(
             account_id=1, operator="test", period="2026-Q3", force=True,
             declared_prepaid_cumulative=Decimal("0"),
-        ), db)
+        special_business_prepaid=Decimal("0")), db)
         count = db.query(models_finance.IncomeTaxDeclaration).filter_by(
             account_id=_account_id(db, ledger), period="2026-Q3",
         ).count()
@@ -201,14 +204,14 @@ class TestIncomeTaxDeclaration:
                 account_id=1, operator="test", period="2026-Q3",
                 declared_prepaid_cumulative=Decimal("0"),
                 tax_supplement=Decimal("999999"),
-            ), db)
+            special_business_prepaid=Decimal("0")), db)
 
     def test_quarter_period_required(self, db, ledger):
         with pytest.raises(BusinessError):
             dispatch(DeclareIncomeTax(
                 account_id=1, operator="test", period="2026-09",
                 declared_prepaid_cumulative=Decimal("0"),
-            ), db)
+            special_business_prepaid=Decimal("0")), db)
 
 
 class TestTaxPaymentAttribution:
@@ -315,7 +318,7 @@ class TestTaxPaymentAttribution:
         declared = dispatch(DeclareIncomeTax(
             account_id=1, operator="test", period="2026-Q3",
             declared_prepaid_cumulative=Decimal("0"),
-        ), db)["declaration"]
+        special_business_prepaid=Decimal("0")), db)["declaration"]
         amount = Decimal(str(declared["tax_supplement_l1"]))
         assert amount > 0
 
@@ -395,13 +398,14 @@ class TestTaxPaymentAttribution:
     def test_other_account_cannot_use_this_declaration(self, db, ledger):
         _vat_declaration(db, payable=Decimal("100"))
         db.add(models.Account(id=2, name="另一个账本", code="other",
-                              type="company", taxpayer_type_l3="small_scale"))
+                              type="company", taxpayer_type_l3="small_scale", urban_tax_rate_tier_l3='city'))
         db.flush()
         with pytest.raises(BusinessError) as failure:
             data = PaymentCreate(
                 payment_type="tax", related_entity_type="tax_payable", related_entity_id=0,
                 amount=Decimal("100"), payment_date=datetime(2026, 10, 10),
-                tax_type="vat", tax_period="2026-Q3",
+                tax_type="vat", tax_period="2026-Q3", withholding_tax_amount=Decimal("0"),
+                payment_method="company",
             )
             dispatch(CreatePayment(account_id=2, operator="test", data=data), db)
         assert "尚未申报" in str(failure.value)
@@ -449,7 +453,7 @@ class TestTaxDeclarationStatusDebitLines:
         declared = dispatch(DeclareIncomeTax(
             account_id=1, operator="test", period="2026-Q3",
             declared_prepaid_cumulative=Decimal("0"),
-        ), db)["declaration"]
+        special_business_prepaid=Decimal("0")), db)["declaration"]
         row = derive_tax_status(db, 1, "income_tax", "2026-Q3")
         assert row["debit_lines"] == [{
             "account_code": "222105",
@@ -488,7 +492,7 @@ class TestTaxCheckAutoLoad:
         dispatch(DeclareIncomeTax(
             account_id=1, operator="test", period="2026-Q3",
             declared_prepaid_cumulative=Decimal("0"),
-        ), db)
+        special_business_prepaid=Decimal("0")), db)
 
     def test_undeclared_is_no_data_not_mismatch(self, db, ledger):
         result = TaxCheckEngine(db, 1).execute("2026-09")
@@ -530,7 +534,7 @@ class TestIncomeTaxThreeAmounts:
         result = dispatch(DeclareIncomeTax(
             account_id=1, operator="test", period="2026-Q3",
             declared_prepaid_cumulative=Decimal("300.00"),
-        ), db)
+        special_business_prepaid=Decimal("0")), db)
         declaration = result["declaration"]
         assert declaration["declared_prepaid_cumulative_l1"] == Decimal("300.00")
         assert declaration["tax_supplement_l1"] == (
@@ -551,7 +555,7 @@ class TestIncomeTaxThreeAmounts:
         assert system["prepaid_tax"] == Decimal("300.00")
         result = dispatch(DeclareIncomeTax(
             account_id=1, operator="test", period="2026-Q2",
-        ), db)
+        special_business_prepaid=Decimal("0")), db)
         declaration = result["declaration"]
         assert declaration["declared_prepaid_cumulative_l1"] == Decimal("300.00")
         assert declaration["tax_supplement_l1"] == (
@@ -567,7 +571,7 @@ class TestIncomeTaxThreeAmounts:
             account_id=1, operator="test", period="2026-Q3",
             declared_prepaid_cumulative=Decimal("0"),
             actual_tax_payable=Decimal("350.00"),
-        ), db)
+        special_business_prepaid=Decimal("0")), db)
         summary = TaxCheckEngine(db, 1).execute("2026-09")["income_tax_summary"]
         assert summary["system_estimated_tax_payable"] == float(system["actual_tax_payable"])
         assert summary["declared_tax_payable"] == 350.0
@@ -585,7 +589,7 @@ class TestIncomeTaxThreeAmounts:
             account_id=1, operator="test", period="2026-Q3",
             declared_prepaid_cumulative=Decimal("0"),
             actual_tax_payable=Decimal("350.00"),
-        ), db)
+        special_business_prepaid=Decimal("0")), db)
         _tax_payment(db, Decimal("350.00"), "income_tax", "2026-Q3")
         summary = TaxCheckEngine(db, 1).execute("2026-09")["income_tax_summary"]
         assert summary["declared_tax_payable"] == 350.0
@@ -630,6 +634,8 @@ class TestRemove222104AndExpenseMap:
             expense=ExpenseCreate(
                 category=category, amount=Decimal("10"),
                 expense_date=datetime(2026, 9, 10),
+                functional_category="管理费用", payment_method="company",
+                payment_status="unpaid",
             ),
         ), db)
         move = db.query(AccountMove).filter(

@@ -22,9 +22,8 @@ class ProjectCreate(BaseModel):
 
     name: str = Field(..., min_length=1, max_length=100, description="项目名称（同账套唯一）")
     status: str = Field(
-        default=ProjectStatus.ACTIVE,
-        description="项目状态（真相源 enums.ProjectStatus）：active 进行中 / closed 已关闭",
-    )
+
+        description="项目状态（真相源 enums.ProjectStatus）：active 进行中 / closed 已关闭")
 
     @model_validator(mode="after")
     def _validate_values(self):
@@ -51,8 +50,7 @@ class ProjectIssueCreate(BaseModel):
     issue_date: date = Field(..., description="领用日期 YYYY-MM-DD")
     idempotency_key: Optional[str] = Field(
         None, max_length=120,
-        description="业务幂等键（#165）；同一账本内重发同一 key 返回首次结果，不产生第二笔出库",
-    )
+        description="业务幂等键（#165）；同一账本内重发同一 key 返回首次结果，不产生第二笔出库")
     notes: str = Field(default="", max_length=500)
 
 
@@ -69,39 +67,31 @@ class ProjectCostEntryCreate(BaseModel):
     entry_type: str = Field(..., description="归集行类型：outsource_services 或 labor")
     amount: Optional[Decimal] = Field(
         None, gt=0, max_digits=12, decimal_places=2,
-        description="归集金额（L1 外部值）；引用垫付单时可省略，金额取该垫付单",
-    )
+        description="归集金额（L1 外部值）；引用垫付单时可省略，金额取该垫付单")
     entry_date: date = Field(..., description="业务日期 YYYY-MM-DD")
     channel: Optional[str] = Field(
-        None, description="贷方付款通道：payable/cash/bank/payroll；引用垫付单时不填",
-    )
+        None, description="贷方付款通道：payable/cash/bank/payroll；引用垫付单时不填")
     personal_advance_id: Optional[int] = Field(
         None, gt=0,
-        description="引用已存在的个人垫付单（借方须为 4001 生产成本）；归集行沿用其凭证，不重复过账",
-    )
+        description="引用已存在的个人垫付单（借方须为 4001 生产成本）；归集行沿用其凭证，不重复过账")
     withholding_tax_amount: Decimal = Field(
-        default=Decimal("0"), ge=0, max_digits=12, decimal_places=2,
-        description="代扣个人所得税（用户按主管税务机关口径给出，系统不判定起征点）",
-    )
+        ge=0, max_digits=12, decimal_places=2,
+        description="代扣个人所得税（用户按主管税务机关口径给出，系统不判定起征点）")
     bank_account_id: Optional[int] = Field(None, gt=0, description="bank 通道必填")
     partner_id: Optional[int] = Field(None, gt=0, description="对手方 ID（挂账/付款对象）")
     partner_type: Optional[str] = Field(None, max_length=50, description="对手方类型：supplier/advancer 等")
     labor_engagement: Optional[str] = Field(
-        None, description="用工性质（labor 行必填）：一次性劳务 / 长期雇佣",
-    )
+        None, description="用工性质（labor 行必填）：一次性劳务 / 长期雇佣")
     labor_evidence_source: str = Field(
         default="", max_length=50,
-        description="用工性质判定依据来源：user_statement/screenshot/system_query/file_recognition",
-    )
+        description="用工性质判定依据来源：user_statement/screenshot/system_query/file_recognition")
     labor_evidence_detail: str = Field(
-        default="", max_length=2000, description="用工性质判定依据（labor 行必填，写明谁、何时、如何确认）",
-    )
+        default="", max_length=2000, description="用工性质判定依据（labor 行必填，写明谁、何时、如何确认）")
     source_type: Optional[str] = Field(None, max_length=50, description="来源实体类型（与 source_id 成对）")
     source_id: Optional[int] = Field(None, gt=0, description="来源单据 ID（与 source_type 成对）")
     idempotency_key: Optional[str] = Field(
         None, max_length=120,
-        description="业务幂等键（#165）；同一账本内重发同一 key 返回首次结果，不产生第二张归集行与第二次过账",
-    )
+        description="业务幂等键（#165）；同一账本内重发同一 key 返回首次结果，不产生第二张归集行与第二次过账")
     notes: str = Field(default="", max_length=500)
 
     @model_validator(mode="after")
@@ -185,12 +175,10 @@ class ProjectCostTransferCreate(BaseModel):
     transfer_date: date = Field(..., description="结转业务日期 YYYY-MM-DD（凭证日）")
     entry_ids: Optional[list[int]] = Field(
         None, description="勾选结转的归集行 ID 列表；缺省表示整项目全部未结转行，"
-        "传空列表会被拒绝（部分结转至少选一行）",
-    )
+        "传空列表会被拒绝（部分结转至少选一行）")
     expected_amount: Optional[Decimal] = Field(
         None, ge=0, max_digits=12, decimal_places=2,
-        description="调用方主张的结转金额；提供时命令层写库前逐分勾稽，不一致拒绝",
-    )
+        description="调用方主张的结转金额；提供时命令层写库前逐分勾稽，不一致拒绝")
     notes: str = Field(default="", max_length=500)
 
     @model_validator(mode="after")
@@ -220,6 +208,5 @@ class ProjectCostTransferReverse(BaseModel):
 
     transfer_id: int = Field(..., gt=0, description="要红冲的结转批次 ID")
     reversal_date: Optional[date] = Field(
-        None, description="红冲凭证业务日期；缺省沿用原结转日期（与既有冲红口径一致）",
-    )
+        None, description="红冲凭证业务日期；缺省沿用原结转日期（与既有冲红口径一致）")
     notes: str = Field(default="", max_length=500)

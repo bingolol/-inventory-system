@@ -30,7 +30,7 @@ GUARD_KEYWORD = "未锁定"
 def _seed(db, unit_cost, total_cost=Decimal("500"), with_move=True):
     """已完成销售单 + 出库流水。unit_cost=None 会被列默认值落成 0"""
     db.add(models.Account(id=1, name="测试账本", type="company", code="test",
-                          taxpayer_type_l3="small_scale"))
+                          taxpayer_type_l3="small_scale", urban_tax_rate_tier_l3='city'))
     db.add(models.TaxpayerTypeHistory(
         account_id=1, taxpayer_type_l3="small_scale",
         effective_period="2026-06", effective_date=date(2026, 6, 1),
@@ -41,7 +41,7 @@ def _seed(db, unit_cost, total_cost=Decimal("500"), with_move=True):
     db.add(models.SaleOrder(id=100, account_id=1, order_no="XS-001",
                             total_price_l1=Decimal("1000"), tax_amount_l1=Decimal("0"),
                             payment_status="unpaid", status="completed",
-                            sale_date_l1=datetime(2026, 6, 15)))
+                            sale_date_l1=datetime(2026, 6, 15), order_type='retail'))
     db.add(models.SaleItem(id=1, order_id=100, product_id=10, quantity_l1=5,
                            unit_price_l1=Decimal("200"), tax_rate_l1=Decimal("0"),
                            total_price_l1=Decimal("1000"), unit_cost_l2=unit_cost))

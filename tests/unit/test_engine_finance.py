@@ -14,7 +14,7 @@ from tests.factories import ensure_identity_baseline
 @pytest.fixture
 def account(db):
     a = Account(id=1, name="测试", type="company", code="test",
-                taxpayer_type_l3="general")
+                taxpayer_type_l3="general", urban_tax_rate_tier_l3='city')
     db.add(a)
     db.flush()
     ensure_identity_baseline(db, a)
@@ -56,7 +56,7 @@ def accts(db, ledger):
 @pytest.fixture
 def product(db):
     p = Product(id=1, account_id=1, name="测试商品", sku="T-001",
-                purchase_price_l3=Decimal("10"), sale_price_l3=Decimal("20"))
+                purchase_price_l3=Decimal("10"), sale_price_l3=Decimal("20"), track_inventory_l3=True)
     db.add(p)
     db.commit()
     return p
@@ -73,6 +73,8 @@ class TestRecordPurchase:
             payment_method=PaymentMethod.COMPANY,
             purchase_date_l1=FIXED_DATE,
             inventory_account_code_l3="1405",
+        order_type='retail',
+        payment_status='unpaid',
         )
         db.add(po)
         db.flush()
@@ -120,6 +122,8 @@ class TestRecordPurchase:
             payment_method=PaymentMethod.COMPANY,
             purchase_date_l1=FIXED_DATE,
             inventory_account_code_l3="1405",
+        order_type='retail',
+        payment_status='unpaid',
         )
         db.add(po)
         db.flush()
@@ -152,6 +156,8 @@ class TestRecordSale:
             tax_amount_l1=Decimal("26.00"),
             status=OrderStatus.COMPLETED,
             sale_date_l1=FIXED_DATE,
+        order_type='retail',
+        payment_status='unpaid',
         )
         db.add(so)
         db.flush()
@@ -202,6 +208,8 @@ class TestReverse:
             payment_method=PaymentMethod.COMPANY,
             purchase_date_l1=FIXED_DATE,
             inventory_account_code_l3="1405",
+        order_type='retail',
+        payment_status='unpaid',
         )
         db.add(po)
         db.flush()
@@ -249,6 +257,8 @@ class TestReverse:
             total_price_l1=Decimal("200.00"),
             status=OrderStatus.COMPLETED,
             sale_date_l1=FIXED_DATE,
+        order_type='retail',
+        payment_status='unpaid',
         )
         db.add(so)
         db.flush()

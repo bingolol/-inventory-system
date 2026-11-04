@@ -84,8 +84,8 @@ def create_opening_balance(data: schemas.OpeningBalanceCreate, account_id: int =
         entity_id=opening_balance.id,
         summary=f"期初余额创建成功，日期 {opening_balance.date_l1}",
         ai_hint="期初余额已创建。可以开始录入业务数据。",
-        data=_build_ob_out(opening_balance)
-    )
+        data=_build_ob_out(opening_balance),
+    changes={}, success=True)
     return result.to_dict()
 
 

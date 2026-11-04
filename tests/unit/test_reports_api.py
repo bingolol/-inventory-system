@@ -33,7 +33,7 @@ def api_test_db():
     db = Session()
 
     acc = Account(id=1, name="API测试", code="api_test", type="company",
-                  taxpayer_type_l3="small_scale")
+                  taxpayer_type_l3="small_scale", urban_tax_rate_tier_l3='city')
     db.add(acc); db.flush()
     ledger = Ledger(code=acc.code, name=acc.name, type=acc.type,
                     taxpayer_type_l3=acc.taxpayer_type_l3)

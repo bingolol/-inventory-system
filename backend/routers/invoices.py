@@ -204,7 +204,7 @@ async def create_invoice(
                 review_status=invoice.review_status,
                 review_reason=invoice.review_reason,
                 notes=invoice.notes,
-            )
+            items=[], payment_method='company')
             db_invoice = dispatch(cmd, db)
     except ValueError as e:
         raise BusinessError(code=ErrorCode.VALIDATION_ERROR, data={"details": "创建发票失败，请检查输入数据"})
@@ -219,8 +219,8 @@ async def create_invoice(
         entity_id=db_invoice.id,
         summary=f"发票 {db_invoice.invoice_no} 创建成功，金额 {db_invoice.amount_with_tax_l1}",
         ai_hint="发票已创建。",
-        data=_invoice_to_out(db_invoice, db).model_dump()
-    )
+        data=_invoice_to_out(db_invoice, db).model_dump(),
+    changes={}, success=True)
     return result.to_dict()
 
 
@@ -309,7 +309,7 @@ async def quick_create_invoice(
                     change_date=invoice.change_date,
                     review_status=invoice.review_status,
                     review_reason=invoice.review_reason,
-                )
+                certification_status='n_a')
                 db_invoice = dispatch(cmd, db)
                 db_asset = None
     except ValueError as e:
@@ -331,7 +331,7 @@ async def quick_create_invoice(
         summary=f"发票 {db_invoice.invoice_no} 创建成功，金额 {db_invoice.amount_with_tax_l1}",
         ai_hint="发票 + 固定资产已原子创建并关联。" if db_asset else "发票已创建。",
         data=_invoice_to_out(db_invoice, db).model_dump(),
-    )
+    changes={}, success=True)
     out = op.to_dict()
     if db_invoice.related_order_id and db_invoice.related_order_type == EntityType.SALE_ORDER.value:
         out["sale_order_id"] = db_invoice.related_order_id
@@ -391,7 +391,7 @@ async def upload_pdf(
                 issue_date=issue_date,
                 pdf_path=file_path,
                 notes=notes,
-            )
+            certification_status='n_a', items=[], payment_method='company')
             db_invoice = dispatch(cmd, db)
     except IntegrityError:
         raise BusinessError(code=ErrorCode.INVOICE_DUPLICATE_NUMBER, data={"invoice_number": invoice_no})
@@ -464,8 +464,8 @@ async def certify_invoice_endpoint(
         entity_id=invoice_id,
         summary=f"发票认证成功",
         ai_hint="发票已认证，可在税务报表中抵扣进项税额。",
-        data={"invoice_id": invoice_id}
-    )
+        data={"invoice_id": invoice_id},
+    changes={}, success=True)
     return result.to_dict()
 
 
@@ -524,7 +524,7 @@ async def reverse_invoice(
             "red_amount_with_tax": str(red.amount_with_tax_l1),
             "cascade": cascade,
         },
-    )
+    changes={}, success=True)
     return op.to_dict()
 
 
@@ -574,8 +574,8 @@ async def update_invoice(
         entity_id=invoice.id,
         summary=f"发票 {invoice.invoice_no} 更新成功",
         ai_hint="发票已更新。",
-        data=_invoice_to_out(invoice, db).model_dump()
-    )
+        data=_invoice_to_out(invoice, db).model_dump(),
+    changes={}, success=True)
     return result.to_dict()
 
 
@@ -601,8 +601,8 @@ async def delete_invoice(
         entity_id=invoice_id,
         summary=f"发票已废弃删除",
         ai_hint="请使用冲红接口。",
-        data={"invoice_id": invoice_id, "invoice_no": invoice_id}
-    )
+        data={"invoice_id": invoice_id, "invoice_no": invoice_id},
+    changes={}, success=True)
     return result.to_dict()
 
 

@@ -19,28 +19,28 @@ from account_codes import ACCOUNTS_PAYABLE
 class OpeningBalanceBase(BaseModel):
     date: str  # YYYY-MM-DD格式
     # 流动资产
-    cash_balance: Decimal = Field(default=Decimal('0'), ge=0, max_digits=12, decimal_places=2)
-    bank_balance: Decimal = Field(default=Decimal('0'), ge=0, max_digits=12, decimal_places=2)
-    accounts_receivable: Decimal = Field(default=Decimal('0'), ge=0, max_digits=12, decimal_places=2)
-    inventory_value: Decimal = Field(default=Decimal('0'), ge=0, max_digits=12, decimal_places=2)
+    cash_balance: Decimal = Field(ge=0, max_digits=12, decimal_places=2)
+    bank_balance: Decimal = Field(ge=0, max_digits=12, decimal_places=2)
+    accounts_receivable: Decimal = Field(ge=0, max_digits=12, decimal_places=2)
+    inventory_value: Decimal = Field(ge=0, max_digits=12, decimal_places=2)
     # 非流动资产
-    fixed_assets_original: Decimal = Field(default=Decimal('0'), ge=0, max_digits=12, decimal_places=2)
-    accumulated_depreciation: Decimal = Field(default=Decimal('0'), ge=0, max_digits=12, decimal_places=2)
-    intangible_assets_original: Decimal = Field(default=Decimal('0'), ge=0, max_digits=12, decimal_places=2)
-    accumulated_amortization: Decimal = Field(default=Decimal('0'), ge=0, max_digits=12, decimal_places=2)
+    fixed_assets_original: Decimal = Field(ge=0, max_digits=12, decimal_places=2)
+    accumulated_depreciation: Decimal = Field(ge=0, max_digits=12, decimal_places=2)
+    intangible_assets_original: Decimal = Field(ge=0, max_digits=12, decimal_places=2)
+    accumulated_amortization: Decimal = Field(ge=0, max_digits=12, decimal_places=2)
     # 流动负债
-    accounts_payable: Decimal = Field(default=Decimal('0'), ge=0, max_digits=12, decimal_places=2)
-    tax_payable: Decimal = Field(default=Decimal('0'), ge=0, max_digits=12, decimal_places=2)
+    accounts_payable: Decimal = Field(ge=0, max_digits=12, decimal_places=2)
+    tax_payable: Decimal = Field(ge=0, max_digits=12, decimal_places=2)
     # 非流动负债
-    long_term_borrowings: Decimal = Field(default=Decimal('0'), ge=0, max_digits=12, decimal_places=2)
+    long_term_borrowings: Decimal = Field(ge=0, max_digits=12, decimal_places=2)
     # 权益
-    paid_in_capital: Decimal = Field(default=Decimal('0'), ge=0, max_digits=12, decimal_places=2)
-    retained_earnings: Decimal = Field(default=Decimal('0'), max_digits=12, decimal_places=2)
+    paid_in_capital: Decimal = Field(ge=0, max_digits=12, decimal_places=2)
+    retained_earnings: Decimal = Field(max_digits=12, decimal_places=2)
 
 
 class OpeningBalanceCreate(OpeningBalanceBase):
     # 账套已有业务凭证时，新建期初会遮蔽原期初，必须显式确认后才落库
-    force: bool = False
+    force: bool
 
 
 class OpeningBalanceUpdate(BaseModel):
@@ -67,7 +67,7 @@ class OpeningBalanceOut(OpeningBalanceBase):
     updated_at: datetime
 
     model_config = {"from_attributes": True}
-    
+
     @classmethod
     def model_validate(cls, obj):
         # 将 ORM 的 date_l1 字段映射到 Schema 的 date 字段
@@ -86,20 +86,20 @@ class FixedAssetBase(BaseModel):
     original_value: Decimal = Field(..., gt=0, max_digits=12, decimal_places=2, description="原值")
     salvage_rate: Decimal = Field(..., ge=0, le=1, max_digits=5, decimal_places=2, description="残值率（L3 政策配置，必填）")
     useful_life: int = Field(..., gt=0, description="使用寿命(月)")
-    depreciation_method: str = Field(default="年限平均法", description="折旧方法")
+    depreciation_method: str = Field(description="折旧方法")
     start_date: str = Field(..., description="开始折旧日期(YYYY-MM-DD)")
-    accumulated_depreciation: Decimal = Field(default=Decimal('0'), ge=0, max_digits=12, decimal_places=2, description="累计折旧")
-    status: str = Field(default="在用", description="在用/停用/报废/已冲红")
+    accumulated_depreciation: Decimal = Field(ge=0, max_digits=12, decimal_places=2, description="累计折旧")
+    status: str = Field(description="在用/停用/报废/已冲红")
 
 
 class FixedAssetCreate(FixedAssetBase):
     category: AssetCategoryInput = Field(None, max_length=50, pattern=ASSET_CATEGORY_PATTERN,
         description="资产类别，合法值见 /api/enums 的 asset_categories")
-    depreciation_method: str = Field(default="年限平均法", pattern=DEPRECIATION_METHOD_PATTERN, description="折旧方法")
-    status: str = Field(default="在用", pattern=ASSET_STATUS_PATTERN, description="在用/停用/报废/已冲红")
-    tax_rate: Decimal = Field(default=Decimal("0"), ge=0, le=1, max_digits=5, decimal_places=2,
+    depreciation_method: str = Field(pattern=DEPRECIATION_METHOD_PATTERN, description="折旧方法")
+    status: str = Field(pattern=ASSET_STATUS_PATTERN, description="在用/停用/报废/已冲红")
+    tax_rate: Decimal = Field(ge=0, le=1, max_digits=5, decimal_places=2,
         description="增值税税率（一般纳税人价税分离用，0=不分离）")
-    payment_method: str = Field(default="company", pattern=PAYMENT_METHOD_PATTERN,
+    payment_method: str = Field(pattern=PAYMENT_METHOD_PATTERN,
         description="付款方式: company=公司付款(贷2202应付账款) | private_advance=个人垫付(贷2241其他应付款)")
     advancer_name: Optional[str] = Field(default=None, max_length=100,
         description="实际垫付人姓名，仅 payment_method=private_advance 时必填")
@@ -142,7 +142,7 @@ class FixedAssetOut(FixedAssetBase):
     updated_at: datetime
 
     model_config = {"from_attributes": True}
-    
+
     @classmethod
     def model_validate(cls, obj):
         # 将 ORM 的 start_date_l1 字段映射到 Schema 的 start_date 字段
@@ -174,8 +174,8 @@ class IntangibleAssetBase(BaseModel):
     original_value: Decimal = Field(..., gt=0, max_digits=12, decimal_places=2, description="原值")
     useful_life: int = Field(..., gt=0, description="使用寿命(月)")
     start_date: str = Field(..., description="开始摊销日期(YYYY-MM-DD)")
-    accumulated_amortization: Decimal = Field(default=Decimal('0'), ge=0, max_digits=12, decimal_places=2, description="累计摊销")
-    status: str = Field(default="使用中", pattern=INTANGIBLE_ASSET_STATUS_PATTERN, description="使用中/已报废")
+    accumulated_amortization: Decimal = Field(ge=0, max_digits=12, decimal_places=2, description="累计摊销")
+    status: str = Field(pattern=INTANGIBLE_ASSET_STATUS_PATTERN, description="使用中/已报废")
 
 
 class IntangibleAssetCreate(IntangibleAssetBase):
@@ -202,7 +202,7 @@ class IntangibleAssetOut(IntangibleAssetBase):
     updated_at: datetime
 
     model_config = {"from_attributes": True}
-    
+
     @classmethod
     def model_validate(cls, obj):
         # 将 ORM 的 start_date_l1 字段映射到 Schema 的 start_date 字段
@@ -501,9 +501,9 @@ class VATDeclarationOut(BaseModel):
 
 class SurchargeDeclarationCreate(BaseModel):
     period: str
-    urban_construction_tax_l1: Decimal = Decimal("0")
-    education_surcharge_l1: Decimal = Decimal("0")
-    local_education_surcharge_l1: Decimal = Decimal("0")
+    urban_construction_tax_l1: Decimal
+    education_surcharge_l1: Decimal
+    local_education_surcharge_l1: Decimal
     notes: str = ""
     declared_at: Optional[datetime] = Field(
         None, description="实际申报日期；不传=缺证，declared_at 留空并标待核")
@@ -532,24 +532,19 @@ class IncomeTaxDeclarationCreate(BaseModel):
     period: str = Field(..., pattern="^\\d{4}-Q[1-4]$", description="YYYY-Qn")
     declared_prepaid_cumulative: Optional[Decimal] = Field(
         None, max_digits=14, decimal_places=2,
-        description="A200000 第30行：本年累计已预缴所得税额；不填则由系统按此前申报推定",
-    )
+        description="A200000 第30行：本年累计已预缴所得税额；不填则由系统按此前申报推定")
     tax_supplement: Optional[Decimal] = Field(
         None, max_digits=14, decimal_places=2,
-        description="A200000 第32行：本期应补（退）所得税额；不填则按公式计算",
-    )
+        description="A200000 第32行：本期应补（退）所得税额；不填则按公式计算")
     actual_tax_payable: Optional[Decimal] = Field(
         None, max_digits=14, decimal_places=2,
-        description="实际应纳所得税额；不填则采用系统测算值",
-    )
+        description="实际应纳所得税额；不填则采用系统测算值")
     reduction_amount: Optional[Decimal] = Field(
         None, max_digits=14, decimal_places=2,
-        description="减免所得税额；不填则采用系统测算值",
-    )
+        description="减免所得税额；不填则采用系统测算值")
     special_business_prepaid: Decimal = Field(
-        default=Decimal("0"), max_digits=14, decimal_places=2,
-        description="特定业务预缴（征）所得税额",
-    )
+        max_digits=14, decimal_places=2,
+        description="特定业务预缴（征）所得税额")
     form_version: str = Field(default="", description="申报表版本/表单编号")
     source_evidence: str = Field(default="", description="申报表/回执等来源证据")
     notes: str = ""

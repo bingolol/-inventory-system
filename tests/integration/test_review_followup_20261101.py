@@ -54,7 +54,7 @@ def test_create_purchase_order_requires_inventory_account(db):
             order_type="purchase", account_id=get_account_id(), operator="test",
             items=[], business_date=datetime(2026, 11, 1),
             auto_generated_from="INV-FIXTURE",
-        ), db)
+        deduct_inventory=True, has_invoice=True, payment_method='company', payment_status='unpaid'), db)
 
     assert caught.value.code == ErrorCode.TRUTH_SOURCE_FIELD_MISSING
     assert caught.value.data["field"] == "PurchaseOrder.inventory_account_code_l3"
@@ -64,7 +64,7 @@ def test_create_purchase_order_requires_inventory_account(db):
             order_type="purchase", account_id=get_account_id(), operator="test",
             items=[], business_date=datetime(2026, 11, 1),
             auto_generated_from="INV-FIXTURE", inventory_account_code="9999",
-        ), db)
+        deduct_inventory=True, has_invoice=True, payment_method='company', payment_status='unpaid'), db)
     assert invalid.value.code == ErrorCode.VALIDATION_ERROR
 
 
@@ -85,6 +85,7 @@ def test_surcharge_correction_saves_notes_without_amount_change(db):
         input_tax_l1=Decimal("0"), vat_payable_l1=Decimal("0"),
         carry_forward_l1=Decimal("0"),
         period_start=date(2026, 4, 1), period_end=date(2026, 6, 30),
+    verification_status='pending',
     )
     db.add(vat)
     db.flush()
@@ -123,11 +124,17 @@ def test_purchase_inventory_account_can_be_filled_before_completion(db):
         account_id=account_id, order_no="CG-FILL-PENDING-1",
         purchase_date_l1=datetime(2026, 11, 1), total_price_l1=Decimal("100.00"),
         status=OrderStatus.PENDING,
+    order_type='retail',
+    payment_method='company',
+    payment_status='unpaid',
     )
     completed = models.PurchaseOrder(
         account_id=account_id, order_no="CG-FILL-DONE-1",
         purchase_date_l1=datetime(2026, 11, 1), total_price_l1=Decimal("100.00"),
         status=OrderStatus.COMPLETED,
+    order_type='retail',
+    payment_method='company',
+    payment_status='unpaid',
     )
     db.add_all([pending, completed])
     db.commit()
@@ -170,6 +177,9 @@ def test_pending_purchase_completed_posts_journal_with_filled_account(db):
         account_id=account_id, order_no="CG-FILL-POST-1",
         purchase_date_l1=datetime(2026, 11, 1), total_price_l1=Decimal("100.00"),
         tax_amount_l1=Decimal("0"), status=OrderStatus.PENDING,
+    order_type='retail',
+    payment_method='company',
+    payment_status='unpaid',
     )
     db.add(order)
     db.flush()
@@ -212,7 +222,7 @@ def test_cancelled_purchase_restore_generates_new_positive_entry(db):
         items=[{"product_id": product.id, "quantity_l1": 1,
                 "unit_price_l1": Decimal("100.00"), "tax_rate_l1": Decimal("0")}],
         auto_generated_from="INV-TEST", inventory_account_code="1405",
-    ), db)
+    deduct_inventory=True, has_invoice=True, payment_method='company', payment_status='unpaid'), db)
     db.commit()
 
     def moves():
@@ -253,6 +263,9 @@ def test_restore_purchase_order_rebuilds_completed_entry(db):
         purchase_date_l1=datetime(2026, 11, 1), total_price_l1=Decimal("100.00"),
         tax_amount_l1=Decimal("0"), status=OrderStatus.CANCELLED,
         inventory_account_code_l3="1405",
+    order_type='retail',
+    payment_method='company',
+    payment_status='unpaid',
     )
     db.add(order)
     db.flush()
@@ -287,6 +300,10 @@ def test_invoice_update_rejects_half_related_link(db):
         amount_with_tax_l1=Decimal("113.00"),
         issue_date_l1=datetime(2026, 11, 1), counterparty_name="虚构供应商",
         seller_name="虚构供应商", buyer_name="本公司",
+    certification_status_l3='n_a',
+    change_type_l1='normal',
+    is_red_invoice=False,
+    review_status_l1='not_required',
     )
     db.add(invoice)
     db.commit()
@@ -314,6 +331,10 @@ def test_invoice_update_rejects_nonexistent_related_order(db):
         amount_with_tax_l1=Decimal("113.00"),
         issue_date_l1=datetime(2026, 11, 1), counterparty_name="虚构供应商",
         seller_name="虚构供应商", buyer_name="本公司",
+    certification_status_l3='n_a',
+    change_type_l1='normal',
+    is_red_invoice=False,
+    review_status_l1='not_required',
     )
     db.add(invoice)
     db.commit()
@@ -346,6 +367,8 @@ def test_mcp_payment_hint_uses_other_payables_for_private_advance(client, db):
         account_id=account_id, order_no="CG-TEST-PRIV-1",
         purchase_date_l1=datetime(2026, 11, 1), total_price_l1=Decimal("100.00"),
         payment_method="private_advance",
+    order_type='retail',
+    payment_status='unpaid',
     )
     db.add(order)
     db.commit()

@@ -99,7 +99,8 @@ def test_mcp_expense_category_enum_matches_truth_source():
 def test_intangible_asset_status_is_validated_on_create_and_update():
     """INTANGIBLE_ASSET_STATUS_PATTERN 曾零引用，任意状态字串都能写库。"""
     from schemas.finance import IntangibleAssetCreate, IntangibleAssetUpdate
-    base = dict(asset_code="WX1", name="软件", original_value=100, useful_life=12, start_date="2026-01-01")
+    base = dict(asset_code="WX1", name="软件", original_value=100, useful_life=12,
+                start_date="2026-01-01", accumulated_amortization=0)
     with pytest.raises(ValidationError):
         IntangibleAssetCreate(**base, status="丢失")
     with pytest.raises(ValidationError):
@@ -115,7 +116,9 @@ def test_asset_category_lists_reach_patterns_and_the_enum_endpoint():
     from schemas.finance import FixedAssetCreate, IntangibleAssetCreate
 
     fixed = dict(asset_code="FA-CAT-1", name="虚构类别设备", original_value=100,
-                 salvage_rate=0, useful_life=12, start_date="2026-01-01")
+                 salvage_rate=0, useful_life=12, start_date="2026-01-01",
+                 depreciation_method="年限平均法", accumulated_depreciation=0,
+                 status="在用", tax_rate=0, payment_method="company")
     with pytest.raises(ValidationError):
         FixedAssetCreate(**fixed, category="随手写的类别")
     assert FixedAssetCreate(**fixed, category="电子设备").category == "电子设备"
@@ -123,7 +126,8 @@ def test_asset_category_lists_reach_patterns_and_the_enum_endpoint():
     assert FixedAssetCreate(**fixed, category="").category is None
 
     intangible = dict(asset_code="IA-CAT-1", name="虚构类别软件", original_value=100,
-                      useful_life=60, start_date="2026-01-01")
+                      useful_life=60, start_date="2026-01-01",
+                      accumulated_amortization=0, status="使用中")
     with pytest.raises(ValidationError):
         IntangibleAssetCreate(**intangible, category="电子设备")
     assert IntangibleAssetCreate(**intangible, category="软件").category == "软件"

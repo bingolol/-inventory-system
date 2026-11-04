@@ -13,12 +13,13 @@ from dependencies import get_user_from_token
 from errors import BusinessError, ErrorCode
 import models
 from models import Account
-from services.taxpayer_history import record_initial_history
 from schemas.user import (
     LoginRequest, LoginResponse,
+    InitialSetupRequest, AutoLoginSetupRequest,
     RefreshRequest, RefreshResponse,
     ChangePasswordRequest, UserInfoResponse, LogoutResponse,
 )
+from services.taxpayer_history import record_initial_history, validate_initial_tax_fields
 
 router = APIRouter(tags=["认证"])
 
@@ -47,13 +48,16 @@ def has_users(db: Session = Depends(get_db)):
 
 
 @router.post("/api/auth/register", response_model=LoginResponse)
-def register(body: LoginRequest, db: Session = Depends(get_db)):
+def register(body: InitialSetupRequest, db: Session = Depends(get_db)):
     if db.query(models.User).count() > 0:
         raise HTTPException(status_code=403, detail="系统已初始化，无法重复注册")
 
+    validate_initial_tax_fields(body.taxpayer_type, body.urban_tax_rate_tier)
     account = db.query(models.Account).first()
     if account is None:
-        account = Account(name="默认账本", type="company", code="default", taxpayer_type_l3="small_scale")
+        account = Account(name="默认账本", type="company", code="default",
+                          taxpayer_type_l3=body.taxpayer_type,
+                          urban_tax_rate_tier_l3=body.urban_tax_rate_tier)
         db.add(account)
         db.flush()
     record_initial_history(db, account, account.taxpayer_type_l3)
@@ -163,10 +167,11 @@ def login(body: LoginRequest, db: Session = Depends(get_db)):
 
 
 @router.post("/api/auth/auto-login", response_model=LoginResponse)
-def auto_login(db: Session = Depends(get_db)):
+def auto_login(body: AutoLoginSetupRequest, db: Session = Depends(get_db)):
     """首次初始化：仅当数据库无用户时可用。
     自动创建默认账本 + admin 账号，口令取 AUTO_LOGIN_PASSWORD 环境变量；
-    没配该变量即拒绝建号——猜一个口令写进哈希，等于给任何知道这条路径的人留门。"""
+    没配该变量即拒绝建号——猜一个口令写进哈希，等于给任何知道这条路径的人留门。
+    纳税人类型与城建税档次由请求显式携带，不落默认值。"""
     if db.query(models.User).count() > 0:
         raise HTTPException(status_code=403, detail="auto-login 仅限首次初始化使用，请通过正常登录")
 
@@ -174,10 +179,13 @@ def auto_login(db: Session = Depends(get_db)):
     if not pwd:
         raise BusinessError(code=ErrorCode.AUTO_LOGIN_PASSWORD_NOT_CONFIGURED)
 
+    validate_initial_tax_fields(body.taxpayer_type, body.urban_tax_rate_tier)
     from models import Account
     acct = db.query(Account).first()
     if acct is None:
-        acct = Account(name="默认账本", type="company", code="default", taxpayer_type_l3="small_scale")
+        acct = Account(name="默认账本", type="company", code="default",
+                       taxpayer_type_l3=body.taxpayer_type,
+                       urban_tax_rate_tier_l3=body.urban_tax_rate_tier)
         db.add(acct)
         db.flush()
     record_initial_history(db, acct, acct.taxpayer_type_l3)

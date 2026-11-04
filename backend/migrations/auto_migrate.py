@@ -1,4 +1,26 @@
-"""自动检测并添加模型中新增但数据库表缺少的列（仅 SQLite）"""
+"""自动检测并添加模型中新增但数据库表缺少的列（仅 SQLite）。
+
+旧库升级给 NOT NULL 列补存量行的值时，只认这里登记的显式回填值——
+不从模型默认值猜（声明层已不设默认），也不按列类型猜；没登记就报错，
+把「旧数据此刻是什么状态」这个迁移决策留给登记处。
+"""
+
+# (表名, 列名) → SQLite DEFAULT 字面量（含引号）
+LEGACY_BACKFILL = {
+    # 旧库项目全部处于进行中状态，升级即激活
+    ("projects", "status"): "'active'",
+    # 旧身份记录没有依据文本，空串占位
+    ("taxpayer_type_history", "basis"): "''",
+    # 旧身份记录一律按未核实处理
+    ("taxpayer_type_history", "confirmation_status"): "'unconfirmed'",
+    # 红字发票是后有能力：存量票全部是蓝票，事实可推导
+    ("invoices", "is_red_invoice"): "0",
+    # 归集行计数与结转状态：结转单创建即过账，存量行为 0 行/过账态
+    ("project_cost_transfers", "entry_count"): "0",
+    ("project_cost_transfers", "status"): "'posted'",
+    # 注意：accounts.urban_tax_rate_tier_l3 故意不登记——城建税档次是逐账本的
+    # 政策事实，不许迁移代填；旧库缺此列时启动报错，由操作者显式定档后登记。
+}
 
 
 def run(engine, Base):
@@ -27,6 +49,15 @@ def run(engine, Base):
                     default = f" DEFAULT {val}"
                 elif isinstance(val, str):
                     default = f" DEFAULT '{val}'"
+            elif not col_obj.nullable:
+                key = (table_name, col_name)
+                if key in LEGACY_BACKFILL:
+                    default = f" DEFAULT {LEGACY_BACKFILL[key]}"
+                else:
+                    raise RuntimeError(
+                        f"旧库缺 NOT NULL 列 {table_name}.{col_name}，且迁移回填未登记："
+                        "请在 migrations/auto_migrate.py 的 LEGACY_BACKFILL 显式登记存量行的"
+                        "回填值（不许按列类型或模型默认猜）")
             nullable = "" if col_obj.nullable else " NOT NULL"
             sql = f"ALTER TABLE {table_name} ADD COLUMN {col_name} {col_type}{default}{nullable}"
             with engine.connect() as conn:

@@ -28,7 +28,7 @@ from errors import BusinessError
 def small_scale_account(db):
     """小规模纳税人账本"""
     a = Account(id=1, name="小规模测试", type="company", code="ss-test",
-                taxpayer_type_l3="small_scale")
+                taxpayer_type_l3="small_scale", urban_tax_rate_tier_l3='city')
     db.add(a)
     db.flush()
     ensure_identity_baseline(db, a)
@@ -173,7 +173,7 @@ class TestFix8InventoryAdjustmentAccount:
             account_id=1, product_id=1, quantity=90,
             reason="盘亏测试", unit_cost=100,
             adjust_date="2026-06-15",
-        )
+            gain_account_code='6601', operator="test")
         from commands.product_commands import AdjustInventoryHandler
         handler = AdjustInventoryHandler()
         handler.handle(cmd, db)
@@ -200,7 +200,7 @@ class TestFix8InventoryAdjustmentAccount:
             account_id=1, product_id=1, quantity=110,
             reason="盘盈测试", unit_cost=100,
             adjust_date="2026-06-15",
-        )
+            gain_account_code='6601', operator="test")
         from commands.product_commands import AdjustInventoryHandler
         handler = AdjustInventoryHandler()
         handler.handle(cmd, db)
@@ -247,6 +247,7 @@ class TestFix6ReverseNoneOriginal:
             order_type=OrderType.RETAIL, payment_status=PaymentStatus.UNPAID,
             status=OrderStatus.COMPLETED,
             purchase_date_l1=datetime(2026, 6, 15),
+        payment_method='company',
         )
         db.add(po)
         db.flush()

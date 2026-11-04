@@ -41,6 +41,9 @@ def _invoice(db, invoice_no, direction, invoice_type, issue_date, revenue, rate,
         issue_date_l1=datetime.combine(issue_date, datetime.min.time()),
         certification_status_l3=certification_status,
         counterparty_name="虚构客户", seller_name="测试账本", buyer_name="虚构客户",
+    change_type_l1='normal',
+    is_red_invoice=False,
+    review_status_l1='not_required',
     ))
     db.commit()
 

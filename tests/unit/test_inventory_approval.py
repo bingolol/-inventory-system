@@ -18,7 +18,7 @@ from models_finance import AccountMove, AccountMoveLine, Ledger, LedgerAccount
 @pytest.fixture
 def small_scale_account(db):
     a = Account(id=1, name="小规模测试", type="company", code="ia-test",
-                taxpayer_type_l3="small_scale")
+                taxpayer_type_l3="small_scale", urban_tax_rate_tier_l3='city')
     db.add(a)
     db.commit()
     return a
@@ -71,7 +71,7 @@ def _adjust(db, quantity: int, approved: bool = False):
         account_id=1, operator="test", product_id=1, quantity=quantity,
         reason="盘点", adjust_date="2026-06-15", unit_cost=100,
         approved=approved,
-    )
+    gain_account_code='6601')
     return AdjustInventoryHandler().handle(cmd, db)
 
 
@@ -136,7 +136,7 @@ class TestApprovalTransferOut:
         result = ApproveInventoryAdjustmentHandler().handle(ApproveInventoryAdjustment(
             account_id=1, operator="test", product_id=1, adj_id=adj_id,
             disposition=disposition, approve_date="2026-06-30",
-        ), db)
+        gain_account_code='6601'), db)
         db.flush()
 
         assert result["direction"] == "loss"
@@ -153,7 +153,7 @@ class TestApprovalTransferOut:
         result = ApproveInventoryAdjustmentHandler().handle(ApproveInventoryAdjustment(
             account_id=1, operator="test", product_id=1, adj_id=adj_id,
             disposition="gain", approve_date="2026-06-30",
-        ), db)
+        gain_account_code='6601'), db)
         db.flush()
 
         assert result["direction"] == "gain"
@@ -184,14 +184,14 @@ class TestApprovalTransferOut:
         handler.handle(ApproveInventoryAdjustment(
             account_id=1, operator="test", product_id=1, adj_id=adj_id,
             disposition="management", approve_date="2026-06-30",
-        ), db)
+        gain_account_code='6601'), db)
         db.flush()
 
         with pytest.raises(BusinessError) as exc:
             handler.handle(ApproveInventoryAdjustment(
                 account_id=1, operator="test", product_id=1, adj_id=adj_id,
                 disposition="management", approve_date="2026-06-30",
-            ), db)
+            gain_account_code='6601'), db)
         assert exc.value.code == ErrorCode.INVENTORY_ADJUSTMENT_ALREADY_APPROVED
 
     def test_direction_mismatch_rejected(self, db, ledger, full_accts, product):
@@ -203,7 +203,7 @@ class TestApprovalTransferOut:
             ApproveInventoryAdjustmentHandler().handle(ApproveInventoryAdjustment(
                 account_id=1, operator="test", product_id=1, adj_id=adj_id,
                 disposition="management", approve_date="2026-06-30",
-            ), db)
+            gain_account_code='6601'), db)
         assert exc.value.code == ErrorCode.VALIDATION_ERROR
 
     def test_adjust_with_approved_flag_posts_both_phases(self, db, ledger, full_accts, product):
@@ -232,7 +232,7 @@ class TestReverseAfterApproval:
         ApproveInventoryAdjustmentHandler().handle(ApproveInventoryAdjustment(
             account_id=1, operator="test", product_id=1, adj_id=adj_id,
             disposition="management", approve_date="2026-06-30",
-        ), db)
+        gain_account_code='6601'), db)
         db.flush()
 
         ReverseInventoryAdjustmentHandler().handle(ReverseInventoryAdjustment(

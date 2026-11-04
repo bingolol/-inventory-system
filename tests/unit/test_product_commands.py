@@ -49,7 +49,7 @@ class TestProductCommands:
             unit="个",
             purchase_price=Decimal("100"),
             sale_price=Decimal("150"),
-        ), command_db)
+        track_inventory=True), command_db)
         command_db.commit()
 
         from models import Inventory
@@ -65,7 +65,7 @@ class TestProductCommands:
             account_id=ACCOUNT_ID, operator=OPERATOR,
             name="负库存测试", sku="NEG-001",
             purchase_price=10, sale_price=20,
-        ), command_db)
+        track_inventory=True), command_db)
         command_db.commit()
 
         with pytest.raises(BusinessError) as exc:
@@ -73,7 +73,7 @@ class TestProductCommands:
                 account_id=ACCOUNT_ID, operator=OPERATOR,
                 product_id=product.id, quantity=-5,
                 reason="测试负库存",
-            ), command_db)
+            gain_account_code='6601'), command_db)
         assert "库存" in str(exc.value)
 
     def test_adjustment_positive_ok(self, command_db):
@@ -82,7 +82,7 @@ class TestProductCommands:
             account_id=ACCOUNT_ID, operator=OPERATOR,
             name="调整测试", sku="ADJ-001",
             purchase_price=10, sale_price=20,
-        ), command_db)
+        track_inventory=True), command_db)
         command_db.commit()
 
         result = dispatch(AdjustInventory(
@@ -90,7 +90,7 @@ class TestProductCommands:
             product_id=product.id, quantity=100,
             adjust_date="2026-01-15",
             reason="初始化",
-        ), command_db)
+        gain_account_code='6601'), command_db)
         command_db.commit()
         assert result is not None
         from models import StockMove as SM
@@ -107,7 +107,7 @@ class TestProductCommands:
             name="期初库存测试", sku="OPEN-001",
             purchase_price=10, sale_price=20,
             initial_stock=10, initial_stock_date="2026-01-15",
-        ), command_db)
+        track_inventory=True), command_db)
         command_db.commit()
 
         from models import StockMove
@@ -127,7 +127,7 @@ class TestProductCommands:
                 name="期初无日期", sku="OPEN-002",
                 purchase_price=10, sale_price=20,
                 initial_stock=5,
-            ), command_db)
+            track_inventory=True), command_db)
         assert "期初库存日期" in str(exc.value)
 
     def test_create_product_initial_stock_rejects_bad_date(self, command_db):
@@ -138,5 +138,5 @@ class TestProductCommands:
                 name="期初日期非法", sku="OPEN-003",
                 purchase_price=10, sale_price=20,
                 initial_stock=5, initial_stock_date="2026/01/15",
-            ), command_db)
+            track_inventory=True), command_db)
         assert "格式无效" in str(exc.value)

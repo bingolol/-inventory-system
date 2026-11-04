@@ -27,6 +27,7 @@ def _create_small_scale_account():
             code=f"quick-test-{tag}",
             type="company",
             taxpayer_type_l3="small_scale",
+        urban_tax_rate_tier_l3='city',
         )
         db.add(acc)
         db.flush()

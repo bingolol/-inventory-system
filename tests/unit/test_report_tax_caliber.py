@@ -15,7 +15,7 @@ _ORDER_SEQ = count(1)
 @pytest.fixture
 def general_account(db):
     a = Account(id=10, name="一般纳税人", type="company", code="general_test",
-                taxpayer_type_l3="general")
+                taxpayer_type_l3="general", urban_tax_rate_tier_l3='city')
     db.add(a)
     db.commit()
     return a
@@ -24,7 +24,7 @@ def general_account(db):
 @pytest.fixture
 def small_account(db):
     a = Account(id=11, name="小规模", type="company", code="small_test2",
-                taxpayer_type_l3="small_scale")
+                taxpayer_type_l3="small_scale", urban_tax_rate_tier_l3='city')
     db.add(a)
     db.commit()
     return a
@@ -38,6 +38,8 @@ def _make_sale(db, account_id, total_price, items_data):
         total_price_l1=total_price,
         status=OrderStatus.COMPLETED,
         sale_date_l1=datetime(2026, 6, 1),
+    order_type='retail',
+    payment_status='unpaid',
     )
     db.add(so)
     db.flush()

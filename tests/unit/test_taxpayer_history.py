@@ -15,6 +15,7 @@ from migrations import auto_migrate
 from policy import business_date
 from policy.entity_profile import load_profile
 from routers.auth import auto_login, register
+from schemas.user import AutoLoginSetupRequest, InitialSetupRequest, BootstrapInitRequest
 from routers.bootstrap import bootstrap_init
 from schemas.user import LoginRequest
 from services.business_todos import taxpayer_identity
@@ -37,6 +38,7 @@ def _account(db, code="legacy", taxpayer_type="small_scale", created_at=None):
         name=f"账本-{code}", code=code, type="company",
         taxpayer_type_l3=taxpayer_type,
         created_at=created_at or datetime(2025, 1, 15),
+    urban_tax_rate_tier_l3='city',
     )
     db.add(account)
     db.flush()
@@ -376,7 +378,7 @@ class TestHistoricalResolution:
         _row(db, account.id, "small_scale", date(2025, 12, 1), is_initial=True)
         db.add(models.TaxpayerTypeHistory(
             account_id=account.id, taxpayer_type_l3="general",
-            effective_period="2026-06", confirmation_status="confirmed"))
+            effective_period="2026-06", confirmation_status="confirmed", is_initial=False))
         db.flush()
 
         failure = _identity_error(db, account, date(2026, 6, 16))
@@ -466,6 +468,8 @@ class TestHistoricalResolution:
         db.add(models.TaxpayerTypeHistory(
             account_id=account.id, taxpayer_type_l3="general",
             effective_period="2026-01",
+        confirmation_status='unconfirmed',
+        is_initial=False,
         ))
         db.flush()
 
@@ -729,21 +733,21 @@ class TestCreationPaths:
     def test_create_account_command_writes_initial_history(self, db):
         account = CreateAccountHandler().handle(
             CreateAccount(account_id=0, name="命令账本", code="cmd-account",
-                          taxpayer_type="general", urban_tax_rate_tier="city"), db)
+                          taxpayer_type="general", urban_tax_rate_tier="city", type='company', operator='test'), db)
         rows = _history(db, account.id)
         assert [(row.taxpayer_type_l3, row.is_initial) for row in rows] == [("general", True)]
         assert rows[0].confirmation_status == "confirmed"
         assert rows[0].effective_date == account.created_at.date()
 
     def test_bootstrap_writes_initial_history(self, db):
-        result = bootstrap_init(db)
+        result = bootstrap_init(BootstrapInitRequest(taxpayer_type="small_scale", urban_tax_rate_tier="city"), db)
         rows = _history(db, result["account_id"])
         assert [(row.taxpayer_type_l3, row.is_initial) for row in rows] == [("small_scale", True)]
         assert rows[0].confirmation_status == "confirmed"
         assert rows[0].basis == "账本创建"
 
     def test_register_writes_initial_history(self, db):
-        result = register(LoginRequest(username="new-user", password="test-password-123"), db)
+        result = register(InitialSetupRequest(username="new-user", password="test-password-123", taxpayer_type="small_scale", urban_tax_rate_tier="city"), db)
         rows = _history(db, result.account_id)
         assert [(row.taxpayer_type_l3, row.is_initial) for row in rows] == [("small_scale", True)]
         assert rows[0].confirmation_status == "confirmed"
@@ -751,7 +755,7 @@ class TestCreationPaths:
     def test_auto_login_writes_initial_history(self, db, monkeypatch):
         # 首次初始化的口令只来自 AUTO_LOGIN_PASSWORD（#243），没有默认值可蹭
         monkeypatch.setenv("AUTO_LOGIN_PASSWORD", "测试口令")
-        result = auto_login(db)
+        result = auto_login(AutoLoginSetupRequest(taxpayer_type="small_scale", urban_tax_rate_tier="city"), db)
         rows = _history(db, result.account_id)
         assert [(row.taxpayer_type_l3, row.is_initial) for row in rows] == [("small_scale", True)]
         assert rows[0].confirmation_status == "confirmed"

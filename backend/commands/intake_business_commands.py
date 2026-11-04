@@ -15,11 +15,11 @@ from services.intake_business import fingerprint
 from commands.intake_business_execution import run_business
 
 
-@dataclass
+@dataclass(kw_only=True)
 class SaveIntakeBusinessFacts(Command):
     intake_id: int = 0
     expected_revision: int = 0
-    changes: dict = field(default_factory=dict)
+    changes: dict
 
 
 @register(SaveIntakeBusinessFacts)

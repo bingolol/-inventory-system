@@ -46,6 +46,10 @@ def _invoice(db, invoice_type, rate, revenue, tax, issue_date, invoice_no):
         amount_with_tax_l1=revenue + tax,
         issue_date_l1=datetime.combine(issue_date, datetime.min.time()),
         counterparty_name="客户", seller_name="本公司", buyer_name="客户",
+    certification_status_l3='n_a',
+    change_type_l1='normal',
+    is_red_invoice=False,
+    review_status_l1='not_required',
     )
     db.add(inv)
     db.flush()
@@ -229,7 +233,7 @@ class TestHistoricalProfile:
                 account_id=account.id, taxpayer_type_l3=taxpayer_type,
                 effective_period=effective_date.strftime("%Y-%m"),
                 effective_date=effective_date, basis="测试身份变更",
-                confirmation_status="confirmed", confirmed_at=datetime(2026, 1, 1)))
+                confirmation_status="confirmed", confirmed_at=datetime(2026, 1, 1), is_initial=False))
         db.flush()
 
     def test_engine_validates_historical_small_scale_rates(self, db, ledger):

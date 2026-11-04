@@ -326,6 +326,7 @@ class Test一般纳税人专票自动认证:
         acct = Account(
             name="一般纳税人测试", type="company",
             code=uniq("GT-"), taxpayer_type_l3="general",
+        urban_tax_rate_tier_l3='city',
         )
         db.add(acct)
         db.flush()

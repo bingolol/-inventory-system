@@ -73,10 +73,10 @@ class BatchDepreciateFixedAssetsHandler(CommandHandler):
 # 3. DisposeFixedAsset — 处置固定资产
 # ═══════════════════════════════════════════════════════════
 
-@dataclass
+@dataclass(kw_only=True)
 class DisposeFixedAsset(Command):
     asset_id: int = 0
-    disposal_price: Decimal = Decimal("0")
+    disposal_price: Decimal
     disposal_date: str = ""            # YYYY-MM-DD
     bank_account_id: Optional[int] = None
 
@@ -177,8 +177,7 @@ class ReverseDepreciationHandler(CommandHandler):
             entity_id=dep.id,
             summary=f"折旧冲红成功，资产 #{cmd.asset_id} 期间 {cmd.period} 金额 {dep.amount_l2}",
             ai_hint="折旧已冲红，累计折旧已回退。",
-            data={"asset_id": cmd.asset_id, "period": cmd.period, "amount": str(dep.amount_l2)},
-        ).to_dict()
+            data={"asset_id": cmd.asset_id, "period": cmd.period, "amount": str(dep.amount_l2)},changes={}, success=True).to_dict()
 
 
 # ═══════════════════════════════════════════════════════════
@@ -241,5 +240,4 @@ class ReverseAssetDisposalHandler(CommandHandler):
             entity_id=cmd.asset_id,
             summary=f"资产处置冲红成功，资产 #{cmd.asset_id} 恢复为在用",
             ai_hint="处置已冲红，资产恢复在用状态。如需调整折旧请单独调用 ReverseDepreciation。",
-            data={"asset_id": cmd.asset_id, "status": "在用"},
-        ).to_dict()
+            data={"asset_id": cmd.asset_id, "status": "在用"},changes={}, success=True).to_dict()

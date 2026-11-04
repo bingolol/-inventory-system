@@ -69,8 +69,8 @@ def create_product(data: schemas.ProductCreate, account_id: int = Depends(get_ac
             "created_at": product.created_at.isoformat() if product.created_at else None,
             "updated_at": product.updated_at.isoformat() if product.updated_at else None,
             "current_stock": inv.quantity_l4 if inv else 0
-        }
-    )
+        },
+    changes={}, success=True)
     return result.to_dict()
 
 
@@ -126,8 +126,8 @@ def update_product(product_id: int, data: schemas.ProductUpdate, account_id: int
         entity_id=p.id,
         summary=f"商品 {p.name} 更新成功",
         ai_hint="商品已更新。",
-        data={"id": p.id, "name": p.name, "purchase_price": float(p.purchase_price_l3), "sale_price": float(p.sale_price_l3)}
-    )
+        data={"id": p.id, "name": p.name, "purchase_price": float(p.purchase_price_l3), "sale_price": float(p.sale_price_l3)},
+    changes={}, success=True)
     return result.to_dict()
 
 
@@ -152,6 +152,6 @@ def delete_product(product_id: int, account_id: int = Depends(get_account_id), o
         entity_id=product_id,
         summary=f"商品 {product.name} 删除成功",
         ai_hint="商品已删除。",
-        data={"product_id": product_id, "name": product.name}
-    )
+        data={"product_id": product_id, "name": product.name},
+    changes={}, success=True)
     return result.to_dict()

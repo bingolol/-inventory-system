@@ -27,7 +27,7 @@ def _seed_stock(product_id, quantity=100, unit_cost='50.00'):
             account_id=get_account_id(), product_id=product_id,
             quantity=quantity, adjust_date='2026-01-01',
             reason='测试初始化库存', unit_cost=float(unit_cost),
-        ), session)
+        gain_account_code='6601'), session)
         session.commit()
     finally:
         session.close()
@@ -459,6 +459,9 @@ def test_same_product_multiple_blue_lines_need_explicit_mapping(client, db):
         tax_amount_l1=Decimal('26.00'), amount_with_tax_l1=Decimal('226.00'),
         counterparty_name='虚构客户', issue_date_l1=datetime(2026, 6, 15),
         is_red_invoice=False,
+    certification_status_l3='n_a',
+    change_type_l1='normal',
+    review_status_l1='not_required',
     )
     db.add(original)
     db.flush()

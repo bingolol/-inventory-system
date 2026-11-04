@@ -33,7 +33,7 @@ class IncomeTaxResult:
     tax_payable_l2: Decimal
     posted_l2: Decimal
     delta_l2: Decimal
-    trace: dict = field(default_factory=dict)
+    trace: dict
     """{profit, rate, posted} 三组明细，可 JSON 序列化"""
 
 

@@ -19,7 +19,7 @@ class TestDeleteAccountValidation:
     def test_delete_empty_account_passes(self, db):
         """空账本（无关联数据）→ 删除成功"""
         # 创建一个空账本
-        account = Account(name="测试空账本", type="company", code="test_empty")
+        account = Account(name="测试空账本", type="company", code="test_empty", taxpayer_type_l3='small_scale', urban_tax_rate_tier_l3='city')
         db.add(account)
         db.flush()
 
@@ -28,7 +28,7 @@ class TestDeleteAccountValidation:
 
     def test_account_with_bank_account_blocked(self, db):
         """有银行账户的账本 → 删除失败"""
-        account = Account(name="测试有银行账本", type="company", code="test_bank")
+        account = Account(name="测试有银行账本", type="company", code="test_bank", taxpayer_type_l3='small_scale', urban_tax_rate_tier_l3='city')
         db.add(account)
         db.flush()
 
@@ -47,7 +47,7 @@ class TestDeleteAccountValidation:
 
     def test_account_with_payment_blocked(self, db):
         """有付款记录的账本 → 删除失败（银行账户先被检查）"""
-        account = Account(name="测试有付款账本", type="company", code="test_payment")
+        account = Account(name="测试有付款账本", type="company", code="test_payment", taxpayer_type_l3='small_scale', urban_tax_rate_tier_l3='city')
         db.add(account)
         db.flush()
 
@@ -70,6 +70,7 @@ class TestDeleteAccountValidation:
             payment_method="company",
             payment_date_l1=datetime.now(),
             bank_account_id=bank_account.id,
+        withholding_tax_amount_l1=0,
         )
         db.add(payment)
         db.flush()
@@ -83,7 +84,7 @@ class TestDeleteAccountValidation:
 
     def test_account_with_fixed_asset_blocked(self, db):
         """有固定资产的账本 → 删除失败"""
-        account = Account(name="测试有资产账本", type="company", code="test_asset")
+        account = Account(name="测试有资产账本", type="company", code="test_asset", taxpayer_type_l3='small_scale', urban_tax_rate_tier_l3='city')
         db.add(account)
         db.flush()
 
@@ -104,7 +105,7 @@ class TestDeleteAccountValidation:
 
     def test_account_with_intangible_asset_blocked(self, db):
         """有无形资产的账本 → 删除失败"""
-        account = Account(name="测试有无形资产账本", type="company", code="test_intangible")
+        account = Account(name="测试有无形资产账本", type="company", code="test_intangible", taxpayer_type_l3='small_scale', urban_tax_rate_tier_l3='city')
         db.add(account)
         db.flush()
 

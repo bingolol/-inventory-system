@@ -298,6 +298,7 @@ class TestIdempotencyUnification:
             source_id=990001,
             amount_l1=Decimal("10.00"),
             payment_method="company",
+            withholding_tax_amount_l1=Decimal("0"),
             payment_date_l1=datetime(2026, 6, 15),
         )
         db.add(Payment(client_request_id_l1="idx-check-001", **base))

@@ -82,7 +82,7 @@ class TestFixedAssetPurchasePath:
         from models import Account, BankAccount
 
         db.add(Account(id=1, name="派生测试", type="company", code="flowcat",
-                       taxpayer_type_l3="small_scale"))
+                       taxpayer_type_l3="small_scale", urban_tax_rate_tier_l3='city'))
         db.add(BankAccount(id=1, account_id=1, bank_name="测试银行",
                            account_number="FLOWCAT-1", balance_l4=Decimal("100000")))
         db.flush()
@@ -109,7 +109,7 @@ class TestManualCashFlowCommand:
         from models import Account
 
         db.add(Account(id=1, name="手动流水测试", type="company", code="flowmanual",
-                       taxpayer_type_l3="small_scale"))
+                       taxpayer_type_l3="small_scale", urban_tax_rate_tier_l3='city'))
         db.flush()
         return db
 

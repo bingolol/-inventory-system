@@ -42,11 +42,11 @@ class TestWriteToken:
         from database import _request_write_perm
         from models import Product, Account
         token = _request_write_perm.set(True)
-        acc = Account(name="test", type="company", code="test", taxpayer_type_l3="small_scale")
+        acc = Account(name="test", type="company", code="test", taxpayer_type_l3="small_scale", urban_tax_rate_tier_l3='city')
         secure_db.add(acc)
         secure_db.flush()
         p = Product(name="token-test", account_id=acc.id,
-                    purchase_price_l3=10, sale_price_l3=20, unit="个")
+                    purchase_price_l3=10, sale_price_l3=20, unit="个", track_inventory_l3=True)
         secure_db.add(p)
         secure_db.commit()
         assert acc.id is not None
@@ -157,7 +157,7 @@ class TestORMMutation:
     def test_orm_add_without_token_blocked(self, secure_db):
         from errors import BusinessError
         from models import Product
-        p = Product(name="test", purchase_price_l3=10, sale_price_l3=20, unit="个")
+        p = Product(name="test", purchase_price_l3=10, sale_price_l3=20, unit="个", track_inventory_l3=True)
         secure_db.add(p)
         with pytest.raises(BusinessError, match="ORM"):
             secure_db.commit()

@@ -51,12 +51,12 @@ class InvoiceBase(BaseModel):
     issue_date: datetime
     pdf_path: Optional[str] = None
     image_url: Optional[str] = ""
-    certification_status: str = "n_a"
+    certification_status: str
     certification_date: Optional[datetime] = None
     related_order_id: Optional[int] = None
     related_order_type: Optional[str] = Field(None, pattern=INVOICE_LINK_ORDER_TYPE_PATTERN)
     related_original_invoice_id: Optional[int] = None
-    is_red_invoice: bool = Field(default=False, description="真=红字发票（负数金额冲销票）；专票/普票看 invoice_type")
+    is_red_invoice: bool = Field(description="真=红字发票（负数金额冲销票）；专票/普票看 invoice_type")
     change_type: Optional[str] = Field(None, pattern=INVOICE_CHANGE_TYPE_PATTERN,
         description="normal=蓝票；correction=开票错误/撤销错误凭证；return=实物退货；allowance=销售折让")
     original_business_date: Optional[datetime] = None
@@ -238,7 +238,7 @@ class InvoiceQuickCreate(BaseModel):
     related_order_id: Optional[int] = Field(None, description="关联订单ID（link_existing时必填）")
     related_order_type: Optional[str] = Field(None, pattern=INVOICE_LINK_ORDER_TYPE_PATTERN)
     related_original_invoice_id: Optional[int] = Field(None, description="红字发票关联的原发票ID")
-    is_red_invoice: bool = Field(default=False, description="真=红字发票（负数金额冲销票）；专票/普票看 invoice_type")
+    is_red_invoice: bool = Field(description="真=红字发票（负数金额冲销票）；专票/普票看 invoice_type")
     change_type: Optional[str] = Field(None, pattern=INVOICE_CHANGE_TYPE_PATTERN,
         description="红字必填语义：correction=开票错误；return=实物退货；allowance=销售折让")
     original_business_date: Optional[str] = None
@@ -335,8 +335,8 @@ class InvoiceWithFixedAssetCreate(BaseModel):
     """发票 + 固定资产联合创建"""
     # 发票字段
     invoice_no: str = Field(..., max_length=50)
-    direction: str = Field(default="in", pattern=INVOICE_DIRECTION_PATTERN)
-    invoice_type: str = Field(default="ordinary", pattern=INVOICE_TYPE_PATTERN)
+    direction: str = Field(pattern=INVOICE_DIRECTION_PATTERN)
+    invoice_type: str = Field(pattern=INVOICE_TYPE_PATTERN)
     tax_rate: Decimal = Field(..., ge=0, le=1, max_digits=12, decimal_places=3)
     amount_with_tax: Decimal = Field(..., ge=0, max_digits=12, decimal_places=2)
     counterparty_name: str = Field(..., max_length=200)
@@ -350,10 +350,10 @@ class InvoiceWithFixedAssetCreate(BaseModel):
         description="资产类别，合法值见 /api/enums 的 asset_categories")
     salvage_rate: Decimal = Field(..., ge=0, le=1, description="残值率（L3 政策配置，必填）")
     useful_life: int = Field(..., gt=0)
-    depreciation_method: str = Field(default="年限平均法", pattern=DEPRECIATION_METHOD_PATTERN)
+    depreciation_method: str = Field(pattern=DEPRECIATION_METHOD_PATTERN)
     start_date: str  # YYYY-MM-DD
-    accumulated_depreciation: Decimal = Field(default=Decimal('0'), ge=0)
-    asset_status: str = Field(default="在用", pattern=ASSET_STATUS_PATTERN)
+    accumulated_depreciation: Decimal = Field(ge=0)
+    asset_status: str = Field(pattern=ASSET_STATUS_PATTERN)
 
 
 # ── 发票列表合计（#180：合计由后端聚合，前端只显示）──

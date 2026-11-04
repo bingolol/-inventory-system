@@ -34,7 +34,7 @@ def both_db():
     Base.metadata.create_all(bind=engine)
     Session = sessionmaker(bind=engine)
     db = Session()
-    acc = Account(id=1, name="both", code="both", type="company", taxpayer_type_l3="small_scale")
+    acc = Account(id=1, name="both", code="both", type="company", taxpayer_type_l3="small_scale", urban_tax_rate_tier_l3='city')
     db.add(acc); db.flush()
     ledger = Ledger(code=acc.code, name=acc.name, type=acc.type, taxpayer_type_l3=acc.taxpayer_type_l3)
     db.add(ledger); db.flush()
@@ -71,11 +71,11 @@ def test_dual_source_both_mode(both_db):
                     Part(codes=["222102", "222106"], side="debit", sign=-1),
                 ]),
             ),
-        ),
+        visible=True),
         Field("vat_payable_l1", "应交增值税",
             source=SUM_FIELDS(["_vat_net"]),
             transform=PositivePart(),
-        ),
+        visible=True),
     ]
 
     cutoff = datetime(2025, 6, 30, 23, 59, 59)
@@ -107,11 +107,11 @@ def test_dual_source_ledger_mode(both_db):
                     Part(codes=["222102", "222106"], side="debit", sign=-1),
                 ]),
             ),
-        ),
+        visible=True),
         Field("vat_payable_l1", "应交增值税",
             source=SUM_FIELDS(["_vat_net"]),
             transform=PositivePart(),
-        ),
+        visible=True),
     ]
 
     cutoff = datetime(2025, 6, 30, 23, 59, 59)

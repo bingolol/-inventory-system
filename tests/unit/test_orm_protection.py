@@ -10,8 +10,8 @@ from errors import BusinessError
 
 class TestBeforeUpdateStockMove:
     def test_cannot_update_stock_move(self, db):
-        db.add(models.Account(id=1, name="test", type="company", code="t1"))
-        db.add(models.Product(id=1, account_id=1, name="p1", purchase_price_l3=Decimal("10")))
+        db.add(models.Account(id=1, name="test", type="company", code="t1", taxpayer_type_l3='small_scale', urban_tax_rate_tier_l3='city'))
+        db.add(models.Product(id=1, account_id=1, name="p1", purchase_price_l3=Decimal("10"), track_inventory_l3=True))
         db.flush()
 
         move = models.StockMove(
@@ -29,7 +29,7 @@ class TestBeforeUpdateStockMove:
 
 class TestBeforeUpdateFixedAssetDepreciation:
     def test_cannot_update_depreciation(self, db):
-        db.add(models.Account(id=1, name="test", type="company", code="t1"))
+        db.add(models.Account(id=1, name="test", type="company", code="t1", taxpayer_type_l3='small_scale', urban_tax_rate_tier_l3='city'))
         db.add(models.FixedAsset(
             id=1, account_id=1, name="asset1", original_value_l1=Decimal("10000"),
             salvage_rate_l3=Decimal("0.05"), useful_life_l3=60,
@@ -54,7 +54,7 @@ class TestBeforeUpdateAccountMove:
         from database import Base
         Base.metadata.create_all(bind=db.bind)
 
-        db.add(models.Account(id=1, name="test", type="company", code="t1"))
+        db.add(models.Account(id=1, name="test", type="company", code="t1", taxpayer_type_l3='small_scale', urban_tax_rate_tier_l3='city'))
         db.flush()
 
         ledger = Ledger(id=1, name="test", type="company", code="t1")

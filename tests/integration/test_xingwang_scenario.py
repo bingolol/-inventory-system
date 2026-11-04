@@ -40,7 +40,7 @@ def setup_db(monkeypatch):
 
     # 创建测试账本和科目表
     db = sess()
-    acc = models.Account(id=1, name="兴旺电子", code="xingwang", type="company", taxpayer_type_l3="small_scale")
+    acc = models.Account(id=1, name="兴旺电子", code="xingwang", type="company", taxpayer_type_l3="small_scale", urban_tax_rate_tier_l3='city')
     db.add(acc)
     db.flush()
     ensure_identity_baseline(db, acc)

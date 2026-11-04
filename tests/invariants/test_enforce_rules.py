@@ -48,6 +48,10 @@ class TestEnforceRules函数:
             amount_with_tax_l1=Decimal("113.00"),
             counterparty_name="测试",
             issue_date_l1=datetime(2026, 6, 1),
+        certification_status_l3='n_a',
+        change_type_l1='normal',
+        is_red_invoice=False,
+        review_status_l1='not_required',
         )
         db.add(inv)
         db.commit()
@@ -72,6 +76,10 @@ class TestEnforceRules函数:
             amount_with_tax_l1=Decimal("114.00"),  # 不平
             counterparty_name="测试",
             issue_date_l1=datetime(2026, 6, 1),
+        certification_status_l3='n_a',
+        change_type_l1='normal',
+        is_red_invoice=False,
+        review_status_l1='not_required',
         )
         db.add(inv)
         db.commit()
@@ -100,6 +108,10 @@ class TestEnforceRules函数:
             amount_with_tax_l1=Decimal("113.00"),
             counterparty_name="测试",
             issue_date_l1=datetime(2026, 6, 1),
+        certification_status_l3='n_a',
+        change_type_l1='normal',
+        is_red_invoice=False,
+        review_status_l1='not_required',
         )
         db.add(inv)
         db.commit()

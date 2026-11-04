@@ -10,11 +10,11 @@ from .common import PaginatedResponse, validate_cny_currency
 
 class ExpenseBase(BaseModel):
     category: str
-    functional_category: str = "管理费用"
+    functional_category: str
     amount: Decimal = Field(..., gt=0, max_digits=12, decimal_places=2)
     expense_date: datetime
-    payment_method: str = "company"
-    payment_status: str = "unpaid"
+    payment_method: str
+    payment_status: str
     description: str = ""
     image_url: str = ""
 

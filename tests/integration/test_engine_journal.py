@@ -71,6 +71,7 @@ def product(db, ledger):
     p = Product(
         account_id=1, name="测试商品", sku="T-001",
         purchase_price_l3=Decimal("50"), sale_price_l3=Decimal("100"),
+    track_inventory_l3=True,
     )
     db.add(p)
     db.commit()

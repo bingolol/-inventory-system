@@ -15,7 +15,7 @@ CATEGORY_ACCOUNTING = "accounting"        # 会计实务基石
 CATEGORY_IMPLEMENTATION = "implementation"  # 系统实现约定
 
 
-@dataclass
+@dataclass(kw_only=True)
 class Rule:
     """会计准则规则 DSL 模板
 
@@ -39,12 +39,12 @@ class Rule:
     source: str
     trigger: str
     expected_chain: str
-    invariants: List[str] = dc_field(default_factory=list)
-    prohibited: List[str] = dc_field(default_factory=list)
-    severity: str = SEVERITY_ERROR
-    category: str = CATEGORY_ACCOUNTING
+    invariants: List[str]
+    prohibited: List[str]
+    severity: str
+    category: str
     check_fn: Optional[Callable] = None
-    related_fields: List[str] = dc_field(default_factory=list)
+    related_fields: List[str]
 
     def __post_init__(self):
         """注册到全局 RULES 注册表"""

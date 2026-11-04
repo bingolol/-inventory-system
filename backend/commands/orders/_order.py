@@ -68,17 +68,17 @@ def _guard_manual_status_write(order, amount_status):
 # 1. CreateOrder — 创建订单
 # ═══════════════════════════════════════════════════════════
 
-@dataclass
+@dataclass(kw_only=True)
 class CreateOrder(Command):
-    order_type: str = "sale"  # "sale" | "purchase"
+    order_type: str  # "sale" | "purchase"
     # sale fields
     customer_id: Optional[int] = None
-    deduct_inventory: bool = True
-    payment_status: str = PaymentStatus.UNPAID
-    has_invoice: bool = True  # 已废弃：架构改造后所有订单必须由发票驱动，此字段仅作向后兼容保留
+    deduct_inventory: bool
+    payment_status: str
+    has_invoice: bool  # 已废弃：架构改造后所有订单必须由发票驱动，此字段仅作向后兼容保留
     # purchase fields
     supplier_id: Optional[int] = None
-    payment_method: str = "company"
+    payment_method: str
     inventory_account_code: str = ""  # 采购必填：库存科目（1403/1405），缺值由 lifecycle 拒绝
     # common fields
     business_date: Optional[datetime] = None
@@ -86,7 +86,7 @@ class CreateOrder(Command):
     image_url: str = ""
     total_price: Optional[Decimal] = None
     tax_amount: Optional[Decimal] = None
-    items: List[dict] = field(default_factory=list)
+    items: List[dict]
     auto_generated_from: Optional[str] = None  # 发票驱动路径标识，CreateOrderHandler 据此放行
 
 
@@ -144,7 +144,7 @@ class CreateOrderHandler(CommandHandler):
 
 @dataclass
 class CancelOrder(Command):
-    order_type: str = "sale"
+    order_type: str
     order_id: int = 0
 
 
@@ -171,13 +171,13 @@ class CancelOrderHandler(CommandHandler):
 # 3. ReturnOrder — 订单退货（部分冲红，保留原单）
 # ═══════════════════════════════════════════════════════════
 
-@dataclass
+@dataclass(kw_only=True)
 class ReturnOrder(Command):
-    order_type: str = "sale"
+    order_type: str
     order_id: int = 0
     return_date: str = ""
     reason: str = ""
-    items: List[dict] = field(default_factory=list)
+    items: List[dict]
     red_invoice_id: Optional[int] = None
 
 
@@ -210,7 +210,7 @@ class ReturnOrderHandler(CommandHandler):
 
 @dataclass
 class DeleteOrder(Command):
-    order_type: str = "sale"
+    order_type: str
     order_id: int = 0
 
 
@@ -253,11 +253,11 @@ class DeleteOrderHandler(CommandHandler):
 # 5. UpdateOrderItems — 更新订单明细（全量替换）
 # ═══════════════════════════════════════════════════════════
 
-@dataclass
+@dataclass(kw_only=True)
 class UpdateOrderItems(Command):
-    order_type: str = "sale"
+    order_type: str
     order_id: int = 0
-    items: List[dict] = field(default_factory=list)
+    items: List[dict]
     total_price: Optional[Decimal] = None
     # purchase-specific extra fields
     supplier_id: Optional[int] = None
@@ -307,7 +307,7 @@ class UpdateOrderItemsHandler(CommandHandler):
 
 @dataclass
 class UpdateOrderFields(Command):
-    order_type: str = "sale"
+    order_type: str
     order_id: int = 0
     # sale fields
     customer_id: Optional[int] = None
@@ -356,7 +356,7 @@ class UpdateOrderFieldsHandler(CommandHandler):
 
 @dataclass
 class RestoreOrder(Command):
-    order_type: str = "sale"
+    order_type: str
     order_id: int = 0
 
 
@@ -394,7 +394,7 @@ class RestoreOrderHandler(CommandHandler):
 
 @dataclass
 class ConfirmSuspendedOrder(Command):
-    order_type: str = "sale"
+    order_type: str
     order_id: int = 0
 
 

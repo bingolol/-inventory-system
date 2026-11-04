@@ -219,7 +219,7 @@ def _parse_quarter_period(period: str):
     return year, quarter, start.date(), (end_exclusive - timedelta(days=1)).date()
 
 
-@dataclass
+@dataclass(kw_only=True)
 class DeclareIncomeTax(Command):
     period: str = ""
     force: bool = False
@@ -227,7 +227,7 @@ class DeclareIncomeTax(Command):
     tax_supplement: Optional[Decimal] = None
     actual_tax_payable: Optional[Decimal] = None
     reduction_amount: Optional[Decimal] = None
-    special_business_prepaid: Decimal = Decimal("0")
+    special_business_prepaid: Decimal
     form_version: str = ""
     source_evidence: str = ""
     notes: str = ""
@@ -389,12 +389,12 @@ class DeclareIncomeTaxHandler(CommandHandler):
 
 # ── 附加税声明 ──
 
-@dataclass
+@dataclass(kw_only=True)
 class DeclareSurcharge(Command):
     period: str = ""
-    urban_construction_tax_l1: Decimal = Decimal("0")
-    education_surcharge_l1: Decimal = Decimal("0")
-    local_education_surcharge_l1: Decimal = Decimal("0")
+    urban_construction_tax_l1: Decimal
+    education_surcharge_l1: Decimal
+    local_education_surcharge_l1: Decimal
     notes: str = ""
     declared_at: Optional[datetime] = None
     source_evidence: str = ""

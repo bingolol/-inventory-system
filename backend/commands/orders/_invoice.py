@@ -13,7 +13,7 @@ from typing import Any, Optional, List
 import models
 from domain.line_tax import resolve_line_tax
 from domain.purchase_purpose import resolve_inventory_account_code
-from enums import InvoiceDirection, InvoiceType, OrderStatus, PaymentMethod
+from enums import CertificationStatus, InvoiceDirection, InvoiceType, OrderStatus, PaymentMethod
 from utils import to_decimal, Q2
 from utils.price import without_tax_from, line_amount_from
 from errors import BusinessError, ErrorCode
@@ -70,7 +70,7 @@ def _as_date(value) -> Optional[date]:
 # 1. CreateInvoice — 创建发票
 # ═══════════════════════════════════════════════════════════
 
-@dataclass
+@dataclass(kw_only=True)
 class CreateInvoice(Command):
     invoice_no: str = ""
     direction: str = ""
@@ -86,7 +86,7 @@ class CreateInvoice(Command):
     business_date: Any = None
     pdf_path: Optional[str] = None
     image_url: Optional[str] = None
-    certification_status: str = "n_a"
+    certification_status: str
     certification_date: Any = None
     related_order_id: Optional[int] = None
     related_order_type: Optional[str] = None
@@ -98,17 +98,27 @@ class CreateInvoice(Command):
     review_status: Optional[str] = None
     review_reason: Optional[str] = None
     notes: str = ""
-    items: List[dict] = field(default_factory=list)
+    items: List[dict]
     sale_order_action: Optional[str] = None
     purchase_order_action: Optional[str] = None
     # 进项发票自动生成采购单的付款方式：company（公司采购，贷 2202）或 private_advance（个人垫付，贷 2241）
-    payment_method: str = "company"
+    payment_method: str
     # 个人垫付采购：实际采购日期/垫付人/垫付日期必须显式提供，不得默认为发票日期
     advancer_name: Optional[str] = None
     advance_date: Any = None
     # 进项发票自动生成采购单的用途：materials（材料，借 1403）或 resale（商品，借 1405）
     purpose: Optional[str] = None
     confirmed_business: Optional[dict] = None
+
+    def __post_init__(self):
+        # 红字发票的原票引用在构造时即为必填：is_red_invoice=True 而 related_original_invoice_id
+        # 缺失的状态不可表示，不留给 handler 深处的运行时校验
+        if self.is_red_invoice and not self.related_original_invoice_id:
+            raise BusinessError(
+                code=ErrorCode.TRUTH_SOURCE_FIELD_MISSING,
+                data={"field": "CreateInvoice.related_original_invoice_id",
+                      "field_label": "红字发票原票ID"},
+            )
 
 
 @register(CreateInvoice)
@@ -178,11 +188,6 @@ class CreateInvoiceHandler(CommandHandler):
                 is_red_invoice=False,
             )
         else:
-            if not cmd.related_original_invoice_id:
-                raise BusinessError(
-                    code=ErrorCode.VALIDATION_ERROR,
-                    data={"details": "红字发票必须关联原蓝票 related_original_invoice_id"},
-                )
             original_invoice = db.query(models.Invoice).filter(
                 models.Invoice.id == cmd.related_original_invoice_id,
                 models.Invoice.account_id == cmd.account_id,
@@ -718,11 +723,11 @@ class CertifyInvoiceHandler(CommandHandler):
 # 4. CreateInvoiceWithFixedAsset — 发票+固定资产联合创建
 # ═══════════════════════════════════════════════════════════
 
-@dataclass
+@dataclass(kw_only=True)
 class CreateInvoiceWithFixedAsset(Command):
     invoice_no: str = ""
-    direction: str = "in"
-    invoice_type: str = "ordinary"
+    direction: str
+    invoice_type: str
     tax_rate: Any = None
     amount_with_tax: Any = None
     tax_amount: Any = None
@@ -731,7 +736,7 @@ class CreateInvoiceWithFixedAsset(Command):
     buyer_name: str = ""
     issue_date: Any = None
     notes: str = ""
-    items: List[dict] = field(default_factory=list)
+    items: List[dict]
     purchase_order_action: Optional[str] = None
     related_original_invoice_id: Optional[int] = None
     is_red_invoice: bool = False
@@ -740,10 +745,10 @@ class CreateInvoiceWithFixedAsset(Command):
     category: Optional[str] = None
     salvage_rate: Any = None
     useful_life: int = 0
-    depreciation_method: str = "年限平均法"
+    depreciation_method: str
     start_date: str = ""
     accumulated_depreciation: Any = None
-    asset_status: str = "在用"
+    asset_status: str
     confirmed_business: Optional[dict] = None
     pdf_path: Optional[str] = None
 
@@ -813,7 +818,10 @@ class CreateInvoiceWithFixedAssetHandler(CommandHandler):
             notes=cmd.notes,
             related_order_type=EntityType.FIXED_ASSET.value,
             pdf_path=cmd.pdf_path,
-            **certification,
+            certification_status_l3=certification.get('certification_status_l3', CertificationStatus.N_A),
+            certification_date_l3=certification.get('certification_date_l3'),
+            change_type_l1='normal',
+            review_status_l1='not_required',
             related_original_invoice_id=cmd.related_original_invoice_id,
             is_red_invoice=cmd.is_red_invoice,
         )

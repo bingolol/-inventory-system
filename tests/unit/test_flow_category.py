@@ -23,7 +23,7 @@ from enums import FlowBusinessKind, derive_flow_category
 @pytest.fixture
 def seed_data(db):
     """创建测试基础数据"""
-    account = models.Account(id=1, name="测试账本", type="company", code="test", taxpayer_type_l3="small_scale")
+    account = models.Account(id=1, name="测试账本", type="company", code="test", taxpayer_type_l3="small_scale", urban_tax_rate_tier_l3='city')
     db.add(account)
 
     bank_account = models.BankAccount(id=1, account_id=1, bank_name="测试银行", account_number="123456", balance_l4=Decimal("10000"))

@@ -166,7 +166,7 @@ class TestGolden002:
             sales=[Sale(SQTY, UP, VAT_RATE)],
             returns=[Return("purchase", RQTY, UC, Decimal("0"), VAT_RATE)],
             fixed_assets=[FixedAsset(AFC, AFM)],
-            expenses=[Expense(EXP, paid=True)],
+            expenses=[Expense(EXP, paid=True, functional_category='管理费用', payment_method='company', payment_status='unpaid')],
             cash_flows=CashFlow(purchase_payment=PAY, sale_receipt=AR),
         ))
         assert expected.interlock_ok, expected.interlock_messages
