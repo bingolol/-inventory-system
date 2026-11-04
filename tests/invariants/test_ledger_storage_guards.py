@@ -45,6 +45,47 @@ class TestMoveLineImmutable:
         guarded_session.rollback()
         assert "禁止 UPDATE" in str(excinfo.value)
 
+    def test_update_reconciliation_state_passes(self, guarded_session):
+        """核销状态推进（reconciled、amount_residual_l2）是生产核销流程的合法 UPDATE"""
+        guarded_session.execute(text(
+            "UPDATE account_move_lines SET reconciled=1, amount_residual_l2=0 WHERE id=1"
+        ))
+        row = guarded_session.execute(
+            text("SELECT reconciled, amount_residual_l2 FROM account_move_lines WHERE id=1")
+        ).fetchone()
+        guarded_session.rollback()
+        assert row == (1, 0)
+
+    def test_update_facts_via_orm_offset_passes_only_state_columns(self, guarded_session):
+        """WHERE 不命中账务事实字段时触发器不拦（与生产 ORM 局部赋值形态一致）"""
+        guarded_session.execute(text(
+            "UPDATE account_move_lines SET amount_residual_l2=100 WHERE id=1"
+        ))
+        guarded_session.execute(text(
+            "UPDATE account_move_lines SET amount_residual_l2=amount_residual_l2-10 WHERE id=1"
+        ))
+        row = guarded_session.execute(
+            text("SELECT amount_residual_l2 FROM account_move_lines WHERE id=1")
+        ).fetchone()
+        guarded_session.rollback()
+        assert row == (90.0,)
+
+    def test_update_partner_field_rejected(self, guarded_session):
+        with pytest.raises(IntegrityError) as excinfo:
+            guarded_session.execute(text(
+                "UPDATE account_move_lines SET partner_id=99 WHERE id=1"
+            ))
+        guarded_session.rollback()
+        assert "禁止 UPDATE" in str(excinfo.value)
+
+    def test_update_move_assignment_rejected(self, guarded_session):
+        with pytest.raises(IntegrityError) as excinfo:
+            guarded_session.execute(text(
+                "UPDATE account_move_lines SET move_id=77 WHERE id=1"
+            ))
+        guarded_session.rollback()
+        assert "禁止 UPDATE" in str(excinfo.value)
+
     def test_delete_move_line_rejected(self, guarded_session):
         with pytest.raises(IntegrityError) as excinfo:
             guarded_session.execute(text("DELETE FROM account_move_lines WHERE id=1"))
@@ -148,7 +189,7 @@ class TestInventoryRowConstraints:
         assert "非负" in str(excinfo.value)
 
 
-class TestSingleSideAmountPositive:
+class TestSingleSideAmountNonZero:
     def test_insert_zero_payment_rejected(self, guarded_session):
         with pytest.raises(IntegrityError) as excinfo:
             guarded_session.execute(text(
@@ -157,17 +198,20 @@ class TestSingleSideAmountPositive:
                 "VALUES (1, 1, 'expense', 'expense', 1, 0, 0, 'company', '2026-01-01')"
             ))
         guarded_session.rollback()
-        assert "为正" in str(excinfo.value)
+        assert "不得为 0" in str(excinfo.value)
 
-    def test_insert_negative_payment_rejected(self, guarded_session):
-        with pytest.raises(IntegrityError) as excinfo:
-            guarded_session.execute(text(
-                "INSERT INTO payments (id, account_id, payment_type, source_type, source_id, "
-                "amount_l1, withholding_tax_amount_l1, payment_method, payment_date_l1) "
-                "VALUES (1, 1, 'expense', 'expense', 1, -10.0, 0, 'company', '2026-01-01')"
-            ))
+    def test_insert_negative_payment_passes_for_reversal(self, guarded_session):
+        """红冲付款写负金额行（reversal_ops.py），是合法业务方向"""
+        guarded_session.execute(text(
+            "INSERT INTO payments (id, account_id, payment_type, source_type, source_id, "
+            "amount_l1, withholding_tax_amount_l1, payment_method, payment_date_l1) "
+            "VALUES (1, 1, 'expense', 'expense', 1, -10.0, 0, 'company', '2026-01-01')"
+        ))
+        row = guarded_session.execute(
+            text("SELECT amount_l1 FROM payments WHERE id=1")
+        ).fetchone()
         guarded_session.rollback()
-        assert "为正" in str(excinfo.value)
+        assert row == (-10.0,)
 
     def test_insert_positive_payment_passes(self, guarded_session):
         guarded_session.execute(text(
@@ -181,15 +225,18 @@ class TestSingleSideAmountPositive:
         guarded_session.rollback()
         assert row == (10.0,)
 
-    def test_insert_negative_receipt_rejected(self, guarded_session):
-        with pytest.raises(IntegrityError) as excinfo:
-            guarded_session.execute(text(
-                "INSERT INTO receipts (id, account_id, receipt_type, source_type, source_id, "
-                "amount_l1, receipt_method, receipt_date_l1) "
-                "VALUES (1, 1, 'sale', 'sale_order', 1, -5.0, 'company', '2026-01-01')"
-            ))
+    def test_insert_negative_receipt_passes_for_reversal(self, guarded_session):
+        """红冲收款写负金额行（reversal_ops.py），是合法业务方向"""
+        guarded_session.execute(text(
+            "INSERT INTO receipts (id, account_id, receipt_type, source_type, source_id, "
+            "amount_l1, receipt_method, receipt_date_l1) "
+            "VALUES (1, 1, 'sale', 'sale_order', 1, -5.0, 'company', '2026-01-01')"
+        ))
+        row = guarded_session.execute(
+            text("SELECT amount_l1 FROM receipts WHERE id=1")
+        ).fetchone()
         guarded_session.rollback()
-        assert "为正" in str(excinfo.value)
+        assert row == (-5.0,)
 
     def test_insert_positive_receipt_passes(self, guarded_session):
         guarded_session.execute(text(

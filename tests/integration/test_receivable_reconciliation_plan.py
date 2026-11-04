@@ -121,9 +121,11 @@ def _add_receipt(db, env, *, key, day, amount, sale_order_id=0,
     db.flush()
     line = AccountMoveLine(
         move_id=move.id, ledger_account_id=accounts["1122"].id,
-        debit_l2=Decimal("0"), credit_l2=Decimal(str(amount)),
+        # 凭证分录行借贷金额恒为非负：红冲凭证用借贷互换表达方向（与
+        # reverse_journal 的生产形态一致），负数只出现在单据行金额上
+        debit_l2=Decimal("0"), credit_l2=abs(Decimal(str(amount))),
         partner_id=customer_id, partner_type="customer",
-        amount_residual_l2=Decimal(str(amount)),
+        amount_residual_l2=abs(Decimal(str(amount))),
     )
     db.add(line)
     db.flush()

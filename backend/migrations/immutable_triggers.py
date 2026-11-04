@@ -25,7 +25,11 @@ def run(engine):
 
 
 def _immutable_update_triggers():
-    """真相源表禁止 UPDATE；错误更正走红冲。触发器名沿用既有硬编码名。"""
+    """真相源表禁止 UPDATE；错误更正走红冲。触发器名沿用既有硬编码名。
+
+    分录行例外：核销推进（reconciled、amount_residual_l2）是生产流程的合法
+    UPDATE（engine_receivable.py），触发器用 WHEN 只拦账务事实字段变化。
+    """
     entries = [
         ("trg_immutable_stock_moves", "stock_moves",
          "StockMove 是库存真相源，禁止 UPDATE，错误更正请通过红冲调整单实现"),
@@ -38,11 +42,23 @@ def _immutable_update_triggers():
         ("trg_immutable_amortizations", "intangible_asset_amortizations",
          "IntangibleAssetAmortization 是摊销流水真相源，禁止 UPDATE"),
         ("trg_immutable_account_move_lines", "account_move_lines",
-         "分录行是借贷金额与往来对象真相源，禁止 UPDATE，错误更正请通过红字冲销实现"),
+         "分录行是借贷金额与往来对象真相源，禁止 UPDATE，错误更正请通过红字冲销实现",
+         "NEW.debit_l2 IS NOT OLD.debit_l2 "
+         "OR NEW.credit_l2 IS NOT OLD.credit_l2 "
+         "OR NEW.amount_currency_l2 IS NOT OLD.amount_currency_l2 "
+         "OR NEW.move_id IS NOT OLD.move_id "
+         "OR NEW.ledger_account_id IS NOT OLD.ledger_account_id "
+         "OR NEW.currency_id IS NOT OLD.currency_id "
+         "OR NEW.name IS NOT OLD.name "
+         "OR NEW.partner_id IS NOT OLD.partner_id "
+         "OR NEW.partner_type IS NOT OLD.partner_type "
+         "OR NEW.product_id IS NOT OLD.product_id "
+         "OR NEW.display_type IS NOT OLD.display_type"),
     ]
     return [
-        (trg_name, _immutable_update_trigger_sql(trg_name, table, msg))
-        for trg_name, table, msg in entries
+        (trg_name, _immutable_update_trigger_sql(trg_name, table, msg, when))
+        for trg_name, table, msg, *rest in entries
+        for when in [rest[0] if rest else None]
     ]
 
 
@@ -94,31 +110,33 @@ def _row_constraint_triggers():
             ])),
         ("trg_check_payments_insert", _row_constraint_sql(
             "payments", "INSERT", [
-                ("付款金额必须为正：amount_l1 必须 > 0",
-                 "NEW.amount_l1 <= 0"),
+                ("付款金额不得为 0：正数为付款、负数为红冲，0 不是有效付款事实",
+                 "NEW.amount_l1 = 0"),
             ])),
         ("trg_check_payments_update", _row_constraint_sql(
             "payments", "UPDATE", [
-                ("付款金额必须为正：amount_l1 必须 > 0",
-                 "NEW.amount_l1 <= 0"),
+                ("付款金额不得为 0：正数为付款、负数为红冲，0 不是有效付款事实",
+                 "NEW.amount_l1 = 0"),
             ])),
         ("trg_check_receipts_insert", _row_constraint_sql(
             "receipts", "INSERT", [
-                ("收款金额必须为正：amount_l1 必须 > 0",
-                 "NEW.amount_l1 <= 0"),
+                ("收款金额不得为 0：正数为收款、负数为红冲，0 不是有效收款事实",
+                 "NEW.amount_l1 = 0"),
             ])),
         ("trg_check_receipts_update", _row_constraint_sql(
             "receipts", "UPDATE", [
-                ("收款金额必须为正：amount_l1 必须 > 0",
-                 "NEW.amount_l1 <= 0"),
+                ("收款金额不得为 0：正数为收款、负数为红冲，0 不是有效收款事实",
+                 "NEW.amount_l1 = 0"),
             ])),
     ]
 
 
-def _immutable_update_trigger_sql(trg_name, table, msg):
+def _immutable_update_trigger_sql(trg_name, table, msg, when=None):
+    when_clause = f"WHEN {when} " if when else ""
     return (
         f"CREATE TRIGGER {trg_name} "
         f"BEFORE UPDATE ON {table} "
+        f"{when_clause}"
         f"BEGIN "
         f"SELECT RAISE(ABORT, '{msg}'); "
         f"END"
