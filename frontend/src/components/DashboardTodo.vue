@@ -9,6 +9,7 @@
     <p v-if="error" role="alert" class="todo-error">{{ error }}；当前无法判断是否还有未完成事项。</p>
     <p v-else-if="loading" role="status">正在查询业务状态…</p>
     <template v-else>
+      <p v-if="notice" role="status" data-testid="todo-form-closed">{{ notice }}</p>
       <p v-if="!items.length">暂无未完成待办（仅限本地已登记资料）。</p>
       <p v-else>待处理 {{ activeCount }} 项 · 暂缓 {{ items.length - activeCount }} 项</p>
       <article v-for="item in items" :key="item.key" class="todo-item" :data-task-key="item.key">
@@ -58,7 +59,8 @@ import { formatDateTime } from '../utils/format'
 import { today } from '../utils/date'
 const store = useAccountStore()
 const asOf = ref(today()), items = ref([]), activeCount = ref(0), loading = ref(false), saving = ref(false), error = ref('')
-const editing = ref(null), reason = ref(''), dueOn = ref(''), deadlineSource = ref(''), deadlineConfirmed = ref(false)
+const editing = ref(null), editingAccount = ref(''), editingTitle = ref(''), notice = ref('')
+const reason = ref(''), dueOn = ref(''), deadlineSource = ref(''), deadlineConfirmed = ref(false)
 const deadlineStart = ref(''), deadlineEnd = ref(''), deadlineTaxpayer = ref('unverified')
 const statusLabels = { pending_confirmation: '待确认', pending_execution: '待执行', executing: '执行中', execution_failed: '执行失败', deferred: '暂缓处理' }
 const actionLabels = { defer: '暂缓处理', resume: '恢复处理', set_deadline: '登记期限依据' }
@@ -71,22 +73,32 @@ function sourceSummary(source) {
     source.description, source.evidence_id && `资料编号：${source.evidence_id}`].filter(Boolean).join('；') || '请从“去核对”查看原始业务及资料'
 }
 let sequence = 0
-function editDecision(item) {
-  editing.value = editing.value === item.key ? null : item.key
+function closeForm(message = '') {
+  editing.value = null; editingAccount.value = ''; editingTitle.value = ''; notice.value = message
   reason.value = ''; dueOn.value = ''; deadlineSource.value = ''; deadlineConfirmed.value = false
-  deadlineStart.value = item.period_start || ''; deadlineEnd.value = item.period_end || ''; deadlineTaxpayer.value = item.taxpayer_identity.type
+  deadlineStart.value = ''; deadlineEnd.value = ''; deadlineTaxpayer.value = 'unverified'
+}
+function editDecision(item) {
+  const sameItem = editing.value === item.key
+  closeForm()
+  if (sameItem) return
+  editing.value = item.key; editingAccount.value = store.currentAccountId; editingTitle.value = item.title
+  deadlineStart.value = item.period_start || ''; deadlineEnd.value = item.period_end || ''
+  deadlineTaxpayer.value = item.taxpayer_identity.type
 }
 async function load() {
   const current = ++sequence
-  items.value = []; activeCount.value = 0; error.value = ''; editing.value = null
-  reason.value = ''; dueOn.value = ''; deadlineSource.value = ''; deadlineConfirmed.value = false
-  deadlineStart.value = ''; deadlineEnd.value = ''; deadlineTaxpayer.value = 'unverified'
-  if (!store.currentAccountId) { loading.value = false; error.value = '请先选择账本'; return }
+  const account = store.currentAccountId
+  items.value = []; activeCount.value = 0; error.value = ''; notice.value = ''
+  if (editing.value && editingAccount.value !== account) closeForm()
+  if (!account) { loading.value = false; error.value = '请先选择账本'; return }
   loading.value = true
   try {
     const result = await getBusinessTodos(asOf.value)
     if (current !== sequence) return
     items.value = result.items; activeCount.value = result.active_count
+    if (editing.value && editingAccount.value === account && !items.value.some(item => item.key === editing.value))
+      closeForm(`「${editingTitle.value}」已不在当前待办清单，未保存的处理决定已关闭。`)
   } catch (e) {
     if (current === sequence) {
       handleError(e, { defaultMsg: '待办查询失败', feedback: 'silent' })
@@ -104,7 +116,7 @@ async function decide(item, action) {
     period_end: deadlineEnd.value, taxpayer_type: deadlineTaxpayer.value }
   try {
     await saveTodoDecision(data)
-    if (account === store.currentAccountId && current === sequence) await load()
+    if (account === store.currentAccountId && current === sequence) { closeForm(); await load() }
   } catch (e) {
     if (account === store.currentAccountId && current === sequence) handleError(e, { defaultMsg: '保存待办决定失败' })
   } finally { saving.value = false }

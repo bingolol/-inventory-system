@@ -3,10 +3,10 @@ import { mount, flushPromises } from '@vue/test-utils'
 import { createPinia } from 'pinia'
 import DashboardTodo from '../../src/components/DashboardTodo.vue'
 import { useAccountStore } from '../../src/stores/account'
-import { getBusinessTodos } from '../../src/api/businessTodos'
+import { getBusinessTodos, saveTodoDecision } from '../../src/api/businessTodos'
 vi.mock('../../src/api/businessTodos', () => ({ getBusinessTodos: vi.fn(), saveTodoDecision: vi.fn() }))
 vi.mock('../../src/utils/errorHandler', () => ({ handleError: () => ({ message: '待办查询失败' }) }))
-beforeEach(() => getBusinessTodos.mockReset())
+beforeEach(() => { getBusinessTodos.mockReset(); saveTodoDecision.mockReset() })
 
 function render() {
   const pinia = createPinia()
@@ -55,6 +55,78 @@ it('切换事项时清空前一事项原因及期限确认', async () => {
   expect(wrapper.get('input[aria-label="待办决定原因"]').element.value).toBe('')
   expect(wrapper.get('input[aria-label="期限原始依据"]').element.value).toBe('')
   expect(wrapper.get('input[type="checkbox"]').element.checked).toBe(false)
+  wrapper.unmount()
+})
+
+const editableItem = (key) => ({ key, title: `资料 #${key}`, reason: '缺少：产品明细', status: 'pending_confirmation',
+  source: {}, taxpayer_identity: { type: 'unverified' }, deadline: { status: 'unverified' } })
+
+it('后台刷新保留正在填写的决定表单与已填内容', async () => {
+  getBusinessTodos.mockResolvedValue({ items: [editableItem('intake:1')], active_count: 1 })
+  const { wrapper } = render()
+  await flushPromises()
+  await wrapper.findAll('button').find(b => b.text() === '处理决定').trigger('click')
+  await wrapper.get('input[aria-label="待办决定原因"]').setValue('正在填写的原因')
+  await wrapper.get('input[aria-label="期限原始依据"]').setValue('正在填写的凭证位置')
+  await wrapper.get('input[type="checkbox"]').setValue(true)
+  await wrapper.findAll('button').find(b => b.text() === '刷新待办').trigger('click')
+  await flushPromises()
+  expect(wrapper.find('.todo-form').exists()).toBe(true)
+  expect(wrapper.get('input[aria-label="待办决定原因"]').element.value).toBe('正在填写的原因')
+  expect(wrapper.get('input[aria-label="期限原始依据"]').element.value).toBe('正在填写的凭证位置')
+  expect(wrapper.get('input[type="checkbox"]').element.checked).toBe(true)
+  wrapper.unmount()
+})
+
+it('刷新后提交带的是刷新后那一项的指纹与版本号，不得用开单时的旧快照', async () => {
+  const snapshot = (fingerprint, revision) => ({ items: [{ key: 'intake:1', title: '资料 #intake:1',
+    reason: '缺少：产品明细', status: 'pending_confirmation', fingerprint, decision_revision: revision,
+    tax_kind: 'vat', period_start: '2026-09-01', period_end: '2026-09-30', source: {},
+    taxpayer_identity: { type: 'small_scale' }, deadline: { status: 'unverified' } }], active_count: 1 })
+  getBusinessTodos.mockResolvedValueOnce(snapshot('fp-旧', 0)).mockResolvedValueOnce(snapshot('fp-新', 1))
+  const { wrapper } = render()
+  await flushPromises()
+  await wrapper.findAll('button').find(b => b.text() === '处理决定').trigger('click')
+  await wrapper.get('input[aria-label="待办决定原因"]').setValue('填了原因后后台刷新一轮')
+  await wrapper.findAll('button').find(b => b.text() === '刷新待办').trigger('click')
+  await flushPromises()
+  await wrapper.findAll('button').find(b => b.text() === '暂缓处理').trigger('click')
+  await flushPromises()
+  expect(saveTodoDecision).toHaveBeenCalledTimes(1)
+  const payload = saveTodoDecision.mock.calls[0][0]
+  expect(payload.expected_fingerprint).toBe('fp-新')
+  expect(payload.expected_revision).toBe(1)
+  expect(payload.reason).toBe('填了原因后后台刷新一轮')
+  wrapper.unmount()
+})
+
+it('切换账本必须收起决定表单，不得把编辑态留给新账本', async () => {
+  getBusinessTodos.mockResolvedValue({ items: [editableItem('intake:1')], active_count: 1 })
+  const { store, wrapper } = render()
+  await flushPromises()
+  await wrapper.findAll('button').find(b => b.text() === '处理决定').trigger('click')
+  await wrapper.get('input[aria-label="待办决定原因"]').setValue('上个账本填的原因')
+  store.setCurrentAccount(2)
+  await flushPromises()
+  expect(wrapper.find('.todo-form').exists()).toBe(false)
+  store.setCurrentAccount(1)
+  await flushPromises()
+  await wrapper.findAll('button').find(b => b.text() === '处理决定').trigger('click')
+  expect(wrapper.get('input[aria-label="待办决定原因"]').element.value).toBe('')
+  wrapper.unmount()
+})
+
+it('事项从清单消失时收起表单并明确提示，不静默抽走', async () => {
+  getBusinessTodos.mockResolvedValueOnce({ items: [editableItem('intake:1')], active_count: 1 })
+    .mockResolvedValue({ items: [], active_count: 0 })
+  const { wrapper } = render()
+  await flushPromises()
+  await wrapper.findAll('button').find(b => b.text() === '处理决定').trigger('click')
+  await wrapper.get('input[aria-label="待办决定原因"]').setValue('填了但事项已完成')
+  await wrapper.findAll('button').find(b => b.text() === '刷新待办').trigger('click')
+  await flushPromises()
+  expect(wrapper.find('.todo-form').exists()).toBe(false)
+  expect(wrapper.get('[data-testid="todo-form-closed"]').text()).toContain('资料 #intake:1')
   wrapper.unmount()
 })
 
