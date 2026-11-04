@@ -774,10 +774,11 @@ class CreatePaymentHandler(CommandHandler):
                     data={"details": "缴税必须填写 tax_type 和 tax_period，并与申报快照一致"},
                     ai_instruction="STOP_RETRYING. 先申报，再按快照税种和属期缴款。",
                 )
-            if data.related_entity_type != "tax_payable":
+            if data.related_entity_type != EntityType.TAX_PAYABLE.value:
                 raise BusinessError(
                     code=ErrorCode.VALIDATION_ERROR,
-                    data={"details": f"缴税的 related_entity_type 必须是 tax_payable，收到 {data.related_entity_type}"},
+                    data={"details": f"缴税的 related_entity_type 必须是 "
+                                      f"{EntityType.TAX_PAYABLE.value}，收到 {data.related_entity_type}"},
                 )
             debit_lines = _resolve_tax_payment(db, account_id, data)
         else:
@@ -1051,7 +1052,7 @@ class CreatePaymentHandler(CommandHandler):
                 changes["other_payable"] = {"amount": f"-{data.amount}"}
             else:
                 changes["payable"] = {"amount": f"-{data.amount}"}
-        elif data.related_entity_type == "tax_payable":
+        elif data.related_entity_type == EntityType.TAX_PAYABLE.value:
             changes["tax_payable"] = {"amount": f"-{data.amount}"}
             changes["note"] = ("缴税:借应交税费,贷其他应付款(个人垫付),清负债不碰利润表"
                                if private_advance

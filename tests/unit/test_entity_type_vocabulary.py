@@ -6,11 +6,9 @@ related_entity_type / source_model / reverse_journal 第三参在用的每个
 本文件把新增成员的值与各使用点的闭合性钉死（值与历史字面量逐字相等，
 老数据零迁移）。
 
-登记（2026-11-03）：related_entity_type 取值 "tax_payable"（cash_commands
-缴税校验/changes 分支、mcp_server/tools.py 缴税默认值）暂不补成员——
-G-32 值集合从 EntityType 全成员动态派生，"tax_payable" 一旦入册会把
-balance_sheet/cwbb/report_rows 等报表行键词汇（另一命名空间）的 7 处
-字面量新拦成违规；需先给 G-32 加报表键命名空间区分，另开票处理后再补。
+两个命名空间：`tax_payable` 作为缴款实体的 related_entity_type 取值属实体类型
+词汇（付款没有对应应付单据，按税种 + 属期定位申报快照）；作为资产负债表行键
+与接口返回键时是报表字段词汇，不受实体类型判据约束。
 """
 from operation_result import EntityType
 
@@ -23,6 +21,14 @@ def test_new_members_exact_values():
     assert EntityType.PERSONAL_ADVANCE_REPAY.value == "personal_advance_repay"
     assert EntityType.FIXED_ASSET_DEPRECIATION.value == "fixed_asset_depreciation"
     assert EntityType.INTANGIBLE_ASSET_AMORTIZATION.value == "intangible_asset_amortization"
+    assert EntityType.TAX_PAYABLE.value == "tax_payable"
+
+
+def test_tax_payable_document_family_membership():
+    """缴款实体入册后自动进来源引用词汇表（单据族由 EntityType 全成员派生）。"""
+    from enums import SOURCE_REF_DOCUMENT_VALUES
+
+    assert EntityType.TAX_PAYABLE.value in SOURCE_REF_DOCUMENT_VALUES
 
 
 def test_known_other_sources_closed_over_entity_type():
