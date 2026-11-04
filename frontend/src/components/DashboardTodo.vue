@@ -33,7 +33,7 @@
         </div>
         <form v-if="editing === item.key" @submit.prevent class="todo-form">
           <label>决定原因<input v-model="reason" aria-label="待办决定原因" required maxlength="2000" /></label>
-          <el-button :loading="saving" :disabled="!reason.trim()" @click="decide(item, item.status === 'deferred' ? 'resume' : 'defer')">{{ item.status === 'deferred' ? '恢复处理' : '暂缓处理' }}</el-button>
+          <el-button :loading="saving" :disabled="!reason.trim()" @click="decide(item.status === 'deferred' ? 'resume' : 'defer')">{{ item.status === 'deferred' ? '恢复处理' : '暂缓处理' }}</el-button>
           <details><summary>登记已核对的期限依据</summary>
             <label>凭证截止日期<input type="date" v-model="dueOn" aria-label="凭证截止日期" /></label>
             <label>原始凭证与位置<input v-model="deadlineSource" aria-label="期限原始依据" maxlength="2000" /></label>
@@ -41,7 +41,7 @@
             <label>凭证属期止<input type="date" v-model="deadlineEnd" aria-label="期限依据属期止" /></label>
             <label>凭证适用身份<select v-model="deadlineTaxpayer" aria-label="期限依据适用身份"><option value="unverified">待核实</option><option value="small_scale">小规模纳税人</option><option value="general">一般纳税人</option></select></label>
             <label><input type="checkbox" v-model="deadlineConfirmed" />已核对该事项、税种、属期和身份适用的凭证期限</label>
-            <el-button :loading="saving" :disabled="!dueOn || !deadlineSource.trim() || !reason.trim() || !deadlineConfirmed" @click="decide(item, 'set_deadline')">保存期限依据</el-button>
+            <el-button :loading="saving" :disabled="!dueOn || !deadlineSource.trim() || !reason.trim() || !deadlineConfirmed" @click="decide('set_deadline')">保存期限依据</el-button>
           </details>
         </form>
       </article>
@@ -50,7 +50,8 @@
 </template>
 
 <script setup>
-import { ref } from 'vue'
+import { computed, ref } from 'vue'
+import { ElMessageBox } from 'element-plus'
 import { getBusinessTodos, saveTodoDecision } from '../api/businessTodos'
 import { useAccountAwareData } from '../composables/useAccountAwareData'
 import { useAccountStore } from '../stores/account'
@@ -60,6 +61,9 @@ import { today } from '../utils/date'
 const store = useAccountStore()
 const asOf = ref(today()), items = ref([]), activeCount = ref(0), loading = ref(false), saving = ref(false), error = ref('')
 const editing = ref(null), editingAccount = ref(''), editingTitle = ref(''), notice = ref('')
+const draftFingerprint = ref('')
+const editingItem = computed(() => items.value.find(row => row.key === editing.value) || null)
+const contentChanged = computed(() => !!editingItem.value && editingItem.value.fingerprint !== draftFingerprint.value)
 const reason = ref(''), dueOn = ref(''), deadlineSource = ref(''), deadlineConfirmed = ref(false)
 const deadlineStart = ref(''), deadlineEnd = ref(''), deadlineTaxpayer = ref('unverified')
 const statusLabels = { pending_confirmation: '待确认', pending_execution: '待执行', executing: '执行中', execution_failed: '执行失败', deferred: '暂缓处理' }
@@ -75,6 +79,7 @@ function sourceSummary(source) {
 let sequence = 0
 function closeForm(message = '') {
   editing.value = null; editingAccount.value = ''; editingTitle.value = ''; notice.value = message
+  draftFingerprint.value = ''
   reason.value = ''; dueOn.value = ''; deadlineSource.value = ''; deadlineConfirmed.value = false
   deadlineStart.value = ''; deadlineEnd.value = ''; deadlineTaxpayer.value = 'unverified'
 }
@@ -83,6 +88,7 @@ function editDecision(item) {
   closeForm()
   if (sameItem) return
   editing.value = item.key; editingAccount.value = store.currentAccountId; editingTitle.value = item.title
+  draftFingerprint.value = item.fingerprint
   deadlineStart.value = item.period_start || ''; deadlineEnd.value = item.period_end || ''
   deadlineTaxpayer.value = item.taxpayer_identity.type
 }
@@ -106,13 +112,25 @@ async function load() {
     }
   } finally { if (current === sequence) loading.value = false }
 }
-async function decide(item, action) {
+async function decide(action) {
+  if (contentChanged.value) {
+    try {
+      await ElMessageBox.confirm(
+        `这项待办的内容在你填写期间已经变化。你填的理由：「${reason.value}」。确认这句理由仍适用于变化后的内容才会提交；选择不提交时，理由和表单都保留。`,
+        '待办内容有变化',
+        { confirmButtonText: '仍然适用，提交', cancelButtonText: '先不提交', type: 'warning' }
+      )
+    } catch { return }
+  }
+  const target = editingItem.value
+  if (!target) { closeForm(`「${editingTitle.value}」已不在当前待办清单，未保存的处理决定已关闭。`); return }
   const account = store.currentAccountId, current = sequence
+  draftFingerprint.value = target.fingerprint
   saving.value = true
-  const data = { key: item.key, as_of: asOf.value, expected_fingerprint: item.fingerprint,
-    expected_revision: item.decision_revision, action, reason: reason.value }
+  const data = { key: target.key, as_of: asOf.value, expected_fingerprint: target.fingerprint,
+    expected_revision: target.decision_revision, action, reason: reason.value }
   if (action === 'set_deadline') data.deadline = { due_on: dueOn.value, source: deadlineSource.value,
-    confirmed: deadlineConfirmed.value, tax_kind: item.tax_kind, period_start: deadlineStart.value,
+    confirmed: deadlineConfirmed.value, tax_kind: target.tax_kind, period_start: deadlineStart.value,
     period_end: deadlineEnd.value, taxpayer_type: deadlineTaxpayer.value }
   try {
     await saveTodoDecision(data)

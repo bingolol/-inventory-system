@@ -4,9 +4,15 @@ import { createPinia } from 'pinia'
 import DashboardTodo from '../../src/components/DashboardTodo.vue'
 import { useAccountStore } from '../../src/stores/account'
 import { getBusinessTodos, saveTodoDecision } from '../../src/api/businessTodos'
+import { ElMessageBox } from 'element-plus'
 vi.mock('../../src/api/businessTodos', () => ({ getBusinessTodos: vi.fn(), saveTodoDecision: vi.fn() }))
 vi.mock('../../src/utils/errorHandler', () => ({ handleError: () => ({ message: '待办查询失败' }) }))
-beforeEach(() => { getBusinessTodos.mockReset(); saveTodoDecision.mockReset() })
+vi.mock('element-plus', () => ({ ElMessageBox: { confirm: vi.fn() } }))
+beforeEach(() => {
+  getBusinessTodos.mockReset()
+  saveTodoDecision.mockReset()
+  ElMessageBox.confirm.mockReset().mockResolvedValue()
+})
 
 function render() {
   const pinia = createPinia()
@@ -97,6 +103,65 @@ it('刷新后提交带的是刷新后那一项的指纹与版本号，不得用�
   expect(payload.expected_fingerprint).toBe('fp-新')
   expect(payload.expected_revision).toBe(1)
   expect(payload.reason).toBe('填了原因后后台刷新一轮')
+  wrapper.unmount()
+})
+
+const versioned = (fingerprint, revision) => ({ items: [{ key: 'intake:1', title: '资料 #intake:1',
+  reason: '缺少：产品明细', status: 'pending_confirmation', fingerprint, decision_revision: revision,
+  tax_kind: 'vat', period_start: '2026-09-01', period_end: '2026-09-30', source: {},
+  taxpayer_identity: { type: 'small_scale' }, deadline: { status: 'unverified' } }], active_count: 1 })
+
+async function openFormWithReason(wrapper) {
+  await wrapper.findAll('button').find(b => b.text() === '处理决定').trigger('click')
+  await wrapper.get('input[aria-label="待办决定原因"]').setValue('这句理由写到一半')
+  await wrapper.findAll('button').find(b => b.text() === '刷新待办').trigger('click')
+  await flushPromises()
+}
+
+it('内容有变化时先问一次，不确认就不发请求且理由与表单都留着', async () => {
+  getBusinessTodos.mockResolvedValueOnce(versioned('fp-旧', 0)).mockResolvedValueOnce(versioned('fp-新', 1))
+  const { wrapper } = render()
+  await flushPromises()
+  await openFormWithReason(wrapper)
+  ElMessageBox.confirm.mockRejectedValueOnce('cancel')
+  await wrapper.findAll('button').find(b => b.text() === '暂缓处理').trigger('click')
+  await flushPromises()
+  expect(ElMessageBox.confirm).toHaveBeenCalledTimes(1)
+  expect(saveTodoDecision).not.toHaveBeenCalled()
+  expect(wrapper.find('.todo-form').exists()).toBe(true)
+  expect(wrapper.get('input[aria-label="待办决定原因"]').element.value).toBe('这句理由写到一半')
+  const [text, title] = ElMessageBox.confirm.mock.calls[0]
+  expect(text).toContain('这句理由写到一半')
+  expect(text).toContain('保留')
+  expect(title).toBe('待办内容有变化')
+  expect(text + title).not.toMatch(/fingerprint|revision|task_key|intake/i)
+  wrapper.unmount()
+})
+
+it('确认后用刷新后的内容与版本号提交，且该次确认不重复追问', async () => {
+  getBusinessTodos.mockResolvedValueOnce(versioned('fp-旧', 0)).mockResolvedValueOnce(versioned('fp-新', 1))
+  const { wrapper } = render()
+  await flushPromises()
+  await openFormWithReason(wrapper)
+  await wrapper.findAll('button').find(b => b.text() === '暂缓处理').trigger('click')
+  await flushPromises()
+  expect(ElMessageBox.confirm).toHaveBeenCalledTimes(1)
+  expect(saveTodoDecision).toHaveBeenCalledTimes(1)
+  const payload = saveTodoDecision.mock.calls[0][0]
+  expect(payload.expected_fingerprint).toBe('fp-新')
+  expect(payload.expected_revision).toBe(1)
+  wrapper.unmount()
+})
+
+it('内容没变时不打断，直接提交', async () => {
+  getBusinessTodos.mockResolvedValue(versioned('fp-旧', 0))
+  const { wrapper } = render()
+  await flushPromises()
+  await openFormWithReason(wrapper)
+  await wrapper.findAll('button').find(b => b.text() === '暂缓处理').trigger('click')
+  await flushPromises()
+  expect(ElMessageBox.confirm).not.toHaveBeenCalled()
+  expect(saveTodoDecision).toHaveBeenCalledTimes(1)
   wrapper.unmount()
 })
 
