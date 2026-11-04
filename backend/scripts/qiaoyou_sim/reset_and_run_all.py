@@ -1,6 +1,10 @@
 """一键重置 + 重跑 + 月结
 
-用法: python -m scripts.qiaoyou_sim.reset_and_run_all
+用法: python -m scripts.qiaoyou_sim.reset_and_run_all --yes
+
+本脚本第一步删库且不可恢复，所以只在「独立模拟工作区」里允许运行：
+必须显式设置 INVENTORY_WORKSPACE，目录名要含 test/tmp/sim，且不得落在仓库内；
+删库前还要 --yes 或交互式确认。口令从 QIAOYOU_ADMIN_PASSWORD 读，不落源码不打印。
 """
 import sys
 import os
@@ -9,6 +13,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspa
 import shutil
 from datetime import datetime, date
 from decimal import Decimal
+from pathlib import Path
 
 from database import SessionLocal, set_maintenance_mode, init_db, DB_PATH
 import models
@@ -17,11 +22,49 @@ from uow import unit_of_work
 
 ACCOUNT_ID = 1
 ADMIN_USERNAME = "admin"
-ADMIN_PASSWORD = "test123456"
+
+# 独立模拟工作区的目录名标记；缺了它就可能落在真实账本上
+SAFE_WORKSPACE_TOKENS = ("test", "tmp", "sim")
+GUARD_PREFIX = "[#198 工作区护栏] 拒绝运行："
+
+
+def _refuse(reason: str):
+    raise SystemExit(GUARD_PREFIX + reason)
+
+
+def assert_safe_workspace() -> Path:
+    """删库前的工作区校验：只接受指向独立模拟目录的 INVENTORY_WORKSPACE。"""
+    raw = os.environ.get("INVENTORY_WORKSPACE")
+    if not raw:
+        _refuse("未设置 INVENTORY_WORKSPACE。开发模式下工作区默认落在 backend/，"
+                "本脚本会删掉那里的 inventory.db（真实账本）。请把 INVENTORY_WORKSPACE "
+                f"指向独立的 {'/'.join(SAFE_WORKSPACE_TOKENS)} 目录后重跑。")
+    root = Path(raw).resolve()
+    script_dir = Path(os.path.dirname(os.path.abspath(__file__)))
+    repo_root = script_dir.parents[2]
+    if root == repo_root or repo_root in root.parents:
+        _refuse(f"工作区 {root} 位于仓库目录内，仓库里的 backend/inventory.db 是真实账本。")
+    if not any(token in str(root).lower() for token in SAFE_WORKSPACE_TOKENS):
+        _refuse(f"工作区 {root} 的目录名不含 {'/'.join(SAFE_WORKSPACE_TOKENS)} 之一，"
+                "无法确认是独立模拟目录。")
+    return root
+
+
+def confirm_destructive(assume_yes: bool) -> None:
+    """删库二次确认：--yes 显式放行，否则只接受交互式 y。"""
+    if assume_yes:
+        return
+    if not sys.stdin.isatty():
+        _refuse("非交互环境必须显式传 --yes 才允许删库。")
+        return
+    answer = input(f"将删除工作区数据库 {DB_PATH}，不可恢复。确认继续？[y/N] ").strip().lower()
+    if answer != "y":
+        _refuse("未确认删库操作。")
 
 
 def reset_database():
     """[1] 删除数据库 → [2] 初始化"""
+    assert_safe_workspace()
     print("[1/6] 删除数据库:", DB_PATH)
     if os.path.exists(DB_PATH):
         os.remove(DB_PATH)
@@ -36,6 +79,9 @@ def reset_database():
 
 def create_account_and_admin():
     """[3] 创建账本 + admin 用户 + 初始 TaxpayerTypeHistory"""
+    admin_password = os.environ.get("QIAOYOU_ADMIN_PASSWORD")
+    if not admin_password:
+        _refuse("未设置 QIAOYOU_ADMIN_PASSWORD：不给模拟账本写死口令，也不打印口令。")
     print("[3/6] 创建账本 + admin 用户")
     set_maintenance_mode(True)
     db = SessionLocal()
@@ -68,7 +114,7 @@ def create_account_and_admin():
         # admin 用户（使用 pbkdf2 哈希，与 auth 模块一致）
         import hashlib, secrets
         salt = secrets.token_hex(16)
-        pwd_hash = hashlib.pbkdf2_hmac('sha256', ADMIN_PASSWORD.encode(), salt.encode(), 100000).hex()
+        pwd_hash = hashlib.pbkdf2_hmac('sha256', admin_password.encode(), salt.encode(), 100000).hex()
         admin = models.User(
             username=ADMIN_USERNAME,
             password_hash=pwd_hash,
@@ -77,7 +123,7 @@ def create_account_and_admin():
         )
         db.add(admin)
         db.flush()
-        print(f"  {ADMIN_USERNAME} 用户已创建（密码 {ADMIN_PASSWORD}）")
+        print(f"  {ADMIN_USERNAME} 用户已创建（口令取自 QIAOYOU_ADMIN_PASSWORD，不回显）")
 
         db.commit()
     finally:
@@ -214,9 +260,13 @@ def run_compare_report():
 
 
 def main():
+    assume_yes = "--yes" in sys.argv[1:]
     print("=" * 80)
     print("  巧游电子科技 — 一键重置 + 重跑 + 声明 + 月结 + 对照分析")
     print("=" * 80)
+
+    assert_safe_workspace()
+    confirm_destructive(assume_yes)
 
     reset_database()
     create_account_and_admin()

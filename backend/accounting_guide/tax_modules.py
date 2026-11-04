@@ -1,5 +1,6 @@
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from decimal import Decimal, ROUND_HALF_UP
+from typing import Optional
 
 from sqlalchemy.orm import Session
 
@@ -10,8 +11,8 @@ from policy.policy_engine import (
     calculate_vat as policy_vat,
     calculate_income_tax as policy_income_tax,
 )
-from policy.surcharge_facts import load_surcharge_facts
-from policy.vat_facts import resolve_small_scale_vat_policy
+from policy.surcharge_facts import SURCHARGE_HALVING_FACTOR, load_surcharge_facts
+from policy.vat_facts import PolicyExpiredError, resolve_small_scale_vat_policy
 from utils import _d, Q2
 
 
@@ -115,15 +116,24 @@ def build_module_vat(db: Session, account_id: int, start_date: datetime, end_dat
     }
 
 
-def build_module_surcharge(vat_payable_l1: float, surcharge_halved_l3: bool, urban_tier: str):
+def build_module_surcharge(vat_payable_l1: float, surcharge_halved_l3: bool, urban_tier: str,
+                           ref_date: Optional[date] = None):
     """附加税 = 城建税 + 教育费附加 + 地方教育附加，附在增值税之上。
 
     税率从 policy/surcharge_facts.py 事实源读取，禁止硬编码；
     urban_tier 来自账本级配置（Account.urban_tax_rate_tier_l3），缺值即报错。
+    ref_date 传所属期末日：政策按所属期取，不按"今天"取——今天复算历史季度时，
+    当期有效的减征会算没。缺省才落回今天（供无属期的参考计算使用）。
     """
-    facts = load_surcharge_facts(urban_tier=urban_tier)
+    facts = load_surcharge_facts(ref_date=ref_date, urban_tier=urban_tier)
     full_rate = facts.total_rate
-    halving = facts.halving_factor if surcharge_halved_l3 else Decimal("1")
+    if surcharge_halved_l3:
+        if facts.halving_factor is None:
+            raise PolicyExpiredError("SURCHARGE_HALVING_FACTOR",
+                                     SURCHARGE_HALVING_FACTOR.effective_to, facts.ref_date)
+        halving = facts.halving_factor
+    else:
+        halving = Decimal("1")
     effective_rate = full_rate * halving
 
     base = Decimal(str(vat_payable_l1 or 0))

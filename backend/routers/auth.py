@@ -1,4 +1,5 @@
 import hashlib
+import logging
 import secrets
 import time
 import os
@@ -86,7 +87,11 @@ def register(body: LoginRequest, db: Session = Depends(get_db)):
         expires_in=int(ACCESS_TOKEN_TTL.total_seconds()),
     )
 
-_OLD_SECRET = "inventory-system-2024"
+logger = logging.getLogger("inventory")
+
+# 旧格式口令（单轮 SHA256 + 固定密钥）兼容校验的密钥：只从环境读，
+# 源码与仓库不留明文，缺配置也不回退任何内置值（G-40 同口径）。
+LEGACY_PASSWORD_SECRET_ENV = "LEGACY_PASSWORD_SECRET"
 
 
 def _generate_salt() -> str:
@@ -97,8 +102,22 @@ def _hash_password(password: str, salt: str) -> str:
     return hashlib.pbkdf2_hmac('sha256', password.encode(), salt.encode(), 100000).hex()
 
 
-def _old_hash(password: str) -> str:
-    return hashlib.sha256(f"{password}:{_OLD_SECRET}".encode()).hexdigest()
+def _legacy_secret() -> str:
+    """旧口令兼容密钥；未配置即显式报错——禁用兼容分支等于旧格式用户登不进来。"""
+    secret = os.environ.get(LEGACY_PASSWORD_SECRET_ENV)
+    if not secret:
+        logger.warning("旧格式口令用户尝试登录，但未配置 %s，兼容校验已禁用",
+                       LEGACY_PASSWORD_SECRET_ENV)
+        raise HTTPException(
+            status_code=503,
+            detail=f"旧口令兼容校验未启用：未配置 {LEGACY_PASSWORD_SECRET_ENV}。"
+                   "请为该账号重置口令后用常规登录。",
+        )
+    return secret
+
+
+def _old_hash(password: str, secret: str) -> str:
+    return hashlib.sha256(f"{password}:{secret}".encode()).hexdigest()
 
 
 def _make_token_pair() -> tuple[str, str, str, str]:
@@ -137,7 +156,7 @@ def login(body: LoginRequest, db: Session = Depends(get_db)):
 
     # 兼容旧 SHA256 哈希：password_salt 为 NULL 表示旧格式
     if user.password_salt is None:
-        if not secrets.compare_digest(user.password_hash, _old_hash(body.password)):
+        if not secrets.compare_digest(user.password_hash, _old_hash(body.password, _legacy_secret())):
             raise HTTPException(status_code=401, detail="用户名或密码错误")
         # 升级为新哈希
         user.password_salt = _generate_salt()
@@ -252,7 +271,7 @@ def change_password(body: ChangePasswordRequest, db: Session = Depends(get_db),
 
     # 验证旧密码（兼容两种哈希格式）
     if user.password_salt is None:
-        if not secrets.compare_digest(user.password_hash, _old_hash(body.old_password)):
+        if not secrets.compare_digest(user.password_hash, _old_hash(body.old_password, _legacy_secret())):
             raise HTTPException(status_code=422, detail="旧密码错误")
     else:
         if not secrets.compare_digest(user.password_hash, _hash_password(body.old_password, user.password_salt)):

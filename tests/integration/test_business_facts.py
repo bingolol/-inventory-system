@@ -57,6 +57,12 @@ def test_personal_advance_is_a_specific_todo_and_reimbursement_is_derived(client
     add_confirmed_identity_baseline(db, account.json()['id'], "small_scale")
     db.commit()
     h = headers(account.json()['id'])
+    bank = client.post('/api/bank-accounts', json={
+        'bank_name': '虚构事实银行', 'account_number': 'FICTIONAL-FACT-BANK'}, headers=h)
+    assert bank.status_code == 200, bank.text
+    opening = client.post('/api/opening-balances', json={
+        'date': '2026-01-01', 'bank_balance': '200', 'paid_in_capital': '200'}, headers=h)
+    assert opening.status_code == 200, opening.text
     intake_id = personal_purchase(client, h)
     task = next(row for row in todos(client, h=h)['items'] if row['key'] == f'intake:{intake_id}')
     assert task['kind'] == 'unposted_advance'
@@ -79,12 +85,6 @@ def test_personal_advance_is_a_specific_todo_and_reimbursement_is_derived(client
     assert '已偿还 0' in item['source_detail']
     assert item['confirmed'] is True
 
-    bank = client.post('/api/bank-accounts', json={
-        'bank_name': '虚构事实银行', 'account_number': 'FICTIONAL-FACT-BANK'}, headers=h)
-    assert bank.status_code == 200, bank.text
-    opening = client.post('/api/opening-balances', json={
-        'date': '2026-01-01', 'bank_balance': '200', 'paid_in_capital': '200'}, headers=h)
-    assert opening.status_code == 200, opening.text
     repay = client.post(f'/api/personal-advances/{advance_id}/repay', json={
         'amount': '113.00', 'repayment_date': '2026-10-20', 'description': '虚构全额报销',
         'bank_account_id': bank.json()['id']}, headers=h)

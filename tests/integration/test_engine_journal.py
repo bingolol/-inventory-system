@@ -1,8 +1,10 @@
 """JournalEngine 集成测试"""
 import pytest
-from datetime import date as date_obj
+from datetime import date as date_obj, datetime
 from decimal import Decimal
-from models import Product
+from models import Product, StockMove
+from errors import BusinessError
+from utils.price import line_amount_from
 from models_finance import (
     Ledger, LedgerAccount, LedgerAccountBalance, AccountMove, AccountMoveLine,
 )
@@ -483,3 +485,115 @@ class TestTwoLineRegistry:
         })
         assert lines[1]["account_code"] == "1001"
         assert journal == "BNK"
+
+
+def _make_products(db, count, sku_prefix):
+    made = []
+    for i in range(count):
+        p = Product(
+            account_id=1, name=f"{sku_prefix}-{i}", sku=f"{sku_prefix}-{i}",
+            purchase_price_l3=Decimal("50"), sale_price_l3=Decimal("100"),
+            track_inventory_l3=True,
+        )
+        db.add(p)
+        db.flush()
+        made.append(p)
+    return made
+
+
+def _sale_source(product_ids, unit_cost=None, source_id=77):
+    items = []
+    for pid in product_ids:
+        item = {"product_id": pid, "quantity": 1, "track_inventory": True}
+        if unit_cost is not None:
+            item["unit_cost"] = unit_cost
+        items.append(item)
+    return {
+        "partner_id": 1,
+        "total_with_tax": Decimal("606.00"),
+        "total_without_tax": Decimal("600.00"),
+        "tax_amount": Decimal("6.00"),
+        "date": date_obj(2026, 6, 15),
+        "source_id": source_id,
+        "items": items,
+    }
+
+
+def _cogs_and_inventory_lines(db, move):
+    """返回 (6401 借方, 1405 贷方)；无成本行时为 (None, None)。"""
+    cogs = inventory = None
+    for line in db.query(AccountMoveLine).filter(
+            AccountMoveLine.move_id == move.id).all():
+        code = db.query(LedgerAccount).filter(
+            LedgerAccount.id == line.ledger_account_id).first().code
+        if code == "6401":
+            cogs = line.debit_l2
+        elif code == "1405":
+            inventory = line.credit_l2
+    return cogs, inventory
+
+
+class TestSaleCostLineRounding:
+    """#194 销售成本凭证与库存流水走同一取整口径"""
+
+    AVERAGE_COST = Decimal("33.333333")
+
+    def test_multi_line_cost_rounds_per_line_not_in_aggregate(self, db, ledger, accounts):
+        """6 行 × 平均成本 33.333333：逐行 HALF_UP 是 199.98，直乘累加取整会漂到 200.00"""
+        products = _make_products(db, 6, "T-194-A")
+        move = JournalEngine(db).post(
+            ledger.id, "sale_order", _sale_source([p.id for p in products],
+                                                  unit_cost=self.AVERAGE_COST))
+        db.commit()
+
+        cogs, inventory = _cogs_and_inventory_lines(db, move)
+        assert inventory == Decimal("199.98")
+        assert cogs == Decimal("199.98")
+
+    def test_cogs_line_equals_stock_move_sum(self, db, ledger, accounts):
+        """票面验收：凭证 1405 贷方合计 == StockMove 累计出库成本"""
+        products = _make_products(db, 6, "T-194-B")
+        expected = Decimal("0")
+        for p in products:
+            cost = line_amount_from(Decimal("1"), self.AVERAGE_COST)
+            expected += cost
+            db.add(StockMove(
+                account_id=1, product_id=p.id, quantity_l1=-1,
+                unit_cost_l2=self.AVERAGE_COST, total_cost_l2=cost,
+                source_type="sale_order", source_id=77,
+                move_date_l1=datetime(2026, 6, 15),
+            ))
+        db.flush()
+
+        move = JournalEngine(db).post(
+            ledger.id, "sale_order", _sale_source([p.id for p in products]))
+        db.commit()
+
+        _, inventory = _cogs_and_inventory_lines(db, move)
+        assert inventory == expected
+
+
+class TestSaleCostRequiresStockMove:
+    """#197 追踪库存商品查无出库流水时不得静默按 0 成本过账"""
+
+    def test_tracked_product_without_stock_move_raises(self, db, ledger, accounts):
+        product = _make_products(db, 1, "T-197-A")[0]
+        source = _sale_source([product.id], unit_cost=Decimal("0"))
+
+        with pytest.raises(BusinessError) as exc:
+            JournalEngine(db).post(ledger.id, "sale_order", source)
+        assert exc.value.code == "TRUTH_SOURCE_FIELD_MISSING"
+        assert db.query(AccountMove).filter(
+            AccountMove.ledger_id == ledger.id).count() == 0, "缺成本不得留下凭证"
+
+    def test_non_tracking_product_keeps_zero_cost(self, db, ledger, accounts):
+        """非追踪商品（人力/服务）本就没有流水，成本 0 的既有行为不变"""
+        product = _make_products(db, 1, "T-197-B")[0]
+        source = _sale_source([product.id], unit_cost=Decimal("0"))
+        source["items"][0]["track_inventory"] = False
+
+        move = JournalEngine(db).post(ledger.id, "sale_order", source)
+        db.commit()
+
+        cogs, inventory = _cogs_and_inventory_lines(db, move)
+        assert cogs is None and inventory is None

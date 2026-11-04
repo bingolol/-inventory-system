@@ -13,7 +13,7 @@ from lineage import writes, reads, derives
 from operation_result import EntityType
 from rules import enforce_rules, enforce_journal_rules
 from errors import BusinessError, ErrorCode
-from utils.price import MONEY_TOLERANCE, with_tax_from
+from utils.price import MONEY_TOLERANCE, line_amount_from, with_tax_from
 from enums import INVOICE_DIRECTION_VALUES, InvoiceDirection
 from account_codes import ACCOUNTS_PAYABLE, ACCOUNTS_RECEIVABLE, ACCUMULATED_DEPRECIATION, ADMINISTRATIVE_EXPENSES, BANK_DEPOSITS, CASH_ON_HAND, CITY_CONSTRUCTION_TAX_PAYABLE, CONSUMPTION_TAX_PAYABLE, EDUCATION_SURCHARGE_PAYABLE, ENVIRONMENTAL_PROTECTION_TAX_PAYABLE, FINANCIAL_EXPENSES, FIXED_ASSETS, IIT_PAYABLE, INCOME_TAX_EXPENSE, INCOME_TAX_PAYABLE, INTANGIBLE_ASSETS, INVENTORY_GOODS, LAND_VALUE_ADDED_TAX_PAYABLE, LOCAL_EDUCATION_SURCHARGE_PAYABLE, MAIN_BUSINESS_COST, MAIN_BUSINESS_INCOME, NON_OPERATING_EXPENSES, NON_OPERATING_INCOME, OTHER_PAYABLES, PENDING_PROPERTY_GAINS_LOSSES, PRIOR_YEAR_INCOME_TAX_ADJUSTMENT, PRODUCTION_COST, PROPERTY_TAX_PAYABLE, RESOURCE_TAX_PAYABLE, RETAINED_EARNINGS, STAMP_DUTY_PAYABLE, TAX_SURCHARGE_CITY_CONSTRUCTION, TAX_SURCHARGE_CONSUMPTION, TAX_SURCHARGE_EDUCATION, TAX_SURCHARGE_ENVIRONMENTAL, TAX_SURCHARGE_LAND_VALUE_ADDED, TAX_SURCHARGE_LOCAL_EDUCATION, TAX_SURCHARGE_PROPERTY, TAX_SURCHARGE_RESOURCE, TAX_SURCHARGE_STAMP_DUTY, TAX_SURCHARGE_URBAN_LAND_USE, TAX_SURCHARGE_VEHICLE_AND_VESSEL, URBAN_LAND_USE_TAX_PAYABLE, VAT_INPUT, VAT_OUTPUT, VAT_SMALL_SCALE, VAT_UNPAID, VAT_UNPAID_TRANSFER, VEHICLE_AND_VESSEL_TAX_PAYABLE
 
@@ -300,12 +300,25 @@ class JournalEngine:
                     StockMove.source_id == source.get("source_id", 0),
                     StockMove.product_id == item["product_id"],
                 ).first()
-                if move and move.unit_cost_l2:
-                    unit_cost = move.unit_cost_l2
+                if move is not None:
+                    # 流水即出库成本的真相源，取它自己的值（含合法 0 成本，如零成本库存）
+                    unit_cost = move.unit_cost_l2 if move.unit_cost_l2 is not None else Decimal("0")
+                elif item.get("track_inventory"):
+                    # 追踪库存商品查无出库流水，说明库存事件没跑或写失败后继续；
+                    # 按 0 成本过账会静默造出无 COGS 的销售凭证，毛利虚增售价全额
+                    raise BusinessError(
+                        code=ErrorCode.TRUTH_SOURCE_FIELD_MISSING,
+                        data={"field": "StockMove.unit_cost_l2",
+                              "field_label": "销售出库流水单位成本",
+                              "product_id": item["product_id"],
+                              "source_id": source.get("source_id", 0)},
+                    )
                 else:
                     # 非追踪库存商品（track_inventory=False）无 StockMove，成本为 0
                     unit_cost = Decimal("0")
-            total_cost += quantity * Decimal(str(unit_cost))
+            # 与 engine_inventory 出库成本同一实现：逐行数量×单位成本 HALF_UP 到分再累加。
+            # 直乘累加后整体取整会按行数线性偏离库存流水（平均成本 3 位以上小数时更明显）
+            total_cost += line_amount_from(quantity, unit_cost)
 
         if total_cost > 0:
             lines.append({"account_code": MAIN_BUSINESS_COST, "debit": total_cost, "credit": Decimal("0")})
