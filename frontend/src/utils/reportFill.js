@@ -266,6 +266,13 @@ export const INVOICE_TRACE_COLUMNS = [
   { key: 'issue_date', label: '开票日期' },
 ]
 
+// 第一列的叫法随票据方向变：销项问「开给谁」，进项的对方是销售方。
+// 方向取后端 counterparty_role，role 本身不另起一列，英文取值也不显示在界面上。
+const INVOICE_COUNTERPARTY_LABELS = {
+  buyer: '抬头（开给谁）',
+  seller: '对方（销售方）',
+}
+
 export function invoiceTraceRows(trace, enums = null) {
   const rows = []
   const seen = new Set()
@@ -276,6 +283,7 @@ export function invoiceTraceRows(trace, enums = null) {
       if (id && seen.has(id)) continue
       if (id) seen.add(id)
       rows.push({
+        counterpartyRole: source.counterparty_role || '',
         counterparty_name: source.counterparty_name || '抬头待补',
         item_note: source.note || source.first_item_name || '内容待补',
         // 金额直接取后端票面字段，前端不做任何加总
@@ -286,6 +294,25 @@ export function invoiceTraceRows(trace, enums = null) {
     }
   }
   return rows
+}
+
+// 按方向分组出表：每组仍是同一套五列，只有第一列列名随方向换。
+export function invoiceTraceGroups(trace, enums = null) {
+  const groups = []
+  for (const row of invoiceTraceRows(trace, enums)) {
+    let group = groups.find(item => item.role === row.counterpartyRole)
+    if (!group) {
+      group = { role: row.counterpartyRole, rows: [] }
+      groups.push(group)
+    }
+    group.rows.push(row)
+  }
+  return groups.map(group => ({
+    rows: group.rows.map(({ counterpartyRole, ...fields }) => fields),
+    columns: INVOICE_TRACE_COLUMNS.map((column, index) => (index === 0
+      ? { ...column, label: INVOICE_COUNTERPARTY_LABELS[group.role] || column.label }
+      : column)),
+  }))
 }
 
 export function traceSourceSummary(trace, enums = null) {

@@ -120,7 +120,7 @@ const ElTableColumnStub = {
   inject: { tableData: { from: 'tableData', default: () => () => [] } },
   props: ['label', 'prop'],
   template: '<div class="el-table-column-stub" :data-label="label">'
-    + '<span v-for="row in tableData()" :key="row.source_id || row.label" class="cell">'
+    + '<span v-for="(row, index) in tableData()" :key="index" class="cell">'
     + '<slot :row="row">{{ row[prop] }}</slot></span></div>',
 }
 
@@ -390,6 +390,53 @@ describe('数字下钻抽屉：摘要、展开与说明草稿', () => {
     const block = wrapper.get('[data-testid="trace-row-source-links"]')
     expect(block.text()).toContain('记-2026-09-0012')
     expect(block.text()).not.toContain('#12')
+    wrapper.unmount()
+  })
+
+  it('同一套五列表在销项与进项下各显正确列名，方向值不露英文', async () => {
+    getReportTrace.mockResolvedValue({
+      ...trace,
+      components: [
+        {
+          label: '营业收入销项', amount: '101.00', period: '2026-09-10', account_code: '6001',
+          rule_ids: [], tax_rule_ids: [], gap_reason: '',
+          sources: [{
+            source_type: 'invoice', source_id: '9', display_ref: 'INV-OUT',
+            amount: '101.00', note: '虚构备件 × 1', invoice_no: 'INV-OUT',
+            invoice_type: 'special', counterparty_name: '南山有限公司',
+            counterparty_role: 'buyer', issue_date: '2026-09-10',
+          }],
+        },
+        {
+          label: '进项原材料', amount: '50.00', period: '2026-09-12', account_code: '1403',
+          rule_ids: [], tax_rule_ids: [], gap_reason: '',
+          sources: [{
+            source_type: 'invoice', source_id: '10', display_ref: 'INV-IN',
+            amount: '50.00', note: '钢材 × 4', invoice_no: 'INV-IN',
+            invoice_type: 'ordinary', counterparty_name: '北山制造厂',
+            counterparty_role: 'seller', issue_date: '2026-09-12',
+          }],
+        },
+      ],
+      source_links: [],
+    })
+    const wrapper = render()
+    await flushPromises()
+
+    const block = wrapper.get('[data-testid="trace-invoice-list"]')
+    expect(block.text()).toContain('发票清单（2 张）')
+    const tables = block.findAll('.el-table-stub')
+    expect(tables).toHaveLength(2)
+    const headersOf = table => table.findAll('.el-table-column-stub')
+      .map(node => node.attributes('data-label'))
+    expect(headersOf(tables[0]))
+      .toEqual(['抬头（开给谁）', '发票内容', '金额', '专票/普票', '开票日期'])
+    expect(headersOf(tables[1]))
+      .toEqual(['对方（销售方）', '发票内容', '金额', '专票/普票', '开票日期'])
+    expect(block.text()).toContain('北山制造厂')
+    expect(block.text()).toContain('普通发票')
+    expect(block.text()).not.toContain('buyer')
+    expect(block.text()).not.toContain('seller')
     wrapper.unmount()
   })
 
