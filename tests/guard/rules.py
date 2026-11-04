@@ -1239,20 +1239,45 @@ def _g40_model_truth_roots() -> tuple[frozenset[str], frozenset[str]]:
     return frozenset(roots), frozenset(boolean_roots)
 
 
+def _g40_bool_source(node: ast.AST, bool_roots: frozenset[str]) -> str | None:
+    """这条表达式是不是「读一个布尔真相源字段」——`obj.<词根>_lN` 属性或 `.get('<词根>')`。
+
+    两种取法都要认：只认 If 条件里的 `.get()` 会漏掉赋值与 return 形态（#217 AC1 的形状
+    不限位置），而 `tracked = item.get('track_inventory') or False` 与
+    `if item.get('track_inventory'):` 是同一个缺陷：缺值被静默当成业务假值。
+    """
+    if isinstance(node, ast.Attribute) and _G40_TRUTH_SUFFIX.search(node.attr or "") \
+            and _G40_TRUTH_SUFFIX.sub("", node.attr) in bool_roots:
+        return _G40_TRUTH_SUFFIX.sub("", node.attr)
+    if (isinstance(node, ast.Call)
+            and (getattr(node.func, "attr", None) or getattr(node.func, "id", None)) == "get"
+            and len(node.args) == 1 and isinstance(node.args[0], ast.Constant)
+            and isinstance(node.args[0].value, str) and node.args[0].value in bool_roots):
+        return node.args[0].value
+    return None
+
+
 def _g40_bare_branch_calls(cond: ast.AST) -> list[ast.Call]:
     """分支条件里「整条直接按真假取值」的调用。
 
     比较过的操作数（`x.get('k') is None`、`== True`）是显式判缺，属正确写法；
-    `and`/`or` 链里未比较的那一项仍是静默放行。
+    `and` 链里未比较的那一项仍是静默放行。
+    `or` 链整条让给 `bool_truth_field_or_fallback` 档处理——那一档不限位置，分支、赋值、
+    return 一起覆盖；这里再报一次会让同一行出两条违规，反而看不出主因。
     """
     if isinstance(cond, ast.Compare):
         return []
-    operands = cond.values if isinstance(cond, ast.BoolOp) else [cond]
+    if isinstance(cond, ast.BoolOp):
+        if isinstance(cond.op, ast.Or):
+            return []
+        operands = cond.values
+    else:
+        operands = [cond]
     calls: list[ast.Call] = []
     for operand in operands:
         if isinstance(operand, ast.UnaryOp):
             operand = operand.operand
-        if isinstance(operand, ast.Compare) or not isinstance(operand, ast.Call):
+        if isinstance(operand, (ast.Compare, ast.BoolOp)) or not isinstance(operand, ast.Call):
             continue
         calls.append(operand)
     return calls
@@ -1339,6 +1364,24 @@ def _detect_g40(rel: str, tree: ast.Module):
                         f"属兜底分支；缺值请抛 BusinessError(ErrorCode.TRUTH_SOURCE_FIELD_MISSING)",
                         reason="truth_field_or_business_literal",
                     )
+                # 布尔真相源在**任意位置**被 `or 兜底值` 接住（#217 AC1：形状不限位置）。
+                # False/0/"" 对金额字段是幂等空值，对布尔真相源却是业务假值——缺值与
+                # 「显式不追踪/不抵扣」不可区分，所以这一档不走 _G40_EMPTY_DEFAULTS 豁免。
+                # 赋值形态 `tracked = item.get('track_inventory') or False` 与
+                # return 形态、分支形态同险，本档一并覆盖。
+                bool_root = _g40_bool_source(left, bool_truth_roots)
+                fallback_is_truth_source = (isinstance(right, ast.Attribute)
+                                            and _G40_TRUTH_SUFFIX.search(right.attr or ""))
+                if (bool_root is not None and not fallback_is_truth_source
+                        and (rel, bool_root) not in _G40_DEFAULT_SANCTIONS
+                        and _g40_in_write_path(rel)):
+                    yield Violation(
+                        "G-40", rel, node.lineno,
+                        f"布尔真相源字段 {bool_root} 缺值时被 {ast.unparse(right)} 接住，"
+                        f"缺值与显式 False 不可区分、静默按业务假值入账；请显式判 None 并抛 "
+                        f"BusinessError(ErrorCode.TRUTH_SOURCE_FIELD_MISSING)",
+                        reason="bool_truth_field_or_fallback",
+                    )
         if isinstance(node, ast.IfExp) and _g40_in_write_path(rel):
             for kept, dropped in ((node.body, node.orelse), (node.orelse, node.body)):
                 # 三元写法的同一语义：`x if x is not None else "operating"`
@@ -1385,8 +1428,9 @@ def _detect_g40(rel: str, tree: ast.Module):
                         f"{ast.unparse(default)}，调用方省略即静默顶替；请改为必填或显式要求",
                         reason="business_literal_default_parameter",
                     )
-        if isinstance(node, (ast.If, ast.While)) and _g40_in_write_path(rel):
-            # elif 在 AST 里本身就是内层 If，逐个节点看 node.test 即可覆盖全部分支且不重复
+        if isinstance(node, (ast.If, ast.While, ast.IfExp)) and _g40_in_write_path(rel):
+            # elif 在 AST 里本身就是内层 If，逐个节点看 node.test 即可覆盖全部分支且不重复；
+            # IfExp 的条件位同理：`True if item.get('x') else False` 也是缺值塌成假值
             for call in _g40_bare_branch_calls(node.test):
                 if ((getattr(call.func, "attr", None) or getattr(call.func, "id", None)) != "get"
                         or len(call.args) != 1
@@ -2523,6 +2567,93 @@ def _detect_g33_js(rel: str, source: str):
             )
 
 
+# ---------- 前端抄来源类型标签映射（G-43，#234 主线D 追加项）----------
+# 「这一条记录/这一行数字来自哪张单」的种类取值只有两族：单据族
+# （backend/operation_result.py 的 EntityType）与报表族（backend/enums.py 的
+# ReportSourceKind）。标签也只有一个去处：随 /api/enums 下发。界面再写一份
+# `{account_move: '凭证'}` 就是第二份真相源——枚举加一种来源，前端那份不会跟着长，
+# 新来源在界面显示成空白或旧说法；写一份 `{bank_txn: 'bank_transaction'}` 的改名表
+# 更会把界面认得的旧别名当取值发给后端，直接 422。
+# 认「这是不是来源标签表」只认**报表族词**（#203/#211：两族不并表）：报表族 7 个词是
+# 来源概念专用的，出现在对象字面量的键位就只可能是在抄来源标签；单据族词同时被
+# 「交易场景」「操作日志业务对象列」等别的词表复用，拿它们当证据会误拦（实测 3 处）。
+# 单值出现不判——`if (t === 'account_move')` 的分支、`{source_type: 'report_version'}`
+# 这种构造来源引用都是正常使用一个取值，不是抄清单。
+_G43_SOURCE_DOC_HOST = "backend/operation_result.py"
+_G43_SOURCE_DOC_CLASS = "EntityType"
+_G43_SOURCE_REPORT_CLASS = "ReportSourceKind"
+_G43_JS_PAIR = re.compile(
+    r"""(?<![A-Za-z0-9_$])(?P<key>[A-Za-z_$][A-Za-z0-9_$]*)\s*:\s*(?P<q>['"])(?P<val>[^'"]*)(?P=q)""")
+_G43_CJK = re.compile(r"[\u4e00-\u9fff]")
+
+
+@lru_cache(maxsize=None)
+def _source_ref_type_values() -> frozenset[str]:
+    """来源类型成员集 = 单据族 ∪ 报表族，两族都从真相源 AST 派生，不手抄。"""
+    report_family = _enum_truth_sets().get(_G43_SOURCE_REPORT_CLASS)
+    doc_family = _string_enum_classes(_G43_SOURCE_DOC_HOST).get(_G43_SOURCE_DOC_CLASS)
+    missing = [name for name, family in
+               ((_G43_SOURCE_REPORT_CLASS, report_family), (_G43_SOURCE_DOC_CLASS, doc_family))
+               if not family]
+    if missing:
+        # 族名被改动时必须炸，不能静默退化成空集（空集 = 判据永不命中 = 假绿）
+        raise RuntimeError(f"来源类型真相源族解析不到 {missing}，G-43 的期望集被破坏")
+    return frozenset(report_family) | frozenset(doc_family.values())
+
+
+@lru_cache(maxsize=None)
+def _source_ref_report_family() -> frozenset[str]:
+    """报表族取值集合——判据的键集，从 `enums.py` 的 `ReportSourceKind` AST 派生，不手抄。
+
+    为什么用报表族而不是「唯一标签表的全部键」，也不用「两族成员全集」（#203/#211
+    定了来源引用分两族且不并表）：
+
+    - 报表族这 7 个词（account_move / report_version / report_evidence / intake_fact /
+      tax_declaration / user_statement / rule）是**来源概念专用**的，前端对象里出现它们
+      作键、还配一个中文标签，只可能是又抄了一份来源标签表；
+    - 单据族词（personal_advance / product / invoice …）天然同时被别的词表复用——
+      知识规则的「交易场景」、操作日志的「业务对象类型」列都在用同一批字符串。
+      拿它们当「这是来源标签表」的证据不成立，按它们判就是误拦。
+
+    按成员派生而不是把 7 个词写成字面量：枚举新增一种报表来源，判据自动跟着长，
+    不需要回来改判据（表长大后不自动跟，是上一轮误拦的根因）。
+    """
+    values = _enum_truth_sets().get(_G43_SOURCE_REPORT_CLASS)
+    if not values:
+        # 解析不到必须炸：静默退化成空集等于判据永不命中，是假绿不是通过
+        raise RuntimeError(f"报表族 {_G43_SOURCE_REPORT_CLASS} 解析不到，G-43 的期望集被破坏")
+    return frozenset(values)
+
+
+def _detect_g43_js(rel: str, source: str):
+    """前端禁止再写一份「来源类型 → 中文标签」或「旧别名 → 新取值」映射（#217/#234）。
+
+    成立条件：对象字面量里**至少一个键是报表族取值**，且配中文标签或另一个来源类型成员值。
+    只有单据族词的映射不判——那是别的词表在复用同一批字符串。
+    """
+    report_family = _source_ref_report_family()
+    family_values = _source_ref_type_values()
+    for lineno, line in enumerate(source.splitlines(), start=1):
+        for match in _G43_JS_PAIR.finditer(line):
+            key, val = match.group("key"), match.group("val")
+            if key not in report_family:
+                continue
+            if val in family_values:
+                yield Violation(
+                    "G-43", rel, lineno,
+                    f"来源类型改名/恒等映射抄本 {key}: '{val}'，界面不写第二份映射："
+                    f"取值与中文名都随 /api/enums 的 source_ref_types 下发",
+                    reason="source_type_renaming_map",
+                )
+            elif _G43_CJK.search(val):
+                yield Violation(
+                    "G-43", rel, lineno,
+                    f"来源类型标签抄本 {key}: '{val}'，改接 /api/enums 的 "
+                    f"source_ref_types 标签，界面不写第二份映射",
+                    reason="source_type_label_map",
+                )
+
+
 PYTHON_DETECTORS = {
     "G-01": _detect_g01,
     "G-02": _detect_g02,
@@ -2565,6 +2696,7 @@ JS_DETECTORS = {
     "G-21": _detect_g21,
     "G-29": _detect_g29_js,
     "G-33": _detect_g33_js,
+    "G-43": _detect_g43_js,
 }
 
 # ---------- 规则元数据 ----------
@@ -2621,6 +2753,15 @@ RULE_META_ENTRIES: tuple[RuleMeta, ...] = (
         "G-42",
         "层级后缀属性访问存在性：带 _l1~_l4 后缀的属性必须对得上 ORM 映射列"
         "（名字存在性/模型类名限定/同绑定对象钉定三段判据，对照表只用 lineage.mapped_columns()）",
+        "error",
+    ),
+    RuleMeta(
+        "G-43",
+        "前端抄来源类型映射：对象字面量里以报表族取值（enums.ReportSourceKind，来源概念专用词）"
+        "为键，配中文标签或另一个来源类型成员值，即第二份标签/改名真相源；"
+        "取值与中文名只随 /api/enums 的 source_ref_types 下发。"
+        "只用单据族词作键的映射不判（那些词同时是交易场景/日志对象列等别词表的用词，"
+        "#203/#211 两族不并表）；单值出现不判（#234 追加项，标签表收敛本体见 #212）",
         "error",
     ),
 )
@@ -2873,7 +3014,7 @@ SCOPED_RULES = {
     "python_attr_columns": ("G-42",),
     "js_e2e": ("G-05", "G-08", "G-20"),
     "js_frontend_tests": ("G-09", "G-21"),
-    "js_src": ("G-18", "G-19", "G-29", "G-33"),
+    "js_src": ("G-18", "G-19", "G-29", "G-33", "G-43"),
 }
 
 

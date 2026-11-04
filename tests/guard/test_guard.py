@@ -549,6 +549,18 @@ SAMPLES: dict[str, tuple[list[tuple[str, str]], list[tuple[str, str]]]] = {
             # 同一形状套上 `or False`：BoolOp 里未比较的那一项仍是静默放行（#197 存量烧尽时补）
             ("backend/services/demo.py",
              'def post(item):\n    if item.get("track_inventory") or False:\n        return cost_of(item)\n    return Decimal("0")\n'),
+            # 赋值形态（#217 AC1 补的射程）：形状同险，判据此前只看 If/While 条件位，打不中
+            ("backend/services/demo.py",
+             'def post(item):\n    tracked = item.get("track_inventory") or False\n    return cost_of(item) if tracked else Decimal("0")\n'),
+            # return 形态：同一个缺值塌成假值
+            ("backend/services/demo.py",
+             'def is_tracked(item):\n    return item.get("track_inventory") or False\n'),
+            # 属性取法也一样：`obj.<布尔真相源>_lN or False` 与 .get() 同险
+            ("backend/services/demo.py",
+             'def post(item):\n    tracked = item.track_inventory_l3 or False\n    return tracked\n'),
+            # 三元条件位：`True if item.get('x') else False` 与分支条件同一个洞
+            ("backend/services/demo.py",
+             'def post(item):\n    return True if item.get("track_inventory") else False\n'),
         ],
         [
             # 缺值直接拒绝，不造替代值
@@ -597,6 +609,16 @@ SAMPLES: dict[str, tuple[list[tuple[str, str]], list[tuple[str, str]]]] = {
             # 错误消息里的展示占位文案：不在封闭业务词表内，不属顶替账面值
             ("backend/commands/orders/_invoice.py",
              'def err(red_invoice):\n    return {"reason": red_invoice.review_reason_l1 or "待人工确认"}\n'),
+            # 布尔真相源 `or` 后面落向另一个真相源字段：落点仍是真相源，方向相反属合法
+            ("backend/services/demo.py",
+             'def post(item, cmd):\n    return item.get("track_inventory") or cmd.track_inventory_l3\n'),
+            # 三元写法落向幂等空值：`x if x is not None else Decimal("0")` 不改变口径（#153）
+            ("backend/services/demo.py",
+             'def cost(item):\n    shown = item.amount_with_tax_l1 if item.amount_with_tax_l1 is not None else Decimal("0")\n'
+             '    return shown\n'),
+            # `and` 链里的布尔真相源仍按分支档报，但显式判缺的比较项不报
+            ("backend/services/demo.py",
+             'def post(item, ok):\n    if ok and item.get("track_inventory") is not None:\n        return cost_of(item)\n    return Decimal("0")\n'),
             # 布尔真相源显式判缺：缺值先抛，再按显式 True/False 分支
             ("backend/services/demo.py",
              'def post(item):\n    if item.get("track_inventory") is None:\n'
@@ -702,6 +724,55 @@ SAMPLES: dict[str, tuple[list[tuple[str, str]], list[tuple[str, str]]]] = {
             ("backend/demo.py", "value = getattr(obj, \"amount_l2\")\n"),
             # 跨关系链不在射程：quantity_l4 是 Inventory 的列，p.inventory 是关系（边界）
             ("backend/demo.py", "qty = p.inventory.quantity_l4\n"),
+        ],
+    ),
+    "G-43": (
+        [
+            # 前端另写一份「来源类型 → 中文标签」映射（本判据的主形态）
+            ("frontend/src/utils/demo.js",
+             "const labels = {\n  account_move: '凭证', report_version: '报表版本',\n}\n"),
+            # 「旧别名 → 新取值」改名表同样抄本：界面按它发出的取值后端不认，直接 422
+            ("frontend/src/utils/demo.js",
+             "const map = {\n  account_move: 'account_move', rule: 'rule',\n}\n"),
+            # vue 单文件组件里的一个配对也算抄本（枚举加一种，这里不会跟着长）
+            ("frontend/src/views/Demo.vue",
+             "const sourceLabels = { intake_fact: '资料事实' }\n"),
+            # B 删掉的真实形态：报表族与单据族词混在一张标签表里（reportFill.js:248-252）。
+            # 收窄后仍要抓得住——判据认报表族那一段，不因为掺了单据族词就放过
+            ("frontend/src/utils/reportFill.js",
+             "const TRACE_SOURCE_TYPE_LABELS = {\n"
+             "  account_move: '凭证', business_fact: '业务事实', bank_transaction: '银行流水',\n"
+             "  report_version: '报表版本', intake_fact: '资料事实', personal_advance: '个人垫付',\n"
+             "  rule: '规则',\n}\n"),
+            # 真实改名表形态（reportFill.js:241-245）：报表族键配另一个来源类型取值
+            ("frontend/src/utils/reportFill.js",
+             "const TRACE_SOURCE_TYPE_MAP = {\n"
+             "  account_move: 'account_move', report_version: 'report_version',\n"
+             "  bank_txn: 'bank_transaction', intake_fact: 'intake_fact',\n}\n"),
+        ],
+        [
+            # 接 /api/enums 下发的标签：正常用法
+            ("frontend/src/utils/demo.js",
+             "export function sourceRefLabel(sourceType, enums) {\n"
+             "  return enums?.labels?.source_ref_types?.[sourceType] || '来源'\n}\n"),
+            # 单值出现不判：分支判断用的是取值本身，不是抄清单
+            ("frontend/src/views/Demo.vue",
+             "if (trace.source_type === 'account_move') {\n  return showJournal(trace)\n}\n"),
+            # 构造一条来源引用：键是字段名 source_type，值只是一个取值
+            ("frontend/src/utils/demo.js",
+             "const link = { source_type: 'report_version', source_id: String(trace.version_id) }\n"),
+            # 真实误拦形状之一：知识规则的「交易场景」词表，personal_advance 只是与
+            # 单据族同名的场景码，不是来源类型（#203/#211 两族不并表）。收窄后必须不报
+            ("frontend/src/views/KnowledgeRules.vue",
+             "const TRANSACTION_SCENE_LABELS = {\n"
+             "  sales: '销售', wage: '工资', fixed_asset: '固定资产',\n"
+             "  expense: '费用', personal_advance: '个人垫付', non_operating: '营业外',\n}\n"),
+            # 真实误拦形状之二：操作日志的「业务对象类型」列，product/invoice 在这里
+            # 是日志对象不是来源。收窄后必须不报
+            ("frontend/src/views/Logs.vue",
+             "const entityLabel = (type) => ({ product: '商品', supplier: '供应商',\n"
+             "  purchase_order: '采购单', sale_order: '销售单', expense: '费用',\n"
+             "  invoice: '发票', personal: '个人流水' }[type] || type)\n"),
         ],
     ),
     "G-31": (
