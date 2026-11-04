@@ -209,6 +209,8 @@ class ErrorCode(str, Enum):
     INTERNAL_ERROR = "INTERNAL_ERROR"
     ENDPOINT_NOT_ALLOWED_FOR_AI = "ENDPOINT_NOT_ALLOWED_FOR_AI"
     SECURITY_VIOLATION = "SECURITY_VIOLATION"
+    # 旧格式口令（单轮 SHA256 + 固定密钥）兼容分支已删除，实测真实账本 0 个旧格式用户
+    LEGACY_PASSWORD_FORMAT_UNSUPPORTED = "LEGACY_PASSWORD_FORMAT_UNSUPPORTED"
 
 
 # ErrorCode → (HTTP status, default action, 中文消息模板, AI指令)
@@ -731,6 +733,12 @@ ERROR_REGISTRY: dict[ErrorCode, tuple[int, ActionType, str, str]] = {
         409, ActionType.CONTACT_ADMIN,
         "数据完整性保护: {details}",
         "STOP_RETRYING. 该数据受保护，无法直接修改。需通过红冲/调整单等合规渠道操作。"
+    ),
+    ErrorCode.LEGACY_PASSWORD_FORMAT_UNSUPPORTED: (
+        409, ActionType.CONTACT_ADMIN,
+        "该账号口令仍是已停止支持的旧格式，无法校验；请由管理员为其重置为 PBKDF2 口令后重新登录",
+        "STOP_RETRYING. 旧口令兼容分支已删除（#235，实测真实账本 0 个旧格式用户），"
+        "不得重新引入兼容校验或猜口令；需为该账号写入新格式口令后重试。"
     ),
     ErrorCode.READONLY_DATA: (
         403, ActionType.NONE,

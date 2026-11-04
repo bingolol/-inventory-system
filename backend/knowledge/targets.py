@@ -1,5 +1,5 @@
 """知识规则可关联的目标：报表行、科目、税种、业务场景、交易场景。"""
-from account_codes import RETIRED_ACCOUNT_CODES
+from account_codes import APPENDIX_UNSEEDED_LABELS, RETIRED_ACCOUNT_CODES
 from knowledge.report_rows import TEMPLATE_REPORT_ROWS
 from operation_result import EntityType
 
@@ -44,7 +44,7 @@ def account_labels() -> dict:
         # 其中项仍引用它，留作期望目标逼规则库保持显式缺口。
         # 在产品不再是缺口：附录体系没有「在产品」总账科目，由 4001 生产成本的期末
         # 借方余额反映（附录原文：本科目期末借方余额反映小企业尚未加工完成的在产品成本）。
-        _ACCOUNT_LABELS.update({'1411': '周转材料'})
+        _ACCOUNT_LABELS.update(APPENDIX_UNSEEDED_LABELS)
     return _ACCOUNT_LABELS
 
 

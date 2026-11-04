@@ -18,7 +18,7 @@ from .income_statement import generate_income_statement
 from .cash_flow import generate_cash_flow_statement
 from schemas.financial_report import parse_report_selection
 from services.report_identity import report_fingerprint
-from account_codes import ADMINISTRATIVE_EXPENSES, INVENTORY_GOODS, PRODUCTION_COST, RAW_MATERIALS, SELLING_EXPENSES
+from account_codes import ADMINISTRATIVE_EXPENSES, APPENDIX_UNSEEDED_CODES, INVENTORY_GOODS, PRODUCTION_COST, RAW_MATERIALS, SELLING_EXPENSES
 from operation_result import EntityType
 
 
@@ -109,7 +109,7 @@ def generate_cwbb_xqykjzz(
     inventory_gaps = {}
     for label, snapshot, values in [('期末', sn_end, bs_end), ('年初', sn_start, bs_start)]:
         classified = Decimal('0')
-        for key, code in [('raw_materials', RAW_MATERIALS), ('inventory_goods', INVENTORY_GOODS), ('work_in_progress', PRODUCTION_COST), ('turnover_materials', '1411')]:
+        for key, code in [('raw_materials', RAW_MATERIALS), ('inventory_goods', INVENTORY_GOODS), ('work_in_progress', PRODUCTION_COST), ('turnover_materials', APPENDIX_UNSEEDED_CODES['周转材料'])]:
             d, c = snapshot.per_dc(code, datetime.min, snapshot.cutoff, exclude=frozenset({EntityType.OPENING_BALANCE.value}))
             values[key] = d - c
             classified += d - c
