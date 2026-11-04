@@ -5,6 +5,7 @@ import ReportTraceDrawer from '../../src/components/ReportTraceDrawer.vue'
 import ReportRuleDetail from '../../src/components/ReportRuleDetail.vue'
 import { createReportExplanation, getReportTrace } from '../../src/api/reportFill'
 import { getKnowledgeRule } from '../../src/api/knowledge'
+import commonApi from '../../src/api/common'
 
 vi.mock('../../src/api/reportFill', () => ({
   getReportTrace: vi.fn(),
@@ -12,6 +13,7 @@ vi.mock('../../src/api/reportFill', () => ({
   createReportExplanation: vi.fn(),
 }))
 vi.mock('../../src/api/knowledge', () => ({ getKnowledgeRule: vi.fn() }))
+vi.mock('../../src/api/common', () => ({ default: { getEnums: vi.fn() } }))
 vi.mock('../../src/utils/errorHandler', () => ({
   handleError: (_error, options) => ({ message: options?.defaultMsg || '处理失败' }),
 }))
@@ -49,6 +51,9 @@ const trace = {
   source_links: [{
     source_type: 'account_move', source_id: '1', role: 'evidence', amount: '200.00',
     period: '2026-09-10', verification: 'system_query', note: '行级凭证',
+  }, {
+    source_type: 'account_move', source_id: '2', role: 'amount', amount: '50.00',
+    period: '2026-09-11', verification: 'system_query', note: '',
   }],
   anchor_key: 'quarterly:2026-07-01:2026-09-30',
   explanation_drafts: [],
@@ -92,6 +97,12 @@ const params = {
   column: 'end_amount',
 }
 
+// /api/enums 下发的来源类型词汇与标签（唯一入口在 backend/enums.py）
+const sourceRefEnums = {
+  values: { source_ref_types: ['account_move', 'bank_entry'] },
+  labels: { source_ref_types: { account_move: '凭证', bank_entry: '银行流水' } },
+}
+
 const stubs = {
   teleport: true,
   'el-drawer': {
@@ -129,6 +140,7 @@ function renderWith(customParams) {
 beforeEach(() => {
   vi.clearAllMocks()
   localStorage.setItem('currentAccountId', '1')
+  commonApi.getEnums.mockResolvedValue(sourceRefEnums)
   getReportTrace.mockResolvedValue(trace)
   createReportExplanation.mockResolvedValue({ id: 9, status: 'draft' })
   getKnowledgeRule.mockResolvedValue({
@@ -296,6 +308,15 @@ describe('数字下钻抽屉：摘要、展开与说明草稿', () => {
     expect(block.text()).not.toContain('需人工判断')
     expect(wrapper.get('[data-testid="trace-case-judgements"]').text())
       .toContain('已按可计算事实核对')
+    wrapper.unmount()
+  })
+
+  it('来源名称取 /api/enums 下发的标签，界面不显示后端内部编码', async () => {
+    const wrapper = render()
+    await flushPromises()
+
+    expect(wrapper.text()).toContain('凭证')
+    expect(wrapper.text()).not.toContain('account_move')
     wrapper.unmount()
   })
 })

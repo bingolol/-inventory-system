@@ -8,8 +8,8 @@ from typing import get_args
 import pytest
 from pydantic import ValidationError
 
-from enums import (ALL_ENUMS, REPORT_SOURCE_KIND_VALUES, SOURCE_REF_DOCUMENT_VALUES,
-                   SOURCE_REF_TYPE_VALUES, ReportSourceKind)
+from enums import (ALL_ENUMS, ENUM_LABELS, REPORT_SOURCE_KIND_VALUES, SOURCE_REF_DOCUMENT_VALUES,
+                   SOURCE_REF_TYPE_LABELS, SOURCE_REF_TYPE_VALUES, ReportSourceKind)
 from errors import BusinessError, ErrorCode
 from knowledge.spec import SOURCE_TYPES as RULE_EVIDENCE_SOURCE_TYPES
 from operation_result import EntityType
@@ -45,6 +45,25 @@ def test_third_writing_of_source_types_is_gone_from_the_vocabulary():
         assert stale not in SOURCE_REF_TYPE_VALUES
         assert SourceRef.of(stale, 1) is None
     assert SourceRef.of(ReportSourceKind.ACCOUNT_MOVE, 1) is not None
+
+
+def test_source_type_labels_have_one_owner():
+    """标签只有一张表：后端函数、/api/enums 下发的是 enums 里同一对象，抄本即红。"""
+    from services.report_labels import source_type_label
+
+    assert ENUM_LABELS['source_ref_types'] is SOURCE_REF_TYPE_LABELS
+    assert set(SOURCE_REF_TYPE_LABELS) <= set(SOURCE_REF_TYPE_VALUES)
+    for kind in REPORT_SOURCE_KIND_VALUES:
+        assert source_type_label(kind) == SOURCE_REF_TYPE_LABELS[kind]
+    # 词汇表外的写法不配得到具体名称，只剩中性兜底，界面不会显示后端没有的说法
+    assert source_type_label('business_fact') == '来源'
+
+
+def test_document_types_emitted_by_drilldown_are_all_labelled():
+    """下钻实际会发出的单据族取值都有中文标签，界面不会露出内部编码。"""
+    emitted = {EntityType.BANK_ENTRY, EntityType.CASH_FLOW, EntityType.INVOICE,
+               EntityType.OPENING_BALANCE, EntityType.PERSONAL_ADVANCE, EntityType.PRODUCT}
+    assert all(SOURCE_REF_TYPE_LABELS[member.value] for member in emitted)
 
 
 @pytest.mark.parametrize("blank", ['', '   ', None, 0, -1, True])

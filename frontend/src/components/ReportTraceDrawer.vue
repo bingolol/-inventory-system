@@ -259,14 +259,15 @@ import { computed, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import { getKnowledgeRule } from '../api/knowledge'
 import { useAccountStore } from '../stores/account'
+import { useEnumsStore } from '../stores/enums'
 import {
   createReportExplanation, getReportTrace, getReportVersionTrace,
 } from '../api/reportFill'
 import { handleError } from '../utils/errorHandler'
 import {
-  COLUMN_LABELS, STATUS_LABELS, TRACE_SOURCE_TYPE_LABELS, buildTraceDraftPayload,
+  COLUMN_LABELS, STATUS_LABELS, buildTraceDraftPayload,
   componentTaxText, displayAmount, reportTraceAmount, reportTraceTitle,
-  traceComparisonSummary, traceSourceSummary, unexplainedBalanceText,
+  sourceRefLabel, traceComparisonSummary, traceSourceSummary, unexplainedBalanceText,
 } from '../utils/reportFill'
 import ReportRuleDetail from './ReportRuleDetail.vue'
 
@@ -277,6 +278,9 @@ const props = defineProps({
 const emit = defineEmits(['update:modelValue', 'saved'])
 
 const accountStore = useAccountStore()
+// 来源类型标签与填报页下拉同源，都取 /api/enums 的 source_ref_types（#212）
+const enumsStore = useEnumsStore()
+enumsStore.fetchEnums()
 const trace = ref(null)
 const loading = ref(false)
 const error = ref('')
@@ -285,12 +289,10 @@ const expandedPanels = ref([])
 const ruleDetails = ref({})
 const ruleLoading = ref({})
 
-const SOURCE_TYPE_LABELS = TRACE_SOURCE_TYPE_LABELS
-
 const columnLabel = column => COLUMN_LABELS[column] || column || '—'
 const coverageLabel = status => ({ complete: '来源完整', partial: '部分来源', unknown: '来源未知' })[status] || status
 const coverageType = status => ({ complete: 'success', partial: 'warning', unknown: 'info' })[status] || 'info'
-const sourceSummary = computed(() => traceSourceSummary(trace.value))
+const sourceSummary = computed(() => traceSourceSummary(trace.value, enumsStore.enums))
 const unexplainedText = computed(() => unexplainedBalanceText(trace.value))
 const comparison = computed(() => trace.value?.comparison || null)
 const caseJudgements = computed(() => (trace.value?.rules || [])
@@ -312,14 +314,14 @@ function sourceText(component) {
   const sources = component.sources || []
   if (!sources.length) return '无逐笔来源'
   const first = sources[0]
-  const note = first.note || SOURCE_TYPE_LABELS[first.source_type] || '来源'
+  const note = first.note || sourceRefLabel(first.source_type, enumsStore.enums)
   return sources.length > 1 ? `${note} 等 ${sources.length} 条` : note
 }
 
 function sourceLinkText(link) {
   if (!link) return ''
   return [
-    SOURCE_TYPE_LABELS[link.source_type] || '来源',
+    sourceRefLabel(link.source_type, enumsStore.enums),
     link.source_id ? `#${link.source_id}` : '',
     link.amount ? `金额 ${link.amount}` : '',
     link.note || '',
@@ -383,7 +385,7 @@ async function copyToDraft() {
   if (!trace.value) return
   copying.value = true
   try {
-    const payload = buildTraceDraftPayload(trace.value)
+    const payload = buildTraceDraftPayload(trace.value, { enums: enumsStore.enums })
     const created = await createReportExplanation(payload)
     ElMessage.success(`说明草稿已保存（#${created.id}，未确认）；请到「说明草稿」页确认`)
     emit('saved', created)
