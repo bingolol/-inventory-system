@@ -9,7 +9,7 @@ from enums import (ASSET_CATEGORY_PATTERN, ASSET_STATUS_PATTERN, DEPRECIATION_ME
                    PAYMENT_METHOD_PATTERN, CHANGE_TYPES_NEEDING_CHANGE_DATE, InvoiceChangeType,
                    RED_INVOICE_CHANGE_TYPES)
 from errors import BusinessError, ErrorCode
-from .common import PaginatedResponse
+from .common import AssetCategoryInput, PaginatedResponse
 
 
 def validate_private_advance_purchase(*, payment_method, direction, purchase_order_action,
@@ -171,7 +171,7 @@ class FixedAssetBlock(BaseModel):
     """
     asset_code: str = Field(..., max_length=50)
     asset_name: str = Field(..., max_length=100)
-    category: Optional[str] = Field(None, pattern=ASSET_CATEGORY_PATTERN,
+    category: AssetCategoryInput = Field(None, pattern=ASSET_CATEGORY_PATTERN,
         description="资产类别，合法值见 /api/enums 的 asset_categories")
     salvage_rate: Decimal = Field(..., ge=0, le=1, description="残值率（L3 政策配置，必填）")
     useful_life: int = Field(..., gt=0)
@@ -346,7 +346,7 @@ class InvoiceWithFixedAssetCreate(BaseModel):
     # 固定资产字段
     asset_code: str = Field(..., max_length=50)
     asset_name: str = Field(..., max_length=100)
-    category: Optional[str] = Field(None, pattern=ASSET_CATEGORY_PATTERN,
+    category: AssetCategoryInput = Field(None, pattern=ASSET_CATEGORY_PATTERN,
         description="资产类别，合法值见 /api/enums 的 asset_categories")
     salvage_rate: Decimal = Field(..., ge=0, le=1, description="残值率（L3 政策配置，必填）")
     useful_life: int = Field(..., gt=0)

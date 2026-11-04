@@ -64,6 +64,20 @@ def test_new_illegal_category_is_rejected_with_the_chinese_list(client):
     assert ILLEGAL in details, details
 
 
+def test_blank_category_means_not_filled(client):
+    """留空不是非法值：界面下拉未选时送空串，按「未填」入库而不是 422。"""
+    asset_id = _create(client, category="")
+    assert _listed_category(client, asset_id) in (None, "")
+
+
+def test_clearing_the_category_is_allowed(client, db):
+    asset_id = _create(client)
+    response = client.put(f"/api/fixed-assets/{asset_id}", json={"category": ""},
+                          headers=headers())
+    assert response.status_code == 200, response.text
+    assert _listed_category(client, asset_id) in (None, "")
+
+
 def test_legacy_category_still_lists(client, db):
     asset_id = _stamp_legacy_category(db, _create(client)).id
     assert _listed_category(client, asset_id) == LEGACY

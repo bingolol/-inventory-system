@@ -4,7 +4,7 @@ from datetime import date, datetime
 from decimal import Decimal
 
 from schemas.invoice import InvoiceOut
-from .common import PaginatedResponse
+from .common import AssetCategoryInput, PaginatedResponse
 from enums import (ASSET_CATEGORY_PATTERN, ASSET_STATUS_PATTERN, DEPRECIATION_METHOD_PATTERN,
                    FLOW_CATEGORY_PATTERN, INTANGIBLE_ASSET_CATEGORY_PATTERN,
                    INTANGIBLE_ASSET_STATUS_PATTERN, PAYMENT_METHOD_PATTERN,
@@ -93,7 +93,7 @@ class FixedAssetBase(BaseModel):
 
 
 class FixedAssetCreate(FixedAssetBase):
-    category: Optional[str] = Field(None, max_length=50, pattern=ASSET_CATEGORY_PATTERN,
+    category: AssetCategoryInput = Field(None, max_length=50, pattern=ASSET_CATEGORY_PATTERN,
         description="资产类别，合法值见 /api/enums 的 asset_categories")
     depreciation_method: str = Field(default="年限平均法", pattern=DEPRECIATION_METHOD_PATTERN, description="折旧方法")
     status: str = Field(default="在用", pattern=ASSET_STATUS_PATTERN, description="在用/停用/报废/已冲红")
@@ -179,7 +179,7 @@ class IntangibleAssetBase(BaseModel):
 
 
 class IntangibleAssetCreate(IntangibleAssetBase):
-    category: Optional[str] = Field(None, max_length=50, pattern=INTANGIBLE_ASSET_CATEGORY_PATTERN,
+    category: AssetCategoryInput = Field(None, max_length=50, pattern=INTANGIBLE_ASSET_CATEGORY_PATTERN,
         description="无形资产类别，合法值见 /api/enums 的 intangible_asset_categories")
 
 

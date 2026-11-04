@@ -12,7 +12,8 @@ _INTANGIBLE_ASSET_KIND_LABEL = "无形资产"
 
 
 def _ensure_category_changed(*, stored_category, incoming_category, legal_values, asset_kind_label):
-    if incoming_category is None or incoming_category == stored_category:
+    # 留空表示「未填/清空」，与存量相同表示原样保存历史自由文本 —— 两种都不算新写非法值
+    if not (incoming_category or "").strip() or incoming_category == stored_category:
         return
     if incoming_category in legal_values:
         return

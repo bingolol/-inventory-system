@@ -119,6 +119,8 @@ def test_asset_category_lists_reach_patterns_and_the_enum_endpoint():
     with pytest.raises(ValidationError):
         FixedAssetCreate(**fixed, category="随手写的类别")
     assert FixedAssetCreate(**fixed, category="电子设备").category == "电子设备"
+    # 空串 = 未填（界面下拉未选时的取值），不能判成非法值
+    assert FixedAssetCreate(**fixed, category="").category is None
 
     intangible = dict(asset_code="IA-CAT-1", name="虚构类别软件", original_value=100,
                       useful_life=60, start_date="2026-01-01")
