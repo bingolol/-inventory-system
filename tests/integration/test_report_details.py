@@ -112,6 +112,17 @@ def test_opening_inventory_without_breakdown_is_pending_instead_of_guessed_goods
     assert assets[9]['end_amount'] == 113.00
     assert assets[12]['end_amount'] is None
     assert assets[12]['end_status'] == 'pending'
+    # 第13行「周转材料」是官方表样固有行次，本账套未配置 1411：恒 0 属有依据的取值，
+    # 走口径说明而不随存货分类缺口一起变成待确认。
+    assert assets[13]['end_amount'] == 0
+    assert assets[13]['start_amount'] == 0
+    assert assets[13]['end_status'] == 'known'
+    assert assets[13]['start_status'] == 'known'
+    assert '本账套未配置1411周转材料科目' in assets[13]['source']
+    # 下钻这一行：行金额与组成项合计都是 0，不缺依据
+    trace = _trace(client, _report_anchor(data), 'balance_sheet', 'BS-13', 'end_amount')
+    assert _trace_total(trace) == Decimal('0.00')
+    assert float(trace['amount']) == 0.0
     assert data['precheck']['ready'] is False
     assert any(issue['code'] == 'inventory_classification_missing' for issue in data['precheck']['issues'])
 

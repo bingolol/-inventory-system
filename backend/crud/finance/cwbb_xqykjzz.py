@@ -315,10 +315,17 @@ def generate_cwbb_xqykjzz(
     ]
 
     for item in balance_sheet:
-        item['source'] = '正式科目及报表汇总' if item['line_no'] not in (10, 11, 12, 13) else '正式库存科目，排除未细分的历史期初'
+        if item['line_no'] == 13:
+            item['source'] = '官方表样固有行次；本账套未配置1411周转材料科目，取数恒0'
+        elif item['line_no'] not in (10, 11, 12):
+            item['source'] = '正式科目及报表汇总'
+        else:
+            item['source'] = '正式库存科目，排除未细分的历史期初'
         for column, label in [('end', '期末'), ('start', '年初')]:
             item[column + '_status'] = 'known'
-            if item['line_no'] in (10, 11, 12, 13) and inventory_gaps[label]:
+            # 存货缺分类依据只可能落在原材料/在产品/库存商品三行；第13行本账套没有
+            # 对应科目，恒0是有依据的取值，标成待确认会逼用户去"确认"一个不会有数的行。
+            if item['line_no'] in (10, 11, 12) and inventory_gaps[label]:
                 item[column + '_status'] = 'pending'
                 if item[column + '_amount'] == 0:
                     item[column + '_amount'] = None

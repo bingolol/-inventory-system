@@ -329,18 +329,13 @@ rules:
   body: 周转材料取1411余额。当前系统科目表未配置1411，报表可能为0；不得手工估填。
   conditions: {}
   effective_from: '2013-01-01'
-  status: active
+  effective_to: '2026-11-03'
+  status: superseded
   verification_status: verified
   verification_note: ''
   examples: []
   common_errors:
   - 没有1411科目却手工填周转材料金额
-  learning_card:
-    definition: 周转材料取 1411 余额；当前系统科目表未配置 1411，报表可能为 0。
-    judge_points: 看 1411 余额；系统未配置该科目时不手工估填。
-    common_errors:
-    - 没有1411科目却手工填周转材料金额
-    impact: 影响资产负债表第13行「周转材料」；手工估填会让存货明细失去凭证依据。
   sources:
   - source_type: regulation
     title: 《小企业会计准则》（财会〔2011〕17号）
@@ -349,6 +344,41 @@ rules:
     publish_date: '2011-11-07'
     review_date: '2026-10-27'
     excerpt: 附录 会小企01表 第13行「周转材料」；系统报表定义 backend/reports/definitions/balance_sheet.py
+    is_primary: true
+  links:
+  - target_type: report_line
+    target_key: balance_sheet:13
+- rule_id: ACC-BS-013
+  version: 2
+  domain: accounting
+  scope: global
+  title: 会小企01表第13行 周转材料
+  body: 周转材料是官方资产负债表的固有行次（会小企01表第13行，第9行「存货」的其中项），取1411余额。本账套未配置1411，该行恒为0属预期表现，不是缺数；不得手工估填，也不得为凑行次给账套补建1411。
+  conditions: {}
+  effective_from: '2026-11-04'
+  status: active
+  supersedes_version: 1
+  verification_status: verified
+  verification_note: ''
+  examples: []
+  common_errors:
+  - 没有1411科目却手工填周转材料金额
+  - 为让周转材料行有数而给账套补建1411科目
+  learning_card:
+    definition: 周转材料取 1411 余额；本账套未配置 1411，该行恒为 0，是官方表样固有行次的预期表现。
+    judge_points: 看 1411 余额；账套没有该科目时保持 0，不手工估填、不为凑行次建账。
+    common_errors:
+    - 没有1411科目却手工填周转材料金额
+    - 为让周转材料行有数而给账套补建1411科目
+    impact: 影响资产负债表第13行「周转材料」；手工估填会让存货明细失去凭证依据，补建科目会改动账套科目表口径。
+  sources:
+  - source_type: regulation
+    title: 《小企业会计准则》（财会〔2011〕17号）
+    document_no: 财会〔2011〕17号
+    url: https://kjs.mof.gov.cn/zhengcefabu/201111/t20111107_605525.htm
+    publish_date: '2011-11-07'
+    review_date: '2026-11-04'
+    excerpt: 附录 会小企01表 第13行「周转材料」（第9行「存货」的其中项）；官方报送模板 docs/财务报表报送与信息采集（小企业会计准则）月季报.xls 的资产负债表第13行同名同序；系统报表定义 backend/reports/definitions/balance_sheet.py
     is_primary: true
   links:
   - target_type: report_line

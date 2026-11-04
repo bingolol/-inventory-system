@@ -40,12 +40,12 @@ def knowledge_client(seeded):
 
 
 def test_catalog_counts_and_metadata(catalog):
-    assert len(catalog.rules) == 225
+    assert len(catalog.rules) == 226
     assert len(catalog.gaps) == 32
-    assert sum(1 for rule in catalog.rules if rule.domain == 'accounting') == 173
+    assert sum(1 for rule in catalog.rules if rule.domain == 'accounting') == 174
     assert sum(1 for rule in catalog.rules if rule.domain == 'tax') == 52
     assert sum(1 for rule in catalog.rules if rule.status == 'active') == 188
-    assert sum(1 for rule in catalog.rules if rule.status == 'superseded') == 36
+    assert sum(1 for rule in catalog.rules if rule.status == 'superseded') == 37
     assert sum(1 for rule in catalog.rules if rule.status == 'retired') == 1
     assert {rule.rule_id for rule in catalog.rules
             if rule.verification_status == 'pending'} == {
@@ -100,12 +100,12 @@ def test_acc_gl_4001_rule_is_a_versioned_chain(catalog):
 def test_seed_is_idempotent_and_check_passes(db, catalog):
     first = apply_catalog(db, catalog)
     db.commit()
-    assert first['inserted'] == 225
+    assert first['inserted'] == 226
     assert first['gaps_inserted'] == 32
     second = apply_catalog(db, catalog)
     db.commit()
     assert second == {
-        'inserted': 0, 'updated': 0, 'unchanged': 225,
+        'inserted': 0, 'updated': 0, 'unchanged': 226,
         'gaps_inserted': 0, 'gaps_updated': 0, 'gaps_unchanged': 32,
         'gaps_deleted': 0,
     }
@@ -116,7 +116,7 @@ def test_seed_import_is_order_independent(db, catalog):
     reversed_catalog = Catalog(rules=list(reversed(catalog.rules)), gaps=catalog.gaps)
     counts = apply_catalog(db, reversed_catalog)
     db.commit()
-    assert counts['inserted'] == 225
+    assert counts['inserted'] == 226
     assert check_catalog(db, catalog) == []
     spec = next(rule for rule in catalog.rules if rule.supersedes_version is not None)
     current = db.query(KnowledgeRule).filter_by(
@@ -264,7 +264,7 @@ def test_apply_over_7be53352_baseline_versions_tax_sources(db, catalog):
 
     counts = apply_catalog(db, catalog)
     db.commit()
-    assert counts['inserted'] == 30
+    assert counts['inserted'] == 31
     assert counts['updated'] == 164
     assert counts['unchanged'] == 31
     assert counts['gaps_inserted'] == 0
@@ -282,12 +282,12 @@ def test_apply_over_7be53352_baseline_versions_tax_sources(db, catalog):
         if learning_card is None and row.learning_card is not None:
             backfilled += 1
     assert rewritten == []
-    assert backfilled == 138
+    assert backfilled == 137
 
     again = apply_catalog(db, catalog)
     db.commit()
     assert again == {
-        'inserted': 0, 'updated': 0, 'unchanged': 225,
+        'inserted': 0, 'updated': 0, 'unchanged': 226,
         'gaps_inserted': 0, 'gaps_updated': 0, 'gaps_unchanged': 32,
         'gaps_deleted': 0,
     }

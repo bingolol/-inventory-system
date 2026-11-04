@@ -99,8 +99,8 @@ def test_apply_over_74be3b76_baseline_closes_cards_without_rewriting_history(db,
     counts = apply_catalog(db, catalog)
     db.commit()
     assert counts == {
-        'inserted': 11, 'updated': 9, 'unchanged': 205,
-        'gaps_inserted': 0, 'gaps_updated': 0, 'gaps_unchanged': 32,
+        'inserted': 12, 'updated': 10, 'unchanged': 204,
+        'gaps_inserted': 0, 'gaps_updated': 1, 'gaps_unchanged': 31,
         'gaps_deleted': 3,
     }
     assert check_catalog(db, catalog) == []
@@ -139,7 +139,7 @@ def test_apply_over_74be3b76_baseline_closes_cards_without_rewriting_history(db,
     again = apply_catalog(db, catalog)
     db.commit()
     assert again == {
-        'inserted': 0, 'updated': 0, 'unchanged': 225,
+        'inserted': 0, 'updated': 0, 'unchanged': 226,
         'gaps_inserted': 0, 'gaps_updated': 0, 'gaps_unchanged': 32,
         'gaps_deleted': 0,
     }
