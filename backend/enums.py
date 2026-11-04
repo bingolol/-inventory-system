@@ -19,10 +19,19 @@ ASSET_STATUS = ["在用", "停用", "报废", "已冲红"]
 # 无形资产状态
 INTANGIBLE_ASSET_STATUS = ["使用中", "已报废"]
 
+# 固定资产类别（《企业所得税法实施条例》第六十条按最低折旧年限划分的类别，
+# 与 useful_life(月) 的年限锚点同族；类别只影响归集，不改变折旧计算）
+ASSET_CATEGORIES = ["房屋及建筑物", "机器设备", "运输工具", "办公设备", "电子设备", "其他"]
+
+# 无形资产类别（小企业会计准则第三十八条列举的可辨认无形资产，另加实务常用的软件）
+INTANGIBLE_ASSET_CATEGORIES = ["土地使用权", "专利权", "商标权", "著作权", "非专利技术", "软件", "其他"]
+
 # 校验用正则：从合法值生成，避免 schema 与枚举漂移
 ASSET_STATUS_PATTERN = "^(?:" + "|".join(ASSET_STATUS) + ")$"
 DEPRECIATION_METHOD_PATTERN = "^(?:" + "|".join(DEPRECIATION_METHODS) + ")$"
 INTANGIBLE_ASSET_STATUS_PATTERN = "^(?:" + "|".join(INTANGIBLE_ASSET_STATUS) + ")$"
+ASSET_CATEGORY_PATTERN = "^(?:" + "|".join(ASSET_CATEGORIES) + ")$"
+INTANGIBLE_ASSET_CATEGORY_PATTERN = "^(?:" + "|".join(INTANGIBLE_ASSET_CATEGORIES) + ")$"
 
 # 个人支出类别
 PERSONAL_EXPENSE_CATEGORIES = ["餐饮", "日用", "交通", "娱乐", "医疗", "烟酒", "其他"]
@@ -590,6 +599,8 @@ ALL_ENUMS = {
     "depreciation_methods": DEPRECIATION_METHODS,
     "asset_status": ASSET_STATUS,
     "intangible_asset_status": INTANGIBLE_ASSET_STATUS,
+    "asset_categories": ASSET_CATEGORIES,
+    "intangible_asset_categories": INTANGIBLE_ASSET_CATEGORIES,
     "personal_expense_categories": PERSONAL_EXPENSE_CATEGORIES,
     "personal_income_categories": PERSONAL_INCOME_CATEGORIES,
     "order_status": ORDER_STATUS_VALUES,

@@ -5,8 +5,10 @@ from decimal import Decimal
 
 from schemas.invoice import InvoiceOut
 from .common import PaginatedResponse
-from enums import (ASSET_STATUS_PATTERN, DEPRECIATION_METHOD_PATTERN, FLOW_CATEGORY_PATTERN,
-                   INTANGIBLE_ASSET_STATUS_PATTERN, PAYMENT_METHOD_PATTERN, TRANSACTION_TYPE_PATTERN)
+from enums import (ASSET_CATEGORY_PATTERN, ASSET_STATUS_PATTERN, DEPRECIATION_METHOD_PATTERN,
+                   FLOW_CATEGORY_PATTERN, INTANGIBLE_ASSET_CATEGORY_PATTERN,
+                   INTANGIBLE_ASSET_STATUS_PATTERN, PAYMENT_METHOD_PATTERN,
+                   TRANSACTION_TYPE_PATTERN)
 from policy.vat_facts import VAT_SMALL_SCALE_SYNDICATED_RATE
 from policy.income_tax_facts import INCOME_TAX_STATUTORY_RATE
 from account_codes import ACCOUNTS_PAYABLE
@@ -79,6 +81,7 @@ class OpeningBalanceOut(OpeningBalanceBase):
 class FixedAssetBase(BaseModel):
     asset_code: str = Field(..., max_length=50, description="资产编码")
     name: str = Field(..., max_length=100, description="资产名称")
+    # Base 由 FixedAssetOut 继承：类别校验只加在写入侧，历史自由文本才读得出来（#191 只紧不松）
     category: Optional[str] = Field(None, max_length=50, description="资产类别")
     original_value: Decimal = Field(..., gt=0, max_digits=12, decimal_places=2, description="原值")
     salvage_rate: Decimal = Field(..., ge=0, le=1, max_digits=5, decimal_places=2, description="残值率（L3 政策配置，必填）")
@@ -90,6 +93,8 @@ class FixedAssetBase(BaseModel):
 
 
 class FixedAssetCreate(FixedAssetBase):
+    category: Optional[str] = Field(None, max_length=50, pattern=ASSET_CATEGORY_PATTERN,
+        description="资产类别，合法值见 /api/enums 的 asset_categories")
     depreciation_method: str = Field(default="年限平均法", pattern=DEPRECIATION_METHOD_PATTERN, description="折旧方法")
     status: str = Field(default="在用", pattern=ASSET_STATUS_PATTERN, description="在用/停用/报废/已冲红")
     tax_rate: Decimal = Field(default=Decimal("0"), ge=0, le=1, max_digits=5, decimal_places=2,
@@ -103,6 +108,8 @@ class FixedAssetCreate(FixedAssetBase):
 class FixedAssetUpdate(BaseModel):
     asset_code: Optional[str] = None
     name: Optional[str] = None
+    # 类别不在这里加 pattern：PUT 会把界面读出的历史自由文本原样送回，
+    # 校验在写入口按「与存量不同才判」执行（services/asset_category，#191 只紧不松）
     category: Optional[str] = None
     original_value: Optional[Decimal] = None
     salvage_rate: Optional[Decimal] = None
@@ -119,6 +126,7 @@ class FixedAssetWithInvoiceUpdate(BaseModel):
     tax_amount: Optional[Decimal] = Field(None, ge=0, max_digits=12, decimal_places=2,
         description="税额（更新原值时必填，系统不推导）")
     name: Optional[str] = None
+    # 类别校验在写入口按「与存量不同才判」执行（#191 只紧不松）
     category: Optional[str] = None
     salvage_rate: Optional[Decimal] = None
     useful_life: Optional[int] = None
@@ -161,6 +169,7 @@ class FixedAssetListResponse(PaginatedResponse[FixedAssetOut]):
 class IntangibleAssetBase(BaseModel):
     asset_code: str = Field(..., max_length=50, description="资产编码")
     name: str = Field(..., max_length=100, description="资产名称")
+    # Base 由 IntangibleAssetOut 继承：类别校验只加在写入侧，历史自由文本才读得出来（#191 只紧不松）
     category: Optional[str] = Field(None, max_length=50, description="类别(专利/软件/商标等)")
     original_value: Decimal = Field(..., gt=0, max_digits=12, decimal_places=2, description="原值")
     useful_life: int = Field(..., gt=0, description="使用寿命(月)")
@@ -170,12 +179,14 @@ class IntangibleAssetBase(BaseModel):
 
 
 class IntangibleAssetCreate(IntangibleAssetBase):
-    pass
+    category: Optional[str] = Field(None, max_length=50, pattern=INTANGIBLE_ASSET_CATEGORY_PATTERN,
+        description="无形资产类别，合法值见 /api/enums 的 intangible_asset_categories")
 
 
 class IntangibleAssetUpdate(BaseModel):
     asset_code: Optional[str] = None
     name: Optional[str] = None
+    # 类别校验在写入口按「与存量不同才判」执行（#191 只紧不松）
     category: Optional[str] = None
     original_value: Optional[Decimal] = None
     useful_life: Optional[int] = None
