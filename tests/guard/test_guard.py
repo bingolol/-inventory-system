@@ -530,6 +530,22 @@ SAMPLES: dict[str, tuple[list[tuple[str, str]], list[tuple[str, str]]]] = {
             ("backend/services/demo.py",
              "import account_codes\n\ndef pick(order):\n"
              "    return order.inventory_account_code_l3 or account_codes.INVENTORY_GOODS\n"),
+            # 真相源字段 or 业务词表字面量（#217 扩写；reversal_ops 那处代码位已被
+            # #216 消灭，判据此前仍放行这一形状）
+            ("backend/services/demo.py",
+             'def record(tx):\n    return tx.flow_category_l2 or "operating"\n'),
+            # 同一猜测写成关键字实参：`create(..., flow_category="operating")`
+            ("backend/commands/finance_commands.py",
+             'def make(db, tx):\n    return create_flow(db, flow_category="operating")\n'),
+            # 同一猜测写成函数默认参数：调用方省略即静默落进猜值
+            ("backend/commands/finance_commands.py",
+             'def make(db, flow_category: str = "operating"):\n    return flow_category\n'),
+            # 同一猜测写成三元：`x if x is not None else "operating"`
+            ("backend/services/demo.py",
+             'def record(tx):\n    return tx.flow_category_l2 if tx.flow_category_l2 is not None else "operating"\n'),
+            # 布尔真相源 .get() 后直接当分支条件：缺键与 False 不可区分（#234 新增1）
+            ("backend/services/demo.py",
+             'def post(item):\n    if item.get("track_inventory"):\n        return cost_of(item)\n    return Decimal("0")\n'),
         ],
         [
             # 缺值直接拒绝，不造替代值
@@ -572,6 +588,20 @@ SAMPLES: dict[str, tuple[list[tuple[str, str]], list[tuple[str, str]]]] = {
             ("backend/services/demo.py",
              "import settings\n\ndef pick(order):\n"
              "    return order.inventory_account_code_l3 or settings.INVENTORY_GOODS\n"),
+            # 入参缺省回退到真相源字段：落向真相源而不是离开它，方向相反属合法（§2.9）
+            ("backend/commands/reversal_ops.py",
+             'def reverse(date, tx):\n    return date or tx.transaction_date_l1\n'),
+            # 错误消息里的展示占位文案：不在封闭业务词表内，不属顶替账面值
+            ("backend/commands/orders/_invoice.py",
+             'def err(red_invoice):\n    return {"reason": red_invoice.review_reason_l1 or "待人工确认"}\n'),
+            # 布尔真相源显式判缺：缺值先抛，再按显式 True/False 分支
+            ("backend/services/demo.py",
+             'def post(item):\n    if item.get("track_inventory") is None:\n'
+             '        raise BusinessError(code=ErrorCode.TRUTH_SOURCE_FIELD_MISSING, data={})\n'
+             '    return cost_of(item)\n'),
+            # 无 `_lN` 后缀的调用参数给字面量：不是真相源字段，不在射程
+            ("backend/services/demo.py",
+             "def log_row(db, row):\n    return write(db, operator=\"user\", unit=\"元\")\n"),
         ],
     ),
     "G-41": (
@@ -676,6 +706,16 @@ SAMPLES: dict[str, tuple[list[tuple[str, str]], list[tuple[str, str]]]] = {
              "from pydantic import Field\n\nGAIN = Field(default=None, pattern=r\"^(6601|6301)$\")\n"),
             ("backend/schemas/demo.py",
              "from pydantic import Field\n\nGAIN = Field(default=None, pattern=r\"^(?:6601|6301)$\")\n"),
+            # 未建账的附录科目（1411 周转材料）此前结构性看不见：它故意不进
+            # CHART_OF_ACCOUNTS，判据只从账套清单派生期望集就永远抓不到它散写（#230）
+            ("backend/reports/definitions/balance_sheet.py",
+             'def lines():\n    return [Field("turnover_materials", "周转材料", source=LEDGER_BALANCE(["1411"]))]\n'),
+            # 历史口径编号（1402 旧账套在产品）同样按登记表派生，散写即红
+            ("backend/knowledge/case_judgement.py",
+             "def codes():\n    return ('1402', '1403')\n"),
+            # 退役编号散写同样拦不住过；去处是登记表而不是命名常量（账套里没有这个号）
+            ("backend/services/demo.py",
+             'def retired():\n    return ["4101"]\n'),
         ],
         [
             # 消费真相源命名常量
@@ -690,6 +730,18 @@ SAMPLES: dict[str, tuple[list[tuple[str, str]], list[tuple[str, str]]]] = {
             ("backend/schemas/demo.py",
              "from pydantic import Field\nfrom account_codes import GAIN_ACCOUNT_PATTERN\n\n"
              "GAIN = Field(default=None, pattern=GAIN_ACCOUNT_PATTERN)\n"),
+            # 未建账附录科目按登记表取值：真散写红的同一形状换成登记入口就该绿
+            ("backend/reports/definitions/balance_sheet.py",
+             'from account_codes import APPENDIX_UNSEEDED_CODES\n\n'
+             'def lines():\n    return [Field("turnover_materials", "周转材料",'
+             ' source=LEDGER_BALANCE([APPENDIX_UNSEEDED_CODES["周转材料"]]))]\n'),
+            # 历史口径编号同理
+            ("backend/knowledge/case_judgement.py",
+             'from account_codes import LEGACY_ACCOUNT_CODES\n\n'
+             'def codes():\n    return (LEGACY_ACCOUNT_CODES["在产品"], RAW_MATERIALS)\n'),
+            # 唯一入口特许位仍绿：编号就写在 account_codes.py 本体里
+            ("backend/account_codes.py",
+             'APPENDIX_UNSEEDED_ACCOUNTS = (\n    ("1411", "周转材料"),\n)\n'),
         ],
     ),
     "G-32": (
@@ -1076,6 +1128,34 @@ def test_good_samples_are_clean():
         for rel, source in good_samples:
             problems = [v for v in _scan_rule(rule_id, rel, source) if v.rule == rule_id]
             assert not problems, f"{rule_id} 好样例误报：{[v.render() for v in problems]}"
+
+
+def test_g40_violations_discriminate_the_triggered_branch():
+    """多分支判据的每条 yield 必须自报命中分支（#193：一条文案担两种语义会报出假提示）。
+
+    两件事一起钉死：判据里新增分支却不写 reason 直接红；reason 写了但没有任何
+    样例打到（死分支，等于没测）也直接红。
+    """
+    tree = ast.parse((REPO_ROOT / "tests" / "guard" / "rules.py").read_text(encoding="utf-8"))
+    detector = next(f for f in ast.walk(tree)
+                    if isinstance(f, ast.FunctionDef) and f.name == "_detect_g40")
+    declared: list[str] = []
+    for call in ast.walk(detector):
+        if isinstance(call, ast.Call) and getattr(call.func, "id", None) == "Violation":
+            reason = next((kw.value.value for kw in call.keywords if kw.arg == "reason"), None)
+            assert reason, (
+                f"G-40 第 {call.lineno} 行的报错没写 reason：用户与 AI 都无法判断是哪条分支命中"
+            )
+            declared.append(reason)
+    assert len(declared) == len(set(declared)), f"G-40 分支标识重复：{declared}"
+
+    fired: set[str] = set()
+    for rel, source in SAMPLES["G-40"][0]:
+        for violation in _scan_rule("G-40", rel, source):
+            if violation.rule == "G-40":
+                fired.add(violation.reason)
+    dead = sorted(set(declared) - fired)
+    assert not dead, f"G-40 以下分支没有任何坏样例打到（判据写了但没测）：{dead}"
 
 
 def test_violation_render_contains_rule_id_and_location():
