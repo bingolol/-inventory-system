@@ -39,8 +39,8 @@
         <el-table-column prop="entity_id" label="ID" min-width="80" />
         <el-table-column prop="operator" label="操作者" min-width="80" align="center">
           <template #default="{ row }">
-            <el-tag :type="row.operator === 'ai' ? 'warning' : 'primary'" size="small">
-              {{ row.operator === 'ai' ? 'AI' : '我' }}
+            <el-tag :type="operatorTagType(row.operator)" size="small">
+              {{ operatorLabel(row.operator) }}
             </el-tag>
           </template>
         </el-table-column>
@@ -77,6 +77,9 @@ const { list, loading, filters, pagination, loadData, search, reset } = useList(
 
 const opLabel = (op) => ({ create: '创建', update: '更新', delete: '删除', adjust: '盘点' }[op] || op)
 const opTagType = (op) => ({ create: 'success', update: 'warning', delete: 'danger', adjust: 'info' }[op] || '')
+// 没登记操作人的行显示「未登记」，不折成「我」：空和「有人做过这件事」是两回事（#243）
+const operatorLabel = (operator) => (!operator ? '操作人未登记' : operator === 'ai' ? 'AI' : '我')
+const operatorTagType = (operator) => (!operator ? 'info' : operator === 'ai' ? 'warning' : 'primary')
 const entityLabel = (type) => ({ product: '商品', supplier: '供应商', customer: '客户', purchase_order: '采购单', sale_order: '销售单', inventory: '库存', expense: '费用', invoice: '发票', personal: '个人流水' }[type] || type)
 
 useAccountAwareData(loadData)
