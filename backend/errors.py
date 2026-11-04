@@ -185,6 +185,8 @@ class ErrorCode(str, Enum):
     PROJECT_LABOR_ENGAGEMENT_INVALID = "PROJECT_LABOR_ENGAGEMENT_INVALID"
     PROJECT_LABOR_WITHHOLDING_INVALID = "PROJECT_LABOR_WITHHOLDING_INVALID"
     PROJECT_ISSUE_PRODUCT_INVALID = "PROJECT_ISSUE_PRODUCT_INVALID"
+    # 通用通道引用「已自过账」的来源单据（#252，防同一笔支出再过一遍 4001）
+    PROJECT_COST_SOURCE_HAS_DEDICATED_ENTRY = "PROJECT_COST_SOURCE_HAS_DEDICATED_ENTRY"
     # 个人垫付归集线（借 4001/贷 2241 的垫付单被归集行引用，#167）
     PROJECT_ADVANCE_NOT_COLLECTABLE = "PROJECT_ADVANCE_NOT_COLLECTABLE"
     PROJECT_ADVANCE_AMOUNT_MISMATCH = "PROJECT_ADVANCE_AMOUNT_MISMATCH"
@@ -658,6 +660,14 @@ ERROR_REGISTRY: dict[ErrorCode, tuple[int, ActionType, str, str]] = {
         422, ActionType.USER_INPUT,
         "项目领用的商品“{product_name}”不参与库存核算（{reason_label}），不能走领用出库",
         "STOP_RETRYING. 硬件领用必须有数量账与移动加权成本；服务类/非追踪商品请直接挂外包或人工归集行，不要伪造出库。"
+    ),
+    ErrorCode.PROJECT_COST_SOURCE_HAS_DEDICATED_ENTRY: (
+        422, ActionType.USER_INPUT,
+        "归集行不能用 source_type={source_type} 引用这张单：它自己已经过完成本凭证，"
+        "同一笔支出不能再挂一遍；请改走专用入口 {entry_hint}",
+        "STOP_RETRYING. 通用通道（channel + source_type）不跑垫付/领用的专用校验，"
+        "会另建一张 借 4001 生产成本的凭证，把同一笔支出计两遍；请按消息给出的专用入口重新提交，"
+        "引用个人垫付单时改传 personal_advance_id 并且不要传 channel。"
     ),
     ErrorCode.PROJECT_ADVANCE_NOT_COLLECTABLE: (
         409, ActionType.USER_INPUT,

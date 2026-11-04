@@ -10,6 +10,7 @@ from enums import (
     LABOR_ENGAGEMENT_VALUES,
     PROJECT_COST_CHANNEL_VALUES,
     PROJECT_COST_ENTRY_TYPE_VALUES,
+    PROJECT_COST_SELF_POSTED_SOURCES,
     PROJECT_STATUS_VALUES,
     ProjectStatus,
 )
@@ -145,6 +146,14 @@ class ProjectCostEntryCreate(BaseModel):
                     code=ErrorCode.PROJECT_COST_CHANNEL_INVALID,
                     data={"credit_account_code": self.channel or "未提供",
                           "valid_values_text": legal_values_text(PROJECT_COST_CHANNEL_VALUES)},
+                )
+            # 已自过账的来源只能走各自专用入口：通用通道会另建一张 借 4001 的凭证，
+            # 同一笔支出计两遍（#252）。这里拦住，不给命令层兜。
+            if self.source_type in PROJECT_COST_SELF_POSTED_SOURCES:
+                raise BusinessError(
+                    code=ErrorCode.PROJECT_COST_SOURCE_HAS_DEDICATED_ENTRY,
+                    data={"source_type": self.source_type,
+                          "entry_hint": PROJECT_COST_SELF_POSTED_SOURCES[self.source_type]},
                 )
         if self.labor_engagement is not None and self.labor_engagement not in LABOR_ENGAGEMENT_VALUES:
             raise BusinessError(
