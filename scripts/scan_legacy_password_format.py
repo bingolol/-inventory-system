@@ -3,6 +3,9 @@
 #199 的兼容分支留着还是删掉，取决于真实账本里还有没有旧格式用户。
 本脚本不写库：用 SQLite 的 mode=ro URI 打开，任何写操作都会被 SQLite 直接拒绝。
 
+#235 已按实测（total_users=1、legacy_users=[]）删除兼容分支；脚本作为取证入口继续
+保留——历史账本与回放仍要先证明没有旧格式行，才能判断需不需要为新导入做改密引导。
+
 用法：
     python scripts/scan_legacy_password_format.py --workspace "C:/path/to/账本目录"
     python scripts/scan_legacy_password_format.py --db "C:/path/to/inventory.db"
