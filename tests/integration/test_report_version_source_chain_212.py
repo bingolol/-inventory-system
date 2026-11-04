@@ -97,3 +97,26 @@ def test_each_version_keeps_its_own_chain(client, db):
     keys = {(row.target_type, row.target_key) for row in _row_links(db)}
     assert ('report_line', f'income_statement:IS-1@v{first["id"]}') in keys
     assert ('report_line', f'income_statement:IS-1@v{second["id"]}') in keys
+
+
+def test_trace_carries_readable_document_numbers_for_invoice_sources(client, db):
+    """#237 出口层补可读单号：票面已带就直取，只有主键的链接按类型回查原表。"""
+    _add_two_sales_invoices(client)
+    version = create_version(client)
+
+    response = client.get(f"/api/report-versions/{version['id']}/trace",
+                          params={'statement': 'income_statement', 'line': 'IS-1'},
+                          headers=headers())
+    assert response.status_code == 200, response.text
+    trace = response.json()
+
+    invoice_links = [link for link in trace['source_links'] if link['source_type'] == 'invoice']
+    assert {link['display_ref'] for link in invoice_links} == {'INV-212-0', 'INV-212-1'}
+    invoice_sources = [source for component in trace['components']
+                       for source in component['sources'] if source['source_type'] == 'invoice']
+    assert {source['display_ref'] for source in invoice_sources} == {'INV-212-0', 'INV-212-1'}
+
+    # 没有单号列的来源类型不编造可读标识，由界面落显式缺口
+    for link in trace['source_links']:
+        if link['source_type'] != 'invoice':
+            assert 'display_ref' not in link, link

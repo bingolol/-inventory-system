@@ -53,7 +53,7 @@ from utils.period import quarter_start_of_date
 from account_codes import ACCUMULATED_DEPRECIATION, ADMINISTRATIVE_EXPENSES, ASSET_DISPOSAL_GAINS, CITY_CONSTRUCTION_TAX_PAYABLE, CONSUMPTION_TAX_PAYABLE, EDUCATION_SURCHARGE_PAYABLE, ENVIRONMENTAL_PROTECTION_TAX_PAYABLE, FINANCIAL_EXPENSES, IIT_PAYABLE, INCOME_TAX_EXPENSE, INCOME_TAX_PAYABLE, LAND_VALUE_ADDED_TAX_PAYABLE, LOCAL_EDUCATION_SURCHARGE_PAYABLE, MAIN_BUSINESS_COST, MAIN_BUSINESS_INCOME, NON_OPERATING_EXPENSES, NON_OPERATING_INCOME, OTHER_BUSINESS_INCOME, OTHER_PAYABLES, PROFIT_DISTRIBUTION, PROFIT_FOR_YEAR, PROPERTY_TAX_PAYABLE, RESOURCE_TAX_PAYABLE, RETAINED_EARNINGS, SELLING_EXPENSES, STAMP_DUTY_PAYABLE, TAXES_AND_SURCHARGES_EXPENSE, TAX_LATE_FEE_EXPENSE, TAX_SURCHARGE_CITY_CONSTRUCTION, TAX_SURCHARGE_CONSUMPTION, TAX_SURCHARGE_EDUCATION, TAX_SURCHARGE_ENVIRONMENTAL, TAX_SURCHARGE_LAND_VALUE_ADDED, TAX_SURCHARGE_LOCAL_EDUCATION, TAX_SURCHARGE_PROPERTY, TAX_SURCHARGE_RESOURCE, TAX_SURCHARGE_STAMP_DUTY, TAX_SURCHARGE_URBAN_LAND_USE, TAX_SURCHARGE_VEHICLE_AND_VESSEL, URBAN_LAND_USE_TAX_PAYABLE, VAT_INPUT, VAT_OUTPUT, VAT_SMALL_SCALE, VAT_UNPAID, VAT_UNPAID_TRANSFER, VEHICLE_AND_VESSEL_TAX_PAYABLE
 from operation_result import EntityType
 from enums import InvoiceDirection
-from source_ref import SourceRef, collect_source_gaps
+from source_ref import SOURCE_DISPLAY_FIELDS, SourceRef, collect_source_gaps
 
 logger = logging.getLogger('inventory')
 
@@ -698,6 +698,55 @@ def _row_source_links(db: Session, account_id: int, statement: str, line_code: s
     return [serialize_source_link(row) for row in rows]
 
 
+# 有可读单号列且按账本隔离的原表；其余类型（费用/付款/收款/现金流水/期初）没有编号列，
+# 取不到可读标识就由界面落显式缺口，不退化成显示数据库主键（#237）。
+SOURCE_DISPLAY_MODELS = {
+    EntityType.INVOICE.value: models.Invoice,
+    EntityType.PERSONAL_ADVANCE.value: models.PersonalAdvance,
+    EntityType.BANK_ENTRY.value: models.BankTransaction,
+}
+
+
+def _display_ref_index(db: Session, account_id: int,
+                       wanted: dict[str, set[int]]) -> dict[tuple[str, str], str]:
+    """按来源类型批量回查可读单号，返回 (类型, 标识文本) → 单号。"""
+    index: dict[tuple[str, str], str] = {}
+    for source_type, ids in wanted.items():
+        model = SOURCE_DISPLAY_MODELS.get(source_type)
+        field = SOURCE_DISPLAY_FIELDS.get(source_type)
+        if model is None or not ids:
+            continue
+        rows = db.query(model.id, getattr(model, field)).filter(
+            model.account_id == account_id, model.id.in_(ids)).all()
+        for row_id, value in rows:
+            text = str(value or '').strip()
+            if text:
+                index[(source_type, str(row_id))] = text
+    return index
+
+
+def attach_display_refs(db: Session, account_id: int, payloads: list[dict]) -> None:
+    """给来源字典补可读单据标识：载荷已带单号就直取，否则按类型批量回查原表。"""
+    pending: dict[str, set[int]] = defaultdict(set)
+    for payload in payloads:
+        field = SOURCE_DISPLAY_FIELDS.get(str(payload.get('source_type')))
+        if not field or payload.get('display_ref'):
+            continue
+        if str(payload.get(field) or '').strip():
+            payload['display_ref'] = str(payload[field]).strip()
+            continue
+        ref = SourceRef.of(payload.get('source_type'), payload.get('source_id'))
+        if ref is not None and ref.normalized_id is not None:
+            pending[ref.source_type].add(ref.normalized_id)
+    index = _display_ref_index(db, account_id, pending)
+    for payload in payloads:
+        if payload.get('display_ref'):
+            continue
+        text = index.get((str(payload.get('source_type')), str(payload.get('source_id'))))
+        if text:
+            payload['display_ref'] = text
+
+
 def build_version_source_chain(db: Session, account_id: int,
                                report: dict) -> dict[tuple[str, str], list[dict]]:
     """按快照各表默认列算出每一行的可回查来源链，供版本固化一次性落库。
@@ -1181,6 +1230,11 @@ def build_number_trace(db: Session, account_id: int, *, statement: str, line: st
                         '该报表行有取数键，但本期没有可列示的逐笔组成项；空白或0不代表已经核对'),
         })
     source_links = _row_source_links(db, account_id, statement, line_code, version)
+    # 可读单据标识在出口层补齐：票面已带单号就直取，否则按类型回查原表（#237）
+    attach_display_refs(db, account_id, [
+        *source_links,
+        *(source for item in components for source in (item.get('sources') or [])),
+    ])
     source_summary = trace_source_summary(components, source_links)
     formula = ' + '.join(
         f"{item['label']} {item['amount']}" for item in components
