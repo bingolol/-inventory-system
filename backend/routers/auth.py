@@ -9,6 +9,7 @@ from fastapi import APIRouter, HTTPException, Depends, Header
 from sqlalchemy.orm import Session
 from sqlalchemy import or_
 from database import get_db
+from errors import BusinessError, ErrorCode
 import models
 from models import Account
 from services.taxpayer_history import record_initial_history
@@ -89,10 +90,6 @@ def register(body: LoginRequest, db: Session = Depends(get_db)):
 
 logger = logging.getLogger("inventory")
 
-# 旧格式口令（单轮 SHA256 + 固定密钥）兼容校验的密钥：只从环境读，
-# 源码与仓库不留明文，缺配置也不回退任何内置值（G-40 同口径）。
-LEGACY_PASSWORD_SECRET_ENV = "LEGACY_PASSWORD_SECRET"
-
 
 def _generate_salt() -> str:
     return secrets.token_hex(16)
@@ -102,22 +99,17 @@ def _hash_password(password: str, salt: str) -> str:
     return hashlib.pbkdf2_hmac('sha256', password.encode(), salt.encode(), 100000).hex()
 
 
-def _legacy_secret() -> str:
-    """旧口令兼容密钥；未配置即显式报错——禁用兼容分支等于旧格式用户登不进来。"""
-    secret = os.environ.get(LEGACY_PASSWORD_SECRET_ENV)
-    if not secret:
-        logger.warning("旧格式口令用户尝试登录，但未配置 %s，兼容校验已禁用",
-                       LEGACY_PASSWORD_SECRET_ENV)
-        raise HTTPException(
-            status_code=503,
-            detail=f"旧口令兼容校验未启用：未配置 {LEGACY_PASSWORD_SECRET_ENV}。"
-                   "请为该账号重置口令后用常规登录。",
-        )
-    return secret
+def _reject_legacy_format(user) -> None:
+    """password_salt 为 NULL = 旧格式（单轮 SHA256 + 固定密钥），不再校验。
 
-
-def _old_hash(password: str, secret: str) -> str:
-    return hashlib.sha256(f"{password}:{secret}".encode()).hexdigest()
+    从旧备份恢复账本可能带回这种行，处置是为其重置成 PBKDF2 口令，
+    不是把旧算法与密钥请回源码。
+    """
+    logger.warning("账号 %s(id=%s) 口令仍是旧格式，已拒绝校验", user.username, user.id)
+    raise BusinessError(
+        code=ErrorCode.LEGACY_PASSWORD_FORMAT_UNSUPPORTED,
+        data={"user_id": user.id},
+    )
 
 
 def _make_token_pair() -> tuple[str, str, str, str]:
@@ -154,17 +146,12 @@ def login(body: LoginRequest, db: Session = Depends(get_db)):
     if user is None:
         raise HTTPException(status_code=401, detail="用户名或密码错误")
 
-    # 兼容旧 SHA256 哈希：password_salt 为 NULL 表示旧格式
+    # 旧格式（password_salt 为 NULL）不再校验，直接拒；只有 PBKDF2 口令可登录
     if user.password_salt is None:
-        if not secrets.compare_digest(user.password_hash, _old_hash(body.password, _legacy_secret())):
-            raise HTTPException(status_code=401, detail="用户名或密码错误")
-        # 升级为新哈希
-        user.password_salt = _generate_salt()
-        user.password_hash = _hash_password(body.password, user.password_salt)
-        db.flush()
-    else:
-        if not secrets.compare_digest(user.password_hash, _hash_password(body.password, user.password_salt)):
-            raise HTTPException(status_code=401, detail="用户名或密码错误")
+        _reject_legacy_format(user)
+
+    if not secrets.compare_digest(user.password_hash, _hash_password(body.password, user.password_salt)):
+        raise HTTPException(status_code=401, detail="用户名或密码错误")
 
     access_raw, access_hash, refresh_raw, refresh_hash = _make_token_pair()
     now = datetime.now()
@@ -269,13 +256,12 @@ def change_password(body: ChangePasswordRequest, db: Session = Depends(get_db),
     if user is None:
         raise HTTPException(status_code=401, detail="未登录或令牌无效")
 
-    # 验证旧密码（兼容两种哈希格式）
+    # 验证旧密码：只支持 PBKDF2 格式，旧格式一律拒
     if user.password_salt is None:
-        if not secrets.compare_digest(user.password_hash, _old_hash(body.old_password, _legacy_secret())):
-            raise HTTPException(status_code=422, detail="旧密码错误")
-    else:
-        if not secrets.compare_digest(user.password_hash, _hash_password(body.old_password, user.password_salt)):
-            raise HTTPException(status_code=422, detail="旧密码错误")
+        _reject_legacy_format(user)
+
+    if not secrets.compare_digest(user.password_hash, _hash_password(body.old_password, user.password_salt)):
+        raise HTTPException(status_code=422, detail="旧密码错误")
 
     # 换新盐 + 新哈希
     user.password_salt = _generate_salt()
