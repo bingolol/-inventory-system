@@ -268,6 +268,10 @@ class FinanceEngine:
         total_with_tax = Decimal(str(order.total_price_l1))
         tax_amount = Decimal(str(order.tax_amount_l1))
         total_without_tax = (total_with_tax - tax_amount).quantize(Q2)
+        # 追踪库存标记随 item 进凭证：无流水时只有追踪商品该拒，人力/服务类商品本就没有流水
+        product_ids = [item.product_id for item in order.items]
+        tracked = {p.id: bool(p.track_inventory_l3) for p in self.db.query(models.Product).filter(
+            models.Product.id.in_(product_ids)).all()}
         source = {
             "partner_id": order.customer_id or 0,
             "total_with_tax": total_with_tax,
@@ -279,6 +283,7 @@ class FinanceEngine:
                     "quantity": item.quantity_l1,
                     "unit_price": str(item.unit_price_l1),
                     "unit_cost": str(item.unit_cost_l2) if item.unit_cost_l2 else "0",
+                    "track_inventory": tracked.get(item.product_id, True),
                 }
                 for item in order.items
             ],
