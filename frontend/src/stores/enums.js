@@ -89,6 +89,20 @@ export const useEnumsStore = defineStore('enums', {
       return values.map(v => ({ label: v, value: v }))
     },
 
+    // 固定资产类别选项（中文列表，label=value；与无形资产各自独立清单，#191）
+    assetCategoryOptions(state) {
+      if (!state.enums) return []
+      const values = state.enums.values.asset_categories || []
+      return values.map(v => ({ label: v, value: v }))
+    },
+
+    // 无形资产类别选项
+    intangibleAssetCategoryOptions(state) {
+      if (!state.enums) return []
+      const values = state.enums.values.intangible_asset_categories || []
+      return values.map(v => ({ label: v, value: v }))
+    },
+
     // 费用功能分类选项（中文列表，label=value）
     expenseFunctionCategoryOptions(state) {
       if (!state.enums) return []
