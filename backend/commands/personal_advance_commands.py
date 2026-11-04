@@ -103,8 +103,7 @@ class CreatePersonalAdvanceHandler(CommandHandler):
                     "advance_no": advance.advance_no,
                     "linked_payment_id": payment.id,
                     "note": "补建明细未新增凭证，2241 余额不变",
-                },
-            ).to_dict()
+                },success=True).to_dict()
 
         if data.purchase_order_id is not None:
             from schemas import PersonalAdvanceOut
@@ -145,8 +144,7 @@ class CreatePersonalAdvanceHandler(CommandHandler):
                     "advance_no": advance.advance_no,
                     "linked_purchase_order_id": order.id,
                     "note": "补建明细未新增凭证，2241 余额不变",
-                },
-            ).to_dict()
+                },success=True).to_dict()
 
         if data.debit_account_code.startswith("222"):
             raise BusinessError(code=ErrorCode.VALIDATION_ERROR,
@@ -214,8 +212,7 @@ class CreatePersonalAdvanceHandler(CommandHandler):
                 "other_payable": {"amount": f"+{advance.amount_l1}"},
                 "advance_id": advance.id,
                 "advance_no": advance.advance_no,
-            },
-        ).to_dict()
+            },success=True).to_dict()
 
 
 # ═══════════════════════════════════════════════════════════
@@ -345,8 +342,7 @@ class RepayPersonalAdvanceHandler(CommandHandler):
                 "advance_id": advance_id,
                 "repayment_status": advance.repayment_status,
                 "remaining_amount": advance_out["remaining_amount"],
-            },
-        ).to_dict()
+            },success=True).to_dict()
 
 
 # ═══════════════════════════════════════════════════════════
@@ -477,8 +473,7 @@ class ReversePersonalAdvanceHandler(CommandHandler):
             changes={
                 "other_payable": {"amount": f"-{advance.amount_l1}"},
                 "is_reversed": True,
-            },
-        ).to_dict()
+            },success=True).to_dict()
 
 
 # ═══════════════════════════════════════════════════════════
@@ -567,5 +562,4 @@ class ReversePersonalAdvanceRepaymentHandler(CommandHandler):
                 "advance_id": advance_id,
                 "repayment_status": advance.repayment_status,
                 "remaining_amount": advance_out["remaining_amount"],
-            },
-        ).to_dict()
+            },success=True).to_dict()

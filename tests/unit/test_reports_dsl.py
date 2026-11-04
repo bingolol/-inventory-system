@@ -10,6 +10,7 @@ from reports.dsl import (
     PositivePart, NegativePart, OpeningFallback, SubaccountFallback,
     INVOICE_TAX_NET,
 )
+from utils.price import MONEY_TOLERANCE
 
 
 def test_basic_field_creation():
@@ -18,7 +19,7 @@ def test_basic_field_creation():
               source=LEDGER_COMPOSITE(parts=[
                   Part(codes=["6001", "6051"], side="credit", sign=+1),
                   Part(codes=["6001", "6051"], side="debit", sign=-1),
-              ], bucket=Bucket.PNL_EXCLUDED))
+              ], bucket=Bucket.PNL_EXCLUDED), visible=True)
     assert f.key == "revenue"
     assert f.label == "营业收入"
     assert f.source.formula == Formula.COMPOSITE
@@ -61,14 +62,14 @@ def test_dual_source():
 def test_transform_positive_part():
     f = Field(key="vat_payable_l1", label="应交增值税",
               source=SUM_FIELDS(["_vat_net"]),
-              transform=PositivePart())
+              transform=PositivePart(), visible=True)
     assert f.transform.formula == Formula.POSITIVE_PART
 
 
 def test_transform_negative_part_abs():
     f = Field(key="prepaid_tax", label="预付税款",
               source=SUM_FIELDS(["_vat_net"]),
-              transform=NegativePart(abs=True))
+              transform=NegativePart(abs=True), visible=True)
     assert f.transform.formula == Formula.NEGATIVE_PART
     assert f.transform.abs is True
 
@@ -76,7 +77,7 @@ def test_transform_negative_part_abs():
 def test_transform_opening_fallback():
     f = Field(key="inventory", label="存货",
               source=STOCK_MOVES(),
-              transform=OpeningFallback("inventory_value"))
+              transform=OpeningFallback("inventory_value"), visible=True)
     assert f.transform.formula == Formula.OPENING_FALLBACK
     assert f.transform.opening_key == "inventory_value"
 
@@ -84,7 +85,7 @@ def test_transform_opening_fallback():
 def test_transform_subaccount_fallback():
     f = Field(key="tax_surcharges", label="税金及附加",
               source=LEDGER_PERIOD(["6403"]),
-              transform=SubaccountFallback(["640302", "640303", "640304"]))
+              transform=SubaccountFallback(["640302", "640303", "640304"]), visible=True)
     assert f.transform.formula == Formula.SUBACCOUNT_FALLBACK
     assert len(f.transform.subaccount_codes) == 3
 
@@ -94,7 +95,7 @@ def test_escape_hatch():
         return Decimal("0"), []
 
     f = Field(key="ending_cash", label="库存现金",
-              source=ESCAPE_HATCH(my_resolver))
+              source=ESCAPE_HATCH(my_resolver), visible=True)
     assert f.source.formula == Formula.ESCAPE_HATCH
     assert callable(f.source.resolver)
 
@@ -102,7 +103,7 @@ def test_escape_hatch():
 def test_check():
     c = Check(left=["total_assets"], op="==",
               right=["total_liabilities", "total_equity"],
-              desc="资产 = 负债 + 权益")
+              desc="资产 = 负债 + 权益", tolerance=MONEY_TOLERANCE)
     assert c.op == "=="
     assert c.left == ["total_assets"]
 
@@ -110,9 +111,9 @@ def test_check():
 def test_field_roundtrip_deps_collection():
     """SUM_FIELDS 字段的依赖能正确收集"""
     fields = [
-        Field("a", "A", source=LEDGER_BALANCE(["1001"])),
-        Field("b", "B", source=LEDGER_CREDIT(["2202"])),
-        Field("c", "C", source=SUM_FIELDS(["a", "b"])),
+        Field("a", "A", source=LEDGER_BALANCE(["1001"]), visible=True),
+        Field("b", "B", source=LEDGER_CREDIT(["2202"]), visible=True),
+        Field("c", "C", source=SUM_FIELDS(["a", "b"]), visible=True),
     ]
     assert fields[2].source.deps == ["a", "b"]
 

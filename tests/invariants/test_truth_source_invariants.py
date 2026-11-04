@@ -34,7 +34,7 @@ def general_account(db, bootstrap_db):
     if acc:
         acc.taxpayer_type_l3 = "general"
     else:
-        acc = Account(name="一般纳税人测试", type="company", code="inv_test", taxpayer_type_l3="general")
+        acc = Account(name="一般纳税人测试", type="company", code="inv_test", taxpayer_type_l3="general", urban_tax_rate_tier_l3='city')
         db.add(acc)
         db.flush()
     db.commit()
@@ -95,7 +95,7 @@ def _create_purchase_invoice(db, pid, qty, unit_price, tax_rate):
         purchase_order_action="auto_create",
         items=[{"product_id": pid, "quantity": qty,
                 "unit_price": str(unit_price), "tax_rate": str(tax_rate)}],
-    ), db)
+    certification_status='n_a', payment_method='company'), db)
 
 
 def _setup_diluted_stock(db):

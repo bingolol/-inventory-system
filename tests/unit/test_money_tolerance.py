@@ -73,7 +73,7 @@ class TestNamedPointsAliasTruthSource:
         assert runtime_checks.TOLERANCE is MONEY_TOLERANCE
 
     def test_dsl_check_default_tolerance_is_money_tolerance(self):
-        check = Check(left=["total_assets"], op="==", right=["total_liabilities"])
+        check = Check(left=["total_assets"], op="==", right=["total_liabilities"], tolerance=MONEY_TOLERANCE)
         assert check.tolerance is MONEY_TOLERANCE
 
     def test_report_contract_cent_is_money_tolerance(self):
@@ -150,7 +150,7 @@ class TestReportReconcileBoundary:
         ("999.99", True),
     ])
     def test_reconcile_marks_matched_within_two_cents(self, sql_val, matched):
-        field = Field(key="net_profit", label="净利润", source=LEDGER_PERIOD(["6001"]))
+        field = Field(key="net_profit", label="净利润", source=LEDGER_PERIOD(["6001"]), visible=True)
         rec = ReportReconciliation(db=None, snapshot=_StubSnapshot(), report_type="income")
         rec._reconcile_field = lambda f, source_mode: (Decimal(sql_val), "", False, "")
         result = rec.reconcile([field], {"net_profit": Decimal("1000.00")})

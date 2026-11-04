@@ -27,12 +27,12 @@ class AccountUpdate(BaseModel):
 
 class AccountCreate(BaseModel):
     name: str
-    type: str = "company"
+    type: str
     code: str = ""
-    taxpayer_type: str = "small_scale"
+    taxpayer_type: str
     # L3 政策配置：创建期落库的初始档次，可在账本设置中修改；
     # 读取端（附加税计算）拿不到档次时报 TRUTH_SOURCE_FIELD_MISSING，不按 7% 现算。
-    urban_tax_rate_tier: str = Field(default=UrbanTaxRateTier.CITY, pattern=URBAN_TAX_RATE_TIER_PATTERN)
+    urban_tax_rate_tier: str = Field(pattern=URBAN_TAX_RATE_TIER_PATTERN)
     # L3 政策配置，不是 L1 外部事实；定稿基线是 2025-12-01（早于此日的业务无身份依据）。
     # 默认取基线而非建账当天，否则新账本连一条早于建账日的历史业务都录不进去。
     initial_effective_date: date | None = Field(default_factory=lambda: date(2025, 12, 1))

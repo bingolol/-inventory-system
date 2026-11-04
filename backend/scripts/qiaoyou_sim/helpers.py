@@ -154,7 +154,7 @@ def create_sale_order(db, account_id: int, customer_name: str, sale_date: dateti
             issue_date=sale_date.date() if isinstance(sale_date, datetime) else sale_date,
             sale_order_action="auto_create",
             items=invoice_items,
-        ), db)
+        certification_status='n_a', payment_method='company'), db)
     db.flush()
     # 返回关联的销售单
     order = db.query(models.SaleOrder).filter(
@@ -210,7 +210,7 @@ def create_purchase_order(db, account_id: int, supplier_name: str,
             issue_date=purchase_date.date() if isinstance(purchase_date, datetime) else purchase_date,
             purchase_order_action="auto_create",
             items=invoice_items,
-        ), db)
+        certification_status='n_a', payment_method='company'), db)
     db.flush()
     order = db.query(models.PurchaseOrder).filter(
         models.PurchaseOrder.id == invoice.related_order_id
@@ -237,6 +237,9 @@ def create_fixed_asset_purchase(db, account_id: int, name: str, cost: Decimal,
         depreciation_method="年限平均法",
         start_date=purchase_date.strftime("%Y-%m-%d"),
         status="在用",
+        tax_rate=Decimal("0"),
+        accumulated_depreciation=Decimal("0"),
+        payment_method="company",
     )
     with unit_of_work(db):
         asset = create_fixed_asset(db, account_id, data, operator="sim")
@@ -259,6 +262,7 @@ def create_expense(db, account_id: int, category: str, amount: float,
                 amount=Decimal(str(amount)),
                 expense_date=datetime.combine(expense_date, datetime.min.time()),
                 payment_method=payment_method,
+                payment_status="unpaid",
                 description=description,
             ),
         ), db)

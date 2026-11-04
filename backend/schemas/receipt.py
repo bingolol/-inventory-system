@@ -13,14 +13,13 @@ class ReceiptBase(BaseModel):
     related_entity_id: Optional[int] = Field(None, description="关联实体ID")
     sale_order_id: Optional[int] = Field(None, description="销售单ID捷径字段，自动填充以上三字段")
     amount: Decimal = Field(..., max_digits=12, decimal_places=2, description="收款金额（冲红可为负）")
-    receipt_method: str = Field(default="company", description="收款方式: company/private_advance")
+    receipt_method: str = Field(description="收款方式: company/private_advance")
     receipt_date: datetime = Field(..., description="收款日期")
     bank_account_id: Optional[int] = Field(None, description="银行账户ID")
     description: str = Field(default="", description="描述")
     idempotency_key: Optional[str] = Field(
         None, max_length=100,
-        description="业务幂等键；同一账本内相同键只创建一笔收款，重复提交返回原记录；不传时按业务内容自动生成",
-    )
+        description="业务幂等键；同一账本内相同键只创建一笔收款，重复提交返回原记录；不传时按业务内容自动生成")
 
     @model_validator(mode="after")
     def _apply_sale_order_shortcut(self):

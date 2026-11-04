@@ -60,7 +60,7 @@ def _move(db, name, source_type, source_id=None, reverse_of=None, move_date=date
 
 def _vat_due(db, amount=Decimal('100.00')):
     db.add(VATDeclaration(account_id=1, period='2026-Q3', taxpayer_type='small_scale',
-        vat_payable_l1=amount, period_start=date(2026, 7, 1), period_end=date(2026, 9, 30)))
+        vat_payable_l1=amount, period_start=date(2026, 7, 1), period_end=date(2026, 9, 30), verification_status='pending'))
     db.flush()
 
 
@@ -94,7 +94,7 @@ def test_posted_uses_unreversed_tax_moves_and_payment_only_for_tax(db, version):
 
     payment = Payment(account_id=1, payment_type='tax', source_type='tax_payable',
         source_id=0, amount_l1=Decimal('100.00'), payment_date_l1=datetime(2026, 9, 30),
-        tax_type='income_tax', tax_period='2026-Q3')
+        tax_type='income_tax', tax_period='2026-Q3', payment_method='company', withholding_tax_amount_l1=0)
     db.add(payment)
     db.flush()
     tax_move = _move(db, '记-缴税-01', 'payment', payment.id)
@@ -122,7 +122,7 @@ def test_draft_tax_move_is_not_posted(db, version):
 def test_non_tax_payment_move_does_not_count_as_posted(db, version):
     _vat_due(db)
     expense = Payment(account_id=1, payment_type='expense', source_type='expense',
-        source_id=0, amount_l1=Decimal('50.00'), payment_date_l1=datetime(2026, 9, 30))
+        source_id=0, amount_l1=Decimal('50.00'), payment_date_l1=datetime(2026, 9, 30), payment_method='company', withholding_tax_amount_l1=0)
     db.add(expense)
     db.flush()
     _move(db, '记-费用付款', 'payment', expense.id)
@@ -176,7 +176,7 @@ def test_tax_payment_after_period_end_is_attributed_by_tax_period(db, version):
     _vat_due(db)
     payment = Payment(account_id=1, payment_type='tax', source_type='tax_payable',
         source_id=0, amount_l1=Decimal('100.00'), payment_date_l1=datetime(2026, 10, 15),
-        tax_type='vat', tax_period='2026-Q3')
+        tax_type='vat', tax_period='2026-Q3', payment_method='company', withholding_tax_amount_l1=0)
     db.add(payment)
     db.flush()
     _move(db, '记-10月缴税', 'payment', payment.id, move_date=date(2026, 10, 15))

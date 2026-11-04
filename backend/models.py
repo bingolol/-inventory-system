@@ -44,13 +44,13 @@ class Account(Base):
 
     id = Column(Integer, primary_key=True, index=True)
     name = Column(String(100), nullable=False, comment="账本名")
-    type = Column(String(20), nullable=False, default="company", comment="类型: company/personal")
+    type = Column(String(20), nullable=False, comment="类型: company/personal")
     code = Column(String(50), unique=True, nullable=False, comment="代码标识: riyun=日运办公, qiaoyou=巧游电子, personal=个人")
-    taxpayer_type_l3 = Column(String(20), nullable=False, default="small_scale", comment="[L3-政策] 纳税人类型: small_scale / general", info={"source":"policy"})
+    taxpayer_type_l3 = Column(String(20), nullable=False, comment="[L3-政策] 纳税人类型: small_scale / general", info={"source":"policy"})
     taxpayer_id_l1 = Column(String(50), nullable=True, comment="[L1-外部] 纳税人识别号（统一社会信用代码）", info={"source":"external"})
     taxpayer_name_l1 = Column(String(200), nullable=True, comment="[L1-外部] 纳税人名称", info={"source":"external"})
     surcharge_halved_l3 = Column(Boolean, default=DEFAULT_SURCHARGE_HALVED_L3, comment="[L3-政策] 附加税减半标志（创建账本时配置，年末评估更新）", info={"source":"policy"})
-    urban_tax_rate_tier_l3 = Column(String(20), nullable=False, default="city", comment="[L3-政策] 城建税档次: city(市区7%) / county(县城镇5%) / other(其他1%)", info={"source":"policy"})
+    urban_tax_rate_tier_l3 = Column(String(20), nullable=False, comment="[L3-政策] 城建税档次: city(市区7%) / county(县城镇5%) / other(其他1%)", info={"source":"policy"})
     created_at = Column(DateTime, default=datetime.now)
 
 
@@ -63,10 +63,10 @@ class TaxpayerTypeHistory(Base):
     effective_period = Column(String(7), nullable=False, default="", comment="生效期间 YYYY-MM（由生效日推导，兼容旧数据）")
     effective_date = Column(Date, nullable=True, comment="身份生效日；为空表示未核实")
     basis = Column(Text, nullable=False, default="", comment="身份依据（登记表/文书/确认人）")
-    confirmation_status = Column(String(20), nullable=False, default="unconfirmed", comment="确认状态: unconfirmed / confirmed")
+    confirmation_status = Column(String(20), nullable=False, comment="确认状态: unconfirmed / confirmed")
     confirmed_at = Column(DateTime, nullable=True, comment="确认时间")
     superseded_by_id = Column(Integer, nullable=True, comment="被哪条更正记录取代")
-    is_initial = Column(Boolean, default=False, nullable=False, comment="是否初始身份；初始身份只覆盖生效日及之后")
+    is_initial = Column(Boolean, nullable=False, comment="是否初始身份；初始身份只覆盖生效日及之后")
     changed_at = Column(DateTime, default=datetime.now, comment="变更时间")
 
 
@@ -206,7 +206,7 @@ class Product(Base):
     purchase_price_l3 = Column(Numeric(12, 2), default=Decimal('0'), comment="[L3-政策] 进价(主数据静态,非成本真相源)", info={"source":"policy"})
     sale_price_l3 = Column(Numeric(12, 2), default=Decimal('0'), comment="[L3-政策] 售价", info={"source":"policy"})
     min_stock_l3 = Column(Integer, default=0, comment="[L3-政策] 最低库存预警", info={"source":"policy"})
-    track_inventory_l3 = Column(Boolean, nullable=False, default=True, comment="[L3-政策] 是否追踪库存（人力商品=False）", info={"source":"policy"})
+    track_inventory_l3 = Column(Boolean, nullable=False, comment="[L3-政策] 是否追踪库存（人力商品=False）", info={"source":"policy"})
     description = Column(Text, default="", comment="描述")
     created_at = Column(DateTime, default=datetime.now)
     updated_at = Column(DateTime, default=datetime.now, onupdate=datetime.now)
@@ -256,11 +256,11 @@ class PurchaseOrder(Base):
     supplier_id = Column(Integer, ForeignKey("suppliers.id"), comment="供应商ID")
     inventory_account_code_l3 = Column(String(10), nullable=True, info={"source": "policy"}, comment="[L3-政策] 确认用途后的存货科目；旧单为空时凭证重过账会拒绝，需显式补齐")
     input_tax_deducted_l1 = Column(Boolean, nullable=True, info={"source": "external"}, comment="[L1-外部] 用户确认的实际进项抵扣状态；旧单为空")
-    order_type = Column(String(20), nullable=False, default=OrderType.RETAIL, comment="单据类型: retail/purchase_labor")
+    order_type = Column(String(20), nullable=False, comment="单据类型: retail/purchase_labor")
     total_price_l1 = Column(Numeric(12, 2), default=Decimal('0'), comment="[L1-外部] 订单总额（价税合计）", info={"source":"external"})
     tax_amount_l1 = Column(Numeric(12, 2), default=Decimal('0'), comment="[L1-外部] 增值税额", info={"source":"external"})
-    payment_method = Column(String(20), nullable=False, default=PaymentMethod.COMPANY, comment="支付方式: company / private_advance")
-    payment_status = Column(String(20), nullable=False, default=PaymentStatus.UNPAID, comment="付款状态: unpaid/partial/paid")
+    payment_method = Column(String(20), nullable=False, comment="支付方式: company / private_advance")
+    payment_status = Column(String(20), nullable=False, comment="付款状态: unpaid/partial/paid")
     status = Column(String(20), default=OrderStatus.COMPLETED, comment="状态: pending/completed/cancelled")
     auto_generated_from = Column(String(50), nullable=True, default=None, comment="关联发票号 (发票驱动创建订单时填入)")
     notes = Column(Text, default="", comment="备注")
@@ -302,11 +302,11 @@ class SaleOrder(Base):
     account_id = Column(Integer, ForeignKey("accounts.id"), nullable=False, index=True, comment="所属账本")
     order_no = Column(String(30), index=True, comment="销售单号")
     customer_id = Column(Integer, ForeignKey("customers.id"), nullable=True, comment="客户ID(可为空=散客)")
-    order_type = Column(String(20), nullable=False, default=OrderType.RETAIL, comment="单据类型: retail")
+    order_type = Column(String(20), nullable=False, comment="单据类型: retail")
     total_price_l1 = Column(Numeric(12, 2), default=Decimal('0'), comment="[L1-外部] 订单总额（价税合计）", info={"source":"external"})
     tax_amount_l1 = Column(Numeric(12, 2), default=Decimal('0'), comment="[L1-外部] 增值税额", info={"source":"external"})
     has_invoice_l1 = Column(Boolean, nullable=False, default=True, comment="[L1-外部] 是否已开发票(架构改造后恒为True,所有订单必须由发票驱动)", info={"source":"external"})
-    payment_status = Column(String(20), nullable=False, default=PaymentStatus.UNPAID, comment="支付状态: paid / unpaid")
+    payment_status = Column(String(20), nullable=False, comment="支付状态: paid / unpaid")
     status = Column(String(20), default=OrderStatus.COMPLETED, comment="状态: pending/completed/cancelled")
     auto_generated_from = Column(String(50), nullable=True, default=None, comment="关联发票号 (发票驱动创建订单时填入)")
     notes = Column(Text, default="", comment="备注")
@@ -389,15 +389,15 @@ class ReturnAllocation(Base):
     product_id = Column(Integer, nullable=False, index=True)
     return_id = Column(Integer, nullable=False, comment="本次退货/红冲的来源ID")
     return_date = Column(Date, nullable=False)
-    quantity = Column(Numeric(12, 0), nullable=False, default=Decimal("0"))
-    original_quantity = Column(Numeric(12, 0), nullable=False, default=Decimal("0"))
-    cumulative_quantity = Column(Numeric(12, 0), nullable=False, default=Decimal("0"))
-    original_cost = Column(Numeric(14, 2), nullable=False, default=Decimal("0"))
-    prior_cost = Column(Numeric(14, 2), nullable=False, default=Decimal("0"))
-    current_cost = Column(Numeric(14, 2), nullable=False, default=Decimal("0"))
-    original_tax = Column(Numeric(14, 2), nullable=False, default=Decimal("0"))
-    prior_tax = Column(Numeric(14, 2), nullable=False, default=Decimal("0"))
-    current_tax = Column(Numeric(14, 2), nullable=False, default=Decimal("0"))
+    quantity = Column(Numeric(12, 0), nullable=False)
+    original_quantity = Column(Numeric(12, 0), nullable=False)
+    cumulative_quantity = Column(Numeric(12, 0), nullable=False)
+    original_cost = Column(Numeric(14, 2), nullable=False)
+    prior_cost = Column(Numeric(14, 2), nullable=False)
+    current_cost = Column(Numeric(14, 2), nullable=False)
+    original_tax = Column(Numeric(14, 2), nullable=False)
+    prior_tax = Column(Numeric(14, 2), nullable=False)
+    current_tax = Column(Numeric(14, 2), nullable=False)
     basis_json = Column(JSON, nullable=True, comment="分摊依据：比例、舍入、原流水/原票行")
     created_at = Column(DateTime, default=datetime.now)
 
@@ -475,19 +475,19 @@ class Invoice(Base):
     issue_date_l1 = Column(DateTime, nullable=False, comment="[L1-外部] 开票日期", info={"source":"external"})
     pdf_path = Column(String(500), nullable=True, comment="PDF文件路径")
     image_url = Column(String(500), default="", comment="附件图片URL")
-    certification_status_l3 = Column(String(20), nullable=False, default=CertificationStatus.N_A, comment="[L3-政策] 认证状态: pending / certified / n_a", info={"source":"policy"})
+    certification_status_l3 = Column(String(20), nullable=False, comment="[L3-政策] 认证状态: pending / certified / n_a", info={"source":"policy"})
     certification_date_l3 = Column(DateTime, nullable=True, comment="[L3-政策] 认证日期", info={"source":"policy"})
     related_order_id = Column(Integer, nullable=True, comment="关联订单ID")
     # 「关联单据」不是「来源单据」：发票可以先于业务单存在，红字的真来源另有
     # related_original_invoice_id，所以本列不并入来源引用形状（#203 第 11 条的排除项）。
     related_order_type = Column(String(20), nullable=True, comment="关联订单类型（非来源引用）: sale_order/purchase_order/expense/fixed_asset")
     related_original_invoice_id = Column(Integer, nullable=True, comment="红字发票关联的原发票ID")
-    is_red_invoice = Column(Boolean, default=False, nullable=False, comment="真=红字发票（负数金额冲销票）；专票/普票看 invoice_type，本列只管红字")
-    change_type_l1 = Column(String(20), nullable=False, default="normal", info={"source": "external"}, comment="[L1-外部] 变更类型: normal/correction/return/allowance")
+    is_red_invoice = Column(Boolean, nullable=False, comment="真=红字发票（负数金额冲销票）；专票/普票看 invoice_type，本列只管红字")
+    change_type_l1 = Column(String(20), nullable=False, info={"source": "external"}, comment="[L1-外部] 变更类型: normal/correction/return/allowance")
     original_business_date_l1 = Column(Date, nullable=True, info={"source": "external"}, comment="[L1-外部] 原业务发生日期")
     change_date_l1 = Column(Date, nullable=True, info={"source": "external"}, comment="[L1-外部] 实际退货/折让日期")
     booked_date_l1 = Column(Date, nullable=True, info={"source": "engine"}, comment="[L1-外部] 红冲实际记账日期（记账时点由录入确定，不是引擎算出来的）")
-    review_status_l1 = Column(String(20), nullable=False, default="not_required", info={"source": "engine"}, comment="[L1-外部] 红票复核状态: not_required/pending/confirmed（人工复核结论）")
+    review_status_l1 = Column(String(20), nullable=False, info={"source": "engine"}, comment="[L1-外部] 红票复核状态: not_required/pending/confirmed（人工复核结论）")
     review_reason_l1 = Column(Text, default="", info={"source": "engine"}, comment="[L1-外部] 待核原因（人工录入）")
     is_reversed = Column(Boolean, default=False, comment="是否已被冲红")
     reversed_at = Column(DateTime, nullable=True, comment="冲红时间")
@@ -536,8 +536,8 @@ class InvoiceIntake(Base):
 
     id = Column(Integer, primary_key=True, index=True)
     account_id = Column(Integer, ForeignKey("accounts.id"), nullable=False, index=True, comment="所属账本")
-    source = Column(String(20), nullable=False, default="upload", comment="来源: upload/assistant/manual")
-    status = Column(String(20), nullable=False, default="pending", index=True, comment="状态: pending/linked/posted")
+    source = Column(String(20), nullable=False, comment="来源: upload/assistant/manual")
+    status = Column(String(20), nullable=False, index=True, comment="状态: pending/linked/posted")
     file_path = Column(String(500), nullable=True, comment="原件路径")
     original_filename = Column(String(255), nullable=True, comment="原始文件名")
     file_sha256 = Column(String(64), nullable=True, index=True, comment="原件指纹")
@@ -573,10 +573,10 @@ class IntakeBusiness(Base):
     __tablename__ = 'intake_businesses'
     id = Column(Integer, primary_key=True)
     intake_id = Column(Integer, ForeignKey('invoice_intakes.id'), nullable=False, unique=True)
-    revision = Column(Integer, nullable=False, default=0)
-    facts = Column(JSON, nullable=False, default=dict)
-    history = Column(JSON, nullable=False, default=list)
-    status = Column(String(20), nullable=False, default='draft')
+    revision = Column(Integer, nullable=False)
+    facts = Column(JSON, nullable=False)
+    history = Column(JSON, nullable=False)
+    status = Column(String(20), nullable=False)
     preview_token = Column(String(64), nullable=True)
     preview_fingerprint = Column(String(64), nullable=True)
     preview = Column(JSON, nullable=True)
@@ -601,11 +601,11 @@ class Expense(Base):
     id = Column(Integer, primary_key=True, index=True)
     account_id = Column(Integer, ForeignKey("accounts.id"), nullable=False, index=True, comment="所属账本")
     category = Column(String(50), nullable=False, comment="类别，取值见真相源 enums.EXPENSE_CATEGORIES（如房租/水电/工资）")
-    functional_category = Column(String(20), nullable=False, default="管理费用", comment="功能分类: 销售费用/管理费用/财务费用/税金及附加（真相源 enums.EXPENSE_FUNCTIONAL_CATEGORIES）")
+    functional_category = Column(String(20), nullable=False, comment="功能分类: 销售费用/管理费用/财务费用/税金及附加（真相源 enums.EXPENSE_FUNCTIONAL_CATEGORIES）")
     amount_l1 = Column(Numeric(12, 2), nullable=False, comment="[L1-外部] 金额", info={"source":"external"})
     expense_date_l1 = Column(DateTime, nullable=False, comment="[L1-外部] 支出日期", info={"source":"external"})
-    payment_method = Column(String(20), nullable=False, default=PaymentMethod.COMPANY, comment="支付方式: company / private_advance")
-    payment_status = Column(String(20), nullable=False, default="unpaid", comment="付款状态: unpaid/partial/paid")
+    payment_method = Column(String(20), nullable=False, comment="支付方式: company / private_advance")
+    payment_status = Column(String(20), nullable=False, comment="付款状态: unpaid/partial/paid")
     payment_id = Column(Integer, ForeignKey("payments.id"), nullable=True, comment="付款记录ID")
     description = Column(String(500), default="", comment="描述")
     image_url = Column(String(500), default="", comment="附件图片URL")
@@ -673,7 +673,7 @@ class BankAccount(Base):
     account_id = Column(Integer, ForeignKey("accounts.id"), nullable=False, index=True, comment="所属账本")
     bank_name = Column(String(100), nullable=False, comment="银行名称")
     account_number = Column(String(50), nullable=False, comment="银行账号")
-    balance_l4 = Column(Numeric(12, 2), nullable=False, default=Decimal('0'), comment="[L4-派生] 当前余额", info={"source":"derived"})
+    balance_l4 = Column(Numeric(12, 2), nullable=False, comment="[L4-派生] 当前余额", info={"source":"derived"})
     description = Column(String(500), default="", comment="描述")
     created_at = Column(DateTime, default=datetime.now, comment="创建时间")
 
@@ -721,10 +721,10 @@ class Payment(Base):
     source_type = Column(String(30), nullable=False, comment="来源单据类型（EntityType 成员值: expense/purchase_order/fixed_asset/...）；对外字段名仍为 related_entity_type")
     source_id = Column(Integer, nullable=False, comment="来源单据ID（与 source_type 成对）")
     amount_l1 = Column(Numeric(12, 2), nullable=False, comment="[L1-外部] 付款金额(工资场景为实发金额)", info={"source":"external"})
-    withholding_tax_amount_l1 = Column(Numeric(12, 2), nullable=False, default=Decimal("0"),
+    withholding_tax_amount_l1 = Column(Numeric(12, 2), nullable=False,
         comment="[L1-外部] 代扣个人所得税(工资场景,非工资为0)",
         info={"source":"external"})
-    payment_method = Column(String(20), nullable=False, default="company", comment="付款方式: company/private_advance")
+    payment_method = Column(String(20), nullable=False, comment="付款方式: company/private_advance")
     client_request_id_l1 = Column(String(100), nullable=True,
         comment="[L1-外部] 付款业务唯一标识（幂等键）；同一账本内重复提交只落一笔",
         info={"source":"external"})
@@ -752,7 +752,7 @@ class Receipt(Base):
     source_type = Column(String(30), nullable=False, comment="来源单据类型（EntityType 成员值: sale_order）；对外字段名仍为 related_entity_type")
     source_id = Column(Integer, nullable=False, comment="来源单据ID（与 source_type 成对）")
     amount_l1 = Column(Numeric(12, 2), nullable=False, comment="[L1-外部] 收款金额", info={"source":"external"})
-    receipt_method = Column(String(20), nullable=False, default="company", comment="收款方式: company/private_advance")
+    receipt_method = Column(String(20), nullable=False, comment="收款方式: company/private_advance")
     receipt_date_l1 = Column(DateTime, nullable=False, comment="[L1-外部] 收款日期", info={"source":"external"})
     bank_account_id = Column(Integer, ForeignKey("bank_accounts.id"), nullable=True, comment="银行账户")
     bank_transaction_id = Column(Integer, ForeignKey("bank_transactions.id"), nullable=True, comment="银行流水")
@@ -789,7 +789,7 @@ class PersonalAdvance(Base):
 
     # 借方科目编码：默认 6601 管理费用，可选 1405 库存商品 / 1601 固定资产 / 6602 销售费用 等
     # 由 PERSONAL_ADVANCE_DEBIT_ACCOUNTS 白名单校验（enums.py 单一真相源）
-    debit_account_code = Column(String(20), nullable=False, default=ADMINISTRATIVE_EXPENSES, comment="借方科目编码")
+    debit_account_code = Column(String(20), nullable=False, comment="借方科目编码")
     # 「已结清对象」不是来源引用：6711 税收滞纳金没有对应单据，标识允许为空，
     # 且取值 tax_late_fee 不是 EntityType 成员——与 SourceRef「标识非空且查得回原表」
     # 冲突，所以不并入 #211 的统一形状。
@@ -800,7 +800,7 @@ class PersonalAdvance(Base):
     image_url = Column(String(500), default="", comment="附件图片URL")
 
     # 还款状态与已还金额（paid_amount_l4 用于多次部分偿还累计）
-    repayment_status = Column(String(20), nullable=False, default="unpaid", comment="还款状态: unpaid/partial/paid")
+    repayment_status = Column(String(20), nullable=False, comment="还款状态: unpaid/partial/paid")
     paid_amount_l4 = Column(Numeric(12, 2), default=Decimal('0'), comment="[L4-派生] 已偿还金额", info={"source":"derived"})
 
     is_reversed = Column(Boolean, default=False, comment="是否已冲红")
@@ -859,7 +859,7 @@ class Project(Base):
     id = Column(Integer, primary_key=True, index=True)
     account_id = Column(Integer, ForeignKey("accounts.id"), nullable=False, index=True, comment="所属账本")
     name = Column(String(100), nullable=False, comment="项目名称")
-    status = Column(String(20), nullable=False, default=ProjectStatus.ACTIVE,
+    status = Column(String(20), nullable=False,
                     comment="状态: active 进行中 / closed 已关闭（真相源 enums.ProjectStatus）")
     created_at = Column(DateTime, default=datetime.now)
 
@@ -926,8 +926,8 @@ class ProjectCostTransfer(Base):
     amount_l1 = Column(Numeric(12, 2), nullable=False,
                        comment="[L1-外部] 结转金额（=本批次关联归集行金额之和，写库前逐分勾稽）",
                        info={"source": "engine"})
-    entry_count = Column(Integer, nullable=False, default=0, comment="本批次结转的归集行数（勾稽/展示用）")
-    status = Column(String(20), nullable=False, default=ProjectCostTransferStatus.POSTED,
+    entry_count = Column(Integer, nullable=False, comment="本批次结转的归集行数（勾稽/展示用）")
+    status = Column(String(20), nullable=False,
                     comment="批次状态: posted 已结转 / reversed 已红冲（真相源 enums.ProjectCostTransferStatus）")
     transfer_date = Column(Date, nullable=False, comment="结转业务日期（凭证日）")
     voucher_ref = Column(Integer, ForeignKey("account_moves.id"), nullable=True, comment="正向结转凭证 account_moves.id")

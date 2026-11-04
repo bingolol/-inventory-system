@@ -74,6 +74,7 @@ def _calculate_tax_data(db: Session, account_id: int, start_date: datetime, end_
             pdf_path=invoice.pdf_path,
             certification_status=invoice.certification_status_l3,
             certification_date=invoice.certification_date_l3,
+            is_red_invoice=invoice.is_red_invoice,
             related_order_id=invoice.related_order_id,
             related_order_type=invoice.related_order_type,
             notes=invoice.notes,

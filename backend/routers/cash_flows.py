@@ -137,8 +137,8 @@ def reverse_cash_transaction(
         entity_id=transaction_id,
         summary=f"现金流水 #{transaction_id} 已红冲",
         ai_hint="现金流水凭证已冲红，原记录保留（审计可追溯）。",
-        data={"transaction_id": transaction_id, "is_reversed": True}
-    )
+        data={"transaction_id": transaction_id, "is_reversed": True},
+    changes={}, success=True)
     return op.to_dict()
 
 @router.delete("/transactions/{transaction_id}")

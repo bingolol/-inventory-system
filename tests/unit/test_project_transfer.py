@@ -50,7 +50,8 @@ def _collect(db, project, amount):
         amount=Decimal(amount),
         entry_date=date(2026, 6, 10),
         channel=ProjectCostChannel.PAYABLE,
-    )), db)
+        withholding_tax_amount=Decimal("0"),
+    ), operator="test"), db)
 
 
 def _voucher_rows(db, source_type, source_id):
@@ -93,7 +94,7 @@ def _transfer(db, project, **overrides):
     payload = dict(project_id=project.id, transfer_date=date(2026, 6, 30))
     payload.update(overrides)
     return dispatch(TransferProjectCost(
-        account_id=1, data=ProjectCostTransferCreate(**payload)), db)
+        account_id=1, data=ProjectCostTransferCreate(**payload), operator="test"), db)
 
 
 # ── 结转凭证形态与金额 ──
@@ -159,7 +160,7 @@ def test_reverse_makes_entries_unclosed_without_deleting_vouchers_or_lines(db):
     lines_before = db.query(AccountMoveLine).count()
 
     reverse = dispatch(ReverseProjectCostTransfer(account_id=1, data=ProjectCostTransferReverse(
-        transfer_id=batch_id)), db)
+        transfer_id=batch_id), operator="test"), db)
     db.commit()
     db.expire_all()
 
@@ -198,7 +199,7 @@ def test_retransfer_after_reverse_creates_new_posted_batch(db):
     first = _transfer(db, project)
     db.commit()
     dispatch(ReverseProjectCostTransfer(account_id=1, data=ProjectCostTransferReverse(
-        transfer_id=first["entity_id"])), db)
+        transfer_id=first["entity_id"]), operator="test"), db)
     db.commit()
 
     second = _transfer(db, project)

@@ -156,17 +156,16 @@ def _apply_result(created_ids: list[int], existing_ids: list[int],
             "existing_count": len(existing_ids),
             "created_record_ids": created_ids,
             "existing_record_ids": existing_ids,
-        },
-    ).to_dict()
+        },changes={}, success=True).to_dict()
     result["_idempotent"] = idempotent
     return result
 
 
-@dataclass
+@dataclass(kw_only=True)
 class ApplyReceiptReconciliation(Command):
     as_of: Optional[date] = None
     expected_plan_hash: str = ""
-    confirmations: list[dict] = field(default_factory=list)
+    confirmations: list[dict]
 
 
 @register(ApplyReceiptReconciliation)
@@ -321,15 +320,14 @@ def _revert_result(reverted_ids: list[int], requested_ids: list[int],
             "record_ids": reverted_ids,
             "requested_count": len(requested_ids),
             "reason": reason,
-        },
-    ).to_dict()
+        },changes={}, success=True).to_dict()
     result["_idempotent"] = idempotent
     return result
 
 
 @dataclass
 class RevertReceiptReconciliation(Command):
-    record_ids: list[int] = field(default_factory=list)
+    record_ids: list[int]
     reason: str = ""
     plan_hash: str = ""
 

@@ -23,7 +23,7 @@ from tests.factories import ensure_identity_baseline
 @pytest.fixture
 def account(db):
     a = Account(id=1, name="测试账本", type="company", code="test",
-                taxpayer_type_l3="general")
+                taxpayer_type_l3="general", urban_tax_rate_tier_l3='city')
     db.add(a)
     db.flush()
     ensure_identity_baseline(db, a)
@@ -90,7 +90,7 @@ class TestPurchaseCreateTriggersAccounting:
                 "unit_price": "10.00",
                 "tax_rate": "0.13",
             }],
-        ), db)
+        certification_status='n_a', payment_method='company'), db)
         db.flush()
         order = db.query(PurchaseOrder).filter(
             PurchaseOrder.id == invoice.related_order_id
@@ -167,7 +167,7 @@ class TestPurchaseCreateTriggersAccounting:
                 "unit_price": "10.00",
                 "tax_rate": "0.13",
             }],
-        ), db)
+        certification_status='n_a', payment_method='company'), db)
         db.flush()
         order = db.query(PurchaseOrder).filter(
             PurchaseOrder.id == invoice.related_order_id
@@ -218,7 +218,7 @@ class TestPurchaseCreateTriggersAccounting:
                 "unit_price": "10.00",
                 "tax_rate": "0.13",
             }],
-        ), db)
+        certification_status='n_a', payment_method='company'), db)
         db.flush()
         order = db.query(PurchaseOrder).filter(
             PurchaseOrder.id == invoice.related_order_id
@@ -243,7 +243,7 @@ class TestSmallScaleTaxpayerPurchase:
     def test_small_scale_no_tax_separation(self, db):
         """自包含：创建小规模账本+科目+商品→采购→验证无进项税"""
         acc = Account(id=2, name="小规模", type="company", code="small_test",
-                      taxpayer_type_l3="small_scale")
+                      taxpayer_type_l3="small_scale", urban_tax_rate_tier_l3='city')
         db.add(acc)
         db.flush()
         ensure_identity_baseline(db, acc)
@@ -276,7 +276,7 @@ class TestSmallScaleTaxpayerPurchase:
                 "unit_price": "10.00",
                 "tax_rate": "0.01",
             }],
-        ), db)
+        certification_status='n_a', payment_method='company'), db)
         db.flush()
         order = db.query(PurchaseOrder).filter(
             PurchaseOrder.id == invoice.related_order_id
@@ -327,7 +327,7 @@ class TestCancelPurchaseTriggersReversal:
                 "unit_price": "10.00",
                 "tax_rate": "0.13",
             }],
-        ), db)
+        certification_status='n_a', payment_method='company'), db)
         db.flush()
         order = db.query(PurchaseOrder).filter(
             PurchaseOrder.id == invoice.related_order_id

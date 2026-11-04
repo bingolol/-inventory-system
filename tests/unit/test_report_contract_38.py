@@ -210,7 +210,7 @@ class TestWarningContract:
         warning_id = _import(db)['created'][0]
         warning = db.query(ReportWarning).filter_by(id=warning_id).one()
         db.add(models.Account(id=2, name='另一个账本', code='other',
-                              type='company', taxpayer_type_l3='small_scale'))
+                              type='company', taxpayer_type_l3='small_scale', urban_tax_rate_tier_l3='city'))
         db.flush()
         data = ReportWarningDecisionInput(
             warning_id=warning_id, expected_revision=0, expected_fingerprint=warning.fingerprint,

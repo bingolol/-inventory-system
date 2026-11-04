@@ -28,7 +28,7 @@ def _seed_stock(product_id, quantity=100, unit_cost='50.00'):
             adjust_date='2026-01-01',
             reason='测试初始化库存',
             unit_cost=float(unit_cost),
-        ), session)
+        gain_account_code='6601'), session)
         session.commit()
     finally:
         session.close()

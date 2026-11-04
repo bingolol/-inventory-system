@@ -132,8 +132,8 @@ class Allocation:
     amount: Decimal
     basis: str
     confidence: str
-    status: str = ALLOCATION_PROPOSED
-    flags: list[str] = field(default_factory=list)
+    status: str
+    flags: list[str]
     date_gap_days: Optional[int] = None
     confirmation: Optional[dict] = None
 
@@ -180,11 +180,11 @@ class ReceiptPlan:
     linked_invoice_id: Optional[int]
     linked_invoice_no: Optional[str]
     status: str
-    flags: list[str] = field(default_factory=list)
-    allocations: list[Allocation] = field(default_factory=list)
-    candidates: list[CandidateView] = field(default_factory=list)
-    unapplied_amount: Decimal = Decimal("0.00")
-    notes: list[str] = field(default_factory=list)
+    flags: list[str]
+    allocations: list[Allocation]
+    candidates: list[CandidateView]
+    unapplied_amount: Decimal
+    notes: list[str]
 
     def to_dict(self) -> dict:
         return {
@@ -224,7 +224,7 @@ class ReconciliationPlan:
     total_proposed: Decimal
     total_unapplied: Decimal
     plan_hash: str
-    notes: list[str] = field(default_factory=list)
+    notes: list[str]
 
     def to_dict(self) -> dict:
         return {
@@ -374,7 +374,7 @@ def _make_allocation(receipt: Receipt, line: AccountMoveLine,
         confidence=confidence,
         flags=flags,
         date_gap_days=(receipt.receipt_date_l1.date() - candidate.move_date).days,
-    )
+    status=ALLOCATION_PROPOSED)
 
 
 def _allocate_line(receipt: Receipt, line: AccountMoveLine,
@@ -553,7 +553,7 @@ def _plan_for_move(db: Session, engine: ReceivableEngine, move: AccountMove,
         linked_invoice_id=None,
         linked_invoice_no=None,
         status=PLAN_PENDING_NO_CANDIDATE,
-    )
+    allocations=[], candidates=[], flags=[], notes=[], unapplied_amount=Decimal("0.00"))
     if move.is_reversal or (receipt is not None and receipt_amount <= 0):
         item.status = PLAN_SKIPPED_REVERSAL
         item.flags.append("冲红收款凭证")

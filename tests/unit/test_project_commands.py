@@ -70,6 +70,9 @@ def _make_stock(db, quantity=10, unit_price=Decimal("10"),
         inventory_account_code_l3=inventory_code,
         status=OrderStatus.COMPLETED,
         purchase_date_l1=datetime(2026, 6, 1),
+    order_type='retail',
+    payment_method='company',
+    payment_status='unpaid',
     )
     db.add(order)
     db.flush()
@@ -118,11 +121,12 @@ def _collect(db, project, **overrides):
         "amount": Decimal("1500.00"),
         "entry_date": date(2026, 6, 10),
         "channel": ProjectCostChannel.PAYABLE,
+        "withholding_tax_amount": Decimal("0"),
         "notes": "外包安装",
     }
     payload.update(overrides)
     return dispatch(CreateProjectCostEntry(
-        account_id=1, data=ProjectCostEntryCreate(**payload)), db)
+        account_id=1, data=ProjectCostEntryCreate(**payload), operator="test"), db)
 
 
 # ── 领用出库 ──
@@ -135,7 +139,7 @@ def test_issue_voucher_uses_moving_weighted_cost_and_credits_raw_materials(db):
         product_id=product.id,
         quantity=3,
         issue_date=date(2026, 6, 5),
-    )), db)
+    ), operator="test"), db)
     db.commit()
 
     entry = db.query(ProjectCostEntry).one()
@@ -177,7 +181,7 @@ def test_issue_uses_inventory_goods_credit_when_purchase_classified_resale(db):
 
     result = dispatch(CreateProjectIssue(account_id=1, data=ProjectIssueCreate(
         project_id=project.id, product_id=product.id, quantity=2,
-        issue_date=date(2026, 6, 6))), db)
+        issue_date=date(2026, 6, 6)), operator="test"), db)
     db.commit()
 
     _move, debits, credits = _voucher_rows(
@@ -192,7 +196,7 @@ def test_issue_over_stock_is_rejected_by_inventory_engine(db):
     with pytest.raises(BusinessError) as exc:
         dispatch(CreateProjectIssue(account_id=1, data=ProjectIssueCreate(
             project_id=project.id, product_id=product.id, quantity=3,
-            issue_date=date(2026, 6, 7))), db)
+            issue_date=date(2026, 6, 7)), operator="test"), db)
 
     assert exc.value.code == ErrorCode.VALIDATION_ERROR
     assert "库存不足" in exc.value.message
@@ -232,7 +236,7 @@ def test_issue_without_purchase_classification_raises_truth_source_missing(db):
     with pytest.raises(BusinessError) as exc:
         dispatch(CreateProjectIssue(account_id=1, data=ProjectIssueCreate(
             project_id=project.id, product_id=product.id, quantity=1,
-            issue_date=date(2026, 6, 9))), db)
+            issue_date=date(2026, 6, 9)), operator="test"), db)
 
     assert exc.value.code == ErrorCode.TRUTH_SOURCE_FIELD_MISSING
     assert "采购存货科目" in exc.value.message
@@ -376,10 +380,10 @@ def test_issue_idempotency_key_replays_without_second_outbound(db):
                    issue_date=date(2026, 6, 5), idempotency_key="issue-retry-1")
 
     first = dispatch(CreateProjectIssue(
-        account_id=1, data=ProjectIssueCreate(**payload)), db)
+        account_id=1, data=ProjectIssueCreate(**payload), operator="test"), db)
     db.commit()
     second = dispatch(CreateProjectIssue(
-        account_id=1, data=ProjectIssueCreate(**payload)), db)
+        account_id=1, data=ProjectIssueCreate(**payload), operator="test"), db)
     db.commit()
 
     assert second["entity_id"] == first["entity_id"]

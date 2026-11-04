@@ -167,8 +167,7 @@ def _replay_idempotent_result(db: Any, entry, project) -> dict:
             "production_cost": {"amount": f"+{amount}"},
             "voucher_ref": entry.voucher_ref,
             "idempotent_replay": True,
-        },
-    ).to_dict()
+        },success=True).to_dict()
 
 
 # ═══════════════════════════════════════════════════════════
@@ -226,8 +225,7 @@ class CreateProjectHandler(CommandHandler):
                 "name": project.name,
                 "status": project.status,
                 "created_at": project.created_at.isoformat() if project.created_at else None,
-            },
-        ).to_dict()
+            },changes={}, success=True).to_dict()
 
 
 # ═══════════════════════════════════════════════════════════
@@ -356,8 +354,7 @@ class CreateProjectIssueHandler(CommandHandler):
                 "stock_move_id": move.id,
                 "voucher_ref": voucher.id,
             },
-            changes=_production_cost_changes(amount, inventory_account_code, voucher.id),
-        ).to_dict()
+            changes=_production_cost_changes(amount, inventory_account_code, voucher.id),success=True).to_dict()
 
 
 # ═══════════════════════════════════════════════════════════
@@ -646,5 +643,4 @@ class CreateProjectCostEntryHandler(CommandHandler):
                 "voucher_ref": entry.voucher_ref,
                 "personal_advance_no": advance.advance_no,
                 "note": "沿用垫付单凭证，未新增凭证，其他应付款余额不变",
-            },
-        ).to_dict()
+            },success=True).to_dict()

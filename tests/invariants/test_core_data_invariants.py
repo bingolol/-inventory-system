@@ -192,7 +192,7 @@ def _invoice(db, direction, lines, rate, issue_date, invoice_type, header=None):
         purchase_order_action="auto_create" if direction == "in" else None,
         sale_order_action="auto_create" if direction == "out" else None,
         items=items,
-    ), db)
+    certification_status='n_a', payment_method='company'), db)
     db.commit()
     return invoice
 
@@ -205,7 +205,7 @@ def _switch_identity(db, new_type, effective):
 
 
 def _close(db, period):
-    dispatch(MonthEndClose(account_id=ACCOUNT_ID, operator="test", period=period), db)
+    dispatch(MonthEndClose(account_id=ACCOUNT_ID, operator="test", period=period, require_confirm=True), db)
     db.commit()
 
 
@@ -271,7 +271,7 @@ def _build_book(db):
                 "tax_rate": "0.13", "amount_without_tax": "-1100.00",
                 "tax_amount": "-143.00", "amount_with_tax": "-1243.00",
                 "original_invoice_item_id": blue_line.id}],
-    ), db)
+    certification_status='n_a', payment_method='company'), db)
     db.commit()
     dispatch(ReverseInvoice(account_id=ACCOUNT_ID, operator="test",
                             original_invoice_id=original.id, red_invoice_id=red.id,

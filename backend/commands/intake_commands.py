@@ -226,13 +226,13 @@ class ExtractInvoiceIntakeHandler(CommandHandler):
 # 1. CreateInvoiceIntake — 登记资料收件草稿
 # ═══════════════════════════════════════════════════════════
 
-@dataclass
+@dataclass(kw_only=True)
 class CreateInvoiceIntake(Command):
-    source: str = IntakeSource.MANUAL
+    source: str
     file_path: Optional[str] = None
     original_filename: Optional[str] = None
     file_sha256: Optional[str] = None
-    changes: dict = field(default_factory=dict)
+    changes: dict
 
 
 @register(CreateInvoiceIntake)
@@ -282,10 +282,10 @@ class CreateInvoiceIntakeHandler(CommandHandler):
 # 2. UpdateInvoiceIntake — 补全/修正票面草稿
 # ═══════════════════════════════════════════════════════════
 
-@dataclass
+@dataclass(kw_only=True)
 class UpdateInvoiceIntake(Command):
     intake_id: int = 0
-    changes: dict = field(default_factory=dict)
+    changes: dict
 
 
 @register(UpdateInvoiceIntake)
@@ -362,13 +362,13 @@ class UpdateIntakeNotesHandler(CommandHandler):
 # 4. PostInvoiceIntake — 确认后正式入账
 # ═══════════════════════════════════════════════════════════
 
-@dataclass
+@dataclass(kw_only=True)
 class PostInvoiceIntake(Command):
     intake_id: int = 0
-    items: List[dict] = field(default_factory=list)
+    items: List[dict]
     sale_order_action: Optional[str] = None
     purchase_order_action: Optional[str] = None
-    payment_method: str = "company"
+    payment_method: str
     purpose: Optional[str] = None
 
 
@@ -443,7 +443,8 @@ class PostInvoiceIntakeHandler(CommandHandler):
                 purchase_order_action=cmd.purchase_order_action,
                 payment_method=cmd.payment_method,
                 purpose=cmd.purpose,
-            ),
+                # 认证状态由票面种类推导：专票待认证、普票不适用（与资料收件执行路径同判据）
+                certification_status=('pending' if intake.invoice_type == 'special' else 'n_a')),
             db,
         )
 

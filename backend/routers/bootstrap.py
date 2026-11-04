@@ -5,19 +5,27 @@ from sqlalchemy.orm import Session
 from database import get_db
 from models import Account, User
 from finance_integration import get_or_create_ledger_id
-from services.taxpayer_history import record_initial_history
+from schemas.user import BootstrapInitRequest
+from services.taxpayer_history import record_initial_history, validate_initial_tax_fields
 
 router = APIRouter()
 
 
 @router.post("/init")
-def bootstrap_init(db: Session = Depends(get_db)):
+def bootstrap_init(body: BootstrapInitRequest, db: Session = Depends(get_db)):
+    """首次建账入口：纳税人类型与城建税档次必须显式选择（缺值 422、值不合法报错带合法值清单）。
+
+    admin 初始口令随机生成，仅在本次响应里返回一次，服务端只存哈希——
+    不再存在任何写死的口令。
+    """
     existing = db.query(Account).first()
     if existing:
         return {"status": "already", "account_id": existing.id}
 
-    account = Account(name="公司账本", type="company", code="company", taxpayer_type_l3="small_scale",
-                      urban_tax_rate_tier_l3="city")
+    validate_initial_tax_fields(body.taxpayer_type, body.urban_tax_rate_tier)
+    account = Account(name="公司账本", type="company", code="company",
+                      taxpayer_type_l3=body.taxpayer_type,
+                      urban_tax_rate_tier_l3=body.urban_tax_rate_tier)
     db.add(account)
     db.flush()
     record_initial_history(db, account, account.taxpayer_type_l3)
@@ -25,7 +33,8 @@ def bootstrap_init(db: Session = Depends(get_db)):
     get_or_create_ledger_id(db, account.id)
 
     salt = secrets.token_hex(16)
-    password_hash = hashlib.pbkdf2_hmac('sha256', b"admin", salt.encode(), 100000).hex()
+    initial_password = secrets.token_urlsafe(12)
+    password_hash = hashlib.pbkdf2_hmac('sha256', initial_password.encode(), salt.encode(), 100000).hex()
     db.add(User(
         username="admin",
         password_hash=password_hash,
@@ -35,4 +44,5 @@ def bootstrap_init(db: Session = Depends(get_db)):
     ))
 
     db.commit()
-    return {"status": "ok", "account_id": account.id}
+    return {"status": "ok", "account_id": account.id,
+            "username": "admin", "initial_password": initial_password}

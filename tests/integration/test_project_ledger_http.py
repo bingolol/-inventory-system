@@ -102,6 +102,9 @@ def _seed_product_with_stock(db, quantity=10):
         inventory_account_code_l3=RAW_MATERIALS,
         status=OrderStatus.COMPLETED,
         purchase_date_l1=datetime(2026, 6, 1),
+    order_type='retail',
+    payment_method='company',
+    payment_status='unpaid',
     )
     db.add(order)
     db.flush()
@@ -471,7 +474,7 @@ class TestPersonalAdvanceCollection:
         assert data.personal_advance_id is None, '直构形态：只有通用 source_type，没有专用入参'
 
         with pytest.raises(BusinessError) as failure:
-            dispatch(CreateProjectCostEntry(account_id=1, data=data), db)
+            dispatch(CreateProjectCostEntry(account_id=1, data=data, operator="test"), db)
         error = failure.value
         assert error.code is ErrorCode.PROJECT_COST_SOURCE_HAS_DEDICATED_ENTRY
         assert 'personal_advance_id' in error.data['entry_hint'], error.data

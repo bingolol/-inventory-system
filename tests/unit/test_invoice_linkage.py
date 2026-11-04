@@ -18,12 +18,12 @@ from errors import BusinessError
 @pytest.fixture
 def seed_data(db):
     """创建测试基础数据：账本 + 销售单 + 采购单 + 费用"""
-    account = models.Account(id=1, name="测试账本", type="company", code="test", taxpayer_type_l3="small_scale")
+    account = models.Account(id=1, name="测试账本", type="company", code="test", taxpayer_type_l3="small_scale", urban_tax_rate_tier_l3='city')
     db.add(account)
 
-    sale = models.SaleOrder(id=100, account_id=1, order_no="SO-001", total_price_l1=Decimal("1000"), sale_date_l1=FIXED_DATE)
-    purchase = models.PurchaseOrder(id=200, account_id=1, order_no="PO-001", total_price_l1=Decimal("500"), purchase_date_l1=FIXED_DATE)
-    expense = models.Expense(id=300, account_id=1, category="房租", amount_l1=Decimal("2000"), expense_date_l1=FIXED_DATE)
+    sale = models.SaleOrder(id=100, account_id=1, order_no="SO-001", total_price_l1=Decimal("1000"), sale_date_l1=FIXED_DATE, order_type='retail', payment_status='unpaid')
+    purchase = models.PurchaseOrder(id=200, account_id=1, order_no="PO-001", total_price_l1=Decimal("500"), purchase_date_l1=FIXED_DATE, order_type='retail', payment_method='company', payment_status='unpaid')
+    expense = models.Expense(id=300, account_id=1, category="房租", amount_l1=Decimal("2000"), expense_date_l1=FIXED_DATE, functional_category='管理费用', payment_method='company', payment_status='unpaid')
     db.add_all([sale, purchase, expense])
     db.flush()
     return {"sale_id": 100, "purchase_id": 200, "expense_id": 300}
@@ -40,6 +40,10 @@ class TestHasInvoice:
             tax_amount_l1=Decimal("130"), amount_with_tax_l1=Decimal("1130"),
             counterparty_name="客户A", issue_date_l1=FIXED_DATE,
             related_order_type="sale_order", related_order_id=100,
+        certification_status_l3='n_a',
+        change_type_l1='normal',
+        is_red_invoice=False,
+        review_status_l1='not_required',
         )
         db.add(inv)
         db.flush()
@@ -52,6 +56,10 @@ class TestHasInvoice:
             tax_amount_l1=Decimal("130"), amount_with_tax_l1=Decimal("1130"),
             counterparty_name="客户A", issue_date_l1=FIXED_DATE,
             related_order_type="sale_order", related_order_id=100,
+        certification_status_l3='n_a',
+        change_type_l1='normal',
+        is_red_invoice=False,
+        review_status_l1='not_required',
         )
         db.add(inv)
         db.flush()
@@ -67,6 +75,10 @@ class TestHasInvoice:
             tax_amount_l1=Decimal("120"), amount_with_tax_l1=Decimal("2120"),
             counterparty_name="房东", issue_date_l1=FIXED_DATE,
             related_order_type="expense", related_order_id=300,
+        certification_status_l3='n_a',
+        change_type_l1='normal',
+        is_red_invoice=False,
+        review_status_l1='not_required',
         )
         db.add(inv)
         db.flush()
@@ -81,7 +93,7 @@ class TestBulkHasInvoice:
         assert bulk_has_invoice(db, 1, "sale_order", [100]) == set()
 
     def test_returns_correct_ids(self, db, seed_data):
-        sale2 = models.SaleOrder(id=101, account_id=1, order_no="SO-002", total_price_l1=Decimal("500"), sale_date_l1=FIXED_DATE)
+        sale2 = models.SaleOrder(id=101, account_id=1, order_no="SO-002", total_price_l1=Decimal("500"), sale_date_l1=FIXED_DATE, order_type='retail', payment_status='unpaid')
         db.add(sale2)
         db.flush()
 
@@ -91,6 +103,10 @@ class TestBulkHasInvoice:
             tax_amount_l1=Decimal("130"), amount_with_tax_l1=Decimal("1130"),
             counterparty_name="客户A", issue_date_l1=FIXED_DATE,
             related_order_type="sale_order", related_order_id=100,
+        certification_status_l3='n_a',
+        change_type_l1='normal',
+        is_red_invoice=False,
+        review_status_l1='not_required',
         )
         db.add(inv)
         db.flush()
@@ -113,6 +129,10 @@ class TestListInvoices:
             tax_amount_l1=Decimal("130"), amount_with_tax_l1=Decimal("1130"),
             counterparty_name="客户A", issue_date_l1=FIXED_DATE,
             related_order_type="sale_order", related_order_id=100,
+        certification_status_l3='n_a',
+        change_type_l1='normal',
+        is_red_invoice=False,
+        review_status_l1='not_required',
         )
         db.add(inv)
         db.flush()

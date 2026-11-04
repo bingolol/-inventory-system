@@ -21,6 +21,7 @@ def _declaration(db, *, period='2026-Q1', start=date(2026, 1, 1),
         input_tax_l1=Decimal('0'), vat_payable_l1=Decimal('0'),
         carry_forward_l1=Decimal('0'), period_start=start, period_end=end,
         snapshot_at=datetime(2026, 7, 14),
+    verification_status='pending',
     )
     db.add(declaration)
     db.flush()
@@ -33,6 +34,10 @@ def _invoice(db, tax, issue_date, invoice_no):
         tax_rate_l1=Decimal('0.01'), amount_without_tax_l1=Decimal('100'),
         tax_amount_l1=Decimal(tax), amount_with_tax_l1=Decimal('101'),
         counterparty_name='测试往来方', issue_date_l1=issue_date,
+    certification_status_l3='n_a',
+    change_type_l1='normal',
+    is_red_invoice=False,
+    review_status_l1='not_required',
     ))
     db.flush()
 

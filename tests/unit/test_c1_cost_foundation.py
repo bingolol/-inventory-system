@@ -84,10 +84,10 @@ def test_project_enums_derived_values():
 # ── 模型：可建可查 + 约束 ──
 
 def test_project_and_cost_entry_crud(db):
-    account = Account(name="测试账本", type="company", code="c1found")
+    account = Account(name="测试账本", type="company", code="c1found", taxpayer_type_l3='small_scale', urban_tax_rate_tier_l3='city')
     db.add(account)
     db.flush()
-    project = Project(account_id=account.id, name="联通机房改造")
+    project = Project(account_id=account.id, name="联通机房改造", status='active')
     db.add(project)
     db.flush()
     entry = ProjectCostEntry(
@@ -106,19 +106,19 @@ def test_project_and_cost_entry_crud(db):
 
 
 def test_project_name_unique_per_account(db):
-    account = Account(name="测试账本B", type="company", code="c1found-b")
+    account = Account(name="测试账本B", type="company", code="c1found-b", taxpayer_type_l3='small_scale', urban_tax_rate_tier_l3='city')
     db.add(account)
     db.flush()
-    db.add(Project(account_id=account.id, name="同名项目"))
+    db.add(Project(account_id=account.id, name="同名项目", status='active'))
     db.flush()
-    db.add(Project(account_id=account.id, name="同名项目"))
+    db.add(Project(account_id=account.id, name="同名项目", status='active'))
     with pytest.raises(Exception):
         db.flush()
     db.rollback()
 
 
 def test_project_status_rejects_unknown_value(db):
-    account = Account(name="测试账本C", type="company", code="c1found-c")
+    account = Account(name="测试账本C", type="company", code="c1found-c", taxpayer_type_l3='small_scale', urban_tax_rate_tier_l3='city')
     db.add(account)
     db.flush()
     db.add(Project(account_id=account.id, name="坏状态项目", status="archived"))
@@ -149,7 +149,7 @@ def test_legacy_db_upgrade_creates_new_tables_and_columns():
 
     # 存量数据 + 把两张新表降级回"旧库没有"的形态
     session = _make_session(engine)
-    account = Account(name="旧库账本", type="company", code="legacy")
+    account = Account(name="旧库账本", type="company", code="legacy", taxpayer_type_l3='small_scale', urban_tax_rate_tier_l3='city')
     session.add(account)
     session.commit()
     account_id = account.id

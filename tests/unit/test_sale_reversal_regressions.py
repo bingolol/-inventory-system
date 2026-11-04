@@ -36,7 +36,7 @@ _RETURN_SEQ = count(900001)
 def small_scale_account(db):
     """小规模纳税人账本"""
     a = Account(id=1, name="小规模测试", type="company", code="ss-test",
-                taxpayer_type_l3="small_scale")
+                taxpayer_type_l3="small_scale", urban_tax_rate_tier_l3='city')
     db.add(a)
     db.flush()
     ensure_identity_baseline(db, a)
@@ -48,7 +48,7 @@ def small_scale_account(db):
 def general_account(db):
     """一般纳税人账本"""
     a = Account(id=2, name="一般纳税人测试", type="company", code="gn-test",
-                taxpayer_type_l3="general")
+                taxpayer_type_l3="general", urban_tax_rate_tier_l3='city')
     db.add(a)
     db.flush()
     ensure_identity_baseline(db, a)
@@ -421,6 +421,10 @@ class TestFix12RedInvoiceNoDoubleReverse:
             counterparty_name="测试客户",
             related_order_type="sale_order",
             related_order_id=1,
+        certification_status_l3='n_a',
+        change_type_l1='normal',
+        is_red_invoice=False,
+        review_status_l1='not_required',
         )
         db.add(invoice)
         db.commit()
@@ -439,6 +443,9 @@ class TestFix12RedInvoiceNoDoubleReverse:
             related_order_id=1,
             is_red_invoice=True,
             related_original_invoice_id=invoice.id,
+        certification_status_l3='n_a',
+        change_type_l1='normal',
+        review_status_l1='not_required',
         )
         db.add(red_invoice)
         db.commit()
@@ -448,7 +455,7 @@ class TestFix12RedInvoiceNoDoubleReverse:
             account_id=1, original_invoice_id=invoice.id,
             red_invoice_id=red_invoice.id,
             reason="红字发票测试",
-        )
+        operator="test")
         rev_cmd.account_id = 1
         rev_cmd.operator = "test"
         from commands.orders._invoice import ReverseInvoiceHandler
@@ -509,6 +516,10 @@ class TestFix12RedInvoiceNoDoubleReverse:
             counterparty_name="测试客户",
             related_order_type="sale_order",
             related_order_id=2,
+        certification_status_l3='n_a',
+        change_type_l1='normal',
+        is_red_invoice=False,
+        review_status_l1='not_required',
         )
         db.add(invoice)
         db.commit()
@@ -527,6 +538,9 @@ class TestFix12RedInvoiceNoDoubleReverse:
             related_order_id=2,
             is_red_invoice=True,
             related_original_invoice_id=invoice.id,
+        certification_status_l3='n_a',
+        change_type_l1='normal',
+        review_status_l1='not_required',
         )
         db.add(red_invoice)
         db.commit()
@@ -536,7 +550,7 @@ class TestFix12RedInvoiceNoDoubleReverse:
             account_id=1, original_invoice_id=invoice.id,
             red_invoice_id=red_invoice.id,
             reason="整单红冲测试",
-        )
+        operator="test")
         rev_cmd.account_id = 1
         rev_cmd.operator = "test"
         from commands.orders._invoice import ReverseInvoiceHandler
@@ -618,6 +632,10 @@ class TestReverseInvoiceIdentity:
             counterparty_name="测试客户",
             related_order_type="sale_order",
             related_order_id=so.id,
+        certification_status_l3='n_a',
+        change_type_l1='normal',
+        is_red_invoice=False,
+        review_status_l1='not_required',
         )
         db.add(invoice)
         db.commit()
@@ -634,6 +652,9 @@ class TestReverseInvoiceIdentity:
             related_order_id=so.id,
             is_red_invoice=True,
             related_original_invoice_id=invoice.id,
+        certification_status_l3='n_a',
+        change_type_l1='normal',
+        review_status_l1='not_required',
         )
         db.add(red_invoice)
         db.commit()
@@ -641,7 +662,7 @@ class TestReverseInvoiceIdentity:
         # 5. 红字发票冲红剩余 7 件
         rev_cmd = ReverseInvoice(
             account_id=1, original_invoice_id=invoice.id,
-            red_invoice_id=red_invoice.id, reason="红字发票身份测试")
+            red_invoice_id=red_invoice.id, reason="红字发票身份测试", operator="test")
         rev_cmd.account_id = 1
         rev_cmd.operator = "test"
         from commands.orders._invoice import ReverseInvoiceHandler

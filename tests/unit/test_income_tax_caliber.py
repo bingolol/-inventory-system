@@ -20,7 +20,8 @@ def seed_data(db):
     """创建测试基础数据：账本、标准科目、一期凭证。"""
     account = models.Account(
         id=1, name="测试账本", type="company", code="test",
-        taxpayer_type_l3="small_scale"
+        taxpayer_type_l3="small_scale",
+        urban_tax_rate_tier_l3="city",
     )
     db.add(account)
     db.flush()

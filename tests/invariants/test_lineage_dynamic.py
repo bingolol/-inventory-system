@@ -69,7 +69,7 @@ def _create_purchase_via_invoice(db, aid, pid, qty, unit_price, tax_rate):
         purchase_order_action="auto_create",
         items=[{"product_id": pid, "quantity": qty,
                 "unit_price": str(unit_price), "tax_rate": str(tax_rate)}],
-    ), db)
+    certification_status='n_a', payment_method='company'), db)
     return db.query(PurchaseOrder).filter(PurchaseOrder.id == inv.related_order_id).first()
 
 
@@ -94,7 +94,7 @@ def _create_sale_via_invoice(db, aid, pid, qty, unit_price, tax_rate):
         sale_order_action="auto_create",
         items=[{"product_id": pid, "quantity": qty,
                 "unit_price": str(unit_price), "tax_rate": str(tax_rate)}],
-    ), db)
+    certification_status='n_a', payment_method='company'), db)
     return db.query(SaleOrder).filter(SaleOrder.id == inv.related_order_id).first()
 
 

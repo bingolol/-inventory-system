@@ -5,8 +5,8 @@ from typing import NamedTuple, Optional
 from sqlalchemy.orm import Session
 
 import models
-from enums import TaxpayerType
-from errors import BusinessError, ErrorCode
+from enums import TaxpayerType, URBAN_TAX_RATE_TIER_VALUES
+from errors import BusinessError, ErrorCode, legal_values_text
 from utils.period import validate_period
 
 _IDENTITY_TYPES = (TaxpayerType.SMALL_SCALE, TaxpayerType.GENERAL)
@@ -207,6 +207,24 @@ def recorded_taxpayer_type(account):
     解析器等白名单位置。
     """
     return account.taxpayer_type_l3
+
+
+def validate_initial_tax_fields(taxpayer_type: str, urban_tax_rate_tier: str) -> None:
+    """建账入口的两问校验：纳税人类型与城建税档次必须显式给且合法。
+
+    两个答案直接决定计税身份（1%/13%）与城建税档次（7%/5%/1%），
+    所有建账入口（register / auto-login / bootstrap /init）共用。
+    """
+    if taxpayer_type not in _IDENTITY_TYPES:
+        raise BusinessError(
+            code=ErrorCode.VALIDATION_ERROR,
+            data={"details": f"纳税人类型只能是 {legal_values_text(_IDENTITY_TYPES)}，收到：{taxpayer_type}"},
+        )
+    if urban_tax_rate_tier not in URBAN_TAX_RATE_TIER_VALUES:
+        raise BusinessError(
+            code=ErrorCode.VALIDATION_ERROR,
+            data={"details": f"城建税档次只能是 {legal_values_text(URBAN_TAX_RATE_TIER_VALUES)}，收到：{urban_tax_rate_tier}"},
+        )
 
 
 def record_initial_history(db: Session, account, taxpayer_type: Optional[str] = None,

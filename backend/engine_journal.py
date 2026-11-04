@@ -13,7 +13,7 @@ from lineage import writes, reads, derives
 from operation_result import EntityType
 from rules import enforce_rules, enforce_journal_rules
 from errors import BusinessError, ErrorCode
-from utils.price import MONEY_TOLERANCE, line_amount_from, with_tax_from
+from utils.price import MONEY_TOLERANCE, line_amount_from, with_tax_from, zero_if_absent
 from enums import INVOICE_DIRECTION_VALUES, InvoiceDirection
 from account_codes import ACCOUNTS_PAYABLE, ACCOUNTS_RECEIVABLE, ACCUMULATED_DEPRECIATION, ADMINISTRATIVE_EXPENSES, BANK_DEPOSITS, CASH_ON_HAND, CITY_CONSTRUCTION_TAX_PAYABLE, CONSUMPTION_TAX_PAYABLE, EDUCATION_SURCHARGE_PAYABLE, ENVIRONMENTAL_PROTECTION_TAX_PAYABLE, FINANCIAL_EXPENSES, FIXED_ASSETS, IIT_PAYABLE, INCOME_TAX_EXPENSE, INCOME_TAX_PAYABLE, INTANGIBLE_ASSETS, INVENTORY_GOODS, LAND_VALUE_ADDED_TAX_PAYABLE, LOCAL_EDUCATION_SURCHARGE_PAYABLE, MAIN_BUSINESS_COST, MAIN_BUSINESS_INCOME, NON_OPERATING_EXPENSES, NON_OPERATING_INCOME, OTHER_PAYABLES, PENDING_PROPERTY_GAINS_LOSSES, PRIOR_YEAR_INCOME_TAX_ADJUSTMENT, PRODUCTION_COST, PROPERTY_TAX_PAYABLE, RESOURCE_TAX_PAYABLE, RETAINED_EARNINGS, STAMP_DUTY_PAYABLE, TAX_SURCHARGE_CITY_CONSTRUCTION, TAX_SURCHARGE_CONSUMPTION, TAX_SURCHARGE_EDUCATION, TAX_SURCHARGE_ENVIRONMENTAL, TAX_SURCHARGE_LAND_VALUE_ADDED, TAX_SURCHARGE_LOCAL_EDUCATION, TAX_SURCHARGE_PROPERTY, TAX_SURCHARGE_RESOURCE, TAX_SURCHARGE_STAMP_DUTY, TAX_SURCHARGE_URBAN_LAND_USE, TAX_SURCHARGE_VEHICLE_AND_VESSEL, URBAN_LAND_USE_TAX_PAYABLE, VAT_INPUT, VAT_OUTPUT, VAT_SMALL_SCALE, VAT_UNPAID, VAT_UNPAID_TRANSFER, VEHICLE_AND_VESSEL_TAX_PAYABLE
 
@@ -411,7 +411,7 @@ class JournalEngine:
         self._check_required(source, ["amount"])
 
         amount = Decimal(str(source["amount"]))
-        withholding_tax = Decimal(str(source.get("withholding_tax_amount", 0) or 0))
+        withholding_tax = zero_if_absent(source.get("withholding_tax_amount"))
         partner_id = source.get("partner_id")
         partner_type = source.get("partner_type", "supplier")
         debit_account = source.get("debit_account_code", ACCOUNTS_PAYABLE)
@@ -483,7 +483,7 @@ class JournalEngine:
         self._check_required(source, ["amount", "credit_account_code"])
 
         amount = Decimal(str(source["amount"]))
-        withholding_tax = Decimal(str(source.get("withholding_tax_amount", 0)))
+        withholding_tax = zero_if_absent(source.get("withholding_tax_amount"))
         credit_code = source["credit_account_code"]
         if withholding_tax < 0 or withholding_tax >= amount:
             raise AccountingError(AccountingErrorCode.VALIDATION_ERROR,

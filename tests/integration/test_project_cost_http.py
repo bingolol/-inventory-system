@@ -57,6 +57,9 @@ def _seed(db, stock_quantity=10):
         inventory_account_code_l3=RAW_MATERIALS,
         status=OrderStatus.COMPLETED,
         purchase_date_l1=datetime(2026, 6, 1),
+    order_type='retail',
+    payment_method='company',
+    payment_status='unpaid',
     )
     db.add(order)
     db.flush()
@@ -195,6 +198,8 @@ class TestProjectCostHttp:
             order_no=f"SO-{uuid.uuid4().hex[:8]}",
             status=OrderStatus.COMPLETED,
             sale_date_l1=datetime(2026, 6, 4),
+        order_type='retail',
+        payment_status='unpaid',
         )
         db.add(sale)
         db.commit()

@@ -23,11 +23,12 @@ RECEIVABLE = Decimal("2345.67")
 @pytest.fixture
 def order(db):
     db.add(models.Account(id=1, name="测试账本", type="company", code="t179",
-                          taxpayer_type_l3="small_scale"))
+                          taxpayer_type_l3="small_scale", urban_tax_rate_tier_l3='city'))
     sale = models.SaleOrder(
         id=SALE_ORDER_ID, account_id=1, order_no="XS179",
         total_price_l1=RECEIVABLE, payment_status=PaymentStatus.UNPAID,
         status="completed", sale_date_l1=datetime(2026, 7, 10),
+    order_type='retail',
     )
     db.add(sale)
     db.flush()

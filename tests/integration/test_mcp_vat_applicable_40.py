@@ -13,6 +13,7 @@ def _declaration(db, period, revenue, start, end):
         input_tax_l1=Decimal("0"), vat_payable_l1=Decimal("0"),
         carry_forward_l1=Decimal("0"),
         period_start=start, period_end=end,
+    verification_status='pending',
     ))
     db.commit()
 
@@ -64,11 +65,11 @@ def test_mcp_vat_applicable_uses_period_taxpayer_type(client, db):
     db.add(TaxpayerTypeHistory(
         account_id=account.id, taxpayer_type_l3="small_scale", effective_period="2024-01",
         effective_date=date(2024, 1, 1), basis="测试身份变更",
-        confirmation_status="confirmed", confirmed_at=datetime(2026, 1, 1)))
+        confirmation_status="confirmed", confirmed_at=datetime(2026, 1, 1), is_initial=False))
     db.add(TaxpayerTypeHistory(
         account_id=account.id, taxpayer_type_l3="general", effective_period="2026-01",
         effective_date=date(2026, 1, 1), basis="测试身份变更",
-        confirmation_status="confirmed", confirmed_at=datetime(2026, 1, 1)))
+        confirmation_status="confirmed", confirmed_at=datetime(2026, 1, 1), is_initial=False))
     db.flush()
     _declaration(db, "2024-Q3", Decimal("300000"), date(2024, 7, 1), date(2024, 9, 30))
 

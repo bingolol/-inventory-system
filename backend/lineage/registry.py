@@ -333,7 +333,7 @@ class ReadRecord:
         return in_scope(self.func_module, EXPORT_SCOPE)
 
 
-@dataclass
+@dataclass(kw_only=True)
 class LineageViolation:
     """数据链违规"""
     code: str           # TS01~TS99
@@ -341,8 +341,8 @@ class LineageViolation:
     rule: str           # 规则名
     message: str
     field: Optional[str] = None
-    writers: list = dc_field(default_factory=list)
-    readers: list = dc_field(default_factory=list)
+    writers: list
+    readers: list
 
 
 # ═══════════════════════════════════════════════════════════════
@@ -536,16 +536,14 @@ def validate_invariants() -> list[LineageViolation]:
                     message=f"{model_name}.{field_name} 的列元数据里还留着层级副本 "
                             f"info['tier']={(column.info or {}).get('tier')}；"
                             f"层级唯一真相是字段名后缀 _l1~_l4，删掉这个副本",
-                    field=f"{model_name}.{field_name}",
-                ))
+                    field=f"{model_name}.{field_name}",readers=[], writers=[]))
             match = _COMMENT_TIER_RE.match(column.comment or "")
             if tier and match and f"L{match.group(1)}" != tier:
                 violations.append(LineageViolation(
                     code="TS07", severity="ERROR", rule="tier_comment_suffix_mismatch",
                     message=f"{model_name}.{field_name} 注释前缀写 L{match.group(1)}，"
                             f"字段名后缀指示 {tier}；按后缀改注释，层级真相不在注释里",
-                    field=f"{model_name}.{field_name}",
-                ))
+                    field=f"{model_name}.{field_name}",readers=[], writers=[]))
 
     # TS01: writer 唯一性（仅校验 L2 真相源，L4 派生允许多 writer）
     # 同一类内多方法写同字段合法（如 InventoryEngine.inbound/outbound/reverse 都写 StockMove），
@@ -571,8 +569,7 @@ def validate_invariants() -> list[LineageViolation]:
                 message=f"L2 真相源 {path} 有多个不同类的 writer（双算法风险）: "
                         + ", ".join(sorted(owners)),
                 field=path,
-                writers=[w.func_qualname for w in writers],
-            ))
+                writers=[w.func_qualname for w in writers],readers=[]))
 
     # TS02: L4 不可作为下游计算输入（出口层的展示读取除外，见 SCOPES）
     l4_fields = {w.field.path for w in REGISTRY.writes if w.tier == TIER_L4}
@@ -587,8 +584,7 @@ def validate_invariants() -> list[LineageViolation]:
             message=f"L4 派生字段 {r.field.path} 被 {r.func_qualname}"
                     f"（{r.func_module}）读取，L4 不可作为下游计算输入",
             field=r.field.path,
-            readers=[r.func_qualname],
-        ))
+            readers=[r.func_qualname],writers=[]))
 
     # TS03: 层级回写禁止（writer tier < reader tier）
     # 对每个被读字段，检查是否有更低层级 writer（回写）
@@ -607,8 +603,7 @@ def validate_invariants() -> list[LineageViolation]:
                 rule="no_reverse_write",
                 message=f"{r.field.path} 被 {r.func_qualname} 以 {r.tier} 读取，"
                         f"但 writer 以 {wt} 写入（层级回写）",
-                field=r.field.path,
-            ))
+                field=r.field.path,readers=[], writers=[]))
 
     # TS04: 跳层警告（L1→L4 缺少 L2）
     derives_records = [w for w in REGISTRY.writes if w.is_derived]
@@ -623,8 +618,7 @@ def validate_invariants() -> list[LineageViolation]:
                 rule="no_skip_tier",
                 message=f"{d.func_qualname} 直接从 L1 派生 L4 ({d.field.path})，"
                         f"缺少 L2 计算环节",
-                field=d.field.path,
-            ))
+                field=d.field.path,readers=[], writers=[]))
 
     # TS05: 字段后缀与声明 tier 不一致
     for w in REGISTRY.writes:
@@ -636,8 +630,7 @@ def validate_invariants() -> list[LineageViolation]:
                 message=f"{w.field.path} 后缀指示 {suffix_tier_value}，"
                         f"但 @writes/@derives 声明 {w.tier}",
                 field=w.field.path,
-                writers=[w.func_qualname],
-            ))
+                writers=[w.func_qualname],readers=[]))
     for r in REGISTRY.reads:
         suffix_tier_value = r.field.tier_from_suffix
         if suffix_tier_value and suffix_tier_value != r.tier:
@@ -647,7 +640,6 @@ def validate_invariants() -> list[LineageViolation]:
                 message=f"{r.field.path} 后缀指示 {suffix_tier_value}，"
                         f"但 @reads 声明 {r.tier}",
                 field=r.field.path,
-                readers=[r.func_qualname],
-            ))
+                readers=[r.func_qualname],writers=[]))
 
     return violations

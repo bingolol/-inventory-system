@@ -69,6 +69,7 @@ def test_backfill_only_marks_legacy_red_invoices(db):
         counterparty_name='历史客户', issue_date_l1=datetime(2026, 1, 10),
         is_red_invoice=True, related_original_invoice_id=999,
         change_type_l1='normal', review_status_l1='not_required',
+    certification_status_l3='n_a',
     )
     new_draft = Invoice(
         account_id=account_id, invoice_no=f'NEW-RED-{uuid.uuid4().hex[:6]}',
@@ -78,6 +79,7 @@ def test_backfill_only_marks_legacy_red_invoices(db):
         counterparty_name='新客户', issue_date_l1=datetime(2026, 2, 10),
         is_red_invoice=True, related_original_invoice_id=999,
         change_type_l1='return', review_status_l1='confirmed',
+    certification_status_l3='n_a',
     )
     db.add_all([old, new_draft])
     db.commit()

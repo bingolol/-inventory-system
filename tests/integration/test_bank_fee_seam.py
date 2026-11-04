@@ -21,7 +21,7 @@ def db():
 
 def _setup(db):
     """创建 account + ledger + ledger_accounts，返回 account_id"""
-    a = models.Account(name="测试账本", code=f"BF{uuid.uuid4().hex[:4]}", taxpayer_type_l3="small_scale")
+    a = models.Account(name="测试账本", code=f"BF{uuid.uuid4().hex[:4]}", taxpayer_type_l3="small_scale", type='company', urban_tax_rate_tier_l3='city')
     db.add(a)
     db.flush()
     from finance_integration import get_or_create_ledger_id

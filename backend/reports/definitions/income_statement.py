@@ -32,70 +32,70 @@ INCOME_STATEMENT = [
             Part(codes=[MAIN_BUSINESS_INCOME, OTHER_BUSINESS_INCOME], side="credit", sign=+1),
             Part(codes=[MAIN_BUSINESS_INCOME, OTHER_BUSINESS_INCOME], side="debit", sign=-1),
         ], bucket=Bucket.PNL_EXCLUDED),
-    ),
+    visible=True),
 
     Field("cost_of_goods_sold", "营业成本",
         source=LEDGER_PERIOD([MAIN_BUSINESS_COST], bucket=Bucket.PNL_EXCLUDED),
-    ),
+    visible=True),
 
     Field("selling_expenses", "销售费用",
         source=LEDGER_PERIOD([SELLING_EXPENSES], bucket=Bucket.PNL_EXCLUDED),
-    ),
+    visible=True),
 
     Field("administrative_expenses", "管理费用",
         source=LEDGER_PERIOD([ADMINISTRATIVE_EXPENSES], bucket=Bucket.PNL_EXCLUDED),
-    ),
+    visible=True),
 
     Field("financial_expenses", "财务费用",
         source=LEDGER_PERIOD([FINANCIAL_EXPENSES], bucket=Bucket.PNL_EXCLUDED),
-    ),
+    visible=True),
 
     # 6403 主科目余额为 0 时回退到子科目（与 _profit.py SURCHARGE_SUB_CODES 同源，11 个子科目）
     Field("tax_surcharges", "税金及附加",
         source=LEDGER_PERIOD([TAXES_AND_SURCHARGES_EXPENSE], bucket=Bucket.PNL_EXCLUDED),
         transform=SubaccountFallback(SURCHARGE_SUB_CODES),
-    ),
+    visible=True),
 
     # ── 附加税明细 ──
     Field("consumption_tax", "消费税",
         source=LEDGER_PERIOD([TAX_SURCHARGE_CONSUMPTION], bucket=Bucket.PNL_EXCLUDED),
-    ),
+    visible=True),
     Field("urban_construction_tax_l1", "城建税",
         source=LEDGER_PERIOD([TAX_SURCHARGE_CITY_CONSTRUCTION], bucket=Bucket.PNL_EXCLUDED),
-    ),
+    visible=True),
     Field("education_surcharge_l1", "教育费附加",
         source=LEDGER_PERIOD([TAX_SURCHARGE_EDUCATION], bucket=Bucket.PNL_EXCLUDED),
-    ),
+    visible=True),
     Field("local_education_surcharge_l1", "地方教育附加",
         source=LEDGER_PERIOD([TAX_SURCHARGE_LOCAL_EDUCATION], bucket=Bucket.PNL_EXCLUDED),
-    ),
+    visible=True),
     Field("depreciation_expense", "折旧费用",
         source=LEDGER_PERIOD([ACCUMULATED_DEPRECIATION], bucket=Bucket.PNL_EXCLUDED),
-    ),
+    visible=True),
 
     Field("non_operating_income", "营业外收入",
         source=LEDGER_COMPOSITE(parts=[
             Part(codes=[NON_OPERATING_INCOME, ASSET_DISPOSAL_GAINS], side="credit", sign=+1),
             Part(codes=[NON_OPERATING_INCOME, ASSET_DISPOSAL_GAINS], side="debit", sign=-1),
         ], bucket=Bucket.PNL_EXCLUDED),
-    ),
+    visible=True),
 
     Field("non_operating_expense", "营业外支出",
         source=LEDGER_COMPOSITE(parts=[
             Part(codes=[NON_OPERATING_EXPENSES, TAX_LATE_FEE_EXPENSE], side="debit", sign=+1),
             Part(codes=[NON_OPERATING_EXPENSES, TAX_LATE_FEE_EXPENSE], side="credit", sign=-1),
         ], bucket=Bucket.PNL_EXCLUDED),
-    ),
+    visible=True),
 
     # 会小企02表第29行“其中：税收滞纳金”，只作其中项，不加入利润总额。
     # 6711 是系统内部明细编码；报表生成器还会按来源分类决定是否待确认。
     Field("tax_late_fee", "税收滞纳金",
         source=LEDGER_PERIOD([TAX_LATE_FEE_EXPENSE], bucket=Bucket.PNL_EXCLUDED),
-    ),
+    visible=True),
 
     Field("income_tax_expense", "所得税费用",
         source=LEDGER_PERIOD([INCOME_TAX_EXPENSE], bucket=Bucket.PNL_EXCLUDED),
-    ),
+    visible=True),
 
     # ── 汇总字段：只引用子字段，禁止重新写科目公式 ──
     # 费用/成本用 sign=-1，收入用 sign=+1
@@ -104,7 +104,7 @@ INCOME_STATEMENT = [
             ("revenue", +1),
             ("cost_of_goods_sold", -1),
         ]),
-    ),
+    visible=True),
 
     Field("total_operating_expenses", "营业费用合计",
         source=SUM_FIELDS([
@@ -113,24 +113,24 @@ INCOME_STATEMENT = [
             ("financial_expenses", +1),
             ("tax_surcharges", +1),
         ]),
-    ),
+    visible=True),
 
     Field("operating_profit", "营业利润",
         source=SUM_FIELDS([
             ("gross_profit", +1),
             ("total_operating_expenses", -1),
         ]),
-    ),
+    visible=True),
 
     # 利润总额 = 统一税基口径
     Field("gross_profit_total", "利润总额",
         source=ESCAPE_HATCH(_resolve_cumulative_profit),
-    ),
+    visible=True),
 
     Field("net_profit", "净利润",
         source=SUM_FIELDS([
             ("gross_profit_total", +1),
             ("income_tax_expense", -1),
         ]),
-    ),
+    visible=True),
 ]

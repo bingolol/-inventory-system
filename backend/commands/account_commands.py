@@ -12,12 +12,12 @@ from services.taxpayer_history import record_initial_history
 from models import Account
 
 
-@dataclass
+@dataclass(kw_only=True)
 class CreateAccount(Command):
     name: str = ""
-    type: str = "company"
+    type: str
     code: str = ""
-    taxpayer_type: str = "small_scale"
+    taxpayer_type: str
     urban_tax_rate_tier: str = ""
 
 

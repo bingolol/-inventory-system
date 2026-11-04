@@ -379,13 +379,13 @@ class DeleteOpeningBalanceHandler(CommandHandler):
 # 3. CreateCashFlowTransaction — 创建现金流水
 # ═══════════════════════════════════════════════════════════
 
-@dataclass
+@dataclass(kw_only=True)
 class CreateCashFlowTransaction(Command):
     type: str = ""                          # inflow / outflow
     amount: Any = None                      # Decimal
     description: str = ""
     transaction_date: str = ""              # YYYY-MM-DD
-    counter_account_code: str = ACCOUNTS_PAYABLE      # 对方科目编码（分类按它派生，#216）
+    counter_account_code: str      # 对方科目编码（分类按它派生，#216）
     related_entity_type: Optional[str] = None
     related_entity_id: Optional[int] = None
 
@@ -585,8 +585,8 @@ class ReverseJournal(Command):
     - 默认 reversal_date=None（用原凭证日期，见设计决策 D-8；业务日期不得用当前日期兜底的一般原则见 BR-21）
     - force=True 时跳过幂等防御（用于重建场景）
     """
-    source_type: str = ""
-    source_id: int = 0
+    source_type: str
+    source_id: int
     reversal_date: Optional[str] = None    # YYYY-MM-DD，默认用原凭证日期
     force: bool = False
 

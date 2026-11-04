@@ -31,7 +31,7 @@ from models import Product
 # 1. CreateProduct — 创建商品（含初始库存）
 # ═══════════════════════════════════════════════════════════
 
-@dataclass
+@dataclass(kw_only=True)
 class CreateProduct(Command):
     name: str = ""
     sku: str = ""
@@ -40,7 +40,7 @@ class CreateProduct(Command):
     purchase_price: Optional[float] = None
     sale_price: Optional[float] = None
     min_stock: int = 0
-    track_inventory: bool = True
+    track_inventory: bool
     description: str = ""
     initial_stock: float = 0.0
     # BR-21：期初库存业务日期由调用方显式传入（YYYY-MM-DD）；initial_stock>0 时必填，
@@ -215,7 +215,7 @@ class DeleteProductHandler(CommandHandler):
 # 4. AdjustInventory — 库存盘点调整
 # ═══════════════════════════════════════════════════════════
 
-@dataclass
+@dataclass(kw_only=True)
 class AdjustInventory(Command):
     product_id: int = 0
     quantity: float = 0.0
@@ -228,7 +228,7 @@ class AdjustInventory(Command):
     # approved=True 为小企业简化路径，同一事务内完成“过渡 + 转销”。
     approved: bool = False
     disposition: Optional[str] = None  # 省略时盘亏按 management、盘盈按 gain
-    gain_account_code: str = ADMINISTRATIVE_EXPENSES
+    gain_account_code: str
 
 
 @register(AdjustInventory)
@@ -504,13 +504,13 @@ def _post_approval_voucher(db: Any, account_id: int, *, adj_id: int,
     return post_journal(db, account_id, move_type, source)
 
 
-@dataclass
+@dataclass(kw_only=True)
 class ApproveInventoryAdjustment(Command):
     product_id: int = 0
     adj_id: int = 0
     disposition: str = ""       # loss: management/compensation/abnormal；gain: gain
     approve_date: str = ""      # 必填，YYYY-MM-DD
-    gain_account_code: str = ADMINISTRATIVE_EXPENSES  # 仅盘盈生效：6601 或 6301
+    gain_account_code: str  # 仅盘盈生效：6601 或 6301
 
 
 @register(ApproveInventoryAdjustment)

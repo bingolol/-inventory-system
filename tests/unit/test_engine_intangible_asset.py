@@ -10,7 +10,7 @@ from engine_intangible_asset import IntangibleAssetEngine
 
 @pytest.fixture
 def account(db):
-    a = Account(id=1, name="测试", type="company", code="test")
+    a = Account(id=1, name="测试", type="company", code="test", taxpayer_type_l3='small_scale', urban_tax_rate_tier_l3='city')
     db.add(a)
     db.commit()
     return a

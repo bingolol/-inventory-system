@@ -251,5 +251,4 @@ class CreateBankEntryHandler(CommandHandler):
             entity_id=tx.id,
             summary=f"{entry_label}录入成功，金额 {cmd.amount}",
             ai_hint=f"{entry_label}已录入，银行存款余额已更新。",
-            changes=changes,
-        ).to_dict()
+            changes=changes,data={}, success=True).to_dict()

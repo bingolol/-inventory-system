@@ -20,7 +20,7 @@ from tests.factories import ensure_identity_baseline
 @pytest.fixture
 def account(db):
     a = Account(id=1, name="测试", type="company", code="test",
-                taxpayer_type_l3="general")
+                taxpayer_type_l3="general", urban_tax_rate_tier_l3='city')
     db.add(a)
     db.flush()
     ensure_identity_baseline(db, a)
@@ -95,7 +95,7 @@ class TestSaleCreateTriggersAccounting:
                 "unit_price": "20.00",
                 "tax_rate": "0.13",
             }],
-        ), db)
+        certification_status='n_a', payment_method='company'), db)
         db.flush()
         order = db.query(SaleOrder).filter(
             SaleOrder.id == invoice.related_order_id

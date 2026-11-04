@@ -47,6 +47,10 @@ class TestAS02价税分离:
             amount_with_tax_l1=Decimal("113.00"),
             counterparty_name="测试客户",
             issue_date_l1=datetime(2026, 6, 1),
+        certification_status_l3='n_a',
+        change_type_l1='normal',
+        is_red_invoice=False,
+        review_status_l1='not_required',
         )
         db.add(inv)
         db.commit()
@@ -69,6 +73,10 @@ class TestAS02价税分离:
             amount_with_tax_l1=Decimal("114.00"),  # 故意不平
             counterparty_name="测试客户",
             issue_date_l1=datetime(2026, 6, 1),
+        certification_status_l3='n_a',
+        change_type_l1='normal',
+        is_red_invoice=False,
+        review_status_l1='not_required',
         )
         db.add(inv)
         db.commit()
@@ -93,6 +101,10 @@ class TestAS02价税分离:
             amount_with_tax_l1=Decimal("115.00"),
             counterparty_name="测试客户",
             issue_date_l1=datetime(2026, 6, 1),
+        certification_status_l3='n_a',
+        change_type_l1='normal',
+        is_red_invoice=False,
+        review_status_l1='not_required',
         )
         db.add(inv)
         db.commit()
@@ -131,6 +143,10 @@ class TestAS06红字冲减:
             amount_with_tax_l1=Decimal("113.00"),  # 应为负
             counterparty_name="测试客户",
             issue_date_l1=datetime(2026, 6, 1),
+        certification_status_l3='n_a',
+        change_type_l1='normal',
+        is_red_invoice=False,
+        review_status_l1='not_required',
         )
         db.add(inv)
         db.commit()
@@ -154,6 +170,10 @@ class TestAS06红字冲减:
             amount_with_tax_l1=Decimal("-113.00"),
             counterparty_name="测试客户",
             issue_date_l1=datetime(2026, 6, 1),
+        certification_status_l3='n_a',
+        change_type_l1='normal',
+        is_red_invoice=False,
+        review_status_l1='not_required',
         )
         db.add(inv)
         db.commit()
@@ -177,6 +197,10 @@ class TestAS06红字冲减:
             amount_with_tax_l1=Decimal("113.00"),
             counterparty_name="测试客户",
             issue_date_l1=datetime(2026, 6, 1),
+        certification_status_l3='n_a',
+        change_type_l1='normal',
+        is_red_invoice=False,
+        review_status_l1='not_required',
         )
         db.add(inv)
         db.commit()

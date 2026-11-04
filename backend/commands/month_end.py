@@ -118,11 +118,11 @@ def collect_unclosed_project_costs(db: Any, account_id: int, period: str) -> Opt
     }
 
 
-@dataclass
+@dataclass(kw_only=True)
 class MonthEndClose(Command):
     period: str = ""                   # YYYY-MM
     force: bool = False                # 强制重跑 period_close(冲红旧凭证后重做)
-    require_confirm: bool = True       # #168：存在未结转项目时阻断在"需确认"步；确认后传 False 重跑
+    require_confirm: bool       # #168：存在未结转项目时阻断在"需确认"步；确认后传 False 重跑
 
 
 @register(MonthEndClose)

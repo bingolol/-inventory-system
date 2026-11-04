@@ -14,11 +14,10 @@ class PersonalAdvanceBase(BaseModel):
     advancer_name: str = Field(..., min_length=1, max_length=100, description="垫付人姓名")
     amount: Decimal = Field(..., gt=0, max_digits=12, decimal_places=2, description="垫付金额")
     advance_date: date = Field(..., description="垫付日期 YYYY-MM-DD")
-    debit_account_code: str = Field(default=ADMINISTRATIVE_EXPENSES, description="借方科目编码")
+    debit_account_code: str = Field(description="借方科目编码")
     business_nature: Optional[str] = Field(
         default=None,
-        description="6711 必填：tax_late_fee（税收滞纳金）；其他科目不要填",
-    )
+        description="6711 必填：tax_late_fee（税收滞纳金）；其他科目不要填")
     description: str = Field(default="", max_length=500)
     image_url: str = Field(default="", max_length=500)
 
@@ -56,11 +55,9 @@ class PersonalAdvanceBase(BaseModel):
 
 class PersonalAdvanceCreate(PersonalAdvanceBase):
     payment_id: Optional[int] = Field(
-        None, description="为既有个人垫付付款补建明细；提供时不重复过账",
-    )
+        None, description="为既有个人垫付付款补建明细；提供时不重复过账")
     purchase_order_id: Optional[int] = Field(
-        None, description="为既有个人垫付采购单补建明细；提供时不重复过账",
-    )
+        None, description="为既有个人垫付采购单补建明细；提供时不重复过账")
 
     @model_validator(mode="after")
     def _validate_single_source(self):

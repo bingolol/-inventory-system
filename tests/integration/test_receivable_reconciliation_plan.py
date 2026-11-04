@@ -78,6 +78,8 @@ def _add_sale(db, env, *, key, day, amount, customer_id=1,
         buyer_name=f"客户{customer_id}", issue_date_l1=_dt(day),
         certification_status_l3="n_a", related_order_id=sale_order.id,
         related_order_type="sale_order", is_red_invoice=False,
+    change_type_l1='normal',
+    review_status_l1='not_required',
     )
     db.add(invoice)
     db.flush()

@@ -18,7 +18,7 @@ def db():
     s = sessionmaker(bind=e)(); yield s; s.close()
 
 def _acc(db):
-    a = models.Account(name="T", code=f"BR{uuid.uuid4().hex[:4]}", taxpayer_type_l3="general")
+    a = models.Account(name="T", code=f"BR{uuid.uuid4().hex[:4]}", taxpayer_type_l3="general", type='company', urban_tax_rate_tier_l3='city')
     db.add(a); db.flush()
     from finance_integration import get_or_create_ledger_id
     get_or_create_ledger_id(db, a.id)
@@ -148,7 +148,7 @@ class TestBankAPI:
 
     def test_statement_import(self):
         s = self.TS()
-        acc = models.Account(name="X", code=f"A{uuid.uuid4().hex[:4]}", taxpayer_type_l3="general")
+        acc = models.Account(name="X", code=f"A{uuid.uuid4().hex[:4]}", taxpayer_type_l3="general", type='company', urban_tax_rate_tier_l3='city')
         s.add(acc); s.flush(); aid = acc.id
         from finance_integration import get_or_create_ledger_id; get_or_create_ledger_id(s, aid)
         ba = models.BankAccount(account_id=aid, bank_name="X", account_number="6222", balance_l4=0)
@@ -171,7 +171,7 @@ class TestBankAPI:
         AttributeError，仓里没有一条用例碰过这个 GET。
         """
         s = self.TS()
-        acc = models.Account(name="X", code=f"B{uuid.uuid4().hex[:4]}", taxpayer_type_l3="general")
+        acc = models.Account(name="X", code=f"B{uuid.uuid4().hex[:4]}", taxpayer_type_l3="general", type='company', urban_tax_rate_tier_l3='city')
         s.add(acc); s.flush(); aid = acc.id
         from finance_integration import get_or_create_ledger_id; get_or_create_ledger_id(s, aid)
         ba = models.BankAccount(account_id=aid, bank_name="X", account_number="6222", balance_l4=0)
@@ -214,7 +214,7 @@ class TestMonthEndGuard:
         # 月结应被拒绝
         from commands.month_end import MonthEndClose, MonthEndCloseHandler
         from errors import BusinessError
-        cmd = MonthEndClose(account_id=acc.id, period="2025-01")
+        cmd = MonthEndClose(account_id=acc.id, period="2025-01", require_confirm=True)
         with pytest.raises(BusinessError) as exc:
             MonthEndCloseHandler().handle(cmd, db)
         assert "银行对账未完成" in exc.value.message

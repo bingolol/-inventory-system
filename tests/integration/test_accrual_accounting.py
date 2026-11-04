@@ -70,7 +70,7 @@ def setup_db(monkeypatch):
 def auto_create_account_ledger(setup_db):
     """在每个测试前自动创建测试账本、会计科目表和科目（post_journal 依赖）"""
     db = TestingSessionLocal()
-    account = models.Account(id=1, name="测试账本", code="test_accrual", type="company", taxpayer_type_l3="small_scale")
+    account = models.Account(id=1, name="测试账本", code="test_accrual", type="company", taxpayer_type_l3="small_scale", urban_tax_rate_tier_l3='city')
     db.add(account)
     db.flush()
     ensure_identity_baseline(db, account)

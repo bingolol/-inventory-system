@@ -28,6 +28,9 @@ def _seed_legacy_purchase_orders(db, order_nos, business_date):
         db.add(models.PurchaseOrder(
             account_id=account_id, order_no=order_no,
             purchase_date_l1=business_date, total_price_l1="100.00",
+        order_type='retail',
+        payment_method='company',
+        payment_status='unpaid',
         ))
     db.commit()
 
@@ -65,9 +68,9 @@ class TestOrderNoPaddedDate:
         account_id = get_account_id()
         for order_no in ("XS2026—3-5-08:00-01", "XS2026—3-5-15:30-02"):
             db.add(models.SaleOrder(account_id=account_id, order_no=order_no,
-                                    sale_date_l1=datetime(2026, 3, 5), total_price_l1="100.00"))
+                                    sale_date_l1=datetime(2026, 3, 5), total_price_l1="100.00", order_type='retail', payment_status='unpaid'))
         db.add(models.PurchaseOrder(account_id=account_id, order_no="CG2026—3-5-08:00-01",
-                                    purchase_date_l1=datetime(2026, 3, 5), total_price_l1="100.00"))
+                                    purchase_date_l1=datetime(2026, 3, 5), total_price_l1="100.00", order_type='retail', payment_method='company', payment_status='unpaid'))
         db.commit()
 
         assert next_order_no(db, "SO", datetime(2026, 3, 5, 9, 0)) == "XS2026—03-05-09:00-03"

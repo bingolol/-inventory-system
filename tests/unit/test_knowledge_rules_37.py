@@ -290,6 +290,7 @@ def test_new_report_uses_v2_while_history_and_draft_stay_on_v1(db, catalog):
         body_plain='历史草稿只引用编制时生效的规则版本。',
         rule_ids=['ACC-BS-039'],
         status='draft', revision=1,
+    created_by='user',
     ))
     db.flush()
 

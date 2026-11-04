@@ -41,6 +41,7 @@ def _seed_vat(db, payable, period="2026-Q3"):
         input_tax_l1=Decimal("0"), vat_payable_l1=payable,
         carry_forward_l1=Decimal("0"),
         period_start=date(2026, 7, 1), period_end=date(2026, 9, 30),
+    verification_status='pending',
     ))
     db.commit()
 
@@ -67,6 +68,7 @@ def _create_purchase_order(db, amount, payment_method):
         total_price_l1=amount,
         payment_method=payment_method, payment_status="unpaid",
         status="completed", purchase_date_l1=datetime(2026, 10, 1),
+    order_type='retail',
     )
     db.add(order)
     db.flush()
@@ -361,6 +363,7 @@ class TestPrivateAdvanceSurchargePayment:
             vat_payable_l1=Decimal("100"), urban_construction_tax_l1=Decimal("7"),
             education_surcharge_l1=Decimal("3"), local_education_surcharge_l1=Decimal("2"),
             total_l1=Decimal("12"), status="posted",
+        verification_status='pending',
         ))
         db.commit()
 
@@ -494,6 +497,7 @@ class TestOldPaymentBackfill:
             source_id=0, amount_l1=Decimal("1"), payment_method="private_advance",
             payment_date_l1=datetime(2026, 10, 15), tax_type="vat", tax_period="2026-Q3",
             bank_account_id=None, description="旧账私账缴税",
+        withholding_tax_amount_l1=0,
         )
         db.add(payment)
         db.flush()
@@ -576,6 +580,7 @@ class TestLegacyPrivateAdvancePaymentReversal:
             source_id=0, amount_l1=Decimal("1"), payment_method="private_advance",
             payment_date_l1=datetime(2026, 10, 15), tax_type="vat", tax_period="2026-Q3",
             bank_account_id=None, description="旧版私账缴税",
+        withholding_tax_amount_l1=0,
         )
         db.add(payment)
         db.flush()
@@ -928,6 +933,7 @@ class TestVATPaymentWithoutDeclaredAmount:
             input_tax_l1=Decimal("0"), vat_payable_l1=Decimal("71.29"),
             carry_forward_l1=Decimal("0"),
             period_start=date(2026, 7, 1), period_end=date(2026, 9, 30),
+        verification_status='pending',
         ))
         db.commit()
 
@@ -959,6 +965,7 @@ class TestVATPaymentWithDeclaredAmount:
             input_tax_l1=Decimal("0"), vat_payable_l1=Decimal("71.29"),
             carry_forward_l1=Decimal("0"),
             period_start=date(2026, 1, 1), period_end=date(2026, 3, 31),
+        verification_status='pending',
         ))
         db.commit()
 

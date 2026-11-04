@@ -169,8 +169,7 @@ def _transfer_result(batch, project, *, operation: OperationType = OperationType
             "main_business_cost": {"amount": f"+{amount}" if operation is OperationType.CREATE
                                    else f"-{amount}"},
             "voucher_ref": batch.voucher_ref,
-        },
-    ).to_dict()
+        },success=True).to_dict()
 
 
 # ═══════════════════════════════════════════════════════════

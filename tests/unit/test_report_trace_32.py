@@ -726,6 +726,7 @@ def test_historical_report_shows_three_columns_and_keeps_92_87_out_of_profit(db,
         difference_items=[{'line_code': 'BS-51', 'amount': '92.87',
                            'reason': '旧表留存收益与账本利润差 92.87，保留历史衔接'}],
         status='active', revision=1, note='保留历史衔接差异', operator='user',
+    evidence_refs=[],
     )
     db.add(baseline)
     db.flush()

@@ -172,8 +172,8 @@ def update_purchase(purchase_id: int, data: schemas.PurchaseOrderUpdate, account
         entity_id=order.id,
         summary=f"采购单 {order.order_no} 更新成功",
         ai_hint="采购单已更新。",
-        data=_build_purchase_out(order, invoiced=linkage_has_invoice(db, account_id, EntityType.PURCHASE_ORDER.value, order.id)).model_dump()
-    )
+        data=_build_purchase_out(order, invoiced=linkage_has_invoice(db, account_id, EntityType.PURCHASE_ORDER.value, order.id)).model_dump(),
+    changes={}, success=True)
     return result.to_dict()
 
 
@@ -211,7 +211,7 @@ def cancel_purchase(
         summary=f"采购单 {order.order_no} 已取消（冲红凭证+回退库存）",
         ai_hint="采购单已取消，关联凭证和库存已冲红/回退，记录保留以备审计。",
         data=_build_purchase_out(order, invoiced=linkage_has_invoice(db, account_id, EntityType.PURCHASE_ORDER.value, order.id)).model_dump(),
-    )
+    changes={}, success=True)
     return result.to_dict()
 
 
@@ -246,7 +246,7 @@ def confirm_suspended_purchase(
         summary=f"采购单 {order.order_no} 挂起到期确认完成",
         ai_hint="挂起单据已按原业务日期入账；入库与采购凭证已补记。",
         data=_build_purchase_out(order, invoiced=linkage_has_invoice(db, account_id, EntityType.PURCHASE_ORDER.value, order.id)).model_dump(),
-    )
+    changes={}, success=True)
     return result.to_dict()
 
 
@@ -289,7 +289,7 @@ def return_purchase(
         summary=f"采购单 {order.order_no} 部分退货 {len(items)} 项",
         ai_hint="采购退货已记账，原单状态保留。库存退回 + 应付冲减 + 进项税额转出已生成。",
         data=_build_purchase_out(order, invoiced=linkage_has_invoice(db, account_id, EntityType.PURCHASE_ORDER.value, order.id)).model_dump(),
-    )
+    changes={}, success=True)
     return result.to_dict()
 
 
@@ -307,6 +307,6 @@ def delete_purchase(purchase_id: int, account_id: int = Depends(get_account_id),
         entity_id=purchase_id,
         summary=f"采购单 {order.order_no} 删除成功",
         ai_hint="采购单已删除。",
-        data={"purchase_id": purchase_id, "order_no": order.order_no}
-    )
+        data={"purchase_id": purchase_id, "order_no": order.order_no},
+    changes={}, success=True)
     return result.to_dict()

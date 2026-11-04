@@ -17,11 +17,11 @@ def test_asset_amount_change_requires_explicit_tax_before_mutation(db, rate):
     invoice = Invoice(account_id=1, invoice_no='虚构票据', direction='in', invoice_type='ordinary', counterparty_name='虚构供应商',
                       related_order_type='fixed_asset', related_order_id=asset.id,
                       tax_rate_l1=Decimal(rate), tax_amount_l1=13, amount_with_tax_l1=113,
-                      amount_without_tax_l1=100, issue_date_l1=datetime(2026, 1, 1))
+                      amount_without_tax_l1=100, issue_date_l1=datetime(2026, 1, 1), certification_status_l3='n_a', change_type_l1='normal', is_red_invoice=False, review_status_l1='not_required')
     db.add(invoice)
     db.flush()
     with pytest.raises(BusinessError) as error:
-        dispatch(UpdateAssetWithInvoice(account_id=1, asset_id=asset.id, original_value=226), db)
+        dispatch(UpdateAssetWithInvoice(account_id=1, asset_id=asset.id, original_value=226, operator="test"), db)
     assert error.value.data['field'] == 'tax_amount'
     assert asset.original_value_l1 == 113
     assert invoice.amount_with_tax_l1 == 113

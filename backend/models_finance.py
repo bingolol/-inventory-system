@@ -380,7 +380,7 @@ class VATDeclaration(Base):
     declared_at         = Column(DateTime, nullable=True,
                                  comment="实际申报日期；缺证时为 NULL，录入时间由 created_at/snapshot_at 承担")
     source_evidence     = Column(Text, default="", comment="申报查询页/回执等来源证据")
-    verification_status = Column(String(20), nullable=False, default="pending",
+    verification_status = Column(String(20), nullable=False,
                                  comment="证据核实状态：verified=已核实 / pending=待核（按 declared_vat_l1 有无判定）")
     snapshot_at         = Column(DateTime, default=datetime.now)
     created_at          = Column(DateTime, default=datetime.now)
@@ -411,7 +411,7 @@ class SurchargeDeclaration(Base):
     declared_at               = Column(DateTime, nullable=True,
                                         comment="实际申报日期；缺证时为 NULL 并标待核，录入时间由 created_at 承担")
     source_evidence           = Column(Text, default="", comment="申报查询页/回执等来源证据")
-    verification_status       = Column(String(20), nullable=False, default="pending",
+    verification_status       = Column(String(20), nullable=False,
                                         comment="证据核实状态：verified=已核实 / pending=待核")
     notes                     = Column(Text, default="")
     status                    = Column(String(20), default="posted")

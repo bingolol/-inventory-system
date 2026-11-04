@@ -43,7 +43,7 @@ class FieldReconciliation:
 class ReconciliationResult:
     """整张报表的对账结果"""
     report_type: str
-    fields: List[FieldReconciliation] = dc_field(default_factory=list)
+    fields: List[FieldReconciliation]
 
     @property
     def total_count(self) -> int:
@@ -305,7 +305,7 @@ class ReportReconciliation:
         Returns:
             ReconciliationResult
         """
-        result = ReconciliationResult(report_type=self.report_type)
+        result = ReconciliationResult(report_type=self.report_type, fields=[])
 
         for f in fields:
             # label=None 的字段是内部辅助字段（如 _vat_net），跳过对账

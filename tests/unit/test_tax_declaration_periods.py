@@ -29,6 +29,7 @@ def _declaration(db, account_id, period, taxpayer_type, start, end,
         total_revenue_l1=revenue, output_tax_l1=Decimal("1.00"),
         input_tax_l1=Decimal("0.00"), vat_payable_l1=Decimal("1.00"),
         carry_forward_l1=Decimal("0.00"), period_start=start, period_end=end,
+        verification_status="pending",
         snapshot_at=datetime(2026, 7, 1, 9, 0),
     )
     db.add(row)
@@ -102,7 +103,7 @@ class TestResolveVatPeriod:
 
     def test_identity_without_record_is_readable(self, db):
         account = models.Account(name="无身份账本", code="no-identity",
-                                 type="company", taxpayer_type_l3="small_scale")
+                                 type="company", taxpayer_type_l3="small_scale", urban_tax_rate_tier_l3='city')
         db.add(account)
         db.flush()
 
@@ -141,7 +142,7 @@ class TestLegacyDeclaration:
 
     def test_unknown_identity_cannot_be_judged(self, db):
         account = models.Account(name="无身份账本", code="no-identity",
-                                 type="company", taxpayer_type_l3="small_scale")
+                                 type="company", taxpayer_type_l3="small_scale", urban_tax_rate_tier_l3='city')
         db.add(account)
         db.flush()
         row = _declaration(db, account.id, "2026-Q2", "small_scale",

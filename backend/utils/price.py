@@ -44,6 +44,21 @@ def _d(v):
     return Decimal(str(v))
 
 
+def zero_if_absent(value) -> Decimal:
+    """A 类字段语义（NULL 在会计上就是 0）的显式登记函数。
+
+    只用于已在字段状态矩阵登记 A 类语义的真相源字段（如
+    Payment.withholding_tax_amount_l1：非工资付款没有代扣，缺值即 0）。
+    缺值折 0 必须经此函数并写字段级说明，不得直接写 `or 0` / `.get(key, 0)`
+    ——0 是金额值不是空值，缺值顶 0 必须可 grep、可审计（§2.9）。
+    """
+    if value is None:
+        return Decimal("0")
+    if isinstance(value, Decimal):
+        return value
+    return Decimal(str(value))
+
+
 def quantize(x):
     """统一精确保存：ROUND_HALF_UP"""
     return _d(x).quantize(Q2, rounding=ROUND_HALF_UP)

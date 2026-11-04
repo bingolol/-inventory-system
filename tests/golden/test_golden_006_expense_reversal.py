@@ -137,7 +137,7 @@ class TestGolden006:
             opening_bank=BANK_OPEN,
             opening_paid_in_capital=BANK_OPEN,
             income_tax_rate=Decimal("0.05"),  # 小微企业实际税负（独立从税务局核定单确认）
-            expenses=[Expense(EXPENSE_MGMT, paid=True)],
+            expenses=[Expense(EXPENSE_MGMT, paid=True, functional_category='管理费用', payment_method='company', payment_status='unpaid')],
         ))
         assert expected.interlock_ok, expected.interlock_messages
 

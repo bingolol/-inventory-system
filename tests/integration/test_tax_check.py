@@ -73,6 +73,7 @@ def test_other_account_without_ledger_is_missing_and_assistant_cannot_override_a
         effective_period="2020-01", effective_date=date(2020, 1, 1),
         basis="测试基线", confirmation_status="confirmed",
         confirmed_at=datetime(2026, 1, 1),
+    is_initial=False,
     ))
     db.commit()
     args = {'period': '2026-09', 'income_tax': '0'}
@@ -152,6 +153,10 @@ def _out_invoice(db, invoice_no, issue_date, revenue, rate):
         amount_with_tax_l1=revenue + tax,
         issue_date_l1=datetime.combine(issue_date, datetime.min.time()),
         counterparty_name="虚构客户", seller_name="测试账本", buyer_name="虚构客户",
+    certification_status_l3='n_a',
+    change_type_l1='normal',
+    is_red_invoice=False,
+    review_status_l1='not_required',
     ))
     db.commit()
 
@@ -264,6 +269,9 @@ def _in_invoice(db, invoice_no, issue_date, amount, rate):
         issue_date_l1=datetime.combine(issue_date, datetime.min.time()),
         certification_status_l3="certified",
         counterparty_name="虚构供应商", seller_name="虚构供应商", buyer_name="测试账本",
+    change_type_l1='normal',
+    is_red_invoice=False,
+    review_status_l1='not_required',
     ))
     db.commit()
 

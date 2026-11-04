@@ -138,7 +138,7 @@ class TestMissingPriorPeriod:
         assert ledger_result['missing_periods'] == []
 
         db.add(models.Account(id=2, name='无账簿公司', code='no-ledger',
-                              type='company', taxpayer_type_l3='small_scale'))
+                              type='company', taxpayer_type_l3='small_scale', urban_tax_rate_tier_l3='city'))
         db.flush()
         no_source = build_precheck(db, 2, anchor=ANCHOR)
         assert no_source['prior_source'] is None
@@ -441,6 +441,7 @@ class TestIncomeTaxBridge:
             source_id=declaration.id, amount_l1=Decimal('6.39'),
             payment_method='company', payment_date_l1=datetime(2026, 9, 20),
             tax_type='income_tax', tax_period='2026-Q3',
+        withholding_tax_amount_l1=0,
         )
         db.add(payment)
         db.flush()

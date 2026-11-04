@@ -836,6 +836,7 @@ class TestLinkedDocumentIsolation:
             amount_l1=Decimal("101.00"), payment_method="company",
             payment_date_l1=datetime(2026, 5, 20),
             description="虚构历史未结付款",
+        withholding_tax_amount_l1=0,
         )
         db.add(historical)
         db.flush()

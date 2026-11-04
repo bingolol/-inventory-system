@@ -23,7 +23,7 @@ class Command(ABC):
     """
 
     account_id: int
-    operator: str = "user"
+    operator: str
 
 
 class CommandHandler(ABC):
