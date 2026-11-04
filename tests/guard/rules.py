@@ -1283,8 +1283,16 @@ def _g40_bare_branch_calls(cond: ast.AST) -> list[ast.Call]:
     return calls
 
 
-def _detect_g40(rel: str, tree: ast.Module):
-    """兜底分支禁令（#173/#177/#217/#234）：缺值不得用另一真相源字段、推算值或硬编码业务值顶替。"""
+def _detect_g40(rel: str, tree: ast.Module, *, sanctions: frozenset | None = None):
+    """兜底分支禁令（#173/#177/#217/#234）：缺值不得用另一真相源字段、推算值或硬编码业务值顶替。
+
+    sanctions 是 (文件, 键) 判据豁免表（§2.9「业务默认值特许位」），默认取
+    _G40_DEFAULT_SANCTIONS；传空集即「无豁免视角」——冻结清单
+    （rules_data_trust.G-48）用它盯住豁免位上的欠账：豁免位对 G-40 不红，
+    但欠账仍在册、仍可计数（§2.9：豁免表是欠账登记，不是真特许）。
+    """
+    if sanctions is None:
+        sanctions = _G40_DEFAULT_SANCTIONS
     if rel == "backend/utils/price.py":
         return  # 口径11 行税额兜底的唯一实现本体（特许位置）
     business_keys = _g40_business_keys()
@@ -1316,7 +1324,7 @@ def _detect_g40(rel: str, tree: ast.Module):
             guessed = _g40_business_default(default, local_names)
             if (guessed is not None
                     and (key in business_keys or key.endswith(_G40_ACCOUNT_KEY_SUFFIX))
-                    and (rel, key) not in _G40_DEFAULT_SANCTIONS
+                    and (rel, key) not in sanctions
                     and _g40_in_write_path(rel)):
                 yield Violation(
                     "G-40", rel, node.lineno,
@@ -1373,7 +1381,7 @@ def _detect_g40(rel: str, tree: ast.Module):
                 fallback_is_truth_source = (isinstance(right, ast.Attribute)
                                             and _G40_TRUTH_SUFFIX.search(right.attr or ""))
                 if (bool_root is not None and not fallback_is_truth_source
-                        and (rel, bool_root) not in _G40_DEFAULT_SANCTIONS
+                        and (rel, bool_root) not in sanctions
                         and _g40_in_write_path(rel)):
                     yield Violation(
                         "G-40", rel, node.lineno,
@@ -1404,7 +1412,7 @@ def _detect_g40(rel: str, tree: ast.Module):
                         and isinstance(kw.value, ast.Constant)
                         and isinstance(kw.value.value, str)
                         and kw.value.value in vocab
-                        and (rel, kw.arg) not in _G40_DEFAULT_SANCTIONS):
+                        and (rel, kw.arg) not in sanctions):
                     yield Violation(
                         "G-40", rel, node.lineno,
                         f"给真相源字段 {kw.arg} 直接传硬编码业务值 "
@@ -1421,7 +1429,7 @@ def _detect_g40(rel: str, tree: ast.Module):
                         and isinstance(default, ast.Constant)
                         and isinstance(default.value, str)
                         and default.value in vocab
-                        and (rel, arg.arg) not in _G40_DEFAULT_SANCTIONS):
+                        and (rel, arg.arg) not in sanctions):
                     yield Violation(
                         "G-40", rel, node.lineno,
                         f"真相源字段 {arg.arg} 的默认值是硬编码业务值 "
@@ -1440,7 +1448,7 @@ def _detect_g40(rel: str, tree: ast.Module):
                 # 布尔真相源缺值走 falsy 分支：`if item.get('track_inventory')`
                 # 键缺失与显式 False 不可区分，会静默放行「不追踪/不抵扣」的老形态
                 if (isinstance(key, str) and key in bool_truth_roots
-                        and (rel, key) not in _G40_DEFAULT_SANCTIONS):
+                        and (rel, key) not in sanctions):
                     yield Violation(
                         "G-40", rel, node.lineno,
                         f"布尔真相源字段 {key} 用 .get() 取值后直接当分支条件，缺值与 False "
