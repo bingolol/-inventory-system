@@ -183,6 +183,7 @@ class ErrorCode(str, Enum):
     # 个人垫付归集线（借 4001/贷 2241 的垫付单被归集行引用，#167）
     PROJECT_ADVANCE_NOT_COLLECTABLE = "PROJECT_ADVANCE_NOT_COLLECTABLE"
     PROJECT_ADVANCE_AMOUNT_MISMATCH = "PROJECT_ADVANCE_AMOUNT_MISMATCH"
+    PROJECT_ADVANCE_COLLECTED_CANNOT_REVERSE = "PROJECT_ADVANCE_COLLECTED_CANNOT_REVERSE"
     # 项目主数据（#183）
     PROJECT_NAME_DUPLICATE = "PROJECT_NAME_DUPLICATE"
     # 项目完工结转 (9.6xxx，#166)
@@ -640,6 +641,14 @@ ERROR_REGISTRY: dict[ErrorCode, tuple[int, ActionType, str, str]] = {
         "一张垫付单按其原额一次归集到项目",
         "STOP_RETRYING. 垫付归集金额取自该垫付单凭证，不得改写或按比例拆；"
         "同一笔垫付款要分给多个项目请先按项目分别录垫付单，不要改金额凑数。"
+    ),
+    ErrorCode.PROJECT_ADVANCE_COLLECTED_CANNOT_REVERSE: (
+        409, ActionType.USER_INPUT,
+        "垫付单 {advance_no} 已被项目「{project_name}」的归集行 #{entry_id} 引用"
+        "（归集行沿用它的凭证），不能直接冲红",
+        "STOP_RETRYING. 冲红这张垫付单会把生产成本 4001 冲走，而归集行仍计未结转，"
+        "项目台账与总账当场脱节；请先与用户确认这条归集怎么处理"
+        "（已结转的先红冲结转批次），再回来冲红垫付单。"
     ),
     ErrorCode.PROJECT_TRANSFER_NOT_FOUND: (
         404, ActionType.NONE,

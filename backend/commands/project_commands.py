@@ -114,6 +114,19 @@ def _normalize_idempotency_key(raw: Any) -> str | None:
     return key or None
 
 
+def find_advance_collections(db: Any, account_id: int, advance_id: int) -> list:
+    """引用这张个人垫付单的归集行（垫付单冲红前的共用查询，#167）。
+
+    归集行沿用垫付单 借 4001/贷 2241 的凭证：垫付单被冲红会把 4001 冲走，
+    归集行却仍计未结转，台账与总账当场脱节，所以那条线必须先问这里。
+    """
+    return db.query(models.ProjectCostEntry).filter(
+        models.ProjectCostEntry.account_id == account_id,
+        models.ProjectCostEntry.source_type == EntityType.PERSONAL_ADVANCE.value,
+        models.ProjectCostEntry.source_id == advance_id,
+    ).order_by(models.ProjectCostEntry.id).all()
+
+
 def _find_idempotent_entry(db: Any, account_id: int, idempotency_key: str | None):
     """按 (账本, 幂等键) 查已存在的归集行；命中返回首次记录，未命中返回 None。"""
     if not idempotency_key:

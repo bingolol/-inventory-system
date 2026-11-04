@@ -13,7 +13,7 @@ from decimal import Decimal
 import models
 from account_codes import OTHER_PAYABLES, PRODUCTION_COST
 from enums import ProjectCostEntryType
-from models import ProjectCostEntry, ProjectCostTransfer
+from models import PersonalAdvance, ProjectCostEntry
 from models_finance import AccountMove, AccountMoveLine, Ledger, LedgerAccount
 from operation_result import EntityType
 from utils import _d
@@ -439,3 +439,35 @@ class TestPersonalAdvanceCollection:
         error = _error(response)
         assert error['code'] == 'PROJECT_COST_CHANNEL_INVALID', error
         assert 'payable' in error['message'] and '未提供' in error['message'], error
+
+    def test_collected_advance_cannot_be_reversed(self, db, client):
+        """归集行沿用垫付凭证后，直接冲红垫付单会把 4001 冲走而台账仍计未结转 → 必须先拒绝。"""
+        project_name = f'垫付冲红护栏-{uuid.uuid4().hex[:6]}'
+        project = _project(client, project_name)
+        advance = _advance(client, '1200.00', '2026-06-11')
+        created = client.post('/api/projects/cost-entries', json={
+            'project_id': project, 'entry_type': ProjectCostEntryType.OUTSOURCE_SERVICES,
+            'personal_advance_id': advance['id'], 'entry_date': '2026-06-11'}, headers=HEADERS)
+        assert created.status_code == 200, created.text
+
+        db.expire_all()
+        vouchers_before = db.query(AccountMove).count()
+        cost_before = _account_balance(db, 1, PRODUCTION_COST)
+
+        reversal = client.post(f"/api/personal-advances/{advance['id']}/reverse",
+                               headers=HEADERS)
+        assert reversal.status_code == 409, reversal.text
+        error = _error(reversal)
+        assert error['code'] == 'PROJECT_ADVANCE_COLLECTED_CANNOT_REVERSE', error
+        assert advance['advance_no'] in error['message'], error
+        assert project_name in error['message'], error
+
+        db.expire_all()
+        assert db.query(PersonalAdvance).filter_by(id=advance['id']).one().is_reversed is False
+        assert db.query(AccountMove).count() == vouchers_before, '被拒绝的冲红不得产生红冲凭证'
+        assert _account_balance(db, 1, PRODUCTION_COST) == cost_before
+
+        # 未被引用的垫付单仍可正常冲红（护栏只拦归集过的）
+        other = _advance(client, '60.00', '2026-06-12')
+        untouched = client.post(f"/api/personal-advances/{other['id']}/reverse", headers=HEADERS)
+        assert untouched.status_code == 200, untouched.text
