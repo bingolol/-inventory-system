@@ -417,7 +417,8 @@ class OperationLog(Base):
     entity_id = Column(Integer, nullable=False, comment="实体ID")
     detail = Column(Text, default="", comment="操作详情")
     business_source = Column(JSON, nullable=True, comment="具体业务来源标识；旧日志未知时为空")
-    operator = Column(String(20), nullable=False, default="user", comment="操作者: user / ai")
+    # 操作人由调用方声明；不给列默认，缺值撞 NOT NULL 报错，而不是补一个看起来真实的身份（#243）
+    operator = Column(String(20), nullable=False, comment="操作者；由调用方带入")
     created_at = Column(DateTime, default=datetime.now)
 
 

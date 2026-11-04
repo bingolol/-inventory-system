@@ -145,7 +145,8 @@ class ReportBaselineDecision(Base):
     revision = Column(Integer, nullable=False, default=1)
     supersedes_id = Column(Integer, ForeignKey('report_baseline_decisions.id'), nullable=True)
     note = Column(Text, nullable=False, default='')
-    operator = Column(String(50), nullable=False, default='user')
+    # 操作人由调用方声明；不给列默认，缺值撞 NOT NULL 报错，不补一个看起来真实的身份（#243）
+    operator = Column(String(50), nullable=False, comment='操作者；由调用方带入')
     created_at = Column(DateTime, nullable=False, default=datetime.now)
 
 

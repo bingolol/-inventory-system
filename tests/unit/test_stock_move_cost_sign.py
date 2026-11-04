@@ -164,7 +164,7 @@ def test_盘亏冲红后不应残留账面净额(mixed_ledger):
     db, _pid, _eng = mixed_ledger
     db.add(models.OperationLog(
         account_id=ACCOUNT_ID, operation="adjust", entity_type="inventory",
-        entity_id=_pid, detail="测试库存调整 888",
+        entity_id=_pid, detail="测试库存调整 888", operator="test",
         business_source={"status": "posted", "id": 888, "date": "2026-06-09"}))
     db.flush()
 

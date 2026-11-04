@@ -26,6 +26,7 @@ class BusinessFactRecord(Base):
                          comment='录入方式（非来源引用）: user_statement/screenshot/system_query/file_recognition')
     source_detail = Column(Text, nullable=False, comment='来源依据：原件页、截图或查询时间等')
     confirmed = Column(Boolean, nullable=False, default=True, comment='人工记录是否已核对确认')
-    operator = Column(String(50), nullable=False, default='user')
+    # 操作人由录入调用方声明；不给列默认，缺值撞 NOT NULL 报错，不补一个看起来真实的身份（#243）
+    operator = Column(String(50), nullable=False, comment='操作者；由调用方带入')
     created_at = Column(DateTime, nullable=False, default=datetime.now)
     updated_at = Column(DateTime, nullable=False, default=datetime.now, onupdate=datetime.now)
