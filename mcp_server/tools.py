@@ -1802,6 +1802,8 @@ def declare_income_tax(arguments: dict) -> dict:
         est = generate_income_tax_prepayment(db, aid, year, q)
         # 这里的键是所得税预缴申报结果字段（generate_income_tax_prepayment 的返回形状），
         # 其中 tax_payable 是本期应纳税额，与资产负债表行字段键、缴款实体取值分属三个命名空间。
+        # 这些键有按名消费方（如 declare 命令读 system["actual_tax_payable"]），属响应形状，
+        # 既不是 OperationResult.changes 那种展示型描述，也不该改引实体枚举或报表行键。
         return {
             "operating_revenue": float(est["operating_revenue"]),
             "operating_cost": float(est["operating_cost"]),
