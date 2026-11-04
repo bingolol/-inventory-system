@@ -56,13 +56,28 @@ class ProjectIssueCreate(BaseModel):
 
 
 class ProjectCostEntryCreate(BaseModel):
-    """外包/人工归集行：付款即挂行，不经过存货。"""
+    """外包/人工归集行：付款即挂行，不经过存货。
+
+    两种付款形态（贷方科目只有一个真相源，调用方不能同时指定）：
+    - channel：本命令自己过账 借 4001 / 贷通道科目；amount 必填。
+    - personal_advance_id：引用已存在的个人垫付单（那条线已过 借 4001/贷 2241），
+      归集行只挂引用不再次过账；amount 可省略，省略时取该垫付单的垫付金额。
+    """
 
     project_id: int = Field(..., gt=0, description="项目 ID")
     entry_type: str = Field(..., description="归集行类型：outsource_services 或 labor")
-    amount: Decimal = Field(..., gt=0, max_digits=12, decimal_places=2, description="归集金额（L1 外部值）")
+    amount: Optional[Decimal] = Field(
+        None, gt=0, max_digits=12, decimal_places=2,
+        description="归集金额（L1 外部值）；引用垫付单时可省略，金额取该垫付单",
+    )
     entry_date: date = Field(..., description="业务日期 YYYY-MM-DD")
-    channel: str = Field(..., description="贷方付款通道：payable/cash/bank/payroll")
+    channel: Optional[str] = Field(
+        None, description="贷方付款通道：payable/cash/bank/payroll；引用垫付单时不填",
+    )
+    personal_advance_id: Optional[int] = Field(
+        None, gt=0,
+        description="引用已存在的个人垫付单（借方须为 4001 生产成本）；归集行沿用其凭证，不重复过账",
+    )
     withholding_tax_amount: Decimal = Field(
         default=Decimal("0"), ge=0, max_digits=12, decimal_places=2,
         description="代扣个人所得税（用户按主管税务机关口径给出，系统不判定起征点）",
@@ -98,12 +113,39 @@ class ProjectCostEntryCreate(BaseModel):
                 data={"details": "归集行类型只能是："
                       + legal_values_text(PROJECT_COST_ENTRY_TYPE_VALUES)},
             )
-        if self.channel not in PROJECT_COST_CHANNEL_VALUES:
-            raise BusinessError(
-                code=ErrorCode.PROJECT_COST_CHANNEL_INVALID,
-                data={"credit_account_code": self.channel,
-                      "valid_values_text": legal_values_text(PROJECT_COST_CHANNEL_VALUES)},
-            )
+        if self.personal_advance_id is not None:
+            # 垫付线：贷方科目与金额都由那张垫付单决定，这里不再接受第二套说法
+            if self.channel is not None:
+                raise BusinessError(
+                    code=ErrorCode.VALIDATION_ERROR,
+                    data={"details": "引用个人垫付单时不能同时指定贷方付款通道："
+                                     "垫付单已过 借 4001 生产成本/贷 2241 其他应付款，归集行只沿用它的凭证"},
+                )
+            if self.withholding_tax_amount > 0:
+                raise BusinessError(
+                    code=ErrorCode.PROJECT_LABOR_WITHHOLDING_INVALID,
+                    data={"withholding_tax_amount": self.withholding_tax_amount,
+                          "amount": self.amount if self.amount is not None else "垫付单金额"},
+                )
+            if self.source_type is not None or self.source_id is not None:
+                raise BusinessError(
+                    code=ErrorCode.VALIDATION_ERROR,
+                    data={"details": "引用个人垫付单时不要再传 source_type/source_id："
+                                     "来源由 personal_advance_id 决定"},
+                )
+        else:
+            if self.amount is None:
+                raise BusinessError(
+                    code=ErrorCode.VALIDATION_ERROR,
+                    data={"details": "归集金额必填；只有引用个人垫付单（personal_advance_id）时才可省略，"
+                                     "由系统取该垫付单的垫付金额"},
+                )
+            if self.channel not in PROJECT_COST_CHANNEL_VALUES:
+                raise BusinessError(
+                    code=ErrorCode.PROJECT_COST_CHANNEL_INVALID,
+                    data={"credit_account_code": self.channel or "未提供",
+                          "valid_values_text": legal_values_text(PROJECT_COST_CHANNEL_VALUES)},
+                )
         if self.labor_engagement is not None and self.labor_engagement not in LABOR_ENGAGEMENT_VALUES:
             raise BusinessError(
                 code=ErrorCode.PROJECT_LABOR_ENGAGEMENT_INVALID,

@@ -180,6 +180,9 @@ class ErrorCode(str, Enum):
     PROJECT_LABOR_ENGAGEMENT_INVALID = "PROJECT_LABOR_ENGAGEMENT_INVALID"
     PROJECT_LABOR_WITHHOLDING_INVALID = "PROJECT_LABOR_WITHHOLDING_INVALID"
     PROJECT_ISSUE_PRODUCT_INVALID = "PROJECT_ISSUE_PRODUCT_INVALID"
+    # 个人垫付归集线（借 4001/贷 2241 的垫付单被归集行引用，#167）
+    PROJECT_ADVANCE_NOT_COLLECTABLE = "PROJECT_ADVANCE_NOT_COLLECTABLE"
+    PROJECT_ADVANCE_AMOUNT_MISMATCH = "PROJECT_ADVANCE_AMOUNT_MISMATCH"
     # 项目主数据（#183）
     PROJECT_NAME_DUPLICATE = "PROJECT_NAME_DUPLICATE"
     # 项目完工结转 (9.6xxx，#166)
@@ -623,6 +626,20 @@ ERROR_REGISTRY: dict[ErrorCode, tuple[int, ActionType, str, str]] = {
         422, ActionType.USER_INPUT,
         "项目领用的商品“{product_name}”不参与库存核算（{reason_label}），不能走领用出库",
         "STOP_RETRYING. 硬件领用必须有数量账与移动加权成本；服务类/非追踪商品请直接挂外包或人工归集行，不要伪造出库。"
+    ),
+    ErrorCode.PROJECT_ADVANCE_NOT_COLLECTABLE: (
+        409, ActionType.USER_INPUT,
+        "垫付单 #{advance_id} 不能被项目归集引用：{reason_label}",
+        "STOP_RETRYING. 归集行只能引用本账本内已过账、未冲红、借方为生产成本 4001 的个人垫付单；"
+        "不满足时请先与用户核对垫付单的借方科目或垫付日期，改正要冲红原垫付单重录，"
+        "不得另挂一张归集行把同一笔支出计两遍。"
+    ),
+    ErrorCode.PROJECT_ADVANCE_AMOUNT_MISMATCH: (
+        422, ActionType.USER_INPUT,
+        "归集金额 {amount} 与垫付单 #{advance_id} 的垫付金额 {advance_amount} 不一致，"
+        "一张垫付单按其原额一次归集到项目",
+        "STOP_RETRYING. 垫付归集金额取自该垫付单凭证，不得改写或按比例拆；"
+        "同一笔垫付款要分给多个项目请先按项目分别录垫付单，不要改金额凑数。"
     ),
     ErrorCode.PROJECT_TRANSFER_NOT_FOUND: (
         404, ActionType.NONE,
