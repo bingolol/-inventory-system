@@ -26,7 +26,7 @@ from sqlalchemy.orm import Session
 from .dsl import RuleViolation
 from .validator import get_rule_by_id
 from domain.line_tax import LineTax, summarize_lines
-from domain.ledger_sign import signed_by_side
+from domain.ledger_sign import signed_aml_amount, signed_by_side
 from errors import BusinessError, ErrorCode
 from policy.vat_facts import get_legal_rate_values
 from utils import Q2
@@ -696,22 +696,21 @@ def check_accounting_equation(db: Session, context: dict) -> List[RuleViolation]
 
     totals = {r.account_type: (Decimal(str(r.d or 0)), Decimal(str(r.c or 0))) for r in rows}
 
-    def net(typ, side):
-        """side='debit' → 借-贷（资产/费用）；side='credit' → 贷-借（负债/权益/收入）"""
+    def net(typ):
+        """正常方向余额：方向查 domain/ledger_sign 唯一声明表，不在这里自带 side 口径。"""
         d, c = totals.get(typ, (Decimal("0"), Decimal("0")))
-        return d - c if side == "debit" else c - d
+        return signed_aml_amount(d, c, typ)
 
-    # 资产 = Σ(普通资产 + 应收 + 预付) - Σ(资产备抵)
-    assets = (net("asset", "debit")
-              + net("asset_receivable", "debit")
-              + net("asset_prepaid", "debit")
-              - net("asset_contra", "credit"))  # 备抵科目贷方余额，从资产减
-    liabilities = (net("liability", "credit")
-                   + net("liability_payable", "credit")
-                   + net("liability_advance", "credit"))
-    equity = net("equity", "credit")
-    income = net("income", "credit")
-    expense = net(EntityType.EXPENSE.value, "debit")
+    # 资产 = Σ(普通资产 + 应收 + 预付) - Σ(资产备抵)；方向全部由唯一表给：
+    # 借方为正 asset/asset_receivable/asset_prepaid/expense，其余（含备抵）贷方为正
+    assets = (net("asset")
+              + net("asset_receivable")
+              + net("asset_prepaid")
+              - net("asset_contra"))
+    liabilities = net("liability") + net("liability_payable") + net("liability_advance")
+    equity = net("equity")
+    income = net("income")
+    expense = net(EntityType.EXPENSE.value)
     profit = income - expense  # 当期损益净额（年结前；年结后归零转到 4103）
 
     # 会计方程式：资产 = 负债 + 权益 + 当期损益净额

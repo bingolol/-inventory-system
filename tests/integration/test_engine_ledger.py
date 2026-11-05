@@ -8,6 +8,8 @@ from models_finance import (
 from accounting_engine import AccountingError
 from engine_ledger import LedgerEngine
 from database import set_maintenance_mode
+import domain.ledger_sign as ledger_sign
+from domain.ledger_sign import signed_net
 
 import uuid
 
@@ -213,11 +215,12 @@ class TestGetBalance:
     """查询余额"""
 
     def test_leaf_without_date(self, db, accounts):
+        """负债类科目借方 300 是冲减，正常方向余额为 −300（贷方为正）。"""
         engine = LedgerEngine(db)
         engine.update_balance(make_line(db, accounts["child1"].id, debit=Decimal("300")))
         db.commit()
         bal = engine.get_balance(accounts["child1"].id)
-        assert bal == Decimal("300")
+        assert bal == Decimal("-300")
 
     def test_leaf_with_date_asset(self, db, accounts):
         """资产类科目 date 查询：balance = debit - credit"""
@@ -228,24 +231,26 @@ class TestGetBalance:
         assert bal == Decimal("300")
 
     def test_leaf_with_date_liability(self, db, accounts):
-        """负债类科目的 date 查询与不带 date 同向：统一「借−贷」，不按类型翻号。
+        """负债类科目正常余额在贷方：借方 300 是冲减，读数应为 −300（贷方为正）。
 
-        借方 300（例如付款冲减应付）在库里就是 +300；贷方余额自然是负数。
-        读侧要「贷方净额」时由取数口径取，不在引擎里翻符号。
+        带 date 与不带 date 都按 domain/ledger_sign 唯一表定号——同一科目换入参
+        只许换数额，不许换符号约定。库内 balance_l4 仍是「借−贷」净值（+300），
+        翻号由读接口统一做。
         """
         engine = LedgerEngine(db)
         engine.update_balance(make_line(db, accounts["child1"].id, debit=Decimal("300")))
         db.commit()
         bal = engine.get_balance(accounts["child1"].id, date="2026-06-01")
-        assert bal == Decimal("300")
+        assert bal == Decimal("-300")
         assert bal == engine.get_balance(accounts["child1"].id)
 
     def test_dated_balance_matches_manual_fold_for_every_type(self, db, accounts, ledger):
-        """不变量：同一科目同一截止日，带 date 查询 == 按分录行手算的「借−贷」，
-        且与不带 date（走 balance_l4）同号——两条分支不得给出相反符号。
+        """不变量：同一科目同一截止日，带 date 查询 == 不带 date（balance_l4 净值
+        按唯一表翻号）== 按分录行净值定号——两条分支不得给出相反符号。
 
-        覆盖 equity/income/asset_contra 与 asset/liability_payable 各一档，
-        因为原实现只对负债/权益/收入翻号，只测资产类抓不住。
+        覆盖 asset/liability_payable/liability/equity/income/asset_contra/expense
+        各一档：费用归借方是 #258 拍板口径里唯一相对旧实现的翻新，必须在这条
+        不变量里有档位。
         """
         engine = LedgerEngine(db)
         extra = [
@@ -255,28 +260,54 @@ class TestGetBalance:
                           account_type="income", is_leaf=True),
             LedgerAccount(ledger_id=ledger.id, code="1602", name="累计折旧",
                           account_type="asset_contra", is_leaf=True),
+            LedgerAccount(ledger_id=ledger.id, code="6401", name="主营业务成本",
+                          account_type="expense", is_leaf=True),
         ]
         db.add_all(extra)
         db.flush()
 
         for account in [accounts["cash"], accounts["child1"], accounts["child2"], *extra]:
-            # 两行单边分录：借 500 / 贷 200 → 净额 +300（借贷互斥的行级约束不放过同一行双值）
+            # 两行单边分录：借 500 / 贷 200 → 净值 +300（借贷互斥的行级约束不放过同一行双值）
             engine.update_balance(make_line(db, account.id, debit=Decimal("500")))
             engine.update_balance(make_line(db, account.id, credit=Decimal("200")))
             db.commit()
 
             rows = db.query(AccountMoveLine).filter(
                 AccountMoveLine.ledger_account_id == account.id).all()
-            manual = sum((Decimal(str(row.debit_l2 or 0)) - Decimal(str(row.credit_l2 or 0))
-                          for row in rows), Decimal("0"))
+            manual_net = sum((Decimal(str(row.debit_l2 or 0)) - Decimal(str(row.credit_l2 or 0))
+                              for row in rows), Decimal("0"))
+            expected = signed_net(manual_net, account.account_type)
 
             dated = engine.get_balance(account.id, date="2026-06-30")
-            assert dated == manual, (
-                f"{account.account_type} 带 date 余额 {dated} 与手算借−贷 {manual} 不一致")
-            assert engine.get_balance(account.id) == manual, (
-                f"{account.account_type} 不带 date 的 balance_l4 折叠与手算不一致")
+            assert dated == expected, (
+                f"{account.account_type} 带 date 余额 {dated} 与净值定号 {expected} 不一致")
+            assert engine.get_balance(account.id) == expected, (
+                f"{account.account_type} 不带 date 的 balance_l4 定号与净值定号不一致")
             assert dated == engine.get_balance(account.id), (
                 f"{account.account_type} 两条入参给出不同符号，口径又分叉了")
+
+    def test_expense_side_flip_turns_the_pinned_balances_red(self, db, accounts, ledger,
+                                                             monkeypatch):
+        """反证：把唯一表里 expense 挪回贷方为正，上面钉的正向余额必须翻红。
+
+        费用归借方是 #258 拍板口径；这条证明引擎读的是活表（调用时取判定），
+        口径表被翻动的第一现场就是本文件全部正向期望翻红，而不是静默绿灯。
+        """
+        expense = LedgerAccount(ledger_id=ledger.id, code="6401", name="主营业务成本",
+                                account_type="expense", is_leaf=True)
+        db.add(expense)
+        db.flush()
+        engine = LedgerEngine(db)
+        engine.update_balance(make_line(db, expense.id, debit=Decimal("500")))
+        engine.update_balance(make_line(db, expense.id, credit=Decimal("200")))
+        db.commit()
+        assert engine.get_balance(expense.id) == Decimal("300")
+        assert engine.get_balance(expense.id, date="2026-06-30") == Decimal("300")
+
+        monkeypatch.setattr(ledger_sign, "DEBIT_NORMAL_TYPES",
+                            ledger_sign.DEBIT_NORMAL_TYPES - {"expense"})
+        assert engine.get_balance(expense.id) == Decimal("-300")
+        assert engine.get_balance(expense.id, date="2026-06-30") == Decimal("-300")
 
     def test_leaf_with_date_before_move(self, db, accounts):
         engine = LedgerEngine(db)

@@ -7,6 +7,7 @@ from models_finance import (
 from accounting_engine import AccountingError, AccountingErrorCode
 from lineage import derives
 from account_codes import CASH_ON_HAND
+from domain.ledger_sign import signed_aml_amount, signed_net
 
 
 class LedgerEngine:
@@ -84,7 +85,11 @@ class LedgerEngine:
         balance_row.credit_total_l4 += line.credit_l2
 
     def get_balance(self, ledger_account_id: int, date: str = None) -> Decimal:
-        """科目余额一律按「借−贷」返回；带 date 时算到该日（含）为止的分录行。"""
+        """科目正常方向余额：方向按 domain/ledger_sign 唯一表定；带 date 算到该日（含）。
+
+        库内 balance_l4 与写入端是「借−贷」净值语义（负债/权益/收入在库里为负），
+        本接口统一翻成正常方向余额——同一科目换入参只许换数额，不许换符号约定。
+        """
         account = self.db.query(LedgerAccount).filter(
             LedgerAccount.id == ledger_account_id
         ).first()
@@ -112,19 +117,14 @@ class LedgerEngine:
                 ),
             ).first()
 
-            debit = result[0]
-            credit = result[1]
-            # 带 date 与不带 date 共用一个口径：所有科目类型统一「借−贷」。
-            # 不带 date 走 balance_l4，而写入端 update_balance 就按借−贷折叠，
-            # 这里若按类型翻号，同一科目换个入参就会给出相反符号。
-            # 贷方净额（负债/权益/收入的正常方向）由读侧按取数口径取，不在引擎里做。
-            return Decimal(str(debit)) - Decimal(str(credit))
+            return signed_aml_amount(Decimal(str(result[0])), Decimal(str(result[1])),
+                                     account.account_type)
         else:
             if account.is_leaf:
                 balance_row = self.db.query(LedgerAccountBalance).filter(
                     LedgerAccountBalance.ledger_account_id == account.id
                 ).first()
-                return balance_row.balance_l4 if balance_row else Decimal("0")
+                net_value = balance_row.balance_l4 if balance_row else Decimal("0")
                 # NOTE: 叶子科目无 balance_l4 缓存时可能是未初始化，但报表查询不应中断。
                 # 若需严格校验，调用方应预先检查 LedgerAccountBalance 表。
             else:
@@ -137,7 +137,8 @@ class LedgerEngine:
                 ).filter(
                     LedgerAccountBalance.ledger_account_id.in_(leaf_ids)
                 ).first()
-                return result[0]
+                net_value = Decimal(str(result[0]))
+            return signed_net(net_value, account.account_type)
 
     def get_trial_balance(self, ledger_id: int, date: str) -> dict:
         line_totals = self.db.query(
