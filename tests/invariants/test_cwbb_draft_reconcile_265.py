@@ -20,11 +20,10 @@ reconcile_cwbb_draft，行次映射唯一真相源在 reports/cwbb_lines.py）�
 5. 反证 B/C——现金流两条真实分歧源：确认分类（对方科目 6601→CF06）与
    DSL 摘要推断（含"税费"→CF05）指向不同行次；6603 银行特判分支
    （底稿归 CF06，DSL 按摘要归 CF05）。差异只报，撤掉后绿；
-6. 反证 D——draft 凭证的读侧 state 缝隙：legacy income_statement 三处直查
-   不过 state（#277 只补了快照侧），一张 draft 费用凭证让
-   _ledger_independent_profit 与快照口径利润总额不符，整张底稿直接
-   INCOME_STATEMENT_INVALID 硬阻断——这是 state 缝隙今天的真实形状
-   （阻断而非行差异），DSL 引擎路径不受影响，撤掉后恢复。
+6. draft 凭证口径一致——draft 费用凭证对快照、legacy 直查、DSL、对账 SQL
+   一致不可见，底稿照常出数且行与 DSL 零差异；同凭证过账后两侧都含它。
+   独立直查校验保留：两路真分歧时报错 data 带两侧利润总额与差异，
+   文案指引检查未过账凭证。
 
 对账框架既有用例在 tests/invariants/test_report_reconcile_264.py；
 本文件只加不改，那里仅按 #265 新契约更新了 ESCAPE_HATCH 三条资产字段的
@@ -47,12 +46,10 @@ from account_codes import (
     ACCOUNTS_RECEIVABLE,
     VAT_OUTPUT,
 )
-from crud.finance._snapshot import LedgerSnapshot
 from errors import BusinessError, ErrorCode
 from reports.definitions.balance_sheet import BALANCE_SHEET
 from reports.definitions.cash_flow import CASH_FLOW
 from reports.definitions.income_statement import INCOME_STATEMENT
-from reports.engine import ReportEngine
 
 # 基线账金额（与 test_report_reconcile_264.py 的 book 同一套数据）
 CAPITAL = Decimal("100000")
@@ -67,7 +64,7 @@ OPENING_RM = Decimal("3000")     # 期初存货挂 1403（底稿排除、DSL 含
 BUSINESS_RM = Decimal("500")     # 正式采购挂 1403（两侧都含）
 CF_TX_AMOUNT = Decimal("88")     # 手动现金流水（确认 CF06 vs 推断 CF05）
 BANK_6603_AMOUNT = Decimal("66")  # 6603 银行流水（特判 CF06 vs 推断 CF05）
-DRAFT_EXP = Decimal("800")       # draft 费用凭证（state 缝隙反证）
+EXTRA_EXP = Decimal("800")       # 追加损益凭证金额（draft 不可见 / posted 两侧可见）
 
 # #273 线上 summary 键集
 _SUMMARY_KEYS = {"total", "verified", "matched", "mismatched",
@@ -305,6 +302,106 @@ class TestDraftReconcilePositive:
         cf01 = _row(cf, "CF01")
         assert cf01["note"] == "", "流入明细行无展示变换，note 应为空"
 
+    def test_draft_pnl_voucher_invisible_on_both_sides_no_block(self, db, book, ledger_id):
+        """draft 费用凭证四条路径一致不可见：底稿照常出数，行与 DSL 零差异不含 draft。
+
+        legacy income_statement 三处直查与快照侧同口径（只统计已过账凭证）后，
+        draft 凭证对快照、独立直查、DSL、对账 SQL 一致不可见——独立直查校验
+        不再被 draft 打爆，底稿行不吸收 draft，legacy 报表的费用明细待确认
+        来源同样不收 draft 凭证。
+        """
+        from crud.finance import generate_income_statement
+        from models import Account
+        account = db.query(Account).filter(Account.id == 1).one()
+        _, base = _cwbb(db)
+        assert _col(base, "balance_sheet", "end")["summary"]["mismatched"] == 0
+
+        savepoint = db.begin_nested()
+        draft_move = _add_move(db, ledger_id, _day(25), [
+            (ADMINISTRATIVE_EXPENSES, EXTRA_EXP, Decimal("0")),
+            (BANK_DEPOSITS, Decimal("0"), EXTRA_EXP),
+        ], source_type="expense", state="draft", name="DRAFT-EXP")
+        db.flush()
+
+        # 不再阻断：底稿正常生成，IS 行与 DSL 同值且都不含 draft
+        _, payload = _cwbb(db)
+        is_period = _col(payload, "income_statement", "period")
+        assert is_period["summary"]["mismatched"] == 0, _mismatches(is_period)
+        row = _row(is_period, "administrative_expenses")
+        assert row["engine_value"] == float(ADMIN_EXP), "DSL 侧不应吸收 draft 凭证"
+        assert row["sql_value"] == float(ADMIN_EXP), "底稿行不应吸收 draft 凭证"
+        profit = _row(is_period, "net_profit")
+        assert profit["engine_value"] == profit["sql_value"] == \
+            float(SALE_INCOME - COGS - ADMIN_EXP)
+
+        # legacy 直查路径自身也过 draft 不可见：利润表明细待确认来源不收 draft 凭证
+        result = generate_income_statement(db, 1, "2026-06-01", "2026-06-30")
+        unknown_moves = [u["move_id"] for u
+                         in result["expense_details"]["unknown"][ADMINISTRATIVE_EXPENSES]]
+        assert draft_move.id not in unknown_moves, "费用明细待确认来源不应吸收 draft 凭证"
+        assert result["financial_detail_move_ids"] == [], "财务费用明细来源不应吸收 draft 凭证"
+
+        savepoint.rollback()
+        _, back = _cwbb(db)
+        assert _col(back, "balance_sheet", "end")["summary"]["mismatched"] == 0
+
+    def test_draft_bank_financial_voucher_invisible_in_legacy_direct_query(self, db, book, ledger_id):
+        """draft 银行手续费凭证不进 legacy 财务费用直查：来源凭证、净额都不含它。
+
+        _bank_financial_details 的 state 过滤单独验证：银行流水实体存在且
+        draft 凭证指向它时，仍不得进财务费用确认明细。现金流量的流水口径
+        是另一域的既有行为，这里只钉利润表直查，不生成底稿。
+        """
+        from crud.finance import generate_income_statement
+        from models import BankAccount, BankTransaction
+        bank = BankAccount(account_id=1, bank_name="draft 直查测试银行",
+                           account_number="DRAFT-FIN", balance_l4=Decimal("0"))
+        db.add(bank)
+        db.flush()
+        tx = BankTransaction(account_id=1, bank_account_id=bank.id, transaction_type="outflow",
+                             amount_l1=EXTRA_EXP, balance_after_l4=Decimal("0"),
+                             transaction_date_l1=datetime(2026, 6, 25, 9, 0, 0),
+                             description="draft 手续费", flow_category_l2="operating")
+        db.add(tx)
+        db.flush()
+        _add_move(db, ledger_id, _day(25), [
+            (FINANCIAL_EXPENSES, EXTRA_EXP, Decimal("0")),
+            (BANK_DEPOSITS, Decimal("0"), EXTRA_EXP),
+        ], source_type="bank_entry", source_id=tx.id, state="draft", name="DRAFT-FIN")
+        db.flush()
+
+        result = generate_income_statement(db, 1, "2026-06-01", "2026-06-30")
+        assert result["financial_detail_move_ids"] == [], "draft 银行凭证不应进财务费用来源"
+        assert result["interest_net_expense"] == 0.0, "draft 银行凭证不应进利息净支出"
+        assert result["financial_unclassified"] == 0.0, "draft 银行凭证不应改变未确认差额"
+
+    def test_posted_pnl_voucher_reaches_both_sides(self, db, book, ledger_id):
+        """同一笔费用凭证过账后两侧都含它：底稿行与 DSL 同值，零差异。"""
+        _, base = _cwbb(db)
+        assert _col(base, "income_statement", "period")["summary"]["mismatched"] == 0
+
+        savepoint = db.begin_nested()
+        _add_move(db, ledger_id, _day(26), [
+            (ADMINISTRATIVE_EXPENSES, EXTRA_EXP, Decimal("0")),
+            (BANK_DEPOSITS, Decimal("0"), EXTRA_EXP),
+        ], source_type="expense", state="posted", name="POSTED-EXP")
+        db.flush()
+
+        _, payload = _cwbb(db)
+        is_period = _col(payload, "income_statement", "period")
+        assert is_period["summary"]["mismatched"] == 0, _mismatches(is_period)
+        expected_admin = float(ADMIN_EXP + EXTRA_EXP)
+        row = _row(is_period, "administrative_expenses")
+        assert row["engine_value"] == expected_admin, "DSL 侧应吸收已过账凭证"
+        assert row["sql_value"] == expected_admin, "底稿行应吸收已过账凭证"
+        expected_profit = float(SALE_INCOME - COGS - ADMIN_EXP - EXTRA_EXP)
+        profit = _row(is_period, "net_profit")
+        assert profit["engine_value"] == profit["sql_value"] == expected_profit
+
+        savepoint.rollback()
+        _, back = _cwbb(db)
+        assert _col(back, "income_statement", "period")["summary"]["mismatched"] == 0
+
 
 class TestDraftReconcileHttpPayload:
     """HTTP 侧：?reconcile=true 只追加载荷键，底稿既有响应键逐键不变。"""
@@ -491,42 +588,45 @@ class TestDraftReconcileCounterEvidence:
         _, back = _cwbb(db)
         assert _col(back, "cash_flow_statement", "period")["summary"]["mismatched"] == 0
 
-    def test_draft_pnl_voucher_hard_blocks_generation_state_gap(self, db, book, ledger_id):
-        """反证 D：读侧 state 缝隙的真实形状是硬阻断而非行差异。
 
-        draft 费用凭证：#277 后快照侧只认 posted，legacy income_statement 三处
-        直查（_confirmed_expense_details/_bank_financial_details/
-        _ledger_independent_profit）不过 state——独立直查与快照口径利润总额
-        相差一笔，generate_income_statement 当场抛 INCOME_STATEMENT_INVALID，
-        整张底稿端点阻断。DSL 引擎路径两侧一致不受影响。撤掉后恢复。
-        """
-        from crud.finance import generate_cwbb_xqykjzz
-        from models import Account
-        from utils import end_of_day
-        account = db.query(Account).filter(Account.id == 1).one()
-        _, base = _cwbb(db)
-        assert _col(base, "balance_sheet", "end")["summary"]["mismatched"] == 0
+class TestIncomeStatementInvalidEvidence:
+    """独立直查校验的反证：两路真分歧必报，报错带两侧利润总额与差异。
 
-        savepoint = db.begin_nested()
-        _add_move(db, ledger_id, _day(25), [
-            (ADMINISTRATIVE_EXPENSES, DRAFT_EXP, Decimal("0")),
-            (BANK_DEPOSITS, Decimal("0"), DRAFT_EXP),
-        ], source_type="expense", state="draft", name="DRAFT-EXP")
-        db.flush()
+    校验本身是 #265 定性的证据链一环（差异源即证据），不许删校验或绕过
+    凑平；draft 凭证不再触发它（正证见 TestDraftReconcilePositive），
+    这里钉它对真分歧仍然当场硬阻断且报错指向未过账凭证。
+    """
+
+    def test_profit_mismatch_error_carries_both_profits_and_diff(self, db, book, monkeypatch):
+        """独立直查利润总额被替换成错误值时校验必报：data 含两数与差异，文案指引查未过账凭证。"""
+        import crud.finance.income_statement as income_statement_module
+        from crud.finance import generate_income_statement
+
+        wrong_profit = Decimal("123.45")
+        monkeypatch.setattr(income_statement_module, "_ledger_independent_profit",
+                            lambda *args, **kwargs: wrong_profit)
 
         with pytest.raises(BusinessError) as exc_info:
-            generate_cwbb_xqykjzz(db, 1, "monthly", "2026-06-30", account)
-        assert exc_info.value.code == ErrorCode.INCOME_STATEMENT_INVALID
+            generate_income_statement(db, 1, "2026-06-01", "2026-06-30")
+        err = exc_info.value
+        assert err.code == ErrorCode.INCOME_STATEMENT_INVALID
 
-        # DSL 引擎路径与对账 SQL 路径对 draft 凭证一致地不可见（264 已钉），
-        # 这里补引擎侧仍可出数的对照：分歧只在 legacy 读侧的 state 缝隙
-        sn = LedgerSnapshot(db, 1, bs_cutoff=end_of_day(datetime(2026, 6, 30)),
-                            period_start=datetime(2026, 6, 1),
-                            period_end=end_of_day(datetime(2026, 6, 30)))
-        values = ReportEngine().execute(INCOME_STATEMENT, sn)
-        assert values["administrative_expenses"] == float(ADMIN_EXP), \
-            "DSL 侧不应吸收 draft 凭证"
+        report_profit = Decimal(str(err.data["report_profit"]))
+        independent_profit = Decimal(str(err.data["ledger_independent_profit"]))
+        diff = Decimal(str(err.data["diff"]))
+        assert report_profit == Decimal(SALE_INCOME - COGS - ADMIN_EXP), "data 应带快照侧利润总额"
+        assert independent_profit == wrong_profit, "data 应带独立直查侧利润总额"
+        assert diff == report_profit - independent_profit, "data 应带两侧差异"
+        assert err.data["period"] == "2026-06-01 至 2026-06-30"
 
-        savepoint.rollback()
-        _, back = _cwbb(db)
-        assert _col(back, "balance_sheet", "end")["summary"]["mismatched"] == 0
+        # 文案指向证据：两个数、差异都进 message，指引检查未过账凭证
+        assert str(err.data["report_profit"]) in err.message
+        assert str(err.data["ledger_independent_profit"]) in err.message
+        assert str(err.data["diff"]) in err.message
+        # 标签与数值的映射钉死（模板占位符对调变异实证过会漏）：数值标反会把
+        # 用户引向错误的排查方向
+        assert f"快照利润总额 {err.data['report_profit']}" in err.message
+        assert (f"总账独立直查利润总额 {err.data['ledger_independent_profit']}"
+                in err.message)
+        assert "未过账" in err.message
+        assert "未过账" in err.ai_instruction
