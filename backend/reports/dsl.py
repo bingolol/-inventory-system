@@ -8,7 +8,7 @@ ReportEngine 统一执行。
 from dataclasses import dataclass, field
 from decimal import Decimal
 from enum import Enum, auto
-from typing import Callable, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional
 
 from utils.price import MONEY_TOLERANCE
 
@@ -35,6 +35,7 @@ class Formula(Enum):
     SUBACCOUNT_FALLBACK = auto()   # 主科目=0 时回退子科目
     NEGATE              = auto()   # 取反：-value
     DUAL_SOURCE         = auto()   # 双口径 (internal wrapper)
+    SQL_SOURCE          = auto()   # 第二条独立取数路径：具名查询函数引用（对账用）
 
 # ═══════════════════════════════════════════════════════════════
 # 凭证过滤桶
@@ -79,6 +80,21 @@ class Source:
     secondary: Optional["Source"] = None # DualSource 用
     ref: List[str]  # SUM_FIELDS deps 别名
     signs: Dict[str, int]  # SUM_FIELDS 带符号
+    sql_label: str = ""  # SQL_SOURCE 用：这条独立直查的具名标识，进对账报告
+
+
+@dataclass(frozen=True)
+class SqlContext:
+    """SQL_SOURCE 的执行上下文：由 snapshot 提供的独立会话 + 取数窗口。
+
+    第二条路径与 snapshot 的 trace_* 内存折叠互不复用，这正是对账的意义所在。
+    """
+    session: Any
+    account_id: int
+    period_start: Any
+    period_end: Any
+    bs_cutoff: Any
+    opening_at: Any
 
 
 @dataclass
@@ -176,6 +192,25 @@ def OPENING(key: str) -> Source:
 def ESCAPE_HATCH(resolver: Callable) -> Source:
     """逃生口：resolver(snapshot) -> (value, [ids])"""
     return Source(formula=Formula.ESCAPE_HATCH, resolver=resolver, bucket=Bucket.PNL_EXCLUDED, codes=[], deps=[], parts=[], ref=[], signs={}, source_models=[], subaccount_codes=[])
+
+
+def SQL_SOURCE(resolver: Callable[[SqlContext], Decimal], *, label: str) -> Source:
+    """第二条独立取数路径：把「SQL 直查」声明成 DSL 里的一个公式类型。
+
+    resolver 必须是**具名函数引用**（原报告 §8.1 硬约束 5：公式池不存可执行字符串——
+    公式求值等于代码注入面）。SQL 文本留在被引函数内部，值只经绑定参数传入，
+    声明层不接受拼好的语句，也不接受运行期生成的名字。
+
+    label 是这条直查的具名标识（如 "invoice_tax_net_sql"），进对账报告用于指认路径。
+    """
+    if not callable(resolver):
+        raise TypeError(
+            "SQL_SOURCE 只接受具名查询函数引用，不得传可执行字符串："
+            f"收到 {type(resolver).__name__}"
+        )
+    return Source(formula=Formula.SQL_SOURCE, resolver=resolver, sql_label=label,
+                  bucket=Bucket.PNL_EXCLUDED, codes=[], deps=[], parts=[], ref=[],
+                  signs={}, source_models=[], subaccount_codes=[])
 
 
 def SUM_CLASSIFIED(codes: List[str]) -> Source:

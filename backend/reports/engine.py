@@ -8,7 +8,7 @@ from collections import deque
 from decimal import Decimal
 from typing import Any, Dict, List, Set
 
-from .dsl import Field, Source, Formula, Bucket
+from .dsl import Field, Source, Formula, Bucket, SqlContext
 from errors import BusinessError, ErrorCode
 from operation_result import EntityType
 from utils.price import RECONCILE_TOLERANCE
@@ -209,6 +209,8 @@ class ReportEngine:
             return self._resolve_cash_txns(snapshot)
         elif source.formula == Formula.CLASSIFIED_SUM:
             return self._resolve_classified_sum(source)
+        elif source.formula == Formula.SQL_SOURCE:
+            return self._resolve_sql_source(source, snapshot)
         else:
             import logging
             logging.getLogger("inventory").warning(
@@ -399,6 +401,28 @@ class ReportEngine:
                 value += amount
                 ids.extend(code_ids)
         return value, ids
+
+    def _resolve_sql_source(self, source: Source, snapshot) -> tuple:
+        """执行第二条独立取数路径：调声明里的具名查询函数，不在引擎侧解析语句文本。
+
+        返回 None 表示这条直查没取到值，按缺值报错而不是折 0——空集求和为 0 由查询
+        自身用 coalesce 写明，缺值顶 0 会让对账两侧同时「看起来平衡」。
+        """
+        ctx = SqlContext(
+            session=snapshot._db,
+            account_id=snapshot._account_id,
+            period_start=snapshot._period_start,
+            period_end=snapshot._period_end,
+            bs_cutoff=snapshot._bs_cutoff,
+            opening_at=snapshot._opening_at,
+        )
+        value = source.resolver(ctx)
+        if value is None:
+            raise BusinessError(
+                code=ErrorCode.TRUTH_SOURCE_FIELD_MISSING,
+                data={"field": f"SQL_SOURCE:{source.sql_label}", "value": None},
+            )
+        return Decimal(str(value)), []
 
 
 def _d(v) -> Decimal:
