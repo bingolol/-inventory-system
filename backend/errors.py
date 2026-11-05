@@ -203,6 +203,9 @@ class ErrorCode(str, Enum):
     # 会计准则违规 (10xxx)
     RULE_VIOLATION = "RULE_VIOLATION"
 
+    # 凭证来源引用：来源单据类型缺失/为空拒绝过账，不写 source_type 为 NULL 的凭证（#277）
+    JOURNAL_SOURCE_MODEL_REQUIRED = "JOURNAL_SOURCE_MODEL_REQUIRED"
+
     # 通用 (9xxx)
     VALIDATION_ERROR = "VALIDATION_ERROR"
     # 兜底分支禁令（G-40）：缺值不得用另一字段、静态主数据或推算值顶替
@@ -750,6 +753,11 @@ ERROR_REGISTRY: dict[ErrorCode, tuple[int, ActionType, str, str]] = {
         422, ActionType.USER_INPUT,
         "{field_label}缺少取值，系统不按其他字段或推算值兜底；请补齐{field_label}后重试。",
         "STOP_RETRYING. 不得用其他来源、静态主数据或反推值代替缺失的 {field}；向用户核对票面/单据真实值后重新提交。"
+    ),
+    ErrorCode.JOURNAL_SOURCE_MODEL_REQUIRED: (
+        422, ActionType.USER_INPUT,
+        "凭证缺少来源单据类型，来源引用必须成对且非空；请确定本凭证来自哪张单据并补齐来源信息后重新过账。",
+        "STOP_RETRYING. 不允许生成无来源的凭证；先确定业务来源（source_model + source_id 成对），补齐后重新提交。"
     ),
     ErrorCode.DATA_INTEGRITY_ERROR: (
         409, ActionType.CONTACT_ADMIN,

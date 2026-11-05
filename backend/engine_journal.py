@@ -152,6 +152,15 @@ class JournalEngine:
         else:
             date_str = str(date_val)
 
+        # 来源引用必须成对且非空：来源单据类型缺失/为空拒绝过账，
+        # 不允许写 source_type 为 NULL 的凭证（NULL 行会让对账两路径语义相反，#277）
+        source_model = source.get("source_model")
+        if source_model is None or not str(source_model).strip():
+            raise BusinessError(
+                code=ErrorCode.JOURNAL_SOURCE_MODEL_REQUIRED,
+                data={"move_type": move_type},
+            )
+
         move_name = source.get("move_name")
         name = move_name if move_name else generate_voucher_number(self.db, ledger_id, journal_code, date_str)
         move_date = date_val if isinstance(date_val, date) else datetime.strptime(date_str, "%Y-%m-%d").date()
@@ -162,7 +171,7 @@ class JournalEngine:
             move_type=move_type,
             date_l1=move_date,
             state="posted",
-            source_type=source.get("source_model"),
+            source_type=source_model,
             source_id=source.get("source_id"),
             amount_total_l2=sum(Decimal(str(l["debit"])) for l in lines),
             is_reversal=source.get("is_reversal", False),
