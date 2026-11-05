@@ -80,7 +80,10 @@ def adjust_inventory(product_id: int, data: schemas.InventoryAdjust, account_id:
     return schemas.InventoryOut(
         id=inv.id, product_id=inv.product_id, quantity=inv.quantity_l4,
         average_cost=inv.average_cost_l4,
-        total_value=(inv.average_cost_l4 * inv.quantity_l4) if inv.average_cost_l4 else None,
+        # 库存总额的唯一真相源是成本引擎维护的 total_value_l4（= Σ 方向 × StockMove.total_cost_l2，
+        # AS-03）。单价 × 数量是同一事实的第二套算法：除法保留 6 位后再乘会漂
+        # （12 件 × 12.083333 = 144.999996 ≠ 账面 145.00）。
+        total_value=inv.total_value_l4,
         product_name=p.name if p else "",
         product_sku=p.sku if p else "",
         product_category=p.category if p else "",

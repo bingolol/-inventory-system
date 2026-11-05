@@ -8,11 +8,20 @@
   A 引擎手写精度（cost_engine 三处）→ utils.price.quantize / quantize_to
   B 展示层减法（含税-税额、两个已算好的金额相减）→ utils.price.minus / without_tax_from
 """
+from datetime import date, datetime
 from decimal import Decimal, ROUND_HALF_UP
 
 import pytest
 
+from accounting_guide.tax_modules import build_module_surcharge
 from cost_engine import straight_line_depreciation, weighted_average
+from engine_inventory import InventoryEngine
+from models import Inventory, StockMove
+from policy.surcharge_facts import SURCHARGE_HALVING_FACTOR, load_surcharge_facts
+from policy.vat_facts import PolicyExpiredError
+from reports.inventory import stock_components
+from tests.factories import ensure_default_account, make_product
+from utils import Q2
 from utils.price import minus, quantum, quantize, quantize_to, without_tax_from
 
 Q2_LITERAL = Decimal("0.01")
@@ -128,3 +137,137 @@ class TestSubtractionPool:
     def test_quantize_matches_legacy_money_shape(self):
         for value in MONEY_GRID:
             assert quantize(value) == legacy_quantize_money(value)
+
+
+def _legacy_inventory_value(inv):
+    """改造前 routers/inventory.py:83 的现算形态（单价 × 数量，average_cost 假值返回 None）。"""
+    return (inv.average_cost_l4 * inv.quantity_l4) if inv.average_cost_l4 else None
+
+
+class TestInventoryTotalValueSource:
+    """必修一对拍：现算「单价 × 数量」与引擎列 total_value_l4（真实凭证序列）。
+
+    结论：除法保留 6 位后再乘不回原值，两条路径只在整除时相等；引擎列等于
+    AS-03 的 Σ(方向 × StockMove.total_cost_l2)，所以切换后口径唯一且与账本一致。
+    """
+
+    @staticmethod
+    def _seed(db, moves):
+        ensure_default_account(db, account_id=1)
+        product = make_product(db, account_id=1)
+        engine = InventoryEngine(db)
+        for index, (qty, unit_cost, move_date) in enumerate(moves, start=1):
+            if qty > 0:
+                engine.inbound(1, product.id, qty, unit_cost, "purchase", 100 + index,
+                               move_date=move_date)
+            else:
+                engine.outbound(1, product.id, -qty, "sale", 200 + index,
+                                move_date=move_date)
+        inv = db.query(Inventory).filter(Inventory.product_id == product.id).one()
+        stock_moves = db.query(StockMove).filter(StockMove.product_id == product.id).all()
+        return inv, stock_moves
+
+    # 整除序列：单价 10.00，10 件
+    DIVISIBLE = [(10, Decimal("10"), datetime(2026, 6, 1))]
+    # 非整除序列：12 件 / 145 元 → 单价 12.083333（与 test_cost_engine 报告 C4 场景同形）
+    NON_DIVISIBLE = [
+        (10, Decimal("10"), datetime(2026, 6, 1)),
+        (5, Decimal("16"), datetime(2026, 6, 2)),
+        (-4, None, datetime(2026, 6, 3)),
+        (1, Decimal("13"), datetime(2026, 6, 4)),
+    ]
+
+    @pytest.mark.parametrize("moves", [DIVISIBLE, NON_DIVISIBLE], ids=["divisible", "non_divisible"])
+    def test_engine_column_equals_stock_move_sum(self, db, moves):
+        """引擎列 = AS-03 求和：切换后的取数口径与账本折叠结果一致。"""
+        inv, stock_moves = self._seed(db, moves)
+        aggregates, _move_ids = stock_components(stock_moves)
+        sum_total = aggregates[inv.product_id][1]
+        assert inv.total_value_l4 == sum_total
+
+    def test_divisible_case_two_paths_agree(self, db):
+        """整除场景现算与引擎列逐分相等——切换不改这类用例的数值。"""
+        inv, _moves = self._seed(db, self.DIVISIBLE)
+        assert _legacy_inventory_value(inv) == inv.total_value_l4
+
+    def test_non_divisible_case_legacy_recompute_drifts(self, db):
+        """非整除场景现算偏低 4e-6：单价 6 位精度乘回数量补不回账面值。"""
+        inv, _moves = self._seed(db, self.NON_DIVISIBLE)
+        legacy = _legacy_inventory_value(inv)
+        assert inv.quantity_l4 == 12
+        assert inv.average_cost_l4 == Decimal("12.083333")
+        assert inv.total_value_l4 == Decimal("145.00")
+        assert legacy == Decimal("144.999996")
+        assert legacy != inv.total_value_l4
+        assert inv.total_value_l4 - legacy == Decimal("0.000004")
+
+    def test_zero_cost_stock_legacy_returned_none(self, db):
+        """单价为 0 时现算发 None；切换后按引擎列如实给值，不猜 0 也不伪造缺失。"""
+        inv, _moves = self._seed(db, self.DIVISIBLE)
+        inv.average_cost_l4 = Decimal("0")
+        assert _legacy_inventory_value(inv) is None
+
+
+def _legacy_surcharge(vat_payable_l1, halved, urban_tier, ref_date=None):
+    """改造前 tax_modules.build_module_surcharge 的原样算式（展示层自带两份乘法副本）。"""
+    facts = load_surcharge_facts(ref_date=ref_date, urban_tier=urban_tier)
+    full_rate = facts.total_rate
+    if halved:
+        if facts.halving_factor is None:
+            raise PolicyExpiredError("SURCHARGE_HALVING_FACTOR",
+                                     SURCHARGE_HALVING_FACTOR.effective_to, facts.ref_date)
+        halving = facts.halving_factor
+    else:
+        halving = Decimal("1")
+    effective_rate = full_rate * halving
+    base = Decimal(str(vat_payable_l1 or 0))
+    total = (base * effective_rate).quantize(Q2, rounding=ROUND_HALF_UP)
+    breakdown = {
+        "城市建设维护税": (base * facts.urban_construction_tax_rate * halving).quantize(
+            Q2, rounding=ROUND_HALF_UP),
+        "教育费附加": (base * facts.education_surcharge_rate * halving).quantize(
+            Q2, rounding=ROUND_HALF_UP),
+        "地方教育附加": (base * facts.local_education_surcharge_rate * halving).quantize(
+            Q2, rounding=ROUND_HALF_UP),
+    }
+    return total, breakdown
+
+
+HALVED_REF_DATE = date(2026, 6, 30)          # 六税两费减半有效窗口内
+EXPIRED_REF_DATE = date(2028, 3, 31)         # 减半政策已到期 → halving_factor 为 None
+TIERS = ["city", "county", "other"]
+BASE_GRID = [Decimal("0"), Decimal("0.01"), Decimal("1000"), Decimal("12345.67"),
+             Decimal("999999.99"), Decimal("1000000")]
+
+
+class TestSurchargeFormulaPool:
+    """必修二对拍：展示层两份乘法副本 → policy.effective_rates + price.tax_from_rate。"""
+
+    @pytest.mark.parametrize("tier", TIERS)
+    @pytest.mark.parametrize("halved", [True, False])
+    @pytest.mark.parametrize("vat_payable", BASE_GRID)
+    def test_pool_matches_legacy_amounts(self, vat_payable, tier, halved):
+        legacy_total, legacy_items = _legacy_surcharge(
+            float(vat_payable), halved, tier, ref_date=HALVED_REF_DATE)
+        module = build_module_surcharge(float(vat_payable), halved, tier,
+                                        ref_date=HALVED_REF_DATE)
+        assert Decimal(str(module["total"])) == legacy_total
+        for row in module["breakdown"]:
+            assert Decimal(str(row["amount"])) == legacy_items[row["name"]]
+
+    @pytest.mark.parametrize("tier", TIERS)
+    def test_nominal_rate_text_unchanged(self, tier):
+        """档位法定税率文案仍按名义税率显示，减半只进金额，不改口径文案。"""
+        module = build_module_surcharge(100000.0, True, tier, ref_date=HALVED_REF_DATE)
+        legacy_total, _items = _legacy_surcharge(100000.0, True, tier, ref_date=HALVED_REF_DATE)
+        facts = load_surcharge_facts(ref_date=HALVED_REF_DATE, urban_tier=tier)
+        assert module["full_rate"] == f"{float(facts.total_rate) * 100:.0f}%"
+        assert Decimal(str(module["total"])) == legacy_total
+
+    def test_expired_halving_raises_same_error_both_paths(self):
+        """减半因子失效：两侧都必须显式报错，不静默按全额征后自称减半。"""
+        with pytest.raises(PolicyExpiredError) as legacy_exc:
+            _legacy_surcharge(1_000_000.0, True, "city", ref_date=EXPIRED_REF_DATE)
+        with pytest.raises(PolicyExpiredError) as pool_exc:
+            build_module_surcharge(1_000_000.0, True, "city", ref_date=EXPIRED_REF_DATE)
+        assert str(pool_exc.value) == str(legacy_exc.value)
