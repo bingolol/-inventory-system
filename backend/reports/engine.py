@@ -9,6 +9,7 @@ from decimal import Decimal
 from typing import Any, Dict, List, Set
 
 from .dsl import Field, Source, Formula, Bucket, SqlContext
+from enums import ReportSourceMode
 from errors import BusinessError, ErrorCode
 from operation_result import EntityType
 from utils.price import RECONCILE_TOLERANCE
@@ -20,12 +21,11 @@ class ReportEngine:
         self._classified_cache = None
 
     def execute(self, fields: List[Field], snapshot, trace: bool = False,
-                source_mode: str = EntityType.INVOICE.value) -> Dict[str, Any]:
+                source_mode: str = ReportSourceMode.INVOICE) -> Dict[str, Any]:
         """执行报表定义
 
-        source_mode: "invoice" (默认, 走 DualSource.primary)
-                     "ledger"  (走 DualSource.secondary)
-                     "both"    (primary 为主，额外输出 verification)
+        source_mode 取 ReportSourceMode 成员值：INVOICE 走 DualSource.primary、
+        LEDGER 走 secondary、BOTH 以 primary 为主并返回嵌套读数附 verification。
         """
         # ── 预扫描：如定义中有 CLASSIFIED_SUM，填充分类缓存 ──
         has_classified = any(
@@ -58,12 +58,12 @@ class ReportEngine:
             for field in ordered:
                 value, ids = ctx[field.key]
                 entry = {"value": float(value), "contributions": self._format_contributions(ids, snapshot)}
-                if self._source_mode == "both":
+                if self._source_mode == ReportSourceMode.BOTH:
                     self._attach_verification(field, entry, snapshot, ctx)
                 result[field.key] = entry
             return result
         else:
-            if self._source_mode == "both":
+            if self._source_mode == ReportSourceMode.BOTH:
                 result = {}
                 for field in ordered:
                     value, _ids = ctx[field.key]
@@ -176,9 +176,9 @@ class ReportEngine:
         end = snapshot._period_end
 
         if source.formula == Formula.DUAL_SOURCE:
-            if self._source_mode == "ledger" and source.secondary:
+            if self._source_mode == ReportSourceMode.LEDGER and source.secondary:
                 s = source.secondary
-            elif self._source_mode == "both":
+            elif self._source_mode == ReportSourceMode.BOTH:
                 s = source.primary
             else:
                 s = source.primary

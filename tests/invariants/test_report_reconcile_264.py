@@ -4,11 +4,12 @@
 - DSL 侧：ReportEngine 经 LedgerSnapshot 在内存折叠取数；
 - SQL 侧：reports.reconcile 从 Source 声明派生的独立直查（_sql_ledger_query 等）。
 
-本文件钉三件事：
+本文件钉四件事：
 1. 正证——两路径一致时，逐字段 engine_value / sql_value / diff / matched 的语义成立；
 2. 反证——用数据造出两路径分歧，对账必须把它报成 matched=False 且 diff 非零，
    撤掉数据后同一用例转绿（本票承重件）；
-3. HTTP 侧——?reconcile=true 的 _reconciliation 载荷可辨，且对账取值恒为 invoice 口径。
+3. HTTP 侧——?reconcile=true 的 _reconciliation 载荷可辨，且对账取值恒为 invoice 口径；
+4. HTTP 侧——source_mode 三种口径的响应形态，以及非法取值必须被拒绝。
 
 分歧只由数据制造：两条通道都是「两路径读同一张表用了不同条件」的既有缝隙
 （state 过滤、COMPOSITE 的 prefix_match），不改生产码、不动 RECONCILE_TOLERANCE、
@@ -449,9 +450,8 @@ class TestReconcileHttpPayload:
         对账恒定按 invoice 口径取值，不随请求的 source_mode 漂移；ledger 口径请求
         必须与 invoice 口径请求给出逐字段相同的 _reconciliation。
 
-        source_mode=both 不在此列：该口径下引擎返回嵌套 {"value": ...}，
-        而路由的 balanced 计算只按 trace 分支取标量，请求在到达对账分支之前
-        就 500（缺陷见交付报告，本票不改生产码）。
+        标量正文断言只适用于 invoice/ledger：both 口径下引擎返回嵌套
+        {"value": ...} 读数，其形态与对账一致性由本类另两条用例钉住。
         """
         payloads = {}
         for mode in ("invoice", "ledger"):
@@ -493,3 +493,57 @@ class TestReconcileHttpPayload:
         assert row["sql_value"] == float(LOAN)
         assert row["diff"] == float(DRAFT_AMOUNT)
         assert row["skipped"] is False
+
+    def test_balance_sheet_source_mode_shapes(self, client):
+        """三种取数口径都放行；both 的正文是嵌套读数，balanced 只读数不派生新金额。"""
+        url = "/api/financial-reports/balance-sheet"
+        base = {"date": "2026-06-30"}
+        responses = {
+            "invoice": client.get(url, params={**base, "source_mode": "invoice"}),
+            "ledger": client.get(url, params={**base, "source_mode": "ledger"}),
+            "both": client.get(url, params={**base, "source_mode": "both"}),
+            "both+trace": client.get(url, params={**base, "source_mode": "both", "trace": "true"}),
+        }
+        for mode, resp in responses.items():
+            assert resp.status_code == 200, f"{mode}: {resp.text}"
+
+        plain = responses["invoice"].json()
+        for mode in ("invoice", "ledger"):
+            assert isinstance(responses[mode].json()["paid_in_capital"], float), \
+                f"{mode} 正文应为标量"
+        for mode in ("both", "both+trace"):
+            body = responses[mode].json()
+            assert set(body) == set(plain), f"{mode} 正文键集被改写"
+            assert isinstance(body["balanced"], bool)
+            assert body["balanced"] == plain["balanced"]
+            for key, value in plain.items():
+                if key == "balanced":
+                    continue
+                assert isinstance(body[key], dict), f"{mode}.{key} 应为嵌套读数"
+                assert body[key]["value"] == value, f"{mode}.{key} 与 invoice 口径不一致"
+
+    def test_reconcile_stays_invoice_caliber_with_both(self, client):
+        """both 口径下 _reconciliation 仍与 invoice 口径逐字段一致。"""
+        url = "/api/financial-reports/balance-sheet"
+        invoice = client.get(url, params={"date": "2026-06-30", "reconcile": "true",
+                                          "source_mode": "invoice"})
+        both = client.get(url, params={"date": "2026-06-30", "reconcile": "true",
+                                       "source_mode": "both"})
+        assert invoice.status_code == 200, invoice.text
+        assert both.status_code == 200, both.text
+        assert both.json()["_reconciliation"] == invoice.json()["_reconciliation"]
+        for row in both.json()["_reconciliation"]["fields"]:
+            assert isinstance(row["engine_value"], float), \
+                f"{row['key']} 的 engine_value 漏进了嵌套形态"
+
+    def test_invalid_source_mode_is_rejected(self, client):
+        """非法取数口径不能静默按 invoice 口径出数；合法值提示走统一文案。"""
+        resp = client.get("/api/financial-reports/balance-sheet",
+                          params={"date": "2026-06-30", "source_mode": "garbage"})
+        assert resp.status_code == 422, resp.text
+        error = resp.json()["error"]
+        assert error["code"] == "VALIDATION_ERROR"
+        message = error["message"]
+        for value in ("invoice", "ledger", "both"):
+            assert value in message, message
+        assert "[" not in message and "{" not in message, "合法值不应吐 Python 集合字面量"
