@@ -3,6 +3,7 @@ import { mount, flushPromises } from '@vue/test-utils'
 import { createPinia } from 'pinia'
 import BalanceSheet from '../../src/components/BalanceSheet.vue'
 import IncomeStatement from '../../src/components/IncomeStatement.vue'
+import ReportFieldDrill from '../../src/components/ReportFieldDrill.vue'
 import financeApi from '../../src/api/finance'
 import commonApi from '../../src/api/common'
 import { useAccountStore } from '../../src/stores/account'
@@ -206,5 +207,35 @@ describe('报表行下钻（#266）', () => {
       expect(adminButton.text()).toContain('3,000.00')
       wrapper.unmount()
     })
+  })
+})
+
+describe('ReportFieldDrill 组件（#266）', () => {
+  function mountDrill(contributions) {
+    return mount(ReportFieldDrill, {
+      props: { fieldLabel: '货币资金', contributions },
+      global: { plugins: [createPinia()] },
+    })
+  }
+
+  it('无 contributions 时渲染明确空态，不渲染列表', async () => {
+    commonApi.getEnums.mockResolvedValue({ values: {}, labels: { source_ref_types: {} } })
+    const wrapper = mountDrill([])
+    await flushPromises()
+    const panel = wrapper.find('[data-testid="report-field-drill"]')
+    expect(panel.text()).toContain('没有逐笔组成项')
+    expect(wrapper.find('.rfd-list').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('只有 source_type 的交易型组成项：类型走枚举标签，单号与日期落显式缺口不猜', async () => {
+    commonApi.getEnums.mockResolvedValue({
+      values: {}, labels: { source_ref_types: { bank_entry: '银行流水' } },
+    })
+    const wrapper = mountDrill([{ source_type: 'bank_entry', source_id: 7 }])
+    await flushPromises()
+    expect(wrapper.find('ul.rfd-list').text())
+      .toContain('银行流水 · 无可读单号（需回查原表） · 日期待补')
+    wrapper.unmount()
   })
 })
