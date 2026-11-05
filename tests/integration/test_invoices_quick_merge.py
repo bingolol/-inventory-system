@@ -8,7 +8,7 @@
 import uuid
 import pytest
 from datetime import datetime
-from database import SessionLocal
+import database
 from models import Account, Invoice, FixedAsset
 from factories import ensure_test_product
 from helpers import uniq
@@ -18,8 +18,9 @@ def _create_small_scale_account():
     """创建专用小规模纳税人账本，避免被其他测试（如 golden / general_taxpayer）共享的 account 1 影响"""
     from database import set_maintenance_mode
     from finance_integration import get_or_create_ledger_id
+    from factories import add_confirmed_identity_baseline
     set_maintenance_mode(True)
-    db = SessionLocal()
+    db = database.SessionLocal()
     try:
         tag = uuid.uuid4().hex[:6]
         acc = Account(
@@ -32,6 +33,8 @@ def _create_small_scale_account():
         db.add(acc)
         db.flush()
         get_or_create_ledger_id(db, acc.id)
+        # 专用账本自带已确认身份基线：按业务日期解析身份时不依赖别的用例建的记录
+        add_confirmed_identity_baseline(db, acc.id, "small_scale")
         db.commit()
         return acc.id
     finally:
@@ -39,7 +42,17 @@ def _create_small_scale_account():
         set_maintenance_mode(False)
 
 
-_SMALL_SCALE_AID = _create_small_scale_account()
+# 账本 id 只能在类级库重置之后创建：integration/conftest 的 _reset_db 每个测试类前
+# drop_all+create_all，导入期写库拿到的 id 到用例执行时已经指向一个不存在的账本。
+_SMALL_SCALE_AID = None
+
+
+@pytest.fixture(scope="class", autouse=True)
+def _small_scale_account(_reset_db):
+    """依赖 _reset_db 保证建账发生在库重置之后，id 在本类生命周期内有效。"""
+    global _SMALL_SCALE_AID
+    _SMALL_SCALE_AID = _create_small_scale_account()
+    yield
 
 
 def _base_invoice_payload(account_id=None):
@@ -121,7 +134,7 @@ class TestQuickMergeFixedAsset:
         assert r.status_code == 200, r.text
         asset_id = r.json()["data"]["fixed_asset"]["id"]
 
-        db = SessionLocal()
+        db = database.SessionLocal()
         try:
             inv = db.query(Invoice).filter(Invoice.invoice_no == inv_no).first()
             assert inv is not None
@@ -156,7 +169,7 @@ class TestQuickMergeFixedAsset:
         r = client.post("/api/invoices/quick", json=payload,
                         headers={"X-Account-ID": str(aid), "X-Operator": "user"})
         assert r.status_code == 200, r.text
-        db = SessionLocal()
+        db = database.SessionLocal()
         try:
             inv = db.query(Invoice).filter(Invoice.invoice_no == inv_no).first()
             assert inv is not None
