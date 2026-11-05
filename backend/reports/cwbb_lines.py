@@ -29,7 +29,7 @@ class BalanceSheetLine:
     dsl_keys: tuple                      # DSL 字段键（多键求和）；空元组 = 官方表样固有无取数行
     display_abs: bool = False        # 官方表样以正数列示（第 19 行「减：累计折旧」）
     exclude_opening: bool = False    # 读侧排除未分类历史期初（opening_balance 来源）的存货其中行
-    inventory_gap_pending: bool = False  # 存货缺分类依据时该行转待确认（仅 10-12；13 行恒 0 有依据不转）
+    inventory_gap_pending: bool = False  # 存货缺分类依据时该行转待确认（仅 10-12；13 行科目不存在时走 not_applicable 不转）
     source_note: str = ""            # 行来源展示文案；空 = 通用文案
 
 
@@ -84,8 +84,7 @@ CWBB_BALANCE_SHEET_LINES = (
                      exclude_opening=True, inventory_gap_pending=True,
                      source_note="正式库存科目，排除未细分的历史期初"),
     BalanceSheetLine(13, "周转材料", ("turnover_materials",),
-                     exclude_opening=True,
-                     source_note="官方表样固有行次；本账套未配置1411周转材料科目，取数恒0"),
+                     exclude_opening=True),
     BalanceSheetLine(14, "其他流动资产",
                      ("prepaid_tax", "_income_tax_overpaid", "deferred_assets")),
     BalanceSheetLine(15, "流动资产合计", ("total_current_assets",)),

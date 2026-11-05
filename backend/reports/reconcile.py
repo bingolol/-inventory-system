@@ -484,10 +484,18 @@ class ReportReconciliation:
 
         if f.key == "inventory":
             snap = self.snapshot
-            on_component_codes = any(snap._trace_rows_by_code.get(code) for code in INVENTORY_COMPONENT_CODES)
+            # 分支判据也按前缀认行（#248 D2）：分录记在组成科目的子科目上时，
+            # 精确键查不到会误入库存流水聚合分支，与引擎的账本分支比出假差异
+            on_component_codes = any(
+                full_code.startswith(code)
+                for code in INVENTORY_COMPONENT_CODES
+                for full_code in snap._trace_rows_by_code
+            )
             if snap._ledger is not None and on_component_codes:
+                # 前缀口径与引擎 inventory_value 同开关（#248 D2）：组成科目建了
+                # 子科目时两条路径都必须覆盖子科目，否则比出假差异
                 d, c = _sql_ledger_query(self.db, self._ledger, list(INVENTORY_COMPONENT_CODES), Bucket.PNL_EXCLUDED,
-                                         bs_cutoff=self._bs_cutoff, source_mode="all")
+                                         bs_cutoff=self._bs_cutoff, source_mode="all", prefix=True)
                 return d - c, "escape_hatch独立路径: 存货组成科目累计借-贷直查", False, ""
             value = _sql_stock_moves_value(self.db, self._account_id, self._bs_cutoff)
             return value, "escape_hatch独立路径: 库存流水聚合直查", False, ""
@@ -540,17 +548,21 @@ class ReportReconciliation:
                 val, note, sk, reason = self._reconcile_source(source.primary, source_mode)
                 return val, f"DualSource.primary(invoice口径): {note}", sk, reason
 
-        # 总账类公式
+        # 总账类公式（前缀口径与引擎 _resolve_cum 同开关：#248 D2 前缀聚合后，
+        # 两条路径必须同用「本科目及其子科目」，否则子科目场景比出假差异）
         if formula == Formula.CUM_BALANCE:
-            d, c = self._sql_ledger(source.codes, source.bucket, mode="cum")
+            d, c = self._sql_ledger(source.codes, source.bucket, mode="cum",
+                                    prefix=source.prefix_match)
             return signed_by_side(d, c, 'net'), "", False, ""
 
         if formula == Formula.CUM_CREDIT:
-            d, c = self._sql_ledger(source.codes, source.bucket, mode="cum")
+            d, c = self._sql_ledger(source.codes, source.bucket, mode="cum",
+                                    prefix=source.prefix_match)
             return signed_by_side(d, c, 'credit_net'), "", False, ""
 
         if formula == Formula.PERIOD_NET:
-            d, c = self._sql_ledger(source.codes, source.bucket, mode="period")
+            d, c = self._sql_ledger(source.codes, source.bucket, mode="period",
+                                    prefix=source.prefix_match)
             return signed_by_side(d, c, 'net'), "", False, ""
 
         if formula == Formula.COMPOSITE:
@@ -700,6 +712,15 @@ def reconcile_draft_lines(*, report_type: str, column: str, lines,
                 key=key, label=line.name, engine_value=Decimal("0"), sql_value=None,
                 diff=Decimal("0"), matched=True, skipped=True,
                 skip_reason="no_dsl_field", note=note))
+            continue
+
+        # 第四态（#248 D1）：有取数键但科目不在本账套的底稿行「本账套不适用」，
+        # 不参与数值差异——一边空白一边 0.00 不是差异，硬比会报假差异。
+        if row.get(amount_key.replace('_amount', '_status')) == 'not_applicable':
+            fields.append(FieldReconciliation(
+                key=key, label=line.name, engine_value=Decimal("0"), sql_value=None,
+                diff=Decimal("0"), matched=True, skipped=True,
+                skip_reason="not_applicable", note="底稿行不适用（本账套无对应科目），不参与数值差异"))
             continue
 
         missing_dsl = getattr(line, "missing_dsl", ())

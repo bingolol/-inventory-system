@@ -125,6 +125,35 @@ def test_report_template_or_period_change_requires_new_preview(client, changed):
     assert response.json()['error']['code'] == 'REPORT_PREVIEW_STALE'
 
 
+def test_not_applicable_rows_export_blank_while_zero_rows_are_written(client):
+    """正对照（#248 D1）：同一张模板、同一份导出里，「这个事实是零」照写 0.00，
+    「没有这个事实」（1411 未建账）必须留空——写 0 与留空在导出产物里可区分。"""
+    bank = client.post('/api/bank-accounts', json={"balance": 0, 'bank_name': '虚构银行',
+        'account_number': 'NA-EXPORT'}, headers=headers())
+    assert bank.status_code == 200, bank.text
+    entry = client.post('/api/bank/entry', json={'entry_type': 'interest_income', 'amount': '1.00',
+        'transaction_date': '2026-09-21'}, headers=headers())
+    assert entry.status_code == 200, entry.text
+    template = build_template(amount_prefill=None)
+    form = {'report_type': 'monthly', 'date': '2026-09-30'}
+    preview = client.post('/api/export/cwbb-xqykjzz/preview', data=form,
+        files={'template': ('空格模板.xls', template, 'application/vnd.ms-excel')}, headers=headers())
+    assert preview.status_code == 200, preview.text
+    assert preview.json()['ready'] is True, preview.json()['report']['precheck']
+    exported = client.post('/api/export/cwbb-xqykjzz',
+        data={**form, 'expected_fingerprint': preview.json()['fingerprint']},
+        files={'template': ('空格模板.xls', template, 'application/vnd.ms-excel')}, headers=headers())
+    assert exported.status_code == 200, exported.text[:200]
+    sheet = xlrd.open_workbook(file_contents=exported.content, formatting_info=True).sheet_by_name('资产负债表')
+    line_rows = {int(sheet.cell_value(row, 2)): row for row in range(sheet.nrows)
+                 if isinstance(sheet.cell_value(row, 2), float) and sheet.cell_value(row, 2) == int(sheet.cell_value(row, 2))}
+    zero_cell = sheet.cell(line_rows[12], 4)   # 库存商品：科目存在，0.00 是有依据的金额值
+    assert zero_cell.ctype == xlrd.XL_CELL_NUMBER and zero_cell.value == 0.0, zero_cell
+    blank_cell = sheet.cell(line_rows[13], 4)  # 周转材料：本账套无 1411，留空
+    assert blank_cell.ctype in (xlrd.XL_CELL_EMPTY, xlrd.XL_CELL_BLANK), blank_cell
+    assert blank_cell.value in ('', None), blank_cell
+
+
 def test_pending_classification_cannot_be_exported_as_zero(client):
     opening = client.post('/api/opening-balances', json={"cash_balance": 0, "bank_balance": 0, "accounts_receivable": 0, "fixed_assets_original": 0, "accumulated_depreciation": 0, "intangible_assets_original": 0, "accumulated_amortization": 0, "accounts_payable": 0, "tax_payable": 0, "long_term_borrowings": 0, "retained_earnings": 0, "force": False, 'date': '2026-01-01', 'inventory_value': '113.00', 'paid_in_capital': '113.00'}, headers=headers())
     assert opening.status_code == 200, opening.text

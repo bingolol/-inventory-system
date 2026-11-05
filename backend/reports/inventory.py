@@ -23,9 +23,48 @@ def stock_components(moves):
     return aggregates, move_ids
 
 
+def excluded_negative_stock(aggregates):
+    """净数量 ≤ 0 且 value ≠ 0 的商品：不进存货估值的被排除项。
+
+    排除本身是估值口径（负数量不是资产），静默是呈现缺陷（#248 D4）：
+    估值的钱被丢掉了，用户却看不到。消费方必须把返回项送进显式警告通道。
+    """
+    return {product_id: (quantity, value)
+            for product_id, (quantity, value) in aggregates.items()
+            if quantity <= 0 and value != 0}
+
+
 def stock_value(snapshot):
     aggregates, move_ids = stock_components(snapshot.stock_moves())
     return sum((value for quantity, value in aggregates.values() if quantity > 0), Decimal('0')), move_ids
+
+
+def negative_stock_warnings(snapshot):
+    """D4 警告通道：被排除出估值的负库存商品，逐个写明商品与丢弃金额。
+
+    与 stock_value 共用 stock_components 聚合与 excluded_negative_stock 判据，
+    同一条路径「过滤」与「警告」成对出现；调用方（报送底稿）把返回项并入
+    precheck.issues，无警告输出的同路径视为未修。
+    """
+    aggregates, _ = stock_components(snapshot.stock_moves())
+    excluded = excluded_negative_stock(aggregates)
+    if not excluded:
+        return []
+    from models import Product
+    names = {row.id: row.name for row in snapshot._db.query(Product).filter(
+        Product.id.in_(excluded)).all()}
+    warnings = []
+    for product_id, (quantity, value) in sorted(excluded.items()):
+        name = names.get(product_id) or f'商品#{product_id}'
+        warnings.append({
+            'code': 'negative_stock_excluded',
+            'item': f'{name}库存',
+            'amount': str(abs(value).quantize(Decimal('0.01'))),
+            'message': (f'商品「{name}」库存净数量 {quantity}、对应成本 {abs(value).quantize(Decimal("0.01"))} 元'
+                        f'未计入存货估值（净数量不大于0），请核对退货、更正或调整单据；'
+                        f'这部分金额被排除而非归零，不能当作已估值'),
+        })
+    return warnings
 
 
 def sum_abs_cost(moves):
@@ -37,7 +76,9 @@ def inventory_value(snapshot):
     value = Decimal('0')
     ids = []
     for code in INVENTORY_COMPONENT_CODES:
-        debit, credit, line_ids = snapshot.trace_cum_dc(code)
+        # 前缀聚合与 BS 存货其中行同口径（#248 D2）：组成科目建了子科目而
+        # 分录记在子科目上时，精确匹配会让第 9 行取到空。
+        debit, credit, line_ids = snapshot.trace_cum_dc_prefix(code)
         value += signed_by_side(debit, credit, 'debit')
         ids.extend(line_ids)
     if ids:

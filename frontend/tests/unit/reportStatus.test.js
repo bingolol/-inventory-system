@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { chainItemDetail, chainItemText, chainTone, summarizeStatusChain } from '../../src/utils/reportStatus'
+import { chainItemDetail, chainItemText, chainTone, reconcileStatementStatus, reconcileText, reconcileTone, summarizeStatusChain } from '../../src/utils/reportStatus'
 
 const item = (key, state, detail = {}) => ({ key, label: key, state, detail })
 const labeled = (key, label, state, detail = {}) => ({ key, label, state, detail })
@@ -39,5 +39,38 @@ describe('报表版本六态文案', () => {
     expect(summarizeStatusChain(chain)).toContain('已申报：用户声明已报送，待外部确认')
     expect(chainTone(chain[1])).toBe('warning')
     expect(chainTone(chain[4])).toBe('info')
+  })
+})
+
+describe('报表对账四态（#273/#248）', () => {
+  const col = (status, verified) => ({ summary: { status, verified } })
+
+  it('四态文案各一条，通过只认 all_verified_matched', () => {
+    expect(reconcileText('all_verified_matched')).toBe('对账通过')
+    expect(reconcileText('partial_verified')).toBe('部分验证通过（其余无法独立验证）')
+    expect(reconcileText('mismatch_found')).toBe('对账发现差异，需核对')
+    expect(reconcileText('unverified')).toBe('未验证，不能当作通过')
+    expect(reconcileText('unknown_value')).toBe('未验证，不能当作通过')
+    expect(reconcileTone('all_verified_matched')).toBe('success')
+    expect(reconcileTone('mismatch_found')).toBe('danger')
+  })
+
+  it('零验证不得显示通过：verified 为 0 时即使状态声称通过也落未验证', () => {
+    expect(reconcileStatementStatus([col('all_verified_matched', 0)])).toBe('unverified')
+    expect(reconcileStatementStatus([col('unverified', 0)])).toBe('unverified')
+    expect(reconcileStatementStatus([])).toBe('unverified')
+    expect(reconcileStatementStatus([col('all_verified_matched', 28)])).toBe('all_verified_matched')
+  })
+
+  it('同一报表多列聚合：有差异报差异，部分验证让位于零验证', () => {
+    expect(reconcileStatementStatus([
+      col('all_verified_matched', 33), col('mismatch_found', 30),
+    ])).toBe('mismatch_found')
+    expect(reconcileStatementStatus([
+      col('partial_verified', 30), col('all_verified_matched', 22),
+    ])).toBe('partial_verified')
+    expect(reconcileStatementStatus([
+      col('partial_verified', 30), col('unverified', 0),
+    ])).toBe('unverified')
   })
 })

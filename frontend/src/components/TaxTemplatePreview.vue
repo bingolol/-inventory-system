@@ -38,12 +38,12 @@
           <tr v-for="(row, idx) in bsRows" :key="idx" :class="rowClass(row.left, row.right)">
             <td :class="['tt-left', indentClass(row.left.name)]">{{ row.left.name }}</td>
             <td class="tt-center">{{ row.left.lineNo }}</td>
-            <td class="tt-right">{{ fmt(row.left.endAmt) }}</td>
-            <td class="tt-right">{{ fmt(row.left.startAmt) }}</td>
+            <td class="tt-right">{{ fmt(row.left.endAmt, row.left.endStatus) }}</td>
+            <td class="tt-right">{{ fmt(row.left.startAmt, row.left.startStatus) }}</td>
             <td :class="['tt-left', indentClass(row.right.name)]">{{ row.right.name }}</td>
             <td class="tt-center">{{ row.right.lineNo }}</td>
-            <td class="tt-right">{{ fmt(row.right.endAmt) }}</td>
-            <td class="tt-right">{{ fmt(row.right.startAmt) }}</td>
+            <td class="tt-right">{{ fmt(row.right.endAmt, row.right.endStatus) }}</td>
+            <td class="tt-right">{{ fmt(row.right.startAmt, row.right.startStatus) }}</td>
           </tr>
         </tbody>
       </table>
@@ -64,8 +64,8 @@
           <tr v-for="item in items" :key="item.line_no" :class="singleRowClass(item)">
             <td :class="['tt-left', indentClass(item.name)]">{{ item.name }}</td>
             <td class="tt-center">{{ item.line_no }}</td>
-            <td class="tt-right">{{ fmt(data?.report_type === 'annual' ? item.cumulative_amount : item.period_amount) }}</td>
-            <td class="tt-right">{{ fmt(data?.report_type === 'annual' ? item.prior_amount : item.cumulative_amount) }}</td>
+            <td class="tt-right">{{ fmt(data?.report_type === 'annual' ? item.cumulative_amount : item.period_amount, data?.report_type === 'annual' ? item.cumulative_status : item.period_status) }}</td>
+            <td class="tt-right">{{ fmt(data?.report_type === 'annual' ? item.prior_amount : item.cumulative_amount, data?.report_type === 'annual' ? item.prior_status : item.cumulative_status) }}</td>
           </tr>
         </tbody>
       </table>
@@ -112,18 +112,20 @@ const bsRows = computed(() => {
 })
 
 function wrap(item) {
-  if (!item) return { name: '', lineNo: '', endAmt: '', startAmt: '', periodAmt: '', cumulativeAmt: '' }
+  if (!item) return { name: '', lineNo: '', endAmt: '', startAmt: '', endStatus: '', startStatus: '' }
   return {
     name: item.name || '',
     lineNo: item.line_no ?? '',
     endAmt: item.end_amount,
     startAmt: item.start_amount,
-    periodAmt: item.period_amount,
-    cumulativeAmt: item.cumulative_amount,
+    endStatus: item.end_status,
+    startStatus: item.start_status,
   }
 }
 
-function fmt(v) {
+// 第四态（#248）：not_applicable 显示 —，与「待确认」（金额未知）和 0.00（事实为零）区分。
+function fmt(v, status) {
+  if (status === 'not_applicable') return '—'
   if (v === null) return '待确认'
   if (v === '' || v === undefined) return ''
   const n = Number(v)

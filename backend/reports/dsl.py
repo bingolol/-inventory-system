@@ -81,6 +81,7 @@ class Source:
     ref: List[str]  # SUM_FIELDS deps 别名
     signs: Dict[str, int]  # SUM_FIELDS 带符号
     sql_label: str = ""  # SQL_SOURCE 用：这条独立直查的具名标识，进对账报告
+    prefix_match: bool = False  # True=科目编码前缀聚合（含子科目）；总账类公式默认开（#248 D2）
 
 
 @dataclass(frozen=True)
@@ -122,19 +123,35 @@ class Check:
 # Source 工厂函数
 # ═══════════════════════════════════════════════════════════════
 
-def LEDGER_BALANCE(codes: List[str], bucket: Bucket = Bucket.PNL_EXCLUDED) -> Source:
-    """资产余额 = 累计(借-贷)"""
-    return Source(formula=Formula.CUM_BALANCE, codes=list(codes), bucket=bucket, deps=[], parts=[], ref=[], signs={}, source_models=[], subaccount_codes=[])
+def LEDGER_BALANCE(codes: List[str], bucket: Bucket = Bucket.PNL_EXCLUDED,
+                   prefix_match: bool = True) -> Source:
+    """资产余额 = 累计(借-贷)。
+
+    prefix_match 默认开（#248 D2）：科目建了 4-2-2 子科目而分录记在子科目上时，
+    精确匹配父编码取到空、父行静默显示 0.00。编码体系（4-2-2 定长层级）保证
+    前缀聚合只覆盖本科目及其子科目，不会误伤其他科目；同一取数来源的编码清单
+    里不允许出现互为前缀的编码（invariants 层不变量拦截），因此聚合不会把同一笔
+    分录算两遍。
+    """
+    return Source(formula=Formula.CUM_BALANCE, codes=list(codes), bucket=bucket,
+                  prefix_match=prefix_match, deps=[], parts=[], ref=[], signs={},
+                  source_models=[], subaccount_codes=[])
 
 
-def LEDGER_CREDIT(codes: List[str], bucket: Bucket = Bucket.PNL_EXCLUDED) -> Source:
-    """负债/权益/收入余额 = 累计(贷-借)"""
-    return Source(formula=Formula.CUM_CREDIT, codes=list(codes), bucket=bucket, deps=[], parts=[], ref=[], signs={}, source_models=[], subaccount_codes=[])
+def LEDGER_CREDIT(codes: List[str], bucket: Bucket = Bucket.PNL_EXCLUDED,
+                  prefix_match: bool = True) -> Source:
+    """负债/权益/收入余额 = 累计(贷-借)；前缀聚合口径同 LEDGER_BALANCE。"""
+    return Source(formula=Formula.CUM_CREDIT, codes=list(codes), bucket=bucket,
+                  prefix_match=prefix_match, deps=[], parts=[], ref=[], signs={},
+                  source_models=[], subaccount_codes=[])
 
 
-def LEDGER_PERIOD(codes: List[str], bucket: Bucket = Bucket.PNL_EXCLUDED) -> Source:
-    """期间净额（借-贷）"""
-    return Source(formula=Formula.PERIOD_NET, codes=list(codes), bucket=bucket, deps=[], parts=[], ref=[], signs={}, source_models=[], subaccount_codes=[])
+def LEDGER_PERIOD(codes: List[str], bucket: Bucket = Bucket.PNL_EXCLUDED,
+                  prefix_match: bool = True) -> Source:
+    """期间净额（借-贷）；前缀聚合口径同 LEDGER_BALANCE。"""
+    return Source(formula=Formula.PERIOD_NET, codes=list(codes), bucket=bucket,
+                  prefix_match=prefix_match, deps=[], parts=[], ref=[], signs={},
+                  source_models=[], subaccount_codes=[])
 
 
 def LEDGER_COMPOSITE(parts: List[Part], bucket: Bucket = Bucket.PNL_EXCLUDED) -> Source:
