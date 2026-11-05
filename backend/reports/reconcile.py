@@ -200,13 +200,19 @@ def _sql_ledger_query(db, ledger, codes: List[str], bucket: Bucket,
     elif bs_cutoff is not None:
         q = q.filter(AccountMove.date_l1 <= bs_cutoff)
 
-    # source_model 过滤
+    # source_model 过滤。快照侧把 source_type 为 NULL 的行归一为 "" 保留
+    # （_snapshot.py 的 sm or ""），旧 helpers 的 _lp 同为 IS NULL OR NOT IN；
+    # SQL 三值逻辑会把 NOT IN 对 NULL 行求成 NULL 而整行丢弃，必须显式 OR IS NULL
+    # 与另两条路径对齐，否则 NULL source_type 的凭证两路径处理相反。
     if source_mode == "include":
         q = q.filter(AccountMove.source_type.in_(_INTERNAL_TRANSFER_MODELS))
     elif source_mode == "exclude":
         exclude_set = _BUCKET_EXCLUDE.get(bucket, frozenset())
         if exclude_set:
-            q = q.filter(~AccountMove.source_type.in_(exclude_set))
+            q = q.filter(or_(
+                AccountMove.source_type.is_(None),
+                AccountMove.source_type.notin_(exclude_set),
+            ))
     # "all" 不过滤
 
     row = q.one()

@@ -33,7 +33,7 @@ def posted_ledger(db):
     cash = db.query(LedgerAccount).filter_by(ledger_id=ledger.id, code="1001").one()
     move = AccountMove(ledger_id=ledger.id, move_type="entry",
                        date_l1=datetime(2025, 6, 15).date(), source_type="sale",
-                       source_id=1, name="SALE-001")
+                       source_id=1, name="SALE-001", state="posted")
     db.add(move)
     db.flush()
     db.add_all([
