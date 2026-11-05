@@ -28,7 +28,7 @@ from commands.orders import (
 )
 # BR-27: tax_amount 为外部输入，发票税额不再内部推导
 
-from utils import _d, Q2
+from utils import _d
 from utils.period import quarter_bounds
 from utils.price import (
     split_amounts,
@@ -162,9 +162,9 @@ async def get_invoices(
     return InvoiceListResponse(
         total=total, items=invoice_outs,
         summary=InvoiceListSummary(
-            amount_without_tax=_d(agg[0]).quantize(Q2),
-            tax_amount=_d(agg[1]).quantize(Q2),
-            amount_with_tax=_d(agg[2]).quantize(Q2),
+            amount_without_tax=price_quantize(agg[0]),
+            tax_amount=price_quantize(agg[1]),
+            amount_with_tax=price_quantize(agg[2]),
         ),
     )
 
@@ -238,7 +238,7 @@ async def quick_create_invoice(
     - 携带可选 `fixed_asset` 嵌套对象时，同事务内原子创建发票 + 固定资产并关联。
     """
     tax_amount = _d(invoice.tax_amount)
-    amount_without_tax = (_d(invoice.amount_with_tax) - tax_amount).quantize(Q2)
+    amount_without_tax = without_tax_from(invoice.amount_with_tax, tax_amount)
 
     try:
         with unit_of_work(db):
@@ -372,7 +372,7 @@ async def upload_pdf(
         buffer.write(await file.read())
 
     # BR-27: tax_amount 为外部输入，不推导
-    amount_without_tax = (_d(amount_with_tax) - _d(tax_amount)).quantize(Q2)
+    amount_without_tax = without_tax_from(amount_with_tax, tax_amount)
 
     # 日期解析与唯一性校验由 CreateInvoice Command 负责，路由层不再重复
     try:

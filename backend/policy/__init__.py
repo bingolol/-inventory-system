@@ -68,6 +68,8 @@ _LAZY_EXPORTS: dict[str, tuple[str, ...]] = {
         "SURCHARGE_HALVING_FACTOR",
         "urban_construction_rate_fact",
         "load_surcharge_facts",
+        "SurchargeEffectiveRates",
+        "effective_rates",
     ),
     "declaration_mapper": (
         "map_vat_to_main_form",

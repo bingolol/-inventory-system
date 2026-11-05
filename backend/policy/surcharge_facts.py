@@ -165,3 +165,33 @@ def load_surcharge_facts(
         halving_factor=halving.value if halving else None,
         ref_date=ref,
     )
+
+
+@dataclass(frozen=True)
+class SurchargeEffectiveRates:
+    """减半征收后的实际执行税率（六税两费优惠已并入）。"""
+    total: Decimal
+    urban_construction_tax: Decimal
+    education_surcharge: Decimal
+    local_education_surcharge: Decimal
+
+
+def effective_rates(facts: SurchargeFacts, *, halved: bool) -> SurchargeEffectiveRates:
+    """政策税率 → 实际执行税率，全树唯一口径。
+
+    halved=True 但当前参考日已无有效减半因子时报 PolicyExpiredError，不按全额征后谎称已减半，
+    也不回落成某个默认系数；政策取档口径变化只改这里，读侧不得自带 `rate * halving` 副本。
+    """
+    if not halved:
+        factor = Decimal("1")
+    elif facts.halving_factor is None:
+        raise PolicyExpiredError("SURCHARGE_HALVING_FACTOR",
+                                 SURCHARGE_HALVING_FACTOR.effective_to, facts.ref_date)
+    else:
+        factor = facts.halving_factor
+    return SurchargeEffectiveRates(
+        total=facts.total_rate * factor,
+        urban_construction_tax=facts.urban_construction_tax_rate * factor,
+        education_surcharge=facts.education_surcharge_rate * factor,
+        local_education_surcharge=facts.local_education_surcharge_rate * factor,
+    )

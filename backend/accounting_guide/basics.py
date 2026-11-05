@@ -5,6 +5,7 @@ from sqlalchemy.orm import Session
 
 from crud.finance.income_statement import generate_income_statement
 from utils import _d, Q2
+from utils.price import minus
 from utils.period import quarter_label_of
 
 
@@ -20,7 +21,7 @@ def build_module_basics(db: Session, account_id: int, start_date: datetime, end_
     selling_expense = _d(is_data.get("selling_expenses", 0)).quantize(Q2)
     fin_expense = _d(is_data.get("financial_expenses", 0)).quantize(Q2)
     total_expenses = (admin_expense + selling_expense + fin_expense).quantize(Q2)
-    profit = (revenue - cost - total_expenses).quantize(Q2)
+    profit = minus(minus(revenue, cost), total_expenses)
 
     expense_items = []
     if admin_expense > 0:

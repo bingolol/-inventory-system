@@ -113,6 +113,8 @@ def generate_cwbb_xqykjzz(
             d, c = snapshot.per_dc(code, datetime.min, snapshot.cutoff, exclude=frozenset({EntityType.OPENING_BALANCE.value}))
             values[key] = d - c
             classified += d - c
+        # @verifies: 资产负债表存货总额 对 材料/商品/在制/周转材料四类之和。
+        # 差值是「尚缺分类依据」的缺口读数，不派生新金额；合进引擎就变成自证，故留在读侧。
         gap = (_d(values['inventory']) - classified).quantize(Q2)
         inventory_gaps[label] = gap
         if gap:
@@ -395,6 +397,8 @@ def generate_cwbb_xqykjzz(
         for row in cash_flow_statement:
             row[column + '_sources'] = source['detail_sources'].get(f"CF{row['line_no']:02}", [])
     for label, values in [('期末', bs_end), ('年初', bs_start)]:
+        # @verifies: 总资产 对 总负债和所有者权益（AS-01 借贷平衡在报表侧的读数）。
+        # 差值非零即出 balance_sheet_unbalanced 提示；这是校验不是派生，不许下沉引擎。
         diff = (_d(values['total_assets']) - _d(values['total_liabilities_and_equity'])).quantize(Q2)
         if diff:
             issues.append({'code': 'balance_sheet_unbalanced', 'item': label + '资产负债表', 'amount': str(diff),
