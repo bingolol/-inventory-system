@@ -14,7 +14,8 @@ from account_codes import CHART_OF_ACCOUNTS
 from domain.ledger_sign import (
     SIGNED_AMOUNT_CASE_SQL, account_is_debit, signed_aml_amount,
 )
-from migrations.signed_ledger_view import VIEW_NAME
+from migrations import signed_ledger_view
+from migrations.signed_ledger_view import VIEW_NAME, SIGNED_BALANCE_SQL, ensure_view
 from models_finance import AccountMove, AccountMoveLine, Ledger, LedgerAccount
 from tests.factories import ensure_default_account
 
@@ -159,7 +160,7 @@ def test_divergent_case_fragment_is_caught_by_the_parity_check(db):
 
     没有这条，正面用例绿了也证明不了断言咬得住——两面各改一遍只留下一边时，
     要看得见红的就是这套比对。报出的两条也正是符号池与 engine_ledger 的口径差，
-    收敛它们要改报表数值，属口径决定，另票处理。
+    属口径决定（#258），本票只登记不修。
     """
     divergent = (
         "CASE "
@@ -172,3 +173,88 @@ def test_divergent_case_fragment_is_caught_by_the_parity_check(db):
     diverged = _parity_divergences(db.connection(), divergent, sorted(_type_to_code()))
     assert [t for t, _sql, _py in diverged] == ["asset_contra", "expense"], (
         f"对拍没抓住 SQL 面的口径漂移：{diverged}")
+
+
+def test_222104_audit_balance_is_fed_by_the_view(db):
+    """消费点钉住：222104 体检的余额真由视图的 signed_amount 供给，不是 Python 侧再算一遍。
+
+    三段取证：值等于 credit−debit；等于视图聚合；把视图摘掉后体检直接报错——
+    只有第三段能证明「视图被消费」，否则「两面同源」只是声明。
+    """
+    from migrations.tax_222104 import LEGACY_CODE, audit_222104
+
+    ensure_default_account(db, account_id=1)
+    ledger = db.query(Ledger).filter(Ledger.code == "test").one()
+    legacy = LedgerAccount(ledger_id=ledger.id, code=LEGACY_CODE, name="旧附加税汇总",
+                           account_type="liability", is_leaf=True, is_active=True)
+    cash = db.query(LedgerAccount).filter(
+        LedgerAccount.ledger_id == ledger.id, LedgerAccount.code == "1001").one()
+    db.add(legacy)
+    db.flush()
+    move = AccountMove(ledger_id=ledger.id, name="旧附加税归集", move_type="manual",
+                       date_l1=date(2026, 1, 31), state="posted")
+    db.add(move)
+    db.flush()
+    db.add_all([
+        AccountMoveLine(move_id=move.id, ledger_account_id=legacy.id,
+                        debit_l2=Decimal("0"), credit_l2=Decimal("12.00")),
+        AccountMoveLine(move_id=move.id, ledger_account_id=cash.id,
+                        debit_l2=Decimal("12.00"), credit_l2=Decimal("0")),
+    ])
+    db.commit()
+
+    result = audit_222104(db, ledger.id)
+    assert result["balance"] == Decimal("12.00"), "负债类带号余额应等于贷方净额"
+    assert result["credit"] - result["debit"] == result["balance"]
+    assert result["balance"] == Decimal(str(db.connection().execute(
+        text(SIGNED_BALANCE_SQL), {"ledger_account_id": legacy.id}).scalar()))
+
+    connection = db.connection()
+    connection.execute(text("DROP VIEW " + VIEW_NAME))
+    try:
+        with pytest.raises(Exception, match="no such table"):
+            audit_222104(db, ledger.id)
+    finally:
+        # 视图是本票的生产防线对象，测试里摘掉必须在同一用例内装回，不留给后续用例
+        ensure_view(connection)
+    assert audit_222104(db, ledger.id)["balance"] == Decimal("12.00")
+
+
+def test_ensure_view_rebuilds_a_stale_definition(db):
+    """老库里躺着旧定义时 ensure_view 要按当前定义重建；重建后幂等。"""
+    connection = db.connection()
+    connection.execute(text("DROP VIEW IF EXISTS " + VIEW_NAME))
+    connection.execute(text(
+        "CREATE VIEW " + VIEW_NAME + " AS SELECT aml.id AS aml_id, 0 AS signed_amount "
+        "FROM account_move_lines aml"))
+    stale = connection.execute(
+        text("SELECT sql FROM sqlite_master WHERE type = 'view' AND name = :name"),
+        {"name": VIEW_NAME}).scalar()
+    assert "substr(account_type" not in stale, "预置的旧定义没生效，这段对拍会空跑"
+
+    ensure_view(connection)
+    installed = connection.execute(
+        text("SELECT sql FROM sqlite_master WHERE type = 'view' AND name = :name"),
+        {"name": VIEW_NAME}).scalar()
+    assert " ".join(SIGNED_AMOUNT_CASE_SQL.split()) in " ".join(installed.split())
+
+    ensure_view(connection)
+    again = connection.execute(
+        text("SELECT sql FROM sqlite_master WHERE type = 'view' AND name = :name"),
+        {"name": VIEW_NAME}).scalar()
+    assert again == installed, "定义已一致时重建漂了"
+
+
+def test_checkfirst_recognises_the_current_definition_only(db):
+    """checkfirst 的三种现状分别判：无视图 / 旧定义 / 仅换行差异的当前定义。
+
+    这一支管住的是「非维护模式下 create_all 不执行 DDL」那条真实约束：
+    一致时不动 DDL，视图才不会撞引擎的 DDL 红线（阶段3 曾因此 6 条 setup ERROR）。
+    """
+    assert signed_ledger_view._is_current(None) is False
+    assert signed_ledger_view._is_current(
+        "CREATE VIEW v_account_move_lines_signed AS SELECT 1 AS signed_amount") is False
+    assert signed_ledger_view._is_current(
+        signed_ledger_view._CREATE_VIEW_SQL.replace("  ", " \n ")) is True
+    assert signed_ledger_view._is_current(
+        " ".join(signed_ledger_view._CREATE_VIEW_SQL.split())) is True
