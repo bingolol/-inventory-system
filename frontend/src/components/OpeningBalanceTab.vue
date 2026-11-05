@@ -85,7 +85,7 @@
 
 <script setup>
 import { ref, computed } from 'vue'
-import { ElMessage } from 'element-plus'
+import { ElMessage, ElMessageBox } from 'element-plus'
 import financeApi from '../api/finance'
 import { formatMoney } from '../utils/format'
 import { useAccountAwareData } from '../composables/useAccountAwareData'
@@ -170,6 +170,14 @@ async function loadData() {
   finally { historyLoading.value = false }
 }
 
+// force 自 T4 起必填（无声明层默认）：false = 不遮蔽原期初。
+// 后端遇到"已有期初/已过账业务"会返回需要确认的错误码，由用户明确确认后才以 force=true 重建。
+const FORCE_CONFIRM_CODES = [
+  'OPENING_BALANCE_SHADOW_CONFIRM_REQUIRED',
+  'OPENING_BALANCE_LATE_CONFIRM_REQUIRED',
+  'OPENING_BALANCE_HAS_POSTED_MOVES',
+]
+
 async function handleSave() {
   if (!formRef.value) return
   const valid = await formRef.value.validate().catch(() => false)
@@ -181,11 +189,24 @@ async function handleSave() {
       await financeApi.updateOpeningBalance(form.value.id, form.value)
       ElMessage.success('更新成功')
     } else {
-      await financeApi.createOpeningBalance(form.value)
+      try {
+        await financeApi.createOpeningBalance({ ...form.value, force: false })
+      } catch (e) {
+        const code = e?.response?.data?.error?.code
+        if (!FORCE_CONFIRM_CODES.includes(code)) throw e
+        await ElMessageBox.confirm(
+          '该账本已有期初余额或已过账业务。确认用本次输入遮蔽原期初？原期初凭证会被冲红后重建。',
+          '需要确认', { type: 'warning', confirmButtonText: '确认重建', cancelButtonText: '取消' }
+        )
+        await financeApi.createOpeningBalance({ ...form.value, force: true })
+      }
       ElMessage.success('保存成功')
     }
     resetForm(); loadData()
-  } catch (e) { handleError(e, { defaultMsg: '保存失败，请检查输入数据是否正确并确保借贷平衡' }) }
+  } catch (e) {
+    if (e === 'cancel' || e === 'close') return
+    handleError(e, { defaultMsg: '保存失败，请检查输入数据是否正确并确保借贷平衡' })
+  }
   finally { saving.value = false }
 }
 

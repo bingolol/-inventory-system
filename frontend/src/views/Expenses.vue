@@ -92,6 +92,16 @@
           <FormField label="类别" prop="category"><el-input v-model="expenseForm.category" placeholder="如 办公用品" /></FormField>
           <FormField label="功能分类"><el-select v-model="expenseForm.functional_category" style="width:100%"><el-option v-for="opt in enumsStore.expenseFunctionCategoryOptions" :key="opt.value" :label="opt.label" :value="opt.value" /></el-select></FormField>
           <FormField label="金额" prop="amount"><el-input v-model.number="expenseForm.amount" /></FormField>
+          <FormField label="付款方式">
+            <el-select v-model="expenseForm.payment_method" style="width:100%">
+              <el-option label="公司账户（挂应付，未付）" value="company" />
+              <el-option label="个人垫付（挂其他应付款，直接记已付）" value="private_advance" />
+            </el-select>
+          </FormField>
+          <template v-if="expenseForm.payment_method === 'private_advance'">
+            <FormField label="实际垫付人" prop="advancer_name"><el-input v-model="expenseForm.advancer_name" placeholder="必须填写真实垫付人姓名" /></FormField>
+            <FormField label="垫付日期"><el-date-picker v-model="expenseForm.advance_date" type="date" value-format="YYYY-MM-DD" style="width:100%" placeholder="默认等于费用日期，须与费用日期同日" /></FormField>
+          </template>
           <FormField label="描述"><el-input v-model="expenseForm.description" type="textarea" :rows="2" /></FormField>
         </FormGroup>
       </el-form>
@@ -106,6 +116,8 @@
           <FormField label="方式"><el-select v-model="paymentForm.payment_method" style="width:100%"><el-option label="公司账户" value="company" /><el-option label="个人垫付" value="private_advance" /></el-select></FormField>
           <FormField v-if="paymentForm.payment_method==='private_advance'" label="实际垫付人" prop="advancer_name"><el-input v-model="paymentForm.advancer_name" placeholder="必须填写真实垫付人姓名" /></FormField>
           <FormField v-if="paymentForm.payment_method!=='private_advance'" label="银行账户"><el-select v-model="paymentForm.bank_account_id" clearable style="width:100%" placeholder="选填"><el-option v-for="ba in bankAccounts" :key="ba.id" :label="ba.bank_name" :value="ba.id" /></el-select></FormField>
+          <!-- 代扣个人所得税：工资类费用发放时填代扣税额，其余填 0（PaymentCreate 必填，无默认值） -->
+          <FormField label="代扣个税"><el-input-number v-model="paymentForm.withholding_tax_amount" :precision="2" :min="0" style="width:100%" controls-position="right" /></FormField>
           <FormField label="描述"><el-input v-model="paymentForm.description" /></FormField>
         </FormGroup>
       </el-form>
@@ -149,7 +161,7 @@ const filterForm = ref({ year: '' })
 const { bankAccounts, loadBankAccounts } = useBankAccounts()
 const paymentDialogVisible = ref(false)
 const paymentTarget = ref(null)
-const paymentForm = ref({ amount: 0, payment_date: '', payment_method: 'company', advancer_name: '', bank_account_id: null, description: '' })
+const paymentForm = ref({ amount: 0, payment_date: '', payment_method: 'company', advancer_name: '', bank_account_id: null, withholding_tax_amount: 0, description: '' })
 const paymentRequestId = ref('')
 const paymentFormRef = ref(null)
 const paymentSubmitting = ref(false)
@@ -233,16 +245,51 @@ const {
   save: saveExpense
 } = useCrudDialog({
   api: { create: expensesApi.createExpense, update: expensesApi.updateExpense },
-  createEmptyForm: () => ({ category:'', functional_category:'管理费用', amount:0, expense_date:'', description:'' }),
+  createEmptyForm: () => ({
+    category:'', functional_category:'管理费用', amount:0, expense_date:'', description:'',
+    // payment_method / payment_status 自 T4 起必填。公司账户=贷 2202 应付，个人垫付=贷 2241
+    // 并同时生成垫付明细；垫付须给出真实垫付人与垫付日期（后端强制，二者须同日）。
+    payment_method: 'company', advancer_name: '', advance_date: ''
+  }),
+  // 后端 CreateExpense 会按 payment_method 重新判定状态（垫付=已付、其余=未付），
+  // 这里按同一规则给出，避免 payload 与实际落账状态矛盾。
+  beforeSubmit: (f) => {
+    const isAdvance = f.payment_method === 'private_advance'
+    return {
+      category: f.category,
+      functional_category: f.functional_category,
+      amount: f.amount,
+      expense_date: f.expense_date,
+      description: f.description || '',
+      payment_method: f.payment_method || 'company',
+      payment_status: isAdvance ? 'paid' : 'unpaid',
+      advancer_name: isAdvance ? String(f.advancer_name || '').trim() : null,
+      advance_date: isAdvance ? (f.advance_date || f.expense_date) : null,
+    }
+  },
   rules: {
     expense_date: [{ required: true, message: '请选择日期', trigger: 'change' }],
     category: [{ required: true, message: '请输入类别', trigger: 'blur' }],
     amount: [
       { required: true, message: '请输入金额', trigger: 'blur' },
       { validator: (r, v, cb) => (Number(v) > 0 ? cb() : cb(new Error('金额必须大于 0'))), trigger: 'blur' }
-    ]
+    ],
+    advancer_name: [{
+      validator: (r, v, cb) => {
+        if (expenseForm.value?.payment_method === 'private_advance' && !String(v || '').trim()) {
+          return cb(new Error('请填写实际垫付人'))
+        }
+        return cb()
+      },
+      trigger: 'blur'
+    }]
   },
-  mapEdit: (e) => ({ category:e.category, functional_category:e.functional_category||'管理费用', amount:e.amount, expense_date:e.expense_date, description:e.description||'' }),
+  mapEdit: (e) => ({
+    category:e.category, functional_category:e.functional_category||'管理费用', amount:e.amount,
+    expense_date:e.expense_date, description:e.description||'',
+    // 垫付费用创建即已付、不允许再改，能走到编辑的只有公司账户未付单
+    payment_method: e.payment_method || 'company', advancer_name: '', advance_date: ''
+  }),
   createText: '创建成功',
   editText: '更新成功',
   onSuccess: () => reloadAll()
@@ -261,6 +308,8 @@ const openPaymentDialog = async (row) => {
     payment_method: 'company',
     advancer_name: '',
     bank_account_id: null,
+    // 费用付款不涉及代扣个税；PaymentCreate 必填，显式传 0
+    withholding_tax_amount: 0,
     description: `费用 ${row.category} 付款`
   }
   paymentRequestId.value = newRequestId()

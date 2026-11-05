@@ -141,6 +141,12 @@
           <FormField label="结算方式" label-width="80px"><el-select v-model="form.method" style="width:100%"><el-option label="公司账户" value="company" /><el-option label="个人垫付" value="private_advance" /></el-select></FormField>
           <FormField v-if="mode==='payment' && form.method==='private_advance'" label="实际垫付人" label-width="80px" prop="advancer_name"><el-input v-model="form.advancer_name" placeholder="必须填写真实垫付人姓名" /></FormField>
           <FormField v-if="mode!=='payment' || form.method!=='private_advance'" label="银行账户" label-width="80px"><el-select v-model="form.bank_account_id" clearable style="width:100%" placeholder="选择银行账户（可选）"><el-option v-for="ba in bankAccounts" :key="ba.id" :label="ba.bank_name" :value="ba.id" /></el-select></FormField>
+          <!-- 代扣个人所得税：工资发放填代扣税额（实发=金额，应发=金额+代扣），
+               其余付款填 0。后端不判定起征点，按用户口径落账。 -->
+          <FormField v-if="mode==='payment'" label="代扣个税" label-width="80px">
+            <el-input-number v-model="form.withholding_tax_amount" :precision="2" :min="0" style="width:100%" controls-position="right" />
+            <div class="form-hint">{{ form.entity_type === 'salary' ? '工资：填代扣个税，实发=金额，应发=金额+代扣。' : '非工资付款填 0。' }}</div>
+          </FormField>
           <FormField label="描述" label-width="80px"><el-input v-model="form.description" /></FormField>
         </FormGroup>
       </el-form>
@@ -202,6 +208,9 @@ function createEmptyForm() {
     bank_account_id: null,
     tax_type: 'vat',
     tax_period: '',
+    // 代扣个人所得税：仅工资发放会用到（实发=金额，应发=金额+代扣），
+    // 其余付款为 0。T4 起后端无默认值，必须显式给出。
+    withholding_tax_amount: 0,
     description: ''
   }
 }
@@ -462,6 +471,8 @@ const buildPayload = (f) => {
     payload.related_entity_type = 'sale_order'
     payload.related_entity_id = f.related_entity_id
   } else {
+    // 代扣个税：PaymentCreate 必填（T4 起无默认值）。非工资付款恒为 0，工资按用户填写。
+    payload.withholding_tax_amount = Number(f.withholding_tax_amount) || 0
     payload.idempotency_key = paymentRequestId.value || newRequestId()
     if (f.method === 'private_advance') {
       payload.advancer_name = String(f.advancer_name || '').trim()

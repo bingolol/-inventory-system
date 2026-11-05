@@ -73,6 +73,9 @@
             <div class="fa-field"><span class="fa-label" style="min-width:100px;">残值率</span><el-input-number v-model="form.salvage_rate" :min="0" :max="1" :precision="2" :step="0.01" style="width:100%" controls-position="right" /></div>
             <div class="fa-field"><span class="fa-label" style="min-width:100px;">使用寿命</span><el-input-number v-model="form.useful_life" :min="1" style="width:100%" controls-position="right" /></div>
             <div class="fa-field"><span class="fa-label" style="min-width:100px;">折旧方法</span><el-select v-model="form.depreciation_method" style="width:100%"><el-option label="年限平均法" value="年限平均法" /></el-select></div>
+            <div class="fa-field"><span class="fa-label" style="min-width:100px;">增值税率</span><el-input-number v-model="form.tax_rate" :min="0" :max="1" :precision="2" :step="0.01" style="width:100%" controls-position="right" /></div>
+            <div class="fa-field"><span class="fa-label" style="min-width:100px;">付款方式</span><el-select v-model="form.payment_method" style="width:100%"><el-option label="公司付款（贷 2202 应付）" value="company" /><el-option label="个人垫付（贷 2241 其他应付）" value="private_advance" /></el-select></div>
+            <div class="fa-field" v-if="form.payment_method === 'private_advance'"><span class="fa-label" style="min-width:100px;">实际垫付人</span><el-input v-model="form.advancer_name" placeholder="必须填写真实垫付人姓名" /></div>
           </div>
         </div>
         <div class="fa-group" style="border-left-color:var(--success);">
@@ -139,7 +142,10 @@ const defaultForm = () => ({
   asset_code: '', name: '', category: '', original_value: 0,
   salvage_rate: 0.05, useful_life: 12, depreciation_method: '年限平均法',
   start_date: today(),
-  accumulated_depreciation: 0, status: '在用'
+  accumulated_depreciation: 0, status: '在用',
+  // tax_rate / payment_method / advancer_name 自 T4 起必填（or 条件必填），无声明层默认：
+  // 税率 0 = 不价税分离；付款方式决定贷方是 2202 应付还是 2241 其他应付款。
+  tax_rate: 0, payment_method: 'company', advancer_name: ''
 })
 const form = ref(defaultForm())
 
@@ -195,17 +201,30 @@ function showCreate() {
 function showEdit(row) {
   isEdit.value = true
   editingId.value = row.id
-  form.value = { ...row }
+  // 列表契约不含 tax_rate/payment_method（入账时定，改动要走冲红重录），
+  // 用默认值兜住输入框显示，避免空白项被误读成"要清空"
+  form.value = { ...defaultForm(), ...row }
   dialogVisible.value = true
 }
 
 async function handleSave() {
+  if (form.value.payment_method === 'private_advance' && !String(form.value.advancer_name || '').trim()) {
+    ElMessage.warning('个人垫付须填写实际垫付人')
+    return
+  }
+  // advancer_name 只在个人垫付下有值；公司付款显式给 null，不留空串冒充姓名（T4 口径）
+  const payload = {
+    ...form.value,
+    advancer_name: form.value.payment_method === 'private_advance'
+      ? String(form.value.advancer_name).trim()
+      : null,
+  }
   try {
     if (isEdit.value) {
-      await fixedAssetsApi.updateFixedAsset(editingId.value, form.value)
+      await fixedAssetsApi.updateFixedAsset(editingId.value, payload)
       ElMessage.success('更新成功')
     } else {
-      await fixedAssetsApi.createFixedAsset(form.value)
+      await fixedAssetsApi.createFixedAsset(payload)
       ElMessage.success('创建成功')
     }
     dialogVisible.value = false
