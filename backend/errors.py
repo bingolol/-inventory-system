@@ -511,8 +511,10 @@ ERROR_REGISTRY: dict[ErrorCode, tuple[int, ActionType, str, str]] = {
     ),
     ErrorCode.INCOME_STATEMENT_INVALID: (
         422, ActionType.USER_CONFIRM,
-        "利润表公式错误: {message}",
-        "STOP_RETRYING. 利润表数据不一致，请检查各项金额计算是否正确。"
+        "利润表校验失败：快照利润总额 {report_profit} ≠ 总账独立直查利润总额 {ledger_independent_profit}，"
+        "差异 {diff}（期间 {period}）；请检查该期间是否存在未过账（草稿）凭证，再核对两路取数口径",
+        "STOP_RETRYING. 快照与总账独立直查两条路径的利润总额不一致，差异本身就是对账证据："
+        "先检查该期间是否有未过账（草稿）凭证，再核对两路取数口径；不得删除该校验或凑平。"
     ),
     ErrorCode.CASH_FLOW_STATEMENT_INVALID: (
         422, ActionType.USER_CONFIRM,

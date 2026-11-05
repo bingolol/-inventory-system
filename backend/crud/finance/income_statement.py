@@ -56,7 +56,7 @@ def _confirmed_expense_details(db: Session, account_id: int, ledger: Ledger,
         & (models.Expense.account_id == account_id)).filter(
         AccountMove.ledger_id == ledger.id, origin.ledger_id == ledger.id, LedgerAccount.ledger_id == ledger.id,
         LedgerAccount.code.in_([ADMINISTRATIVE_EXPENSES, SELLING_EXPENSES]), AccountMove.date_l1 >= start_dt.date(),
-        AccountMove.date_l1 <= end_dt.date(),
+        AccountMove.date_l1 <= end_dt.date(), AccountMove.state == "posted",
         or_(AccountMove.source_type.is_(None), ~AccountMove.source_type.in_(_CLOSE_SOURCE_MODELS)),
     ).all()
     for code, debit, credit, source_type, category, move_id in rows:
@@ -89,6 +89,7 @@ def _bank_financial_details(db, account_id, ledger, start_dt, end_dt):
         LedgerAccount.ledger_id == ledger.id, LedgerAccount.code == FINANCIAL_EXPENSES,
         origin.source_type == EntityType.BANK_ENTRY.value, models.BankTransaction.account_id == account_id,
         AccountMove.date_l1 >= start_dt.date(), AccountMove.date_l1 <= end_dt.date(),
+        AccountMove.state == "posted",
     ).all()
     interest = Decimal('0')
     classified = Decimal('0')
@@ -106,10 +107,11 @@ def _bank_financial_details(db, account_id, ledger, start_dt, end_dt):
 def _ledger_independent_profit(db: Session, ledger: Ledger, start_dt: datetime, end_dt: datetime) -> Decimal:
     """独立总账直查损益类科目净额（不经过 LedgerSnapshot 缓存）。
 
-    作为 compute_cumulative_profit 的对账基准，两条路径独立取数：
+    作为 compute_cumulative_profit 的对账基准，两条路径独立取数、口径一致
+    （都只统计已过账凭证）：
       - 报表路径：LedgerSnapshot.pnl_dc（内存计算）
       - 校验路径：本函数 SQL 直查（数据库聚合）
-    若两者不一致，说明 snapshot 加载/聚合逻辑有缺陷。
+    若两者不一致，差异本身就是对账证据，由 INCOME_STATEMENT_INVALID 暴露。
     """
 
     def _net(codes: list[str], debit_positive: bool) -> Decimal:
@@ -129,6 +131,7 @@ def _ledger_independent_profit(db: Session, ledger: Ledger, start_dt: datetime, 
             LedgerAccount.code.in_(codes),
             AccountMove.date_l1 >= start_d,
             AccountMove.date_l1 <= end_d,
+            AccountMove.state == "posted",
             # source_model 为 NULL 时不算结转凭证（旧数据/手工凭证），需包含
             or_(AccountMove.source_type.is_(None), ~AccountMove.source_type.in_(_CLOSE_SOURCE_MODELS)),
         ).group_by(LedgerAccount.code).all()
@@ -238,22 +241,19 @@ def generate_income_statement(db: Session, account_id: int, start_date: str, end
     net_profit = gross_profit_total - income_tax_expense
 
     # ── 真校验：报表利润总额 vs 独立总账直查 ──
-    # 两条独立取数路径：snapshot 内存聚合 vs SQL 直查聚合。
-    # 之前用同源公式自我校验恒等不报错，现改为对比两条独立路径。
+    # 两条独立取数路径：snapshot 内存聚合 vs SQL 直查聚合，都只统计已过账凭证。
+    # 两侧不一致时差异本身就是对账证据，校验保留，不得删改或凑平。
     if sn._ledger is not None:
         independent_profit = _ledger_independent_profit(db, sn._ledger, start_dt, end_dt)
         if abs(gross_profit_total - independent_profit) > MONEY_TOLERANCE:
             raise BusinessError(
                 code=ErrorCode.INCOME_STATEMENT_INVALID,
-                
-                data={**{
+                data={
                     "report_profit": float(gross_profit_total),
                     "ledger_independent_profit": float(independent_profit),
                     "diff": float((gross_profit_total - independent_profit).quantize(Q2)),
                     "period": f"{start_date} 至 {end_date}",
-                }, "message": f"利润表校验失败：报表利润总额 {gross_profit_total} ≠ 总账独立直查 {independent_profit}，"
-                    f"差异 {(gross_profit_total - independent_profit).quantize(Q2)}，"
-                    f"说明 LedgerSnapshot 加载/聚合逻辑与 SQL 直查不一致"}
+                },
             )
 
     return {
