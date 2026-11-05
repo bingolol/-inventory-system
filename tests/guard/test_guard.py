@@ -578,11 +578,11 @@ SAMPLES: dict[str, tuple[list[tuple[str, str]], list[tuple[str, str]]]] = {
              'def cost(item):\n    if item.amount_with_tax_l1 is None:\n        raise BusinessError(\n'
              '            code=ErrorCode.TRUTH_SOURCE_FIELD_MISSING,\n'
              '            data={"field_label": "采购行含税额"})\n    return abs(_d(item.amount_with_tax_l1))\n'),
-            # 幂等空值默认（#153 已定不拦不改）
+            # 真·空值默认：保持「没有值」本身，不宣称任何数值
             ("backend/engine_journal.py",
-             'def build(source):\n    return Decimal(str(source.get("tax_amount", 0)))\n'),
+             'def build(source):\n    return source.get("tax_amount", None)\n'),
             ("backend/crud/finance/cash_flow.py",
-             'def row(cf_items):\n    return cf_items.get("CF01", Decimal("0"))\n'),
+             'def row(cf_items):\n    return cf_items.get("CF01", "")\n'),
             # 更新沿用：命令未提供则保留原值（PATCH 语义，非兜底）
             ("backend/commands/orders/_invoice.py",
              "def apply(cmd, invoice):\n    return cmd.change_date or invoice.change_date_l1\n"),
@@ -622,9 +622,9 @@ SAMPLES: dict[str, tuple[list[tuple[str, str]], list[tuple[str, str]]]] = {
             # 布尔真相源 `or` 后面落向另一个真相源字段：落点仍是真相源，方向相反属合法
             ("backend/services/demo.py",
              'def post(item, cmd):\n    return item.get("track_inventory") or cmd.track_inventory_l3\n'),
-            # 三元写法落向幂等空值：`x if x is not None else Decimal("0")` 不改变口径（#153）
+            # 三元写法落向**真·空值**：保持缺值本身，不宣称数值
             ("backend/services/demo.py",
-             'def cost(item):\n    shown = item.amount_with_tax_l1 if item.amount_with_tax_l1 is not None else Decimal("0")\n'
+             'def cost(item):\n    shown = item.amount_with_tax_l1 if item.amount_with_tax_l1 is not None else None\n'
              '    return shown\n'),
             # `and` 链里的布尔真相源仍按分支档报，但显式判缺的比较项不报
             ("backend/services/demo.py",
@@ -1220,6 +1220,38 @@ SAMPLES: dict[str, tuple[list[tuple[str, str]], list[tuple[str, str]]]] = {
             ("tests/e2e/demo.py", 'import database\n\n\ndef test_demo():\n    db = database.SessionLocal()\n    assert db\n'),
             # conftest 的独立临时 engine 工装：指向内存库，不写共享库
             ("tests/integration/conftest.py", 'from sqlalchemy import create_engine\n\n_temp_engine = create_engine("sqlite:///:memory:")\n'),
+        ],
+    ),
+    "G-54": (
+        [
+            # 五种落点各一条：0 是金额值不是空值
+            ("backend/engine_journal.py",
+             'def build(source):\n    return Decimal(str(source.get("tax_amount", 0)))\n'),
+            ("backend/commands/orders/_sale.py",
+             "def total(order):\n    return order.tax_amount_l1 or 0\n"),
+            ("backend/services/demo.py",
+             'def cost(item):\n    shown = item.amount_with_tax_l1 if item.amount_with_tax_l1 is not None else Decimal("0")\n'
+             '    return shown\n'),
+            ("backend/engine_fixed_asset.py",
+             "def disposal(disposal_price=0):\n    return disposal_price\n"),
+            ("backend/models.py",
+             'class Order(Base):\n    total = Column(Numeric(12, 2), default=Decimal("0"))\n'),
+        ],
+        [
+            # 真·空值默认：保持「没有值」本身，不宣称数值
+            ("backend/engine_journal.py",
+             'def build(source):\n    return source.get("tax_amount", None)\n'),
+            ("backend/crud/finance/cash_flow.py",
+             'def row(cf_items):\n    return cf_items.get("CF01", "")\n'),
+            # 落向另一个金额真相源字段：入参回退，方向相反属合法（§2.9）
+            ("backend/commands/orders/_sale.py",
+             "def total(order, fallback):\n    return order.tax_amount_l1 or fallback\n"),
+            # 聚合初值：sum(..., Decimal('0')) 是求和的真实 0，不是缺值兜底
+            ("backend/services/demo.py",
+             "def total(rows):\n    return sum((r.amount_l1 for r in rows), Decimal('0'))\n"),
+            # 布尔真相源由 G-40 布尔档管，本档只看金额/数量字段
+            ("backend/services/demo.py",
+             "def post(item):\n    return item.get('track_inventory', 0)\n"),
         ],
     ),
 }

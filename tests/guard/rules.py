@@ -51,7 +51,8 @@
     G-40 兜底分支（backend 生产 + mcp_server，排除 utils/price.py 本体；#173/#267/#268）：
          缺值时用「另一个金额真相源字段」「另一对象/推算值」「硬编码业务值」或读侧
          「报表金额键折 0」顶替真相源一律拦截，缺值请抛 TRUTH_SOURCE_FIELD_MISSING。
-         写路径档幂等空值默认（Decimal("0")、set()、[]、""、0、None）不判（#153 已定）；
+          真·空值默认（set()、[]、""、None）不判——保持「没有值」本身不宣称数值；
+          **金额键的 0/Decimal("0") 不算空值**（§2.9「空不是 0」），由 G-54 的五种落点档拦；
          读侧装配档（backend/services + backend/routers）例外——报表 DSL Field.key
          登记内的金额键折 0 判红（#268 形状/键集/作用域三层补漏）。
          更新沿用 cmd.x or record.x_l1、业务日期从原单据确定性继承、同一凭证内的
@@ -1042,9 +1043,13 @@ def _detect_g34(rel: str, tree: ast.Module):
 # 判据：缺值时用「另一个金额真相源字段」或「另一来源/推算值」顶替才违规。
 # 命中分支各自带独立 reason（#193 教训：一条文案担两种语义会报出自相矛盾提示）。
 # 不判的形态（口径见 docs/架构/单一真相源原则.md §2.9）：
-#   - 幂等空值默认（set()/[]/""/None）与写路径金额档的 0/Decimal("0")——#153 已定
-#     不拦不改；例外：读侧装配层（services/routers）的报表金额键折 0 走
-#     dict_default_report_key_zero 档（#267/#268：`0` 是金额值不是空值）；
+#   - 真·空值默认（set()/[]/""/None）——保持「没有值」本身，不宣称任何数值；
+#   - **金额键的 0/Decimal("0") 默认不在此列**：0 是金额值不是空值（§2.9「空不是 0」），
+#     由 G-54 的五种落点档拦（`.get(金额键,0)`/`字段 or 0`/三元 else 0/默认参数/列默认）。
+#     本判据的 `_G40_EMPTY_DEFAULTS` 里仍保留 0 是为了不改变 G-40 的既有判定面（改它会
+#     把一批本来由 G-54 收口的形状变成 G-40 也红，两档叠红没有增量信息）；
+#   - 读侧装配层（services/routers）的报表金额键折 0 走 dict_default_report_key_zero
+#     档（#267/#268：`0` 是金额值不是空值）；
 #   - 更新沿用（cmd.x or record.x_l1，PATCH 语义）——两侧不同为 `_lN` 金额字段，判据碰不到；
 #   - 入参缺省回退到真相源字段（date or tx.transaction_date_l1）——落向真相源，方向相反，合法；
 #   - 业务日期从原单据确定性继承（冲红同期规则，取不到即抛）——非金额域；
@@ -1065,6 +1070,9 @@ _G40_MONEY_STEM = re.compile(
     re.IGNORECASE,
 )
 _G40_TRUTH_SUFFIX = re.compile(r"_l[1-4]$", re.IGNORECASE)
+# 空值默认形态。**金额键的 0/0.0/Decimal("0") 不属「空值」**（§2.9「空不是 0」）：本集合里
+# 保留它们只是为了不改变 G-40 既有判定面，金额零默认由 G-54 的五种落点档单独拦
+# （两档叠红没有增量信息，且 G-54 的 reason 能说清是哪一种形状）。
 _G40_EMPTY_DEFAULTS = re.compile(
     r'^(?:Decimal\(\s*["\']0(?:\.0+)?["\']\s*\)|set\(\)|\[\]|\{\}|list\(\)|dict\(\)'
     r'|tuple\(\)|frozenset\(\)|0|0\.0|""|None)$'
@@ -3318,6 +3326,110 @@ def g52_unresolvable_gaps(repo_root: Path) -> list[str]:
     return problems
 
 
+# ---------- 金额缺省取 0（G-54，金额零默认）----------
+# 0 在账里的含义是「这笔钱没发生」，与「没说这笔钱是多少」是两件事；`l1` 录入型数据与
+# 各级数据一律不许猜（§2.9 录入侧总口径，bigboss 2026-11-04 定）。判据认五种落点，
+# 每条 yield 带 reason 说明是哪一种形状：
+#   money_key_zero_default     `.get(<金额键>, 0/0.0/"0"/Decimal("0"))`
+#   money_field_or_zero        `obj.<金额字段> or 0/Decimal("0")`
+#   money_ternary_else_zero    三元 else 分支落 0（`x if x is not None else 0`）
+#   money_default_parameter    函数默认参数 `金额=0`（调用方省略即静默落 0）
+#   column_default_zero        `Column(default=Decimal("0")/0)` 列默认（模型层猜事实）
+# 判据定义不判（不是豁免表）：
+#   - 左侧/右侧落向另一个金额真相源字段（方向相反的入参回退，§2.9 允许）；
+#   - 布尔真相源（`_G40_BOOL_*` 那一族）：缺值与 False 的区分由 G-40 布尔档管，
+#     这里只看金额/数量字段；
+#   - 聚合初值 `sum(..., Decimal("0"))`：求和的真实 0，不是缺值兜底。
+# 存量分档（A/B/C）与逐条处置见交付报告；A 档（单笔业务事实被猜成 0）按票面口径
+# 逐条改造，本判据先让形状可见。
+_G54_MONEY_KEYS = _G40_MONEY_STEM
+_G54_ZERO = re.compile(r'^(?:Decimal\(\s*["\']0(?:\.0+)?["\']\s*\)|0|0\.0|"0"|\'0\')$')
+_G54_BOOL_ROOTS = frozenset({"track_inventory", "has_invoice", "enable_vat_deduction"})
+
+
+def _g54_is_zero(node: ast.AST) -> bool:
+    return bool(_G54_ZERO.match(ast.unparse(node)))
+
+
+def _g54_money_field_name(node: ast.AST) -> str | None:
+    """金额/数量字段名：带 `_lN` 后缀且词根命中金额词集，或裸金额词。"""
+    if isinstance(node, ast.Attribute):
+        name = node.attr
+    elif isinstance(node, ast.Name):
+        name = node.id
+    else:
+        return None
+    if name.lower() in _G54_BOOL_ROOTS:
+        return None
+    if not _G54_MONEY_KEYS.search(name):
+        return None
+    return name
+
+
+def _detect_g54(rel: str, tree: ast.Module):
+    """金额缺省取 0 的五种落点：0 是金额值不是空值，缺值应显式要求或抛 TRUTH_SOURCE_FIELD_MISSING。"""
+    for node in ast.walk(tree):
+        if (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+                and node.func.attr == "get" and len(node.args) == 2
+                and isinstance(node.args[0], ast.Constant)
+                and isinstance(node.args[0].value, str)
+                and _G54_MONEY_KEYS.search(node.args[0].value)
+                and _g54_is_zero(node.args[1])):
+            yield Violation(
+                "G-54", rel, node.lineno,
+                f"金额键 {node.args[0].value!r} 缺值时取 {ast.unparse(node.args[1])}：0 是金额值不是空值，"
+                "缺值请显式要求或抛 BusinessError(ErrorCode.TRUTH_SOURCE_FIELD_MISSING)",
+                reason="money_key_zero_default",
+            )
+        elif isinstance(node, ast.BoolOp) and isinstance(node.op, ast.Or):
+            for left, right in zip(node.values, node.values[1:]):
+                if _g54_money_field_name(left) and _g54_is_zero(right):
+                    yield Violation(
+                        "G-54", rel, node.lineno,
+                        f"金额字段 {ast.unparse(left)} 缺值时取 {ast.unparse(right)}：0 是金额值不是空值，"
+                        "缺值请显式要求或抛 BusinessError(ErrorCode.TRUTH_SOURCE_FIELD_MISSING)",
+                        reason="money_field_or_zero",
+                    )
+        elif isinstance(node, ast.IfExp):
+            body_name = _g54_money_field_name(node.body)
+            if body_name and _g54_is_zero(node.orelse):
+                yield Violation(
+                    "G-54", rel, node.lineno,
+                    f"金额字段 {body_name} 的三元 else 落 0：0 是金额值不是空值，"
+                    "缺值请显式要求或抛 BusinessError(ErrorCode.TRUTH_SOURCE_FIELD_MISSING)",
+                    reason="money_ternary_else_zero",
+                )
+        elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            defaults = node.args.defaults
+            if defaults:
+                for arg, default in zip(node.args.args[-len(defaults):], defaults):
+                    if _G54_MONEY_KEYS.search(arg.arg) and _g54_is_zero(default):
+                        yield Violation(
+                            "G-54", rel, node.lineno,
+                            f"函数默认参数 {arg.arg}={ast.unparse(default)}：调用方省略即静默落 0，"
+                            "缺值请显式要求或抛 BusinessError(ErrorCode.TRUTH_SOURCE_FIELD_MISSING)",
+                            reason="money_default_parameter",
+                        )
+            for kwarg, kwdefault in zip(node.args.kwonlyargs, node.args.kw_defaults):
+                if kwdefault is None or kwarg.arg is None:
+                    continue
+                if _G54_MONEY_KEYS.search(kwarg.arg) and _g54_is_zero(kwdefault):
+                    yield Violation(
+                        "G-54", rel, node.lineno,
+                        f"函数默认参数 {kwarg.arg}={ast.unparse(kwdefault)}：调用方省略即静默落 0，"
+                        "缺值请显式要求或抛 BusinessError(ErrorCode.TRUTH_SOURCE_FIELD_MISSING)",
+                        reason="money_default_parameter",
+                    )
+        elif (isinstance(node, ast.Call) and getattr(node.func, "id", None) == "Column"
+              and (keywords := {kw.arg: kw.value for kw in node.keywords if kw.arg}).get("default") is not None
+              and _g54_is_zero(keywords["default"])):
+            yield Violation(
+                "G-54", rel, node.lineno,
+                f"ORM 列默认值 {ast.unparse(keywords['default'])}：列默认在数据库层替调用方猜事实，"
+                "缺值请显式传或抛 BusinessError(ErrorCode.TRUTH_SOURCE_FIELD_MISSING)",
+                reason="column_default_zero",
+            )
+
 def _detect_g51(rel: str, tree: ast.Module):
     """测试/脚本摘掉账本存储防线触发器，必须在同一函数内装回来。"""
     for func in (n for n in ast.walk(tree)
@@ -3374,6 +3486,7 @@ PYTHON_DETECTORS = {
     "G-50": _detect_g50,
     "G-51": _detect_g51,
     "G-52": _detect_g52,
+    "G-54": _detect_g54,
 }
 
 JS_DETECTORS = {
@@ -3496,6 +3609,17 @@ RULE_META_ENTRIES: tuple[RuleMeta, ...] = (
         "建账属判据定义不判，conftest 里的导入期建库走显式缺口登记（查得回源文件才放行）（#257）",
         "error",
     ),
+    RuleMeta(
+        "G-54",
+        "金额缺省取 0：0 是金额值不是空值（§2.9「空不是 0」），缺金额写 0 等于宣称「这笔钱没发生」。"
+        "五种落点各带 reason：.get(<金额键>, 0) 记 money_key_zero_default、obj.<金额字段> or 0 记 "
+        "money_field_or_zero、三元 else 落 0 记 money_ternary_else_zero、函数默认参数 金额=0 记 "
+        "money_default_parameter、Column(default=Decimal(零)/0) 记 column_default_zero。"
+        "判据定义不判：落向另一个金额真相源字段（§2.9 入参回退）、布尔真相源（由 G-40 布尔档管）、"
+        "聚合初值 sum(..., Decimal(零)) 是求和的真实 0。存量按 A/B/C 三档定性，A 档"
+        "（单笔业务事实被猜成 0）逐条改造另票推进（#245）",
+        "error",
+    ),
 )
 
 
@@ -3544,6 +3668,17 @@ SCOPES = {
     "python_ledger_defense": FileScope(
         includes=(("tests", "**/*.py"), ("scripts", "**/*.py")),
         excludes=("tests/fixtures/", "scripts/ARCHIVE/"),
+    ),
+    # G-54 金额缺省取 0：射程与 G-40 写路径档同（backend 生产 + mcp_server，排除
+    # migrations/scripts/ARCHIVE/utils.price）。**暂不接入 SCOPED_RULES**：存量 171 处按
+    # A/B/C 分档后 A 档（单笔业务事实被猜成 0）需逐条改造，未烧完前接入会让真实目录扫描
+    # 红一片（等于用基线吞红）。分档清单与 A 档改造见 #245 交付报告。
+    "python_money_zero_default": FileScope(
+        includes=(("backend", "**/*.py"), ("mcp_server", "**/*.py")),
+        excludes=(
+            "backend/migrations/", "backend/scripts/", "backend/ARCHIVE/",
+            "backend/utils/price.py",
+        ),
     ),
     # G-52 测试导入期写库：射程 = 测试目录 + 测试工装包（conftest 与 test_support 都要判——
     # conftest 里的导入期建库同样是顺序耦合的来源，整文件跳过等于给自己开一张免检牌；
