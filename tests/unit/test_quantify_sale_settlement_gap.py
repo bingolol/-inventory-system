@@ -26,7 +26,9 @@ CREATE TABLE sale_orders (
 );
 CREATE TABLE receipts (
     id INTEGER PRIMARY KEY, account_id INTEGER, receipt_type TEXT,
-    source_type TEXT, source_id INTEGER, amount_l1 DECIMAL(12, 2)
+    source_type TEXT, source_id INTEGER,
+    settled_entity_type TEXT, settled_entity_id INTEGER,
+    amount_l1 DECIMAL(12, 2)
 );
 """
 
@@ -66,8 +68,8 @@ def ledger_db_file(tmp_path):
             "INSERT INTO sale_orders (id, account_id, order_no, total_price_l1,"
             " payment_status, status) VALUES (?, 1, ?, ?, ?, ?)", _ORDERS)
         connection.executemany(
-            "INSERT INTO receipts (id, account_id, receipt_type, source_type,"
-            " source_id, amount_l1) VALUES (?, 1, 'sale', 'sale_order', ?, ?)",
+            "INSERT INTO receipts (id, account_id, receipt_type, settled_entity_type,"
+            " settled_entity_id, amount_l1) VALUES (?, 1, 'sale', 'sale_order', ?, ?)",
             [(receipt_id, order_id, amount) for receipt_id, order_id, amount in _RECEIPTS])
         connection.commit()
     finally:

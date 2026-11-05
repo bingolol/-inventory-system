@@ -96,6 +96,8 @@ def reverse_single_receipt(db, account_id: int, receipt_id: int, call_reverse_jo
         receipt_type=receipt.receipt_type,
         source_type=receipt.source_type,
         source_id=receipt.source_id,
+        settled_entity_type=receipt.settled_entity_type,
+        settled_entity_id=receipt.settled_entity_id,
         amount_l1=-original_amount,
         receipt_method=receipt.receipt_method,
         receipt_date_l1=date or receipt.receipt_date_l1,
@@ -123,10 +125,10 @@ def reverse_single_receipt(db, account_id: int, receipt_id: int, call_reverse_jo
         # 无论是否走银行（现金收款也过账），红冲都必须反向原凭证
         reverse_journal(db, account_id, EntityType.RECEIPT, receipt.id)
 
-    if receipt.source_type == EntityType.SALE_ORDER:
+    if receipt.settled_entity_type == EntityType.SALE_ORDER:
         # #179：撤销一笔收款后按剩余累计净收款回退状态（分期收满后撤一笔应回到部分收款），
         # 不再无条件写未收款。
-        recalculate_sale_order_status(db, account_id, receipt.source_id)
+        recalculate_sale_order_status(db, account_id, receipt.settled_entity_id)
 
     db.flush()
     return reversal
@@ -190,6 +192,8 @@ def reverse_single_payment(db, account_id: int, payment_id: int, call_reverse_jo
         payment_type=payment.payment_type,
         source_type=payment.source_type,
         source_id=payment.source_id,
+        settled_entity_type=payment.settled_entity_type,
+        settled_entity_id=payment.settled_entity_id,
         amount_l1=-original_amount,
         withholding_tax_amount_l1=-_d(payment.withholding_tax_amount_l1 or 0),
         payment_method=payment.payment_method,
@@ -232,13 +236,13 @@ def reverse_single_payment(db, account_id: int, payment_id: int, call_reverse_jo
             # 冲红发票凭证已按原分摊重建 2202 贷方行；镜像负数分摊行后
             # 每张费用的累计已付、状态和 payment_id 才能逐张回落。
             mirror_reversal_allocations(db, account_id, payment.id, reversal.id)
-        if payment.source_type == EntityType.EXPENSE:
-            expense_ids.append(payment.source_id)
+        if payment.settled_entity_type == EntityType.EXPENSE:
+            expense_ids.append(payment.settled_entity_id)
     for expense_id in dict.fromkeys(expense_ids):
         recalculate_payment_status(db, account_id, EntityType.EXPENSE.value, expense_id)
 
-    if payment.source_type == EntityType.PURCHASE_ORDER and payment.payment_type == "purchase":
-        recalculate_payment_status(db, account_id, EntityType.PURCHASE_ORDER.value, payment.source_id)
+    if payment.settled_entity_type == EntityType.PURCHASE_ORDER and payment.payment_type == "purchase":
+        recalculate_payment_status(db, account_id, EntityType.PURCHASE_ORDER.value, payment.settled_entity_id)
 
     db.flush()
     return reversal
@@ -249,8 +253,8 @@ def reverse_receipts(db, account_id: int, sale_order_id: int) -> None:
 
     receipts = db.query(models.Receipt).filter(
         models.Receipt.account_id == account_id,
-        models.Receipt.source_type == EntityType.SALE_ORDER,
-        models.Receipt.source_id == sale_order_id,
+        models.Receipt.settled_entity_type == EntityType.SALE_ORDER,
+        models.Receipt.settled_entity_id == sale_order_id,
     ).all()
 
     for receipt in receipts:
@@ -273,8 +277,8 @@ def reverse_payments(db, account_id: int, purchase_order_id: int) -> None:
 
     payments = db.query(models.Payment).filter(
         models.Payment.account_id == account_id,
-        models.Payment.source_type == EntityType.PURCHASE_ORDER,
-        models.Payment.source_id == purchase_order_id,
+        models.Payment.settled_entity_type == EntityType.PURCHASE_ORDER,
+        models.Payment.settled_entity_id == purchase_order_id,
     ).all()
 
     for payment in payments:

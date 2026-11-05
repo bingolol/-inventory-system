@@ -81,9 +81,9 @@ class CreatePersonalAdvanceHandler(CommandHandler):
                 advance_date=data.advance_date,
                 description=data.description,
             )
-            if payment.source_type in (EntityType.EXPENSE.value, EntityType.PURCHASE_ORDER.value):
+            if payment.settled_entity_type in (EntityType.EXPENSE.value, EntityType.PURCHASE_ORDER.value):
                 recalculate_payment_status(
-                    db, account_id, payment.source_type, payment.source_id)
+                    db, account_id, payment.settled_entity_type, payment.settled_entity_id)
             log_op(db, account_id, "create", EntityType.PERSONAL_ADVANCE.value, advance.id,
                    f"补建个人垫付明细 {advance.advance_no} ← 付款单 #{payment.id}",
                    operator=cmd.operator)

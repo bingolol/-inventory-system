@@ -841,7 +841,7 @@ class TestLinkedDocumentIsolation:
         ).scalar()
         historical = Payment(
             account_id=1, payment_type="purchase",
-            source_type="purchase_order", source_id=older,
+            settled_entity_type="purchase_order", settled_entity_id=older,
             amount_l1=Decimal("101.00"), payment_method="company",
             payment_date_l1=datetime(2026, 5, 20),
             description="虚构历史未结付款",

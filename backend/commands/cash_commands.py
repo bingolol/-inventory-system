@@ -417,8 +417,8 @@ def _payment_payload_matches(db: Any, account_id: int, payment: Payment, data: P
     expected_tax_period = data.tax_period if data.payment_type == "tax" else None
     fields_match = (
         payment.payment_type == data.payment_type
-        and payment.source_type == data.related_entity_type
-        and payment.source_id == data.related_entity_id
+        and payment.settled_entity_type == data.related_entity_type
+        and payment.settled_entity_id == data.related_entity_id
         and _money(payment.amount_l1) == _money(data.amount)
         and _business_date(payment.payment_date_l1) == _business_date(data.payment_date)
         and payment.payment_method == data.payment_method
@@ -444,8 +444,8 @@ def _payment_payload_matches(db: Any, account_id: int, payment: Payment, data: P
 def _receipt_payload_matches(receipt: Receipt, data: ReceiptCreate) -> bool:
     return (
         receipt.receipt_type == data.receipt_type
-        and receipt.source_type == data.related_entity_type
-        and receipt.source_id == data.related_entity_id
+        and receipt.settled_entity_type == data.related_entity_type
+        and receipt.settled_entity_id == data.related_entity_id
         and _money(receipt.amount_l1) == _money(data.amount)
         and _business_date(receipt.receipt_date_l1) == _business_date(data.receipt_date)
         and receipt.receipt_method == data.receipt_method
@@ -845,8 +845,8 @@ class CreatePaymentHandler(CommandHandler):
             existing_payment = db.query(Payment.id).filter(
                 Payment.account_id == account_id,
                 Payment.payment_type == "purchase",
-                Payment.source_type == EntityType.FIXED_ASSET.value,
-                Payment.source_id == fixed_asset.id,
+                Payment.settled_entity_type == EntityType.FIXED_ASSET.value,
+                Payment.settled_entity_id == fixed_asset.id,
             ).first()
             if existing_payment:
                 raise BusinessError(
@@ -927,8 +927,10 @@ class CreatePaymentHandler(CommandHandler):
         payment = Payment(
             account_id=account_id,
             payment_type=data.payment_type,
-            source_type=data.related_entity_type,
-            source_id=data.related_entity_id,
+            # 核销对象（这笔付款冲的是哪张单）与来源（钱从哪条流水出去）是两个概念（§2.11）：
+            # 这里写核销对象；来源在有银行流水时由下面的 bank_transaction 回填。
+            settled_entity_type=data.related_entity_type,
+            settled_entity_id=data.related_entity_id,
             amount_l1=to_decimal(data.amount),
             withholding_tax_amount_l1=to_decimal(data.withholding_tax_amount),
             payment_method=data.payment_method,
@@ -956,11 +958,14 @@ class CreatePaymentHandler(CommandHandler):
                 transaction_date=data.payment_date,
                 description=f"付款: {data.description}",
                 # 分类按业务事实派生（#216）：来源单据是固定资产/无形资产归投资，其余归经营
-                business_kind=flow_business_kind_for_payment(payment.source_type),
+                business_kind=flow_business_kind_for_payment(payment.settled_entity_type),
                 source_type=EntityType.PAYMENT.value,
                 source_id=payment.id,
             )
             payment.bank_transaction_id = bank_transaction.id
+            # 真来源＝这条银行流水；无流水（现金/私人垫付）时两列留 NULL，落显式缺口
+            payment.source_type = EntityType.BANK_ENTRY.value
+            payment.source_id = bank_transaction.id
 
         if data.payment_type == EntityType.EXPENSE.value and allocation_plan:
             for allocation_expense, _allocation_amount in allocation_plan:
@@ -1144,8 +1149,10 @@ class CreateReceiptHandler(CommandHandler):
         receipt = Receipt(
             account_id=account_id,
             receipt_type=data.receipt_type,
-            source_type=data.related_entity_type,
-            source_id=data.related_entity_id,
+            # 核销对象（这笔收款冲的是哪张单）与来源（钱从哪条流水进来）是两个概念（§2.11）：
+            # 这里写核销对象；来源在有银行流水时由下面的 bank_transaction 回填。
+            settled_entity_type=data.related_entity_type,
+            settled_entity_id=data.related_entity_id,
             amount_l1=to_decimal(data.amount),
             receipt_method=data.receipt_method,
             receipt_date_l1=data.receipt_date,
@@ -1179,6 +1186,9 @@ class CreateReceiptHandler(CommandHandler):
                 source_id=receipt.id,
             )
             receipt.bank_transaction_id = bank_transaction.id
+            # 真来源＝这条银行流水；无流水（现金/私人垫付）时两列留 NULL，落显式缺口
+            receipt.source_type = EntityType.BANK_ENTRY.value
+            receipt.source_id = bank_transaction.id
 
         if data.related_entity_type == EntityType.SALE_ORDER.value and sale_order:
             # #179：状态按该单累计净收款派生（unpaid/partial/paid），不再无条件写 paid；

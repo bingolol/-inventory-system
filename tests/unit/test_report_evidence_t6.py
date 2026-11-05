@@ -92,8 +92,8 @@ def test_posted_uses_unreversed_tax_moves_and_payment_only_for_tax(db, version):
     _vat_due(db)
     assert _summary(db, version)['posted_status'] == 'pending'
 
-    payment = Payment(account_id=1, payment_type='tax', source_type='tax_payable',
-        source_id=0, amount_l1=Decimal('100.00'), payment_date_l1=datetime(2026, 9, 30),
+    payment = Payment(account_id=1, payment_type='tax', settled_entity_type='tax_payable',
+        settled_entity_id=0, amount_l1=Decimal('100.00'), payment_date_l1=datetime(2026, 9, 30),
         tax_type='income_tax', tax_period='2026-Q3', payment_method='company', withholding_tax_amount_l1=0)
     db.add(payment)
     db.flush()
@@ -121,8 +121,8 @@ def test_draft_tax_move_is_not_posted(db, version):
 
 def test_non_tax_payment_move_does_not_count_as_posted(db, version):
     _vat_due(db)
-    expense = Payment(account_id=1, payment_type='expense', source_type='expense',
-        source_id=0, amount_l1=Decimal('50.00'), payment_date_l1=datetime(2026, 9, 30), payment_method='company', withholding_tax_amount_l1=0)
+    expense = Payment(account_id=1, payment_type='expense', settled_entity_type='expense',
+        settled_entity_id=0, amount_l1=Decimal('50.00'), payment_date_l1=datetime(2026, 9, 30), payment_method='company', withholding_tax_amount_l1=0)
     db.add(expense)
     db.flush()
     _move(db, '记-费用付款', 'payment', expense.id)
@@ -174,8 +174,8 @@ def test_archive_date_cannot_precede_period_end(db, version):
 
 def test_tax_payment_after_period_end_is_attributed_by_tax_period(db, version):
     _vat_due(db)
-    payment = Payment(account_id=1, payment_type='tax', source_type='tax_payable',
-        source_id=0, amount_l1=Decimal('100.00'), payment_date_l1=datetime(2026, 10, 15),
+    payment = Payment(account_id=1, payment_type='tax', settled_entity_type='tax_payable',
+        settled_entity_id=0, amount_l1=Decimal('100.00'), payment_date_l1=datetime(2026, 10, 15),
         tax_type='vat', tax_period='2026-Q3', payment_method='company', withholding_tax_amount_l1=0)
     db.add(payment)
     db.flush()

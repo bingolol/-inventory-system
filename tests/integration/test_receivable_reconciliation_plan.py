@@ -107,7 +107,7 @@ def _add_receipt(db, env, *, key, day, amount, sale_order_id=0,
     ledger, accounts, account = env
     receipt = Receipt(
         account_id=account.id, receipt_type="sale",
-        source_type=related_type, source_id=sale_order_id,
+        settled_entity_type=related_type, settled_entity_id=sale_order_id,
         amount_l1=Decimal(str(doc_amount if doc_amount is not None else amount)),
         receipt_method="company", receipt_date_l1=_dt(day),
     )
