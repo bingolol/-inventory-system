@@ -13,7 +13,8 @@ from typing import Any, Optional, List
 import models
 from domain.line_tax import resolve_line_tax
 from domain.purchase_purpose import resolve_inventory_account_code
-from enums import CertificationStatus, InvoiceDirection, InvoiceType, OrderStatus, PaymentMethod
+from enums import (CertificationStatus, InvoiceChangeType, InvoiceDirection, InvoiceReviewStatus,
+                   InvoiceType, OrderStatus, PaymentMethod)
 from utils import to_decimal, Q2
 from utils.price import without_tax_from, line_amount_from
 from errors import BusinessError, ErrorCode
@@ -740,6 +741,11 @@ class CreateInvoiceWithFixedAsset(Command):
     purchase_order_action: Optional[str] = None
     related_original_invoice_id: Optional[int] = None
     is_red_invoice: bool = False
+    change_type: Optional[str] = None
+    original_business_date: Any = None
+    change_date: Any = None
+    review_status: Optional[str] = None
+    review_reason: Optional[str] = None
     asset_code: str = ""
     asset_name: str = ""
     category: Optional[str] = None
@@ -751,6 +757,17 @@ class CreateInvoiceWithFixedAsset(Command):
     asset_status: str
     confirmed_business: Optional[dict] = None
     pdf_path: Optional[str] = None
+    # 进项认证结论：无收件确认事实时由调用方显式声明（API 入口必填），本命令不代答
+    certification_status: Optional[str] = None
+
+    def __post_init__(self):
+        # 红字发票的原票引用在构造时即为必填：与 CreateInvoice 同一契约
+        if self.is_red_invoice and not self.related_original_invoice_id:
+            raise BusinessError(
+                code=ErrorCode.TRUTH_SOURCE_FIELD_MISSING,
+                data={"field": "CreateInvoiceWithFixedAsset.related_original_invoice_id",
+                      "field_label": "红字发票原票ID"},
+            )
 
 
 @register(CreateInvoiceWithFixedAsset)
@@ -794,14 +811,61 @@ class CreateInvoiceWithFixedAssetHandler(CommandHandler):
         # 固定资产票面可能只有一行占位明细，原值以整票金额为准，不做行合计校验。
         issue_date = datetime.strptime(cmd.issue_date, "%Y-%m-%d").date()
         start_date = datetime.strptime(cmd.start_date, "%Y-%m-%d").date()
-        certification = {}
+        # 红字发票与蓝票通道同一判据源：变更类型/复核结论由 services.red_invoice
+        # 按原票与票面事实派生（固资原票属行级豁免族，服务内部按豁免口径处理），
+        # 本路径不固写标签。
+        red_prepared = None
+        if cmd.is_red_invoice:
+            original_invoice = db.query(models.Invoice).filter(
+                models.Invoice.id == cmd.related_original_invoice_id,
+                models.Invoice.account_id == cmd.account_id,
+            ).first()
+            if not original_invoice:
+                raise BusinessError(
+                    code=ErrorCode.INVOICE_NOT_FOUND,
+                    data={"invoice_id": cmd.related_original_invoice_id},
+                )
+            red_prepared = prepare_red_invoice(
+                db,
+                account_id=cmd.account_id,
+                original_invoice=original_invoice,
+                items=cmd.items,
+                header_net=amount_without_tax,
+                header_tax=tax_amount,
+                header_gross=amount_with_tax,
+                change_type=cmd.change_type,
+                change_date=cmd.change_date,
+                original_business_date=cmd.original_business_date,
+                review_status=cmd.review_status,
+                review_reason=cmd.review_reason,
+                exclude_invoice_id=None,
+            )
+        # 认证结论两种真话形态：收件确认事实带抵扣结论，按票种派生；
+        # 无确认事实时由调用方显式声明（certification_status 必填），缺两者即报错，
+        # 不静默落 n_a——n_a 是"没有进项认证事项"的断言，不是缺值占位。
         if cmd.confirmed_business is not None:
             deducted = cmd.confirmed_business['input_tax_deducted']
             certification = {
                 'certification_status_l3': ('certified' if deducted else 'pending') if cmd.invoice_type == InvoiceType.SPECIAL else 'n_a',
                 'certification_date_l3': datetime.fromisoformat(cmd.confirmed_business['input_tax_deduction_date']) if deducted else None,
             }
+        elif cmd.certification_status is not None:
+            certification = {
+                'certification_status_l3': cmd.certification_status,
+                'certification_date_l3': None,
+            }
+        else:
+            raise BusinessError(
+                code=ErrorCode.TRUTH_SOURCE_FIELD_MISSING,
+                data={"field": "CreateInvoiceWithFixedAsset.certification_status",
+                      "field_label": "进项认证状态"},
+            )
 
+        red_fields = ({} if not cmd.is_red_invoice else {
+            'original_business_date_l1': red_prepared['original_business_date'],
+            'change_date_l1': red_prepared['change_date'],
+            'review_reason_l1': red_prepared['review_reason'],
+        })
         db_invoice = models.Invoice(
             account_id=cmd.account_id,
             invoice_no=cmd.invoice_no,
@@ -818,12 +882,15 @@ class CreateInvoiceWithFixedAssetHandler(CommandHandler):
             notes=cmd.notes,
             related_order_type=EntityType.FIXED_ASSET.value,
             pdf_path=cmd.pdf_path,
-            certification_status_l3=certification.get('certification_status_l3', CertificationStatus.N_A),
-            certification_date_l3=certification.get('certification_date_l3'),
-            change_type_l1='normal',
-            review_status_l1='not_required',
+            certification_status_l3=certification['certification_status_l3'],
+            certification_date_l3=certification['certification_date_l3'],
+            change_type_l1=(InvoiceChangeType.NORMAL if not cmd.is_red_invoice
+                            else red_prepared['change_type']),
+            review_status_l1=(InvoiceReviewStatus.NOT_REQUIRED if not cmd.is_red_invoice
+                              else red_prepared['review_status']),
             related_original_invoice_id=cmd.related_original_invoice_id,
             is_red_invoice=cmd.is_red_invoice,
+            **red_fields,
         )
         db.add(db_invoice)
         db.flush()
