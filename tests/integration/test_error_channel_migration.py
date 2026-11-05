@@ -92,7 +92,8 @@ class TestErrorChannelMigrationT3:
         assert "残值率" in err["message"]
 
     def test_opening_balance_all_zero(self, client):
-        body = {"date": "2026-01-01", "cash_balance": 0, "bank_balance": 0,
+        body = {
+                "force": False,"date": "2026-01-01", "cash_balance": 0, "bank_balance": 0,
                 "accounts_receivable": 0, "inventory_value": 0,
                 "fixed_assets_original": 0, "accumulated_depreciation": 0,
                 "intangible_assets_original": 0, "accumulated_amortization": 0,

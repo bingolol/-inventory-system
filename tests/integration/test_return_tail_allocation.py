@@ -36,6 +36,8 @@ def test_purchase_return_cumulative_tail_closes_exactly(client, db):
     _switch_to_general(client)
     product = api_create_product(client, _headers())[0]
     created = _post_quick(client, {
+
+        "certification_status": 'n_a', "is_red_invoice": False,
         'invoice_no': f'TAIL-{uuid.uuid4().hex[:10]}', 'direction': 'in',
         'invoice_type': 'special', 'amount_with_tax': '113.00',
         'tax_rate': None, 'tax_amount': '13.00',
@@ -82,6 +84,8 @@ def test_sale_return_cost_traces_locked_cost_and_closes(client, db):
     product = api_create_product(client, _headers())[0]
     _seed_stock(product, quantity=100, unit_cost='50.00')
     created = _post_quick(client, {
+
+        "certification_status": 'n_a', "is_red_invoice": False,
         'invoice_no': f'SALE-TAIL-{uuid.uuid4().hex[:10]}', 'direction': 'out',
         'invoice_type': 'ordinary', 'amount_with_tax': '113.00',
         'tax_rate': '0.13', 'tax_amount': '13.00',

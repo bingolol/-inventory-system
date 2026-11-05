@@ -244,6 +244,7 @@ class TestSalaryIITAPI:
         """完整流程:计提工资(费用) → 发放工资(付款,带代扣个税) → 验证返回"""
         # 1. 计提工资(应发 30000)
         resp = client.post("/api/expenses", json={
+            "payment_method": 'company', "payment_status": 'unpaid',
             "category": "工资",
             "amount": 30000,
             "expense_date": "2026-06-30",
@@ -255,6 +256,7 @@ class TestSalaryIITAPI:
 
         # 2. 发放工资(实发 25000,代扣 5000)
         resp = client.post("/api/payments", json={
+            "payment_method": 'company',
             "payment_type": "salary",
             "related_entity_type": "expense",
             "related_entity_id": expense_id,
@@ -274,6 +276,7 @@ class TestSalaryIITAPI:
         """payment_type=expense + withholding_tax_amount>0 → 422 VALIDATION_ERROR"""
         # 先建一个非工资费用
         resp = client.post("/api/expenses", json={
+            "payment_method": 'company', "payment_status": 'unpaid',
             "category": "房租",
             "amount": 5000,
             "expense_date": "2026-06-15",
@@ -283,6 +286,7 @@ class TestSalaryIITAPI:
 
         # 付款时传 withholding_tax_amount 但 payment_type=expense
         resp = client.post("/api/payments", json={
+            "payment_method": 'company',
             "payment_type": "expense",
             "related_entity_type": "expense",
             "related_entity_id": expense_id,
@@ -299,6 +303,7 @@ class TestSalaryIITAPI:
         """payment_type=salary + withholding_tax_amount=0(默认) → 2 行凭证,向后兼容"""
         # 计提工资
         resp = client.post("/api/expenses", json={
+            "payment_method": 'company', "payment_status": 'unpaid',
             "category": "工资",
             "amount": 10000,
             "expense_date": "2026-07-15",
@@ -308,6 +313,7 @@ class TestSalaryIITAPI:
 
         # 发放工资(无代扣)
         resp = client.post("/api/payments", json={
+            "payment_method": 'company', "withholding_tax_amount": 0,
             "payment_type": "salary",
             "related_entity_type": "expense",
             "related_entity_id": expense_id,

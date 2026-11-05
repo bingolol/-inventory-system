@@ -101,6 +101,9 @@ def _snap(client, path, params=None):
 def _quick_invoice(client, *, tag, index, direction, unit, product_id, counterparty=None):
     counterparty = counterparty or f"180分页{'销' if direction == 'out' else '购'}方{tag}{index}"
     payload = {
+
+        "certification_status": 'n_a',
+        "is_red_invoice": False,
         "invoice_no": f"180-{'OUT' if direction == 'out' else 'IN'}-{tag}-{index}",
         "direction": direction, "invoice_type": "ordinary",
         "amount_with_tax": str(unit), "tax_rate": "0", "tax_amount": "0.00",
@@ -136,8 +139,9 @@ def over_page_fixture(client, account_id):
     tag = datetime.now().strftime("%m%d%H%M%S%f")
 
     product = client.post("/api/products", json={
+        "min_stock": 0, "initial_stock": 0,
         "name": f"180分页合计服务{tag}", "sku": f"P180-{tag}",
-        "unit": "次", "sale_price": "100.00", "track_inventory": False, "category": "服务",
+        "unit": "次", "purchase_price": 0, "sale_price": "100.00", "track_inventory": False, "category": "服务",
     })
     assert product.status_code in (200, 201), product.text
     product_id = get_entity_id(product.json())
@@ -213,6 +217,7 @@ def over_page_fixture(client, account_id):
     # 收款：21 笔本月 + 1 笔上月（同一张销售单，靠显式幂等键区分）
     for i in range(OVER_PAGE_COUNT):
         receipt = client.post("/api/receipts", json={
+            "receipt_method": 'company',
             "sale_order_id": sale_order_ids[i],
             "amount": str(RECEIPT_UNIT),
             "receipt_date": f"{date.today().isoformat()}T12:00:00",
@@ -222,6 +227,7 @@ def over_page_fixture(client, account_id):
         })
         assert receipt.status_code in (200, 201), receipt.text[:400]
     prev_receipt = client.post("/api/receipts", json={
+        "receipt_method": 'company',
         "sale_order_id": sale_order_ids[0],
         "amount": str(RECEIPT_PREV),
         "receipt_date": f"{PREV_MONTH_FIRST.isoformat()}T12:00:00",
@@ -234,6 +240,7 @@ def over_page_fixture(client, account_id):
     # 付款：21 笔本月 + 1 笔上月（各挂一张采购单）
     for i in range(OVER_PAGE_COUNT):
         payment = client.post("/api/payments", json={
+            "payment_method": 'company', "withholding_tax_amount": 0,
             "payment_type": "purchase",
             "related_entity_type": "purchase_order",
             "related_entity_id": purchase_order_ids[i],
@@ -245,6 +252,7 @@ def over_page_fixture(client, account_id):
         })
         assert payment.status_code in (200, 201), payment.text[:400]
     prev_payment = client.post("/api/payments", json={
+        "payment_method": 'company', "withholding_tax_amount": 0,
         "payment_type": "purchase",
         "related_entity_type": "purchase_order",
         "related_entity_id": purchase_order_ids[0],
@@ -258,6 +266,7 @@ def over_page_fixture(client, account_id):
 
     for i in range(OVER_PAGE_COUNT):
         asset = client.post("/api/fixed-assets", json={
+            "depreciation_method": '年限平均法', "tax_rate": 0, "payment_method": 'company',
             "asset_code": f"180-FA-{tag}-{i}", "name": f"180判据资产{i}",
             "category": "电子设备", "original_value": str(FA_UNIT),
             "salvage_rate": "0.05", "useful_life": 12,

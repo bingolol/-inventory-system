@@ -22,6 +22,9 @@ def _create_purchase_for_stock(client, product_id, qty=10, unit_price="10", tax_
     awt = (Decimal(qty) * Decimal(unit_price) * (1 + Decimal(tax_rate))).quantize(Decimal("0.01"))
     atw = (Decimal(qty) * Decimal(unit_price)).quantize(Decimal("0.01"))
     resp = client.post("/api/invoices/quick", json={
+
+        "certification_status": 'n_a',
+        "is_red_invoice": False,
         "invoice_no": f"INV-IN-STOCK-{uuid.uuid4().hex[:10]}",
         "direction": "in", "invoice_type": "ordinary",
         "amount_with_tax": str(awt), "tax_rate": tax_rate, "tax_amount": str(awt - atw),
@@ -63,6 +66,7 @@ def _create_two_customers_one_paid(client):
     assert order_b is not None, "销售单B未生成"
 
     resp = client.post("/api/receipts", json={
+        "receipt_method": 'company',
         "sale_order_id": order_a,
         "amount": "113.00",
         "receipt_date": "2026-08-01T10:00:00",

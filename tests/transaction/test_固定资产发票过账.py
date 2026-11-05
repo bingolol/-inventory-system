@@ -82,6 +82,7 @@ def _bs(client):
 
 def _create_product(client):
     r = client.post("/api/products", json={
+        "min_stock": 0, "initial_stock": 0,
         "name": uniq("商品-"), "sku": uniq("SKU-"), "category": "测试",
         "unit": "个", "purchase_price": 50, "sale_price": 100, "track_inventory": False,
     }, headers=HEADERS)
@@ -100,6 +101,9 @@ def _create_fa_invoice(client, **overrides):
         # 按不含税价计算税额，与发票价税合计保持一致
         tax_amount = round(amount_with_tax * tax_rate / (1 + tax_rate), 2)
     body = {
+
+        "certification_status": 'n_a',
+        "is_red_invoice": False,
         "invoice_no": uniq("FA-INV-"),
         "direction": "in",
         "invoice_type": "ordinary",
@@ -112,6 +116,7 @@ def _create_fa_invoice(client, **overrides):
         "issue_date": "2026-06-19",
         "items": [{"product_id": pid, "quantity": 1, "unit_price": 100, "tax_rate": tax_rate}],
         "fixed_asset": {
+            "depreciation_method": '年限平均法', "accumulated_depreciation": 0, "status": '在用', "tax_rate": 0, "payment_method": 'company',
             "asset_code": uniq("FA-"),
             "asset_name": "测试设备",
             "salvage_rate": 0,
@@ -175,6 +180,8 @@ class Test红冲固定资产发票:
         """创建一张对应的红字发票"""
         tax_amount = -round(abs(amount_with_tax) * 0.13 / 1.13, 2)
         r = client.post("/api/invoices/quick", json={
+
+            "certification_status": 'n_a',
             "invoice_no": uniq("FA-RED-"),
             "direction": "in",
             "invoice_type": "ordinary",
@@ -343,6 +350,9 @@ class Test一般纳税人专票自动认证:
         pid = _create_product(client)
 
         r = client.post("/api/invoices/quick", json={
+
+            "certification_status": 'n_a',
+            "is_red_invoice": False,
             "invoice_no": uniq("FA-GT-"),
             "direction": "in", "invoice_type": "special",
             "amount_with_tax": 6780, "tax_amount": 780, "tax_rate": 0.13,
@@ -350,6 +360,7 @@ class Test一般纳税人专票自动认证:
             "buyer_name": "一般纳税人测试", "issue_date": "2026-06-05",
             "items": [{"product_id": pid, "quantity": 1, "unit_price": 6000, "tax_rate": 0.13}],
             "fixed_asset": {
+                "depreciation_method": '年限平均法', "accumulated_depreciation": 0, "status": '在用', "tax_rate": 0, "payment_method": 'company',
                 "asset_code": uniq("FA-"), "asset_name": "打印机",
                 "salvage_rate": 0, "useful_life": 48, "start_date": "2026-06-05",
             },
@@ -375,6 +386,9 @@ class Test一般纳税人专票自动认证:
         before_2202 = _ledger_balance(db, acct.id, "2202")
 
         r = client.post("/api/invoices/quick", json={
+
+            "certification_status": 'n_a',
+            "is_red_invoice": False,
             "invoice_no": uniq("FA-GT-"),
             "direction": "in", "invoice_type": "special",
             "amount_with_tax": 6780, "tax_amount": 780, "tax_rate": 0.13,
@@ -382,6 +396,7 @@ class Test一般纳税人专票自动认证:
             "buyer_name": "一般纳税人测试", "issue_date": "2026-06-05",
             "items": [{"product_id": pid, "quantity": 1, "unit_price": 6000, "tax_rate": 0.13}],
             "fixed_asset": {
+                "depreciation_method": '年限平均法', "accumulated_depreciation": 0, "status": '在用', "tax_rate": 0, "payment_method": 'company',
                 "asset_code": uniq("FA-"), "asset_name": "打印机",
                 "salvage_rate": 0, "useful_life": 48, "start_date": "2026-06-05",
             },
@@ -415,6 +430,9 @@ class Test一般纳税人专票自动认证:
         pid = _create_product(client)
 
         r = client.post("/api/invoices/quick", json={
+
+            "certification_status": 'n_a',
+            "is_red_invoice": False,
             "invoice_no": uniq("FA-GT-ORD-"),
             "direction": "in", "invoice_type": "ordinary",
             "amount_with_tax": 6780, "tax_amount": 780, "tax_rate": 0.13,
@@ -422,6 +440,7 @@ class Test一般纳税人专票自动认证:
             "buyer_name": "一般纳税人测试", "issue_date": "2026-06-05",
             "items": [{"product_id": pid, "quantity": 1, "unit_price": 6000, "tax_rate": 0.13}],
             "fixed_asset": {
+                "depreciation_method": '年限平均法', "accumulated_depreciation": 0, "status": '在用', "tax_rate": 0, "payment_method": 'company',
                 "asset_code": uniq("FA-"), "asset_name": "打印机",
                 "salvage_rate": 0, "useful_life": 48, "start_date": "2026-06-05",
             },

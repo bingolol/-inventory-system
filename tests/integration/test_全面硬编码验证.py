@@ -32,6 +32,7 @@ def ids(client):
     
     # 商品
     resp = client.post("/api/products", json={
+        "min_stock": 0, "initial_stock": 0,
         "name": f"商品-{u}", "sku": f"SKU-{u}", "unit": "个",
         "purchase_price": 100.00, "sale_price": 150.00,
         "track_inventory": True, "category": "测试"
@@ -83,6 +84,9 @@ class TestHardcodedChain:
         global _inv_counter
         _inv_counter += 1
         resp = client.post("/api/invoices/quick", json={
+
+            "certification_status": 'n_a',
+            "is_red_invoice": False,
             "invoice_no": f"INV-IN-AMT-{int(time.time())}-{_inv_counter}",
             "direction": "in", "invoice_type": "ordinary",
             "amount_with_tax": str(TOTAL_WITH_TAX), "tax_rate": str(TAX_RATE), "tax_amount": str(TAX),
@@ -129,6 +133,9 @@ class TestHardcodedChain:
         global _inv_counter
         _inv_counter += 1
         resp = client.post("/api/invoices/quick", json={
+
+            "certification_status": 'n_a',
+            "is_red_invoice": False,
             "invoice_no": f"INV-OUT-AMT-{int(time.time())}-{_inv_counter}",
             "direction": "out", "invoice_type": "ordinary",
             "amount_with_tax": str(TOTAL_WITH_TAX), "tax_rate": str(TAX_RATE), "tax_amount": str(TAX),
@@ -190,6 +197,9 @@ class TestHardcodedChain:
         global _inv_counter
         _inv_counter += 1
         resp = client.post("/api/invoices/quick", json={
+
+            "certification_status": 'n_a',
+            "is_red_invoice": False,
             "invoice_no": f"INV-OUT-RET-{int(time.time())}-{_inv_counter}",
             "direction": "out", "invoice_type": "ordinary",
             "amount_with_tax": "1500.00", "tax_rate": "0", "tax_amount": "0.00",
@@ -294,6 +304,9 @@ def test_invoice(client):
     global _inv_counter
     _inv_counter += 1
     resp = client.post("/api/invoices/quick", json={
+
+        "certification_status": 'n_a',
+        "is_red_invoice": False,
         "invoice_no": f"INV-{int(time.time())}-{_inv_counter}",
         "direction": "out",
         "invoice_type": "ordinary",
@@ -333,6 +346,7 @@ def test_expense(client):
     
     # 执行
     resp = client.post("/api/expenses", json={
+        "functional_category": '管理费用', "payment_status": 'unpaid',
         "category": "房租",
         "amount": AMOUNT,
         "description": "测试费用",

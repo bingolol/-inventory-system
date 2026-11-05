@@ -53,6 +53,9 @@ def _service(client, label):
 def _sale(client, customer_name, product_id, *, gross="101.00", tax="1.00",
           issue_date="2026-06-15", quantity=1, unit_price="100.00"):
     resp = client.post("/api/invoices/quick", json={
+
+        "certification_status": 'n_a',
+        "is_red_invoice": False,
         "invoice_no": f"INV-AR-{_tag()}",
         "direction": "out", "invoice_type": "ordinary",
         "amount_with_tax": gross, "tax_rate": "0.01", "tax_amount": tax,
@@ -70,6 +73,9 @@ def _sale(client, customer_name, product_id, *, gross="101.00", tax="1.00",
 def _purchase(client, supplier_name, product_id, *, gross="101.00", tax="1.00",
               issue_date="2026-06-15", quantity=1, unit_price="100.00"):
     resp = client.post("/api/invoices/quick", json={
+
+        "certification_status": 'n_a',
+        "is_red_invoice": False,
         "invoice_no": f"INV-AP-{_tag()}",
         "direction": "in", "invoice_type": "ordinary",
         "amount_with_tax": gross, "tax_rate": "0.01", "tax_amount": tax,
@@ -101,6 +107,7 @@ def _receipt(client, sale_id, amount, receipt_date="2026-06-15", bank_account_id
 
 def _payment(client, purchase_id, amount, payment_date="2026-06-15", bank_account_id=None):
     payload = {
+        "payment_method": 'company', "withholding_tax_amount": 0,
         "payment_type": "purchase",
         "related_entity_type": "purchase_order",
         "related_entity_id": purchase_id,
@@ -745,6 +752,7 @@ class TestSupplierAging:
         _payment(client, newer, "101.00", "2026-06-21", bank_account_id=bank)
 
         second = client.post("/api/payments", json={
+            "payment_method": 'company', "withholding_tax_amount": 0,
             "payment_type": "purchase",
             "related_entity_type": "purchase_order",
             "related_entity_id": newer,
@@ -773,6 +781,7 @@ class TestSupplierAging:
         assert resp.status_code in (200, 201), resp.text
 
         resp = client.post("/api/payments", json={
+            "payment_method": 'company', "withholding_tax_amount": 0,
             "payment_type": "purchase",
             "related_entity_type": "purchase_order",
             "related_entity_id": cancelled,

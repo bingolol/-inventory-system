@@ -43,7 +43,8 @@ def test_facts_execution_and_deferral_follow_actual_business_without_posting(cli
 
 
 def test_depreciation_detects_missing_periods_and_clears_after_formal_posting(client):
-    asset = client.post('/api/fixed-assets', json={'asset_code': 'FICTIONAL-TODO-ASSET', 'name': '虚构折旧设备',
+    asset = client.post('/api/fixed-assets', json={
+        "depreciation_method": '年限平均法', "accumulated_depreciation": 0, "status": '在用','asset_code': 'FICTIONAL-TODO-ASSET', 'name': '虚构折旧设备',
         'original_value': '1200', 'salvage_rate': '0', 'useful_life': 12, 'start_date': '2026-06-01',
         'payment_method': 'private_advance', 'advancer_name': '虚构垫付人', 'tax_rate': '0'}, headers=headers())
     assert asset.status_code == 200, asset.text
@@ -146,7 +147,7 @@ def test_assistant_shares_todos_and_rejects_account_override(client):
     with pytest.raises(BusinessError) as failure:
         tools.TOOL_HANDLERS['get_business_todos']({'as_of': '2026-10-24', 'account_id': 9999})
     assert failure.value.code.value == 'TODO_INPUT_INVALID'
-    other = client.post('/api/accounts', json={'name': '虚构待办隔离公司', 'code': 'FICTIONAL-TODO-OTHER'}, headers=headers()).json()['id']
+    other = client.post('/api/accounts', json={"type": 'company', "taxpayer_type": 'small_scale', "urban_tax_rate_tier": 'city', 'name': '虚构待办隔离公司', 'code': 'FICTIONAL-TODO-OTHER'}, headers=headers()).json()['id']
     other_items = client.get('/api/business-todos', params={'as_of': '2026-10-24'},
                              headers=headers(other)).json()['items']
     own_keys = {item['key'] for item in listing(client)['items']}
@@ -274,7 +275,7 @@ def test_historical_identity_is_resolved_by_period_not_current_type(client):
 
 
 def test_unmatched_bank_statement_is_specific_unreconciled_todo(client):
-    bank = client.post('/api/bank-accounts', json={'bank_name': '虚构银行', 'account_number': 'FICTIONAL-TODO-BANK'}, headers=headers())
+    bank = client.post('/api/bank-accounts', json={"balance": 0, 'bank_name': '虚构银行', 'account_number': 'FICTIONAL-TODO-BANK'}, headers=headers())
     assert bank.status_code == 200, bank.text
     statement = client.post('/api/bank/statement', json={'period_start': '2026-09-01', 'period_end': '2026-09-30',
         'opening_balance': 0, 'closing_balance': 4.34,
@@ -332,8 +333,8 @@ def test_asset_and_tax_metric_differences_also_generate_history_todos(client):
 def test_quarter_asset_todo_disappears_when_current_books_match_external(client):
     from test_report_versions import create_version
     from test_report_evidence import upload, review_body
-    assert client.post('/api/bank-accounts', json={'bank_name': '虚构银行', 'account_number': 'FICTIONAL-METRIC-FIX'}, headers=headers()).status_code == 200
-    assert client.post('/api/opening-balances', json={'date': '2026-01-01', 'bank_balance': '100', 'paid_in_capital': '100'}, headers=headers()).status_code == 200
+    assert client.post('/api/bank-accounts', json={"balance": 0, 'bank_name': '虚构银行', 'account_number': 'FICTIONAL-METRIC-FIX'}, headers=headers()).status_code == 200
+    assert client.post('/api/opening-balances', json={"cash_balance": 0, "accounts_receivable": 0, "inventory_value": 0, "fixed_assets_original": 0, "accumulated_depreciation": 0, "intangible_assets_original": 0, "accumulated_amortization": 0, "accounts_payable": 0, "tax_payable": 0, "long_term_borrowings": 0, "retained_earnings": 0, "force": False, 'date': '2026-01-01', 'bank_balance': '100', 'paid_in_capital': '100'}, headers=headers()).status_code == 200
     version = create_version(client)
     evidence, _ = upload(client, version)
     reviewed = client.post('/api/report-versions/evidence/review', headers=headers(), json=review_body(version, evidence,
@@ -354,7 +355,9 @@ def test_certification_period_is_unknown_until_explicit_evidence_confirmed(clien
     tools.set_current_account({'account_id': get_account_id(), 'instance_id': identity['instance_id']})
     tools.TOOL_HANDLERS['switch_taxpayer_type']({'taxpayer_type': 'small_scale', 'effective_date': '2026-01-01'})
     tools.TOOL_HANDLERS['switch_taxpayer_type']({'taxpayer_type': 'general', 'effective_date': '2026-10-01'})
-    invoice = client.post('/api/invoices', json={'invoice_no': 'FICTIONAL-JULY-OCT', 'direction': 'in',
+    invoice = client.post('/api/invoices', json={
+        "certification_status": 'n_a', "is_red_invoice": False,
+        'invoice_no': 'FICTIONAL-JULY-OCT', 'direction': 'in',
         'invoice_type': 'special', 'counterparty_name': '虚构供应商', 'issue_date': '2026-07-10',
         'tax_rate': '0.13', 'amount_with_tax': '113', 'amount_without_tax': '100', 'tax_amount': '13'}, headers=headers())
     assert invoice.status_code == 200, invoice.text

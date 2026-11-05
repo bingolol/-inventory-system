@@ -72,6 +72,7 @@ class TestCWBBXQYKJZZ:
 
             # 创建银行账户
             bank_resp = client.post("/api/bank-accounts", json={
+                "balance": 0,
                 "bank_name": "测试银行", "account_number": bank_no, "description": ""
             }, headers=HEADERS)
             assert bank_resp.status_code in (200, 201)
@@ -97,6 +98,7 @@ class TestCWBBXQYKJZZ:
             assert expense_resp.status_code in (200, 201), expense_resp.text
             expense_id = expense_resp.json()["entity"]["entity_id"]
             payment_resp = client.post("/api/payments", json={
+                "withholding_tax_amount": 0,
                 "payment_type": "expense", "related_entity_type": "expense", "related_entity_id": expense_id,
                 "amount": 200, "payment_method": "company", "payment_date": "2026-06-16",
                 "bank_account_id": bank_account_id, "description": "办公费"

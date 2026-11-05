@@ -35,6 +35,9 @@ class TestFullTaxScenario:
         aid = get_account_id()
         pid = ensure_test_product(aid)
         r = client.post("/api/invoices/quick", json={
+
+            "certification_status": 'n_a',
+            "is_red_invoice": False,
             "invoice_no": uniq("IN-SPEC"), "direction": "in", "invoice_type": "special",
             "amount_with_tax": "11300.00", "tax_rate": "0.13", "tax_amount": "1300.00",
             "counterparty_name": "供应商甲", "seller_name": "供应商甲", "buyer_name": "本公司",
@@ -71,6 +74,9 @@ class TestFullTaxScenario:
         aid = get_account_id()
         pid = ensure_test_product(aid)
         r = client.post("/api/invoices/quick", json={
+
+            "certification_status": 'n_a',
+            "is_red_invoice": False,
             "invoice_no": uniq("OUT-ORD"), "direction": "out", "invoice_type": "ordinary",
             "amount_with_tax": "10100.00", "tax_rate": "0.01", "tax_amount": "100.00",
             "counterparty_name": "客户乙", "seller_name": "本公司", "buyer_name": "客户乙",

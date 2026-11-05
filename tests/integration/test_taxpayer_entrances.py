@@ -21,6 +21,7 @@ def _history(db, account_id):
 class TestAccountCreation:
     def test_create_account_writes_confirmed_baseline_with_given_date(self, client, db):
         created = client.post('/api/accounts', json={
+            "type": 'company', "taxpayer_type": 'small_scale', "urban_tax_rate_tier": 'city',
             'name': '虚构重建账本', 'code': 'REBUILD-BASELINE',
             'initial_effective_date': '2025-12-01'}, headers=headers())
         assert created.status_code == 200, created.text
@@ -33,6 +34,7 @@ class TestAccountCreation:
 
     def test_create_account_without_date_uses_baseline(self, client, db):
         created = client.post('/api/accounts', json={
+            "type": 'company', "taxpayer_type": 'small_scale', "urban_tax_rate_tier": 'city',
             'name': '虚构默认账本', 'code': 'CREATED-TODAY'}, headers=headers())
         assert created.status_code == 200, created.text
         account = db.query(models.Account).filter_by(code='CREATED-TODAY').one()
@@ -46,6 +48,7 @@ class TestAccountCreation:
         # record_type_change/correct_identity_record 同一入口、同一错误形态。
         tomorrow = date.today() + timedelta(days=1)
         created = client.post('/api/accounts', json={
+            "type": 'company', "taxpayer_type": 'small_scale', "urban_tax_rate_tier": 'city',
             'name': '虚构未来基线账本', 'code': 'FUTURE-BASELINE',
             'initial_effective_date': tomorrow.isoformat()}, headers=headers())
         assert created.status_code == 422, created.text
@@ -58,6 +61,7 @@ class TestAccountCreation:
     def test_create_account_allows_today_initial_effective_date(self, client, db):
         today = date.today()
         created = client.post('/api/accounts', json={
+            "type": 'company', "taxpayer_type": 'small_scale', "urban_tax_rate_tier": 'city',
             'name': '虚构当日基线账本', 'code': 'TODAY-BASELINE',
             'initial_effective_date': today.isoformat()}, headers=headers())
         assert created.status_code == 200, created.text
@@ -78,6 +82,7 @@ class TestAccountCreation:
         少字段）才会真的红。
         """
         created = client.post('/api/accounts', json={
+            "type": 'company',
             'name': '虚构集合回读账本', 'code': 'COLLECTION-READBACK',
             'taxpayer_type': 'general',
             'urban_tax_rate_tier': 'county'}, headers=headers())
@@ -173,6 +178,7 @@ class TestIdentityCorrectionApi:
         assert changed.status_code == 200, changed.text
         change = _history(db, account_id)[-1]
         other_id = client.post('/api/accounts', json={
+            "type": 'company', "taxpayer_type": 'small_scale', "urban_tax_rate_tier": 'city',
             'name': '虚构其他账本', 'code': 'CORRECTION-OTHER'}, headers=headers()).json()['id']
         payload = {'effective_date': '2026-06-20', 'taxpayer_type': 'small_scale',
                    'basis': '登记表更正到 6/20'}
@@ -241,6 +247,7 @@ class TestIdentityListApi:
                   'basis': '登记日期更正'}, headers=headers())
         assert corrected.status_code == 200, corrected.text
         other_id = client.post('/api/accounts', json={
+            "type": 'company', "taxpayer_type": 'small_scale', "urban_tax_rate_tier": 'city',
             'name': '虚构隔离账本', 'code': 'IDENTITY-LIST-OTHER'}, headers=headers()).json()['id']
         other_row = _add_unconfirmed(db, other_id, effective_date=date(2026, 1, 1),
                                      taxpayer_type='small_scale')
@@ -308,6 +315,7 @@ class TestIdentityConfirmApi:
 
     def test_confirm_is_account_scoped(self, client, db):
         other_id = client.post('/api/accounts', json={
+            "type": 'company', "taxpayer_type": 'small_scale', "urban_tax_rate_tier": 'city',
             'name': '虚构其他账本', 'code': 'IDENTITY-CONFIRM-OTHER'},
             headers=headers()).json()['id']
         pending = _add_unconfirmed(db, get_account_id())

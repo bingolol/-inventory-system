@@ -8,7 +8,7 @@
 import uuid
 import pytest
 from datetime import datetime
-from database import SessionLocal
+import database
 from models import Account, Invoice, FixedAsset
 from factories import ensure_test_product
 from helpers import uniq
@@ -18,8 +18,9 @@ def _create_small_scale_account():
     """创建专用小规模纳税人账本，避免被其他测试（如 golden / general_taxpayer）共享的 account 1 影响"""
     from database import set_maintenance_mode
     from finance_integration import get_or_create_ledger_id
+    from factories import add_confirmed_identity_baseline
     set_maintenance_mode(True)
-    db = SessionLocal()
+    db = database.SessionLocal()
     try:
         tag = uuid.uuid4().hex[:6]
         acc = Account(
@@ -32,6 +33,8 @@ def _create_small_scale_account():
         db.add(acc)
         db.flush()
         get_or_create_ledger_id(db, acc.id)
+        # 专用账本自带已确认身份基线：按业务日期解析身份时不依赖别的用例建的记录
+        add_confirmed_identity_baseline(db, acc.id, "small_scale")
         db.commit()
         return acc.id
     finally:
@@ -39,12 +42,24 @@ def _create_small_scale_account():
         set_maintenance_mode(False)
 
 
-_SMALL_SCALE_AID = _create_small_scale_account()
+# 账本 id 只能在类级库重置之后创建：integration/conftest 的 _reset_db 每个测试类前
+# drop_all+create_all，导入期写库拿到的 id 到用例执行时已经指向一个不存在的账本。
+_SMALL_SCALE_AID = None
+
+
+@pytest.fixture(scope="class", autouse=True)
+def _small_scale_account(_reset_db):
+    """依赖 _reset_db 保证建账发生在库重置之后，id 在本类生命周期内有效。"""
+    global _SMALL_SCALE_AID
+    _SMALL_SCALE_AID = _create_small_scale_account()
+    yield
 
 
 def _base_invoice_payload(account_id=None):
     pid = ensure_test_product(account_id or _SMALL_SCALE_AID)
     return {
+
+        "certification_status": 'n_a', "is_red_invoice": False,
         "invoice_no": uniq("INV-QUICK"),
         "direction": "in",
         "invoice_type": "special",
@@ -73,6 +88,8 @@ class TestQuickMergeFixedAsset:
         asset_code = uniq("FA-QUICK")
         payload = _base_invoice_payload(aid)
         payload["fixed_asset"] = {
+
+            "status": '在用', "tax_rate": 0, "payment_method": 'company',
             "asset_code": asset_code,
             "asset_name": "测试设备",
             "category": "电子设备",
@@ -104,6 +121,8 @@ class TestQuickMergeFixedAsset:
         payload = _base_invoice_payload(aid)
         payload["invoice_no"] = inv_no
         payload["fixed_asset"] = {
+
+            "depreciation_method": '年限平均法', "accumulated_depreciation": 0, "status": '在用', "tax_rate": 0, "payment_method": 'company',
             "asset_code": asset_code,
             "asset_name": "持久化测试设备",
             "salvage_rate": "0.05",
@@ -115,7 +134,7 @@ class TestQuickMergeFixedAsset:
         assert r.status_code == 200, r.text
         asset_id = r.json()["data"]["fixed_asset"]["id"]
 
-        db = SessionLocal()
+        db = database.SessionLocal()
         try:
             inv = db.query(Invoice).filter(Invoice.invoice_no == inv_no).first()
             assert inv is not None
@@ -150,7 +169,7 @@ class TestQuickMergeFixedAsset:
         r = client.post("/api/invoices/quick", json=payload,
                         headers={"X-Account-ID": str(aid), "X-Operator": "user"})
         assert r.status_code == 200, r.text
-        db = SessionLocal()
+        db = database.SessionLocal()
         try:
             inv = db.query(Invoice).filter(Invoice.invoice_no == inv_no).first()
             assert inv is not None
@@ -167,6 +186,11 @@ class TestQuickMergeFixedAsset:
         """
         aid = _SMALL_SCALE_AID
         r = client.post("/api/invoices/with-fixed-asset", json={
+
+
+            "depreciation_method": '年限平均法', "accumulated_depreciation": 0, "status": '在用', "payment_method": 'company',
+
+            "certification_status": 'n_a', "is_red_invoice": False,
             "invoice_no": uniq("INV-GONE"),
             "direction": "in", "invoice_type": "ordinary",
             "tax_rate": "0.13", "amount_with_tax": "1000.00",

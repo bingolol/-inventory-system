@@ -32,6 +32,9 @@ def _switch_identity(db):
 
 def _invoice(db, invoice_no, direction, invoice_type, issue_date, revenue, rate,
              certification_status=None):
+    if certification_status is None:
+        # 专票未经认证为 pending，普票不适用——与开票路径同判据，不落 NULL
+        certification_status = "pending" if invoice_type == "special" else "n_a"
     tax = (revenue * rate).quantize(Decimal("0.01"))
     db.add(models.Invoice(
         account_id=1, invoice_no=invoice_no, direction=direction,
@@ -176,6 +179,7 @@ class TestAccountingGuideIdentitySegments:
     def test_new_account_current_period_income_tax_and_guide(self, client, db):
         code = f"NEW-PERIOD-{uuid.uuid4().hex[:8]}"
         created = client.post("/api/accounts", json={
+            "type": 'company', "urban_tax_rate_tier": 'city',
             "name": "虚构新账本", "code": code, "taxpayer_type": "small_scale",
         }, headers=make_headers(operator="user", account_id="1"))
         assert created.status_code == 200, created.text

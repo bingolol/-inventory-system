@@ -103,11 +103,13 @@ def client():
 def _setup_opening_balance(client, bank_balance=100000):
     """Helper: set up opening balance and create bank account (picks up balance from opening balance)"""
     client.post("/api/opening-balances", json={
+        "cash_balance": 0, "accounts_receivable": 0, "inventory_value": 0, "fixed_assets_original": 0, "accumulated_depreciation": 0, "intangible_assets_original": 0, "accumulated_amortization": 0, "accounts_payable": 0, "tax_payable": 0, "long_term_borrowings": 0, "paid_in_capital": 0, "force": False,
         "date": "2026-01-01",
         "bank_balance": bank_balance,
         "retained_earnings": bank_balance,
     }, headers={"X-Account-ID": "1"})
     resp = client.post("/api/bank-accounts", json={
+        "balance": 0,
         "bank_name": "工商银行",
         "account_number": "6222021234567890123",
     }, headers={"X-Account-ID": "1"})
@@ -174,6 +176,7 @@ def test_delete_bank_account_with_transactions_should_fail(client):
     """有银行流水的银行账户不能直接删除"""
     # 1. 创建银行账户（balance=0）
     resp = client.post("/api/bank-accounts", json={
+        "balance": 0,
         "bank_name": "测试银行",
         "account_number": "TEST-001",
     }, headers={"X-Account-ID": "1"})
@@ -206,6 +209,7 @@ def test_delete_bank_account(client):
     """删除银行账户"""
     # 先创建
     create_resp = client.post("/api/bank-accounts", json={
+        "balance": 0,
         "bank_name": "工商银行",
         "account_number": "6222021234567890123",
     }, headers={"X-Account-ID": "1"})
@@ -228,6 +232,7 @@ def test_create_bank_transaction(client):
     """录入银行流水"""
     # 先创建银行账户
     account_resp = client.post("/api/bank-accounts", json={
+        "balance": 0,
         "bank_name": "工商银行",
         "account_number": "6222021234567890123",
     }, headers={"X-Account-ID": "1"})
@@ -254,6 +259,7 @@ def test_create_bank_transaction_outflow(client):
     """录入银行流水（支出）"""
     # 先创建银行账户（balance=0）
     account_resp = client.post("/api/bank-accounts", json={
+        "balance": 0,
         "bank_name": "工商银行",
         "account_number": "6222021234567890123",
     }, headers={"X-Account-ID": "1"})
@@ -293,6 +299,7 @@ def test_create_bank_transaction_outflow(client):
 def test_create_expense_accrual(client):
     """费用发生时，记录费用但不涉及付款"""
     response = client.post("/api/expenses", json={
+        "payment_status": 'unpaid',
         "category": "房租",
         "functional_category": "管理费用",
         "amount": 10000,
@@ -326,6 +333,7 @@ def test_pay_expense(client):
 
     # 创建费用
     expense_resp = client.post("/api/expenses", json={
+        "payment_status": 'unpaid',
         "category": "房租",
         "functional_category": "管理费用",
         "amount": 10000,
@@ -337,6 +345,7 @@ def test_pay_expense(client):
 
     # 费用付款
     payment_resp = client.post("/api/payments", json={
+        "withholding_tax_amount": 0,
         "payment_type": "expense",
         "related_entity_type": "expense",
         "related_entity_id": expense_id,
@@ -376,6 +385,7 @@ def test_create_purchase_accrual(client):
     }, headers={"X-Account-ID": "1"})
 
     client.post("/api/products", json={
+        "unit": '个', "min_stock": 0, "track_inventory": True, "initial_stock": 0,
         "name": "商品A",
         "category": "类别A",
         "purchase_price": 100,
@@ -385,6 +395,9 @@ def test_create_purchase_accrual(client):
     # 创建采购单（发票驱动：小规模纳税人 tax_rate=0, tax_amount=0, amount_with_tax=不含税合计）
     # 不含税合计 = 100 * 100 = 10000
     response = client.post("/api/invoices/quick", json={
+
+        "certification_status": 'n_a',
+        "is_red_invoice": False,
         "invoice_no": "INV-IN-ACCRUAL-PUR1",
         "direction": "in", "invoice_type": "ordinary",
         "amount_with_tax": "10000.00", "tax_rate": "0", "tax_amount": "0.00",
@@ -421,6 +434,7 @@ def test_pay_purchase(client):
 
     # 创建商品
     product_resp = client.post("/api/products", json={
+        "unit": '个', "min_stock": 0, "track_inventory": True, "initial_stock": 0,
         "name": "商品C",
         "category": "类别C",
         "purchase_price": 50,
@@ -431,6 +445,9 @@ def test_pay_purchase(client):
     # 创建采购单（发票驱动：小规模纳税人 tax_rate=0, tax_amount=0, amount_with_tax=不含税合计）
     # 不含税合计 = 200 * 50 = 10000
     purchase_resp = client.post("/api/invoices/quick", json={
+
+        "certification_status": 'n_a',
+        "is_red_invoice": False,
         "invoice_no": "INV-IN-ACCRUAL-PAY1",
         "direction": "in", "invoice_type": "ordinary",
         "amount_with_tax": "10000.00", "tax_rate": "0", "tax_amount": "0.00",
@@ -444,6 +461,7 @@ def test_pay_purchase(client):
 
     # 采购付款
     payment_resp = client.post("/api/payments", json={
+        "withholding_tax_amount": 0,
         "payment_type": "purchase",
         "related_entity_type": "purchase_order",
         "related_entity_id": purchase_id,
@@ -482,6 +500,7 @@ def test_create_sale_accrual(client):
     }, headers={"X-Account-ID": "1"})
 
     client.post("/api/products", json={
+        "unit": '个', "min_stock": 0, "track_inventory": True, "initial_stock": 0,
         "name": "商品D",
         "category": "类别D",
         "purchase_price": 100,
@@ -491,6 +510,9 @@ def test_create_sale_accrual(client):
     # 先采购入库（发票驱动：小规模纳税人 tax_rate=0, tax_amount=0, amount_with_tax=不含税合计）
     # 不含税合计 = 100 * 100 = 10000
     client.post("/api/invoices/quick", json={
+
+        "certification_status": 'n_a',
+        "is_red_invoice": False,
         "invoice_no": "INV-IN-ACCRUAL-SALE1",
         "direction": "in", "invoice_type": "ordinary",
         "amount_with_tax": "10000.00", "tax_rate": "0", "tax_amount": "0.00",
@@ -502,6 +524,9 @@ def test_create_sale_accrual(client):
     # 创建销售单（发票驱动：小规模纳税人 tax_rate=0, tax_amount=0, amount_with_tax=不含税合计）
     # 不含税合计 = 50 * 150 = 7500
     response = client.post("/api/invoices/quick", json={
+
+        "certification_status": 'n_a',
+        "is_red_invoice": False,
         "invoice_no": "INV-OUT-ACCRUAL-SALE1",
         "direction": "out", "invoice_type": "ordinary",
         "amount_with_tax": "7500.00", "tax_rate": "0", "tax_amount": "0.00",
@@ -544,6 +569,7 @@ def test_receive_sale(client):
 
     # 创建商品
     client.post("/api/products", json={
+        "unit": '个', "min_stock": 0, "track_inventory": True, "initial_stock": 0,
         "name": "商品E",
         "category": "类别E",
         "purchase_price": 80,
@@ -553,6 +579,9 @@ def test_receive_sale(client):
     # 先采购入库（发票驱动：小规模纳税人 tax_rate=0, tax_amount=0, amount_with_tax=不含税合计）
     # 不含税合计 = 200 * 80 = 16000
     client.post("/api/invoices/quick", json={
+
+        "certification_status": 'n_a',
+        "is_red_invoice": False,
         "invoice_no": "INV-IN-ACCRUAL-RECV1",
         "direction": "in", "invoice_type": "ordinary",
         "amount_with_tax": "16000.00", "tax_rate": "0", "tax_amount": "0.00",
@@ -564,6 +593,9 @@ def test_receive_sale(client):
     # 创建销售单（发票驱动：小规模纳税人 tax_rate=0, tax_amount=0, amount_with_tax=不含税合计）
     # 不含税合计 = 100 * 120 = 12000
     sale_resp = client.post("/api/invoices/quick", json={
+
+        "certification_status": 'n_a',
+        "is_red_invoice": False,
         "invoice_no": "INV-OUT-ACCRUAL-RECV1",
         "direction": "out", "invoice_type": "ordinary",
         "amount_with_tax": "12000.00", "tax_rate": "0", "tax_amount": "0.00",
@@ -603,11 +635,15 @@ def test_receive_sale_without_bank_uses_default_and_reverses_bank(client):
     client.post("/api/suppliers", json={"name": "默认银行供应商"}, headers={"X-Account-ID": "1"})
     client.post("/api/customers", json={"name": "默认银行客户"}, headers={"X-Account-ID": "1"})
     product = client.post("/api/products", json={
+        "unit": '个', "min_stock": 0, "track_inventory": True, "initial_stock": 0,
         "name": "默认银行商品", "purchase_price": 80, "sale_price": 100,
     }, headers={"X-Account-ID": "1"})
     product_id = get_entity_id(product.json())
 
     purchase = client.post("/api/invoices/quick", json={
+
+        "certification_status": 'n_a',
+        "is_red_invoice": False,
         "invoice_no": "INV-IN-DEFAULT-BANK", "direction": "in", "invoice_type": "ordinary",
         "amount_with_tax": "16000.00", "tax_rate": "0", "tax_amount": "0.00",
         "counterparty_name": "默认银行供应商", "seller_name": "默认银行供应商", "buyer_name": "本公司",
@@ -617,6 +653,9 @@ def test_receive_sale_without_bank_uses_default_and_reverses_bank(client):
     assert purchase.status_code == 200
 
     sale = client.post("/api/invoices/quick", json={
+
+        "certification_status": 'n_a',
+        "is_red_invoice": False,
         "invoice_no": "INV-OUT-DEFAULT-BANK", "direction": "out", "invoice_type": "ordinary",
         "amount_with_tax": "100.00", "tax_rate": "0", "tax_amount": "0.00",
         "counterparty_name": "默认银行客户", "seller_name": "本公司", "buyer_name": "默认银行客户",
@@ -650,6 +689,7 @@ def test_balance_sheet_includes_unpaid_expenses(client):
     """资产负债表应包含未付费用作为应付账款"""
     # 设置期初余额（确保资产负债表平衡）
     client.post("/api/opening-balances", json={
+        "fixed_assets_original": 0, "accumulated_depreciation": 0, "intangible_assets_original": 0, "accumulated_amortization": 0, "long_term_borrowings": 0, "paid_in_capital": 0, "force": False,
         "date": "2026-01-01",
         "cash_balance": 0,
         "bank_balance": 100000,
@@ -662,12 +702,14 @@ def test_balance_sheet_includes_unpaid_expenses(client):
 
     # 创建银行账户
     client.post("/api/bank-accounts", json={
+        "balance": 0,
         "bank_name": "工商银行",
         "account_number": "6222021234567890123",
     }, headers={"X-Account-ID": "1"})
 
     # 创建费用（未付款）
     client.post("/api/expenses", json={
+        "payment_status": 'unpaid',
         "category": "房租",
         "functional_category": "管理费用",
         "amount": 10000,
@@ -693,6 +735,7 @@ def test_income_statement_includes_unpaid_expenses(client):
     """利润表应包含未付费用（权责发生制）"""
     # 创建费用（未付款）
     client.post("/api/expenses", json={
+        "payment_status": 'unpaid',
         "category": "工资",
         "functional_category": "管理费用",
         "amount": 5000,
@@ -718,6 +761,7 @@ def test_cash_flow_statement_from_bank_transactions(client):
     """现金流量表应从银行流水自动生成"""
     # 创建银行账户（balance=0）
     resp = client.post("/api/bank-accounts", json={
+        "balance": 0,
         "bank_name": "工商银行",
         "account_number": "6222021234567890123",
     }, headers={"X-Account-ID": "1"})
@@ -760,6 +804,7 @@ def test_cash_flow_statement_from_bank_transactions(client):
 def test_expense_amount_zero(client):
     """费用金额为0 → 应该被拒绝"""
     response = client.post("/api/expenses", json={
+        "payment_status": 'unpaid',
         "category": "房租",
         "functional_category": "管理费用",
         "amount": 0,
@@ -774,6 +819,7 @@ def test_expense_amount_zero(client):
 def test_expense_amount_negative(client):
     """费用金额为负数 → 应该被拒绝"""
     response = client.post("/api/expenses", json={
+        "payment_status": 'unpaid',
         "category": "房租",
         "functional_category": "管理费用",
         "amount": -100,
@@ -794,6 +840,7 @@ def test_payment_exceeds_expense_amount(client):
 
     # 创建费用
     expense_resp = client.post("/api/expenses", json={
+        "payment_status": 'unpaid',
         "category": "房租",
         "functional_category": "管理费用",
         "amount": 1000,
@@ -805,6 +852,7 @@ def test_payment_exceeds_expense_amount(client):
 
     # 尝试付款金额超过费用金额
     payment_resp = client.post("/api/payments", json={
+        "withholding_tax_amount": 0,
         "payment_type": "expense",
         "related_entity_type": "expense",
         "related_entity_id": expense_id,
@@ -828,6 +876,7 @@ def test_bank_account_not_found(client):
     """付款时银行账户不存在 → 应该报错"""
     # 创建费用
     expense_resp = client.post("/api/expenses", json={
+        "payment_status": 'unpaid',
         "category": "房租",
         "functional_category": "管理费用",
         "amount": 1000,
@@ -839,6 +888,7 @@ def test_bank_account_not_found(client):
 
     # 尝试使用不存在的银行账户付款
     payment_resp = client.post("/api/payments", json={
+        "withholding_tax_amount": 0,
         "payment_type": "expense",
         "related_entity_type": "expense",
         "related_entity_id": expense_id,
@@ -861,6 +911,7 @@ def test_duplicate_payment(client):
 
     # 创建费用
     expense_resp = client.post("/api/expenses", json={
+        "payment_status": 'unpaid',
         "category": "房租",
         "functional_category": "管理费用",
         "amount": 1000,
@@ -872,6 +923,7 @@ def test_duplicate_payment(client):
 
     # 尝试使用不存在的银行账户付款
     payment_resp = client.post("/api/payments", json={
+        "withholding_tax_amount": 0,
         "payment_type": "expense",
         "related_entity_type": "expense",
         "related_entity_id": expense_id,
@@ -885,6 +937,7 @@ def test_duplicate_payment(client):
 
     # 第二次付款
     payment2_resp = client.post("/api/payments", json={
+        "withholding_tax_amount": 0,
         "payment_type": "expense",
         "related_entity_type": "expense",
         "related_entity_id": expense_id,
@@ -911,6 +964,7 @@ def test_payment_with_bank_account(client):
 
     # 创建费用
     expense_resp = client.post("/api/expenses", json={
+        "payment_status": 'unpaid',
         "category": "房租",
         "functional_category": "管理费用",
         "amount": 1000,
@@ -922,6 +976,7 @@ def test_payment_with_bank_account(client):
 
     # 付款时指定银行账户
     payment_resp = client.post("/api/payments", json={
+        "withholding_tax_amount": 0,
         "payment_type": "expense",
         "related_entity_type": "expense",
         "related_entity_id": expense_id,
@@ -953,6 +1008,7 @@ def test_payment_rollback_on_bank_account_not_found(client):
     """付款时银行账户不存在 → 事务回滚，费用状态不变"""
     # 创建费用
     expense_resp = client.post("/api/expenses", json={
+        "payment_status": 'unpaid',
         "category": "房租",
         "functional_category": "管理费用",
         "amount": 1000,
@@ -964,6 +1020,7 @@ def test_payment_rollback_on_bank_account_not_found(client):
 
     # 尝试使用不存在的银行账户付款
     payment_resp = client.post("/api/payments", json={
+        "withholding_tax_amount": 0,
         "payment_type": "expense",
         "related_entity_type": "expense",
         "related_entity_id": expense_id,
@@ -991,6 +1048,7 @@ def test_full_business_flow(client):
     
     # ── 1. 设置期初余额 ──
     client.post("/api/opening-balances", json={
+        "fixed_assets_original": 0, "accumulated_depreciation": 0, "intangible_assets_original": 0, "accumulated_amortization": 0, "long_term_borrowings": 0, "force": False,
         "date": "2026-01-01",
         "cash_balance": 0,
         "bank_balance": 200000,
@@ -1004,6 +1062,7 @@ def test_full_business_flow(client):
 
     # ── 2. 创建银行账户（balance 通过期初余额同步） ──
     bank_resp = client.post("/api/bank-accounts", json={
+        "balance": 0,
         "bank_name": "工商银行",
         "account_number": "6222021234567890123",
     }, headers={"X-Account-ID": "1"})
@@ -1031,6 +1090,7 @@ def test_full_business_flow(client):
 
     # ── 4. 创建商品 ──
     product_resp = client.post("/api/products", json={
+        "unit": '个', "min_stock": 0, "track_inventory": True, "initial_stock": 0,
         "name": "商品A",
         "category": "电子产品",
         "purchase_price": 100,
@@ -1042,6 +1102,9 @@ def test_full_business_flow(client):
     # ── 5. 采购入库（未付款）（发票驱动：小规模纳税人 tax_rate=0, tax_amount=0, amount_with_tax=不含税合计）──
     # 不含税合计 = 100 * 100 = 10000
     purchase_resp = client.post("/api/invoices/quick", json={
+
+        "certification_status": 'n_a',
+        "is_red_invoice": False,
         "invoice_no": "INV-IN-ACCRUAL-FULL1",
         "direction": "in", "invoice_type": "ordinary",
         "amount_with_tax": "10000.00", "tax_rate": "0", "tax_amount": "0.00",
@@ -1057,6 +1120,7 @@ def test_full_business_flow(client):
 
     # ── 6. 采购付款 ──
     purchase_payment_resp = client.post("/api/payments", json={
+        "withholding_tax_amount": 0,
         "payment_type": "purchase",
         "related_entity_type": "purchase_order",
         "related_entity_id": purchase_id,
@@ -1071,6 +1135,9 @@ def test_full_business_flow(client):
     # ── 7. 销售出库（未收款）（发票驱动：小规模纳税人 tax_rate=0, tax_amount=0, amount_with_tax=不含税合计）──
     # 不含税合计 = 50 * 150 = 7500
     sale_resp = client.post("/api/invoices/quick", json={
+
+        "certification_status": 'n_a',
+        "is_red_invoice": False,
         "invoice_no": "INV-OUT-ACCRUAL-FULL1",
         "direction": "out", "invoice_type": "ordinary",
         "amount_with_tax": "7500.00", "tax_rate": "0", "tax_amount": "0.00",
@@ -1099,6 +1166,7 @@ def test_full_business_flow(client):
 
     # ── 9. 费用发生（未付款）──
     expense_resp = client.post("/api/expenses", json={
+        "payment_status": 'unpaid',
         "category": "房租",
         "functional_category": "管理费用",
         "amount": 5000,
@@ -1114,6 +1182,7 @@ def test_full_business_flow(client):
 
     # ── 10. 费用付款 ──
     expense_payment_resp = client.post("/api/payments", json={
+        "withholding_tax_amount": 0,
         "payment_type": "expense",
         "related_entity_type": "expense",
         "related_entity_id": expense_id,
@@ -1178,6 +1247,7 @@ def test_balance_sheet_monetary_funds_with_bank_accounts(client):
     """资产负债表货币资金应包含银行账户余额"""
     # 1. 设置期初余额（银行余额=100000）
     client.post("/api/opening-balances", json={
+        "fixed_assets_original": 0, "accumulated_depreciation": 0, "intangible_assets_original": 0, "accumulated_amortization": 0, "long_term_borrowings": 0, "force": False,
         "date": "2026-01-01",
         "cash_balance": 0,
         "bank_balance": 100000,
@@ -1191,6 +1261,7 @@ def test_balance_sheet_monetary_funds_with_bank_accounts(client):
 
     # 2. 创建银行账户（balance 通过期初余额同步）
     client.post("/api/bank-accounts", json={
+        "balance": 0,
         "bank_name": "测试银行",
         "account_number": "TEST-001",
     }, headers={"X-Account-ID": "1"})
@@ -1208,6 +1279,7 @@ def test_balance_sheet_monetary_funds_reflects_payments(client):
     """资产负债表货币资金应反映付款变化"""
     # 1. 设置期初余额（资产=负债+权益：100000 = 0 + 100000）
     client.post("/api/opening-balances", json={
+        "fixed_assets_original": 0, "accumulated_depreciation": 0, "intangible_assets_original": 0, "accumulated_amortization": 0, "long_term_borrowings": 0, "force": False,
         "date": "2026-01-01",
         "cash_balance": 0,
         "bank_balance": 100000,
@@ -1221,12 +1293,14 @@ def test_balance_sheet_monetary_funds_reflects_payments(client):
 
     # 2. 创建银行账户（balance 通过期初余额同步）──
     client.post("/api/bank-accounts", json={
+        "balance": 0,
         "bank_name": "测试银行",
         "account_number": "TEST-001",
     }, headers={"X-Account-ID": "1"})
 
     # 3. 创建费用（已付款，从银行扣款）
     client.post("/api/expenses", json={
+        "payment_status": 'unpaid',
         "category": "房租",
         "functional_category": "管理费用",
         "amount": 20000,
@@ -1237,6 +1311,7 @@ def test_balance_sheet_monetary_funds_reflects_payments(client):
 
     # 4. 费用付款（从银行扣款）
     client.post("/api/payments", json={
+        "withholding_tax_amount": 0,
         "payment_type": "expense",
         "related_entity_type": "expense",
         "related_entity_id": 1,
@@ -1263,6 +1338,7 @@ def test_bank_account_balance_cannot_be_edited_directly(client):
     """银行账户余额不能通过 PUT 接口直接修改"""
     # 1. 创建银行账户（余额=0）
     resp = client.post("/api/bank-accounts", json={
+        "balance": 0,
         "bank_name": "测试银行",
         "account_number": "TEST-001",
     }, headers={"X-Account-ID": "1"})

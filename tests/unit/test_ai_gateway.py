@@ -53,7 +53,7 @@ class TestAIGatewayAllows:
 
     def test_user_write_not_blocked(self, gateway_client):
         """前端(user)有 Origin 头 → 放行"""
-        r = gateway_client.post("/api/invoices", json={"x": 1}, headers={**USER, "Origin": "http://localhost:5173"})
+        r = gateway_client.post("/api/invoices", json={"certification_status": 'n_a', "is_red_invoice": False, "x": 1}, headers={**USER, "Origin": "http://localhost:5173"})
         assert r.status_code == 200
         assert r.json()["reached"] == "inner"
 
@@ -75,7 +75,7 @@ class TestAIGatewayAllows:
 
     def test_ai_post_canonical_quick_wrapped(self, gateway_client):
         """AI POST /api/invoices/quick（规范入口）→ 响应被包装"""
-        r = gateway_client.post("/api/invoices/quick", json={"x": 1}, headers=AI)
+        r = gateway_client.post("/api/invoices/quick", json={"is_red_invoice": False, "x": 1}, headers=AI)
         assert r.status_code == 200
         body = r.json()
         assert body["ok"] is True
@@ -95,7 +95,7 @@ class TestAIGatewayAllows:
 
     def test_ai_post_products_canonical_wrapped(self, gateway_client):
         """AI POST /api/products（白名单）→ 响应被包装"""
-        r = gateway_client.post("/api/products", json={"x": 1}, headers=AI)
+        r = gateway_client.post("/api/products", json={"unit": '个', "min_stock": 0, "track_inventory": True, "initial_stock": 0, "x": 1}, headers=AI)
         assert r.status_code == 200
         body = r.json()
         assert body["entity"] == {"reached": "inner"}
@@ -146,7 +146,7 @@ class TestStateAfterExtraction:
 
     def test_ai_infrastructure_path_skipped(self, gateway_client):
         """AI POST /api/accounts（基础设施白名单前缀）→ 放行"""
-        r = gateway_client.post("/api/accounts", json={"x": 1}, headers=AI)
+        r = gateway_client.post("/api/accounts", json={"type": 'company', "taxpayer_type": 'small_scale', "urban_tax_rate_tier": 'city', "x": 1}, headers=AI)
         assert r.status_code == 200
         assert r.json()["reached"] == "inner"
 
@@ -157,7 +157,7 @@ class TestAIGatewayBlocks:
 
     def test_ai_post_base_invoice_blocked(self, gateway_client):
         """AI POST /api/invoices（非规范，应走 /quick）→ 403"""
-        r = gateway_client.post("/api/invoices", json={"x": 1}, headers=AI)
+        r = gateway_client.post("/api/invoices", json={"certification_status": 'n_a', "is_red_invoice": False, "x": 1}, headers=AI)
         assert r.status_code == 403
         body = r.json()
         assert body["error"]["code"] == "ENDPOINT_NOT_ALLOWED_FOR_AI"
@@ -165,7 +165,7 @@ class TestAIGatewayBlocks:
 
     def test_blocked_suggests_quick_for_invoices(self, gateway_client):
         """发票变体被拦截时，ai_instruction 应指明 /quick 规范替代"""
-        r = gateway_client.post("/api/invoices", json={"x": 1}, headers=AI)
+        r = gateway_client.post("/api/invoices", json={"certification_status": 'n_a', "is_red_invoice": False, "x": 1}, headers=AI)
         suggestion = r.json()["error"]["ai_instruction"]
         assert "/api/invoices/quick" in suggestion
 
@@ -197,7 +197,7 @@ class TestAIGatewayBlocks:
 
     def test_blocked_response_shape(self, gateway_client):
         """403 响应体结构含 data.suggested_endpoint"""
-        r = gateway_client.post("/api/invoices", json={"x": 1}, headers=AI)
+        r = gateway_client.post("/api/invoices", json={"certification_status": 'n_a', "is_red_invoice": False, "x": 1}, headers=AI)
         data = r.json()["error"]["data"]
         assert data["method"] == "POST"
         assert data["path"] == "/api/invoices"

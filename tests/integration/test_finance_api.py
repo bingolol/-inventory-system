@@ -30,6 +30,9 @@ def _create_sale(client, pid: int, cid: int) -> dict:
 
     # 不含税合计 = 2 * 100 = 200
     resp = client.post("/api/invoices/quick", json={
+
+        "certification_status": 'n_a',
+        "is_red_invoice": False,
         "invoice_no": f"INV-OUT-FIN-{cid}-{pid}",
         "direction": "out", "invoice_type": "ordinary",
         "amount_with_tax": "200.00", "tax_rate": "0", "tax_amount": "0.00",
@@ -228,6 +231,9 @@ class TestPartnerReceivable:
         # 发票驱动创建采购单（小规模纳税人：tax_rate=0, tax_amount=0, amount_with_tax=不含税合计）
         # 不含税合计 = 5 * 50 = 250
         resp = client.post("/api/invoices/quick", json={
+
+            "certification_status": 'n_a',
+            "is_red_invoice": False,
             "invoice_no": f"INV-IN-FIN-{sid}-{pid}",
             "direction": "in", "invoice_type": "ordinary",
             "amount_with_tax": "250.00", "tax_rate": "0", "tax_amount": "0.00",
@@ -254,6 +260,7 @@ class TestReadOnlyWithoutLedger:
 
     def test_get_endpoints_return_empty_instead_of_writing(self, client):
         created = client.post("/api/accounts", json={
+            "taxpayer_type": 'small_scale', "urban_tax_rate_tier": 'city',
             "name": "虚构未初始化账簿", "code": "FIN-GET-NO-LEDGER", "type": "company",
         }, headers=HEADERS)
         assert created.status_code == 200, created.text

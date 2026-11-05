@@ -29,7 +29,7 @@ class TestGatewayThroughput:
         h = {"X-Account-ID": "1", "X-Operator": "ai"}
         codes = []
         for i in range(100):
-            r = client.post("/api/invoices", json={"x": i}, headers=h)
+            r = client.post("/api/invoices", json={"certification_status": 'n_a', "is_red_invoice": False, "x": i}, headers=h)
             codes.append(r.status_code)
         assert all(c == 403 for c in codes), f"有非403: {[c for c in codes if c != 403][:5]}"
         assert len(codes) == 100
@@ -39,9 +39,9 @@ class TestGatewayThroughput:
         ai_h = {"X-Account-ID": "1", "X-Operator": "ai"}
         user_h = {"X-Account-ID": "1", "X-Operator": "user"}
         for i in range(20):
-            r_ai = client.post("/api/invoices", json={"x": i}, headers=ai_h)
+            r_ai = client.post("/api/invoices", json={"certification_status": 'n_a', "is_red_invoice": False, "x": i}, headers=ai_h)
             assert r_ai.status_code == 403, f"第{i}轮 AI 应拦截"
-            r_user = client.post("/api/invoices", json={"x": i}, headers=user_h)
+            r_user = client.post("/api/invoices", json={"certification_status": 'n_a', "is_red_invoice": False, "x": i}, headers=user_h)
             assert r_user.status_code != 403, f"第{i}轮 user 不应被网关拦截"
 
 
@@ -56,6 +56,9 @@ class TestQuickBatchCreate:
         ids = []
         for i in range(50):
             r = client.post("/api/invoices/quick", json={
+
+                "certification_status": 'n_a',
+                "is_red_invoice": False,
                 "invoice_no": _uniq("STRESS-INV", i),
                 "direction": "out", "invoice_type": "ordinary",
                 "amount_with_tax": "113.00", "tax_rate": "0.13", "tax_amount": "13.00",
@@ -108,15 +111,18 @@ class TestMiddlewareStackMixedLoad:
             assert r.status_code == 200
             results["get"] += 1
             # AI 非规范写 → 403
-            r = client.post("/api/invoices", json={}, headers=ai_h)
+            r = client.post("/api/invoices", json={"certification_status": 'n_a', "is_red_invoice": False, }, headers=ai_h)
             assert r.status_code == 403
             results["ai_block"] += 1
             # user 写 → 放行(进入业务层)
-            r = client.post("/api/invoices", json={}, headers=user_h)
+            r = client.post("/api/invoices", json={"certification_status": 'n_a', "is_red_invoice": False, }, headers=user_h)
             assert r.status_code != 403
             results["user_pass"] += 1
             # AI 规范写 /quick → 放行(进入业务层)
             r = client.post("/api/invoices/quick", json={
+
+                "certification_status": 'n_a',
+                "is_red_invoice": False,
                 "invoice_no": _uniq("MX-INV", i), "direction": "out",
                 "invoice_type": "ordinary", "amount_with_tax": "113.00",
                 "tax_rate": "0.13", "tax_amount": "13.00",

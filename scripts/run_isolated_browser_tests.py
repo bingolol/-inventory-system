@@ -184,10 +184,12 @@ def main():
             account = request_json(manifest['backend_url'] + '/api/accounts', data={
                 'name': '隔离测试' + ('公司' if kind == 'company' else '个人'),
                 'type': kind, 'code': kind + '-' + runtime.run_id,
+                'taxpayer_type': 'small_scale', 'urban_tax_rate_tier': 'city',
             }, headers=headers)
             manifest['account_id' if kind == 'company' else 'personal_account_id'] = account['id']
         request_json(manifest['backend_url'] + '/api/auth/register', data={
             'username': manifest['username'], 'password': manifest['password'],
+            'taxpayer_type': 'small_scale', 'urban_tax_rate_tier': 'city',
         }, headers=headers)
         manifest_file.write_text(json.dumps(manifest), encoding='utf-8')
         agent = subprocess.run([sys.executable, '-c', '''

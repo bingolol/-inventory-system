@@ -45,6 +45,7 @@ def purchase_intake(client, name, actual_date, account_id=None):
     supplier_id, _ = api_create_supplier(client, headers(account_id), name=supplier_name)
     product_id, _ = api_create_product(client, headers(account_id), name=f'虚构身份备件-{name}')
     draft = client.patch(f'/api/intakes/{intake_id}', json={
+        "certification_status": 'n_a', "is_red_invoice": False,
         'invoice_no': name, 'direction': 'in', 'invoice_type': 'special',
         'counterparty_name': supplier_name, 'issue_date': '2026-09-20',
         'tax_rate': '0.13', 'amount_with_tax': '113.00', 'tax_amount': '13.00',
@@ -67,6 +68,7 @@ def sale_intake(client, name, actual_date='2026-09-28', account_id=None):
     customer_id, _ = api_create_customer(client, headers(account_id), name=customer_name)
     product_id, _ = api_create_product(client, headers(account_id), name=f'虚构身份商品-{name}')
     draft = client.patch(f'/api/intakes/{intake_id}', json={
+        "certification_status": 'n_a', "is_red_invoice": False,
         'invoice_no': name, 'direction': 'out', 'invoice_type': 'ordinary',
         'counterparty_name': customer_name, 'issue_date': '2026-09-20',
         'tax_rate': '0.13', 'amount_with_tax': '113.00', 'tax_amount': '13.00',
@@ -87,12 +89,14 @@ def fixed_asset_intake(client, name, actual_date='2026-09-28', account_id=None):
     supplier_name = f'虚构身份资产供应商-{name}'
     supplier_id, _ = api_create_supplier(client, headers(account_id), name=supplier_name)
     draft = client.patch(f'/api/intakes/{intake_id}', json={
+        "certification_status": 'n_a', "is_red_invoice": False,
         'invoice_no': name, 'direction': 'in', 'invoice_type': 'special',
         'counterparty_name': supplier_name, 'issue_date': '2026-09-20',
         'tax_rate': '0.13', 'amount_with_tax': '113.00', 'tax_amount': '13.00',
     }, headers=headers(account_id))
     assert draft.status_code == 200, draft.text
     save_facts(client, intake_id, {
+
         'business_kind': 'fixed_asset', 'purpose': 'self_use', 'actual_date': actual_date,
         'delivery_completed': True, 'partner_id': supplier_id,
         'amount_with_tax': '113.00', 'tax_amount': '13.00',

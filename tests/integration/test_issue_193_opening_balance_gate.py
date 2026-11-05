@@ -15,16 +15,20 @@ from errors import BusinessError
 from models import OperationLog, OpeningBalance
 from tests.helpers import headers
 
-FIRST_OPENING = {"date": "2026-01-01", "bank_balance": "100000", "paid_in_capital": "100000"}
-SECOND_OPENING = {"date": "2026-07-01", "bank_balance": "200000", "paid_in_capital": "200000"}
+# 期初 13 项按裁定一全部必填、零余额显式写 0；force 也是必填显式位
+ZERO_OPENING_FIELDS = {"cash_balance": "0", "accounts_receivable": "0", "inventory_value": "0",
+    "fixed_assets_original": "0", "accumulated_depreciation": "0", "intangible_assets_original": "0",
+    "accumulated_amortization": "0", "accounts_payable": "0", "tax_payable": "0",
+    "long_term_borrowings": "0", "retained_earnings": "0"}
+FIRST_OPENING = {"date": "2026-01-01", "bank_balance": "100000", "paid_in_capital": "100000", **ZERO_OPENING_FIELDS}
+SECOND_OPENING = {"date": "2026-07-01", "bank_balance": "200000", "paid_in_capital": "200000", **ZERO_OPENING_FIELDS}
 SHADOW_CODE = "OPENING_BALANCE_SHADOW_CONFIRM_REQUIRED"
 LATE_CODE = "OPENING_BALANCE_LATE_CONFIRM_REQUIRED"
 
 
 def post_opening(client, body, force=False):
     payload = dict(body)
-    if force:
-        payload["force"] = True
+    payload["force"] = bool(force)
     return client.post("/api/opening-balances", json=payload, headers=headers())
 
 
@@ -88,7 +92,7 @@ class TestShadowTier:
         add_bank_inflow(client)
 
         error = error_of(post_opening(client, {"date": "2027-01-01", "bank_balance": "300000",
-                                               "paid_in_capital": "300000"}))
+                                               "paid_in_capital": "300000", **ZERO_OPENING_FIELDS}))
         assert error["code"] == SHADOW_CODE
         assert error["data"]["previous_date"] == "2026-07-01"
 

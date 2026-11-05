@@ -207,6 +207,7 @@ def api_create_product(client, headers, **overrides):
     """通过 API 创建商品，返回 (id, json)"""
     tag = uniq("F")
     payload = {
+        "min_stock": 0, "initial_stock": 0,
         "name": f"工厂商品-{tag}", "sku": f"SKU-{tag}",
         "unit": "个", "purchase_price": 10.00, "sale_price": 20.00,
         "track_inventory": True, "category": "测试",
@@ -308,6 +309,9 @@ def api_create_sale(client, headers, product_id, customer_id, qty=1, unit_price=
     tax_amt = tax_from_rate(awt, tax_rate)
     atw = with_tax_from(awt, tax_amt)
     payload = {
+
+        "certification_status": 'n_a',
+        "is_red_invoice": False,
         "invoice_no": f"INV-OUT-{tag}", "direction": "out", "invoice_type": "ordinary",
         "amount_with_tax": str(atw.quantize(_D("0.01"))),
         "tax_rate": str(tax_rate), "tax_amount": str(tax_amt.quantize(_D("0.01"))),

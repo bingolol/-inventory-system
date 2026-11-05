@@ -41,9 +41,9 @@ def test_full_fictional_invoice_to_report_and_external_results(client, tmp_path)
     tools.set_current_account({'account_id': get_account_id(), 'instance_id': identity['instance_id']})
     assert tools.get_connection_context({})['identity'] == identity
     record('A01', '比较网页与助手身份，并以错误实例标识上传', '错实例拒绝写入，助手与网页同一实例', {'wrong_status': bad.status_code, 'code': bad.json()['error']['code']})
-    bank = request('POST', '/api/bank-accounts', json={'bank_name': '虚构验收银行', 'account_number': 'FICTIONAL-ACCEPTANCE-BANK'})
+    bank = request('POST', '/api/bank-accounts', json={"balance": 0, 'bank_name': '虚构验收银行', 'account_number': 'FICTIONAL-ACCEPTANCE-BANK'})
     bank_id = get_entity_id(bank)
-    request('POST', '/api/opening-balances', json={'date': '2026-01-01', 'bank_balance': '1000', 'paid_in_capital': '1000'})
+    request('POST', '/api/opening-balances', json={"cash_balance": 0, "accounts_receivable": 0, "inventory_value": 0, "fixed_assets_original": 0, "accumulated_depreciation": 0, "intangible_assets_original": 0, "accumulated_amortization": 0, "accounts_payable": 0, "tax_payable": 0, "long_term_borrowings": 0, "retained_earnings": 0, "force": False, 'date': '2026-01-01', 'bank_balance': '1000', 'paid_in_capital': '1000'})
     supplier, _ = api_create_supplier(client, h, name='虚构完整案例供应商')
     customer, _ = api_create_customer(client, h, name='虚构完整案例客户')
     goods, _ = api_create_product(client, h, name='虚构转售设备')
@@ -60,7 +60,8 @@ def test_full_fictional_invoice_to_report_and_external_results(client, tmp_path)
         assert data['invoice_id'] is None
         originals.append((title, pdf, data['id']))
         (output / title).write_bytes(pdf)
-        request('PATCH', f"/api/intakes/{data['id']}", json={'invoice_no': number, 'direction': direction,
+        request('PATCH', f"/api/intakes/{data['id']}", json={
+"certification_status": 'n_a', "is_red_invoice": False,'invoice_no': number, 'direction': direction,
             'invoice_type': 'special' if direction == 'in' else 'ordinary', 'counterparty_name': counterparty,
             'issue_date': issue_date, 'tax_rate': '0.13' if direction == 'in' else '0',
             'amount_with_tax': amount, 'tax_amount': tax})
@@ -88,7 +89,8 @@ def test_full_fictional_invoice_to_report_and_external_results(client, tmp_path)
     assert next(task for task in todos() if task['key'] == f'intake:{purchase}')['status'] == 'execution_failed'
     record('A03', '保存不完整采购事实并预演', '事实保存为草稿，预演失败明确保留，不能显示已入账',
         {'saved_facts': failure.get('facts'), 'preview': failure, 'todo_status': 'execution_failed'})
-    result = execute(purchase, {'business_kind': 'purchase', 'purpose': 'resale', 'actual_date': '2026-09-28',
+    result = execute(purchase, {
+'business_kind': 'purchase', 'purpose': 'resale', 'actual_date': '2026-09-28',
         'delivery_completed': True, 'partner_id': supplier, 'amount_with_tax': '1130', 'tax_amount': '130',
         'input_tax_deducted': False, 'items': [{'product_id': goods, 'quantity': 1, 'unit_price': '1130', 'tax_rate': '0.13'}],
         'settlement': 'personal', 'settlement_date': '2026-09-28', 'settlement_amount': '1130', 'advancer_name': '虚构垫付人'})
@@ -99,7 +101,8 @@ def test_full_fictional_invoice_to_report_and_external_results(client, tmp_path)
     assert Decimal(str(supplier_balance['balance'])) == 0
     record('A04', '确认9月取得转售设备、10月交付客户前保留库存、个人垫付', '库存商品1130元；供应商往来清偿，形成个人往来，不动公司资金', result)
     mat = intake('99990000000000000102', 'in', '226.00', '26.00', '2026-09-20', '虚构材料票.pdf')
-    material_result = execute(mat, {'business_kind': 'purchase', 'purpose': 'materials', 'actual_date': '2026-09-20',
+    material_result = execute(mat, {
+'business_kind': 'purchase', 'purpose': 'materials', 'actual_date': '2026-09-20',
         'delivery_completed': True, 'partner_id': supplier, 'amount_with_tax': '226', 'tax_amount': '26',
         'input_tax_deducted': False, 'items': [{'product_id': material, 'quantity': 2, 'unit_price': '113', 'tax_rate': '0.13'}],
         'settlement': 'personal', 'settlement_date': '2026-09-20', 'settlement_amount': '226', 'advancer_name': '虚构垫付人'})
@@ -133,7 +136,8 @@ def test_full_fictional_invoice_to_report_and_external_results(client, tmp_path)
     assert next(t for t in todos() if t['key'] == task['key'])['status'] == 'deferred'
     assert report() == before
     record('A07', '未勾选专票暂缓核对', '未登记抵扣；暂缓持久保存且报表不变', {'task_key': task['key'], 'status': 'deferred'})
-    asset = request('POST', '/api/fixed-assets', json={'asset_code': 'FICTIONAL-ACCEPTANCE-ASSET', 'name': '虚构自用折旧设备',
+    asset = request('POST', '/api/fixed-assets', json={
+"depreciation_method": '年限平均法', "accumulated_depreciation": 0, "status": '在用','asset_code': 'FICTIONAL-ACCEPTANCE-ASSET', 'name': '虚构自用折旧设备',
         'original_value': '1200', 'salvage_rate': '0', 'useful_life': 12, 'start_date': '2026-06-01', 'payment_method': 'private_advance', 'advancer_name': '虚构垫付人', 'tax_rate': '0'})
     dep = next(t for t in todos() if t['kind'] == 'missing_depreciation')
     assert dep['source']['periods'][:3] == ['2026-07', '2026-08', '2026-09']
@@ -147,7 +151,7 @@ def test_full_fictional_invoice_to_report_and_external_results(client, tmp_path)
     assert row(report(), 'balance_sheet', 19)['end_amount'] == 300
     record('A08', '预检发现7—9月漏折旧，审阅后逐期计提并重复提交9月', '只计提300，不重复，未漏提醒', {'missing_periods': dep['source']['periods'], 'accumulated': 300})
     # 疑似测试库存用另一虚构账本，验证阻断与日志保存，不把其算入主案例。
-    other = request('POST', '/api/accounts', json={'name': '虚构异常来源验收', 'code': 'FICTIONAL-SUSPICIOUS'})
+    other = request('POST', '/api/accounts', json={"type": 'company', "taxpayer_type": 'small_scale', "urban_tax_rate_tier": 'city', 'name': '虚构异常来源验收', 'code': 'FICTIONAL-SUSPICIOUS'})
     oh = make_headers(operator='user', account_id=other['id'])
     product, _ = api_create_product(client, oh, name='虚构疑似测试库存')
     request('PUT', f'/api/inventory/{product}', headers=oh, json={'quantity': 1, 'unit_cost': '1000', 'adjust_date': '2026-09-15', 'reason': '调整测试，仅隔离验收'})

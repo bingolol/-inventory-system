@@ -194,6 +194,7 @@ class TestGeneralTaxpayerFullCycle:
 
         # 1b. 录入期初余额
         r = c.post("/api/opening-balances", json={
+            "cash_balance": 0, "accounts_receivable": 0, "inventory_value": 0, "fixed_assets_original": 0, "accumulated_depreciation": 0, "intangible_assets_original": 0, "accumulated_amortization": 0, "accounts_payable": 0, "tax_payable": 0, "long_term_borrowings": 0, "retained_earnings": 0, "force": False,
             "date": "2026-01-01",
             "bank_balance": 100000,
             "paid_in_capital": 100000,
@@ -210,6 +211,7 @@ class TestGeneralTaxpayerFullCycle:
 
         # 1d. 创建基础数据
         r = c.post("/api/products", json={
+            "min_stock": 0, "initial_stock": 0,
             "name": f"商品X-{UNIQUE}", "sku": f"X-{UNIQUE}",
             "purchase_price": 100, "sale_price": 200,
             "unit": "个", "track_inventory": True, "category": "测试",
@@ -241,6 +243,9 @@ class TestGeneralTaxpayerFullCycle:
         purchase_ids = []
         for idx, (day, qty, price, amount, tax, total) in enumerate(purchases, 1):
             r = c.post("/api/invoices/quick", json={
+
+                "certification_status": 'n_a',
+                "is_red_invoice": False,
                 "invoice_no": f"INV-IN-{UNIQUE}-{idx}",
                 "direction": "in", "invoice_type": "special",
                 "amount_with_tax": str(total), "tax_rate": "0.13", "tax_amount": str(tax),
@@ -312,6 +317,7 @@ class TestGeneralTaxpayerFullCycle:
 
         for idx, (day, qty, price, amount, tax, total) in enumerate(purchases, 1):
             r = c.post("/api/payments", json={
+                "payment_method": 'company', "withholding_tax_amount": 0,
                 "payment_type": "purchase",
                 "related_entity_type": "purchase_order",
                 "related_entity_id": purchase_ids[idx - 1],
@@ -355,6 +361,9 @@ class TestGeneralTaxpayerFullCycle:
         sale_ids = []
         for idx, (day, qty, price, revenue, tax, total) in enumerate(sales, 1):
             r = c.post("/api/invoices/quick", json={
+
+                "certification_status": 'n_a',
+                "is_red_invoice": False,
                 "invoice_no": f"INV-OUT-{UNIQUE}-{idx}",
                 "direction": "out", "invoice_type": "ordinary",
                 "amount_with_tax": str(total), "tax_rate": "0.13", "tax_amount": str(tax),
@@ -428,6 +437,7 @@ class TestGeneralTaxpayerFullCycle:
 
         for idx, (day, qty, price, revenue, tax, total) in enumerate(sales, 1):
             r = c.post("/api/receipts", json={
+                "receipt_method": 'company',
                 "receipt_type": "sale",
                 "related_entity_type": "sale_order",
                 "related_entity_id": sale_ids[idx - 1],
@@ -460,6 +470,7 @@ class TestGeneralTaxpayerFullCycle:
         # ═══════════════════════════════════════════
 
         r = c.post("/api/expenses", json={
+            "payment_status": 'unpaid',
             "category": "房租",
             "functional_category": "管理费用",
             "amount": 2000,
@@ -481,6 +492,7 @@ class TestGeneralTaxpayerFullCycle:
             db.close()
 
         r = c.post("/api/payments", json={
+            "payment_method": 'company', "withholding_tax_amount": 0,
             "payment_type": "expense",
             "related_entity_type": "expense",
             "related_entity_id": expense_id,

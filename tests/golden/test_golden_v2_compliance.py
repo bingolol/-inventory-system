@@ -68,6 +68,7 @@ class TestGolden001v2:
         assert r.status_code == 200; s["bank_id"] = r.json().get("entity", r.json()).get("id")
 
         r = c.post("/api/opening-balances", json={
+            "force": False,
             "date": "2026-01-01", "cash_balance": 0,
             "bank_balance": float(BANK_OPEN), "inventory_value": 0,
             "accounts_receivable": 0, "accounts_payable": 0,
@@ -79,6 +80,7 @@ class TestGolden001v2:
         assert r.status_code == 200
 
         r = c.post("/api/products", json={
+            "initial_stock": 0,
             "name": "准则产品", "sku": "KJ", "category": "原材料", "unit": "件",
             "purchase_price": float(UNIT_COST), "sale_price": float(UNIT_PRICE),
             "min_stock": 0, "track_inventory": True,
@@ -94,6 +96,9 @@ class TestGolden001v2:
         purchase_tax = (purchase_amount * VAT_RATE).quantize(Decimal("0.01"))
         purchase_total = purchase_amount + purchase_tax
         r = c.post("/api/invoices/quick", json={
+
+            "certification_status": 'n_a',
+            "is_red_invoice": False,
             "invoice_no": "INV-V2-IN", "direction": "in", "invoice_type": "special",
             "seller_name": "准则供应商", "buyer_name": "本公司",
             "amount_with_tax": float(purchase_total), "tax_rate": float(VAT_RATE),
@@ -112,6 +117,7 @@ class TestGolden001v2:
 
         # 2. 采购付款
         r = c.post("/api/payments", json={
+            "payment_method": 'company', "withholding_tax_amount": 0,
             "payment_type": "purchase", "related_entity_type": "purchase_order",
             "related_entity_id": s["po"], "amount": float(purchase_total),
             "payment_date": "2026-01-06", "bank_account_id": s["bank_id"],
@@ -123,6 +129,9 @@ class TestGolden001v2:
         sale_tax = (sale_amount * VAT_RATE).quantize(Decimal("0.01"))
         sale_total = sale_amount + sale_tax
         r = c.post("/api/invoices/quick", json={
+
+            "certification_status": 'n_a',
+            "is_red_invoice": False,
             "invoice_no": "INV-V2-OUT", "direction": "out", "invoice_type": "special",
             "seller_name": "本公司", "buyer_name": "准则客户",
             "amount_with_tax": float(sale_total), "tax_rate": float(VAT_RATE),
@@ -137,6 +146,7 @@ class TestGolden001v2:
 
         # 4. 收款
         r = c.post("/api/receipts", json={
+            "receipt_method": 'company',
             "receipt_type": "sale", "related_entity_type": "sale_order",
             "related_entity_id": s["so"], "amount": float(sale_total),
             "receipt_date": "2026-01-13", "bank_account_id": s["bank_id"],
@@ -145,6 +155,7 @@ class TestGolden001v2:
 
         # 5. 费用
         r = c.post("/api/expenses", json={
+            "payment_status": 'unpaid',
             "category": "办公用品", "functional_category": "管理费用",
             "amount": float(EXPENSE), "expense_date": "2026-01-15",
             "payment_method": "company",
@@ -152,6 +163,7 @@ class TestGolden001v2:
         assert r.status_code == 200, r.text
         ex_id = r.json().get("entity", r.json()).get("entity_id")
         r = c.post("/api/payments", json={
+            "payment_method": 'company', "withholding_tax_amount": 0,
             "payment_type": "expense", "related_entity_type": "expense",
             "related_entity_id": ex_id, "amount": float(EXPENSE),
             "payment_date": "2026-01-15", "bank_account_id": s["bank_id"],
@@ -160,6 +172,7 @@ class TestGolden001v2:
 
         # 6. 固定资产
         r = c.post("/api/fixed-assets", json={
+            "accumulated_depreciation": 0, "status": '在用', "tax_rate": 0, "payment_method": 'company',
             "asset_code": "KJ-FA01", "name": "准则设备", "category": "机器设备",
             "original_value": float(ASSET_COST), "salvage_rate": 0,
             "useful_life": ASSET_MONTHS, "depreciation_method": "年限平均法",
@@ -179,7 +192,7 @@ class TestGolden001v2:
             purchases=[Purchase(Decimal(QTY_BUY), UNIT_COST, VAT_RATE)],
             sales=[Sale(Decimal(QTY_SELL), UNIT_PRICE, VAT_RATE)],
             fixed_assets=[FixedAsset(ASSET_COST, ASSET_MONTHS)],
-            expenses=[Expense(EXPENSE, paid=True, functional_category='管理费用', payment_method='company', payment_status='unpaid')],
+            expenses=[Expense(EXPENSE, paid=True)],
             cash_flows=CashFlow(purchase_payment=purchase_total, sale_receipt=sale_total),
         ))
         assert expected.interlock_ok, expected.interlock_messages

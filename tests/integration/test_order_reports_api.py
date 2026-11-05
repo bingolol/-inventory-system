@@ -49,6 +49,9 @@ def _post_order_invoice(client, *, direction, counterparty, qty, unit_price, iss
     amount = (Decimal(qty) * Decimal(unit_price)).quantize(Decimal("0.01"))
     is_purchase = direction == "in"
     payload = {
+
+        "certification_status": 'n_a',
+        "is_red_invoice": False,
         "invoice_no": f"REP-{'IN' if is_purchase else 'OUT'}-{uniq('ORD')}",
         "direction": direction, "invoice_type": "ordinary",
         "amount_with_tax": str(amount), "tax_rate": "0", "tax_amount": "0.00",

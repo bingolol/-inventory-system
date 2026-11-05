@@ -67,6 +67,7 @@ class TestGolden006SupplierOverpayment:
         assert r.status_code == 200; s["bank_id"] = _get_id(r, "bank_account")
 
         r = c.post("/api/opening-balances", json={
+            "force": False,
             "date": "2026-01-01", "cash_balance": 0,
             "bank_balance": float(BANK_OPEN), "accounts_receivable": 0,
             "inventory_value": 0, "fixed_assets_original": 0,
@@ -79,6 +80,7 @@ class TestGolden006SupplierOverpayment:
 
         # Step 1: 费用 600 挂账并付款
         r = c.post("/api/expenses", json={
+            "payment_status": 'unpaid',
             "category": "办公用品", "functional_category": "管理费用",
             "amount": float(EXPENSE_AMOUNT), "expense_date": "2026-01-10",
             "payment_method": "company",
@@ -87,6 +89,7 @@ class TestGolden006SupplierOverpayment:
         s["expense_id"] = r.json().get("entity", r.json()).get("entity_id")
 
         r = c.post("/api/payments", json={
+            "payment_method": 'company', "withholding_tax_amount": 0,
             "payment_type": "expense", "related_entity_type": "expense",
             "related_entity_id": s["expense_id"], "amount": float(EXPENSE_AMOUNT),
             "payment_date": "2026-01-10", "bank_account_id": s["bank_id"],

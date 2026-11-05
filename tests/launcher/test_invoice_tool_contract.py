@@ -20,7 +20,8 @@ database.set_maintenance_mode(False)
 client = TestClient(app)
 identity = client.get('/api/health').json()['identity']
 headers = {'X-Instance-ID': identity['instance_id'], 'X-Operator': 'user'}
-created = client.post('/api/accounts', json={'name': 'tool-contract', 'code': 'tool-contract', 'type': 'company'}, headers=headers)
+created = client.post('/api/accounts', json={'name': 'tool-contract', 'code': 'tool-contract', 'type': 'company',
+                      'taxpayer_type': 'small_scale', 'urban_tax_rate_tier': 'city'}, headers=headers)
 assert created.status_code == 200, created.text
 from mcp_server import tools
 accounts = tools.get_connection_context({})['accounts']
@@ -40,6 +41,8 @@ product_id = product_ids[0]
 
 def _sale_args(**overrides):
     base = {
+
+        "certification_status": 'n_a', "is_red_invoice": False,
         "customer_name": "客户甲",
         "sale_date": "2026-09-30",
         "issue_date": "2026-10-08",

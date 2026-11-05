@@ -9,7 +9,8 @@ from tests.factories import complete_purchase, headers, create_intake
 @pytest.mark.parametrize('field,value', [('seller_name', '另一销方'), ('buyer_name', '另一买方'), ('tax_rate', '0.06')])
 def test_same_number_and_amount_still_reject_conflicting_parties_or_rate(client, field, value):
     first = create_intake(client, '已登记票面.pdf')
-    draft = {'invoice_no': 'PARTY-CONFLICT', 'direction': 'in', 'invoice_type': 'ordinary',
+    draft = {
+"certification_status": 'n_a', "is_red_invoice": False,'invoice_no': 'PARTY-CONFLICT', 'direction': 'in', 'invoice_type': 'ordinary',
         'counterparty_name': '虚构供应商', 'seller_name': '虚构销方', 'buyer_name': '虚构买方',
         'issue_date': '2026-09-28', 'tax_rate': '0.01', 'amount_with_tax': '113.00', 'tax_amount': '1.00'}
     assert client.patch(f'/api/intakes/{first}', json=draft, headers=headers()).status_code == 200
@@ -23,11 +24,13 @@ def test_same_number_and_amount_still_reject_conflicting_parties_or_rate(client,
 
 def test_late_official_invoice_does_not_silently_link_conflicting_intake(client):
     intake_id = create_intake(client, '冲突原件.pdf')
-    draft = {'invoice_no': 'REVIEW-LATE-INVOICE', 'direction': 'in', 'invoice_type': 'ordinary',
+    draft = {
+"certification_status": 'n_a', "is_red_invoice": False,'invoice_no': 'REVIEW-LATE-INVOICE', 'direction': 'in', 'invoice_type': 'ordinary',
         'counterparty_name': '虚构供应商', 'issue_date': '2026-09-28', 'tax_rate': '0.01',
         'amount_with_tax': '113.00', 'tax_amount': '1.00'}
     assert client.patch(f'/api/intakes/{intake_id}', json=draft, headers=headers()).status_code == 200
-    created = client.post('/api/invoices', json={**draft, 'amount_with_tax': '999.00',
+    created = client.post('/api/invoices', json={
+        "certification_status": 'n_a', "is_red_invoice": False,**draft, 'amount_with_tax': '999.00',
         'amount_without_tax': '998.00'}, headers=headers())
     assert created.status_code == 200, created.text
     response = client.post(f'/api/intakes/{intake_id}/post', headers=headers())
@@ -75,6 +78,7 @@ def test_undeducted_asset_repeated_and_changed_invoice_updates_preserve_tax_trea
 def test_assistant_surcharge_preview_can_read_existing_vat_declaration(client):
     # 专票形成正数本地税额；只测试本地声明和参考资料读取，不发送到税务机关。
     invoice = client.post('/api/invoices', json={
+        "certification_status": 'n_a', "is_red_invoice": False,
         'invoice_no': 'SURCHARGE-PREVIEW', 'direction': 'out', 'invoice_type': 'special',
         'counterparty_name': '虚构客户', 'issue_date': '2026-09-28', 'tax_rate': '0.01',
         'amount_without_tax': '100.00', 'tax_amount': '1.00', 'amount_with_tax': '101.00',

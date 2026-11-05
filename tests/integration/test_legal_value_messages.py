@@ -34,6 +34,7 @@ def _error_payload(resp) -> dict:
 
 def test_expense_category_message_is_plain_text(client):
     resp = client.post("/api/expenses", json={
+        "functional_category": '管理费用', "payment_status": 'unpaid',
         "category": "类别随手写", "amount": 100,
         "expense_date": "2026-06-24", "payment_method": "company",
     }, headers=HEADERS)
@@ -105,6 +106,8 @@ def test_schema_validator_messages_are_readable():
 
     with pytest.raises(ValidationError) as check:
         TaxCheckInvoiceLine.model_validate({
+
+            "certification_status": 'n_a', "is_red_invoice": False,
             "direction": "sideways", "invoice_no": "x", "issue_date": "2026-06-01",
             "invoice_type": "ordinary", "amount_without_tax_exact": "1", "tax_amount_exact": "0",
         })
@@ -133,7 +136,8 @@ def test_mcp_create_expense_raises_the_readable_message(client):
     identity = tools.get_connection_context({})["identity"]
     tools.set_current_account({"account_id": get_account_id(), "instance_id": identity["instance_id"]})
     with pytest.raises(BusinessError) as caught:
-        tools.create_expense({"category": "类别随手写", "amount": 100, "expense_date": "2026-06-24",
+        tools.create_expense({
+"payment_status": 'unpaid',"category": "类别随手写", "amount": 100, "expense_date": "2026-06-24",
                               "functional_category": "管理费用", "payment_method": "company"})
     error = caught.value
     assert error.code == ErrorCode.EXPENSE_CATEGORY_INVALID

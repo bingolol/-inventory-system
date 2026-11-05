@@ -22,7 +22,8 @@ import database
 database.set_maintenance_mode(True)
 database.Base.metadata.create_all(database.get_engine())
 database.set_maintenance_mode(False)
-account = client.post('/api/accounts', json={'name': '虚构暂缓重启', 'code': 'todo-restart'}, headers=headers)
+account = client.post('/api/accounts', json={'name': '虚构暂缓重启', 'code': 'todo-restart', 'type': 'company',
+    'taxpayer_type': 'small_scale', 'urban_tax_rate_tier': 'city'}, headers=headers)
 assert account.status_code == 200, account.text
 headers['X-Account-ID'] = str(account.json()['id'])
 assert client.post('/api/intakes/upload', files={'file': ('虚构重启.pdf', b'%PDF-fictional-todo-restart', 'application/pdf')}, headers=headers).status_code == 200
@@ -40,7 +41,8 @@ web = client.get('/api/business-todos?as_of=2026-10-24', headers=headers).json()
 assert tools.TOOL_HANDLERS['get_business_todos']({'as_of': '2026-10-24'}) == web
 assert web['items'][0]['status'] == 'deferred'
 assert web['items'][0]['decision']['reason'] == '虚构用户决定重启后仍保留'
-assert client.post('/api/auth/register', json={'username': 'fictional-todo-reader', 'password': 'fictional-todo-reader-123'}, headers=headers).status_code == 200
+assert client.post('/api/auth/register', json={'username': 'fictional-todo-reader', 'password': 'fictional-todo-reader-123',
+    'taxpayer_type': 'small_scale', 'urban_tax_rate_tier': 'city'}, headers=headers).status_code == 200
 login = client.post('/api/auth/login', json={'username': 'fictional-todo-reader', 'password': 'fictional-todo-reader-123'}, headers=headers)
 assert login.status_code == 200, login.text
 headers['Authorization'] = 'Bearer ' + login.json()['access_token']

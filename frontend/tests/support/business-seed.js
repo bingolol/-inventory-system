@@ -37,7 +37,7 @@ async function ensureProduct(api) {
   const product = products.items.find(item => item.track_inventory) || products.items[0]
   if (product) return product
   return unwrapCreated(await requireOk(await api.post('/api/products', {
-    data: { name: 'E2E预置商品', sku: 'E2E-SEED', unit: '个', track_inventory: true, purchase_price: 10, sale_price: 10 },
+    data: { name: 'E2E预置商品', sku: 'E2E-SEED', unit: '个', track_inventory: true, purchase_price: 10, sale_price: 10, min_stock: 0, initial_stock: 0 },
   }), '创建预置商品'))
 }
 
@@ -78,6 +78,7 @@ export async function ensurePurchaseOrder() {
         invoice_no: `E2E-PUR-${unique()}`,
         direction: 'in',
         invoice_type: 'ordinary',
+        is_red_invoice: false,
         amount_with_tax: 10.1,
         tax_amount: 0.1,
         tax_rate: 0.01,
@@ -117,6 +118,7 @@ export async function ensureSaleOrder() {
         invoice_no: `E2E-SAL-${unique()}`,
         direction: 'out',
         invoice_type: 'ordinary',
+        is_red_invoice: false,
         amount_with_tax: 10.1,
         tax_amount: 0.1,
         tax_rate: 0.01,

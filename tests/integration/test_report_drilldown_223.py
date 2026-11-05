@@ -42,6 +42,9 @@ def _create_sales_invoice(client, *, invoice_no, amount_with_tax, tax_amount,
                           items, issue_date='2026-09-10', tax_rate='0.01'):
     """销项发票自动生成销售单并过账（凭证来源 sale_order）。"""
     payload = {
+
+        "certification_status": 'n_a',
+        "is_red_invoice": False,
         'invoice_no': invoice_no, 'direction': 'out', 'invoice_type': 'special',
         'amount_with_tax': amount_with_tax, 'tax_amount': tax_amount,
         'tax_rate': tax_rate,
@@ -71,6 +74,8 @@ def _utility_expense_with_invoice(client):
     """资料收件走费用业务：一张水电进项票挂到费用单（related_order_type=expense）。"""
     intake_id = create_intake(client, '虚构水电费发票.pdf')
     draft = client.patch(f'/api/intakes/{intake_id}', json={
+
+        "certification_status": 'n_a', "is_red_invoice": False,
         'invoice_no': 'UTILITY-223', 'direction': 'in', 'invoice_type': 'ordinary',
         'counterparty_name': '供电局', 'seller_name': '供电局',
         'buyer_name': '虚构我方公司',
@@ -166,6 +171,7 @@ def test_multi_line_invoice_item_count_and_note_come_from_invoice_items(client):
 def test_expense_row_groups_by_category_and_invoice_shows_seller(client):
     """管理费用行按分类分组：房租/水电各一组，进项票对方名称取卖方。"""
     rent = client.post('/api/expenses', json={
+        "functional_category": '管理费用',
         'category': '房租', 'amount': '100.00', 'expense_date': '2026-09-01',
         'payment_method': 'private_advance', 'payment_status': 'unpaid',
         'advancer_name': '虚构垫付人', 'advance_date': '2026-09-01',

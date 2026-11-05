@@ -70,7 +70,7 @@ def test_evidence_is_separate_per_ledger_and_no_cross_ledger_correction(client):
     assert original.status_code == 200, original.text
     from uuid import uuid4
     other = client.post('/api/accounts', headers=human,
-                        json={'name': '虚构另一账本', 'code': f'evidence-{uuid4().hex}', 'type': 'company'})
+                        json={"taxpayer_type": 'small_scale', "urban_tax_rate_tier": 'city', 'name': '虚构另一账本', 'code': f'evidence-{uuid4().hex}', 'type': 'company'})
     assert other.status_code == 200, other.text
     other_headers = make_headers(operator='user', account_id=other.json()['id'])
     assert client.get('/api/historical-tax-evidence', headers=other_headers).json()['total'] == 0

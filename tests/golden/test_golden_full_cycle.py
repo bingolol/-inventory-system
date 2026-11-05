@@ -78,6 +78,7 @@ class TestFullCycle:
         s["bank_id"] = _get_id(r, "bank_account")
 
         r = c.post("/api/opening-balances", json={
+            "force": False,
             "date": "2026-01-01", "cash_balance": 0,
             "bank_balance": float(BANK_OPEN), "accounts_receivable": 0,
             "inventory_value": 0, "fixed_assets_original": 0,
@@ -90,6 +91,7 @@ class TestFullCycle:
 
         # ── 基础数据 ──
         r = c.post("/api/products", json={
+            "initial_stock": 0,
             "name": "商品A", "sku": "SKU-A", "category": "测试",
             "unit": "件", "purchase_price": 100, "sale_price": 200,
             "min_stock": 0, "track_inventory": True,
@@ -110,6 +112,9 @@ class TestFullCycle:
         purchase_tax = (purchase_amount * VAT_RATE).quantize(Decimal("0.01"))
         purchase_total = purchase_amount + purchase_tax
         r = c.post("/api/invoices/quick", json={
+
+            "certification_status": 'n_a',
+            "is_red_invoice": False,
             "invoice_no": "INV-FC-IN", "direction": "in", "invoice_type": "special",
             "seller_name": "供应商A", "buyer_name": "本公司",
             "amount_with_tax": float(purchase_total), "tax_rate": float(VAT_RATE),
@@ -131,6 +136,9 @@ class TestFullCycle:
         sale_tax = (sale_amount * VAT_RATE).quantize(Decimal("0.01"))
         sale_total = sale_amount + sale_tax
         r = c.post("/api/invoices/quick", json={
+
+            "certification_status": 'n_a',
+            "is_red_invoice": False,
             "invoice_no": "INV-FC-OUT", "direction": "out", "invoice_type": "special",
             "seller_name": "本公司", "buyer_name": "客户A",
             "amount_with_tax": float(sale_total), "tax_rate": float(VAT_RATE),
@@ -162,6 +170,7 @@ class TestFullCycle:
         net_sale_receive = ((SQTY - RET_SQTY) * UP * (Decimal("1") + VAT_RATE)).quantize(Decimal("0.01"))
 
         r = c.post("/api/payments", json={
+            "payment_method": 'company', "withholding_tax_amount": 0,
             "payment_type": "purchase", "related_entity_type": "purchase_order",
             "related_entity_id": s["purchase_id"], "amount": float(net_purchase_pay),
             "payment_date": "2026-01-14", "bank_account_id": s["bank_id"],
@@ -169,6 +178,7 @@ class TestFullCycle:
         assert r.status_code == 200
 
         r = c.post("/api/receipts", json={
+            "receipt_method": 'company',
             "receipt_type": "sale", "related_entity_type": "sale_order",
             "related_entity_id": s["sale_id"], "amount": float(net_sale_receive),
             "receipt_date": "2026-01-15", "bank_account_id": s["bank_id"],
@@ -177,6 +187,7 @@ class TestFullCycle:
 
         # ═══ Step 6: 固定资产 §31 ═══
         r = c.post("/api/fixed-assets", json={
+            "accumulated_depreciation": 0, "status": '在用', "tax_rate": 0, "payment_method": 'company',
             "asset_code": "FA001", "name": "设备", "category": "机器设备",
             "original_value": float(FA_ORIG), "salvage_rate": 0,
             "useful_life": FA_MONTHS, "depreciation_method": "年限平均法",
@@ -188,6 +199,7 @@ class TestFullCycle:
         # ═══ Step 7: 房租 500 挂账 → 付款 → 红冲付款 §6.1 §48 ═══
         RENT = Decimal("500")
         r = c.post("/api/expenses", json={
+            "payment_method": 'company', "payment_status": 'unpaid',
             "amount": float(RENT),
             "category": "房租",
             "functional_category": "管理费用",
@@ -197,6 +209,7 @@ class TestFullCycle:
         s["expense_rent_id"] = _get_id(r, "expense_rent")
 
         r = c.post("/api/payments", json={
+            "payment_method": 'company', "withholding_tax_amount": 0,
             "payment_type": "expense",
             "related_entity_type": "expense",
             "related_entity_id": s["expense_rent_id"],
@@ -214,6 +227,7 @@ class TestFullCycle:
         # ═══ Step 8: 水电费 300 挂账并现金支付 §6.1 ═══
         UTILITIES = Decimal("300")
         r = c.post("/api/expenses", json={
+            "payment_method": 'company', "payment_status": 'unpaid',
             "amount": float(UTILITIES),
             "category": "水电",
             "functional_category": "管理费用",
@@ -223,6 +237,7 @@ class TestFullCycle:
         s["expense_utilities_id"] = _get_id(r, "expense_utilities")
 
         r = c.post("/api/payments", json={
+            "payment_method": 'company', "withholding_tax_amount": 0,
             "payment_type": "expense",
             "related_entity_type": "expense",
             "related_entity_id": s["expense_utilities_id"],
@@ -281,8 +296,8 @@ class TestFullCycle:
             ],
             fixed_assets=[FixedAsset(FA_ORIG, FA_MONTHS)],
             expenses=[
-                Expense(RENT, paid=False, functional_category='管理费用', payment_method='company', payment_status='unpaid'),      # 房租红冲付款后净挂账
-                Expense(UTILITIES, paid=True, functional_category='管理费用', payment_method='company', payment_status='unpaid'),  # 水电费现金支付
+                Expense(RENT, paid=False),      # 房租红冲付款后净挂账
+                Expense(UTILITIES, paid=True),  # 水电费现金支付
             ],
             employee_funded_expenses=[
                 # 员工垫付 1000 → 报销 1000 → 红冲报销 1000

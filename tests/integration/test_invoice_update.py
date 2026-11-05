@@ -10,6 +10,7 @@ from test_purchase_invoice_vat import _headers, _switch_to_general
 def _create_manual_invoice(client, *, tax_rate='0.13', net='100.00',
                            tax='13.00', gross='113.00'):
     response = client.post('/api/invoices', headers=_headers(), json={
+        "certification_status": 'n_a', "is_red_invoice": False,
         'invoice_no': f'UPD-{uuid.uuid4().hex[:10]}',
         'direction': 'in',
         'invoice_type': 'ordinary',
@@ -38,6 +39,9 @@ def _posted_purchase_invoice(client):
     product_a, _ = api_create_product(client, _headers())
     product_b, _ = api_create_product(client, _headers())
     payload = {
+
+        "certification_status": 'n_a',
+        "is_red_invoice": False,
         'invoice_no': f'UPD-POSTED-{uuid.uuid4().hex[:10]}',
         'direction': 'in', 'invoice_type': 'special',
         'amount_with_tax': '219.00', 'tax_amount': '19.00', 'tax_rate': None,

@@ -10,7 +10,7 @@ EXPENSE_FACTS_BASE = {
 
 
 def _post_expense(client, functional_category=None):
-    body = {'category': '办公用品', 'amount': '100.00', 'expense_date': '2026-09-10'}
+    body = {"functional_category": '管理费用', "payment_method": 'company', "payment_status": 'unpaid', 'category': '办公用品', 'amount': '100.00', 'expense_date': '2026-09-10'}
     if functional_category is not None:
         body['functional_category'] = functional_category
     return client.post('/api/expenses', headers=headers(), json=body)

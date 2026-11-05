@@ -30,6 +30,8 @@ def _invoice_no(prefix):
 def _purchase_payload(invoice_no, items, *, invoice_type='special',
                       net='0.00', tax='0.00', gross='0.00'):
     return {
+
+        "certification_status": 'n_a', "is_red_invoice": False,
         'invoice_no': invoice_no,
         'direction': 'in',
         'invoice_type': invoice_type,
@@ -270,6 +272,8 @@ def test_scenario5_red_line_keeps_own_tax_and_cascades_original_cost(client, db)
 
     red_no = _invoice_no('S90-5-RED')
     red = _post_quick(client, {
+
+        "certification_status": 'n_a',
         'invoice_no': red_no,
         'direction': 'in',
         'invoice_type': 'special',

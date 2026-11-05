@@ -21,6 +21,8 @@ def _headers():
 
 def _payload(product_id, *, purpose="resale", payment_method="company", **overrides):
     payload = {
+
+        "certification_status": 'n_a', "is_red_invoice": False,
         "invoice_no": f"MAT-{uuid.uuid4().hex[:10]}",
         "direction": "in",
         "invoice_type": "ordinary",
@@ -195,6 +197,8 @@ def _use_mcp_account():
 
 def _mcp_purchase_arguments(product_id, *, purpose="resale", **overrides):
     arguments = {
+
+        "certification_status": 'n_a', "is_red_invoice": False,
         "supplier_name": "虚构用途供应商",
         "purchase_date": "2026-06-15",
         "issue_date": "2026-06-15",

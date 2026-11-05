@@ -52,15 +52,18 @@ def advance_fact(listing, advance_id, kind='reimbursement'):
 
 def test_personal_advance_is_a_specific_todo_and_reimbursement_is_derived(client, db):
     account = client.post('/api/accounts', json={
+        "type": 'company', "taxpayer_type": 'small_scale', "urban_tax_rate_tier": 'city',
         'name': '虚构事实账本', 'code': 'fictional-facts-advance'}, headers=headers())
     assert account.status_code == 200, account.text
     add_confirmed_identity_baseline(db, account.json()['id'], "small_scale")
     db.commit()
     h = headers(account.json()['id'])
     bank = client.post('/api/bank-accounts', json={
+        "balance": 0,
         'bank_name': '虚构事实银行', 'account_number': 'FICTIONAL-FACT-BANK'}, headers=h)
     assert bank.status_code == 200, bank.text
     opening = client.post('/api/opening-balances', json={
+        "cash_balance": 0, "accounts_receivable": 0, "inventory_value": 0, "fixed_assets_original": 0, "accumulated_depreciation": 0, "intangible_assets_original": 0, "accumulated_amortization": 0, "accounts_payable": 0, "tax_payable": 0, "long_term_borrowings": 0, "retained_earnings": 0, "force": False,
         'date': '2026-01-01', 'bank_balance': '200', 'paid_in_capital': '200'}, headers=h)
     assert opening.status_code == 200, opening.text
     intake_id = personal_purchase(client, h)
@@ -188,6 +191,7 @@ def test_suspected_test_inventory_todo_defers_without_touching_books(client):
 
 def test_declared_but_unpaid_todo_is_driven_by_declaration_status(client):
     declaration = client.post('/api/tax/income-tax-declaration', json={
+        "special_business_prepaid": 0,
         'period': '2026-Q3', 'declared_prepaid_cumulative': '0', 'actual_tax_payable': '30',
         'tax_supplement': '30', 'source_evidence': '虚构 A200000 申报截图'}, headers=headers())
     assert declaration.status_code == 200, declaration.text

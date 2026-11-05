@@ -63,6 +63,7 @@ async function fillOrders(api, { label, direction, actionKey, counterpartyName, 
         invoice_no: `E2E-PAGE-${direction.toUpperCase()}-${ordinal}`,
         direction,
         invoice_type: 'ordinary',
+        is_red_invoice: false,
         amount_with_tax: amountWithTax,
         tax_amount: Number((amountWithoutTax * 0.01).toFixed(2)),
         tax_rate: 0.01,
@@ -99,6 +100,8 @@ export async function ensurePaginationRows() {
         track_inventory: true,
         purchase_price: 10,
         sale_price: 20,
+        min_stock: 0,
+        initial_stock: 0,
       }),
     })
     await fillList(api, {

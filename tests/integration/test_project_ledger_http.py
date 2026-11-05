@@ -45,6 +45,7 @@ def _project(client, name, status="active") -> int:
 
 def _outsource(client, project_id, amount, entry_date, **overrides) -> int:
     payload = {
+        "withholding_tax_amount": 0,
         'project_id': project_id,
         'entry_type': ProjectCostEntryType.OUTSOURCE_SERVICES,
         'amount': str(amount),
@@ -305,6 +306,7 @@ class TestPersonalAdvanceCollection:
 
         vouchers_before = db.query(AccountMove).count()
         created = client.post('/api/projects/cost-entries', json={
+            "withholding_tax_amount": 0,
             'project_id': project,
             'entry_type': ProjectCostEntryType.OUTSOURCE_SERVICES,
             'personal_advance_id': advance['id'],
@@ -343,6 +345,7 @@ class TestPersonalAdvanceCollection:
 
         advance = _advance(client, '1500.00', '2026-06-06')
         created = client.post('/api/projects/cost-entries', json={
+            "withholding_tax_amount": 0,
             'project_id': project,
             'entry_type': ProjectCostEntryType.OUTSOURCE_SERVICES,
             'personal_advance_id': advance['id'],
@@ -376,12 +379,14 @@ class TestPersonalAdvanceCollection:
         project = _project(client, f'重复垫付-{uuid.uuid4().hex[:6]}')
         advance = _advance(client, '200.00', '2026-06-07')
         first = client.post('/api/projects/cost-entries', json={
+            "withholding_tax_amount": 0,
             'project_id': project, 'entry_type': ProjectCostEntryType.OUTSOURCE_SERVICES,
             'personal_advance_id': advance['id'], 'entry_date': '2026-06-07'}, headers=HEADERS)
         assert first.status_code == 200, first.text
         vouchers_after_first = db.query(AccountMove).count()
 
         again = client.post('/api/projects/cost-entries', json={
+            "withholding_tax_amount": 0,
             'project_id': project, 'entry_type': ProjectCostEntryType.OUTSOURCE_SERVICES,
             'personal_advance_id': advance['id'], 'entry_date': '2026-06-07'}, headers=HEADERS)
         assert again.status_code == 409, again.text
@@ -406,6 +411,7 @@ class TestPersonalAdvanceCollection:
         assert _account_balance(db, 1, PRODUCTION_COST) == cost_before + Decimal('5387.00')
 
         response = client.post('/api/projects/cost-entries', json={
+            "withholding_tax_amount": 0,
             'project_id': project,
             'entry_type': ProjectCostEntryType.OUTSOURCE_SERVICES,
             'amount': '5387.00',
@@ -441,6 +447,7 @@ class TestPersonalAdvanceCollection:
         vouchers_after_advance = db.query(AccountMove).count()
 
         response = client.post('/api/projects/cost-entries', json={
+            "withholding_tax_amount": 0,
             'project_id': project,
             'entry_type': ProjectCostEntryType.OUTSOURCE_SERVICES,
             'amount': '2500.00', 'entry_date': '2026-06-14', 'channel': 'payable',
@@ -468,6 +475,7 @@ class TestPersonalAdvanceCollection:
             amount=Decimal('900.00'),
             entry_date=date(2026, 6, 19),
             channel=ProjectCostChannel.PAYABLE,
+            withholding_tax_amount=Decimal('0'),
             source_type=EntityType.PERSONAL_ADVANCE.value,
             source_id=advance['id'],
         )
@@ -505,7 +513,7 @@ class TestPersonalAdvanceCollection:
         loose_project = _project(client, f'{name}-无拦截')
         cost_before = _account_balance(db, 1, PRODUCTION_COST)
         loose = client.post('/api/projects/cost-entries',
-                            json={**payload, 'project_id': loose_project}, headers=HEADERS)
+                            json={"withholding_tax_amount": 0, **payload, 'project_id': loose_project}, headers=HEADERS)
         assert loose.status_code == 200, loose.text
         db.expire_all()
         assert _account_balance(db, 1, PRODUCTION_COST) == cost_before + Decimal('60.00')
@@ -515,7 +523,7 @@ class TestPersonalAdvanceCollection:
         project = _project(client, name)
         cost_before = _account_balance(db, 1, PRODUCTION_COST)
         response = client.post('/api/projects/cost-entries',
-                               json={**payload, 'project_id': project}, headers=HEADERS)
+                               json={"withholding_tax_amount": 0, **payload, 'project_id': project}, headers=HEADERS)
         assert response.status_code == 422, response.text
         error = _error(response)
         assert error['code'] == 'PROJECT_COST_SOURCE_HAS_DEDICATED_ENTRY', error
@@ -538,6 +546,7 @@ class TestPersonalAdvanceCollection:
         advance = _advance(client, '99.00', '2026-06-08', debit_account_code='6601')
 
         response = client.post('/api/projects/cost-entries', json={
+            "withholding_tax_amount": 0,
             'project_id': project, 'entry_type': ProjectCostEntryType.OUTSOURCE_SERVICES,
             'personal_advance_id': advance['id'], 'entry_date': '2026-06-08'}, headers=HEADERS)
         assert response.status_code == 409, response.text
@@ -551,6 +560,7 @@ class TestPersonalAdvanceCollection:
         advance = _advance(client, '300.00', '2026-06-09')
 
         response = client.post('/api/projects/cost-entries', json={
+            "withholding_tax_amount": 0,
             'project_id': project, 'entry_type': ProjectCostEntryType.OUTSOURCE_SERVICES,
             'personal_advance_id': advance['id'], 'amount': '250.00',
             'entry_date': '2026-06-09'}, headers=HEADERS)
@@ -565,6 +575,7 @@ class TestPersonalAdvanceCollection:
         advance = _advance(client, '120.00', '2026-06-10')
 
         with_channel = client.post('/api/projects/cost-entries', json={
+            "withholding_tax_amount": 0,
             'project_id': project, 'entry_type': ProjectCostEntryType.OUTSOURCE_SERVICES,
             'personal_advance_id': advance['id'], 'entry_date': '2026-06-10',
             'channel': 'cash'}, headers=HEADERS)
@@ -589,6 +600,7 @@ class TestPersonalAdvanceCollection:
         project = _project(client, f'凭证同形-{uuid.uuid4().hex[:6]}')
         advance = _advance(client, '700.00', '2026-06-15')
         reused = client.post('/api/projects/cost-entries', json={
+            "withholding_tax_amount": 0,
             'project_id': project, 'entry_type': ProjectCostEntryType.OUTSOURCE_SERVICES,
             'personal_advance_id': advance['id'], 'entry_date': '2026-06-15'}, headers=HEADERS)
         assert reused.status_code == 200, reused.text
@@ -612,6 +624,7 @@ class TestPersonalAdvanceCollection:
         """回归：没引用垫付单又漏了通道 → 仍是 PROJECT_COST_CHANNEL_INVALID 并给合法值清单。"""
         project = _project(client, f'漏通道-{uuid.uuid4().hex[:6]}')
         response = client.post('/api/projects/cost-entries', json={
+            "withholding_tax_amount": 0,
             'project_id': project, 'entry_type': ProjectCostEntryType.OUTSOURCE_SERVICES,
             'amount': '10.00', 'entry_date': '2026-06-10'}, headers=HEADERS)
         assert response.status_code == 422, response.text
@@ -625,6 +638,7 @@ class TestPersonalAdvanceCollection:
         project = _project(client, project_name)
         advance = _advance(client, '1200.00', '2026-06-11')
         created = client.post('/api/projects/cost-entries', json={
+            "withholding_tax_amount": 0,
             'project_id': project, 'entry_type': ProjectCostEntryType.OUTSOURCE_SERVICES,
             'personal_advance_id': advance['id'], 'entry_date': '2026-06-11'}, headers=HEADERS)
         assert created.status_code == 200, created.text

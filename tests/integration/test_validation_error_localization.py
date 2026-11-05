@@ -11,6 +11,8 @@ from schemas.invoice import FixedAssetBlock
 
 def asset_payload(**overrides):
     payload = {
+
+        "accumulated_depreciation": 0, "tax_rate": 0, "payment_method": 'company',
         "asset_code": "FA-LOCALIZE-001",
         "name": "虚构校验设备",
         "category": "机器设备",

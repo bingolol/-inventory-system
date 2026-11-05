@@ -54,6 +54,7 @@ export async function ensureExpense() {
         amount: '100.00',
         expense_date: localToday(),
         payment_method: 'company',
+        payment_status: 'unpaid',
         description: 'E2E预置费用',
       },
     }), '创建预置费用')

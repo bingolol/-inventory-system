@@ -70,6 +70,7 @@ def test_invoice_duplicate_returns_ai_instruction(client):
     """发票号码重复时，返回结构化错误包含 ai_instruction"""
     # 第一次创建
     client.post("/api/invoices", json={
+        "certification_status": 'n_a', "is_red_invoice": False,
         "invoice_no": "INV-DUP-001",
         "direction": "in",
         "invoice_type": "ordinary",
@@ -83,6 +84,7 @@ def test_invoice_duplicate_returns_ai_instruction(client):
 
     # 第二次创建（重复发票号）
     response = client.post("/api/invoices", json={
+        "certification_status": 'n_a', "is_red_invoice": False,
         "invoice_no": "INV-DUP-001",  # 重复
         "direction": "in",
         "invoice_type": "ordinary",
@@ -109,6 +111,7 @@ def test_invoice_duplicate_returns_ai_instruction(client):
 def test_invoice_create_returns_operation_result(client):
     """发票创建成功时，返回 OperationResult 格式"""
     response = client.post("/api/invoices", json={
+        "certification_status": 'n_a', "is_red_invoice": False,
         "invoice_no": "INV-OR-001",
         "direction": "in",
         "invoice_type": "ordinary",
@@ -136,6 +139,7 @@ def test_invoice_update_returns_operation_result(client):
     """发票更新时，返回 OperationResult 格式"""
     # 先创建
     create_resp = client.post("/api/invoices", json={
+        "certification_status": 'n_a', "is_red_invoice": False,
         "invoice_no": "INV-UPD-001",
         "direction": "in",
         "invoice_type": "ordinary",
@@ -168,6 +172,7 @@ def test_invoice_delete_blocked_by_readonly_middleware(client):
     """发票DELETE被只读中间件拦截，返回403和ai_instruction引导使用红冲"""
     # 先创建
     create_resp = client.post("/api/invoices", json={
+        "certification_status": 'n_a', "is_red_invoice": False,
         "invoice_no": "INV-DEL-001",
         "direction": "in",
         "invoice_type": "ordinary",

@@ -73,6 +73,7 @@ class TestSmallScaleTrade:
         s["bank_id"] = _get_id(r, "bank_account")
 
         r = c.post("/api/opening-balances", json={
+            "force": False,
             "date": "2026-01-01", "cash_balance": 0,
             "bank_balance": float(BANK_OPEN), "accounts_receivable": 0,
             "inventory_value": 0, "fixed_assets_original": 0,
@@ -85,6 +86,7 @@ class TestSmallScaleTrade:
 
         # ── 基础数据 ──
         r = c.post("/api/products", json={
+            "initial_stock": 0,
             "name": "商品A", "sku": "SKU-A", "category": "测试",
             "unit": "件", "purchase_price": 100, "sale_price": 200,
             "min_stock": 0, "track_inventory": True,
@@ -102,6 +104,9 @@ class TestSmallScaleTrade:
 
         # ═══ Step 1: 进项发票驱动采购10件 §1.3（发票驱动路径，替代已停用的 POST /api/purchases）═══
         r = c.post("/api/invoices/quick", json={
+
+            "certification_status": 'n_a',
+            "is_red_invoice": False,
             "invoice_no": "INV-G05-IN", "direction": "in", "invoice_type": "ordinary",
             "seller_name": "供应商A", "buyer_name": "本公司",
             "amount_with_tax": float(QTY * UC), "tax_rate": 0, "tax_amount": 0,
@@ -115,6 +120,7 @@ class TestSmallScaleTrade:
 
         # 付款
         r = c.post("/api/payments", json={
+            "payment_method": 'company', "withholding_tax_amount": 0,
             "payment_type": "purchase", "related_entity_type": "purchase_order",
             "related_entity_id": s["purchase_id"], "amount": float(QTY * UC),
             "payment_date": "2026-01-06", "bank_account_id": s["bank_id"],
@@ -123,6 +129,9 @@ class TestSmallScaleTrade:
 
         # ═══ Step 2: 销项发票驱动销售5件 §5.1 §7.1（发票驱动路径，替代已停用的 POST /api/sales）═══
         r = c.post("/api/invoices/quick", json={
+
+            "certification_status": 'n_a',
+            "is_red_invoice": False,
             "invoice_no": "INV-G05-OUT", "direction": "out", "invoice_type": "ordinary",
             "seller_name": "本公司", "buyer_name": "客户A",
             "amount_with_tax": float(SQTY * UP), "tax_rate": 0, "tax_amount": 0,
@@ -136,6 +145,7 @@ class TestSmallScaleTrade:
 
         # 收款
         r = c.post("/api/receipts", json={
+            "receipt_method": 'company',
             "receipt_type": "sale", "related_entity_type": "sale_order",
             "related_entity_id": s["sale_id"], "amount": float(SQTY * UP),
             "receipt_date": "2026-01-12", "bank_account_id": s["bank_id"],

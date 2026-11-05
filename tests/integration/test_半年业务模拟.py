@@ -53,6 +53,7 @@ def created_data(client):
 
     # 创建可追踪库存商品
     resp = client.post("/api/products", json={
+        "min_stock": 0, "initial_stock": 0,
         "name": f"模拟商品-可追踪-{UNIQUE}", "sku": f"SIM-TRK-{UNIQUE}",
         "unit": "个", "purchase_price": 10.00, "sale_price": 20.00,
         "track_inventory": True, "category": "测试"
@@ -62,6 +63,7 @@ def created_data(client):
 
     # 创建不追踪库存商品（服务类）
     resp = client.post("/api/products", json={
+        "min_stock": 0, "initial_stock": 0,
         "name": f"模拟服务-不追踪-{UNIQUE}", "sku": f"SIM-SVC-{UNIQUE}",
         "unit": "次", "purchase_price": 50.00, "sale_price": 100.00,
         "track_inventory": False, "category": "服务"
@@ -91,6 +93,7 @@ class TestOpeningBalance:
     def test_opening_balance_written_and_read_back(self, client):
         """POST 期初 → GET 读回，逐字段钉数字。"""
         payload = {
+            "intangible_assets_original": 0, "accumulated_amortization": 0, "long_term_borrowings": 0, "force": False,
             "date": "2026-01-01",
             "cash_balance": 50000.00,
             "bank_balance": 200000.00,
@@ -114,6 +117,8 @@ class TestOpeningBalance:
         # 期望值与 payload 分开写：若有人裁剪 payload，这里仍会红，
         # 而不是跟着少校验一个字段（覆盖只许变严不许变松）。
         expected_amounts = {
+
+            "intangible_assets_original": 0, "accumulated_amortization": 0, "long_term_borrowings": 0,
             "cash_balance": 50000.00,
             "bank_balance": 200000.00,
             "accounts_receivable": 30000.00,
@@ -141,7 +146,8 @@ MONTHLY_PLAN = [
         "abbr": "JAN", "purchase_date": "2026-01-05", "purchase_qty": 500,
         "service_qty": 10,
         "sale_date": "2026-01-10", "sale_qty": 100,
-        "expense": {"category": "房租", "amount": 5000.00,
+        "expense": {
+"functional_category": '管理费用', "payment_method": 'company', "payment_status": 'unpaid',"category": "房租", "amount": 5000.00,
                     "description": "1月办公室租金", "expense_date": "2026-01-15",
                     "has_invoice": True},
         # 季末月补一对进销项专用发票：各 1 件，净库存影响 0
@@ -151,14 +157,16 @@ MONTHLY_PLAN = [
     {
         "abbr": "FEB", "purchase_date": "2026-02-03", "purchase_qty": 300,
         "sale_date": "2026-02-10", "sale_qty": 150,
-        "expense": {"category": "工资", "amount": 15000.00,
+        "expense": {
+"functional_category": '管理费用', "payment_method": 'company', "payment_status": 'unpaid',"category": "工资", "amount": 15000.00,
                     "description": "2月员工工资", "expense_date": "2026-02-15",
                     "has_invoice": False},
     },
     {
         "abbr": "MAR", "purchase_date": "2026-03-05", "purchase_qty": 400,
         "sale_date": "2026-03-10", "sale_qty": 200,
-        "expense": {"category": "水电", "amount": 1500.00,
+        "expense": {
+"functional_category": '管理费用', "payment_method": 'company', "payment_status": 'unpaid',"category": "水电", "amount": 1500.00,
                     "description": "3月水电费", "expense_date": "2026-03-15",
                     "has_invoice": True},
         "special_in": {"amount": "4000.00", "issue_date": "2026-03-20"},
@@ -167,21 +175,24 @@ MONTHLY_PLAN = [
     {
         "abbr": "APR", "purchase_date": "2026-04-05", "purchase_qty": 350,
         "sale_date": "2026-04-10", "sale_qty": 180,
-        "expense": {"category": "办公用品", "amount": 800.00,
+        "expense": {
+"functional_category": '管理费用', "payment_method": 'company', "payment_status": 'unpaid',"category": "办公用品", "amount": 800.00,
                     "description": "4月办公用品采购", "expense_date": "2026-04-15",
                     "has_invoice": True},
     },
     {
         "abbr": "MAY", "purchase_date": "2026-05-05", "purchase_qty": 300,
         "sale_date": "2026-05-10", "sale_qty": 160,
-        "expense": {"category": "运费", "amount": 1200.00,
+        "expense": {
+"functional_category": '管理费用', "payment_method": 'company', "payment_status": 'unpaid',"category": "运费", "amount": 1200.00,
                     "description": "5月物流费用", "expense_date": "2026-05-15",
                     "has_invoice": True},
     },
     {
         "abbr": "JUN", "purchase_date": "2026-06-05", "purchase_qty": 450,
         "sale_date": "2026-06-10", "sale_qty": 220,
-        "expense": {"category": "维修", "amount": 2000.00,
+        "expense": {
+"functional_category": '管理费用', "payment_method": 'company', "payment_status": 'unpaid',"category": "维修", "amount": 2000.00,
                     "description": "6月设备维修", "expense_date": "2026-06-15",
                     "has_invoice": True},
         "special_in": {"amount": "5000.00", "issue_date": "2026-06-20"},
@@ -245,6 +256,8 @@ class TestMonthlyBusinessCycle:
                 total += plan["service_qty"] * 50
             before = get_stock(client, pid)
             data = _post_invoice(client, {
+
+                "certification_status": 'n_a', "is_red_invoice": False,
                 "invoice_no": f"INV-IN-{abbr}-PUR-{UNIQUE}",
                 "direction": "in", "invoice_type": "ordinary",
                 "amount_with_tax": f"{total}.00",
@@ -262,6 +275,8 @@ class TestMonthlyBusinessCycle:
             # ── 销售出库
             before = after
             data = _post_invoice(client, {
+
+                "certification_status": 'n_a', "is_red_invoice": False,
                 "invoice_no": f"INV-OUT-{abbr}-SALE-{UNIQUE}",
                 "direction": "out", "invoice_type": "ordinary",
                 "amount_with_tax": f"{plan['sale_qty'] * 20}.00",
@@ -281,6 +296,7 @@ class TestMonthlyBusinessCycle:
             # ── 费用支出
             exp = plan["expense"]
             resp = client.post("/api/expenses", json={
+                "functional_category": '管理费用', "payment_status": 'unpaid',
                 "category": exp["category"], "amount": exp["amount"],
                 "description": exp["description"],
                 "expense_date": exp["expense_date"],
@@ -299,6 +315,8 @@ class TestMonthlyBusinessCycle:
                     counterparty = "模拟供应商" if direction == "in" else "模拟客户"
                     before = get_stock(client, pid)
                     data = _post_invoice(client, {
+
+                        "certification_status": 'n_a', "is_red_invoice": False,
                         "invoice_no": f"{prefix}-{abbr}-{UNIQUE}",
                         "direction": direction, "invoice_type": inv_type,
                         "amount_with_tax": spec["amount"],
@@ -349,6 +367,9 @@ class TestConcurrency:
 
         pid = created_data["product_track_id"]
         resp = client.post("/api/invoices/quick", json={
+
+            "certification_status": 'n_a',
+            "is_red_invoice": False,
             "invoice_no": f"INV-IN-CONC-{UNIQUE}",
             "direction": "in", "invoice_type": "ordinary",
             "amount_with_tax": "60.00", "tax_rate": "0", "tax_amount": "0.00",
@@ -363,6 +384,9 @@ class TestConcurrency:
 
         def sell(seq):
             return client.post("/api/invoices/quick", json={
+
+                "certification_status": 'n_a',
+                "is_red_invoice": False,
                 "invoice_no": f"INV-OUT-CONC-{UNIQUE}-{seq}",
                 "direction": "out", "invoice_type": "ordinary",
                 "amount_with_tax": "40.00", "tax_rate": "0", "tax_amount": "0.00",

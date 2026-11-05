@@ -17,6 +17,7 @@ RENT_DATES = [
 
 def _create_expense(client, amount, expense_date, category="房租"):
     response = client.post("/api/expenses", json={
+        "payment_method": 'company', "payment_status": 'unpaid',
         "category": category, "functional_category": "管理费用",
         "amount": amount, "expense_date": expense_date,
         "description": "虚构分摊费用",
@@ -31,11 +32,13 @@ def _create_rent_expenses(client):
 
 def _seed_bank(client, balance="1000.00"):
     response = client.post("/api/bank-accounts", json={
+        "balance": 0,
         "bank_name": "虚构分摊银行", "account_number": "6222600000000099",
     }, headers=H)
     assert response.status_code == 200, response.text
     bank_id = get_entity_id(response.json())
     response = client.post("/api/opening-balances", json={
+        "cash_balance": 0, "accounts_receivable": 0, "inventory_value": 0, "fixed_assets_original": 0, "accumulated_depreciation": 0, "intangible_assets_original": 0, "accumulated_amortization": 0, "accounts_payable": 0, "tax_payable": 0, "long_term_borrowings": 0, "retained_earnings": 0, "force": False,
         "date": "2026-01-01", "bank_balance": balance, "paid_in_capital": balance,
     }, headers=H)
     assert response.status_code == 200, response.text
@@ -44,6 +47,7 @@ def _seed_bank(client, balance="1000.00"):
 
 def _pay(client, primary_id, amount, allocations=None, **overrides):
     payload = {
+        "withholding_tax_amount": 0,
         "payment_type": "expense", "related_entity_type": "expense",
         "related_entity_id": primary_id, "amount": amount,
         "payment_method": "private_advance", "advancer_name": "陈洪亮",

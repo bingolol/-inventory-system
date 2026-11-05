@@ -380,6 +380,10 @@ def _run_lint_imports() -> subprocess.CompletedProcess:
     if existing:
         parts.append(existing)
     env["PYTHONPATH"] = os.pathsep.join(parts)
+    # import-linter 读配置与源码用子进程的默认编码（Windows 上是 ANSI 代码页 cp936/cp1252），
+    # 而 .importlinter 与 backend 源码一律 UTF-8 含中文；不强制 UTF-8 模式会在读配置时
+    # UnicodeDecodeError 崩溃，判据拿不到结果。仓库文件编码是唯一事实，与本机 locale 无关。
+    env["PYTHONUTF8"] = "1"
     return subprocess.run(
         ["lint-imports", "--config", str(_IMPORT_LINTER_CONFIG)],
         cwd=str(ROOT), capture_output=True, env=env,

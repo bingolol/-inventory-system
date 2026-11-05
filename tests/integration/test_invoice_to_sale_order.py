@@ -31,6 +31,8 @@ def _base_out_invoice_payload():
     """销项发票基础payload（带items、销方、买方）"""
     pid = ensure_test_product()
     return {
+
+        "certification_status": 'n_a', "is_red_invoice": False,
         "invoice_no": _next_inv_no(),
         "direction": "out",
         "invoice_type": "ordinary",

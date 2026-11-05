@@ -39,6 +39,9 @@ def _service(client, label="幂等服务"):
 
 def _purchase(client, supplier_name, product_id, *, gross="101.00", tax="1.00"):
     resp = client.post("/api/invoices/quick", json={
+
+        "certification_status": 'n_a',
+        "is_red_invoice": False,
         "invoice_no": f"INV-IDEM-IN-{_tag()}",
         "direction": "in", "invoice_type": "ordinary",
         "amount_with_tax": gross, "tax_rate": "0.01", "tax_amount": tax,
@@ -55,6 +58,9 @@ def _purchase(client, supplier_name, product_id, *, gross="101.00", tax="1.00"):
 
 def _sale(client, customer_name, product_id):
     resp = client.post("/api/invoices/quick", json={
+
+        "certification_status": 'n_a',
+        "is_red_invoice": False,
         "invoice_no": f"INV-IDEM-OUT-{_tag()}",
         "direction": "out", "invoice_type": "ordinary",
         "amount_with_tax": "101.00", "tax_rate": "0.01", "tax_amount": "1.00",
@@ -88,6 +94,8 @@ def _bank_account(client):
 
 def _payment_payload(purchase_id, amount, bank_id, *, key=None):
     payload = {
+
+        "payment_method": 'company', "withholding_tax_amount": 0,
         "payment_type": "purchase",
         "related_entity_type": "purchase_order",
         "related_entity_id": purchase_id,
@@ -324,12 +332,15 @@ class TestIdempotencyUnification:
 
     def test_private_advance_replay_does_not_duplicate_linked_advance(self, client, db):
         expense_response = client.post("/api/expenses", json={
+            "payment_status": 'unpaid',
             "category": "办公用品", "functional_category": "管理费用",
             "amount": "100.00", "expense_date": "2026-06-15",
             "payment_method": "company", "description": "虚构垫付幂等费用",
         }, headers=HEADERS)
         assert expense_response.status_code in (200, 201), expense_response.text
         payload = {
+            "withholding_tax_amount": 0,
+            "withholding_tax_amount": 0,
             "payment_type": "expense",
             "related_entity_type": "expense",
             "related_entity_id": expense_response.json()["entity"]["entity_id"],

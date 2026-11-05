@@ -108,6 +108,7 @@ def ar_ap_activity(client, account_id):
     _orders_before, legacy_before = _unpaid_orders(client)
 
     product = client.post("/api/products", json={
+        "purchase_price": "0.00", "min_stock": 0, "initial_stock": 0,
         "name": f"看板往来服务{tag}", "sku": f"DSH-SVC-{tag}",
         "unit": "次", "sale_price": "100.00", "track_inventory": False, "category": "服务",
     })
@@ -115,6 +116,9 @@ def ar_ap_activity(client, account_id):
     product_id = get_entity_id(product.json())
 
     sale = client.post("/api/invoices/quick", json={
+
+        "certification_status": 'n_a',
+        "is_red_invoice": False,
         "invoice_no": f"DSH-OUT-{tag}",
         "direction": "out", "invoice_type": "ordinary",
         "amount_with_tax": str(SALE_AMOUNT), "tax_rate": "0", "tax_amount": "0.00",
@@ -130,6 +134,7 @@ def ar_ap_activity(client, account_id):
     assert sale_order_id, f"未取到自动生成销售单ID：{sale.json()}"
 
     receipt = client.post("/api/receipts", json={
+        "receipt_method": 'company',
         "sale_order_id": sale_order_id,
         "amount": float(PARTIAL_RECEIPT),
         "receipt_date": date.today().isoformat(),
@@ -138,6 +143,7 @@ def ar_ap_activity(client, account_id):
     assert receipt.status_code in (200, 201), receipt.text
 
     expense = client.post("/api/expenses", json={
+        "payment_method": 'company', "payment_status": 'unpaid',
         "category": "办公用品", "functional_category": "管理费用",
         "amount": float(EXPENSE_AMOUNT), "expense_date": date.today().isoformat(),
         "description": f"看板往来挂账费用{tag}",

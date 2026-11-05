@@ -42,6 +42,9 @@ class TestOrderNoPaddedDate:
         product_id, _ = api_create_product(client, _headers(), name="虚构单号回归商品")
 
         response = client.post("/api/invoices/quick", json={
+
+            "certification_status": 'n_a',
+            "is_red_invoice": False,
             "invoice_no": "PANO-LEGACY-1",
             "direction": "in", "invoice_type": "ordinary",
             "amount_with_tax": "101.00", "tax_rate": "0.01", "tax_amount": "1.00",

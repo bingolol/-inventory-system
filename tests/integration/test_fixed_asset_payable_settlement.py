@@ -16,11 +16,13 @@ H = make_headers(operator="user", account_id=1)
 
 def _seed_bank(client, balance="2000.00"):
     response = client.post("/api/bank-accounts", json={
+        "balance": 0,
         "bank_name": "虚构资产垫付银行", "account_number": "6222600000000430",
     }, headers=H)
     assert response.status_code == 200, response.text
     bank_id = get_entity_id(response.json())
     response = client.post("/api/opening-balances", json={
+        "cash_balance": 0, "accounts_receivable": 0, "inventory_value": 0, "fixed_assets_original": 0, "accumulated_depreciation": 0, "intangible_assets_original": 0, "accumulated_amortization": 0, "accounts_payable": 0, "tax_payable": 0, "long_term_borrowings": 0, "retained_earnings": 0, "force": False,
         "date": "2026-01-01", "bank_balance": balance, "paid_in_capital": balance,
     }, headers=H)
     assert response.status_code == 200, response.text
@@ -29,6 +31,7 @@ def _seed_bank(client, balance="2000.00"):
 
 def _create_asset(client, **overrides):
     payload = {
+        "depreciation_method": '年限平均法', "accumulated_depreciation": 0, "status": '在用',
         "asset_code": "FA-ADV-1", "name": "虚构显示器", "category": "电子设备",
         "original_value": "600.00", "salvage_rate": "0.05", "useful_life": 36,
         "start_date": "2026-04-30", "tax_rate": "0", "payment_method": "company",
@@ -43,6 +46,7 @@ def _pay_fixed_asset(client, asset_id, amount, *, method="private_advance",
                      advancer="虚构垫付人", payment_date="2026-04-04",
                      bank_id=None, description="个人垫付显示器款"):
     payload = {
+        "withholding_tax_amount": 0,
         "payment_type": "purchase", "related_entity_type": "fixed_asset",
         "related_entity_id": asset_id, "amount": amount,
         "payment_method": method, "payment_date": payment_date,

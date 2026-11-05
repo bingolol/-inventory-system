@@ -45,6 +45,7 @@ class TestNewAccountBaseline:
     def test_new_account_current_period_status_and_pending(self, client, db):
         code = f"NEW-BASELINE-{uuid.uuid4().hex[:8]}"
         created = client.post("/api/accounts", json={
+            "type": 'company', "urban_tax_rate_tier": 'city',
             "name": "虚构新账本", "code": code, "taxpayer_type": "small_scale",
         }, headers=HEADERS)
         assert created.status_code == 200, created.text
@@ -180,6 +181,7 @@ class TestIncomeTaxDeclaration:
 
     def test_declare_income_tax_creates_snapshot(self, client):
         resp = client.post("/api/tax/income-tax-declaration", json={
+            "special_business_prepaid": 0,
             "period": "2026-Q3",
             "declared_prepaid_cumulative": 0,
         }, headers=HEADERS)
@@ -191,6 +193,7 @@ class TestIncomeTaxDeclaration:
 
     def test_duplicate_income_tax_declaration_fails(self, client):
         resp = client.post("/api/tax/income-tax-declaration", json={
+            "special_business_prepaid": 0,
             "period": "2026-Q3",
             "declared_prepaid_cumulative": 0,
         }, headers=HEADERS)
@@ -226,6 +229,7 @@ class TestIncomeTaxDeclaration:
 
     def test_force_replaces_income_tax_snapshot(self, client):
         resp = client.post("/api/tax/income-tax-declaration?force=true", json={
+            "special_business_prepaid": 0,
             "period": "2026-Q3",
             "declared_prepaid_cumulative": 0,
         }, headers=HEADERS)
@@ -355,6 +359,7 @@ class TestLegacyVATDeclaration:
     def test_old_snapshot_is_marked_legacy_and_unchanged(self, client, db):
         _switch_identity(db)
         old = models_finance.VATDeclaration(
+                  verification_status='pending',
             account_id=1, period="2026-Q2", taxpayer_type="small_scale",
             total_revenue_l1=Decimal("123.45"), output_tax_l1=Decimal("1.23"),
             input_tax_l1=Decimal("0.00"), vat_payable_l1=Decimal("1.23"),
@@ -363,6 +368,7 @@ class TestLegacyVATDeclaration:
             snapshot_at=datetime(2026, 6, 1, 9, 0),
         )
         current = models_finance.VATDeclaration(
+                      verification_status='pending',
             account_id=1, period="2026-07", taxpayer_type="general",
             total_revenue_l1=Decimal("200.00"), output_tax_l1=Decimal("12.00"),
             input_tax_l1=Decimal("0.00"), vat_payable_l1=Decimal("12.00"),
@@ -392,6 +398,7 @@ class TestLegacyVATDeclaration:
 
 def _vat_snapshot(db, period, taxpayer_type, start, end, payable):
     row = models_finance.VATDeclaration(
+              verification_status='pending',
         account_id=1, period=period, taxpayer_type=taxpayer_type,
         total_revenue_l1=Decimal("1000.00"), output_tax_l1=Decimal("10.00"),
         input_tax_l1=Decimal("0.00"), vat_payable_l1=payable,
@@ -719,6 +726,7 @@ class TestVATDeclaredFacts:
         重建后建议 71.29 与实际 71.28 并列、差异可见、不自动调平。"""
         _seed_golden_invoices(fresh_db)
         fresh_db.add(models_finance.VATDeclaration(
+                         verification_status='pending',
             account_id=1, period="2026-Q1", taxpayer_type="small_scale",
             total_revenue_l1=Decimal("7128.72"), output_tax_l1=Decimal("71.28"),
             output_tax_semantics="invoice_tax_total",
@@ -955,6 +963,7 @@ class TestSurchargeDeclaredAtEvidence:
         ]
         for period, period_end, urban, edu, local, fake_time in legacy_rows:
             fresh_db.add(models_finance.VATDeclaration(
+                             verification_status='pending',
                 account_id=1, period=period, taxpayer_type="small_scale",
                 total_revenue_l1=Decimal("1000.00"), output_tax_l1=Decimal("10.00"),
                 input_tax_l1=Decimal("0.00"), vat_payable_l1=Decimal("0.00"),
@@ -963,6 +972,7 @@ class TestSurchargeDeclaredAtEvidence:
                 snapshot_at=fake_time,
             ))
             fresh_db.add(models_finance.SurchargeDeclaration(
+                             verification_status='pending',
                 account_id=1, period=period, vat_declaration_id=0,
                 vat_payable_l1=Decimal("0.00"),
                 urban_construction_tax_l1=urban, education_surcharge_l1=edu,

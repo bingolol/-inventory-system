@@ -59,6 +59,7 @@ class TestGolden006:
         assert r.status_code == 200; s["bank_id"] = _get_id(r, "bank_account")
 
         r = c.post("/api/opening-balances", json={
+            "force": False,
             "date": "2026-01-01", "cash_balance": 0,
             "bank_balance": float(BANK_OPEN), "accounts_receivable": 0,
             "inventory_value": 0, "fixed_assets_original": 0,
@@ -71,6 +72,7 @@ class TestGolden006:
 
         # Step 1: 管理费用 100 挂账并付款
         r = c.post("/api/expenses", json={
+            "payment_method": 'company', "payment_status": 'unpaid',
             "amount": float(EXPENSE_MGMT), "category": "办公用品",
             "functional_category": "管理费用", "expense_date": "2026-01-10",
         }, headers=H)
@@ -78,6 +80,7 @@ class TestGolden006:
         s["expense_mgmt_id"] = _get_id(r, "expense_mgmt")
 
         r = c.post("/api/payments", json={
+            "payment_method": 'company', "withholding_tax_amount": 0,
             "payment_type": "expense", "related_entity_type": "expense",
             "related_entity_id": s["expense_mgmt_id"], "bank_account_id": s["bank_id"],
             "amount": float(EXPENSE_MGMT), "payment_date": "2026-01-10",
@@ -86,6 +89,7 @@ class TestGolden006:
 
         # Step 2: 销售费用 200 挂账并付款
         r = c.post("/api/expenses", json={
+            "payment_method": 'company', "payment_status": 'unpaid',
             "amount": float(EXPENSE_SELL), "category": "运费",
             "functional_category": "销售费用", "expense_date": "2026-01-12",
         }, headers=H)
@@ -93,6 +97,7 @@ class TestGolden006:
         s["expense_sell_id"] = _get_id(r, "expense_sell")
 
         r = c.post("/api/payments", json={
+            "payment_method": 'company', "withholding_tax_amount": 0,
             "payment_type": "expense", "related_entity_type": "expense",
             "related_entity_id": s["expense_sell_id"], "bank_account_id": s["bank_id"],
             "amount": float(EXPENSE_SELL), "payment_date": "2026-01-12",
@@ -108,6 +113,7 @@ class TestGolden006:
 
         # Step 4: 财务费用 50 挂账并付款
         r = c.post("/api/expenses", json={
+            "payment_method": 'company', "payment_status": 'unpaid',
             "amount": float(EXPENSE_FIN), "category": "其他",
             "functional_category": "财务费用", "expense_date": "2026-01-15",
         }, headers=H)
@@ -115,6 +121,7 @@ class TestGolden006:
         s["expense_fin_id"] = _get_id(r, "expense_fin")
 
         r = c.post("/api/payments", json={
+            "payment_method": 'company', "withholding_tax_amount": 0,
             "payment_type": "expense", "related_entity_type": "expense",
             "related_entity_id": s["expense_fin_id"], "bank_account_id": s["bank_id"],
             "amount": float(EXPENSE_FIN), "payment_date": "2026-01-15",
@@ -137,7 +144,7 @@ class TestGolden006:
             opening_bank=BANK_OPEN,
             opening_paid_in_capital=BANK_OPEN,
             income_tax_rate=Decimal("0.05"),  # 小微企业实际税负（独立从税务局核定单确认）
-            expenses=[Expense(EXPENSE_MGMT, paid=True, functional_category='管理费用', payment_method='company', payment_status='unpaid')],
+            expenses=[Expense(EXPENSE_MGMT, paid=True)],
         ))
         assert expected.interlock_ok, expected.interlock_messages
 

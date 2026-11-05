@@ -127,6 +127,7 @@ def client():
 
 def _create_product(client):
     resp = client.post("/api/products", json={
+        "min_stock": 0, "track_inventory": True, "initial_stock": 0,
         "name": "测试商品", "sku": "TEST-SKU", "category": "测试",
         "unit": "个", "purchase_price": 100, "sale_price": 200,
     }, headers={"X-Account-ID": "1"})
@@ -141,6 +142,9 @@ def test_invoice_amount_equals_asset_original_value(client):
     """发票含税金额必须等于固定资产原值，由代码强保证"""
     pid = _create_product(client)
     response = client.post("/api/invoices/quick", json={
+
+        "certification_status": 'n_a',
+        "is_red_invoice": False,
         "invoice_no": "FA-INV-001",
         "direction": "in",
         "invoice_type": "ordinary",
@@ -154,6 +158,7 @@ def test_invoice_amount_equals_asset_original_value(client):
         "items": [{"product_id": pid, "quantity": 1, "unit_price": 100, "tax_rate": 0.13}],
         "purchase_order_action": "auto_create",
         "fixed_asset": {
+            "depreciation_method": '年限平均法', "accumulated_depreciation": 0, "status": '在用', "tax_rate": 0, "payment_method": 'company',
             "asset_code": "FA-001",
             "asset_name": "测试设备",
             "salvage_rate": 0.05,
@@ -176,6 +181,9 @@ def test_fixed_asset_invoice_skips_line_total_validation(client):
     """固定资产票的占位明细不参与行合计，原值以整票金额为准（ADR-0004 例外）"""
     pid = _create_product(client)
     response = client.post("/api/invoices/quick", json={
+
+        "certification_status": 'n_a',
+        "is_red_invoice": False,
         "invoice_no": "FA-LINE-001",
         "direction": "in",
         "invoice_type": "ordinary",
@@ -191,6 +199,7 @@ def test_fixed_asset_invoice_skips_line_total_validation(client):
             "tax_amount": 13, "amount_with_tax": 113,
         }],
         "fixed_asset": {
+            "depreciation_method": '年限平均法', "accumulated_depreciation": 0, "status": '在用', "tax_rate": 0, "payment_method": 'company',
             "asset_code": "FA-LINE-001",
             "asset_name": "测试设备",
             "salvage_rate": 0.05,
@@ -212,6 +221,9 @@ def test_invoice_amounts_auto_calculated_and_balanced(client):
     """只传含税金额和税率，系统自动计算不含税金额和税额，且三者平衡"""
     pid = _create_product(client)
     response = client.post("/api/invoices/quick", json={
+
+        "certification_status": 'n_a',
+        "is_red_invoice": False,
         "invoice_no": "FA-INV-002",
         "direction": "in",
         "invoice_type": "ordinary",
@@ -225,6 +237,7 @@ def test_invoice_amounts_auto_calculated_and_balanced(client):
         "items": [{"product_id": pid, "quantity": 1, "unit_price": 100, "tax_rate": 0.13}],
         "purchase_order_action": "auto_create",
         "fixed_asset": {
+            "depreciation_method": '年限平均法', "accumulated_depreciation": 0, "status": '在用', "tax_rate": 0, "payment_method": 'company',
             "asset_code": "FA-002",
             "asset_name": "测试设备B",
             "salvage_rate": 0.05,
@@ -254,6 +267,9 @@ def test_rollback_on_duplicate_invoice(client):
     """发票号码重复时，整个事务回滚，发票和资产都不创建"""
     pid = _create_product(client)
     body1 = {
+
+        "certification_status": 'n_a',
+        "is_red_invoice": False,
         "invoice_no": "FA-INV-ROLLBACK",
         "direction": "in",
         "invoice_type": "ordinary",
@@ -267,6 +283,7 @@ def test_rollback_on_duplicate_invoice(client):
         "items": [{"product_id": pid, "quantity": 1, "unit_price": 100, "tax_rate": 0.13}],
         "purchase_order_action": "auto_create",
         "fixed_asset": {
+            "depreciation_method": '年限平均法', "accumulated_depreciation": 0, "status": '在用', "tax_rate": 0, "payment_method": 'company',
             "asset_code": "FA-ROLLBACK",
             "asset_name": "设备C",
             "salvage_rate": 0.05,
@@ -278,6 +295,9 @@ def test_rollback_on_duplicate_invoice(client):
     assert response1.status_code == 200, response1.text
 
     body2 = {
+
+        "certification_status": 'n_a',
+        "is_red_invoice": False,
         "invoice_no": "FA-INV-ROLLBACK",
         "direction": "in",
         "invoice_type": "ordinary",
@@ -291,6 +311,7 @@ def test_rollback_on_duplicate_invoice(client):
         "items": [{"product_id": pid, "quantity": 1, "unit_price": 100, "tax_rate": 0.13}],
         "purchase_order_action": "auto_create",
         "fixed_asset": {
+            "depreciation_method": '年限平均法', "accumulated_depreciation": 0, "status": '在用', "tax_rate": 0, "payment_method": 'company',
             "asset_code": "FA-ROLLBACK-2",
             "asset_name": "设备D",
             "salvage_rate": 0.05,
@@ -319,6 +340,9 @@ def test_duplicate_invoice_number_returns_structured_error(client):
     """发票号码重复时返回结构化错误，包含错误码和AI指令"""
     pid = _create_product(client)
     client.post("/api/invoices/quick", json={
+
+        "certification_status": 'n_a',
+        "is_red_invoice": False,
         "invoice_no": "FA-INV-DUP",
         "direction": "in",
         "invoice_type": "ordinary",
@@ -332,6 +356,7 @@ def test_duplicate_invoice_number_returns_structured_error(client):
         "items": [{"product_id": pid, "quantity": 1, "unit_price": 100, "tax_rate": 0.13}],
         "purchase_order_action": "auto_create",
         "fixed_asset": {
+            "depreciation_method": '年限平均法', "accumulated_depreciation": 0, "status": '在用', "tax_rate": 0, "payment_method": 'company',
             "asset_code": "FA-DUP",
             "asset_name": "设备E",
             "salvage_rate": 0.05,
@@ -341,6 +366,9 @@ def test_duplicate_invoice_number_returns_structured_error(client):
     }, headers={"X-Account-ID": "1"})
 
     response = client.post("/api/invoices/quick", json={
+
+        "certification_status": 'n_a',
+        "is_red_invoice": False,
         "invoice_no": "FA-INV-DUP",
         "direction": "in",
         "invoice_type": "ordinary",
@@ -354,6 +382,7 @@ def test_duplicate_invoice_number_returns_structured_error(client):
         "items": [{"product_id": pid, "quantity": 1, "unit_price": 100, "tax_rate": 0.13}],
         "purchase_order_action": "auto_create",
         "fixed_asset": {
+            "depreciation_method": '年限平均法', "accumulated_depreciation": 0, "status": '在用', "tax_rate": 0, "payment_method": 'company',
             "asset_code": "FA-DUP-2",
             "asset_name": "设备F",
             "salvage_rate": 0.05,
@@ -376,6 +405,9 @@ def test_response_contains_complete_invoice_and_asset_info(client):
     """返回值包含发票和资产的完整信息，包括关联ID"""
     pid = _create_product(client)
     response = client.post("/api/invoices/quick", json={
+
+        "certification_status": 'n_a',
+        "is_red_invoice": False,
         "invoice_no": "FA-INV-COMPLETE",
         "direction": "in",
         "invoice_type": "special",
@@ -390,6 +422,7 @@ def test_response_contains_complete_invoice_and_asset_info(client):
         "items": [{"product_id": pid, "quantity": 1, "unit_price": 100, "tax_rate": 0.09}],
         "purchase_order_action": "auto_create",
         "fixed_asset": {
+            "accumulated_depreciation": 0, "status": '在用', "tax_rate": 0, "payment_method": 'company',
             "asset_code": "FA-COMPLETE",
             "asset_name": "完整设备",
             "category": "机器设备",
@@ -436,6 +469,9 @@ def test_response_contains_complete_invoice_and_asset_info(client):
 def test_update_invoice_amount_syncs_asset(client):
     pid = _create_product(client)
     body = {
+
+        "certification_status": 'n_a',
+        "is_red_invoice": False,
         "invoice_no": "FA-INV-UPD",
         "direction": "in",
         "invoice_type": "ordinary",
@@ -449,6 +485,7 @@ def test_update_invoice_amount_syncs_asset(client):
         "items": [{"product_id": pid, "quantity": 1, "unit_price": 100, "tax_rate": 0.13}],
         "purchase_order_action": "auto_create",
         "fixed_asset": {
+            "depreciation_method": '年限平均法', "accumulated_depreciation": 0, "status": '在用', "tax_rate": 0, "payment_method": 'company',
             "asset_code": "FA-UPD",
             "asset_name": "待更新设备",
             "salvage_rate": 0.05,
@@ -481,6 +518,9 @@ def test_reverse_invoice_keeps_asset(client):
     """冲红发票时，原发票标记为已冲红，关联固定资产保留"""
     pid = _create_product(client)
     body = {
+
+        "certification_status": 'n_a',
+        "is_red_invoice": False,
         "invoice_no": "FA-INV-DEL",
         "direction": "in",
         "invoice_type": "ordinary",
@@ -494,6 +534,7 @@ def test_reverse_invoice_keeps_asset(client):
         "items": [{"product_id": pid, "quantity": 1, "unit_price": 100, "tax_rate": 0.13}],
         "purchase_order_action": "auto_create",
         "fixed_asset": {
+            "depreciation_method": '年限平均法', "accumulated_depreciation": 0, "status": '在用', "tax_rate": 0, "payment_method": 'company',
             "asset_code": "FA-DEL",
             "asset_name": "待删除设备",
             "salvage_rate": 0.05,
@@ -553,6 +594,9 @@ def test_update_asset_syncs_invoice_amount(client):
     """更新资产原值时，关联发票的含税金额自动同步"""
     pid = _create_product(client)
     body = {
+
+        "certification_status": 'n_a',
+        "is_red_invoice": False,
         "invoice_no": "FA-INV-SYNC",
         "direction": "in",
         "invoice_type": "ordinary",
@@ -566,6 +610,7 @@ def test_update_asset_syncs_invoice_amount(client):
         "items": [{"product_id": pid, "quantity": 1, "unit_price": 100, "tax_rate": 0.13}],
         "purchase_order_action": "auto_create",
         "fixed_asset": {
+            "depreciation_method": '年限平均法', "accumulated_depreciation": 0, "status": '在用', "tax_rate": 0, "payment_method": 'company',
             "asset_code": "FA-SYNC",
             "asset_name": "同步设备",
             "salvage_rate": 0.05,
@@ -598,6 +643,9 @@ def test_delete_asset_clears_invoice_link(client):
     """删除资产时，关联发票的 related_order_id 和 related_order_type 清空"""
     pid = _create_product(client)
     body = {
+
+        "certification_status": 'n_a',
+        "is_red_invoice": False,
         "invoice_no": "FA-INV-CLEAR",
         "direction": "in",
         "invoice_type": "ordinary",
@@ -611,6 +659,7 @@ def test_delete_asset_clears_invoice_link(client):
         "items": [{"product_id": pid, "quantity": 1, "unit_price": 100, "tax_rate": 0.13}],
         "purchase_order_action": "auto_create",
         "fixed_asset": {
+            "depreciation_method": '年限平均法', "accumulated_depreciation": 0, "status": '在用', "tax_rate": 0, "payment_method": 'company',
             "asset_code": "FA-CLEAR",
             "asset_name": "待清空设备",
             "salvage_rate": 0.05,
@@ -646,6 +695,9 @@ def test_invoice_amounts_match_external_input(client):
     pid = _create_product(client)
 
     response = client.post("/api/invoices/quick", json={
+
+        "certification_status": 'n_a',
+        "is_red_invoice": False,
         "invoice_no": "FA-INV-ENGINE",
         "direction": "in",
         "invoice_type": "ordinary",
@@ -659,6 +711,7 @@ def test_invoice_amounts_match_external_input(client):
         "items": [{"product_id": pid, "quantity": 1, "unit_price": 100, "tax_rate": 0.13}],
         "purchase_order_action": "auto_create",
         "fixed_asset": {
+            "depreciation_method": '年限平均法', "accumulated_depreciation": 0, "status": '在用', "tax_rate": 0, "payment_method": 'company',
             "asset_code": "FA-ENGINE",
             "asset_name": "引擎测试设备",
             "salvage_rate": 0.05,

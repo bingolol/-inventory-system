@@ -11,11 +11,13 @@ H = make_headers(operator="user", account_id=1)
 
 def _seed_bank(client, balance="1000.00"):
     response = client.post("/api/bank-accounts", json={
+        "balance": 0,
         "bank_name": "虚构分期银行", "account_number": "6222600000000002",
     }, headers=H)
     assert response.status_code == 200, response.text
     bank_id = get_entity_id(response.json())
     response = client.post("/api/opening-balances", json={
+        "cash_balance": 0, "accounts_receivable": 0, "inventory_value": 0, "fixed_assets_original": 0, "accumulated_depreciation": 0, "intangible_assets_original": 0, "accumulated_amortization": 0, "accounts_payable": 0, "tax_payable": 0, "long_term_borrowings": 0, "retained_earnings": 0, "force": False,
         "date": "2026-01-01", "bank_balance": balance, "paid_in_capital": balance,
     }, headers=H)
     assert response.status_code == 200, response.text
@@ -24,6 +26,7 @@ def _seed_bank(client, balance="1000.00"):
 
 def _create_expense(client, amount="100.00", payment_method="company"):
     response = client.post("/api/expenses", json={
+        "payment_status": 'unpaid',
         "category": "办公用品", "functional_category": "管理费用",
         "amount": amount, "expense_date": "2026-10-01",
         "payment_method": payment_method, "description": "虚构分期费用",
@@ -35,6 +38,7 @@ def _create_expense(client, amount="100.00", payment_method="company"):
 def _pay(client, expense_id, amount, *, bank_id=None, method="company",
          payment_date="2026-10-05", **extra):
     payload = {
+        "withholding_tax_amount": 0,
         "payment_type": "expense", "related_entity_type": "expense",
         "related_entity_id": expense_id, "amount": amount,
         "payment_method": method, "payment_date": payment_date,
@@ -72,6 +76,9 @@ def _create_company_purchase(client, amount="100.00"):
     api_create_supplier(client, H, name="虚构分期供应商")
     supplier_name = "虚构分期供应商"
     response = client.post("/api/invoices/quick", json={
+
+        "certification_status": 'n_a',
+        "is_red_invoice": False,
         "invoice_no": f"FICT-INSTALL-{product_id}",
         "direction": "in", "invoice_type": "ordinary",
         "amount_with_tax": amount, "tax_amount": "0.00", "tax_rate": "0",
@@ -95,6 +102,7 @@ def _purchase(client, order_id):
 def _pay_purchase(client, order_id, amount, *, bank_id=None, method="company",
                   payment_date="2026-10-05", **extra):
     payload = {
+        "withholding_tax_amount": 0,
         "payment_type": "purchase", "related_entity_type": "purchase_order",
         "related_entity_id": order_id, "amount": amount,
         "payment_method": method, "payment_date": payment_date,
@@ -291,6 +299,9 @@ def test_quick_private_advance_purchase_is_paid_and_blocks_new_payment(client, d
     bank_id = _seed_bank(client, "500.00")
     product_id, _ = api_create_product(client, H, name="虚构快捷垫付商品")
     response = client.post("/api/invoices/quick", json={
+
+        "certification_status": 'n_a',
+        "is_red_invoice": False,
         "invoice_no": "FICT-QUICK-ADVANCE-INSTALL",
         "direction": "in", "invoice_type": "ordinary",
         "amount_with_tax": "100.00", "tax_amount": "0.00", "tax_rate": "0",
@@ -349,6 +360,7 @@ def test_payment_type_and_related_entity_mismatch_is_blocked(client, db):
     payments_before = client.get("/api/payments?page=1&page_size=100", headers=H).json()["total"]
 
     purchase_as_expense = client.post("/api/payments", json={
+        "withholding_tax_amount": 0,
         "payment_type": "purchase", "related_entity_type": "expense",
         "related_entity_id": expense_id, "amount": "10.00",
         "payment_method": "company", "payment_date": "2026-10-05",
@@ -358,6 +370,7 @@ def test_payment_type_and_related_entity_mismatch_is_blocked(client, db):
     assert "purchase 付款必须关联采购单或固定资产" in purchase_as_expense.text, purchase_as_expense.text
 
     expense_as_purchase = client.post("/api/payments", json={
+        "withholding_tax_amount": 0,
         "payment_type": "expense", "related_entity_type": "purchase_order",
         "related_entity_id": order_id, "amount": "10.00",
         "payment_method": "company", "payment_date": "2026-10-05",
@@ -399,6 +412,8 @@ def test_fixed_asset_payment_allows_one_payment_and_blocks_repeat(client, db):
     asset_id = executed.json()["result"]["business_id"]
 
     payload = {
+        "withholding_tax_amount": 0,
+        "withholding_tax_amount": 0,
         "payment_type": "purchase", "related_entity_type": "fixed_asset",
         "related_entity_id": asset_id, "amount": "113.00",
         "payment_method": "company", "payment_date": "2026-10-05",
