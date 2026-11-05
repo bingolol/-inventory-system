@@ -10,9 +10,8 @@ worktree 测试扫的是工作区（含未提交修复），而提交进 master 
     python scripts/merge_smoke_check.py           # 冒烟当前 HEAD
     python scripts/merge_smoke_check.py <ref>     # 冒烟指定提交/分支
 
-界面测试门禁只对 <ref> 形态生效：冒烟当前 HEAD 时 diff 基点是自身、改动集恒为空，
-门禁无从判断范围，输出会明写「未评估」而不是「跳过」。要拦界面/契约改动，
-请在主目录传分支名。
+界面/契约改动不进合并门禁：界面回归只在 CI 与 `run_test_layers.py e2e` 层现形
+（#274 拍板 2026-11-05：给界面测试加本地入口，但不挂进任何合并门禁）。
 
 判据与被冒烟的 ref 必须取自同一份 checkout（#215）：扫描在导出的 checkout 目录内
 以子进程运行，`tests.guard.rules` 从该 checkout 解析。旧写法是从调用方主目录导入
@@ -41,7 +40,6 @@ SCRIPTS = ROOT / "scripts"
 if str(SCRIPTS) not in sys.path:
     sys.path.insert(0, str(SCRIPTS))
 from ruff_gate import in_ruff_scope, run_ruff
-from e2e_merge_gate import check as e2e_gate_check
 
 #: 子进程输出前缀：判据侧可能打印无关内容，按前缀取最后一行才不会被污染。
 _RESULT_PREFIX = "SMOKE-RESULT:"
@@ -253,31 +251,6 @@ def _layering_gate(dest: Path) -> tuple[bool, str]:
     return bool(data.get("ok")), f"[分层方向判据] {detail}"
 
 
-def _ref_is_head(repo: Path, ref: str) -> bool:
-    resolved = _git("rev-parse", "--verify", f"{ref}^{{commit}}", cwd=repo)
-    head = _git("rev-parse", "--verify", "HEAD", cwd=repo)
-    if resolved.returncode != 0 or head.returncode != 0:
-        return False
-    return _text(resolved.stdout).strip() == _text(head.stdout).strip()
-
-
-def _e2e_gate(dest: Path, repo: Path, ref: str, changed: list[str]) -> tuple[bool, str]:
-    """界面门禁。改动集为空且 ref 就是当前 HEAD 时必须说明「没评估」。
-
-    `git diff merge-base(HEAD, ref)...ref` 在 ref==HEAD 时基点是自身，改动集恒为空，
-    门禁会打印「未触及界面/契约路径，跳过」直接放行。而在分支自己的 checkout 里
-    冒烟恰好就是这个形态（`python scripts/merge_smoke_check.py <分支>`，甚至不传
-    参数冒烟 HEAD）——那时「跳过」会被读成「通过」，界面门禁实际从未参与评估。
-    这里不改成失败（ref=HEAD 是文档里的常规用法），但把话说清。
-    """
-    ok, line = e2e_gate_check(dest, changed)
-    if changed or not _ref_is_head(repo, ref):
-        return ok, line
-    return ok, (f"[界面测试门禁] 未评估：ref({ref}) 就是当前 checkout 的 HEAD，"
-                "改动集恒为空；界面门禁只在主目录传分支名（如 "
-                "`python scripts/merge_smoke_check.py fix/xxx`）时才真正生效。")
-
-
 def smoke(repo: Path, ref: str) -> tuple[bool, str]:
     """对 repo 中 ref 的干净 checkout 做护栏全扫，返回 (是否通过, 报告文本)。
 
@@ -297,7 +270,6 @@ def smoke(repo: Path, ref: str) -> tuple[bool, str]:
         changed = _changed_python_files(repo, ref)
         ruff_failure = _ruff_gate(dest, changed)
         layering_ok, layering_line = _layering_gate(dest)
-        e2e_ok, e2e_line = _e2e_gate(dest, repo, ref, _changed_all_files(repo, ref))
         ruff_scope = (f"Ruff 只扫本次改动的 {len([p for p in changed if in_ruff_scope(p)])} 个 Python 文件"
                       "（存量债务不算到本分支头上，#227）")
 
@@ -308,8 +280,6 @@ def smoke(repo: Path, ref: str) -> tuple[bool, str]:
         return False, f"{criteria_line}\n{ruff_failure}"
     if not layering_ok:
         return False, f"{criteria_line}\n{layering_line}"
-    if not e2e_ok:
-        return False, f"{criteria_line}\n{e2e_line}"
     details = data["violations"]
     if details:
         return False, "\n".join([criteria_line] + details)
@@ -319,8 +289,7 @@ def smoke(repo: Path, ref: str) -> tuple[bool, str]:
         f"HEAD({ref}) 干净 checkout 护栏全扫 0 违规"
         f"（{data['rules_count']} 条规则{note}）\n"
         f"{ruff_scope}\n"
-        f"{layering_line}\n"
-        f"{e2e_line}"
+        f"{layering_line}"
     )
 
 

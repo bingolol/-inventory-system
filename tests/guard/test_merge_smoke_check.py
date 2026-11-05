@@ -82,32 +82,6 @@ def repo(tmp_path: Path):
     _rmtree_readonly(made)
 
 
-def test_冒烟当前HEAD时界面门禁明示未评估(module, repo, monkeypatch):
-    """ref==HEAD 时改动集恒为空，门禁的「跳过」不得被读成「通过」。
-
-    在分支自己的 checkout 里冒烟恰好就是这个形态，界面门禁实际未参与评估（#274
-    合并前的冒烟即如此）。结论仍是放行，但报告必须写明没评估。
-    """
-    _commit_file(repo, "frontend/src/App.vue", "const a = 1\n", "base")
-    monkeypatch.setattr(module, "e2e_gate_check",
-                        lambda dest, changed: (True, "[界面测试门禁] 本次未触及界面/契约路径，跳过"))
-    ok, line = module._e2e_gate(repo, repo, "HEAD", [])
-    assert ok is True
-    assert "未评估" in line
-    assert "跳过" not in line
-
-
-def test_传分支名时界面门禁原样生效(module, repo, monkeypatch):
-    """改动集非空时照常走门禁，不被「未评估」覆盖。"""
-    _commit_file(repo, "frontend/src/App.vue", "const a = 1\n", "base")
-    seen = []
-    monkeypatch.setattr(module, "e2e_gate_check",
-                        lambda dest, changed: (seen.append(list(changed)) or (True, "门禁原样输出")))
-    ok, line = module._e2e_gate(repo, repo, "HEAD", ["frontend/src/App.vue"])
-    assert (ok, line) == (True, "门禁原样输出")
-    assert seen == [["frontend/src/App.vue"]]
-
-
 def test_clean_head_passes(module, repo):
     _commit_file(repo, "tests/integration/test_demo.py", CLEAN_TEST, "base")
     ok, report = module.smoke(repo, "HEAD")
