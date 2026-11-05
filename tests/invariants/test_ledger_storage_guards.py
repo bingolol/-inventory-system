@@ -8,6 +8,9 @@ import pytest
 from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
 
+from migrations.immutable_triggers import (
+    _immutable_delete_triggers, _immutable_update_triggers, _row_constraint_triggers,
+)
 from migrations.immutable_triggers import run as run_immutable_triggers
 
 
@@ -249,3 +252,46 @@ class TestSingleSideAmountNonZero:
         ).fetchone()
         guarded_session.rollback()
         assert row == (5.0,)
+
+
+class TestGuardCompleteness:
+    """防线集合完整性：安装后的触发器名集必须与 migration 声明的集合齐平。
+
+    清库时摘掉任一 trg_* 触发器，同进程后续用例就在没有存储层防线的库上跑绿，
+    防线形同关闭；本用例把「摘防线」变成必红事件。期望集取自声明（三个 builder），
+    不写数量字面量，声明变更时用例自动跟随。
+    """
+
+    def _installed_names(self, db):
+        return {row[0] for row in db.execute(
+            text("SELECT name FROM sqlite_master WHERE type='trigger'")).fetchall()}
+
+    def test_installed_trigger_set_matches_declaration(self, db):
+        run_immutable_triggers(db.bind)
+        declared = {name for name, _ in (
+            _immutable_update_triggers() + _immutable_delete_triggers() + _row_constraint_triggers())}
+        assert declared == self._installed_names(db)
+
+    def test_declaration_is_not_empty(self, db):
+        """三个防线族各自有成员，防止声明表被清空后本类断言退化成空集对空集。"""
+        assert len(_immutable_update_triggers()) > 0
+        assert len(_immutable_delete_triggers()) > 0
+        assert len(_row_constraint_triggers()) > 0
+
+    def test_dropping_one_guard_breaks_the_set(self, db):
+        run_immutable_triggers(db.bind)
+        declared = {name for name, _ in (
+            _immutable_update_triggers() + _immutable_delete_triggers() + _row_constraint_triggers())}
+        db.execute(text("DROP TRIGGER IF EXISTS trg_immutable_stock_moves"))
+        after_drop = self._installed_names(db)
+        assert "trg_immutable_stock_moves" not in after_drop
+        assert declared != after_drop
+
+    def test_reinstall_restores_the_declared_set(self, db):
+        run_immutable_triggers(db.bind)
+        declared = {name for name, _ in (
+            _immutable_update_triggers() + _immutable_delete_triggers() + _row_constraint_triggers())}
+        db.execute(text("DROP TRIGGER IF EXISTS trg_immutable_delete_account_moves"))
+        assert declared != self._installed_names(db)
+        run_immutable_triggers(db.bind)
+        assert declared == self._installed_names(db)
