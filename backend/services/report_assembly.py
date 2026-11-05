@@ -11,6 +11,7 @@ from decimal import Decimal, ROUND_HALF_UP
 from typing import Protocol
 
 from account_codes import INVENTORY_GOODS, TAX_LATE_FEE_EXPENSE
+from domain.ledger_sign import signed_aml_amount, signed_by_side
 from enums import ReportSourceKind
 from knowledge import report_rows
 from knowledge.report_rows import row_data_keys
@@ -95,27 +96,6 @@ class ExpenseLineFact:
     invoices: tuple = ()
 
 
-def account_is_debit(account_type: str | None) -> bool:
-    """按科目类型判断正常余额方向；累计折旧等备抵科目仍在贷方为正。"""
-    if not account_type:
-        return False
-    return account_type.startswith('asset') and account_type != 'asset_contra'
-
-
-def signed_aml_amount(debit: Decimal, credit: Decimal, account_type: str | None) -> Decimal:
-    """凭证行按科目正常方向的带号金额。"""
-    return debit - credit if account_is_debit(account_type) else credit - debit
-
-
-def signed_by_side(debit: Decimal, credit: Decimal, side: str) -> Decimal:
-    """按取数口径定号：net/credit_net/debit/credit。"""
-    if side == 'net':
-        return debit - credit
-    if side == 'credit_net':
-        return credit - debit
-    return debit - credit if side == 'debit' else credit - debit
-
-
 def account_move_source(*, move_id, amount, move_date, move_name) -> dict:
     """凭证来源引用字典；period 只留日期部分。"""
     period = str(move_date)[:10] if move_date else None
@@ -129,7 +109,7 @@ def group_components(lines, side: str, group_by_source: bool = False) -> list[di
     """按科目（或科目+来源）分组凭证行，side=debit/credit 表示余额方向。"""
     groups = {}
     for line in lines:
-        amount = (line.debit - line.credit) if side == 'debit' else (line.credit - line.debit)
+        amount = signed_by_side(line.debit, line.credit, side)
         key = (line.account_code, line.account_name, line.source_type if group_by_source else '')
         label = line.account_name
         if group_by_source and line.source_type:
@@ -789,8 +769,10 @@ def assemble_inventory(source: TraceDataSource, start, end) -> list[dict]:
 def assemble_tax_payable(source: TraceDataSource, start, end) -> list[dict]:
     """应交税费：增值税净额非 0 才列增值税组，附加税与所得税按科目分组。"""
     facts = source.tax_payable_facts()
-    vat_credit = sum((line.credit - line.debit for line in facts.vat_credit_lines), Decimal('0'))
-    vat_debit = sum((line.debit - line.credit for line in facts.vat_debit_lines), Decimal('0'))
+    vat_credit = sum((signed_by_side(line.debit, line.credit, 'credit')
+                      for line in facts.vat_credit_lines), Decimal('0'))
+    vat_debit = sum((signed_by_side(line.debit, line.credit, 'debit')
+                     for line in facts.vat_debit_lines), Decimal('0'))
     components = []
     if vat_credit - vat_debit != 0:
         components.extend(group_components(
@@ -807,7 +789,8 @@ def assemble_retained(source: TraceDataSource, start, end) -> list[dict]:
     if opening is not None:
         components.append(opening_component(opening, '期初留存收益'))
     year_lines = source.retained_year_lines()
-    current_year_profit = sum((line.credit - line.debit for line in year_lines), Decimal('0'))
+    current_year_profit = sum((signed_by_side(line.debit, line.credit, 'credit')
+                               for line in year_lines), Decimal('0'))
     components.extend(group_components(year_lines, 'credit'))
     if current_year_profit == 0:
         fallback = source.pl_fallback_lines()

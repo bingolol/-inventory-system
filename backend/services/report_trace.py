@@ -15,6 +15,7 @@ from crud.finance._snapshot import LedgerSnapshot
 from crud.finance._non_operating import (
     CLASSIFIED_LATE_FEE, UNCLASSIFIED, classify_non_operating_expense,
 )
+from domain.ledger_sign import signed_by_side
 from errors import BusinessError, ErrorCode
 from knowledge.case_judgement import (CaseContext, INVENTORY_ALL_CALIBER_CODES,
                                    attach_case_judgements)
@@ -39,7 +40,7 @@ from services.report_assembly import (
     InvoiceFact, PlFallbackLines, StockFact, TaxPayableFacts,
     assemble_trace_components, collect_unknowns, component_attribution,
     component_change_rows, group_amounts, group_components, merge_amounts,
-    signed_by_side, trace_balance, trace_source_summary,
+    trace_balance, trace_source_summary,
 )
 # 测试与既有调用方从本模块导入 coverage 判定；实现在装配口。
 from services.report_assembly import resolve_coverage_status  # noqa: F401 再导出
