@@ -506,7 +506,7 @@ test('P0 主数据：客户/供应商/银行账户(UI) + 商品(API 降级)', as
     const r = await apiPost(request, '/api/products', {
       name: p.name, sku: `QY-${p.name}`, category: '服务',
       unit: p.unit, purchase_price: p.purchase || 0,
-      sale_price: p.sale || 0, min_stock: 0,
+      sale_price: p.sale || 0, min_stock: 0, initial_stock: 0,
       track_inventory: false,
     });
     productIds[p.name] = r.entity?.id ?? r.id;

@@ -22,7 +22,7 @@ test('网页缴款选择税种属期后自动带出申报快照、应缴未缴�
 
   const created = await page.request.post(`${runtime.backend_url}/api/accounts`, {
     headers: baseHeaders,
-    data: { name: '缴税表单测试公司', code: 'TAX-PAY-BROWSER', type: 'company' },
+    data: { name: '缴税表单测试公司', code: 'TAX-PAY-BROWSER', type: 'company', taxpayer_type: 'small_scale', urban_tax_rate_tier: 'city' },
   })
   expect(created.status()).toBe(200)
   const accountId = (await created.json()).id
@@ -30,7 +30,14 @@ test('网页缴款选择税种属期后自动带出申报快照、应缴未缴�
 
   const opening = await page.request.post(`${runtime.backend_url}/api/opening-balances`, {
     headers: accountHeaders,
-    data: { date: '2026-01-01', cash_balance: '100.00', paid_in_capital: '100.00' },
+    data: {
+      date: '2026-01-01',
+      cash_balance: '100.00', bank_balance: 0, accounts_receivable: 0, inventory_value: 0,
+      fixed_assets_original: 0, accumulated_depreciation: 0,
+      intangible_assets_original: 0, accumulated_amortization: 0,
+      accounts_payable: 0, tax_payable: 0, long_term_borrowings: 0,
+      paid_in_capital: '100.00', retained_earnings: 0, force: false,
+    },
   })
   expect(opening.status()).toBe(200)
 

@@ -62,7 +62,7 @@ test('待办支持暂缓、刷新、可信来源展示与查询失败重试', as
   const token = await page.evaluate(() => localStorage.getItem('auth_access_token'))
   const base = { 'X-Instance-ID': runtime.identity.instance_id, 'X-Operator': 'user', Authorization: `Bearer ${token}` }
   const created = await page.request.post(`${runtime.backend_url}/api/accounts`, { headers: base,
-    data: { name: '虚构待办网页公司', code: 'FICTIONAL-TODO-BROWSER', type: 'company' } })
+    data: { name: '虚构待办网页公司', code: 'FICTIONAL-TODO-BROWSER', type: 'company', taxpayer_type: 'small_scale', urban_tax_rate_tier: 'city' } })
   expect(created.status()).toBe(200)
   const headers = { ...base, 'X-Account-ID': String((await created.json()).id) }
   const uploaded = await page.request.post(`${runtime.backend_url}/api/intakes/upload`, { headers,

@@ -8,7 +8,7 @@ test('税务核对预填账面值，清空字段按未知处理并显示真实�
   const token = await page.evaluate(() => localStorage.getItem('auth_access_token'))
   const created = await page.request.post(`${runtime.backend_url}/api/accounts`, {
     headers: { 'X-Instance-ID': runtime.identity.instance_id, 'X-Operator': 'user', Authorization: `Bearer ${token}` },
-    data: { name: '税务核对专用测试公司', code: 'TAX-CHECK-BROWSER', type: 'company' },
+    data: { name: '税务核对专用测试公司', code: 'TAX-CHECK-BROWSER', type: 'company', taxpayer_type: 'small_scale', urban_tax_rate_tier: 'city' },
   })
   expect(created.status()).toBe(200)
   const accountId = (await created.json()).id
@@ -49,7 +49,14 @@ test('税务核对预填账面值，清空字段按未知处理并显示真实�
   await expect(dialog).toContainText('缺少会计账簿')
   const opening = await page.request.post(`${runtime.backend_url}/api/opening-balances`, {
     headers: { 'X-Instance-ID': runtime.identity.instance_id, 'X-Account-ID': String(accountId), 'X-Operator': 'user', Authorization: `Bearer ${token}` },
-    data: { date: '2026-01-01', bank_balance: '1.00', paid_in_capital: '1.00' },
+    data: {
+      date: '2026-01-01',
+      cash_balance: 0, bank_balance: '1.00', accounts_receivable: 0, inventory_value: 0,
+      fixed_assets_original: 0, accumulated_depreciation: 0,
+      intangible_assets_original: 0, accumulated_amortization: 0,
+      accounts_payable: 0, tax_payable: 0, long_term_borrowings: 0,
+      paid_in_capital: '1.00', retained_earnings: 0, force: false,
+    },
   })
   expect(opening.status()).toBe(200)
   await dialog.getByRole('button', { name: '核对', exact: true }).click()

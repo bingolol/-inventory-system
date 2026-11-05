@@ -25,19 +25,26 @@ test('照填清单、警告工作台和说明草稿可操作且不改账', async
   }
   const created = await page.request.post(`${runtime.backend_url}/api/accounts`, {
     headers: baseHeaders,
-    data: { name: '填报网页专用公司', code: `REPORT-FILL-${runtime.run_id}`, type: 'company' },
+    data: { name: '填报网页专用公司', code: `REPORT-FILL-${runtime.run_id}`, type: 'company', taxpayer_type: 'small_scale', urban_tax_rate_tier: 'city' },
   })
   expect(created.status()).toBe(200)
   const accountId = (await created.json()).id
   const headers = { ...baseHeaders, 'X-Account-ID': String(accountId) }
   const opening = await page.request.post(`${runtime.backend_url}/api/opening-balances`, {
-    headers, data: { date: '2026-01-01', bank_balance: '1.00', paid_in_capital: '1.00' },
+    headers, data: {
+      date: '2026-01-01',
+      cash_balance: 0, bank_balance: '1.00', accounts_receivable: 0, inventory_value: 0,
+      fixed_assets_original: 0, accumulated_depreciation: 0,
+      intangible_assets_original: 0, accumulated_amortization: 0,
+      accounts_payable: 0, tax_payable: 0, long_term_borrowings: 0,
+      paid_in_capital: '1.00', retained_earnings: 0, force: false,
+    },
   })
   expect(opening.status()).toBe(200)
   const expense = await page.request.post(`${runtime.backend_url}/api/expenses`, {
     headers,
     data: {
-      category: '房租', amount: '123.45', expense_date: '2026-09-01',
+      category: '房租', functional_category: '管理费用', amount: '123.45', expense_date: '2026-09-01',
       payment_method: 'company', payment_status: 'unpaid',
     },
   })

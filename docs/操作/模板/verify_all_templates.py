@@ -61,6 +61,7 @@ acct = post("/api/accounts", {
     "name": "AI模板验证公司",
     "type": "company",
     "taxpayer_type": "general",
+    "urban_tax_rate_tier": "city",
     "code": RUN_TAG,
 })
 ACCT_ID = extract_id(acct)

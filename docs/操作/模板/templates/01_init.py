@@ -29,6 +29,7 @@ def create_account(name, taxpayer_type, account_type="company"):
         "name": name,
         "type": account_type,
         "taxpayer_type": taxpayer_type,
+        "urban_tax_rate_tier": "city",
     })
 
 

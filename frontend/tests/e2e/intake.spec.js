@@ -70,7 +70,10 @@ test('上传原件、补全票面并与助手共享事实后预演入账', async
     return body.entity_id || body.id
   }
   const supplierId = await create('suppliers', { name: '虚构隔离供应商' })
-  const productId = await create('products', { name: '虚构隔离转售商品', sku: `UI-${runtime.run_id}` })
+  const productId = await create('products', {
+    name: '虚构隔离转售商品', sku: `UI-${runtime.run_id}`,
+    unit: '个', purchase_price: 0, sale_price: 0, min_stock: 0, track_inventory: true, initial_stock: 0,
+  })
   const intakeRows = await (await page.request.get(`${runtime.backend_url}/api/intakes`, { headers })).json()
   const intakeId = intakeRows.items.find(item => item.invoice_no === invoiceNo).id
   const facts = await page.request.patch(`${runtime.backend_url}/api/intakes/${intakeId}/business/facts`, {

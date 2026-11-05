@@ -127,7 +127,7 @@ def section(title):
 # ══════════════════════════════════════════════════════════
 section("1. 创建一般纳税人公司账本")
 get("/api/bootstrap/init")
-acct = post("/api/accounts", {"name": "一般纳税人模拟公司", "type": "company", "taxpayer_type": "general"})
+acct = post("/api/accounts", {"name": "一般纳税人模拟公司", "type": "company", "taxpayer_type": "general", "urban_tax_rate_tier": "city"})
 AID = extract_id(acct)
 H["X-Account-ID"] = str(AID)
 print(f"账本ID={AID}, taxpayer_type=general")
