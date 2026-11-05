@@ -2662,6 +2662,88 @@ def _detect_g43_js(rel: str, source: str):
                 )
 
 
+# ---------- 借贷定号散写（G-49，符号池）----------
+# 定号算式的唯一去处是 backend/domain/ledger_sign.py（三个函数 + 视图引用的
+# SIGNED_AMOUNT_CASE_SQL）。认三种形状：Python 里两端都是分录行借贷字段的减法、
+# SQL 字符串里的同一减法、SQL 字符串里手写 account_type 定号 CASE（视图之外再抄一份）。
+# 两类形状不判，且都不是豁免表而是判据定义：
+#   - 校验式（原报告 §8.1 硬约束 6：校验留在读侧，合进引擎就变成自证）——
+#     abs(借-贷) 的借贷平衡校验、消息串里展示的减号；
+#   - 短名变量减法（d - c）——那是展示层跨字段减法，属公式池的逐条定性范围。
+# 视图所在文件不写第二份 CASE（它 import 片段），所以只放行符号池本体。
+# 本判据只管「定号算式」，与 DDL 语句无关：视图模块的 `DROP VIEW IF EXISTS` 删的是
+# 本票新建的读侧对象，不在本判据射程，也不该登记成豁免——「摘防线」是 #256 的射程，
+# 那条判据要分档：防线指真相源表的触发器，视图不是防线。
+
+_G49_SIGN_SOURCE = "backend/domain/ledger_sign.py"
+_G49_LEDGER_FIELDS = frozenset({"debit", "credit", "debit_l2", "credit_l2"})
+_G49_SQL_SUBTRACTION = re.compile(
+    r"\b(?:debit|credit)(?:_l2)?\s*-\s*(?:[\w.]*\.)?(?:debit|credit)(?:_l2)?\b",
+    re.IGNORECASE,
+)
+_G49_SQL_SIGN_CASE = re.compile(r"\bcase\b.{0,600}?\bthen\b", re.IGNORECASE | re.DOTALL)
+_G49_SQL_MINUS = re.compile(r"[\w.]+\s*-\s*[\w.]+")
+
+
+def _g49_operand_name(node: ast.AST) -> str | None:
+    """裸名与 line.debit / AccountMoveLine.debit_l2 这类末端名字。"""
+    if isinstance(node, ast.Name):
+        return node.id
+    if isinstance(node, ast.Attribute):
+        return node.attr
+    return None
+
+
+def _g49_display_node_ids(tree: ast.Module) -> set[int]:
+    """abs(...) 的参数子树与 f-string 子树：两处都不产出带号金额，不属定号散写。"""
+    ids: set[int] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call) and _attr_chain(node.func) == "abs":
+            for arg in list(node.args) + [kw.value for kw in node.keywords]:
+                ids.update(id(sub) for sub in ast.walk(arg))
+        elif isinstance(node, ast.JoinedStr):
+            ids.update(id(sub) for sub in ast.walk(node))
+    return ids
+
+
+def _detect_g49(rel: str, tree: ast.Module):
+    """借贷方向定号只能在符号池算一次，Python 与 SQL 两面都不得在别处重算。"""
+    if rel == _G49_SIGN_SOURCE:
+        return
+    skipped = _g49_display_node_ids(tree) | _docstring_node_ids(tree)
+    for node in ast.walk(tree):
+        if id(node) in skipped:
+            continue
+        if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Sub):
+            left = _g49_operand_name(node.left)
+            right = _g49_operand_name(node.right)
+            if left in _G49_LEDGER_FIELDS and right in _G49_LEDGER_FIELDS:
+                yield Violation(
+                    "G-49", rel, node.lineno,
+                    "借贷定号散写；按科目类型取带号金额用 domain.ledger_sign.signed_aml_amount，"
+                    "按取数口径用 signed_by_side——同一规则在 Python 与 SQL 各算一遍，"
+                    "就只修得动一边",
+                    reason="python_sign_subtraction",
+                )
+        elif isinstance(node, ast.Constant) and isinstance(node.value, str):
+            statement = node.value
+            if _G49_SQL_SUBTRACTION.search(statement):
+                yield Violation(
+                    "G-49", rel, node.lineno,
+                    "SQL 里手写借贷减法定号；读视图 v_account_move_lines_signed 的 "
+                    "signed_amount 列（定义在 domain.ledger_sign.SIGNED_AMOUNT_CASE_SQL）",
+                    reason="sql_sign_subtraction",
+                )
+            elif ("account_type" in statement and _G49_SQL_SIGN_CASE.search(statement)
+                    and _G49_SQL_MINUS.search(statement)):
+                yield Violation(
+                    "G-49", rel, node.lineno,
+                    "SQL 里手写按 account_type 定号的 CASE；跨表定号已由视图 "
+                    "v_account_move_lines_signed 承担，改读 signed_amount",
+                    reason="sql_handwritten_sign_case",
+                )
+
+
 PYTHON_DETECTORS = {
     "G-01": _detect_g01,
     "G-02": _detect_g02,
@@ -2692,6 +2774,7 @@ PYTHON_DETECTORS = {
     "G-40": _detect_g40,
     "G-41": _detect_g41,
     "G-42": _detect_g42,
+    "G-49": _detect_g49,
 }
 
 JS_DETECTORS = {
@@ -2770,6 +2853,13 @@ RULE_META_ENTRIES: tuple[RuleMeta, ...] = (
         "取值与中文名只随 /api/enums 的 source_ref_types 下发。"
         "只用单据族词作键的映射不判（那些词同时是交易场景/日志对象列等别词表的用词，"
         "#203/#211 两族不并表）；单值出现不判（#234 追加项，标签表收敛本体见 #212）",
+        "error",
+    ),
+    RuleMeta(
+        "G-49",
+        "借贷定号散写：分录行借贷字段的减号（Python 与 SQL 字符串两个面）只允许出现在"
+        "domain/ledger_sign 符号池，SQL 侧改读视图 v_account_move_lines_signed 的 signed_amount；"
+        "abs(借-贷) 的平衡校验与消息串展示、短名变量减法（公式池范围）不判（T5）",
         "error",
     ),
 )
@@ -2983,6 +3073,12 @@ SCOPES = {
         includes=(("backend", "**/*.py"), ("mcp_server", "**/*.py")),
         excludes=("backend/migrations/", "backend/scripts/", "backend/ARCHIVE/"),
     ),
+    # G-49 借贷定号散写：migrations 要扫——带号视图与按科目取余额的 SQL 就在这一层，
+    # 漂移最容易从那里长出来；只排除 scripts/ARCHIVE 两处非现役码。
+    "python_ledger_sign": FileScope(
+        includes=(("backend", "**/*.py"), ("mcp_server", "**/*.py")),
+        excludes=("backend/scripts/", "backend/ARCHIVE/"),
+    ),
     "js_frontend_tests": FileScope(
         includes=(("frontend/tests", "**/*.js"),),
         excludes=("frontend/tests/e2e/qiaoyou-",),
@@ -3020,6 +3116,7 @@ SCOPED_RULES = {
     "python_statement_readers": ("G-38B",),
     "python_period_formulas": ("G-39",),
     "python_attr_columns": ("G-42",),
+    "python_ledger_sign": ("G-49",),
     "js_e2e": ("G-05", "G-08", "G-20"),
     "js_frontend_tests": ("G-09", "G-21"),
     "js_src": ("G-18", "G-19", "G-29", "G-33", "G-43"),

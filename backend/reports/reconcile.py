@@ -16,6 +16,8 @@ from dataclasses import dataclass, field as dc_field
 from decimal import Decimal
 from typing import Any, Dict, List, Optional, Tuple
 
+from domain.ledger_sign import signed_by_side
+
 from .dsl import Field, Source, Formula, Bucket, Part
 from operation_result import EntityType
 from utils.price import RECONCILE_TOLERANCE
@@ -377,7 +379,7 @@ class ReportReconciliation:
                 sub_value = Decimal("0")
                 for sub_code in transform.subaccount_codes:
                     d, c = self._sql_ledger([sub_code], Bucket.PNL_EXCLUDED, mode="period")
-                    sub_value += d - c
+                    sub_value += signed_by_side(d, c, 'net')
                 return sub_value
             return value
 
@@ -400,15 +402,15 @@ class ReportReconciliation:
         # 总账类公式
         if formula == Formula.CUM_BALANCE:
             d, c = self._sql_ledger(source.codes, source.bucket, mode="cum")
-            return d - c, "", False, ""
+            return signed_by_side(d, c, 'net'), "", False, ""
 
         if formula == Formula.CUM_CREDIT:
             d, c = self._sql_ledger(source.codes, source.bucket, mode="cum")
-            return c - d, "", False, ""
+            return signed_by_side(d, c, 'credit_net'), "", False, ""
 
         if formula == Formula.PERIOD_NET:
             d, c = self._sql_ledger(source.codes, source.bucket, mode="period")
-            return d - c, "", False, ""
+            return signed_by_side(d, c, 'net'), "", False, ""
 
         if formula == Formula.COMPOSITE:
             return self._reconcile_composite(source), "", False, ""
@@ -478,5 +480,5 @@ class ReportReconciliation:
             elif part.side == "credit":
                 value += c * part.sign
             else:
-                value += (d - c) * part.sign
+                value += signed_by_side(d, c, 'net') * part.sign
         return value

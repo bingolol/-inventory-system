@@ -32,6 +32,7 @@ from commands.project_transfer_commands import (
     posted_entry_transfer_ids,
 )
 from database import get_db
+from domain.ledger_sign import signed_by_side
 from services.period_close_reads import list_subaccount_balances
 from enums import PROJECT_STATUS_VALUES
 from errors import BusinessError, ErrorCode, legal_values_text
@@ -330,7 +331,8 @@ def list_project_transfers(
         balances = list_subaccount_balances(
             db, ledger, PRODUCTION_COST, datetime.now())
         production_cost_balance = float(
-            sum((debit - credit for _, debit, credit in balances), Decimal("0")).quantize(Q2))
+            sum((signed_by_side(debit, credit, 'debit')
+                 for _, debit, credit in balances), Decimal("0")).quantize(Q2))
 
     collected, transferred_total, unclosed = _project_amounts(db, account_id, project)
     return {

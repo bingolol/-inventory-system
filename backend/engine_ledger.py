@@ -84,6 +84,7 @@ class LedgerEngine:
         balance_row.credit_total_l4 += line.credit_l2
 
     def get_balance(self, ledger_account_id: int, date: str = None) -> Decimal:
+        """科目余额一律按「借−贷」返回；带 date 时算到该日（含）为止的分录行。"""
         account = self.db.query(LedgerAccount).filter(
             LedgerAccount.id == ledger_account_id
         ).first()
@@ -113,10 +114,11 @@ class LedgerEngine:
 
             debit = result[0]
             credit = result[1]
-            if account.account_type.startswith("asset") or account.account_type.startswith("expense"):
-                return Decimal(str(debit)) - Decimal(str(credit))
-            else:
-                return Decimal(str(credit)) - Decimal(str(debit))
+            # 带 date 与不带 date 共用一个口径：所有科目类型统一「借−贷」。
+            # 不带 date 走 balance_l4，而写入端 update_balance 就按借−贷折叠，
+            # 这里若按类型翻号，同一科目换个入参就会给出相反符号。
+            # 贷方净额（负债/权益/收入的正常方向）由读侧按取数口径取，不在引擎里做。
+            return Decimal(str(debit)) - Decimal(str(credit))
         else:
             if account.is_leaf:
                 balance_row = self.db.query(LedgerAccountBalance).filter(

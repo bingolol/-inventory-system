@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 
-from tests.guard import allowlist, rules
+from tests.guard import allowlist, rules, rules_data_trust
 from tests.guard.allowlist import CLEANUP_ENTRIES, CleanupEntry, REVIEW_ACKNOWLEDGED, acknowledged, apply_allowlist
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -775,6 +775,56 @@ SAMPLES: dict[str, tuple[list[tuple[str, str]], list[tuple[str, str]]]] = {
              "  invoice: '发票', personal: '个人流水' }[type] || type)\n"),
         ],
     ),
+    "G-49": (
+        [
+            # 调用点自己算借-贷：本判据的主形态（改造前 case_judgement/
+            # reports/inventory/routers/projects 就是这个形状）
+            ("backend/routers/demo.py",
+             "def total(rows):\n    return sum((debit - credit for debit, credit in rows), D0)\n"),
+            ("backend/knowledge/demo.py", "def expense_net(debit, credit):\n    return (debit - credit).quantize(Q2)\n"),
+            # 属性形态：line.debit / AccountMoveLine.debit_l2 同样是分录行借贷字段
+            ("backend/reports/demo.py", "def line_amount(line):\n    return line.debit - line.credit\n"),
+            ("backend/services/demo.py",
+             "def signed(row):\n    return AccountMoveLine.debit_l2 - AccountMoveLine.credit_l2\n"),
+            # SQL 字符串里手写减法（legacy 直查与迁移体检的形状）
+            ("backend/crud/demo.py",
+             'SQL = "SELECT SUM(debit_l2 - credit_l2) FROM account_move_lines"\n'),
+            # 视图之外再抄一份按科目类型定号的 CASE（列换了别名，减号形状看不见）
+            ("backend/migrations/demo.py",
+             'SQL = ("CASE WHEN la.account_type LIKE \'asset%\' " '
+             '"THEN ml.d - ml.c ELSE ml.c - ml.d END")\n'),
+        ],
+        [
+            # 调符号池：定号算法不落在调用点
+            ("backend/routers/demo.py",
+             "from domain.ledger_sign import signed_by_side\n\n"
+             "def amount(debit, credit):\n    return signed_by_side(debit, credit, 'debit')\n"),
+            # 读视图的带号列
+            ("backend/migrations/demo.py",
+             'SQL = ("SELECT COALESCE(SUM(signed_amount), 0) FROM v_account_move_lines_signed"\n'
+             '       " WHERE ledger_account_id = :ledger_account_id")\n'),
+            # 校验式不判：abs(借-贷) 与容差比较是借贷平衡校验，留在读侧（§8.1 硬约束 6）
+            ("backend/rules/runtime_checks.py",
+             "def check(debit, credit):\n    return abs(debit - credit) > TOLERANCE\n"),
+            # 消息串里的减号只是展示，不产出带号金额
+            ("backend/rules/demo.py",
+             'def msg(debit, credit):\n    return f"借贷不平，差 {debit - credit}"\n'),
+            # 校验式调符号池（批准形状）：abs 里套 signed_by_side，不产出带号金额
+            ("backend/rules/runtime_checks.py",
+             "from domain.ledger_sign import signed_by_side\n\n"
+             "def check(debit, credit):\n"
+             '    return abs(signed_by_side(debit, credit, "net")) > TOLERANCE\n'),
+            # 短名变量减法不在本判据射程（展示层跨字段减法，公式池逐条定性的范围）
+            ("backend/crud/demo.py", "def net(d, c):\n    return d - c\n"),
+            # CASE 按科目类型分标签，不涉定号：没有减号就不算重算方向
+            ("backend/routers/demo.py",
+             'SQL = ("SELECT CASE WHEN la.account_type = \'asset\' THEN \'资产\' ELSE \'负债\' END"\n'
+             '       " FROM ledger_accounts la")\n'),
+            # 符号池本体：唯一实现的定义处
+            ("backend/domain/ledger_sign.py",
+             "def signed(debit, credit, account_type):\n    return debit - credit\n"),
+        ],
+    ),
     "G-31": (
         [
             # 业务代码散写科目字面量（字典值/字符串前缀判断/常量赋值都是账套编码）
@@ -1193,6 +1243,53 @@ def test_every_landed_rule_has_bad_and_good_samples():
     for rule_id, (bad, good) in SAMPLES.items():
         assert bad, f"{rule_id} 缺坏样例"
         assert good, f"{rule_id} 缺好样例"
+
+
+def _register_rule_ids() -> set[str]:
+    """冻结清单占用的判据号：计数层（G-44~G-46）+ 条目层（G-47~G-48）。"""
+    return set(rules_data_trust.COUNT_RULES) | set(rules_data_trust.ITEM_RULES)
+
+
+def _rule_id_collisions_with_register(registered: set[str]) -> list[str]:
+    return sorted(registered & _register_rule_ids())
+
+
+def test_rule_ids_are_disjoint_from_freeze_register():
+    """护栏家族的编号是一个池：rules.py 目录与冻结清单的计数/条目层不得同号。
+
+    两套注册互不相见（冻结清单故意不进 PYTHON_DETECTORS），同号没有任何现有断言
+    会抓；同号会让报出来的语义与在册条目对不上（#193 一条文案担两种语义的同族）。
+    """
+    assert not _rule_id_collisions_with_register(set(rules.RULE_META)), (
+        f"判据编号与冻结清单占用号冲突："
+        f"{sorted(set(rules.RULE_META) & _register_rule_ids())}"
+    )
+
+
+def test_rule_id_collision_check_bites():
+    """负对照：G-47 已被「金额缺值取 0」占用，拿它当新判据号必须报冲突。"""
+    assert _rule_id_collisions_with_register({"G-47"}) == ["G-47"]
+
+
+def test_g49_balance_check_exemption_is_by_shape_not_by_blindness():
+    """校验式豁免要按形状成立，且去掉形状后必须判红——不靠判据对该文件失明。
+
+    原报告 §8.1 硬约束 6 要求校验式留在读侧；编排会话 2026-11-05 批准它复用符号池
+    （`abs(signed_by_side(...))`），因为该条关心的是位置而不是「不得复用定号函数」。
+    两种校验形状都不判；把 abs 摘掉、同一个减法变成产出带号金额的形状就必须判。
+    """
+    pooled = ('from domain.ledger_sign import signed_by_side\n\n'
+              'def check(debit, credit):\n'
+              '    return abs(signed_by_side(debit, credit, "net")) > TOLERANCE\n')
+    inline = 'def check(debit, credit):\n    return abs(debit - credit) > TOLERANCE\n'
+    naked = 'def check(debit, credit):\n    return debit - credit > TOLERANCE\n'
+    for name, source in (("校验式调符号池", pooled), ("校验式内联 abs", inline)):
+        hit = [v for v in _scan_rule("G-49", "backend/rules/runtime_checks.py", source)
+               if v.rule == "G-49"]
+        assert not hit, f"{name} 被误判：{[v.render() for v in hit]}"
+    hit = [v for v in _scan_rule("G-49", "backend/rules/runtime_checks.py", naked)
+           if v.rule == "G-49"]
+    assert hit, "去掉 abs 的同一表达式没判红：豁免不是按形状成立，而是判据对该形状失明"
 
 
 def test_bad_samples_are_flagged():
