@@ -177,6 +177,11 @@ KNOWN_MISMATCHES: frozenset[tuple[str, str, str]] = frozenset({
     ('frontend/src/views/FundTransactions.vue#loadCustomers#getCustomers', ('GET', '/api/customers'), 'summary'),
 })
 KNOWN_UNRESOLVED_CALLS: frozenset[str] = frozenset({
+    # #266：两处响应经 normalizeTraceReadings 统一抽 values/contributions 后再进组件，
+    # 静态解析穿不进该函数，键读取由它一处看管（读 value/contributions，与后端
+    # trace 模式响应键一致，组件级 vitest 覆盖）。
+    'frontend/src/components/BalanceSheet.vue#loadBalanceSheet#getBalanceSheet -> GET /api/financial-reports/balance-sheet',
+    'frontend/src/components/IncomeStatement.vue#load#getIncomeStatement -> GET /api/financial-reports/income-statement',
     'frontend/src/components/IntakeBusiness.vue#load#getBusiness -> GET /api/intakes/{}/business',
     'frontend/src/components/OrderListView.vue#loadPartnerOptions#getCustomers -> GET /api/customers',
     'frontend/src/components/OrderListView.vue#loadPartnerOptions#getSuppliers -> GET /api/suppliers',

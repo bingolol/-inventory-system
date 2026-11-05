@@ -168,7 +168,13 @@ def test_mcp_fixed_asset_category_is_required_without_default():
 def test_fixed_assets_page_takes_categories_from_the_enum_endpoint():
     source = (REPO_ROOT / "frontend/src/components/FixedAssetsTab.vue").read_text(encoding="utf-8")
     assert "assetCategoryOptions" in source
-    assert not [value for value in ASSET_CATEGORIES if value in source]
+    # 硬编码检测针对「类别清单被静态抄写」的形状：类别值以字符串字面量出现才算。
+    # 裸子串匹配是假阳性——「2241 其他应付款」这类会计科目文案含「其他」会被误伤
+    # （该文案 2026-06 起就在页面里，判据一直红不正常）；真回归（option/数组抄写）
+    # 必带引号，仍被本判据覆盖。
+    hardcoded = [value for value in ASSET_CATEGORIES
+                 if f'"{value}"' in source or f"'{value}'" in source or f"`{value}`" in source]
+    assert not hardcoded, hardcoded
 
 
 def test_order_status_fields_are_validated():
