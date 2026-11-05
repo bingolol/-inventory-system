@@ -12,7 +12,7 @@
   },
   "G-45": {
    "count": 0,
-   "note": "创建型 schema（类名以 Create/Base 结尾的 pydantic 模型）字段的非空默认值：裸赋值与 Field(default=...) 两种形状都计，空值形态（None/空串）不计。键保留在册是为了棘轮能拦住回升——计数为 0 时不许新增默认值。"
+   "note": "创建型 schema（类名以 Create/Base 结尾的 pydantic 模型）字段的非空默认值：裸赋值与 Field(...) 两种写法都计（Field 的关键字默认 default= 与位置默认 Field(<首参>, ...) 同等对待），Ellipsis（必填）/None/空串（保持为空）不计。类名集外的非空默认不进本计数（出参归 #267/#245、PATCH 沿用属 §2.9 豁免），扩类名集另开票。键保留在册是为了棘轮能拦住回升。"
   },
   "G-46": {
    "count": 0,

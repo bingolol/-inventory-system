@@ -40,12 +40,33 @@ SAMPLES: dict[str, tuple[list[tuple[str, str]], list[tuple[str, str]]]] = {
         [("backend/schemas/order.py",
           "class OrderCreate(BaseModel):\n"
           "    payment_method: str = \"company\"\n"
-          "    note: str = Field(default=\"无\")\n")],
+          "    note: str = Field(default=\"无\")\n"),
+         # 位置默认：pydantic 里 Field(<首参>, ...) 的首参就是 default，只认 default= 会整体逃过
+         ("backend/schemas/order.py",
+          "class OrderCreate(BaseModel):\n"
+          "    counter_account: str = Field(ACCOUNTS_PAYABLE, description=\"对方科目\")\n"),
+         # 数字字面量顶替缺值同样是猜值
+         ("backend/schemas/order.py",
+          "class OrderCreate(BaseModel):\n"
+          "    quantity: int = Field(1)\n")],
         [("backend/schemas/order.py",
           "class OrderCreate(BaseModel):\n"
           "    payment_method: str\n"
           "    note: str = Field(default_factory=list)\n"
-          "    memo: str | None = None\n")],
+          "    memo: str | None = None\n"),
+         # 空值形态是「保持为空」，不是猜值：豁免集必须受用例保护（豁免漂一次，"已归零"结论全错）
+         ("backend/schemas/order.py",
+          "class OrderCreate(BaseModel):\n"
+          "    memo: str = Field(default=\"\")\n"
+          "    note: str = Field(None, description=\"备注\")\n"),
+         # Ellipsis 是必填（不是默认值）
+         ("backend/schemas/order.py",
+          "class OrderCreate(BaseModel):\n"
+          "    name: str = Field(..., description=\"名称\")\n"),
+         # 类名集外的非空默认不进本计数（边界显式写在判据说明里）
+         ("backend/schemas/order.py",
+          "class OrderOut(BaseModel):\n"
+          "    total: Decimal = Decimal(\"0\")\n")],
     ),
     "G-46": (
         [("backend/commands/demo.py",
@@ -154,6 +175,40 @@ def test_data_trust_good_samples_are_clean(rule_id):
         problems = [v for v in rdt.scan_freeze_source(rel, source, [rule_id]) if v.rule == rule_id]
         assert not problems, f"{rule_id} 好样例误报：{[v.render() for v in problems]}"
 
+
+def test_g45_position_default_gap_must_be_resolvable(tmp_path, monkeypatch):
+    """位置默认的缺口登记必须查得回源文件里的同名字段；查不回即红（防退化成 allowlist）。"""
+    probe = tmp_path / "backend" / "schemas" / "demo.py"
+    probe.parent.mkdir(parents=True)
+    probe.write_text(
+        "class DemoCreate(BaseModel):\n"
+        "    counter_account: str = Field(ACCOUNTS_PAYABLE)\n",
+        encoding="utf-8")
+    monkeypatch.setattr(rdt, "_G45_POSITION_DEFAULT_GAPS",
+                        {("backend/schemas/demo.py", "counter_account"):
+                         ("属 #251 范围", "docs/架构/单一真相源原则.md §2.9", "2026-12-31")})
+    assert not rdt.g45_unresolvable_gaps(tmp_path)
+
+    probe.write_text(
+        "class DemoCreate(BaseModel):\n"
+        "    counter_account: str = Field(..., description=\"必填\")\n",
+        encoding="utf-8")
+    problems = rdt.g45_unresolvable_gaps(tmp_path)
+    assert problems and "查不到该字段的位置默认" in problems[0], problems
+
+
+def test_g45_position_default_gap_requires_reason_and_expires(tmp_path, monkeypatch):
+    """登记项缺 reason/doc_ref/expires 一律红：豁免必须带理由与自过期。"""
+    probe = tmp_path / "backend" / "schemas" / "demo.py"
+    probe.parent.mkdir(parents=True)
+    probe.write_text(
+        "class DemoCreate(BaseModel):\n"
+        "    counter_account: str = Field(ACCOUNTS_PAYABLE)\n",
+        encoding="utf-8")
+    monkeypatch.setattr(rdt, "_G45_POSITION_DEFAULT_GAPS",
+                        {("backend/schemas/demo.py", "counter_account"): ("", "", "")})
+    problems = rdt.g45_unresolvable_gaps(tmp_path)
+    assert problems and "reason/doc_ref/expires" in problems[0], problems
 
 def test_g48_uses_the_same_detector_as_g40_without_sanctions():
     """G-48 与 G-40 是同一判据：G-40 豁免位上 G-48 必报，两规则其余命中应一致。"""
