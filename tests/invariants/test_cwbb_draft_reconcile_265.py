@@ -623,5 +623,10 @@ class TestIncomeStatementInvalidEvidence:
         assert str(err.data["report_profit"]) in err.message
         assert str(err.data["ledger_independent_profit"]) in err.message
         assert str(err.data["diff"]) in err.message
+        # 标签与数值的映射钉死（模板占位符对调变异实证过会漏）：数值标反会把
+        # 用户引向错误的排查方向
+        assert f"快照利润总额 {err.data['report_profit']}" in err.message
+        assert (f"总账独立直查利润总额 {err.data['ledger_independent_profit']}"
+                in err.message)
         assert "未过账" in err.message
         assert "未过账" in err.ai_instruction
