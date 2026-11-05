@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 
-from tests.guard import allowlist, rules
+from tests.guard import allowlist, rules, rules_data_trust
 from tests.guard.allowlist import CLEANUP_ENTRIES, CleanupEntry, REVIEW_ACKNOWLEDGED, acknowledged, apply_allowlist
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -775,7 +775,7 @@ SAMPLES: dict[str, tuple[list[tuple[str, str]], list[tuple[str, str]]]] = {
              "  invoice: '发票', personal: '个人流水' }[type] || type)\n"),
         ],
     ),
-    "G-47": (
+    "G-49": (
         [
             # 调用点自己算借-贷：本判据的主形态（改造前 case_judgement/
             # reports/inventory/routers/projects 就是这个形状）
@@ -1238,6 +1238,32 @@ def test_every_landed_rule_has_bad_and_good_samples():
     for rule_id, (bad, good) in SAMPLES.items():
         assert bad, f"{rule_id} 缺坏样例"
         assert good, f"{rule_id} 缺好样例"
+
+
+def _register_rule_ids() -> set[str]:
+    """冻结清单占用的判据号：计数层（G-44~G-46）+ 条目层（G-47~G-48）。"""
+    return set(rules_data_trust.COUNT_RULES) | set(rules_data_trust.ITEM_RULES)
+
+
+def _rule_id_collisions_with_register(registered: set[str]) -> list[str]:
+    return sorted(registered & _register_rule_ids())
+
+
+def test_rule_ids_are_disjoint_from_freeze_register():
+    """护栏家族的编号是一个池：rules.py 目录与冻结清单的计数/条目层不得同号。
+
+    两套注册互不相见（冻结清单故意不进 PYTHON_DETECTORS），同号没有任何现有断言
+    会抓；同号会让报出来的语义与在册条目对不上（#193 一条文案担两种语义的同族）。
+    """
+    assert not _rule_id_collisions_with_register(set(rules.RULE_META)), (
+        f"判据编号与冻结清单占用号冲突："
+        f"{sorted(set(rules.RULE_META) & _register_rule_ids())}"
+    )
+
+
+def test_rule_id_collision_check_bites():
+    """负对照：G-47 已被「金额缺值取 0」占用，拿它当新判据号必须报冲突。"""
+    assert _rule_id_collisions_with_register({"G-47"}) == ["G-47"]
 
 
 def test_bad_samples_are_flagged():
