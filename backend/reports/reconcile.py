@@ -1,14 +1,23 @@
-"""ReportReconciliation — 声明式双路径对账
+"""ReportReconciliation — 声明式对账
 
-从 Field DSL Source 声明派生一条独立 SQL 路径，
+第一条 side（engine vs SQL）：从 Field DSL Source 声明派生一条独立 SQL 路径，
 与 ReportEngine 的正常 resolve 路径对比，发现 bug。
+
+第二条 side 不在此文件（source_mode=both 的 DualSource verification 在引擎内）。
+
+第三条 side（底稿 vs DSL，#265）：报送底稿（cwbb_xqykjzz 的 legacy 拼装路径）
+与 DSL 字段逐行比对——底稿的利润表/现金流量表行走 legacy 直算、资产负债表
+行走 DSL，同一张官方底稿两份数字必须零比对；差异只报不改真值，比对是只读的
+第二意见。
 
 设计原则：
 - 独立 SQL 路径不复用 snapshot.trace_* 方法（避免继承同一 bug）
 - 直接用 SQLAlchemy ORM 查 AccountMoveLine/Invoice/StockMove 等表
 - 应用相同的 bucket 过滤（PNL_EXCLUDED/BUSINESS_ONLY/INTERNAL_ONLY）
 - 应用相同的 cutoff（period_start/period_end 或 bs_cutoff）
-- ESCAPE_HATCH / OPENING / CLASSIFIED_SUM 跳过（无法独立验证）
+- OPENING / CLASSIFIED_SUM 跳过（无法独立验证）；ESCAPE_HATCH 中三条已登记
+  资产字段（ending_cash/ending_bank/inventory）走等价 SQL 第二路径（#265 验收），
+  其余 ESCAPE_HATCH 跳过
 
 输出：ReconciliationResult，包含每个字段的 engine_value / sql_value / diff / matched，
 以及汇总层的验证状态 status（ReconciliationStatus 四态）——「零验证」与「全通过」
@@ -416,9 +425,14 @@ class ReportReconciliation:
 
         返回 (sql_value, note, skipped, skip_reason)
         """
-        sql_val, note, skipped, skip_reason = self._reconcile_source(f.source, source_mode)
-        if skipped or sql_val is None:
-            return sql_val, note, skipped, skip_reason
+        if f.source.formula == Formula.ESCAPE_HATCH:
+            sql_val, note, skipped, skip_reason = self._reconcile_escape_hatch(f)
+            if skipped:
+                return sql_val, note, skipped, skip_reason
+        else:
+            sql_val, note, skipped, skip_reason = self._reconcile_source(f.source, source_mode)
+            if skipped or sql_val is None:
+                return sql_val, note, skipped, skip_reason
 
         # 应用 transform（与 ReportEngine._apply_transform 一致）
         if f.transform:
@@ -428,6 +442,57 @@ class ReportReconciliation:
                 note = (note + " + transform:" + f.transform.formula.name).strip()
 
         return sql_val, note, False, ""
+
+    # ── ESCAPE_HATCH 三条已登记资产的等价 SQL 第二路径（#265 验收项）──
+
+    def _ledger_branch_active(self) -> bool:
+        """resolver 总账主分支是否生效：有账本且有已加载的凭证行。
+
+        这是分支状态判断（该走哪条独立路径），不是取值复算：总账主分支下
+        resolver 输出 = trace_bal（内存折叠），SQL 直查聚合同一批行即第二路径。
+        回退分支（无账本/无行时按期初与收付款推导）与总账 SQL 不同源，落 skip
+        显式登记，不猜、不顶替（空不是 0）。
+        """
+        snap = self.snapshot
+        return snap._ledger is not None and any(snap._trace_rows_by_code.values())
+
+    def _reconcile_escape_hatch(self, f: Field) -> Tuple[Optional[Decimal], str, bool, str]:
+        """ESCAPE_HATCH 字段的独立第二路径。
+
+        只登记三条资产字段（#265 验收）：
+        - ending_cash → 1001 累计借-贷直查
+        - ending_bank → 1002 累计借-贷直查
+        - inventory   → 存货组成科目累计借-贷直查；无总账行时库存流水聚合直查
+        其余 ESCAPE_HATCH（如 gross_profit_total 与 DSL 侧共用同一 resolver，
+        比对是自证）与三个字段的回退分支显式 skip。
+        """
+        from account_codes import BANK_DEPOSITS, CASH_ON_HAND, INVENTORY_COMPONENT_CODES
+
+        if f.key == "ending_cash":
+            if not self._ledger_branch_active():
+                return None, "ESCAPE_HATCH 回退分支（期初+收付款推导），总账 SQL 路径不适用", True, "escape_hatch_fallback"
+            d, c = _sql_ledger_query(self.db, self._ledger, [CASH_ON_HAND], Bucket.PNL_EXCLUDED,
+                                     bs_cutoff=self._bs_cutoff, source_mode="all")
+            return d - c, "escape_hatch独立路径: 1001累计借-贷直查", False, ""
+
+        if f.key == "ending_bank":
+            if not self._ledger_branch_active():
+                return None, "ESCAPE_HATCH 回退分支（期初+流水推导），总账 SQL 路径不适用", True, "escape_hatch_fallback"
+            d, c = _sql_ledger_query(self.db, self._ledger, [BANK_DEPOSITS], Bucket.PNL_EXCLUDED,
+                                     bs_cutoff=self._bs_cutoff, source_mode="all")
+            return d - c, "escape_hatch独立路径: 1002累计借-贷直查", False, ""
+
+        if f.key == "inventory":
+            snap = self.snapshot
+            on_component_codes = any(snap._trace_rows_by_code.get(code) for code in INVENTORY_COMPONENT_CODES)
+            if snap._ledger is not None and on_component_codes:
+                d, c = _sql_ledger_query(self.db, self._ledger, list(INVENTORY_COMPONENT_CODES), Bucket.PNL_EXCLUDED,
+                                         bs_cutoff=self._bs_cutoff, source_mode="all")
+                return d - c, "escape_hatch独立路径: 存货组成科目累计借-贷直查", False, ""
+            value = _sql_stock_moves_value(self.db, self._account_id, self._bs_cutoff)
+            return value, "escape_hatch独立路径: 库存流水聚合直查", False, ""
+
+        return None, "ESCAPE_HATCH 自定义 resolver，无法独立验证", True, "escape_hatch"
 
     def _apply_transform_sql(self, transform: Source, value: Decimal) -> Optional[Decimal]:
         """独立 SQL 路径应用 transform（与 ReportEngine._apply_transform 一致）"""
@@ -566,3 +631,203 @@ class ReportReconciliation:
             else:
                 value += signed_by_side(d, c, 'net') * part.sign
         return value
+
+
+# ═══════════════════════════════════════════════════════════════
+# 第三条 side：报送底稿（legacy 拼装）vs DSL 字段逐行比对（#265）
+# ═══════════════════════════════════════════════════════════════
+
+# 官方报送口径的可见列：年报不报本期列，月季报不报上年列，
+# 与 cwbb_xqykjzz.py 的列展示跳过逻辑同口径；隐藏列不比（不在报送面里）。
+_CWBB_VISIBLE_COLUMNS = {
+    "monthly": ("period", "cumulative"),
+    "quarterly": ("period", "cumulative"),
+    "annual": ("cumulative", "prior"),
+}
+
+# 比对列 → 底稿行金额键
+_CWBB_COLUMN_AMOUNT_KEY = {
+    "end": "end_amount", "start": "start_amount",
+    "period": "period_amount", "cumulative": "cumulative_amount",
+    "prior": "prior_amount",
+}
+
+
+def _draft_line_key(line) -> str:
+    """行在对账载荷里的键：单一 DSL 字段用字段键，多字段求和用 + 连接，
+    无 DSL 对应的行用行次键，保证消费方能按行认领。"""
+    keys = getattr(line, "dsl_keys", ())
+    if keys:
+        return "+".join(keys)
+    return f"line_{line.line_no:02d}"
+
+
+def reconcile_draft_lines(*, report_type: str, column: str, lines,
+                          draft_rows: List[dict],
+                          dsl_values: Dict[str, Any]) -> ReconciliationResult:
+    """一列底稿行 vs DSL 字段逐行比对（#265 第三条 side）。
+
+    engine_value = DSL 字段值（主路径），sql_value = 底稿行金额（第二意见）。
+    容差沿用 RECONCILE_TOLERANCE（两分）：两路径各有展示层舍入，容差内视为一致；
+    超容差记 mismatched，summary.status 落 mismatch_found——底稿属对外报送，
+    差异只能显式暴露，不静默放过。
+    展示口径（display_abs/display_negate）在比对前按映射表声明归一；口径分歧
+    （exclude_opening 期初排除）不归一，原样报差异——口径分歧本身就是要暴露的。
+    底稿数值与 DSL 真值一律不改：本函数只读，不派生、不调平任何一侧。
+    """
+    fields: List[FieldReconciliation] = []
+    rows_by_line = {row.get("line_no"): row for row in draft_rows}
+    amount_key = _CWBB_COLUMN_AMOUNT_KEY[column]
+    for line in lines:
+        key = _draft_line_key(line)
+        row = rows_by_line.get(line.line_no)
+        if row is None:
+            fields.append(FieldReconciliation(
+                key=key, label=line.name, engine_value=Decimal("0"), sql_value=None,
+                diff=Decimal("0"), matched=True, skipped=True,
+                skip_reason="draft_row_missing", note="底稿行缺行，无法比对"))
+            continue
+
+        dsl_keys = line.dsl_keys
+        if not dsl_keys:
+            legacy_keys = getattr(line, "legacy_keys", None)
+            if legacy_keys is not None:
+                note = ("官方表样固有无取数行" if not legacy_keys
+                        else "DSL 报表定义无对应字段，第二意见覆盖不了该行")
+            else:
+                note = "官方表样固有无取数行"
+            fields.append(FieldReconciliation(
+                key=key, label=line.name, engine_value=Decimal("0"), sql_value=None,
+                diff=Decimal("0"), matched=True, skipped=True,
+                skip_reason="no_dsl_field", note=note))
+            continue
+
+        missing_dsl = getattr(line, "missing_dsl", ())
+        if missing_dsl:
+            fields.append(FieldReconciliation(
+                key=key, label=line.name, engine_value=Decimal("0"), sql_value=None,
+                diff=Decimal("0"), matched=True, skipped=True,
+                skip_reason="partial_dsl_coverage",
+                note="底稿行含 DSL 定义没有的字段: " + "、".join(missing_dsl)))
+            continue
+
+        dsl_absent = [k for k in dsl_keys if k not in dsl_values]
+        if dsl_absent:
+            fields.append(FieldReconciliation(
+                key=key, label=line.name, engine_value=Decimal("0"), sql_value=None,
+                diff=Decimal("0"), matched=True, skipped=True,
+                skip_reason="dsl_field_missing",
+                note="DSL 执行结果缺字段: " + "、".join(dsl_absent)))
+            continue
+        dsl_val = sum((Decimal(str(dsl_values[k])) for k in dsl_keys), Decimal("0"))
+
+        draft_raw = row.get(amount_key)
+        if draft_raw is None:
+            fields.append(FieldReconciliation(
+                key=key, label=line.name, engine_value=dsl_val, sql_value=None,
+                diff=Decimal("0"), matched=True, skipped=True,
+                skip_reason="draft_row_pending", note="底稿行待确认（无数值），不与真值硬比"))
+            continue
+
+        note = ""
+        if getattr(line, "display_abs", False):
+            dsl_val = abs(dsl_val)
+            note = "display:abs（官方表样正数列示）"
+        if getattr(line, "display_negate", False):
+            dsl_val = -dsl_val
+            note = "display:negate（官方表样支出项正数列示）"
+        if getattr(line, "exclude_opening", False):
+            note = "底稿存货其中行排除未分类历史期初、DSL 含期初：口径分歧原样暴露，不归一"
+
+        draft_val = Decimal(str(draft_raw))
+        diff = dsl_val - draft_val
+        matched = abs(diff) < RECONCILE_TOLERANCE
+        fields.append(FieldReconciliation(
+            key=key, label=line.name, engine_value=dsl_val, sql_value=draft_val,
+            diff=diff, matched=matched, note=note))
+
+    return ReconciliationResult(report_type=f"{report_type}@{column}", fields=fields)
+
+
+def reconcile_cwbb_draft(db, account_id: int, report: dict, report_type: str) -> dict:
+    """报送底稿 vs DSL 逐行比对编排（#265 第三条 side）。
+
+    只读第二意见：底稿数值、DSL 真值、导出文件一律不改；差异进载荷由消费方
+    处置（阻断或转待确认），比对侧不调平任何一侧、不做恒等凑平。
+    三个报表各自按官方可见列与 DSL 同窗执行引擎；每列一个 ReconciliationResult，
+    复用 #273 的 summary.status + 顶层计数控件，不造新形状。
+    现金流 16 行明细的底稿链（确认分类优先→6603 特判→显式缺口后回退推断）与
+    DSL 链（快照分类聚合）是两条不同实现路径：聚合与回退的差异由本比对暴露；
+    分类决策函数两侧共享，错分不由比对自证（独立重算=抄第二份）。
+    """
+    from datetime import datetime, timedelta
+
+    from crud.finance._snapshot import LedgerSnapshot
+    from reports.cwbb_lines import (
+        CWBB_BALANCE_SHEET_LINES,
+        CWBB_CASH_FLOW_LINES,
+        CWBB_INCOME_STATEMENT_LINES,
+    )
+    from reports.definitions.balance_sheet import BALANCE_SHEET
+    from reports.definitions.cash_flow import CASH_FLOW
+    from reports.definitions.income_statement import INCOME_STATEMENT
+    from reports.engine import ReportEngine
+    from utils import end_of_day
+
+    periods = report["periods"]
+    period_start = datetime.strptime(periods["period_start"], "%Y-%m-%d")
+    period_end = datetime.strptime(periods["period_end"], "%Y-%m-%d")
+    year_start = datetime.strptime(periods["year_start"], "%Y-%m-%d")
+    prior_start = datetime.strptime(periods["prior_year_start"], "%Y-%m-%d")
+    prior_end = datetime.strptime(periods["prior_year_end"], "%Y-%m-%d")
+    columns = _CWBB_VISIBLE_COLUMNS[report_type]
+
+    # ── 资产负债表：期末/年初两列，窗口与底稿拼装同参数 ──
+    bs_payload = {}
+    bs_snapshots = {
+        "end": LedgerSnapshot(db, account_id, bs_cutoff=end_of_day(period_end)),
+        "start": LedgerSnapshot(db, account_id, bs_cutoff=year_start, opening_at=year_start),
+    }
+    for column, snapshot in bs_snapshots.items():
+        values = ReportEngine().execute(BALANCE_SHEET, snapshot)
+        bs_payload[column] = reconcile_draft_lines(
+            report_type="cwbb_xqykjzz.balance_sheet", column=column,
+            lines=CWBB_BALANCE_SHEET_LINES, draft_rows=report["balance_sheet"],
+            dsl_values=values).to_dict()
+
+    # ── 利润表/现金流量表：按官方可见列执行，窗口与底稿 legacy 直算同参数 ──
+    is_windows = {
+        "period": (period_start, period_end),
+        "cumulative": (year_start, period_end),
+        "prior": (prior_start, prior_end),
+    }
+    is_payload = {}
+    for column in columns:
+        start, end = is_windows[column]
+        sn = LedgerSnapshot(db, account_id, bs_cutoff=end_of_day(end),
+                            period_start=start, period_end=end_of_day(end))
+        values = ReportEngine().execute(INCOME_STATEMENT, sn)
+        is_payload[column] = reconcile_draft_lines(
+            report_type="cwbb_xqykjzz.income_statement", column=column,
+            lines=CWBB_INCOME_STATEMENT_LINES, draft_rows=report["income_statement"],
+            dsl_values=values).to_dict()
+
+    # 现金流窗口与 generate_cash_flow_statement 逐值一致：终点含当天末日，
+    # bs_cutoff 取期间起点（期初现金读 OpeningBalance 记录的选取窗口）
+    cf_payload = {}
+    for column in columns:
+        start, end = is_windows[column]
+        sn = LedgerSnapshot(db, account_id, bs_cutoff=start,
+                            period_start=start,
+                            period_end=end + timedelta(days=1) - timedelta(seconds=1))
+        values = ReportEngine().execute(CASH_FLOW, sn)
+        cf_payload[column] = reconcile_draft_lines(
+            report_type="cwbb_xqykjzz.cash_flow_statement", column=column,
+            lines=CWBB_CASH_FLOW_LINES, draft_rows=report["cash_flow_statement"],
+            dsl_values=values).to_dict()
+
+    return {
+        "balance_sheet": bs_payload,
+        "income_statement": is_payload,
+        "cash_flow_statement": cf_payload,
+    }

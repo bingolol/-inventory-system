@@ -12,13 +12,20 @@ from sqlalchemy.orm import Session
 from utils import _d, Q2, end_of_day
 from utils.period import quarter_end_date, quarter_of_date, quarter_start_date
 from reports.engine import ReportEngine
-from reports.definitions.balance_sheet import BALANCE_SHEET, TAX_PAYABLE_FIELD
+from reports.definitions.balance_sheet import BALANCE_SHEET
+from reports.cwbb_lines import (
+    BS_SOURCE_DEFAULT,
+    CWBB_BALANCE_SHEET_LINES,
+    CWBB_CASH_FLOW_LINES,
+    CWBB_INCOME_STATEMENT_LINES,
+    IS_SOURCE_DEFAULT,
+)
 from ._snapshot import LedgerSnapshot
 from .income_statement import generate_income_statement
 from .cash_flow import generate_cash_flow_statement
 from schemas.financial_report import parse_report_selection
 from services.report_identity import report_fingerprint
-from account_codes import ADMINISTRATIVE_EXPENSES, APPENDIX_UNSEEDED_CODES, INVENTORY_GOODS, PRODUCTION_COST, RAW_MATERIALS, SELLING_EXPENSES
+from account_codes import ADMINISTRATIVE_EXPENSES, SELLING_EXPENSES
 from operation_result import EntityType
 
 
@@ -106,10 +113,17 @@ def generate_cwbb_xqykjzz(
     issues = []
 
     # 旧期初只有存货总额，1405是历史入账默认，不能据此声称用户已确认都是商品。
+    # 存货其中行（10-13）排除未分类历史期初：取数键对应的科目编码从 BALANCE_SHEET
+    # 定义读出，键↔科目对应不在这里重抄第二份（唯一真相源 reports/cwbb_lines.py）。
+    opening_excluded_codes = {}
+    for bs_line in CWBB_BALANCE_SHEET_LINES:
+        if bs_line.exclude_opening:
+            field = next(f for f in BALANCE_SHEET if f.key == bs_line.dsl_keys[0])
+            opening_excluded_codes[bs_line.dsl_keys[0]] = field.source.codes[0]
     inventory_gaps = {}
     for label, snapshot, values in [('期末', sn_end, bs_end), ('年初', sn_start, bs_start)]:
         classified = Decimal('0')
-        for key, code in [('raw_materials', RAW_MATERIALS), ('inventory_goods', INVENTORY_GOODS), ('work_in_progress', PRODUCTION_COST), ('turnover_materials', APPENDIX_UNSEEDED_CODES['周转材料'])]:
+        for key, code in opening_excluded_codes.items():
             d, c = snapshot.per_dc(code, datetime.min, snapshot.cutoff, exclude=frozenset({EntityType.OPENING_BALANCE.value}))
             values[key] = d - c
             classified += d - c
@@ -131,203 +145,79 @@ def generate_cwbb_xqykjzz(
     cf_cumulative = generate_cash_flow_statement(db, account_id, year_start, end_date)
     cf_prior = generate_cash_flow_statement(db, account_id, prior_start, prior_end)
 
-    def bs_item(line_no: int, name: str, end_key: str, start_key: str):
-        def amount(data, key):
-            value = sum((_d(data.get(k, 0)) for k in key), Decimal('0')) if isinstance(key, (list, tuple)) else _d(data.get(key, 0))
-            return abs(value) if line_no == 19 else value
-        def sources(trace, key):
-            keys = key if isinstance(key, (tuple, list)) else [key]
-            entries = [entry for field in keys for entry in trace.get(field, {}).get('contributions', [])
-                       if line_no not in (10, 11, 12, 13) or entry.get('source_model') != EntityType.OPENING_BALANCE.value]
-            return [entry for index, entry in enumerate(entries) if entry not in entries[:index]]
-        return {
-            "line_no": line_no,
-            "name": name,
-            "end_amount": _fmt(amount(bs_end, end_key)),
-            "start_amount": _fmt(amount(bs_start, start_key)),
-            'end_sources': sources(bs_end_trace, end_key),
-            'start_sources': sources(bs_start_trace, start_key),
-        }
+    def _bs_amount(data, line):
+        """底稿资产负债表行取数：多键求和；display_abs 是官方表样展示口径（第19行）。"""
+        value = sum((_d(data.get(k, 0)) for k in line.dsl_keys), Decimal('0'))
+        return abs(value) if line.display_abs else value
 
-    def is_item(line_no: int, name: str, period_key, cumulative_key, prior_key):
-        """period_key/cumulative_key/prior_key 可为单 key 或 key 列表（多列求和）"""
-        def _get(data, key):
-            if isinstance(key, (list, tuple)):
-                return sum(_d(data.get(k, 0)) for k in key)
-            if key in data.get('expense_details', {}).get('amounts', {}):
-                return data['expense_details']['amounts'][key]
-            return _d(data.get(key, 0))
-        return {
-            "line_no": line_no,
-            "name": name,
-            "period_amount": _fmt(_get(is_period, period_key)),
-            "cumulative_amount": _fmt(_get(is_cumulative, cumulative_key)),
-            "prior_amount": _fmt(_get(is_prior, prior_key)),
-        }
+    def _bs_sources(trace, line):
+        entries = [entry for key in line.dsl_keys for entry in trace.get(key, {}).get('contributions', [])
+                   if not line.exclude_opening or entry.get('source_model') != EntityType.OPENING_BALANCE.value]
+        return [entry for index, entry in enumerate(entries) if entry not in entries[:index]]
 
-    def cf_item(line_no: int, name: str, period_key, cumulative_key, prior_key):
-        """period_key/cumulative_key/prior_key 可为单 key 或 key 列表；
-        tuple 表示嵌套访问如 ("operating_activities", "net")；
-        key 以 'CF' 开头时从 cf_details 取数（正常流出项目变号，退款保留相反方向），
-        否则从现金流表顶层取数（带符号）。"""
-        def _get(data, key):
-            if isinstance(key, list):
-                # 列表表示多个独立 key 求和
-                return sum(_get(data, k) for k in key)
-            if isinstance(key, tuple):
-                # 元组表示嵌套字典访问
-                first, rest = key[0], key[1:]
-                return _get(data.get(first, {}), rest[0] if len(rest) == 1 else rest)
-            if isinstance(key, str) and key.startswith("CF"):
-                amount = _d(data.get("cf_details", {}).get(key, 0))
-                return -amount if key in {'CF03', 'CF04', 'CF05', 'CF06', 'CF11', 'CF12', 'CF16', 'CF17', 'CF18'} else amount
-            return _d(data.get(key, 0))
-        return {
-            "line_no": line_no,
-            "name": name,
-            "period_amount": _fmt(_get(cf_period, period_key)),
-            "cumulative_amount": _fmt(_get(cf_cumulative, cumulative_key)),
-            "prior_amount": _fmt(_get(cf_prior, prior_key)),
-        }
+    # 资产负债表（会小企01表）——行次↔DSL 字段对应来自映射表，不在拼装循环里散写
+    balance_sheet = [{
+        "line_no": line.line_no,
+        "name": line.name,
+        "end_amount": _fmt(_bs_amount(bs_end, line)),
+        "start_amount": _fmt(_bs_amount(bs_start, line)),
+        'end_sources': _bs_sources(bs_end_trace, line),
+        'start_sources': _bs_sources(bs_start_trace, line),
+    } for line in CWBB_BALANCE_SHEET_LINES]
 
-    # 资产负债表（会小企01表）
-    balance_sheet = [
-        bs_item(1, "货币资金", "monetary_funds", "monetary_funds"),
-        bs_item(2, "短期投资", None, None),
-        bs_item(3, "应收票据", None, None),
-        bs_item(4, "应收账款", "accounts_receivable", "accounts_receivable"),
-        bs_item(5, "预付账款", "prepayments", "prepayments"),
-        bs_item(6, "应收股利", None, None),
-        bs_item(7, "应收利息", None, None),
-        bs_item(8, "其他应收款", "other_receivable", "other_receivable"),
-        bs_item(9, "存货", "inventory", "inventory"),
-        bs_item(10, "其中：原材料", "raw_materials", "raw_materials"),
-        bs_item(11, "在产品", "work_in_progress", "work_in_progress"),
-        bs_item(12, "库存商品", "inventory_goods", "inventory_goods"),
-        bs_item(13, "周转材料", "turnover_materials", "turnover_materials"),
-        bs_item(14, "其他流动资产", ["prepaid_tax", "_income_tax_overpaid", "deferred_assets"], ["prepaid_tax", "_income_tax_overpaid", "deferred_assets"]),
-        bs_item(15, "流动资产合计", "total_current_assets", "total_current_assets"),
-        bs_item(16, "长期债券投资", None, None),
-        bs_item(17, "长期股权投资", None, None),
-        bs_item(18, "固定资产原价", "fixed_assets_original", "fixed_assets_original"),
-        bs_item(19, "减：累计折旧", "accumulated_depreciation", "accumulated_depreciation"),
-        bs_item(20, "固定资产账面价值", "fixed_assets_net", "fixed_assets_net"),
-        bs_item(21, "在建工程", None, None),
-        bs_item(22, "工程物资", None, None),
-        bs_item(23, "固定资产清理", None, None),
-        bs_item(24, "生产性生物资产", None, None),
-        bs_item(25, "无形资产", "intangible_assets_net", "intangible_assets_net"),
-        bs_item(26, "开发支出", None, None),
-        bs_item(27, "长期待摊费用", None, None),
-        bs_item(28, "其他非流动资产", None, None),
-        bs_item(29, "非流动资产合计", "total_non_current_assets", "total_non_current_assets"),
-        bs_item(30, "资产合计", "total_assets", "total_assets"),
-        bs_item(31, "短期借款", "short_term_borrowings", "short_term_borrowings"),
-        bs_item(32, "应付票据", None, None),
-        bs_item(33, "应付账款", "accounts_payable", "accounts_payable"),
-        bs_item(34, "预收账款", "advance_receipts", "advance_receipts"),
-        bs_item(35, "应付职工薪酬", "salaries_payable", "salaries_payable"),
-        bs_item(36, "应交税费", TAX_PAYABLE_FIELD, TAX_PAYABLE_FIELD),
-        bs_item(37, "应付利息", None, None),
-        bs_item(38, "应付利润", None, None),
-        bs_item(39, "其他应付款", "other_payable", "other_payable"),
-        bs_item(40, "其他流动负债", None, None),
-        bs_item(41, "流动负债合计", "total_current_liabilities", "total_current_liabilities"),
-        bs_item(42, "长期借款", "long_term_borrowings", "long_term_borrowings"),
-        bs_item(43, "长期应付款", None, None),
-        bs_item(44, "递延收益", None, None),
-        bs_item(45, "其他非流动负债", None, None),
-        bs_item(46, "非流动负债合计", "total_non_current_liabilities", "total_non_current_liabilities"),
-        bs_item(47, "负债合计", "total_liabilities", "total_liabilities"),
-        bs_item(48, "实收资本（或股本）", "paid_in_capital", "paid_in_capital"),
-        bs_item(49, "资本公积", "capital_reserve", "capital_reserve"),
-        bs_item(50, "盈余公积", "surplus_reserve", "surplus_reserve"),
-        bs_item(51, "未分配利润", ["retained_earnings", "period_profit"], ["retained_earnings", "period_profit"]),
-        bs_item(52, "所有者权益（或股东权益）合计", "total_equity", "total_equity"),
-        bs_item(53, "负债和所有者权益（或股东权益）总计", "total_liabilities_and_equity", "total_liabilities_and_equity"),
-    ]
+    def _is_amount(data, keys):
+        """legacy_keys 可为单 key 或 key 列表（多列求和）；单 key 命中费用明细时取明细额"""
+        if not keys:
+            return Decimal('0')
+        if len(keys) > 1:
+            return sum(_d(data.get(k, 0)) for k in keys)
+        key = keys[0]
+        if key in data.get('expense_details', {}).get('amounts', {}):
+            return data['expense_details']['amounts'][key]
+        return _d(data.get(key, 0))
 
-    # 利润表（会小企02表）
-    income_statement = [
-        is_item(1, "一、营业收入", "revenue", "revenue", "revenue"),
-        is_item(2, "减：营业成本", "cost_of_goods_sold", "cost_of_goods_sold", "cost_of_goods_sold"),
-        is_item(3, "税金及附加", "tax_surcharges", "tax_surcharges", "tax_surcharges"),
-        is_item(4, "其中：消费税", "consumption_tax", "consumption_tax", "consumption_tax"),
-        is_item(5, "营业税", None, None, None),
-        is_item(6, "城市维护建设税", "urban_construction_tax_l1", "urban_construction_tax_l1", "urban_construction_tax_l1"),
-        is_item(7, "资源税", "resource_tax", "resource_tax", "resource_tax"),
-        is_item(8, "土地增值税", "land_appreciation_tax", "land_appreciation_tax", "land_appreciation_tax"),
-        is_item(9, "城镇土地使用税、房产税、车船税、印花税", ["property_tax", "land_use_tax", "vehicle_vessel_tax", "stamp_tax"], ["property_tax", "land_use_tax", "vehicle_vessel_tax", "stamp_tax"], ["property_tax", "land_use_tax", "vehicle_vessel_tax", "stamp_tax"]),
-        is_item(10, "教育费附加、矿产资源补偿费、排污费", ["education_surcharge_l1", "local_education_surcharge_l1", "environmental_tax"], ["education_surcharge_l1", "local_education_surcharge_l1", "environmental_tax"], ["education_surcharge_l1", "local_education_surcharge_l1", "environmental_tax"]),
-        is_item(11, "销售费用", "selling_expenses", "selling_expenses", "selling_expenses"),
-        is_item(12, "其中：商品维修费", "goods_repair", "goods_repair", "goods_repair"),
-        is_item(13, "广告费和业务宣传费", "advertising", "advertising", "advertising"),
-        is_item(14, "管理费用", "administrative_expenses", "administrative_expenses", "administrative_expenses"),
-        is_item(15, "其中：开办费", "startup", "startup", "startup"),
-        is_item(16, "业务招待费", "entertainment", "entertainment", "entertainment"),
-        is_item(17, "研究费用", "research", "research", "research"),
-        is_item(18, "财务费用", "financial_expenses", "financial_expenses", "financial_expenses"),
-        is_item(19, "其中：利息费用（收入以“-”号填列）", "interest_net_expense", "interest_net_expense", "interest_net_expense"),
-        is_item(20, "加：投资收益（损失以“-”号填列）", None, None, None),
-        is_item(21, "二、营业利润（亏损以“-”号填列）", "operating_profit", "operating_profit", "operating_profit"),
-        is_item(22, "加：营业外收入", "non_operating_income", "non_operating_income", "non_operating_income"),
-        is_item(23, "其中：政府补助", None, None, None),
-        is_item(24, "减：营业外支出", "non_operating_expense", "non_operating_expense", "non_operating_expense"),
-        is_item(25, "其中：坏账损失", None, None, None),
-        is_item(26, "无法收回的长期债券投资损失", None, None, None),
-        is_item(27, "无法收回的长期股权投资损失", None, None, None),
-        is_item(28, "自然灾害等不可抗力因素造成的损失", None, None, None),
-        is_item(29, "税收滞纳金", "tax_late_fee", "tax_late_fee", "tax_late_fee"),
-        is_item(30, "三、利润总额（亏损总额以“-”号填列）", "gross_profit_total", "gross_profit_total", "gross_profit_total"),
-        is_item(31, "减：所得税费用", "income_tax_expense", "income_tax_expense", "income_tax_expense"),
-        is_item(32, "四、净利润（净亏损以“-”号填列）", "net_profit", "net_profit", "net_profit"),
-    ]
-    for row in income_statement:
-        row['source'] = '正式损益凭证发生额，排除月结年结'
-        if row['line_no'] == 19:
-            row['source'] = '用户确认的银行业务6603分录，含冲红，收入以负号列示'
+    # 利润表（会小企02表）——行次↔legacy 输出键/DSL 字段对应来自映射表
+    income_statement = [{
+        "line_no": line.line_no,
+        "name": line.name,
+        "period_amount": _fmt(_is_amount(is_period, line.legacy_keys)),
+        "cumulative_amount": _fmt(_is_amount(is_cumulative, line.legacy_keys)),
+        "prior_amount": _fmt(_is_amount(is_prior, line.legacy_keys)),
+    } for line in CWBB_INCOME_STATEMENT_LINES]
+    for line, row in zip(CWBB_INCOME_STATEMENT_LINES, income_statement):
+        row['source'] = line.source_note or IS_SOURCE_DEFAULT
+        if line.financial_detail_moves:
             for column, source in [('period', is_period), ('cumulative', is_cumulative), ('prior', is_prior)]:
                 row[column + '_move_ids'] = source['financial_detail_move_ids']
 
-    # 现金流量表（会小企03表）
-    # 按 CF01~CF19 明细项目取数，其余为计算项
-    cash_flow_statement = [
-        cf_item(1, "销售产成品、商品、提供劳务收到的现金", "CF01", "CF01", "CF01"),
-        cf_item(2, "收到其他与经营活动有关的现金", "CF02", "CF02", "CF02"),
-        cf_item(3, "购买原材料、商品、接受劳务支付的现金", "CF03", "CF03", "CF03"),
-        cf_item(4, "支付的职工薪酬", "CF04", "CF04", "CF04"),
-        cf_item(5, "支付的税费", "CF05", "CF05", "CF05"),
-        cf_item(6, "支付其他与经营活动有关的现金", "CF06", "CF06", "CF06"),
-        cf_item(7, "经营活动产生的现金流量净额", ("operating_activities", "net"), ("operating_activities", "net"), ("operating_activities", "net")),
-        cf_item(8, "收回短期投资、长期债券投资和长期股权投资收到的现金", "CF08", "CF08", "CF08"),
-        cf_item(9, "取得投资收益收到的现金", "CF09", "CF09", "CF09"),
-        cf_item(10, "处置固定资产、无形资产和其他非流动资产收回的现金净额", "CF10", "CF10", "CF10"),
-        cf_item(11, "短期投资、长期债券投资和长期股权投资支付的现金", "CF11", "CF11", "CF11"),
-        cf_item(12, "购建固定资产、无形资产和其他非流动资产支付的现金", "CF12", "CF12", "CF12"),
-        cf_item(13, "投资活动产生的现金流量净额", ("investing_activities", "net"), ("investing_activities", "net"), ("investing_activities", "net")),
-        cf_item(14, "取得借款收到的现金", "CF14", "CF14", "CF14"),
-        cf_item(15, "吸收投资者投资收到的现金", "CF15", "CF15", "CF15"),
-        cf_item(16, "偿还借款本金支付的现金", "CF16", "CF16", "CF16"),
-        cf_item(17, "偿还借款利息支付的现金", "CF17", "CF17", "CF17"),
-        cf_item(18, "分配利润支付的现金", "CF18", "CF18", "CF18"),
-        cf_item(19, "筹资活动产生的现金流量净额", ("financing_activities", "net"), ("financing_activities", "net"), ("financing_activities", "net")),
-        cf_item(20, "四、现金净增加额", "net_cash_flow", "net_cash_flow", "net_cash_flow"),
-        cf_item(21, "加：期初现金余额", "beginning_cash_balance", "beginning_cash_balance", "beginning_cash_balance"),
-        cf_item(22, "五、期末现金余额", "ending_cash_balance", "ending_cash_balance", "ending_cash_balance"),
-    ]
+    def _cf_amount(data, key, negate):
+        """legacy_key 小语言：元组=嵌套访问如 ("operating_activities", "net")；
+        'CF' 开头=从 cf_details 取数（display_negate 的流出明细行按官方表样以正数列示）；
+        其余=顶层键（带符号）。"""
+        if isinstance(key, tuple):
+            first, rest = key[0], key[1:]
+            return _cf_amount(data.get(first, {}), rest[0] if len(rest) == 1 else rest, negate)
+        if isinstance(key, str) and key.startswith("CF"):
+            amount = _d(data.get("cf_details", {}).get(key, 0))
+            return -amount if negate else amount
+        return _d(data.get(key, 0))
 
-    for item in balance_sheet:
-        if item['line_no'] == 13:
-            item['source'] = '官方表样固有行次；本账套未配置1411周转材料科目，取数恒0'
-        elif item['line_no'] not in (10, 11, 12):
-            item['source'] = '正式科目及报表汇总'
-        else:
-            item['source'] = '正式库存科目，排除未细分的历史期初'
+    # 现金流量表（会小企03表）——按 CF01~CF19 明细项目取数，其余为计算项
+    cash_flow_statement = [{
+        "line_no": line.line_no,
+        "name": line.name,
+        "period_amount": _fmt(_cf_amount(cf_period, line.legacy_key, line.display_negate)),
+        "cumulative_amount": _fmt(_cf_amount(cf_cumulative, line.legacy_key, line.display_negate)),
+        "prior_amount": _fmt(_cf_amount(cf_prior, line.legacy_key, line.display_negate)),
+    } for line in CWBB_CASH_FLOW_LINES]
+
+    for bs_line, item in zip(CWBB_BALANCE_SHEET_LINES, balance_sheet):
+        item['source'] = bs_line.source_note or BS_SOURCE_DEFAULT
         for column, label in [('end', '期末'), ('start', '年初')]:
             item[column + '_status'] = 'known'
             # 存货缺分类依据只可能落在原材料/在产品/库存商品三行；第13行本账套没有
             # 对应科目，恒0是有依据的取值，标成待确认会逼用户去"确认"一个不会有数的行。
-            if item['line_no'] in (10, 11, 12) and inventory_gaps[label]:
+            if bs_line.inventory_gap_pending and inventory_gaps[label]:
                 item[column + '_status'] = 'pending'
                 if item[column + '_amount'] == 0:
                     item[column + '_amount'] = None
@@ -394,8 +284,11 @@ def generate_cwbb_xqykjzz(
                 if row['line_no'] not in (20, 21, 22):
                     row[column + '_status'] = 'pending'
                     row[column + '_amount'] = None
-        for row in cash_flow_statement:
-            row[column + '_sources'] = source['detail_sources'].get(f"CF{row['line_no']:02}", [])
+        for line, row in zip(CWBB_CASH_FLOW_LINES, cash_flow_statement):
+            # 明细行的来源查表用映射表显式声明的 CF 码，不从行号反推
+            # （CF 码↔行次对应只活在映射表与分类器 CF_LINE_MAP，不散写第三份）。
+            code = line.legacy_key if isinstance(line.legacy_key, str) and line.legacy_key.startswith("CF") else None
+            row[column + '_sources'] = source['detail_sources'].get(code, []) if code else []
     for label, values in [('期末', bs_end), ('年初', bs_start)]:
         # @verifies: 总资产 对 总负债和所有者权益（AS-01 借贷平衡在报表侧的读数）。
         # 差值非零即出 balance_sheet_unbalanced 提示；这是校验不是派生，不许下沉引擎。

@@ -107,6 +107,7 @@ def get_financial_summary(
 def get_cwbb_xqykjzz(
     report_type: str = Query(..., description="报表类型: monthly / quarterly / annual"),
     date: str = Query(..., description="报表日期 (YYYY-MM-DD)"),
+    reconcile: bool = Query(False, description="是否附底稿与 DSL 的逐行对账载荷（只读第二意见，不改底稿数值）"),
     account_id: int = Depends(get_account_id),
     db: Session = Depends(get_db)
 ):
@@ -114,4 +115,10 @@ def get_cwbb_xqykjzz(
     from schemas.financial_report import parse_report_selection
     selection = parse_report_selection({'report_type': report_type, 'date': date})
     account = db.query(models.Account).filter(models.Account.id == account_id).first()
-    return crud.generate_cwbb_xqykjzz(db, account_id, selection.report_type, selection.date.isoformat(), account)
+    report = crud.generate_cwbb_xqykjzz(db, account_id, selection.report_type, selection.date.isoformat(), account)
+    if reconcile:
+        # 第三条对账 side：底稿行 vs DSL 字段逐行比对。只追加 _reconciliation 键，
+        # 底稿数值、既有响应键与导出模板一律不变（比对是只读的第二意见）。
+        from reports.reconcile import reconcile_cwbb_draft
+        report["_reconciliation"] = reconcile_cwbb_draft(db, account_id, report, selection.report_type)
+    return report
