@@ -131,11 +131,17 @@ def _periods_between(report_type: str, start: str, end: str) -> list[dict]:
 
 
 def _known_amount(row: dict, column: str):
-    """报表金额未知或来源待确认时保持 None，不能当作 0。"""
+    """报表金额未知或来源待确认时保持 None，不能当作 0。
+
+    not_applicable（本账套没有这个事实）是恒为空的空档，在勾稽恒等式里
+    按 0 参与求和（#248 bigboss 口径），不产生「金额未知」警告。
+    """
+    status = row.get(f"{column[:-len('_amount')]}_status")
+    if status == 'not_applicable':
+        return _d(0).quantize(Q2)
     value = row.get(column)
     if value is None:
         return None
-    status = row.get(f"{column[:-len('_amount')]}_status")
     if status == 'pending':
         return None
     return _d(value).quantize(Q2)

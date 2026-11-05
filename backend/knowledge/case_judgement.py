@@ -143,8 +143,11 @@ def _unlisted_tax_balance(snapshot) -> Decimal:
 
 
 def _row_amount(report: dict, statement: str, line_no: int, column: str):
+    """报表行金额；不适用空档按 0 参与恒等式核对（#248 勾稽口径），其余缺值保持 None 不当 0。"""
     for row in report.get(statement) or []:
         if row.get('line_no') == line_no:
+            if row.get(f"{column[:-len('_amount')]}_status") == 'not_applicable':
+                return _d(0).quantize(Q2)
             value = row.get(column)
             return None if value is None else _d(value).quantize(Q2)
     return None

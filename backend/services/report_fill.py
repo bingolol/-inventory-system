@@ -38,7 +38,11 @@ def _amount(value):
 
 
 def _status(row: dict, column: str, amount) -> str:
-    if row.get(f"{column[:-len('_amount')]}_status") == 'pending':
+    state = row.get(f"{column[:-len('_amount')]}_status")
+    if state == 'not_applicable':
+        # 本账套没有这个事实（#248 第四态）：与「待确认」分开，不是可照填的空格
+        return 'not_applicable'
+    if state == 'pending':
         return 'pending'
     if amount is None:
         return 'unknown'

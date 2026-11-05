@@ -277,26 +277,30 @@ class ReportEngine:
         amounts: Dict[int, Decimal] = {}
         index = self._aml_row_index(snapshot)
 
+        # 前缀聚合（#248 D2）：父编码直接引用而分录记在 4-2-2 子科目上时，
+        # 精确匹配取到空、父行静默显示 0；前缀覆盖本科目及其全部子科目。
+        prefix = getattr(source, "prefix_match", False)
         for code in source.codes:
             # 期间模式：PERIOD_NET 用 trace_pnl_dc
             # 累计模式：CUM_BALANCE/CUM_CREDIT 用 trace_bal/trace_crd（bs_cutoff 已在 snapshot 内）
             if mode == "period":
                 if bucket == Bucket.PNL_EXCLUDED:
-                    d, c, ids = snapshot.trace_pnl_dc(code, start, end)
+                    d, c, ids = (snapshot.trace_pnl_dc_prefix(code, start, end) if prefix
+                                 else snapshot.trace_pnl_dc(code, start, end))
                 elif bucket == Bucket.BUSINESS_ONLY:
-                    d, c, ids = snapshot.trace_biz_dc(code, start, end)
+                    d, c, ids = (snapshot.trace_biz_dc_prefix(code, start, end) if prefix
+                                 else snapshot.trace_biz_dc(code, start, end))
                 elif bucket == Bucket.INTERNAL_ONLY:
-                    d, c, ids = snapshot.trace_intl_dc(code, start, end)
+                    d, c, ids = (snapshot.trace_intl_dc_prefix(code, start, end) if prefix
+                                 else snapshot.trace_intl_dc(code, start, end))
                 else:
-                    d, c, ids = snapshot.trace_per_dc(code, start, end)
+                    d, c, ids = (snapshot.trace_per_dc_prefix(code, start, end) if prefix
+                                 else snapshot.trace_per_dc(code, start, end))
                 d_total += d
                 c_total += c
             else:
-                if bucket == Bucket.PNL_EXCLUDED:
-                    d, c, ids = snapshot.trace_cum_dc(code)
-                else:
-                    # 简化：非期间模式直接用 cum_dc
-                    d, c, ids = snapshot.trace_cum_dc(code)
+                d, c, ids = (snapshot.trace_cum_dc_prefix(code) if prefix
+                             else snapshot.trace_cum_dc(code))
                 d_total += d
                 c_total += c
             all_ids.extend(ids)

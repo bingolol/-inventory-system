@@ -12,6 +12,7 @@ from sqlalchemy.orm import Session
 from utils import _d, Q2, end_of_day
 from utils.period import quarter_end_date, quarter_of_date, quarter_start_date
 from reports.engine import ReportEngine
+from reports.dsl import Formula
 from reports.definitions.balance_sheet import BALANCE_SHEET
 from reports.cwbb_lines import (
     BS_SOURCE_DEFAULT,
@@ -20,16 +21,22 @@ from reports.cwbb_lines import (
     CWBB_INCOME_STATEMENT_LINES,
     IS_SOURCE_DEFAULT,
 )
+from reports.inventory import negative_stock_warnings
 from ._snapshot import LedgerSnapshot
 from .income_statement import generate_income_statement
 from .cash_flow import generate_cash_flow_statement
 from schemas.financial_report import parse_report_selection
 from services.report_identity import report_fingerprint
-from account_codes import ADMINISTRATIVE_EXPENSES, SELLING_EXPENSES
+from account_codes import ADMINISTRATIVE_EXPENSES, SELLING_EXPENSES, ACCOUNT_NAME_BY_CODE, APPENDIX_UNSEEDED_LABELS
+from models_finance import LedgerAccount
 from operation_result import EntityType
 
 
 ReportType = Literal["monthly", "quarterly", "annual"]
+
+# 官方表样固有无取数行（行次存在、系统没有任何对应科目或取数键）的统一来源说明。
+# 文案说的是行次归属与「本系统没有这个事实」，不写死行号、不声称金额为 0。
+OFFICIAL_FIXED_ROW_SOURCE = "官方表样固有行次，本系统没有对应科目，本行不适用"
 
 
 def _last_day_of_month(d: datetime) -> datetime:
@@ -74,6 +81,83 @@ def _derive_periods(report_type: ReportType, date_str: str):
 
 def _fmt(v) -> float:
     return float(_d(v).quantize(Q2))
+
+
+def _ledger_account_codes(db: Session, snapshot: LedgerSnapshot) -> set:
+    """本账套实际建账的科目编码集合；尚未建账时为空集（ledger_missing 分支另行兜住）。"""
+    ledger = snapshot._ledger
+    if ledger is None:
+        return set()
+    return {code for (code,) in db.query(LedgerAccount.code).filter(
+        LedgerAccount.ledger_id == ledger.id).all()}
+
+
+def _source_account_codes(source, field_map: dict, seen: set):
+    """从字段取数声明读出引用的总账科目编码；结构上解析不出科目时返回 None。
+
+    只走「科目编码」类公式（CUM_*/PERIOD_NET/COMPOSITE/DUAL_SOURCE/SUM_FIELDS）；
+    ESCAPE_HATCH/OPENING/CLASSIFIED_SUM 等没有科目声明，返回 None 表示不能据此
+    断言「本账套没有这个事实」。键↔科目对应只活在 BALANCE_SHEET 定义里，这里
+    不重抄第二份。
+    """
+    if id(source) in seen:
+        return []
+    seen.add(id(source))
+    formula = source.formula
+    if formula == Formula.COMPOSITE:
+        return [code for part in source.parts for code in part.codes]
+    if formula in (Formula.CUM_BALANCE, Formula.CUM_CREDIT, Formula.PERIOD_NET):
+        return list(source.codes)
+    if formula == Formula.DUAL_SOURCE:
+        codes = []
+        for sub in (source.primary, source.secondary):
+            if sub is not None:
+                sub_codes = _source_account_codes(sub, field_map, seen)
+                if sub_codes is None:
+                    return None
+                codes.extend(sub_codes)
+        return codes
+    if formula == Formula.SUM_FIELDS:
+        codes = []
+        for dep in source.deps:
+            dep_field = field_map.get(dep)
+            if dep_field is None:
+                return None
+            dep_codes = _source_account_codes(dep_field.source, field_map, seen)
+            if dep_codes is None:
+                return None
+            codes.extend(dep_codes)
+        return codes
+    return None
+
+
+def _bs_line_applicability(bs_line, field_map: dict, ledger_codes: set):
+    """底稿行的适用性判定（#248 D1 第四态）。
+
+    返回 (applicable, source_note)：
+    - 无 dsl_keys：官方表样固有无取数行 → 不适用；
+    - 有 dsl_keys 且每个键都解析得出科目声明、且引用科目全部不在本账套 →
+      不适用（「没有这个事实」，不是「这个事实是零」）；
+    - 其余 → 适用（有科目声明，或结构上无法断言没有）。
+    """
+    if not bs_line.dsl_keys:
+        return False, OFFICIAL_FIXED_ROW_SOURCE
+    all_codes = []
+    for key in bs_line.dsl_keys:
+        field = field_map.get(key)
+        if field is None:
+            return True, ""
+        codes = _source_account_codes(field.source, field_map, set())
+        if codes is None or not codes:
+            return True, ""
+        all_codes.extend(codes)
+    unique_codes = list(dict.fromkeys(all_codes))
+    if any(code in ledger_codes for code in unique_codes):
+        # 任一被引科目在账套里存在，行就有事实可取；缺的那部分由逐笔来源与警告通道暴露
+        return True, ""
+    names = {**ACCOUNT_NAME_BY_CODE, **APPENDIX_UNSEEDED_LABELS}
+    listing = "、".join(f"{code}（{names.get(code, code)}）" for code in unique_codes)
+    return False, f"本账套未配置科目{listing}，没有这个事实，本行不适用"
 
 
 def generate_cwbb_xqykjzz(
@@ -124,7 +208,9 @@ def generate_cwbb_xqykjzz(
     for label, snapshot, values in [('期末', sn_end, bs_end), ('年初', sn_start, bs_start)]:
         classified = Decimal('0')
         for key, code in opening_excluded_codes.items():
-            d, c = snapshot.per_dc(code, datetime.min, snapshot.cutoff, exclude=frozenset({EntityType.OPENING_BALANCE.value}))
+            # 前缀聚合（#248 D2）：与引擎的存货其中行取数同口径，分录记在
+            # 4-2-2 子科目上时父行不得被覆盖回静默 0；期初排除口径不变。
+            d, c = snapshot.per_dc_prefix(code, datetime.min, snapshot.cutoff, exclude=frozenset({EntityType.OPENING_BALANCE.value}))
             values[key] = d - c
             classified += d - c
         # @verifies: 资产负债表存货总额 对 材料/商品/在制/周转材料四类之和。
@@ -134,6 +220,10 @@ def generate_cwbb_xqykjzz(
         if gap:
             issues.append({'code': 'inventory_classification_missing', 'item': label + '存货分类',
                 'amount': str(gap), 'message': f'{label}存货有{gap}元尚缺材料/商品分类依据，请核对期初或原业务，不按名称猜分拆'})
+
+    # D4 警告通道：库存流水里净数量≤0 且成本≠0 的商品不进估值，必须显式报警。
+    # 与 stock_value 共用聚合与排除判据；没有警告输出的同路径视为未修。
+    issues.extend(negative_stock_warnings(sn_end))
 
     # 利润表
     is_period = generate_income_statement(db, account_id, start_date, end_date)
@@ -165,6 +255,13 @@ def generate_cwbb_xqykjzz(
         'start_sources': _bs_sources(bs_start_trace, line),
     } for line in CWBB_BALANCE_SHEET_LINES]
 
+    # 第四态（#248 D1）：「本账套没有这个事实」的行金额置 None、状态 not_applicable，
+    # 与「这个事实是零」（金额 0.00、known）分开呈现；适用性由科目存在性实际查询驱动。
+    bs_fields_by_key = {f.key: f for f in BALANCE_SHEET}
+    ledger_codes = _ledger_account_codes(db, sn_end)
+    bs_applicability = {line.line_no: _bs_line_applicability(line, bs_fields_by_key, ledger_codes)
+                        for line in CWBB_BALANCE_SHEET_LINES}
+
     def _is_amount(data, keys):
         """legacy_keys 可为单 key 或 key 列表（多列求和）；单 key 命中费用明细时取明细额"""
         if not keys:
@@ -185,6 +282,13 @@ def generate_cwbb_xqykjzz(
         "prior_amount": _fmt(_is_amount(is_prior, line.legacy_keys)),
     } for line in CWBB_INCOME_STATEMENT_LINES]
     for line, row in zip(CWBB_INCOME_STATEMENT_LINES, income_statement):
+        if not line.legacy_keys:
+            # 官方表样固有无取数行：没有这个事实，呈现为不适用而不是 0.00
+            row['source'] = OFFICIAL_FIXED_ROW_SOURCE
+            for column in ('period', 'cumulative', 'prior'):
+                row[column + '_amount'] = None
+                row[column + '_status'] = 'not_applicable'
+            continue
         row['source'] = line.source_note or IS_SOURCE_DEFAULT
         if line.financial_detail_moves:
             for column, source in [('period', is_period), ('cumulative', is_cumulative), ('prior', is_prior)]:
@@ -212,15 +316,35 @@ def generate_cwbb_xqykjzz(
     } for line in CWBB_CASH_FLOW_LINES]
 
     for bs_line, item in zip(CWBB_BALANCE_SHEET_LINES, balance_sheet):
+        applicable, not_applicable_note = bs_applicability[bs_line.line_no]
+        if not applicable:
+            item['source'] = not_applicable_note
+            for column in ('end', 'start'):
+                item[column + '_status'] = 'not_applicable'
+                item[column + '_amount'] = None
+                item[column + '_sources'] = []
+            continue
         item['source'] = bs_line.source_note or BS_SOURCE_DEFAULT
         for column, label in [('end', '期末'), ('start', '年初')]:
             item[column + '_status'] = 'known'
-            # 存货缺分类依据只可能落在原材料/在产品/库存商品三行；第13行本账套没有
-            # 对应科目，恒0是有依据的取值，标成待确认会逼用户去"确认"一个不会有数的行。
+            # 存货缺分类依据只可能落在原材料/在产品/库存商品三行；不适用行（如未建账
+            # 的周转材料）已由第四态呈现，标成待确认会逼用户去"确认"一个不会有数的行。
             if bs_line.inventory_gap_pending and inventory_gaps[label]:
                 item[column + '_status'] = 'pending'
                 if item[column + '_amount'] == 0:
                     item[column + '_amount'] = None
+
+    # 勾稽口径（bigboss 2026-11-06 拍板）：不适用空档在合计恒等式里按 0 参与求和，
+    # 数值恒等式语义不变；但合计行的来源说明必须列明哪几行因不适用按 0 处理。
+    # 存货其中行 = 映射表声明 exclude_opening 的行（10-13），合计行为第 9 行存货。
+    inventory_line = next((line for line in CWBB_BALANCE_SHEET_LINES if line.dsl_keys == ('inventory',)), None)
+    if inventory_line is not None:
+        exempt_components = [line for line in CWBB_BALANCE_SHEET_LINES
+                             if line.exclude_opening and not bs_applicability[line.line_no][0]]
+        if exempt_components:
+            inventory_item = next(item for item in balance_sheet if item['line_no'] == inventory_line.line_no)
+            listing = "、".join(f"第{line.line_no}行{line.name}" for line in exempt_components)
+            inventory_item['source'] += f"；{listing}本账套未配置对应科目，不适用，按0计入本行合计"
     for column, label, source in [('period', '本期', is_period), ('cumulative', '本年累计', is_cumulative), ('prior', '上年', is_prior)]:
         if (report_type == 'annual' and column == 'period') or (report_type != 'annual' and column == 'prior'):
             continue

@@ -46,6 +46,12 @@
       <ul><li v-for="issue in data.precheck.issues" :key="issue.code + issue.item">{{ issue.message }}</li></ul>
     </div>
     <p v-if="data && !data.taxpayer_id" class="cwbb-help">纳税人识别号尚未填写，报送前需补充并核对表头；当前导出不会猜填。</p>
+    <div v-if="reconcileSummary" data-testid="reconcile-summary" class="cwbb-precheck cwbb-reconcile" role="status">
+      <strong>对账：</strong>
+      <span v-for="entry in reconcileSummary" :key="entry.key" class="cwbb-reconcile-item" :class="`cwbb-reconcile-${entry.tone}`">
+        {{ entry.label }} {{ entry.text }}
+      </span>
+    </div>
     <ReportVersionPanel :report-type="reportType" :date="reportDate || ''" :fingerprint="data?.prepared_fingerprint || ''" />
 
     <div v-if="data" class="cwbb-body">
@@ -65,14 +71,14 @@
               <template #default="{ row }">
                 <button type="button" class="cwbb-amount-link"
                   :aria-label="traceAria('balance_sheet', row, 'end_amount')"
-                  @click="openTrace('balance_sheet', row, 'end_amount')">{{ reportAmount(row.end_amount) }}</button>
+                  @click="openTrace('balance_sheet', row, 'end_amount')">{{ reportAmount(row.end_amount, row.end_status) }}</button>
               </template>
             </el-table-column>
             <el-table-column prop="start_amount" label="年初余额" align="right">
               <template #default="{ row }">
                 <button type="button" class="cwbb-amount-link"
                   :aria-label="traceAria('balance_sheet', row, 'start_amount')"
-                  @click="openTrace('balance_sheet', row, 'start_amount')">{{ reportAmount(row.start_amount) }}</button>
+                  @click="openTrace('balance_sheet', row, 'start_amount')">{{ reportAmount(row.start_amount, row.start_status) }}</button>
               </template>
             </el-table-column>
           </el-table>
@@ -87,21 +93,21 @@
               <template #default="{ row }">
                 <button type="button" class="cwbb-amount-link"
                   :aria-label="traceAria('income_statement', row, 'period_amount')"
-                  @click="openTrace('income_statement', row, 'period_amount')">{{ reportAmount(row.period_amount) }}</button>
+                  @click="openTrace('income_statement', row, 'period_amount')">{{ reportAmount(row.period_amount, row.period_status) }}</button>
               </template>
             </el-table-column>
             <el-table-column prop="cumulative_amount" label="本年累计金额" align="right">
               <template #default="{ row }">
                 <button type="button" class="cwbb-amount-link"
                   :aria-label="traceAria('income_statement', row, 'cumulative_amount')"
-                  @click="openTrace('income_statement', row, 'cumulative_amount')">{{ reportAmount(row.cumulative_amount) }}</button>
+                  @click="openTrace('income_statement', row, 'cumulative_amount')">{{ reportAmount(row.cumulative_amount, row.cumulative_status) }}</button>
               </template>
             </el-table-column>
             <el-table-column v-if="reportType === 'annual'" prop="prior_amount" :label="priorLabel" align="right">
               <template #default="{ row }">
                 <button type="button" class="cwbb-amount-link"
                   :aria-label="traceAria('income_statement', row, 'prior_amount')"
-                  @click="openTrace('income_statement', row, 'prior_amount')">{{ reportAmount(row.prior_amount) }}</button>
+                  @click="openTrace('income_statement', row, 'prior_amount')">{{ reportAmount(row.prior_amount, row.prior_status) }}</button>
               </template>
             </el-table-column>
           </el-table>
@@ -116,21 +122,21 @@
               <template #default="{ row }">
                 <button type="button" class="cwbb-amount-link"
                   :aria-label="traceAria('cash_flow_statement', row, 'period_amount')"
-                  @click="openTrace('cash_flow_statement', row, 'period_amount')">{{ reportAmount(row.period_amount) }}</button>
+                  @click="openTrace('cash_flow_statement', row, 'period_amount')">{{ reportAmount(row.period_amount, row.period_status) }}</button>
               </template>
             </el-table-column>
             <el-table-column prop="cumulative_amount" label="本年累计金额" align="right">
               <template #default="{ row }">
                 <button type="button" class="cwbb-amount-link"
                   :aria-label="traceAria('cash_flow_statement', row, 'cumulative_amount')"
-                  @click="openTrace('cash_flow_statement', row, 'cumulative_amount')">{{ reportAmount(row.cumulative_amount) }}</button>
+                  @click="openTrace('cash_flow_statement', row, 'cumulative_amount')">{{ reportAmount(row.cumulative_amount, row.cumulative_status) }}</button>
               </template>
             </el-table-column>
             <el-table-column v-if="reportType === 'annual'" prop="prior_amount" :label="priorLabel" align="right">
               <template #default="{ row }">
                 <button type="button" class="cwbb-amount-link"
                   :aria-label="traceAria('cash_flow_statement', row, 'prior_amount')"
-                  @click="openTrace('cash_flow_statement', row, 'prior_amount')">{{ reportAmount(row.prior_amount) }}</button>
+                  @click="openTrace('cash_flow_statement', row, 'prior_amount')">{{ reportAmount(row.prior_amount, row.prior_status) }}</button>
               </template>
             </el-table-column>
           </el-table>
@@ -158,6 +164,7 @@ import TaxTemplatePreview from './TaxTemplatePreview.vue'
 import ReportVersionPanel from './ReportVersionPanel.vue'
 import ReportTraceDrawer from './ReportTraceDrawer.vue'
 import { buildTraceParams, COLUMN_LABELS } from '../utils/reportFill'
+import { reconcileStatementStatus, reconcileText, reconcileTone } from '../utils/reportStatus'
 import { today } from '../utils/date'
 
 const props = defineProps({ date: { type: String, default: () => today() } })
@@ -181,7 +188,27 @@ const traceParams = ref(null)
 
 const periodLabel = computed(() => reportType.value === 'monthly' ? '本期金额' : '本季度金额')
 const priorLabel = computed(() => reportType.value === 'annual' ? '上年金额' : '上年同期金额')
-const reportAmount = value => value == null ? '待确认' : formatMoney(value)
+// 第四态（#248）：not_applicable 是「本账套没有这个事实」，显示 — 不是 0.00；
+// 待确认仍是金额未知。两态在后端都以 null 金额承载，靠行状态区分。
+const reportAmount = (value, status) => {
+  if (status === 'not_applicable') return '—'
+  return value == null ? '待确认' : formatMoney(value)
+}
+
+const RECONCILE_STATEMENTS = [
+  ['balance_sheet', '资产负债表'],
+  ['income_statement', '利润表'],
+  ['cash_flow_statement', '现金流量表'],
+]
+
+const reconcileSummary = computed(() => {
+  const recon = data.value?._reconciliation
+  if (!recon) return null
+  return RECONCILE_STATEMENTS.map(([key, label]) => {
+    const status = reconcileStatementStatus(Object.values(recon[key] || {}))
+    return { key, label, status, text: reconcileText(status), tone: reconcileTone(status) }
+  })
+})
 const traceAnchor = computed(() => data.value
   ? `${data.value.report_type}:${data.value.period_start}:${data.value.period_end}` : '')
 let requestVersion = 0
@@ -221,7 +248,7 @@ const loadData = async () => {
   }
   loading.value = true
   try {
-    const result = await financeApi.getCWBBXQYKJZZ(reportType.value, reportDate.value)
+    const result = await financeApi.getCWBBXQYKJZZ(reportType.value, reportDate.value, { reconcile: true })
     if (version === requestVersion) data.value = result
   } catch (e) {
     if (version !== requestVersion) return
@@ -288,6 +315,11 @@ useAccountAwareData(() => {
 .cwbb-template-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
 .cwbb-help { color: var(--text-regular); line-height: 1.6; }
 .cwbb-precheck { border: 1px solid var(--border-color); padding: 12px; margin: 12px 0; border-radius: 8px; line-height: 1.6; }
+.cwbb-reconcile { display: flex; flex-wrap: wrap; gap: 16px; align-items: baseline; }
+.cwbb-reconcile-success { color: var(--el-color-success); }
+.cwbb-reconcile-info { color: var(--text-regular); }
+.cwbb-reconcile-warning { color: var(--el-color-warning); }
+.cwbb-reconcile-danger { color: var(--el-color-danger); }
 .cwbb-gate-blockers { border-color: var(--danger); }
 .cwbb-gate-blockers ul { margin: 6px 0 0; padding-left: 20px; }
 .cwbb-error { color: var(--danger); }

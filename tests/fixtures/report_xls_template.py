@@ -3,7 +3,8 @@ from io import BytesIO
 import xlwt
 
 
-def build_template(annual=False):
+def build_template(annual=False, amount_prefill=(7.00, 19.00)):
+    """amount_prefill=None 时金额格留空（#248 正对照：导出「写 0」与「留空」可区分）。"""
     workbook = xlwt.Workbook()
     amount_style = xlwt.easyxf('font: name Arial; borders: bottom thin;', num_format_str='#,##0.00;[Red]-#,##0.00')
     for title, count in [('资产负债表', 53), ('利润表', 32), ('现金流量表', 22)]:
@@ -23,8 +24,9 @@ def build_template(annual=False):
                 row = 8 + line - first_line
                 sheet.write(row, col - 1, '虚构项目' + str(line))
                 sheet.write(row, col, line)
-                sheet.write(row, col + 2, 7.00, amount_style)
-                sheet.write(row, col + 4, 19.00, amount_style)
+                if amount_prefill is not None:
+                    sheet.write(row, col + 2, amount_prefill[0], amount_style)
+                    sheet.write(row, col + 4, amount_prefill[1], amount_style)
     output = BytesIO()
     workbook.save(output)
     return output.getvalue()

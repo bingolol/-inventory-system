@@ -18,7 +18,10 @@
 
 实例追溯（trace_* 系列）：
   trace_cum_dc(code) -> (debit, credit, [aml_ids])
+  trace_cum_dc_prefix(code) -> (debit, credit, [aml_ids])
   trace_per_dc(code, start, end, exclude) -> (debit, credit, [aml_ids])
+  trace_per_dc_prefix(code, start, end, exclude/include) -> (debit, credit, [aml_ids])
+  trace_pnl_dc_prefix / trace_biz_dc_prefix / trace_intl_dc_prefix -> 同上按桶过滤
   trace_pnl_dc(code, start, end) -> (debit, credit, [aml_ids])
   trace_biz_dc(code, start, end) -> (debit, credit, [aml_ids])
   trace_intl_dc(code, start, end, source_models) -> (debit, credit, [aml_ids])
@@ -257,6 +260,26 @@ class LedgerSnapshot:
                 c += credit
         return d, c
 
+    def per_dc_prefix(self, code: str, start: datetime, end: datetime,
+                      exclude: FrozenSet[str] = None) -> Tuple[Decimal, Decimal]:
+        """前缀匹配期间 (debit, credit)：code 及其全部子科目，可选排除 source_model。
+
+        底稿存货其中行的 exclude_opening 覆盖取数用这条（#248 D2）：与引擎的
+        前缀聚合同口径，分录记在 4-2-2 子科目上时父行不得静默归零。
+        """
+        d = Decimal("0")
+        c = Decimal("0")
+        for full_code, rows in self._rows.items():
+            if full_code != code and not full_code.startswith(code):
+                continue
+            for _, sm, date_raw, debit, credit in rows:
+                if self._in_range(date_raw, start, end):
+                    if exclude and sm in exclude:
+                        continue
+                    d += debit
+                    c += credit
+        return d, c
+
     def bal(self, code: str) -> Decimal:
         """资产/费用余额: 借-贷。替代 _bal()"""
         d, c = self.cum_dc(code)
@@ -346,6 +369,42 @@ class LedgerSnapshot:
                 c += item.credit_l2
                 ids.append(item.aml_id)
         return d, c, ids
+
+    def trace_per_dc_prefix(self, code: str, start: datetime, end: datetime,
+                            exclude: FrozenSet[str] = None,
+                            include: FrozenSet[str] = None) -> Tuple[Decimal, Decimal, List[int]]:
+        """前缀匹配期间发生额：code 及其全部子科目（匹配语义与 trace_cum_dc_prefix 相同）。"""
+        d = Decimal("0")
+        c = Decimal("0")
+        ids: List[int] = []
+        for full_code, items in self._trace_rows_by_code.items():
+            if full_code != code and not full_code.startswith(code):
+                continue
+            for item in items:
+                if not self._in_range(item.date_l1, start, end):
+                    continue
+                if exclude and item.source_type in exclude:
+                    continue
+                if include and item.source_type not in include:
+                    continue
+                d += item.debit_l2
+                c += item.credit_l2
+                ids.append(item.aml_id)
+        return d, c, ids
+
+    def trace_pnl_dc_prefix(self, code: str, start: datetime, end: datetime) -> Tuple[Decimal, Decimal, List[int]]:
+        """前缀匹配利润表发生额：排除 period_close/year_close，覆盖子科目。"""
+        return self.trace_per_dc_prefix(code, start, end, exclude=PNL_CLOSE_MODELS)
+
+    def trace_biz_dc_prefix(self, code: str, start: datetime, end: datetime) -> Tuple[Decimal, Decimal, List[int]]:
+        """前缀匹配业务发生额：排除所有内部结转，覆盖子科目。"""
+        return self.trace_per_dc_prefix(code, start, end, exclude=INTERNAL_TRANSFER_MODELS)
+
+    def trace_intl_dc_prefix(self, code: str, start: datetime, end: datetime,
+                             source_models: List[str] = None) -> Tuple[Decimal, Decimal, List[int]]:
+        """前缀匹配内部结转发生额（带 AML ids），覆盖子科目。"""
+        include = frozenset(source_models) if source_models is not None else INTERNAL_TRANSFER_MODELS
+        return self.trace_per_dc_prefix(code, start, end, include=include)
 
     def trace_pnl_dc(self, code: str, start: datetime, end: datetime) -> Tuple[Decimal, Decimal, List[int]]:
         """利润表发生额：排除 period_close/year_close。"""

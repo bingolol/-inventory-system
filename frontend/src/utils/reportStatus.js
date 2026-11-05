@@ -72,3 +72,40 @@ export function chainItemDetail(item = {}) {
 export function summarizeStatusChain(chain = []) {
   return chain.map(item => `${item.label}：${chainItemText(item)}`).join(' · ')
 }
+
+/** 报表对账四态（#273/#248）：「对账通过」当且仅当 all_verified_matched，零验证不得显示通过。 */
+const RECONCILE_TEXTS = {
+  all_verified_matched: '对账通过',
+  partial_verified: '部分验证通过（其余无法独立验证）',
+  mismatch_found: '对账发现差异，需核对',
+  unverified: '未验证，不能当作通过',
+}
+
+const RECONCILE_TONES = {
+  all_verified_matched: 'success',
+  partial_verified: 'info',
+  mismatch_found: 'danger',
+  unverified: 'warning',
+}
+
+export function reconcileText(status) {
+  return RECONCILE_TEXTS[status] || RECONCILE_TEXTS.unverified
+}
+
+export function reconcileTone(status) {
+  return RECONCILE_TONES[status] || 'warning'
+}
+
+/** 同一报表多列对账结果聚合成一个状态：有差异报差异，零验证不得显示通过。 */
+export function reconcileStatementStatus(results = []) {
+  const statuses = results.map(result => {
+    const summary = result?.summary || {}
+    if ((summary.verified ?? 0) === 0) return 'unverified'
+    return summary.status || 'unverified'
+  })
+  if (!statuses.length) return 'unverified'
+  if (statuses.includes('mismatch_found')) return 'mismatch_found'
+  if (statuses.includes('unverified')) return 'unverified'
+  if (statuses.includes('partial_verified')) return 'partial_verified'
+  return 'all_verified_matched'
+}

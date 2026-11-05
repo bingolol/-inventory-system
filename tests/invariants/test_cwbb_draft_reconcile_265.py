@@ -243,12 +243,18 @@ class TestDraftReconcilePositive:
                 assert res["summary"]["all_matched"] is True
                 assert set(res["summary"]) == _SUMMARY_KEYS
 
-        # BS：20 行官方固有无取数行跳过（no_dsl_field），33 行全部验证
+        # BS：20 行官方固有无取数行跳过（no_dsl_field），第 13 行周转材料因 1411
+        # 未建账转第四态跳过（not_applicable，#248），其余 32 行全部验证
         bs_end = _col(payload, "balance_sheet", "end")
-        assert bs_end["summary"]["skipped"] == 20
-        assert bs_end["summary"]["verified"] == 33
+        assert bs_end["summary"]["skipped"] == 21
+        assert bs_end["summary"]["verified"] == 32
         assert bs_end["summary"]["status"] == "partial_verified"
-        assert {f["skip_reason"] for f in bs_end["fields"] if f["skipped"]} == {"no_dsl_field"}
+        assert {f["skip_reason"] for f in bs_end["fields"] if f["skipped"]} == \
+            {"no_dsl_field", "not_applicable"}
+        turnover = _row(bs_end, "turnover_materials")
+        assert turnover["skipped"] is True
+        assert turnover["skip_reason"] == "not_applicable"
+        assert turnover["sql_value"] is None
 
         # IS：16 行无 DSL 对应 + 1 行缺口登记（第10行 environmental_tax）→ 15 行验证
         is_period = _col(payload, "income_statement", "period")
