@@ -194,6 +194,8 @@ def test_bs_trace_returns_contributions(bs_test_db):
     assert len(result["accounts_receivable"]["contributions"]) > 0
     # 种子精确值回归（#122）：AR 唯一来源 1122 借 11300
     assert result["accounts_receivable"]["value"] == 11300
+    # 单条净贡献（#266）与行值同源
+    assert result["accounts_receivable"]["contributions"][0]["amount"] == 11300.0
 
 
 def _one_sided_asset_line(db, la, ledger, amount, name):

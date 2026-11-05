@@ -128,6 +128,14 @@ def test_bs_trace_returns_nested(api_test_db):
     assert result["accounts_receivable"]["value"] == 11300
     assert len(result["accounts_receivable"]["contributions"]) == 1
     assert result["accounts_receivable"]["contributions"][0]["move_name"] == "SALE-001"
+    # 单条净贡献（#266）：借向余额的贡献 = 该行借-贷
+    assert result["accounts_receivable"]["contributions"][0]["amount"] == 11300.0
+    # 贷向余额（实收资本 贷 50000）的贡献按贷-借取正
+    paid_in = result["paid_in_capital"]
+    assert paid_in["value"] == 50000
+    assert paid_in["contributions"][0]["amount"] == 50000.0
+    # 货币资金经 ESCAPE_HATCH(借向净额) + SUM_FIELDS(+1) 线程,金额不落缺口
+    assert result["monetary_funds"]["contributions"][0]["amount"] == 50000.0
 
 
 def test_is_trace_returns_nested(api_test_db):
@@ -145,9 +153,12 @@ def test_is_trace_returns_nested(api_test_db):
 
     assert isinstance(result["revenue"], dict)
     assert "contributions" in result["revenue"]
-    assert len(result["revenue"]["contributions"]) > 0
+    # PNL_EXCLUDED 桶排除 period_close:6001 只剩 SALE-001 的贷方行
+    assert len(result["revenue"]["contributions"]) == 1
     # 种子期间收入 = 6001 贷方 10000（#122 精确值）
     assert result["revenue"]["value"] == 10000
+    # 组合字段贷方 part(+1)与借方 part(-1)的净贡献合并后 = 该行贷-借（#266）
+    assert result["revenue"]["contributions"][0]["amount"] == 10000.0
 
 
 def test_bs_balanced(api_test_db):

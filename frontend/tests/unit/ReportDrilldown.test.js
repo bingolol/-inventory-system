@@ -15,15 +15,15 @@ vi.mock('../../src/api/common', () => ({
   default: { getEnums: vi.fn() },
 }))
 
-// trace=true 的真实形状（2026-11-05 探针实测）：金额键为 {value, contributions} 嵌套，
-// contributions 每条只有 aml/move 元数据，没有单条金额。
+// trace=true 的真实形状（2026-11-05 探针实测，#266 金额列后端补齐）：金额键为
+// {value, contributions} 嵌套，contributions 每条含 aml/move 元数据 + 单条净贡献 amount。
 const cashContribution = {
   aml_id: 3, move_id: 2, move_name: 'GEN-2026-0002', move_date: '2026-08-05',
-  source_model: 'cash_flow', source_id: 1,
+  source_model: 'cash_flow', source_id: 1, amount: 5000,
 }
 const expenseContribution = {
   aml_id: 1, move_id: 1, move_name: 'GEN-2026-0001', move_date: '2026-08-05',
-  source_model: 'expense', source_id: 1,
+  source_model: 'expense', source_id: 1, amount: 3000,
 }
 
 const bsTracePayload = {
@@ -116,8 +116,8 @@ describe('报表行下钻（#266）', () => {
       await flushPromises()
       const panel = wrapper.find('[data-testid="report-field-drill"]')
       expect(panel.exists()).toBe(true)
-      expect(panel.text()).toContain('现金流水 · GEN-2026-0002 · 2026-08-05')
-      expect(panel.text()).toContain('组成项单条金额未随明细下发')
+      expect(panel.text()).toContain('现金流水 · GEN-2026-0002 · 2026-08-05 · 5,000.00')
+      expect(panel.text()).toContain('净贡献')
       expect(findRow(wrapper, '货币资金').attributes('aria-expanded')).toBe('true')
 
       await findRow(wrapper, '货币资金').trigger('click')
@@ -184,7 +184,7 @@ describe('报表行下钻（#266）', () => {
       await flushPromises()
       const panel = wrapper.find('[data-testid="report-field-drill"]')
       expect(panel.exists()).toBe(true)
-      expect(panel.text()).toContain('现金流水 · GEN-2026-0002 · 2026-08-05')
+      expect(panel.text()).toContain('现金流水 · GEN-2026-0002 · 2026-08-05 · 5,000.00')
       wrapper.unmount()
     })
 
@@ -228,14 +228,29 @@ describe('ReportFieldDrill 组件（#266）', () => {
     wrapper.unmount()
   })
 
-  it('只有 source_type 的交易型组成项：类型走枚举标签，单号与日期落显式缺口不猜', async () => {
+  it('只有 source_type 的交易型组成项：类型走枚举标签，单号/日期/金额落显式缺口不猜', async () => {
     commonApi.getEnums.mockResolvedValue({
       values: {}, labels: { source_ref_types: { bank_entry: '银行流水' } },
     })
     const wrapper = mountDrill([{ source_type: 'bank_entry', source_id: 7 }])
     await flushPromises()
     expect(wrapper.find('ul.rfd-list').text())
-      .toContain('银行流水 · 无可读单号（需回查原表） · 日期待补')
+      .toContain('银行流水 · 无可读单号（需回查原表） · 日期待补 · 金额待回查')
+    wrapper.unmount()
+  })
+
+  it('amount=null 的组成项金额落显式缺口，有金额的照常显示', async () => {
+    commonApi.getEnums.mockResolvedValue({
+      values: {}, labels: { source_ref_types: { expense: '费用单' } },
+    })
+    const wrapper = mountDrill([
+      { aml_id: 9, move_name: 'GEN-2026-0009', move_date: '2026-08-09', source_model: 'expense', source_id: 2, amount: null },
+      { aml_id: 10, move_name: 'GEN-2026-0010', move_date: '2026-08-10', source_model: 'expense', source_id: 3, amount: -120.5 },
+    ])
+    await flushPromises()
+    const list = wrapper.find('ul.rfd-list').text()
+    expect(list).toContain('费用单 · GEN-2026-0009 · 2026-08-09 · 金额待回查')
+    expect(list).toContain('费用单 · GEN-2026-0010 · 2026-08-10 · -120.50')
     wrapper.unmount()
   })
 })

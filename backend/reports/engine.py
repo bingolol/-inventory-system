@@ -9,6 +9,7 @@ from decimal import Decimal
 from typing import Any, Dict, List, Set
 
 from .dsl import Field, Source, Formula, Bucket, SqlContext
+from domain.ledger_sign import signed_by_side
 from enums import ReportSourceMode
 from errors import BusinessError, ErrorCode
 from operation_result import EntityType
@@ -19,6 +20,7 @@ class ReportEngine:
 
     def __init__(self):
         self._classified_cache = None
+        self._aml_rows = None
 
     def execute(self, fields: List[Field], snapshot, trace: bool = False,
                 source_mode: str = ReportSourceMode.INVOICE) -> Dict[str, Any]:
@@ -44,20 +46,20 @@ class ReportEngine:
         self._source_mode = source_mode
 
         ordered = self._topo_sort(fields)
-        ctx: Dict[str, Any] = {}  # {key: (value, [ids_or_tuples])}
+        ctx: Dict[str, Any] = {}  # {key: (value, [ids_or_tuples], amounts|None)}
 
         for field in ordered:
-            value, ids = self._resolve(field.source, snapshot, ctx)
+            value, ids, amounts = self._resolve(field.source, snapshot, ctx)
             if field.transform:
-                value, ids = self._apply_transform(field.transform, value, ids, snapshot, ctx)
-            ctx[field.key] = (value, ids)
+                value, ids, amounts = self._apply_transform(field.transform, value, ids, amounts, snapshot, ctx)
+            ctx[field.key] = (value, ids, amounts)
 
         # 组装结果
         if trace:
             result = {}
             for field in ordered:
-                value, ids = ctx[field.key]
-                entry = {"value": float(value), "contributions": self._format_contributions(ids, snapshot)}
+                value, ids, amounts = ctx[field.key]
+                entry = {"value": float(value), "contributions": self._format_contributions(ids, amounts, snapshot)}
                 if self._source_mode == ReportSourceMode.BOTH:
                     self._attach_verification(field, entry, snapshot, ctx)
                 result[field.key] = entry
@@ -66,7 +68,7 @@ class ReportEngine:
             if self._source_mode == ReportSourceMode.BOTH:
                 result = {}
                 for field in ordered:
-                    value, _ids = ctx[field.key]
+                    value, _ids, _amounts = ctx[field.key]
                     entry = {"value": float(value)}
                     self._attach_verification(field, entry, snapshot, ctx)
                     result[field.key] = entry
@@ -77,8 +79,8 @@ class ReportEngine:
         """source_mode=both 时，为 DualSource 字段附加总账对账"""
         s = field.source
         if s.formula == Formula.DUAL_SOURCE and s.secondary:
-            sec_val, sec_ids = self._resolve(s.secondary, snapshot, ctx)
-            prim_val = ctx.get(field.key, (Decimal("0"), []))[0]
+            sec_val, _sec_ids, _sec_amounts = self._resolve(s.secondary, snapshot, ctx)
+            prim_val = ctx.get(field.key, (Decimal("0"), [], None))[0]
             entry["verification"] = {
                 "ledger_value": float(sec_val),
                 "diff": round(float(prim_val - sec_val), 2),
@@ -96,8 +98,46 @@ class ReportEngine:
                 merged[code] = (prev_amount + amount, prev_ids + [(src, i) for _, i in ids])
         return merged
 
-    def _format_contributions(self, ids: list, snapshot) -> list:
-        """统一格式化 contributions：支持 aml_id 和 (source_type, txn_id) 两种格式"""
+    # ── 实例追溯:单条贡献金额 ──
+
+    def _aml_row_index(self, snapshot) -> dict:
+        """{aml_id: TraceItem}——trace_*_dc 求和用的同批快照行,借/贷即每行分录事实。"""
+        if self._aml_rows is None:
+            index = {}
+            for items in snapshot._trace_rows_by_code.values():
+                for item in items:
+                    index[item.aml_id] = item
+            self._aml_rows = index
+        return self._aml_rows
+
+    def _debit_net_amounts(self, snapshot, ids) -> dict:
+        """按借向净额(借-贷)从快照行取每条分录对字段值的贡献。
+
+        只给能在快照行里查到的分录;查不到的 id(如 StockMove)不进 dict,
+        序列化时落 amount=null 的显式缺口,不折 0。
+        """
+        index = self._aml_row_index(snapshot)
+        amounts = {}
+        for aid in ids:
+            if isinstance(aid, int):
+                row = index.get(aid)
+                if row is not None:
+                    amounts[aid] = signed_by_side(row.debit_l2, row.credit_l2, 'debit')
+        return amounts
+
+    def _normalize_resolved(self, snapshot, resolved) -> tuple:
+        """resolver 只回 (value, ids) 时按借向净额派生金额;自带第三元则尊重之。"""
+        if len(resolved) == 3:
+            return resolved
+        value, ids = resolved
+        return value, ids, self._debit_net_amounts(snapshot, ids)
+
+    def _format_contributions(self, ids: list, amounts, snapshot) -> list:
+        """统一格式化 contributions：支持 aml_id 和 (source_type, txn_id) 两种格式。
+
+        amount 是该条对字段值的净贡献,与字段 value 同源(同一批快照行、同一套
+        方向与符号);取不到的条目落 amount=null 的显式缺口,不折 0。
+        """
         if not ids:
             return []
         result = []
@@ -105,13 +145,16 @@ class ReportEngine:
         txn_items = []
         for item in ids:
             if isinstance(item, tuple):
-                txn_items.append({"source_type": item[0], "source_id": item[1]})
+                known = amounts is not None and item in amounts
+                txn_items.append({"source_type": item[0], "source_id": item[1],
+                                  "amount": float(amounts[item]) if known else None})
             elif isinstance(item, int):
                 aml_set.add(item)
         if aml_set:
             meta = snapshot.get_move_meta(aml_set)
             for aid in sorted(aml_set):
                 m = meta.get(aid, {})
+                known = amounts is not None and aid in amounts
                 result.append({
                     "aml_id": aid,
                     "move_id": m.get("move_id"),
@@ -119,6 +162,7 @@ class ReportEngine:
                     "move_date": str(m.get("move_date", "")),
                     "source_model": m.get("source_model", ""),
                     "source_id": m.get("source_id", 0),
+                    "amount": float(amounts[aid]) if known else None,
                 })
         result.extend(txn_items)
         return result
@@ -194,19 +238,20 @@ class ReportEngine:
         elif source.formula == Formula.SUM_FIELDS:
             return self._resolve_sum(source, ctx)
         elif source.formula == Formula.ESCAPE_HATCH:
-            return source.resolver(snapshot)
+            return self._normalize_resolved(snapshot, source.resolver(snapshot))
         elif source.formula == Formula.OPENING:
             ob = snapshot.opening_balance
             val = getattr(ob, source.key, Decimal("0")) if ob else Decimal("0")
-            return _d(val), []
+            return _d(val), [], {}
         elif source.formula == Formula.INVOICE_TAX_NET:
-            return self._resolve_invoice_tax_net(snapshot)
+            return self._normalize_resolved(snapshot, self._resolve_invoice_tax_net(snapshot))
         elif source.formula == Formula.STOCK_MOVES:
-            return self._resolve_stock_moves(snapshot)
+            from reports.inventory import stock_value
+            return self._normalize_resolved(snapshot, stock_value(snapshot))
         elif source.formula == Formula.BANK_TXNS:
-            return self._resolve_bank_txns(snapshot)
+            return self._normalize_resolved(snapshot, self._resolve_bank_txns(snapshot))
         elif source.formula == Formula.CASH_TXNS:
-            return self._resolve_cash_txns(snapshot)
+            return self._normalize_resolved(snapshot, self._resolve_cash_txns(snapshot))
         elif source.formula == Formula.CLASSIFIED_SUM:
             return self._resolve_classified_sum(source)
         elif source.formula == Formula.SQL_SOURCE:
@@ -216,8 +261,7 @@ class ReportEngine:
             logging.getLogger("inventory").warning(
                 f"ReportEngine._resolve: unknown formula {source.formula}, returning 0"
             )
-            return Decimal("0"), []
-            return Decimal("0"), []
+            return Decimal("0"), [], {}
 
     def _resolve_cum(self, source: Source, snapshot, mode: str) -> tuple:
         """按 Bucket 选择 trace_biz_dc / trace_pnl_dc （期间模式） 或 trace_bal / trace_crd"""
@@ -228,6 +272,10 @@ class ReportEngine:
         d_total = Decimal("0")
         c_total = Decimal("0")
         all_ids: List[int] = []
+        # 单条贡献方向与字段值同向:余额/期间净额按借向,贷向余额按贷向,定号走唯一入口
+        side = 'credit' if mode == "crd" else 'debit'
+        amounts: Dict[int, Decimal] = {}
+        index = self._aml_row_index(snapshot)
 
         for code in source.codes:
             # 期间模式：PERIOD_NET 用 trace_pnl_dc
@@ -253,17 +301,24 @@ class ReportEngine:
                 c_total += c
             all_ids.extend(ids)
 
+        for aid in all_ids:
+            row = index.get(aid)
+            if row is not None:
+                amounts[aid] = amounts.get(aid, Decimal("0")) + signed_by_side(row.debit_l2, row.credit_l2, side)
+
         if mode == "crd":
-            return c_total - d_total, all_ids
+            return c_total - d_total, all_ids, amounts
         elif mode == "period":
-            return d_total - c_total, all_ids
+            return d_total - c_total, all_ids, amounts
         else:  # bal
-            return d_total - c_total, all_ids
+            return d_total - c_total, all_ids, amounts
 
     def _resolve_composite(self, source: Source, snapshot, start, end) -> tuple:
         """多科目多方向组合"""
         value = Decimal("0")
         all_ids: List[int] = []
+        amounts: Dict[int, Decimal] = {}
+        index = self._aml_row_index(snapshot)
 
         has_period = start is not None and end is not None
 
@@ -293,49 +348,86 @@ class ReportEngine:
                     value += c * part.sign
                 else:
                     value += (d - c) * part.sign
+
+                # 单条贡献按同一 part 的方向与符号取,与该 part 对 value 的加法同源
+                for aid in ids:
+                    row = index.get(aid)
+                    if row is None:
+                        continue
+                    if part.side == "debit":
+                        take = row.debit_l2
+                    elif part.side == "credit":
+                        take = row.credit_l2
+                    else:
+                        take = signed_by_side(row.debit_l2, row.credit_l2, 'debit')
+                    amounts[aid] = amounts.get(aid, Decimal("0")) + take * part.sign
                 all_ids.extend(ids)
 
-        return value, all_ids
+        return value, all_ids, amounts
 
     def _resolve_sum(self, source: Source, ctx: dict) -> tuple:
         """SUM_FIELDS：汇总子字段的 value，合并 contributions，支持 sign"""
         value = Decimal("0")
         all_ids: List[int] = []
         signs = source.signs or {}
+        amounts = {}
         for dep in source.deps:
             if dep in ctx:
-                v, ids = ctx[dep]
+                v, ids, dep_amounts = ctx[dep]
                 value += v * signs.get(dep, 1)
                 all_ids.extend(ids)
-        return value, all_ids
+                if dep_amounts is None:
+                    # 任一子字段不可逐条分解,父字段也只落缺口,不拼一个对不上的数
+                    amounts = None
+                elif amounts is not None:
+                    sign = signs.get(dep, 1)
+                    for aid, amt in dep_amounts.items():
+                        amounts[aid] = amounts.get(aid, Decimal("0")) + amt * sign
+        return value, all_ids, amounts
 
-    def _apply_transform(self, transform: Source, value, aml_ids, snapshot, ctx: dict):
+    def _apply_transform(self, transform: Source, value, aml_ids, amounts, snapshot, ctx: dict):
         if transform.formula == Formula.POSITIVE_PART:
             v = max(value, Decimal("0"))
-            return v, aml_ids
+            if value < Decimal("0"):
+                # 总额被截断,逐条贡献对不上截断后的值,落缺口而不是编一个能对上的数
+                amounts = None
+            return v, aml_ids, amounts
         elif transform.formula == Formula.NEGATIVE_PART:
-            return max(-value, Decimal("0")), aml_ids
+            if value > Decimal("0"):
+                return max(-value, Decimal("0")), aml_ids, None
+            negated = None if amounts is None else {k: -v for k, v in amounts.items()}
+            return max(-value, Decimal("0")), aml_ids, negated
         elif transform.formula == Formula.OPENING_FALLBACK:
             if value == Decimal("0") and snapshot.opening_balance:
                 ob = snapshot.opening_balance
-                fallback = getattr(ob, transform.opening_key, Decimal("0"))
-                return _d(fallback), aml_ids
-            return value, aml_ids
+                fallback = _d(getattr(ob, transform.opening_key, Decimal("0")))
+                if fallback != Decimal("0"):
+                    # 值来自期初余额而非这些分录行,逐条贡献落缺口
+                    return fallback, aml_ids, None
+                return value, aml_ids, amounts
+            return value, aml_ids, amounts
         elif transform.formula == Formula.SUBACCOUNT_FALLBACK:
             if value == Decimal("0") and transform.subaccount_codes:
                 sub_value = Decimal("0")
                 sub_ids = []
+                sub_amounts = {}
+                index = self._aml_row_index(snapshot)
                 start = snapshot._period_start
                 end = snapshot._period_end
                 for sub_code in transform.subaccount_codes:
                     d, c, ids = snapshot.trace_pnl_dc(sub_code, start, end)
                     sub_value += d - c
                     sub_ids.extend(ids)
-                return sub_value, sub_ids
-            return value, aml_ids
+                for aid in sub_ids:
+                    row = index.get(aid)
+                    if row is not None:
+                        sub_amounts[aid] = sub_amounts.get(aid, Decimal("0")) + signed_by_side(row.debit_l2, row.credit_l2, 'debit')
+                return sub_value, sub_ids, sub_amounts
+            return value, aml_ids, amounts
         elif transform.formula == Formula.NEGATE:
-            return -value, aml_ids
-        return value, aml_ids
+            negated = None if amounts is None else {k: -v for k, v in amounts.items()}
+            return -value, aml_ids, negated
+        return value, aml_ids, amounts
 
     # ── 非总账数据源 ──
 
@@ -362,10 +454,6 @@ class ReportEngine:
 
         return output_tax_l1 - input_tax_l1, invoice_ids
 
-    def _resolve_stock_moves(self, snapshot) -> tuple:
-        from reports.inventory import stock_value
-        return stock_value(snapshot)
-
     def _resolve_bank_txns(self, snapshot) -> tuple:
         txns = snapshot.bank_transactions()
         value = Decimal("0")
@@ -391,7 +479,11 @@ class ReportEngine:
         return value, ids
 
     def _resolve_classified_sum(self, source: Source) -> tuple:
-        """从 _classified_cache 按 cf_code 取数求和"""
+        """从 _classified_cache 按 cf_code 取数求和。
+
+        分类缓存只有每码净额与交易 id,没有单笔金额,逐条贡献落显式缺口,
+        不在引擎侧重跑分类去凑数。
+        """
         cache = self._classified_cache or {}
         value = Decimal("0")
         ids = []
@@ -400,7 +492,7 @@ class ReportEngine:
                 amount, code_ids = cache[code]
                 value += amount
                 ids.extend(code_ids)
-        return value, ids
+        return value, ids, None
 
     def _resolve_sql_source(self, source: Source, snapshot) -> tuple:
         """执行第二条独立取数路径：调声明里的具名查询函数，不在引擎侧解析语句文本。
@@ -422,7 +514,7 @@ class ReportEngine:
                 code=ErrorCode.TRUTH_SOURCE_FIELD_MISSING,
                 data={"field": f"SQL_SOURCE:{source.sql_label}", "value": None},
             )
-        return Decimal(str(value)), []
+        return Decimal(str(value)), [], {}
 
 
 def _d(v) -> Decimal:

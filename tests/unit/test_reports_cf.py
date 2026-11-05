@@ -135,6 +135,8 @@ def test_cf_trace_returns_txn_contributions(cf_test_db):
     contrib = cf01["contributions"][0]
     # #210：贡献项的来源类型取 EntityType 成员，不再是 bank_txn 这类第三种写法
     assert contrib["source_type"] == EntityType.BANK_ENTRY.value
+    # #266：分类缓存只有每码净额，交易型单条金额落显式缺口（null），不折 0
+    assert contrib["amount"] is None
 def test_sql_cash_txns_value_reads_type_column(cf_test_db):
     """回归：独立 SQL 的现金流水净额必须走 CashFlowTransaction.type 列。
 

@@ -354,9 +354,11 @@ SOURCE_REF_DOCUMENT_VALUES = tuple(item.value for item in EntityType)
 SOURCE_REF_TYPE_VALUES = SOURCE_REF_DOCUMENT_VALUES + REPORT_SOURCE_KIND_VALUES
 
 # 来源类型的用户可见标签：两族都在这里命名一次，界面与生成文本都经 /api/enums 取，
-# 不再各自维护映射表（#212）。只覆盖下钻与照填清单实际会读到的取值：报表族全量 7 个，
-# 单据族取当前会作为来源发出的 6 个（invoice/product/opening_balance/personal_advance/
-# bank_entry/cash_flow）。表外取值显示中性的「来源」，不把内部编码露给界面。
+# 不再各自维护映射表（#212）。覆盖范围按取值的实际发出方定：报表族全量 7 个；
+# 单据族覆盖过账路径会写进凭证 source_model 的全部取值（下钻组成项逐条显示来源），
+# 与 tests/unit/test_source_ref_210.py 的标签完备性判据互钉。发票/商品不写凭证
+# source_model，保留标签只为照填清单的来源显示。表外取值显示
+# 中性的「来源」，不把内部编码露给界面。
 SOURCE_REF_TYPE_LABELS = {
     ReportSourceKind.ACCOUNT_MOVE: '凭证',
     ReportSourceKind.REPORT_VERSION: '报表版本',
@@ -366,11 +368,43 @@ SOURCE_REF_TYPE_LABELS = {
     ReportSourceKind.USER_STATEMENT: '用户说明',
     ReportSourceKind.RULE: '规则',
     EntityType.BANK_ENTRY.value: '银行流水',
+    EntityType.BANK_FEE_ENTRY.value: '银行手续费',
     EntityType.CASH_FLOW.value: '现金流水',
     EntityType.INVOICE.value: '发票',
     EntityType.OPENING_BALANCE.value: '期初余额',
     EntityType.PERSONAL_ADVANCE.value: '个人垫付',
+    EntityType.PERSONAL_ADVANCE_REPAY.value: '个人垫付还款',
     EntityType.PRODUCT.value: '商品',
+    EntityType.PURCHASE_ORDER.value: '采购订单',
+    EntityType.SALE_ORDER.value: '销售订单',
+    EntityType.SALE_RETURN.value: '销售退货',
+    EntityType.PURCHASE_RETURN.value: '采购退货',
+    EntityType.EXPENSE.value: '费用单',
+    EntityType.PAYMENT.value: '付款单',
+    EntityType.RECEIPT.value: '收款单',
+    EntityType.FIXED_ASSET.value: '固定资产入账',
+    EntityType.FIXED_ASSET_PURCHASE.value: '固定资产采购',
+    EntityType.FIXED_ASSET_DEPRECIATION.value: '固定资产折旧',
+    EntityType.FIXED_ASSET_DISPOSAL.value: '固定资产处置',
+    EntityType.INTANGIBLE_ASSET_PURCHASE.value: '无形资产采购',
+    EntityType.INTANGIBLE_ASSET_AMORTIZATION.value: '无形资产摊销',
+    EntityType.INTANGIBLE_ASSET_DISPOSAL.value: '无形资产处置',
+    EntityType.INVENTORY_ADJUSTMENT.value: '存货盘点调整',
+    EntityType.INVENTORY_ADJUSTMENT_APPROVAL.value: '存货盘点审批',
+    EntityType.PROJECT_COST_ENTRY.value: '项目费用',
+    EntityType.PROJECT_ISSUE.value: '项目领用出库',
+    EntityType.PROJECT_TRANSFER.value: '项目完工结转',
+    EntityType.VAT_TRANSFER_OUT.value: '增值税转出',
+    EntityType.VAT_EXEMPTION.value: '增值税免税',
+    EntityType.TAX_SURCHARGE.value: '附加税计提',
+    EntityType.TAX_INCOME.value: '所得税计提',
+    EntityType.TAX_INCOME_REVERSAL.value: '所得税冲回',
+    EntityType.TAX_INCOME_PRIOR_YEAR.value: '以前年度所得税补提',
+    EntityType.TAX_INCOME_PRIOR_YEAR_REVERSAL.value: '以前年度所得税冲回',
+    EntityType.TAX_INCOME_PRIOR_YEAR_CLOSE.value: '以前年度损益结转',
+    EntityType.TAX_INCOME_PRIOR_YEAR_CLOSE_REVERSAL.value: '以前年度损益结转冲回',
+    EntityType.PERIOD_CLOSE.value: '期末结转',
+    EntityType.YEAR_CLOSE.value: '年度结转',
 }
 
 # 业务事实可挂载的对象类型：值全部是 EntityType 成员，schema 校验引用这里的 pattern。

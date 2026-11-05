@@ -144,3 +144,8 @@ def test_trace_mode_returns_contributions(is_test_db):
     assert len(result["revenue"]["contributions"]) > 0
     # 种子精确值回归（#122）：收入 6001 贷方 1000
     assert result["revenue"]["value"] == 1000
+    # 单条净贡献（#266）：贷方行的贡献按字段方向取值
+    assert result["revenue"]["contributions"][0]["amount"] == 1000.0
+    # 期间净额字段(管理费用 6601 借 200)的单条贡献 = 该行借-贷
+    assert result["administrative_expenses"]["value"] == 200
+    assert result["administrative_expenses"]["contributions"][0]["amount"] == 200.0

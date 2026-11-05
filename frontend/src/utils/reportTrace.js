@@ -2,6 +2,7 @@
 // trace=true 时金额键是 {value, contributions} 嵌套读数，其余键是标量；
 // 这里把两种形状归一成「标量值 + 组成项数组」，界面不猜第三种形状。
 import { SOURCE_REF_GAP_TEXT, sourceRefLabel } from './reportFill'
+import { formatMoney } from './format'
 
 export function normalizeTraceReadings(payload) {
   const values = {}
@@ -20,11 +21,15 @@ export function normalizeTraceReadings(payload) {
 
 // 组成项一行的可读文案：单据类型走 /api/enums 的 source_ref_types 标签（唯一入口）；
 // 编号取凭证号，没有可读单号就落显式缺口，不显示数据库主键（#237 口径）。
-// trace 明细不含单条金额，金额不在此拼装，合计以行金额为准。
+// 金额是后端算好的单条净贡献（与行值同源），null 表示该来源没有单条金额
+// （期初兜底、聚合口径、被截断的重分类），落显式缺口不在前端猜。
+export const CONTRIBUTION_AMOUNT_GAP_TEXT = '金额待回查'
+
 export function contributionLineText(item, enums = null) {
   if (!item) return ''
   const type = sourceRefLabel(item.source_model || item.source_type, enums)
   const reference = item.move_name || SOURCE_REF_GAP_TEXT
   const date = item.move_date || '日期待补'
-  return `${type} · ${reference} · ${date}`
+  const amount = item.amount == null ? CONTRIBUTION_AMOUNT_GAP_TEXT : formatMoney(item.amount)
+  return `${type} · ${reference} · ${date} · ${amount}`
 }

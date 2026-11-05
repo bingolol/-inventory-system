@@ -60,10 +60,36 @@ def test_source_type_labels_have_one_owner():
 
 
 def test_document_types_emitted_by_drilldown_are_all_labelled():
-    """下钻实际会发出的单据族取值都有中文标签，界面不会露出内部编码。"""
-    emitted = {EntityType.BANK_ENTRY, EntityType.CASH_FLOW, EntityType.INVOICE,
-               EntityType.OPENING_BALANCE, EntityType.PERSONAL_ADVANCE, EntityType.PRODUCT}
-    assert all(SOURCE_REF_TYPE_LABELS[member.value] for member in emitted)
+    """下钻实际会发出的单据族取值都有中文标签，界面不会露出内部编码。
+
+    组成项逐条来自凭证行，source_model 取过账路径会写入的全部值（#266，
+    值域经测试子集实测与过账写点静态枚举核对）；发票/商品是照填清单来源，
+    不写凭证 source_model，标签只服务来源显示。
+    """
+    emitted = frozenset(member.value for member in (
+        EntityType.BANK_ENTRY, EntityType.BANK_FEE_ENTRY, EntityType.CASH_FLOW,
+        EntityType.OPENING_BALANCE, EntityType.PERSONAL_ADVANCE,
+        EntityType.PERSONAL_ADVANCE_REPAY, EntityType.PURCHASE_ORDER,
+        EntityType.SALE_ORDER, EntityType.SALE_RETURN, EntityType.PURCHASE_RETURN,
+        EntityType.EXPENSE, EntityType.PAYMENT, EntityType.RECEIPT,
+        EntityType.FIXED_ASSET, EntityType.FIXED_ASSET_PURCHASE,
+        EntityType.FIXED_ASSET_DEPRECIATION, EntityType.FIXED_ASSET_DISPOSAL,
+        EntityType.INTANGIBLE_ASSET_PURCHASE, EntityType.INTANGIBLE_ASSET_AMORTIZATION,
+        EntityType.INTANGIBLE_ASSET_DISPOSAL, EntityType.INVENTORY_ADJUSTMENT,
+        EntityType.INVENTORY_ADJUSTMENT_APPROVAL, EntityType.PROJECT_COST_ENTRY,
+        EntityType.PROJECT_ISSUE, EntityType.PROJECT_TRANSFER,
+        EntityType.VAT_TRANSFER_OUT, EntityType.VAT_EXEMPTION,
+        EntityType.TAX_SURCHARGE, EntityType.TAX_INCOME, EntityType.TAX_INCOME_REVERSAL,
+        EntityType.TAX_INCOME_PRIOR_YEAR, EntityType.TAX_INCOME_PRIOR_YEAR_REVERSAL,
+        EntityType.TAX_INCOME_PRIOR_YEAR_CLOSE, EntityType.TAX_INCOME_PRIOR_YEAR_CLOSE_REVERSAL,
+        EntityType.PERIOD_CLOSE, EntityType.YEAR_CLOSE,
+        EntityType.INVOICE, EntityType.PRODUCT,
+    ))
+    assert all(SOURCE_REF_TYPE_LABELS[value] for value in emitted)
+    # 反向钉死:单据族标签不超出「会发出的取值 ∪ 发票/商品」,防凭感觉加全量
+    doc_family_labelled = {k for k in SOURCE_REF_TYPE_LABELS
+                           if k not in set(REPORT_SOURCE_KIND_VALUES)}
+    assert doc_family_labelled == emitted
 
 
 @pytest.mark.parametrize("blank", ['', '   ', None, 0, -1, True])
