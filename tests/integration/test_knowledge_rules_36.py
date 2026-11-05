@@ -1,7 +1,4 @@
 """#36 知识规则：主应用 API 与申报模板行次/规则映射一致性集成测试。"""
-import ast
-from pathlib import Path
-
 from knowledge.catalog import load_default_catalog
 from knowledge.report_rows import TEMPLATE_EXTRA_KEYS, TEMPLATE_REPORT_ROWS
 from knowledge.seed import apply_catalog
@@ -31,26 +28,18 @@ def test_knowledge_api_through_main(client, db):
 
 
 def _template_income_keys():
-    """从利润表模板行定义中提取模板直读字段键。"""
-    source = Path('backend/crud/finance/cwbb_xqykjzz.py').read_text(encoding='utf-8')
-    tree = ast.parse(source)
-    keys = set()
+    """从行次映射表提取利润表模板直读字段键。
 
-    def collect(node):
-        """收集 AST 节点里的字符串常量。"""
-        if isinstance(node, ast.Constant) and isinstance(node.value, str):
-            keys.add(node.value)
-
-    for node in ast.walk(tree):
-        if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
-                and node.func.id == 'is_item'):
-            continue
-        for arg in node.args[2:5]:
-            if isinstance(arg, ast.List):
-                for element in arg.elts:
-                    collect(element)
-            else:
-                collect(arg)
+    #265 后行次↔字段的唯一真相源在 backend/reports/cwbb_lines.py（拼装与第三条
+    对账 side 都从它读）；本判据原先 AST 扫拼装函数里的 is_item 散写，散写收进
+    映射表后采集源随之迁移，知识规则库的模板映射要求（如 resource_tax）改为
+    钉在映射表的 legacy_keys 上。
+    """
+    from reports.cwbb_lines import CWBB_INCOME_STATEMENT_LINES
+    keys: set = set()
+    for line in CWBB_INCOME_STATEMENT_LINES:
+        keys.update(line.legacy_keys or ())
+        keys.update(line.dsl_keys or ())
     return keys
 
 
