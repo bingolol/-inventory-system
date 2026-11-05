@@ -1222,6 +1222,61 @@ SAMPLES: dict[str, tuple[list[tuple[str, str]], list[tuple[str, str]]]] = {
             ("tests/integration/conftest.py", 'from sqlalchemy import create_engine\n\n_temp_engine = create_engine("sqlite:///:memory:")\n'),
         ],
     ),
+    "G-55": (
+        [
+            # 退货模块里用平均成本顶替原 StockMove 快照（AS-11 prohibited 第 1 条）
+            ("backend/commands/orders/_sale.py",
+             "class ReturnSaleOrderHandler:\n    def handle(self, inv):\n        return inv.average_cost_l4 * 2\n"),
+            # 用 original.unit_cost 而非 total_cost/quantity（prohibited 第 2 条）
+            ("backend/commands/orders/_purchase.py",
+             "class ReturnPurchaseOrderHandler:\n    def handle(self, original):\n        return original.unit_cost * 2\n"),
+        ],
+        [
+            # 正确形状：原 StockMove.total_cost_l2 / quantity × 退货数量
+            ("backend/commands/orders/_sale.py",
+             "class ReturnSaleOrderHandler:\n    def handle(self, move, qty):\n"
+             "        return move.total_cost_l2 / move.quantity_l1 * qty\n"),
+            # 非退货模块里的 average_cost_l4 不属本判据（射程按路径形状）
+            ("backend/engine_inventory.py",
+             "def cost(inv):\n    return inv.average_cost_l4\n"),
+        ],
+    ),
+    "G-56": (
+        [
+            # 申报路径硬编码税率参与乘法
+            ("backend/engine_tax.py",
+             "def calculate_vat(rev):\n    return rev * Decimal(\"0.13\")\n"),
+            # 申报路径直读当前身份快照
+            ("backend/engine_tax.py",
+             "def calculate_vat(account):\n    return account.taxpayer_type_l3\n"),
+        ],
+        [
+            # 政策事实作税率：不硬编码
+            ("backend/engine_tax.py",
+             "def calculate_vat(rev, facts):\n    return rev * facts.standard_rate\n"),
+            # TaxpayerTypeHistory 按业务日期解析：正确来源
+            ("backend/engine_tax.py",
+             "def calculate_vat(rows):\n    return rows[0].taxpayer_type_l3\n"),
+        ],
+    ),
+    "G-57": (
+        [
+            # 库存调整 reason 可空
+            ("backend/schemas/order.py",
+             "class InventoryAdjust(BaseModel):\n    reason: Optional[str] = None\n"),
+            # 带默认值同样违反「空着的去向由必填决定」
+            ("backend/schemas/order.py",
+             "class StockAdjustmentCreate(BaseModel):\n    reason: str = \"\"\n"),
+        ],
+        [
+            # 必填：无默认
+            ("backend/schemas/order.py",
+             "class InventoryAdjust(BaseModel):\n    reason: str\n"),
+            # 必填：Field(...) 首参是省略号
+            ("backend/schemas/order.py",
+             "class InventoryAdjustCreate(BaseModel):\n    reason: str = Field(..., description=\"原因\")\n"),
+        ],
+    ),
     "G-54": (
         [
             # 五种落点各一条：0 是金额值不是空值

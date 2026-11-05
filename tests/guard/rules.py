@@ -3430,6 +3430,124 @@ def _detect_g54(rel: str, tree: ast.Module):
                 reason="column_default_zero",
             )
 
+# ---------- 规则声明层的静态判据（AS-11/AS-12/AS-13，#279）----------
+# `backend/rules/rules_definition.py` 的 AS-11/AS-12/AS-13 有完整声明（invariants +
+# prohibited + related_fields）但没有任何执行处：enforce_rules 不消费它们，护栏也不判这些
+# 形状，等于「禁令只写在声明里」。这三档让防线看见违规写法；运行时拦截另立票。
+#
+# 射程按形状而不是按文件：退货处理路径、申报路径都由「模块里出现过对应入口函数名」识别，
+# 不手写文件清单——清单会随重构腐掉，函数名是声明层自己写的触发条件。
+# 退货处理路径：声明层的两个入口 Handler（按形状认，不写文件清单）。
+_AS_RETURN_ENTRY = re.compile(r"ReturnSaleOrderHandler|ReturnPurchaseOrderHandler")
+# 申报路径：声明层写的是 calculate_vat / generate_vat_declaration，但实际实现分散在
+# 引擎、政策引擎、申报 CRUD 与税种模块里（_general_segment_vat / build_module_vat 等），
+# 只认那两个名字会把射程缩到 1 个文件。按「申报/增值税口径的函数名族」认路径，
+# 且**排除**非申报语境（校验、期间解析、发票辅助校验）。
+_AS_DECLARATION_ENTRY = re.compile(
+    r"calculate_vat|generate_vat_declaration|build_module_vat|_general_segment_vat|"
+    r"_small_scale_vat|compute_vat_prepaid|aggregate_vat_invoices|resolve_small_scale_vat_policy")
+_AS_DECLARATION_EXCLUDE = re.compile(
+    r"check_vat|vat_check|_has_declared_vat|resolve_vat_period|vat_calendar_window|"
+    r"vat_declaration_period_of|validate_private_advance_purchase")
+_AS_RATE_LITERAL = re.compile(r"^(?:0[.][0-9]+|1)$")
+
+
+def _as_module_text(tree: ast.Module) -> str:
+    """模块里出现过的标识符文本（用来认「这个文件是不是退货/申报路径」）。"""
+    return "\n".join(ast.unparse(node) for node in ast.walk(tree)
+                     if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)))
+
+
+def _detect_as11(rel: str, tree: ast.Module):
+    """AS-11：退货成本不许用平均成本顶替原 StockMove 的历史快照。"""
+    if not _AS_RETURN_ENTRY.search(_as_module_text(tree)):
+        return
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Attribute) and node.attr == "average_cost_l4":
+            yield Violation(
+                "G-55", rel, node.lineno,
+                "退货成本用 Inventory.average_cost_l4 顶替：退货必须溯源到原 StockMove 的历史成本快照"
+                "（AS-11「反向 StockMove.total_cost_l2 = 原入库 total_cost_l2 / 原数量 × 退货数量」），"
+                "平均成本会随后续入库漂移，冲回金额与原单不符",
+                reason="return_cost_average_cost",
+            )
+        elif isinstance(node, ast.Attribute) and node.attr == "unit_cost":
+            yield Violation(
+                "G-55", rel, node.lineno,
+                "退货成本用 original.unit_cost 顶替：应改读原 StockMove.total_cost_l2 / quantity，"
+                "单价快照在退货时点已不代表原入库成本（AS-11 prohibited 第 2 条）",
+                reason="return_cost_original_unit_cost",
+            )
+
+
+def _detect_as12(rel: str, tree: ast.Module):
+    """AS-12：报税数据源单一——禁硬编码税率字面量、禁读当前身份快照。"""
+    text = _as_module_text(tree)
+    if not _AS_DECLARATION_ENTRY.search(text) or _AS_DECLARATION_EXCLUDE.search(text):
+        return
+    for node in ast.walk(tree):
+        if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Mult):
+            for side in (node.left, node.right):
+                if not (isinstance(side, ast.Call) and getattr(side.func, "id", None) == "Decimal"
+                        and side.args and isinstance(side.args[0], ast.Constant)):
+                    continue
+                rendered = str(side.args[0].value)
+                if not _AS_RATE_LITERAL.match(rendered) or not 0 < float(rendered) <= 1:
+                    continue
+                yield Violation(
+                    "G-56", rel, node.lineno,
+                    f"申报路径用硬编码税率字面量 Decimal({rendered!r}) 参与乘法算税额：税率是政策事实，"
+                    "改读 backend/policy 的 PolicyFact 或 InvoiceItem.tax_rate_l1（AS-12 prohibited 第 1 条）",
+                    reason="declaration_hardcoded_rate",
+                )
+        elif (isinstance(node, ast.Attribute) and node.attr == "taxpayer_type_l3"
+              and isinstance(node.value, ast.Name) and node.value.id != "TaxpayerTypeHistory"):
+            yield Violation(
+                "G-56", rel, node.lineno,
+                f"申报路径直读 {ast.unparse(node)} 当前快照：身份必须按业务日期经 "
+                "services.taxpayer_history.resolve_identity_record / TaxpayerTypeHistory 解析"
+                "（AS-12 invariants 第 3 条：不读 Account.taxpayer_type_l3 当前快照）",
+                reason="declaration_current_identity_snapshot",
+            )
+
+
+def _detect_as13(rel: str, tree: ast.Module):
+    """AS-13：库存调整 delta != 0 时 reason 必填（schema/命令层不得可空或带默认值）。"""
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.ClassDef):
+            continue
+        # 只认「库存调整」相关的 schema/命令类：类名含 adjustment/adjust
+        if "adjust" not in node.name.lower():
+            continue
+        for stmt in node.body:
+            if not isinstance(stmt, ast.AnnAssign) or not isinstance(stmt.target, ast.Name):
+                continue
+            if stmt.target.id != "reason":
+                continue
+            # 必填写法有两种：reason: str 与 reason: str = Field(pattern=...)（无 default）。
+            # 只有「Optional 标注」或「真给了默认值」才算可空/可省略。
+            optional = (isinstance(stmt.annotation, ast.Subscript)
+                        and getattr(stmt.annotation.value, "id", None) == "Optional")
+            has_default = stmt.value is not None
+            if isinstance(stmt.value, ast.Call) and getattr(stmt.value.func, "id", None) == "Field":
+                keywords = {kw.arg: kw.value for kw in stmt.value.keywords if kw.arg}
+                if "default" in keywords:
+                    has_default = True
+                elif stmt.value.args:
+                    # 首参是 Ellipsis 表示必填（pydantic 语义），其余位置首参就是默认值
+                    first = stmt.value.args[0]
+                    has_default = not (isinstance(first, ast.Constant) and first.value is Ellipsis)
+                else:
+                    has_default = False
+            if optional or has_default:
+                yield Violation(
+                    "G-57", rel, stmt.lineno,
+                    f"库存调整 {node.name}.reason 可空或带默认值：delta != 0 的调整必须写明原因，"
+                    "「空着的去向由必填决定」（AS-13 invariants 第 3 条）；另两条（DELETE 403、"
+                    "/reverse 二次确认）是运行时中间件行为，静态判据不覆盖，另立运行时票",
+                    reason="stock_adjustment_reason_optional",
+                )
+
 def _detect_g51(rel: str, tree: ast.Module):
     """测试/脚本摘掉账本存储防线触发器，必须在同一函数内装回来。"""
     for func in (n for n in ast.walk(tree)
@@ -3487,6 +3605,9 @@ PYTHON_DETECTORS = {
     "G-51": _detect_g51,
     "G-52": _detect_g52,
     "G-54": _detect_g54,
+    "G-55": _detect_as11,
+    "G-56": _detect_as12,
+    "G-57": _detect_as13,
 }
 
 JS_DETECTORS = {
@@ -3620,6 +3741,28 @@ RULE_META_ENTRIES: tuple[RuleMeta, ...] = (
         "（单笔业务事实被猜成 0）逐条改造另票推进（#245）",
         "error",
     ),
+    RuleMeta(
+        "G-55",
+        "AS-11 退货成本溯源：退货处理路径（ReturnSaleOrderHandler/ReturnPurchaseOrderHandler 所在模块）"
+        "内不得用 Inventory.average_cost_l4 或 original.unit_cost 顶替原 StockMove 的历史成本快照；"
+        "正确形状是原 StockMove.total_cost_l2 / quantity × 退货数量（#279）",
+        "error",
+    ),
+    RuleMeta(
+        "G-56",
+        "AS-12 报税数据源单一：申报路径（calculate_vat/generate_vat_declaration 所在模块）内不得用"
+        "硬编码税率字面量 Decimal(0.x) 参与乘法算税额（改读 policy 的 PolicyFact 或 "
+        "InvoiceItem.tax_rate_l1），也不得直读 Account.taxpayer_type_l3 当前快照（身份按业务日期"
+        "经 TaxpayerTypeHistory / resolve_identity_record 解析）（#279）",
+        "error",
+    ),
+    RuleMeta(
+        "G-57",
+        "AS-13 库存调整原因必填：库存调整 schema/命令类的 reason 不得 Optional、不得带默认值"
+        "（delta != 0 时 reason 必填）。AS-13 另两条（已过账 DELETE 被 403 拦、/reverse 受二次确认）"
+        "是运行时中间件行为，静态判据不覆盖，显式登记另立运行时票（#279）",
+        "error",
+    ),
 )
 
 
@@ -3668,6 +3811,13 @@ SCOPES = {
     "python_ledger_defense": FileScope(
         includes=(("tests", "**/*.py"), ("scripts", "**/*.py")),
         excludes=("tests/fixtures/", "scripts/ARCHIVE/"),
+    ),
+    # AS-11/AS-12/AS-13 静态判据（#279）：退货/申报路径按形状识别（模块里出现过声明层的
+    # 入口函数名即算该路径），射程 = 现役生产码；运行时拦截（DELETE 403、/reverse 二次确认）
+    # 静态判不了，显式登记不覆盖，另立运行时票。
+    "python_rule_declarations": FileScope(
+        includes=(("backend", "**/*.py"),),
+        excludes=("backend/migrations/", "backend/scripts/", "backend/ARCHIVE/"),
     ),
     # G-54 金额缺省取 0：射程与 G-40 写路径档同（backend 生产 + mcp_server，排除
     # migrations/scripts/ARCHIVE/utils.price）。**暂不接入 SCOPED_RULES**：存量 171 处按
@@ -3886,6 +4036,9 @@ SCOPES = {
 # 每个范围跑哪些规则（Python 范围用 PYTHON_DETECTORS，JS 范围用 JS_DETECTORS）
 SCOPED_RULES = {
     "python_tests": ("G-01", "G-02", "G-03", "G-04", "G-05", "G-28", "G-41"),
+    # AS-11/AS-12/AS-13 静态判据（#279）：射程 = 现役生产码（退货与申报路径按形状识别，
+    # 不手写文件清单）。存量已实测清零（AS-11/AS-12 形状 0 处；AS-13 的 2 处 reason 可空已同轮改必填）。
+    "python_rule_declarations": ("G-55", "G-56", "G-57"),
     "python_ledger_defense": ("G-51",),
     "python_test_isolation": ("G-52",),
     "python_tests_non_unit": ("G-06",),
