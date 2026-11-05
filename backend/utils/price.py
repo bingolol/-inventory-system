@@ -64,6 +64,29 @@ def quantize(x):
     return _d(x).quantize(Q2, rounding=ROUND_HALF_UP)
 
 
+def quantum(digits: int) -> Decimal:
+    """精度量子唯一生成处：小数位数 → Decimal 量子。
+
+    除法保留位数不是 2 位时（单位成本 6 位、按精度参数变化的场合）一律由此函数取得量子，
+    调用方不得自拼 ``Decimal("0." + "0" * (n - 1) + "1")`` 之类的字符串量子。
+    """
+    return Decimal(1).scaleb(-digits)
+
+
+def quantize_to(x, digits: int) -> Decimal:
+    """按小数位数量化：ROUND_HALF_UP，量子走 quantum()。"""
+    return _d(x).quantize(quantum(digits), rounding=ROUND_HALF_UP)
+
+
+def minus(left, right) -> Decimal:
+    """金额相减唯一实现：两侧 Decimal 化后相减，ROUND_HALF_UP 到分。
+
+    读侧「两个已算好的金额相减」一律经此函数，不得自带 quantize。
+    校验式不适用——校验是验证两个已有数是否一致，留在读侧并标 ``@verifies``。
+    """
+    return (_d(left) - _d(right)).quantize(Q2, rounding=ROUND_HALF_UP)
+
+
 def line_tax_fallback_allowed(line_count: int, total_tax) -> bool:
     """口径11：单行票可用整票税额兜底；整票税额为 0 的多行票允许不填行税额。
 
@@ -98,9 +121,7 @@ def with_tax_from(amount_without_tax, tax_amount) -> Decimal:
 
 def without_tax_from(amount_with_tax: Decimal, tax_amount: Decimal) -> Decimal:
     """含税金额 - 税额 → 不含税金额（BR-27 合规）"""
-    a = _d(amount_with_tax)
-    t = _d(tax_amount)
-    return (a - t).quantize(Q2, rounding=ROUND_HALF_UP)
+    return minus(amount_with_tax, tax_amount)
 
 
 def split_amounts(amount_with_tax: Decimal, tax_rate: Decimal):
