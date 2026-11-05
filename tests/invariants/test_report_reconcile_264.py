@@ -11,9 +11,11 @@
 3. HTTP 侧——?reconcile=true 的 _reconciliation 载荷可辨，且对账取值恒为 invoice 口径；
 4. HTTP 侧——source_mode 三种口径的响应形态，以及非法取值必须被拒绝。
 
-分歧只由数据制造：两条通道都是「两路径读同一张表用了不同条件」的既有缝隙
-（state 过滤、COMPOSITE 的 prefix_match），不改生产码、不动 RECONCILE_TOLERANCE、
-不 monkeypatch 判定函数、不加 skip/xfail。
+分歧只由数据制造：两路径的现存缝隙是 state 过滤（DSL 侧折叠不看 state，
+SQL 侧只认 state='posted'）。COMPOSITE 的 prefix_match 两侧同一套展开语义——
+engine 只在 cum 分支认 part.prefix_match，SQL 侧 _sql_ledger_query 按同一条件
+展开前缀，子科目挂账不再构成分歧源。不动 RECONCILE_TOLERANCE、不 monkeypatch
+判定函数、不加 skip/xfail。
 """
 import pytest
 from datetime import datetime
@@ -49,6 +51,9 @@ ADMIN_EXP = Decimal("2000")
 # 反证用的分歧数据
 DRAFT_AMOUNT = Decimal("800")
 SUB_SURCHARGE = Decimal("500")
+SUB_INCOME = Decimal("700")
+# 反证用例自建的子科目：6001 的子科目，账套清单里没有，仅存在于用例临时账本
+SUB_INCOME_CODE = "600101"
 
 # to_dict 的载荷字段集（HTTP 侧形状判据）
 _PAYLOAD_KEYS = {"key", "label", "engine_value", "sql_value", "diff",
@@ -95,6 +100,20 @@ def _add_move(db, ledger_id, on_date, lines, *, source_type="sale", state="poste
         ))
     db.flush()
     return move
+
+
+def _add_sub_account(db, ledger_id, code, name, account_type):
+    """在用例临时账本里补一行子科目，供「子科目挂账」场景造数据。
+
+    形态与 tests/integration/test_engine_ledger.py 的直接插行一致；仅测试库，
+    不碰账套清单（account_codes.CHART_OF_ACCOUNTS）。
+    """
+    from models_finance import LedgerAccount
+    row = LedgerAccount(ledger_id=ledger_id, code=code, name=name,
+                        account_type=account_type)
+    db.add(row)
+    db.flush()
+    return row
 
 
 def _reconcile_bs(db, source_mode="invoice"):
@@ -321,16 +340,14 @@ class TestReconcileDetectsDivergence:
         assert _field(_reconcile_is(db), "administrative_expenses").matched is True
         assert _reconcile_is(db).mismatched_count == 0
 
-    def test_subaccount_posting_exposes_prefix_match_gap(self, db, book):
-        """DSL 侧 COMPOSITE 认 prefix_match，SQL 侧只按 code.in_ 精确匹配。
+    def test_subaccount_posting_matches_across_prefix_expansion(self, db, book):
+        """子科目挂账（640302）时 period_profit 两侧同一套前缀语义，读数一致。
 
         税金及附加明细记在子科目（640302）是标准账法（engine_journal 的
         6403xx 映射、tax_declaration_commands 的计提都落在子科目）：period_profit
-        的 DSL 侧用 trace_cum_dc_prefix 覆盖 6403%，SQL 侧只查 6403 本身，两路径分歧。
-
-        本用例钉的是「对账报得出这条分歧」以及两侧各自的读数口径。SQL 侧若改为
-        按 prefix_match 取数，期望值应变为 matched=True + diff=0（连带本票报告里
-        提的 period_profit 假差异一起消失），届时按那条语义更新断言。
+        的 DSL 侧用 trace_cum_dc_prefix 覆盖 6403%，SQL 侧 _sql_ledger_query 对
+        prefix_match 的 part 同样按 LIKE '6403%' 展开——两侧都吃进子科目明细，
+        子科目挂账不比出假差异。
         """
         savepoint = db.begin_nested()
         _add_move(db, book, _day(18), [
@@ -338,24 +355,24 @@ class TestReconcileDetectsDivergence:
             (BANK_DEPOSITS, Decimal("0"), SUB_SURCHARGE),
         ], source_type="tax_surcharge", name="SUB-SURCHARGE")
 
-        baseline_profit = SALE_INCOME - COGS - ADMIN_EXP
+        expected = SALE_INCOME - COGS - ADMIN_EXP - SUB_SURCHARGE
         f = _field(_reconcile_bs(db), "period_profit")
-        assert f.matched is False, "子科目挂账造成的两路径分歧必须被报成不匹配"
+        assert f.matched is True, "子科目挂账两侧都按前缀展开，不应报差异"
         # DSL 侧前缀匹配吃进 640302，费用增加 → 利润减少
-        assert f.engine_value == baseline_profit - SUB_SURCHARGE
-        # SQL 侧精确匹配 6403，漏掉子科目，停在未含该笔明细的读数
-        assert f.sql_value == baseline_profit
-        assert f.diff == -SUB_SURCHARGE
+        assert f.engine_value == expected, "DSL 侧应把 640302 明细折进 period_profit"
+        assert f.sql_value == expected, "SQL 侧应按前缀语义吃进 640302 明细"
+        assert f.diff == Decimal("0")
+        assert not f.skipped
 
         res = _reconcile_bs(db)
-        assert res.mismatched_count == 1, _mismatch_lines(res)
-        assert [m.key for m in res.mismatches()] == ["period_profit"]
+        assert res.mismatched_count == 0, _mismatch_lines(res)
 
         savepoint.rollback()
 
         back = _field(_reconcile_bs(db), "period_profit")
-        assert back.matched is True, "撤掉子科目数据后同一用例必须转绿"
+        assert back.matched is True, "撤掉子科目数据后同一用例必须保持绿"
         assert back.diff == Decimal("0")
+        assert back.engine_value == SALE_INCOME - COGS - ADMIN_EXP
 
     def test_main_code_posting_keeps_both_paths_consistent(self, db, book):
         """正对照：同一笔金额记在主科目 6403 本身时两路径一致。
@@ -377,6 +394,44 @@ class TestReconcileDetectsDivergence:
         assert f.diff == Decimal("0")
 
         savepoint.rollback()
+        assert _reconcile_bs(db).mismatched_count == 0
+
+    def test_non_prefix_composite_keeps_exact_match_on_subaccount_posting(self, db, book):
+        """prefix_match=False 的 COMPOSITE 字段在子科目挂账时两侧都不吸收该明细。
+
+        收入明细挂在子科目 600101（用例自建的 6001 子科目）时：IS revenue 的
+        parts 未开 prefix_match，engine 按精确编码取数看不见它，SQL 侧同样必须
+        精确匹配——若前缀展开泄漏进非前缀 part，sql_value 会多出该笔、当场红。
+        同一笔在 BS 侧 period_profit（prefix_match=True）则两侧都按 6001% 展开
+        读进利润，作为「子科目数据两条路径都可见」的正对照，排除数据本身造不出来的可能。
+        """
+        savepoint = db.begin_nested()
+        _add_sub_account(db, book, SUB_INCOME_CODE, "主营业务收入-A产品", "income")
+        _add_move(db, book, _day(16), [
+            (BANK_DEPOSITS, SUB_INCOME, Decimal("0")),
+            (SUB_INCOME_CODE, Decimal("0"), SUB_INCOME),
+        ], source_type="sale", name="SUB-INCOME")
+
+        # 反证主体：非前缀 COMPOSITE 字段两侧读数都停在主科目精确匹配
+        f = _field(_reconcile_is(db), "revenue")
+        assert f.engine_value == SALE_INCOME, "engine 对未开 prefix_match 的 part 应按精确编码取数"
+        assert f.sql_value == SALE_INCOME, "SQL 侧同样应精确匹配，不得吸收子科目明细"
+        assert f.matched is True and f.diff == Decimal("0")
+
+        # 正对照：同一笔子科目明细，前缀字段两侧都读得到
+        p = _field(_reconcile_bs(db), "period_profit")
+        expected_profit = SALE_INCOME - COGS - ADMIN_EXP + SUB_INCOME
+        assert p.engine_value == expected_profit, "DSL 侧应按前缀吃进 600101 明细"
+        assert p.sql_value == expected_profit, "SQL 侧应按前缀吃进 600101 明细"
+        assert p.matched is True and p.diff == Decimal("0")
+
+        assert _reconcile_is(db).mismatched_count == 0, _mismatch_lines(_reconcile_is(db))
+        assert _reconcile_bs(db).mismatched_count == 0
+
+        savepoint.rollback()
+
+        assert _field(_reconcile_is(db), "revenue").engine_value == SALE_INCOME
+        assert _reconcile_is(db).mismatched_count == 0
         assert _reconcile_bs(db).mismatched_count == 0
 
 

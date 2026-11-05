@@ -151,9 +151,14 @@ _INTERNAL_TRANSFER_MODELS = frozenset({
 })
 
 
+def _like_prefix(code: str) -> str:
+    """科目编码转 LIKE 前缀串：%/_/\\ 一律按字面匹配，与 Python startswith 对齐。"""
+    return code.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
 def _sql_ledger_query(db, ledger, codes: List[str], bucket: Bucket,
                       start=None, end=None, bs_cutoff=None,
-                      source_mode: str = "include") -> Tuple[Decimal, Decimal]:
+                      source_mode: str = "include", prefix: bool = False) -> Tuple[Decimal, Decimal]:
     """独立 SQL 查询：返回 (sum_debit, sum_credit)
 
     不复用 snapshot.trace_* 方法，直接 ORM 查询。
@@ -161,9 +166,14 @@ def _sql_ledger_query(db, ledger, codes: List[str], bucket: Bucket,
     - "include": 只包含 _INTERNAL_TRANSFER_MODELS 中的 source_model
     - "exclude": 排除 bucket 对应的 source_model
     - "all": 不做 source_model 过滤
+    prefix:
+    - False: 科目编码精确匹配（code IN）
+    - True: 前缀匹配（code LIKE 'code%'，含编码本身），与引擎
+      trace_cum_dc_prefix 的 `full_code == code or full_code.startswith(code)`
+      同一套语义
     """
     from models_finance import AccountMove, AccountMoveLine, LedgerAccount
-    from sqlalchemy import func
+    from sqlalchemy import func, or_
 
     q = db.query(
         func.coalesce(func.sum(AccountMoveLine.debit_l2), 0).label("d"),
@@ -171,9 +181,16 @@ def _sql_ledger_query(db, ledger, codes: List[str], bucket: Bucket,
     ).select_from(LedgerAccount
     ).join(AccountMoveLine, AccountMoveLine.ledger_account_id == LedgerAccount.id
     ).join(AccountMove, AccountMoveLine.move_id == AccountMove.id
-    ).filter(
+    )
+    if prefix:
+        q = q.filter(or_(*(
+            LedgerAccount.code.like(_like_prefix(code) + "%", escape="\\")
+            for code in codes
+        )))
+    else:
+        q = q.filter(LedgerAccount.code.in_(codes))
+    q = q.filter(
         LedgerAccount.ledger_id == ledger.id,
-        LedgerAccount.code.in_(codes),
         AccountMove.state == "posted",
     )
 
@@ -445,23 +462,26 @@ class ReportReconciliation:
         # 这些是 transform，不应在 source 位置出现；若出现，跳过
         return None, f"未知/Transform formula: {formula}", True, "unknown_formula"
 
-    def _sql_ledger(self, codes: List[str], bucket: Bucket, mode: str) -> Tuple[Decimal, Decimal]:
+    def _sql_ledger(self, codes: List[str], bucket: Bucket, mode: str,
+                    prefix: bool = False) -> Tuple[Decimal, Decimal]:
         """总账查询：与 ReportEngine._resolve_cum 口径对齐
 
         cum 模式（CUM_BALANCE/CUM_CREDIT）：与 engine 的 trace_cum_dc 一致，不排除 source_model
         period 模式（PERIOD_NET）：按 bucket 排除（与 engine 的 trace_pnl_dc/trace_biz_dc 一致）
+        prefix：前缀匹配科目编码（cum 模式下与 trace_cum_dc_prefix 同语义），仅由
+        COMPOSITE 的 part.prefix_match 驱动
         """
         if mode == "cum":
             # cum 模式：engine 用 trace_cum_dc 不排除任何 source_model
             return _sql_ledger_query(
                 self.db, self._ledger, codes, bucket,
-                bs_cutoff=self._bs_cutoff, source_mode="all",
+                bs_cutoff=self._bs_cutoff, source_mode="all", prefix=prefix,
             )
         else:  # period
             return _sql_ledger_query(
                 self.db, self._ledger, codes, bucket,
                 start=self._period_start, end=self._period_end,
-                source_mode="exclude",
+                source_mode="exclude", prefix=prefix,
             )
 
     def _reconcile_composite(self, source: Source) -> Decimal:
@@ -470,12 +490,17 @@ class ReportReconciliation:
         模式选择与 engine._resolve_composite 对齐：
         - BS（无 period_start/end）→ cum 模式（用 bs_cutoff）
         - IS（有 period_start/end）→ period 模式
+
+        prefix_match 与 engine 同一套分支：engine 只在 cum 分支认
+        part.prefix_match（trace_cum_dc_prefix），period 分支一律按精确编码逐科
+        取数；SQL 侧同样只在 cum 模式展开前缀，保证两条路径不因该开关比出假差异。
         """
         has_period = self._period_start is not None and self._period_end is not None
         mode = "period" if has_period else "cum"
         value = Decimal("0")
         for part in source.parts:
-            d, c = self._sql_ledger(part.codes, source.bucket, mode=mode)
+            prefix = part.prefix_match and mode == "cum"
+            d, c = self._sql_ledger(part.codes, source.bucket, mode=mode, prefix=prefix)
             if part.side == "debit":
                 value += d * part.sign
             elif part.side == "credit":
