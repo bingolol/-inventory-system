@@ -28,7 +28,7 @@ from commands.orders import (
 )
 # BR-27: tax_amount 为外部输入，发票税额不再内部推导
 
-from utils import _d, Q2
+from utils import _d
 from utils.period import quarter_bounds
 from utils.price import (
     split_amounts,
@@ -162,9 +162,9 @@ async def get_invoices(
     return InvoiceListResponse(
         total=total, items=invoice_outs,
         summary=InvoiceListSummary(
-            amount_without_tax=_d(agg[0]).quantize(Q2),
-            tax_amount=_d(agg[1]).quantize(Q2),
-            amount_with_tax=_d(agg[2]).quantize(Q2),
+            amount_without_tax=price_quantize(agg[0]),
+            tax_amount=price_quantize(agg[1]),
+            amount_with_tax=price_quantize(agg[2]),
         ),
     )
 

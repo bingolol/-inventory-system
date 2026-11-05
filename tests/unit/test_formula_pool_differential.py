@@ -9,7 +9,7 @@
   B 展示层减法（含税-税额、两个已算好的金额相减）→ utils.price.minus / without_tax_from
 """
 from datetime import date, datetime
-from decimal import Decimal, ROUND_HALF_UP
+from decimal import ROUND_HALF_EVEN, Decimal, ROUND_HALF_UP
 
 import pytest
 
@@ -311,3 +311,37 @@ class TestDisplaySubtractionSwitch:
     def test_str_from_float_inputs_match_legacy(self, left, right):
         """Form 参数是字符串：_d 折算路径与改造前显式 _d() 形态同值。"""
         assert minus(str(left), str(right)) == _legacy_without_tax(left, right)
+
+
+class TestSumQuantizePoolSwitch:
+    """列表合计的精度处理走池（X3 档）：改前默认 HALF_EVEN，改后池内 HALF_UP。
+
+    合计是对 Numeric(12,2) 已落库金额列的 SQL SUM，结果必为分级值——
+    分级值不存在半分界，两种舍入模式逐位同值；只有 3 位以上金额才会分道，
+    那种值进不了这条取数路径（正对照见 test_half_cent_modes_differ）。
+    """
+
+    @pytest.mark.parametrize("parts", [
+        [Decimal("100.00"), Decimal("13.00")],
+        [Decimal("0.01")] * 7,
+        [Decimal("999999.99"), Decimal("0.01")],
+        [Decimal("20.01"), Decimal("20.01"), Decimal("20.01")],
+        [Decimal("0")],
+        [Decimal("-113.00"), Decimal("113.00")],
+    ])
+    def test_pool_and_default_mode_agree_on_cent_sums(self, parts):
+        summed = sum(parts, Decimal("0"))
+        assert quantize(summed) == summed.quantize(Q2)          # 改后：池内 HALF_UP
+        assert quantize(summed) == summed.quantize(Q2, rounding=ROUND_HALF_EVEN)
+
+    def test_float_noise_shape_still_agrees(self):
+        """REAL 回读带二进制噪声时，两种模式仍同值（噪声远小于半分界）。"""
+        noisy = Decimal(str(0.1 + 0.2))                         # 0.30000000000000004
+        assert noisy != Decimal("0.30")                          # 噪声确实存在
+        assert quantize(noisy) == Decimal("0.30") == noisy.quantize(Q2)
+
+    def test_half_cent_modes_differ(self):
+        """正对照：3 位金额的半分界值上两种模式才会分道，证明上面的「同值」不是空断言。"""
+        half_cent = Decimal("100.125")
+        assert half_cent.quantize(Q2) == Decimal("100.12")                   # 默认 HALF_EVEN
+        assert quantize(half_cent) == Decimal("100.13")                      # 池内 HALF_UP
