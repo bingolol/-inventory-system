@@ -18,10 +18,6 @@ import pytest
 from decimal import Decimal
 
 from test_support.http_client import IsolatedTestClient as TestClient
-from sqlalchemy import create_engine
-from sqlalchemy.orm import sessionmaker
-import tempfile
-import uuid
 
 from main import app
 from database import get_db, Base
@@ -43,14 +39,10 @@ def _extract_data(resp_json):
 from accounting_engine import AccountingEngine
 
 
-# 测试数据库（文件 SQLite，唯一路径）
+# 测试数据库（文件 SQLite，唯一路径）：临时库与会话工厂由 db_builder 一并返回，
+# 不再在导入期另建一个 sessionmaker。
 from test_support.db_builder import make_temp_file_db
 test_engine, TestingSessionLocal, _db_cleanup = make_temp_file_db("invasset_")
-TestingSessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=test_engine)
-
-
-# 保存原始生产数据库 URL（用于隔离验证）
-ORIGINAL_PROD_DB_URL = str(database.get_engine().url)
 
 
 @pytest.fixture(autouse=True)
@@ -90,18 +82,25 @@ def setup_db(monkeypatch):
 
 # ── 隔离验证测试 ──
 
+@pytest.fixture(scope="module")
+def prod_db_url():
+    """隔离验证的基线：module 级 fixture 先于 function 级 setup_db 装配，此时读到的
+    仍是生产 engine；写进模块常量会在导入期取值、被 setup_db 的 monkeypatch 甩开。"""
+    return str(database.get_engine().url)
+
+
 @pytest.mark.golden
-def test_database_isolation():
+def test_database_isolation(prod_db_url):
     """验证测试数据库与生产数据库完全隔离"""
     # 测试 engine 应该指向临时数据库
     test_url = str(test_engine.url)
     assert "invasset_" in test_url, f"测试 engine 未指向测试数据库: {test_url}"
 
     # 生产 engine URL 应该指向原始数据库
-    assert "invasset_" not in ORIGINAL_PROD_DB_URL, f"生产 engine 被污染: {ORIGINAL_PROD_DB_URL}"
+    assert "invasset_" not in prod_db_url, f"生产 engine 被污染: {prod_db_url}"
 
     # 两者应该不同
-    assert test_url != ORIGINAL_PROD_DB_URL, "测试数据库与生产数据库路径相同"
+    assert test_url != prod_db_url, "测试数据库与生产数据库路径相同"
 
 
 @pytest.fixture(autouse=True)

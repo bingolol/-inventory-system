@@ -1185,6 +1185,26 @@ SAMPLES: dict[str, tuple[list[tuple[str, str]], list[tuple[str, str]]]] = {
              'DISARM_SQL = "DROP TRIGGER IF EXISTS trg_immutable_account_moves"\n'),
         ],
     ),
+    "G-52": (
+        [
+            # 导入期建会话：与同进程其它层的类级整表重建错位（#257 的缺陷形状）
+            ("tests/e2e/demo.py", 'db = SessionLocal()\n\n\ndef test_demo():\n    assert 1\n'),
+            # 导入期建库：init_db 会整表建结构与迁移
+            ("tests/e2e/demo.py", 'init_db()\n\n\ndef test_demo():\n    assert 1\n'),
+            # 导入期建账：账本身份也是写库
+            ("tests/e2e/demo.py", '_ensure_account_identity()\n\n\ndef test_demo():\n    assert 1\n'),
+            # 把会话工厂按名字绑进模块作用域：绑的是导入期那份工厂
+            ("tests/integration/demo.py", 'from database import SessionLocal\n\nACCOUNT = SessionLocal().query(Model).first()\n'),
+        ],
+        [
+            # 搬进夹具（函数体）属调用时执行，不是导入期
+            ("tests/e2e/demo.py", 'def _bootstrap():\n    db = SessionLocal()\n    return db\n\n\ndef test_demo():\n    assert 1\n'),
+            # 调用时解析：database.SessionLocal() 不绑名字，换库后跟着走
+            ("tests/e2e/demo.py", 'import database\n\n\ndef test_demo():\n    db = database.SessionLocal()\n    assert db\n'),
+            # conftest 的独立临时 engine 工装：指向内存库，不写共享库
+            ("tests/integration/conftest.py", 'from sqlalchemy import create_engine\n\n_temp_engine = create_engine("sqlite:///:memory:")\n'),
+        ],
+    ),
 }
 
 
@@ -1470,6 +1490,34 @@ def test_g50_debit_credit_pair_is_g49_territory():
     plain = 'def net(line):\n    return line.debit - line.credit\n'
     g49 = [v for v in _scan_rule("G-49", "backend/routers/demo.py", plain) if v.rule == "G-49"]
     assert g49, "借贷定号减法必须仍由 G-49 判红（归属性对照）"
+
+
+# G-52 的缺口登记必须查得回原表：登记项在源文件里找不到同名调用就红（否则它会退化成
+# 第二张 allowlist）。这里用临时目录造一份「登记项还在」与「登记项已消失」的正反对照。
+def test_g52_registered_gap_must_be_resolvable(tmp_path, monkeypatch):
+    """缺口登记项查得回源文件 → 绿；源文件里已经查不到 → 红并要求删登记。"""
+    probe = tmp_path / "tests" / "conftest.py"
+    probe.parent.mkdir(parents=True)
+    probe.write_text("workspace.ensure_workspace()\n", encoding="utf-8")
+    monkeypatch.setattr(rules, "_G52_IMPORT_TIME_GAPS",
+                        {("tests/conftest.py", "ensure_workspace"):
+                         ("本进程自建私有工作区目录", "docs/规范/测试规范.md", "2027-03-31")})
+    assert not rules.g52_unresolvable_gaps(tmp_path)
+
+    probe.write_text("def setup():\n    workspace.ensure_workspace()\n", encoding="utf-8")
+    problems = rules.g52_unresolvable_gaps(tmp_path)
+    assert problems and "查不到同名调用" in problems[0], problems
+
+
+def test_g52_registered_gap_requires_reason_and_expires(tmp_path, monkeypatch):
+    """登记项缺 reason/doc_ref/expires 一律红：登记必须带理由与自过期。"""
+    probe = tmp_path / "tests" / "conftest.py"
+    probe.parent.mkdir(parents=True)
+    probe.write_text("workspace.ensure_workspace()\n", encoding="utf-8")
+    monkeypatch.setattr(rules, "_G52_IMPORT_TIME_GAPS",
+                        {("tests/conftest.py", "ensure_workspace"): ("", "", "")})
+    problems = rules.g52_unresolvable_gaps(tmp_path)
+    assert problems and "reason/doc_ref/expires" in problems[0], problems
 
 
 # G-51 的样本语句放模块级：判据按「函数内摘除有没有在同一函数内装回」判，

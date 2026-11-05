@@ -3075,6 +3075,162 @@ def _g51_restore_linenos(func: ast.FunctionDef) -> tuple[set[int], bool]:
     return linenos, in_finally
 
 
+# ---------- 测试导入期写库（G-52，测试隔离）----------
+# 测试模块在**导入期**（模块顶层，第 0 列）建会话、建账、建库，会与同进程里其它层的
+# 类级 drop_all + create_all 组成「单跑必绿、合跑才红」的顺序耦合：导入期缓存下来的
+# 账本 ID / 会话工厂在别人整表重建之后指向已不存在的记录。
+# 判据形状（只看模块顶层语句；函数/类体内的语句导入期不执行，其 body 不看，
+# 但装饰器与参数默认值会求值，仍看）：
+#   - 建会话：SessionLocal()、sessionmaker(...)、get_engine()；
+#   - 建账/建库：init_db()、ensure_workspace()、_ensure_account_identity()、
+#     ensure_default_account()、create_account()、ensure_test_*()/create_account_*() 形态；
+#   - 把会话工厂以**名字**绑进本模块：from database import SessionLocal 后在模块作用域
+#     直接用它——必须改为调用时解析（database.SessionLocal()），否则绑的是导入期那份。
+# 不判（判据定义，不是豁免表）：函数/夹具体内的建账与建会话（调用时才执行）。
+# conftest 不整文件豁免：它里面的导入期建库动作同样按形状判，确属工装的走下面
+# 的显式缺口登记（逐 (文件, 符号)，带 reason/doc_ref/expires；登记项必须查得回源
+# 文件里的同名调用，查不回即红，防退化成第二张 allowlist）。
+_G52_SESSION_CALLS = frozenset({"SessionLocal", "sessionmaker", "get_engine"})
+_G52_WRITE_CALLS = frozenset({
+    "init_db", "ensure_workspace", "_ensure_account_identity", "ensure_account_identity",
+    "ensure_default_account", "create_account",
+})
+_G52_WRITE_PREFIXES = ("ensure_test_", "create_account_")
+_G52_SESSION_FACTORY_IMPORT = "SessionLocal"
+# conftest 的独立临时 engine 工装：create_engine 指向 tmp/内存库，sessionmaker 与
+# create_all 绑在那个临时 engine 上——建的是本进程专用的库，不与别的层共享，
+# 不构成「导入期写共享库」的顺序耦合。按形状认（实参里出现临时库标识），
+# 不按「整文件跳过 conftest」——那等于给自己开一张免检牌。
+_G52_TOOLING_CALLS = frozenset({"create_engine", "sessionmaker", "create_all"})
+_G52_TEMP_ENGINE_MARK = re.compile(
+    r"sqlite:///:memory:|tempfile|gettempdir|_temp|test_engine|tmp_path", re.IGNORECASE)
+# (相对路径, 符号) -> (reason, doc_ref, expires)。登记的是「导入期必须做、且不写共享库」的
+# 工装动作；每条都要在源文件里查得回同名调用（g52_unresolvable_gaps 校验），查不回即红。
+_G52_IMPORT_TIME_GAPS: dict[tuple[str, str], tuple[str, str, str]] = {
+    ("tests/conftest.py", "ensure_workspace"): (
+        "本进程自建自有测试工作区目录：必须在任何应用模块导入前完成，否则 workspace 的"
+        "测试工作区校验会拒绝加载业务库；它只建本进程私有目录，不写任何共享库或账本",
+        "docs/规范/测试规范.md §测试隔离",
+        "2027-03-31",
+    ),
+    ("tests/integration/conftest.py", "init_db"): (
+        "本层在导入期自建独立临时库：init_db 之前 database._engine 已换到本层自己的"
+        "临时引擎，建的是本层专用库，不与其它层共享，因此不构成顺序耦合",
+        "docs/规范/测试规范.md §测试隔离",
+        "2027-03-31",
+    ),
+}
+
+
+def _g52_top_level_calls(node: ast.stmt):
+    """模块顶层语句里真正在导入期求值的调用。
+
+    函数/类定义的 body 不执行，但装饰器与参数默认值会求值，所以那部分仍要进去看。
+    """
+    if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+        extras = list(node.decorator_list) + list(node.args.defaults) \
+            + [d for d in node.args.kw_defaults if d]
+    elif isinstance(node, ast.ClassDef):
+        extras = list(node.decorator_list) + list(node.bases) + [kw.value for kw in node.keywords]
+    else:
+        extras = None
+    if extras is None:
+        yield from (n for n in ast.walk(node) if isinstance(n, ast.Call))
+        return
+    for extra in extras:
+        if extra is None:
+            continue
+        yield from (n for n in ast.walk(extra) if isinstance(n, ast.Call))
+
+
+def _g52_bound_session_factory(tree: ast.Module) -> set[str]:
+    """本模块以名字绑进来的会话工厂别名（from database import SessionLocal [as X]）。"""
+    bound: set[str] = set()
+    for node in tree.body:
+        if isinstance(node, ast.ImportFrom) and node.module == "database":
+            for alias in node.names:
+                if alias.name == _G52_SESSION_FACTORY_IMPORT:
+                    bound.add(alias.asname or alias.name)
+    return bound
+
+
+def _g52_module_scope_names(tree: ast.Module, names: set[str]) -> set[str]:
+    """模块作用域（不含函数/类体）里出现过的名字。"""
+    used: set[str] = set()
+    for node in tree.body:
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            continue
+        for sub in ast.walk(node):
+            if isinstance(sub, ast.Name) and sub.id in names:
+                used.add(sub.id)
+    return used
+
+
+def _g52_call_name(call: ast.Call) -> str:
+    return getattr(call.func, "id", None) or getattr(call.func, "attr", None) or ""
+
+
+def _detect_g52(rel: str, tree: ast.Module):
+    """测试模块导入期不得建会话/建账/建库，也不得把会话工厂按名字绑进本模块。"""
+    bound = _g52_bound_session_factory(tree)
+    for node in tree.body:
+        for call in _g52_top_level_calls(node):
+            name = _g52_call_name(call)
+            if not name:
+                continue
+            if name in _G52_TOOLING_CALLS and _G52_TEMP_ENGINE_MARK.search(ast.unparse(call)):
+                continue
+            is_session = name in _G52_SESSION_CALLS
+            is_write = name in _G52_WRITE_CALLS or name.startswith(_G52_WRITE_PREFIXES)
+            if not (is_session or is_write):
+                continue
+            if (rel, name) in _G52_IMPORT_TIME_GAPS:
+                continue
+            yield Violation(
+                "G-52", rel, getattr(node, "lineno", call.lineno),
+                f"测试模块在导入期调用了 {name}()：导入期建会话/建账/建库会与同进程其它层的"
+                "类级整表重建错位（缓存的账本 ID 指向已不存在的记录），表现为单跑绿、合跑红；"
+                "请搬进夹具（函数体）或改为调用时解析（database.SessionLocal()）",
+                reason="module_level_write_at_import",
+            )
+    used = _g52_module_scope_names(tree, bound)
+    for alias in sorted(used):
+        if (rel, alias) in _G52_IMPORT_TIME_GAPS:
+            continue
+        yield Violation(
+            "G-52", rel, 1,
+            f"模块导入期把会话工厂 {alias} 绑进了本模块作用域：from database import "
+            f"{alias} 绑的是导入期那份工厂，别的层换库后仍指向旧引擎；"
+            "改用 database.SessionLocal() 在调用时解析",
+            reason="module_level_session_factory_binding",
+        )
+
+
+def g52_unresolvable_gaps(repo_root: Path) -> list[str]:
+    """登记项必须查得回原表：源文件里得真找得到同名调用或同名绑定。"""
+    problems: list[str] = []
+    for (rel, symbol), (reason, doc_ref, expires) in sorted(_G52_IMPORT_TIME_GAPS.items()):
+        if not reason.strip() or not doc_ref.strip() or not expires.strip():
+            problems.append(f"[G-52] 缺口登记 {rel}:{symbol} 的 reason/doc_ref/expires 必须齐全")
+            continue
+        path = repo_root / rel
+        if not path.is_file():
+            problems.append(f"[G-52] 缺口登记指向不存在的文件：{rel}")
+            continue
+        try:
+            tree = ast.parse(path.read_text(encoding="utf-8"))
+        except (SyntaxError, UnicodeDecodeError, OSError) as error:
+            problems.append(f"[G-52] 缺口登记 {rel} 解析失败：{error}")
+            continue
+        still_there = symbol in _g52_bound_session_factory(tree) or any(
+            _g52_call_name(call) == symbol
+            for node in tree.body for call in _g52_top_level_calls(node))
+        if not still_there:
+            problems.append(
+                f"[G-52] 缺口登记 {rel}:{symbol} 在源文件里已查不到同名调用；删除该登记")
+    return problems
+
+
 def _detect_g51(rel: str, tree: ast.Module):
     """测试/脚本摘掉账本存储防线触发器，必须在同一函数内装回来。"""
     for func in (n for n in ast.walk(tree)
@@ -3130,6 +3286,7 @@ PYTHON_DETECTORS = {
     "G-49": _detect_g49,
     "G-50": _detect_g50,
     "G-51": _detect_g51,
+    "G-52": _detect_g52,
 }
 
 JS_DETECTORS = {
@@ -3237,6 +3394,16 @@ RULE_META_ENTRIES: tuple[RuleMeta, ...] = (
         "setup 不算 restore；模块级摘除不判（无函数作用域可配对）（#256）",
         "error",
     ),
+    RuleMeta(
+        "G-52",
+        "测试模块导入期写库/绑会话工厂：模块顶层（第 0 列，函数与类体外）出现"
+        "SessionLocal()/sessionmaker()/get_engine()、init_db()/ensure_workspace()/建账调用，"
+        "或 from database import SessionLocal 后在模块作用域直接用它，一律拦截——导入期"
+        "建库与同进程其它层的类级整表重建错位，表现为单跑绿、合跑红。搬进夹具或改"
+        "调用时解析（database.SessionLocal()）；conftest 的独立临时 engine 工装与函数体内"
+        "建账属判据定义不判，conftest 里的导入期建库走显式缺口登记（查得回源文件才放行）（#257）",
+        "error",
+    ),
 )
 
 
@@ -3285,6 +3452,13 @@ SCOPES = {
     "python_ledger_defense": FileScope(
         includes=(("tests", "**/*.py"), ("scripts", "**/*.py")),
         excludes=("tests/fixtures/", "scripts/ARCHIVE/"),
+    ),
+    # G-52 测试导入期写库：射程 = 测试目录 + 测试工装包（conftest 与 test_support 都要判——
+    # conftest 里的导入期建库同样是顺序耦合的来源，整文件跳过等于给自己开一张免检牌；
+    # test_support 是各层共用的工装，它若在导入期写库，被它 import 的层全都继承这个错位）。
+    "python_test_isolation": FileScope(
+        includes=(("tests", "**/*.py"), ("test_support", "**/*.py")),
+        excludes=("tests/fixtures/",),
     ),
     # G-06 只覆盖非单元测试；单元测试的断言由 tests/unit/test_test_spec_guard.py 负责。
     "python_tests_non_unit": FileScope(
@@ -3486,6 +3660,7 @@ SCOPES = {
 SCOPED_RULES = {
     "python_tests": ("G-01", "G-02", "G-03", "G-04", "G-05", "G-28", "G-41"),
     "python_ledger_defense": ("G-51",),
+    "python_test_isolation": ("G-52",),
     "python_tests_non_unit": ("G-06",),
     "python_backend": ("G-10", "G-11", "G-12", "G-13"),
     "python_business_date": ("G-15",),

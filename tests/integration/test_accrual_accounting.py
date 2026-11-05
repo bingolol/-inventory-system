@@ -11,10 +11,6 @@ import pytest
 from decimal import Decimal
 
 from test_support.http_client import IsolatedTestClient as TestClient
-from sqlalchemy import create_engine
-from sqlalchemy.orm import sessionmaker
-import tempfile
-import uuid
 
 from main import app
 from database import get_db, Base
@@ -40,10 +36,10 @@ def _extract_related_order_id(resp_json):
     return get_entity_id(resp_json)
 
 
-# 测试数据库
+# 测试数据库：临时文件库与其会话工厂由 db_builder 一并返回，不再在导入期另建一个
+# sessionmaker（两处各绑一次引擎，改动时容易只改一处）。
 from test_support.db_builder import make_temp_file_db
 test_engine, TestingSessionLocal, _db_cleanup = make_temp_file_db("accrual_")
-TestingSessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=test_engine)
 
 
 @pytest.fixture(autouse=True)

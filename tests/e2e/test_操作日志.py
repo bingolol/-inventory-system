@@ -16,65 +16,56 @@ import time
 import pytest
 from test_support.http_client import IsolatedTestClient as TestClient
 
-# 初始化数据库和工作区
-import workspace
-workspace.ensure_workspace()
-
+# 工作区与库由 tests/conftest.py 与 tests/e2e/conftest.py 在收集期建好；
+# 本文件不在导入期写库：导入期的建账与账本 ID 快照会与类级 drop_all/create_all
+# 错位（同一进程里后跑的层重建表后，快照的 ID 指向已不存在的账本）。
 import database
-from database import init_db, set_maintenance_mode
-init_db()
+from database import set_maintenance_mode
 
-# Ensure Account exists (self-bootstrap for e2e tests)
-from datetime import date, datetime
-from models import Account, TaxpayerTypeHistory
-from crud.base import create_account
+from models import Account
 
-
-def _ensure_account_identity():
-    _db2 = database.SessionLocal()
-    try:
-        account = _db2.query(Account).first()
-        if not account:
-            create_account(_db2, name="测试账本", code="test", type="company",
-                           initial_effective_date=date(2025, 12, 1),
-                           urban_tax_rate_tier="city")
-            account = _db2.query(Account).first()
-        baseline = _db2.query(TaxpayerTypeHistory).filter(
-            TaxpayerTypeHistory.account_id == account.id,
-            TaxpayerTypeHistory.effective_date <= date(2025, 12, 1),
-            TaxpayerTypeHistory.confirmation_status == "confirmed",
-        ).first()
-        if not baseline:
-            _db2.add(TaxpayerTypeHistory(
-                account_id=account.id, taxpayer_type_l3=account.taxpayer_type_l3 or "small_scale",
-                effective_period="2025-12", effective_date=date(2025, 12, 1),
-                basis="测试基线", confirmation_status="confirmed",
-                confirmed_at=datetime(2026, 1, 1),
-            is_initial=False,
-            ))
-        _db2.commit()
-    finally:
-        _db2.close()
-
-
-set_maintenance_mode(True)
-try:
-    _ensure_account_identity()
-finally:
-    set_maintenance_mode(False)
+# 账本身份基线的唯一实现在 test_support.accounts：本文件不再抄一份（两份实现会各自漂移）。
+# 不走 `from conftest import ...`：多层测试同进程合跑时同名 conftest 会解析到别层那一份。
+from test_support.accounts import ensure_account_identity
 
 from main import app
 from models import OperationLog
 
 
-# ── 获取测试用 account_id ──
-_db = database.SessionLocal()
-_account = _db.query(Account).first()
-ACCOUNT_ID = _account.id if _account else 1
-_db.close()
+@pytest.fixture(scope="module")
+def account_id():
+    """在夹具体内建账并取 ID：会话工厂按调用时解析，不用导入期的快照。
 
-# 公共请求头（调用方自己声明身份；操作人不再有服务端兜底默认，#243）
-HEADERS_BASE = {"X-Account-ID": str(ACCOUNT_ID), "X-Operator": "user"}
+    账本 ID 必须在「本次测试类实际使用的那个库」里取——类级 _reset_db 会整表重建，
+    导入期取到的 ID 到执行时可能指向不存在的账本。
+    """
+    set_maintenance_mode(True)
+    try:
+        ensure_account_identity()
+    finally:
+        set_maintenance_mode(False)
+    db = database.SessionLocal()
+    try:
+        account = db.query(Account).first()
+        return account.id if account else 1
+    finally:
+        db.close()
+
+
+# 账本 ID 与公共请求头在夹具体内解析：导入期快照会与类级整表重建错位。
+ACCOUNT_ID = 1
+HEADERS_BASE: dict[str, str] = {"X-Operator": "user"}
+
+
+@pytest.fixture(scope="module", autouse=True)
+def _bootstrap_account(account_id):
+    """把本次库的真实账本 ID 注入模块级请求头（#243：身份由调用方声明）。"""
+    global ACCOUNT_ID
+    ACCOUNT_ID = account_id
+    HEADERS_BASE.update({"X-Account-ID": str(account_id), "X-Operator": "user"})
+    yield
+
+
 UNIQUE = str(int(time.time()))[-6:]
 
 
@@ -126,7 +117,7 @@ def client():
     """全 module 共享的 TestClient"""
     with TestClient(app) as c:
         c.headers.update({"X-Operator": "user"})
-        _ensure_account_identity()
+        ensure_account_identity()
         yield c
 
 
