@@ -775,6 +775,51 @@ SAMPLES: dict[str, tuple[list[tuple[str, str]], list[tuple[str, str]]]] = {
              "  invoice: '发票', personal: '个人流水' }[type] || type)\n"),
         ],
     ),
+    "G-47": (
+        [
+            # 调用点自己算借-贷：本判据的主形态（改造前 case_judgement/
+            # reports/inventory/routers/projects 就是这个形状）
+            ("backend/routers/demo.py",
+             "def total(rows):\n    return sum((debit - credit for debit, credit in rows), D0)\n"),
+            ("backend/knowledge/demo.py", "def expense_net(debit, credit):\n    return (debit - credit).quantize(Q2)\n"),
+            # 属性形态：line.debit / AccountMoveLine.debit_l2 同样是分录行借贷字段
+            ("backend/reports/demo.py", "def line_amount(line):\n    return line.debit - line.credit\n"),
+            ("backend/services/demo.py",
+             "def signed(row):\n    return AccountMoveLine.debit_l2 - AccountMoveLine.credit_l2\n"),
+            # SQL 字符串里手写减法（legacy 直查与迁移体检的形状）
+            ("backend/crud/demo.py",
+             'SQL = "SELECT SUM(debit_l2 - credit_l2) FROM account_move_lines"\n'),
+            # 视图之外再抄一份按科目类型定号的 CASE（列换了别名，减号形状看不见）
+            ("backend/migrations/demo.py",
+             'SQL = ("CASE WHEN la.account_type LIKE \'asset%\' " '
+             '"THEN ml.d - ml.c ELSE ml.c - ml.d END")\n'),
+        ],
+        [
+            # 调符号池：定号算法不落在调用点
+            ("backend/routers/demo.py",
+             "from domain.ledger_sign import signed_by_side\n\n"
+             "def amount(debit, credit):\n    return signed_by_side(debit, credit, 'debit')\n"),
+            # 读视图的带号列
+            ("backend/migrations/demo.py",
+             'SQL = ("SELECT COALESCE(SUM(signed_amount), 0) FROM v_account_move_lines_signed"\n'
+             '       " WHERE ledger_account_id = :ledger_account_id")\n'),
+            # 校验式不判：abs(借-贷) 与容差比较是借贷平衡校验，留在读侧（§8.1 硬约束 6）
+            ("backend/rules/runtime_checks.py",
+             "def check(debit, credit):\n    return abs(debit - credit) > TOLERANCE\n"),
+            # 消息串里的减号只是展示，不产出带号金额
+            ("backend/rules/demo.py",
+             'def msg(debit, credit):\n    return f"借贷不平，差 {debit - credit}"\n'),
+            # 短名变量减法不在本判据射程（展示层跨字段减法，公式池逐条定性的范围）
+            ("backend/crud/demo.py", "def net(d, c):\n    return d - c\n"),
+            # CASE 按科目类型分标签，不涉定号：没有减号就不算重算方向
+            ("backend/routers/demo.py",
+             'SQL = ("SELECT CASE WHEN la.account_type = \'asset\' THEN \'资产\' ELSE \'负债\' END"\n'
+             '       " FROM ledger_accounts la")\n'),
+            # 符号池本体：唯一实现的定义处
+            ("backend/domain/ledger_sign.py",
+             "def signed(debit, credit, account_type):\n    return debit - credit\n"),
+        ],
+    ),
     "G-31": (
         [
             # 业务代码散写科目字面量（字典值/字符串前缀判断/常量赋值都是账套编码）
