@@ -8,11 +8,18 @@ test('原件、人工核对、报送声明、回执与缴款分别关联固定�
   const token = await page.evaluate(() => localStorage.getItem('auth_access_token'))
   const base = { 'X-Instance-ID': runtime.identity.instance_id, 'X-Operator': 'user', Authorization: `Bearer ${token}` }
   const created = await page.request.post(`${runtime.backend_url}/api/accounts`, { headers: base,
-    data: { name: '外部凭证网页测试公司', code: 'REPORT-EVIDENCE-BROWSER', type: 'company' } })
+    data: { name: '外部凭证网页测试公司', code: 'REPORT-EVIDENCE-BROWSER', type: 'company', taxpayer_type: 'small_scale', urban_tax_rate_tier: 'city' } })
   expect(created.status()).toBe(200)
   const headers = { ...base, 'X-Account-ID': String((await created.json()).id) }
   expect((await page.request.post(`${runtime.backend_url}/api/opening-balances`, { headers,
-    data: { date: '2026-01-01', bank_balance: '100.00', paid_in_capital: '100.00' } })).status()).toBe(200)
+    data: {
+      date: '2026-01-01',
+      cash_balance: 0, bank_balance: '100.00', accounts_receivable: 0, inventory_value: 0,
+      fixed_assets_original: 0, accumulated_depreciation: 0,
+      intangible_assets_original: 0, accumulated_amortization: 0,
+      accounts_payable: 0, tax_payable: 0, long_term_borrowings: 0,
+      paid_in_capital: '100.00', retained_earnings: 0, force: false,
+    } })).status()).toBe(200)
   await page.reload()
   await page.locator('.side-acct .el-select').click()
   await page.getByRole('option', { name: '外部凭证网页测试公司', exact: true }).click()

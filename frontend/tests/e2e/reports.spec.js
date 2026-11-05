@@ -132,6 +132,7 @@ test.describe('财务总览', () => {
         },
         data: {
           category: '房租',
+          functional_category: '管理费用',
           amount: '321.00',
           expense_date: localToday(),
           payment_method: 'company',

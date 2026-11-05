@@ -120,7 +120,7 @@ def section(title):
 section("0. 搭建反向流程测试账本")
 
 get("/api/bootstrap/init")
-acct = post("/api/accounts", {"name": f"反向流程测试_{UNIQUE}", "type": "company", "taxpayer_type": "general"})
+acct = post("/api/accounts", {"name": f"反向流程测试_{UNIQUE}", "type": "company", "taxpayer_type": "general", "urban_tax_rate_tier": "city"})
 AID = extract_id(acct)
 H["X-Account-ID"] = str(AID)
 print(f"账本ID={AID}")

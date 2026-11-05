@@ -46,13 +46,20 @@ test('模板预检通过后被未处理警告阻断，记录豁免理由后导�
   const token = await page.evaluate(() => localStorage.getItem('auth_access_token'))
   const requestHeaders = { 'X-Instance-ID': runtime.identity.instance_id, 'X-Operator': 'user', Authorization: `Bearer ${token}` }
   const created = await page.request.post(`${runtime.backend_url}/api/accounts`, {
-    headers: requestHeaders, data: { name: '报表模板专用测试公司', code: 'REPORT-TEMPLATE-BROWSER', type: 'company' },
+    headers: requestHeaders, data: { name: '报表模板专用测试公司', code: 'REPORT-TEMPLATE-BROWSER', type: 'company', taxpayer_type: 'small_scale', urban_tax_rate_tier: 'city' },
   })
   expect(created.status()).toBe(200)
   const accountId = (await created.json()).id
   const headers = { ...requestHeaders, 'X-Account-ID': String(accountId) }
   const opening = await page.request.post(`${runtime.backend_url}/api/opening-balances`, {
-    headers, data: { date: '2026-01-01', bank_balance: '1.00', paid_in_capital: '1.00' },
+    headers, data: {
+      date: '2026-01-01',
+      cash_balance: 0, bank_balance: '1.00', accounts_receivable: 0, inventory_value: 0,
+      fixed_assets_original: 0, accumulated_depreciation: 0,
+      intangible_assets_original: 0, accumulated_amortization: 0,
+      accounts_payable: 0, tax_payable: 0, long_term_borrowings: 0,
+      paid_in_capital: '1.00', retained_earnings: 0, force: false,
+    },
   })
   expect(opening.status()).toBe(200)
 
@@ -126,13 +133,20 @@ test('历史存货缺少分类时显示待确认，模板结构通过也不能�
   const token = await page.evaluate(() => localStorage.getItem('auth_access_token'))
   const requestHeaders = { 'X-Instance-ID': runtime.identity.instance_id, 'X-Operator': 'user', Authorization: `Bearer ${token}` }
   const created = await page.request.post(`${runtime.backend_url}/api/accounts`, {
-    headers: requestHeaders, data: { name: '报表待确认专用公司', code: 'REPORT-PENDING-BROWSER', type: 'company' },
+    headers: requestHeaders, data: { name: '报表待确认专用公司', code: 'REPORT-PENDING-BROWSER', type: 'company', taxpayer_type: 'small_scale', urban_tax_rate_tier: 'city' },
   })
   expect(created.status()).toBe(200)
   const accountId = (await created.json()).id
   const opening = await page.request.post(`${runtime.backend_url}/api/opening-balances`, {
     headers: { ...requestHeaders, 'X-Account-ID': String(accountId) },
-    data: { date: '2026-01-01', inventory_value: '113.00', paid_in_capital: '113.00' },
+    data: {
+      date: '2026-01-01',
+      cash_balance: 0, bank_balance: 0, accounts_receivable: 0, inventory_value: '113.00',
+      fixed_assets_original: 0, accumulated_depreciation: 0,
+      intangible_assets_original: 0, accumulated_amortization: 0,
+      accounts_payable: 0, tax_payable: 0, long_term_borrowings: 0,
+      paid_in_capital: '113.00', retained_earnings: 0, force: false,
+    },
   })
   expect(opening.status()).toBe(200)
   await page.reload()
