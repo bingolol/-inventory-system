@@ -1,0 +1,495 @@
+"""#264 报表双取数路径对账（ReportReconciliation）现役用例
+
+对账机制跑两条互不复用的取数路径：
+- DSL 侧：ReportEngine 经 LedgerSnapshot 在内存折叠取数；
+- SQL 侧：reports.reconcile 从 Source 声明派生的独立直查（_sql_ledger_query 等）。
+
+本文件钉三件事：
+1. 正证——两路径一致时，逐字段 engine_value / sql_value / diff / matched 的语义成立；
+2. 反证——用数据造出两路径分歧，对账必须把它报成 matched=False 且 diff 非零，
+   撤掉数据后同一用例转绿（本票承重件）；
+3. HTTP 侧——?reconcile=true 的 _reconciliation 载荷可辨，且对账取值恒为 invoice 口径。
+
+分歧只由数据制造：两条通道都是「两路径读同一张表用了不同条件」的既有缝隙
+（state 过滤、COMPOSITE 的 prefix_match），不改生产码、不动 RECONCILE_TOLERANCE、
+不 monkeypatch 判定函数、不加 skip/xfail。
+"""
+import pytest
+from datetime import datetime
+from decimal import Decimal
+
+from utils import end_of_day
+from utils.price import RECONCILE_TOLERANCE
+from crud.finance._snapshot import LedgerSnapshot
+from reports.engine import ReportEngine
+from reports.reconcile import ReportReconciliation, values_for_reconcile
+from reports.dsl import Formula
+from reports.definitions.balance_sheet import BALANCE_SHEET
+from reports.definitions.income_statement import INCOME_STATEMENT
+from account_codes import (
+    ACCOUNTS_RECEIVABLE, ADMINISTRATIVE_EXPENSES, BANK_DEPOSITS,
+    MAIN_BUSINESS_COST, MAIN_BUSINESS_INCOME, PAID_IN_CAPITAL, SHORT_TERM_LOANS,
+    TAX_SURCHARGE_CITY_CONSTRUCTION, TAXES_AND_SURCHARGES_EXPENSE, VAT_OUTPUT,
+)
+
+# 报表观察窗口：资产负债表截止日 / 利润表期间
+BS_DATE = datetime(2026, 6, 30)
+PERIOD_START = datetime(2026, 6, 1)
+PERIOD_END = BS_DATE
+
+# 基线凭证金额，供断言直接引用
+CAPITAL = Decimal("100000")
+LOAN = Decimal("5000")
+SALE_TOTAL = Decimal("11300")
+SALE_INCOME = Decimal("10000")
+SALE_VAT = Decimal("1300")
+COGS = Decimal("6000")
+ADMIN_EXP = Decimal("2000")
+# 反证用的分歧数据
+DRAFT_AMOUNT = Decimal("800")
+SUB_SURCHARGE = Decimal("500")
+
+# to_dict 的载荷字段集（HTTP 侧形状判据）
+_PAYLOAD_KEYS = {"key", "label", "engine_value", "sql_value", "diff",
+                 "matched", "skipped", "skip_reason", "note"}
+
+
+def _day(day):
+    return datetime(2026, 6, day).date()
+
+
+def _bs_snapshot(db):
+    return LedgerSnapshot(db, account_id=1, bs_cutoff=end_of_day(BS_DATE))
+
+
+def _is_snapshot(db):
+    return LedgerSnapshot(db, account_id=1, bs_cutoff=end_of_day(PERIOD_END),
+                          period_start=PERIOD_START, period_end=end_of_day(PERIOD_END))
+
+
+def _ledger_account_id(db, ledger_id, code):
+    from models_finance import LedgerAccount
+    return db.query(LedgerAccount.id).filter(
+        LedgerAccount.ledger_id == ledger_id,
+        LedgerAccount.code == code,
+    ).one()[0]
+
+
+def _add_move(db, ledger_id, on_date, lines, *, source_type="sale", state="posted", name="MV"):
+    """直写一条凭证作为场景数据；lines 为 [(科目码, 借, 贷)]。
+
+    形态与 tests/unit/test_engine_period_close.post_manual_move 一致：绕过
+    JournalEngine 布置数据，不改生产码。state 可传 'draft'——那正是
+    AccountMove.state 的列默认值，不需要为用例另开口子。
+    """
+    from models_finance import AccountMove, AccountMoveLine
+    move = AccountMove(ledger_id=ledger_id, move_type="entry", date_l1=on_date,
+                       source_type=source_type, source_id=0, name=name, state=state)
+    db.add(move)
+    db.flush()
+    for code, debit, credit in lines:
+        db.add(AccountMoveLine(
+            move_id=move.id, ledger_account_id=_ledger_account_id(db, ledger_id, code),
+            debit_l2=debit, credit_l2=credit, amount_residual_l2=debit or credit,
+        ))
+    db.flush()
+    return move
+
+
+def _reconcile_bs(db, source_mode="invoice"):
+    """资产负债表对账：与 routers/financial_reports.py 的 invoice 口径主链路同形。"""
+    sn = _bs_snapshot(db)
+    result = ReportEngine().execute(BALANCE_SHEET, sn, trace=False, source_mode=source_mode)
+    recon = ReportReconciliation(db, sn, report_type="balance_sheet")
+    return recon.reconcile(BALANCE_SHEET, values_for_reconcile(result, BALANCE_SHEET),
+                           source_mode="invoice")
+
+
+def _reconcile_is(db):
+    sn = _is_snapshot(db)
+    result = ReportEngine().execute(INCOME_STATEMENT, sn, trace=False)
+    recon = ReportReconciliation(db, sn, report_type="income_statement")
+    return recon.reconcile(INCOME_STATEMENT, values_for_reconcile(result, INCOME_STATEMENT))
+
+
+def _field(result, key):
+    """按字段键取 FieldReconciliation；不靠位置索引，避免排序漂移。"""
+    hit = [f for f in result.fields if f.key == key]
+    assert len(hit) == 1, f"字段 {key} 在对账结果里出现 {len(hit)} 次，应为 1 次"
+    return hit[0]
+
+
+def _mismatch_lines(res):
+    return [(f.key, str(f.engine_value), str(f.sql_value), str(f.diff)) for f in res.mismatches()]
+
+
+@pytest.fixture
+def ledger_id(db, bootstrap_db):
+    from models import Account
+    from models_finance import Ledger
+    acc = db.query(Account).filter(Account.id == 1).one()
+    return db.query(Ledger.id).filter(Ledger.code == acc.code).one()[0]
+
+
+@pytest.fixture
+def book(db, ledger_id):
+    """基线账：凭证全部已过账、全部记在主科目、source_type 非空。
+
+    这套数据下两条取数路径应当逐项一致；反证用例在此之上再加一条数据。
+    返回 ledger_id，供用例继续布置分歧数据。
+    """
+    # 实收资本 100000 存入银行
+    _add_move(db, ledger_id, _day(1), [
+        (BANK_DEPOSITS, CAPITAL, Decimal("0")),
+        (PAID_IN_CAPITAL, Decimal("0"), CAPITAL),
+    ], source_type="opening", name="BASE-CAP")
+    # 短期借款 5000
+    _add_move(db, ledger_id, _day(2), [
+        (BANK_DEPOSITS, LOAN, Decimal("0")),
+        (SHORT_TERM_LOANS, Decimal("0"), LOAN),
+    ], source_type="loan", name="BASE-LOAN")
+    # 销售：应收 11300 / 主营收入 10000 / 销项税 1300
+    _add_move(db, ledger_id, _day(10), [
+        (ACCOUNTS_RECEIVABLE, SALE_TOTAL, Decimal("0")),
+        (MAIN_BUSINESS_INCOME, Decimal("0"), SALE_INCOME),
+        (VAT_OUTPUT, Decimal("0"), SALE_VAT),
+    ], source_type="sale", name="BASE-SALE")
+    # 结转成本 6000
+    _add_move(db, ledger_id, _day(12), [
+        (MAIN_BUSINESS_COST, COGS, Decimal("0")),
+        (BANK_DEPOSITS, Decimal("0"), COGS),
+    ], source_type="sale", name="BASE-COGS")
+    # 管理费用 2000
+    _add_move(db, ledger_id, _day(15), [
+        (ADMINISTRATIVE_EXPENSES, ADMIN_EXP, Decimal("0")),
+        (BANK_DEPOSITS, Decimal("0"), ADMIN_EXP),
+    ], source_type="expense", name="BASE-EXP")
+    db.commit()
+    return ledger_id
+
+
+class TestReconcileSemantics:
+    """正证：两路径一致时逐字段语义成立（不是只断言 to_dict 非空）。"""
+
+    def test_balance_sheet_field_values_and_diff_semantics(self, db, book):
+        res = _reconcile_bs(db)
+
+        assert res.report_type == "balance_sheet"
+        for f in res.fields:
+            if f.skipped:
+                assert f.sql_value is None, f"{f.key} 跳过时 sql_value 必须为 None"
+                assert f.matched is True, f"{f.key} 跳过项不应记为不匹配"
+                assert f.diff == Decimal("0"), f"{f.key} 跳过项 diff 应为 0"
+                assert f.skip_reason, f"{f.key} 跳过项必须给出 skip_reason"
+            else:
+                assert f.sql_value is not None, f"{f.key} 未跳过必须有 SQL 侧取值"
+                assert f.diff == f.engine_value - f.sql_value, f"{f.key} diff 口径错"
+                assert f.matched == (abs(f.diff) < RECONCILE_TOLERANCE), f"{f.key} matched 判定错"
+                assert not f.skip_reason, f"{f.key} 未跳过不应带 skip_reason"
+
+        assert res.mismatched_count == 0, _mismatch_lines(res)
+        assert res.all_matched is True
+
+        # 具体数值：主科目已过账数据两路径读到同一个数
+        for key, expected in (("paid_in_capital", CAPITAL),
+                              ("short_term_borrowings", LOAN),
+                              ("accounts_receivable", SALE_TOTAL)):
+            f = _field(res, key)
+            assert f.label, f"{key} 应有报表行名"
+            assert f.engine_value == expected, f"{key} DSL 侧取值不符"
+            assert f.sql_value == expected, f"{key} SQL 侧取值不符"
+            assert f.diff == Decimal("0"), f"{key} 一致时 diff 必须为 0"
+            assert f.matched is True
+
+        # 跳过项分类与原因可辨
+        assert _field(res, "total_assets").skip_reason == "aggregation"
+        assert _field(res, "ending_cash").skip_reason == "escape_hatch"
+        assert _field(res, "inventory").skip_reason == "escape_hatch"
+        # label=None 的内部辅助字段不进对账结果（_vat_net / _opening_retained 都是）
+        assert all(f.label for f in res.fields), "对账结果不应出现 label 为空的字段"
+        absent = {"_vat_net", "_opening_retained"} - {f.key for f in res.fields}
+        assert absent == {"_vat_net", "_opening_retained"}, "label=None 字段应全部不进对账"
+        # 跳过的字段数与报表定义里 SUM_FIELDS/ESCAPE_HATCH 行数一致，不能漏比
+        assert res.skipped_count == sum(
+            1 for f in BALANCE_SHEET
+            if f.label is not None and f.source.formula
+            in (Formula.SUM_FIELDS, Formula.ESCAPE_HATCH, Formula.CLASSIFIED_SUM))
+
+        s = res.to_dict()["summary"]
+        assert s["total"] == s["verified"] + s["skipped"]
+        assert s["matched"] + s["mismatched"] == s["verified"]
+        assert s["all_matched"] is True
+
+    def test_balance_sheet_reconciles_declared_internal_fields(self, db, book):
+        """定义里声明过的下划线字段（如 _ap_credit_part）必须带真值进对账。
+
+        它们是报表字段而不是接口附加元字段；被当元字段剔掉的话，对账侧会比出假差异。
+        """
+        res = _reconcile_bs(db)
+        internal = _field(res, "_ap_credit_part")
+        assert internal.sql_value is not None and not internal.skipped
+        assert internal.engine_value == Decimal("0")
+        assert internal.matched is True
+
+    def test_income_statement_field_values_and_diff_semantics(self, db, book):
+        res = _reconcile_is(db)
+
+        assert res.report_type == "income_statement"
+        for f in res.fields:
+            if f.skipped:
+                assert f.sql_value is None and f.matched is True
+                assert f.skip_reason
+            else:
+                assert f.diff == f.engine_value - f.sql_value, f"{f.key} diff 口径错"
+                assert f.matched == (abs(f.diff) < RECONCILE_TOLERANCE), f"{f.key} matched 判定错"
+
+        assert res.mismatched_count == 0, _mismatch_lines(res)
+
+        # 期间净额与 COMPOSITE 两条公式都真跑到了，且两侧同值
+        for key, expected in (("cost_of_goods_sold", COGS),
+                              ("administrative_expenses", ADMIN_EXP),
+                              ("revenue", SALE_INCOME)):
+            f = _field(res, key)
+            assert f.engine_value == expected, f"{key} DSL 侧期间取值不符"
+            assert f.sql_value == expected, f"{key} SQL 侧期间取值不符"
+            assert f.diff == Decimal("0") and f.matched is True
+
+        assert _field(res, "net_profit").skip_reason == "aggregation"
+        assert _field(res, "gross_profit_total").skip_reason == "escape_hatch"
+
+
+class TestReconcileDetectsDivergence:
+    """反证（承重件）：数据造成两路径分歧时，对账必须报出来；撤掉数据即转绿。"""
+
+    def test_unposted_move_reported_as_mismatch_on_balance_sheet(self, db, book):
+        """DSL 侧折叠取数不看 AccountMove.state，SQL 侧只认 state='posted'。
+
+        state='draft'（即该列的默认值）的凭证进得了报表数值、进不了独立 SQL 直查，
+        两条路径当场分歧。分歧数据用 SAVEPOINT 撤销，不对真相源表发 DELETE/UPDATE。
+        """
+        clean = _field(_reconcile_bs(db), "short_term_borrowings")
+        assert clean.matched is True and clean.engine_value == LOAN
+
+        savepoint = db.begin_nested()
+        _add_move(db, book, _day(20), [
+            (BANK_DEPOSITS, DRAFT_AMOUNT, Decimal("0")),
+            (SHORT_TERM_LOANS, Decimal("0"), DRAFT_AMOUNT),
+        ], source_type="loan", state="draft", name="DRAFT-LOAN")
+
+        f = _field(_reconcile_bs(db), "short_term_borrowings")
+        assert f.matched is False, "未过账凭证造成的两路径分歧必须被报成不匹配"
+        assert f.engine_value == LOAN + DRAFT_AMOUNT, "DSL 侧应把未过账凭证一并折叠进余额"
+        assert f.sql_value == LOAN, "SQL 侧应只认已过账凭证"
+        assert f.diff == DRAFT_AMOUNT and f.diff != Decimal("0")
+        assert not f.skipped
+
+        res = _reconcile_bs(db)
+        assert res.mismatched_count == 1, _mismatch_lines(res)
+        assert [m.key for m in res.mismatches()] == ["short_term_borrowings"]
+        assert res.all_matched is False
+
+        savepoint.rollback()
+
+        back = _field(_reconcile_bs(db), "short_term_borrowings")
+        assert back.matched is True, "撤掉分歧数据后同一用例必须转绿"
+        assert back.diff == Decimal("0")
+        assert back.engine_value == LOAN
+        assert _reconcile_bs(db).mismatched_count == 0
+
+    def test_unposted_move_reported_as_mismatch_on_income_statement(self, db, book):
+        """同一缝隙在利润表侧（PERIOD_NET + 期间过滤）同样报得出。"""
+        assert _field(_reconcile_is(db), "administrative_expenses").matched is True
+
+        savepoint = db.begin_nested()
+        _add_move(db, book, _day(25), [
+            (ADMINISTRATIVE_EXPENSES, DRAFT_AMOUNT, Decimal("0")),
+            (BANK_DEPOSITS, Decimal("0"), DRAFT_AMOUNT),
+        ], source_type="expense", state="draft", name="DRAFT-EXP")
+
+        f = _field(_reconcile_is(db), "administrative_expenses")
+        assert f.matched is False
+        assert f.engine_value == ADMIN_EXP + DRAFT_AMOUNT
+        assert f.sql_value == ADMIN_EXP
+        assert f.diff == DRAFT_AMOUNT
+
+        res = _reconcile_is(db)
+        assert [m.key for m in res.mismatches()] == ["administrative_expenses"]
+
+        savepoint.rollback()
+
+        assert _field(_reconcile_is(db), "administrative_expenses").matched is True
+        assert _reconcile_is(db).mismatched_count == 0
+
+    def test_subaccount_posting_exposes_prefix_match_gap(self, db, book):
+        """DSL 侧 COMPOSITE 认 prefix_match，SQL 侧只按 code.in_ 精确匹配。
+
+        税金及附加明细记在子科目（640302）是标准账法（engine_journal 的
+        6403xx 映射、tax_declaration_commands 的计提都落在子科目）：period_profit
+        的 DSL 侧用 trace_cum_dc_prefix 覆盖 6403%，SQL 侧只查 6403 本身，两路径分歧。
+
+        本用例钉的是「对账报得出这条分歧」以及两侧各自的读数口径。SQL 侧若改为
+        按 prefix_match 取数，期望值应变为 matched=True + diff=0（连带本票报告里
+        提的 period_profit 假差异一起消失），届时按那条语义更新断言。
+        """
+        savepoint = db.begin_nested()
+        _add_move(db, book, _day(18), [
+            (TAX_SURCHARGE_CITY_CONSTRUCTION, SUB_SURCHARGE, Decimal("0")),
+            (BANK_DEPOSITS, Decimal("0"), SUB_SURCHARGE),
+        ], source_type="tax_surcharge", name="SUB-SURCHARGE")
+
+        baseline_profit = SALE_INCOME - COGS - ADMIN_EXP
+        f = _field(_reconcile_bs(db), "period_profit")
+        assert f.matched is False, "子科目挂账造成的两路径分歧必须被报成不匹配"
+        # DSL 侧前缀匹配吃进 640302，费用增加 → 利润减少
+        assert f.engine_value == baseline_profit - SUB_SURCHARGE
+        # SQL 侧精确匹配 6403，漏掉子科目，停在未含该笔明细的读数
+        assert f.sql_value == baseline_profit
+        assert f.diff == -SUB_SURCHARGE
+
+        res = _reconcile_bs(db)
+        assert res.mismatched_count == 1, _mismatch_lines(res)
+        assert [m.key for m in res.mismatches()] == ["period_profit"]
+
+        savepoint.rollback()
+
+        back = _field(_reconcile_bs(db), "period_profit")
+        assert back.matched is True, "撤掉子科目数据后同一用例必须转绿"
+        assert back.diff == Decimal("0")
+
+    def test_main_code_posting_keeps_both_paths_consistent(self, db, book):
+        """正对照：同一笔金额记在主科目 6403 本身时两路径一致。
+
+        与上一条配对，证明分歧来自「子科目 vs 主科目」的匹配方式之差，
+        而不是对账机制本身读不到损益科目。
+        """
+        savepoint = db.begin_nested()
+        _add_move(db, book, _day(19), [
+            (TAXES_AND_SURCHARGES_EXPENSE, SUB_SURCHARGE, Decimal("0")),
+            (BANK_DEPOSITS, Decimal("0"), SUB_SURCHARGE),
+        ], source_type="tax_surcharge", name="MAIN-SURCHARGE")
+
+        expected = SALE_INCOME - COGS - ADMIN_EXP - SUB_SURCHARGE
+        f = _field(_reconcile_bs(db), "period_profit")
+        assert f.engine_value == expected
+        assert f.sql_value == expected
+        assert f.matched is True
+        assert f.diff == Decimal("0")
+
+        savepoint.rollback()
+        assert _reconcile_bs(db).mismatched_count == 0
+
+
+class TestReconcileHttpPayload:
+    """HTTP 侧：?reconcile=true 载荷可辨，且对账取值恒为 invoice 口径。"""
+
+    @pytest.fixture
+    def client(self, db, book):
+        from main import app
+        from database import get_db
+        from test_support.http_client import IsolatedTestClient
+        app.dependency_overrides[get_db] = lambda: db
+        with IsolatedTestClient(app) as c:
+            c.headers.update({"X-Operator": "user", "X-Account-ID": "1"})
+            yield c
+        app.dependency_overrides.clear()
+
+    def test_balance_sheet_reconcile_payload_shape(self, client):
+        plain = client.get("/api/financial-reports/balance-sheet", params={"date": "2026-06-30"})
+        assert plain.status_code == 200, plain.text
+        assert "_reconciliation" not in plain.json(), "未带 reconcile 参数时不应返回对账载荷"
+
+        resp = client.get("/api/financial-reports/balance-sheet",
+                          params={"date": "2026-06-30", "reconcile": "true"})
+        assert resp.status_code == 200, resp.text
+        payload = resp.json()["_reconciliation"]
+
+        assert payload["report_type"] == "balance_sheet"
+        assert set(payload["summary"]) == {"total", "verified", "matched", "mismatched",
+                                           "skipped", "all_matched"}
+        assert payload["summary"]["all_matched"] is True, payload["summary"]
+        assert payload["summary"]["mismatched"] == 0
+
+        by_key = {row["key"]: row for row in payload["fields"]}
+        for row in by_key.values():
+            assert set(row) == _PAYLOAD_KEYS, f"{row['key']} 载荷字段不符"
+            assert isinstance(row["engine_value"], float)
+            assert isinstance(row["diff"], float)
+            assert isinstance(row["matched"], bool)
+
+        # 已过账主科目数据：两侧同值，且与报表正文的读数一致
+        capital = by_key["paid_in_capital"]
+        assert capital["engine_value"] == float(CAPITAL)
+        assert capital["sql_value"] == float(CAPITAL)
+        assert capital["diff"] == 0.0 and capital["matched"] is True
+        assert capital["label"]
+        assert payload["summary"]["matched"] + payload["summary"]["mismatched"] \
+            == payload["summary"]["verified"]
+        # 跳过项：sql_value 落 None，report 正文仍带该字段读数
+        assert by_key["total_assets"]["skipped"] is True
+        assert by_key["total_assets"]["sql_value"] is None
+        assert by_key["total_assets"]["skip_reason"] == "aggregation"
+
+    def test_income_statement_reconcile_payload_shape(self, client):
+        resp = client.get("/api/financial-reports/income-statement",
+                          params={"start_date": "2026-06-01", "end_date": "2026-06-30",
+                                  "reconcile": "true"})
+        assert resp.status_code == 200, resp.text
+        payload = resp.json()["_reconciliation"]
+
+        assert payload["report_type"] == "income_statement"
+        assert payload["summary"]["mismatched"] == 0, payload["fields"]
+        by_key = {row["key"]: row for row in payload["fields"]}
+        assert by_key["revenue"]["engine_value"] == float(SALE_INCOME)
+        assert by_key["revenue"]["sql_value"] == float(SALE_INCOME)
+        assert by_key["cost_of_goods_sold"]["matched"] is True
+
+    def test_reconcile_values_stay_invoice_caliber_across_source_modes(self, client):
+        """financial_reports.py 的 source_mode != invoice 分支：重跑引擎取 invoice 口径。
+
+        对账恒定按 invoice 口径取值，不随请求的 source_mode 漂移；ledger 口径请求
+        必须与 invoice 口径请求给出逐字段相同的 _reconciliation。
+
+        source_mode=both 不在此列：该口径下引擎返回嵌套 {"value": ...}，
+        而路由的 balanced 计算只按 trace 分支取标量，请求在到达对账分支之前
+        就 500（缺陷见交付报告，本票不改生产码）。
+        """
+        payloads = {}
+        for mode in ("invoice", "ledger"):
+            resp = client.get("/api/financial-reports/balance-sheet",
+                              params={"date": "2026-06-30", "reconcile": "true",
+                                      "source_mode": mode})
+            assert resp.status_code == 200, f"{mode}: {resp.text}"
+            body = resp.json()
+            payloads[mode] = body["_reconciliation"]
+            for row in payloads[mode]["fields"]:
+                assert isinstance(row["engine_value"], float), \
+                    f"{mode} 口径下 {row['key']} 的 engine_value 漏进了嵌套形态"
+            # 正文标量口径未被对账改写
+            assert isinstance(body["paid_in_capital"], float)
+
+        # ledger 口径请求走的是 :41-44 重跑分支，载荷必须与 invoice 口径完全一致
+        assert payloads["ledger"] == payloads["invoice"]
+        assert payloads["ledger"]["summary"]["mismatched"] == 0
+
+    def test_http_reconcile_flags_unposted_move(self, db, book, client):
+        """端到端反证：未过账凭证让 ?reconcile=true 的载荷直接报出不匹配项。"""
+        _add_move(db, book, _day(20), [
+            (BANK_DEPOSITS, DRAFT_AMOUNT, Decimal("0")),
+            (SHORT_TERM_LOANS, Decimal("0"), DRAFT_AMOUNT),
+        ], source_type="loan", state="draft", name="HTTP-DRAFT-LOAN")
+        db.commit()
+
+        resp = client.get("/api/financial-reports/balance-sheet",
+                          params={"date": "2026-06-30", "reconcile": "true"})
+        assert resp.status_code == 200, resp.text
+        payload = resp.json()["_reconciliation"]
+
+        assert payload["summary"]["mismatched"] == 1, payload["summary"]
+        assert payload["summary"]["all_matched"] is False
+        flagged = [row for row in payload["fields"] if not row["matched"]]
+        assert [row["key"] for row in flagged] == ["short_term_borrowings"]
+        row = flagged[0]
+        assert row["engine_value"] == float(LOAN + DRAFT_AMOUNT)
+        assert row["sql_value"] == float(LOAN)
+        assert row["diff"] == float(DRAFT_AMOUNT)
+        assert row["skipped"] is False
