@@ -809,6 +809,11 @@ SAMPLES: dict[str, tuple[list[tuple[str, str]], list[tuple[str, str]]]] = {
             # 消息串里的减号只是展示，不产出带号金额
             ("backend/rules/demo.py",
              'def msg(debit, credit):\n    return f"借贷不平，差 {debit - credit}"\n'),
+            # 校验式调符号池（批准形状）：abs 里套 signed_by_side，不产出带号金额
+            ("backend/rules/runtime_checks.py",
+             "from domain.ledger_sign import signed_by_side\n\n"
+             "def check(debit, credit):\n"
+             '    return abs(signed_by_side(debit, credit, "net")) > TOLERANCE\n'),
             # 短名变量减法不在本判据射程（展示层跨字段减法，公式池逐条定性的范围）
             ("backend/crud/demo.py", "def net(d, c):\n    return d - c\n"),
             # CASE 按科目类型分标签，不涉定号：没有减号就不算重算方向
@@ -1264,6 +1269,27 @@ def test_rule_ids_are_disjoint_from_freeze_register():
 def test_rule_id_collision_check_bites():
     """负对照：G-47 已被「金额缺值取 0」占用，拿它当新判据号必须报冲突。"""
     assert _rule_id_collisions_with_register({"G-47"}) == ["G-47"]
+
+
+def test_g49_balance_check_exemption_is_by_shape_not_by_blindness():
+    """校验式豁免要按形状成立，且去掉形状后必须判红——不靠判据对该文件失明。
+
+    原报告 §8.1 硬约束 6 要求校验式留在读侧；编排会话 2026-11-05 批准它复用符号池
+    （`abs(signed_by_side(...))`），因为该条关心的是位置而不是「不得复用定号函数」。
+    两种校验形状都不判；把 abs 摘掉、同一个减法变成产出带号金额的形状就必须判。
+    """
+    pooled = ('from domain.ledger_sign import signed_by_side\n\n'
+              'def check(debit, credit):\n'
+              '    return abs(signed_by_side(debit, credit, "net")) > TOLERANCE\n')
+    inline = 'def check(debit, credit):\n    return abs(debit - credit) > TOLERANCE\n'
+    naked = 'def check(debit, credit):\n    return debit - credit > TOLERANCE\n'
+    for name, source in (("校验式调符号池", pooled), ("校验式内联 abs", inline)):
+        hit = [v for v in _scan_rule("G-49", "backend/rules/runtime_checks.py", source)
+               if v.rule == "G-49"]
+        assert not hit, f"{name} 被误判：{[v.render() for v in hit]}"
+    hit = [v for v in _scan_rule("G-49", "backend/rules/runtime_checks.py", naked)
+           if v.rule == "G-49"]
+    assert hit, "去掉 abs 的同一表达式没判红：豁免不是按形状成立，而是判据对该形状失明"
 
 
 def test_bad_samples_are_flagged():

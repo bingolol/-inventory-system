@@ -26,6 +26,7 @@ from sqlalchemy.orm import Session
 from .dsl import RuleViolation
 from .validator import get_rule_by_id
 from domain.line_tax import LineTax, summarize_lines
+from domain.ledger_sign import signed_by_side
 from errors import BusinessError, ErrorCode
 from policy.vat_facts import get_legal_rate_values
 from utils import Q2
@@ -73,10 +74,11 @@ def check_as01(db: Session, context: dict) -> List[RuleViolation]:
             return violations
         debit = sum((l.debit_l2 or Decimal("0")) for l in lines)
         credit = sum((l.credit_l2 or Decimal("0")) for l in lines)
-        if abs(debit - credit) > TOLERANCE:
+        if abs(signed_by_side(debit, credit, 'net')) > TOLERANCE:
             violations.append(_make_violation(
                 "AS-01",
-                f"凭证 {move_id} 借贷不平:借方 {debit} ≠ 贷方 {credit} (差 {debit - credit})",
+                f"凭证 {move_id} 借贷不平:借方 {debit} ≠ 贷方 {credit} "
+                f"(差 {signed_by_side(debit, credit, 'net')})",
                 fix_hint="检查 AccountMoveLine.debit_l2/credit_l2 金额",
                 detail={"move_id": move_id, "debit": float(debit), "credit": float(credit)},
             ))
