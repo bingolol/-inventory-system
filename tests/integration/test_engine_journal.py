@@ -3,7 +3,7 @@ import pytest
 from datetime import date as date_obj, datetime
 from decimal import Decimal
 from models import Product, StockMove
-from errors import BusinessError
+from errors import BusinessError, ErrorCode
 from utils.price import line_amount_from
 from models_finance import (
     Ledger, LedgerAccount, LedgerAccountBalance, AccountMove, AccountMoveLine,
@@ -89,6 +89,7 @@ class TestSaleOrder:
             "total_without_tax": Decimal("100.00"),
             "tax_amount": Decimal("13.00"),
             "date": date_obj(2026, 6, 15),
+            "source_model": "sale_order",
             "items": [
                 {"product_id": product.id, "quantity": 2, "unit_cost": Decimal("50")},
             ],
@@ -140,6 +141,7 @@ class TestSaleOrder:
             "total_without_tax": Decimal("100.00"),
             "tax_amount": Decimal("13.00"),
             "date": date_obj(2026, 6, 15),
+            "source_model": "sale_order",
             "items": [
                 {"product_id": product.id, "quantity": 0, "track_inventory": False},
             ],
@@ -177,6 +179,7 @@ class TestSaleOrder:
             "total_without_tax": Decimal("50.00"),
             "tax_amount": Decimal("6.50"),
             "date": date_obj(2026, 6, 15),
+            "source_model": "sale_order",
             "items": [{"product_id": product.id, "quantity": 1, "track_inventory": False}],
         }
         move = engine.post(ledger.id, "sale_order", source)
@@ -206,6 +209,7 @@ class TestPurchaseOrder:
                 {"total_price": Decimal("200.00"), "track_inventory": True},
             ],
             "date": date_obj(2026, 6, 16),
+            "source_model": "purchase_order",
         }
         move = engine.post(ledger.id, "purchase_order", source)
         db.commit()
@@ -244,6 +248,7 @@ class TestReceipt:
             "amount": Decimal("500.00"),
             "bank_account_id": 10,
             "date": date_obj(2026, 6, 20),
+            "source_model": "receipt",
         }
         move = engine.post(ledger.id, "receipt", source)
         db.commit()
@@ -274,6 +279,7 @@ class TestPayment:
             "amount": Decimal("300.00"),
             "bank_account_id": 10,
             "date": date_obj(2026, 6, 21),
+            "source_model": "payment",
         }
         move = engine.post(ledger.id, "payment", source)
         db.commit()
@@ -304,6 +310,7 @@ class TestExpense:
             "bank_account_id": 10,
             "expense_account_code": "6601",
             "date": date_obj(2026, 6, 22),
+            "source_model": "expense",
         }
         move = engine.post(ledger.id, "expense", source)
         db.commit()
@@ -338,6 +345,41 @@ class TestErrors:
             engine.post(ledger.id, "sale_order", source)
         assert exc.value.code == "FIELD_REQUIRED"
 
+    def test_missing_source_model_rejected(self, db, ledger, accounts):
+        """source_model 缺失/空白拒绝过账：不写 source_type 为 NULL 的凭证（#277）。
+
+        NULL source_type 曾让对账两路径语义相反；写入侧关掉口子后，
+        凭证必须带来源单据类型（与 source_id 成对）。错误码专用、文案中文可读。
+        """
+        engine = JournalEngine(db)
+        base = {"amount": Decimal("100.00"), "expense_account_code": "6601",
+                "date": date_obj(2026, 6, 22)}
+        for broken in ({"source_model": None}, {}, {"source_model": ""}, {"source_model": "   "}):
+            source = {**base, **broken}
+            with pytest.raises(BusinessError) as exc:
+                engine.post(ledger.id, "expense", source)
+            assert exc.value.code == ErrorCode.JOURNAL_SOURCE_MODEL_REQUIRED
+            assert "来源单据类型" in exc.value.message, "报错必须中文可读，指明缺的是来源单据类型"
+            assert exc.value.data.get("move_type") == "expense"
+        # 四种拒绝形态都不落库
+        assert db.query(AccountMove).filter(AccountMove.move_type == "expense").count() == 0
+
+    def test_source_model_present_posts_normally(self, db, ledger, accounts):
+        """正对照：带 source_model 的同一凭证正常过账，source_type 落列非空。"""
+        engine = JournalEngine(db)
+        source = {
+            "amount": Decimal("100.00"),
+            "bank_account_id": 10,
+            "expense_account_code": "6601",
+            "date": date_obj(2026, 6, 22),
+            "source_model": "expense",
+            "source_id": 0,
+        }
+        move = engine.post(ledger.id, "expense", source)
+        db.commit()
+        assert move.source_type == "expense"
+        assert db.query(AccountMove).filter(AccountMove.move_type == "expense").count() == 1
+
     def test_cash_insufficient_via_expense(self, db, ledger, accounts):
         """通过费用报销触发库存现金余额不足"""
         engine = JournalEngine(db)
@@ -346,6 +388,7 @@ class TestErrors:
             "bank_account_id": 10,
             "expense_account_code": "6601",
             "date": date_obj(2026, 6, 22),
+            "source_model": "expense",
         }
         engine.post(ledger.id, "expense", source)
         db.commit()
@@ -358,6 +401,7 @@ class TestErrors:
             "bank_account_id": 10,
             "expense_account_code": "6601",
             "date": date_obj(2026, 6, 23),
+            "source_model": "expense",
         }
         engine.post(ledger.id, "expense", source2)
         db.commit()
@@ -381,6 +425,7 @@ class TestBalanceUpdated:
             "total_without_tax": Decimal("100.00"),
             "tax_amount": Decimal("13.00"),
             "date": date_obj(2026, 6, 15),
+            "source_model": "sale_order",
             "items": [{"product_id": product.id, "quantity": 2, "unit_cost": Decimal("50")}],
         }
         engine.post(ledger.id, "sale_order", source)
@@ -515,6 +560,7 @@ def _sale_source(product_ids, unit_cost=None, source_id=77):
         "total_without_tax": Decimal("600.00"),
         "tax_amount": Decimal("6.00"),
         "date": date_obj(2026, 6, 15),
+        "source_model": "sale_order",
         "source_id": source_id,
         "items": items,
     }

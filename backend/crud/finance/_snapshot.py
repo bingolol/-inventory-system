@@ -157,6 +157,7 @@ class LedgerSnapshot:
             AccountMove, AccountMoveLine.move_id == AccountMove.id
         ).filter(
             LedgerAccount.ledger_id == ledger.id,
+            AccountMove.state == "posted",
             AccountMove.date_l1 <= max_date,
         ).all()
 

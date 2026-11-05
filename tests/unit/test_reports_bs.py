@@ -74,7 +74,8 @@ def bs_test_db():
     # 实收资本 100000 → 银行存款
     mv = AccountMove(ledger_id=ledger.id, move_type="entry",
                      date_l1=datetime(2025, 1, 10).date(),
-                     source_type="opening", source_id=0, name="INIT-001")
+                     source_type="opening", source_id=0, name="INIT-001",
+                     state="posted")
     db.add(mv)
     db.flush()
     db.add_all([
@@ -87,7 +88,8 @@ def bs_test_db():
     # 销售：应收 11300，收入 10000，增值税 1300
     m1 = AccountMove(ledger_id=ledger.id, move_type="entry",
                      date_l1=datetime(2025, 3, 15).date(),
-                     source_type="sale", source_id=1, name="SALE-001")
+                     source_type="sale", source_id=1, name="SALE-001",
+                     state="posted")
     db.add(m1)
     db.flush()
     db.add_all([
@@ -102,7 +104,8 @@ def bs_test_db():
     # 月末：收入结转至本年利润
     m2 = AccountMove(ledger_id=ledger.id, move_type="entry",
                      date_l1=datetime(2025, 3, 31).date(),
-                     source_type="period_close", source_id=0, name="CLOSE-03")
+                     source_type="period_close", source_id=0, name="CLOSE-03",
+                     state="posted")
     db.add(m2)
     db.flush()
     db.add_all([
@@ -156,7 +159,8 @@ def test_bs_work_in_progress_reads_production_cost(bs_test_db):
     db, la, ledger = bs_test_db
     mv = AccountMove(ledger_id=ledger.id, move_type="entry",
                      date_l1=datetime(2025, 4, 30).date(),
-                     source_type="project_cost_entry", source_id=1, name="PROJECT-COST-001")
+                     source_type="project_cost_entry", source_id=1, name="PROJECT-COST-001",
+                     state="posted")
     db.add(mv)
     db.flush()
     db.add_all([
@@ -200,7 +204,8 @@ def _one_sided_asset_line(db, la, ledger, amount, name):
     """直写单腿资产分录制造 BS 差额（只用于布置不平场景，绕过 AS-01）"""
     mv = AccountMove(ledger_id=ledger.id, move_type="entry",
                      date_l1=datetime(2025, 4, 30).date(),
-                     source_type="test", source_id=0, name=name)
+                     source_type="test", source_id=0, name=name,
+                     state="posted")
     db.add(mv)
     db.flush()
     db.add(AccountMoveLine(move_id=mv.id, ledger_account_id=la["1002"].id,

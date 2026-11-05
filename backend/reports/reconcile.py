@@ -10,7 +10,9 @@
 - 应用相同的 cutoff（period_start/period_end 或 bs_cutoff）
 - ESCAPE_HATCH / OPENING / CLASSIFIED_SUM 跳过（无法独立验证）
 
-输出：ReconciliationResult，包含每个字段的 engine_value / sql_value / diff / matched
+输出：ReconciliationResult，包含每个字段的 engine_value / sql_value / diff / matched，
+以及汇总层的验证状态 status（ReconciliationStatus 四态）——「零验证」与「全通过」
+靠它区分，不靠 all_matched 布尔（#273）。
 """
 from dataclasses import dataclass, field as dc_field
 from decimal import Decimal
@@ -27,6 +29,32 @@ from utils.price import RECONCILE_TOLERANCE
 # ═══════════════════════════════════════════════════════════════
 # 结果数据结构
 # ═══════════════════════════════════════════════════════════════
+
+class ReconciliationStatus:
+    """对账验证状态（#273）：让「零验证」与「全通过」一眼可辨，不靠计数字段推导。
+
+    四态判据，判定顺序即 if 链顺序（差异优先于覆盖面）：
+    - UNVERIFIED "unverified"：verified_count == 0，没有任何字段完成独立验证，
+      「通过」结论不存在。all_matched 恒为 False，界面不得显示「对账通过」。
+    - MISMATCH_FOUND "mismatch_found"：verified_count > 0 且 mismatched_count > 0，
+      独立验证已发现真实差异；无论覆盖面如何都是告警态，界面必须显示差异。
+    - PARTIAL_VERIFIED "partial_verified"：0 < verified_count < total_count 且
+      mismatched_count == 0，已验证部分全部匹配；覆盖不全，不得显示「对账通过」。
+    - ALL_VERIFIED_MATCHED "all_verified_matched"：verified_count == total_count
+      且 mismatched_count == 0（total_count > 0），全部字段完成独立验证且全部匹配；
+      唯一允许显示「对账通过」的状态。
+
+    不属于 backend/enums.py 的业务分类枚举（G-33 射程）：它是报表对账机制的
+    内部状态机，取值只由本模块 ReconciliationResult.status 产出，无前端下拉，
+    真相源与算法同文件，防止判据与取值漂移。
+    """
+    UNVERIFIED = "unverified"
+    MISMATCH_FOUND = "mismatch_found"
+    PARTIAL_VERIFIED = "partial_verified"
+    ALL_VERIFIED_MATCHED = "all_verified_matched"
+
+    VALUES = frozenset({UNVERIFIED, MISMATCH_FOUND, PARTIAL_VERIFIED, ALL_VERIFIED_MATCHED})
+
 
 @dataclass
 class FieldReconciliation:
@@ -70,7 +98,26 @@ class ReconciliationResult:
 
     @property
     def all_matched(self) -> bool:
-        return self.mismatched_count == 0
+        """向后兼容布尔：确实验证过且已验证的全部匹配。
+
+        判据是 verified_count > 0 且 mismatched_count == 0，不是单纯的
+        mismatched_count == 0：空集上「全匹配」是空洞真，零验证时保持 True
+        会让「28 行全部跳过」与「全部验证通过」在消费方眼里同形（#273 票面
+        缺陷）。未验证 ≠ 通过，与 status 的 UNVERIFIED 态同口径；想知道
+        纯差异计数读 mismatched_count。
+        """
+        return self.verified_count > 0 and self.mismatched_count == 0
+
+    @property
+    def status(self) -> str:
+        """验证状态，取值见 ReconciliationStatus；消费方以本字段为唯一判据。"""
+        if self.verified_count == 0:
+            return ReconciliationStatus.UNVERIFIED
+        if self.mismatched_count > 0:
+            return ReconciliationStatus.MISMATCH_FOUND
+        if self.skipped_count > 0:
+            return ReconciliationStatus.PARTIAL_VERIFIED
+        return ReconciliationStatus.ALL_VERIFIED_MATCHED
 
     def mismatches(self) -> List[FieldReconciliation]:
         return [f for f in self.fields if not f.matched and not f.skipped]
@@ -78,6 +125,10 @@ class ReconciliationResult:
     def to_dict(self) -> dict:
         return {
             "report_type": self.report_type,
+            # 顶层并列验证计数与状态：消费方（界面/助手）判「能不能显示对账通过」
+            # 只读 verified_count 与 summary.status，不从计数字段自行推导（#273）。
+            "verified_count": self.verified_count,
+            "skipped_count": self.skipped_count,
             "summary": {
                 "total": self.total_count,
                 "verified": self.verified_count,
@@ -85,6 +136,7 @@ class ReconciliationResult:
                 "mismatched": self.mismatched_count,
                 "skipped": self.skipped_count,
                 "all_matched": self.all_matched,
+                "status": self.status,
             },
             "fields": [
                 {
@@ -151,9 +203,14 @@ _INTERNAL_TRANSFER_MODELS = frozenset({
 })
 
 
+def _like_prefix(code: str) -> str:
+    """科目编码转 LIKE 前缀串：%/_/\\ 一律按字面匹配，与 Python startswith 对齐。"""
+    return code.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
 def _sql_ledger_query(db, ledger, codes: List[str], bucket: Bucket,
                       start=None, end=None, bs_cutoff=None,
-                      source_mode: str = "include") -> Tuple[Decimal, Decimal]:
+                      source_mode: str = "include", prefix: bool = False) -> Tuple[Decimal, Decimal]:
     """独立 SQL 查询：返回 (sum_debit, sum_credit)
 
     不复用 snapshot.trace_* 方法，直接 ORM 查询。
@@ -161,9 +218,14 @@ def _sql_ledger_query(db, ledger, codes: List[str], bucket: Bucket,
     - "include": 只包含 _INTERNAL_TRANSFER_MODELS 中的 source_model
     - "exclude": 排除 bucket 对应的 source_model
     - "all": 不做 source_model 过滤
+    prefix:
+    - False: 科目编码精确匹配（code IN）
+    - True: 前缀匹配（code LIKE 'code%'，含编码本身），与引擎
+      trace_cum_dc_prefix 的 `full_code == code or full_code.startswith(code)`
+      同一套语义
     """
     from models_finance import AccountMove, AccountMoveLine, LedgerAccount
-    from sqlalchemy import func
+    from sqlalchemy import func, or_
 
     q = db.query(
         func.coalesce(func.sum(AccountMoveLine.debit_l2), 0).label("d"),
@@ -171,9 +233,16 @@ def _sql_ledger_query(db, ledger, codes: List[str], bucket: Bucket,
     ).select_from(LedgerAccount
     ).join(AccountMoveLine, AccountMoveLine.ledger_account_id == LedgerAccount.id
     ).join(AccountMove, AccountMoveLine.move_id == AccountMove.id
-    ).filter(
+    )
+    if prefix:
+        q = q.filter(or_(*(
+            LedgerAccount.code.like(_like_prefix(code) + "%", escape="\\")
+            for code in codes
+        )))
+    else:
+        q = q.filter(LedgerAccount.code.in_(codes))
+    q = q.filter(
         LedgerAccount.ledger_id == ledger.id,
-        LedgerAccount.code.in_(codes),
         AccountMove.state == "posted",
     )
 
@@ -183,13 +252,19 @@ def _sql_ledger_query(db, ledger, codes: List[str], bucket: Bucket,
     elif bs_cutoff is not None:
         q = q.filter(AccountMove.date_l1 <= bs_cutoff)
 
-    # source_model 过滤
+    # source_model 过滤。快照侧把 source_type 为 NULL 的行归一为 "" 保留
+    # （_snapshot.py 的 sm or ""），旧 helpers 的 _lp 同为 IS NULL OR NOT IN；
+    # SQL 三值逻辑会把 NOT IN 对 NULL 行求成 NULL 而整行丢弃，必须显式 OR IS NULL
+    # 与另两条路径对齐，否则 NULL source_type 的凭证两路径处理相反。
     if source_mode == "include":
         q = q.filter(AccountMove.source_type.in_(_INTERNAL_TRANSFER_MODELS))
     elif source_mode == "exclude":
         exclude_set = _BUCKET_EXCLUDE.get(bucket, frozenset())
         if exclude_set:
-            q = q.filter(~AccountMove.source_type.in_(exclude_set))
+            q = q.filter(or_(
+                AccountMove.source_type.is_(None),
+                AccountMove.source_type.notin_(exclude_set),
+            ))
     # "all" 不过滤
 
     row = q.one()
@@ -445,23 +520,26 @@ class ReportReconciliation:
         # 这些是 transform，不应在 source 位置出现；若出现，跳过
         return None, f"未知/Transform formula: {formula}", True, "unknown_formula"
 
-    def _sql_ledger(self, codes: List[str], bucket: Bucket, mode: str) -> Tuple[Decimal, Decimal]:
+    def _sql_ledger(self, codes: List[str], bucket: Bucket, mode: str,
+                    prefix: bool = False) -> Tuple[Decimal, Decimal]:
         """总账查询：与 ReportEngine._resolve_cum 口径对齐
 
         cum 模式（CUM_BALANCE/CUM_CREDIT）：与 engine 的 trace_cum_dc 一致，不排除 source_model
         period 模式（PERIOD_NET）：按 bucket 排除（与 engine 的 trace_pnl_dc/trace_biz_dc 一致）
+        prefix：前缀匹配科目编码（cum 模式下与 trace_cum_dc_prefix 同语义），仅由
+        COMPOSITE 的 part.prefix_match 驱动
         """
         if mode == "cum":
             # cum 模式：engine 用 trace_cum_dc 不排除任何 source_model
             return _sql_ledger_query(
                 self.db, self._ledger, codes, bucket,
-                bs_cutoff=self._bs_cutoff, source_mode="all",
+                bs_cutoff=self._bs_cutoff, source_mode="all", prefix=prefix,
             )
         else:  # period
             return _sql_ledger_query(
                 self.db, self._ledger, codes, bucket,
                 start=self._period_start, end=self._period_end,
-                source_mode="exclude",
+                source_mode="exclude", prefix=prefix,
             )
 
     def _reconcile_composite(self, source: Source) -> Decimal:
@@ -470,12 +548,17 @@ class ReportReconciliation:
         模式选择与 engine._resolve_composite 对齐：
         - BS（无 period_start/end）→ cum 模式（用 bs_cutoff）
         - IS（有 period_start/end）→ period 模式
+
+        prefix_match 与 engine 同一套分支：engine 只在 cum 分支认
+        part.prefix_match（trace_cum_dc_prefix），period 分支一律按精确编码逐科
+        取数；SQL 侧同样只在 cum 模式展开前缀，保证两条路径不因该开关比出假差异。
         """
         has_period = self._period_start is not None and self._period_end is not None
         mode = "period" if has_period else "cum"
         value = Decimal("0")
         for part in source.parts:
-            d, c = self._sql_ledger(part.codes, source.bucket, mode=mode)
+            prefix = part.prefix_match and mode == "cum"
+            d, c = self._sql_ledger(part.codes, source.bucket, mode=mode, prefix=prefix)
             if part.side == "debit":
                 value += d * part.sign
             elif part.side == "credit":
