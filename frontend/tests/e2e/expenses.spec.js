@@ -245,6 +245,7 @@ async function seedExpenseRows() {
           amount: SEED_AMOUNT,
           expense_date: today,
           payment_method: 'company',
+          payment_status: 'unpaid',
           description: `E2E合计预置-${index + 1}`,
         },
       });
