@@ -12,7 +12,6 @@ from enums import ENUM_LABELS, PERSONAL_EXPENSE_CATEGORIES, PERSONAL_INCOME_CATE
 import schemas, crud
 from commands import dispatch, CreatePersonalTransaction, UpdatePersonalTransaction, DeletePersonalTransaction
 from uow import unit_of_work
-from utils import _d, Q2
 
 router = APIRouter()
 
@@ -63,7 +62,7 @@ def list_transactions(
     type: str = None, category: str = None, date_range: DateRange = Depends(),
     account_id: int = Depends(get_account_id), db: Session = Depends(get_db)
 ):
-    total, items, sum_income, sum_expense = crud.list_personal_transactions(
+    total, items, sum_income, sum_expense, sum_balance = crud.list_personal_transactions(
         db, account_id, skip=pag.skip, limit=pag.limit, type=type, category=category, start_date=date_range.start, end_date=date_range.end
     )
     return {
@@ -71,7 +70,7 @@ def list_transactions(
         "items": [schemas.PersonalTransactionOut.model_validate(item) for item in items],
         "sum_income": sum_income,
         "sum_expense": sum_expense,
-        "sum_balance": (_d(sum_income) - _d(sum_expense)).quantize(Q2)
+        "sum_balance": sum_balance,
     }
 
 

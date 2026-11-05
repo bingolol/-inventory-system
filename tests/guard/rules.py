@@ -57,6 +57,11 @@
          特许三处见 docs/架构/单一真相源原则.md §2.9（口径11 行税额、盘盈估价、
          报表 DSL 期初回退）。
 
+    G-49 借贷定号散写（Python 与 SQL 两面；符号池 domain/ledger_sign 唯一实现，T5）
+    G-50 展示层跨字段金额运算（backend/routers 装配层零容忍；两操作数都顶金额身份的
+         乘除/减法即拦，派生归引擎/服务/取数层与 utils/price.py，校验式 `# @verifies:`
+         只豁免减法；借贷成对相减属 G-49 不重复判）
+
 清理期豁免登记入口见 allowlist.py 的 CLEANUP_ENTRIES（当前为空；条目带票号+原因，
 规则 ID 必须是本文件 RULE_META 中已定义的规则）。
 每条规则的坏/好合成样例集中在 test_guard.py 的 SAMPLES，并有测试强制每条
@@ -2744,6 +2749,208 @@ def _detect_g49(rel: str, tree: ast.Module):
                 )
 
 
+# ---------- 展示层跨字段金额运算（G-50，公式池）----------
+# 公式池收编（T6）之后，展示层只剩路由装配：跨字段金额乘除/减法一律在引擎/服务/
+# 取数层算好，路由层再手写就属漂移，新增即红（零容忍：不设基线、不设 allowlist）。
+# 射程是「跨字段」——两个操作数都顶金额身份才判；字段×标量（amount_l1 * 2）不在本判据
+# 形状里，那种手写推导由 G-29（金额/税额推导唯一入口 utils/price.py）按公式形状拦截。
+# 金额身份口径（操作数级，满足其一）：
+#   ① 叶子标识符（不含被调函数名）带 _l1~_l4 层级后缀——层级列名本身就说明它在读侧
+#      顶替了真相源字段；
+#   ② 标识符下划线分词命中登记金额词根（宁窄勿宽：整词相等，pricing/taxonomy 不命中）；
+#   ③ 操作数被金额转换 helper（utils.to_decimal 或 crud 惯用的 _d）包裹——helper 把
+#      短名（ta/tle）读回成 Decimal，词根看不见，但语义就是金额读数。
+# 以下形状不判，属判据定义而非豁免表：
+#   - 日期运算：命中层级后缀但分词含日期/时间词（end_date_l2 - start_date_l1、
+#     timedelta 算术）——它们不是金额；
+#   - 纯字面量算术（5 * 1024 * 1024）与分页算式（(page - 1) * page_size）：操作数
+#     不顶金额身份；
+#   - 百分比读数换算（rate_l2 * 100）：字面量不顶身份，天然跨不了字段；
+#   - 赋值目标名为 diff/delta 的减法：零散读数差，不产出新金额；
+#   - 借贷字段成对相减（debit/credit(_lN) 两侧同族）：定号减法属符号池 G-49 射程，
+#     G-50 不重复判（归属边界，不是豁免）。
+# 校验式按形状豁免，不是整文件失明：
+#   - `# @verifies:` 注释所在函数体内的减法不判（乘除仍判——校验只读数不派生，
+#     乘除出现即说明有东西在被推导）；
+#   - 运算在 signed_by_side/signed_aml_amount 的实参里、或以其返回值为操作数，视为
+#     已声明走符号池唯一实现；符号池本体文件不扫。
+
+_G50_SIGN_SOURCE = "backend/domain/ledger_sign.py"
+_G50_POOL_FUNCS = frozenset({"signed_by_side", "signed_aml_amount"})
+# 金额转换 helper：把任意读数变回 Decimal 的唯一惯用写法，包裹即金额读数（utils 本体
+# 与 crud/finance 的 _d 别名同名同义）。
+_G50_MONEY_HELPERS = frozenset({"to_decimal", "_d"})
+_G50_AMOUNT_STEMS = frozenset({
+    "amount", "debit", "credit", "price", "cost", "tax", "balance", "rate",
+})
+# 日期/时间词：层级后缀列命中这些词时是日期运算不是金额运算（due_date_l2 等）。
+_G50_DATE_TOKENS = frozenset({
+    "date", "datetime", "time", "timedelta", "day", "days", "week", "weeks",
+    "month", "months", "year", "years",
+})
+_G50_DIFF_TOKENS = frozenset({"diff", "delta"})
+_G50_LEVEL_SUFFIX = re.compile(r"_l[1-4]$")
+_G50_TOKEN = re.compile(r"[a-z0-9]+")
+_G50_VERIFIES = re.compile(r"^\s*#\s*@verifies\b")
+# 借贷字段族（G-49 已登记的确切名称）：两侧同族相减属定号减法，归 G-49 判。
+_G50_LEDGER_FIELDS = frozenset(
+    {"debit", "credit"} | {f"{f}_l{i}" for f in ("debit", "credit") for i in range(1, 5)}
+)
+
+
+def _g50_callee_name(node: ast.Call) -> str:
+    """被调目标的本名：`signed_by_side(...)`、`ledger_sign.signed_by_side(...)` 都归到末段。"""
+    func = node.func
+    if isinstance(func, ast.Attribute):
+        return func.attr.lower()
+    if isinstance(func, ast.Name):
+        return func.id.lower()
+    return ""
+
+
+def _g50_operand_names(node: ast.AST) -> set[str]:
+    """操作数里的叶子标识符（Name.id 与 Attribute.attr），排除被调函数名链。"""
+    excluded: set[int] = set()
+    for sub in ast.walk(node):
+        if isinstance(sub, ast.Call):
+            func = sub.func
+            while isinstance(func, (ast.Attribute, ast.Name)):
+                excluded.add(id(func))
+                func = func.value if isinstance(func, ast.Attribute) else None
+    names: set[str] = set()
+    for sub in ast.walk(node):
+        if id(sub) in excluded:
+            continue
+        if isinstance(sub, ast.Attribute):
+            names.add(sub.attr.lower())
+        elif isinstance(sub, ast.Name):
+            names.add(sub.id.lower())
+    return names
+
+
+def _g50_is_amount_name(name: str) -> bool:
+    """单个标识符是否顶金额身份：词根命中 > 日期词排除 > 层级后缀。"""
+    tokens = set(_G50_TOKEN.findall(name))
+    if tokens & _G50_AMOUNT_STEMS:
+        return True
+    if tokens & _G50_DATE_TOKENS:
+        return False
+    return bool(_G50_LEVEL_SUFFIX.search(name))
+
+
+def _g50_amount_names(node: ast.AST) -> set[str]:
+    """操作数里顶金额身份的标识符（词根/层级两档；helper 档不产名字，见 _g50_helper_wrapped）。"""
+    return {name for name in _g50_operand_names(node) if _g50_is_amount_name(name)}
+
+
+def _g50_helper_wrapped(node: ast.AST) -> bool:
+    """操作数子树里出现金额转换 helper 调用：短名读数经 helper 顶金额身份。"""
+    return any(isinstance(sub, ast.Call) and _g50_callee_name(sub) in _G50_MONEY_HELPERS
+               for sub in ast.walk(node))
+
+
+def _g50_operand_is_amount(node: ast.AST) -> bool:
+    return bool(_g50_amount_names(node)) or _g50_helper_wrapped(node)
+
+
+def _g50_is_debit_credit_pair(left: ast.AST, right: ast.AST) -> bool:
+    """两侧都只由借贷字段族顶身份：`debit - credit` 定号减法属 G-49 射程。"""
+    for side in (left, right):
+        evidence = _g50_amount_names(side)
+        if not evidence or not evidence <= _G50_LEDGER_FIELDS:
+            return False
+    return True
+
+
+def _g50_pool_skips(tree: ast.Module) -> tuple[set[int], set[int]]:
+    """(符号池调用实参的全部子节点 id, 符号池调用节点 id)。
+
+    前者让「算式喂进唯一实现」的位置不判；后者供检测器反查操作数子树——
+    以池返回值为操作数的运算同样已声明口径，两处都只认调用形状，不认文件。
+    """
+    arg_ids: set[int] = set()
+    call_ids: set[int] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call) and _g50_callee_name(node) in _G50_POOL_FUNCS:
+            call_ids.add(id(node))
+            for arg in list(node.args) + [kw.value for kw in node.keywords if kw.value is not None]:
+                arg_ids.update(id(sub) for sub in ast.walk(arg))
+    return arg_ids, call_ids
+
+
+def _g50_verified_node_ids(source: str, tree: ast.Module) -> set[int]:
+    """带 `# @verifies:` 注释的函数体全部节点 id（注释只豁免减法，作用域到函数为止）。
+
+    注释不在 AST 里，必须按源文本行号回映射到函数行区间；模块级注释不顶给任何函数，
+    同一个文件里没标注的函数照判——这就是「按形状豁免、不对文件失明」。
+    """
+    marked = {i for i, line in enumerate(source.splitlines(), start=1) if _G50_VERIFIES.match(line)}
+    ids: set[int] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            end = node.end_lineno or node.lineno
+            if any(node.lineno <= line <= end for line in marked):
+                ids.update(id(sub) for sub in ast.walk(node))
+    return ids
+
+
+def _g50_diff_assign_ids(tree: ast.Module) -> set[int]:
+    """赋值目标命名为 diff/delta 的减法：零散读数差，不产出新金额，不判。"""
+    ids: set[int] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Assign) and isinstance(node.value, ast.BinOp):
+            names = []
+            for target in node.targets:
+                if isinstance(target, ast.Name):
+                    names.append(target.id.lower())
+                elif isinstance(target, ast.Attribute):
+                    names.append(target.attr.lower())
+            if names and all(set(_G50_TOKEN.findall(name)) & _G50_DIFF_TOKENS for name in names):
+                ids.add(id(node.value))
+    return ids
+
+
+def _detect_g50(rel: str, tree: ast.Module, source: str):
+    """展示层新增未标注校验身份的跨字段金额乘除/减法一律拦截。"""
+    if rel == _G50_SIGN_SOURCE:
+        return
+    pool_arg_ids, pool_call_ids = _g50_pool_skips(tree)
+    verified_ids = _g50_verified_node_ids(source, tree)
+    diff_assigned_ids = _g50_diff_assign_ids(tree)
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.BinOp):
+            continue
+        is_sub = isinstance(node.op, ast.Sub)
+        if not is_sub and not isinstance(node.op, (ast.Mult, ast.Div)):
+            continue
+        if id(node) in pool_arg_ids:
+            continue
+        if any(id(sub) in pool_call_ids
+               for sub in itertools.chain(ast.walk(node.left), ast.walk(node.right))):
+            continue
+        # 「跨字段」= 两个操作数都顶金额身份；另一侧是字面量/标量变量时不属本判据。
+        if not (_g50_operand_is_amount(node.left) and _g50_operand_is_amount(node.right)):
+            continue
+        if is_sub:
+            if _g50_is_debit_credit_pair(node.left, node.right):
+                continue
+            if id(node) in verified_ids or id(node) in diff_assigned_ids:
+                continue
+            reason, verb = "display_amount_subtraction", "减法"
+        else:
+            reason = ("display_amount_multiplication" if isinstance(node.op, ast.Mult)
+                      else "display_amount_division")
+            verb = "乘除"
+        yield Violation(
+            "G-50", rel, node.lineno,
+            f"展示层未标注校验身份的跨字段金额{verb}：公式池收编后派生只写在引擎/服务/取数层"
+            "（金额恒等式走 backend/utils/price.py，带号走 domain/ledger_sign 的 "
+            "signed_by_side/signed_aml_amount），路由装配层不重算；确属校验式（只读数不派生）"
+            "请在函数内标 `# @verifies:` 说明对账的两个数，减法可留在读侧",
+            reason=reason,
+        )
+
+
 PYTHON_DETECTORS = {
     "G-01": _detect_g01,
     "G-02": _detect_g02,
@@ -2775,6 +2982,7 @@ PYTHON_DETECTORS = {
     "G-41": _detect_g41,
     "G-42": _detect_g42,
     "G-49": _detect_g49,
+    "G-50": _detect_g50,
 }
 
 JS_DETECTORS = {
@@ -2860,6 +3068,17 @@ RULE_META_ENTRIES: tuple[RuleMeta, ...] = (
         "借贷定号散写：分录行借贷字段的减号（Python 与 SQL 字符串两个面）只允许出现在"
         "domain/ledger_sign 符号池，SQL 侧改读视图 v_account_move_lines_signed 的 signed_amount；"
         "abs(借-贷) 的平衡校验与消息串展示、短名变量减法（公式池范围）不判（T5）",
+        "error",
+    ),
+    RuleMeta(
+        "G-50",
+        "展示层跨字段金额运算：路由装配层新增的乘除/减法只要两个操作数都顶金额身份"
+        "（_l1~_l4 层级后缀列、分词命中 amount/debit/credit/price/cost/tax/balance/rate "
+        "登记词根、或被 to_decimal/_d 金额转换 helper 包裹）就拦截；派生写在引擎/服务/"
+        "取数层（恒等式走 utils/price.py，带号走 domain/ledger_sign 符号池），校验式在"
+        "函数内标 `# @verifies:` 只豁免减法。日期与 timedelta 运算、纯字面量算术、"
+        "分页算式、乘除字面量 100 的百分比换算、赋值给 diff/delta 的零散减法、"
+        "借贷字段族成对相减（G-49 符号池射程）属判据定义不判；零容忍，不设基线与 allowlist",
         "error",
     ),
 )
@@ -3079,6 +3298,13 @@ SCOPES = {
         includes=(("backend", "**/*.py"), ("mcp_server", "**/*.py")),
         excludes=("backend/scripts/", "backend/ARCHIVE/"),
     ),
+    # G-50 展示层跨字段金额运算：射程 = 路由装配层。公式池收编（T6）后派生与校验都在
+    # 引擎/服务/取数层落位，路由只装配；这一层重写金额乘除/减法即漂移。服务/取数层
+    # （services、reports、crud/finance、mcp_server）里的运算属收编去处与扩面候选，
+    # 扩面另票处理，不在本票射程。
+    "python_display_reads": FileScope(
+        includes=(("backend/routers", "**/*.py"),),
+    ),
     "js_frontend_tests": FileScope(
         includes=(("frontend/tests", "**/*.js"),),
         excludes=("frontend/tests/e2e/qiaoyou-",),
@@ -3117,6 +3343,7 @@ SCOPED_RULES = {
     "python_period_formulas": ("G-39",),
     "python_attr_columns": ("G-42",),
     "python_ledger_sign": ("G-49",),
+    "python_display_reads": ("G-50",),
     "js_e2e": ("G-05", "G-08", "G-20"),
     "js_frontend_tests": ("G-09", "G-21"),
     "js_src": ("G-18", "G-19", "G-29", "G-33", "G-43"),
@@ -3206,8 +3433,12 @@ def scan_python_source(rel: str, source: str, rule_ids) -> list[Violation]:
     problems: list[Violation] = []
     for rule_id in rule_ids:
         try:
+            detector = PYTHON_DETECTORS[rule_id]
+            # 声明第三个参数的检测器需要源文本：G-50 的 `# @verifies:` 是注释，
+            # AST 不保留注释，必须按源文本行号映射回函数体。
+            args = (rel, tree, source) if detector.__code__.co_argcount == 3 else (rel, tree)
             # list() 显式消费生成器：检测器在 yield 中途崩溃同样要被抓到
-            problems.extend(list(PYTHON_DETECTORS[rule_id](rel, tree)))
+            problems.extend(list(detector(*args)))
         except GuardDetectorError:
             raise
         except Exception as error:  # noqa: BLE001 - 崩溃必须上抛，只补规则与文件定位
