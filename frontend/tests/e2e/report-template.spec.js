@@ -155,6 +155,8 @@ test('历史存货缺少分类时显示待确认，模板结构通过也不能�
   await page.getByRole('tab', { name: '小企业会计准则报表', exact: true }).click()
   const report = page.getByTestId('cwbb-report')
   await expect(report).toContainText('尚缺材料/商品分类依据')
+  // 待确认标记在模板预览的表格里；页面默认落在表格视图，先切到模板预览再断言
+  await report.getByText('模板预览', { exact: true }).click()
   await expect(report.locator('.tt-bs')).toContainText('待确认')
   const template = Buffer.from(execFileSync(process.env.INVENTORY_TEST_PYTHON || 'python', ['../tests/fixtures/report_xls_template.py'], { encoding: 'utf8' }).trim(), 'base64')
   await report.locator('input[type=file]').setInputFiles({ name: '待确认模板.xls', mimeType: 'application/vnd.ms-excel', buffer: template })

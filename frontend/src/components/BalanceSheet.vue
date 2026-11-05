@@ -13,41 +13,41 @@
         <div class="bs-col">
           <div class="bs-col-header">资 产</div>
           <div class="bs-table">
-            <div class="bs-row bs-main"><span>流动资产：</span><span></span></div>
-            <div class="bs-row"><span>货币资金</span><span class="bs-val">{{ formatMoney(d.monetary_funds) }}</span></div>
-            <div class="bs-row"><span>应收账款</span><span class="bs-val">{{ formatMoney(d.accounts_receivable) }}</span></div>
-            <div class="bs-row"><span>预付账款</span><span class="bs-val">{{ formatMoney(d.prepayments) }}</span></div>
-            <div class="bs-row"><span>存货</span><span class="bs-val">{{ formatMoney(d.inventory) }}</span></div>
-            <div class="bs-row bs-total"><span>流动资产合计</span><span>{{ formatMoney(d.total_current_assets) }}</span></div>
-            <div class="bs-row bs-main" style="margin-top:8px;"><span>非流动资产：</span><span></span></div>
-            <div class="bs-row"><span>固定资产原值</span><span class="bs-val">{{ formatMoney(d.fixed_assets_original) }}</span></div>
-            <div class="bs-row"><span>减：累计折旧</span><span class="bs-val">{{ formatMoney(d.accumulated_depreciation) }}</span></div>
-            <div class="bs-row"><span>固定资产净值</span><span class="bs-val">{{ formatMoney(d.fixed_assets_net) }}</span></div>
-            <div class="bs-row"><span>无形资产原值</span><span class="bs-val">{{ formatMoney(d.intangible_assets_original) }}</span></div>
-            <div class="bs-row"><span>减：累计摊销</span><span class="bs-val">{{ formatMoney(d.accumulated_amortization) }}</span></div>
-            <div class="bs-row"><span>无形资产净值</span><span class="bs-val">{{ formatMoney(d.intangible_assets_net) }}</span></div>
-            <div class="bs-row bs-total"><span>非流动资产合计</span><span>{{ formatMoney(d.total_non_current_assets) }}</span></div>
-            <div class="bs-row bs-grand-total"><span>资产总计</span><span>{{ formatMoney(d.total_assets) }}</span></div>
+            <template v-for="row in LEFT_ROWS" :key="row.key || row.label">
+              <div v-if="row.kind === 'header'" class="bs-row bs-main" :style="row.gap ? 'margin-top:8px;' : ''"><span>{{ row.label }}</span><span></span></div>
+              <div v-else-if="row.kind === 'total'" class="bs-row bs-total"><span>{{ row.label }}</span><span>{{ formatMoney(d[row.key]) }}</span></div>
+              <div v-else-if="row.kind === 'grand'" class="bs-row bs-grand-total"><span>{{ row.label }}</span><span>{{ formatMoney(d[row.key]) }}</span></div>
+              <template v-else>
+                <button v-if="hasDrill(row.key)" type="button" class="bs-row bs-row-btn"
+                  :aria-expanded="openRow === row.key ? 'true' : 'false'"
+                  :aria-label="`展开 ${row.label} 的组成项`"
+                  @click="toggleRow(row.key)">
+                  <span>{{ row.label }}</span><span class="bs-val">{{ formatMoney(d[row.key]) }}</span>
+                </button>
+                <div v-else class="bs-row"><span>{{ row.label }}</span><span class="bs-val">{{ formatMoney(d[row.key]) }}</span></div>
+                <ReportFieldDrill v-if="openRow === row.key" :field-label="row.label" :contributions="contribs[row.key] || []" />
+              </template>
+            </template>
           </div>
         </div>
         <div class="bs-col">
           <div class="bs-col-header">负债和所有者权益</div>
           <div class="bs-table">
-            <div class="bs-row bs-main"><span>流动负债：</span><span></span></div>
-            <div class="bs-row"><span>应付账款</span><span class="bs-val">{{ formatMoney(d.accounts_payable) }}</span></div>
-            <div class="bs-row"><span>其他应付款</span><span class="bs-val">{{ formatMoney(d.other_payable) }}</span></div>
-            <div class="bs-row"><span>应交税费</span><span class="bs-val">{{ formatMoney(d.tax_payable) }}</span></div>
-            <div class="bs-row bs-total"><span>流动负债合计</span><span>{{ formatMoney(d.total_current_liabilities) }}</span></div>
-            <div class="bs-row bs-main" style="margin-top:8px;"><span>非流动负债：</span><span></span></div>
-            <div class="bs-row"><span>长期借款</span><span class="bs-val">{{ formatMoney(d.long_term_borrowings) }}</span></div>
-            <div class="bs-row bs-total"><span>非流动负债合计</span><span>{{ formatMoney(d.total_non_current_liabilities) }}</span></div>
-            <div class="bs-row bs-total"><span>负债合计</span><span>{{ formatMoney(d.total_liabilities) }}</span></div>
-            <div class="bs-row bs-main" style="margin-top:8px;"><span>所有者权益：</span><span></span></div>
-            <div class="bs-row"><span>实收资本</span><span class="bs-val">{{ formatMoney(d.paid_in_capital) }}</span></div>
-            <div class="bs-row"><span>未分配利润</span><span class="bs-val">{{ formatMoney(d.retained_earnings) }}</span></div>
-            <div class="bs-row"><span>本期利润</span><span class="bs-val">{{ formatMoney(d.period_profit) }}</span></div>
-            <div class="bs-row bs-total"><span>所有者权益合计</span><span>{{ formatMoney(d.total_equity) }}</span></div>
-            <div class="bs-row bs-grand-total"><span>负债和所有者权益总计</span><span>{{ formatMoney(d.total_liabilities_and_equity) }}</span></div>
+            <template v-for="row in RIGHT_ROWS" :key="row.key || row.label">
+              <div v-if="row.kind === 'header'" class="bs-row bs-main" :style="row.gap ? 'margin-top:8px;' : ''"><span>{{ row.label }}</span><span></span></div>
+              <div v-else-if="row.kind === 'total'" class="bs-row bs-total"><span>{{ row.label }}</span><span>{{ formatMoney(d[row.key]) }}</span></div>
+              <div v-else-if="row.kind === 'grand'" class="bs-row bs-grand-total"><span>{{ row.label }}</span><span>{{ formatMoney(d[row.key]) }}</span></div>
+              <template v-else>
+                <button v-if="hasDrill(row.key)" type="button" class="bs-row bs-row-btn"
+                  :aria-expanded="openRow === row.key ? 'true' : 'false'"
+                  :aria-label="`展开 ${row.label} 的组成项`"
+                  @click="toggleRow(row.key)">
+                  <span>{{ row.label }}</span><span class="bs-val">{{ formatMoney(d[row.key]) }}</span>
+                </button>
+                <div v-else class="bs-row"><span>{{ row.label }}</span><span class="bs-val">{{ formatMoney(d[row.key]) }}</span></div>
+                <ReportFieldDrill v-if="openRow === row.key" :field-label="row.label" :contributions="contribs[row.key] || []" />
+              </template>
+            </template>
           </div>
         </div>
       </div>
@@ -61,23 +61,73 @@
 import { ref, watch } from 'vue'
 import financeApi from '../api/finance'
 import { formatMoney, formatDate } from '../utils/format'
+import { normalizeTraceReadings } from '../utils/reportTrace'
 import { useAccountAwareData } from '../composables/useAccountAwareData'
 import { handleError } from '../utils/errorHandler'
 import { today } from '../utils/date'
+import ReportFieldDrill from './ReportFieldDrill.vue'
+
+// 行次与标签的唯一清单：明细行可下钻，合计/总计与表头行不可下钻（合计是派生数，
+// 组成项与明细行重复，不在这里再造一遍）。
+const LEFT_ROWS = [
+  { kind: 'header', label: '流动资产：' },
+  { key: 'monetary_funds', label: '货币资金' },
+  { key: 'accounts_receivable', label: '应收账款' },
+  { key: 'prepayments', label: '预付账款' },
+  { key: 'inventory', label: '存货' },
+  { kind: 'total', key: 'total_current_assets', label: '流动资产合计' },
+  { kind: 'header', label: '非流动资产：', gap: true },
+  { key: 'fixed_assets_original', label: '固定资产原值' },
+  { key: 'accumulated_depreciation', label: '减：累计折旧' },
+  { key: 'fixed_assets_net', label: '固定资产净值' },
+  { key: 'intangible_assets_original', label: '无形资产原值' },
+  { key: 'accumulated_amortization', label: '减：累计摊销' },
+  { key: 'intangible_assets_net', label: '无形资产净值' },
+  { kind: 'total', key: 'total_non_current_assets', label: '非流动资产合计' },
+  { kind: 'grand', key: 'total_assets', label: '资产总计' },
+]
+const RIGHT_ROWS = [
+  { kind: 'header', label: '流动负债：' },
+  { key: 'accounts_payable', label: '应付账款' },
+  { key: 'other_payable', label: '其他应付款' },
+  { key: 'tax_payable', label: '应交税费' },
+  { kind: 'total', key: 'total_current_liabilities', label: '流动负债合计' },
+  { kind: 'header', label: '非流动负债：', gap: true },
+  { key: 'long_term_borrowings', label: '长期借款' },
+  { kind: 'total', key: 'total_non_current_liabilities', label: '非流动负债合计' },
+  { kind: 'total', key: 'total_liabilities', label: '负债合计' },
+  { kind: 'header', label: '所有者权益：', gap: true },
+  { key: 'paid_in_capital', label: '实收资本' },
+  { key: 'retained_earnings', label: '未分配利润' },
+  { key: 'period_profit', label: '本期利润' },
+  { kind: 'total', key: 'total_equity', label: '所有者权益合计' },
+  { kind: 'grand', key: 'total_liabilities_and_equity', label: '负债和所有者权益总计' },
+]
 
 const props = defineProps({ date: { type: String, default: () => today() } })
 const loading = ref(false)
 const d = ref(null)
+const contribs = ref({})
+const openRow = ref('')
 const reportDate = ref(props.date)
 
 watch(() => props.date, (v) => { reportDate.value = v; loadBalanceSheet() })
 
 const loadBalanceSheet = async () => {
   loading.value = true
-  try { d.value = await financeApi.getBalanceSheet(reportDate.value) }
+  openRow.value = ''
+  try {
+    const { values, contributions } = normalizeTraceReadings(
+      await financeApi.getBalanceSheet(reportDate.value, { trace: true }))
+    d.value = values
+    contribs.value = contributions
+  }
   catch (e) { handleError(e, { defaultMsg: '加载资产负债表失败，请检查期初余额是否已设置' }); d.value = null }
   finally { loading.value = false }
 }
+
+const hasDrill = key => (contribs.value[key] || []).length > 0
+const toggleRow = key => { openRow.value = openRow.value === key ? '' : key }
 
 useAccountAwareData(loadBalanceSheet)
 </script>
@@ -97,4 +147,11 @@ useAccountAwareData(loadBalanceSheet)
 .bs-val { font-family: 'Consolas', 'Monaco', monospace; }
 .bs-total { font-weight: 700; color: var(--primary); font-size: 14px; border-bottom: 2px solid var(--primary-light); padding: 8px 0; }
 .bs-grand-total { font-weight: 800; color: var(--text-primary); font-size: 16px; border-bottom: none; padding: 10px 0; border-top: 2px solid var(--text-primary); margin-top: 4px; }
+.bs-row-btn {
+  width: 100%; background: none; border: none; font: inherit; text-align: left;
+  cursor: pointer; border-radius: 0;
+}
+.bs-row-btn .bs-val { text-decoration: underline dotted; text-underline-offset: 3px; }
+.bs-row-btn:hover .bs-val, .bs-row-btn:focus-visible .bs-val { text-decoration: underline; }
+.bs-row-btn:focus-visible { outline: 2px solid var(--primary); outline-offset: 1px; }
 </style>

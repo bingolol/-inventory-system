@@ -3,8 +3,8 @@ import api from './index'
 export const getOverview = () => api.get('/reports/overview')
 export const getTrend = (params) => api.get('/reports/trend', { params })
 // Financial Reports (财务报表)
-export const getBalanceSheet = (date) => api.get('/financial-reports/balance-sheet', { params: { date } })
-export const getIncomeStatement = (startDate, endDate) => api.get('/financial-reports/income-statement', { params: { start_date: startDate, end_date: endDate } })
+export const getBalanceSheet = (date, { trace } = {}) => api.get('/financial-reports/balance-sheet', { params: { date, ...(trace ? { trace: true } : {}) } })
+export const getIncomeStatement = (startDate, endDate, { trace } = {}) => api.get('/financial-reports/income-statement', { params: { start_date: startDate, end_date: endDate, ...(trace ? { trace: true } : {}) } })
 export const getFinancialSummary = (date) => api.get('/financial-reports/financial-summary', { params: { date } })
 export const getCWBBXQYKJZZ = (reportType, date) => api.get('/financial-reports/cwbb-xqykjzz', { params: { report_type: reportType, date } })
 // Cash Flows
