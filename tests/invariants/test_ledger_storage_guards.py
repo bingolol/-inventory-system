@@ -286,6 +286,9 @@ class TestGuardCompleteness:
         after_drop = self._installed_names(db)
         assert "trg_immutable_stock_moves" not in after_drop
         assert declared != after_drop
+        # 摘是为了断言集合会变；装回来才让后面的用例不在这份无防线的库上跑（G-51）
+        run_immutable_triggers(db.bind)
+        assert declared == self._installed_names(db)
 
     def test_reinstall_restores_the_declared_set(self, db):
         run_immutable_triggers(db.bind)
