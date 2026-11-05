@@ -41,7 +41,7 @@ def _unique(name):
 
 
 def _create_project(client, name, status=None):
-    payload = {'name': name}
+    payload = {"status": 'active', 'name': name}
     if status is not None:
         payload['status'] = status
     response = client.post('/api/projects', json=payload, headers=headers())
@@ -58,6 +58,8 @@ def _purchase_materials(client, product_id):
     assert uploaded.status_code == 200, uploaded.text
     intake_id = uploaded.json()['id']
     draft = client.patch(f'/api/intakes/{intake_id}', json={
+
+        "certification_status": 'n_a', "is_red_invoice": False,
         'invoice_no': f'PROJECT-MASTER-{product_id}', 'direction': 'in', 'invoice_type': 'ordinary',
         'counterparty_name': '项目硬件供应商', 'issue_date': '2026-06-04',
         'tax_rate': '0', 'amount_with_tax': str(PURCHASE_TOTAL), 'tax_amount': '0'},
@@ -82,6 +84,7 @@ def _purchase_materials(client, product_id):
 
 def _add_outsource(client, project_id, amount, entry_date):
     response = client.post('/api/projects/cost-entries', json={
+        "withholding_tax_amount": 0,
         'project_id': project_id, 'entry_type': ProjectCostEntryType.OUTSOURCE_SERVICES,
         'amount': str(amount), 'entry_date': entry_date, 'channel': 'payable'},
         headers=headers())
@@ -128,7 +131,7 @@ def test_duplicate_name_rejected_with_existing_name_in_message(client):
     created = _create_project(client, name)
     original_id = created['data']['id']
 
-    duplicate = client.post('/api/projects', json={'name': name}, headers=headers())
+    duplicate = client.post('/api/projects', json={"status": 'active', 'name': name}, headers=headers())
     assert duplicate.status_code == 409, duplicate.text
     error = duplicate.json()['error']
     assert error['code'] == 'PROJECT_NAME_DUPLICATE', error
@@ -136,14 +139,14 @@ def test_duplicate_name_rejected_with_existing_name_in_message(client):
     assert str(original_id) in error['message'], error
 
     # 不自动改名/加后缀：第二次请求没有产生新行，原项目仍只有 1 条同名记录
-    again = client.post('/api/projects', json={'name': name + ' 副本'}, headers=headers())
+    again = client.post('/api/projects', json={"status": 'active', 'name': name + ' 副本'}, headers=headers())
     assert again.status_code == 200, again.text
     assert again.json()['data']['name'] == name + ' 副本'
 
 
 def test_blank_name_and_illegal_status_rejected(client):
     """name 去空白后为空 → 422；status 非法取值 → 422，合法值清单走 legal_values_text。"""
-    blank = client.post('/api/projects', json={'name': '   '}, headers=headers())
+    blank = client.post('/api/projects', json={"status": 'active', 'name': '   '}, headers=headers())
     assert blank.status_code == 422, blank.text
     assert '项目名称不能为空' in blank.json()['error']['message']
 
@@ -157,7 +160,7 @@ def test_blank_name_and_illegal_status_rejected(client):
 def test_ai_operator_cannot_create_project(client):
     """#183 决定：新端点不进 ai_gateway 白名单，X-Operator: ai 调用必须 403。"""
     ai_headers = {**headers(), 'X-Operator': 'ai'}
-    response = client.post('/api/projects', json={'name': _unique('AI建项目')},
+    response = client.post('/api/projects', json={"status": 'active', 'name': _unique('AI建项目')},
                            headers=ai_headers)
     assert response.status_code == 403, response.text
     assert response.json()['error']['code'] == 'ENDPOINT_NOT_ALLOWED_FOR_AI', response.text

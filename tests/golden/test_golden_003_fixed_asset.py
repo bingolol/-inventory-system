@@ -53,6 +53,7 @@ class TestGolden003:
         c.post("/api/bank-accounts", json={
             "bank_name":"B","account_number":"62233","balance":0}, headers=H)
         c.post("/api/opening-balances", json={
+            "force": False,
             "date":"2026-01-01","cash_balance":0,"bank_balance":100000,
             "accounts_receivable":0,"inventory_value":0,"fixed_assets_original":0,
             "accumulated_depreciation":0,"intangible_assets_original":0,
@@ -63,6 +64,7 @@ class TestGolden003:
 
         # 1. 创建固定资产 §29
         r = c.post("/api/fixed-assets", json={
+            "accumulated_depreciation": 0, "status": '在用', "tax_rate": 0, "payment_method": 'company',
             "asset_code":"FA001","name":"钻孔机","category":"机器设备",
             "original_value":float(ORIGINAL),"salvage_rate":float(SALVAGE),
             "useful_life":MONTHS,"depreciation_method":"年限平均法",

@@ -38,6 +38,9 @@ def _quick_purchase(client, product_id, *, invoice_type, tax_rate,
                     amount_with_tax, tax_amount, unit_price, quantity=1,
                     payment_method="private_advance", items=None):
     payload = {
+
+        "certification_status": 'n_a',
+        "is_red_invoice": False,
         "invoice_no": f"VAT-{uuid.uuid4().hex[:10]}",
         "direction": "in",
         "invoice_type": invoice_type,
@@ -60,6 +63,7 @@ def _quick_purchase(client, product_id, *, invoice_type, tax_rate,
     if payment_method == "private_advance":
         # 垫付链合并后的必填口径：实际采购日期、垫付日期、垫付人缺一不可
         payload.update({
+
             "business_date": "2026-06-14",
             "advance_date": "2026-06-16",
             "advancer_name": "虚构垫付人",

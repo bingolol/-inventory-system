@@ -50,6 +50,7 @@ def _project(db):
 def _collect_http(client, project_id, amount, entry_date="2026-06-10"):
     """HTTP 挂一条外包归集行（借 4001 / 贷 2202），让 4001 有对应借方余额。"""
     resp = client.post('/api/projects/cost-entries', json={
+        "withholding_tax_amount": 0,
         "project_id": project_id,
         "entry_type": ProjectCostEntryType.OUTSOURCE_SERVICES,
         "amount": str(amount),

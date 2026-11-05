@@ -20,12 +20,14 @@ USER_HEADERS = {"X-Account-ID": "1", "X-Operator": "user"}
 
 def _seed_bank(client, balance):
     response = client.post("/api/bank-accounts", json={
+        "balance": 0,
         "bank_name": "虚构测试银行", "account_number": "6222600000000001",
     }, headers=HEADERS)
     assert response.status_code == 200, response.text
     bank_id = get_entity_id(response.json())
     assert bank_id is not None, response.text
     response = client.post("/api/opening-balances", json={
+        "cash_balance": 0, "accounts_receivable": 0, "inventory_value": 0, "fixed_assets_original": 0, "accumulated_depreciation": 0, "intangible_assets_original": 0, "accumulated_amortization": 0, "accounts_payable": 0, "tax_payable": 0, "long_term_borrowings": 0, "retained_earnings": 0, "force": False,
         "date": "2026-01-01",
         "bank_balance": str(balance),
         "paid_in_capital": str(balance),
@@ -48,6 +50,7 @@ def _seed_vat(db, payable, period="2026-Q3"):
 
 def _create_expense(client, amount, payment_method="company"):
     payload = {
+        "payment_status": 'unpaid',
         "category": "办公用品", "functional_category": "管理费用",
         "amount": str(amount), "expense_date": "2026-10-01",
         "payment_method": payment_method, "description": "虚构费用",
@@ -93,6 +96,7 @@ def _create_purchase_order(db, amount, payment_method):
 
 def _tax_payment(client, amount, **overrides):
     payload = {
+        "payment_method": 'company', "withholding_tax_amount": 0,
         "payment_type": "tax",
         "related_entity_type": "tax_payable",
         "related_entity_id": 0,
@@ -743,6 +747,8 @@ class TestExpensePaidByPrivateAdvance:
         expense_id = _create_expense(client, Decimal("50"), "company")
 
         response = _payment(client, {
+
+            "withholding_tax_amount": 0,
             "payment_type": "expense", "related_entity_type": "expense",
             "related_entity_id": expense_id, "amount": "50",
             "payment_method": "private_advance", "payment_date": "2026-10-05",
@@ -774,6 +780,8 @@ class TestExpensePrivateAdvancePaymentReversal:
         bank_id = _seed_bank(client, Decimal("200"))
         expense_id = _create_expense(client, Decimal("50"), "company")
         created = _payment(client, {
+
+            "withholding_tax_amount": 0,
             "payment_type": "expense", "related_entity_type": "expense",
             "related_entity_id": expense_id, "amount": "50",
             "payment_method": "private_advance", "payment_date": "2026-10-05",
@@ -822,6 +830,8 @@ class TestDoublePrivateAdvanceRejected:
         expense_id = _create_expense(client, Decimal("50"), "private_advance")
 
         response = _payment(client, {
+
+            "withholding_tax_amount": 0,
             "payment_type": "expense", "related_entity_type": "expense",
             "related_entity_id": expense_id, "amount": "50",
             "payment_method": "private_advance", "payment_date": "2026-10-05",
@@ -840,6 +850,8 @@ class TestPurchaseOrderPaymentBoundaries:
         order_id = _create_purchase_order(db, Decimal("80"), "company")
 
         response = _payment(client, {
+
+            "withholding_tax_amount": 0,
             "payment_type": "purchase", "related_entity_type": "purchase_order",
             "related_entity_id": order_id, "amount": "80",
             "payment_method": "private_advance", "payment_date": "2026-10-06",
@@ -879,6 +891,8 @@ class TestPurchaseOrderAdvanceReimbursement:
         payments_before = db.query(models.Payment).count()
 
         blocked = _payment(client, {
+
+            "withholding_tax_amount": 0,
             "payment_type": "purchase", "related_entity_type": "purchase_order",
             "related_entity_id": order_id, "amount": "80",
             "payment_method": "company", "payment_date": "2026-10-06",
@@ -902,6 +916,8 @@ class TestSalaryPrivateAdvance:
         bank_id = _seed_bank(client, Decimal("200"))
 
         response = _payment(client, {
+
+            "withholding_tax_amount": 0,
             "payment_type": "salary", "related_entity_type": "expense",
             "related_entity_id": 999, "amount": "100",
             "payment_method": "private_advance", "payment_date": "2026-10-10",

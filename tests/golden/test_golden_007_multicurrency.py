@@ -49,6 +49,7 @@ class TestGolden007MultiCurrency:
 
     def test_unsupported_multi_currency_is_rejected(self, client):
         usd_bank = client.post("/api/bank-accounts", json={
+            "balance": 0,
             "bank_name": "美元账户", "account_number": "62220200002",
             "currency": "USD",
         }, headers=H)
@@ -56,6 +57,7 @@ class TestGolden007MultiCurrency:
         assert "多币种" in usd_bank.text
 
         usd_expense = client.post("/api/expenses", json={
+            "payment_status": 'unpaid',
             "category": "国际运费", "functional_category": "管理费用",
             "amount": 100.0, "expense_date": "2026-01-10",
             "payment_method": "company", "currency": "USD",
@@ -64,6 +66,7 @@ class TestGolden007MultiCurrency:
         assert "多币种" in usd_expense.text
 
         cny_bank = client.post("/api/bank-accounts", json={
+            "balance": 0,
             "bank_name": "人民币账户", "account_number": "62220200003",
         }, headers=H)
         assert cny_bank.status_code == 200, cny_bank.text

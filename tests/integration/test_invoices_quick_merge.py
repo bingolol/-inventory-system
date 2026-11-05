@@ -45,6 +45,8 @@ _SMALL_SCALE_AID = _create_small_scale_account()
 def _base_invoice_payload(account_id=None):
     pid = ensure_test_product(account_id or _SMALL_SCALE_AID)
     return {
+
+        "certification_status": 'n_a', "is_red_invoice": False,
         "invoice_no": uniq("INV-QUICK"),
         "direction": "in",
         "invoice_type": "special",
@@ -73,6 +75,8 @@ class TestQuickMergeFixedAsset:
         asset_code = uniq("FA-QUICK")
         payload = _base_invoice_payload(aid)
         payload["fixed_asset"] = {
+
+            "status": '在用', "tax_rate": 0, "payment_method": 'company',
             "asset_code": asset_code,
             "asset_name": "测试设备",
             "category": "电子设备",
@@ -104,6 +108,8 @@ class TestQuickMergeFixedAsset:
         payload = _base_invoice_payload(aid)
         payload["invoice_no"] = inv_no
         payload["fixed_asset"] = {
+
+            "depreciation_method": '年限平均法', "accumulated_depreciation": 0, "status": '在用', "tax_rate": 0, "payment_method": 'company',
             "asset_code": asset_code,
             "asset_name": "持久化测试设备",
             "salvage_rate": "0.05",
@@ -167,6 +173,11 @@ class TestQuickMergeFixedAsset:
         """
         aid = _SMALL_SCALE_AID
         r = client.post("/api/invoices/with-fixed-asset", json={
+
+
+            "depreciation_method": '年限平均法', "accumulated_depreciation": 0, "status": '在用', "payment_method": 'company',
+
+            "certification_status": 'n_a', "is_red_invoice": False,
             "invoice_no": uniq("INV-GONE"),
             "direction": "in", "invoice_type": "ordinary",
             "tax_rate": "0.13", "amount_with_tax": "1000.00",

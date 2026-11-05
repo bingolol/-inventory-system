@@ -28,7 +28,7 @@ def _seed_stock(product_id, quantity=100, unit_cost='50.00'):
             adjust_date='2026-01-01',
             reason='测试初始化库存',
             unit_cost=float(unit_cost),
-        gain_account_code='6601'), session)
+            gain_account_code='6601', operator="test"), session)
         session.commit()
     finally:
         session.close()
@@ -37,6 +37,8 @@ def _seed_stock(product_id, quantity=100, unit_cost='50.00'):
 
 def _sale_invoice_payload(product_a, product_b, *, line_tax_b='6.00', header_tax='19.00'):
     return {
+
+        "certification_status": 'n_a', "is_red_invoice": False,
         'invoice_no': f'LINE-SALE-{uuid.uuid4().hex[:10]}',
         'direction': 'out',
         'invoice_type': 'ordinary',
@@ -95,6 +97,8 @@ def test_single_line_purchase_with_explicit_line_tax_persists(client, db):
     product_id, _ = api_create_product(client, _headers())
     invoice_no = f'LINE-SINGLE-{uuid.uuid4().hex[:10]}'
     payload = {
+
+        "certification_status": 'n_a', "is_red_invoice": False,
         'invoice_no': invoice_no,
         'direction': 'in',
         'invoice_type': 'ordinary',
@@ -128,6 +132,8 @@ def test_single_line_purchase_tax_only_copies_normalized_line(client, db):
     _switch_to_general(client)
     product_id, _ = api_create_product(client, _headers())
     response = _post_quick(client, {
+
+        "certification_status": 'n_a', "is_red_invoice": False,
         'invoice_no': f'LINE-TAX-ONLY-{uuid.uuid4().hex[:10]}',
         'direction': 'in', 'invoice_type': 'ordinary',
         'amount_with_tax': '113.00', 'tax_amount': '13.00', 'tax_rate': '0.13',
@@ -151,6 +157,8 @@ def test_line_tax_missing_does_not_rewrite_explicit_gross(client):
     _switch_to_general(client)
     product_id, _ = api_create_product(client, _headers())
     response = _post_quick(client, {
+
+        "certification_status": 'n_a', "is_red_invoice": False,
         'invoice_no': f'LINE-BAD-GROSS-{uuid.uuid4().hex[:10]}',
         'direction': 'in', 'invoice_type': 'ordinary',
         'amount_with_tax': '114.00', 'tax_amount': '13.00', 'tax_rate': '0.13',
@@ -169,6 +177,8 @@ def test_line_tax_missing_does_not_rewrite_explicit_gross(client):
 
 def _multi_line_purchase_payload(product_a, product_b, *, invoice_type='special'):
     return {
+
+        "certification_status": 'n_a', "is_red_invoice": False,
         'invoice_no': f'LINE-BUY-{uuid.uuid4().hex[:10]}',
         'direction': 'in',
         'invoice_type': invoice_type,
@@ -285,6 +295,8 @@ def test_three_line_mixed_rate_purchase_reconciles(client, db):
     _switch_to_general(client)
     products = [api_create_product(client, _headers())[0] for _ in range(3)]
     payload = {
+
+        "certification_status": 'n_a', "is_red_invoice": False,
         'invoice_no': f'LINE-3-{uuid.uuid4().hex[:10]}',
         'direction': 'in', 'invoice_type': 'special',
         'amount_with_tax': '327.00', 'tax_amount': '27.00', 'tax_rate': None,
@@ -323,6 +335,8 @@ def test_multi_line_sale_missing_line_tax_is_rejected(client):
     product_b, _ = api_create_product(client, _headers())
     before = client.get('/api/invoices', headers=_headers()).json()['total']
     response = _post_quick(client, {
+
+        "certification_status": 'n_a', "is_red_invoice": False,
         'invoice_no': f'LINE-SALE-BAD-{uuid.uuid4().hex[:10]}',
         'direction': 'out', 'invoice_type': 'ordinary',
         'amount_with_tax': '226.00', 'tax_amount': '26.00', 'tax_rate': '0.13',
@@ -371,6 +385,8 @@ def test_single_line_line_tax_mismatch_is_rejected(client):
     _switch_to_general(client)
     product_id, _ = api_create_product(client, _headers())
     payload = {
+
+        "certification_status": 'n_a', "is_red_invoice": False,
         'invoice_no': f'LINE-BAD-{uuid.uuid4().hex[:10]}',
         'direction': 'in',
         'invoice_type': 'ordinary',

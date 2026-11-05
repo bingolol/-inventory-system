@@ -1224,6 +1224,8 @@ def create_expense(arguments: dict) -> dict:
         amount=amt,
         expense_date=expense_date,
         payment_method=_require_argument(arguments, "payment_method", "付款方式"),
+        # 新建费用定义上未支付（付款由付款流程推进），状态显式写明
+        payment_status="unpaid",
         description=arguments.get("description", ""),
     )
 

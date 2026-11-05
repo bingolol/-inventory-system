@@ -33,6 +33,7 @@ def test_agent_links_original_to_existing_invoice_without_duplicate(client):
     human = _headers(client, "user")
     ai = _headers(client)
     created = client.post("/api/invoices", headers=human, json={
+        "certification_status": 'n_a', "is_red_invoice": False,
         "invoice_no": "FICTIONAL-INVOICE-01", "direction": "out", "invoice_type": "special",
         "tax_rate": "0.01", "amount_without_tax": "100.00", "tax_amount": "1.00",
         "amount_with_tax": "101.00", "counterparty_name": "虚构客户", "issue_date": "2026-08-25",
@@ -46,7 +47,7 @@ def test_agent_links_original_to_existing_invoice_without_duplicate(client):
     assert upload.status_code == 200, upload.text
     intake = upload.json()["entity"]
     linked = client.patch(f"/api/intakes/{intake['id']}", headers=ai,
-                          json={"invoice_no": "FICTIONAL-INVOICE-01"})
+                          json={"certification_status": 'n_a', "is_red_invoice": False, "invoice_no": "FICTIONAL-INVOICE-01"})
     assert linked.status_code == 200, linked.text
     assert linked.json()["entity"]["status"] == "linked"
     assert linked.json()["entity"]["invoice_id"] == invoice_id
@@ -69,12 +70,12 @@ def test_agent_access_is_isolated_by_account_and_instance(client):
     assert upload.status_code == 200, upload.text
     intake_id = upload.json()["entity"]["id"]
     other = client.post("/api/accounts", headers=_headers(client, "user"),
-                        json={"name": "虚构另一账本", "code": "agent-intake-other", "type": "company"})
+                        json={"taxpayer_type": 'small_scale', "urban_tax_rate_tier": 'city', "name": "虚构另一账本", "code": "agent-intake-other", "type": "company"})
     assert other.status_code == 200, other.text
     other_ai = _headers(client, account_id=other.json()["id"])
     assert client.get(f"/api/intakes/{intake_id}/file", headers=other_ai).status_code == 404
     assert client.patch(f"/api/intakes/{intake_id}", headers=other_ai,
-                        json={"invoice_no": "NOT-MINE"}).status_code == 404
+                        json={"certification_status": 'n_a', "is_red_invoice": False, "invoice_no": "NOT-MINE"}).status_code == 404
     assert client.get(f"/api/intakes/{intake_id}", headers=ai).json()["invoice_no"] is None
     same_in_other = client.post("/api/intakes/upload", headers=other_ai,
                                 files={"file": ("second.pdf", PDF, "application/pdf")})

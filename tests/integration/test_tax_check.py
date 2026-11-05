@@ -65,7 +65,7 @@ def test_other_account_without_ledger_is_missing_and_assistant_cannot_override_a
     from mcp_server import tools
     from errors import BusinessError
     from models import TaxpayerTypeHistory
-    other = client.post('/api/accounts', json={'name': '虚构未初始化账本', 'code': 'TAX-CHECK-OTHER'}, headers=headers())
+    other = client.post('/api/accounts', json={"type": 'company', "taxpayer_type": 'small_scale', "urban_tax_rate_tier": 'city', 'name': '虚构未初始化账本', 'code': 'TAX-CHECK-OTHER'}, headers=headers())
     assert other.status_code == 200, other.text
     other_id = other.json()['id']
     db.add(TaxpayerTypeHistory(
@@ -102,7 +102,8 @@ def test_other_account_without_ledger_is_missing_and_assistant_cannot_override_a
 
 def test_nonzero_book_profit_month_scope_and_readonly_query(client):
     for day, amount in [('2026-08-12', '40.00'), ('2026-09-12', '123.45')]:
-        response = client.post('/api/expenses', json={'category': '房租', 'amount': amount,
+        response = client.post('/api/expenses', json={
+            "functional_category": '管理费用','category': '房租', 'amount': amount,
             'expense_date': day, 'payment_method': 'company', 'payment_status': 'unpaid'}, headers=headers())
         assert response.status_code == 200, response.text
     before = client.get('/api/finance/journal/moves', headers=headers()).json()
@@ -164,6 +165,7 @@ def _out_invoice(db, invoice_no, issue_date, revenue, rate):
 def _vat_snapshot(db, period, taxpayer_type, start, end, revenue):
     tax = (revenue * Decimal("0.01")).quantize(Decimal("0.01"))
     db.add(models_finance.VATDeclaration(
+               verification_status='pending',
         account_id=1, period=period, taxpayer_type=taxpayer_type,
         total_revenue_l1=revenue, output_tax_l1=tax,
         input_tax_l1=Decimal("0.00"), vat_payable_l1=tax,
@@ -241,6 +243,7 @@ def test_invoice_lines_list_output_and_certified_input_only(client):
                                       ('OUT-2', 'out', 'ordinary', '2026-09-15'),
                                       ('IN-1', 'in', 'special', '2026-09-20')):
         response = client.post('/api/invoices', json={
+            "certification_status": 'n_a', "is_red_invoice": False,
             'invoice_no': no, 'direction': direction, 'invoice_type': itype,
             'tax_rate': '0.01', 'amount_without_tax': '100.00', 'tax_amount': '1.00',
             'amount_with_tax': '101.00', 'counterparty_name': '虚构核对对方',
@@ -334,6 +337,7 @@ def test_legacy_vat_snapshot_is_not_compared(client, db):
     record_type_change(db, account, "general",
                        effective_date=date(2026, 6, 17), basis="测试身份切换")
     db.add(models_finance.VATDeclaration(
+               verification_status='pending',
         account_id=account_id, period="2026-06", taxpayer_type="general",
         total_revenue_l1=Decimal("4000"), output_tax_l1=Decimal("0"),
         input_tax_l1=Decimal("0"), vat_payable_l1=Decimal("0"),

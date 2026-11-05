@@ -18,11 +18,13 @@ HU = make_headers(operator="user", account_id=1)
 
 def _seed_bank(client, balance):
     response = client.post("/api/bank-accounts", json={
+        "balance": 0,
         "bank_name": "虚构测试银行", "account_number": "6222600000000001",
     }, headers=H)
     assert response.status_code == 200, response.text
     bank_id = get_entity_id(response.json())
     response = client.post("/api/opening-balances", json={
+        "cash_balance": 0, "accounts_receivable": 0, "inventory_value": 0, "fixed_assets_original": 0, "accumulated_depreciation": 0, "intangible_assets_original": 0, "accumulated_amortization": 0, "accounts_payable": 0, "tax_payable": 0, "long_term_borrowings": 0, "retained_earnings": 0, "force": False,
         "date": "2026-01-01",
         "bank_balance": str(balance),
         "paid_in_capital": str(balance),
@@ -33,6 +35,8 @@ def _seed_bank(client, balance):
 
 def _purchase_payload(product, **overrides):
     payload = {
+
+        "certification_status": 'n_a', "is_red_invoice": False,
         "invoice_no": "FICT-PURCHASE-001", "direction": "in", "invoice_type": "ordinary",
         "tax_rate": "0.01", "amount_with_tax": "101.00", "tax_amount": "1.00",
         "counterparty_name": "虚构供应商", "seller_name": "虚构供应商", "buyer_name": "虚构公司",
@@ -174,6 +178,8 @@ def test_purchase_redflush_closes_advance(client):
     original_invoice = original_body.get("entity", original_body)
     original_item_id = original_invoice["items"][0]["id"]
     red = client.post("/api/invoices/quick", json={
+
+        "certification_status": 'n_a',
         "invoice_no": "FICT-PURCHASE-RED-R1", "direction": "in", "invoice_type": "ordinary",
         "tax_rate": "0.01", "amount_with_tax": "-101.00", "tax_amount": "-1.00",
         "counterparty_name": "虚构供应商", "seller_name": "虚构供应商", "buyer_name": "虚构公司",
@@ -208,6 +214,7 @@ def test_purchase_advance_backfill_without_duplicate_voucher(client, db):
     db.commit()
     assert client.get("/api/personal-advances", headers=H).json()["total"] == 0
     response = client.post("/api/personal-advances", json={
+        "debit_account_code": '6601',
         "advancer_name": "虚构垫付人", "amount": "101.00", "advance_date": "2026-10-02",
         "purchase_order_id": purchase["id"],
     }, headers=H)
@@ -221,6 +228,7 @@ def test_purchase_advance_backfill_without_duplicate_voucher(client, db):
     assert db.query(models.BankTransaction).count() == 0
     # 重复补建被拒绝
     duplicate = client.post("/api/personal-advances", json={
+        "debit_account_code": '6601',
         "advancer_name": "虚构垫付人", "amount": "101.00", "advance_date": "2026-10-02",
         "purchase_order_id": purchase["id"],
     }, headers=H)
@@ -231,6 +239,9 @@ def test_backfill_rejects_company_purchase(client):
     product, _ = api_create_product(client, H, name="公司采购商品")
     api_create_supplier(client, H, name="虚构供应商")
     response = client.post("/api/invoices/quick", json={
+
+        "certification_status": 'n_a',
+        "is_red_invoice": False,
         "invoice_no": "FICT-PURCHASE-CO", "direction": "in", "invoice_type": "ordinary",
         "tax_rate": "0.01", "amount_with_tax": "101.00", "tax_amount": "1.00",
         "counterparty_name": "虚构供应商", "seller_name": "虚构供应商", "buyer_name": "虚构公司",
@@ -241,6 +252,7 @@ def test_backfill_rejects_company_purchase(client):
     assert response.status_code == 200, response.text
     purchase = client.get("/api/purchases", headers=H).json()["items"][0]
     backfill = client.post("/api/personal-advances", json={
+        "debit_account_code": '6601',
         "advancer_name": "虚构垫付人", "amount": "101.00", "advance_date": "2026-10-02",
         "purchase_order_id": purchase["id"],
     }, headers=H)
@@ -257,12 +269,15 @@ def _intake_company_purchase_with_personal_settlement(client, invoice_no="FICT-I
     supplier_id, _ = api_create_supplier(client, H, name="虚构收件供应商")
     product_id, _ = api_create_product(client, H, name="虚构收件商品")
     draft = client.patch(f"/api/intakes/{intake_id}", json={
+
+        "certification_status": 'n_a', "is_red_invoice": False,
         "invoice_no": invoice_no, "direction": "in", "invoice_type": "special",
         "counterparty_name": "虚构收件供应商", "issue_date": "2026-10-02",
         "tax_rate": "0.13", "amount_with_tax": "113.00", "tax_amount": "13.00",
     }, headers=H)
     assert draft.status_code == 200, draft.text
-    facts = {"business_kind": "purchase", "purpose": "materials", "actual_date": "2026-09-28",
+    facts = {
+             "business_kind": "purchase", "purpose": "materials", "actual_date": "2026-09-28",
              "delivery_completed": True, "partner_id": supplier_id, "amount_with_tax": "113.00",
              "tax_amount": "13.00", "input_tax_deducted": False,
              "items": [{"product_id": product_id, "quantity": 2, "unit_price": "56.50", "tax_rate": "0.13"}],

@@ -40,6 +40,8 @@ product_id = product_ids[0]
 
 def _sale_args(**overrides):
     base = {
+
+        "certification_status": 'n_a', "is_red_invoice": False,
         "customer_name": "客户甲",
         "sale_date": "2026-09-30",
         "issue_date": "2026-10-08",

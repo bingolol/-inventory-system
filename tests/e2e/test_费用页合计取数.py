@@ -40,6 +40,7 @@ def _month_range(today=None):
 
 def _create_expense(client, amount, label):
     response = client.post("/api/expenses", json={
+        "payment_method": 'company', "payment_status": 'unpaid',
         "category": "办公用品", "functional_category": "管理费用",
         "amount": float(amount), "expense_date": date.today().isoformat(),
         "description": f"{label}-{amount}",

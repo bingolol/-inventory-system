@@ -10,6 +10,7 @@ def _confirmed(client, response):
 
 def _create(client, **extra):
     return client.post('/api/expenses', headers=H, json={
+        "functional_category": '管理费用', "payment_status": 'unpaid',
         'category': '房租', 'amount': '100.00', 'expense_date': '2026-09-10',
         'payment_method': 'private_advance', **extra,
     })
@@ -22,6 +23,7 @@ def test_direct_expense_requires_actual_advancer_and_payment_date(client):
 
 def test_direct_expense_has_one_voucher_one_advance_and_reversal_guard(client):
     opening=client.post('/api/opening-balances',headers=H,json={
+        "bank_balance": 0, "accounts_receivable": 0, "inventory_value": 0, "fixed_assets_original": 0, "accumulated_depreciation": 0, "intangible_assets_original": 0, "accumulated_amortization": 0, "accounts_payable": 0, "tax_payable": 0, "long_term_borrowings": 0, "retained_earnings": 0, "force": False,
         'date':'2026-01-01','cash_balance':'100.00','paid_in_capital':'100.00'})
     assert opening.status_code == 200, opening.text
     before=client.get('/api/finance/journal/moves',headers=H).json()['total']
@@ -34,7 +36,8 @@ def test_direct_expense_has_one_voucher_one_advance_and_reversal_guard(client):
     assert advance['advancer_name']=='虚构甲' and Decimal(str(advance['remaining_amount']))==100
     assert advance['settled_entity_type']=='expense_direct' and advance['settled_entity_id']==expense_id
     assert client.get('/api/finance/journal/moves',headers=H).json()['total']==before+1
-    duplicate=client.post('/api/payments',headers=H,json={'payment_type':'expense',
+    duplicate=client.post('/api/payments',headers=H,json={
+        "withholding_tax_amount": 0,'payment_type':'expense',
         'related_entity_type':'expense','related_entity_id':expense_id,'amount':'25.00',
         'payment_method':'company','payment_date':'2026-10-01','description':'虚构偿还'})
     assert duplicate.status_code>=400, duplicate.text
@@ -58,7 +61,8 @@ def test_new_standalone_tax_advance_cannot_skip_tax_period_checks(client):
     assert client.get('/api/personal-advances/totals',headers=H).json()['remaining_amount']==0
 
 def test_edit_cannot_turn_posted_company_expense_into_private_advance(client):
-    created=client.post('/api/expenses',headers=H,json={'category':'房租','amount':'100',
+    created=client.post('/api/expenses',headers=H,json={
+        "functional_category": '管理费用', "payment_status": 'unpaid','category':'房租','amount':'100',
         'expense_date':'2026-09-10','payment_method':'company'})
     expense_id=created.json()['entity']['entity_id']
     changed=client.put(f'/api/expenses/{expense_id}',headers=H,json={'payment_method':'private_advance'})

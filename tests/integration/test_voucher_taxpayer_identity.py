@@ -43,6 +43,8 @@ def _switch_to_general(db):
 
 def _sale_payload(product_id, issue_date):
     return {
+
+        "certification_status": 'n_a', "is_red_invoice": False,
         "invoice_no": f"IDV-OUT-{uuid.uuid4().hex[:10]}",
         "direction": "out",
         "invoice_type": "ordinary",
@@ -61,6 +63,8 @@ def _sale_payload(product_id, issue_date):
 
 def _purchase_payload(product_id, issue_date):
     return {
+
+        "certification_status": 'n_a', "is_red_invoice": False,
         "invoice_no": f"IDV-IN-{uuid.uuid4().hex[:10]}",
         "direction": "in",
         "invoice_type": "special",
@@ -116,6 +120,8 @@ def _create_intake(client, *, direction, invoice_type, counterparty, issue_date,
     assert response.status_code == 200, response.text
     intake_id = response.json()["id"]
     draft = client.patch(f"/api/intakes/{intake_id}", json={
+
+        "certification_status": 'n_a', "is_red_invoice": False,
         "invoice_no": f"IDV-INTAKE-{uuid.uuid4().hex[:10]}",
         "direction": direction,
         "invoice_type": invoice_type,

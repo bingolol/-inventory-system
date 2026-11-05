@@ -96,6 +96,8 @@ def _purchase_materials(client, product_id):
     assert uploaded.status_code == 200, uploaded.text
     intake_id = uploaded.json()['id']
     draft = client.patch(f'/api/intakes/{intake_id}', json={
+
+        "certification_status": 'n_a', "is_red_invoice": False,
         'invoice_no': f'PROJECT-COST-{product_id}', 'direction': 'in', 'invoice_type': 'ordinary',
         'counterparty_name': '项目硬件供应商', 'issue_date': '2026-06-04',
         'tax_rate': '0', 'amount_with_tax': str(PURCHASE_TOTAL), 'tax_amount': '0'},
@@ -142,6 +144,7 @@ def _seed_chain(client, db):
     assert _exact(issue.json()['data']['amount']) == ISSUE_COST, issue.text
 
     outsource = client.post('/api/projects/cost-entries', json={
+        "withholding_tax_amount": 0,
         'project_id': project.id, 'entry_type': ProjectCostEntryType.OUTSOURCE_SERVICES,
         'amount': str(OUTSOURCE_AMOUNT), 'entry_date': '2026-06-12',
         'channel': 'payable'}, headers=headers())

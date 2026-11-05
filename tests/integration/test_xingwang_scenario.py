@@ -101,6 +101,7 @@ class TestXingWangQ1:
 
     def _create_product(self, c, name, sku, pp, sp):
         r = c.post("/api/products", json={
+            "min_stock": 0, "track_inventory": True, "initial_stock": 0,
             "name": name, "sku": sku, "unit": "个",
             "purchase_price": pp, "sale_price": sp,
         }, headers=HEADERS)
@@ -144,6 +145,7 @@ class TestXingWangQ1:
 
         # 1a. 期初余额
         r = c.post("/api/opening-balances", json={
+            "cash_balance": 0, "accounts_receivable": 0, "inventory_value": 0, "fixed_assets_original": 0, "accumulated_depreciation": 0, "intangible_assets_original": 0, "accumulated_amortization": 0, "accounts_payable": 0, "tax_payable": 0, "long_term_borrowings": 0, "retained_earnings": 0, "force": False,
             "date": "2026-01-01",
             "bank_balance": 500000,
             "paid_in_capital": 500000,
@@ -174,6 +176,9 @@ class TestXingWangQ1:
         # 2a. 采购入库（发票驱动：小规模纳税人 tax_rate=0, tax_amount=0, amount_with_tax=不含税合计）
         # 不含税合计 = 100*100 + 200*80 + 500*10 = 10000 + 16000 + 5000 = 31000
         r = c.post("/api/invoices/quick", json={
+
+            "certification_status": 'n_a',
+            "is_red_invoice": False,
             "invoice_no": "INV-IN-XW-PUR1",
             "direction": "in", "invoice_type": "ordinary",
             "amount_with_tax": "31000.00", "tax_rate": "0", "tax_amount": "0.00",
@@ -203,6 +208,9 @@ class TestXingWangQ1:
         # 3a. 批发销售（赊账，发票驱动：小规模纳税人 tax_rate=0, tax_amount=0, amount_with_tax=不含税合计）
         # 不含税合计 = 50*180 + 80*120 = 9000 + 9600 = 18600
         r = c.post("/api/invoices/quick", json={
+
+            "certification_status": 'n_a',
+            "is_red_invoice": False,
             "invoice_no": "INV-OUT-XW-SALE1",
             "direction": "out", "invoice_type": "ordinary",
             "amount_with_tax": "18600.00", "tax_rate": "0", "tax_amount": "0.00",
@@ -224,6 +232,9 @@ class TestXingWangQ1:
         # 3b. 零售销售（现金收款，发票驱动：小规模纳税人 tax_rate=0, tax_amount=0）
         # 不含税合计 = 100*25 = 2500
         r = c.post("/api/invoices/quick", json={
+
+            "certification_status": 'n_a',
+            "is_red_invoice": False,
             "invoice_no": "INV-OUT-XW-SALE2",
             "direction": "out", "invoice_type": "ordinary",
             "amount_with_tax": "2500.00", "tax_rate": "0", "tax_amount": "0.00",
@@ -290,6 +301,8 @@ class TestXingWangQ1:
         red_tax = sum(Decimal(item["tax_amount"]) for item in red_items)
         red_gross = sum(Decimal(item["amount_with_tax"]) for item in red_items)
         r = c.post("/api/invoices/quick", json={
+
+            "certification_status": 'n_a',
             "invoice_no": "INV-2026-001-RED",
             "direction": "out",
             "invoice_type": "ordinary",

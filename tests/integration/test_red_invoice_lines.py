@@ -27,7 +27,7 @@ def _seed_stock(product_id, quantity=100, unit_cost='50.00'):
             account_id=get_account_id(), product_id=product_id,
             quantity=quantity, adjust_date='2026-01-01',
             reason='测试初始化库存', unit_cost=float(unit_cost),
-        gain_account_code='6601'), session)
+            gain_account_code='6601', operator="test"), session)
         session.commit()
     finally:
         session.close()
@@ -53,6 +53,8 @@ def _purchase_invoice(client, db, *, quantities=(2, 1), unit_price='100.00',
         total_tax += tax
     invoice_no = f'RED-ORIG-{uuid.uuid4().hex[:10]}'
     response = _post_quick(client, {
+
+        "certification_status": 'n_a', "is_red_invoice": False,
         'invoice_no': invoice_no, 'direction': 'in', 'invoice_type': invoice_type,
         'amount_with_tax': str(total_net + total_tax),
         'tax_rate': None, 'tax_amount': str(total_tax),
@@ -74,6 +76,8 @@ def _sale_invoice(client, db, *, quantity=3, unit_price='100.00',
     tax = (net * Decimal(tax_rate)).quantize(Decimal('0.01'))
     invoice_no = f'RED-SALE-{uuid.uuid4().hex[:10]}'
     response = _post_quick(client, {
+
+        "certification_status": 'n_a', "is_red_invoice": False,
         'invoice_no': invoice_no, 'direction': 'out', 'invoice_type': 'ordinary',
         'amount_with_tax': str(net + tax), 'tax_rate': tax_rate,
         'tax_amount': str(tax), 'counterparty_name': '虚构客户',
@@ -113,6 +117,8 @@ def _post_red(client, original, items, *, change_type='return',
     tax = sum(Decimal(str(it.get('tax_amount', '0'))) for it in items)
     gross = sum(Decimal(str(it.get('amount_with_tax', '0'))) for it in items)
     payload = {
+
+        "certification_status": 'n_a',
         'invoice_no': f'RED-{uuid.uuid4().hex[:10]}',
         'direction': original.direction, 'invoice_type': original.invoice_type,
         'amount_with_tax': str(gross), 'amount_without_tax': str(net),
@@ -612,6 +618,8 @@ def test_red_line_tail_diff_one_cent_accepted_two_cents_rejected(client, db):
 
 def _blue_sale_payload(product, *, quantity, unit_price='20.00', tag='QTY'):
     return {
+
+        "certification_status": 'n_a', "is_red_invoice": False,
         'invoice_no': f'BOUNDARY-{tag}-{uuid.uuid4().hex[:10]}',
         'direction': 'out', 'invoice_type': 'ordinary',
         'amount_with_tax': str(Decimal(unit_price) * max(quantity, 0)),

@@ -44,7 +44,7 @@ def _seed_stock(product_id, quantity=100, unit_cost='50.00'):
             account_id=get_account_id(), product_id=product_id,
             quantity=quantity, adjust_date='2026-01-01',
             reason='测试初始化库存', unit_cost=float(unit_cost),
-        gain_account_code='6601'), session)
+            gain_account_code='6601', operator="test"), session)
         session.commit()
     finally:
         session.close()
@@ -69,6 +69,9 @@ def _quick_sale_multi_line(client, db, lines, *, invoice_date='2026-06-15',
         total_tax += tax
     invoice_no = f'S181-BLUE-{uuid.uuid4().hex[:10]}'
     response = client.post('/api/invoices/quick', headers=_headers(), json={
+
+        "certification_status": 'n_a',
+        "is_red_invoice": False,
         'invoice_no': invoice_no, 'direction': 'out', 'invoice_type': invoice_type,
         'amount_with_tax': str(total_net + total_tax),
         'tax_rate': None, 'tax_amount': str(total_tax),
@@ -118,6 +121,8 @@ def _post_red(client, db, original, items, *, change_type='return',
     gross = sum(Decimal(str(it.get('amount_with_tax', '0'))) for it in items)
     invoice_no = f'S181-RED-{uuid.uuid4().hex[:10]}'
     payload = {
+
+        "certification_status": 'n_a',
         'invoice_no': invoice_no,
         'direction': original.direction, 'invoice_type': original.invoice_type,
         'amount_with_tax': str(gross), 'amount_without_tax': str(net),
@@ -144,6 +149,7 @@ def _no_line_red_correction(client, db, original, *, net, tax, gross,
                             issue_date='2026-06-20'):
     invoice_no = f'S181-RED-{uuid.uuid4().hex[:10]}'
     response = client.post('/api/invoices', headers=_headers(), json={
+        "certification_status": 'n_a',
         'invoice_no': invoice_no,
         'direction': original.direction, 'invoice_type': original.invoice_type,
         'amount_without_tax': str(-net), 'tax_amount': str(-tax),

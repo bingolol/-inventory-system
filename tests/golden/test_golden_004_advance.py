@@ -59,6 +59,7 @@ class TestGolden004:
         assert r.status_code == 200; s["bank_id"] = _get_id(r, "bank_account")
 
         r = c.post("/api/opening-balances", json={
+            "force": False,
             "date": "2026-01-01", "cash_balance": 0,
             "bank_balance": float(BANK_OPEN), "accounts_receivable": 0,
             "inventory_value": 0, "fixed_assets_original": 0,

@@ -56,6 +56,7 @@ class TestGolden002:
             "bank_name":"t","account_number":"62222","balance":0}, headers=H)
         assert r.status_code == 200; s["bk"] = r.json().get("entity",r.json())["id"]
         r = c.post("/api/opening-balances", json={
+            "force": False,
             "date":"2026-01-01","cash_balance":0,"bank_balance":10000,
             "accounts_receivable":0,"inventory_value":0,"fixed_assets_original":0,
             "accumulated_depreciation":0,"intangible_assets_original":0,
@@ -64,6 +65,7 @@ class TestGolden002:
         }, headers=H); assert r.status_code == 200
 
         r = c.post("/api/products", json={
+            "initial_stock": 0,
             "name":"P","sku":"R","category":"原","unit":"件",
             "purchase_price":100,"sale_price":200,"min_stock":0,"track_inventory":True,
         }, headers=H); assert r.status_code == 200
@@ -78,6 +80,9 @@ class TestGolden002:
         TAXAMT = (AMT * VAT_RATE).quantize(Decimal("0.01"))
         TOT = AMT + TAXAMT
         r = c.post("/api/invoices/quick", json={
+
+            "certification_status": 'n_a',
+            "is_red_invoice": False,
             "invoice_no":"INV-R02-IN","direction":"in","invoice_type":"special",
             "seller_name":"S","buyer_name":"本公司",
             "amount_with_tax":float(TOT),"tax_rate":float(VAT_RATE),"tax_amount":float(TAXAMT),
@@ -107,6 +112,7 @@ class TestGolden002:
         RTOT = RAMT + RTAX
         PAY = TOT - RTOT
         r = c.post("/api/payments", json={
+            "payment_method": 'company', "withholding_tax_amount": 0,
             "payment_type":"purchase","related_entity_type":"purchase_order",
             "related_entity_id":s["po"],"amount":float(PAY),
             "payment_date":"2026-01-07","bank_account_id":s["bk"],
@@ -117,6 +123,9 @@ class TestGolden002:
         OTAX = (REV * VAT_RATE).quantize(Decimal("0.01"))
         AR = REV + OTAX
         r = c.post("/api/invoices/quick", json={
+
+            "certification_status": 'n_a',
+            "is_red_invoice": False,
             "invoice_no":"INV-R02-OUT","direction":"out","invoice_type":"special",
             "seller_name":"本公司","buyer_name":"C",
             "amount_with_tax":float(AR),"tax_rate":float(VAT_RATE),"tax_amount":float(OTAX),
@@ -129,6 +138,7 @@ class TestGolden002:
 
         # 6. 收款
         r = c.post("/api/receipts", json={
+            "receipt_method": 'company',
             "receipt_type":"sale","related_entity_type":"sale_order",
             "related_entity_id":s["so"],"amount":float(AR),
             "receipt_date":"2026-01-13","bank_account_id":s["bk"],
@@ -136,11 +146,13 @@ class TestGolden002:
 
         # 7. 费用
         r = c.post("/api/expenses", json={
+            "payment_status": 'unpaid',
             "category":"办公用品","functional_category":"管理费用",
             "amount":float(EXP),"expense_date":"2026-01-15","payment_method":"company",
         }, headers=H); assert r.status_code == 200
         ex_id = r.json().get("entity",r.json()).get("entity_id")
         r = c.post("/api/payments", json={
+            "payment_method": 'company', "withholding_tax_amount": 0,
             "payment_type":"expense","related_entity_type":"expense",
             "related_entity_id":ex_id,"amount":float(EXP),
             "payment_date":"2026-01-15","bank_account_id":s["bk"],
@@ -148,6 +160,7 @@ class TestGolden002:
 
         # 8. 固资
         r = c.post("/api/fixed-assets", json={
+            "accumulated_depreciation": 0, "status": '在用', "tax_rate": 0, "payment_method": 'company',
             "asset_code":"F01","name":"设备","category":"机器设备","original_value":float(AFC),
             "salvage_rate":0,"useful_life":AFM,"depreciation_method":"年限平均法",
             "start_date":"2025-12-01",

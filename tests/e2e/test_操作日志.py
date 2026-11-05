@@ -171,6 +171,7 @@ class TestUserHeaderWritesUser:
         sku = f"OP-DEFAULT-{UNIQUE}"
         headers_user = {**HEADERS_BASE, "X-Operator": "user"}
         resp = client.post("/api/products", json={
+            "min_stock": 0, "track_inventory": True, "initial_stock": 0,
             "name": f"默认operator测试-{UNIQUE}",
             "sku": sku,
             "unit": "个",
@@ -212,6 +213,7 @@ class TestAIOperatorHeader:
         sku = f"OP-AI-{UNIQUE}"
         headers_ai = {**HEADERS_BASE, "X-Operator": "ai"}
         resp = client.post("/api/products", json={
+            "min_stock": 0, "track_inventory": True, "initial_stock": 0,
             "name": f"AI创建测试-{UNIQUE}",
             "sku": sku,
             "unit": "个",
@@ -245,6 +247,7 @@ class TestAIOperatorHeader:
         # 先用 user 身份创建
         sku = f"OP-AI-UPD-{UNIQUE}"
         resp = client.post("/api/products", json={
+            "min_stock": 0, "track_inventory": True, "initial_stock": 0,
             "name": f"AI更新测试-{UNIQUE}",
             "sku": sku,
             "unit": "个",
@@ -278,6 +281,7 @@ class TestExplicitUserHeader:
         sku = f"OP-USER-{UNIQUE}"
         headers_user = {**HEADERS_BASE, "X-Operator": "user"}
         resp = client.post("/api/products", json={
+            "min_stock": 0, "track_inventory": True, "initial_stock": 0,
             "name": f"显式user测试-{UNIQUE}",
             "sku": sku,
             "unit": "个",
@@ -311,6 +315,7 @@ class TestE2EWithOperatorPropagation:
         # 准备商品 + 客户
         sku = f"OP-E2E-SALE-{UNIQUE}"
         resp_prod = client.post("/api/products", json={
+            "min_stock": 0, "initial_stock": 0,
             "name": f"销售测试商品-{UNIQUE}",
             "sku": sku,
             "unit": "个",
@@ -335,6 +340,9 @@ class TestE2EWithOperatorPropagation:
         cust_name = f"销售测试客户-{UNIQUE}"
         headers_ai = {**HEADERS_BASE, "X-Operator": "ai"}
         resp = client.post("/api/invoices/quick", json={
+
+            "certification_status": 'n_a',
+            "is_red_invoice": False,
             "invoice_no": f"INV-OUT-E2E-AI-{UNIQUE}-{product_id}",
             "direction": "out", "invoice_type": "ordinary",
             "amount_with_tax": "20.00", "tax_rate": "0", "tax_amount": "0.00",
@@ -404,6 +412,7 @@ class TestGetOperatorDependency:
         """通过 HTTP 传 X-Operator: user → 日志 operator=user（覆盖 router 集成链路）"""
         sku = f"OP-DEFAULT-HTTP-{UNIQUE}"
         r = client.post("/api/products", json={
+            "min_stock": 0, "track_inventory": True, "initial_stock": 0,
             "name": f"HTTP默认operator测试-{UNIQUE}",
             "sku": sku,
             "unit": "个",
@@ -478,6 +487,7 @@ class TestE2EAISaleLifecycle:
         # 1. 准备商品（不追踪库存，简化测试）
         sku = f"OP-LIFECYCLE-{UNIQUE}"
         r = client.post("/api/products", json={
+            "min_stock": 0, "initial_stock": 0,
             "name": f"AI创建销售单测试-{UNIQUE}",
             "sku": sku, "unit": "个",
             "purchase_price": 10.00, "sale_price": 20.00,
@@ -500,6 +510,9 @@ class TestE2EAISaleLifecycle:
         cust_name = f"AI创建销售单测试客户-{UNIQUE}"
         headers_ai = {**HEADERS_BASE, "X-Operator": "ai"}
         r = client.post("/api/invoices/quick", json={
+
+            "certification_status": 'n_a',
+            "is_red_invoice": False,
             "invoice_no": f"INV-OUT-E2E-LIFE-{UNIQUE}-{product_id}",
             "direction": "out", "invoice_type": "ordinary",
             "amount_with_tax": "20.00", "tax_rate": "0", "tax_amount": "0.00",
@@ -557,6 +570,7 @@ class TestE2EAISaleLifecycle:
         # 准备：先 user 身份创建销售单
         sku = f"OP-AI-DEL-{UNIQUE}"
         r = client.post("/api/products", json={
+            "min_stock": 0, "initial_stock": 0,
             "name": f"AI取消测试商品-{UNIQUE}",
             "sku": sku, "unit": "个",
             "purchase_price": 10.00, "sale_price": 20.00,
@@ -571,6 +585,9 @@ class TestE2EAISaleLifecycle:
         customer_id = _get_entity_id(r.json())
 
         r = client.post("/api/invoices/quick", json={
+
+            "certification_status": 'n_a',
+            "is_red_invoice": False,
             "invoice_no": f"INV-OUT-E2E-AICANCEL-{UNIQUE}-{product_id}",
             "direction": "out", "invoice_type": "ordinary",
             "amount_with_tax": "20.00", "tax_rate": "0", "tax_amount": "0.00",
@@ -600,6 +617,7 @@ class TestE2EAISaleLifecycle:
         # 准备
         sku = f"OP-USER-DEL-{UNIQUE}"
         r = client.post("/api/products", json={
+            "min_stock": 0, "initial_stock": 0,
             "name": f"User取消测试商品-{UNIQUE}",
             "sku": sku, "unit": "个",
             "purchase_price": 10.00, "sale_price": 20.00,
@@ -614,6 +632,9 @@ class TestE2EAISaleLifecycle:
         customer_id = _get_entity_id(r.json())
 
         r = client.post("/api/invoices/quick", json={
+
+            "certification_status": 'n_a',
+            "is_red_invoice": False,
             "invoice_no": f"INV-OUT-E2E-USERCANCEL-{UNIQUE}-{product_id}",
             "direction": "out", "invoice_type": "ordinary",
             "amount_with_tax": "20.00", "tax_rate": "0", "tax_amount": "0.00",
@@ -685,6 +706,7 @@ class TestWriteWithoutIdentityIsRefused:
         with TestClient(app) as c:
             c.headers.update({"X-Account-ID": str(ACCOUNT_ID)})
             resp = c.post("/api/products", json={
+                "min_stock": 0, "track_inventory": True, "initial_stock": 0,
                 "name": f"无身份写入测试-{UNIQUE}",
                 "sku": sku,
                 "unit": "个",

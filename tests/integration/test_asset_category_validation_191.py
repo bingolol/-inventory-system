@@ -15,6 +15,8 @@ ILLEGAL = "随手改的类别"
 
 def _payload(**overrides):
     payload = {
+
+        "accumulated_depreciation": 0, "tax_rate": 0, "payment_method": 'company',
         "asset_code": uniq("FA-CAT-191"), "name": "虚构类别设备", "category": "电子设备",
         "original_value": "1200.00", "salvage_rate": "0", "useful_life": 12,
         "depreciation_method": "年限平均法", "start_date": "2026-01-01", "status": "在用",

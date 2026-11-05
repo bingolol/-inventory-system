@@ -34,6 +34,9 @@ def _create_purchase_via_invoice(client, headers, supplier_name, product_id,
     amount_with_tax = (amount_without_tax + tax_amount).quantize(Decimal("0.01"))
 
     resp = client.post("/api/invoices/quick", json={
+
+        "certification_status": 'n_a',
+        "is_red_invoice": False,
         "invoice_no": _next_purchase_inv_no(),
         "direction": "in",
         "invoice_type": "ordinary",

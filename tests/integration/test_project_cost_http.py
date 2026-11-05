@@ -205,6 +205,7 @@ class TestProjectCostHttp:
         db.commit()
 
         response = client.post('/api/projects/cost-entries', json={
+            "withholding_tax_amount": 0,
             "project_id": project.id,
             "entry_type": "outsource_services",
             "amount": "100.00",
@@ -310,6 +311,7 @@ class TestProjectCostPeriodClosedHttp:
         before = self._write_counts(db)
 
         response = client.post('/api/projects/cost-entries', json={
+            "withholding_tax_amount": 0,
             "project_id": project.id,
             "entry_type": "labor",
             "amount": "200.00",

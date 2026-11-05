@@ -69,6 +69,9 @@ def _purchase_stock(client, ids=None, qty=50, unit_price=10.00, pid=None):
     product_id = pid if pid is not None else ids["pid"]
     amount = qty * unit_price  # 不含税合计
     resp = client.post("/api/invoices/quick", json={
+
+        "certification_status": 'n_a',
+        "is_red_invoice": False,
         "invoice_no": uniq("INV-IN-STK"), "direction": "in", "invoice_type": "ordinary",
         "amount_with_tax": str(amount), "tax_rate": "0", "tax_amount": "0",
         "counterparty_name": "测试供应商", "seller_name": "测试供应商", "buyer_name": "本公司",
@@ -84,6 +87,9 @@ class Test创建销售单:
     def test_custom_business_date(self, client, ids):
         """自定义 issue_date 创建销售单（发票驱动）"""
         resp = client.post("/api/invoices/quick", json={
+
+            "certification_status": 'n_a',
+            "is_red_invoice": False,
             "invoice_no": uniq("INV-OUT-DATE"), "direction": "out", "invoice_type": "ordinary",
             "amount_with_tax": "100", "tax_rate": "0", "tax_amount": "0",
             "counterparty_name": "测试客户", "seller_name": "本公司", "buyer_name": "测试客户",
@@ -112,6 +118,9 @@ class Test创建销售单:
         """不传 total_price → 自动计算（发票驱动，amount_with_tax = 不含税合计）"""
         amount = 2 * 100 + 1 * 200  # 不含税合计 = 400
         resp = client.post("/api/invoices/quick", json={
+
+            "certification_status": 'n_a',
+            "is_red_invoice": False,
             "invoice_no": uniq("INV-OUT-AUTO"), "direction": "out", "invoice_type": "ordinary",
             "amount_with_tax": str(amount), "tax_rate": "0", "tax_amount": "0",
             "counterparty_name": "测试客户", "seller_name": "本公司", "buyer_name": "测试客户",
@@ -144,6 +153,9 @@ class Test创建销售单:
     def test_duplicate_product_blocked(self, client, ids):
         """销售单重复商品 → 422（发票驱动）"""
         resp = client.post("/api/invoices/quick", json={
+
+            "certification_status": 'n_a',
+            "is_red_invoice": False,
             "invoice_no": uniq("INV-OUT-DUP"), "direction": "out", "invoice_type": "ordinary",
             "amount_with_tax": "1100", "tax_rate": "0", "tax_amount": "0",
             "counterparty_name": "测试客户", "seller_name": "本公司", "buyer_name": "测试客户",
@@ -158,6 +170,9 @@ class Test创建销售单:
     def test_purchase_duplicate_product_blocked(self, client, ids):
         """采购单重复商品 → 422（发票驱动）"""
         resp = client.post("/api/invoices/quick", json={
+
+            "certification_status": 'n_a',
+            "is_red_invoice": False,
             "invoice_no": uniq("INV-IN-DUP"), "direction": "in", "invoice_type": "ordinary",
             "amount_with_tax": "1100", "tax_rate": "0", "tax_amount": "0",
             "counterparty_name": "测试供应商", "seller_name": "测试供应商", "buyer_name": "本公司",
@@ -173,6 +188,9 @@ class Test创建销售单:
         """不同商品 → 正常创建（200）"""
         amount = 5 * 100 + 3 * 200  # 不含税合计 = 1100
         resp = client.post("/api/invoices/quick", json={
+
+            "certification_status": 'n_a',
+            "is_red_invoice": False,
             "invoice_no": uniq("INV-OUT-DIFF"), "direction": "out", "invoice_type": "ordinary",
             "amount_with_tax": str(amount), "tax_rate": "0", "tax_amount": "0",
             "counterparty_name": "测试客户", "seller_name": "本公司", "buyer_name": "测试客户",
@@ -189,6 +207,9 @@ class Test创建销售单:
         """StockMove 与 Inventory 一致（采购入库后）"""
         amount = 50 * 10  # 不含税合计 = 500
         resp = client.post("/api/invoices/quick", json={
+
+            "certification_status": 'n_a',
+            "is_red_invoice": False,
             "invoice_no": uniq("INV-IN-T3"), "direction": "in", "invoice_type": "ordinary",
             "amount_with_tax": str(amount), "tax_rate": "0", "tax_amount": "0",
             "counterparty_name": "测试供应商", "seller_name": "测试供应商", "buyer_name": "本公司",
@@ -211,6 +232,9 @@ class Test创建销售单:
         """StockMove 与 Inventory 一致（销售出库后）"""
         amount = 20 * 20  # 不含税合计 = 400
         resp = client.post("/api/invoices/quick", json={
+
+            "certification_status": 'n_a',
+            "is_red_invoice": False,
             "invoice_no": uniq("INV-OUT-T3S"), "direction": "out", "invoice_type": "ordinary",
             "amount_with_tax": str(amount), "tax_rate": "0", "tax_amount": "0",
             "counterparty_name": "测试客户", "seller_name": "本公司", "buyer_name": "测试客户",
@@ -260,6 +284,9 @@ class Test创建销售单:
         avg_before = Decimal(str(inv.average_cost_l4)) if inv and inv.quantity_l4 > 0 else Decimal("10.00")
 
         resp = client.post("/api/invoices/quick", json={
+
+            "certification_status": 'n_a',
+            "is_red_invoice": False,
             "invoice_no": uniq("INV-OUT-T2"), "direction": "out", "invoice_type": "ordinary",
             "amount_with_tax": "300", "tax_rate": "0", "tax_amount": "0",
             "counterparty_name": "测试客户", "seller_name": "本公司", "buyer_name": "测试客户",
@@ -387,6 +414,9 @@ class Test取消恢复销售单:
         """取消已完成销售单 → CANCELLED，恢复 → COMPLETED"""
         _purchase_stock(client, ids)
         resp = client.post("/api/invoices/quick", json={
+
+            "certification_status": 'n_a',
+            "is_red_invoice": False,
             "invoice_no": uniq("INV-OUT-CNL1"), "direction": "out", "invoice_type": "ordinary",
             "amount_with_tax": "100", "tax_rate": "0", "tax_amount": "0",
             "counterparty_name": "测试客户", "seller_name": "本公司", "buyer_name": "测试客户",
@@ -416,6 +446,9 @@ class Test取消恢复销售单:
         """
         _purchase_stock(client, ids)
         resp = client.post("/api/invoices/quick", json={
+
+            "certification_status": 'n_a',
+            "is_red_invoice": False,
             "invoice_no": uniq("INV-OUT-CNL2"), "direction": "out", "invoice_type": "ordinary",
             "amount_with_tax": "60", "tax_rate": "0", "tax_amount": "0",
             "counterparty_name": "测试客户", "seller_name": "本公司", "buyer_name": "测试客户",
@@ -448,6 +481,9 @@ class Test取消恢复销售单:
         qty_before = inv_before.quantity_l4
 
         resp = client.post("/api/invoices/quick", json={
+
+            "certification_status": 'n_a',
+            "is_red_invoice": False,
             "invoice_no": uniq("INV-OUT-CNL3"), "direction": "out", "invoice_type": "ordinary",
             "amount_with_tax": "100", "tax_rate": "0", "tax_amount": "0",
             "counterparty_name": "测试客户", "seller_name": "本公司", "buyer_name": "测试客户",
@@ -492,6 +528,9 @@ class Test取消恢复销售单:
         qty_before = stock.quantity_l4
 
         resp = client.post("/api/invoices/quick", json={
+
+            "certification_status": 'n_a',
+            "is_red_invoice": False,
             "invoice_no": uniq("INV-OUT-REV"), "direction": "out", "invoice_type": "ordinary",
             "amount_with_tax": "200", "tax_rate": "0", "tax_amount": "0",
             "counterparty_name": "测试客户", "seller_name": "本公司", "buyer_name": "测试客户",

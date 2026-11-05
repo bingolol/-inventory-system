@@ -31,6 +31,7 @@ def _save_version(client, date_str='2026-03-31', note='累计预检上期版本'
 
 def _expense(client, amount, expense_date):
     response = client.post('/api/expenses', json={
+        "functional_category": '管理费用',
         'category': '房租', 'amount': amount, 'expense_date': expense_date,
         'payment_method': 'company', 'payment_status': 'unpaid',
     }, headers=HEADERS)
@@ -295,6 +296,7 @@ class TestCashFlowRollingBalance:
     def test_default_date_with_opening_bank_does_not_block_on_cash_balance_rows(self, client, db):
         today = date.today()
         opening = client.post('/api/opening-balances', json={
+            "cash_balance": 0, "accounts_receivable": 0, "inventory_value": 0, "fixed_assets_original": 0, "accumulated_depreciation": 0, "intangible_assets_original": 0, "accumulated_amortization": 0, "accounts_payable": 0, "tax_payable": 0, "long_term_borrowings": 0, "retained_earnings": 0, "force": False,
             'date': f'{today.year}-01-01', 'bank_balance': '1.00', 'paid_in_capital': '1.00',
         }, headers=HEADERS)
         assert opening.status_code == 200, opening.text
@@ -408,6 +410,7 @@ class TestOpeningBalanceGate:
 class TestReusedChecks:
     def test_inventory_classification_issue_becomes_internal_warning(self, client, db):
         opening = client.post('/api/opening-balances', json={
+            "cash_balance": 0, "bank_balance": 0, "accounts_receivable": 0, "fixed_assets_original": 0, "accumulated_depreciation": 0, "intangible_assets_original": 0, "accumulated_amortization": 0, "accounts_payable": 0, "tax_payable": 0, "long_term_borrowings": 0, "retained_earnings": 0, "force": False,
             'date': '2026-01-01', 'inventory_value': '113.00',
             'paid_in_capital': '113.00',
         }, headers=HEADERS)

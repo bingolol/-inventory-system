@@ -50,7 +50,7 @@ class TestLocalExtraction:
             assert data['tax_amount'] is None
             assert data['invoice_id'] is None
             assert client.get(f"/api/intakes/{data['id']}/file", headers=headers()).content == content
-            edited = client.patch(f"/api/intakes/{data['id']}", json={'invoice_no': 'MANUAL-' + str(data['id'])}, headers=headers())
+            edited = client.patch(f"/api/intakes/{data['id']}", json={"certification_status": 'n_a', "is_red_invoice": False, 'invoice_no': 'MANUAL-' + str(data['id'])}, headers=headers())
             assert edited.status_code == 200, edited.text
         assert len(client.get('/api/intakes', headers=headers()).json()['items']) >= 4
 
@@ -97,7 +97,7 @@ class TestLocalExtraction:
         from mcp_server import tools
         from errors import BusinessError
         data = upload(client, make_pdf(['备注：仅当前账本可读']))
-        other = client.post('/api/accounts', json={'name': '虚构另一账本', 'code': 'extraction-other', 'type': 'company'}, headers=headers())
+        other = client.post('/api/accounts', json={"taxpayer_type": 'small_scale', "urban_tax_rate_tier": 'city', 'name': '虚构另一账本', 'code': 'extraction-other', 'type': 'company'}, headers=headers())
         assert other.status_code == 200, other.text
         other_id = other.json()['id']
         identity = tools.get_connection_context({})['identity']

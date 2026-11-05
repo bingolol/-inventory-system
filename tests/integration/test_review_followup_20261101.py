@@ -378,6 +378,8 @@ def test_mcp_payment_hint_uses_other_payables_for_private_advance(client, db):
         "account_id": account_id, "instance_id": identity["instance_id"],
     })
     result = tools.create_payment({
+
+        "payment_method": 'company', "withholding_tax_amount": 0,
         "payment_type": "purchase",
         "related_entity_type": "purchase_order",
         "related_entity_id": order.id,

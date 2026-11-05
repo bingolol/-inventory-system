@@ -17,6 +17,9 @@ def test_mixed_tax_ordinary_without_line_tax_is_rejected_atomically(client):
     b, _ = api_create_product(client, _headers())
     before = _snapshot(client, ('/api/invoices', '/api/purchases', '/api/inventory', '/api/finance/journal/moves'))
     response = client.post('/api/invoices/quick', headers=_headers(), json={
+
+        "certification_status": 'n_a',
+        "is_red_invoice": False,
         'invoice_no': f'MIX-{uuid.uuid4().hex[:10]}', 'direction': 'in',
         'invoice_type': 'ordinary', 'amount_with_tax': '214.00', 'tax_rate': '0.13',
         'tax_amount': '14.00', 'counterparty_name': '虚构供应商', 'seller_name': '虚构供应商',
@@ -37,6 +40,9 @@ def test_same_rate_ordinary_missing_line_tax_is_rejected_atomically(client):
     prices = ['464.20', '1504.73', '91.04']
     before = _snapshot(client, ('/api/invoices', '/api/purchases', '/api/inventory', '/api/finance/journal/moves'))
     response = client.post('/api/invoices/quick', headers=_headers(), json={
+
+        "certification_status": 'n_a',
+        "is_red_invoice": False,
         'invoice_no': f'SAME-{uuid.uuid4().hex[:10]}', 'direction': 'in',
         'invoice_type': 'ordinary', 'amount_with_tax': '2327.77', 'tax_rate': '0.13',
         'tax_amount': '267.80', 'counterparty_name': '虚构供应商', 'seller_name': '虚构供应商',
@@ -57,6 +63,9 @@ def test_same_rate_special_multi_line_purchase_is_rejected_atomically(client):
     b, _ = api_create_product(client, _headers())
     before = _snapshot(client, ('/api/invoices', '/api/purchases', '/api/inventory', '/api/finance/journal/moves'))
     response = client.post('/api/invoices/quick', headers=_headers(), json={
+
+        "certification_status": 'n_a',
+        "is_red_invoice": False,
         'invoice_no': f'SPEC-{uuid.uuid4().hex[:10]}', 'direction': 'in',
         'invoice_type': 'special', 'amount_with_tax': '226.00', 'tax_rate': '0.13',
         'tax_amount': '26.00', 'counterparty_name': '虚构供应商', 'seller_name': '虚构供应商',

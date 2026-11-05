@@ -83,9 +83,10 @@ def test_declaration_success_receipt_and_payment_are_separate_and_tied_to_exact_
 
 
 def test_quarter_assets_and_income_tax_metrics_keep_units_periods_and_unknowns_distinct(client):
-    bank = client.post('/api/bank-accounts', json={'bank_name': '虚构银行', 'account_number': 'EVIDENCE-METRICS'}, headers=headers())
+    bank = client.post('/api/bank-accounts', json={"balance": 0, 'bank_name': '虚构银行', 'account_number': 'EVIDENCE-METRICS'}, headers=headers())
     assert bank.status_code == 200, bank.text
-    assert client.post('/api/opening-balances', json={'date': '2026-01-01', 'bank_balance': '100.00',
+    assert client.post('/api/opening-balances', json={
+        "cash_balance": 0, "accounts_receivable": 0, "inventory_value": 0, "fixed_assets_original": 0, "accumulated_depreciation": 0, "intangible_assets_original": 0, "accumulated_amortization": 0, "accounts_payable": 0, "tax_payable": 0, "long_term_borrowings": 0, "retained_earnings": 0, "force": False,'date': '2026-01-01', 'bank_balance': '100.00',
         'paid_in_capital': '100.00'}, headers=headers()).status_code == 200
     assert client.post('/api/bank/entry', json={'entry_type': 'interest_income', 'amount': '50.00',
         'transaction_date': '2026-06-21'}, headers=headers()).status_code == 200
@@ -134,7 +135,8 @@ def test_exported_file_is_linked_to_fixed_version_and_old_version_cannot_mix_new
     assert artifact['sha256'] == hashlib.sha256(result.content).hexdigest()
     assert detail['submission_status'] == 'no_evidence'
     assert client.get(f"/api/report-versions/{version['id']}/evidence/{evidence_id}/file", headers=headers()).content == result.content
-    expense = client.post('/api/expenses', json={'category': '房租', 'amount': '12.34', 'expense_date': '2026-07-10',
+    expense = client.post('/api/expenses', json={
+        "functional_category": '管理费用','category': '房租', 'amount': '12.34', 'expense_date': '2026-07-10',
         'payment_method': 'company', 'payment_status': 'unpaid'}, headers=headers())
     assert expense.status_code == 200, expense.text
     stale = client.post(f"/api/report-versions/{version['id']}/export", data={'expected_fingerprint': preview.json()['fingerprint']},
@@ -195,7 +197,7 @@ def test_evidence_rejects_wrong_scope_precision_identity_and_duplicate_proof(cli
         assert response.status_code == 422, response.text
     another = create_version(client)
     assert client.get(f"/api/report-versions/{another['id']}/evidence/{evidence['id']}/file", headers=headers()).status_code == 404
-    other_id = client.post('/api/accounts', json={'name': '其他账本', 'code': 'EVIDENCE-OTHER', 'type': 'company'}, headers=make_headers()).json()['id']
+    other_id = client.post('/api/accounts', json={"taxpayer_type": 'small_scale', "urban_tax_rate_tier": 'city', 'name': '其他账本', 'code': 'EVIDENCE-OTHER', 'type': 'company'}, headers=make_headers()).json()['id']
     assert client.get(f"/api/report-versions/{version['id']}/evidence/{evidence['id']}/file", headers=make_headers(account_id=other_id)).status_code == 404
     proof, _ = upload(client, version, kind='payment_receipt', content=make_pdf(['付款原件一']))
     paid = review_body(version, proof, receipt_no='DUPLICATE-PROOF', occurred_on='2026-10-23', outcome='failure', tax_kind='income_tax', amount='12.34', amount_unit='元')
@@ -213,7 +215,8 @@ def test_evidence_rejects_wrong_scope_precision_identity_and_duplicate_proof(cli
 
 
 def test_missing_prior_quarter_coverage_is_unknown_instead_of_zero(client):
-    assert client.post('/api/opening-balances', json={'date': '2026-07-01', 'bank_balance': '100.00',
+    assert client.post('/api/opening-balances', json={
+        "cash_balance": 0, "accounts_receivable": 0, "inventory_value": 0, "fixed_assets_original": 0, "accumulated_depreciation": 0, "intangible_assets_original": 0, "accumulated_amortization": 0, "accounts_payable": 0, "tax_payable": 0, "long_term_borrowings": 0, "retained_earnings": 0, "force": False,'date': '2026-07-01', 'bank_balance': '100.00',
         'paid_in_capital': '100.00'}, headers=headers()).status_code == 200
     version = create_version(client)
     metrics = version['snapshot']['asset_quarters']
@@ -290,7 +293,7 @@ def test_status_chain_and_archive_record_are_derived_without_changing_submission
         'verification_result': 'matched'}, headers=headers())
     assert early.status_code == 422, early.text
     assert early.json()['error']['code'] == 'REPORT_EVIDENCE_INVALID'
-    other = client.post('/api/accounts', json={'name': '归档隔离账本', 'code': 'REPORT-ARCHIVE-OTHER'},
+    other = client.post('/api/accounts', json={"type": 'company', "taxpayer_type": 'small_scale', "urban_tax_rate_tier": 'city', 'name': '归档隔离账本', 'code': 'REPORT-ARCHIVE-OTHER'},
         headers=headers()).json()
     isolated = client.get(f"/api/report-versions/{version['id']}/status", headers=headers(other['id']))
     assert isolated.status_code == 404, isolated.text
@@ -318,7 +321,8 @@ def test_export_and_declaration_without_receipt_stays_unconfirmed(client):
 
 
 def test_posted_status_shows_tax_voucher_number_from_unreversed_move(client):
-    assert client.post('/api/opening-balances', json={'date': '2026-01-01', 'cash_balance': '1000.00',
+    assert client.post('/api/opening-balances', json={
+        "bank_balance": 0, "accounts_receivable": 0, "inventory_value": 0, "fixed_assets_original": 0, "accumulated_depreciation": 0, "intangible_assets_original": 0, "accumulated_amortization": 0, "accounts_payable": 0, "tax_payable": 0, "long_term_borrowings": 0, "retained_earnings": 0, "force": False,'date': '2026-01-01', 'cash_balance': '1000.00',
         'paid_in_capital': '1000.00'}, headers=headers()).status_code == 200
     version = create_version(client)
     declared = client.post('/api/tax/income-tax-declaration', json={'period': '2026-Q3',
@@ -326,7 +330,8 @@ def test_posted_status_shows_tax_voucher_number_from_unreversed_move(client):
         'reduction_amount': '0', 'tax_supplement': '100.00', 'special_business_prepaid': '0',
         'notes': '虚构所得税申报'}, headers=headers())
     assert declared.status_code == 200, declared.text
-    paid = client.post('/api/payments', json={'payment_type': 'tax', 'related_entity_type': 'tax_payable',
+    paid = client.post('/api/payments', json={
+        "payment_method": 'company', "withholding_tax_amount": 0,'payment_type': 'tax', 'related_entity_type': 'tax_payable',
         'related_entity_id': 0, 'amount': '100.00', 'payment_date': '2026-10-15T00:00:00',
         'tax_type': 'income_tax', 'tax_period': '2026-Q3', 'description': '虚构所得税缴款'}, headers=headers())
     assert paid.status_code == 200, paid.text

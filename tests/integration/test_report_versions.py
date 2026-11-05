@@ -14,7 +14,8 @@ def test_saved_report_is_immutable_and_change_marks_old_version_stale_with_amoun
     assert original['stale'] is False
     assert original['basis_note'] == '以已确认业务为本次口径，历史差异单列'
     snapshot = original['snapshot']
-    change = client.post('/api/expenses', json={'category': '房租', 'amount': '123.45',
+    change = client.post('/api/expenses', json={
+        "functional_category": '管理费用','category': '房租', 'amount': '123.45',
         'expense_date': '2026-07-10', 'payment_method': 'company', 'payment_status': 'unpaid'}, headers=headers())
     assert change.status_code == 200, change.text
     response = client.get(f"/api/report-versions/{original['id']}", headers=headers())
@@ -35,7 +36,7 @@ def test_saved_report_is_immutable_and_change_marks_old_version_stale_with_amoun
 
 def test_other_account_cannot_read_saved_version_or_its_differences(client):
     version = create_version(client)
-    other = client.post('/api/accounts', json={'name': '虚构版本隔离公司', 'code': 'REPORT-VERSION-OTHER'}, headers=headers())
+    other = client.post('/api/accounts', json={"type": 'company', "taxpayer_type": 'small_scale', "urban_tax_rate_tier": 'city', 'name': '虚构版本隔离公司', 'code': 'REPORT-VERSION-OTHER'}, headers=headers())
     assert other.status_code == 200, other.text
     result = client.get(f"/api/report-versions/{version['id']}", headers=headers(other.json()['id']))
     assert result.status_code == 404, result.text
@@ -78,7 +79,8 @@ def test_assistant_cannot_override_context_or_guess_missing_basis(client, extra)
 def test_save_rejects_a_report_changed_since_user_viewed_it(client):
     original = client.get('/api/financial-reports/cwbb-xqykjzz', params={'report_type': 'quarterly',
         'date': '2026-09-30'}, headers=headers()).json()
-    change = client.post('/api/expenses', json={'category': '房租', 'amount': '123.45',
+    change = client.post('/api/expenses', json={
+        "functional_category": '管理费用','category': '房租', 'amount': '123.45',
         'expense_date': '2026-07-10', 'payment_method': 'company', 'payment_status': 'unpaid'}, headers=headers())
     assert change.status_code == 200, change.text
     result = client.post('/api/report-versions', json={'report_type': 'quarterly', 'date': '2026-09-30',

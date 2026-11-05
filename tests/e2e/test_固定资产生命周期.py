@@ -11,6 +11,7 @@ import pytest
 def test_fixed_asset_lifecycle_create_depreciate_dispose(client):
     """创建 → 折旧 → 处置 → 状态报废"""
     resp = client.post("/api/fixed-assets", json={
+        "accumulated_depreciation": 0, "tax_rate": 0, "payment_method": 'company',
         "asset_code": "FA-LIFE-001", "name": "生命周期测试设备",
         "category": "电子设备", "original_value": "12000.00",
         "salvage_rate": "0.05", "useful_life": 24,

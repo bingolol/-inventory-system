@@ -29,7 +29,7 @@ class TestSharedBusinessFacts:
         }}, headers=headers())
         assert second.status_code == 200, second.text
         assert second.json()['facts']['advancer_name'] == '虚构垫付人'
-        stale = client.patch(endpoint + '/facts', json={'expected_revision': 1, 'changes': {'advancer_name': '过期覆盖'}}, headers=headers())
+        stale = client.patch(endpoint + '/facts', json={'expected_revision': 1, 'changes': { 'advancer_name': '过期覆盖'}}, headers=headers())
         assert stale.status_code == 409, stale.text
         assert client.get(endpoint, headers=headers()).json()['facts']['advancer_name'] == '虚构垫付人'
         assert client.get(f'/api/intakes/{intake_id}', headers=headers()).json()['invoice_id'] is None
@@ -94,6 +94,7 @@ class TestFailedBusiness:
         base = f'/api/intakes/{intake_id}/business'
         preview = client.post(base + '/preview', headers=headers()).json()
         other = client.post('/api/invoices', json={
+            "certification_status": 'n_a', "is_red_invoice": False,
             'invoice_no': '失败保留.pdf', 'direction': 'in', 'invoice_type': 'special',
             'counterparty_name': '虚构维修材料供应商', 'issue_date': '2026-10-02',
             'tax_rate': '0.13', 'amount_with_tax': '113.00', 'tax_amount': '13.00',
@@ -119,7 +120,7 @@ class TestCompanySale:
         intake_id, product_id = complete_purchase(client, '跨期服务.pdf')
         api_create_customer(client, headers(), name='虚构无关客户')
         customer_id, customer = api_create_customer(client, headers(), name='虚构维修客户')
-        bank = client.post('/api/bank-accounts', json={'bank_name': '虚构银行', 'account_number': 'fictional-01'}, headers=headers())
+        bank = client.post('/api/bank-accounts', json={"balance": 0, 'bank_name': '虚构银行', 'account_number': 'fictional-01'}, headers=headers())
         assert bank.status_code == 200, bank.text
         bank_id = bank.json().get('entity_id') or bank.json().get('id')
         changed_product = client.put(f'/api/products/{product_id}', json={'track_inventory': False}, headers=headers())
@@ -260,10 +261,10 @@ class TestCompanyPurchase:
     def test_company_partial_payment_does_not_create_personal_advance_or_repeat_cost(self, client):
         api_create_supplier(client, headers(), name='虚构无关供应商')
         intake_id, _ = complete_purchase(client, '公司采购.pdf')
-        bank = client.post('/api/bank-accounts', json={'bank_name': '虚构银行', 'account_number': 'fictional-buy'}, headers=headers())
+        bank = client.post('/api/bank-accounts', json={"balance": 0, 'bank_name': '虚构银行', 'account_number': 'fictional-buy'}, headers=headers())
         assert bank.status_code == 200, bank.text
         bank_id = bank.json().get('entity_id') or bank.json().get('id')
-        opening = client.post('/api/opening-balances', json={'date': '2026-01-01', 'bank_balance': '500.00', 'paid_in_capital': '500.00'}, headers=headers())
+        opening = client.post('/api/opening-balances', json={"cash_balance": 0, "accounts_receivable": 0, "inventory_value": 0, "fixed_assets_original": 0, "accumulated_depreciation": 0, "intangible_assets_original": 0, "accumulated_amortization": 0, "accounts_payable": 0, "tax_payable": 0, "long_term_borrowings": 0, "retained_earnings": 0, "force": False, 'date': '2026-01-01', 'bank_balance': '500.00', 'paid_in_capital': '500.00'}, headers=headers())
         assert opening.status_code == 200, opening.text
         base = f'/api/intakes/{intake_id}/business'
         saved = client.patch(base + '/facts', json={'expected_revision': 1, 'changes': {
@@ -327,7 +328,7 @@ class TestConcurrentConfirmation:
         request_headers = headers()
         with ThreadPoolExecutor(max_workers=2) as pool:
             responses = list(pool.map(lambda name: client.patch(base + '/facts',
-                json={'expected_revision': 0, 'changes': {'advancer_name': name}}, headers=request_headers), ['虚构甲', '虚构乙']))
+                json={'expected_revision': 0, 'changes': { 'advancer_name': name}}, headers=request_headers), ['虚构甲', '虚构乙']))
         assert sorted(response.status_code for response in responses) == [200, 409], [r.text for r in responses]
         shared = client.get(base, headers=headers()).json()
         assert shared['revision'] == 1
@@ -344,6 +345,8 @@ class TestMaterialClassification:
         customer_id, _ = api_create_customer(client, headers(), name='虚构材料销售客户')
         sale_id = create_intake(client, '材料错误转售.pdf')
         draft = client.patch(f'/api/intakes/{sale_id}', json={
+
+            "certification_status": 'n_a', "is_red_invoice": False,
             'invoice_no': 'FICTIONAL-MATERIAL-SALE', 'direction': 'out', 'invoice_type': 'ordinary',
             'counterparty_name': '虚构材料销售客户', 'issue_date': '2026-10-04', 'tax_rate': '0.13',
             'amount_with_tax': '113.00', 'tax_amount': '13.00',
@@ -367,10 +370,10 @@ class TestPreviewAccountScope:
         intake_id, _ = complete_purchase(client, '预演账本归属.pdf')
         base = f'/api/intakes/{intake_id}/business'
         preview = client.post(base + '/preview', headers=headers()).json()
-        other = client.post('/api/accounts', json={'name': '虚构无关账本', 'code': 'fictional-unrelated', 'type': 'company'}, headers=headers())
+        other = client.post('/api/accounts', json={"taxpayer_type": 'small_scale', "urban_tax_rate_tier": 'city', 'name': '虚构无关账本', 'code': 'fictional-unrelated', 'type': 'company'}, headers=headers())
         assert other.status_code == 200, other.text
         other_headers = make_headers(operator='user', account_id=other.json()['id'])
-        opening = client.post('/api/opening-balances', json={'date': '2026-01-01', 'cash_balance': '500.00', 'paid_in_capital': '500.00'}, headers=other_headers)
+        opening = client.post('/api/opening-balances', json={"bank_balance": 0, "accounts_receivable": 0, "inventory_value": 0, "fixed_assets_original": 0, "accumulated_depreciation": 0, "intangible_assets_original": 0, "accumulated_amortization": 0, "accounts_payable": 0, "tax_payable": 0, "long_term_borrowings": 0, "retained_earnings": 0, "force": False, 'date': '2026-01-01', 'cash_balance': '500.00', 'paid_in_capital': '500.00'}, headers=other_headers)
         assert opening.status_code == 200, opening.text
         executed = client.post(base + '/execute', json={'preview_token': preview['preview_token']}, headers=headers())
         assert executed.status_code == 200, executed.text
@@ -429,7 +432,7 @@ class TestBusinessOwnership:
         from errors import BusinessError
         from mcp_server import tools
         intake_id, _ = complete_purchase(client, '事实账本边界.pdf')
-        other = client.post('/api/accounts', json={'name': '虚构另一个账本', 'code': 'fictional-business-other', 'type': 'company'}, headers=headers())
+        other = client.post('/api/accounts', json={"taxpayer_type": 'small_scale', "urban_tax_rate_tier": 'city', 'name': '虚构另一个账本', 'code': 'fictional-business-other', 'type': 'company'}, headers=headers())
         assert other.status_code == 200, other.text
         other_id = other.json()['id']
         other_headers = make_headers(operator='user', account_id=other_id)

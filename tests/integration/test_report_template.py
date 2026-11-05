@@ -12,7 +12,8 @@ from tests.fixtures.report_xls_template import build_template
 
 
 def test_selected_template_preview_and_export_preserve_columns_negative_amounts_and_styles(client):
-    expense = client.post('/api/expenses', json={'category': '房租', 'amount': '123.45',
+    expense = client.post('/api/expenses', json={
+        "functional_category": '管理费用','category': '房租', 'amount': '123.45',
         'expense_date': '2026-07-01', 'payment_method': 'company', 'payment_status': 'unpaid'}, headers=headers())
     assert expense.status_code == 200, expense.text
     template = build_template()
@@ -41,14 +42,14 @@ def test_selected_template_preview_and_export_preserve_columns_negative_amounts_
 
 
 def test_preview_fingerprint_cannot_be_reused_in_identical_other_account(client):
-    opening_data = {'date': '2026-01-01', 'bank_balance': '1.00', 'paid_in_capital': '1.00'}
+    opening_data = {"cash_balance": 0, "accounts_receivable": 0, "inventory_value": 0, "fixed_assets_original": 0, "accumulated_depreciation": 0, "intangible_assets_original": 0, "accumulated_amortization": 0, "accounts_payable": 0, "tax_payable": 0, "long_term_borrowings": 0, "retained_earnings": 0, "force": False, "cash_balance": 0, "accounts_receivable": 0, "inventory_value": 0, "fixed_assets_original": 0, "accumulated_depreciation": 0, "intangible_assets_original": 0, "accumulated_amortization": 0, "accounts_payable": 0, "tax_payable": 0, "long_term_borrowings": 0, "retained_earnings": 0, "force": False, 'date': '2026-01-01', 'bank_balance': '1.00', 'paid_in_capital': '1.00'}
     assert client.post('/api/opening-balances', json=opening_data, headers=headers()).status_code == 200
     template = build_template()
     form = {'report_type': 'quarterly', 'date': '2026-09-30'}
     preview = client.post('/api/export/cwbb-xqykjzz/preview', data=form,
         files={'template': ('模板.xls', template)}, headers=headers())
     assert preview.status_code == 200, preview.text
-    other = client.post('/api/accounts', json={'name': preview.json()['report']['taxpayer_name'], 'code': 'REPORT-PREVIEW-OTHER'}, headers=headers())
+    other = client.post('/api/accounts', json={"type": 'company', "taxpayer_type": 'small_scale', "urban_tax_rate_tier": 'city', 'name': preview.json()['report']['taxpayer_name'], 'code': 'REPORT-PREVIEW-OTHER'}, headers=headers())
     assert other.status_code == 200, other.text
     other_headers = make_headers(operator='user', account_id=other.json()['id'])
     assert client.post('/api/opening-balances', json=opening_data, headers=other_headers).status_code == 200
@@ -84,7 +85,8 @@ def test_ambiguous_or_wrong_unit_template_is_rejected_with_reason(client, sheet_
 
 def test_annual_columns_use_current_and_prior_year_values(client):
     for day, amount in [('2025-06-12', '70.00'), ('2026-07-12', '123.45')]:
-        expense = client.post('/api/expenses', json={'category': '房租', 'amount': amount,
+        expense = client.post('/api/expenses', json={
+            "functional_category": '管理费用','category': '房租', 'amount': amount,
             'expense_date': day, 'payment_method': 'company', 'payment_status': 'unpaid'}, headers=headers())
         assert expense.status_code == 200, expense.text
     template = build_template(annual=True)
@@ -106,7 +108,8 @@ def test_report_template_or_period_change_requires_new_preview(client, changed):
     preview = client.post('/api/export/cwbb-xqykjzz/preview', data=form, files={'template': ('模板.xls', template)}, headers=headers())
     assert preview.status_code == 200, preview.text
     if changed == 'report':
-        expense = client.post('/api/expenses', json={'category': '房租', 'amount': '12.34',
+        expense = client.post('/api/expenses', json={
+            "functional_category": '管理费用','category': '房租', 'amount': '12.34',
             'expense_date': '2026-09-12', 'payment_method': 'company', 'payment_status': 'unpaid'}, headers=headers())
         assert expense.status_code == 200, expense.text
     elif changed == 'template':
@@ -123,7 +126,7 @@ def test_report_template_or_period_change_requires_new_preview(client, changed):
 
 
 def test_pending_classification_cannot_be_exported_as_zero(client):
-    opening = client.post('/api/opening-balances', json={'date': '2026-01-01', 'inventory_value': '113.00', 'paid_in_capital': '113.00'}, headers=headers())
+    opening = client.post('/api/opening-balances', json={"cash_balance": 0, "bank_balance": 0, "accounts_receivable": 0, "fixed_assets_original": 0, "accumulated_depreciation": 0, "intangible_assets_original": 0, "accumulated_amortization": 0, "accounts_payable": 0, "tax_payable": 0, "long_term_borrowings": 0, "retained_earnings": 0, "force": False, 'date': '2026-01-01', 'inventory_value': '113.00', 'paid_in_capital': '113.00'}, headers=headers())
     assert opening.status_code == 200, opening.text
     template = build_template()
     form = {'report_type': 'quarterly', 'date': '2026-09-30'}

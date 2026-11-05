@@ -32,6 +32,9 @@ def _quick_purchase_single_line(client, db, product_id, *,
     tax = (net * Decimal(tax_rate)).quantize(Decimal("0.01"))
     invoice_no = f"P87-BLUE-{uuid.uuid4().hex[:10]}"
     response = client.post('/api/invoices/quick', headers=_headers(), json={
+
+        "certification_status": 'n_a',
+        "is_red_invoice": False,
         'invoice_no': invoice_no, 'direction': 'in', 'invoice_type': invoice_type,
         'amount_with_tax': str(net + tax), 'tax_rate': None, 'tax_amount': str(tax),
         'counterparty_name': '虚构供应商', 'seller_name': '虚构供应商',
@@ -58,6 +61,7 @@ def _no_line_red_correction(client, db, original, *, net, tax, gross,
     """无行红字更正票：走 /api/invoices（quick 入口强制至少 1 行明细）。"""
     invoice_no = f"P87-RED-{uuid.uuid4().hex[:10]}"
     response = client.post('/api/invoices', headers=_headers(), json={
+        "certification_status": 'n_a',
         'invoice_no': invoice_no,
         'direction': original.direction, 'invoice_type': original.invoice_type,
         'amount_without_tax': str(-net), 'tax_amount': str(-tax),

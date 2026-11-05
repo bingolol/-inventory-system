@@ -212,6 +212,7 @@ class TestNoExplanationFieldScenario:
 class TestBalancedButMisclassified:
     def test_warning_survives_when_totals_balance(self, client):
         expense = client.post('/api/expenses', json={
+            "functional_category": '管理费用',
             'category': '房租', 'amount': '123.45', 'expense_date': '2026-07-10',
             'payment_method': 'company', 'payment_status': 'unpaid',
         }, headers=HEADERS)
@@ -257,6 +258,7 @@ class TestVersionCompare:
         assert saved.status_code == 200, saved.text
 
         expense = client.post('/api/expenses', json={
+            "functional_category": '管理费用',
             'category': '办公用品', 'amount': '88.00', 'expense_date': '2026-08-10',
             'payment_method': 'company', 'payment_status': 'unpaid',
         }, headers=HEADERS)

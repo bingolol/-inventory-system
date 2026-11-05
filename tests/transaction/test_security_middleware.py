@@ -26,6 +26,7 @@ def account_id(client):
     if existing:
         return existing.id
     resp = client.post("/api/accounts", json={
+        "urban_tax_rate_tier": 'city',
         "name": "sec-mw-test", "type": "company",
         "code": _ACCOUNT_CODE, "taxpayer_type": "small_scale",
     }, headers={"X-Operator": "user"})
@@ -48,6 +49,7 @@ class TestGatewayIntegration:
     def test_post_user_allowed(self, client, account_id):
         """X-Operator: user → 网关放行 → 中间件给令牌 → 可写"""
         resp = client.post("/api/products", json={
+            "min_stock": 0, "track_inventory": True, "initial_stock": 0,
             "name": "user-prod", "purchase_price": 10, "sale_price": 20, "unit": "个",
         }, headers={"X-Operator": "user", "X-Account-ID": str(account_id)})
         assert resp.status_code == 200
@@ -58,6 +60,7 @@ class TestGatewayIntegration:
         saved = client.headers.pop("X-Operator", None)
         try:
             resp = client.post("/api/products", json={
+                "min_stock": 0, "track_inventory": True, "initial_stock": 0,
                 "name": "noop-prod", "purchase_price": 10, "sale_price": 20, "unit": "个",
             }, headers={"X-Account-ID": str(account_id)})
             assert resp.status_code == 403
@@ -68,6 +71,7 @@ class TestGatewayIntegration:
     def test_post_ai_whitelisted_allowed(self, client, account_id):
         """X-Operator: ai + 白名单端点 → 可写"""
         resp = client.post("/api/products", json={
+            "min_stock": 0, "track_inventory": True, "initial_stock": 0,
             "name": "ai-prod", "purchase_price": 10, "sale_price": 20, "unit": "个",
         }, headers={"X-Operator": "ai", "X-Account-ID": str(account_id)})
         assert resp.status_code == 200

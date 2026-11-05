@@ -36,9 +36,12 @@ def run_business(db: Session, account_id: int, operator: str, intake: models.Inv
         buyer_name=intake.buyer_name or '', pdf_path=intake.file_path)
     if f.business_kind == EntityType.EXPENSE.value:
         created = dispatch(CreateExpense(account_id=account_id, operator=operator,
-            expense=ExpenseCreate(category=f.expense_category, functional_category=f.functional_category,
+            expense=ExpenseCreate(category=f.expense_category,
+                # 收件费用事实未选功能分类时沿用既有口径 管理费用（显式写在执行层，不由 schema 兜底）
+                functional_category=f.functional_category or '管理费用',
                 amount=f.amount_with_tax, expense_date=datetime.combine(f.actual_date, datetime.min.time()),
-                payment_method='company', description=f.description or f'资料收件#{intake.id}')), db)
+                payment_method='company', payment_status='unpaid',
+                description=f.description or f'资料收件#{intake.id}')), db)
         order, kind, invoice = db.get(models.Expense, created['entity_id']), EntityType.EXPENSE.value, None
         if f.has_invoice:
             invoice = dispatch(CreateInvoice(**common_invoice, amount_without_tax=intake.amount_without_tax,
@@ -48,7 +51,10 @@ def run_business(db: Session, account_id: int, operator: str, intake: models.Inv
         created = dispatch(CreateInvoiceWithFixedAsset(**common_invoice,
             issue_date=intake.issue_date.date().isoformat(), confirmed_business=facts,
             asset_code=f.asset_code, asset_name=f.asset_name, start_date=f.asset_start_date.isoformat(),
-            useful_life=f.useful_life, salvage_rate=f.salvage_rate, asset_status='在用', depreciation_method='年限平均法', direction='in', invoice_type='ordinary', items=[]), db)
+            useful_life=f.useful_life, salvage_rate=f.salvage_rate, items=[],
+            # 固资建卡的方向/票种来自收件票面（common_invoice）；折旧方法与资产状态
+            # 沿用建卡路径的既有取值，显式写在调用点
+            asset_status='在用', depreciation_method='年限平均法'), db)
         invoice, order, kind = created[EntityType.INVOICE.value], created['asset'], EntityType.FIXED_ASSET.value
     else:
         # 明细单价为含税口径；行税额来自票面或用户录入，净额 = 行含税 − 行税额。

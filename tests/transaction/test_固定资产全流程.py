@@ -11,6 +11,7 @@ HEADERS = {"X-Account-ID": "1", "X-Operator": "user"}
 
 def _product_id(c):
     resp = c.post("/api/products", json={
+        "min_stock": 0, "track_inventory": True, "initial_stock": 0,
         "name": uniq("商品-"), "sku": uniq("SKU-"), "category": "测试",
         "unit": "个", "purchase_price": 50, "sale_price": 100,
     }, headers=HEADERS)
@@ -24,6 +25,7 @@ class Test创建固定资产:
 
     def test_create_fixed_asset(self, client):
         payload = {
+            "tax_rate": 0, "payment_method": 'company',
             "asset_code": uniq("FA-TEST"),
             "name": "测试设备",
             "category": "电子设备",
@@ -50,6 +52,7 @@ class Test创建固定资产:
     def test_dispose_fixed_asset(self, client):
         asset_code = uniq("FA-UPD")
         r = client.post("/api/fixed-assets", json={
+            "accumulated_depreciation": 0, "tax_rate": 0, "payment_method": 'company',
             "asset_code": asset_code,
             "name": "处置测试设备",
             "category": "电子设备",
@@ -84,6 +87,9 @@ class Test发票关联固定资产:
     def test_delete_invoice_cascades_to_asset(self, client):
         pid = _product_id(client)
         body = {
+
+            "certification_status": 'n_a',
+            "is_red_invoice": False,
             "invoice_no": uniq("FA-INV-DEL"),
             "direction": "in",
             "invoice_type": "ordinary",
@@ -97,6 +103,7 @@ class Test发票关联固定资产:
             "items": [{"product_id": pid, "quantity": 1, "unit_price": 100, "tax_rate": 0.13}],
             "purchase_order_action": "auto_create",
             "fixed_asset": {
+                "depreciation_method": '年限平均法', "accumulated_depreciation": 0, "status": '在用', "tax_rate": 0, "payment_method": 'company',
                 "asset_code": uniq("FA-DEL"),
                 "asset_name": "待删除设备",
                 "salvage_rate": 0.05,
@@ -128,6 +135,9 @@ class Test发票关联固定资产:
     def test_invoice_calculation_uses_accounting_engine(self, client):
         pid = _product_id(client)
         response = client.post("/api/invoices/quick", json={
+
+            "certification_status": 'n_a',
+            "is_red_invoice": False,
             "invoice_no": uniq("FA-INV-ENGINE"),
             "direction": "in",
             "invoice_type": "ordinary",
@@ -141,6 +151,7 @@ class Test发票关联固定资产:
             "items": [{"product_id": pid, "quantity": 1, "unit_price": 100, "tax_rate": 0.13}],
             "purchase_order_action": "auto_create",
             "fixed_asset": {
+                "depreciation_method": '年限平均法', "accumulated_depreciation": 0, "status": '在用', "tax_rate": 0, "payment_method": 'company',
                 "asset_code": uniq("FA-ENGINE"),
                 "asset_name": "引擎测试设备",
                 "salvage_rate": 0.05,

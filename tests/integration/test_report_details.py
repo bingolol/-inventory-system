@@ -16,7 +16,8 @@ import pytest
 
 def test_month_first_day_expense_is_included_in_quarter_and_year_to_date(client):
     for day, amount in [('2026-06-01', '40.00'), ('2026-07-01', '123.45')]:
-        response = client.post('/api/expenses', json={'category': '房租', 'amount': amount,
+        response = client.post('/api/expenses', json={
+            "functional_category": '管理费用','category': '房租', 'amount': amount,
             'expense_date': day, 'payment_method': 'company', 'payment_status': 'unpaid'}, headers=headers())
         assert response.status_code == 200, response.text
     response = client.get('/api/financial-reports/cwbb-xqykjzz',
@@ -39,7 +40,8 @@ def purchase_stock(client, name, purpose, amount):
     uploaded = client.post('/api/intakes/upload', files={'file': (name + '.pdf', b'%PDF-' + name.encode(), 'application/pdf')}, headers=headers())
     assert uploaded.status_code == 200, uploaded.text
     intake_id = uploaded.json()['id']
-    draft = client.patch(f'/api/intakes/{intake_id}', json={'invoice_no': name, 'direction': 'in', 'invoice_type': 'ordinary',
+    draft = client.patch(f'/api/intakes/{intake_id}', json={
+"certification_status": 'n_a', "is_red_invoice": False,'invoice_no': name, 'direction': 'in', 'invoice_type': 'ordinary',
         'counterparty_name': name + '供应商', 'issue_date': '2026-10-02', 'tax_rate': '0',
         'amount_with_tax': amount, 'tax_amount': '0'}, headers=headers())
     assert draft.status_code == 200, draft.text
@@ -60,7 +62,7 @@ def purchase_stock(client, name, purpose, amount):
 def test_confirmed_inventory_classes_and_bank_interest_are_not_fixed_zero(client):
     purchase_stock(client, '虚构维修材料', 'materials', '50.25')
     purchase_stock(client, '虚构转售设备', 'resale', '120.75')
-    bank = client.post('/api/bank-accounts', json={'bank_name': '虚构银行', 'account_number': 'REPORT-DETAIL'}, headers=headers())
+    bank = client.post('/api/bank-accounts', json={"balance": 0, 'bank_name': '虚构银行', 'account_number': 'REPORT-DETAIL'}, headers=headers())
     assert bank.status_code == 200, bank.text
     for day, kind, amount in [('2026-04-21', 'interest_income', '1.00'), ('2026-09-21', 'interest_income', '4.34'), ('2026-09-21', 'bank_fee', '2.11')]:
         entry = client.post('/api/bank/entry', json={'entry_type': kind, 'amount': amount, 'transaction_date': day}, headers=headers())
@@ -86,7 +88,7 @@ def test_confirmed_inventory_classes_and_bank_interest_are_not_fixed_zero(client
 
 
 def test_report_without_accounting_ledger_has_missing_values_not_zero(client):
-    account = client.post('/api/accounts', json={'name': '虚构待初始化公司', 'code': 'REPORT-NO-LEDGER'}, headers=headers())
+    account = client.post('/api/accounts', json={"type": 'company', "taxpayer_type": 'small_scale', "urban_tax_rate_tier": 'city', 'name': '虚构待初始化公司', 'code': 'REPORT-NO-LEDGER'}, headers=headers())
     assert account.status_code == 200, account.text
     response = client.get('/api/financial-reports/cwbb-xqykjzz',
         params={'report_type': 'quarterly', 'date': '2026-09-30'},
@@ -100,7 +102,8 @@ def test_report_without_accounting_ledger_has_missing_values_not_zero(client):
 
 
 def test_opening_inventory_without_breakdown_is_pending_instead_of_guessed_goods(client):
-    opening = client.post('/api/opening-balances', json={'date': '2026-01-01',
+    opening = client.post('/api/opening-balances', json={
+        "cash_balance": 0, "bank_balance": 0, "accounts_receivable": 0, "fixed_assets_original": 0, "accumulated_depreciation": 0, "intangible_assets_original": 0, "accumulated_amortization": 0, "accounts_payable": 0, "tax_payable": 0, "long_term_borrowings": 0, "retained_earnings": 0, "force": False,'date': '2026-01-01',
         'inventory_value': '113.00', 'paid_in_capital': '113.00'}, headers=headers())
     assert opening.status_code == 200, opening.text
     response = client.get('/api/financial-reports/cwbb-xqykjzz',
@@ -128,10 +131,12 @@ def test_opening_inventory_without_breakdown_is_pending_instead_of_guessed_goods
 
 
 def test_year_opening_includes_opening_journal_but_not_first_day_business_or_duplicate_retained_profit(client):
-    opening = client.post('/api/opening-balances', json={'date': '2026-01-01',
+    opening = client.post('/api/opening-balances', json={
+        "cash_balance": 0, "accounts_receivable": 0, "inventory_value": 0, "fixed_assets_original": 0, "accumulated_depreciation": 0, "intangible_assets_original": 0, "accumulated_amortization": 0, "accounts_payable": 0, "tax_payable": 0, "long_term_borrowings": 0, "paid_in_capital": 0, "force": False,'date': '2026-01-01',
         'bank_balance': '100.00', 'retained_earnings': '100.00'}, headers=headers())
     assert opening.status_code == 200, opening.text
-    expense = client.post('/api/expenses', json={'category': '房租', 'amount': '12.34',
+    expense = client.post('/api/expenses', json={
+        "functional_category": '管理费用','category': '房租', 'amount': '12.34',
         'expense_date': '2026-01-01', 'payment_method': 'company', 'payment_status': 'unpaid'}, headers=headers())
     assert expense.status_code == 200, expense.text
     report = client.get('/api/financial-reports/cwbb-xqykjzz',
@@ -198,9 +203,10 @@ def test_invalid_or_unrepresentable_report_period_is_a_structured_input_error(cl
 
 
 def test_cash_flow_period_opening_rolls_forward_pre_period_activity(client):
-    bank = client.post('/api/bank-accounts', json={'bank_name': '虚构银行', 'account_number': 'CF-OPENING'}, headers=headers())
+    bank = client.post('/api/bank-accounts', json={"balance": 0, 'bank_name': '虚构银行', 'account_number': 'CF-OPENING'}, headers=headers())
     assert bank.status_code == 200, bank.text
-    assert client.post('/api/opening-balances', json={'date': '2026-01-01', 'bank_balance': '100.00',
+    assert client.post('/api/opening-balances', json={
+        "cash_balance": 0, "accounts_receivable": 0, "inventory_value": 0, "fixed_assets_original": 0, "accumulated_depreciation": 0, "intangible_assets_original": 0, "accumulated_amortization": 0, "accounts_payable": 0, "tax_payable": 0, "long_term_borrowings": 0, "retained_earnings": 0, "force": False,'date': '2026-01-01', 'bank_balance': '100.00',
         'paid_in_capital': '100.00'}, headers=headers()).status_code == 200
     assert client.post('/api/bank/entry', json={'entry_type': 'interest_income', 'amount': '50.00',
         'transaction_date': '2026-06-21'}, headers=headers()).status_code == 200
@@ -215,9 +221,10 @@ def test_cash_flow_period_opening_rolls_forward_pre_period_activity(client):
 def test_company_fixed_asset_payment_is_investing_cash_flow(client):
     from tests.factories import complete_purchase
     intake_id, _ = complete_purchase(client, '虚构公司设备.pdf')
-    bank = client.post('/api/bank-accounts', json={'bank_name': '虚构银行', 'account_number': 'ASSET-REPORT'}, headers=headers())
+    bank = client.post('/api/bank-accounts', json={"balance": 0, 'bank_name': '虚构银行', 'account_number': 'ASSET-REPORT'}, headers=headers())
     assert bank.status_code == 200, bank.text
-    assert client.post('/api/opening-balances', json={'date': '2026-01-01', 'bank_balance': '200.00',
+    assert client.post('/api/opening-balances', json={
+        "cash_balance": 0, "accounts_receivable": 0, "inventory_value": 0, "fixed_assets_original": 0, "accumulated_depreciation": 0, "intangible_assets_original": 0, "accumulated_amortization": 0, "accounts_payable": 0, "tax_payable": 0, "long_term_borrowings": 0, "retained_earnings": 0, "force": False,'date': '2026-01-01', 'bank_balance': '200.00',
         'paid_in_capital': '200.00'}, headers=headers()).status_code == 200
     base = f'/api/intakes/{intake_id}/business'
     facts = client.patch(base + '/facts', json={'expected_revision': 1, 'changes': {
@@ -308,6 +315,7 @@ def test_report_page_trace_returns_components_for_key_rows_and_unknown_for_no_ke
     }, headers=headers())
     assert revenue.status_code == 200, revenue.text
     expense = client.post('/api/expenses', json={
+        "functional_category": '管理费用',
         'category': '房租', 'amount': '200.00', 'expense_date': '2026-09-10',
         'payment_method': 'private_advance', 'payment_status': 'unpaid',
         'advancer_name': '虚构垫付人', 'advance_date': '2026-09-10',
@@ -362,6 +370,7 @@ def test_trace_params_from_fill_list_match_direct_trace(client):
 
 def test_cash_flow_trace_uses_bank_and_cash_transaction_sources(client):
     bank = client.post('/api/bank-accounts', json={
+        "balance": 0,
         'bank_name': '虚构银行', 'account_number': 'TRACE-32-CF',
     }, headers=headers())
     assert bank.status_code == 200, bank.text
@@ -406,6 +415,7 @@ def _seed_knowledge_catalog(db):
 def test_report_trace_case_judgement_applicable_and_unknown_for_sample_line(client, db):
     _seed_knowledge_catalog(db)
     expense = client.post('/api/expenses', json={
+        "functional_category": '管理费用',
         'category': '房租', 'amount': '200.00', 'expense_date': '2026-09-10',
         'payment_method': 'private_advance', 'payment_status': 'unpaid',
         'advancer_name': '虚构垫付人', 'advance_date': '2026-09-10',
@@ -428,6 +438,7 @@ def test_report_trace_case_judgement_applicable_and_unknown_for_sample_line(clie
 def test_report_trace_case_judgement_manual_when_inventory_classification_missing(client, db):
     _seed_knowledge_catalog(db)
     opening = client.post('/api/opening-balances', json={
+        "cash_balance": 0, "bank_balance": 0, "accounts_receivable": 0, "fixed_assets_original": 0, "accumulated_depreciation": 0, "intangible_assets_original": 0, "accumulated_amortization": 0, "accounts_payable": 0, "tax_payable": 0, "long_term_borrowings": 0, "retained_earnings": 0, "force": False,
         'date': '2026-01-01', 'inventory_value': '113.00', 'paid_in_capital': '113.00',
     }, headers=headers())
     assert opening.status_code == 200, opening.text

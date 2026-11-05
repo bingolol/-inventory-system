@@ -54,6 +54,7 @@ def _notes(client, intake_id, payload):
 
 def _create_invoice(client, invoice_no):
     response = client.post("/api/invoices", json={
+        "certification_status": 'n_a', "is_red_invoice": False,
         "invoice_no": invoice_no,
         "direction": "in",
         "invoice_type": "ordinary",
@@ -91,6 +92,8 @@ def _accounting_snapshot(db):
 
 def _full_draft(invoice_no):
     return {
+
+        "certification_status": 'n_a', "is_red_invoice": False,
         "invoice_no": invoice_no,
         "direction": "in",
         "invoice_type": "ordinary",
@@ -196,6 +199,7 @@ class TestIntakeDuplicateInvoice:
         """补全的票号命中正式发票时关联已有发票，不新建"""
         headers = _headers()
         created = client.post("/api/invoices", json={
+            "certification_status": 'n_a', "is_red_invoice": False,
             "invoice_no": "LINK-0001",
             "direction": "in",
             "invoice_type": "ordinary",
@@ -210,7 +214,7 @@ class TestIntakeDuplicateInvoice:
         invoice_id = get_entity_id(created.json())
 
         intake_id = _upload(client).json()["id"]
-        response = _patch(client, intake_id, {"invoice_no": "LINK-0001"})
+        response = _patch(client, intake_id, {"certification_status": 'n_a', "is_red_invoice": False, "invoice_no": "LINK-0001"})
         assert response.status_code == 200, response.text
         data = response.json()
 
@@ -226,11 +230,11 @@ class TestIntakeDuplicateInvoice:
     def test_same_invoice_no_in_another_intake_conflicts(self, client):
         """另一份收件已占用同一票号时返回冲突，不覆盖任何一方"""
         first_id = _upload(client, content=PDF_B, name="first.pdf").json()["id"]
-        first_patch = _patch(client, first_id, {"invoice_no": "DUP-0001"})
+        first_patch = _patch(client, first_id, {"certification_status": 'n_a', "is_red_invoice": False, "invoice_no": "DUP-0001"})
         assert first_patch.status_code == 200, first_patch.text
 
         second_id = _upload(client, content=PDF_C, name="second.pdf").json()["id"]
-        response = _patch(client, second_id, {"invoice_no": "DUP-0001"})
+        response = _patch(client, second_id, {"certification_status": 'n_a', "is_red_invoice": False, "invoice_no": "DUP-0001"})
 
         assert response.status_code == 409, response.text
         error = response.json()["error"]
@@ -357,6 +361,8 @@ class TestIntakeNoteCorrection:
         invoice_id = _create_invoice(client, "NOTE-LINK-0001")
         intake_id = _upload(client).json()["id"]
         linked = _patch(client, intake_id, {
+
+            "certification_status": 'n_a', "is_red_invoice": False,
             "invoice_no": "NOTE-LINK-0001",
             "notes": "关联前旧提示",
         })
@@ -404,13 +410,15 @@ class TestIntakeNoteCorrection:
     def test_linked_intake_face_and_link_fields_stay_locked(self, client):
         _create_invoice(client, "NOTE-LOCK-0001")
         intake_id = _upload(client).json()["id"]
-        assert _patch(client, intake_id, {"invoice_no": "NOTE-LOCK-0001"}).status_code == 200
+        assert _patch(client, intake_id, {"certification_status": 'n_a', "is_red_invoice": False, "invoice_no": "NOTE-LOCK-0001"}).status_code == 200
 
         face_update = _patch(client, intake_id, {"counterparty_name": "另一个名称"})
         assert face_update.status_code == 422, face_update.text
         assert face_update.json()["error"]["code"] == "INTAKE_BUSINESS_LOCKED"
 
         extra_field = _notes(client, intake_id, {
+
+            "certification_status": 'n_a', "is_red_invoice": False,
             "notes": "只改备注",
             "reason": "核对关联说明",
             "invoice_no": "NOTE-HACK-0001",

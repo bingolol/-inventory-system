@@ -41,6 +41,8 @@ def _inv_no(prefix: str) -> str:
 
 def _sale_payload(product_id: int, issue_date: date) -> dict:
     return {
+
+        "certification_status": 'n_a', "is_red_invoice": False,
         "invoice_no": _inv_no("SUSP-OUT"),
         "direction": "out",
         "invoice_type": "ordinary",
@@ -59,6 +61,8 @@ def _sale_payload(product_id: int, issue_date: date) -> dict:
 
 def _purchase_payload(product_id: int, issue_date: date, **overrides) -> dict:
     payload = {
+
+        "certification_status": 'n_a', "is_red_invoice": False,
         "invoice_no": _inv_no("SUSP-IN"),
         "direction": "in",
         "invoice_type": "ordinary",

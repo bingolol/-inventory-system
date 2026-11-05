@@ -389,6 +389,9 @@ class TestInvoiceAmountCalculation:
         unique_no = f"TEST-INV-13PCT-{uuid.uuid4().hex}-{TestInvoiceAmountCalculation._inv_counter}"
         pid = ensure_test_product(ACCOUNT_ID)
         resp = client.post("/api/invoices/quick", json={
+
+            "certification_status": 'n_a',
+            "is_red_invoice": False,
             "invoice_no": unique_no,
             "direction": "in",
             "invoice_type": "special",
@@ -423,6 +426,9 @@ class TestInvoiceAmountCalculation:
         unique_no = f"TEST-INV-1PCT-{uuid.uuid4().hex}-{TestInvoiceAmountCalculation._inv_counter}"
         pid = ensure_test_product(ACCOUNT_ID)
         resp = client.post("/api/invoices/quick", json={
+
+            "certification_status": 'n_a',
+            "is_red_invoice": False,
             "invoice_no": unique_no,
             "direction": "out",
             "invoice_type": "ordinary",
@@ -478,6 +484,7 @@ class TestFixedAssetDepreciation:
         unique_code = f"FA-DEPR-TEST-{int(time.time())}"
         # 创建固定资产: 原值10000, 残值率5%, 使用寿命3年(36个月)
         resp = client.post("/api/fixed-assets", json={
+            "accumulated_depreciation": 0, "status": '在用', "tax_rate": 0, "payment_method": 'company',
             "asset_code": unique_code,
             "name": "折旧测试设备",
             "category": "电子设备",

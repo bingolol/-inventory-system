@@ -75,15 +75,20 @@ class TestSupplierPartialPaymentReconciliation:
         sid, _ = api_create_supplier(client, H, name="虚构对账供应商")
         pid, _ = api_create_product(client, H, name="虚构对账商品")
         bank = client.post("/api/bank-accounts", json={
+            "balance": 0,
             "bank_name": "虚构对账银行", "account_number": "REC-PARTIAL",
         }, headers=H)
         assert bank.status_code == 200, bank.text
         bank_id = get_entity_id(bank.json())
         assert client.post("/api/opening-balances", json={
+            "cash_balance": 0, "accounts_receivable": 0, "inventory_value": 0, "fixed_assets_original": 0, "accumulated_depreciation": 0, "intangible_assets_original": 0, "accumulated_amortization": 0, "accounts_payable": 0, "tax_payable": 0, "long_term_borrowings": 0, "retained_earnings": 0, "force": False,
             "date": "2026-01-01", "bank_balance": "1000.00", "paid_in_capital": "1000.00",
         }, headers=H).status_code == 200
 
         invoice = client.post("/api/invoices/quick", json={
+
+            "certification_status": 'n_a',
+            "is_red_invoice": False,
             "invoice_no": "FICT-REC-PARTIAL", "direction": "in", "invoice_type": "ordinary",
             "amount_with_tax": "100.00", "tax_amount": "0.00", "tax_rate": "0",
             "counterparty_name": "虚构对账供应商", "seller_name": "虚构对账供应商",
@@ -97,6 +102,7 @@ class TestSupplierPartialPaymentReconciliation:
         order_id = invoice.json()["data"]["related_order_id"]
 
         first = client.post("/api/payments", json={
+            "withholding_tax_amount": 0,
             "payment_type": "purchase", "related_entity_type": "purchase_order",
             "related_entity_id": order_id, "amount": "60.00",
             "payment_method": "company", "payment_date": "2026-06-20",
@@ -120,6 +126,7 @@ class TestSupplierPartialPaymentReconciliation:
                     if row["payment_status"] == "partial")["payment_status"] == "partial"
 
         second = client.post("/api/payments", json={
+            "withholding_tax_amount": 0,
             "payment_type": "purchase", "related_entity_type": "purchase_order",
             "related_entity_id": order_id, "amount": "40.00",
             "payment_method": "company", "payment_date": "2026-06-21",
