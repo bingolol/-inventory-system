@@ -6,11 +6,12 @@
 from datetime import date
 from decimal import Decimal
 
-from sqlalchemy import func
+from sqlalchemy import func, text
 
 from errors import BusinessError, ErrorCode
 from models_finance import AccountMove, AccountMoveLine, LedgerAccount
 from engine_ledger import LedgerEngine
+from migrations.signed_ledger_view import SIGNED_BALANCE_SQL
 from utils import _d, Q2
 from utils.period import period_hash
 
@@ -21,7 +22,7 @@ SOURCE_MODEL = "tax_222104_migration"
 
 
 def audit_222104(db, ledger_id: int) -> dict:
-    """返回旧科目余额与凭证行数；余额为贷方净额（应交负债）。"""
+    """返回旧科目借贷合计、凭证行数与带号余额（方向按科目类型定号）。"""
     account = db.query(LedgerAccount).filter(
         LedgerAccount.ledger_id == ledger_id,
         LedgerAccount.code == LEGACY_CODE,
@@ -39,13 +40,17 @@ def audit_222104(db, ledger_id: int) -> dict:
         func.count(AccountMoveLine.id),
     ).filter(AccountMoveLine.ledger_account_id == account.id).one()
     debit, credit = _d(debit).quantize(Q2), _d(credit).quantize(Q2)
+    # 余额方向由带号视图按科目类型定号，不在这里重算一遍符号
+    balance = _d(db.execute(
+        text(SIGNED_BALANCE_SQL), {"ledger_account_id": account.id}
+    ).scalar()).quantize(Q2)
     return {
         "exists": True,
         "ledger_account_id": account.id,
         "is_active": bool(account.is_active),
         "debit": debit,
         "credit": credit,
-        "balance": (credit - debit).quantize(Q2),
+        "balance": balance,
         "line_count": int(line_count or 0),
     }
 

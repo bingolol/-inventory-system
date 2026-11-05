@@ -4,6 +4,7 @@ from sqlalchemy import create_engine, event, text
 from sqlalchemy.orm import sessionmaker, Session, DeclarativeBase
 from sqlalchemy.sql.dml import Update, Delete, Insert
 from errors import BusinessError, ErrorCode
+from migrations import signed_ledger_view
 
 from workspace import get_db_path as _get_db_path
 
@@ -122,6 +123,11 @@ def _guard_flush(session, context, instances):
 
 class Base(DeclarativeBase):
     pass
+
+
+# 带号分录行视图是视图不是表，进不了 ORM 元数据；挂到 create_all，
+# 生产建库与测试建库走同一条 DDL 路径，不需要各自再建一次。
+signed_ledger_view.register_metadata(Base.metadata)
 
 
 def get_db():
