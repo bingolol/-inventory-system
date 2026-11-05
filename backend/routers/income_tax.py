@@ -21,6 +21,7 @@ from errors import BusinessError, ErrorCode
 from crud.finance.income_statement import generate_income_statement
 from policy.entity_profile import build_profile
 from services.taxpayer_history import resolve_identity_for_period
+from services.report_reads import require_report_field
 from policy.policy_engine import calculate_income_tax as policy_income_tax
 
 router = APIRouter()
@@ -34,21 +35,26 @@ def _get_date_range(year: int, quarter: Optional[int]):
 
 
 def _calc_accounting_caliber(db: Session, account_id: int, start_date: datetime, end_date: datetime):
-    """会计准则口径：直接复用利润表，避免税务/财务双轨。"""
+    """会计准则口径：直接复用利润表，避免税务/财务双轨。
+
+    利润表输出键缺失一律抛 TRUTH_SOURCE_FIELD_MISSING（#267）：这些字段要落进
+    IncomeTaxReport 申报口径，缺键折 0 会算出负营业费用之类的假数。
+    """
     is_data = generate_income_statement(
         db, account_id,
         start_date.strftime("%Y-%m-%d"),
         (end_date - timedelta(days=1)).strftime("%Y-%m-%d")
     )
 
-    revenue = _d(is_data.get("revenue", 0))
-    cost = _d(is_data.get("cost_of_goods_sold", 0))
-    tax_surcharge = _d(is_data.get("tax_surcharges", 0))
-    operating_expenses = minus(is_data.get("total_operating_expenses", 0), tax_surcharge)
-    gross_profit = _d(is_data.get("gross_profit", 0))
-    non_operating_income = _d(is_data.get("non_operating_income", 0))
-    non_operating_expense = _d(is_data.get("non_operating_expense", 0))
-    gross_profit_total = _d(is_data.get("gross_profit_total", 0))
+    revenue = _d(require_report_field(is_data, "revenue", "利润表营业收入"))
+    cost = _d(require_report_field(is_data, "cost_of_goods_sold", "利润表营业成本"))
+    tax_surcharge = _d(require_report_field(is_data, "tax_surcharges", "利润表税金及附加"))
+    operating_expenses = minus(
+        require_report_field(is_data, "total_operating_expenses", "利润表营业费用合计"), tax_surcharge)
+    gross_profit = _d(require_report_field(is_data, "gross_profit", "利润表营业毛利"))
+    non_operating_income = _d(require_report_field(is_data, "non_operating_income", "利润表营业外收入"))
+    non_operating_expense = _d(require_report_field(is_data, "non_operating_expense", "利润表营业外支出"))
+    gross_profit_total = _d(require_report_field(is_data, "gross_profit_total", "利润表利润总额"))
 
     return {
         "revenue": revenue,
