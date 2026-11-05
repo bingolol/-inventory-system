@@ -274,3 +274,87 @@ def test_install_and_uninstall_hook_use_current_worktree_script(repo, monkeypatc
     assert "缺少 scripts/pre_commit_check.py" in content, "脚本缺失时必须给出明确提示"
     assert checks.uninstall_hook() == 0
     assert not hook.exists()
+
+
+# ---- 分层方向判据（import-linter）接线 ----
+
+LAYER_CONFIG = """# 分层方向判据（合成仓库配置；中文注释复现真实仓库 .importlinter 的编码形态）。
+[importlinter]
+root_packages =
+    backend
+
+[importlinter:contract:layers]
+name = 分层方向：低层不得 import 高层
+type = layers
+layers =
+    backend.high
+    backend.low
+"""
+
+
+def _layer_repo(tmp_path: Path, monkeypatch, *, low_imports_high: bool):
+    """构造 backend.low / backend.high 两层最小仓库，把判据全局指向它。"""
+    checks = _load()
+    repo = tmp_path / "layer-repo"
+    (repo / "backend").mkdir(parents=True)
+    for package in ("low", "high"):
+        (repo / "backend" / package).mkdir(parents=True)
+        for module in ("__init__.py", "mod.py"):
+            (repo / "backend" / package / module).write_text("", encoding="utf-8")
+    (repo / "backend" / "__init__.py").write_text("", encoding="utf-8")
+    if low_imports_high:
+        (repo / "backend" / "low" / "mod.py").write_text(
+            "from backend.high import mod\n", encoding="utf-8"
+        )
+    (repo / ".importlinter").write_text(LAYER_CONFIG, encoding="utf-8", newline="\n")
+    monkeypatch.setattr(checks, "ROOT", repo)
+    monkeypatch.setattr(checks, "BACKEND", repo / "backend")
+    monkeypatch.setattr(checks, "_IMPORT_LINTER_CONFIG", repo / ".importlinter")
+    monkeypatch.setattr(checks, "_IMPORT_LINTER_BASELINE", repo / ".importlinter_baseline.txt")
+    return checks
+
+
+def test_import_linter_completes_judgement_on_non_ascii_config(tmp_path, monkeypatch):
+    """配置含 UTF-8 中文时判据必须完成判定：子进程默认编码不是 UTF-8 的机器上，
+    import-linter 读配置即崩溃，判据拿不到结果。"""
+    checks = _layer_repo(tmp_path, monkeypatch, low_imports_high=False)
+
+    ok, detail = checks.check_import_linter(["backend/low/mod.py"])
+
+    assert ok, detail
+    assert "无法完成判定" not in detail
+    assert "0 条违规全部在基线内" in detail
+
+
+def test_import_linter_blocks_real_lower_to_higher_import(tmp_path, monkeypatch):
+    """真违规仍然红：强制子进程 UTF-8 只修编码，判据射程不放宽。"""
+    checks = _layer_repo(tmp_path, monkeypatch, low_imports_high=True)
+
+    ok, detail = checks.check_import_linter(["backend/low/mod.py"])
+
+    assert not ok
+    assert "[新增违规] backend.low.mod -> backend.high.mod" in detail
+
+
+def test_run_lint_imports_forces_utf8_and_pythonpath_on_child(monkeypatch):
+    """子进程环境必须显式带 UTF-8 模式与 ROOT/BACKEND 路径；父环境的
+    PYTHONUTF8=0 不许透传进来（真实仓库提交环境不可控）。"""
+    checks = _load()
+    monkeypatch.setenv("PYTHONUTF8", "0")
+    captured: dict[str, object] = {}
+
+    def fake_run(cmd, **kwargs):
+        captured["cmd"] = cmd
+        captured.update(kwargs)
+        return subprocess.CompletedProcess(cmd, 0, b"", b"")
+
+    monkeypatch.setattr(checks.subprocess, "run", fake_run)
+
+    checks._run_lint_imports()
+
+    env = captured["env"]
+    assert env["PYTHONUTF8"] == "1"
+    path_parts = env["PYTHONPATH"].split(os.pathsep)
+    assert path_parts[0] == str(checks.ROOT)
+    assert path_parts[1] == str(checks.BACKEND)
+    assert captured["cwd"] == str(checks.ROOT)
