@@ -262,6 +262,11 @@ async def quick_create_invoice(
                     purchase_order_action=invoice.purchase_order_action,
                     related_original_invoice_id=invoice.related_original_invoice_id,
                     is_red_invoice=invoice.is_red_invoice,
+                    change_type=invoice.change_type,
+                    original_business_date=invoice.original_business_date,
+                    change_date=invoice.change_date,
+                    review_status=invoice.review_status,
+                    review_reason=invoice.review_reason,
                     asset_code=fa.asset_code,
                     asset_name=fa.asset_name,
                     category=fa.category,
@@ -271,7 +276,9 @@ async def quick_create_invoice(
                     start_date=fa.start_date,
                     accumulated_depreciation=fa.accumulated_depreciation,
                     asset_status=fa.asset_status,
-                )
+                    # 快捷录入的发票默认无需进项认证，与下方普通创建分支同一入口口径；
+                    # 需要认证的票走收件确认（带抵扣结论）或 /certify 通道显式改判
+                    certification_status='n_a')
                 result = dispatch(cmd, db)
                 db_invoice = result[EntityType.INVOICE.value]
                 db_asset = result["asset"]

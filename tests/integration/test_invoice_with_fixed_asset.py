@@ -726,3 +726,147 @@ def test_invoice_amounts_match_external_input(client):
     assert Decimal(str(inv["amount_without_tax"])) == Decimal("10000")
     assert Decimal(str(inv["tax_amount"])) == Decimal("1300")
     assert Decimal(str(inv["amount_with_tax"])) == Decimal("11300")
+
+
+# ═══════════════════════════════════════════════════════════
+# #272：固资建卡路径的标签派生与认证结论取值（红线：要么带数据、要么显式报错）
+# ═══════════════════════════════════════════════════════════
+
+def _fa_cmd_kwargs(invoice_no, invoice_type="ordinary", **overrides):
+    """CreateInvoiceWithFixedAsset 命令层参数（与收件固资分支同形状：无 confirmed_business 时
+    认证结论由调用方显式声明）"""
+    from decimal import Decimal as _D
+    kwargs = dict(
+        invoice_no=invoice_no, direction="in", invoice_type=invoice_type,
+        tax_rate=_D("0.13"), amount_with_tax=_D("11300"), tax_amount=_D("1300"),
+        counterparty_name="测试供应商", seller_name="测试供应商", buyer_name="测试公司",
+        issue_date="2026-06-19", start_date="2026-06-19",
+        asset_code=f"FA-{invoice_no}", asset_name="测试设备",
+        salvage_rate=_D("0.05"), useful_life=60,
+        depreciation_method="年限平均法", asset_status="在用",
+        items=[],
+        certification_status="n_a",
+    )
+    kwargs.update(overrides)
+    return kwargs
+
+
+def _dispatch_fa(db, **kwargs):
+    from commands.base import dispatch
+    from commands.orders import CreateInvoiceWithFixedAsset
+    return dispatch(CreateInvoiceWithFixedAsset(account_id=1, operator="user", **kwargs), db)
+
+
+def _blue_original_via_quick(client):
+    """经 quick 通道建一张蓝票固资发票，返回 (product_id, invoice_id)"""
+    pid = _create_product(client)
+    resp = client.post("/api/invoices/quick", json={
+        "invoice_no": "FA-272-BLUE",
+        "is_red_invoice": False,
+        "direction": "in", "invoice_type": "ordinary",
+        "amount_with_tax": 11300, "tax_amount": 1300, "tax_rate": 0.13,
+        "counterparty_name": "供应商272", "seller_name": "供应商272",
+        "buyer_name": "测试公司", "issue_date": "2026-06-19",
+        "items": [{"product_id": pid, "quantity": 1, "unit_price": 10000, "tax_rate": 0.13}],
+        "fixed_asset": {
+            "asset_code": "FA-272-BLUE", "asset_name": "蓝票设备",
+            "salvage_rate": 0.05, "useful_life": 60,
+            "depreciation_method": "年限平均法", "start_date": "2026-06-19",
+        },
+    }, headers={"X-Account-ID": "1"})
+    assert resp.status_code == 200, resp.text
+    return pid, get_entity_id(resp.json())
+
+
+def test_red_positive_amount_on_fixed_asset_path_never_gets_normal(client):
+    """红字发票经固资路径不得拿到 normal/not_required：票面不是红字形态即报错，
+    不再落一张 normal 标签的红票（T4 报告自证的怪癖，#272 修复）"""
+    from errors import BusinessError, ErrorCode
+    pid, orig_id = _blue_original_via_quick(client)
+    db = TestingSessionLocal()
+    try:
+        with pytest.raises(BusinessError) as exc:
+            _dispatch_fa(db, **_fa_cmd_kwargs(
+                "FA-272-REDPOS",
+                is_red_invoice=True, related_original_invoice_id=orig_id))
+        assert exc.value.code == ErrorCode.INVOICE_FACE_INVALID
+        db.rollback()
+        # 无错标记录：这张红票根本没建出来
+        assert db.query(models.Invoice).filter_by(invoice_no="FA-272-REDPOS").first() is None
+    finally:
+        db.close()
+
+
+def test_blue_fixed_asset_path_still_normal_not_required(client):
+    """成对用例第二条：蓝票经同一固资路径仍拿到 normal/not_required（证明不是一刀切拒建）"""
+    pid, orig_id = _blue_original_via_quick(client)
+    db = TestingSessionLocal()
+    try:
+        inv = db.query(models.Invoice).filter_by(invoice_no="FA-272-BLUE").first()
+        assert inv is not None
+        assert inv.is_red_invoice is False
+        assert inv.change_type_l1 == "normal"
+        assert inv.review_status_l1 == "not_required"
+        assert inv.certification_status_l3 == "n_a"
+    finally:
+        db.close()
+
+
+def test_red_fixed_asset_command_requires_original_at_construction():
+    """红字命令缺原票引用在构造期即拒绝，与 CreateInvoice 同一契约"""
+    from errors import BusinessError, ErrorCode
+    from commands.orders import CreateInvoiceWithFixedAsset
+    with pytest.raises(BusinessError) as exc:
+        CreateInvoiceWithFixedAsset(
+            account_id=1, operator="user",
+            **_fa_cmd_kwargs("FA-272-REDNOORIG", is_red_invoice=True))
+    assert exc.value.code == ErrorCode.TRUTH_SOURCE_FIELD_MISSING
+
+
+def test_certification_source_missing_raises_instead_of_silent_n_a(client):
+    """:821 正靶：无收件确认事实且无显式认证结论 → 报错，不再静默落 n_a、不建记录"""
+    from errors import BusinessError, ErrorCode
+    pid = _create_product(client)
+    db = TestingSessionLocal()
+    try:
+        kwargs = _fa_cmd_kwargs("FA-272-NOFACT")
+        kwargs.pop("certification_status")
+        with pytest.raises(BusinessError) as exc:
+            _dispatch_fa(db, **kwargs)
+        assert exc.value.code == ErrorCode.TRUTH_SOURCE_FIELD_MISSING
+        db.rollback()
+        assert db.query(models.Invoice).filter_by(invoice_no="FA-272-NOFACT").first() is None
+    finally:
+        db.close()
+
+
+def test_certification_from_confirmed_facts_unchanged(client):
+    """键存在且为某值 → 原值不变：收件确认事实派生的 certified/pending/n_a 三档维持既有取值"""
+    pid = _create_product(client)
+    confirmed_deduct = {
+        "input_tax_deducted": True, "input_tax_deduction_date": "2026-06-20",
+        "actual_date": "2026-06-19", "amount_with_tax": "11300", "tax_amount": "1300",
+    }
+    cases = [
+        ("FA-272-CERT-A", "special", dict(confirmed_deduct), "certified"),
+        ("FA-272-CERT-B", "special", {**confirmed_deduct, "input_tax_deducted": False,
+                                      "input_tax_deduction_date": None}, "pending"),
+        ("FA-272-CERT-C", "ordinary", dict(confirmed_deduct), "n_a"),
+    ]
+    db = TestingSessionLocal()
+    try:
+        for invoice_no, invoice_type, facts, expected in cases:
+            kwargs = _fa_cmd_kwargs(invoice_no, invoice_type=invoice_type,
+                                    confirmed_business=facts)
+            kwargs.pop("certification_status")
+            created = _dispatch_fa(db, **kwargs)
+            db.commit()
+            inv = created["invoice"]
+            assert inv.certification_status_l3 == expected, (invoice_no, expected)
+        # 显式声明通道（无确认事实）：值原样入库，不被改写
+        inv = _dispatch_fa(db, **_fa_cmd_kwargs(
+            "FA-272-CERT-D", "special", certification_status="pending"))["invoice"]
+        db.commit()
+        assert inv.certification_status_l3 == "pending"
+    finally:
+        db.close()
