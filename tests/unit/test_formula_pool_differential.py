@@ -21,7 +21,7 @@ from policy.surcharge_facts import SURCHARGE_HALVING_FACTOR, load_surcharge_fact
 from policy.vat_facts import PolicyExpiredError
 from reports.inventory import stock_components
 from tests.factories import ensure_default_account, make_product
-from utils import Q2
+from utils import _d, Q2
 from utils.price import minus, quantum, quantize, quantize_to, without_tax_from
 
 Q2_LITERAL = Decimal("0.01")
@@ -271,3 +271,43 @@ class TestSurchargeFormulaPool:
         with pytest.raises(PolicyExpiredError) as pool_exc:
             build_module_surcharge(1_000_000.0, True, "city", ref_date=EXPIRED_REF_DATE)
         assert str(pool_exc.value) == str(legacy_exc.value)
+
+
+def _legacy_without_tax(amount_with_tax, tax_amount):
+    """改造前 routers/invoices.py 的手写形态：quantize 未指定 rounding（默认 HALF_EVEN）。"""
+    return (_d(amount_with_tax) - _d(tax_amount)).quantize(Q2)
+
+
+TWO_DP_PAIRS = [
+    (Decimal("100.00"), Decimal("13.00")),
+    (Decimal("100.00"), Decimal("0")),
+    (Decimal("999999.99"), Decimal("1234.56")),
+    (Decimal("0.01"), Decimal("0.02")),
+    (Decimal("113.00"), Decimal("13.00")),
+    (Decimal("50.005"), Decimal("0.005")),
+]
+
+
+class TestDisplaySubtractionSwitch:
+    """展示层减法收编对拍：手写 `(a-b).quantize(Q2)` → price.minus / without_tax_from。"""
+
+    @pytest.mark.parametrize("gross,tax", TWO_DP_PAIRS)
+    def test_pool_matches_legacy_on_cent_exact_inputs(self, gross, tax):
+        """两侧都是分级金额时逐分相等——收编不改数值。"""
+        assert without_tax_from(gross, tax) == _legacy_without_tax(gross, tax)
+        assert minus(gross, tax) == _legacy_without_tax(gross, tax)
+
+    def test_half_cent_boundary_aligns_with_command_layer(self):
+        """半分界值：路由旧写法走 HALF_EVEN，池按全系统口径 HALF_UP。
+
+        命令层 without_tax_from 一直是 HALF_UP（commands/orders/_invoice.py、
+        intake_commands.py），路由自带副本才是两套口径的那一处；收编后两侧同源。
+        """
+        gross, tax = Decimal("100.005"), Decimal("0")
+        assert _legacy_without_tax(gross, tax) == Decimal("100.00")
+        assert without_tax_from(gross, tax) == Decimal("100.01")
+
+    @pytest.mark.parametrize("left,right", TWO_DP_PAIRS)
+    def test_str_from_float_inputs_match_legacy(self, left, right):
+        """Form 参数是字符串：_d 折算路径与改造前显式 _d() 形态同值。"""
+        assert minus(str(left), str(right)) == _legacy_without_tax(left, right)

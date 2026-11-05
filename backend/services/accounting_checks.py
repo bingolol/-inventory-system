@@ -23,6 +23,8 @@ _DEPRECIATION_METHOD_TEXT = legal_values_text(DEPRECIATION_METHODS)
 def invoice_amounts_check(amount_with_tax: Decimal, tax_amount: Decimal) -> dict:
     """检查发票金额等式：不含税金额 + 税额 == 含税金额（BR-27: 税额手动输入，不推导）"""
     amount_without_tax = amount_with_tax - tax_amount
+    # @verifies: 不含税 + 税额 对 含税（BR-27 三段平衡校验）。差值只用于判是否失衡，
+    # 不产出新金额；这类式子不许下沉进引擎，否则引擎自证自己的输入。
     diff = amount_without_tax + tax_amount - amount_with_tax
 
     if diff != Decimal("0"):

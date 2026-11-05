@@ -16,6 +16,7 @@ from schemas import IncomeTaxReport
 from account_dep import get_account_id
 from utils import _d, Q2
 from utils.period import quarter_bounds
+from utils.price import minus
 from errors import BusinessError, ErrorCode
 from crud.finance.income_statement import generate_income_statement
 from policy.entity_profile import build_profile
@@ -43,7 +44,7 @@ def _calc_accounting_caliber(db: Session, account_id: int, start_date: datetime,
     revenue = _d(is_data.get("revenue", 0))
     cost = _d(is_data.get("cost_of_goods_sold", 0))
     tax_surcharge = _d(is_data.get("tax_surcharges", 0))
-    operating_expenses = _d(is_data.get("total_operating_expenses", 0)) - tax_surcharge
+    operating_expenses = minus(is_data.get("total_operating_expenses", 0), tax_surcharge)
     gross_profit = _d(is_data.get("gross_profit", 0))
     non_operating_income = _d(is_data.get("non_operating_income", 0))
     non_operating_expense = _d(is_data.get("non_operating_expense", 0))

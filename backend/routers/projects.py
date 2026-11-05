@@ -44,6 +44,7 @@ from schemas.project import (
 )
 from source_ref import SourceRef
 from utils import Q2, _d
+from utils.price import minus
 
 router = APIRouter()
 router.add_api_route(
@@ -112,7 +113,7 @@ def _project_amounts(db: Session, account_id: int, project) -> tuple[Decimal, De
     ).order_by(models.ProjectCostEntry.id).all()
     collected_total = sum((_entry_amount_strict(e, project.name) for e in all_entries),
                           Decimal("0")).quantize(Q2)
-    return collected_total, (collected_total - unclosed_amount).quantize(Q2), unclosed_amount
+    return collected_total, minus(collected_total, unclosed_amount), unclosed_amount
 
 
 def _project_entries(db: Session, account_id: int, project_id: int) -> list:
