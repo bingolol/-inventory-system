@@ -60,7 +60,7 @@
          特许三处见 docs/架构/单一真相源原则.md §2.9（口径11 行税额、盘盈估价、
          报表 DSL 期初回退）。
 
-    G-49 借贷定号散写（Python 与 SQL 两面；符号池 domain/ledger_sign 唯一实现，T5）
+    G-49 借贷定号散写（Python 与 SQL 两面；符号池 domain/ledger_sign 唯一实现）
     G-50 展示层跨字段金额运算（backend/routers 装配层零容忍；两操作数都顶金额身份的
          乘除/减法即拦，派生归引擎/服务/取数层与 utils/price.py，校验式 `# @verifies:`
          只豁免减法；借贷成对相减属 G-49 不重复判）
@@ -1078,7 +1078,7 @@ def _g40_money_truth_field(node: ast.AST) -> str | None:
     return None
 
 
-# G-40 第二批（#177）：缺值时猜一个硬编码业务值。业务键集从 models 字段派生，
+# G-40 业务默认值档（#177）：缺值时猜一个硬编码业务值。业务键集从 models 字段派生，
 # 特许位按（文件，键）登记：凭证模板按凭证类型固定的科目/往来默认值与
 # 「未指定付款方式=公司付款」的系统既定口径；新增位置必须在 §2.9 登记理由。
 _G40_DEFAULT_SANCTIONS = frozenset({
@@ -2752,7 +2752,7 @@ def _detect_g43_js(rel: str, source: str):
 #   - 短名变量减法（d - c）——那是展示层跨字段减法，属公式池的逐条定性范围。
 # 视图所在文件不写第二份 CASE（它 import 片段），所以只放行符号池本体。
 # 本判据只管「定号算式」，与 DDL 语句无关：视图模块的 `DROP VIEW IF EXISTS` 删的是
-# 本票新建的读侧对象，不在本判据射程，也不该登记成豁免——「摘防线」是 #256 的射程，
+# 读侧视图对象，不在本判据射程，也不该登记成豁免——「摘防线」是 #256 的射程，
 # 那条判据要分档：防线指真相源表的触发器，视图不是防线。
 
 _G49_SIGN_SOURCE = "backend/domain/ledger_sign.py"
@@ -2825,7 +2825,7 @@ def _detect_g49(rel: str, tree: ast.Module):
 
 
 # ---------- 展示层跨字段金额运算（G-50，公式池）----------
-# 公式池收编（T6）之后，展示层只剩路由装配：跨字段金额乘除/减法一律在引擎/服务/
+# 公式池收编之后，展示层只剩路由装配：跨字段金额乘除/减法一律在引擎/服务/
 # 取数层算好，路由层再手写就属漂移，新增即红（零容忍：不设基线、不设 allowlist）。
 # 射程是「跨字段」——两个操作数都顶金额身份才判；字段×标量（amount_l1 * 2）不在本判据
 # 形状里，那种手写推导由 G-29（金额/税额推导唯一入口 utils/price.py）按公式形状拦截。
@@ -3214,7 +3214,7 @@ RULE_META_ENTRIES: tuple[RuleMeta, ...] = (
         "G-49",
         "借贷定号散写：分录行借贷字段的减号（Python 与 SQL 字符串两个面）只允许出现在"
         "domain/ledger_sign 符号池，SQL 侧改读视图 v_account_move_lines_signed 的 signed_amount；"
-        "abs(借-贷) 的平衡校验与消息串展示、短名变量减法（公式池范围）不判（T5）",
+        "abs(借-贷) 的平衡校验与消息串展示、短名变量减法（公式池范围）不判",
         "error",
     ),
     RuleMeta(
@@ -3395,7 +3395,7 @@ SCOPES = {
     ),
     # G-36 身份直读：只扫生产代码的读方；解析器/政策/展示层由检测器白名单豁免。
     # 审查 M7：mcp_server 同为生产码（tools.py 曾以直读身份定申报期频率），
-    # backend/main.py 端点回显一并纳入；两处此前不在范围内形成作用域盲区。
+    # backend/main.py 端点回显一并纳入：这两处都是生产码的业务读方，漏扫即成作用域盲区。
     # main.py 与 mcp_server 展示文件（account_context/prompts）的回显读由
     # _G36_PRIVILEGED_PREFIXES 整文件豁免，tools.py 的业务读方仍可拦。
     "python_identity_reads": FileScope(
@@ -3460,10 +3460,10 @@ SCOPES = {
         includes=(("backend", "**/*.py"), ("mcp_server", "**/*.py")),
         excludes=("backend/scripts/", "backend/ARCHIVE/"),
     ),
-    # G-50 展示层跨字段金额运算：射程 = 路由装配层。公式池收编（T6）后派生与校验都在
+    # G-50 展示层跨字段金额运算：射程 = 路由装配层。公式池收编后派生与校验都在
     # 引擎/服务/取数层落位，路由只装配；这一层重写金额乘除/减法即漂移。服务/取数层
     # （services、reports、crud/finance、mcp_server）里的运算属收编去处与扩面候选，
-    # 扩面另票处理，不在本票射程。
+    # 扩面另立票处理，不在本判据射程。
     "python_display_reads": FileScope(
         includes=(("backend/routers", "**/*.py"),),
     ),

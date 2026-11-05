@@ -2,8 +2,8 @@
 
 两层结构（基线文件 tests/guard/baseline_data_trust.json）：
 - 计数层 ``counts``：``{"规则ID": {"count": N, "note": "..."}}``——每条规则一个存量
-  计数，只拦增长；G-44/G-45/G-46 三键对应声明层默认值三层，是 T4 的删除进度表，
-  每删一批由主会话减一次计数。
+  上限，只拦增长；G-44/G-45/G-46 三键对应声明层默认值三层（ORM 列 / 创建型 schema /
+  命令 dataclass）。存量真实减少时由改动方在同一提交里下调计数，降到 0 后删该键。
 - 条目层 ``items``：``[{file, line, rule, reason, doc_ref, expires}]``——要逐条烧掉的
   欠账（G-47 金额缺值取 0、G-48 G-40 特许位欠账），reason/doc_ref/expires 必填，
   缺字段判据直接红（防「安静地加条目」）。
@@ -22,9 +22,9 @@ ratchet 四条规则（对 §3.2 伪码的映射，limit=0）：
 
 棘轮失效方式（https://tim-schipper.nl/en/blog/quality-ratchets-for-ai-code ，纪律）：
 1. 为消红重新生成/扩充基线是最致命失效——基线只能变短，唯一合法的下调是欠账
-   真实被烧（计数层由主会话随 T4 减、条目层违规消失后删条目）。
+   真实被烧（计数层随存量真实减少下调、条目层违规消失后删条目）。
 2. 代理（AI）编辑基线文件消红同罪。基线文件当前未设文件系统只读位（残余风险
-   「代理可写」，在交付报告列明），由评审纪律补位：基线 diff 验收时逐条核对。
+   「代理可写」），由评审纪律补位：基线 diff 验收时逐条核对。
 
 规则编号续接护栏家族（G-44~G-48）；故意不注册进 rules.py 的
 PYTHON_DETECTORS/SCOPED_RULES——那套注册接入 scan_repo 与 pre-commit 暂存扫描，
@@ -51,16 +51,16 @@ ITEM_RULES = ("G-47", "G-48")
 _ITEM_FIELDS = frozenset({"file", "line", "rule", "reason", "doc_ref", "expires"})
 _COUNT_FIELDS = frozenset({"count", "note"})
 
-# 计数层扫描口径与 .scratch/2026-11-data-trust/measure_declaration_layer.py 一字不差
-# （基线数字 187/59/85 来自它的复跑结果），两边口径漂移会让基线失去复算依据。
+# 计数层扫描口径按「声明层默认值」三层的形状定义（ORM 列 / 创建型 schema / 命令
+# dataclass），判据与计数必须出自同一份定义：口径漂移会让基线的数字失去复算依据。
 _ORM_MODEL_FILE = re.compile(r"^backend/models[^/]*\.py$")
 _SCHEMA_DIR_PREFIX = "backend/schemas/"
 _DATACLASS_EXCLUDED_PREFIXES = ("backend/migrations/", "backend/scripts/", "backend/ARCHIVE/")
 _ORM_EMPTY_DEFAULTS = frozenset({"None", "datetime.now", "''", '""'})
 _SCHEMA_EMPTY_DEFAULTS = frozenset({"None", "''", '""'})
 _DATACLASS_EMPTY_DEFAULTS = frozenset({"None", "''", '""', "0", "0.0", "False", "[]", "{}"})
-# 条目层 G-47 的扫描口径与 .scratch/2026-11-data-trust/classify_zero_semantics.py 一致：
-# 写入链路内 `_lN or 0/Decimal(...)` 形态（A 类 11 + B 类 23 的登记来源）。
+# 条目层 G-47 的扫描口径：写入链路内 `_lN or 0/Decimal(...)` 形态，按 A/B 类定性
+# 逐条登记进基线 items（A 类 NULL 会计上就是 0、B 类 NULL 是「不知道」）。
 _G47_WRITE_PREFIXES = (
     "backend/engine_", "backend/commands/", "backend/crud/", "backend/services/",
     "mcp_server/tools.py",
@@ -230,7 +230,7 @@ def _detect_g44_orm(rel: str, tree: ast.Module):
         yield rules.Violation(
             "G-44", rel, node.lineno,
             f"ORM 列 {name} 声明了默认值 {rendered}（nullable={ast.unparse(nullable) if nullable else '默认可空'}）"
-            "——声明层猜值入口，缺值应在入口显式传或抛 TRUTH_SOURCE_FIELD_MISSING（T4 删除进度表在册）",
+            "——声明层猜值入口，缺值应在入口显式传或抛 TRUTH_SOURCE_FIELD_MISSING"
         )
 
 
@@ -259,7 +259,7 @@ def _detect_g45_schema(rel: str, tree: ast.Module):
             yield rules.Violation(
                 "G-45", rel, stmt.lineno,
                 f"创建型 schema {node.name}.{stmt.target.id} 声明了默认值 {rendered}"
-                "——入口缺值会静默落猜值，应在第一跳报错（T4 删除进度表在册）",
+                "——入口缺值会静默落猜值，应在第一跳报错"
             )
 
 
@@ -283,7 +283,7 @@ def _detect_g46_dataclass(rel: str, tree: ast.Module):
             yield rules.Violation(
                 "G-46", rel, stmt.lineno,
                 f"命令 dataclass {node.name}.{stmt.target.id} 声明了默认值 {rendered}"
-                "——命令构造缺值静默顶替，应必填并在入口报错（T4 删除进度表在册）",
+                "——命令构造缺值静默顶替，应必填并在入口报错"
             )
 
 

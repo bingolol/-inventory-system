@@ -225,8 +225,9 @@ print(RESULT_PREFIX + json.dumps({"ok": bool(ok), "detail": detail}))
 def _layering_gate(dest: Path) -> tuple[bool, str]:
     """合并冒烟里跑一次分层方向判据（import-linter 双契约 + 基线棘轮 + 登记判据）。
 
-    分层判据此前只在 pre-commit 命中 backend/ 改动时跑；干净 checkout 的冒烟不跑，
-    判据自身跑不起来（子进程默认编码读不了非 ASCII 配置）就能一路活到 master。
+    分层判据有两条入口：pre-commit 在命中 backend/ 改动时跑一次，干净 checkout 的合并
+    冒烟也必须跑一次——只挂一条入口时，判据自身跑不起来（子进程默认编码读不了非 ASCII
+    配置）可以一路活到 master，而两个入口都跑才把「判据失效」暴露在合并前。
     子进程显式 UTF-8：仓库文件编码是唯一事实，与被冒烟机器的 locale 无关。
     """
     if not (dest / ".importlinter").is_file():
