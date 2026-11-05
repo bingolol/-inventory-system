@@ -465,9 +465,9 @@ def run_ratchet(repo_root: Path, baseline: FreezeBaseline | None = None,
         for item in registered:
             expires = _parse_expires(item.expires)
             if expires is not None and expires < today:
-                warnings.append(
+                failures.append(
                     f"[{rule_id}] 条目 {item.file}:{item.line} 已于 {item.expires} 到期；"
-                    "烧掉欠账或按流程续期")
+                    "烧掉欠账或按流程续期——到期的豁免不许继续当豁免用")
         notes.append(
             f"[{rule_id}] 条目层：在册 {len(registered)}，实测命中 {len(found)}，"
             f"未在册 {len(unmatched)}，空壳 {len(stale)}")

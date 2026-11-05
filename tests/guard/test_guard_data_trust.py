@@ -225,12 +225,32 @@ def test_stale_item_is_red():
                for f in result.failures), result.failures
 
 
-def test_expired_item_warns_and_does_not_fail():
+def test_expired_item_is_red():
+    """到期仍存活的条目 → 红：到期日不是提示，是「这条豁免已失效」的硬边界。
+
+    与 pre_commit_check 的 import-linter 基线条目同口径（那边已是 ok=False）；
+    只提示会留下一条永不处理的豁免，等于静默续期。
+    """
     baseline = rdt.FreezeBaseline(counts={}, items=(_item(expires=YESTERDAY),))
     violations = {"G-47": [_violation("G-47", "backend/crud/demo.py", 2)]}
     result = rdt.run_ratchet(REPO_ROOT, baseline=baseline, violations=violations)
+    assert any("到期" in f and "backend/crud/demo.py" in f for f in result.failures), result.failures
+    assert not result.warnings, result.warnings
+
+
+def test_renewed_item_is_green():
+    """把到期日续到未来 → 绿（正对照：红只由「已过期」触发，不是由「有条目」触发）。"""
+    baseline = rdt.FreezeBaseline(counts={}, items=(_item(expires=TOMORROW),))
+    violations = {"G-47": [_violation("G-47", "backend/crud/demo.py", 2)]}
+    result = rdt.run_ratchet(REPO_ROOT, baseline=baseline, violations=violations)
     assert not result.failures, result.failures
-    assert any("到期" in w for w in result.warnings), result.warnings
+
+
+def test_removing_expired_item_is_green():
+    """把过期条目删掉（欠账真实烧尽）→ 绿；空壳检查另由 stale 用例覆盖。"""
+    baseline = rdt.FreezeBaseline(counts={}, items=())
+    result = rdt.run_ratchet(REPO_ROOT, baseline=baseline, violations={"G-47": []})
+    assert not result.failures, result.failures
 
 
 # ---------- 基线文件结构校验（防「安静地加条目」，验收标准 4） ----------
