@@ -4,13 +4,17 @@
 - DSL 侧：ReportEngine 经 LedgerSnapshot 在内存折叠取数；
 - SQL 侧：reports.reconcile 从 Source 声明派生的独立直查（_sql_ledger_query 等）。
 
-本文件钉四件事：
+本文件钉五件事：
 1. 正证——两路径一致时，逐字段 engine_value / sql_value / diff / matched 的语义成立；
 2. 边界数据形状两侧同语义——草稿凭证两侧都看不见、同一金额过账后两侧都看得见；
    source_type 为 NULL 的已过账凭证两侧都保留（排除条件 IS NULL OR NOT IN 与
    快照侧 NULL→"" 同语义）；子科目挂账在前缀与非前缀字段下各按同一套展开取数；
 3. HTTP 侧——?reconcile=true 的 _reconciliation 载荷可辨，且对账取值恒为 invoice 口径；
-4. HTTP 侧——source_mode 三种口径的响应形态，以及非法取值必须被拒绝。
+4. HTTP 侧——source_mode 三种口径的响应形态，以及非法取值必须被拒绝；
+5. 验证状态——summary.status 四态判据（#273）：现金流量表 28 行全跳过必须报
+   "unverified" 且 all_matched 为 False（未验证 ≠ 通过），部分验证报
+   "partial_verified"，无跳过全匹配报 "all_verified_matched"，有差异报
+   "mismatch_found"；顶层 verified_count/skipped_count 在载荷可见。
 
 两路径的取数条件逐项对齐：state 一律只认 'posted'（快照 _load 与对账 SQL 同过滤），
 source_type 的 NULL 三值逻辑在排除条件里显式 OR IS NULL 消掉，COMPOSITE 的
@@ -25,9 +29,10 @@ from utils import end_of_day
 from utils.price import RECONCILE_TOLERANCE
 from crud.finance._snapshot import LedgerSnapshot
 from reports.engine import ReportEngine
-from reports.reconcile import ReportReconciliation, values_for_reconcile
-from reports.dsl import Formula
+from reports.reconcile import ReconciliationStatus, ReportReconciliation, values_for_reconcile
+from reports.dsl import Field, Formula, LEDGER_BALANCE, LEDGER_CREDIT
 from reports.definitions.balance_sheet import BALANCE_SHEET
+from reports.definitions.cash_flow import CASH_FLOW
 from reports.definitions.income_statement import INCOME_STATEMENT
 from account_codes import (
     ACCOUNTS_RECEIVABLE, ADMINISTRATIVE_EXPENSES, BANK_DEPOSITS,
@@ -59,6 +64,18 @@ SUB_INCOME_CODE = "600101"
 # to_dict 的载荷字段集（HTTP 侧形状判据）
 _PAYLOAD_KEYS = {"key", "label", "engine_value", "sql_value", "diff",
                  "matched", "skipped", "skip_reason", "note"}
+
+# summary 的键集：#273 在既有计数上加了 status；all_matched 布尔保留向后兼容
+_SUMMARY_KEYS = {"total", "verified", "matched", "mismatched",
+                 "skipped", "all_matched", "status"}
+
+# 无 skip 最小报表（#273 全验证场景）：两个字段都是 CUM 公式，对账侧全部可独立验证。
+# 银行存款累计 = 实收资本 + 借款 - 结转成本 - 管理费用（book 基线账）。
+MINI_REPORT = [
+    Field("mini_bank", "银行存款", source=LEDGER_BALANCE([BANK_DEPOSITS]), visible=True),
+    Field("mini_capital", "实收资本", source=LEDGER_CREDIT([PAID_IN_CAPITAL]), visible=True),
+]
+MINI_BANK_BALANCE = CAPITAL + LOAN - COGS - ADMIN_EXP
 
 
 def _day(day):
@@ -240,6 +257,8 @@ class TestReconcileSemantics:
         assert s["total"] == s["verified"] + s["skipped"]
         assert s["matched"] + s["mismatched"] == s["verified"]
         assert s["all_matched"] is True
+        # BS 有 skip 有 verified 且全匹配 → 部分验证态（#273）
+        assert s["status"] == "partial_verified"
 
     def test_balance_sheet_reconciles_declared_internal_fields(self, db, book):
         """定义里声明过的下划线字段（如 _ap_credit_part）必须带真值进对账。
@@ -505,6 +524,118 @@ class TestReconcileDataShapes:
         assert _reconcile_bs(db).mismatched_count == 0
 
 
+class TestReconcileVerificationStatus:
+    """验证状态四态判据（#273）：零验证与全通过必须一眼可辨。
+
+    票面缺陷：reconcile.py 的 all_matched = (mismatched == 0) 在空集上是
+    空洞真——现金流量表 28 行全部 skipped（CLASSIFIED_SUM/SUM_FIELDS 都不
+    可独立验证）时 verified_count == 0，all_matched 仍为 True，「零验证」
+    与「全通过」在这个布尔上不可区分。修复后：
+    - all_matched = verified_count > 0 且 mismatched_count == 0（未验证 ≠ 通过）；
+    - status 是消费方的唯一判据，四态判据见 ReconciliationStatus docstring；
+    - 顶层并列 verified_count/skipped_count，界面判「能不能显示对账通过」
+      不从计数字段自行推导。
+    """
+
+    def test_cash_flow_all_skipped_is_unverified_and_not_all_matched(self, db, book):
+        """零验证态：现金流 28 行全跳过 → status=unverified，all_matched 不得为 True。"""
+        sn = _is_snapshot(db)
+        engine_result = ReportEngine().execute(CASH_FLOW, sn, trace=False)
+        res = ReportReconciliation(db, sn, report_type="cash_flow").reconcile(
+            CASH_FLOW, values_for_reconcile(engine_result, CASH_FLOW))
+
+        # 票面现场：28 个可见字段全部跳过，验证数为 0
+        assert res.total_count == 28, \
+            f"现金流定义应为 28 个参与对账的字段，实际 {res.total_count}"
+        assert res.skipped_count == 28
+        assert res.verified_count == 0
+        assert all(f.skipped for f in res.fields)
+        assert {f.skip_reason for f in res.fields} <= {"classifier", "aggregation"}
+
+        # 状态判定：未验证，且兼容布尔不得再报「全匹配」
+        assert res.status == "unverified"
+        assert res.all_matched is False, "零验证是空洞全匹配，不得与全通过同形（#273）"
+
+        payload = res.to_dict()
+        assert payload["summary"]["status"] == "unverified"
+        assert payload["summary"]["all_matched"] is False
+        assert payload["summary"]["verified"] == 0
+        # 顶层计数并列：消费方不进 summary 也能判出零验证
+        assert payload["verified_count"] == 0
+        assert payload["skipped_count"] == 28
+
+    def test_partial_verification_reports_partial_verified(self, db, book):
+        """部分验证态：BS/IS 有 skip 有 verified 且全匹配 → partial_verified。
+
+        all_matched 兼容取舍：部分验证且已验证部分全匹配时保持 True——布尔
+        的本义是「验证过的地方没有差异」，覆盖面缺口由 status 承担；若把
+        partial 也折成 False，BS/IS 现网主链路会天天红，布尔失去区分度。
+        """
+        for res in (_reconcile_bs(db), _reconcile_is(db)):
+            assert res.verified_count > 0
+            assert res.skipped_count > 0
+            assert res.mismatched_count == 0, _mismatch_lines(res)
+            assert res.status == "partial_verified"
+            assert res.all_matched is True
+
+            payload = res.to_dict()
+            assert payload["summary"]["status"] == "partial_verified"
+            assert payload["verified_count"] == res.verified_count
+            assert payload["skipped_count"] == res.skipped_count
+
+    def test_full_verification_reports_all_verified_matched(self, db, book):
+        """全验证态：无 skip 字段集全部匹配 → all_verified_matched，唯一通过态。"""
+        sn = _bs_snapshot(db)
+        engine_result = ReportEngine().execute(MINI_REPORT, sn, trace=False)
+        res = ReportReconciliation(db, sn, report_type="mini_report").reconcile(
+            MINI_REPORT, values_for_reconcile(engine_result, MINI_REPORT))
+
+        assert res.total_count == 2
+        assert res.skipped_count == 0
+        assert res.verified_count == 2
+        bank = _field(res, "mini_bank")
+        capital = _field(res, "mini_capital")
+        assert bank.sql_value == MINI_BANK_BALANCE and bank.matched is True
+        assert capital.sql_value == CAPITAL and capital.matched is True
+
+        assert res.status == "all_verified_matched"
+        assert res.all_matched is True
+        payload = res.to_dict()
+        assert payload["summary"]["status"] == "all_verified_matched"
+        assert payload["summary"]["all_matched"] is True
+        assert payload["verified_count"] == 2 and payload["skipped_count"] == 0
+
+    def test_mismatch_reports_mismatch_found_regardless_of_coverage(self, db, book):
+        """差异态：任一已验证字段不匹配 → mismatch_found，不得混进 partial_verified。
+
+        取舍补位：票面建议的三态覆盖不了「有差异」——折进 partial_verified
+        会把真实差异当「部分验证、暂无问题」 benign 展示，重演本票要修的
+        歧义藏问题；折进 all_verified_matched 则与 all_matched=False 矛盾。
+        差异是比覆盖面更严重的信号，单列一态。
+        """
+        sn = _bs_snapshot(db)
+        divergent = {"mini_bank": float(MINI_BANK_BALANCE + 1), "mini_capital": float(CAPITAL)}
+        res = ReportReconciliation(db, sn, report_type="mini_report").reconcile(
+            MINI_REPORT, divergent)
+
+        assert res.verified_count == 2
+        assert res.mismatched_count == 1
+        assert [f.key for f in res.mismatches()] == ["mini_bank"]
+        assert res.status == "mismatch_found"
+        assert res.all_matched is False
+        assert res.to_dict()["summary"]["status"] == "mismatch_found"
+
+    def test_status_values_are_pinned_to_wire_contract(self):
+        """状态取值是 HTTP 线上契约：类常量与线上字面量必须一致，防判据与取值漂移。"""
+        assert ReconciliationStatus.VALUES == {
+            "unverified", "mismatch_found", "partial_verified", "all_verified_matched",
+        }
+        assert (ReconciliationStatus.UNVERIFIED, ReconciliationStatus.MISMATCH_FOUND,
+                ReconciliationStatus.PARTIAL_VERIFIED,
+                ReconciliationStatus.ALL_VERIFIED_MATCHED) == (
+            "unverified", "mismatch_found", "partial_verified", "all_verified_matched")
+
+
 class TestReconcileHttpPayload:
     """HTTP 侧：?reconcile=true 载荷可辨，且对账取值恒为 invoice 口径。"""
 
@@ -530,9 +661,13 @@ class TestReconcileHttpPayload:
         payload = resp.json()["_reconciliation"]
 
         assert payload["report_type"] == "balance_sheet"
-        assert set(payload["summary"]) == {"total", "verified", "matched", "mismatched",
-                                           "skipped", "all_matched"}
+        assert set(payload["summary"]) == _SUMMARY_KEYS
         assert payload["summary"]["all_matched"] is True, payload["summary"]
+        assert payload["summary"]["status"] == "partial_verified", payload["summary"]
+        # 顶层验证计数并列（#273）：界面判「能不能显示对账通过」读这两键 + status
+        assert payload["verified_count"] == payload["summary"]["verified"]
+        assert payload["skipped_count"] == payload["summary"]["skipped"]
+        assert payload["verified_count"] > 0 and payload["skipped_count"] > 0
         assert payload["summary"]["mismatched"] == 0
 
         by_key = {row["key"]: row for row in payload["fields"]}
@@ -564,6 +699,9 @@ class TestReconcileHttpPayload:
 
         assert payload["report_type"] == "income_statement"
         assert payload["summary"]["mismatched"] == 0, payload["fields"]
+        # IS 同样有 skip 有 verified 且全匹配 → 部分验证态在 HTTP 侧可见（#273）
+        assert payload["summary"]["status"] == "partial_verified", payload["summary"]
+        assert payload["verified_count"] > 0 and payload["skipped_count"] > 0
         by_key = {row["key"]: row for row in payload["fields"]}
         assert by_key["revenue"]["engine_value"] == float(SALE_INCOME)
         assert by_key["revenue"]["sql_value"] == float(SALE_INCOME)

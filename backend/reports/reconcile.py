@@ -10,7 +10,9 @@
 - 应用相同的 cutoff（period_start/period_end 或 bs_cutoff）
 - ESCAPE_HATCH / OPENING / CLASSIFIED_SUM 跳过（无法独立验证）
 
-输出：ReconciliationResult，包含每个字段的 engine_value / sql_value / diff / matched
+输出：ReconciliationResult，包含每个字段的 engine_value / sql_value / diff / matched，
+以及汇总层的验证状态 status（ReconciliationStatus 四态）——「零验证」与「全通过」
+靠它区分，不靠 all_matched 布尔（#273）。
 """
 from dataclasses import dataclass, field as dc_field
 from decimal import Decimal
@@ -27,6 +29,32 @@ from utils.price import RECONCILE_TOLERANCE
 # ═══════════════════════════════════════════════════════════════
 # 结果数据结构
 # ═══════════════════════════════════════════════════════════════
+
+class ReconciliationStatus:
+    """对账验证状态（#273）：让「零验证」与「全通过」一眼可辨，不靠计数字段推导。
+
+    四态判据，判定顺序即 if 链顺序（差异优先于覆盖面）：
+    - UNVERIFIED "unverified"：verified_count == 0，没有任何字段完成独立验证，
+      「通过」结论不存在。all_matched 恒为 False，界面不得显示「对账通过」。
+    - MISMATCH_FOUND "mismatch_found"：verified_count > 0 且 mismatched_count > 0，
+      独立验证已发现真实差异；无论覆盖面如何都是告警态，界面必须显示差异。
+    - PARTIAL_VERIFIED "partial_verified"：0 < verified_count < total_count 且
+      mismatched_count == 0，已验证部分全部匹配；覆盖不全，不得显示「对账通过」。
+    - ALL_VERIFIED_MATCHED "all_verified_matched"：verified_count == total_count
+      且 mismatched_count == 0（total_count > 0），全部字段完成独立验证且全部匹配；
+      唯一允许显示「对账通过」的状态。
+
+    不属于 backend/enums.py 的业务分类枚举（G-33 射程）：它是报表对账机制的
+    内部状态机，取值只由本模块 ReconciliationResult.status 产出，无前端下拉，
+    真相源与算法同文件，防止判据与取值漂移。
+    """
+    UNVERIFIED = "unverified"
+    MISMATCH_FOUND = "mismatch_found"
+    PARTIAL_VERIFIED = "partial_verified"
+    ALL_VERIFIED_MATCHED = "all_verified_matched"
+
+    VALUES = frozenset({UNVERIFIED, MISMATCH_FOUND, PARTIAL_VERIFIED, ALL_VERIFIED_MATCHED})
+
 
 @dataclass
 class FieldReconciliation:
@@ -70,7 +98,26 @@ class ReconciliationResult:
 
     @property
     def all_matched(self) -> bool:
-        return self.mismatched_count == 0
+        """向后兼容布尔：确实验证过且已验证的全部匹配。
+
+        判据是 verified_count > 0 且 mismatched_count == 0，不是单纯的
+        mismatched_count == 0：空集上「全匹配」是空洞真，零验证时保持 True
+        会让「28 行全部跳过」与「全部验证通过」在消费方眼里同形（#273 票面
+        缺陷）。未验证 ≠ 通过，与 status 的 UNVERIFIED 态同口径；想知道
+        纯差异计数读 mismatched_count。
+        """
+        return self.verified_count > 0 and self.mismatched_count == 0
+
+    @property
+    def status(self) -> str:
+        """验证状态，取值见 ReconciliationStatus；消费方以本字段为唯一判据。"""
+        if self.verified_count == 0:
+            return ReconciliationStatus.UNVERIFIED
+        if self.mismatched_count > 0:
+            return ReconciliationStatus.MISMATCH_FOUND
+        if self.skipped_count > 0:
+            return ReconciliationStatus.PARTIAL_VERIFIED
+        return ReconciliationStatus.ALL_VERIFIED_MATCHED
 
     def mismatches(self) -> List[FieldReconciliation]:
         return [f for f in self.fields if not f.matched and not f.skipped]
@@ -78,6 +125,10 @@ class ReconciliationResult:
     def to_dict(self) -> dict:
         return {
             "report_type": self.report_type,
+            # 顶层并列验证计数与状态：消费方（界面/助手）判「能不能显示对账通过」
+            # 只读 verified_count 与 summary.status，不从计数字段自行推导（#273）。
+            "verified_count": self.verified_count,
+            "skipped_count": self.skipped_count,
             "summary": {
                 "total": self.total_count,
                 "verified": self.verified_count,
@@ -85,6 +136,7 @@ class ReconciliationResult:
                 "mismatched": self.mismatched_count,
                 "skipped": self.skipped_count,
                 "all_matched": self.all_matched,
+                "status": self.status,
             },
             "fields": [
                 {
