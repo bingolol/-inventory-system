@@ -82,53 +82,55 @@ def _row_constraint_triggers():
     """行级约束（存储层防线矩阵 CHECK 项）：SQLite 不支持 ALTER TABLE ADD CHECK，
     以 BEFORE INSERT/UPDATE 触发器 + RAISE(ABORT) 落地，语义等价于 CHECK。
     WHERE 条件对 NULL 天然放行（NULL 比较结果非真）。
+
+    触发器名与建表 SQL 由同一条 (表, 事件, 规则) 生成：两处各写一遍会让声明名与
+    实际安装名分叉，按声明名核对防线的判据就会误判。
     """
     return [
-        ("trg_check_account_move_lines_insert", _row_constraint_sql(
-            "account_move_lines", "INSERT", [
-                ("分录行借贷互斥：同一行 debit_l2 与 credit_l2 不得同时非零",
-                 "NEW.debit_l2 != 0 AND NEW.credit_l2 != 0"),
-                ("分录行借贷金额非负：debit_l2 与 credit_l2 不得为负",
-                 "NEW.debit_l2 < 0 OR NEW.credit_l2 < 0"),
-            ])),
-        ("trg_check_account_move_lines_update", _row_constraint_sql(
-            "account_move_lines", "UPDATE", [
-                ("分录行借贷互斥：同一行 debit_l2 与 credit_l2 不得同时非零",
-                 "NEW.debit_l2 != 0 AND NEW.credit_l2 != 0"),
-                ("分录行借贷金额非负：debit_l2 与 credit_l2 不得为负",
-                 "NEW.debit_l2 < 0 OR NEW.credit_l2 < 0"),
-            ])),
-        ("trg_check_inventory_insert", _row_constraint_sql(
-            "inventory", "INSERT", [
-                ("库存行非负：quantity_l4 与 average_cost_l4 不得为负",
-                 "NEW.quantity_l4 < 0 OR NEW.average_cost_l4 < 0"),
-            ])),
-        ("trg_check_inventory_update", _row_constraint_sql(
-            "inventory", "UPDATE", [
-                ("库存行非负：quantity_l4 与 average_cost_l4 不得为负",
-                 "NEW.quantity_l4 < 0 OR NEW.average_cost_l4 < 0"),
-            ])),
-        ("trg_check_payments_insert", _row_constraint_sql(
-            "payments", "INSERT", [
-                ("付款金额不得为 0：正数为付款、负数为红冲，0 不是有效付款事实",
-                 "NEW.amount_l1 = 0"),
-            ])),
-        ("trg_check_payments_update", _row_constraint_sql(
-            "payments", "UPDATE", [
-                ("付款金额不得为 0：正数为付款、负数为红冲，0 不是有效付款事实",
-                 "NEW.amount_l1 = 0"),
-            ])),
-        ("trg_check_receipts_insert", _row_constraint_sql(
-            "receipts", "INSERT", [
-                ("收款金额不得为 0：正数为收款、负数为红冲，0 不是有效收款事实",
-                 "NEW.amount_l1 = 0"),
-            ])),
-        ("trg_check_receipts_update", _row_constraint_sql(
-            "receipts", "UPDATE", [
-                ("收款金额不得为 0：正数为收款、负数为红冲，0 不是有效收款事实",
-                 "NEW.amount_l1 = 0"),
-            ])),
+        (f"trg_check_{table}_{event}", _row_constraint_sql(table, event, rules))
+        for table, event, rules in _ROW_CONSTRAINTS
     ]
+
+
+# (表, 事件, [(中止消息, WHERE 条件)])：一行对应一个触发器
+_ROW_CONSTRAINTS = [
+    ("account_move_lines", "INSERT", [
+        ("分录行借贷互斥：同一行 debit_l2 与 credit_l2 不得同时非零",
+         "NEW.debit_l2 != 0 AND NEW.credit_l2 != 0"),
+        ("分录行借贷金额非负：debit_l2 与 credit_l2 不得为负",
+         "NEW.debit_l2 < 0 OR NEW.credit_l2 < 0"),
+    ]),
+    ("account_move_lines", "UPDATE", [
+        ("分录行借贷互斥：同一行 debit_l2 与 credit_l2 不得同时非零",
+         "NEW.debit_l2 != 0 AND NEW.credit_l2 != 0"),
+        ("分录行借贷金额非负：debit_l2 与 credit_l2 不得为负",
+         "NEW.debit_l2 < 0 OR NEW.credit_l2 < 0"),
+    ]),
+    ("inventory", "INSERT", [
+        ("库存行非负：quantity_l4 与 average_cost_l4 不得为负",
+         "NEW.quantity_l4 < 0 OR NEW.average_cost_l4 < 0"),
+    ]),
+    ("inventory", "UPDATE", [
+        ("库存行非负：quantity_l4 与 average_cost_l4 不得为负",
+         "NEW.quantity_l4 < 0 OR NEW.average_cost_l4 < 0"),
+    ]),
+    ("payments", "INSERT", [
+        ("付款金额不得为 0：正数为付款、负数为红冲，0 不是有效付款事实",
+         "NEW.amount_l1 = 0"),
+    ]),
+    ("payments", "UPDATE", [
+        ("付款金额不得为 0：正数为付款、负数为红冲，0 不是有效付款事实",
+         "NEW.amount_l1 = 0"),
+    ]),
+    ("receipts", "INSERT", [
+        ("收款金额不得为 0：正数为收款、负数为红冲，0 不是有效收款事实",
+         "NEW.amount_l1 = 0"),
+    ]),
+    ("receipts", "UPDATE", [
+        ("收款金额不得为 0：正数为收款、负数为红冲，0 不是有效收款事实",
+         "NEW.amount_l1 = 0"),
+    ]),
+]
 
 
 def _immutable_update_trigger_sql(trg_name, table, msg, when=None):

@@ -175,6 +175,67 @@ def _criteria_line(criteria_file: str, same_ref: bool, ref: str) -> str:
             f"判据与被扫代码不是同一份 ref，结果可能假红）")
 
 
+#: 在 checkout 内跑分层方向判据的程序。复用 scripts/pre_commit_check 的同一份实现
+#: 与基线棘轮，冒烟不另写第二份判据。
+_LAYERING_GATE = r"""
+import importlib.util
+import json
+import sys
+from pathlib import Path
+
+dest = Path(sys.argv[1]).resolve()
+# `python -c` 把调用方当前目录放进 sys.path[0]，会遮住 checkout 里的同名包；摘掉后
+# 再插被扫 checkout，判据与被扫代码必须来自同一份 ref。
+sys.path = [entry for entry in sys.path
+            if entry and Path(entry).resolve() != dest and Path(entry).resolve() != Path.cwd()]
+sys.path.insert(0, str(dest))
+sys.path.insert(1, str(dest / "backend"))
+
+_spec = importlib.util.spec_from_file_location("pcc_layering", dest / "scripts" / "pre_commit_check.py")
+pcc = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(pcc)
+
+pcc.ROOT = dest
+pcc.BACKEND = dest / "backend"
+pcc._IMPORT_LINTER_CONFIG = dest / ".importlinter"
+pcc._IMPORT_LINTER_BASELINE = dest / ".importlinter_baseline.txt"
+
+ok, detail = pcc.check_import_linter(["backend/__init__.py"])
+print(RESULT_PREFIX + json.dumps({"ok": bool(ok), "detail": detail}))
+"""
+
+
+def _layering_gate(dest: Path) -> tuple[bool, str]:
+    """合并冒烟里跑一次分层方向判据（import-linter 双契约 + 基线棘轮 + 登记判据）。
+
+    分层判据此前只在 pre-commit 命中 backend/ 改动时跑；干净 checkout 的冒烟不跑，
+    判据自身跑不起来（子进程默认编码读不了非 ASCII 配置）就能一路活到 master。
+    子进程显式 UTF-8：仓库文件编码是唯一事实，与被冒烟机器的 locale 无关。
+    """
+    if not (dest / ".importlinter").is_file():
+        return True, "[分层方向判据] 该 ref 无 .importlinter，尚未接入分层判据，跳过"
+    env = dict(os.environ, PYTHONIOENCODING="utf-8", PYTHONUTF8="1")
+    program = "RESULT_PREFIX=" + repr(_RESULT_PREFIX) + "\n" + _LAYERING_GATE
+    try:
+        result = subprocess.run(
+            [sys.executable, "-c", program, str(dest)],
+            cwd=dest, capture_output=True, env=env, timeout=600,
+        )
+    except subprocess.TimeoutExpired:
+        return False, "[分层方向判据] 判定超时（>600s），按失败处理"
+    payload = next((line for line in reversed(_text(result.stdout).splitlines())
+                    if line.startswith(_RESULT_PREFIX)), None)
+    if payload is None:
+        return False, ("[分层方向判据] 未产出结果（退出码 " + str(result.returncode) + "）："
+                       + _text(result.stderr).strip()[:400])
+    try:
+        data = json.loads(payload[len(_RESULT_PREFIX):])
+    except json.JSONDecodeError as error:
+        return False, f"[分层方向判据] 结果无法解析：{error}"
+    detail = " ".join(str(data.get("detail", "")).split())
+    return bool(data.get("ok")), f"[分层方向判据] {detail}"
+
+
 def smoke(repo: Path, ref: str) -> tuple[bool, str]:
     """对 repo 中 ref 的干净 checkout 做护栏全扫，返回 (是否通过, 报告文本)。
 
@@ -193,6 +254,7 @@ def smoke(repo: Path, ref: str) -> tuple[bool, str]:
         data = _run_criteria_scan(dest, dest if same_ref else ROOT)
         changed = _changed_python_files(repo, ref)
         ruff_failure = _ruff_gate(dest, changed)
+        layering_ok, layering_line = _layering_gate(dest)
         ruff_scope = (f"Ruff 只扫本次改动的 {len([p for p in changed if in_ruff_scope(p)])} 个 Python 文件"
                       "（存量债务不算到本分支头上，#227）")
 
@@ -201,6 +263,8 @@ def smoke(repo: Path, ref: str) -> tuple[bool, str]:
     criteria_line = _criteria_line(data["criteria_file"], same_ref, ref)
     if ruff_failure:
         return False, f"{criteria_line}\n{ruff_failure}"
+    if not layering_ok:
+        return False, f"{criteria_line}\n{layering_line}"
     details = data["violations"]
     if details:
         return False, "\n".join([criteria_line] + details)
@@ -209,7 +273,8 @@ def smoke(repo: Path, ref: str) -> tuple[bool, str]:
         f"{criteria_line}\n"
         f"HEAD({ref}) 干净 checkout 护栏全扫 0 违规"
         f"（{data['rules_count']} 条规则{note}）\n"
-        f"{ruff_scope}"
+        f"{ruff_scope}\n"
+        f"{layering_line}"
     )
 
 
