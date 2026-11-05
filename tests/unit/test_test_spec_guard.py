@@ -41,9 +41,6 @@ ALLOWED_LOCAL_FIXTURES = {
         "fresh_db": "快照追溯需要函数级隔离数据库",
         "seeded_db": "快照追溯需要预置账本、科目与分录",
     },
-    "test_sql_source_dsl.py": {
-        "ledger_db": "SQL_SOURCE 公式类型需要预置总账科目与已过账分录做双路径对拍",
-    },
 }
 
 ALLOWED_TIME_CALLS = {
@@ -63,7 +60,6 @@ ALLOWED_ENGINE_FILES = {
     "test_reports_engine.py",
     "test_snapshot_trace.py",
     "test_security.py",
-    "test_sql_source_dsl.py",
     # 存量库表结构升级要自建 :memory: 引擎：共享 db fixture 按现役模型建表，模拟不出旧库
     "test_c1_cost_foundation.py",
 }
