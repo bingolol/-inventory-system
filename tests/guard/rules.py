@@ -2671,6 +2671,9 @@ def _detect_g43_js(rel: str, source: str):
 #     abs(借-贷) 的借贷平衡校验、消息串里展示的减号；
 #   - 短名变量减法（d - c）——那是展示层跨字段减法，属公式池的逐条定性范围。
 # 视图所在文件不写第二份 CASE（它 import 片段），所以只放行符号池本体。
+# 本判据只管「定号算式」，与 DDL 语句无关：视图模块的 `DROP VIEW IF EXISTS` 删的是
+# 本票新建的读侧对象，不在本判据射程，也不该登记成豁免——「摘防线」是 #256 的射程，
+# 那条判据要分档：防线指真相源表的触发器，视图不是防线。
 
 _G49_SIGN_SOURCE = "backend/domain/ledger_sign.py"
 _G49_LEDGER_FIELDS = frozenset({"debit", "credit", "debit_l2", "credit_l2"})
