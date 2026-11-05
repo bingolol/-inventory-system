@@ -19,6 +19,7 @@ from typing import Any, Dict, List, Optional, Tuple
 from domain.ledger_sign import signed_by_side
 
 from .dsl import Field, Source, Formula, Bucket, Part
+from enums import ReportSourceMode
 from operation_result import EntityType
 from utils.price import RECONCILE_TOLERANCE
 
@@ -296,13 +297,13 @@ class ReportReconciliation:
         self._period_end = snapshot._period_end
 
     def reconcile(self, fields: List[Field], engine_values: Dict[str, Decimal],
-                  source_mode: str = EntityType.INVOICE.value) -> ReconciliationResult:
+                  source_mode: str = ReportSourceMode.INVOICE) -> ReconciliationResult:
         """对账主入口
 
         Args:
             fields: 报表字段定义
             engine_values: ReportEngine.execute() 的结果 {key: value}
-            source_mode: "invoice"/"ledger"/"both"，影响 DualSource 取哪一侧
+            source_mode: ReportSourceMode 成员值，决定 DualSource 取哪一侧
 
         Returns:
             ReconciliationResult
@@ -392,7 +393,7 @@ class ReportReconciliation:
 
         # DualSource：按 source_mode 选择 primary 或 secondary
         if formula == Formula.DUAL_SOURCE:
-            if source_mode == "ledger" and source.secondary:
+            if source_mode == ReportSourceMode.LEDGER and source.secondary:
                 val, note, sk, reason = self._reconcile_source(source.secondary, source_mode)
                 return val, f"DualSource.secondary(ledger口径): {note}", sk, reason
             else:

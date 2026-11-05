@@ -300,6 +300,16 @@ class ReportSourceKind:
     RULE = "rule"                            # 知识规则编号
 
 
+class ReportSourceMode:
+    """报表取数口径：决定 DualSource 用哪一侧，以及正文是否为嵌套读数。
+
+    与 EntityType（业务单据类型）、ReportSourceKind（来源引用种类）是三个命名空间。
+    """
+    INVOICE = "invoice"
+    LEDGER = "ledger"
+    BOTH = "both"
+
+
 # ── 派生：枚举值序列与校验正则 ──
 # schema pattern、MCP inputSchema、命令层校验、前端下拉都引用这里；
 # 在别处抄写值集合会被护栏 G-33 拦截（#139）。
@@ -339,6 +349,7 @@ LABOR_ENGAGEMENT_VALUES = _enum_values(LaborEngagement)
 # 来源引用两族：单据族由 EntityType 全成员派生，报表族由 ReportSourceKind 派生。
 # 「新增一种来源」只改真相源本身，不在消费方补写清单（#203 用户故事 12）。
 REPORT_SOURCE_KIND_VALUES = _enum_values(ReportSourceKind)
+REPORT_SOURCE_MODE_VALUES = _enum_values(ReportSourceMode)
 SOURCE_REF_DOCUMENT_VALUES = tuple(item.value for item in EntityType)
 SOURCE_REF_TYPE_VALUES = SOURCE_REF_DOCUMENT_VALUES + REPORT_SOURCE_KIND_VALUES
 
