@@ -55,6 +55,8 @@ def create_expense(category, amount, expense_date, functional_category,
         "amount": amount,
         "expense_date": expense_date,
         "functional_category": functional_category,
+        "payment_method": "company",
+        "payment_status": "unpaid",
     }
     if description: body["description"] = description
     return post("/api/expenses", body)
@@ -84,9 +86,9 @@ def pay_expense(expense_id, amount, payment_date, bank_account_id,
         "amount": amount,
         "payment_date": payment_date,
         "bank_account_id": bank_account_id,
+        "withholding_tax_amount": withholding_tax_amount,
+        "payment_method": "company",
     }
-    if withholding_tax_amount:
-        body["withholding_tax_amount"] = withholding_tax_amount
     if description: body["description"] = description
     return post("/api/payments", body)
 

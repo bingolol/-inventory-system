@@ -16,6 +16,7 @@ def create_bank_account(bank_name, account_number, account_type="checking"):
         "bank_name": bank_name,
         "account_number": account_number,
         "account_type": account_type,
+        "balance": 0,
     })
 
 

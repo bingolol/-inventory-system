@@ -66,6 +66,7 @@ def create_output_invoice_quick(invoice_no, invoice_type, tax_rate,
         "invoice_no": invoice_no,
         "direction": "out",
         "invoice_type": invoice_type,
+        "is_red_invoice": False,
         "tax_rate": tax_rate,
         "amount_with_tax": amount_with_tax,
         "tax_amount": tax_amount,
@@ -101,6 +102,8 @@ def create_sale_order(customer_id, items, sale_date, tax_rate, notes=None):
         "customer_id": customer_id,
         "items": items_with_tax,
         "sale_date": sale_date,
+        "deduct_inventory": True,
+        "payment_status": "unpaid",
     }
     if notes: body["notes"] = notes
     return post("/api/sales", body)

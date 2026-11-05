@@ -6,6 +6,10 @@
  * - 行金额 = round2(quantity × unit_price)（结构性明细合计，两端同式，后端校验兜底）
  * - 行税额、行含税、整票三件套 → 后端唯一真相源 utils/price.py（T3/#115，
  *   开票边界一次算定，ADR 0004）
+ *
+ * is_red_invoice 必填（T4 删了声明层默认）：本入口只开蓝字发票——红字冲销一律走
+ * RedInvoiceDialog（/api/invoices/quick 带 is_red_invoice=true + 原票关联），
+ * 所以这里传 false 是业务事实，不是兜底默认。
  */
 import { deriveAmounts } from '../api/invoices'
 
@@ -92,6 +96,7 @@ export async function buildSaleInvoicePayload({ form, accountName, items }) {
     issue_date: form.business_date,
     items: invoiceItems,
     sale_order_action: 'auto_create',
+    is_red_invoice: false,
     notes: form.notes || '',
   }
 }
@@ -113,6 +118,7 @@ export async function buildPurchaseInvoicePayload({ form, accountName, supplierN
     items: invoiceItems,
     purchase_order_action: 'auto_create',
     payment_method: form.payment_method || 'company',
+    is_red_invoice: false,
     notes: form.notes || '',
   }
 }

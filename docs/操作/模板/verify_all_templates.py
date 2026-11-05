@@ -76,7 +76,18 @@ ob = post("/api/opening-balances", {
     "date": "2026-06-01",
     "cash_balance": 50000,
     "bank_balance": 500000,
+    "accounts_receivable": 0,
+    "inventory_value": 0,
+    "fixed_assets_original": 0,
+    "accumulated_depreciation": 0,
+    "intangible_assets_original": 0,
+    "accumulated_amortization": 0,
+    "accounts_payable": 0,
+    "tax_payable": 0,
+    "long_term_borrowings": 0,
     "paid_in_capital": 550000,
+    "retained_earnings": 0,
+    "force": False,
 })
 check("01 init 建账本+期初", ACCT_ID > 0 and is_ok(ob),
       f"acct={acct}, ob={format_for_user(ob, '期初')[:120]}")

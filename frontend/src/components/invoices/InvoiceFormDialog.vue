@@ -122,7 +122,10 @@ const defaultForm = () => ({
   certification_status: '',
   pdf_path: '',
   image_url: '',
-  notes: ''
+  notes: '',
+  // is_red_invoice 必填（T4 删了声明层默认）。本弹窗只录蓝字发票，红字走 RedInvoiceDialog；
+  // 编辑红票时由 resetForm 带入原值，不在此处臆断。
+  is_red_invoice: false
 })
 
 const invoiceForm = ref(defaultForm())
@@ -166,7 +169,8 @@ function resetForm() {
       pdf_path: props.invoice.pdf_path || '',
       image_url: props.invoice.image_url || '',
       notes: props.invoice.notes || '',
-      certification_status: props.invoice.certification_status
+      certification_status: props.invoice.certification_status,
+      is_red_invoice: !!props.invoice.is_red_invoice
     }
     amountInputType.value = '价税合计'
   } else {

@@ -134,7 +134,7 @@ const dialogVisible = ref(false)
 const editingId = ref(null)
 const selectedRows = ref([])
 const formRef = ref(null)
-const form = ref({ name: '', sku: '', category: '', unit: '个', purchase_price: 0, sale_price: 0, min_stock: 0, track_inventory: true, description: '' })
+const form = ref({ name: '', sku: '', category: '', unit: '个', purchase_price: 0, sale_price: 0, min_stock: 0, track_inventory: true, initial_stock: 0, description: '' })
 const formRules = {
   name: [{ required: true, message: '请输入商品名称', trigger: 'blur' }],
   sku: [{ required: true, message: '请输入商品编码', trigger: 'blur' }]
@@ -152,7 +152,7 @@ const showDialog = (row) => {
     }
   } else {
     editingId.value = null
-    form.value = { name: '', sku: '', category: '', unit: '个', purchase_price: 0, sale_price: 0, min_stock: 0, track_inventory: true, description: '' }
+    form.value = { name: '', sku: '', category: '', unit: '个', purchase_price: 0, sale_price: 0, min_stock: 0, track_inventory: true, initial_stock: 0, description: '' }
   }
   dialogVisible.value = true
 }

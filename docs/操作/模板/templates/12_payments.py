@@ -44,9 +44,9 @@ def create_payment(payment_type, related_entity_type, related_entity_id,
         "amount": amount,
         "payment_date": payment_date,
         "bank_account_id": bank_account_id,
+        "withholding_tax_amount": withholding_tax_amount,
+        "payment_method": payment_method,
     }
-    if withholding_tax_amount:
-        body["withholding_tax_amount"] = withholding_tax_amount
     if description: body["description"] = description
     return post("/api/payments", body)
 

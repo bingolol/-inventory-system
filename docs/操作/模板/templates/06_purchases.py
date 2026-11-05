@@ -57,6 +57,7 @@ def create_input_invoice_quick(invoice_no, invoice_type, tax_rate,
         "invoice_no": invoice_no,
         "direction": "in",
         "invoice_type": invoice_type,
+        "is_red_invoice": False,
         "tax_rate": tax_rate,
         "amount_with_tax": amount_with_tax,
         "tax_amount": tax_amount,
@@ -92,6 +93,7 @@ def create_purchase_order(supplier_id, items, purchase_date, tax_rate, notes=Non
         "supplier_id": supplier_id,
         "items": items_with_tax,
         "purchase_date": purchase_date,
+        "payment_method": "company",
     }
     if notes: body["notes"] = notes
     return post("/api/purchases", body)

@@ -21,7 +21,7 @@ test.describe('项目成本台账页', () => {
     const api = await createIsolatedApi(runtime, '项目成本台账')
     const projectName = `联通硬件安装-${Date.now().toString(36)}`
 
-    const project = await postJson(api, '/api/projects', { name: projectName }, '创建项目')
+    const project = await postJson(api, '/api/projects', { name: projectName, status: 'active' }, '创建项目')
     const advance = await postJson(api, '/api/personal-advances', {
       advancer_name: 'e2e 垫付人',
       amount: '5387.00',
@@ -34,6 +34,7 @@ test.describe('项目成本台账页', () => {
       entry_type: 'outsource_services',
       personal_advance_id: advance.entity_id,
       entry_date: '2026-06-05',
+      withholding_tax_amount: '0.00',
       notes: 'e2e 归集',
     }, '垫付单归集到项目')
     // 同一项目再挂一笔走通用通道的归集行：它的凭证是本行新建的，界面上必须与「沿用」分开
@@ -43,6 +44,7 @@ test.describe('项目成本台账页', () => {
       amount: '200.00',
       entry_date: '2026-06-06',
       channel: 'payable',
+      withholding_tax_amount: '0.00',
       labor_engagement: '一次性劳务',
       labor_evidence_source: 'user_statement',
       labor_evidence_detail: 'e2e 一次性临时工搬运',
@@ -57,6 +59,7 @@ test.describe('项目成本台账页', () => {
         amount: '5387.00',
         entry_date: '2026-06-05',
         channel: 'payable',
+        withholding_tax_amount: '0.00',
         source_type: 'personal_advance',
         source_id: advance.entity_id,
       },
@@ -120,7 +123,7 @@ test.describe('项目成本台账页', () => {
     const runtime = loadIsolatedRuntime()
     const api = await createIsolatedApi(runtime, '项目重名')
     const projectName = `重名项目-${Date.now().toString(36)}`
-    await postJson(api, '/api/projects', { name: projectName }, '预置项目')
+    await postJson(api, '/api/projects', { name: projectName, status: 'active' }, '预置项目')
 
     await page.goto('/project-cost')
     await page.getByRole('button', { name: /新建项目/ }).click()
