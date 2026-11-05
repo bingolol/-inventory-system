@@ -108,7 +108,7 @@ def ar_ap_activity(client, account_id):
     _orders_before, legacy_before = _unpaid_orders(client)
 
     product = client.post("/api/products", json={
-        "min_stock": 0, "initial_stock": 0,
+        "purchase_price": "0.00", "min_stock": 0, "initial_stock": 0,
         "name": f"看板往来服务{tag}", "sku": f"DSH-SVC-{tag}",
         "unit": "次", "sale_price": "100.00", "track_inventory": False, "category": "服务",
     })

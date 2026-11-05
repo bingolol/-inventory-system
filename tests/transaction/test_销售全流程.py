@@ -36,7 +36,8 @@ def round2(v):
 @pytest.fixture(scope="module", autouse=True)
 def bootstrap(client, db):
     """模块级前置：初始化账本 + 科目表"""
-    resp = client.post("/api/bootstrap/init")
+    resp = client.post("/api/bootstrap/init", json={
+        "taxpayer_type": "small_scale", "urban_tax_rate_tier": "city"})
     assert resp.status_code == 200, f"bootstrap 失败: {resp.text}"
     from tests.factories import add_confirmed_identity_baseline
     add_confirmed_identity_baseline(db, resp.json()["account_id"], "small_scale")
@@ -106,6 +107,7 @@ class Test创建销售单:
         from schemas.order import SaleOrderCreate
         data = SaleOrderCreate(
             customer_id=None, payment_status="unpaid", notes="schema测试",
+            deduct_inventory=True,
             has_invoice=True,
             business_date=datetime(2025, 6, 1),
             items=[{"product_id": 1, "quantity": 1, "unit_price": 50, "tax_rate": Decimal("0.03")}],

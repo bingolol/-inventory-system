@@ -296,8 +296,8 @@ class TestFullCycle:
             ],
             fixed_assets=[FixedAsset(FA_ORIG, FA_MONTHS)],
             expenses=[
-                Expense(RENT, paid=False, functional_category='管理费用', payment_method='company', payment_status='unpaid'),      # 房租红冲付款后净挂账
-                Expense(UTILITIES, paid=True, functional_category='管理费用', payment_method='company', payment_status='unpaid'),  # 水电费现金支付
+                Expense(RENT, paid=False),      # 房租红冲付款后净挂账
+                Expense(UTILITIES, paid=True),  # 水电费现金支付
             ],
             employee_funded_expenses=[
                 # 员工垫付 1000 → 报销 1000 → 红冲报销 1000

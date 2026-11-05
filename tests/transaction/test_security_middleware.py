@@ -15,6 +15,28 @@ def client():
 
 _ACCOUNT_CODE = "sec-mw-test"
 
+
+def _reset_workspace_schema():
+    """把测试工作区库复位成"全新库"：整表重建（DDL），不摘真相源防线的触发器。
+
+    对账本流水做 DELETE 会被 T1 的数据库级防线拒绝，那是防线在正常工作；建账语义要的是
+    空库，所以走 DDL 摘表再由 init_db 按权威路径重建表、迁移与防线触发器。摘表与重建之间
+    异常也必须重建，否则防线会留在缺失状态，同进程后续用例就在无保护库上跑。
+    """
+    from database import get_engine, init_db
+    raw = get_engine().raw_connection()
+    try:
+        raw.execute("PRAGMA foreign_keys=OFF")
+        for (table_name,) in raw.execute(
+                "SELECT name FROM sqlite_master WHERE type='table' "
+                "AND name NOT LIKE 'sqlite\\_%' ESCAPE '\\'").fetchall():
+            raw.execute(f'DROP TABLE IF EXISTS "{table_name}"')
+        raw.commit()
+    finally:
+        raw.close()
+        init_db()
+
+
 @pytest.fixture(scope="module")
 def account_id(client):
     """创建测试账本（模块级，复用一次）"""
@@ -89,42 +111,23 @@ class TestBootstrap:
     def no_maintenance(self):
         set_maintenance_mode(False)
 
+    def _triggers(self):
+        from database import get_engine
+        with get_engine().connect() as conn:
+            return {row[0] for row in conn.exec_driver_sql(
+                "SELECT name FROM sqlite_master WHERE type='trigger'").fetchall()}
+
     def test_bootstrap_init_creates_account(self, client):
         """首次 init 创建账本 + 科目 + 用户"""
-        from database import SessionLocal, set_maintenance_mode, get_engine
-        from models import Account, User
-        set_maintenance_mode(True)
-        db = SessionLocal()
-        # 先清理所有关联表，避免删 Account 后留下孤儿 Inventory/Product/StockMove 数据
-        # 污染后续集成测试（如 AS-03 库存校验因 StockMove 缺失而误报）
-        raw = get_engine().raw_connection()
-        raw.execute("PRAGMA foreign_keys=OFF")
-        existing_tables = {
-            row[0] for row in raw.execute(
-                "SELECT name FROM sqlite_master WHERE type='table'").fetchall()
-        }
-        for tname in ["operation_logs", "cash_flow_transactions", "bank_transactions",
-                      "receipts", "payments", "invoice_items", "invoices",
-                      "sale_items", "sale_orders", "purchase_items", "purchase_orders",
-                      "expenses", "personal_transactions", "opening_balances",
-                      "fixed_asset_depreciations", "fixed_assets",
-                      "intangible_asset_amortizations", "intangible_assets",
-                      "stock_moves", "inventory", "bank_accounts",
-                      "account_move_lines", "account_moves",
-                      "ledger_account_balances", "ledger_accounts", "ledgers",
-                      "products", "suppliers", "customers", "taxpayer_type_histories"]:
-            if tname in existing_tables:
-                raw.execute(f"DELETE FROM {tname}")
-        raw.execute("PRAGMA foreign_keys=ON")
-        raw.commit()
-        raw.close()
-        db.query(User).delete()
-        db.query(Account).delete()
-        db.commit()
-        db.close()
-        set_maintenance_mode(False)
+        guards_before = self._triggers()
+        _reset_workspace_schema()
+        # 复位不许把真相源防线一起带走：重建后触发器集合与复位前一致
+        # （空库上 DELETE 不会触发 RAISE，行为由 tests/invariants/test_ledger_storage_guards.py 钉住）
+        assert self._triggers() == guards_before
+        assert "trg_immutable_delete_bank_transactions" in guards_before
 
-        resp = client.post("/api/bootstrap/init")
+        resp = client.post("/api/bootstrap/init", json={
+            "taxpayer_type": "small_scale", "urban_tax_rate_tier": "city"})
         assert resp.status_code == 200
         data = resp.json()
         assert data["status"] == "ok"
@@ -132,7 +135,42 @@ class TestBootstrap:
 
     def test_bootstrap_init_idempotent(self, client):
         """重复 init 返回 already"""
-        resp = client.post("/api/bootstrap/init")
+        resp = client.post("/api/bootstrap/init", json={
+            "taxpayer_type": "small_scale", "urban_tax_rate_tier": "city"})
         assert resp.status_code == 200
         data = resp.json()
         assert data["status"] == "already"
+
+    def test_reset_restores_guards_when_drops_fail(self, monkeypatch):
+        """复位中途失败也必须把表与真相源防线装回来：防线不能留在被摘掉的状态。"""
+        import database
+        guards_before = self._triggers()
+        engine = database.get_engine()
+        real_raw = engine.raw_connection
+        dropped = []
+
+        class PartiallyFailing:
+            def __init__(self, inner):
+                self._inner = inner
+
+            def __getattr__(self, name):
+                return getattr(self._inner, name)
+
+            def execute(self, sql, *args):
+                statement = str(sql)
+                if statement.lstrip().upper().startswith("DROP TABLE"):
+                    dropped.append(statement)
+                    if len(dropped) == 2:
+                        raise RuntimeError("模拟复位中途失败")
+                return self._inner.execute(sql, *args)
+
+        monkeypatch.setattr(engine, "raw_connection",
+                            lambda *a, **kw: PartiallyFailing(real_raw(*a, **kw)))
+        try:
+            with pytest.raises(RuntimeError, match="模拟复位中途失败"):
+                _reset_workspace_schema()
+            assert dropped, "注入点必须真的执行过 DROP TABLE，否则这条用例是空跑"
+            assert self._triggers() == guards_before
+        finally:
+            monkeypatch.undo()
+            _reset_workspace_schema()

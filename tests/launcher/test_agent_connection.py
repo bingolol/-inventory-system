@@ -28,7 +28,8 @@ client = TestClient(app)
 identity = client.get('/api/health').json()['identity']
 headers = {'X-Instance-ID': identity['instance_id'], 'X-Operator': 'user'}
 for code in ('sample-a', 'sample-b'):
-    response = client.post('/api/accounts', json={'name': code, 'code': code, 'type': 'company'}, headers=headers)
+    response = client.post('/api/accounts', json={'name': code, 'code': code, 'type': 'company',
+                            'taxpayer_type': 'small_scale', 'urban_tax_rate_tier': 'city'}, headers=headers)
     assert response.status_code == 200, response.text
 from mcp_server import account_context, tools
 """

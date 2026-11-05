@@ -32,6 +32,8 @@ def _legacy_engine(tmp_path):
             issue_date_l1=datetime(2026, 1, 1),
             certification_status_l3="n_a",
             is_red_invoice=False,
+            change_type_l1="normal",
+            review_status_l1="not_required",
         ))
         conn.execute(text(
             "CREATE TABLE invoice_items ("

@@ -192,7 +192,7 @@ class TestGolden001v2:
             purchases=[Purchase(Decimal(QTY_BUY), UNIT_COST, VAT_RATE)],
             sales=[Sale(Decimal(QTY_SELL), UNIT_PRICE, VAT_RATE)],
             fixed_assets=[FixedAsset(ASSET_COST, ASSET_MONTHS)],
-            expenses=[Expense(EXPENSE, paid=True, functional_category='管理费用', payment_method='company', payment_status='unpaid')],
+            expenses=[Expense(EXPENSE, paid=True)],
             cash_flows=CashFlow(purchase_payment=purchase_total, sale_receipt=sale_total),
         ))
         assert expected.interlock_ok, expected.interlock_messages

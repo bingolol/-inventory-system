@@ -8,7 +8,8 @@ H = make_headers(operator="user", account_id=1)
 
 def test_chart_seeds_all_ledger_accounts(client, db):
     """bootstrap 建账本后，LedgerAccount 必须与 CHART_OF_ACCOUNTS 完全一致。"""
-    response = client.post("/api/bootstrap/init", json={}, headers=H)
+    response = client.post("/api/bootstrap/init", headers=H, json={
+        "taxpayer_type": "small_scale", "urban_tax_rate_tier": "city"})
     assert response.status_code == 200, response.text
 
     rows = db.query(LedgerAccount).all()

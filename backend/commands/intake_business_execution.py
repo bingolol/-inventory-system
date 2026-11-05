@@ -37,8 +37,9 @@ def run_business(db: Session, account_id: int, operator: str, intake: models.Inv
     if f.business_kind == EntityType.EXPENSE.value:
         created = dispatch(CreateExpense(account_id=account_id, operator=operator,
             expense=ExpenseCreate(category=f.expense_category,
-                # 收件费用事实未选功能分类时沿用既有口径 管理费用（显式写在执行层，不由 schema 兜底）
-                functional_category=f.functional_category or '管理费用',
+                # validate_business 已对费用类业务把 functional_category 列为必需事实，
+                # 缺值在入口就报 INTAKE_FACTS_INCOMPLETE，这里不替它兜底
+                functional_category=f.functional_category,
                 amount=f.amount_with_tax, expense_date=datetime.combine(f.actual_date, datetime.min.time()),
                 payment_method='company', payment_status='unpaid',
                 description=f.description or f'资料收件#{intake.id}')), db)
