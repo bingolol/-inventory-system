@@ -1,0 +1,39 @@
+"""读侧报表金额字段取数的唯一入口（#267）。
+
+报表生成器输出缺键时不得折成 0：`0` 是金额值不是空值（AGENTS.md §4 兜底分支红线），
+缺键一律按 `TRUTH_SOURCE_FIELD_MISSING`（ERROR_REGISTRY 模板）点名缺失字段：
+
+- 写入/申报口径（如所得税报表字段落库）直接用 :func:`require_report_field` 抛错，
+  阻断本次报表，不让负费用之类的假数进 `IncomeTaxReport`；
+- 核对类函数（services/accounting_checks）先把缺口收拢成显式「无法判定」返回
+  （见 :func:`missing_report_field_errors`），valid 保持 False、绝不为 True。
+
+键名合法集与报表 DSL 的 Field.key 登记同源（backend/reports/definitions/*.py）；
+护栏 G-40 读侧分支（dict_default_report_key_zero）也从该集合派生，不另抄清单。
+"""
+from typing import Any
+
+from errors import BusinessError, ErrorCode
+
+
+def report_field_missing_error(key: str, label: str) -> BusinessError:
+    """构造（不抛出）缺字段业务错误，消息走 ERROR_REGISTRY 模板点名 {field_label}。"""
+    return BusinessError(
+        code=ErrorCode.TRUTH_SOURCE_FIELD_MISSING,
+        data={"field": key, "field_label": label},
+    )
+
+
+def require_report_field(data: dict[str, Any], key: str, label: str) -> Any:
+    """键存在才取值；缺键即抛 TRUTH_SOURCE_FIELD_MISSING，绝不折 0。"""
+    if key not in data:
+        raise report_field_missing_error(key, label)
+    return data[key]
+
+
+def missing_report_field_errors(
+    data: dict[str, Any], fields: tuple[tuple[str, str], ...]
+) -> list[BusinessError]:
+    """按 fields 声明顺序收拢缺失键的错误清单；空列表 = 键全部在场。"""
+    return [report_field_missing_error(key, label)
+            for key, label in fields if key not in data]

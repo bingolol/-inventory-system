@@ -48,11 +48,14 @@
          errors.legal_values_text()；消息句子里写死「合法值：甲、乙、丙」= 真相源
          抄本，G-33 只看集合字面量拦不到句子内副本；消息 f-string 内插集合常量或
          list(...)/sorted(...) = 把 Python 字面量吐给界面和助手，#144）
-    G-40 兜底分支（backend 生产 + mcp_server，排除 utils/price.py 本体；#173）：
-         缺值时用「另一个金额真相源字段」或「另一对象/推算值」顶替真相源一律拦截，
-         缺值请抛 TRUTH_SOURCE_FIELD_MISSING。幂等空值默认（Decimal("0")、set()、
-         []、""、0、None）不判（#153 已定）；更新沿用 cmd.x or record.x_l1、业务
-         日期从原单据确定性继承、同一凭证内的恒等式正算不判。缺值猜科目
+    G-40 兜底分支（backend 生产 + mcp_server，排除 utils/price.py 本体；#173/#267/#268）：
+         缺值时用「另一个金额真相源字段」「另一对象/推算值」「硬编码业务值」或读侧
+         「报表金额键折 0」顶替真相源一律拦截，缺值请抛 TRUTH_SOURCE_FIELD_MISSING。
+         写路径档幂等空值默认（Decimal("0")、set()、[]、""、0、None）不判（#153 已定）；
+         读侧装配档（backend/services + backend/routers）例外——报表 DSL Field.key
+         登记内的金额键折 0 判红（#268 形状/键集/作用域三层补漏）。
+         更新沿用 cmd.x or record.x_l1、业务日期从原单据确定性继承、同一凭证内的
+         恒等式正算、同值自默认均豁免。缺值猜科目
          （`order.inventory_account_code_l3 or INVENTORY_GOODS`）按兜底拦截。
          特许三处见 docs/架构/单一真相源原则.md §2.9（口径11 行税额、盘盈估价、
          报表 DSL 期初回退）。
@@ -1038,13 +1041,18 @@ def _detect_g34(rel: str, tree: ast.Module):
 # 判据：缺值时用「另一个金额真相源字段」或「另一来源/推算值」顶替才违规。
 # 命中分支各自带独立 reason（#193 教训：一条文案担两种语义会报出自相矛盾提示）。
 # 不判的形态（口径见 docs/架构/单一真相源原则.md §2.9）：
-#   - 幂等空值默认（Decimal("0")/set()/[]/""/0/None）——#153 已定不拦不改；
+#   - 幂等空值默认（set()/[]/""/None）与写路径金额档的 0/Decimal("0")——#153 已定
+#     不拦不改；例外：读侧装配层（services/routers）的报表金额键折 0 走
+#     dict_default_report_key_zero 档（#267/#268：`0` 是金额值不是空值）；
 #   - 更新沿用（cmd.x or record.x_l1，PATCH 语义）——两侧不同为 `_lN` 金额字段，判据碰不到；
 #   - 入参缺省回退到真相源字段（date or tx.transaction_date_l1）——落向真相源，方向相反，合法；
 #   - 业务日期从原单据确定性继承（冲红同期规则，取不到即抛）——非金额域；
 #   - 恒等式正算（同一凭证内必填字段推出的派生量）——属计算规则归属，由 G-29 管。
-# 判据射程（#173/#177/#217/#234）：
-#   dict_default_*      .get(key, 另一来源/硬编码业务值)
+# 判据射程（#173/#177/#217/#234/#267）：
+#   dict_default_other_source / dict_default_business_value
+#       .get(key, 另一来源/硬编码业务值)
+#   dict_default_report_key_zero
+#       .get(报表金额键, 0/0.0/Decimal("0"))，读侧装配层（#267/#268，见下）
 #   cross_money_truth_field_or / guess_account_constant  两侧互顶或猜科目
 #   truth_field_or_business_literal  真相源字段 or 业务词表字面量
 #   truth_field_ternary_business_literal  同一语义的三元写法
@@ -1100,6 +1108,58 @@ _G40_WRITE_PATH_PREFIXES = (
 
 def _g40_in_write_path(rel: str) -> bool:
     return any(rel.startswith(prefix) for prefix in _G40_WRITE_PATH_PREFIXES)
+
+
+# ---------- G-40 读侧档（#267/#268）：报表金额键缺键折 0 ----------
+# 三层同漏的补法，一档一个判据条件，缺一档就复现 #268 的漏拦：
+#   形状：默认值 0/0.0/Decimal("0") 是金额值不是空值，不享受 #153 的幂等空值豁免
+#         （None/""/set()/[] 等真·空值默认照旧放行；既有写路径档一字未动）；
+#   键集：报表 DSL 的 Field.key 登记（backend/reports/definitions/*.py 派生，不手抄）。
+#         报表输出键不是 ORM 列名、`revenue` 一类还过不了 _G40_MONEY_STEM，
+#         结构上进不了 _g40_business_keys——只有这份登记拦得住；
+#   作用域：读侧装配层 = backend/services + backend/routers。`backend/routers/`
+#         不并入 _G40_WRITE_PATH_PREFIXES（写路径四档会命中 #267 票面外的存量，
+#         「先扩再挂基线吞红」被票面禁止；判据决定与理由登记
+#         docs/架构/单一真相源原则.md §2.9），本档自带独立作用域门。
+_G40_REPORT_READ_PREFIXES = ("backend/routers/", "backend/services/")
+
+
+def _g40_in_report_read_scope(rel: str) -> bool:
+    return any(rel.startswith(prefix) for prefix in _G40_REPORT_READ_PREFIXES)
+
+
+@lru_cache(maxsize=None)
+def _g40_report_money_keys() -> frozenset[str]:
+    """报表金额键登记：backend/reports/definitions/*.py 的 Field("<key>", …) 首参。
+
+    键集不手抄——报表新增行/字段自动进入判据。读侧消费方
+    （services/report_reads.py 的键表）与本判据同源这份 DSL 登记，
+    归属见 docs/架构/单一真相源原则.md §2.9「报表金额键集」。
+    """
+    defs_dir = Path(__file__).resolve().parents[2] / "backend" / "reports" / "definitions"
+    keys: set[str] = set()
+    for def_file in sorted(defs_dir.glob("*.py")):
+        tree = ast.parse(def_file.read_text(encoding="utf-8"))
+        for node in ast.walk(tree):
+            if (isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
+                    and node.func.id == "Field" and node.args
+                    and isinstance(node.args[0], ast.Constant)
+                    and isinstance(node.args[0].value, str)):
+                keys.add(node.args[0].value)
+    if not keys:
+        raise RuntimeError("backend/reports/definitions/ 未解析出 Field.key，报表键真相源被破坏")
+    return frozenset(keys)
+
+
+def _g40_zero_amount_default(node: ast.AST) -> bool:
+    """折 0 形状：整数字面量 0 / 浮点 0.0 / Decimal("0")；真·空值不在此形。"""
+    if (isinstance(node, ast.Constant) and isinstance(node.value, (int, float))
+            and not isinstance(node.value, bool) and node.value == 0):
+        return True
+    return (isinstance(node, ast.Call) and getattr(node.func, "id", None) == "Decimal"
+            and len(node.args) == 1 and isinstance(node.args[0], ast.Constant)
+            and isinstance(node.args[0].value, str)
+            and node.args[0].value in ("0", "0.0"))
 
 
 @lru_cache(maxsize=None)
@@ -1337,6 +1397,21 @@ def _detect_g40(rel: str, tree: ast.Module, *, sanctions: frozenset | None = Non
                     f"BusinessError(ErrorCode.TRUTH_SOURCE_FIELD_MISSING)",
                     reason="dict_default_business_value",
                 )
+            # 读侧档（#267/#268）：报表金额键折 0 给出假平衡/负费用结论。
+            # 与上面两档形状互斥（那两档要求默认值非零字面量），不会重复报；
+            # _G40_DEFAULT_SANCTIONS 全部落在 engine_*/commands/crud/mcp_server，
+            # 与本档作用域（services/routers）交集为空，故本档不走豁免表。
+            if (key in _g40_report_money_keys()
+                    and _g40_in_report_read_scope(rel)
+                    and _g40_zero_amount_default(default)):
+                yield Violation(
+                    "G-40", rel, node.lineno,
+                    f"报表金额键 {key} 缺键折成 {rendered}——0 是金额值不是空值，"
+                    f"会产出假平衡/负费用结论；请走 services/report_reads.require_report_field "
+                    f"抛 TRUTH_SOURCE_FIELD_MISSING，或像核对族那样返回显式无法判定（missing_fields）",
+                    reason="dict_default_report_key_zero",
+                )
+                continue
         if isinstance(node, ast.BoolOp) and isinstance(node.op, ast.Or):
             for left, right in zip(node.values, node.values[1:]):
                 lf, rf = _g40_money_truth_field(left), _g40_money_truth_field(right)
@@ -3046,7 +3121,7 @@ RULE_META_ENTRIES: tuple[RuleMeta, ...] = (
     RuleMeta("G-38A", "主数据静态价禁读：报表/凭证层读 Product.purchase_price_l3/sale_price_l3/surcharge_stamp，改读实际成本/总账（#149/#150）", "error"),
     RuleMeta("G-38B", "单据合计代替总账：报表/凭证层 Σ(SaleOrder/PurchaseOrder/Expense)，改读 LedgerSnapshot 聚合（#149/#150）", "error"),
     RuleMeta("G-39", "季度/期间公式重算：调用点实现季度序号/季初季末/标签，改用 backend/utils/period.py 唯一实现（#149/#152）", "error"),
-    RuleMeta("G-40", "兜底分支：缺值用另一金额真相源字段、推算值或科目常量顶替，改抛 TRUTH_SOURCE_FIELD_MISSING（#173）", "error"),
+    RuleMeta("G-40", "兜底分支：缺值用另一金额真相源字段、推算值、科目常量或读侧报表金额键折 0 顶替，改抛 TRUTH_SOURCE_FIELD_MISSING（#173/#267/#268）", "error"),
     RuleMeta("G-41", "宽容状态码断言：`status_code in (...)` 同时放行成功码与错误码（409 豁免），接口真实结果未知即假绿；钉死单一状态码（#201）", "error"),
     RuleMeta(
         "G-42",

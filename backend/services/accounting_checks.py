@@ -10,6 +10,7 @@ from enums import DEPRECIATION_METHODS, SMALL_MICRO_INCOME_TAX_TYPES, VAT_FILING
 from errors import BusinessError, ErrorCode, legal_values_text
 from policy.entity_profile import EntityProfile, build_profile, load_profile
 from policy.policy_engine import calculate_vat as policy_vat, calculate_income_tax as policy_income_tax
+from services.report_reads import missing_report_field_errors, report_field_missing_error
 from utils.price import MONEY_TOLERANCE
 
 _engine = AccountingEngine()
@@ -18,6 +19,48 @@ _engine = AccountingEngine()
 # 导致按枚举值调用被自己的提示判非法（#144）
 STRAIGHT_LINE, DOUBLE_DECLINING, SUM_OF_YEARS = DEPRECIATION_METHODS
 _DEPRECIATION_METHOD_TEXT = legal_values_text(DEPRECIATION_METHODS)
+
+# 核对族检查的报表金额键（#267）：键名与报表 DSL Field.key 登记同源，
+# 缺键走显式「无法判定」而不是折 0（G-40 读侧分支 dict_default_report_key_zero）。
+_BALANCE_SHEET_MONEY_FIELDS = (
+    ("total_assets", "资产负债表资产总计"),
+    ("total_liabilities", "资产负债表负债合计"),
+    ("total_equity", "资产负债表权益合计"),
+)
+_INCOME_STATEMENT_MONEY_FIELDS = (
+    ("revenue", "利润表营业收入"),
+    ("cost_of_goods_sold", "利润表营业成本"),
+    ("gross_profit", "利润表营业毛利"),
+    ("total_operating_expenses", "利润表营业费用合计"),
+    ("operating_profit", "利润表营业利润"),
+    ("net_profit", "利润表净利润"),
+)
+_CASH_FLOW_SECTION_FIELDS = (
+    ("operating_activities", "经营活动"),
+    ("investing_activities", "投资活动"),
+    ("financing_activities", "筹资活动"),
+)
+
+
+def _indeterminate_check_result(missing: list[BusinessError],
+                                accounting_rule: str | None = None) -> dict:
+    """核对三态返回中的「无法判定」（#267 要求 2）。
+
+    三态 = valid True（平衡/等式成立）/ valid False 且 missing_fields 为空（不平衡）/
+    valid False 且 missing_fields 非空（无法判定）。无法判定绝不给 valid=True；
+    既有键（valid/violations/ai_instruction）语义不变，老消费者仍可读，
+    新增显式缺口字段 missing_fields 承载「缺的是哪个字段」。
+    """
+    result = {
+        "valid": False,
+        "missing_fields": [err.data["field"] for err in missing],
+        "violations": [err.message for err in missing],
+        "ai_instruction": "STOP_RETRYING. 报表字段缺失，等式结论无法判定，不能读作平衡或不平衡；"
+                          "请检查报表生成是否失败、字段是否改名，补齐后重跑。",
+    }
+    if accounting_rule:
+        result["accounting_rule"] = accounting_rule
+    return result
 
 
 def invoice_amounts_check(amount_with_tax: Decimal, tax_amount: Decimal) -> dict:
@@ -164,18 +207,27 @@ def amortization_check(original_value: Decimal, useful_life: int, months_used: i
 
 
 def balance_sheet_check(db, account_id: int, report_date: str) -> dict:
-    """检查资产负债表是否平衡"""
+    """检查资产负债表是否平衡。
+
+    结论三态（#267）：平衡 → valid=True；不平衡 → valid=False 且 missing_fields=[]；
+    报表缺键 → valid=False 且 missing_fields 点名缺口，绝不折 0 报「平衡」。
+    """
     try:
         balance_sheet = crud.generate_balance_sheet(db, account_id, report_date)
-        total_assets = balance_sheet.get("total_assets", 0)
-        total_liabilities = balance_sheet.get("total_liabilities", 0)
-        total_equity = balance_sheet.get("total_equity", 0)
+        missing = missing_report_field_errors(balance_sheet, _BALANCE_SHEET_MONEY_FIELDS)
+        if missing:
+            return _indeterminate_check_result(
+                missing, accounting_rule="《小企业会计准则》第二十一条：资产 = 负债 + 所有者权益")
+        total_assets = balance_sheet["total_assets"]
+        total_liabilities = balance_sheet["total_liabilities"]
+        total_equity = balance_sheet["total_equity"]
 
         diff = abs(Decimal(str(total_assets)) - Decimal(str(total_liabilities)) - Decimal(str(total_equity)))
 
         if diff > MONEY_TOLERANCE:
             return {
                 "valid": False,
+                "missing_fields": [],
                 "violations": [
                     f"资产负债表不平衡：资产={total_assets}，负债={total_liabilities}，权益={total_equity}"
                 ],
@@ -185,6 +237,7 @@ def balance_sheet_check(db, account_id: int, report_date: str) -> dict:
 
         return {
             "valid": True,
+            "missing_fields": [],
             "result": {
                 "total_assets": float(total_assets),
                 "total_liabilities": float(total_liabilities),
@@ -199,6 +252,8 @@ def balance_sheet_check(db, account_id: int, report_date: str) -> dict:
         }
     except AccountingError:
         raise  # 会计错误冒泡到全局 handler
+    except BusinessError:
+        raise  # 结构化错误保持原 code，不降级为 violations 文本
     except Exception as e:
         return {
             "valid": False,
@@ -323,16 +378,20 @@ def income_tax_check(profit: Decimal, taxpayer_type: Optional[str], ref_date: da
 
 
 def income_statement_check(db, account_id: int, start_date: str, end_date: str) -> dict:
-    """检查利润表等式是否正确"""
+    """检查利润表等式是否正确（三态同 balance_sheet_check，缺键不折 0）。"""
     try:
         income_statement = crud.generate_income_statement(db, account_id, start_date, end_date)
 
-        revenue = income_statement.get("revenue", 0)
-        cost_of_goods_sold = income_statement.get("cost_of_goods_sold", 0)
-        gross_profit = income_statement.get("gross_profit", 0)
-        total_operating_expenses = income_statement.get("total_operating_expenses", 0)
-        operating_profit = income_statement.get("operating_profit", 0)
-        net_profit = income_statement.get("net_profit", 0)
+        missing = missing_report_field_errors(income_statement, _INCOME_STATEMENT_MONEY_FIELDS)
+        if missing:
+            return _indeterminate_check_result(missing)
+
+        revenue = income_statement["revenue"]
+        cost_of_goods_sold = income_statement["cost_of_goods_sold"]
+        gross_profit = income_statement["gross_profit"]
+        total_operating_expenses = income_statement["total_operating_expenses"]
+        operating_profit = income_statement["operating_profit"]
+        net_profit = income_statement["net_profit"]
 
         # 校验：毛利 = 收入 - 成本
         expected_gross_profit = revenue - cost_of_goods_sold
@@ -351,12 +410,14 @@ def income_statement_check(db, account_id: int, start_date: str, end_date: str) 
         if violations:
             return {
                 "valid": False,
+                "missing_fields": [],
                 "violations": violations,
                 "ai_instruction": "STOP_RETRYING. 利润表等式校验失败，请检查收入、成本、费用计算。"
             }
 
         return {
             "valid": True,
+            "missing_fields": [],
             "result": income_statement,
             "rules": [
                 f"毛利 = 收入 - 成本 = {revenue} - {cost_of_goods_sold} = {gross_profit}",
@@ -367,6 +428,8 @@ def income_statement_check(db, account_id: int, start_date: str, end_date: str) 
         }
     except AccountingError:
         raise  # 会计错误冒泡到全局 handler
+    except BusinessError:
+        raise  # 结构化错误保持原 code，不降级为 violations 文本
     except Exception as e:
         return {
             "valid": False,
@@ -376,18 +439,25 @@ def income_statement_check(db, account_id: int, start_date: str, end_date: str) 
 
 
 def cash_flow_check(db, account_id: int, start_date: str, end_date: str) -> dict:
-    """检查现金流量表等式是否正确"""
+    """检查现金流量表等式是否正确（三态同上；缺段/缺净额键记为无法判定）。"""
     try:
         cash_flow = crud.generate_cash_flow_statement(db, account_id, start_date, end_date)
 
-        operating = cash_flow.get("operating_activities", {})
-        investing = cash_flow.get("investing_activities", {})
-        financing = cash_flow.get("financing_activities", {})
+        missing = []
+        for section_key, section_label in _CASH_FLOW_SECTION_FIELDS:
+            section = cash_flow.get(section_key)
+            if not isinstance(section, dict) or "net" not in section:
+                missing.append(report_field_missing_error(
+                    f"{section_key}.net", f"现金流量表{section_label}净额"))
+        if "net_cash_flow" not in cash_flow:
+            missing.append(report_field_missing_error("net_cash_flow", "现金流量表净现金流"))
+        if missing:
+            return _indeterminate_check_result(missing)
 
-        net_operating = operating.get("net", 0)
-        net_investing = investing.get("net", 0)
-        net_financing = financing.get("net", 0)
-        net_cash_flow = cash_flow.get("net_cash_flow", 0)
+        net_operating = cash_flow["operating_activities"]["net"]
+        net_investing = cash_flow["investing_activities"]["net"]
+        net_financing = cash_flow["financing_activities"]["net"]
+        net_cash_flow = cash_flow["net_cash_flow"]
 
         # 校验：净现金流 = 经营净额 + 投资净额 + 筹资净额
         expected_net = Decimal(str(net_operating)) + Decimal(str(net_investing)) + Decimal(str(net_financing))
@@ -396,12 +466,14 @@ def cash_flow_check(db, account_id: int, start_date: str, end_date: str) -> dict
         if diff > MONEY_TOLERANCE:
             return {
                 "valid": False,
+                "missing_fields": [],
                 "violations": [f"净现金流计算错误：经营{net_operating} + 投资{net_investing} + 筹资{net_financing} = {expected_net}，但报表显示{net_cash_flow}"],
                 "ai_instruction": "STOP_RETRYING. 现金流量表等式校验失败，请检查经营、投资、筹资活动计算。"
             }
 
         return {
             "valid": True,
+            "missing_fields": [],
             "result": cash_flow,
             "rules": [
                 f"经营活动净额：{net_operating}",
@@ -413,6 +485,8 @@ def cash_flow_check(db, account_id: int, start_date: str, end_date: str) -> dict
         }
     except AccountingError:
         raise  # 会计错误冒泡到全局 handler
+    except BusinessError:
+        raise  # 结构化错误保持原 code，不降级为 violations 文本
     except Exception as e:
         return {
             "valid": False,

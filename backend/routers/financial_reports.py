@@ -12,6 +12,7 @@ from reports.engine import ReportEngine
 from reports.reconcile import ReportReconciliation, values_for_reconcile
 from reports.definitions.balance_sheet import BALANCE_SHEET
 from reports.definitions.income_statement import INCOME_STATEMENT
+from services.report_reads import require_report_field
 from operation_result import EntityType
 
 router = APIRouter()
@@ -31,8 +32,12 @@ def get_balance_sheet(
     sn = LedgerSnapshot(db, account_id, bs_cutoff=qd)
     engine = ReportEngine()
     result = engine.execute(BALANCE_SHEET, sn, trace=trace, source_mode=source_mode)
-    ta = result.get("total_assets", 0) if not trace else result["total_assets"]["value"]
-    tle = result.get("total_liabilities_and_equity", 0) if not trace else result["total_liabilities_and_equity"]["value"]
+    # #267：平衡读数的两个金额键缺键即抛 TRUTH_SOURCE_FIELD_MISSING，不折 0——
+    # 折 0 会让界面拿到 balanced=True 的假结论（trace 模式原本就是严格取键）。
+    ta_raw = require_report_field(result, "total_assets", "资产负债表资产总计")
+    tle_raw = require_report_field(result, "total_liabilities_and_equity", "资产负债表负债与权益合计")
+    ta = ta_raw["value"] if trace else ta_raw
+    tle = tle_raw["value"] if trace else tle_raw
     # @verifies: 资产 对 负债+权益的平衡读数（balanced 标志的来源）。差值只用于判
     # 是否平衡，不派生新金额；该校验留在读侧，不下沉引擎（引擎自证输入）。
     result["balanced"] = abs(to_decimal(ta) - to_decimal(tle)) < MONEY_TOLERANCE

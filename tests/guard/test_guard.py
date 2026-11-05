@@ -561,6 +561,16 @@ SAMPLES: dict[str, tuple[list[tuple[str, str]], list[tuple[str, str]]]] = {
             # 三元条件位：`True if item.get('x') else False` 与分支条件同一个洞
             ("backend/services/demo.py",
              'def post(item):\n    return True if item.get("track_inventory") else False\n'),
+            # 读侧档（#267/#268）：报表金额键缺键折 0——N1 假平衡的原始形状
+            ("backend/services/demo.py",
+             'def bs_check(bs):\n    return bs.get("total_assets", 0)\n'),
+            # 键集档证明：revenue 不是 ORM 列名、也过不了金额词根，只有报表
+            # DSL Field.key 登记拦得住；Decimal("0") 同属折 0 形状（#153 豁免不适用金额）
+            ("backend/routers/demo.py",
+             'def is_caliber(is_data):\n    return is_data.get("revenue", Decimal("0"))\n'),
+            # 作用域档证明：routers 装配层同样不享受写路径档的 0 豁免（N2 负费用）
+            ("backend/routers/demo.py",
+             'def caliber(is_data):\n    return is_data.get("total_operating_expenses", 0.0)\n'),
         ],
         [
             # 缺值直接拒绝，不造替代值
@@ -633,6 +643,24 @@ SAMPLES: dict[str, tuple[list[tuple[str, str]], list[tuple[str, str]]]] = {
             # 无 `_lN` 后缀的调用参数给字面量：不是真相源字段，不在射程
             ("backend/services/demo.py",
              "def log_row(db, row):\n    return write(db, operator=\"user\", unit=\"元\")\n"),
+            # 读侧档正例（#268 要求 5）：真·空值默认照旧放行——None/""/[] 不是金额值
+            ("backend/services/demo.py",
+             'def note_of(bs):\n    return bs.get("note", "")\n'),
+            ("backend/services/demo.py",
+             'def rows_of(cf):\n    return cf.get("items", [])\n'),
+            ("backend/services/demo.py",
+             'def value_of(bs):\n    return bs.get("total_assets", None)\n'),
+            # 无默认值的 .get(key)：缺不缺由调用方显式判，不属折 0
+            ("backend/services/demo.py",
+             "def any_of(data, key):\n    return data.get(key)\n"),
+            # 载荷键（非报表 DSL Field.key）的 0 默认不属读侧档——#267 票面「其余
+            # 分属别的语义」的档界，误并进键集就会把录入解析判成猜值
+            ("backend/services/demo.py",
+             'def qty_of(item):\n    return item.get("quantity", 0)\n'),
+            # 作用域外（crud 取数层，属另一档定性）同键折 0 不在本档射程——
+            # 扩围决定登记 §2.9，先烧尽 #267 存量再谈纳入
+            ("backend/crud/finance/demo.py",
+             'def filing_of(is_data):\n    return is_data.get("revenue", 0)\n'),
         ],
     ),
     "G-41": (
