@@ -3026,6 +3026,77 @@ def _detect_g50(rel: str, tree: ast.Module, source: str):
         )
 
 
+# ---------- 摘账本存储防线不成对（G-51，测试与脚本射程）----------
+# 不可变触发器（trg_immutable_*）与行级约束触发器（trg_check_*）是账本防线的执行体。
+# 测试里为了造历史脏数据或做破坏自检可以摘，但必须在同一个函数内装回来：只摘不装，
+# 同进程后续用例就在没有防线的库上跑（#256 实测到的形状）。
+# 判据定义（不是豁免表）：
+#   - 恢复动作要在摘除**之后**出现，或落在该函数的 try/finally 里——函数开头那次
+#     安装算 setup，不能当 restore；
+#   - 防线安装器本体在 backend/migrations/，不属射程（那是防线的建法，不是摘法）；
+#   - 模块级（不在任何函数内）的摘除不判：没有函数作用域可配对，交给评审。
+_G51_DROP_TRIGGER = re.compile(r"DROP\s+TRIGGER", re.IGNORECASE)
+_G51_DEFENSE_NAME = re.compile(r"\btrg_(?:immutable|check)_[a-z0-9_]+", re.IGNORECASE)
+# 恢复调用：裸名（幂等安装入口）与 `immutable_triggers.run(...)` 这类属性调用两种写法。
+_G51_RESTORE_BARE = frozenset({"run_immutable_triggers", "init_db", "create_all"})
+_G51_RESTORE_ATTRS = frozenset({"run", "create_all"})
+# 属主限定：属性调用的接收者要叫得上防线模块的名字，避免把任意 xxx.run() 当恢复。
+_G51_RESTORE_OWNERS = ("immutable_triggers", "triggers")
+
+
+def _g51_disarms(func: ast.FunctionDef) -> list[ast.Constant]:
+    """该函数内摘账本防线的 SQL 字符串常量（DROP TRIGGER + trg_immutable_*/trg_check_*）。"""
+    out = []
+    for node in ast.walk(func):
+        if isinstance(node, ast.Constant) and isinstance(node.value, str):
+            if _G51_DROP_TRIGGER.search(node.value) and _G51_DEFENSE_NAME.search(node.value):
+                out.append(node)
+    return out
+
+
+def _g51_restore_linenos(func: ast.FunctionDef) -> tuple[set[int], bool]:
+    """返回 (恢复调用出现的行号集合, 是否出现在 finally 块里)。"""
+    linenos: set[int] = set()
+    in_finally = False
+    for node in ast.walk(func):
+        if not isinstance(node, ast.Call):
+            continue
+        callee = node.func
+        matched = (isinstance(callee, ast.Name) and callee.id in _G51_RESTORE_BARE) or (
+            isinstance(callee, ast.Attribute) and callee.attr in _G51_RESTORE_ATTRS
+            and any(owner in ast.unparse(callee.value) for owner in _G51_RESTORE_OWNERS))
+        if not matched:
+            continue
+        linenos.add(node.lineno)
+        for holder in ast.walk(func):
+            if isinstance(holder, ast.Try) and any(node is stmt or node in ast.walk(stmt)
+                                                   for stmt in holder.finalbody):
+                in_finally = True
+    return linenos, in_finally
+
+
+def _detect_g51(rel: str, tree: ast.Module):
+    """测试/脚本摘掉账本存储防线触发器，必须在同一函数内装回来。"""
+    for func in (n for n in ast.walk(tree)
+                 if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))):
+        disarms = _g51_disarms(func)
+        if not disarms:
+            continue
+        restore_lines, in_finally = _g51_restore_linenos(func)
+        for disarm in disarms:
+            if in_finally or any(line > disarm.lineno for line in restore_lines):
+                continue
+            yield Violation(
+                "G-51", rel, disarm.lineno,
+                "摘除账本存储防线触发器后同一函数内没有装回来："
+                "防线安装是幂等的，收尾调 immutable_triggers.run(bind) / "
+                "run_immutable_triggers(bind)（或放进 try 的 finally）即可；"
+                "只摘不装会让同进程后续用例在没有防线的库上跑（#256）",
+                reason="unpaired_defense_disarm",
+            )
+            break
+
+
 PYTHON_DETECTORS = {
     "G-01": _detect_g01,
     "G-02": _detect_g02,
@@ -3058,6 +3129,7 @@ PYTHON_DETECTORS = {
     "G-42": _detect_g42,
     "G-49": _detect_g49,
     "G-50": _detect_g50,
+    "G-51": _detect_g51,
 }
 
 JS_DETECTORS = {
@@ -3156,6 +3228,15 @@ RULE_META_ENTRIES: tuple[RuleMeta, ...] = (
         "借贷字段族成对相减（G-49 符号池射程）属判据定义不判；零容忍，不设基线与 allowlist",
         "error",
     ),
+    RuleMeta(
+        "G-51",
+        "摘账本防线不成对：测试/脚本里 DROP TRIGGER 打 trg_immutable_*/trg_check_* 时，"
+        "同一函数内必须在摘除之后装回来（immutable_triggers.run / run_immutable_triggers / "
+        "create_all / init_db，或放进 try 的 finally）；只摘不装会让同进程后续用例在没有"
+        "防线的库上跑。防线安装器本体（backend/migrations/）不在射程；函数开头的安装算 "
+        "setup 不算 restore；模块级摘除不判（无函数作用域可配对）（#256）",
+        "error",
+    ),
 )
 
 
@@ -3198,6 +3279,12 @@ SCOPES = {
     "python_tests": FileScope(
         includes=(("tests", "**/*.py"),),
         excludes=("tests/fixtures/",),
+    ),
+    # G-51 摘防线不成对：射程 = 测试与仓内脚本（防线安装器本体在 backend/migrations/，
+    # 那是防线的建法不是摘法，不扫）。
+    "python_ledger_defense": FileScope(
+        includes=(("tests", "**/*.py"), ("scripts", "**/*.py")),
+        excludes=("tests/fixtures/", "scripts/ARCHIVE/"),
     ),
     # G-06 只覆盖非单元测试；单元测试的断言由 tests/unit/test_test_spec_guard.py 负责。
     "python_tests_non_unit": FileScope(
@@ -3398,6 +3485,7 @@ SCOPES = {
 # 每个范围跑哪些规则（Python 范围用 PYTHON_DETECTORS，JS 范围用 JS_DETECTORS）
 SCOPED_RULES = {
     "python_tests": ("G-01", "G-02", "G-03", "G-04", "G-05", "G-28", "G-41"),
+    "python_ledger_defense": ("G-51",),
     "python_tests_non_unit": ("G-06",),
     "python_backend": ("G-10", "G-11", "G-12", "G-13"),
     "python_business_date": ("G-15",),

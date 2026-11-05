@@ -1139,6 +1139,52 @@ SAMPLES: dict[str, tuple[list[tuple[str, str]], list[tuple[str, str]]]] = {
              'def doc():\n    """合法值：在用、停用、报废，三者参与折旧口径不同。"""\n    return None\n'),
         ],
     ),
+    "G-51": (
+        [
+            # 只摘不装：同进程后续用例在没有防线的库上跑（#256 的缺陷形状）
+            ("tests/invariants/demo.py",
+             'def test_guard(db):\n'
+             '    db.execute(text("DROP TRIGGER IF EXISTS trg_immutable_account_move_lines"))\n'
+             '    assert db.query(Model).count() == 0\n'),
+            # 函数开头装过一次不算恢复：摘在前、装必须在后
+            ("tests/invariants/demo.py",
+             'def test_drop_one(db):\n'
+             '    run_immutable_triggers(db.bind)\n'
+             '    db.execute(text("DROP TRIGGER IF EXISTS trg_check_stock_moves_insert"))\n'
+             '    assert "trg_check_stock_moves_insert" not in installed(db)\n'),
+            # 行级约束触发器同族，仓内脚本也是射程
+            ("scripts/migrate_demo.py",
+             'def wipe(engine):\n'
+             '    engine.execute(text("DROP TRIGGER IF EXISTS trg_check_account_move_lines_update"))\n'
+             '    engine.commit()\n'),
+        ],
+        [
+            # 摘完在收尾装回（顺序正确）
+            ("tests/invariants/demo.py",
+             'def test_guard(db):\n'
+             '    db.execute(text("DROP TRIGGER IF EXISTS trg_immutable_account_move_lines"))\n'
+             '    assert db.query(Model).count() == 0\n'
+             '    run_immutable_triggers(db.bind)\n'),
+            # try/finally 恢复（造脏数据的标准形状）
+            ("tests/integration/demo.py",
+             'def test_return(db):\n    try:\n'
+             '        db.execute(text("DROP TRIGGER IF EXISTS trg_immutable_stock_moves"))\n'
+             '        db.execute(text("UPDATE stock_moves SET total_cost_l2 = NULL"))\n'
+             '    finally:\n        immutable_triggers.run(database._engine)\n'),
+            # 属性写法也算恢复
+            ("tests/integration/demo.py",
+             'def test_reinstall(db):\n'
+             '    db.execute(text("DROP TRIGGER IF EXISTS trg_check_bank_transactions_insert"))\n'
+             '    immutable_triggers.run(db.bind)\n'),
+            # 摘的不是账本防线（别的触发器不属本判据）
+            ("tests/integration/demo.py",
+             'def test_other(db):\n'
+             '    db.execute(text("DROP TRIGGER IF EXISTS trg_audit_row_stamp"))\n'),
+            # 模块级常量里的 SQL 不判：没有函数作用域可配对，交给评审
+            ("scripts/migrate_demo.py",
+             'DISARM_SQL = "DROP TRIGGER IF EXISTS trg_immutable_account_moves"\n'),
+        ],
+    ),
 }
 
 
@@ -1424,6 +1470,41 @@ def test_g50_debit_credit_pair_is_g49_territory():
     plain = 'def net(line):\n    return line.debit - line.credit\n'
     g49 = [v for v in _scan_rule("G-49", "backend/routers/demo.py", plain) if v.rule == "G-49"]
     assert g49, "借贷定号减法必须仍由 G-49 判红（归属性对照）"
+
+
+# G-51 的样本语句放模块级：判据按「函数内摘除有没有在同一函数内装回」判，
+# 本文件只是拼装这些片段，不该被自己钉的形状判中（SAMPLES 同样在模块级）。
+_G51_DISARM_ACCOUNT_LINES = 'db.execute(text("DROP TRIGGER IF EXISTS trg_immutable_account_move_lines"))'
+_G51_DISARM_STOCK_MOVES = 'db.execute(text("DROP TRIGGER IF EXISTS trg_immutable_stock_moves"))'
+_G51_INSTALL = "run_immutable_triggers(db.bind)"
+
+
+def test_g51_pairing_is_positional_not_anywhere_in_function():
+    """恢复动作必须在摘除**之后**出现才算成对：函数开头那次安装是 setup，不是 restore。
+
+    同一份摘除，安装挪到摘除前必须红、挪到摘除后必须绿——钉的是顺序，
+    不是「函数里出现过安装」。另两条边界同批钉：非账本防线的触发器不判、
+    finally 里的恢复属成对。
+    """
+    disarm = f"    {_G51_DISARM_ACCOUNT_LINES}\n"
+    install = f"    {_G51_INSTALL}\n"
+    rel = "tests/invariants/demo.py"
+
+    installed_first = f"def t(db):\n{install}{disarm}    assert 1\n"
+    hits = _scan_rule("G-51", rel, installed_first)
+    assert hits, f"安装出现在摘除之前，属只摘不装，必须判红：{[v.render() for v in hits] if hits else '无'}"
+
+    restored_last = f"def t(db):\n{disarm}    assert 1\n{install}"
+    assert not _scan_rule("G-51", rel, restored_last), "摘完在同一函数装回，属成对，必须绿"
+
+    finally_src = (f"def t(db):\n    try:\n        {_G51_DISARM_STOCK_MOVES}\n"
+                   f"    finally:\n        {_G51_INSTALL}\n")
+    assert not _scan_rule("G-51", "tests/integration/demo.py", finally_src), "finally 恢复属成对"
+
+    other_trigger = ('def t(db):\n    db.execute(text("DROP TRIGGER IF EXISTS trg_audit_row_stamp"))\n')
+    assert not _scan_rule("G-51", "tests/integration/demo.py", other_trigger), "非账本防线触发器不属本判据"
+
+    assert not _scan_rule("G-51", rel, "def t(db):\n    assert 1\n"), "没有摘除动作不应产生命中（判据不永红）"
 
 
 def test_bad_samples_are_flagged():
