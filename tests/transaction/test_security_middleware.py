@@ -1,5 +1,7 @@
 """双保险安全方案 - 中间件集成测试"""
 
+import sqlite3
+
 import pytest
 from test_support.http_client import IsolatedTestClient as TestClient
 from database import set_maintenance_mode
@@ -33,8 +35,10 @@ def _reset_workspace_schema():
             raw.execute(f'DROP TABLE IF EXISTS "{table_name}"')
         raw.commit()
     finally:
-        raw.close()
-        init_db()
+        try:
+            raw.close()
+        finally:
+            init_db()
 
 
 @pytest.fixture(scope="module")
@@ -174,3 +178,20 @@ class TestBootstrap:
         finally:
             monkeypatch.undo()
             _reset_workspace_schema()
+
+    def test_reset_leaves_row_guards_effective(self):
+        """复位后的防线必须实测拦得住，不能只比名字：0 额付款被行级约束触发器中止。"""
+        import database
+        _reset_workspace_schema()
+        insert = ("INSERT INTO payments (account_id, payment_type, source_type, source_id, "
+                  "amount_l1, withholding_tax_amount_l1, payment_method, payment_date_l1) "
+                  "VALUES (1, 'expense', 'expense', 1, {amount}, 0, 'company', '2026-01-01')")
+        raw = database.get_engine().raw_connection()
+        try:
+            with pytest.raises(sqlite3.IntegrityError, match="付款金额不得为 0"):
+                raw.execute(insert.format(amount=0))
+            # 反对照：同一个触发器不能把合法付款也拦掉，否则上一条断言是空跑
+            raw.execute(insert.format(amount=100))
+            raw.commit()
+        finally:
+            raw.close()
