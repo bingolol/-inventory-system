@@ -814,6 +814,12 @@ SAMPLES: dict[str, tuple[list[tuple[str, str]], list[tuple[str, str]]]] = {
             ("backend/reports/demo.py", "def line_amount(line):\n    return line.debit - line.credit\n"),
             ("backend/services/demo.py",
              "def signed(row):\n    return AccountMoveLine.debit_l2 - AccountMoveLine.credit_l2\n"),
+            # 金额转换 helper 包裹的借贷字段相减：helper 只做类型转换，定号语义没变，
+            # 但短名读数让词根与层级后缀都看不见——G-49 与 G-50 两面都漏的正是这个形状
+            ("backend/crud/finance/demo.py",
+             "def amount(row):\n    return _d(row.debit_l2) - _d(row.credit_l2)\n"),
+            ("backend/crud/finance/demo.py",
+             "def net(debit, credit):\n    return to_decimal(debit) - to_decimal(credit)\n"),
             # SQL 字符串里手写减法（legacy 直查与迁移体检的形状）
             ("backend/crud/demo.py",
              'SQL = "SELECT SUM(debit_l2 - credit_l2) FROM account_move_lines"\n'),
@@ -844,6 +850,12 @@ SAMPLES: dict[str, tuple[list[tuple[str, str]], list[tuple[str, str]]]] = {
              '    return abs(signed_by_side(debit, credit, "net")) > TOLERANCE\n'),
             # 短名变量减法不在本判据射程（展示层跨字段减法，公式池逐条定性的范围）
             ("backend/crud/demo.py", "def net(d, c):\n    return d - c\n"),
+            # helper 包裹的**非**借贷字段不属定号：只认实参就是借贷字段这一种形态
+            ("backend/crud/finance/demo.py",
+             "def total(a, b):\n    return _d(a) - _d(b)\n"),
+            # abs(...) 借贷平衡校验不判：校验式留在读侧（§8.1 硬约束 6）
+            ("backend/crud/finance/demo.py",
+             "def balanced(debit, credit):\n    return abs(_d(debit) - _d(credit)) > TOLERANCE\n"),
             # CASE 按科目类型分标签，不涉定号：没有减号就不算重算方向
             ("backend/routers/demo.py",
              'SQL = ("SELECT CASE WHEN la.account_type = \'asset\' THEN \'资产\' ELSE \'负债\' END"\n'
@@ -872,6 +884,11 @@ SAMPLES: dict[str, tuple[list[tuple[str, str]], list[tuple[str, str]]]] = {
             ("backend/routers/demo.py",
              "def check(amount_l1, tax_amount_l1):\n    # @verifies: 校验差值读数，不派生新金额。\n"
              "    return amount_l1 * tax_amount_l1\n"),
+            # 单侧 + 标量档：一个金额操作数乘除数字字面量/普通标量就派生新金额
+            ("backend/routers/demo.py", "def half(item):\n    return item.amount_l1 / 2\n"),
+            ("backend/routers/demo.py", "def twice(o):\n    return o.total_price_l1 * 12\n"),
+            ("backend/routers/demo.py",
+             "def scaled(amount, factor):\n    return amount * factor\n"),
             # 豁免不对文件失明：同文件里未标注的减法照判
             ("backend/routers/demo.py",
              "def verify(a_l1, b_l1):\n    # @verifies: 校验。\n    return a_l1 - b_l1\n\n\n"
@@ -909,8 +926,8 @@ SAMPLES: dict[str, tuple[list[tuple[str, str]], list[tuple[str, str]]]] = {
             # 赋值目标名为 diff 的零散减法
             ("backend/routers/demo.py",
              "def note(bal):\n    diff = bal.balance_l3 - bal.used_l3\n    return diff\n"),
-            # 字段×标量不属「跨字段」，手写推导公式归 G-29 拦
-            ("backend/routers/demo.py", "def half(item):\n    return item.amount_l1 / 2\n"),
+            # 加减一个标量不是派生新金额（同一金额的平移），不属本判据
+            ("backend/routers/demo.py", "def bump(item):\n    return item.amount_l1 + 5\n"),
         ],
     ),
     "G-31": (

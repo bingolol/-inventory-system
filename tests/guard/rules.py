@@ -60,7 +60,8 @@
          特许三处见 docs/架构/单一真相源原则.md §2.9（口径11 行税额、盘盈估价、
          报表 DSL 期初回退）。
 
-    G-49 借贷定号散写（Python 与 SQL 两面；符号池 domain/ledger_sign 唯一实现）
+    G-49 借贷定号散写（Python 与 SQL 两面，含金额转换 helper 包裹的借贷字段；
+         符号池 domain/ledger_sign 唯一实现）
     G-50 展示层跨字段金额运算（backend/routers 装配层零容忍；两操作数都顶金额身份的
          乘除/减法即拦，派生归引擎/服务/取数层与 utils/price.py，校验式 `# @verifies:`
          只豁免减法；借贷成对相减属 G-49 不重复判）
@@ -2757,6 +2758,10 @@ def _detect_g43_js(rel: str, source: str):
 
 _G49_SIGN_SOURCE = "backend/domain/ledger_sign.py"
 _G49_LEDGER_FIELDS = frozenset({"debit", "credit", "debit_l2", "credit_l2"})
+# 金额转换 helper：`_d(...)` 与 `utils.to_decimal(...)`。被它包裹的借贷字段同样算借贷
+# 定号（helper 只做类型转换，定号语义没变），否则 `_d(debit) - _d(credit)` 在 G-49
+# 与 G-50 两面都看不见——G-49 只认直接 Name/Attribute，G-50 把借贷成对相减让给 G-49。
+_G49_MONEY_HELPERS = frozenset({"to_decimal", "_d"})
 _G49_SQL_SUBTRACTION = re.compile(
     r"\b(?:debit|credit)(?:_l2)?\s*-\s*(?:[\w.]*\.)?(?:debit|credit)(?:_l2)?\b",
     re.IGNORECASE,
@@ -2772,6 +2777,20 @@ def _g49_operand_name(node: ast.AST) -> str | None:
     if isinstance(node, ast.Attribute):
         return node.attr
     return None
+
+
+def _g49_helper_operand(node: ast.AST) -> str | None:
+    """金额转换 helper 包裹的借贷字段：`_d(debit)` / `to_decimal(row.credit_l2)`。
+
+    helper 把短名读数变回 Decimal，词根与层级后缀都看不见；只认「实参就是借贷字段」
+    这一种形态，别的实参不顶借贷身份（否则任何 `_d(x) - _d(y)` 都会进射程）。
+    """
+    if not (isinstance(node, ast.Call) and node.args):
+        return None
+    callee = _attr_chain(node.func).lower()
+    if callee.rsplit(".", 1)[-1] not in _G49_MONEY_HELPERS:
+        return None
+    return _g49_operand_name(node.args[0])
 
 
 def _g49_display_node_ids(tree: ast.Module) -> set[int]:
@@ -2804,6 +2823,15 @@ def _detect_g49(rel: str, tree: ast.Module):
                     "按取数口径用 signed_by_side——同一规则在 Python 与 SQL 各算一遍，"
                     "就只修得动一边",
                     reason="python_sign_subtraction",
+                )
+            elif (_g49_helper_operand(node.left) in _G49_LEDGER_FIELDS
+                  and _g49_helper_operand(node.right) in _G49_LEDGER_FIELDS):
+                yield Violation(
+                    "G-49", rel, node.lineno,
+                    "借贷定号散写（金额转换 helper 包裹的借贷字段）；helper 只做类型转换，"
+                    "定号语义没变——按科目类型取带号金额用 domain.ledger_sign.signed_aml_amount，"
+                    "按取数口径用 signed_by_side",
+                    reason="python_sign_subtraction_helper_wrapped",
                 )
         elif isinstance(node, ast.Constant) and isinstance(node.value, str):
             statement = node.value
@@ -2840,8 +2868,13 @@ def _detect_g49(rel: str, tree: ast.Module):
 #     timedelta 算术）——它们不是金额；
 #   - 纯字面量算术（5 * 1024 * 1024）与分页算式（(page - 1) * page_size）：操作数
 #     不顶金额身份；
-#   - 百分比读数换算（rate_l2 * 100）：字面量不顶身份，天然跨不了字段；
-#   - 赋值目标名为 diff/delta 的减法：零散读数差，不产出新金额；
+#   - 百分比读数换算（rate_l2 * 100）：字面量不顶身份，天然跨不了字段——但**单侧金额**
+#     乘除标量（amount_l1 * 2、total_price_l1 / 12）是另一回事：它把金额派生出一个新数，
+#     归本判据的第二档（单侧 + 标量），与「跨字段」档共用同一份金额身份口径；
+#   - 赋值目标名为 diff/delta 的减法：零散读数差，不产出新金额。**豁免只认「赋值目标直接
+#     就是这个减法」**（`isinstance(node.value, ast.BinOp)`）：被 `.quantize(...)` 或三元包一层
+#     就吃不到。这条窄口径是刻意的——它和 `# @verifies:` 是两套豁免理由，叠起来会让「哪些
+#     减法没人判」重新变得不可枚举；要扩到「赋值链任意层」须先给出可枚举的口径，另开票；
 #   - 借贷字段成对相减（debit/credit(_lN) 两侧同族）：定号减法属符号池 G-49 射程，
 #     G-50 不重复判（归属边界，不是豁免）。
 # 校验式按形状豁免，不是整文件失明：
@@ -2865,6 +2898,8 @@ _G50_DATE_TOKENS = frozenset({
 })
 _G50_DIFF_TOKENS = frozenset({"diff", "delta"})
 _G50_LEVEL_SUFFIX = re.compile(r"_l[1-4]$")
+# 比率后缀：叶子名的最后一个词段落在这里即「比率读数」，不顶金额身份（见 _g50_rate_leaf）。
+_G50_RATIO_SUFFIXES = frozenset({"rate", "percent", "ratio"})
 _G50_TOKEN = re.compile(r"[a-z0-9]+")
 _G50_VERIFIES = re.compile(r"^\s*#\s*@verifies\b")
 # 借贷字段族（G-49 已登记的确切名称）：两侧同族相减属定号减法，归 G-49 判。
@@ -2926,6 +2961,43 @@ def _g50_helper_wrapped(node: ast.AST) -> bool:
 
 def _g50_operand_is_amount(node: ast.AST) -> bool:
     return bool(_g50_amount_names(node)) or _g50_helper_wrapped(node)
+
+
+def _g50_scalar_operand(node: ast.AST) -> bool:
+    """单侧档的「标量」：数字字面量、普通名字或属性（不是金额身份、也不是算式）。
+
+    只认这三种叶子形状：`amount_l1 * 2`、`total_price_l1 / 12`、`amount * factor`。
+    嵌套算式（`(a - b) * c`）由「跨字段」档或减法档各自判，不在本档重复计。
+    """
+    if isinstance(node, ast.Constant):
+        return isinstance(node.value, (int, float)) and not isinstance(node.value, bool)
+    return isinstance(node, (ast.Name, ast.Attribute))
+
+
+def _g50_rate_leaf(name: str) -> bool:
+    """叶子名是否是比率读数：去掉层级后缀后，最后一个词段是 rate/percent/ratio。
+
+    顺序不能反：先认比率后缀，再谈金额词根。`tax_rate_l2` 的分词里同时有 `tax`（金额
+    词根）与 `rate`（比率后缀），按词根包含会把它误判成金额——语义由**后缀**决定。
+    """
+    base = _G50_LEVEL_SUFFIX.sub("", name.lower())
+    tokens = _G50_TOKEN.findall(base)
+    return bool(tokens) and tokens[-1] in _G50_RATIO_SUFFIXES
+
+
+def _g50_is_percentage_readout(amount_operand: ast.AST, scalar_operand: ast.AST) -> bool:
+    """百分比读数换算：`rate_l2 * 100` 把比率转成百分数显示，不派生新金额。
+
+    判据定义（不是豁免表）：金额操作数的词只有 rate 系（比率本身就是读数），且另一侧
+    是字面量 100。`amount_l1 * 2` 这类真派生不落在这里。
+    """
+    if not (isinstance(scalar_operand, ast.Constant) and scalar_operand.value == 100):
+        return False
+    # 读数是比率本身：叶子名的最后一个词段就是 rate（tax_rate_l2、reduced_rate），
+    # 而不是「词根里出现过 rate」（tax_rate 同时带 tax，按词根会漏判）。
+    names = _g50_operand_names(amount_operand)
+    rate_names = [n for n in names if _g50_rate_leaf(n)]
+    return bool(rate_names)
 
 
 def _g50_is_debit_credit_pair(left: ast.AST, right: ast.AST) -> bool:
@@ -3003,8 +3075,19 @@ def _detect_g50(rel: str, tree: ast.Module, source: str):
         if any(id(sub) in pool_call_ids
                for sub in itertools.chain(ast.walk(node.left), ast.walk(node.right))):
             continue
-        # 「跨字段」= 两个操作数都顶金额身份；另一侧是字面量/标量变量时不属本判据。
-        if not (_g50_operand_is_amount(node.left) and _g50_operand_is_amount(node.right)):
+        # 两档：跨字段（两个操作数都顶金额身份）与单侧 + 标量（一个金额、一个标量）。
+        # 单侧档只对乘除成立——加减一个标量不派生新金额，仍是同一个金额的平移。
+        cross_field = _g50_operand_is_amount(node.left) and _g50_operand_is_amount(node.right)
+        single_scalar = False
+        if not is_sub and not cross_field:
+            for amount_side, scalar_side in ((node.left, node.right), (node.right, node.left)):
+                if not (_g50_operand_is_amount(amount_side) and _g50_scalar_operand(scalar_side)):
+                    continue
+                if _g50_is_percentage_readout(amount_side, scalar_side):
+                    continue
+                single_scalar = True
+                break
+        if not (cross_field or single_scalar):
             continue
         if is_sub:
             if _g50_is_debit_credit_pair(node.left, node.right):
@@ -3012,13 +3095,17 @@ def _detect_g50(rel: str, tree: ast.Module, source: str):
             if id(node) in verified_ids or id(node) in diff_assigned_ids:
                 continue
             reason, verb = "display_amount_subtraction", "减法"
+        elif single_scalar and not cross_field:
+            reason = ("display_amount_scalar_multiplication" if isinstance(node.op, ast.Mult)
+                      else "display_amount_scalar_division")
+            verb = "乘除标量"
         else:
             reason = ("display_amount_multiplication" if isinstance(node.op, ast.Mult)
                       else "display_amount_division")
             verb = "乘除"
         yield Violation(
             "G-50", rel, node.lineno,
-            f"展示层未标注校验身份的跨字段金额{verb}：公式池收编后派生只写在引擎/服务/取数层"
+            f"展示层未标注校验身份的金额{verb}：公式池收编后派生只写在引擎/服务/取数层"
             "（金额恒等式走 backend/utils/price.py，带号走 domain/ledger_sign 的 "
             "signed_by_side/signed_aml_amount），路由装配层不重算；确属校验式（只读数不派生）"
             "请在函数内标 `# @verifies:` 说明对账的两个数，减法可留在读侧",
@@ -3371,18 +3458,23 @@ RULE_META_ENTRIES: tuple[RuleMeta, ...] = (
         "G-49",
         "借贷定号散写：分录行借贷字段的减号（Python 与 SQL 字符串两个面）只允许出现在"
         "domain/ledger_sign 符号池，SQL 侧改读视图 v_account_move_lines_signed 的 signed_amount；"
-        "abs(借-贷) 的平衡校验与消息串展示、短名变量减法（公式池范围）不判",
+        "借贷字段被金额转换 helper（_d/to_decimal）包裹后相减同属本判据——helper 只做类型转换，"
+        "定号语义没变，而短名读数让词根与层级后缀都看不见，G-50 又按归属把借贷成对相减让给"
+        "G-49，两面都不判就是无人判；abs(借-贷) 的平衡校验与消息串展示、短名变量减法"
+        "（公式池范围）、helper 包裹的**非**借贷字段不判",
         "error",
     ),
     RuleMeta(
         "G-50",
-        "展示层跨字段金额运算：路由装配层新增的乘除/减法只要两个操作数都顶金额身份"
-        "（_l1~_l4 层级后缀列、分词命中 amount/debit/credit/price/cost/tax/balance/rate "
-        "登记词根、或被 to_decimal/_d 金额转换 helper 包裹）就拦截；派生写在引擎/服务/"
-        "取数层（恒等式走 utils/price.py，带号走 domain/ledger_sign 符号池），校验式在"
-        "函数内标 `# @verifies:` 只豁免减法。日期与 timedelta 运算、纯字面量算术、"
-        "分页算式、乘除字面量 100 的百分比换算、赋值给 diff/delta 的零散减法、"
-        "借贷字段族成对相减（G-49 符号池射程）属判据定义不判；零容忍，不设基线与 allowlist",
+        "展示层金额运算两档：①跨字段——两个操作数都顶金额身份（_l1~_l4 层级后缀列、"
+        "分词命中 amount/debit/credit/price/cost/tax/balance/rate 登记词根、或被 "
+        "to_decimal/_d 金额转换 helper 包裹）；②单侧 + 标量——一个金额操作数乘除数字字面量、"
+        "普通名字或属性（amount_l1 * 2、total_price_l1 / 12、amount * factor），把金额派生出"
+        "一个新数（加减标量不判，那是同一金额的平移）。派生写在引擎/服务/取数层（恒等式走 "
+        "utils/price.py，带号走 domain/ledger_sign 符号池），校验式在函数内标 `# @verifies:` "
+        "只豁免减法。日期与 timedelta 运算、纯字面量算术、分页算式、乘除字面量 100 的百分比"
+        "换算（rate_l2 * 100 字面量不顶金额身份）、赋值给 diff/delta 的零散减法、借贷字段族"
+        "成对相减（G-49 符号池射程）属判据定义不判；零容忍，不设基线与 allowlist",
         "error",
     ),
     RuleMeta(

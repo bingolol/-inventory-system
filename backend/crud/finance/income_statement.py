@@ -8,6 +8,7 @@ from sqlalchemy import func as sqlfunc, or_, case
 import models
 from utils import _d, Q2, end_of_day
 from utils.price import MONEY_TOLERANCE
+from domain.ledger_sign import signed_by_side
 from errors import BusinessError, ErrorCode
 from models_finance import Ledger, LedgerAccount, AccountMove, AccountMoveLine
 from lineage import reads
@@ -60,7 +61,7 @@ def _confirmed_expense_details(db: Session, account_id: int, ledger: Ledger,
         or_(AccountMove.source_type.is_(None), ~AccountMove.source_type.in_(_CLOSE_SOURCE_MODELS)),
     ).all()
     for code, debit, credit, source_type, category, move_id in rows:
-        amount = _d(debit) - _d(credit)
+        amount = signed_by_side(_d(debit), _d(credit), "debit")
         if not amount:
             continue
         detail = categories.get(category)
@@ -94,7 +95,7 @@ def _bank_financial_details(db, account_id, ledger, start_dt, end_dt):
     classified = Decimal('0')
     ids = set()
     for debit, credit, direction, move_id in rows:
-        net = _d(debit) - _d(credit)
+        net = signed_by_side(_d(debit), _d(credit), "debit")
         classified += net
         if direction == 'inflow':
             interest += net
