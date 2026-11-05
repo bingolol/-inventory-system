@@ -57,3 +57,10 @@ if TESTS_DIR not in sys.path:
 
 import workspace
 workspace.ensure_workspace()
+
+# 收集期的最小前提：表结构必须存在。多个集成测试模块在**导入期**就要取账本 ID
+# （`helpers.get_account_id()`），pytest 收集发生在任何夹具执行之前，所以「建表」不能
+# 只挂在 session 级夹具上。这里只建表（`init_db` 的 DDL 与迁移部分），不建账、不写业务
+# 数据——建账仍由各层夹具在调用时执行（导入期建账会与类级整表重建错位，见 G-52）。
+import database as _database
+_database.init_db()

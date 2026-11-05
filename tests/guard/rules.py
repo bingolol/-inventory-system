@@ -3214,6 +3214,15 @@ _G52_IMPORT_TIME_GAPS: dict[tuple[str, str], tuple[str, str, str]] = {
         "docs/规范/测试规范.md §测试隔离",
         "2027-03-31",
     ),
+    ("tests/conftest.py", "init_db"): (
+        "收集期的最小前提：多个集成测试模块在导入期就要取账本 ID（helpers.get_account_id），"
+        "而 pytest 收集发生在任何夹具执行之前。这里只建表结构（DDL + 迁移），不建账、"
+        "不写业务数据——建账仍由各层夹具在调用时执行。不建表则收集阶段报 "
+        "no such table: accounts，那是表结构缺失而不是导入期写业务数据，与本判据要拦的"
+        "顺序耦合不同",
+        "docs/规范/测试规范.md §测试隔离",
+        "2027-03-31",
+    ),
 }
 
 
