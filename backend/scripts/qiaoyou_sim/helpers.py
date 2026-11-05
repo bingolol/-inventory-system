@@ -96,6 +96,7 @@ def setup_basic_data(db, account_id: int) -> None:
         account_id=account_id,
         bank_name="中国银行宜宾分行",
         account_number="6217 0000 0000 0000",
+        balance_l4=0,
     )
     db.add(ba)
     db.flush()

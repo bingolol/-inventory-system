@@ -38,8 +38,11 @@ test.describe('往来管理', () => {
       name: PRODUCT,
       sku: SEED_NO,
       unit: '次',
+      purchase_price: '0.00',
       sale_price: '100.00',
+      min_stock: 0,
       track_inventory: false,
+      initial_stock: 0,
     }, auth);
     const productId = product.entity_id || product.id;
     expect(productId, `商品创建未返回 id：${JSON.stringify(product)}`).toBeTruthy();
@@ -57,6 +60,7 @@ test.describe('往来管理', () => {
       issue_date: localToday(),
       items: [{ product_id: productId, quantity: 1, unit_price: '100.00', tax_rate: 0.01 }],
       sale_order_action: 'auto_create',
+      is_red_invoice: false,
     }, auth);
     expect(invoice.entity_id, `发票创建失败：${JSON.stringify(invoice)}`).toBeTruthy();
   });

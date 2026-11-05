@@ -256,6 +256,7 @@ async function apiCreatePurchase(request, { supplier, product, rate, type, date,
     items: [{ product_id: pid, quantity: 1, unit_price: without, tax_rate: rateNum }],
     purchase_order_action: 'auto_create',
     payment_method: 'company',
+    is_red_invoice: false,
   });
   // 改判的落地校验：往来必须是"公司采购 + 应付未付"。底稿没有这三笔的付款记录，
   // 所以不编付款，只锁住它挂着未付；P6 把这笔应付余额差异单列成行。
@@ -350,6 +351,8 @@ async function apiTaxPayment(request, { taxType, period, amount, date, desc }) {
     tax_period: period,
     payment_method: 'private_advance',
     advancer_name: ADVANCER,
+    // 缴税不涉及代扣个税，显式传 0（T4 要求无代扣也必须显式给出）
+    withholding_tax_amount: 0,
     description: desc,
   });
   // 回读申报状态：缴款金额必须与申报快照逐分对齐并缴清，不留待缴余额

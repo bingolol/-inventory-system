@@ -74,6 +74,7 @@ def create_fixed_asset_via_invoice(invoice_no, amount_with_tax, tax_rate,
         "invoice_no": invoice_no,
         "direction": "in",
         "invoice_type": invoice_type,
+        "is_red_invoice": False,
         "tax_rate": tax_rate,
         "amount_with_tax": amount_with_tax,
         "tax_amount": tax_amount,
@@ -118,6 +119,8 @@ def create_fixed_asset_standalone(asset_code, name, original_value,
         "depreciation_method": depreciation_method,
         "status": status,
         "accumulated_depreciation": accumulated_depreciation,
+        "tax_rate": 0,
+        "payment_method": "company",
     }
     if category: body["category"] = category
     return post("/api/fixed-assets", body)

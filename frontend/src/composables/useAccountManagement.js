@@ -44,23 +44,27 @@ export function useAccountManagement({ accounts, accountStore, onAccountsChanged
 
   // ── 新建 ──
   const createDialogVisible = ref(false)
-  const createForm = ref({ name: '', type: 'company', taxpayer_type: 'small_scale' })
+  // urban_tax_rate_tier（城建税档次）自 T4 起必填、无声明层默认：档次取决于经营地，
+  // 系统不能替用户选，所以留空并要求显式选择（见 handleCreate 的校验）。
+  const createForm = ref({ name: '', type: 'company', taxpayer_type: 'small_scale', urban_tax_rate_tier: '' })
   const createLoading = ref(false)
 
   const openCreateDialog = () => {
-    createForm.value = { name: '', type: 'company', taxpayer_type: 'small_scale' }
+    createForm.value = { name: '', type: 'company', taxpayer_type: 'small_scale', urban_tax_rate_tier: '' }
     createDialogVisible.value = true
   }
 
   const handleCreate = async () => {
     const name = createForm.value.name.trim()
     if (!name) { ElMessage.warning('账本名称不能为空'); return }
+    if (!createForm.value.urban_tax_rate_tier) { ElMessage.warning('请选择城建税档次'); return }
     createLoading.value = true
     try {
       const newAccount = await accountsApi.createAccount({
         name,
         type: createForm.value.type,
-        taxpayer_type: createForm.value.taxpayer_type
+        taxpayer_type: createForm.value.taxpayer_type,
+        urban_tax_rate_tier: createForm.value.urban_tax_rate_tier
       })
       ElMessage.success('账本已创建')
       createDialogVisible.value = false

@@ -86,6 +86,15 @@
       <el-form-item label="账本名称"><el-input v-model="createForm.name" placeholder="如：XX公司" maxlength="50" show-word-limit /></el-form-item>
       <el-form-item label="账本类型"><el-radio-group v-model="createForm.type"><el-radio value="company">公司</el-radio><el-radio value="personal">个人</el-radio></el-radio-group></el-form-item>
       <el-form-item label="纳税人类型" v-if="createForm.type === 'company'"><el-radio-group v-model="createForm.taxpayer_type"><el-radio value="small_scale">小规模纳税人</el-radio><el-radio value="general">一般纳税人</el-radio></el-radio-group></el-form-item>
+      <!-- 城建税档次决定附加税税率（backend/enums.py 的 urban_tax_rate_tier 是真相源）：
+           取决于经营地，系统不替用户判定，未选则不允许创建。 -->
+      <el-form-item label="城建税档次">
+        <el-radio-group v-model="createForm.urban_tax_rate_tier">
+          <el-radio value="city">市区（7%）</el-radio>
+          <el-radio value="county">县城、镇（5%）</el-radio>
+          <el-radio value="other">其他地区（1%）</el-radio>
+        </el-radio-group>
+      </el-form-item>
     </el-form>
     <template #footer>
       <el-button @click="createDialogVisible = false">取消</el-button>

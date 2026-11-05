@@ -48,7 +48,18 @@ def set_opening_balance(date, cash_balance, bank_balance, paid_in_capital):
         "date": date,
         "cash_balance": cash_balance,
         "bank_balance": bank_balance,
+        "accounts_receivable": 0,
+        "inventory_value": 0,
+        "fixed_assets_original": 0,
+        "accumulated_depreciation": 0,
+        "intangible_assets_original": 0,
+        "accumulated_amortization": 0,
+        "accounts_payable": 0,
+        "tax_payable": 0,
+        "long_term_borrowings": 0,
         "paid_in_capital": paid_in_capital,
+        "retained_earnings": 0,
+        "force": False,
     })
 
 

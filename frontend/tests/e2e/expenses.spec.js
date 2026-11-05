@@ -56,14 +56,17 @@ test.describe('费用管理', () => {
       expect(rowCount).toBeGreaterThan(0);
 
       const mainTable = page.locator('.el-card .el-table').first();
-      await expect(mainTable.locator('th:has-text("日期")')).toBeVisible();
-      await expect(mainTable.locator('th:has-text("类别")')).toBeVisible();
-      await expect(mainTable.locator('th:has-text("功能分类")')).toBeVisible();
-      await expect(mainTable.locator('th:has-text("金额")')).toBeVisible();
-      await expect(mainTable.locator('th:has-text("付款状态")')).toBeVisible();
-      await expect(mainTable.locator('th:has-text("状态")')).toBeVisible();
-      await expect(mainTable.locator('th:has-text("描述")')).toBeVisible();
-      await expect(mainTable.locator('th:has-text("操作")')).toBeVisible();
+      // 表头用精确匹配：`th:has-text("状态")` 会同时命中「付款状态」和「状态」，
+      // 严格模式下解析出两个元素直接报错（不是缺列）
+      const header = (label) => mainTable.locator('th').filter({ hasText: new RegExp(`^\\s*${label}\\s*$`) });
+      await expect(header('日期')).toBeVisible();
+      await expect(header('类别')).toBeVisible();
+      await expect(header('功能分类')).toBeVisible();
+      await expect(header('金额')).toBeVisible();
+      await expect(header('付款状态')).toBeVisible();
+      await expect(header('状态')).toBeVisible();
+      await expect(header('描述')).toBeVisible();
+      await expect(header('操作')).toBeVisible();
     });
 
     test('第一行数据包含有效内容', async ({ page }) => {

@@ -37,6 +37,7 @@ SCRIPTS = ROOT / "scripts"
 if str(SCRIPTS) not in sys.path:
     sys.path.insert(0, str(SCRIPTS))
 from ruff_gate import in_ruff_scope, run_ruff
+from e2e_merge_gate import check as e2e_gate_check
 
 #: 子进程输出前缀：判据侧可能打印无关内容，按前缀取最后一行才不会被污染。
 _RESULT_PREFIX = "SMOKE-RESULT:"
@@ -74,6 +75,18 @@ def _changed_python_files(repo: Path, ref: str) -> list[str]:
         return []
     return [path.strip() for path in _text(listing.stdout).splitlines()
             if path.strip().endswith(".py")]
+
+
+def _changed_all_files(repo: Path, ref: str) -> list[str]:
+    """该 ref 相对分叉点改动的全部文件，用于判定是否触及界面/契约路径。"""
+    base = _git("merge-base", "HEAD", ref, cwd=repo)
+    if base.returncode != 0:
+        return []
+    revision = f"{_text(base.stdout).strip()}...{ref}"
+    listing = _git("diff", "--name-only", "--diff-filter=ACMR", revision, cwd=repo)
+    if listing.returncode != 0:
+        return []
+    return [line.strip() for line in _text(listing.stdout).splitlines() if line.strip()]
 
 
 def _ruff_gate(dest: Path, paths: list[str]) -> str | None:
@@ -255,6 +268,7 @@ def smoke(repo: Path, ref: str) -> tuple[bool, str]:
         changed = _changed_python_files(repo, ref)
         ruff_failure = _ruff_gate(dest, changed)
         layering_ok, layering_line = _layering_gate(dest)
+        e2e_ok, e2e_line = e2e_gate_check(dest, _changed_all_files(repo, ref))
         ruff_scope = (f"Ruff 只扫本次改动的 {len([p for p in changed if in_ruff_scope(p)])} 个 Python 文件"
                       "（存量债务不算到本分支头上，#227）")
 
@@ -265,6 +279,8 @@ def smoke(repo: Path, ref: str) -> tuple[bool, str]:
         return False, f"{criteria_line}\n{ruff_failure}"
     if not layering_ok:
         return False, f"{criteria_line}\n{layering_line}"
+    if not e2e_ok:
+        return False, f"{criteria_line}\n{e2e_line}"
     details = data["violations"]
     if details:
         return False, "\n".join([criteria_line] + details)
@@ -274,7 +290,8 @@ def smoke(repo: Path, ref: str) -> tuple[bool, str]:
         f"HEAD({ref}) 干净 checkout 护栏全扫 0 违规"
         f"（{data['rules_count']} 条规则{note}）\n"
         f"{ruff_scope}\n"
-        f"{layering_line}"
+        f"{layering_line}\n"
+        f"{e2e_line}"
     )
 
 

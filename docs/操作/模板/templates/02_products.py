@@ -33,11 +33,12 @@ def create_product(name, sku, unit, purchase_price=None, sale_price=None,
     """
     body = {
         "name": name, "sku": sku, "unit": unit,
+        "purchase_price": purchase_price if purchase_price is not None else 0,
+        "sale_price": sale_price if sale_price is not None else 0,
+        "min_stock": 0,
         "track_inventory": track_inventory, "initial_stock": initial_stock,
     }
     if initial_stock_date: body["initial_stock_date"] = initial_stock_date
-    if purchase_price is not None: body["purchase_price"] = purchase_price
-    if sale_price is not None: body["sale_price"] = sale_price
     if category: body["category"] = category
     return post("/api/products", body)
 

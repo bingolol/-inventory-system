@@ -92,6 +92,7 @@ def create_account_and_admin():
             type="company",
             code="qiaoyou",
             taxpayer_type_l3="small_scale",
+            urban_tax_rate_tier_l3="city",
             surcharge_halved_l3=True,  # 小型微利企业，附加税减半
         )
         db.add(acc)
