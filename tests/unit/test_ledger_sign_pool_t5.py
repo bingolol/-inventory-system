@@ -245,6 +245,42 @@ def test_ensure_view_rebuilds_a_stale_definition(db):
     assert again == installed, "定义已一致时重建漂了"
 
 
+def test_create_all_recreates_a_missing_view_on_existing_tables(db, typed_accounts):
+    """表全在、视图没了 → 再跑一次 create_all 必须把视图补回来（老库启动的命脉）。
+
+    MetaData 级 after_create 在 checkfirst 跳过建表时照样触发，所以已建成的库
+    缺视图也能自动补上；注册钩子一旦被重构掉，真实库会静默缺视图，直到迁移脚本
+    才爆——这条就是钉住那个后果。断言分两段：视图回来 + SUM(signed_amount) 可查。
+    """
+    from database import Base
+
+    connection = db.connection()
+    code = next(iter(typed_accounts.values()))
+    expected = connection.execute(
+        text(f"SELECT COALESCE(SUM(signed_amount), 0) FROM {VIEW_NAME} "
+             "WHERE account_code = :code"),
+        {"code": code},
+    ).scalar()
+
+    connection.execute(text("DROP VIEW " + VIEW_NAME))
+    assert connection.execute(
+        text("SELECT COUNT(*) FROM sqlite_master WHERE type = 'view' AND name = :name"),
+        {"name": VIEW_NAME}).scalar() == 0, "视图没摘掉，这段对拍会空跑"
+
+    Base.metadata.create_all(bind=db.get_bind())
+
+    rebuilt = connection.execute(
+        text("SELECT sql FROM sqlite_master WHERE type = 'view' AND name = :name"),
+        {"name": VIEW_NAME}).scalar()
+    assert rebuilt is not None, "表已存在的库上 create_all 没补建视图，老库会静默缺视图"
+    assert " ".join(SIGNED_AMOUNT_CASE_SQL.split()) in " ".join(rebuilt.split())
+    assert connection.execute(
+        text(f"SELECT COALESCE(SUM(signed_amount), 0) FROM {VIEW_NAME} "
+             "WHERE account_code = :code"),
+        {"code": code},
+    ).scalar() == expected
+
+
 def test_checkfirst_recognises_the_current_definition_only(db):
     """checkfirst 的三种现状分别判：无视图 / 旧定义 / 仅换行差异的当前定义。
 
