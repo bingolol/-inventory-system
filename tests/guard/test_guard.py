@@ -825,6 +825,66 @@ SAMPLES: dict[str, tuple[list[tuple[str, str]], list[tuple[str, str]]]] = {
              "def signed(debit, credit, account_type):\n    return debit - credit\n"),
         ],
     ),
+    "G-50": (
+        [
+            # 主形态：路由装配层手写跨字段金额减法（验收注入同款）
+            ("backend/routers/demo.py",
+             "def row_value(item):\n    x = (item.amount_l1 - item.tax_amount_l1) * 2\n    return x\n"),
+            # helper 包裹的短名读数同样是金额身份：/balance-sheet 的 balanced 校验
+            # 就是这个形状，摘掉 `# @verifies:` 必须回到红（形状对照测试另钉）
+            ("backend/routers/demo.py",
+             "def balance(ta, tle):\n    return abs(to_decimal(ta) - to_decimal(tle)) < MONEY_TOLERANCE\n"),
+            # 跨字段乘法：余额×费率这类派生在装配层重写即漂移
+            ("backend/routers/demo.py",
+             "def scaled(row):\n    return row.balance_l3 * row.rate_l3\n"),
+            # 跨字段除法：均价派生（G-29 管公式形状，本判据管金额身份）
+            ("backend/routers/demo.py",
+             "def unit_price(row):\n    return row.total_price_l1 / row.quantity_l1\n"),
+            # @verifies 只豁免减法：同函数里出现乘法必须仍红
+            ("backend/routers/demo.py",
+             "def check(amount_l1, tax_amount_l1):\n    # @verifies: 校验差值读数，不派生新金额。\n"
+             "    return amount_l1 * tax_amount_l1\n"),
+            # 豁免不对文件失明：同文件里未标注的减法照判
+            ("backend/routers/demo.py",
+             "def verify(a_l1, b_l1):\n    # @verifies: 校验。\n    return a_l1 - b_l1\n\n\n"
+             "def derive(a_l1, b_l1):\n    return a_l1 - b_l1\n"),
+        ],
+        [
+            # 调符号池取带号数：装配层只搬运
+            ("backend/routers/demo.py",
+             "from domain.ledger_sign import signed_by_side\n\n\n"
+             "def net(row):\n    return signed_by_side(row.debit_l2, row.credit_l2, 'net')\n"),
+            # 校验式调符号池：abs(signed...) 与两个池读数的差值读数都不产出新金额
+            ("backend/routers/demo.py",
+             "from domain.ledger_sign import signed_aml_amount\n\n\n"
+             "def gap(a, b):\n    return signed_aml_amount(a.debit_l2, a.credit_l2, a.account_type) "
+             "- signed_aml_amount(b.debit_l2, b.credit_l2, b.account_type)\n"),
+            # @verifies 标注的减法：平衡校验留在读侧
+            ("backend/routers/demo.py",
+             "def check(amount_l1, tax_amount_l1):\n    # @verifies: 含税 对 不含税+税额，差值只判平衡。\n"
+             "    return amount_l1 - tax_amount_l1\n"),
+            # 借贷字段成对相减属 G-49 符号池射程，G-50 不重复判
+            ("backend/routers/demo.py", "def net(line):\n    return line.debit - line.credit\n"),
+            ("backend/routers/demo.py", "def net2(debit, credit):\n    return _d(debit) - _d(credit)\n"),
+            # 日期运算：两个层级后缀日期列相减不是金额减法
+            ("backend/routers/demo.py", "def span(s, e):\n    return e.end_date_l2 - s.start_date_l1\n"),
+            # timedelta 运算同理
+            ("backend/routers/demo.py",
+             "from datetime import timedelta\n\n\n"
+             "def due(t, n):\n    return t + timedelta(days=n.days_l1)\n"),
+            # 纯字面量算术：无标识符，跨不了字段
+            ("backend/routers/demo.py", "CHUNK_BYTES = 5 * 1024 * 1024\n"),
+            # 分页算式：page/page_size 不顶金额身份
+            ("backend/routers/demo.py", "def offset_of(page, page_size):\n    return (page - 1) * page_size\n"),
+            # 百分比读数换算：乘字面量 100 用于显示
+            ("backend/routers/demo.py", "def pct(row):\n    return row.tax_rate_l2 * 100\n"),
+            # 赋值目标名为 diff 的零散减法
+            ("backend/routers/demo.py",
+             "def note(bal):\n    diff = bal.balance_l3 - bal.used_l3\n    return diff\n"),
+            # 字段×标量不属「跨字段」，手写推导公式归 G-29 拦
+            ("backend/routers/demo.py", "def half(item):\n    return item.amount_l1 / 2\n"),
+        ],
+    ),
     "G-31": (
         [
             # 业务代码散写科目字面量（字典值/字符串前缀判断/常量赋值都是账套编码）
@@ -1290,6 +1350,52 @@ def test_g49_balance_check_exemption_is_by_shape_not_by_blindness():
     hit = [v for v in _scan_rule("G-49", "backend/rules/runtime_checks.py", naked)
            if v.rule == "G-49"]
     assert hit, "去掉 abs 的同一表达式没判红：豁免不是按形状成立，而是判据对该形状失明"
+
+
+def test_g50_verifies_exemption_is_by_shape_not_by_blindness():
+    """G-50 的 `# @verifies:` 豁免按形状成立：只盖标注函数、只盖减法。
+
+    四个面成对钉死（对齐 financial_reports.py:36 的落地形状）：
+    ① 标注函数内的减法不判；② 同一表达式改成乘法必须红（校验不产出新金额，
+    乘除出现即是在派生）；③ 摘掉标注必须红；④ 同一文件里未标注的另一个函数
+    必须红且行号精确——豁免若退化成整文件失明，④ 的期望行号就变成零条。
+    """
+    annotated = ('def check(amount_l1, tax_amount_l1):\n'
+                 '    # @verifies: 平衡校验只取差值读数，不派生新金额。\n'
+                 '    return amount_l1 - tax_amount_l1\n')
+    annotated_mult = annotated.replace('amount_l1 - tax_amount_l1', 'amount_l1 * tax_amount_l1')
+    naked = ('def check(amount_l1, tax_amount_l1):\n'
+             '    return amount_l1 - tax_amount_l1\n')
+    hit = [v for v in _scan_rule("G-50", "backend/routers/financial_reports.py", annotated)
+           if v.rule == "G-50"]
+    assert not hit, f"@verifies 标注内的减法被误判：{[v.render() for v in hit]}"
+    hit = [v for v in _scan_rule("G-50", "backend/routers/financial_reports.py", annotated_mult)
+           if v.rule == "G-50"]
+    assert [v.line for v in hit] == [3], f"标注函数内的乘法没判红（只应豁免减法）：{[v.render() for v in hit]}"
+    hit = [v for v in _scan_rule("G-50", "backend/routers/financial_reports.py", naked)
+           if v.rule == "G-50"]
+    assert hit, "摘掉标注的同一减法没判红：豁免不是按形状成立"
+    both = annotated + "\n\n" + naked
+    hit = [v for v in _scan_rule("G-50", "backend/routers/financial_reports.py", both)
+           if v.rule == "G-50"]
+    assert [v.line for v in hit] == [7], (
+        "豁免范围漂了（标注函数不该报，同文件未标注函数必须报且只报函数体那一行）："
+        + "\n".join(v.render() for v in hit))
+
+
+def test_g50_debit_credit_pair_is_g49_territory():
+    """借贷字段成对相减属符号池 G-49 射程：G-50 不重复判（归属边界，不是豁免）。
+
+    两面都要钉：G-49 对裸名形状红、G-50 对它绿；helper 包裹的
+    `_d(debit) - _d(credit)` 同属借贷定号减法，G-50 同样不判。
+    """
+    for src in ('def net(line):\n    return line.debit - line.credit\n',
+                'def net2(debit, credit):\n    return _d(debit) - _d(credit)\n'):
+        g50 = [v for v in _scan_rule("G-50", "backend/routers/demo.py", src) if v.rule == "G-50"]
+        assert not g50, f"借贷成对相减不该由 G-50 判：{[v.render() for v in g50]}"
+    plain = 'def net(line):\n    return line.debit - line.credit\n'
+    g49 = [v for v in _scan_rule("G-49", "backend/routers/demo.py", plain) if v.rule == "G-49"]
+    assert g49, "借贷定号减法必须仍由 G-49 判红（归属性对照）"
 
 
 def test_bad_samples_are_flagged():

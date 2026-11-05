@@ -34,7 +34,10 @@ def list_personal_transactions(db: Session, account_id: int, skip: int = 0, limi
     sum_expense = q.filter(models.PersonalTransaction.type == EntityType.EXPENSE.value).with_entities(sqlfunc.sum(models.PersonalTransaction.amount_l1)).scalar()
     sum_expense = sum_expense if sum_expense is not None else 0
     items = q.order_by(models.PersonalTransaction.date_l1.desc()).offset(skip).limit(limit).all()
-    return total, items, _d(sum_income).quantize(Q2), _d(sum_expense).quantize(Q2)
+    income = _d(sum_income).quantize(Q2)
+    expense = _d(sum_expense).quantize(Q2)
+    # 净额在取数层算好（公式池收编口径）：路由装配层不写跨字段金额减法（护栏 G-50）。
+    return total, items, income, expense, (income - expense).quantize(Q2)
 
 
 def get_personal_category_summary(db: Session, account_id: int, type: str = None, start_date: str = None, end_date: str = None):
