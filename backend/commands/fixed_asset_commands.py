@@ -241,3 +241,69 @@ class ReverseAssetDisposalHandler(CommandHandler):
             summary=f"资产处置冲红成功，资产 #{cmd.asset_id} 恢复为在用",
             ai_hint="处置已冲红，资产恢复在用状态。如需调整折旧请单独调用 ReverseDepreciation。",
             data={"asset_id": cmd.asset_id, "status": "在用"},changes={}, success=True).to_dict()
+
+
+# ═══════════════════════════════════════════════════════════
+# 5. CreateFixedAssetWithJournal — 建卡 + 过账（命令层唯一入口）
+# ═══════════════════════════════════════════════════════════
+
+@dataclass
+class CreateFixedAssetWithJournal(Command):
+    """固定资产建卡并过账：建卡、价税分离、凭证参数拼装与 post_journal 都在命令层。
+
+    展示层（routers/fixed_assets）只 dispatch，不得直调过账原语——
+    否则命令层上的校验、幂等与审计对这条写入不生效。
+    """
+    data: Any = None
+    advancer_name: str = ""
+
+
+@register(CreateFixedAssetWithJournal)
+class CreateFixedAssetWithJournalHandler(CommandHandler):
+    def handle(self, cmd: CreateFixedAssetWithJournal, db: Any) -> Any:
+        import crud
+        from finance_integration import post_journal
+        from services.personal_advance_link import create_linked_asset_advance
+        from utils.price import tax_from_rate, with_tax_from
+
+        data = cmd.data
+        advancer_name = (cmd.advancer_name or "").strip()
+        if data.payment_method == "private_advance" and not advancer_name:
+            raise BusinessError(
+                code=ErrorCode.VALIDATION_ERROR,
+                data={"details": "个人垫付建卡必须明确填写 advancer_name（实际垫付人），不得使用系统默认姓名"},
+                ai_instruction="STOP_RETRYING. 请先向用户确认实际垫付人姓名，再提交建卡；不得猜测或使用默认姓名。")
+        if data.payment_method != "private_advance" and advancer_name:
+            raise BusinessError(
+                code=ErrorCode.VALIDATION_ERROR,
+                data={"details": "advancer_name 只在 payment_method=private_advance 时填写"})
+
+        asset = crud.create_fixed_asset(db, cmd.account_id, data, operator=cmd.operator)
+        # 价税分离：一般纳税人传 tax_rate > 0 时，engine_journal 会拆出 222102 进项税
+        tax_amount = tax_from_rate(data.original_value, data.tax_rate)
+        journal_source = {
+            "asset_id": asset.id,
+            "original_value": data.original_value,
+            "date": data.start_date,
+            "source_model": EntityType.FIXED_ASSET.value,
+            "source_id": asset.id,
+            "payment_method": data.payment_method,
+        }
+        if data.payment_method == "private_advance":
+            journal_source["amount_with_tax"] = with_tax_from(data.original_value, tax_amount)
+        else:
+            # 无供应商字段的直接路由按资产本身挂往来，付款结算沿同资产往来核销
+            journal_source["partner_id"] = asset.id
+            journal_source["partner_type"] = EntityType.FIXED_ASSET.value
+        if tax_amount > 0:
+            journal_source["tax_amount"] = tax_amount
+            journal_source.setdefault("amount_with_tax", with_tax_from(data.original_value, tax_amount))
+            journal_source["account_config"] = {"enable_vat_deduction": True}
+        post_journal(db, cmd.account_id, EntityType.FIXED_ASSET_PURCHASE.value, journal_source)
+        if data.payment_method == "private_advance":
+            # 明细不单独过账：2241 负债由资产凭证承载，明细负责按人偿还台账
+            create_linked_asset_advance(db, cmd.account_id, asset, advancer_name=advancer_name)
+        db.flush()
+        log_op(db, cmd.account_id, "create", EntityType.FIXED_ASSET.value, asset.id,
+               f"创建固定资产并过账: {asset.name}", operator=cmd.operator)
+        return asset

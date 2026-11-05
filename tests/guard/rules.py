@@ -3097,6 +3097,45 @@ def _detect_g51(rel: str, tree: ast.Module):
             break
 
 
+# ---------- 展示层直调账簿写原语（G-53，routers 射程）----------
+# import-linter 的 forbidden 契约只到模块粒度，判不出「同一模块里哪个符号是写原语」。
+# finance_integration 把写原语（post_journal/reverse_journal）与编排/读取函数
+# （get_or_create_ledger_id/get_existing_ledger_id）放在一起，模块级一刀切会误伤读侧。
+# 本判据按**符号**补这一层：
+#   - routers 里出现 post_journal / reverse_journal 的调用或 import 即红；
+#   - get_or_create_ledger_id / get_existing_ledger_id 等读侧符号不在射程（经
+#     services.finance_reads 出口调用，见 .importlinter 的 forbidden-write-primitives 契约说明）；
+#   - 写原语定义本体（backend/finance_integration.py）不扫，那是写原语的建法不是用法。
+_G53_WRITE_PRIMITIVES = frozenset({"post_journal", "reverse_journal"})
+
+
+def _detect_g53(rel: str, tree: ast.Module):
+    """展示层不得直调账簿写原语：写入必须走命令层（dispatch(Command)）。"""
+    for node in ast.walk(tree):
+        # from finance_integration import post_journal / reverse_journal
+        if isinstance(node, ast.ImportFrom) and (node.module or "").endswith("finance_integration"):
+            for alias in node.names:
+                if alias.name in _G53_WRITE_PRIMITIVES:
+                    yield Violation(
+                        "G-53", rel, node.lineno,
+                        f"展示层直接 import 账簿写原语 {alias.name}：写入必须经命令层，"
+                        "路由只 dispatch；写原语会让命令层的校验、幂等与审计失效（#271）",
+                        reason="router_calls_journal_write_primitive",
+                    )
+        # post_journal(...) / reverse_journal(...) 调用（含别名/属性形态）
+        if isinstance(node, ast.Call):
+            callee = node.func
+            name = callee.id if isinstance(callee, ast.Name) else (
+                callee.attr if isinstance(callee, ast.Attribute) else None)
+            if name in _G53_WRITE_PRIMITIVES:
+                yield Violation(
+                    "G-53", rel, node.lineno,
+                    f"展示层直接调用账簿写原语 {name}：写入必须经命令层，路由只 dispatch；"
+                    "写原语会让命令层的校验、幂等与审计失效（#271）",
+                    reason="router_calls_journal_write_primitive",
+                )
+
+
 PYTHON_DETECTORS = {
     "G-01": _detect_g01,
     "G-02": _detect_g02,
@@ -3130,6 +3169,7 @@ PYTHON_DETECTORS = {
     "G-49": _detect_g49,
     "G-50": _detect_g50,
     "G-51": _detect_g51,
+    "G-53": _detect_g53,
 }
 
 JS_DETECTORS = {
@@ -3235,6 +3275,15 @@ RULE_META_ENTRIES: tuple[RuleMeta, ...] = (
         "create_all / init_db，或放进 try 的 finally）；只摘不装会让同进程后续用例在没有"
         "防线的库上跑。防线安装器本体（backend/migrations/）不在射程；函数开头的安装算 "
         "setup 不算 restore；模块级摘除不判（无函数作用域可配对）（#256）",
+        "error",
+    ),
+    RuleMeta(
+        "G-53",
+        "展示层直调账簿写原语：backend/routers/** 出现 post_journal / reverse_journal 的"
+        "import 或调用即红（写入必须经命令层，路由只 dispatch）；get_or_create_ledger_id /"
+        "get_existing_ledger_id 等读侧符号不在射程，读侧经 services.finance_reads 出口。"
+        "写原语定义本体（backend/finance_integration.py）不扫。import-linter 的 forbidden "
+        "契约只到模块粒度，本判据补符号级那一层（#271）",
         "error",
     ),
 )
@@ -3467,6 +3516,11 @@ SCOPES = {
     "python_display_reads": FileScope(
         includes=(("backend/routers", "**/*.py"),),
     ),
+    # G-53 展示层直调写原语：射程同 G-50（路由装配层）。写原语定义本体不扫——
+    # 那是写原语的建法，不是用法；读侧经 services.finance_reads 出口后不在此范围。
+    "python_router_write_primitives": FileScope(
+        includes=(("backend/routers", "**/*.py"),),
+    ),
     "js_frontend_tests": FileScope(
         includes=(("frontend/tests", "**/*.js"),),
         excludes=("frontend/tests/e2e/qiaoyou-",),
@@ -3507,6 +3561,7 @@ SCOPED_RULES = {
     "python_attr_columns": ("G-42",),
     "python_ledger_sign": ("G-49",),
     "python_display_reads": ("G-50",),
+    "python_router_write_primitives": ("G-53",),
     "js_e2e": ("G-05", "G-08", "G-20"),
     "js_frontend_tests": ("G-09", "G-21"),
     "js_src": ("G-18", "G-19", "G-29", "G-33", "G-43"),

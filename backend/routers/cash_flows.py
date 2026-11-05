@@ -11,8 +11,8 @@ from uow import unit_of_work
 from commands.base import dispatch, dispatch_safe
 from commands.finance_commands import (
     CreateCashFlowTransaction, UpdateCashFlowTransaction, DeleteCashFlowTransaction,
+    ReverseCashFlowTransaction,
 )
-from finance_integration import reverse_journal
 from operation_result import OperationResult, EntityType, OperationType
 from datetime import datetime
 
@@ -109,27 +109,14 @@ def reverse_cash_transaction(
     operator: str = Depends(get_operator),
     db: Session = Depends(get_db)
 ):
-    """红冲现金流水：冲红总账凭证 + 标记为已冲红（不物理删除，保留审计轨迹）"""
-    import models
+    """红冲现金流水：只 dispatch，凭证冲红与审计由命令层落（reverse_journal 不在路由层直调）"""
     with unit_of_work(db):
-        transaction = get_or_404(db, models.CashFlowTransaction, transaction_id, account_id)
 
-        if transaction.is_reversed:
-            raise BusinessError(
-                code=ErrorCode.VALIDATION_ERROR,
-                data={"details": f"现金流水 #{transaction_id} 已被冲红，不可重复操作"},
-                ai_instruction="STOP_RETRYING. 该现金流水已冲红。"
-            )
-
-        # 冲红总账凭证（reverse_journal 自带幂等）
-        reverse_journal(db, account_id, EntityType.CASH_FLOW.value, transaction_id)
-
-        # 标记已冲红
-        transaction.is_reversed = True
-        transaction.reversed_at = datetime.now()
-
-        crud.log_op(db, account_id, "reverse", EntityType.CASH_FLOW.value, transaction_id,
-                  f"红冲现金流水: {transaction.type} {transaction.amount_l1}", operator=operator)
+        dispatch(ReverseCashFlowTransaction(
+            account_id=account_id,
+            operator=operator,
+            transaction_id=transaction_id,
+        ), db)
 
     op = OperationResult(
         operation=OperationType.UPDATE,

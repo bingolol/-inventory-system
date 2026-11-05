@@ -652,7 +652,7 @@ class CashFlowTransaction(Base):
     cash_flow_item_code_l2 = Column(String(10), nullable=True, comment="[L2-计算] 现金流量表项目代码: CF01~CF19", info={"source":"engine"})
     description = Column(Text, default="", comment="描述")
     transaction_date_l1 = Column(DateTime, nullable=False, comment="[L1-外部] 交易日期", info={"source":"external"})
-    source_type = Column(String(30), nullable=True, comment="来源单据类型（EntityType 成员值: payment/receipt/...）；对外字段名仍为 related_entity_type")
+    source_type = Column(String(30), nullable=True, comment="来源单据类型（EntityType 成员值: payment/receipt/...）；对外字段名 related_entity_type 经 validation_alias 映射到本列")
     source_id = Column(Integer, nullable=True, comment="来源单据ID（与 source_type 成对）")
     is_reversed = Column(Boolean, default=False, comment="是否已被冲红")
     reversed_at = Column(DateTime, nullable=True, comment="冲红时间")
@@ -697,7 +697,7 @@ class BankTransaction(Base):
     # 缺值抛 TRUTH_SOURCE_FIELD_MISSING，不得用相近分类顶替
     flow_category_l2 = Column(String(20), nullable=False, comment="[L2-计算] 现金流量分类: operating/investing/financing", info={"source":"engine"})
     cash_flow_item_code_l2 = Column(String(10), nullable=True, comment="[L2-计算] 现金流量表项目代码: CF01~CF19", info={"source":"engine"})
-    source_type = Column(String(30), nullable=True, comment="来源单据类型（EntityType 成员值: payment/receipt/...）；对外字段名仍为 related_entity_type")
+    source_type = Column(String(30), nullable=True, comment="来源单据类型（EntityType 成员值: payment/receipt/...）；对外字段名 related_entity_type 经 validation_alias 映射到本列")
     source_id = Column(Integer, nullable=True, comment="来源单据ID（与 source_type 成对）")
     created_at = Column(DateTime, default=datetime.now)
 

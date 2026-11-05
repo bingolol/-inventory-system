@@ -42,6 +42,9 @@ class DeclareVAT(Command):
     declared_vat_l1: Optional[Decimal] = None
     declared_at: Optional[datetime] = None
     source_evidence: str = ""
+    # force=True 覆盖已存在的声明：删除前冲红 vat_transfer_out 凭证，避免 dangling
+    # AccountMove 导致 BS 不平。冲红属写原语，只在命令层调用，路由不得直调。
+    force: bool = False
 
 
 @register(DeclareVAT)
@@ -73,7 +76,7 @@ class DeclareVATHandler(CommandHandler):
             VATDeclaration.account_id == cmd.account_id,
             VATDeclaration.period == cmd.period,
         ).first()
-        if existing:
+        if existing and not cmd.force:
             raise BusinessError(
                 code=ErrorCode.DUPLICATE_DECLARATION,
                 data={
@@ -82,6 +85,22 @@ class DeclareVATHandler(CommandHandler):
                     "declaration_id": existing.id,
                 },
             )
+        if existing:
+            # BR-REV: 删除前冲红 vat_transfer_out 凭证，避免 dangling AccountMove 导致 BS 不平
+            from finance_integration import reverse_journal
+            # period_hash 已在模块顶部导入；函数内再导入会把它变成局部名，
+            # 同一函数后面（vat_transfer_out 段）的 period_hash 调用就会 UnboundLocalError。
+            reverse_journal(
+                db, cmd.account_id, EntityType.VAT_TRANSFER_OUT.value,
+                period_hash(cmd.period, "vat_xfer"), force=True,
+            )
+            log_op(db, cmd.account_id, "delete", "vat_declaration", existing.id,
+                   f"VAT 申报覆盖删除: 期间={cmd.period}, "
+                   f"旧建议={existing.vat_payable_l1}, "
+                   f"旧实际申报={existing.declared_vat_l1 if existing.declared_vat_l1 is not None else '未提供'}",
+                   operator=cmd.operator)
+            db.delete(existing)
+            db.flush()
 
         # 锁定快照：读取所属期数据（区间左闭右开，边界与身份段一致）
         agg = aggregate_vat_invoices(db, cmd.account_id, period_start, period_end_exclusive)
