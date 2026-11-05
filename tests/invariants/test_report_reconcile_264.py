@@ -241,17 +241,20 @@ class TestReconcileSemantics:
 
         # 跳过项分类与原因可辨
         assert _field(res, "total_assets").skip_reason == "aggregation"
-        assert _field(res, "ending_cash").skip_reason == "escape_hatch"
-        assert _field(res, "inventory").skip_reason == "escape_hatch"
         # label=None 的内部辅助字段不进对账结果（_vat_net / _opening_retained 都是）
         assert all(f.label for f in res.fields), "对账结果不应出现 label 为空的字段"
         absent = {"_vat_net", "_opening_retained"} - {f.key for f in res.fields}
         assert absent == {"_vat_net", "_opening_retained"}, "label=None 字段应全部不进对账"
-        # 跳过的字段数与报表定义里 SUM_FIELDS/ESCAPE_HATCH 行数一致，不能漏比
+        # 跳过的字段数与报表定义里 SUM_FIELDS 行数一致，不能漏比；
+        # ESCAPE_HATCH 三条资产字段自 #265 起走等价 SQL 第二路径，不再跳过
         assert res.skipped_count == sum(
             1 for f in BALANCE_SHEET
-            if f.label is not None and f.source.formula
-            in (Formula.SUM_FIELDS, Formula.ESCAPE_HATCH, Formula.CLASSIFIED_SUM))
+            if f.label is not None and f.source.formula == Formula.SUM_FIELDS)
+        for hatch_key in ("ending_cash", "ending_bank", "inventory"):
+            hatch = _field(res, hatch_key)
+            assert not hatch.skipped, f"{hatch_key} 已登记等价 SQL 第二路径，不应跳过"
+            assert hatch.matched is True, f"{hatch_key} 基线账两路径应一致"
+            assert hatch.sql_value == hatch.engine_value, f"{hatch_key} 两侧取值应相同"
 
         s = res.to_dict()["summary"]
         assert s["total"] == s["verified"] + s["skipped"]
