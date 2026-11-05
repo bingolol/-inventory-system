@@ -41,6 +41,7 @@ class ErrorCode(str, Enum):
     ORDER_INVALID_STATE = "ORDER_INVALID_STATE"
     ORDER_EMPTY_ITEMS = "ORDER_EMPTY_ITEMS"
     ORDER_DUPLICATE_PRODUCT = "ORDER_DUPLICATE_PRODUCT"
+    UNIT_PRICE_ZERO_UNSUPPORTED = "UNIT_PRICE_ZERO_UNSUPPORTED"
     PURCHASE_LINE_TAX_DETAIL_REQUIRED = "PURCHASE_LINE_TAX_DETAIL_REQUIRED"
 
     # 发票 (3xxx)
@@ -276,6 +277,13 @@ ERROR_REGISTRY: dict[ErrorCode, tuple[int, ActionType, str, str]] = {
     ),
 
     # 订单
+    ErrorCode.UNIT_PRICE_ZERO_UNSUPPORTED: (
+        422, ActionType.USER_INPUT,
+        "本系统不支持 0 单价行（无赠品/无偿赠送业务）：字段“{field_label}”必须大于 0，收到 {unit_price}。"
+        "合法取值：{valid_values_text}",
+        "STOP_RETRYING. 单价必须大于 0。本系统没有赠品/无偿赠送业务，也不做视同销售；"
+        "请让用户提供真实成交单价，不要填 0 或按市场价代算。",
+    ),
     ErrorCode.ORDER_NOT_FOUND: (
         404, ActionType.NONE,
         "{order_type}不存在: ID={order_id}",

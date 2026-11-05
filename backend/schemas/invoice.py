@@ -85,8 +85,9 @@ class InvoiceItemCreate(BaseModel):
     """发票商品明细行"""
     product_id: int
     quantity: int = Field(..., ge=0, description="普通发票必须 >0；销售折让红字行可为 0")
-    unit_price: Decimal = Field(..., ge=0, max_digits=12, decimal_places=6,
-        description="不含税单价。普通发票行金额 = quantity × unit_price（不含税）")
+    # 0 单价行显式拒绝：本系统不支持赠品/无偿赠送业务，也不接视同销售引擎（#255）
+    unit_price: Decimal = Field(..., gt=0, max_digits=12, decimal_places=6,
+        description="不含税单价，必须大于 0。0 单价行（赠品/无偿赠送）本系统不支持")
     tax_rate: Decimal = Field(..., ge=0, le=1, max_digits=12, decimal_places=3,
         description="行项税率，必填。一般纳税人13%/9%/6%，小规模1%，出口0%")
     amount_without_tax: Optional[Decimal] = Field(None, max_digits=12, decimal_places=2,

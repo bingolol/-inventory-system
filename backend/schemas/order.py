@@ -27,8 +27,9 @@ _item_to_orm_mapper = SchemaMapper([
 class PurchaseItemCreate(BaseModel):
     product_id: int
     quantity: int = Field(..., gt=0)
-    unit_price: Decimal = Field(..., ge=0, max_digits=12, decimal_places=6,
-        description="不含税单价。行金额 = quantity × unit_price，税额另计。")
+    # 0 单价行显式拒绝：本系统不支持赠品/无偿赠送业务，也不接视同销售引擎（#255）
+    unit_price: Decimal = Field(..., gt=0, max_digits=12, decimal_places=6,
+        description="不含税单价，必须大于 0。0 单价行（赠品/无偿赠送）本系统不支持")
     tax_rate: Decimal = Field(..., ge=0, le=1, max_digits=12, decimal_places=3)
     tax_amount: Optional[Decimal] = Field(None, max_digits=12, decimal_places=2,
         description="票面行税额；旧单为空")
@@ -112,8 +113,9 @@ class PurchaseOrderOut(BaseModel):
 class SaleItemCreate(BaseModel):
     product_id: int
     quantity: int = Field(..., gt=0)
-    unit_price: Decimal = Field(..., ge=0, max_digits=12, decimal_places=6,
-        description="不含税单价。行金额 = quantity × unit_price，税额另计。")
+    # 0 单价行显式拒绝：本系统不支持赠品/无偿赠送业务，也不接视同销售引擎（#255）
+    unit_price: Decimal = Field(..., gt=0, max_digits=12, decimal_places=6,
+        description="不含税单价，必须大于 0。0 单价行（赠品/无偿赠送）本系统不支持")
     tax_rate: Decimal = Field(..., ge=0, le=1, max_digits=12, decimal_places=3)
 
     def to_orm_kwargs(self) -> dict:

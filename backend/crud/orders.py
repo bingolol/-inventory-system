@@ -23,9 +23,17 @@ def _distribute_total_price(items_data: list, target_total):
     """将自定义总额与明细合计的差额分配到各行单价
 
     策略：
-    - 优先分配给 unit_price==0 的行（按数量加权）
-    - 所有行都有单价时按金额比例分配（整体打折/加价）
-    - 尾差给最后一行，确保合计精确
+    - 所有行都有单价时按金额比例分配（整体打折/加价）——**这是现役分支**：
+      整单总价与明细合计不一致时由它把差额摊回各行单价，与赠品无关。
+    - 若存在 unit_price==0 的行，优先按数量加权分配给这些行。
+
+    **显式边界（#255）**：0 单价行已在 schema 层显式拒绝（schemas/order.py 与
+    schemas/invoice.py 的 unit_price 都是 gt=0），所以上面那条「0 单价行优先分配」
+    分支对新数据不可达。保留它是因为：它是同一函数里「差额怎么摊」的另一半策略，
+    删掉会让整单总价落在 0 单价行上的历史单据无法重算；它不是死代码，而是
+    **拒绝 0 单价之后不再被新数据触发的历史兼容分支**。删它要连带处理历史单据
+    重算，另立票（不在 #255 射程）。
+    - 尾差给最后一行，确保合计精确。
     """
     raw_total = sum(to_decimal(it['total_price_l1']) for it in items_data)
     target_total = to_decimal(target_total)
