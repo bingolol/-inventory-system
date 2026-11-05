@@ -6,6 +6,10 @@ git HEAD：提交前后工作区内容不变，指纹不变；反过来，改了
 界面测试，指纹立刻失配。冒烟扫的是干净 checkout，因此本判据同时能抓
 「改了没提交」——工作区跑过 e2e、提交树却是旧版，指纹同样对不上。
 
+指纹的口径：只算源码内容。换行装饰（CRLF/LF，取决于 checkout 的 core.autocrlf）
+与被 .gitignore 忽略的运行产物都不参与 —— 否则「同一份提交」在不同 checkout 里
+会得出不同指纹，判据就从「源码有没有变」退化成「用哪个客户端 checkout 过」。
+
 用法：
     python scripts/e2e_merge_gate.py --record base bills funds intake books tax system qiaoyou
     python scripts/e2e_merge_gate.py --check <改动路径...>
@@ -33,6 +37,25 @@ SENSITIVE_PREFIXES = (
 #: 与 run_isolated_browser_tests.py 的 DOMAIN_ALIASES 同一组模块。
 MODULES = ("base", "bills", "funds", "intake", "books", "tax", "system", "qiaoyou")
 
+#: 跑界面测试会在敏感目录里落下被 .gitignore 忽略的产物（Playwright 的登录态、
+#: 失败截图、报告页）。它们每跑一次就变，算进指纹会让「刚跑完测试」立刻失配，
+#: 表现为门禁永远无法通过 —— 与源码是否改动无关，因此按目录名整块排除。
+ARTIFACT_PARTS = frozenset({
+    "__pycache__", "node_modules", ".pytest_cache",
+    ".auth", "test-results", "playwright-report", "blob-report",
+})
+
+
+def _content_bytes(path: Path) -> bytes:
+    """指纹只看源码内容，不看落盘的换行装饰。
+
+    core.autocrlf=true 的机器（本机是 WorkBuddy 自带的 PortableGit，系统级配置）
+    checkout 出来是 CRLF，而 merge_smoke_check 用 `git archive` 导出的是仓库里的
+    LF。同一份提交因此能算出两个指纹：--record 在工作区算、冒烟在导出树算，
+    门禁永远对不上。归一之后两边同值，判据回到「源码有没有变」这件事本身。
+    """
+    return path.read_bytes().replace(b"\r\n", b"\n")
+
 
 def source_fingerprint(root: Path) -> str:
     """对界面/契约源码内容取摘要；路径与内容都参与，增删文件也会变。"""
@@ -40,12 +63,12 @@ def source_fingerprint(root: Path) -> str:
     paths = sorted(
         path for prefix in SENSITIVE_PREFIXES
         for path in (root / prefix).rglob("*")
-        if path.is_file() and "__pycache__" not in path.parts and "node_modules" not in path.parts
+        if path.is_file() and not ARTIFACT_PARTS.intersection(path.relative_to(root).parts)
     )
     for path in paths:
         digest.update(str(path.relative_to(root)).replace("\\", "/").encode("utf-8"))
         digest.update(b"\0")
-        digest.update(path.read_bytes())
+        digest.update(_content_bytes(path))
         digest.update(b"\0")
     return digest.hexdigest()
 

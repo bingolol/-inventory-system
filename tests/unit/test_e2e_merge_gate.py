@@ -80,3 +80,35 @@ def test_record_accumulates_modules(source_tree, isolated_evidence):
     gate.record(source_tree, list(gate.MODULES[:4]))
     gate.record(source_tree, list(gate.MODULES[4:]))
     assert json.loads(isolated_evidence.read_text(encoding="utf-8"))["modules"] == sorted(gate.MODULES)
+
+
+def test_line_endings_do_not_change_fingerprint(source_tree):
+    """同一份源码落成 CRLF 或 LF，指纹必须相同。
+
+    core.autocrlf=true 的机器 checkout 出 CRLF、`git archive` 导出 LF：--record 与
+    合并冒烟算的若是两个指纹，门禁就永远失配（#274 合并后在主目录复现）。
+    """
+    target = source_tree / "frontend" / "src" / "Products.vue"
+    target.write_bytes(b"const form = {}\n")
+    lf = gate.source_fingerprint(source_tree)
+    target.write_bytes(b"const form = {}\r\n")
+    assert gate.source_fingerprint(source_tree) == lf
+
+
+def test_ignored_run_artifacts_do_not_change_fingerprint(source_tree):
+    """界面测试落下的登录态/截图/报告被 .gitignore 忽略，不得扰动指纹。"""
+    before = gate.source_fingerprint(source_tree)
+    for rel in ("frontend/tests/e2e/.auth/state.json",
+                "frontend/tests/e2e/test-results/失败.png",
+                "frontend/tests/e2e/playwright-report/index.html"):
+        target = source_tree / rel
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text("artifact", encoding="utf-8")
+    assert gate.source_fingerprint(source_tree) == before
+
+
+def test_new_source_file_still_changes_fingerprint(source_tree):
+    """排除产物不等于放宽口径：新增源码文件仍必须改变指纹。"""
+    before = gate.source_fingerprint(source_tree)
+    (source_tree / "frontend" / "src" / "Orders.vue").write_text("const orders = 1", encoding="utf-8")
+    assert gate.source_fingerprint(source_tree) != before
