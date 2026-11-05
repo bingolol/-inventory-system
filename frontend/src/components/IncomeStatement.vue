@@ -22,14 +22,22 @@
       <div class="is-cards">
         <div class="is-card">
           <div class="is-card-header c-primary">营业收入</div>
-          <div class="is-card-value c-primary">{{ formatMoney(d.revenue) }}</div>
+          <button v-if="hasDrill('revenue')" type="button" class="is-card-value is-amount-btn c-primary"
+            :aria-expanded="openRow === 'revenue' ? 'true' : 'false'" aria-label="展开 营业收入 的组成项"
+            @click="toggleRow('revenue')">{{ formatMoney(d.revenue) }}</button>
+          <div v-else class="is-card-value c-primary">{{ formatMoney(d.revenue) }}</div>
           <div class="is-card-formula">总账 6001/6051 不含税净发生额 · 区间为所选起止日期</div>
+          <ReportFieldDrill v-if="openRow === 'revenue'" field-label="营业收入" :contributions="contribs.revenue || []" />
         </div>
 
         <div class="is-card">
           <div class="is-card-header c-warning">营业成本</div>
-          <div class="is-card-value c-warning">{{ formatMoney(d.cost_of_goods_sold) }}</div>
+          <button v-if="hasDrill('cost_of_goods_sold')" type="button" class="is-card-value is-amount-btn c-warning"
+            :aria-expanded="openRow === 'cost_of_goods_sold' ? 'true' : 'false'" aria-label="展开 营业成本 的组成项"
+            @click="toggleRow('cost_of_goods_sold')">{{ formatMoney(d.cost_of_goods_sold) }}</button>
+          <div v-else class="is-card-value c-warning">{{ formatMoney(d.cost_of_goods_sold) }}</div>
           <div class="is-card-formula">已售商品的成本合计</div>
+          <ReportFieldDrill v-if="openRow === 'cost_of_goods_sold'" field-label="营业成本" :contributions="contribs.cost_of_goods_sold || []" />
         </div>
 
         <div class="is-card is-card-hl">
@@ -42,9 +50,20 @@
       <div class="is-breakdown">
         <div class="is-breakdown-title">费用明细</div>
         <div class="is-breakdown-cols">
-          <div class="is-bd-item"><span class="is-bd-label">销售费用</span><span class="is-bd-value">{{ formatMoney(d.selling_expenses) }}</span></div>
-          <div class="is-bd-item"><span class="is-bd-label">管理费用</span><span class="is-bd-value">{{ formatMoney(d.administrative_expenses) }}</span></div>
-          <div class="is-bd-item"><span class="is-bd-label">财务费用</span><span class="is-bd-value">{{ formatMoney(d.financial_expenses) }}</span></div>
+          <template v-for="item in EXPENSE_ITEMS" :key="item.key">
+            <div class="is-bd-cell">
+              <button v-if="hasDrill(item.key)" type="button" class="is-bd-item is-bd-btn"
+                :aria-expanded="openRow === item.key ? 'true' : 'false'"
+                :aria-label="`展开 ${item.label} 的组成项`"
+                @click="toggleRow(item.key)">
+                <span class="is-bd-label">{{ item.label }}</span><span class="is-bd-value">{{ formatMoney(d[item.key]) }}</span>
+              </button>
+              <div v-else class="is-bd-item">
+                <span class="is-bd-label">{{ item.label }}</span><span class="is-bd-value">{{ formatMoney(d[item.key]) }}</span>
+              </div>
+              <ReportFieldDrill v-if="openRow === item.key" :field-label="item.label" :contributions="contribs[item.key] || []" />
+            </div>
+          </template>
           <div class="is-bd-item is-bd-total"><span class="is-bd-label">费用合计</span><span class="is-bd-value">{{ formatMoney(d.total_operating_expenses) }}</span></div>
         </div>
       </div>
@@ -56,11 +75,33 @@
         </div>
         <div class="is-fc-step" v-if="d.non_operating_income || d.non_operating_expense">
           <div class="is-fc-expr">营业利润 + 营业外收入 − 营业外支出 = 利润总额</div>
-          <div class="is-fc-num">{{ formatMoney(d.operating_profit) }} + {{ formatMoney(d.non_operating_income) }} − {{ formatMoney(d.non_operating_expense) }} = <strong>{{ formatMoney(d.gross_profit_total) }}</strong></div>
+          <div class="is-fc-num">
+            {{ formatMoney(d.operating_profit) }} +
+            <button v-if="hasDrill('non_operating_income')" type="button" class="is-fc-amount"
+              :aria-expanded="openRow === 'non_operating_income' ? 'true' : 'false'" aria-label="展开 营业外收入 的组成项"
+              @click="toggleRow('non_operating_income')">{{ formatMoney(d.non_operating_income) }}</button>
+            <span v-else>{{ formatMoney(d.non_operating_income) }}</span>
+            −
+            <button v-if="hasDrill('non_operating_expense')" type="button" class="is-fc-amount"
+              :aria-expanded="openRow === 'non_operating_expense' ? 'true' : 'false'" aria-label="展开 营业外支出 的组成项"
+              @click="toggleRow('non_operating_expense')">{{ formatMoney(d.non_operating_expense) }}</button>
+            <span v-else>{{ formatMoney(d.non_operating_expense) }}</span>
+            = <strong>{{ formatMoney(d.gross_profit_total) }}</strong>
+          </div>
+          <ReportFieldDrill v-if="openRow === 'non_operating_income'" field-label="营业外收入" :contributions="contribs.non_operating_income || []" />
+          <ReportFieldDrill v-if="openRow === 'non_operating_expense'" field-label="营业外支出" :contributions="contribs.non_operating_expense || []" />
         </div>
         <div class="is-fc-step">
           <div class="is-fc-expr">利润总额 − 所得税费用 = 净利润</div>
-          <div class="is-fc-num">{{ formatMoney(d.gross_profit_total) }} − {{ formatMoney(d.income_tax_expense) }} = <strong>{{ formatMoney(d.net_profit) }}</strong></div>
+          <div class="is-fc-num">
+            {{ formatMoney(d.gross_profit_total) }} −
+            <button v-if="hasDrill('income_tax_expense')" type="button" class="is-fc-amount"
+              :aria-expanded="openRow === 'income_tax_expense' ? 'true' : 'false'" aria-label="展开 所得税费用 的组成项"
+              @click="toggleRow('income_tax_expense')">{{ formatMoney(d.income_tax_expense) }}</button>
+            <span v-else>{{ formatMoney(d.income_tax_expense) }}</span>
+            = <strong>{{ formatMoney(d.net_profit) }}</strong>
+          </div>
+          <ReportFieldDrill v-if="openRow === 'income_tax_expense'" field-label="所得税费用" :contributions="contribs.income_tax_expense || []" />
         </div>
       </div>
     </div>
@@ -72,9 +113,17 @@
 import { ref, watch } from 'vue'
 import financeApi from '../api/finance'
 import { formatMoney, formatDate } from '../utils/format'
+import { normalizeTraceReadings } from '../utils/reportTrace'
 import { useAccountAwareData } from '../composables/useAccountAwareData'
 import { handleError } from '../utils/errorHandler'
 import { yearStart, today } from '../utils/date'
+import ReportFieldDrill from './ReportFieldDrill.vue'
+
+const EXPENSE_ITEMS = [
+  { key: 'selling_expenses', label: '销售费用' },
+  { key: 'administrative_expenses', label: '管理费用' },
+  { key: 'financial_expenses', label: '财务费用' },
+]
 
 const props = defineProps({
   startDate: { type: String, default: () => yearStart() },
@@ -82,16 +131,26 @@ const props = defineProps({
 })
 const loading = ref(false)
 const d = ref(null)
+const contribs = ref({})
+const openRow = ref('')
 const s = ref(props.startDate)
 const e = ref(props.endDate)
 
 watch(() => [props.startDate, props.endDate], ([ns, ne]) => { s.value = ns; e.value = ne; load() })
 const load = async () => {
   loading.value = true
-  try { d.value = await financeApi.getIncomeStatement(s.value, e.value) }
+  openRow.value = ''
+  try {
+    const { values, contributions } = normalizeTraceReadings(
+      await financeApi.getIncomeStatement(s.value, e.value, { trace: true }))
+    d.value = values
+    contribs.value = contributions
+  }
   catch (err) { handleError(err, { defaultMsg: '加载利润表失败，请检查所选起止日期与总账数据' }); d.value = null }
   finally { loading.value = false }
 }
+const hasDrill = key => (contribs.value[key] || []).length > 0
+const toggleRow = key => { openRow.value = openRow.value === key ? '' : key }
 useAccountAwareData(load)
 </script>
 
@@ -117,6 +176,14 @@ useAccountAwareData(load)
 .is-card-header { font-size: 13px; font-weight: 600; color: var(--text-primary); margin-bottom: 6px; }
 .is-card-value { font-size: 22px; font-weight: 700; margin-bottom: 6px; font-family: 'Consolas', 'Monaco', monospace; }
 .is-card-formula { font-size: 12px; color: var(--text-secondary); }
+.is-amount-btn {
+  display: block; width: 100%; text-align: left; background: none; border: none;
+  padding: 0; cursor: pointer; font: inherit; font-size: 22px; font-weight: 700;
+  margin-bottom: 6px; font-family: 'Consolas', 'Monaco', monospace;
+  text-decoration: underline dotted; text-underline-offset: 4px;
+}
+.is-amount-btn:hover, .is-amount-btn:focus-visible { text-decoration: underline; }
+.is-amount-btn:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; border-radius: 4px; }
 
 .is-breakdown { margin-bottom: 16px; }
 .is-breakdown-title { font-size: 14px; font-weight: 600; color: var(--text-primary); margin-bottom: 8px; }
@@ -129,6 +196,11 @@ useAccountAwareData(load)
 .is-bd-value { font-size: 16px; font-weight: 700; color: var(--danger); font-family: 'Consolas', 'Monaco', monospace; }
 .is-bd-total { background: var(--danger-light); border-color: #fce4e4; }
 .is-bd-total .is-bd-value { font-size: 18px; }
+.is-bd-cell { display: flex; flex-direction: column; }
+.is-bd-btn { font: inherit; text-align: left; cursor: pointer; }
+.is-bd-btn .is-bd-value { text-decoration: underline dotted; text-underline-offset: 3px; }
+.is-bd-btn:hover .is-bd-value, .is-bd-btn:focus-visible .is-bd-value { text-decoration: underline; }
+.is-bd-btn:focus-visible { outline: 2px solid var(--primary); outline-offset: 1px; }
 
 .is-formula-chain { display: flex; flex-direction: column; gap: 8px; }
 .is-fc-step {
@@ -138,4 +210,10 @@ useAccountAwareData(load)
 .is-fc-expr { font-size: 13px; color: var(--text-secondary); margin-bottom: 4px; font-family: 'Consolas', 'Monaco', monospace; }
 .is-fc-num { font-size: 15px; color: var(--text-regular); font-family: 'Consolas', 'Monaco', monospace; }
 .is-fc-num strong { color: var(--primary); font-size: 17px; }
+.is-fc-amount {
+  background: none; border: none; padding: 0; font: inherit; cursor: pointer;
+  text-decoration: underline dotted; text-underline-offset: 3px;
+}
+.is-fc-amount:hover, .is-fc-amount:focus-visible { text-decoration: underline; }
+.is-fc-amount:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; border-radius: 2px; }
 </style>

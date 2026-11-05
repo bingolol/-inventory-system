@@ -173,7 +173,9 @@ const data = ref(null)
 const reportType = ref('monthly')
 const reportDate = ref(props.date)
 const activeSheet = ref('bs')
-const viewMode = ref('template') // 'template' | 'table'
+// 默认落在表格视图：逐格下钻按钮（traceAria/openTrace）只在表格视图渲染，
+// 模板预览用工具栏的显示方式切换进入。
+const viewMode = ref('table') // 'table' | 'template'
 const traceVisible = ref(false)
 const traceParams = ref(null)
 
