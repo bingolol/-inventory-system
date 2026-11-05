@@ -779,7 +779,11 @@ def _account_type_context_node_ids(tree: ast.Module) -> set[int]:
 
 def _detect_g32(rel: str, tree: ast.Module):
     """业务代码禁止散写实体类型字符串，改用 EntityType.X.value（#129/#149）。"""
-    if rel in ("backend/operation_result.py", "backend/account_codes.py"):
+    # account_codes 是账户类型词汇的权威；ledger_sign 是科目类型→正常余额方向的
+    # 唯一声明表——两处类型词与实体键在 "expense"/"income" 上同名，属另一命名
+    # 空间（_is_account_type_expr 同口径），不在 G-32 射程。
+    if rel in ("backend/operation_result.py", "backend/account_codes.py",
+               "backend/domain/ledger_sign.py"):
         return
     keys = _entity_key_values()
     skip = (_docstring_node_ids(tree) | _fstring_part_node_ids(tree)
@@ -2743,7 +2747,7 @@ def _detect_g43_js(rel: str, source: str):
 
 
 # ---------- 借贷定号散写（G-49，符号池）----------
-# 定号算式的唯一去处是 backend/domain/ledger_sign.py（三个函数 + 视图引用的
+# 定号算式的唯一去处是 backend/domain/ledger_sign.py（符号池函数 + 视图引用的
 # SIGNED_AMOUNT_CASE_SQL）。认三种形状：Python 里两端都是分录行借贷字段的减法、
 # SQL 字符串里的同一减法、SQL 字符串里手写 account_type 定号 CASE（视图之外再抄一份）。
 # 两类形状不判，且都不是豁免表而是判据定义：

@@ -11,8 +11,10 @@ import pytest
 from sqlalchemy import text
 
 from account_codes import CHART_OF_ACCOUNTS
+import domain.ledger_sign as ledger_sign
 from domain.ledger_sign import (
-    SIGNED_AMOUNT_CASE_SQL, account_is_debit, signed_aml_amount,
+    CREDIT_NORMAL_TYPES, DEBIT_NORMAL_TYPES, SIGNED_AMOUNT_CASE_SQL,
+    account_is_debit, signed_amount_case_sql, signed_aml_amount,
 )
 from migrations import signed_ledger_view
 from migrations.signed_ledger_view import VIEW_NAME, SIGNED_BALANCE_SQL, ensure_view
@@ -106,6 +108,27 @@ def test_view_signed_amount_equals_pool_for_every_account_type(db, typed_account
         assert view_total == sum(expected, Decimal("0"))
 
 
+def test_expense_side_flip_turns_view_parity_red(db, typed_accounts, monkeypatch):
+    """反证（视图面）：把唯一表里 expense 挪回贷方为正，视图对拍必须立刻红出 expense。
+
+    视图 DDL 由冻结常量建成，Python 判定读活表——表翻回去的瞬间两者分叉，
+    正是「只改一边」要看得见红的那个现场。
+    """
+    monkeypatch.setattr(ledger_sign, "DEBIT_NORMAL_TYPES",
+                        ledger_sign.DEBIT_NORMAL_TYPES - {"expense"})
+    expense_code = _type_to_code()["expense"]
+    rows = db.connection().execute(
+        text(f"SELECT debit_l2, credit_l2, signed_amount FROM {VIEW_NAME} "
+             "WHERE account_code = :code ORDER BY debit_l2 DESC"),
+        {"code": expense_code},
+    ).fetchall()
+    assert rows, "expense 科目没取到分录行，反证会空跑"
+    expected = [signed_aml_amount(Decimal(str(r[0])), Decimal(str(r[1])), "expense")
+                for r in rows]
+    actual = [Decimal(str(r[2])) for r in rows]
+    assert actual != expected, "expense side 翻回去后视图对拍仍绿，反证失效"
+
+
 def test_pool_fragment_matches_python_over_the_whole_vocabulary(db):
     """账套清单里每种科目类型，SQL 片段与 Python 判定都同号。"""
     diverged = _parity_divergences(
@@ -114,11 +137,12 @@ def test_pool_fragment_matches_python_over_the_whole_vocabulary(db):
 
 
 def test_pool_fragment_matches_python_for_shapes_without_a_real_row(db):
-    """空类型、NULL 类型、大小写分叉、比前缀短的科目类型：表达式层也要同号。
+    """空类型、NULL 类型、大小写分叉、不在声明表里的科目类型：表达式层也要同号。
 
     account_type 列 NOT NULL 且账套用词全小写，这些形状进不了真行，只能在
-    表达式层对齐——startswith 大小写敏感，SQL 侧用 substr 比较（BINARY 排序）
-    才不会一个认 'Asset' 一个不认。
+    表达式层对齐——`in` 集合判定大小写敏感（SQLite 文本比较 BINARY 排序，
+    列未声明 COLLATE），SQL 侧 IN 白名单与 Python 的 `in frozenset` 才不会
+    一个认 'Asset' 一个不认。
     """
     diverged = _parity_divergences(db.connection(), SIGNED_AMOUNT_CASE_SQL, EDGE_TYPES)
     assert diverged == [], f"两面口径分叉：{diverged}"
@@ -145,34 +169,47 @@ def test_installed_view_is_built_from_the_pool_fragment(db):
 
 
 def test_python_side_sign_table_is_frozen():
-    """钉住现行口径：正常余额在借方只有 asset 前缀，备抵除外。
+    """钉住 #258 拍板的唯一声明表：借方为正含 expense，备抵归贷方。
 
-    费用类走借方是账簿常识，engine_ledger 与 AS-01 校验都按费用在借方取数；
-    并进来会改报表数值，属口径决定而不是收敛。本用例只保证这次收敛没动它。
+    表在 domain/ledger_sign 唯一声明，账套词汇表里的每个类型必须恰落在
+    借/贷两个集合之一——新增科目类型漏声明时这条先红，不许落进「表外默认」。
     """
-    assert {t for t in _type_to_code() if account_is_debit(t)} == {
-        "asset", "asset_receivable", "asset_prepaid"}
+    assert DEBIT_NORMAL_TYPES == {"asset", "asset_receivable", "asset_prepaid", "expense"}
+    assert CREDIT_NORMAL_TYPES == {"liability", "liability_payable", "liability_advance",
+                                   "equity", "income", "asset_contra"}
+    vocabulary = set(_type_to_code())
+    assert vocabulary <= DEBIT_NORMAL_TYPES | CREDIT_NORMAL_TYPES, (
+        f"账套出现未声明方向的类型：{sorted(vocabulary - DEBIT_NORMAL_TYPES - CREDIT_NORMAL_TYPES)}")
+    assert not DEBIT_NORMAL_TYPES & CREDIT_NORMAL_TYPES
+    assert {t for t in vocabulary if account_is_debit(t)} == {
+        "asset", "asset_receivable", "asset_prepaid", "expense"}
 
 
 def test_divergent_case_fragment_is_caught_by_the_parity_check(db):
-    """负对照：把 SQL 面换成仓库里另一份口径（engine_ledger 那一族：asset 前缀或费用，
-    且不排除备抵科目），对拍必须报出 asset_contra 与 expense 两条分叉。
+    """反证：把唯一表里 expense 的 side 改回贷方为正、按改动后的表重建 SQL 面，
+    对拍必须报出 expense——对拍用例红得出来，才证明它咬得住 expense 归借方。
 
-    没有这条，正面用例绿了也证明不了断言咬得住——两面各改一遍只留下一边时，
-    要看得见红的就是这套比对。报出的两条也正是符号池与 engine_ledger 的口径差，
-    属口径决定（#258），本票只登记不修。
+    费用归借方是 #258 拍板口径，把它翻回去就是回退口径；这条保证翻回去的
+    第一现场不是静默绿灯。
     """
-    divergent = (
-        "CASE "
-        "WHEN substr(account_type, 1, 5) = 'asset' "
-        "OR substr(account_type, 1, 7) = 'expense' "
-        "THEN COALESCE(debit_l2, 0) - COALESCE(credit_l2, 0) "
-        "ELSE COALESCE(credit_l2, 0) - COALESCE(debit_l2, 0) "
-        "END"
-    )
-    diverged = _parity_divergences(db.connection(), divergent, sorted(_type_to_code()))
-    assert [t for t, _sql, _py in diverged] == ["asset_contra", "expense"], (
+    flipped = signed_amount_case_sql(DEBIT_NORMAL_TYPES - {"expense"})
+    diverged = _parity_divergences(db.connection(), flipped, sorted(_type_to_code()))
+    assert [t for t, _sql, _py in diverged] == ["expense"], (
         f"对拍没抓住 SQL 面的口径漂移：{diverged}")
+
+
+def test_table_edit_without_sql_rebuild_is_caught(db, monkeypatch):
+    """反证：只改 Python 表、SQL 面还停在冻结常量时，对拍必须报 expense。
+
+    SIGNED_AMOUNT_CASE_SQL 在 import 时按当时的表生成；表改了而 SQL 面不跟
+    （不重建视图/不重启进程），两面就漂移——这条证明该漂移形状在对拍射程内。
+    """
+    monkeypatch.setattr(ledger_sign, "DEBIT_NORMAL_TYPES",
+                        ledger_sign.DEBIT_NORMAL_TYPES - {"expense"})
+    diverged = _parity_divergences(db.connection(), SIGNED_AMOUNT_CASE_SQL,
+                                   sorted(_type_to_code()))
+    assert [t for t, _sql, _py in diverged] == ["expense"], (
+        f"表改了 SQL 面没跟，对拍却没报：{diverged}")
 
 
 def test_222104_audit_balance_is_fed_by_the_view(db):
