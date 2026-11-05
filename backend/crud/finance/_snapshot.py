@@ -38,6 +38,7 @@ from typing import Dict, FrozenSet, List, Set, Tuple
 from sqlalchemy.orm import Session
 
 import models
+from domain.ledger_sign import signed_by_side
 from utils import _d
 from models_finance import Ledger, LedgerAccount, AccountMove, AccountMoveLine
 from errors import BusinessError, ErrorCode
@@ -258,29 +259,29 @@ class LedgerSnapshot:
     def bal(self, code: str) -> Decimal:
         """资产/费用余额: 借-贷。替代 _bal()"""
         d, c = self.cum_dc(code)
-        return d - c
+        return signed_by_side(d, c, 'debit')
 
     def bal_at(self, code: str, cutoff: datetime) -> Decimal:
         """资产/费用余额在任意截止日。替代 _bal(db, ledger, code, cutoff)。"""
         d, c = self.cum_dc_at(code, cutoff)
-        return d - c
+        return signed_by_side(d, c, 'debit')
 
     def crd(self, code: str) -> Decimal:
         """负债/权益/收入余额: 贷-借。替代 _crd()"""
         d, c = self.cum_dc(code)
-        return c - d
+        return signed_by_side(d, c, 'credit')
 
     def crd_at(self, code: str, cutoff: datetime) -> Decimal:
         """负债/权益/收入余额在任意截止日。替代 _crd(db, ledger, code, cutoff)。"""
         d, c = self.cum_dc_at(code, cutoff)
-        return c - d
+        return signed_by_side(d, c, 'credit')
 
     def crd_prefix(self, code: str) -> Decimal:
         """负债前缀余额（贷-借）：总科目本身及其全部子科目累计到 bs_cutoff。"""
         total = Decimal("0")
         for full_code, (debit, credit) in self._cum.items():
             if full_code == code or full_code.startswith(code):
-                total += credit - debit
+                total += signed_by_side(debit, credit, 'credit')
         return total
 
     # ── 实例追溯方法 ──
@@ -370,22 +371,22 @@ class LedgerSnapshot:
     def trace_bal(self, code: str) -> Tuple[Decimal, List[int]]:
         """资产/费用余额 + AML ids: 借-贷。"""
         d, c, ids = self.trace_cum_dc(code)
-        return d - c, ids
+        return signed_by_side(d, c, 'debit'), ids
 
     def trace_bal_at(self, code: str, cutoff: datetime) -> Tuple[Decimal, List[int]]:
         """资产/费用余额在任意截止日 + AML ids。"""
         d, c, ids = self.trace_cum_dc_at(code, cutoff)
-        return d - c, ids
+        return signed_by_side(d, c, 'debit'), ids
 
     def trace_crd(self, code: str) -> Tuple[Decimal, List[int]]:
         """负债/权益/收入余额 + AML ids: 贷-借。"""
         d, c, ids = self.trace_cum_dc(code)
-        return c - d, ids
+        return signed_by_side(d, c, 'credit'), ids
 
     def trace_crd_at(self, code: str, cutoff: datetime) -> Tuple[Decimal, List[int]]:
         """负债/权益/收入余额在任意截止日 + AML ids。"""
         d, c, ids = self.trace_cum_dc_at(code, cutoff)
-        return c - d, ids
+        return signed_by_side(d, c, 'credit'), ids
 
     def get_move_meta(self, aml_ids: Set[int]) -> Dict[int, dict]:
         """按 AML.id 查回 AccountMove 元数据

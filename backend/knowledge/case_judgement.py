@@ -9,6 +9,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from decimal import Decimal
 
+from domain.ledger_sign import signed_by_side
 from utils import Q2, _d
 from account_codes import ADMINISTRATIVE_EXPENSES, APPENDIX_UNSEEDED_CODES, ASSET_DISPOSAL_GAINS, CITY_CONSTRUCTION_TAX_PAYABLE, EDUCATION_SURCHARGE_PAYABLE, FINANCIAL_EXPENSES, IIT_PAYABLE, INCOME_TAX_EXPENSE, LEGACY_ACCOUNT_CODES, INCOME_TAX_PAYABLE, INVENTORY_COMPONENT_CODES, INVENTORY_GOODS, LOCAL_EDUCATION_SURCHARGE_PAYABLE, MAIN_BUSINESS_COST, MAIN_BUSINESS_INCOME, NON_OPERATING_EXPENSES, NON_OPERATING_INCOME, OTHER_BUSINESS_INCOME, OTHER_PAYABLES, PROFIT_DISTRIBUTION, PROFIT_FOR_YEAR, PRODUCTION_COST, RAW_MATERIALS, RETAINED_EARNINGS, SELLING_EXPENSES, TAXES_AND_SURCHARGES_EXPENSE, TAXES_PAYABLE, TAX_LATE_FEE_EXPENSE, VAT_INPUT, VAT_OUTPUT, VAT_SMALL_SCALE, VAT_UNPAID, VAT_UNPAID_TRANSFER
 
@@ -384,7 +385,7 @@ def _judge_income_tax(context: CaseContext, rule_id: str) -> dict:
         )
     total = _component_total(context.components)
     debit, credit, _ids = context.snapshot.trace_pnl_dc(INCOME_TAX_EXPENSE, context.start, context.end)
-    expense_net = (debit - credit).quantize(Q2)
+    expense_net = signed_by_side(debit, credit, 'debit').quantize(Q2)
     _accrual_debit, accrual_credit = context.snapshot.per_dc(
         CIT_CODE, context.start, context.end)
     accrual = accrual_credit.quantize(Q2)

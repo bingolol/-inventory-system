@@ -1,6 +1,7 @@
 """报表存货取数：正式总账优先，旧无凭证库存仍走原库存流水汇总。"""
 from decimal import Decimal
 
+from domain.ledger_sign import signed_by_side
 from utils import _d
 from account_codes import INVENTORY_COMPONENT_CODES
 
@@ -37,7 +38,7 @@ def inventory_value(snapshot):
     ids = []
     for code in INVENTORY_COMPONENT_CODES:
         debit, credit, line_ids = snapshot.trace_cum_dc(code)
-        value += debit - credit
+        value += signed_by_side(debit, credit, 'debit')
         ids.extend(line_ids)
     if ids:
         return value, ids
