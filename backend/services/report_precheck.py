@@ -36,6 +36,7 @@ from services.report_contract import (
     warning_task_key,
 )
 from services.report_versions import current_report
+from services.tax_payment_differences import tax_payment_mismatch_for_window
 from utils import Q2, _d, end_of_day
 from utils.price import ROUND_HALF_UP
 from utils.period import (month_period_of, month_start, next_month_start, next_quarter_start,
@@ -719,6 +720,8 @@ def _response(report: dict, version, anchor: str, prior: dict, checks: list[dict
         'checks': checks,
         'counts': _counts(checks),
         'income_tax_bridge': _income_tax_bridge(db, account_id, report),
+        'tax_payment_mismatch': tax_payment_mismatch_for_window(
+            db, account_id, _parse_date(report['period_start']), _parse_date(report['period_end'])),
         'skip_reason': skip_reason,
         'refreshed': refreshed,
         'refresh': refresh or {'created': 0, 'updated': 0},

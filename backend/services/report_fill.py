@@ -1,8 +1,9 @@
 """#29 照填清单：报表快照、对照版本与 #38 警告的只读汇总。
 
 金额只取报表快照；旧值取同属期已保存版本；来源缺失显示说明，不伪造。
+申报与缴款未匹配提示随清单并列返回（只展示不调平，不改任何报表数字）。
 """
-from datetime import datetime
+from datetime import date, datetime
 
 from sqlalchemy.orm import Session
 
@@ -15,6 +16,7 @@ from services.report_contract import (
 )
 from services.report_labels import source_type_label
 from services.report_versions import load_version
+from services.tax_payment_differences import tax_payment_mismatch_for_window
 from source_ref import SourceRef, source_gap
 from utils import Q2, _d
 from utils.price import ROUND_HALF_UP
@@ -253,6 +255,9 @@ def build_fill_list(db: Session, account_id: int, *, version_id: int | None = No
         'snapshot_sha256': fingerprint,
         'unit': '元',
         'precheck': report.get('precheck') or {'ready': True, 'issues': []},
+        'tax_payment_mismatch': tax_payment_mismatch_for_window(
+            db, account_id, date.fromisoformat(report['period_start']),
+            date.fromisoformat(report['period_end'])),
         'rows': rows,
         'counts': {
             'rows': len(rows),
