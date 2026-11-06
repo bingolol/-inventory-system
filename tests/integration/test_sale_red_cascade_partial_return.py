@@ -33,7 +33,7 @@ from factories import api_create_product
 from helpers import get_account_id
 from models import Invoice
 from models_finance import AccountMove, AccountMoveLine, LedgerAccount
-from test_purchase_invoice_vat import _headers, _switch_to_general
+from tests.integration.test_purchase_invoice_vat import _headers, _switch_to_general
 
 
 def _seed_stock(product_id, quantity=100, unit_cost='50.00'):

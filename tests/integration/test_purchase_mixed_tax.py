@@ -4,7 +4,7 @@ from decimal import Decimal
 
 from factories import api_create_product
 from models import PurchaseOrder
-from test_purchase_invoice_vat import _headers, _switch_to_general, _quick_purchase
+from tests.integration.test_purchase_invoice_vat import _headers, _switch_to_general, _quick_purchase
 
 
 def _snapshot(client, paths):

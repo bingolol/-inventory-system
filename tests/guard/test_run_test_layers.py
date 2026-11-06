@@ -16,6 +16,7 @@ from pathlib import Path
 import pytest
 
 SCRIPT = Path(__file__).resolve().parents[2] / "scripts" / "run_test_layers.py"
+sys.path.insert(0, str(SCRIPT.parent))  # affected_selection 与脚本同目录
 
 
 @pytest.fixture(scope="module")
@@ -47,8 +48,65 @@ def test_unknown_layer_is_rejected_before_running_anything(layers):
     assert "未知分层" in str(refused.value)
 
 
-def test_layer_names_cover_the_documented_three_layers(layers):
-    assert list(layers.LAYERS) == ["quick", "last", "full"]
+def test_layer_names_cover_the_documented_four_layers(layers):
+    assert list(layers.LAYERS) == ["quick", "affected", "last", "full"]
+
+
+def test_affected_dispatches_with_changed_files(layers, monkeypatch, tmp_path):
+    """affected 的参数是改动文件不是 pytest 透传；命中文件直接作为收集目标交给 pytest。"""
+    import affected_selection
+    seen = {}
+    (tmp_path / "backend").mkdir()
+    (tmp_path / "backend" / "x.py").write_text("X = 1\n", encoding="utf-8")
+
+    def fake_run_pytest(label, args):
+        seen["label"], seen["args"] = label, list(args)
+        return 0
+
+    fake = affected_selection.Impact(changed=["backend/x.py"],
+                                     affected_modules=["backend/x.py"],
+                                     test_files=["tests/unit/test_x.py"])
+    monkeypatch.setattr(layers, "run_pytest", fake_run_pytest)
+    monkeypatch.setattr(layers, "ROOT", tmp_path)
+    monkeypatch.setattr(layers, "build_graph",
+                        lambda root: affected_selection.DependencyGraph())
+    monkeypatch.setattr(layers, "compute_impact", lambda graph, changed: fake)
+    monkeypatch.setattr(sys, "argv",
+                        ["run_test_layers.py", "affected", str(tmp_path / "backend" / "x.py")])
+    assert layers.main() == 0
+    assert seen["label"].startswith("受影响层 affected"), seen
+    assert seen["args"][0] == "tests/unit/test_x.py", seen
+    assert "-n" in seen["args"] and "auto" in seen["args"]
+    assert "--dist" in seen["args"] and "loadscope" in seen["args"], seen
+
+
+def test_affected_without_paths_prints_usage(layers):
+    with pytest.raises(SystemExit) as refused:
+        layers.run_affected([])
+    assert "affected" in str(refused.value)
+
+
+def test_affected_ground_change_falls_back_to_quick(layers, monkeypatch):
+    """地基改动（命中过半/conftest）转跑 quick，而不是跑一个等价全量的假选靶。"""
+    import affected_selection
+    seen = {}
+
+    def fake_run_pytest(label, args):
+        seen["label"], seen["args"] = label, list(args)
+        return 0
+
+    ground = affected_selection.Impact(changed=["backend/enums.py"],
+                                       affected_modules=list(layers.QUICK_TARGETS),
+                                       test_files=["tests/unit/test_x.py"],
+                                       is_ground=True,
+                                       ground_reason="命中 300/400（75% > 50%），改的是地基模块，选靶等价全量")
+    monkeypatch.setattr(layers, "run_pytest", fake_run_pytest)
+    monkeypatch.setattr(layers, "build_graph", lambda root: None)
+    monkeypatch.setattr(layers, "compute_impact", lambda graph, changed: ground)
+    monkeypatch.setattr(sys, "argv", ["run_test_layers.py", "affected", "backend/enums.py"])
+    assert layers.main() == 0
+    assert "quick" in seen["label"], seen
+    assert seen["args"][:2] == ["tests/unit", "tests/guard"], seen
 
 
 def test_full_layer_runs_frontend_unit_gate_after_pytest(layers, monkeypatch):

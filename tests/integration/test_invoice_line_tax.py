@@ -10,7 +10,7 @@ from helpers import get_account_id
 from models import Invoice, PurchaseOrder
 from models_finance import AccountMove, AccountMoveLine, LedgerAccount
 from factories import ensure_test_product
-from test_purchase_invoice_vat import _amounts, _headers, _stock, _switch_to_general
+from tests.integration.test_purchase_invoice_vat import _amounts, _headers, _stock, _switch_to_general
 
 
 def _post_quick(client, payload):

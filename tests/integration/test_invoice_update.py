@@ -4,7 +4,7 @@ from decimal import Decimal
 
 from factories import api_create_product
 from models import Invoice, OperationLog
-from test_purchase_invoice_vat import _headers, _switch_to_general
+from tests.integration.test_purchase_invoice_vat import _headers, _switch_to_general
 
 
 def _create_manual_invoice(client, *, tax_rate='0.13', net='100.00',

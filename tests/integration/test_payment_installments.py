@@ -3,8 +3,8 @@ from decimal import Decimal
 
 from factories import api_create_product, api_create_supplier
 from helpers import get_entity_id, make_headers
-from test_intake_business import complete_purchase, create_intake
-from test_purchase_personal_advance import _intake_company_purchase_with_personal_settlement
+from tests.integration.test_intake_business import complete_purchase, create_intake
+from tests.integration.test_purchase_personal_advance import _intake_company_purchase_with_personal_settlement
 
 H = make_headers(operator="user", account_id=1)
 
