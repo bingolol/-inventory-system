@@ -109,6 +109,96 @@ def test_affected_ground_change_falls_back_to_quick(layers, monkeypatch):
     assert seen["args"][:2] == ["tests/unit", "tests/guard"], seen
 
 
+# ── 合并门禁模式：affected --from-git <基点>（纪律 6：合并前 full → 选靶，三类例外保留）──
+
+def test_resolve_changed_from_git_classifies_and_filters(layers, monkeypatch, tmp_path):
+    """分支 diff 分类：代码/测试进选靶、frontend 单列、删除按 --diff-filter=D 精确判、
+    docs 等无关文件单列（不用「磁盘不存在」判删除——干净检出里它们也不存在）。"""
+    (tmp_path / "backend").mkdir()
+    (tmp_path / "backend" / "x.py").write_text("X = 1\n", encoding="utf-8")
+
+    class FakeCompleted:
+        returncode = 0
+        stderr = ""
+
+        def __init__(self, stdout):
+            self.stdout = stdout
+
+    outputs = {
+        ("--name-only",): FakeCompleted(
+            "backend/x.py\nfrontend/src/a.js\ndocs/note.md\nbackend/old.py\n"),
+        ("--name-only", "--diff-filter=D"): FakeCompleted("backend/old.py\n"),
+    }
+
+    def fake_run(cmd, **kwargs):
+        return outputs[tuple(cmd[2:-1])]
+
+    monkeypatch.setattr(layers.subprocess, "run", fake_run)
+    code, frontend, deleted, ignored = layers.resolve_changed_from_git("master")
+
+    assert code == ["backend/x.py"], code
+    assert frontend == ["frontend/src/a.js"], frontend
+    assert deleted == ["backend/old.py"], deleted
+    assert ignored == ["docs/note.md"], ignored
+
+
+def test_affected_from_git_runs_selection_then_vitest(layers, monkeypatch, tmp_path):
+    """合并门禁：backend 改动走选靶（loadscope），frontend 改动追加整套 vitest，退出码合并。"""
+    import affected_selection
+    calls = []
+    (tmp_path / "backend").mkdir()
+    (tmp_path / "backend" / "x.py").write_text("X = 1\n", encoding="utf-8")
+    fake = affected_selection.Impact(changed=["backend/x.py"],
+                                     affected_modules=["backend/x.py"],
+                                     test_files=["tests/unit/test_x.py"])
+    monkeypatch.setattr(layers, "ROOT", tmp_path)
+    monkeypatch.setattr(layers, "resolve_changed_from_git",
+                        lambda base: (["backend/x.py"], ["frontend/src/ui.js"], [], []))
+    monkeypatch.setattr(layers, "build_graph", lambda root: affected_selection.DependencyGraph())
+    monkeypatch.setattr(layers, "compute_impact", lambda graph, changed: fake)
+
+    def fake_run_pytest(label, args):
+        calls.append("pytest")
+        return 0
+
+    monkeypatch.setattr(layers, "run_pytest", fake_run_pytest)
+    monkeypatch.setattr(layers, "run_frontend_unit_tests", lambda: calls.append("vitest") or 0)
+    monkeypatch.setattr(sys, "argv", ["run_test_layers.py", "affected", "--from-git", "master"])
+    assert layers.main() == 0
+    assert calls == ["pytest", "vitest"], calls
+
+
+def test_affected_from_git_vitest_failure_makes_exit_nonzero(layers, monkeypatch, tmp_path):
+    """vitest 红必须让合并门禁红——选靶绿不遮蔽前端红。"""
+    import affected_selection
+    (tmp_path / "backend").mkdir()
+    (tmp_path / "backend" / "x.py").write_text("X = 1\n", encoding="utf-8")
+    fake = affected_selection.Impact(changed=["backend/x.py"],
+                                     affected_modules=["backend/x.py"],
+                                     test_files=["tests/unit/test_x.py"])
+    monkeypatch.setattr(layers, "ROOT", tmp_path)
+    monkeypatch.setattr(layers, "resolve_changed_from_git",
+                        lambda base: (["backend/x.py"], ["frontend/src/ui.js"], [], []))
+    monkeypatch.setattr(layers, "build_graph", lambda root: affected_selection.DependencyGraph())
+    monkeypatch.setattr(layers, "compute_impact", lambda graph, changed: fake)
+    monkeypatch.setattr(layers, "run_pytest", lambda label, args: 0)
+    monkeypatch.setattr(layers, "run_frontend_unit_tests", lambda: 1)
+    monkeypatch.setattr(sys, "argv", ["run_test_layers.py", "affected", "--from-git", "master"])
+    assert layers.main() != 0
+
+
+def test_affected_from_git_deleted_files_hint_discipline_six(layers, monkeypatch, tmp_path, capsys):
+    """分支含删除文件时必须提示人工确认票型——affected 对删除票会漏靶（纪律 6）。"""
+    monkeypatch.setattr(layers, "ROOT", tmp_path)
+    monkeypatch.setattr(layers, "resolve_changed_from_git",
+                        lambda base: ([], [], ["backend/removed.py"], []))
+    monkeypatch.setattr(sys, "argv", ["run_test_layers.py", "affected", "--from-git", "master"])
+    assert layers.main() == 0
+    out = capsys.readouterr().out
+    assert "removed.py" in out
+    assert "纪律 6" in out and "full" in out
+
+
 def test_full_layer_runs_frontend_unit_gate_after_pytest(layers, monkeypatch):
     """合并层 = pytest 全量 + 前端整套单测；两步都要跑，红因不互相遮蔽。"""
     calls = []
