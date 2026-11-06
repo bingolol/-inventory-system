@@ -70,6 +70,7 @@ def compute_carry_forward(db, account, start_date, profile=None):
             LedgerAccount, AccountMoveLine.ledger_account_id == LedgerAccount.id
         ).join(AccountMove, AccountMoveLine.move_id == AccountMove.id).filter(
             LedgerAccount.ledger_id == ledger.id, LedgerAccount.code == code,
+            AccountMove.state == "posted",
             AccountMove.date_l1 <= cutoff).scalar()
         return _d(r)
     def _crd(code, cutoff):
@@ -77,6 +78,7 @@ def compute_carry_forward(db, account, start_date, profile=None):
             LedgerAccount, AccountMoveLine.ledger_account_id == LedgerAccount.id
         ).join(AccountMove, AccountMoveLine.move_id == AccountMove.id).filter(
             LedgerAccount.ledger_id == ledger.id, LedgerAccount.code == code,
+            AccountMove.state == "posted",
             AccountMove.date_l1 <= cutoff).scalar()
         return _d(r)
     prev_input = _deb(VAT_INPUT, prev_end) - _crd(VAT_INPUT, prev_end)
@@ -101,6 +103,7 @@ def compute_vat_prepaid(db, account_id, year, quarter):
     ).filter(
         AccountMove.ledger_id == ledger.id,
         AccountMove.source_type == EntityType.VAT_TRANSFER_OUT.value,
+        AccountMove.state == "posted",
         AccountMove.date_l1 >= year_start,
         AccountMove.date_l1 <= prev_q_end,
     ).scalar())
