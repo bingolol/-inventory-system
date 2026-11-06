@@ -49,13 +49,15 @@
             </span>
           </template>
         </el-table-column>
-        <el-table-column label="操作" width="220" align="center" fixed="right">
+        <el-table-column label="操作" width="300" align="center" fixed="right">
           <template #default="{ row }">
             <ActionColumn :actions="[
               { key: 'ledger', label: '成本台账', type: 'info' },
+              { key: 'hardware', label: '关联已有硬件垫付' },
               { key: 'transfer', label: '发起结转', disabled: row.unclosed_amount <= 0 }
             ]" @click="(key) => {
               if (key === 'ledger') openLedger(row)
+              else if (key === 'hardware') openHardwareDialog(row)
               else if (key === 'transfer') openTransferDialog(row)
             }" />
           </template>
@@ -63,8 +65,52 @@
       </el-table>
       <div class="table-note">
         未结转余额留在「生产成本」，完工结转后转入主营业务成本；月结不会自动结转项目成本。
+        「关联已有硬件垫付」只把已由个人垫付过账的历史硬件支出挂到项目上，不新增付款、应付款或第二张生产成本凭证。
       </div>
     </el-card>
+
+    <!-- 关联已有硬件垫付（#290）：无票、明细待核的历史硬件成本，只建立关联 -->
+    <el-dialog v-model="hardwareDialogVisible" :title="`关联已有硬件垫付 - ${hardwareTarget?.name || ''}`"
+      width="620px">
+      <el-form :model="hardwareForm" :rules="hardwareRules" ref="hardwareFormRef" label-width="0">
+        <FormGroup title="选择垫付单" color="warning">
+          <FormField label="垫付单" label-width="90px" prop="personal_advance_id">
+            <el-select v-model="hardwareForm.personal_advance_id" style="width:100%"
+              placeholder="选择已由个人垫付、借方为生产成本的垫付单" filterable>
+              <el-option v-for="item in collectableAdvances" :key="item.id"
+                :label="`${item.advance_no}｜${item.advancer_name}｜${formatMoney(item.amount)}`"
+                :value="item.id" :disabled="!item.collectable" />
+            </el-select>
+          </FormField>
+          <div class="info-line">
+            <template v-if="hardwareSelected">
+              已选垫付单金额：<b>{{ formatMoney(hardwareSelected.amount) }}</b>
+              <span v-if="hardwareSelected.voucher_ref">
+                ，凭证 #{{ hardwareSelected.voucher_ref }}（沿用该垫付单凭证，不再过账）
+              </span>
+            </template>
+            <template v-else>尚未选择垫付单：金额与凭证都会取自选中的那张垫付单。</template>
+          </div>
+          <FormField label="记账日期" label-width="90px" prop="entry_date">
+            <el-date-picker v-model="hardwareForm.entry_date" type="date"
+              value-format="YYYY-MM-DD" style="width:100%;" />
+          </FormField>
+          <FormField label="待核说明" label-width="90px" prop="notes">
+            <el-input v-model="hardwareForm.notes" type="textarea" :rows="3"
+              placeholder="写明设备名称是暂称（「一批」只是金额汇总、不代表已核实台数）、日期是暂估、明细及票据待核" />
+          </FormField>
+        </FormGroup>
+      </el-form>
+      <div class="dialog-note">
+        这条入口只用于<strong>无票、明细待核的历史硬件成本</strong>：金额与凭证都取自选中的垫付单，
+        不生成付款、不生成应付款、不生成第二张生产成本凭证，公司银行余额不变。
+        不借用「外包服务」或「人工」类别；供应商与发票在取得前不得虚构。
+      </div>
+      <template #footer>
+        <el-button @click="hardwareDialogVisible = false">取消</el-button>
+        <el-button type="primary" :loading="hardwareSubmitting" @click="saveHardware">建立关联</el-button>
+      </template>
+    </el-dialog>
 
     <!-- 新建项目 -->
     <el-dialog v-model="createDialogVisible" title="新建项目" width="480px">
@@ -124,7 +170,12 @@
         <el-table :data="costEntries" stripe size="small">
           <template #empty><el-empty description="还没有归集成本" /></template>
           <el-table-column label="类型" min-width="100">
-            <template #default="{ row }">{{ enumsStore.getLabel('project_cost_entry_type', row.entry_type) }}</template>
+            <template #default="{ row }">
+              {{ enumsStore.getLabel('project_cost_entry_type', row.entry_type) }}
+              <el-tag v-if="row.pending_details" type="warning" size="small" class="pending-tag">
+                {{ row.pending_details_label }}
+              </el-tag>
+            </template>
           </el-table-column>
           <el-table-column label="金额" min-width="110" align="right">
             <template #default="{ row }"><span class="money">{{ formatMoney(row.amount) }}</span></template>
@@ -145,12 +196,21 @@
               </el-tag>
             </template>
           </el-table-column>
+          <el-table-column label="操作" width="110" align="center">
+            <template #default="{ row }">
+              <ActionColumn :actions="[
+                { key: 'transferOne', label: '单独结转', type: 'success',
+                  disabled: row.transferred }
+              ]" @click="() => openSingleTransfer(row)" />
+            </template>
+          </el-table-column>
           <el-table-column prop="notes" label="备注" min-width="140">
             <template #default="{ row }">{{ row.notes || '-' }}</template>
           </el-table-column>
         </el-table>
         <div class="table-note">
-          写「沿用…凭证」的归集行不再重复过账（成本凭证由那张单据自己承担）；写「本行新建凭证」的是这笔归集行另过的一张。
+          写「沿用…凭证」的归集行不再重复过账（成本凭证由那张单据自己承担）；写「本行新建凭证」的是这笔归集行另过一张。
+          标「明细及票据待核」的是无票硬件：设备名称与日期都是暂估口径，「一批」只是金额汇总，不代表已核实台数。
         </div>
 
         <h4 class="drawer-section">结转批次</h4>
@@ -295,6 +355,94 @@ const saveCreate = async () => {
   } finally { createSubmitting.value = false }
 }
 
+// ── 关联已有硬件垫付（#290）：只建立关联，金额与凭证都取自垫付单 ──
+const hardwareDialogVisible = ref(false)
+const hardwareSubmitting = ref(false)
+const hardwareFormRef = ref(null)
+const hardwareTarget = ref(null)
+const collectableAdvances = ref([])
+const hardwareForm = ref({ personal_advance_id: null, entry_date: '', notes: '' })
+const hardwareRules = {
+  personal_advance_id: [{ required: true, message: '请选择要关联的垫付单', trigger: 'change' }],
+  entry_date: [{ required: true, message: '请选择记账日期', trigger: 'change' }],
+  notes: [{ required: true, message: '请写明暂称口径、日期暂估与明细及票据待核', trigger: 'blur' }]
+}
+
+// 选中项按 id 对齐：下拉在部分环境里会把 value 回传成字符串，后端要的是整数 ID
+const hardwareSelected = computed(() => {
+  const id = Number(hardwareForm.value.personal_advance_id)
+  return collectableAdvances.value.find(item => item.id === id) || null
+})
+
+// 默认说明：只填口径事实，不替用户断言设备台数或供应商（那是待核项）
+const HARDWARE_DEFAULT_NOTES = '设备名称为暂称（「一批」是金额汇总，不代表已核实台数）；日期为暂估记账日；明细、型号、供应商及票据待核'
+
+const loadCollectableAdvances = async () => {
+  try {
+    // 变量名按响应区分：同一文件里多个加载函数都用 data 时，静态读键分析会把
+    // 别处读的键算到这条响应头上（本响应只给 items/total/note，没有 totals）
+    const collectable = await projectsApi.getCollectableAdvances()
+    collectableAdvances.value = collectable?.items || []
+  } catch (e) {
+    handleError(e, { defaultMsg: '获取可关联的垫付单失败' })
+    collectableAdvances.value = []
+  }
+}
+
+const openHardwareDialog = async (row) => {
+  hardwareTarget.value = row
+  hardwareForm.value = { personal_advance_id: null, entry_date: today(), notes: HARDWARE_DEFAULT_NOTES }
+  hardwareFormRef.value?.clearValidate?.()
+  hardwareDialogVisible.value = true
+  await loadCollectableAdvances()
+}
+
+const saveHardware = async () => {
+  if (!hardwareTarget.value) { ElMessage.warning('请先选择项目'); return }
+  const valid = await hardwareFormRef.value.validate().then(() => true).catch(() => false)
+  if (!valid) return
+  if (hardwareSubmitting.value) return
+  hardwareSubmitting.value = true
+  try {
+    // 金额不传：取垫付单原额；凭证与金额都由后端从那张垫付单取，界面不另算一遍
+    await projectsApi.createProjectCostEntry({
+      project_id: hardwareTarget.value.id,
+      entry_type: 'hardware_no_invoice',
+      personal_advance_id: Number(hardwareForm.value.personal_advance_id),
+      entry_date: hardwareForm.value.entry_date,
+      withholding_tax_amount: '0.00',
+      notes: hardwareForm.value.notes,
+    })
+    ElMessage.success('已建立关联，未新增付款、应付款或第二张生产成本凭证')
+    hardwareDialogVisible.value = false
+    await loadList()
+    if (ledgerDrawerVisible.value && ledgerTarget.value?.id === hardwareTarget.value.id) {
+      await loadLedger(hardwareTarget.value.id)
+    }
+  } catch (e) {
+    handleError(e, { defaultMsg: '建立关联失败' })
+  } finally { hardwareSubmitting.value = false }
+}
+
+// ── 单行结转：按勾选只结这一行（无票硬件常用）──
+const openSingleTransfer = async (entry) => {
+  if (!ledgerTarget.value) return
+  try {
+    await projectsApi.transferProjectCost({
+      project_id: ledgerTarget.value.id,
+      transfer_date: today(),
+      entry_ids: [entry.id],
+      expected_amount: entry.amount,
+      notes: entry.pending_details ? '无票硬件单独结转（明细及票据待核，说明见归集行）' : '',
+    })
+    ElMessage.success('已单独结转这一行')
+    await loadLedger(ledgerTarget.value.id)
+    await loadList()
+  } catch (e) {
+    handleError(e, { defaultMsg: '单独结转失败' })
+  }
+}
+
 // ── 完工结转（整项目未结转一次结转）──
 const transferDialogVisible = ref(false)
 const transferSubmitting = ref(false)
@@ -398,4 +546,5 @@ useAccountAwareData(loadList)
 .drawer-summary { display:flex; gap:18px; font-size:13px; color:var(--text-regular); margin-bottom:12px; }
 .drawer-section { margin:16px 0 8px; font-size:14px; color:var(--text-primary); }
 .batch-detail { margin:0 12px; }
+.pending-tag { margin-left:6px; }
 </style>

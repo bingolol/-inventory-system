@@ -12,6 +12,7 @@ from enums import (
     PROJECT_COST_ENTRY_TYPE_VALUES,
     PROJECT_COST_SELF_POSTED_SOURCES,
     PROJECT_STATUS_VALUES,
+    ProjectCostEntryType,
     ProjectStatus,
 )
 from errors import BusinessError, ErrorCode, legal_values_text
@@ -55,16 +56,20 @@ class ProjectIssueCreate(BaseModel):
 
 
 class ProjectCostEntryCreate(BaseModel):
-    """外包/人工归集行：付款即挂行，不经过存货。
+    """归集行：外包/人工付款即挂行，或关联已有的无票硬件垫付单。
 
     两种付款形态（贷方科目只有一个真相源，调用方不能同时指定）：
     - channel：本命令自己过账 借 4001 / 贷通道科目；amount 必填。
     - personal_advance_id：引用已存在的个人垫付单（那条线已过 借 4001/贷 2241），
       归集行只挂引用不再次过账；amount 可省略，省略时取该垫付单的垫付金额。
+
+    无票硬件（entry_type=hardware_no_invoice）只允许第二种形态：这笔支出已经由个人垫付
+    过账，项目成本里要做的是建立关联，不是再记一遍账。notes 必须写明明细与票据待核。
     """
 
     project_id: int = Field(..., gt=0, description="项目 ID")
-    entry_type: str = Field(..., description="归集行类型：outsource_services 或 labor")
+    entry_type: str = Field(
+        ..., description="归集行类型：outsource_services / labor / hardware_no_invoice（无票硬件，明细待核）")
     amount: Optional[Decimal] = Field(
         None, gt=0, max_digits=12, decimal_places=2,
         description="归集金额（L1 外部值）；引用垫付单时可省略，金额取该垫付单")
@@ -104,6 +109,35 @@ class ProjectCostEntryCreate(BaseModel):
                 data={"details": "归集行类型只能是："
                       + legal_values_text(PROJECT_COST_ENTRY_TYPE_VALUES)},
             )
+        if self.entry_type == ProjectCostEntryType.HARDWARE_NO_INVOICE:
+            # 无票硬件是「只建立关联」的入口：凭证归那张垫付单，本命令不能再有第二套过账口径。
+            # 先于通用垫付分支判，否则 channel 会先被通用措辞拒掉，提示指向错误的入口。
+            # 说明文字不在这里逐字校验：空白说明由命令层拒绝，写了一半由命令层补齐。
+            if self.personal_advance_id is None:
+                raise BusinessError(
+                    code=ErrorCode.PROJECT_HARDWARE_ENTRY_INVALID,
+                    data={"field_label": "缺少 personal_advance_id（必须选已有垫付单）"},
+                )
+            if self.channel is not None:
+                raise BusinessError(
+                    code=ErrorCode.PROJECT_HARDWARE_ENTRY_INVALID,
+                    data={"field_label": f"channel={self.channel}（该入口不能自己过账）"},
+                )
+            if self.partner_id is not None or self.partner_type is not None:
+                raise BusinessError(
+                    code=ErrorCode.PROJECT_HARDWARE_ENTRY_INVALID,
+                    data={"field_label": "partner_id/partner_type（不得虚构供应商）"},
+                )
+            if self.withholding_tax_amount > 0:
+                raise BusinessError(
+                    code=ErrorCode.PROJECT_HARDWARE_ENTRY_INVALID,
+                    data={"field_label": "withholding_tax_amount（无票硬件没有代扣个税）"},
+                )
+            if self.labor_engagement is not None:
+                raise BusinessError(
+                    code=ErrorCode.PROJECT_HARDWARE_ENTRY_INVALID,
+                    data={"field_label": "labor_engagement（无票硬件不是人工）"},
+                )
         if self.personal_advance_id is not None:
             # 垫付线：贷方科目与金额都由那张垫付单决定，这里不再接受第二套说法
             if self.channel is not None:

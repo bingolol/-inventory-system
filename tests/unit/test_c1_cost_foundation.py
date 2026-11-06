@@ -76,7 +76,9 @@ def test_project_entity_types_registered():
 
 def test_project_enums_derived_values():
     assert enums.PROJECT_STATUS_VALUES == ("active", "closed")
-    assert enums.PROJECT_COST_ENTRY_TYPE_VALUES == ("issue_materials", "outsource_services", "labor")
+    # 无票硬件（明细待核）是独立的第三条线，不并入外包服务或人工（#290）
+    assert enums.PROJECT_COST_ENTRY_TYPE_VALUES == (
+        "issue_materials", "outsource_services", "labor", "hardware_no_invoice")
     assert "project_status" in ALL_ENUMS and "project_cost_entry_type" in ALL_ENUMS
     assert ALL_ENUMS["project_cost_entry_type"] is enums.PROJECT_COST_ENTRY_TYPE_VALUES
 

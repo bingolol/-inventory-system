@@ -4,7 +4,7 @@ import { createIsolatedApi } from '../support/isolated-api.js'
 
 // 界面只说中文：这些内部标识出现在页面上即判失败
 const INTERNAL_IDS = [
-  'outsource_services', 'issue_materials', 'personal_advance',
+  'outsource_services', 'issue_materials', 'personal_advance', 'hardware_no_invoice',
   'project_cost_entry', 'amount_l1', 'posted', 'reversed',
 ]
 
@@ -117,6 +117,89 @@ test.describe('项目成本台账页', () => {
     await expect(drawer).toContainText('已红冲')
     await page.keyboard.press('Escape')
     await expect(row).toContainText('5,587.00')
+  })
+
+  test('无票硬件：从界面关联已有垫付、单独结转，银行与垫付都不再动一遍', async ({ page }) => {
+    const runtime = loadIsolatedRuntime()
+    const api = await createIsolatedApi(runtime, '无票硬件关联')
+    const projectName = `联通硬件暂估-${Date.now().toString(36)}`
+
+    const project = await postJson(api, '/api/projects', { name: projectName, status: 'active' }, '创建项目')
+    const advance = await postJson(api, '/api/personal-advances', {
+      advancer_name: 'e2e 垫付人',
+      amount: '5387.00',
+      advance_date: '2026-06-30',
+      debit_account_code: '4001',
+      description: 'e2e 联通项目硬件，暂称交换机一批',
+    }, '创建硬件垫付单')
+
+    // 关联前先记下这笔垫付在列表里的位置：关联不得新增第二笔垫付
+    const advancesBefore = await api.get('/api/personal-advances', {
+      params: { advancer_name: 'e2e 垫付人' } })
+    const countBefore = (await advancesBefore.json()).total
+
+    await page.goto('/project-cost')
+    const row = page.locator('.el-table__row', { hasText: projectName }).first()
+    await expect(row).toBeVisible()
+
+    // 入口就在项目行上，点开只能选垫付单，不能填金额
+    await row.locator('[data-testid="action-hardware"]').click()
+    const dialog = page.locator('.el-dialog', { hasText: '关联已有硬件垫付' })
+    await expect(dialog).toContainText('无票、明细待核的历史硬件成本')
+    await expect(dialog).toContainText('不借用「外包服务」或「人工」类别')
+    await dialog.locator('.el-select').click()
+    await page.locator('.el-select-dropdown__item', {
+      hasText: advance.data.advance_no,
+    }).first().click()
+    await expect(dialog).toContainText('5,387.00')
+    await expect(dialog).toContainText('沿用该垫付单凭证')
+    // 默认说明已写明暂称口径与待核，不替用户断言台数
+    await expect(dialog.locator('textarea')).toHaveValue(/暂称/)
+    await expect(dialog.locator('textarea')).toHaveValue(/待核/)
+
+    await dialog.getByRole('button', { name: '建立关联' }).click()
+    await expect(page.locator('.el-message--success')).toBeVisible()
+    await expect(row).toContainText('5,387.00')
+
+    // 台账：无票硬件行带待核标记，来源是那张垫付单，凭证是沿用的
+    await row.locator('[data-testid="action-ledger"]').click()
+    const drawer = page.locator('.el-drawer')
+    await expect(drawer).toContainText('无票硬件（明细待核）')
+    await expect(drawer).toContainText('明细及票据待核')
+    await expect(drawer).toContainText(`个人垫付单 ${advance.data.advance_no}`)
+    await expect(drawer).toContainText('沿用个人垫付单凭证')
+    await expect(drawer).toContainText('「一批」只是金额汇总，不代表已核实台数')
+    for (const internalId of INTERNAL_IDS) {
+      await expect(drawer).not.toContainText(internalId)
+    }
+
+    // 单独结转这一行：只结它，归集行回到已结转
+    await drawer.locator('[data-testid="action-transferOne"]').first().click()
+    await expect(page.locator('.el-message--success')).toBeVisible()
+    await expect(drawer).toContainText('已结转')
+
+    // 重复关联被后端拒绝：同一张垫付单不能再挂一次
+    const again = await api.post('/api/projects/cost-entries', {
+      data: {
+        project_id: project.data.id,
+        entry_type: 'hardware_no_invoice',
+        personal_advance_id: advance.entity_id,
+        entry_date: '2026-06-30',
+        withholding_tax_amount: '0.00',
+        notes: 'e2e 重复关联',
+      },
+    })
+    expect(again.status()).toBe(409)
+    expect((await again.json()).error.code).toBe('PROJECT_COST_SOURCE_COLLECTED')
+
+    // 个人垫付仍只有这一笔：垫付单总数与关联前一致（前一个用例也会建同人同额的垫付）
+    const advancesAfter = await api.get('/api/personal-advances', {
+      params: { advancer_name: 'e2e 垫付人' } })
+    const countAfter = (await advancesAfter.json()).total
+    expect(countAfter, '关联不得新增垫付单').toBe(countBefore)
+    const mine = (await advancesAfter.json()).items.find(item => item.advance_no === advance.data.advance_no)
+    expect(mine, '原垫付单应仍在').toBeTruthy()
+    expect(Number(mine.amount), '垫付金额不得被改写').toBe(5387)
   })
 
   test('新建项目入口可用，重名被后端拒绝并给出中文提示', async ({ page }) => {

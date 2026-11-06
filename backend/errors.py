@@ -188,6 +188,9 @@ class ErrorCode(str, Enum):
     PROJECT_ISSUE_PRODUCT_INVALID = "PROJECT_ISSUE_PRODUCT_INVALID"
     # 通用通道引用「已自过账」的来源单据（#252，防同一笔支出再过一遍 4001）
     PROJECT_COST_SOURCE_HAS_DEDICATED_ENTRY = "PROJECT_COST_SOURCE_HAS_DEDICATED_ENTRY"
+    # 无票硬件这条线的入口口径（#290）：必须引用已有垫付单、必须带待核说明
+    PROJECT_HARDWARE_ENTRY_INVALID = "PROJECT_HARDWARE_ENTRY_INVALID"
+    PROJECT_HARDWARE_NOTE_REQUIRED = "PROJECT_HARDWARE_NOTE_REQUIRED"
     # 个人垫付归集线（借 4001/贷 2241 的垫付单被归集行引用，#167）
     PROJECT_ADVANCE_NOT_COLLECTABLE = "PROJECT_ADVANCE_NOT_COLLECTABLE"
     PROJECT_ADVANCE_AMOUNT_MISMATCH = "PROJECT_ADVANCE_AMOUNT_MISMATCH"
@@ -685,6 +688,19 @@ ERROR_REGISTRY: dict[ErrorCode, tuple[int, ActionType, str, str]] = {
         "STOP_RETRYING. 通用通道（channel + source_type）不跑垫付/领用的专用校验，"
         "会另建一张 借 4001 生产成本的凭证，把同一笔支出计两遍；请按消息给出的专用入口重新提交，"
         "引用个人垫付单时改传 personal_advance_id 并且不要传 channel。"
+    ),
+    ErrorCode.PROJECT_HARDWARE_ENTRY_INVALID: (
+        422, ActionType.USER_INPUT,
+        "无票硬件归集行只能关联已有的生产成本垫付单，不能自己过账（收到 {field_label}）",
+        "STOP_RETRYING. 无票硬件（明细待核）表示这笔支出已经由个人垫付过账（借 4001/贷 2241）："
+        "请传 personal_advance_id 选那张垫付单，不要传贷方通道、付款对象或代扣个税，"
+        "也不要借用外包服务或人工类型——那些类型会另建凭证或要求用工性质，把同一笔支出记两遍。"
+    ),
+    ErrorCode.PROJECT_HARDWARE_NOTE_REQUIRED: (
+        422, ActionType.USER_INPUT,
+        "无票硬件归集行必须写明明细及票据待核的说明，当前说明缺少这些内容：{missing_fields}",
+        "STOP_RETRYING. 说明必须写清：设备名称是暂称（如「交换机一批」只是金额汇总、不代表已核实台数）、"
+        "日期是暂估、明细与票据待核；不得把暂称写成已核实的型号或数量，也不得虚构供应商或发票。"
     ),
     ErrorCode.PROJECT_ADVANCE_NOT_COLLECTABLE: (
         409, ActionType.USER_INPUT,

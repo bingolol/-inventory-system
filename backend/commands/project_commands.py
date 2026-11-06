@@ -7,6 +7,8 @@
   代扣劳务报酬个税另起一行贷 222108，起征点由用户按主管税务机关口径给出。
 - 个人垫付通道（#167）：垫付单已过 借 4001/贷 2241，归集行引用它的凭证，
   金额与凭证号都从那张垫付单取，同一笔支出不过第二遍账。
+- 无票硬件（#290）：没有发票、没有采购单、没有存货数量账的历史硬件支出，只能在项目成本里
+  关联已有的 4001 垫付单；这条线必须带「明细及票据待核」说明，且不允许借用外包服务/人工类型。
 - 防双重结转护栏二：sale_order/费用来源禁止被归集引用；同一来源重复归集返回原记录错误。
 """
 
@@ -19,6 +21,10 @@ import models
 from account_codes import INVENTORY_ACCOUNT_CODES, OTHER_PAYABLES, PRODUCTION_COST
 from commands.base import Command, CommandHandler, register
 from crud.base import log_op
+from domain.project_cost import (
+    PENDING_DETAILS_CAVEAT, missing_pending_details, needs_pending_details,
+    pending_details_text,
+)
 from engine_bank import BankEngine
 from engine_inventory import InventoryEngine
 from enums import (
@@ -416,6 +422,47 @@ def _collect_from_advance(db: Any, account_id: int, advance_id: int,
     return advance, amount, voucher.id
 
 
+def _hardware_entry_invalid(field_label: str) -> BusinessError:
+    return BusinessError(
+        code=ErrorCode.PROJECT_HARDWARE_ENTRY_INVALID,
+        data={"field_label": field_label},
+    )
+
+
+def _require_hardware_notes(data) -> None:
+    """无票硬件行必须留下说明：完全空白的说明拒绝，写了一半的由系统补齐标准说明。
+
+    这条线的价值全在说明里：没有发票、没有明细，半年后能靠的就只剩这段文字。空白说明等于
+    把「待核」这件事从记录里抹掉，所以拒绝并点名要求；而只要调用方写了暂称/暂估/待核中的
+    任一部分，说明补全交给 `pending_details_text`，不逼着界面与 AI 逐字抄同一句话。
+    """
+    if not (data.notes or "").strip():
+        raise BusinessError(
+            code=ErrorCode.PROJECT_HARDWARE_NOTE_REQUIRED,
+            data={"missing_fields": "、".join(missing_pending_details("", data.entry_type))},
+        )
+
+
+def _assert_hardware_entry_shape(data) -> None:
+    """命令层闸门：无票硬件只能「关联已有垫付单」，不能自己过账（pydantic 可被直构绕过）。
+
+    与 schema 校验器同一套判据的第二道：命令对象可以直接 new 出来，双计的承重位在下方的
+    过账分支，所以闸门必须落在分支这边。判据只有一处措辞表，两处都调它。
+    """
+    if not needs_pending_details(data.entry_type):
+        return
+    if data.personal_advance_id is None:
+        raise _hardware_entry_invalid("缺少 personal_advance_id（必须选已有垫付单）")
+    if data.channel is not None:
+        raise _hardware_entry_invalid(f"channel={data.channel}（该入口不能自己过账）")
+    if data.partner_id is not None or data.partner_type is not None:
+        raise _hardware_entry_invalid("partner_id/partner_type（不得虚构供应商）")
+    if _d(data.withholding_tax_amount) > 0:
+        raise _hardware_entry_invalid("withholding_tax_amount（无票硬件没有代扣个税）")
+    if data.labor_engagement is not None:
+        raise _hardware_entry_invalid("labor_engagement（无票硬件不是人工）")
+
+
 @dataclass
 class CreateProjectCostEntry(Command):
     data: ProjectCostEntryCreate = None
@@ -434,6 +481,12 @@ class CreateProjectCostEntryHandler(CommandHandler):
                 code=ErrorCode.VALIDATION_ERROR,
                 data={"details": "硬件领用必须走出库命令 POST /api/projects/issues，不能直接挂归集行"},
             )
+
+        # 无票硬件（#290）：只建立「项目 ↔ 已有垫付单」关联，凭证沿用那张垫付单；
+        # 说明必须在写库前核到要点，缺项拒绝而不是替用户补默认说明。
+        _assert_hardware_entry_shape(data)
+        if needs_pending_details(data.entry_type):
+            _require_hardware_notes(data)
 
         idempotency_key = _normalize_idempotency_key(data.idempotency_key)
         existing = _find_idempotent_entry(db, cmd.account_id, idempotency_key)
@@ -551,7 +604,7 @@ class CreateProjectCostEntryHandler(CommandHandler):
             source_id=source_id,
             voucher_ref=referenced_voucher_id,
             idempotency_key=idempotency_key,
-            notes=data.notes,
+            notes=pending_details_text(data.notes, data.entry_type),
         )
         db.add(entry)
         db.flush()
@@ -606,11 +659,22 @@ class CreateProjectCostEntryHandler(CommandHandler):
                 f"偿还原垫付单走 POST /api/personal-advances/{advance.id}/repay，"
                 "不要为同一笔支出另挂归集行或再过一遍账。"
             )
+            if needs_pending_details(data.entry_type):
+                hint_text = (
+                    f"已在项目「{project.name}」建立与垫付单 {advance.advance_no} 的关联，"
+                    f"金额 {amount} 与凭证 #{entry.voucher_ref} 都取自那张垫付单：未新增付款、"
+                    f"未新增应付款、未生成第二张生产成本凭证，公司银行余额不变。"
+                    f"这条是明细及票据待核的无票硬件（暂称口径，不代表已核实台数）："
+                    f"要结转请走 POST /api/projects/transfers 并传 entry_ids=[{entry.id}] 单独结这一行；"
+                    f"取得明细或发票后把资料关联回垫付单 {advance.advance_no} 与本归集行，"
+                    "金额、日期或税务处理要更正时走红冲 + 重录，原凭证与审计记录保留。"
+                )
 
         log_op(
             db, cmd.account_id, "create", EntityType.PROJECT_COST_ENTRY.value, entry.id,
             f"项目归集（{data.entry_type}）：项目「{project.name}」金额 {amount}，{credit_text}"
-            + (f"，代扣个税 {withholding}" if withholding > 0 else ""),
+            + (f"，代扣个税 {withholding}" if withholding > 0 else "")
+            + (f"；{PENDING_DETAILS_CAVEAT}" if needs_pending_details(data.entry_type) else ""),
             operator=cmd.operator,
         )
 
@@ -634,6 +698,7 @@ class CreateProjectCostEntryHandler(CommandHandler):
                 "withholding_tax_amount": withholding,
                 "labor_engagement": labor_engagement,
                 "voucher_ref": entry.voucher_ref,
+                "pending_details": needs_pending_details(data.entry_type),
             },
             changes={
                 "production_cost": {"amount": f"+{amount}"},

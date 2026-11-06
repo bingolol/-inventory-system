@@ -1,11 +1,13 @@
-"""项目主档、领用、成本归集与完工结转入口（#165/#166/#183/#167）。
+"""项目主档、领用、成本归集与完工结转入口（#165/#166/#183/#167/#290）。
 
 - GET    /api/projects                    项目列表（status 过滤；每行归集合计/已结转/未结转 + 合计）
+- GET    /api/projects/collectable-advances  可关联的硬件垫付单候选（借方 4001、未冲红、未被归集）
 - GET    /api/projects/{id}/cost-entries  归集台账：逐行明细（来源单、垫付单号、结转批次、凭证日期）
 - GET    /api/projects/{id}/transfers     结转台账：按批次呈现结转了哪些行 + 4001 期末余额拆分
 - POST   /api/projects                    创建项目主档（#183；同账套重名明确拒绝）
 - POST   /api/projects/issues             硬件领用出库（库存 → 4001）
-- POST   /api/projects/cost-entries       外包/人工无票归集行（借 4001 / 贷付款通道或个人垫付单凭证）
+- POST   /api/projects/cost-entries       外包/人工无票归集行（借 4001 / 贷付款通道或个人垫付单凭证）；
+                                          无票硬件（hardware_no_invoice）只关联已有垫付单，不重复过账
 - POST   /api/projects/transfers          完工结转（借 6401 / 贷 4001，整项目或按批次勾选）
 - POST   /api/projects/transfers/reverse  红冲一次结转（归集行重新未结转，凭证/明细保留）
 
@@ -33,6 +35,8 @@ from commands.project_transfer_commands import (
 )
 from database import get_db
 from domain.ledger_sign import signed_by_side
+from domain.project_cost import PENDING_DETAILS_LABEL, needs_pending_details
+from services.finance_reads import ensure_ledger_id
 from services.period_close_reads import list_subaccount_balances
 from enums import PROJECT_STATUS_VALUES
 from errors import BusinessError, ErrorCode, legal_values_text
@@ -185,6 +189,10 @@ def _entry_row(entry, project, transfer_map, advance_nos, vouchers) -> dict:
         "voucher_date": voucher.date_l1.isoformat() if voucher and voucher.date_l1 else None,
         "voucher_label": _voucher_label(entry, voucher),
         "notes": entry.notes or "",
+        # 无票硬件这条线的行在台账上要显眼：金额与日期是暂估，「一批」不是已核实台数。
+        "pending_details": needs_pending_details(entry.entry_type),
+        "pending_details_label": (PENDING_DETAILS_LABEL
+                                  if needs_pending_details(entry.entry_type) else None),
     }
 
 
@@ -254,6 +262,69 @@ def list_projects(
         "total": len(items),
         "items": items,
         "totals": {key: float(value.quantize(Q2, rounding=ROUND_HALF_UP)) for key, value in totals.items()},
+    }
+
+
+@router.get('/collectable-advances')
+def list_collectable_advances(
+    account_id: int = Depends(get_account_id),
+    db: Session = Depends(get_db),
+):
+    """可关联到项目成本的硬件垫付单候选（#290）。
+
+    「关联已有硬件垫付」入口要求用户从真实垫付单里选，不能手填金额或单据号——所以候选清单
+    必须由后端按可引用的硬条件筛出来（本账本、未冲红、借方 4001、有已过账凭证、尚未被任何
+    归集行引用），并带上金额、日期与凭证号，让界面直接显示「关联哪张、沿用哪张凭证」。
+
+    被引用过的垫付单不再出现在候选里：一张垫付单按原额只能归集一次，重复关联会被
+    PROJECT_COST_SOURCE_COLLECTED 拒绝，界面不该把它列成可选项。
+    """
+    ledger_id = ensure_ledger_id(db, account_id)
+    collected = {
+        row.source_id: row.id for row in db.query(
+            models.ProjectCostEntry.source_id, models.ProjectCostEntry.id).filter(
+            models.ProjectCostEntry.account_id == account_id,
+            models.ProjectCostEntry.source_type == EntityType.PERSONAL_ADVANCE.value,
+        ).all()
+    }
+    advances = db.query(models.PersonalAdvance).filter(
+        models.PersonalAdvance.account_id == account_id,
+        models.PersonalAdvance.debit_account_code == PRODUCTION_COST,
+        models.PersonalAdvance.is_reversed == False,  # noqa: E712 - 冲红的垫付单凭证不再生效
+    ).order_by(models.PersonalAdvance.id).all()
+    vouchers = {
+        row.source_id: row.id for row in db.query(AccountMove).filter(
+            AccountMove.ledger_id == ledger_id,
+            AccountMove.source_type == EntityType.PERSONAL_ADVANCE.value,
+            AccountMove.is_reversal == False,  # noqa: E712 - 只认正向垫付凭证
+        ).all()
+    }
+
+    items = []
+    for advance in advances:
+        if advance.amount_l1 is None:
+            raise BusinessError(
+                code=ErrorCode.TRUTH_SOURCE_FIELD_MISSING,
+                data={"field": "personal_advance.amount_l1",
+                      "field_label": f"个人垫付单 {advance.advance_no} 的垫付金额"},
+            )
+        items.append({
+            "id": advance.id,
+            "advance_no": advance.advance_no,
+            "advancer_name": advance.advancer_name,
+            "amount": float(_d(advance.amount_l1).quantize(Q2, rounding=ROUND_HALF_UP)),
+            "advance_date": (advance.advance_date_l1.isoformat()
+                             if advance.advance_date_l1 else None),
+            "description": advance.description or "",
+            "voucher_ref": vouchers.get(advance.id),
+            "collected_entry_id": collected.get(advance.id),
+            "collectable": advance.id not in collected and advance.id in vouchers,
+        })
+    return {
+        "total": len(items),
+        "items": items,
+        "note": (f"只列借方为 {PRODUCTION_COST} 生产成本、未冲红、有已过账凭证的垫付单；"
+                 "已关联过的不再可选（一张垫付单按原额只归集一次）"),
     }
 
 
