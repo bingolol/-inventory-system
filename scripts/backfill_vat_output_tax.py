@@ -27,6 +27,10 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="历史增值税申报 output_tax_l1 回填")
     parser.add_argument("--account-id", type=int, default=None, help="只处理指定账本")
     parser.add_argument("--apply", action="store_true", help="实际写入（默认只审计）")
+    parser.add_argument("--confirm-row", action="append", default=[], type=int,
+                        metavar="ID",
+                        help="逐行确认：把计划里要回填的申报记录 id 显式确认，可重复。"
+                             "--apply 时必须对**每一行**都确认，不接受整表一键确认")
     args = parser.parse_args()
 
     import database
@@ -34,18 +38,12 @@ def main() -> int:
 
     db_path = Path(database.DB_PATH)
     backup = None
-    if args.apply:
-        if not db_path.exists():
-            print(json.dumps(
-                {"mode": "apply", "error": f"数据库文件不存在：{db_path}"},
-                ensure_ascii=False,
-            ))
-            return 1
-        # 先做一致性备份，再让 init_db 补 output_tax_semantics 列
-        backup = Path(str(db_path)
-                      + f".bak.vat_output_tax.{datetime.now():%Y%m%d_%H%M%S}")
-        with sqlite3.connect(db_path) as source, sqlite3.connect(backup) as target:
-            source.backup(target)
+    if args.apply and not db_path.exists():
+        print(json.dumps(
+            {"mode": "apply", "error": f"数据库文件不存在：{db_path}"},
+            ensure_ascii=False,
+        ))
+        return 1
 
     # 只有 --apply 才补 output_tax_semantics 列；--check 保持只读
     if args.apply:
@@ -61,6 +59,29 @@ def main() -> int:
             "items": plan,
         }
         if args.apply:
+            # 人证关口（AP-29）：output_tax_l1 是金额列，目标值合法只证明「这个值对」，
+            # 不证明「这几条申报是人看过要回填的」。逐行确认到记录 id 粒度，
+            # 缺一行就拒写。**关口在备份之前**：拒写时不产生备份文件、不写任何金额。
+            # （init_db 已在上面跑过，它只补 output_tax_semantics 列结构、不改数据）
+            # 只有 status == "diff" 的行会被 apply_backfill 真正写入；
+            # unchanged 不动、no_invoices 跳过，不需要确认。
+            pending_ids = [item["id"] for item in plan
+                           if item.get("status") == "diff"]
+            unconfirmed = sorted(set(pending_ids) - set(args.confirm_row))
+            if unconfirmed:
+                print(json.dumps({
+                    "error": "--apply 拒写：计划内还有未逐行确认的申报记录。",
+                    "pending_ids": sorted(pending_ids),
+                    "unconfirmed_ids": unconfirmed,
+                    "hint": "先不带 --apply 看计划，再对每一条记录 id 用 --confirm-row 确认；"
+                            "不接受整表一键确认",
+                }, ensure_ascii=False, indent=2), file=sys.stderr)
+                return 2
+            # 关口过了才备份
+            backup = Path(str(db_path)
+                          + f".bak.vat_output_tax.{datetime.now():%Y%m%d_%H%M%S}")
+            with sqlite3.connect(db_path) as source, sqlite3.connect(backup) as target:
+                source.backup(target)
             output["backup"] = str(backup)
             database.set_maintenance_mode(True)
             try:

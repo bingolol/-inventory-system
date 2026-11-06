@@ -50,10 +50,12 @@ class OrderLifecycle:
         operator: str,
         items,
         sale_date: Any,
+        # 必填位置在默认参数之前（Python 语法要求）；不给业务默认值：
+        # 上游填了 True，下游 _require_bool 的拒绝路径就永远打不中（#242）
+        has_invoice: bool,
         customer_id: int = None,
         total_price: Any = None,
         tax_amount: Any = None,
-        has_invoice: bool = True,
         notes: str = "",
         image_url: str = "",
         payment_status: str = "unpaid",
