@@ -158,7 +158,7 @@ class InventoryEngine:
 
         inv.quantity_l4 += quantity
         inv.average_cost_l4 = avg_cost
-        inv.total_value_l4 = (old_value + total_cost).quantize(Q2)
+        inv.total_value_l4 = (old_value + total_cost).quantize(Q2, rounding=ROUND_HALF_UP)
         self.db.flush()
 
         # AS-03 库存账面价值一致性校验(Inventory.total_value == Σ StockMove.total_cost)
@@ -241,7 +241,7 @@ class InventoryEngine:
         self.db.add(move)
 
         inv.quantity_l4 -= quantity
-        inv.total_value_l4 = (Decimal(str(inv.total_value_l4)) - out_cost).quantize(Q2)
+        inv.total_value_l4 = (Decimal(str(inv.total_value_l4)) - out_cost).quantize(Q2, rounding=ROUND_HALF_UP)
         if inv.quantity_l4 <= 0:
             inv.average_cost_l4 = Decimal("0")
         self.db.flush()
@@ -364,7 +364,7 @@ class InventoryEngine:
         is_inbound = original.quantity_l1 > 0
         sign = Decimal("-1") if is_inbound else Decimal("1")
         if total_cost_override is not None:
-            rev_cost = abs(Decimal(str(total_cost_override))).quantize(Q2)
+            rev_cost = abs(Decimal(str(total_cost_override))).quantize(Q2, rounding=ROUND_HALF_UP)
             if rev_qty != 0:
                 effective_unit_cost = (rev_cost / rev_qty).quantize(MONEY_QUANT, rounding=ROUND_HALF_UP)
         move = models.StockMove(
@@ -403,7 +403,7 @@ class InventoryEngine:
         else:
             inv.quantity_l4 += quantity
         # rev_cost 为金额绝对值，账面价值的增减同样用 sign（与 quantity_l1 同向）表达
-        inv.total_value_l4 = (old_value + rev_cost * sign).quantize(Q2)
+        inv.total_value_l4 = (old_value + rev_cost * sign).quantize(Q2, rounding=ROUND_HALF_UP)
         new_qty = Decimal(str(inv.quantity_l4))
         inv.average_cost_l4 = weighted_average(new_qty, Decimal(str(inv.total_value_l4)))
         self.db.flush()

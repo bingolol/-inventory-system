@@ -26,7 +26,7 @@ from policy.business_date import is_future_business_date
 from policy.entity_profile import vat_deduction_enabled
 from rules import enforce_rules
 from utils import _d, Q2
-from utils.price import tax_from_rate, line_amount_from
+from utils.price import tax_from_rate, line_amount_from, ROUND_HALF_UP
 from account_codes import INVENTORY_GOODS
 
 
@@ -303,15 +303,15 @@ class OrderIntake:
         all_line_gross = bool(items_data) and all(value is not None for value in line_grosses)
         # 行税额齐备时以行为准；否则沿用整票税额，避免新旧口径混用。
         if all_line_tax:
-            resolved_tax = sum(line_taxes, Decimal("0")).quantize(Q2)
+            resolved_tax = sum(line_taxes, Decimal("0")).quantize(Q2, rounding=ROUND_HALF_UP)
         else:
-            resolved_tax = _d(tax_amount).quantize(Q2) if tax_amount is not None else total_tax.quantize(Q2)
+            resolved_tax = _d(tax_amount).quantize(Q2, rounding=ROUND_HALF_UP) if tax_amount is not None else total_tax.quantize(Q2, rounding=ROUND_HALF_UP)
         if total_price is not None:
-            order.total_price_l1 = _d(total_price).quantize(Q2)
+            order.total_price_l1 = _d(total_price).quantize(Q2, rounding=ROUND_HALF_UP)
         elif all_line_gross:
-            order.total_price_l1 = sum(line_grosses, Decimal("0")).quantize(Q2)
+            order.total_price_l1 = sum(line_grosses, Decimal("0")).quantize(Q2, rounding=ROUND_HALF_UP)
         else:
-            order.total_price_l1 = (final_total + resolved_tax).quantize(Q2)
+            order.total_price_l1 = (final_total + resolved_tax).quantize(Q2, rounding=ROUND_HALF_UP)
         order.tax_amount_l1 = resolved_tax
         db.flush()
 
@@ -405,8 +405,8 @@ class OrderIntake:
             if line_tax is not None:
                 value = LineTax(
                     net=line_total,
-                    tax=_d(line_tax).quantize(Q2),
-                    gross=_d(line_gross).quantize(Q2),
+                    tax=_d(line_tax).quantize(Q2, rounding=ROUND_HALF_UP),
+                    gross=_d(line_gross).quantize(Q2, rounding=ROUND_HALF_UP),
                 )
                 require_balanced(
                     value,

@@ -21,6 +21,7 @@ from services.taxpayer_history import resolve_identity_for_period
 from policy.policy_engine import calculate_income_tax as policy_income_tax
 from policy.income_tax_facts import load_income_tax_facts
 from utils import Q2
+from utils.price import ROUND_HALF_UP
 from utils.period import parse_period
 from account_codes import INCOME_TAX_PAYABLE, TAXES_AND_SURCHARGES_EXPENSE
 
@@ -89,7 +90,7 @@ class IncomeTaxEngine:
 
         # ── 2. 已计提 ──
         posted_d, posted_c, move_ids = sn.trace_per_dc(INCOME_TAX_PAYABLE, year_start, close_dt)
-        posted = (posted_c - posted_d).quantize(Q2)
+        posted = (posted_c - posted_d).quantize(Q2, rounding=ROUND_HALF_UP)
         posted_trace = {
             "科目": "222105 应交所得税",
             "贷方": float(posted_c), "借方": float(posted_d),
@@ -119,7 +120,7 @@ class IncomeTaxEngine:
         return IncomeTaxResult(
             profit_l2=cumulative_profit, tax_rate_l2=result.tax_rate,
             tax_payable_l2=result.tax_payable, posted_l2=posted,
-            delta_l2=(result.tax_payable - posted).quantize(Q2),
+            delta_l2=(result.tax_payable - posted).quantize(Q2, rounding=ROUND_HALF_UP),
             trace={
                 "profit": profit_trace,
                 "rate": {"income_type": income_type, "final_type": profile.income_type,

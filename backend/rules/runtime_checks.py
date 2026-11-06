@@ -360,7 +360,7 @@ def check_as05(db: Session, context: dict) -> List[RuleViolation]:
                 if latest and latest.amount_l2:
                     # 尾差：最后一期剩余可计提金额可能小于月折旧额（接近残值）
                     remaining_before = max_depr - latest.accumulated_before_l2
-                    expected_final = min(expected_monthly, remaining_before).quantize(Q2)
+                    expected_final = min(expected_monthly, remaining_before).quantize(Q2, rounding=ROUND_HALF_UP)
                     actual = latest.amount_l2
                     if actual != expected_monthly and actual != expected_final and actual > TOLERANCE:
                         violations.append(_make_violation(
@@ -401,7 +401,7 @@ def check_as05(db: Session, context: dict) -> List[RuleViolation]:
                 if latest and latest.amount_l2:
                     # 尾差：最后一期剩余可摊销金额可能小于月摊销额
                     remaining_before = original - latest.accumulated_before_l2
-                    expected_final = min(expected_monthly, remaining_before).quantize(Q2)
+                    expected_final = min(expected_monthly, remaining_before).quantize(Q2, rounding=ROUND_HALF_UP)
                     actual = latest.amount_l2
                     if actual != expected_monthly and actual != expected_final and actual > TOLERANCE:
                         violations.append(_make_violation(

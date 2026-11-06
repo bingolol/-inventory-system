@@ -5,7 +5,7 @@ from sqlalchemy.orm import Session
 
 from crud.finance.income_statement import generate_income_statement
 from utils import _d, Q2
-from utils.price import minus
+from utils.price import minus, ROUND_HALF_UP
 from utils.period import quarter_label_of
 
 
@@ -15,12 +15,12 @@ def build_module_basics(db: Session, account_id: int, start_date: datetime, end_
         start_date.strftime("%Y-%m-%d"),
         (end_date - timedelta(days=1)).strftime("%Y-%m-%d")
     )
-    revenue = _d(is_data.get("revenue", 0)).quantize(Q2)
-    cost = _d(is_data.get("cost_of_goods_sold", 0)).quantize(Q2)
-    admin_expense = _d(is_data.get("administrative_expenses", 0)).quantize(Q2)
-    selling_expense = _d(is_data.get("selling_expenses", 0)).quantize(Q2)
-    fin_expense = _d(is_data.get("financial_expenses", 0)).quantize(Q2)
-    total_expenses = (admin_expense + selling_expense + fin_expense).quantize(Q2)
+    revenue = _d(is_data.get("revenue", 0)).quantize(Q2, rounding=ROUND_HALF_UP)
+    cost = _d(is_data.get("cost_of_goods_sold", 0)).quantize(Q2, rounding=ROUND_HALF_UP)
+    admin_expense = _d(is_data.get("administrative_expenses", 0)).quantize(Q2, rounding=ROUND_HALF_UP)
+    selling_expense = _d(is_data.get("selling_expenses", 0)).quantize(Q2, rounding=ROUND_HALF_UP)
+    fin_expense = _d(is_data.get("financial_expenses", 0)).quantize(Q2, rounding=ROUND_HALF_UP)
+    total_expenses = (admin_expense + selling_expense + fin_expense).quantize(Q2, rounding=ROUND_HALF_UP)
     profit = minus(minus(revenue, cost), total_expenses)
 
     expense_items = []
@@ -48,10 +48,10 @@ def build_module_statements(db: Session, account_id: int, start_date: datetime, 
         start_date.strftime("%Y-%m-%d"),
         (end_date - timedelta(days=1)).strftime("%Y-%m-%d")
     )
-    net_profit = float(_d(is_data.get("net_profit", 0)).quantize(Q2))
-    revenue = float(_d(is_data.get("revenue", 0)).quantize(Q2))
-    total_opex = float(_d(is_data.get("total_operating_expenses", 0)).quantize(Q2))
-    gross_profit = float(_d(is_data.get("gross_profit", 0)).quantize(Q2))
+    net_profit = float(_d(is_data.get("net_profit", 0)).quantize(Q2, rounding=ROUND_HALF_UP))
+    revenue = float(_d(is_data.get("revenue", 0)).quantize(Q2, rounding=ROUND_HALF_UP))
+    total_opex = float(_d(is_data.get("total_operating_expenses", 0)).quantize(Q2, rounding=ROUND_HALF_UP))
+    gross_profit = float(_d(is_data.get("gross_profit", 0)).quantize(Q2, rounding=ROUND_HALF_UP))
 
     return {
         "net_profit": net_profit, "revenue": revenue,

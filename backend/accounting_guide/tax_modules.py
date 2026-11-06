@@ -14,7 +14,7 @@ from policy.policy_engine import (
 from policy.surcharge_facts import effective_rates, load_surcharge_facts
 from policy.vat_facts import resolve_small_scale_vat_policy
 from utils import _d, Q2
-from utils.price import tax_from_rate
+from utils.price import tax_from_rate, ROUND_HALF_UP
 
 
 def build_module_vat(db: Session, account_id: int, start_date: datetime, end_date: datetime,
@@ -67,13 +67,13 @@ def build_module_vat(db: Session, account_id: int, start_date: datetime, end_dat
             "taxpayer_type_label": "小规模纳税人" if segment_profile.vat_type == "small_scale" else "一般纳税人",
             "period_start": segment["start"].strftime("%Y-%m-%d"),
             "period_end": (segment["end_exclusive"] - timedelta(days=1)).strftime("%Y-%m-%d"),
-            "revenue": float(segment["output_total"].quantize(Q2)),
-            "vat_payable": float(segment_result.tax_payable.quantize(Q2)),
+            "revenue": float(segment["output_total"].quantize(Q2, rounding=ROUND_HALF_UP)),
+            "vat_payable": float(segment_result.tax_payable.quantize(Q2, rounding=ROUND_HALF_UP)),
         })
 
-    total_revenue_l1 = agg["output_total"].quantize(Q2)
-    ordinary_rev = agg["ordinary_revenue"].quantize(Q2)
-    special_rev = agg["special_revenue"].quantize(Q2)
+    total_revenue_l1 = agg["output_total"].quantize(Q2, rounding=ROUND_HALF_UP)
+    ordinary_rev = agg["ordinary_revenue"].quantize(Q2, rounding=ROUND_HALF_UP)
+    special_rev = agg["special_revenue"].quantize(Q2, rounding=ROUND_HALF_UP)
     if profile.vat_type == "small_scale":
         policy = small_policy or resolve_small_scale_vat_policy(start_date.date())
         exemption_threshold = float(policy.quarterly_threshold)
@@ -101,18 +101,18 @@ def build_module_vat(db: Session, account_id: int, start_date: datetime, end_dat
         "special_invoice_rule_text": special_invoice_rule_text,
         "policy_period": policy_period,
         "ordinary_revenue": float(ordinary_rev),
-        "ordinary_tax": float(ordinary_tax.quantize(Q2)),
+        "ordinary_tax": float(ordinary_tax.quantize(Q2, rounding=ROUND_HALF_UP)),
         "ordinary_tax_rate_text": ordinary_tax_rate_text,
         "ordinary_exempt": small_result.ordinary_exempt if small_result else None,
         "special_revenue": float(special_rev),
-        "special_tax_1pct": float(special_tax_1pct.quantize(Q2)),
-        "special_tax_3pct": float(special_tax_3pct.quantize(Q2)),
+        "special_tax_1pct": float(special_tax_1pct.quantize(Q2, rounding=ROUND_HALF_UP)),
+        "special_tax_3pct": float(special_tax_3pct.quantize(Q2, rounding=ROUND_HALF_UP)),
         "special_tax_rate": special_tax_rate,
-        "vat_payable_l1": float(vat_payable.quantize(Q2)),
+        "vat_payable_l1": float(vat_payable.quantize(Q2, rounding=ROUND_HALF_UP)),
         "reduction_item": reduction_item,
-        "input_tax_l1": float(agg["input_tax_l1"].quantize(Q2)),
-        "output_tax_l1": float(agg["output_tax_l1"].quantize(Q2)) if profile.vat_type == "general" else None,
-        "carry_forward_l1": float(carry_forward_l1.quantize(Q2)) if profile.vat_type == "general" else None,
+        "input_tax_l1": float(agg["input_tax_l1"].quantize(Q2, rounding=ROUND_HALF_UP)),
+        "output_tax_l1": float(agg["output_tax_l1"].quantize(Q2, rounding=ROUND_HALF_UP)) if profile.vat_type == "general" else None,
+        "carry_forward_l1": float(carry_forward_l1.quantize(Q2, rounding=ROUND_HALF_UP)) if profile.vat_type == "general" else None,
         "segments": segments,
     }
 
@@ -162,16 +162,16 @@ def build_module_income_tax(db: Session, account_id: int, start_date: datetime, 
         start_date.strftime("%Y-%m-%d"),
         (end_date - timedelta(days=1)).strftime("%Y-%m-%d")
     )
-    revenue = _d(is_data.get("revenue", 0)).quantize(Q2)
-    cost = _d(is_data.get("cost_of_goods_sold", 0)).quantize(Q2)
-    tax_surcharge = _d(is_data.get("tax_surcharges", 0)).quantize(Q2)
-    admin_exp = _d(is_data.get("administrative_expenses", 0)).quantize(Q2)
-    selling_exp = _d(is_data.get("selling_expenses", 0)).quantize(Q2)
-    fin_exp = _d(is_data.get("financial_expenses", 0)).quantize(Q2)
-    total_opex = (admin_exp + selling_exp + fin_exp).quantize(Q2)
-    non_op_income = _d(is_data.get("non_operating_income", 0)).quantize(Q2)
-    non_op_expense = _d(is_data.get("non_operating_expense", 0)).quantize(Q2)
-    taxable_income = _d(is_data.get("gross_profit_total", 0)).quantize(Q2)
+    revenue = _d(is_data.get("revenue", 0)).quantize(Q2, rounding=ROUND_HALF_UP)
+    cost = _d(is_data.get("cost_of_goods_sold", 0)).quantize(Q2, rounding=ROUND_HALF_UP)
+    tax_surcharge = _d(is_data.get("tax_surcharges", 0)).quantize(Q2, rounding=ROUND_HALF_UP)
+    admin_exp = _d(is_data.get("administrative_expenses", 0)).quantize(Q2, rounding=ROUND_HALF_UP)
+    selling_exp = _d(is_data.get("selling_expenses", 0)).quantize(Q2, rounding=ROUND_HALF_UP)
+    fin_exp = _d(is_data.get("financial_expenses", 0)).quantize(Q2, rounding=ROUND_HALF_UP)
+    total_opex = (admin_exp + selling_exp + fin_exp).quantize(Q2, rounding=ROUND_HALF_UP)
+    non_op_income = _d(is_data.get("non_operating_income", 0)).quantize(Q2, rounding=ROUND_HALF_UP)
+    non_op_expense = _d(is_data.get("non_operating_expense", 0)).quantize(Q2, rounding=ROUND_HALF_UP)
+    taxable_income = _d(is_data.get("gross_profit_total", 0)).quantize(Q2, rounding=ROUND_HALF_UP)
     if taxable_income < 0:
         taxable_income = Decimal("0")
 

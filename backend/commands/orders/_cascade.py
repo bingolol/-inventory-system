@@ -15,7 +15,7 @@ from domain.line_tax import resolve_line_tax
 from enums import OrderStatus, InvoiceType
 from operation_result import EntityType
 from utils import to_decimal, Q2
-from utils.price import line_amount_from, with_tax_from
+from utils.price import line_amount_from, with_tax_from, ROUND_HALF_UP
 from errors import BusinessError, ErrorCode
 from services.return_allocation import allocate_return
 from ._sale import locked_reverse_cost
@@ -177,7 +177,7 @@ def _cascade_sale(db, account_id, operator, invoice, red_invoice, reason) -> Lis
                     "total_with_tax": total_with_tax_ret,
                     "total_without_tax": total_without_tax_ret,
                     "tax_amount": tax_ret,
-                    "cost_return": cost_ret.quantize(Q2),
+                    "cost_return": cost_ret.quantize(Q2, rounding=ROUND_HALF_UP),
                     "taxpayer_type": taxpayer_type,
                     "source_model": EntityType.SALE_RETURN.value,
                     "source_id": red_return_id,
@@ -341,8 +341,8 @@ def _cascade_purchase(db, account_id, operator, invoice, red_invoice, reason) ->
                         )
                     total_cost_ret += cost
                     total_tax_ret += tax
-                inventory_cost_return = total_cost_ret.quantize(Q2)
-                tax_return = total_tax_ret.quantize(Q2) if enable_vat else Decimal("0")
+                inventory_cost_return = total_cost_ret.quantize(Q2, rounding=ROUND_HALF_UP)
+                tax_return = total_tax_ret.quantize(Q2, rounding=ROUND_HALF_UP) if enable_vat else Decimal("0")
                 _pj(db, account_id, EntityType.PURCHASE_RETURN.value, {
                     "partner_id": purchase_order.supplier_id or 0,
                     # 恒等式正算（§2.9 豁免）：价税合计 = 实际冲回成本 + 进项税转出，

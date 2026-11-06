@@ -1,6 +1,7 @@
 from sqlalchemy import Column, Integer, String, Float, Numeric, DateTime, ForeignKey, Boolean, Text, UniqueConstraint, CheckConstraint, Date, and_, event, JSON, Index, text
 from sqlalchemy.orm import relationship
 from decimal import Decimal
+from utils.price import ROUND_HALF_UP
 from datetime import datetime
 from database import Base
 from enums import OrderStatus, PaymentStatus, PaymentMethod, CertificationStatus, InvoiceStatus, OrderType, ProjectStatus, ProjectCostTransferStatus
@@ -838,7 +839,7 @@ class PersonalAdvance(Base):
         """未偿还余额 = 垫付金额 - 已偿还金额（冲红的垫付单余额为0）"""
         if self.is_reversed:
             return Decimal('0')
-        return (Decimal(str(self.amount_l1)) - Decimal(str(self.paid_amount_l4 or 0))).quantize(Decimal('0.01'))
+        return (Decimal(str(self.amount_l1)) - Decimal(str(self.paid_amount_l4 or 0))).quantize(Decimal('0.01'), rounding=ROUND_HALF_UP)
 
 
 class PersonalAdvanceRepayment(Base):

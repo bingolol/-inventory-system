@@ -174,7 +174,7 @@ def merge_amounts(target: dict, source: dict):
 def scale_amounts(amounts: dict, scale: Decimal, expected: Decimal) -> dict:
     """把一个字段的金额按字段真值定号；只分配四舍五入尾差，不跨字段凑平。"""
     scaled = {aml_id: (amount * scale).quantize(Q2, rounding=ROUND_HALF_UP) for aml_id, amount in amounts.items()}
-    residual = expected.quantize(Q2) - sum(scaled.values(), Decimal('0'))
+    residual = expected.quantize(Q2, rounding=ROUND_HALF_UP) - sum(scaled.values(), Decimal('0'))
     if residual and scaled:
         target = max(scaled, key=lambda aml_id: abs(scaled[aml_id]))
         scaled[target] += residual
@@ -208,7 +208,7 @@ def trace_balance(row_amount, components):
     component_total = sum(
         (_d(item['amount']) for item in components if item.get('amount') is not None),
         Decimal('0'))
-    difference = None if row_amount is None else (row_amount - component_total).quantize(Q2)
+    difference = None if row_amount is None else (row_amount - component_total).quantize(Q2, rounding=ROUND_HALF_UP)
     return difference, resolve_coverage_status(row_amount, components, difference)
 
 
@@ -236,7 +236,7 @@ def component_change_rows(current: list[dict], prior: list[dict], current_total,
         item = now or old
         now_amount = _component_side_amount(now, current or [], current_total)
         old_amount = _component_side_amount(old, prior or [], prior_total)
-        change = ((now_amount - old_amount).quantize(Q2)
+        change = ((now_amount - old_amount).quantize(Q2, rounding=ROUND_HALF_UP)
                   if now_amount is not None and old_amount is not None else None)
         rows.append({
             'label': item.get('label') or '',
@@ -265,7 +265,7 @@ def component_attribution(changes: list[dict], change_amount) -> dict:
             'attribution_status': 'pending',
             'attribution_note': f'变化归因待补充：{len(missing)} 个组成项只有一侧金额，不能当作 0。',
         }
-    total = sum((_d(item['change_amount']) for item in changes), Decimal('0')).quantize(Q2)
+    total = sum((_d(item['change_amount']) for item in changes), Decimal('0')).quantize(Q2, rounding=ROUND_HALF_UP)
     if change_amount is None:
         return {
             'component_change_total': format_amount(total),
@@ -273,7 +273,7 @@ def component_attribution(changes: list[dict], change_amount) -> dict:
             'attribution_status': 'available',
             'attribution_note': '组成项变化已列出；本行对比金额未知，未解释变化不能计算，不当作 0。',
         }
-    unexplained = (change_amount - total).quantize(Q2)
+    unexplained = (change_amount - total).quantize(Q2, rounding=ROUND_HALF_UP)
     return {
         'component_change_total': format_amount(total),
         'unexplained_change': format_amount(unexplained),
@@ -734,7 +734,7 @@ def assemble_balance_sheet(source: TraceDataSource, statement: str, line_no,
             adjustments.append(adjustment_component(
                 balance_sheet_field_label(leaf), value, account_code))
             continue
-        gap = (raw - value).quantize(Q2)
+        gap = (raw - value).quantize(Q2, rounding=ROUND_HALF_UP)
         # 只兜四舍五入尾差；超过分位的口径差按原样展示，不按比例虚构金额。
         if abs(gap) <= MONEY_TOLERANCE:
             scale = Decimal('1') if gap == 0 else value / raw
@@ -844,7 +844,7 @@ def assemble_income_statement(source: TraceDataSource, statement: str, line_no,
         elif row_amount is not None and row_amount != 0:
             raw = sum(key_amounts.values(), Decimal('0'))
             if raw:
-                gap = (raw - row_amount).quantize(Q2)
+                gap = (raw - row_amount).quantize(Q2, rounding=ROUND_HALF_UP)
                 # 只兜四舍五入尾差；超过分位的口径差按原样展示，
                 # 覆盖率标 partial 并给出未解释差额，不按比例虚构金额。
                 if abs(gap) <= MONEY_TOLERANCE:

@@ -50,6 +50,7 @@ from services.knowledge_rules import describe_rule_refs
 from services.report_metrics import review_history_rows
 from services.report_versions import current_report
 from utils import _d, Q2, end_of_day
+from utils.price import ROUND_HALF_UP
 from utils.period import quarter_start_of_date
 from account_codes import ACCUMULATED_DEPRECIATION, ADMINISTRATIVE_EXPENSES, ASSET_DISPOSAL_GAINS, CITY_CONSTRUCTION_TAX_PAYABLE, CONSUMPTION_TAX_PAYABLE, EDUCATION_SURCHARGE_PAYABLE, ENVIRONMENTAL_PROTECTION_TAX_PAYABLE, FINANCIAL_EXPENSES, IIT_PAYABLE, INCOME_TAX_EXPENSE, INCOME_TAX_PAYABLE, LAND_VALUE_ADDED_TAX_PAYABLE, LOCAL_EDUCATION_SURCHARGE_PAYABLE, MAIN_BUSINESS_COST, MAIN_BUSINESS_INCOME, NON_OPERATING_EXPENSES, NON_OPERATING_INCOME, OTHER_BUSINESS_INCOME, OTHER_PAYABLES, PROFIT_DISTRIBUTION, PROFIT_FOR_YEAR, PROPERTY_TAX_PAYABLE, RESOURCE_TAX_PAYABLE, RETAINED_EARNINGS, SELLING_EXPENSES, STAMP_DUTY_PAYABLE, TAXES_AND_SURCHARGES_EXPENSE, TAX_LATE_FEE_EXPENSE, TAX_SURCHARGE_CITY_CONSTRUCTION, TAX_SURCHARGE_CONSUMPTION, TAX_SURCHARGE_EDUCATION, TAX_SURCHARGE_ENVIRONMENTAL, TAX_SURCHARGE_LAND_VALUE_ADDED, TAX_SURCHARGE_LOCAL_EDUCATION, TAX_SURCHARGE_PROPERTY, TAX_SURCHARGE_RESOURCE, TAX_SURCHARGE_STAMP_DUTY, TAX_SURCHARGE_URBAN_LAND_USE, TAX_SURCHARGE_VEHICLE_AND_VESSEL, URBAN_LAND_USE_TAX_PAYABLE, VAT_INPUT, VAT_OUTPUT, VAT_SMALL_SCALE, VAT_UNPAID, VAT_UNPAID_TRANSFER, VEHICLE_AND_VESSEL_TAX_PAYABLE
 from operation_result import EntityType
@@ -94,7 +95,7 @@ def _amount(row: dict, column: str):
     value = row.get(column)
     if value is None:
         return None
-    return _d(value).quantize(Q2)
+    return _d(value).quantize(Q2, rounding=ROUND_HALF_UP)
 
 
 def _trace_periods(report: dict, statement: str, column: str):
@@ -931,7 +932,7 @@ def _comparison_for(db: Session, account_id: int, report: dict, version, stateme
                 db, prior_report, sn, statement, prior_row, column, p_start, p_end,
                 prior_amount, account_id=account_id)
 
-    change = ((current_amount - prior_amount).quantize(Q2)
+    change = ((current_amount - prior_amount).quantize(Q2, rounding=ROUND_HALF_UP)
               if current_amount is not None and prior_amount is not None else None)
     changes = component_change_rows(current_components or [], prior_components or [],
                                      current_amount, prior_amount)

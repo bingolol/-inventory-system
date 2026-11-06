@@ -1,6 +1,7 @@
 """原件核对的明确输入；候选不直接变成已确认结果。"""
 from datetime import date
 from decimal import Decimal
+from utils.price import ROUND_HALF_UP
 from typing import Literal, Annotated
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator, ValidationError, field_validator
@@ -26,7 +27,7 @@ def check_unit_precision(unit: str, amounts: list[Decimal | None]) -> None:
     for amount in amounts:
         if amount is not None:
             value = amount * (10000 if unit == '万元' else 1)
-            if value != value.quantize(Decimal('0.01')):
+            if value != value.quantize(Decimal('0.01'), rounding=ROUND_HALF_UP):
                 raise ValueError('换算为元后须精确到分')
 
 

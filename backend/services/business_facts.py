@@ -16,6 +16,7 @@ from models_facts import BusinessFactRecord
 from errors import BusinessError, ErrorCode
 from schemas.business_fact import FACT_VALUES
 from utils import Q2, end_of_day
+from utils.price import ROUND_HALF_UP
 from operation_result import EntityType
 
 SOURCE_TYPES = {
@@ -93,11 +94,11 @@ def derived_reimbursement(db, account_id, advance, as_of):
         models.PersonalAdvanceRepayment.is_reversed.is_(False),
         models.PersonalAdvanceRepayment.repayment_date_l1 <= _cutoff(as_of),
     ).order_by(models.PersonalAdvanceRepayment.id).all()
-    paid = sum((row.amount_l1 for row in repayments), Decimal('0')).quantize(Q2)
-    amount = advance.amount_l1.quantize(Q2)
+    paid = sum((row.amount_l1 for row in repayments), Decimal('0')).quantize(Q2, rounding=ROUND_HALF_UP)
+    amount = advance.amount_l1.quantize(Q2, rounding=ROUND_HALF_UP)
     basis = f'按垫付偿还记录推导：{advance.advance_no} 金额 {amount} 元，已偿还 {paid} 元（{len(repayments)} 笔）'
     return {'value': '已报销' if paid >= amount else '未报销', 'basis': basis,
-            'amount': str(amount), 'paid': str(paid), 'remaining': str((amount - paid).quantize(Q2)),
+            'amount': str(amount), 'paid': str(paid), 'remaining': str((amount - paid).quantize(Q2, rounding=ROUND_HALF_UP)),
             'repayment_ids': [row.id for row in repayments]}
 
 

@@ -16,7 +16,7 @@ from domain.purchase_purpose import resolve_inventory_account_code
 from enums import (CertificationStatus, InvoiceChangeType, InvoiceDirection, InvoiceReviewStatus,
                    InvoiceType, OrderStatus, PaymentMethod)
 from utils import to_decimal, Q2
-from utils.price import without_tax_from, line_amount_from
+from utils.price import without_tax_from, line_amount_from, ROUND_HALF_UP
 from errors import BusinessError, ErrorCode
 from schemas.invoice import validate_private_advance_purchase
 from services.personal_advance_link import create_linked_purchase_advance
@@ -802,7 +802,7 @@ class CreateInvoiceWithFixedAssetHandler(CommandHandler):
         # BR-27: tax_amount 为外部输入（发票上的实际税额），系统不推导
         amount_with_tax = to_decimal(cmd.amount_with_tax)
         tax_amount = to_decimal(cmd.tax_amount)
-        amount_without_tax = (amount_with_tax - tax_amount).quantize(Q2)
+        amount_without_tax = (amount_with_tax - tax_amount).quantize(Q2, rounding=ROUND_HALF_UP)
         _engine.validate_invoice_amounts(
             amount_without_tax=amount_without_tax,
             tax_amount=tax_amount,

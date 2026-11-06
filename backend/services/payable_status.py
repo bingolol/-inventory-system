@@ -12,6 +12,7 @@ from enums import PaymentMethod, PaymentStatus
 from errors import BusinessError, ErrorCode
 from services import expense_payment_allocations
 from utils import _d, Q2
+from utils.price import ROUND_HALF_UP
 from operation_result import EntityType
 
 EXPENSE = EntityType.EXPENSE.value
@@ -43,8 +44,8 @@ def get_entity(db, account_id: int, entity_type: str, entity_id: int):
 
 def total_amount(entity, entity_type: str) -> Decimal:
     if entity_type == EXPENSE:
-        return _d(entity.amount_l1).quantize(Q2)
-    return _d(entity.total_price_l1).quantize(Q2)
+        return _d(entity.amount_l1).quantize(Q2, rounding=ROUND_HALF_UP)
+    return _d(entity.total_price_l1).quantize(Q2, rounding=ROUND_HALF_UP)
 
 
 def paid_amount(db, account_id: int, entity_type: str, entity_id: int) -> Decimal:
@@ -79,7 +80,7 @@ def paid_amount(db, account_id: int, entity_type: str, entity_id: int) -> Decima
             models.PersonalAdvance.settled_entity_id == entity_id,
             models.PersonalAdvance.is_reversed == False,
         ).scalar())
-    return (_d(payments) + advances).quantize(Q2)
+    return (_d(payments) + advances).quantize(Q2, rounding=ROUND_HALF_UP)
 
 
 def snapshot(db, account_id: int, entity_type: str, entity_id: int) -> Optional[dict]:
@@ -88,7 +89,7 @@ def snapshot(db, account_id: int, entity_type: str, entity_id: int) -> Optional[
         return None
     total = total_amount(entity, entity_type)
     paid = paid_amount(db, account_id, entity_type, entity_id)
-    remaining = max(total - paid, Decimal("0.00")).quantize(Q2)
+    remaining = max(total - paid, Decimal("0.00")).quantize(Q2, rounding=ROUND_HALF_UP)
     if paid <= 0:
         status = PaymentStatus.UNPAID
     elif paid < total:
@@ -200,7 +201,7 @@ def ensure_payment_within_remaining(db, account_id: int, entity_type: str, entit
             data={"details": f"该单据已付清，剩余应付 0 元{hint}",
                   "entity_type": entity_type, "entity_id": entity_id,
                   "total": str(snap["total"]), "paid": str(snap["paid"]),
-                  "remaining": "0.00", "amount": str(_d(amount).quantize(Q2)),
+                  "remaining": "0.00", "amount": str(_d(amount).quantize(Q2, rounding=ROUND_HALF_UP)),
                   **({"advance_id": advance.id} if advance else {})},
             ai_instruction=("STOP_RETRYING. 该单据已无应付；如为偿还个人垫付，请通过垫付明细偿还接口处理，不要再生成采购/费用付款。"
                             if advance else "STOP_RETRYING. 该单据已付清，不能再次付款。"),
@@ -208,10 +209,10 @@ def ensure_payment_within_remaining(db, account_id: int, entity_type: str, entit
     if _d(amount) > snap["remaining"]:
         raise BusinessError(
             code=ErrorCode.VALIDATION_ERROR,
-            data={"details": f"付款金额 {_d(amount).quantize(Q2)} 超过剩余应付 {snap['remaining']} 元；请先核实是否属于其他单据、预付款或重复付款",
+            data={"details": f"付款金额 {_d(amount).quantize(Q2, rounding=ROUND_HALF_UP)} 超过剩余应付 {snap['remaining']} 元；请先核实是否属于其他单据、预付款或重复付款",
                   "entity_type": entity_type, "entity_id": entity_id,
                   "total": str(snap["total"]), "paid": str(snap["paid"]),
-                  "remaining": str(snap["remaining"]), "amount": str(_d(amount).quantize(Q2))},
+                  "remaining": str(snap["remaining"]), "amount": str(_d(amount).quantize(Q2, rounding=ROUND_HALF_UP))},
             ai_instruction="STOP_RETRYING. 不得把其他单据、预付款或重复付款直接挂到本单据；先与用户核实归属。",
         )
     return snap

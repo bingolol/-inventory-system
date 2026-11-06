@@ -14,6 +14,7 @@ from account_dep import get_account_id, get_operator
 from dependencies import Pagination
 from enums import TransactionType
 from utils import Q2, _d
+from utils.price import ROUND_HALF_UP
 from uow import unit_of_work
 from commands.base import dispatch
 from commands.bank_commands import CreateBankTransaction
@@ -42,7 +43,7 @@ def list_bank_transactions(
     def _type_total(transaction_type: str):
         return _d(db.query(sqlfunc.coalesce(sqlfunc.sum(BankTransaction.amount_l1), 0)).filter(
             *base_filter, BankTransaction.transaction_type == transaction_type
-        ).scalar()).quantize(Q2)
+        ).scalar()).quantize(Q2, rounding=ROUND_HALF_UP)
 
     summary = BankTransactionListSummary(
         inflow_total=_type_total(TransactionType.INFLOW),

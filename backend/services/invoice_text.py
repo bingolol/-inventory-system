@@ -13,7 +13,7 @@ from pathlib import Path
 import re
 
 from pypdf import PdfReader
-from utils.price import line_amount_from, RECONCILE_TOLERANCE
+from utils.price import line_amount_from, RECONCILE_TOLERANCE, ROUND_HALF_UP
 
 MONEY = r'[+-]?\d[\d,]*(?:\.\d+)?'
 FIELD_LABELS = {
@@ -34,9 +34,9 @@ _HEADER_LABEL_RE = re.compile(r'项目名称|规格型号|单\s*位|数\s*量|�
 def _money(text):
     try:
         amount = Decimal(text.replace(',', ''))
-        if len(amount.as_tuple().digits) > 12 or amount != amount.quantize(Decimal('0.01')):
+        if len(amount.as_tuple().digits) > 12 or amount != amount.quantize(Decimal('0.01'), rounding=ROUND_HALF_UP):
             return None
-        return format(amount.quantize(Decimal('0.01')), 'f')
+        return format(amount.quantize(Decimal('0.01'), rounding=ROUND_HALF_UP), 'f')
     except (InvalidOperation, ValueError):
         return None
 

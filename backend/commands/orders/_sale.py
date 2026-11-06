@@ -3,7 +3,7 @@
 import time
 from collections import Counter
 from datetime import datetime
-from decimal import Decimal, ROUND_HALF_UP
+from decimal import Decimal
 from typing import Any, List, Optional
 
 import models
@@ -15,7 +15,7 @@ from crud.base import gen_order_no as _generate_order_no
 from crud.products import get_product
 from crud.orders import get_sale_order, _distribute_total_price
 from utils import _d, Q2
-from utils.price import without_tax_from, line_amount_from
+from utils.price import without_tax_from, line_amount_from, ROUND_HALF_UP
 from errors import BusinessError, ErrorCode
 from engine_inventory import InventoryEngine
 from services.accounting_periods import is_period_closed, period_label
@@ -243,7 +243,7 @@ def return_sale_order(db, account_id, operator, order_id, return_date, reason, i
         revenue_ret = line_total * ratio
         total_revenue_ret += revenue_ret
 
-    total_revenue_ret = total_revenue_ret.quantize(Q2)
+    total_revenue_ret = total_revenue_ret.quantize(Q2, rounding=ROUND_HALF_UP)
     order_tax = Decimal(str(order.tax_amount_l1 or 0))
     order_total = Decimal(str(order.total_price_l1 or 0))
     order_revenue = order_total - order_tax  # 不含税营收
@@ -260,23 +260,23 @@ def return_sale_order(db, account_id, operator, order_id, return_date, reason, i
             actual_net = sum(
                 (abs(_d(item.total_price_l1)) for item in red_invoice.items),
                 Decimal("0"),
-            ).quantize(Q2)
+            ).quantize(Q2, rounding=ROUND_HALF_UP)
             actual_tax = sum(
                 (abs(_d(item.tax_amount_l1)) for item in red_invoice.items),
                 Decimal("0"),
-            ).quantize(Q2)
+            ).quantize(Q2, rounding=ROUND_HALF_UP)
             actual_gross = sum(
                 (abs(_d(item.amount_with_tax_l1)) for item in red_invoice.items),
                 Decimal("0"),
-            ).quantize(Q2)
+            ).quantize(Q2, rounding=ROUND_HALF_UP)
         else:
-            actual_net = abs(_d(red_invoice.amount_without_tax_l1)).quantize(Q2)
-            actual_tax = abs(_d(red_invoice.tax_amount_l1)).quantize(Q2)
-            actual_gross = abs(_d(red_invoice.amount_with_tax_l1)).quantize(Q2)
+            actual_net = abs(_d(red_invoice.amount_without_tax_l1)).quantize(Q2, rounding=ROUND_HALF_UP)
+            actual_tax = abs(_d(red_invoice.tax_amount_l1)).quantize(Q2, rounding=ROUND_HALF_UP)
+            actual_gross = abs(_d(red_invoice.amount_with_tax_l1)).quantize(Q2, rounding=ROUND_HALF_UP)
         total_revenue_ret = actual_net
         tax_amount_ret = actual_tax
         total_with_tax_ret = actual_gross
-        tax_difference = (actual_tax - expected_tax).quantize(Q2)
+        tax_difference = (actual_tax - expected_tax).quantize(Q2, rounding=ROUND_HALF_UP)
         red_invoice.booked_date_l1 = return_dt.date()
         if original_invoice is not None:
             from services.red_invoice import red_covers_original
@@ -301,7 +301,7 @@ def return_sale_order(db, account_id, operator, order_id, return_date, reason, i
     if red_invoice is None:
         total_with_tax_ret = total_revenue_ret + tax_amount_ret
     total_without_tax_ret = total_revenue_ret
-    cost_return = cost_return.quantize(Q2)
+    cost_return = cost_return.quantize(Q2, rounding=ROUND_HALF_UP)
 
     post_journal(db, account_id, EntityType.SALE_RETURN.value, {
         "partner_id": order.customer_id or 0,
@@ -420,7 +420,7 @@ def update_sale_items(db, account_id, operator, order_id, items, total_price=Non
         db.add(new_item)
 
     final_total = sum(_d(it['total_price_l1']) for it in items_data)
-    order.total_price_l1 = _d(total_price) if total_price is not None else final_total.quantize(Q2)
+    order.total_price_l1 = _d(total_price) if total_price is not None else final_total.quantize(Q2, rounding=ROUND_HALF_UP)
     db.flush()
 
     if order.status == OrderStatus.COMPLETED:

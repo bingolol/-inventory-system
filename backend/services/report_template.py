@@ -11,6 +11,7 @@ from xlutils.filter import XLRDReader, XLWTWriter, process
 
 from errors import BusinessError, ErrorCode
 from utils import _d, Q2
+from utils.price import ROUND_HALF_UP
 
 SHEETS = {'balance_sheet': '资产负债表', 'income_statement': '利润表', 'cash_flow_statement': '现金流量表'}
 ALIASES = {
@@ -129,7 +130,7 @@ def _parse(content, report):
             position = layout[item['line_no']]
             for field, col in position['amounts'].items():
                 if item[field] is not None:
-                    writes.append((index, position['row'], col, _d(item[field]).quantize(Q2)))
+                    writes.append((index, position['row'], col, _d(item[field]).quantize(Q2, rounding=ROUND_HALF_UP)))
         for field, (row, col) in _metadata_targets(sheet).items():
             writes.append((index, row, col, str(report[field])))
         layouts.append({'sheet': sheet.name, 'line_count': len(layout), 'columns': list(fields)})
@@ -189,6 +190,6 @@ def export_template(content: bytes, filename: str, report: dict, expected_finger
     verified = _open(result)
     for index, row, col, value in writes:
         actual = verified.sheet_by_index(index).cell_value(row, col)
-        if (_d(actual).quantize(Q2) != value if isinstance(value, Decimal) else actual != value):
+        if (_d(actual).quantize(Q2, rounding=ROUND_HALF_UP) != value if isinstance(value, Decimal) else actual != value):
             raise BusinessError(code=ErrorCode.REPORT_EXPORT_VERIFICATION_FAILED)
     return result

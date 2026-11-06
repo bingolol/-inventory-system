@@ -82,9 +82,9 @@ def calculate_vat(
         return VATResult(
             total_revenue_l1=total_revenue_l1,
             tax_rate=tax_rate,
-            tax_payable_gross=tax_payable_gross.quantize(Q2),
+            tax_payable_gross=tax_payable_gross.quantize(Q2, rounding=ROUND_HALF_UP),
             tax_reduction=Decimal("0"),
-            tax_payable=tax_payable.quantize(Q2),
+            tax_payable=tax_payable.quantize(Q2, rounding=ROUND_HALF_UP),
             reduction_item="一般纳税人",
             reduction_amount=Decimal("0"),
             policy_period="general",ordinary_tax=Decimal("0"), special_tax_1pct=Decimal("0"), special_tax_3pct=Decimal("0"))
@@ -136,7 +136,7 @@ def calculate_vat(
     return VATResult(
         total_revenue_l1=total_revenue_l1,
         tax_rate=tax_rate,
-        tax_payable_gross=tax_payable_gross.quantize(Q2),
+        tax_payable_gross=tax_payable_gross.quantize(Q2, rounding=ROUND_HALF_UP),
         tax_reduction=tax_reduction,
         tax_payable=tax_payable,
         reduction_item=reduction_item,

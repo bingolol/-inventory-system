@@ -17,6 +17,7 @@ from errors import BusinessError, ErrorCode
 from enums import derive_flow_category, flow_business_kind_for_counter_account
 from lineage import writes
 from utils import to_decimal
+from utils.price import ROUND_HALF_UP
 from account_codes import ACCOUNTS_PAYABLE, ACCOUNTS_RECEIVABLE, ACCUMULATED_AMORTIZATION, ACCUMULATED_DEPRECIATION, ASSET_DISPOSAL_GAINS, BANK_DEPOSITS, CASH_ON_HAND, FIXED_ASSETS, INTANGIBLE_ASSETS, INVENTORY_GOODS, LONG_TERM_LOANS, MAIN_BUSINESS_INCOME, PAID_IN_CAPITAL, PROFIT_DISTRIBUTION, SELLING_EXPENSES, SHORT_TERM_LOANS, TAXES_PAYABLE
 from reports.definitions.balance_sheet import TAX_PAYABLE_FIELD
 from operation_result import EntityType
@@ -150,7 +151,7 @@ class CreateOpeningBalanceHandler(CommandHandler):
                 models.BankAccount.account_id == cmd.account_id,
             ).order_by(models.BankAccount.id.asc()).first()
             if bank_account:
-                bank_account.balance_l4 = (to_decimal(bank_account.balance_l4) + bank_balance_val).quantize(Decimal("0.01"))
+                bank_account.balance_l4 = (to_decimal(bank_account.balance_l4) + bank_balance_val).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
             else:
                 # 没有银行账户时记录日志（不影响期初余额过账本身）
                 import logging
@@ -319,7 +320,7 @@ class UpdateOpeningBalanceHandler(CommandHandler):
         if bank_account:
             old_bank_val = to_decimal(old_ob.bank_balance_l1)
             new_bank_val = to_decimal(new_bank)
-            bank_account.balance_l4 = (to_decimal(bank_account.balance_l4) - old_bank_val + new_bank_val).quantize(Decimal("0.01"))
+            bank_account.balance_l4 = (to_decimal(bank_account.balance_l4) - old_bank_val + new_bank_val).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
 
         # 9. 日志
         log_op(db, cmd.account_id, "update", EntityType.OPENING_BALANCE.value, new_ob.id,
@@ -363,7 +364,7 @@ class DeleteOpeningBalanceHandler(CommandHandler):
         ).order_by(models.BankAccount.id.asc()).first()
         if bank_account:
             old_bank_val = to_decimal(ob.bank_balance_l1)
-            bank_account.balance_l4 = (to_decimal(bank_account.balance_l4) - old_bank_val).quantize(Decimal("0.01"))
+            bank_account.balance_l4 = (to_decimal(bank_account.balance_l4) - old_bank_val).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
 
         # 3. 标记作废
         ob.is_reversed = True

@@ -8,6 +8,7 @@ from database import get_db
 from account_dep import get_account_id
 import schemas, crud
 from utils import _d, Q2
+from utils.price import ROUND_HALF_UP
 
 router = APIRouter()
 
@@ -38,7 +39,7 @@ def get_purchase_report(start_date: str = None, end_date: str = None, account_id
             "notes": o.notes, "items": items
         })
     total = sum((_d(o.total_price_l1) for o in orders), Decimal('0'))
-    return {"total_amount": total.quantize(Q2), "count": len(orders), "items": result}
+    return {"total_amount": total.quantize(Q2, rounding=ROUND_HALF_UP), "count": len(orders), "items": result}
 
 
 @router.get("/sale")
@@ -62,7 +63,7 @@ def get_sale_report(start_date: str = None, end_date: str = None, account_id: in
             "notes": o.notes, "items": items
         })
     total = sum((_d(o.total_price_l1) for o in orders), Decimal('0'))
-    return {"total_amount": total.quantize(Q2), "count": len(orders), "items": result}
+    return {"total_amount": total.quantize(Q2, rounding=ROUND_HALF_UP), "count": len(orders), "items": result}
 
 
 @router.get("/trend")

@@ -103,7 +103,7 @@ def external_results(evidence: list[dict]) -> dict:
     export_status = 'exported' if exports else 'not_exported'
     return {'submission_status': states['financial_report'], 'income_tax_submission_status': states['income_tax'],
         'payment_status': payment_status, 'confirmed_payments': paid,
-        'confirmed_income_tax_paid': str(sum((_d(item['amount']) for item in income_paid), Decimal('0')).quantize(Q2)) if income_paid else None,
+        'confirmed_income_tax_paid': str(sum((_d(item['amount']) for item in income_paid), Decimal('0')).quantize(Q2, rounding=ROUND_HALF_UP)) if income_paid else None,
         'payment_note': '仅列已人工核对的实际缴款凭证，不证明全部缴清，也不自动冲减账面税款。',
         'external_status': states['financial_report'],
         'external_status_text': external_status_text(states['financial_report'], bool(exports)),
@@ -147,19 +147,19 @@ def tax_due_rows(db: Session, account_id: int, version: ReportVersion) -> list[d
             VATDeclaration.vat_payable_l1 > 0).all():
         if _overlaps(start, end, row.period_start, row.period_end):
             rows.append({'tax_type': 'vat', 'period': row.period,
-                'amount': str(_d(row.vat_payable_l1).quantize(Q2)), 'source': 'vat_declaration'})
+                'amount': str(_d(row.vat_payable_l1).quantize(Q2, rounding=ROUND_HALF_UP)), 'source': 'vat_declaration'})
     surcharges = db.query(SurchargeDeclaration, VATDeclaration).join(
         VATDeclaration, SurchargeDeclaration.vat_declaration_id == VATDeclaration.id).filter(
         SurchargeDeclaration.account_id == account_id, SurchargeDeclaration.total_l1 > 0).all()
     for surcharge, vat in surcharges:
         if _overlaps(start, end, vat.period_start, vat.period_end):
             rows.append({'tax_type': 'surcharge', 'period': surcharge.period,
-                'amount': str(_d(surcharge.total_l1).quantize(Q2)), 'source': 'surcharge_declaration'})
+                'amount': str(_d(surcharge.total_l1).quantize(Q2, rounding=ROUND_HALF_UP)), 'source': 'surcharge_declaration'})
     for row in db.query(IncomeTaxDeclaration).filter(IncomeTaxDeclaration.account_id == account_id,
             IncomeTaxDeclaration.tax_supplement_l1 > 0).all():
         if _overlaps(start, end, row.period_start, row.period_end):
             rows.append({'tax_type': 'income_tax', 'period': row.period,
-                'amount': str(_d(row.tax_supplement_l1).quantize(Q2)), 'source': 'income_tax_declaration'})
+                'amount': str(_d(row.tax_supplement_l1).quantize(Q2, rounding=ROUND_HALF_UP)), 'source': 'income_tax_declaration'})
     return rows
 
 
@@ -168,7 +168,7 @@ def _snapshot_tax_payable_due(version: ReportVersion) -> str | None:
     row = next((item for item in (version.snapshot.get('balance_sheet') or [])
                 if item.get('line_no') == 36), None)
     amount = _d(row.get('end_amount')) if row else Decimal('0')
-    return str(amount.quantize(Q2)) if amount > 0 else None
+    return str(amount.quantize(Q2, rounding=ROUND_HALF_UP)) if amount > 0 else None
 
 
 def tax_posting(db: Session, account_id: int, version: ReportVersion, confirmed_payments: list[dict]) -> dict:
@@ -215,7 +215,7 @@ def tax_posting(db: Session, account_id: int, version: ReportVersion, confirmed_
             moves.append({'id': move.id, 'name': move.name or f'凭证#{move.id}',
                 'date': move.date_l1.isoformat(), 'source_model': move.source_type,
                 'source_label': POSTING_SOURCE_LABELS[move.source_type],
-                'amount': str(_d(move.amount_total_l2).quantize(Q2)),
+                'amount': str(_d(move.amount_total_l2).quantize(Q2, rounding=ROUND_HALF_UP)),
                 'tax_type': payment.tax_type if payment else None,
                 'period': payment.tax_period if payment else None})
     due = tax_due_rows(db, account_id, version)

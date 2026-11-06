@@ -15,6 +15,7 @@ from services.report_labels import warning_check_label
 from services.knowledge_rules import describe_rule_refs
 from services.report_versions import load_version
 from utils import Q2, _d
+from utils.price import ROUND_HALF_UP
 
 STATEMENT_BY_PREFIX = {value: key for key, value in STATEMENT_PREFIX.items()}
 VALID_COLUMNS = {
@@ -99,7 +100,7 @@ def _source_refs(db: Session, warning: ReportWarning, version) -> list[dict]:
 def _difference(system_amount, page_amount):
     if system_amount is None or page_amount is None:
         return None
-    return format_amount((_d(system_amount) - _d(page_amount)).quantize(Q2))
+    return format_amount((_d(system_amount) - _d(page_amount)).quantize(Q2, rounding=ROUND_HALF_UP))
 
 
 

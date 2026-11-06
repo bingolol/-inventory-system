@@ -1316,6 +1316,24 @@ SAMPLES: dict[str, tuple[list[tuple[str, str]], list[tuple[str, str]]]] = {
              "class InventoryAdjustCreate(BaseModel):\n    reason: str = Field(..., description=\"原因\")\n"),
         ],
     ),
+    "G-58": (
+        [
+            # 不写 rounding：吃 Python 默认 ROUND_HALF_EVEN，与金额池 HALF_UP 两套舍入
+            ("backend/routers/probe.py",
+             "def f(x):\n    return x.quantize(Q2)\n"),
+            # 精度量子是字面量时同样要写 rounding
+            ("backend/services/probe.py",
+             "def f(x):\n    return x.quantize(Decimal(\"0.01\"))\n"),
+        ],
+        [
+            # 显式写了 rounding：金额池具名口径
+            ("backend/routers/probe.py",
+             "def f(x):\n    return x.quantize(Q2, rounding=ROUND_HALF_UP)\n"),
+            # 非 quantize 调用不在射程
+            ("backend/routers/probe.py",
+             "def f(x):\n    return round(x)\n"),
+        ],
+    ),
     "G-54": (
         [
             # 五种落点各一条：0 是金额值不是空值

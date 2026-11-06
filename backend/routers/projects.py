@@ -45,7 +45,7 @@ from schemas.project import (
 )
 from source_ref import SourceRef
 from utils import Q2, _d
-from utils.price import minus
+from utils.price import minus, ROUND_HALF_UP
 
 router = APIRouter()
 router.add_api_route(
@@ -107,13 +107,13 @@ def _project_amounts(db: Session, account_id: int, project) -> tuple[Decimal, De
     """(归集合计, 已结转, 未结转)：未结转取结转命令层判据，已结转 = 合计 − 未结转。"""
     unclosed = get_unclosed_project_entries(db, account_id, project.id)
     unclosed_amount = sum((_entry_amount_strict(e, project.name) for e in unclosed),
-                          Decimal("0")).quantize(Q2)
+                          Decimal("0")).quantize(Q2, rounding=ROUND_HALF_UP)
     all_entries = db.query(models.ProjectCostEntry).filter(
         models.ProjectCostEntry.account_id == account_id,
         models.ProjectCostEntry.project_id == project.id,
     ).order_by(models.ProjectCostEntry.id).all()
     collected_total = sum((_entry_amount_strict(e, project.name) for e in all_entries),
-                          Decimal("0")).quantize(Q2)
+                          Decimal("0")).quantize(Q2, rounding=ROUND_HALF_UP)
     return collected_total, minus(collected_total, unclosed_amount), unclosed_amount
 
 
@@ -175,7 +175,7 @@ def _entry_row(entry, project, transfer_map, advance_nos, vouchers) -> dict:
     return {
         "id": entry.id,
         "entry_type": entry.entry_type,
-        "amount": float(_entry_amount_strict(entry, project.name).quantize(Q2)),
+        "amount": float(_entry_amount_strict(entry, project.name).quantize(Q2, rounding=ROUND_HALF_UP)),
         "transferred": transfer_id is not None,
         "transfer_id": transfer_id,
         "source": ref.to_dict() if ref is not None else None,
@@ -192,7 +192,7 @@ def _transfer_row(batch, project) -> dict:
     """结转批次一行：批次金额与明细行金额都走真相源严格读法。"""
     batch_amount = _strict_amount(
         batch.amount_l1, "project_cost_transfer.amount_l1",
-        f"项目「{project.name}」结转批次 #{batch.id} 的结转金额").quantize(Q2)
+        f"项目「{project.name}」结转批次 #{batch.id} 的结转金额").quantize(Q2, rounding=ROUND_HALF_UP)
     return {
         "id": batch.id,
         "transfer_date": batch.transfer_date.isoformat() if batch.transfer_date else None,
@@ -208,7 +208,7 @@ def _transfer_row(batch, project) -> dict:
                 "amount": float(_strict_amount(
                     item.amount_l1, "project_cost_transfer_item.amount_l1",
                     f"项目「{project.name}」结转批次 #{batch.id} 明细行 "
-                    f"ID={item.id} 的结转金额").quantize(Q2)),
+                    f"ID={item.id} 的结转金额").quantize(Q2, rounding=ROUND_HALF_UP)),
             }
             for item in batch.items
         ],
@@ -253,7 +253,7 @@ def list_projects(
     return {
         "total": len(items),
         "items": items,
-        "totals": {key: float(value.quantize(Q2)) for key, value in totals.items()},
+        "totals": {key: float(value.quantize(Q2, rounding=ROUND_HALF_UP)) for key, value in totals.items()},
     }
 
 
@@ -333,7 +333,7 @@ def list_project_transfers(
             db, ledger, PRODUCTION_COST, datetime.now())
         production_cost_balance = float(
             sum((signed_by_side(debit, credit, 'debit')
-                 for _, debit, credit in balances), Decimal("0")).quantize(Q2))
+                 for _, debit, credit in balances), Decimal("0")).quantize(Q2, rounding=ROUND_HALF_UP))
 
     collected, transferred_total, unclosed = _project_amounts(db, account_id, project)
     return {

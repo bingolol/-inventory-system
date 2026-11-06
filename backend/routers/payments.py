@@ -13,6 +13,7 @@ from dependencies import Pagination
 from errors import BusinessError, ErrorCode
 from uow import unit_of_work
 from utils import Q2, _d
+from utils.price import ROUND_HALF_UP
 from utils.period import month_start, next_month_start
 from crud.finance import list_payments, count_payments, get_payment
 from crud.personal_advances import (
@@ -53,14 +54,14 @@ def get_payments(
     total = count_payments(db, account_id)
     base = db.query(sqlfunc.coalesce(sqlfunc.sum(Payment.amount_l1), 0)).filter(
         Payment.account_id == account_id)
-    amount_total = _d(base.scalar()).quantize(Q2)
+    amount_total = _d(base.scalar()).quantize(Q2, rounding=ROUND_HALF_UP)
     now = datetime.now()
     month_start_dt = datetime.combine(month_start(now.date()), datetime.min.time())
     next_month_dt = datetime.combine(next_month_start(now.date()), datetime.min.time())
     month_total = _d(base.filter(
         Payment.payment_date_l1 >= month_start_dt,
         Payment.payment_date_l1 < next_month_dt,
-    ).scalar()).quantize(Q2)
+    ).scalar()).quantize(Q2, rounding=ROUND_HALF_UP)
     payment_ids = [p.id for p in items]
     advances = linked_advances_by_payment_ids(db, account_id, payment_ids)
     allocations = allocations_by_payment_ids(db, account_id, payment_ids)

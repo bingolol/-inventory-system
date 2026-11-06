@@ -7,6 +7,7 @@ from sqlalchemy.orm import Session
 import models
 from enums import FlowCategory
 from utils import _d, Q2, end_of_day
+from utils.price import ROUND_HALF_UP
 from lineage import reads
 
 from ._snapshot import LedgerSnapshot
@@ -108,29 +109,29 @@ def generate_cash_flow_statement(db: Session, account_id: int, start_date: str, 
     # 现金流真校验应由独立路径（如总账 1001/1002 余额 vs 期末现金余额）实现，
     # 见 reconcile.py 的双路径对账机制。
 
-    cf_details = {code: amount.quantize(Q2) for code, amount in cf_items.items()}
+    cf_details = {code: amount.quantize(Q2, rounding=ROUND_HALF_UP) for code, amount in cf_items.items()}
 
     return {
         "period": f"{start_date} 至 {end_date}",
         "operating_activities": {
-            "inflows": operating_inflows.quantize(Q2),
-            "outflows": operating_outflows.quantize(Q2),
-            "net": net_operating.quantize(Q2)
+            "inflows": operating_inflows.quantize(Q2, rounding=ROUND_HALF_UP),
+            "outflows": operating_outflows.quantize(Q2, rounding=ROUND_HALF_UP),
+            "net": net_operating.quantize(Q2, rounding=ROUND_HALF_UP)
         },
         "investing_activities": {
-            "inflows": investing_inflows.quantize(Q2),
-            "outflows": investing_outflows.quantize(Q2),
-            "net": net_investing.quantize(Q2)
+            "inflows": investing_inflows.quantize(Q2, rounding=ROUND_HALF_UP),
+            "outflows": investing_outflows.quantize(Q2, rounding=ROUND_HALF_UP),
+            "net": net_investing.quantize(Q2, rounding=ROUND_HALF_UP)
         },
         "financing_activities": {
-            "inflows": financing_inflows.quantize(Q2),
-            "outflows": financing_outflows.quantize(Q2),
-            "net": net_financing.quantize(Q2)
+            "inflows": financing_inflows.quantize(Q2, rounding=ROUND_HALF_UP),
+            "outflows": financing_outflows.quantize(Q2, rounding=ROUND_HALF_UP),
+            "net": net_financing.quantize(Q2, rounding=ROUND_HALF_UP)
         },
-        "net_cash_flow": net_cash_flow.quantize(Q2),
-        "beginning_cash_balance": beginning_cash_balance.quantize(Q2),
-        "ending_cash_balance": ending_cash_balance.quantize(Q2),
-        'cash_balance_diff': (ending_cash_balance - independent_ending_cash).quantize(Q2),
+        "net_cash_flow": net_cash_flow.quantize(Q2, rounding=ROUND_HALF_UP),
+        "beginning_cash_balance": beginning_cash_balance.quantize(Q2, rounding=ROUND_HALF_UP),
+        "ending_cash_balance": ending_cash_balance.quantize(Q2, rounding=ROUND_HALF_UP),
+        'cash_balance_diff': (ending_cash_balance - independent_ending_cash).quantize(Q2, rounding=ROUND_HALF_UP),
         'classification_issues': classification_issues,
         'detail_sources': sources,
         "cf_details": cf_details,

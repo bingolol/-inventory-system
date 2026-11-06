@@ -16,6 +16,7 @@ import schemas
 from accounting_engine import _d
 from services.personal_advance_link import get_linked_advance, linked_advances_by_payment_ids
 from utils import Q2, get_or_404
+from utils.price import ROUND_HALF_UP
 from utils.sequencer import next_advance_no
 
 # 保持对外兼容的别名
@@ -86,15 +87,15 @@ def get_personal_advance_summary(db: Session, account_id: int):
 
     result = []
     for r in rows:
-        total = _d(r.total_amount).quantize(Q2)
-        paid = _d(r.paid_amount).quantize(Q2)
+        total = _d(r.total_amount).quantize(Q2, rounding=ROUND_HALF_UP)
+        paid = _d(r.paid_amount).quantize(Q2, rounding=ROUND_HALF_UP)
         # NOTE: SQL 层 coalesce 确保不返回 None，amount_l1/paid_amount_l4 不可为 NULL
         result.append(schemas.PersonalAdvanceSummary(
             advancer_name=r.advancer_name,
             advance_count=int(r.advance_count or 0),
             total_amount=total,
             paid_amount=paid,
-            remaining_amount=(total - paid).quantize(Q2),
+            remaining_amount=(total - paid).quantize(Q2, rounding=ROUND_HALF_UP),
         ))
     return result
 
@@ -112,11 +113,11 @@ def get_personal_advance_totals(db: Session, account_id: int):
         models.PersonalAdvance.is_reversed == False,
     ).first()
 
-    total = _d(row.total_amount).quantize(Q2)
-    paid = _d(row.paid_amount).quantize(Q2)
+    total = _d(row.total_amount).quantize(Q2, rounding=ROUND_HALF_UP)
+    paid = _d(row.paid_amount).quantize(Q2, rounding=ROUND_HALF_UP)
     # NOTE: SQL 层 coalesce 确保不返回 None，amount_l1/paid_amount_l4 不可为 NULL
     return {
         "total_amount": total,
         "paid_amount": paid,
-        "remaining_amount": (total - paid).quantize(Q2),
+        "remaining_amount": (total - paid).quantize(Q2, rounding=ROUND_HALF_UP),
     }

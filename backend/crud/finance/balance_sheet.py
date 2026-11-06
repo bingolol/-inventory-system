@@ -7,7 +7,7 @@ from sqlalchemy import func as sqlfunc
 
 import models
 from utils import _d, Q2, end_of_day
-from utils.price import MONEY_TOLERANCE
+from utils.price import MONEY_TOLERANCE, ROUND_HALF_UP
 from models_finance import AccountMoveLine, Ledger
 from lineage import reads
 
@@ -116,7 +116,7 @@ def generate_balance_sheet(db: Session, account_id: int, date: str):
             ending_bank = Decimal('0')
 
     # 应收账款 = 总账 1122
-    accounts_receivable = sn.bal(ACCOUNTS_RECEIVABLE).quantize(Q2)
+    accounts_receivable = sn.bal(ACCOUNTS_RECEIVABLE).quantize(Q2, rounding=ROUND_HALF_UP)
     opening_accounts_receivable = _d(opening_balance.accounts_receivable_l1) if opening_balance else Decimal('0')
     if accounts_receivable == 0 and opening_accounts_receivable > 0:
         accounts_receivable = opening_accounts_receivable
@@ -128,52 +128,52 @@ def generate_balance_sheet(db: Session, account_id: int, date: str):
     if inventory_value == 0 and opening_inventory_value > 0:
         inventory_value = opening_inventory_value
 
-    prepayments = sn.bal(PREPAYMENTS).quantize(Q2)
+    prepayments = sn.bal(PREPAYMENTS).quantize(Q2, rounding=ROUND_HALF_UP)
 
     # 其他应收款 = 总账 1221
-    other_receivable = sn.bal(OTHER_RECEIVABLES).quantize(Q2)
+    other_receivable = sn.bal(OTHER_RECEIVABLES).quantize(Q2, rounding=ROUND_HALF_UP)
 
     # ── 非流动资产 ──
-    fixed_assets_original = sn.bal(FIXED_ASSETS).quantize(Q2)
-    accumulated_depreciation = sn.crd(ACCUMULATED_DEPRECIATION).quantize(Q2)
+    fixed_assets_original = sn.bal(FIXED_ASSETS).quantize(Q2, rounding=ROUND_HALF_UP)
+    accumulated_depreciation = sn.crd(ACCUMULATED_DEPRECIATION).quantize(Q2, rounding=ROUND_HALF_UP)
     fixed_assets_net = fixed_assets_original - accumulated_depreciation
 
-    intangible_assets_original = sn.bal(INTANGIBLE_ASSETS).quantize(Q2)
-    accumulated_amortization = sn.crd(ACCUMULATED_AMORTIZATION).quantize(Q2)
+    intangible_assets_original = sn.bal(INTANGIBLE_ASSETS).quantize(Q2, rounding=ROUND_HALF_UP)
+    accumulated_amortization = sn.crd(ACCUMULATED_AMORTIZATION).quantize(Q2, rounding=ROUND_HALF_UP)
     intangible_assets_net = intangible_assets_original - accumulated_amortization
 
     total_non_current_assets = fixed_assets_net + intangible_assets_net
 
     # ── 流动负债 ──
-    accounts_payable = sn.crd(ACCOUNTS_PAYABLE).quantize(Q2)
+    accounts_payable = sn.crd(ACCOUNTS_PAYABLE).quantize(Q2, rounding=ROUND_HALF_UP)
     opening_accounts_payable = _d(opening_balance.accounts_payable_l1) if opening_balance else Decimal('0')
     if accounts_payable == 0 and opening_accounts_payable > 0:
         accounts_payable = opening_accounts_payable
 
-    salaries_payable = sn.crd(PAYROLL_PAYABLE).quantize(Q2)
-    other_payable = sn.crd(OTHER_PAYABLES).quantize(Q2)
+    salaries_payable = sn.crd(PAYROLL_PAYABLE).quantize(Q2, rounding=ROUND_HALF_UP)
+    other_payable = sn.crd(OTHER_PAYABLES).quantize(Q2, rounding=ROUND_HALF_UP)
 
     # ── 应交税费 ──
-    vat_credit = (sn.crd(VAT_OUTPUT) + sn.crd(VAT_UNPAID) + sn.crd(VAT_SMALL_SCALE)).quantize(Q2)
-    vat_debit_balance = (sn.bal(VAT_INPUT) + sn.bal(VAT_UNPAID_TRANSFER)).quantize(Q2)
+    vat_credit = (sn.crd(VAT_OUTPUT) + sn.crd(VAT_UNPAID) + sn.crd(VAT_SMALL_SCALE)).quantize(Q2, rounding=ROUND_HALF_UP)
+    vat_debit_balance = (sn.bal(VAT_INPUT) + sn.bal(VAT_UNPAID_TRANSFER)).quantize(Q2, rounding=ROUND_HALF_UP)
     vat_net = vat_credit - vat_debit_balance
     if vat_net > 0:
         vat_payable_l1 = vat_net
         prepaid_tax = Decimal("0")
     else:
         vat_payable_l1 = Decimal("0")
-        prepaid_tax = (-vat_net).quantize(Q2)
+        prepaid_tax = (-vat_net).quantize(Q2, rounding=ROUND_HALF_UP)
 
     surcharge_liability = (sn.crd(CITY_CONSTRUCTION_TAX_PAYABLE) + sn.crd(EDUCATION_SURCHARGE_PAYABLE)
                            + sn.crd(LOCAL_EDUCATION_SURCHARGE_PAYABLE) + sn.crd(CONSUMPTION_TAX_PAYABLE) + sn.crd(RESOURCE_TAX_PAYABLE)
                            + sn.crd(LAND_VALUE_ADDED_TAX_PAYABLE) + sn.crd(PROPERTY_TAX_PAYABLE) + sn.crd(URBAN_LAND_USE_TAX_PAYABLE)
-                           + sn.crd(VEHICLE_AND_VESSEL_TAX_PAYABLE) + sn.crd(STAMP_DUTY_PAYABLE) + sn.crd(ENVIRONMENTAL_PROTECTION_TAX_PAYABLE)).quantize(Q2)
-    income_tax_liability = sn.crd(INCOME_TAX_PAYABLE).quantize(Q2)
-    personal_income_tax_liability = sn.crd(IIT_PAYABLE).quantize(Q2)
-    tax_payable = (vat_payable_l1 + surcharge_liability + income_tax_liability + personal_income_tax_liability).quantize(Q2)
+                           + sn.crd(VEHICLE_AND_VESSEL_TAX_PAYABLE) + sn.crd(STAMP_DUTY_PAYABLE) + sn.crd(ENVIRONMENTAL_PROTECTION_TAX_PAYABLE)).quantize(Q2, rounding=ROUND_HALF_UP)
+    income_tax_liability = sn.crd(INCOME_TAX_PAYABLE).quantize(Q2, rounding=ROUND_HALF_UP)
+    personal_income_tax_liability = sn.crd(IIT_PAYABLE).quantize(Q2, rounding=ROUND_HALF_UP)
+    tax_payable = (vat_payable_l1 + surcharge_liability + income_tax_liability + personal_income_tax_liability).quantize(Q2, rounding=ROUND_HALF_UP)
 
     # ── 非流动负债 ──
-    long_term_borrowings = sn.crd(LONG_TERM_LOANS).quantize(Q2)
+    long_term_borrowings = sn.crd(LONG_TERM_LOANS).quantize(Q2, rounding=ROUND_HALF_UP)
 
     # ── 利润构成 ──
     # 复用 _profit.compute_cumulative_profit 统一损益计算（单一真相源），
@@ -184,63 +184,63 @@ def generate_balance_sheet(db: Session, account_id: int, date: str):
     from ._profit import compute_cumulative_profit
     profit_before_tax = compute_cumulative_profit(sn, op_open, op_end)
     it_d, it_c = sn.pnl_dc(INCOME_TAX_EXPENSE, op_open, op_end)
-    income_tax_expense = (it_d - it_c).quantize(Q2)
-    period_profit = (profit_before_tax - income_tax_expense).quantize(Q2)
+    income_tax_expense = (it_d - it_c).quantize(Q2, rounding=ROUND_HALF_UP)
+    period_profit = (profit_before_tax - income_tax_expense).quantize(Q2, rounding=ROUND_HALF_UP)
 
     # ── 避免与 retained_earnings 双重计算 ──
     # 状态机设计（与 DSL 引擎 reports/definitions/balance_sheet.py 一致）：
     #   未月结 → 4103 余额=0，period_profit 是利润唯一来源
     #   已月结 → 4103 余额=本年累计利润，period_profit 必须置 0（利润已结转到 4103，不能再算一遍）
     # 否则 total_equity = retained_earnings(含4103) + period_profit(仍=利润) 会双重计算
-    current_year_profit_check = sn.crd(PROFIT_FOR_YEAR).quantize(Q2)
+    current_year_profit_check = sn.crd(PROFIT_FOR_YEAR).quantize(Q2, rounding=ROUND_HALF_UP)
     if current_year_profit_check != 0:
         period_profit = Decimal("0")
 
     # 附注展示字段（从 snapshot 取数，与 compute_cumulative_profit 同源）
     rev_d, rev_c = sn.pnl_dc(MAIN_BUSINESS_INCOME, op_open, op_end)
     other_rev_d, other_rev_c = sn.pnl_dc(OTHER_BUSINESS_INCOME, op_open, op_end)
-    period_revenue = (rev_c - rev_d + other_rev_c - other_rev_d).quantize(Q2)
+    period_revenue = (rev_c - rev_d + other_rev_c - other_rev_d).quantize(Q2, rounding=ROUND_HALF_UP)
     cogs_d, cogs_c = sn.pnl_dc(MAIN_BUSINESS_COST, op_open, op_end)
-    period_cogs = (cogs_d - cogs_c).quantize(Q2)
+    period_cogs = (cogs_d - cogs_c).quantize(Q2, rounding=ROUND_HALF_UP)
     _e1_d, _e1_c = sn.pnl_dc(ADMINISTRATIVE_EXPENSES, op_open, op_end)
     _e2_d, _e2_c = sn.pnl_dc(SELLING_EXPENSES, op_open, op_end)
     _e3_d, _e3_c = sn.pnl_dc(FINANCIAL_EXPENSES, op_open, op_end)
-    period_expenses = ((_e1_d - _e1_c) + (_e2_d - _e2_c) + (_e3_d - _e3_c)).quantize(Q2)
+    period_expenses = ((_e1_d - _e1_c) + (_e2_d - _e2_c) + (_e3_d - _e3_c)).quantize(Q2, rounding=ROUND_HALF_UP)
     dep_d, dep_c = sn.pnl_dc(ACCUMULATED_DEPRECIATION, op_open, op_end)
-    depreciation_expense = dep_c.quantize(Q2)
+    depreciation_expense = dep_c.quantize(Q2, rounding=ROUND_HALF_UP)
     amortization_expense = Decimal("0")
     noi_d, noi_c = sn.pnl_dc(NON_OPERATING_INCOME, op_open, op_end)
     ado_d, ado_c = sn.pnl_dc(ASSET_DISPOSAL_GAINS, op_open, op_end)
-    non_operating_income = ((noi_c - noi_d) + (ado_c - ado_d)).quantize(Q2)
+    non_operating_income = ((noi_c - noi_d) + (ado_c - ado_d)).quantize(Q2, rounding=ROUND_HALF_UP)
     noe_d, noe_c = sn.pnl_dc(NON_OPERATING_EXPENSES, op_open, op_end)
     adl_d, adl_c = sn.pnl_dc(TAX_LATE_FEE_EXPENSE, op_open, op_end)
-    non_operating_expense = ((noe_d - noe_c) + (adl_d - adl_c)).quantize(Q2)
+    non_operating_expense = ((noe_d - noe_c) + (adl_d - adl_c)).quantize(Q2, rounding=ROUND_HALF_UP)
     # 6403 税金及附加：互斥回退（与 _profit.py compute_cumulative_profit 一致）
     # 主科目余额非0时直接用主科目，为0时才汇总子科目，避免主+子双重计算
     from ._profit import SURCHARGE_SUB_CODES
     sur_main_d, sur_main_c = sn.pnl_dc(TAXES_AND_SURCHARGES_EXPENSE, op_open, op_end)
-    surcharge_expense = (sur_main_d - sur_main_c).quantize(Q2)
+    surcharge_expense = (sur_main_d - sur_main_c).quantize(Q2, rounding=ROUND_HALF_UP)
     if surcharge_expense == Decimal("0"):
         sur_sub_total = Decimal("0")
         for sc in SURCHARGE_SUB_CODES:
             sd, sc_v = sn.pnl_dc(sc, op_open, op_end)
             sur_sub_total += sd - sc_v
-        surcharge_expense = sur_sub_total.quantize(Q2)
+        surcharge_expense = sur_sub_total.quantize(Q2, rounding=ROUND_HALF_UP)
 
-    paid_in_capital = sn.crd(PAID_IN_CAPITAL).quantize(Q2)
-    current_year_profit = sn.crd(PROFIT_FOR_YEAR).quantize(Q2)
+    paid_in_capital = sn.crd(PAID_IN_CAPITAL).quantize(Q2, rounding=ROUND_HALF_UP)
+    current_year_profit = sn.crd(PROFIT_FOR_YEAR).quantize(Q2, rounding=ROUND_HALF_UP)
     # 4104 为年结转入的利润分配；3004 为以前年度损益调整结转的未分配利润（#71）
-    retained_earnings_prev = (sn.crd(PROFIT_DISTRIBUTION) + sn.crd(RETAINED_EARNINGS)).quantize(Q2)
+    retained_earnings_prev = (sn.crd(PROFIT_DISTRIBUTION) + sn.crd(RETAINED_EARNINGS)).quantize(Q2, rounding=ROUND_HALF_UP)
     retained_earnings = (opening_retained_earnings
                          + current_year_profit
-                         + retained_earnings_prev).quantize(Q2)
-    total_equity = (paid_in_capital + retained_earnings + period_profit).quantize(Q2)
+                         + retained_earnings_prev).quantize(Q2, rounding=ROUND_HALF_UP)
+    total_equity = (paid_in_capital + retained_earnings + period_profit).quantize(Q2, rounding=ROUND_HALF_UP)
 
     # ── 汇总 ──
     total_current_assets = (ending_cash + ending_bank + accounts_receivable
                             + prepayments + inventory_value + prepaid_tax
                             + other_receivable
-                            + sn.bal(PENDING_PROPERTY_GAINS_LOSSES).quantize(Q2))
+                            + sn.bal(PENDING_PROPERTY_GAINS_LOSSES).quantize(Q2, rounding=ROUND_HALF_UP))
     total_assets = total_current_assets + total_non_current_assets
     total_non_current_liabilities = long_term_borrowings
     total_current_liabilities = accounts_payable + salaries_payable + tax_payable + other_payable
@@ -251,47 +251,47 @@ def generate_balance_sheet(db: Session, account_id: int, date: str):
 
     return {
         "balanced": balanced,
-        "diff": float(diff.quantize(Q2)),
+        "diff": float(diff.quantize(Q2, rounding=ROUND_HALF_UP)),
         "date": date,
         # 资产
-        "monetary_funds": (ending_cash + ending_bank).quantize(Q2),
-        "accounts_receivable": accounts_receivable.quantize(Q2),
-        "other_receivable": other_receivable.quantize(Q2),
-        "prepayments": prepayments.quantize(Q2),
-        "inventory": inventory_value.quantize(Q2),
-        "total_current_assets": total_current_assets.quantize(Q2),
-        "fixed_assets_original": fixed_assets_original.quantize(Q2),
-        "accumulated_depreciation": accumulated_depreciation.quantize(Q2),
-        "fixed_assets_net": fixed_assets_net.quantize(Q2),
-        "intangible_assets_original": intangible_assets_original.quantize(Q2),
-        "accumulated_amortization": accumulated_amortization.quantize(Q2),
-        "intangible_assets_net": intangible_assets_net.quantize(Q2),
-        "total_non_current_assets": total_non_current_assets.quantize(Q2),
-        "total_assets": total_assets.quantize(Q2),
+        "monetary_funds": (ending_cash + ending_bank).quantize(Q2, rounding=ROUND_HALF_UP),
+        "accounts_receivable": accounts_receivable.quantize(Q2, rounding=ROUND_HALF_UP),
+        "other_receivable": other_receivable.quantize(Q2, rounding=ROUND_HALF_UP),
+        "prepayments": prepayments.quantize(Q2, rounding=ROUND_HALF_UP),
+        "inventory": inventory_value.quantize(Q2, rounding=ROUND_HALF_UP),
+        "total_current_assets": total_current_assets.quantize(Q2, rounding=ROUND_HALF_UP),
+        "fixed_assets_original": fixed_assets_original.quantize(Q2, rounding=ROUND_HALF_UP),
+        "accumulated_depreciation": accumulated_depreciation.quantize(Q2, rounding=ROUND_HALF_UP),
+        "fixed_assets_net": fixed_assets_net.quantize(Q2, rounding=ROUND_HALF_UP),
+        "intangible_assets_original": intangible_assets_original.quantize(Q2, rounding=ROUND_HALF_UP),
+        "accumulated_amortization": accumulated_amortization.quantize(Q2, rounding=ROUND_HALF_UP),
+        "intangible_assets_net": intangible_assets_net.quantize(Q2, rounding=ROUND_HALF_UP),
+        "total_non_current_assets": total_non_current_assets.quantize(Q2, rounding=ROUND_HALF_UP),
+        "total_assets": total_assets.quantize(Q2, rounding=ROUND_HALF_UP),
         # 负债和所有者权益
-        "accounts_payable": accounts_payable.quantize(Q2),
-        "other_payable": other_payable.quantize(Q2),
-        "tax_payable": tax_payable.quantize(Q2),
-        "vat_payable_l1": vat_payable_l1.quantize(Q2),
-        "surcharge_liability": surcharge_liability.quantize(Q2),
-        "income_tax_liability": income_tax_liability.quantize(Q2),
-        "personal_income_tax_liability": personal_income_tax_liability.quantize(Q2),
-        "total_current_liabilities": total_current_liabilities.quantize(Q2),
-        "salaries_payable": salaries_payable.quantize(Q2),
-        "long_term_borrowings": long_term_borrowings.quantize(Q2),
-        "total_non_current_liabilities": total_non_current_liabilities.quantize(Q2),
-        "total_liabilities": total_liabilities.quantize(Q2),
-        "paid_in_capital": paid_in_capital.quantize(Q2),
-        "retained_earnings": retained_earnings.quantize(Q2),
-        "total_equity": total_equity.quantize(Q2),
-        "total_liabilities_and_equity": (total_liabilities + total_equity).quantize(Q2),
+        "accounts_payable": accounts_payable.quantize(Q2, rounding=ROUND_HALF_UP),
+        "other_payable": other_payable.quantize(Q2, rounding=ROUND_HALF_UP),
+        "tax_payable": tax_payable.quantize(Q2, rounding=ROUND_HALF_UP),
+        "vat_payable_l1": vat_payable_l1.quantize(Q2, rounding=ROUND_HALF_UP),
+        "surcharge_liability": surcharge_liability.quantize(Q2, rounding=ROUND_HALF_UP),
+        "income_tax_liability": income_tax_liability.quantize(Q2, rounding=ROUND_HALF_UP),
+        "personal_income_tax_liability": personal_income_tax_liability.quantize(Q2, rounding=ROUND_HALF_UP),
+        "total_current_liabilities": total_current_liabilities.quantize(Q2, rounding=ROUND_HALF_UP),
+        "salaries_payable": salaries_payable.quantize(Q2, rounding=ROUND_HALF_UP),
+        "long_term_borrowings": long_term_borrowings.quantize(Q2, rounding=ROUND_HALF_UP),
+        "total_non_current_liabilities": total_non_current_liabilities.quantize(Q2, rounding=ROUND_HALF_UP),
+        "total_liabilities": total_liabilities.quantize(Q2, rounding=ROUND_HALF_UP),
+        "paid_in_capital": paid_in_capital.quantize(Q2, rounding=ROUND_HALF_UP),
+        "retained_earnings": retained_earnings.quantize(Q2, rounding=ROUND_HALF_UP),
+        "total_equity": total_equity.quantize(Q2, rounding=ROUND_HALF_UP),
+        "total_liabilities_and_equity": (total_liabilities + total_equity).quantize(Q2, rounding=ROUND_HALF_UP),
         # 利润构成（用于调试）
-        "period_revenue": period_revenue.quantize(Q2),
-        "period_cogs": period_cogs.quantize(Q2),
-        "period_expenses": period_expenses.quantize(Q2),
-        "depreciation_expense": depreciation_expense.quantize(Q2),
-        "amortization_expense": amortization_expense.quantize(Q2),
-        "non_operating_income": non_operating_income.quantize(Q2),
-        "non_operating_expense": non_operating_expense.quantize(Q2),
-        "period_profit": period_profit.quantize(Q2),
+        "period_revenue": period_revenue.quantize(Q2, rounding=ROUND_HALF_UP),
+        "period_cogs": period_cogs.quantize(Q2, rounding=ROUND_HALF_UP),
+        "period_expenses": period_expenses.quantize(Q2, rounding=ROUND_HALF_UP),
+        "depreciation_expense": depreciation_expense.quantize(Q2, rounding=ROUND_HALF_UP),
+        "amortization_expense": amortization_expense.quantize(Q2, rounding=ROUND_HALF_UP),
+        "non_operating_income": non_operating_income.quantize(Q2, rounding=ROUND_HALF_UP),
+        "non_operating_expense": non_operating_expense.quantize(Q2, rounding=ROUND_HALF_UP),
+        "period_profit": period_profit.quantize(Q2, rounding=ROUND_HALF_UP),
     }

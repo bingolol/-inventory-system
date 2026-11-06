@@ -214,7 +214,7 @@ class TaxAccrualEngine:
             exemption_closed = sn.move_exists(EntityType.VAT_EXEMPTION.value, period_start, close_dt)
             if not exemption_closed and not vat_result.is_at_or_above_threshold:
                 # 只转出普票实际入账税额，且不超过普票收入×1%，防止科目穿负
-                ordinary_tax_booked = _d(totals["ordinary_tax_l1"]).quantize(Q2)
+                ordinary_tax_booked = _d(totals["ordinary_tax_l1"]).quantize(Q2, rounding=ROUND_HALF_UP)
                 ordinary_tax_reduced = (
                     _d(totals["ordinary_revenue"]) * policy.reduced_rate
                 ).quantize(Q2, rounding=ROUND_HALF_UP)
@@ -253,7 +253,7 @@ class TaxAccrualEngine:
             AccountMove.date_l1 >= period_start.date(),
             AccountMove.date_l1 <= close_dt,
         ).count()
-        suffix = (f"{target.quantize(Q2)}:{amount.quantize(Q2)}:{sequence}")
+        suffix = (f"{target.quantize(Q2, rounding=ROUND_HALF_UP)}:{amount.quantize(Q2, rounding=ROUND_HALF_UP)}:{sequence}")
         if reverse:
             accrual_type = "tax_income_prior_year_reversal"
             close_type = "tax_income_prior_year_close_reversal"

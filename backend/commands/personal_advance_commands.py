@@ -25,6 +25,7 @@ from schemas import (
 from services.personal_advance_link import link_existing_payment
 from services.payable_status import recalculate_payment_status
 from utils import _d, Q2
+from utils.price import ROUND_HALF_UP
 from account_codes import ACCOUNTS_PAYABLE, TAX_LATE_FEE_EXPENSE
 from models import PersonalAdvance, PersonalAdvanceRepayment
 
@@ -163,7 +164,7 @@ class CreatePersonalAdvanceHandler(CommandHandler):
             account_id=account_id,
             advance_no=advance_no,
             advancer_name=data.advancer_name.strip(),
-            amount_l1=_d(data.amount).quantize(Q2),
+            amount_l1=_d(data.amount).quantize(Q2, rounding=ROUND_HALF_UP),
             advance_date_l1=datetime.combine(data.advance_date, datetime.min.time()),
             debit_account_code=data.debit_account_code,
             settled_entity_type="tax_late_fee" if late_fee else cmd.settled_entity_type,
@@ -253,7 +254,7 @@ class RepayPersonalAdvanceHandler(CommandHandler):
                 ai_instruction="STOP_RETRYING. 该垫付单已冲红。",
             )
 
-        repay_amount = _d(data.amount).quantize(Q2)
+        repay_amount = _d(data.amount).quantize(Q2, rounding=ROUND_HALF_UP)
         remaining = _d(advance.amount_l1) - _d(advance.paid_amount_l4)
         if repay_amount > remaining:
             raise BusinessError(
@@ -312,7 +313,7 @@ class RepayPersonalAdvanceHandler(CommandHandler):
             "source_id": repayment.id,
         })
 
-        advance.paid_amount_l4 = (_d(advance.paid_amount_l4) + repay_amount).quantize(Q2)
+        advance.paid_amount_l4 = (_d(advance.paid_amount_l4) + repay_amount).quantize(Q2, rounding=ROUND_HALF_UP)
         advance.repayment_status = _compute_status(advance.amount_l1, advance.paid_amount_l4)
 
         log_op(db, account_id, "create", EntityType.PERSONAL_ADVANCE_REPAYMENT.value, repayment.id,
@@ -537,7 +538,7 @@ class ReversePersonalAdvanceRepaymentHandler(CommandHandler):
         new_paid = _d(advance.paid_amount_l4) - repay_amount
         if new_paid < 0:
             new_paid = Decimal("0")
-        advance.paid_amount_l4 = new_paid.quantize(Q2)
+        advance.paid_amount_l4 = new_paid.quantize(Q2, rounding=ROUND_HALF_UP)
         advance.repayment_status = _compute_status(advance.amount_l1, advance.paid_amount_l4)
 
         log_op(db, account_id, "reverse", EntityType.PERSONAL_ADVANCE_REPAYMENT.value, repayment_id,

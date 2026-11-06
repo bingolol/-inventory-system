@@ -11,6 +11,7 @@ from decimal import Decimal
 
 from domain.ledger_sign import signed_by_side
 from utils import Q2, _d
+from utils.price import ROUND_HALF_UP
 from account_codes import ADMINISTRATIVE_EXPENSES, APPENDIX_UNSEEDED_CODES, ASSET_DISPOSAL_GAINS, CITY_CONSTRUCTION_TAX_PAYABLE, EDUCATION_SURCHARGE_PAYABLE, FINANCIAL_EXPENSES, IIT_PAYABLE, INCOME_TAX_EXPENSE, LEGACY_ACCOUNT_CODES, INCOME_TAX_PAYABLE, INVENTORY_COMPONENT_CODES, INVENTORY_GOODS, LOCAL_EDUCATION_SURCHARGE_PAYABLE, MAIN_BUSINESS_COST, MAIN_BUSINESS_INCOME, NON_OPERATING_EXPENSES, NON_OPERATING_INCOME, OTHER_BUSINESS_INCOME, OTHER_PAYABLES, PROFIT_DISTRIBUTION, PROFIT_FOR_YEAR, PRODUCTION_COST, RAW_MATERIALS, RETAINED_EARNINGS, SELLING_EXPENSES, TAXES_AND_SURCHARGES_EXPENSE, TAXES_PAYABLE, TAX_LATE_FEE_EXPENSE, VAT_INPUT, VAT_OUTPUT, VAT_SMALL_SCALE, VAT_UNPAID, VAT_UNPAID_TRANSFER
 
 logger = logging.getLogger('inventory')
@@ -94,7 +95,7 @@ class CaseContext:
 
 
 def _money(value) -> str:
-    return format(Decimal(value).quantize(Q2), 'f')
+    return format(Decimal(value).quantize(Q2, rounding=ROUND_HALF_UP), 'f')
 
 
 def _fact(label: str, value) -> dict:
@@ -117,7 +118,7 @@ def _component_total(components) -> Decimal:
     return sum(
         (_d(item.get('amount')) for item in components if item.get('amount') is not None),
         Decimal('0'),
-    ).quantize(Q2)
+    ).quantize(Q2, rounding=ROUND_HALF_UP)
 
 
 def _amount_by_code(components) -> dict[str, Decimal]:
@@ -127,19 +128,19 @@ def _amount_by_code(components) -> dict[str, Decimal]:
         if not code:
             continue
         amounts[code] = amounts.get(code, Decimal('0')) + _d(item.get('amount'))
-    return {code: amount.quantize(Q2) for code, amount in amounts.items()}
+    return {code: amount.quantize(Q2, rounding=ROUND_HALF_UP) for code, amount in amounts.items()}
 
 
 def _sum_codes(by_code: dict[str, Decimal], codes) -> Decimal:
     return sum((by_code.get(code, Decimal('0')) for code in codes),
-               Decimal('0')).quantize(Q2)
+               Decimal('0')).quantize(Q2, rounding=ROUND_HALF_UP)
 
 
 def _unlisted_tax_balance(snapshot) -> Decimal:
     """2221 总科目及其未覆盖明细的贷方余额，报表第 36 行不会列示这部分。"""
     total = snapshot.crd_prefix(TAXES_PAYABLE)
     listed = sum((snapshot.crd(code) for code in KNOWN_TAX_CODES), Decimal('0'))
-    return (total - listed).quantize(Q2)
+    return (total - listed).quantize(Q2, rounding=ROUND_HALF_UP)
 
 
 def _row_amount(report: dict, statement: str, line_no: int, column: str):
@@ -147,9 +148,9 @@ def _row_amount(report: dict, statement: str, line_no: int, column: str):
     for row in report.get(statement) or []:
         if row.get('line_no') == line_no:
             if row.get(f"{column[:-len('_amount')]}_status") == 'not_applicable':
-                return _d(0).quantize(Q2)
+                return _d(0).quantize(Q2, rounding=ROUND_HALF_UP)
             value = row.get(column)
-            return None if value is None else _d(value).quantize(Q2)
+            return None if value is None else _d(value).quantize(Q2, rounding=ROUND_HALF_UP)
     return None
 
 
@@ -163,7 +164,7 @@ def _pl_net(by_code: dict[str, Decimal]) -> Decimal:
         (amount for code, amount in by_code.items()
          if code in PL_CODES or code.startswith(TAXES_AND_SURCHARGES_EXPENSE)),
         Decimal('0'),
-    ).quantize(Q2)
+    ).quantize(Q2, rounding=ROUND_HALF_UP)
 
 
 def _guard(context: CaseContext, rule_id: str, statement: str, line_no: int):
@@ -183,7 +184,7 @@ def _judge_other_payable(context: CaseContext, rule_id: str) -> dict:
         return blocked
     by_code = _amount_by_code(context.components)
     total = _component_total(context.components)
-    balance = context.snapshot.crd(OTHER_PAYABLES).quantize(Q2)
+    balance = context.snapshot.crd(OTHER_PAYABLES).quantize(Q2, rounding=ROUND_HALF_UP)
     codes = sorted(by_code)
     if any(code != OTHER_PAYABLES for code in codes):
         return _manual(
@@ -252,7 +253,7 @@ def _judge_inventory(context: CaseContext, rule_id: str, version: int) -> dict:
             f'本行有金额 {_money(context.amount)} 元但没有逐笔组成项，缺少存货分类来源，需人工判断。',
         )
     detail_total = sum((detail[code] or Decimal('0') for code, _line, _label
-                        in detail_lines), Decimal('0')).quantize(Q2)
+                        in detail_lines), Decimal('0')).quantize(Q2, rounding=ROUND_HALF_UP)
     if total != context.amount or detail_total != context.amount:
         return _manual(
             rule_id,
@@ -334,8 +335,8 @@ def _judge_retained_earnings(context: CaseContext, rule_id: str) -> dict:
     total = _component_total(context.components)
     opening = context.snapshot.opening_balance
     opening_retained = _d(opening.retained_earnings_l1) if opening else Decimal('0')
-    current_year_profit = context.snapshot.crd(PROFIT_FOR_YEAR).quantize(Q2)
-    distribution = (context.snapshot.crd(PROFIT_DISTRIBUTION) + context.snapshot.crd(RETAINED_EARNINGS)).quantize(Q2)
+    current_year_profit = context.snapshot.crd(PROFIT_FOR_YEAR).quantize(Q2, rounding=ROUND_HALF_UP)
+    distribution = (context.snapshot.crd(PROFIT_DISTRIBUTION) + context.snapshot.crd(RETAINED_EARNINGS)).quantize(Q2, rounding=ROUND_HALF_UP)
     pl_net = _pl_net(by_code)
     if not context.components and context.amount != 0:
         return _manual(
@@ -348,7 +349,7 @@ def _judge_retained_earnings(context: CaseContext, rule_id: str) -> dict:
             '组成项同时包含本年利润/利润分配科目与损益类科目，'
             '无法确认是否重复计算，需人工判断。',
         )
-    expected = (opening_retained + current_year_profit + distribution + pl_net).quantize(Q2)
+    expected = (opening_retained + current_year_profit + distribution + pl_net).quantize(Q2, rounding=ROUND_HALF_UP)
     if total != context.amount or expected != context.amount:
         return _manual(
             rule_id,
@@ -388,10 +389,10 @@ def _judge_income_tax(context: CaseContext, rule_id: str) -> dict:
         )
     total = _component_total(context.components)
     debit, credit, _ids = context.snapshot.trace_pnl_dc(INCOME_TAX_EXPENSE, context.start, context.end)
-    expense_net = signed_by_side(debit, credit, 'debit').quantize(Q2)
+    expense_net = signed_by_side(debit, credit, 'debit').quantize(Q2, rounding=ROUND_HALF_UP)
     _accrual_debit, accrual_credit = context.snapshot.per_dc(
         CIT_CODE, context.start, context.end)
-    accrual = accrual_credit.quantize(Q2)
+    accrual = accrual_credit.quantize(Q2, rounding=ROUND_HALF_UP)
     gross_profit = _row_amount(context.report, 'income_statement', 30, context.column)
     if not context.components and context.amount != 0:
         return _manual(

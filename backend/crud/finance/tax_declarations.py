@@ -10,6 +10,7 @@ from enums import (InvoiceDirection, InvoiceType,
                    CertificationStatus, TaxpayerType)
 from services.taxpayer_history import identity_segments, resolve_identity_record
 from utils import _d, Q2
+from utils.price import ROUND_HALF_UP
 from utils.period import (month_period_to_quarter, period_end_date, quarter_bounds,
                           quarter_period)
 from errors import BusinessError, ErrorCode
@@ -65,7 +66,7 @@ def compute_carry_forward(db, account, start_date, profile=None):
         return _d(r)
     prev_input = _deb(VAT_INPUT, prev_end) - _crd(VAT_INPUT, prev_end)
     prev_output = _crd(VAT_OUTPUT, prev_end) - _deb(VAT_OUTPUT, prev_end)
-    return max(prev_input - prev_output, Decimal("0")).quantize(Q2)
+    return max(prev_input - prev_output, Decimal("0")).quantize(Q2, rounding=ROUND_HALF_UP)
 
 
 def compute_vat_prepaid(db, account_id, year, quarter):
@@ -88,7 +89,7 @@ def compute_vat_prepaid(db, account_id, year, quarter):
         AccountMove.date_l1 >= year_start,
         AccountMove.date_l1 <= prev_q_end,
     ).scalar())
-    return total.quantize(Q2)
+    return total.quantize(Q2, rounding=ROUND_HALF_UP)
 
 
 _SEGMENT_SUM_KEYS = (
@@ -416,7 +417,7 @@ def tax_paid_amount(db: Session, account_id: int, tax_type: str, period: str) ->
         models.Payment.tax_type == tax_type,
         models.Payment.tax_period == period,
     ).scalar()
-    return _d(total).quantize(Q2)
+    return _d(total).quantize(Q2, rounding=ROUND_HALF_UP)
 
 
 # 附加税缴款的借方拆行按三项附加申报数等额拆分
@@ -470,14 +471,14 @@ def derive_tax_status(db: Session, account_id: int, tax_type: str, period: str) 
             VATDeclaration.period == period,
         ).first()
         if row is not None:
-            suggested = _d(row.vat_payable_l1).quantize(Q2)
+            suggested = _d(row.vat_payable_l1).quantize(Q2, rounding=ROUND_HALF_UP)
     paid = tax_paid_amount(db, account_id, tax_type, period)
     if snapshot_id is None:
         status = "未申报"
         remaining = None
     else:
         paid_net = max(paid, Decimal("0"))
-        remaining = (declared - paid_net).quantize(Q2)
+        remaining = (declared - paid_net).quantize(Q2, rounding=ROUND_HALF_UP)
         if remaining <= 0:
             status = "已缴清"
         else:
@@ -506,7 +507,7 @@ def derive_tax_status(db: Session, account_id: int, tax_type: str, period: str) 
             if snapshot_id is not None and declared is not None else []
         ),
         "unattributed_payment_count": int(unattributed[0] or 0),
-        "unattributed_payment_amount": _d(unattributed[1]).quantize(Q2),
+        "unattributed_payment_amount": _d(unattributed[1]).quantize(Q2, rounding=ROUND_HALF_UP),
     }
 
 
@@ -549,16 +550,16 @@ def generate_vat_declaration(db: Session, account_id: int, year: int, quarter: i
         "quarter": quarter,
         "period_start": start_date.strftime("%Y-%m-%d"),
         "period_end": (end_date_exclusive - timedelta(days=1)).strftime("%Y-%m-%d"),
-        "total_revenue_l1": vat_result.total_revenue_l1.quantize(Q2),
-        "output_tax_l1": agg["output_tax_l1"].quantize(Q2),
-        "input_tax_l1": agg["input_tax_l1"].quantize(Q2),
-        "carry_forward_l1": carry_forward_l1.quantize(Q2),
+        "total_revenue_l1": vat_result.total_revenue_l1.quantize(Q2, rounding=ROUND_HALF_UP),
+        "output_tax_l1": agg["output_tax_l1"].quantize(Q2, rounding=ROUND_HALF_UP),
+        "input_tax_l1": agg["input_tax_l1"].quantize(Q2, rounding=ROUND_HALF_UP),
+        "carry_forward_l1": carry_forward_l1.quantize(Q2, rounding=ROUND_HALF_UP),
         "tax_rate": vat_result.tax_rate,
         "tax_payable_gross": vat_result.tax_payable_gross,
         "tax_reduction": vat_result.tax_reduction,
         "tax_payable": vat_result.tax_payable,
-        "tax_paid": tax_paid.quantize(Q2),
-        "tax_supplement": tax_supplement.quantize(Q2),
+        "tax_paid": tax_paid.quantize(Q2, rounding=ROUND_HALF_UP),
+        "tax_supplement": tax_supplement.quantize(Q2, rounding=ROUND_HALF_UP),
         "reduction_item": vat_result.reduction_item,
         "reduction_amount": vat_result.reduction_amount,
         "policy_period": vat_result.policy_period,
@@ -632,10 +633,10 @@ def generate_income_tax_prepayment(db: Session, account_id: int, year: int, quar
     if prior_decls:
         latest = prior_decls[-1]
         prepaid_tax = (_d(latest.declared_prepaid_cumulative_l1)
-                       + _d(latest.tax_supplement_l1)).quantize(Q2)
+                       + _d(latest.tax_supplement_l1)).quantize(Q2, rounding=ROUND_HALF_UP)
 
     # 本期应补退所得税额
-    tax_supplement = (tax_result.actual_tax - prepaid_tax).quantize(Q2)
+    tax_supplement = (tax_result.actual_tax - prepaid_tax).quantize(Q2, rounding=ROUND_HALF_UP)
 
     return {
         "period": quarter_period(year, quarter),
@@ -643,23 +644,23 @@ def generate_income_tax_prepayment(db: Session, account_id: int, year: int, quar
         "quarter": quarter,
         "period_start": start_date.strftime("%Y-%m-%d"),
         "period_end": end_date_str,
-        "operating_revenue": operating_revenue.quantize(Q2),
-        "operating_cost": operating_cost.quantize(Q2),
-        "tax_and_surcharge": tax_and_surcharge.quantize(Q2),
-        "operating_expenses": operating_expenses.quantize(Q2),
-        "gross_profit": gross_profit.quantize(Q2),
-        "special_business_income": Decimal('0').quantize(Q2),
-        "tax_exempt_income": Decimal('0').quantize(Q2),
-        "tax_deduction_income": Decimal('0').quantize(Q2),
-        "additional_deduction": Decimal('0').quantize(Q2),
-        "tax_reduction_income": Decimal('0').quantize(Q2),
-        "actual_profit": tax_result.profit.quantize(Q2),
+        "operating_revenue": operating_revenue.quantize(Q2, rounding=ROUND_HALF_UP),
+        "operating_cost": operating_cost.quantize(Q2, rounding=ROUND_HALF_UP),
+        "tax_and_surcharge": tax_and_surcharge.quantize(Q2, rounding=ROUND_HALF_UP),
+        "operating_expenses": operating_expenses.quantize(Q2, rounding=ROUND_HALF_UP),
+        "gross_profit": gross_profit.quantize(Q2, rounding=ROUND_HALF_UP),
+        "special_business_income": Decimal('0').quantize(Q2, rounding=ROUND_HALF_UP),
+        "tax_exempt_income": Decimal('0').quantize(Q2, rounding=ROUND_HALF_UP),
+        "tax_deduction_income": Decimal('0').quantize(Q2, rounding=ROUND_HALF_UP),
+        "additional_deduction": Decimal('0').quantize(Q2, rounding=ROUND_HALF_UP),
+        "tax_reduction_income": Decimal('0').quantize(Q2, rounding=ROUND_HALF_UP),
+        "actual_profit": tax_result.profit.quantize(Q2, rounding=ROUND_HALF_UP),
         "tax_rate": tax_result.tax_rate,
-        "tax_payable": tax_result.tax_payable.quantize(Q2),
-        "small_micro_discount": tax_result.reduction_amount.quantize(Q2),
-        "actual_tax_payable": tax_result.actual_tax.quantize(Q2),
-        "special_business_prepaid": Decimal('0').quantize(Q2),
-        "prepaid_tax": prepaid_tax.quantize(Q2),
+        "tax_payable": tax_result.tax_payable.quantize(Q2, rounding=ROUND_HALF_UP),
+        "small_micro_discount": tax_result.reduction_amount.quantize(Q2, rounding=ROUND_HALF_UP),
+        "actual_tax_payable": tax_result.actual_tax.quantize(Q2, rounding=ROUND_HALF_UP),
+        "special_business_prepaid": Decimal('0').quantize(Q2, rounding=ROUND_HALF_UP),
+        "prepaid_tax": prepaid_tax.quantize(Q2, rounding=ROUND_HALF_UP),
         "tax_supplement": tax_supplement,
     }
 
@@ -713,11 +714,11 @@ def generate_asset_depreciation_detail(db: Session, account_id: int, year: int, 
             assets.append({
                 "name": asset.name,
                 "category": asset.category or "固定资产",
-                "original_value": _d(asset.original_value_l1).quantize(Q2),
+                "original_value": _d(asset.original_value_l1).quantize(Q2, rounding=ROUND_HALF_UP),
                 "depreciation_method": asset.depreciation_method_l3,
                 "useful_life": asset.useful_life_l3,
-                "period_depreciation": period_depreciation.quantize(Q2),
-                "accumulated_depreciation": accumulated.quantize(Q2)
+                "period_depreciation": period_depreciation.quantize(Q2, rounding=ROUND_HALF_UP),
+                "accumulated_depreciation": accumulated.quantize(Q2, rounding=ROUND_HALF_UP)
             })
 
             total_original_value += _d(asset.original_value_l1)
@@ -729,9 +730,9 @@ def generate_asset_depreciation_detail(db: Session, account_id: int, year: int, 
         "quarter": quarter,
         "account_id": account_id,
         "assets": assets,
-        "total_original_value": total_original_value.quantize(Q2),
-        "total_depreciation": total_depreciation.quantize(Q2),
-        "total_accumulated": total_accumulated.quantize(Q2)
+        "total_original_value": total_original_value.quantize(Q2, rounding=ROUND_HALF_UP),
+        "total_depreciation": total_depreciation.quantize(Q2, rounding=ROUND_HALF_UP),
+        "total_accumulated": total_accumulated.quantize(Q2, rounding=ROUND_HALF_UP)
     }
 
 

@@ -16,7 +16,7 @@ from schemas import IncomeTaxReport
 from account_dep import get_account_id
 from utils import _d, Q2
 from utils.period import quarter_bounds
-from utils.price import minus
+from utils.price import minus, ROUND_HALF_UP
 from errors import BusinessError, ErrorCode
 from crud.finance.income_statement import generate_income_statement
 from policy.entity_profile import build_profile
@@ -110,11 +110,11 @@ async def get_income_tax_report(
         year=year,
         quarter=quarter,
         account_id=account_id,
-        total_revenue_l1=revenue.quantize(Q2),
-        total_cost=cost.quantize(Q2),
-        operating_expenses=expenses.quantize(Q2),
-        gross_profit=data["gross_profit"].quantize(Q2),
-        taxable_income=taxable_income.quantize(Q2),
+        total_revenue_l1=revenue.quantize(Q2, rounding=ROUND_HALF_UP),
+        total_cost=cost.quantize(Q2, rounding=ROUND_HALF_UP),
+        operating_expenses=expenses.quantize(Q2, rounding=ROUND_HALF_UP),
+        gross_profit=data["gross_profit"].quantize(Q2, rounding=ROUND_HALF_UP),
+        taxable_income=taxable_income.quantize(Q2, rounding=ROUND_HALF_UP),
         tax_rate=tax_result.tax_rate,
         tax_amount=tax_result.tax_payable,
         reduction_amount=tax_result.reduction_amount,

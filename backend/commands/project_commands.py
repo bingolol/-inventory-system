@@ -42,6 +42,7 @@ from schemas.project import ProjectCostEntryCreate, ProjectCreate, ProjectIssueC
 from services.accounting_periods import is_period_closed, period_label
 from services.business_facts import record_fact
 from utils import Q2, _d
+from utils.price import ROUND_HALF_UP
 from models import AccountMove, PersonalAdvance, ProjectCostEntry, StockMove
 
 _SOURCE_LABELS = {
@@ -311,7 +312,7 @@ class CreateProjectIssueHandler(CommandHandler):
                       "stock_move_id": move.id if move else None},
             )
 
-        amount = Decimal(str(move.total_cost_l2)).quantize(Q2)
+        amount = Decimal(str(move.total_cost_l2)).quantize(Q2, rounding=ROUND_HALF_UP)
         entry.amount_l1 = amount
         entry.source_type = EntityType.PROJECT_ISSUE.value
         entry.source_id = move.id
@@ -395,11 +396,11 @@ def _collect_from_advance(db: Any, account_id: int, advance_id: int,
                   "field_label": f"个人垫付单 {advance.advance_no} 的垫付金额"},
         )
 
-    amount = _d(advance.amount_l1).quantize(Q2)
-    if declared_amount is not None and _d(declared_amount).quantize(Q2) != amount:
+    amount = _d(advance.amount_l1).quantize(Q2, rounding=ROUND_HALF_UP)
+    if declared_amount is not None and _d(declared_amount).quantize(Q2, rounding=ROUND_HALF_UP) != amount:
         raise BusinessError(
             code=ErrorCode.PROJECT_ADVANCE_AMOUNT_MISMATCH,
-            data={"advance_id": advance.id, "amount": _d(declared_amount).quantize(Q2),
+            data={"advance_id": advance.id, "amount": _d(declared_amount).quantize(Q2, rounding=ROUND_HALF_UP),
                   "advance_amount": amount},
         )
 
@@ -452,7 +453,7 @@ class CreateProjectCostEntryHandler(CommandHandler):
         if data.personal_advance_id is not None:
             advance, amount, referenced_voucher_id = _collect_from_advance(
                 db, cmd.account_id, data.personal_advance_id,
-                _d(data.amount).quantize(Q2) if data.amount is not None else None,
+                _d(data.amount).quantize(Q2, rounding=ROUND_HALF_UP) if data.amount is not None else None,
             )
         else:
             credit_code = PROJECT_COST_CHANNEL_CREDIT_ACCOUNTS[data.channel]
@@ -468,7 +469,7 @@ class CreateProjectCostEntryHandler(CommandHandler):
                     data={"credit_account_code": data.channel,
                           "valid_values_text": legal_values_text(PROJECT_COST_CHANNEL_VALUES)},
                 )
-            amount = _d(data.amount).quantize(Q2)
+            amount = _d(data.amount).quantize(Q2, rounding=ROUND_HALF_UP)
 
         labor_engagement = data.labor_engagement
         channel_label = data.channel or "个人垫付单"
@@ -490,7 +491,7 @@ class CreateProjectCostEntryHandler(CommandHandler):
         else:
             labor_engagement = None
 
-        withholding = _d(data.withholding_tax_amount).quantize(Q2)
+        withholding = _d(data.withholding_tax_amount).quantize(Q2, rounding=ROUND_HALF_UP)
         if withholding >= amount or (
                 data.channel == ProjectCostChannel.PAYROLL and withholding > 0):
             raise BusinessError(

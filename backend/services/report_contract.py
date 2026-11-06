@@ -81,7 +81,7 @@ def normalize_amount(value, unit: str = '元'):
 def format_amount(value, unit: str = '元'):
     if value is None:
         return None
-    return format(Decimal(value).quantize(UNIT_QUANT[unit]), 'f')
+    return format(Decimal(value).quantize(UNIT_QUANT[unit], rounding=ROUND_HALF_UP), 'f')
 
 
 def warning_fingerprint(account_id: int, anchor: str, report_type: str, row_code: str,
@@ -133,7 +133,7 @@ def classify_difference(difference, *, scope: str, rounding_source: str | None =
     if difference is None:
         return {'level': 'pending', 'category': 'pending_confirm', 'difference': None,
                 'reason': '金额未知，不能按 0 判定通过'}
-    amount = _d(difference).quantize(Q2)
+    amount = _d(difference).quantize(Q2, rounding=ROUND_HALF_UP)
     if amount == 0:
         return {'level': 'passed', 'category': None, 'difference': format_amount(amount),
                 'reason': '差额为 0'}

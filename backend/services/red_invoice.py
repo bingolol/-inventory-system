@@ -25,7 +25,7 @@ def _d(value) -> Decimal:
 
 
 def _q(value) -> Decimal:
-    return _d(value).quantize(Q2)
+    return _d(value).quantize(Q2, rounding=ROUND_HALF_UP)
 
 
 def _as_date(value):
@@ -86,16 +86,16 @@ def item_red_summary(db: Session, item) -> dict:
     applied_gross = sum((abs(_d(row.amount_with_tax_l1)) for row in reds), Decimal("0"))
     return {
         "red_applied_quantity": applied_qty,
-        "red_applied_without_tax": applied_net.quantize(Q2),
-        "red_applied_tax": applied_tax.quantize(Q2),
-        "red_applied_with_tax": applied_gross.quantize(Q2),
+        "red_applied_without_tax": applied_net.quantize(Q2, rounding=ROUND_HALF_UP),
+        "red_applied_tax": applied_tax.quantize(Q2, rounding=ROUND_HALF_UP),
+        "red_applied_with_tax": applied_gross.quantize(Q2, rounding=ROUND_HALF_UP),
         "remaining_quantity": max(_d(item.quantity_l1) - applied_qty, Decimal("0")),
         "remaining_without_tax": max(
-            abs(_d(item.total_price_l1)) - applied_net, Decimal("0")).quantize(Q2),
+            abs(_d(item.total_price_l1)) - applied_net, Decimal("0")).quantize(Q2, rounding=ROUND_HALF_UP),
         "remaining_tax": max(
-            abs(_d(item.tax_amount_l1 or 0)) - applied_tax, Decimal("0")).quantize(Q2),
+            abs(_d(item.tax_amount_l1 or 0)) - applied_tax, Decimal("0")).quantize(Q2, rounding=ROUND_HALF_UP),
         "remaining_with_tax": max(
-            abs(_d(item.amount_with_tax_l1 or 0)) - applied_gross, Decimal("0")).quantize(Q2),
+            abs(_d(item.amount_with_tax_l1 or 0)) - applied_gross, Decimal("0")).quantize(Q2, rounding=ROUND_HALF_UP),
     }
 
 
@@ -147,12 +147,12 @@ def invoice_red_summary(db: Session, invoice) -> dict:
         "red_status": status,
         "original_invoice_id": None,
         "original_invoice_no": None,
-        "red_applied_without_tax": applied_net.quantize(Q2),
-        "red_applied_tax": applied_tax.quantize(Q2),
-        "red_applied_with_tax": applied_gross.quantize(Q2),
-        "remaining_without_tax": remaining_net.quantize(Q2),
-        "remaining_tax": remaining_tax.quantize(Q2),
-        "remaining_with_tax": remaining_gross.quantize(Q2),
+        "red_applied_without_tax": applied_net.quantize(Q2, rounding=ROUND_HALF_UP),
+        "red_applied_tax": applied_tax.quantize(Q2, rounding=ROUND_HALF_UP),
+        "red_applied_with_tax": applied_gross.quantize(Q2, rounding=ROUND_HALF_UP),
+        "remaining_without_tax": remaining_net.quantize(Q2, rounding=ROUND_HALF_UP),
+        "remaining_tax": remaining_tax.quantize(Q2, rounding=ROUND_HALF_UP),
+        "remaining_with_tax": remaining_gross.quantize(Q2, rounding=ROUND_HALF_UP),
         "red_pending_count": pending_count,
     }
 
@@ -288,7 +288,7 @@ def prepare_red_invoice(
             code=ErrorCode.INVOICE_FACE_INVALID,
             data={"details": "红字发票整票不含税/税额/含税必须为负数或零"},
         )
-    if (header_net + header_tax).quantize(Q2) != header_gross:
+    if (header_net + header_tax).quantize(Q2, rounding=ROUND_HALF_UP) != header_gross:
         raise BusinessError(
             code=ErrorCode.INVOICE_FACE_INVALID,
             data={"details": "红字发票整票不含税 + 税额 ≠ 含税"},
@@ -437,7 +437,7 @@ def prepare_red_invoice(
             cumulative_qty = prior["quantity"] + quantity
             expected_gross = (
                 abs(_d(original_gross)) * cumulative_qty / orig_qty).quantize(Q2, rounding=ROUND_HALF_UP)
-            expected_current_gross = (expected_gross - prior["gross"]).quantize(Q2)
+            expected_current_gross = (expected_gross - prior["gross"]).quantize(Q2, rounding=ROUND_HALF_UP)
             if (abs(value.gross) - expected_current_gross).copy_abs() > MONEY_TOLERANCE:
                 pending_reasons.append(
                     f"红字发票第 {index} 行金额 {abs(value.gross)} 与原行累计含税 "
@@ -481,7 +481,7 @@ def prepare_red_invoice(
         net_total = sum((abs(row["line_net"]) for row in normalized), Decimal("0"))
         if net_total > HALF_CENT_THRESHOLD:
             pending_reasons.append(
-                f"采购折让含不含税净额 {net_total.quantize(Q2)}，"
+                f"采购折让含不含税净额 {net_total.quantize(Q2, rounding=ROUND_HALF_UP)}，"
                 "需按原采购行、库存和出库记录分配，待处理、尚未入账")
 
     return {

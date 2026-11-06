@@ -31,6 +31,7 @@ from operation_result import EntityType, OperationResult, OperationType
 from schemas.project import ProjectCostTransferCreate, ProjectCostTransferReverse
 from services.accounting_periods import is_period_closed, period_label
 from utils import Q2, _d
+from utils.price import ROUND_HALF_UP
 from models import ProjectCostEntry, ProjectCostTransfer, ProjectCostTransferItem
 
 
@@ -241,11 +242,11 @@ class TransferProjectCostHandler(CommandHandler):
 
         # ── 台账勾稽（写库前逐分核对，不事后对账）──
         ledger_amount = sum((_entry_amount(e, project.name) for e in entries),
-                            Decimal("0")).quantize(Q2)
-        if data.expected_amount is not None and _d(data.expected_amount).quantize(Q2) != ledger_amount:
+                            Decimal("0")).quantize(Q2, rounding=ROUND_HALF_UP)
+        if data.expected_amount is not None and _d(data.expected_amount).quantize(Q2, rounding=ROUND_HALF_UP) != ledger_amount:
             raise BusinessError(
                 code=ErrorCode.PROJECT_TRANSFER_LEDGER_MISMATCH,
-                data={"transfer_amount": _d(data.expected_amount).quantize(Q2),
+                data={"transfer_amount": _d(data.expected_amount).quantize(Q2, rounding=ROUND_HALF_UP),
                       "ledger_amount": ledger_amount},
             )
 
@@ -272,8 +273,8 @@ class TransferProjectCostHandler(CommandHandler):
         db.flush()
 
         # 二次防线：批次金额必须逐分等于本批次明细行金额之和（明细与批次不同源即拒）
-        detail_sum = sum((_d(item.amount_l1) for item in batch.items), Decimal("0")).quantize(Q2)
-        if detail_sum != _d(batch.amount_l1).quantize(Q2):
+        detail_sum = sum((_d(item.amount_l1) for item in batch.items), Decimal("0")).quantize(Q2, rounding=ROUND_HALF_UP)
+        if detail_sum != _d(batch.amount_l1).quantize(Q2, rounding=ROUND_HALF_UP):
             raise BusinessError(
                 code=ErrorCode.PROJECT_TRANSFER_LEDGER_MISMATCH,
                 data={"transfer_amount": detail_sum, "ledger_amount": batch.amount_l1},

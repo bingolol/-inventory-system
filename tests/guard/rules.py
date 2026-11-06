@@ -3443,6 +3443,29 @@ def _detect_g54(rel: str, tree: ast.Module):
                 reason="column_default_zero",
             )
 
+# ---------- quantize 必须显式指定 rounding（G-58，#259 阶段2）----------
+# 金额池 backend/utils/price.py 的口径是 ROUND_HALF_UP；`.quantize(Q2)` 不写 rounding 吃
+# Python 默认的 ROUND_HALF_EVEN，同一文件里就会出现两套舍入，0.005 边界上分位会漂。
+# 本判据只认「写了 rounding=」这一个形状：金额类走 price 的具名入口，数量/比率类写它们
+# 自己的 rounding——留空吃默认一律拦。判据是零容忍：不设基线、不设 allowlist。
+def _detect_g58(rel: str, tree: ast.Module):
+    for node in ast.walk(tree):
+        if not (isinstance(node, ast.Call)
+                and isinstance(node.func, ast.Attribute)
+                and node.func.attr == "quantize"):
+            continue
+        if any(kw.arg == "rounding" for kw in node.keywords):
+            continue
+        yield Violation(
+            "G-58", rel, node.lineno,
+            "quantize() 未显式指定 rounding：不写就走 Python 默认的 ROUND_HALF_EVEN，"
+            "与金额池 backend/utils/price.py 的 ROUND_HALF_UP 形成两套舍入，0.005 边界上"
+            "分位会漂。金额类改走 price 的具名入口（ROUND_HALF_UP），数量/比率类显式写出"
+            "它们自己的 rounding",
+            reason="quantize_missing_rounding",
+        )
+
+
 # ---------- 规则声明层的静态判据（AS-11/AS-12/AS-13，#279）----------
 # `backend/rules/rules_definition.py` 的 AS-11/AS-12/AS-13 有完整声明（invariants +
 # prohibited + related_fields）但没有任何执行处：enforce_rules 不消费它们，护栏也不判这些
@@ -3661,6 +3684,7 @@ PYTHON_DETECTORS = {
     "G-55": _detect_as11,
     "G-56": _detect_as12,
     "G-57": _detect_as13,
+    "G-58": _detect_g58,
 }
 
 JS_DETECTORS = {
@@ -3825,6 +3849,14 @@ RULE_META_ENTRIES: tuple[RuleMeta, ...] = (
         "是运行时中间件行为，静态判据不覆盖，显式登记另立运行时票（#279）",
         "error",
     ),
+    RuleMeta(
+        "G-58",
+        "quantize() 必须显式指定 rounding：不写就走 Python 默认的 ROUND_HALF_EVEN，与金额池 "
+        "backend/utils/price.py 的 ROUND_HALF_UP 形成两套舍入，0.005 边界上分位会漂。"
+        "金额类改走 price 的具名入口（ROUND_HALF_UP），数量/比率类显式写出自己的 rounding；"
+        "留空吃默认一律拦。零容忍，不设基线、不设 allowlist（#259 阶段2）",
+        "error",
+    ),
 )
 
 
@@ -3877,6 +3909,13 @@ SCOPES = {
     # AS-11/AS-12/AS-13 静态判据（#279）：退货/申报路径按形状识别（模块里出现过声明层的
     # 入口函数名即算该路径），射程 = 现役生产码；运行时拦截（DELETE 403、/reverse 二次确认）
     # 静态判不了，显式登记不覆盖，另立运行时票。
+    # G-58 quantize 必须写 rounding（#259 阶段2）：射程 = 现役生产码 + MCP；排除
+    # migrations/scripts/ARCHIVE 与金额池本体（池子自己就是 ROUND_HALF_UP 的声明处）。
+    "python_quantize_rounding": FileScope(
+        includes=(("backend", "**/*.py"), ("mcp_server", "**/*.py")),
+        excludes=("backend/migrations/", "backend/scripts/", "backend/ARCHIVE/",
+                  "backend/utils/price.py"),
+    ),
     "python_rule_declarations": FileScope(
         includes=(("backend", "**/*.py"),),
         excludes=("backend/migrations/", "backend/scripts/", "backend/ARCHIVE/"),
@@ -4106,6 +4145,7 @@ SCOPED_RULES = {
     # AS-11/AS-12/AS-13 静态判据（#279）：射程 = 现役生产码（退货与申报路径按形状识别，
     # 不手写文件清单）。存量已实测清零（AS-11/AS-12 形状 0 处；AS-13 的 2 处 reason 可空已同轮改必填）。
     "python_rule_declarations": ("G-55", "G-56", "G-57"),
+    "python_quantize_rounding": ("G-58",),
     "python_ledger_defense": ("G-51",),
     "python_test_isolation": ("G-52",),
     "python_tests_non_unit": ("G-06",),

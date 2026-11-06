@@ -16,6 +16,7 @@ from commands.intake_commands import missing_posting_fields
 from services.report_versions import version_detail
 from errors import BusinessError, ErrorCode
 from utils import Q2
+from utils.price import ROUND_HALF_UP
 from utils.period import parse_period_bounds, period_bounds
 from account_codes import ACCOUNTS_PAYABLE, ACCOUNTS_RECEIVABLE, OTHER_RECEIVABLES
 from enums import IntakeStatus, OrderStatus, TODO_INTENT_ACTIONS
@@ -218,8 +219,8 @@ def _reports(db, account_id, as_of):
                 if due > paid:
                     add('payment:income_tax', 'pending_payment', '所得税缴款待核对',
                         '已核对外部应补金额尚缺足额缴款证明；不自动冲减账面税款，也不认定税务机关未收款',
-                        {'evidence_id': latest['id'], 'due': str(due.quantize(Q2)), 'confirmed_paid': str(paid.quantize(Q2)),
-                         'remaining_proof': str((due-paid).quantize(Q2)), 'source': tax['source']}, 'income_tax', 'pending_execution')
+                        {'evidence_id': latest['id'], 'due': str(due.quantize(Q2, rounding=ROUND_HALF_UP)), 'confirmed_paid': str(paid.quantize(Q2, rounding=ROUND_HALF_UP)),
+                         'remaining_proof': str((due-paid).quantize(Q2, rounding=ROUND_HALF_UP)), 'source': tax['source']}, 'income_tax', 'pending_execution')
     return tasks
 
 

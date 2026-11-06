@@ -2,6 +2,7 @@
 
 from dataclasses import dataclass, field
 from decimal import Decimal
+from utils.price import ROUND_HALF_UP
 from typing import Any, Optional
 
 from .base import Command, CommandHandler, register
@@ -49,7 +50,7 @@ def collect_unclosed_project_costs(db: Any, account_id: int, period: str) -> Opt
     # 月结本身会在后续步骤拒绝（"总账未初始化"），此处不提示也不猜测。
     balances = PeriodCloseEngine(db).list_subaccount_balances(
         ledger, PRODUCTION_COST, close_dt)
-    balance = sum((d - c for _, d, c in balances), Decimal("0")).quantize(Q2)
+    balance = sum((d - c for _, d, c in balances), Decimal("0")).quantize(Q2, rounding=ROUND_HALF_UP)
     if balance < Q2:
         return None
 
@@ -92,16 +93,16 @@ def collect_unclosed_project_costs(db: Any, account_id: int, period: str) -> Opt
         item["entry_count"] += 1
         item["unclosed_amount"] += _d(entry.amount_l1)
 
-    items = [g for g in grouped.values() if g["unclosed_amount"].quantize(Q2) >= Q2]
+    items = [g for g in grouped.values() if g["unclosed_amount"].quantize(Q2, rounding=ROUND_HALF_UP) >= Q2]
     if not items:
         return None
 
-    total = sum((g["unclosed_amount"] for g in items), Decimal("0")).quantize(Q2)
+    total = sum((g["unclosed_amount"] for g in items), Decimal("0")).quantize(Q2, rounding=ROUND_HALF_UP)
 
     # ── 提示文案：可核对的数字来自真相源（行金额合计 + 总账 4001 余额）──
     warnings = [
         f"项目「{g['project_name']}」有 {g['entry_count']} 笔归集成本 "
-        f"{g['unclosed_amount'].quantize(Q2):,.2f} 元尚未结转到 {MAIN_BUSINESS_COST} 主营业务成本"
+        f"{g['unclosed_amount'].quantize(Q2, rounding=ROUND_HALF_UP):,.2f} 元尚未结转到 {MAIN_BUSINESS_COST} 主营业务成本"
         for g in items
     ]
     warnings.append(
@@ -110,7 +111,7 @@ def collect_unclosed_project_costs(db: Any, account_id: int, period: str) -> Opt
     )
 
     return {
-        "items": [{**g, "unclosed_amount": float(g["unclosed_amount"].quantize(Q2))}
+        "items": [{**g, "unclosed_amount": float(g["unclosed_amount"].quantize(Q2, rounding=ROUND_HALF_UP))}
                   for g in items],
         "total_unclosed": float(total),
         "production_cost_balance": float(balance),
