@@ -783,6 +783,81 @@ class TestVATDeclaredFacts:
         assert rows[0].vat_payable_l1 == GOLDEN_SUGGESTED
 
 
+class TestSurchargeBasePrefersDeclared:
+    """附加税计税依据快照双轨：有实际申报数快照实际数（依法实际缴纳口径，
+    与缴款基准同一切换规则），缺证回落建议值。
+
+    Golden 取 Q1 真实形状：三张 1% 专票逐张开票税额合计 71.28，系统按
+    不含税合计一次舍入的建议值 71.29——基数若抄建议值，附加税快照就带出
+    0.01 假差异。
+    """
+
+    def test_base_snapshots_declared_when_present(self, client, fresh_db):
+        """有实际申报数：基数快照 71.28，不是建议值 71.29。"""
+        _seed_golden_invoices(fresh_db)
+        vat = client.post("/api/tax/declare?force=true", json={
+            "period": "2026-Q1", "taxpayer_type": "small_scale",
+            "declared_vat_l1": 71.28,
+        }, headers=HEADERS)
+        assert vat.status_code in (200, 201), vat.text
+
+        resp = _declare_surcharge(client, period="2026-Q1")
+        assert resp.status_code in (200, 201), resp.text
+        data = resp.json()["data"]
+        assert Decimal(str(data["vat_payable_l1"])) == GOLDEN_DECLARED, \
+            "计税依据快照实际申报数，不抄建议值"
+
+        row = _surcharge_rows(client)["2026-Q1"]
+        assert Decimal(str(row["vat_payable_l1"])) == GOLDEN_DECLARED
+
+    def test_base_falls_back_to_suggestion_without_declared(self, client, fresh_db):
+        """缺证：基数回落建议值（现状回归，与缴款基准回落同一规则）。"""
+        _seed_golden_invoices(fresh_db)
+        vat = client.post("/api/tax/declare?force=true", json={
+            "period": "2026-Q1", "taxpayer_type": "small_scale",
+        }, headers=HEADERS)
+        assert vat.status_code in (200, 201), vat.text
+
+        resp = _declare_surcharge(client, period="2026-Q1")
+        assert resp.status_code in (200, 201), resp.text
+
+        row = _surcharge_rows(client)["2026-Q1"]
+        assert Decimal(str(row["vat_payable_l1"])) == GOLDEN_SUGGESTED
+
+    def test_rebuild_refreshes_base_to_declared(self, client, fresh_db):
+        """冲红重建重取快照：申报数后补，重建一次基数即随实际数走。"""
+        _seed_golden_invoices(fresh_db)
+        vat = client.post("/api/tax/declare?force=true", json={
+            "period": "2026-Q1", "taxpayer_type": "small_scale",
+        }, headers=HEADERS)
+        assert vat.status_code in (200, 201), vat.text
+
+        first = _declare_surcharge(client, period="2026-Q1")
+        assert first.status_code in (200, 201), first.text
+        assert Decimal(str(first.json()["data"]["vat_payable_l1"])) == GOLDEN_SUGGESTED
+
+        # 后补实际申报数：force 重发 VAT 带实际数
+        vat2 = client.post("/api/tax/declare?force=true", json={
+            "period": "2026-Q1", "taxpayer_type": "small_scale",
+            "declared_vat_l1": 71.28,
+            "declared_at": "2026-04-15",
+            "source_evidence": "申报及缴款查询页",
+        }, headers=HEADERS)
+        assert vat2.status_code in (200, 201), vat2.text
+
+        second = _declare_surcharge(client, period="2026-Q1",
+                                    urban_construction_tax_l1=16.00)
+        assert second.status_code in (200, 201), second.text
+        assert second.json()["data"]["posted"] == "reverse_and_rebuild"
+
+        from models_finance import SurchargeDeclaration
+        fresh_db.expire_all()
+        declared = fresh_db.query(SurchargeDeclaration).filter_by(
+            account_id=1, period="2026-Q1").one()
+        assert declared.vat_payable_l1 == GOLDEN_DECLARED, \
+            "重建应重取快照，基数随实际申报数"
+
+
 def _declare_surcharge(client, period="2026-Q2", **extra):
     body = {
         "period": period,

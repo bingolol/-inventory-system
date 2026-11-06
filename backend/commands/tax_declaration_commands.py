@@ -421,8 +421,10 @@ class DeclareSurcharge(Command):
 
 @register(DeclareSurcharge)
 class DeclareSurchargeHandler(CommandHandler):
-    # 三项附加与合计在此固化（新建与冲红重建共用本函数）；计税依据直接取自
-    # 增值税申报的应纳税额，是 L1 对 L1 的快照复制。
+    # 三项附加与合计在此固化（新建与冲红重建共用本函数）；计税依据优先快照
+    # 增值税实际申报数（依法实际缴纳口径），缺证回落建议值——与缴款基准
+    # （crud/finance/tax_declarations.py）同一双轨切换规则。
+    @reads(VATDeclaration.declared_vat_l1)
     @reads(VATDeclaration.vat_payable_l1)
     @writes(SurchargeDeclaration.vat_payable_l1)
     @writes(SurchargeDeclaration.urban_construction_tax_l1)
@@ -444,6 +446,11 @@ class DeclareSurchargeHandler(CommandHandler):
                 code=ErrorCode.VALIDATION_ERROR,
                 data={"details": f"期间 {cmd.period} 的 VAT 尚未申报，请先提交 VAT 申报"}
             )
+
+        # 计税依据双轨：有实际申报数快照实际数，缺证回落建议值（快照列是
+        # Numeric(14,2)，两侧入库前均已 quantize 到分）。
+        surcharge_base = (vat_decl.declared_vat_l1 if vat_decl.declared_vat_l1 is not None
+                          else vat_decl.vat_payable_l1)
 
         # 查是否已存在（幂等）
         existing = db.query(SurchargeDeclaration).filter(
@@ -487,6 +494,7 @@ class DeclareSurchargeHandler(CommandHandler):
             existing.education_surcharge_l1 = cmd.education_surcharge_l1
             existing.local_education_surcharge_l1 = cmd.local_education_surcharge_l1
             existing.total_l1 = total
+            existing.vat_payable_l1 = surcharge_base
             existing.notes = cmd.notes or existing.notes
             db.flush()
             # 重新过账（force=True 跳过幂等防御）
@@ -511,7 +519,7 @@ class DeclareSurchargeHandler(CommandHandler):
             account_id=cmd.account_id,
             period=cmd.period,
             vat_declaration_id=vat_decl.id,
-            vat_payable_l1=vat_decl.vat_payable_l1,
+            vat_payable_l1=surcharge_base,
             urban_construction_tax_l1=cmd.urban_construction_tax_l1,
             education_surcharge_l1=cmd.education_surcharge_l1,
             local_education_surcharge_l1=cmd.local_education_surcharge_l1,
@@ -539,7 +547,7 @@ class DeclareSurchargeHandler(CommandHandler):
         return {
             "id": declaration.id,
             "period": cmd.period,
-            "vat_payable_l1": float(vat_decl.vat_payable_l1),
+            "vat_payable_l1": float(declaration.vat_payable_l1),
             "urban_construction_tax_l1": float(cmd.urban_construction_tax_l1),
             "education_surcharge_l1": float(cmd.education_surcharge_l1),
             "local_education_surcharge_l1": float(cmd.local_education_surcharge_l1),
