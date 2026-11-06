@@ -1,8 +1,8 @@
 """变换不变性（metamorphic）用例：红冲之后库存与账面余额必须回到原值。
 
-原报告阶段 4b 把这类性质列为「输入不变性」测试对象；hypothesis 状态机属阶段 5（T8），
-本票先以普通参数化用例覆盖「正向 → 红冲 = 恒等」这条不变量，
-并把它钉在收编后的取数口径上（库存读引擎列 total_value_l4，余额读 LedgerAccountBalance）。
+性质取「正向 → 红冲 = 恒等」这条不变量，用普通参数化用例覆盖（状态机式随机游走
+属阶段 5，尚未接入），并把它钉在收编后的取数口径上：库存读引擎列 total_value_l4，
+余额读 LedgerAccountBalance。
 """
 from datetime import datetime
 from decimal import Decimal

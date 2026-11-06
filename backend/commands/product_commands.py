@@ -220,7 +220,7 @@ class AdjustInventory(Command):
     product_id: int = 0
     quantity: float = 0.0
     adjust_date: str = ""  # 必填，YYYY-MM-DD
-    reason: Optional[str] = None  # 报损原因（减少库存时必填）
+    reason: str  # 调整原因（delta != 0 的调整必须写明，AS-13）
     # 盘盈入库时若商品无 average_cost 且无 purchase_price，必须显式提供 unit_cost
     # 否则零成本入库会污染 StockMove.total_cost_l2 和后续 COGS
     unit_cost: Optional[float] = None

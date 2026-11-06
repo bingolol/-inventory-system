@@ -51,7 +51,8 @@
     G-40 兜底分支（backend 生产 + mcp_server，排除 utils/price.py 本体；#173/#267/#268）：
          缺值时用「另一个金额真相源字段」「另一对象/推算值」「硬编码业务值」或读侧
          「报表金额键折 0」顶替真相源一律拦截，缺值请抛 TRUTH_SOURCE_FIELD_MISSING。
-         写路径档幂等空值默认（Decimal("0")、set()、[]、""、0、None）不判（#153 已定）；
+          真·空值默认（set()、[]、""、None）不判——保持「没有值」本身不宣称数值；
+          **金额键的 0/Decimal("0") 不算空值**（§2.9「空不是 0」），由 G-54 的五种落点档拦；
          读侧装配档（backend/services + backend/routers）例外——报表 DSL Field.key
          登记内的金额键折 0 判红（#268 形状/键集/作用域三层补漏）。
          更新沿用 cmd.x or record.x_l1、业务日期从原单据确定性继承、同一凭证内的
@@ -60,7 +61,8 @@
          特许三处见 docs/架构/单一真相源原则.md §2.9（口径11 行税额、盘盈估价、
          报表 DSL 期初回退）。
 
-    G-49 借贷定号散写（Python 与 SQL 两面；符号池 domain/ledger_sign 唯一实现，T5）
+    G-49 借贷定号散写（Python 与 SQL 两面，含金额转换 helper 包裹的借贷字段；
+         符号池 domain/ledger_sign 唯一实现）
     G-50 展示层跨字段金额运算（backend/routers 装配层零容忍；两操作数都顶金额身份的
          乘除/减法即拦，派生归引擎/服务/取数层与 utils/price.py，校验式 `# @verifies:`
          只豁免减法；借贷成对相减属 G-49 不重复判）
@@ -1045,9 +1047,13 @@ def _detect_g34(rel: str, tree: ast.Module):
 # 判据：缺值时用「另一个金额真相源字段」或「另一来源/推算值」顶替才违规。
 # 命中分支各自带独立 reason（#193 教训：一条文案担两种语义会报出自相矛盾提示）。
 # 不判的形态（口径见 docs/架构/单一真相源原则.md §2.9）：
-#   - 幂等空值默认（set()/[]/""/None）与写路径金额档的 0/Decimal("0")——#153 已定
-#     不拦不改；例外：读侧装配层（services/routers）的报表金额键折 0 走
-#     dict_default_report_key_zero 档（#267/#268：`0` 是金额值不是空值）；
+#   - 真·空值默认（set()/[]/""/None）——保持「没有值」本身，不宣称任何数值；
+#   - **金额键的 0/Decimal("0") 默认不在此列**：0 是金额值不是空值（§2.9「空不是 0」），
+#     由 G-54 的五种落点档拦（`.get(金额键,0)`/`字段 or 0`/三元 else 0/默认参数/列默认）。
+#     本判据的 `_G40_EMPTY_DEFAULTS` 里仍保留 0 是为了不改变 G-40 的既有判定面（改它会
+#     把一批本来由 G-54 收口的形状变成 G-40 也红，两档叠红没有增量信息）；
+#   - 读侧装配层（services/routers）的报表金额键折 0 走 dict_default_report_key_zero
+#     档（#267/#268：`0` 是金额值不是空值）；
 #   - 更新沿用（cmd.x or record.x_l1，PATCH 语义）——两侧不同为 `_lN` 金额字段，判据碰不到；
 #   - 入参缺省回退到真相源字段（date or tx.transaction_date_l1）——落向真相源，方向相反，合法；
 #   - 业务日期从原单据确定性继承（冲红同期规则，取不到即抛）——非金额域；
@@ -1068,6 +1074,9 @@ _G40_MONEY_STEM = re.compile(
     re.IGNORECASE,
 )
 _G40_TRUTH_SUFFIX = re.compile(r"_l[1-4]$", re.IGNORECASE)
+# 空值默认形态。**金额键的 0/0.0/Decimal("0") 不属「空值」**（§2.9「空不是 0」）：本集合里
+# 保留它们只是为了不改变 G-40 既有判定面，金额零默认由 G-54 的五种落点档单独拦
+# （两档叠红没有增量信息，且 G-54 的 reason 能说清是哪一种形状）。
 _G40_EMPTY_DEFAULTS = re.compile(
     r'^(?:Decimal\(\s*["\']0(?:\.0+)?["\']\s*\)|set\(\)|\[\]|\{\}|list\(\)|dict\(\)'
     r'|tuple\(\)|frozenset\(\)|0|0\.0|""|None)$'
@@ -1082,7 +1091,7 @@ def _g40_money_truth_field(node: ast.AST) -> str | None:
     return None
 
 
-# G-40 第二批（#177）：缺值时猜一个硬编码业务值。业务键集从 models 字段派生，
+# G-40 业务默认值档（#177）：缺值时猜一个硬编码业务值。业务键集从 models 字段派生，
 # 特许位按（文件，键）登记：凭证模板按凭证类型固定的科目/往来默认值与
 # 「未指定付款方式=公司付款」的系统既定口径；新增位置必须在 §2.9 登记理由。
 _G40_DEFAULT_SANCTIONS = frozenset({
@@ -2756,11 +2765,15 @@ def _detect_g43_js(rel: str, source: str):
 #   - 短名变量减法（d - c）——那是展示层跨字段减法，属公式池的逐条定性范围。
 # 视图所在文件不写第二份 CASE（它 import 片段），所以只放行符号池本体。
 # 本判据只管「定号算式」，与 DDL 语句无关：视图模块的 `DROP VIEW IF EXISTS` 删的是
-# 本票新建的读侧对象，不在本判据射程，也不该登记成豁免——「摘防线」是 #256 的射程，
+# 读侧视图对象，不在本判据射程，也不该登记成豁免——「摘防线」是 #256 的射程，
 # 那条判据要分档：防线指真相源表的触发器，视图不是防线。
 
 _G49_SIGN_SOURCE = "backend/domain/ledger_sign.py"
 _G49_LEDGER_FIELDS = frozenset({"debit", "credit", "debit_l2", "credit_l2"})
+# 金额转换 helper：`_d(...)` 与 `utils.to_decimal(...)`。被它包裹的借贷字段同样算借贷
+# 定号（helper 只做类型转换，定号语义没变），否则 `_d(debit) - _d(credit)` 在 G-49
+# 与 G-50 两面都看不见——G-49 只认直接 Name/Attribute，G-50 把借贷成对相减让给 G-49。
+_G49_MONEY_HELPERS = frozenset({"to_decimal", "_d"})
 _G49_SQL_SUBTRACTION = re.compile(
     r"\b(?:debit|credit)(?:_l2)?\s*-\s*(?:[\w.]*\.)?(?:debit|credit)(?:_l2)?\b",
     re.IGNORECASE,
@@ -2776,6 +2789,20 @@ def _g49_operand_name(node: ast.AST) -> str | None:
     if isinstance(node, ast.Attribute):
         return node.attr
     return None
+
+
+def _g49_helper_operand(node: ast.AST) -> str | None:
+    """金额转换 helper 包裹的借贷字段：`_d(debit)` / `to_decimal(row.credit_l2)`。
+
+    helper 把短名读数变回 Decimal，词根与层级后缀都看不见；只认「实参就是借贷字段」
+    这一种形态，别的实参不顶借贷身份（否则任何 `_d(x) - _d(y)` 都会进射程）。
+    """
+    if not (isinstance(node, ast.Call) and node.args):
+        return None
+    callee = _attr_chain(node.func).lower()
+    if callee.rsplit(".", 1)[-1] not in _G49_MONEY_HELPERS:
+        return None
+    return _g49_operand_name(node.args[0])
 
 
 def _g49_display_node_ids(tree: ast.Module) -> set[int]:
@@ -2809,6 +2836,15 @@ def _detect_g49(rel: str, tree: ast.Module):
                     "就只修得动一边",
                     reason="python_sign_subtraction",
                 )
+            elif (_g49_helper_operand(node.left) in _G49_LEDGER_FIELDS
+                  and _g49_helper_operand(node.right) in _G49_LEDGER_FIELDS):
+                yield Violation(
+                    "G-49", rel, node.lineno,
+                    "借贷定号散写（金额转换 helper 包裹的借贷字段）；helper 只做类型转换，"
+                    "定号语义没变——按科目类型取带号金额用 domain.ledger_sign.signed_aml_amount，"
+                    "按取数口径用 signed_by_side",
+                    reason="python_sign_subtraction_helper_wrapped",
+                )
         elif isinstance(node, ast.Constant) and isinstance(node.value, str):
             statement = node.value
             if _G49_SQL_SUBTRACTION.search(statement):
@@ -2829,7 +2865,7 @@ def _detect_g49(rel: str, tree: ast.Module):
 
 
 # ---------- 展示层跨字段金额运算（G-50，公式池）----------
-# 公式池收编（T6）之后，展示层只剩路由装配：跨字段金额乘除/减法一律在引擎/服务/
+# 公式池收编之后，展示层只剩路由装配：跨字段金额乘除/减法一律在引擎/服务/
 # 取数层算好，路由层再手写就属漂移，新增即红（零容忍：不设基线、不设 allowlist）。
 # 射程是「跨字段」——两个操作数都顶金额身份才判；字段×标量（amount_l1 * 2）不在本判据
 # 形状里，那种手写推导由 G-29（金额/税额推导唯一入口 utils/price.py）按公式形状拦截。
@@ -2844,8 +2880,13 @@ def _detect_g49(rel: str, tree: ast.Module):
 #     timedelta 算术）——它们不是金额；
 #   - 纯字面量算术（5 * 1024 * 1024）与分页算式（(page - 1) * page_size）：操作数
 #     不顶金额身份；
-#   - 百分比读数换算（rate_l2 * 100）：字面量不顶身份，天然跨不了字段；
-#   - 赋值目标名为 diff/delta 的减法：零散读数差，不产出新金额；
+#   - 百分比读数换算（rate_l2 * 100）：字面量不顶身份，天然跨不了字段——但**单侧金额**
+#     乘除标量（amount_l1 * 2、total_price_l1 / 12）是另一回事：它把金额派生出一个新数，
+#     归本判据的第二档（单侧 + 标量），与「跨字段」档共用同一份金额身份口径；
+#   - 赋值目标名为 diff/delta 的减法：零散读数差，不产出新金额。**豁免只认「赋值目标直接
+#     就是这个减法」**（`isinstance(node.value, ast.BinOp)`）：被 `.quantize(...)` 或三元包一层
+#     就吃不到。这条窄口径是刻意的——它和 `# @verifies:` 是两套豁免理由，叠起来会让「哪些
+#     减法没人判」重新变得不可枚举；要扩到「赋值链任意层」须先给出可枚举的口径，另开票；
 #   - 借贷字段成对相减（debit/credit(_lN) 两侧同族）：定号减法属符号池 G-49 射程，
 #     G-50 不重复判（归属边界，不是豁免）。
 # 校验式按形状豁免，不是整文件失明：
@@ -2869,6 +2910,8 @@ _G50_DATE_TOKENS = frozenset({
 })
 _G50_DIFF_TOKENS = frozenset({"diff", "delta"})
 _G50_LEVEL_SUFFIX = re.compile(r"_l[1-4]$")
+# 比率后缀：叶子名的最后一个词段落在这里即「比率读数」，不顶金额身份（见 _g50_rate_leaf）。
+_G50_RATIO_SUFFIXES = frozenset({"rate", "percent", "ratio"})
 _G50_TOKEN = re.compile(r"[a-z0-9]+")
 _G50_VERIFIES = re.compile(r"^\s*#\s*@verifies\b")
 # 借贷字段族（G-49 已登记的确切名称）：两侧同族相减属定号减法，归 G-49 判。
@@ -2930,6 +2973,43 @@ def _g50_helper_wrapped(node: ast.AST) -> bool:
 
 def _g50_operand_is_amount(node: ast.AST) -> bool:
     return bool(_g50_amount_names(node)) or _g50_helper_wrapped(node)
+
+
+def _g50_scalar_operand(node: ast.AST) -> bool:
+    """单侧档的「标量」：数字字面量、普通名字或属性（不是金额身份、也不是算式）。
+
+    只认这三种叶子形状：`amount_l1 * 2`、`total_price_l1 / 12`、`amount * factor`。
+    嵌套算式（`(a - b) * c`）由「跨字段」档或减法档各自判，不在本档重复计。
+    """
+    if isinstance(node, ast.Constant):
+        return isinstance(node.value, (int, float)) and not isinstance(node.value, bool)
+    return isinstance(node, (ast.Name, ast.Attribute))
+
+
+def _g50_rate_leaf(name: str) -> bool:
+    """叶子名是否是比率读数：去掉层级后缀后，最后一个词段是 rate/percent/ratio。
+
+    顺序不能反：先认比率后缀，再谈金额词根。`tax_rate_l2` 的分词里同时有 `tax`（金额
+    词根）与 `rate`（比率后缀），按词根包含会把它误判成金额——语义由**后缀**决定。
+    """
+    base = _G50_LEVEL_SUFFIX.sub("", name.lower())
+    tokens = _G50_TOKEN.findall(base)
+    return bool(tokens) and tokens[-1] in _G50_RATIO_SUFFIXES
+
+
+def _g50_is_percentage_readout(amount_operand: ast.AST, scalar_operand: ast.AST) -> bool:
+    """百分比读数换算：`rate_l2 * 100` 把比率转成百分数显示，不派生新金额。
+
+    判据定义（不是豁免表）：金额操作数的词只有 rate 系（比率本身就是读数），且另一侧
+    是字面量 100。`amount_l1 * 2` 这类真派生不落在这里。
+    """
+    if not (isinstance(scalar_operand, ast.Constant) and scalar_operand.value == 100):
+        return False
+    # 读数是比率本身：叶子名的最后一个词段就是 rate（tax_rate_l2、reduced_rate），
+    # 而不是「词根里出现过 rate」（tax_rate 同时带 tax，按词根会漏判）。
+    names = _g50_operand_names(amount_operand)
+    rate_names = [n for n in names if _g50_rate_leaf(n)]
+    return bool(rate_names)
 
 
 def _g50_is_debit_credit_pair(left: ast.AST, right: ast.AST) -> bool:
@@ -3007,8 +3087,19 @@ def _detect_g50(rel: str, tree: ast.Module, source: str):
         if any(id(sub) in pool_call_ids
                for sub in itertools.chain(ast.walk(node.left), ast.walk(node.right))):
             continue
-        # 「跨字段」= 两个操作数都顶金额身份；另一侧是字面量/标量变量时不属本判据。
-        if not (_g50_operand_is_amount(node.left) and _g50_operand_is_amount(node.right)):
+        # 两档：跨字段（两个操作数都顶金额身份）与单侧 + 标量（一个金额、一个标量）。
+        # 单侧档只对乘除成立——加减一个标量不派生新金额，仍是同一个金额的平移。
+        cross_field = _g50_operand_is_amount(node.left) and _g50_operand_is_amount(node.right)
+        single_scalar = False
+        if not is_sub and not cross_field:
+            for amount_side, scalar_side in ((node.left, node.right), (node.right, node.left)):
+                if not (_g50_operand_is_amount(amount_side) and _g50_scalar_operand(scalar_side)):
+                    continue
+                if _g50_is_percentage_readout(amount_side, scalar_side):
+                    continue
+                single_scalar = True
+                break
+        if not (cross_field or single_scalar):
             continue
         if is_sub:
             if _g50_is_debit_credit_pair(node.left, node.right):
@@ -3016,13 +3107,17 @@ def _detect_g50(rel: str, tree: ast.Module, source: str):
             if id(node) in verified_ids or id(node) in diff_assigned_ids:
                 continue
             reason, verb = "display_amount_subtraction", "减法"
+        elif single_scalar and not cross_field:
+            reason = ("display_amount_scalar_multiplication" if isinstance(node.op, ast.Mult)
+                      else "display_amount_scalar_division")
+            verb = "乘除标量"
         else:
             reason = ("display_amount_multiplication" if isinstance(node.op, ast.Mult)
                       else "display_amount_division")
             verb = "乘除"
         yield Violation(
             "G-50", rel, node.lineno,
-            f"展示层未标注校验身份的跨字段金额{verb}：公式池收编后派生只写在引擎/服务/取数层"
+            f"展示层未标注校验身份的金额{verb}：公式池收编后派生只写在引擎/服务/取数层"
             "（金额恒等式走 backend/utils/price.py，带号走 domain/ledger_sign 的 "
             "signed_by_side/signed_aml_amount），路由装配层不重算；确属校验式（只读数不派生）"
             "请在函数内标 `# @verifies:` 说明对账的两个数，减法可留在读侧",
@@ -3078,6 +3173,393 @@ def _g51_restore_linenos(func: ast.FunctionDef) -> tuple[set[int], bool]:
                 in_finally = True
     return linenos, in_finally
 
+
+# ---------- 测试导入期写库（G-52，测试隔离）----------
+# 测试模块在**导入期**（模块顶层，第 0 列）建会话、建账、建库，会与同进程里其它层的
+# 类级 drop_all + create_all 组成「单跑必绿、合跑才红」的顺序耦合：导入期缓存下来的
+# 账本 ID / 会话工厂在别人整表重建之后指向已不存在的记录。
+# 判据形状（只看模块顶层语句；函数/类体内的语句导入期不执行，其 body 不看，
+# 但装饰器与参数默认值会求值，仍看）：
+#   - 建会话：SessionLocal()、sessionmaker(...)、get_engine()；
+#   - 建账/建库：init_db()、ensure_workspace()、_ensure_account_identity()、
+#     ensure_default_account()、create_account()、ensure_test_*()/create_account_*() 形态；
+#   - 把会话工厂以**名字**绑进本模块：from database import SessionLocal 后在模块作用域
+#     直接用它——必须改为调用时解析（database.SessionLocal()），否则绑的是导入期那份。
+# 不判（判据定义，不是豁免表）：函数/夹具体内的建账与建会话（调用时才执行）。
+# conftest 不整文件豁免：它里面的导入期建库动作同样按形状判，确属工装的走下面
+# 的显式缺口登记（逐 (文件, 符号)，带 reason/doc_ref/expires；登记项必须查得回源
+# 文件里的同名调用，查不回即红，防退化成第二张 allowlist）。
+_G52_SESSION_CALLS = frozenset({"SessionLocal", "sessionmaker", "get_engine"})
+_G52_WRITE_CALLS = frozenset({
+    "init_db", "ensure_workspace", "_ensure_account_identity", "ensure_account_identity",
+    "ensure_default_account", "create_account",
+})
+_G52_WRITE_PREFIXES = ("ensure_test_", "create_account_")
+_G52_SESSION_FACTORY_IMPORT = "SessionLocal"
+# conftest 的独立临时 engine 工装：create_engine 指向 tmp/内存库，sessionmaker 与
+# create_all 绑在那个临时 engine 上——建的是本进程专用的库，不与别的层共享，
+# 不构成「导入期写共享库」的顺序耦合。按形状认（实参里出现临时库标识），
+# 不按「整文件跳过 conftest」——那等于给自己开一张免检牌。
+_G52_TOOLING_CALLS = frozenset({"create_engine", "sessionmaker", "create_all"})
+_G52_TEMP_ENGINE_MARK = re.compile(
+    r"sqlite:///:memory:|tempfile|gettempdir|_temp|test_engine|tmp_path", re.IGNORECASE)
+# (相对路径, 符号) -> (reason, doc_ref, expires)。登记的是「导入期必须做、且不写共享库」的
+# 工装动作；每条都要在源文件里查得回同名调用（g52_unresolvable_gaps 校验），查不回即红。
+_G52_IMPORT_TIME_GAPS: dict[tuple[str, str], tuple[str, str, str]] = {
+    ("tests/conftest.py", "ensure_workspace"): (
+        "本进程自建自有测试工作区目录：必须在任何应用模块导入前完成，否则 workspace 的"
+        "测试工作区校验会拒绝加载业务库；它只建本进程私有目录，不写任何共享库或账本",
+        "docs/规范/测试规范.md §测试隔离",
+        "2027-03-31",
+    ),
+    ("tests/integration/conftest.py", "init_db"): (
+        "本层在导入期自建独立临时库：init_db 之前 database._engine 已换到本层自己的"
+        "临时引擎，建的是本层专用库，不与其它层共享，因此不构成顺序耦合",
+        "docs/规范/测试规范.md §测试隔离",
+        "2027-03-31",
+    ),
+    ("tests/conftest.py", "init_db"): (
+        "收集期的最小前提：多个集成测试模块在导入期就要取账本 ID（helpers.get_account_id），"
+        "而 pytest 收集发生在任何夹具执行之前。这里只建表结构（DDL + 迁移），不建账、"
+        "不写业务数据——建账仍由各层夹具在调用时执行。不建表则收集阶段报 "
+        "no such table: accounts，那是表结构缺失而不是导入期写业务数据，与本判据要拦的"
+        "顺序耦合不同",
+        "docs/规范/测试规范.md §测试隔离",
+        "2027-03-31",
+    ),
+}
+
+
+def _g52_top_level_calls(node: ast.stmt):
+    """模块顶层语句里真正在导入期求值的调用。
+
+    函数/类定义的 body 不执行，但装饰器与参数默认值会求值，所以那部分仍要进去看。
+    """
+    if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+        extras = list(node.decorator_list) + list(node.args.defaults) \
+            + [d for d in node.args.kw_defaults if d]
+    elif isinstance(node, ast.ClassDef):
+        extras = list(node.decorator_list) + list(node.bases) + [kw.value for kw in node.keywords]
+    else:
+        extras = None
+    if extras is None:
+        yield from (n for n in ast.walk(node) if isinstance(n, ast.Call))
+        return
+    for extra in extras:
+        if extra is None:
+            continue
+        yield from (n for n in ast.walk(extra) if isinstance(n, ast.Call))
+
+
+def _g52_bound_session_factory(tree: ast.Module) -> set[str]:
+    """本模块以名字绑进来的会话工厂别名（from database import SessionLocal [as X]）。"""
+    bound: set[str] = set()
+    for node in tree.body:
+        if isinstance(node, ast.ImportFrom) and node.module == "database":
+            for alias in node.names:
+                if alias.name == _G52_SESSION_FACTORY_IMPORT:
+                    bound.add(alias.asname or alias.name)
+    return bound
+
+
+def _g52_module_scope_names(tree: ast.Module, names: set[str]) -> set[str]:
+    """模块作用域（不含函数/类体）里出现过的名字。"""
+    used: set[str] = set()
+    for node in tree.body:
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            continue
+        for sub in ast.walk(node):
+            if isinstance(sub, ast.Name) and sub.id in names:
+                used.add(sub.id)
+    return used
+
+
+def _g52_call_name(call: ast.Call) -> str:
+    return getattr(call.func, "id", None) or getattr(call.func, "attr", None) or ""
+
+
+def _detect_g52(rel: str, tree: ast.Module):
+    """测试模块导入期不得建会话/建账/建库，也不得把会话工厂按名字绑进本模块。"""
+    bound = _g52_bound_session_factory(tree)
+    for node in tree.body:
+        for call in _g52_top_level_calls(node):
+            name = _g52_call_name(call)
+            if not name:
+                continue
+            if name in _G52_TOOLING_CALLS and _G52_TEMP_ENGINE_MARK.search(ast.unparse(call)):
+                continue
+            is_session = name in _G52_SESSION_CALLS
+            is_write = name in _G52_WRITE_CALLS or name.startswith(_G52_WRITE_PREFIXES)
+            if not (is_session or is_write):
+                continue
+            if (rel, name) in _G52_IMPORT_TIME_GAPS:
+                continue
+            yield Violation(
+                "G-52", rel, getattr(node, "lineno", call.lineno),
+                f"测试模块在导入期调用了 {name}()：导入期建会话/建账/建库会与同进程其它层的"
+                "类级整表重建错位（缓存的账本 ID 指向已不存在的记录），表现为单跑绿、合跑红；"
+                "请搬进夹具（函数体）或改为调用时解析（database.SessionLocal()）",
+                reason="module_level_write_at_import",
+            )
+    used = _g52_module_scope_names(tree, bound)
+    for alias in sorted(used):
+        if (rel, alias) in _G52_IMPORT_TIME_GAPS:
+            continue
+        yield Violation(
+            "G-52", rel, 1,
+            f"模块导入期把会话工厂 {alias} 绑进了本模块作用域：from database import "
+            f"{alias} 绑的是导入期那份工厂，别的层换库后仍指向旧引擎；"
+            "改用 database.SessionLocal() 在调用时解析",
+            reason="module_level_session_factory_binding",
+        )
+
+
+def g52_unresolvable_gaps(repo_root: Path) -> list[str]:
+    """登记项必须查得回原表：源文件里得真找得到同名调用或同名绑定。"""
+    problems: list[str] = []
+    for (rel, symbol), (reason, doc_ref, expires) in sorted(_G52_IMPORT_TIME_GAPS.items()):
+        if not reason.strip() or not doc_ref.strip() or not expires.strip():
+            problems.append(f"[G-52] 缺口登记 {rel}:{symbol} 的 reason/doc_ref/expires 必须齐全")
+            continue
+        path = repo_root / rel
+        if not path.is_file():
+            problems.append(f"[G-52] 缺口登记指向不存在的文件：{rel}")
+            continue
+        try:
+            tree = ast.parse(path.read_text(encoding="utf-8"))
+        except (SyntaxError, UnicodeDecodeError, OSError) as error:
+            problems.append(f"[G-52] 缺口登记 {rel} 解析失败：{error}")
+            continue
+        still_there = symbol in _g52_bound_session_factory(tree) or any(
+            _g52_call_name(call) == symbol
+            for node in tree.body for call in _g52_top_level_calls(node))
+        if not still_there:
+            problems.append(
+                f"[G-52] 缺口登记 {rel}:{symbol} 在源文件里已查不到同名调用；删除该登记")
+    return problems
+
+
+# ---------- 金额缺省取 0（G-54，金额零默认）----------
+# 0 在账里的含义是「这笔钱没发生」，与「没说这笔钱是多少」是两件事；`l1` 录入型数据与
+# 各级数据一律不许猜（§2.9 录入侧总口径，bigboss 2026-11-04 定）。判据认五种落点，
+# 每条 yield 带 reason 说明是哪一种形状：
+#   money_key_zero_default     `.get(<金额键>, 0/0.0/"0"/Decimal("0"))`
+#   money_field_or_zero        `obj.<金额字段> or 0/Decimal("0")`
+#   money_ternary_else_zero    三元 else 分支落 0（`x if x is not None else 0`）
+#   money_default_parameter    函数默认参数 `金额=0`（调用方省略即静默落 0）
+#   column_default_zero        `Column(default=Decimal("0")/0)` 列默认（模型层猜事实）
+# 判据定义不判（不是豁免表）：
+#   - 左侧/右侧落向另一个金额真相源字段（方向相反的入参回退，§2.9 允许）；
+#   - 布尔真相源（`_G40_BOOL_*` 那一族）：缺值与 False 的区分由 G-40 布尔档管，
+#     这里只看金额/数量字段；
+#   - 聚合初值 `sum(..., Decimal("0"))`：求和的真实 0，不是缺值兜底。
+# 存量分档（A/B/C）与逐条处置见交付报告；A 档（单笔业务事实被猜成 0）按票面口径
+# 逐条改造，本判据先让形状可见。
+_G54_MONEY_KEYS = _G40_MONEY_STEM
+_G54_ZERO = re.compile(r'^(?:Decimal\(\s*["\']0(?:\.0+)?["\']\s*\)|0|0\.0|"0"|\'0\')$')
+_G54_BOOL_ROOTS = frozenset({"track_inventory", "has_invoice", "enable_vat_deduction"})
+
+
+def _g54_is_zero(node: ast.AST) -> bool:
+    return bool(_G54_ZERO.match(ast.unparse(node)))
+
+
+def _g54_money_field_name(node: ast.AST) -> str | None:
+    """金额/数量字段名：带 `_lN` 后缀且词根命中金额词集，或裸金额词。"""
+    if isinstance(node, ast.Attribute):
+        name = node.attr
+    elif isinstance(node, ast.Name):
+        name = node.id
+    else:
+        return None
+    if name.lower() in _G54_BOOL_ROOTS:
+        return None
+    if not _G54_MONEY_KEYS.search(name):
+        return None
+    return name
+
+
+def _detect_g54(rel: str, tree: ast.Module):
+    """金额缺省取 0 的五种落点：0 是金额值不是空值，缺值应显式要求或抛 TRUTH_SOURCE_FIELD_MISSING。"""
+    for node in ast.walk(tree):
+        if (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+                and node.func.attr == "get" and len(node.args) == 2
+                and isinstance(node.args[0], ast.Constant)
+                and isinstance(node.args[0].value, str)
+                and _G54_MONEY_KEYS.search(node.args[0].value)
+                and _g54_is_zero(node.args[1])):
+            yield Violation(
+                "G-54", rel, node.lineno,
+                f"金额键 {node.args[0].value!r} 缺值时取 {ast.unparse(node.args[1])}：0 是金额值不是空值，"
+                "缺值请显式要求或抛 BusinessError(ErrorCode.TRUTH_SOURCE_FIELD_MISSING)",
+                reason="money_key_zero_default",
+            )
+        elif isinstance(node, ast.BoolOp) and isinstance(node.op, ast.Or):
+            for left, right in zip(node.values, node.values[1:]):
+                if _g54_money_field_name(left) and _g54_is_zero(right):
+                    yield Violation(
+                        "G-54", rel, node.lineno,
+                        f"金额字段 {ast.unparse(left)} 缺值时取 {ast.unparse(right)}：0 是金额值不是空值，"
+                        "缺值请显式要求或抛 BusinessError(ErrorCode.TRUTH_SOURCE_FIELD_MISSING)",
+                        reason="money_field_or_zero",
+                    )
+        elif isinstance(node, ast.IfExp):
+            body_name = _g54_money_field_name(node.body)
+            if body_name and _g54_is_zero(node.orelse):
+                yield Violation(
+                    "G-54", rel, node.lineno,
+                    f"金额字段 {body_name} 的三元 else 落 0：0 是金额值不是空值，"
+                    "缺值请显式要求或抛 BusinessError(ErrorCode.TRUTH_SOURCE_FIELD_MISSING)",
+                    reason="money_ternary_else_zero",
+                )
+        elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            defaults = node.args.defaults
+            if defaults:
+                for arg, default in zip(node.args.args[-len(defaults):], defaults):
+                    if _G54_MONEY_KEYS.search(arg.arg) and _g54_is_zero(default):
+                        yield Violation(
+                            "G-54", rel, node.lineno,
+                            f"函数默认参数 {arg.arg}={ast.unparse(default)}：调用方省略即静默落 0，"
+                            "缺值请显式要求或抛 BusinessError(ErrorCode.TRUTH_SOURCE_FIELD_MISSING)",
+                            reason="money_default_parameter",
+                        )
+            for kwarg, kwdefault in zip(node.args.kwonlyargs, node.args.kw_defaults):
+                if kwdefault is None or kwarg.arg is None:
+                    continue
+                if _G54_MONEY_KEYS.search(kwarg.arg) and _g54_is_zero(kwdefault):
+                    yield Violation(
+                        "G-54", rel, node.lineno,
+                        f"函数默认参数 {kwarg.arg}={ast.unparse(kwdefault)}：调用方省略即静默落 0，"
+                        "缺值请显式要求或抛 BusinessError(ErrorCode.TRUTH_SOURCE_FIELD_MISSING)",
+                        reason="money_default_parameter",
+                    )
+        elif (isinstance(node, ast.Call) and getattr(node.func, "id", None) == "Column"
+              and (keywords := {kw.arg: kw.value for kw in node.keywords if kw.arg}).get("default") is not None
+              and _g54_is_zero(keywords["default"])):
+            yield Violation(
+                "G-54", rel, node.lineno,
+                f"ORM 列默认值 {ast.unparse(keywords['default'])}：列默认在数据库层替调用方猜事实，"
+                "缺值请显式传或抛 BusinessError(ErrorCode.TRUTH_SOURCE_FIELD_MISSING)",
+                reason="column_default_zero",
+            )
+
+# ---------- 规则声明层的静态判据（AS-11/AS-12/AS-13，#279）----------
+# `backend/rules/rules_definition.py` 的 AS-11/AS-12/AS-13 有完整声明（invariants +
+# prohibited + related_fields）但没有任何执行处：enforce_rules 不消费它们，护栏也不判这些
+# 形状，等于「禁令只写在声明里」。这三档让防线看见违规写法；运行时拦截另立票。
+#
+# 射程按形状而不是按文件：退货处理路径、申报路径都由「模块里出现过对应入口函数名」识别，
+# 不手写文件清单——清单会随重构腐掉，函数名是声明层自己写的触发条件。
+# 退货处理路径：声明层的两个入口 Handler（按形状认，不写文件清单）。
+_AS_RETURN_ENTRY = re.compile(r"ReturnSaleOrderHandler|ReturnPurchaseOrderHandler")
+# 申报路径：声明层写的是 calculate_vat / generate_vat_declaration，但实际实现分散在
+# 引擎、政策引擎、申报 CRUD 与税种模块里（_general_segment_vat / build_module_vat 等），
+# 只认那两个名字会把射程缩到 1 个文件。按「申报/增值税口径的函数名族」认路径，
+# 且**排除**非申报语境（校验、期间解析、发票辅助校验）。
+_AS_DECLARATION_ENTRY = re.compile(
+    r"calculate_vat|generate_vat_declaration|build_module_vat|_general_segment_vat|"
+    r"_small_scale_vat|compute_vat_prepaid|aggregate_vat_invoices|resolve_small_scale_vat_policy")
+_AS_DECLARATION_EXCLUDE = re.compile(
+    r"check_vat|vat_check|_has_declared_vat|resolve_vat_period|vat_calendar_window|"
+    r"vat_declaration_period_of|validate_private_advance_purchase")
+_AS_RATE_LITERAL = re.compile(r"^(?:0[.][0-9]+|1)$")
+
+
+def _as_module_text(tree: ast.Module) -> str:
+    """模块里出现过的标识符文本（用来认「这个文件是不是退货/申报路径」）。"""
+    return "\n".join(ast.unparse(node) for node in ast.walk(tree)
+                     if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)))
+
+
+def _detect_as11(rel: str, tree: ast.Module):
+    """AS-11：退货成本不许用平均成本顶替原 StockMove 的历史快照。"""
+    if not _AS_RETURN_ENTRY.search(_as_module_text(tree)):
+        return
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Attribute) and node.attr == "average_cost_l4":
+            yield Violation(
+                "G-55", rel, node.lineno,
+                "退货成本用 Inventory.average_cost_l4 顶替：退货必须溯源到原 StockMove 的历史成本快照"
+                "（AS-11「反向 StockMove.total_cost_l2 = 原入库 total_cost_l2 / 原数量 × 退货数量」），"
+                "平均成本会随后续入库漂移，冲回金额与原单不符",
+                reason="return_cost_average_cost",
+            )
+        elif isinstance(node, ast.Attribute) and node.attr == "unit_cost":
+            yield Violation(
+                "G-55", rel, node.lineno,
+                "退货成本用 original.unit_cost 顶替：应改读原 StockMove.total_cost_l2 / quantity，"
+                "单价快照在退货时点已不代表原入库成本（AS-11 prohibited 第 2 条）",
+                reason="return_cost_original_unit_cost",
+            )
+
+
+def _detect_as12(rel: str, tree: ast.Module):
+    """AS-12：报税数据源单一——禁硬编码税率字面量、禁读当前身份快照。"""
+    text = _as_module_text(tree)
+    if not _AS_DECLARATION_ENTRY.search(text) or _AS_DECLARATION_EXCLUDE.search(text):
+        return
+    for node in ast.walk(tree):
+        if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Mult):
+            for side in (node.left, node.right):
+                if not (isinstance(side, ast.Call) and getattr(side.func, "id", None) == "Decimal"
+                        and side.args and isinstance(side.args[0], ast.Constant)):
+                    continue
+                rendered = str(side.args[0].value)
+                if not _AS_RATE_LITERAL.match(rendered) or not 0 < float(rendered) <= 1:
+                    continue
+                yield Violation(
+                    "G-56", rel, node.lineno,
+                    f"申报路径用硬编码税率字面量 Decimal({rendered!r}) 参与乘法算税额：税率是政策事实，"
+                    "改读 backend/policy 的 PolicyFact 或 InvoiceItem.tax_rate_l1（AS-12 prohibited 第 1 条）",
+                    reason="declaration_hardcoded_rate",
+                )
+        elif (isinstance(node, ast.Attribute) and node.attr == "taxpayer_type_l3"
+              and isinstance(node.value, ast.Name) and node.value.id != "TaxpayerTypeHistory"):
+            yield Violation(
+                "G-56", rel, node.lineno,
+                f"申报路径直读 {ast.unparse(node)} 当前快照：身份必须按业务日期经 "
+                "services.taxpayer_history.resolve_identity_record / TaxpayerTypeHistory 解析"
+                "（AS-12 invariants 第 3 条：不读 Account.taxpayer_type_l3 当前快照）",
+                reason="declaration_current_identity_snapshot",
+            )
+
+
+def _detect_as13(rel: str, tree: ast.Module):
+    """AS-13：库存调整 delta != 0 时 reason 必填（schema/命令层不得可空或带默认值）。"""
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.ClassDef):
+            continue
+        # 只认「库存调整」相关的 schema/命令类：类名含 adjustment/adjust
+        if "adjust" not in node.name.lower():
+            continue
+        for stmt in node.body:
+            if not isinstance(stmt, ast.AnnAssign) or not isinstance(stmt.target, ast.Name):
+                continue
+            if stmt.target.id != "reason":
+                continue
+            # 必填写法有两种：reason: str 与 reason: str = Field(pattern=...)（无 default）。
+            # 只有「Optional 标注」或「真给了默认值」才算可空/可省略。
+            optional = (isinstance(stmt.annotation, ast.Subscript)
+                        and getattr(stmt.annotation.value, "id", None) == "Optional")
+            has_default = stmt.value is not None
+            if isinstance(stmt.value, ast.Call) and getattr(stmt.value.func, "id", None) == "Field":
+                keywords = {kw.arg: kw.value for kw in stmt.value.keywords if kw.arg}
+                if "default" in keywords:
+                    has_default = True
+                elif stmt.value.args:
+                    # 首参是 Ellipsis 表示必填（pydantic 语义），其余位置首参就是默认值
+                    first = stmt.value.args[0]
+                    has_default = not (isinstance(first, ast.Constant) and first.value is Ellipsis)
+                else:
+                    has_default = False
+            if optional or has_default:
+                yield Violation(
+                    "G-57", rel, stmt.lineno,
+                    f"库存调整 {node.name}.reason 可空或带默认值：delta != 0 的调整必须写明原因，"
+                    "「空着的去向由必填决定」（AS-13 invariants 第 3 条）；另两条（DELETE 403、"
+                    "/reverse 二次确认）是运行时中间件行为，静态判据不覆盖，另立运行时票",
+                    reason="stock_adjustment_reason_optional",
+                )
 
 def _detect_g51(rel: str, tree: ast.Module):
     """测试/脚本摘掉账本存储防线触发器，必须在同一函数内装回来。"""
@@ -3174,6 +3656,11 @@ PYTHON_DETECTORS = {
     "G-50": _detect_g50,
     "G-51": _detect_g51,
     "G-53": _detect_g53,
+    "G-52": _detect_g52,
+    "G-54": _detect_g54,
+    "G-55": _detect_as11,
+    "G-56": _detect_as12,
+    "G-57": _detect_as13,
 }
 
 JS_DETECTORS = {
@@ -3258,18 +3745,23 @@ RULE_META_ENTRIES: tuple[RuleMeta, ...] = (
         "G-49",
         "借贷定号散写：分录行借贷字段的减号（Python 与 SQL 字符串两个面）只允许出现在"
         "domain/ledger_sign 符号池，SQL 侧改读视图 v_account_move_lines_signed 的 signed_amount；"
-        "abs(借-贷) 的平衡校验与消息串展示、短名变量减法（公式池范围）不判（T5）",
+        "借贷字段被金额转换 helper（_d/to_decimal）包裹后相减同属本判据——helper 只做类型转换，"
+        "定号语义没变，而短名读数让词根与层级后缀都看不见，G-50 又按归属把借贷成对相减让给"
+        "G-49，两面都不判就是无人判；abs(借-贷) 的平衡校验与消息串展示、短名变量减法"
+        "（公式池范围）、helper 包裹的**非**借贷字段不判",
         "error",
     ),
     RuleMeta(
         "G-50",
-        "展示层跨字段金额运算：路由装配层新增的乘除/减法只要两个操作数都顶金额身份"
-        "（_l1~_l4 层级后缀列、分词命中 amount/debit/credit/price/cost/tax/balance/rate "
-        "登记词根、或被 to_decimal/_d 金额转换 helper 包裹）就拦截；派生写在引擎/服务/"
-        "取数层（恒等式走 utils/price.py，带号走 domain/ledger_sign 符号池），校验式在"
-        "函数内标 `# @verifies:` 只豁免减法。日期与 timedelta 运算、纯字面量算术、"
-        "分页算式、乘除字面量 100 的百分比换算、赋值给 diff/delta 的零散减法、"
-        "借贷字段族成对相减（G-49 符号池射程）属判据定义不判；零容忍，不设基线与 allowlist",
+        "展示层金额运算两档：①跨字段——两个操作数都顶金额身份（_l1~_l4 层级后缀列、"
+        "分词命中 amount/debit/credit/price/cost/tax/balance/rate 登记词根、或被 "
+        "to_decimal/_d 金额转换 helper 包裹）；②单侧 + 标量——一个金额操作数乘除数字字面量、"
+        "普通名字或属性（amount_l1 * 2、total_price_l1 / 12、amount * factor），把金额派生出"
+        "一个新数（加减标量不判，那是同一金额的平移）。派生写在引擎/服务/取数层（恒等式走 "
+        "utils/price.py，带号走 domain/ledger_sign 符号池），校验式在函数内标 `# @verifies:` "
+        "只豁免减法。日期与 timedelta 运算、纯字面量算术、分页算式、乘除字面量 100 的百分比"
+        "换算（rate_l2 * 100 字面量不顶金额身份）、赋值给 diff/delta 的零散减法、借贷字段族"
+        "成对相减（G-49 符号池射程）属判据定义不判；零容忍，不设基线与 allowlist",
         "error",
     ),
     RuleMeta(
@@ -3288,6 +3780,49 @@ RULE_META_ENTRIES: tuple[RuleMeta, ...] = (
         "get_existing_ledger_id 等读侧符号不在射程，读侧经 services.finance_reads 出口。"
         "写原语定义本体（backend/finance_integration.py）不扫。import-linter 的 forbidden "
         "契约只到模块粒度，本判据补符号级那一层（#271）",
+        "error",
+    ),
+    RuleMeta(
+        "G-52",
+        "测试模块导入期写库/绑会话工厂：模块顶层（第 0 列，函数与类体外）出现"
+        "SessionLocal()/sessionmaker()/get_engine()、init_db()/ensure_workspace()/建账调用，"
+        "或 from database import SessionLocal 后在模块作用域直接用它，一律拦截——导入期"
+        "建库与同进程其它层的类级整表重建错位，表现为单跑绿、合跑红。搬进夹具或改"
+        "调用时解析（database.SessionLocal()）；conftest 的独立临时 engine 工装与函数体内"
+        "建账属判据定义不判，conftest 里的导入期建库走显式缺口登记（查得回源文件才放行）（#257）",
+        "error",
+    ),
+    RuleMeta(
+        "G-54",
+        "金额缺省取 0：0 是金额值不是空值（§2.9「空不是 0」），缺金额写 0 等于宣称「这笔钱没发生」。"
+        "五种落点各带 reason：.get(<金额键>, 0) 记 money_key_zero_default、obj.<金额字段> or 0 记 "
+        "money_field_or_zero、三元 else 落 0 记 money_ternary_else_zero、函数默认参数 金额=0 记 "
+        "money_default_parameter、Column(default=Decimal(零)/0) 记 column_default_zero。"
+        "判据定义不判：落向另一个金额真相源字段（§2.9 入参回退）、布尔真相源（由 G-40 布尔档管）、"
+        "聚合初值 sum(..., Decimal(零)) 是求和的真实 0。存量按 A/B/C 三档定性，A 档"
+        "（单笔业务事实被猜成 0）逐条改造另票推进（#245）",
+        "error",
+    ),
+    RuleMeta(
+        "G-55",
+        "AS-11 退货成本溯源：退货处理路径（ReturnSaleOrderHandler/ReturnPurchaseOrderHandler 所在模块）"
+        "内不得用 Inventory.average_cost_l4 或 original.unit_cost 顶替原 StockMove 的历史成本快照；"
+        "正确形状是原 StockMove.total_cost_l2 / quantity × 退货数量（#279）",
+        "error",
+    ),
+    RuleMeta(
+        "G-56",
+        "AS-12 报税数据源单一：申报路径（calculate_vat/generate_vat_declaration 所在模块）内不得用"
+        "硬编码税率字面量 Decimal(0.x) 参与乘法算税额（改读 policy 的 PolicyFact 或 "
+        "InvoiceItem.tax_rate_l1），也不得直读 Account.taxpayer_type_l3 当前快照（身份按业务日期"
+        "经 TaxpayerTypeHistory / resolve_identity_record 解析）（#279）",
+        "error",
+    ),
+    RuleMeta(
+        "G-57",
+        "AS-13 库存调整原因必填：库存调整 schema/命令类的 reason 不得 Optional、不得带默认值"
+        "（delta != 0 时 reason 必填）。AS-13 另两条（已过账 DELETE 被 403 拦、/reverse 受二次确认）"
+        "是运行时中间件行为，静态判据不覆盖，显式登记另立运行时票（#279）",
         "error",
     ),
 )
@@ -3338,6 +3873,31 @@ SCOPES = {
     "python_ledger_defense": FileScope(
         includes=(("tests", "**/*.py"), ("scripts", "**/*.py")),
         excludes=("tests/fixtures/", "scripts/ARCHIVE/"),
+    ),
+    # AS-11/AS-12/AS-13 静态判据（#279）：退货/申报路径按形状识别（模块里出现过声明层的
+    # 入口函数名即算该路径），射程 = 现役生产码；运行时拦截（DELETE 403、/reverse 二次确认）
+    # 静态判不了，显式登记不覆盖，另立运行时票。
+    "python_rule_declarations": FileScope(
+        includes=(("backend", "**/*.py"),),
+        excludes=("backend/migrations/", "backend/scripts/", "backend/ARCHIVE/"),
+    ),
+    # G-54 金额缺省取 0：射程与 G-40 写路径档同（backend 生产 + mcp_server，排除
+    # migrations/scripts/ARCHIVE/utils.price）。**暂不接入 SCOPED_RULES**：存量 171 处按
+    # A/B/C 分档后 A 档（单笔业务事实被猜成 0）需逐条改造，未烧完前接入会让真实目录扫描
+    # 红一片（等于用基线吞红）。分档清单与 A 档改造见 #245 交付报告。
+    "python_money_zero_default": FileScope(
+        includes=(("backend", "**/*.py"), ("mcp_server", "**/*.py")),
+        excludes=(
+            "backend/migrations/", "backend/scripts/", "backend/ARCHIVE/",
+            "backend/utils/price.py",
+        ),
+    ),
+    # G-52 测试导入期写库：射程 = 测试目录 + 测试工装包（conftest 与 test_support 都要判——
+    # conftest 里的导入期建库同样是顺序耦合的来源，整文件跳过等于给自己开一张免检牌；
+    # test_support 是各层共用的工装，它若在导入期写库，被它 import 的层全都继承这个错位）。
+    "python_test_isolation": FileScope(
+        includes=(("tests", "**/*.py"), ("test_support", "**/*.py")),
+        excludes=("tests/fixtures/",),
     ),
     # G-06 只覆盖非单元测试；单元测试的断言由 tests/unit/test_test_spec_guard.py 负责。
     "python_tests_non_unit": FileScope(
@@ -3448,7 +4008,7 @@ SCOPES = {
     ),
     # G-36 身份直读：只扫生产代码的读方；解析器/政策/展示层由检测器白名单豁免。
     # 审查 M7：mcp_server 同为生产码（tools.py 曾以直读身份定申报期频率），
-    # backend/main.py 端点回显一并纳入；两处此前不在范围内形成作用域盲区。
+    # backend/main.py 端点回显一并纳入：这两处都是生产码的业务读方，漏扫即成作用域盲区。
     # main.py 与 mcp_server 展示文件（account_context/prompts）的回显读由
     # _G36_PRIVILEGED_PREFIXES 整文件豁免，tools.py 的业务读方仍可拦。
     "python_identity_reads": FileScope(
@@ -3513,10 +4073,10 @@ SCOPES = {
         includes=(("backend", "**/*.py"), ("mcp_server", "**/*.py")),
         excludes=("backend/scripts/", "backend/ARCHIVE/"),
     ),
-    # G-50 展示层跨字段金额运算：射程 = 路由装配层。公式池收编（T6）后派生与校验都在
+    # G-50 展示层跨字段金额运算：射程 = 路由装配层。公式池收编后派生与校验都在
     # 引擎/服务/取数层落位，路由只装配；这一层重写金额乘除/减法即漂移。服务/取数层
     # （services、reports、crud/finance、mcp_server）里的运算属收编去处与扩面候选，
-    # 扩面另票处理，不在本票射程。
+    # 扩面另立票处理，不在本判据射程。
     "python_display_reads": FileScope(
         includes=(("backend/routers", "**/*.py"),),
     ),
@@ -3543,7 +4103,11 @@ SCOPES = {
 # 每个范围跑哪些规则（Python 范围用 PYTHON_DETECTORS，JS 范围用 JS_DETECTORS）
 SCOPED_RULES = {
     "python_tests": ("G-01", "G-02", "G-03", "G-04", "G-05", "G-28", "G-41"),
+    # AS-11/AS-12/AS-13 静态判据（#279）：射程 = 现役生产码（退货与申报路径按形状识别，
+    # 不手写文件清单）。存量已实测清零（AS-11/AS-12 形状 0 处；AS-13 的 2 处 reason 可空已同轮改必填）。
+    "python_rule_declarations": ("G-55", "G-56", "G-57"),
     "python_ledger_defense": ("G-51",),
+    "python_test_isolation": ("G-52",),
     "python_tests_non_unit": ("G-06",),
     "python_backend": ("G-10", "G-11", "G-12", "G-13"),
     "python_business_date": ("G-15",),

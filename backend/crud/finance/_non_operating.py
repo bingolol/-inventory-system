@@ -21,6 +21,7 @@ from sqlalchemy.orm import Session
 import models
 from models_finance import AccountMove, AccountMoveLine, Ledger, LedgerAccount
 from utils import Q2, _d
+from domain.ledger_sign import signed_by_side
 
 from ._ledger_helpers import PNL_CLOSE_MODELS
 from account_codes import NON_OPERATING_EXPENSES, TAX_LATE_FEE_EXPENSE
@@ -161,7 +162,7 @@ def classify_non_operating_expense(
             move_name=row.move_name,
             move_date=row.date_l1,
             code=row.code,
-            amount=(_d(row.debit_l2) - _d(row.credit_l2)).quantize(Q2),
+            amount=signed_by_side(_d(row.debit_l2), _d(row.credit_l2), "debit").quantize(Q2),
             source_type=source_type,
             source_id=row.source_id,
             is_reversal=bool(row.is_reversal),

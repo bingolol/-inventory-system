@@ -578,11 +578,11 @@ SAMPLES: dict[str, tuple[list[tuple[str, str]], list[tuple[str, str]]]] = {
              'def cost(item):\n    if item.amount_with_tax_l1 is None:\n        raise BusinessError(\n'
              '            code=ErrorCode.TRUTH_SOURCE_FIELD_MISSING,\n'
              '            data={"field_label": "采购行含税额"})\n    return abs(_d(item.amount_with_tax_l1))\n'),
-            # 幂等空值默认（#153 已定不拦不改）
+            # 真·空值默认：保持「没有值」本身，不宣称任何数值
             ("backend/engine_journal.py",
-             'def build(source):\n    return Decimal(str(source.get("tax_amount", 0)))\n'),
+             'def build(source):\n    return source.get("tax_amount", None)\n'),
             ("backend/crud/finance/cash_flow.py",
-             'def row(cf_items):\n    return cf_items.get("CF01", Decimal("0"))\n'),
+             'def row(cf_items):\n    return cf_items.get("CF01", "")\n'),
             # 更新沿用：命令未提供则保留原值（PATCH 语义，非兜底）
             ("backend/commands/orders/_invoice.py",
              "def apply(cmd, invoice):\n    return cmd.change_date or invoice.change_date_l1\n"),
@@ -622,9 +622,9 @@ SAMPLES: dict[str, tuple[list[tuple[str, str]], list[tuple[str, str]]]] = {
             # 布尔真相源 `or` 后面落向另一个真相源字段：落点仍是真相源，方向相反属合法
             ("backend/services/demo.py",
              'def post(item, cmd):\n    return item.get("track_inventory") or cmd.track_inventory_l3\n'),
-            # 三元写法落向幂等空值：`x if x is not None else Decimal("0")` 不改变口径（#153）
+            # 三元写法落向**真·空值**：保持缺值本身，不宣称数值
             ("backend/services/demo.py",
-             'def cost(item):\n    shown = item.amount_with_tax_l1 if item.amount_with_tax_l1 is not None else Decimal("0")\n'
+             'def cost(item):\n    shown = item.amount_with_tax_l1 if item.amount_with_tax_l1 is not None else None\n'
              '    return shown\n'),
             # `and` 链里的布尔真相源仍按分支档报，但显式判缺的比较项不报
             ("backend/services/demo.py",
@@ -814,6 +814,12 @@ SAMPLES: dict[str, tuple[list[tuple[str, str]], list[tuple[str, str]]]] = {
             ("backend/reports/demo.py", "def line_amount(line):\n    return line.debit - line.credit\n"),
             ("backend/services/demo.py",
              "def signed(row):\n    return AccountMoveLine.debit_l2 - AccountMoveLine.credit_l2\n"),
+            # 金额转换 helper 包裹的借贷字段相减：helper 只做类型转换，定号语义没变，
+            # 但短名读数让词根与层级后缀都看不见——G-49 与 G-50 两面都漏的正是这个形状
+            ("backend/crud/finance/demo.py",
+             "def amount(row):\n    return _d(row.debit_l2) - _d(row.credit_l2)\n"),
+            ("backend/crud/finance/demo.py",
+             "def net(debit, credit):\n    return to_decimal(debit) - to_decimal(credit)\n"),
             # SQL 字符串里手写减法（legacy 直查与迁移体检的形状）
             ("backend/crud/demo.py",
              'SQL = "SELECT SUM(debit_l2 - credit_l2) FROM account_move_lines"\n'),
@@ -844,6 +850,12 @@ SAMPLES: dict[str, tuple[list[tuple[str, str]], list[tuple[str, str]]]] = {
              '    return abs(signed_by_side(debit, credit, "net")) > TOLERANCE\n'),
             # 短名变量减法不在本判据射程（展示层跨字段减法，公式池逐条定性的范围）
             ("backend/crud/demo.py", "def net(d, c):\n    return d - c\n"),
+            # helper 包裹的**非**借贷字段不属定号：只认实参就是借贷字段这一种形态
+            ("backend/crud/finance/demo.py",
+             "def total(a, b):\n    return _d(a) - _d(b)\n"),
+            # abs(...) 借贷平衡校验不判：校验式留在读侧（§8.1 硬约束 6）
+            ("backend/crud/finance/demo.py",
+             "def balanced(debit, credit):\n    return abs(_d(debit) - _d(credit)) > TOLERANCE\n"),
             # CASE 按科目类型分标签，不涉定号：没有减号就不算重算方向
             ("backend/routers/demo.py",
              'SQL = ("SELECT CASE WHEN la.account_type = \'asset\' THEN \'资产\' ELSE \'负债\' END"\n'
@@ -872,6 +884,11 @@ SAMPLES: dict[str, tuple[list[tuple[str, str]], list[tuple[str, str]]]] = {
             ("backend/routers/demo.py",
              "def check(amount_l1, tax_amount_l1):\n    # @verifies: 校验差值读数，不派生新金额。\n"
              "    return amount_l1 * tax_amount_l1\n"),
+            # 单侧 + 标量档：一个金额操作数乘除数字字面量/普通标量就派生新金额
+            ("backend/routers/demo.py", "def half(item):\n    return item.amount_l1 / 2\n"),
+            ("backend/routers/demo.py", "def twice(o):\n    return o.total_price_l1 * 12\n"),
+            ("backend/routers/demo.py",
+             "def scaled(amount, factor):\n    return amount * factor\n"),
             # 豁免不对文件失明：同文件里未标注的减法照判
             ("backend/routers/demo.py",
              "def verify(a_l1, b_l1):\n    # @verifies: 校验。\n    return a_l1 - b_l1\n\n\n"
@@ -909,8 +926,8 @@ SAMPLES: dict[str, tuple[list[tuple[str, str]], list[tuple[str, str]]]] = {
             # 赋值目标名为 diff 的零散减法
             ("backend/routers/demo.py",
              "def note(bal):\n    diff = bal.balance_l3 - bal.used_l3\n    return diff\n"),
-            # 字段×标量不属「跨字段」，手写推导公式归 G-29 拦
-            ("backend/routers/demo.py", "def half(item):\n    return item.amount_l1 / 2\n"),
+            # 加减一个标量不是派生新金额（同一金额的平移），不属本判据
+            ("backend/routers/demo.py", "def bump(item):\n    return item.amount_l1 + 5\n"),
         ],
     ),
     "G-31": (
@@ -1224,6 +1241,113 @@ SAMPLES: dict[str, tuple[list[tuple[str, str]], list[tuple[str, str]]]] = {
              '    return post_journal_view(db)\n'),
         ],
     ),
+    "G-52": (
+        [
+            # 导入期建会话：与同进程其它层的类级整表重建错位（#257 的缺陷形状）
+            ("tests/e2e/demo.py", 'db = SessionLocal()\n\n\ndef test_demo():\n    assert 1\n'),
+            # 导入期建库：init_db 会整表建结构与迁移
+            ("tests/e2e/demo.py", 'init_db()\n\n\ndef test_demo():\n    assert 1\n'),
+            # 导入期建账：账本身份也是写库
+            ("tests/e2e/demo.py", '_ensure_account_identity()\n\n\ndef test_demo():\n    assert 1\n'),
+            # 把会话工厂按名字绑进模块作用域：绑的是导入期那份工厂
+            ("tests/integration/demo.py", 'from database import SessionLocal\n\nACCOUNT = SessionLocal().query(Model).first()\n'),
+        ],
+        [
+            # 搬进夹具（函数体）属调用时执行，不是导入期
+            ("tests/e2e/demo.py", 'def _bootstrap():\n    db = SessionLocal()\n    return db\n\n\ndef test_demo():\n    assert 1\n'),
+            # 调用时解析：database.SessionLocal() 不绑名字，换库后跟着走
+            ("tests/e2e/demo.py", 'import database\n\n\ndef test_demo():\n    db = database.SessionLocal()\n    assert db\n'),
+            # conftest 的独立临时 engine 工装：指向内存库，不写共享库
+            ("tests/integration/conftest.py", 'from sqlalchemy import create_engine\n\n_temp_engine = create_engine("sqlite:///:memory:")\n'),
+        ],
+    ),
+    "G-55": (
+        [
+            # 退货模块里用平均成本顶替原 StockMove 快照（AS-11 prohibited 第 1 条）
+            ("backend/commands/orders/_sale.py",
+             "class ReturnSaleOrderHandler:\n    def handle(self, inv):\n        return inv.average_cost_l4 * 2\n"),
+            # 用 original.unit_cost 而非 total_cost/quantity（prohibited 第 2 条）
+            ("backend/commands/orders/_purchase.py",
+             "class ReturnPurchaseOrderHandler:\n    def handle(self, original):\n        return original.unit_cost * 2\n"),
+        ],
+        [
+            # 正确形状：原 StockMove.total_cost_l2 / quantity × 退货数量
+            ("backend/commands/orders/_sale.py",
+             "class ReturnSaleOrderHandler:\n    def handle(self, move, qty):\n"
+             "        return move.total_cost_l2 / move.quantity_l1 * qty\n"),
+            # 非退货模块里的 average_cost_l4 不属本判据（射程按路径形状）
+            ("backend/engine_inventory.py",
+             "def cost(inv):\n    return inv.average_cost_l4\n"),
+        ],
+    ),
+    "G-56": (
+        [
+            # 申报路径硬编码税率参与乘法
+            ("backend/engine_tax.py",
+             "def calculate_vat(rev):\n    return rev * Decimal(\"0.13\")\n"),
+            # 申报路径直读当前身份快照
+            ("backend/engine_tax.py",
+             "def calculate_vat(account):\n    return account.taxpayer_type_l3\n"),
+        ],
+        [
+            # 政策事实作税率：不硬编码
+            ("backend/engine_tax.py",
+             "def calculate_vat(rev, facts):\n    return rev * facts.standard_rate\n"),
+            # TaxpayerTypeHistory 按业务日期解析：正确来源
+            ("backend/engine_tax.py",
+             "def calculate_vat(rows):\n    return rows[0].taxpayer_type_l3\n"),
+        ],
+    ),
+    "G-57": (
+        [
+            # 库存调整 reason 可空
+            ("backend/schemas/order.py",
+             "class InventoryAdjust(BaseModel):\n    reason: Optional[str] = None\n"),
+            # 带默认值同样违反「空着的去向由必填决定」
+            ("backend/schemas/order.py",
+             "class StockAdjustmentCreate(BaseModel):\n    reason: str = \"\"\n"),
+        ],
+        [
+            # 必填：无默认
+            ("backend/schemas/order.py",
+             "class InventoryAdjust(BaseModel):\n    reason: str\n"),
+            # 必填：Field(...) 首参是省略号
+            ("backend/schemas/order.py",
+             "class InventoryAdjustCreate(BaseModel):\n    reason: str = Field(..., description=\"原因\")\n"),
+        ],
+    ),
+    "G-54": (
+        [
+            # 五种落点各一条：0 是金额值不是空值
+            ("backend/engine_journal.py",
+             'def build(source):\n    return Decimal(str(source.get("tax_amount", 0)))\n'),
+            ("backend/commands/orders/_sale.py",
+             "def total(order):\n    return order.tax_amount_l1 or 0\n"),
+            ("backend/services/demo.py",
+             'def cost(item):\n    shown = item.amount_with_tax_l1 if item.amount_with_tax_l1 is not None else Decimal("0")\n'
+             '    return shown\n'),
+            ("backend/engine_fixed_asset.py",
+             "def disposal(disposal_price=0):\n    return disposal_price\n"),
+            ("backend/models.py",
+             'class Order(Base):\n    total = Column(Numeric(12, 2), default=Decimal("0"))\n'),
+        ],
+        [
+            # 真·空值默认：保持「没有值」本身，不宣称数值
+            ("backend/engine_journal.py",
+             'def build(source):\n    return source.get("tax_amount", None)\n'),
+            ("backend/crud/finance/cash_flow.py",
+             'def row(cf_items):\n    return cf_items.get("CF01", "")\n'),
+            # 落向另一个金额真相源字段：入参回退，方向相反属合法（§2.9）
+            ("backend/commands/orders/_sale.py",
+             "def total(order, fallback):\n    return order.tax_amount_l1 or fallback\n"),
+            # 聚合初值：sum(..., Decimal('0')) 是求和的真实 0，不是缺值兜底
+            ("backend/services/demo.py",
+             "def total(rows):\n    return sum((r.amount_l1 for r in rows), Decimal('0'))\n"),
+            # 布尔真相源由 G-40 布尔档管，本档只看金额/数量字段
+            ("backend/services/demo.py",
+             "def post(item):\n    return item.get('track_inventory', 0)\n"),
+        ],
+    ),
 }
 
 
@@ -1509,6 +1633,34 @@ def test_g50_debit_credit_pair_is_g49_territory():
     plain = 'def net(line):\n    return line.debit - line.credit\n'
     g49 = [v for v in _scan_rule("G-49", "backend/routers/demo.py", plain) if v.rule == "G-49"]
     assert g49, "借贷定号减法必须仍由 G-49 判红（归属性对照）"
+
+
+# G-52 的缺口登记必须查得回原表：登记项在源文件里找不到同名调用就红（否则它会退化成
+# 第二张 allowlist）。这里用临时目录造一份「登记项还在」与「登记项已消失」的正反对照。
+def test_g52_registered_gap_must_be_resolvable(tmp_path, monkeypatch):
+    """缺口登记项查得回源文件 → 绿；源文件里已经查不到 → 红并要求删登记。"""
+    probe = tmp_path / "tests" / "conftest.py"
+    probe.parent.mkdir(parents=True)
+    probe.write_text("workspace.ensure_workspace()\n", encoding="utf-8")
+    monkeypatch.setattr(rules, "_G52_IMPORT_TIME_GAPS",
+                        {("tests/conftest.py", "ensure_workspace"):
+                         ("本进程自建私有工作区目录", "docs/规范/测试规范.md", "2027-03-31")})
+    assert not rules.g52_unresolvable_gaps(tmp_path)
+
+    probe.write_text("def setup():\n    workspace.ensure_workspace()\n", encoding="utf-8")
+    problems = rules.g52_unresolvable_gaps(tmp_path)
+    assert problems and "查不到同名调用" in problems[0], problems
+
+
+def test_g52_registered_gap_requires_reason_and_expires(tmp_path, monkeypatch):
+    """登记项缺 reason/doc_ref/expires 一律红：登记必须带理由与自过期。"""
+    probe = tmp_path / "tests" / "conftest.py"
+    probe.parent.mkdir(parents=True)
+    probe.write_text("workspace.ensure_workspace()\n", encoding="utf-8")
+    monkeypatch.setattr(rules, "_G52_IMPORT_TIME_GAPS",
+                        {("tests/conftest.py", "ensure_workspace"): ("", "", "")})
+    problems = rules.g52_unresolvable_gaps(tmp_path)
+    assert problems and "reason/doc_ref/expires" in problems[0], problems
 
 
 # G-51 的样本语句放模块级：判据按「函数内摘除有没有在同一函数内装回」判，

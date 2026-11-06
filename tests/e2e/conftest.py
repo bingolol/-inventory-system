@@ -14,76 +14,36 @@ tests/integration/conftest.py 会在收集期把 `database.SessionLocal` 全局�
 import pytest
 from test_support.http_client import IsolatedTestClient
 
-# 初始化数据库和工作区（conftest 加载期执行一次，先于所有测试模块）
+# 工作区与建库不在这里的导入期做：e2e 的库自举放进夹具（_bootstrap_workspace），
+# 由 pytest 在收集完成后、用例执行前装配。导入期建库会与同进程其它层的类级整表重建
+# 错位，表现为单跑绿、合跑红。
 import workspace
-workspace.ensure_workspace()
 
 import database
 from database import init_db, set_maintenance_mode
-init_db()
 
-# Ensure Account exists (self-bootstrap for e2e tests)
-from datetime import date, datetime
-from models import Account, TaxpayerTypeHistory
-from crud.base import create_account
+# 账本身份基线的唯一实现在 test_support.accounts（e2e 与其它层共用一份）。
+from test_support.accounts import current_account_id, ensure_account_identity
 
 
-def ensure_account_identity():
-    """确保第一个账本存在且带已确认的身份基线（幂等）。"""
-    _db = database.SessionLocal()
-    try:
-        account = _db.query(Account).first()
-        if not account:
-            create_account(_db, name="测试账本", code="test", type="company",
-                           initial_effective_date=date(2025, 12, 1),
-                           urban_tax_rate_tier="city")
-            account = _db.query(Account).first()
-        baseline = _db.query(TaxpayerTypeHistory).filter(
-            TaxpayerTypeHistory.account_id == account.id,
-            TaxpayerTypeHistory.effective_date <= date(2025, 12, 1),
-            TaxpayerTypeHistory.confirmation_status == "confirmed",
-        ).first()
-        if not baseline:
-            _db.add(TaxpayerTypeHistory(
-                account_id=account.id, taxpayer_type_l3=account.taxpayer_type_l3 or "small_scale",
-                effective_period="2025-12", effective_date=date(2025, 12, 1),
-                basis="测试基线", confirmation_status="confirmed",
-                confirmed_at=datetime(2026, 1, 1),
-            is_initial=False,
-            ))
-        _db.commit()
-    finally:
-        _db.close()
+@pytest.fixture(scope="session", autouse=True)
+def _bootstrap_workspace():
+    """本进程的工作区与库只建一次：目录、表结构、账本身份基线。
 
-
-set_maintenance_mode(True)
-try:
-    ensure_account_identity()
-finally:
-    set_maintenance_mode(False)
-
-from main import app
-
-
-def current_account_id() -> int:
-    """在「app 调用时所使用的同一份会话工厂」里确保账本身份并取其 ID。
-
-    调用时属性查找 `database.SessionLocal` 与 `database.get_db()` 的解析规则一致，
-    无论本 conftest 先于还是后于 integration conftest 的全局换库被加载，
-    造数写入、身份基线与直读断言都落在同一个库。
+    放在 session 级夹具里而不是导入期：夹具在收集完成后才执行，此时
+    integration 层的全局换库已经就位，建库与建账落在同一个库上。
     """
+    workspace.ensure_workspace()
+    init_db()  # init_db 自带 maintenance 窗口，返回时已复位
     set_maintenance_mode(True)
     try:
         ensure_account_identity()
     finally:
         set_maintenance_mode(False)
-    _db = database.SessionLocal()
-    try:
-        account = _db.query(Account).first()
-        assert account, "e2e 自举失败：当前测试库里没有任何账本"
-        return account.id
-    finally:
-        _db.close()
+    yield
+
+
+from main import app
 
 
 @pytest.fixture(scope="module")

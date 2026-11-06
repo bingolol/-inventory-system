@@ -2,8 +2,8 @@
 
 两层结构（基线文件 tests/guard/baseline_data_trust.json）：
 - 计数层 ``counts``：``{"规则ID": {"count": N, "note": "..."}}``——每条规则一个存量
-  计数，只拦增长；G-44/G-45/G-46 三键对应声明层默认值三层，是 T4 的删除进度表，
-  每删一批由主会话减一次计数。
+  上限，只拦增长；G-44/G-45/G-46 三键对应声明层默认值三层（ORM 列 / 创建型 schema /
+  命令 dataclass）。存量真实减少时由改动方在同一提交里下调计数，降到 0 后删该键。
 - 条目层 ``items``：``[{file, line, rule, reason, doc_ref, expires}]``——要逐条烧掉的
   欠账（G-47 金额缺值取 0、G-48 G-40 特许位欠账），reason/doc_ref/expires 必填，
   缺字段判据直接红（防「安静地加条目」）。
@@ -22,9 +22,9 @@ ratchet 四条规则（对 §3.2 伪码的映射，limit=0）：
 
 棘轮失效方式（https://tim-schipper.nl/en/blog/quality-ratchets-for-ai-code ，纪律）：
 1. 为消红重新生成/扩充基线是最致命失效——基线只能变短，唯一合法的下调是欠账
-   真实被烧（计数层由主会话随 T4 减、条目层违规消失后删条目）。
+   真实被烧（计数层随存量真实减少下调、条目层违规消失后删条目）。
 2. 代理（AI）编辑基线文件消红同罪。基线文件当前未设文件系统只读位（残余风险
-   「代理可写」，在交付报告列明），由评审纪律补位：基线 diff 验收时逐条核对。
+   「代理可写」），由评审纪律补位：基线 diff 验收时逐条核对。
 
 规则编号续接护栏家族（G-44~G-48）；故意不注册进 rules.py 的
 PYTHON_DETECTORS/SCOPED_RULES——那套注册接入 scan_repo 与 pre-commit 暂存扫描，
@@ -51,16 +51,28 @@ ITEM_RULES = ("G-47", "G-48")
 _ITEM_FIELDS = frozenset({"file", "line", "rule", "reason", "doc_ref", "expires"})
 _COUNT_FIELDS = frozenset({"count", "note"})
 
-# 计数层扫描口径与 .scratch/2026-11-data-trust/measure_declaration_layer.py 一字不差
-# （基线数字 187/59/85 来自它的复跑结果），两边口径漂移会让基线失去复算依据。
+# 计数层扫描口径按「声明层默认值」三层的形状定义（ORM 列 / 创建型 schema / 命令
+# dataclass），判据与计数必须出自同一份定义：口径漂移会让基线的数字失去复算依据。
 _ORM_MODEL_FILE = re.compile(r"^backend/models[^/]*\.py$")
 _SCHEMA_DIR_PREFIX = "backend/schemas/"
 _DATACLASS_EXCLUDED_PREFIXES = ("backend/migrations/", "backend/scripts/", "backend/ARCHIVE/")
 _ORM_EMPTY_DEFAULTS = frozenset({"None", "datetime.now", "''", '""'})
 _SCHEMA_EMPTY_DEFAULTS = frozenset({"None", "''", '""'})
+# G-45 位置默认的显式缺口登记：登记的是「确属猜值、但按别的票收口」的位置。
+# 每条必须在源文件里查得回同名字段的位置默认（g45_unresolvable_gaps 校验），
+# 查不回即红——否则它会退化成第二张 allowlist。
+# (相对路径, 字段名) -> (reason, doc_ref, expires)
+_G45_POSITION_DEFAULT_GAPS: dict[tuple[str, str], tuple[str, str, str]] = {
+    ("backend/schemas/finance.py", "counter_account_code"): (
+        "属 #251 范围：该字段的默认值 ACCOUNTS_PAYABLE（2202）是替调用方猜「对方科目」，"
+        "改必填会打挂现有调用面，按 §2.9 待 #251 收口",
+        "docs/架构/单一真相源原则.md §2.9",
+        "2026-12-31",
+    ),
+}
 _DATACLASS_EMPTY_DEFAULTS = frozenset({"None", "''", '""', "0", "0.0", "False", "[]", "{}"})
-# 条目层 G-47 的扫描口径与 .scratch/2026-11-data-trust/classify_zero_semantics.py 一致：
-# 写入链路内 `_lN or 0/Decimal(...)` 形态（A 类 11 + B 类 23 的登记来源）。
+# 条目层 G-47 的扫描口径：写入链路内 `_lN or 0/Decimal(...)` 形态，按 A/B 类定性
+# 逐条登记进基线 items（A 类 NULL 会计上就是 0、B 类 NULL 是「不知道」）。
 _G47_WRITE_PREFIXES = (
     "backend/engine_", "backend/commands/", "backend/crud/", "backend/services/",
     "mcp_server/tools.py",
@@ -230,12 +242,37 @@ def _detect_g44_orm(rel: str, tree: ast.Module):
         yield rules.Violation(
             "G-44", rel, node.lineno,
             f"ORM 列 {name} 声明了默认值 {rendered}（nullable={ast.unparse(nullable) if nullable else '默认可空'}）"
-            "——声明层猜值入口，缺值应在入口显式传或抛 TRUTH_SOURCE_FIELD_MISSING（T4 删除进度表在册）",
+            "——声明层猜值入口，缺值应在入口显式传或抛 TRUTH_SOURCE_FIELD_MISSING"
         )
 
 
+def _g45_is_empty_default(node: ast.AST) -> bool:
+    """默认值是否属「空着」或「必填」——这两类不是猜值。
+
+    `Ellipsis` 是 pydantic 的「必填」（不是默认值）；`None`/`""`/`''` 是「保持为空」
+    （§4 兜底分支允许的形态）。业务常量、属性访问、数字字面量顶替缺值才是猜值。
+    """
+    if isinstance(node, ast.Constant):
+        if node.value is Ellipsis or node.value is None:
+            return True
+        if isinstance(node.value, str) and node.value == "":
+            return True
+    return ast.unparse(node) in _SCHEMA_EMPTY_DEFAULTS
+
+
 def _detect_g45_schema(rel: str, tree: ast.Module):
-    """G-45 计数层：创建型 schema（Create/Base 类）字段的非空默认值。"""
+    """G-45 计数层：创建型 schema 字段的非空默认值（两种形状都计）。
+
+    形状一：裸赋值 `x: str = "company"`；
+    形状二：`Field(...)` 的默认值，**关键字与位置两种写法同等对待**——
+    pydantic 里 `Field(<首参>, ...)` 的首个位置参数就是 default，只认 `default=` 会让
+    位置形态整体逃过判据（`Field(ACCOUNTS_PAYABLE, ...)` 即此形状）。
+
+    **类名集边界（显式口径，不是隐含过滤）**：只计 `*Create`/`*Base` 结尾的创建型 schema。
+    类名集外的非空默认整段不进本计数——出参/报表响应类（`*Out`/`*Response`）的 `Decimal("0")`
+    归 #267/#245 的读侧折 0；`*Update` 类在 PATCH 语义下是「沿用原值」，属 §2.9 豁免；
+    政策常量作默认归 #250/#246。扩类名集须同轮烧掉该档存量，另开票。
+    """
     if not rel.startswith(_SCHEMA_DIR_PREFIX):
         return
     for node in ast.walk(tree):
@@ -251,16 +288,67 @@ def _detect_g45_schema(rel: str, tree: ast.Module):
             rendered = ast.unparse(stmt.value)
             if isinstance(stmt.value, ast.Call) and getattr(stmt.value.func, "id", None) == "Field":
                 keywords = {kw.arg: kw.value for kw in stmt.value.keywords if kw.arg}
-                if "default" not in keywords:
+                if "default" in keywords:
+                    default_node = keywords["default"]
+                elif stmt.value.args:
+                    default_node = stmt.value.args[0]
+                else:
                     continue
-                rendered = ast.unparse(keywords["default"])
-            if rendered in _SCHEMA_EMPTY_DEFAULTS:
+                if _g45_is_empty_default(default_node):
+                    continue
+                rendered = ast.unparse(default_node)
+            elif rendered in _SCHEMA_EMPTY_DEFAULTS:
+                continue
+            field_name = stmt.target.id
+            if (rel, field_name) in _G45_POSITION_DEFAULT_GAPS:
                 continue
             yield rules.Violation(
                 "G-45", rel, stmt.lineno,
-                f"创建型 schema {node.name}.{stmt.target.id} 声明了默认值 {rendered}"
-                "——入口缺值会静默落猜值，应在第一跳报错（T4 删除进度表在册）",
+                f"创建型 schema {node.name}.{field_name} 声明了默认值 {rendered}"
+                "——入口缺值会静默落猜值，应在第一跳报错"
             )
+
+
+def g45_unresolvable_gaps(repo_root: Path) -> list[str]:
+    """登记项必须查得回原表：源文件里得真找得到该字段的「位置默认」Field 调用。"""
+    problems: list[str] = []
+    for (rel, field_name), (reason, doc_ref, expires) in sorted(_G45_POSITION_DEFAULT_GAPS.items()):
+        if not reason.strip() or not doc_ref.strip() or not expires.strip():
+            problems.append(f"[G-45] 缺口登记 {rel}:{field_name} 的 reason/doc_ref/expires 必须齐全")
+            continue
+        path = repo_root / rel
+        if not path.is_file():
+            problems.append(f"[G-45] 缺口登记指向不存在的文件：{rel}")
+            continue
+        try:
+            tree = ast.parse(path.read_text(encoding="utf-8"))
+        except (SyntaxError, UnicodeDecodeError, OSError) as error:
+            problems.append(f"[G-45] 缺口登记 {rel} 解析失败：{error}")
+            continue
+        still_there = False
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.AnnAssign) or node.value is None:
+                continue
+            if not isinstance(node.target, ast.Name) or node.target.id != field_name:
+                continue
+            if not (isinstance(node.value, ast.Call)
+                    and getattr(node.value.func, "id", None) == "Field"):
+                continue
+            keywords = {kw.arg: kw.value for kw in node.value.keywords if kw.arg}
+            if "default" in keywords:
+                default_node = keywords["default"]
+            elif node.value.args:
+                default_node = node.value.args[0]
+            else:
+                continue
+            # 只有「真猜值」才算登记还活着：改成必填（Ellipsis）或空着（None/空串）即视为已收口
+            if not _g45_is_empty_default(default_node):
+                still_there = True
+                break
+        if not still_there:
+            problems.append(
+                f"[G-45] 缺口登记 {rel}:{field_name} 在源文件里已查不到该字段的位置默认；删除该登记")
+    return problems
 
 
 def _detect_g46_dataclass(rel: str, tree: ast.Module):
@@ -283,7 +371,7 @@ def _detect_g46_dataclass(rel: str, tree: ast.Module):
             yield rules.Violation(
                 "G-46", rel, stmt.lineno,
                 f"命令 dataclass {node.name}.{stmt.target.id} 声明了默认值 {rendered}"
-                "——命令构造缺值静默顶替，应必填并在入口报错（T4 删除进度表在册）",
+                "——命令构造缺值静默顶替，应必填并在入口报错"
             )
 
 
@@ -465,9 +553,9 @@ def run_ratchet(repo_root: Path, baseline: FreezeBaseline | None = None,
         for item in registered:
             expires = _parse_expires(item.expires)
             if expires is not None and expires < today:
-                warnings.append(
+                failures.append(
                     f"[{rule_id}] 条目 {item.file}:{item.line} 已于 {item.expires} 到期；"
-                    "烧掉欠账或按流程续期")
+                    "烧掉欠账或按流程续期——到期的豁免不许继续当豁免用")
         notes.append(
             f"[{rule_id}] 条目层：在册 {len(registered)}，实测命中 {len(found)}，"
             f"未在册 {len(unmatched)}，空壳 {len(stale)}")

@@ -2,21 +2,21 @@
  "_meta": {
   "说明": "数据可信度冻结清单（#244）：只能变短的欠账登记。判据见 tests/guard/rules_data_trust.py，quick 层入口 tests/guard/test_guard_data_trust.py。",
   "纪律1": "不许为消红重新生成或扩充基线——基线只能变短（棘轮失效方式 1，最致命）。",
-  "纪律2": "代理（AI）不得编辑本文件消红；文件当前未设只读位（残余风险「代理可写」在 T2 交付报告列明）。",
-  "计数层": "T4 每删一批默认值由主会话减一次 counts；条目层违规消失后必须删对应 items 条目。"
+  "纪律2": "代理（AI）不得编辑本文件消红；文件当前未设只读位，「代理可写」是残余风险，靠评审纪律补位：基线 diff 验收时逐条核对。",
+  "计数层": "counts 是声明层默认值的存量上限，只降不升：存量真实减少时由改动方在同一提交里下调计数，降到 0 后删该键；条目层违规消失后必须删对应 items 条目。"
  },
  "counts": {
   "G-44": {
    "count": 114,
-   "note": "ORM 列非空默认值（backend/models*.py 的 Column(default=...)，口径=measure_declaration_layer.py；T4 第一批已删 73 处 nullable=False 默认 + has_invoice_l1 挂起项保留；剩余 113 可空列属 T2 冻结范围）"
+   "note": "ORM 列非空默认值：backend/models*.py 里 Column(default=...) 且默认值不属空值形态（None/now/空串）。计数口径按字段来源分两类：nullable=False 列的默认值属「声明层猜值」，可空列的默认值属冻结范围；has_invoice_l1 的默认值单列挂起。下调计数只随存量真实减少发生。"
   },
   "G-45": {
    "count": 0,
-   "note": "创建型 schema（Create/Base 类）字段非空默认值；T4 第二批已全部撤除（58 处，实测 0），条目保留作删除进度表"
+   "note": "创建型 schema（类名以 Create/Base 结尾的 pydantic 模型）字段的非空默认值：裸赋值与 Field(...) 两种写法都计（Field 的关键字默认 default= 与位置默认 Field(<首参>, ...) 同等对待），Ellipsis（必填）/None/空串（保持为空）不计。类名集外的非空默认不进本计数（出参归 #267/#245、PATCH 沿用属 §2.9 豁免），扩类名集另开票。键保留在册是为了棘轮能拦住回升。"
   },
   "G-46": {
    "count": 0,
-   "note": "命令 dataclass 字段非空默认值；T4 第三批已全部撤除（85 处，实测 0），条目保留作删除进度表"
+   "note": "命令 dataclass（@dataclass 装饰的类）字段的非空默认值：默认值会在命令构造时顶替缺值，空值形态（None/空串/0/False/空容器）不计。键保留在册是为了棘轮能拦住回升——计数为 0 时不许新增默认值。"
   }
  },
  "items": [
