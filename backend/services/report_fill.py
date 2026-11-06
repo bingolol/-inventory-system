@@ -17,6 +17,7 @@ from services.report_labels import source_type_label
 from services.report_versions import load_version
 from source_ref import SourceRef, source_gap
 from utils import Q2, _d
+from utils.price import ROUND_HALF_UP
 
 
 def statement_columns(report_type: str, statement: str) -> list[tuple[str, str]]:
@@ -34,7 +35,7 @@ def _line_code(statement: str, line_no) -> str:
 def _amount(value):
     if value is None or value == '':
         return None
-    return _d(value).quantize(Q2)
+    return _d(value).quantize(Q2, rounding=ROUND_HALF_UP)
 
 
 def _status(row: dict, column: str, amount) -> str:
@@ -111,7 +112,7 @@ def _changed(old, new) -> bool:
 def _difference(old, new):
     if old is None or new is None:
         return None
-    return (new - old).quantize(Q2)
+    return (new - old).quantize(Q2, rounding=ROUND_HALF_UP)
 
 
 def _pending_message(report: dict, row: dict) -> str:

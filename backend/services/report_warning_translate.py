@@ -1,6 +1,7 @@
 """#29 外部警告翻译：把粘贴文字解析成 #38 警告项预览，不写库、不猜分类。"""
 import re
 from decimal import Decimal
+from utils.price import ROUND_HALF_UP
 
 from sqlalchemy.orm import Session
 
@@ -167,7 +168,7 @@ def translate(db: Session, account_id: int, data) -> dict:
             current = mapped.get('cumulative')
             period = mapped.get('period')
             prior = mapped.get('prior_cumulative')
-            expected = ((period + prior).quantize(UNIT_QUANT[data.unit])
+            expected = ((period + prior).quantize(UNIT_QUANT[data.unit], rounding=ROUND_HALF_UP)
                         if period is not None and prior is not None else None)
             column_code = 'cumulative_amount'
         else:

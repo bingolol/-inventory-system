@@ -5,6 +5,7 @@ from decimal import Decimal
 from sqlalchemy import func, case
 import models
 from utils import Q2, end_of_day
+from utils.price import ROUND_HALF_UP
 from operation_result import EntityType
 
 
@@ -26,7 +27,7 @@ def missing_depreciation(db, account_id, as_of):
             month = date(month.year + (month.month == 12), month.month % 12 + 1, 1)
         if missing:
             result.append({'asset_id': asset.id, 'asset_name': asset.name, 'periods': missing,
-                'recorded_amount': str(total.quantize(Q2))})
+                'recorded_amount': str(total.quantize(Q2, rounding=ROUND_HALF_UP))})
     return result
 
 
@@ -66,7 +67,7 @@ def business_precheck(db, account_id, as_of):
         # SQLite 的 SUM 对整数金额返回 int，不裹 Decimal 会在下面 quantize 处崩（SSoT §4.1）
         amount = None if amount is None else Decimal(str(amount))
         if amount is not None and amount != 0:
-            issues.append({'code': 'suspicious_source', 'item': '疑似测试库存来源', 'amount': str(amount.quantize(Q2)),
+            issues.append({'code': 'suspicious_source', 'item': '疑似测试库存来源', 'amount': str(amount.quantize(Q2, rounding=ROUND_HALF_UP)),
                 'sources': {'log_id': log.id, 'product_id': log.entity_id, 'detail': log.detail, 'business_source': source},
                 'message': '库存调整原因含测试且仍有账面净额，请核对原始业务；定稿前保留来源和审计轨迹，不自动删除凭证'})
     return issues

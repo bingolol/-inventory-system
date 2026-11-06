@@ -12,7 +12,7 @@ from domain.line_tax import resolve_line_tax
 from errors import BusinessError, ErrorCode
 from services.taxpayer_history import resolve_identity_record
 from utils import Q2
-from utils.price import line_amount_from
+from utils.price import line_amount_from, ROUND_HALF_UP
 from enums import INTAKE_EXCLUDED_EXPENSE_CATEGORIES
 from operation_result import EntityType
 
@@ -52,8 +52,8 @@ def validate_business(db, account_id, intake, facts):
             for index, item in enumerate(f.items, start=1)
         ]
         if any(value is not None for value in raw_line_taxes):
-            line_tax_sum = sum(resolved_line_taxes, Decimal('0')).quantize(Q2)
-            if line_tax_sum != f.tax_amount.quantize(Q2):
+            line_tax_sum = sum(resolved_line_taxes, Decimal('0')).quantize(Q2, rounding=ROUND_HALF_UP)
+            if line_tax_sum != f.tax_amount.quantize(Q2, rounding=ROUND_HALF_UP):
                 raise BusinessError(
                     code=ErrorCode.INTAKE_LINE_TAX_CONFLICT,
                     data={'reason': '行税额合计与整票税额不一致，请核对票面逐行税额'},
@@ -122,7 +122,7 @@ def voucher_summary(db, account_id, after_id=0, include_ids=False):
     for move in moves:
         entry = {'date': move.date_l1.isoformat(), 'source_model': move.source_type,
             'lines': [{'account_code': db.get(LedgerAccount, line.ledger_account_id).code,
-                       'debit': str(line.debit_l2.quantize(Q2)), 'credit': str(line.credit_l2.quantize(Q2))}
+                       'debit': str(line.debit_l2.quantize(Q2, rounding=ROUND_HALF_UP)), 'credit': str(line.credit_l2.quantize(Q2, rounding=ROUND_HALF_UP))}
                       for line in move.line_ids]}
         if include_ids:
             entry.update(id=move.id, name=move.name, source_id=move.source_id)

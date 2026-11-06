@@ -4,6 +4,7 @@ from sqlalchemy.orm import Session
 import models
 from errors import BusinessError, ErrorCode
 from utils import _d, Q2
+from utils.price import ROUND_HALF_UP
 from crud.finance import generate_cwbb_xqykjzz
 from services.report_identity import report_fingerprint
 
@@ -27,8 +28,8 @@ def report_differences(saved: dict, current: dict) -> list[dict]:
                 if old == new:
                     continue
                 def money(value):
-                    return str(_d(value).quantize(Q2)) if value is not None else None
-                delta = (_d(new) - _d(old)).quantize(Q2) if old is not None and new is not None else None
+                    return str(_d(value).quantize(Q2, rounding=ROUND_HALF_UP)) if value is not None else None
+                delta = (_d(new) - _d(old)).quantize(Q2, rounding=ROUND_HALF_UP) if old is not None and new is not None else None
                 differences.append({'statement': statement, 'line_no': row['line_no'], 'name': row['name'],
                     'column': column, 'saved_amount': money(old), 'current_amount': money(new),
                     'difference': str(delta) if delta is not None else None})

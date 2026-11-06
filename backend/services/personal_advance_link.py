@@ -19,6 +19,7 @@ from models_finance import AccountMove, AccountMoveLine, LedgerAccount
 from operation_result import EntityType
 from services.payable_status import recalculate_payment_status
 from utils import Q2, _d
+from utils.price import ROUND_HALF_UP
 from utils.sequencer import next_advance_no
 from account_codes import BANK_DEPOSITS, CASH_ON_HAND, OTHER_PAYABLES
 
@@ -42,7 +43,7 @@ def create_linked_expense_advance(db, account_id: int, expense, advancer_name: s
             data={"details": f"费用 #{expense.id} 已关联个人垫付明细"})
     advance = models.PersonalAdvance(
         account_id=account_id, advance_no=next_advance_no(db, account_id),
-        advancer_name=advancer_name.strip(), amount_l1=_d(expense.amount_l1).quantize(Q2),
+        advancer_name=advancer_name.strip(), amount_l1=_d(expense.amount_l1).quantize(Q2, rounding=ROUND_HALF_UP),
         advance_date_l1=expense.expense_date_l1, debit_account_code=debit_account_code,
         settled_entity_type=LINKED_EXPENSE_TYPE, settled_entity_id=expense.id,
         description=f"由个人垫付费用 #{expense.id} 生成", image_url="",
@@ -94,7 +95,7 @@ def create_linked_advance(db, account_id: int, payment, *, advancer_name: str,
         account_id=account_id,
         advance_no=next_advance_no(db, account_id),
         advancer_name=name[:100],
-        amount_l1=_d(payment.amount_l1).quantize(Q2),
+        amount_l1=_d(payment.amount_l1).quantize(Q2, rounding=ROUND_HALF_UP),
         advance_date_l1=payment.payment_date_l1,
         debit_account_code=debit_account_code,
         settled_entity_type=LINKED_ENTITY_TYPE,
@@ -158,7 +159,7 @@ def link_existing_payment(db, account_id: int, payment, *, advancer_name: str,
             data={"details": f"付款单 #{payment.id} 仍带公司银行账户/流水，不属于个人垫付，不能补建垫付明细"},
             ai_instruction="STOP_RETRYING. 请先核对并更正该付款的银行流水。",
         )
-    if _d(payment.amount_l1).quantize(Q2) != _d(amount).quantize(Q2):
+    if _d(payment.amount_l1).quantize(Q2, rounding=ROUND_HALF_UP) != _d(amount).quantize(Q2, rounding=ROUND_HALF_UP):
         raise BusinessError(
             code=ErrorCode.VALIDATION_ERROR,
             data={"details": f"补建金额 {amount} 与付款金额 {payment.amount_l1} 不一致"},
@@ -191,7 +192,7 @@ def link_existing_payment(db, account_id: int, payment, *, advancer_name: str,
         )
     credit_2241 = sum((credit for code, _, credit in rows if code.startswith(OTHER_PAYABLES)), Decimal("0"))
     credit_cash = sum((credit for code, _, credit in rows if code.startswith((CASH_ON_HAND, BANK_DEPOSITS))), Decimal("0"))
-    if credit_2241.quantize(Q2) != _d(payment.amount_l1).quantize(Q2) or credit_cash != 0:
+    if credit_2241.quantize(Q2, rounding=ROUND_HALF_UP) != _d(payment.amount_l1).quantize(Q2, rounding=ROUND_HALF_UP) or credit_cash != 0:
         raise BusinessError(
             code=ErrorCode.VALIDATION_ERROR,
             data={"details": f"付款单 #{payment.id} 的凭证未按个人垫付贷记 2241（2241 贷方 {credit_2241}，现金/银行贷方 {credit_cash}），不能补建；请先冲红并按正确方式重记",
@@ -278,7 +279,7 @@ def create_linked_purchase_advance(db, account_id: int, order, *, advancer_name:
         )
     credit_2241 = sum((credit for code, _, credit in rows if code.startswith(OTHER_PAYABLES)), Decimal("0"))
     credit_cash = sum((credit for code, _, credit in rows if code.startswith((CASH_ON_HAND, BANK_DEPOSITS))), Decimal("0"))
-    if credit_2241.quantize(Q2) != _d(order.total_price_l1).quantize(Q2) or credit_cash != 0:
+    if credit_2241.quantize(Q2, rounding=ROUND_HALF_UP) != _d(order.total_price_l1).quantize(Q2, rounding=ROUND_HALF_UP) or credit_cash != 0:
         raise BusinessError(
             code=ErrorCode.VALIDATION_ERROR,
             data={"details": f"采购单 #{order.id} 的凭证未按个人垫付贷记 2241（2241 贷方 {credit_2241}，现金/银行贷方 {credit_cash}），不能生成垫付明细",
@@ -295,7 +296,7 @@ def create_linked_purchase_advance(db, account_id: int, order, *, advancer_name:
         account_id=account_id,
         advance_no=next_advance_no(db, account_id),
         advancer_name=name[:100],
-        amount_l1=_d(order.total_price_l1).quantize(Q2),
+        amount_l1=_d(order.total_price_l1).quantize(Q2, rounding=ROUND_HALF_UP),
         advance_date_l1=advance_dt,
         debit_account_code=debit_code,
         settled_entity_type=LINKED_PURCHASE_TYPE,
@@ -325,7 +326,7 @@ def link_existing_purchase(db, account_id: int, order, *, advancer_name: str,
             code=ErrorCode.VALIDATION_ERROR,
             data={"details": f"采购单 #{order.id} 已取消，不能补建垫付明细"},
         )
-    if _d(order.total_price_l1).quantize(Q2) != _d(amount).quantize(Q2):
+    if _d(order.total_price_l1).quantize(Q2, rounding=ROUND_HALF_UP) != _d(amount).quantize(Q2, rounding=ROUND_HALF_UP):
         raise BusinessError(
             code=ErrorCode.VALIDATION_ERROR,
             data={"details": f"补建金额 {amount} 与采购单价税合计 {order.total_price_l1} 不一致"},
@@ -449,7 +450,7 @@ def create_linked_asset_advance(db, account_id: int, asset, *, advancer_name: st
         account_id=account_id,
         advance_no=next_advance_no(db, account_id),
         advancer_name=name[:100],
-        amount_l1=_d(credit_2241).quantize(Q2),
+        amount_l1=_d(credit_2241).quantize(Q2, rounding=ROUND_HALF_UP),
         advance_date_l1=datetime.combine(asset.start_date_l1, datetime.min.time()),
         debit_account_code=debit_code,
         settled_entity_type=LINKED_ASSET_TYPE,

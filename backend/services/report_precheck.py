@@ -37,6 +37,7 @@ from services.report_contract import (
 )
 from services.report_versions import current_report
 from utils import Q2, _d, end_of_day
+from utils.price import ROUND_HALF_UP
 from utils.period import (month_period_of, month_start, next_month_start, next_quarter_start,
                           quarter_label_of, quarter_period_of)
 
@@ -138,13 +139,13 @@ def _known_amount(row: dict, column: str):
     """
     status = row.get(f"{column[:-len('_amount')]}_status")
     if status == 'not_applicable':
-        return _d(0).quantize(Q2)
+        return _d(0).quantize(Q2, rounding=ROUND_HALF_UP)
     value = row.get(column)
     if value is None:
         return None
     if status == 'pending':
         return None
-    return _d(value).quantize(Q2)
+    return _d(value).quantize(Q2, rounding=ROUND_HALF_UP)
 
 
 def _row(report: dict, statement: str, line_no: int):
@@ -350,8 +351,8 @@ def _cumulative_check(statement: str, row: dict, prior: dict, warnings: dict) ->
     difference = None
     policy = {'level': 'pending', 'category': 'pending_confirm'}
     if period is not None and cumulative is not None and prior_value is not None:
-        expected_value = (period + prior_value).quantize(Q2)
-        difference = (cumulative - expected_value).quantize(Q2)
+        expected_value = (period + prior_value).quantize(Q2, rounding=ROUND_HALF_UP)
+        difference = (cumulative - expected_value).quantize(Q2, rounding=ROUND_HALF_UP)
         current_value = cumulative
         policy = classify_difference(difference, scope='ledger')
     level = _level_for(policy['level'], warning)
@@ -392,9 +393,9 @@ def _unallocated_profit_check(report: dict, warnings: dict) -> dict:
     policy = {'level': 'pending', 'category': 'pending_confirm'}
     current_value = expected_value = difference = None
     if end is not None and start is not None and cumulative is not None:
-        current_value = (end - start).quantize(Q2)
+        current_value = (end - start).quantize(Q2, rounding=ROUND_HALF_UP)
         expected_value = cumulative
-        difference = (current_value - cumulative).quantize(Q2)
+        difference = (current_value - cumulative).quantize(Q2, rounding=ROUND_HALF_UP)
         policy = classify_difference(difference, scope='ledger')
     level = _level_for(policy['level'], warning)
     if level == 'passed':
@@ -477,7 +478,7 @@ def _opening_balance_checks(db: Session, account_id: int, report: dict,
         if current is None or prior_value is None:
             continue
         compared += 1
-        difference = (current - prior_value).quantize(Q2)
+        difference = (current - prior_value).quantize(Q2, rounding=ROUND_HALF_UP)
         if difference == 0:
             continue
         row_warning = warnings.get(
@@ -549,7 +550,7 @@ def _issue_checks(report: dict, warnings: dict) -> list[dict]:
         line_code = _line_code(statement, line_no)
         warning = warnings.get((code, line_code, column))
         amount = issue.get('amount')
-        current = _d(amount).quantize(Q2) if amount not in (None, '') else None
+        current = _d(amount).quantize(Q2, rounding=ROUND_HALF_UP) if amount not in (None, '') else None
         policy = {'level': 'must_fix', 'category': 'must_fix'}
         level = _level_for(policy['level'], warning)
         checks.append(_check_payload(
@@ -602,7 +603,7 @@ def _income_tax_payments(db: Session, account_id: int, report: dict, declaration
 
 
 def _bridge_difference(key: str, label: str, left, right, explanation: str) -> dict:
-    amount = (left - right).quantize(Q2) if left is not None and right is not None else None
+    amount = (left - right).quantize(Q2, rounding=ROUND_HALF_UP) if left is not None and right is not None else None
     return {
         'key': key,
         'label': label,
@@ -620,12 +621,12 @@ def _income_tax_bridge(db: Session, account_id: int, report: dict) -> dict:
     book_expense = _known_amount(income, CHECK_COLUMN) if income else None
     declaration = _income_tax_declaration(db, account_id, report)
     payments = _income_tax_payments(db, account_id, report, declaration)
-    paid = (sum((_d(row.amount_l1) for row in payments), Decimal('0')).quantize(Q2)
+    paid = (sum((_d(row.amount_l1) for row in payments), Decimal('0')).quantize(Q2, rounding=ROUND_HALF_UP)
             if payments else None)
     declared_prepaid = (None if declaration is None
-                        else _d(declaration.declared_prepaid_cumulative_l1).quantize(Q2))
+                        else _d(declaration.declared_prepaid_cumulative_l1).quantize(Q2, rounding=ROUND_HALF_UP))
     declared_due = (None if declaration is None
-                    else _d(declaration.tax_supplement_l1).quantize(Q2))
+                    else _d(declaration.tax_supplement_l1).quantize(Q2, rounding=ROUND_HALF_UP))
 
     columns = [
         {'key': 'book_payable', 'label': '资产负债表第36行 应交税费（期末，含各税种）',

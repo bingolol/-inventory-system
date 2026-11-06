@@ -27,6 +27,7 @@ from enums import PaymentStatus
 from errors import BusinessError, ErrorCode
 from operation_result import EntityType
 from utils import Q2, to_decimal
+from utils.price import ROUND_HALF_UP
 
 SALE_ORDER = EntityType.SALE_ORDER.value
 
@@ -46,7 +47,7 @@ def total_amount(order: models.SaleOrder) -> Decimal:
             data={"field": "SaleOrder.total_price_l1", "field_label": "销售单价税合计",
                   "order_id": order.id, "order_no": order.order_no},
         )
-    return to_decimal(order.total_price_l1).quantize(Q2)
+    return to_decimal(order.total_price_l1).quantize(Q2, rounding=ROUND_HALF_UP)
 
 
 def received_amount(db, account_id: int, sale_order_id: int) -> Decimal:
@@ -56,7 +57,7 @@ def received_amount(db, account_id: int, sale_order_id: int) -> Decimal:
         models.Receipt.settled_entity_type == SALE_ORDER,
         models.Receipt.settled_entity_id == sale_order_id,
     ).scalar()
-    return to_decimal(booked).quantize(Q2)
+    return to_decimal(booked).quantize(Q2, rounding=ROUND_HALF_UP)
 
 
 def _status_for(total: Decimal, received: Decimal) -> str:
@@ -74,7 +75,7 @@ def snapshot(db, account_id: int, sale_order_id: int) -> Optional[dict]:
         return None
     total = total_amount(order)
     received = received_amount(db, account_id, sale_order_id)
-    remaining = max(total - received, Decimal("0.00")).quantize(Q2)
+    remaining = max(total - received, Decimal("0.00")).quantize(Q2, rounding=ROUND_HALF_UP)
     return {
         "order_id": order.id,
         "order_no": order.order_no,

@@ -29,6 +29,7 @@ from models_finance import (
     AccountMove, AccountMoveLine, AccountPartialReconcile, LedgerAccount,
 )
 from utils import Q2
+from utils.price import ROUND_HALF_UP
 from operation_result import EntityType
 
 
@@ -61,7 +62,7 @@ CONFIDENCE_LOW = "low"
 
 
 def _money(value: Any) -> Decimal:
-    return Decimal(str(value or 0)).quantize(Q2)
+    return Decimal(str(value or 0)).quantize(Q2, rounding=ROUND_HALF_UP)
 
 
 def _money_text(value: Any) -> str:

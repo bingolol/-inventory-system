@@ -10,6 +10,7 @@ from sqlalchemy import func, select
 import models
 from lineage import reads, writes
 from utils import Q2, _d
+from utils.price import ROUND_HALF_UP
 
 
 # 分摊行金额是费用「累计已付」的真相源，冲红付款按原行镜像负数
@@ -21,7 +22,7 @@ def create_payment_allocations(db, account_id: int, payment, allocations) -> lis
             account_id=account_id,
             payment_id=payment.id,
             expense_id=item.expense_id,
-            amount_l1=_d(item.amount).quantize(Q2),
+            amount_l1=_d(item.amount).quantize(Q2, rounding=ROUND_HALF_UP),
         )
         for item in allocations
     ]
@@ -41,7 +42,7 @@ def mirror_reversal_allocations(db, account_id: int, payment_id: int,
             account_id=account_id,
             payment_id=reversal_payment_id,
             expense_id=row.expense_id,
-            amount_l1=-_d(row.amount_l1).quantize(Q2),
+            amount_l1=-_d(row.amount_l1).quantize(Q2, rounding=ROUND_HALF_UP),
         )
         for row in originals
     ]
@@ -77,7 +78,7 @@ def allocated_amount(db, account_id: int, expense_id: int) -> Decimal:
         models.ExpensePaymentAllocation.account_id == account_id,
         models.ExpensePaymentAllocation.expense_id == expense_id,
     ).scalar()
-    return _d(value).quantize(Q2)
+    return _d(value).quantize(Q2, rounding=ROUND_HALF_UP)
 
 
 def payment_ids_with_allocations(account_id: int):

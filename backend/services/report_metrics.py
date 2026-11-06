@@ -22,7 +22,7 @@ def asset_quarter_metrics(db: Session, account_id: int, report_end: str) -> list
         opening = LedgerSnapshot(db, account_id, bs_cutoff=start, opening_at=start)
         ending = LedgerSnapshot(db, account_id, bs_cutoff=end_of_day(close))
         def assets(snapshot):
-            return str(_d(ReportEngine().execute(BALANCE_SHEET, snapshot)['total_assets']).quantize(Q2)) if snapshot.ledger and snapshot.opening_balance is not None else None
+            return str(_d(ReportEngine().execute(BALANCE_SHEET, snapshot)['total_assets']).quantize(Q2, rounding=ROUND_HALF_UP)) if snapshot.ledger and snapshot.opening_balance is not None else None
         rows.append({'quarter': quarter, 'period_start': start.strftime('%Y-%m-%d'), 'period_end': close.strftime('%Y-%m-%d'),
             'opening_amount': assets(opening), 'closing_amount': assets(ending),
             'source': '正式账簿季度首末资产合计；时点缺少已登记期初覆盖依据则保持未知'})
@@ -56,10 +56,10 @@ def review_history_rows(version_snapshot: dict, current: dict, review: dict) -> 
             **value,
             'name': saved_row.get('name'),
             'external_amount': str(amount),
-            'saved_amount': str(_d(saved).quantize(Q2)) if saved is not None else None,
-            'current_amount': str(_d(now).quantize(Q2)) if now is not None else None,
-            'difference': str((amount - _d(saved)).quantize(Q2)) if saved is not None else None,
-            'current_difference': str((amount - _d(now)).quantize(Q2)) if now is not None else None,
+            'saved_amount': str(_d(saved).quantize(Q2, rounding=ROUND_HALF_UP)) if saved is not None else None,
+            'current_amount': str(_d(now).quantize(Q2, rounding=ROUND_HALF_UP)) if now is not None else None,
+            'difference': str((amount - _d(saved)).quantize(Q2, rounding=ROUND_HALF_UP)) if saved is not None else None,
+            'current_difference': str((amount - _d(now)).quantize(Q2, rounding=ROUND_HALF_UP)) if now is not None else None,
         })
     return rows
 
@@ -77,7 +77,7 @@ def metric_comparison(snapshot: dict, current: dict, review: dict, paid: str | N
             old = saved.get(quarter, {}).get(column)
             latest = now.get(quarter, {}).get(column)
             asset_rows.append({'quarter': quarter, 'column': column, 'external_amount': str(amount), 'saved_amount': old,
-                'current_amount': latest, 'difference': str((amount - _d(old)).quantize(Q2)) if old is not None else None,
+                'current_amount': latest, 'difference': str((amount - _d(old)).quantize(Q2, rounding=ROUND_HALF_UP)) if old is not None else None,
                 'source': values['source'], 'unit': values['unit']})
     missing = [quarter for quarter in required if quarter not in declared]
     average = None if missing else sum((_rmb(row['opening_amount'], row['unit']) + _rmb(row['closing_amount'], row['unit'])
@@ -90,17 +90,17 @@ def metric_comparison(snapshot: dict, current: dict, review: dict, paid: str | N
                   'due_current': '本期应补（退）所得税', 'paid_current': '本期实际缴款'}
         for key, label in labels.items():
             amount = _rmb(facts[key], facts['unit'])
-            book = _d(expense).quantize(Q2) if key == 'accrual_cumulative' and expense is not None else None
-            evidence = _d(paid).quantize(Q2) if key == 'paid_current' and paid is not None else None
+            book = _d(expense).quantize(Q2, rounding=ROUND_HALF_UP) if key == 'accrual_cumulative' and expense is not None else None
+            evidence = _d(paid).quantize(Q2, rounding=ROUND_HALF_UP) if key == 'paid_current' and paid is not None else None
             basis = book if key == 'accrual_cumulative' else evidence
             taxes.append({'key': key, 'label': label, 'saved_amount': str(book) if book is not None else None,
                 'external_amount': str(amount) if amount is not None else None, 'evidence_amount': str(evidence) if evidence is not None else None,
-                'difference': str((amount - basis).quantize(Q2)) if amount is not None and basis is not None else None,
+                'difference': str((amount - basis).quantize(Q2, rounding=ROUND_HALF_UP)) if amount is not None and basis is not None else None,
                 'status': 'unknown' if amount is None else 'missing_basis' if basis is None else 'matched' if amount == basis else 'mismatch',
                 'basis': '版本利润表所得税费用累计' if key == 'accrual_cumulative' else
                     '同版本、同属期、同税种已核对的缴款凭证' if key == 'paid_current' else
                     '缺少按税款所属期归集的预缴或应补账务依据；不能用费用或应交税费余额替代',
                 'source': facts['source']})
     return {'assets': {'rows': asset_rows, 'missing_quarters': missing,
-            'external_average': str(average.quantize(Q2)) if average is not None else None,
+            'external_average': str(average.quantize(Q2, rounding=ROUND_HALF_UP)) if average is not None else None,
             'note': '按所列季度首末金额作算术平均，仅用于数据核对；缺季度或版本底稿时不推定优惠资格。'}, 'taxes': taxes}
