@@ -33,6 +33,8 @@ def _fixed_asset_payload(**overrides):
 def test_cash_flow_create_type_lists_directions_not_personal_types(client):
     response = client.post("/api/cash-flows/transactions", json={
         "type": "支出", "amount": "100.00", "transaction_date": "2026-01-05",
+        # 对方科目必填（#251）；本用例只验 type 字段的合法值提示
+        "counter_account_code": "6001",
     }, headers=headers())
     error = _details_of(response)
     details = error["data"]["details"]

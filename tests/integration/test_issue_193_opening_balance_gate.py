@@ -39,6 +39,8 @@ def add_bank_inflow(client):
         "amount": 5000,
         "description": "虚构银行进账",
         "transaction_date": "2026-06-20",
+        # 对方科目是分类的派生输入，必填（#251）
+        "counter_account_code": "6001",
     }, headers=headers())
     assert resp.status_code == 200, resp.text
 
