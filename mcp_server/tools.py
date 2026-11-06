@@ -532,9 +532,11 @@ def setup_basic_data(arguments: dict) -> dict:
                 account_id=account_id,
                 name=p["name"],
                 sku=p.get("sku", f"SKU-{p['name'][:4]}"),
-                category=p.get("category", "商品"),
-                unit=p.get("unit", "个"),
-                track_inventory_l3=p.get("track_inventory", True),
+                # 主数据与布尔真相源一律由调用方显式给：缺值就拒，不替用户猜
+                # 「商品」「个」或「追踪库存」（§2.9；猜出来的值直接进主数据与 COGS 路径）
+                category=_require_argument(p, "category", "商品类别"),
+                unit=_require_argument(p, "unit", "计量单位"),
+                track_inventory_l3=_require_argument(p, "track_inventory", "是否追踪库存"),
             )
             db.add(obj)
             db.flush()
@@ -2816,9 +2818,10 @@ def add_product(arguments: dict) -> dict:
     参数:
         name: str  商品名称
         sku: str  SKU (可选, 默认按名称生成)
-        category: str  类别 (默认 "商品")
-        unit: str  单位 (默认 "个")
-        track_inventory: bool  是否跟踪库存 (True→1405 库存, False→6601 费用, 默认 True)
+        category: str  类别（必填，不设默认值：缺值即拒，须向用户确认）
+        unit: str  单位（必填，同上）
+        track_inventory: bool  是否跟踪库存（必填，不设默认值：缺值与显式 False 必须可区分；
+                               True→1405 库存, False→6601 费用）
     """
     import models
     name = arguments.get("name")
@@ -2829,9 +2832,9 @@ def add_product(arguments: dict) -> dict:
         return {
             "name": name,
             "sku": args.get("sku", f"SKU-{name[:8]}"),
-            "category": args.get("category", "商品"),
-            "unit": args.get("unit", "个"),
-            "track_inventory_l3": args.get("track_inventory", True),
+            "category": _require_argument(args, "category", "商品类别"),
+            "unit": _require_argument(args, "unit", "计量单位"),
+            "track_inventory_l3": _require_argument(args, "track_inventory", "是否追踪库存"),
         }
     return _add_single_entity(models.Product, arguments, EntityType.PRODUCT.value, _build)
 
@@ -3908,11 +3911,13 @@ TOOL_TEMPLATES = [
             "properties": {
                 "name": {"type": "string"},
                 "sku": {"type": "string"},
-                "category": {"type": "string", "default": "商品"},
-                "unit": {"type": "string", "default": "个"},
-                "track_inventory": {"type": "boolean", "default": True, "description": "True→1405 库存, False→6601 费用"},
+                # 不设 default：助手必须向用户追问，不能拿「商品」「个」「追踪库存」当默认值
+                "category": {"type": "string", "description": "商品类别（必填，须向用户确认）"},
+                "unit": {"type": "string", "description": "计量单位（必填，须向用户确认）"},
+                "track_inventory": {"type": "boolean",
+                                    "description": "是否追踪库存（必填，True→1405 库存, False→6601 费用；须向用户确认）"},
             },
-            "required": ["name"],
+            "required": ["name", "category", "unit", "track_inventory"],
         },
     },
     {

@@ -1800,19 +1800,19 @@ def test_audit_business_value_defaults_script_counts_and_lists():
     spec.loader.exec_module(module)
 
     positive = ("def build(source):\n"
-                "    return {'unit': source.get('unit', '个')}\n")
+                "    return {'taxpayer_type': source.get('taxpayer_type', 'small_scale')}\n")
     negative = ("def build(source):\n"
-                "    return {'unit': source.get('unit', None)}\n")
-    # 用豁免表内仍存在的位置做样例，三档计数才都是活的：unit 在 mcp_server/tools.py
-    # 是登记在册的豁免位（命中性由豁免表决定，业务值判定由默认值决定，两件事分开算）
-    rel = 'mcp_server/tools.py'
+                "    return {'taxpayer_type': source.get('taxpayer_type', None)}\n")
+    # 用豁免表内仍存在的位置做样例，三档计数才都是活的：taxpayer_type 在 crud/base.py
+    # 是唯一在册的豁免位（命中性由豁免表决定，业务值判定由默认值决定，两件事分开算）
+    rel = 'backend/crud/base.py'
 
     pos_sites = module.sites_from_source(rel, positive)
     neg_sites = module.sites_from_source(rel, negative)
     assert [(s['key'], s['default'], s['business_default']) for s in pos_sites] == [
-        ('unit', "'个'", "'个'")], pos_sites
+        ('taxpayer_type', "'small_scale'", "'small_scale'")], pos_sites
     assert [(s['key'], s['default'], s['business_default']) for s in neg_sites] == [
-        ('unit', 'None', None)], neg_sites
+        ('taxpayer_type', 'None', None)], neg_sites
 
     pos_counts = module.three_counts(pos_sites)
     neg_counts = module.three_counts(neg_sites)

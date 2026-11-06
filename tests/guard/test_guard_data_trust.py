@@ -102,17 +102,18 @@ SAMPLES: dict[str, tuple[list[tuple[str, str]], list[tuple[str, str]]]] = {
           "def absent(payment):\n"
           "    return payment.amount_l1 or None\n")],
     ),
-    # 在册特许位取 backend/commands/orders/_intake.py 的 has_invoice（#242 范围，
-    # 尚未烧尽）；凭证引擎已无特许位，不再拿 engine_journal 当样例
+    # 在册特许位只剩 backend/crud/base.py 的 taxpayer_type（建账初始身份，
+    # 无专票承接，键集统一后并入 #241/#242 的修复面）；凭证引擎与 MCP 主数据
+    # 已无特许位，不再拿它们当样例
     "G-48": (
-        [("backend/commands/orders/_intake.py",
-          "def make_journal(ctx):\n"
-          "    has_invoice = ctx.get(\"has_invoice\", True)\n"
-          "    return has_invoice\n")],
-        [("backend/commands/orders/_intake.py",
-          "def make_journal(ctx):\n"
-          "    has_invoice = ctx.get(\"has_invoice\", None)\n"
-          "    return has_invoice\n"
+        [("backend/crud/base.py",
+          "def create_account(ctx):\n"
+          "    taxpayer_type = ctx.get(\"taxpayer_type\", \"small_scale\")\n"
+          "    return taxpayer_type\n")],
+        [("backend/crud/base.py",
+          "def create_account(ctx):\n"
+          "    taxpayer_type = ctx.get(\"taxpayer_type\", None)\n"
+          "    return taxpayer_type\n"
           "\n"
           "\n"
           "def note_only(ctx):\n"
@@ -219,7 +220,7 @@ def test_g48_uses_the_same_detector_as_g40_without_sanctions():
     g40_sanctioned = list(rules._detect_g40(rel, ast.parse(source)))
     assert g48 and not g40_sanctioned, "特许位上 G-40 应豁免、G-48 应报红"
     assert g48[0].message == (
-        "缺 has_invoice 时猜业务值 True，属兜底分支；缺值请显式要求或抛 "
+        "缺 taxpayer_type 时猜业务值 'small_scale'，属兜底分支；缺值请显式要求或抛 "
         "BusinessError(ErrorCode.TRUTH_SOURCE_FIELD_MISSING)")
 
 
