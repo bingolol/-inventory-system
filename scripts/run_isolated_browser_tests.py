@@ -198,7 +198,9 @@ from mcp_server import tools
 manifest = json.load(open(os.environ['INVENTORY_E2E_MANIFEST'], encoding='utf-8'))
 assert tools.get_connection_context({})['identity'] == manifest['identity']
 tools.set_current_account({'account_id': manifest['account_id'], 'instance_id': manifest['identity']['instance_id']})
-tools.setup_basic_data({'products': [{'name': '助手隔离样例', 'sku': 'ISOLATION-AGENT', 'unit': '个'}]})
+tools.setup_basic_data({'products': [
+    {'name': '助手隔离样例', 'sku': 'ISOLATION-AGENT', 'category': '商品', 'unit': '个',
+     'track_inventory': True}]})
 assert any(product['sku'] == 'ISOLATION-AGENT' for product in tools.list_products({})['products'])
 '''], cwd=ROOT, env={**environment, 'PYTHONPATH': str(ROOT / 'backend')}, capture_output=True, text=True, encoding='utf-8')
         (runtime.root / 'agent-process.log').write_text(agent.stdout + agent.stderr, encoding='utf-8')

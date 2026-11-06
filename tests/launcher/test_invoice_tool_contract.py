@@ -28,8 +28,11 @@ accounts = tools.get_connection_context({})['accounts']
 tools.set_current_account({'account_id': accounts[0]['id'], 'instance_id': identity['instance_id']})
 tools.setup_basic_data({
     'products': [
-        {'name': '服务样例', 'sku': 'SERV-01', 'track_inventory': False},
-        {'name': '服务样例二', 'sku': 'SERV-02', 'track_inventory': False},
+        # 主数据与布尔真相源必须显式给：MCP 不再替助手猜「商品」「个」「追踪库存」（#242）
+        {'name': '服务样例', 'sku': 'SERV-01', 'category': '服务', 'unit': '次',
+         'track_inventory': False},
+        {'name': '服务样例二', 'sku': 'SERV-02', 'category': '服务', 'unit': '次',
+         'track_inventory': False},
     ],
     'customers': ['客户甲'],
     'suppliers': ['供应商甲'],

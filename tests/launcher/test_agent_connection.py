@@ -110,7 +110,9 @@ else:
 payload['current_account_id'] = tools.get_connection_context({})['current_account']['id']
 payload['second_id'] = second['id']
 payload['first_id'] = first['id']
-tools.setup_basic_data({'products': [{'name': '隔离样例', 'sku': 'SAMPLE-01'}]})
+tools.setup_basic_data({'products': [
+    {'name': '隔离样例', 'sku': 'SAMPLE-01', 'category': '商品', 'unit': '个',
+     'track_inventory': True}]})
 payload['selected_count'] = len(tools.list_products({})['products'])
 tools.set_current_account({'account_id': first['id'], 'instance_id': identity['instance_id']})
 payload['first_count'] = len(tools.list_products({})['products'])
