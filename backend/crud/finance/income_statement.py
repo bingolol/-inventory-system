@@ -7,7 +7,7 @@ from sqlalchemy import func as sqlfunc, or_, case
 
 import models
 from utils import _d, Q2, end_of_day
-from utils.price import MONEY_TOLERANCE
+from utils.price import MONEY_TOLERANCE, ROUND_HALF_UP
 from domain.ledger_sign import signed_by_side
 from errors import BusinessError, ErrorCode
 from models_finance import Ledger, LedgerAccount, AccountMove, AccountMoveLine
@@ -101,8 +101,8 @@ def _bank_financial_details(db, account_id, ledger, start_dt, end_dt):
         if direction == 'inflow':
             interest += net
         ids.add(move_id)
-    return {'interest_net_expense': interest.quantize(Q2),
-            'classified_financial_net': classified.quantize(Q2), 'source_move_ids': sorted(ids)}
+    return {'interest_net_expense': interest.quantize(Q2, rounding=ROUND_HALF_UP),
+            'classified_financial_net': classified.quantize(Q2, rounding=ROUND_HALF_UP), 'source_move_ids': sorted(ids)}
 
 
 def _ledger_independent_profit(db: Session, ledger: Ledger, start_dt: datetime, end_dt: datetime) -> Decimal:
@@ -154,7 +154,7 @@ def _ledger_independent_profit(db: Session, ledger: Ledger, start_dt: datetime, 
         expenses = _net(_EXPENSE_CODES, debit_positive=True)
     non_op_income = _net(_NON_OP_INCOME_CODES, debit_positive=False)
     non_op_expense = _net(_NON_OP_EXPENSE_CODES, debit_positive=True)
-    return (revenue - cogs - expenses + non_op_income - non_op_expense).quantize(Q2)
+    return (revenue - cogs - expenses + non_op_income - non_op_expense).quantize(Q2, rounding=ROUND_HALF_UP)
 
 
 @reads(AccountMoveLine.debit_l2)
@@ -169,21 +169,21 @@ def generate_income_statement(db: Session, account_id: int, start_date: str, end
     # 营业收入
     rev_d, rev_c = sn.pnl_dc(MAIN_BUSINESS_INCOME, start_dt, end_dt)
     other_rev_d, other_rev_c = sn.pnl_dc(OTHER_BUSINESS_INCOME, start_dt, end_dt)
-    revenue = (rev_c - rev_d + other_rev_c - other_rev_d).quantize(Q2)
+    revenue = (rev_c - rev_d + other_rev_c - other_rev_d).quantize(Q2, rounding=ROUND_HALF_UP)
     cogs_d, cgs_c = sn.pnl_dc(MAIN_BUSINESS_COST, start_dt, end_dt)
-    cost_of_goods_sold = (cogs_d - cgs_c).quantize(Q2)
+    cost_of_goods_sold = (cogs_d - cgs_c).quantize(Q2, rounding=ROUND_HALF_UP)
     # 费用科目取净额（借方 - 贷方），处理贷方冲减
     _adm_d, _adm_c = sn.pnl_dc(ADMINISTRATIVE_EXPENSES, start_dt, end_dt)
-    administrative_expenses = (_adm_d - _adm_c).quantize(Q2)
+    administrative_expenses = (_adm_d - _adm_c).quantize(Q2, rounding=ROUND_HALF_UP)
     _sell_d, _sell_c = sn.pnl_dc(SELLING_EXPENSES, start_dt, end_dt)
-    selling_expenses = (_sell_d - _sell_c).quantize(Q2)
+    selling_expenses = (_sell_d - _sell_c).quantize(Q2, rounding=ROUND_HALF_UP)
     fin_d, fin_c = sn.pnl_dc(FINANCIAL_EXPENSES, start_dt, end_dt)
-    financial_expenses = (fin_d - fin_c).quantize(Q2)
+    financial_expenses = (fin_d - fin_c).quantize(Q2, rounding=ROUND_HALF_UP)
     financial_details = _bank_financial_details(db, account_id, sn._ledger, start_dt, end_dt)
     expense_details = _confirmed_expense_details(db, account_id, sn.ledger, start_dt, end_dt)
     depr_d, depr_c = sn.pnl_dc(ACCUMULATED_DEPRECIATION, start_dt, end_dt)
-    depreciation_expense = depr_c.quantize(Q2)
-    total_operating_expenses = (selling_expenses + administrative_expenses + financial_expenses).quantize(Q2)
+    depreciation_expense = depr_c.quantize(Q2, rounding=ROUND_HALF_UP)
+    total_operating_expenses = (selling_expenses + administrative_expenses + financial_expenses).quantize(Q2, rounding=ROUND_HALF_UP)
 
     # ── 营业毛利 ──
     gross_profit = revenue - cost_of_goods_sold
@@ -193,7 +193,7 @@ def generate_income_statement(db: Session, account_id: int, start_date: str, end
 
     # ── 税金及附加 + 所得税 ──
     sur_d, sur_c = sn.pnl_dc(TAXES_AND_SURCHARGES_EXPENSE, start_dt, end_dt)
-    tax_surcharges = (sur_d - sur_c).quantize(Q2)
+    tax_surcharges = (sur_d - sur_c).quantize(Q2, rounding=ROUND_HALF_UP)
     # 明细科目
     surcharge_detail_codes = {
         "consumption_tax": TAX_SURCHARGE_CONSUMPTION,
@@ -211,23 +211,23 @@ def generate_income_statement(db: Session, account_id: int, start_date: str, end
     surcharge_details = {}
     for key, code in surcharge_detail_codes.items():
         d, c = sn.pnl_dc(code, start_dt, end_dt)
-        surcharge_details[key] = (d - c).quantize(Q2)
+        surcharge_details[key] = (d - c).quantize(Q2, rounding=ROUND_HALF_UP)
     # 若 6403 有旧数据而明细为 0，总额用 6403；否则用明细合计
     detail_total = sum(surcharge_details.values())
     if tax_surcharges == Decimal("0") and detail_total != Decimal("0"):
         tax_surcharges = detail_total
-    total_operating_expenses = (total_operating_expenses + tax_surcharges).quantize(Q2)
+    total_operating_expenses = (total_operating_expenses + tax_surcharges).quantize(Q2, rounding=ROUND_HALF_UP)
     operating_profit = gross_profit - total_operating_expenses
 
     # ── 营业外收支 ──
     noi_d, noi_c = sn.pnl_dc(NON_OPERATING_INCOME, start_dt, end_dt)
     ado_d, ado_c = sn.pnl_dc(ASSET_DISPOSAL_GAINS, start_dt, end_dt)
-    non_operating_income = ((noi_c - noi_d) + (ado_c - ado_d)).quantize(Q2)
+    non_operating_income = ((noi_c - noi_d) + (ado_c - ado_d)).quantize(Q2, rounding=ROUND_HALF_UP)
     noe_d, noe_c = sn.pnl_dc(NON_OPERATING_EXPENSES, start_dt, end_dt)
     adl_d, adl_c = sn.pnl_dc(TAX_LATE_FEE_EXPENSE, start_dt, end_dt)
-    non_operating_expense_other = (noe_d - noe_c).quantize(Q2)
-    tax_late_fee = (adl_d - adl_c).quantize(Q2)
-    non_operating_expense = (non_operating_expense_other + tax_late_fee).quantize(Q2)
+    non_operating_expense_other = (noe_d - noe_c).quantize(Q2, rounding=ROUND_HALF_UP)
+    tax_late_fee = (adl_d - adl_c).quantize(Q2, rounding=ROUND_HALF_UP)
+    non_operating_expense = (non_operating_expense_other + tax_late_fee).quantize(Q2, rounding=ROUND_HALF_UP)
     non_op_classification = classify_non_operating_expense(
         db, sn.ledger, account_id, start_dt, end_dt)
 
@@ -236,7 +236,7 @@ def generate_income_statement(db: Session, account_id: int, start_date: str, end
 
     # ── 所得税 ──
     it_d, it_c = sn.pnl_dc(INCOME_TAX_EXPENSE, start_dt, end_dt)
-    income_tax_expense = (it_d - it_c).quantize(Q2)
+    income_tax_expense = (it_d - it_c).quantize(Q2, rounding=ROUND_HALF_UP)
 
     # ── 净利润 ──
     net_profit = gross_profit_total - income_tax_expense
@@ -252,28 +252,28 @@ def generate_income_statement(db: Session, account_id: int, start_date: str, end
                 data={
                     "report_profit": float(gross_profit_total),
                     "ledger_independent_profit": float(independent_profit),
-                    "diff": float((gross_profit_total - independent_profit).quantize(Q2)),
+                    "diff": float((gross_profit_total - independent_profit).quantize(Q2, rounding=ROUND_HALF_UP)),
                     "period": f"{start_date} 至 {end_date}",
                 },
             )
 
     return {
         "period": f"{start_date} 至 {end_date}",
-        "revenue": revenue.quantize(Q2),
-        "cost_of_goods_sold": cost_of_goods_sold.quantize(Q2),
-        "gross_profit": gross_profit.quantize(Q2),
-        "selling_expenses": selling_expenses.quantize(Q2),
-        "administrative_expenses": administrative_expenses.quantize(Q2),
-        "financial_expenses": financial_expenses.quantize(Q2),
+        "revenue": revenue.quantize(Q2, rounding=ROUND_HALF_UP),
+        "cost_of_goods_sold": cost_of_goods_sold.quantize(Q2, rounding=ROUND_HALF_UP),
+        "gross_profit": gross_profit.quantize(Q2, rounding=ROUND_HALF_UP),
+        "selling_expenses": selling_expenses.quantize(Q2, rounding=ROUND_HALF_UP),
+        "administrative_expenses": administrative_expenses.quantize(Q2, rounding=ROUND_HALF_UP),
+        "financial_expenses": financial_expenses.quantize(Q2, rounding=ROUND_HALF_UP),
         'interest_net_expense': financial_details['interest_net_expense'],
-        'financial_unclassified': (financial_expenses - financial_details['classified_financial_net']).quantize(Q2),
+        'financial_unclassified': (financial_expenses - financial_details['classified_financial_net']).quantize(Q2, rounding=ROUND_HALF_UP),
         'financial_detail_move_ids': financial_details['source_move_ids'],
         'expense_details': expense_details,
-        "tax_surcharges": tax_surcharges.quantize(Q2),
-        **{k: v.quantize(Q2) for k, v in surcharge_details.items()},
-        "total_operating_expenses": total_operating_expenses.quantize(Q2),
-        "operating_profit": operating_profit.quantize(Q2),
-        "non_operating_income": non_operating_income.quantize(Q2),
+        "tax_surcharges": tax_surcharges.quantize(Q2, rounding=ROUND_HALF_UP),
+        **{k: v.quantize(Q2, rounding=ROUND_HALF_UP) for k, v in surcharge_details.items()},
+        "total_operating_expenses": total_operating_expenses.quantize(Q2, rounding=ROUND_HALF_UP),
+        "operating_profit": operating_profit.quantize(Q2, rounding=ROUND_HALF_UP),
+        "non_operating_income": non_operating_income.quantize(Q2, rounding=ROUND_HALF_UP),
         "non_operating_expense": non_operating_expense,
         "non_operating_expense_other": non_operating_expense_other,
         "tax_late_fee": tax_late_fee,
@@ -281,7 +281,7 @@ def generate_income_statement(db: Session, account_id: int, start_date: str, end
             non_op_classification.tax_late_fee_unclassified),
         "non_operating_expense_unclassified": serialize_lines(
             non_op_classification.unclassified),
-        "gross_profit_total": gross_profit_total.quantize(Q2),
-        "income_tax_expense": income_tax_expense.quantize(Q2),
-        "net_profit": net_profit.quantize(Q2)
+        "gross_profit_total": gross_profit_total.quantize(Q2, rounding=ROUND_HALF_UP),
+        "income_tax_expense": income_tax_expense.quantize(Q2, rounding=ROUND_HALF_UP),
+        "net_profit": net_profit.quantize(Q2, rounding=ROUND_HALF_UP)
     }

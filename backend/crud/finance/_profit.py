@@ -8,6 +8,7 @@ from decimal import Decimal
 from typing import TYPE_CHECKING
 
 from utils import Q2
+from utils.price import ROUND_HALF_UP
 from account_codes import ADMINISTRATIVE_EXPENSES, ASSET_DISPOSAL_GAINS, FINANCIAL_EXPENSES, MAIN_BUSINESS_COST, MAIN_BUSINESS_INCOME, NON_OPERATING_EXPENSES, NON_OPERATING_INCOME, OTHER_BUSINESS_INCOME, SELLING_EXPENSES, TAXES_AND_SURCHARGES_EXPENSE, TAX_LATE_FEE_EXPENSE, TAX_SURCHARGE_CITY_CONSTRUCTION, TAX_SURCHARGE_CONSUMPTION, TAX_SURCHARGE_EDUCATION, TAX_SURCHARGE_ENVIRONMENTAL, TAX_SURCHARGE_LAND_VALUE_ADDED, TAX_SURCHARGE_LOCAL_EDUCATION, TAX_SURCHARGE_PROPERTY, TAX_SURCHARGE_RESOURCE, TAX_SURCHARGE_STAMP_DUTY, TAX_SURCHARGE_URBAN_LAND_USE, TAX_SURCHARGE_VEHICLE_AND_VESSEL
 
 if TYPE_CHECKING:
@@ -73,5 +74,5 @@ def compute_cumulative_profit(
         d, c = snapshot.pnl_dc(code, start_dt, end_dt)
         non_op_expense += d - c
 
-    profit = (revenue - cogs - expenses + non_op_income - non_op_expense).quantize(Q2)
+    profit = (revenue - cogs - expenses + non_op_income - non_op_expense).quantize(Q2, rounding=ROUND_HALF_UP)
     return profit

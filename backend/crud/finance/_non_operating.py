@@ -21,6 +21,7 @@ from sqlalchemy.orm import Session
 import models
 from models_finance import AccountMove, AccountMoveLine, Ledger, LedgerAccount
 from utils import Q2, _d
+from utils.price import ROUND_HALF_UP
 from domain.ledger_sign import signed_by_side
 
 from ._ledger_helpers import PNL_CLOSE_MODELS
@@ -162,7 +163,7 @@ def classify_non_operating_expense(
             move_name=row.move_name,
             move_date=row.date_l1,
             code=row.code,
-            amount=signed_by_side(_d(row.debit_l2), _d(row.credit_l2), "debit").quantize(Q2),
+            amount=signed_by_side(_d(row.debit_l2), _d(row.credit_l2), "debit").quantize(Q2, rounding=ROUND_HALF_UP),
             source_type=source_type,
             source_id=row.source_id,
             is_reversal=bool(row.is_reversal),
@@ -205,7 +206,7 @@ def serialize_lines(lines: Iterable[NonOperatingLine]) -> list[dict]:
         "move_name": line.move_name,
         "date": str(line.move_date)[:10] if line.move_date else None,
         "code": line.code,
-        "amount": str(line.amount.quantize(Q2)),
+        "amount": str(line.amount.quantize(Q2, rounding=ROUND_HALF_UP)),
         "source_model": line.source_type,
         "source_id": line.source_id,
         "is_reversal": line.is_reversal,

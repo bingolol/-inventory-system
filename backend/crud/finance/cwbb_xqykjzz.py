@@ -10,6 +10,7 @@ from typing import Literal
 from sqlalchemy.orm import Session
 
 from utils import _d, Q2, end_of_day
+from utils.price import ROUND_HALF_UP
 from utils.period import quarter_end_date, quarter_of_date, quarter_start_date
 from reports.engine import ReportEngine
 from reports.dsl import Formula
@@ -80,7 +81,7 @@ def _derive_periods(report_type: ReportType, date_str: str):
 
 
 def _fmt(v) -> float:
-    return float(_d(v).quantize(Q2))
+    return float(_d(v).quantize(Q2, rounding=ROUND_HALF_UP))
 
 
 def _ledger_account_codes(db: Session, snapshot: LedgerSnapshot) -> set:
@@ -215,7 +216,7 @@ def generate_cwbb_xqykjzz(
             classified += d - c
         # @verifies: 资产负债表存货总额 对 材料/商品/在制/周转材料四类之和。
         # 差值是「尚缺分类依据」的缺口读数，不派生新金额；合进引擎就变成自证，故留在读侧。
-        gap = (_d(values['inventory']) - classified).quantize(Q2)
+        gap = (_d(values['inventory']) - classified).quantize(Q2, rounding=ROUND_HALF_UP)
         inventory_gaps[label] = gap
         if gap:
             issues.append({'code': 'inventory_classification_missing', 'item': label + '存货分类',
@@ -416,7 +417,7 @@ def generate_cwbb_xqykjzz(
     for label, values in [('期末', bs_end), ('年初', bs_start)]:
         # @verifies: 总资产 对 总负债和所有者权益（AS-01 借贷平衡在报表侧的读数）。
         # 差值非零即出 balance_sheet_unbalanced 提示；这是校验不是派生，不许下沉引擎。
-        diff = (_d(values['total_assets']) - _d(values['total_liabilities_and_equity'])).quantize(Q2)
+        diff = (_d(values['total_assets']) - _d(values['total_liabilities_and_equity'])).quantize(Q2, rounding=ROUND_HALF_UP)
         if diff:
             issues.append({'code': 'balance_sheet_unbalanced', 'item': label + '资产负债表', 'amount': str(diff),
                 'message': f'{label}资产与负债权益相差{diff}元，请按正式业务核实，不改费用凑平'})
