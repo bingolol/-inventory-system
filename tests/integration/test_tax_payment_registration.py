@@ -313,6 +313,9 @@ class TestPaymentRegistrationConvert:
         assert payment.tax_type == "income_tax"
         assert payment.tax_period == "2025"
         assert Decimal(str(payment.amount_l1)) == Decimal("87.84")
+        # 转正付款日取税务查询缴款日（官方缴款日）；个人付款日只在登记行并存保留，
+        # 不覆盖任何一方（#286 双日期语义钉住，防止将来静默换源）
+        assert payment.payment_date_l1.strftime("%Y-%m-%d") == "2026-10-23"
 
         advance = db.query(models.PersonalAdvance).filter(
             models.PersonalAdvance.settled_entity_type == "payment",
