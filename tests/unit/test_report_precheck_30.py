@@ -437,8 +437,8 @@ class TestIncomeTaxBridge:
         db.add(declaration)
         db.flush()
         payment = Payment(
-            account_id=1, payment_type='tax', source_type='income_tax_declaration',
-            source_id=declaration.id, amount_l1=Decimal('6.39'),
+            account_id=1, payment_type='tax', settled_entity_type='income_tax_declaration',
+            settled_entity_id=declaration.id, amount_l1=Decimal('6.39'),
             payment_method='company', payment_date_l1=datetime(2026, 9, 20),
             tax_type='income_tax', tax_period='2026-Q3',
         withholding_tax_amount_l1=0,

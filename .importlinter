@@ -18,8 +18,14 @@
 # 全序传递性，layers 单契约表达不了，forbidden 契约专职拦这一跳。
 #
 # finance_integration/finance_orchestrator 是账簿集成适配层（post_journal/reverse_journal
-# 等集成入口），不是引擎内部，不进 forbidden 清单；routers 对它写侧入口（过账/冲销）的
-# 直调属相邻问题，另行立项收敛。
+# 等写原语与 get_or_create_ledger_id 等编排/读取函数同在一个模块）。写原语必须经命令层，
+# 展示层直调会让命令层上的校验、幂等与审计整条失效（#271）。
+#
+# import-linter 2.15 的 forbidden 契约只到模块粒度，没有符号级（symbol-level）粒度，
+# 因此这里按**模块级**禁 `backend.routers -> backend.finance_integration`：读侧调用一律
+# 经 `backend/services/finance_reads.py` 出口（existing_ledger_id / ensure_ledger_id /
+# account_balances / trial_balance / partner_balance_aging），写侧一律经 `backend/commands/`。
+# 符号级的「写原语 vs 读取函数」区分由 tests/guard 的 G-53 判据承担（见该判据说明）。
 # 第 7 层"执行栈"是 rules/policy/services 与引擎群的合并层（冒号互可 import）：
 # 引擎执行时强制业务规则（rules.enforce_rules）、读政策档（policy.*）、取服务层
 # 数据（services.*），crud/reports 与引擎也相互依赖（LedgerSnapshot/调引擎记账），
@@ -86,3 +92,12 @@ forbidden_modules =
     engine_receivable
     engine_tax
     engine_tax_check
+
+[importlinter:contract:forbidden-write-primitives]
+name = 展示层不得直调账簿集成层（写原语必须经命令层，读侧经 services.finance_reads）
+type = forbidden
+source_modules =
+    backend.routers
+forbidden_modules =
+    backend.finance_integration
+    finance_integration

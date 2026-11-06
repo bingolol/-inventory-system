@@ -11,7 +11,7 @@ from commands.receivable_reconciliation_commands import (
 )
 from database import get_db
 from errors import BusinessError, ErrorCode
-from finance_integration import get_existing_ledger_id
+from services.finance_reads import existing_ledger_id as get_existing_ledger_id
 from schemas.receivable_reconciliation import (
     ReceivableReconciliationApply, ReceivableReconciliationRevert,
 )

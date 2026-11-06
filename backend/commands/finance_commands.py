@@ -684,3 +684,50 @@ class ReverseBankTransactionHandler(CommandHandler):
             "bank_transaction_id": cmd.bank_transaction_id,
         }
 
+
+# ═══════════════════════════════════════════════════════════
+# 7. ReverseCashFlowTransaction — 红冲现金流水（命令层唯一入口）
+# ═══════════════════════════════════════════════════════════
+
+@dataclass
+class ReverseCashFlowTransaction(Command):
+    """红冲现金流水：冲红总账凭证 + 标记已冲红（不物理删除，保留审计轨迹）。
+
+    展示层（routers/cash_flows）只 dispatch，凭证冲红原语不得在路由层直调——
+    命令层才是校验、幂等与审计的落点。
+    """
+    transaction_id: int = 0
+
+
+@register(ReverseCashFlowTransaction)
+class ReverseCashFlowTransactionHandler(CommandHandler):
+    def handle(self, cmd: ReverseCashFlowTransaction, db: Any) -> Any:
+        transaction = db.query(models.CashFlowTransaction).filter(
+            models.CashFlowTransaction.id == cmd.transaction_id,
+            models.CashFlowTransaction.account_id == cmd.account_id,
+        ).first()
+        if not transaction:
+            raise BusinessError(
+                code=ErrorCode.CASH_FLOW_NOT_FOUND,
+                data={"transaction_id": cmd.transaction_id},
+            )
+
+        if transaction.is_reversed:
+            raise BusinessError(
+                code=ErrorCode.VALIDATION_ERROR,
+                data={"details": f"现金流水 #{cmd.transaction_id} 已被冲红，不可重复操作"},
+                ai_instruction="STOP_RETRYING. 该现金流水已冲红。",
+            )
+
+        # 冲红总账凭证（reverse_journal 自带幂等）
+        from finance_integration import reverse_journal
+        reverse_journal(db, cmd.account_id, EntityType.CASH_FLOW.value, transaction.id)
+
+        transaction.is_reversed = True
+        transaction.reversed_at = datetime.now()
+
+        log_op(db, cmd.account_id, "reverse", EntityType.CASH_FLOW.value, cmd.transaction_id,
+               f"红冲现金流水: {transaction.type} {transaction.amount_l1}", operator=cmd.operator)
+        db.flush()
+        return {"transaction_id": cmd.transaction_id, "is_reversed": True}
+

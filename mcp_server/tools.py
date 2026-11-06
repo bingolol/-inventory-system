@@ -2295,8 +2295,8 @@ def get_sale_order(arguments: dict) -> dict:
 
         # 收款记录
         receipts = db.query(models.Receipt).filter(
-            models.Receipt.source_type == EntityType.SALE_ORDER.value,
-            models.Receipt.source_id == order.id,
+            models.Receipt.settled_entity_type == EntityType.SALE_ORDER.value,
+            models.Receipt.settled_entity_id == order.id,
             models.Receipt.account_id == aid,
         ).all()
         rcpt_data = [{
@@ -2489,8 +2489,8 @@ def _check_reverse_status(entity_type: str, entity_id: int) -> dict:
             # 检查关联收款 (sale_order 的 receipts)
             if inv.direction == "out" and inv.related_order_id:
                 receipts = db.query(models.Receipt).filter(
-                    models.Receipt.source_type == EntityType.SALE_ORDER.value,
-                    models.Receipt.source_id == inv.related_order_id,
+                    models.Receipt.settled_entity_type == EntityType.SALE_ORDER.value,
+                    models.Receipt.settled_entity_id == inv.related_order_id,
                     models.Receipt.amount_l1 > 0,
                 ).all()
                 if receipts:

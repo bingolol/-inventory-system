@@ -64,7 +64,7 @@ def classify_bank_transaction(db: Session, tx, *, confirmed_only: bool = False) 
             models.Payment.account_id == tx.account_id,
         ).first()
         if payment:
-            if payment.source_type in (EntityType.FIXED_ASSET.value, 'intangible_asset'):
+            if payment.settled_entity_type in (EntityType.FIXED_ASSET.value, 'intangible_asset'):
                 return 'CF12'
             ptype = payment.payment_type
             if ptype == "purchase":

@@ -584,8 +584,8 @@ class TestAutoReconcile:
                                debit=Decimal("101"), partner_id=1,
                                partner_type="customer")
         receipt = Receipt(
-            account_id=1, receipt_type="sale", source_type="sale_order",
-            source_id=777, amount_l1=Decimal("50"),
+            account_id=1, receipt_type="sale", settled_entity_type="sale_order",
+            settled_entity_id=777, amount_l1=Decimal("50"),
             receipt_method="company", receipt_date_l1=datetime(2026, 6, 10),
         )
         db.add(receipt)
@@ -754,8 +754,8 @@ class TestLinkedInvoicePriority:
             ))
         db.flush()
         receipt = Receipt(
-            account_id=1, receipt_type="sale", source_type="sale_order",
-            source_id=777, amount_l1=Decimal("101"),
+            account_id=1, receipt_type="sale", settled_entity_type="sale_order",
+            settled_entity_id=777, amount_l1=Decimal("101"),
             receipt_method="company", receipt_date_l1=datetime(2026, 5, 20),
         )
         db.add(receipt)
@@ -854,8 +854,8 @@ class TestLinkedDocumentIsolation:
         settled_line.reconciled = True
 
         receipt = Receipt(
-            account_id=1, receipt_type="sale", source_type="sale_order",
-            source_id=601, amount_l1=Decimal("50"),
+            account_id=1, receipt_type="sale", settled_entity_type="sale_order",
+            settled_entity_id=601, amount_l1=Decimal("50"),
             receipt_method="company", receipt_date_l1=datetime(2026, 6, 5),
         )
         db.add(receipt)
@@ -899,7 +899,7 @@ class TestLinkedDocumentIsolation:
 
         payment = Payment(
             account_id=1, payment_type="purchase",
-            source_type="purchase_order", source_id=701,
+            settled_entity_type="purchase_order", settled_entity_id=701,
             amount_l1=Decimal("50"), payment_method="company",
             payment_date_l1=datetime(2026, 6, 5),
         withholding_tax_amount_l1=0,
@@ -942,8 +942,8 @@ class TestLinkedDocumentIsolation:
                               partner_type="customer")
 
         receipt = Receipt(
-            account_id=1, receipt_type="sale", source_type="sale_order",
-            source_id=801, amount_l1=Decimal("101"),
+            account_id=1, receipt_type="sale", settled_entity_type="sale_order",
+            settled_entity_id=801, amount_l1=Decimal("101"),
             receipt_method="company", receipt_date_l1=datetime(2026, 6, 5),
         )
         db.add(receipt)
@@ -986,8 +986,8 @@ class TestLinkedDocumentIsolation:
         """无来源余额不得擅自分配已关联单据的收款"""
         self._ensure_account(db)
         receipt = Receipt(
-            account_id=1, receipt_type="sale", source_type="sale_order",
-            source_id=901, amount_l1=Decimal("50"),
+            account_id=1, receipt_type="sale", settled_entity_type="sale_order",
+            settled_entity_id=901, amount_l1=Decimal("50"),
             receipt_method="company", receipt_date_l1=datetime(2026, 6, 1),
         )
         db.add(receipt)
@@ -1009,8 +1009,8 @@ class TestLinkedDocumentIsolation:
 
     def _linked_receipt(self, db, ledger, accounts, sale_order_id, day, amount):
         receipt = Receipt(
-            account_id=1, receipt_type="sale", source_type="sale_order",
-            source_id=sale_order_id, amount_l1=Decimal(str(amount)),
+            account_id=1, receipt_type="sale", settled_entity_type="sale_order",
+            settled_entity_id=sale_order_id, amount_l1=Decimal(str(amount)),
             receipt_method="company", receipt_date_l1=datetime.combine(
                 day, datetime.min.time()),
         )
@@ -1022,7 +1022,7 @@ class TestLinkedDocumentIsolation:
                         day, amount):
         payment = Payment(
             account_id=1, payment_type="purchase",
-            source_type=related_type, source_id=related_id,
+            settled_entity_type=related_type, settled_entity_id=related_id,
             amount_l1=Decimal(str(amount)), payment_method="company",
             payment_date_l1=datetime.combine(day, datetime.min.time()),
         withholding_tax_amount_l1=0,

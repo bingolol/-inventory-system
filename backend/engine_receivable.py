@@ -87,18 +87,18 @@ class ReceivableEngine:
         receipt_links = {}
         if receipt_ids:
             for receipt in self.db.query(
-                Receipt.id, Receipt.source_type, Receipt.source_id,
+                Receipt.id, Receipt.settled_entity_type, Receipt.settled_entity_id,
             ).filter(Receipt.id.in_(receipt_ids)).all():
                 receipt_links[receipt.id] = self._document_key(
-                    receipt.source_type, receipt.source_id)
+                    receipt.settled_entity_type, receipt.settled_entity_id)
 
         payment_links = {}
         if payment_ids:
             for payment in self.db.query(
-                Payment.id, Payment.source_type, Payment.source_id,
+                Payment.id, Payment.settled_entity_type, Payment.settled_entity_id,
             ).filter(Payment.id.in_(payment_ids)).all():
                 payment_links[payment.id] = self._document_key(
-                    payment.source_type, payment.source_id)
+                    payment.settled_entity_type, payment.settled_entity_id)
 
         keys = {}
         for row in rows:
@@ -174,17 +174,17 @@ class ReceivableEngine:
         receipt_keys = {}
         if receipt_ids:
             for receipt in self.db.query(
-                Receipt.id, Receipt.source_type, Receipt.source_id,
+                Receipt.id, Receipt.settled_entity_type, Receipt.settled_entity_id,
             ).filter(Receipt.id.in_(receipt_ids)).all():
-                key = self._document_key(receipt.source_type, receipt.source_id)
+                key = self._document_key(receipt.settled_entity_type, receipt.settled_entity_id)
                 receipt_keys[receipt.id] = {key} if key else set()
 
         payment_keys = {}
         if payment_ids:
             for payment in self.db.query(
-                Payment.id, Payment.source_type, Payment.source_id,
+                Payment.id, Payment.settled_entity_type, Payment.settled_entity_id,
             ).filter(Payment.id.in_(payment_ids)).all():
-                key = self._document_key(payment.source_type, payment.source_id)
+                key = self._document_key(payment.settled_entity_type, payment.settled_entity_id)
                 payment_keys[payment.id] = {key} if key else set()
             for row in self.db.query(
                 ExpensePaymentAllocation.payment_id, ExpensePaymentAllocation.expense_id,

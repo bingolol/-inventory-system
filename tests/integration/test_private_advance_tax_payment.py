@@ -497,8 +497,8 @@ class TestOldPaymentBackfill:
         from finance_integration import post_journal
 
         payment = models.Payment(
-            account_id=1, payment_type="tax", source_type="tax_payable",
-            source_id=0, amount_l1=Decimal("1"), payment_method="private_advance",
+            account_id=1, payment_type="tax", settled_entity_type="tax_payable",
+            settled_entity_id=0, amount_l1=Decimal("1"), payment_method="private_advance",
             payment_date_l1=datetime(2026, 10, 15), tax_type="vat", tax_period="2026-Q3",
             bank_account_id=None, description="旧账私账缴税",
         withholding_tax_amount_l1=0,
@@ -580,8 +580,8 @@ class TestLegacyPrivateAdvancePaymentReversal:
         from engine_bank import BankEngine
         from finance_integration import post_journal
         payment = models.Payment(
-            account_id=1, payment_type="tax", source_type="tax_payable",
-            source_id=0, amount_l1=Decimal("1"), payment_method="private_advance",
+            account_id=1, payment_type="tax", settled_entity_type="tax_payable",
+            settled_entity_id=0, amount_l1=Decimal("1"), payment_method="private_advance",
             payment_date_l1=datetime(2026, 10, 15), tax_type="vat", tax_period="2026-Q3",
             bank_account_id=None, description="旧版私账缴税",
         withholding_tax_amount_l1=0,

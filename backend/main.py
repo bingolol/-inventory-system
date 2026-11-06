@@ -22,8 +22,10 @@ from account_dep import get_operator
 from uow import unit_of_work
 import models, schemas, crud
 from image_utils import UPLOAD_DIR, BUSINESS_TYPES, ALLOWED_TYPES, MAX_SIZE, generate_filename, save_image_file, delete_old_image
-from enums import ALL_ENUMS, ENUM_LABELS
-from errors import BusinessError, ErrorCode, ERROR_STATUS_MAP, legal_values_text
+from enums import ALL_ENUMS, ENUM_LABELS, UNIT_PRICE_VALID_VALUES_TEXT
+from errors import (
+    BusinessError, ErrorCode, ERROR_REGISTRY, ERROR_STATUS_MAP, legal_values_text,
+)
 from accounting_engine import AccountingError
 from routers import products, suppliers, customers, purchases, sales, inventory, reports, export, logs, personal, invoices, tax, income_tax, expenses, opening_balances, financial_reports, cash_flows, backup, reconciliations, confirm, fixed_assets, bank_accounts, bank_transactions, payments, receipts, check, accounting_check, ai_capabilities, auth, bootstrap, finance, month_end, tax_check, bank_reconcile, personal_advances, accounting_guide, tax_declaration, intakes, knowledge_rules, receivable_reconciliation, projects
 
@@ -274,6 +276,14 @@ def _validation_detail(err: dict, path: str) -> str:
     if kind == "decimal_max_digits":
         return f"字段“{label}”数字总位数不能超过 {ctx.get('max_digits', '?')} 位{current}"
     if kind == "greater_than":
+        if field == "unit_price":
+            # 0 单价行的语义化拒绝（#255）：模板与合法取值文案都取真相源，
+            # 不在消息里手拼清单（Error-AP8）。
+            return ERROR_REGISTRY[ErrorCode.UNIT_PRICE_ZERO_UNSUPPORTED][2].format(
+                field_label=label,
+                unit_price=_display_value(value),
+                valid_values_text=UNIT_PRICE_VALID_VALUES_TEXT,
+            )
         return f"字段“{label}”必须大于 {ctx.get('gt', '?')}{current}"
     if kind == "greater_than_equal":
         return f"字段“{label}”不能小于 {ctx.get('ge', '?')}{current}"

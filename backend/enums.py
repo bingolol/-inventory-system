@@ -417,6 +417,11 @@ BUSINESS_FACT_SUBJECT_VALUES = (
 # 来源引用与对象类型的接口校验 pattern：打包目标是 Python 3.10+，派生取值一律走
 # pattern，不用 `Literal[*派生元组]`（星号下标是 3.11 语法，3.10 目标启动即 SyntaxError，
 # 且 ruff --target py310 的启动守卫会直接拒绝）。
+# 单价下界：本系统不支持 0 单价行（无赠品/无偿赠送业务，也不接视同销售引擎，#255）。
+# 合法取值文案与校验下界共用这一个真相源，避免错误消息里手拼一份清单（Error-AP8）。
+UNIT_PRICE_MIN_EXCLUSIVE = 0
+UNIT_PRICE_VALID_VALUES_TEXT = "大于 0 的金额（如 0.01）"
+
 SOURCE_REF_TYPE_PATTERN = _enum_pattern(SOURCE_REF_TYPE_VALUES)
 BUSINESS_FACT_SUBJECT_PATTERN = _enum_pattern(BUSINESS_FACT_SUBJECT_VALUES)
 

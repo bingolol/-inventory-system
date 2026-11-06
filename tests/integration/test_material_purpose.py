@@ -112,8 +112,8 @@ class TestQuickPurchasePurpose:
         assert bank_after == bank_before
         assert db.query(models.Payment).filter(
             models.Payment.account_id == aid,
-            models.Payment.source_type == "purchase_order",
-            models.Payment.source_id == order.id,
+            models.Payment.settled_entity_type == "purchase_order",
+            models.Payment.settled_entity_id == order.id,
         ).count() == 0
 
     def test_materials_private_advance_creates_linked_advance_detail(self, client, db):

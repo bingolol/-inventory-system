@@ -24,7 +24,7 @@ def seed_sale_with_receipt(db):
     sale = models.SaleOrder(id=100, account_id=1, order_no="SO-001", total_price_l1=Decimal("11300"), payment_status="paid", status="completed", sale_date_l1=datetime(2026, 1, 15), order_type='retail')
     db.add(sale)
 
-    receipt = models.Receipt(id=1, account_id=1, receipt_type="sale", source_type="sale_order", source_id=100, amount_l1=Decimal("11300"), receipt_method="company", receipt_date_l1=datetime(2026, 1, 16), bank_account_id=1, bank_transaction_id=1)
+    receipt = models.Receipt(id=1, account_id=1, receipt_type="sale", settled_entity_type="sale_order", settled_entity_id=100, amount_l1=Decimal("11300"), receipt_method="company", receipt_date_l1=datetime(2026, 1, 16), bank_account_id=1, bank_transaction_id=1)
     db.add(receipt)
 
     bank_tx = models.BankTransaction(id=1, account_id=1, bank_account_id=1, transaction_type="inflow", amount_l1=Decimal("11300"), balance_after_l4=Decimal("11300"), transaction_date_l1=datetime(2026, 1, 16), description="收款", source_type="receipt", source_id=1, flow_category_l2="operating")
@@ -46,7 +46,7 @@ def seed_purchase_with_payment(db):
     purchase = models.PurchaseOrder(id=200, account_id=1, order_no="PO-001", total_price_l1=Decimal("5650"), payment_status="paid", status="completed", purchase_date_l1=datetime(2026, 2, 1), order_type='retail', payment_method='company')
     db.add(purchase)
 
-    payment = models.Payment(id=1, account_id=1, payment_type="purchase", source_type="purchase_order", source_id=200, amount_l1=Decimal("5650"), payment_method="company", payment_date_l1=datetime(2026, 2, 2), bank_account_id=1, bank_transaction_id=2, withholding_tax_amount_l1=0)
+    payment = models.Payment(id=1, account_id=1, payment_type="purchase", settled_entity_type="purchase_order", settled_entity_id=200, amount_l1=Decimal("5650"), payment_method="company", payment_date_l1=datetime(2026, 2, 2), bank_account_id=1, bank_transaction_id=2, withholding_tax_amount_l1=0)
     db.add(payment)
 
     bank_tx = models.BankTransaction(id=2, account_id=1, bank_account_id=1, transaction_type="outflow", amount_l1=Decimal("5650"), balance_after_l4=Decimal("0"), transaction_date_l1=datetime(2026, 2, 2), description="付款", source_type="payment", source_id=1, flow_category_l2="operating")
@@ -63,8 +63,8 @@ class TestReverseReceipts:
         reverse_receipts(db, account_id, 100)
         receipts = db.query(models.Receipt).filter(
             models.Receipt.account_id == account_id,
-            models.Receipt.source_type == "sale_order",
-            models.Receipt.source_id == 100,
+            models.Receipt.settled_entity_type == "sale_order",
+            models.Receipt.settled_entity_id == 100,
         ).all()
         # 原收款 + 冲销 = 2 条
         assert len(receipts) == 2
@@ -93,7 +93,7 @@ class TestReverseReceipts:
         account_id = 1
         db.add(models.Account(id=1, name="测试账本", type="company", code="test", taxpayer_type_l3="small_scale", urban_tax_rate_tier_l3='city'))
         db.add(models.BankAccount(id=1, account_id=account_id, bank_name="测试银行", account_number="123456", balance_l4=Decimal("50000")))
-        db.add(models.Receipt(id=1, account_id=account_id, receipt_type="other", source_type="other", source_id=1, amount_l1=Decimal("50000"), receipt_method="company", receipt_date_l1=datetime(2026, 1, 16), bank_account_id=1, bank_transaction_id=1))
+        db.add(models.Receipt(id=1, account_id=account_id, receipt_type="other", settled_entity_type="other", settled_entity_id=1, amount_l1=Decimal("50000"), receipt_method="company", receipt_date_l1=datetime(2026, 1, 16), bank_account_id=1, bank_transaction_id=1))
         db.add(models.BankTransaction(id=1, account_id=account_id, bank_account_id=1, transaction_type="inflow", amount_l1=Decimal("50000"), balance_after_l4=Decimal("50000"), transaction_date_l1=datetime(2026, 1, 16), description="借款流入", source_type="receipt", source_id=1, flow_category_l2="financing"))
         db.flush()
 
@@ -126,8 +126,8 @@ class TestReversePayments:
         reverse_payments(db, account_id, 200)
         payments = db.query(models.Payment).filter(
             models.Payment.account_id == account_id,
-            models.Payment.source_type == "purchase_order",
-            models.Payment.source_id == 200,
+            models.Payment.settled_entity_type == "purchase_order",
+            models.Payment.settled_entity_id == 200,
         ).all()
         # 原付款 + 冲销 = 2 条
         assert len(payments) == 2

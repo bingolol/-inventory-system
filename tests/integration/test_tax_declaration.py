@@ -412,8 +412,8 @@ def _vat_snapshot(db, period, taxpayer_type, start, end, payable):
 
 def _tax_payment(db, amount, tax_type, tax_period, day=datetime(2026, 7, 10)):
     db.add(models.Payment(
-        account_id=1, payment_type="tax", source_type="tax_payable",
-        source_id=0, amount_l1=amount, payment_date_l1=day,
+        account_id=1, payment_type="tax", settled_entity_type="tax_payable",
+        settled_entity_id=0, amount_l1=amount, payment_date_l1=day,
         tax_type=tax_type, tax_period=tax_period,
     payment_method='company',
     withholding_tax_amount_l1=0,

@@ -1185,6 +1185,45 @@ SAMPLES: dict[str, tuple[list[tuple[str, str]], list[tuple[str, str]]]] = {
              'DISARM_SQL = "DROP TRIGGER IF EXISTS trg_immutable_account_moves"\n'),
         ],
     ),
+    "G-53": (
+        [
+            # 展示层直调过账原语（#271 的缺陷形状）
+            ("backend/routers/probe_write.py",
+             'from finance_integration import post_journal\n\n'
+             'def create(db, account_id):\n'
+             '    post_journal(db, account_id, "fixed_asset_purchase", {})\n'),
+            # 只 import 不调用也算：拿到写原语的引用就绕开了命令层
+            ("backend/routers/probe_import.py",
+             'from finance_integration import reverse_journal\n'),
+            # 函数内 import + 调用（tax_declaration 的 force 分支形状）
+            ("backend/routers/probe_inline.py",
+             'def drop(db, account_id):\n'
+             '    from finance_integration import reverse_journal\n'
+             '    reverse_journal(db, account_id, "vat_transfer_out", 1, force=True)\n'),
+        ],
+        [
+            # 读侧符号不误伤：bootstrap 的建账入口
+            ("backend/routers/probe_bootstrap.py",
+             'from services.finance_reads import ensure_ledger_id as get_or_create_ledger_id\n\n'
+             'def init(db, account_id):\n'
+             '    get_or_create_ledger_id(db, account_id)\n'),
+            # 读侧符号不误伤：只读取 ledger_id
+            ("backend/routers/probe_read.py",
+             'from services.finance_reads import existing_ledger_id\n\n'
+             'def plan(db, account_id):\n'
+             '    return existing_ledger_id(db, account_id)\n'),
+            # 经命令层 dispatch 是正确写法
+            ("backend/routers/probe_dispatch.py",
+             'from commands.finance_commands import ReverseCashFlowTransaction\n\n'
+             'def reverse(db, account_id):\n'
+             '    dispatch(ReverseCashFlowTransaction(account_id=account_id), db)\n'),
+            # 别的模块的同名函数不属本判据
+            ("backend/routers/probe_other.py",
+             'from services.ledger_view import post_journal_view\n\n'
+             'def f(db):\n'
+             '    return post_journal_view(db)\n'),
+        ],
+    ),
 }
 
 

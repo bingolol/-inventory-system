@@ -652,7 +652,7 @@ class CashFlowTransaction(Base):
     cash_flow_item_code_l2 = Column(String(10), nullable=True, comment="[L2-计算] 现金流量表项目代码: CF01~CF19", info={"source":"engine"})
     description = Column(Text, default="", comment="描述")
     transaction_date_l1 = Column(DateTime, nullable=False, comment="[L1-外部] 交易日期", info={"source":"external"})
-    source_type = Column(String(30), nullable=True, comment="来源单据类型（EntityType 成员值: payment/receipt/...）；对外字段名仍为 related_entity_type")
+    source_type = Column(String(30), nullable=True, comment="来源单据类型（EntityType 成员值: payment/receipt/...）；对外字段名 related_entity_type 经 validation_alias 映射到本列")
     source_id = Column(Integer, nullable=True, comment="来源单据ID（与 source_type 成对）")
     is_reversed = Column(Boolean, default=False, comment="是否已被冲红")
     reversed_at = Column(DateTime, nullable=True, comment="冲红时间")
@@ -697,7 +697,7 @@ class BankTransaction(Base):
     # 缺值抛 TRUTH_SOURCE_FIELD_MISSING，不得用相近分类顶替
     flow_category_l2 = Column(String(20), nullable=False, comment="[L2-计算] 现金流量分类: operating/investing/financing", info={"source":"engine"})
     cash_flow_item_code_l2 = Column(String(10), nullable=True, comment="[L2-计算] 现金流量表项目代码: CF01~CF19", info={"source":"engine"})
-    source_type = Column(String(30), nullable=True, comment="来源单据类型（EntityType 成员值: payment/receipt/...）；对外字段名仍为 related_entity_type")
+    source_type = Column(String(30), nullable=True, comment="来源单据类型（EntityType 成员值: payment/receipt/...）；对外字段名 related_entity_type 经 validation_alias 映射到本列")
     source_id = Column(Integer, nullable=True, comment="来源单据ID（与 source_type 成对）")
     created_at = Column(DateTime, default=datetime.now)
 
@@ -718,8 +718,18 @@ class Payment(Base):
     id = Column(Integer, primary_key=True, index=True)
     account_id = Column(Integer, ForeignKey("accounts.id"), nullable=False, index=True, comment="所属账本")
     payment_type = Column(String(20), nullable=False, comment="付款类型: expense/purchase/salary/tax(缴税清负债)")
-    source_type = Column(String(30), nullable=False, comment="来源单据类型（EntityType 成员值: expense/purchase_order/fixed_asset/...）；对外字段名仍为 related_entity_type")
-    source_id = Column(Integer, nullable=False, comment="来源单据ID（与 source_type 成对）")
+    # 来源 = 这笔钱真正从哪来（银行流水）；与「核销对象」是两个概念（§2.11）。
+    # 有银行流水时写 bank_entry + bank_transactions.id，无流水（现金/私人垫付）两列留 NULL，
+    # 由序列化侧落显式缺口 source_ref.source_gap，不得用核销对象顶替、不得写 'none' 字面量。
+    source_type = Column(String(30), nullable=True, comment="来源类型（EntityType 成员值: bank_entry）；无银行流水为空=显式缺口")
+    source_id = Column(Integer, nullable=True, comment="来源标识（bank_transactions.id，与 source_type 成对）")
+    # 核销对象 = 这笔付款冲的是哪张单（费用/采购单/固定资产/税种）。与来源分列，两者都不许兼作对方。
+    # 可空是因为预收/私人垫付这类业务本来就没有核销对象；必填性由写入端决定，不由列决定。
+    # 与 personal_advances.settled_entity_* 同形不同义：那边是「这笔垫付代付的原业务」，
+    # 这边是「这笔付款核销的是哪张单」；同名是因为两处都是「被这笔钱了结的对象」，
+    # 不是同一列的两份抄本，取值空间也不同（这边不含 tax_late_fee）。
+    settled_entity_type = Column(String(30), nullable=True, comment="核销对象类型（EntityType 成员值: expense/purchase_order/fixed_asset/tax_payable）；无核销对象为空；与 personal_advances.settled_entity_* 同形不同义")
+    settled_entity_id = Column(Integer, nullable=True, comment="核销对象标识（与 settled_entity_type 成对）")
     amount_l1 = Column(Numeric(12, 2), nullable=False, comment="[L1-外部] 付款金额(工资场景为实发金额)", info={"source":"external"})
     withholding_tax_amount_l1 = Column(Numeric(12, 2), nullable=False,
         comment="[L1-外部] 代扣个人所得税(工资场景,非工资为0)",
@@ -749,8 +759,17 @@ class Receipt(Base):
     id = Column(Integer, primary_key=True, index=True)
     account_id = Column(Integer, ForeignKey("accounts.id"), nullable=False, index=True, comment="所属账本")
     receipt_type = Column(String(20), nullable=False, comment="收款类型: sale")
-    source_type = Column(String(30), nullable=False, comment="来源单据类型（EntityType 成员值: sale_order）；对外字段名仍为 related_entity_type")
-    source_id = Column(Integer, nullable=False, comment="来源单据ID（与 source_type 成对）")
+    # 来源 = 这笔钱真正从哪来（银行流水）；与「核销对象」是两个概念（§2.11）。
+    # 有银行流水时写 bank_entry + bank_transactions.id，无流水（现金/私人垫付）两列留 NULL，
+    # 由序列化侧落显式缺口 source_ref.source_gap，不得用核销对象顶替、不得写 'none' 字面量。
+    source_type = Column(String(30), nullable=True, comment="来源类型（EntityType 成员值: bank_entry）；无银行流水为空=显式缺口")
+    source_id = Column(Integer, nullable=True, comment="来源标识（bank_transactions.id，与 source_type 成对）")
+    # 核销对象 = 这笔收款冲的是哪张单（销售单）。与来源分列，两者都不许兼作对方。
+    # 可空是因为预收/现金直收这类业务本来就没有核销对象；必填性由写入端决定，不由列决定。
+    # 与 personal_advances.settled_entity_* 同形不同义：那边是「这笔垫付代付的原业务」，
+    # 这边是「这笔收款核销的是哪张单」；同名是因为两处都是「被这笔钱了结的对象」。
+    settled_entity_type = Column(String(30), nullable=True, comment="核销对象类型（EntityType 成员值: sale_order）；无核销对象为空；与 personal_advances.settled_entity_* 同形不同义")
+    settled_entity_id = Column(Integer, nullable=True, comment="核销对象标识（与 settled_entity_type 成对）")
     amount_l1 = Column(Numeric(12, 2), nullable=False, comment="[L1-外部] 收款金额", info={"source":"external"})
     receipt_method = Column(String(20), nullable=False, comment="收款方式: company/private_advance")
     receipt_date_l1 = Column(DateTime, nullable=False, comment="[L1-外部] 收款日期", info={"source":"external"})

@@ -49,24 +49,7 @@ def declare_vat(
     declared_vat_l1/declared_at/source_evidence 可选：实际申报数 + 证据来源 + 实际申报日期；
     不传=缺证（declared_vat_l1 留空标待核），缴款基准回落计算建议值。传 force 覆盖重建。
     """
-    if force:
-        existing = get_vat_declaration(db, account_id, body.period)
-        if existing:
-            # BR-REV: 删除前冲红 vat_transfer_out 凭证，避免 dangling AccountMove 导致 BS 不平
-            from finance_integration import reverse_journal
-            from utils.period import period_hash
-            reverse_journal(
-                db, account_id, EntityType.VAT_TRANSFER_OUT.value,
-                period_hash(body.period, "vat_xfer"), force=True,
-            )
-            log_op(db, account_id, "delete", "vat_declaration", existing.id,
-                 f"VAT 申报覆盖删除: 期间={body.period}, "
-                 f"旧建议={existing.vat_payable_l1}, "
-                 f"旧实际申报={existing.declared_vat_l1 if existing.declared_vat_l1 is not None else '未提供'}",
-                 operator=operator)
-            db.delete(existing)
-            db.flush()
-
+    # 覆盖删除与凭证冲红都在命令层：路由只 dispatch，不直调冲红原语
     with unit_of_work(db):
         result = dispatch(DeclareVAT(
             account_id=account_id,
@@ -76,6 +59,7 @@ def declare_vat(
             declared_vat_l1=body.declared_vat_l1,
             declared_at=body.declared_at,
             source_evidence=body.source_evidence,
+            force=force,
         ), db)
     return {"ok": True, "data": result}
 

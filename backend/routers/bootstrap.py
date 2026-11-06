@@ -4,7 +4,7 @@ from fastapi import APIRouter, Depends
 from sqlalchemy.orm import Session
 from database import get_db
 from models import Account, User
-from finance_integration import get_or_create_ledger_id
+from services.finance_reads import ensure_ledger_id as get_or_create_ledger_id
 from schemas.user import BootstrapInitRequest
 from services.taxpayer_history import record_initial_history, validate_initial_tax_fields
 

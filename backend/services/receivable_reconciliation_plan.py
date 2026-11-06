@@ -268,10 +268,10 @@ def _index_confirmations(confirmations: Optional[list[dict]]):
 
 
 def _linked_target(db: Session, receipt: Receipt):
-    if receipt.source_type != EntityType.SALE_ORDER.value or not receipt.source_id:
+    if receipt.settled_entity_type != EntityType.SALE_ORDER.value or not receipt.settled_entity_id:
         return None, None
     sale_order = db.query(SaleOrder).filter(
-        SaleOrder.id == receipt.source_id,
+        SaleOrder.id == receipt.settled_entity_id,
         SaleOrder.account_id == receipt.account_id,
     ).first()
     if sale_order is None:
@@ -530,8 +530,8 @@ def _plan_for_move(db: Session, engine: ReceivableEngine, move: AccountMove,
         receipt = db.query(Receipt).options(load_only(
             Receipt.id,
             Receipt.account_id,
-            Receipt.source_type,
-            Receipt.source_id,
+            Receipt.settled_entity_type,
+            Receipt.settled_entity_id,
             Receipt.amount_l1,
             Receipt.receipt_date_l1,
         )).filter(Receipt.id == move.source_id).first()

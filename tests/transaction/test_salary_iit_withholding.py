@@ -372,7 +372,7 @@ class TestSalaryIITJournalEntries:
         with unit_of_work(db):
             payment = Payment(
                 account_id=1, payment_type="salary",
-                source_type="expense", source_id=expense.id,
+                settled_entity_type="expense", settled_entity_id=expense.id,
                 amount_l1=Decimal("25000"),
                 withholding_tax_amount_l1=Decimal("5000"),
                 payment_method="company",
@@ -479,7 +479,7 @@ class TestSalaryIITReversal:
         with unit_of_work(db):
             payment = Payment(
                 account_id=1, payment_type="salary",
-                source_type="expense", source_id=expense.id,
+                settled_entity_type="expense", settled_entity_id=expense.id,
                 amount_l1=Decimal("16000"),
                 withholding_tax_amount_l1=Decimal("4000"),
                 payment_method="company",
