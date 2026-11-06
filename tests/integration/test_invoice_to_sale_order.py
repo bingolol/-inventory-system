@@ -124,32 +124,20 @@ class TestInvoiceAutoGenerateSaleOrder:
         finally:
             db.close()
 
-    def test_out_invoice_missing_items_rejected(self, client):
-        """Behavior 5a: 缺items → 拒绝创建(422)"""
+    @pytest.mark.parametrize(
+        "missing_field",
+        ["items", "seller_name", "buyer_name", "sale_order_action"],
+        ids=["items", "seller_name", "buyer_name", "sale_order_action"],
+    )
+    def test_out_invoice_missing_required_field_rejected(self, client, missing_field):
+        """销项发票缺任一必填键（items/seller_name/buyer_name/sale_order_action）
+        → 拒绝创建(422)（原 Behavior 5a/5b/5c/8）"""
         aid = get_account_id()
         payload = _base_out_invoice_payload()
-        del payload["items"]
+        del payload[missing_field]
         r = client.post("/api/invoices/quick", json=payload,
                         headers={"X-Account-ID": str(aid), "X-Operator": "user"})
-        assert r.status_code == 422, f"缺items应返回422, 实际{r.status_code}: {r.text}"
-
-    def test_out_invoice_missing_seller_name_rejected(self, client):
-        """Behavior 5b: 缺seller_name → 拒绝创建(422)"""
-        aid = get_account_id()
-        payload = _base_out_invoice_payload()
-        del payload["seller_name"]
-        r = client.post("/api/invoices/quick", json=payload,
-                        headers={"X-Account-ID": str(aid), "X-Operator": "user"})
-        assert r.status_code == 422, f"缺seller_name应返回422, 实际{r.status_code}: {r.text}"
-
-    def test_out_invoice_missing_buyer_name_rejected(self, client):
-        """Behavior 5c: 缺buyer_name → 拒绝创建(422)"""
-        aid = get_account_id()
-        payload = _base_out_invoice_payload()
-        del payload["buyer_name"]
-        r = client.post("/api/invoices/quick", json=payload,
-                        headers={"X-Account-ID": str(aid), "X-Operator": "user"})
-        assert r.status_code == 422, f"缺buyer_name应返回422, 实际{r.status_code}: {r.text}"
+        assert r.status_code == 422, f"缺{missing_field}应返回422, 实际{r.status_code}: {r.text}"
 
     def test_in_invoice_no_sale_order(self, client):
         """Behavior 6: 进项发票创建 → 自动生成采购单（不生成销售单）"""
@@ -194,15 +182,6 @@ class TestInvoiceAutoGenerateSaleOrder:
         # 关联到已有销售单，不生成新销售单
         assert data["related_order_type"] == "sale_order"
         assert data["related_order_id"] == existing_sale_id
-
-    def test_out_invoice_missing_sale_order_action_rejected(self, client):
-        """Behavior 8: 销项发票缺sale_order_action → 拒绝创建(422)"""
-        aid = get_account_id()
-        payload = _base_out_invoice_payload()
-        del payload["sale_order_action"]
-        r = client.post("/api/invoices/quick", json=payload,
-                        headers={"X-Account-ID": str(aid), "X-Operator": "user"})
-        assert r.status_code == 422, f"缺sale_order_action应返回422, 实际{r.status_code}: {r.text}"
 
     def test_out_invoice_link_existing_missing_related_order_id_rejected(self, client):
         """Behavior 9: sale_order_action=link_existing 但缺related_order_id → 拒绝(422)"""

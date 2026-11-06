@@ -241,25 +241,13 @@ class TestBalanceSheetEquation:
 class TestIncomeStatementCalculation:
     """利润表计算: 净利润 = 利润总额 - 所得税费用"""
 
-    def test_income_statement_equation(self, client):
-        """利润表恒等式校验"""
+    def test_income_statement_structure(self, client):
+        """利润表接口 200 + 关键字段齐（#122 钉真实键：收入/成本/毛利/净利润）"""
         resp = client.get("/api/financial-reports/income-statement",
                          params={"start_date": "2026-04-01", "end_date": "2026-06-30"},
                          headers=HEADERS)
         assert resp.status_code == 200, f"利润表接口失败: {resp.text}"
         data = resp.json()
-        # 验证利润表结构（#122 钉键）
-        assert "revenue" in data, "利润表缺少营业收入"
-        assert "net_profit" in data, "利润表缺少净利润"
-
-    def test_income_statement_detail(self, client):
-        """利润表明细计算验证"""
-        resp = client.get("/api/financial-reports/income-statement",
-                         params={"start_date": "2026-04-01", "end_date": "2026-06-30"},
-                         headers=HEADERS)
-        assert resp.status_code == 200, f"利润表接口失败: {resp.text}"
-        data = resp.json()
-        # 验证关键字段（#122 钉真实键：成本键为 cost_of_goods_sold）
         expected_fields = ["revenue", "cost_of_goods_sold", "gross_profit", "net_profit"]
         for field in expected_fields:
             assert field in data, f"利润表缺少{field}字段"
@@ -271,17 +259,24 @@ class TestIncomeStatementCalculation:
 class TestVATCalculation:
     """增值税计算: 应纳增值税 = 销项税额 - 进项税额"""
 
-    def test_vat_calculation_q1(self, client):
-        """Q1增值税计算校验"""
+    @pytest.mark.parametrize(
+        "quarter,expected_fields",
+        [
+            (1, ["output_tax_l1", "input_tax_l1"]),
+            (2, ["output_tax_l1", "input_tax_l1", "tax_payable"]),
+        ],
+        ids=["q1结构", "q2结构"],
+    )
+    def test_vat_report_structure(self, client, quarter, expected_fields):
+        """增值税报表结构验证（按原用例各自钉住的字段宽度保留）"""
         resp = client.get("/api/tax-report",
-                         params={"year": 2026, "quarter": 1},
+                         params={"year": 2026, "quarter": quarter},
                          headers=HEADERS)
         assert resp.status_code == 200, f"增值税报表接口失败: {resp.text}"
         data = resp.json()
-        
-        # 验证增值税计算结构
-        assert "output_tax_l1" in data, "增值税报表缺少销项税额"
-        assert "input_tax_l1" in data, "增值税报表缺少进项税额"
+
+        for field in expected_fields:
+            assert field in data, f"增值税报表缺少{field}字段"
 
     def test_vat_calculation_q2(self, client):
         """Q2增值税计算校验"""
@@ -313,37 +308,12 @@ class TestVATCalculation:
             assert abs(payable - output_tax_l1) <= Decimal('0.01'), \
                 f"小规模增值税计算错误: 预期{output_tax_l1}, 实际{payable}"
 
-    def test_vat_report_structure(self, client):
-        """增值税报表结构验证"""
-        resp = client.get("/api/tax-report",
-                         params={"year": 2026, "quarter": 2},
-                         headers=HEADERS)
-        assert resp.status_code == 200, f"增值税报表接口失败: {resp.text}"
-        data = resp.json()
-        
-        # 验证报表字段
-        expected_fields = ["output_tax_l1", "input_tax_l1", "tax_payable"]
-        for field in expected_fields:
-            assert field in data, f"增值税报表缺少{field}字段"
-
 
 # ═══════════════════════════════════════════════════════════════
 # 4. 所得税计算校验
 # ═══════════════════════════════════════════════════════════════
 class TestIncomeTaxCalculation:
     """所得税计算: 应纳税额 = 利润总额 × 税率"""
-
-    def test_income_tax_calculation(self, client):
-        """所得税计算校验"""
-        resp = client.get("/api/income-tax-report",
-                         params={"year": 2026, "quarter": 2},
-                         headers=HEADERS)
-        assert resp.status_code == 200, f"所得税报表接口失败: {resp.text}"
-        data = resp.json()
-        
-        # 验证所得税计算结构
-        assert "total_revenue_l1" in data, "所得税报表缺少收入"
-        assert "tax_amount" in data, "所得税报表缺少应纳税额"
 
     def test_income_tax_small_micro_enterprise(self, client):
         """小微企业所得税优惠政策验证"""
@@ -363,13 +333,13 @@ class TestIncomeTaxCalculation:
             f"所得税税率异常: {tax_rate}"
 
     def test_income_tax_report_structure(self, client):
-        """所得税报表结构验证"""
+        """所得税报表接口 200 + 关键字段齐（含原恒等式用例钉住的 total_revenue_l1/tax_amount）"""
         resp = client.get("/api/income-tax-report",
                          params={"year": 2026, "quarter": 2},
                          headers=HEADERS)
         assert resp.status_code == 200, f"所得税报表接口失败: {resp.text}"
         data = resp.json()
-        
+
         # 验证报表字段
         expected_fields = ["total_revenue_l1", "total_cost", "taxable_income", "tax_amount"]
         for field in expected_fields:
@@ -553,29 +523,25 @@ class TestAccountingCaliberCalculation:
 class TestAccountingEquations:
     """会计恒等式综合校验"""
 
-    def test_balance_sheet_accessible(self, client):
-        """资产负债表可访问"""
-        resp = client.get("/api/financial-reports/balance-sheet",
-                         params={"date": "2026-06-30"},
-                         headers=HEADERS)
-        assert resp.status_code == 200, f"资产负债表接口异常: {resp.text}"
-        assert "total_assets" in resp.json()
-
-    def test_income_statement_accessible(self, client):
-        """利润表可访问"""
-        resp = client.get("/api/financial-reports/income-statement",
-                         params={"start_date": "2026-04-01", "end_date": "2026-06-30"},
-                         headers=HEADERS)
-        assert resp.status_code == 200, f"利润表接口异常: {resp.text}"
-        assert "revenue" in resp.json()
-
-    def test_cash_flow_accessible(self, client):
-        """现金流量表可访问"""
-        resp = client.get("/api/cash-flows/statement",
-                         params={"start_date": "2026-01-01", "end_date": "2026-06-30"},
-                         headers=HEADERS)
-        assert resp.status_code == 200, f"现金流量表接口异常: {resp.text}"
-        assert "operating_activities" in resp.json()
+    @pytest.mark.parametrize(
+        "path,params,expected_key,label",
+        [
+            ("/api/financial-reports/balance-sheet", {"date": "2026-06-30"},
+             "total_assets", "资产负债表"),
+            ("/api/financial-reports/income-statement",
+             {"start_date": "2026-04-01", "end_date": "2026-06-30"},
+             "revenue", "利润表"),
+            ("/api/cash-flows/statement",
+             {"start_date": "2026-01-01", "end_date": "2026-06-30"},
+             "operating_activities", "现金流量表"),
+        ],
+        ids=["资产负债表", "利润表", "现金流量表"],
+    )
+    def test_report_accessible(self, client, path, params, expected_key, label):
+        """三大报表可访问且关键键存在"""
+        resp = client.get(path, params=params, headers=HEADERS)
+        assert resp.status_code == 200, f"{label}接口异常: {resp.text}"
+        assert expected_key in resp.json()
 
     def test_accounting_check_endpoints(self, client):
         """会计校验接口可达性。

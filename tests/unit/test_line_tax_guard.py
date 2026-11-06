@@ -34,22 +34,17 @@ def test_purchase_line_tax_error_code_is_purchase_specific():
     assert not hasattr(ErrorCode, 'ORDER_LINE_TAX_DETAIL_REQUIRED')
 
 
-def test_multi_line_taxed_without_line_tax_is_rejected():
-    order = _order([_item('0.13'), _item('0.01')], '14.00')
-    with pytest.raises(BusinessError) as exc:
-        FinanceEngine.require_known_line_tax_allocation(order)
-    assert exc.value.code == ErrorCode.PURCHASE_LINE_TAX_DETAIL_REQUIRED
-
-
-def test_same_rate_multi_line_taxed_is_rejected():
-    order = _order([_item('0.13'), _item('0.13')], '26.00')
-    with pytest.raises(BusinessError) as exc:
-        FinanceEngine.require_known_line_tax_allocation(order)
-    assert exc.value.code == ErrorCode.PURCHASE_LINE_TAX_DETAIL_REQUIRED
-
-
-def test_multi_line_unknown_header_tax_is_rejected():
-    order = _order([_item('0.13'), _item('0.13')], None)
+@pytest.mark.parametrize(
+    "rates,header_tax",
+    [
+        (['0.13', '0.01'], '14.00'),
+        (['0.13', '0.13'], '26.00'),
+        (['0.13', '0.13'], None),
+    ],
+    ids=["无行税明细", "同税率多行", "表头税额未知"],
+)
+def test_multi_line_taxed_without_line_tax_is_rejected(rates, header_tax):
+    order = _order([_item(r) for r in rates], header_tax)
     with pytest.raises(BusinessError) as exc:
         FinanceEngine.require_known_line_tax_allocation(order)
     assert exc.value.code == ErrorCode.PURCHASE_LINE_TAX_DETAIL_REQUIRED

@@ -245,23 +245,19 @@ class TestFix3PeriodHash:
         assert h < 2**63
         assert h >= 0
 
-    def test_hash_deterministic(self):
-        """相同输入应产生相同哈希"""
-        h1 = period_hash("2026-06", "surcharge")
-        h2 = period_hash("2026-06", "surcharge")
-        assert h1 == h2
-
-    def test_different_tags_different_hash(self):
-        """不同 tag 应产生不同哈希"""
-        h1 = period_hash("2026-06", "income")
-        h2 = period_hash("2026-06", "surcharge")
-        assert h1 != h2
-
-    def test_different_periods_different_hash(self):
-        """不同期间应产生不同哈希"""
-        h1 = period_hash("2026-06", "income")
-        h2 = period_hash("2026-05", "income")
-        assert h1 != h2
+    @pytest.mark.parametrize(
+        "args_a,args_b,expect_equal",
+        [
+            (("2026-06", "surcharge"), ("2026-06", "surcharge"), True),
+            (("2026-06", "income"), ("2026-06", "surcharge"), False),
+            (("2026-06", "income"), ("2026-05", "income"), False),
+        ],
+        ids=["同输入同哈希", "不同tag不同哈希", "不同期间不同哈希"],
+    )
+    def test_period_hash_pairwise(self, args_a, args_b, expect_equal):
+        """成对性质：同输入必同哈希，换 tag 或换期间必不同哈希"""
+        h1, h2 = period_hash(*args_a), period_hash(*args_b)
+        assert (h1 == h2) is expect_equal
 
 
 class TestRegression2NoOffByOne:

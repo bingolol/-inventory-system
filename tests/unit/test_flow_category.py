@@ -60,44 +60,28 @@ class TestNoColumnDefault:
 
 
 class TestBankTransactionFlowCategory:
-    def test_model_has_flow_category_field(self, db, seed_data):
-        """BankTransaction 模型有 flow_category 字段"""
+    @pytest.mark.parametrize(
+        "transaction_type,amount,balance_after,category",
+        [
+            ("inflow", "1000", "11000", "operating"),
+            ("outflow", "5000", "5000", "investing"),
+            ("inflow", "50000", "60000", "financing"),
+        ],
+        ids=["operating", "investing", "financing"],
+    )
+    def test_flow_category_persists(self, db, seed_data, transaction_type, amount,
+                                    balance_after, category):
+        """BankTransaction.flow_category_l2 三类分类都能落库读回"""
         tx = models.BankTransaction(
             account_id=1, bank_account_id=1,
-            transaction_type="inflow", amount_l1=Decimal("1000"),
-            balance_after_l4=Decimal("11000"),
+            transaction_type=transaction_type, amount_l1=Decimal(amount),
+            balance_after_l4=Decimal(balance_after),
             transaction_date_l1=FIXED_DATE,
-            flow_category_l2="operating",
+            flow_category_l2=category,
         )
         db.add(tx)
         db.flush()
-        assert tx.flow_category_l2 == "operating"
-
-    def test_can_set_investing_category(self, db, seed_data):
-        """可以设置为 investing"""
-        tx = models.BankTransaction(
-            account_id=1, bank_account_id=1,
-            transaction_type="outflow", amount_l1=Decimal("5000"),
-            balance_after_l4=Decimal("5000"),
-            transaction_date_l1=FIXED_DATE,
-            flow_category_l2="investing",
-        )
-        db.add(tx)
-        db.flush()
-        assert tx.flow_category_l2 == "investing"
-
-    def test_can_set_financing_category(self, db, seed_data):
-        """可以设置为 financing"""
-        tx = models.BankTransaction(
-            account_id=1, bank_account_id=1,
-            transaction_type="inflow", amount_l1=Decimal("50000"),
-            balance_after_l4=Decimal("60000"),
-            transaction_date_l1=FIXED_DATE,
-            flow_category_l2="financing",
-        )
-        db.add(tx)
-        db.flush()
-        assert tx.flow_category_l2 == "financing"
+        assert tx.flow_category_l2 == category
 
 
 class TestBankEngineDerivesCategory:
@@ -114,32 +98,23 @@ class TestBankEngineDerivesCategory:
             flow_category=flow_category,
         )
 
-    def test_payment_receipt_derives_operating(self, db, seed_data):
-        tx = self.record(db, seed_data, business_kind=FlowBusinessKind.PAYMENT_RECEIPT)
-        assert tx.flow_category_l2 == "operating"
-
-    def test_fixed_asset_purchase_derives_investing(self, db, seed_data):
-        """固定资产购置款派生为投资类（#216 AC：不再恒为 operating）"""
-        tx = self.record(db, seed_data, business_kind=FlowBusinessKind.FIXED_ASSET_INTANGIBLE)
-        assert tx.flow_category_l2 == "investing"
-
-    def test_borrowing_derives_financing(self, db, seed_data):
-        """借款流入派生为筹资类（#216 AC：不再恒为 operating）"""
-        tx = self.record(db, seed_data, business_kind=FlowBusinessKind.BORROWING)
-        assert tx.flow_category_l2 == "financing"
-
-    def test_personal_advance_repayment_derives_financing(self, db, seed_data):
-        """偿还个人垫付派生为筹资类（#216 需求方拍定）"""
-        tx = self.record(db, seed_data, business_kind=FlowBusinessKind.PERSONAL_ADVANCE_REPAYMENT)
-        assert tx.flow_category_l2 == "financing"
-
-    def test_project_cost_derives_operating(self, db, seed_data):
-        tx = self.record(db, seed_data, business_kind=FlowBusinessKind.PROJECT_COST)
-        assert tx.flow_category_l2 == "operating"
-
-    def test_bank_fee_interest_derives_operating(self, db, seed_data):
-        tx = self.record(db, seed_data, business_kind=FlowBusinessKind.BANK_FEE_INTEREST)
-        assert tx.flow_category_l2 == "operating"
+    @pytest.mark.parametrize(
+        "business_kind,expected_category",
+        [
+            (FlowBusinessKind.PAYMENT_RECEIPT, "operating"),
+            (FlowBusinessKind.FIXED_ASSET_INTANGIBLE, "investing"),
+            (FlowBusinessKind.BORROWING, "financing"),
+            (FlowBusinessKind.PERSONAL_ADVANCE_REPAYMENT, "financing"),
+            (FlowBusinessKind.PROJECT_COST, "operating"),
+            (FlowBusinessKind.BANK_FEE_INTEREST, "operating"),
+        ],
+        ids=["payment_receipt", "fixed_asset_purchase", "borrowing",
+             "personal_advance_repayment", "project_cost", "bank_fee_interest"],
+    )
+    def test_business_kind_derives_category(self, db, seed_data, business_kind, expected_category):
+        """business_kind 唯一派生分类（#216 AC：固定资产/借款/还垫付不再恒为 operating）"""
+        tx = self.record(db, seed_data, business_kind=business_kind)
+        assert tx.flow_category_l2 == expected_category
 
     def test_business_kind_and_flow_category_both_missing_rejected(self, db, seed_data):
         """两者都不传：引擎拒绝写入，不静默兑默认"""

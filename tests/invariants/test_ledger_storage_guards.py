@@ -40,13 +40,21 @@ def guarded_session(db):
 
 
 class TestMoveLineImmutable:
-    def test_update_move_line_rejected(self, guarded_session):
+    @pytest.mark.parametrize(
+        "sql,expected_fragment",
+        [
+            ("UPDATE account_move_lines SET debit_l2=1 WHERE id=1", "禁止 UPDATE"),
+            ("UPDATE account_move_lines SET partner_id=99 WHERE id=1", "禁止 UPDATE"),
+            ("UPDATE account_move_lines SET move_id=77 WHERE id=1", "禁止 UPDATE"),
+            ("DELETE FROM account_move_lines WHERE id=1", "禁止 DELETE"),
+        ],
+        ids=["update_debit", "update_partner_field", "update_move_assignment", "delete_line"],
+    )
+    def test_immutable_write_rejected(self, guarded_session, sql, expected_fragment):
         with pytest.raises(IntegrityError) as excinfo:
-            guarded_session.execute(text(
-                "UPDATE account_move_lines SET debit_l2=1 WHERE id=1"
-            ))
+            guarded_session.execute(text(sql))
         guarded_session.rollback()
-        assert "禁止 UPDATE" in str(excinfo.value)
+        assert expected_fragment in str(excinfo.value)
 
     def test_update_reconciliation_state_passes(self, guarded_session):
         """核销状态推进（reconciled、amount_residual_l2）是生产核销流程的合法 UPDATE"""
@@ -73,28 +81,6 @@ class TestMoveLineImmutable:
         guarded_session.rollback()
         assert row == (90.0,)
 
-    def test_update_partner_field_rejected(self, guarded_session):
-        with pytest.raises(IntegrityError) as excinfo:
-            guarded_session.execute(text(
-                "UPDATE account_move_lines SET partner_id=99 WHERE id=1"
-            ))
-        guarded_session.rollback()
-        assert "禁止 UPDATE" in str(excinfo.value)
-
-    def test_update_move_assignment_rejected(self, guarded_session):
-        with pytest.raises(IntegrityError) as excinfo:
-            guarded_session.execute(text(
-                "UPDATE account_move_lines SET move_id=77 WHERE id=1"
-            ))
-        guarded_session.rollback()
-        assert "禁止 UPDATE" in str(excinfo.value)
-
-    def test_delete_move_line_rejected(self, guarded_session):
-        with pytest.raises(IntegrityError) as excinfo:
-            guarded_session.execute(text("DELETE FROM account_move_lines WHERE id=1"))
-        guarded_session.rollback()
-        assert "禁止 DELETE" in str(excinfo.value)
-
     def test_delete_truth_source_tables_rejected(self, guarded_session):
         """5 张真相源表整行 DELETE 全部被拒（历史完整性保护）"""
         rejected = []
@@ -109,72 +95,57 @@ class TestMoveLineImmutable:
 
 
 class TestMoveLineRowConstraints:
-    def test_insert_both_sides_nonzero_rejected(self, guarded_session):
+    @pytest.mark.parametrize(
+        "sql,expected_fragment",
+        [
+            ("INSERT INTO account_move_lines (id, move_id, ledger_account_id, debit_l2, credit_l2) "
+             "VALUES (2, 1, 1, 100.0, 50.0)", "借贷互斥"),
+            ("INSERT INTO account_move_lines (id, move_id, ledger_account_id, debit_l2, credit_l2) "
+             "VALUES (2, 1, 1, -1.0, 0)", "非负"),
+            ("INSERT INTO account_move_lines (id, move_id, ledger_account_id, debit_l2, credit_l2) "
+             "VALUES (2, 1, 1, 0, -1.0)", "非负"),
+        ],
+        ids=["both_sides_nonzero", "negative_debit", "negative_credit"],
+    )
+    def test_row_constraint_rejected(self, guarded_session, sql, expected_fragment):
         with pytest.raises(IntegrityError) as excinfo:
-            guarded_session.execute(text(
-                "INSERT INTO account_move_lines (id, move_id, ledger_account_id, debit_l2, credit_l2) "
-                "VALUES (2, 1, 1, 100.0, 50.0)"
-            ))
+            guarded_session.execute(text(sql))
         guarded_session.rollback()
-        assert "借贷互斥" in str(excinfo.value)
+        assert expected_fragment in str(excinfo.value)
 
-    def test_insert_negative_debit_rejected(self, guarded_session):
-        with pytest.raises(IntegrityError) as excinfo:
-            guarded_session.execute(text(
-                "INSERT INTO account_move_lines (id, move_id, ledger_account_id, debit_l2, credit_l2) "
-                "VALUES (2, 1, 1, -1.0, 0)"
-            ))
+    @pytest.mark.parametrize(
+        "write_sql,select_sql,expected_row",
+        [
+            ("INSERT INTO account_move_lines (id, move_id, ledger_account_id, debit_l2, credit_l2) "
+             "VALUES (2, 1, 1, 100.0, 0)",
+             "SELECT debit_l2, credit_l2 FROM account_move_lines WHERE id=2", (100.0, 0)),
+            # NULL 不归行级约束管（必填报错在应用层），触发器放行
+            ("INSERT INTO account_move_lines (id, move_id, ledger_account_id) VALUES (2, 1, 1)",
+             "SELECT debit_l2, credit_l2 FROM account_move_lines WHERE id=2", (None, None)),
+        ],
+        ids=["single_side", "null_amounts"],
+    )
+    def test_row_constraint_insert_passes(self, guarded_session, write_sql, select_sql, expected_row):
+        guarded_session.execute(text(write_sql))
+        row = guarded_session.execute(text(select_sql)).fetchone()
         guarded_session.rollback()
-        assert "非负" in str(excinfo.value)
-
-    def test_insert_negative_credit_rejected(self, guarded_session):
-        with pytest.raises(IntegrityError) as excinfo:
-            guarded_session.execute(text(
-                "INSERT INTO account_move_lines (id, move_id, ledger_account_id, debit_l2, credit_l2) "
-                "VALUES (2, 1, 1, 0, -1.0)"
-            ))
-        guarded_session.rollback()
-        assert "非负" in str(excinfo.value)
-
-    def test_insert_single_side_passes(self, guarded_session):
-        guarded_session.execute(text(
-            "INSERT INTO account_move_lines (id, move_id, ledger_account_id, debit_l2, credit_l2) "
-            "VALUES (2, 1, 1, 100.0, 0)"
-        ))
-        row = guarded_session.execute(
-            text("SELECT debit_l2, credit_l2 FROM account_move_lines WHERE id=2")
-        ).fetchone()
-        guarded_session.rollback()
-        assert row == (100.0, 0)
-
-    def test_insert_null_amounts_pass(self, guarded_session):
-        """NULL 不归行级约束管（必填报错在应用层），触发器放行"""
-        guarded_session.execute(text(
-            "INSERT INTO account_move_lines (id, move_id, ledger_account_id) VALUES (2, 1, 1)"
-        ))
-        row = guarded_session.execute(
-            text("SELECT debit_l2, credit_l2 FROM account_move_lines WHERE id=2")
-        ).fetchone()
-        guarded_session.rollback()
-        assert row == (None, None)
+        assert row == expected_row
 
 
 class TestInventoryRowConstraints:
-    def test_insert_negative_quantity_rejected(self, guarded_session):
+    @pytest.mark.parametrize(
+        "sql",
+        [
+            "INSERT INTO inventory (id, account_id, product_id, quantity_l4, average_cost_l4) "
+            "VALUES (1, 1, 1, -5, 0)",
+            "INSERT INTO inventory (id, account_id, product_id, quantity_l4, average_cost_l4) "
+            "VALUES (1, 1, 1, 5, -0.5)",
+        ],
+        ids=["negative_quantity", "negative_average_cost"],
+    )
+    def test_insert_negative_rejected(self, guarded_session, sql):
         with pytest.raises(IntegrityError) as excinfo:
-            guarded_session.execute(text(
-                "INSERT INTO inventory (id, account_id, product_id, quantity_l4, average_cost_l4) "
-                "VALUES (1, 1, 1, -5, 0)"
-            ))
-        guarded_session.rollback()
-        assert "非负" in str(excinfo.value)
-
-    def test_insert_negative_average_cost_rejected(self, guarded_session):
-        with pytest.raises(IntegrityError) as excinfo:
-            guarded_session.execute(text(
-                "INSERT INTO inventory (id, account_id, product_id, quantity_l4, average_cost_l4) "
-                "VALUES (1, 1, 1, 5, -0.5)"
-            ))
+            guarded_session.execute(text(sql))
         guarded_session.rollback()
         assert "非负" in str(excinfo.value)
 
@@ -203,55 +174,36 @@ class TestSingleSideAmountNonZero:
         guarded_session.rollback()
         assert "不得为 0" in str(excinfo.value)
 
-    def test_insert_negative_payment_passes_for_reversal(self, guarded_session):
-        """红冲付款写负金额行（reversal_ops.py），是合法业务方向"""
-        guarded_session.execute(text(
-            "INSERT INTO payments (id, account_id, payment_type, source_type, source_id, "
-            "amount_l1, withholding_tax_amount_l1, payment_method, payment_date_l1) "
-            "VALUES (1, 1, 'expense', 'expense', 1, -10.0, 0, 'company', '2026-01-01')"
-        ))
-        row = guarded_session.execute(
-            text("SELECT amount_l1 FROM payments WHERE id=1")
-        ).fetchone()
+    @pytest.mark.parametrize(
+        "write_sql,select_sql,expected_row",
+        [
+            ("INSERT INTO payments (id, account_id, payment_type, source_type, source_id, "
+             "amount_l1, withholding_tax_amount_l1, payment_method, payment_date_l1) "
+             "VALUES (1, 1, 'expense', 'expense', 1, 10.0, 0, 'company', '2026-01-01')",
+             "SELECT amount_l1 FROM payments WHERE id=1", (10.0,)),
+            # 红冲付款写负金额行（reversal_ops.py），是合法业务方向
+            ("INSERT INTO payments (id, account_id, payment_type, source_type, source_id, "
+             "amount_l1, withholding_tax_amount_l1, payment_method, payment_date_l1) "
+             "VALUES (1, 1, 'expense', 'expense', 1, -10.0, 0, 'company', '2026-01-01')",
+             "SELECT amount_l1 FROM payments WHERE id=1", (-10.0,)),
+            ("INSERT INTO receipts (id, account_id, receipt_type, source_type, source_id, "
+             "amount_l1, receipt_method, receipt_date_l1) "
+             "VALUES (1, 1, 'sale', 'sale_order', 1, 5.0, 'company', '2026-01-01')",
+             "SELECT amount_l1 FROM receipts WHERE id=1", (5.0,)),
+            # 红冲收款写负金额行（reversal_ops.py），是合法业务方向
+            ("INSERT INTO receipts (id, account_id, receipt_type, source_type, source_id, "
+             "amount_l1, receipt_method, receipt_date_l1) "
+             "VALUES (1, 1, 'sale', 'sale_order', 1, -5.0, 'company', '2026-01-01')",
+             "SELECT amount_l1 FROM receipts WHERE id=1", (-5.0,)),
+        ],
+        ids=["payment_positive", "payment_negative_reversal",
+             "receipt_positive", "receipt_negative_reversal"],
+    )
+    def test_amount_insert_passes(self, guarded_session, write_sql, select_sql, expected_row):
+        guarded_session.execute(text(write_sql))
+        row = guarded_session.execute(text(select_sql)).fetchone()
         guarded_session.rollback()
-        assert row == (-10.0,)
-
-    def test_insert_positive_payment_passes(self, guarded_session):
-        guarded_session.execute(text(
-            "INSERT INTO payments (id, account_id, payment_type, source_type, source_id, "
-            "amount_l1, withholding_tax_amount_l1, payment_method, payment_date_l1) "
-            "VALUES (1, 1, 'expense', 'expense', 1, 10.0, 0, 'company', '2026-01-01')"
-        ))
-        row = guarded_session.execute(
-            text("SELECT amount_l1 FROM payments WHERE id=1")
-        ).fetchone()
-        guarded_session.rollback()
-        assert row == (10.0,)
-
-    def test_insert_negative_receipt_passes_for_reversal(self, guarded_session):
-        """红冲收款写负金额行（reversal_ops.py），是合法业务方向"""
-        guarded_session.execute(text(
-            "INSERT INTO receipts (id, account_id, receipt_type, source_type, source_id, "
-            "amount_l1, receipt_method, receipt_date_l1) "
-            "VALUES (1, 1, 'sale', 'sale_order', 1, -5.0, 'company', '2026-01-01')"
-        ))
-        row = guarded_session.execute(
-            text("SELECT amount_l1 FROM receipts WHERE id=1")
-        ).fetchone()
-        guarded_session.rollback()
-        assert row == (-5.0,)
-
-    def test_insert_positive_receipt_passes(self, guarded_session):
-        guarded_session.execute(text(
-            "INSERT INTO receipts (id, account_id, receipt_type, source_type, source_id, "
-            "amount_l1, receipt_method, receipt_date_l1) "
-            "VALUES (1, 1, 'sale', 'sale_order', 1, 5.0, 'company', '2026-01-01')"
-        ))
-        row = guarded_session.execute(
-            text("SELECT amount_l1 FROM receipts WHERE id=1")
-        ).fetchone()
-        guarded_session.rollback()
-        assert row == (5.0,)
+        assert row == expected_row
 
 
 class TestGuardCompleteness:

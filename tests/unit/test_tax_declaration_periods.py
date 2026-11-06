@@ -116,29 +116,22 @@ class TestResolveVatPeriod:
 class TestLegacyDeclaration:
     """已保存快照不改写，只按当前确认边界标记旧口径。"""
 
-    def test_saved_old_range_is_legacy(self, db):
+    @pytest.mark.parametrize(
+        "period,decl_type,start,end,expected_legacy",
+        [
+            ("2026-Q2", "small_scale", date(2026, 4, 1), date(2026, 5, 31), True),
+            ("2026-Q2", "small_scale", date(2026, 4, 1), date(2026, 6, 16), False),
+            ("2026-06", "small_scale", date(2026, 6, 17), date(2026, 6, 30), True),
+        ],
+        ids=["旧口径区间", "贴合当前边界", "类型与边界冲突"],
+    )
+    def test_saved_snapshot_legacy_judgement(self, db, period, decl_type, start, end,
+                                             expected_legacy):
         account = ensure_default_account(db)
         _switch_to_general(db, account)
-        row = _declaration(db, account.id, "2026-Q2", "small_scale",
-                           date(2026, 4, 1), date(2026, 5, 31))
+        row = _declaration(db, account.id, period, decl_type, start, end)
 
-        assert is_legacy_period(db, account.id, row) is True
-
-    def test_saved_range_matching_current_boundary_is_not_legacy(self, db):
-        account = ensure_default_account(db)
-        _switch_to_general(db, account)
-        row = _declaration(db, account.id, "2026-Q2", "small_scale",
-                           date(2026, 4, 1), date(2026, 6, 16))
-
-        assert is_legacy_period(db, account.id, row) is False
-
-    def test_saved_type_conflicting_with_boundary_is_legacy(self, db):
-        account = ensure_default_account(db)
-        _switch_to_general(db, account)
-        row = _declaration(db, account.id, "2026-06", "small_scale",
-                           date(2026, 6, 17), date(2026, 6, 30))
-
-        assert is_legacy_period(db, account.id, row) is True
+        assert is_legacy_period(db, account.id, row) is expected_legacy
 
     def test_unknown_identity_cannot_be_judged(self, db):
         account = models.Account(name="无身份账本", code="no-identity",

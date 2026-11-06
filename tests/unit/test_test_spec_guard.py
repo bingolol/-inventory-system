@@ -15,6 +15,8 @@ import ast
 import re
 from pathlib import Path
 
+import pytest
+
 UNIT_DIR = Path(__file__).resolve().parent
 REPO_ROOT = UNIT_DIR.parents[1]
 FRONTEND_UNIT_DIR = REPO_ROOT / "frontend" / "tests" / "unit"
@@ -253,8 +255,11 @@ def test_no_assert(db):
         assert expected in joined, f"未捕获 {expected}：\n{joined}"
 
 
-def test_fixture_creating_engine_needs_allowlist():
-    source = '''
+@pytest.mark.parametrize(
+    "source,expected_fragment",
+    [
+        # fixture 里建引擎：必须先登记白名单
+        ('''
 import pytest
 from sqlalchemy import create_engine
 
@@ -265,9 +270,26 @@ def ledger():
 
 def test_ok(ledger):
     assert ledger is not None
-'''
+''', "未登记白名单"),
+        # 测试体内建引擎
+        ('''
+from sqlalchemy import create_engine as ce
+
+def test_bad():
+    engine = ce("sqlite:///:memory:")
+    assert engine is not None
+''', "禁止自行创建数据库引擎"),
+        # 硬编码 id 过滤
+        ('''
+def test_bad(db):
+    assert db.query(Account).filter_by(id=1).one() is not None
+''', "filter_by(id=1)"),
+    ],
+    ids=["fixture建引擎", "体内建引擎", "硬编码id过滤"],
+)
+def test_g52_shape_is_flagged(source, expected_fragment):
     problems = scan_python_source("test_other.py", source)
-    assert any("未登记白名单" in p for p in problems)
+    assert any(expected_fragment in p for p in problems)
 
 
 def test_scanner_accepts_clean_source():
@@ -318,27 +340,6 @@ def test_unit_conftest_uses_memory_db():
     source = (UNIT_DIR / "conftest.py").read_text(encoding="utf-8")
     assert "sqlite:///:memory:" in source
     assert "datetime.now(" not in source and "date.today(" not in source
-
-
-def test_engine_creation_in_test_body_is_flagged():
-    source = '''
-from sqlalchemy import create_engine as ce
-
-def test_bad():
-    engine = ce("sqlite:///:memory:")
-    assert engine is not None
-'''
-    problems = scan_python_source("test_other.py", source)
-    assert any("禁止自行创建数据库引擎" in p for p in problems)
-
-
-def test_filter_by_hardcoded_id_is_flagged():
-    source = '''
-def test_bad(db):
-    assert db.query(Account).filter_by(id=1).one() is not None
-'''
-    problems = scan_python_source("test_other.py", source)
-    assert any("filter_by(id=1)" in p for p in problems)
 
 
 def test_account_id_comparison_is_flagged():

@@ -137,16 +137,36 @@ def _codes(lines):
     return [line["account_code"] for line in lines]
 
 
+class TestMissingTruthKeysRejected:
+    """缺值即拒族（#241）：各单据族必填真相源键缺失时必须抛
+    TRUTH_SOURCE_FIELD_MISSING，且报错定位到缺失的那个键。
+    「带真实事实按事实落位」的正例留在各主题类。"""
+
+    @pytest.mark.parametrize(
+        "get_source,move_type,field",
+        [
+            (_purchase_source, "purchase_order", "payment_method"),
+            (_purchase_source, "purchase_order", "inventory_account_code"),
+            (_sale_source, "sale_order", "account_config"),
+            (_payment_source, "payment", "debit_account_code"),
+            (_payment_source, "payment", "partner_type"),
+            (_expense_source, "expense", "credit_account_code"),
+        ],
+        ids=["purchase-payment_method", "purchase-inventory_account",
+             "sale-account_config", "payment-debit_account",
+             "payment-partner_type", "expense-credit_account"],
+    )
+    def test_missing_truth_key_rejected(self, db, get_source, move_type, field):
+        source = get_source()
+        source.pop(field)
+        with pytest.raises(BusinessError) as exc:
+            _build(db, move_type, source)
+        assert exc.value.code == "TRUTH_SOURCE_FIELD_MISSING"
+        assert exc.value.data["field"] == field
+
+
 class TestPurchasePaymentMethod:
     """payment_method 决定贷方 2202/2241：缺值不猜 company"""
-
-    def test_missing_payment_method_rejected(self, db):
-        source = _purchase_source()
-        source.pop("payment_method")
-        with pytest.raises(BusinessError) as exc:
-            _build(db, "purchase_order", source)
-        assert exc.value.code == "TRUTH_SOURCE_FIELD_MISSING"
-        assert exc.value.data["field"] == "payment_method"
 
     def test_private_advance_posts_other_payables(self, db):
         lines, _, _ = _build(db, "purchase_order",
@@ -160,14 +180,6 @@ class TestPurchasePaymentMethod:
 
 class TestPurchaseInventoryAccount:
     """存货科目按采购用途登记：缺值不猜 1405"""
-
-    def test_missing_inventory_account_rejected(self, db):
-        source = _purchase_source()
-        source.pop("inventory_account_code")
-        with pytest.raises(BusinessError) as exc:
-            _build(db, "purchase_order", source)
-        assert exc.value.code == "TRUTH_SOURCE_FIELD_MISSING"
-        assert exc.value.data["field"] == "inventory_account_code"
 
     def test_materials_posts_raw_materials(self, db):
         lines, _, _ = _build(db, "purchase_order",
@@ -205,14 +217,6 @@ class TestPurchaseVatDeduction:
 class TestSaleTaxpayerIdentity:
     """销项科目由纳税人身份决定：缺身份不猜 general"""
 
-    def test_missing_identity_rejected(self, db):
-        source = _sale_source()
-        source.pop("account_config")
-        with pytest.raises(BusinessError) as exc:
-            _build(db, "sale_order", source)
-        assert exc.value.code == "TRUTH_SOURCE_FIELD_MISSING"
-        assert exc.value.data["field"] == "account_config"
-
     def test_general_uses_output_vat(self, db):
         lines, _, _ = _build(db, "sale_order", _sale_source())
         assert "222101" in _codes(lines)
@@ -226,25 +230,9 @@ class TestSaleTaxpayerIdentity:
 class TestPaymentAccountsAndPartner:
     """付款借方科目与往来类型由结算对象派生：缺值不猜"""
 
-    def test_missing_debit_account_rejected(self, db):
-        source = _payment_source()
-        source.pop("debit_account_code")
-        with pytest.raises(BusinessError) as exc:
-            _build(db, "payment", source)
-        assert exc.value.code == "TRUTH_SOURCE_FIELD_MISSING"
-        assert exc.value.data["field"] == "debit_account_code"
-
     def test_salary_debit_payroll_payable(self, db):
         lines, _, _ = _build(db, "payment", _payment_source(debit_account_code="2211"))
         assert lines[0]["account_code"] == "2211"
-
-    def test_missing_partner_type_with_partner_rejected(self, db):
-        source = _payment_source()
-        source.pop("partner_type")
-        with pytest.raises(BusinessError) as exc:
-            _build(db, "payment", source)
-        assert exc.value.code == "TRUTH_SOURCE_FIELD_MISSING"
-        assert exc.value.data["field"] == "partner_type"
 
     def test_partner_type_flows_to_line(self, db):
         lines, _, _ = _build(db, "payment", _payment_source())
@@ -253,14 +241,6 @@ class TestPaymentAccountsAndPartner:
 
 class TestExpenseCreditAccount:
     """费用贷方结算科目按结算事实派生：缺值不猜 2202"""
-
-    def test_missing_credit_account_rejected(self, db):
-        source = _expense_source()
-        source.pop("credit_account_code")
-        with pytest.raises(BusinessError) as exc:
-            _build(db, "expense", source)
-        assert exc.value.code == "TRUTH_SOURCE_FIELD_MISSING"
-        assert exc.value.data["field"] == "credit_account_code"
 
     def test_payroll_credit_account(self, db):
         lines, _, _ = _build(db, "expense", _expense_source(credit_account_code="2211"))
@@ -387,12 +367,8 @@ _TRUTH_KEYS = (
 class TestMutationSelfCheck:
     """破坏自检：凭证引擎不得再出现「缺值猜业务值」的读法。
 
-    实测方式（报告里贴了输出）：把 _require_truth 调用改回
-    source.get("payment_method", "company") 后，本文件 3 条用例转红
-    （TestPurchasePaymentMethod / TestAssetDisposalAndPurchase /
-    test_missing_payment_method_rejected），恢复后 30 条全绿。
-
-    本用例把同一事实钉在源码形状上：真回退时不必依赖人工再跑一次变异。
+    本用例把该事实钉在源码形状上：_require_truth 之外任何对真相源键的
+    .get(键, 业务字面量) 读法都会被判红，缺值回退不依赖人工跑变异才发现。
     """
 
     def test_engine_reads_truth_keys_without_business_default(self):
