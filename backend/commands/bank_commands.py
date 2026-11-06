@@ -26,6 +26,7 @@ from schemas.bank import (
     BankTransactionOut,
 )
 from utils import _d
+from utils.price import ROUND_HALF_UP
 
 
 # ═══════════════════════════════════════════════════════════
@@ -67,7 +68,7 @@ class CreateBankAccountHandler(CommandHandler):
             _models.OpeningBalance.account_id == cmd.account_id,
         ).order_by(_models.OpeningBalance.date_l1.desc()).first()
         if latest_ob and latest_ob.bank_balance_l1 and latest_ob.bank_balance_l1 > 0:
-            bank_account.balance_l4 = Decimal(str(latest_ob.bank_balance_l1)).quantize(Decimal("0.01"))
+            bank_account.balance_l4 = Decimal(str(latest_ob.bank_balance_l1)).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
 
         log_op(db, cmd.account_id, "create", "bank_account", bank_account.id,
                f"创建银行账户: {data.bank_name} {data.account_number}", operator=cmd.operator)

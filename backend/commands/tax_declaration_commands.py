@@ -21,7 +21,7 @@ from finance_integration import post_journal, get_or_create_ledger_id
 from errors import BusinessError, ErrorCode
 from lineage import reads, writes
 from utils import _d, Q2
-from utils.price import TAX_RATE_QUANT
+from utils.price import TAX_RATE_QUANT, ROUND_HALF_UP
 from utils.period import quarter_bounds
 from policy.entity_profile import build_profile
 from services.taxpayer_history import resolve_identity_for_period_by_account
@@ -129,13 +129,13 @@ class DeclareVATHandler(CommandHandler):
             account_id=cmd.account_id,
             period=cmd.period,
             taxpayer_type=taxpayer_type,
-            total_revenue_l1=vat_result.total_revenue_l1.quantize(Q2),
-            output_tax_l1=agg["output_tax_l1"].quantize(Q2),
+            total_revenue_l1=vat_result.total_revenue_l1.quantize(Q2, rounding=ROUND_HALF_UP),
+            output_tax_l1=agg["output_tax_l1"].quantize(Q2, rounding=ROUND_HALF_UP),
             output_tax_semantics=OUTPUT_TAX_SEMANTICS_INVOICE_TAX_TOTAL,
-            input_tax_l1=agg["input_tax_l1"].quantize(Q2),
-            vat_payable_l1=vat_result.tax_payable.quantize(Q2),
-            declared_vat_l1=_d(cmd.declared_vat_l1).quantize(Q2) if cmd.declared_vat_l1 is not None else None,
-            carry_forward_l1=carry_forward_l1.quantize(Q2),
+            input_tax_l1=agg["input_tax_l1"].quantize(Q2, rounding=ROUND_HALF_UP),
+            vat_payable_l1=vat_result.tax_payable.quantize(Q2, rounding=ROUND_HALF_UP),
+            declared_vat_l1=_d(cmd.declared_vat_l1).quantize(Q2, rounding=ROUND_HALF_UP) if cmd.declared_vat_l1 is not None else None,
+            carry_forward_l1=carry_forward_l1.quantize(Q2, rounding=ROUND_HALF_UP),
             period_start=resolved["period_start"],
             period_end=resolved["period_end"],
             declared_at=cmd.declared_at,
@@ -166,7 +166,7 @@ class DeclareVATHandler(CommandHandler):
                 })
 
         log_op(db, cmd.account_id, "create", "vat_declaration", declaration.id,
-             f"VAT 申报声明: 期间={cmd.period}, 建议={vat_result.tax_payable.quantize(Q2)}, "
+             f"VAT 申报声明: 期间={cmd.period}, 建议={vat_result.tax_payable.quantize(Q2, rounding=ROUND_HALF_UP)}, "
              f"实际申报={declaration.declared_vat_l1 if declaration.declared_vat_l1 is not None else '未提供'}, "
              f"核实状态={declaration.verification_status}", operator=cmd.operator)
         db.flush()
@@ -191,18 +191,18 @@ class DeclareVATHandler(CommandHandler):
             "period_start": resolved["period_start"].isoformat(),
             "period_end": resolved["period_end"].isoformat(),
             "legacy_period": False,
-            "vat_payable_l1": float(vat_result.tax_payable.quantize(Q2)),
-            "total_revenue_l1": float(vat_result.total_revenue_l1.quantize(Q2)),
-            "output_tax_l1": float(agg["output_tax_l1"].quantize(Q2)),
-            "input_tax_l1": float(agg["input_tax_l1"].quantize(Q2)),
-            "carry_forward_l1": float(carry_forward_l1.quantize(Q2)),
+            "vat_payable_l1": float(vat_result.tax_payable.quantize(Q2, rounding=ROUND_HALF_UP)),
+            "total_revenue_l1": float(vat_result.total_revenue_l1.quantize(Q2, rounding=ROUND_HALF_UP)),
+            "output_tax_l1": float(agg["output_tax_l1"].quantize(Q2, rounding=ROUND_HALF_UP)),
+            "input_tax_l1": float(agg["input_tax_l1"].quantize(Q2, rounding=ROUND_HALF_UP)),
+            "carry_forward_l1": float(carry_forward_l1.quantize(Q2, rounding=ROUND_HALF_UP)),
             "policy_period": vat_result.policy_period,
             "threshold_amount": vat_result.threshold_amount,
             "threshold_inclusive": vat_result.threshold_inclusive,
             "is_at_or_above_threshold": vat_result.is_at_or_above_threshold,
-            "ordinary_tax": float(vat_result.ordinary_tax.quantize(Q2)),
-            "special_tax_1pct": float(vat_result.special_tax_1pct.quantize(Q2)),
-            "special_tax_3pct": float(vat_result.special_tax_3pct.quantize(Q2)),
+            "ordinary_tax": float(vat_result.ordinary_tax.quantize(Q2, rounding=ROUND_HALF_UP)),
+            "special_tax_1pct": float(vat_result.special_tax_1pct.quantize(Q2, rounding=ROUND_HALF_UP)),
+            "special_tax_3pct": float(vat_result.special_tax_3pct.quantize(Q2, rounding=ROUND_HALF_UP)),
             "reduction_item": vat_result.reduction_item,
             "declared_vat_l1": float(declaration.declared_vat_l1) if declaration.declared_vat_l1 is not None else None,
             "declared_at": declaration.declared_at.isoformat() if declaration.declared_at else None,
@@ -314,17 +314,17 @@ class DeclareIncomeTaxHandler(CommandHandler):
             surcharge_halved_l3=account.surcharge_halved_l3 if account else None)
 
         declared_prepaid = (system["prepaid_tax"] if cmd.declared_prepaid_cumulative is None
-                            else _d(cmd.declared_prepaid_cumulative)).quantize(Q2)
+                            else _d(cmd.declared_prepaid_cumulative)).quantize(Q2, rounding=ROUND_HALF_UP)
         reduction = (system["small_micro_discount"] if cmd.reduction_amount is None
-                     else _d(cmd.reduction_amount)).quantize(Q2)
+                     else _d(cmd.reduction_amount)).quantize(Q2, rounding=ROUND_HALF_UP)
         actual_tax_payable = (system["actual_tax_payable"] if cmd.actual_tax_payable is None
-                              else _d(cmd.actual_tax_payable)).quantize(Q2)
-        special_prepaid = _d(cmd.special_business_prepaid).quantize(Q2)
-        expected_supplement = (actual_tax_payable - declared_prepaid - special_prepaid).quantize(Q2)
+                              else _d(cmd.actual_tax_payable)).quantize(Q2, rounding=ROUND_HALF_UP)
+        special_prepaid = _d(cmd.special_business_prepaid).quantize(Q2, rounding=ROUND_HALF_UP)
+        expected_supplement = (actual_tax_payable - declared_prepaid - special_prepaid).quantize(Q2, rounding=ROUND_HALF_UP)
         if cmd.tax_supplement is None:
             tax_supplement = expected_supplement
         else:
-            tax_supplement = _d(cmd.tax_supplement).quantize(Q2)
+            tax_supplement = _d(cmd.tax_supplement).quantize(Q2, rounding=ROUND_HALF_UP)
             if tax_supplement != expected_supplement:
                 raise BusinessError(
                     code=ErrorCode.VALIDATION_ERROR,
@@ -347,8 +347,8 @@ class DeclareIncomeTaxHandler(CommandHandler):
             tax_and_surcharge_l1=system["tax_and_surcharge"],
             operating_expenses_l1=system["operating_expenses"],
             actual_profit_l1=system["actual_profit"],
-            tax_rate_l1=_d(system["tax_rate"]).quantize(TAX_RATE_QUANT),
-            tax_payable_l1=(actual_tax_payable + reduction).quantize(Q2),
+            tax_rate_l1=_d(system["tax_rate"]).quantize(TAX_RATE_QUANT, rounding=ROUND_HALF_UP),
+            tax_payable_l1=(actual_tax_payable + reduction).quantize(Q2, rounding=ROUND_HALF_UP),
             reduction_amount_l1=reduction,
             actual_tax_payable_l1=actual_tax_payable,
             declared_prepaid_cumulative_l1=declared_prepaid,
@@ -373,18 +373,18 @@ class DeclareIncomeTaxHandler(CommandHandler):
             "period_start": period_start.isoformat(),
             "period_end": period_end.isoformat(),
             "income_type": declaration.income_type,
-            "operating_revenue_l1": _d(declaration.operating_revenue_l1).quantize(Q2),
-            "operating_cost_l1": _d(declaration.operating_cost_l1).quantize(Q2),
-            "tax_and_surcharge_l1": _d(declaration.tax_and_surcharge_l1).quantize(Q2),
-            "operating_expenses_l1": _d(declaration.operating_expenses_l1).quantize(Q2),
-            "actual_profit_l1": _d(declaration.actual_profit_l1).quantize(Q2),
-            "tax_rate_l1": _d(declaration.tax_rate_l1).quantize(TAX_RATE_QUANT),
-            "tax_payable_l1": _d(declaration.tax_payable_l1).quantize(Q2),
-            "reduction_amount_l1": _d(declaration.reduction_amount_l1).quantize(Q2),
-            "actual_tax_payable_l1": _d(declaration.actual_tax_payable_l1).quantize(Q2),
-            "declared_prepaid_cumulative_l1": _d(declaration.declared_prepaid_cumulative_l1).quantize(Q2),
-            "special_business_prepaid_l1": _d(declaration.special_business_prepaid_l1).quantize(Q2),
-            "tax_supplement_l1": _d(declaration.tax_supplement_l1).quantize(Q2),
+            "operating_revenue_l1": _d(declaration.operating_revenue_l1).quantize(Q2, rounding=ROUND_HALF_UP),
+            "operating_cost_l1": _d(declaration.operating_cost_l1).quantize(Q2, rounding=ROUND_HALF_UP),
+            "tax_and_surcharge_l1": _d(declaration.tax_and_surcharge_l1).quantize(Q2, rounding=ROUND_HALF_UP),
+            "operating_expenses_l1": _d(declaration.operating_expenses_l1).quantize(Q2, rounding=ROUND_HALF_UP),
+            "actual_profit_l1": _d(declaration.actual_profit_l1).quantize(Q2, rounding=ROUND_HALF_UP),
+            "tax_rate_l1": _d(declaration.tax_rate_l1).quantize(TAX_RATE_QUANT, rounding=ROUND_HALF_UP),
+            "tax_payable_l1": _d(declaration.tax_payable_l1).quantize(Q2, rounding=ROUND_HALF_UP),
+            "reduction_amount_l1": _d(declaration.reduction_amount_l1).quantize(Q2, rounding=ROUND_HALF_UP),
+            "actual_tax_payable_l1": _d(declaration.actual_tax_payable_l1).quantize(Q2, rounding=ROUND_HALF_UP),
+            "declared_prepaid_cumulative_l1": _d(declaration.declared_prepaid_cumulative_l1).quantize(Q2, rounding=ROUND_HALF_UP),
+            "special_business_prepaid_l1": _d(declaration.special_business_prepaid_l1).quantize(Q2, rounding=ROUND_HALF_UP),
+            "tax_supplement_l1": _d(declaration.tax_supplement_l1).quantize(Q2, rounding=ROUND_HALF_UP),
             "form_version": declaration.form_version,
             "source_evidence": declaration.source_evidence,
             "notes": declaration.notes,
@@ -400,8 +400,8 @@ class DeclareIncomeTaxHandler(CommandHandler):
                 "tax_supplement": system["tax_supplement"],
             },
             "differences": {
-                "system_vs_declared_tax_payable": (actual_tax_payable - _d(system["actual_tax_payable"])).quantize(Q2),
-                "declared_prepaid_vs_system": (declared_prepaid - _d(system["prepaid_tax"])).quantize(Q2),
+                "system_vs_declared_tax_payable": (actual_tax_payable - _d(system["actual_tax_payable"])).quantize(Q2, rounding=ROUND_HALF_UP),
+                "declared_prepaid_vs_system": (declared_prepaid - _d(system["prepaid_tax"])).quantize(Q2, rounding=ROUND_HALF_UP),
             },
         }
 

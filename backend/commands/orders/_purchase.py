@@ -3,7 +3,7 @@
 import time
 from collections import Counter
 from datetime import datetime
-from decimal import Decimal, ROUND_HALF_UP
+from decimal import Decimal
 from typing import Any, List, Optional
 
 import models
@@ -19,7 +19,7 @@ from utils import _d
 from errors import BusinessError, ErrorCode, legal_values_text
 from account_codes import INVENTORY_ACCOUNT_CODES
 from utils import Q2
-from utils.price import with_tax_from
+from utils.price import with_tax_from, ROUND_HALF_UP
 from engine_inventory import InventoryEngine
 from engine_finance import FinanceEngine
 from lineage import reads, writes, TIER_L1, TIER_L3
@@ -178,9 +178,9 @@ def return_purchase_order(db, account_id, operator, order_id, return_date, reaso
         total_tax_ret += tax_ret
         total_gross_ret += gross_ret
 
-    inventory_cost_ret = total_inventory_cost.quantize(Q2)
-    tax_amount_ret = total_tax_ret.quantize(Q2)
-    total_with_tax_ret = total_gross_ret.quantize(Q2)
+    inventory_cost_ret = total_inventory_cost.quantize(Q2, rounding=ROUND_HALF_UP)
+    tax_amount_ret = total_tax_ret.quantize(Q2, rounding=ROUND_HALF_UP)
+    total_with_tax_ret = total_gross_ret.quantize(Q2, rounding=ROUND_HALF_UP)
 
     post_journal(db, account_id, EntityType.PURCHASE_RETURN.value, {
         "partner_id": order.supplier_id or 0,
@@ -280,7 +280,7 @@ def update_purchase_items(db, account_id, operator, order_id, items, supplier_id
         db.add(new_item)
         total += line_total
 
-    order.total_price_l1 = total.quantize(Q2)
+    order.total_price_l1 = total.quantize(Q2, rounding=ROUND_HALF_UP)
 
     if new_status == OrderStatus.COMPLETED:
         # 已完成单改明细会先冲红，重建必须绕过原正向凭证的幂等防御

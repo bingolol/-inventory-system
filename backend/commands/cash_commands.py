@@ -38,6 +38,7 @@ from services.expense_payment_allocations import allocation_rows, create_payment
 from services.payable_status import ensure_payment_within_remaining, recalculate_payment_status
 from services.receivable_status import recalculate_sale_order_status
 from utils import to_decimal, Q2
+from utils.price import ROUND_HALF_UP
 from utils.period import period_hash
 from account_codes import ACCOUNTS_PAYABLE, ADMINISTRATIVE_EXPENSES, CITY_CONSTRUCTION_TAX_PAYABLE, EDUCATION_SURCHARGE_PAYABLE, LOCAL_EDUCATION_SURCHARGE_PAYABLE, OTHER_PAYABLES, PAYROLL_PAYABLE
 
@@ -344,7 +345,7 @@ TAX_TYPE_LABELS = {
 
 
 def _money(value: Any) -> Decimal:
-    return to_decimal(value).quantize(Q2)
+    return to_decimal(value).quantize(Q2, rounding=ROUND_HALF_UP)
 
 
 def _business_date(value: Any):
@@ -594,7 +595,7 @@ def _resolve_tax_payment(db: Any, account_id: int, data: PaymentCreate) -> list:
             data={"period": tax_period, "tax_type_label": label},
         )
 
-    declared = declared.quantize(Q2)
+    declared = declared.quantize(Q2, rounding=ROUND_HALF_UP)
     paid = tax_paid_amount(db, account_id, tax_type, tax_period)
     if paid > 0:
         raise BusinessError(
@@ -602,13 +603,13 @@ def _resolve_tax_payment(db: Any, account_id: int, data: PaymentCreate) -> list:
             data={"period": tax_period, "tax_type_label": label, "paid": paid},
         )
     paid_net = max(paid, Decimal("0"))
-    remaining = (declared - paid_net).quantize(Q2)
+    remaining = (declared - paid_net).quantize(Q2, rounding=ROUND_HALF_UP)
     if remaining <= 0:
         raise BusinessError(
             code=ErrorCode.TAX_PAYMENT_ZERO,
             data={"period": tax_period, "tax_type_label": label},
         )
-    amount = to_decimal(data.amount).quantize(Q2)
+    amount = to_decimal(data.amount).quantize(Q2, rounding=ROUND_HALF_UP)
     if amount != remaining:
         raise BusinessError(
             code=ErrorCode.TAX_PAYMENT_AMOUNT_MISMATCH,
@@ -689,7 +690,7 @@ def _expense_allocation_plan(db: Any, account_id: int, data: PaymentCreate):
             code=ErrorCode.VALIDATION_ERROR,
             data={"details": "分摊明细存在重复费用ID；同一费用只能分摊一次"},
         )
-    total = sum((_money(item.amount) for item in items), Decimal("0")).quantize(Q2)
+    total = sum((_money(item.amount) for item in items), Decimal("0")).quantize(Q2, rounding=ROUND_HALF_UP)
     amount = _money(data.amount)
     if total != amount:
         raise BusinessError(

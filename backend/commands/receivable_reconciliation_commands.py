@@ -23,10 +23,11 @@ from services.receivable_reconciliation_plan import (
     build_receipt_reconciliation_plan,
 )
 from utils import Q2, to_decimal
+from utils.price import ROUND_HALF_UP
 
 
 def _money(value: Any) -> Decimal:
-    return to_decimal(value).quantize(Q2)
+    return to_decimal(value).quantize(Q2, rounding=ROUND_HALF_UP)
 
 
 def _find_record(db: Any, ledger_id: int, debit_line_id: int,

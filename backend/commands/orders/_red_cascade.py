@@ -1,6 +1,6 @@
 """红字发票按行级联：实物退货/折让/错误更正共用一套取数。"""
 from datetime import date, datetime, time
-from decimal import Decimal, ROUND_HALF_UP
+from decimal import Decimal
 from typing import List
 
 import models
@@ -14,7 +14,7 @@ from finance_integration import post_journal
 from services.return_allocation import allocate_return
 from services.taxpayer_history import resolve_identity_record
 from utils import Q2
-from utils.price import HALF_CENT_THRESHOLD, MONEY_TOLERANCE, with_tax_from
+from utils.price import HALF_CENT_THRESHOLD, MONEY_TOLERANCE, with_tax_from, ROUND_HALF_UP
 from operation_result import EntityType
 
 _accounting = AccountingEngine()
@@ -118,7 +118,7 @@ def _cascade_purchase(db, account_id, operator, invoice, red_invoice):
                 raise BusinessError(
                     code=ErrorCode.RED_INVOICE_AMOUNT_MISMATCH,
                     data={"invoice_no": red_invoice.invoice_no,
-                          "diff": str((red_gross - red_tax).quantize(Q2))},
+                          "diff": str((red_gross - red_tax).quantize(Q2, rounding=ROUND_HALF_UP))},
                 )
             total_tax += red_tax if enable_vat else Decimal("0")
             total_gross += red_gross
@@ -172,7 +172,7 @@ def _cascade_purchase(db, account_id, operator, invoice, red_invoice):
             raise BusinessError(
                 code=ErrorCode.RED_INVOICE_AMOUNT_MISMATCH,
                 data={"invoice_no": red_invoice.invoice_no,
-                      "diff": str((red_gross - gross).quantize(Q2))},
+                      "diff": str((red_gross - gross).quantize(Q2, rounding=ROUND_HALF_UP))},
             )
         eng.reverse(
             account_id=account_id,
@@ -195,9 +195,9 @@ def _cascade_purchase(db, account_id, operator, invoice, red_invoice):
     if total_gross > 0:
         post_journal(db, account_id, EntityType.PURCHASE_RETURN.value, {
             "partner_id": order.supplier_id or 0,
-            "total_with_tax": total_gross.quantize(Q2),
-            "inventory_cost_return": total_cost.quantize(Q2),
-            "tax_return": total_tax.quantize(Q2),
+            "total_with_tax": total_gross.quantize(Q2, rounding=ROUND_HALF_UP),
+            "inventory_cost_return": total_cost.quantize(Q2, rounding=ROUND_HALF_UP),
+            "tax_return": total_tax.quantize(Q2, rounding=ROUND_HALF_UP),
             "enable_vat_deduction": enable_vat,
             "source_model": EntityType.PURCHASE_RETURN.value,
             "source_id": red_invoice.id,
@@ -304,10 +304,10 @@ def _cascade_sale(db, account_id, operator, invoice, red_invoice):
     if total_gross > 0:
         post_journal(db, account_id, EntityType.SALE_RETURN.value, {
             "partner_id": order.customer_id or 0,
-            "total_with_tax": total_gross.quantize(Q2),
-            "total_without_tax": total_net.quantize(Q2),
-            "tax_amount": total_tax.quantize(Q2),
-            "cost_return": total_cost.quantize(Q2),
+            "total_with_tax": total_gross.quantize(Q2, rounding=ROUND_HALF_UP),
+            "total_without_tax": total_net.quantize(Q2, rounding=ROUND_HALF_UP),
+            "tax_amount": total_tax.quantize(Q2, rounding=ROUND_HALF_UP),
+            "cost_return": total_cost.quantize(Q2, rounding=ROUND_HALF_UP),
             "taxpayer_type": taxpayer_type,
             "source_model": EntityType.SALE_RETURN.value,
             "source_id": red_invoice.id,

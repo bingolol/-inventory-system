@@ -16,7 +16,7 @@ from enums import INVOICE_DIRECTION_VALUES, INVOICE_TYPE_VALUES, IntakeSource, I
 from errors import BusinessError, ErrorCode, invoice_input_error
 from schemas.intake import REQUIRED_POSTING_FIELDS, missing_posting_fields
 from utils import Q2, to_decimal
-from utils.price import without_tax_from
+from utils.price import without_tax_from, ROUND_HALF_UP
 from operation_result import EntityType
 
 # 入账前必须齐备的票面字段（唯一定义在 schemas/intake.py）
@@ -86,7 +86,7 @@ def _sync_amount_without_tax(intake: models.InvoiceIntake) -> None:
     if intake.amount_with_tax is None or intake.tax_amount is None:
         intake.amount_without_tax = None
         return
-    amount_without_tax = without_tax_from(to_decimal(intake.amount_with_tax), to_decimal(intake.tax_amount)).quantize(Q2)
+    amount_without_tax = without_tax_from(to_decimal(intake.amount_with_tax), to_decimal(intake.tax_amount)).quantize(Q2, rounding=ROUND_HALF_UP)
     if amount_without_tax < 0:
         raise invoice_input_error('tax_amount', '税额不能大于价税合计',
                                   amount_with_tax=str(intake.amount_with_tax), tax_amount=str(intake.tax_amount))

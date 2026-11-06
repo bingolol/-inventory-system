@@ -18,8 +18,7 @@ from services.intake_business import validate_business, last_move_id, voucher_su
 from services.payable_status import recalculate_payment_status
 from services.receivable_status import recalculate_sale_order_status
 from utils import Q2
-from utils.price import MONEY_QUANT, line_amount_from, zero_if_absent
-from decimal import ROUND_HALF_UP
+from utils.price import MONEY_QUANT, line_amount_from, zero_if_absent, ROUND_HALF_UP
 from account_codes import ACCOUNTS_PAYABLE
 from operation_result import EntityType
 
@@ -154,6 +153,6 @@ def run_business(db: Session, account_id: int, operator: str, intake: models.Inv
     return {'is_preview': preview, 'business_date': f.actual_date.isoformat(),
         'invoice_date': intake.issue_date.date().isoformat() if invoice else None,
         'inventory_changes': [{'product_id': m.product_id, 'quantity': int(m.quantity_l1),
-                               'value': str(m.total_cost_l2.quantize(Q2))} for m in stock_moves],
+                               'value': str(m.total_cost_l2.quantize(Q2, rounding=ROUND_HALF_UP))} for m in stock_moves],
         'vouchers': voucher_summary(db, account_id, before_move, include_ids=not preview),
         **({} if preview else refs)}
