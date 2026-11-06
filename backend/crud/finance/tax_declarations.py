@@ -30,6 +30,21 @@ from models import FixedAsset, FixedAssetDepreciation, Invoice, SaleItem, Taxpay
 
 _engine = AccountingEngine()
 
+
+def _require_asset_category(asset) -> str:
+    """资产类别是申报表明细的真相源字段：缺值即拒，不写中性值顶替（§2.9）。
+
+    这一列会进 A201020 资产折旧明细表并落库，不是展示占位文案；写「固定资产」
+    会让税局看到的是一个没填过的类别，而系统内部却当它已经填过。
+    """
+    category = (asset.category or '').strip()
+    if not category:
+        raise BusinessError(
+            code=ErrorCode.TRUTH_SOURCE_FIELD_MISSING,
+            data={"field": "asset.category", "field_label": "资产类别"},
+        )
+    return category
+
 # 小规模销项发票的可用税率由政策层按所属期给出；CRUD 只调用校验，不内置税率表。
 
 
@@ -713,7 +728,9 @@ def generate_asset_depreciation_detail(db: Session, account_id: int, year: int, 
 
             assets.append({
                 "name": asset.name,
-                "category": asset.category or "固定资产",
+                # 资产类别缺值时不许写「固定资产」这种中性值顶替（§2.9 新红线）：
+                # 这一列会进 A201020 申报表明细，落库不是展示。
+                "category": _require_asset_category(asset),
                 "original_value": _d(asset.original_value_l1).quantize(Q2, rounding=ROUND_HALF_UP),
                 "depreciation_method": asset.depreciation_method_l3,
                 "useful_life": asset.useful_life_l3,

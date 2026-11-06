@@ -1141,34 +1141,18 @@ _G40_SANCTION_SHAPES = frozenset({
 _G40_SANCTION_TICKET = re.compile(r"^#\d+$")
 _G40_SANCTION_EXPIRES = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 # 条目数上限：棘轮。存量真实减少时同轮下调；新增豁免必须先把上限抬高——那一步会被
-# 评审看见（"先扩再挂"在本仓被票面禁止）。当前 5 条，全部属 #242 的修复面
-# （MCP 建品主数据 3 处、收件 has_invoice 1 处、建账初始身份 1 处）。
-_G40_SANCTION_RATCHET_MAX = 5
+# 评审看见（"先扩再挂"在本仓被票面禁止）。当前 1 条：建账初始纳税人身份
+# （crud/base.py 的默认参数，无专票承接，键集统一后并入 #241/#242 的修复面）。
+_G40_SANCTION_RATCHET_MAX = 1
 
 _S2_9 = "docs/架构/单一真相源原则.md §2.9「业务默认值特许位」"
 
 _G40_DEFAULT_SANCTIONS: tuple[SanctionEntry, ...] = (
     SanctionEntry(
-        "backend/commands/orders/_intake.py", "has_invoice", "dict_default", "#242",
-        "收件路径从发票而来，缺省按「有票」；随 #242（MCP 与收件缺值）一起撤除",
-        _S2_9, "2026-12-31"),
-    SanctionEntry(
         "backend/crud/base.py", "taxpayer_type", "default_parameter", "#244",
         "新建账套的初始纳税人身份：建账时还没有身份记录，小规模是准则默认档，"
         "main.py 建账端点显式传 body.taxpayer_type 覆盖。无专票承接，键集统一后并入 "
         "#241/#242 的修复面——本票只登记形状（它是默认参数形态，不是 .get 形态）",
-        _S2_9, "2026-12-31"),
-    SanctionEntry(
-        "mcp_server/tools.py", "category", "dict_default", "#242",
-        "MCP 建品默认商品类别「商品」；随 #242 撤除（改为必填参数并同步工具 schema）",
-        _S2_9, "2026-12-31"),
-    SanctionEntry(
-        "mcp_server/tools.py", "unit", "dict_default", "#242",
-        "MCP 建品默认单位「个」；随 #242 撤除（改为必填参数并同步工具 schema）",
-        _S2_9, "2026-12-31"),
-    SanctionEntry(
-        "mcp_server/tools.py", "track_inventory", "dict_default", "#242",
-        "MCP 建品默认追踪库存；随 #242 撤除（缺值与显式不追踪不可区分）",
         _S2_9, "2026-12-31"),
 )
 

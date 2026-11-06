@@ -26,6 +26,20 @@ def _raise_purchase_line_mismatch(item):
     )
 
 
+def _require_tracked(tracked: dict, product_id) -> bool:
+    """商品的「是否追踪库存」必须查到：缺行即拒，不默认 True（§2.9 bool_truth_field）。
+
+    主数据里没有这个商品行时，默认按追踪处理会让凭证走库存科目，而实际商品可能
+    是服务类（不结转成本）——缺值与显式 True 必须可区分。
+    """
+    if product_id not in tracked:
+        raise BusinessError(
+            code=ErrorCode.TRUTH_SOURCE_FIELD_MISSING,
+            data={"field": "product.track_inventory_l3", "field_label": "商品是否追踪库存"},
+        )
+    return tracked[product_id]
+
+
 class FinanceEngine:
     def __init__(self, db: Session, account_id: int):
         self.db = db
@@ -284,7 +298,9 @@ class FinanceEngine:
                     "quantity": item.quantity_l1,
                     "unit_price": str(item.unit_price_l1),
                     "unit_cost": str(item.unit_cost_l2) if item.unit_cost_l2 else "0",
-                    "track_inventory": tracked.get(item.product_id, True),
+                    # 布尔真相源：主数据查不到该商品行即拒，不默认按「追踪库存」处理
+                    # （缺值与显式 True 不可区分，且它决定进不进 COGS 取数路径）
+                    "track_inventory": _require_tracked(tracked, item.product_id),
                 }
                 for item in order.items
             ],

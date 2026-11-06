@@ -30,6 +30,21 @@ from utils.price import tax_from_rate, line_amount_from, ROUND_HALF_UP
 from account_codes import INVENTORY_GOODS
 
 
+def _require_bool(kwargs: dict, key: str, label: str) -> bool:
+    """布尔真相源取值：缺值与显式 False 不可区分，缺值一律拒（§2.9 bool_truth_field）。
+
+    kwargs.get(key, True) 这类写法会让「没问过」和「问过且为真」长得一模一样，
+    进而决定进不进 COGS/取数路径——所以缺值必须抛 TRUTH_SOURCE_FIELD_MISSING，
+    由调用方向用户追问后显式传 True/False。
+    """
+    if key not in kwargs or kwargs[key] is None:
+        raise BusinessError(
+            code=ErrorCode.TRUTH_SOURCE_FIELD_MISSING,
+            data={"field": key, "field_label": label},
+        )
+    return bool(kwargs[key])
+
+
 def _raise_order_line_mismatch(product_id, line):
     raise BusinessError(
         code=ErrorCode.VALIDATION_ERROR,
@@ -105,7 +120,8 @@ class SaleIntakeAdapter(OrderIntakeAdapter):
             "customer_id": partner_id,
             "order_type": OrderType.RETAIL,
             "payment_status": kwargs.get("payment_status", PaymentStatus.UNPAID),
-            "has_invoice_l1": kwargs.get("has_invoice", True),
+            # 布尔真相源：缺值与显式 False 不可区分，缺值一律拒（§2.9 bool_truth_field）
+            "has_invoice_l1": _require_bool(kwargs, "has_invoice", "是否有发票"),
             "status": kwargs.get("initial_status", self.initial_status),
             "notes": notes,
             "image_url": image_url,

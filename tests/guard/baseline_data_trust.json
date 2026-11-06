@@ -293,66 +293,10 @@
    "expires": "2026-12-31"
   },
   {
-   "file": "backend/commands/orders/_intake.py",
-   "line": 108,
-   "rule": "G-48",
-   "reason": "G-40 特许位欠账（判据豁免表，非真特许）：收件路径从发票而来，缺省按有票；待修缺陷",
-   "doc_ref": "docs/架构/单一真相源原则.md §2.9「业务默认值特许位」表",
-   "expires": "2026-12-31"
-  },
-  {
    "file": "backend/crud/base.py",
    "line": 70,
    "rule": "G-48",
    "reason": "G-40 特许位欠账（判据豁免表，非真特许）：新建账套时还没有身份记录，小规模是准则默认档，main.py 建账端点显式传 body.taxpayer_type 覆盖；待修缺陷",
-   "doc_ref": "docs/架构/单一真相源原则.md §2.9「业务默认值特许位」表",
-   "expires": "2026-12-31"
-  },
-  {
-   "file": "mcp_server/tools.py",
-   "line": 535,
-   "rule": "G-48",
-   "reason": "G-40 特许位欠账（判据豁免表，非真特许）：助手建商品的录入便利默认；资产类别已定枚举，category 改必填后复核；待修缺陷",
-   "doc_ref": "docs/架构/单一真相源原则.md §2.9「业务默认值特许位」表",
-   "expires": "2026-12-31"
-  },
-  {
-   "file": "mcp_server/tools.py",
-   "line": 536,
-   "rule": "G-48",
-   "reason": "G-40 特许位欠账（判据豁免表，非真特许）：助手建商品的录入便利默认；资产类别已定枚举，category 改必填后复核；待修缺陷",
-   "doc_ref": "docs/架构/单一真相源原则.md §2.9「业务默认值特许位」表",
-   "expires": "2026-12-31"
-  },
-  {
-   "file": "mcp_server/tools.py",
-   "line": 537,
-   "rule": "G-48",
-   "reason": "G-40 特许位欠账（判据豁免表，非真特许）：助手建商品的录入便利默认；资产类别已定枚举，category 改必填后复核；待修缺陷",
-   "doc_ref": "docs/架构/单一真相源原则.md §2.9「业务默认值特许位」表",
-   "expires": "2026-12-31"
-  },
-  {
-   "file": "mcp_server/tools.py",
-   "line": 2830,
-   "rule": "G-48",
-   "reason": "G-40 特许位欠账（判据豁免表，非真特许）：助手建商品的录入便利默认；资产类别已定枚举，category 改必填后复核；待修缺陷",
-   "doc_ref": "docs/架构/单一真相源原则.md §2.9「业务默认值特许位」表",
-   "expires": "2026-12-31"
-  },
-  {
-   "file": "mcp_server/tools.py",
-   "line": 2831,
-   "rule": "G-48",
-   "reason": "G-40 特许位欠账（判据豁免表，非真特许）：助手建商品的录入便利默认；资产类别已定枚举，category 改必填后复核；待修缺陷",
-   "doc_ref": "docs/架构/单一真相源原则.md §2.9「业务默认值特许位」表",
-   "expires": "2026-12-31"
-  },
-  {
-   "file": "mcp_server/tools.py",
-   "line": 2832,
-   "rule": "G-48",
-   "reason": "G-40 特许位欠账（判据豁免表，非真特许）：助手建商品的录入便利默认；资产类别已定枚举，category 改必填后复核；待修缺陷",
    "doc_ref": "docs/架构/单一真相源原则.md §2.9「业务默认值特许位」表",
    "expires": "2026-12-31"
   }
