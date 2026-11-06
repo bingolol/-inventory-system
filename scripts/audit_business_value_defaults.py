@@ -60,14 +60,14 @@ def _callee(node: ast.Call) -> str:
     return ""
 
 
-def collect_sites(scope: Path | None = None) -> list[dict]:
-    """所有「形状 × 业务键」调用点，逐条标注是否在豁免表内、默认值是否业务值。"""
+def sites_from_source(rel: str, source: str) -> list[dict]:
+    """单个文件源码里的「形状 × 业务键」调用点（正对照与用例直接传源码，不落盘）。"""
     business_keys = rules._g40_business_keys()
     vocab = rules._g40_business_vocab()
     sanctioned = rules._g40_sanction_pairs()
     sites: list[dict] = []
 
-    for rel, source in _iter_files(scope):
+    for rel, source in ((rel, source),):
         try:
             tree = ast.parse(source)
         except SyntaxError:
@@ -125,6 +125,14 @@ def collect_sites(scope: Path | None = None) -> list[dict]:
                         "in_write_path": rules._g40_in_write_path(rel),
                         "callee": _callee(node),
                     })
+    return sites
+
+
+def collect_sites(scope: Path | None = None) -> list[dict]:
+    """所有「形状 × 业务键」调用点，逐条标注是否在豁免表内、默认值是否业务值。"""
+    sites: list[dict] = []
+    for rel, source in _iter_files(scope):
+        sites.extend(sites_from_source(rel, source))
     return sites
 
 

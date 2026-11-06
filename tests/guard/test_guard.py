@@ -5,8 +5,7 @@
 from __future__ import annotations
 
 import ast
-import subprocess
-import sys
+import importlib.util
 from dataclasses import replace
 from datetime import date, timedelta
 from pathlib import Path
@@ -1787,56 +1786,44 @@ def test_g40_sanction_registry_is_resolvable_and_self_expiring(monkeypatch):
 def test_audit_business_value_defaults_script_counts_and_lists():
     """取数入口脚本落仓（#244）：三项计数可重跑、默认零写操作、正对照必须列出注入的猜值。
 
-    正对照在真实被扫目录里注入一个 `source.get("payment_method", "company")`，脚本必须
-    逐条列出；反对照把默认值换成真·空值（None），脚本必须不再把它算作业务值——
-    成对证明脚本不是恒真（只报「形状存在」而不看默认值）。
+    正对照注入一个 `source.get('payment_method', 'company')`，脚本必须列出并判成业务值；
+    反对照把默认值换成真·空值（None），必须不再判成业务值——成对证明脚本按默认值判、
+    不是按形状判。样例走内存源码（sites_from_source），不往仓库目录里落临时文件：
+    并发的其它扫描会把刚落盘又删掉的文件读成「文件不存在」。
     """
-    audit = REPO_ROOT / "scripts" / "audit_business_value_defaults.py"
-    assert audit.is_file(), "取数入口脚本未落仓：scripts/audit_business_value_defaults.py"
-    source = audit.read_text(encoding="utf-8")
-    for forbidden in ("write_text(", "shutil.", "os.remove", "open("):
+    audit = REPO_ROOT / 'scripts' / 'audit_business_value_defaults.py'
+    assert audit.is_file(), '取数入口脚本未落仓：scripts/audit_business_value_defaults.py'
+    source = audit.read_text(encoding='utf-8')
+    for forbidden in ('write_text(', 'shutil.', 'os.remove', 'open('):
         assert forbidden not in source, (
-            f"取数入口脚本必须是只读的，不允许出现 {forbidden!r}（默认零写操作）")
+            f'取数入口脚本必须是只读的，不允许出现 {forbidden!r}（默认零写操作）')
 
-    driver = (
-        "import importlib.util, sys\n"
-        "from pathlib import Path\n"
-        "spec = importlib.util.spec_from_file_location('audit_bvd', sys.argv[1])\n"
-        "mod = importlib.util.module_from_spec(spec)\n"
-        "spec.loader.exec_module(mod)\n"
-        "counts = mod.three_counts(mod.collect_sites(Path(sys.argv[2])))\n"
-        "print(counts['hit_call_sites'], counts['business_value_call_sites'])\n"
-        "for site in mod.collect_sites(Path(sys.argv[2])):\n"
-        "    print(site['line'], site['key'], site['default'], site['business_default'])\n"
-    )
-    probe_dir = REPO_ROOT / "backend" / "commands" / "orders"
-    positive = probe_dir / "_probe_audit_244_positive.py"
-    negative = probe_dir / "_probe_audit_244_negative.py"
-    try:
-        positive.write_text(
-            "def build(source):\n"
-            "    return {'payment_method': source.get('payment_method', 'company')}\n",
-            encoding="utf-8")
-        negative.write_text(
-            "def build(source):\n"
-            "    return {'payment_method': source.get('payment_method', None)}\n",
-            encoding="utf-8")
-        runs = {}
-        for label, probe in (("positive", positive), ("negative", negative)):
-            rel = probe.relative_to(REPO_ROOT).as_posix()
-            runs[label] = subprocess.run(
-                [sys.executable, "-c", driver, str(audit), rel],
-                cwd=REPO_ROOT, capture_output=True, text=True, encoding="utf-8")
-    finally:
-        positive.unlink(missing_ok=True)
-        negative.unlink(missing_ok=True)
-    assert runs["positive"].returncode == 0, runs["positive"].stderr
-    assert runs["negative"].returncode == 0, runs["negative"].stderr
-    # 正对照：注入的猜值必须被逐条列出，且被判成「默认值是业务值」
-    assert "payment_method 'company' 'company'" in runs["positive"].stdout, (
-        runs["positive"].stdout)
-    # 反对照：同一形状换成真·空值（None）后不再算业务值——脚本按默认值判，不是按形状判
-    assert "payment_method None None" in runs["negative"].stdout, runs["negative"].stdout
+    spec = importlib.util.spec_from_file_location('audit_bvd', audit)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+
+    positive = ("def build(source):\n"
+                "    return {'payment_method': source.get('payment_method', 'company')}\n")
+    negative = ("def build(source):\n"
+                "    return {'payment_method': source.get('payment_method', None)}\n")
+    # 用豁免表内的位置做样例，三档计数才都是活的：payment_method 在 engine_journal
+    # 是登记在册的豁免位（命中性由豁免表决定，业务值判定由默认值决定，两件事分开算）
+    rel = 'backend/engine_journal.py'
+
+    pos_sites = module.sites_from_source(rel, positive)
+    neg_sites = module.sites_from_source(rel, negative)
+    assert [(s['key'], s['default'], s['business_default']) for s in pos_sites] == [
+        ('payment_method', "'company'", "'company'")], pos_sites
+    assert [(s['key'], s['default'], s['business_default']) for s in neg_sites] == [
+        ('payment_method', 'None', None)], neg_sites
+
+    pos_counts = module.three_counts(pos_sites)
+    neg_counts = module.three_counts(neg_sites)
+    # 同一形状、同一豁免位：命中数相同（都算「落在豁免表上」），业务值判定不同
+    assert pos_counts['hit_call_sites'] == neg_counts['hit_call_sites'] == 1, (
+        pos_counts, neg_counts)
+    assert pos_counts['business_value_call_sites'] == 1, pos_counts
+    assert neg_counts['business_value_call_sites'] == 0, neg_counts
 
 
 def test_g40_key_set_gap_registry_expires_when_key_sets_unify(monkeypatch):
