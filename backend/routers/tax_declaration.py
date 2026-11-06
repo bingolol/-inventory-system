@@ -12,7 +12,7 @@ from uow import unit_of_work
 from commands.base import dispatch
 from commands.tax_declaration_commands import DeclareVAT, DeclareSurcharge, DeclareIncomeTax
 from commands.tax_payment_registration_commands import (
-    CorrectTaxPaymentRegistration, RegisterTaxPayment,
+    ConvertTaxPaymentRegistration, CorrectTaxPaymentRegistration, RegisterTaxPayment,
 )
 from crud.base import log_op, get_account
 from crud.finance import (
@@ -34,6 +34,7 @@ from schemas.finance import (
     IncomeTaxDeclarationCreate, IncomeTaxDeclarationOut, TaxDeclarationStatusOut,
     DeclaredPeriodOut,
     TaxPaymentRegistrationCreate, TaxPaymentRegistrationOut, TaxPaymentRegistrationUpdate,
+    TaxPaymentRegistrationConvertIn,
 )
 from operation_result import EntityType
 
@@ -424,5 +425,28 @@ def correct_payment_registration(
             operator=operator,
             registration_id=registration_id,
             changes=body.model_dump(exclude_unset=True),
+        ), db)
+    return {"ok": True, "data": result}
+
+
+@router.post("/payment-registrations/{registration_id}/convert", response_model=dict)
+def convert_payment_registration(
+    registration_id: int,
+    body: TaxPaymentRegistrationConvertIn | None = None,
+    account_id: int = Depends(get_account_id),
+    operator: str = Depends(get_operator),
+    db: Session = Depends(get_db),
+):
+    """核实转正：已核实的登记行生成正式缴款（Payment + 个人垫付 + 凭证）
+
+    转正条件由登记行事实派生：verified（unverified_fields 空）且实缴与申报快照
+    等额；等额不平拒绝转正并提示走差异流程。已转正的登记行重复转正返回原缴款，
+    同一登记行只生成一张凭证。
+    """
+    with unit_of_work(db):
+        result = dispatch(ConvertTaxPaymentRegistration(
+            account_id=account_id,
+            operator=operator,
+            registration_id=registration_id,
         ), db)
     return {"ok": True, "data": result}
