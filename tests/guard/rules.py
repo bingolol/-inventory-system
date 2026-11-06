@@ -81,6 +81,7 @@ import itertools
 import re
 import sys
 from dataclasses import dataclass
+from datetime import date
 from decimal import Decimal, InvalidOperation
 from functools import lru_cache
 from pathlib import Path
@@ -1091,26 +1092,131 @@ def _g40_money_truth_field(node: ast.AST) -> str | None:
     return None
 
 
-# G-40 业务默认值档（#177）：缺值时猜一个硬编码业务值。业务键集从 models 字段派生，
-# 特许位按（文件，键）登记：凭证模板按凭证类型固定的科目/往来默认值与
-# 「未指定付款方式=公司付款」的系统既定口径；新增位置必须在 §2.9 登记理由。
-_G40_DEFAULT_SANCTIONS = frozenset({
-    ("backend/engine_journal.py", "contra_account_code"),
-    ("backend/engine_journal.py", "payment_method"),
-    ("backend/engine_journal.py", "inventory_account_code"),
-    ("backend/engine_journal.py", "partner_type"),
-    ("backend/engine_journal.py", "debit_account_code"),
-    ("backend/engine_journal.py", "credit_account_code"),
-    ("backend/engine_journal.py", "withholding_tax_account_code"),
-    ("backend/engine_journal.py", "asset_account_code"),
-    ("backend/commands/orders/_intake.py", "has_invoice"),
-    # 新建账套的初始纳税人身份：建账时还没有身份记录，小规模是准则默认档，
-    # 由入口/main.py 显式传入后覆盖；改必填会让每个建账入口各猜一次。
-    ("backend/crud/base.py", "taxpayer_type"),
-    ("mcp_server/tools.py", "category"),
-    ("mcp_server/tools.py", "unit"),
-    ("mcp_server/tools.py", "track_inventory"),
+# G-40 业务默认值档（#177）：缺值时猜一个硬编码业务值。业务键集从 models 字段派生。
+#
+# 豁免登记（#244）：每条带「形状 + 理由 + 判据来源 + 票号 + 到期日」，缺一项即红
+# （g40_sanction_problems）；条目数受 _G40_SANCTION_RATCHET_MAX 钉死只能减不能增；
+# 源文件里查不回同形状的调用点即红（自过期，防退化成第二张 allowlist）。
+# 形状必须写清：同一个键在 `.get` 与默认参数两条分支上的判定是分开的，
+# 只登记 `.get` 形态而实际长在函数签名里，等于什么都没登记。
+#
+# 键集口径（本票只登记差异，不统一）：`.get` 分支用 _g40_business_keys()（392 键），
+# 关键字实参/函数默认参数两条分支用 _g40_model_truth_roots()（111 个 `_lN` 词根）。
+# 不统一的理由：统一后关键字实参/默认参数两档会新增 44 处命中（payment_method/
+# payment_status/transaction_type/scope 一族），属业务修复（#241/#242 的修复面），
+# 超出本票「不改业务代码」的边界；差异本身登记在 _G40_KEY_SET_GAP 里，由
+# scripts/audit_business_value_defaults.py 逐条枚举，两套键集一旦统一该登记自动变红。
+@dataclass(frozen=True)
+class SanctionEntry:
+    """G-40 判据豁免登记：形状 + 理由 + 判据来源 + 票号 + 到期日，五样缺一即红。"""
+
+    path: str  # 相对仓库根，POSIX 斜杠
+    key: str  # 业务键（模型列名或 _lN 词根）
+    shape: str  # dict_default / default_parameter / keyword_argument / bool_branch
+    ticket: str  # 承接修复的票号，形如 "#241"
+    reason: str  # 一句中文理由：为什么这不是「猜」，或属 §2.9 哪一档
+    doc_ref: str  # 判据来源（§2.9 条款 / 票面位置）
+    expires: str  # 到期日 YYYY-MM-DD；到期后必须复核：延长或删除
+
+    def __post_init__(self):
+        if self.shape not in _G40_SANCTION_SHAPES:
+            raise ValueError(f"G-40 豁免登记形状非法：{self.shape!r}（需属 {sorted(_G40_SANCTION_SHAPES)}）")
+        if "\\" in self.path or self.path.startswith("/"):
+            raise ValueError(f"G-40 豁免登记 path 必须是相对仓库根的 POSIX 路径：{self.path!r}")
+        if not _G40_SANCTION_TICKET.match(self.ticket):
+            raise ValueError(f"G-40 豁免登记票号非法：{self.ticket!r}（需形如 '#241'）")
+        if not self.reason.strip():
+            raise ValueError(f"G-40 豁免登记缺理由：{self.path}:{self.key}")
+        if not self.doc_ref.strip():
+            raise ValueError(f"G-40 豁免登记缺判据来源：{self.path}:{self.key}")
+        if not _G40_SANCTION_EXPIRES.match(self.expires):
+            raise ValueError(f"G-40 豁免登记到期日非法：{self.expires!r}（需形如 2026-12-31）")
+
+
+# key_set_divergence 只用于 _G40_KEY_SET_GAP（口径差异登记，不是某个文件的具体落点）；
+# 落到 _G40_DEFAULT_SANCTIONS 里的条目必须用前四种真实形状，否则「查得回」判据恒红。
+_G40_SANCTION_SHAPES = frozenset({
+    "dict_default", "default_parameter", "keyword_argument", "bool_branch", "key_set_divergence",
 })
+_G40_SANCTION_TICKET = re.compile(r"^#\d+$")
+_G40_SANCTION_EXPIRES = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+# 条目数上限：棘轮。存量真实减少时同轮下调；新增豁免必须先把上限抬高——那一步会被
+# 评审看见（"先扩再挂"在本仓被票面禁止）。当前 13 条，与 #241/#242 的修复面一一对应。
+_G40_SANCTION_RATCHET_MAX = 13
+
+_S2_9 = "docs/架构/单一真相源原则.md §2.9「业务默认值特许位」"
+
+_G40_DEFAULT_SANCTIONS: tuple[SanctionEntry, ...] = (
+    SanctionEntry(
+        "backend/engine_journal.py", "contra_account_code", "dict_default", "#241",
+        "凭证模板按凭证类型固定的备抵科目（累计折旧）：折旧行由引擎按资产类别派生，"
+        "缺值仍应显式报错，属 #241 修复面",
+        _S2_9, "2026-12-31"),
+    SanctionEntry(
+        "backend/engine_journal.py", "payment_method", "dict_default", "#241",
+        "「未指定付款方式 = 公司付款」的系统既定口径；个人垫付必须显式传 private_advance。"
+        "口径本身待 #241 改成必填，本票只登记欠账",
+        _S2_9, "2026-12-31"),
+    SanctionEntry(
+        "backend/engine_journal.py", "inventory_account_code", "dict_default", "#241",
+        "采购凭证按凭证类型固定的库存科目；缺值应抛 TRUTH_SOURCE_FIELD_MISSING，属 #241 修复面",
+        _S2_9, "2026-12-31"),
+    SanctionEntry(
+        "backend/engine_journal.py", "partner_type", "dict_default", "#241",
+        "凭证模板的往来对象类型（供应商）：缺值决定往来挂账方向，属 #241 修复面",
+        _S2_9, "2026-12-31"),
+    SanctionEntry(
+        "backend/engine_journal.py", "debit_account_code", "dict_default", "#241",
+        "凭证模板按凭证类型固定的借方科目；缺值应抛 TRUTH_SOURCE_FIELD_MISSING，属 #241 修复面",
+        _S2_9, "2026-12-31"),
+    SanctionEntry(
+        "backend/engine_journal.py", "credit_account_code", "dict_default", "#241",
+        "凭证模板按凭证类型固定的贷方科目；缺值应抛 TRUTH_SOURCE_FIELD_MISSING，属 #241 修复面",
+        _S2_9, "2026-12-31"),
+    SanctionEntry(
+        "backend/engine_journal.py", "withholding_tax_account_code", "dict_default", "#241",
+        "工资凭证按凭证类型固定的个税科目；缺值应抛 TRUTH_SOURCE_FIELD_MISSING，属 #241 修复面",
+        _S2_9, "2026-12-31"),
+    SanctionEntry(
+        "backend/engine_journal.py", "asset_account_code", "dict_default", "#241",
+        "固定资产凭证按凭证类型固定的资产科目；缺值应抛 TRUTH_SOURCE_FIELD_MISSING，属 #241 修复面",
+        _S2_9, "2026-12-31"),
+    SanctionEntry(
+        "backend/commands/orders/_intake.py", "has_invoice", "dict_default", "#242",
+        "收件路径从发票而来，缺省按「有票」；随 #242（MCP 与收件缺值）一起撤除",
+        _S2_9, "2026-12-31"),
+    SanctionEntry(
+        "backend/crud/base.py", "taxpayer_type", "default_parameter", "#244",
+        "新建账套的初始纳税人身份：建账时还没有身份记录，小规模是准则默认档，"
+        "main.py 建账端点显式传 body.taxpayer_type 覆盖。无专票承接，键集统一后并入 "
+        "#241/#242 的修复面——本票只登记形状（它是默认参数形态，不是 .get 形态）",
+        _S2_9, "2026-12-31"),
+    SanctionEntry(
+        "mcp_server/tools.py", "category", "dict_default", "#242",
+        "MCP 建品默认商品类别「商品」；随 #242 撤除（改为必填参数并同步工具 schema）",
+        _S2_9, "2026-12-31"),
+    SanctionEntry(
+        "mcp_server/tools.py", "unit", "dict_default", "#242",
+        "MCP 建品默认单位「个」；随 #242 撤除（改为必填参数并同步工具 schema）",
+        _S2_9, "2026-12-31"),
+    SanctionEntry(
+        "mcp_server/tools.py", "track_inventory", "dict_default", "#242",
+        "MCP 建品默认追踪库存；随 #242 撤除（缺值与显式不追踪不可区分）",
+        _S2_9, "2026-12-31"),
+)
+
+# 键集口径差异登记（#244）：两套「什么算业务字段」的判定今天不统一，本票不统一它，
+# 但要求这个差异可枚举、会过期、统一后自动变红。
+# 查得回 = 两套键集仍然不同；哪天 _g40_business_keys() == _g40_model_truth_roots()[0]，
+# 这条登记就失去意义，g40_sanction_problems 要求删除它。
+_G40_KEY_SET_GAP: tuple[SanctionEntry, ...] = (
+    SanctionEntry(
+        "*", "*", "key_set_divergence", "#244",
+        "键集统一属业务修复票（#241/#242 落地后另评）：统一后关键字实参/默认参数两档新增 "
+        "44 处命中，本票只保证差异可枚举、可计数、会过期",
+        "docs/架构/单一真相源原则.md §2.9；scripts/audit_business_value_defaults.py --stats",
+        "2026-12-31"),
+)
 _G40_ACCOUNT_KEY_SUFFIX = "_account_code"
 # F3 只看写入链路；展示/提示词/中间件/路由参数解析不扫（位置判据，见 §2.9）
 _G40_WRITE_PATH_PREFIXES = (
@@ -1361,16 +1467,22 @@ def _g40_bare_branch_calls(cond: ast.AST) -> list[ast.Call]:
     return calls
 
 
+@lru_cache(maxsize=None)
+def _g40_sanction_pairs() -> frozenset[tuple[str, str]]:
+    """豁免登记投影成 (文件, 键) 集合——判据只做成员测试，形状/理由/到期在登记侧校验。"""
+    return frozenset((entry.path, entry.key) for entry in _G40_DEFAULT_SANCTIONS)
+
+
 def _detect_g40(rel: str, tree: ast.Module, *, sanctions: frozenset | None = None):
     """兜底分支禁令（#173/#177/#217/#234）：缺值不得用另一真相源字段、推算值或硬编码业务值顶替。
 
-    sanctions 是 (文件, 键) 判据豁免表（§2.9「业务默认值特许位」），默认取
-    _G40_DEFAULT_SANCTIONS；传空集即「无豁免视角」——冻结清单
+    sanctions 是 (文件, 键) 判据豁免投影，默认取 _g40_sanction_pairs()（由
+    _G40_DEFAULT_SANCTIONS 登记派生）；传空集即「无豁免视角」——冻结清单
     （rules_data_trust.G-48）用它盯住豁免位上的欠账：豁免位对 G-40 不红，
     但欠账仍在册、仍可计数（§2.9：豁免表是欠账登记，不是真特许）。
     """
     if sanctions is None:
-        sanctions = _G40_DEFAULT_SANCTIONS
+        sanctions = _g40_sanction_pairs()
     if rel == "backend/utils/price.py":
         return  # 口径11 行税额兜底的唯一实现本体（特许位置）
     business_keys = _g40_business_keys()
@@ -1549,6 +1661,122 @@ def _detect_g40(rel: str, tree: ast.Module, *, sanctions: frozenset | None = Non
                         f"BusinessError(ErrorCode.TRUTH_SOURCE_FIELD_MISSING)",
                         reason="bool_truth_field_falsy_branch",
                     )
+
+
+# ---------- G-40 豁免登记的不变量（#244） ----------
+
+
+def _g40_business_sites(tree: ast.Module) -> list[tuple[int, str, str]]:
+    """文件内所有「形状 × 业务键 × 业务值默认」的落点，返回 (行号, 键, 形状)。
+
+    与 _detect_g40 的判定共用同一批辅助函数（_g40_business_default / 词表 / 键集），
+    不另造第二套「什么算猜值」的定义——判据与豁免登记一旦各用一套尺子，
+    登记就会漏掉判据真会报的位置（本票要消灭的正是这种沉默）。
+    """
+    local_names = _g40_local_names(tree)
+    business_keys = _g40_business_keys()
+    vocab = _g40_business_vocab()
+    sites: list[tuple[int, str, str]] = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call):
+            for kw in node.keywords:
+                if (kw.arg and kw.arg in business_keys
+                        and isinstance(kw.value, ast.Constant)
+                        and isinstance(kw.value.value, str)
+                        and kw.value.value in vocab):
+                    sites.append((node.lineno, kw.arg, "keyword_argument"))
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            params = list(zip(reversed(node.args.args), reversed(node.args.defaults)))
+            params += list(zip(node.args.kwonlyargs, node.args.kw_defaults))
+            for arg, default in params:
+                # 与 _detect_g40 的默认参数档同口径：只认词表内的字符串字面量。
+                # 登记口径不能比判据宽，否则「查得回」判据恒成立、豁免就永远不过期。
+                if (default is not None and arg.arg in business_keys
+                        and isinstance(default, ast.Constant)
+                        and isinstance(default.value, str)
+                        and default.value in vocab):
+                    sites.append((node.lineno, arg.arg, "default_parameter"))
+        if (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+                and node.func.attr == "get"):
+            if len(node.args) == 2 and isinstance(node.args[0], ast.Constant) \
+                    and isinstance(node.args[0].value, str):
+                key = node.args[0].value
+                if (key in business_keys or key.endswith(_G40_ACCOUNT_KEY_SUFFIX)) \
+                        and _g40_business_default(node.args[1], local_names) is not None:
+                    sites.append((node.lineno, key, "dict_default"))
+            elif len(node.args) == 1 and isinstance(node.args[0], ast.Constant) \
+                    and isinstance(node.args[0].value, str):
+                sites.append((node.lineno, node.args[0].value, "bool_branch"))
+        if isinstance(node, ast.BoolOp) and isinstance(node.op, ast.Or):
+            for left in node.values[:-1]:
+                if isinstance(left, ast.Call) and isinstance(left.func, ast.Attribute) \
+                        and left.func.attr == "get" and len(left.args) == 1 \
+                        and isinstance(left.args[0], ast.Constant) \
+                        and isinstance(left.args[0].value, str):
+                    sites.append((node.lineno, left.args[0].value, "bool_branch"))
+    return sites
+
+
+def g40_sanction_problems(repo_root: Path, *, today: date | None = None) -> list[str]:
+    """豁免登记的不变量：查得回、理由齐、条目只减不增、到期须复核。
+
+    四条都是「豁免不得静默注销」的必要条件，缺一条就退化成第二张 allowlist：
+    - 查得回：登记的 (文件, 键, 形状) 必须在源文件里仍有对应的业务值默认落点；
+      存量修完就红，要求删条目（自过期）；
+    - 理由齐：reason / doc_ref / expires 缺一即红（构造时也校验，这里防 monkeypatch 绕过）；
+    - 棘轮：条目数 > _G40_SANCTION_RATCHET_MAX 即红，新增豁免必须同轮抬高上限并被评审看见；
+    - 到期：expires 早于今天即红，复核后延长或删除。
+    键集差异登记另有一条：两套键集一旦统一，该登记失去意义，必须删。
+    """
+    today = today or date.today()
+    problems: list[str] = []
+    if len(_G40_DEFAULT_SANCTIONS) > _G40_SANCTION_RATCHET_MAX:
+        problems.append(
+            f"[G-40] 豁免登记涨到 {len(_G40_DEFAULT_SANCTIONS)} 条，超过棘轮上限 "
+            f"{_G40_SANCTION_RATCHET_MAX} 条：豁免只能减不能增，新增位置须先修缺陷")
+    for entry in _G40_DEFAULT_SANCTIONS:
+        label = f"{entry.path}:{entry.key}"
+        if not entry.reason.strip() or not entry.doc_ref.strip() or not entry.expires.strip():
+            problems.append(f"[G-40] 豁免登记 {label} 的 reason/doc_ref/expires 必须齐全")
+            continue
+        if _parse_iso_date(entry.expires) < today:
+            problems.append(
+                f"[G-40] 豁免登记 {label} 已于 {entry.expires} 到期：复核后延长 expires 或删除条目")
+        path = repo_root / entry.path
+        if not path.is_file():
+            problems.append(f"[G-40] 豁免登记指向不存在的文件：{entry.path}")
+            continue
+        try:
+            tree = ast.parse(path.read_text(encoding="utf-8"))
+        except (SyntaxError, UnicodeDecodeError, OSError) as error:
+            problems.append(f"[G-40] 豁免登记 {label} 解析失败：{error}")
+            continue
+        if not any(key == entry.key and shape == entry.shape
+                   for _line, key, shape in _g40_business_sites(tree)):
+            problems.append(
+                f"[G-40] 豁免登记 {label} 在源文件里已查不到「{entry.shape}」形状的业务值默认；"
+                f"该欠账已修完，删除该条目")
+    for entry in _G40_KEY_SET_GAP:
+        label = "键集口径差异"
+        if not entry.reason.strip() or not entry.doc_ref.strip() or not entry.expires.strip():
+            problems.append(f"[G-40] {label}登记的 reason/doc_ref/expires 必须齐全")
+            continue
+        if _parse_iso_date(entry.expires) < today:
+            problems.append(
+                f"[G-40] {label}登记已于 {entry.expires} 到期：复核后延长 expires 或删除条目")
+        if _g40_business_keys() == _g40_model_truth_roots()[0]:
+            problems.append(
+                f"[G-40] 键集口径已统一（business_keys 与 truth_roots 相同），"
+                f"{label}登记失去意义；删除 _G40_KEY_SET_GAP 并收掉两套键集")
+    return problems
+
+
+def _parse_iso_date(value: str) -> date:
+    try:
+        return date.fromisoformat(value)
+    except ValueError:
+        # 非法到期日在构造时已被拦下；这里返回「很久以前」让不变量判红而不是崩。
+        return date.min
 
 
 # ---------- 宽容状态码断言（G-41） ----------
