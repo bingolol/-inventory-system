@@ -11,6 +11,9 @@ from errors import BusinessError, ErrorCode
 from uow import unit_of_work
 from commands.base import dispatch
 from commands.tax_declaration_commands import DeclareVAT, DeclareSurcharge, DeclareIncomeTax
+from commands.tax_payment_registration_commands import (
+    CorrectTaxPaymentRegistration, RegisterTaxPayment,
+)
 from crud.base import log_op, get_account
 from crud.finance import (
     get_vat_declaration,
@@ -24,12 +27,13 @@ from utils.period import (
     month_period_of, month_period_to_quarter, month_start, next_month_start,
     next_quarter_start, parse_period_bounds, quarter_period_of, quarter_start,
 )
-from models_finance import IncomeTaxDeclaration, SurchargeDeclaration
+from models_finance import IncomeTaxDeclaration, SurchargeDeclaration, TaxPaymentRegistration
 from schemas.finance import (
     VATDeclarationCreate, VATDeclarationOut,
     SurchargeDeclarationCreate, SurchargeDeclarationOut,
     IncomeTaxDeclarationCreate, IncomeTaxDeclarationOut, TaxDeclarationStatusOut,
     DeclaredPeriodOut,
+    TaxPaymentRegistrationCreate, TaxPaymentRegistrationOut, TaxPaymentRegistrationUpdate,
 )
 from operation_result import EntityType
 
@@ -348,3 +352,77 @@ def list_declarations(
             "surcharge_notes": sur.notes if sur else "",
         })
     return results
+
+
+# ── 缴款登记（事实层，登记≠过账）──
+
+@router.post("/payment-registrations", response_model=dict)
+def create_payment_registration(
+    body: TaxPaymentRegistrationCreate,
+    account_id: int = Depends(get_account_id),
+    operator: str = Depends(get_operator),
+    db: Session = Depends(get_db),
+):
+    """登记一笔外部缴款事实（登记≠过账）
+
+    未核实字段留空并记入 unverified_fields（字段级待核）；幂等键同账本唯一，
+    重复提交返回原登记。不生成凭证、不写 Payment，转付款由 T2 命令承接。
+    """
+    with unit_of_work(db):
+        result = dispatch(RegisterTaxPayment(
+            account_id=account_id,
+            operator=operator,
+            tax_type=body.tax_type,
+            tax_period=body.tax_period,
+            amount_l1=body.amount_l1,
+            declared_amount_l1=body.declared_amount_l1,
+            tax_office_query_date_l1=body.tax_office_query_date_l1,
+            personal_payment_date_l1=body.personal_payment_date_l1,
+            payer_name_l1=body.payer_name_l1,
+            source_evidence=body.source_evidence,
+            declared_source_evidence=body.declared_source_evidence,
+            declared_date=body.declared_date,
+            idempotency_key=body.idempotency_key,
+        ), db)
+    return {"ok": True, "data": result}
+
+
+@router.get("/payment-registrations", response_model=list[TaxPaymentRegistrationOut])
+def list_payment_registrations(
+    tax_type: str | None = Query(None, pattern="^(vat|surcharge|income_tax|iit)$"),
+    tax_period: str | None = Query(None, description="属期过滤: YYYY-MM / YYYY-Qn / YYYY"),
+    status: str | None = Query(None, pattern="^(registered|converted)$"),
+    account_id: int = Depends(get_account_id),
+    db: Session = Depends(get_db),
+):
+    """列出缴款登记（tax_type/period/status 过滤，id 倒序）"""
+    query = db.query(TaxPaymentRegistration).filter(
+        TaxPaymentRegistration.account_id == account_id,
+    )
+    if tax_type:
+        query = query.filter(TaxPaymentRegistration.tax_type == tax_type)
+    if tax_period:
+        query = query.filter(TaxPaymentRegistration.tax_period == tax_period)
+    if status:
+        query = query.filter(TaxPaymentRegistration.status == status)
+    rows = query.order_by(TaxPaymentRegistration.id.desc()).all()
+    return [TaxPaymentRegistrationOut.model_validate(row) for row in rows]
+
+
+@router.patch("/payment-registrations/{registration_id}", response_model=dict)
+def correct_payment_registration(
+    registration_id: int,
+    body: TaxPaymentRegistrationUpdate,
+    account_id: int = Depends(get_account_id),
+    operator: str = Depends(get_operator),
+    db: Session = Depends(get_db),
+):
+    """核实订正：填值并移出 unverified_fields；不支持清空与删除（事实层只增改）"""
+    with unit_of_work(db):
+        result = dispatch(CorrectTaxPaymentRegistration(
+            account_id=account_id,
+            operator=operator,
+            registration_id=registration_id,
+            changes=body.model_dump(exclude_unset=True),
+        ), db)
+    return {"ok": True, "data": result}

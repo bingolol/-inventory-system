@@ -51,6 +51,7 @@ DECLARATION_MODULES: tuple[str, ...] = (
     "commands.project_commands",
     "commands.project_transfer_commands",
     "commands.tax_declaration_commands",
+    "commands.tax_payment_registration_commands",
     "commands.orders._intake",
     "commands.orders._invoice",
     "commands.orders._lifecycle",
