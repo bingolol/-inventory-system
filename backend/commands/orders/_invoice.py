@@ -965,11 +965,17 @@ class CreateInvoiceWithFixedAssetHandler(CommandHandler):
             "source_model": EntityType.FIXED_ASSET_PURCHASE.value,
             "source_id": db_asset.id,
             "account_config": acct_conf,
+            # 固定资产发票路径只接受公司采购：个人垫付已被 validate_private_advance_purchase
+            # 在 has_fixed_asset=True 时拒绝，付款方式由这条业务规则唯一确定
+            "payment_method": PaymentMethod.COMPANY,
         }
         if supplier_id is None:
             # 无供应商名称时按资产本身挂往来，付款结算沿同资产往来核销
             asset_journal["partner_id"] = db_asset.id
             asset_journal["partner_type"] = EntityType.FIXED_ASSET.value
+        else:
+            # 对手方名称命中供应商主数据，往来对象类型即供应商
+            asset_journal["partner_type"] = EntityType.SUPPLIER.value
         post_journal(db, cmd.account_id, EntityType.FIXED_ASSET_PURCHASE.value, asset_journal)
 
         log_op(db, cmd.account_id, "create", EntityType.INVOICE.value, db_invoice.id,
@@ -1221,10 +1227,14 @@ class UpdateAssetWithInvoiceHandler(CommandHandler):
                         "source_model": EntityType.FIXED_ASSET_PURCHASE.value,
                         "source_id": asset.id,
                         "account_config": acct_conf,
+                        # 同上：固定资产发票路径的付款方式由「个人垫付在此路径被拒」确定
+                        "payment_method": PaymentMethod.COMPANY,
                     }
                     if supplier_id is None:
                         asset_journal["partner_id"] = asset.id
                         asset_journal["partner_type"] = EntityType.FIXED_ASSET.value
+                    else:
+                        asset_journal["partner_type"] = EntityType.SUPPLIER.value
                     post_journal(db, cmd.account_id, EntityType.FIXED_ASSET_PURCHASE.value, asset_journal, force=True)
 
         if cmd.name is not None:

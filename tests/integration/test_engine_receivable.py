@@ -779,6 +779,7 @@ class TestLinkedInvoicePriority:
             "items": [],
             "source_model": "sale_order",
             "source_id": 777,
+            "account_config": {"taxpayer_type": "general"},
         })
         db.flush()
 

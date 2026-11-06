@@ -83,6 +83,7 @@ class TestIncomeStatementRevenueCaliber:
             "date": datetime(2026, 6, 1),
             "source_model": "sale_order",
             "source_id": so.id,
+            "account_config": {"taxpayer_type": "general"},
         })
         db.commit()
 

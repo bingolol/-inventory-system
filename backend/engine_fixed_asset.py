@@ -18,7 +18,7 @@ from cost_engine import straight_line_depreciation
 from lineage import writes, derives, reads
 from rules import enforce_rules
 from engine_asset_base import BaseAssetEngine
-from account_codes import ACCUMULATED_DEPRECIATION
+from account_codes import ACCUMULATED_DEPRECIATION, FIXED_ASSETS
 from operation_result import EntityType
 
 
@@ -125,6 +125,9 @@ class FixedAssetEngine(BaseAssetEngine):
             "source_id": asset_id,
             "date": disposal_date,
             "description": f"固定资产处置: {asset.name}",
+            # 原值科目与备抵科目按被处置资产类型传入（固定资产 1601/1602），不在凭证层猜
+            "asset_account_code": FIXED_ASSETS,
+            "contra_account_code": ACCUMULATED_DEPRECIATION,
         }
         post_journal(self.db, self.account_id, EntityType.ASSET_DISPOSAL.value, source)
 

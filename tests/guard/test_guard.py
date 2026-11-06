@@ -601,9 +601,6 @@ SAMPLES: dict[str, tuple[list[tuple[str, str]], list[tuple[str, str]]]] = {
              "def run(arguments):\n    value = arguments.get('salvage_rate')\n"
              "    if value is None:\n        raise BusinessError(code=ErrorCode.TRUTH_SOURCE_FIELD_MISSING, data={})\n"
              "    return value\n"),
-            # 特许位：凭证模板按凭证类型固定的付款方式默认值（§2.9）
-            ("backend/engine_journal.py",
-             "def build(source):\n    return source.get('payment_method', 'company')\n"),
             # 同值自默认：默认值是本函数形参，不是业务猜测
             ("backend/engine_journal.py",
              "def build(source, partner_id):\n    row = {}\n    return row.get('partner_id', partner_id)\n"),
@@ -1803,19 +1800,19 @@ def test_audit_business_value_defaults_script_counts_and_lists():
     spec.loader.exec_module(module)
 
     positive = ("def build(source):\n"
-                "    return {'payment_method': source.get('payment_method', 'company')}\n")
+                "    return {'unit': source.get('unit', '个')}\n")
     negative = ("def build(source):\n"
-                "    return {'payment_method': source.get('payment_method', None)}\n")
-    # 用豁免表内的位置做样例，三档计数才都是活的：payment_method 在 engine_journal
+                "    return {'unit': source.get('unit', None)}\n")
+    # 用豁免表内仍存在的位置做样例，三档计数才都是活的：unit 在 mcp_server/tools.py
     # 是登记在册的豁免位（命中性由豁免表决定，业务值判定由默认值决定，两件事分开算）
-    rel = 'backend/engine_journal.py'
+    rel = 'mcp_server/tools.py'
 
     pos_sites = module.sites_from_source(rel, positive)
     neg_sites = module.sites_from_source(rel, negative)
     assert [(s['key'], s['default'], s['business_default']) for s in pos_sites] == [
-        ('payment_method', "'company'", "'company'")], pos_sites
+        ('unit', "'个'", "'个'")], pos_sites
     assert [(s['key'], s['default'], s['business_default']) for s in neg_sites] == [
-        ('payment_method', 'None', None)], neg_sites
+        ('unit', 'None', None)], neg_sites
 
     pos_counts = module.three_counts(pos_sites)
     neg_counts = module.three_counts(neg_sites)

@@ -1141,46 +1141,13 @@ _G40_SANCTION_SHAPES = frozenset({
 _G40_SANCTION_TICKET = re.compile(r"^#\d+$")
 _G40_SANCTION_EXPIRES = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 # 条目数上限：棘轮。存量真实减少时同轮下调；新增豁免必须先把上限抬高——那一步会被
-# 评审看见（"先扩再挂"在本仓被票面禁止）。当前 13 条，与 #241/#242 的修复面一一对应。
-_G40_SANCTION_RATCHET_MAX = 13
+# 评审看见（"先扩再挂"在本仓被票面禁止）。当前 5 条，全部属 #242 的修复面
+# （MCP 建品主数据 3 处、收件 has_invoice 1 处、建账初始身份 1 处）。
+_G40_SANCTION_RATCHET_MAX = 5
 
 _S2_9 = "docs/架构/单一真相源原则.md §2.9「业务默认值特许位」"
 
 _G40_DEFAULT_SANCTIONS: tuple[SanctionEntry, ...] = (
-    SanctionEntry(
-        "backend/engine_journal.py", "contra_account_code", "dict_default", "#241",
-        "凭证模板按凭证类型固定的备抵科目（累计折旧）：折旧行由引擎按资产类别派生，"
-        "缺值仍应显式报错，属 #241 修复面",
-        _S2_9, "2026-12-31"),
-    SanctionEntry(
-        "backend/engine_journal.py", "payment_method", "dict_default", "#241",
-        "「未指定付款方式 = 公司付款」的系统既定口径；个人垫付必须显式传 private_advance。"
-        "口径本身待 #241 改成必填，本票只登记欠账",
-        _S2_9, "2026-12-31"),
-    SanctionEntry(
-        "backend/engine_journal.py", "inventory_account_code", "dict_default", "#241",
-        "采购凭证按凭证类型固定的库存科目；缺值应抛 TRUTH_SOURCE_FIELD_MISSING，属 #241 修复面",
-        _S2_9, "2026-12-31"),
-    SanctionEntry(
-        "backend/engine_journal.py", "partner_type", "dict_default", "#241",
-        "凭证模板的往来对象类型（供应商）：缺值决定往来挂账方向，属 #241 修复面",
-        _S2_9, "2026-12-31"),
-    SanctionEntry(
-        "backend/engine_journal.py", "debit_account_code", "dict_default", "#241",
-        "凭证模板按凭证类型固定的借方科目；缺值应抛 TRUTH_SOURCE_FIELD_MISSING，属 #241 修复面",
-        _S2_9, "2026-12-31"),
-    SanctionEntry(
-        "backend/engine_journal.py", "credit_account_code", "dict_default", "#241",
-        "凭证模板按凭证类型固定的贷方科目；缺值应抛 TRUTH_SOURCE_FIELD_MISSING，属 #241 修复面",
-        _S2_9, "2026-12-31"),
-    SanctionEntry(
-        "backend/engine_journal.py", "withholding_tax_account_code", "dict_default", "#241",
-        "工资凭证按凭证类型固定的个税科目；缺值应抛 TRUTH_SOURCE_FIELD_MISSING，属 #241 修复面",
-        _S2_9, "2026-12-31"),
-    SanctionEntry(
-        "backend/engine_journal.py", "asset_account_code", "dict_default", "#241",
-        "固定资产凭证按凭证类型固定的资产科目；缺值应抛 TRUTH_SOURCE_FIELD_MISSING，属 #241 修复面",
-        _S2_9, "2026-12-31"),
     SanctionEntry(
         "backend/commands/orders/_intake.py", "has_invoice", "dict_default", "#242",
         "收件路径从发票而来，缺省按「有票」；随 #242（MCP 与收件缺值）一起撤除",

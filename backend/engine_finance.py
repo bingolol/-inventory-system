@@ -247,7 +247,8 @@ class FinanceEngine:
             "source_id": order.id,
             "date": order.purchase_date_l1,
             "account_config": config,
-            "payment_method": getattr(order, "payment_method", "company"),
+            # 付款方式是采购单自身的非空列（真相源），缺值由列约束拦住，不在引擎里猜 company
+            "payment_method": order.payment_method,
             "inventory_account_code": inventory_account_code,
         }
         return post_journal(self.db, self.account_id, EntityType.PURCHASE_ORDER, source, force=force)

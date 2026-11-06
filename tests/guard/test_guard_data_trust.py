@@ -102,15 +102,17 @@ SAMPLES: dict[str, tuple[list[tuple[str, str]], list[tuple[str, str]]]] = {
           "def absent(payment):\n"
           "    return payment.amount_l1 or None\n")],
     ),
+    # 在册特许位取 backend/commands/orders/_intake.py 的 has_invoice（#242 范围，
+    # 尚未烧尽）；凭证引擎已无特许位，不再拿 engine_journal 当样例
     "G-48": (
-        [("backend/engine_journal.py",
+        [("backend/commands/orders/_intake.py",
           "def make_journal(ctx):\n"
-          "    method = ctx.get(\"payment_method\", \"company\")\n"
-          "    return method\n")],
-        [("backend/engine_journal.py",
+          "    has_invoice = ctx.get(\"has_invoice\", True)\n"
+          "    return has_invoice\n")],
+        [("backend/commands/orders/_intake.py",
           "def make_journal(ctx):\n"
-          "    method = ctx.get(\"payment_method\", None)\n"
-          "    return method\n"
+          "    has_invoice = ctx.get(\"has_invoice\", None)\n"
+          "    return has_invoice\n"
           "\n"
           "\n"
           "def note_only(ctx):\n"
@@ -217,7 +219,7 @@ def test_g48_uses_the_same_detector_as_g40_without_sanctions():
     g40_sanctioned = list(rules._detect_g40(rel, ast.parse(source)))
     assert g48 and not g40_sanctioned, "特许位上 G-40 应豁免、G-48 应报红"
     assert g48[0].message == (
-        "缺 payment_method 时猜业务值 'company'，属兜底分支；缺值请显式要求或抛 "
+        "缺 has_invoice 时猜业务值 True，属兜底分支；缺值请显式要求或抛 "
         "BusinessError(ErrorCode.TRUTH_SOURCE_FIELD_MISSING)")
 
 

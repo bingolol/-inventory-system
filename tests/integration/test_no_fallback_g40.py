@@ -75,6 +75,11 @@ def test_asset_purchase_journal_derives_gross_via_price_module(db):
         "tax_amount": Decimal("30.00"),
         "asset_id": 1,
         "date": "2026-06-15",
+        # 付款方式与抵扣判定都是真相源，由调用方按结算事实与纳税人身份显式传入
+        "payment_method": "company",
+        "partner_id": 1,
+        "partner_type": "supplier",
+        "account_config": {"enable_vat_deduction": True},
     }
     lines, move_type, meta = JournalEngine(db)._build_asset_purchase(source, "1601")
     assert with_tax_from(Decimal("1000.00"), Decimal("30.00")) == Decimal("1030.00")

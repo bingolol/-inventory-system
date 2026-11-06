@@ -74,6 +74,8 @@ def _purchase_voucher(db, move_date, amount, tax, source_id):
         "tax_amount": tax,
         "items": [{"product_id": 1, "total_price": str(amount),
                    "total_with_tax": str(amount + tax), "track_inventory": True}],
+        "payment_method": "company",
+        "inventory_account_code": "1405",
         "account_config": {"taxpayer_type": "general", "enable_vat_deduction": True},
         "date": datetime.combine(move_date, datetime.min.time()),
         "source_model": "purchase_order",
