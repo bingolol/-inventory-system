@@ -51,7 +51,22 @@ def _invoice(db, invoice_no, direction, invoice_type, issue_date, revenue, rate,
     db.commit()
 
 
+def _ensure_service_product(db):
+    """建服务类商品（不追踪库存），让 product_id=1 不是悬空引用（#247）。
+
+    原来这里根本没建 Product，track_inventory=False 只是「没有商品可查」时唯一
+    能跑通的值；实测形态后改成显式建一个服务类商品，实参与真实字段一致。
+    """
+    if db.query(models.Product).filter(models.Product.id == 1).first() is None:
+        db.add(models.Product(id=1, account_id=1, name="服务样例", sku="SVC-001",
+                              category="服务", unit="次",
+                              purchase_price_l3=Decimal("0"), sale_price_l3=Decimal("100"),
+                              track_inventory_l3=False))
+        db.flush()
+
+
 def _sale_voucher(db, move_date, revenue, tax, source_id):
+    _ensure_service_product(db)
     post_journal(db, 1, "sale_order", {
         "partner_id": 1,
         "total_with_tax": revenue + tax,
