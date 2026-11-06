@@ -15,6 +15,7 @@ import argparse
 import json
 import sqlite3
 import sys
+from decimal import Decimal
 from pathlib import Path
 
 BACKEND = Path(__file__).resolve().parents[1] / "backend"
@@ -59,8 +60,11 @@ def _line_stats(con, ledger_account_id: int, debit_col: str, credit_col: str) ->
             from account_move_lines where ledger_account_id = ?""",
         (ledger_account_id,),
     ).fetchone()
-    return {"voucher_lines": row[0], "debit": str(row[1]), "credit": str(row[2]),
-            "balance": str(round(float(row[2]) - float(row[1]), 2))}
+    # 金额一律 Decimal：同一对象里 debit/credit 与 balance 必须同格式（两位小数）。
+    # float 相减再 round 会把零余额打成 "0.0"，与两位小数的金额口径不一致（G-16）。
+    debit, credit = Decimal(str(row[1])), Decimal(str(row[2]))
+    return {"voucher_lines": row[0], "debit": str(debit), "credit": str(credit),
+            "balance": str((credit - debit).quantize(Decimal("0.01")))}
 
 
 def _rename_trail(con, tables: dict, ledger_account_id: int, code: str) -> dict:
