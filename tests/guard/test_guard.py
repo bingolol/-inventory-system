@@ -5,7 +5,12 @@
 from __future__ import annotations
 
 import ast
+import subprocess
+import sys
+from dataclasses import replace
+from datetime import date, timedelta
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -1729,6 +1734,119 @@ def test_good_samples_are_clean():
         for rel, source in good_samples:
             problems = [v for v in _scan_rule(rule_id, rel, source) if v.rule == rule_id]
             assert not problems, f"{rule_id} 好样例误报：{[v.render() for v in problems]}"
+
+
+def test_g40_sanction_registry_is_resolvable_and_self_expiring(monkeypatch):
+    """豁免登记必须查得回源文件、理由齐全、条目只减不增（#244）。
+
+    把防线改坏的三种方式各给一条用例（变异验证）：
+    1. 条目理由留空 → 红；
+    2. 条目指向源文件里不存在的形状（欠账已修完）→ 红，要求删条目；
+    3. 条目数涨过棘轮上限 → 红。
+    另加一条键集差异登记：两套键集一旦统一，登记必须删。
+    """
+    assert not rules.g40_sanction_problems(REPO_ROOT), (
+        "G-40 豁免登记不变量红灯（豁免不得静默注销）：\n"
+        + "\n".join(rules.g40_sanction_problems(REPO_ROOT)))
+    registered = rules._G40_DEFAULT_SANCTIONS
+
+    # 1) 无理由即红。两层防线各钉一次：构造时拦（SanctionEntry.__post_init__），
+    #    以及不变量判据自己再查一遍（防有人绕开构造塞条目）。
+    with pytest.raises(ValueError, match="缺理由"):
+        rules.SanctionEntry("backend/engine_journal.py", "payment_method", "dict_default",
+                            "#241", "   ", rules._S2_9, "2026-12-31")
+    blank = SimpleNamespace(path=rules._G40_DEFAULT_SANCTIONS[0].path,
+                            key=rules._G40_DEFAULT_SANCTIONS[0].key, shape="dict_default",
+                            ticket="#241", reason="", doc_ref="", expires="")
+    monkeypatch.setattr(rules, "_G40_DEFAULT_SANCTIONS", (blank,))
+    problems = rules.g40_sanction_problems(REPO_ROOT)
+    assert problems and "reason/doc_ref/expires 必须齐全" in problems[0], problems
+
+    # 2) 指向不存在的形状即红（欠账修完却留着条目）
+    vanished = replace(registered[0],
+                       path="backend/engine_journal.py", key="payment_method",
+                       shape="default_parameter")
+    monkeypatch.setattr(rules, "_G40_DEFAULT_SANCTIONS", (vanished,))
+    problems = rules.g40_sanction_problems(REPO_ROOT)
+    assert problems and "已查不到" in problems[0], problems
+
+    # 3) 条目数超过棘轮上限即红
+    grown = registered * 2
+    monkeypatch.setattr(rules, "_G40_DEFAULT_SANCTIONS", grown)
+    problems = rules.g40_sanction_problems(REPO_ROOT)
+    assert problems and "超过棘轮上限" in problems[0], problems
+
+    # 4) 到期即红：把「今天」推到所有登记条目之后，每条都必须报到期（死分支要有真用例）
+    monkeypatch.setattr(rules, "_G40_DEFAULT_SANCTIONS", registered)
+    expired_day = max(date.fromisoformat(e.expires) for e in registered) + timedelta(days=1)
+    problems = rules.g40_sanction_problems(REPO_ROOT, today=expired_day)
+    assert len(problems) >= len(registered), problems
+    assert all("到期" in p for p in problems), problems
+
+
+def test_audit_business_value_defaults_script_counts_and_lists():
+    """取数入口脚本落仓（#244）：三项计数可重跑、默认零写操作、正对照必须列出注入的猜值。
+
+    正对照在真实被扫目录里注入一个 `source.get("payment_method", "company")`，脚本必须
+    逐条列出；反对照把默认值换成真·空值（None），脚本必须不再把它算作业务值——
+    成对证明脚本不是恒真（只报「形状存在」而不看默认值）。
+    """
+    audit = REPO_ROOT / "scripts" / "audit_business_value_defaults.py"
+    assert audit.is_file(), "取数入口脚本未落仓：scripts/audit_business_value_defaults.py"
+    source = audit.read_text(encoding="utf-8")
+    for forbidden in ("write_text(", "shutil.", "os.remove", "open("):
+        assert forbidden not in source, (
+            f"取数入口脚本必须是只读的，不允许出现 {forbidden!r}（默认零写操作）")
+
+    driver = (
+        "import importlib.util, sys\n"
+        "from pathlib import Path\n"
+        "spec = importlib.util.spec_from_file_location('audit_bvd', sys.argv[1])\n"
+        "mod = importlib.util.module_from_spec(spec)\n"
+        "spec.loader.exec_module(mod)\n"
+        "counts = mod.three_counts(mod.collect_sites(Path(sys.argv[2])))\n"
+        "print(counts['hit_call_sites'], counts['business_value_call_sites'])\n"
+        "for site in mod.collect_sites(Path(sys.argv[2])):\n"
+        "    print(site['line'], site['key'], site['default'], site['business_default'])\n"
+    )
+    probe_dir = REPO_ROOT / "backend" / "commands" / "orders"
+    positive = probe_dir / "_probe_audit_244_positive.py"
+    negative = probe_dir / "_probe_audit_244_negative.py"
+    try:
+        positive.write_text(
+            "def build(source):\n"
+            "    return {'payment_method': source.get('payment_method', 'company')}\n",
+            encoding="utf-8")
+        negative.write_text(
+            "def build(source):\n"
+            "    return {'payment_method': source.get('payment_method', None)}\n",
+            encoding="utf-8")
+        runs = {}
+        for label, probe in (("positive", positive), ("negative", negative)):
+            rel = probe.relative_to(REPO_ROOT).as_posix()
+            runs[label] = subprocess.run(
+                [sys.executable, "-c", driver, str(audit), rel],
+                cwd=REPO_ROOT, capture_output=True, text=True, encoding="utf-8")
+    finally:
+        positive.unlink(missing_ok=True)
+        negative.unlink(missing_ok=True)
+    assert runs["positive"].returncode == 0, runs["positive"].stderr
+    assert runs["negative"].returncode == 0, runs["negative"].stderr
+    # 正对照：注入的猜值必须被逐条列出，且被判成「默认值是业务值」
+    assert "payment_method 'company' 'company'" in runs["positive"].stdout, (
+        runs["positive"].stdout)
+    # 反对照：同一形状换成真·空值（None）后不再算业务值——脚本按默认值判，不是按形状判
+    assert "payment_method None None" in runs["negative"].stdout, runs["negative"].stdout
+
+
+def test_g40_key_set_gap_registry_expires_when_key_sets_unify(monkeypatch):
+    """键集口径差异登记（#244）：两套键集统一后该登记必须删，不许继续沉默。"""
+    assert not rules.g40_sanction_problems(REPO_ROOT)
+    bool_roots = rules._g40_model_truth_roots()[1]
+    monkeypatch.setattr(rules, "_g40_model_truth_roots",
+                        lambda: (rules._g40_business_keys(), bool_roots))
+    problems = rules.g40_sanction_problems(REPO_ROOT)
+    assert problems and "键集口径已统一" in problems[0], problems
 
 
 def test_g40_violations_discriminate_the_triggered_branch():
