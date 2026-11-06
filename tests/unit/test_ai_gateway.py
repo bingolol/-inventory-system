@@ -8,7 +8,8 @@ import json
 import pytest
 from fastapi.testclient import TestClient
 
-from ai_gateway import AIGatewayMiddleware
+import ai_gateway
+from ai_gateway import AIGatewayMiddleware, AI_CAPABILITIES, Capability, _suggest
 
 
 # ── 最小 ASGI 内层 app：收到请求返回 200 + 标记，证明"未被网关拦截" ──
@@ -202,3 +203,34 @@ class TestAIGatewayBlocks:
         assert data["method"] == "POST"
         assert data["path"] == "/api/invoices"
         assert "suggested_endpoint" in data
+
+    def test_blocked_subpath_gets_working_suggestion(self, gateway_client):
+        """未登记子路径被拦 → ai_instruction 给同族可用规范端点（前缀只拼一次斜杠）"""
+        r = gateway_client.post("/api/projects/manage/1", json={"x": 1}, headers=AI)
+        assert r.status_code == 403
+        instruction = r.json()["error"]["ai_instruction"]
+        assert "可用规范接口" in instruction
+        assert "POST /api/projects" in instruction
+
+
+@pytest.mark.unit
+class TestSuggest:
+    """_suggest 替代提示：同前缀候选只拼一次斜杠，且只列 canonical=True 的条目"""
+
+    def test_suggest_same_prefix_lists_canonical_family(self):
+        """/api/projects 族已开放，同族候选不再因前缀拼接落空"""
+        suggestion = _suggest("POST", "/api/projects/manage/1")
+        assert suggestion is not None
+        assert "POST /api/projects" in suggestion
+
+    def test_suggest_excludes_registered_but_closed_entries(self, monkeypatch):
+        """canonical=False 的登记条目不得进入可用规范接口，否则提示自相矛盾"""
+        fake = list(AI_CAPABILITIES) + [
+            Capability("POST", "/api/locked-things", "登记未开放", canonical=False, replaces=[]),
+        ]
+        monkeypatch.setattr(ai_gateway, "AI_CAPABILITIES", fake)
+        assert _suggest("POST", "/api/locked-things") is None
+
+    def test_suggest_unknown_prefix_returns_none(self):
+        """无同前缀规范接口 → None，提示回落到能力发现接口"""
+        assert _suggest("POST", "/api/nothing-here") is None

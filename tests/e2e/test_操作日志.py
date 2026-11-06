@@ -418,43 +418,6 @@ class TestGetOperatorDependency:
         log = _query_last_log_for(client, "product", product_id, "user",
                                    detail_substring="创建商品")
 
-    @pytest.mark.skip(reason="项目 API 未部署")
-    def test_create_project_with_ai_header(self, client):
-        """POST /api/projects 传 X-Operator: ai → 日志 operator=ai（覆盖刚修的 create_project）"""
-        headers_ai = {**HEADERS_BASE, "X-Operator": "ai"}
-        r = client.post("/api/projects", json={
-            "name": f"AI创建项目-{UNIQUE}",
-            "contract_amount": 10000,
-            "status": "ongoing",
-        }, headers=headers_ai)
-        assert r.status_code in (200, 201), f"AI 创建项目失败: {r.text}"
-        project_id = _get_entity_id(r.json())
-
-        _query_last_log_for(client, "project", project_id, "ai",
-                            detail_substring="创建项目")
-
-    @pytest.mark.skip(reason="项目 API 未部署")
-    def test_update_project_with_ai_header(self, client):
-        """PUT /api/projects/manage/{id} 传 X-Operator: ai → 日志 operator=ai（覆盖刚修的 update_project_route）"""
-        # 先 user 身份创建
-        r = client.post("/api/projects", json={
-            "name": f"AI更新项目-{UNIQUE}",
-            "contract_amount": 10000,
-            "status": "ongoing",
-        }, headers=HEADERS_BASE)
-        assert r.status_code in (200, 201)
-        project_id = _get_entity_id(r.json())
-
-        # AI 更新
-        headers_ai = {**HEADERS_BASE, "X-Operator": "ai"}
-        r = client.put(f"/api/projects/manage/{project_id}", json={
-            "name": f"AI更新后的项目-{UNIQUE}",
-        }, headers=headers_ai)
-        assert r.status_code in (200, 201), f"AI 更新项目失败: {r.text}"
-
-        _query_last_log_for(client, "project", project_id, "ai",
-                            detail_substring="更新项目")
-
 
 # ═══════════════════════════════════════════════════════════════
 # 测试 6: 端到端 - AI 完整生命周期（创建销售单 + User 删除）

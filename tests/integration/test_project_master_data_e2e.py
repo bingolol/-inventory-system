@@ -5,7 +5,7 @@
 - GET /api/projects 带 status 过滤，每行"未结转/已结转金额"复用
   project_transfer_commands 的 consumed_entry_ids 判据（红冲后必须回落，
   若别处另写一套不看批次 status 的已结转聚合，回落断言即红）；
-- log_op 有创建记录；X-Operator: ai 调不到 POST /api/projects（白名单未开的正向断言）。
+- log_op 有创建记录；X-Operator: ai 可建项目（五端点对 AI 开放，响应为 AI 网关包装结构）。
 
 链路金额与既有 test_project_cost_report_e2e.py 同一口径（采购 10×200 入 1403、
 领用 3 件移动加权 600.00、外包 1500.00、结转 2100.00），但项目一律走新端点创建，
@@ -157,13 +157,28 @@ def test_blank_name_and_illegal_status_rejected(client):
     assert 'active' in message and 'closed' in message, message
 
 
-def test_ai_operator_cannot_create_project(client):
-    """#183 决定：新端点不进 ai_gateway 白名单，X-Operator: ai 调用必须 403。"""
+def test_ai_operator_can_create_project(client):
+    """项目端点对 AI 开放：X-Operator: ai 建项目走 AI 网关包装，命令层校验不变。
+
+    放行响应包装为 {"ok", "entity", "operation", "idempotent", "state_after"}；
+    业务校验（重名拒绝等）仍由命令层给出，错误体在包装的 entity.error 下。
+    """
     ai_headers = {**headers(), 'X-Operator': 'ai'}
-    response = client.post('/api/projects', json={"status": 'active', 'name': _unique('AI建项目')},
+    name = _unique('AI建项目')
+    response = client.post('/api/projects', json={"status": 'active', 'name': name},
                            headers=ai_headers)
-    assert response.status_code == 403, response.text
-    assert response.json()['error']['code'] == 'ENDPOINT_NOT_ALLOWED_FOR_AI', response.text
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body['ok'] is True and body['operation'] == 'created', body
+    assert body['entity']['entity_type'] == 'project', body
+    assert body['entity']['data']['name'] == name, body
+
+    duplicate = client.post('/api/projects', json={"status": 'active', 'name': name},
+                            headers=ai_headers)
+    assert duplicate.status_code == 409, duplicate.text
+    error = duplicate.json()['entity']['error']
+    assert error['code'] == 'PROJECT_NAME_DUPLICATE', error
+    assert name in error['message'], error
 
 
 def test_list_status_filter_and_transferred_columns_follow_batch_status(client):

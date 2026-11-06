@@ -105,24 +105,22 @@ AI_CAPABILITIES: list[Capability] = [
     Capability("POST",   "/api/personal-advances/{id}/reverse", "红冲垫付单（须先红冲所有偿还记录）", canonical=True, replaces=[]),
     Capability("POST",   "/api/personal-advances/{id}/repayments/{repayment_id}/reverse", "红冲单笔偿还记录", canonical=True, replaces=[]),
     # ── 项目成本归集（#165/#166/#183/#167）──
-    # 条目按既有形态登记在册，但一律 canonical=False（只记录不放行）：#183 决定新端点
-    # 暂不开放给 AI 写通道（tests/integration/test_project_master_data_e2e.py 钉住 403），
-    # 开放与否由 bigboss 在 #167 验收通过后单独确认，确认只需把这几条的 canonical 翻成 True。
+    # 五端点对 AI 开放：与前端同一批正式业务接口（校验、幂等、审计一致），能力发现接口同列。
     Capability("POST",   "/api/projects", "创建项目主档（同账套重名明确拒绝，不自动改名）",
-               canonical=False, params_hint="name,status(active/closed，缺省 active)", replaces=[]),
+               canonical=True, params_hint="name,status(active/closed，缺省 active)", replaces=[]),
     Capability("POST",   "/api/projects/issues", "项目领用出库：存货 → 4001 生产成本，金额取移动加权实际成本",
-               canonical=False, params_hint="project_id,product_id,quantity,issue_date,idempotency_key?,notes?", replaces=[]),
+               canonical=True, params_hint="project_id,product_id,quantity,issue_date,idempotency_key?,notes?", replaces=[]),
     Capability("POST",   "/api/projects/cost-entries",
                "外包/人工归集行（借 4001）：自带付款通道过账，或引用已过账未冲红、借方为 4001 的个人垫付单沿用其凭证（不重复过账）",
-               canonical=False,
+               canonical=True,
                params_hint="project_id,entry_type(outsource_services/labor),amount(引用垫付单时可省略，取垫付单金额),"
                            "entry_date,channel(payable/cash/bank/payroll，引用垫付单时不填),personal_advance_id?,"
                            "withholding_tax_amount?(引用垫付单必须为 0),bank_account_id?(bank),partner_id+partner_type?,"
                            "labor 必填 labor_engagement(一次性劳务/长期雇佣)+labor_evidence_source+labor_evidence_detail,idempotency_key?", replaces=[]),
     Capability("POST",   "/api/projects/transfers", "项目完工结转（借 6401 主营业务成本/贷 4001 生产成本），整项目或按归集行勾选",
-               canonical=False, params_hint="project_id,transfer_date,entry_ids?(缺省结转全部未结转行，空列表拒绝),expected_amount?(提供则写库前逐分勾稽)", replaces=[]),
+               canonical=True, params_hint="project_id,transfer_date,entry_ids?(缺省结转全部未结转行，空列表拒绝),expected_amount?(提供则写库前逐分勾稽)", replaces=[]),
     Capability("POST",   "/api/projects/transfers/reverse", "红冲一次结转批次：归集行重新未结转，原凭证与明细保留",
-               canonical=False, params_hint="transfer_id,reversal_date?,notes?", replaces=[]),
+               canonical=True, params_hint="transfer_id,reversal_date?,notes?", replaces=[]),
     Capability("POST",   "/api/opening-balances",    "创建期初余额", canonical=True, replaces=[]),
     Capability('POST', '/api/report-versions', '保存报表版本（仅保存快照，不报送）', canonical=True, replaces=[]),
     Capability('POST', '/api/business-todos/decision', '记录用户待办决定及已核对期限，不改变余额', canonical=True, replaces=[]),
@@ -219,9 +217,12 @@ def _suggest(method: str, path: str) -> Optional[str]:
     if path.startswith("/api/invoices"):
         return "POST /api/invoices/quick（发票创建/带固定资产入账请用 quick + fixed_asset 字段）"
     # 通用：找同前缀的规范写接口
-    prefix = "/" + path.strip("/").split("/")[1] if path.strip("/") else ""
+    segs = path.strip("/").split("/")
+    prefix = segs[1] if len(segs) > 1 else ""
     full_prefix = "/api/" + prefix
-    candidates = [f"{c.method} {c.path}" for c in AI_CAPABILITIES if c.path.startswith(full_prefix)]
+    # 只列 canonical=True：登记未开放的条目不得被当成可用出口，否则提示自相矛盾
+    candidates = [f"{c.method} {c.path}" for c in AI_CAPABILITIES
+                  if c.canonical and c.path.startswith(full_prefix)]
     if candidates:
         return "可用规范接口：" + "；".join(sorted(set(candidates)))
     return None

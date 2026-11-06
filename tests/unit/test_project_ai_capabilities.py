@@ -1,8 +1,8 @@
 """#167 项目写接口在 AI 能力白名单里的登记形状。
 
-条目登记在册但 canonical=False（只记录不放行）：#183 决定项目新端点暂不开放给 AI
-写通道，开放与否由 bigboss 在验收通过后单独确认。本用例钉住两件事：
-登记要全（漏一条就是 AI 拿不到的能力），放行状态不能被顺手改成 True。
+五端点 canonical=True（bigboss 在 #167 验收后确认开放）：AI 走与前端同一批正式
+业务接口，能力发现接口同列。本用例钉住登记要全（漏一条就是 AI 拿不到的能力）、
+开放状态不能被顺手改回 False、以及垫付归集入口的防重复过账提示。
 """
 from ai_gateway import AI_CAPABILITIES, _match
 
@@ -25,10 +25,10 @@ def test_all_project_write_endpoints_are_registered():
     assert set(registered) == PROJECT_WRITE_ENDPOINTS
 
 
-def test_registered_but_not_opened_to_ai_writes():
-    """canonical=False：白名单里查得到，但 _match 命中也不放行（放行需 bigboss 确认）。"""
+def test_all_project_write_endpoints_open_to_ai_writes():
+    """canonical=True：五端点全部放行 AI 写通道，入参提示与匹配判据保持可用。"""
     for (method, path), cap in _project_capabilities().items():
-        assert cap.canonical is False, f'{method} {path} 的放行状态被改了'
+        assert cap.canonical is True, f'{method} {path} 的放行状态被改了'
         assert cap.params_hint, f'{method} {path} 缺入参提示，AI 无从照填入参'
         assert _match(method, path) is cap
 
