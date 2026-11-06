@@ -56,12 +56,30 @@ def _invoice(db, invoice_type, rate, revenue, tax, issue_date, invoice_no):
     return inv
 
 
+def _ensure_service_product(db):
+    """建一个服务类商品（不追踪库存），让 _sale_journal 的 product_id=1 不再是悬空引用。
+
+    #247：用例给业务真相源字段传的实参，必须与该用例自己创建对象时的字段值一致；
+    原来这里根本没建 Product，product_id=1 指向不存在的行，track_inventory=False
+    只是「没有商品可查」时的唯一能跑通的值，绿灯不代表真实路径。
+    """
+    if db.query(models.Product).filter(models.Product.id == 1).first() is None:
+        db.add(models.Product(id=1, account_id=1, name="服务样例", sku="SVC-001",
+                              category="服务", unit="次",
+                              purchase_price_l3=Decimal("0"), sale_price_l3=Decimal("100"),
+                              track_inventory_l3=False))
+        db.flush()
+
+
 def _sale_journal(db, revenue, tax, move_date, source_id):
+    _ensure_service_product(db)
     post_journal(db, 1, "sale_order", {
         "partner_id": 1,
         "total_with_tax": revenue + tax,
         "total_without_tax": revenue,
         "tax_amount": tax,
+        # 服务类商品（track_inventory_l3=False）：与 product_id=1 的真实形态一致，
+        # 不能一边建追踪商品一边传 False（#247）
         "items": [{"product_id": 1, "quantity": 1, "unit_cost": 0, "track_inventory": False}],
         "account_config": {"taxpayer_type": "small_scale"},
         "date": move_date,

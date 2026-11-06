@@ -66,6 +66,22 @@ def accounts(db, ledger):
     return result
 
 
+def _stock_move_out(db, product, *, quantity, unit_cost, source_id):
+    """造一条销售出库流水（追踪商品的成本真相源）。
+
+    #247：追踪商品没有出库流水时引擎会拒收——原来用例靠传 track_inventory=False
+    绕过这条路径，绿灯测的是「服务类商品」这个不存在的形态。
+    """
+    db.add(StockMove(
+        account_id=1, product_id=product.id,
+        quantity_l1=-Decimal(quantity), unit_cost_l2=unit_cost,
+        total_cost_l2=line_amount_from(Decimal(quantity), unit_cost),
+        source_type="sale_order", source_id=source_id,
+        move_date_l1=datetime(2026, 6, 15),
+    ))
+    db.flush()
+
+
 @pytest.fixture
 def product(db, ledger):
     p = Product(
@@ -137,6 +153,8 @@ class TestSaleOrder:
 
     def test_balance_check(self, db, ledger, accounts, product):
         engine = JournalEngine(db)
+        # 追踪商品必须有出库流水，否则引擎拒绝过账（否则会静默造出无 COGS 的凭证）
+        _stock_move_out(db, product, quantity=0, unit_cost=Decimal("50"), source_id=1)
         source = {
             "partner_id": 1,
             "total_with_tax": Decimal("113.00"),
@@ -144,9 +162,12 @@ class TestSaleOrder:
             "tax_amount": Decimal("13.00"),
             "date": date_obj(2026, 6, 15),
             "source_model": "sale_order",
+            "source_id": 1,
             "account_config": {"taxpayer_type": "general"},
             "items": [
-                {"product_id": product.id, "quantity": 0, "track_inventory": False},
+                # product fixture 是追踪商品（track_inventory_l3=True）：实参必须一致，
+                # 传 False 等于让引擎走「服务类、不结转成本」的不存在路径（#247）
+                {"product_id": product.id, "quantity": 0, "track_inventory": True},
             ],
         }
         move = engine.post(ledger.id, "sale_order", source)
@@ -173,9 +194,40 @@ class TestSaleOrder:
             engine.post(ledger.id, "sale_order", source)
         assert exc.value.code == "AMOUNT_MISMATCH"
 
+    def test_tracked_product_must_carry_cogs(self, db, ledger, accounts, product):
+        """追踪商品的实参必须是 True：传 False 会走「服务类、成本 0」的不存在路径（#247）。
+
+        这是本票要钉住的核心——原来两处用例一边用追踪商品夹具、一边传
+        track_inventory=False，测的是「一个不存在的产品形态」，绿灯不代表真实路径。
+        """
+        engine = JournalEngine(db)
+        _stock_move_out(db, product, quantity=1, unit_cost=Decimal("50"), source_id=7)
+        source = {
+            "partner_id": 1,
+            "total_with_tax": Decimal("113.00"),
+            "total_without_tax": Decimal("100.00"),
+            "tax_amount": Decimal("13.00"),
+            "date": date_obj(2026, 6, 15),
+            "source_model": "sale_order",
+            "source_id": 7,
+            "account_config": {"taxpayer_type": "general"},
+            "items": [{"product_id": product.id, "quantity": 1, "track_inventory": True}],
+        }
+        move = engine.post(ledger.id, "sale_order", source)
+        db.commit()
+        lines = db.query(AccountMoveLine).filter(
+            AccountMoveLine.move_id == move.id
+        ).all()
+        cogs_lines = [l for l in lines if l.ledger_account_id == accounts["6401"].id]
+        assert cogs_lines, "追踪商品必须结转主营业务成本（6401）"
+        assert cogs_lines[0].debit_l2 == Decimal("50.00"), (
+            "追踪商品 1 件 × 单位成本 50 必须结转 50 元成本；"
+            f"实际 {cogs_lines[0].debit_l2}——传 track_inventory=False 会静默变成 0 成本")
+
     def test_residual_on_debit_line(self, db, ledger, accounts, product):
         """借记行 amount_residual = debit（正数）"""
         engine = JournalEngine(db)
+        _stock_move_out(db, product, quantity=1, unit_cost=Decimal("50"), source_id=1)
         source = {
             "partner_id": 1,
             "total_with_tax": Decimal("56.50"),
@@ -183,8 +235,10 @@ class TestSaleOrder:
             "tax_amount": Decimal("6.50"),
             "date": date_obj(2026, 6, 15),
             "source_model": "sale_order",
+            "source_id": 1,
             "account_config": {"taxpayer_type": "general"},
-            "items": [{"product_id": product.id, "quantity": 1, "track_inventory": False}],
+            # 同上：product fixture 是追踪商品，实参必须与它一致（#247）
+            "items": [{"product_id": product.id, "quantity": 1, "track_inventory": True}],
         }
         move = engine.post(ledger.id, "sale_order", source)
         db.commit()
