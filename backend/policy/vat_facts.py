@@ -22,6 +22,11 @@ class PolicyFact:
     note: str
 
     def is_effective(self, ref_date: Optional[date] = None) -> bool:
+        """该政策事实在给定属期是否生效；不传属期按今天判断。
+
+        这是事实对象的判定方法，属期由**取档入口**（resolve_* / load_*）负责强制传入；
+        本方法保留「不传按今天」的既定行为（#196 口径），改口径需另票裁决。
+        """
         ref = ref_date or date.today()
         return self.effective_from <= ref <= self.effective_to
 
@@ -144,8 +149,17 @@ SMALL_SCALE_VAT_POLICY_2026_2027 = SmallScaleVATPolicy(
 
 
 def resolve_small_scale_vat_policy(ref_date: Optional[date] = None) -> SmallScaleVATPolicy:
-    """返回所属期适用的小规模增值税政策；2022 及以前显式报错。"""
-    ref = ref_date or date.today()
+    """返回所属期适用的小规模增值税政策；2022 及以前显式报错。
+
+    属期缺省时**不回落今天**：政策按 2023-2025 / 2026-2027 切档，拿当前日期去
+    套历史属期会取到错误档位（§2.9 禁止 now()/today() 回退）。
+    """
+    if ref_date is None:
+        raise BusinessError(
+            code=ErrorCode.TRUTH_SOURCE_FIELD_MISSING,
+            data={"field": "ref_date", "field_label": "所属期"},
+        )
+    ref = ref_date
     if ref < SMALL_SCALE_VAT_POLICY_2023_2025.effective_from:
         raise BusinessError(
             code=ErrorCode.VAT_POLICY_PERIOD_UNSUPPORTED,
@@ -308,8 +322,15 @@ def load_vat_facts(ref_date: Optional[date] = None) -> VATFacts:
 
     小规模口径按所属期切换到 2023—2025 / 2026—2027 两套事实；
     2022 年及以前抛 VAT_POLICY_PERIOD_UNSUPPORTED，2028 年起抛 PolicyExpiredError。
+    属期缺省时由 resolve_small_scale_vat_policy 抛 TRUTH_SOURCE_FIELD_MISSING，
+    不回落今天。
     """
-    ref = ref_date or date.today()
+    if ref_date is None:
+        raise BusinessError(
+            code=ErrorCode.TRUTH_SOURCE_FIELD_MISSING,
+            data={"field": "ref_date", "field_label": "所属期"},
+        )
+    ref = ref_date
     small_scale_policy = resolve_small_scale_vat_policy(ref)
 
     facts = [

@@ -9,6 +9,7 @@ from datetime import date
 from decimal import Decimal
 from typing import Optional
 
+from errors import BusinessError, ErrorCode
 from policy.vat_facts import PolicyFact, PolicyExpiredError
 
 
@@ -61,9 +62,18 @@ class IncomeTaxFacts:
     small_micro_effective_rate: Decimal
     small_micro_threshold: Decimal
     ref_date: date
+    # True = 调用方没给属期，ref_date 是「按今天」取的（§2.9 禁止的回落形态，
+    # 保留只为 #196 的参考计算用途；真实计算必须显式传属期）
+    ref_date_assumed: bool = False
 
 
 def load_income_tax_facts(ref_date: Optional[date] = None) -> IncomeTaxFacts:
+    """加载某一属期有效的所得税政策。
+
+    真实计算必须传属期（所得税减免按属期切档）；不传时按今天取，并把
+    ref_date_assumed 标记为 True，让「按今天算的」可被上层识别（§2.9 禁止静默回落）。
+    """
+    ref_date_assumed = ref_date is None
     ref = ref_date or date.today()
 
     facts = [
@@ -85,4 +95,5 @@ def load_income_tax_facts(ref_date: Optional[date] = None) -> IncomeTaxFacts:
         small_micro_effective_rate=INCOME_TAX_SMALL_MICRO_EFFECTIVE_RATE.value,
         small_micro_threshold=INCOME_TAX_SMALL_MICRO_THRESHOLD.value,
         ref_date=ref,
+        ref_date_assumed=ref_date_assumed,
     )

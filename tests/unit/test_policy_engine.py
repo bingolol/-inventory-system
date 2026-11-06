@@ -45,9 +45,11 @@ def _income_profile(income_type: str) -> EntityProfile:
 @pytest.mark.golden
 def test_calculate_vat_small_scale_basic():
     """小规模纳税人：不含税销售额100000，征收率3%，减按1%"""
+    # 取档必须带属期：缺值即拒（§2.9），不再回落到「今天」
     result = calculate_vat(
         profile=_small_scale_profile(),
         total_revenue_l1=Decimal('100000'),
+        ref_date=date(2025, 12, 31),
     )
     # 季度≤30万：普票免税，未传 ordinary/special 默认全部为普票 → tax_payable=0
     assert result.tax_payable == Decimal('0.00')
