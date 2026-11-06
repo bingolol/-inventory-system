@@ -7,10 +7,12 @@ import pytest
 import models
 import models_finance
 from crud.finance.tax_declarations import (
-    compute_carry_forward, load_declared_values, resolve_declaration_periods,
+    compute_carry_forward, compute_vat_prepaid, load_declared_values,
+    resolve_declaration_periods,
 )
 from services.vat_periods import is_legacy_period, resolve_vat_period
 from errors import BusinessError, ErrorCode
+from operation_result import EntityType
 from policy.entity_profile import build_profile
 from services.taxpayer_history import record_type_change
 from tests.factories import ensure_default_account
@@ -37,18 +39,21 @@ def _declaration(db, account_id, period, taxpayer_type, start, end,
     return row
 
 
-def _debit_line(db, ledger_id, code, amount, day):
+def _move_line(db, ledger_id, code, amount, day, state="posted", side="debit",
+               source_type=None):
     account = db.query(models_finance.LedgerAccount).filter_by(
         ledger_id=ledger_id, code=code).one()
     move = models_finance.AccountMove(
         ledger_id=ledger_id, name=f"TEST-{day.isoformat()}-{code}",
-        move_type="test", date_l1=day, state="posted",
+        move_type="test", date_l1=day, state=state, source_type=source_type,
     )
     db.add(move)
     db.flush()
+    debit = amount if side == "debit" else Decimal("0")
+    credit = amount if side == "credit" else Decimal("0")
     db.add(models_finance.AccountMoveLine(
         move_id=move.id, ledger_account_id=account.id,
-        debit_l2=amount, credit_l2=Decimal("0"), amount_residual_l2=amount,
+        debit_l2=debit, credit_l2=credit, amount_residual_l2=amount,
     ))
     db.flush()
 
@@ -183,11 +188,83 @@ class TestCarryForwardCutoff:
     def test_cutoff_stops_at_day_before_switch(self, db):
         account = ensure_default_account(db)
         ledger = db.query(models_finance.Ledger).filter_by(code=account.code).one()
-        _debit_line(db, ledger.id, "222102", Decimal("100.00"), date(2026, 6, 16))
-        _debit_line(db, ledger.id, "222102", Decimal("50.00"), date(2026, 6, 17))
+        _move_line(db, ledger.id, "222102", Decimal("100.00"), date(2026, 6, 16))
+        _move_line(db, ledger.id, "222102", Decimal("50.00"), date(2026, 6, 17))
         profile = build_profile(account, vat_type_override="general")
 
         carry = compute_carry_forward(
             db, account, datetime(2026, 6, 17, 0, 0, 0), profile)
 
         assert carry == Decimal("100.00")
+
+
+class TestCarryForwardPostedOnly:
+    """留抵只认已过账凭证：draft 不进计算，posted 金额照常计入。"""
+
+    def test_draft_input_move_is_excluded(self, db):
+        account = ensure_default_account(db)
+        ledger = db.query(models_finance.Ledger).filter_by(code=account.code).one()
+        _move_line(db, ledger.id, "222102", Decimal("70.00"),
+                   date(2026, 6, 16), state="draft")
+        _move_line(db, ledger.id, "222102", Decimal("100.00"), date(2026, 6, 16))
+        profile = build_profile(account, vat_type_override="general")
+
+        carry = compute_carry_forward(
+            db, account, datetime(2026, 6, 17, 0, 0, 0), profile)
+
+        assert carry == Decimal("100.00")
+
+    def test_posted_input_move_is_included(self, db):
+        account = ensure_default_account(db)
+        ledger = db.query(models_finance.Ledger).filter_by(code=account.code).one()
+        _move_line(db, ledger.id, "222102", Decimal("100.00"),
+                   date(2026, 6, 16), state="posted")
+        profile = build_profile(account, vat_type_override="general")
+
+        carry = compute_carry_forward(
+            db, account, datetime(2026, 6, 17, 0, 0, 0), profile)
+
+        assert carry == Decimal("100.00")
+
+    def test_draft_input_credit_move_is_excluded(self, db):
+        """draft 的进项贷方（如未过账的冲减）不抵减留抵。"""
+        account = ensure_default_account(db)
+        ledger = db.query(models_finance.Ledger).filter_by(code=account.code).one()
+        _move_line(db, ledger.id, "222102", Decimal("100.00"), date(2026, 6, 16))
+        _move_line(db, ledger.id, "222102", Decimal("30.00"),
+                   date(2026, 6, 16), state="draft", side="credit")
+        profile = build_profile(account, vat_type_override="general")
+
+        carry = compute_carry_forward(
+            db, account, datetime(2026, 6, 17, 0, 0, 0), profile)
+
+        assert carry == Decimal("100.00")
+
+
+class TestVatPrepaidPostedOnly:
+    """本年已预缴只认已过账的 vat_transfer_out 凭证：draft 不计入，posted 计入。"""
+
+    def test_draft_prepaid_move_is_excluded(self, db):
+        account = ensure_default_account(db)
+        ledger = db.query(models_finance.Ledger).filter_by(code=account.code).one()
+        _move_line(db, ledger.id, "222102", Decimal("25.00"),
+                   date(2026, 5, 15), state="draft", side="credit",
+                   source_type=EntityType.VAT_TRANSFER_OUT.value)
+        _move_line(db, ledger.id, "222102", Decimal("40.00"),
+                   date(2026, 5, 15), state="posted", side="credit",
+                   source_type=EntityType.VAT_TRANSFER_OUT.value)
+
+        prepaid = compute_vat_prepaid(db, account.id, 2026, 3)
+
+        assert prepaid == Decimal("40.00")
+
+    def test_posted_prepaid_move_is_included(self, db):
+        account = ensure_default_account(db)
+        ledger = db.query(models_finance.Ledger).filter_by(code=account.code).one()
+        _move_line(db, ledger.id, "222102", Decimal("40.00"),
+                   date(2026, 5, 15), state="posted", side="credit",
+                   source_type=EntityType.VAT_TRANSFER_OUT.value)
+
+        prepaid = compute_vat_prepaid(db, account.id, 2026, 3)
+
+        assert prepaid == Decimal("40.00")

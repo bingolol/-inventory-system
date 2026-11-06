@@ -301,6 +301,32 @@ class TestCarryForwardAtSwitch:
         assert Decimal(str(june.json()["data"]["carry_forward_l1"])) == Decimal("100.00")
 
 
+class TestDraftTaxMoveNotDeclared:
+    """draft 税务凭证不进申报数：留抵快照只按已过账凭证计算。"""
+
+    def test_draft_input_move_not_in_carry_forward(self, client, db):
+        _switch_identity(db)
+        ledger = db.query(models_finance.Ledger).filter(
+            models_finance.Ledger.code == "test").one()
+        input_account = db.query(models_finance.LedgerAccount).filter_by(
+            ledger_id=ledger.id, code="222102").one()
+        for day, amount, state in ((date(2026, 6, 16), Decimal("30.00"), "draft"),
+                                   (date(2026, 6, 16), Decimal("100.00"), "posted")):
+            move = models_finance.AccountMove(
+                ledger_id=ledger.id, name=f"TEST-CF-{state}-{day.isoformat()}",
+                move_type="test", date_l1=day, state=state)
+            db.add(move)
+            db.flush()
+            db.add(models_finance.AccountMoveLine(
+                move_id=move.id, ledger_account_id=input_account.id,
+                debit_l2=amount, credit_l2=Decimal("0"), amount_residual_l2=amount))
+        db.commit()
+
+        june = client.post("/api/tax/declare", json={"period": "2026-06"}, headers=HEADERS)
+        assert june.status_code == 200, june.text
+        assert Decimal(str(june.json()["data"]["carry_forward_l1"])) == Decimal("100.00")
+
+
 class TestMonthPeriodOnSmallScale:
     """月度格式不再默认一般纳税人。"""
 
