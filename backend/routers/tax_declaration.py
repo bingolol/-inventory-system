@@ -147,7 +147,7 @@ def list_income_tax_declarations(
     return [IncomeTaxDeclarationOut.model_validate(row) for row in rows]
 
 
-_STATUS_PERIOD_MESSAGE = "申报属期必须为 YYYY-Qn 或 YYYY-MM，如 2026-Q2 / 2026-06"
+_STATUS_PERIOD_MESSAGE = "申报属期必须为 YYYY、YYYY-Qn 或 YYYY-MM，如 2025 / 2026-Q2 / 2026-06"
 
 
 def _status_window(period: str):
