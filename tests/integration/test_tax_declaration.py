@@ -238,6 +238,125 @@ class TestIncomeTaxDeclaration:
         assert len([row for row in listed if row["period"] == "2026-Q3"]) == 1
 
 
+class TestAnnualIncomeTaxDeclaration:
+    """所得税年度属期（汇算清缴）：快照、缴款基准精确匹配、缴款闸门（#221 A 方案）
+
+    用例各自 force 重建所需快照，不依赖类内顺序。
+    """
+
+    def _declare_annual(self, client, actual="100.00"):
+        return client.post("/api/tax/income-tax-declaration?force=true", json={
+            "special_business_prepaid": 0,
+            "period": "2026",
+            "actual_tax_payable": actual,
+            "declared_prepaid_cumulative": 0,
+        }, headers=HEADERS)
+
+    def _seed_bank(self, client, balance="200.00"):
+        """公司付款要有银行余额；造数先例同 test_private_advance_tax_payment._seed_bank。"""
+        response = client.post("/api/bank-accounts", json={
+            "balance": 0,
+            "bank_name": "虚构测试银行", "account_number": "6222600000000101",
+        }, headers=HEADERS)
+        assert response.status_code == 200, response.text
+        response = client.post("/api/opening-balances", json={
+            "cash_balance": 0, "accounts_receivable": 0, "inventory_value": 0,
+            "fixed_assets_original": 0, "accumulated_depreciation": 0,
+            "intangible_assets_original": 0, "accumulated_amortization": 0,
+            "accounts_payable": 0, "tax_payable": 0, "long_term_borrowings": 0,
+            "retained_earnings": 0, "force": False,
+            "date": "2026-01-01",
+            "bank_balance": balance,
+            "paid_in_capital": balance,
+        }, headers=HEADERS)
+        if response.status_code == 409:
+            # 同类前序用例已建同日期期初余额，银行余额已就位，直接复用
+            assert response.json()["error"]["code"] == "BALANCE_ALREADY_EXISTS", response.text
+            return
+        assert response.status_code == 200, response.text
+
+    def test_declare_annual_period_creates_snapshot(self, client):
+        """年度属期 YYYY：period_start=1月1日、period_end=12月31日，第32行按公式。"""
+        resp = self._declare_annual(client)
+        assert resp.status_code in (200, 201), resp.text
+        data = resp.json()["data"]["declaration"]
+        assert data["period"] == "2026"
+        assert data["period_start"] == "2026-01-01"
+        assert data["period_end"] == "2026-12-31"
+        assert Decimal(str(data["tax_supplement_l1"])) == Decimal("100.00")
+        assert Decimal(str(data["actual_tax_payable_l1"])) == Decimal("100.00")
+
+    def test_declared_amount_for_matches_period_exactly(self, client, db):
+        """income_tax 缴款基准按 period 精确匹配：年度行只应答 YYYY，季度只应答本季。"""
+        from crud.finance.tax_declarations import declared_amount_for
+
+        resp = self._declare_annual(client)
+        assert resp.status_code in (200, 201), resp.text
+        quarterly = client.post("/api/tax/income-tax-declaration?force=true", json={
+            "special_business_prepaid": 0,
+            "period": "2026-Q3",
+            "actual_tax_payable": "60.00",
+            "declared_prepaid_cumulative": 0,
+        }, headers=HEADERS)
+        assert quarterly.status_code in (200, 201), quarterly.text
+
+        annual_id, annual_amount = declared_amount_for(db, 1, "income_tax", "2026")
+        assert annual_id is not None
+        assert Decimal(str(annual_amount)) == Decimal("100.00")
+
+        quarter_id, quarter_amount = declared_amount_for(db, 1, "income_tax", "2026-Q3")
+        assert quarter_id is not None and quarter_id != annual_id
+        assert Decimal(str(quarter_amount)) == Decimal("60.00")
+
+        # 未申报属期不串行：季度问不到年度行，反之亦然
+        assert declared_amount_for(db, 1, "income_tax", "2026-Q4") == (None, None)
+
+    def test_annual_income_tax_payment_passes_gate(self, client):
+        """缴款闸扩为季度或年度：tax_period=YYYY 的所得税缴款可过闸并落账。"""
+        resp = self._declare_annual(client)
+        assert resp.status_code in (200, 201), resp.text
+        self._seed_bank(client)
+        payment = client.post("/api/payments", json={
+            "payment_method": "company", "withholding_tax_amount": 0,
+            "payment_type": "tax",
+            "related_entity_type": "tax_payable",
+            "related_entity_id": 0,
+            "amount": "100.00",
+            "payment_date": "2026-10-15T00:00:00",
+            "tax_type": "income_tax",
+            "tax_period": "2026",
+            "description": "虚构年度汇算清缴缴款",
+        }, headers=HEADERS)
+        assert payment.status_code in (200, 201), payment.text
+        record = get_entity_id(payment.json())
+        assert record is not None
+        assert payment.json()["data"]["tax_period"] == "2026"
+
+    def test_annual_duplicate_payment_blocked(self, client):
+        """年度属期与季度同一重复闸：已缴清后再缴按 DUPLICATE_TAX_PAYMENT 拒绝。"""
+        resp = self._declare_annual(client)
+        assert resp.status_code in (200, 201), resp.text
+        self._seed_bank(client)
+        payload = {
+            "payment_method": "company", "withholding_tax_amount": 0,
+            "payment_type": "tax",
+            "related_entity_type": "tax_payable",
+            "related_entity_id": 0,
+            "amount": "100.00",
+            "payment_date": "2026-10-15T00:00:00",
+            "tax_type": "income_tax",
+            "tax_period": "2026",
+        }
+        first = client.post("/api/payments", json=payload, headers=HEADERS)
+        assert first.status_code in (200, 201), first.text
+        # 换金额避免被付款层自动幂等键按同一内容重放接住（先例
+        # test_private_advance_tax_payment.py:1009），让重复缴款闸真正触发
+        duplicate = client.post("/api/payments", json={**payload, "amount": "0.01"},
+                                headers=HEADERS)
+        assert duplicate.status_code == 409, duplicate.text
+        assert duplicate.json()["error"]["code"] == "DUPLICATE_TAX_PAYMENT"
+
+
 def _account_without_history(db, code=None):
     account = models.Account(name="无身份账本", code=code or f"no-identity-{uuid.uuid4().hex[:8]}",
                              type="company", taxpayer_type_l3="small_scale", urban_tax_rate_tier_l3='city')

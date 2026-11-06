@@ -4,8 +4,9 @@ VATDeclaration: 用户提交时锁定 VAT 快照（L1 外部输入）
 SurchargeDeclaration: 用户录入实际附加税（L1 外部输入），录入即过账 + 级联修正
 """
 import logging
+import re
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from decimal import Decimal
 from typing import Any, Optional
 
@@ -215,11 +216,22 @@ class DeclareVATHandler(CommandHandler):
 
 # ── 企业所得税预缴声明 ──
 
+_ANNUAL_PERIOD_PATTERN = re.compile(r"^\d{4}$")
+
+
 def _parse_quarter_period(period: str):
+    """解析企业所得税申报属期：YYYY-Qn（季度预缴）或 YYYY（年度汇算清缴）。
+
+    年度属期返回 (year, None, 1月1日, 12月31日)；quarter=None 由
+    generate_income_tax_prepayment 展开为全年测算。
+    """
+    if isinstance(period, str) and _ANNUAL_PERIOD_PATTERN.match(period):
+        year = int(period)
+        return year, None, date(year, 1, 1), date(year, 12, 31)
     if not isinstance(period, str) or "-Q" not in period:
         raise BusinessError(
             code=ErrorCode.VALIDATION_ERROR,
-            data={"details": "企业所得税申报属期必须为 YYYY-Qn 格式，如 2026-Q3"},
+            data={"details": "企业所得税申报属期必须为 YYYY-Qn 或 YYYY 格式，如 2026-Q3 / 2026"},
         )
     year_s, quarter_s = period.split("-Q", 1)
     try:
@@ -227,12 +239,12 @@ def _parse_quarter_period(period: str):
     except ValueError:
         raise BusinessError(
             code=ErrorCode.VALIDATION_ERROR,
-            data={"details": "企业所得税申报属期必须为 YYYY-Qn 格式，如 2026-Q3"},
+            data={"details": "企业所得税申报属期必须为 YYYY-Qn 或 YYYY 格式，如 2026-Q3 / 2026"},
         )
     if len(year_s) != 4 or quarter not in (1, 2, 3, 4):
         raise BusinessError(
             code=ErrorCode.VALIDATION_ERROR,
-            data={"details": "企业所得税申报属期必须为 YYYY-Qn 格式，季度取 1-4，如 2026-Q3"},
+            data={"details": "企业所得税申报属期必须为 YYYY-Qn 或 YYYY 格式，季度取 1-4，如 2026-Q3"},
         )
     start, end_exclusive = quarter_bounds(year, quarter)
     return year, quarter, start.date(), (end_exclusive - timedelta(days=1)).date()

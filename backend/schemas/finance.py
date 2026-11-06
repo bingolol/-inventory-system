@@ -530,7 +530,8 @@ class SurchargeDeclarationOut(BaseModel):
 
 
 class IncomeTaxDeclarationCreate(BaseModel):
-    period: str = Field(..., pattern="^\\d{4}-Q[1-4]$", description="YYYY-Qn")
+    period: str = Field(..., pattern="^(?:\\d{4}|\\d{4}-Q[1-4])$",
+                        description="YYYY-Qn 季度预缴 或 YYYY 年度汇算清缴")
     declared_prepaid_cumulative: Optional[Decimal] = Field(
         None, max_digits=14, decimal_places=2,
         description="A200000 第30行：本年累计已预缴所得税额；不填则由系统按此前申报推定")
@@ -613,3 +614,73 @@ class DeclaredPeriodOut(BaseModel):
     vat_declared: bool
     surcharge_declared: bool
     status: str  # pending / vat_declared / surcharge_declared / overdue
+
+
+# ── 缴款登记（事实层，登记≠过账）──
+
+TAX_PAYMENT_REGISTRATION_PERIOD_PATTERN = "^(?:\\d{4}|\\d{4}-(?:0[1-9]|1[0-2]|Q[1-4]))$"
+
+
+class TaxPaymentRegistrationCreate(BaseModel):
+    """创建缴款登记：未核实字段留空并记入 unverified_fields（缺证=空，不写中性值）。"""
+    tax_type: str = Field(..., pattern="^(vat|surcharge|income_tax|iit)$",
+                          description="缴款税种: vat/surcharge/income_tax/iit")
+    tax_period: str = Field(..., pattern=TAX_PAYMENT_REGISTRATION_PERIOD_PATTERN,
+                            description="缴款属期: YYYY-MM / YYYY-Qn / YYYY(所得税年度)")
+    amount_l1: Decimal = Field(..., gt=0, max_digits=12, decimal_places=2,
+                               description="实缴金额")
+    declared_amount_l1: Optional[Decimal] = Field(
+        None, ge=0, max_digits=14, decimal_places=2,
+        description="登记时手录的申报表口径金额；不传=缺证待核")
+    tax_office_query_date_l1: Optional[date] = Field(
+        None, description="税务查询日期：电子税务局查得的缴款日")
+    personal_payment_date_l1: Optional[date] = Field(
+        None, description="个人付款日期；与税务查询日并存，不覆盖任何一方")
+    payer_name_l1: Optional[str] = Field(None, max_length=100,
+                                         description="实际付款人姓名（自由填写）")
+    source_evidence: str = Field(default="", description="实缴来源证据：缴款书/电子税务局回执等")
+    declared_source_evidence: str = Field(default="", description="申报来源证据：申报查询页/回执等")
+    declared_date: Optional[date] = Field(None, description="申报日期；缺证为空")
+    idempotency_key: Optional[str] = Field(
+        None, max_length=100,
+        description="业务幂等键；同一账本内相同键只落一条登记，重复提交返回原记录")
+
+
+class TaxPaymentRegistrationUpdate(BaseModel):
+    """核实订正：只填值（填了即移出 unverified_fields）；不支持清空，事实层只增改。
+
+    extra=forbid：amount_l1/status/payment_id 等不在待核范围的字段传了即拒，
+    不静默吞掉。
+    """
+    model_config = ConfigDict(extra="forbid")
+
+    declared_amount_l1: Optional[Decimal] = Field(None, ge=0, max_digits=14, decimal_places=2)
+    tax_office_query_date_l1: Optional[date] = None
+    personal_payment_date_l1: Optional[date] = None
+    payer_name_l1: Optional[str] = Field(None, max_length=100)
+    source_evidence: Optional[str] = None
+    declared_source_evidence: Optional[str] = None
+    declared_date: Optional[date] = None
+
+
+class TaxPaymentRegistrationOut(BaseModel):
+    id: int
+    tax_type: str
+    tax_period: str
+    amount_l1: Decimal
+    declared_amount_l1: Optional[Decimal] = None
+    tax_office_query_date_l1: Optional[date] = None
+    personal_payment_date_l1: Optional[date] = None
+    payer_name_l1: Optional[str] = None
+    source_evidence: str = ""
+    declared_source_evidence: str = ""
+    declared_date: Optional[date] = None
+    unverified_fields: list[str] = []
+    verification_status: str = "pending"
+    idempotency_key: Optional[str] = None
+    status: str
+    payment_id: Optional[int] = None
+    created_at: datetime
+    updated_at: datetime
+
+    model_config = ConfigDict(from_attributes=True)

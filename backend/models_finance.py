@@ -7,7 +7,7 @@ from datetime import datetime, date
 from decimal import Decimal
 from sqlalchemy import (
     Column, Integer, String, Numeric, Boolean, DateTime, Date, Text,
-    ForeignKey, JSON, UniqueConstraint, Index, event
+    ForeignKey, JSON, UniqueConstraint, Index, event, text
 )
 from sqlalchemy.orm import Session, relationship
 from database import Base
@@ -435,7 +435,7 @@ class IncomeTaxDeclaration(Base):
 
     id                              = Column(Integer, primary_key=True)
     account_id                      = Column(Integer, nullable=False, index=True)
-    period                          = Column(String(10), nullable=False, comment="YYYY-Qn")
+    period                          = Column(String(10), nullable=False, comment="YYYY-Qn 季度预缴 或 YYYY 年度汇算清缴")
     period_start                    = Column(Date, nullable=False)
     period_end                      = Column(Date, nullable=False)
     income_type                     = Column(String(20), nullable=False)
@@ -472,6 +472,56 @@ class IncomeTaxDeclaration(Base):
 
     __table_args__ = (
         UniqueConstraint("account_id", "period", name="uq_income_tax_declaration_period"),
+    )
+
+
+class TaxPaymentRegistration(Base):
+    """税款缴款登记（L1）— 外部缴款事实先登记，登记≠过账
+
+    与三张申报表同形：account_id 隔离 + verification_status 派生惯例
+    （清单空=verified、非空=pending）。实缴与申报是两个口径：金额、来源证据、
+    日期各自分列保留，不互相覆盖；字段级缺证走 unverified_fields（字段名清单）。
+    本表不生成凭证、不写 Payment；转付款由 T2 命令填 payment_id 并置 status=converted。
+    """
+    __tablename__ = "tax_payment_registrations"
+
+    id                          = Column(Integer, primary_key=True, index=True)
+    account_id                  = Column(Integer, nullable=False, index=True, comment="所属账本")
+    tax_type                    = Column(String(20), nullable=False,
+                                         comment="缴款税种: vat/surcharge/income_tax/iit")
+    tax_period                  = Column(String(10), nullable=False,
+                                         comment="缴款属期: YYYY-MM / YYYY-Qn / YYYY(所得税年度)")
+    amount_l1                   = Column(Numeric(12, 2), nullable=False,
+                                         comment="[L1-外部] 实缴金额", info={"source":"external"})
+    declared_amount_l1          = Column(Numeric(14, 2), nullable=True,
+                                         comment="[L1-外部] 登记时手录的申报表口径金额；NULL=缺证待核",
+                                         info={"source":"external"})
+    tax_office_query_date_l1    = Column(Date, nullable=True,
+                                         comment="[L1-外部] 税务查询日期：电子税务局查得的缴款日", info={"source":"external"})
+    personal_payment_date_l1    = Column(Date, nullable=True,
+                                         comment="[L1-外部] 个人付款日期：与税务查询日并存，不覆盖任何一方", info={"source":"external"})
+    payer_name_l1               = Column(String(100), nullable=True,
+                                         comment="[L1-外部] 实际付款人姓名（自由填写）", info={"source":"external"})
+    source_evidence             = Column(Text, default="", comment="实缴来源证据：缴款书/电子税务局回执等")
+    declared_source_evidence    = Column(Text, default="", comment="申报来源证据：申报查询页/回执等")
+    declared_date               = Column(Date, nullable=True,
+                                         comment="申报日期：申报表口径金额对应的申报日；缺证为空")
+    unverified_fields           = Column(JSON, nullable=False,
+                                         comment="待核字段名清单（字段级待核）；空=整行 verified；写入端必赋值，不设列默认值")
+    verification_status         = Column(String(20), nullable=False,
+                                         comment="证据核实状态：verified=unverified_fields 空 / pending=非空；由清单派生，不独立维护")
+    idempotency_key             = Column(String(120), nullable=True,
+                                         comment="业务幂等键；同账本唯一，重复提交返回原登记")
+    status                      = Column(String(20), nullable=False,
+                                         comment="登记状态: registered=已登记 / converted=已转付款；写入端必赋值，不设列默认值")
+    payment_id                  = Column(Integer, nullable=True,
+                                         comment="转付款后的 Payment.id；T2 填语义，本票只建列")
+    created_at                  = Column(DateTime, default=datetime.now)
+    updated_at                  = Column(DateTime, default=datetime.now, onupdate=datetime.now)
+
+    __table_args__ = (
+        Index("uq_tax_payment_registrations_account_idempotency", "account_id", "idempotency_key",
+              unique=True, sqlite_where=text("idempotency_key IS NOT NULL")),
     )
 
 

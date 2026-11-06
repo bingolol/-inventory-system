@@ -582,10 +582,11 @@ def _resolve_tax_payment(db: Any, account_id: int, data: PaymentCreate) -> list:
             code=ErrorCode.TAX_PAYMENT_UNSUPPORTED,
             data={"tax_type_label": label},
         )
-    if tax_type == "income_tax" and (not tax_period or "-Q" not in tax_period):
+    if tax_type == "income_tax" and (
+            not tax_period or ("-Q" not in tax_period and not tax_period.isdigit())):
         raise BusinessError(
             code=ErrorCode.VALIDATION_ERROR,
-            data={"details": "企业所得税缴款属期必须是季度 YYYY-Qn，与所得税申报快照一致"},
+            data={"details": "企业所得税缴款属期必须是季度 YYYY-Qn 或年度 YYYY，与所得税申报快照一致"},
         )
 
     snapshot_id, declared = declared_amount_for(db, account_id, tax_type, tax_period)
