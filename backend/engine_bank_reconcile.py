@@ -7,7 +7,7 @@ from typing import List, Dict, Optional
 from sqlalchemy.orm import Session
 
 from utils import to_decimal, Q2
-from utils.price import MONEY_TOLERANCE
+from utils.price import MONEY_TOLERANCE, ROUND_HALF_UP
 from enums import INVOICE_DIRECTION_VALUES
 from utils.period import month_period_of, period_bounds
 from errors import BusinessError, ErrorCode
@@ -524,4 +524,4 @@ class BankReconcileEngine:
         ).join(AccountMove, AccountMoveLine.move_id == AccountMove.id).filter(
             LedgerAccount.ledger_id == ledger.id, LedgerAccount.code == BANK_DEPOSITS,
             AccountMove.date_l1 <= cutoff).scalar())
-        return (d - c).quantize(Q2)
+        return (d - c).quantize(Q2, rounding=ROUND_HALF_UP)

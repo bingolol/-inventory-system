@@ -266,9 +266,9 @@ class AccountingEngine:
         if not lines or is_red_invoice:
             return []
 
-        header_net = _d(amount_without_tax).quantize(Q2)
-        header_tax = _d(tax_amount).quantize(Q2)
-        header_gross = _d(amount_with_tax).quantize(Q2)
+        header_net = _d(amount_without_tax).quantize(Q2, rounding=ROUND_HALF_UP)
+        header_tax = _d(tax_amount).quantize(Q2, rounding=ROUND_HALF_UP)
+        header_gross = _d(amount_with_tax).quantize(Q2, rounding=ROUND_HALF_UP)
         normalized = []
         values = []
         for index, line in enumerate(lines, start=1):
@@ -286,7 +286,7 @@ class AccountingEngine:
             if line_tax_raw is None:
                 expected_gross = header_gross if len(lines) == 1 else line_net
                 if line_gross_raw is not None:
-                    provided_gross = _d(line_gross_raw).quantize(Q2)
+                    provided_gross = _d(line_gross_raw).quantize(Q2, rounding=ROUND_HALF_UP)
                     if provided_gross != expected_gross:
                         raise AccountingError(
                             code=AccountingErrorCode.INVOICE_AMOUNTS_NOT_BALANCED,
@@ -310,9 +310,9 @@ class AccountingEngine:
                         i, line, fallback=True),
                 )
             else:
-                line_gross = ((line_net + line_tax).quantize(Q2)
+                line_gross = ((line_net + line_tax).quantize(Q2, rounding=ROUND_HALF_UP)
                               if line_gross_raw is None
-                              else _d(line_gross_raw).quantize(Q2))
+                              else _d(line_gross_raw).quantize(Q2, rounding=ROUND_HALF_UP))
                 value = LineTax(line_net, line_tax, line_gross)
                 if line_gross_raw is not None:
                     require_balanced(

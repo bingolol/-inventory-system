@@ -34,6 +34,7 @@ import models
 from models_finance import AccountMove, AccountMoveLine, Ledger, LedgerAccount
 from finance_integration import post_journal, reverse_journal
 from utils import _d, Q2
+from utils.price import ROUND_HALF_UP
 from utils.period import parse_period, period_hash
 from account_codes import ADMINISTRATIVE_EXPENSES, FINANCIAL_EXPENSES, INCOME_TAX_EXPENSE, MAIN_BUSINESS_COST, MAIN_BUSINESS_INCOME, NON_OPERATING_EXPENSES, NON_OPERATING_INCOME, OTHER_BUSINESS_INCOME, PROFIT_DISTRIBUTION, PROFIT_FOR_YEAR, SELLING_EXPENSES, TAXES_AND_SURCHARGES_EXPENSE, TAX_LATE_FEE_EXPENSE
 from operation_result import EntityType
@@ -118,7 +119,7 @@ class PeriodCloseEngine:
             # 收入类：贷方余额 → 借方结转
             for sub_code, d, c in self.list_subaccount_balances(ledger, code, close_dt):
                 balance = c - d
-                amt = balance.quantize(Q2)
+                amt = balance.quantize(Q2, rounding=ROUND_HALF_UP)
                 if abs(amt) >= Q2:
                     if balance > 0:
                         lines.append({"account_code": sub_code,
@@ -132,7 +133,7 @@ class PeriodCloseEngine:
             # 费用类：借方余额 → 贷方结转
             for sub_code, d, c in self.list_subaccount_balances(ledger, code, close_dt):
                 balance = d - c
-                amt = balance.quantize(Q2)
+                amt = balance.quantize(Q2, rounding=ROUND_HALF_UP)
                 if abs(amt) >= Q2:
                     if balance > 0:
                         lines.append({"account_code": sub_code,
@@ -148,10 +149,10 @@ class PeriodCloseEngine:
             if net_profit > 0:
                 lines.append({"account_code": PROFIT_FOR_YEAR,
                               "debit": Decimal("0"),
-                              "credit": net_profit.quantize(Q2)})
+                              "credit": net_profit.quantize(Q2, rounding=ROUND_HALF_UP)})
             else:
                 lines.append({"account_code": PROFIT_FOR_YEAR,
-                              "debit": abs(net_profit).quantize(Q2),
+                              "debit": abs(net_profit).quantize(Q2, rounding=ROUND_HALF_UP),
                               "credit": Decimal("0")})
 
         # ── 第 5 步：过账 period_close ──
@@ -193,7 +194,7 @@ class PeriodCloseEngine:
             _, d, c = rows[0]
         else:
             d, c = Decimal("0"), Decimal("0")
-        balance_4103 = (c - d).quantize(Q2)
+        balance_4103 = (c - d).quantize(Q2, rounding=ROUND_HALF_UP)
 
         if balance_4103 == Decimal("0"):
             return {"status": "skipped", "reason": "4103 余额为 0"}

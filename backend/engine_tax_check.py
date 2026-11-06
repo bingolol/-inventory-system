@@ -33,6 +33,7 @@ from crud.finance.tax_declarations import (
 )
 from services.vat_periods import declaration_periods_for_window, is_legacy_period
 from utils import _d, Q2
+from utils.price import ROUND_HALF_UP
 from utils.period import month_period_to_quarter, parse_period, quarter_of_month, validate_period
 from account_codes import INCOME_TAX_EXPENSE, TAXES_AND_SURCHARGES_EXPENSE, VAT_UNPAID, VAT_UNPAID_TRANSFER
 
@@ -214,8 +215,8 @@ class TaxCheckEngine:
             "issue_date": inv.issue_date_l1.strftime("%Y-%m-%d"),
             "invoice_type": invoice_type,
             "taxpayer_type": taxpayer_type,
-            "amount_without_tax_exact": str(_d(inv.amount_without_tax_l1).quantize(Q2)),
-            "tax_amount_exact": str(_d(inv.tax_amount_l1).quantize(Q2)),
+            "amount_without_tax_exact": str(_d(inv.amount_without_tax_l1).quantize(Q2, rounding=ROUND_HALF_UP)),
+            "tax_amount_exact": str(_d(inv.tax_amount_l1).quantize(Q2, rounding=ROUND_HALF_UP)),
         }
 
     def _assert_invoices_covered(self, month_start: datetime, month_end_excl: datetime,
@@ -271,7 +272,7 @@ class TaxCheckEngine:
             try:
                 estimate = generate_income_tax_prepayment(self.db, self.account_id, year, quarter)
                 summary["system_estimated_tax_payable"] = _d(
-                    estimate["actual_tax_payable"]).quantize(Q2)
+                    estimate["actual_tax_payable"]).quantize(Q2, rounding=ROUND_HALF_UP)
             except Exception:
                 logger.exception("income tax estimate failed for account=%s period=%s",
                                  self.account_id, period)
@@ -282,20 +283,20 @@ class TaxCheckEngine:
             IncomeTaxDeclaration.period == income_period,
         ).first()
         if declaration:
-            summary["declared_tax_payable"] = _d(declaration.actual_tax_payable_l1).quantize(Q2)
+            summary["declared_tax_payable"] = _d(declaration.actual_tax_payable_l1).quantize(Q2, rounding=ROUND_HALF_UP)
             summary["declared_prepaid_cumulative"] = _d(
-                declaration.declared_prepaid_cumulative_l1).quantize(Q2)
-            summary["declared_tax_supplement"] = _d(declaration.tax_supplement_l1).quantize(Q2)
+                declaration.declared_prepaid_cumulative_l1).quantize(Q2, rounding=ROUND_HALF_UP)
+            summary["declared_tax_supplement"] = _d(declaration.tax_supplement_l1).quantize(Q2, rounding=ROUND_HALF_UP)
 
         paid = tax_paid_amount(self.db, self.account_id, "income_tax", income_period)
-        summary["paid_amount"] = paid.quantize(Q2)
+        summary["paid_amount"] = paid.quantize(Q2, rounding=ROUND_HALF_UP)
 
         if summary["system_estimated_tax_payable"] is not None and summary["declared_tax_payable"] is not None:
             summary["diff_system_vs_declared"] = (
-                summary["system_estimated_tax_payable"] - summary["declared_tax_payable"]).quantize(Q2)
+                summary["system_estimated_tax_payable"] - summary["declared_tax_payable"]).quantize(Q2, rounding=ROUND_HALF_UP)
         if summary["declared_tax_supplement"] is not None:
             summary["diff_declared_vs_paid"] = (
-                summary["declared_tax_supplement"] - summary["paid_amount"]).quantize(Q2)
+                summary["declared_tax_supplement"] - summary["paid_amount"]).quantize(Q2, rounding=ROUND_HALF_UP)
         return summary
 
     def _declaration_status(self, segments: List[Dict]) -> List[Dict]:
@@ -318,8 +319,8 @@ class TaxCheckEngine:
     def _ck(self, key: str, name: str, declared, book: Decimal,
             start: datetime, end: datetime, basis: str, taxpayer_type: str,
             needs_ledger=False) -> dict:
-        book_value = None if needs_ledger and not self.ledger else _d(book).quantize(Q2)
-        declared_value = None if declared is None else Decimal(str(declared)).quantize(Q2)
+        book_value = None if needs_ledger and not self.ledger else _d(book).quantize(Q2, rounding=ROUND_HALF_UP)
+        declared_value = None if declared is None else Decimal(str(declared)).quantize(Q2, rounding=ROUND_HALF_UP)
         diff = None if book_value is None or declared_value is None else declared_value - book_value
         passed = diff is not None and abs(diff) <= Q2
         if book_value is None:

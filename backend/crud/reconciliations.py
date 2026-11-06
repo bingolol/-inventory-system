@@ -15,6 +15,7 @@ from enums import OrderStatus, InvoiceDirection
 from services.payable_status import paid_amount as payable_paid_amount
 from services.receivable_status import received_amount
 from utils import _d, Q2
+from utils.price import ROUND_HALF_UP
 from errors import BusinessError, ErrorCode
 from crud.invoice_linkage import has_invoice as linkage_has_invoice
 from operation_result import EntityType
@@ -72,7 +73,7 @@ def _order_paid(db: Session, account_id: int, cfg: dict, order) -> Decimal:
 def _order_remaining(db: Session, account_id: int, cfg: dict, order) -> Decimal:
     """未收尾款 = 价税合计 − 累计净额；收满即 0，不为负（与 receivable_status.snapshot 同口径）。"""
     total = _d(order.total_price_l1)
-    return max(total - _order_paid(db, account_id, cfg, order), Decimal("0")).quantize(Q2)
+    return max(total - _order_paid(db, account_id, cfg, order), Decimal("0")).quantize(Q2, rounding=ROUND_HALF_UP)
 
 
 def _opening_unpaid(db: Session, account_id: int, cfg: dict, partner_id: int, start_dt) -> Decimal:
@@ -87,7 +88,7 @@ def _opening_unpaid(db: Session, account_id: int, cfg: dict, partner_id: int, st
         order_model.status == OrderStatus.COMPLETED,
     ).all()
     return sum((_order_remaining(db, account_id, cfg, order) for order in orders),
-               Decimal("0")).quantize(Q2)
+               Decimal("0")).quantize(Q2, rounding=ROUND_HALF_UP)
 
 
 def _period_orders(db: Session, account_id: int, cfg: dict, partner_id: int, start_dt, end_dt):
@@ -137,11 +138,11 @@ def calc_partner_reconciliation(db: Session, account_id: int, party_type: str, p
     return {
         "partner_id": partner_id,
         "partner_name": partner.name,
-        "opening_balance": opening.quantize(Q2),
-        "current_amount": current.quantize(Q2),
-        "paid_amount": paid.quantize(Q2),
-        "closing_balance": closing.quantize(Q2),
-        "invoice_amount": inv_amount.quantize(Q2),
+        "opening_balance": opening.quantize(Q2, rounding=ROUND_HALF_UP),
+        "current_amount": current.quantize(Q2, rounding=ROUND_HALF_UP),
+        "paid_amount": paid.quantize(Q2, rounding=ROUND_HALF_UP),
+        "closing_balance": closing.quantize(Q2, rounding=ROUND_HALF_UP),
+        "invoice_amount": inv_amount.quantize(Q2, rounding=ROUND_HALF_UP),
         "order_count": len(orders),
         "unpaid_orders": unpaid_orders
     }
@@ -178,11 +179,11 @@ def list_partner_reconciliations(db: Session, account_id: int, party_type: str,
         "period_end": end_date,
         "summary": {
             "partner_count": len(results),
-            "total_opening": total_opening.quantize(Q2),
-            "total_current": total_current.quantize(Q2),
-            "total_paid": total_paid.quantize(Q2),
-            "total_closing": total_closing.quantize(Q2),
-            "total_invoice": total_invoice.quantize(Q2)
+            "total_opening": total_opening.quantize(Q2, rounding=ROUND_HALF_UP),
+            "total_current": total_current.quantize(Q2, rounding=ROUND_HALF_UP),
+            "total_paid": total_paid.quantize(Q2, rounding=ROUND_HALF_UP),
+            "total_closing": total_closing.quantize(Q2, rounding=ROUND_HALF_UP),
+            "total_invoice": total_invoice.quantize(Q2, rounding=ROUND_HALF_UP)
         },
         "items": results
     }
@@ -235,10 +236,10 @@ def get_reconciliation_detail(db: Session, account_id: int, party_type: str, par
         "party_type": party_type,
         "period_start": start_date,
         "period_end": end_date,
-        "opening_balance": opening.quantize(Q2),
-        "current_amount": current.quantize(Q2),
-        "paid_amount": paid.quantize(Q2),
-        "closing_balance": closing.quantize(Q2),
-        "invoice_amount": inv_amount.quantize(Q2),
+        "opening_balance": opening.quantize(Q2, rounding=ROUND_HALF_UP),
+        "current_amount": current.quantize(Q2, rounding=ROUND_HALF_UP),
+        "paid_amount": paid.quantize(Q2, rounding=ROUND_HALF_UP),
+        "closing_balance": closing.quantize(Q2, rounding=ROUND_HALF_UP),
+        "invoice_amount": inv_amount.quantize(Q2, rounding=ROUND_HALF_UP),
         "items": items
     }

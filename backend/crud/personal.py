@@ -12,6 +12,7 @@ import models, schemas
 
 from accounting_engine import _d
 from utils import Q2
+from utils.price import ROUND_HALF_UP
 from operation_result import EntityType
 
 
@@ -34,10 +35,10 @@ def list_personal_transactions(db: Session, account_id: int, skip: int = 0, limi
     sum_expense = q.filter(models.PersonalTransaction.type == EntityType.EXPENSE.value).with_entities(sqlfunc.sum(models.PersonalTransaction.amount_l1)).scalar()
     sum_expense = sum_expense if sum_expense is not None else 0
     items = q.order_by(models.PersonalTransaction.date_l1.desc()).offset(skip).limit(limit).all()
-    income = _d(sum_income).quantize(Q2)
-    expense = _d(sum_expense).quantize(Q2)
+    income = _d(sum_income).quantize(Q2, rounding=ROUND_HALF_UP)
+    expense = _d(sum_expense).quantize(Q2, rounding=ROUND_HALF_UP)
     # 净额在取数层算好（公式池收编口径）：路由装配层不写跨字段金额减法（护栏 G-50）。
-    return total, items, income, expense, (income - expense).quantize(Q2)
+    return total, items, income, expense, (income - expense).quantize(Q2, rounding=ROUND_HALF_UP)
 
 
 def get_personal_category_summary(db: Session, account_id: int, type: str = None, start_date: str = None, end_date: str = None):
@@ -55,7 +56,7 @@ def get_personal_category_summary(db: Session, account_id: int, type: str = None
     if end_date:
         q = q.filter(models.PersonalTransaction.date_l1 <= end_date)
     results = q.group_by(models.PersonalTransaction.category).order_by(sqlfunc.sum(models.PersonalTransaction.amount_l1).desc()).all()
-    return [{"category": r[0] or "未分类", "total": _d(r[1]).quantize(Q2)} for r in results]
+    return [{"category": r[0] or "未分类", "total": _d(r[1]).quantize(Q2, rounding=ROUND_HALF_UP)} for r in results]
 
 
 def get_personal_monthly_summary(db: Session, account_id: int, type: str = None, months: int = 12):
@@ -89,7 +90,7 @@ def get_personal_monthly_summary(db: Session, account_id: int, type: str = None,
         data.append({
             "month": month_key,
             "label": f"{y}年{m:02d}月",
-            "total": _d(total).quantize(Q2)
+            "total": _d(total).quantize(Q2, rounding=ROUND_HALF_UP)
         })
     return data
 
@@ -129,10 +130,10 @@ def get_personal_summary(db: Session, account_id: int):
     total_expense = total_expense if total_expense is not None else 0
 
     return schemas.PersonalSummary(
-        month_income=_d(month_income).quantize(Q2),
-        month_expense=_d(month_expense).quantize(Q2),
-        month_balance=(_d(month_income) - _d(month_expense)).quantize(Q2),
-        total_income=_d(total_income).quantize(Q2),
-        total_expense=_d(total_expense).quantize(Q2),
-        total_balance=(_d(total_income) - _d(total_expense)).quantize(Q2)
+        month_income=_d(month_income).quantize(Q2, rounding=ROUND_HALF_UP),
+        month_expense=_d(month_expense).quantize(Q2, rounding=ROUND_HALF_UP),
+        month_balance=(_d(month_income) - _d(month_expense)).quantize(Q2, rounding=ROUND_HALF_UP),
+        total_income=_d(total_income).quantize(Q2, rounding=ROUND_HALF_UP),
+        total_expense=_d(total_expense).quantize(Q2, rounding=ROUND_HALF_UP),
+        total_balance=(_d(total_income) - _d(total_expense)).quantize(Q2, rounding=ROUND_HALF_UP)
     )

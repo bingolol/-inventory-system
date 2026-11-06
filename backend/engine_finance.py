@@ -107,7 +107,7 @@ class FinanceEngine:
         if len(items) <= 1:
             return
         header_tax_value = order.tax_amount_l1
-        header_tax = Decimal(str(header_tax_value or 0)).quantize(Q2)
+        header_tax = Decimal(str(header_tax_value or 0)).quantize(Q2, rounding=ROUND_HALF_UP)
         has_evidence = all(
             item.tax_amount_l1 is not None and item.amount_with_tax_l1 is not None
             for item in items
@@ -126,7 +126,7 @@ class FinanceEngine:
                 )
                 values.append(value)
             line_tax, line_gross = summarize_lines(values)[1:]
-            if line_tax != header_tax or line_gross != Decimal(str(order.total_price_l1)).quantize(Q2):
+            if line_tax != header_tax or line_gross != Decimal(str(order.total_price_l1)).quantize(Q2, rounding=ROUND_HALF_UP):
                 raise BusinessError(
                     code=ErrorCode.VALIDATION_ERROR,
                     data={"details": (
@@ -160,9 +160,9 @@ class FinanceEngine:
     def _non_deductible_purchase_costs(self, order):
         items = sorted(order.items, key=lambda item: item.id)
         if all(item.amount_with_tax_l1 is not None for item in items):
-            costs = [Decimal(str(item.amount_with_tax_l1)).quantize(Q2) for item in items]
+            costs = [Decimal(str(item.amount_with_tax_l1)).quantize(Q2, rounding=ROUND_HALF_UP) for item in items]
         elif len(items) == 1:
-            costs = [Decimal(str(order.total_price_l1)).quantize(Q2)]
+            costs = [Decimal(str(order.total_price_l1)).quantize(Q2, rounding=ROUND_HALF_UP)]
         else:
             raise BusinessError(
                 code=ErrorCode.TRUTH_SOURCE_FIELD_MISSING,
@@ -173,8 +173,8 @@ class FinanceEngine:
                                     if item.amount_with_tax_l1 is None],
                 },
             )
-        total = sum(costs, Decimal("0")).quantize(Q2)
-        if total != Decimal(str(order.total_price_l1)).quantize(Q2):
+        total = sum(costs, Decimal("0")).quantize(Q2, rounding=ROUND_HALF_UP)
+        if total != Decimal(str(order.total_price_l1)).quantize(Q2, rounding=ROUND_HALF_UP):
             raise BusinessError(
                 code=ErrorCode.VALIDATION_ERROR,
                 data={"details": f"采购行含税合计 {total} ≠ 订单价税合计 {order.total_price_l1}"},
@@ -199,7 +199,7 @@ class FinanceEngine:
                                 data={"details": "采购单税额不可为空"})
         total_with_tax = Decimal(str(order.total_price_l1))
         tax_amount = Decimal(str(order.tax_amount_l1))
-        total_without_tax = (total_with_tax - tax_amount).quantize(Q2)
+        total_without_tax = (total_with_tax - tax_amount).quantize(Q2, rounding=ROUND_HALF_UP)
 
         items = []
         ordered_items = sorted(order.items, key=lambda item: item.id)
@@ -217,7 +217,7 @@ class FinanceEngine:
             if gross_costs is not None:
                 total_with_tax_per_item = gross_costs[index]
             elif item.amount_with_tax_l1 is not None:
-                total_with_tax_per_item = Decimal(str(item.amount_with_tax_l1)).quantize(Q2)
+                total_with_tax_per_item = Decimal(str(item.amount_with_tax_l1)).quantize(Q2, rounding=ROUND_HALF_UP)
             else:
                 total_with_tax_per_item = (item.total_price_l1 / total_without_tax * total_with_tax).quantize(Q2, rounding=ROUND_HALF_UP) if total_without_tax and total_without_tax != 0 else Decimal("0")
             items.append({
@@ -267,7 +267,7 @@ class FinanceEngine:
                                 data={"details": "销售单税额不可为空"})
         total_with_tax = Decimal(str(order.total_price_l1))
         tax_amount = Decimal(str(order.tax_amount_l1))
-        total_without_tax = (total_with_tax - tax_amount).quantize(Q2)
+        total_without_tax = (total_with_tax - tax_amount).quantize(Q2, rounding=ROUND_HALF_UP)
         # 追踪库存标记随 item 进凭证：无流水时只有追踪商品该拒，人力/服务类商品本就没有流水
         product_ids = [item.product_id for item in order.items]
         tracked = {p.id: bool(p.track_inventory_l3) for p in self.db.query(models.Product).filter(
