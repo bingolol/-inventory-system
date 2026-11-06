@@ -121,7 +121,9 @@ class FixedAsset(Base):
     original_value_l1 = Column(Numeric(12, 2), nullable=False, comment="[L1-外部] 原值", info={"source":"external"})
     salvage_rate_l3 = Column(Numeric(5, 2), default=DEFAULT_SALVAGE_RATE, comment="[L3-政策] 残值率", info={"source":"policy"})
     useful_life_l3 = Column(Integer, nullable=False, comment="[L3-政策] 使用寿命(月)", info={"source":"policy"})
-    depreciation_method_l3 = Column(String(20), default="年限平均法", comment="[L3-政策] 折旧方法", info={"source":"policy"})
+    # 折旧方法决定账面，是政策级真相源字段：撤列默认，缺值由调用方显式给；
+    # 必填性仍由写入端决定（#249 矩阵未拍定前不在这里改 nullable）
+    depreciation_method_l3 = Column(String(20), comment="[L3-政策] 折旧方法", info={"source":"policy"})
     start_date_l1 = Column(Date, nullable=False, comment="[L1-外部] 开始折旧日期", info={"source":"external"})
     accumulated_depreciation_l4 = Column(Numeric(12, 2), default=Decimal('0'), comment="[L4-派生] 累计折旧", info={"source":"derived"})
     status = Column(String(20), default="在用", comment="在用/停用/报废/已冲红")
@@ -203,7 +205,8 @@ class Product(Base):
     name = Column(String(100), nullable=False, comment="商品名称")
     sku = Column(String(50), index=True, comment="商品编码")
     category = Column(String(50), default="", comment="分类")
-    unit = Column(String(20), default="个", comment="单位")
+    # 计量单位是主数据真相源：与 MCP 建品路径同一个值，不许库里再留一份默认（#242/#250）
+    unit = Column(String(20), comment="单位")
     purchase_price_l3 = Column(Numeric(12, 2), default=Decimal('0'), comment="[L3-政策] 进价(主数据静态,非成本真相源)", info={"source":"policy"})
     sale_price_l3 = Column(Numeric(12, 2), default=Decimal('0'), comment="[L3-政策] 售价", info={"source":"policy"})
     min_stock_l3 = Column(Integer, default=0, comment="[L3-政策] 最低库存预警", info={"source":"policy"})
