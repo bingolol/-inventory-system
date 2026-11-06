@@ -597,9 +597,6 @@ SAMPLES: dict[str, tuple[list[tuple[str, str]], list[tuple[str, str]]]] = {
              "def run(arguments):\n    value = arguments.get('salvage_rate')\n"
              "    if value is None:\n        raise BusinessError(code=ErrorCode.TRUTH_SOURCE_FIELD_MISSING, data={})\n"
              "    return value\n"),
-            # 特许位：凭证模板按凭证类型固定的付款方式默认值（§2.9）
-            ("backend/engine_journal.py",
-             "def build(source):\n    return source.get('payment_method', 'company')\n"),
             # 同值自默认：默认值是本函数形参，不是业务猜测
             ("backend/engine_journal.py",
              "def build(source, partner_id):\n    row = {}\n    return row.get('partner_id', partner_id)\n"),

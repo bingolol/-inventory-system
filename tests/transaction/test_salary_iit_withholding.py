@@ -89,6 +89,7 @@ class TestBuildPaymentIIT:
         source = {
             "amount": Decimal("10000"),
             "debit_account_code": "2211",
+            "payment_method": "company",
             "bank_account_id": 1,
         }
         lines, move_type, opts = engine._build_payment(source)
@@ -108,6 +109,7 @@ class TestBuildPaymentIIT:
             "amount": Decimal("25000"),          # 实发
             "withholding_tax_amount": Decimal("5000"),  # 代扣
             "debit_account_code": "2211",
+            "payment_method": "company",
             "bank_account_id": 1,
         }
         lines, move_type, opts = engine._build_payment(source)
@@ -138,6 +140,7 @@ class TestBuildPaymentIIT:
             "amount": Decimal("25000"),
             "withholding_tax_amount": Decimal("5000"),
             "debit_account_code": "2211",
+            "payment_method": "company",
             "bank_account_id": 1,
         }
         lines, _, _ = engine._build_payment(source)
@@ -156,6 +159,7 @@ class TestBuildPaymentIIT:
             "amount": Decimal("25000"),
             "withholding_tax_amount": Decimal("5000"),
             "debit_account_code": "2211",
+            "payment_method": "company",
             "bank_account_id": None,
         }
         lines, _, _ = engine._build_payment(source)
@@ -163,8 +167,8 @@ class TestBuildPaymentIIT:
         assert lines[1]["account_code"] == "1001", \
             f"无银行账户时应贷 1001,实际 {lines[1]['account_code']}"
 
-    def test_自定义withholding科目代码(self):
-        """可自定义 withholding_tax_account_code(默认 222108)"""
+    def test_代扣科目固定为应交个人所得税(self):
+        """代扣税种由 schema 唯一限定为个税，科目是凭证模板固定值，不由入参改写"""
         from engine_journal import JournalEngine
         engine = JournalEngine.__new__(JournalEngine)
 
@@ -172,13 +176,15 @@ class TestBuildPaymentIIT:
             "amount": Decimal("25000"),
             "withholding_tax_amount": Decimal("5000"),
             "debit_account_code": "2211",
+            "payment_method": "company",
             "bank_account_id": 1,
-            "withholding_tax_account_code": "2241",  # 自定义
+            # 该键即使被传进来也不生效：代扣科目不是可配置项
+            "withholding_tax_account_code": "2241",
         }
         lines, _, _ = engine._build_payment(source)
 
-        assert lines[2]["account_code"] == "2241", \
-            f"自定义代扣科目应为 2241,实际 {lines[2]['account_code']}"
+        assert lines[2]["account_code"] == "222108", \
+            f"代扣科目应固定为 222108,实际 {lines[2]['account_code']}"
 
 
 # ═══════════════════════════════════════════════════════════════
@@ -393,6 +399,7 @@ class TestSalaryIITJournalEntries:
                 "withholding_tax_amount": Decimal("5000"),
                 "date": "2026-07-02",
                 "debit_account_code": "2211",
+                "payment_method": "company",
                 "partner_id": expense.id,
                 "partner_type": "supplier",
                 "bank_account_id": 1,
@@ -493,6 +500,7 @@ class TestSalaryIITReversal:
             post_journal(db, 1, "payment", {
                 "amount": Decimal("16000"), "withholding_tax_amount": Decimal("4000"),
                 "date": "2026-08-02", "debit_account_code": "2211",
+                "payment_method": "company",
                 "partner_id": expense.id, "partner_type": "supplier",
                 "bank_account_id": 1, "source_model": "payment", "source_id": payment.id,
             })

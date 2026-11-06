@@ -66,6 +66,29 @@ def _cash_credit_code(source: dict) -> str:
     return BANK_DEPOSITS if source.get("bank_account_id") is not None else CASH_ON_HAND
 
 
+def _require_truth(container: dict, field: str, label: str, *, parent: str | None = None):
+    """真相源字段缺值：停下并抛 TRUTH_SOURCE_FIELD_MISSING，不拿别的字段或默认值顶替（§2.9）。
+
+    与 _check_required 的分工：那个管「业务必填项」（AccountingError.FIELD_REQUIRED），
+    这个管「会改账的真相源字段」——科目、付款方式、往来对象类型、纳税人身份、抵扣判定。
+    凭证模板里按凭证类型固定的科目（借 6601 管理费用、贷 2202 应付账款、代扣个税 222108）
+    仍写在模板里，不走本函数；只有「按业务事实取值」的位置才走。
+    """
+    holder = container if parent is None else container.get(parent)
+    if not isinstance(holder, dict):
+        raise BusinessError(
+            code=ErrorCode.TRUTH_SOURCE_FIELD_MISSING,
+            data={"field": parent, "field_label": label},
+        )
+    value = holder.get(field)
+    if value is None or (isinstance(value, str) and not value.strip()):
+        raise BusinessError(
+            code=ErrorCode.TRUTH_SOURCE_FIELD_MISSING,
+            data={"field": f"{parent}.{field}" if parent else field, "field_label": label},
+        )
+    return value
+
+
 TWO_LINE_VOUCHERS = {
     # 计提所得税：借 6801 所得税费用，贷 222105 应交所得税
     EntityType.TAX_INCOME: TwoLineVoucher("amount", INCOME_TAX_EXPENSE, INCOME_TAX_PAYABLE, "TAX"),
@@ -98,9 +121,11 @@ TWO_LINE_VOUCHERS = {
     # 增值税减免结转（财税〔2008〕151号，减免额计入应税收入）：
     #   借 222103 应交增值税-小规模，贷 6301 营业外收入-税收减免
     EntityType.VAT_EXEMPTION: TwoLineVoucher("amount", VAT_SMALL_SCALE, NON_OPERATING_INCOME, "VAT"),
-    # 折旧/摊销：借 6601 管理费用，贷 1602 累计折旧（无形资产 1702 由 contra_account_code 指定）
+    # 折旧/摊销：借 6601 管理费用，贷方备抵科目按资产类型取（固定资产 1602 累计折旧、
+    # 无形资产 1702 累计摊销），由资产引擎按资产类型显式传入，缺值即拒
     EntityType.DEPRECIATION: TwoLineVoucher(
-        "amount", ADMINISTRATIVE_EXPENSES, lambda s: s.get("contra_account_code", ACCUMULATED_DEPRECIATION), "FA"),
+        "amount", ADMINISTRATIVE_EXPENSES,
+        lambda s: _require_truth(s, "contra_account_code", "折旧/摊销备抵科目"), "FA"),
     # 银行手续费/利息：out → 借 6603 财务费用 贷 1002；in → 借贷互换
     EntityType.BANK_FEE_ENTRY: TwoLineVoucher(
         "amount", FINANCIAL_EXPENSES, BANK_DEPOSITS, "BNK",
@@ -286,8 +311,10 @@ class JournalEngine:
 
         self._validate_amount(total_without_tax, tax_amount, total_with_tax)
 
-        acct_conf = source.get("account_config", {})
-        taxpayer_type = acct_conf.get("taxpayer_type") if "account_config" in source else "general"
+        # 销项科目由纳税人身份决定（222101 一般纳税人 / 222103 小规模）；
+        # 身份是真相源，缺值不猜 general，停下等调用方按业务日期补身份记录
+        taxpayer_type = _require_truth(
+            source, "taxpayer_type", "纳税人身份", parent="account_config")
         tax_code = VAT_SMALL_SCALE if taxpayer_type == "small_scale" else VAT_OUTPUT
 
         lines = [
@@ -354,8 +381,10 @@ class JournalEngine:
 
         self._validate_amount(total_without_tax, tax_amount, total_with_tax)
 
-        acct_conf = source.get("account_config", {})
-        enable_vat_deduction = acct_conf.get("enable_vat_deduction") if "account_config" in source else True
+        # 进项税是否抵扣决定成本口径（抵扣=不含税进成本、不抵扣=价税合计进成本），
+        # 由调用方按纳税人身份与票种派生；缺值不猜 True
+        enable_vat_deduction = _require_truth(
+            source, "enable_vat_deduction", "进项税抵扣判定", parent="account_config")
 
         items = source["items"]
         inventory_cost = Decimal("0")
@@ -375,12 +404,15 @@ class JournalEngine:
             raise AccountingError(AccountingErrorCode.AMOUNT_MISMATCH,
                                   "采购凭证 items 金额拆分结果均为 0")
 
-        payment_method = source.get("payment_method", "company")
+        # 付款方式决定贷方是 2202 应付账款还是 2241 其他应付款，缺值不猜 company
+        payment_method = _require_truth(source, "payment_method", "付款方式")
         ap_account = OTHER_PAYABLES if payment_method == "private_advance" else ACCOUNTS_PAYABLE
 
         lines = []
         if inventory_cost > 0:
-            lines.append({"account_code": source.get('inventory_account_code', INVENTORY_GOODS), "debit": inventory_cost, "credit": Decimal("0")})
+            # 存货科目按采购用途登记（1403 原材料 / 1405 库存商品），缺值不猜 1405
+            lines.append({"account_code": _require_truth(source, "inventory_account_code", "存货科目"),
+                          "debit": inventory_cost, "credit": Decimal("0")})
         if service_cost > 0:
             lines.append({"account_code": ADMINISTRATIVE_EXPENSES, "debit": service_cost, "credit": Decimal("0")})
         if enable_vat_deduction and tax_amount > 0:
@@ -422,9 +454,15 @@ class JournalEngine:
         amount = Decimal(str(source["amount"]))
         withholding_tax = zero_if_absent(source.get("withholding_tax_amount"))
         partner_id = source.get("partner_id")
-        partner_type = source.get("partner_type", "supplier")
-        debit_account = source.get("debit_account_code", ACCOUNTS_PAYABLE)
-        payment_method = source.get("payment_method", "company")
+        # 往来对象类型由调用方按结算对象派生（供应商/费用单/垫付人），缺值不猜 supplier
+        partner_type = source.get("partner_type")
+        if partner_id is not None and partner_type is None:
+            raise BusinessError(
+                code=ErrorCode.TRUTH_SOURCE_FIELD_MISSING,
+                data={"field": "partner_type", "field_label": "付款往来对象类型"},
+            )
+        # 付款方式决定贷方是 2241 其他应付款还是银行/现金，缺值不猜 company
+        payment_method = _require_truth(source, "payment_method", "付款方式")
         private_advance = payment_method == "private_advance"
         bank_account_id = source.get("bank_account_id")
 
@@ -461,7 +499,9 @@ class JournalEngine:
             lines.append(credit_line(amount))
             return lines, "BNK", {"balance_check": True}
 
-        # 借方:应付科目(应发金额 = 实发 + 代扣个税)
+        # 借方:应付科目(应发金额 = 实发 + 代扣个税)。科目由结算对象派生
+        # （费用/采购 2202、工资 2211、垫付偿还 2241），缺值不猜 2202
+        debit_account = _require_truth(source, "debit_account_code", "付款借方科目")
         gross = amount + withholding_tax
         dr_line = {"account_code": debit_account, "debit": gross, "credit": Decimal("0")}
         if partner_id is not None:
@@ -472,10 +512,10 @@ class JournalEngine:
         lines = [dr_line, credit_line(amount)]
 
         # 贷方2:应交个人所得税(代扣金额) — 仅工资场景有值
-        # 业务因果链 E:发放工资时借2211(应发)、贷1002(实发)、贷222108(代扣个税)
+        # 业务因果链 E:发放工资时借2211(应发)、贷1002(实发)、贷222108(代扣个税)。
+        # 代扣税种由 schema 唯一限定为个人所得税，科目是凭证模板固定值，不由入参决定
         if withholding_tax > 0:
-            withholding_account = source.get("withholding_tax_account_code", IIT_PAYABLE)
-            lines.append({"account_code": withholding_account, "debit": Decimal("0"), "credit": withholding_tax})
+            lines.append({"account_code": IIT_PAYABLE, "debit": Decimal("0"), "credit": withholding_tax})
 
         return lines, "BNK", {"balance_check": True}
 
@@ -518,7 +558,10 @@ class JournalEngine:
 
         amount = Decimal(str(source["amount"]))
         bank_account_id = source.get("bank_account_id")
-        credit_account = source.get("credit_account_code", ACCOUNTS_PAYABLE)
+        # 贷方科目由费用结算事实派生（2202 应付 / 2211 计提工资 / 2241 个人垫付），
+        # 只有「有银行账户直接付现」的分支不需要它；缺值不猜 2202
+        credit_account = (None if bank_account_id is not None
+                          else _require_truth(source, "credit_account_code", "费用贷方结算科目"))
 
         if bank_account_id is not None:
             lines = [
@@ -526,10 +569,18 @@ class JournalEngine:
                 {"account_code": BANK_DEPOSITS, "debit": Decimal("0"), "credit": amount},
             ]
         else:
+            # 往来对象类型由调用方按结算对象派生（供应商/费用单），缺值不猜 supplier
+            partner_id = source.get("partner_id")
+            partner_type = source.get("partner_type")
+            if partner_id is not None and partner_type is None:
+                raise BusinessError(
+                    code=ErrorCode.TRUTH_SOURCE_FIELD_MISSING,
+                    data={"field": "partner_type", "field_label": "费用应付往来对象类型"},
+                )
             lines = [
                 {"account_code": source["expense_account_code"], "debit": amount, "credit": Decimal("0")},
                 {"account_code": credit_account, "debit": Decimal("0"), "credit": amount,
-                 "partner_id": source.get("partner_id"), "partner_type": source.get("partner_type", "supplier")},
+                 "partner_id": partner_id, "partner_type": partner_type},
             ]
 
         return lines, "GEN", {"balance_check": True}
@@ -541,8 +592,8 @@ class JournalEngine:
         处置价格 > 账面净值 → 营业外收入（6301）
         处置价格 < 账面净值 → 营业外支出（6701）
 
-        source 中可指定 asset_account_code / contra_account_code，
-        未指定时默认固定资产 1601/1602。
+        原值科目与备抵科目由资产类型派生（固定资产 1601/1602、无形资产 1701/1702），
+        调用方按被处置资产类型显式传入，缺值即拒——不默认落成固定资产科目。
         """
         self._check_required(source, ["original_value", "accumulated_depreciation", "net_value"])
         original = Decimal(str(source["original_value"]))
@@ -550,8 +601,10 @@ class JournalEngine:
         net_value = Decimal(str(source["net_value"]))
         disposal_price = Decimal(str(source.get("disposal_price", 0)))
         diff = Decimal(str(source.get("diff", disposal_price - net_value)))
-        asset_account_code = source.get("asset_account_code", FIXED_ASSETS)
-        contra_account_code = source.get("contra_account_code", ACCUMULATED_DEPRECIATION)
+        asset_account_code = _require_truth(
+            source, "asset_account_code", "被处置资产原值科目")
+        contra_account_code = _require_truth(
+            source, "contra_account_code", "被处置资产备抵科目")
 
         lines = [
             {"account_code": contra_account_code, "debit": accumulated, "credit": Decimal("0")},
@@ -579,8 +632,8 @@ class JournalEngine:
         小规模纳税人：全额进资产（价税合计），不抵扣进项税。
         一般纳税人：不含税金额进资产，税额单列 222102 抵扣。
 
-        payment_method:
-          company（默认）→ 贷 2202 应付账款（partner_type=supplier）
+        payment_method（由调用方按结算事实显式传入，缺值即拒）:
+          company → 贷 2202 应付账款
           private_advance → 贷 2241 其他应付款（partner_type=advancer）
         """
         self._check_required(source, ["original_value", "asset_id"])
@@ -591,12 +644,14 @@ class JournalEngine:
                           if source.get("amount_with_tax") is not None
                           else with_tax_from(original, tax_amount))
         partner_id = source.get("partner_id")
-        payment_method = source.get("payment_method", "company")
+        # 付款方式决定贷方是 2202 应付账款还是 2241 其他应付款，缺值不猜 company
+        payment_method = _require_truth(source, "payment_method", "付款方式")
 
         self._validate_amount(original, tax_amount, total_with_tax)
 
-        acct_conf = source.get("account_config", {})
-        enable_vat_deduction = acct_conf.get("enable_vat_deduction", True) if "account_config" in source else True
+        # 进项税是否抵扣决定资产入账成本（抵扣=不含税、不抵扣=价税合计），缺值不猜 True
+        enable_vat_deduction = _require_truth(
+            source, "enable_vat_deduction", "进项税抵扣判定", parent="account_config")
 
         # 小规模：全额进资产；一般纳税人：不含税进资产
         asset_cost = total_with_tax if not enable_vat_deduction else original
@@ -607,9 +662,9 @@ class JournalEngine:
             partner_type = "advancer"
         else:
             credit_code = ACCOUNTS_PAYABLE
-            # 无供应商名称的资产采购按资产本身挂往来（同费用挂 expense 的惯例），
-            # 由调用方显式传入；未传时保持 supplier 口径。
-            partner_type = source.get("partner_type") or EntityType.SUPPLIER.value
+            # 无供应商名称的资产采购按资产本身挂往来（同费用挂 expense 的惯例）；
+            # 往来对象类型由调用方显式传入，缺值不猜 supplier
+            partner_type = _require_truth(source, "partner_type", "资产采购应付往来对象类型")
 
         lines = [
             {"account_code": asset_account_code, "debit": asset_cost, "credit": Decimal("0")},
@@ -743,7 +798,8 @@ class JournalEngine:
 
         total_with_tax = Decimal(str(source["total_with_tax"]))
         inventory_cost_return = Decimal(str(source["inventory_cost_return"]))
-        enable_vat_deduction = source.get("enable_vat_deduction", True)
+        # 已在 _check_required 里强制必填；这里取同一份值，不再给 True 兜底
+        enable_vat_deduction = source["enable_vat_deduction"]
         tax_return = Decimal(str(source.get("tax_return", "0")))
 
         lines = [

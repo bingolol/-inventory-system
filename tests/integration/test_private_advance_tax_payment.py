@@ -86,6 +86,8 @@ def _create_purchase_order(db, amount, payment_method):
             "total_price": amount, "total_with_tax": amount,
         }],
         "payment_method": payment_method,
+        "inventory_account_code": "1405",
+        "account_config": {"enable_vat_deduction": False},
         "date": "2026-10-01",
         "source_model": "purchase_order",
         "source_id": order.id,
@@ -600,6 +602,8 @@ class TestLegacyPrivateAdvancePaymentReversal:
         post_journal(db, 1, "payment", {
             "amount": Decimal("1"), "date": "2026-10-15",
             "debit_account_code": "222103", "bank_account_id": bank_id,
+            # 付款方式取自付款记录本身（真相源），不由凭证层猜 company
+            "payment_method": payment.payment_method,
             "source_model": "payment", "source_id": payment.id,
         })
         db.commit()

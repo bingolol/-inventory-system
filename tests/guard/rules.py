@@ -1092,17 +1092,10 @@ def _g40_money_truth_field(node: ast.AST) -> str | None:
 
 
 # G-40 业务默认值档（#177）：缺值时猜一个硬编码业务值。业务键集从 models 字段派生，
-# 特许位按（文件，键）登记：凭证模板按凭证类型固定的科目/往来默认值与
-# 「未指定付款方式=公司付款」的系统既定口径；新增位置必须在 §2.9 登记理由。
+# 特许位按（文件，键）登记；新增位置必须在 §2.9 登记理由。
+# 凭证引擎（backend/engine_journal.py）已无特许位：会改账的科目/付款方式/往来类型/
+# 身份/抵扣判定一律由调用方按业务事实传入，缺值抛 TRUTH_SOURCE_FIELD_MISSING。
 _G40_DEFAULT_SANCTIONS = frozenset({
-    ("backend/engine_journal.py", "contra_account_code"),
-    ("backend/engine_journal.py", "payment_method"),
-    ("backend/engine_journal.py", "inventory_account_code"),
-    ("backend/engine_journal.py", "partner_type"),
-    ("backend/engine_journal.py", "debit_account_code"),
-    ("backend/engine_journal.py", "credit_account_code"),
-    ("backend/engine_journal.py", "withholding_tax_account_code"),
-    ("backend/engine_journal.py", "asset_account_code"),
     ("backend/commands/orders/_intake.py", "has_invoice"),
     # 新建账套的初始纳税人身份：建账时还没有身份记录，小规模是准则默认档，
     # 由入口/main.py 显式传入后覆盖；改必填会让每个建账入口各猜一次。

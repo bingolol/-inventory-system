@@ -90,6 +90,8 @@ class TestSaleOrder:
             "tax_amount": Decimal("13.00"),
             "date": date_obj(2026, 6, 15),
             "source_model": "sale_order",
+            # 纳税人身份是销项科目的真相源（一般纳税人 → 222101），由调用方按业务日期传入
+            "account_config": {"taxpayer_type": "general", "enable_vat_deduction": True},
             "items": [
                 {"product_id": product.id, "quantity": 2, "unit_cost": Decimal("50")},
             ],
@@ -142,6 +144,7 @@ class TestSaleOrder:
             "tax_amount": Decimal("13.00"),
             "date": date_obj(2026, 6, 15),
             "source_model": "sale_order",
+            "account_config": {"taxpayer_type": "general"},
             "items": [
                 {"product_id": product.id, "quantity": 0, "track_inventory": False},
             ],
@@ -180,6 +183,7 @@ class TestSaleOrder:
             "tax_amount": Decimal("6.50"),
             "date": date_obj(2026, 6, 15),
             "source_model": "sale_order",
+            "account_config": {"taxpayer_type": "general"},
             "items": [{"product_id": product.id, "quantity": 1, "track_inventory": False}],
         }
         move = engine.post(ledger.id, "sale_order", source)
@@ -210,6 +214,10 @@ class TestPurchaseOrder:
             ],
             "date": date_obj(2026, 6, 16),
             "source_model": "purchase_order",
+            # 采购的付款方式、抵扣判定、存货科目都是真相源，由调用方按单据与用途派生
+            "payment_method": "company",
+            "inventory_account_code": "1405",
+            "account_config": {"enable_vat_deduction": True},
         }
         move = engine.post(ledger.id, "purchase_order", source)
         db.commit()
@@ -276,8 +284,11 @@ class TestPayment:
         engine = JournalEngine(db)
         source = {
             "partner_id": 2,
+            "partner_type": "supplier",
             "amount": Decimal("300.00"),
             "bank_account_id": 10,
+            "debit_account_code": "2202",
+            "payment_method": "company",
             "date": date_obj(2026, 6, 21),
             "source_model": "payment",
         }
@@ -352,8 +363,9 @@ class TestErrors:
         凭证必须带来源单据类型（与 source_id 成对）。错误码专用、文案中文可读。
         """
         engine = JournalEngine(db)
+        # 本条钉的是 source_model 校验：其余必填项给全，避免先撞别的缺值检查
         base = {"amount": Decimal("100.00"), "expense_account_code": "6601",
-                "date": date_obj(2026, 6, 22)}
+                "credit_account_code": "2202", "date": date_obj(2026, 6, 22)}
         for broken in ({"source_model": None}, {}, {"source_model": ""}, {"source_model": "   "}):
             source = {**base, **broken}
             with pytest.raises(BusinessError) as exc:
@@ -426,6 +438,7 @@ class TestBalanceUpdated:
             "tax_amount": Decimal("13.00"),
             "date": date_obj(2026, 6, 15),
             "source_model": "sale_order",
+            "account_config": {"taxpayer_type": "general"},
             "items": [{"product_id": product.id, "quantity": 2, "unit_cost": Decimal("50")}],
         }
         engine.post(ledger.id, "sale_order", source)
@@ -477,14 +490,19 @@ class TestTwoLineRegistry:
         assert lines[0]["account_code"] == "222103"
         assert lines[1]["account_code"] == "6301"
 
-    def test_depreciation_default_and_override(self, db):
-        lines, journal, _ = self._build(db, "depreciation", {"amount": "190"})
+    def test_depreciation_contra_account_comes_from_asset_type(self, db):
+        """备抵科目按资产类型由资产引擎传入：固定资产 1602、无形资产 1702，缺值即拒"""
+        lines, journal, _ = self._build(db, "depreciation",
+                                        {"amount": "190", "contra_account_code": "1602"})
         assert lines[1]["account_code"] == "1602"
         assert journal == "FA"
-        # 无形资产摊销：contra_account_code 覆盖
         lines, _, _ = self._build(db, "depreciation",
                                   {"amount": "190", "contra_account_code": "1702"})
         assert lines[1]["account_code"] == "1702"
+        with pytest.raises(BusinessError) as exc:
+            self._build(db, "depreciation", {"amount": "190"})
+        assert exc.value.code == "TRUTH_SOURCE_FIELD_MISSING"
+        assert exc.value.data["field"] == "contra_account_code"
 
     def test_bank_fee_out_and_in_swap(self, db):
         lines, journal, _ = self._build(db, "bank_fee_entry",
@@ -562,6 +580,7 @@ def _sale_source(product_ids, unit_cost=None, source_id=77):
         "date": date_obj(2026, 6, 15),
         "source_model": "sale_order",
         "source_id": source_id,
+        "account_config": {"taxpayer_type": "general"},
         "items": items,
     }
 

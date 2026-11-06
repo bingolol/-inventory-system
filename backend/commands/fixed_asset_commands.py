@@ -295,10 +295,12 @@ class CreateFixedAssetWithJournalHandler(CommandHandler):
             # 无供应商字段的直接路由按资产本身挂往来，付款结算沿同资产往来核销
             journal_source["partner_id"] = asset.id
             journal_source["partner_type"] = EntityType.FIXED_ASSET.value
+        # 进项税是否抵扣是真相源：有税额才可能抵扣，无税额时同样显式给判定，
+        # 不让凭证层按缺省值猜「可抵扣」
+        journal_source["account_config"] = {"enable_vat_deduction": tax_amount > 0}
         if tax_amount > 0:
             journal_source["tax_amount"] = tax_amount
             journal_source.setdefault("amount_with_tax", with_tax_from(data.original_value, tax_amount))
-            journal_source["account_config"] = {"enable_vat_deduction": True}
         post_journal(db, cmd.account_id, EntityType.FIXED_ASSET_PURCHASE.value, journal_source)
         if data.payment_method == "private_advance":
             # 明细不单独过账：2241 负债由资产凭证承载，明细负责按人偿还台账
