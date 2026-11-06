@@ -663,6 +663,15 @@ class TaxPaymentRegistrationUpdate(BaseModel):
     declared_date: Optional[date] = None
 
 
+class TaxPaymentRegistrationConvertIn(BaseModel):
+    """核实转正请求体：无参数——转正条件全部由登记行事实派生
+    （verified + 实缴与申报快照等额），不提供金额/日期入参，不给猜测入口。
+
+    extra=forbid：传任何字段都拒，转正不可被外部指定金额或日期。
+    """
+    model_config = ConfigDict(extra="forbid")
+
+
 class TaxPaymentRegistrationOut(BaseModel):
     id: int
     tax_type: str
