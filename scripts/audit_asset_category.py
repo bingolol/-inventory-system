@@ -164,6 +164,10 @@ def main() -> int:
     parser.add_argument("--rename", action="append", default=[],
                         help="脏值订正映射 旧值=新值，可重复；不带 --apply 只出计划")
     parser.add_argument("--apply", action="store_true", help="实际写入；必须先备份")
+    parser.add_argument("--confirm-row", action="append", default=[], type=int,
+                        metavar="ID",
+                        help="逐行确认：把计划里要改的行 id 显式确认，可重复。"
+                             "--apply 时必须对计划内**每一行**都确认，不接受整表一键确认")
     parser.add_argument("--backup-dir", default="", help="备份目录（默认数据库同目录）")
     args = parser.parse_args()
 
@@ -192,6 +196,20 @@ def main() -> int:
             print(json.dumps({"error": "--apply 需要 --rename 且命中至少一行；"
                                       "无待改行时不写库（含备份）"}, ensure_ascii=False),
                   file=sys.stderr)
+            return 2
+        # 人证关口：目标值合法只证明「这个值对」，不证明「这几行是人看过要改的」。
+        # 逐行确认到 id 粒度，不接受整表一键确认（否则等于没有关口）。
+        confirmed = set(args.confirm_row)
+        planned_ids = {item["id"] for item in plan}
+        missing = planned_ids - confirmed
+        if missing:
+            print(json.dumps({
+                "error": "--apply 拒写：计划内还有未逐行确认的行。",
+                "pending_row_ids": sorted(missing),
+                "planned_row_ids": sorted(planned_ids),
+                "hint": "先不带 --apply 看计划，再对每一行 id 用 --confirm-row 确认；"
+                        "不接受整表一键确认（--confirm-all 之类的写法本脚本不支持）",
+            }, ensure_ascii=False, indent=2), file=sys.stderr)
             return 2
         backup_dir = Path(args.backup_dir) if args.backup_dir else db_path.parent
         output["applied"] = apply_plan(db_path, plan, backup_dir)
