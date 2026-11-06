@@ -8,7 +8,7 @@ from typing import Callable, Optional, Sequence
 
 from errors import BusinessError, ErrorCode
 from utils import Q2
-from utils.price import line_amount_from, line_tax_fallback_allowed
+from utils.price import line_amount_from, line_tax_fallback_allowed, ROUND_HALF_UP
 
 
 def _d(value) -> Decimal:
@@ -20,7 +20,7 @@ def _d(value) -> Decimal:
 
 
 def _q(value) -> Decimal:
-    return _d(value).quantize(Q2)
+    return _d(value).quantize(Q2, rounding=ROUND_HALF_UP)
 
 
 @dataclass(frozen=True)
@@ -72,7 +72,7 @@ def build_line(
         missing_code=missing_code,
         missing_data=missing_data,
     )
-    gross = (net + tax).quantize(Q2) if amount_with_tax is None else _q(amount_with_tax)
+    gross = (net + tax).quantize(Q2, rounding=ROUND_HALF_UP) if amount_with_tax is None else _q(amount_with_tax)
     return LineTax(net=net, tax=tax, gross=gross)
 
 
@@ -83,9 +83,9 @@ def require_balanced(line: LineTax, *, on_mismatch: Callable[[LineTax], None]) -
 
 def summarize_lines(lines: Sequence[LineTax]) -> tuple[Decimal, Decimal, Decimal]:
     return (
-        sum((_q(line.net) for line in lines), Decimal("0")).quantize(Q2),
-        sum((_q(line.tax) for line in lines), Decimal("0")).quantize(Q2),
-        sum((_q(line.gross) for line in lines), Decimal("0")).quantize(Q2),
+        sum((_q(line.net) for line in lines), Decimal("0")).quantize(Q2, rounding=ROUND_HALF_UP),
+        sum((_q(line.tax) for line in lines), Decimal("0")).quantize(Q2, rounding=ROUND_HALF_UP),
+        sum((_q(line.gross) for line in lines), Decimal("0")).quantize(Q2, rounding=ROUND_HALF_UP),
     )
 
 

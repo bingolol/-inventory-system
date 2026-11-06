@@ -15,6 +15,7 @@ import crud
 from crud.invoice_linkage import bulk_has_invoice
 from uow import unit_of_work
 from utils import _d, Q2
+from utils.price import ROUND_HALF_UP
 from commands.base import dispatch
 from commands.cash_commands import CreateExpense, UpdateExpense, ReverseExpense, DeleteExpense
 from operation_result import EntityType
@@ -70,7 +71,7 @@ async def get_expenses(
             "created_at": expense.created_at.isoformat() if expense.created_at else None,
         })
     
-    return ExpenseListResponse(total=total, items=expense_outs, amount_total=amount_total.quantize(Q2))
+    return ExpenseListResponse(total=total, items=expense_outs, amount_total=amount_total.quantize(Q2, rounding=ROUND_HALF_UP))
 
 
 @router.post("")

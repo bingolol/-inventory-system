@@ -3,6 +3,7 @@ from decimal import Decimal
 
 from domain.ledger_sign import signed_by_side
 from utils import _d
+from utils.price import ROUND_HALF_UP
 from account_codes import INVENTORY_COMPONENT_CODES
 
 
@@ -59,8 +60,8 @@ def negative_stock_warnings(snapshot):
         warnings.append({
             'code': 'negative_stock_excluded',
             'item': f'{name}库存',
-            'amount': str(abs(value).quantize(Decimal('0.01'))),
-            'message': (f'商品「{name}」库存净数量 {quantity}、对应成本 {abs(value).quantize(Decimal("0.01"))} 元'
+            'amount': str(abs(value).quantize(Decimal('0.01'), rounding=ROUND_HALF_UP)),
+            'message': (f'商品「{name}」库存净数量 {quantity}、对应成本 {abs(value).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)} 元'
                         f'未计入存货估值（净数量不大于0），请核对退货、更正或调整单据；'
                         f'这部分金额被排除而非归零，不能当作已估值'),
         })

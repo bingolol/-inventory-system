@@ -20,7 +20,7 @@ from schemas import (
 from account_dep import get_account_id, get_operator
 from dependencies import Pagination
 from utils import Q2, _d
-from utils.price import tax_from_rate, with_tax_from
+from utils.price import tax_from_rate, with_tax_from, ROUND_HALF_UP
 import crud
 from uow import unit_of_work
 from commands.base import dispatch, dispatch_safe
@@ -73,10 +73,10 @@ def list_fixed_assets(
         filters.append(models.FixedAsset.status == status)
     original_total = _d(db.query(
         sqlfunc.coalesce(sqlfunc.sum(models.FixedAsset.original_value_l1), 0)
-    ).filter(*filters).scalar()).quantize(Q2)
+    ).filter(*filters).scalar()).quantize(Q2, rounding=ROUND_HALF_UP)
     depreciation_total = _d(db.query(
         sqlfunc.coalesce(sqlfunc.sum(models.FixedAsset.accumulated_depreciation_l4), 0)
-    ).filter(*filters).scalar()).quantize(Q2)
+    ).filter(*filters).scalar()).quantize(Q2, rounding=ROUND_HALF_UP)
 
     return FixedAssetListResponse(
         total=total, items=[_to_out(a) for a in paged],

@@ -6,6 +6,7 @@ from errors import BusinessError, ErrorCode
 from account_dep import get_account_id, get_operator
 from dependencies import Pagination, DateRange
 from utils import get_or_404, Q2
+from utils.price import ROUND_HALF_UP
 from image_utils import delete_old_image
 import schemas, crud
 from uow import unit_of_work
@@ -68,7 +69,7 @@ def list_sales(pag: Pagination = Depends(), date_range: DateRange = Depends(), s
         result.append(_build_sale_out(order, invoiced=(order.id in invoiced_ids)))
     return schemas.SaleOrderListResponse(
         total=total, items=result,
-        summary=schemas.OrderListSummary(total_price=total_price_sum.quantize(Q2)),
+        summary=schemas.OrderListSummary(total_price=total_price_sum.quantize(Q2, rounding=ROUND_HALF_UP)),
     )
 
 

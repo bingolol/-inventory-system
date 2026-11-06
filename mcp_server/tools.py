@@ -666,7 +666,7 @@ def _invoice_face_data(arguments: dict) -> dict:
     issue_date = _parse_date(issue_date_str)
     amount_with_tax = Decimal(str(arguments["amount_with_tax"])).quantize(Q2, rounding=ROUND_HALF_UP)
     tax_amount = Decimal(str(arguments["tax_amount"])).quantize(Q2, rounding=ROUND_HALF_UP)
-    amount_without_tax = without_tax_from(amount_with_tax, tax_amount).quantize(Q2)
+    amount_without_tax = without_tax_from(amount_with_tax, tax_amount).quantize(Q2, rounding=ROUND_HALF_UP)
     if amount_without_tax < 0:
         raise invoice_input_error("tax_amount", "税额不能大于价税合计")
 

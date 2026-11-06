@@ -13,6 +13,7 @@ from models_finance import AccountMove, AccountMoveLine, LedgerAccount
 from engine_ledger import LedgerEngine
 from migrations.signed_ledger_view import SIGNED_BALANCE_SQL
 from utils import _d, Q2
+from utils.price import ROUND_HALF_UP
 from utils.period import period_hash
 
 
@@ -39,11 +40,11 @@ def audit_222104(db, ledger_id: int) -> dict:
         func.coalesce(func.sum(AccountMoveLine.credit_l2), 0),
         func.count(AccountMoveLine.id),
     ).filter(AccountMoveLine.ledger_account_id == account.id).one()
-    debit, credit = _d(debit).quantize(Q2), _d(credit).quantize(Q2)
+    debit, credit = _d(debit).quantize(Q2, rounding=ROUND_HALF_UP), _d(credit).quantize(Q2, rounding=ROUND_HALF_UP)
     # 余额方向由带号视图按科目类型定号，不在这里重算一遍符号
     balance = _d(db.execute(
         text(SIGNED_BALANCE_SQL), {"ledger_account_id": account.id}
-    ).scalar()).quantize(Q2)
+    ).scalar()).quantize(Q2, rounding=ROUND_HALF_UP)
     return {
         "exists": True,
         "ledger_account_id": account.id,
@@ -80,9 +81,9 @@ def apply_222104_migration(db, ledger_id: int, urban: Decimal = Decimal("0"),
         return {"status": "deactivated_zero_balance", "audit": result}
 
     parts = {
-        "222110": _d(urban).quantize(Q2),
-        "222111": _d(education).quantize(Q2),
-        "222112": _d(local).quantize(Q2),
+        "222110": _d(urban).quantize(Q2, rounding=ROUND_HALF_UP),
+        "222111": _d(education).quantize(Q2, rounding=ROUND_HALF_UP),
+        "222112": _d(local).quantize(Q2, rounding=ROUND_HALF_UP),
     }
     if all(amount <= Q2 for amount in parts.values()):
         return {"status": "needs_review", "audit": result,

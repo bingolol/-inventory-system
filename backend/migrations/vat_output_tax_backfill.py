@@ -19,6 +19,7 @@ from crud.base import log_op
 from models import Invoice
 from models_finance import OUTPUT_TAX_SEMANTICS_INVOICE_TAX_TOTAL, VATDeclaration
 from utils import Q2, _d
+from utils.price import ROUND_HALF_UP
 
 INVOICE_TAX_SEMANTICS = OUTPUT_TAX_SEMANTICS_INVOICE_TAX_TOTAL
 SOURCE_MODEL = "vat_output_tax_backfill"
@@ -38,7 +39,7 @@ def _invoice_tax_total(db: Session, account_id: int,
         Invoice.issue_date_l1 >= start,
         Invoice.issue_date_l1 < end,
     ).one()
-    return int(count or 0), _d(total).quantize(Q2)
+    return int(count or 0), _d(total).quantize(Q2, rounding=ROUND_HALF_UP)
 
 
 def plan_backfill(db: Session, account_id: int | None = None) -> list[dict]:
@@ -67,7 +68,7 @@ def plan_backfill(db: Session, account_id: int | None = None) -> list[dict]:
         decl_id, decl_account_id, period, output_tax, period_start, period_end = row
         invoice_count, proposed = _invoice_tax_total(
             db, decl_account_id, period_start, period_end)
-        old = _d(output_tax).quantize(Q2)
+        old = _d(output_tax).quantize(Q2, rounding=ROUND_HALF_UP)
         if invoice_count == 0:
             if old == 0:
                 status, target = "unchanged", Decimal("0")
@@ -101,7 +102,7 @@ def apply_backfill(db: Session, plan: list[dict], operator: str = SOURCE_MODEL) 
             VATDeclaration.id == item["id"],
             VATDeclaration.account_id == item["account_id"],
         ).one()
-        current = _d(declaration.output_tax_l1).quantize(Q2)
+        current = _d(declaration.output_tax_l1).quantize(Q2, rounding=ROUND_HALF_UP)
         if current == item["proposed"]:
             declaration.output_tax_semantics = INVOICE_TAX_SEMANTICS
             log_op(
