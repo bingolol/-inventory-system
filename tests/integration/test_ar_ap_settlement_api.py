@@ -853,6 +853,8 @@ class TestLinkedDocumentIsolation:
             "amount": Decimal("101.00"), "date": "2026-05-20",
             "debit_account_code": "2202", "partner_id": sid,
             "partner_type": "supplier", "bank_account_id": None,
+            # 付款方式与会改账的科目一样是真相源，缺值不再猜「公司付款」（§2.9）
+            "payment_method": "company",
             "source_model": "payment", "source_id": historical.id,
         })
         db.commit()
