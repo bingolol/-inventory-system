@@ -42,8 +42,8 @@ class PaymentBase(BaseModel):
         None, pattern="^(vat|surcharge|income_tax|iit)$",
         description="缴款税种: vat/surcharge/income_tax/iit；payment_type=tax 时必填")
     tax_period: Optional[str] = Field(
-        None, pattern="^\\d{4}-(?:0[1-9]|1[0-2]|Q[1-4])$",
-        description="缴款属期: YYYY-MM 或 YYYY-Qn，必须与申报快照期间一致")
+        None, pattern="^(?:\\d{4}|\\d{4}-(?:0[1-9]|1[0-2]|Q[1-4]))$",
+        description="缴款属期: YYYY-MM 或 YYYY-Qn 或 YYYY(所得税年度汇算清缴)，必须与申报快照期间一致")
     bank_account_id: Optional[int] = Field(None, description="银行账户ID")
     description: str = Field(default="", description="描述")
     idempotency_key: Optional[str] = Field(

@@ -599,16 +599,24 @@ def generate_vat_declaration(db: Session, account_id: int, year: int, quarter: i
 @reads(IncomeTaxDeclaration.tax_supplement_l1)
 @reads(SaleItem.quantity_l1)
 @reads(SaleItem.unit_cost_l2)
-def generate_income_tax_prepayment(db: Session, account_id: int, year: int, quarter: int):
-    """生成企业所得税预缴申报表（会计准则口径）"""
+def generate_income_tax_prepayment(db: Session, account_id: int, year: int, quarter: int | None):
+    """生成企业所得税预缴申报表（会计准则口径）
+
+    quarter=None 表示年度属期（汇算清缴）：测算区间为 1月1日–12月31日，
+    此前申报推定取同年全部季度申报；季度属期行为不变。
+    """
     # BR-25：附加税减半唯一读点是 Account.surcharge_halved_l3。取不到账本就属于
     # 不可判定，必须报错，不得兜底造一张画像静默出数（身份/所得税/减半三项都会被猜）。
     account = db.query(models.Account).filter(models.Account.id == account_id).first()
     if account is None:
         raise BusinessError(code=ErrorCode.ACCOUNT_NOT_FOUND)
 
-    # 确定季度日期范围（左闭右开，与 VAT 申报一致）
-    start_date, end_date_exclusive = _quarter_range(year, quarter)
+    # 确定属期日期范围（左闭右开，与 VAT 申报一致）；年度属期覆盖 1月1日–12月31日
+    if quarter is None:
+        start_date = datetime(year, 1, 1)
+        end_date_exclusive = datetime(year + 1, 1, 1)
+    else:
+        start_date, end_date_exclusive = _quarter_range(year, quarter)
     end_date_str = (end_date_exclusive - timedelta(days=1)).strftime("%Y-%m-%d")
 
     # 会计准则口径：直接复用利润表，与 /api/income-tax-report 一致。
@@ -642,11 +650,13 @@ def generate_income_tax_prepayment(db: Session, account_id: int, year: int, quar
 
     # 已预缴所得税额：按此前各期的实际申报事实推定（A200000 第30行口径），
     # 不得用账面 tax_income 计提数代替实际预缴（Issue #28 审核修正）。
+    # 年度属期的推定窗口含 Q1–Q4 全部季度申报（YYYY 年度行字典序 < "YYYY-Q1"，天然排除）。
+    prior_upper_exclusive = quarter_period(year, quarter) if quarter is not None else f"{year}-Q5"
     prepaid_tax = Decimal('0')
     prior_decls = db.query(IncomeTaxDeclaration).filter(
         IncomeTaxDeclaration.account_id == account_id,
         IncomeTaxDeclaration.period >= quarter_period(year, 1),
-        IncomeTaxDeclaration.period < quarter_period(year, quarter),
+        IncomeTaxDeclaration.period < prior_upper_exclusive,
     ).order_by(IncomeTaxDeclaration.period).all()
     if prior_decls:
         latest = prior_decls[-1]
@@ -657,7 +667,7 @@ def generate_income_tax_prepayment(db: Session, account_id: int, year: int, quar
     tax_supplement = (tax_result.actual_tax - prepaid_tax).quantize(Q2, rounding=ROUND_HALF_UP)
 
     return {
-        "period": quarter_period(year, quarter),
+        "period": quarter_period(year, quarter) if quarter is not None else str(year),
         "year": year,
         "quarter": quarter,
         "period_start": start_date.strftime("%Y-%m-%d"),
