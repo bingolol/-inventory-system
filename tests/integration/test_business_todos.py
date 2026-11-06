@@ -1,7 +1,7 @@
 """公开接口验证待办随业务变化，测试全局引导先建立隔离工作区。"""
 from helpers import get_account_id
 from tests.helpers import headers
-from test_intake_business import create_intake, complete_purchase
+from tests.integration.test_intake_business import create_intake, complete_purchase
 
 
 
@@ -58,8 +58,8 @@ def test_depreciation_detects_missing_periods_and_clears_after_formal_posting(cl
 
 
 def test_history_receipts_and_payment_proof_drive_separate_todos(client):
-    from test_report_versions import create_version
-    from test_report_evidence import upload, review_body
+    from tests.integration.test_report_versions import create_version
+    from tests.integration.test_report_evidence import upload, review_body
     version = create_version(client)
     evidence, _ = upload(client, version)
     review = review_body(version, evidence, values=[{'statement': 'income_statement', 'line_no': 1,
@@ -103,8 +103,8 @@ def test_pending_certification_deferred_state_changes_and_stale_decisions_are_re
 
 
 def test_deadlines_require_exact_tax_period_and_historical_identity(client):
-    from test_report_versions import create_version
-    from test_report_evidence import upload, review_body
+    from tests.integration.test_report_versions import create_version
+    from tests.integration.test_report_evidence import upload, review_body
     version = create_version(client)
     evidence, _ = upload(client, version)
     assert client.post('/api/report-versions/evidence/review', headers=headers(), json=review_body(version, evidence,
@@ -161,7 +161,7 @@ def test_assistant_shares_todos_and_rejects_account_override(client):
 
 
 def test_export_without_receipt_still_requires_receipt(client):
-    from test_report_versions import create_version
+    from tests.integration.test_report_versions import create_version
     from tests.fixtures.report_xls_template import build_template
     version = create_version(client)
     path = f"/api/report-versions/{version['id']}/export"
@@ -251,8 +251,8 @@ def test_confirmed_deadline_goes_stale_when_content_drifts(client):
 
 def test_historical_identity_is_resolved_by_period_not_current_type(client):
     from mcp_server import tools
-    from test_report_versions import create_version
-    from test_report_evidence import upload, review_body
+    from tests.integration.test_report_versions import create_version
+    from tests.integration.test_report_evidence import upload, review_body
     identity = tools.get_connection_context({})['identity']
     tools.set_current_account({'account_id': get_account_id(), 'instance_id': identity['instance_id']})
     assert tools.TOOL_HANDLERS['switch_taxpayer_type']({'taxpayer_type': 'small_scale', 'effective_date': '2026-01-01'})['ok']
@@ -317,8 +317,8 @@ def test_database_failure_returns_explicit_failure_not_empty_todos(client):
 
 
 def test_asset_and_tax_metric_differences_also_generate_history_todos(client):
-    from test_report_versions import create_version
-    from test_report_evidence import upload, review_body
+    from tests.integration.test_report_versions import create_version
+    from tests.integration.test_report_evidence import upload, review_body
     version = create_version(client)
     evidence, _ = upload(client, version)
     response = client.post('/api/report-versions/evidence/review', json=review_body(version, evidence,
@@ -331,8 +331,8 @@ def test_asset_and_tax_metric_differences_also_generate_history_todos(client):
 
 
 def test_quarter_asset_todo_disappears_when_current_books_match_external(client):
-    from test_report_versions import create_version
-    from test_report_evidence import upload, review_body
+    from tests.integration.test_report_versions import create_version
+    from tests.integration.test_report_evidence import upload, review_body
     assert client.post('/api/bank-accounts', json={"balance": 0, 'bank_name': '虚构银行', 'account_number': 'FICTIONAL-METRIC-FIX'}, headers=headers()).status_code == 200
     assert client.post('/api/opening-balances', json={"cash_balance": 0, "accounts_receivable": 0, "inventory_value": 0, "fixed_assets_original": 0, "accumulated_depreciation": 0, "intangible_assets_original": 0, "accumulated_amortization": 0, "accounts_payable": 0, "tax_payable": 0, "long_term_borrowings": 0, "retained_earnings": 0, "force": False, 'date': '2026-01-01', 'bank_balance': '100', 'paid_in_capital': '100'}, headers=headers()).status_code == 200
     version = create_version(client)

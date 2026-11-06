@@ -12,7 +12,7 @@ from models import Invoice, InvoiceItem, ReturnAllocation, StockMove
 from models_finance import (
     AccountMove, AccountMoveLine, AccountPeriod, Ledger, LedgerAccount,
 )
-from test_purchase_invoice_vat import _headers, _switch_to_general
+from tests.integration.test_purchase_invoice_vat import _headers, _switch_to_general
 
 
 def _post_quick(client, payload):

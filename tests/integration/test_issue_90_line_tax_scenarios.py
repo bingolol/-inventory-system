@@ -16,7 +16,7 @@ from decimal import Decimal
 from factories import api_create_product
 from models import Invoice, PurchaseOrder, StockMove
 from models_finance import AccountMove, AccountMoveLine, LedgerAccount
-from test_purchase_invoice_vat import _headers, _switch_to_general
+from tests.integration.test_purchase_invoice_vat import _headers, _switch_to_general
 
 
 def _post_quick(client, payload):

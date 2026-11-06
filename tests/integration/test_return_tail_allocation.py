@@ -5,8 +5,8 @@ from decimal import Decimal
 from factories import api_create_product
 from models import ReturnAllocation
 from models_finance import AccountMove, AccountMoveLine, LedgerAccount
-from test_invoice_line_tax import _seed_stock
-from test_purchase_invoice_vat import _headers, _switch_to_general
+from tests.integration.test_invoice_line_tax import _seed_stock
+from tests.integration.test_purchase_invoice_vat import _headers, _switch_to_general
 
 
 def _all_purchase_return_amounts(db):

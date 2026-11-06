@@ -10,7 +10,7 @@ from helpers import make_headers, get_account_id, get_entity_id
 from factories import api_create_product, api_create_supplier, api_create_customer
 from tests.fixtures.invoice_text_pdf import make_pdf
 from tests.fixtures.report_xls_template import build_template
-from test_report_evidence import upload as upload_evidence, review_body
+from tests.integration.test_report_evidence import upload as upload_evidence, review_body
 
 
 def test_full_fictional_invoice_to_report_and_external_results(client, tmp_path):

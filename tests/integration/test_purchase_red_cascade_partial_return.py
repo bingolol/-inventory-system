@@ -21,7 +21,7 @@ from factories import api_create_product
 from helpers import get_account_id
 from models import Account, Invoice, StockMove
 from models_finance import AccountMove, AccountMoveLine, LedgerAccount
-from test_purchase_invoice_vat import _headers, _switch_to_general
+from tests.integration.test_purchase_invoice_vat import _headers, _switch_to_general
 
 
 def _quick_purchase_single_line(client, db, product_id, *,

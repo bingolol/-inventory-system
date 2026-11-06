@@ -2,6 +2,8 @@
 
 分层纪律见 docs/规范/测试规范.md「分层执行策略」：
 - quick 日常层：改完代码随手跑，预算 6 分钟（纪律 7），实测注见规范；
+- affected 受影响层：按改动文件静态 import 闭包选靶，只跑受影响的测试；
+  映射规则与盲区见 affected_selection.py 与测试规范「受影响选靶」节；
 - full 合并层：业务票进 master 后跑一次，删除/重构/护栏票合并前跑（纪律 6），红了当天修；
 - last 修 bug 循环：只重跑上次失败的用例。
 
@@ -30,6 +32,8 @@ ROOT = Path(__file__).resolve().parents[1]
 FRONTEND_ROOT = ROOT / "frontend"
 QUICK_TARGETS = ["tests/unit", "tests/guard", "tests/invariants", "tests/property"]
 LAST_FAILED_CACHE = ROOT / ".pytest_cache" / "v" / "cache" / "lastfailed"
+sys.path.insert(0, str(ROOT / "scripts"))
+from affected_selection import build_graph, compute_impact  # noqa: E402
 
 
 def has_last_failed() -> bool:
@@ -85,7 +89,47 @@ def run_frontend_unit_tests() -> int:
     return result.returncode
 
 
-LAYERS = ("quick", "last", "full")
+LAYERS = ("quick", "affected", "last", "full")
+
+
+def run_affected(changed_args: list[str]) -> int:
+    """受影响层：静态 import 闭包选靶。参数是改动文件（相对仓库根或绝对路径）。
+
+    与 quick/full 不同，affected 后面跟的是改动文件列表而非 pytest 透传；
+    地基改动（命中过半或 conftest）转跑 quick——选靶等价全量时没有意义。
+    """
+    if not changed_args:
+        raise SystemExit(
+            "affected 层需要至少一个改动文件：\n"
+            "  python scripts/run_test_layers.py affected backend/cost_engine.py\n"
+            "多个文件用空格分隔。affected 只认 backend/mcp_server 代码与 tests 文件，"
+            "不支持 pytest 透传参数。"
+        )
+    changed = []
+    for arg in changed_args:
+        rel = os.path.relpath(os.path.abspath(arg), ROOT).replace("\\", "/")
+        if not (ROOT / rel).exists():
+            raise SystemExit(f"改动文件不存在：{arg}（解析为 {rel}）")
+        changed.append(rel)
+
+    graph = build_graph(ROOT)
+    impact = compute_impact(graph, changed)
+    print(f"[test_layers] affected 改动：{', '.join(impact.changed)}", flush=True)
+    if impact.is_ground:
+        print(f"[test_layers] {impact.ground_reason}", flush=True)
+        return run_pytest("日常层 quick（地基改动转跑）", [*QUICK_TARGETS, "-n", "auto"])
+    print(f"[test_layers] 受影响模块 {len(impact.affected_modules)} 个，"
+          f"命中测试文件 {len(impact.test_files)}/{graph.test_count} 个", flush=True)
+    if not impact.test_files:
+        print("[test_layers] 没有任何测试 import 本次改动——新增未接线文件？"
+              "确认无误后请跑 quick 兜底。", flush=True)
+        return 0
+    print("[test_layers] 选靶是静态 import 分析：动态 import、monkeypatch 间接依赖"
+          "不在射程；收口仍跑 quick，合并仍跑 full。", flush=True)
+    # loadscope 与 full 同口径：命中集常含 integration 的类内场景链（test_01→test_04），
+    # load 分发会把类打散成缺前置数据的假红。
+    return run_pytest("受影响层 affected",
+                      [*impact.test_files, "-n", "auto", "--dist", "loadscope"])
 
 
 def parse_layer_args(argv: list[str]) -> tuple[str, list[str]]:
@@ -112,6 +156,8 @@ def main() -> int:
     layer, pytest_args = parse_layer_args(sys.argv[1:])
     if layer == "quick":
         return run_pytest("日常层 quick", [*QUICK_TARGETS, "-n", "auto", *pytest_args])
+    if layer == "affected":
+        return run_affected(pytest_args)
     if layer == "full":
         # 两步都跑再合并退出码：pytest 红了也要看到前端单测的状态，反之亦然
         pytest_rc = run_pytest("合并层 full", ["-n", "auto", "--dist", "loadscope", *pytest_args])

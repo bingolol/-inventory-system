@@ -2,7 +2,7 @@
 import pytest
 from decimal import Decimal
 from helpers import get_account_id
-from test_intake_business import complete_purchase, headers
+from tests.integration.test_intake_business import complete_purchase, headers
 
 
 @pytest.mark.parametrize('general,total,tax,asset_value', [(False, '113.00', '10.00', '113.00'), (True, '100.00', '13.00', '87.00'), (True, '113.00', '13.00', '100.00')])
