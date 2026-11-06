@@ -158,6 +158,49 @@ def key_set_divergence(scope: Path | None = None) -> list[dict]:
     return rows
 
 
+def key_shape_gaps(scope: Path | None = None) -> list[dict]:
+    """键形态差异：.get 的键不是字符串字面量（元组 / f-string / 变量）时判据看不见的落点。
+
+    `_detect_g40` 的 .get 分支要求 `args[0]` 是字符串字面量，元组键整条跳过。
+    本票不改判据（那会在 backend/commands/finance_commands.py 新增 2 处命中，
+    属扩基线，票面禁止）；改为在这里逐条枚举，让「结构上不可见」变成可计数。
+    """
+    business_keys = rules._g40_business_keys()
+    sanctioned = rules._g40_sanction_pairs()
+    rows: list[dict] = []
+    for rel, source in _iter_files(scope):
+        if not rules._g40_in_write_path(rel):
+            continue
+        try:
+            tree = ast.parse(source)
+        except SyntaxError:
+            continue
+        local_names = rules._g40_local_names(tree)
+        for node in ast.walk(tree):
+            if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+                    and node.func.attr == 'get' and len(node.args) == 2):
+                continue
+            key_node = node.args[0]
+            if isinstance(key_node, ast.Constant) and isinstance(key_node.value, str):
+                continue
+            guessed = rules._g40_business_default(node.args[1], local_names)
+            if guessed is None:
+                continue
+            if isinstance(key_node, ast.Tuple):
+                shape = 'tuple_key'
+            elif isinstance(key_node, ast.JoinedStr):
+                shape = 'fstring_key'
+            else:
+                shape = 'variable_key'
+            rows.append({
+                'path': rel, 'line': node.lineno, 'shape': shape,
+                'key': ast.unparse(key_node), 'default': ast.unparse(node.args[1]),
+                'business_default': guessed,
+                'sanctioned': (rel, ast.unparse(key_node)) in sanctioned,
+            })
+    return rows
+
+
 def three_counts(sites: list[dict]) -> dict[str, int]:
     """#208 口径的三档计数：豁免条目数 / 命中调用点数 / 其中默认值为业务值的调用点数。"""
     write_path = [s for s in sites if s["in_write_path"]]
@@ -215,6 +258,16 @@ def main(argv: list[str] | None = None) -> int:
     for path, total in sorted(gap_by_file.items()):
         print(f"  {path:52s} {total:3d}")
     print("  按键：" + "，".join(f"{key}={n}" for key, n in gap_by_key.most_common()))
+
+    shapes = key_shape_gaps(scope)
+    print()
+    print(f"键形态差异（.get 键非字符串字面量，判据看不见）: {len(shapes)}")
+    shape_by_kind = Counter(row["shape"] for row in shapes)
+    for kind, total in sorted(shape_by_kind.items()):
+        print(f"  {kind:14s} {total:3d}")
+    for row in sorted(shapes, key=lambda r: (r["path"], r["line"])):
+        print(f"  {row['path']}:{row['line']} [{row['shape']}] {row['key']} = "
+              f"{row['default']}（业务值 {row['business_default']}）")
 
     if args.stats:
         return 0
