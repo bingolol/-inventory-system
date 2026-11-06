@@ -28,6 +28,23 @@ DOUBLE_DECLINING_FACTOR = Decimal("2")
 MONTHS_PER_YEAR = Decimal("12")
 
 
+def _accumulated_within_cap(monthly: Decimal, months_used: int,
+                            useful_life: int, cap: Decimal) -> Decimal:
+    """累计折旧/摊销受会计上限约束：累计不得超过应计上限。
+
+    小原值×短寿命时月额经 HALF_UP 取整后逐期叠加会超出上限、净值转负
+    （原值 2.00、寿命 3 月 → 0.67×3=2.01，净值 -0.01）。尾差归最后一期：
+    计满寿命时累计恰为上限（净值落到残值，无形资产无残值即 0）；
+    未计满时按实计月数计算，同样不超过上限。
+    """
+    cap = cap.quantize(Q2, rounding=ROUND_HALF_UP)
+    actual_months = min(months_used, useful_life)
+    if actual_months >= useful_life:
+        return cap
+    accumulated = (monthly * Decimal(str(actual_months))).quantize(Q2, rounding=ROUND_HALF_UP)
+    return min(accumulated, cap)
+
+
 def is_prior_year_period(period_start: date, as_of: Optional[date] = None) -> bool:
     """判断业务日期是否属于以前年度（跨年补提场景）。
 
@@ -512,9 +529,9 @@ class AccountingEngine:
         depreciable_value = original_value * (Decimal('1') - salvage_rate)
         monthly_depreciation = (depreciable_value / Decimal(str(useful_life))).quantize(Q2, rounding=ROUND_HALF_UP)
 
-        # 计算累计折旧（不能超过应计折旧总额）
-        actual_months = min(months_used, useful_life)
-        accumulated_depreciation = (monthly_depreciation * Decimal(str(actual_months))).quantize(Q2, rounding=ROUND_HALF_UP)
+        # 计算累计折旧（不得超过应计折旧总额，尾差归最后一期）
+        accumulated_depreciation = _accumulated_within_cap(
+            monthly_depreciation, months_used, useful_life, depreciable_value)
 
         # 计算净值
         net_value = original_value - accumulated_depreciation
@@ -622,11 +639,14 @@ class AccountingEngine:
             )
 
         # 计算年数总和（useful_life 是月数，转为年数）
-        n = useful_life // 12
+        # 不足一年的寿命按 1 年计，避免 n=0 时年数总和为 0 触发除零
+        n = max(1, useful_life // 12)
         sum_of_years = n * (n + 1) // 2
 
         # 计算应计折旧总额
         depreciable_value = original_value * (Decimal('1') - salvage_rate)
+        cap = depreciable_value.quantize(Q2, rounding=ROUND_HALF_UP)
+        salvage_value = original_value * salvage_rate
 
         # 逐月计算折旧
         total_depreciation = Decimal('0')
@@ -636,16 +656,21 @@ class AccountingEngine:
         for month in range(months_used):
             # 计算当前月份对应的剩余年限
             remaining_months = useful_life - month
-            remaining_years = remaining_months / 12
+            remaining_years = Decimal(str(remaining_months)) / MONTHS_PER_YEAR
 
             # 月折旧 = 应计折旧总额 × (剩余年限 / 年数总和) / 12
-            monthly_depreciation = (depreciable_value * Decimal(str(remaining_years)) / Decimal(str(sum_of_years)) / MONTHS_PER_YEAR).quantize(Q2, rounding=ROUND_HALF_UP)
+            monthly_depreciation = (depreciable_value * remaining_years / Decimal(str(sum_of_years)) / MONTHS_PER_YEAR).quantize(Q2, rounding=ROUND_HALF_UP)
+
+            # 累计不得超过应计折旧总额：尾差归最后一期，净值不低于残值
+            if total_depreciation + monthly_depreciation > cap:
+                monthly_depreciation = cap - total_depreciation
+                total_depreciation = cap
+                current_value = original_value - cap
+                break
 
             current_value -= monthly_depreciation
             total_depreciation += monthly_depreciation
 
-            # 净值不能低于残值
-            salvage_value = original_value * salvage_rate
             if current_value < salvage_value:
                 current_value = salvage_value
                 break
@@ -700,9 +725,9 @@ class AccountingEngine:
         # 月摊销额 = 原值 ÷ 使用寿命(月)（Q2 量化，符合 AP-7 金额精度规范）
         monthly_amortization = (original_value / Decimal(str(useful_life))).quantize(Q2, rounding=ROUND_HALF_UP)
 
-        # 累计摊销：已用月数不超过使用寿命，超出部分不再摊销
-        actual_months = min(months_used, useful_life)
-        accumulated_amortization = (monthly_amortization * Decimal(str(actual_months))).quantize(Q2, rounding=ROUND_HALF_UP)
+        # 累计摊销：不得超过原值（无形资产无残值），尾差归最后一期
+        accumulated_amortization = _accumulated_within_cap(
+            monthly_amortization, months_used, useful_life, original_value)
 
         # 净值 = 原值 - 累计摊销
         net_value = original_value - accumulated_amortization

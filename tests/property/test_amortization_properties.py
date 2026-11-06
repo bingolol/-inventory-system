@@ -1,14 +1,11 @@
 """无形资产年限平均法摊销性质（hypothesis property 试点）
 
 钉引擎文档声明的公式不变量，不是具体数值：
-- 月摊销额 = round2(原值 ÷ 寿命)；累计 = round2(月摊销 × min(已用, 寿命))
+- 月摊销额 = round2(原值 ÷ 寿命)
+- 累计 = min(round2(月摊销 × min(已用, 寿命)), 原值)：会计上限优先于公式，
+  计满寿命时尾差归最后一期，累计恰为原值
 - 已用月数超寿命后累计封顶不再增长；累计随月数单调不减
-- 净值 = 原值 - 累计（精确）
-
-已知边界（登记为隐患，不在性质中断言"累计 ≤ 原值"）：
-小原值×短寿命下 HALF_UP 月摊销取整可使累计略超原值、净值转负
-（如原值 2.00、寿命 3 月：累计 2.01、净值 -0.01）。会计侧
-"累计摊销不得超过原值"的约束引擎未设防，见验收报告待办。
+- 净值 = 原值 - 累计（精确），且不为负
 """
 from decimal import Decimal
 
@@ -35,9 +32,13 @@ def test_amortization_follows_documented_formula(orig, life, used):
     result = engine.calculate_intangible_amortization(orig, life, used)
     monthly = _round2(orig / Decimal(life))
     actual = min(used, life)
+    cap = _round2(orig)
+    expected = cap if actual >= life else min(_round2(monthly * Decimal(actual)), cap)
     assert result.monthly_amortization == monthly
-    assert result.accumulated_amortization == _round2(monthly * Decimal(actual))
+    assert result.accumulated_amortization == expected
     assert result.net_value == orig - result.accumulated_amortization
+    assert result.accumulated_amortization <= cap
+    assert result.net_value >= Decimal("0")
 
 
 @settings(max_examples=100, deadline=None)

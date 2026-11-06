@@ -94,9 +94,10 @@ def test_depreciation_straight_line_full_life(engine):
         useful_life=60,
         months_used=72  # 超过60个月
     )
-    # 累计折旧 = 158.33 * 60 = 9499.80
-    assert result.accumulated_depreciation == Decimal('9499.80')
-    assert result.net_value == Decimal('500.20')
+    # 应计折旧总额 = 10000 × (1 - 0.05) = 9500.00；尾差归最后一期，
+    # 累计恰为上限、净值恰为残值（月额 158.33 × 60 只剩 9499.80，差 0.20 是舍入尾差）
+    assert result.accumulated_depreciation == Decimal('9500.00')
+    assert result.net_value == Decimal('500.00')
 
 
 def test_depreciation_straight_line_zero_life(engine):
