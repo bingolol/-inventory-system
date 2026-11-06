@@ -51,6 +51,11 @@ _ASSIGN_RE = re.compile(r"(?:const|let|var)\s+(\w+)\s*=\s*await\s+")
 _VALUE_ASSIGN_RE = re.compile(r"(\w+)\.value\s*=\s*await\s+")
 _DESTRUCT_RE = re.compile(r"(?:const|let|var)\s*\{([^}]+)\}\s*=\s*await\s+")
 _THEN_RE = re.compile(r"\.then\(\s*(\w+)\s*=>\s*\1\.(\w+)")
+# JS 语言内置的数组/字符串原型成员：它们不是后端响应键，是前端对响应值做的操作。
+# 这是一份「语言事实」清单（不是本项目真相源），但**必须可枚举且有反例用例**：
+# 命中它的 root 会被记为 skipped 并纳入计数门禁（见 _collect 与
+# test_skipped_non_response_keys_are_counted），不再静默放过——真实响应键若恰好
+# 叫 value/length/map，会以「被跳过」的形态出现在计数里，而不是凭空消失。
 _NON_RESPONSE_KEYS = frozenset({
     "some", "every", "map", "filter", "find", "forEach", "reduce", "push",
     "append", "length", "value", "toString", "includes", "concat", "slice",
@@ -156,13 +161,22 @@ def _scope_of(scopes: list[tuple[str, int, int]], offset: int) -> str:
 
 
 def _site_label(rel: str, scope: str, func: str, ordinal: int) -> str:
+    """调用点身份 = 文件#最内层作用域#被调函数[#序号]。
+
+    序号只服务「同一作用域里对同一函数同一端点的重复调用」，是**变相位置 pin**：
+    序号是位置，位置一动身份就漂。因此序号身份**不得进入任何基线名单**——
+    test_no_ordinal_identity_in_baselines 钉住这一点，逼新点补齐真实作用域。
+    落 <module> 的调用点同理：那是解析器没认出那一层，不是合法身份。
+    """
     base = f"{rel}#{scope}#{func}"
-    # 同一作用域里对同一函数同一端点调两次时按源码序编号：只有「在同一函数体内
-    # 该调用点之前又插一处同样的调用」才会让它漂，比行号窄得多。
     return base if ordinal == 1 else f"{base}#{ordinal}"
 
 
 # 首轮分类表完成后回填；空集合表示还没有已登记的既存漂移/未解析项。
+# 被 _NON_RESPONSE_KEYS 跳过的 (端点, root) 条数。新增跳过点必须同轮改这个数字，
+# 逼人确认那是前端语言操作而不是漏判的响应键（配 test_skipped_non_response_keys_are_counted）。
+KNOWN_SKIPPED_ROOTS_COUNT = 2  # 实测：GET /api/accounts 读 some、GET /api/intakes 读 append
+
 KNOWN_MISMATCHES: frozenset[tuple[str, str, str]] = frozenset({
     ('frontend/src/components/FixedAssetsTab.vue#loadData#getFixedAssets', ('GET', '/api/fixed-assets'), 'count'),
     ('frontend/src/components/FixedAssetsTab.vue#loadData#getFixedAssets', ('GET', '/api/fixed-assets'), 'message'),
@@ -641,6 +655,11 @@ def _same_file_keys(text: str, variable: str) -> set[str]:
 
 
 def _read_key_mismatch(fields, children, endpoint, read_key: str) -> str | None:
+    """读键与后端响应键对照；返回不一致的键名，一致返回 None。
+
+    _NON_RESPONSE_KEYS 里的 root 视为前端对响应值做的语言操作，不计不一致——
+    但调用方会把这类 root 记进 skipped 集合纳入计数，不留静默通道。
+    """
     root = read_key.split(".")[0]
     if root in _NON_RESPONSE_KEYS:
         return None
@@ -653,16 +672,27 @@ def _read_key_mismatch(fields, children, endpoint, read_key: str) -> str | None:
     return None
 
 
+# 被 _NON_RESPONSE_KEYS 跳过的 (端点, root)：_collect 每次填充，由计数门禁用例读取。
+# 单独放模块级容器而不是塞进 _collect 的返回值，是因为返回值被 6 处按位置解包，
+# 加一项会静默破坏所有调用点（契约变更要同轮改全部调用方，这里不值得）。
+_SKIPPED_ROOTS: set[tuple[tuple[str, str], str]] = set()
+
+
 @lru_cache(maxsize=1)
 def _collect():
     fields, children, unresolved_endpoints, _routes = _backend_contract()
     calls, unresolved_calls = _frontend_calls()
     mismatches: list[tuple[str, tuple[str, str], str]] = []
+    # 被 _NON_RESPONSE_KEYS 跳过的 (端点, root)：不静默丢弃，纳入计数门禁。
+    skipped_roots: set[tuple[tuple[str, str], str]] = set()
     for rel, line, func, method, endpoint, site in calls:
         key = (method, endpoint)
         if key not in fields:
             continue
         for _rel, _line, read_key, _nested in _read_keys_for_call(rel, line, func, method, endpoint):
+            root = read_key.split(".")[0]
+            if root in _NON_RESPONSE_KEYS:
+                skipped_roots.add((key, root))
             bad = _read_key_mismatch(fields, children, key, read_key)
             if bad:
                 mismatches.append((site, key, bad))
@@ -671,6 +701,8 @@ def _collect():
         endpoint for endpoint in unresolved_endpoints
         if any((call[3], call[4]) == endpoint for call in calls)
     }
+    _SKIPPED_ROOTS.clear()
+    _SKIPPED_ROOTS.update(skipped_roots)
     return (
         sorted(set(mismatches)),
         sorted(unresolved_calls),
@@ -718,12 +750,67 @@ def test_unresolved_endpoints_are_explicitly_registered():
     )
 
 
+def test_no_ordinal_identity_in_baselines():
+    """序号身份（`#2` 结尾）与 `<module>` 身份不得出现在基线名单里。
+
+    序号与 <module> 都是「位置」的变相表达：序号按源码序给重复调用编号，
+    <module> 表示解析器没认出那一层。任何一条进基线，都会让「行身份」随
+    位置漂移而失效——这正是 #238 要废掉的东西。
+
+    允许存在（当前 2 处 <module> 在真实前端里），但**必须可枚举**：
+    它们出现在 _UNRESOLVED_MODULE_SCOPES 里，且不得同时带序号。
+    """
+    offenders = [
+        item for item in KNOWN_MISMATCHES
+        if item[0].endswith(tuple(f'#{n}' for n in range(2, 10)))
+    ]
+    assert not offenders, (
+        "基线里出现带序号的调用点身份（位置 pin）：" + repr(sorted(offenders))
+    )
+    module_scopes = [item for item in KNOWN_MISMATCHES if '<module>' in item[0]]
+    assert not module_scopes, (
+        "基线里出现 <module> 身份（解析器没认出那一层）：" + repr(sorted(module_scopes))
+    )
+
+
+def test_skipped_non_response_keys_are_counted():
+    """被 _NON_RESPONSE_KEYS 跳过的 root 必须留痕且计数可核（不得静默消失）。
+
+    这条是「判据自曝通道」的计数门禁：跳过的 root 若恰好是真实响应键（例如后端
+    真的返回 value/length/map），它不会被判成漂移，但必须出现在这里，让人看得见。
+    计数变化即红——新增跳过点必须有人确认那是语言操作，不是漏判。
+    """
+    _collect()
+    assert _SKIPPED_ROOTS, (
+        "_NON_RESPONSE_KEYS 跳过了 0 个 root：要么前端根本没有这类调用（那这条门禁该删），"
+        "要么解析器坏了（本来该有却被吞掉）"
+    )
+    # 每条跳过点必须是「语言操作」清单里的成员——清单外的 root 不许被跳过。
+    unexpected = {root for _key, root in _SKIPPED_ROOTS} - _NON_RESPONSE_KEYS
+    assert not unexpected, (
+        "出现了不在语言操作清单里的被跳过 root：" + repr(sorted(unexpected))
+    )
+    # 计数钉死：新增跳过点要同轮改这个数字，逼人看一眼那是什么键。
+    assert len(_SKIPPED_ROOTS) == KNOWN_SKIPPED_ROOTS_COUNT, (
+        f"被跳过的 (端点, root) 从 {KNOWN_SKIPPED_ROOTS_COUNT} 变成 {len(_SKIPPED_ROOTS)}；"
+        "新增的跳过点要确认是前端语言操作而不是漏判，确认后改 KNOWN_SKIPPED_ROOTS_COUNT"
+    )
+
+
 def test_frontend_read_keys_exist_in_backend_response():
     mismatches, _unresolved_calls, _unresolved_endpoints, _calls, fields = _collect()
-    unexpected = set(mismatches) - KNOWN_MISMATCHES
+    found = set(mismatches)
+    unexpected = found - KNOWN_MISMATCHES
     assert not unexpected, "存在未登记的前后端响应键漂移：\n" + "\n".join(
         _render_mismatch(site, endpoint, key, fields.get(endpoint, set()))
         for site, endpoint, key in sorted(unexpected)
+    )
+    # 双向：在册的漂移必须仍然命中。后端把键补齐之后条目不再命中，就要删条目——
+    # 差集只拦「新增」，会让基线永久腐烂且无人报警。
+    stale = KNOWN_MISMATCHES - found
+    assert not stale, "在册的响应键漂移已消失，删除对应条目（基线只能变短）：\n" + "\n".join(
+        f"{site} {endpoint[0]} {endpoint[1]} 读 {key!r}"
+        for site, endpoint, key in sorted(stale)
     )
 
 
