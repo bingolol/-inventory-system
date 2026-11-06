@@ -53,6 +53,10 @@ def create_cash_transaction(
                 related_entity_id=getattr(data, 'related_entity_id', None),
             )
             tx = dispatch_safe(cmd, db, "创建现金流水失败，请检查输入数据")
+    except BusinessError:
+        # 业务错误必须原样上抛：对方科目缺值/不存在是用户可纠正的输入问题，
+        # 吞成 INTERNAL_ERROR 会让人以为是系统故障
+        raise
     except Exception:
         raise BusinessError(code=ErrorCode.INTERNAL_ERROR, data={"details": "创建现金流水失败"})
     db.refresh(tx)
