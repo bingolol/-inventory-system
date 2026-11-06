@@ -126,6 +126,9 @@ class SurchargeFacts:
     total_rate: Decimal
     halving_factor: Optional[Decimal]
     ref_date: date
+    # True = 调用方没给属期，ref_date 是「按今天」取的（§2.9 禁止的回落形态，
+    # 保留只为 #196 的参考计算用途；真实计算必须显式传属期）
+    ref_date_assumed: bool = False
 
 
 def load_surcharge_facts(
@@ -136,10 +139,14 @@ def load_surcharge_facts(
     """加载某一时点有效的附加税政策。
 
     Args:
-        ref_date: 参考日期，默认今天。
+        ref_date: 参考日期（所属期）。**真实计算必须传**——附加税按属期切档，
+                  拿当前日期套历史属期会取到错误档位（§2.9 禁止 now()/today() 回退）。
+                  不传时按今天取，并把 ref_date_assumed 标记为 True，让「按今天算的」
+                  可被上层与报表识别出来（#196 的参考计算用途保留，但不静默）。
         urban_tier: 账本城建税档次（city / county / other），来自 Account 配置。
                     必填；缺值或非法直接报错，不默认市区 7%。
     """
+    ref_date_assumed = ref_date is None
     ref = ref_date or date.today()
     urban_fact = urban_construction_rate_fact(urban_tier)
 
@@ -164,6 +171,7 @@ def load_surcharge_facts(
         total_rate=total,
         halving_factor=halving.value if halving else None,
         ref_date=ref,
+        ref_date_assumed=ref_date_assumed,
     )
 
 

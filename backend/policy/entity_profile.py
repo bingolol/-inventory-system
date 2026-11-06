@@ -26,6 +26,9 @@ class EntityProfile:
     surcharge_halved_l3: bool  # 来自 Account.surcharge_halved_l3，独立于 income_type
     effective_date: date
     urban_tax_rate_tier: Optional[str] = None  # 来自 Account.urban_tax_rate_tier_l3；缺值由附加税计算处报错
+    # True = 调用方没给属期，effective_date 是「按今天」取的（§2.9 禁止的回落形态，
+    # 保留只为 #196 的参考计算用途；真实计算必须显式传属期）
+    ref_date_assumed: bool = False
 
 
 def resolve_taxpayer_type_by_date(account: "Account", db: "Session", ref_date: date) -> str:
@@ -74,6 +77,10 @@ def build_profile(account: "Account", ref_date: Optional[date] = None,
             code=ErrorCode.TRUTH_SOURCE_FIELD_MISSING,
             data={"field": "Account.taxpayer_type_l3", "field_label": "纳税人类型"},
         )
+    # 画像里的税率、起征点、附加税减半全按属期取档。真实计算必须传属期；
+    # 不传时按今天取，并把 ref_date_assumed 标记为 True（§2.9 禁止静默回落，
+    # 但 #196 的参考计算用途要保留，所以让「按今天算的」可被上层识别）。
+    ref_date_assumed = ref_date is None
     effective_date = ref_date or date.today()
     vat_type = vat_type_override if vat_type_override is not None else account.taxpayer_type_l3
     # Account.type 列 nullable=False（models.py），直接读；旧猜值 "company" 已随开头守卫失去意义。
@@ -96,6 +103,7 @@ def build_profile(account: "Account", ref_date: Optional[date] = None,
         surcharge_halved_l3=surcharge_halved_l3,
         effective_date=effective_date,
         urban_tax_rate_tier=getattr(account, "urban_tax_rate_tier_l3", None) if account else None,
+        ref_date_assumed=ref_date_assumed,
     )
 
 
@@ -139,5 +147,6 @@ def refine_small_micro(profile: EntityProfile, profit: "Decimal", threshold: "De
             surcharge_halved_l3=profile.surcharge_halved_l3,  # 保持原值，不覆盖
             effective_date=profile.effective_date,
             urban_tax_rate_tier=profile.urban_tax_rate_tier,
+            ref_date_assumed=profile.ref_date_assumed,
         )
     return profile
