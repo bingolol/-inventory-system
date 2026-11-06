@@ -9,6 +9,7 @@ from errors import BusinessError, ErrorCode
 
 _PERIOD_PATTERN = re.compile(r"^\d{4}-(0[1-9]|1[0-2])$")
 _QUARTER_PATTERN = re.compile(r"^(\d{4})-Q([1-4])$")
+_YEAR_PATTERN = re.compile(r"^([1-9]\d{3})$")
 _VAT_PERIOD_PATTERN = re.compile(r"^\d{4}-(Q[1-4]|0[1-9]|1[0-2])$")
 
 
@@ -62,12 +63,33 @@ def period_bounds(period: str) -> Tuple[date, date]:
 
 
 def parse_period_bounds(period: str) -> Tuple[date, date]:
-    """解析 YYYY-MM 或 YYYY-Qn 为闭区间起止日期，避免各模块自行切字符串。"""
+    """解析 YYYY-MM / YYYY-Qn / YYYY 为闭区间起止日期，避免各模块自行切字符串。
+
+    年度 YYYY 覆盖 1 月 1 日至 12 月 31 日（所得税年度汇算清缴属期）。
+    """
     matched = _QUARTER_PATTERN.match(period or '')
     if matched:
         start, end_exclusive = quarter_bounds(int(matched.group(1)), int(matched.group(2)))
         return start.date(), (end_exclusive - timedelta(days=1)).date()
+    annual = _YEAR_PATTERN.match(period or '')
+    if annual:
+        year = int(annual.group(1))
+        return date(year, 1, 1), date(year, 12, 31)
     return period_bounds(period)
+
+
+def tax_period_bounds(period: str | None) -> Tuple[date, date] | None:
+    """缴款/申报属期（YYYY-MM / YYYY-Qn / YYYY）→ 闭区间日历范围；未知属期返回 None。
+
+    归属用：属期查不出日历范围时不猜，返回 None 由调用方决定回落
+    （如 report_evidence 缴款按凭证日归属）。
+    """
+    if not isinstance(period, str) or not period:
+        return None
+    try:
+        return parse_period_bounds(period)
+    except BusinessError:
+        return None
 
 
 def quarter_of_month(month: int) -> int:
@@ -76,7 +98,10 @@ def quarter_of_month(month: int) -> int:
 
 
 def month_period_to_quarter(period: str) -> str:
-    """YYYY-MM → 所属季度 YYYY-Qn。"""
+    """YYYY-MM → 所属季度 YYYY-Qn；年度属期 YYYY 原样返回（所得税年度快照对照用）。"""
+    annual = _YEAR_PATTERN.match(period or '')
+    if annual:
+        return period
     year, month = _validate_period(period)
     return quarter_period(year, quarter_of_month(month))
 

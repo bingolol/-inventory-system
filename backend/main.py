@@ -27,7 +27,7 @@ from errors import (
     BusinessError, ErrorCode, ERROR_REGISTRY, ERROR_STATUS_MAP, legal_values_text,
 )
 from accounting_engine import AccountingError
-from routers import products, suppliers, customers, purchases, sales, inventory, reports, export, logs, personal, invoices, tax, income_tax, expenses, opening_balances, financial_reports, cash_flows, backup, reconciliations, confirm, fixed_assets, bank_accounts, bank_transactions, payments, receipts, check, accounting_check, ai_capabilities, auth, bootstrap, finance, month_end, tax_check, bank_reconcile, personal_advances, accounting_guide, tax_declaration, intakes, knowledge_rules, receivable_reconciliation, projects
+from routers import products, suppliers, customers, purchases, sales, inventory, reports, export, logs, personal, invoices, tax, income_tax, expenses, opening_balances, financial_reports, cash_flows, backup, reconciliations, confirm, fixed_assets, bank_accounts, bank_transactions, payments, receipts, check, accounting_check, ai_capabilities, auth, bootstrap, finance, month_end, tax_check, bank_reconcile, personal_advances, accounting_guide, tax_declaration, tax_payment_views, intakes, knowledge_rules, receivable_reconciliation, projects
 
 # Windows 重定向 stdout/stderr 时 sys.stdout.encoding 为 GBK，
 # 导致 StreamHandler 输出中文乱码。强制 UTF-8 输出流。
@@ -436,6 +436,7 @@ app.include_router(receivable_reconciliation.router, prefix="/api/finance/receiv
 app.include_router(month_end.router, prefix="/api/finance", tags=["月末结账"])
 app.include_router(tax_check.router, prefix="/api/tax", tags=["税务核对"])
 app.include_router(tax_declaration.router, prefix="/api/tax", tags=["税务申报"])
+app.include_router(tax_payment_views.router, prefix="/api/tax", tags=["税务缴款差异"])
 app.include_router(bank_reconcile.router, prefix="/api", tags=["银行对账"])
 app.include_router(accounting_guide.router, prefix="/api", tags=["会计规则指引"])
 # AI 能力发现接口（/api/_ai 前缀已在 AIGatewayMiddleware._SKIP_PREFIXES 放行）

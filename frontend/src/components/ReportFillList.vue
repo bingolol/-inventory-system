@@ -17,6 +17,16 @@
         <p v-if="fill.precheck.issues.length > 5">另有 {{ fill.precheck.issues.length - 5 }} 项，请在报表页查看。</p>
       </div>
 
+      <div v-if="fill.tax_payment_mismatch?.has_mismatch" class="fill-precheck" role="status" data-testid="fill-tax-mismatch">
+        <strong>申报与缴款未匹配（差异只展示，不自动补税、退税或抵减）：</strong>
+        <ul>
+          <li v-for="difference in fill.tax_payment_mismatch.differences" :key="difference.key">
+            {{ difference.label }}：{{ displayAmount(difference.amount) }}（{{ difference.explanation }}）
+          </li>
+        </ul>
+        <p>小企业资产负债表「应交税费」项目可以反映未交或多交税费；具体差异需结合事实判断，本清单不改任何报表数字。</p>
+      </div>
+
       <div class="filter-bar fill-toolbar no-print">
         <el-select :model-value="compareChoice" aria-label="对照版本" class="fill-compare-select"
           @update:model-value="$emit('update:compareChoice', $event)">

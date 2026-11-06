@@ -14,6 +14,11 @@ export const getIncomeTaxDeclarations = () => api.get('/tax/income-tax-declarati
 export const getDeclarationStatus = (period, taxType) => api.get('/tax/declaration-status', {
   params: taxType ? { period, tax_type: taxType } : { period },
 })
+// 缴款登记（事实层，登记≠过账）与三口径差异汇总（只展示不调平，#289）
+export const getPaymentRegistrations = params => api.get('/tax/payment-registrations', { params })
+export const getPaymentDifferences = () => api.get('/tax/payment-differences')
+export const createPaymentRegistration = data => api.post('/tax/payment-registrations', data)
+export const correctPaymentRegistration = (id, changes) => api.patch(`/tax/payment-registrations/${id}`, changes)
 export const declareSurcharge = (period, data) => api.post('/tax/surcharge-declaration', {
   period,
   urban_construction_tax_l1: data.urban_construction_tax_l1,
@@ -40,6 +45,10 @@ export default {
   getDeclarations,
   getIncomeTaxDeclarations,
   getDeclarationStatus,
+  getPaymentRegistrations,
+  getPaymentDifferences,
+  createPaymentRegistration,
+  correctPaymentRegistration,
   declareSurcharge,
   declareIncomeTax,
 }
