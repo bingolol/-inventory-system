@@ -5,8 +5,9 @@ import pytest
 import models
 import models_finance
 from models import FixedAsset, Account
-from models_finance import Ledger, LedgerAccount
+from models_finance import Ledger, LedgerAccount, AccountMove, AccountMoveLine
 from engine_fixed_asset import FixedAssetEngine
+from operation_result import EntityType
 
 
 @pytest.fixture
@@ -159,20 +160,47 @@ class TestBatchDepreciate:
 
 
 class TestRecordDisposal:
-    # 处置三态的损益科目（6301 贷/6701 借/无损益）断言尚未落：本类四条目前只钉状态，
-    # 科目过账缺口待单独票补（docstring 承诺与断言不一致，见验收报告待办）。
+    """处置四态：状态置报废，并按差额方向与金额过账营业外收支。
+
+    小企业会计准则：处置损益一律走营业外收支——盈利贷 6301、亏损借 6701、
+    保本无损益行；报废（处置价 0）按账面净值借 6701。
+    期望值全部落在参数表，不在用例体内按状态分叉。
+    """
+
+    # (资产代码, 处置价, 6301借, 6301贷, 6701借, 6701贷, 1002借)
+    CASES = [
+        pytest.param(None, "0", "0", "0", "20000.00", "0", "0", id="报废"),
+        pytest.param("FA-PROFIT", "30000", "0", "10000.00", "0", "0", "30000.00", id="处置盈利"),
+        pytest.param("FA-LOSS", "5000", "0", "0", "15000.00", "0", "5000.00", id="处置亏损"),
+        pytest.param("FA-BREAK", "20000", "0", "0", "0", "0", "20000.00", id="处置保本"),
+    ]
+
+    def _posted_lines(self, db, asset_id):
+        """取该资产处置凭证全部分录（科目代码, 借, 贷）"""
+        moves = db.query(AccountMove).filter(
+            AccountMove.source_type == EntityType.FIXED_ASSET_DISPOSAL.value,
+            AccountMove.source_id == asset_id,
+            AccountMove.is_reversal == False,
+        ).all()
+        assert moves, f"资产 {asset_id} 处置未生成凭证"
+        rows = db.query(LedgerAccount.code, AccountMoveLine.debit_l2, AccountMoveLine.credit_l2).join(
+            AccountMoveLine, AccountMoveLine.ledger_account_id == LedgerAccount.id,
+        ).filter(AccountMoveLine.move_id.in_([m.id for m in moves])).all()
+        return [(code, Decimal(str(d or 0)), Decimal(str(c or 0))) for code, d, c in rows]
+
+    def _net(self, lines, code):
+        debit = sum((d for c, d, _ in lines if c == code), Decimal("0"))
+        credit = sum((cr for c, _, cr in lines if c == code), Decimal("0"))
+        return debit, credit
+
     @pytest.mark.parametrize(
-        "asset_code,disposal_price",
-        [
-            (None, "0"),
-            ("FA-PROFIT", "30000"),
-            ("FA-LOSS", "5000"),
-            ("FA-BREAK", "20000"),
-        ],
-        ids=["报废", "处置盈利", "处置亏损", "处置保本"],
-    )
-    def test_disposal_marks_asset_scrapped(self, db, account, accts, asset_code, disposal_price):
-        """处置（报废/盈利/亏损/保本，净值均 20000）后资产状态置报废"""
+        "asset_code,disposal_price,gain_debit,gain_credit,loss_debit,loss_credit,bank_debit",
+        CASES)
+    def test_disposal_posts_operating_gain_loss(self, db, account, accts,
+                                                asset_code, disposal_price,
+                                                gain_debit, gain_credit,
+                                                loss_debit, loss_credit, bank_debit):
+        """处置（四态，净值均 20000）后置报废并过账营业外收支"""
         kwargs = {"asset_code": asset_code} if asset_code else {}
         asset = _create_asset(db, accumulated_depreciation_l4=Decimal("100000"), **kwargs)
         eng = FixedAssetEngine(db, account_id=1)
@@ -180,3 +208,17 @@ class TestRecordDisposal:
                             disposal_date=date(2025, 6, 30))
         db.refresh(asset)
         assert asset.status == "报废"
+
+        lines = self._posted_lines(db, asset.id)
+
+        # 冲销账面价值：借累计折旧 100000、贷原值 120000
+        assert self._net(lines, "1602") == (Decimal("100000.00"), Decimal("0"))
+        assert self._net(lines, "1601") == (Decimal("0"), Decimal("120000.00"))
+
+        # 处置款入银行、损益科目方向与金额精确匹配
+        assert self._net(lines, "1002") == (Decimal(bank_debit), Decimal("0"))
+        assert self._net(lines, "6301") == (Decimal(gain_debit), Decimal(gain_credit))
+        assert self._net(lines, "6701") == (Decimal(loss_debit), Decimal(loss_credit))
+
+        # 借贷平衡
+        assert sum(d for _, d, _ in lines) == sum(cr for _, _, cr in lines)
