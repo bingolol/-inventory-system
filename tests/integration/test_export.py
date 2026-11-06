@@ -23,6 +23,25 @@ def _is_csv(content):
     return "," in text
 
 
+class TestExportCsvShape:
+    """各导出端点的 CSV 形态：200 + 可解析出逗号分隔内容（excel/筛选变体留在各主题类）。"""
+
+    @pytest.mark.parametrize(
+        "path",
+        [
+            "/api/export/inventory?format=csv",
+            "/api/export/purchases?format=csv",
+            "/api/export/sales?format=csv",
+            "/api/export/profit?format=csv",
+        ],
+        ids=["inventory", "purchases", "sales", "profit"],
+    )
+    def test_export_csv_shape(self, client, path):
+        resp = client.get(path, headers=HEADERS)
+        assert resp.status_code == 200
+        assert _is_csv(resp.content)
+
+
 class TestExportProducts:
     def test_export_products_excel(self, client):
         api_create_product(client, HEADERS)
@@ -46,11 +65,6 @@ class TestExportInventory:
         assert resp.headers["content-type"] == "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
         assert _count_excel_rows(resp.content) >= 1  # 至少表头行
 
-    def test_export_inventory_csv(self, client):
-        resp = client.get("/api/export/inventory?format=csv", headers=HEADERS)
-        assert resp.status_code == 200
-        assert _is_csv(resp.content)
-
     def test_export_inventory_alert_only(self, client):
         resp = client.get("/api/export/inventory?format=excel&alert_only=true", headers=HEADERS)
         assert resp.status_code == 200
@@ -66,11 +80,6 @@ class TestExportPurchases:
         assert resp.headers["content-type"] == "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
         assert _count_excel_rows(resp.content) >= 1
 
-    def test_export_purchases_csv(self, client):
-        resp = client.get("/api/export/purchases?format=csv", headers=HEADERS)
-        assert resp.status_code == 200
-        assert _is_csv(resp.content)
-
     def test_export_purchases_with_date_filter(self, client):
         resp = client.get("/api/export/purchases?format=excel&start_date=2026-01-01&end_date=2026-12-31", headers=HEADERS)
         assert resp.status_code == 200
@@ -85,11 +94,6 @@ class TestExportSales:
         assert resp.status_code == 200
         assert resp.headers["content-type"] == "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
         assert _count_excel_rows(resp.content) >= 1
-
-    def test_export_sales_csv(self, client):
-        resp = client.get("/api/export/sales?format=csv", headers=HEADERS)
-        assert resp.status_code == 200
-        assert _is_csv(resp.content)
 
     def test_export_sales_with_date_filter(self, client):
         resp = client.get("/api/export/sales?format=excel&start_date=2026-01-01&end_date=2026-12-31", headers=HEADERS)
@@ -124,11 +128,6 @@ class TestExportProfit:
         assert resp.status_code == 200
         assert resp.headers["content-type"] == "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
         assert _count_excel_rows(resp.content) >= 1
-
-    def test_export_profit_csv(self, client):
-        resp = client.get("/api/export/profit?format=csv", headers=HEADERS)
-        assert resp.status_code == 200
-        assert _is_csv(resp.content)
 
     def test_export_profit_with_dates(self, client):
         resp = client.get("/api/export/profit?format=excel&start_date=2026-01-01&end_date=2026-12-31", headers=HEADERS)

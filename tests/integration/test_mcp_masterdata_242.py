@@ -21,26 +21,21 @@ def _set_account():
 class Test商品主数据不再猜:
     """add_product：category/unit/track_inventory 三项缺值即拒。"""
 
-    def test_缺商品类别被拒(self, client, db):
+    @pytest.mark.parametrize(
+        "payload,expected_fragment",
+        [
+            ({"name": "虚构商品甲", "unit": "个", "track_inventory": True}, "商品类别"),
+            ({"name": "虚构商品乙", "category": "商品", "track_inventory": True}, "计量单位"),
+            ({"name": "虚构商品丙", "category": "商品", "unit": "个"}, "追踪库存"),
+        ],
+        ids=["缺商品类别", "缺计量单位", "缺是否追踪库存"],
+    )
+    def test_缺必填项被拒(self, client, db, payload, expected_fragment):
         _set_account()
         with pytest.raises(BusinessError) as caught:
-            tools.add_product({"name": "虚构商品甲", "unit": "个", "track_inventory": True})
+            tools.add_product(payload)
         assert caught.value.code == ErrorCode.TRUTH_SOURCE_FIELD_MISSING
-        assert "商品类别" in caught.value.message, caught.value.message
-
-    def test_缺计量单位被拒(self, client, db):
-        _set_account()
-        with pytest.raises(BusinessError) as caught:
-            tools.add_product({"name": "虚构商品乙", "category": "商品", "track_inventory": True})
-        assert caught.value.code == ErrorCode.TRUTH_SOURCE_FIELD_MISSING
-        assert "计量单位" in caught.value.message, caught.value.message
-
-    def test_缺是否追踪库存被拒(self, client, db):
-        _set_account()
-        with pytest.raises(BusinessError) as caught:
-            tools.add_product({"name": "虚构商品丙", "category": "商品", "unit": "个"})
-        assert caught.value.code == ErrorCode.TRUTH_SOURCE_FIELD_MISSING
-        assert "追踪库存" in caught.value.message, caught.value.message
+        assert expected_fragment in caught.value.message, caught.value.message
 
     def test_显式不追踪库存被正常接受(self, client, db):
         """显式 False 必须通过：缺值与显式 False 可区分，这是本票要钉住的第二条。"""

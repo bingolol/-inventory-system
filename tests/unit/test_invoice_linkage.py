@@ -29,59 +29,46 @@ def seed_data(db):
     return {"sale_id": 100, "purchase_id": 200, "expense_id": 300}
 
 
+def _add_invoice(db, invoice_no, *, direction, tax_rate, amount_without_tax,
+                 tax_amount, amount_with_tax, counterparty, order_type, order_id):
+    """本文件共用的发票构造：只动差异字段，必填真相源列统一显式给值。"""
+    db.add(models.Invoice(
+        account_id=1, invoice_no=invoice_no, direction=direction, invoice_type="ordinary",
+        tax_rate_l1=Decimal(tax_rate), amount_without_tax_l1=Decimal(amount_without_tax),
+        tax_amount_l1=Decimal(tax_amount), amount_with_tax_l1=Decimal(amount_with_tax),
+        counterparty_name=counterparty, issue_date_l1=FIXED_DATE,
+        related_order_type=order_type, related_order_id=order_id,
+        certification_status_l3='n_a',
+        change_type_l1='normal',
+        is_red_invoice=False,
+        review_status_l1='not_required',
+    ))
+    db.flush()
+
+
 class TestHasInvoice:
     def test_no_invoice_returns_false(self, db, seed_data):
         assert has_invoice(db, 1, "sale_order", 100) is False
 
     def test_with_invoice_returns_true(self, db, seed_data):
-        inv = models.Invoice(
-            account_id=1, invoice_no="INV-001", direction="out", invoice_type="ordinary",
-            tax_rate_l1=Decimal("0.13"), amount_without_tax_l1=Decimal("1000"),
-            tax_amount_l1=Decimal("130"), amount_with_tax_l1=Decimal("1130"),
-            counterparty_name="客户A", issue_date_l1=FIXED_DATE,
-            related_order_type="sale_order", related_order_id=100,
-        certification_status_l3='n_a',
-        change_type_l1='normal',
-        is_red_invoice=False,
-        review_status_l1='not_required',
-        )
-        db.add(inv)
-        db.flush()
+        _add_invoice(db, "INV-001", direction="out", tax_rate="0.13",
+                     amount_without_tax="1000", tax_amount="130", amount_with_tax="1130",
+                     counterparty="客户A", order_type="sale_order", order_id=100)
         assert has_invoice(db, 1, "sale_order", 100) is True
 
     def test_different_type_returns_false(self, db, seed_data):
-        inv = models.Invoice(
-            account_id=1, invoice_no="INV-002", direction="out", invoice_type="ordinary",
-            tax_rate_l1=Decimal("0.13"), amount_without_tax_l1=Decimal("1000"),
-            tax_amount_l1=Decimal("130"), amount_with_tax_l1=Decimal("1130"),
-            counterparty_name="客户A", issue_date_l1=FIXED_DATE,
-            related_order_type="sale_order", related_order_id=100,
-        certification_status_l3='n_a',
-        change_type_l1='normal',
-        is_red_invoice=False,
-        review_status_l1='not_required',
-        )
-        db.add(inv)
-        db.flush()
+        _add_invoice(db, "INV-002", direction="out", tax_rate="0.13",
+                     amount_without_tax="1000", tax_amount="130", amount_with_tax="1130",
+                     counterparty="客户A", order_type="sale_order", order_id=100)
         assert has_invoice(db, 1, "purchase_order", 100) is False
 
     def test_invalid_type_returns_false(self, db, seed_data):
         assert has_invoice(db, 1, "invalid_type", 100) is False
 
     def test_expense_has_invoice(self, db, seed_data):
-        inv = models.Invoice(
-            account_id=1, invoice_no="INV-003", direction="in", invoice_type="ordinary",
-            tax_rate_l1=Decimal("0.06"), amount_without_tax_l1=Decimal("2000"),
-            tax_amount_l1=Decimal("120"), amount_with_tax_l1=Decimal("2120"),
-            counterparty_name="房东", issue_date_l1=FIXED_DATE,
-            related_order_type="expense", related_order_id=300,
-        certification_status_l3='n_a',
-        change_type_l1='normal',
-        is_red_invoice=False,
-        review_status_l1='not_required',
-        )
-        db.add(inv)
-        db.flush()
+        _add_invoice(db, "INV-003", direction="in", tax_rate="0.06",
+                     amount_without_tax="2000", tax_amount="120", amount_with_tax="2120",
+                     counterparty="房东", order_type="expense", order_id=300)
         assert has_invoice(db, 1, "expense", 300) is True
 
 
@@ -97,19 +84,9 @@ class TestBulkHasInvoice:
         db.add(sale2)
         db.flush()
 
-        inv = models.Invoice(
-            account_id=1, invoice_no="INV-004", direction="out", invoice_type="ordinary",
-            tax_rate_l1=Decimal("0.13"), amount_without_tax_l1=Decimal("1000"),
-            tax_amount_l1=Decimal("130"), amount_with_tax_l1=Decimal("1130"),
-            counterparty_name="客户A", issue_date_l1=FIXED_DATE,
-            related_order_type="sale_order", related_order_id=100,
-        certification_status_l3='n_a',
-        change_type_l1='normal',
-        is_red_invoice=False,
-        review_status_l1='not_required',
-        )
-        db.add(inv)
-        db.flush()
+        _add_invoice(db, "INV-004", direction="out", tax_rate="0.13",
+                     amount_without_tax="1000", tax_amount="130", amount_with_tax="1130",
+                     counterparty="客户A", order_type="sale_order", order_id=100)
 
         result = bulk_has_invoice(db, 1, "sale_order", [100, 101])
         assert result == {100}
@@ -123,19 +100,9 @@ class TestListInvoices:
         assert list_invoices(db, 1, "sale_order", 100) == []
 
     def test_returns_related_invoices(self, db, seed_data):
-        inv = models.Invoice(
-            account_id=1, invoice_no="INV-005", direction="out", invoice_type="ordinary",
-            tax_rate_l1=Decimal("0.13"), amount_without_tax_l1=Decimal("1000"),
-            tax_amount_l1=Decimal("130"), amount_with_tax_l1=Decimal("1130"),
-            counterparty_name="客户A", issue_date_l1=FIXED_DATE,
-            related_order_type="sale_order", related_order_id=100,
-        certification_status_l3='n_a',
-        change_type_l1='normal',
-        is_red_invoice=False,
-        review_status_l1='not_required',
-        )
-        db.add(inv)
-        db.flush()
+        _add_invoice(db, "INV-005", direction="out", tax_rate="0.13",
+                     amount_without_tax="1000", tax_amount="130", amount_with_tax="1130",
+                     counterparty="客户A", order_type="sale_order", order_id=100)
 
         result = list_invoices(db, 1, "sale_order", 100)
         assert len(result) == 1

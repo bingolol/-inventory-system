@@ -28,7 +28,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 FRONTEND_ROOT = ROOT / "frontend"
-QUICK_TARGETS = ["tests/unit", "tests/guard", "tests/invariants"]
+QUICK_TARGETS = ["tests/unit", "tests/guard", "tests/invariants", "tests/property"]
 LAST_FAILED_CACHE = ROOT / ".pytest_cache" / "v" / "cache" / "lastfailed"
 
 

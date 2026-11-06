@@ -121,25 +121,22 @@ class TestManualCashFlowCommand:
             counter_account_code=counter_account_code,
         ), db)
 
-    def test_borrowing_inflow_is_financing(self, seeded):
-        """借款流入（对方科目 2001 短期借款）→ financing（#216 AC）"""
-        tx = self._create(seeded, type_="inflow", counter_account_code="2001")
-        assert tx.flow_category_l2 == FlowCategory.FINANCING
-
-    def test_loan_repayment_outflow_is_financing(self, seeded):
-        """还款流出（对方科目 2501 长期借款）→ financing（#216 AC）"""
-        tx = self._create(seeded, type_="outflow", counter_account_code="2501")
-        assert tx.flow_category_l2 == FlowCategory.FINANCING
-
-    def test_asset_purchase_outflow_is_investing(self, seeded):
-        """按对方科目 1601 固定资产记账的付款 → investing"""
-        tx = self._create(seeded, type_="outflow", counter_account_code="1601")
-        assert tx.flow_category_l2 == FlowCategory.INVESTING
-
-    def test_default_counter_account_is_operating(self, seeded):
-        """默认对方科目 2202 应付账款 → 经营（与既有默认行为一致）"""
-        tx = self._create(seeded, type_="outflow", counter_account_code="2202")
-        assert tx.flow_category_l2 == FlowCategory.OPERATING
+    @pytest.mark.parametrize(
+        "type_,counter_account_code,expected_category",
+        [
+            ("inflow", "2001", FlowCategory.FINANCING),
+            ("outflow", "2501", FlowCategory.FINANCING),
+            ("outflow", "1601", FlowCategory.INVESTING),
+            ("outflow", "2202", FlowCategory.OPERATING),
+        ],
+        ids=["借款流入归筹资", "还款流出归筹资", "固定资产付款归投资", "默认对方科目归经营"],
+    )
+    def test_counter_account_derives_category(self, seeded, type_, counter_account_code,
+                                              expected_category):
+        """手动流水的分类按对方科目（业务事实）派生（#216 AC）：
+        2001/2501 归筹资、1601 归投资、默认 2202 归经营"""
+        tx = self._create(seeded, type_=type_, counter_account_code=counter_account_code)
+        assert tx.flow_category_l2 == expected_category
 
 
 def _flow_category_literal_violations():

@@ -14,6 +14,8 @@ from helpers import make_headers
 
 HEADERS = make_headers()
 
+_DEP_Q = "original_value=12000&salvage_rate=0.05&useful_life=12&months_used=3"
+
 
 class TestCheckInvoiceAmounts:
     def test_valid_invoice_amounts(self, client):
@@ -31,37 +33,31 @@ class TestCheckInvoiceAmounts:
 
 
 class TestCheckDepreciation:
-    def test_depreciation_straight_line(self, client):
-        resp = client.get("/api/accounting/depreciation?method=年限平均法&original_value=12000&salvage_rate=0.05&useful_life=12&months_used=3", headers=HEADERS)
+    @pytest.mark.parametrize(
+        "method",
+        ["年限平均法", "双倍余额递减法", "年数总和法"],
+        ids=["straight_line", "double_declining", "sum_of_years"],
+    )
+    def test_valid_depreciation(self, client, method):
+        resp = client.get(f"/api/accounting/depreciation?method={method}&{_DEP_Q}", headers=HEADERS)
         assert resp.status_code == 200
-        data = resp.json()
-        assert data["valid"] is True
+        assert resp.json()["valid"] is True
 
-    def test_depreciation_double_declining(self, client):
-        resp = client.get("/api/accounting/depreciation?method=双倍余额递减法&original_value=12000&salvage_rate=0.05&useful_life=12&months_used=3", headers=HEADERS)
-        assert resp.status_code == 200
-        data = resp.json()
-        assert data["valid"] is True
-
-    def test_depreciation_sum_of_years(self, client):
-        resp = client.get("/api/accounting/depreciation?method=年数总和法&original_value=12000&salvage_rate=0.05&useful_life=12&months_used=3", headers=HEADERS)
-        assert resp.status_code == 200
-        data = resp.json()
-        assert data["valid"] is True
-
-    def test_invalid_method(self, client):
-        resp = client.get("/api/accounting/depreciation?method=未知法&original_value=12000&salvage_rate=0.05&useful_life=12&months_used=3", headers=HEADERS)
+    @pytest.mark.parametrize(
+        "query,expected_fragment",
+        [
+            (f"method=未知法&{_DEP_Q}", "不支持"),
+            (f"method=年限平均法&original_value=0&salvage_rate=0.05&useful_life=12&months_used=3",
+             "原值必须大于0"),
+        ],
+        ids=["未知折旧方法", "原值非正"],
+    )
+    def test_invalid_depreciation(self, client, query, expected_fragment):
+        resp = client.get(f"/api/accounting/depreciation?{query}", headers=HEADERS)
         assert resp.status_code == 200
         data = resp.json()
         assert data["valid"] is False
-        assert "不支持" in data["violations"][0]
-
-    def test_invalid_parameters(self, client):
-        resp = client.get("/api/accounting/depreciation?method=年限平均法&original_value=0&salvage_rate=0.05&useful_life=12&months_used=3", headers=HEADERS)
-        assert resp.status_code == 200
-        data = resp.json()
-        assert data["valid"] is False
-        assert "原值必须大于0" in data["violations"][0]
+        assert expected_fragment in data["violations"][0]
 
 
 class TestCheckAmortization:
@@ -81,14 +77,16 @@ class TestCheckAmortization:
 
 @pytest.mark.golden
 class TestCheckVat:
-    def test_vat_general(self, client):
-        resp = client.get("/api/accounting/vat?total_revenue_l1=100000&taxpayer_type=general&input_tax_l1=3000&output_tax_l1=13000&ref_date=2026-06-30", headers=HEADERS)
-        assert resp.status_code == 200
-        data = resp.json()
-        assert data["valid"] is True
-
-    def test_vat_small_scale(self, client):
-        resp = client.get("/api/accounting/vat?total_revenue_l1=100000&taxpayer_type=small_scale&ref_date=2026-06-30", headers=HEADERS)
+    @pytest.mark.parametrize(
+        "query",
+        [
+            "total_revenue_l1=100000&taxpayer_type=general&input_tax_l1=3000&output_tax_l1=13000&ref_date=2026-06-30",
+            "total_revenue_l1=100000&taxpayer_type=small_scale&ref_date=2026-06-30",
+        ],
+        ids=["general", "small_scale"],
+    )
+    def test_vat_valid(self, client, query):
+        resp = client.get(f"/api/accounting/vat?{query}", headers=HEADERS)
         assert resp.status_code == 200
         assert resp.json()["valid"] is True
 
@@ -128,14 +126,16 @@ class TestCheckVatHistoricalProfile:
 
 
 class TestCheckIncomeTax:
-    def test_income_tax_small_micro(self, client):
-        resp = client.get("/api/accounting/income-tax?profit=200000&taxpayer_type=small_micro&ref_date=2026-06-30", headers=HEADERS)
-        assert resp.status_code == 200
-        data = resp.json()
-        assert data["valid"] is True
-
-    def test_income_tax_general(self, client):
-        resp = client.get("/api/accounting/income-tax?profit=500000&taxpayer_type=general&ref_date=2026-06-30", headers=HEADERS)
+    @pytest.mark.parametrize(
+        "query",
+        [
+            "profit=200000&taxpayer_type=small_micro&ref_date=2026-06-30",
+            "profit=500000&taxpayer_type=general&ref_date=2026-06-30",
+        ],
+        ids=["small_micro", "general"],
+    )
+    def test_income_tax_valid(self, client, query):
+        resp = client.get(f"/api/accounting/income-tax?{query}", headers=HEADERS)
         assert resp.status_code == 200
         assert resp.json()["valid"] is True
 

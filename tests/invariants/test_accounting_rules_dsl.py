@@ -34,6 +34,14 @@ def _read(path: str, tier: str, qualname: str, module: str):
                       func_qualname=qualname, func_module=module)
 
 
+def _low_tier_reads():
+    """L1/L2 两笔低层读取：任何「L4 才受限」的判据都不该拦它们。"""
+    return [
+        _read("StockMove.quantity_l1", "L1", "list_inventory", "crud.products"),
+        _read("AccountMoveLine.debit_l2", "L2", "generate_balance_sheet", "crud.reports"),
+    ]
+
+
 class TestRuleDefinitions:
     """规则定义完整性校验"""
 
@@ -94,13 +102,18 @@ class TestRuleDefinitions:
 class TestAS08TierMonotonic:
     """AS-08 字段层级单调校验"""
 
-    def test_无L4读取时无违规(self):
+    @pytest.mark.parametrize(
+        "reads",
+        [[], _low_tier_reads()],
+        ids=["无读取", "L2L1读取"],
+    )
+    def test_低层读取无违规(self, reads):
         from rules.validator import _check_as08_tier_monotonic
 
         class MockRegistry:
-            reads = []
             writes = []
 
+        MockRegistry.reads = reads
         violations = _check_as08_tier_monotonic(MockRegistry())
         assert len(violations) == 0
 
@@ -145,20 +158,6 @@ class TestAS08TierMonotonic:
         engine_violations = _check_as08_tier_monotonic(EngineRegistry())
         assert len(engine_violations) == 1, f"引擎层读同一个 {column} 没判红"
         assert engine_violations[0].rule_id == "AS-08"
-
-    def test_L2L1读取无违规(self):
-        from rules.validator import _check_as08_tier_monotonic
-
-        class MockRegistry:
-            reads = [
-                _read("StockMove.quantity_l1", "L1", "list_inventory", "crud.products"),
-                _read("AccountMoveLine.debit_l2", "L2", "generate_balance_sheet", "crud.reports"),
-            ]
-            writes = []
-
-        violations = _check_as08_tier_monotonic(MockRegistry())
-        assert len(violations) == 0
-
 
 class TestAS09WriterUnique:
     """AS-09 Writer 唯一校验"""
@@ -257,10 +256,7 @@ class TestAS10L4NoRead:
         from rules.validator import _check_as10_l4_no_read
 
         class MockRegistry:
-            reads = [
-                _read("StockMove.quantity_l1", "L1", "list_inventory", "crud.products"),
-                _read("AccountMoveLine.debit_l2", "L2", "generate_balance_sheet", "crud.reports"),
-            ]
+            reads = _low_tier_reads()
             writes = []
 
         violations = _check_as10_l4_no_read(MockRegistry())

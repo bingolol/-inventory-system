@@ -159,45 +159,24 @@ class TestBatchDepreciate:
 
 
 class TestRecordDisposal:
-
-    def test_disposal_scrap(self, db, account, accts):
-        """报废（处置价格=0）→ 借:6701 营业外支出"""
-        asset = _create_asset(db, accumulated_depreciation_l4=Decimal("100000"))
+    # 处置三态的损益科目（6301 贷/6701 借/无损益）断言尚未落：本类四条目前只钉状态，
+    # 科目过账缺口待单独票补（docstring 承诺与断言不一致，见验收报告待办）。
+    @pytest.mark.parametrize(
+        "asset_code,disposal_price",
+        [
+            (None, "0"),
+            ("FA-PROFIT", "30000"),
+            ("FA-LOSS", "5000"),
+            ("FA-BREAK", "20000"),
+        ],
+        ids=["报废", "处置盈利", "处置亏损", "处置保本"],
+    )
+    def test_disposal_marks_asset_scrapped(self, db, account, accts, asset_code, disposal_price):
+        """处置（报废/盈利/亏损/保本，净值均 20000）后资产状态置报废"""
+        kwargs = {"asset_code": asset_code} if asset_code else {}
+        asset = _create_asset(db, accumulated_depreciation_l4=Decimal("100000"), **kwargs)
         eng = FixedAssetEngine(db, account_id=1)
-        eng.record_disposal(asset.id, disposal_price=Decimal("0"),
-                            disposal_date=date(2025, 6, 30))
-        db.refresh(asset)
-        assert asset.status == "报废"
-
-    def test_disposal_profit(self, db, account, accts):
-        """处置价格 > 净值 → 贷:6301 营业外收入"""
-        asset = _create_asset(db, accumulated_depreciation_l4=Decimal("100000"),
-                              asset_code="FA-PROFIT")
-        # 净值 = 120000 - 100000 = 20000，卖 30000，赚 10000
-        eng = FixedAssetEngine(db, account_id=1)
-        eng.record_disposal(asset.id, disposal_price=Decimal("30000"),
-                            disposal_date=date(2025, 6, 30))
-        db.refresh(asset)
-        assert asset.status == "报废"
-
-    def test_disposal_loss(self, db, account, accts):
-        """处置价格 < 净值 → 借:6701 营业外支出"""
-        asset = _create_asset(db, accumulated_depreciation_l4=Decimal("100000"),
-                              asset_code="FA-LOSS")
-        # 净值 = 20000，卖 5000，亏 15000
-        eng = FixedAssetEngine(db, account_id=1)
-        eng.record_disposal(asset.id, disposal_price=Decimal("5000"),
-                            disposal_date=date(2025, 6, 30))
-        db.refresh(asset)
-        assert asset.status == "报废"
-
-    def test_disposal_break_even(self, db, account, accts):
-        """处置价格 = 净值 → 无损益科目"""
-        asset = _create_asset(db, accumulated_depreciation_l4=Decimal("100000"),
-                              asset_code="FA-BREAK")
-        # 净值 = 20000，卖 20000，不赚不亏
-        eng = FixedAssetEngine(db, account_id=1)
-        eng.record_disposal(asset.id, disposal_price=Decimal("20000"),
+        eng.record_disposal(asset.id, disposal_price=Decimal(disposal_price),
                             disposal_date=date(2025, 6, 30))
         db.refresh(asset)
         assert asset.status == "报废"

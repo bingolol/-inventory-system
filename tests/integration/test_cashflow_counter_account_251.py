@@ -31,26 +31,21 @@ class Test对方科目缺值即拒:
 
 
 class Test分类按对方科目派生:
-    def test_借款科目归筹资(self, client, db):
-        resp = _create(client, {'type': 'inflow', 'amount': '100.00',
+    @pytest.mark.parametrize(
+        "flow_type,counter_account_code,expected_category",
+        [
+            ('inflow', '2001', 'financing'),
+            ('outflow', '1601', 'investing'),
+            ('outflow', '6601', 'operating'),
+        ],
+        ids=["借款科目归筹资", "资产科目归投资", "经营族科目归经营"],
+    )
+    def test_对方科目决定分类(self, client, db, flow_type, counter_account_code, expected_category):
+        resp = _create(client, {'type': flow_type, 'amount': '100.00',
                                 'transaction_date': '2026-07-10',
-                                'counter_account_code': '2001'})
+                                'counter_account_code': counter_account_code})
         assert resp.status_code == 200, resp.text
-        assert resp.json()['flow_category'] == 'financing', resp.json()
-
-    def test_资产科目归投资(self, client, db):
-        resp = _create(client, {'type': 'outflow', 'amount': '100.00',
-                                'transaction_date': '2026-07-10',
-                                'counter_account_code': '1601'})
-        assert resp.status_code == 200, resp.text
-        assert resp.json()['flow_category'] == 'investing', resp.json()
-
-    def test_经营族科目归经营(self, client, db):
-        resp = _create(client, {'type': 'outflow', 'amount': '100.00',
-                                'transaction_date': '2026-07-10',
-                                'counter_account_code': '6601'})
-        assert resp.status_code == 200, resp.text
-        assert resp.json()['flow_category'] == 'operating', resp.json()
+        assert resp.json()['flow_category'] == expected_category, resp.json()
 
 
 class Test科目族从账套清单派生:
