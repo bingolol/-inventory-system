@@ -193,6 +193,30 @@ GAIN_ACCOUNT_PATTERN = "^(?:" + "|".join(GAIN_ACCOUNT_CODES) + ")$"
 INVENTORY_ACCOUNT_CODES = (RAW_MATERIALS, INVENTORY_GOODS)
 INVENTORY_ACCOUNT_PATTERN = "^(?:" + "|".join(INVENTORY_ACCOUNT_CODES) + ")$"
 
+# ── 现金流分类的科目族（按账套清单派生，不手列常量）──
+#
+# 手动流水没有业务单据，对方科目就是它的业务事实：借款→筹资、资产类→投资、
+# 其余→经营（CAS 31：无投资/筹资证据的现金流列经营活动）。族必须从
+# CHART_OF_ACCOUNTS 派生——新增一个投资/筹资科目却漏进常量表，就会静默落进
+# 「其余→经营」，分类被悄悄改写。
+FINANCING_ACCOUNT_CODES = frozenset(
+    code for code, _name, _kind in CHART_OF_ACCOUNTS
+    if code in (SHORT_TERM_LOANS, LONG_TERM_LOANS)
+)
+INVESTING_ACCOUNT_CODES = frozenset(
+    code for code, _name, _kind in CHART_OF_ACCOUNTS
+    if code in (FIXED_ASSETS, INTANGIBLE_ASSETS, ASSET_DISPOSAL_GAINS)
+)
+
+
+def account_code_exists(code: str) -> bool:
+    """科目码是否在账套播种清单里（存在性校验，不是「有没有被用过」）。
+
+    现金流分类按对方科目派生，传一个不存在的码会静默落进「其余→经营」——
+    分类看着是算出来的，起点是个错码。存在性必须显式校验。
+    """
+    return any(entry[0] == code for entry in CHART_OF_ACCOUNTS)
+
 # 资产负债表「存货」行的组成科目：报表取数、数字下钻与本例判断共用这一份，
 # 不得在各取数点各抄一套（抄漏一项，下钻加总就与报表行金额对不上）。
 #

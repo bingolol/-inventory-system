@@ -56,7 +56,8 @@
           <FormField label="日期" label-width="70px" prop="transaction_date"><el-date-picker v-model="cfForm.transaction_date" type="date" value-format="YYYY-MM-DD" style="width:100%;" /></FormField>
           <FormField label="类型" label-width="70px"><el-select v-model="cfForm.type" style="width:100%"><el-option label="流入" value="inflow" /><el-option label="流出" value="outflow" /></el-select></FormField>
           <FormField label="金额" label-width="70px" prop="amount"><el-input-number v-model="cfForm.amount" :precision="2" :min="0" style="width:100%;" controls-position="right" /></FormField>
-          <FormField label="分类" label-width="70px"><el-select v-model="cfForm.flow_category" style="width:100%"><el-option v-for="opt in enumsStore.flowCategoryOptions" :key="opt.value" :label="opt.label" :value="opt.value" /></el-select></FormField>
+          <!-- 分类由后端按对方科目派生（#216），前端不再传分类字面量；对方科目必填 -->
+          <FormField label="对方科目" label-width="70px" prop="counter_account_code"><el-select v-model="cfForm.counter_account_code" filterable style="width:100%" placeholder="请选择对方科目"><el-option v-for="opt in enumsStore.cashFlowCounterAccountOptions" :key="opt.value" :label="opt.label" :value="opt.value" /></el-select></FormField>
           <FormField label="描述" label-width="70px"><el-input v-model="cfForm.description" /></FormField>
         </FormGroup>
       </el-form>
@@ -106,9 +107,10 @@ const {
   save: saveCashFlow
 } = useCrudDialog({
   api: { create: financeApi.createCashFlowTransaction },
-  createEmptyForm: () => ({ transaction_date: today(), type: 'inflow', amount: 0, flow_category: 'operating', description: '' }),
+  createEmptyForm: () => ({ transaction_date: today(), type: 'inflow', amount: 0, counter_account_code: '', description: '' }),
   rules: {
     transaction_date: [{ required: true, message: '请选择日期', trigger: 'change' }],
+    counter_account_code: [{ required: true, message: '请选择对方科目', trigger: 'change' }],
     amount: [
       { required: true, message: '请输入金额', trigger: 'blur' },
       { validator: (r, v, cb) => (Number(v) > 0 ? cb() : cb(new Error('金额必须大于 0'))), trigger: 'blur' }

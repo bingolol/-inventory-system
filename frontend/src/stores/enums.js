@@ -132,6 +132,13 @@ export const useEnumsStore = defineStore('enums', {
       return values.map(v => ({ label: labels[v] || v, value: v }))
     },
 
+    // 现金流水的对方科目选项（分类按它派生；后端必填，前端同源）
+    cashFlowCounterAccountOptions(state) {
+      if (!state.enums) return []
+      const values = state.enums.values.cash_flow_counter_accounts || []
+      return values.map(v => ({ label: v, value: v }))
+    },
+
     // 项目状态选项（项目成本页筛选下拉）
     projectStatusOptions(state) {
       if (!state.enums) return []

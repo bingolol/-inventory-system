@@ -13,12 +13,13 @@ import models
 
 from .base import Command, CommandHandler, register
 from crud.base import log_op
+import errors
 from errors import BusinessError, ErrorCode
 from enums import derive_flow_category, flow_business_kind_for_counter_account
 from lineage import writes
 from utils import to_decimal
 from utils.price import ROUND_HALF_UP
-from account_codes import ACCOUNTS_PAYABLE, ACCOUNTS_RECEIVABLE, ACCUMULATED_AMORTIZATION, ACCUMULATED_DEPRECIATION, ASSET_DISPOSAL_GAINS, BANK_DEPOSITS, CASH_ON_HAND, FIXED_ASSETS, INTANGIBLE_ASSETS, INVENTORY_GOODS, LONG_TERM_LOANS, MAIN_BUSINESS_INCOME, PAID_IN_CAPITAL, PROFIT_DISTRIBUTION, SELLING_EXPENSES, SHORT_TERM_LOANS, TAXES_PAYABLE
+from account_codes import CHART_OF_ACCOUNTS, account_code_exists, ACCOUNTS_PAYABLE, ACCOUNTS_RECEIVABLE, ACCUMULATED_AMORTIZATION, ACCUMULATED_DEPRECIATION, ASSET_DISPOSAL_GAINS, BANK_DEPOSITS, CASH_ON_HAND, FIXED_ASSETS, INTANGIBLE_ASSETS, INVENTORY_GOODS, LONG_TERM_LOANS, MAIN_BUSINESS_INCOME, PAID_IN_CAPITAL, PROFIT_DISTRIBUTION, SELLING_EXPENSES, SHORT_TERM_LOANS, TAXES_PAYABLE
 from reports.definitions.balance_sheet import TAX_PAYABLE_FIELD
 from operation_result import EntityType
 from models import BankAccount, CashFlowTransaction, OpeningBalance
@@ -414,20 +415,22 @@ class CreateCashFlowTransactionHandler(CommandHandler):
         db.add(transaction)
         db.flush()
 
-        # 2. 过账到总账
+        # 2. 过账到总账：对方科目就是这笔流水的业务事实，直接用它，不按分类再猜一次。
+        #    缺值即拒（TRUTH_SOURCE_FIELD_MISSING），不存在即拒（给合法值清单）。
         from finance_integration import post_journal
         counter_account = cmd.counter_account_code
-        if not counter_account or counter_account == ACCOUNTS_PAYABLE:
-            # 按 flow_category 映射默认对方科目
-            mapping = {
-                ("operating", "inflow"): MAIN_BUSINESS_INCOME,
-                ("operating", "outflow"): SELLING_EXPENSES,
-                ("investing", "inflow"): ASSET_DISPOSAL_GAINS,
-                ("investing", "outflow"): FIXED_ASSETS,
-                ("financing", "inflow"): SHORT_TERM_LOANS,
-                ("financing", "outflow"): LONG_TERM_LOANS,
-            }
-            counter_account = mapping.get((flow_category, cmd.type), ACCOUNTS_PAYABLE)
+        if not counter_account:
+            raise BusinessError(
+                code=ErrorCode.TRUTH_SOURCE_FIELD_MISSING,
+                data={"field": "counter_account_code", "field_label": "对方科目"},
+            )
+        if not account_code_exists(counter_account):
+            raise BusinessError(
+                code=ErrorCode.VALIDATION_ERROR,
+                data={"field": "counter_account_code", "field_label": "对方科目",
+                      "details": errors.legal_values_text(
+                          [entry[0] for entry in CHART_OF_ACCOUNTS])},
+            )
         post_journal(db, cmd.account_id, EntityType.CASH_FLOW.value, {
             "amount": cmd.amount,
             "direction": cmd.type,

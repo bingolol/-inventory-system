@@ -1,4 +1,4 @@
-from account_codes import ACCOUNTS_PAYABLE, ADMINISTRATIVE_EXPENSES, ASSET_DISPOSAL_GAINS, BANK_DEPOSITS, CASH_ON_HAND, CITY_CONSTRUCTION_TAX_PAYABLE, EDUCATION_SURCHARGE_PAYABLE, FIXED_ASSETS, GAIN_ACCOUNT_CODES, INCOME_TAX_PAYABLE, INTANGIBLE_ASSETS, INVENTORY_ACCOUNT_CODES, INVENTORY_GOODS, LOCAL_EDUCATION_SURCHARGE_PAYABLE, LONG_TERM_LOANS, OTHER_RECEIVABLES, PAYROLL_PAYABLE, PRODUCTION_COST, RAW_MATERIALS, SELLING_EXPENSES, SHORT_TERM_LOANS, TAX_LATE_FEE_EXPENSE, VAT_SMALL_SCALE, VAT_UNPAID
+from account_codes import (ACCOUNTS_PAYABLE, CHART_OF_ACCOUNTS, FINANCING_ACCOUNT_CODES, INVESTING_ACCOUNT_CODES, ADMINISTRATIVE_EXPENSES, ASSET_DISPOSAL_GAINS, BANK_DEPOSITS, CASH_ON_HAND, CITY_CONSTRUCTION_TAX_PAYABLE, EDUCATION_SURCHARGE_PAYABLE, FIXED_ASSETS, GAIN_ACCOUNT_CODES, INCOME_TAX_PAYABLE, INTANGIBLE_ASSETS, INVENTORY_ACCOUNT_CODES, INVENTORY_GOODS, LOCAL_EDUCATION_SURCHARGE_PAYABLE, LONG_TERM_LOANS, OTHER_RECEIVABLES, PAYROLL_PAYABLE, PRODUCTION_COST, RAW_MATERIALS, SELLING_EXPENSES, SHORT_TERM_LOANS, TAX_LATE_FEE_EXPENSE, VAT_SMALL_SCALE, VAT_UNPAID)
 from operation_result import EntityType
 # 枚举单一真相源：所有分类枚举在此定义，前后端共享
 
@@ -197,13 +197,16 @@ def flow_business_kind_for_payment(payment_source_type: str | None) -> str:
 def flow_business_kind_for_counter_account(counter_account_code: str) -> str:
     """手动现金流水的对方科目 → 业务事实类型
 
-    借款科目归筹资、资产类科目归投资，其余归经营——手动流水没有业务单据，
-    对方科目就是它的业务事实。未识别科目归经营收付是分类口径（CAS 31：
-    无投资/筹资证据的现金流列经营活动），不是缺值兜底。
+    借款族归筹资、投资族归投资，其余归经营——手动流水没有业务单据，对方科目就是
+    它的业务事实。族从 CHART_OF_ACCOUNTS 派生（FINANCING_ACCOUNT_CODES /
+    INVESTING_ACCOUNT_CODES），新增投资/筹资科目会自动进族，不再靠手列常量。
+
+    存在且不属于投资/筹资族的科目归经营收付是分类口径（CAS 31：无投资/筹资证据的
+    现金流列经营活动），不是缺值兜底；**科目本身不存在**才是错，由调用方先校验。
     """
-    if counter_account_code in (SHORT_TERM_LOANS, LONG_TERM_LOANS):
+    if counter_account_code in FINANCING_ACCOUNT_CODES:
         return FlowBusinessKind.BORROWING
-    if counter_account_code in (FIXED_ASSETS, INTANGIBLE_ASSETS, ASSET_DISPOSAL_GAINS):
+    if counter_account_code in INVESTING_ACCOUNT_CODES:
         return FlowBusinessKind.FIXED_ASSET_INTANGIBLE
     return FlowBusinessKind.PAYMENT_RECEIPT
 
@@ -683,6 +686,8 @@ ALL_ENUMS = {
     "invoice_link_order_types": INVOICE_LINK_ORDER_TYPE_VALUES,
     "gain_account_codes": GAIN_ACCOUNT_CODES,
     "inventory_account_codes": INVENTORY_ACCOUNT_CODES,
+    # 现金流水的对方科目：全账套科目（分类按它派生，前端下拉同源）
+    "cash_flow_counter_accounts": tuple(entry[0] for entry in CHART_OF_ACCOUNTS),
     "project_status": PROJECT_STATUS_VALUES,
     "project_cost_entry_type": PROJECT_COST_ENTRY_TYPE_VALUES,
     "project_cost_channel": PROJECT_COST_CHANNEL_VALUES,

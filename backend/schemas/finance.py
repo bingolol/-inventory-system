@@ -423,7 +423,8 @@ class CashFlowTransactionCreate(BaseModel):
     # API 不再接受调用方传分类字面量
     description: str = ""
     transaction_date: str
-    counter_account_code: str = Field(ACCOUNTS_PAYABLE, description="对方科目编码（分类按它派生；默认 2202 归经营）")
+    # 对方科目是现金流分类的唯一派生输入（#216）：缺值即拒，不默认 2202 归经营
+    counter_account_code: str = Field(..., description="对方科目编码（必填，分类按它派生）")
     related_entity_type: Optional[str] = None
     related_entity_id: Optional[int] = None
 
