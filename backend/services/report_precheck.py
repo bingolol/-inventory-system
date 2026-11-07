@@ -617,8 +617,9 @@ def _bridge_difference(key: str, label: str, left, right, explanation: str) -> d
 def _declaration_form_labels(period: str) -> dict:
     """申报行次名称按属期分表（#299）：季度预缴 A200000 / 年度汇算清缴 A100000。
 
-    A100000 行次依官方填报说明：第31行实际应纳所得税额、第32行本年累计实际已
-    缴纳的所得税额、第33行本年应补（退）所得税额＝第31行−第32行。
+    A100000 行次按公司实际报送的年度原表核对（2025 年度受理件）：第36行实际
+    应纳所得税额、第37行本年累计预缴所得税额、第38行本年应补（退）＝36−37
+    （分摊前）、第45行本年实际应补（退）＝38−42−43−44。
     """
     if period and '-Q' in period:
         return {
@@ -631,13 +632,13 @@ def _declaration_form_labels(period: str) -> dict:
             'note_lines': '申报第30/32行',
         }
     return {
-        'prepaid_label': '申报表第32行 本年累计实际已缴纳的所得税额（A100000）',
-        'due_label': '申报表第33行 本年应补（退）所得税额（A100000）',
-        'due_short': '申报第33行应补（退）',
-        'due_bare': '第33行',
-        'prepaid_short': '第32行已预缴',
-        'prepaid_vs_paid': '申报第32行累计已预缴 − 已记录所得税缴款',
-        'note_lines': '申报第32/33行',
+        'prepaid_label': '申报表第37行 本年累计预缴所得税额（A100000）',
+        'due_label': '申报表第45行 本年实际应补（退）所得税额（A100000）',
+        'due_short': '申报第45行应补（退）',
+        'due_bare': '第45行',
+        'prepaid_short': '第37行已预缴',
+        'prepaid_vs_paid': '申报第37行累计已预缴 − 已记录所得税缴款',
+        'note_lines': '申报第37/45行',
     }
 
 

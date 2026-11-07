@@ -498,18 +498,22 @@ class TestIncomeTaxBridge:
                    for note in bridge['notes'])
 
     def test_annual_declaration_labels_use_annual_form_rows(self, db, ledger):
-        """#299 桥取到年度快照：行次名称按 A100000 分表，不再显示 A200000 第30/32行。"""
+        """#299 桥取到年度快照：行次名称按 A100000 分表，不再显示 A200000 第30/32行。
+
+        年度行次按公司实际报送的年度原表核对：第37行本年累计预缴、第45行本年
+        实际应补（退）。
+        """
         from services.report_precheck import _declaration_form_labels
 
         # 纯函数：属期→行次文案
         annual = _declaration_form_labels('2025')
-        assert annual['prepaid_label'] == '申报表第32行 本年累计实际已缴纳的所得税额（A100000）'
-        assert annual['due_label'] == '申报表第33行 本年应补（退）所得税额（A100000）'
+        assert annual['prepaid_label'] == '申报表第37行 本年累计预缴所得税额（A100000）'
+        assert annual['due_label'] == '申报表第45行 本年实际应补（退）所得税额（A100000）'
         quarterly = _declaration_form_labels('2025-Q4')
         assert quarterly['prepaid_label'] == '申报表第30行 本年累计已预缴所得税额'
         assert quarterly['due_label'] == '申报表第32行 本期应补（退）所得税额'
 
-        # 桥集成：年度快照挂到年度属期报表，申报两列与差额行用 A100000 行次
+        # 桥集成：年度快照挂到年度属期报表，申报两列与差额行用原表行次
         declaration = IncomeTaxDeclaration(
             account_id=1, period='2025',
             period_start=date(2025, 1, 1), period_end=date(2025, 12, 31),
@@ -525,12 +529,12 @@ class TestIncomeTaxBridge:
 
         bridge = build_precheck(db, 1, anchor='annual:2025-01-01:2025-12-31')['income_tax_bridge']
         labels = {item['key']: item['label'] for item in bridge['columns']}
-        assert labels['declared_prepaid'] == '申报表第32行 本年累计实际已缴纳的所得税额（A100000）'
-        assert labels['declared_due'] == '申报表第33行 本年应补（退）所得税额（A100000）'
+        assert labels['declared_prepaid'] == '申报表第37行 本年累计预缴所得税额（A100000）'
+        assert labels['declared_due'] == '申报表第45行 本年实际应补（退）所得税额（A100000）'
         diff_labels = {item['key']: item['label'] for item in bridge['differences']}
-        assert diff_labels['expense_vs_due'] == '所得税费用累计 − 申报第33行应补（退）'
+        assert diff_labels['expense_vs_due'] == '所得税费用累计 − 申报第45行应补（退）'
         assert not any('第30行' in item['label'] for item in bridge['columns'])
-        assert any('申报第32/33行和实际缴款不能直接断言相等' in note for note in bridge['notes'])
+        assert any('申报第37/45行和实际缴款不能直接断言相等' in note for note in bridge['notes'])
 
 
 class TestDifferencePolicy:

@@ -338,8 +338,9 @@ class DeclareIncomeTaxHandler(CommandHandler):
         else:
             tax_supplement = _d(cmd.tax_supplement).quantize(Q2, rounding=ROUND_HALF_UP)
             if tax_supplement != expected_supplement:
-                # 行次按属期分表（#299）：季度预缴 A200000 第32行 / 年度汇算清缴 A100000 第33行
-                due_row = "A100000 第33行" if quarter is None else "A200000 第32行"
+                # 行次按属期分表（#299）：季度预缴 A200000 第32行 / 年度汇算清缴
+                # A100000 第38行（本年应补（退）＝36−37，分摊前口径，公式与之一致）
+                due_row = "A100000 第38行" if quarter is None else "A200000 第32行"
                 raise BusinessError(
                     code=ErrorCode.VALIDATION_ERROR,
                     data={"details": (
