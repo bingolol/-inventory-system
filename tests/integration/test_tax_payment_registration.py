@@ -1,17 +1,23 @@
-"""税款缴款登记 集成测试 — 事实层登记（登记≠过账），票 #287
+"""税款缴款登记 集成测试 — 事实层登记（登记≠过账）+ 核实转正入账，票 #287/#288
 
-三段场景：创建（缺证字段级待核）→ 列表过滤 → 核实订正（填值移出待核清单）。
+三段场景：创建（缺证字段级待核）→ 列表过滤 → 核实订正（填值移出待核清单）；
+转正段（#288）：verified 登记行 → 正式缴款 + 个人垫付 + 凭证，双层防重
+（登记行 status 重放 + 付款幂等键/post_journal source 幂等兜底）。
 幂等键同账本唯一：应用层重放返回原登记，DB 层部分唯一索引兜底并发
 （先例 payments 的 uq_payments_account_idempotency）。
 """
+
+from datetime import date
 
 import pytest
 from decimal import Decimal
 
 from sqlalchemy.exc import IntegrityError
 
+import models
 import models_finance
 from helpers import make_headers
+from models_finance import AccountMove, IncomeTaxDeclaration
 
 HEADERS = make_headers("user")
 
@@ -225,3 +231,191 @@ class TestPaymentRegistrationPatch:
         assert resp.status_code == 405, resp.text
         listed = client.get("/api/tax/payment-registrations", headers=HEADERS).json()
         assert any(row["id"] == created["id"] for row in listed)
+
+
+# ── 核实转正（#288）：verified 登记行 → 正式缴款 + 个人垫付 + 凭证 ──
+
+CONVERT_READY_FIELDS = dict(FULL_FIELDS, **{
+    "declared_amount_l1": "87.84",
+    "tax_office_query_date_l1": "2026-10-23",
+    "personal_payment_date_l1": "2026-10-26",
+    "payer_name_l1": "陈洪亮",
+    "source_evidence": "电子税务局缴款回执 No.9",
+})
+
+
+def _convert(client, registration_id):
+    return client.post(f"/api/tax/payment-registrations/{registration_id}/convert",
+                       json={}, headers=HEADERS)
+
+
+def _seed_income_tax_declaration(db, period="2025", amount="87.84"):
+    """client 是 module 级隔离库，同属期快照只种一次（申报表按账本+属期唯一）。"""
+    existing = db.query(IncomeTaxDeclaration).filter(
+        IncomeTaxDeclaration.account_id == 1,
+        IncomeTaxDeclaration.period == period,
+    ).first()
+    if existing is not None:
+        return
+    db.add(IncomeTaxDeclaration(
+        account_id=1, period=period,
+        period_start=date(int(period), 1, 1), period_end=date(int(period), 12, 31),
+        income_type="small_micro", tax_supplement_l1=Decimal(amount),
+    ))
+    db.commit()
+
+
+def _count_payments(db, payment_id):
+    return db.query(models.Payment).filter(models.Payment.id == payment_id).count()
+
+
+def _count_moves(db, payment_id):
+    return db.query(AccountMove).filter(
+        AccountMove.source_type == "payment",
+        AccountMove.source_id == payment_id,
+        AccountMove.is_reversal == False,
+    ).count()
+
+
+def _count_advances(db, payment_id):
+    return db.query(models.PersonalAdvance).filter(
+        models.PersonalAdvance.settled_entity_type == "payment",
+        models.PersonalAdvance.settled_entity_id == payment_id,
+        models.PersonalAdvance.is_reversed == False,
+    ).count()
+
+
+class TestPaymentRegistrationConvert:
+    """核实转正：只收 verified 等额登记行；双层防重保证同一登记行一张凭证。"""
+
+    def test_convert_verified_registration_creates_payment_advance_and_voucher(
+            self, client, db):
+        """票 #286 验收 4 等额场景：2025 年度申报 87.84、实缴 87.84，可转正。"""
+        _seed_income_tax_declaration(db, "2025", "87.84")
+        created = _register(client, tax_type="income_tax", tax_period="2025",
+                            amount_l1="87.84", **CONVERT_READY_FIELDS).json()["data"]
+        assert created["verification_status"] == "verified"
+
+        resp = _convert(client, created["id"])
+        assert resp.status_code in (200, 201), resp.text
+        data = resp.json()["data"]
+        payment_id = data["payment_id"]
+        assert payment_id
+        assert data["registration"]["status"] == "converted"
+        assert data["registration"]["payment_id"] == payment_id
+        # 双日期并存语义不被转正覆盖
+        assert data["registration"]["tax_office_query_date_l1"] == "2026-10-23"
+        assert data["registration"]["personal_payment_date_l1"] == "2026-10-26"
+
+        payment = db.query(models.Payment).filter(models.Payment.id == payment_id).one()
+        assert payment.payment_type == "tax"
+        assert payment.payment_method == "private_advance"
+        assert payment.tax_type == "income_tax"
+        assert payment.tax_period == "2025"
+        assert Decimal(str(payment.amount_l1)) == Decimal("87.84")
+        # 转正付款日取税务查询缴款日（官方缴款日）；个人付款日只在登记行并存保留，
+        # 不覆盖任何一方（#286 双日期语义钉住，防止将来静默换源）
+        assert payment.payment_date_l1.strftime("%Y-%m-%d") == "2026-10-23"
+
+        advance = db.query(models.PersonalAdvance).filter(
+            models.PersonalAdvance.settled_entity_type == "payment",
+            models.PersonalAdvance.settled_entity_id == payment_id,
+        ).one()
+        assert advance.advancer_name == "陈洪亮"
+        assert Decimal(str(advance.amount_l1)) == Decimal("87.84")
+        assert data["advance_id"] == advance.id
+        assert data["move_id"] is not None
+        assert _count_moves(db, payment_id) == 1
+
+        listed = client.get("/api/tax/payment-registrations",
+                            params={"status": "converted"}, headers=HEADERS).json()
+        assert any(row["id"] == created["id"] for row in listed)
+
+    def test_convert_twice_returns_original_payment_and_single_voucher(self, client, db):
+        """防重第一层：已转正登记行重复转正返回原缴款，凭证/垫付/付款各只一份。"""
+        # 同属期只能有一笔正式缴款（重复拒缴闸），每个转正测试各用独立属期
+        _seed_income_tax_declaration(db, "2024", "87.84")
+        created = _register(client, tax_type="income_tax", tax_period="2024",
+                            amount_l1="87.84", **CONVERT_READY_FIELDS).json()["data"]
+        first = _convert(client, created["id"]).json()["data"]
+        payment_id = first["payment_id"]
+
+        second_resp = _convert(client, created["id"])
+        assert second_resp.status_code in (200, 201), second_resp.text
+        second = second_resp.json()["data"]
+        assert second.get("idempotent_replay") is True
+        assert second["payment_id"] == payment_id
+        assert _count_payments(db, payment_id) == 1
+        assert _count_moves(db, payment_id) == 1
+        assert _count_advances(db, payment_id) == 1
+
+    def test_convert_backstop_when_status_rolled_back(self, client, db):
+        """防重第二层：登记行 status 被意外回拨后重复转正，
+        付款幂等键（taxreg:<id>）仍命中原缴款，凭证不重复生成。"""
+        _seed_income_tax_declaration(db, "2023", "87.84")
+        created = _register(client, tax_type="income_tax", tax_period="2023",
+                            amount_l1="87.84", **CONVERT_READY_FIELDS).json()["data"]
+        payment_id = _convert(client, created["id"]).json()["data"]["payment_id"]
+
+        row = db.query(models_finance.TaxPaymentRegistration).filter(
+            models_finance.TaxPaymentRegistration.id == created["id"]).one()
+        row.status = "registered"
+        db.commit()
+
+        resp = _convert(client, created["id"])
+        assert resp.status_code in (200, 201), resp.text
+        data = resp.json()["data"]
+        assert data["payment_id"] == payment_id
+        assert data["registration"]["status"] == "converted"
+        assert _count_payments(db, payment_id) == 1
+        assert _count_moves(db, payment_id) == 1
+        assert _count_advances(db, payment_id) == 1
+
+    def test_convert_rejects_unverified_registration(self, client, db):
+        """待核登记行不得入账：缺证字段清空前转正拒绝，登记行原地保留。"""
+        created = _register(client, tax_type="income_tax", tax_period="2025",
+                            amount_l1="87.84").json()["data"]
+        assert created["verification_status"] == "pending"
+
+        resp = _convert(client, created["id"])
+        assert resp.status_code == 422, resp.text
+        assert resp.json()["error"]["code"] == "TAX_PAYMENT_REGISTRATION_NOT_VERIFIED"
+
+        row = client.get("/api/tax/payment-registrations", headers=HEADERS).json()
+        target = next(r for r in row if r["id"] == created["id"])
+        assert target["status"] == "registered"
+        assert target["payment_id"] is None
+
+    def test_convert_rejects_amount_mismatch_and_keeps_registration(self, client, db):
+        """票 #286 验收 1 差异场景：申报 87.84、实缴 87.76 拒绝转正并提示差异流程。"""
+        _seed_income_tax_declaration(db, "2022", "87.84")
+        created = _register(client, tax_type="income_tax", tax_period="2022",
+                            amount_l1="87.76", **CONVERT_READY_FIELDS).json()["data"]
+
+        resp = _convert(client, created["id"])
+        assert resp.status_code == 422, resp.text
+        error = resp.json()["error"]
+        assert error["code"] == "TAX_PAYMENT_REGISTRATION_CONVERT_MISMATCH"
+        assert "差异" in error["message"], error
+
+        row = client.get("/api/tax/payment-registrations", headers=HEADERS).json()
+        target = next(r for r in row if r["id"] == created["id"])
+        assert target["status"] == "registered"
+        assert target["payment_id"] is None
+        assert db.query(models.Payment).filter(
+            models.Payment.payment_type == "tax",
+            models.Payment.tax_period == "2022",
+        ).count() == 0
+
+    def test_convert_without_declaration_snapshot_rejected(self, client):
+        """现有闸语义不放宽：无申报快照的属期转正走 TAX_NOT_DECLARED。"""
+        created = _register(client, tax_type="income_tax", tax_period="2021",
+                            amount_l1="87.84", **CONVERT_READY_FIELDS).json()["data"]
+        resp = _convert(client, created["id"])
+        assert resp.status_code == 422, resp.text
+        assert resp.json()["error"]["code"] == "TAX_NOT_DECLARED"
+
+    def test_convert_not_found(self, client):
+        resp = _convert(client, 99999)
+        assert resp.status_code == 404, resp.text
+        assert resp.json()["error"]["code"] == "TAX_PAYMENT_REGISTRATION_NOT_FOUND"

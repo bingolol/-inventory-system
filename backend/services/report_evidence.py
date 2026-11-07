@@ -1,5 +1,5 @@
 """版本资料的读取与状态；上传原件不等于成功回执或缴款。"""
-from datetime import date, timedelta
+from datetime import date
 from decimal import Decimal, ROUND_HALF_UP
 
 from sqlalchemy.orm import Session
@@ -9,7 +9,7 @@ from models import Payment
 from models_finance import AccountMove, IncomeTaxDeclaration, Ledger, SurchargeDeclaration, VATDeclaration
 from models_reporting import ReportEvidence, ReportEvidenceReview, ReportVersion
 from utils import _d, Q2
-from utils.period import parse_period, quarter_bounds
+from utils.period import tax_period_bounds
 from errors import BusinessError, ErrorCode
 from operation_result import EntityType
 
@@ -122,21 +122,12 @@ def _overlaps(start: date, end: date, row_start: date, row_end: date) -> bool:
 
 
 def _tax_period_range(period: str | None) -> tuple[date, date] | None:
-    """把缴款的税款属期（YYYY-MM / YYYY-Qn）换成日历范围；未知属期返回 None。"""
-    if not period or len(period) != 7:
-        return None
-    if '-Q' in period:
-        year, quarter = period.split('-Q')
-        if not year.isdigit() or quarter not in '1234':
-            return None
-        start, end_exclusive = quarter_bounds(int(year), int(quarter))
-        return start.date(), (end_exclusive - timedelta(days=1)).date()
-    try:
-        start, end = parse_period(period)
-    except BusinessError:
-        # parse_period 对畸形属期抛 BusinessError（不是 ValueError），按未知属期处理。
-        return None
-    return start.date(), end.date()
+    """把缴款的税款属期（YYYY-MM / YYYY-Qn / YYYY）换成日历范围；未知属期返回 None。
+
+    年度 YYYY 覆盖 1 月 1 日至 12 月 31 日，年度缴款按属期归属到本版本，
+    不再回落凭证日归属；畸形属期仍按未知处理，兜底语义不变。
+    """
+    return tax_period_bounds(period)
 
 
 def tax_due_rows(db: Session, account_id: int, version: ReportVersion) -> list[dict]:

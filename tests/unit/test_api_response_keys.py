@@ -225,6 +225,9 @@ KNOWN_UNRESOLVED_CALLS: frozenset[str] = frozenset({
     'frontend/src/views/ReportFilling.vue#onCompareChange#getReportFillList -> GET /api/report-fill-list',
     'frontend/src/views/SurchargeDeclaration.vue#fetchData#getDeclarations -> GET /api/tax/declarations',
     'frontend/src/views/SurchargeDeclaration.vue#fetchData#getPendingDeclarations -> GET /api/tax/pending-declarations',
+    # #289：登记页把 GET 响应整体赋给表格（registrations.value = ... || []），
+    # 静态解析拿不到读键；行形状由 tests/integration/test_tax_payment_registration.py 钉住。
+    'frontend/src/views/TaxPaymentRegister.vue#fetchData#getPaymentRegistrations -> GET /api/tax/payment-registrations',
 })
 KNOWN_UNRESOLVED_ENDPOINTS: frozenset[tuple[str, str]] = frozenset({
     ('DELETE', '/api/bank-accounts/{}'),

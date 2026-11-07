@@ -27,6 +27,7 @@ export const companyMenu = [
       { path: '/report-filling', title: '报表填报', desc: '照填清单 · 警告工作台 · 说明草稿', icon: 'EditPen', view: 'ReportFilling' },
       { path: '/knowledge-rules', title: '规则库', desc: '规则检索 · 覆盖矩阵 · 学习卡', icon: 'Reading', view: 'KnowledgeRules' },
       { path: '/period-end-tax', title: '期末税务', desc: '税务报表 · 期末处理', icon: 'DataBoard', view: 'PeriodEndTax' },
+      { path: '/tax-payment-register', title: '税务缴款登记', desc: '缴款登记 · 差异对照（只展示不调平）', icon: 'Money', view: 'TaxPaymentRegister' },
     ]
   },
   {

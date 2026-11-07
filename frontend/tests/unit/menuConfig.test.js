@@ -11,8 +11,8 @@ const companyEntries = flattenMenuEntries(companyMenu)
 const personalEntries = flattenMenuEntries(personalMenu)
 
 describe('菜单单一配置', () => {
-  it('公司账本菜单包含全部 24 个入口', () => {
-    expect(companyEntries).toHaveLength(24)
+  it('公司账本菜单包含全部 25 个入口', () => {
+    expect(companyEntries).toHaveLength(25)
   })
 
   it('规则库入口挂在报表与税务分组', () => {

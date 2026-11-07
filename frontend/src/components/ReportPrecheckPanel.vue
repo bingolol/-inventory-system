@@ -106,6 +106,32 @@
         </ul>
         <p v-for="note in bridge.notes" :key="note" class="precheck-muted">{{ note }}</p>
       </section>
+
+      <section v-if="mismatch && mismatch.has_mismatch" class="precheck-bridge" data-testid="tax-payment-mismatch">
+        <h4>申报与缴款未匹配提示：三个金额并列展示，允许暂时不一致</h4>
+        <div class="precheck-table-wrap">
+          <table class="precheck-table">
+            <thead>
+              <tr><th>口径</th><th>金额</th><th>来源</th><th>说明</th></tr>
+            </thead>
+            <tbody>
+              <tr v-for="column in mismatch.columns" :key="column.key">
+                <td>{{ column.label }}</td>
+                <td class="money">{{ displayAmount(column.amount) }}</td>
+                <td>{{ column.source }}</td>
+                <td class="precheck-message">{{ column.note }}</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        <ul class="precheck-bridge-diffs">
+          <li v-for="difference in mismatch.differences" :key="difference.key" :data-testid="`mismatch-${difference.key}`">
+            {{ difference.label }}：{{ displayAmount(difference.amount) }}
+            <span class="precheck-muted">（{{ difference.explanation }}）</span>
+          </li>
+        </ul>
+        <p v-for="note in mismatch.notes" :key="note" class="precheck-muted">{{ note }}</p>
+      </section>
     </template>
   </section>
 </template>
@@ -144,6 +170,8 @@ const counts = computed(() => (props.precheck && props.precheck.counts) || {
 })
 const checks = computed(() => (props.precheck && props.precheck.checks) || [])
 const bridge = computed(() => (props.precheck && props.precheck.income_tax_bridge) || null)
+// 申报与缴款未匹配提示：有未匹配属期才显示区块（只展示不推定，不改报表数字）
+const mismatch = computed(() => (props.precheck && props.precheck.tax_payment_mismatch) || null)
 const visibleChecks = computed(() => (onlyIssues.value
   ? checks.value.filter(item => item.level !== 'passed')
   : checks.value))

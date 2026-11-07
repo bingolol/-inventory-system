@@ -94,6 +94,30 @@ class IncomeTaxBridge(BaseModel):
     payment_ids: list[int] = Field(default_factory=list)
 
 
+class TaxPaymentMismatchColumn(BaseModel):
+    key: str
+    label: str
+    amount: str | None
+    source: str
+    note: str
+
+
+class TaxPaymentMismatchDifference(BaseModel):
+    key: str
+    label: str
+    amount: str | None
+    explanation: str
+
+
+class TaxPaymentMismatchBlock(BaseModel):
+    """申报与缴款未匹配提示（桥差形状）：只展示差额来源，不推定、不调平。"""
+    has_mismatch: bool = False
+    rows_count: int = 0
+    columns: list[TaxPaymentMismatchColumn] = Field(default_factory=list)
+    differences: list[TaxPaymentMismatchDifference] = Field(default_factory=list)
+    notes: list[str] = Field(default_factory=list)
+
+
 class PrecheckCounts(BaseModel):
     passed: int
     pending: int
@@ -124,6 +148,7 @@ class ReportPrecheckResponse(BaseModel):
     checks: list[PrecheckCheck] = Field(default_factory=list)
     counts: PrecheckCounts
     income_tax_bridge: IncomeTaxBridge | None = None
+    tax_payment_mismatch: TaxPaymentMismatchBlock | None = None
     skip_reason: str | None = None
     refreshed: bool
     refresh: RefreshSummary
