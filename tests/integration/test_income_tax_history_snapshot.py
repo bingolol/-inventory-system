@@ -150,6 +150,60 @@ class TestCaliberNotes:
         # 标注只增不改：数值字段与既断言逐分一致
         assert Decimal(str(row["actual_tax_payable_l1"])) == Decimal("87.84")
 
+    def test_annual_snapshot_uses_annual_form_rows(self, client):
+        """#299 年度快照按 A100000 行次标注：不再误用季度表 A200000 名称与行次。
+
+        年度属期测算窗口=全年，与年度表同口径，无「不可直接对照」错位警示；
+        表单编号默认 A100000。
+        """
+        resp = _declare(client, period="2025")
+        assert resp.status_code in (200, 201), resp.text
+        listed = client.get("/api/tax/income-tax-declarations", headers=HEADERS).json()
+        row = next(r for r in listed if r["period"] == "2025")
+        notes = row["caliber_notes"]
+
+        # 对照槽位：年度数，与 A100000 同口径，无错位警示
+        for field in ("operating_revenue_l1", "operating_cost_l1",
+                      "tax_and_surcharge_l1", "operating_expenses_l1", "actual_profit_l1"):
+            assert "年度数" in notes[field], (field, notes[field])
+            assert "不可直接对照" not in notes[field], (field, notes[field])
+        assert "A100000" in notes["operating_revenue_l1"]
+        assert "A100000" in notes["actual_profit_l1"]
+
+        # 外部申报行：A100000 第31/32/33行，不出现 A200000 行次
+        assert "A100000 第31行" in notes["actual_tax_payable_l1"]
+        assert "A100000 第32行" in notes["declared_prepaid_cumulative_l1"]
+        assert "本年累计实际已缴纳" in notes["declared_prepaid_cumulative_l1"]
+        assert "A100000 第33行" in notes["tax_supplement_l1"]
+        assert "本年应补（退）" in notes["tax_supplement_l1"]
+        for field, note in notes.items():
+            assert "A200000" not in note, (field, note)
+
+        # 表单编号默认按属期：年度 A100000
+        assert row["form_version"] == "A100000"
+
+    def test_quarterly_snapshot_keeps_quarterly_form_rows(self, client):
+        """#299 季度快照维持 A200000 文案逐字不变（分表不误伤）。"""
+        # 模块库共享：2026-Q3 可能已由前序用例声明过，已存在就复用
+        existing = next((r for r in client.get(
+            "/api/tax/income-tax-declarations", headers=HEADERS).json()
+            if r["period"] == "2026-Q3"), None)
+        if existing is not None:
+            # 复用分支：属期与表单编号先钉住，避免空转通过（G-03）
+            assert existing["period"] == "2026-Q3"
+            assert existing["form_version"] == "A200000"
+            row = existing
+        else:
+            resp = _declare(client, period="2026-Q3")
+            assert resp.status_code in (200, 201), resp.text
+            row = next(r for r in client.get(
+                "/api/tax/income-tax-declarations", headers=HEADERS).json()
+                if r["period"] == "2026-Q3")
+        assert row["form_version"] == "A200000"
+        assert "A200000 营业收入按本年累计填列" in row["caliber_notes"]["operating_revenue_l1"]
+        assert "第30行 本年累计已预缴" in row["caliber_notes"]["declared_prepaid_cumulative_l1"]
+        assert "第32行 本期应补（退）" in row["caliber_notes"]["tax_supplement_l1"]
+
     def test_mcp_channel_output_carries_calibers_too(self, client):
         from mcp_server import tools
         identity = tools.get_connection_context({})["identity"]

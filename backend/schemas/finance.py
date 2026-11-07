@@ -534,10 +534,10 @@ class IncomeTaxDeclarationCreate(BaseModel):
                         description="YYYY-Qn 季度预缴 或 YYYY 年度汇算清缴")
     declared_prepaid_cumulative: Optional[Decimal] = Field(
         None, max_digits=14, decimal_places=2,
-        description="A200000 第30行：本年累计已预缴所得税额；不填则由系统按此前申报推定")
+        description="本年累计已预缴所得税额：季度预缴 A200000 第30行 / 年度汇算清缴 A100000 第32行；不填则由系统按此前申报推定")
     tax_supplement: Optional[Decimal] = Field(
         None, max_digits=14, decimal_places=2,
-        description="A200000 第32行：本期应补（退）所得税额；不填则按公式计算")
+        description="应补（退）所得税额：季度预缴 A200000 第32行 / 年度汇算清缴 A100000 第33行；不填则按公式计算")
     actual_tax_payable: Optional[Decimal] = Field(
         None, max_digits=14, decimal_places=2,
         description="实际应纳所得税额；不填则采用系统测算值")
@@ -583,23 +583,42 @@ class IncomeTaxDeclarationOut(BaseModel):
     @computed_field  # type: ignore[prop-decorator]
     @property
     def caliber_notes(self) -> dict[str, str]:
-        """字段级口径标注（#297）：系统测算的本期数与外部申报的本年累计同表分列，
-        不标口径会被直接混用——官方 A200000 对应行次按本年累计填列。"""
-        notes = {
-            "operating_revenue_l1": "系统测算·本季本期数（属期窗口）——官方 A200000 营业收入按本年累计填列，不可直接对照",
-            "operating_cost_l1": "系统测算·本季本期数（属期窗口）——官方 A200000 营业成本按本年累计填列，不可直接对照",
-            "tax_and_surcharge_l1": "系统测算·本季本期数（利润表口径对照槽位）",
-            "operating_expenses_l1": "系统测算·本季本期数（利润表口径对照槽位）",
-            "actual_profit_l1": "系统测算·本季本期数——官方 A200000 实际利润额按本年累计填列，不可直接对照",
+        """字段级口径标注（#297）：系统测算数与外部申报数同表分列，不标口径会被
+        直接混用。行次按属期分表（#299）：季度预缴 A200000（第1~4行/实际利润额
+        按本年累计填列，测算窗口是本季，两者错位）；年度汇算清缴 A100000（第1行
+        营业收入、第2行营业成本、第13行利润总额、第26行减免、第31行实际应纳、
+        第32行本年累计实际已缴纳、第33行本年应补（退）＝第31行−第32行；
+        测算窗口＝全年，与年度表同口径）。"""
+        if "-Q" in self.period:
+            notes = {
+                "operating_revenue_l1": "系统测算·本季本期数（属期窗口）——官方 A200000 营业收入按本年累计填列，不可直接对照",
+                "operating_cost_l1": "系统测算·本季本期数（属期窗口）——官方 A200000 营业成本按本年累计填列，不可直接对照",
+                "tax_and_surcharge_l1": "系统测算·本季本期数（利润表口径对照槽位）",
+                "operating_expenses_l1": "系统测算·本季本期数（利润表口径对照槽位）",
+                "actual_profit_l1": "系统测算·本季本期数——官方 A200000 实际利润额按本年累计填列，不可直接对照",
+                "tax_rate_l1": "系统测算·适用税率",
+                "tax_payable_l1": "申报口径应纳税额=实际应纳+减免",
+                "reduction_amount_l1": "外部申报·减免所得税额（未录入时取系统测算值）",
+                "actual_tax_payable_l1": "外部申报·实际应纳所得税额（未录入时取系统测算值）",
+                "declared_prepaid_cumulative_l1": "外部申报·第30行 本年累计已预缴所得税额",
+                "special_business_prepaid_l1": "外部申报·特定业务预缴（征）所得税额",
+                "tax_supplement_l1": "外部申报·第32行 本期应补（退）所得税额",
+            }
+            return notes
+        return {
+            "operating_revenue_l1": "系统测算·年度数（测算窗口=全年）——口径与 A100000 第1行 营业收入一致",
+            "operating_cost_l1": "系统测算·年度数（测算窗口=全年）——口径与 A100000 第2行 营业成本一致",
+            "tax_and_surcharge_l1": "系统测算·年度数（利润表口径对照槽位）",
+            "operating_expenses_l1": "系统测算·年度数（利润表口径对照槽位）",
+            "actual_profit_l1": "系统测算·年度数——口径与 A100000 第13行 利润总额一致",
             "tax_rate_l1": "系统测算·适用税率",
             "tax_payable_l1": "申报口径应纳税额=实际应纳+减免",
-            "reduction_amount_l1": "外部申报·减免所得税额（未录入时取系统测算值）",
-            "actual_tax_payable_l1": "外部申报·实际应纳所得税额（未录入时取系统测算值）",
-            "declared_prepaid_cumulative_l1": "外部申报·第30行 本年累计已预缴所得税额",
-            "special_business_prepaid_l1": "外部申报·特定业务预缴（征）所得税额",
-            "tax_supplement_l1": "外部申报·第32行 本期应补（退）所得税额",
+            "reduction_amount_l1": "外部申报·减免所得税额（A100000 第26行；未录入时取系统测算值）",
+            "actual_tax_payable_l1": "外部申报·实际应纳所得税额（A100000 第31行；未录入时取系统测算值）",
+            "declared_prepaid_cumulative_l1": "外部申报·本年累计实际已缴纳的所得税额（A100000 第32行）",
+            "special_business_prepaid_l1": "外部申报·特定业务预缴（征）所得税额（季度预缴表口径，年度汇算填 0）",
+            "tax_supplement_l1": "外部申报·本年应补（退）所得税额（A100000 第33行＝第31行−第32行）",
         }
-        return notes
 
 
 class TaxDebitLineOut(BaseModel):
