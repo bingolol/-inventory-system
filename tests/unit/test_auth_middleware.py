@@ -21,6 +21,7 @@ def _make_user_and_token(session, username="admin"):
         password_hash=_hash_password("admin", salt),
         password_salt=salt,
         account_id=account.id,
+        role="admin",
         is_active=True,
     )
     session.add(user)

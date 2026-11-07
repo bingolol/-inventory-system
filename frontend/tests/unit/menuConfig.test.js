@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { companyMenu, personalMenu, flattenMenuEntries } from '../../src/composables/menuConfig'
+import { companyMenu, personalMenu, flattenMenuEntries, filterMenuByRole } from '../../src/composables/menuConfig'
 import { menuIcons } from '../../src/constants/menuIcons'
 
 // 菜单配置是侧栏与路由表的唯一来源，这里只测配置这份"外部契约"：
@@ -11,8 +11,8 @@ const companyEntries = flattenMenuEntries(companyMenu)
 const personalEntries = flattenMenuEntries(personalMenu)
 
 describe('菜单单一配置', () => {
-  it('公司账本菜单包含全部 25 个入口', () => {
-    expect(companyEntries).toHaveLength(25)
+  it('公司账本菜单包含全部 26 个入口', () => {
+    expect(companyEntries).toHaveLength(26)
   })
 
   it('规则库入口挂在报表与税务分组', () => {
@@ -76,6 +76,31 @@ describe('菜单单一配置', () => {
     const badged = [...companyEntries, ...personalEntries].filter(e => e.badge)
     expect(badged).toHaveLength(1)
     expect(badged[0]).toMatchObject({ path: '/intake', badge: 'intake-pending' })
+  })
+
+  it('用户管理入口挂在系统管理分组且标记 adminOnly', () => {
+    const group = companyMenu.find(item => item.title === '系统管理')
+    expect(group.children.find(item => item.path === '/users')).toMatchObject({
+      path: '/users', title: '用户管理', view: 'UsersManage', adminOnly: true,
+    })
+    // 其余入口不得顺手标 adminOnly（本期只有用户管理按角色收口）
+    const others = [...companyEntries, ...personalEntries].filter(e => e.path !== '/users')
+    expect(others.filter(e => e.adminOnly)).toEqual([])
+  })
+
+  it('filterMenuByRole：管理员看全量，普通用户滤掉 adminOnly 入口', () => {
+    const asAdmin = filterMenuByRole(companyMenu, 'admin')
+    expect(flattenMenuEntries(asAdmin)).toHaveLength(26)
+
+    const asUser = filterMenuByRole(companyMenu, 'user')
+    const userPaths = flattenMenuEntries(asUser).map(e => e.path)
+    expect(userPaths).toHaveLength(25)
+    expect(userPaths).not.toContain('/users')
+    expect(userPaths).toContain('/logs')
+    expect(userPaths).toContain('/backup')
+    // 过滤后分组不残留空壳
+    const sysGroup = asUser.find(item => item.title === '系统管理')
+    expect(sysGroup.children.map(c => c.path)).toEqual(['/logs', '/backup'])
   })
 })
 

@@ -10,6 +10,7 @@ from sqlalchemy.orm import Session
 from sqlalchemy import or_
 from database import get_db
 from dependencies import get_user_from_token
+from enums import UserRole
 from errors import BusinessError, ErrorCode
 import models
 from models import Account
@@ -18,6 +19,7 @@ from schemas.user import (
     InitialSetupRequest, AutoLoginSetupRequest,
     RefreshRequest, RefreshResponse,
     ChangePasswordRequest, UserInfoResponse, LogoutResponse,
+    CreateUserRequest, UserCreatedResponse, UserListResponse, UserListItem,
 )
 from services.taxpayer_history import record_initial_history, validate_initial_tax_fields
 
@@ -68,6 +70,7 @@ def register(body: InitialSetupRequest, db: Session = Depends(get_db)):
         password_hash=_hash_password(body.password, salt),
         password_salt=salt,
         account_id=account.id,
+        role=UserRole.ADMIN,
         is_active=True,
     )
     db.add(user)
@@ -90,6 +93,7 @@ def register(body: InitialSetupRequest, db: Session = Depends(get_db)):
         refresh_token=refresh_raw,
         username=user.username,
         account_id=user.account_id,
+        role=user.role,
         expires_in=int(ACCESS_TOKEN_TTL.total_seconds()),
     )
 
@@ -162,6 +166,7 @@ def login(body: LoginRequest, db: Session = Depends(get_db)):
         refresh_token=refresh_raw,
         username=user.username,
         account_id=user.account_id,
+        role=user.role,
         expires_in=int(ACCESS_TOKEN_TTL.total_seconds()),
     )
 
@@ -195,6 +200,7 @@ def auto_login(body: AutoLoginSetupRequest, db: Session = Depends(get_db)):
         password_hash=_hash_password(pwd, salt),
         password_salt=salt,
         account_id=acct.id,
+        role=UserRole.ADMIN,
         is_active=True,
     )
     db.add(user)
@@ -217,6 +223,7 @@ def auto_login(body: AutoLoginSetupRequest, db: Session = Depends(get_db)):
         refresh_token=refresh_raw,
         username=user.username,
         account_id=user.account_id,
+        role=user.role,
         expires_in=int(ACCESS_TOKEN_TTL.total_seconds()),
     )
 
@@ -279,7 +286,63 @@ def get_me(db: Session = Depends(get_db),
     user = _resolve_user(authorization, db)
     if user is None:
         raise HTTPException(status_code=401, detail="未登录或令牌无效")
-    return UserInfoResponse(username=user.username, account_id=user.account_id, is_active=user.is_active)
+    return UserInfoResponse(username=user.username, account_id=user.account_id,
+                            is_active=user.is_active, role=user.role)
+
+
+def _require_admin(authorization: str, db: Session) -> models.User:
+    """建号/用户管理本期唯二的权限关口；其余接口不做角色区分（下期权限迭代再收）。"""
+    user = _resolve_user(authorization, db)
+    if user is None:
+        raise HTTPException(status_code=401, detail="未登录或令牌无效")
+    if user.role != UserRole.ADMIN:
+        raise BusinessError(code=ErrorCode.AUTH_USER_MANAGE_FORBIDDEN)
+    return user
+
+
+@router.post("/api/auth/users", response_model=UserCreatedResponse)
+def create_user(body: CreateUserRequest, db: Session = Depends(get_db),
+                authorization: str = Header("", alias="Authorization")):
+    """管理员建号：新号挂建号管理员的账本、角色固定 'user'；建号不是登录，不发生令牌。"""
+    admin = _require_admin(authorization, db)
+    exists = db.query(models.User).filter(models.User.username == body.username).first()
+    if exists is not None:
+        raise BusinessError(
+            code=ErrorCode.AUTH_USERNAME_TAKEN,
+            data={"username": body.username},
+        )
+
+    salt = _generate_salt()
+    user = models.User(
+        username=body.username,
+        password_hash=_hash_password(body.password, salt),
+        password_salt=salt,
+        account_id=admin.account_id,
+        role=UserRole.USER,
+        is_active=True,
+    )
+    db.add(user)
+    db.commit()
+
+    return UserCreatedResponse(id=user.id, username=user.username,
+                               role=user.role, account_id=user.account_id)
+
+
+@router.get("/api/auth/users", response_model=UserListResponse)
+def list_users(db: Session = Depends(get_db),
+               authorization: str = Header("", alias="Authorization")):
+    _require_admin(authorization, db)
+    rows = db.query(models.User).order_by(models.User.id).all()
+    return UserListResponse(users=[
+        UserListItem(
+            id=u.id,
+            username=u.username,
+            role=u.role,
+            is_active=u.is_active,
+            created_at=u.created_at.strftime("%Y-%m-%d %H:%M") if u.created_at else "",
+        )
+        for u in rows
+    ])
 
 
 @router.post("/api/auth/logout", response_model=LogoutResponse)

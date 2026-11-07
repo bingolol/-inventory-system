@@ -56,6 +56,7 @@ export const companyMenu = [
     children: [
       { path: '/logs', title: '操作日志', desc: '查看系统所有操作记录', icon: 'Document', view: 'Logs' },
       { path: '/backup', title: '数据备份', desc: '备份和恢复系统数据', icon: 'FolderChecked', view: 'Backup' },
+      { path: '/users', title: '用户管理', desc: '管理员建号 · 用户列表', icon: 'User', view: 'UsersManage', adminOnly: true },
     ]
   },
 ]
@@ -69,4 +70,16 @@ export const personalMenu = [
 // 展平为一维叶子数组（路由表生成、单测、徽标定位都用它）
 export function flattenMenuEntries(menu) {
   return menu.flatMap(item => item.children ?? [item])
+}
+
+// 按登录角色过滤菜单：adminOnly 入口仅管理员可见，过滤后空分组整个去掉。
+// 路由表不随之收口——非 admin 直达受限页面时由后端 403 把关。
+export function filterMenuByRole(menu, role) {
+  if (role === 'admin') return menu
+  return menu
+    .filter(item => !item.adminOnly)
+    .map(item => item.children
+      ? { ...item, children: item.children.filter(ch => !ch.adminOnly) }
+      : item)
+    .filter(item => !item.children || item.children.length > 0)
 }

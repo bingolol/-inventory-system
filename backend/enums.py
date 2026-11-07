@@ -58,6 +58,13 @@ class UrbanTaxRateTier:
     OTHER = "other"
 
 
+class UserRole:
+    """系统登录角色：本期只有建号/用户列表接口按它把关，其余接口不做权限区分。"""
+    ADMIN = "admin"
+    USER = "user"
+    VALUES = [ADMIN, USER]
+
+
 class OrderStatus:
     PENDING = "pending"
     COMPLETED = "completed"

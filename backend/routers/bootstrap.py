@@ -40,6 +40,7 @@ def bootstrap_init(body: BootstrapInitRequest, db: Session = Depends(get_db)):
         password_hash=password_hash,
         password_salt=salt,
         account_id=account.id,
+        role="admin",
         is_active=True,
     ))
 

@@ -39,6 +39,7 @@ class LoginResponse(BaseModel):
     token_type: str = "bearer"
     username: str
     account_id: int
+    role: str
     expires_in: int
 
 
@@ -57,10 +58,39 @@ class ChangePasswordRequest(BaseModel):
     new_password: str = Field(..., min_length=6, description="新密码至少6位")
 
 
+class CreateUserRequest(BaseModel):
+    """管理员建号：口令强度与本人改密对齐（至少6位）。"""
+
+    username: str = Field(..., min_length=2, max_length=50, description="用户名全局唯一")
+    password: str = Field(..., min_length=6, description="密码至少6位")
+
+
+class UserCreatedResponse(BaseModel):
+    """建号不是登录：只回账号信息，不发令牌。"""
+
+    id: int
+    username: str
+    role: str
+    account_id: int
+
+
+class UserListItem(BaseModel):
+    id: int
+    username: str
+    role: str
+    is_active: bool
+    created_at: str
+
+
+class UserListResponse(BaseModel):
+    users: list[UserListItem]
+
+
 class UserInfoResponse(BaseModel):
     username: str
     account_id: int
     is_active: bool
+    role: str
 
 
 class LogoutResponse(BaseModel):
