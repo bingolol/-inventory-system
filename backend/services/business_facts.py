@@ -277,3 +277,14 @@ def fact_item(db, account_id, row, as_of):
     derived = _derive(db, account_id, row.subject_type, row.subject_id, row.fact_kind, as_of)
     item = resolve_fact(row.fact_kind, derived, row)
     return _with_subject(db, account_id, item, row.subject_type, row.subject_id) if item else None
+
+
+def recorded_value(db, account_id, subject_type, subject_id, fact_kind):
+    """当前人工记录的原始值；无记录返回 None（不推导、不猜）。
+
+    与 record_fact 同一唯一约束键（账本+对象+事实类型），读侧不另写第二套查询口径。
+    """
+    row = db.query(BusinessFactRecord).filter_by(
+        account_id=account_id, subject_type=subject_type,
+        subject_id=subject_id, fact_kind=fact_kind).first()
+    return row.value if row is not None else None

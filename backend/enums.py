@@ -282,9 +282,16 @@ class LaborEngagement:
     （超起征点由调用方给代扣额，贷 222108）；只有长期、有考勤管理关系的雇佣
     才走 2211 工资（代扣在发放环节，走既有付款链路）。判定依据随事实记录写入来源与证据。
     取值同时是业务事实 labor_engagement 的合法值（schemas/business_fact.py 引用这里）。
+    待核是显式状态不是默认值：只许关联已有垫付单（不新开付款、不代扣），
+    确认正式性质前禁止结转。
     """
     ONE_OFF = "一次性劳务"      # 默认口径：劳务费，可代扣劳务报酬个税
     LONG_TERM = "长期雇佣"      # 走 2211 应付职工薪酬计提
+    PENDING = "用工性质待核"    # 只关联已有垫付单；确认前禁结转
+
+
+# 确认端点的合法目标：待核是被确认对象，不是确认目标
+LABOR_ENGAGEMENT_CONFIRMED_VALUES = (LaborEngagement.ONE_OFF, LaborEngagement.LONG_TERM)
 
 
 class ReportSourceKind:
@@ -655,6 +662,7 @@ ENUM_LABELS = {
     "labor_engagement": {
         LaborEngagement.ONE_OFF: "一次性劳务",
         LaborEngagement.LONG_TERM: "长期雇佣",
+        LaborEngagement.PENDING: "用工性质待核",
     },
     "intake_business_kind": INTAKE_BUSINESS_KIND_LABELS,
     "intake_settlement": INTAKE_SETTLEMENT_LABELS,

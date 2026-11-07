@@ -4,14 +4,16 @@ from datetime import date
 from decimal import Decimal
 from typing import Optional
 
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from enums import (
+    LABOR_ENGAGEMENT_CONFIRMED_VALUES,
     LABOR_ENGAGEMENT_VALUES,
     PROJECT_COST_CHANNEL_VALUES,
     PROJECT_COST_ENTRY_TYPE_VALUES,
     PROJECT_COST_SELF_POSTED_SOURCES,
     PROJECT_STATUS_VALUES,
+    LaborEngagement,
     ProjectCostEntryType,
     ProjectStatus,
 )
@@ -86,7 +88,8 @@ class ProjectCostEntryCreate(BaseModel):
     partner_id: Optional[int] = Field(None, gt=0, description="对手方 ID（挂账/付款对象）")
     partner_type: Optional[str] = Field(None, max_length=50, description="对手方类型：supplier/advancer 等")
     labor_engagement: Optional[str] = Field(
-        None, description="用工性质（labor 行必填）：一次性劳务 / 长期雇佣")
+        None, description="用工性质（labor 行必填）：一次性劳务 / 长期雇佣 / 用工性质待核"
+                          "（待核只许关联已有垫付单，确认前禁结转）")
     labor_evidence_source: str = Field(
         default="", max_length=50,
         description="用工性质判定依据来源：user_statement/screenshot/system_query/file_recognition")
@@ -186,6 +189,11 @@ class ProjectCostEntryCreate(BaseModel):
                       "credit_account_code": self.channel,
                       "valid_values_text": legal_values_text(LABOR_ENGAGEMENT_VALUES)},
             )
+        if self.labor_engagement == LaborEngagement.PENDING and self.personal_advance_id is None:
+            raise BusinessError(
+                code=ErrorCode.PROJECT_LABOR_PENDING_REQUIRES_ADVANCE,
+                data={"field_label": "缺少 personal_advance_id（待核只许关联已有垫付单，不能新开付款）"},
+            )
         if (self.source_type is None) != (self.source_id is None):
             raise BusinessError(
                 code=ErrorCode.VALIDATION_ERROR,
@@ -244,3 +252,35 @@ class ProjectCostTransferReverse(BaseModel):
     reversal_date: Optional[date] = Field(
         None, description="红冲凭证业务日期；缺省沿用原结转日期（与既有冲红口径一致）")
     notes: str = Field(default="", max_length=500)
+
+
+class ProjectLaborConfirm(BaseModel):
+    """确认待核人工行的最终用工性质：只收正式值，判定依据必填。
+
+    extra=forbid：金额/通道/凭证不在确认范围——确认只写业务事实与解锁结转，
+    不改任何凭证；重分类或税务处理另走正式通道。
+    """
+    model_config = ConfigDict(extra="forbid")
+
+    labor_engagement: str = Field(
+        ..., description="最终用工性质：一次性劳务 / 长期雇佣（待核是被确认对象，不能作为目标）")
+    labor_evidence_source: str = Field(
+        ..., max_length=50,
+        description="判定依据来源：user_statement/screenshot/system_query/file_recognition")
+    labor_evidence_detail: str = Field(
+        ..., max_length=2000, description="判定依据（必填，写明谁、何时、如何确认）")
+
+    @model_validator(mode="after")
+    def _validate_values(self):
+        if self.labor_engagement not in LABOR_ENGAGEMENT_CONFIRMED_VALUES:
+            raise BusinessError(
+                code=ErrorCode.PROJECT_LABOR_CONFIRM_INVALID,
+                data={"details": "确认目标只能是正式用工性质："
+                      + legal_values_text(LABOR_ENGAGEMENT_CONFIRMED_VALUES)},
+            )
+        if not self.labor_evidence_detail.strip():
+            raise BusinessError(
+                code=ErrorCode.PROJECT_LABOR_CONFIRM_INVALID,
+                data={"details": "判定依据必填，写明谁、何时、如何确认"},
+            )
+        return self

@@ -24,13 +24,14 @@ from account_codes import MAIN_BUSINESS_COST, PRODUCTION_COST
 from commands.base import Command, CommandHandler, register
 from crud.base import log_op
 from domain.project_cost import needs_pending_details, with_pending_details_caveat
-from enums import ProjectCostTransferStatus
+from enums import LaborEngagement, ProjectCostEntryType, ProjectCostTransferStatus
 from errors import BusinessError, ErrorCode
 from finance_integration import post_journal, reverse_journal
 from lineage import reads, writes
 from operation_result import EntityType, OperationResult, OperationType
 from schemas.project import ProjectCostTransferCreate, ProjectCostTransferReverse
 from services.accounting_periods import is_period_closed, period_label
+from services.business_facts import recorded_value
 from utils import Q2, _d
 from utils.price import ROUND_HALF_UP
 from models import ProjectCostEntry, ProjectCostTransfer, ProjectCostTransferItem
@@ -235,6 +236,21 @@ class TransferProjectCostHandler(CommandHandler):
                     data={"entry_id": closed[0],
                           "transfer_id": _consuming_batch_id(db, cmd.account_id, closed[0])},
                 )
+
+        # 用工性质待核的人工行禁结转：性质未定不进主营业务成本，确认后才放行。
+        # 事实值读 business_facts 唯一入口，不在这里另写查询口径。
+        pending_ids = [
+            entry.id for entry in entries
+            if entry.entry_type == ProjectCostEntryType.LABOR
+            and recorded_value(db, cmd.account_id, EntityType.PROJECT_COST_ENTRY.value,
+                               entry.id, "labor_engagement") == LaborEngagement.PENDING
+        ]
+        if pending_ids:
+            raise BusinessError(
+                code=ErrorCode.PROJECT_LABOR_ENGAGEMENT_PENDING,
+                data={"project_name": project.name,
+                      "entry_ids": "、".join(f"#{entry_id}" for entry_id in pending_ids)},
+            )
 
         # ── 月结门禁：期间关闭后禁止再往该期间过账结转凭证 ──
         # 整项目重发/按批次重发的幂等命中已在上面只读返回，走到这里就是真实新写入。

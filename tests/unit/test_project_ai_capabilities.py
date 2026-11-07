@@ -13,6 +13,7 @@ PROJECT_ENDPOINTS = {
     ('POST', '/api/projects'),
     ('POST', '/api/projects/issues'),
     ('POST', '/api/projects/cost-entries'),
+    ('POST', '/api/projects/cost-entries/{entry_id}/confirm-labor'),
     ('POST', '/api/projects/transfers'),
     ('POST', '/api/projects/transfers/reverse'),
 }
@@ -52,3 +53,15 @@ def test_hardware_entry_documents_link_only_and_pending_details():
     # 候选清单入口存在且说明「不要手填金额或单据号」
     candidates = _project_capabilities()[('GET', '/api/projects/collectable-advances')]
     assert '不要手填' in candidates.desc
+
+
+def test_pending_labor_documents_advance_only_and_confirm_gate():
+    """待核人工（#293）：提示写明只许关联垫付、确认前禁结转，确认入口依据必填。"""
+    cap = _project_capabilities()[('POST', '/api/projects/cost-entries')]
+    assert '用工性质待核' in cap.params_hint
+    assert '确认前禁结转' in cap.params_hint
+    confirm = _project_capabilities()[('POST', '/api/projects/cost-entries/{entry_id}/confirm-labor')]
+    assert '不改任何凭证' in confirm.desc
+    assert 'labor_evidence_detail' in confirm.params_hint
+    transfer = _project_capabilities()[('POST', '/api/projects/transfers')]
+    assert '待核' in transfer.desc and 'confirm-labor' in transfer.desc

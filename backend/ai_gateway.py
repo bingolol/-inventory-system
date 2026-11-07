@@ -120,9 +120,15 @@ AI_CAPABILITIES: list[Capability] = [
                params_hint="project_id,entry_type(outsource_services/labor/hardware_no_invoice),amount(引用垫付单时可省略，取垫付单金额),"
                            "entry_date,channel(payable/cash/bank/payroll，引用垫付单时不填),personal_advance_id?,"
                            "withholding_tax_amount?(引用垫付单必须为 0),bank_account_id?(bank),partner_id+partner_type?,"
-                           "labor 必填 labor_engagement(一次性劳务/长期雇佣)+labor_evidence_source+labor_evidence_detail,"
+                           "labor 必填 labor_engagement(一次性劳务/长期雇佣/用工性质待核)+labor_evidence_source+labor_evidence_detail,"
+                           "用工性质待核只许 personal_advance_id 形态（不新开付款、代扣必须 0），确认前禁结转,"
                            "hardware_no_invoice 必填 personal_advance_id 且 notes 写明「暂称/日期暂估/明细及票据待核」,idempotency_key?", replaces=[]),
-    Capability("POST",   "/api/projects/transfers", "项目完工结转（借 6401 主营业务成本/贷 4001 生产成本），整项目或按归集行勾选",
+    Capability("POST",   "/api/projects/cost-entries/{entry_id}/confirm-labor",
+               "确认待核人工行的最终用工性质：只写业务事实与解锁结转，不改任何凭证；同值重复确认返回原结果，已确认性质改判走业务事实更正入口",
+               canonical=True,
+               params_hint="labor_engagement(一次性劳务/长期雇佣),labor_evidence_source(user_statement/screenshot/system_query/file_recognition),"
+                           "labor_evidence_detail(必填，写明谁、何时、如何确认)", replaces=[]),
+    Capability("POST",   "/api/projects/transfers", "项目完工结转（借 6401 主营业务成本/贷 4001 生产成本），整项目或按归集行勾选；用工性质待核的人工行拒绝结转并点名，先走 confirm-labor 确认",
                canonical=True, params_hint="project_id,transfer_date,entry_ids?(缺省结转全部未结转行，空列表拒绝),expected_amount?(提供则写库前逐分勾稽)", replaces=[]),
     Capability("POST",   "/api/projects/transfers/reverse", "红冲一次结转批次：归集行重新未结转，原凭证与明细保留",
                canonical=True, params_hint="transfer_id,reversal_date?,notes?", replaces=[]),
