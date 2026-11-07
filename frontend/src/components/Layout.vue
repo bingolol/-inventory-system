@@ -131,7 +131,7 @@ import accountsApi from '../api/accounts'
 import productsApi from '../api/products'
 import { useAccountStore } from '../stores/account'
 import { useAuthStore } from '../stores/auth'
-import { companyMenu, personalMenu, flattenMenuEntries } from '../composables/menuConfig'
+import { companyMenu, personalMenu, flattenMenuEntries, filterMenuByRole } from '../composables/menuConfig'
 import { useAccountManagement } from '../composables/useAccountManagement'
 import { menuIcons } from '../constants/menuIcons'
 import { matchMenuPath } from '../utils/menuActive'
@@ -238,7 +238,10 @@ const currentAccountId = computed({
 })
 const currentAccount = computed(() => accountStore.currentAccount)
 const selectedAccountExists = computed(() => accountStore.accounts.some(account => String(account.id) === accountStore.currentAccountId))
-const menuItems = computed(() => currentAccount.value?.type === 'company' ? companyMenu : personalMenu)
+const menuItems = computed(() => {
+  const base = currentAccount.value?.type === 'company' ? companyMenu : personalMenu
+  return filterMenuByRole(base, authStore.role)
+})
 
 const updateDate = () => { currentDate.value = new Date().toLocaleDateString('zh-CN', { year: 'numeric', month: '2-digit', day: '2-digit', weekday: 'short' }) }
 

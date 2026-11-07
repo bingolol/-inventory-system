@@ -6,6 +6,7 @@ const STORAGE_KEY_REFRESH = 'auth_refresh_token'
 const STORAGE_KEY_USERNAME = 'auth_username'
 const STORAGE_KEY_ACCOUNT_ID = 'auth_account_id'
 const STORAGE_KEY_EXPIRES = 'auth_expires_at'
+const STORAGE_KEY_ROLE = 'auth_role'
 
 function _now() {
   return Date.now()
@@ -18,11 +19,13 @@ export const useAuthStore = defineStore('auth', {
     username: localStorage.getItem(STORAGE_KEY_USERNAME) || '',
     accountId: parseInt(localStorage.getItem(STORAGE_KEY_ACCOUNT_ID) || '0'),
     expiresAt: parseInt(localStorage.getItem(STORAGE_KEY_EXPIRES) || '0'),
+    role: localStorage.getItem(STORAGE_KEY_ROLE) || '',
   }),
 
   getters: {
     isLoggedIn: (state) => !!state.accessToken && _now() < state.expiresAt,
     needsRefresh: (state) => !!state.refreshToken && !!state.accessToken && _now() >= state.expiresAt - 300000,
+    isAdmin: (state) => state.role === 'admin',
   },
 
   actions: {
@@ -33,6 +36,7 @@ export const useAuthStore = defineStore('auth', {
         localStorage.setItem(STORAGE_KEY_USERNAME, this.username)
         localStorage.setItem(STORAGE_KEY_ACCOUNT_ID, String(this.accountId))
         localStorage.setItem(STORAGE_KEY_EXPIRES, String(this.expiresAt))
+        localStorage.setItem(STORAGE_KEY_ROLE, this.role)
       }
     },
 
@@ -42,6 +46,7 @@ export const useAuthStore = defineStore('auth', {
       localStorage.removeItem(STORAGE_KEY_USERNAME)
       localStorage.removeItem(STORAGE_KEY_ACCOUNT_ID)
       localStorage.removeItem(STORAGE_KEY_EXPIRES)
+      localStorage.removeItem(STORAGE_KEY_ROLE)
     },
 
     async login(username, password) {
@@ -50,6 +55,7 @@ export const useAuthStore = defineStore('auth', {
       this.refreshToken = data.refresh_token
       this.username = data.username
       this.accountId = data.account_id
+      this.role = data.role || ''
       this.expiresAt = _now() + (data.expires_in || 7200) * 1000
       this._persist()
       return data
@@ -61,6 +67,7 @@ export const useAuthStore = defineStore('auth', {
       this.refreshToken = data.refresh_token
       this.username = data.username
       this.accountId = data.account_id
+      this.role = data.role || ''
       this.expiresAt = _now() + (data.expires_in || 7200) * 1000
       this._persist()
       return data
@@ -72,6 +79,7 @@ export const useAuthStore = defineStore('auth', {
       this.refreshToken = data.refresh_token
       this.username = data.username
       this.accountId = data.account_id
+      this.role = data.role || ''
       this.expiresAt = _now() + (data.expires_in || 7200) * 1000
       this._persist()
       return data
@@ -98,7 +106,11 @@ export const useAuthStore = defineStore('auth', {
       }
       if (!this.isLoggedIn) return false
       try {
-        await api.get('/auth/me')
+        const me = await api.get('/auth/me')
+        if (me.role && me.role !== this.role) {
+          this.role = me.role
+          this._persist()
+        }
         return true
       } catch {
         return false
@@ -120,6 +132,7 @@ export const useAuthStore = defineStore('auth', {
       this.username = ''
       this.accountId = 0
       this.expiresAt = 0
+      this.role = ''
       this._clearStorage()
     },
   },

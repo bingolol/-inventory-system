@@ -31,6 +31,7 @@ def legacy_user(db):
         password_hash=_legacy_hash("legacy-pass-9"),
         password_salt=None,
         account_id=1,
+        role="admin",
         is_active=True,
     )
     db.add(user)
@@ -46,6 +47,7 @@ def modern_user(db):
         password_hash=_pbkdf2_hash("fresh-pass", salt),
         password_salt=salt,
         account_id=1,
+        role="admin",
         is_active=True,
     )
     db.add(user)

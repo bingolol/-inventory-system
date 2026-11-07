@@ -18,6 +18,8 @@ LEGACY_BACKFILL = {
     # 归集行计数与结转状态：结转单创建即过账，存量行为 0 行/过账态
     ("project_cost_transfers", "entry_count"): "0",
     ("project_cost_transfers", "status"): "'posted'",
+    # 存量用户一律视为管理员：唯一使用者即系统管理员，新号只能由管理员建出（role='user'）
+    ("users", "role"): "'admin'",
     # 注意：accounts.urban_tax_rate_tier_l3 故意不登记——城建税档次是逐账本的
     # 政策事实，不许迁移代填；旧库缺此列时启动报错，由操作者显式定档后登记。
 }

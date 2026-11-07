@@ -234,6 +234,10 @@ class ErrorCode(str, Enum):
     OPERATOR_NOT_IDENTIFIED = "OPERATOR_NOT_IDENTIFIED"
     # 首次初始化不以猜出来的口令建号（#243）
     AUTO_LOGIN_PASSWORD_NOT_CONFIGURED = "AUTO_LOGIN_PASSWORD_NOT_CONFIGURED"
+    # 建号/用户管理仅限管理员（#300）
+    AUTH_USER_MANAGE_FORBIDDEN = "AUTH_USER_MANAGE_FORBIDDEN"
+    # 建号用户名与现有用户冲突（#300）
+    AUTH_USERNAME_TAKEN = "AUTH_USERNAME_TAKEN"
 
 
 # ErrorCode → (HTTP status, default action, 中文消息模板, AI指令)
@@ -861,6 +865,16 @@ ERROR_REGISTRY: dict[ErrorCode, tuple[int, ActionType, str, str]] = {
         "请由管理员设置该变量后重试，或改用注册接口填写口令。",
         "STOP_RETRYING. 不得为 AUTO_LOGIN_PASSWORD 填默认口令、随机口令或从别处借值；"
         "口令只能由用户在环境里显式提供，或走 /api/auth/register 由用户自己填写。"
+    ),
+    ErrorCode.AUTH_USER_MANAGE_FORBIDDEN: (
+        403, ActionType.CONTACT_ADMIN,
+        "创建用户、查看用户列表仅限管理员账号；当前登录账号没有管理员角色。",
+        "STOP_RETRYING. 不得重试或绕过角色检查；如确需开号，请由系统管理员登录后操作。"
+    ),
+    ErrorCode.AUTH_USERNAME_TAKEN: (
+        409, ActionType.USER_INPUT,
+        "用户名已存在：{username}，请换一个用户名。",
+        "STOP_RETRYING. 用户名全局唯一，换名即可，不得覆盖或改动现有账号。"
     ),
 }
 

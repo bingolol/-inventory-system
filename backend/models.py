@@ -23,6 +23,8 @@ class User(Base):
     password_hash = Column(String(128), nullable=False, comment="密码哈希(PBKDF2)")
     password_salt = Column(String(32), nullable=True, comment="密码盐(NULL表示旧SHA256格式)")
     account_id = Column(Integer, ForeignKey("accounts.id"), nullable=False, comment="默认账本")
+    # 无声明默认值：创建用户必须显式给 role；旧库补列由 LEGACY_BACKFILL 登记为 admin
+    role = Column(String(20), nullable=False, comment="系统角色(admin/user)")
     is_active = Column(Boolean, default=True)
     created_at = Column(DateTime, default=datetime.now)
 
