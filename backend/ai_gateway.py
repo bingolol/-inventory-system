@@ -106,17 +106,22 @@ AI_CAPABILITIES: list[Capability] = [
     Capability("POST",   "/api/personal-advances/{id}/repayments/{repayment_id}/reverse", "红冲单笔偿还记录", canonical=True, replaces=[]),
     # ── 项目成本归集（#165/#166/#183/#167）──
     # 五端点对 AI 开放：与前端同一批正式业务接口（校验、幂等、审计一致），能力发现接口同列。
+    Capability("GET",    "/api/projects/collectable-advances",
+               "可关联到项目的硬件垫付单候选（借方 4001、未冲红、有已过账凭证、尚未被归集）；关联前先读它，不要手填金额或单据号",
+               canonical=True, params_hint="无入参；返回 items[].id/advance_no/amount/advance_date/voucher_ref/collectable", replaces=[]),
     Capability("POST",   "/api/projects", "创建项目主档（同账套重名明确拒绝，不自动改名）",
                canonical=True, params_hint="name,status(active/closed，缺省 active)", replaces=[]),
     Capability("POST",   "/api/projects/issues", "项目领用出库：存货 → 4001 生产成本，金额取移动加权实际成本",
                canonical=True, params_hint="project_id,product_id,quantity,issue_date,idempotency_key?,notes?", replaces=[]),
     Capability("POST",   "/api/projects/cost-entries",
-               "外包/人工归集行（借 4001）：自带付款通道过账，或引用已过账未冲红、借方为 4001 的个人垫付单沿用其凭证（不重复过账）",
+               "项目成本归集行（借 4001）：外包/人工自带付款通道过账，或引用已过账未冲红、借方为 4001 的个人垫付单沿用其凭证（不重复过账）；"
+               "无票硬件（hardware_no_invoice，明细待核）只做关联，不生成付款/应付款/第二张生产成本凭证",
                canonical=True,
-               params_hint="project_id,entry_type(outsource_services/labor),amount(引用垫付单时可省略，取垫付单金额),"
+               params_hint="project_id,entry_type(outsource_services/labor/hardware_no_invoice),amount(引用垫付单时可省略，取垫付单金额),"
                            "entry_date,channel(payable/cash/bank/payroll，引用垫付单时不填),personal_advance_id?,"
                            "withholding_tax_amount?(引用垫付单必须为 0),bank_account_id?(bank),partner_id+partner_type?,"
-                           "labor 必填 labor_engagement(一次性劳务/长期雇佣)+labor_evidence_source+labor_evidence_detail,idempotency_key?", replaces=[]),
+                           "labor 必填 labor_engagement(一次性劳务/长期雇佣)+labor_evidence_source+labor_evidence_detail,"
+                           "hardware_no_invoice 必填 personal_advance_id 且 notes 写明「暂称/日期暂估/明细及票据待核」,idempotency_key?", replaces=[]),
     Capability("POST",   "/api/projects/transfers", "项目完工结转（借 6401 主营业务成本/贷 4001 生产成本），整项目或按归集行勾选",
                canonical=True, params_hint="project_id,transfer_date,entry_ids?(缺省结转全部未结转行，空列表拒绝),expected_amount?(提供则写库前逐分勾稽)", replaces=[]),
     Capability("POST",   "/api/projects/transfers/reverse", "红冲一次结转批次：归集行重新未结转，原凭证与明细保留",

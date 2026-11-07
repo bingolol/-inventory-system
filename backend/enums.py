@@ -238,10 +238,16 @@ class ProjectCostEntryType:
 
     硬件领用走"项目领用"命令（借 4001 生产成本/贷 1403 或 1405，来源为存货出库流水）；
     外包/人工不进存货，付款即挂行。
+
+    `hardware_no_invoice` 是第三条线（#290）：历史硬件支出已由个人垫付过账（借 4001/贷 2241），
+    但没有发票、没有采购单、也没有存货数量账，因此既走不了领用出库，也不属于外包服务或人工。
+    该类型只做「项目 ↔ 已有垫付单」的关联，凭证沿用那张垫付单，不新生成付款、应付款或第二张
+    生产成本凭证；金额与日期都是暂估口径，「一批」只是金额汇总的暂称，明细/票据待核。
     """
     ISSUE_MATERIALS = "issue_materials"          # 领用材料/硬件（存货出库转归集）
     OUTSOURCE_SERVICES = "outsource_services"    # 外包服务（按实际对手方逐笔登记）
     LABOR = "labor"                              # 直接人工（一次性临时工默认劳务费）
+    HARDWARE_NO_INVOICE = "hardware_no_invoice"  # 无票硬件（明细待核；只关联已有垫付单，不重复过账）
 
 
 class ProjectCostTransferStatus:
@@ -634,6 +640,7 @@ ENUM_LABELS = {
         ProjectCostEntryType.ISSUE_MATERIALS: "领用材料",
         ProjectCostEntryType.OUTSOURCE_SERVICES: "外包服务",
         ProjectCostEntryType.LABOR: "人工",
+        ProjectCostEntryType.HARDWARE_NO_INVOICE: "无票硬件（明细待核）",
     },
     "project_cost_channel": {
         ProjectCostChannel.PAYABLE: "挂应付账款",

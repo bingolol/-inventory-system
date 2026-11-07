@@ -1,12 +1,15 @@
-"""#167 项目写接口在 AI 能力白名单里的登记形状。
+"""项目接口在 AI 能力白名单里的登记形状（#167/#290）。
 
 五端点 canonical=True（bigboss 在 #167 验收后确认开放）：AI 走与前端同一批正式
 业务接口，能力发现接口同列。本用例钉住登记要全（漏一条就是 AI 拿不到的能力）、
 开放状态不能被顺手改回 False、以及垫付归集入口的防重复过账提示。
+
+#290 增补：无票硬件关联入口要先读候选清单，AI 不得手填垫付单金额或单据号。
 """
 from ai_gateway import AI_CAPABILITIES, _match
 
-PROJECT_WRITE_ENDPOINTS = {
+PROJECT_ENDPOINTS = {
+    ('GET', '/api/projects/collectable-advances'),
     ('POST', '/api/projects'),
     ('POST', '/api/projects/issues'),
     ('POST', '/api/projects/cost-entries'),
@@ -20,13 +23,13 @@ def _project_capabilities():
             if cap.path.startswith('/api/projects')}
 
 
-def test_all_project_write_endpoints_are_registered():
+def test_all_project_endpoints_are_registered():
     registered = _project_capabilities()
-    assert set(registered) == PROJECT_WRITE_ENDPOINTS
+    assert set(registered) == PROJECT_ENDPOINTS
 
 
-def test_all_project_write_endpoints_open_to_ai_writes():
-    """canonical=True：五端点全部放行 AI 写通道，入参提示与匹配判据保持可用。"""
+def test_all_project_endpoints_open_to_ai():
+    """canonical=True：项目端点全部放行 AI 通道，入参提示与匹配判据保持可用。"""
     for (method, path), cap in _project_capabilities().items():
         assert cap.canonical is True, f'{method} {path} 的放行状态被改了'
         assert cap.params_hint, f'{method} {path} 缺入参提示，AI 无从照填入参'
@@ -38,3 +41,14 @@ def test_advance_collection_entry_documents_no_double_posting():
     cap = _project_capabilities()[('POST', '/api/projects/cost-entries')]
     assert 'personal_advance_id' in cap.params_hint
     assert '垫付' in cap.desc and '不重复过账' in cap.desc
+
+
+def test_hardware_entry_documents_link_only_and_pending_details():
+    """无票硬件入口：提示要写明「只关联、不重复过账」以及说明必填的三件事。"""
+    cap = _project_capabilities()[('POST', '/api/projects/cost-entries')]
+    assert 'hardware_no_invoice' in cap.params_hint
+    assert '明细待核' in cap.desc
+    assert '暂称' in cap.params_hint and '待核' in cap.params_hint
+    # 候选清单入口存在且说明「不要手填金额或单据号」
+    candidates = _project_capabilities()[('GET', '/api/projects/collectable-advances')]
+    assert '不要手填' in candidates.desc

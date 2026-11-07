@@ -23,6 +23,7 @@ import models
 from account_codes import MAIN_BUSINESS_COST, PRODUCTION_COST
 from commands.base import Command, CommandHandler, register
 from crud.base import log_op
+from domain.project_cost import needs_pending_details, with_pending_details_caveat
 from enums import ProjectCostTransferStatus
 from errors import BusinessError, ErrorCode
 from finance_integration import post_journal, reverse_journal
@@ -151,6 +152,10 @@ def _transfer_result(batch, project, *, operation: OperationType = OperationType
             f"已按未结转归集行合计结转（借 {MAIN_BUSINESS_COST} 主营业务成本、"
             f"贷 {PRODUCTION_COST} 生产成本）；利润表“减：营业成本”行随之增加，"
             "生产成本期末借方余额相应减少，未完工项目余额仍留在资产负债表存货类。"
+            + (f"；本批次含明细及票据待核的无票硬件行，说明已随批次备注保留：{batch.notes}"
+               if operation is OperationType.CREATE and batch.notes
+               and any(needs_pending_details(i.cost_entry.entry_type)
+                       for i in batch.items if i.cost_entry) else "")
             if operation is OperationType.CREATE else
             "已红冲本次结转：原结转凭证与明细行保留不删（审计轨迹靠新凭证），"
             "该批次关联的归集行重新变为未结转，可再次结转。"
@@ -251,6 +256,8 @@ class TransferProjectCostHandler(CommandHandler):
             )
 
         # ── 落批次 + 明细 ──
+        # 批次里只要有无票硬件行，待核说明就跟着批次走：结转后「未结转」状态消失，
+        # 说明只留在归集行上时，结转台账与月结提示都看不到它了（#290）。
         batch = models.ProjectCostTransfer(
             account_id=cmd.account_id,
             project_id=project.id,
@@ -258,7 +265,7 @@ class TransferProjectCostHandler(CommandHandler):
             entry_count=len(entries),
             status=ProjectCostTransferStatus.POSTED,
             transfer_date=data.transfer_date,
-            notes=data.notes,
+            notes=with_pending_details_caveat(data.notes, [e.entry_type for e in entries]),
         )
         db.add(batch)
         db.flush()

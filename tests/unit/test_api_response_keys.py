@@ -289,6 +289,8 @@ KNOWN_UNRESOLVED_ENDPOINTS: frozenset[tuple[str, str]] = frozenset({
     # 命令派发注册（router.add_api_route + dispatch_endpoint）的写端点：响应是 OperationResult
     # 统一包装，handler 里没有 dict 字面量可解析，键形状由命令层用例核对
     ('POST', '/api/projects'),
+    # 无票硬件关联入口（#290）：同样是命令派发，响应由 OperationResult 统一包装
+    ('POST', '/api/projects/cost-entries'),
     ('POST', '/api/projects/transfers'),
     ('POST', '/api/projects/transfers/reverse'),
     ('POST', '/api/receipts'),
