@@ -1,4 +1,4 @@
-from pydantic import BaseModel, Field, ConfigDict
+from pydantic import BaseModel, Field, ConfigDict, computed_field
 from typing import Optional, List
 from datetime import date, datetime
 from decimal import Decimal
@@ -579,6 +579,27 @@ class IncomeTaxDeclarationOut(BaseModel):
     created_at: datetime
 
     model_config = ConfigDict(from_attributes=True)
+
+    @computed_field  # type: ignore[prop-decorator]
+    @property
+    def caliber_notes(self) -> dict[str, str]:
+        """字段级口径标注（#297）：系统测算的本期数与外部申报的本年累计同表分列，
+        不标口径会被直接混用——官方 A200000 对应行次按本年累计填列。"""
+        notes = {
+            "operating_revenue_l1": "系统测算·本季本期数（属期窗口）——官方 A200000 营业收入按本年累计填列，不可直接对照",
+            "operating_cost_l1": "系统测算·本季本期数（属期窗口）——官方 A200000 营业成本按本年累计填列，不可直接对照",
+            "tax_and_surcharge_l1": "系统测算·本季本期数（利润表口径对照槽位）",
+            "operating_expenses_l1": "系统测算·本季本期数（利润表口径对照槽位）",
+            "actual_profit_l1": "系统测算·本季本期数——官方 A200000 实际利润额按本年累计填列，不可直接对照",
+            "tax_rate_l1": "系统测算·适用税率",
+            "tax_payable_l1": "申报口径应纳税额=实际应纳+减免",
+            "reduction_amount_l1": "外部申报·减免所得税额（未录入时取系统测算值）",
+            "actual_tax_payable_l1": "外部申报·实际应纳所得税额（未录入时取系统测算值）",
+            "declared_prepaid_cumulative_l1": "外部申报·第30行 本年累计已预缴所得税额",
+            "special_business_prepaid_l1": "外部申报·特定业务预缴（征）所得税额",
+            "tax_supplement_l1": "外部申报·第32行 本期应补（退）所得税额",
+        }
+        return notes
 
 
 class TaxDebitLineOut(BaseModel):
