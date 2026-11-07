@@ -419,3 +419,53 @@ class TestPaymentRegistrationConvert:
         resp = _convert(client, 99999)
         assert resp.status_code == 404, resp.text
         assert resp.json()["error"]["code"] == "TAX_PAYMENT_REGISTRATION_NOT_FOUND"
+
+
+class TestAIOperatorChannel:
+    """AI 通道（X-Operator: ai）：三端点在白名单内（canonical=True），走同一命令层。
+
+    登记响应为 AI 网关包装（ok/entity/operation），幂等键重放返回原登记；
+    转正护栏（未核实拒/等额校验/防重）由命令层给出，与 user 通道同一套。
+    """
+
+    AI_HEADERS = make_headers("ai")
+
+    def test_ai_register_wrapped_and_idempotent_replay(self, client):
+        key = "ai-pay-reg-1"
+        payload = {
+            "tax_type": "income_tax", "tax_period": "2026",
+            "amount_l1": "100.00", "idempotency_key": key,
+        }
+        resp = client.post("/api/tax/payment-registrations",
+                           json=payload, headers=self.AI_HEADERS)
+        assert resp.status_code == 200, resp.text
+        body = resp.json()
+        assert body["ok"] is True and body["operation"] == "created", body
+        data = body["entity"]["data"]
+        assert data["tax_type"] == "income_tax"
+        assert data["idempotency_key"] == key
+
+        replay = client.post("/api/tax/payment-registrations",
+                             json=payload, headers=self.AI_HEADERS)
+        assert replay.status_code == 200, replay.text
+        assert replay.json()["entity"]["data"]["id"] == data["id"]
+
+    def test_ai_patch_and_convert_guardrails_match_user_channel(self, client):
+        created = client.post("/api/tax/payment-registrations", json={
+            "tax_type": "income_tax", "tax_period": "2026",
+            "amount_l1": "100.00",
+        }, headers=self.AI_HEADERS).json()["entity"]["data"]
+        registration_id = created["id"]
+
+        patched = client.patch(
+            f"/api/tax/payment-registrations/{registration_id}",
+            json={"payer_name_l1": "bigboss"}, headers=self.AI_HEADERS)
+        assert patched.status_code == 200, patched.text
+        assert patched.json()["entity"]["data"]["payer_name_l1"] == "bigboss"
+
+        converted = client.post(
+            f"/api/tax/payment-registrations/{registration_id}/convert",
+            headers=self.AI_HEADERS)
+        assert converted.status_code == 422, converted.text
+        error = converted.json()["entity"]["error"]
+        assert error["code"] == "TAX_PAYMENT_REGISTRATION_NOT_VERIFIED", error
