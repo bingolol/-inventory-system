@@ -5,6 +5,28 @@
       差额只展示来源，不自动补税、退税或抵减下期。
     </p>
 
+    <div v-if="debitBalance && Number(debitBalance.debit_balance) > 0"
+         class="paydiff-debit" data-testid="income-tax-debit-balance" role="alert">
+      <p class="paydiff-debit-title">
+        应交所得税（{{ debitBalance.account_code }} {{ debitBalance.account_name }}）借方余额
+        {{ formatMoney(debitBalance.debit_balance) }}：
+        <el-tag type="warning" size="small">{{ debitBalance.status_label }}</el-tag>
+      </p>
+      <p class="paydiff-note">{{ debitBalance.note }}</p>
+      <p class="paydiff-note">
+        账面已计提 {{ formatMoney(debitBalance.accrued_net) }}；
+        缴款净额 {{ formatMoney(debitBalance.paid_net) }}。
+      </p>
+      <ul v-if="debitBalance.entries?.length" class="paydiff-entries">
+        <li v-for="entry in debitBalance.entries" :key="entry.payment_id">
+          缴款记录#{{ entry.payment_id }}：{{ formatMoney(entry.amount) }}
+          <span v-if="entry.tax_period">· 属期 {{ entry.tax_period }}</span>
+          <span v-if="entry.payment_date">· 缴款日 {{ String(entry.payment_date).slice(0, 10) }}</span>
+          · 申报快照{{ entry.declaration_snapshot_id ? `#${entry.declaration_snapshot_id}` : '缺（待核）' }}
+        </li>
+      </ul>
+    </div>
+
     <el-table :data="rows" stripe v-loading="loading" empty-text="暂无申报或缴款记录">
       <el-table-column label="税种" width="100">
         <template #default="{ row }">{{ row.tax_type_label }}</template>
@@ -53,10 +75,12 @@
 <script setup>
 // 税款缴款差异区块（#289）：三口径并列只展示，不调平、不改任何数字。
 // 申报侧缺快照显示「未知」而不是 0；登记行保留双日期与待核标记。
+// #296：222105 借方余额（缴款已入账、计提未核实）以「性质待核」警示区并列展示。
 import { ref, computed } from 'vue'
 import { handleError } from '../utils/errorHandler'
 import { useAccountAwareData } from '../composables/useAccountAwareData'
 import { getPaymentDifferences } from '../api/taxDeclaration'
+import { formatMoney } from '../utils/format'
 import {
   declaredSourceText, displayOrUnknown, paidSourceText, registeredSourceText,
 } from '../utils/taxPayment'
@@ -64,6 +88,7 @@ import {
 const loading = ref(false)
 const rows = ref([])
 const notes = ref([])
+const debitBalance = ref(null)
 
 const summary = computed(() => ({
   rows: rows.value.length,
@@ -79,6 +104,7 @@ const fetchData = async () => {
     const data = await getPaymentDifferences()
     rows.value = data?.rows || []
     notes.value = data?.notes || []
+    debitBalance.value = data?.income_tax_debit_balance || null
     emit('loaded', summary.value)
   } catch (e) { handleError(e, { defaultMsg: '加载缴款差异失败' }) }
   finally { loading.value = false }
@@ -92,4 +118,7 @@ useAccountAwareData(fetchData)
 .paydiff-unknown { color: var(--el-color-warning-dark-2); }
 .paydiff-source { font-size: 12px; line-height: 1.7; color: var(--text-regular); }
 .paydiff-notes { margin: 10px 0 0; padding-left: 20px; color: var(--text-placeholder); font-size: 12px; line-height: 1.8; }
+.paydiff-debit { margin: 0 0 10px; padding: 10px 14px; border: 1px solid var(--el-color-warning-light-5, #f3d19e); border-radius: 6px; background: var(--el-color-warning-light-9, #fdf6ec); }
+.paydiff-debit-title { margin: 0 0 6px; font-size: 13px; font-weight: 600; color: var(--el-color-warning-dark-2, #b88230); }
+.paydiff-entries { margin: 0; padding-left: 20px; font-size: 12px; line-height: 1.8; color: var(--text-regular); }
 </style>

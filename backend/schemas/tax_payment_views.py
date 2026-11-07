@@ -35,6 +35,34 @@ class TaxPaymentRegisteredEntryOut(BaseModel):
     date_relation_status: str
 
 
+class IncomeTaxDebitBalanceEntryOut(BaseModel):
+    """借方余额构成里的单笔缴款：属期、金额、日期与同属期申报快照缺口。"""
+    payment_id: int
+    tax_period: Optional[str] = None
+    payment_date: Optional[date] = None
+    amount: Decimal
+    declaration_snapshot_id: Optional[int] = None
+
+
+class IncomeTaxDebitBalanceOut(BaseModel):
+    """222105 借方余额视角（#296）：缴款已入账而计提未核实时性质待核。
+
+    口径与月结引擎一致：accrued_net=计提族净发生（贷方为正）；paid_net=缴款族
+    净发生（借方为正）；恒等式 借差 = paid_net − accrued_net + other_net；
+    debit_balance=借差为正时的绝对值。只读展示，不推定性质。
+    """
+    account_code: str
+    account_name: str
+    debit_balance: Decimal
+    accrued_net: Decimal
+    paid_net: Decimal
+    other_net: Decimal
+    entries: list[IncomeTaxDebitBalanceEntryOut] = []
+    status: str
+    status_label: str
+    note: str
+
+
 class TaxPaymentDifferenceRowOut(BaseModel):
     tax_type: str
     tax_type_label: str
@@ -63,3 +91,4 @@ class TaxPaymentDifferencesOut(BaseModel):
     rows: list[TaxPaymentDifferenceRowOut] = []
     counts: TaxPaymentDifferenceCountsOut
     notes: list[str] = []
+    income_tax_debit_balance: Optional[IncomeTaxDebitBalanceOut] = None
