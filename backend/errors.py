@@ -111,6 +111,7 @@ class ErrorCode(str, Enum):
     TAX_PAYMENT_REGISTRATION_NOT_FOUND = 'TAX_PAYMENT_REGISTRATION_NOT_FOUND'
     TAX_PAYMENT_REGISTRATION_NOT_VERIFIED = 'TAX_PAYMENT_REGISTRATION_NOT_VERIFIED'
     TAX_PAYMENT_REGISTRATION_CONVERT_MISMATCH = 'TAX_PAYMENT_REGISTRATION_CONVERT_MISMATCH'
+    TAX_PAYMENT_REGISTRATION_DATE_RELATION_PENDING = 'TAX_PAYMENT_REGISTRATION_DATE_RELATION_PENDING'
     VAT_POLICY_REF_DATE_REQUIRED = 'VAT_POLICY_REF_DATE_REQUIRED'
     VAT_POLICY_PERIOD_UNSUPPORTED = 'VAT_POLICY_PERIOD_UNSUPPORTED'
     VAT_POLICY_EXPIRED = 'VAT_POLICY_EXPIRED'
@@ -439,6 +440,7 @@ ERROR_REGISTRY: dict[ErrorCode, tuple[int, ActionType, str, str]] = {
     ErrorCode.TAX_PAYMENT_REGISTRATION_NOT_FOUND: (404, ActionType.NONE, '缴款登记不存在: ID={registration_id}', 'STOP_RETRYING. 缴款登记按账本隔离，先在登记列表确认 ID；不跨账本订正，不虚构登记。'),
     ErrorCode.TAX_PAYMENT_REGISTRATION_NOT_VERIFIED: (422, ActionType.USER_INPUT, '缴款登记 #{registration_id} 还有待核字段（{fields}），核实后才能转正式缴款', 'STOP_RETRYING. 先用核实订正接口把缺证字段补齐，unverified_fields 清空后再转正；不得跳过核实直接入账。'),
     ErrorCode.TAX_PAYMENT_REGISTRATION_CONVERT_MISMATCH: (422, ActionType.USER_INPUT, '缴款登记 #{registration_id} 实缴 {amount} 元与属期申报快照应缴未缴额 {remaining} 元不一致，拒绝转正；差额确认前只展示差异，不自动补税、退税或抵下期（差异出路待 #221 拍板）', 'STOP_RETRYING. 等额不平的登记行保持已登记状态走差异展示，不得改金额强行转正。'),
+    ErrorCode.TAX_PAYMENT_REGISTRATION_DATE_RELATION_PENDING: (422, ActionType.USER_INPUT, '缴款登记 #{registration_id} 的税务查询缴款日 {tax_office_query_date} 与个人付款日 {personal_payment_date} 不同，日期关系待核；请先人工确认两个日期各自真实，通过核实订正填写日期关系确认说明后再转正式缴款', 'STOP_RETRYING. 双日期不同是事实差异，字段齐全不代表关系已核实；不得改日期对齐或跳过确认，先经核实订正填写 date_relation_note 再转正。'),
     ErrorCode.VAT_POLICY_REF_DATE_REQUIRED: (422, ActionType.USER_INPUT, '查询增值税政策必须显式指定所属期参考日 ref_date（YYYY-MM-DD）；政策按所属期分档，系统不用当前日期猜测历史属期的政策', 'STOP_RETRYING. 先向用户确认要查的所属期，在 URI 上带 ref_date=YYYY-MM-DD 重新读取；不得用当前日期的政策解释历史申报口径。'),
     ErrorCode.VAT_POLICY_PERIOD_UNSUPPORTED: (422, ActionType.USER_INPUT, '小规模纳税人 {ref_date} 所属期早于 2023-01-01：系统未自动支持 2022 年及以前口径，请按所属期政策人工确认后再处理。', 'STOP_RETRYING. 不自动回填 2022 及以前；请人工确认所属期政策。'),
     ErrorCode.VAT_POLICY_EXPIRED: (422, ActionType.CONTACT_ADMIN, '政策 {fact_name} 已于 {effective_to} 到期，当前日期 {ref_date} 超出有效期。请更新政策事实或确认是否延续。', 'STOP_RETRYING. 不沿用过期政策；请联系维护者更新政策事实。'),

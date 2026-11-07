@@ -169,11 +169,12 @@ AI_CAPABILITIES: list[Capability] = [
                            "personal_payment_date_l1?(个人付款日),payer_name_l1?,source_evidence?,"
                            "declared_source_evidence?,declared_date?,idempotency_key?", canonical=True, replaces=[]),
     Capability("PATCH",  "/api/tax/payment-registrations/{registration_id}",
-               "核实订正：填了即移出 unverified_fields，不支持清空与删除；amount_l1/status/payment_id 传了即拒",
+               "核实订正：填了即移出 unverified_fields，不支持清空与删除；amount_l1/status/payment_id 传了即拒；date_relation_note 为日期关系确认说明（双日期不同时必填才可转正，空白拒绝）",
                params_hint="declared_amount_l1?,tax_office_query_date_l1?,personal_payment_date_l1?,"
-                           "payer_name_l1?,source_evidence?,declared_source_evidence?,declared_date?", canonical=True, replaces=[]),
+                           "payer_name_l1?,source_evidence?,declared_source_evidence?,declared_date?,"
+                           "date_relation_note?(双日期不同的关系确认说明)", canonical=True, replaces=[]),
     Capability("POST",   "/api/tax/payment-registrations/{registration_id}/convert",
-               "核实转正：已核实且实缴与申报快照等额才生成正式缴款（Payment+个人垫付+凭证）；无入参（传任何字段都拒，金额日期不可被外部指定），等额不平提示走差异流程，重复转正返回原缴款",
+               "核实转正：已核实且实缴与申报快照等额才生成正式缴款（Payment+个人垫付+凭证）；双日期不同须先经订正填写日期关系确认说明，否则拒绝；无入参（传任何字段都拒，金额日期不可被外部指定），等额不平提示走差异流程，重复转正返回原缴款",
                canonical=True, replaces=[]),
     # ── 银行对账 ──
     Capability("POST",   "/api/bank/statement",      "导入银行对账单", canonical=True, replaces=[]),

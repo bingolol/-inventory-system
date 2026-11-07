@@ -661,6 +661,9 @@ class TaxPaymentRegistrationUpdate(BaseModel):
     source_evidence: Optional[str] = None
     declared_source_evidence: Optional[str] = None
     declared_date: Optional[date] = None
+    date_relation_note: Optional[str] = Field(
+        None, max_length=1000,
+        description="日期关系确认说明：双日期不同时人工确认两者各自真实的核对依据；填了才算确认")
 
 
 class TaxPaymentRegistrationConvertIn(BaseModel):
@@ -684,6 +687,8 @@ class TaxPaymentRegistrationOut(BaseModel):
     source_evidence: str = ""
     declared_source_evidence: str = ""
     declared_date: Optional[date] = None
+    date_relation_note: Optional[str] = None
+    date_relation_status: str
     unverified_fields: list[str] = []
     verification_status: str = "pending"
     idempotency_key: Optional[str] = None
