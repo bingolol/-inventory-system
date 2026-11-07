@@ -187,7 +187,7 @@ AI_CAPABILITIES: list[Capability] = [
                            "payer_name_l1?,source_evidence?,declared_source_evidence?,declared_date?,"
                            "date_relation_note?(双日期不同的关系确认说明)", canonical=True, replaces=[]),
     Capability("POST",   "/api/tax/payment-registrations/{registration_id}/convert",
-               "核实转正：已核实且实缴与申报快照等额才生成正式缴款（Payment+个人垫付+凭证）；双日期不同须先经订正填写日期关系确认说明，否则拒绝；无入参（传任何字段都拒，金额日期不可被外部指定），等额不平提示走差异流程，重复转正返回原缴款",
+               "核实转正：已核实即生成正式缴款（Payment+个人垫付+凭证）；所得税按登记实缴金额入账，少缴多缴都放行，申报与实缴差异保留展示不冲平（#298）；增值税/附加税仍须与快照剩余等额；双日期不同须先经订正填写日期关系确认说明，否则拒绝；无入参（传任何字段都拒，金额日期不可被外部指定），重复转正返回原缴款",
                canonical=True, replaces=[]),
     # ── 银行对账 ──
     Capability("POST",   "/api/bank/statement",      "导入银行对账单", canonical=True, replaces=[]),
