@@ -165,6 +165,29 @@ class TestPaymentDifferencesEndpoint:
         assert row["paid_source"][0]["payment_id"] > 0
         assert row["paid_source"][0]["payment_date"] == "2026-08-15"
 
+    def test_direct_payment_underpay_posts_actual_amount(self, client):
+        """#298 直接付款通道同样按实缴入账：申报 87.84、缴 87.76，差 0.08 只展示。"""
+        _declare_annual(client, period="2026-Q3", amount="87.84")
+        seed_bank(client)
+        payment = client.post("/api/payments", json={
+            "payment_method": "company", "withholding_tax_amount": 0,
+            "payment_type": "tax",
+            "related_entity_type": "tax_payable",
+            "related_entity_id": 0,
+            "amount": "87.76",
+            "payment_date": "2026-10-23T00:00:00",
+            "tax_type": "income_tax",
+            "tax_period": "2026-Q3",
+            "description": "按实缴入账（少缴 0.08 保留）",
+        }, headers=HEADERS)
+        assert payment.status_code in (200, 201), payment.text
+        payload = _differences(client)
+        row = _find(payload["rows"], "income_tax", "2026-Q3")
+        assert Decimal(str(row["declared_amount"])) == Decimal("87.84")
+        assert Decimal(str(row["paid_amount"])) == Decimal("87.76")
+        assert Decimal(str(row["difference"])) == Decimal("0.08")
+        assert row["status"] == "unmatched"
+
     def test_registration_without_declaration_keeps_unknown(self, client):
         """有缴款无申报快照：申报侧保持 None 不当作 0，差额未知。"""
         _register(client, tax_type="iit", tax_period="2026-06", amount_l1="50.00")

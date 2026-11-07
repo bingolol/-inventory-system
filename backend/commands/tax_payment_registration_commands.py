@@ -283,7 +283,9 @@ class ConvertTaxPaymentRegistration(Command):
     """核实转正：把已核实的登记行生成为正式缴款（Payment + 垫付 + 凭证）。
 
     只读参数是 registration_id：转正条件全部由登记行事实派生
-    （verified + 实缴与申报快照等额），调用方不再传金额或日期，不给猜测入口。
+    （verified + 同属期申报快照存在），调用方不再传金额或日期，不给猜测入口。
+    所得税按登记实缴金额入账（#298），申报与实缴差异保留展示不冲平；
+    增值税/附加税仍须与快照剩余应缴等额（MISMATCH 拒绝）。
     """
     registration_id: int
 
@@ -362,8 +364,8 @@ class ConvertTaxPaymentRegistrationHandler(CommandHandler):
                 account_id=account_id, operator=cmd.operator, data=payment_data,
             ), db)
         except BusinessError as exc:
-            # 等额不平拒绝转正，并按票面提示走差异流程（不自动补税/退税/抵下期）；
-            # 无快照/重复缴款等其余闸错误保持原语义冒泡。
+            # 增值税/附加税等额不平拒绝转正，按票面提示走差异流程（不自动补税/退税/抵下期）；
+            # 所得税按实缴入账（#298），不会走到 MISMATCH；无快照/重复缴款等其余闸错误保持原语义冒泡。
             if exc.code == ErrorCode.TAX_PAYMENT_AMOUNT_MISMATCH:
                 raise BusinessError(
                     code=ErrorCode.TAX_PAYMENT_REGISTRATION_CONVERT_MISMATCH,

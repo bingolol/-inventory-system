@@ -596,13 +596,23 @@ def _resolve_tax_payment(db: Any, account_id: int, data: PaymentCreate) -> list:
             data={"period": tax_period, "tax_type_label": label},
         )
 
-    declared = declared.quantize(Q2, rounding=ROUND_HALF_UP)
     paid = tax_paid_amount(db, account_id, tax_type, tax_period)
     if paid > 0:
         raise BusinessError(
             code=ErrorCode.DUPLICATE_TAX_PAYMENT,
             data={"period": tax_period, "tax_type_label": label, "paid": paid},
         )
+    amount = to_decimal(data.amount).quantize(Q2, rounding=ROUND_HALF_UP)
+
+    from services.tax_payment_lines import derive_tax_debit_lines
+
+    # 所得税按实缴入账（#298）：实缴是既成事实，不与快照剩余比对——
+    # 少缴留申报侧（差异块展示差额），多缴落 222105 借方由借方余额视角标
+    # 性质待核；申报快照数值原样保留，不冲平、不改历史数。
+    if tax_type == "income_tax":
+        return derive_tax_debit_lines("income_tax", amount)
+
+    declared = declared.quantize(Q2, rounding=ROUND_HALF_UP)
     paid_net = max(paid, Decimal("0"))
     remaining = (declared - paid_net).quantize(Q2, rounding=ROUND_HALF_UP)
     if remaining <= 0:
@@ -610,14 +620,11 @@ def _resolve_tax_payment(db: Any, account_id: int, data: PaymentCreate) -> list:
             code=ErrorCode.TAX_PAYMENT_ZERO,
             data={"period": tax_period, "tax_type_label": label},
         )
-    amount = to_decimal(data.amount).quantize(Q2, rounding=ROUND_HALF_UP)
     if amount != remaining:
         raise BusinessError(
             code=ErrorCode.TAX_PAYMENT_AMOUNT_MISMATCH,
             data={"remaining": remaining, "amount": amount},
         )
-
-    from services.tax_payment_lines import derive_tax_debit_lines
 
     if tax_type == "vat":
         from policy.entity_profile import load_profile
@@ -659,9 +666,6 @@ def _resolve_tax_payment(db: Any, account_id: int, data: PaymentCreate) -> list:
                 data={"declared": declared},
             )
         return debit_lines
-
-    if tax_type == "income_tax":
-        return derive_tax_debit_lines("income_tax", remaining)
 
     raise BusinessError(
         code=ErrorCode.TAX_PAYMENT_UNSUPPORTED,

@@ -302,7 +302,7 @@ def _count_advances(db, payment_id):
 
 
 class TestPaymentRegistrationConvert:
-    """核实转正：只收 verified 等额登记行；双层防重保证同一登记行一张凭证。"""
+    """核实转正：只收 verified 登记行；所得税按实缴入账（#298），双层防重保证同一登记行一张凭证。"""
 
     def test_convert_verified_registration_creates_payment_advance_and_voucher(
             self, client, db):
@@ -402,26 +402,84 @@ class TestPaymentRegistrationConvert:
         assert target["status"] == "registered"
         assert target["payment_id"] is None
 
-    def test_convert_rejects_amount_mismatch_and_keeps_registration(self, client, db):
-        """票 #286 验收 1 差异场景：申报 87.84、实缴 87.76 拒绝转正并提示差异流程。"""
+    def test_convert_underpay_posts_actual_amount_and_keeps_difference(self, client, db):
+        """#298 保留申报差异、按实际缴款入账：申报 87.84、实缴 87.76 按实缴转正。
+
+        差异保留展示不冲平：申报快照 87.84 原样，差异块并列双方与 0.08 差额。
+        """
         _seed_income_tax_declaration(db, "2022", "87.84")
         created = _register_convert_ready(client, tax_type="income_tax", tax_period="2022",
                                           amount_l1="87.76", **CONVERT_READY_FIELDS)
 
         resp = _convert(client, created["id"])
-        assert resp.status_code == 422, resp.text
-        error = resp.json()["error"]
-        assert error["code"] == "TAX_PAYMENT_REGISTRATION_CONVERT_MISMATCH"
-        assert "差异" in error["message"], error
+        assert resp.status_code in (200, 201), resp.text
+        data = resp.json()["data"]
+        payment_id = data["payment_id"]
+        payment = db.query(models.Payment).filter(models.Payment.id == payment_id).one()
+        assert Decimal(str(payment.amount_l1)) == Decimal("87.76")
+        assert data["registration"]["status"] == "converted"
 
-        row = client.get("/api/tax/payment-registrations", headers=HEADERS).json()
-        target = next(r for r in row if r["id"] == created["id"])
-        assert target["status"] == "registered"
-        assert target["payment_id"] is None
-        assert db.query(models.Payment).filter(
-            models.Payment.payment_type == "tax",
-            models.Payment.tax_period == "2022",
-        ).count() == 0
+        # 凭证借方行 = 实缴金额（222105）
+        move = db.query(models_finance.AccountMove).filter(
+            models_finance.AccountMove.source_type == "payment",
+            models_finance.AccountMove.source_id == payment_id,
+            models_finance.AccountMove.is_reversal == False,
+        ).one()
+        line = db.query(models_finance.AccountMoveLine).join(
+            models_finance.LedgerAccount,
+            models_finance.AccountMoveLine.ledger_account_id == models_finance.LedgerAccount.id,
+        ).filter(
+            models_finance.AccountMoveLine.move_id == move.id,
+            models_finance.LedgerAccount.code == "222105",
+        ).one()
+        assert Decimal(str(line.debit_l2)) == Decimal("87.76")
+
+        # 差异块保留双方数字：申报 87.84、实缴 87.76、差 0.08、unmatched
+        payload = client.get("/api/tax/payment-differences", headers=HEADERS).json()
+        diff_row = next(row for row in payload["rows"]
+                        if row["tax_type"] == "income_tax" and row["period"] == "2022")
+        assert Decimal(str(diff_row["declared_amount"])) == Decimal("87.84")
+        assert Decimal(str(diff_row["paid_amount"])) == Decimal("87.76")
+        assert Decimal(str(diff_row["difference"])) == Decimal("0.08")
+        assert diff_row["status"] == "unmatched"
+
+        # 申报快照数值原样保留（不冲平、不改历史数）
+        declaration = db.query(IncomeTaxDeclaration).filter(
+            IncomeTaxDeclaration.account_id == 1,
+            IncomeTaxDeclaration.period == "2022",
+        ).one()
+        assert Decimal(str(declaration.tax_supplement_l1)) == Decimal("87.84")
+
+    def test_convert_overpay_posts_actual_amount_flags_pending_verify(self, client, db):
+        """#298 多缴也按实缴入账：申报 6.39、实缴 118.81 转正成功。
+
+        多缴差额落 222105 借方，由借方余额视角标「性质待核」（#296）。
+        """
+        _seed_income_tax_declaration(db, "2020", "6.39")
+        created = _register_convert_ready(client, tax_type="income_tax", tax_period="2020",
+                                          amount_l1="118.81", **CONVERT_READY_FIELDS)
+
+        balance_before = client.get("/api/tax/payment-differences", headers=HEADERS).json()[
+            "income_tax_debit_balance"]
+        prior_debit = (Decimal(str(balance_before["debit_balance"]))
+                       if balance_before else Decimal("0"))
+
+        resp = _convert(client, created["id"])
+        assert resp.status_code in (200, 201), resp.text
+        data = resp.json()["data"]
+        payment = db.query(models.Payment).filter(
+            models.Payment.id == data["payment_id"]).one()
+        assert Decimal(str(payment.amount_l1)) == Decimal("118.81")
+
+        balance = client.get("/api/tax/payment-differences", headers=HEADERS).json()[
+            "income_tax_debit_balance"]
+        assert balance["status"] == "pending_verify"
+        assert balance["status_label"] == "性质待核"
+        assert Decimal(str(balance["debit_balance"])) == prior_debit + Decimal("118.81")
+        assert any(entry["payment_id"] == data["payment_id"]
+                   and entry["tax_period"] == "2020"
+                   and Decimal(str(entry["amount"])) == Decimal("118.81")
+                   for entry in balance["entries"])
 
     def test_convert_without_declaration_snapshot_rejected(self, client):
         """现有闸语义不放宽：无申报快照的属期转正走 TAX_NOT_DECLARED。"""

@@ -26,7 +26,8 @@ def test_all_tax_payment_write_endpoints_are_registered():
 def test_register_and_update_have_params_hint_convert_has_none():
     """登记/订正要带 params_hint（AI 照填入参）；转正无入参，提示必须为空。
 
-    转正条件全部由登记行事实派生（verified + 实缴与申报快照等额），
+    转正条件全部由登记行事实派生（verified + 同属期申报快照存在；所得税按实缴
+    入账 #298，增值税/附加税等额在命令层闸），
     params_hint 非空就意味着存在可被外部指定的金额/日期，属于契约破坏。
     """
     caps = _tax_payment_capabilities()
