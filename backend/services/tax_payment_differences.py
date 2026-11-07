@@ -9,17 +9,22 @@
 difference = declared_amount −（paid_amount + registered_amount）；缺申报快照时
 difference 保持 None，不当作 0。本模块只读：不生成凭证、不退税、不抵减下期。
 """
-from datetime import date
+from datetime import date, datetime
 from decimal import Decimal
+from typing import Optional
 
 from sqlalchemy.orm import Session
 
 import models
+from account_codes import INCOME_TAX_PAYABLE
 from commands.cash_commands import TAX_TYPE_LABELS
+from crud.finance._snapshot import LedgerSnapshot
 from crud.finance.tax_declarations import declared_amount_for, tax_paid_amount
 from models_finance import (
+    AccountMoveLine,
     IncomeTaxDeclaration, SurchargeDeclaration, TaxPaymentRegistration, VATDeclaration,
 )
+from operation_result import EntityType
 from services.report_contract import format_amount
 from utils import Q2, _d
 from utils.period import tax_period_bounds
@@ -46,6 +51,26 @@ DIFFERENCE_NOTES = (
     '不自动补税、退税或抵减下期。',
     '缺申报快照时申报侧保持未知（不是 0），差异原因确认前不推定少缴或多缴。',
     '小企业资产负债表「应交税费」项目可以反映未交或多交税费；具体差异需结合事实判断。',
+)
+
+# 222105 借方余额视角（#296）：口径与月结引擎一致（#295）——
+# 已计提=计提族净发生，缴款净额=缴款族净发生；红冲与缴款同 source_type，一并归缴款族。
+INCOME_TAX_ACCRUAL_SOURCE_TYPES = frozenset({
+    EntityType.TAX_INCOME.value,
+    EntityType.TAX_INCOME_REVERSAL.value,
+    EntityType.TAX_INCOME_PRIOR_YEAR.value,
+    EntityType.TAX_INCOME_PRIOR_YEAR_REVERSAL.value,
+})
+INCOME_TAX_PAYMENT_SOURCE_TYPES = frozenset({EntityType.PAYMENT.value})
+# trace 接口与快照加载都要求显式日期窗口；借方余额是科目级累计事实，不限属期，
+# 统一取远期窗口（快照 max_date 由 bs_cutoff 给出，不传就一行都不加载）
+_TRACE_ALL_START = datetime(2000, 1, 1)
+_TRACE_ALL_END = datetime(2100, 1, 1)
+
+DEBIT_BALANCE_NOTE = (
+    '借方余额=缴款已入账而计提未核实（或计提不足）形成的差额；'
+    '性质是本期预缴、多缴还是错记待核，确认前不当作可退税，'
+    '月结也不自动补计提抹平，核对后走计提或调整凭证处理。'
 )
 
 
@@ -171,15 +196,91 @@ def collect_tax_payment_differences(db: Session, account_id: int) -> list[dict]:
     return rows
 
 
+def income_tax_debit_balance_view(db: Session, account_id: int) -> Optional[dict]:
+    """222105 应交所得税借方余额视角（#296）：只读展示，不推定性质、不隐藏、不补提。
+
+    口径与月结引擎一致：已计提=计提族净发生（缴款不冲抵计提），缴款净额=缴款族
+    净发生；借方余额=科目总净额为负时的绝对值。entries 只列缴款族借方行
+    （现金结算事实），并标注同属期申报快照缺口；222105 无任何发生时返回 None。
+    """
+    sn = LedgerSnapshot(db, account_id, bs_cutoff=_TRACE_ALL_END)
+    total_d, total_c, _ = sn.trace_per_dc_prefix(
+        INCOME_TAX_PAYABLE, _TRACE_ALL_START, _TRACE_ALL_END)
+    if total_d == 0 and total_c == 0:
+        return None
+    accrual_d, accrual_c, _ = sn.trace_per_dc_prefix(
+        INCOME_TAX_PAYABLE, _TRACE_ALL_START, _TRACE_ALL_END,
+        include=INCOME_TAX_ACCRUAL_SOURCE_TYPES)
+    paid_d, paid_c, paid_ids = sn.trace_per_dc_prefix(
+        INCOME_TAX_PAYABLE, _TRACE_ALL_START, _TRACE_ALL_END,
+        include=INCOME_TAX_PAYMENT_SOURCE_TYPES)
+
+    # 恒等式（借方为正）：总借差 = 缴款净额 − 计提净额 + 其他净差。
+    # accrued_net 取贷方为正（计提净额，与月结引擎口径一致）；
+    # paid_net 取借方为正（缴款净额，展示口径）；other_net 为残差（借方为正）。
+    accrual_net = (accrual_c - accrual_d).quantize(Q2, rounding=ROUND_HALF_UP)
+    paid_net = (paid_d - paid_c).quantize(Q2, rounding=ROUND_HALF_UP)
+    debit_total = (total_d - total_c).quantize(Q2, rounding=ROUND_HALF_UP)
+    other_net = (debit_total - paid_net + accrual_net).quantize(Q2, rounding=ROUND_HALF_UP)
+    debit_balance = max(debit_total, Decimal('0.00'))
+
+    entries = []
+    if paid_ids:
+        metas = sn.get_move_meta(set(paid_ids))
+        aml_rows = db.query(AccountMoveLine).filter(
+            AccountMoveLine.id.in_(set(paid_ids))).all()
+        for line in aml_rows:
+            if not line.debit_l2 or line.debit_l2 <= 0:
+                continue
+            meta = metas.get(line.id, {})
+            payment = db.query(models.Payment).filter(
+                models.Payment.id == meta.get('source_id')).first()
+            tax_period = payment.tax_period if payment is not None else None
+            snapshot_id, _declared = (
+                declared_amount_for(db, account_id, 'income_tax', tax_period)
+                if tax_period else (None, None))
+            move_date = meta.get('move_date')
+            if isinstance(move_date, datetime):
+                move_date = move_date.date()
+            entries.append({
+                'payment_id': int(meta.get('source_id') or 0),
+                'tax_period': tax_period,
+                'payment_date': move_date,
+                'amount': _q2(line.debit_l2),
+                'declaration_snapshot_id': snapshot_id,
+            })
+    entries.sort(key=lambda item: (item['payment_date'] or date(2000, 1, 1),
+                                   item['payment_id']))
+
+    has_debit = debit_balance > 0
+    note = DEBIT_BALANCE_NOTE if has_debit else '222105 无借方余额。'
+    if other_net != 0:
+        note += (f'另有其他来源净差 {format_amount(other_net)}（借方为正），'
+                 '构成见 222105 凭证明细。')
+    return {
+        'account_code': INCOME_TAX_PAYABLE,
+        'account_name': '应交所得税',
+        'debit_balance': debit_balance,
+        'accrued_net': accrual_net,
+        'paid_net': paid_net,
+        'other_net': other_net,
+        'entries': entries,
+        'status': 'pending_verify' if has_debit else 'balanced',
+        'status_label': '性质待核' if has_debit else '无借方余额',
+        'note': note,
+    }
+
+
 def payment_differences_view(db: Session, account_id: int) -> dict:
-    """差异汇总视图：rows + counts + notes；只读，不调平。"""
+    """差异汇总视图：rows + counts + notes + 222105 借方余额视角；只读，不调平。"""
     rows = collect_tax_payment_differences(db, account_id)
     counts = {key: 0 for key in ('rows', 'matched', 'unmatched', 'declared_unpaid',
                                  'payment_without_declaration')}
     for row in rows:
         counts[row['status']] += 1
     counts['rows'] = len(rows)
-    return {'rows': rows, 'counts': counts, 'notes': list(DIFFERENCE_NOTES)}
+    return {'rows': rows, 'counts': counts, 'notes': list(DIFFERENCE_NOTES),
+            'income_tax_debit_balance': income_tax_debit_balance_view(db, account_id)}
 
 
 def _row_explanation(row: dict) -> str:

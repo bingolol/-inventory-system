@@ -143,4 +143,45 @@ describe('差异区块组件', () => {
     expect(wrapper.emitted('loaded')[0][0]).toEqual({ rows: 2, unmatched: 2 })
     wrapper.unmount()
   })
+
+  it('222105 借方余额以「性质待核」警示区展示，构成与快照缺口可见（#296）', async () => {
+    api.get.mockResolvedValue({
+      ...DIFFERENCES,
+      income_tax_debit_balance: {
+        account_code: '222105', account_name: '应交所得税',
+        debit_balance: '30.00', accrued_net: '0.00', paid_net: '30.00', other_net: '0.00',
+        entries: [{
+          payment_id: 12, tax_period: '2025', payment_date: '2026-10-23',
+          amount: '30.00', declaration_snapshot_id: null,
+        }],
+        status: 'pending_verify', status_label: '性质待核',
+        note: '借方余额=缴款已入账而计提未核实（或计提不足）形成的差额；性质是本期预缴、多缴还是错记待核，确认前不当作可退税。',
+      },
+    })
+    const wrapper = mount(TaxPaymentDifferenceBlock, {
+      global: { plugins: [createPinia()], directives: { loading: () => {} }, stubs },
+    })
+    await flushPromises()
+    const text = wrapper.text()
+    expect(text).toContain('222105 应交所得税')
+    expect(text).toContain('借方余额')
+    expect(text).toContain('性质待核')
+    expect(text).toContain('不当作可退税')
+    expect(text).toContain('缴款记录#12')
+    expect(text).toContain('属期 2025')
+    expect(text).toContain('缴款日 2026-10-23')
+    expect(text).toContain('申报快照缺（待核）')
+    expect(text).toContain('账面已计提')
+    wrapper.unmount()
+  })
+
+  it('无借方余额（balanced 或未返回）时不渲染警示区（#296）', async () => {
+    api.get.mockResolvedValue(DIFFERENCES)
+    const wrapper = mount(TaxPaymentDifferenceBlock, {
+      global: { plugins: [createPinia()], directives: { loading: () => {} }, stubs },
+    })
+    await flushPromises()
+    expect(wrapper.find('[data-testid="income-tax-debit-balance"]').exists()).toBe(false)
+    wrapper.unmount()
+  })
 })

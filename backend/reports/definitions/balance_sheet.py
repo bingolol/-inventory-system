@@ -134,8 +134,9 @@ BALANCE_SHEET = [
         source=LEDGER_BALANCE([OTHER_RECEIVABLES]),
     visible=True),
 
-    # 多缴所得税重分类：222105 借方余额（多缴）应作为资产列示，不应显示为负数负债
-    Field("_income_tax_overpaid", "多缴所得税重分类",
+    # 222105 借方余额重分类：负债侧不显示负数，金额并入流动资产合计；计提核实前
+    # 性质（预缴/多缴/错记）待定，名称不按「多缴」断言（#296），核对走缴款差异视图
+    Field("_income_tax_overpaid", "222105借方余额（性质待核，已并入流动资产合计）",
         source=LEDGER_CREDIT([INCOME_TAX_PAYABLE]),
         transform=NegativePart(abs=True),
         visible=False,
@@ -232,7 +233,7 @@ BALANCE_SHEET = [
     visible=True),
     Field("income_tax_liability", "应交所得税",
         source=LEDGER_CREDIT([INCOME_TAX_PAYABLE]),
-        transform=PositivePart(),    # 借方余额(多缴)不显示为负债，已重分类到 _income_tax_overpaid 资产
+        transform=PositivePart(),    # 借方余额不显示为负债，已并入 _income_tax_overpaid（性质待核）
     visible=True),
     Field("personal_income_tax_liability", "应交个人所得税",
         source=LEDGER_CREDIT([IIT_PAYABLE]),
