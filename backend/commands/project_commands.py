@@ -44,9 +44,9 @@ from errors import BusinessError, ErrorCode, legal_values_text
 from finance_integration import get_or_create_ledger_id, post_journal
 from lineage import reads, writes
 from operation_result import EntityType, OperationResult, OperationType
-from schemas.project import ProjectCostEntryCreate, ProjectCreate, ProjectIssueCreate
+from schemas.project import ProjectCostEntryCreate, ProjectCreate, ProjectIssueCreate, ProjectLaborConfirm
 from services.accounting_periods import is_period_closed, period_label
-from services.business_facts import record_fact
+from services.business_facts import record_fact, recorded_value
 from utils import Q2, _d
 from utils.price import ROUND_HALF_UP
 from models import AccountMove, PersonalAdvance, ProjectCostEntry, StockMove
@@ -429,6 +429,31 @@ def _hardware_entry_invalid(field_label: str) -> BusinessError:
     )
 
 
+def _assert_pending_labor_shape(data) -> None:
+    """命令层闸门：用工性质待核只许关联已有垫付单，不能新开付款、不能代扣。
+
+    与 schema 校验器同一套判据的第二道（pydantic 可被直构绕过，先例 #252/#290）：
+    待核期间贷方科目与个税处理都未定，任何新过账形态都是先付再猜。
+    """
+    if data.labor_engagement != LaborEngagement.PENDING:
+        return
+    if data.personal_advance_id is None:
+        raise BusinessError(
+            code=ErrorCode.PROJECT_LABOR_PENDING_REQUIRES_ADVANCE,
+            data={"field_label": "缺少 personal_advance_id（待核只许关联已有垫付单，不能新开付款）"},
+        )
+    if data.channel is not None:
+        raise BusinessError(
+            code=ErrorCode.PROJECT_LABOR_PENDING_REQUIRES_ADVANCE,
+            data={"field_label": f"channel={data.channel}（待核期间不能新开付款通道）"},
+        )
+    if _d(data.withholding_tax_amount) > 0:
+        raise BusinessError(
+            code=ErrorCode.PROJECT_LABOR_PENDING_REQUIRES_ADVANCE,
+            data={"field_label": "withholding_tax_amount（待核期间不代扣个税）"},
+        )
+
+
 def _require_hardware_notes(data) -> None:
     """无票硬件行必须留下说明：完全空白的说明拒绝，写了一半的由系统补齐标准说明。
 
@@ -487,6 +512,7 @@ class CreateProjectCostEntryHandler(CommandHandler):
         _assert_hardware_entry_shape(data)
         if needs_pending_details(data.entry_type):
             _require_hardware_notes(data)
+        _assert_pending_labor_shape(data)
 
         idempotency_key = _normalize_idempotency_key(data.idempotency_key)
         existing = _find_idempotent_entry(db, cmd.account_id, idempotency_key)
@@ -618,6 +644,7 @@ class CreateProjectCostEntryHandler(CommandHandler):
                 value=labor_engagement,
                 source_type=data.labor_evidence_source,
                 source_detail=data.labor_evidence_detail,
+                confirmed=labor_engagement != LaborEngagement.PENDING,
             )
 
         if data.channel == ProjectCostChannel.BANK:
@@ -659,6 +686,13 @@ class CreateProjectCostEntryHandler(CommandHandler):
                 f"偿还原垫付单走 POST /api/personal-advances/{advance.id}/repay，"
                 "不要为同一笔支出另挂归集行或再过一遍账。"
             )
+            if labor_engagement == LaborEngagement.PENDING:
+                hint_text = (
+                    f"已关联个人垫付单 {advance.advance_no}（金额 {amount}，凭证沿用 "
+                    f"#{entry.voucher_ref}，未重复过账）；用工性质待核：本行确认前禁止结转，"
+                    f"确认后走 POST /api/projects/cost-entries/{entry.id}/confirm-labor "
+                    "填写正式用工性质与判定依据。"
+                )
             if needs_pending_details(data.entry_type):
                 hint_text = (
                     f"已在项目「{project.name}」建立与垫付单 {advance.advance_no} 的关联，"
@@ -710,3 +744,77 @@ class CreateProjectCostEntryHandler(CommandHandler):
                 "personal_advance_no": advance.advance_no,
                 "note": "沿用垫付单凭证，未新增凭证，其他应付款余额不变",
             },success=True).to_dict()
+
+
+@dataclass(kw_only=True)
+class ConfirmProjectLaborEngagement(Command):
+    """确认待核人工行的最终用工性质：只写业务事实与解锁结转，不改任何凭证。
+
+    重分类或税务处理不在本命令范围，另走正式通道；已确认性质的改判走业务事实更正入口。
+    """
+    entry_id: int
+    data: ProjectLaborConfirm
+
+
+@register(ConfirmProjectLaborEngagement)
+class ConfirmProjectLaborEngagementHandler(CommandHandler):
+    def handle(self, cmd: ConfirmProjectLaborEngagement, db: Any) -> Any:
+        entry = db.query(models.ProjectCostEntry).filter(
+            models.ProjectCostEntry.account_id == cmd.account_id,
+            models.ProjectCostEntry.id == cmd.entry_id,
+        ).first()
+        if entry is None:
+            raise BusinessError(
+                code=ErrorCode.PROJECT_COST_ENTRY_NOT_FOUND,
+                data={"entry_id": cmd.entry_id},
+            )
+        if entry.entry_type != ProjectCostEntryType.LABOR:
+            raise BusinessError(
+                code=ErrorCode.PROJECT_LABOR_CONFIRM_INVALID,
+                data={"details": f"归集行 #{entry.id} 不是人工行，没有用工性质可确认"},
+            )
+        current = recorded_value(db, cmd.account_id, EntityType.PROJECT_COST_ENTRY.value,
+                                 entry.id, "labor_engagement")
+        if current == cmd.data.labor_engagement:
+            return OperationResult(
+                operation=OperationType.UPDATE,
+                entity_type=EntityType.PROJECT_COST_ENTRY,
+                entity_id=entry.id,
+                summary=f"归集行 #{entry.id} 用工性质已是 {current}（重复确认返回原结果）",
+                ai_hint="事实未变，不重复写审计；结转闸按当前事实值放行。",
+                data={"entry_id": entry.id, "previous_value": current,
+                      "labor_engagement": current, "idempotent_replay": True},
+                changes={}, success=True).to_dict()
+        if current != LaborEngagement.PENDING:
+            raise BusinessError(
+                code=ErrorCode.PROJECT_LABOR_CONFIRM_INVALID,
+                data={"details": f"归集行 #{entry.id} 当前用工性质不是待核"
+                                 f"（{current or '无事实记录'}），改判请走业务事实更正入口"},
+            )
+        record_fact(
+            db, cmd.account_id, cmd.operator,
+            subject_type=EntityType.PROJECT_COST_ENTRY.value,
+            subject_id=entry.id,
+            fact_kind="labor_engagement",
+            value=cmd.data.labor_engagement,
+            source_type=cmd.data.labor_evidence_source,
+            source_detail=cmd.data.labor_evidence_detail,
+            confirmed=True,
+        )
+        log_op(
+            db, cmd.account_id, "update", EntityType.PROJECT_COST_ENTRY.value, entry.id,
+            f"用工性质确认：{LaborEngagement.PENDING} → {cmd.data.labor_engagement}；"
+            f"依据（{cmd.data.labor_evidence_source}）：{cmd.data.labor_evidence_detail}",
+            operator=cmd.operator,
+        )
+        db.flush()
+        return OperationResult(
+            operation=OperationType.UPDATE,
+            entity_type=EntityType.PROJECT_COST_ENTRY,
+            entity_id=entry.id,
+            summary=f"归集行 #{entry.id} 用工性质已确认：{cmd.data.labor_engagement}",
+            ai_hint="确认只更新业务事实并解锁结转，未改任何凭证；"
+                    "结转走 POST /api/projects/transfers，重分类或税务处理另走正式通道。",
+            data={"entry_id": entry.id, "previous_value": LaborEngagement.PENDING,
+                  "labor_engagement": cmd.data.labor_engagement},
+            changes={}, success=True).to_dict()

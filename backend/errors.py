@@ -189,6 +189,10 @@ class ErrorCode(str, Enum):
     PROJECT_COST_CHANNEL_INVALID = "PROJECT_COST_CHANNEL_INVALID"
     PROJECT_LABOR_ENGAGEMENT_INVALID = "PROJECT_LABOR_ENGAGEMENT_INVALID"
     PROJECT_LABOR_WITHHOLDING_INVALID = "PROJECT_LABOR_WITHHOLDING_INVALID"
+    PROJECT_LABOR_PENDING_REQUIRES_ADVANCE = "PROJECT_LABOR_PENDING_REQUIRES_ADVANCE"
+    PROJECT_LABOR_ENGAGEMENT_PENDING = "PROJECT_LABOR_ENGAGEMENT_PENDING"
+    PROJECT_LABOR_CONFIRM_INVALID = "PROJECT_LABOR_CONFIRM_INVALID"
+    PROJECT_COST_ENTRY_NOT_FOUND = "PROJECT_COST_ENTRY_NOT_FOUND"
     PROJECT_ISSUE_PRODUCT_INVALID = "PROJECT_ISSUE_PRODUCT_INVALID"
     # 通用通道引用「已自过账」的来源单据（#252，防同一笔支出再过一遍 4001）
     PROJECT_COST_SOURCE_HAS_DEDICATED_ENTRY = "PROJECT_COST_SOURCE_HAS_DEDICATED_ENTRY"
@@ -683,6 +687,26 @@ ERROR_REGISTRY: dict[ErrorCode, tuple[int, ActionType, str, str]] = {
         422, ActionType.USER_INPUT,
         "代扣个人所得税 {withholding_tax_amount} 与归集金额 {amount} 不匹配，或计提工资通道不允许代扣",
         "STOP_RETRYING. 代扣额由用户按主管税务机关口径给出（0 ≤ 代扣额 < 归集金额）；长期雇佣的工资个税在发放环节代扣，计提凭证不带 222108。"
+    ),
+    ErrorCode.PROJECT_LABOR_PENDING_REQUIRES_ADVANCE: (
+        422, ActionType.USER_INPUT,
+        "用工性质待核的人工行只允许关联已有个人垫付单（{field_label}）：待核期间不新开付款、不代扣个税，确认性质后再走正式通道",
+        "STOP_RETRYING. 待核不是付款通道：贷方科目与个税处理取决于用工性质，不能先付再猜；只传 personal_advance_id 沿用垫付凭证，确认后再处理。"
+    ),
+    ErrorCode.PROJECT_LABOR_ENGAGEMENT_PENDING: (
+        422, ActionType.USER_INPUT,
+        "项目「{project_name}」的归集行 {entry_ids} 用工性质待核，确认后才能结转；请先走确认入口填写最终用工性质与判定依据",
+        "STOP_RETRYING. 用工性质未确认的人工行不得结转进主营业务成本；先调用 confirm-labor 确认正式性质，不得跳过确认或改事实值强行结转。"
+    ),
+    ErrorCode.PROJECT_LABOR_CONFIRM_INVALID: (
+        422, ActionType.USER_INPUT,
+        "用工性质确认被拒绝：{details}",
+        "STOP_RETRYING. 确认目标只能是一次性劳务或长期雇佣且必须写明判定依据；只有待核行可确认，已确认性质改判走业务事实更正入口。"
+    ),
+    ErrorCode.PROJECT_COST_ENTRY_NOT_FOUND: (
+        404, ActionType.NONE,
+        "项目成本归集行不存在: ID={entry_id}",
+        "STOP_RETRYING. 归集行按账本隔离，先在项目台账确认 ID；不跨账本操作，不虚构归集行。"
     ),
     ErrorCode.PROJECT_ISSUE_PRODUCT_INVALID: (
         422, ActionType.USER_INPUT,

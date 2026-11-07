@@ -25,9 +25,10 @@ from sqlalchemy.orm import Session
 
 import models
 from account_codes import PRODUCTION_COST
-from account_dep import get_account_id
+from account_dep import get_account_id, get_operator
+from commands.base import dispatch
 from commands.project_commands import (
-    CreateProject, CreateProjectCostEntry, CreateProjectIssue,
+    ConfirmProjectLaborEngagement, CreateProject, CreateProjectCostEntry, CreateProjectIssue,
 )
 from commands.project_transfer_commands import (
     ReverseProjectCostTransfer, TransferProjectCost, get_unclosed_project_entries,
@@ -45,9 +46,10 @@ from operation_result import EntityType
 from routers._commands import dispatch_endpoint
 from schemas.project import (
     ProjectCostEntryCreate, ProjectCostTransferCreate, ProjectCostTransferReverse,
-    ProjectCreate, ProjectIssueCreate,
+    ProjectCreate, ProjectIssueCreate, ProjectLaborConfirm,
 )
 from source_ref import SourceRef
+from uow import unit_of_work
 from utils import Q2, _d
 from utils.price import minus, ROUND_HALF_UP
 
@@ -66,6 +68,24 @@ router.add_api_route(
     '/transfers/reverse',
     dispatch_endpoint(ReverseProjectCostTransfer, ProjectCostTransferReverse),
     methods=['POST'])
+
+
+@router.post('/cost-entries/{entry_id}/confirm-labor')
+def confirm_project_labor(
+    entry_id: int,
+    data: ProjectLaborConfirm,
+    account_id: int = Depends(get_account_id),
+    operator: str = Depends(get_operator),
+    db: Session = Depends(get_db),
+):
+    """确认待核人工行的最终用工性质：只写业务事实与解锁结转，不改任何凭证。
+
+    只收正式性质（一次性劳务/长期雇佣）且判定依据必填；同值重复确认返回原结果，
+    已确认性质的改判走业务事实更正入口。
+    """
+    with unit_of_work(db):
+        return dispatch(ConfirmProjectLaborEngagement(
+            account_id=account_id, operator=operator, entry_id=entry_id, data=data), db)
 
 # 归集行来源单据的中文称谓（台账展示用；类型与标识仍由 SourceRef 成对给出）
 _SOURCE_LABELS = {
