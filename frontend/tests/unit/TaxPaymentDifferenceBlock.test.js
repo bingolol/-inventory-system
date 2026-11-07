@@ -36,7 +36,7 @@ const DIFFERENCES = {
       registered_source: [{
         registration_id: 7, amount: '87.76',
         tax_office_query_date: '2026-05-20', personal_payment_date: '2026-05-19',
-        payer_name: '陈洪亮', verification_status: 'pending',
+        payer_name: '陈洪亮', verification_status: 'pending', date_relation_status: 'pending',
       }],
     },
     {
@@ -73,6 +73,19 @@ describe('差异文案工具', () => {
     }])).toBe('登记#7 87.76（税务查询 2026-05-20、个人付款 2026-05-19）（待核）')
     expect(registeredSourceText([])).toBe('无登记行')
   })
+
+  it('字段齐全但日期关系待核的登记行，来源文案仍明确提示（#292）', () => {
+    expect(registeredSourceText([{
+      registration_id: 9, amount: '375.42',
+      tax_office_query_date: '2026-10-23', personal_payment_date: '2026-10-26',
+      payer_name: '陈洪亮', verification_status: 'verified', date_relation_status: 'pending',
+    }])).toBe('登记#9 375.42（税务查询 2026-10-23、个人付款 2026-10-26）（日期关系待核）')
+    expect(registeredSourceText([{
+      registration_id: 9, amount: '375.42',
+      tax_office_query_date: '2026-10-23', personal_payment_date: '2026-10-26',
+      payer_name: '陈洪亮', verification_status: 'verified', date_relation_status: 'confirmed',
+    }])).toBe('登记#9 375.42（税务查询 2026-10-23、个人付款 2026-10-26）')
+  })
 })
 
 describe('差异区块组件', () => {
@@ -93,6 +106,7 @@ describe('差异区块组件', () => {
     expect(text).toContain('税务查询 2026-05-20')
     expect(text).toContain('个人付款 2026-05-19')
     expect(text).toContain('待核')
+    expect(text).toContain('日期关系待核')
     expect(text).toContain('不自动补税')
     wrapper.unmount()
   })

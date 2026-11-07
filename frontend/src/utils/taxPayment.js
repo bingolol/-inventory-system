@@ -25,6 +25,14 @@ export const registrationFieldLabel = field => REGISTRATION_FIELD_LABELS[field] 
 
 export const registrationStatusLabel = status => (status === 'converted' ? '已转付款' : '已登记')
 
+// 日期关系独立于字段级待核：双日期填齐但不同且未确认时，仍要明确提示
+export const DATE_RELATION_STATUS_LABELS = {
+  pending: '日期关系待核',
+  confirmed: '日期关系已确认',
+}
+
+export const dateRelationStatusLabel = status => DATE_RELATION_STATUS_LABELS[status] || ''
+
 export const displayOrUnknown = value => (value === null || value === undefined ? '未知' : formatMoney(value))
 
 export const declaredSourceText = source => {
@@ -48,7 +56,8 @@ export const registeredSourceText = entries => {
       if (entry.tax_office_query_date) dates.push(`税务查询 ${entry.tax_office_query_date}`)
       if (entry.personal_payment_date) dates.push(`个人付款 ${entry.personal_payment_date}`)
       const pending = entry.verification_status === 'pending' ? '（待核）' : ''
-      return `登记#${entry.registration_id} ${formatMoney(entry.amount)}${dates.length ? `（${dates.join('、')}）` : ''}${pending}`
+      const relationPending = entry.date_relation_status === 'pending' ? '（日期关系待核）' : ''
+      return `登记#${entry.registration_id} ${formatMoney(entry.amount)}${dates.length ? `（${dates.join('、')}）` : ''}${pending}${relationPending}`
     })
     .join('；')
 }

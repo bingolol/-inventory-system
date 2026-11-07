@@ -32,6 +32,7 @@ class TaxPaymentRegisteredEntryOut(BaseModel):
     personal_payment_date: Optional[date] = None
     payer_name: Optional[str] = None
     verification_status: str
+    date_relation_status: str
 
 
 class TaxPaymentDifferenceRowOut(BaseModel):

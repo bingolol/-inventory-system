@@ -506,6 +506,8 @@ class TaxPaymentRegistration(Base):
     declared_source_evidence    = Column(Text, default="", comment="申报来源证据：申报查询页/回执等")
     declared_date               = Column(Date, nullable=True,
                                          comment="申报日期：申报表口径金额对应的申报日；缺证为空")
+    date_relation_note          = Column(Text, nullable=True,
+                                         comment="日期关系确认说明：双日期不同时人工确认两者各自真实的核对依据；空=未确认")
     unverified_fields           = Column(JSON, nullable=False,
                                          comment="待核字段名清单（字段级待核）；空=整行 verified；写入端必赋值，不设列默认值")
     verification_status         = Column(String(20), nullable=False,
@@ -523,6 +525,21 @@ class TaxPaymentRegistration(Base):
         Index("uq_tax_payment_registrations_account_idempotency", "account_id", "idempotency_key",
               unique=True, sqlite_where=text("idempotency_key IS NOT NULL")),
     )
+
+    @property
+    def date_relation_status(self) -> str:
+        """双日期关系派生（唯一真相源，各消费方共用）：字段齐全≠关系已核实。
+
+        不同且未确认=pending；不同且已填写确认说明=confirmed；相同=consistent；
+        任一日期缺证=incomplete（由字段级 unverified_fields 覆盖，不重复提示）。
+        """
+        if self.tax_office_query_date_l1 is None or self.personal_payment_date_l1 is None:
+            return "incomplete"
+        if self.tax_office_query_date_l1 == self.personal_payment_date_l1:
+            return "consistent"
+        if self.date_relation_note and self.date_relation_note.strip():
+            return "confirmed"
+        return "pending"
 
 
 # ═══════════════════════════════════════════════════════════

@@ -42,6 +42,10 @@ VERIFIABLE_FIELDS = (
     "declared_date",
 )
 
+# 订正可填范围 = 待核字段 + 日期关系确认说明。确认说明是关系确认不是缺证字段，
+# 不进 unverified_fields 派生（双日期相同或缺证时它无意义，不该把整行拖成待核）。
+CORRECTABLE_FIELDS = VERIFIABLE_FIELDS + ("date_relation_note",)
+
 
 def _field_is_empty(value: Any) -> bool:
     """字段缺证判定：None 或空白文本为空；0 是金额值不是空值。"""
@@ -78,6 +82,8 @@ def _registration_data(registration: TaxPaymentRegistration) -> dict:
         "declared_source_evidence": registration.declared_source_evidence,
         "declared_date": (registration.declared_date.isoformat()
                           if registration.declared_date else None),
+        "date_relation_note": registration.date_relation_note,
+        "date_relation_status": registration.date_relation_status,
         "unverified_fields": list(registration.unverified_fields or []),
         "verification_status": registration.verification_status,
         "idempotency_key": registration.idempotency_key,
@@ -207,7 +213,7 @@ class CorrectTaxPaymentRegistrationHandler(CommandHandler):
             )
 
         changes = cmd.changes or {}
-        unknown = sorted(name for name in changes if name not in VERIFIABLE_FIELDS)
+        unknown = sorted(name for name in changes if name not in CORRECTABLE_FIELDS)
         if unknown:
             raise BusinessError(
                 code=ErrorCode.VALIDATION_ERROR,
@@ -218,6 +224,12 @@ class CorrectTaxPaymentRegistrationHandler(CommandHandler):
             raise BusinessError(
                 code=ErrorCode.VALIDATION_ERROR,
                 data={"details": f"核实订正不支持清空字段: {', '.join(nulls)}；缺证字段保留在待核清单"},
+            )
+        note = changes.get("date_relation_note")
+        if note is not None and not note.strip():
+            raise BusinessError(
+                code=ErrorCode.VALIDATION_ERROR,
+                data={"details": "日期关系确认说明不能为空；确认请写明两个日期各自真实的核对依据"},
             )
         if not changes:
             raise BusinessError(
@@ -316,6 +328,14 @@ class ConvertTaxPaymentRegistrationHandler(CommandHandler):
             raise BusinessError(
                 code=ErrorCode.TAX_PAYMENT_REGISTRATION_NOT_VERIFIED,
                 data={"registration_id": registration.id, "fields": "declared_amount_l1"},
+            )
+        # 双日期不同是事实差异：字段齐全不代表关系已核实，显式确认前不入账
+        if registration.date_relation_status == "pending":
+            raise BusinessError(
+                code=ErrorCode.TAX_PAYMENT_REGISTRATION_DATE_RELATION_PENDING,
+                data={"registration_id": registration.id,
+                      "tax_office_query_date": registration.tax_office_query_date_l1.isoformat(),
+                      "personal_payment_date": registration.personal_payment_date_l1.isoformat()},
             )
 
         # 付款日期取税务查询缴款日（电子税务局查得的缴款日，登记行 verified 时必有值）；

@@ -56,6 +56,7 @@ const REGISTRATIONS = [
     declared_amount_l1: null, tax_office_query_date_l1: '2026-05-20',
     personal_payment_date_l1: '2026-05-19', payer_name_l1: '陈洪亮',
     unverified_fields: ['declared_amount_l1'], verification_status: 'pending',
+    date_relation_status: 'pending', date_relation_note: null,
     status: 'registered', payment_id: null,
   },
   {
@@ -63,7 +64,27 @@ const REGISTRATIONS = [
     declared_amount_l1: '30.00', tax_office_query_date_l1: null,
     personal_payment_date_l1: null, payer_name_l1: null,
     unverified_fields: [], verification_status: 'verified',
+    date_relation_status: 'incomplete', date_relation_note: null,
     status: 'converted', payment_id: 12,
+  },
+  {
+    // #292 真实样例形状：字段齐全（已核实）但双日期不同未确认，仍标日期关系待核
+    id: 5, tax_type: 'income_tax', tax_period: '2026-Q3', amount_l1: '375.42',
+    declared_amount_l1: '375.42', tax_office_query_date_l1: '2026-10-23',
+    personal_payment_date_l1: '2026-10-26', payer_name_l1: '陈洪亮',
+    source_evidence: '电子税务局缴款回执', declared_source_evidence: '',
+    declared_date: '2026-10-20',
+    unverified_fields: [], verification_status: 'verified',
+    date_relation_status: 'pending', date_relation_note: null,
+    status: 'registered', payment_id: null,
+  },
+  {
+    id: 4, tax_type: 'income_tax', tax_period: '2026-Q2', amount_l1: '100.00',
+    declared_amount_l1: '100.00', tax_office_query_date_l1: '2026-07-15',
+    personal_payment_date_l1: '2026-07-14', payer_name_l1: '陈洪亮',
+    unverified_fields: [], verification_status: 'verified',
+    date_relation_status: 'confirmed', date_relation_note: '两个日期各自真实',
+    status: 'registered', payment_id: null,
   },
 ]
 
@@ -156,6 +177,41 @@ describe('税务缴款登记页', () => {
     expect(Object.keys(changes)).not.toContain('amount_l1')
     expect(Object.keys(changes)).not.toContain('tax_period')
     expect(Object.keys(changes)).not.toContain('tax_type')
+    wrapper.unmount()
+  })
+
+  it('字段齐全但双日期不同未确认：「已核实」与「日期关系待核」同时可见（#292）', async () => {
+    const wrapper = await mountView()
+    const text = wrapper.text()
+    expect(text).toContain('375.42')
+    expect(text).toContain('2026-10-23')
+    expect(text).toContain('2026-10-26')
+    expect(text).toContain('已核实')
+    expect(text).toContain('日期关系待核')
+    expect(text).toContain('日期关系已确认')
+    wrapper.unmount()
+  })
+
+  it('核实订正：日期关系确认说明随载荷提交，空字段不发 null（后端拒绝显式清空）', async () => {
+    correctPaymentRegistration.mockResolvedValue({})
+    const wrapper = await mountView()
+    // 第三行（id 5）是字段齐全但日期关系待核的 375.42 样例
+    const correctButtons = wrapper.findAll('button').filter(button => button.text().includes('核实订正'))
+    await correctButtons[2].trigger('click')
+    await nextTick()
+
+    const textInputs = wrapper.findAll('input').filter(input => input.attributes('type') !== 'number')
+    await textInputs[textInputs.length - 1].setValue('已核对银行流水与税务回执，两个日期各自真实')
+    const confirmButton = wrapper.findAll('button').find(button => button.text().includes('确认订正'))
+    await confirmButton.trigger('click')
+    await flushPromises()
+
+    expect(correctPaymentRegistration).toHaveBeenCalledTimes(1)
+    const [id, changes] = correctPaymentRegistration.mock.calls[0]
+    expect(id).toBe(5)
+    expect(changes.date_relation_note).toBe('已核对银行流水与税务回执，两个日期各自真实')
+    expect(Object.values(changes).every(value => value !== null)).toBe(true)
+    expect(Object.keys(changes)).not.toContain('declared_source_evidence')
     wrapper.unmount()
   })
 })

@@ -7,6 +7,7 @@
 （先例 payments 的 uq_payments_account_idempotency）。
 """
 
+from calendar import monthrange
 from datetime import date
 
 import pytest
@@ -79,6 +80,8 @@ class TestPaymentRegistrationCreate:
         assert data["personal_payment_date_l1"] == "2026-07-09"
         # 查询日与个人付款日并存，互不覆盖
         assert data["tax_office_query_date_l1"] != data["personal_payment_date_l1"]
+        # 字段齐全≠日期关系已核实：双日期不同且未确认，关系状态独立待核（#292）
+        assert data["date_relation_status"] == "pending"
 
     def test_declared_amount_zero_is_a_value_not_a_gap(self, client):
         """0 是金额值不是空值：申报口径 0 不进待核清单，其余缺证字段仍待核。"""
@@ -241,12 +244,25 @@ CONVERT_READY_FIELDS = dict(FULL_FIELDS, **{
     "personal_payment_date_l1": "2026-10-26",
     "payer_name_l1": "陈洪亮",
     "source_evidence": "电子税务局缴款回执 No.9",
+    # 双日期不同：转正前必须已填写日期关系确认说明（#292 闸）
+    "date_relation_note": "已核对银行流水与税务回执，两个日期各自真实",
 })
 
 
 def _convert(client, registration_id):
     return client.post(f"/api/tax/payment-registrations/{registration_id}/convert",
                        json={}, headers=HEADERS)
+
+
+def _register_convert_ready(client, **overrides):
+    """可转正登记：确认说明是登记后的独立人工动作，创建不接受，走核实订正填写。"""
+    note = overrides.pop("date_relation_note", None)
+    created = _register(client, **overrides).json()["data"]
+    if note is None:
+        return created
+    patched = _patch(client, created["id"], {"date_relation_note": note})
+    assert patched.status_code in (200, 201), patched.text
+    return patched.json()["data"]
 
 
 def _seed_income_tax_declaration(db, period="2025", amount="87.84"):
@@ -292,8 +308,8 @@ class TestPaymentRegistrationConvert:
             self, client, db):
         """票 #286 验收 4 等额场景：2025 年度申报 87.84、实缴 87.84，可转正。"""
         _seed_income_tax_declaration(db, "2025", "87.84")
-        created = _register(client, tax_type="income_tax", tax_period="2025",
-                            amount_l1="87.84", **CONVERT_READY_FIELDS).json()["data"]
+        created = _register_convert_ready(client, tax_type="income_tax", tax_period="2025",
+                                          amount_l1="87.84", **CONVERT_READY_FIELDS)
         assert created["verification_status"] == "verified"
 
         resp = _convert(client, created["id"])
@@ -335,8 +351,8 @@ class TestPaymentRegistrationConvert:
         """防重第一层：已转正登记行重复转正返回原缴款，凭证/垫付/付款各只一份。"""
         # 同属期只能有一笔正式缴款（重复拒缴闸），每个转正测试各用独立属期
         _seed_income_tax_declaration(db, "2024", "87.84")
-        created = _register(client, tax_type="income_tax", tax_period="2024",
-                            amount_l1="87.84", **CONVERT_READY_FIELDS).json()["data"]
+        created = _register_convert_ready(client, tax_type="income_tax", tax_period="2024",
+                                          amount_l1="87.84", **CONVERT_READY_FIELDS)
         first = _convert(client, created["id"]).json()["data"]
         payment_id = first["payment_id"]
 
@@ -353,8 +369,8 @@ class TestPaymentRegistrationConvert:
         """防重第二层：登记行 status 被意外回拨后重复转正，
         付款幂等键（taxreg:<id>）仍命中原缴款，凭证不重复生成。"""
         _seed_income_tax_declaration(db, "2023", "87.84")
-        created = _register(client, tax_type="income_tax", tax_period="2023",
-                            amount_l1="87.84", **CONVERT_READY_FIELDS).json()["data"]
+        created = _register_convert_ready(client, tax_type="income_tax", tax_period="2023",
+                                          amount_l1="87.84", **CONVERT_READY_FIELDS)
         payment_id = _convert(client, created["id"]).json()["data"]["payment_id"]
 
         row = db.query(models_finance.TaxPaymentRegistration).filter(
@@ -389,8 +405,8 @@ class TestPaymentRegistrationConvert:
     def test_convert_rejects_amount_mismatch_and_keeps_registration(self, client, db):
         """票 #286 验收 1 差异场景：申报 87.84、实缴 87.76 拒绝转正并提示差异流程。"""
         _seed_income_tax_declaration(db, "2022", "87.84")
-        created = _register(client, tax_type="income_tax", tax_period="2022",
-                            amount_l1="87.76", **CONVERT_READY_FIELDS).json()["data"]
+        created = _register_convert_ready(client, tax_type="income_tax", tax_period="2022",
+                                          amount_l1="87.76", **CONVERT_READY_FIELDS)
 
         resp = _convert(client, created["id"])
         assert resp.status_code == 422, resp.text
@@ -409,8 +425,8 @@ class TestPaymentRegistrationConvert:
 
     def test_convert_without_declaration_snapshot_rejected(self, client):
         """现有闸语义不放宽：无申报快照的属期转正走 TAX_NOT_DECLARED。"""
-        created = _register(client, tax_type="income_tax", tax_period="2021",
-                            amount_l1="87.84", **CONVERT_READY_FIELDS).json()["data"]
+        created = _register_convert_ready(client, tax_type="income_tax", tax_period="2021",
+                                          amount_l1="87.84", **CONVERT_READY_FIELDS)
         resp = _convert(client, created["id"])
         assert resp.status_code == 422, resp.text
         assert resp.json()["error"]["code"] == "TAX_NOT_DECLARED"
@@ -469,3 +485,172 @@ class TestAIOperatorChannel:
         assert converted.status_code == 422, converted.text
         error = converted.json()["entity"]["error"]
         assert error["code"] == "TAX_PAYMENT_REGISTRATION_NOT_VERIFIED", error
+
+    def test_ai_convert_blocked_by_date_relation_pending(self, client):
+        """AI 通道同一闸：双日期不同未确认，转正拒绝（#292）。"""
+        created = client.post("/api/tax/payment-registrations", json={
+            "tax_type": "income_tax", "tax_period": "2026-Q3",
+            "amount_l1": "375.42", **DATE_RELATION_FIELDS,
+        }, headers=self.AI_HEADERS).json()["entity"]["data"]
+        assert created["verification_status"] == "verified"
+        assert created["date_relation_status"] == "pending"
+
+        converted = client.post(
+            f"/api/tax/payment-registrations/{created['id']}/convert",
+            headers=self.AI_HEADERS)
+        assert converted.status_code == 422, converted.text
+        error = converted.json()["entity"]["error"]
+        assert error["code"] == "TAX_PAYMENT_REGISTRATION_DATE_RELATION_PENDING", error
+
+
+# ── 日期关系待核（#292）：双日期不同 ≠ 已核实，显式确认前不得转正 ──
+
+DATE_RELATION_FIELDS = dict(FULL_FIELDS, **{
+    "declared_amount_l1": "375.42",
+    "tax_office_query_date_l1": "2026-10-23",
+    "personal_payment_date_l1": "2026-10-26",
+    "payer_name_l1": "陈洪亮",
+})
+
+DATE_RELATION_NOTE = "已核对银行流水与税务回执：10-23 为税务入库日，10-26 为个人实际付款日，两者各自真实"
+
+
+def _seed_quarter_income_tax_declaration(db, period, amount):
+    """季度所得税快照（缴款基准=补退税额）；同属期只种一次。"""
+    existing = db.query(IncomeTaxDeclaration).filter(
+        IncomeTaxDeclaration.account_id == 1,
+        IncomeTaxDeclaration.period == period,
+    ).first()
+    if existing is not None:
+        return
+    year, quarter = int(period[:4]), int(period[-1])
+    start_month, end_month = 3 * (quarter - 1) + 1, 3 * quarter
+    end_day = monthrange(year, end_month)[1]
+    db.add(IncomeTaxDeclaration(
+        account_id=1, period=period,
+        period_start=date(year, start_month, 1), period_end=date(year, end_month, end_day),
+        income_type="small_micro", tax_supplement_l1=Decimal(amount),
+    ))
+    db.commit()
+
+
+class TestDateRelationPending:
+    """票 #292 真实样例：2026-Q3 所得税 375.42，税务查询日 10-23、个人付款日 10-26。
+
+    字段齐全（verified）但日期关系未确认时：明确 pending、转正拒绝；
+    显式确认说明后才允许转正，双日期并存不覆盖。
+    """
+
+    def test_full_fields_different_dates_still_date_relation_pending(self, client):
+        resp = _register(client, tax_period="2026-Q3", amount_l1="375.42",
+                         **DATE_RELATION_FIELDS)
+        assert resp.status_code in (200, 201), resp.text
+        data = resp.json()["data"]
+        assert data["verification_status"] == "verified"
+        assert data["unverified_fields"] == []
+        assert data["date_relation_status"] == "pending"
+        assert data["date_relation_note"] is None
+        listed = client.get("/api/tax/payment-registrations", headers=HEADERS).json()
+        target = next(row for row in listed if row["id"] == data["id"])
+        assert target["date_relation_status"] == "pending"
+
+    def test_convert_blocked_until_confirmed_then_succeeds(self, client, db):
+        _seed_quarter_income_tax_declaration(db, "2026-Q3", "375.42")
+        created = _register(client, tax_period="2026-Q3", amount_l1="375.42",
+                            **DATE_RELATION_FIELDS).json()["data"]
+
+        blocked = _convert(client, created["id"])
+        assert blocked.status_code == 422, blocked.text
+        error = blocked.json()["error"]
+        assert error["code"] == "TAX_PAYMENT_REGISTRATION_DATE_RELATION_PENDING"
+        assert "2026-10-23" in error["message"]
+        assert "2026-10-26" in error["message"]
+        assert db.query(models.Payment).filter(
+            models.Payment.payment_type == "tax",
+            models.Payment.tax_period == "2026-Q3",
+        ).count() == 0
+        listed = client.get("/api/tax/payment-registrations", headers=HEADERS).json()
+        target = next(row for row in listed if row["id"] == created["id"])
+        assert target["status"] == "registered"
+        assert target["payment_id"] is None
+
+        patched = _patch(client, created["id"], {"date_relation_note": DATE_RELATION_NOTE})
+        assert patched.status_code in (200, 201), patched.text
+        data = patched.json()["data"]
+        assert data["date_relation_status"] == "confirmed"
+        assert data["date_relation_note"] == DATE_RELATION_NOTE
+        assert data["verification_status"] == "verified"
+        assert data["unverified_fields"] == []
+
+        resp = _convert(client, created["id"])
+        assert resp.status_code in (200, 201), resp.text
+        result = resp.json()["data"]
+        payment_id = result["payment_id"]
+        assert result["registration"]["status"] == "converted"
+        assert result["registration"]["date_relation_status"] == "confirmed"
+        assert result["registration"]["tax_office_query_date_l1"] == "2026-10-23"
+        assert result["registration"]["personal_payment_date_l1"] == "2026-10-26"
+        payment = db.query(models.Payment).filter(models.Payment.id == payment_id).one()
+        assert payment.payment_date_l1.strftime("%Y-%m-%d") == "2026-10-23"
+        assert Decimal(str(payment.amount_l1)) == Decimal("375.42")
+        assert _count_moves(db, payment_id) == 1
+        assert _count_advances(db, payment_id) == 1
+
+        replay = _convert(client, created["id"])
+        assert replay.status_code in (200, 201), replay.text
+        assert replay.json()["data"].get("idempotent_replay") is True
+        assert replay.json()["data"]["payment_id"] == payment_id
+        assert _count_payments(db, payment_id) == 1
+
+    def test_same_dates_consistent_and_convertible_without_note(self, client, db):
+        _seed_quarter_income_tax_declaration(db, "2026-Q2", "100.00")
+        fields = dict(DATE_RELATION_FIELDS, **{
+            "declared_amount_l1": "100.00",
+            "tax_office_query_date_l1": "2026-07-15",
+            "personal_payment_date_l1": "2026-07-15",
+        })
+        created = _register(client, tax_period="2026-Q2", amount_l1="100.00",
+                            **fields).json()["data"]
+        assert created["date_relation_status"] == "consistent"
+        resp = _convert(client, created["id"])
+        assert resp.status_code in (200, 201), resp.text
+
+    def test_missing_date_is_incomplete_not_relation_pending(self, client):
+        fields = {k: v for k, v in DATE_RELATION_FIELDS.items()
+                  if k != "personal_payment_date_l1"}
+        created = _register(client, tax_period="2026-Q3", amount_l1="375.42",
+                            **fields).json()["data"]
+        assert created["date_relation_status"] == "incomplete"
+        assert "personal_payment_date_l1" in created["unverified_fields"]
+        assert created["verification_status"] == "pending"
+
+    def test_patch_note_rejects_null_and_blank(self, client):
+        created = _register(client, tax_period="2026-Q3", amount_l1="375.42",
+                            **DATE_RELATION_FIELDS).json()["data"]
+        for note in (None, "   "):
+            resp = _patch(client, created["id"], {"date_relation_note": note})
+            assert resp.status_code == 422, f"{note!r}: {resp.text}"
+        listed = client.get("/api/tax/payment-registrations", headers=HEADERS).json()
+        target = next(row for row in listed if row["id"] == created["id"])
+        assert target["date_relation_status"] == "pending"
+        assert target["date_relation_note"] is None
+
+    def test_differences_registered_source_carries_date_relation_status(self, client):
+        created = _register(client, tax_period="2026-Q3", amount_l1="375.42",
+                            **DATE_RELATION_FIELDS).json()["data"]
+        payload = client.get("/api/tax/payment-differences", headers=HEADERS).json()
+        row = next(r for r in payload["rows"]
+                   if r["tax_type"] == "income_tax" and r["period"] == "2026-Q3")
+        entry = next(e for e in row["registered_source"]
+                     if e["registration_id"] == created["id"])
+        assert entry["date_relation_status"] == "pending"
+        assert entry["tax_office_query_date"] == "2026-10-23"
+        assert entry["personal_payment_date"] == "2026-10-26"
+
+        _patch(client, created["id"], {"date_relation_note": DATE_RELATION_NOTE})
+        payload = client.get("/api/tax/payment-differences", headers=HEADERS).json()
+        row = next(r for r in payload["rows"]
+                   if r["tax_type"] == "income_tax" and r["period"] == "2026-Q3")
+        entry = next(e for e in row["registered_source"]
+                     if e["registration_id"] == created["id"])
+        assert entry["date_relation_status"] == "confirmed"

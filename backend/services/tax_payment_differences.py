@@ -104,6 +104,7 @@ def _registered_entries(db: Session, account_id: int, tax_type: str, period: str
         'personal_payment_date': row.personal_payment_date_l1,
         'payer_name': row.payer_name_l1,
         'verification_status': row.verification_status,
+        'date_relation_status': row.date_relation_status,
     } for row in rows]
 
 
