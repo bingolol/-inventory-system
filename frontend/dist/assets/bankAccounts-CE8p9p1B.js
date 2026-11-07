@@ -1,1 +1,0 @@
-import{e as c}from"./index-CyAjlgKg.js";const a=()=>c.get("/bank-accounts"),o=t=>c.post("/bank-accounts",t),e=(t,n)=>c.put(`/bank-accounts/${t}`,n),s=t=>c.delete(`/bank-accounts/${t}`),k={getBankAccounts:a,createBankAccount:o,updateBankAccount:e,deleteBankAccount:s};export{k as b};

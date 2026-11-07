@@ -8,6 +8,26 @@ const localToday = () => {
   return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
 };
 
+// 页面刚打开时金额位显示「取数中…」：数据还没回来。断言格式前必须等它落定，
+// 否则会在加载中途读到一个占位文案，把「还没回来」误报成格式错误。
+// 失败态（接口真的挂了）会停在「取数失败」，这里不放行，交给断言暴露。
+const PENDING_TEXT = '取数中…';
+const FAILED_TEXT = '取数失败';
+
+async function waitForAmountsSettled(page, selector) {
+  await expect
+    .poll(async () => {
+      const texts = await page.locator(selector).allTextContents();
+      return texts.filter(t => t.trim() === PENDING_TEXT).length;
+    }, { message: `等待 ${selector} 的取数完成（不应停在「${PENDING_TEXT}」）` })
+    .toBe(0);
+  // 真的取不到数时不得被格式断言糊过去：这里先把失败态挑出来，让人看到是哪一栏
+  const failed = (await page.locator(selector).allTextContents())
+    .map((t, index) => [index, t.trim()])
+    .filter(([, text]) => text === FAILED_TEXT);
+  expect(failed, `以下金额取数失败，不是格式问题：${JSON.stringify(failed)}`).toEqual([]);
+}
+
 test.describe('财务总览', () => {
   test.beforeEach(async ({ page }) => {
     await page.goto('/financial-overview');
@@ -33,6 +53,7 @@ test.describe('财务总览', () => {
   test.describe('核心指标', () => {
     test('指标金额为有效金额格式', async ({ page }) => {
       const cards = page.locator('.kpi-card');
+      await waitForAmountsSettled(page, '.kpi-value');
       const count = await cards.count();
       expect(count).toBeGreaterThanOrEqual(4);
       for (let i = 0; i < Math.min(count, 4); i++) {
@@ -72,6 +93,7 @@ test.describe('财务总览', () => {
     });
 
     test('摘要金额格式正确', async ({ page }) => {
+      await waitForAmountsSettled(page, '.fo-tv');
       const values = page.locator('.fo-tv');
       const count = await values.count();
       expect(count).toBeGreaterThan(0);

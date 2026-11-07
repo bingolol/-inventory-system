@@ -13,7 +13,7 @@
       <KpiCard label="本月净利润" :value="displayMoney(income?.net_profit)" data-field="net_profit" color="var(--success)" border-color="var(--success)" hint="利润总额 − 所得税费用 · 查看利润表 →" clickable @click="router.push('/financial-reports')" />
       <KpiCard label="库存资金" :value="displayMoney(inventory?.total_stock_value)" data-field="inventory_value" color="var(--warning)" border-color="var(--warning)" clickable @click="router.push('/inventory-goods')">
         <template #default>
-          <div class="fo-ms">{{ inventory?.total_quantity == null ? '取数失败' : inventory.total_quantity + ' 件' }} · {{ alerts.length }} 项预警 · 查看库存 →</div>
+          <div class="fo-ms">{{ inventory?.total_quantity == null ? (loading ? '取数中…' : '取数失败') : inventory.total_quantity + ' 件' }} · {{ alerts.length }} 项预警 · 查看库存 →</div>
         </template>
       </KpiCard>
     </div>
@@ -112,7 +112,10 @@ const incomeTax = ref(null)
 const expList = ref([])
 
 function displayMoney(value) {
-  return value === null || value === undefined ? '取数失败' : formatMoney(value)
+  // 加载中还没拿到数时不能说「取数失败」：那是在宣称一个尚未发生的错误。
+  // 三种状态分开：还没回来（取数中）、回来了但没有值（取数失败）、有值（格式化金额）。
+  if (value === null || value === undefined) return loading.value ? '取数中…' : '取数失败'
+  return formatMoney(value)
 }
 
 function getRange() {

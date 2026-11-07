@@ -198,13 +198,23 @@ years.value = generateYears(-2, 0)
 // 筛选合计与记录数由 /api/expenses 按整个筛选集返回，不再对当前页 reduce（#174）。
 const monthTotal = ref(null)
 const filteredTotal = ref(null)
-const monthTotalText = computed(() => (monthTotal.value === null ? '取数失败' : formatMoney(monthTotal.value)))
-const filteredTotalText = computed(() => (filteredTotal.value === null ? '取数失败' : formatMoney(filteredTotal.value)))
+// 金额卡自己的加载态：列表请求与金额请求是两条独立的取数，用列表的 loading 会错位
+const totalsLoading = ref(true)
+// 加载中与取数失败要分开：还没回来时显示「取数中…」，否则会在数据到达前先宣称失败
+const monthTotalText = computed(() => {
+  if (monthTotal.value === null) return totalsLoading.value ? '取数中…' : '取数失败'
+  return formatMoney(monthTotal.value)
+})
+const filteredTotalText = computed(() => {
+  if (filteredTotal.value === null) return loading.value ? '取数中…' : '取数失败'
+  return formatMoney(filteredTotal.value)
+})
 
 const pagination = usePagination({ onPageChange: () => getExpenses() })
 
 async function loadMonthExpense() {
   const range = getMonthRange()
+  totalsLoading.value = true
   try {
     const statement = await financeApi.getIncomeStatement(range.start, range.end)
     const value = Number(statement?.total_operating_expenses)
@@ -212,7 +222,7 @@ async function loadMonthExpense() {
   } catch (e) {
     handleError(e, { defaultMsg: '获取本月费用失败' })
     monthTotal.value = null
-  }
+  } finally { totalsLoading.value = false }
 }
 
 const getExpenses = async () => {

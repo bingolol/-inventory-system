@@ -51,6 +51,19 @@ async function mountOverview() {
   return wrapper
 }
 
+// 不 flush：用来观察「请求还没回来」那一刻页面上写的是什么
+function mountOverviewWithoutFlush() {
+  const pinia = createPinia()
+  const router = createRouter({
+    history: createMemoryHistory(),
+    routes: [{ path: '/financial-overview', component: FinancialOverview }]
+  })
+  router.push('/financial-overview')
+  return mount(FinancialOverview, {
+    global: { plugins: [pinia, router], stubs, directives: { loading: {} } }
+  })
+}
+
 beforeEach(() => {
   vi.clearAllMocks()
   financeApi.getFinancialSummary.mockResolvedValue({
@@ -85,6 +98,31 @@ describe('财务总览取数失败', () => {
     expect(wrapper.text()).not.toContain('0.00')
     expect(wrapper.find('[data-field="accounts_receivable"]').exists()).toBe(true)
     expect(wrapper.find('[data-field="net_profit"]').exists()).toBe(true)
+    wrapper.unmount()
+  })
+
+  it('数据还没回来时显示取数中，不提前宣称取数失败', async () => {
+    // 挂起摘要请求：此时页面已经渲染出卡片，但金额一个都还没到。
+    // 这段窗口里说「取数失败」等于宣称一个尚未发生的错误，用户看到会以为系统坏了。
+    let release
+    const pending = new Promise(resolve => { release = resolve })
+    financeApi.getFinancialSummary.mockReturnValue(pending)
+    // 其余请求正常返回：loading 由整个 Promise.all 收尾，全挂起就永远看不到落定态
+    const wrapper = mountOverviewWithoutFlush()
+    await wrapper.vm.$nextTick()
+
+    const kpi = wrapper.find('[data-field="accounts_receivable"]')
+    expect(kpi.exists()).toBe(true)
+    expect(kpi.text()).toBe('取数中…')
+    expect(wrapper.text()).not.toContain('取数失败')
+
+    // 摘要到达后换成金额，占位文案必须消失
+    release({
+      balance_sheet: { accounts_receivable: 200, total_assets: 1000, total_liabilities: 0, total_equity: 1000 },
+      opening_balance_exists: true
+    })
+    await flushPromises()
+    expect(wrapper.find('[data-field="accounts_receivable"]').text()).toBe('200.00')
     wrapper.unmount()
   })
 })

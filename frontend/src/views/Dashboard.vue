@@ -142,9 +142,16 @@ use([LineChart, GridComponent, TooltipComponent, CanvasRenderer])
 const router = useRouter()
 const { loading, profitLoss, inventory, receivable, alerts, trendData, errors, loadAll } = useDashboardData()
 
-// null 表示这条金额没取到数（请求失败或响应缺键），不能折叠成 0.00 冒充真实数据
-const moneyText = (value) => (value === null ? '取数失败' : formatMoney(value))
-const countText = (value) => (value === null ? '取数失败' : value)
+// null 表示这条金额没取到数（请求失败或响应缺键），不能折叠成 0.00 冒充真实数据。
+// 加载中与失败要分开：还没回来时显示「取数中…」，否则页面会在数据到达前先宣称取数失败。
+const moneyText = (value) => {
+  if (value === null) return loading.value ? '取数中…' : '取数失败'
+  return formatMoney(value)
+}
+const countText = (value) => {
+  if (value === null) return loading.value ? '取数中…' : '取数失败'
+  return value
+}
 
 const trendOption = computed(() => {
   const d = trendData.value
