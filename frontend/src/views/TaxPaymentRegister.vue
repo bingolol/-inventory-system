@@ -17,7 +17,8 @@
       </template>
       <p class="register-hint">
         登记的是外部缴款事实（登记≠过账）：不生成凭证、不写付款；金额、税款所属期、
-        税务查询日期、个人付款日期各自保留，未核实的字段标「待核」。转正式缴款由核实后的入账流程承接。
+        税务查询日期、个人付款日期各自保留，未核实的字段标「待核」；双日期不同且未确认时
+        即使字段齐全也标「日期关系待核」，确认后才允许转正式缴款。
       </p>
       <el-table :data="registrations" stripe v-loading="loading" empty-text="暂无缴款登记">
         <el-table-column prop="id" label="#" width="60" />
@@ -51,6 +52,11 @@
               </el-tag>
             </template>
             <el-tag v-else type="success" size="small">已核实</el-tag>
+            <el-tag v-if="dateRelationStatusLabel(row.date_relation_status)"
+                    :type="row.date_relation_status === 'pending' ? 'warning' : 'success'"
+                    size="small" class="register-tag">
+              {{ dateRelationStatusLabel(row.date_relation_status) }}
+            </el-tag>
           </template>
         </el-table-column>
         <el-table-column label="状态" width="100">
@@ -115,6 +121,10 @@
             <el-date-picker v-model="form.declared_date" type="date" value-format="YYYY-MM-DD"
                             placeholder="申报表口径金额对应的申报日，可留空" clearable style="width:100%;" />
           </FormField>
+          <FormField v-if="editingId" label="日期关系确认" label-width="110px">
+            <el-input v-model="form.date_relation_note" type="textarea" :rows="2"
+                      placeholder="双日期不同时：确认两个日期各自真实后写明核对依据，填写后才允许转正式缴款" />
+          </FormField>
         </FormGroup>
       </el-form>
       <template #footer>
@@ -138,7 +148,7 @@ import {
   getPaymentRegistrations, createPaymentRegistration, correctPaymentRegistration,
 } from '../api/taxDeclaration'
 import {
-  TAX_TYPE_OPTIONS, registrationFieldLabel, registrationStatusLabel, taxTypeLabel,
+  TAX_TYPE_OPTIONS, dateRelationStatusLabel, registrationFieldLabel, registrationStatusLabel, taxTypeLabel,
 } from '../utils/taxPayment'
 import TaxPaymentDifferenceBlock from '../components/TaxPaymentDifferenceBlock.vue'
 import FormGroup from '../components/FormGroup.vue'
@@ -151,6 +161,7 @@ const EMPTY_FORM = {
   declared_amount_l1: null, tax_office_query_date_l1: null,
   personal_payment_date_l1: null, payer_name_l1: '',
   source_evidence: '', declared_source_evidence: '', declared_date: null,
+  date_relation_note: '',
 }
 
 const loading = ref(false)
@@ -163,7 +174,9 @@ const form = ref({ ...EMPTY_FORM })
 
 const onDiffLoaded = summary => { unmatchedCount.value = summary?.unmatched ?? 0 }
 
-const pendingCount = computed(() => registrations.value.filter(row => row.verification_status === 'pending').length)
+// 日期关系待核独立于字段级待核：字段填齐但双日期未确认的行也计入待核登记
+const pendingCount = computed(() => registrations.value.filter(
+  row => row.verification_status === 'pending' || row.date_relation_status === 'pending').length)
 
 const fetchData = async () => {
   loading.value = true
@@ -196,6 +209,7 @@ const openCorrect = row => {
     source_evidence: row.source_evidence || '',
     declared_source_evidence: row.declared_source_evidence || '',
     declared_date: row.declared_date,
+    date_relation_note: row.date_relation_note || '',
   }
   dialogVisible.value = true
 }
@@ -207,16 +221,20 @@ const handleSave = async () => {
   saving.value = true
   try {
     if (editingId.value) {
-      // 核实订正只传待核范围字段：amount/税种/属期是既成事实，不在订正范围
-      await correctPaymentRegistration(editingId.value, {
+      // 核实订正只传有值字段：后端拒绝显式 null（不支持清空），空字段不发；
+      // amount/税种/属期是既成事实，不在订正范围
+      const changes = Object.fromEntries(Object.entries({
         declared_amount_l1: f.declared_amount_l1,
         tax_office_query_date_l1: f.tax_office_query_date_l1,
         personal_payment_date_l1: f.personal_payment_date_l1,
-        payer_name_l1: f.payer_name_l1 || null,
-        source_evidence: f.source_evidence || null,
-        declared_source_evidence: f.declared_source_evidence || null,
+        payer_name_l1: f.payer_name_l1?.trim() || null,
+        source_evidence: f.source_evidence?.trim() || null,
+        declared_source_evidence: f.declared_source_evidence?.trim() || null,
         declared_date: f.declared_date,
-      })
+        date_relation_note: f.date_relation_note?.trim() || null,
+      }).filter(([, value]) => value !== null && value !== undefined && value !== ''))
+      if (!Object.keys(changes).length) { ElMessage.warning('没有需要订正的字段'); return }
+      await correctPaymentRegistration(editingId.value, changes)
       ElMessage.success('已核实订正')
     } else {
       await createPaymentRegistration({
