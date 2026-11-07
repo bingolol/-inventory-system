@@ -497,6 +497,41 @@ class TestIncomeTaxBridge:
         assert any('年内最近快照' in note and '2026-Q2' in note and '非本报表同属期' in note
                    for note in bridge['notes'])
 
+    def test_annual_declaration_labels_use_annual_form_rows(self, db, ledger):
+        """#299 桥取到年度快照：行次名称按 A100000 分表，不再显示 A200000 第30/32行。"""
+        from services.report_precheck import _declaration_form_labels
+
+        # 纯函数：属期→行次文案
+        annual = _declaration_form_labels('2025')
+        assert annual['prepaid_label'] == '申报表第32行 本年累计实际已缴纳的所得税额（A100000）'
+        assert annual['due_label'] == '申报表第33行 本年应补（退）所得税额（A100000）'
+        quarterly = _declaration_form_labels('2025-Q4')
+        assert quarterly['prepaid_label'] == '申报表第30行 本年累计已预缴所得税额'
+        assert quarterly['due_label'] == '申报表第32行 本期应补（退）所得税额'
+
+        # 桥集成：年度快照挂到年度属期报表，申报两列与差额行用 A100000 行次
+        declaration = IncomeTaxDeclaration(
+            account_id=1, period='2025',
+            period_start=date(2025, 1, 1), period_end=date(2025, 12, 31),
+            income_type='small_micro',
+            declared_prepaid_cumulative_l1=Decimal('40.00'),
+            tax_supplement_l1=Decimal('60.00'),
+            actual_tax_payable_l1=Decimal('100.00'),
+            form_version='A100000', source_evidence='测试年度申报快照',
+            declared_at=datetime(2026, 5, 10), snapshot_at=datetime(2026, 5, 10),
+        )
+        db.add(declaration)
+        db.flush()
+
+        bridge = build_precheck(db, 1, anchor='annual:2025-01-01:2025-12-31')['income_tax_bridge']
+        labels = {item['key']: item['label'] for item in bridge['columns']}
+        assert labels['declared_prepaid'] == '申报表第32行 本年累计实际已缴纳的所得税额（A100000）'
+        assert labels['declared_due'] == '申报表第33行 本年应补（退）所得税额（A100000）'
+        diff_labels = {item['key']: item['label'] for item in bridge['differences']}
+        assert diff_labels['expense_vs_due'] == '所得税费用累计 − 申报第33行应补（退）'
+        assert not any('第30行' in item['label'] for item in bridge['columns'])
+        assert any('申报第32/33行和实际缴款不能直接断言相等' in note for note in bridge['notes'])
+
 
 class TestDifferencePolicy:
     def test_ledger_any_non_zero_is_must_fix(self):

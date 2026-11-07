@@ -614,6 +614,33 @@ def _bridge_difference(key: str, label: str, left, right, explanation: str) -> d
     }
 
 
+def _declaration_form_labels(period: str) -> dict:
+    """申报行次名称按属期分表（#299）：季度预缴 A200000 / 年度汇算清缴 A100000。
+
+    A100000 行次依官方填报说明：第31行实际应纳所得税额、第32行本年累计实际已
+    缴纳的所得税额、第33行本年应补（退）所得税额＝第31行−第32行。
+    """
+    if period and '-Q' in period:
+        return {
+            'prepaid_label': '申报表第30行 本年累计已预缴所得税额',
+            'due_label': '申报表第32行 本期应补（退）所得税额',
+            'due_short': '申报第32行应补（退）',
+            'due_bare': '第32行',
+            'prepaid_short': '第30行已预缴',
+            'prepaid_vs_paid': '申报第30行累计已预缴 − 已记录所得税缴款',
+            'note_lines': '申报第30/32行',
+        }
+    return {
+        'prepaid_label': '申报表第32行 本年累计实际已缴纳的所得税额（A100000）',
+        'due_label': '申报表第33行 本年应补（退）所得税额（A100000）',
+        'due_short': '申报第33行应补（退）',
+        'due_bare': '第33行',
+        'prepaid_short': '第32行已预缴',
+        'prepaid_vs_paid': '申报第32行累计已预缴 − 已记录所得税缴款',
+        'note_lines': '申报第32/33行',
+    }
+
+
 def _income_tax_bridge(db: Session, account_id: int, report: dict) -> dict:
     """所得税四列桥：只并列展示不同口径与差额来源，不做直接相等校验。"""
     balance = _row(report, 'balance_sheet', 36)
@@ -634,6 +661,9 @@ def _income_tax_bridge(db: Session, account_id: int, report: dict) -> dict:
                    and _parse_date(report['period_end']) == declaration.period_end)
     snapshot_source = (f'申报快照#{declaration.id}（属期 {declaration.period}）'
                        if declaration is not None else '缺少同属期申报快照')
+    labels = _declaration_form_labels(
+        declaration.period if declaration is not None
+        else ('YYYY' if report.get('report_type') == 'annual' else 'YYYY-Qn'))
 
     columns = [
         {'key': 'book_payable', 'label': '资产负债表第36行 应交税费（期末，含各税种）',
@@ -642,11 +672,11 @@ def _income_tax_bridge(db: Session, account_id: int, report: dict) -> dict:
         {'key': 'book_expense', 'label': '利润表第31行 所得税费用（本年累计）',
          'amount': format_amount(book_expense), 'source': '利润表第31行·本年累计（账内）',
          'note': '按权责发生制计入当期损益'},
-        {'key': 'declared_prepaid', 'label': '申报表第30行 本年累计已预缴所得税额',
+        {'key': 'declared_prepaid', 'label': labels['prepaid_label'],
          'amount': format_amount(declared_prepaid),
          'source': snapshot_source,
          'note': '外部申报事实；缺快照时保持未知，不当作 0'},
-        {'key': 'declared_due', 'label': '申报表第32行 本期应补（退）所得税额',
+        {'key': 'declared_due', 'label': labels['due_label'],
          'amount': format_amount(declared_due),
          'source': snapshot_source,
          'note': '按累计税基、减免和已预缴计算的本期应补（退）'},
@@ -658,34 +688,35 @@ def _income_tax_bridge(db: Session, account_id: int, report: dict) -> dict:
     ]
     differences = [
         _bridge_difference(
-            'expense_vs_due', '所得税费用累计 − 申报第32行应补（退）',
+            'expense_vs_due', f'所得税费用累计 − {labels["due_short"]}',
             book_expense, declared_due,
-            '费用按权责发生制，第32行只列本期应补（退）；差额通常来自已预缴、'
+            f'费用按权责发生制，{labels["due_bare"]}只列本期应补（退）；差额通常来自已预缴、'
             '计提时点和属期归集，不能直接判定为错。'),
         _bridge_difference(
-            'expense_vs_prepaid_due', '所得税费用累计 −（第30行已预缴 + 第32行应补）',
+            'expense_vs_prepaid_due',
+            f'所得税费用累计 −（{labels["prepaid_short"]} + {labels["due_bare"]}应补）',
             book_expense,
             (declared_prepaid + declared_due
              if declared_prepaid is not None and declared_due is not None else None),
             '三项口径相同时可衔接；本项只展示差额来源，不是“直接相等”校验。'),
         _bridge_difference(
-            'prepaid_vs_paid', '申报第30行累计已预缴 − 已记录所得税缴款',
+            'prepaid_vs_paid', labels['prepaid_vs_paid'],
             declared_prepaid, paid,
             '差额反映申报口径的累计预缴与实际缴款记录的属期归集或未入账缴款。'),
         _bridge_difference(
-            'payable_vs_due', '应交税费期末 − 申报第32行应补（退）',
+            'payable_vs_due', f'应交税费期末 − {labels["due_short"]}',
             book_payable, declared_due,
-            '应交税费含增值税、附加税等其他税种，不能与所得税第32行直接相等。'),
+            f'应交税费含增值税、附加税等其他税种，不能与所得税{labels["due_bare"]}直接相等。'),
     ]
     notes = [
-        '四个金额口径不同：账面负债、损益费用、申报第30/32行和实际缴款不能直接断言相等。',
+        f'四个金额口径不同：账面负债、损益费用、{labels["note_lines"]}和实际缴款不能直接断言相等。',
         '只展示差额来源，不推定纳税资格、不自动计算减免、不自动改账。',
     ]
     if declaration is None:
         notes.append('未找到同属期企业所得税申报快照，申报两列保持未知。')
     elif not same_period:
         notes.append(f'申报两列取年内最近快照（属期 {declaration.period}，截至 '
-                     f'{declaration.period_end}），非本报表同属期；第32行是该属期的应补（退）值。')
+                     f'{declaration.period_end}），非本报表同属期；{labels["due_bare"]}是该属期的应补（退）值。')
     if paid is None:
         notes.append('未找到已归属属期的所得税缴款记录，缴款列保持未知。')
     return {

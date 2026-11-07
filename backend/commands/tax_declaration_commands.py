@@ -338,14 +338,16 @@ class DeclareIncomeTaxHandler(CommandHandler):
         else:
             tax_supplement = _d(cmd.tax_supplement).quantize(Q2, rounding=ROUND_HALF_UP)
             if tax_supplement != expected_supplement:
+                # 行次按属期分表（#299）：季度预缴 A200000 第32行 / 年度汇算清缴 A100000 第33行
+                due_row = "A100000 第33行" if quarter is None else "A200000 第32行"
                 raise BusinessError(
                     code=ErrorCode.VALIDATION_ERROR,
                     data={"details": (
-                        f"A200000 第32行与公式不一致：实际应纳所得税额 {actual_tax_payable} "
+                        f"{due_row}与公式不一致：实际应纳所得税额 {actual_tax_payable} "
                         f"- 本年累计已预缴 {declared_prepaid} - 特定业务预缴 {special_prepaid} "
                         f"= {expected_supplement}，但录入 {tax_supplement}"
                     )},
-                    ai_instruction="STOP_RETRYING. 请按 A200000 第32行口径核对，不修改本期数凑平。",
+                    ai_instruction=f"STOP_RETRYING. 请按 {due_row} 口径核对，不修改本期数凑平。",
                 )
 
         declaration = IncomeTaxDeclaration(
@@ -366,7 +368,8 @@ class DeclareIncomeTaxHandler(CommandHandler):
             declared_prepaid_cumulative_l1=declared_prepaid,
             special_business_prepaid_l1=special_prepaid,
             tax_supplement_l1=tax_supplement,
-            form_version=cmd.form_version or "A200000",
+            # 表单编号默认按属期分表（#299）：季度预缴 A200000 / 年度汇算清缴 A100000
+            form_version=cmd.form_version or ("A100000" if quarter is None else "A200000"),
             source_evidence=cmd.source_evidence,
             notes=cmd.notes,
             # 申报日期缺证留空：历史快照的真实申报日不可考时不写「今天」
