@@ -161,6 +161,20 @@ AI_CAPABILITIES: list[Capability] = [
     # ── 税务申报（月结前后需要 AI 可调）──
     Capability("POST",   "/api/tax/surcharge-declaration", "申报附加税（城建税/教育费附加/地方教育附加）", params_hint="period,urban_construction_tax_l1,education_surcharge_l1,local_education_surcharge_l1", canonical=True, replaces=[]),
     Capability("POST",   "/api/tax/declare",               "增值税申报（小规模按季，一般纳税人按月）", params_hint="period,taxpayer_type", canonical=True, replaces=[]),
+    # ── 缴款登记（事实层，登记≠过账；转正护栏在命令层：未核实拒/等额校验/防重）──
+    Capability("POST",   "/api/tax/payment-registrations",
+               "登记一笔外部缴款事实（登记≠过账，不生成凭证不写 Payment）：幂等键同账本唯一，重复提交返回原登记",
+               params_hint="tax_type(vat/surcharge/income_tax/iit),tax_period(YYYY-MM/YYYY-Qn/YYYY),amount_l1(>0),"
+                           "declared_amount_l1?(缺证不传),tax_office_query_date_l1?(电子税务局查得的缴款日),"
+                           "personal_payment_date_l1?(个人付款日),payer_name_l1?,source_evidence?,"
+                           "declared_source_evidence?,declared_date?,idempotency_key?", canonical=True, replaces=[]),
+    Capability("PATCH",  "/api/tax/payment-registrations/{registration_id}",
+               "核实订正：填了即移出 unverified_fields，不支持清空与删除；amount_l1/status/payment_id 传了即拒",
+               params_hint="declared_amount_l1?,tax_office_query_date_l1?,personal_payment_date_l1?,"
+                           "payer_name_l1?,source_evidence?,declared_source_evidence?,declared_date?", canonical=True, replaces=[]),
+    Capability("POST",   "/api/tax/payment-registrations/{registration_id}/convert",
+               "核实转正：已核实且实缴与申报快照等额才生成正式缴款（Payment+个人垫付+凭证）；无入参（传任何字段都拒，金额日期不可被外部指定），等额不平提示走差异流程，重复转正返回原缴款",
+               canonical=True, replaces=[]),
     # ── 银行对账 ──
     Capability("POST",   "/api/bank/statement",      "导入银行对账单", canonical=True, replaces=[]),
     Capability("POST",   "/api/bank/reconcile",      "执行银行对账", params_hint="period:YYYY-MM", canonical=True, replaces=[]),
