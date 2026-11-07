@@ -124,6 +124,46 @@ class TestAssistantChannels:
         body = resp.json()
         assert body["ok"] is True
 
+
+class TestCaliberNotes:
+    """#297 字段级口径标注：测算的本期数与外部申报的本年累计同表分列，不标口径会被混用。"""
+
+    def test_list_output_carries_field_calibers(self, client):
+        resp = _declare(client, period="2026-Q3")
+        assert resp.status_code in (200, 201), resp.text
+        listed = client.get("/api/tax/income-tax-declarations", headers=HEADERS).json()
+        row = next(r for r in listed if r["period"] == "2026-Q3")
+        notes = row["caliber_notes"]
+
+        # 对照槽位：系统测算的本期数，官方表同行次按本年累计填列
+        for field in ("operating_revenue_l1", "operating_cost_l1",
+                      "tax_and_surcharge_l1", "operating_expenses_l1", "actual_profit_l1"):
+            assert "系统测算" in notes[field] and "本期数" in notes[field], (field, notes[field])
+        for field in ("operating_revenue_l1", "actual_profit_l1"):
+            assert "本年累计" in notes[field], (field, notes[field])
+
+        # 外部申报行：第30行本年累计、第32行本期应补（退）
+        assert "本年累计已预缴" in notes["declared_prepaid_cumulative_l1"]
+        assert "第32行" in notes["tax_supplement_l1"] and "本期应补" in notes["tax_supplement_l1"]
+        assert "外部申报" in notes["actual_tax_payable_l1"]
+
+        # 标注只增不改：数值字段与既断言逐分一致
+        assert Decimal(str(row["actual_tax_payable_l1"])) == Decimal("87.84")
+
+    def test_mcp_channel_output_carries_calibers_too(self, client):
+        from mcp_server import tools
+        identity = tools.get_connection_context({})["identity"]
+        tools.set_current_account({"account_id": 1, "instance_id": identity["instance_id"]})
+        tools.TOOL_HANDLERS["declare_income_tax"]({
+            "period": "2026-Q2", "special_business_prepaid": 0,
+            "actual_tax_payable": "12.34", "declared_prepaid_cumulative": "0",
+            "reduction_amount": "0", "source_evidence": "申报查询页（MCP 口径标注）",
+        })
+        listed = client.get("/api/tax/income-tax-declarations", headers=HEADERS).json()
+        row = next(r for r in listed if r["period"] == "2026-Q2")
+        assert "caliber_notes" in row
+        assert "系统测算" in row["caliber_notes"]["operating_revenue_l1"]
+
     def test_mcp_tool_accepts_annual_period_and_passes_declared_at(self, client):
         from mcp_server import tools
         identity = tools.get_connection_context({})["identity"]

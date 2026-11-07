@@ -466,11 +466,36 @@ class TestIncomeTaxBridge:
         sources = {item['key']: item['source'] for item in bridge['columns']}
         assert sources['book_payable'] == '资产负债表第36行·期末余额（账内）'
         assert sources['book_expense'] == '利润表第31行·本年累计（账内）'
-        assert sources['declared_prepaid'] == f'申报快照#{declaration.id}'
-        assert sources['declared_due'] == f'申报快照#{declaration.id}'
+        assert sources['declared_prepaid'] == f'申报快照#{declaration.id}（属期 2026-Q3）'
+        assert sources['declared_due'] == f'申报快照#{declaration.id}（属期 2026-Q3）'
         assert sources['paid'] == f'缴款记录#{payment.id}'
         assert not any('end_amount' in item['source'] or 'cumulative_amount' in item['source']
                        for item in bridge['columns'])
+        # 同属期快照不触发回退提示（#297）
+        assert not any('年内最近快照' in note for note in bridge['notes'])
+
+    def test_stale_period_snapshot_labels_its_own_period(self, db, ledger):
+        """缺同属期快照回退取年内上一属期：来源列带属期，附注声明非同属期（#297）"""
+        declaration = IncomeTaxDeclaration(
+            account_id=1, period='2026-Q2',
+            period_start=date(2026, 4, 1), period_end=date(2026, 6, 30),
+            income_type='small_micro',
+            declared_prepaid_cumulative_l1=Decimal('10.00'),
+            tax_supplement_l1=Decimal('20.00'),
+            actual_tax_payable_l1=Decimal('30.00'),
+            form_version='A200000', source_evidence='测试申报快照',
+            declared_at=datetime(2026, 7, 10), snapshot_at=datetime(2026, 7, 10),
+        )
+        db.add(declaration)
+        db.flush()
+
+        bridge = build_precheck(db, 1, anchor=ANCHOR)['income_tax_bridge']
+        sources = {item['key']: item['source'] for item in bridge['columns']}
+        assert sources['declared_prepaid'] == f'申报快照#{declaration.id}（属期 2026-Q2）'
+        assert sources['declared_due'] == f'申报快照#{declaration.id}（属期 2026-Q2）'
+        assert bridge['declaration_period'] == '2026-Q2'
+        assert any('年内最近快照' in note and '2026-Q2' in note and '非本报表同属期' in note
+                   for note in bridge['notes'])
 
 
 class TestDifferencePolicy:

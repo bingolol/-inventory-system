@@ -628,6 +628,12 @@ def _income_tax_bridge(db: Session, account_id: int, report: dict) -> dict:
                         else _d(declaration.declared_prepaid_cumulative_l1).quantize(Q2, rounding=ROUND_HALF_UP))
     declared_due = (None if declaration is None
                     else _d(declaration.tax_supplement_l1).quantize(Q2, rounding=ROUND_HALF_UP))
+    # 申报两列的快照属期必须可见：第30行是本年累计、第32行是"该属期"的应补（退），
+    # 回退取年内上一属期快照时不标属期会被当成同属期数直接对照（#297）。
+    same_period = (declaration is not None
+                   and _parse_date(report['period_end']) == declaration.period_end)
+    snapshot_source = (f'申报快照#{declaration.id}（属期 {declaration.period}）'
+                       if declaration is not None else '缺少同属期申报快照')
 
     columns = [
         {'key': 'book_payable', 'label': '资产负债表第36行 应交税费（期末，含各税种）',
@@ -638,13 +644,11 @@ def _income_tax_bridge(db: Session, account_id: int, report: dict) -> dict:
          'note': '按权责发生制计入当期损益'},
         {'key': 'declared_prepaid', 'label': '申报表第30行 本年累计已预缴所得税额',
          'amount': format_amount(declared_prepaid),
-         'source': (f'申报快照#{declaration.id}'
-                    if declaration is not None else '缺少同属期申报快照'),
+         'source': snapshot_source,
          'note': '外部申报事实；缺快照时保持未知，不当作 0'},
         {'key': 'declared_due', 'label': '申报表第32行 本期应补（退）所得税额',
          'amount': format_amount(declared_due),
-         'source': (f'申报快照#{declaration.id}'
-                    if declaration is not None else '缺少同属期申报快照'),
+         'source': snapshot_source,
          'note': '按累计税基、减免和已预缴计算的本期应补（退）'},
         {'key': 'paid', 'label': '已缴所得税（所得税缴款）',
          'amount': format_amount(paid),
@@ -679,6 +683,9 @@ def _income_tax_bridge(db: Session, account_id: int, report: dict) -> dict:
     ]
     if declaration is None:
         notes.append('未找到同属期企业所得税申报快照，申报两列保持未知。')
+    elif not same_period:
+        notes.append(f'申报两列取年内最近快照（属期 {declaration.period}，截至 '
+                     f'{declaration.period_end}），非本报表同属期；第32行是该属期的应补（退）值。')
     if paid is None:
         notes.append('未找到已归属属期的所得税缴款记录，缴款列保持未知。')
     return {
