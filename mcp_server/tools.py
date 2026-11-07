@@ -1787,12 +1787,14 @@ def declare_income_tax(arguments: dict) -> dict:
     """
     from commands.tax_declaration_commands import DeclareIncomeTax
 
-    period = arguments.get("period")
-    if not period or "-Q" not in period:
-        raise BusinessError(code=ErrorCode.VALIDATION_ERROR, data={'details': 'period 必填且必须为 YYYY-Qn（如 2026-Q3）'})
-    year_s, quarter_s = period.split("-Q", 1)
-    if len(year_s) != 4 or not year_s.isdigit() or quarter_s not in ("1", "2", "3", "4"):
-        raise BusinessError(code=ErrorCode.VALIDATION_ERROR, data={'details': 'period 必须为 YYYY-Qn 且季度取 1-4（如 2026-Q3）'})
+    period = arguments.get("period") or ""
+    # 与 API 同一属期口径：YYYY-Qn 季度预缴或 YYYY 年度汇算清缴
+    if not (len(period) == 4 and period.isdigit()):
+        if "-Q" not in period:
+            raise BusinessError(code=ErrorCode.VALIDATION_ERROR, data={'details': 'period 必填且必须为 YYYY-Qn（如 2026-Q3）或 YYYY（年度汇算清缴）'})
+        year_s, quarter_s = period.split("-Q", 1)
+        if len(year_s) != 4 or not year_s.isdigit() or quarter_s not in ("1", "2", "3", "4"):
+            raise BusinessError(code=ErrorCode.VALIDATION_ERROR, data={'details': 'period 必须为 YYYY-Qn 且季度取 1-4（如 2026-Q3），或 YYYY 年度'})
     dry_run = bool(arguments.get("dry_run", False))
     force = bool(arguments.get("force", False))
 
@@ -1804,7 +1806,8 @@ def declare_income_tax(arguments: dict) -> dict:
 
     def _read_estimate(db, aid):
         from crud.finance import generate_income_tax_prepayment
-        year, q = int(period[:4]), int(period.split("-Q")[1])
+        year = int(period[:4])
+        q = int(period.split("-Q")[1]) if "-Q" in period else None
         est = generate_income_tax_prepayment(db, aid, year, q)
         # 这里的键是所得税预缴申报结果字段（generate_income_tax_prepayment 的返回形状），
         # 其中 tax_payable 是本期应纳税额，与资产负债表行字段键、缴款实体取值分属三个命名空间。
@@ -1853,6 +1856,9 @@ def declare_income_tax(arguments: dict) -> dict:
             ),
         )
 
+    declared_at = arguments.get("declared_at")
+    if declared_at is not None and not isinstance(declared_at, datetime):
+        declared_at = datetime.fromisoformat(str(declared_at))
     result = tool_dispatcher.execute_command(
         DeclareIncomeTax,
         period=period,
@@ -1865,6 +1871,7 @@ def declare_income_tax(arguments: dict) -> dict:
         form_version=arguments.get("form_version", ""),
         source_evidence=arguments.get("source_evidence", ""),
         notes=arguments.get("notes", ""),
+        declared_at=declared_at,
     )
     return {
         "ok": True,

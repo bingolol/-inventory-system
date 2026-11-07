@@ -369,7 +369,8 @@ class DeclareIncomeTaxHandler(CommandHandler):
             form_version=cmd.form_version or "A200000",
             source_evidence=cmd.source_evidence,
             notes=cmd.notes,
-            declared_at=cmd.declared_at or datetime.now(),
+            # 申报日期缺证留空：历史快照的真实申报日不可考时不写「今天」
+            declared_at=cmd.declared_at,
             snapshot_at=datetime.now(),
         )
         db.add(declaration)
@@ -400,7 +401,7 @@ class DeclareIncomeTaxHandler(CommandHandler):
             "form_version": declaration.form_version,
             "source_evidence": declaration.source_evidence,
             "notes": declaration.notes,
-            "declared_at": declaration.declared_at.isoformat(),
+            "declared_at": declaration.declared_at.isoformat() if declaration.declared_at else None,
             "snapshot_at": declaration.snapshot_at.isoformat(),
         }
         return {

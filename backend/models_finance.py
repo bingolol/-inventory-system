@@ -466,7 +466,8 @@ class IncomeTaxDeclaration(Base):
     form_version                    = Column(String(50), default="", comment="申报表版本/表单编号")
     source_evidence                 = Column(Text, default="", comment="申报表/回执等来源证据")
     notes                           = Column(Text, default="")
-    declared_at                     = Column(DateTime, default=datetime.now)
+    declared_at                     = Column(DateTime, nullable=True,
+                                             comment="实际申报日期；缺证为空，不写录入时间冒充")
     snapshot_at                     = Column(DateTime, default=datetime.now)
     created_at                      = Column(DateTime, default=datetime.now)
 

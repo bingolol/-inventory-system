@@ -118,7 +118,9 @@ class TestPaymentDifferencesEndpoint:
         assert row["status"] == "unmatched"
         assert row["status_label"] == "申报与实缴未匹配"
         assert row["declared_source"]["snapshot_id"] == declaration["id"]
-        assert row["declared_source"]["declared_date"] == declaration["declared_at"][:10]
+        # 申报日期缺证留空（#294：不写录入时间冒充），差异块显示「申报日期待核」
+        assert declaration["declared_at"] is None
+        assert row["declared_source"]["declared_date"] is None
         entry = row["registered_source"][0]
         assert entry["registration_id"] == registration["id"]
         # 双日期并存：税务查询日与个人付款日各自保留，不覆盖任何一方
