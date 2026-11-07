@@ -574,7 +574,7 @@ class IncomeTaxDeclarationOut(BaseModel):
     form_version: str
     source_evidence: str
     notes: str
-    declared_at: datetime
+    declared_at: Optional[datetime] = None
     snapshot_at: datetime
     created_at: datetime
 

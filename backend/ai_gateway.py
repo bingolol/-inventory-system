@@ -167,6 +167,13 @@ AI_CAPABILITIES: list[Capability] = [
     # ── 税务申报（月结前后需要 AI 可调）──
     Capability("POST",   "/api/tax/surcharge-declaration", "申报附加税（城建税/教育费附加/地方教育附加）", params_hint="period,urban_construction_tax_l1,education_surcharge_l1,local_education_surcharge_l1", canonical=True, replaces=[]),
     Capability("POST",   "/api/tax/declare",               "增值税申报（小规模按季，一般纳税人按月）", params_hint="period,taxpayer_type", canonical=True, replaces=[]),
+    Capability("POST",   "/api/tax/income-tax-declaration",
+               "企业所得税申报快照（A200000 本地外部申报事实，不报送税务机关、不生成凭证）：历史快照金额必须按已申报事实显式传值，不传会被账本测算顶替；已存在同属期快照返回 409，覆盖须用户明确确认后传 force=true（删旧留审计）；不为匹配缴款修改历史数值",
+               params_hint="period(YYYY-Qn 季度预缴/YYYY 年度汇算清缴),special_business_prepaid,"
+                           "actual_tax_payable?(实际应纳),declared_prepaid_cumulative?(第30行累计已预缴),"
+                           "tax_supplement?(第32行应补退，须等于实际应纳-已预缴-特定业务预缴),reduction_amount?,"
+                           "form_version?,source_evidence?(原始来源),declared_at?(实际申报日期，缺证留空不写今天),notes?",
+               canonical=True, replaces=[]),
     # ── 缴款登记（事实层，登记≠过账；转正护栏在命令层：未核实拒/等额校验/防重）──
     Capability("POST",   "/api/tax/payment-registrations",
                "登记一笔外部缴款事实（登记≠过账，不生成凭证不写 Payment）：幂等键同账本唯一，重复提交返回原登记",
