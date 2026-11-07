@@ -139,6 +139,7 @@ doc-type: catalog
 | 文档 | 用途 |
 |------|------|
 | [agents/issue-tracker.md](./agents/issue-tracker.md) | Issue 追踪与任务拆分规范 |
+| [agents/delegation.md](./agents/delegation.md) | 子会话派单纪律（三查、任务书贴原文代码、子会话边界） |
 | [agents/triage-labels.md](./agents/triage-labels.md) | 分类标签映射 |
 | [agents/domain.md](./agents/domain.md) | 领域文档维护约定 |
 | [adr/设计决策.md](./adr/设计决策.md) | 架构决策索引（看似 bug 实为故意） |
