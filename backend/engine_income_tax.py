@@ -16,6 +16,7 @@ from crud.finance._profit import (
     compute_cumulative_profit,
 )
 from lineage import reads
+from operation_result import EntityType
 from policy.entity_profile import build_profile, refine_small_micro
 from services.taxpayer_history import resolve_identity_for_period
 from policy.policy_engine import calculate_income_tax as policy_income_tax
@@ -24,6 +25,12 @@ from utils import Q2
 from utils.price import ROUND_HALF_UP
 from utils.period import parse_period
 from account_codes import INCOME_TAX_PAYABLE, TAXES_AND_SURCHARGES_EXPENSE
+
+# 缴款及其红冲共用 source_type=payment（reverse_journal 保留原 source_model），
+# 是现金结算事实不是计提：「已计提」只认 222105 上的计提族净发生（tax_income*），
+# 排除缴款族——否则缴款借方会压低净额，被下次月结当成缺口再补提一遍（#295）。
+# 其余来源（含人工/迁移凭证）保持计入，人工调整是刻意计提，不得被引擎重复补提。
+PAYMENT_SOURCE_TYPES = frozenset({EntityType.PAYMENT.value})
 
 
 @dataclass
@@ -88,8 +95,9 @@ class IncomeTaxEngine:
 
         cumulative_profit = compute_cumulative_profit(sn, year_start, close_dt)
 
-        # ── 2. 已计提 ──
-        posted_d, posted_c, move_ids = sn.trace_per_dc(INCOME_TAX_PAYABLE, year_start, close_dt)
+        # ── 2. 已计提（缴款借方不计入：缴款清负债，不回冲计提）──
+        posted_d, posted_c, move_ids = sn.trace_per_dc(
+            INCOME_TAX_PAYABLE, year_start, close_dt, exclude=PAYMENT_SOURCE_TYPES)
         posted = (posted_c - posted_d).quantize(Q2, rounding=ROUND_HALF_UP)
         posted_trace = {
             "科目": "222105 应交所得税",
