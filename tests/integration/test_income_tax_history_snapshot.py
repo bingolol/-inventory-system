@@ -153,8 +153,10 @@ class TestCaliberNotes:
     def test_annual_snapshot_uses_annual_form_rows(self, client):
         """#299 年度快照按 A100000 行次标注：不再误用季度表 A200000 名称与行次。
 
-        年度属期测算窗口=全年，与年度表同口径，无「不可直接对照」错位警示；
-        表单编号默认 A100000。
+        行次按公司实际报送的年度原表（2025 年度受理件）核对：第18行利润总额、
+        第30行应纳所得税额、第31行减免、第36行实际应纳、第37行本年累计预缴、
+        第45行本年实际应补（退）（第38行为分摊前口径）。年度属期测算窗口=全年，
+        与年度表同口径，无「不可直接对照」错位警示；表单编号默认 A100000。
         """
         resp = _declare(client, period="2025")
         assert resp.status_code in (200, 201), resp.text
@@ -167,17 +169,22 @@ class TestCaliberNotes:
                       "tax_and_surcharge_l1", "operating_expenses_l1", "actual_profit_l1"):
             assert "年度数" in notes[field], (field, notes[field])
             assert "不可直接对照" not in notes[field], (field, notes[field])
-        assert "A100000" in notes["operating_revenue_l1"]
-        assert "A100000" in notes["actual_profit_l1"]
+        assert "A100000 第1行 营业收入" in notes["operating_revenue_l1"]
+        assert "A100000 第18行 利润总额" in notes["actual_profit_l1"]
+        assert "A100000 第30行" in notes["tax_payable_l1"]
 
-        # 外部申报行：A100000 第31/32/33行，不出现 A200000 行次
-        assert "A100000 第31行" in notes["actual_tax_payable_l1"]
-        assert "A100000 第32行" in notes["declared_prepaid_cumulative_l1"]
-        assert "本年累计实际已缴纳" in notes["declared_prepaid_cumulative_l1"]
-        assert "A100000 第33行" in notes["tax_supplement_l1"]
-        assert "本年应补（退）" in notes["tax_supplement_l1"]
+        # 外部申报行：原表行次 第31/36/37/45行，不出现 A200000 行次与旧版行号
+        assert "A100000 第31行" in notes["reduction_amount_l1"]
+        assert "第31.1行" in notes["reduction_amount_l1"]
+        assert "A100000 第36行" in notes["actual_tax_payable_l1"]
+        assert "A100000 第37行" in notes["declared_prepaid_cumulative_l1"]
+        assert "本年累计预缴" in notes["declared_prepaid_cumulative_l1"]
+        assert "A100000 第45行" in notes["tax_supplement_l1"]
+        assert "本年实际应补（退）" in notes["tax_supplement_l1"]
+        assert "第38行" in notes["tax_supplement_l1"] and "分摊前口径" in notes["tax_supplement_l1"]
         for field, note in notes.items():
             assert "A200000" not in note, (field, note)
+            assert "第33行" not in note and "第13行" not in note and "第26行" not in note, (field, note)
 
         # 表单编号默认按属期：年度 A100000
         assert row["form_version"] == "A100000"
