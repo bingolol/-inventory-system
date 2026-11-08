@@ -1,0 +1,200 @@
+"""无票采购命令 — 无发票采购的正式入口（#314）
+
+无票采购（个体户/小规模常见场景）按**实际成交金额**计入存货成本：
+- 不生成 Invoice，不伪造 0 税率进项票，不产生 222102 进项税额；
+- 借存货科目（materials→1403 / resale→1405），贷应付账款 2202 或
+  其他应付款 2241（按 payment_method 的结算事实，复用采购凭证引擎）；
+- 幂等键在命令层校验：同键重复提交返回原采购单，不新增订单/库存/凭证。
+
+OrderIntake 的「必须由发票驱动」防线不动：本命令显式传 allow_no_invoice=True，
+与发票路径互斥；直接 CreateOrder / POST /api/purchases 仍被拒。
+"""
+
+import logging
+from dataclasses import dataclass
+from decimal import Decimal
+from typing import Any, List, Optional
+
+import models
+from commands.base import Command, CommandHandler, register
+from crud.base import log_op
+from crud.products import get_product
+from domain.purchase_purpose import resolve_inventory_account_code
+from enums import PurchaseSourceKind
+from errors import BusinessError, ErrorCode
+from lineage import reads
+from operation_result import EntityType, OperationResult, OperationType
+from schemas.order import NoInvoicePurchaseCreate
+from utils.price import line_amount_from
+
+from ._lifecycle import OrderLifecycle
+
+
+logger = logging.getLogger("inventory")
+
+# 无票采购没有票面税率可依：行税率、行税额按 0 记录，入库成本取实际成交金额。
+# 这里的 0 是「无票事实下的税额为零」，不是用空值顶替票面税额。
+NO_INVOICE_TAX_RATE = Decimal("0")
+NO_INVOICE_TAX_AMOUNT = Decimal("0")
+
+
+def _normalize_idempotency_key(raw: Optional[str]) -> str:
+    key = (raw or "").strip()
+    if not key:
+        raise BusinessError(
+            code=ErrorCode.VALIDATION_ERROR,
+            data={"details": "无票采购必须提供 idempotency_key（幂等键），用于重试去重"},
+            ai_instruction="STOP_RETRYING. 同一笔无票采购重试时必须沿用同一个 idempotency_key。",
+        )
+    return key
+
+
+def _find_existing(db: Any, account_id: int, idempotency_key: str):
+    """按 (账本, 幂等键) 查已落库的无票采购单；未命中返回 None。"""
+    return db.query(models.PurchaseOrder).filter(
+        models.PurchaseOrder.account_id == account_id,
+        models.PurchaseOrder.idempotency_key == idempotency_key,
+    ).first()
+
+
+def _require_supplier(db: Any, account_id: int, supplier_id: int):
+    supplier = db.query(models.Supplier).filter(
+        models.Supplier.id == supplier_id,
+        models.Supplier.account_id == account_id,
+    ).first()
+    if supplier is None:
+        raise BusinessError(
+            code=ErrorCode.VALIDATION_ERROR,
+            data={"details": f"供应商不存在或不属于当前账本：supplier_id={supplier_id}"},
+        )
+    return supplier
+
+
+def _build_items(db: Any, account_id: int, rows) -> List[dict]:
+    """把录入行转成 intake 需要的事实：实际成交单价即成本，税率/税额为 0。"""
+    items: List[dict] = []
+    for row in rows:
+        product = get_product(db, account_id, row.product_id)
+        if product is None:
+            raise BusinessError(code=ErrorCode.PRODUCT_NOT_FOUND,
+                                data={"product_id": row.product_id})
+        if not product.track_inventory_l3:
+            # 服务类商品没有数量账与移动加权成本；静默不写库存会让账面脱节，
+            # 所以显式拒绝并点名正确入口。
+            raise BusinessError(
+                code=ErrorCode.VALIDATION_ERROR,
+                data={"details": (
+                    f"无票采购只支持实物商品：{product.name} 是不追踪库存的服务类商品。"
+                    "服务类支出请走费用入口（POST /api/expenses）或项目成本归集"
+                    "（POST /api/projects/cost-entries）。"
+                ), "product_id": row.product_id},
+                ai_instruction="STOP_RETRYING. 该商品 track_inventory=False，禁止走无票采购入库。",
+            )
+        gross = line_amount_from(row.quantity, row.unit_price)
+        items.append({
+            "product_id": row.product_id,
+            "quantity_l1": row.quantity,
+            "unit_price_l1": row.unit_price,
+            "tax_rate_l1": NO_INVOICE_TAX_RATE,
+            "tax_amount_l1": NO_INVOICE_TAX_AMOUNT,
+            "amount_with_tax_l1": gross,
+        })
+    return items
+
+
+def _order_payload(order: models.PurchaseOrder, *, replay: bool) -> dict:
+    return {
+        "purchase_id": order.id,
+        "order_no": order.order_no,
+        "source_type": order.source_type,
+        "supplier_id": order.supplier_id,
+        "inventory_account_code": order.inventory_account_code_l3,
+        "payment_method": order.payment_method,
+        "payment_status": order.payment_status,
+        "total_price": order.total_price_l1,
+        "tax_amount": order.tax_amount_l1,
+        "idempotent_replay": replay,
+    }
+
+
+@dataclass(kw_only=True)
+class CreateNoInvoicePurchase(Command):
+    data: NoInvoicePurchaseCreate = None
+
+
+@register(CreateNoInvoicePurchase)
+class CreateNoInvoicePurchaseHandler(CommandHandler):
+    @reads(models.Product.track_inventory_l3)
+    def handle(self, cmd: CreateNoInvoicePurchase, db: Any) -> dict:
+        data = cmd.data
+        idempotency_key = _normalize_idempotency_key(data.idempotency_key)
+
+        # 幂等检查放在命令层（路由层不做），命中即原样返回首次结果，不新增任何记录。
+        existing = _find_existing(db, cmd.account_id, idempotency_key)
+        if existing is not None:
+            log_op(
+                db, cmd.account_id, "create", EntityType.PURCHASE_ORDER.value, existing.id,
+                f"无票采购幂等命中（键 {idempotency_key}）：返回原采购单 {existing.order_no}，"
+                "未新增订单/库存/凭证",
+                operator=cmd.operator,
+            )
+            return OperationResult(
+                operation=OperationType.CREATE,
+                entity_type=EntityType.PURCHASE_ORDER,
+                entity_id=existing.id,
+                summary=f"无票采购单 {existing.order_no} 已存在（幂等键命中），沿用首次结果",
+                ai_hint=("检测到相同 idempotency_key 的无票采购单；本次为重复提交，"
+                         "系统返回原单，未新增订单、库存或凭证。"),
+                data=_order_payload(existing, replay=True),
+                changes={"idempotent_replay": True}, success=True).to_dict()
+
+        _require_supplier(db, cmd.account_id, data.supplier_id)
+        # 用途是用户确认的业务事实：materials→1403 原材料，resale→1405 库存商品；
+        # 不认识的用途由 resolve 直接拒绝，不默认按任何科目记账。
+        inventory_account_code = resolve_inventory_account_code(data.purpose)
+        items = _build_items(db, cmd.account_id, data.items)
+
+        evidence = (data.evidence or "").strip() or None
+        order = OrderLifecycle.create_purchase_order(
+            db=db, account_id=cmd.account_id, operator=cmd.operator,
+            items=items, purchase_date=data.business_date,
+            supplier_id=data.supplier_id,
+            notes=data.notes,
+            payment_method=data.payment_method,
+            payment_status=data.payment_status,
+            inventory_account_code=inventory_account_code,
+            # 无票：没有可抵扣的进项税凭证，抵扣状态是明确的事实 False，不是未知。
+            input_tax_deducted=False,
+            allow_no_invoice=True,
+            source_type=PurchaseSourceKind.NO_INVOICE,
+            evidence=evidence,
+            idempotency_key=idempotency_key,
+        )
+
+        return OperationResult(
+            operation=OperationType.CREATE,
+            entity_type=EntityType.PURCHASE_ORDER,
+            entity_id=order.id,
+            summary=(f"无票采购单 {order.order_no} 已入账："
+                     f"{len(items)} 行，合计 {order.total_price_l1}"),
+            ai_hint=("无票采购按实际成交金额计入存货成本，不生成发票、不产生进项税；"
+                     "成本凭证为 借存货科目 / 贷应付账款或个人垫付。"),
+            data=_order_payload(order, replay=False),
+            changes={"total_price": f"+{order.total_price_l1}"}, success=True).to_dict()
+
+
+def audit_rejected_no_invoice(db: Any, account_id: int, operator: str,
+                              data: NoInvoicePurchaseCreate,
+                              error: BusinessError) -> None:
+    """拒绝也要留痕：业务事务已回滚，拒绝记录单独提交，写不进去不顶替原始错误。"""
+    try:
+        log_op(
+            db, account_id, "failed", EntityType.PURCHASE_ORDER.value, 0,
+            f"无票采购被拒绝：{error.code.value}；{error.message}；"
+            f"幂等键 {data.idempotency_key}，供应商 #{data.supplier_id}，{len(data.items)} 行",
+            operator=operator,
+        )
+        db.commit()
+    except Exception:  # noqa: BLE001 - 审计失败不得掩盖业务错误
+        db.rollback()
+        logger.exception("无票采购拒绝审计写入失败")

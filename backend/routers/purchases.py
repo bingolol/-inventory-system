@@ -16,6 +16,7 @@ from commands.orders import (
     DeleteOrder, UpdateOrderItems,
     UpdateOrderFields, ReturnOrder,
     ConfirmSuspendedOrder,
+    CreateNoInvoicePurchase, audit_rejected_no_invoice,
 )
 from enums import OrderStatus, OrderType
 from operation_result import OperationResult, EntityType, OperationType
@@ -94,6 +95,32 @@ def create_purchase(data: schemas.PurchaseOrderCreate, account_id: int = Depends
             "请改用 POST /api/invoices，body 中设置 direction='in', purchase_order_action='auto_create'。"
         ),
     )
+
+
+@router.post("/no-invoice")
+def create_no_invoice_purchase(
+    data: schemas.NoInvoicePurchaseCreate,
+    account_id: int = Depends(get_account_id),
+    operator: str = Depends(get_operator),
+    db: Session = Depends(get_db),
+):
+    """无票采购正式入口（#314）：按实际成交金额入库存成本，不生成发票、不产生进项税。
+
+    与已停用的 POST /api/purchases 是两条独立通道：发票驱动仍走
+    POST /api/invoices（direction='in', purchase_order_action='auto_create'）。
+    幂等键在命令层校验，重复提交返回原采购单。
+    """
+    try:
+        with unit_of_work(db):
+            return dispatch(CreateNoInvoicePurchase(
+                account_id=account_id,
+                operator=operator,
+                data=data,
+            ), db)
+    except BusinessError as error:
+        # 业务事务已回滚，拒绝记录单独提交：拦下的尝试同样是审计事实。
+        audit_rejected_no_invoice(db, account_id, operator, data, error)
+        raise
 
 
 @router.get("/{purchase_id}", response_model=schemas.PurchaseOrderOut)

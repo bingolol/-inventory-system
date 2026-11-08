@@ -109,6 +109,40 @@ class PurchaseOrderOut(BaseModel):
     model_config = {"from_attributes": True}
 
 
+# ── 无票采购（#314）：没有票面字段，税额恒为 0 ──
+
+class NoInvoicePurchaseItem(BaseModel):
+    product_id: int
+    quantity: int = Field(..., gt=0)
+    # 无票采购的成交单价就是成本单价：没有票面不含税价可分离，也不允许 0 单价行
+    unit_price: Decimal = Field(..., gt=0, max_digits=12, decimal_places=6)
+
+
+class NoInvoicePurchaseCreate(BaseModel):
+    """无票采购录入：按实际成交金额入库存成本，不生成发票、不产生进项税。
+
+    不设 invoice_no / tax_rate / tax_amount 字段：无票采购没有票面税额，
+    这几种值出现就是伪造成本，故直接在入口层拒绝。
+    """
+    supplier_id: int = Field(..., gt=0, description="供应商 ID（必须属于当前账本）")
+    business_date: datetime = Field(..., description="实际采购日期 YYYY-MM-DD")
+    payment_method: str = Field(
+        ..., pattern=PAYMENT_METHOD_PATTERN,
+        description="company=挂应付账款 2202；private_advance=个人垫付 2241")
+    payment_status: str = Field(..., pattern=PAYMENT_STATUS_PATTERN,
+                                description="付款状态：unpaid/partial/paid")
+    purpose: str = Field(
+        ..., description="采购用途：materials（材料→1403）或 resale（商品→1405）")
+    items: List[NoInvoicePurchaseItem] = Field(..., min_length=1)
+    evidence: Optional[str] = Field(
+        None, max_length=4000,
+        description="凭据说明（收据/转账记录/口述原文等）；空=未登记，不伪造")
+    notes: str = ""
+    idempotency_key: str = Field(
+        ..., min_length=1, max_length=128,
+        description="幂等键：同一笔无票采购重试必须沿用同一个，重复提交返回原单")
+
+
 # ── Sale Order + Items ──
 
 class SaleItemCreate(BaseModel):

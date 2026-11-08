@@ -18,7 +18,7 @@ from crud.products import get_product
 from domain.line_tax import LineTax, require_balanced
 from domain.sale_order import SaleOrderDomain
 from engine_finance import FinanceEngine
-from enums import OrderStatus, OrderType, PaymentMethod, PaymentStatus
+from enums import OrderStatus, OrderType, PaymentMethod, PaymentStatus, PurchaseSourceKind
 from errors import BusinessError, ErrorCode
 from events import emit
 from lineage import writes
@@ -63,6 +63,9 @@ class OrderIntakeAdapter(ABC):
     """销售/采购 intake 适配器接口。"""
 
     line_tax_fields = False
+    # 是否支持「无票采购」入口（#314）：只有采购 adapter 能开这道门，
+    # 销售侧仍只允许发票驱动，避免这条参数变成通用后门。
+    supports_no_invoice = False
 
     @property
     @abstractmethod
@@ -161,6 +164,7 @@ class PurchaseIntakeAdapter(OrderIntakeAdapter):
     """采购单 intake 适配器。"""
 
     line_tax_fields = True
+    supports_no_invoice = True
     order_type_label = "采购单"
     order_prefix = "PO"
     order_model = models.PurchaseOrder
@@ -169,6 +173,10 @@ class PurchaseIntakeAdapter(OrderIntakeAdapter):
     initial_status = OrderStatus.COMPLETED
 
     def build_order_kwargs(self, *, partner_id, date_value, notes, image_url, **kwargs):
+        source_type = kwargs.get("source_type")
+        if source_type is None and kwargs.get("auto_generated_from"):
+            # 有发票号即发票驱动，是事实不是猜测；无发票号的来源形态由调用方显式声明。
+            source_type = PurchaseSourceKind.INVOICE
         return {
             "supplier_id": partner_id,
             "inventory_account_code_l3": kwargs.get('inventory_account_code'),
@@ -180,6 +188,9 @@ class PurchaseIntakeAdapter(OrderIntakeAdapter):
             "notes": notes,
             "image_url": image_url,
             "auto_generated_from": kwargs.get("auto_generated_from"),
+            "source_type": source_type,
+            "evidence": kwargs.get("evidence"),
+            "idempotency_key": kwargs.get("idempotency_key"),
             "total_price_l1": Decimal("0"),
             "tax_amount_l1": _d(kwargs.get("tax_amount")),
             self.date_field: date_value,
@@ -239,12 +250,24 @@ class OrderIntake:
         image_url: str = "",
         order_no: Optional[str] = None,
         auto_generated_from: Optional[str] = None,
+        allow_no_invoice: bool = False,
         **type_kwargs,
     ) -> Any:
         # 深度防御（project_memory「禁止直接使用 CreateOrder」）：
         # OrderIntake 是订单创建的最终汇聚点，防御任何绕过 CreateOrderHandler 的直接调用。
-        # 仅允许发票驱动路径（auto_generated_from 非空）通过。
-        if not auto_generated_from:
+        # 只放行两种来源事实：发票驱动（auto_generated_from 非空）与显式声明的无票采购
+        # （allow_no_invoice=True 且 adapter 支持）。两者互斥，不许同时声称。
+        if auto_generated_from and allow_no_invoice:
+            raise BusinessError(
+                code=ErrorCode.VALIDATION_ERROR,
+                data={"details": f"{self.adapter.order_type_label}不能同时声称发票驱动与无票采购"},
+            )
+        if allow_no_invoice and not self.adapter.supports_no_invoice:
+            raise BusinessError(
+                code=ErrorCode.VALIDATION_ERROR,
+                data={"details": f"{self.adapter.order_type_label}不支持无票录入"},
+            )
+        if not auto_generated_from and not allow_no_invoice:
             raise BusinessError(
                 code=ErrorCode.VALIDATION_ERROR,
                 data={"details": f"{self.adapter.order_type_label}必须由发票驱动创建，禁止无发票订单录入。"
@@ -334,16 +357,20 @@ class OrderIntake:
         if suspended:
             # 挂起单据不转完成态：库存/凭证 handler 会据 status 早退，
             # 后置准则校验也不执行（本期没有该单据的凭证，执行会误报）。
+            origin_label = (f"无票{self.adapter.order_type_label}" if allow_no_invoice
+                            else f"发票 {auto_generated_from} 自动生成{self.adapter.order_type_label}")
             log_detail = (
-                f"发票 {auto_generated_from} 自动生成{self.adapter.order_type_label} {order_no}: "
+                f"{origin_label} {order_no}: "
                 f"业务日期 {date_value.date()} 为未来日期，单据挂起，不参与本期出数，"
                 f"到期后需人工确认"
             )
         else:
             self.adapter.apply_status_transition(order)
             db.flush()
+            order_label = (f"无票{self.adapter.order_type_label}" if allow_no_invoice
+                           else self.adapter.order_type_label)
             log_detail = (
-                f"创建{self.adapter.order_type_label} {order_no}: {len(items)}项商品, 总价={order.total_price_l1}"
+                f"创建{order_label} {order_no}: {len(items)}项商品, 总价={order.total_price_l1}"
                 if not auto_generated_from
                 else f"发票 {auto_generated_from} 自动生成{self.adapter.order_type_label} {order_no}: 价税合计={order.total_price_l1}, 税额={order.tax_amount_l1}"
             )

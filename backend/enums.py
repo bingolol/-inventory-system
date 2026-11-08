@@ -266,6 +266,16 @@ class OrderType:
     RETAIL = "retail"                  # 零售型销售单/采购单
 
 
+class PurchaseSourceKind:
+    """采购单来源形态（PurchaseOrder.source_type）：说的是这张单有没有发票。
+
+    与来源引用（§2.11「来自哪张单」，取值取 EntityType）是两个概念，不并表；
+    旧记录的该列为 NULL，表示来源形态未知，不回填、不按有无发票号反推。
+    """
+    INVOICE = "invoice"                # 发票驱动生成
+    NO_INVOICE = "no_invoice"          # 无票采购（按实际成交金额入成本）
+
+
 class PersonalAdvanceStatus:
     """个人垫付还款状态"""
     UNPAID = "unpaid"          # 未偿还

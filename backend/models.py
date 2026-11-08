@@ -273,6 +273,11 @@ class PurchaseOrder(Base):
     payment_status = Column(String(20), nullable=False, comment="付款状态: unpaid/partial/paid")
     status = Column(String(20), default=OrderStatus.COMPLETED, comment="状态: pending/completed/cancelled")
     auto_generated_from = Column(String(50), nullable=True, default=None, comment="关联发票号 (发票驱动创建订单时填入)")
+    # 单据来源形态（invoice=发票驱动 / no_invoice=无票采购）：说「这张单有没有票」，
+    # 不是「来自哪张单」，所以不配 source_id，也不属于来源引用词汇表（§2.11）；旧行 NULL=未知，不猜。
+    source_type = Column(String(30), nullable=True, comment="单据来源形态：invoice 发票驱动 / no_invoice 无票采购；旧行 NULL=未知")
+    evidence = Column(Text, nullable=True, comment="无票采购的用户凭据说明（文本或 JSON 原文）；空=未登记，不伪造")
+    idempotency_key = Column(String(128), nullable=True, comment="无票采购幂等键；同账本唯一（部分唯一索引），旧行为 NULL")
     notes = Column(Text, default="", comment="备注")
     image_url = Column(String(500), default="", comment="附件图片URL")
     purchase_date_l1 = Column(DateTime, nullable=False, comment="[L1-外部] 采购日期（BR-21必填，禁止ORM层默认值）", info={"source":"external"})

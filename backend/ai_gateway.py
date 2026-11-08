@@ -77,6 +77,14 @@ AI_CAPABILITIES: list[Capability] = [
     Capability("POST",   "/api/intakes/upload",      "上传发票原件并创建收件草稿", params_hint="multipart/form-data: file", canonical=True, replaces=[]),
     Capability("PATCH",  "/api/intakes/{id}",        "补全收件票面草稿或关联已有发票，不自动记账", canonical=True, replaces=[]),
     # ── 采购 / 销售 ──
+    Capability("POST",   "/api/purchases/no-invoice",
+               "无票采购入库（个体户/小规模常见）：按实际成交金额计入存货成本，不生成发票、不产生进项税；"
+               "同一 idempotency_key 重复提交返回原采购单，不重复入库或过账",
+               params_hint="supplier_id,business_date(YYYY-MM-DD),payment_method(company/private_advance),"
+                           "payment_status(unpaid/partial/paid),purpose(materials/resale),"
+                           "items[{product_id,quantity,unit_price}],idempotency_key(必填); 可选 evidence,notes。"
+                           "只收实物商品（track_inventory=True），服务类走费用或项目归集；不带任何票面税额字段",
+               canonical=True, replaces=[]),
     Capability("PUT",    "/api/purchases/{id}",      "更新采购单（含付款状态）", canonical=True, replaces=[]),
     Capability("POST",   "/api/purchases/{id}/cancel", "取消采购单（冲红凭证+回退库存，保留审计轨迹）", canonical=True, replaces=[]),
     Capability("POST",   "/api/purchases/{id}/return", "采购退货（部分冲红+库存退回，支持多次部分退货）", params_hint="return_date,reason,items[{product_id,quantity}]", canonical=True, replaces=[]),

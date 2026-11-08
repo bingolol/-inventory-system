@@ -19,6 +19,7 @@ from .partner import (
 from .order import (
     PurchaseItemCreate, PurchaseItemOut,
     PurchaseOrderCreate, PurchaseOrderUpdate, PurchaseOrderOut,
+    NoInvoicePurchaseItem, NoInvoicePurchaseCreate,
     SaleItemCreate, SaleItemOut,
     SaleOrderCreate, SaleOrderUpdate, SaleOrderOut,
     InventoryOut, InventoryAdjust, InventoryApprove,
@@ -86,6 +87,7 @@ __all__ = [
     # order
     "PurchaseItemCreate", "PurchaseItemOut",
     "PurchaseOrderCreate", "PurchaseOrderUpdate", "PurchaseOrderOut",
+    "NoInvoicePurchaseItem", "NoInvoicePurchaseCreate",
     "SaleItemCreate", "SaleItemOut",
     "SaleOrderCreate", "SaleOrderUpdate", "SaleOrderOut",
     "InventoryOut", "InventoryAdjust", "InventoryApprove",
