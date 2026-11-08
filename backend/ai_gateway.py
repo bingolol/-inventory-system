@@ -160,6 +160,7 @@ AI_CAPABILITIES: list[Capability] = [
     Capability("POST",   "/api/invoices/{id}/reverse", "发票红冲（红字发票+级联冲红凭证库存）", canonical=True, replaces=[]),
     Capability("POST",   "/api/expenses/{id}/reverse", "费用冲红（冲红总账凭证）", canonical=True, replaces=[]),
     Capability("POST",   "/api/cash-flows/transactions/{id}/reverse", "现金流水冲红", canonical=True, replaces=[]),
+    Capability("POST",   "/api/bank-transactions/{id}/reverse", "银行流水红冲（手录流水镜像冲红；利息/手续费凭证+流水双冲）", canonical=True, replaces=[]),
     # ── 银行管理 ──
     Capability("POST",   "/api/bank-accounts",       "创建银行账户", params_hint="bank_name,account_number,balance(>=0); 可选 description,currency(仅 CNY)", canonical=True, replaces=[]),
     Capability("POST",   "/api/bank-transactions",   "录入银行流水（手动流水按经营收付口径派生现金流；投资/筹资类应走关联单据路径）", params_hint="bank_account_id,transaction_type(inflow/outflow),amount,transaction_date; 可选 description,reference_no(为空自动分配)", canonical=True, replaces=[]),

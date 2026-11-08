@@ -18,6 +18,8 @@ from utils.price import ROUND_HALF_UP
 from uow import unit_of_work
 from commands.base import dispatch
 from commands.bank_commands import CreateBankTransaction
+from commands.finance_commands import ReverseBankTransaction
+from operation_result import OperationResult, EntityType, OperationType
 
 router = APIRouter()
 
@@ -73,3 +75,29 @@ def create_bank_transaction(
             operator=operator,
             data=data,
         ), db)
+
+
+@router.post("/{bank_transaction_id}/reverse")
+def reverse_bank_transaction(
+    bank_transaction_id: int,
+    account_id: int = Depends(get_account_id),
+    operator: str = Depends(get_operator),
+    db: Session = Depends(get_db),
+):
+    """红冲银行流水：只 dispatch，凭证冲红与审计由命令层落（reverse_journal 不在路由层直调）"""
+    with unit_of_work(db):
+        dispatch(ReverseBankTransaction(
+            account_id=account_id,
+            operator=operator,
+            bank_transaction_id=bank_transaction_id,
+        ), db)
+
+    op = OperationResult(
+        operation=OperationType.UPDATE,
+        entity_type=EntityType.BANK_ENTRY,
+        entity_id=bank_transaction_id,
+        summary=f"银行流水 #{bank_transaction_id} 已红冲",
+        ai_hint="银行流水已冲红，原记录保留（审计可追溯）。",
+        data={"bank_transaction_id": bank_transaction_id, "is_reversed": True},
+        changes={}, success=True)
+    return op.to_dict()
