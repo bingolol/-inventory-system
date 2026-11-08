@@ -143,38 +143,12 @@ class UpdateExpense(Command):
     expense_update: Optional[ExpenseUpdate] = None
 
 
-# 更新入参字段 → 模型列名。对外字段名保持不变（amount/expense_date），
-# 库内列带 L1 后缀；这里必须显式映射，裸 setattr 会「返回成功但账没变」。
+# 更新入参字段 → 模型列名。对外字段名保持不变，库内列带 L1 后缀；
+# 这里必须显式映射，裸 setattr 会「返回成功但账没变」。
 _EXPENSE_UPDATE_COLUMNS = {
-    "category": "category",
-    "functional_category": "functional_category",
-    "amount": "amount_l1",
-    "expense_date": "expense_date_l1",
-    "payment_method": "payment_method",
     "description": "description",
     "image_url": "image_url",
 }
-
-
-def _reject_update_illegal_values(expense_update) -> None:
-    """更新路径的合法值判定：只判本次显式给出的字段，缺省不动。"""
-    if (expense_update.category is not None
-            and expense_update.category not in EXPENSE_CATEGORIES):
-        raise BusinessError(
-            code=ErrorCode.EXPENSE_CATEGORY_INVALID,
-            action_data={"options": list(EXPENSE_CATEGORIES)},
-            data={"category": expense_update.category,
-                  "valid_values_text": legal_values_text(EXPENSE_CATEGORIES)},
-        )
-    if (expense_update.functional_category is not None
-            and expense_update.functional_category not in EXPENSE_FUNCTIONAL_CATEGORIES):
-        raise BusinessError(
-            code=ErrorCode.EXPENSE_FUNCTIONAL_CATEGORY_INVALID,
-            action_data={"options": list(EXPENSE_FUNCTIONAL_CATEGORIES)},
-            data={"functional_category": expense_update.functional_category,
-                  "valid_values": EXPENSE_FUNCTIONAL_CATEGORIES,
-                  "valid_values_text": legal_values_text(EXPENSE_FUNCTIONAL_CATEGORIES)},
-        )
 
 
 @register(UpdateExpense)
@@ -199,34 +173,10 @@ class UpdateExpenseHandler(CommandHandler):
                 ai_instruction="STOP_RETRYING. 该费用已有付款凭证，禁止直接改金额或类别；先冲红付款。",
             )
 
-        if expense_update.payment_method is not None and expense_update.payment_method != expense.payment_method:
-            raise BusinessError(code=ErrorCode.VALIDATION_ERROR,
-                data={"details": "不能直接修改已过账费用的付款方式，请按原单冲红后重新登记"},
-                ai_instruction="STOP_RETRYING. 请按原业务记录冲红并重新登记，不能直接改付款方式。")
-
         update_data = expense_update.model_dump(exclude_unset=True)
-        # 合法值与新建同一口径：类别、功能分类都要判，不能只在新建路径判
-        _reject_update_illegal_values(expense_update)
 
-        # 改到已月结期间一律拒绝：与新建走同一个月结判据，否则 PUT 成了绕过口
-        new_date = update_data.get("expense_date")
-        if new_date is not None:
-            if isinstance(new_date, str):
-                try:
-                    new_date = datetime.fromisoformat(new_date[:10])
-                except ValueError:
-                    raise BusinessError(code=ErrorCode.VALIDATION_ERROR,
-                        data={"details": f"费用日期无法解析，需要 YYYY-MM-DD：{new_date}"}) from None
-            if is_period_closed(db, account_id, new_date):
-                raise BusinessError(
-                    code=ErrorCode.PERIOD_CLOSED,
-                    data={"period": period_label(new_date), "action": "把费用改到已月结期间"},
-                )
-            # 列是 DATETIME：把解析后的 datetime 写回，字符串直接落库会报 StatementError
-            update_data["expense_date"] = new_date
-
-        # 金额、类别、日期这些进凭证的字段不能原地改：凭证是不可变表，
-        # 改了台账不改凭证就是「台账 420、总账 320」的账账不符，报表直接错。
+        # 进凭证的字段在契约层（services.expense_entry.build_expense_update）已拒绝，
+        # 这里再守一道：命令层可能被其他入口直接 dispatch，不能只靠入口自觉。
         _reject_accounting_field_update(update_data)
 
         for field_name, value in update_data.items():

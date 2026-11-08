@@ -13,7 +13,7 @@ from dependencies import Pagination
 from enums import EXPENSE_CATEGORIES
 import crud
 from crud.invoice_linkage import bulk_has_invoice
-from services.expense_entry import build_expense
+from services.expense_entry import build_expense, build_expense_update
 from uow import unit_of_work
 from utils import _d, Q2
 from utils.price import ROUND_HALF_UP
@@ -98,18 +98,19 @@ async def create_expense(
 @router.put("/{expense_id}")
 async def update_expense(
     expense_id: int,
-    expense_update: ExpenseUpdate,
+    body: dict = Body(...),
     db: Session = Depends(get_db),
     account_id: int = Depends(get_account_id),
     operator: str = Depends(get_operator)
 ):
-    """更新费用（已付款费用禁止修改）"""
-    if expense_update.category is not None and expense_update.category not in EXPENSE_CATEGORIES:
-        raise BusinessError(
-            code=ErrorCode.EXPENSE_CATEGORY_INVALID,
-            action_data={"options": list(EXPENSE_CATEGORIES)},
-            data={"category": expense_update.category, "valid_values_text": legal_values_text(EXPENSE_CATEGORIES)},
-        )
+    """更新费用：只允许改不进凭证的字段（说明、图片、币种）。
+
+    进凭证的字段（金额、类别、功能分类、业务日期、付款方式）在参数校验阶段就拒绝，
+    不查库、不进入命令层——这类更正必须走「冲红原费用 + 按正确值重新登记」。
+    把判据放在这里而不是命令层，是为了让调用方在操作之前就拿到明确指引，
+    而不是等业务走了一半才被拦。
+    """
+    expense_update = build_expense_update(body)
 
     with unit_of_work(db):
         result = dispatch(UpdateExpense(account_id=account_id, operator=operator, expense_id=expense_id, expense_update=expense_update), db)

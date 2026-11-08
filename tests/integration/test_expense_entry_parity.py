@@ -362,7 +362,64 @@ class Test错误文案说人话:
             assert english not in message, (english, message)
 
 
-class Test更新路径不绕过校验:
+class Test进凭证字段在操作之前就被拦:
+    """拦截要发生在进入命令层、查库之前，而不是业务走到一半才拒。
+
+    判据两层：
+    1. 契约层 `build_expense_update` 单独调用就拒绝（不需要数据库）；
+    2. 走 HTTP 时命令层的 dispatch 调用次数不增加（证明没进业务链路）。
+    """
+
+    @pytest.mark.parametrize("payload", [
+        {"amount": "420.00"},
+        {"category": "房租"},
+        {"functional_category": "销售费用"},
+        {"expense_date": "2026-11-07"},
+        {"payment_method": "private_advance"},
+    ])
+    def test_契约层单独就拒绝(self, payload):
+        from services.expense_entry import build_expense_update
+
+        with pytest.raises(BusinessError) as caught:
+            build_expense_update(payload)
+        assert caught.value.code is ErrorCode.VALIDATION_ERROR
+        assert "冲红" in caught.value.ai_instruction, caught.value.ai_instruction
+
+    def test_未知字段也被拒绝不被静默忽略(self):
+        from services.expense_entry import build_expense_update
+
+        with pytest.raises(BusinessError) as caught:
+            build_expense_update({"随便写的字段": "x"})
+        assert caught.value.code is ErrorCode.VALIDATION_ERROR
+        assert "不支持" in caught.value.message, caught.value.message
+
+    def test_只改说明时不进命令层的字段仍可改(self):
+        from services.expense_entry import build_expense_update
+
+        model = build_expense_update({"description": "新说明"})
+        assert model.description == "新说明"
+
+    def test_拒绝发生在命令层之前(self, client, db, monkeypatch):
+        """dispatch 调用次数不增加，证明拒绝发生在业务链路之前。"""
+        from commands import base as command_base
+
+        created = client.post("/api/expenses", headers=make_headers(),
+                              json=_http_body(expense_date="2026-11-22"))
+        assert created.status_code == 200, created.text
+        expense_id = created.json()["entity"]["entity_id"]
+
+        calls = {"n": 0}
+        original = command_base.dispatch
+
+        def counting(cmd, db_session):
+            calls["n"] += 1
+            return original(cmd, db_session)
+
+        monkeypatch.setattr(command_base, "dispatch", counting)
+        response = client.put(f"/api/expenses/{expense_id}", headers=make_headers(),
+                              json={"amount": "420.00"})
+        assert response.status_code in (400, 422), response.text
+        assert calls["n"] == 0, f"拒绝之前就进了命令层 {calls['n']} 次"
     """更新是费用链上的第三个写入入口：不许静默无效，也不许改到已月结期间。
 
     进凭证的字段（金额、类别、功能分类、日期）不允许原地改：凭证是不可变表，
@@ -416,16 +473,22 @@ class Test更新路径不绕过校验:
         assert _error_code(response) in (ErrorCode.PERIOD_CLOSED.value,
                                         ErrorCode.VALIDATION_ERROR.value), response.text
 
-    def test_改非法类别被拒(self, client, db):
-        # 用没被其它用例月结过的期间，避免测试之间互相污染
+    def test_改类别被拒且指向冲红(self, client, db):
+        """类别属于进凭证的字段：不管值合不合法，更新接口都不接受。
+
+        判据顺序是「先进凭证字段、再谈值是否合法」——因为哪怕给了合法类别，
+        原地改也会造成台账与总账分家，正确做法一律是冲红重录。
+        """
         created = client.post("/api/expenses", headers=make_headers(),
                               json=_http_body(expense_date="2026-11-10"))
         assert created.status_code == 200, created.text
         expense_id = created.json()["entity"]["entity_id"]
-        response = client.put(f"/api/expenses/{expense_id}", headers=make_headers(),
-                              json={"category": "随手写的类别"})
-        assert response.status_code in (400, 422), response.text
-        assert _error_code(response) == ErrorCode.EXPENSE_CATEGORY_INVALID.value, response.text
+        for value in ("随手写的类别", "房租"):
+            response = client.put(f"/api/expenses/{expense_id}", headers=make_headers(),
+                                  json={"category": value})
+            assert response.status_code in (400, 422), (value, response.text)
+            assert _error_code(response) == ErrorCode.VALIDATION_ERROR.value, (value, response.text)
+            assert "冲红" in response.text, (value, response.text)
 
 
 class Test三条写入路径共用同一套校验:

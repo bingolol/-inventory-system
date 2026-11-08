@@ -36,19 +36,36 @@ class ExpenseCreate(ExpenseBase):
 
 
 class ExpenseUpdate(BaseModel):
-    category: Optional[str] = None
-    functional_category: Optional[str] = None
-    amount: Optional[Decimal] = None
-    expense_date: Optional[str] = None
-    payment_method: Optional[str] = None
+    """费用更新的输入契约：只接受不进凭证的字段。
+
+    金额、类别、功能分类、业务日期都进了总账凭证，而凭证是不可变表，
+    原地改台账会让台账与总账分家（账上出现「费用单 420、凭证 320」，
+    试算平衡与利润表跟着错）。这类更正只能「冲红原费用 + 按正确值重新登记」。
+
+    拦截放在契约层而不是命令层：`extra="forbid"` 让调用方在参数校验阶段就
+    收到明确拒绝，不必等到查库之后；未知字段同样直接拒绝，不会被静默忽略。
+    """
+
     description: Optional[str] = None
     image_url: Optional[str] = None
     currency: Optional[str] = Field(None, description="币种；仅支持 CNY")
+
+    model_config = {"extra": "forbid"}
 
     @field_validator("currency")
     @classmethod
     def _currency_only_cny(cls, value):
         return validate_cny_currency(value)
+
+
+# 进凭证的字段：出现在更新请求里就拒绝，并告诉调用方正确做法
+EXPENSE_ACCOUNTING_FIELDS = {
+    "amount": "金额",
+    "category": "费用类别",
+    "functional_category": "费用功能分类",
+    "expense_date": "业务日期",
+    "payment_method": "付款方式",
+}
 
 
 class ExpenseOut(ExpenseBase):

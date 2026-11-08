@@ -67,6 +67,44 @@ def build_expense(payload: dict) -> ExpenseCreate:
         raise _translate_model_error(exc, payload) from None
 
 
+def build_expense_update(payload: dict):
+    """费用更新入参 → 更新模型：进凭证的字段在参数校验阶段就拒绝。
+
+    与 `build_expense` 同属契约层，HTTP 与 MCP 都从这里进。拒绝发生在查库之前、
+    任何写操作之前——调用方在「操作之前」就拿到明确指引，不必等业务走到一半。
+    """
+    from schemas.expense import EXPENSE_ACCOUNTING_FIELDS, ExpenseUpdate
+
+    blocked = [field for field in EXPENSE_ACCOUNTING_FIELDS if field in payload]
+    if blocked:
+        labels = [EXPENSE_ACCOUNTING_FIELDS[field] for field in blocked]
+        raise BusinessError(
+            code=ErrorCode.VALIDATION_ERROR,
+            data={"details": f"这些字段已进总账凭证，不能直接修改：{'、'.join(labels)}",
+                  "fields": blocked,
+                  "correct_action": "reverse_then_recreate"},
+            ai_instruction=(
+                "STOP_RETRYING. 凭证不可变：改金额/类别/功能分类/业务日期/付款方式，"
+                "必须「冲红原费用 + 按正确值重新登记」。先向用户复述原单并确认冲红，"
+                "不要用更新接口改这些字段。"),
+        )
+
+    unknown = [field for field in payload if field not in ExpenseUpdate.model_fields]
+    if unknown:
+        raise BusinessError(
+            code=ErrorCode.VALIDATION_ERROR,
+            data={"details": f"不支持的字段：{'、'.join(unknown)}",
+                  "fields": unknown,
+                  "supported": sorted(ExpenseUpdate.model_fields)},
+            ai_instruction="STOP_RETRYING. 只允许改说明、图片、币种；其它字段不支持更新。",
+        )
+
+    try:
+        return ExpenseUpdate(**payload)
+    except ValueError as exc:
+        raise _translate_model_error(exc, payload) from None
+
+
 def _reject_illegal_values(payload: dict) -> None:
     """类别、功能分类、付款方式的合法值判定（所有入口共用的唯一一处）。
 
