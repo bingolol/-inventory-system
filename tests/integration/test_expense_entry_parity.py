@@ -363,29 +363,46 @@ class Test错误文案说人话:
 
 
 class Test更新路径不绕过校验:
-    """更新是费用链上的第三个写入入口：不许「返回成功但账没变」，也不许改到已月结期间。"""
+    """更新是费用链上的第三个写入入口：不许静默无效，也不许改到已月结期间。
 
-    @pytest.mark.parametrize("payload,field,expected", [
-        ({"amount": "888.00"}, "amount", 888.0),
-        ({"functional_category": "销售费用"}, "functional_category", "销售费用"),
-        ({"expense_date": "2026-11-07"}, "expense_date", "2026-11-07"),
-        ({"description": "新描述"}, "description", "新描述"),
+    进凭证的字段（金额、类别、功能分类、日期）不允许原地改：凭证是不可变表，
+    改台账不改凭证会造成「台账 420、总账 320」的账账不符，报表随之失真。
+    这类更正只能走「冲红原费用 + 按正确值重新登记」。
+    """
+
+    @pytest.mark.parametrize("payload", [
+        {"amount": "888.00"},
+        {"functional_category": "销售费用"},
+        {"expense_date": "2026-11-07"},
+        {"category": "房租"},
     ])
-    def test_改字段真的落库(self, client, db, payload, field, expected):
+    def test_进凭证的字段不能原地改(self, client, db, payload):
         created = client.post("/api/expenses", headers=make_headers(), json=_http_body())
         assert created.status_code == 200, created.text
         expense_id = created.json()["entity"]["entity_id"]
 
         response = client.put(f"/api/expenses/{expense_id}", headers=make_headers(), json=payload)
-        assert response.status_code == 200, response.text
+        assert response.status_code in (400, 422), response.text
+        assert _error_code(response) == ErrorCode.VALIDATION_ERROR.value, response.text
+        assert "冲红" in response.text, response.text
 
+        # 拒绝之后台账必须原样，不能改了一半
         rows = client.get("/api/expenses?page=1&page_size=50",
                           headers=make_headers()).json()["items"]
         row = next(item for item in rows if item["id"] == expense_id)
-        actual = row[field]
-        if field == "expense_date":
-            actual = str(actual)[:10]
-        assert actual == expected, f"{field}: {actual!r} != {expected!r}"
+        assert float(row["amount"]) == 100.0, row
+        assert row["functional_category"] == "管理费用", row
+
+    def test_描述等不进凭证的字段可以改(self, client, db):
+        created = client.post("/api/expenses", headers=make_headers(), json=_http_body())
+        expense_id = created.json()["entity"]["entity_id"]
+        response = client.put(f"/api/expenses/{expense_id}", headers=make_headers(),
+                              json={"description": "新描述"})
+        assert response.status_code == 200, response.text
+        rows = client.get("/api/expenses?page=1&page_size=50",
+                          headers=make_headers()).json()["items"]
+        row = next(item for item in rows if item["id"] == expense_id)
+        assert row["description"] == "新描述", row
 
     def test_改到已月结期间被拒(self, client, db):
         created = client.post("/api/expenses", headers=make_headers(), json=_http_body())
@@ -395,8 +412,9 @@ class Test更新路径不绕过校验:
 
         response = client.put(f"/api/expenses/{expense_id}", headers=make_headers(),
                               json={"expense_date": "2026-09-20"})
-        assert response.status_code == 409, response.text
-        assert _error_code(response) == ErrorCode.PERIOD_CLOSED.value, response.text
+        assert response.status_code in (400, 422, 409), response.text
+        assert _error_code(response) in (ErrorCode.PERIOD_CLOSED.value,
+                                        ErrorCode.VALIDATION_ERROR.value), response.text
 
     def test_改非法类别被拒(self, client, db):
         # 用没被其它用例月结过的期间，避免测试之间互相污染

@@ -225,6 +225,10 @@ class UpdateExpenseHandler(CommandHandler):
             # 列是 DATETIME：把解析后的 datetime 写回，字符串直接落库会报 StatementError
             update_data["expense_date"] = new_date
 
+        # 金额、类别、日期这些进凭证的字段不能原地改：凭证是不可变表，
+        # 改了台账不改凭证就是「台账 420、总账 320」的账账不符，报表直接错。
+        _reject_accounting_field_update(update_data)
+
         for field_name, value in update_data.items():
             column = _EXPENSE_UPDATE_COLUMNS.get(field_name)
             if column is None:
@@ -248,6 +252,32 @@ class UpdateExpenseHandler(CommandHandler):
             summary=f"费用更新成功，类别：{expense.category}，金额 {expense.amount_l1}",
             ai_hint="费用已更新。",
             data={"id": expense.id, "category": expense.category, "amount": float(expense.amount_l1)},changes={}, success=True).to_dict()
+
+
+def _reject_accounting_field_update(update_data: dict) -> None:
+    """进凭证的字段不许原地改：凭证不可变，改台账不改凭证会造成账账不符。
+
+    金额、类别、功能分类、业务日期都进了总账凭证。凭证表禁止 UPDATE（不可变触发器），
+    所以这些字段只能「冲红原单 + 按新值重记」。允许原地改的话，台账变了而凭证没变，
+    试算平衡和利润表会长期与台账差一笔，且接口还返回成功。
+    """
+    guarded = {
+        "amount": "金额",
+        "category": "费用类别",
+        "functional_category": "费用功能分类",
+        "expense_date": "业务日期",
+    }
+    changed = [label for field, label in guarded.items()
+               if field in update_data and update_data[field] is not None]
+    if changed:
+        raise BusinessError(
+            code=ErrorCode.VALIDATION_ERROR,
+            data={"details": f"这些字段已进总账凭证，不能直接修改：{'、'.join(changed)}",
+                  "fields": [field for field in guarded if field in update_data]},
+            ai_instruction=(
+                "STOP_RETRYING. 凭证不可变，改金额/类别/日期必须走「冲红原费用 + 按正确值重新登记」，"
+                "否则台账与总账会不一致。先向用户复述原单并确认冲红。"),
+        )
 
 
 @dataclass
