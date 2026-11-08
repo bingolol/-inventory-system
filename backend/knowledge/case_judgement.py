@@ -382,10 +382,10 @@ def _judge_income_tax(context: CaseContext, rule_id: str) -> dict:
     blocked = _guard(context, rule_id, 'income_statement', 31)
     if blocked:
         return blocked
-    if context.account_type == 'personal':
+    if context.account_type in ('personal', 'individual_business'):
         return _manual(
             rule_id,
-            '账本类型为个人，个人所得税/经营所得不在企业所得税规则内，需人工判断。',
+            '账本类型为个人/个体工商户，个人所得税/经营所得不在企业所得税规则内，需人工判断。',
         )
     total = _component_total(context.components)
     debit, credit, _ids = context.snapshot.trace_pnl_dc(INCOME_TAX_EXPENSE, context.start, context.end)

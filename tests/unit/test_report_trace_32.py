@@ -864,6 +864,18 @@ def test_case_judgement_manual_for_personal_ledger_income_tax(db, report):
     assert judgement['facts'] == []
 
 
+def test_case_judgement_manual_for_individual_business_income_tax(db, report):
+    db.query(models.Account).filter(models.Account.code == 'test').one().type = 'individual_business'
+    db.flush()
+    _knowledge_rule(db, 'ACC-IS-031', [('report_line', 'income_statement:31')])
+    trace = _trace(db, 'income_statement', 31)
+    judgement = _case_judgement(trace, 'ACC-IS-031')
+    assert judgement['status'] == 'manual', judgement
+    assert '个体工商户' in judgement['basis']
+    assert '企业所得税' in judgement['basis']
+    assert judgement['facts'] == []
+
+
 def test_case_judgement_manual_when_other_tax_detail_is_uncovered(db):
     _ledger(db)
     _move(db, [('6601', Decimal('30'), Decimal('0')),

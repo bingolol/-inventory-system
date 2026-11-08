@@ -6,7 +6,7 @@
         <div class="side-nm-sub" v-if="!collapsed && currentAccount?.name">{{ currentAccount.name }}</div>
         <div class="side-sub" v-else-if="!collapsed">v2.0</div>
         <div class="side-type" v-if="!collapsed && currentAccount?.taxpayer_type === 'general'">一般纳税人</div>
-        <div class="side-type" v-else-if="!collapsed && currentAccount?.type === 'company'">小规模纳税人</div>
+        <div class="side-type" v-else-if="!collapsed && currentAccount?.type !== 'personal'">小规模纳税人</div>
       </div>
       <div class="side-acct" v-if="!collapsed">
         <el-select v-model="currentAccountId" size="small" class="acct-sl" placeholder="请选择账本" @change="onAccountChange">
