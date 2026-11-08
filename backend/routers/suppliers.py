@@ -40,7 +40,7 @@ def create_supplier(data: schemas.SupplierCreate, account_id: int = Depends(get_
         entity_type=EntityType.SUPPLIER,
         entity_id=s.id,
         summary=f"供应商 {s.name} 创建成功",
-        ai_hint="供应商已创建。如需创建采购单，请调用 POST /api/purchases。",
+        ai_hint="供应商已创建。如需创建采购单，请通过发票录入：POST /api/invoices/quick（direction='in', purchase_order_action='auto_create'）。",
         data={
             "id": s.id, "name": s.name, "contact": s.contact,
             "phone": s.phone, "address": s.address, "notes": s.notes,

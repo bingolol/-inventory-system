@@ -39,7 +39,7 @@ def create_customer(data: schemas.CustomerCreate, account_id: int = Depends(get_
         entity_type=EntityType.CUSTOMER,
         entity_id=c.id,
         summary=f"客户 {c.name} 创建成功",
-        ai_hint="客户已创建。如需创建销售单，请调用 POST /api/sales。",
+        ai_hint="客户已创建。如需创建销售单，请通过发票录入：POST /api/invoices/quick（direction='out', sale_order_action='auto_create'）。",
         data={"id": c.id, "name": c.name, "contact": c.contact, "phone": c.phone},
     changes={}, success=True)
     return result.to_dict()

@@ -8,10 +8,12 @@
 匹配路由（能力清单占位符名与路由参数名不必一致，但必须存在对应路由）。
 """
 import re
+from pathlib import Path
 
 from fastapi.routing import APIRoute
 from pydantic import BaseModel
 
+import ai_gateway
 from ai_gateway import AI_CAPABILITIES
 from main import app
 
@@ -75,3 +77,30 @@ def test_hinted_capabilities_cover_schema_required_fields():
         if missing:
             problems.append(f"{cap.method} {cap.path} 缺 {','.join(missing)}")
     assert problems == [], "params_hint 漏必填字段：" + "；".join(problems)
+
+
+def test_disabled_order_create_endpoints_are_not_capabilities():
+    """采购/销售直接创建已停用；AI 能力清单不得再把它列成规范入口。"""
+    disabled = [
+        cap for cap in AI_CAPABILITIES
+        if cap.method == "POST" and cap.path in ("/api/purchases", "/api/sales")
+    ]
+    assert disabled == []
+
+    for path in ("/api/purchases", "/api/sales"):
+        suggestion = ai_gateway._suggest("POST", path)
+        assert suggestion and "/api/invoices/quick" in suggestion
+
+
+def test_order_create_hints_point_to_invoice_quick():
+    """商品/供应商/客户的下一步提示不得再指向已停用的直接下单端点。"""
+    root = Path(__file__).resolve().parents[2]
+    for relative in (
+        "backend/routers/products.py",
+        "backend/routers/suppliers.py",
+        "backend/routers/customers.py",
+    ):
+        source = (root / relative).read_text(encoding="utf-8")
+        assert "POST /api/purchases" not in source, relative
+        assert "POST /api/sales" not in source, relative
+        assert "POST /api/invoices/quick" in source, relative

@@ -49,6 +49,7 @@ def _build_purchase_out(order, invoiced: bool = False):
         payment_method=order.payment_method,
         payment_status=order.payment_status,
         status=order.status,
+        has_invoice=invoiced,
         notes=order.notes,
         image_url=order.image_url or "",
         business_date=order.purchase_date_l1,

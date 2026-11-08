@@ -237,3 +237,21 @@ test.describe('库存管理', () => {
     });
   });
 });
+
+test.describe('采购入库页库存标签', () => {
+  test('库存标签可渲染且无初始化错误', async ({ page }) => {
+    const pageErrors = [];
+    page.on('pageerror', error => pageErrors.push(error.message));
+
+    await page.goto('/supply-chain');
+    await expect(page.locator('.el-tabs__item.is-active')).toContainText('采购');
+
+    const loaded = waitForListResponse(page, '/api/inventory');
+    await page.locator('.el-tabs__item').filter({ hasText: /^库存$/ }).click();
+    await expect(page.locator('.el-tab-pane:visible .el-table').first()).toBeVisible({ timeout: 10000 });
+    await loaded;
+
+    await expect(page.locator('.el-tab-pane:visible th:has-text("库存价值")')).toBeVisible();
+    expect(pageErrors).toEqual([]);
+  });
+});

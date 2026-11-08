@@ -146,7 +146,8 @@ class TestStateAfterExtraction:
             yield c
 
     def test_state_after_from_changes(self, op_client):
-        r = op_client.post("/api/sales", json={"x": 1}, headers=AI)
+        # 销售直接创建已停用；用同一批 canonical 的发票入口验证 AI 响应包装
+        r = op_client.post("/api/invoices/quick", json={"x": 1}, headers=AI)
         body = r.json()
         assert body["state_after"]["inventory"] == [{"product_id": 1, "quantity": 95}]
         assert body["state_after"]["receivable"]["amount"] == 11300

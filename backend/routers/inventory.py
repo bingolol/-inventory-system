@@ -9,9 +9,19 @@ from commands import dispatch, AdjustInventory, ApproveInventoryAdjustment
 from uow import unit_of_work
 from errors import BusinessError, ErrorCode
 from lineage import reads
-from models import Product
+from models import Inventory, Product
 
 router = APIRouter()
+
+
+def _inventory_caches(db: Session, account_id: int, product_ids: list[int]) -> dict[int, Inventory]:
+    if not product_ids:
+        return {}
+    rows = db.query(Inventory).filter(
+        Inventory.account_id == account_id,
+        Inventory.product_id.in_(product_ids),
+    ).all()
+    return {row.product_id: row for row in rows}
 
 
 @router.get("")
@@ -19,11 +29,14 @@ router = APIRouter()
 @reads(Product.sale_price_l3)
 def list_inventory(pag: Pagination = Depends(), alert_only: bool = False, search: str = None, category: str = None, account_id: int = Depends(get_account_id), db: Session = Depends(get_db)):
     total, items = crud.list_inventory(db, account_id, skip=pag.skip, limit=pag.limit, alert_only=alert_only, search=search, category=category)
+    caches = _inventory_caches(db, account_id, [p.id for p, _ in items if p])
     result = []
     for p, current_qty in items:
+        cache = caches.get(p.id) if p else None
         result.append(schemas.InventoryOut(
             id=0, product_id=p.id, quantity=current_qty,
-            average_cost=None, total_value=None,
+            average_cost=cache.average_cost_l4 if cache else None,
+            total_value=cache.total_value_l4 if cache else None,
             product_name=p.name if p else "",
             product_sku=p.sku if p else "",
             product_category=p.category if p else "",
@@ -31,7 +44,7 @@ def list_inventory(pag: Pagination = Depends(), alert_only: bool = False, search
             min_stock=p.min_stock_l3 if p else 0,
             purchase_price=p.purchase_price_l3 if p else 0,
             sale_price=p.sale_price_l3 if p else 0,
-            last_updated=None,
+            last_updated=cache.last_updated if cache else None,
             is_alert=current_qty < (p.min_stock_l3 if p else 0)
         ))
     return PaginatedResponse(total=total, items=result)
@@ -40,11 +53,14 @@ def list_inventory(pag: Pagination = Depends(), alert_only: bool = False, search
 @router.get("/alerts", response_model=list[schemas.InventoryOut])
 def get_alerts(account_id: int = Depends(get_account_id), db: Session = Depends(get_db)):
     items = crud.get_stock_alerts(db, account_id)
+    caches = _inventory_caches(db, account_id, [p.id for p, _ in items if p])
     result = []
     for p, current_qty in items:
+        cache = caches.get(p.id) if p else None
         result.append(schemas.InventoryOut(
             id=0, product_id=p.id, quantity=current_qty,
-            average_cost=None, total_value=None,
+            average_cost=cache.average_cost_l4 if cache else None,
+            total_value=cache.total_value_l4 if cache else None,
             product_name=p.name if p else "",
             product_sku=p.sku if p else "",
             product_category=p.category if p else "",
@@ -52,7 +68,7 @@ def get_alerts(account_id: int = Depends(get_account_id), db: Session = Depends(
             min_stock=p.min_stock_l3 if p else 0,
             purchase_price=p.purchase_price_l3 if p else 0,
             sale_price=p.sale_price_l3 if p else 0,
-            last_updated=None,
+            last_updated=cache.last_updated if cache else None,
             is_alert=True
         ))
     return result

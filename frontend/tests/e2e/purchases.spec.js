@@ -36,6 +36,13 @@ test.describe('采购记录', () => {
 
   // ========== 列表展示 ==========
   test.describe('列表展示', () => {
+    test('发票驱动的采购单显示已开票', async ({ page }) => {
+      const headers = await page.locator('.el-tab-pane:visible th').allTextContents();
+      const index = headers.findIndex(text => text.includes('已开票'));
+      expect(index).toBeGreaterThanOrEqual(0);
+      await expect(firstRow(page).locator('td').nth(index)).toHaveText('是');
+    });
+
     test('采购列表正确展示后端数据', async ({ page }) => {
       const rows = await tableRows(page).count();
 

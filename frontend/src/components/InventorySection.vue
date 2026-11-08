@@ -83,6 +83,7 @@ import productsApi from '../api/products'
 import { formatMoney } from '../utils/format'
 import { handleError } from '../api/index'
 import { useCategories } from '../composables/useCategories'
+import { useAccountAwareData } from '../composables/useAccountAwareData'
 import { usePagination } from '../composables/usePagination'
 import FilterBar from './FilterBar.vue'
 
@@ -96,7 +97,7 @@ const { categories, loadCategories } = useCategories()
 const adjustVisible = ref(false)
 const adjustForm = ref({ product_id: null, product_name: '', current_quantity: 0, quantity: 0, reason: '' })
 
-const loadData = async () => {
+async function loadData() {
   loading.value = true
   try {
     const params = { page: pagination.page.value, page_size: pagination.pageSize.value, alert_only: alertOnly.value }
@@ -133,6 +134,7 @@ const handleAdjust = async () => {
   } catch (e) { handleError(e, { defaultMsg: '调整失败，请检查输入数量是否正确' }) }
 }
 
+useAccountAwareData(loadData)
 loadCategories()
 </script>
 

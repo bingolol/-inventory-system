@@ -60,7 +60,7 @@ def create_product(data: schemas.ProductCreate, account_id: int = Depends(get_ac
         entity_type=EntityType.PRODUCT,
         entity_id=product.id,
         summary=f"商品 {product.name} 创建成功，采购价 {product.purchase_price_l3}，销售价 {product.sale_price_l3}",
-        ai_hint="商品已创建。如需采购入库，请调用 POST /api/purchases。",
+        ai_hint="商品已创建。如需采购入库，请通过发票录入：POST /api/invoices/quick（direction='in', purchase_order_action='auto_create'）。",
         data={
             "id": product.id, "name": product.name, "sku": product.sku, "category": product.category,
             "unit": product.unit, "purchase_price": float(product.purchase_price_l3), "sale_price": float(product.sale_price_l3),

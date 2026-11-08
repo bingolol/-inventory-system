@@ -77,11 +77,9 @@ AI_CAPABILITIES: list[Capability] = [
     Capability("POST",   "/api/intakes/upload",      "上传发票原件并创建收件草稿", params_hint="multipart/form-data: file", canonical=True, replaces=[]),
     Capability("PATCH",  "/api/intakes/{id}",        "补全收件票面草稿或关联已有发票，不自动记账", canonical=True, replaces=[]),
     # ── 采购 / 销售 ──
-    Capability("POST",   "/api/purchases",           "创建采购单（自动入库）", params_hint="business_date,payment_method,items[]; 可选 supplier_id,image_url,notes", canonical=True, replaces=[]),
     Capability("PUT",    "/api/purchases/{id}",      "更新采购单（含付款状态）", canonical=True, replaces=[]),
     Capability("POST",   "/api/purchases/{id}/cancel", "取消采购单（冲红凭证+回退库存，保留审计轨迹）", canonical=True, replaces=[]),
     Capability("POST",   "/api/purchases/{id}/return", "采购退货（部分冲红+库存退回，支持多次部分退货）", params_hint="return_date,reason,items[{product_id,quantity}]", canonical=True, replaces=[]),
-    Capability("POST",   "/api/sales",               "创建销售单（自动扣库存）", params_hint="business_date,payment_status,has_invoice,deduct_inventory,items[]; customer_id 可选（散客现金销售不传）; 可选 image_url,notes", canonical=True, replaces=[]),
     Capability("PUT",    "/api/sales/{id}",          "更新销售单（含付款状态）", canonical=True, replaces=[]),
     Capability("POST",   "/api/sales/{id}/cancel",   "取消销售单（冲红凭证+回退库存，保留审计轨迹）", canonical=True, replaces=[]),
     Capability("POST",   "/api/sales/{id}/return",   "销售退货（部分冲红+库存回补，支持多次部分退货）", params_hint="return_date,reason,items[{product_id,quantity}]", canonical=True, replaces=[]),
@@ -264,6 +262,12 @@ def _suggest(method: str, path: str) -> Optional[str]:
     # /api/invoices 变体 → 统一指向 /quick
     if path.startswith("/api/invoices"):
         return "POST /api/invoices/quick（发票创建/带固定资产入账请用 quick + fixed_asset 字段）"
+    # 采购/销售直接创建已停用：AI 应改走发票驱动入口
+    if path in ("/api/purchases", "/api/sales"):
+        direction = "in" if path == "/api/purchases" else "out"
+        action = "purchase_order_action" if direction == "in" else "sale_order_action"
+        return (f"创建采购/销售单请用 POST /api/invoices/quick"
+                f"（direction='{direction}', {action}='auto_create'）")
     # 通用：找同前缀的规范写接口
     segs = path.strip("/").split("/")
     prefix = segs[1] if len(segs) > 1 else ""

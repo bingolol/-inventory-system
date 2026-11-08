@@ -99,6 +99,7 @@ class PurchaseOrderOut(BaseModel):
     payment_method: str
     payment_status: str
     status: str
+    has_invoice: bool = False
     notes: str
     image_url: Optional[str] = ""
     business_date: datetime
