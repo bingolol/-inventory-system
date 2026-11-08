@@ -107,8 +107,16 @@ class OrderLifecycle:
         auto_generated_from: str = None,
         inventory_account_code: str = None,
         input_tax_deducted: bool = None,
+        allow_no_invoice: bool = False,
+        source_type: str = None,
+        evidence: str = None,
+        idempotency_key: str = None,
     ) -> models.PurchaseOrder:
-        """创建采购单并触发库存入库、采购凭证生成事件。"""
+        """创建采购单并触发库存入库、采购凭证生成事件。
+
+        allow_no_invoice 只给无票采购入口用（#314）：为 True 时 auto_generated_from 必须为空，
+        intake seam 按显式无票来源放行，不会伪造发票号。
+        """
         if inventory_account_code is None:
             raise BusinessError(
                 code=ErrorCode.TRUTH_SOURCE_FIELD_MISSING,
@@ -129,7 +137,9 @@ class OrderLifecycle:
             payment_method=payment_method, payment_status=payment_status,
             order_no=order_no,
             auto_generated_from=auto_generated_from,
+            allow_no_invoice=allow_no_invoice,
             inventory_account_code=inventory_account_code, input_tax_deducted=input_tax_deducted,
+            source_type=source_type, evidence=evidence, idempotency_key=idempotency_key,
         )
 
     # ═══════════════════════════════════════════════════════════

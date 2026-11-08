@@ -7,6 +7,7 @@
 # 导入各模块以触发 @register 装饰器
 from . import _order  # noqa: F401
 from . import _invoice  # noqa: F401
+from . import _no_invoice  # noqa: F401
 from . import _event_handlers  # noqa: F401
 
 # 参数化订单命令（通过 order_type 区分 sale/purchase）
@@ -20,6 +21,9 @@ from ._order import (
     RestoreOrder,
     ConfirmSuspendedOrder,
 )
+
+# 无票采购入口（#314）
+from ._no_invoice import CreateNoInvoicePurchase, audit_rejected_no_invoice
 
 # 发票专有命令
 from ._invoice import (
@@ -41,6 +45,9 @@ __all__ = [
     "UpdateOrderFields",
     "RestoreOrder",
     "ConfirmSuspendedOrder",
+    # 无票采购入口（#314）
+    "CreateNoInvoicePurchase",
+    "audit_rejected_no_invoice",
     # 发票命令
     "CreateInvoice",
     "UpdateInvoice",
