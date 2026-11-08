@@ -317,7 +317,7 @@ Rule(
     ],
     prohibited=[
         "total_revenue_l1 × Decimal('0.13') 硬编码估算销项税",
-        "无票收入强制计提销项税 (BR-4 故意设计不强制)",
+        "无票收入强制计提销项税 (无票销售不在系统内记录，不得在发票之外补提销项)",
     ],
     severity=SEVERITY_ERROR,
     category=CATEGORY_IMPLEMENTATION,
