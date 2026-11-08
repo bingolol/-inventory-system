@@ -8,6 +8,7 @@ from dataclasses import dataclass
 from datetime import date
 from typing import Optional, TYPE_CHECKING
 
+from enums import ACCOUNT_KIND_INDIVIDUAL_BUSINESS, ACCOUNT_KIND_PERSONAL
 from errors import BusinessError, ErrorCode
 from lineage import reads
 from models import Account
@@ -86,7 +87,9 @@ def build_profile(account: "Account", ref_date: Optional[date] = None,
     # Account.type 列 nullable=False（models.py），直接读；旧猜值 "company" 已随开头守卫失去意义。
     entity_type = account.type
 
-    if entity_type == "personal":
+    if entity_type in (ACCOUNT_KIND_PERSONAL, ACCOUNT_KIND_INDIVIDUAL_BUSINESS):
+        # 个人流水账与个体工商户都不缴企业所得税，同归 personal 所得税口径；
+        # 经营所得个税不在这里算（按经营者申报，另属经营所得模块）。
         income_type = "personal"
     elif vat_type == "small_scale":
         income_type = "small_micro"

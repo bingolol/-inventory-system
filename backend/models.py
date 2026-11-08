@@ -47,13 +47,17 @@ class Account(Base):
 
     id = Column(Integer, primary_key=True, index=True)
     name = Column(String(100), nullable=False, comment="账本名")
-    type = Column(String(20), nullable=False, comment="类型: company/personal")
+    type = Column(String(20), nullable=False, comment="类型: company/personal/individual_business")
     code = Column(String(50), unique=True, nullable=False, comment="代码标识: riyun=日运办公, qiaoyou=巧游电子, personal=个人")
     taxpayer_type_l3 = Column(String(20), nullable=False, comment="[L3-政策] 纳税人类型: small_scale / general", info={"source":"policy"})
     taxpayer_id_l1 = Column(String(50), nullable=True, comment="[L1-外部] 纳税人识别号（统一社会信用代码）", info={"source":"external"})
     taxpayer_name_l1 = Column(String(200), nullable=True, comment="[L1-外部] 纳税人名称", info={"source":"external"})
     surcharge_halved_l3 = Column(Boolean, default=DEFAULT_SURCHARGE_HALVED_L3, comment="[L3-政策] 附加税减半标志（创建账本时配置，年末评估更新）", info={"source":"policy"})
     urban_tax_rate_tier_l3 = Column(String(20), nullable=False, comment="[L3-政策] 城建税档次: city(市区7%) / county(县城镇5%) / other(其他1%)", info={"source":"policy"})
+    # 个体工商户的两项建账配置：只在该类型账本上有值，其他账本保持 NULL。
+    # 可空是为了让旧库升级能直接加列（不猜回填）；个体户建账入口强制显式选择申报周期。
+    income_tax_method_l3 = Column(String(20), nullable=True, comment="[L3-政策] 经营所得征收方式: deemed(核定) / audit(查账) / unset(未定)；仅个体工商户账本有值", info={"source":"policy"})
+    vat_filing_cycle_l3 = Column(String(20), nullable=True, comment="[L3-政策] 增值税申报周期: monthly(按月) / quarterly(按季)；仅个体工商户账本有值", info={"source":"policy"})
     created_at = Column(DateTime, default=datetime.now)
 
 

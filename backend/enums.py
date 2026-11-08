@@ -58,6 +58,45 @@ class UrbanTaxRateTier:
     OTHER = "other"
 
 
+# 账本业务主体类型（Account.type）。类型只决定账本口径（是否有公司主体），
+# 不决定税务口径：个体工商户与个人流水账共用 personal 所得税口径（不缴企业所得税）。
+# 值以标签表为准（与收件业务类型同一写法）——company/personal 在收付款方式等
+# 命名空间里同名，值清单只供 /api/enums 与校验 pattern 使用。
+ACCOUNT_KIND_COMPANY = "company"
+ACCOUNT_KIND_PERSONAL = "personal"
+ACCOUNT_KIND_INDIVIDUAL_BUSINESS = "individual_business"
+ACCOUNT_KIND_LABELS = {
+    ACCOUNT_KIND_COMPANY: "公司",
+    ACCOUNT_KIND_PERSONAL: "个人",
+    ACCOUNT_KIND_INDIVIDUAL_BUSINESS: "个体工商户",
+}
+ACCOUNT_KIND_VALUES = tuple(ACCOUNT_KIND_LABELS)
+
+
+class IncomeTaxMethod:
+    """经营所得个人所得税征收方式（个体工商户）。
+
+    unset 是显式状态值「尚未核实」，不是按缺值推断的结果：系统不按进货有没有发票
+    反推征收方式，也不把缺值当核定或查账。
+    """
+    DEEMED = "deemed"
+    AUDIT = "audit"
+    UNSET = "unset"
+
+
+class VatFilingCycle:
+    """增值税申报周期（个体工商户建账必须显式选择，缺值不猜）。"""
+    MONTHLY = "monthly"
+    QUARTERLY = "quarterly"
+
+
+# 个体工商户专属建账配置字段的中文名：建账校验与账本设置变更日志共用一处。
+INDIVIDUAL_CONFIG_FIELD_LABELS = {
+    "income_tax_method": "经营所得征收方式",
+    "vat_filing_cycle": "增值税申报周期",
+}
+
+
 class UserRole:
     """系统登录角色：本期只有建号/用户列表接口按它把关，其余接口不做权限区分。"""
     ADMIN = "admin"
@@ -361,6 +400,11 @@ FLOW_CATEGORY_VALUES = _enum_values(FlowCategory)
 TRANSACTION_TYPE_VALUES = _enum_values(TransactionType)
 TAXPAYER_TYPE_VALUES = _enum_values(TaxpayerType)
 URBAN_TAX_RATE_TIER_VALUES = _enum_values(UrbanTaxRateTier)
+ACCOUNT_KIND_PATTERN = _enum_pattern(ACCOUNT_KIND_VALUES)
+INCOME_TAX_METHOD_VALUES = _enum_values(IncomeTaxMethod)
+INCOME_TAX_METHOD_PATTERN = _enum_pattern(INCOME_TAX_METHOD_VALUES)
+VAT_FILING_CYCLE_VALUES = _enum_values(VatFilingCycle)
+VAT_FILING_CYCLE_PATTERN = _enum_pattern(VAT_FILING_CYCLE_VALUES)
 ORDER_TYPE_VALUES = _enum_values(OrderType)
 PERSONAL_ADVANCE_STATUS_VALUES = _enum_values(PersonalAdvanceStatus)
 PROJECT_STATUS_VALUES = _enum_values(ProjectStatus)
@@ -634,6 +678,16 @@ ENUM_LABELS = {
         UrbanTaxRateTier.COUNTY: "县城、镇（5%）",
         UrbanTaxRateTier.OTHER: "其他地区（1%）",
     },
+    "account_kind": ACCOUNT_KIND_LABELS,
+    "income_tax_method": {
+        IncomeTaxMethod.DEEMED: "核定征收",
+        IncomeTaxMethod.AUDIT: "查账征收",
+        IncomeTaxMethod.UNSET: "未定",
+    },
+    "vat_filing_cycle": {
+        VatFilingCycle.MONTHLY: "按月申报",
+        VatFilingCycle.QUARTERLY: "按季申报",
+    },
     "order_type": {
         OrderType.RETAIL: "零售",
     },
@@ -702,6 +756,9 @@ ALL_ENUMS = {
     "personal_transaction_type": PERSONAL_TRANSACTION_TYPES,
     "taxpayer_type": TAXPAYER_TYPE_VALUES,
     "urban_tax_rate_tier": URBAN_TAX_RATE_TIER_VALUES,
+    "account_kind": ACCOUNT_KIND_VALUES,
+    "income_tax_method": INCOME_TAX_METHOD_VALUES,
+    "vat_filing_cycle": VAT_FILING_CYCLE_VALUES,
     "order_type": ORDER_TYPE_VALUES,
     "personal_advance_status": PERSONAL_ADVANCE_STATUS_VALUES,
     "personal_advance_debit_accounts": PERSONAL_ADVANCE_DEBIT_ACCOUNTS,

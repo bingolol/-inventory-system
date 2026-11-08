@@ -107,10 +107,12 @@ class TestAccountCreation:
         assert row['taxpayer_type'] == 'general', row
         assert row['urban_tax_rate_tier'] == 'county', row
 
-        # 契约形状：AccountOut 的七个字段一个都不能少（schemas/account.py:8）
+        # 契约形状：AccountOut 的九个字段一个都不能少（schemas/account.py:17）；
+        # 个体工商户的征收方式与申报周期对非个体户账本为空，字段本身必须出现
         for row in rows:
             assert set(row) == {'id', 'name', 'type', 'code',
-                                'taxpayer_type', 'urban_tax_rate_tier', 'created_at'}, row
+                                'taxpayer_type', 'urban_tax_rate_tier',
+                                'income_tax_method', 'vat_filing_cycle', 'created_at'}, row
 
 
 class TestAccountTypeUpdate:
