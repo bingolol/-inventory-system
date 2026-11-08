@@ -102,6 +102,14 @@ class TestAIGatewayAllows:
         assert body["entity"] == {"reached": "inner"}
         assert body["operation"] == "created"
 
+    def test_ai_post_bank_transactions_wrapped(self, gateway_client):
+        """AI POST /api/bank-transactions（白名单，bigboss 2026-11-08 开放）→ 响应被包装"""
+        r = gateway_client.post("/api/bank-transactions", json={"bank_account_id": 1, "transaction_type": 'inflow', "amount": 100, "transaction_date": '2026-11-08T00:00:00', "x": 1}, headers=AI)
+        assert r.status_code == 200
+        body = r.json()
+        assert body["entity"] == {"reached": "inner"}
+        assert body["operation"] == "created"
+
 
 class TestStateAfterExtraction:
     """验证中间件从 OperationResult 的 changes 提取 state_after"""

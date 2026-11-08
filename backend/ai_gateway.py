@@ -162,6 +162,7 @@ AI_CAPABILITIES: list[Capability] = [
     Capability("POST",   "/api/cash-flows/transactions/{id}/reverse", "现金流水冲红", canonical=True, replaces=[]),
     # ── 银行管理 ──
     Capability("POST",   "/api/bank-accounts",       "创建银行账户", params_hint="bank_name,account_number", canonical=True, replaces=[]),
+    Capability("POST",   "/api/bank-transactions",   "录入银行流水（手动流水按经营收付口径派生现金流；投资/筹资类应走关联单据路径）", params_hint="bank_account_id,transaction_type(inflow/outflow),amount,transaction_date; 可选 description,reference_no(为空自动分配)", canonical=True, replaces=[]),
     # ── 月末结账 ──
     Capability("POST",   "/api/finance/month-close", "月末结账（自动算税+生成凭证）", params_hint="period:YYYY-MM", canonical=True, replaces=[]),
     # ── 税务申报（月结前后需要 AI 可调）──
