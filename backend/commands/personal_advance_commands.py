@@ -13,7 +13,7 @@ import models
 from commands.base import Command, CommandHandler, register
 from crud.base import log_op
 from engine_bank import BankEngine
-from enums import FlowBusinessKind, PersonalAdvanceStatus
+from enums import FlowBusinessKind, PersonalAdvanceStatus, TransactionType
 from errors import BusinessError, ErrorCode
 from finance_integration import post_journal, reverse_journal
 from lineage import writes
@@ -21,6 +21,7 @@ from operation_result import EntityType, OperationResult, OperationType
 from schemas import (
     PersonalAdvanceCreate,
     PersonalAdvanceRepaymentCreate,
+    UnallocatedRepaymentCreate,
 )
 from services.personal_advance_link import link_existing_payment
 from services.payable_status import recalculate_payment_status
@@ -564,3 +565,186 @@ class ReversePersonalAdvanceRepaymentHandler(CommandHandler):
                 "repayment_status": advance.repayment_status,
                 "remaining_amount": advance_out["remaining_amount"],
             },success=True).to_dict()
+
+
+# ═══════════════════════════════════════════════════════════
+# 5. CreateUnallocatedRepayment — 关联已有流水生成待分配偿还凭证
+# ═══════════════════════════════════════════════════════════
+
+def _unallocated_result(repayment, summary: str, ai_hint: str) -> dict:
+    from schemas import PersonalAdvanceRepaymentOut
+
+    return OperationResult(
+        operation=OperationType.CREATE,
+        entity_type=EntityType.PERSONAL_ADVANCE_REPAYMENT,
+        entity_id=repayment.id,
+        summary=summary,
+        ai_hint=ai_hint,
+        data={"repayment": PersonalAdvanceRepaymentOut.model_validate(repayment).model_dump()},
+        changes={"other_payable": {"amount": f"-{repayment.amount_l1}"}},
+        success=True,
+    ).to_dict()
+
+
+@dataclass
+class CreateUnallocatedRepayment(Command):
+    """关联一条已登记的支出流水生成待分配偿还凭证（借 2241 / 贷 1002）。
+
+    流水是已发生的银行事实：只补总账侧凭证，不新建 BankTransaction，也不回填流水的
+    来源两列（流水表不可 UPDATE）。金额、日期、银行账户一律取流水真相源。
+    垫付台账不推进，未还合计与 2241 总账余额的差额由读侧显式展示为待分配偿还款。
+    """
+    data: Optional[UnallocatedRepaymentCreate] = None
+
+
+@register(CreateUnallocatedRepayment)
+class CreateUnallocatedRepaymentHandler(CommandHandler):
+    @writes(PersonalAdvanceRepayment.amount_l1)
+    @writes(PersonalAdvanceRepayment.repayment_date_l1)
+    def handle(self, cmd: CreateUnallocatedRepayment, db: Any) -> Any:
+        account_id = cmd.account_id
+        tx_id = cmd.data.bank_transaction_id
+
+        tx = db.query(models.BankTransaction).filter(
+            models.BankTransaction.id == tx_id,
+            models.BankTransaction.account_id == account_id,
+        ).with_for_update().first()
+        if not tx:
+            raise BusinessError(
+                code=ErrorCode.BANK_TRANSACTION_NOT_FOUND,
+                data={"bank_transaction_id": tx_id},
+            )
+
+        existing = db.query(models.PersonalAdvanceRepayment).filter(
+            models.PersonalAdvanceRepayment.account_id == account_id,
+            models.PersonalAdvanceRepayment.bank_transaction_id == tx_id,
+            models.PersonalAdvanceRepayment.advance_id.is_(None),
+            models.PersonalAdvanceRepayment.is_reversed == False,
+        ).first()
+        if existing:
+            return _unallocated_result(
+                existing,
+                summary=f"银行流水 #{tx_id} 已生成待分配偿还凭证，返回原记录",
+                ai_hint="该流水已关联待分配偿还凭证，未重复记账、未新建银行支出。",
+            )
+
+        if tx.source_type is not None:
+            raise BusinessError(
+                code=ErrorCode.BANK_TRANSACTION_ALREADY_LINKED,
+                data={"bank_transaction_id": tx_id},
+            )
+        # 流水表无 is_reversed 列：冲红以「存在指向本流水的镜像行」为判据（reversal_ops 同口径）
+        if db.query(models.BankTransaction.id).filter(
+            models.BankTransaction.account_id == account_id,
+            models.BankTransaction.source_type == EntityType.REVERSAL,
+            models.BankTransaction.source_id == tx_id,
+        ).first():
+            raise BusinessError(
+                code=ErrorCode.BANK_TRANSACTION_REVERSED,
+                data={"bank_transaction_id": tx_id},
+            )
+        if tx.transaction_type != TransactionType.OUTFLOW:
+            raise BusinessError(
+                code=ErrorCode.BANK_TRANSACTION_NOT_OUTFLOW,
+                data={"bank_transaction_id": tx_id},
+            )
+
+        repay_amount = _d(tx.amount_l1).quantize(Q2, rounding=ROUND_HALF_UP)
+        repayment = models.PersonalAdvanceRepayment(
+            account_id=account_id,
+            advance_id=None,
+            amount_l1=repay_amount,
+            repayment_date_l1=tx.transaction_date_l1,
+            bank_account_id=tx.bank_account_id,
+            bank_transaction_id=tx.id,
+            description=cmd.data.description,
+            is_reversed=False,
+        )
+        db.add(repayment)
+        db.flush()
+
+        post_journal(db, account_id, EntityType.PERSONAL_ADVANCE_REPAYMENT, {
+            "amount": repay_amount,
+            "date": tx.transaction_date_l1.date().isoformat(),
+            "bank_account_id": tx.bank_account_id,
+            "partner_id": None,
+            "partner_type": "advancer",
+            "source_model": EntityType.PERSONAL_ADVANCE_REPAY.value,
+            "source_id": repayment.id,
+        })
+
+        log_op(db, account_id, "create", EntityType.PERSONAL_ADVANCE_REPAYMENT.value,
+               repayment.id,
+               f"待分配偿还凭证: 关联银行流水 #{tx.id} {repay_amount}", operator=cmd.operator)
+
+        db.refresh(repayment)
+        return _unallocated_result(
+            repayment,
+            summary=f"待分配偿还凭证已生成，金额 {repay_amount}，关联银行流水 #{tx.id}",
+            ai_hint=(
+                f"其他应付款已减少 {repay_amount}，银行流水与银行余额原样未动（未新建支出）。"
+                "该笔尚未分配到具体垫付单，垫付台账未还合计不变，差额以待分配偿还款显式展示。"
+            ),
+        )
+
+
+# ═══════════════════════════════════════════════════════════
+# 6. ReverseUnallocatedRepayment — 红冲待分配偿还凭证
+# ═══════════════════════════════════════════════════════════
+
+@dataclass
+class ReverseUnallocatedRepayment(Command):
+    """红冲待分配偿还凭证：只冲凭证，不镜像银行流水。
+
+    银行钱确实出去了，撤销的只是「这笔支出是偿还垫付」这个账务认定；流水原样保留，
+    总账与流水模块的差额重新显式存在。指定了垫付单的偿还走 ReversePersonalAdvanceRepayment。
+    """
+    repayment_id: int = 0
+
+
+@register(ReverseUnallocatedRepayment)
+class ReverseUnallocatedRepaymentHandler(CommandHandler):
+    def handle(self, cmd: ReverseUnallocatedRepayment, db: Any) -> Any:
+        account_id = cmd.account_id
+        repayment_id = cmd.repayment_id
+
+        repayment = db.query(models.PersonalAdvanceRepayment).filter(
+            models.PersonalAdvanceRepayment.id == repayment_id,
+            models.PersonalAdvanceRepayment.account_id == account_id,
+            models.PersonalAdvanceRepayment.advance_id.is_(None),
+        ).with_for_update().first()
+        if not repayment:
+            raise BusinessError(
+                code=ErrorCode.ORDER_NOT_FOUND,
+                data={"order_type": "待分配偿还记录", "order_id": repayment_id},
+            )
+        if repayment.is_reversed:
+            raise BusinessError(
+                code=ErrorCode.REPAYMENT_ALREADY_REVERSED,
+                data={"repayment_id": repayment_id},
+            )
+
+        repay_amount = _d(repayment.amount_l1)
+        reverse_journal(db, account_id, EntityType.PERSONAL_ADVANCE_REPAY.value, repayment_id)
+
+        repayment.is_reversed = True
+        repayment.reversed_at = datetime.now()
+
+        log_op(db, account_id, "reverse", EntityType.PERSONAL_ADVANCE_REPAYMENT.value,
+               repayment_id,
+               f"红冲待分配偿还凭证 #{repayment_id}: {repay_amount}", operator=cmd.operator)
+
+        db.refresh(repayment)
+        return OperationResult(
+            operation=OperationType.UPDATE,
+            entity_type=EntityType.PERSONAL_ADVANCE_REPAYMENT,
+            entity_id=repayment_id,
+            summary=f"待分配偿还凭证 #{repayment_id} 已红冲",
+            ai_hint=(
+                f"其他应付款已冲回 {repay_amount}。银行流水原样保留、未新建镜像支出："
+                "钱确实付出去了，撤销的只是偿还认定，总账与流水模块的差额重新显式存在。"
+            ),
+            data={"repayment_id": repayment_id, "is_reversed": True},
+            changes={"other_payable": {"amount": f"+{repay_amount}"}},
+            success=True,
+        ).to_dict()

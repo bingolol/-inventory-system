@@ -19,7 +19,7 @@
     <div class="box">
       <div class="bh"><span class="bt">银行流水</span><span style="font-size:11px;color:var(--text-placeholder);">由业务自动生成<span v-if="txTotal > transactions.length">；列表仅显示最近 {{ transactions.length }} 条（共 {{ txTotal }} 条），上方合计按全部流水计算</span></span></div>
       <table class="tbl" v-if="transactions.length">
-        <tr><th>日期</th><th>流水号</th><th style="width:60px;">类型</th><th style="width:120px;">金额</th><th style="width:120px;">余额</th><th>描述</th><th style="width:60px;">操作</th></tr>
+        <tr><th>日期</th><th>流水号</th><th style="width:60px;">类型</th><th style="width:120px;">金额</th><th style="width:120px;">余额</th><th>描述</th><th style="width:150px;">操作</th></tr>
         <tr v-for="t in transactions" :key="t.id">
           <td>{{ formatDate(t.transaction_date) }}</td>
           <td style="color:var(--text-secondary);">{{ t.reference_no }}</td>
@@ -27,7 +27,10 @@
           <td :style="{ color:t.transaction_type==='inflow'?'var(--success)':'var(--danger)', fontWeight:600 }">{{ t.transaction_type==='inflow'?'+':'-' }}{{ formatMoney(t.amount) }}</td>
           <td style="font-family:'Consolas','Monaco',monospace;">{{ formatMoney(t.balance_after) }}</td>
           <td style="color:var(--text-secondary);">{{ t.description||'-' }}</td>
-          <td><ActionColumn :actions="[{ key: 'reverse', label: '冲红', type: 'danger', confirm: '确定冲红？' }]" @click="(key) => { if (key === 'reverse') handleReverseTx(t) }" /></td>
+          <td><ActionColumn :actions="[
+            { key: 'repayment', label: '生成偿还凭证', show: t.transaction_type==='outflow' && !t.related_entity_type },
+            { key: 'reverse', label: '冲红', type: 'danger', confirm: '确定冲红？' }
+          ]" @click="(key) => { if (key === 'reverse') handleReverseTx(t); else if (key === 'repayment') openRepaymentDialog(t) }" /></td>
         </tr>
       </table>
       <div v-else style="padding:24px 0;text-align:center;color:var(--text-placeholder);font-size:13px;">暂无流水记录</div>
@@ -61,6 +64,24 @@
       </el-form>
       <template #footer><el-button @click="accountDialogVisible=false">取消</el-button><el-button type="primary" :loading="accountSubmitting" @click="saveAccount">{{ editingAccountId?'保存':'创建' }}</el-button></template>
     </el-dialog>
+
+    <el-dialog v-model="repaymentDialogVisible" title="生成待分配偿还凭证" width="520px">
+      <div v-if="repaymentTx" style="display:flex;flex-direction:column;gap:12px;">
+        <div style="padding:10px 12px;background:var(--bg-elevated);border-radius:6px;font-size:13px;line-height:1.9;">
+          <div>流水日期：<strong>{{ formatDate(repaymentTx.transaction_date) }}</strong></div>
+          <div>支出金额：<strong style="color:var(--danger);">{{ formatMoney(repaymentTx.amount) }}</strong></div>
+          <div>流水号：{{ repaymentTx.reference_no || '—' }}</div>
+          <div style="color:var(--text-secondary);font-size:12px;">金额与日期取自这条流水，不可改写。</div>
+        </div>
+        <div style="font-size:12px;color:var(--text-secondary);line-height:1.8;">
+          凭证：借 2241 其他应付款 / 贷 1002 银行存款。<br>
+          <strong>不会新建银行支出</strong>，银行余额与流水条数原样不动。<br>
+          暂不分配到具体垫付单：垫付台账未还合计不变，这笔钱以待分配偿还款显式展示。
+        </div>
+        <FormField label="说明" label-width="50px"><el-input v-model="repaymentDescription" type="textarea" :rows="2" maxlength="500" placeholder="选填，例如转账回单待核" /></FormField>
+      </div>
+      <template #footer><el-button @click="repaymentDialogVisible=false">取消</el-button><el-button type="primary" :loading="repaymentSubmitting" data-testid="submit-unallocated-repayment" @click="submitRepayment">生成凭证</el-button></template>
+    </el-dialog>
   </div>
 </template>
 
@@ -69,6 +90,7 @@ import { ref, computed } from 'vue'
 import { ElMessage } from 'element-plus'
 import bankAccountsApi from '../api/bankAccounts'
 import bankTxApi from '../api/bankTransactions'
+import personalAdvancesApi from '../api/personalAdvances'
 import { formatMoney, formatDate } from '../utils/format'
 import { useAccountAwareData } from '../composables/useAccountAwareData'
 import { useCrudDialog } from '../composables/useCrudDialog'
@@ -154,6 +176,34 @@ const deleteAccount = async (id) => {
 const handleReverseTx = async (row) => {
   try { await bankTxApi.reverseBankTransaction(row.id); ElMessage.success('流水已冲红'); loadTransactions() }
   catch (e) { handleError(e, { defaultMsg:'冲红失败' }) }
+}
+
+const repaymentDialogVisible = ref(false)
+const repaymentSubmitting = ref(false)
+const repaymentTx = ref(null)
+const repaymentDescription = ref('')
+
+const openRepaymentDialog = (row) => {
+  repaymentTx.value = row
+  repaymentDescription.value = ''
+  repaymentDialogVisible.value = true
+}
+
+const submitRepayment = async () => {
+  if (!repaymentTx.value) return
+  repaymentSubmitting.value = true
+  try {
+    // 只传流水ID与说明：金额、日期、银行账户由后端取流水真相源
+    await personalAdvancesApi.createUnallocatedRepayment({
+      bank_transaction_id: repaymentTx.value.id,
+      description: repaymentDescription.value,
+    })
+    ElMessage.success('待分配偿还凭证已生成，未新建银行支出')
+    repaymentDialogVisible.value = false
+    loadTransactions()
+  }
+  catch (e) { handleError(e, { defaultMsg:'生成偿还凭证失败' }) }
+  finally { repaymentSubmitting.value = false }
 }
 
 useAccountAwareData(async () => { await loadAccounts(); if (currentAccountId.value) await loadTransactions() })

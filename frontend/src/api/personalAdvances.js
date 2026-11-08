@@ -8,6 +8,11 @@ export const reversePersonalAdvance = (id) => api.post(`/personal-advances/${id}
 export const listPersonalAdvanceRepayments = (id) => api.get(`/personal-advances/${id}/repayments`)
 export const reversePersonalAdvanceRepayment = (advanceId, repaymentId) =>
   api.post(`/personal-advances/${advanceId}/repayments/${repaymentId}/reverse`)
+// 待分配偿还：关联已有支出流水生成凭证，不新建银行支出
+export const getUnallocatedRepayments = () => api.get('/personal-advances/repayments/unallocated')
+export const createUnallocatedRepayment = (data) => api.post('/personal-advances/repayments/unallocated', data)
+export const reverseUnallocatedRepayment = (repaymentId) =>
+  api.post(`/personal-advances/repayments/${repaymentId}/reverse`)
 export default {
   getPersonalAdvances,
   getPersonalAdvanceTotals,
@@ -16,4 +21,7 @@ export default {
   reversePersonalAdvance,
   listPersonalAdvanceRepayments,
   reversePersonalAdvanceRepayment,
+  getUnallocatedRepayments,
+  createUnallocatedRepayment,
+  reverseUnallocatedRepayment,
 }

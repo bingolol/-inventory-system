@@ -3,8 +3,41 @@
     <StatCards :items="[
       { label: '总垫付', value: formatMoney(totals.total_amount), color: 'primary' },
       { label: '已偿还', value: formatMoney(totals.paid_amount), color: 'success' },
-      { label: '未还余额', value: formatMoney(totals.remaining_amount), color: 'danger' }
+      { label: '台账未还余额', value: formatMoney(totals.remaining_amount), color: 'danger', subtitle: '只按各垫付单已还金额算' },
+      { label: '待分配偿还款', value: formatMoney(totals.pending_repayment_amount), color: 'warning', subtitle: '钱已付、尚未指定冲哪张单' },
+      { label: '扣除待分配后未还', value: formatMoney(totals.remaining_after_pending), color: 'danger', subtitle: '台账未还 − 待分配偿还款' }
     ]" />
+
+    <el-card v-if="unallocated.length" shadow="never" style="margin-bottom:16px;">
+      <template #header>
+        <PageHeader title="待分配偿还">
+          <template #actions>
+            <span style="font-size:12px;color:var(--text-secondary);">在「银行账户」页对未关联的支出流水点「生成偿还凭证」新增</span>
+          </template>
+        </PageHeader>
+      </template>
+      <el-table :data="unallocated" stripe style="width:100%" v-loading="unallocatedLoading">
+        <el-table-column label="偿还日期" min-width="110">
+          <template #default="{ row }">{{ formatDate(row.repayment_date) }}</template>
+        </el-table-column>
+        <el-table-column label="金额" min-width="120" align="right">
+          <template #default="{ row }"><span class="money" style="color:var(--warning);">{{ formatMoney(row.amount) }}</span></template>
+        </el-table-column>
+        <el-table-column label="关联银行流水" min-width="130">
+          <template #default="{ row }">#{{ row.bank_transaction_id }}</template>
+        </el-table-column>
+        <el-table-column prop="description" label="说明" min-width="200">
+          <template #default="{ row }">{{ row.description || '-' }}</template>
+        </el-table-column>
+        <el-table-column label="操作" width="100" align="center">
+          <template #default="{ row }">
+            <ActionColumn :actions="[
+              { key: 'reverse', label: '冲红', type: 'danger', confirm: '确定冲红此待分配偿还凭证？银行流水原样保留，不会新建支出。' }
+            ]" @click="(key) => { if (key === 'reverse') handleReverseUnallocated(row) }" />
+          </template>
+        </el-table-column>
+      </el-table>
+    </el-card>
 
     <el-card shadow="never">
       <template #header>
@@ -172,7 +205,9 @@ import { today } from '../utils/date'
 
 const advances = ref([])
 const loading = ref(false)
-const totals = ref({ total_amount: 0, paid_amount: 0, remaining_amount: 0 })
+const totals = ref({ total_amount: 0, paid_amount: 0, remaining_amount: 0, pending_repayment_amount: 0, remaining_after_pending: 0 })
+const unallocated = ref([])
+const unallocatedLoading = ref(false)
 const filterForm = ref({ advancer_name: '', status: '', start_date: '', end_date: '' })
 
 // 借方科目选项（与后端 PERSONAL_ADVANCE_DEBIT_ACCOUNTS 一致）
@@ -280,14 +315,23 @@ const loadList = async () => {
     const r = await advancesApi.getPersonalAdvances(params)
     advances.value = r?.items || []
     await loadTotals()
+    await loadUnallocated()
   } catch (e) { handleError(e, { defaultMsg: '获取垫付列表失败' }); advances.value = [] }
   finally { loading.value = false }
 }
 
 const loadTotals = async () => {
   try {
-    totals.value = await advancesApi.getPersonalAdvanceTotals() || { total_amount: 0, paid_amount: 0, remaining_amount: 0 }
+    totals.value = await advancesApi.getPersonalAdvanceTotals() || { total_amount: 0, paid_amount: 0, remaining_amount: 0, pending_repayment_amount: 0, remaining_after_pending: 0 }
   } catch (e) { /* 静默 */ }
+}
+
+const loadUnallocated = async () => {
+  unallocatedLoading.value = true
+  try {
+    unallocated.value = await advancesApi.getUnallocatedRepayments() || []
+  } catch (e) { handleError(e, { defaultMsg: '获取待分配偿还失败' }); unallocated.value = [] }
+  finally { unallocatedLoading.value = false }
 }
 
 const resetFilter = () => { filterForm.value = { advancer_name: '', status: '', start_date: '', end_date: '' }; loadList() }
@@ -344,6 +388,14 @@ const handleReverseRepayment = async (row) => {
     ElMessage.success('偿还记录已冲红')
     // 刷新偿还记录 + 列表
     viewRepayments(repayTarget.value)
+    loadList()
+  } catch (e) { handleError(e, { defaultMsg: '冲红失败' }) }
+}
+
+const handleReverseUnallocated = async (row) => {
+  try {
+    await advancesApi.reverseUnallocatedRepayment(row.id)
+    ElMessage.success('待分配偿还凭证已冲红，银行流水原样保留')
     loadList()
   } catch (e) { handleError(e, { defaultMsg: '冲红失败' }) }
 }

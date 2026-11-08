@@ -100,7 +100,8 @@ class PersonalAdvanceRepaymentCreate(BaseModel):
 class PersonalAdvanceRepaymentOut(BaseModel):
     id: int
     account_id: int
-    advance_id: int
+    advance_id: Optional[int] = Field(
+        default=None, description="关联垫付单；待分配偿还为空，表示尚未指定冲哪张单")
     amount: Decimal = Field(validation_alias="amount_l1")
     repayment_date: datetime = Field(validation_alias="repayment_date_l1")
     bank_account_id: Optional[int] = None
@@ -111,6 +112,18 @@ class PersonalAdvanceRepaymentOut(BaseModel):
     created_at: datetime
 
     model_config = ConfigDict(from_attributes=True, populate_by_name=True)
+
+
+class UnallocatedRepaymentCreate(BaseModel):
+    """关联已有支出流水生成待分配偿还凭证。
+
+    金额、日期、银行账户一律取流水真相源，请求体不得携带——流水是已发生的银行事实，
+    本操作只补总账侧凭证，绝不新建银行支出。
+    """
+    bank_transaction_id: int = Field(..., description="已登记的支出银行流水ID")
+    description: str = Field(default="", max_length=500)
+
+    model_config = ConfigDict(extra="forbid")
 
 
 class PersonalAdvanceSummary(BaseModel):

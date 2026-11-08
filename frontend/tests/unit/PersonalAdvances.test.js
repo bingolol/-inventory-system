@@ -8,12 +8,16 @@ vi.mock('../../src/api/personalAdvances', () => ({
     getPersonalAdvances: vi.fn(async () => ({ items: [] })),
     getPersonalAdvanceTotals: vi.fn(async () => ({
       total_amount: 0, paid_amount: 0, remaining_amount: 0,
+      pending_repayment_amount: 0, remaining_after_pending: 0,
     })),
     createPersonalAdvance: vi.fn(),
     repayPersonalAdvance: vi.fn(),
     listPersonalAdvanceRepayments: vi.fn(),
     reversePersonalAdvance: vi.fn(),
     reversePersonalAdvanceRepayment: vi.fn(),
+    getUnallocatedRepayments: vi.fn(async () => []),
+    createUnallocatedRepayment: vi.fn(),
+    reverseUnallocatedRepayment: vi.fn(),
   },
 }))
 

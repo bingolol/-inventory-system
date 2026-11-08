@@ -130,6 +130,18 @@ _ROW_CONSTRAINTS = [
         ("收款金额不得为 0：正数为收款、负数为红冲，0 不是有效收款事实",
          "NEW.amount_l1 = 0"),
     ]),
+    ("personal_advance_repayments", "INSERT", [
+        ("偿还金额必须大于 0：0 不是有效偿还事实",
+         "NEW.amount_l1 <= 0"),
+        ("待分配偿还必须关联已有银行流水：advance_id 为空时 bank_transaction_id 不得为空",
+         "NEW.advance_id IS NULL AND NEW.bank_transaction_id IS NULL"),
+    ]),
+    ("personal_advance_repayments", "UPDATE", [
+        ("偿还金额必须大于 0：0 不是有效偿还事实",
+         "NEW.amount_l1 <= 0"),
+        ("待分配偿还必须关联已有银行流水：advance_id 为空时 bank_transaction_id 不得为空",
+         "NEW.advance_id IS NULL AND NEW.bank_transaction_id IS NULL"),
+    ]),
 ]
 
 

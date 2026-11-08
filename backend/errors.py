@@ -176,10 +176,15 @@ class ErrorCode(str, Enum):
 
     # 银行账户 (9xxx)
     BANK_ACCOUNT_NOT_FOUND = "BANK_ACCOUNT_NOT_FOUND"
+    BANK_TRANSACTION_NOT_FOUND = "BANK_TRANSACTION_NOT_FOUND"
+    BANK_TRANSACTION_NOT_OUTFLOW = "BANK_TRANSACTION_NOT_OUTFLOW"
+    BANK_TRANSACTION_REVERSED = "BANK_TRANSACTION_REVERSED"
+    BANK_TRANSACTION_ALREADY_LINKED = "BANK_TRANSACTION_ALREADY_LINKED"
 
     # 个人流水与个人垫付 (9.5xxx)
     PERSONAL_CATEGORY_INVALID = "PERSONAL_CATEGORY_INVALID"
     PERSONAL_ADVANCE_DEBIT_ACCOUNT_INVALID = "PERSONAL_ADVANCE_DEBIT_ACCOUNT_INVALID"
+    REPAYMENT_ALREADY_REVERSED = "REPAYMENT_ALREADY_REVERSED"
 
     # 项目成本归集 (9.6xxx)
     PROJECT_NOT_FOUND = "PROJECT_NOT_FOUND"
@@ -634,6 +639,27 @@ ERROR_REGISTRY: dict[ErrorCode, tuple[int, ActionType, str, str]] = {
         "银行账户不存在: ID={bank_account_id}",
         "STOP_RETRYING. 银行账户不存在，请检查账户ID是否正确。"
     ),
+    ErrorCode.BANK_TRANSACTION_NOT_FOUND: (
+        404, ActionType.NONE,
+        "银行流水不存在: ID={bank_transaction_id}",
+        "STOP_RETRYING. 银行流水不存在或不属于本账套，请核对流水ID，不要跨账本引用。"
+    ),
+    ErrorCode.BANK_TRANSACTION_NOT_OUTFLOW: (
+        409, ActionType.USER_SELECT,
+        "银行流水 #{bank_transaction_id} 不是支出方向，偿还凭证只能关联支出流水",
+        "STOP_RETRYING. 偿还个人垫付是资金流出，只能关联支出（transaction_type=outflow）流水；"
+        "请改选支出流水，不要改写流水方向或另录一笔支出。"
+    ),
+    ErrorCode.BANK_TRANSACTION_REVERSED: (
+        409, ActionType.NONE,
+        "银行流水 #{bank_transaction_id} 已冲红，不可生成偿还凭证",
+        "STOP_RETRYING. 该流水已冲红，资金事实已撤销；请核对实际付款流水后重新关联。"
+    ),
+    ErrorCode.BANK_TRANSACTION_ALREADY_LINKED: (
+        409, ActionType.NONE,
+        "银行流水 #{bank_transaction_id} 已关联业务单据，不可重复生成偿还凭证",
+        "STOP_RETRYING. 该流水已有业务来源，再生成凭证会重复记账；请先核对原单据，不要重复关联。"
+    ),
 
     # 个人流水与个人垫付
     ErrorCode.PERSONAL_CATEGORY_INVALID: (
@@ -645,6 +671,11 @@ ERROR_REGISTRY: dict[ErrorCode, tuple[int, ActionType, str, str]] = {
         422, ActionType.USER_SELECT,
         "垫付借方科目“{debit_account_code}”不合法，合法值：{valid_values_text}",
         "STOP_RETRYING. 个人垫付只能挂到已登记的借方科目；6711 专用于税收滞纳金且必须显式业务性质，其他营业外支出用 6701。"
+    ),
+    ErrorCode.REPAYMENT_ALREADY_REVERSED: (
+        409, ActionType.NONE,
+        "偿还记录 #{repayment_id} 已冲红，不可重复操作",
+        "STOP_RETRYING. 该偿还记录已冲红。"
     ),
 
     # 项目成本归集（ADR-0007/#165）

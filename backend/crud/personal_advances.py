@@ -100,10 +100,36 @@ def get_personal_advance_summary(db: Session, account_id: int):
     return result
 
 
-def get_personal_advance_totals(db: Session, account_id: int):
-    """汇总：未冲红垫付的总金额、已还金额、未还余额
+def list_unallocated_repayments(db: Session, account_id: int):
+    """列出待分配偿还记录（未指定垫付单、未冲红），按偿还日期正序"""
+    return db.query(models.PersonalAdvanceRepayment).filter(
+        models.PersonalAdvanceRepayment.account_id == account_id,
+        models.PersonalAdvanceRepayment.advance_id.is_(None),
+        models.PersonalAdvanceRepayment.is_reversed == False,
+    ).order_by(models.PersonalAdvanceRepayment.repayment_date_l1.asc()).all()
 
-    用于列表页顶部统计卡片，以及作为 2241 科目余额的对照（应相等）。
+
+def get_pending_repayment_total(db: Session, account_id: int) -> Decimal:
+    """待分配偿还款合计：已关联流水并过账、但尚未指定冲哪张垫付单的金额。
+
+    直接取偿还记录求和，不由「台账未还 − 2241 总账余额」的差额反推——
+    差额可能还含其他成因，反推会把它们一并算成待分配偿还。
+    """
+    value = db.query(
+        sqlfunc.coalesce(sqlfunc.sum(models.PersonalAdvanceRepayment.amount_l1), 0)
+    ).filter(
+        models.PersonalAdvanceRepayment.account_id == account_id,
+        models.PersonalAdvanceRepayment.advance_id.is_(None),
+        models.PersonalAdvanceRepayment.is_reversed == False,
+    ).scalar()
+    return _d(value).quantize(Q2, rounding=ROUND_HALF_UP)
+
+
+def get_personal_advance_totals(db: Session, account_id: int):
+    """汇总：未冲红垫付的总金额、已还金额、未还余额，以及待分配偿还款。
+
+    台账未还余额只按垫付单自身的已还金额算，待分配偿还不推进台账；
+    remaining_after_pending 是显式扣除待分配后的净额，两者差额不自动调平。
     """
     row = db.query(
         sqlfunc.coalesce(sqlfunc.sum(models.PersonalAdvance.amount_l1), 0).label("total_amount"),
@@ -116,8 +142,12 @@ def get_personal_advance_totals(db: Session, account_id: int):
     total = _d(row.total_amount).quantize(Q2, rounding=ROUND_HALF_UP)
     paid = _d(row.paid_amount).quantize(Q2, rounding=ROUND_HALF_UP)
     # NOTE: SQL 层 coalesce 确保不返回 None，amount_l1/paid_amount_l4 不可为 NULL
+    remaining = (total - paid).quantize(Q2, rounding=ROUND_HALF_UP)
+    pending = get_pending_repayment_total(db, account_id)
     return {
         "total_amount": total,
         "paid_amount": paid,
-        "remaining_amount": (total - paid).quantize(Q2, rounding=ROUND_HALF_UP),
+        "remaining_amount": remaining,
+        "pending_repayment_amount": pending,
+        "remaining_after_pending": (remaining - pending).quantize(Q2, rounding=ROUND_HALF_UP),
     }

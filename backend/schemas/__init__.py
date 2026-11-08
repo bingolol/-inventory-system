@@ -46,7 +46,7 @@ from .personal import (
 from .personal_advance import (
     PersonalAdvanceBase, PersonalAdvanceCreate, PersonalAdvanceOut,
     PersonalAdvanceRepaymentCreate, PersonalAdvanceRepaymentOut,
-    PersonalAdvanceSummary,
+    PersonalAdvanceSummary, UnallocatedRepaymentCreate,
 )
 
 from .project import ProjectIssueCreate, ProjectCostEntryCreate
@@ -109,6 +109,7 @@ __all__ = [
     # personal advance (其他应付款/个人垫付)
     "PersonalAdvanceBase", "PersonalAdvanceCreate", "PersonalAdvanceOut",
     "PersonalAdvanceRepaymentCreate", "PersonalAdvanceRepaymentOut",
+    "UnallocatedRepaymentCreate",
     "PersonalAdvanceSummary",
     # finance
     "OpeningBalanceBase", "OpeningBalanceCreate", "OpeningBalanceUpdate", "OpeningBalanceOut",

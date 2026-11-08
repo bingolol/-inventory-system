@@ -850,18 +850,21 @@ class PersonalAdvance(Base):
 class PersonalAdvanceRepayment(Base):
     """个人垫付偿还记录
 
-    每次偿还生成一笔：dr 2241 其他应付款 cr 1002 银行存款 / 1001 库存现金
-    支持部分偿还，多次累计。带 bank_account_id 时自动生成 BankTransaction。
+    每次偿还生成一笔：dr 2241 其他应付款 cr 1002 银行存款 / 1001 库存现金。
+    两种形态：
+    - 指定垫付单（advance_id 非空）：支持部分偿还、多次累计，带 bank_account_id 时新建银行流水。
+    - 待分配（advance_id 为空）：关联一条已存在的支出流水，只补凭证、不新建流水；
+      金额与日期取流水真相源，垫付台账不推进，差额由读侧显式展示为待分配偿还款。
     """
     __tablename__ = "personal_advance_repayments"
 
     id = Column(Integer, primary_key=True, index=True)
     account_id = Column(Integer, ForeignKey("accounts.id"), nullable=False, index=True, comment="所属账本")
-    advance_id = Column(Integer, ForeignKey("personal_advances.id"), nullable=False, index=True, comment="关联垫付单")
+    advance_id = Column(Integer, ForeignKey("personal_advances.id"), nullable=True, index=True, comment="关联垫付单；待分配偿还为空=尚未指定冲哪张单，不是 0 也不是默认单")
     amount_l1 = Column(Numeric(12, 2), nullable=False, comment="[L1-外部] 偿还金额", info={"source":"external"})
     repayment_date_l1 = Column(DateTime, nullable=False, comment="[L1-外部] 偿还日期", info={"source":"external"})
     bank_account_id = Column(Integer, ForeignKey("bank_accounts.id"), nullable=True, comment="银行账户")
-    bank_transaction_id = Column(Integer, ForeignKey("bank_transactions.id"), nullable=True, comment="银行流水")
+    bank_transaction_id = Column(Integer, ForeignKey("bank_transactions.id"), nullable=True, comment="银行流水；待分配偿还必填（关联已有流水，不新建支出）")
     description = Column(String(500), default="", comment="描述")
     is_reversed = Column(Boolean, default=False, comment="是否已冲红")
     reversed_at = Column(DateTime, nullable=True, comment="冲红时间")

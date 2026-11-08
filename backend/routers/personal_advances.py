@@ -23,7 +23,7 @@ from database import get_db
 from schemas import (
     PersonalAdvanceCreate, PersonalAdvanceOut,
     PersonalAdvanceRepaymentCreate, PersonalAdvanceRepaymentOut,
-    PersonalAdvanceSummary, PaginatedResponse,
+    PersonalAdvanceSummary, PaginatedResponse, UnallocatedRepaymentCreate,
 )
 from account_dep import get_account_id, get_operator
 from dependencies import Pagination, DateRange
@@ -33,9 +33,11 @@ import crud
 from commands.base import dispatch
 from commands.personal_advance_commands import (
     CreatePersonalAdvance,
+    CreateUnallocatedRepayment,
     RepayPersonalAdvance,
     ReversePersonalAdvance,
     ReversePersonalAdvanceRepayment,
+    ReverseUnallocatedRepayment,
 )
 
 router = APIRouter()
@@ -80,6 +82,53 @@ def get_summary(
 ):
     """按垫付人聚合"""
     return crud.get_personal_advance_summary(db, account_id)
+
+
+# ── 待分配偿还（关联已有银行流水，不新建支出）──
+# 字面量路径必须先于 /{advance_id} 注册，否则会被当成垫付单ID解析
+
+@router.get("/repayments/unallocated", response_model=list[PersonalAdvanceRepaymentOut])
+def list_unallocated_repayments(
+    account_id: int = Depends(get_account_id),
+    db: Session = Depends(get_db),
+):
+    """待分配偿还清单：已过账但尚未指定冲哪张垫付单"""
+    return [
+        PersonalAdvanceRepaymentOut.model_validate(it)
+        for it in crud.list_unallocated_repayments(db, account_id)
+    ]
+
+
+@router.post("/repayments/unallocated")
+def create_unallocated_repayment(
+    data: UnallocatedRepaymentCreate,
+    account_id: int = Depends(get_account_id),
+    operator: str = Depends(get_operator),
+    db: Session = Depends(get_db),
+):
+    """关联已有支出流水生成待分配偿还凭证（借 2241 / 贷 1002），不新建银行支出"""
+    with unit_of_work(db):
+        return dispatch(CreateUnallocatedRepayment(
+            account_id=account_id,
+            operator=operator,
+            data=data,
+        ), db)
+
+
+@router.post("/repayments/{repayment_id}/reverse")
+def reverse_unallocated_repayment(
+    repayment_id: int,
+    account_id: int = Depends(get_account_id),
+    operator: str = Depends(get_operator),
+    db: Session = Depends(get_db),
+):
+    """红冲待分配偿还凭证：只冲凭证，银行流水原样保留"""
+    with unit_of_work(db):
+        return dispatch(ReverseUnallocatedRepayment(
+            account_id=account_id,
+            operator=operator,
+            repayment_id=repayment_id,
+        ), db)
 
 
 @router.get("/{advance_id}", response_model=PersonalAdvanceOut)

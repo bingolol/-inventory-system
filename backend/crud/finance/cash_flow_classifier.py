@@ -57,6 +57,18 @@ def classify_bank_transaction(db: Session, tx, *, confirmed_only: bool = False) 
     related_type = tx.source_type
     related_id = tx.source_id
 
+    # 待分配偿还关联的是已登记流水：流水表不可 UPDATE，来源两列仍为空，
+    # 偿还记录才是这笔资金的业务事实真相源，按 bank_transaction_id 反查补上分类依据
+    if related_type is None:
+        repayment = db.query(models.PersonalAdvanceRepayment).filter(
+            models.PersonalAdvanceRepayment.bank_transaction_id == tx.id,
+            models.PersonalAdvanceRepayment.account_id == tx.account_id,
+            models.PersonalAdvanceRepayment.is_reversed == False,
+        ).first()
+        if repayment is not None:
+            related_type = EntityType.PERSONAL_ADVANCE_REPAYMENT.value
+            related_id = repayment.id
+
     # 优先根据关联实体类型判断
     if related_type == EntityType.PAYMENT.value and related_id:
         payment = db.query(models.Payment).filter(
@@ -90,8 +102,13 @@ def classify_bank_transaction(db: Session, tx, *, confirmed_only: bool = False) 
     if related_type == EntityType.FIXED_ASSET.value:
         return "CF12" if not is_inflow else "CF10"
 
-    if related_type in (EntityType.PERSONAL_ADVANCE.value, EntityType.PERSONAL_ADVANCE_REPAYMENT.value):
-        # 个人垫付/还款属于经营活动其他
+    if related_type == EntityType.PERSONAL_ADVANCE_REPAYMENT.value:
+        # 偿还个人垫付是往来借款性质的资金流出，归筹资活动偿还借款本金
+        # （与 enums.derive_flow_category 的 PERSONAL_ADVANCE_REPAYMENT → FINANCING 同一口径）
+        return "CF16"
+
+    if related_type == EntityType.PERSONAL_ADVANCE.value:
+        # 个人垫付属于经营活动其他
         return "CF02" if is_inflow else "CF06"
 
     if confirmed_only:

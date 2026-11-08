@@ -104,6 +104,18 @@ AI_CAPABILITIES: list[Capability] = [
     Capability("POST",   "/api/personal-advances/{id}/repay", "偿还个人垫付（支持部分偿还，自动扣银行/现金）", params_hint="amount,repayment_date,bank_account_id?", canonical=True, replaces=[]),
     Capability("POST",   "/api/personal-advances/{id}/reverse", "红冲垫付单（须先红冲所有偿还记录）", canonical=True, replaces=[]),
     Capability("POST",   "/api/personal-advances/{id}/repayments/{repayment_id}/reverse", "红冲单笔偿还记录", canonical=True, replaces=[]),
+    Capability("GET",    "/api/personal-advances/repayments/unallocated",
+               "待分配偿还清单：已关联银行流水并过账、但尚未指定冲哪张垫付单的偿还记录",
+               canonical=True, params_hint="无入参；返回 advance_id 为空且未冲红的偿还记录", replaces=[]),
+    Capability("POST",   "/api/personal-advances/repayments/unallocated",
+               "关联一条已登记的支出银行流水生成待分配偿还凭证（借 2241 其他应付款 / 贷 1002 银行存款）；"
+               "金额、日期、银行账户一律取流水真相源，绝不新建银行支出；同一流水重复提交返回原记录。"
+               "垫付台账不推进，差额以待分配偿还款显式展示，分配到具体垫付单另行处理",
+               params_hint="bank_transaction_id(已登记的支出流水ID); 可选 description。不接受 amount/repayment_date，金额日期只能来自流水",
+               canonical=True, replaces=[]),
+    Capability("POST",   "/api/personal-advances/repayments/{repayment_id}/reverse",
+               "红冲待分配偿还凭证：只冲凭证，银行流水原样保留、不新建镜像支出（钱确实付出去了，撤销的只是偿还认定）",
+               canonical=True, replaces=[]),
     # ── 项目成本归集（#165/#166/#183/#167）──
     # 五端点对 AI 开放：与前端同一批正式业务接口（校验、幂等、审计一致），能力发现接口同列。
     Capability("GET",    "/api/projects/collectable-advances",
