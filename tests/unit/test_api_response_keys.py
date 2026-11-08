@@ -175,7 +175,8 @@ def _site_label(rel: str, scope: str, func: str, ordinal: int) -> str:
 # 首轮分类表完成后回填；空集合表示还没有已登记的既存漂移/未解析项。
 # 被 _NON_RESPONSE_KEYS 跳过的 (端点, root) 条数。新增跳过点必须同轮改这个数字，
 # 逼人确认那是前端语言操作而不是漏判的响应键（配 test_skipped_non_response_keys_are_counted）。
-KNOWN_SKIPPED_ROOTS_COUNT = 2  # 实测：GET /api/accounts 读 some、GET /api/intakes 读 append
+KNOWN_SKIPPED_ROOTS_COUNT = 3  # 实测：GET /api/accounts 读 some、GET /api/intakes 读 append、
+# GET /api/personal-advances/repayments/unallocated 读 length（列表 ref 的数组长度，无键读取）
 
 KNOWN_MISMATCHES: frozenset[tuple[str, str, str]] = frozenset({
     ('frontend/src/components/FixedAssetsTab.vue#loadData#getFixedAssets', ('GET', '/api/fixed-assets'), 'count'),
@@ -286,6 +287,9 @@ KNOWN_UNRESOLVED_ENDPOINTS: frozenset[tuple[str, str]] = frozenset({
     ('POST', '/api/personal-advances/{}/repay'),
     ('POST', '/api/personal-advances/{}/repayments/{}/reverse'),
     ('POST', '/api/personal-advances/{}/reverse'),
+    # 待分配偿还（#304）：同样是命令派发，响应由 OperationResult 统一包装
+    ('POST', '/api/personal-advances/repayments/unallocated'),
+    ('POST', '/api/personal-advances/repayments/{}/reverse'),
     ('POST', '/api/products'),
     # 命令派发注册（router.add_api_route + dispatch_endpoint）的写端点：响应是 OperationResult
     # 统一包装，handler 里没有 dict 字面量可解析，键形状由命令层用例核对
