@@ -278,7 +278,7 @@ def _make_summary(method: str, path: str, body: Optional[bytes]) -> str:
         "income-tax-report": "企业所得税报表", "opening-balances": "期初余额",
         "financial-reports": "财务报表", "cash-flows": "现金流量",
         "reconciliations": "对账记录",
-        "bank": "银行", "transaction": "银行交易",
+        "bank": "银行", "bank-transactions": "银行流水", "transaction": "银行交易",
         "receipts": "收款", "payments": "付款",
     }
     resource_cn = resource_map.get(resource, resource)

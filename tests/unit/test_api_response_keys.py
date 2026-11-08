@@ -265,6 +265,7 @@ KNOWN_UNRESOLVED_ENDPOINTS: frozenset[tuple[str, str]] = frozenset({
     ('POST', '/api/bank/reconciliation/{}/confirm'),
     ('POST', '/api/bank/reconciliation/{}/generate-entry'),
     ('POST', '/api/bank/statement'),
+    ('POST', '/api/bank-transactions/{}/reverse'),
     ('POST', '/api/business-facts'),
     ('POST', '/api/business-todos/decision'),
     ('POST', '/api/cash-flows/transactions/{}/reverse'),

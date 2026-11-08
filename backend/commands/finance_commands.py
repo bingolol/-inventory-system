@@ -643,9 +643,9 @@ class ReverseBankTransaction(Command):
     """银行流水冲红命令
 
     包装 reversal_ops.reverse_bank_transaction 为统一 Command 入口。
-    安全约束：
-    - 仅冲红 source_model="bank_fee_entry" 的银行手续费凭证
-    - 同时反向 BankTransaction 流水
+    手录流水无凭证 → 镜像流水冲红（现金流净额归零）；利息/手续费有 BANK_ENTRY
+    凭证 → 凭证+流水双冲（reverse_journal 无凭证时返回 None，不报错）。
+    同时反向 BankTransaction 流水，原记录保留留审计。
     """
     bank_transaction_id: int = 0
 
@@ -653,7 +653,7 @@ class ReverseBankTransaction(Command):
 @register(ReverseBankTransaction)
 class ReverseBankTransactionHandler(CommandHandler):
     def handle(self, cmd: ReverseBankTransaction, db: Any) -> Any:
-        from reversal_ops import reverse_bank_transaction
+        from commands.reversal_ops import reverse_bank_transaction
 
         tx = db.query(models.BankTransaction).filter(
             models.BankTransaction.id == cmd.bank_transaction_id,
