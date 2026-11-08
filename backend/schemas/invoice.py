@@ -1,4 +1,4 @@
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 from typing import Optional, List, Literal
 from datetime import date, datetime
 from decimal import Decimal
@@ -10,6 +10,24 @@ from enums import (ASSET_CATEGORY_PATTERN, ASSET_STATUS_PATTERN, DEPRECIATION_ME
                    RED_INVOICE_CHANGE_TYPES)
 from errors import BusinessError, ErrorCode
 from .common import AssetCategoryInput, PaginatedResponse
+
+
+def normalize_invoice_no(value: Optional[str]) -> Optional[str]:
+    """发票号码统一去首尾空白；空串或纯空格明确拒绝，不允许落空号码。
+
+    只在录入 schema（InvoiceCreate / InvoiceQuickCreate / InvoiceUpdate）上调用：
+    InvoiceOut 也继承 InvoiceBase，回显路径不能因为存量空号码变成 500。
+    """
+    if value is None:
+        return None
+    normalized = value.strip()
+    if not normalized:
+        raise BusinessError(
+            code=ErrorCode.VALIDATION_ERROR,
+            data={"details": "发票号码不能为空"},
+            ai_instruction="STOP_RETRYING. 请提供真实发票号码；无票采购请走正式无票采购入口。",
+        )
+    return normalized
 
 
 def validate_private_advance_purchase(*, payment_method, direction, purchase_order_action,
@@ -80,6 +98,11 @@ class InvoiceCreate(InvoiceBase):
     tax_amount: Decimal = Field(..., max_digits=12, decimal_places=2)
     amount_with_tax: Decimal = Field(..., max_digits=12, decimal_places=2)
 
+    @field_validator("invoice_no")
+    @classmethod
+    def _invoice_no_not_blank(cls, value):
+        return normalize_invoice_no(value)
+
 
 class InvoiceItemCreate(BaseModel):
     """发票商品明细行"""
@@ -121,6 +144,12 @@ class InvoiceUpdate(BaseModel):
     notes: Optional[str] = None
     items: Optional[List[InvoiceItemCreate]] = Field(
         None, min_length=1, description="行明细更正；普通票仅未关联业务且未冲红可改，待核红票可确认原行")
+
+    @field_validator("invoice_no")
+    @classmethod
+    def _invoice_no_not_blank(cls, value):
+        # None 表示本次不更新发票号码；一旦提供就必须是真实号码，不接受空串顶替。
+        return normalize_invoice_no(value)
 
 
 class InvoiceItemOut(BaseModel):
@@ -250,6 +279,11 @@ class InvoiceQuickCreate(BaseModel):
     notes: str = ""
     # 可选：发票同时入账固定资产（合并自原 POST /with-fixed-asset）
     fixed_asset: Optional[FixedAssetBlock] = None
+
+    @field_validator("invoice_no")
+    @classmethod
+    def _invoice_no_not_blank(cls, value):
+        return normalize_invoice_no(value)
 
     @model_validator(mode="after")
     def validate_order_action(self):

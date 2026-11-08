@@ -6,7 +6,9 @@ from database import get_db
 from models import Account, User
 from services.finance_reads import ensure_ledger_id as get_or_create_ledger_id
 from schemas.user import BootstrapInitRequest
-from services.taxpayer_history import record_initial_history, validate_initial_tax_fields
+from services.taxpayer_history import (INITIAL_IDENTITY_BASELINE_DATE,
+                                       record_initial_history,
+                                       validate_initial_tax_fields)
 
 router = APIRouter()
 
@@ -28,7 +30,10 @@ def bootstrap_init(body: BootstrapInitRequest, db: Session = Depends(get_db)):
                       urban_tax_rate_tier_l3=body.urban_tax_rate_tier)
     db.add(account)
     db.flush()
-    record_initial_history(db, account, account.taxpayer_type_l3)
+    # 身份记录与 AccountCreate 默认同一基线：生效日取建账当天会让早于今天的业务
+    # 全部落进 before_baseline，新账本连一张历史发票都录不进去。
+    record_initial_history(db, account, account.taxpayer_type_l3,
+                           effective_date=INITIAL_IDENTITY_BASELINE_DATE)
 
     get_or_create_ledger_id(db, account.id)
 

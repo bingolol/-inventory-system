@@ -10,6 +10,11 @@ from errors import BusinessError, ErrorCode, legal_values_text
 from utils.period import validate_period
 
 _IDENTITY_TYPES = (TaxpayerType.SMALL_SCALE, TaxpayerType.GENERAL)
+
+# 建账身份基线：早于此日的业务没有身份依据，整本账都会落进 before_baseline。
+# 建账入口（bootstrap /init 与 AccountCreate 默认值）共用这一个常量，不各写一份日期。
+INITIAL_IDENTITY_BASELINE_DATE = date(2025, 12, 1)
+
 _CONFIRMED = "confirmed"
 _UNCONFIRMED = "unconfirmed"
 _REASON_LABELS = {
