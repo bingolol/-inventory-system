@@ -81,14 +81,11 @@ async def create_expense(
     account_id: int = Depends(get_account_id),
     operator: str = Depends(get_operator)
 ):
-    """创建费用"""
-    if expense.category not in EXPENSE_CATEGORIES:
-        raise BusinessError(
-            code=ErrorCode.EXPENSE_CATEGORY_INVALID,
-            action_data={"options": list(EXPENSE_CATEGORIES)},
-            data={"category": expense.category, "valid_values_text": legal_values_text(EXPENSE_CATEGORIES)},
-        )
+    """创建费用。
 
+    业务校验（合法值、月结、垫付一致性）只在命令层执行一次，
+    与 MCP 工具共用同一套判据；路由层不再重复判一遍。
+    """
     with unit_of_work(db):
         result = dispatch(CreateExpense(account_id=account_id, operator=operator, expense=expense), db)
     return result

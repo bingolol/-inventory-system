@@ -57,6 +57,15 @@ def execute_command(cmd_cls, **kwargs) -> Any:
         db.close()
 
 
+def open_session():
+    """打开一个只读用途的 Session（调用方负责 close）。
+
+    用于「写库前先跑业务校验」这类场景：校验要读库（月结状态等），
+    但不该借校验之名开写权限。
+    """
+    return SessionLocal()
+
+
 def run_readonly(fn, *args, **kwargs) -> Any:
     """执行只读函数 (查询类), 不开写权限。
 

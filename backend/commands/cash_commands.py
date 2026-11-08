@@ -35,6 +35,7 @@ from schemas.payment import PaymentCreate, PaymentOut
 from schemas.receipt import ReceiptCreate, ReceiptOut
 from services.personal_advance_link import create_linked_advance, create_linked_expense_advance, get_linked_advance, get_linked_expense_advance
 from services.expense_payment_allocations import allocation_rows, create_payment_allocations
+from services.expense_entry import resolve_payment_status, validate_expense_entry
 from services.payable_status import ensure_payment_within_remaining, recalculate_payment_status
 from services.receivable_status import recalculate_sale_order_status
 from utils import to_decimal, Q2
@@ -60,35 +61,10 @@ class CreateExpenseHandler(CommandHandler):
         account_id = cmd.account_id
         expense = cmd.expense
 
+        # 校验只有一份（services.expense_entry）：HTTP 与 MCP 都在写库前经过这里
+        validate_expense_entry(db, account_id, expense)
+
         private_advance = expense.payment_method == "private_advance"
-        if private_advance and (not (expense.advancer_name or "").strip() or expense.advance_date is None):
-            raise BusinessError(code=ErrorCode.VALIDATION_ERROR,
-                data={"details": "个人垫付费用须填写实际垫付人及垫付日期"},
-                ai_instruction="STOP_RETRYING. 请确认垫付人和实际垫付日期，不得猜测。")
-        if private_advance and expense.advance_date != expense.expense_date.date():
-            raise BusinessError(code=ErrorCode.VALIDATION_ERROR,
-                data={"details": "费用日期与垫付日期不同，请先登记公司应付费用，再按实际日期登记个人垫付款"},
-                ai_instruction="STOP_RETRYING. 请分开登记费用和付款，分别使用真实发生日期。")
-
-        if expense.category not in EXPENSE_CATEGORIES:
-            raise BusinessError(
-                code=ErrorCode.EXPENSE_CATEGORY_INVALID,
-                action_data={"options": list(EXPENSE_CATEGORIES)},
-                data={"category": expense.category, "valid_values_text": legal_values_text(EXPENSE_CATEGORIES)},
-            )
-
-        # 填了就必须是 4 个合法功能分类之一（成本/所得税不走这里）
-        if expense.functional_category and expense.functional_category not in EXPENSE_FUNCTIONAL_CATEGORIES:
-            raise BusinessError(
-                code=ErrorCode.EXPENSE_FUNCTIONAL_CATEGORY_INVALID,
-                action_data={"options": list(EXPENSE_FUNCTIONAL_CATEGORIES)},
-                data={
-                    "functional_category": expense.functional_category,
-                    "valid_values": EXPENSE_FUNCTIONAL_CATEGORIES,
-                    "valid_values_text": legal_values_text(EXPENSE_FUNCTIONAL_CATEGORIES),
-                },
-            )
-
         db_expense = Expense(
             account_id=account_id,
             category=expense.category,
@@ -96,7 +72,7 @@ class CreateExpenseHandler(CommandHandler):
             amount_l1=expense.amount,
             expense_date_l1=expense.expense_date,
             payment_method=expense.payment_method,
-            payment_status="paid" if private_advance else "unpaid",
+            payment_status=resolve_payment_status(expense),
             description=expense.description,
             image_url=expense.image_url or "",
         )
