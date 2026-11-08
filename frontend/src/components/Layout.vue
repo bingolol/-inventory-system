@@ -81,11 +81,27 @@
     </template>
   </el-dialog>
 
-  <el-dialog v-model="createDialogVisible" title="新建账本" width="400px">
-    <el-form label-width="80px">
+  <el-dialog v-model="createDialogVisible" title="新建账本" width="440px">
+    <el-form label-width="100px">
       <el-form-item label="账本名称"><el-input v-model="createForm.name" placeholder="如：XX公司" maxlength="50" show-word-limit /></el-form-item>
-      <el-form-item label="账本类型"><el-radio-group v-model="createForm.type"><el-radio value="company">公司</el-radio><el-radio value="personal">个人</el-radio></el-radio-group></el-form-item>
-      <el-form-item label="纳税人类型" v-if="createForm.type === 'company'"><el-radio-group v-model="createForm.taxpayer_type"><el-radio value="small_scale">小规模纳税人</el-radio><el-radio value="general">一般纳税人</el-radio></el-radio-group></el-form-item>
+      <!-- 账本类型（公司/个人/个体工商户）取自 /api/enums 的 account_kind，不在页面另抄一份 -->
+      <el-form-item label="账本类型">
+        <el-radio-group v-model="createForm.type">
+          <el-radio v-for="option in enumsStore.accountKindOptions" :key="option.value" :value="option.value">{{ option.label }}</el-radio>
+        </el-radio-group>
+      </el-form-item>
+      <el-form-item :label="createForm.type === 'individual_business' ? '增值税身份' : '纳税人类型'" v-if="createForm.type !== 'personal'"><el-radio-group v-model="createForm.taxpayer_type"><el-radio value="small_scale">小规模纳税人</el-radio><el-radio value="general">一般纳税人</el-radio></el-radio-group></el-form-item>
+      <!-- 个体工商户的征收方式与申报周期：经营者按实际登记选择，系统不按进货有无发票推断 -->
+      <el-form-item label="征收方式" v-if="createForm.type === 'individual_business'">
+        <el-radio-group v-model="createForm.income_tax_method">
+          <el-radio v-for="option in enumsStore.incomeTaxMethodOptions" :key="option.value" :value="option.value">{{ option.label }}</el-radio>
+        </el-radio-group>
+      </el-form-item>
+      <el-form-item label="申报周期" v-if="createForm.type === 'individual_business'">
+        <el-radio-group v-model="createForm.vat_filing_cycle">
+          <el-radio v-for="option in enumsStore.vatFilingCycleOptions" :key="option.value" :value="option.value">{{ option.label }}</el-radio>
+        </el-radio-group>
+      </el-form-item>
       <!-- 城建税档次决定附加税税率（backend/enums.py 的 urban_tax_rate_tier 是真相源）：
            取决于经营地，系统不替用户判定，未选则不允许创建。 -->
       <el-form-item label="城建税档次">
@@ -131,6 +147,7 @@ import accountsApi from '../api/accounts'
 import productsApi from '../api/products'
 import { useAccountStore } from '../stores/account'
 import { useAuthStore } from '../stores/auth'
+import { useEnumsStore } from '../stores/enums'
 import { companyMenu, personalMenu, flattenMenuEntries, filterMenuByRole } from '../composables/menuConfig'
 import { useAccountManagement } from '../composables/useAccountManagement'
 import { menuIcons } from '../constants/menuIcons'
@@ -146,6 +163,7 @@ import { handleError } from '../utils/errorHandler'
 
 const accountStore = useAccountStore()
 const authStore = useAuthStore()
+const enumsStore = useEnumsStore()
 const confirmDialogRef = ref(null)
 const route = useRoute()
 const router = useRouter()
@@ -239,7 +257,8 @@ const currentAccountId = computed({
 const currentAccount = computed(() => accountStore.currentAccount)
 const selectedAccountExists = computed(() => accountStore.accounts.some(account => String(account.id) === accountStore.currentAccountId))
 const menuItems = computed(() => {
-  const base = currentAccount.value?.type === 'company' ? companyMenu : personalMenu
+  // 个人流水账只有收支流水；公司账本与个体工商户共用业务菜单（进销存、报表、税务）
+  const base = currentAccount.value?.type === 'personal' ? personalMenu : companyMenu
   return filterMenuByRole(base, authStore.role)
 })
 
@@ -259,7 +278,7 @@ const onAccountChange = (id) => {
   accountStore.setCurrentAccount(id)
   const acc = accounts.value.find(a => a.id === id)
   if (acc?.type === 'personal' && !route.path.startsWith('/personal') && route.path !== '/logs') router.push('/personal')
-  else if (acc?.type === 'company' && route.path === '/personal') router.push('/')
+  else if (acc?.type !== 'personal' && route.path === '/personal') router.push('/')
 }
 
 const { renameDialogVisible, renameForm, renameLoading, openRenameDialog, handleRename, createDialogVisible, createForm, createLoading, openCreateDialog, handleCreate, openDeleteConfirm } = useAccountManagement({ accounts, accountStore, onAccountsChanged: loadAccounts })
@@ -267,6 +286,7 @@ const { renameDialogVisible, renameForm, renameLoading, openRenameDialog, handle
 let dateTimer
 onMounted(() => {
   updateDate(); loadAccounts(); dateTimer = setInterval(updateDate, 60000)
+  enumsStore.fetchEnums()
   refreshIntakeBadge()
   window.addEventListener(INTAKE_CHANGED_EVENT, refreshIntakeBadge)
 })

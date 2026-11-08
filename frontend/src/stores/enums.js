@@ -145,6 +145,30 @@ export const useEnumsStore = defineStore('enums', {
       const values = state.enums.values.project_status || []
       const labels = state.enums.labels.project_status || {}
       return values.map(v => ({ label: labels[v] || v, value: v }))
+    },
+
+    // 账本业务主体类型选项（新建账本弹窗）
+    accountKindOptions(state) {
+      if (!state.enums) return []
+      const values = state.enums.values.account_kind || []
+      const labels = state.enums.labels.account_kind || {}
+      return values.map(v => ({ label: labels[v] || v, value: v }))
+    },
+
+    // 经营所得征收方式选项（个体工商户）
+    incomeTaxMethodOptions(state) {
+      if (!state.enums) return []
+      const values = state.enums.values.income_tax_method || []
+      const labels = state.enums.labels.income_tax_method || {}
+      return values.map(v => ({ label: labels[v] || v, value: v }))
+    },
+
+    // 增值税申报周期选项（个体工商户）
+    vatFilingCycleOptions(state) {
+      if (!state.enums) return []
+      const values = state.enums.values.vat_filing_cycle || []
+      const labels = state.enums.labels.vat_filing_cycle || {}
+      return values.map(v => ({ label: labels[v] || v, value: v }))
     }
   },
 

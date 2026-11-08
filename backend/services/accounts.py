@@ -7,13 +7,22 @@ from sqlalchemy.orm import Session
 
 import models
 from crud.base import log_op, update_account
-from enums import URBAN_TAX_RATE_TIER_VALUES
+from enums import (ACCOUNT_KIND_INDIVIDUAL_BUSINESS, INDIVIDUAL_CONFIG_FIELD_LABELS,
+                   INCOME_TAX_METHOD_VALUES, URBAN_TAX_RATE_TIER_VALUES,
+                   VAT_FILING_CYCLE_VALUES)
 from errors import BusinessError, ErrorCode
 from services.taxpayer_history import record_type_change
 
 logger = logging.getLogger("inventory")
 
 _MISSING_FIELD_LABELS = {"effective_date": "生效日期", "basis": "依据"}
+
+# 个体工商户专属配置：输入字段名 → (模型列名, 中文名, 合法值)，只在该类型账本上可写。
+_INDIVIDUAL_CONFIG = {
+    field: (f"{field}_l3", INDIVIDUAL_CONFIG_FIELD_LABELS[field], legal_values)
+    for field, legal_values in (("income_tax_method", INCOME_TAX_METHOD_VALUES),
+                                ("vat_filing_cycle", VAT_FILING_CYCLE_VALUES))
+}
 
 
 def _missing_change_fields(effective_date, basis) -> list[str]:
@@ -29,11 +38,14 @@ def update_account_profile(db: Session, account_id: int, name: str,
                            taxpayer_type: Optional[str] = None,
                            effective_date: Optional[date] = None,
                            basis: Optional[str] = None,
-                           urban_tax_rate_tier: Optional[str] = None):
-    """更新账本名称、纳税人身份与城建税档次；改类型必须提供生效日期和依据。
+                           urban_tax_rate_tier: Optional[str] = None,
+                           income_tax_method: Optional[str] = None,
+                           vat_filing_cycle: Optional[str] = None):
+    """更新账本名称、纳税人身份、城建税档次与个体工商户配置；改类型必须提供生效日期和依据。
 
     身份记录由 record_type_change 追加，CRUD 只负责持久化。
     城建税档次是 L3 政策配置，不追溯历史期间，只影响之后读取配置的计算入口。
+    经营所得征收方式与增值税申报周期只在个体工商户账本上可写，其他账本传值即拒。
     """
     account = db.query(models.Account).filter(models.Account.id == account_id).first()
     if not account:
@@ -47,6 +59,26 @@ def update_account_profile(db: Session, account_id: int, name: str,
                   "legal_values": list(URBAN_TAX_RATE_TIER_VALUES),
                   "field": "urban_tax_rate_tier"},
         )
+
+    individual_config = {"income_tax_method": income_tax_method,
+                         "vat_filing_cycle": vat_filing_cycle}
+    provided = {field: value for field, value in individual_config.items() if value is not None}
+    if provided and account.type != ACCOUNT_KIND_INDIVIDUAL_BUSINESS:
+        labels = "、".join(_INDIVIDUAL_CONFIG[field][1] for field in provided)
+        raise BusinessError(
+            code=ErrorCode.VALIDATION_ERROR,
+            data={"details": f"{labels}只适用于个体工商户账本；当前账本不是个体工商户",
+                  "fields": list(provided)},
+        )
+    for field, value in provided.items():
+        column, label, legal_values = _INDIVIDUAL_CONFIG[field]
+        if value not in legal_values:
+            raise BusinessError(
+                code=ErrorCode.VALIDATION_ERROR,
+                data={"details": f"{label}不合法：{value}",
+                      "legal_values": list(legal_values),
+                      "field": field},
+            )
 
     if taxpayer_type is not None and taxpayer_type != account.taxpayer_type_l3:
         missing = _missing_change_fields(effective_date, basis)
@@ -74,5 +106,13 @@ def update_account_profile(db: Session, account_id: int, name: str,
         account.urban_tax_rate_tier_l3 = urban_tax_rate_tier
         log_op(db, account_id, "update", "account", account_id,
                f"城建税档次变更: {old_tier} -> {urban_tax_rate_tier}")
+    for field, value in provided.items():
+        column, label, _ = _INDIVIDUAL_CONFIG[field]
+        old_value = getattr(account, column)
+        if value == old_value:
+            continue
+        setattr(account, column, value)
+        log_op(db, account_id, "update", "account", account_id,
+               f"{label}变更: {old_value} -> {value}")
     db.flush()
     return account

@@ -1,7 +1,16 @@
-from pydantic import BaseModel, Field, ConfigDict, field_validator
+from pydantic import BaseModel, Field, ConfigDict, field_validator, model_validator
 from datetime import date, datetime
 
-from enums import UrbanTaxRateTier, URBAN_TAX_RATE_TIER_PATTERN
+from enums import (
+    ACCOUNT_KIND_INDIVIDUAL_BUSINESS,
+    ACCOUNT_KIND_PATTERN,
+    INDIVIDUAL_CONFIG_FIELD_LABELS,
+    INCOME_TAX_METHOD_PATTERN,
+    IncomeTaxMethod,
+    URBAN_TAX_RATE_TIER_PATTERN,
+    VAT_FILING_CYCLE_PATTERN,
+)
+from errors import BusinessError, ErrorCode
 from services.taxpayer_history import ensure_effective_date_not_future
 
 
@@ -12,6 +21,8 @@ class AccountOut(BaseModel):
     code: str
     taxpayer_type: str = Field(validation_alias="taxpayer_type_l3")
     urban_tax_rate_tier: str = Field(validation_alias="urban_tax_rate_tier_l3")
+    income_tax_method: str | None = Field(default=None, validation_alias="income_tax_method_l3")
+    vat_filing_cycle: str | None = Field(default=None, validation_alias="vat_filing_cycle_l3")
     created_at: datetime
 
     model_config = ConfigDict(from_attributes=True, populate_by_name=True)
@@ -23,16 +34,23 @@ class AccountUpdate(BaseModel):
     effective_date: date | None = None
     basis: str | None = None
     urban_tax_rate_tier: str | None = Field(default=None, pattern=URBAN_TAX_RATE_TIER_PATTERN)
+    income_tax_method: str | None = Field(default=None, pattern=INCOME_TAX_METHOD_PATTERN)
+    vat_filing_cycle: str | None = Field(default=None, pattern=VAT_FILING_CYCLE_PATTERN)
 
 
 class AccountCreate(BaseModel):
     name: str
-    type: str
+    type: str = Field(pattern=ACCOUNT_KIND_PATTERN)
     code: str = ""
     taxpayer_type: str
     # L3 政策配置：创建期落库的初始档次，可在账本设置中修改；
     # 读取端（附加税计算）拿不到档次时报 TRUTH_SOURCE_FIELD_MISSING，不按 7% 现算。
     urban_tax_rate_tier: str = Field(pattern=URBAN_TAX_RATE_TIER_PATTERN)
+    # 个体工商户的经营所得征收方式：deemed(核定) / audit(查账) / unset(未定)。
+    # 不填时落 unset（未定）——这是显式状态值，不是按「进货有没有票」推断征收方式。
+    income_tax_method: str | None = Field(default=None, pattern=INCOME_TAX_METHOD_PATTERN)
+    # 个体工商户的增值税申报周期：申报事实由经营者确认，缺值不猜。
+    vat_filing_cycle: str | None = Field(default=None, pattern=VAT_FILING_CYCLE_PATTERN)
     # L3 政策配置，不是 L1 外部事实；定稿基线是 2025-12-01（早于此日的业务无身份依据）。
     # 默认取基线而非建账当天，否则新账本连一条早于建账日的历史业务都录不进去。
     initial_effective_date: date | None = Field(default_factory=lambda: date(2025, 12, 1))
@@ -46,6 +64,29 @@ class AccountCreate(BaseModel):
             ensure_effective_date_not_future(
                 value, field_label="初始身份生效日期", action="建账")
         return value
+
+    @model_validator(mode="after")
+    def _individual_business_identity_fields(self):
+        if self.type == ACCOUNT_KIND_INDIVIDUAL_BUSINESS:
+            if self.vat_filing_cycle is None:
+                raise BusinessError(
+                    code=ErrorCode.VALIDATION_ERROR,
+                    data={"details": "个体工商户账本必须选择增值税申报周期（按月或按季）",
+                          "missing_fields": ["vat_filing_cycle"]},
+                )
+            if self.income_tax_method is None:
+                self.income_tax_method = IncomeTaxMethod.UNSET
+            return self
+        provided = [field for field in INDIVIDUAL_CONFIG_FIELD_LABELS
+                    if getattr(self, field) is not None]
+        if provided:
+            labels = "、".join(INDIVIDUAL_CONFIG_FIELD_LABELS[field] for field in provided)
+            raise BusinessError(
+                code=ErrorCode.VALIDATION_ERROR,
+                data={"details": f"{labels}只适用于个体工商户账本，公司/个人账本不写这项配置",
+                      "fields": provided},
+            )
+        return self
 
 
 class TaxpayerIdentityCorrectionCreate(BaseModel):

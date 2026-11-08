@@ -46,11 +46,21 @@ export function useAccountManagement({ accounts, accountStore, onAccountsChanged
   const createDialogVisible = ref(false)
   // urban_tax_rate_tier（城建税档次）自 T4 起必填、无声明层默认：档次取决于经营地，
   // 系统不能替用户选，所以留空并要求显式选择（见 handleCreate 的校验）。
-  const createForm = ref({ name: '', type: 'company', taxpayer_type: 'small_scale', urban_tax_rate_tier: '' })
+  // 个体工商户的 income_tax_method 默认「未定」（unset），不按进货有无发票推断核定/查账；
+  // vat_filing_cycle 是申报事实，留空要求经营者显式选择。
+  const emptyCreateForm = () => ({
+    name: '',
+    type: 'company',
+    taxpayer_type: 'small_scale',
+    urban_tax_rate_tier: '',
+    income_tax_method: 'unset',
+    vat_filing_cycle: ''
+  })
+  const createForm = ref(emptyCreateForm())
   const createLoading = ref(false)
 
   const openCreateDialog = () => {
-    createForm.value = { name: '', type: 'company', taxpayer_type: 'small_scale', urban_tax_rate_tier: '' }
+    createForm.value = emptyCreateForm()
     createDialogVisible.value = true
   }
 
@@ -58,14 +68,24 @@ export function useAccountManagement({ accounts, accountStore, onAccountsChanged
     const name = createForm.value.name.trim()
     if (!name) { ElMessage.warning('账本名称不能为空'); return }
     if (!createForm.value.urban_tax_rate_tier) { ElMessage.warning('请选择城建税档次'); return }
+    const isIndividualBusiness = createForm.value.type === 'individual_business'
+    if (isIndividualBusiness && !createForm.value.vat_filing_cycle) {
+      ElMessage.warning('请选择增值税申报周期（按月或按季）')
+      return
+    }
+    const payload = {
+      name,
+      type: createForm.value.type,
+      taxpayer_type: createForm.value.taxpayer_type,
+      urban_tax_rate_tier: createForm.value.urban_tax_rate_tier
+    }
+    if (isIndividualBusiness) {
+      payload.income_tax_method = createForm.value.income_tax_method
+      payload.vat_filing_cycle = createForm.value.vat_filing_cycle
+    }
     createLoading.value = true
     try {
-      const newAccount = await accountsApi.createAccount({
-        name,
-        type: createForm.value.type,
-        taxpayer_type: createForm.value.taxpayer_type,
-        urban_tax_rate_tier: createForm.value.urban_tax_rate_tier
-      })
+      const newAccount = await accountsApi.createAccount(payload)
       ElMessage.success('账本已创建')
       createDialogVisible.value = false
       await onAccountsChanged()

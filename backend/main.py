@@ -680,7 +680,9 @@ def create_account(body: schemas.AccountCreate, db: Session = Depends(get_db)):
             account = crud.create_account(db, name=body.name, type=body.type, code=body.code,
                                           taxpayer_type=body.taxpayer_type,
                                           initial_effective_date=body.initial_effective_date,
-                                          urban_tax_rate_tier=body.urban_tax_rate_tier)
+                                          urban_tax_rate_tier=body.urban_tax_rate_tier,
+                                          income_tax_method=body.income_tax_method,
+                                          vat_filing_cycle=body.vat_filing_cycle)
     except IntegrityError:
         raise BusinessError(code=ErrorCode.DUPLICATE_ENTRY, data={"details": "账本代码已存在，请使用不同的代码"})
     db.refresh(account)
@@ -694,7 +696,9 @@ def update_account(account_id: int, body: schemas.AccountUpdate, db: Session = D
         account = update_account_profile(
             db, account_id, body.name, taxpayer_type=body.taxpayer_type,
             effective_date=body.effective_date, basis=body.basis,
-            urban_tax_rate_tier=body.urban_tax_rate_tier)
+            urban_tax_rate_tier=body.urban_tax_rate_tier,
+            income_tax_method=body.income_tax_method,
+            vat_filing_cycle=body.vat_filing_cycle)
     db.refresh(account)
     return account
 
