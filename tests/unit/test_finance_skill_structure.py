@@ -43,26 +43,49 @@ def test_reference_files_exist_and_are_not_empty():
         assert len(_read(path).strip()) > 200, path.name
 
 
+def _enum_lists_in(text):
+    """找出文本里的「清单形态」片段：同一行内以顿号/逗号/斜杠分隔的连续取值。"""
+    for line in text.splitlines():
+        # 只取分隔符串起来的片段，正常叙述里的单个词不算清单
+        for chunk in re.split(r"[（）()，。；;]", line):
+            parts = [part.strip().strip("「」\"'`") for part in re.split(r"[、/]", chunk)]
+            parts = [part for part in parts if part]
+            if len(parts) >= 2:
+                yield parts
+
+
 def test_skill_does_not_copy_tool_parameter_tables():
-    """合法值清单、必填字段表都不许抄：抄一份就会与工具契约漂移。"""
+    """合法值清单不许整份照抄：抄一份就会与工具契约漂移。
+
+    判据是「清单被整段抄写」——真相源里连续的 N 个成员在同一行按同序出现。
+    这条只拦照抄，不拦正常举例：说明性文字里零散提到几个业务词（「房租、水电」、
+    「销售费用还是管理费用」）是必要的表达，拦掉会把 skill 逼成不敢提业务词，
+    反过来降低助手的理解能力。
+    """
     from enums import EXPENSE_CATEGORIES, EXPENSE_FUNCTIONAL_CATEGORIES
 
     offenders = []
     for path in _all_files():
-        text = _read(path)
-        # 完整枚举清单被整段抄写（连续出现 4 个及以上成员）
-        for values in (EXPENSE_CATEGORIES, EXPENSE_FUNCTIONAL_CATEGORIES):
-            for start in range(len(values) - 3):
-                window = values[start:start + 4]
-                if all(value in text for value in window):
-                    offenders.append((path.name, window))
-    assert offenders == [], f"skill 抄写了枚举清单：{offenders}"
+        for line in _read(path).splitlines():
+            for values in (EXPENSE_CATEGORIES, EXPENSE_FUNCTIONAL_CATEGORIES):
+                run = 0
+                for value in values:
+                    if value in line:
+                        run += 1
+                        if run >= 4:
+                            offenders.append((path.name, values[values.index(value) - 3:values.index(value) + 1]))
+                            break
+                    else:
+                        run = 0
+    assert offenders == [], f"skill 整段照抄了枚举清单：{offenders}"
 
 
 def test_skill_states_tool_contract_wins_on_conflict():
+    """skill 必须写明「冲突时以工具契约为准」——这条决定助手遇到不一致时的动作。"""
     text = _read(SKILL_FILE)
     assert "以运行时工具契约为准" in text
-    assert "以工具契约为准" in text
+    # 冲突时的动作要具体：以契约为准 + 报告冲突，不能只说「以契约为准」就完事
+    assert "冲突" in text, "skill 没说冲突时怎么处理"
 
 
 def test_skill_has_no_conflicting_date_instructions():
@@ -80,3 +103,28 @@ def test_skill_does_not_hand_write_accounting_formulas():
     # 主文件里不该出现具体税率数字或科目编码表
     assert not re.search(r"\b\d+%\s*[×x]\s*\d+%", text), "主文件出现手算税率组合"
     assert "6601" not in text and "2241" not in text, "主文件出现科目编码"
+
+
+def test_expense_tool_contract_keeps_tool_level_parameters():
+    """从模型派生 schema 时，工具层参数（dry_run）不能被派生逻辑抹掉。
+
+    只按 ExpenseCreate 的字段生成 properties，会把「预演」这个能力从契约里
+    删掉——代码里还在用，助手却看不见，等于能力被隐藏。
+    """
+    from mcp_server.tools import TOOL_TEMPLATES
+
+    template = next(t for t in TOOL_TEMPLATES if t["name"] == "create_expense")
+    schema = template["inputSchema"]
+    assert "dry_run" in schema["properties"], "工具层参数 dry_run 从契约里消失了"
+    assert schema["properties"]["dry_run"]["type"] == "boolean"
+    assert "dry_run" not in schema.get("required", []), "dry_run 是可选参数"
+
+
+def test_expense_tool_contract_declares_payment_method_enum():
+    """付款方式决定贷方科目，契约里必须给出合法值，不能让助手自己试。"""
+    from enums import PAYMENT_METHOD_VALUES
+    from mcp_server.tools import TOOL_TEMPLATES
+
+    template = next(t for t in TOOL_TEMPLATES if t["name"] == "create_expense")
+    field = template["inputSchema"]["properties"]["payment_method"]
+    assert field["enum"] == list(PAYMENT_METHOD_VALUES), field

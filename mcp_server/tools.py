@@ -1176,7 +1176,7 @@ def create_expense(arguments: dict) -> dict:
     from commands.cash_commands import CreateExpense
     from services.expense_entry import build_expense, validate_expense_entry
 
-    dry_run = bool(arguments.pop("dry_run", False))
+    dry_run = bool(arguments.get("dry_run", False))
     account_id = account_context.require_account_id()
 
     expense = build_expense(_expense_payload(arguments))
@@ -1189,6 +1189,7 @@ def create_expense(arguments: dict) -> dict:
         db.close()
 
     if dry_run:
+        from services.expense_entry import resolve_payment_status
         return _make_dry_run_result(
             operation="create_expense",
             amount_with_tax=expense.amount,
@@ -1197,7 +1198,7 @@ def create_expense(arguments: dict) -> dict:
                 "expense_date": expense.expense_date.isoformat(),
                 "functional_category": expense.functional_category,
                 "payment_method": expense.payment_method,
-                "payment_status": expense.payment_status,
+                "payment_status": resolve_payment_status(expense),
                 "warnings": _period_warnings(expense.expense_date),
             },
             accounting_hint=(
@@ -1231,10 +1232,10 @@ def _expense_payload(arguments: dict) -> dict:
         "payment_method": arguments.get("payment_method"),
         "description": arguments.get("description", ""),
     }
-    if arguments.get("advancer_name") is not None:
-        payload["advancer_name"] = arguments["advancer_name"]
-    if arguments.get("advance_date") is not None:
-        payload["advance_date"] = arguments["advance_date"]
+    # 可选字段原样透传：调用方给了就要么生效要么明确报错，不能静默丢掉
+    for name in ("advancer_name", "advance_date", "currency", "image_url"):
+        if name in arguments:
+            payload[name] = arguments[name]
     return payload
 
 
@@ -3328,6 +3329,13 @@ def _expense_input_schema() -> dict:
             properties[name] = {**properties[name], "description": note}
 
     required = [name for name in schema.get("required", []) if name != "payment_status"]
+    # dry_run 是工具层参数（模型里没有），必须显式补回：
+    # 只从模型派生会把「预演」这个能力从契约里抹掉，助手就永远看不到它。
+    properties["dry_run"] = {
+        "type": "boolean",
+        "default": False,
+        "description": "True 仅预演金额与会计影响，不写库。预演会跑完整校验，通过也不承诺正式入账一定成功。",
+    }
     return {
         "type": "object",
         "properties": properties,

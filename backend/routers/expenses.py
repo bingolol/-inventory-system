@@ -1,5 +1,5 @@
 from datetime import datetime
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Body, Depends, Query
 from errors import BusinessError, ErrorCode, legal_values_text
 from sqlalchemy import func as sqlfunc
 from sqlalchemy.orm import Session
@@ -13,6 +13,7 @@ from dependencies import Pagination
 from enums import EXPENSE_CATEGORIES
 import crud
 from crud.invoice_linkage import bulk_has_invoice
+from services.expense_entry import build_expense
 from uow import unit_of_work
 from utils import _d, Q2
 from utils.price import ROUND_HALF_UP
@@ -76,16 +77,19 @@ async def get_expenses(
 
 @router.post("")
 async def create_expense(
-    expense: ExpenseCreate,
+    body: dict = Body(...),
     db: Session = Depends(get_db),
     account_id: int = Depends(get_account_id),
     operator: str = Depends(get_operator)
 ):
     """创建费用。
 
-    业务校验（合法值、月结、垫付一致性）只在命令层执行一次，
-    与 MCP 工具共用同一套判据；路由层不再重复判一遍。
+    请求体先交给 `services.expense_entry.build_expense` 转换，再由命令层做业务校验。
+    不用 pydantic 直接注入：那样缺字段会在依赖注入阶段变成 422 VALIDATION_ERROR，
+    而 MCP 侧报 TRUTH_SOURCE_FIELD_MISSING——同一笔业务两个入口给出不同错误码。
+    合法值与月结校验只在命令层执行一次，路由层不重复判。
     """
+    expense = build_expense(body)
     with unit_of_work(db):
         result = dispatch(CreateExpense(account_id=account_id, operator=operator, expense=expense), db)
     return result

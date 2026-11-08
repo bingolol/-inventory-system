@@ -98,6 +98,8 @@ class Test缺失必填项两个入口一致拒绝:
         expenses_before = _expense_count(client)
         response = client.post("/api/expenses", headers=make_headers(), json=body)
         assert response.status_code in (400, 422), response.text
+        # 钉死同一个错误码，而不是「是错误就算过」：宽断言会把两个入口不一致洗成绿
+        assert _error_code(response) == ErrorCode.TRUTH_SOURCE_FIELD_MISSING.value, response.text
         assert _expense_count(client) == expenses_before
 
     @pytest.mark.parametrize("field", ["expense_date", "category", "payment_method"])
@@ -107,9 +109,24 @@ class Test缺失必填项两个入口一致拒绝:
         body.pop(field)
         expenses_before = _expense_count(client)
         error = _mcp_error(body)
-        assert error.code in (ErrorCode.TRUTH_SOURCE_FIELD_MISSING, ErrorCode.VALIDATION_ERROR), \
-            (field, error.code)
+        assert error.code is ErrorCode.TRUTH_SOURCE_FIELD_MISSING, (field, error.code)
         assert _expense_count(client) == expenses_before
+
+    @pytest.mark.parametrize("field", ["expense_date", "category", "payment_method",
+                                       "amount", "functional_category"])
+    def test_两个入口对同一缺项给同一个错误码(self, client, db, field):
+        """同一笔缺项业务，HTTP 与 MCP 必须报同一个码——这是「两个入口同一结果」的核心判据。"""
+        http_body = _http_body()
+        http_body.pop(field)
+        response = client.post("/api/expenses", headers=make_headers(), json=http_body)
+
+        _set_account()
+        mcp_body = _mcp_body()
+        mcp_body.pop(field)
+        mcp_error = _mcp_error(mcp_body)
+
+        assert _error_code(response) == mcp_error.code.value, \
+            (field, _error_code(response), mcp_error.code)
 
     def test_mcp_缺业务日期不按今天补(self, client, db):
         """缺日期必须问，不许用今天：错误里要指出缺的是业务日期。"""
@@ -240,3 +257,187 @@ class Testdry_run不得跳过校验:
         error = _mcp_error(_mcp_body(category="随手写的类别", dry_run=True))
         assert error.code in (ErrorCode.EXPENSE_CATEGORY_INVALID, ErrorCode.VALIDATION_ERROR), \
             error.code
+
+
+class Test工具不得静默改写调用方入参:
+    """工具是适配层：可选的合法入参要么生效、要么明确报错，不许悄悄丢掉。"""
+
+    def test_调用方字典不被工具修改(self, client, db):
+        _set_account()
+        payload = _mcp_body(dry_run=True)
+        snapshot = dict(payload)
+        tools.create_expense(payload)
+        assert payload == snapshot, "工具改了调用方传入的 dict"
+
+    def test_可选字段被透传而不是丢弃(self, client, db):
+        """currency 要进模型：外币应明确拒绝，不能因字段被丢弃而静默按 CNY 入账。"""
+        _set_account()
+        error = _mcp_error(_mcp_body(currency="USD"))
+        assert error.code is ErrorCode.VALIDATION_ERROR, error.code
+        assert "CNY" in error.message, error.message
+
+    def test_垫付信息缺一不可(self, client, db):
+        """给了垫付人但没给垫付日期，仍要按垫付规则拒绝，不能因字段半缺而跳过校验。"""
+        _set_account()
+        error = _mcp_error(_mcp_body(payment_method="private_advance",
+                                     advancer_name="张三"))
+        assert error.code is ErrorCode.VALIDATION_ERROR, error.code
+        assert "垫付" in error.message, error.message
+
+
+class Test参数转换入口自己就判合法值:
+    """build_expense 承诺「先判缺值、再判合法值」，两个判据都要在转换阶段生效。
+
+    这条防的是一类静默漏判：模型本身不写死枚举（为了两个入口错误码一致），
+    于是非法值能顺利构造出模型对象，直到命令层才被拒。转换阶段漏判时，
+    MCP 的 dry_run 会「预演通过」而正式执行失败——正是父票要消灭的形状。
+    """
+
+    def test_非法类别在转换阶段被拒(self):
+        from services.expense_entry import build_expense
+
+        with pytest.raises(BusinessError) as caught:
+            build_expense({"category": "咨询费", "functional_category": "管理费用",
+                           "amount": 3000, "expense_date": "2026-11-06",
+                           "payment_method": "company"})
+        assert caught.value.code is ErrorCode.EXPENSE_CATEGORY_INVALID
+
+    def test_非法功能分类在转换阶段被拒(self):
+        from services.expense_entry import build_expense
+
+        with pytest.raises(BusinessError) as caught:
+            build_expense({"category": "其他", "functional_category": "营业成本",
+                           "amount": 100, "expense_date": "2026-11-06",
+                           "payment_method": "company"})
+        assert caught.value.code is ErrorCode.EXPENSE_FUNCTIONAL_CATEGORY_INVALID
+
+    def test_非法付款方式在转换阶段被拒(self):
+        """付款方式决定贷方走 2202 还是 2241：非法值不拦会直接记错科目。"""
+        from services.expense_entry import build_expense
+
+        with pytest.raises(BusinessError) as caught:
+            build_expense({"category": "办公用品", "functional_category": "管理费用",
+                           "amount": 100, "expense_date": "2026-11-06",
+                           "payment_method": "cash"})
+        assert caught.value.code is ErrorCode.VALIDATION_ERROR
+        assert "company" in caught.value.message
+        assert "private_advance" in caught.value.message
+
+    def test_合法值正常通过(self):
+        from services.expense_entry import build_expense, resolve_payment_status
+
+        expense = build_expense({"category": "其他", "functional_category": "管理费用",
+                                 "amount": 100, "expense_date": "2026-11-06",
+                                 "payment_method": "company"})
+        assert expense.category == "其他"
+        # 付款状态由付款方式派生，不是输入字段（输入模型里没有这个属性）
+        assert resolve_payment_status(expense) == "unpaid"
+
+
+class Test错误文案说人话:
+    """用户看到的消息里不许出现 pydantic 英文原文，且要说清是哪种约束。"""
+
+    @pytest.mark.parametrize("overrides,expected", [
+        ({"amount": "100.005"}, "两位小数"),
+        ({"amount": "abc"}, "不是有效数字"),
+        ({"amount": 0}, "必须大于 0"),
+        ({"expense_date": "2026-13-45"}, "费用日期无法解析"),
+        ({"currency": "USD"}, "只支持 CNY"),
+        ({"payment_method": "private_advance", "advancer_name": "张三",
+          "advance_date": "不是日期"}, "垫付日期无法解析"),
+        ({"payment_method": "private_advance", "advancer_name": "x" * 150,
+          "advance_date": "2026-11-06"}, "垫付人姓名过长"),
+    ])
+    def test_模型错误翻成中文且区分约束(self, overrides, expected):
+        from services.expense_entry import build_expense
+
+        payload = _mcp_body()
+        payload.update(overrides)
+        with pytest.raises(BusinessError) as caught:
+            build_expense(payload)
+        message = caught.value.message
+        assert expected in message, message
+        for english in ("validation error", "Field required", "Input should",
+                        "String should", "decimal"):
+            assert english not in message, (english, message)
+
+
+class Test更新路径不绕过校验:
+    """更新是费用链上的第三个写入入口：不许「返回成功但账没变」，也不许改到已月结期间。"""
+
+    @pytest.mark.parametrize("payload,field,expected", [
+        ({"amount": "888.00"}, "amount", 888.0),
+        ({"functional_category": "销售费用"}, "functional_category", "销售费用"),
+        ({"expense_date": "2026-11-07"}, "expense_date", "2026-11-07"),
+        ({"description": "新描述"}, "description", "新描述"),
+    ])
+    def test_改字段真的落库(self, client, db, payload, field, expected):
+        created = client.post("/api/expenses", headers=make_headers(), json=_http_body())
+        assert created.status_code == 200, created.text
+        expense_id = created.json()["entity"]["entity_id"]
+
+        response = client.put(f"/api/expenses/{expense_id}", headers=make_headers(), json=payload)
+        assert response.status_code == 200, response.text
+
+        rows = client.get("/api/expenses?page=1&page_size=50",
+                          headers=make_headers()).json()["items"]
+        row = next(item for item in rows if item["id"] == expense_id)
+        actual = row[field]
+        if field == "expense_date":
+            actual = str(actual)[:10]
+        assert actual == expected, f"{field}: {actual!r} != {expected!r}"
+
+    def test_改到已月结期间被拒(self, client, db):
+        created = client.post("/api/expenses", headers=make_headers(), json=_http_body())
+        assert created.status_code == 200, created.text
+        expense_id = created.json()["entity"]["entity_id"]
+        _close_period(client, "2026-09")
+
+        response = client.put(f"/api/expenses/{expense_id}", headers=make_headers(),
+                              json={"expense_date": "2026-09-20"})
+        assert response.status_code == 409, response.text
+        assert _error_code(response) == ErrorCode.PERIOD_CLOSED.value, response.text
+
+    def test_改非法类别被拒(self, client, db):
+        # 用没被其它用例月结过的期间，避免测试之间互相污染
+        created = client.post("/api/expenses", headers=make_headers(),
+                              json=_http_body(expense_date="2026-11-10"))
+        assert created.status_code == 200, created.text
+        expense_id = created.json()["entity"]["entity_id"]
+        response = client.put(f"/api/expenses/{expense_id}", headers=make_headers(),
+                              json={"category": "随手写的类别"})
+        assert response.status_code in (400, 422), response.text
+        assert _error_code(response) == ErrorCode.EXPENSE_CATEGORY_INVALID.value, response.text
+
+
+class Test三条写入路径共用同一套校验:
+    """费用有三条写入路径：HTTP 路由、MCP 工具、资料收件执行。
+
+    三者都汇到 CreateExpense 命令，所以统一校验落在命令层而不是路由层——
+    这条钉住「新增入口不会绕开校验」这个结构性事实。
+    """
+
+    def test_收件执行时非法类别被拦且不留半笔(self, client, db):
+        """收件侧保存事实不校验类别，所以校验必须落在执行那一刻，且失败不留半笔。"""
+        from tests.factories import create_intake, headers as intake_headers
+
+        intake_id = create_intake(client, "费用收件.pdf")
+        base = f"/api/intakes/{intake_id}/business"
+        facts = {
+            "business_kind": "expense", "purpose": "expense",
+            "actual_date": "2026-11-06", "delivery_completed": True,
+            "amount_with_tax": "3000.00", "tax_amount": "0.00",
+            "has_invoice": False, "expense_category": "咨询费",
+            "functional_category": "管理费用", "settlement": "unpaid",
+        }
+        saved = client.patch(base + "/facts", headers=intake_headers(),
+                             json={"expected_revision": 0, "changes": facts})
+        assert saved.status_code == 200, saved.text
+
+        preview = client.post(base + "/preview", headers=intake_headers())
+        assert preview.status_code == 200, preview.text
+        executed = client.post(base + "/execute", headers=intake_headers(),
+                               json={"preview_token": preview.json()["preview_token"]})
+        assert executed.status_code in (400, 422), executed.text
+
+        assert client.get("/api/expenses", headers=make_headers()).json()["total"] == 0

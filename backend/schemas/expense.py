@@ -14,12 +14,17 @@ class ExpenseBase(BaseModel):
     amount: Decimal = Field(..., gt=0, max_digits=12, decimal_places=2)
     expense_date: datetime
     payment_method: str
-    payment_status: str
     description: str = ""
     image_url: str = ""
 
 
 class ExpenseCreate(ExpenseBase):
+    """费用录入的输入契约（HTTP 与 MCP 共用）。
+
+    `payment_status` 不在输入里：新建费用的付款状态由付款方式派生
+    （垫付即已付、公司应付即未付），不接受调用方指定。放在输入里会让
+    调用方填一个必填却无效的字段（#323 审查）。
+    """
     advancer_name: Optional[str] = Field(None, max_length=100)
     advance_date: Optional[date] = None
     currency: Optional[str] = Field(None, description="币种；仅支持 CNY")
@@ -32,6 +37,7 @@ class ExpenseCreate(ExpenseBase):
 
 class ExpenseUpdate(BaseModel):
     category: Optional[str] = None
+    functional_category: Optional[str] = None
     amount: Optional[Decimal] = None
     expense_date: Optional[str] = None
     payment_method: Optional[str] = None
@@ -46,6 +52,8 @@ class ExpenseUpdate(BaseModel):
 
 
 class ExpenseOut(ExpenseBase):
+    """费用输出契约：比输入多出付款状态（由业务事实派生，只读）。"""
+    payment_status: str
     id: int
     account_id: int
     created_at: datetime

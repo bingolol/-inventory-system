@@ -36,6 +36,7 @@ from schemas.receipt import ReceiptCreate, ReceiptOut
 from services.personal_advance_link import create_linked_advance, create_linked_expense_advance, get_linked_advance, get_linked_expense_advance
 from services.expense_payment_allocations import allocation_rows, create_payment_allocations
 from services.expense_entry import resolve_payment_status, validate_expense_entry
+from services.accounting_periods import is_period_closed, period_label
 from services.payable_status import ensure_payment_within_remaining, recalculate_payment_status
 from services.receivable_status import recalculate_sale_order_status
 from utils import to_decimal, Q2
@@ -142,6 +143,40 @@ class UpdateExpense(Command):
     expense_update: Optional[ExpenseUpdate] = None
 
 
+# 更新入参字段 → 模型列名。对外字段名保持不变（amount/expense_date），
+# 库内列带 L1 后缀；这里必须显式映射，裸 setattr 会「返回成功但账没变」。
+_EXPENSE_UPDATE_COLUMNS = {
+    "category": "category",
+    "functional_category": "functional_category",
+    "amount": "amount_l1",
+    "expense_date": "expense_date_l1",
+    "payment_method": "payment_method",
+    "description": "description",
+    "image_url": "image_url",
+}
+
+
+def _reject_update_illegal_values(expense_update) -> None:
+    """更新路径的合法值判定：只判本次显式给出的字段，缺省不动。"""
+    if (expense_update.category is not None
+            and expense_update.category not in EXPENSE_CATEGORIES):
+        raise BusinessError(
+            code=ErrorCode.EXPENSE_CATEGORY_INVALID,
+            action_data={"options": list(EXPENSE_CATEGORIES)},
+            data={"category": expense_update.category,
+                  "valid_values_text": legal_values_text(EXPENSE_CATEGORIES)},
+        )
+    if (expense_update.functional_category is not None
+            and expense_update.functional_category not in EXPENSE_FUNCTIONAL_CATEGORIES):
+        raise BusinessError(
+            code=ErrorCode.EXPENSE_FUNCTIONAL_CATEGORY_INVALID,
+            action_data={"options": list(EXPENSE_FUNCTIONAL_CATEGORIES)},
+            data={"functional_category": expense_update.functional_category,
+                  "valid_values": EXPENSE_FUNCTIONAL_CATEGORIES,
+                  "valid_values_text": legal_values_text(EXPENSE_FUNCTIONAL_CATEGORIES)},
+        )
+
+
 @register(UpdateExpense)
 class UpdateExpenseHandler(CommandHandler):
     def handle(self, cmd: UpdateExpense, db: Any) -> Any:
@@ -170,15 +205,37 @@ class UpdateExpenseHandler(CommandHandler):
                 ai_instruction="STOP_RETRYING. 请按原业务记录冲红并重新登记，不能直接改付款方式。")
 
         update_data = expense_update.model_dump(exclude_unset=True)
-        if expense_update.category is not None and expense_update.category not in EXPENSE_CATEGORIES:
-            raise BusinessError(
-                code=ErrorCode.EXPENSE_CATEGORY_INVALID,
-                action_data={"options": list(EXPENSE_CATEGORIES)},
-                data={"category": expense_update.category, "valid_values_text": legal_values_text(EXPENSE_CATEGORIES)},
-            )
+        # 合法值与新建同一口径：类别、功能分类都要判，不能只在新建路径判
+        _reject_update_illegal_values(expense_update)
+
+        # 改到已月结期间一律拒绝：与新建走同一个月结判据，否则 PUT 成了绕过口
+        new_date = update_data.get("expense_date")
+        if new_date is not None:
+            if isinstance(new_date, str):
+                try:
+                    new_date = datetime.fromisoformat(new_date[:10])
+                except ValueError:
+                    raise BusinessError(code=ErrorCode.VALIDATION_ERROR,
+                        data={"details": f"费用日期无法解析，需要 YYYY-MM-DD：{new_date}"}) from None
+            if is_period_closed(db, account_id, new_date):
+                raise BusinessError(
+                    code=ErrorCode.PERIOD_CLOSED,
+                    data={"period": period_label(new_date), "action": "把费用改到已月结期间"},
+                )
+            # 列是 DATETIME：把解析后的 datetime 写回，字符串直接落库会报 StatementError
+            update_data["expense_date"] = new_date
 
         for field_name, value in update_data.items():
-            setattr(expense, field_name, value)
+            column = _EXPENSE_UPDATE_COLUMNS.get(field_name)
+            if column is None:
+                # 对不上模型列的字段不许静默丢弃：那样接口返回成功而账没变
+                raise BusinessError(
+                    code=ErrorCode.VALIDATION_ERROR,
+                    data={"details": f"费用不支持修改字段：{field_name}",
+                          "field": field_name},
+                    ai_instruction="STOP_RETRYING. 该字段不可修改；需要更正请冲红后重新登记。",
+                )
+            setattr(expense, column, value)
 
         log_op(db, account_id, "update", EntityType.EXPENSE.value, expense.id,
              f"更新费用:{expense.category} {expense.amount_l1}", operator=cmd.operator)
