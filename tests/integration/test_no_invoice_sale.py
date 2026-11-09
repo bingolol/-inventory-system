@@ -373,3 +373,61 @@ class TestInvoiceDrivenDefencesStayClosed:
         order = db.query(SaleOrder).filter(SaleOrder.id == order_id).one()
         assert order.source_type == "invoice"
         assert order.idempotency_key is None
+
+
+class TestNoInvoiceSaleCancelAndReturn:
+    def test_cancel_reverses_stock_and_voucher(self, client, db):
+        """取消无票销售：库存回补、凭证冲红，销售单保留审计轨迹。"""
+        product_id = _seed_stock(client)
+        created = _post_no_invoice_sale(
+            client,
+            items=[{"product_id": product_id, "quantity": 3,
+                    "gross_unit_price": "113.00"}],
+        )
+        assert created.status_code == 200, created.text
+        order_id = created.json()["data"]["sale_id"]
+        db.expire_all()
+        assert _stock(client, product_id)["quantity"] == 7
+
+        cancelled = client.post(f"/api/sales/{order_id}/cancel", headers=_headers())
+        assert cancelled.status_code == 200, cancelled.text
+
+        db.expire_all()
+        assert _stock(client, product_id)["quantity"] == 10, "取消后库存必须回补"
+        order = db.query(SaleOrder).filter(SaleOrder.id == order_id).one()
+        assert order.status == "cancelled"
+        reversal = db.query(AccountMove).filter(
+            AccountMove.source_type == "sale_order",
+            AccountMove.source_id == order_id,
+            AccountMove.is_reversal == True,  # noqa: E712
+        ).all()
+        assert len(reversal) == 1, "取消必须冲红原销售凭证"
+
+    def test_return_restores_stock_and_reduces_revenue(self, client, db):
+        """部分退货：库存回补、成本冲回、收入与销项按比例冲减。"""
+        product_id = _seed_stock(client)
+        created = _post_no_invoice_sale(
+            client,
+            items=[{"product_id": product_id, "quantity": 4,
+                    "gross_unit_price": "113.00"}],
+        )
+        assert created.status_code == 200, created.text
+        order_id = created.json()["data"]["sale_id"]
+
+        returned = client.post(f"/api/sales/{order_id}/return", json={
+            "return_date": "2026-06-20",
+            "reason": "顾客退货 2 件",
+            "items": [{"product_id": product_id, "quantity": 2}],
+        }, headers=_headers())
+        assert returned.status_code == 200, returned.text
+
+        db.expire_all()
+        assert _stock(client, product_id)["quantity"] == 8, "退货 2 件后库存应为 8"
+        from crud.finance.income_statement import generate_income_statement
+        statement = generate_income_statement(
+            db, get_account_id(), "2026-06-01", "2026-06-30")
+        # 含税 4 × 113 = 452.00，按 1% 分离：不含税 447.52、销项 4.48；
+        # 退回 2 件（一半）→ 收入 223.76，销项按比例冲回 2.24。
+        assert Decimal(str(statement["revenue"])) == Decimal("223.76")
+        amounts = _voucher_amounts(db, order_id)
+        assert amounts["6001"] == (Decimal("0.00"), Decimal("447.52"))
