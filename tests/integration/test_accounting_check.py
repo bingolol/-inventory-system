@@ -292,6 +292,9 @@ def _seed_golden_vat_row(db, declared_vat_l1):
         row = models_finance.VATDeclaration(
             account_id=1, period="2026-Q1", taxpayer_type="small_scale",
             total_revenue_l1=Decimal("7128.72"), output_tax_l1=Decimal("71.28"),
+            # #329 小规模销项核对基数是专票票面税额；3 张种子全是 1% 专票，合计同为 71.28。
+            # 存量行该列为 NULL 时 output_vat 项按显式缺口 no_data，不再回落总数。
+            output_tax_special_l1=Decimal("71.28"),
             input_tax_l1=Decimal("0"), vat_payable_l1=GOLDEN_SUGGESTED,
             declared_vat_l1=declared_vat_l1,
             carry_forward_l1=Decimal("0"),

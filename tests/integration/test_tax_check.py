@@ -14,8 +14,9 @@ from services.taxpayer_history import record_type_change
 
 
 def test_missing_external_amount_is_explained_and_explicit_zero_is_comparable(client):
+    # #329 默认账本为小规模：销项核对基数只含专票，手工核对填 output_vat_special
     response = client.get('/api/tax/check', params={'period': '2026-09', 'sales': '0',
-        'output_vat': '12.34', 'vat_payable_l1': '0'}, headers=headers())
+        'output_vat_special': '12.34', 'vat_payable_l1': '0'}, headers=headers())
     assert response.status_code == 200, response.text
     data = response.json()
     checks = {row['key']: row for row in data['checks']}
@@ -259,7 +260,9 @@ def test_invoice_lines_list_output_and_certified_input_only(client):
     assert in_lines == []  # 未认证专票不计入进项抵扣口径
     checks = {row['key']: row for row in response.json()['checks']}
     assert checks['sales']['book_exact'] == '200.00'
-    assert checks['output_vat']['book_exact'] == '2.00'
+    # #329 小规模销项核对基数只含专票票面税额（OUT-1 专票 1.00）；
+    # 普票 OUT-2 的税额 1.00 可结转免税，不进基数（旧口径为 '2.00'）
+    assert checks['output_vat']['book_exact'] == '1.00'
 
 
 def _in_invoice(db, invoice_no, issue_date, amount, rate):
@@ -355,6 +358,33 @@ def test_legacy_vat_snapshot_is_not_compared(client, db):
     assert any("旧口径" in warning for warning in data['warnings'])
 
 
+def test_legacy_snapshot_special_split_is_also_dropped(client, db):
+    """#329 旧口径快照即使写了专票拆分数也不参与核对：pop 防线必须覆盖新键。"""
+    account_id = get_account_id()
+    account = db.query(models.Account).filter(models.Account.id == account_id).one()
+    record_type_change(db, account, "general",
+                       effective_date=date(2026, 6, 17), basis="测试身份切换")
+    db.add(models_finance.VATDeclaration(
+        verification_status='pending',
+        account_id=account_id, period="2026-Q2", taxpayer_type="small_scale",
+        total_revenue_l1=Decimal("1000.00"), output_tax_l1=Decimal("10.00"),
+        output_tax_special_l1=Decimal("10.00"),
+        input_tax_l1=Decimal("0"), vat_payable_l1=Decimal("10.00"),
+        carry_forward_l1=Decimal("0"),
+        period_start=date(2026, 4, 1), period_end=date(2026, 6, 30),
+    ))
+    db.commit()
+
+    response = client.get('/api/tax/check', params={'period': '2026-05'}, headers=headers())
+    assert response.status_code == 200, response.text
+    data = response.json()
+    assert any("旧口径" in warning for warning in data['warnings'])
+    segment = next(s for s in data['segments'] if s['taxpayer_type'] == 'small_scale')
+    output_vat = next(r for r in segment['checks'] if r['key'] == 'output_vat')
+    assert output_vat['status'] == 'no_data'
+    assert output_vat['declared'] is None
+
+
 class TestReverseSwitchSegmentCheck:
     """#88 反向切换（一般→小规模）核对按身份段拆窗，一次返回两段，不静默丢发票。"""
 
@@ -447,3 +477,155 @@ def test_month_end_close_rejects_removed_taxpayer_type_argument():
     with pytest.raises(BusinessError) as failure:
         tools.TOOL_HANDLERS['month_end_close']({'period': '2026-06', 'taxpayer_type': 'general'})
     assert failure.value.code.value == 'VALIDATION_ERROR'
+
+
+# ── #329 销项税核对按纳税人资格分流 ──
+
+def _post_invoice(client, invoice_no, invoice_type, amount, tax, rate='0.01',
+                  issue_date='2026-09-05'):
+    response = client.post('/api/invoices', json={
+        "certification_status": 'n_a', "is_red_invoice": False,
+        'invoice_no': invoice_no, 'direction': 'out', 'invoice_type': invoice_type,
+        'tax_rate': rate, 'amount_without_tax': amount, 'tax_amount': tax,
+        'amount_with_tax': str(Decimal(amount) + Decimal(tax)),
+        'counterparty_name': '虚构核对对方',
+        'issue_date': f'{issue_date}T00:00:00'}, headers=headers())
+    assert response.status_code == 200, response.text
+
+
+def _no_invoice_sale(client):
+    """无票销售 fixture（照 test_no_invoice_sale.py 先例）：无票采购入库 → 客户 → 录入销售。
+
+    含税成交 505，小规模按 1% 价税分离 → 不含税 500.00、销项税 5.00。
+    """
+    from factories import api_create_customer, api_create_product, api_create_supplier
+    supplier_id, _ = api_create_supplier(client, headers())
+    product_id, _ = api_create_product(client, headers())
+    stocked = client.post("/api/purchases/no-invoice", json={
+        "supplier_id": supplier_id,
+        "business_date": "2026-09-01",
+        "payment_method": "company",
+        "payment_status": "unpaid",
+        "purpose": "resale",
+        "items": [{"product_id": product_id, "quantity": 1,
+                   "unit_price": "100.00"}],
+        "idempotency_key": "seed-329-output-vat",
+        "evidence": "手写收据 2026-09-01，供货人签字",
+    }, headers=headers())
+    assert stocked.status_code == 200, stocked.text
+    customer_id, _ = api_create_customer(client, headers())
+    sold = client.post("/api/sales/no-invoice", json={
+        "business_date": "2026-09-05",
+        "payment_status": "paid",
+        "customer_id": customer_id,
+        "items": [{"product_id": product_id, "quantity": 1,
+                   "gross_unit_price": "505.00"}],
+        "idempotency_key": "no-invoice-sale-329",
+        "evidence": "微信收款截图 2026-09-05",
+    }, headers=headers())
+    assert sold.status_code == 200, sold.text
+
+
+def test_small_scale_output_vat_checks_special_invoices_only(client, db):
+    """#329 小规模销项核对只认专票票面税额：普票与无票销售不进基数。
+
+    专票税 1.00 + 普票税 1.00 + 无票销售税 5.00：若回落总数账面侧会是 7.00，
+    分流后核对基数 == 1.00；申报侧取 DeclareVAT 固化的 output_tax_special_l1，
+    与发票侧同源，该项通过且说明文字写明仅专票。
+    """
+    _post_invoice(client, "OUT-SP-Q3", 'special', '100.00', '1.00')
+    _post_invoice(client, "OUT-OD-Q3", 'ordinary', '100.00', '1.00')
+    _no_invoice_sale(client)
+
+    declared = client.post("/api/tax/declare?force=true", json={
+        "period": "2026-Q3", "taxpayer_type": "small_scale"}, headers=headers())
+    assert declared.status_code in (200, 201), declared.text
+
+    row = db.query(models_finance.VATDeclaration).filter(
+        models_finance.VATDeclaration.period == "2026-Q3").one()
+    assert row.output_tax_special_l1 == Decimal("1.00")
+    assert row.output_tax_l1 == Decimal("7.00")  # 快照总数列仍含普票与无票销售
+
+    response = client.get('/api/tax/check', params={'period': '2026-09'},
+                          headers=headers())
+    assert response.status_code == 200, response.text
+    segment = next(s for s in response.json()['segments']
+                   if s['taxpayer_type'] == 'small_scale')
+    checks = {r['key']: r for r in segment['checks']}
+    output_vat = checks['output_vat']
+    assert output_vat['book_exact'] == '1.00', "普票税额与无票销售税额不得进小规模核对基数"
+    assert output_vat['declared_exact'] == '1.00'
+    assert output_vat['passed'] is True
+    assert '仅专票' in output_vat['basis']
+    # 销售额核对不受分流影响：仍核不含税收入合计（100+100+500）
+    assert checks['sales']['book_exact'] == '700.00'
+
+
+def test_legacy_snapshot_without_special_split_is_no_data(client, db):
+    """#329 存量快照没有专票拆分数：output_vat 项显式缺口 no_data，不回落总数、不猜 0。"""
+    db.add(models_finance.VATDeclaration(
+        verification_status='pending',
+        account_id=1, period="2026-Q2", taxpayer_type="small_scale",
+        total_revenue_l1=Decimal("1000.00"), output_tax_l1=Decimal("10.00"),
+        input_tax_l1=Decimal("0.00"), vat_payable_l1=Decimal("10.00"),
+        carry_forward_l1=Decimal("0.00"),
+        period_start=date(2026, 4, 1), period_end=date(2026, 6, 30),
+        snapshot_at=datetime(2026, 7, 1, 9, 0),
+    ))
+    db.commit()
+
+    response = client.get('/api/tax/check', params={'period': '2026-05'},
+                          headers=headers())
+    assert response.status_code == 200, response.text
+    segment = next(s for s in response.json()['segments']
+                   if s['taxpayer_type'] == 'small_scale')
+    checks = {r['key']: r for r in segment['checks']}
+    output_vat = checks['output_vat']
+    assert output_vat['status'] == 'no_data'
+    assert output_vat['declared'] is None
+    assert output_vat['declared_exact'] is None
+    assert output_vat['diff'] is None
+    # 其余核对项照常跑：销售额有申报对照值，不得跟着缺口一起消失
+    assert checks['sales']['declared'] is not None
+    assert checks['sales']['status'] != 'no_data'
+
+
+def test_general_output_vat_unchanged_by_split(client, db):
+    """#329 一般纳税人分流回归：普票与专票票面税额都进基数，行为与分流前一致。"""
+    _switch_identity(db)
+    _out_invoice(db, "OUT-OD-G", date(2026, 6, 20), Decimal("3000.00"), Decimal("0.06"))
+    tax = (Decimal("1000.00") * Decimal("0.06")).quantize(Decimal("0.01"))
+    db.add(models.Invoice(
+        account_id=1, invoice_no="OUT-SP-G", direction="out",
+        invoice_type="special", tax_rate_l1=Decimal("0.06"),
+        amount_without_tax_l1=Decimal("1000.00"), tax_amount_l1=tax,
+        amount_with_tax_l1=Decimal("1060.00"),
+        issue_date_l1=datetime.combine(date(2026, 6, 21), datetime.min.time()),
+        counterparty_name="虚构客户", seller_name="测试账本", buyer_name="虚构客户",
+        certification_status_l3='n_a',
+        change_type_l1='normal',
+        is_red_invoice=False,
+        review_status_l1='not_required',
+    ))
+    db.commit()
+
+    declared = client.post("/api/tax/declare?force=true", json={
+        "period": "2026-06", "taxpayer_type": "general"}, headers=headers())
+    assert declared.status_code in (200, 201), declared.text
+
+    row = db.query(models_finance.VATDeclaration).filter(
+        models_finance.VATDeclaration.period == "2026-06").one()
+    assert row.output_tax_special_l1 is None, "一般纳税人快照不得写专票拆分数"
+    assert row.output_tax_l1 == Decimal("240.00")  # 普票 180.00 + 专票 60.00
+
+    response = client.get('/api/tax/check', params={'period': '2026-06'},
+                          headers=headers())
+    assert response.status_code == 200, response.text
+    segment = next(s for s in response.json()['segments']
+                   if s['taxpayer_type'] == 'general')
+    checks = {r['key']: r for r in segment['checks']}
+    output_vat = checks['output_vat']
+    assert output_vat['book_exact'] == '240.00', "一般纳税人基数仍含普票票面税额"
+    assert output_vat['declared_exact'] == '240.00'
+    assert output_vat['passed'] is True
+    assert '仅专票' not in output_vat['basis']
