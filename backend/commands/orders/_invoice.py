@@ -76,20 +76,37 @@ def _reject_duplicate_no_invoice_purchase(db, cmd: "CreateInvoice", db_invoice: 
     """进项发票 auto_create 前的重复入库硬拦截（#316）。
 
     无票采购已按含税实付全额入存货成本；事后补开发票若仍选 auto_create，会另建一张
-    同金额采购单，同一笔采购库存翻倍。四条全中才判定疑似同一笔：同账本、同供应商
-    （counterparty_name ↔ Supplier.name，与自动生单的供应商解析一致）、同含税合计
-    （Q2 对齐到分后相等）、同生效业务日期（business_date 回落 issue_date_l1，与自动
-    生单取同一个日期）。候选集限定无票采购且未取消；不按「是否已关联发票」过滤——
-    已关联过的也不允许再 auto_create 一张同金额新单。命中即拒绝并提示改用
-    link_existing 关联原单，不创建发票、不创建采购单。
+    同金额采购单，同一笔采购库存翻倍。四条全中才判定疑似同一笔：同账本、同供应商、
+    同含税合计（Q2 对齐到分后相等）、同生效业务日期（business_date 回落
+    issue_date_l1，与自动生单取同一个日期）。
+
+    候选供应商取两条解析的并集：counterparty_name ↔ Supplier.name，加上
+    confirmed_business['partner_id'] 指定的供应商——自动生单在 confirmed_business
+    存在时用 partner_id 当供应商，只按票面名称匹配会漏掉 partner 侧的无票采购单。
+    候选集限定无票采购且未取消；不按「是否已关联发票」过滤——已关联过的也不允许
+    再 auto_create 一张同金额新单。命中即拒绝并提示改用 link_existing 关联原单，
+    不创建发票、不创建采购单。
     """
     effective_date = _as_date(cmd.business_date) or db_invoice.issue_date_l1
-    candidates = db.query(models.PurchaseOrder).join(
-        models.Supplier, models.PurchaseOrder.supplier_id == models.Supplier.id,
-    ).filter(
+    candidate_supplier_ids = {
+        row[0] for row in db.query(models.Supplier.id).filter(
+            models.Supplier.account_id == cmd.account_id,
+            models.Supplier.name == db_invoice.counterparty_name,
+        ).all()
+    }
+    partner_id = (cmd.confirmed_business or {}).get('partner_id')
+    if partner_id is not None:
+        partner = db.query(models.Supplier).filter(
+            models.Supplier.account_id == cmd.account_id,
+            models.Supplier.id == partner_id,
+        ).first()
+        if partner is not None:
+            candidate_supplier_ids.add(partner.id)
+    if not candidate_supplier_ids:
+        return
+    candidates = db.query(models.PurchaseOrder).filter(
         models.PurchaseOrder.account_id == cmd.account_id,
-        models.Supplier.account_id == cmd.account_id,
-        models.Supplier.name == db_invoice.counterparty_name,
+        models.PurchaseOrder.supplier_id.in_(candidate_supplier_ids),
         models.PurchaseOrder.source_type == OrderSourceKind.NO_INVOICE,
         models.PurchaseOrder.status != OrderStatus.CANCELLED,
     ).all()
@@ -114,6 +131,52 @@ def _reject_duplicate_no_invoice_purchase(db, cmd: "CreateInvoice", db_invoice: 
             ],
         },
     )
+
+
+@writes(models.PurchaseInvoiceDiscrepancy.invoice_total_l1)
+@writes(models.PurchaseInvoiceDiscrepancy.purchase_total_l1)
+@writes(models.PurchaseInvoiceDiscrepancy.difference_l1)
+def _register_purchase_invoice_discrepancy(db, account_id: int, invoice, purchase_order):
+    """后补发票与采购单金额不一致时显式登记差额（#316）。
+
+    link_existing 只建立关联不做账务；发票价税合计与采购单价税合计的差额
+    若不落行就无任何记录。按 Q2 对齐到分后比较：相等不登记；同一
+    （发票, 采购单）已有登记（pending 或 resolved）时幂等返回已有行，
+    不重复出待办。差额 = 发票 − 采购，登记时固化快照，不随后续变化重算。
+    """
+    if purchase_order is None:
+        raise BusinessError(
+            code=ErrorCode.ORDER_NOT_FOUND,
+            data={"order_type": "purchase_order", "order_id": invoice.related_order_id},
+        )
+    invoice_total = _q2(invoice.amount_with_tax_l1)
+    purchase_total = _q2(purchase_order.total_price_l1)
+    if invoice_total == purchase_total:
+        return None
+    existing = db.query(models.PurchaseInvoiceDiscrepancy).filter(
+        models.PurchaseInvoiceDiscrepancy.account_id == account_id,
+        models.PurchaseInvoiceDiscrepancy.invoice_id == invoice.id,
+        models.PurchaseInvoiceDiscrepancy.purchase_order_id == purchase_order.id,
+    ).first()
+    if existing is not None:
+        return existing
+    row = models.PurchaseInvoiceDiscrepancy(
+        account_id=account_id,
+        invoice_id=invoice.id,
+        purchase_order_id=purchase_order.id,
+        invoice_total_l1=invoice_total,
+        purchase_total_l1=purchase_total,
+        difference_l1=invoice_total - purchase_total,
+        status="pending",
+    )
+    db.add(row)
+    db.flush()
+    log_op(db, account_id, "create", "purchase_invoice_discrepancy", row.id,
+           f"后补发票差额登记: 发票 {invoice.invoice_no} 含税 {invoice_total} 元与"
+           f"采购单 #{purchase_order.id}（{purchase_order.order_no}）含税 {purchase_total} 元"
+           f"差 {row.difference_l1} 元，待人工处理")
+    db.flush()
+    return row
 
 
 # ═══════════════════════════════════════════════════════════
@@ -382,6 +445,13 @@ class CreateInvoiceHandler(CommandHandler):
                     )
                 db_invoice.related_order_type = EntityType.PURCHASE_ORDER.value
                 db_invoice.related_order_id = cmd.related_order_id
+                # 关联建立后核对金额：与采购单不一致的差额显式登记（#316），相等不登记
+                linked_purchase_order = db.query(models.PurchaseOrder).filter(
+                    models.PurchaseOrder.id == cmd.related_order_id,
+                    models.PurchaseOrder.account_id == cmd.account_id,
+                ).first()
+                _register_purchase_invoice_discrepancy(
+                    db, cmd.account_id, db_invoice, linked_purchase_order)
             elif cmd.purchase_order_action == "auto_create":
                 _reject_duplicate_no_invoice_purchase(db, cmd, db_invoice)
                 purchase_order = _invoice_orders._auto_generate_purchase_order(
@@ -662,6 +732,15 @@ class UpdateInvoiceHandler(CommandHandler):
         for k, v in field_map.items():
             if v is not None:
                 setattr(invoice, k, v)
+        # 关联变更落到采购单时核对金额：与采购单不一致的差额显式登记（#316），相等不登记
+        if (cmd.related_order_id is not None
+                and invoice.related_order_type == EntityType.PURCHASE_ORDER.value):
+            linked_purchase_order = db.query(models.PurchaseOrder).filter(
+                models.PurchaseOrder.id == invoice.related_order_id,
+                models.PurchaseOrder.account_id == cmd.account_id,
+            ).first()
+            _register_purchase_invoice_discrepancy(
+                db, cmd.account_id, invoice, linked_purchase_order)
         if cmd.tax_rate_provided:
             invoice.tax_rate_l1 = cmd.tax_rate
         if red_prepared is not None:

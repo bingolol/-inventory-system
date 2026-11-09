@@ -262,6 +262,37 @@ def _suspended_orders(db, account_id, as_of):
     return tasks
 
 
+def _discrepancies(db, account_id, as_of):
+    """无票采购后补发票的差额登记（#316）：pending 行逐条出待办。
+
+    差额只提示成本口径待人工决定，处理走调整凭证或红冲重录等既有命令，
+    系统不自动调账；行置 resolved 后这里不再出任务，待办随之消除。
+    """
+    tasks = []
+    rows = db.query(models.PurchaseInvoiceDiscrepancy).filter(
+        models.PurchaseInvoiceDiscrepancy.account_id == account_id,
+        models.PurchaseInvoiceDiscrepancy.status == 'pending',
+    ).all()
+    for row in rows:
+        day = row.created_at.date() if row.created_at is not None else None
+        if day is not None and day > as_of:
+            continue
+        tasks.append(_task(
+            f'invoice_discrepancy:{row.id}', 'invoice_discrepancy',
+            f'采购单 #{row.purchase_order_id} · 后补发票差额未处理',
+            f'发票 {row.invoice_total_l1} 元与采购 {row.purchase_total_l1} 元差 '
+            f'{row.difference_l1} 元，差额未处理，成本口径待人工决定；'
+            '处理走调整凭证或红冲重录，系统不自动调账',
+            '/purchases',
+            {'discrepancy_id': row.id, 'invoice_id': row.invoice_id,
+             'purchase_order_id': row.purchase_order_id,
+             'invoice_total': str(row.invoice_total_l1),
+             'purchase_total': str(row.purchase_total_l1),
+             'difference': str(row.difference_l1)},
+            day, day))
+    return tasks
+
+
 def _identity(db, account_id, as_of):
     """身份不可判定时给出补录待办；不用账本当前身份顶替历史身份。"""
     from services.taxpayer_history import resolve_identity_record
@@ -301,7 +332,7 @@ def list_business_todos(db, account_id, as_of):
     try:
         tasks = [task for reader in (_identity, _intakes, _depreciation, _settlements, _invoices,
                                      _declared_unpaid, _suspicious_inventory, _suspended_orders,
-                                     _reports)
+                                     _discrepancies, _reports)
                  for task in reader(db, account_id, as_of)]
         decisions = db.query(TodoDecision).filter_by(account_id=account_id).order_by(TodoDecision.id).all()
         by_key = {}

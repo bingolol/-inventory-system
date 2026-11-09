@@ -550,6 +550,35 @@ class InvoiceItem(Base):
     )
 
 
+# 无票采购后补发票的差额显式登记（#316）：link_existing 只建立关联不做账务，
+# 发票价税合计与采购单价税合计的差额在这里落行；pending 期间派生业务待办，
+# 人工处理后置 resolved，金额一致不登记
+class PurchaseInvoiceDiscrepancy(Base):
+    __tablename__ = "purchase_invoice_discrepancies"
+
+    id = Column(Integer, primary_key=True, index=True)
+    account_id = Column(Integer, ForeignKey("accounts.id"), nullable=False, index=True, comment="所属账本")
+    invoice_id = Column(Integer, ForeignKey("invoices.id"), nullable=False, comment="后补的进项发票ID")
+    purchase_order_id = Column(Integer, ForeignKey("purchase_orders.id"), nullable=False, comment="被关联的采购单ID")
+    invoice_total_l1 = Column(Numeric(14, 2), nullable=False, info={"source": "external"},
+                              comment="[L1-外部] 登记时的发票价税合计快照")
+    purchase_total_l1 = Column(Numeric(14, 2), nullable=False, info={"source": "external"},
+                               comment="[L1-外部] 登记时的采购单价税合计快照")
+    difference_l1 = Column(Numeric(14, 2), nullable=False, info={"source": "engine"},
+                           comment="[L1-外部] 发票减采购的差额，登记时由前两项相减填充，不随后续变化重算")
+    status = Column(String(20), nullable=False, comment="处理状态: pending 待人工处理 / resolved 已标记处理")
+    notes = Column(Text, nullable=True, comment="处理备注；空=未填")
+    resolved_by = Column(String(100), nullable=True, comment="标记处理的操作人；空=未处理")
+    resolved_at = Column(DateTime, nullable=True, comment="标记处理时间；空=未处理")
+    created_at = Column(DateTime, default=datetime.now)
+
+    __table_args__ = (
+        # 同一（发票, 采购单）只登记一次：幂等主查在登记入口，唯一索引做 DB 兜底
+        UniqueConstraint('invoice_id', 'purchase_order_id',
+                         name='uix_purchase_invoice_discrepancy_pair'),
+    )
+
+
 # 资料收件：上传原件与正式发票之间的草稿记录（任务03）
 class InvoiceIntake(Base):
     __tablename__ = "invoice_intakes"
