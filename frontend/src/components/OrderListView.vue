@@ -6,6 +6,9 @@
           <span class="page-title">{{ title }}</span>
           <div>
             <el-button type="primary" @click="showCreate"><el-icon><Plus /></el-icon> {{ addLabel }}</el-button>
+            <el-button type="warning" plain style="margin-left:8px" @click="showNoInvoiceCreate">
+              <el-icon><Document /></el-icon> {{ noInvoiceLabel }}
+            </el-button>
             <el-dropdown style="margin-left:8px">
               <el-button><el-icon><Download /></el-icon> 导出</el-button>
               <template #dropdown>
@@ -34,6 +37,7 @@
         <el-table-column type="expand" width="40">
           <template #default="{ row }">
             <div style="padding:8px 24px">
+              <div v-if="row.evidence" class="evidence-line">凭据说明：{{ row.evidence }}</div>
               <el-table :data="row.items" size="small" :border="true" style="width:100%">
                 <el-table-column prop="product_name" label="商品" min-width="120" />
                 <el-table-column prop="quantity" label="数量" width="80" />
@@ -55,6 +59,15 @@
         <el-table-column label="商品数" min-width="80"><template #default="{ row }">{{ row.items?.length || 0 }}</template></el-table-column>
         <el-table-column prop="total_price" label="总价" min-width="110" align="right"><template #default="{ row }"><span class="money">¥{{ formatMoney(row.total_price) }}</span></template></el-table-column>
         <el-table-column prop="has_invoice" label="已开票" min-width="80" align="center"><template #default="{ row }"><span class="status-badge" :class="row.has_invoice?'success':'info'">{{ row.has_invoice?'是':'否' }}</span></template></el-table-column>
+        <!-- 来源形态：这张单有没有票（source_type），与「已开票」（发票关联表）是两个概念 -->
+        <el-table-column label="来源" min-width="80" align="center">
+          <template #default="{ row }">
+            <el-tooltip v-if="row.evidence" :content="'凭据说明：' + row.evidence" placement="top">
+              <span class="status-badge" :class="sourceTypeBadgeClass(row.source_type)">{{ sourceTypeLabel(row.source_type) }}</span>
+            </el-tooltip>
+            <span v-else class="status-badge" :class="sourceTypeBadgeClass(row.source_type)">{{ sourceTypeLabel(row.source_type) }}</span>
+          </template>
+        </el-table-column>
         <el-table-column v-if="orderType==='purchase'" prop="payment_method" label="支付方式" min-width="100" align="center"><template #default="{ row }"><span class="status-badge" :class="row.payment_method==='company'?'primary':'warning'">{{ enumsStore.getLabel('payment_method', row.payment_method) }}</span></template></el-table-column>
         <el-table-column prop="payment_status" :label="term.paymentStatusLabel" min-width="100" align="center"><template #default="{ row }"><StatusTag :status="row.payment_status" type="payment_status" size="small" /></template></el-table-column>
         <el-table-column prop="status" label="状态" min-width="90"><template #default="{ row }"><StatusTag :status="row.status" type="order" size="small" /></template></el-table-column>
@@ -128,6 +141,13 @@
       @partner-change="onPartnerChange"
       @clear-feedback="orderForm.clearFeedback"
     />
+    <NoInvoiceOrderDialog
+      v-model:visible="noInvoiceDialogVisible"
+      :order-type="orderType"
+      :products="products"
+      :partners="partners"
+      @saved="onNoInvoiceSaved"
+    />
     <OrderFormDialog
       v-model:visible="orderForm.editDialogVisible.value"
       :is-edit="true"
@@ -167,10 +187,12 @@ import { keepHeaderClearItems } from '../utils/orderFormReset'
 import { getTaxRate, setTaxRate } from '../utils/taxRateMemory'
 import StatusTag from './StatusTag.vue'
 import OrderFormDialog from './OrderFormDialog.vue'
+import NoInvoiceOrderDialog from './NoInvoiceOrderDialog.vue'
 import FilterBar from './FilterBar.vue'
 import { useOrderPage } from '../composables/useOrderPage'
 import { useAccountStore } from '../stores/account'
 import { getOrderTerminology, buildOrderPayload } from '../constants/terminology'
+import { sourceTypeLabel, sourceTypeBadgeClass } from '../utils/noInvoiceOrder'
 
 const props = defineProps({
   title: { type: String, required: true },
@@ -205,6 +227,8 @@ const isDeleteBlocked = (row) => {
 const term = computed(() => getOrderTerminology(props.orderType))
 const accountStore = useAccountStore()
 const accountName = computed(() => accountStore.currentAccount?.name || '')
+const noInvoiceLabel = computed(() => (props.orderType === 'sale' ? '新建无票销售' : '新建无票采购'))
+const noInvoiceDialogVisible = ref(false)
 
 const {
   list, loading, keyword, dateRange, statusFilter, pagination,
@@ -229,6 +253,15 @@ function showCreate() {
   orderForm.resetForm({ ...props.defaultForm })
   orderForm.dialogVisible.value = true
   loadPartnerOptions()
+}
+
+function showNoInvoiceCreate() {
+  loadPartnerOptions()
+  noInvoiceDialogVisible.value = true
+}
+
+function onNoInvoiceSaved() {
+  loadData()
 }
 
 function showEdit(row) {
@@ -365,4 +398,10 @@ async function handleEditSave() {
 }
 </script>
 
-<style scoped></style>
+<style scoped>
+.evidence-line {
+  margin-bottom: 8px;
+  font-size: 12px;
+  color: var(--el-text-color-secondary);
+}
+</style>

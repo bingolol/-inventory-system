@@ -100,6 +100,10 @@ class PurchaseOrderOut(BaseModel):
     payment_status: str
     status: str
     has_invoice: bool = False
+    # 单据来源形态（invoice=发票驱动 / no_invoice=无票采购），与「已开票」列
+    # （来自发票关联表）是两个概念；旧行 NULL=来源未知，不按有无票号反推。
+    source_type: Optional[str] = None
+    evidence: Optional[str] = None
     notes: str
     image_url: Optional[str] = ""
     business_date: datetime
@@ -254,6 +258,7 @@ class SaleOrderOut(BaseModel):
     status: str
     has_invoice: bool
     source_type: Optional[str] = None
+    evidence: Optional[str] = None
     notes: str
     image_url: Optional[str] = ""
     business_date: datetime

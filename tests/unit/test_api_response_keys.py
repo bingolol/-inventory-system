@@ -298,6 +298,11 @@ KNOWN_UNRESOLVED_ENDPOINTS: frozenset[tuple[str, str]] = frozenset({
     ('POST', '/api/projects/cost-entries'),
     ('POST', '/api/projects/transfers'),
     ('POST', '/api/projects/transfers/reverse'),
+    # 无票采购/无票销售正式入口：命令派发，响应由 OperationResult 统一包装，
+    # handler 里没有 dict 字面量可解析；data 的键形状由
+    # tests/integration/test_no_invoice_purchase_314.py 与 test_no_invoice_sale.py 钉住。
+    ('POST', '/api/purchases/no-invoice'),
+    ('POST', '/api/sales/no-invoice'),
     ('POST', '/api/receipts'),
     ('POST', '/api/receipts/{}/reverse'),
     ('POST', '/api/report-explanations'),
