@@ -147,7 +147,6 @@ def _register_purchase_invoice_discrepancy(db, account_id: int, invoice, purchas
     if purchase_order is None:
         raise BusinessError(
             code=ErrorCode.ORDER_NOT_FOUND,
-            message=f"关联目标不存在: purchase_order #{invoice.related_order_id}",
             data={"order_type": "purchase_order", "order_id": invoice.related_order_id},
         )
     invoice_total = _q2(invoice.amount_with_tax_l1)
