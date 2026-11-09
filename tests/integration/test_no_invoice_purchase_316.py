@@ -204,3 +204,36 @@ class TestAutoCreateDifferentSupplier:
         new_order = db.query(PurchaseOrder).filter(
             PurchaseOrder.id == new_order_id).one()
         assert new_order.supplier_id == other_supplier_id
+
+class TestAutoCreateCancelledPurchase:
+    """已取消的无票采购（BR-19 冲红+回库存）不占库存，不得拦合法 auto_create。"""
+
+    def test_cancelled_purchase_does_not_block(self, client, db):
+        supplier_id, supplier_name = _supplier(client)
+        product_id = _product(client)
+        resp = _post_no_invoice(
+            client, supplier_id=supplier_id,
+            items=[{"product_id": product_id, "quantity": 10, "unit_price": "100.00"}],
+        )
+        assert resp.status_code == 200, resp.text
+        cancelled_id = resp.json()["data"]["purchase_id"]
+
+        cancelled = client.post(
+            f"/api/purchases/{cancelled_id}/cancel", headers=_headers())
+        assert cancelled.status_code == 200, cancelled.text
+        db.expire_all()
+        assert db.query(PurchaseOrder).filter(
+            PurchaseOrder.id == cancelled_id).one().status == "cancelled"
+
+        resp2 = _post_invoice(client, counterparty_name=supplier_name,
+                              product_id=product_id, unit_price="100.00")
+        assert resp2.status_code == 200, resp2.text
+        new_order_id = resp2.json()["data"]["related_order_id"]
+        assert new_order_id and new_order_id != cancelled_id
+
+        db.expire_all()
+        assert db.query(PurchaseOrder).count() == 2
+        assert db.query(Invoice).count() == 1
+        new_order = db.query(PurchaseOrder).filter(
+            PurchaseOrder.id == new_order_id).one()
+        assert new_order.status != "cancelled"
