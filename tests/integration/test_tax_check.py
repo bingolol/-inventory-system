@@ -561,6 +561,35 @@ def test_small_scale_output_vat_checks_special_invoices_only(client, db):
     assert checks['sales']['book_exact'] == '700.00'
 
 
+def test_small_scale_output_vat_includes_3pct_special_bucket(client, db):
+    """#329 验收补充：3% 专票（放弃减税）票面税额同属小规模核对基数。
+
+    1% 专票税 1.00 + 3% 专票税 3.00：若漏掉 special_tax_3pct，账面侧会是 1.00，
+    正确基数是两桶合计 4.00；申报侧快照与账面侧同源，核对通过。
+    """
+    _post_invoice(client, "OUT-SP1-Q3", 'special', '100.00', '1.00', rate='0.01')
+    _post_invoice(client, "OUT-SP3-Q3", 'special', '100.00', '3.00', rate='0.03')
+
+    declared = client.post("/api/tax/declare?force=true", json={
+        "period": "2026-Q3", "taxpayer_type": "small_scale"}, headers=headers())
+    assert declared.status_code in (200, 201), declared.text
+
+    row = db.query(models_finance.VATDeclaration).filter(
+        models_finance.VATDeclaration.period == "2026-Q3").one()
+    assert row.output_tax_special_l1 == Decimal("4.00")
+
+    response = client.get('/api/tax/check', params={'period': '2026-09'},
+                          headers=headers())
+    assert response.status_code == 200, response.text
+    segment = next(s for s in response.json()['segments']
+                   if s['taxpayer_type'] == 'small_scale')
+    checks = {r['key']: r for r in segment['checks']}
+    output_vat = checks['output_vat']
+    assert output_vat['book_exact'] == '4.00', "3% 专票票面税额不得漏出核对基数"
+    assert output_vat['declared_exact'] == '4.00'
+    assert output_vat['passed'] is True
+
+
 def test_legacy_snapshot_without_special_split_is_no_data(client, db):
     """#329 存量快照没有专票拆分数：output_vat 项显式缺口 no_data，不回落总数、不猜 0。"""
     db.add(models_finance.VATDeclaration(
