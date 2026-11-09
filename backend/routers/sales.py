@@ -47,6 +47,7 @@ def _build_sale_out(order, invoiced: bool = False):
         total_price=order.total_price_l1,
         has_invoice=invoiced,
         source_type=order.source_type,
+        evidence=order.evidence,
         payment_status=order.payment_status,
         status=order.status,
         notes=order.notes,

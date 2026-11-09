@@ -1,0 +1,299 @@
+<template>
+  <el-dialog
+    :model-value="visible"
+    :title="dialogTitle"
+    width="760px"
+    destroy-on-close
+    @update:model-value="$emit('update:visible', $event)"
+  >
+    <el-alert type="info" :closable="false" show-icon style="margin-bottom:12px">
+      <template #title>
+        <span v-if="orderType === 'sale'">无票销售不开发票：单价填<b>含税成交单价</b>（顾客实付），不含税收入与销项税由系统按身份征收率分离。</span>
+        <span v-else>无票采购不取得发票：单价填<b>实际成交单价</b>（直接进存货成本），不产生进项税。</span>
+      </template>
+    </el-alert>
+
+    <el-form label-width="100px">
+      <el-form-item :label="partnerLabel" :required="orderType === 'purchase'">
+        <el-select v-model="form.partner_id" filterable clearable style="width:100%" :placeholder="partnerPlaceholder">
+          <el-option v-for="p in partners" :key="p.id" :label="p.name" :value="p.id" />
+        </el-select>
+      </el-form-item>
+
+      <el-form-item :label="dateLabel" required>
+        <el-date-picker v-model="form.business_date" type="date" format="YYYY-MM-DD" value-format="YYYY-MM-DD" style="width:100%" />
+      </el-form-item>
+
+      <el-form-item v-if="orderType === 'purchase'" label="采购用途" required>
+        <el-select v-model="form.purpose" style="width:100%">
+          <el-option v-for="opt in PURCHASE_PURPOSE_OPTIONS" :key="opt.value" :label="opt.label" :value="opt.value" />
+        </el-select>
+      </el-form-item>
+
+      <el-form-item v-if="orderType === 'purchase'" label="支付方式" required>
+        <el-select v-model="form.payment_method" style="width:100%">
+          <el-option v-for="opt in enumsStore.paymentMethodOptions" :key="opt.value" :label="opt.label" :value="opt.value" />
+        </el-select>
+      </el-form-item>
+
+      <el-form-item :label="paymentStatusLabel" required>
+        <el-select v-model="form.payment_status" style="width:100%">
+          <el-option v-for="opt in enumsStore.paymentStatusOptions" :key="opt.value" :label="opt.label" :value="opt.value" />
+        </el-select>
+      </el-form-item>
+
+      <!-- 小规模账本不显示税率（后端按政策征收率分离）；取不到身份时显示下拉但默认空，不猜值 -->
+      <el-form-item v-if="showTaxRate" label="适用税率" :required="taxRateRequired">
+        <el-select v-model="form.tax_rate" clearable :placeholder="taxRateRequired ? '一般纳税人必填' : '请选择'" style="width:100%">
+          <el-option v-for="opt in TAX_RATE_OPTIONS" :key="opt.value" :label="opt.label" :value="opt.value" />
+        </el-select>
+      </el-form-item>
+
+      <el-form-item label="凭据说明">
+        <el-input v-model="form.evidence" type="textarea" :rows="2" maxlength="4000" show-word-limit
+          :placeholder="orderType === 'sale' ? '如：微信收款截图、送货单、口述原文（空=未登记，系统不伪造）' : '如：手写收据、转账记录、口述原文（空=未登记，系统不伪造）'" />
+      </el-form-item>
+
+      <el-form-item label="备注">
+        <el-input v-model="form.notes" type="textarea" :rows="2" />
+      </el-form-item>
+
+      <el-form-item label="幂等键">
+        <div class="idempotency-row">
+          <el-input :model-value="idempotencyKey" readonly />
+          <el-button size="small" @click="copyIdempotencyKey">复制</el-button>
+        </div>
+        <div class="idempotency-hint">同一笔重试请沿用此键：重复提交会返回原单，不新增记录。提交成功后自动换新键。</div>
+      </el-form-item>
+    </el-form>
+
+    <div class="items-block">
+      <div class="items-title">明细（{{ priceColumnLabel }}）</div>
+      <el-table :data="form.items" size="small" border style="width:100%">
+        <el-table-column label="商品" min-width="180">
+          <template #default="{ row }">
+            <el-select v-model="row.product_id" filterable placeholder="选择商品" size="small" style="width:100%">
+              <el-option v-for="p in products" :key="p.id" :label="productLabel(p)" :value="p.id" />
+            </el-select>
+          </template>
+        </el-table-column>
+        <el-table-column label="数量" width="110">
+          <template #default="{ row }">
+            <el-input-number v-model="row.quantity" :min="1" :precision="0" size="small" style="width:100px" />
+          </template>
+        </el-table-column>
+        <el-table-column :label="priceColumnLabel" width="150">
+          <template #default="{ row }">
+            <el-input-number v-model="row.price" :min="0" :precision="2" size="small" style="width:130px" />
+          </template>
+        </el-table-column>
+        <el-table-column label="小计" width="110" align="right">
+          <template #default="{ row }"><span class="money">¥{{ formatMoney(lineSubtotal(row)) }}</span></template>
+        </el-table-column>
+        <el-table-column label="操作" width="70">
+          <template #default="{ $index }">
+            <el-button size="small" link type="danger" @click="removeItem($index)">删除</el-button>
+          </template>
+        </el-table-column>
+      </el-table>
+      <div class="items-footer">
+        <el-button size="small" @click="addItem">添加商品</el-button>
+        <span class="items-total">{{ subtotalLabel }}：¥{{ formatMoney(itemsTotal) }}</span>
+      </div>
+    </div>
+
+    <el-alert v-if="resultSummary" type="success" :closable="false" style="margin-top:12px">
+      <template #title>
+        <span v-if="resultSummary.idempotentReplay">该单已存在（幂等键命中），沿用原单 {{ resultSummary.orderNo }}，未新增记录</span>
+        <span v-else>已入账：单号 {{ resultSummary.orderNo }}</span>
+      </template>
+      <div class="result-lines">
+        <div v-if="resultSummary.orderType === 'sale'">
+          含税合计：<b>¥{{ formatMoney(resultSummary.totalPrice) }}</b>
+          ；其中销项税：<b>¥{{ formatMoney(resultSummary.taxAmount) }}</b>
+          ；不含税收入：<b>¥{{ formatMoney(resultSummary.netAmount) }}</b>
+        </div>
+        <div v-else>
+          合计（进存货成本）：<b>¥{{ formatMoney(resultSummary.totalPrice) }}</b>
+          <span v-if="resultSummary.inventoryAccountCode">；存货科目：<b>{{ resultSummary.inventoryAccountCode }}</b></span>
+        </div>
+      </div>
+    </el-alert>
+
+    <template #footer>
+      <el-button @click="$emit('update:visible', false)">关闭</el-button>
+      <el-button type="primary" :loading="submitting" @click="submit">提交</el-button>
+    </template>
+  </el-dialog>
+</template>
+
+<script setup>
+import { computed, reactive, ref, watch } from 'vue'
+import { ElMessage } from 'element-plus'
+import { useEnumsStore } from '../stores/enums'
+import { useAccountStore } from '../stores/account'
+import { TAX_RATE_OPTIONS } from '../constants/taxRates'
+import { formatMoney } from '../utils/format'
+import { today } from '../utils/date'
+import { handleError } from '../utils/errorHandler'
+import ordersApi from '../api/orders'
+import {
+  createIdempotencyKey,
+  buildNoInvoiceSalePayload,
+  buildNoInvoicePurchasePayload,
+  summarizeNoInvoiceResult,
+  PURCHASE_PURPOSE_OPTIONS,
+} from '../utils/noInvoiceOrder'
+
+const props = defineProps({
+  visible: { type: Boolean, default: false },
+  orderType: { type: String, required: true },
+  products: { type: Array, default: () => [] },
+  partners: { type: Array, default: () => [] },
+})
+
+const emit = defineEmits(['update:visible', 'saved'])
+
+const enumsStore = useEnumsStore()
+const accountStore = useAccountStore()
+
+const isSale = computed(() => props.orderType === 'sale')
+const dialogTitle = computed(() => (isSale.value ? '新建无票销售' : '新建无票采购'))
+const partnerLabel = computed(() => (isSale.value ? '客户（可空=散客）' : '供应商'))
+const partnerPlaceholder = computed(() => (isSale.value ? '选择客户，留空按散客处理' : '选择供应商'))
+const dateLabel = computed(() => (isSale.value ? '销售日期' : '采购日期'))
+const paymentStatusLabel = computed(() => (isSale.value ? '收款状态' : '付款状态'))
+const priceColumnLabel = computed(() => (isSale.value ? '含税成交单价' : '实际成交单价'))
+const subtotalLabel = computed(() => (isSale.value ? '含税合计' : '合计'))
+
+// 账本身份决定是否显示税率：小规模由后端按政策征收率分离，不显示；
+// 一般纳税人必填；身份取不到时显示下拉但默认空（不猜默认值）。
+const taxpayerType = computed(() => accountStore.currentAccount?.taxpayer_type || '')
+const showTaxRate = computed(() => isSale.value && taxpayerType.value !== 'small_scale' && taxpayerType.value !== 'small_micro')
+const taxRateRequired = computed(() => isSale.value && taxpayerType.value === 'general')
+
+const emptyItem = () => ({ product_id: null, quantity: 1, price: null })
+
+const form = reactive({
+  partner_id: null,
+  business_date: today(),
+  purpose: 'resale',
+  payment_method: 'company',
+  payment_status: 'unpaid',
+  tax_rate: null,
+  evidence: '',
+  notes: '',
+  items: [emptyItem()],
+})
+
+const idempotencyKey = ref(createIdempotencyKey())
+const submitting = ref(false)
+const resultSummary = ref(null)
+
+function resetForm() {
+  form.partner_id = null
+  form.business_date = today()
+  form.purpose = 'resale'
+  form.payment_method = 'company'
+  form.payment_status = 'unpaid'
+  form.tax_rate = null
+  form.evidence = ''
+  form.notes = ''
+  form.items = [emptyItem()]
+  resultSummary.value = null
+}
+
+watch(() => props.visible, (open) => {
+  if (open) {
+    resetForm()
+    idempotencyKey.value = createIdempotencyKey()
+  }
+})
+
+const productLabel = (p) => (p.sku ? `${p.name} (${p.sku})` : p.name)
+const lineSubtotal = (row) => Number(row.quantity || 0) * Number(row.price || 0)
+const itemsTotal = computed(() => form.items.reduce((sum, row) => sum + lineSubtotal(row), 0))
+
+function addItem() { form.items.push(emptyItem()) }
+function removeItem(index) { form.items.splice(index, 1) }
+
+function copyIdempotencyKey() {
+  const text = idempotencyKey.value
+  if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+    navigator.clipboard.writeText(text).then(
+      () => ElMessage.success('幂等键已复制'),
+      () => ElMessage.warning('复制失败，请手动选中复制'),
+    )
+    return
+  }
+  ElMessage.warning('当前环境不支持自动复制，请手动选中复制')
+}
+
+function validItems() {
+  return form.items.filter(row => row.product_id && Number(row.quantity) > 0 && Number(row.price) > 0)
+}
+
+async function submit() {
+  if (isSale.value) {
+    if (taxRateRequired.value && (form.tax_rate === null || form.tax_rate === undefined || form.tax_rate === '')) {
+      ElMessage.warning('一般纳税人无票销售必须选择适用税率')
+      return
+    }
+  } else if (!form.partner_id) {
+    ElMessage.warning('请选择供应商')
+    return
+  }
+  const rows = validItems()
+  if (rows.length === 0) {
+    ElMessage.warning(`请至少填写一行有效商品（商品、数量、${priceColumnLabel.value}）`)
+    return
+  }
+  if (!form.business_date) {
+    ElMessage.warning('请选择业务日期')
+    return
+  }
+
+  submitting.value = true
+  try {
+    const items = rows.map(row => ({
+      product_id: row.product_id,
+      quantity: Number(row.quantity),
+      ...(isSale.value ? { gross_unit_price: Number(row.price) } : { unit_price: Number(row.price) }),
+    }))
+    const payload = isSale.value
+      ? buildNoInvoiceSalePayload({ form, items, idempotencyKey: idempotencyKey.value })
+      : buildNoInvoicePurchasePayload({ form, items, idempotencyKey: idempotencyKey.value })
+    const response = isSale.value
+      ? await ordersApi.createNoInvoiceSale(payload)
+      : await ordersApi.createNoInvoicePurchase(payload)
+    const summary = summarizeNoInvoiceResult({ orderType: props.orderType, response })
+    resultSummary.value = summary
+    if (summary.idempotentReplay) {
+      // 幂等命中：这笔单本来就已经在账上，键保持不变——再点一次仍然返回同一张单，
+      // 不会因为换键把同一笔业务记成第二笔。
+      ElMessage.warning('该单已存在，沿用原单')
+    } else {
+      ElMessage.success(isSale.value ? '无票销售已入账' : '无票采购已入账')
+      // 真入账后才换新键：这张单已经落账，重开表单再提交不该沿用旧键。
+      idempotencyKey.value = createIdempotencyKey()
+    }
+    emit('saved', summary)
+  } catch (e) {
+    handleError(e, { defaultMsg: isSale.value ? '无票销售提交失败，请检查输入数据' : '无票采购提交失败，请检查输入数据' })
+  } finally {
+    submitting.value = false
+  }
+}
+
+defineExpose({ form, idempotencyKey, submit, addItem, removeItem, showTaxRate, taxRateRequired })
+</script>
+
+<style scoped>
+.idempotency-row { display: flex; gap: 8px; width: 100%; }
+.idempotency-hint { color: var(--el-text-color-secondary); font-size: 12px; line-height: 1.6; }
+.items-block { margin-top: 4px; }
+.items-title { font-weight: 600; margin-bottom: 8px; }
+.items-footer { margin-top: 8px; display: flex; justify-content: space-between; align-items: center; }
+.items-total { font-weight: 600; color: var(--el-color-primary); }
+.result-lines { margin-top: 6px; font-size: 13px; }
+</style>

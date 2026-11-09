@@ -9,8 +9,11 @@ export const getSales = (params) => api.get('/sales', { params })
 export const createSale = (data) => api.post('/sales', data)
 export const updateSale = (id, data) => api.put(`/sales/${id}`, data)
 export const deleteSale = (id) => api.delete(`/sales/${id}`)
-// Purchases - cancel/return
+// 无票通道（有票仍走发票驱动 /api/invoices/quick；POST /api/purchases 与 /api/sales 已停用）
+export const createNoInvoicePurchase = (data) => api.post('/purchases/no-invoice', data)
+export const createNoInvoiceSale = (data) => api.post('/sales/no-invoice', data)
 export default {
   getPurchases, createPurchase, updatePurchase, deletePurchase,
   getSales, createSale, updateSale, deleteSale,
+  createNoInvoicePurchase, createNoInvoiceSale,
 }
