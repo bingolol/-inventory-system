@@ -211,6 +211,51 @@ class TestRegistrationIdempotent:
         assert len(rows) == 1, "重复触发登记路径不得产生第二条差异行"
         assert rows[0].difference_l1 == Decimal("212.00")
 
+class TestUpdatePathRegisters:
+    def test_relink_via_update_registers_new_row(self, client, db):
+        """验收补充：更新路径（PUT related_order_id）也是登记触发点。
+
+        发票先关联采购单 A（登记 pair(invoice,A)），PUT 改关联到采购单 B——
+        更新路径必须登记 pair(invoice,B)；摘掉更新路径触发点时本用例红
+        （只剩创建路径的那一行）。
+        """
+        supplier_id, supplier_name = _supplier(client)
+        product_id = _product(client)
+        resp_a = _post_no_invoice(
+            client, supplier_id=supplier_id,
+            items=[{"product_id": product_id, "quantity": 10, "unit_price": "100.00"}],
+        )
+        assert resp_a.status_code == 200, resp_a.text
+        order_a = resp_a.json()["data"]["purchase_id"]
+        resp_b = _post_no_invoice(
+            client, supplier_id=supplier_id,
+            items=[{"product_id": product_id, "quantity": 10, "unit_price": "100.00"}],
+        )
+        assert resp_b.status_code == 200, resp_b.text
+        order_b = resp_b.json()["data"]["purchase_id"]
+        assert order_b != order_a
+
+        resp2 = _post_invoice_link_existing(
+            client, counterparty_name=supplier_name, product_id=product_id,
+            unit_price="121.20", related_order_id=order_a)
+        assert resp2.status_code == 200, resp2.text
+        invoice_id = resp2.json()["entity_id"]
+
+        db.expire_all()
+        rows = _discrepancy_rows(db)
+        assert [(r.purchase_order_id) for r in rows] == [order_a], "创建路径先登记 pair(invoice,A)"
+
+        update = client.put(f"/api/invoices/{invoice_id}",
+                            json={"related_order_id": order_b}, headers=_headers())
+        assert update.status_code == 200, update.text
+
+        db.expire_all()
+        rows = _discrepancy_rows(db)
+        assert sorted(r.purchase_order_id for r in rows) == sorted([order_a, order_b]), \
+            "更新路径改关联后必须登记 pair(invoice,B)"
+        assert all(r.invoice_id == invoice_id for r in rows)
+        assert all(r.difference_l1 == Decimal("212.00") for r in rows)
+
 
 class TestResolveViaTodoDecision:
     def test_resolve_marks_row_and_removes_todo_with_audit(self, client, db):
