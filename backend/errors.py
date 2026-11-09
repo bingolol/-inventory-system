@@ -43,6 +43,7 @@ class ErrorCode(str, Enum):
     ORDER_DUPLICATE_PRODUCT = "ORDER_DUPLICATE_PRODUCT"
     UNIT_PRICE_ZERO_UNSUPPORTED = "UNIT_PRICE_ZERO_UNSUPPORTED"
     PURCHASE_LINE_TAX_DETAIL_REQUIRED = "PURCHASE_LINE_TAX_DETAIL_REQUIRED"
+    PURCHASE_ORDER_DUPLICATE_NO_INVOICE_MATCH = "PURCHASE_ORDER_DUPLICATE_NO_INVOICE_MATCH"
 
     # 发票 (3xxx)
     INVOICE_NOT_FOUND = "INVOICE_NOT_FOUND"
@@ -326,6 +327,14 @@ ERROR_REGISTRY: dict[ErrorCode, tuple[int, ActionType, str, str]] = {
         422, ActionType.USER_INPUT,
         "采购单多行缺少票面行税额，无法准确计算成本或退货；请按票面逐行补录税额，或从带行税额的发票重新生成采购单（整票税额为 0 的多行可不填）。",
         "STOP_RETRYING. 不要按税率推算票面税额或将整票税额按金额比例分摊；请向用户索取票面逐行税额。"
+    ),
+    ErrorCode.PURCHASE_ORDER_DUPLICATE_NO_INVOICE_MATCH: (
+        409, ActionType.USER_INPUT,
+        "疑似同一笔采购已按无票采购入库：供应商「{supplier_name}」在 {business_date} 已有含税合计 "
+        "{amount_with_tax} 的无票采购单 {matched_order_nos}；再自动新建采购单会把同一笔采购重复计入库存。"
+        "请改用 purchase_order_action=link_existing 并传 related_order_id={matched_order_ids} 关联原单。",
+        "STOP_RETRYING. 命中的无票采购已按实际成交金额计入存货，auto_create 再建一张同金额采购单必然重复入库；"
+        "请改用 purchase_order_action=link_existing 并带 related_order_id 关联既有采购单，不要重试 auto_create。"
     ),
     ErrorCode.ORDER_DUPLICATE_PRODUCT: (
         422, ActionType.USER_INPUT,
