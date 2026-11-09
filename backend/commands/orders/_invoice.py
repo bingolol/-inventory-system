@@ -14,7 +14,7 @@ import models
 from domain.line_tax import resolve_line_tax
 from domain.purchase_purpose import resolve_inventory_account_code
 from enums import (CertificationStatus, InvoiceChangeType, InvoiceDirection, InvoiceReviewStatus,
-                   InvoiceType, OrderStatus, PaymentMethod)
+                   InvoiceType, OrderSourceKind, OrderStatus, PaymentMethod)
 from utils import to_decimal, Q2
 from utils.price import without_tax_from, line_amount_from, ROUND_HALF_UP
 from errors import BusinessError, ErrorCode
@@ -65,6 +65,55 @@ def _as_date(value) -> Optional[date]:
     except ValueError:
         raise BusinessError(code=ErrorCode.VALIDATION_ERROR,
             data={"details": f"日期格式无效: {value}，应为 YYYY-MM-DD"})
+
+
+def _q2(value) -> Decimal:
+    """金额对齐到分：ROUND_HALF_UP，仓库统一口径。"""
+    return to_decimal(value).quantize(Q2, rounding=ROUND_HALF_UP)
+
+
+def _reject_duplicate_no_invoice_purchase(db, cmd: "CreateInvoice", db_invoice: Invoice) -> None:
+    """进项发票 auto_create 前的重复入库硬拦截（#316）。
+
+    无票采购已按含税实付全额入存货成本；事后补开发票若仍选 auto_create，会另建一张
+    同金额采购单，同一笔采购库存翻倍。四条全中才判定疑似同一笔：同账本、同供应商
+    （counterparty_name ↔ Supplier.name，与自动生单的供应商解析一致）、同含税合计
+    （Q2 对齐到分后相等）、同生效业务日期（business_date 回落 issue_date_l1，与自动
+    生单取同一个日期）。候选集限定无票采购且未取消；不按「是否已关联发票」过滤——
+    已关联过的也不允许再 auto_create 一张同金额新单。命中即拒绝并提示改用
+    link_existing 关联原单，不创建发票、不创建采购单。
+    """
+    effective_date = _as_date(cmd.business_date) or db_invoice.issue_date_l1
+    candidates = db.query(models.PurchaseOrder).join(
+        models.Supplier, models.PurchaseOrder.supplier_id == models.Supplier.id,
+    ).filter(
+        models.PurchaseOrder.account_id == cmd.account_id,
+        models.Supplier.account_id == cmd.account_id,
+        models.Supplier.name == db_invoice.counterparty_name,
+        models.PurchaseOrder.source_type == OrderSourceKind.NO_INVOICE,
+        models.PurchaseOrder.status != OrderStatus.CANCELLED,
+    ).all()
+    invoice_total = _q2(db_invoice.amount_with_tax_l1)
+    matched = [
+        po for po in candidates
+        if _q2(po.total_price_l1) == invoice_total
+        and _as_date(po.purchase_date_l1) == effective_date
+    ]
+    if not matched:
+        return
+    raise BusinessError(
+        code=ErrorCode.PURCHASE_ORDER_DUPLICATE_NO_INVOICE_MATCH,
+        data={
+            "supplier_name": db_invoice.counterparty_name,
+            "amount_with_tax": invoice_total,
+            "business_date": effective_date.strftime("%Y-%m-%d"),
+            "matched_order_nos": "、".join(po.order_no or f"#{po.id}" for po in matched),
+            "matched_order_ids": ",".join(str(po.id) for po in matched),
+            "matched_purchase_orders": [
+                {"id": po.id, "order_no": po.order_no} for po in matched
+            ],
+        },
+    )
 
 
 # ═══════════════════════════════════════════════════════════
@@ -334,6 +383,7 @@ class CreateInvoiceHandler(CommandHandler):
                 db_invoice.related_order_type = EntityType.PURCHASE_ORDER.value
                 db_invoice.related_order_id = cmd.related_order_id
             elif cmd.purchase_order_action == "auto_create":
+                _reject_duplicate_no_invoice_purchase(db, cmd, db_invoice)
                 purchase_order = _invoice_orders._auto_generate_purchase_order(
                     db, cmd.account_id, cmd.operator, db_invoice, cmd.items,
                     payment_method=cmd.payment_method,
