@@ -31,7 +31,7 @@ class TodoDecisionInput(TodoQuery):
     key: str = Field(min_length=1, max_length=160)
     expected_fingerprint: str = Field(pattern=r'^[0-9a-f]{64}$')
     expected_revision: int = Field(ge=0)
-    action: Literal['defer', 'resume', 'set_deadline']
+    action: Literal['defer', 'resume', 'set_deadline', 'resolve_invoice_discrepancy']
     reason: str = Field(min_length=1, max_length=2000, pattern=r'\S')
     deadline: TodoDeadline | None = None
 
