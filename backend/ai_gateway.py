@@ -88,6 +88,14 @@ AI_CAPABILITIES: list[Capability] = [
     Capability("PUT",    "/api/purchases/{id}",      "更新采购单（含付款状态）", canonical=True, replaces=[]),
     Capability("POST",   "/api/purchases/{id}/cancel", "取消采购单（冲红凭证+回退库存，保留审计轨迹）", canonical=True, replaces=[]),
     Capability("POST",   "/api/purchases/{id}/return", "采购退货（部分冲红+库存退回，支持多次部分退货）", params_hint="return_date,reason,items[{product_id,quantity}]", canonical=True, replaces=[]),
+    Capability("POST",   "/api/sales/no-invoice",
+               "无票销售（个体户/小规模常见）：按实际成交含税金额确认收入并价税分离，不生成发票、不写票号；"
+               "同一 idempotency_key 重复提交返回原销售单，不重复出库或过账",
+               params_hint="business_date(YYYY-MM-DD),payment_status(unpaid/partial/paid),"
+                           "items[{product_id,quantity,gross_unit_price}],idempotency_key(必填); "
+                           "可选 customer_id(空=散客),tax_rate(小规模不填，按政策征收率；一般纳税人必填),evidence,notes。"
+                           "gross_unit_price 是顾客实付的含税单价；不带 invoice_no/tax_amount 字段",
+               canonical=True, replaces=[]),
     Capability("PUT",    "/api/sales/{id}",          "更新销售单（含付款状态）", canonical=True, replaces=[]),
     Capability("POST",   "/api/sales/{id}/cancel",   "取消销售单（冲红凭证+回退库存，保留审计轨迹）", canonical=True, replaces=[]),
     Capability("POST",   "/api/sales/{id}/return",   "销售退货（部分冲红+库存回补，支持多次部分退货）", params_hint="return_date,reason,items[{product_id,quantity}]", canonical=True, replaces=[]),

@@ -143,6 +143,41 @@ class NoInvoicePurchaseCreate(BaseModel):
         description="幂等键：同一笔无票采购重试必须沿用同一个，重复提交返回原单")
 
 
+# ── 无票销售：含税成交额，不生成发票 ──
+
+class NoInvoiceSaleItem(BaseModel):
+    product_id: int
+    quantity: int = Field(..., gt=0)
+    # 无票销售录入的是含税成交单价（顾客实际付的钱），由系统按身份征收率价税分离；
+    # 0 单价行（赠品/无偿赠送）仍显式拒绝，与发票驱动销售同一口径。
+    gross_unit_price: Decimal = Field(..., gt=0, max_digits=12, decimal_places=6,
+        description="含税成交单价，必须大于 0；不含税收入与销项税由系统按征收率分离")
+
+
+class NoInvoiceSaleCreate(BaseModel):
+    """无票销售录入：按实际成交含税金额确认收入，不生成发票。
+
+    不设 invoice_no / tax_amount 字段：无票销售没有票面，这几种值出现就是伪造。
+    tax_rate 只对一般纳税人必填（小规模由政策事实取档）。
+    """
+    customer_id: Optional[int] = Field(
+        None, gt=0, description="客户 ID（可空=散客）；填了必须属于当前账本")
+    business_date: datetime = Field(..., description="实际销售日期 YYYY-MM-DD")
+    payment_status: str = Field(..., pattern=PAYMENT_STATUS_PATTERN,
+                                description="收款状态：unpaid/partial/paid")
+    items: List[NoInvoiceSaleItem] = Field(..., min_length=1)
+    tax_rate: Optional[Decimal] = Field(
+        None, ge=0, le=1, max_digits=12, decimal_places=3,
+        description="适用税率；小规模不填（按政策征收率），一般纳税人必填")
+    evidence: Optional[str] = Field(
+        None, max_length=4000,
+        description="凭据说明（收款记录/送货单/口述原文等）；空=未登记，不伪造")
+    idempotency_key: str = Field(
+        ..., min_length=1, max_length=128,
+        description="幂等键：同一笔无票销售重试时必须沿用同一个值")
+    notes: str = ""
+
+
 # ── Sale Order + Items ──
 
 class SaleItemCreate(BaseModel):
@@ -218,6 +253,7 @@ class SaleOrderOut(BaseModel):
     payment_status: str
     status: str
     has_invoice: bool
+    source_type: Optional[str] = None
     notes: str
     image_url: Optional[str] = ""
     business_date: datetime

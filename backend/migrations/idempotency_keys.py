@@ -2,7 +2,7 @@
 
 新增列由 auto_migrate 补；这里只补 SQLite 的部分唯一索引，确保同一账本内
 相同业务幂等键只能落一条记录。旧库没有非空幂等键，不影响既有数据。
-purchase_orders 的幂等键只由无票采购入口写入（#314），发票驱动与旧单为 NULL。
+purchase_orders/sale_orders 的幂等键只由无票入口写入，发票驱动与旧单为 NULL。
 """
 
 
@@ -11,7 +11,8 @@ def run(engine, Base):
 
     inspector = inspect(engine)
     statements = []
-    for table in ("payments", "receipts", "project_cost_entries", "purchase_orders"):
+    for table in ("payments", "receipts", "project_cost_entries",
+                  "purchase_orders", "sale_orders"):
         if not inspector.has_table(table):
             continue
         columns = {column["name"] for column in inspector.get_columns(table)}

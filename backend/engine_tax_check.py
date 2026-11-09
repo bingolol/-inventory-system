@@ -116,11 +116,13 @@ class TaxCheckEngine:
         # ── 1/2/3 发票侧：销项不含税/销项税/进项税，取该段窗口内的发票 ──
         checks.append(self._ck("sales", "销售额", declared.get("sales"),
                                agg["output_total"], inv_start, invoice_end,
-                               "销项发票不含税金额合计；不等同于所有已交付业务的营业收入",
+                               "销项发票不含税金额 + 无票销售不含税收入；不含税合计口径，"
+                               "不等同于所有已交付业务的营业收入",
                                taxpayer_type))
         checks.append(self._ck("output_vat", "销项税额", declared.get("output_vat"),
                                agg["output_tax_l1"], inv_start, invoice_end,
-                               "销项发票票面税额合计", taxpayer_type))
+                               "销项发票票面税额 + 无票销售按征收率分离的销项税额合计",
+                               taxpayer_type))
         checks.append(self._ck("input_vat", "进项税额", declared.get("input_vat"),
                                agg["input_tax_l1"], inv_start, invoice_end,
                                "现有发票汇总口径：本属期开具、已认证的专票；仅一般纳税人计入，不代表跨期开票的全部可抵扣额",

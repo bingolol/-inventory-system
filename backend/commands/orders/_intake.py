@@ -18,7 +18,7 @@ from crud.products import get_product
 from domain.line_tax import LineTax, require_balanced
 from domain.sale_order import SaleOrderDomain
 from engine_finance import FinanceEngine
-from enums import OrderStatus, OrderType, PaymentMethod, PaymentStatus, PurchaseSourceKind
+from enums import OrderStatus, OrderType, PaymentMethod, PaymentStatus, OrderSourceKind
 from errors import BusinessError, ErrorCode
 from events import emit
 from lineage import writes
@@ -111,6 +111,9 @@ class OrderIntakeAdapter(ABC):
 class SaleIntakeAdapter(OrderIntakeAdapter):
     """销售单 intake 适配器。"""
 
+    # 无票销售与无票采购是两条独立通道：销售侧由专门的命令显式声明来源形态，
+    # 通用 CreateOrder 仍只接受发票驱动（见 _order.py 的架构门禁）。
+    supports_no_invoice = True
     order_type_label = "销售单"
     order_prefix = "SO"
     order_model = models.SaleOrder
@@ -119,6 +122,10 @@ class SaleIntakeAdapter(OrderIntakeAdapter):
     initial_status = OrderStatus.PENDING
 
     def build_order_kwargs(self, *, partner_id, date_value, notes, image_url, **kwargs):
+        source_type = kwargs.get("source_type")
+        if source_type is None and kwargs.get("auto_generated_from"):
+            # 有发票号即发票驱动，是事实不是猜测；无票销售的来源形态由调用方显式声明。
+            source_type = OrderSourceKind.INVOICE
         return {
             "customer_id": partner_id,
             "order_type": OrderType.RETAIL,
@@ -129,6 +136,9 @@ class SaleIntakeAdapter(OrderIntakeAdapter):
             "notes": notes,
             "image_url": image_url,
             "auto_generated_from": kwargs.get("auto_generated_from"),
+            "source_type": source_type,
+            "idempotency_key": kwargs.get("idempotency_key"),
+            "evidence": kwargs.get("evidence"),
             "total_price_l1": Decimal("0"),
             "tax_amount_l1": _d(kwargs.get("tax_amount")),
             self.date_field: date_value,
@@ -176,7 +186,7 @@ class PurchaseIntakeAdapter(OrderIntakeAdapter):
         source_type = kwargs.get("source_type")
         if source_type is None and kwargs.get("auto_generated_from"):
             # 有发票号即发票驱动，是事实不是猜测；无发票号的来源形态由调用方显式声明。
-            source_type = PurchaseSourceKind.INVOICE
+            source_type = OrderSourceKind.INVOICE
         return {
             "supplier_id": partner_id,
             "inventory_account_code_l3": kwargs.get('inventory_account_code'),
@@ -251,6 +261,9 @@ class OrderIntake:
         order_no: Optional[str] = None,
         auto_generated_from: Optional[str] = None,
         allow_no_invoice: bool = False,
+        source_type: Optional[str] = None,
+        idempotency_key: Optional[str] = None,
+        evidence: Optional[str] = None,
         **type_kwargs,
     ) -> Any:
         # 深度防御（project_memory「禁止直接使用 CreateOrder」）：
@@ -298,6 +311,9 @@ class OrderIntake:
                 image_url=image_url,
                 tax_amount=tax_amount,
                 auto_generated_from=auto_generated_from,
+                source_type=source_type,
+                idempotency_key=idempotency_key,
+                evidence=evidence,
                 initial_status=(OrderStatus.SUSPENDED if suspended
                                 else self.adapter.initial_status),
                 **type_kwargs,
