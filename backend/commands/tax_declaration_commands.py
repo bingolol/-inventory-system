@@ -132,6 +132,10 @@ class DeclareVATHandler(CommandHandler):
             taxpayer_type=taxpayer_type,
             total_revenue_l1=vat_result.total_revenue_l1.quantize(Q2, rounding=ROUND_HALF_UP),
             output_tax_l1=agg["output_tax_l1"].quantize(Q2, rounding=ROUND_HALF_UP),
+            # 小规模销项核对基数只含专票票面税额（普票可结转免税）；一般纳税人不分流，留 NULL
+            output_tax_special_l1=((agg["special_tax_1pct"] + agg["special_tax_3pct"])
+                                   .quantize(Q2, rounding=ROUND_HALF_UP)
+                                   if taxpayer_type != "general" else None),
             output_tax_semantics=OUTPUT_TAX_SEMANTICS_INVOICE_TAX_TOTAL,
             input_tax_l1=agg["input_tax_l1"].quantize(Q2, rounding=ROUND_HALF_UP),
             vat_payable_l1=vat_result.tax_payable.quantize(Q2, rounding=ROUND_HALF_UP),

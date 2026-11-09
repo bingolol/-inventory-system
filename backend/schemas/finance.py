@@ -483,6 +483,8 @@ class VATDeclarationOut(BaseModel):
     taxpayer_type: str
     total_revenue_l1: Decimal = Decimal("0")
     output_tax_l1: Decimal = Decimal("0")
+    output_tax_special_l1: Optional[Decimal] = Field(
+        None, description="专票票面税额合计（小规模销项核对基数）；一般纳税人与存量快照为 NULL")
     input_tax_l1: Decimal = Decimal("0")
     vat_payable_l1: Decimal = Decimal("0")
     carry_forward_l1: Decimal = Decimal("0")

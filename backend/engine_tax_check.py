@@ -32,6 +32,7 @@ from crud.finance.tax_declarations import (
     aggregate_vat_invoices, load_declared_values_for,
 )
 from services.vat_periods import declaration_periods_for_window, is_legacy_period
+from enums import TaxpayerType
 from utils import _d, Q2
 from utils.price import ROUND_HALF_UP
 from utils.period import month_period_to_quarter, parse_period, quarter_of_month, validate_period
@@ -119,10 +120,19 @@ class TaxCheckEngine:
                                "销项发票不含税金额 + 无票销售不含税收入；不含税合计口径，"
                                "不等同于所有已交付业务的营业收入",
                                taxpayer_type))
-        checks.append(self._ck("output_vat", "销项税额", declared.get("output_vat"),
-                               agg["output_tax_l1"], inv_start, invoice_end,
-                               "销项发票票面税额 + 无票销售按征收率分离的销项税额合计",
-                               taxpayer_type))
+        if taxpayer_type == TaxpayerType.GENERAL:
+            checks.append(self._ck("output_vat", "销项税额", declared.get("output_vat"),
+                                   agg["output_tax_l1"], inv_start, invoice_end,
+                                   "销项发票票面税额 + 无票销售按征收率分离的销项税额合计",
+                                   taxpayer_type))
+        else:
+            # 小规模：普票可结转免税，普票与无票销售不进核对基数，仅专票票面税额参核；
+            # 申报侧取 output_vat_special（DeclareVAT 固化），存量快照无此键则 no_data。
+            special_tax_total = agg["special_tax_1pct"] + agg["special_tax_3pct"]
+            checks.append(self._ck("output_vat", "销项税额", declared.get("output_vat_special"),
+                                   special_tax_total, inv_start, invoice_end,
+                                   "小规模仅专票票面税额参与核对，普票与无票销售不进基数（普票可结转免税）",
+                                   taxpayer_type))
         checks.append(self._ck("input_vat", "进项税额", declared.get("input_vat"),
                                agg["input_tax_l1"], inv_start, invoice_end,
                                "现有发票汇总口径：本属期开具、已认证的专票；仅一般纳税人计入，不代表跨期开票的全部可抵扣额",
@@ -189,7 +199,7 @@ class TaxCheckEngine:
             self.warnings.append(
                 f"{vat_period}（{vat_snapshot.taxpayer_type}）已保存的增值税申报快照区间"
                 "与当前身份边界不一致；旧口径快照不参与核对")
-            for key in ("sales", "output_vat", "input_vat",
+            for key in ("sales", "output_vat", "output_vat_special", "input_vat",
                         "unpaid_vat", "vat_payable_l1"):
                     declared.pop(key, None)
         return declared

@@ -75,6 +75,9 @@ def _vat_declaration(db, period="2026-Q3", payable=Decimal("100"), taxpayer="sma
     decl = VATDeclaration(
         account_id=1, period=period, taxpayer_type=taxpayer,
         total_revenue_l1=Decimal("0"), output_tax_l1=payable,
+        # #329 小规模快照带专票拆分数（该场景无票面明细，与总数一致）；
+        # 缺此列的存量快照在核对里按显式缺口 no_data，不回落总数
+        output_tax_special_l1=payable,
         input_tax_l1=Decimal("0"), vat_payable_l1=payable,
         carry_forward_l1=Decimal("0"),
         period_start=date(2026, 7, 1), period_end=date(2026, 9, 30),
