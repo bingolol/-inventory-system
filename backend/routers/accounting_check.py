@@ -90,13 +90,17 @@ def check_vat(
 @router.get("/income-tax")
 def check_income_tax(
     profit: Decimal = Query(..., description="利润总额"),
-    taxpayer_type: Optional[str] = Query(default=None, description="纳税人类型: small_micro/general（不传则从账本配置读取）"),
+    income_type: Optional[str] = Query(
+        default=None,
+        description="所得税口径：personal（个体户不缴企业所得税）/ small_micro（小微优惠）/ "
+                    "general（法定25%）；也接受纳税人资格 small_scale/general 归一。"
+                    "不传则按所属期从账本解析（含主体类型）"),
     ref_date: date = Query(..., description="所属期参考日 YYYY-MM-DD（用于政策分段，必填）"),
     account_id: int = Depends(get_account_id),
     db: Session = Depends(get_db),
 ):
     """检查所得税计算是否正确"""
-    return income_tax_check(profit, taxpayer_type, ref_date, account_id, db)
+    return income_tax_check(profit, income_type, ref_date, account_id, db)
 
 
 @router.get("/income-statement")

@@ -6,7 +6,8 @@ from typing import Optional
 import crud
 import models
 from accounting_engine import AccountingEngine, AccountingError, AccountingErrorCode
-from enums import DEPRECIATION_METHODS, SMALL_MICRO_INCOME_TAX_TYPES, VAT_FILING_TAXPAYER_TYPES
+from enums import (DEPRECIATION_METHODS, SMALL_MICRO_INCOME_TAX_TYPES,
+                   TaxpayerType, VAT_FILING_TAXPAYER_TYPES)
 from errors import BusinessError, ErrorCode, legal_values_text
 from policy.entity_profile import EntityProfile, build_profile, load_profile
 from policy.policy_engine import calculate_vat as policy_vat, calculate_income_tax as policy_income_tax
@@ -14,6 +15,13 @@ from services.report_reads import missing_report_field_errors, report_field_miss
 from utils.price import MONEY_TOLERANCE
 
 _engine = AccountingEngine()
+
+# 所得税口径（EntityProfile.income_type）的三个合法值。放在本模块是因为它只服务
+# 「所得税怎么算」这一个维度：personal=不缴企业所得税、small_micro=小微优惠、
+# general=法定 25%。增值税身份与主体类型是另外两个维度，不从这里取值。
+INCOME_TAX_CALIBER_PERSONAL = "personal"
+INCOME_TAX_CALIBER_SMALL_MICRO = "small_micro"
+INCOME_TAX_CALIBER_GENERAL = "general"
 
 # 折旧方法名取自分类真相源：接口曾自写「直线法」，与 enums 的「年限平均法」漂移，
 # 导致按枚举值调用被自己的提示判非法（#144）
@@ -325,25 +333,54 @@ def vat_check(total_revenue_l1: Decimal, taxpayer_type: Optional[str], input_tax
         }
 
 
-def income_tax_check(profit: Decimal, taxpayer_type: Optional[str], ref_date: date,
+# 所得税口径的合法取值：与 EntityProfile.income_type 同一词汇，是「所得税怎么算」的唯一维度。
+# 它不表达增值税身份（那是 vat_type），也不表达主体类型（那是 Account.type）。
+INCOME_TAX_CALIBERS = (INCOME_TAX_CALIBER_PERSONAL, INCOME_TAX_CALIBER_SMALL_MICRO,
+                       INCOME_TAX_CALIBER_GENERAL)
+
+
+def _income_tax_caliber(value: Optional[str]) -> Optional[str]:
+    """把调用方给的所得税口径归一；不在合法集合内时拒绝，不猜。
+
+    接受两种写法：所得税口径本身（personal/small_micro/general），以及
+    纳税人资格（small_scale/general）——后者按 §五 映射规则归一为 small_micro/general。
+    """
+    if value is None:
+        return None
+    if value in INCOME_TAX_CALIBERS:
+        return value
+    if value in SMALL_MICRO_INCOME_TAX_TYPES:
+        return INCOME_TAX_CALIBER_SMALL_MICRO
+    if value == TaxpayerType.GENERAL:
+        return INCOME_TAX_CALIBER_GENERAL
+    raise BusinessError(
+        code=ErrorCode.VALIDATION_ERROR,
+        data={"details": f"所得税口径 {value!r} 不合法，合法值：{legal_values_text(INCOME_TAX_CALIBERS)}"
+                         f"；也接受纳税人资格 {legal_values_text(VAT_FILING_TAXPAYER_TYPES)}"},
+    )
+
+
+def income_tax_check(profit: Decimal, income_type: Optional[str], ref_date: date,
                      account_id: int, db) -> dict:
-    """检查所得税计算是否正确"""
+    """检查所得税计算是否正确。
+
+    画像始终从真实账本构建（主体类型、附加税减半、增值税身份都是账本事实）；
+    调用方只覆盖「所得税怎么算」这一个维度，不再凭空拼一个 EntityProfile。
+    """
     try:
-        if taxpayer_type is None:
-            # G-36：与 VAT 端点同一解析器按所属期取身份；身份无法判定时由解析器抛
-            # TAXPAYER_IDENTITY_UNCONFIRMED，禁止用账本当前 taxpayer_type_l3 兜底猜测。
-            profile = load_profile(db, account_id, ref_date=ref_date)
-            taxpayer_type = profile.income_type
-        else:
-            account = crud.get_account(db, account_id)
+        # 画像按所属期解析身份（G-36）；身份无法判定时由解析器抛
+        # TAXPAYER_IDENTITY_UNCONFIRMED，禁止用账本当前 taxpayer_type_l3 兜底猜测。
+        profile = load_profile(db, account_id, ref_date=ref_date)
+        caliber = _income_tax_caliber(income_type)
+        if caliber is not None and caliber != profile.income_type:
+            # 只替换所得税口径，其余维度（vat_type/减半/属期）保持账本事实。
             profile = EntityProfile(
-                vat_type="" if taxpayer_type == "personal" else "general",
-                income_type="personal" if taxpayer_type == "personal"
-                    else ("small_micro" if taxpayer_type in SMALL_MICRO_INCOME_TAX_TYPES else "general"),
-                # BR-25：附加税减半读 Account.surcharge_halved_l3，不从纳税人类型推导。
-                surcharge_halved_l3=account.surcharge_halved_l3 if account else False,
-                # BR-21：政策所属期由调用方显式传入，禁止 date.today() 兜底。
-                effective_date=ref_date,
+                vat_type=profile.vat_type,
+                income_type=caliber,
+                surcharge_halved_l3=profile.surcharge_halved_l3,
+                effective_date=profile.effective_date,
+                urban_tax_rate_tier=profile.urban_tax_rate_tier,
+                ref_date_assumed=profile.ref_date_assumed,
             )
         result = policy_income_tax(profile, profit, ref_date=ref_date)
 
@@ -357,7 +394,7 @@ def income_tax_check(profit: Decimal, taxpayer_type: Optional[str], ref_date: da
                 "surcharge_halved_l3": bool(profile.surcharge_halved_l3),
             },
             "rules": [
-                f"纳税人类型：{taxpayer_type}",
+                f"所得税口径：{profile.income_type}",
                 f"法定税率：{result.tax_rate}",
                 f"应纳税所得额：{result.profit}",
                 f"应纳税额：{result.tax_payable}",
