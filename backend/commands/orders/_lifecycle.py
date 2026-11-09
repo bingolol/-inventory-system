@@ -62,8 +62,16 @@ class OrderLifecycle:
         order_no: str = None,
         auto_generated_from: str = None,
         deduct_inventory: bool = True,
+        allow_no_invoice: bool = False,
+        source_type: str = None,
+        idempotency_key: str = None,
+        evidence: str = None,
     ) -> models.SaleOrder:
-        """创建销售单并触发库存出库、销售凭证生成事件。"""
+        """创建销售单并触发库存出库、销售凭证生成事件。
+
+        allow_no_invoice 只给无票销售入口用：为 True 时 auto_generated_from 必须为空，
+        intake seam 按显式无票来源放行，不伪造发票号。发票驱动路径的行为不变。
+        """
         return OrderLifecycle._sale_intake.create_order(
             db=db, account_id=account_id, operator=operator,
             items=items, business_date=sale_date, partner_id=customer_id,
@@ -72,6 +80,10 @@ class OrderLifecycle:
             payment_status=payment_status, order_no=order_no,
             auto_generated_from=auto_generated_from,
             deduct_inventory=deduct_inventory,
+            allow_no_invoice=allow_no_invoice,
+            source_type=source_type,
+            idempotency_key=idempotency_key,
+            evidence=evidence,
         )
 
     # ═══════════════════════════════════════════════════════════

@@ -16,6 +16,7 @@ from commands.orders import (
     DeleteOrder, UpdateOrderItems,
     UpdateOrderFields, ReturnOrder,
     ConfirmSuspendedOrder,
+    CreateNoInvoiceSale, audit_rejected_no_invoice_sale,
 )
 from crud.invoice_linkage import has_invoice as linkage_has_invoice, bulk_has_invoice
 from enums import OrderStatus, OrderType
@@ -45,6 +46,7 @@ def _build_sale_out(order, invoiced: bool = False):
         order_type=order.order_type if order.order_type is not None else OrderType.RETAIL,
         total_price=order.total_price_l1,
         has_invoice=invoiced,
+        source_type=order.source_type,
         payment_status=order.payment_status,
         status=order.status,
         notes=order.notes,
@@ -75,22 +77,49 @@ def list_sales(pag: Pagination = Depends(), date_range: DateRange = Depends(), s
 
 @router.post("")
 def create_sale(data: schemas.SaleOrderCreate, account_id: int = Depends(get_account_id), operator: str = Depends(get_operator), db: Session = Depends(get_db)):
-    """POST /api/sales 已停用：系统只允许开票订单录入。
+    """POST /api/sales 已停用：销售只有两条正式通道，通用建单接口不开放。
 
-    架构改造后，销售业务必须通过 POST /api/invoices（direction='out',
-    sale_order_action='auto_create'）创建发票，由发票驱动自动生成销售单。
-    这确保发票是唯一真相源，增值税口径与会计口径统一，不存在无票收入兜底。
+    - 有票销售：POST /api/invoices（direction='out', sale_order_action='auto_create'），
+      由发票驱动自动生成销售单；
+    - 无票销售：POST /api/sales/no-invoice，按实际成交含税金额确认收入，不生成发票。
     """
     raise BusinessError(
         code=ErrorCode.VALIDATION_ERROR,
-        data={"details": "POST /api/sales 已停用：系统只允许开票订单录入。"
-            "请通过 POST /api/invoices 创建销项发票（direction='out', sale_order_action='auto_create'），"
-            "由发票驱动自动生成销售单。"},
+        data={"details": "POST /api/sales 已停用：有票销售走发票驱动，无票销售走专门入口。"
+            "有票请通过 POST /api/invoices 创建销项发票（direction='out', sale_order_action='auto_create'）；"
+            "无票请调用 POST /api/sales/no-invoice。"},
         ai_instruction=(
             "STOP_RETRYING. POST /api/sales 已被禁用。"
-            "请改用 POST /api/invoices，body 中设置 direction='out', sale_order_action='auto_create'。"
+            "有票销售改用 POST /api/invoices（direction='out', sale_order_action='auto_create'）；"
+            "无票销售改用 POST /api/sales/no-invoice。"
         ),
     )
+
+
+@router.post("/no-invoice")
+def create_no_invoice_sale(
+    data: schemas.NoInvoiceSaleCreate,
+    account_id: int = Depends(get_account_id),
+    operator: str = Depends(get_operator),
+    db: Session = Depends(get_db),
+):
+    """无票销售正式入口：按实际成交含税金额确认收入，不生成发票、不伪造票号。
+
+    与已停用的 POST /api/sales 是两条独立通道：发票驱动销售仍走
+    POST /api/invoices（direction='out', sale_order_action='auto_create'）。
+    幂等键在命令层校验，重复提交返回原销售单。
+    """
+    try:
+        with unit_of_work(db):
+            return dispatch(CreateNoInvoiceSale(
+                account_id=account_id,
+                operator=operator,
+                data=data,
+            ), db)
+    except BusinessError as error:
+        # 业务事务已回滚，拒绝记录单独提交：拦下的尝试同样是审计事实。
+        audit_rejected_no_invoice_sale(db, account_id, operator, data, error)
+        raise
 
 
 @router.get("/{sale_id}", response_model=schemas.SaleOrderOut)

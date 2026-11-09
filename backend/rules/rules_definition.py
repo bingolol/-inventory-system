@@ -317,7 +317,8 @@ Rule(
     ],
     prohibited=[
         "total_revenue_l1 × Decimal('0.13') 硬编码估算销项税",
-        "无票收入强制计提销项税 (无票销售不在系统内记录，不得在发票之外补提销项)",
+        "按发票之外凭空补提销项税 (无票销售的销项只能来自 SaleOrder.source_type='no_invoice' 的"
+        "价税分离结果，不得按收入总额另算一笔)",
     ],
     severity=SEVERITY_ERROR,
     category=CATEGORY_IMPLEMENTATION,

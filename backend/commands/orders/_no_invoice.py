@@ -20,7 +20,7 @@ from commands.base import Command, CommandHandler, register
 from crud.base import log_op
 from crud.products import get_product
 from domain.purchase_purpose import resolve_inventory_account_code
-from enums import PurchaseSourceKind
+from enums import OrderSourceKind
 from errors import BusinessError, ErrorCode
 from lineage import reads
 from operation_result import EntityType, OperationResult, OperationType
@@ -166,7 +166,7 @@ class CreateNoInvoicePurchaseHandler(CommandHandler):
             # 无票：没有可抵扣的进项税凭证，抵扣状态是明确的事实 False，不是未知。
             input_tax_deducted=False,
             allow_no_invoice=True,
-            source_type=PurchaseSourceKind.NO_INVOICE,
+            source_type=OrderSourceKind.NO_INVOICE,
             evidence=evidence,
             idempotency_key=idempotency_key,
         )

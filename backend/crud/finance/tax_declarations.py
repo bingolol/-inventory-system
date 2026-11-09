@@ -6,7 +6,7 @@ from sqlalchemy.orm import Session
 from sqlalchemy import and_, func as sqlfunc, or_
 
 import models
-from enums import (InvoiceDirection, InvoiceType,
+from enums import (InvoiceDirection, InvoiceType, OrderSourceKind, OrderStatus,
                    CertificationStatus, TaxpayerType)
 from services.taxpayer_history import identity_segments, resolve_identity_record
 from utils import _d, Q2
@@ -113,7 +113,8 @@ def compute_vat_prepaid(db, account_id, year, quarter):
 _SEGMENT_SUM_KEYS = (
     "output_total", "ordinary_revenue", "ordinary_tax_l1", "special_revenue",
     "special_revenue_1pct", "special_revenue_3pct", "special_tax_1pct",
-    "special_tax_3pct", "output_tax_l1", "input_total", "input_tax_l1",
+    "special_tax_3pct", "output_tax_l1", "uninvoiced_revenue",
+    "uninvoiced_tax_l1", "input_total", "input_tax_l1",
 )
 
 
@@ -179,6 +180,28 @@ def _aggregate_identity(db: Session, account_id: int, start_date: datetime,
             ordinary_revenue += rev
             ordinary_tax_l1 += tax
 
+    # 无票销售（不开票但真实发生）：销售额与销项税额取销售单自身的 L1/L2 事实，
+    # 并入「未开票收入」口径。凭证与申报同源——两者都来自同一张销售单的
+    # total_price_l1 / tax_amount_l1，不做第二套推算。
+    no_invoice_sales = db.query(models.SaleOrder).filter(
+        models.SaleOrder.account_id == account_id,
+        models.SaleOrder.source_type == OrderSourceKind.NO_INVOICE,
+        models.SaleOrder.status != OrderStatus.CANCELLED,
+        models.SaleOrder.sale_date_l1 >= start_date,
+        models.SaleOrder.sale_date_l1 < end_date_exclusive,
+    ).all()
+    uninvoiced_revenue = Decimal('0')
+    uninvoiced_tax_l1 = Decimal('0')
+    for sale in no_invoice_sales:
+        tax = _d(sale.tax_amount_l1)
+        rev = (_d(sale.total_price_l1) - tax).quantize(Q2, rounding=ROUND_HALF_UP)
+        uninvoiced_revenue += rev
+        uninvoiced_tax_l1 += tax
+        output_total += rev
+        output_tax_l1 += tax
+        ordinary_revenue += rev
+        ordinary_tax_l1 += tax
+
     input_total = Decimal('0')
     input_tax_l1 = Decimal('0')
     in_invoices = []
@@ -210,6 +233,8 @@ def _aggregate_identity(db: Session, account_id: int, start_date: datetime,
         "special_tax_1pct": special_tax_1pct,
         "special_tax_3pct": special_tax_3pct,
         "output_tax_l1": output_tax_l1,
+        "uninvoiced_revenue": uninvoiced_revenue,
+        "uninvoiced_tax_l1": uninvoiced_tax_l1,
         "input_total": input_total,
         "input_tax_l1": input_tax_l1,
     }
@@ -250,8 +275,9 @@ def aggregate_vat_invoices(db: Session, account_id: int, start_date: datetime, e
     返回的 segments 供调用方按段计算税额，profile 为期间末身份。
     显式传 profile 表示调用方已确认整段属同一身份，不做切分。
 
-    架构约束（project_memory）：只允许开票订单录入，不存在无票收入兜底。
-    所有提交给税务局的报表必须且仅从发票表取数。
+    取数口径：销项 = 销项发票票面 + 无票销售单（SaleOrder.source_type='no_invoice'，
+    销售额取含税合计减销项税额）；无票部分单列在 uninvoiced_revenue，供申报表
+    「未开票销售额」栏次使用。两条来源都是 L1 外部事实，不按收入总额另算销项。
     """
     if profile is not None:
         if account is None:
@@ -570,6 +596,9 @@ def generate_vat_declaration(db: Session, account_id: int, year: int, quarter: i
         "period_end": (end_date_exclusive - timedelta(days=1)).strftime("%Y-%m-%d"),
         "total_revenue_l1": vat_result.total_revenue_l1.quantize(Q2, rounding=ROUND_HALF_UP),
         "output_tax_l1": agg["output_tax_l1"].quantize(Q2, rounding=ROUND_HALF_UP),
+        # 未开票收入单列：申报表「未开票销售额」栏次直接取这里，不从发票清单反推。
+        "uninvoiced_revenue": agg["uninvoiced_revenue"].quantize(Q2, rounding=ROUND_HALF_UP),
+        "uninvoiced_tax_l1": agg["uninvoiced_tax_l1"].quantize(Q2, rounding=ROUND_HALF_UP),
         "input_tax_l1": agg["input_tax_l1"].quantize(Q2, rounding=ROUND_HALF_UP),
         "carry_forward_l1": carry_forward_l1.quantize(Q2, rounding=ROUND_HALF_UP),
         "tax_rate": vat_result.tax_rate,

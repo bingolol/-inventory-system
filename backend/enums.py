@@ -266,14 +266,21 @@ class OrderType:
     RETAIL = "retail"                  # 零售型销售单/采购单
 
 
-class PurchaseSourceKind:
-    """采购单来源形态（PurchaseOrder.source_type）：说的是这张单有没有发票。
+class OrderSourceKind:
+    """单据来源形态（PurchaseOrder/SaleOrder.source_type）：说的是这张单有没有发票。
 
     与来源引用（§2.11「来自哪张单」，取值取 EntityType）是两个概念，不并表；
     旧记录的该列为 NULL，表示来源形态未知，不回填、不按有无发票号反推。
+
+    no_invoice 在两侧的含义不同：采购侧是按实际成交金额入存货成本、不产生进项税；
+    销售侧是按实际收款金额确认收入、销项税按小规模征收率从含税额中分离后计提。
     """
     INVOICE = "invoice"                # 发票驱动生成
-    NO_INVOICE = "no_invoice"          # 无票采购（按实际成交金额入成本）
+    NO_INVOICE = "no_invoice"          # 无票单据（采购按实际成本入账；销售按含税额价税分离）
+
+
+# 兼容旧引用名：采购侧此前只有这一种来源形态。
+PurchaseSourceKind = OrderSourceKind
 
 
 class PersonalAdvanceStatus:
