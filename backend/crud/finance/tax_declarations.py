@@ -372,6 +372,7 @@ def load_declared_values(db: Session, account_id: int, period: str) -> dict:
 # 缴款核对的外部申报值装载：三张申报表的数字真相源在此统一读出
 @reads(VATDeclaration.total_revenue_l1)
 @reads(VATDeclaration.output_tax_l1)
+@reads(VATDeclaration.output_tax_special_l1)
 @reads(VATDeclaration.input_tax_l1)
 @reads(VATDeclaration.declared_vat_l1)
 @reads(VATDeclaration.vat_payable_l1)
@@ -394,6 +395,9 @@ def load_declared_values_for(db: Session, account_id: int,
     if vat:
         declared["sales"] = _d(vat.total_revenue_l1)
         declared["output_vat"] = _d(vat.output_tax_l1)
+        # 小规模销项核对基数（专票票面税额）；NULL 不返回键，核对引擎记 no_data（缺失不猜）
+        if vat.output_tax_special_l1 is not None:
+            declared["output_vat_special"] = _d(vat.output_tax_special_l1)
         declared["input_vat"] = _d(vat.input_tax_l1)
         payable = (_d(vat.declared_vat_l1) if vat.declared_vat_l1 is not None
                    else _d(vat.vat_payable_l1))

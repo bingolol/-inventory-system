@@ -365,6 +365,8 @@ class VATDeclaration(Base):
                                  comment="[L1-外部] 本期销售额：DeclareVAT 申报时按政策计算结果固化的申报表口径")
     output_tax_l1       = Column(Numeric(14, 2), default=Decimal("0"), info={"source":"external"},
                                  comment="[L1-外部] 销项税额：本期销项发票票面税额合计，DeclareVAT 申报时固化")
+    output_tax_special_l1 = Column(Numeric(14, 2), nullable=True,
+                                   comment="[L1-外部] 专票票面税额合计：小规模销项核对基数；一般纳税人与存量快照为 NULL")
     output_tax_semantics = Column(String(20), nullable=True,
                                   comment="output_tax_l1 口径：invoice_tax_total=票面税额合计；NULL=旧口径待回填")
     input_tax_l1        = Column(Numeric(14, 2), default=Decimal("0"), info={"source":"external"},
