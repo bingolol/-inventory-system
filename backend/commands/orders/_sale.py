@@ -11,6 +11,7 @@ from enums import ENUM_LABELS, OrderStatus
 from events import emit
 from domain.sale_order import SaleOrderDomain
 from commands.base import Command, CommandHandler
+from ._lifecycle import OrderLifecycle
 from crud.base import gen_order_no as _generate_order_no
 from crud.products import get_product
 from crud.orders import get_sale_order, _distribute_total_price
@@ -367,23 +368,27 @@ def update_sale_items(db, account_id, operator, order_id, items, total_price=Non
         if dup_pids:
             raise BusinessError(code=ErrorCode.ORDER_DUPLICATE_PRODUCT, data={"product_ids": dup_pids})
 
+    if len(items) == 0:
+        # 整单删除形态：走 canonical 取消/删除路径（与 CancelOrder/DeleteOrder
+        # 同一条事件链），冲销统一由 sale_order.deleted 事件驱动；不在此直连
+        # orchestrator reverse——事件侧还会再冲一次，一次删除会写出两条
+        # sale_order_reversal 反向流水。cascade 会自动删除关联 items，避免
+        # 先删 items 再删 order 的双重删除警告
+        OrderLifecycle.cancel_or_delete_sale_order(
+            db=db, account_id=account_id, operator=operator,
+            order_id=order_id, delete=True,
+        )
+        return None
+
     from finance_orchestrator import FinanceOrchestrator
     orch = FinanceOrchestrator(db, account_id)
 
     old_status = order.status
 
     if old_status == OrderStatus.COMPLETED:
+        # 部分明细更新（删部分行）的冲红-重建路线：直连 orchestrator，不发取消/
+        # 删除事件
         orch.reverse_sale_order(order, operator, force=True)
-
-    if len(items) == 0:
-        # 直接删除 order，cascade 会自动删除关联 items，避免先删 items 再删 order 的双重删除警告
-        emit("sale_order.deleted", db=db, account_id=account_id, order=order,
-             operator=operator, old_status=old_status,
-             log_action="delete",
-             log_detail=f"删除销售单 {order.order_no}（商品行数归零自动删除）")
-        db.delete(order)
-        db.flush()
-        return None
 
     for item in order.items[:]:
         db.delete(item)
