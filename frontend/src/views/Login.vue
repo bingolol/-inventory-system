@@ -63,6 +63,38 @@
               />
             </el-form-item>
 
+            <el-form-item prop="taxpayer_type">
+              <el-select
+                v-model="form.taxpayer_type"
+                placeholder="纳税人身份（必选）"
+                size="large"
+                style="width: 100%"
+              >
+                <el-option
+                  v-for="value in enumsStore.getValues('taxpayer_type')"
+                  :key="value"
+                  :label="enumsStore.getLabel('taxpayer_type', value)"
+                  :value="value"
+                />
+              </el-select>
+            </el-form-item>
+
+            <el-form-item prop="urban_tax_rate_tier">
+              <el-select
+                v-model="form.urban_tax_rate_tier"
+                placeholder="城建税档次（必选）"
+                size="large"
+                style="width: 100%"
+              >
+                <el-option
+                  v-for="value in enumsStore.getValues('urban_tax_rate_tier')"
+                  :key="value"
+                  :label="enumsStore.getLabel('urban_tax_rate_tier', value)"
+                  :value="value"
+                />
+              </el-select>
+            </el-form-item>
+
             <el-form-item>
               <el-button
                 type="primary"
@@ -133,6 +165,7 @@
 import { ref, reactive, shallowRef, onMounted } from 'vue'
 import { useRouter } from 'vue-router'
 import { useAuthStore } from '../stores/auth'
+import { useEnumsStore } from '../stores/enums'
 import { User, Lock, Loading, CircleCheckFilled } from '@element-plus/icons-vue'
 import api from '../api/index'
 
@@ -141,6 +174,7 @@ const LockIcon = shallowRef(Lock)
 
 const router = useRouter()
 const auth = useAuthStore()
+const enumsStore = useEnumsStore()
 const formRef = ref(null)
 const loading = ref(false)
 const error = ref('')
@@ -152,6 +186,8 @@ const form = reactive({
   username: localStorage.getItem('saved_username') || '',
   password: '',
   confirmPassword: '',
+  taxpayer_type: '',
+  urban_tax_rate_tier: '',
 })
 
 const rules = {
@@ -167,6 +203,10 @@ const rules = {
       trigger: 'blur',
     },
   ],
+  // 建账必答项（后端 InitialSetupRequest 不设默认值）：纳税人身份决定按 1% 还是 13% 计税，
+  // 城建税档次决定 7%/5%/1%，均须用户显式选择，不猜默认。
+  taxpayer_type: [{ required: true, message: '请选择纳税人身份', trigger: 'change' }],
+  urban_tax_rate_tier: [{ required: true, message: '请选择城建税档次', trigger: 'change' }],
 }
 
 onMounted(async () => {
@@ -178,6 +218,10 @@ onMounted(async () => {
     }
     auth.logout()
   }
+
+  // 初始化表单的纳税人身份/城建税档次下拉取自全局枚举；
+  // /enums 账本无关，登录页无账本也可加载（拦截器公开端点）。
+  enumsStore.fetchEnums()
 
   // 检查系统是否已初始化，决定显示注册还是登录
   try {
@@ -197,8 +241,10 @@ async function handleRegister() {
   loading.value = true
   error.value = ''
   try {
-    await auth.register(form.username, form.password)
-    router.push('/')
+    await auth.register(form.username, form.password, form.taxpayer_type, form.urban_tax_rate_tier)
+    // 注册是首次建账动作：整页刷新让应用带着新令牌重新引导，
+    // Layout 挂载时才会把新建的账本列表加载出来（本页挂载时账本还不存在）。
+    window.location.href = '/'
   } catch (e) {
     error.value = e.response?.data?.detail || e.response?.data?.error?.message || '注册失败'
   } finally {

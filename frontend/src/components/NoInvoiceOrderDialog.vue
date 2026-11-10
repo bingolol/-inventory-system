@@ -79,12 +79,12 @@
         </el-table-column>
         <el-table-column label="数量" width="110">
           <template #default="{ row }">
-            <el-input-number v-model="row.quantity" :min="1" :precision="0" size="small" style="width:100px" />
+            <NumberInput v-model="row.quantity" :min="1" :precision="0" size="small" style="width:100px" />
           </template>
         </el-table-column>
         <el-table-column :label="priceColumnLabel" width="150">
           <template #default="{ row }">
-            <el-input-number v-model="row.price" :min="0" :precision="2" size="small" style="width:130px" />
+            <NumberInput v-model="row.price" :min="0" :precision="2" size="small" style="width:130px" />
           </template>
         </el-table-column>
         <el-table-column label="小计" width="110" align="right">
@@ -134,6 +134,7 @@ import { useEnumsStore } from '../stores/enums'
 import { useAccountStore } from '../stores/account'
 import { TAX_RATE_OPTIONS } from '../constants/taxRates'
 import { formatMoney } from '../utils/format'
+import NumberInput from './NumberInput.vue'
 import { today } from '../utils/date'
 import { handleError } from '../utils/errorHandler'
 import ordersApi from '../api/orders'

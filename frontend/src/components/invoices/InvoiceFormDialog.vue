@@ -184,7 +184,14 @@ function close() {
 }
 
 async function save() {
-  const payload = await buildPayload()
+  // 金额推导失败（网络/校验）时行内提示并中止，不带着旧值或零值继续提交
+  let payload
+  try {
+    payload = await buildPayload()
+  } catch (e) {
+    handleError(e, { defaultMsg: '金额推导失败，请检查票面金额和税率后重试' })
+    return
+  }
   if (!payload) return
   emit('submit', { id: props.invoice?.id, payload })
 }

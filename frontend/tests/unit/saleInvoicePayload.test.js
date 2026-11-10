@@ -131,3 +131,35 @@ describe('buildPurchaseInvoicePayload（与销售同构）', () => {
     expect(payload.amount_with_tax).toBe(113)
   })
 })
+
+describe('6 位小数单价行恒等（H1 回归：单价不得截成 2 位）', () => {
+  const form = { invoice_no: 'INV-6DEC', tax_rate: 0.01, business_date: '2026-11-11', payment_method: 'company' }
+
+  it('单价 12.3456 全精度下发，后端重算行净额后行三件套仍平', async () => {
+    const payload = await buildPurchaseInvoicePayload({
+      form,
+      accountName: '测试账本',
+      supplierName: '供应商甲',
+      items: [{ product_id: 7, quantity: 10, unit_price: 12.3456 }],
+    })
+    const line = payload.items[0]
+    // 截断成 12.35 会造成行净额 123.50 + 税额 1.23 ≠ 含税 124.69（实测报告 H1）
+    expect(line.unit_price).toBe(12.3456)
+    // 后端按 数量×单价 重算：10 × 12.3456 = 123.456 → HALF_UP 123.46
+    const netRecalc = halfUp2(10 * line.unit_price)
+    expect(netRecalc).toBe(123.46)
+    expect(netRecalc + Number(line.tax_amount)).toBeCloseTo(Number(line.amount_with_tax), 2)
+    expect(Number(line.tax_amount)).toBeCloseTo(1.23, 2)
+    expect(Number(line.amount_with_tax)).toBeCloseTo(124.69, 2)
+  })
+
+  it('整票三件套自洽', async () => {
+    const payload = await buildSaleInvoicePayload({
+      form: { ...form, customer_name: '客户乙' },
+      accountName: '测试账本',
+      items: [{ product_id: 7, quantity: 10, unit_price: 12.3456 }],
+    })
+    expect(payload.amount_without_tax).toBe(123.46)
+    expect(payload.amount_without_tax + payload.tax_amount).toBeCloseTo(payload.amount_with_tax, 2)
+  })
+})

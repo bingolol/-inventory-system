@@ -96,7 +96,10 @@ api.interceptors.request.use(async config => {
     return config
   }
   const method = config.method?.toUpperCase() || 'GET'
-  const PUBLIC_ENDPOINTS = ['GET /accounts', 'POST /accounts', 'GET /health']
+  // GET /enums 是账本无关的全局枚举（后端 main.py 直读常量，不读账本），
+  // 初始化/登录页无账本时也必须可用——不列进来会在拦截器里被本地拒绝，
+  // 表现为「系统选项加载失败」且网络层看不到该请求。
+  const PUBLIC_ENDPOINTS = ['GET /accounts', 'POST /accounts', 'GET /health', 'GET /enums']
   const isPublic = config.url?.startsWith('/auth/') || PUBLIC_ENDPOINTS.includes(`${method} ${config.url}`)
   if (!isPublic) {
     if (accountStore.currentAccountId !== requestAccountId) {
