@@ -147,6 +147,8 @@ class ErrorCode(str, Enum):
     KNOWLEDGE_RULE_SOURCE_CONFLICT = 'KNOWLEDGE_RULE_SOURCE_CONFLICT'
     KNOWLEDGE_RULE_VERSION_CONFLICT = 'KNOWLEDGE_RULE_VERSION_CONFLICT'
     CASH_FLOW_STATEMENT_INVALID = "CASH_FLOW_STATEMENT_INVALID"
+    # 凭证（AccountMove）按 ID 查不到：领域缺失语义，不再用 VALIDATION_ERROR 顶替
+    JOURNAL_MOVE_NOT_FOUND = "JOURNAL_MOVE_NOT_FOUND"
 
     # 商品 (5xxx)
     PRODUCT_NOT_FOUND = "PRODUCT_NOT_FOUND"
@@ -572,6 +574,11 @@ ERROR_REGISTRY: dict[ErrorCode, tuple[int, ActionType, str, str]] = {
         422, ActionType.USER_CONFIRM,
         "现金流量表公式错误: {message}",
         "STOP_RETRYING. 现金流量表数据不一致，请检查各项金额计算是否正确。"
+    ),
+    ErrorCode.JOURNAL_MOVE_NOT_FOUND: (
+        404, ActionType.NONE,
+        "凭证不存在: move_id={move_id}",
+        "STOP_RETRYING. 凭证不存在，请检查凭证ID是否正确，或先确认该账本已建总账。"
     ),
 
     # 商品
@@ -1004,6 +1011,15 @@ def invoice_input_error(field: str, details: str, **context: Any) -> BusinessErr
     return BusinessError(code=ErrorCode.INVOICE_FACE_INVALID,
                          data={'field': field, 'details': details, **context},
                          action_data={'fields': [field]})
+
+
+def semantic_details_error(code: ErrorCode, details: str) -> BusinessError:
+    """异常出口的语义化包装（Error-AP1）：响应 details 只给用户可读的话术。
+
+    异常原文由调用方 logger 留痕；响应里不透传 str(e)，与同文件兄弟分支的
+    通用话术形状一致（如「创建现金流水失败」「更新销售单失败，请检查输入数据」）。
+    """
+    return BusinessError(code=code, data={"details": details})
 
 
 # 「账本尚无任何银行账户」场景共用消息：此时无具体 bank_account_id 可填模板，

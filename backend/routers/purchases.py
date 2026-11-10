@@ -1,19 +1,17 @@
 from fastapi import APIRouter, Depends
 from sqlalchemy.orm import Session
 from database import get_db
-from models import PurchaseOrder
 from errors import BusinessError, ErrorCode
 from account_dep import get_account_id, get_operator
 from dependencies import Pagination, DateRange
-from utils import get_or_404, Q2
+from utils import Q2
 from utils.price import ROUND_HALF_UP
-from image_utils import delete_old_image
 import schemas, crud
 from uow import unit_of_work
 from commands.base import dispatch
 from commands.orders import (
     CancelOrder,
-    DeleteOrder, UpdateOrderItems,
+    UpdateOrderItems,
     UpdateOrderFields, ReturnOrder,
     ConfirmSuspendedOrder,
     CreateNoInvoicePurchase, audit_rejected_no_invoice,
@@ -190,8 +188,9 @@ def update_purchase(purchase_id: int, data: schemas.PurchaseOrderUpdate, account
             # 获取最新 order 对象
             if order is None:
                 order = crud.get_purchase_order(db, account_id, purchase_id)
-        except ValueError as e:
-            raise BusinessError(code=ErrorCode.VALIDATION_ERROR, data={"details": str(e)})
+        except ValueError:
+            # 异常原文不进响应（Error-AP1），与销售单更新分支同形状
+            raise BusinessError(code=ErrorCode.VALIDATION_ERROR, data={"details": "更新采购单失败，请检查输入数据"})
 
     if not order:
         raise BusinessError(code=ErrorCode.ORDER_NOT_FOUND, data={"order_type": "采购单", "order_id": purchase_id})
@@ -326,18 +325,14 @@ def return_purchase(
 
 @router.delete("/{purchase_id}")
 def delete_purchase(purchase_id: int, account_id: int = Depends(get_account_id), operator: str = Depends(get_operator), db: Session = Depends(get_db)):
-    order = get_or_404(db, PurchaseOrder, purchase_id, account_id)
-    if order.image_url:
-        delete_old_image(order.image_url)
-    with unit_of_work(db):
-        dispatch(DeleteOrder(order_type="purchase", account_id=account_id, operator=operator, order_id=purchase_id), db)
-    
-    result = OperationResult(
-        operation=OperationType.DELETE,
-        entity_type=EntityType.PURCHASE_ORDER,
-        entity_id=purchase_id,
-        summary=f"采购单 {order.order_no} 删除成功",
-        ai_hint="采购单已删除。",
-        data={"purchase_id": purchase_id, "order_no": order.order_no},
-    changes={}, success=True)
-    return result.to_dict()
+    """采购单不允许物理删除：取消走 POST /api/purchases/{id}/cancel（保留审计轨迹+冲红凭证库存）。
+
+    本路由平时被只读中间件拦下（READONLY_DATA 403），函数体不执行；
+    这条引导性 raise 是中间件被绕过时的兜底，不静默删账。
+    """
+    raise BusinessError(
+        code=ErrorCode.VALIDATION_ERROR,
+        data={"details": "采购单不支持物理删除，请使用 POST /api/purchases/{purchase_id}/cancel 取消"
+                         "（保留审计轨迹+冲红凭证库存）"},
+        ai_instruction="STOP_RETRYING. 采购单不允许物理删除，请使用取消接口。",
+    )

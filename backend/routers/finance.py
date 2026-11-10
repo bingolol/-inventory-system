@@ -170,8 +170,8 @@ def get_journal_move(
     ledger_id = existing_ledger_id(db, account_id)
     if ledger_id is None:
         raise BusinessError(
-            code=ErrorCode.VALIDATION_ERROR,
-            data={"details": f"凭证不存在: {move_id}",}
+            code=ErrorCode.JOURNAL_MOVE_NOT_FOUND,
+            data={"move_id": move_id}
         )
 
     move = db.query(AccountMove).filter(
@@ -181,8 +181,8 @@ def get_journal_move(
 
     if not move:
         raise BusinessError(
-            code=ErrorCode.VALIDATION_ERROR,
-            data={"details": f"凭证不存在: {move_id}",}
+            code=ErrorCode.JOURNAL_MOVE_NOT_FOUND,
+            data={"move_id": move_id}
         )
 
     acct_ids = list(set(

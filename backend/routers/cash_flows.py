@@ -1,5 +1,5 @@
 from fastapi import APIRouter, Depends, Query
-from errors import BusinessError, ErrorCode, ActionType
+from errors import BusinessError, ErrorCode, ActionType, semantic_details_error
 from sqlalchemy.orm import Session
 from utils import get_or_404
 from database import get_db
@@ -28,8 +28,9 @@ def get_cash_flow_statement(
 ):
     try:
         return crud.generate_cash_flow_statement(db, account_id, start_date, end_date)
-    except Exception as e:
-        raise BusinessError(code=ErrorCode.INTERNAL_ERROR, message=f"生成现金流量表失败: {str(e)}")
+    except Exception:
+        # 异常原文不进响应（Error-AP1），语义化话术与同文件创建分支同形状
+        raise semantic_details_error(ErrorCode.INTERNAL_ERROR, "生成现金流量表失败")
 
 
 @router.post("/transactions", response_model=schemas.CashFlowTransactionOut)
@@ -124,7 +125,7 @@ def reverse_cash_transaction(
 
     op = OperationResult(
         operation=OperationType.UPDATE,
-        entity_type=EntityType.EXPENSE,
+        entity_type=EntityType.CASH_FLOW,
         entity_id=transaction_id,
         summary=f"现金流水 #{transaction_id} 已红冲",
         ai_hint="现金流水凭证已冲红，原记录保留（审计可追溯）。",

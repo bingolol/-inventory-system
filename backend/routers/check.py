@@ -8,7 +8,7 @@ from decimal import Decimal
 from database import get_db
 from models import Product, Supplier, Customer, Inventory, Expense
 from account_dep import get_account_id
-from errors import BusinessError, ErrorCode
+from errors import BusinessError, ErrorCode, legal_values_text
 from utils import _d
 
 router = APIRouter()
@@ -105,11 +105,11 @@ def check_expense(
     if category not in EXPENSE_CATEGORIES:
         can_proceed = False
         warnings.append(f"费用类别不合法: {category}")
-        suggestions.append(f"合法类别: {EXPENSE_CATEGORIES}")
+        suggestions.append(f"合法值: {legal_values_text(EXPENSE_CATEGORIES)}")
 
     return {
         "can_proceed": can_proceed,
         "warnings": warnings,
         "suggestions": suggestions,
-        "ai_instruction": f"STOP_RETRYING. 费用类别不合法，请使用正确的类别: {EXPENSE_CATEGORIES}" if not can_proceed else "操作可行，可以继续。"
+        "ai_instruction": f"STOP_RETRYING. 费用类别不合法，请使用正确的类别，合法值: {legal_values_text(EXPENSE_CATEGORIES)}" if not can_proceed else "操作可行，可以继续。"
     }

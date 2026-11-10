@@ -5,8 +5,8 @@ from database import get_db
 from account_dep import get_account_id, get_operator
 import schemas, crud
 from uow import unit_of_work
-from commands.base import dispatch, dispatch_safe
-from commands.finance_commands import CreateOpeningBalance, DeleteOpeningBalance, UpdateOpeningBalance
+from commands.base import dispatch_safe
+from commands.finance_commands import CreateOpeningBalance
 from errors import BusinessError, ErrorCode
 from operation_result import OperationResult, EntityType, OperationType
 
@@ -117,40 +117,27 @@ def get_opening_balance(opening_balance_id: int, account_id: int = Depends(get_a
 
 @router.put("/{opening_balance_id}")
 def update_opening_balance(opening_balance_id: int, data: schemas.OpeningBalanceUpdate, account_id: int = Depends(get_account_id), operator: str = Depends(get_operator), db: Session = Depends(get_db)):
-    """更新期初余额（业务数据门禁在命令层，见 services/opening_balance_lock.py）"""
-    with unit_of_work(db):
-        cmd = UpdateOpeningBalance(
-            account_id=account_id,
-            operator=operator,
-            opening_balance_id=opening_balance_id,
-            date=data.date,
-            cash_balance=data.cash_balance,
-            bank_balance=data.bank_balance,
-            accounts_receivable=data.accounts_receivable,
-            inventory_value=data.inventory_value,
-            fixed_assets_original=data.fixed_assets_original,
-            accumulated_depreciation=data.accumulated_depreciation,
-            intangible_assets_original=data.intangible_assets_original,
-            accumulated_amortization=data.accumulated_amortization,
-            accounts_payable=data.accounts_payable,
-            tax_payable=data.tax_payable,
-            long_term_borrowings=data.long_term_borrowings,
-            paid_in_capital=data.paid_in_capital,
-            retained_earnings=data.retained_earnings,
-        )
-        opening_balance = dispatch_safe(cmd, db, "更新期初余额失败，请检查输入数据")
-    db.refresh(opening_balance)
-    return _build_ob_out(opening_balance)
+    """期初余额不允许直接修改：更正走 POST /api/opening-balances 新建期初。
+
+    本路由平时被只读中间件拦下（READONLY_DATA 403），函数体不执行；
+    这条引导性 raise 是中间件被绕过时的兜底，不静默改账。
+    """
+    raise BusinessError(
+        code=ErrorCode.VALIDATION_ERROR,
+        data={"details": "期初余额不支持直接修改，请使用 POST /api/opening-balances 创建新期初"},
+        ai_instruction="STOP_RETRYING. 期初余额已锁定，请使用新建期初接口。",
+    )
 
 
 @router.delete("/{opening_balance_id}")
 def delete_opening_balance(opening_balance_id: int, account_id: int = Depends(get_account_id), operator: str = Depends(get_operator), db: Session = Depends(get_db)):
-    """删除期初余额（业务数据门禁在命令层，见 services/opening_balance_lock.py）"""
-    with unit_of_work(db):
-        if not dispatch(DeleteOpeningBalance(
-            account_id=account_id,
-            operator=operator,
-            opening_balance_id=opening_balance_id,
-        ), db):
-            raise BusinessError(code=ErrorCode.ORDER_NOT_FOUND, data={"order_type": "期初余额", "order_id": opening_balance_id})
-    return {"message": "期初余额已删除"}
+    """期初余额不允许物理删除：更正走 POST /api/opening-balances 新建期初。
+
+    本路由平时被只读中间件拦下（READONLY_DATA 403），函数体不执行；
+    这条引导性 raise 是中间件被绕过时的兜底，不静默删账。
+    """
+    raise BusinessError(
+        code=ErrorCode.VALIDATION_ERROR,
+        data={"details": "期初余额不支持物理删除，请使用 POST /api/opening-balances 创建新期初"},
+        ai_instruction="STOP_RETRYING. 期初余额已锁定，请使用新建期初接口。",
+    )

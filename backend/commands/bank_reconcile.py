@@ -48,9 +48,26 @@ class ImportBankStatementHandler(CommandHandler):
         db.add(stmt); db.flush()
 
         for line in cmd.lines or []:
+            # 交易日期缺失/格式坏是调用方可修正的输入错误：422 + 可读字段名，
+            # 不以 KeyError/ValueError 裸抛成 500
+            raw_date = str(line.get("transaction_date") or "").strip()
+            if not raw_date:
+                raise BusinessError(
+                    code=ErrorCode.VALIDATION_ERROR,
+                    data={"details": "对账单行缺少交易日期 transaction_date（YYYY-MM-DD），"
+                                     "请按银行对账单原文逐行补齐后重新导入",},
+                )
+            try:
+                transaction_date = datetime.strptime(raw_date, "%Y-%m-%d").date()
+            except ValueError:
+                raise BusinessError(
+                    code=ErrorCode.VALIDATION_ERROR,
+                    data={"details": f"对账单行交易日期 transaction_date「{raw_date}」不是 YYYY-MM-DD 格式，"
+                                     "请按银行对账单原文核对后重新导入",},
+                )
             db.add(models_bank.BankStatementLine(
                 statement_id=stmt.id,
-                transaction_date_l1=datetime.strptime(line["transaction_date"], "%Y-%m-%d").date(),
+                transaction_date_l1=transaction_date,
                 amount_l1=line.get("amount", 0), description=line.get("description", ""),
             ))
 

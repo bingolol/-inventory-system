@@ -4,7 +4,7 @@
 from fastapi import APIRouter, Depends, Query
 from sqlalchemy.orm import Session
 from typing import Optional
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 
 from database import get_db
 from schemas import TaxReport, TaxReportMonth, InvoiceOut, InvoiceDisplaySummary
@@ -12,7 +12,7 @@ from account_dep import get_account_id
 from decimal import Decimal
 from utils import Q2, _d
 from utils.price import ROUND_HALF_UP
-from utils.period import quarter_bounds
+from utils.period import month_start, next_month_start, quarter_bounds
 from errors import BusinessError, ErrorCode
 from crud.finance import aggregate_vat_invoices
 from crud.finance.tax_declarations import compute_carry_forward
@@ -154,11 +154,11 @@ async def get_tax_report_monthly(
     if month < 1 or month > 12:
         raise BusinessError(code=ErrorCode.VALIDATION_ERROR, data={"details": "月份必须在 1-12 之间"})
 
-    start_date = datetime(year, month, 1)
-    if month == 12:
-        end_date = datetime(year + 1, 1, 1)
-    else:
-        end_date = datetime(year, month + 1, 1)
+    # 月界由 utils/period 派生：next_month_start 统一处理 12 月跨年，不手写 year+1 分支；
+    # 下游 aggregate_vat_invoices 按 datetime 消费（内部取 .date()），combine 回 datetime
+    month_begin = month_start(date(year, month, 1))
+    start_date = datetime.combine(month_begin, datetime.min.time())
+    end_date = datetime.combine(next_month_start(month_begin), datetime.min.time())
 
     data = _calculate_tax_data(db, account_id, start_date, end_date)
 

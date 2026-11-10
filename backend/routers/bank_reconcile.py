@@ -1,5 +1,6 @@
 """银行对账 API"""
 from datetime import datetime
+from decimal import Decimal
 from typing import List, Literal, Optional
 
 from fastapi import APIRouter, Depends, Query
@@ -15,7 +16,7 @@ from commands.bank_reconcile import (
     ImportBankStatement, ReconcileBank, ForceMatchBankReconciliation,
     ConfirmBankReconciliation, GenerateReconciliationEntry,
 )
-from errors import BusinessError, ErrorCode
+from errors import BusinessError, ErrorCode, semantic_details_error
 from commands.bank_commands import CreateBankEntry
 from lineage import reads
 from models_bank import BankReconciliation, BankStatement, BankStatementLine, ReconciliationItem
@@ -25,15 +26,16 @@ router = APIRouter()
 
 class StmtLine(BaseModel):
     transaction_date: str
-    amount: float
+    # 金额是十进制真相（对账单原文数字），不用 float 承载，避免二进制浮点伪差
+    amount: Decimal
     description: str = ""
 
 
 class ImportStatementBody(BaseModel):
     period_start: str
     period_end: str
-    opening_balance: float
-    closing_balance: float
+    opening_balance: Decimal
+    closing_balance: Decimal
     lines: List[StmtLine] = []
 
 
@@ -58,10 +60,8 @@ def import_bank_statement(
         raise
     except Exception as e:
         logger.error(f"导入对账单失败: {e}\n{traceback.format_exc()}")
-        raise BusinessError(
-            code=ErrorCode.VALIDATION_ERROR,
-            data={"details": f"导入对账单失败: {str(e)}",}
-        )
+        # 异常原文只进日志，响应给语义化话术（Error-AP1）
+        raise semantic_details_error(ErrorCode.VALIDATION_ERROR, "导入对账单失败")
 
 
 @router.get("/bank/statement/{stmt_id}")
@@ -107,7 +107,16 @@ def reconcile_bank(
 ):
     import json, traceback, logging
     logger = logging.getLogger("inventory")
-    seeds = json.loads(seed) if seed else []
+    seeds: list = []
+    if seed:
+        try:
+            seeds = json.loads(seed)
+        except ValueError as exc:
+            # 坏 JSON 是调用方可修正的输入错误：422 + 解析器给出的原因位置，不落到 500
+            raise semantic_details_error(
+                ErrorCode.VALIDATION_ERROR,
+                f"对账单 JSON 解析失败：{exc}。seed 须为 JSON 数组字符串（期初未达账项种子）",
+            )
     try:
         with unit_of_work(db):
             return dispatch(ReconcileBank(
@@ -118,9 +127,10 @@ def reconcile_bank(
         raise
     except Exception as e:
         logger.error(f"银行对账失败 period={period}: {e}\n{traceback.format_exc()}")
-        raise BusinessError(
-            code=ErrorCode.VALIDATION_ERROR,
-            data={"details": f"银行对账失败: {str(e)}。请确认：1) 已导入对账单 2) 银行账户存在 3) 期初银行流水已录入",}
+        # 异常原文只进日志，响应给语义化话术（Error-AP1）
+        raise semantic_details_error(
+            ErrorCode.VALIDATION_ERROR,
+            "银行对账失败。请确认：1) 已导入对账单 2) 银行账户存在 3) 期初银行流水已录入",
         )
 
 

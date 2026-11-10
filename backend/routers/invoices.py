@@ -18,7 +18,7 @@ from schemas import (
     InvoiceListResponse, InvoiceListSummary,
 )
 from account_dep import get_account_id, get_operator
-from enums import InvoiceDirection, InvoiceType
+from enums import CertificationStatus, InvoiceDirection, InvoiceType
 from image_utils import delete_old_image
 from uow import unit_of_work
 from commands.base import dispatch
@@ -278,7 +278,7 @@ async def quick_create_invoice(
                     asset_status=fa.asset_status,
                     # 快捷录入的发票默认无需进项认证，与下方普通创建分支同一入口口径；
                     # 需要认证的票走收件确认（带抵扣结论）或 /certify 通道显式改判
-                    certification_status='n_a')
+                    certification_status=CertificationStatus.N_A)
                 result = dispatch(cmd, db)
                 db_invoice = result[EntityType.INVOICE.value]
                 db_asset = result["asset"]
@@ -316,7 +316,7 @@ async def quick_create_invoice(
                     change_date=invoice.change_date,
                     review_status=invoice.review_status,
                     review_reason=invoice.review_reason,
-                certification_status='n_a')
+                certification_status=CertificationStatus.N_A)
                 db_invoice = dispatch(cmd, db)
                 db_asset = None
     except ValueError as e:
@@ -398,7 +398,7 @@ async def upload_pdf(
                 issue_date=issue_date,
                 pdf_path=file_path,
                 notes=notes,
-            certification_status='n_a', items=[], payment_method='company')
+            certification_status=CertificationStatus.N_A, items=[], payment_method='company')
             db_invoice = dispatch(cmd, db)
     except IntegrityError:
         raise BusinessError(code=ErrorCode.INVOICE_DUPLICATE_NUMBER, data={"invoice_number": invoice_no})
@@ -599,18 +599,6 @@ async def delete_invoice(
         data={"details": f"发票不支持物理删除，请使用 POST /api/invoices/{invoice_id}/reverse 冲红"},
         ai_instruction="STOP_RETRYING. 发票不允许物理删除，请使用冲红接口。"
     )
-
-    # 以下为历史实现，仅供引用
-    # (keep the rest of the function for reference)
-    result = OperationResult(
-        operation=OperationType.DELETE,
-        entity_type=EntityType.INVOICE,
-        entity_id=invoice_id,
-        summary=f"发票已废弃删除",
-        ai_hint="请使用冲红接口。",
-        data={"invoice_id": invoice_id, "invoice_no": invoice_id},
-    changes={}, success=True)
-    return result.to_dict()
 
 
 # ── 金额推导预填（T2/#114）：本端点不做任何算术，计算只经 utils/price.py ──

@@ -185,7 +185,6 @@ MESSAGE_OVERRIDE_BASELINE = {
     "middleware/readonly_middleware.py": 1,
     "routers/backup.py": 2,
     "routers/bank_transactions.py": 1,
-    "routers/cash_flows.py": 1,
     "routers/confirm.py": 2,
 }
 

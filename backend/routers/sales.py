@@ -1,19 +1,17 @@
 from fastapi import APIRouter, Depends
 from sqlalchemy.orm import Session
 from database import get_db
-from models import SaleOrder
 from errors import BusinessError, ErrorCode
 from account_dep import get_account_id, get_operator
 from dependencies import Pagination, DateRange
-from utils import get_or_404, Q2
+from utils import Q2
 from utils.price import ROUND_HALF_UP
-from image_utils import delete_old_image
 import schemas, crud
 from uow import unit_of_work
 from commands.base import dispatch
 from commands.orders import (
     CancelOrder, RestoreOrder,
-    DeleteOrder, UpdateOrderItems,
+    UpdateOrderItems,
     UpdateOrderFields, ReturnOrder,
     ConfirmSuspendedOrder,
     CreateNoInvoiceSale, audit_rejected_no_invoice_sale,
@@ -335,18 +333,14 @@ def return_sale(
 
 @router.delete("/{sale_id}")
 def delete_sale(sale_id: int, account_id: int = Depends(get_account_id), operator: str = Depends(get_operator), db: Session = Depends(get_db)):
-    order = get_or_404(db, SaleOrder, sale_id, account_id)
-    if order.image_url:
-        delete_old_image(order.image_url)
-    with unit_of_work(db):
-        dispatch(DeleteOrder(order_type="sale", account_id=account_id, operator=operator, order_id=sale_id), db)
-    
-    result = OperationResult(
-        operation=OperationType.DELETE,
-        entity_type=EntityType.SALE_ORDER,
-        entity_id=sale_id,
-        summary=f"销售单 {order.order_no} 删除成功",
-        ai_hint="销售单已删除。",
-        data={"sale_id": sale_id, "order_no": order.order_no},
-    changes={}, success=True)
-    return result.to_dict()
+    """销售单不允许物理删除：取消走 POST /api/sales/{id}/cancel（保留审计轨迹+冲红凭证库存）。
+
+    本路由平时被只读中间件拦下（READONLY_DATA 403），函数体不执行；
+    这条引导性 raise 是中间件被绕过时的兜底，不静默删账。
+    """
+    raise BusinessError(
+        code=ErrorCode.VALIDATION_ERROR,
+        data={"details": "销售单不支持物理删除，请使用 POST /api/sales/{sale_id}/cancel 取消"
+                         "（保留审计轨迹+冲红凭证库存）"},
+        ai_instruction="STOP_RETRYING. 销售单不允许物理删除，请使用取消接口。",
+    )
