@@ -1,5 +1,5 @@
 import { describe, it, expect, afterEach } from 'vitest'
-import { mount } from '@vue/test-utils'
+import { mount, flushPromises } from '@vue/test-utils'
 import { ElInputNumber } from 'element-plus'
 import NumberInput from '../../src/components/NumberInput.vue'
 
@@ -32,7 +32,7 @@ async function simulateTyping(wrapper, text) {
   // EP el-input 的 handleInput 是 async（内部 await nextTick），事件链需数拍微任务才落到 emit
   await wrapper.vm.$nextTick()
   await wrapper.vm.$nextTick()
-  await new Promise(resolve => setTimeout(resolve, 0))
+  await flushPromises()
 }
 
 describe('NumberInput 外部改值时的显示-数据一致性', () => {
