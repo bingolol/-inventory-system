@@ -33,7 +33,9 @@ async function buildAmounts(form, items) {
     return {
       product_id: it.product_id,
       quantity: it.quantity,
-      unit_price: round2(it.unit_price),
+      // 单价保持全精度下发：后端按「数量 × 单价」重算行净额（line_amount_from），
+      // 这里截成 2 位会出现「净额(123.50) + 税额(1.23) ≠ 含税(124.69)」的行不平。
+      unit_price: it.unit_price,
       rate,
       lineAmount,
     }

@@ -11,12 +11,12 @@
       </el-table-column>
       <el-table-column label="数量" width="100">
         <template #default="{ row }">
-          <el-input-number v-model="row.quantity" :min="1" size="small" style="width:90px" />
+          <NumberInput v-model="row.quantity" :min="1" size="small" style="width:90px" />
         </template>
       </el-table-column>
       <el-table-column label="单价" width="120">
         <template #default="{ row }">
-          <el-input-number v-model="row.unit_price" :min="0" :precision="6" size="small" style="width:110px" />
+          <NumberInput v-model="row.unit_price" :min="0" :precision="6" size="small" style="width:110px" />
         </template>
       </el-table-column>
       <el-table-column label="小计" width="100">
@@ -34,7 +34,7 @@
         <div style="float:right;display:flex;align-items:center;gap:8px;">
           <span class="subtotal-label">明细合计: ¥{{ formatMoney(orderTotal) }}</span>
           <span class="subtotal-arrow">→</span>
-          <el-input-number v-model="totalPriceModel" :precision="2" :min="0" size="small" placeholder="自定义金额" style="width:130px;" />
+          <NumberInput v-model="totalPriceModel" :precision="2" :min="0" size="small" placeholder="自定义金额" style="width:130px;" />
           <span class="total-amount">订单总额: ¥{{ formatMoney(totalPriceModel ?? orderTotal) }}</span>
         </div>
       </template>
@@ -48,6 +48,7 @@
 <script setup>
 import { Delete, Plus } from '@element-plus/icons-vue'
 import { formatMoney } from '../utils/format'
+import NumberInput from './NumberInput.vue'
 
 const props = defineProps({
   /** 明细行数组（引用类型，直接操作） */

@@ -73,8 +73,13 @@ export const useAuthStore = defineStore('auth', {
       return data
     },
 
-    async register(username, password) {
-      const data = await api.post('/auth/register', { username, password })
+    async register(username, password, taxpayerType, urbanTaxRateTier) {
+      const data = await api.post('/auth/register', {
+        username,
+        password,
+        taxpayer_type: taxpayerType,
+        urban_tax_rate_tier: urbanTaxRateTier,
+      })
       this.accessToken = data.access_token
       this.refreshToken = data.refresh_token
       this.username = data.username

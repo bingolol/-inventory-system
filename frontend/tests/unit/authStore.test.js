@@ -74,4 +74,18 @@ describe('auth store 角色字段', () => {
     expect(store.role).toBe('')
     expect(localStorage.getItem('auth_role')).toBeNull()
   })
+
+  it('注册载荷携带建账必答项 taxpayer_type 与 urban_tax_rate_tier（D1）', async () => {
+    api.post.mockResolvedValueOnce(LOGIN_RESPONSE)
+    const store = useAuthStore()
+
+    await store.register('bigboss', 'secret-123', 'small_scale', 'city')
+
+    expect(api.post).toHaveBeenCalledWith('/auth/register', {
+      username: 'bigboss',
+      password: 'secret-123',
+      taxpayer_type: 'small_scale',
+      urban_tax_rate_tier: 'city',
+    })
+  })
 })

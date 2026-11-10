@@ -297,12 +297,26 @@ function onPartnerChange(name) {
 
 function _showCreateFeedback(validItems) {
   const fb = term.value.feedback
+  // 库存回执按事实分流：商品是否跟踪库存（track_inventory=false 不产生扣减），
+  // 不能对不跟踪库存的商品显示「库存扣减」。
+  const untrackedCount = validItems.filter((i) => {
+    const product = products.value.find(p => p.id === i.product_id)
+    return product ? product.track_inventory === false : false
+  }).length
+  let inventoryDetail
+  if (untrackedCount === 0) {
+    inventoryDetail = { label: fb.inventoryLabel, value: fb.inventoryValue || `${validItems.length} 种` }
+  } else if (untrackedCount === validItems.length) {
+    inventoryDetail = { label: '库存', value: '商品不跟踪库存，无扣减' }
+  } else {
+    inventoryDetail = { label: fb.inventoryLabel, value: `${fb.inventoryValue || '零售出库'}（${untrackedCount} 种商品不跟踪库存）` }
+  }
   orderForm.operationFeedback.value = {
     show: true,
     type: 'success',
     message: fb.createSuccess,
     details: [
-      { label: fb.inventoryLabel, value: fb.inventoryValue || `${validItems.length} 种` },
+      inventoryDetail,
       ...(fb.itemCountLabel ? [{ label: fb.itemCountLabel, value: `${validItems.length} 种` }] : []),
       ...(fb.totalQtyLabel ? [{ label: fb.totalQtyLabel, value: `${validItems.reduce((sum, i) => sum + i.quantity, 0)} 件` }] : [])
     ]
