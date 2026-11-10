@@ -1,6 +1,8 @@
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 from typing import Optional
 from datetime import datetime
+
+from .common import reject_blank_name
 
 
 class SupplierBase(BaseModel):
@@ -12,7 +14,10 @@ class SupplierBase(BaseModel):
 
 
 class SupplierCreate(SupplierBase):
-    pass
+    @field_validator("name")
+    @classmethod
+    def _name_not_blank(cls, value):
+        return reject_blank_name(value)
 
 
 class SupplierUpdate(BaseModel):
@@ -21,6 +26,11 @@ class SupplierUpdate(BaseModel):
     phone: Optional[str] = None
     address: Optional[str] = None
     notes: Optional[str] = None
+
+    @field_validator("name")
+    @classmethod
+    def _name_not_blank(cls, value):
+        return reject_blank_name(value)
 
 
 class SupplierOut(SupplierBase):
@@ -39,7 +49,10 @@ class CustomerBase(BaseModel):
 
 
 class CustomerCreate(CustomerBase):
-    pass
+    @field_validator("name")
+    @classmethod
+    def _name_not_blank(cls, value):
+        return reject_blank_name(value)
 
 
 class CustomerUpdate(BaseModel):
@@ -48,6 +61,11 @@ class CustomerUpdate(BaseModel):
     phone: Optional[str] = None
     address: Optional[str] = None
     notes: Optional[str] = None
+
+    @field_validator("name")
+    @classmethod
+    def _name_not_blank(cls, value):
+        return reject_blank_name(value)
 
 
 class CustomerOut(CustomerBase):

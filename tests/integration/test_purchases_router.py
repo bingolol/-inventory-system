@@ -163,3 +163,139 @@ class TestDeletePurchase:
             client, HEADERS, _supplier_name(sjson), pid, qty=1, unit_price=10, tax_rate=0.13)
         resp2 = client.delete(f"/api/purchases/{purchase_id}", headers=HEADERS)
         assert resp2.status_code == 403
+
+
+def _create_sale_via_invoice(client, product_id, qty, unit_price, tax_rate=0):
+    """销项发票自动生成销售单（同 factories.api_create_sale 的造数口径）"""
+    from factories import api_create_sale
+    sale_id, _ = api_create_sale(client, HEADERS, product_id, customer_id=None,
+                                 qty=qty, unit_price=unit_price, tax_rate=tax_rate)
+    return sale_id
+
+
+def _error_body(resp):
+    """409 错误体可能被 AI Gateway 包进 entity 信封（同 test_legal_value_messages 口径）"""
+    payload = resp.json()
+    if "error" in payload:
+        return payload["error"]
+    entity = payload.get("entity") or {}
+    assert "error" in entity, f"错误响应结构变化：{payload}"
+    return entity["error"]
+
+
+class TestCancelCostPoolGuard:
+    """整单取消的库存价值穿底守卫（PURCHASE_CANCEL_COST_POOL_INSUFFICIENT）
+
+    库存池被销售出库按移动加权消耗后，取消采购按原流水成本冲回会把
+    Inventory.total_value_l4 冲成负数；守卫在库存事件处理器里拒绝，
+    unit_of_work 整体回滚：单据状态不变、无冲红库存流水、无冲红凭证。
+    场景（数量守卫放行、价值穿底）：A 单 5@10 + B 单 5@2 → 池 60 →
+    销售 5 件按均价 6 出库 → 池 qty 5 / value 30 → 取消 A 需冲回 50。
+    """
+
+    def _pool(self, db, product_id):
+        from models import Inventory
+        return db.query(Inventory).filter(
+            Inventory.account_id == get_account_id(),
+            Inventory.product_id == product_id,
+        ).first()
+
+    def test_cancel_rejected_and_rolls_back(self, client, db):
+        from models import AccountMove, StockMove
+
+        sid, sjson = api_create_supplier(client, HEADERS)
+        pid, _ = api_create_product(client, HEADERS)
+        supplier_name = _supplier_name(sjson)
+        purchase_a, _ = _create_purchase_via_invoice(
+            client, HEADERS, supplier_name, pid, qty=5, unit_price=10, tax_rate=0)
+        purchase_b, _ = _create_purchase_via_invoice(
+            client, HEADERS, supplier_name, pid, qty=5, unit_price=2, tax_rate=0)
+        sale_id = _create_sale_via_invoice(client, pid, qty=5, unit_price=6)
+
+        pool = self._pool(db, pid)
+        assert pool.quantity_l4 == 5, pool.quantity_l4
+        assert float(pool.total_value_l4) == 30.00, pool.total_value_l4
+
+        resp = client.post(f"/api/purchases/{purchase_a}/cancel", headers=HEADERS)
+        assert resp.status_code == 409, resp.text
+        error = _error_body(resp)
+        assert error["code"] == "PURCHASE_CANCEL_COST_POOL_INSUFFICIENT", error
+        # 文案要素：商品名、当前库存价值、需冲回金额、指引
+        detail = error["data"]
+        assert detail["current_value"] == 30.0, detail
+        assert detail["reversal_amount"] == 50.0, detail
+        assert "30.00" in error["message"] and "50.00" in error["message"], error["message"]
+        assert "红冲" in error["message"], error["message"]
+
+        # 回滚钉子：单据状态不变、无冲红库存流水、无冲红凭证、库存价值未被改写
+        assert client.get(f"/api/purchases/{purchase_a}", headers=HEADERS).json()["status"] == "completed"
+        assert db.query(StockMove).filter(
+            StockMove.source_type == "purchase_order_reversal",
+            StockMove.source_id == purchase_a,
+        ).count() == 0
+        assert db.query(AccountMove).filter(
+            AccountMove.source_type == "purchase_order",
+            AccountMove.source_id == purchase_a,
+            AccountMove.is_reversal == True,  # noqa: E712
+        ).count() == 0
+        db.expire_all()
+        pool = self._pool(db, pid)
+        assert float(pool.total_value_l4) == 30.00, pool.total_value_l4
+        assert pool.quantity_l4 == 5, pool.quantity_l4
+
+    def test_cancel_succeeds_after_sale_reversed(self, client, db):
+        """先取消消耗池子的销售单，取消采购即恢复放行（守卫不堵合法路径）"""
+        sid, sjson = api_create_supplier(client, HEADERS)
+        pid, _ = api_create_product(client, HEADERS)
+        supplier_name = _supplier_name(sjson)
+        purchase_a, _ = _create_purchase_via_invoice(
+            client, HEADERS, supplier_name, pid, qty=5, unit_price=10, tax_rate=0)
+        purchase_b, _ = _create_purchase_via_invoice(
+            client, HEADERS, supplier_name, pid, qty=5, unit_price=2, tax_rate=0)
+        sale_id = _create_sale_via_invoice(client, pid, qty=5, unit_price=6)
+
+        # 池子被消耗：取消采购被守卫拦下
+        resp = client.post(f"/api/purchases/{purchase_a}/cancel", headers=HEADERS)
+        assert resp.status_code == 409, resp.text
+
+        # 红冲相关销售单 → 池子补回 qty 10 / value 60
+        resp = client.post(f"/api/sales/{sale_id}/cancel", headers=HEADERS)
+        assert resp.status_code == 200, resp.text
+        pool = self._pool(db, pid)
+        assert pool.quantity_l4 == 10, pool.quantity_l4
+        assert float(pool.total_value_l4) == 60.00, pool.total_value_l4
+
+        # 取消采购放行：按原成本冲回后价值仍非负
+        resp = client.post(f"/api/purchases/{purchase_a}/cancel", headers=HEADERS)
+        assert resp.status_code == 200, resp.text
+        assert client.get(f"/api/purchases/{purchase_a}", headers=HEADERS).json()["status"] == "cancelled"
+        db.expire_all()
+        pool = self._pool(db, pid)
+        assert pool.quantity_l4 == 5, pool.quantity_l4
+        assert float(pool.total_value_l4) == 10.00, pool.total_value_l4
+
+    def test_cancel_tolerates_one_cent_rounding(self, client, db):
+        """一分容差边界：冲回金额恰好等于当前价值 + 0.01（舍入噪声）仍放行。
+
+        A 单 1@10.00 + B 单 1@9.99 → 池 19.99 → 卖 1 件按均价 9.995 出库成本
+        舍入为 10.00 → 池 9.99/qty 1；取消 A 冲回 10.00 = 9.99 + 0.01，按
+        「冲回 > 价值 + MONEY_TOLERANCE 才拒绝」的口径放行，池终值 -0.01。
+        """
+        sid, sjson = api_create_supplier(client, HEADERS)
+        pid, _ = api_create_product(client, HEADERS)
+        supplier_name = _supplier_name(sjson)
+        purchase_a, _ = _create_purchase_via_invoice(
+            client, HEADERS, supplier_name, pid, qty=1, unit_price=10, tax_rate=0)
+        _create_purchase_via_invoice(
+            client, HEADERS, supplier_name, pid, qty=1, unit_price=9.99, tax_rate=0)
+        _create_sale_via_invoice(client, pid, qty=1, unit_price=12)
+        db.expire_all()
+        pool = self._pool(db, pid)
+        assert float(pool.total_value_l4) == 9.99, pool.total_value_l4
+
+        resp = client.post(f"/api/purchases/{purchase_a}/cancel", headers=HEADERS)
+        assert resp.status_code == 200, resp.text
+        db.expire_all()
+        pool = self._pool(db, pid)
+        assert float(pool.total_value_l4) == -0.01, pool.total_value_l4
+        assert pool.quantity_l4 == 0, pool.quantity_l4

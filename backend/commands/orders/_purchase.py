@@ -8,7 +8,7 @@ from typing import Any, List, Optional
 
 import models
 from domain.line_tax import resolve_line_tax
-from enums import OrderStatus, InvoiceDirection
+from enums import OrderStatus, InvoiceDirection, OrderSourceKind
 from events import emit
 from commands.base import Command, CommandHandler
 from crud.base import gen_order_no as _generate_order_no
@@ -214,6 +214,13 @@ def update_purchase_items(db, account_id, operator, order_id, items, supplier_id
             raise BusinessError(code=ErrorCode.ORDER_DUPLICATE_PRODUCT, data={"product_ids": dup_pids})
 
     if any(item.tax_amount_l1 is not None or item.amount_with_tax_l1 is not None for item in order.items):
+        if order.source_type == OrderSourceKind.NO_INVOICE:
+            # 无票单没有发票可更正：行税额 0 是无票事实的登记值，文案不引导去改发票。
+            raise BusinessError(
+                code=ErrorCode.VALIDATION_ERROR,
+                data={"details": "无票采购单不支持明细编辑；无票单没有发票可更正，请取消这张采购单后按实际成交金额重新录入。"},
+                ai_instruction="STOP_RETRYING. 无票采购行税额 0 是无票事实的登记值，明细编辑被拒绝时走取消重录，不要去更正发票。",
+            )
         raise BusinessError(
             code=ErrorCode.VALIDATION_ERROR,
             data={"details": "采购单已有票面行税额，不能直接修改明细；行税额以发票行为真相源，请更正发票或红冲重录后重新生成采购单。"},

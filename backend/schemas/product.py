@@ -1,7 +1,9 @@
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 from typing import Optional
 from datetime import datetime
 from decimal import Decimal
+
+from .common import reject_blank_name
 
 
 class ProductBase(BaseModel):
@@ -24,6 +26,11 @@ class ProductCreate(ProductBase):
         pattern=r"^\d{4}-\d{2}-\d{2}$",
         description="期初库存业务日期 YYYY-MM-DD（initial_stock>0 时必填）")
 
+    @field_validator("name")
+    @classmethod
+    def _name_not_blank(cls, value):
+        return reject_blank_name(value)
+
 
 class ProductUpdate(BaseModel):
     name: Optional[str] = None
@@ -35,6 +42,11 @@ class ProductUpdate(BaseModel):
     min_stock: Optional[int] = None
     track_inventory: Optional[bool] = None
     description: Optional[str] = None
+
+    @field_validator("name")
+    @classmethod
+    def _name_not_blank(cls, value):
+        return reject_blank_name(value)
 
 
 class ProductOut(ProductBase):

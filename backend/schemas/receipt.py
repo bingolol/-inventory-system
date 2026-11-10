@@ -4,6 +4,7 @@ from pydantic import BaseModel, Field, ConfigDict, model_validator
 from typing import Optional
 from datetime import datetime
 from decimal import Decimal
+from enums import PAYMENT_METHOD_PATTERN
 from operation_result import EntityType
 
 
@@ -35,6 +36,10 @@ class ReceiptBase(BaseModel):
 
 class ReceiptCreate(ReceiptBase):
     amount: Decimal = Field(..., gt=0, max_digits=12, decimal_places=2, description="收款金额")
+    # 收款与付款共用 PaymentMethod 值域（company/private_advance，enums 派生同一真相源）；
+    # 只加在 Create 上，Out 继承 Base 回显存量记录不因历史脏值变 500（与 PaymentCreate 同款）。
+    receipt_method: str = Field(pattern=PAYMENT_METHOD_PATTERN,
+        description="收款方式: company=公司收款 | private_advance=个人垫付")
 
 
 class ReceiptOut(ReceiptBase):

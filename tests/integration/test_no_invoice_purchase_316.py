@@ -237,3 +237,55 @@ class TestAutoCreateCancelledPurchase:
         new_order = db.query(PurchaseOrder).filter(
             PurchaseOrder.id == new_order_id).one()
         assert new_order.status != "cancelled"
+
+
+class TestNoInvoiceItemsEditMessage:
+    """无票采购单明细编辑的文案分流：无票单没有发票，不引导「更正发票」。
+
+    拦截行为不变（过账单据改明细有审计风险，两路线都不放开编辑）；
+    只按单据来源分流文案：无票单 → 取消重录；发票驱动 → 维持原文案。
+    """
+
+    def _items_payload(self, product_id):
+        return [{"product_id": product_id, "quantity": 20, "unit_price": "100.00",
+                 "tax_rate": "0.00"}]
+
+    def test_no_invoice_edit_names_cancel_reentry_not_invoice(self, client):
+        supplier_id, _ = _supplier(client)
+        product_id = _product(client)
+        resp = _post_no_invoice(
+            client, supplier_id=supplier_id,
+            items=[{"product_id": product_id, "quantity": 10, "unit_price": "100.00"}],
+        )
+        assert resp.status_code == 200, resp.text
+        order_id = resp.json()["data"]["purchase_id"]
+
+        resp2 = client.put(f"/api/purchases/{order_id}",
+                           json={"items": self._items_payload(product_id)},
+                           headers=_headers())
+        assert resp2.status_code == 422, resp2.text
+        payload = resp2.json()
+        error = payload["error"] if "error" in payload else payload["entity"]["error"]
+        assert error["code"] == ErrorCode.VALIDATION_ERROR.value, error
+        details = error["data"]["details"]
+        assert "无票采购单不支持明细编辑" in details, details
+        assert "取消" in details and "重新录入" in details, details
+        # 无票单没有发票可更正，不得把用户引向发票更正
+        assert "更正发票" not in details, details
+
+    def test_invoiced_edit_keeps_the_invoice_guidance(self, client):
+        supplier_id, supplier_name = _supplier(client)
+        product_id = _product(client)
+        resp = _post_invoice(client, counterparty_name=supplier_name,
+                             product_id=product_id, unit_price="100.00")
+        assert resp.status_code == 200, resp.text
+        order_id = resp.json()["data"]["related_order_id"]
+
+        resp2 = client.put(f"/api/purchases/{order_id}",
+                           json={"items": self._items_payload(product_id)},
+                           headers=_headers())
+        assert resp2.status_code == 422, resp2.text
+        payload = resp2.json()
+        error = payload["error"] if "error" in payload else payload["entity"]["error"]
+        details = error["data"]["details"]
+        assert "更正发票或红冲重录" in details, details

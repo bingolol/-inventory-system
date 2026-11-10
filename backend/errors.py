@@ -44,6 +44,9 @@ class ErrorCode(str, Enum):
     UNIT_PRICE_ZERO_UNSUPPORTED = "UNIT_PRICE_ZERO_UNSUPPORTED"
     PURCHASE_LINE_TAX_DETAIL_REQUIRED = "PURCHASE_LINE_TAX_DETAIL_REQUIRED"
     PURCHASE_ORDER_DUPLICATE_NO_INVOICE_MATCH = "PURCHASE_ORDER_DUPLICATE_NO_INVOICE_MATCH"
+    # 整单取消的库存价值穿底守卫：库存池被销售出库按移动加权消耗后，
+    # 按原流水成本冲回会把 total_value_l4 冲成负数，取消前先拒绝
+    PURCHASE_CANCEL_COST_POOL_INSUFFICIENT = "PURCHASE_CANCEL_COST_POOL_INSUFFICIENT"
 
     # 发票 (3xxx)
     INVOICE_NOT_FOUND = "INVOICE_NOT_FOUND"
@@ -340,6 +343,14 @@ ERROR_REGISTRY: dict[ErrorCode, tuple[int, ActionType, str, str]] = {
         422, ActionType.USER_INPUT,
         "同一商品不可重复添加，重复商品ID: {product_ids}；请按票面拆票，或合并同商品行后再录入。",
         "STOP_RETRYING. 同一商品多行属于票据异常，请向用户确认拆票或合并；不要静默合并。"
+    ),
+    ErrorCode.PURCHASE_CANCEL_COST_POOL_INSUFFICIENT: (
+        409, ActionType.USER_INPUT,
+        "取消采购单 {order_no} 会把库存账面价值冲成负数：商品“{product_name}”当前库存价值 "
+        "{current_value} 元，按原采购成本冲回需 {reversal_amount} 元。"
+        "请先红冲相关销售单把该商品的库存价值补回来，或改走红字采购退货流程，再取消采购单。",
+        "STOP_RETRYING. 库存池已被销售出库按移动加权平均消耗，整单取消按原流水成本冲回会让库存价值变负；"
+        "先红冲相关销售单或改走采购退货流程，不要直接重试取消。"
     ),
 
     # 发票

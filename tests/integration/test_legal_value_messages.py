@@ -153,6 +153,44 @@ def test_depreciation_preview_accepts_the_truth_source_method(client):
     assert resp.json()["valid"] is True, resp.text
 
 
+def test_receipt_method_message_matches_payment_domain(client):
+    """收款方式与付款方式同域（PaymentMethod）：非法值 422 提示中文标签 + 顿号清单。"""
+    resp = client.post("/api/receipts", json={
+        "receipt_type": "sale", "related_entity_type": "sale_order",
+        "related_entity_id": 1, "amount": 100,
+        "receipt_method": "bank_transfer", "receipt_date": "2026-06-24",
+    }, headers=HEADERS)
+    error = _error_payload(resp)
+    assert error["code"] == "VALIDATION_ERROR", error
+    details = error["data"]["details"]
+    assert "收款方式" in details, details
+    assert "bank_transfer" in details, details
+    assert "company、private_advance" in details, details
+    assert not re.search(r"\breceipt_method\b", details), details
+
+
+def test_receipt_schema_shares_payment_method_pattern():
+    """schema 层同款拦截：收款只认 PaymentMethod 值域，与付款同一真相源。"""
+    from pydantic import ValidationError
+
+    from schemas.receipt import ReceiptCreate
+
+    with pytest.raises(ValidationError) as caught:
+        ReceiptCreate.model_validate({
+            "receipt_type": "sale", "related_entity_type": "sale_order",
+            "related_entity_id": 1, "amount": 100,
+            "receipt_method": "现金", "receipt_date": "2026-06-24",
+        })
+    assert any(err["type"] == "string_pattern_mismatch" for err in caught.value.errors())
+
+    accepted = ReceiptCreate.model_validate({
+        "receipt_type": "sale", "related_entity_type": "sale_order",
+        "related_entity_id": 1, "amount": 100,
+        "receipt_method": "private_advance", "receipt_date": "2026-06-24",
+    })
+    assert accepted.receipt_method == "private_advance"
+
+
 def test_depreciation_preview_message_derives_from_the_enum(client):
     resp = client.get(
         "/api/accounting/depreciation?method=直线法&original_value=12000"

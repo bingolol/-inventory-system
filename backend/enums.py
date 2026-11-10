@@ -764,6 +764,8 @@ ALL_ENUMS = {
     # 待收子集（未收款 + 部分收款）：前端收款参考取这里拼查询参数，不在界面抄字面量
     "pending_receipt_payment_status": PENDING_RECEIPT_PAYMENT_STATUSES,
     "payment_method": PAYMENT_METHOD_VALUES,
+    # 收款方式与付款方式同域（PaymentMethod）：422 合法值提示从这里取清单（Error-AP8）
+    "receipt_method": PAYMENT_METHOD_VALUES,
     "invoice_direction": INVOICE_DIRECTION_VALUES,
     "invoice_type": INVOICE_TYPE_VALUES,
     "certification_status": CERTIFICATION_STATUS_VALUES,
