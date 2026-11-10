@@ -85,6 +85,10 @@ class EntityType(str, Enum):
     # 项目完工结转：结转凭证 source_model 的唯一取值（ADR-0007/#166）。
     # 借 6401 主营业务成本 / 贷 4001 生产成本，source_id 用结转批次 ID。
     PROJECT_TRANSFER = "project_transfer"
+    # 商品期初入库：StockMove.source_type 的唯一取值（CreateProduct 带期初库存）。
+    # 与 OPENING_BALANCE（期初余额凭证）分属两个命名空间：前者是库存流水来源，
+    # 后者是凭证来源。
+    PRODUCT_OPENING = "product_opening"
 
 
 @dataclass

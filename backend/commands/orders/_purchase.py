@@ -26,6 +26,10 @@ from lineage import reads, writes, TIER_L1, TIER_L3
 from services.accounting_periods import is_period_closed, period_label
 from services.payable_status import snapshot as payable_snapshot
 from services.return_allocation import allocate_return
+from services.purchase_pool_guard import (
+    ensure_purchase_cancel_pool_can_absorb,
+    ensure_purchase_return_line_can_absorb,
+)
 from operation_result import EntityType
 
 _accounting = AccountingEngine()
@@ -101,6 +105,9 @@ def return_purchase_order(db, account_id, operator, order_id, return_date, reaso
     total_inventory_cost = Decimal("0")
     total_tax_ret = Decimal("0")
     total_gross_ret = Decimal("0")
+    # 退货池吸收守卫的跨行累计缓存（与整单取消守卫同口径，R2b/B-2）：
+    # 只在冲回 > 剩余价值时拦，未售出、池充足的部分退货照常通过
+    available_pool = {}
     for ret in items:
         pid = ret['product_id']
         qty_ret = Decimal(str(ret['quantity']))
@@ -154,6 +161,10 @@ def return_purchase_order(db, account_id, operator, order_id, return_date, reaso
         )
         inventory_cost_ret = allocation.current_cost
         tax_ret = allocation.current_tax if enable_vat_deduction else Decimal("0")
+
+        # 冲回前先过池吸收守卫：冲回金额超过剩余库存价值时拒绝（R2b/B-2）
+        ensure_purchase_return_line_can_absorb(
+            db, account_id, order, pid, inventory_cost_ret, available_pool)
 
         product = db.query(models.Product).filter(
             models.Product.id == pid,
@@ -243,6 +254,11 @@ def update_purchase_items(db, account_id, operator, order_id, items, supplier_id
     old_status = order.status
 
     if old_status == OrderStatus.COMPLETED:
+        # 明细更新路线里带 status=cancelled 是一次实质取消（冲回后不再重建入库，
+        # 也不发取消事件），同样要过取消池守卫（R2b/B-1）；纯明细重建冲回后
+        # 会按新明细重新入库，不在此列
+        if status == OrderStatus.CANCELLED:
+            ensure_purchase_cancel_pool_can_absorb(db, account_id, order)
         orch.reverse_purchase_order(order, operator, force=True)
 
     if len(items) == 0:
@@ -378,6 +394,8 @@ def update_purchase_fields(db, account_id, operator, order_id, **fields):
 
     new_status = order.status
     if old_status == OrderStatus.COMPLETED and new_status == OrderStatus.CANCELLED:
+        # 改状态取消也是整单冲回，与取消事件路径共用池吸收守卫（R2b/B-1）
+        ensure_purchase_cancel_pool_can_absorb(db, account_id, order)
         orch.reverse_purchase_order(order, operator, force=True)
     elif new_status == OrderStatus.COMPLETED and old_status != OrderStatus.COMPLETED:
         # 未完成单（含取消后恢复）置完成必须入账；恢复场景需 force 绕过原正向凭证幂等

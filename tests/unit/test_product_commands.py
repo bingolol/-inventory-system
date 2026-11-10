@@ -111,10 +111,11 @@ class TestProductCommands:
         command_db.commit()
 
         from models import StockMove
+        from operation_result import EntityType
         move = command_db.query(StockMove).filter(
             StockMove.account_id == ACCOUNT_ID,
             StockMove.product_id == product.id,
-            StockMove.source_type == "product_opening",
+            StockMove.source_type == EntityType.PRODUCT_OPENING.value,
         ).one()
         assert move.move_date_l1 == datetime(2026, 1, 15)
         assert move.quantity_l1 == 10
@@ -140,3 +141,37 @@ class TestProductCommands:
                 initial_stock=5, initial_stock_date="2026/01/15",
             track_inventory=True), command_db)
         assert "格式无效" in str(exc.value)
+
+    @pytest.mark.parametrize("zero_price", [None, 0])
+    def test_create_product_initial_stock_rejects_zero_cost(self, command_db, zero_price):
+        """P-6：期初入库 0 成本静默通过改为显式拒绝（对齐盘盈零成本拒绝口径）。
+
+        purchase_price 缺失/为 0 时原实现按 0 成本入账，期初库存无成本基础；
+        与盘盈入库的零成本拦截同口径：先建立成本，或去掉期初库存走采购入库。
+        """
+        with pytest.raises(BusinessError) as exc:
+            dispatch(CreateProduct(
+                account_id=ACCOUNT_ID, operator=OPERATOR,
+                name="期初零成本", sku=f"OPEN-ZERO-{zero_price}",
+                purchase_price=zero_price, sale_price=20,
+                initial_stock=10, initial_stock_date="2026-01-15",
+            track_inventory=True), command_db)
+        assert "期初" in str(exc.value) and "成本" in str(exc.value)
+        command_db.rollback()
+
+    def test_create_product_initial_stock_with_cost_ok(self, command_db):
+        """P-6 反向用例：有成本基期初入库照常成功，守卫不堵合法路径"""
+        from models import StockMove
+        from operation_result import EntityType
+        product = dispatch(CreateProduct(
+            account_id=ACCOUNT_ID, operator=OPERATOR,
+            name="期初有成本", sku="OPEN-COSTED",
+            purchase_price=10, sale_price=20,
+            initial_stock=10, initial_stock_date="2026-01-15",
+        track_inventory=True), command_db)
+        command_db.commit()
+        move = command_db.query(StockMove).filter(
+            StockMove.source_type == EntityType.PRODUCT_OPENING.value,
+            StockMove.product_id == product.id,
+        ).one()
+        assert move.total_cost_l2 == Decimal("100.00")

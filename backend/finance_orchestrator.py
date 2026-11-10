@@ -90,7 +90,6 @@ class FinanceOrchestrator:
                     unit_price=unit_price,
                     source_type=EntityType.PURCHASE_ORDER.value,
                     source_id=order.id,
-                    tax_rate=item.tax_rate_l1,
                     operator=operator,
                     move_date=order.purchase_date_l1,
                 )

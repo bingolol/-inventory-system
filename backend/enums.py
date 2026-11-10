@@ -475,6 +475,7 @@ SOURCE_REF_TYPE_LABELS = {
     EntityType.INTANGIBLE_ASSET_DISPOSAL.value: '无形资产处置',
     EntityType.INVENTORY_ADJUSTMENT.value: '存货盘点调整',
     EntityType.INVENTORY_ADJUSTMENT_APPROVAL.value: '存货盘点审批',
+    EntityType.PRODUCT_OPENING.value: '商品期初入库',
     EntityType.PROJECT_COST_ENTRY.value: '项目费用',
     EntityType.PROJECT_ISSUE.value: '项目领用出库',
     EntityType.PROJECT_TRANSFER.value: '项目完工结转',

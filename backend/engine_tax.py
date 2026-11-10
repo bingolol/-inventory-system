@@ -255,13 +255,13 @@ class TaxAccrualEngine:
         ).count()
         suffix = (f"{target.quantize(Q2, rounding=ROUND_HALF_UP)}:{amount.quantize(Q2, rounding=ROUND_HALF_UP)}:{sequence}")
         if reverse:
-            accrual_type = "tax_income_prior_year_reversal"
-            close_type = "tax_income_prior_year_close_reversal"
+            accrual_type = EntityType.TAX_INCOME_PRIOR_YEAR_REVERSAL.value
+            close_type = EntityType.TAX_INCOME_PRIOR_YEAR_CLOSE_REVERSAL.value
             accrual_sid = period_hash(period, f"income_prior_rev:{suffix}")
             close_sid = period_hash(period, f"income_prior_close_rev:{suffix}")
         else:
-            accrual_type = "tax_income_prior_year"
-            close_type = "tax_income_prior_year_close"
+            accrual_type = EntityType.TAX_INCOME_PRIOR_YEAR.value
+            close_type = EntityType.TAX_INCOME_PRIOR_YEAR_CLOSE.value
             accrual_sid = period_hash(period, f"income_prior:{suffix}")
             close_sid = period_hash(period, f"income_prior_close:{suffix}")
 

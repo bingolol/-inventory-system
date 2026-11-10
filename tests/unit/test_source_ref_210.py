@@ -78,6 +78,9 @@ def test_document_types_emitted_by_drilldown_are_all_labelled():
         EntityType.INTANGIBLE_ASSET_DISPOSAL, EntityType.INVENTORY_ADJUSTMENT,
         EntityType.INVENTORY_ADJUSTMENT_APPROVAL, EntityType.PROJECT_COST_ENTRY,
         EntityType.PROJECT_ISSUE, EntityType.PROJECT_TRANSFER,
+        # 商品期初入库：StockMove.source_type 的照填清单来源显示（R2b/P-2），
+        # 不写凭证 source_model，与发票/商品同类的显示型标签
+        EntityType.PRODUCT_OPENING,
         EntityType.VAT_TRANSFER_OUT, EntityType.VAT_EXEMPTION,
         EntityType.TAX_SURCHARGE, EntityType.TAX_INCOME, EntityType.TAX_INCOME_REVERSAL,
         EntityType.TAX_INCOME_PRIOR_YEAR, EntityType.TAX_INCOME_PRIOR_YEAR_REVERSAL,

@@ -18,6 +18,10 @@ from utils import to_decimal, Q2
 from utils.price import line_amount_from, with_tax_from, ROUND_HALF_UP
 from errors import BusinessError, ErrorCode
 from services.return_allocation import allocate_return
+from services.purchase_pool_guard import (
+    ensure_purchase_cancel_pool_can_absorb,
+    ensure_purchase_return_line_can_absorb,
+)
 from ._sale import locked_reverse_cost
 from services.taxpayer_history import resolve_identity_record
 
@@ -285,6 +289,8 @@ def _cascade_purchase(db, account_id, operator, invoice, red_invoice, reason) ->
                 line_count = len(purchase_order.items)
                 total_cost_ret = Decimal("0")
                 total_tax_ret = Decimal("0")
+                # 退货池吸收守卫的跨行累计缓存（与整单取消守卫同口径，R2b/B-2）
+                available_pool = {}
                 eng_inv = InventoryEngine(db)
                 for item, rem_qty in remaining_items:
                     orig_qty = to_decimal(item.quantity_l1)
@@ -331,6 +337,10 @@ def _cascade_purchase(db, account_id, operator, invoice, red_invoice, reason) ->
                     )
                     cost = allocation.current_cost
                     tax = allocation.current_tax if enable_vat else Decimal("0")
+                    # 冲回前先过池吸收守卫：冲回金额超过剩余库存价值时拒绝（R2b/B-2）
+                    ensure_purchase_return_line_can_absorb(
+                        db, account_id, purchase_order, item.product_id,
+                        cost, available_pool)
                     if product and product.track_inventory_l3:
                         eng_inv.reverse(
                             account_id=account_id, product_id=item.product_id,
@@ -363,6 +373,9 @@ def _cascade_purchase(db, account_id, operator, invoice, red_invoice, reason) ->
                 FinanceEngine(db, account_id).reverse_purchase(purchase_order.id)
                 close_purchase_advance(db, account_id, purchase_order)
                 lines.append("冲红采购凭证")
+                # 全额库存冲回同样过池吸收守卫（金额取数与整单取消守卫同源，
+                # R2b/B-2）；先守卫后写流水，任一行穿底即整体拒绝
+                ensure_purchase_cancel_pool_can_absorb(db, account_id, purchase_order)
                 eng_inv = InventoryEngine(db)
                 for item in purchase_order.items:
                     unit_cost = to_decimal(item.unit_price_l1)

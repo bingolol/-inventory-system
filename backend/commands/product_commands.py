@@ -91,12 +91,26 @@ class CreateProductHandler(CommandHandler):
         # 2. 创建初始库存流水（opening_date 仅在需要建期初库存时解析）
         if opening_date is not None:
             unit_price = Decimal(str(cmd.purchase_price or "0"))
+            if unit_price <= 0:
+                # 期初库存按 0 成本入账会让库存无成本基础（对齐盘盈入库的
+                # 零成本拦截口径）：先建立采购成本，或去掉期初库存走采购入库
+                raise BusinessError(
+                    code=ErrorCode.VALIDATION_ERROR,
+                    ai_instruction=(
+                        "STOP_RETRYING. 期初库存入库需要非零成本。"
+                        "（1）提供大于 0 的 purchase_price 建立商品成本；或"
+                        "（2）不带 initial_stock 创建商品，期初库存通过采购单入库。"
+                    ),
+                    data={"details": "期初库存入库需要非零成本：期初入库按 0 成本记账会让"
+                          "库存无成本基础。请提供大于 0 的采购单价（purchase_price），"
+                          "或去掉期初库存、后续通过采购单入库。"},
+                )
             InventoryEngine(db).inbound(
                 account_id=cmd.account_id,
                 product_id=product.id,
                 quantity=cmd.initial_stock,
                 unit_price=unit_price,
-                source_type="product_opening",
+                source_type=EntityType.PRODUCT_OPENING.value,
                 source_id=product.id,
                 operator=cmd.operator,
                 move_date=opening_date,
@@ -325,7 +339,7 @@ class AdjustInventoryHandler(CommandHandler):
                     account_id=cmd.account_id, product_id=cmd.product_id,
                     quantity=int(delta), unit_price=unit_cost,
                     source_type=EntityType.INVENTORY_ADJUSTMENT.value, source_id=adj_id,
-                    tax_rate=Decimal("0"), operator=cmd.operator,
+                    operator=cmd.operator,
                     move_date=move_date,
                 )
             else:

@@ -223,11 +223,12 @@ L1 发票 (Invoice/PurchaseOrder)
 |------|---------------|---------------|------|
 | 采购入库 | `InventoryEngine.inbound()` | 增加 quantity + 移动加权平均 | |
 | 销售出库 | `InventoryEngine.outbound()` | 减少 quantity | 锁定 unit_cost 到 SaleItem |
+| 商品期初入库 | `InventoryEngine.inbound()` | 增加 quantity + 移动加权平均 | source_type = `product_opening` |
 | 库存调整单 | `InventoryEngine.inbound/outbound()` | ± quantity | 记录 InventoryAdjustment 原因 |
 | 取消订单 | `InventoryEngine.reverse()` | 回退 quantity | source_type = `xxx_reversal` |
 
 - StockMove 一旦生成**严禁修改或删除**，错误修正通过红冲调整单实现
-- 创建商品时不再创建 Inventory 记录（不再接受 `initial_stock`），库存必须通过采购单/期初余额/调整单创建
+- 创建商品可同时登记期初库存：期初入库必须显式提供业务日期（BR-21，`initial_stock_date`），流水 `source_type = product_opening`；期初成本取商品采购单价，成本 ≤ 0 时拒绝（与盘盈入库的零成本拦截同口径）。不带期初时，库存通过采购单/期初余额/调整单创建
 - **COGS 真相源**: 所有涉及销售成本的查询/报表必须读 `SaleItem.unit_cost_l2`（出库时锁定的移动加权平均成本），禁止读 `Product.purchase_price_l3`。见 [docs/架构/单一真相源原则.md](docs/架构/单一真相源原则.md)
 - 系统实现: `backend/engine_inventory.py`（写入 StockMove），`backend/cost_engine.py`（加权平均 L2 计算真相源）
 

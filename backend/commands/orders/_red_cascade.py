@@ -12,6 +12,7 @@ from errors import BusinessError, ErrorCode
 from domain.line_tax import resolve_line_tax
 from finance_integration import post_journal
 from services.return_allocation import allocate_return
+from services.purchase_pool_guard import ensure_purchase_return_line_can_absorb
 from services.taxpayer_history import resolve_identity_record
 from utils import Q2
 from utils.price import HALF_CENT_THRESHOLD, MONEY_TOLERANCE, with_tax_from, ROUND_HALF_UP
@@ -86,6 +87,8 @@ def _cascade_purchase(db, account_id, operator, invoice, red_invoice):
     total_cost = Decimal("0")
     total_tax = Decimal("0")
     total_gross = Decimal("0")
+    # 退货池吸收守卫的跨行累计缓存（与整单取消守卫同口径，R2b/B-2）
+    available_pool = {}
     lines = []
 
     for red_item in sorted(red_invoice.items, key=lambda it: it.id):
@@ -174,6 +177,9 @@ def _cascade_purchase(db, account_id, operator, invoice, red_invoice):
                 data={"invoice_no": red_invoice.invoice_no,
                       "diff": str((red_gross - gross).quantize(Q2, rounding=ROUND_HALF_UP))},
             )
+        # 冲回前先过池吸收守卫：冲回金额超过剩余库存价值时拒绝（R2b/B-2）
+        ensure_purchase_return_line_can_absorb(
+            db, account_id, order, red_item.product_id, cost, available_pool)
         eng.reverse(
             account_id=account_id,
             product_id=red_item.product_id,

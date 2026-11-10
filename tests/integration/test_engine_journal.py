@@ -728,3 +728,52 @@ class TestSaleCostRequiresStockMove:
 
         cogs, inventory = _cogs_and_inventory_lines(db, move)
         assert cogs is None and inventory is None
+
+    def test_move_present_but_cost_missing_raises(self, db, ledger, accounts):
+        """P-3：出库流水存在但 unit_cost_l2 缺值时不得折 0 记 COGS。
+
+        同一函数对「流水不存在」抛 TRUTH_SOURCE_FIELD_MISSING，对「流水存在
+        但成本列缺值」却折 0——双标。缺值即真相源缺失，显式拒绝；
+        合法 0 成本流水（unit_cost_l2=0）不受影响。
+        （ORM 插入路径写不出 None：列默认值把显式 None 顶成 0，该状态只能来自
+        原生 SQL/外部写库，用原生 UPDATE 制造。）
+        """
+        from sqlalchemy import text
+        product = _make_products(db, 1, "T-R2B")[0]
+        move = StockMove(
+            account_id=1, product_id=product.id,
+            quantity_l1=Decimal("-1"), unit_cost_l2=Decimal("0"),
+            total_cost_l2=Decimal("0"),
+            source_type="sale_order", source_id=77,
+            move_date_l1=datetime(2026, 6, 15),
+        )
+        db.add(move)
+        db.flush()
+        db.execute(text("UPDATE stock_moves SET unit_cost_l2 = NULL, total_cost_l2 = NULL "
+                        "WHERE id = :mid"), {"mid": move.id})
+        db.expire_all()
+        source = _sale_source([product.id], unit_cost=Decimal("0"))
+
+        with pytest.raises(BusinessError) as exc:
+            JournalEngine(db).post(ledger.id, "sale_order", source)
+        assert exc.value.code == "TRUTH_SOURCE_FIELD_MISSING"
+        assert db.query(AccountMove).filter(
+            AccountMove.ledger_id == ledger.id).count() == 0, "缺值不得留下凭证"
+
+    def test_move_with_legal_zero_cost_still_posts(self, db, ledger, accounts):
+        """P-3 反向用例：流水成本列存在且为 0（零成本库存）照常过账"""
+        product = _make_products(db, 1, "T-R2B-Z")[0]
+        db.add(StockMove(
+            account_id=1, product_id=product.id,
+            quantity_l1=Decimal("-1"), unit_cost_l2=Decimal("0"),
+            total_cost_l2=Decimal("0"),
+            source_type="sale_order", source_id=77,
+            move_date_l1=datetime(2026, 6, 15),
+        ))
+        db.flush()
+        source = _sale_source([product.id], unit_cost=Decimal("0"))
+
+        move = JournalEngine(db).post(ledger.id, "sale_order", source)
+        db.commit()
+        cogs, inventory = _cogs_and_inventory_lines(db, move)
+        assert cogs is None and inventory is None, "0 成本不产生 COGS 行，但不得报缺值"

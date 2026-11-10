@@ -220,9 +220,11 @@ class JournalEngine:
                 amount_residual_l2=residual,
             )
             self.db.add(line)
-            self.db.flush()
-
+            # update_balance 只读行的 ledger_account_id/debit_l2/credit_l2 属性，
+            # 不依赖行已落库（engine_ledger.update_balance），逐行 flush 改为循环后一次
             self.ledger_engine.update_balance(line)
+
+        self.db.flush()
 
         # AS-01 借贷平衡后写校验(纵深防御:即使 _validate 漏检,DB 层兜底)
         enforce_rules(self.db, ["AS-01"], {"move_id": move.id})
@@ -270,9 +272,11 @@ class JournalEngine:
         }
         builder = builders.get(move_type)
         if not builder:
+            # 支持清单动态取自两个模板注册表（builder 表 + 两行镜像表），
+            # 不再手写列举——列举不全会让调用方拿着合法类型对不上提示（R2b/P-7）
+            supported = sorted({m.value for m in builders} | {m.value for m in TWO_LINE_VOUCHERS})
             raise AccountingError(AccountingErrorCode.UNKNOWN_MOVE_TYPE,
-                f"未知凭证类型: {move_type}。支持 "
-                f"sale_order/purchase_order/receipt/payment/expense/depreciation/asset_disposal/asset_purchase/opening_balance/cash_flow")
+                f"未知凭证类型: {move_type}。支持 {', '.join(supported)}")
         return builder(source)
 
     def _build_two_line(self, spec: TwoLineVoucher, source: dict):
@@ -338,7 +342,17 @@ class JournalEngine:
                 ).first()
                 if move is not None:
                     # 流水即出库成本的真相源，取它自己的值（含合法 0 成本，如零成本库存）
-                    unit_cost = move.unit_cost_l2 if move.unit_cost_l2 is not None else Decimal("0")
+                    if move.unit_cost_l2 is None:
+                        # 缺值与合法 0 不可混谈：成本列缺值即真相源缺失，不折 0 记 COGS
+                        # （折 0 会静默造出无 COGS 的销售凭证；引擎写入路径均写非 None）
+                        raise BusinessError(
+                            code=ErrorCode.TRUTH_SOURCE_FIELD_MISSING,
+                            data={"field": "StockMove.unit_cost_l2",
+                                  "field_label": "销售出库流水单位成本",
+                                  "product_id": item["product_id"],
+                                  "source_id": source.get("source_id", 0)},
+                        )
+                    unit_cost = move.unit_cost_l2
                 else:
                     tracked = item.get("track_inventory")
                     if tracked is None:
@@ -871,18 +885,6 @@ class JournalEngine:
                 raise AccountingError(AccountingErrorCode.FIELD_REQUIRED, f"{field} 为必填")
 
     def _get_leaf_account_id(self, ledger_id: int, account_code: str) -> int:
-        if account_code.startswith("DYNAMIC_"):
-            acct_type = account_code.replace("DYNAMIC_", "").lower()
-            account = self.db.query(LedgerAccount).filter(
-                LedgerAccount.ledger_id == ledger_id,
-                LedgerAccount.account_type == acct_type,
-                LedgerAccount.is_leaf == True,
-            ).first()
-            if not account:
-                raise AccountingError(AccountingErrorCode.ACCOUNT_NOT_FOUND,
-                    f"找不到 {acct_type} 类型叶子科目，请检查科目表")
-            return account.id
-
         account = self.db.query(LedgerAccount).filter(
             LedgerAccount.ledger_id == ledger_id,
             LedgerAccount.code == account_code,

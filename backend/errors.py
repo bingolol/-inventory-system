@@ -35,6 +35,9 @@ class ErrorCode(str, Enum):
     INVENTORY_NEGATIVE_AMOUNT = "INVENTORY_NEGATIVE_AMOUNT"
     INVENTORY_ADJUSTMENT_NOT_FOUND = "INVENTORY_ADJUSTMENT_NOT_FOUND"
     INVENTORY_ADJUSTMENT_ALREADY_APPROVED = "INVENTORY_ADJUSTMENT_ALREADY_APPROVED"
+    # 冲红时 Inventory 缓存行缺失：追踪商品有流水必有缓存行（inbound 建行），
+    # 缺行即数据不一致，冲红显式拒绝而不是静默跳过 AS-03（R2b/P-8）
+    INVENTORY_CACHE_ROW_MISSING = "INVENTORY_CACHE_ROW_MISSING"
 
     # 订单 (2xxx)
     ORDER_NOT_FOUND = "ORDER_NOT_FOUND"
@@ -47,6 +50,9 @@ class ErrorCode(str, Enum):
     # 整单取消的库存价值穿底守卫：库存池被销售出库按移动加权消耗后，
     # 按原流水成本冲回会把 total_value_l4 冲成负数，取消前先拒绝
     PURCHASE_CANCEL_COST_POOL_INSUFFICIENT = "PURCHASE_CANCEL_COST_POOL_INSUFFICIENT"
+    # 采购退货的池吸收守卫（与整单取消同口径，R2b/B-2）：冲回分摊成本超过
+    # 剩余库存价值时拒绝退货，不做均价冲销+差额科目
+    PURCHASE_RETURN_COST_POOL_INSUFFICIENT = "PURCHASE_RETURN_COST_POOL_INSUFFICIENT"
 
     # 发票 (3xxx)
     INVOICE_NOT_FOUND = "INVOICE_NOT_FOUND"
@@ -304,6 +310,12 @@ ERROR_REGISTRY: dict[ErrorCode, tuple[int, ActionType, str, str]] = {
         "库存调整已审批: adj_id={adj_id}",
         "STOP_RETRYING. 该盘点调整已转销，不要重复审批；如需更正请先冲红原调整。"
     ),
+    ErrorCode.INVENTORY_CACHE_ROW_MISSING: (
+        409, ActionType.CONTACT_ADMIN,
+        "库存缓存记录缺失: 商品 #{product_id} 有库存流水但没有 Inventory 缓存行，无法冲红；"
+        "请先核对库存数据一致性（有流水的追踪商品必有缓存行）。",
+        "STOP_RETRYING. 缓存行缺失是数据不一致，不要反复重试冲红；请排查该商品的 Inventory 行为何丢失后重试。"
+    ),
 
     # 订单
     ErrorCode.UNIT_PRICE_ZERO_UNSUPPORTED: (
@@ -353,6 +365,14 @@ ERROR_REGISTRY: dict[ErrorCode, tuple[int, ActionType, str, str]] = {
         "请先红冲相关销售单把该商品的库存价值补回来，或改走红字采购退货流程，再取消采购单。",
         "STOP_RETRYING. 库存池已被销售出库按移动加权平均消耗，整单取消按原流水成本冲回会让库存价值变负；"
         "先红冲相关销售单或改走采购退货流程，不要直接重试取消。"
+    ),
+    ErrorCode.PURCHASE_RETURN_COST_POOL_INSUFFICIENT: (
+        409, ActionType.USER_INPUT,
+        "采购退货 {order_no} 会把库存账面价值冲成负数：商品“{product_name}”当前库存价值 "
+        "{current_value} 元，按原采购成本冲回本次退货需 {reversal_amount} 元。"
+        "请先红冲相关销售单把该商品的库存价值补回来，或减少本次退货数量后再退货。",
+        "STOP_RETRYING. 库存池已被销售出库按移动加权平均消耗，本次退货按分摊成本冲回会让库存价值变负；"
+        "先红冲相关销售单或减少退货数量，不要直接重试退货。"
     ),
 
     # 发票

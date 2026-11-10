@@ -51,6 +51,11 @@ def _seed(db, unit_cost, total_cost=Decimal("500"), with_move=True):
                                 unit_cost_l2=unit_cost, total_cost_l2=total_cost,
                                 source_type="sale_order", source_id=100,
                                 move_date_l1=datetime(2026, 6, 15)))
+        # 有流水必有 Inventory 缓存行（追踪商品的不变式，reverse 的 P-8 守卫按此判定）；
+        # AS-03 口径：账面价值 = Σ(方向 × total_cost)，纯出库夹具为 -total_cost
+        db.add(models.Inventory(account_id=1, product_id=10, quantity_l4=-5,
+                                average_cost_l4=Decimal("0"),
+                                total_value_l4=-total_cost))
     db.flush()
 
 
@@ -91,7 +96,8 @@ def test_成本已锁定时不触发守卫(db):
     try:
         _call_return(db)
     except BusinessError as exc:
-        details = str(exc.value.data.get("details", ""))
+        # exc 即异常本身；若未来这里被触发，断言的是「不是 D-9 成本锁定守卫」
+        details = str(exc.data.get("details", ""))
         assert GUARD_KEYWORD not in details, f"成本已锁定不应触发 D-9 守卫：{details}"
 
 
@@ -101,5 +107,5 @@ def test_真零成本赠品不触发守卫(db):
     try:
         _call_return(db)
     except BusinessError as exc:
-        details = str(exc.value.data.get("details", ""))
+        details = str(exc.data.get("details", ""))
         assert GUARD_KEYWORD not in details, f"真零成本不应触发 D-9 守卫：{details}"

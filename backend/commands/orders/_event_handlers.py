@@ -10,7 +10,7 @@ handler 优先级约定：
  100 审计日志（handlers.py 中注册）
 """
 
-from decimal import Decimal, ROUND_HALF_UP
+from decimal import Decimal
 
 import models
 from commands.reversal_ops import reverse_payments, reverse_receipts
@@ -18,10 +18,9 @@ from crud.products import get_product
 from engine_finance import FinanceEngine
 from engine_inventory import InventoryEngine
 from enums import OrderStatus
-from errors import BusinessError, ErrorCode
 from events import on
 from operation_result import EntityType
-from utils.price import MONEY_QUANT, MONEY_TOLERANCE, line_amount_from
+from services.purchase_pool_guard import ensure_purchase_cancel_pool_can_absorb
 
 
 PRIORITY_INVENTORY = 10
@@ -102,7 +101,6 @@ def handle_purchase_order_created_inventory(
                 unit_price=unit_cost,
                 source_type=EntityType.PURCHASE_ORDER.value,
                 source_id=order.id,
-                tax_rate=item.tax_rate_l1,
                 operator=operator,
                 move_date=order.purchase_date_l1,
             )
@@ -162,68 +160,6 @@ def handle_sale_order_cancel_finance(*, db, account_id, order, old_status, **kwa
 # 采购单取消 / 删除
 # ═══════════════════════════════════════════════════════════
 
-def _cancel_reversal_cost(db, order, product_id, quantity):
-    """整单取消时该行将冲回的金额，与 engine_inventory.reverse(force=True) 的
-    取数与折算同源：取该单该商品最近一条正向入库 StockMove 的 total_cost_l2，
-    单价 = total_cost/|数量|（MONEY_QUANT 舍入），冲回金额 = line_amount_from(冲回数量, 单价)。
-    无原始流水时返回 None，交给引擎的「找不到原始库存流水」报错。
-    """
-    original = db.query(models.StockMove).filter(
-        models.StockMove.source_type == EntityType.PURCHASE_ORDER.value,
-        models.StockMove.source_id == order.id,
-        models.StockMove.product_id == product_id,
-    ).order_by(models.StockMove.id.desc()).first()
-    if original is None:
-        return None
-    orig_qty = abs(Decimal(str(original.quantity_l1)))
-    orig_total_cost = Decimal(str(original.total_cost_l2))
-    if orig_qty == 0:
-        return Decimal("0")
-    effective_unit_cost = (orig_total_cost / orig_qty).quantize(
-        MONEY_QUANT, rounding=ROUND_HALF_UP)
-    return line_amount_from(Decimal(str(quantity)), effective_unit_cost)
-
-
-def _ensure_cancel_pool_can_absorb_reversal(db, account_id, order):
-    """整单取消前守卫：冲回金额超过当前库存价值时拒绝。
-
-    库存池被销售出库按移动加权消耗后，取消采购按原流水成本冲回可能超过当前
-    账面价值，把 Inventory.total_value_l4 冲成负数。按行累计检查（同一商品的
-    多行共享同一个池，前一行冲回后可用价值递减），任一行冲回金额超过剩余
-    可用价值 + MONEY_TOLERANCE 即抛错拒绝整单取消；数量不足场景仍由引擎的
-    INVENTORY_INSUFFICIENT 兜底，红字退货路线（设计内的售后冲回）不走本守卫。
-    """
-    available = {}
-    for item in order.items:
-        product = db.get(models.Product, item.product_id)
-        if not (product and product.track_inventory_l3):
-            continue
-        reversal_cost = _cancel_reversal_cost(db, order, item.product_id, item.quantity_l1)
-        if reversal_cost is None:
-            continue
-        if item.product_id not in available:
-            inv = db.query(models.Inventory).filter(
-                models.Inventory.account_id == account_id,
-                models.Inventory.product_id == item.product_id,
-            ).first()
-            current_value = (Decimal(str(inv.total_value_l4))
-                             if inv and inv.total_value_l4 is not None else Decimal("0"))
-            available[item.product_id] = current_value
-        if reversal_cost > available[item.product_id] + MONEY_TOLERANCE:
-            raise BusinessError(
-                code=ErrorCode.PURCHASE_CANCEL_COST_POOL_INSUFFICIENT,
-                data={
-                    "order_no": order.order_no,
-                    "order_id": order.id,
-                    "product_id": item.product_id,
-                    "product_name": product.name,
-                    "current_value": available[item.product_id],
-                    "reversal_amount": reversal_cost,
-                },
-            )
-        available[item.product_id] -= reversal_cost
-
-
 @on("purchase_order.cancelled", priority=PRIORITY_INVENTORY)
 @on("purchase_order.deleted", priority=PRIORITY_INVENTORY)
 def handle_purchase_order_cancel_inventory(
@@ -232,7 +168,8 @@ def handle_purchase_order_cancel_inventory(
     """采购单取消/删除：冲回库存"""
     if old_status != OrderStatus.COMPLETED:
         return
-    _ensure_cancel_pool_can_absorb_reversal(db, account_id, order)
+    # 池吸收守卫在共享模块（明细更新路线的取消形态与退货路线同用，R2b/B-1/B-2）
+    ensure_purchase_cancel_pool_can_absorb(db, account_id, order)
     eng = InventoryEngine(db)
     for item in order.items:
         product = db.get(models.Product, item.product_id)

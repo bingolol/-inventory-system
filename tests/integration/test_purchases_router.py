@@ -299,3 +299,38 @@ class TestCancelCostPoolGuard:
         pool = self._pool(db, pid)
         assert float(pool.total_value_l4) == -0.01, pool.total_value_l4
         assert pool.quantity_l4 == 0, pool.quantity_l4
+
+    def test_put_status_only_cancel_rejected_and_rolls_back(self, client, db):
+        """R2b/B-1：PUT 无明细改状态取消同一守卫罩住。
+
+        PUT {"status":"cancelled"} 走 CancelOrder → purchase_order.cancelled
+        事件 → R1 的取消池守卫；本用例把「改状态取消也在守卫射程内」钉在
+        HTTP 层（与 POST /cancel 同款拒绝与回滚）。
+        """
+        from models import StockMove
+
+        sid, sjson = api_create_supplier(client, HEADERS)
+        pid, _ = api_create_product(client, HEADERS)
+        supplier_name = _supplier_name(sjson)
+        purchase_a, _ = _create_purchase_via_invoice(
+            client, HEADERS, supplier_name, pid, qty=5, unit_price=10, tax_rate=0)
+        _create_purchase_via_invoice(
+            client, HEADERS, supplier_name, pid, qty=5, unit_price=2, tax_rate=0)
+        _create_sale_via_invoice(client, pid, qty=5, unit_price=6)
+
+        resp = client.put(f"/api/purchases/{purchase_a}",
+                          json={"status": "cancelled"}, headers=HEADERS)
+        assert resp.status_code == 409, resp.text
+        assert _error_body(resp)["code"] == "PURCHASE_CANCEL_COST_POOL_INSUFFICIENT", \
+            _error_body(resp)
+
+        # 回滚钉子：单据状态不变、无冲红库存流水
+        assert client.get(f"/api/purchases/{purchase_a}", headers=HEADERS).json()["status"] == "completed"
+        db.expire_all()
+        assert db.query(StockMove).filter(
+            StockMove.source_type == "purchase_order_reversal",
+            StockMove.source_id == purchase_a,
+        ).count() == 0
+        pool = self._pool(db, pid)
+        assert float(pool.total_value_l4) == 30.00, pool.total_value_l4
+        assert pool.quantity_l4 == 5, pool.quantity_l4

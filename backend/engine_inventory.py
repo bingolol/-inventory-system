@@ -92,7 +92,6 @@ class InventoryEngine:
     @derives(Inventory.total_value_l4, from_fields=[StockMove.total_cost_l2])
     def inbound(self, account_id: int, product_id: int, quantity: int,
                 unit_price: Decimal, source_type: str, source_id: int,
-                tax_rate: Decimal = None,
                 operator: str = "user",
                 move_date: datetime = None,
                 force: bool = False) -> dict:
@@ -269,7 +268,6 @@ class InventoryEngine:
 
     def force_inbound(self, account_id: int, product_id: int, quantity: int,
                       unit_price: Decimal, source_type: str, source_id: int,
-                      tax_rate: Decimal = None,
                       operator: str = "user",
                       move_date: datetime = None) -> dict:
         """强制入库（跳过幂等检查），用于订单恢复/明细全量替换后重建库存流水
@@ -279,7 +277,7 @@ class InventoryEngine:
         导致库存与实际业务脱节。此方法跳过幂等检查，始终写入新的 StockMove。
         """
         return self.inbound(account_id, product_id, quantity, unit_price,
-                            source_type, source_id, tax_rate=tax_rate,
+                            source_type, source_id,
                             operator=operator, move_date=move_date, force=True)
 
     @reads(Product.track_inventory_l3)
@@ -385,7 +383,14 @@ class InventoryEngine:
             models.Inventory.product_id == product_id,
         ).with_for_update().first()
         if not inv:
-            return
+            # 追踪商品的正常序列里 reverse 之前必有缓存行（inbound 建行，缺则建）；
+            # 不追踪库存商品已在 track_inventory 早退分支返回，走不到这里。
+            # 缓存行缺失 = 数据不一致：静默 return 会留下已写入的冲红流水、
+            # 缓存不更新、AS-03 被跳过（明细与总账从此背离），显式拒绝（R2b/P-8）。
+            raise BusinessError(
+                code=ErrorCode.INVENTORY_CACHE_ROW_MISSING,
+                data={"product_id": product_id},
+            )
 
         old_qty = Decimal(str(inv.quantity_l4))
         old_value = Decimal(str(inv.total_value_l4))

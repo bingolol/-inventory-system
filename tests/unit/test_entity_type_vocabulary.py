@@ -30,6 +30,8 @@ def test_new_members_exact_values():
     assert EntityType.FIXED_ASSET_DEPRECIATION.value == "fixed_asset_depreciation"
     assert EntityType.INTANGIBLE_ASSET_AMORTIZATION.value == "intangible_asset_amortization"
     assert EntityType.TAX_PAYABLE.value == "tax_payable"
+    # 商品期初入库的库存流水来源（R2b/P-2：此前是词汇表外字面量）
+    assert EntityType.PRODUCT_OPENING.value == "product_opening"
 
 
 def test_tax_payable_document_family_membership():
