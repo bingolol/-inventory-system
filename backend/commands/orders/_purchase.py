@@ -11,6 +11,7 @@ from domain.line_tax import resolve_line_tax
 from enums import OrderStatus, InvoiceDirection, OrderSourceKind
 from events import emit
 from commands.base import Command, CommandHandler
+from ._lifecycle import OrderLifecycle
 from crud.base import gen_order_no as _generate_order_no
 from crud.products import get_product
 from crud.orders import get_purchase_order, get_first_purchase_stock_move
@@ -248,28 +249,31 @@ def update_purchase_items(db, account_id, operator, order_id, items, supplier_id
             ai_instruction="STOP_RETRYING. 采购明细编辑不写入行税额；行税额只能来自发票行。",
         )
 
+    if len(items) == 0:
+        # 整单删除形态：走 canonical 取消/删除路径（与 CancelOrder/DeleteOrder
+        # 同一条事件链），冲销统一由 purchase_order.deleted 事件驱动；不在此
+        # 直连 orchestrator reverse——事件侧还会再冲一次，一次删除会写出两条
+        # purchase_order_reversal 反向流水（R2b/B-3）。池吸收守卫在事件处理器
+        # 冲销前拦截。cascade 会自动删除关联 items，避免先删 items 再删 order
+        # 的双重删除警告
+        OrderLifecycle.cancel_or_delete_purchase_order(
+            db=db, account_id=account_id, operator=operator,
+            order_id=order_id, delete=True,
+        )
+        return None
+
     from finance_orchestrator import FinanceOrchestrator
     orch = FinanceOrchestrator(db, account_id)
 
     old_status = order.status
 
     if old_status == OrderStatus.COMPLETED:
-        # 明细更新路线里带 status=cancelled 是一次实质取消（冲回后不再重建入库，
-        # 也不发取消事件），同样要过取消池守卫（R2b/B-1）；纯明细重建冲回后
-        # 会按新明细重新入库，不在此列
+        # 部分明细更新（删部分行）的冲红-重建路线：直连 orchestrator，不发取消/
+        # 删除事件；status=cancelled 是一次实质取消，冲回前先过取消池守卫
+        # （R2b/B-1）；纯明细重建冲回后会按新明细重新入库，不在此列
         if status == OrderStatus.CANCELLED:
             ensure_purchase_cancel_pool_can_absorb(db, account_id, order)
         orch.reverse_purchase_order(order, operator, force=True)
-
-    if len(items) == 0:
-        # 直接删除 order，cascade 会自动删除关联 items，避免先删 items 再删 order 的双重删除警告
-        emit("purchase_order.deleted", db=db, account_id=account_id, order=order,
-             operator=operator, old_status=old_status,
-             log_action="delete",
-             log_detail=f"删除采购单 {order.order_no}（商品行数归零自动删除）")
-        db.delete(order)
-        db.flush()
-        return None
 
     for item in order.items[:]:
         db.delete(item)
