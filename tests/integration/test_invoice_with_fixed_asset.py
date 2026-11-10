@@ -696,6 +696,63 @@ def test_delete_asset_rejected_with_guidance(client):
 
 
 # ═══════════════════════════════════════════════════════════
+# Behavior 9b: 处置资产 → 关联发票引用清空（R2c）
+# ═══════════════════════════════════════════════════════════
+
+def test_dispose_asset_clears_invoice_association(client):
+    """处置固定资产即清开发票关联：资产退出后原引用悬空，引用清空、发票保留可查。
+
+    清关联逻辑在 FixedAssetEngine.record_disposal（处置是资产退出的唯一入口，
+    物理删除已停用）；本测试走 HTTP 处置端点，钉处置回执路径上的联动。
+    """
+    pid = _create_product(client)
+    body = {
+        "certification_status": 'n_a',
+        "is_red_invoice": False,
+        "invoice_no": "FA-INV-DISPOSE",
+        "direction": "in",
+        "invoice_type": "ordinary",
+        "tax_rate": 0.13,
+        "amount_with_tax": 11300,
+        "tax_amount": 1300,
+        "counterparty_name": "供应商R2C",
+        "seller_name": "供应商R2C",
+        "buyer_name": "测试公司",
+        "issue_date": "2026-06-19",
+        "items": [{"product_id": pid, "quantity": 1, "unit_price": 100, "tax_rate": 0.13}],
+        "purchase_order_action": "auto_create",
+        "fixed_asset": {
+            "depreciation_method": '年限平均法', "accumulated_depreciation": 0, "status": '在用', "tax_rate": 0, "payment_method": 'company',
+            "asset_code": "FA-DISPOSE",
+            "asset_name": "处置清关联设备",
+            "salvage_rate": 0.05,
+            "useful_life": 60,
+            "start_date": "2026-06-19"
+        }
+    }
+    create_resp = client.post("/api/invoices/quick", json=body, headers={"X-Account-ID": "1"})
+    assert create_resp.status_code == 200, create_resp.text
+    cr_data = _extract_data(create_resp.json())
+    invoice_id = get_entity_id(create_resp.json())
+    asset_id = cr_data["fixed_asset"]["id"]
+
+    dispose_resp = client.post(
+        f"/api/fixed-assets/{asset_id}/dispose?disposal_date=2026-12-31&disposal_price=0",
+        headers={"X-Account-ID": "1"})
+    assert dispose_resp.status_code == 200, dispose_resp.text
+
+    invoice_resp = client.get("/api/invoices", headers={"X-Account-ID": "1"})
+    assert invoice_resp.status_code == 200
+    invoices = invoice_resp.json()["items"]
+    inv = next((i for i in invoices if i["id"] == invoice_id), None)
+    assert inv is not None, "处置后发票应保留可查"
+    assert inv["related_order_id"] is None, \
+        f"处置后发票关联应清空，实际 related_order_id={inv['related_order_id']}"
+    assert inv["related_order_type"] is None, \
+        f"处置后发票关联类型应清空，实际 related_order_type={inv['related_order_type']}"
+
+
+# ═══════════════════════════════════════════════════════════
 # Behavior 10: 发票金额计算使用 AccountingEngine
 # ═══════════════════════════════════════════════════════════
 
