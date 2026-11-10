@@ -56,9 +56,10 @@ def list_bank_transactions(
             total=total, items=[BankTransactionOut.model_validate(t) for t in items],
             summary=summary,
         )
-    except Exception as e:
+    except Exception:
         from errors import BusinessError, ErrorCode
-        raise BusinessError(code=ErrorCode.INTERNAL_ERROR, message=f"银行流水数据格式异常: {str(e)}", ai_instruction="STOP_RETRYING. 银行流水数据异常，请检查数据库记录完整性")
+        # 异常原文不进响应（Error-AP1），与 R2a 语义化出口同形状
+        raise BusinessError(code=ErrorCode.INTERNAL_ERROR, message="银行流水数据格式异常", ai_instruction="STOP_RETRYING. 银行流水数据异常，请检查数据库记录完整性")
 
 
 @router.post("", response_model=BankTransactionOut)

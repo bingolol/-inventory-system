@@ -4,11 +4,14 @@
 通过 @register 装饰器注册，dispatch 查表执行。
 """
 
+import logging
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
 from typing import Any, Dict, Type
 
 from errors import BusinessError, ErrorCode
+
+_logger = logging.getLogger("inventory")
 
 # 全局注册表：Command 类型 → Handler 类型
 _registry: Dict[Type["Command"], Type["CommandHandler"]] = {}
@@ -80,11 +83,15 @@ def dispatch_safe(cmd: Command, db: Any, error_msg: str = "") -> Any:
     """执行 dispatch 并用 BusinessError 包装 ValueError
 
     消除 16 个路由中重复的 try/except ValueError 包装器。
+
+    error_msg 缺省时用户可见面给语义化话术，异常原文走 inventory 日志通道
+    留痕，不进响应（Error-AP1，R2b/C）；调用方传了 error_msg 则原样透出。
     """
     try:
         return dispatch(cmd, db)
     except ValueError as e:
+        _logger.exception("dispatch_safe 包装异常: %s", e)
         raise BusinessError(
             code=ErrorCode.VALIDATION_ERROR,
-            data={"details": error_msg or str(e)},
+            data={"details": error_msg or "操作失败，请检查输入数据"},
         )

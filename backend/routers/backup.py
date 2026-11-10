@@ -92,9 +92,10 @@ def hot_backup():
 
     except HTTPException:
         raise
-    except Exception as e:
+    except Exception:
         shutil.rmtree(backup_dir, ignore_errors=True)
-        raise BusinessError(code=ErrorCode.INTERNAL_ERROR, message=f"热备份失败: {str(e)}")
+        # 异常原文不进响应（Error-AP1），话术与 R2a 语义化出口同形状
+        raise BusinessError(code=ErrorCode.INTERNAL_ERROR, message="热备份失败")
 
 
 @router.get("/list")

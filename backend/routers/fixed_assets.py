@@ -130,12 +130,17 @@ def delete_fixed_asset(
     operator: str = Depends(get_operator),
     db: Session = Depends(get_db),
 ):
-    """删除固定资产"""
-    with unit_of_work(db):
-        ok = crud.delete_fixed_asset(db, account_id, asset_id, operator=operator)
-        if not ok:
-            raise BusinessError(code=ErrorCode.FIXED_ASSET_NOT_FOUND, data={"asset_id": asset_id})
-    return {"message": "固定资产已删除"}
+    """固定资产不允许物理删除：退出走处置流程 POST /api/fixed-assets/{asset_id}/dispose。
+
+    本路由平时被只读中间件拦下（READONLY_DATA 403），函数体不执行；
+    这条引导性 raise 是中间件被绕过时的兜底，不静默删账。
+    """
+    raise BusinessError(
+        code=ErrorCode.VALIDATION_ERROR,
+        data={"details": "固定资产不支持物理删除，请使用 POST /api/fixed-assets/{asset_id}/dispose"
+                         " 处置（报废/出售，保留凭证与审计轨迹）"},
+        ai_instruction="STOP_RETRYING. 固定资产不允许物理删除，请使用处置接口。",
+    )
 
 
 @router.post("/{asset_id}/depreciate")

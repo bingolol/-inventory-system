@@ -524,9 +524,10 @@ def cash_flow_check(db, account_id: int, start_date: str, end_date: str) -> dict
         raise  # 会计错误冒泡到全局 handler
     except BusinessError:
         raise  # 结构化错误保持原 code，不降级为 violations 文本
-    except Exception as e:
+    except Exception:
+        # 异常原文不进检查结果（Error-AP1），与 routers/cash_flows.py 同形状
         return {
             "valid": False,
-            "violations": [f"生成现金流量表失败: {str(e)}"],
-            "ai_instruction": f"STOP_RETRYING. 生成现金流量表失败，请检查业务数据是否完整。"
+            "violations": ["生成现金流量表失败"],
+            "ai_instruction": "STOP_RETRYING. 生成现金流量表失败，请检查业务数据是否完整。"
         }

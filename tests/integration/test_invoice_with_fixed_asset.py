@@ -638,8 +638,13 @@ def test_update_asset_syncs_invoice_amount(client):
 
 # ── Behavior 9: 删除资产 → 关联发票清空（Low）──
 
-def test_delete_asset_clears_invoice_link(client):
-    """删除资产时，关联发票的 related_order_id 和 related_order_type 清空"""
+def test_delete_asset_rejected_with_guidance(client):
+    """R2b/D：DELETE /api/fixed-assets/{id} 是死端点，被引导性错误拒绝。
+
+    资产退出走处置流程（POST /api/fixed-assets/{id}/dispose）；本路由平时被
+    只读中间件拦下（本文件 autouse fixture 关掉了中间件），函数体只剩一条
+    引导性 raise 兜底，不再提供物理删除。
+    """
     pid = _create_product(client)
     body = {
 
@@ -673,15 +678,21 @@ def test_delete_asset_clears_invoice_link(client):
     asset_id = cr_data["fixed_asset"]["id"]
 
     delete_resp = client.delete(f"/api/fixed-assets/{asset_id}", headers={"X-Account-ID": "1"})
-    assert delete_resp.status_code == 200
+    assert delete_resp.status_code == 422, delete_resp.text
+    payload = _extract_data(delete_resp.json())
+    err = payload.get("error", payload) if isinstance(payload, dict) else {}
+    text = repr(delete_resp.json())
+    assert "不支持物理删除" in text or "不支持物理删除" in str(err), text
+    assert "dispose" in text or "处置" in text, text
 
+    # 资产未被删除，发票关联未被清空
     invoice_resp = client.get(f"/api/invoices", headers={"X-Account-ID": "1"})
     assert invoice_resp.status_code == 200
     invoices = invoice_resp.json()["items"]
     inv = next((i for i in invoices if i["id"] == invoice_id), None)
     assert inv is not None
-    assert inv["related_order_id"] is None
-    assert inv["related_order_type"] is None
+    assert inv["related_order_id"] == asset_id
+    assert inv["related_order_type"] == "fixed_asset"
 
 
 # ═══════════════════════════════════════════════════════════
