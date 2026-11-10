@@ -129,6 +129,16 @@ def reverse_single_receipt(db, account_id: int, receipt_id: int, call_reverse_jo
         # #179：撤销一笔收款后按剩余累计净收款回退状态（分期收满后撤一笔应回到部分收款），
         # 不再无条件写未收款。
         recalculate_sale_order_status(db, account_id, receipt.settled_entity_id)
+    elif receipt.settled_entity_type == EntityType.INVOICE and receipt.settled_entity_id:
+        # R3 方案 a：挂发票收款经发票链计入订单已收，红冲同一笔时按链路回退该单状态。
+        linked_invoice = db.query(models.Invoice).filter(
+            models.Invoice.id == receipt.settled_entity_id,
+            models.Invoice.account_id == account_id,
+        ).first()
+        if (linked_invoice is not None
+                and linked_invoice.related_order_type == EntityType.SALE_ORDER.value
+                and linked_invoice.related_order_id):
+            recalculate_sale_order_status(db, account_id, linked_invoice.related_order_id)
 
     db.flush()
     return reversal

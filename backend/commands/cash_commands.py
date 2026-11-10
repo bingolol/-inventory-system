@@ -1201,6 +1201,19 @@ class CreateReceiptHandler(CommandHandler):
             # 红冲收款行同为负数收款事实，撤销后这里会自动回退。
             # 超额收款沿用既有核销保护口径：允许、留作未核销预收，但不外溢冲抵其他单据。
             receipt_snapshot = recalculate_sale_order_status(db, account_id, sale_order.id)
+        elif data.related_entity_type == EntityType.INVOICE.value and data.related_entity_id:
+            # R3 方案 a：挂发票的收款经发票链计入订单已收（received_amount 已并入），
+            # 状态派生与挂单收款同一条链——发票 belong 销售单时回写该单 payment_status，
+            # 否则订单列表的状态字段与往来管理/快照的已收口径分叉。
+            linked_invoice = db.query(Invoice).filter(
+                Invoice.id == data.related_entity_id,
+                Invoice.account_id == account_id,
+            ).first()
+            if (linked_invoice is not None
+                    and linked_invoice.related_order_type == EntityType.SALE_ORDER.value
+                    and linked_invoice.related_order_id):
+                receipt_snapshot = recalculate_sale_order_status(
+                    db, account_id, linked_invoice.related_order_id)
 
         journal_source = {
             "amount": to_decimal(data.amount),

@@ -30,6 +30,7 @@ from utils import Q2, to_decimal
 from utils.price import ROUND_HALF_UP
 
 SALE_ORDER = EntityType.SALE_ORDER.value
+INVOICE = EntityType.INVOICE.value
 
 
 def get_sale_order(db, account_id: int, sale_order_id: int) -> Optional[models.SaleOrder]:
@@ -51,12 +52,33 @@ def total_amount(order: models.SaleOrder) -> Decimal:
 
 
 def received_amount(db, account_id: int, sale_order_id: int) -> Decimal:
-    """净收款额：该销售单全部收款记录合计（含红冲负数行）。"""
+    """净收款额：该销售单全部收款记录合计（含红冲负数行）。
+
+    订单已收口径 = 挂订单的收款 + 经发票追溯到该订单的收款（R3 方案 a）：
+    总账 1122 贷方不区分挂联对象，收款挂「发票」同样减少资产负债表应收，
+    订单已收必须并入同一笔钱才算与总账同口径。发票链取
+    related_order_type=sale_order 且 related_order_id 指向本单的销项发票。
+    防重复计数靠核销对象列天然互斥：一笔收款只有一个 settled_entity_*，
+    挂订单与挂发票是两个不相交集合，不会经两条路各算一次。
+    """
     booked = db.query(func.coalesce(func.sum(models.Receipt.amount_l1), 0)).filter(
         models.Receipt.account_id == account_id,
         models.Receipt.settled_entity_type == SALE_ORDER,
         models.Receipt.settled_entity_id == sale_order_id,
     ).scalar()
+    invoice_ids = [row[0] for row in db.query(models.Invoice.id).filter(
+        models.Invoice.account_id == account_id,
+        models.Invoice.related_order_type == SALE_ORDER,
+        models.Invoice.related_order_id == sale_order_id,
+        models.Invoice.direction == "out",
+    ).all()]
+    if invoice_ids:
+        via_invoice = db.query(func.coalesce(func.sum(models.Receipt.amount_l1), 0)).filter(
+            models.Receipt.account_id == account_id,
+            models.Receipt.settled_entity_type == INVOICE,
+            models.Receipt.settled_entity_id.in_(invoice_ids),
+        ).scalar()
+        booked = to_decimal(booked) + to_decimal(via_invoice)
     return to_decimal(booked).quantize(Q2, rounding=ROUND_HALF_UP)
 
 
