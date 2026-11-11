@@ -77,6 +77,9 @@ class EntityType(str, Enum):
     INVENTORY_GAIN_APPROVED = "inventory_gain_approved"
     # 存货盘点审批凭证 source_model（盘亏/盘盈转销审批，营业外支出来源白名单成员）。
     INVENTORY_ADJUSTMENT_APPROVAL = "inventory_adjustment_approval"
+    # 无票采购后补专票的价税分离调整：凭证与纯价值型 StockMove 共用的来源标记（GT-D07）。
+    # 只在票面认证后写一次，source_id=发票ID，post_journal 以它做重复过账防御。
+    PURCHASE_INVOICE_SUPPLEMENT = "purchase_invoice_supplement"
     PROJECT = "project"
     PROJECT_COST_ENTRY = "project_cost_entry"
     # 项目领用出库：StockMove.source_type 与凭证 source_model 的唯一取值（ADR-0007/#165）。

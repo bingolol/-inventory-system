@@ -168,6 +168,74 @@ class InventoryEngine:
                 "total_amount": total_amount}
 
     @reads(Product.track_inventory_l3)
+    def adjust_value(self, account_id: int, product_id: int, delta_value: Decimal,
+                     source_type: str, source_id: int,
+                     operator: str = "user",
+                     move_date: datetime = None) -> Decimal:
+        """纯价值调整（数量不变），用于补票价税分离等只改存货成本的事件（GT-D07）。
+
+        StockMove 的常规约定是「方向只由 quantity 符号表达、金额取绝对值」；
+        本方法是唯一例外：quantity_l1=0，total_cost_l2 带符号（正=增值、负=减值），
+        reports.inventory.stock_components 对零数量流水按带符号成本聚合。
+        调整后账面价值为负直接拒绝，不让缓存出现负资产。
+        """
+        delta_value = Decimal(str(delta_value)).quantize(Q2, rounding=ROUND_HALF_UP)
+        product = self._get_product(account_id, product_id)
+        if not product.track_inventory_l3 or delta_value == 0:
+            return Decimal("0")
+
+        existing = self.db.query(models.StockMove).filter(
+            models.StockMove.source_type == source_type,
+            models.StockMove.source_id == source_id,
+            models.StockMove.product_id == product_id,
+        ).first()
+        if existing:
+            return Decimal("0")
+
+        inv = self.db.query(models.Inventory).filter(
+            models.Inventory.account_id == account_id,
+            models.Inventory.product_id == product_id,
+        ).with_for_update().first()
+        if not inv:
+            raise BusinessError(
+                code=ErrorCode.TRUTH_SOURCE_FIELD_MISSING,
+                data={"field": "Inventory", "field_label": "存货余额",
+                      "product_id": product_id, "details": "无入库流水，不能做价值调整"},
+            )
+
+        old_value = Decimal(str(inv.total_value_l4 or 0))
+        new_value = old_value + delta_value
+        if new_value < 0:
+            raise BusinessError(
+                code=ErrorCode.VALIDATION_ERROR,
+                data={"details": (
+                    f"商品 #{product_id} 存货价值 {old_value} 不足以冲减 { -delta_value }，"
+                    "补票成本调整会让存货出现负值；请先核对出库/退货时点"
+                )},
+            )
+        quantity = Decimal(str(inv.quantity_l4 or 0))
+        average_cost = ((new_value / quantity).quantize(MONEY_QUANT, rounding=ROUND_HALF_UP)
+                        if quantity > 0 else Decimal("0"))
+
+        self.db.add(models.StockMove(
+            product_id=product_id,
+            account_id=account_id,
+            quantity_l1=Decimal("0"),
+            unit_cost_l2=average_cost,
+            total_cost_l2=delta_value,
+            source_type=source_type,
+            source_id=source_id,
+            move_date_l1=move_date,
+        ))
+        inv.average_cost_l4 = average_cost
+        inv.total_value_l4 = new_value.quantize(Q2, rounding=ROUND_HALF_UP)
+        self.db.flush()
+
+        # AS-03：缓存价值必须等于 Σ 带方向 StockMove（零数量流水按带符号成本参与）
+        enforce_rules(self.db, ["AS-03"], {"product_id": product_id})
+        return delta_value
+
+    @reads(Product.track_inventory_l3)
     def outbound(self, account_id: int, product_id: int, quantity: int,
                  source_type: str, source_id: int,
                  operator: str = "user",

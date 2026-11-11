@@ -20,6 +20,7 @@ from utils.price import without_tax_from, line_amount_from, ROUND_HALF_UP
 from errors import BusinessError, ErrorCode
 from schemas.invoice import validate_private_advance_purchase
 from services.personal_advance_link import create_linked_purchase_advance
+from services.purchase_invoice_supplement import post_supplement_adjustment
 from services.payable_status import recalculate_payment_status
 from services.asset_category import ensure_fixed_asset_category_change
 
@@ -492,6 +493,9 @@ class CreateInvoiceHandler(CommandHandler):
                 ).first()
                 _register_purchase_invoice_discrepancy(
                     db, cmd.account_id, db_invoice, linked_purchase_order)
+                # GT-D07：补票已认证时立即做价税分离入账；未认证则等认证命令再入账
+                if db_invoice.certification_status_l3 == CertificationStatus.CERTIFIED:
+                    post_supplement_adjustment(db, cmd.account_id, db_invoice)
             elif cmd.purchase_order_action == "auto_create":
                 _reject_duplicate_no_invoice_purchase(db, cmd, db_invoice)
                 purchase_order = _invoice_orders._auto_generate_purchase_order(
@@ -781,6 +785,10 @@ class UpdateInvoiceHandler(CommandHandler):
             ).first()
             _register_purchase_invoice_discrepancy(
                 db, cmd.account_id, invoice, linked_purchase_order)
+        # GT-D07：更新路径也可能把补票置为已认证或补建关联，统一在落库后补记价税分离
+        if (invoice.certification_status_l3 == CertificationStatus.CERTIFIED
+                and invoice.direction == InvoiceDirection.IN):
+            post_supplement_adjustment(db, cmd.account_id, invoice)
         if cmd.tax_rate_provided:
             invoice.tax_rate_l1 = cmd.tax_rate
         if red_prepared is not None:
@@ -885,6 +893,9 @@ class CertifyInvoiceHandler(CommandHandler):
         invoice.certification_date_l3 = issue_date
         log_op(db, cmd.account_id, "update", EntityType.INVOICE.value, cmd.invoice_id,
              f"认证发票: {invoice.invoice_no}", operator=cmd.operator)
+        db.flush()
+        # GT-D07：无票采购后补专票认证后补记价税分离，票账同步；幂等，重复认证不重复入账
+        post_supplement_adjustment(db, cmd.account_id, invoice)
         db.flush()
         return invoice
 

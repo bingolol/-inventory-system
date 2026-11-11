@@ -254,6 +254,7 @@ class JournalEngine:
         builders = {
             EntityType.SALE_ORDER:              self._build_sale_order,
             EntityType.PURCHASE_ORDER:          self._build_purchase_order,
+            EntityType.PURCHASE_INVOICE_SUPPLEMENT: self._build_purchase_invoice_supplement,
             EntityType.RECEIPT:                 self._build_receipt,
             EntityType.PAYMENT:                 self._build_payment,
             EntityType.EXPENSE:                 self._build_expense,
@@ -439,6 +440,52 @@ class JournalEngine:
             lines.append({"account_code": ap_account, "debit": Decimal("0"), "credit": total_with_tax,
                           "partner_id": source["partner_id"], "partner_type": "supplier"})
 
+        return lines, "PURCHASE", {"balance_check": True}
+
+    def _build_purchase_invoice_supplement(self, source):
+        """无票采购后补专票的价税分离调整（GT-D07）。
+
+        行结构与符号（金额正数=贷方，负数=借方）：
+          借 222102 进项税（认证专票且可抵扣）
+          存货/费用科目列表 inventory_adjustments（采购含税成本 → 票面成本口径）
+          贷/借 2202 应付账款（票面含税 − 采购含税）
+        金额由命令层从原始采购单/发票算好后传入，模板只搬运，不在凭证层重算。
+        勾稽恒等式：进项税 = Σ存货/费用调整 + 应付调整。
+        """
+        self._check_required(source, ["partner_id", "vat_input",
+                                      "inventory_adjustments", "payable_adjustment"])
+        vat = Decimal(str(source["vat_input"]))
+        payable_adjustment = Decimal(str(source["payable_adjustment"]))
+        inventory_adjustments = [
+            (entry["account_code"], Decimal(str(entry["amount"])))
+            for entry in source["inventory_adjustments"]
+        ]
+        allocated = sum((amount for _, amount in inventory_adjustments), Decimal("0"))
+        if abs(vat - allocated - payable_adjustment) > MONEY_TOLERANCE:
+            raise AccountingError(
+                AccountingErrorCode.AMOUNT_MISMATCH,
+                f"补票调整不勾稽：进项税 {vat} ≠ 存货/费用调整 {allocated} "
+                f"+ 应付调整 {payable_adjustment}")
+
+        lines = []
+        if vat > 0:
+            lines.append({"account_code": VAT_INPUT, "debit": vat, "credit": Decimal("0")})
+        for account_code, amount in inventory_adjustments:
+            if amount > 0:
+                lines.append({"account_code": account_code,
+                              "debit": Decimal("0"), "credit": amount})
+            elif amount < 0:
+                lines.append({"account_code": account_code,
+                              "debit": -amount, "credit": Decimal("0")})
+        if payable_adjustment != 0:
+            line = {"account_code": ACCOUNTS_PAYABLE,
+                    "debit": -payable_adjustment if payable_adjustment < 0 else Decimal("0"),
+                    "credit": payable_adjustment if payable_adjustment > 0 else Decimal("0"),
+                    "partner_id": source["partner_id"], "partner_type": "supplier"}
+            lines.append(line)
+        if not lines:
+            raise AccountingError(AccountingErrorCode.AMOUNT_MISMATCH,
+                                  "补票调整金额全为 0，不应生成凭证")
         return lines, "PURCHASE", {"balance_check": True}
 
     def _build_receipt(self, source):
