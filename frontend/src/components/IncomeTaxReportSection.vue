@@ -89,20 +89,18 @@ import { validGuidePeriod } from '../utils/taxGuideContext'
 import invoicesApi from '../api/invoices'
 import { formatMoney } from '../utils/format'
 import { useAccountAwareData } from '../composables/useAccountAwareData'
+import { useReportYears } from '../composables/useReportYears'
 import { handleError } from '../utils/errorHandler'
-import { currentYear, currentQuarter, generateYears } from '../utils/date'
+import { currentYear, currentQuarter } from '../utils/date'
 import FilterBar from './FilterBar.vue'
 
 const route = useRoute()
 const guidePeriod = validGuidePeriod(route.query.guidePeriod) ? route.query.guidePeriod : null
 const queryForm = ref({ year: guidePeriod ? Number(guidePeriod.slice(0, 4)) : currentYear(), quarter: guidePeriod ? Math.ceil(Number(guidePeriod.slice(5)) / 3) : currentQuarter() })
-const years = ref([])
+// D-06：年份下限取账本身份基线，避免下拉直接给出必然 409 的属期
+const { years, loadYears } = useReportYears(0)
 const r = ref(null)
 const loading = ref(false)
-
-const genYears = () => {
-  years.value = generateYears(-3, 0)
-}
 
 const resetFilters = () => {
   queryForm.value = { year: currentYear(), quarter: currentQuarter() }
@@ -116,13 +114,12 @@ const getReport = async () => {
   finally { loading.value = false }
 }
 
-genYears()
 watch(() => route.query.guidePeriod, value => {
   if (!validGuidePeriod(value)) return
   queryForm.value = { year: Number(value.slice(0, 4)), quarter: Math.ceil(Number(value.slice(5)) / 3) }
   getReport()
 })
-useAccountAwareData(getReport)
+useAccountAwareData(getReport, loadYears)
 </script>
 
 <style scoped>

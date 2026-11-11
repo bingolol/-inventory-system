@@ -462,11 +462,13 @@ import { ref, onMounted } from 'vue'
 import accountingGuideApi from '../api/accountingGuide'
 import { formatMoney } from '../utils/format'
 import { handleError } from '../utils/errorHandler'
-import { currentYear, currentQuarter, generateYears } from '../utils/date'
+import { useReportYears } from '../composables/useReportYears'
+import { currentYear, currentQuarter } from '../utils/date'
 
 const year = ref(currentYear())
 const quarter = ref(currentQuarter())
-const years = ref([])
+// D-06：年份下限取账本身份基线，避免下拉直接给出必然 409 的属期
+const { years, loadYears } = useReportYears(0)
 const data = ref(null)
 const loading = ref(false)
 const activeModule = ref('module-1')
@@ -484,10 +486,6 @@ const modules = [
 ]
 
 const fmt = (v) => formatMoney(v)
-
-const genYears = () => {
-  years.value = generateYears(-3, 0)
-}
 
 const query = async () => {
   loading.value = true
@@ -518,7 +516,7 @@ const onScroll = () => {
 }
 
 onMounted(() => {
-  genYears()
+  loadYears()
   query()
   document.querySelector('.ag-main')?.addEventListener('scroll', onScroll)
 })

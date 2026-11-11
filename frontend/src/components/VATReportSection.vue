@@ -91,8 +91,9 @@ import { validGuidePeriod } from '../utils/taxGuideContext'
 import invoicesApi from '../api/invoices'
 import { formatMoney } from '../utils/format'
 import { useAccountAwareData } from '../composables/useAccountAwareData'
+import { useReportYears } from '../composables/useReportYears'
 import { handleError } from '../utils/errorHandler'
-import { currentYear, currentQuarter, generateYears, currentMonth } from '../utils/date'
+import { currentYear, currentQuarter, currentMonth } from '../utils/date'
 import FilterBar from './FilterBar.vue'
 
 const router = useRouter()
@@ -102,13 +103,10 @@ const guidePeriod = validGuidePeriod(route.query.guidePeriod) ? route.query.guid
 const reportType = ref(guidePeriod ? 'monthly' : 'quarterly')
 const queryForm = ref({ year: currentYear(), quarter: currentQuarter() })
 const monthlyForm = ref({ year: guidePeriod ? Number(guidePeriod.slice(0, 4)) : currentYear(), month: Number((guidePeriod || currentMonth()).split('-')[1]) })
-const years = ref([])
+// D-06：年份下限取账本身份基线，避免下拉直接给出必然 409 的属期
+const { years, loadYears } = useReportYears(2)
 const taxReport = ref(null)
 const loading = ref(false)
-
-const buildYears = () => {
-  years.value = generateYears(-2, 2)
-}
 
 const tableData = computed(() => {
   if (!taxReport.value) return []
@@ -185,14 +183,13 @@ const resetFilters = () => {
   fetchData()
 }
 
-buildYears()
 watch(() => route.query.guidePeriod, value => {
   if (!validGuidePeriod(value)) return
   monthlyForm.value = { year: Number(value.slice(0, 4)), month: Number(value.slice(5)) }
   reportType.value = 'monthly'
   fetchData()
 })
-useAccountAwareData(fetchData)
+useAccountAwareData(fetchData, loadYears)
 </script>
 
 <style scoped>
