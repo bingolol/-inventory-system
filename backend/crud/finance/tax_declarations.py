@@ -183,10 +183,13 @@ def _aggregate_identity(db: Session, account_id: int, start_date: datetime,
     # 无票销售（不开票但真实发生）：销售额与销项税额取销售单自身的 L1/L2 事实，
     # 并入「未开票收入」口径。凭证与申报同源——两者都来自同一张销售单的
     # total_price_l1 / tax_amount_l1，不做第二套推算。
+    # 状态过滤与凭证侧同口径（_event_handlers：SUSPENDED 直接 return，不生成凭证、
+    # 不产生 stock_moves）：挂起=未来属期单据未入账，报表也不得计入，否则同一事实
+    # 两套口径（GT-D08）。
     no_invoice_sales = db.query(models.SaleOrder).filter(
         models.SaleOrder.account_id == account_id,
         models.SaleOrder.source_type == OrderSourceKind.NO_INVOICE,
-        models.SaleOrder.status != OrderStatus.CANCELLED,
+        models.SaleOrder.status.notin_([OrderStatus.CANCELLED, OrderStatus.SUSPENDED]),
         models.SaleOrder.sale_date_l1 >= start_date,
         models.SaleOrder.sale_date_l1 < end_date_exclusive,
     ).all()
