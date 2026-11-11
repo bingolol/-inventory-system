@@ -126,10 +126,11 @@ class TaxCheckEngine:
                                    "销项发票票面税额 + 无票销售按征收率分离的销项税额合计",
                                    taxpayer_type))
         else:
-            # 小规模：普票可结转免税，普票与无票销售不进核对基数，仅专票票面税额参核；
-            # 申报侧取 output_vat_special（DeclareVAT 固化），存量快照无此键则 no_data。
+            # 小规模：普票可结转免税，普票与无票销售不进核对基数，仅专票票面税额参核。
+            # 外部对照与一般纳税人共用 output_vat 单字段，按身份段各取各的口径；
+            # 申报快照的专票拆分由 load_declared_values_for 归一化到该键，存量为空时不返回键（no_data）。
             special_tax_total = agg["special_tax_1pct"] + agg["special_tax_3pct"]
-            checks.append(self._ck("output_vat", "销项税额", declared.get("output_vat_special"),
+            checks.append(self._ck("output_vat", "销项税额", declared.get("output_vat"),
                                    special_tax_total, inv_start, invoice_end,
                                    "小规模仅专票票面税额参与核对，普票与无票销售不进基数（普票可结转免税）",
                                    taxpayer_type))
@@ -199,7 +200,7 @@ class TaxCheckEngine:
             self.warnings.append(
                 f"{vat_period}（{vat_snapshot.taxpayer_type}）已保存的增值税申报快照区间"
                 "与当前身份边界不一致；旧口径快照不参与核对")
-            for key in ("sales", "output_vat", "output_vat_special", "input_vat",
+            for key in ("sales", "output_vat", "input_vat",
                         "unpaid_vat", "vat_payable_l1"):
                     declared.pop(key, None)
         return declared

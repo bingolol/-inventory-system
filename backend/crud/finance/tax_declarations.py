@@ -394,10 +394,14 @@ def load_declared_values_for(db: Session, account_id: int,
     ).first()
     if vat:
         declared["sales"] = _d(vat.total_revenue_l1)
-        declared["output_vat"] = _d(vat.output_tax_l1)
-        # 小规模销项核对基数（专票票面税额）；NULL 不返回键，核对引擎记 no_data（缺失不猜）
-        if vat.output_tax_special_l1 is not None:
-            declared["output_vat_special"] = _d(vat.output_tax_special_l1)
+        # 销项核对外部对照只有一个键 output_vat，按该属期快照的身份取口径：
+        # 一般纳税人取票面税额合计；小规模只认专票票面税额（普票与无票销售不进基数）。
+        # 存量小规模快照专票拆分为 NULL 时不出键，交给核对引擎记 no_data（缺失不猜 0）。
+        if vat.taxpayer_type == TaxpayerType.SMALL_SCALE:
+            if vat.output_tax_special_l1 is not None:
+                declared["output_vat"] = _d(vat.output_tax_special_l1)
+        else:
+            declared["output_vat"] = _d(vat.output_tax_l1)
         declared["input_vat"] = _d(vat.input_tax_l1)
         payable = (_d(vat.declared_vat_l1) if vat.declared_vat_l1 is not None
                    else _d(vat.vat_payable_l1))
