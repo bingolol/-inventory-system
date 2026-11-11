@@ -609,6 +609,15 @@ BS 利润公式：`收入 - 成本 - 期间费用 - 税金及附加 - 所得税 
 - 不接受 200/422 双口径，也不允许 golden 测试 skip；`test_golden_007_multicurrency.py` 断言 USD 输入被明确拒绝、CNY 账户仍可创建。
 - 实现多币种属于新功能，须另立 ADR/票，先定义外币金额层级、汇率来源与折算规则。
 
+### BR-37: 同一张发票同商品多行禁止（既有产品限制）
+
+系统不允许同一张发票出现两行同一商品。这是既有产品限制，不是本次唯一性约束引入的新规则：
+
+- 应用层拦截早于本次约束存在：蓝票开票（`commands/orders/_invoice.py:298-301`）与蓝票更新（同文件 `:672-677`）都会统计 `items` 的 `product_id`，重复即 422 `ORDER_DUPLICATE_PRODUCT`；该错误码在基线 `ef0acd5d` 之前已存在（`git log -S ORDER_DUPLICATE_PRODUCT` 可查）。
+- 本次新增的 DB 部分唯一索引 `uq_invoice_items_blue_product` 只是把蓝票这一层下沉到数据库（`models.py` InvoiceItem）；红票行携带 `original_invoice_item_id`，不在索引范围内。
+- 红票也无法构造“同商品两行各冲两个蓝票行”：红票行必须关联同一张原发票的原票行（`services/red_invoice.py:374`）且商品一致（同文件 `:379`），而一张原发票里不可能有两条同商品蓝票行（部分唯一索引禁止）。因此该状态本身不合法，不需要为覆盖它放宽规则或撤索引。
+- 若将来要放开“同一发票同商品多行”，至少同时改三处：① 应用层重复商品校验（蓝票 `ORDER_DUPLICATE_PRODUCT`）；② DB 部分唯一索引 `uq_invoice_items_blue_product` 及其迁移/回滚；③ 红票映射限制（同一原发票、商品一致、同一原票行只能用一次），并补多行同商品的税额/库存分摊与红冲用例。当前只记录，不实现。
+
 
 ## 产品设计原则
 
