@@ -336,7 +336,12 @@ class DeclareIncomeTaxHandler(CommandHandler):
         actual_tax_payable = (system["actual_tax_payable"] if cmd.actual_tax_payable is None
                               else _d(cmd.actual_tax_payable)).quantize(Q2, rounding=ROUND_HALF_UP)
         special_prepaid = _d(cmd.special_business_prepaid).quantize(Q2, rounding=ROUND_HALF_UP)
-        expected_supplement = (actual_tax_payable - declared_prepaid - special_prepaid).quantize(Q2, rounding=ROUND_HALF_UP)
+        # 第32行/第38行＝累计实际应纳 − 本年累计已预缴 − 特定业务预缴：两端必须同为
+        # 累计口径。本季实际应纳与累计已预缴直接相减跨季必出负数（GT-D11）；
+        # 申报人订正本季实际应纳时，按订正差额同步调整累计数。
+        cumulative_actual = (_d(system["cumulative_actual_tax_payable"])
+                             + (actual_tax_payable - _d(system["actual_tax_payable"])))
+        expected_supplement = (cumulative_actual - declared_prepaid - special_prepaid).quantize(Q2, rounding=ROUND_HALF_UP)
         if cmd.tax_supplement is None:
             tax_supplement = expected_supplement
         else:
@@ -417,6 +422,7 @@ class DeclareIncomeTaxHandler(CommandHandler):
             "system_estimate": {
                 "tax_payable": system["tax_payable"],
                 "actual_tax_payable": system["actual_tax_payable"],
+                "cumulative_actual_tax_payable": system["cumulative_actual_tax_payable"],
                 "prepaid_tax": system["prepaid_tax"],
                 "tax_supplement": system["tax_supplement"],
             },

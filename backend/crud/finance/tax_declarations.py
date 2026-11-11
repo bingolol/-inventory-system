@@ -708,8 +708,22 @@ def generate_income_tax_prepayment(db: Session, account_id: int, year: int, quar
         prepaid_tax = (_d(latest.declared_prepaid_cumulative_l1)
                        + _d(latest.tax_supplement_l1)).quantize(Q2, rounding=ROUND_HALF_UP)
 
-    # 本期应补退所得税额
-    tax_supplement = (tax_result.actual_tax - prepaid_tax).quantize(Q2, rounding=ROUND_HALF_UP)
+    # 本期应补（退）所得税额（A200000 第32行 / A100000 第38行）：
+    # 「累计实际应纳 − 本年累计已预缴」。本季实际应纳只反映当季，与累计已预缴
+    # 直接相减跨季必出负数（GT-D11），因此按 1月1日 至本属期末的累计税基重算一次。
+    if quarter is None:
+        cumulative_actual_tax = tax_result.actual_tax
+    else:
+        cumulative_statement = generate_income_statement(
+            db, account_id, datetime(year, 1, 1).strftime("%Y-%m-%d"), end_date_str)
+        cumulative_tax_result = policy_income_tax(
+            profile=profile,
+            profit=_d(cumulative_statement.get("gross_profit_total", 0)),
+            ref_date=start_date.date(),
+        )
+        cumulative_actual_tax = cumulative_tax_result.actual_tax
+    tax_supplement = (cumulative_actual_tax - prepaid_tax).quantize(
+        Q2, rounding=ROUND_HALF_UP)
 
     return {
         "period": quarter_period(year, quarter) if quarter is not None else str(year),
@@ -732,6 +746,9 @@ def generate_income_tax_prepayment(db: Session, account_id: int, year: int, quar
         "tax_payable": tax_result.tax_payable.quantize(Q2, rounding=ROUND_HALF_UP),
         "small_micro_discount": tax_result.reduction_amount.quantize(Q2, rounding=ROUND_HALF_UP),
         "actual_tax_payable": tax_result.actual_tax.quantize(Q2, rounding=ROUND_HALF_UP),
+        # 累计口径的实际应纳：本期应补的另一端，供申报与核对回溯（GT-D11）。
+        "cumulative_actual_tax_payable": cumulative_actual_tax.quantize(
+            Q2, rounding=ROUND_HALF_UP),
         "special_business_prepaid": Decimal('0').quantize(Q2, rounding=ROUND_HALF_UP),
         "prepaid_tax": prepaid_tax.quantize(Q2, rounding=ROUND_HALF_UP),
         "tax_supplement": tax_supplement,
