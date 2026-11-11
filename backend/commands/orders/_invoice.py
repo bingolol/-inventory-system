@@ -14,7 +14,7 @@ import models
 from domain.line_tax import resolve_line_tax
 from domain.purchase_purpose import resolve_inventory_account_code
 from enums import (CertificationStatus, InvoiceChangeType, InvoiceDirection, InvoiceReviewStatus,
-                   InvoiceType, OrderSourceKind, OrderStatus, PaymentMethod)
+                   InvoiceType, OrderSourceKind, OrderStatus, PaymentMethod, TaxpayerType)
 from utils import to_decimal, Q2
 from utils.price import without_tax_from, line_amount_from, ROUND_HALF_UP
 from errors import BusinessError, ErrorCode
@@ -30,6 +30,8 @@ from accounting_engine import AccountingEngine
 from lineage import reads, writes
 
 from policy.entity_profile import build_profile
+from policy.taxpayer_context import context_for_date
+from policy.vat_facts import resolve_small_scale_vat_policy, validate_small_scale_invoice_rate
 from crud.invoice_linkage import validate_link_target
 from rules import enforce_rules
 from services.accounting_periods import is_period_closed, period_label
@@ -177,6 +179,39 @@ def _register_purchase_invoice_discrepancy(db, account_id: int, invoice, purchas
            f"差 {row.difference_l1} 元，待人工处理")
     db.flush()
     return row
+
+
+def _validate_small_scale_out_invoice_rate(db, cmd: "CreateInvoice", ref_date: date) -> None:
+    """小规模纳税人销项专用发票税率前置校验（缺陷 SS-D02）。
+
+    小规模销项专票只允许 1%/3%（3% 为放弃减税，政策事实见 policy.vat_facts）。
+    全局合法税率集合 {1,3,6,9,13}% 没有身份/方向/票种维度，6% 专票能一路
+    落账并生成销售单、凭证与出库，直到季度报表才 422，账套已被污染。
+    这里在写库前按业务日期的身份段校验，与申报侧
+    crud.finance.tax_declarations 共用同一个 validate_small_scale_invoice_rate。
+
+    范围限定专票：普票的 3% 放开/放弃减税口径另有政策分支，不在本次缺陷内；
+    红字发票按原票税率冲回，不在创建侧拦。
+    """
+    if cmd.is_red_invoice or cmd.direction != InvoiceDirection.OUT:
+        return
+    if cmd.invoice_type != InvoiceType.SPECIAL:
+        return
+    account = db.query(models.Account).filter(models.Account.id == cmd.account_id).first()
+    if account is None:
+        raise BusinessError(code=ErrorCode.ACCOUNT_NOT_FOUND,
+                            data={"account_id": cmd.account_id})
+    context = context_for_date(db, account, ref_date)
+    if context.taxpayer_type == TaxpayerType.GENERAL:
+        return
+    policy = resolve_small_scale_vat_policy(ref_date)
+    rates = []
+    if cmd.tax_rate is not None:
+        rates.append(to_decimal(cmd.tax_rate))
+    rates.extend(to_decimal(it['tax_rate']) for it in cmd.items
+                 if it.get('tax_rate') is not None)
+    for rate in rates:
+        validate_small_scale_invoice_rate(policy, cmd.invoice_type, rate, cmd.invoice_no)
 
 
 # ═══════════════════════════════════════════════════════════
@@ -353,6 +388,11 @@ class CreateInvoiceHandler(CommandHandler):
         # 采购用途：materials→1403、resale→1405；未填保持旧入口 1405，未知值明确拒绝
         if cmd.purpose not in (None, ""):
             resolve_inventory_account_code(cmd.purpose)
+
+        # 小规模销项专票税率前置校验：身份 + 业务日期 + 方向 + 票种（缺陷 SS-D02），
+        # 在写库前拦截，避免已生成销售单/凭证/出库后再由报表侧 422。
+        _validate_small_scale_out_invoice_rate(
+            db, cmd, _as_date(cmd.business_date) or _as_date(issue_date))
 
         db_invoice = models.Invoice(
             account_id=cmd.account_id,
