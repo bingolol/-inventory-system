@@ -11,7 +11,7 @@ from policy.policy_engine import (
     calculate_vat as policy_vat,
     calculate_income_tax as policy_income_tax,
 )
-from policy.surcharge_facts import effective_rates, load_surcharge_facts
+from policy.surcharge_facts import effective_rates, is_edu_surcharge_exempt, load_surcharge_facts
 from policy.vat_facts import resolve_small_scale_vat_policy
 from utils import _d, Q2
 from utils.price import tax_from_rate, ROUND_HALF_UP
@@ -118,41 +118,67 @@ def build_module_vat(db: Session, account_id: int, start_date: datetime, end_dat
 
 
 def build_module_surcharge(vat_payable_l1: float, surcharge_halved_l3: bool, urban_tier: str,
-                           ref_date: Optional[date] = None):
+                           ref_date: Optional[date] = None,
+                           *, quarterly_sales: Optional[float] = None,
+                           apply_edu_exemption: bool = False):
     """附加税 = 城建税 + 教育费附加 + 地方教育附加，附在增值税之上。
 
     税率从 policy/surcharge_facts.py 事实源读取，禁止硬编码；
     urban_tier 来自账本级配置（Account.urban_tax_rate_tier_l3），缺值即报错。
     ref_date 传所属期末日：政策按所属期取，不按"今天"取——今天复算历史季度时，
     当期有效的减征会算没。缺省才落回今天（供无属期的参考计算使用）。
+
+    教育费附加/地方教育附加免征（财税〔2016〕12 号，季度销售额不超过 30 万含本数）
+    只用 policy.is_edu_surcharge_exempt 判定，不在本模块复制阈值；apply_edu_exemption
+    由调用方按申报口径决定（小规模按季申报才拿季度销售额判断，一般纳税人按月，
+    本模块没有月销售额，不能套季度口径）。
     """
     facts = load_surcharge_facts(ref_date=ref_date, urban_tier=urban_tier)
     rates = effective_rates(facts, halved=surcharge_halved_l3)
+    edu_exempt = bool(
+        apply_edu_exemption and quarterly_sales is not None
+        and is_edu_surcharge_exempt(Decimal(str(quarterly_sales)))
+    )
 
     base = Decimal(str(vat_payable_l1 or 0))
-    total = tax_from_rate(base, rates.total)
+    total = tax_from_rate(base, rates.urban_construction_tax if edu_exempt else rates.total)
 
-    def _item(name: str, nominal_rate: Decimal, effective_rate: Decimal, law: str) -> dict:
-        amount = tax_from_rate(base, effective_rate)
-        return {"name": name, "rate": f"{float(nominal_rate) * 100:.0f}%", "amount": float(amount), "law": law}
+    def _item(name: str, nominal_rate: Decimal, effective_rate: Decimal, law: str,
+              exempt: bool = False) -> dict:
+        amount = Decimal("0.00") if exempt else tax_from_rate(base, effective_rate)
+        item = {"name": name, "rate": f"{float(nominal_rate) * 100:.0f}%",
+                "amount": float(amount), "law": law}
+        if exempt:
+            item["exempt"] = True
+            item["exempt_reason"] = "季度销售额不超过 30 万元，免征（财税〔2016〕12 号）"
+        return item
 
     breakdown = [
         _item("城市建设维护税", facts.urban_construction_tax_rate,
               rates.urban_construction_tax, "《城市维护建设税法》"),
         _item("教育费附加", facts.education_surcharge_rate,
-              rates.education_surcharge, "《征收教育费附加暂行规定》"),
+              rates.education_surcharge, "《征收教育费附加暂行规定》", exempt=edu_exempt),
         _item("地方教育附加", facts.local_education_surcharge_rate,
-              rates.local_education_surcharge, "财税〔2011〕13号"),
+              rates.local_education_surcharge, "财税〔2011〕13号", exempt=edu_exempt),
     ]
+
+    reduction_notes = []
+    if surcharge_halved_l3:
+        reduction_notes.append("您是小型微利企业/个体工商户/小规模纳税人，享受六税两费减半征收。")
+    else:
+        reduction_notes.append("按法定税率全额征收。")
+    if edu_exempt:
+        reduction_notes.append("季度销售额不超过 30 万元，教育费附加与地方教育附加免征。")
 
     return {
         "vat_payable_l1": float(base),
         "breakdown": breakdown,
         "total": float(total),
         "full_rate": f"{float(facts.total_rate) * 100:.0f}%",
-        "effective_rate": f"{float(rates.total) * 100:.1f}%",
+        "effective_rate": f"{float(rates.urban_construction_tax if edu_exempt else rates.total) * 100:.1f}%",
         "is_halved": surcharge_halved_l3,
-        "reduction_note": "您是小型微利企业/个体工商户/小规模纳税人，享受六税两费减半征收。" if surcharge_halved_l3 else "按法定税率全额征收。",
+        "edu_surcharge_exempt": edu_exempt,
+        "reduction_note": "".join(reduction_notes),
     }
 
 

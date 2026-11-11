@@ -48,7 +48,9 @@ async def get_accounting_guide(
     m3 = build_module_income_tax(db, account_id, start_date, end_date, profile)
     m4 = build_module_surcharge(m2["vat_payable_l1"], profile.surcharge_halved_l3,
                                 profile.urban_tax_rate_tier,
-                                ref_date=(end_date - timedelta(days=1)).date())
+                                ref_date=(end_date - timedelta(days=1)).date(),
+                                quarterly_sales=m2["quarterly_total"],
+                                apply_edu_exemption=(profile.vat_type == "small_scale"))
     m5 = build_module_month_close()
     m6 = build_module_expenses()
     m7 = build_module_cogs()
