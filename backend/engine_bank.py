@@ -85,6 +85,22 @@ class BankEngine:
             )
 
         amount = _d(amount)
+        reference_no = (reference_no or "").strip()
+        if reference_no:
+            # 数据库部分唯一索引兜底并发；这里给可读错误信封（哪个号、撞了哪条）
+            active = self.db.query(BankTransaction).filter(
+                BankTransaction.account_id == self.account_id,
+                BankTransaction.bank_account_id == bank_account_id,
+                BankTransaction.reference_no == reference_no,
+                BankTransaction.is_reversed == False,
+            ).first()
+            if active is not None:
+                raise BusinessError(
+                    code=ErrorCode.BANK_TRANSACTION_DUPLICATE,
+                    data={"reference_no": reference_no,
+                          "transaction_id": active.id,
+                          "bank_account_id": bank_account_id},
+                )
         if transaction_type == TransactionType.INFLOW:
             new_balance = _d(bank_account.balance_l4) + amount
         else:

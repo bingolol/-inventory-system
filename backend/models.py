@@ -132,6 +132,12 @@ class OpeningBalance(Base):
     created_at = Column(DateTime, default=datetime.now)
     updated_at = Column(DateTime, default=datetime.now, onupdate=datetime.now)
 
+    __table_args__ = (
+        # 同一账本同一日期只允许一条未冲红期初；冲红后同日期可重录
+        Index("uq_opening_balances_account_date_active", "account_id", "date_l1",
+              unique=True, sqlite_where=text("is_reversed = 0")),
+    )
+
     account = relationship("Account", backref="opening_balances")
 
 
@@ -803,7 +809,18 @@ class BankTransaction(Base):
     cash_flow_item_code_l2 = Column(String(10), nullable=True, comment="[L2-计算] 现金流量表项目代码: CF01~CF19", info={"source":"engine"})
     source_type = Column(String(30), nullable=True, comment="来源单据类型（EntityType 成员值: payment/receipt/...）；对外字段名 related_entity_type 经 validation_alias 映射到本列")
     source_id = Column(Integer, nullable=True, comment="来源单据ID（与 source_type 成对）")
+    is_reversed = Column(Boolean, default=False, comment="是否已冲红；冲红后同流水号可重录")
+    reversed_at = Column(DateTime, nullable=True, comment="冲红时间")
     created_at = Column(DateTime, default=datetime.now)
+
+    __table_args__ = (
+        # 同账本+同银行账户下，未冲红的流水号唯一；冲红后同号可重录
+        Index("uq_bank_transactions_account_ref_active",
+              "account_id", "bank_account_id", "reference_no",
+              unique=True,
+              sqlite_where=text(
+                  "is_reversed = 0 AND reference_no IS NOT NULL AND trim(reference_no) <> ''")),
+    )
 
     account = relationship("Account", backref="bank_transactions")
     bank_account = relationship("BankAccount", backref="transactions")
@@ -1110,19 +1127,27 @@ class ProjectCostTransferItem(Base):
 # ═══════════════════════════════════════════════════════════
 
 _IMMUTABLE_TABLES = {
-    StockMove: "StockMove 是库存真相源，一经生成严禁修改",
-    FixedAssetDepreciation: "FixedAssetDepreciation 是折旧真相源，一经生成严禁修改",
-    BankTransaction: "BankTransaction 是银行流水真相源，一经生成严禁修改",
-    IntangibleAssetAmortization: "IntangibleAssetAmortization 是摊销流水真相源，一经生成严禁修改",
+    StockMove: ("StockMove 是库存真相源，一经生成严禁修改", set()),
+    FixedAssetDepreciation: ("FixedAssetDepreciation 是折旧真相源，一经生成严禁修改", set()),
+    # 冲红只允许改冲红标记列，账务事实仍不可变
+    BankTransaction: ("BankTransaction 是银行流水真相源，一经生成严禁修改",
+                      {"is_reversed", "reversed_at"}),
+    IntangibleAssetAmortization: ("IntangibleAssetAmortization 是摊销流水真相源，一经生成严禁修改", set()),
 }
 
-for _table, _msg in _IMMUTABLE_TABLES.items():
-    def _make_guard(msg: str):
+for _table, (_msg, _allowed_updates) in _IMMUTABLE_TABLES.items():
+    def _make_guard(msg: str, allowed_updates: set):
         def _raise(mapper, connection, target):
+            if allowed_updates:
+                from sqlalchemy import inspect as sa_inspect
+                changed = {attr.key for attr in sa_inspect(target).attrs
+                           if attr.history.has_changes()}
+                if not (changed - allowed_updates):
+                    return
             from errors import BusinessError, ErrorCode
             raise BusinessError(code=ErrorCode.DATA_INTEGRITY_ERROR, data={"details": msg})
         return _raise
-    event.listens_for(_table, 'before_update')(_make_guard(_msg))
+    event.listens_for(_table, 'before_update')(_make_guard(_msg, _allowed_updates))
 
 
 # ═══════════════════════════════════════════════════════════

@@ -188,6 +188,7 @@ class ErrorCode(str, Enum):
     EXPENSE_CATEGORY_INVALID = "EXPENSE_CATEGORY_INVALID"
     EXPENSE_FUNCTIONAL_CATEGORY_INVALID = "EXPENSE_FUNCTIONAL_CATEGORY_INVALID"
     EXPENSE_DUPLICATE_SUSPECTED = "EXPENSE_DUPLICATE_SUSPECTED"
+    BANK_TRANSACTION_DUPLICATE = "BANK_TRANSACTION_DUPLICATE"
 
     # 固定资产 (8.5xxx)
     FIXED_ASSET_NOT_FOUND = "FIXED_ASSET_NOT_FOUND"
@@ -687,6 +688,11 @@ ERROR_REGISTRY: dict[ErrorCode, tuple[int, ActionType, str, str]] = {
         409, ActionType.USER_CONFIRM,
         "检测到 {window_seconds} 秒内已有一条内容完全相同的费用（ID={expense_id}，{category} {amount}），疑似重复提交",
         "STOP_RETRYING. 请向用户确认是否确需再记一笔；如果是重试，请复用原 request_id 或稍后再试。"
+    ),
+    ErrorCode.BANK_TRANSACTION_DUPLICATE: (
+        409, ActionType.USER_CONFIRM,
+        "银行流水号「{reference_no}」在该银行账户已有未冲红记录（ID={transaction_id}）",
+        "STOP_RETRYING. 同一流水号未冲红前不能重录；如确需重录，请先冲红原流水再登记。"
     ),
     ErrorCode.EXPENSE_CATEGORY_INVALID: (
         422, ActionType.USER_SELECT,

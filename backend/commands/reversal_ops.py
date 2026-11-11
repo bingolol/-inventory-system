@@ -340,6 +340,10 @@ def reverse_bank_transaction(db, account_id: int, tx_id: int, date: Optional[dat
 
     reverse_journal(db, account_id, EntityType.BANK_ENTRY, tx_id)
 
+    # 原流水标记冲红：部分唯一索引只看 is_reversed=0，冲红后同流水号可重录
+    tx.is_reversed = True
+    tx.reversed_at = datetime.now()
+
     # 冲红流水镜像原流水的业务性质：现金流类别描述业务事实，不因资金方向反转而变，
     # 继承原记录才能让冲红行与原行在同一分类下正负对冲、三分项净额归零（#216）。
     reversal = BankEngine(db, account_id).record_transaction(
