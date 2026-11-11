@@ -242,3 +242,36 @@ class TestProductCommands:
             track_inventory=True), command_db)
         command_db.commit()
         assert second.account_id == 2
+
+
+class TestProductSkuNotBlankAtDbLevel:
+    """裸 SQL 绕过应用层归一化时，DB CHECK 必须挡住空串/纯空白 SKU。"""
+
+    def _insert_raw(self, command_db, sku):
+        from sqlalchemy import text
+        command_db.execute(text(
+            "INSERT INTO products (account_id, name, sku, track_inventory_l3) "
+            "VALUES (:account_id, :name, :sku, 1)"
+        ), {"account_id": ACCOUNT_ID, "name": "裸写空SKU", "sku": sku})
+
+    def test_raw_sql_empty_sku_rejected(self, command_db):
+        from sqlalchemy.exc import IntegrityError
+        with pytest.raises(IntegrityError) as exc:
+            self._insert_raw(command_db, "")
+        assert "ck_products_sku_not_blank" in str(exc.value)
+
+    def test_raw_sql_whitespace_sku_rejected(self, command_db):
+        from sqlalchemy.exc import IntegrityError
+        with pytest.raises(IntegrityError) as exc:
+            self._insert_raw(command_db, "   ")
+        assert "ck_products_sku_not_blank" in str(exc.value)
+
+    def test_raw_sql_sku_survives_trim_ok(self, command_db):
+        """CHECK 只挡 trim 后为空；带空白的正常 SKU 仍允许落库。"""
+        from sqlalchemy import text
+        self._insert_raw(command_db, " RAW-SKU-001 ")
+        command_db.commit()
+        stored = command_db.execute(text(
+            "SELECT sku FROM products WHERE sku = ' RAW-SKU-001 '"
+        )).scalar_one()
+        assert stored == " RAW-SKU-001 "

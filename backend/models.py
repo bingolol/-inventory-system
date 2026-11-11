@@ -256,6 +256,9 @@ class Product(Base):
 
     __table_args__ = (
         UniqueConstraint('account_id', 'sku', name='uix_account_product_sku'),
+        # DB 层兜底：应用层归一化已拒绝空白 SKU，但裸 SQL/迁移脚本仍可写空串；
+        # NOT NULL 只挡 NULL，空串必须由 CHECK 挡。
+        CheckConstraint("trim(sku) <> ''", name='ck_products_sku_not_blank'),
     )
 
 

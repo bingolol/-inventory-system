@@ -1,7 +1,8 @@
-"""商品 SKU 唯一性约束迁移：sku NOT NULL + UNIQUE(account_id, sku)。
+"""商品 SKU 唯一性约束迁移：sku NOT NULL + UNIQUE(account_id, sku) + CHECK(trim(sku) <> '')。
 
 口径：
 - SKU 同账本必填且唯一；SQLite 的 NULL 不参与唯一索引，所以必须真 NOT NULL。
+- NOT NULL 只挡 NULL；裸 SQL 仍可写空串，故加 CHECK 兜底（trim 后非空）。
 - 写入前统一归一化（NFKC、去所有空白、大写）；存量数据必须先扫后迁：
   空 SKU、归一化后重复、未归一化（含小写/空白/全角）都视为冲突，迁移停下报告，
   不自动改写任何业务数据。
@@ -28,6 +29,7 @@ TITLE = "商品 SKU 同账本必填且唯一"
 TABLE = "products"
 NEW_TABLE = "products_uq_new"
 OLD_TABLE = "products_uq_old"
+_SKU_CHECK_NAME = "ck_products_sku_not_blank"
 
 _WHITESPACE = re.compile(r"[\s\u3000]+")
 
@@ -44,6 +46,16 @@ def _rows(engine) -> list[dict]:
             "SELECT id, account_id, name, sku FROM products ORDER BY id"
         ))
         return [dict(row._mapping) for row in result]
+
+
+def _sku_check_constraints(engine) -> list[dict]:
+    """识别 ck_products_sku_not_blank；按名称或表达式匹配，兼容旧库约束名缺失。"""
+    found = []
+    for item in inspect(engine).get_check_constraints(TABLE):
+        sqltext = (item.get("sqltext") or "").replace(" ", "").lower()
+        if item.get("name") == _SKU_CHECK_NAME or "trim(sku)<>''" in sqltext:
+            found.append({"name": item.get("name"), "sqltext": item.get("sqltext")})
+    return found
 
 
 def _unique_sku_indexes(engine) -> list[dict]:
@@ -67,6 +79,7 @@ def check(engine) -> dict:
     columns = {column["name"]: column for column in inspector.get_columns(TABLE)}
     sku_not_null = columns.get("sku", {}).get("nullable") is False
     unique_indexes = _unique_sku_indexes(engine)
+    sku_not_blank_check = _sku_check_constraints(engine)
     rows = _rows(engine)
 
     empty = [{"id": row["id"], "account_id": row["account_id"], "name": row["name"]}
@@ -102,12 +115,13 @@ def check(engine) -> dict:
         blockers.append({"type": "non_normalized_sku", "rows": non_normalized[:20],
                          "total": len(non_normalized)})
 
-    needs_migration = not sku_not_null or not unique_indexes
+    needs_migration = not sku_not_null or not unique_indexes or not sku_not_blank_check
     return {
         "table_exists": True,
         "total_rows": len(rows),
         "sku_not_null": sku_not_null,
         "unique_sku_indexes": unique_indexes,
+        "sku_not_blank_check": sku_not_blank_check,
         "needs_migration": needs_migration,
         "blocked": bool(blockers),
         "blockers": blockers,
@@ -128,7 +142,7 @@ def _new_index_statements(engine) -> list[str]:
 
 
 def _old_table(engine):
-    from sqlalchemy import MetaData, UniqueConstraint
+    from sqlalchemy import CheckConstraint, MetaData, UniqueConstraint
 
     from models import Account, Product
 
@@ -139,7 +153,7 @@ def _old_table(engine):
     old.c.sku.nullable = True
     old.constraints = {
         constraint for constraint in old.constraints
-        if not isinstance(constraint, UniqueConstraint)
+        if not isinstance(constraint, (UniqueConstraint, CheckConstraint))
     }
     return old
 
@@ -243,7 +257,8 @@ def rollback(engine, dry_run: bool) -> dict:
     before = check(engine)
     if not before["table_exists"]:
         return {"result": "skipped", "reason": "products 表不存在"}
-    if not before["sku_not_null"] and not before["unique_sku_indexes"]:
+    if (not before["sku_not_null"] and not before["unique_sku_indexes"]
+            and not before["sku_not_blank_check"]):
         return {"result": "already_rolled_back", "before": before}
 
     old_columns = [column["name"] for column in inspect(engine).get_columns(TABLE)]
