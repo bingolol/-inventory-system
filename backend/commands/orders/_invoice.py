@@ -66,6 +66,9 @@ def _raise_invoice_duplicate(existing, invoice_no: str, invoice_code: str) -> No
         code=ErrorCode.INVOICE_DUPLICATE_NUMBER,
         data={"invoice_number": invoice_no, "invoice_code": invoice_code or "",
               "invoice_id": existing.id,
+              "existing_id": existing.id,
+              "existing_invoice_no": existing.invoice_no,
+              "existing_invoice_code": existing.invoice_code or "",
               "counterparty_name": existing.counterparty_name},
     )
 

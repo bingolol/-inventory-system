@@ -47,7 +47,13 @@ class TestInvoiceCodeNoUnique:
                                 json=_payload(product_id, f" {invoice_no.lower()} "),
                                 headers=_headers())
         assert duplicate.status_code == 409, duplicate.text
-        assert duplicate.json()["error"]["code"] == "INVOICE_DUPLICATE_NUMBER"
+        error = duplicate.json()["error"]
+        assert error["code"] == "INVOICE_DUPLICATE_NUMBER"
+        assert "已有记录 ID=" in error["message"]
+        assert invoice_no in error["message"]
+        assert "发票唯一性供应商" in error["message"]
+        assert error["data"]["existing_id"] == first.json()["data"]["id"]
+        assert error["data"]["existing_invoice_no"] == invoice_no
 
     def test_code_makes_number_unique_then_duplicate_code_rejected(self, client):
         product_id = ensure_test_product(get_account_id())
@@ -62,7 +68,12 @@ class TestInvoiceCodeNoUnique:
                                 json=_payload(product_id, invoice_no, " CODE-HTTP-1 "),
                                 headers=_headers())
         assert duplicate.status_code == 409, duplicate.text
-        assert duplicate.json()["error"]["code"] == "INVOICE_DUPLICATE_NUMBER"
+        error = duplicate.json()["error"]
+        assert error["code"] == "INVOICE_DUPLICATE_NUMBER"
+        assert "已有记录 ID=" in error["message"]
+        assert "代码=CODE-HTTP-1" in error["message"]
+        assert error["data"]["existing_invoice_code"] == "CODE-HTTP-1"
+        assert error["data"]["existing_invoice_no"] == invoice_no
 
         another_code = client.post("/api/invoices/quick",
                                    json=_payload(product_id, invoice_no, "CODE-HTTP-2"),

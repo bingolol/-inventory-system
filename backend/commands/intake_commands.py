@@ -169,7 +169,11 @@ def _resolve_invoice_no(db: Any, account_id: int, intake: models.InvoiceIntake) 
         if other:
             raise BusinessError(
                 code=ErrorCode.INVOICE_DUPLICATE_NUMBER,
-                data={"invoice_number": invoice_no, "existing_intake_id": other.id},
+                data={"invoice_number": invoice_no, "existing_intake_id": other.id,
+                      "existing_id": other.id,
+                      "existing_invoice_no": other.invoice_no or "",
+                      "existing_invoice_code": "",
+                      "counterparty_name": other.counterparty_name or ""},
             )
 
     intake.status = IntakeStatus.PENDING

@@ -44,6 +44,39 @@ from services.red_invoice import invoice_red_summary, item_red_summary
 
 router = APIRouter()
 
+
+def _duplicate_invoice_error(db: Session, account_id: int, invoice_no: Optional[str],
+                             invoice_code: Optional[str] = "") -> BusinessError:
+    """并发写入撞唯一索引时回查已有发票，让提示带上可定位的已有记录信息。"""
+    from schemas.invoice import normalize_invoice_code, normalize_invoice_no
+
+    normalized_no = normalize_invoice_no(invoice_no) if invoice_no else None
+    normalized_code = normalize_invoice_code(invoice_code) if invoice_code else ""
+    existing = None
+    if normalized_no:
+        query = db.query(Invoice).filter(
+            Invoice.account_id == account_id,
+            Invoice.invoice_no == normalized_no,
+        )
+        if normalized_code:
+            query = query.filter(Invoice.invoice_code == normalized_code)
+        else:
+            query = query.filter(or_(Invoice.invoice_code.is_(None),
+                                     Invoice.invoice_code == ""))
+        existing = query.first()
+    return BusinessError(
+        code=ErrorCode.INVOICE_DUPLICATE_NUMBER,
+        data={
+            "invoice_number": invoice_no or "",
+            "invoice_code": normalized_code or "",
+            "existing_id": existing.id if existing else "",
+            "existing_invoice_no": (existing.invoice_no if existing else normalized_no) or "",
+            "existing_invoice_code": (existing.invoice_code or "") if existing else "",
+            "counterparty_name": (existing.counterparty_name if existing else ""),
+        },
+    )
+
+
 # PDF 文件存储路径
 PDF_DIR = _get_pdfs_dir()
 if not os.path.exists(PDF_DIR):
@@ -211,7 +244,7 @@ async def create_invoice(
     except ValueError as e:
         raise BusinessError(code=ErrorCode.VALIDATION_ERROR, data={"details": "创建发票失败，请检查输入数据"})
     except IntegrityError:
-        raise BusinessError(code=ErrorCode.INVOICE_DUPLICATE_NUMBER, data={"invoice_number": invoice.invoice_no})
+        raise _duplicate_invoice_error(db, account_id, invoice.invoice_no, invoice.invoice_code)
     db.refresh(db_invoice)
     
     # 返回 OperationResult 格式
@@ -328,7 +361,7 @@ async def quick_create_invoice(
     except IntegrityError as ie:
         err_msg = str(ie.orig) if ie.orig else str(ie)
         if "uix_account_invoice_no" in err_msg or "invoices.account_id" in err_msg:
-            raise BusinessError(code=ErrorCode.INVOICE_DUPLICATE_NUMBER, data={"invoice_number": invoice.invoice_no})
+            raise _duplicate_invoice_error(db, account_id, invoice.invoice_no, invoice.invoice_code)
         raise BusinessError(code=ErrorCode.VALIDATION_ERROR, data={"details": f"发票保存失败: {err_msg}"})
     db.refresh(db_invoice)
     if db_asset is not None:
@@ -407,7 +440,7 @@ async def upload_pdf(
             certification_status=CertificationStatus.N_A, items=[], payment_method='company')
             db_invoice = dispatch(cmd, db)
     except IntegrityError:
-        raise BusinessError(code=ErrorCode.INVOICE_DUPLICATE_NUMBER, data={"invoice_number": invoice_no})
+        raise _duplicate_invoice_error(db, account_id, invoice_no, invoice_code)
     db.refresh(db_invoice)
     return _invoice_to_out(db_invoice, db)
 
@@ -577,7 +610,8 @@ async def update_invoice(
             )
             invoice = dispatch(cmd, db)
     except IntegrityError:
-        raise BusinessError(code=ErrorCode.INVOICE_DUPLICATE_NUMBER, data={"invoice_number": invoice_update.invoice_no})
+        raise _duplicate_invoice_error(db, account_id, invoice_update.invoice_no,
+                                       invoice_update.invoice_code)
     db.refresh(invoice)
     
     # 返回 OperationResult 格式

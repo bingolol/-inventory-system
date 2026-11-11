@@ -397,8 +397,10 @@ ERROR_REGISTRY: dict[ErrorCode, tuple[int, ActionType, str, str]] = {
     ),
     ErrorCode.INVOICE_DUPLICATE_NUMBER: (
         409, ActionType.USER_INPUT,
-        "发票号码已存在: {invoice_number}",
-        "STOP_RETRYING. 发票号码重复，请向用户确认正确的发票号码。"
+        "发票号码「{invoice_number}」在当前账本已存在（已有记录 ID={existing_id}，"
+        "票号={existing_invoice_no}，代码={existing_invoice_code}，对方={counterparty_name}）；"
+        "请核对是否重复录入，或改用已有记录。",
+        "STOP_RETRYING. 发票号码重复，请向用户确认正确的发票号码；已有记录用 data.existing_id 定位。"
     ),
     ErrorCode.INVOICE_INVALID_DATE: (
         422, ActionType.USER_INPUT,
