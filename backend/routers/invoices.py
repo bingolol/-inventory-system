@@ -10,6 +10,7 @@ from decimal import Decimal
 import os
 
 from database import get_db
+import models
 from models import Invoice
 from schemas import (
     DeriveAmountsLineInput, DeriveAmountsLineResult, DeriveAmountsRequest,
@@ -106,6 +107,60 @@ def _invoice_to_out(inv: Invoice, db: Session = None) -> InvoiceOut:
         image_url=inv.image_url or "",
         created_at=inv.created_at
     )
+
+
+def _purchase_discrepancy_payload(db: Session, invoice: Invoice) -> Optional[dict]:
+    """后补专票与采购单金额不一致时，把已登记的差额回显到创建/更新响应（SS-D04）。
+
+    差额行由 CreateInvoice/UpdateInvoice 的 _register_purchase_invoice_discrepancy
+    写入（pending，系统不自动调账）。这里只读回显，并列出系统真实支持的处置动作；
+    响应只多一个字段，不改变既有字段与幂等行为。
+    """
+    row = db.query(models.PurchaseInvoiceDiscrepancy).filter(
+        models.PurchaseInvoiceDiscrepancy.account_id == invoice.account_id,
+        models.PurchaseInvoiceDiscrepancy.invoice_id == invoice.id,
+    ).order_by(models.PurchaseInvoiceDiscrepancy.id.desc()).first()
+    if row is None:
+        return None
+    invoice_total = _d(row.invoice_total_l1)
+    purchase_total = _d(row.purchase_total_l1)
+    difference = _d(row.difference_l1)
+    pending = row.status == "pending"
+    return {
+        "id": row.id,
+        "status": row.status,
+        "invoice_total": float(invoice_total),
+        "purchase_total": float(purchase_total),
+        "difference": float(difference),
+        "purchase_order_id": row.purchase_order_id,
+        "message": (f"后补发票含税 {invoice_total} 元与采购单含税 {purchase_total} 元"
+                    f"相差 {difference} 元，已登记待处理；系统不自动调账"),
+        "action_required": pending,
+        "todo_key": f"invoice_discrepancy:{row.id}",
+        "available_actions": [
+            {
+                "action": "resolve_invoice_discrepancy",
+                "label": "确认差额并标记已处理",
+                "endpoint": "/api/business-todos/decision",
+            },
+            {
+                "action": "keep_pending",
+                "label": "暂不处理，保留待办",
+                "endpoint": None,
+            },
+        ] if pending else [],
+    }
+
+
+def _with_purchase_discrepancy(out: dict, db: Session, invoice: Invoice) -> dict:
+    """把差额登记并入 OperationResult.data，并用 ai_hint 明示待处理（SS-D04）。"""
+    payload = _purchase_discrepancy_payload(db, invoice)
+    if payload is None:
+        return out
+    out.setdefault("data", {})["purchase_invoice_discrepancy"] = payload
+    if payload["action_required"]:
+        out["ai_hint"] = payload["message"]
+    return out
 
 
 @router.get("", response_model=InvoiceListResponse)
@@ -221,7 +276,7 @@ async def create_invoice(
         ai_hint="发票已创建。",
         data=_invoice_to_out(db_invoice, db).model_dump(),
     changes={}, success=True)
-    return result.to_dict()
+    return _with_purchase_discrepancy(result.to_dict(), db, db_invoice)
 
 
 @router.post("/quick")
@@ -340,6 +395,7 @@ async def quick_create_invoice(
         data=_invoice_to_out(db_invoice, db).model_dump(),
     changes={}, success=True)
     out = op.to_dict()
+    _with_purchase_discrepancy(out, db, db_invoice)
     if db_invoice.related_order_id and db_invoice.related_order_type == EntityType.SALE_ORDER.value:
         out["sale_order_id"] = db_invoice.related_order_id
     if db_asset is not None:
@@ -583,7 +639,7 @@ async def update_invoice(
         ai_hint="发票已更新。",
         data=_invoice_to_out(invoice, db).model_dump(),
     changes={}, success=True)
-    return result.to_dict()
+    return _with_purchase_discrepancy(result.to_dict(), db, invoice)
 
 
 @router.delete("/{invoice_id}")

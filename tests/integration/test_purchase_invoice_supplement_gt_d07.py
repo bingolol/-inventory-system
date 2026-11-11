@@ -82,7 +82,8 @@ def _link_special_invoice(db, client, *, supplier_name, product_id, net, tax, gr
     }, headers=_headers())
     assert response.status_code == 200, response.text
     db.expire_all()
-    return db.query(Invoice).filter(Invoice.invoice_no == invoice_no).one().id, invoice_no
+    invoice_id = db.query(Invoice).filter(Invoice.invoice_no == invoice_no).one().id
+    return invoice_id, invoice_no, response.json()
 
 
 def _certify(client, invoice_id, cert_date="2026-02-03"):
@@ -112,7 +113,7 @@ def test_b01_tax_split_from_inventory_and_input_vat_posted(client, db):
                                     product_id=product_id, unit_price="113.00")
     assert _stock_value(db, product_id) == Decimal("1130.00")
 
-    invoice_id, invoice_no = _link_special_invoice(
+    invoice_id, invoice_no, _ = _link_special_invoice(
         db, client, supplier_name=supplier_name, product_id=product_id,
         net=Decimal("1000.00"), tax=Decimal("130.00"), gross=Decimal("1130.00"),
         order_id=order_id)
@@ -150,10 +151,22 @@ def test_b02_difference_adjusts_payable_not_cost(client, db):
                                     quantity=5)
     assert _stock_value(db, product_id) == Decimal("500.00")
 
-    invoice_id, _ = _link_special_invoice(
+    invoice_id, _, body = _link_special_invoice(
         db, client, supplier_name=supplier_name, product_id=product_id,
         net=Decimal("500.00"), tax=Decimal("65.00"), gross=Decimal("565.00"),
         order_id=order_id, quantity=5)
+
+    # SS-D04：差额必须回显到创建响应，并给出可执行动作，而不是只说“发票已创建”
+    echo = body["data"]["purchase_invoice_discrepancy"]
+    assert echo["status"] == "pending"
+    assert echo["invoice_total"] == 565.0
+    assert echo["purchase_total"] == 500.0
+    assert echo["difference"] == 65.0
+    assert echo["action_required"] is True
+    assert echo["todo_key"] == f"invoice_discrepancy:{echo['id']}"
+    assert any(action["action"] == "resolve_invoice_discrepancy"
+               and action["endpoint"] for action in echo["available_actions"])
+    assert "65.00" in body["ai_hint"] and "发票已创建" not in body["ai_hint"]
     _certify(client, invoice_id)
 
     assert _stock_value(db, product_id) == Decimal("500.00")
@@ -194,6 +207,8 @@ def test_ordinary_link_keeps_no_supplement_voucher(client, db):
                    "unit_price": "50.00", "tax_rate": "0.00"}],
     }, headers=_headers())
     assert response.status_code == 200, response.text
+    # 金额一致不登记差额，响应里也不出现差额字段（SS-D04 只回显真实登记）
+    assert "purchase_invoice_discrepancy" not in (response.json().get("data") or {})
     assert db.query(AccountMove).filter(
         AccountMove.source_type == "purchase_invoice_supplement").count() == 0
     assert _stock_value(db, product_id) == Decimal("500.00")
