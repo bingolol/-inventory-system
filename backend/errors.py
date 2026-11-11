@@ -174,6 +174,9 @@ class ErrorCode(str, Enum):
     SUPPLIER_NOT_FOUND = "SUPPLIER_NOT_FOUND"
     CUSTOMER_HAS_ORDERS = "CUSTOMER_HAS_ORDERS"
     CUSTOMER_NOT_FOUND = "CUSTOMER_NOT_FOUND"
+    # 伙伴税号同账本唯一；名称不唯一，但重名创建需显式确认
+    PARTNER_TAX_ID_DUPLICATE = "PARTNER_TAX_ID_DUPLICATE"
+    PARTNER_NAME_SUSPECTED_DUPLICATE = "PARTNER_NAME_SUSPECTED_DUPLICATE"
 
     # 现金流 (7xxx)
     CASH_FLOW_NOT_FOUND = "CASH_FLOW_NOT_FOUND"
@@ -637,6 +640,16 @@ ERROR_REGISTRY: dict[ErrorCode, tuple[int, ActionType, str, str]] = {
         404, ActionType.NONE,
         "供应商不存在: ID={supplier_id}",
         "STOP_RETRYING. 供应商不存在，请检查供应商ID或名称是否正确。"
+    ),
+    ErrorCode.PARTNER_TAX_ID_DUPLICATE: (
+        409, ActionType.USER_INPUT,
+        "{label}税号「{tax_id}」在当前账本已被「{name}」(ID={partner_id}) 使用，请核对后再录入",
+        "STOP_RETRYING. 税号填了就必须同账本唯一；核对是否重复建档，或改用已有档案。"
+    ),
+    ErrorCode.PARTNER_NAME_SUSPECTED_DUPLICATE: (
+        409, ActionType.USER_CONFIRM,
+        "{label}名称「{name}」已存在（ID={partner_id}）——疑似重复，确认继续创建吗？",
+        "STOP_RETRYING. 名称允许重名，但必须由用户确认；确认后带 confirm_duplicate_name=true 重新提交。"
     ),
     ErrorCode.CUSTOMER_HAS_ORDERS: (
         409, ActionType.USER_CONFIRM,

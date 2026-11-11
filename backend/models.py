@@ -239,6 +239,8 @@ class Supplier(Base):
     id = Column(Integer, primary_key=True, index=True)
     account_id = Column(Integer, ForeignKey("accounts.id"), nullable=False, index=True, comment="所属账本")
     name = Column(String(100), nullable=False, comment="供应商名称")
+    # 税号选填；填了就必须同账本唯一。空串/NULL 不参与唯一索引（SQLite 期望行为）。
+    tax_id = Column(String(50), default="", comment="税号（选填；填了同账本唯一）")
     contact = Column(String(50), default="", comment="联系人")
     phone = Column(String(20), default="", comment="电话")
     address = Column(String(200), default="", comment="地址")
@@ -247,6 +249,11 @@ class Supplier(Base):
 
     purchase_orders = relationship("PurchaseOrder", back_populates="supplier")
 
+    __table_args__ = (
+        Index('uix_account_supplier_tax_id', 'account_id', 'tax_id', unique=True,
+              sqlite_where=text("tax_id IS NOT NULL AND tax_id <> ''")),
+    )
+
 
 class Customer(Base):
     __tablename__ = "customers"
@@ -254,6 +261,8 @@ class Customer(Base):
     id = Column(Integer, primary_key=True, index=True)
     account_id = Column(Integer, ForeignKey("accounts.id"), nullable=False, index=True, comment="所属账本")
     name = Column(String(100), nullable=False, comment="客户名称")
+    # 税号选填；填了就必须同账本唯一。空串/NULL 不参与唯一索引（SQLite 期望行为）。
+    tax_id = Column(String(50), default="", comment="税号（选填；填了同账本唯一）")
     contact = Column(String(50), default="", comment="联系人")
     phone = Column(String(20), default="", comment="电话")
     address = Column(String(200), default="", comment="地址")
@@ -261,6 +270,11 @@ class Customer(Base):
     created_at = Column(DateTime, default=datetime.now)
 
     sale_orders = relationship("SaleOrder", back_populates="customer")
+
+    __table_args__ = (
+        Index('uix_account_customer_tax_id', 'account_id', 'tax_id', unique=True,
+              sqlite_where=text("tax_id IS NOT NULL AND tax_id <> ''")),
+    )
 
 
 class PurchaseOrder(Base):

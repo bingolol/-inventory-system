@@ -525,6 +525,8 @@ def setup_basic_data(arguments: dict) -> dict:
 
     def _create(db, _aid):
         import models
+        from sqlalchemy import func
+        confirm_duplicate_name = bool(arguments.get("confirm_duplicate_name", False))
         result = {"products": [], "customers": [], "suppliers": [], "bank_account": None,
                   "warnings": []}
         # 商品 (与 sim 一致: track_inventory_l3 决定 1405 库存 / 6601 费用)
@@ -544,14 +546,36 @@ def setup_basic_data(arguments: dict) -> dict:
             db.add(obj)
             db.flush()
             result["products"].append({"id": obj.id, "name": obj.name, "track_inventory": obj.track_inventory_l3})
-        # 客户
+        # 客户（名称允许重名，但必须显式确认）
         for name in customers:
+            if not confirm_duplicate_name:
+                conflict = db.query(models.Customer).filter(
+                    models.Customer.account_id == account_id,
+                    func.trim(models.Customer.name) == name.strip(),
+                ).first()
+                if conflict:
+                    raise BusinessError(
+                        code=ErrorCode.PARTNER_NAME_SUSPECTED_DUPLICATE,
+                        data={"field": "name", "label": "客户", "name": name.strip(),
+                              "partner_id": conflict.id, "account_id": account_id},
+                    )
             c = models.Customer(account_id=account_id, name=name)
             db.add(c)
             db.flush()
             result["customers"].append({"id": c.id, "name": c.name})
-        # 供应商
+        # 供应商（名称允许重名，但必须显式确认）
         for name in suppliers:
+            if not confirm_duplicate_name:
+                conflict = db.query(models.Supplier).filter(
+                    models.Supplier.account_id == account_id,
+                    func.trim(models.Supplier.name) == name.strip(),
+                ).first()
+                if conflict:
+                    raise BusinessError(
+                        code=ErrorCode.PARTNER_NAME_SUSPECTED_DUPLICATE,
+                        data={"field": "name", "label": "供应商", "name": name.strip(),
+                              "partner_id": conflict.id, "account_id": account_id},
+                    )
             s = models.Supplier(account_id=account_id, name=name)
             db.add(s)
             db.flush()
@@ -2873,6 +2897,41 @@ def _product_before_add(db, account_id: int, payload: dict):
 
 
 
+def _partner_before_add(db, account_id: int, payload: dict, arguments: dict,
+                        model, label: str):
+    """伙伴落库前：税号同账本唯一；重名创建必须显式确认。"""
+    from sqlalchemy import func
+    from utils import normalize_business_key
+
+    tax_id = normalize_business_key(payload.get("tax_id"))
+    payload["tax_id"] = tax_id
+    if tax_id:
+        conflict = db.query(model).filter(
+            model.account_id == account_id,
+            model.tax_id == tax_id,
+        ).first()
+        if conflict:
+            raise BusinessError(
+                code=ErrorCode.PARTNER_TAX_ID_DUPLICATE,
+                data={"field": "tax_id", "tax_id": tax_id, "label": label,
+                      "partner_id": conflict.id, "name": conflict.name,
+                      "account_id": account_id},
+            )
+    if not arguments.get("confirm_duplicate_name", False):
+        name = (payload.get("name") or "").strip()
+        if name:
+            conflict = db.query(model).filter(
+                model.account_id == account_id,
+                func.trim(model.name) == name,
+            ).first()
+            if conflict:
+                raise BusinessError(
+                    code=ErrorCode.PARTNER_NAME_SUSPECTED_DUPLICATE,
+                    data={"field": "name", "label": label, "name": name,
+                          "partner_id": conflict.id, "account_id": account_id},
+                )
+
+
 def add_product(arguments: dict) -> dict:
     """新增单个商品 (写操作)。
 
@@ -2905,26 +2964,44 @@ def add_customer(arguments: dict) -> dict:
     """新增单个客户 (写操作)。
 
     参数:
-        name: str  客户名称
+        name: str  客户名称（允许重名，但需 confirm_duplicate_name=true）
+        tax_id: str  税号（选填；填了同账本唯一）
     """
     import models
     name = arguments.get("name")
     if not name:
         raise BusinessError(code=ErrorCode.VALIDATION_ERROR, data={'details': 'name 必填'})
-    return _add_single_entity(models.Customer, arguments, EntityType.CUSTOMER.value, lambda a: {"name": name})
+
+    def _build(args):
+        return {"name": name, "tax_id": args.get("tax_id", "")}
+
+    def _check(db, account_id, payload):
+        return _partner_before_add(db, account_id, payload, arguments,
+                                   models.Customer, "客户")
+    return _add_single_entity(models.Customer, arguments, EntityType.CUSTOMER.value,
+                              _build, before_add=_check)
 
 
 def add_supplier(arguments: dict) -> dict:
     """新增单个供应商 (写操作)。
 
     参数:
-        name: str  供应商名称
+        name: str  供应商名称（允许重名，但需 confirm_duplicate_name=true）
+        tax_id: str  税号（选填；填了同账本唯一）
     """
     import models
     name = arguments.get("name")
     if not name:
         raise BusinessError(code=ErrorCode.VALIDATION_ERROR, data={'details': 'name 必填'})
-    return _add_single_entity(models.Supplier, arguments, EntityType.SUPPLIER.value, lambda a: {"name": name})
+
+    def _build(args):
+        return {"name": name, "tax_id": args.get("tax_id", "")}
+
+    def _check(db, account_id, payload):
+        return _partner_before_add(db, account_id, payload, arguments,
+                                   models.Supplier, "供应商")
+    return _add_single_entity(models.Supplier, arguments, EntityType.SUPPLIER.value,
+                              _build, before_add=_check)
 
 
 def add_bank_account(arguments: dict) -> dict:
@@ -3395,6 +3472,10 @@ TOOL_TEMPLATES = [
                 },
                 "customers": {"type": "array", "items": {"type": "string"}, "description": "客户名称列表"},
                 "suppliers": {"type": "array", "items": {"type": "string"}, "description": "供应商名称列表"},
+                "confirm_duplicate_name": {
+                    "type": "boolean", "default": False,
+                    "description": "客户/供应商重名时由用户确认后置 true；名称本身不唯一",
+                },
                 "bank_account": {
                     "type": "object",
                     "properties": {
@@ -3985,22 +4066,26 @@ TOOL_TEMPLATES = [
     },
     {
         "name": "add_customer",
-        "description": "新增单个客户 (写操作)。",
+        "description": "新增单个客户 (写操作)。名称允许重名，但重名需用户确认后带 confirm_duplicate_name=true。",
         "inputSchema": {
             "type": "object",
             "properties": {
                 "name": {"type": "string"},
+                "tax_id": {"type": "string", "description": "税号（选填；填了同账本唯一）"},
+                "confirm_duplicate_name": {"type": "boolean", "default": False},
             },
             "required": ["name"],
         },
     },
     {
         "name": "add_supplier",
-        "description": "新增单个供应商 (写操作)。",
+        "description": "新增单个供应商 (写操作)。名称允许重名，但重名需用户确认后带 confirm_duplicate_name=true。",
         "inputSchema": {
             "type": "object",
             "properties": {
                 "name": {"type": "string"},
+                "tax_id": {"type": "string", "description": "税号（选填；填了同账本唯一）"},
+                "confirm_duplicate_name": {"type": "boolean", "default": False},
             },
             "required": ["name"],
         },

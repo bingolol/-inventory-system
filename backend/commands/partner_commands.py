@@ -7,10 +7,45 @@ from dataclasses import dataclass
 from typing import Any, Optional
 
 import models
+from sqlalchemy import func
 
 from .base import Command, CommandHandler, register
 from crud.base import log_op
 from errors import BusinessError, ErrorCode
+from utils import normalize_business_key
+
+
+def _normalize_tax_id(raw: Optional[str]) -> str:
+    """税号归一化：NFKC、去所有空白、大写；空值视为未填。"""
+    return normalize_business_key(raw)
+
+
+def _tax_id_conflict(db: Any, model: Any, account_id: int, tax_id: str,
+                     exclude_id: Optional[int] = None):
+    if not tax_id:
+        return None
+    query = db.query(model).filter(
+        model.account_id == account_id,
+        model.tax_id == tax_id,
+    )
+    if exclude_id is not None:
+        query = query.filter(model.id != exclude_id)
+    return query.first()
+
+
+def _name_conflict(db: Any, model: Any, account_id: int, name: str,
+                   exclude_id: Optional[int] = None):
+    normalized_name = (name or "").strip()
+    if not normalized_name:
+        return None
+    query = db.query(model).filter(
+        model.account_id == account_id,
+        func.trim(model.name) == normalized_name,
+    )
+    if exclude_id is not None:
+        query = query.filter(model.id != exclude_id)
+    return query.first()
+
 
 
 # ═══════════════════════════════════════════════════════════
@@ -45,19 +80,45 @@ PARTNER_CONFIG = {
 class CreatePartner(Command):
     partner_type: str = ""
     name: str = ""
+    tax_id: str = ""
     contact: str = ""
     phone: str = ""
     address: str = ""
     notes: str = ""
+    # 名称不唯一；重名时先返回疑似重复，用户确认后带此标记继续创建
+    confirm_duplicate_name: bool = False
 
 
 @register(CreatePartner)
 class CreatePartnerHandler(CommandHandler):
     def handle(self, cmd: CreatePartner, db: Any) -> Any:
         cfg = PARTNER_CONFIG[cmd.partner_type]
-        entity = cfg["model"](
+        model = cfg["model"]
+        label = cfg["label"]
+        tax_id = _normalize_tax_id(cmd.tax_id)
+
+        tax_conflict = _tax_id_conflict(db, model, cmd.account_id, tax_id)
+        if tax_conflict:
+            raise BusinessError(
+                code=ErrorCode.PARTNER_TAX_ID_DUPLICATE,
+                data={"field": "tax_id", "tax_id": tax_id, "label": label,
+                      "partner_id": tax_conflict.id, "name": tax_conflict.name,
+                      "account_id": cmd.account_id},
+            )
+
+        if not cmd.confirm_duplicate_name:
+            name_conflict = _name_conflict(db, model, cmd.account_id, cmd.name)
+            if name_conflict:
+                raise BusinessError(
+                    code=ErrorCode.PARTNER_NAME_SUSPECTED_DUPLICATE,
+                    data={"field": "name", "label": label, "name": cmd.name.strip(),
+                          "partner_id": name_conflict.id, "account_id": cmd.account_id},
+                )
+
+        entity = model(
             account_id=cmd.account_id,
             name=cmd.name,
+            tax_id=tax_id,
             contact=cmd.contact,
             phone=cmd.phone,
             address=cmd.address,
@@ -66,7 +127,7 @@ class CreatePartnerHandler(CommandHandler):
         db.add(entity)
         db.flush()
         log_op(db, cmd.account_id, "create", cmd.partner_type, entity.id,
-             f"创建{cfg['label']}: {entity.name}", operator=cmd.operator)
+             f"创建{label}: {entity.name}", operator=cmd.operator)
         return entity
 
 
@@ -79,6 +140,7 @@ class UpdatePartner(Command):
     partner_type: str = ""
     partner_id: int = 0
     name: Optional[str] = None
+    tax_id: Optional[str] = None
     contact: Optional[str] = None
     phone: Optional[str] = None
     address: Optional[str] = None
@@ -95,6 +157,19 @@ class UpdatePartnerHandler(CommandHandler):
         ).first()
         if not entity:
             return None
+
+        if cmd.tax_id is not None:
+            tax_id = _normalize_tax_id(cmd.tax_id)
+            tax_conflict = _tax_id_conflict(db, cfg["model"], cmd.account_id, tax_id,
+                                            exclude_id=entity.id)
+            if tax_conflict:
+                raise BusinessError(
+                    code=ErrorCode.PARTNER_TAX_ID_DUPLICATE,
+                    data={"field": "tax_id", "tax_id": tax_id, "label": cfg["label"],
+                          "partner_id": tax_conflict.id, "name": tax_conflict.name,
+                          "account_id": cmd.account_id},
+                )
+            entity.tax_id = tax_id
 
         updates = {
             'name': cmd.name,

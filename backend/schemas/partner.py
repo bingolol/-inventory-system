@@ -7,6 +7,7 @@ from .common import reject_blank_name
 
 class SupplierBase(BaseModel):
     name: str = Field(..., max_length=100)
+    tax_id: str = Field(default="", max_length=50)
     contact: str = ""
     phone: str = ""
     address: str = ""
@@ -14,6 +15,9 @@ class SupplierBase(BaseModel):
 
 
 class SupplierCreate(SupplierBase):
+    # 名称不唯一；重名时先返回疑似重复，用户确认后带此标记重试
+    confirm_duplicate_name: bool = False
+
     @field_validator("name")
     @classmethod
     def _name_not_blank(cls, value):
@@ -22,6 +26,7 @@ class SupplierCreate(SupplierBase):
 
 class SupplierUpdate(BaseModel):
     name: Optional[str] = None
+    tax_id: Optional[str] = None
     contact: Optional[str] = None
     phone: Optional[str] = None
     address: Optional[str] = None
@@ -42,6 +47,7 @@ class SupplierOut(SupplierBase):
 
 class CustomerBase(BaseModel):
     name: str = Field(..., max_length=100)
+    tax_id: str = Field(default="", max_length=50)
     contact: str = ""
     phone: str = ""
     address: str = ""
@@ -49,6 +55,9 @@ class CustomerBase(BaseModel):
 
 
 class CustomerCreate(CustomerBase):
+    # 名称不唯一；重名时先返回疑似重复，用户确认后带此标记重试
+    confirm_duplicate_name: bool = False
+
     @field_validator("name")
     @classmethod
     def _name_not_blank(cls, value):
@@ -57,6 +66,7 @@ class CustomerCreate(CustomerBase):
 
 class CustomerUpdate(BaseModel):
     name: Optional[str] = None
+    tax_id: Optional[str] = None
     contact: Optional[str] = None
     phone: Optional[str] = None
     address: Optional[str] = None

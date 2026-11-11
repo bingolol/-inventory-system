@@ -69,8 +69,8 @@ AI_CAPABILITIES: list[Capability] = [
     # ── 商品 / 合作伙伴 ──
     Capability("POST",   "/api/products",            "创建商品", params_hint="name,sku,unit,purchase_price,sale_price,min_stock,track_inventory,initial_stock; sku 必填且同账本唯一; initial_stock>0 时必填 initial_stock_date(YYYY-MM-DD); 可选 category,description", canonical=True, replaces=[]),
     Capability("PUT",    "/api/products/{id}",       "更新商品", params_hint="可部分更新", canonical=True, replaces=[]),
-    Capability("POST",   "/api/suppliers",           "创建供应商", params_hint="name; 可选 contact,phone,address,notes", canonical=True, replaces=[]),
-    Capability("POST",   "/api/customers",           "创建客户", params_hint="name; 可选 contact,phone,address,notes", canonical=True, replaces=[]),
+    Capability("POST",   "/api/suppliers",           "创建供应商", params_hint="name; 可选 tax_id(同账本唯一),contact,phone,address,notes; 重名需 confirm_duplicate_name=true", canonical=True, replaces=[]),
+    Capability("POST",   "/api/customers",           "创建客户", params_hint="name; 可选 tax_id(同账本唯一),contact,phone,address,notes; 重名需 confirm_duplicate_name=true", canonical=True, replaces=[]),
     Capability("PUT",    "/api/suppliers/{id}",      "更新供应商", canonical=True, replaces=[]),
     Capability("PUT",    "/api/customers/{id}",      "更新客户", canonical=True, replaces=[]),
     # ── 资料收件：上传只生成草稿，不自动记账 ──

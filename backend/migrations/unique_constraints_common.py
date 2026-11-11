@@ -57,7 +57,7 @@ def load_registry() -> dict[str, ConstraintSpec]:
     # 约束模块再按包路径导入时会拿到第二份模块对象，注册表会看到空表。
     # 这里把包路径指向当前模块，保证注册表只有一份。
     sys.modules["migrations.unique_constraints_common"] = sys.modules[__name__]
-    from migrations import uq_products_sku  # noqa: F401
+    from migrations import uq_partner_tax_id, uq_products_sku  # noqa: F401
 
     return dict(_REGISTRY)
 

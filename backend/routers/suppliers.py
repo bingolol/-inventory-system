@@ -27,10 +27,12 @@ def create_supplier(data: schemas.SupplierCreate, account_id: int = Depends(get_
             operator=operator,
             partner_type="supplier",
             name=data.name,
+            tax_id=data.tax_id,
             contact=data.contact,
             phone=data.phone,
             address=data.address,
             notes=data.notes,
+            confirm_duplicate_name=data.confirm_duplicate_name,
         ), db)
     db.refresh(s)
     
@@ -42,7 +44,7 @@ def create_supplier(data: schemas.SupplierCreate, account_id: int = Depends(get_
         summary=f"供应商 {s.name} 创建成功",
         ai_hint="供应商已创建。如需创建采购单，请通过发票录入：POST /api/invoices/quick（direction='in', purchase_order_action='auto_create'）。",
         data={
-            "id": s.id, "name": s.name, "contact": s.contact,
+            "id": s.id, "name": s.name, "tax_id": s.tax_id, "contact": s.contact,
             "phone": s.phone, "address": s.address, "notes": s.notes,
             "created_at": s.created_at.isoformat() if s.created_at else None
         },
@@ -64,6 +66,7 @@ def update_supplier(supplier_id: int, data: schemas.SupplierUpdate, account_id: 
             partner_type="supplier",
             partner_id=supplier_id,
             name=data.name,
+            tax_id=data.tax_id,
             contact=data.contact,
             phone=data.phone,
             address=data.address,
@@ -79,7 +82,7 @@ def update_supplier(supplier_id: int, data: schemas.SupplierUpdate, account_id: 
         entity_id=s.id,
         summary=f"供应商 {s.name} 更新成功",
         ai_hint="供应商已更新。",
-        data={"id": s.id, "name": s.name, "contact": s.contact, "phone": s.phone},
+        data={"id": s.id, "name": s.name, "tax_id": s.tax_id, "contact": s.contact, "phone": s.phone},
     changes={}, success=True)
     return result.to_dict()
 

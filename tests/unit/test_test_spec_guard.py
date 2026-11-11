@@ -27,6 +27,7 @@ ALLOWED_LOCAL_FIXTURES = {
         "op_client": "带操作结果的 AIGatewayMiddleware 专用 TestClient",
     },
     "test_product_commands.py": {"command_db": "需要 SessionLocal、写令牌与默认账本种子"},
+    "test_partner_commands.py": {"command_db": "需要 SessionLocal、写令牌与默认账本种子"},
     "test_security.py": {"secure_db": "需要 SecureSession + DDL 守卫"},
     "test_reports_api.py": {"api_test_db": "API 报表测试需要独立科目表与种子数据"},
     "test_reports_bs.py": {"bs_test_db": "BS 测试需要独立科目表与种子数据"},
@@ -51,6 +52,7 @@ ALLOWED_TIME_CALLS = {
 
 ALLOWED_SESSIONLOCAL = {
     "test_product_commands.py": "command_db 需要 SessionLocal + 写令牌与默认账本种子",
+    "test_partner_commands.py": "command_db 需要 SessionLocal + 写令牌与默认账本种子",
 }
 
 # 这些文件的专用 fixture 已在 ALLOWED_LOCAL_FIXTURES 登记，允许自建内存引擎。
