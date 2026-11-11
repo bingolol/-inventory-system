@@ -51,7 +51,7 @@ def _purchase_invoice(client, db, *, quantities=(2, 1), unit_price='100.00',
         })
         total_net += net
         total_tax += tax
-    invoice_no = f'RED-ORIG-{uuid.uuid4().hex[:10]}'
+    invoice_no = f'RED-ORIG-{uuid.uuid4().hex[:10].upper()}'
     response = _post_quick(client, {
 
         "certification_status": 'n_a', "is_red_invoice": False,
@@ -74,7 +74,7 @@ def _sale_invoice(client, db, *, quantity=3, unit_price='100.00',
     _seed_stock(product, quantity=100, unit_cost='50.00')
     net = (Decimal(unit_price) * quantity).quantize(Decimal('0.01'))
     tax = (net * Decimal(tax_rate)).quantize(Decimal('0.01'))
-    invoice_no = f'RED-SALE-{uuid.uuid4().hex[:10]}'
+    invoice_no = f'RED-SALE-{uuid.uuid4().hex[:10].upper()}'
     response = _post_quick(client, {
 
         "certification_status": 'n_a', "is_red_invoice": False,
@@ -119,7 +119,7 @@ def _post_red(client, original, items, *, change_type='return',
     payload = {
 
         "certification_status": 'n_a',
-        'invoice_no': f'RED-{uuid.uuid4().hex[:10]}',
+        'invoice_no': f'RED-{uuid.uuid4().hex[:10].upper()}',
         'direction': original.direction, 'invoice_type': original.invoice_type,
         'amount_with_tax': str(gross), 'amount_without_tax': str(net),
         'tax_rate': tax_rate, 'tax_amount': str(tax),
@@ -458,7 +458,7 @@ def test_sale_return_without_red_marks_red_invoice_pending(client, db):
 def test_same_product_multiple_blue_lines_need_explicit_mapping(client, db):
     _switch_to_general(client)
     product = ensure_test_product()
-    invoice_no = f'LEGACY-DUP-{uuid.uuid4().hex[:10]}'
+    invoice_no = f'LEGACY-DUP-{uuid.uuid4().hex[:10].upper()}'
     original = Invoice(
         account_id=1, invoice_no=invoice_no, direction='out',
         invoice_type='ordinary', amount_without_tax_l1=Decimal('200.00'),
@@ -620,7 +620,7 @@ def _blue_sale_payload(product, *, quantity, unit_price='20.00', tag='QTY'):
     return {
 
         "certification_status": 'n_a', "is_red_invoice": False,
-        'invoice_no': f'BOUNDARY-{tag}-{uuid.uuid4().hex[:10]}',
+        'invoice_no': f'BOUNDARY-{tag}-{uuid.uuid4().hex[:10].upper()}',
         'direction': 'out', 'invoice_type': 'ordinary',
         'amount_with_tax': str(Decimal(unit_price) * max(quantity, 0)),
         'tax_rate': '0', 'tax_amount': '0.00',

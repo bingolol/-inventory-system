@@ -10,6 +10,8 @@ from datetime import date, datetime
 from decimal import Decimal
 from typing import Any, Optional, List
 
+from sqlalchemy import or_
+
 import models
 from domain.line_tax import resolve_line_tax
 from domain.purchase_purpose import resolve_inventory_account_code
@@ -18,7 +20,7 @@ from enums import (CertificationStatus, InvoiceChangeType, InvoiceDirection, Inv
 from utils import to_decimal, Q2
 from utils.price import without_tax_from, line_amount_from, ROUND_HALF_UP
 from errors import BusinessError, ErrorCode
-from schemas.invoice import validate_private_advance_purchase
+from schemas.invoice import normalize_invoice_code, normalize_invoice_no, validate_private_advance_purchase
 from services.personal_advance_link import create_linked_purchase_advance
 from services.payable_status import recalculate_payment_status
 from services.asset_category import ensure_fixed_asset_category_change
@@ -41,6 +43,32 @@ from operation_result import EntityType
 from models import FixedAsset, Invoice, InvoiceItem, Product, TaxpayerTypeHistory
 
 _engine = AccountingEngine()
+
+
+def _find_invoice_conflict(db: Any, account_id: int, invoice_no: str,
+                           invoice_code: str, exclude_id: Optional[int] = None):
+    """按（代码+号码）或（无代码+号码）查同账本重复；不跨账本。"""
+    query = db.query(models.Invoice).filter(models.Invoice.account_id == account_id)
+    if invoice_code:
+        query = query.filter(models.Invoice.invoice_code == invoice_code,
+                             models.Invoice.invoice_no == invoice_no)
+    else:
+        query = query.filter(models.Invoice.invoice_no == invoice_no,
+                             or_(models.Invoice.invoice_code.is_(None),
+                                 models.Invoice.invoice_code == ""))
+    if exclude_id is not None:
+        query = query.filter(models.Invoice.id != exclude_id)
+    return query.first()
+
+
+def _raise_invoice_duplicate(existing, invoice_no: str, invoice_code: str) -> None:
+    raise BusinessError(
+        code=ErrorCode.INVOICE_DUPLICATE_NUMBER,
+        data={"invoice_number": invoice_no, "invoice_code": invoice_code or "",
+              "invoice_id": existing.id,
+              "counterparty_name": existing.counterparty_name},
+    )
+
 
 
 def _date_iso(value) -> str:
@@ -186,6 +214,7 @@ def _register_purchase_invoice_discrepancy(db, account_id: int, invoice, purchas
 @dataclass(kw_only=True)
 class CreateInvoice(Command):
     invoice_no: str = ""
+    invoice_code: str = ""
     direction: str = ""
     invoice_type: str = ""
     tax_rate: Any = None
@@ -252,15 +281,11 @@ class CreateInvoiceHandler(CommandHandler):
     @writes(InvoiceItem.tax_amount_l1)
     @writes(InvoiceItem.amount_with_tax_l1)
     def handle(self, cmd: CreateInvoice, db: Any) -> Any:
-        existing = db.query(models.Invoice).filter(
-            models.Invoice.account_id == cmd.account_id,
-            models.Invoice.invoice_no == cmd.invoice_no,
-        ).first()
+        invoice_no = normalize_invoice_no(cmd.invoice_no)
+        invoice_code = normalize_invoice_code(cmd.invoice_code) or ""
+        existing = _find_invoice_conflict(db, cmd.account_id, invoice_no, invoice_code)
         if existing:
-            raise BusinessError(
-                code=ErrorCode.INVOICE_DUPLICATE_NUMBER,
-                data={"invoice_number": cmd.invoice_no}
-            )
+            _raise_invoice_duplicate(existing, invoice_no, invoice_code)
         is_red = cmd.is_red_invoice
         if not is_red and cmd.related_original_invoice_id is not None:
             raise BusinessError(
@@ -356,7 +381,8 @@ class CreateInvoiceHandler(CommandHandler):
 
         db_invoice = models.Invoice(
             account_id=cmd.account_id,
-            invoice_no=cmd.invoice_no,
+            invoice_no=invoice_no,
+            invoice_code=invoice_code,
             direction=cmd.direction,
             invoice_type=cmd.invoice_type,
             tax_rate_l1=cmd.tax_rate,
@@ -510,6 +536,7 @@ class CreateInvoiceHandler(CommandHandler):
 class UpdateInvoice(Command):
     invoice_id: int = 0
     invoice_no: Optional[str] = None
+    invoice_code: Optional[str] = None
     direction: Optional[str] = None
     invoice_type: Optional[str] = None
     tax_rate: Any = None
@@ -609,17 +636,19 @@ class UpdateInvoiceHandler(CommandHandler):
                 code=ErrorCode.INVOICE_NOT_FOUND,
                 data={"invoice_id": cmd.invoice_id}
             )
-        if cmd.invoice_no is not None and cmd.invoice_no != invoice.invoice_no:
-            existing = db.query(models.Invoice).filter(
-                models.Invoice.account_id == cmd.account_id,
-                models.Invoice.invoice_no == cmd.invoice_no,
-                models.Invoice.id != cmd.invoice_id,
-            ).first()
+        new_no = (normalize_invoice_no(cmd.invoice_no)
+                  if cmd.invoice_no is not None else invoice.invoice_no)
+        new_code = (normalize_invoice_code(cmd.invoice_code) or ""
+                    if cmd.invoice_code is not None
+                    else (invoice.invoice_code or ""))
+        if (new_no != invoice.invoice_no
+                or new_code != (invoice.invoice_code or "")):
+            existing = _find_invoice_conflict(db, cmd.account_id, new_no, new_code,
+                                              exclude_id=invoice.id)
             if existing:
-                raise BusinessError(
-                    code=ErrorCode.INVOICE_DUPLICATE_NUMBER,
-                    data={"invoice_number": cmd.invoice_no}
-                )
+                _raise_invoice_duplicate(existing, new_no, new_code)
+            invoice.invoice_no = new_no
+            invoice.invoice_code = new_code
         normalized_lines = None
         red_prepared = None
         before_lines = []
@@ -713,7 +742,8 @@ class UpdateInvoiceHandler(CommandHandler):
                 validate_link_target(db, cmd.account_id, target_type, target_id)
 
         field_map = {
-            'invoice_no': cmd.invoice_no,
+            'invoice_no': new_no,
+            'invoice_code': new_code,
             'direction': cmd.direction,
             'invoice_type': cmd.invoice_type,
             'amount_without_tax_l1': cmd.amount_without_tax,
@@ -856,6 +886,7 @@ class CertifyInvoiceHandler(CommandHandler):
 @dataclass(kw_only=True)
 class CreateInvoiceWithFixedAsset(Command):
     invoice_no: str = ""
+    invoice_code: str = ""
     direction: str
     invoice_type: str
     tax_rate: Any = None
@@ -921,8 +952,11 @@ class CreateInvoiceWithFixedAssetHandler(CommandHandler):
     @writes(FixedAsset.original_value_l1)
     @writes(FixedAsset.start_date_l1)
     def handle(self, cmd: CreateInvoiceWithFixedAsset, db: Any) -> Any:
-        if db.query(models.Invoice).filter_by(account_id=cmd.account_id, invoice_no=cmd.invoice_no).first():
-            raise BusinessError(code=ErrorCode.INVOICE_DUPLICATE_NUMBER, data={'invoice_number': cmd.invoice_no})
+        invoice_no = normalize_invoice_no(cmd.invoice_no)
+        invoice_code = normalize_invoice_code(cmd.invoice_code) or ""
+        existing = _find_invoice_conflict(db, cmd.account_id, invoice_no, invoice_code)
+        if existing:
+            _raise_invoice_duplicate(existing, invoice_no, invoice_code)
         if not cmd.is_red_invoice and cmd.related_original_invoice_id is not None:
             raise BusinessError(
                 code=ErrorCode.VALIDATION_ERROR,
@@ -997,7 +1031,8 @@ class CreateInvoiceWithFixedAssetHandler(CommandHandler):
         })
         db_invoice = models.Invoice(
             account_id=cmd.account_id,
-            invoice_no=cmd.invoice_no,
+            invoice_no=invoice_no,
+            invoice_code=invoice_code,
             direction=cmd.direction,
             invoice_type=cmd.invoice_type,
             tax_rate_l1=to_decimal(cmd.tax_rate),

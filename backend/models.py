@@ -503,6 +503,8 @@ class Invoice(Base):
     id = Column(Integer, primary_key=True, index=True)
     account_id = Column(Integer, ForeignKey("accounts.id"), nullable=False, index=True, comment="所属账本")
     invoice_no = Column(String(50), nullable=False, comment="发票号码")
+    # 发票代码选填；填了就与号码组成同账本唯一。空串/NULL 走无代码唯一索引。
+    invoice_code = Column(String(50), nullable=True, default="", comment="发票代码（选填；填了与号码同账本唯一）")
     direction = Column(String(10), nullable=False, comment="方向: in 进项 / out 销项")
     invoice_type = Column(String(20), nullable=False, comment="类型: ordinary 普票 / special 专票")
     tax_rate_l1 = Column(Numeric(12, 3), nullable=True, comment="[L1-外部] 整票税率（单税率摘要；多税率票为空）", info={"source":"external"})
@@ -537,7 +539,12 @@ class Invoice(Base):
     items = relationship("InvoiceItem", back_populates=EntityType.INVOICE.value, cascade="all, delete-orphan")
 
     __table_args__ = (
-        UniqueConstraint('account_id', 'invoice_no', name='uix_account_invoice_no'),
+        # 有代码：代码+号码同账本唯一；无代码：号码同账本唯一。
+        # 两个部分唯一索引互斥，避免「有代码票」和「无代码票」在同一号码上误判。
+        Index('uix_account_invoice_no_only', 'account_id', 'invoice_no', unique=True,
+              sqlite_where=text("invoice_code IS NULL OR invoice_code = ''")),
+        Index('uix_account_invoice_code_no', 'account_id', 'invoice_code', 'invoice_no', unique=True,
+              sqlite_where=text("invoice_code IS NOT NULL AND invoice_code <> ''")),
         # DB 层兜底:防止 agent 越过 handler 直接写非法 related_order_type
         CheckConstraint(
             "related_order_type IS NULL OR related_order_type IN ('sale_order','purchase_order','expense','fixed_asset')",

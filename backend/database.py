@@ -148,7 +148,8 @@ def init_db():
         auto_migrate, idempotency_alias, idempotency_keys, immutable_triggers,
         invoice_line_tax, invoice_red_backfill, invoice_red_lines,
         knowledge_rules_v2, payment_idempotency, pending_confirms,
-        repayment_unallocated, uq_partner_tax_id, uq_products_sku,
+        repayment_unallocated, uq_invoices_code_no, uq_partner_tax_id,
+        uq_products_sku,
     )
 
     set_maintenance_mode(True)
@@ -159,6 +160,7 @@ def init_db():
         auto_migrate.run(_engine, Base)
         uq_products_sku.run(_engine, Base)
         uq_partner_tax_id.run(_engine, Base)
+        uq_invoices_code_no.run(_engine, Base)
         repayment_unallocated.run(_engine, Base)
         invoice_red_backfill.run(_engine, Base)
         idempotency_keys.run(_engine, Base)
